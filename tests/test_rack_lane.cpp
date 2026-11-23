@@ -23,6 +23,7 @@
 
 #include "backplane/axes.h"
 #include "plugin/device_registry.h"
+#include "fx/filter/filter_types.h"
 #include "mod/lfo/lfo_types.h"
 #include "mod/samplehold/samplehold_types.h"
 #include "rack/parallel_rack.h"
@@ -1010,4 +1011,139 @@ TEST_CASE("lane tick: a chain device hears a lane LFO as a stair as long as the 
 		// AND THE JUMP between two plateaus is that many times larger for the lane, since the same LFO moves the same amount per second.
 		CHECK(lane.biggestJump > inner.biggestJump);
 	}
+}
+
+//------------------------------------------------------------------------------------------------//
+// A CHAIN IN THE SYNTH'S FX LANE: THE VOICES PASS THROUGH, THE LANE STAYS MONO                      //
+//------------------------------------------------------------------------------------------------//
+
+TEST_CASE("chain lane: a Poly device inside a chain reads the lane's ONE collapsed value on every voice, by value against a twin set to the resolved number") {
+	const device::AudioOps& ops = rack::kDeviceAudioOps;
+	const device::Descriptor* filt = deviceForTag(fx::filter::kTraits.tag);
+	REQUIRE(filt != nullptr);
+	REQUIRE(filt->traits.perVoiceControl >= 0);
+	size_t cutoff = filt->params.size();
+	for (size_t i = 0; i < filt->params.size(); ++i) {
+		if (std::string_view(filt->params[i].name) == "Filter Cutoff") {
+			cutoff = i;
+		}
+	}
+	REQUIRE(cutoff < filt->params.size());
+	const device::ParamDesc& cp = filt->params[cutoff];
+	const float base = static_cast<float>(cp.min);
+	const float held = 1.0f;
+	const float amount = 0.9f;
+	const float resolved = base + amount * held * static_cast<float>(device::routeSpanOf(cp));
+
+	DeviceInstanceId filterId = kNoInstance;
+	const auto build = [&](std::vector<unsigned char>& raw, bool withLane, float baseValue) {
+		void* mem = raw.data();
+		ops.construct(mem);
+		ops.prepare(mem, kRate, 4096);
+		rack::kDeviceContainerOps.adopt(mem, kProbes);
+		rack::kDeviceContainerOps.setVoices(mem, 2);
+		rack::RackBridge& chain = *rack::bridgeOf(mem);
+		const DeviceInstanceId f = chain.addDevice(fx::filter::kTraits.tag);
+		REQUIRE(f != kNoInstance);
+		filterId = f;
+		chain.setField(f, static_cast<size_t>(filt->traits.perVoiceControl), 1.0f); // Poly
+		chain.setField(f, cutoff, baseValue);
+		if (withLane) {
+			rack::RackBridge& lane = *rack::ensureChainLane(mem)->bridge();
+			const DeviceInstanceId h = lane.addDevice(kHeld.traits.tag);
+			REQUIRE(h != kNoInstance);
+			lane.setField(h, 0, held);
+			chain.setRouteAmount(backplane::Source::laneOutput(h, 0), backplane::Destination::control(f, cutoff), amount);
+		}
+		chain.drain();
+		return mem;
+	};
+	std::vector<unsigned char> rawLane(ops.stateBytes + ops.stateAlign), rawTwin(ops.stateBytes + ops.stateAlign), rawBare(ops.stateBytes + ops.stateAlign);
+	void* withLane = build(rawLane, true, base);
+	void* twin = build(rawTwin, false, resolved); // no lane: the resolved number set directly
+	void* bare = build(rawBare, false, base);      // no lane, the unmoved base: the lane must have changed something
+	std::vector<float> row;
+	for (const device::ParamDesc& p : composite::kParamDescs) {
+		row.push_back(static_cast<float>(p.def));
+	}
+	for (void* m : { withLane, twin, bare }) {
+		ops.setFields(m, row.data(), row.size());
+	}
+
+	// SEVERAL BLOCKS so the lane's tick has run and the filter's own smoothing has settled; both voices carry the same tone.
+	std::array<std::vector<float>, 3> v0, v1;
+	const std::array<void*, 3> mems { withLane, twin, bare };
+	for (int b = 0; b < 200; ++b) {
+		for (size_t k = 0; k < mems.size(); ++k) {
+			std::vector<float> a(256), c(256), l(256, 0.0f), r(256, 0.0f);
+			for (size_t i = 0; i < a.size(); ++i) {
+				a[i] = c[i] = 0.5f * std::sin(0.31f * static_cast<float>(i + 256 * static_cast<size_t>(b)));
+			}
+			REQUIRE(ops.beginPerVoiceBlock(mems[k]));
+			ops.processVoice(mems[k], 0, a.data(), nullptr, 256, device::NoteContext {});
+			ops.processVoice(mems[k], 1, c.data(), nullptr, 256, device::NoteContext {});
+			ops.processStereo(mems[k], l.data(), r.data(), 256);
+			v0[k] = a;
+			v1[k] = c;
+		}
+	}
+	{
+		// THE RESOLVED NUMBER ITSELF, as the engine holds it for the chain's filter: base + amount · held · the route span, restated from the declaration.
+		rack::RackEngine& e = rack::engineForTest(withLane);
+		CHECK(e.resolvedFieldForTest(e.slotOf(filterId), cutoff) == doctest::Approx(resolved).epsilon(1e-5));
+	}
+	// BOTH VOICES READ THE SAME NUMBER, and it is the resolved one: the lane run equals the twin that was simply set to it.
+	CHECK(v0[0] == v1[0]);
+	double dTwin = 0.0, dBare = 0.0;
+	for (size_t i = 0; i < 256; ++i) {
+		dTwin = std::max(dTwin, static_cast<double>(std::fabs(v0[0][i] - v0[1][i])));
+		dBare = std::max(dBare, static_cast<double>(std::fabs(v0[0][i] - v0[2][i])));
+	}
+	CHECK(dTwin < 1e-4);
+	// AND IT IS NOT VACUOUS: the unmoved base sounds different.
+	CHECK(dBare > 1e-3);
+	for (void* m : mems) {
+		ops.destruct(m);
+	}
+}
+
+//------------------------------------------------------------------------------------------------//
+// NESTING: EACH LANE REACHES ONLY ITS OWN CONTAINER'S CHAINS                                        //
+//------------------------------------------------------------------------------------------------//
+
+TEST_CASE("nesting: a Chain with a lane inside a Rack with a lane — each lane's sources move only its own container's devices, and neither reads the other's") {
+	Rig rig;
+	const DeviceInstanceId outerGain = rig.seatChain(kGain, 2.0f);           // beside the Chain, in the Rack's chain
+	const DeviceInstanceId chainDev = rig.chain().addDevice(composite::kTraits.tag);
+	REQUIRE(chainDev != kNoInstance);
+	rig.settle();
+	rack::RackEngine& re = rig.rack().chainAt(0)->engine();
+	void* cStorage = re.slotAtLane(re.slotOf(chainDev)).storage.get();
+	REQUIRE(cStorage != nullptr);
+	rack::RackBridge& inner = *rack::bridgeOf(cStorage);
+	const DeviceInstanceId innerGain = inner.addDevice(kGain.traits.tag);
+	REQUIRE(innerGain != kNoInstance);
+	inner.setField(innerGain, 0, 2.0f);
+	rack::RackBridge& innerLane = *rack::ensureChainLane(cStorage)->bridge();
+	const DeviceInstanceId innerHeld = innerLane.addDevice(kHeld.traits.tag);
+	innerLane.setField(innerHeld, 0, 0.5f);
+	const DeviceInstanceId outerHeld = rig.seatLane(kHeld, 1.0f);
+
+	const backplane::Source fromOuter = backplane::Source::laneOutput(outerHeld, 0);
+	const backplane::Source fromInner = backplane::Source::laneOutput(innerHeld, 0);
+	// EACH LANE'S OWN ROAD IS OPEN ...
+	REQUIRE(rig.chain().mayRoute(fromOuter, backplane::Destination::control(outerGain, 0)));
+	REQUIRE(inner.mayRoute(fromInner, backplane::Destination::control(innerGain, 0)));
+	// ... AND THE OTHER'S IS NOT: the Rack's lane does not reach into the Chain, and the Chain's lane does not reach out of it.
+	CHECK_FALSE(inner.mayRoute(fromOuter, backplane::Destination::control(innerGain, 0)));
+	CHECK_FALSE(rig.chain().mayRoute(fromInner, backplane::Destination::control(outerGain, 0)));
+
+	rig.chain().setRouteAmount(fromOuter, backplane::Destination::control(outerGain, 0), 0.25f);
+	inner.setRouteAmount(fromInner, backplane::Destination::control(innerGain, 0), 0.125f);
+	// A ROUTE PLANTED PAST THE GATE (a hand-edited or moved document) IS INERT: the chain's reader answers lane sources from its own lane only,
+	// so the Rack's source id means nothing there.
+	rig.settle(12);
+	(void)rig.runConstant(1.0f);
+	CHECK(rig.chainValue(outerGain) == doctest::Approx(2.0f + 0.25f * 1.0f * spanOf(kGain, 0)).epsilon(1e-5));
+	CHECK(Rig::resolved(inner.engineForTest(), innerGain, 0) == doctest::Approx(2.0f + 0.125f * 0.5f * spanOf(kGain, 0)).epsilon(1e-5));
 }

@@ -25,6 +25,8 @@
 #include "plugin/device_registry.h"
 #include "mod/samplehold/samplehold_types.h"
 #include "rack/parallel_rack.h"
+#include "rack/rack_device.h"
+#include "composite/composite_types.h"
 #include "rack/rack_axes.h"
 #include "rack/rack_bridge.h"
 #include "rack/rack_engine.h"
@@ -773,4 +775,124 @@ TEST_CASE("lane notes: a bypassed rack and a reset (the transport stopping) end 
 			CHECK(countOf(raw, device::NoteEvent::Kind::On, 64) >= 1);
 		}
 	}
+}
+
+//------------------------------------------------------------------------------------------------//
+// THE CHAIN'S LANE                                                                                 //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+/// A CHAIN DEVICE STANDING ALONE, as a host builds one: constructed, adopted, prepared, run through its audio ops.
+struct ChainRig {
+	void* mem = nullptr;
+	std::array<float, static_cast<size_t>(composite::Param::kCount)> fields {};
+
+	ChainRig() {
+		const device::AudioOps& ops = rack::kDeviceAudioOps;
+		mem = ::operator new(ops.stateBytes, std::align_val_t { ops.stateAlign });
+		ops.construct(mem);
+		rack::kDeviceContainerOps.adopt(mem, kProbes);
+		ops.prepare(mem, kRate, 4096);
+		for (size_t i = 0; i < fields.size(); ++i) {
+			fields[i] = static_cast<float>(composite::kParamDescs[i].def);
+		}
+	}
+	~ChainRig() {
+		rack::kDeviceAudioOps.destruct(mem);
+		::operator delete(mem, std::align_val_t { rack::kDeviceAudioOps.stateAlign });
+	}
+	ChainRig(const ChainRig&) = delete;
+	ChainRig& operator=(const ChainRig&) = delete;
+
+	rack::RackBridge& chain() { return *rack::bridgeOf(mem); }
+	rack::RackBridge& lane() { return *rack::ensureChainLane(mem)->bridge(); }
+	std::vector<float> runConstant(float v) {
+		std::vector<float> l(kBlock, v);
+		std::vector<float> r(kBlock, v);
+		rack::kDeviceAudioOps.setFields(mem, fields.data(), fields.size());
+		rack::kDeviceAudioOps.processStereo(mem, l.data(), r.data(), kBlock);
+		return l;
+	}
+	void settle(int blocks = 8) {
+		for (int b = 0; b < blocks; ++b) {
+			(void)runConstant(0.0f);
+		}
+	}
+	std::vector<uint8_t> save() const {
+		std::vector<uint8_t> body;
+		const device::ByteSink sink { &body, [](void* ctx, const uint8_t* data, size_t bytes) {
+			                             auto* out = static_cast<std::vector<uint8_t>*>(ctx);
+			                             out->insert(out->end(), data, data + bytes);
+		                             } };
+		REQUIRE(rack::kDeviceContainerOps.saveState(mem, sink));
+		return body;
+	}
+	bool load(const std::vector<uint8_t>& body) { return rack::kDeviceContainerOps.loadState(mem, body.data(), body.size()); }
+};
+
+bool hasText(const std::vector<uint8_t>& bytes, const char* needle) {
+	return std::string(bytes.begin(), bytes.end()).find(needle) != std::string::npos;
+}
+
+} // namespace
+
+TEST_CASE("chain lane: a lane modulator moves a device's control inside the chain, by value in the sound, and a chain with none is untouched") {
+	ChainRig rig;
+	const DeviceInstanceId gain = rig.chain().addDevice(kGain.traits.tag);
+	REQUIRE(gain != kNoInstance);
+	rig.chain().setField(gain, 0, 2.0f);
+	rig.settle();
+	// NO LANE: the chain is its device (gain 2), and has built nothing.
+	CHECK(rack::chainLaneOf(rig.mem) == nullptr);
+	CHECK(rig.runConstant(1.0f).back() == doctest::Approx(2.0f).epsilon(1e-6));
+	CHECK(rack::chainLaneOf(rig.mem) == nullptr);
+	// THE LANE: a held 0.5 into the gain at amount 0.25 — 2 + 0.25 · 0.5 · span(8) = 3, restated from the declaration.
+	const DeviceInstanceId held = rig.lane().addDevice(kHeld.traits.tag);
+	REQUIRE(held != kNoInstance);
+	rig.lane().setField(held, 0, 0.5f);
+	const backplane::Source out = backplane::Source::laneOutput(held, 0);
+	REQUIRE(rig.chain().mayRoute(out, backplane::Destination::control(gain, 0)));
+	rig.chain().setRouteAmount(out, backplane::Destination::control(gain, 0), 0.25f);
+	rig.settle();
+	CHECK(rig.runConstant(1.0f).back() == doctest::Approx(2.0f + 0.25f * 0.5f * spanOf(kGain, 0)).epsilon(1e-5));
+	// THE LANE'S VALUE MOVES AND THE SOUND FOLLOWS: −0.5 gives 2 − 1.
+	rig.lane().setField(held, 0, -0.5f);
+	rig.settle();
+	CHECK(rig.runConstant(1.0f).back() == doctest::Approx(1.0f).epsilon(1e-5));
+	// A CHAIN'S DEVICE CANNOT MODULATE THE LANE (the lane's table does not know it).
+	CHECK_FALSE(rig.lane().mayRoute(backplane::Source::output(gain, 0), backplane::Destination::control(held, 0)));
+}
+
+TEST_CASE("chain lane: the lane rides the chain's document only while it holds a device, round-trips with its routes, and an older document empties it") {
+	ChainRig a;
+	const DeviceInstanceId gain = a.chain().addDevice(kGain.traits.tag);
+	a.chain().setField(gain, 0, 2.0f);
+	const std::vector<uint8_t> plain = a.save();
+	CHECK_FALSE(hasText(plain, "\"lane\""));        // a chain with none writes the document it always did
+	(void)a.lane();
+	CHECK(a.save() == plain);                       // built but empty: the same
+	const DeviceInstanceId held = a.lane().addDevice(kHeld.traits.tag);
+	a.lane().setField(held, 0, 0.5f);
+	a.chain().setRouteAmount(backplane::Source::laneOutput(held, 0), backplane::Destination::control(gain, 0), 0.25f);
+	const std::vector<uint8_t> saved = a.save();
+	CHECK(hasText(saved, "\"lane\""));
+	CHECK(saved.size() > plain.size());
+
+	ChainRig b;
+	REQUIRE(b.load(saved));
+	REQUIRE(rack::chainLaneOf(b.mem) != nullptr);
+	CHECK(b.lane().fieldAt(held, 0) == 0.5f);
+	CHECK(b.chain().routeAmount(backplane::Source::laneOutput(held, 0), backplane::Destination::control(gain, 0)) == 0.25f);
+	CHECK(b.save() == saved);
+	b.settle();
+	CHECK(b.runConstant(1.0f).back() == doctest::Approx(3.0f).epsilon(1e-5));
+
+	// AN OLDER DOCUMENT (no lane member) loaded into a chain holding a lane device empties the lane, and its device is as the document said.
+	ChainRig c;
+	(void)c.lane().addDevice(kHeld.traits.tag);
+	REQUIRE(c.lane().chainLength() == 1);
+	REQUIRE(c.load(plain));
+	CHECK(c.lane().chainLength() == 0);
+	CHECK(c.chain().descriptorOf(gain) != nullptr);
 }

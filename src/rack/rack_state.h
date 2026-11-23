@@ -636,6 +636,10 @@ struct RackPatch {
 		friend bool operator==(const Export&, const Export&) = default;
 	};
 	std::vector<Export> exports;
+	/// **A CHAIN'S MODULATOR LANE, AS BYTES** (`InnerChain::saveState` of the lane): written under "lane" only while the lane holds a device, so a chain
+	/// with none writes exactly the document it always did, and a reader that does not know the member reads everything else and drops only the lane
+	/// (every member is read by key). Empty everywhere else — a Rack holds its lane in its own body.
+	std::vector<uint8_t> lane;
 	CanvasView canvas;
 	/// **WHETHER THE MACROS COLUMN IS FOLDED** (backlog QN) — in the patch, like the canvas's fold, so a rack or a chain reopens
 	/// the way it was left in a fresh instance. `"macrosColumn": {"collapsed": true}`, written only when folded.

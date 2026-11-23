@@ -677,6 +677,7 @@ void RackEditor::setLane(ui::ModLaneColumn::Provider provider) {
 	if (provider.lane == nullptr) {
 		return;
 	}
+	laneMod_.setParent(&mod_); // in the tree, so a route made by any state of it (`touched`) repaints the lists that watch another
 	laneColumn_ = std::make_unique<ui::ModLaneColumn>(std::move(provider), registry_, laneMod_, history_, notify_.get());
 	laneColumn_->setNest(nest_);
 	laneColumn_->onBuiltChanged([this] {

@@ -7272,6 +7272,8 @@ TEST_CASE("Chain modulator lane in its window: nothing is built until asked, it 
 	editor->laneModForTest().arm(false);
 	(void)editor->syncLane();
 	CHECK_FALSE(view.modForTest().armedLocally());
+}
+
 
 TEST_CASE("route list refresh: in the Chain editor a route made by dragging a target knob while a macro is armed tells the editor's list at once") {
 	Fixture f;
@@ -7404,4 +7406,74 @@ TEST_CASE("route list refresh: in the Chain editor a route made by a press in a 
 	(void)window->update();
 	CHECK(list.allRows().size() == 1);
 	CHECK(f.mod.framesToldForTest() > told);
+}
+
+TEST_CASE("Chain lane route list: with a lane LFO armed, a drag on a chain device's control makes the route, the editor's list shows the row at once, an edit and a removal "
+          "update at once, and no re-arm is needed") {
+	namespace cmp = composite;
+	rack::registerChainExpandedView();
+	Fixture f;
+	rack::RackEngine lane { kAxes, hostCatalogue() };
+	lane.prepare(48000.0, 4096);
+	ContainerBodies bodies;
+	rack::Converger converger { lane, nullptr };
+	constexpr DeviceInstanceId kChain = 7;
+	rack::ChainState want(kAxes.deviceSlots, 1);
+	{
+		rack::DeviceState row;
+		row.tag = device::tagOf(cmp::kTraits.tag);
+		row.instanceId = kChain;
+		REQUIRE(want.append(0, row));
+	}
+	(void)converger.provision(want, &bodies, 0);
+	converger.converge(want, 0);
+	converger.reap();
+	CarrierHost host { f.bridge, bodies };
+	rack::ChainExpanded view { host, kChain, nullptr };
+	view.setBounds(0, 0, rack::RackEditor::kWidth, rack::RackEditor::kHeight);
+	rack::RackEditor* editor = view.editorForTest();
+	REQUIRE(editor != nullptr);
+	const DeviceInstanceId inner = editor->addDeviceByTag(fx::filter::kTraits.tag);
+	REQUIRE(inner != kNoInstance);
+	view.bridgeForTest()->drain();
+	ui::ModLaneColumn* column = editor->laneColumnForTest();
+	REQUIRE(column != nullptr);
+	REQUIRE(column->createForTest());
+	const DeviceInstanceId lfo = column->column()->addDevice(mod::lfo::kTraits.tag);
+	REQUIRE(lfo != kNoInstance);
+	editor->laneModForTest().focus(backplane::Source::output(lfo, 0));
+	editor->laneModForTest().arm(true);
+	(void)editor->syncLane();
+	editor->syncCards();
+	editor->resized();
+	ui::RouteList& list = editor->routeListForTest();
+	CHECK(list.allRows().empty());
+	ui::FxCard* card = editor->cardOfDeviceForTest(inner);
+	REQUIRE(card != nullptr);
+	ui::DeviceControl* control = nullptr;
+	std::function<void(visage::Frame*)> walk = [&](visage::Frame* at) {
+		if (control == nullptr) {
+			if (auto* knob = dynamic_cast<ui::Knob*>(at); knob != nullptr && knob->isModDestination() && knob->haloLit() && knob->width() > 0.0f) {
+				control = dynamic_cast<ui::DeviceControl*>(knob->control());
+			}
+		}
+		for (visage::Frame* child : at->children()) {
+			walk(child);
+		}
+	};
+	walk(card);
+	REQUIRE(control != nullptr);
+	const size_t told = view.modForTest().framesToldForTest() + editor->laneModForTest().framesToldForTest();
+	control->beginGesture();
+	control->setAmount(0.5f);
+	control->endGesture();
+	// THE ROW IS THERE AT ONCE, from the lane's source, with no tick and no re-arm.
+	REQUIRE(list.allRows().size() == 1);
+	CHECK(view.modForTest().framesToldForTest() + editor->laneModForTest().framesToldForTest() > told);
+	CHECK(view.bridgeForTest()->routeAmount(backplane::Source::laneOutput(lfo, 0), list.allRows()[0].destination) == doctest::Approx(0.5f));
+	list.writeForTest(list.allRows()[0], 0.25f);
+	CHECK(view.bridgeForTest()->routeAmount(backplane::Source::laneOutput(lfo, 0), list.allRows()[0].destination) == doctest::Approx(0.25f));
+	list.removeForTest(list.allRows()[0]);
+	CHECK(list.allRows().empty());
+	CHECK(editor->laneModForTest().armedLocally()); // still armed throughout
 }

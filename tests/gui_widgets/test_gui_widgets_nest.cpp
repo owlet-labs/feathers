@@ -3379,8 +3379,7 @@ TEST_CASE("Rack modulator lane in the window: nothing is built until asked, it o
 	in0.setAmount(0.4f);
 	CHECK(chain0->routeAmount(asChains, dest) == doctest::Approx(0.4f));
 	CHECK(chain1->routeAmount(asChains, dest) == 0.0f);
-	// THE RACK'S LIST SHOWS IT, edits it through the chain, and removes it.
-	(void)panel->updateContent();
+	// THE RACK'S LIST SHOWS IT AT ONCE (no tick, no re-arm: the route is told to the whole tree of states), edits it through the chain, and removes it.
 	ui::RouteList& list = panel->routeListForTest();
 	const std::vector<ui::RouteList::Row> rows = list.allRows();
 	REQUIRE(rows.size() == 1);

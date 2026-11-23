@@ -27,6 +27,7 @@
 #include "mod/lfo/lfo_types.h"
 #include "mod/samplehold/samplehold_types.h"
 #include "rack/parallel_rack.h"
+#include "rack/fragment.h"
 #include "rack/rack_device.h"
 #include "composite/composite_types.h"
 #include "rack/rack_axes.h"
@@ -1146,4 +1147,44 @@ TEST_CASE("nesting: a Chain with a lane inside a Rack with a lane — each lane'
 	(void)rig.runConstant(1.0f);
 	CHECK(rig.chainValue(outerGain) == doctest::Approx(2.0f + 0.25f * 1.0f * spanOf(kGain, 0)).epsilon(1e-5));
 	CHECK(Rig::resolved(inner.engineForTest(), innerGain, 0) == doctest::Approx(2.0f + 0.125f * 0.5f * spanOf(kGain, 0)).epsilon(1e-5));
+}
+
+TEST_CASE("chain lane: copy and paste of a Chain device carries its lane, and the pasted copy's own lane moves its own devices") {
+	Rig rig;
+	const DeviceInstanceId chainDev = rig.chain().addDevice(composite::kTraits.tag);
+	REQUIRE(chainDev != kNoInstance);
+	rig.settle();
+	rack::RackEngine& re = rig.rack().chainAt(0)->engine();
+	void* src = re.slotAtLane(re.slotOf(chainDev)).storage.get();
+	REQUIRE(src != nullptr);
+	rack::RackBridge& inner = *rack::bridgeOf(src);
+	const DeviceInstanceId g = inner.addDevice(kGain.traits.tag);
+	inner.setField(g, 0, 2.0f);
+	const DeviceInstanceId h = rack::ensureChainLane(src)->bridge()->addDevice(kHeld.traits.tag);
+	rack::ensureChainLane(src)->bridge()->setField(h, 0, 0.5f);
+	inner.setRouteAmount(backplane::Source::laneOutput(h, 0), backplane::Destination::control(g, 0), 0.25f);
+	rig.settle();
+
+	const DeviceInstanceId ids[] = { chainDev };
+	const rack::Fragment f = rack::liftFragment(rig.chain(), ids);
+	const rack::PlaceResult placed = rack::placeFragment(rig.chain(), f, 1, rack::PlaceIds::Fresh, false);
+	REQUIRE(placed.placed.size() == 1);
+	REQUIRE(placed.devicesRefused == 0);
+	rig.settle(12);
+	const DeviceInstanceId copy = placed.placed[0];
+	REQUIRE(copy != chainDev);
+	void* dst = re.slotAtLane(re.slotOf(copy)).storage.get();
+	REQUIRE(dst != nullptr);
+	REQUIRE(dst != src);
+	// THE COPY HAS A LANE, WITH THE DEVICE AND ITS HELD VALUE, AND ITS INNER GAIN IS MOVED BY IT: 2 + 0.25 · 0.5 · 8.
+	REQUIRE(rack::chainLaneOf(dst) != nullptr);
+	rack::RackBridge& copyInner = *rack::bridgeOf(dst);
+	const DeviceInstanceId copyGain = copyInner.deviceAtPosition(0); // the chain's only device
+	REQUIRE(copyGain != kNoInstance);
+	CHECK(Rig::resolved(copyInner.engineForTest(), copyGain, 0) == doctest::Approx(2.0f + 0.25f * 0.5f * spanOf(kGain, 0)).epsilon(1e-5));
+	// AND THE TWO LANES ARE TWO: the source's Held moves only the source's gain.
+	rack::ensureChainLane(src)->bridge()->setField(h, 0, 1.0f);
+	rig.settle(12);
+	CHECK(Rig::resolved(inner.engineForTest(), g, 0) == doctest::Approx(2.0f + 0.25f * 1.0f * spanOf(kGain, 0)).epsilon(1e-5));
+	CHECK(Rig::resolved(copyInner.engineForTest(), copyGain, 0) == doctest::Approx(2.0f + 0.25f * 0.5f * spanOf(kGain, 0)).epsilon(1e-5));
 }

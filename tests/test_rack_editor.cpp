@@ -7241,6 +7241,16 @@ TEST_CASE("Chain modulator lane in its window: nothing is built until asked, it 
 	// BUILT, THE MACROS PANE IS AS WIDE AS A LANE'S CARDS NEED, and the column stands in it (a narrower one clips a card's controls).
 	// AT THE WINDOW'S OWN HEIGHT THE LANE IS THERE AND INSIDE IT: shown, with room for its heading and a card's head and the (+), its bottom within the editor's.
 	CHECK(column->isVisible());
+	// STANDING OVER THE PANE'S GROUND: an opaque backdrop raised over the lane hid every card in the photograph while a hit test still found them.
+	{
+		int laneAt = -1, groundAt = -1;
+		for (size_t i = 0; i < editor->children().size(); ++i) {
+			laneAt = editor->children()[i] == column ? static_cast<int>(i) : laneAt;
+			groundAt = editor->children()[i] == editor->macrosBackdropForTest() ? static_cast<int>(i) : groundAt;
+		}
+		CHECK(laneAt > groundAt);
+		CHECK(groundAt >= 0);
+	}
 	MESSAGE("lane column y " << column->y() << " height " << column->height() << " editor height " << editor->height());
 	CHECK(column->height() >= ui::ModLaneColumn::kHeadHeight + 2.0f * ui::ChainColumn::kAddHeight);
 	CHECK(column->y() + column->height() <= static_cast<float>(editor->height()));
@@ -7481,4 +7491,63 @@ TEST_CASE("Chain lane route list: with a lane LFO armed, a drag on a chain devic
 	list.removeForTest(list.allRows()[0]);
 	CHECK(list.allRows().empty());
 	CHECK(editor->laneModForTest().armedLocally()); // still armed throughout
+}
+
+TEST_CASE("PHOTO: a Chain window's MACROS column, with the empty \"+ Modulator\" line and then a lane holding an LFO and a Macros 8 card (writes only under FEATHERS_LANE_SHOTS)") {
+	namespace cmp = composite;
+	const char* keep = std::getenv("FEATHERS_LANE_SHOTS");
+	if (keep == nullptr) {
+		return;
+	}
+	rack::registerChainExpandedView();
+	Fixture f;
+	rack::RackEngine lane { kAxes, hostCatalogue() };
+	lane.prepare(48000.0, 4096);
+	ContainerBodies bodies;
+	rack::Converger converger { lane, nullptr };
+	constexpr DeviceInstanceId kChain = 7;
+	rack::ChainState want(kAxes.deviceSlots, 1);
+	{
+		rack::DeviceState row;
+		row.tag = device::tagOf(cmp::kTraits.tag);
+		row.instanceId = kChain;
+		REQUIRE(want.append(0, row));
+	}
+	(void)converger.provision(want, &bodies, 0);
+	converger.converge(want, 0);
+	converger.reap();
+	CarrierHost host { f.bridge, bodies };
+	rack::ChainExpanded view { host, kChain, nullptr };
+	const int w = rack::RackEditor::kWidth;
+	const int h = rack::RackEditor::kHeight;
+	view.setBounds(0, 0, w, h);
+	rack::RackEditor* editor = view.editorForTest();
+	REQUIRE(editor != nullptr);
+	(void)editor->addDeviceByTag(fx::filter::kTraits.tag);
+	view.bridgeForTest()->drain();
+	visage::ApplicationEditor app;
+	app.setBounds(0, 0, w, h);
+	app.addChild(&view);
+	app.setWindowless(w, h);
+	if (!visage::Renderer::instance().supported()) {
+		app.removeChild(&view);
+		return;
+	}
+	const auto shoot = [&](const char* name) {
+		(void)view.updateContent();
+		view.setBounds(0, 0, w, h);
+		app.redrawAll();
+		app.drawWindow();
+		app.drawWindow();
+		const visage::Screenshot& shot = app.takeScreenshot();
+		REQUIRE(shot.width() > 0);
+		shot.save((std::string(keep) + "/" + name).c_str());
+	};
+	shoot("chain-lane-empty.png");
+	ui::ModLaneColumn* column = editor->laneColumnForTest();
+	REQUIRE(column->createForTest());
+	REQUIRE(column->column()->addDevice(mod::lfo::kTraits.tag) != kNoInstance);
+	REQUIRE(column->column()->addDevice(mod::macros::kTraits.tag) != kNoInstance);
+	shoot("chain-lane-built.png");
+	app.removeChild(&view);
 }

@@ -855,6 +855,7 @@ void RackEditor::raiseTopLayers() {
 		for (auto& arm : macroArms_) {
 			raise(arm.get());
 		}
+		raise(laneColumn_.get()); // the modulator lane under the macros, over the pane's ground
 		raise(containerRail_.get()); // each pane's toggle (QN) over its ground, and its folded strip over the cards
 		raise(macrosRail_.get());
 		raise(&tips_); // a tooltip over everything the column holds
@@ -2331,6 +2332,8 @@ visage::Bounds RackEditor::columnBackdropForTest() const noexcept {
 }
 
 visage::Frame* RackEditor::columnBackdropFrameForTest() const noexcept { return columnBackdrop_.get(); }
+
+visage::Frame* RackEditor::macrosBackdropForTest() const noexcept { return macrosBackdrop_.get(); }
 
 float RackEditor::columnNeeded(bool levels, bool door) noexcept {
 	// THE CONTAINER'S PANE HEIGHT WITHOUT ITS ROUTE LIST, as `layOutColumn` stacks it: the pad, the door row (or the toggle's own row without

@@ -634,6 +634,8 @@ public:
 	/// The lane's tick: follow the holder's handle, sync its cards, lend the armed lane device to the chain. True when something moved.
 	bool syncLane();
 	[[nodiscard]] ui::ModLaneColumn* laneColumnForTest() const noexcept { return laneColumn_.get(); }
+	/// The macros pane's ground, so a case can ask what stands over it (the lane must: an opaque ground over a card hides it and a hit test cannot tell).
+	[[nodiscard]] visage::Frame* macrosBackdropForTest() const noexcept;
 	[[nodiscard]] ui::ModState& laneModForTest() noexcept { return laneMod_; }
 
 	/// HOW MANY TIMES A MACRO HAS BEEN MARKED STALE — a count produced BY the redrawing, so a road

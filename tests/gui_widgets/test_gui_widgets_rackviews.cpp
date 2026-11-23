@@ -16,7 +16,7 @@
  */
 
 #include "fixtures.h"
-#include "mod/arp/arp_types.h"
+#include "mod/macros/macros_types.h"
 #include "plugin/ui/mod_lane_column.h"
 #include "header_preset_check.h"
 #include "menu_placement_check.h"
@@ -4612,7 +4612,7 @@ TEST_CASE("PHOTO: the Rack window in Tabs and in Pads, the chain in front runnin
 	}
 }
 
-TEST_CASE("PHOTO: the Rack window with a modulator lane holding an LFO and an Arp (writes only under FEATHERS_LANE_SHOTS)") {
+TEST_CASE("PHOTO: the Rack window with a modulator lane holding an LFO and a Macros 8 card (writes only under FEATHERS_LANE_SHOTS)") {
 	const char* keep = std::getenv("FEATHERS_LANE_SHOTS");
 	if (keep == nullptr) {
 		return;
@@ -4625,7 +4625,7 @@ TEST_CASE("PHOTO: the Rack window with a modulator lane holding an LFO and an Ar
 		if (built) {
 			REQUIRE(lane->createForTest());
 			REQUIRE(lane->column()->addDevice("LFO") != feathers::kNoInstance);
-			REQUIRE(lane->column()->addDevice(feathers::mod::arp::kTraits.tag) != feathers::kNoInstance);
+			REQUIRE(lane->column()->addDevice(feathers::mod::macros::kTraits.tag) != feathers::kNoInstance);
 		}
 		auto* editor = dynamic_cast<visage::ApplicationEditor*>(r.f.root);
 		REQUIRE(editor != nullptr);

@@ -35,6 +35,21 @@ because breaking them once produced a real defect.
 - On a shared machine, build and run only the binaries you touched while iterating, and run the full
   `ctest` once per milestone.
 
+## Who runs which tests
+Test sources are about half of every build, and a branch's tests are only meaningful on the tree it is
+merged into. So the work is split between whoever writes a branch and whoever integrates it:
+- **On a feature branch (a contributor or an agent working in a worktree):** compile what you touched;
+  run your own new or changed cases, and the one test binary they live in, with
+  `scripts/run-cases.sh --each`; run the known-bads for those cases; run `test_state_ledger` if you
+  touched a device descriptor. Nothing else: no suite lists, no long sweeps, no reruns of suites you did
+  not change.
+- **On the merged tree (the integrator):** everything else, once per batch of merged branches: the wider
+  suites, the every-control sweeps, the real-window suites, and the sanitizer run where lifetimes changed.
+- A red found on the merged tree goes back to the branch's author as a follow-up commit; a branch that
+  blocks the batch is dropped from it and handed back.
+- A handoff says what was not run and which object lifetimes changed, so the integrator knows where to
+  look. "Not run" is information, not an admission.
+
 ## Tests
 - `ctest --test-dir build --output-on-failure`. The widget suite is six binaries under `tests/gui_widgets/`
   (controls, explore, lane, dahdsr, devices, mod_ring) over one fixture library.

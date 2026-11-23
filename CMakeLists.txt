@@ -592,6 +592,7 @@ add_library(feathers-ui STATIC
 	src/plugin/ui/sklitter_card.cpp
 	src/plugin/ui/sklitter_expanded.cpp
 	src/plugin/ui/fx_lane_rail.cpp
+	src/plugin/ui/mod_lane_column.cpp
 	src/plugin/ui/generic_expanded.cpp
 	src/plugin/ui/featherverb_expanded.cpp
 	src/plugin/ui/featherverb_card.cpp

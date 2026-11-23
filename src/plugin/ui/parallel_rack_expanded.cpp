@@ -17,6 +17,7 @@
 
 #include "plugin/ui/parallel_rack_expanded.h"
 #include "plugin/ui/rack_list_view.h"
+#include "plugin/device_row.h"
 #include "plugin/ui/menu_anchor.h"
 
 #include "plugin/ui/stored_edit.h"
@@ -42,6 +43,8 @@ constexpr std::array<const char*, 10> kCaptions { "Mix", "Gain", "M1", "M2", "M3
 constexpr size_t kPerRow = 2;
 constexpr size_t kTopKnobs = 2;
 constexpr float kMacroRows = 4.0f;
+/// The least room the modulator lane under the macros is given: its heading, a card's head and the (+).
+constexpr float kLaneMinHeight = 140.0f;
 /// A KNOB CELL AT THE ENGINE RAIL'S FACE SIZE (38), not the footer's 52: four rows of macros have to fit under Mix and Gain.
 constexpr float kCellHeight = Knob::columnHeight(Knob::kEngineRailDiameter);
 /// THE MODE ROW above Mix and Gain (stage 2): one knob cell and its gap.
@@ -258,6 +261,18 @@ ParallelRackExpanded::ParallelRackExpanded(backplane::DeviceHost& host, WidgetRe
 	routeHost_ = std::make_unique<RackRouteHost>(host_, id_);
 	routes_ = std::make_unique<RouteList>(*routeHost_, macroMod_, routeHistory_, notifier);
 	addChild(routes_.get());
+	{
+		ModLaneColumn::Provider lane;
+		lane.surface = [this] { return host_.containerSurfaceOf(id_); };
+		lane.lane = [](void* surface, bool create) -> rack::InnerChain* {
+			pr::Rack* rack = pr::rackOf(surface);
+			return rack == nullptr ? nullptr : (create ? rack->ensureLane() : rack->lane());
+		};
+		lane.admit = [](const device::Descriptor& d) { return maySitInModRack(d) && belongsInModulationRack(d); };
+		laneColumn_ = std::make_unique<ModLaneColumn>(std::move(lane), registry_, macroMod_, routeHistory_, notifier);
+		addChild(laneColumn_.get());
+		laneColumn_->setNest(innerNest());
+	}
 	// THE TWO PANES' RAILS, and the frames each pane's fold hides.
 	const auto makeRail = [this](const char* label, bool macros) {
 		auto rail = std::make_unique<PaneRail>(label, macros ? std::function<float()>([] { return kColumnWidth + 2.0f * kPad; })
@@ -512,6 +527,9 @@ void ParallelRackExpanded::applyFolds() {
 			arm->setVisible(!macros);
 		}
 	}
+	if (laneColumn_ != nullptr && laneColumn_->isVisible() == macros) {
+		laneColumn_->setVisible(!macros);
+	}
 	if (inspectorChanged && !inspector) {
 		laidOutMode_ = -1.0; // the gates and the view pair are asked afresh
 		(void)showForMode();
@@ -544,9 +562,13 @@ float ParallelRackExpanded::leftColumnBottom() const {
 		bottom = std::max(bottom, Rail::kCollapsedMinimumHeight);
 	}
 	else {
-		bottom = std::max(bottom, kPaneTop + kMacroRows * (kCellHeight + kPad));
+		bottom = std::max(bottom, laneTop() + kLaneMinHeight);
 	}
 	return bottom + kPad;
+}
+
+float ParallelRackExpanded::laneTop() const {
+	return kPaneTop + kMacroRows * (kCellHeight + kPad);
 }
 
 float ParallelRackExpanded::knobY(size_t i) const {
@@ -680,6 +702,9 @@ void ParallelRackExpanded::layOut() {
 		const float listTop = leftColumnFoot().bottom() + kPad * 0.5f;
 		routes_->setBounds(kPad, listTop, kColumnWidth,
 		                   std::max(RouteList::kHeadingHeight + RouteList::kRowHeight, static_cast<float>(height()) - listTop - kPad));
+	}
+	if (laneColumn_ != nullptr) {
+		laneColumn_->setBounds(macrosLeft + kPad, laneTop(), kColumnWidth, std::max(0.0f, static_cast<float>(height()) - laneTop() - kPad));
 	}
 	// THE MODE ROW: the dropdown at the top of the left cell, the position's knob in the right one.
 	modeBox_->setBounds(kPad, kPaneTop, cell, ValueBox::kHeight);
@@ -1200,6 +1225,9 @@ bool ParallelRackExpanded::updateContent() {
 	moved = spectrum_->refresh() || moved;
 	moved = (positionBar_->isVisible() && positionBar_->refresh()) || moved;
 	moved = syncMacroSlots() || moved;
+	if (laneColumn_ != nullptr && laneColumn_->isVisible()) {
+		moved = laneColumn_->update() || moved;
+	}
 	// THE VIEW MOVED (or the chain in front): the rails are laid out again.
 	if (static_cast<int>(model_->view()) != laidOutView_ || model_->viewedChain() != laidOutViewed_) {
 		minimumSizeChanged();
@@ -1316,6 +1344,18 @@ bool ParallelRackExpanded::syncMacroSlots() {
 	return moved;
 }
 
+device::Source ParallelRackExpanded::laneSpelled(device::Source source) const {
+	// A LANE DEVICE'S OUTPUT IS ARMED HERE BY ITS OWN ID (its cards live in the lane's chain); a chain reads it as the lane's source.
+	const pr::Rack* rack = rackNow();
+	const rack::InnerChain* lane = rack != nullptr ? rack->lane() : nullptr;
+	const rack::RackBridge* bridge = lane != nullptr ? lane->bridge() : nullptr;
+	if (source.isDevice() && !source.isOuter() && !source.isExport() && !source.isLane() && bridge != nullptr
+	    && bridge->descriptorOf(source.device) != nullptr) {
+		return device::Source::laneOutput(source.device, source.index);
+	}
+	return source;
+}
+
 void ParallelRackExpanded::syncMacroArm() {
 	// **A MACRO'S ARROW ARMS THE MACRO IN EVERY CHAIN.** The lend is by the hand's arm only (`armedLocally`: the host's own arm does
 	// not count), and a rail the hand armed for something of its own is left alone.
@@ -1324,7 +1364,7 @@ void ParallelRackExpanded::syncMacroArm() {
 		ModState& state = r->rail->modState();
 		r->macroRelay.setTarget(&state);
 		if (want && (!state.armedLocally() || r->macroRelay.relayed())) {
-			(void)r->macroRelay.relay(macroMod_.source());
+			(void)r->macroRelay.relay(laneSpelled(macroMod_.source()));
 		}
 		else {
 			(void)r->macroRelay.release();
@@ -1398,6 +1438,9 @@ void ParallelRackExpanded::setPresentedOn(SurfaceLayers* host) {
 	for (auto& r : rails_) {
 		r->rail->setPresentedOn(host);
 	}
+	if (laneColumn_ != nullptr) {
+		laneColumn_->setPresentedOn(host);
+	}
 	if (pane_ != nullptr) {
 		pane_->setPresentedOn(host);
 	}
@@ -1407,6 +1450,9 @@ void ParallelRackExpanded::onInnerNestChanged() {
 	// ONE NEST FOR EVERY RAIL: the nest is the holder's, and the chains share one instance counter (gap G3).
 	for (auto& r : rails_) {
 		r->rail->setNest(innerNest());
+	}
+	if (laneColumn_ != nullptr) {
+		laneColumn_->setNest(innerNest());
 	}
 	// WHAT THE PANE HOLDS WAS STAMPED WITH THE OLD NEST: it is built again under the new one.
 	if (pane_ != nullptr) {

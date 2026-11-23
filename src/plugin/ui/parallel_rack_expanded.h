@@ -19,6 +19,7 @@
 
 #include "backplane/device_host.h"
 #include "device/subscribers.h"
+#include "plugin/ui/mod_lane_column.h"
 #include "plugin/ui/rack_route_host.h"
 #include "plugin/ui/rail.h"
 #include "plugin/ui/route_list.h"
@@ -245,6 +246,8 @@ private:
 	bool syncingFolds_ = false;
 	[[nodiscard]] float dividerY() const;
 	[[nodiscard]] float knobY(size_t i) const;
+	/// Where the modulator lane starts in the macros' pane: under the last row of macros.
+	[[nodiscard]] float laneTop() const;
 	[[nodiscard]] visage::Bounds dividerBounds() const;
 	[[nodiscard]] float railsWidth() const;
 	/// "+ Chain" — EMPTY (not drawn, not pressable) in a role mode (lead's call 2026-10-29, to be confirmed): there the
@@ -376,10 +379,19 @@ private:
 	EditHistory routeHistory_;
 	std::unique_ptr<RackRouteHost> routeHost_;
 	std::unique_ptr<RouteList> routes_;
+	/// **THE RACK'S MODULATOR LANE**, under the eight macros in their pane (stage A: beside them, not instead). Its cards arm on `macroMod_` like
+	/// the macros' arrows do, and `syncMacroArm` lends a lane source to every chain as the lane's own spelling (`Source::laneOutput`). Declared
+	/// after `macroMod_` and `routeHistory_`, which its cards watch and write through.
+	std::unique_ptr<ModLaneColumn> laneColumn_;
 	bool relayArm();
+public:
+	[[nodiscard]] ModLaneColumn* laneColumnForTest() const noexcept { return laneColumn_.get(); }
+private:
 	/// **A MACRO ARMED HERE IS ARMED IN EVERY CHAIN** (see `macroMod_`): each rail's state is borrowed for the macro's source
 	/// while the hand holds it, and put back as found when it lets go.
 	void syncMacroArm();
+	/// A lane device's output as the chains spell it, and anything else as it came (`RackRouteHost::spelledForChains` is the same rule).
+	[[nodiscard]] device::Source laneSpelled(device::Source source) const;
 	ContainerPresets presets_;
 };
 

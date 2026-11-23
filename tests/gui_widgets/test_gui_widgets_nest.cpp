@@ -30,7 +30,10 @@
 #include "composite/composite_types.h"
 #include "fx/sklitter/sklitter.h"
 #include "fx/sklitter/sklitter_types.h"
+#include "plugin/device_row.h"
+#include "plugin/device_registry.h"
 #include "plugin/ui/chain_column.h"
+#include "plugin/ui/mod_lane_column.h"
 #include "plugin/ui/parallel_rack_card.h"
 #include "plugin/ui/expanded_views.h"
 #include "plugin/ui/sklitter_expanded.h"
@@ -3296,4 +3299,93 @@ TEST_CASE("NR: the Disperser's own card draws the site chip in its head once the
 	CHECK(chip.bottom() <= ui::kCardHeadHeight);
 	card.noteCardPress(centreOf(chip), 1);
 	CHECK(pressed == 1);
+}
+
+TEST_CASE("Rack modulator lane in the window: nothing is built until asked, it offers modulators and note effects only, and a lane device armed there lights every chain, "
+          "writes a lane route by a drag, and shows in the rack's list") {
+	SiteHost h;
+	const DeviceInstanceId rackId = h.bridge.addDevice(rack::parallel::kTraits.tag);
+	REQUIRE(rackId != kNoInstance);
+	auto* rk = rack::parallel::rackOf(h.bridge.containerSurfaceOf(rackId));
+	REQUIRE(rk != nullptr);
+	while (rk->chainCount() < 2) {
+		(void)rk->addChain();
+	}
+	rack::RackBridge* chain0 = rk->chainAt(0)->bridge();
+	rack::RackBridge* chain1 = rk->chainAt(1)->bridge();
+	REQUIRE(chain0 != nullptr);
+	REQUIRE(chain1 != nullptr);
+	const DeviceInstanceId f0 = chain0->addDevice(fx::filter::kTraits.tag);
+	REQUIRE(f0 != kNoInstance);
+	ui::ModState host;
+	ui::EditHistory history;
+	ui::WidgetRegistry registry;
+	auto view = ui::makeExpandedView(h.bridge, nullptr, registry, rackId, *h.bridge.descriptorOf(rackId));
+	auto* panel = dynamic_cast<ui::ParallelRackExpanded*>(view.get());
+	REQUIRE(panel != nullptr);
+	panel->modulationBound(&host, &history);
+	panel->setBounds(0, 0, 1200, 700);
+	(void)panel->updateContent();
+	REQUIRE(panel->railCountForTest() == 2);
+
+	// OPENING THE WINDOW AND TICKING IT BUILDS NO LANE: a rack nobody puts a modulator in stays as it was, and the line says how to start one.
+	ui::ModLaneColumn* lane = panel->laneColumnForTest();
+	REQUIRE(lane != nullptr);
+	(void)panel->updateContent();
+	CHECK(rk->lane() == nullptr);
+	CHECK(lane->column() == nullptr);
+	CHECK(lane->buttonBounds().width() > 0.0f);
+	REQUIRE(lane->createForTest());
+	REQUIRE(rk->lane() != nullptr);
+	REQUIRE(lane->column() != nullptr);
+
+	// WHAT THE LANE OFFERS is what belongs in a modulation rack — the same question the synth's row asks — and nothing else, by the menu and by the add.
+	const std::vector<const device::Descriptor*> offered = lane->column()->addable();
+	size_t wanted = 0;
+	for (const device::Descriptor& d : kDevices) {
+		const bool want = maySitInModRack(d) && belongsInModulationRack(d);
+		wanted += want ? 1u : 0u;
+		const bool has = std::find(offered.begin(), offered.end(), &d) != offered.end();
+		INFO("device " << d.traits.tag);
+		CHECK(has == want);
+	}
+	CHECK(wanted > 0);
+	CHECK(offered.size() == wanted);
+	CHECK(lane->column()->addDevice(fx::filter::kTraits.tag) == kNoInstance); // an audio device is refused by every road, not only the menu
+	const DeviceInstanceId lfo = lane->column()->addDevice(mod::lfo::kTraits.tag);
+	REQUIRE(lfo != kNoInstance);
+
+	// ARMED IN THE WINDOW, the lane device is the lane's source in every chain.
+	const backplane::Source armed = backplane::Source::output(lfo, 0);
+	const backplane::Source asChains = backplane::Source::laneOutput(lfo, 0);
+	const auto cutoff = static_cast<size_t>(fx::filter::Param::Cutoff);
+	ui::DeviceControl in0 { *chain0, f0, fx::filter::kDescriptor, cutoff, &panel->railForTest(0).modForTest(), nullptr };
+	CHECK_FALSE(in0.display().routable);
+	panel->macroModForTest().focus(armed);
+	panel->macroModForTest().arm(true);
+	(void)panel->relayArmForTest(); // the host exports no lane device, so there is no glow out the back to assert
+	for (size_t c = 0; c < 2; ++c) {
+		CHECK(panel->railForTest(c).modForTest().armedLocally());
+		CHECK(panel->railForTest(c).modForTest().source() == asChains);
+	}
+	CHECK(in0.display().routable);
+	// A DRAG WRITES THE LANE ROUTE IN THE CHAIN THE CONTROL IS IN, and in no other.
+	const backplane::Destination dest = backplane::Destination::control(f0, cutoff);
+	in0.setAmount(0.4f);
+	CHECK(chain0->routeAmount(asChains, dest) == doctest::Approx(0.4f));
+	CHECK(chain1->routeAmount(asChains, dest) == 0.0f);
+	// THE RACK'S LIST SHOWS IT, edits it through the chain, and removes it.
+	(void)panel->updateContent();
+	ui::RouteList& list = panel->routeListForTest();
+	const std::vector<ui::RouteList::Row> rows = list.allRows();
+	REQUIRE(rows.size() == 1);
+	CHECK(rows[0].destination == dest);
+	list.writeForTest(rows[0], 0.25f);
+	CHECK(chain0->routeAmount(asChains, dest) == doctest::Approx(0.25f));
+	list.removeForTest(rows[0]);
+	CHECK(chain0->routeAmount(asChains, dest) == 0.0f);
+	// LET GO: the chains are put back.
+	panel->macroModForTest().arm(false);
+	(void)panel->relayArmForTest();
+	CHECK_FALSE(panel->railForTest(0).modForTest().armedLocally());
 }

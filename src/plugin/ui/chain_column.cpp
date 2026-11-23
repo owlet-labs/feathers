@@ -781,7 +781,7 @@ std::vector<const device::Descriptor*> ChainColumn::addable() const {
 	// its catalogue from whoever holds it and may know fewer devices than this process does.
 	std::vector<const device::Descriptor*> out;
 	for (const device::Descriptor& d : kDevices) {
-		if (bridge_.descriptorFor(d.traits.tag) != nullptr) {
+		if (bridge_.descriptorFor(d.traits.tag) != nullptr && (admit_ == nullptr || admit_(d))) {
 			out.push_back(&d);
 		}
 	}
@@ -813,6 +813,9 @@ DeviceInstanceId ChainColumn::addDevice(const char* tag, DeviceInstanceId before
 	// both the (+) and the card menu take. A guard only in `showAddMenu` would be a guard on one of the
 	// two roads, which is how a bound becomes a suggestion.
 	const device::Descriptor* wanted = bridge_.descriptorFor(tag);
+	if (wanted != nullptr && admit_ != nullptr && !admit_(*wanted)) {
+		return kNoInstance; // this column's chain does not take it, by any road
+	}
 	if (wanted != nullptr && wouldNest(*wanted) && nestingFull()) {
 		if (notifier_ != nullptr) {
 			notifier_->say(kNestingFull);

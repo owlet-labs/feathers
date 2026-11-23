@@ -78,11 +78,23 @@ if(FEATHERS_USE_CCACHE AND FEATHERS_CCACHE)
 	# Windows has no `env`, so the wrapper is UNIX-only and elsewhere the launcher is ccache alone.
 	set(_feathers_ccache_launcher ${FEATHERS_CCACHE})
 	find_program(FEATHERS_ENV_PROGRAM env)
-	if(UNIX AND FEATHERS_ENV_PROGRAM AND DEFINED ENV{HOME})
+	if(UNIX AND FEATHERS_ENV_PROGRAM)
+		# The cache directory is the main checkout's `.ccache` (the git common dir's parent: one absolute path for it and every worktree) and
+		# the base dir is THIS tree's root, so in-tree paths hash the same at any depth. Equal to scripts/env.sh, which says what a clean and a fresh
+		# clone do to the cache and how the fetched dependencies hash between the main checkout and a worktree.
+		execute_process(COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" rev-parse --path-format=absolute --git-common-dir
+			OUTPUT_VARIABLE _feathers_git_common OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE _feathers_git_rc)
+		if(_feathers_git_rc EQUAL 0 AND _feathers_git_common)
+			get_filename_component(_feathers_ccache_main "${_feathers_git_common}/.." ABSOLUTE)
+		else()
+			set(_feathers_ccache_main "${CMAKE_CURRENT_SOURCE_DIR}")
+		endif()
 		set(_feathers_ccache_launcher
 			${FEATHERS_ENV_PROGRAM}
+			CCACHE_DIR=${_feathers_ccache_main}/.ccache
 			CCACHE_MAXSIZE=25G
-			CCACHE_BASEDIR=$ENV{HOME}
+			CCACHE_BASEDIR=${CMAKE_CURRENT_SOURCE_DIR}
+			CCACHE_NOHASHDIR=1
 			CCACHE_COMPILERCHECK=content
 			${FEATHERS_CCACHE})
 	endif()

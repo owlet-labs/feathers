@@ -1635,6 +1635,8 @@ public:
 	/// says otherwise. Exposed because a claim about a VALUE cannot be read back out of a rendered
 	/// buffer — CLAUDE.md's rule, which cost two sessions independently before it was written down.
 	float resolvedFieldForTest(size_t slot, size_t control) const;
+	/// HOW MANY TIMES THE INPUT PLAN HAS BEEN REBUILT (every cell pointer a route resolved is re-resolved at one). Test-only.
+	[[nodiscard]] uint64_t inputRebuildsForTest() const noexcept { return inputRebuilds_; }
 	/// The right ear of `resolvedFieldForTest` — the left for a control no stereo route reaches. Test-only.
 	float resolvedFieldRForTest(size_t slot, size_t control) const;
 	/// TEST ONLY: control `control`'s per-sample window for `voice` in `slot` (flat flag last), or nullptr.
@@ -1951,6 +1953,7 @@ private:
 	/// MOVES AT EVERY REBUILD OF THE INPUTS — what a slot's resolve stamp compares (`Slot::resolvedRoutes`). Starts at 1 so a
 	/// slot that has never been resolved (stamp 0) cannot match it.
 	uint64_t routesSerial_ = 1;
+	uint64_t inputRebuilds_ = 0;
 	int tickPhase_ = -1; // see `setTickPhase`
 	/// WHERE `processStereo` STANDS INSIDE THE CONTROL TICK, across host blocks — the standalone rack's own tick grid.
 	int hostTickPhase_ = 0;

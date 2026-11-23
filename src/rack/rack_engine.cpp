@@ -2452,6 +2452,7 @@ backplane::DeviceView RackEngine::devices() const noexcept {
 }
 
 void RackEngine::rebuildInputs() noexcept {
+	++inputRebuilds_;
 	// **EVERY NODE'S INPUTS, FROM THE ROUTES BY IDENTITY — the whole plan, rebuilt at the drain
 	// (kill-lanes §2.4b).** Two passes over the routes and no allocation: count what reaches each
 	// control, lay the ranges out end to end, then fill. A route whose ends this engine cannot place —

@@ -23,6 +23,7 @@
 
 #include "backplane/axes.h"
 #include "plugin/device_registry.h"
+#include "mod/lfo/lfo_types.h"
 #include "mod/samplehold/samplehold_types.h"
 #include "rack/parallel_rack.h"
 #include "rack/rack_device.h"
@@ -446,6 +447,33 @@ TEST_CASE("lane: a source of the host OUTSIDE the rack moves a lane device's con
 	(void)rig.runConstant(1.0f);
 	CHECK(rig.laneValue(held) == doctest::Approx(0.0f + 0.5f * 0.5f * spanOf(kHeld, 0)).epsilon(1e-6));
 	CHECK(rig.chainValue(gain) == doctest::Approx(1.0f + 0.25f * 0.5f * spanOf(kGain, 0)).epsilon(1e-6));
+}
+
+TEST_CASE("lane: a lane device removed with nothing added in its place leaves the chain reading the base, not the dead device's last value, and a device added later is routable") {
+	Rig rig;
+	const DeviceInstanceId gain = rig.seatChain(kGain, 2.0f);
+	const DeviceInstanceId first = rig.seatLane(kHeld, 0.5f);
+	const DeviceInstanceId keep = rig.seatLane(kHeld, 0.25f); // a second device stays, so the lane's engine is not emptied
+	rig.chain().setRouteAmount(backplane::Source::laneOutput(first, 0), backplane::Destination::control(gain, 0), 0.25f);
+	rig.settle();
+	(void)rig.runConstant(1.0f);
+	REQUIRE(rig.chainValue(gain) == doctest::Approx(3.0f).epsilon(1e-6));
+	// THE DEVICE GOES AND NOTHING ELSE CHANGES IN THE CHAIN: the route it fed still stands in the chain's table, and must read nothing now.
+	const uint64_t before = rig.rack().chainAt(0)->engine().inputRebuildsForTest();
+	rig.lane().removeDevice(first);
+	rig.settle();
+	(void)rig.runConstant(1.0f);
+	CHECK(rig.chainValue(gain) == doctest::Approx(2.0f).epsilon(1e-6));
+	// AND THE CHAIN RE-RESOLVED WHAT IT READS: the cell pointer it held into the lane died with the device, so its plan was rebuilt (this is what the
+	// readers' re-hand on a structure change buys, and nothing else in this chain moved).
+	CHECK(rig.rack().chainAt(0)->engine().inputRebuildsForTest() > before);
+	// A SECOND DEVICE ADDED AFTER THE CHAIN RESOLVED is routable, and the first one's route is still nothing.
+	const DeviceInstanceId third = rig.seatLane(kHeld, 1.0f);
+	rig.chain().setRouteAmount(backplane::Source::laneOutput(third, 0), backplane::Destination::control(gain, 0), 0.125f);
+	rig.settle();
+	(void)rig.runConstant(1.0f);
+	CHECK(rig.chainValue(gain) == doctest::Approx(2.0f + 0.125f * 1.0f * spanOf(kGain, 0)).epsilon(1e-6));
+	(void)keep;
 }
 
 TEST_CASE("lane: a removed lane device's routes die with its id; a device added after it in the same slot inherits nothing") {
@@ -895,4 +923,91 @@ TEST_CASE("chain lane: the lane rides the chain's document only while it holds a
 	REQUIRE(c.load(plain));
 	CHECK(c.lane().chainLength() == 0);
 	CHECK(c.chain().descriptorOf(gain) != nullptr);
+}
+
+//------------------------------------------------------------------------------------------------//
+// WHAT A DEVICE HEARS: THE LANE'S STAIR AGAINST THE CHAIN'S OWN                                     //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+/// THE RUNS OF EQUAL SAMPLES in a stretch of output: the lengths of the plateaus a stair leaves, and the largest jump between two of them.
+struct Stair {
+	std::vector<size_t> plateaus;
+	float biggestJump = 0.0f;
+};
+Stair stairOf(const std::vector<float>& x, size_t from) {
+	Stair out;
+	size_t run = 1;
+	for (size_t i = from + 1; i < x.size(); ++i) {
+		if (x[i] == x[i - 1]) {
+			++run;
+		}
+		else {
+			out.plateaus.push_back(run);
+			run = 1;
+			out.biggestJump = std::max(out.biggestJump, std::fabs(x[i] - x[i - 1]));
+		}
+	}
+	return out;
+}
+size_t medianOf(std::vector<size_t> v) {
+	if (v.empty()) {
+		return 0;
+	}
+	std::sort(v.begin(), v.end());
+	return v[v.size() / 2];
+}
+
+/// THE LFO RUNNING WITHOUT A KEY, FAST ENOUGH TO SHOW A STAIR: Free mode, 8 Hz.
+template <class Chain>
+void freeRun(Chain& c, DeviceInstanceId lfo) {
+	c.setField(lfo, static_cast<size_t>(mod::lfo::Param::Mode), 3.0f);
+	c.setField(lfo, static_cast<size_t>(mod::lfo::Param::TimeScale), 3.0f);
+}
+
+/// A CONSTANT INPUT THROUGH A GAIN WHOSE CONTROL AN LFO MOVES, rendered in blocks of `block` frames: the output IS the control, sample by sample.
+/// `inLane`: the LFO stands in the rack's lane; else it stands first in the chain beside the gain.
+std::vector<float> renderLfoOnGain(size_t block, bool inLane, int blocks) {
+	Rig rig;
+	const DeviceInstanceId gain = rig.seatChain(kGain, 1.0f);
+	if (inLane) {
+		const DeviceInstanceId lfo = rig.lane().addDevice(mod::lfo::kTraits.tag);
+		freeRun(rig.lane(), lfo);
+		rig.chain().setRouteAmount(backplane::Source::laneOutput(lfo, 0), backplane::Destination::control(gain, 0), 0.1f);
+	}
+	else {
+		const DeviceInstanceId lfo = rig.chain().addDeviceBefore(gain, mod::lfo::kTraits.tag);
+		freeRun(rig.chain(), lfo);
+		rig.chain().setRouteAmount(backplane::Source::output(lfo, 0), backplane::Destination::control(gain, 0), 0.1f);
+	}
+	rig.settle();
+	std::vector<float> all;
+	for (int b = 0; b < blocks; ++b) {
+		const std::vector<float> out = rig.run(std::vector<float>(block, 1.0f));
+		all.insert(all.end(), out.begin(), out.end());
+	}
+	return all;
+}
+
+} // namespace
+
+TEST_CASE("lane tick: a chain device hears a lane LFO as a stair as long as the rack's chunk, and the same LFO inside the chain as a stair of one control tick (MEASURED)") {
+	for (const size_t block : { size_t { 256 }, size_t { 1024 } }) {
+		CAPTURE(block);
+		const Stair lane = stairOf(renderLfoOnGain(block, true, 40), 4 * block);
+		const Stair inner = stairOf(renderLfoOnGain(block, false, 40), 4 * block);
+		REQUIRE(lane.plateaus.size() > 8);
+		REQUIRE(inner.plateaus.size() > 8);
+		const size_t laneMedian = medianOf(lane.plateaus);
+		const size_t innerMedian = medianOf(inner.plateaus);
+		MESSAGE("block " << block << ": lane plateau " << laneMedian << " samples (" << 1000.0 * static_cast<double>(laneMedian) / kRate << " ms), biggest jump "
+		                 << lane.biggestJump << " of the gain's range 8; inside the chain " << innerMedian << " samples ("
+		                 << 1000.0 * static_cast<double>(innerMedian) / kRate << " ms), biggest jump " << inner.biggestJump);
+		// THE LANE UPDATES ONCE PER RACK CHUNK (the host's block here): a plateau is the block; the chain's own LFO moves on the control tick (64 samples).
+		CHECK(laneMedian == block);
+		CHECK(innerMedian <= 64);
+		// AND THE JUMP between two plateaus is that many times larger for the lane, since the same LFO moves the same amount per second.
+		CHECK(lane.biggestJump > inner.biggestJump);
+	}
 }

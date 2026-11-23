@@ -48,6 +48,7 @@
 #include "plugin/ui/twinfield_card.h"
 #include "plugin/ui/source_arm.h"
 #include "plugin/device_registry.h"
+#include "plugin/device_row.h"
 #include "plugin/ui/filter_card.h"
 #include "plugin/ui/mod_route_menu.h"
 #include "plugin/ui/shaper_card.h"
@@ -7191,4 +7192,80 @@ TEST_CASE("route list: in the Chain editor, a nested rack's macro armed as the r
 	CHECK(chain0.routeAmount(macro, dest) == doctest::Approx(0.25f));
 	list.removeForTest(rows[0]);
 	CHECK(chain0.routeAmount(macro, dest) == 0.0f);
+}
+
+TEST_CASE("Chain modulator lane in its window: nothing is built until asked, it offers modulators only (a note effect has no road in a Chain), and a lane device armed there "
+          "reaches the chain's devices as the lane's source") {
+	namespace cmp = composite;
+	rack::registerChainExpandedView();
+	Fixture f;
+	rack::RackEngine lane { kAxes, hostCatalogue() };
+	lane.prepare(48000.0, 4096);
+	ContainerBodies bodies;
+	rack::Converger converger { lane, nullptr };
+	constexpr DeviceInstanceId kChain = 7;
+	rack::ChainState want(kAxes.deviceSlots, 1);
+	{
+		rack::DeviceState row;
+		row.tag = device::tagOf(cmp::kTraits.tag);
+		row.instanceId = kChain;
+		REQUIRE(want.append(0, row));
+	}
+	(void)converger.provision(want, &bodies, 0);
+	converger.converge(want, 0);
+	converger.reap();
+	void* const instance = bodies.surfaceOf(kChain);
+	REQUIRE(instance != nullptr);
+
+	CarrierHost host { f.bridge, bodies };
+	rack::ChainExpanded view { host, kChain, nullptr };
+	view.setBounds(0, 0, rack::RackEditor::kWidth, rack::RackEditor::kHeight);
+	REQUIRE(view.liveForTest());
+	rack::RackEditor* editor = view.editorForTest();
+	REQUIRE(editor != nullptr);
+	ui::ModLaneColumn* column = editor->laneColumnForTest();
+	REQUIRE(column != nullptr);
+	const DeviceInstanceId inner = editor->addDeviceByTag(fx::filter::kTraits.tag);
+	REQUIRE(inner != kNoInstance);
+	view.bridgeForTest()->drain();
+
+	// OPENING AND TICKING BUILDS NO LANE.
+	(void)view.updateContent();
+	(void)editor->syncLane();
+	CHECK(rack::chainLaneOf(instance) == nullptr);
+	CHECK(column->column() == nullptr);
+	REQUIRE(column->createForTest());
+	REQUIRE(rack::chainLaneOf(instance) != nullptr);
+	REQUIRE(column->column() != nullptr);
+
+	// A CHAIN'S LANE OFFERS MODULATORS, NOT NOTE EFFECTS: the Chain has no note road, so an Arp there would be a dead card.
+	const std::vector<const device::Descriptor*> offered = column->column()->addable();
+	REQUIRE_FALSE(offered.empty());
+	for (const device::Descriptor* d : offered) {
+		INFO("offered " << d->traits.tag);
+		CHECK(maySitInModRack(*d));
+		CHECK(isTaggedModulator(*d));
+	}
+	CHECK(column->column()->addDevice(mod::arp::kTraits.tag) == kNoInstance);
+	CHECK(column->column()->addDevice(fx::owltt::kTraits.tag) == kNoInstance);
+	const DeviceInstanceId lfo = column->column()->addDevice(mod::lfo::kTraits.tag);
+	REQUIRE(lfo != kNoInstance);
+
+	// ARMED IN THE LANE'S CARDS, THE LFO IS THE LANE'S SOURCE TO THE CHAIN, and a drag on a chain control writes the lane route in the chain's table.
+	const auto cutoff = static_cast<size_t>(fx::filter::Param::Cutoff);
+	ui::DeviceControl in { *view.bridgeForTest(), inner, fx::filter::kDescriptor, cutoff, &view.modForTest(), nullptr };
+	CHECK_FALSE(in.display().routable);
+	editor->laneModForTest().focus(backplane::Source::output(lfo, 0));
+	editor->laneModForTest().arm(true);
+	(void)editor->syncLane();
+	CHECK(view.modForTest().armedLocally());
+	CHECK(view.modForTest().source() == backplane::Source::laneOutput(lfo, 0));
+	CHECK(in.display().routable);
+	in.setAmount(0.4f);
+	const backplane::Destination dest = backplane::Destination::control(inner, cutoff);
+	CHECK(view.bridgeForTest()->routeAmount(backplane::Source::laneOutput(lfo, 0), dest) == doctest::Approx(0.4f));
+	// LET GO: the chain is put back as found.
+	editor->laneModForTest().arm(false);
+	(void)editor->syncLane();
+	CHECK_FALSE(view.modForTest().armedLocally());
 }

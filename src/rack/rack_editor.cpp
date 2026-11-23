@@ -649,6 +649,10 @@ bool RackEditor::syncCanvas() {
 
 void RackEditor::setOuterLayers(ui::SurfaceLayers* outer) {
 	surfaces_->setOuterLayers(outer);
+	outerLayers_ = outer;
+	if (laneColumn_ != nullptr) {
+		laneColumn_->setPresentedOn(outer);
+	}
 	selection_->setEscapeStack(&surfaces_->escapeStack()); // a nested chain's entry goes on the outermost stack
 	if (postSelection_ != nullptr) {
 		postSelection_->setEscapeStack(&surfaces_->escapeStack());
@@ -659,11 +663,56 @@ void RackEditor::setOuterLayers(ui::SurfaceLayers* outer) {
 	resized();
 }
 
+void RackEditor::setLane(ui::ModLaneColumn::Provider provider) {
+	if (laneColumn_ != nullptr) {
+		removeChild(laneColumn_.get());
+		laneColumn_.reset();
+	}
+	(void)laneRelay_.release();
+	if (provider.lane == nullptr) {
+		return;
+	}
+	laneColumn_ = std::make_unique<ui::ModLaneColumn>(std::move(provider), registry_, laneMod_, history_, notify_.get());
+	laneColumn_->setNest(nest_);
+	laneColumn_->setPresentedOn(outerLayers_);
+	addChild(laneColumn_.get());
+	showColumn();
+	resized();
+}
+
+bool RackEditor::syncLane() {
+	if (laneColumn_ == nullptr) {
+		return false;
+	}
+	bool moved = laneColumn_->update();
+	// A LANE DEVICE ARMED IN THE LANE'S CARDS IS THE LANE'S SOURCE TO THE CHAIN: lent to the chain's state while the hand holds it, put back when it
+	// lets go; a source the hand armed in the chain itself is left alone.
+	laneRelay_.setTarget(&mod_);
+	device::Source want = device::Source::nobody();
+	const rack::RackBridge* lane = laneColumn_->bridge();
+	if (laneMod_.armedLocally() && lane != nullptr) {
+		const device::Source s = laneMod_.source();
+		if (s.isDevice() && !s.isOuter() && !s.isExport() && lane->descriptorOf(s.device) != nullptr) {
+			want = device::Source::laneOutput(s.device, s.index);
+		}
+	}
+	if (want != device::Source::nobody() && (!mod_.armedLocally() || laneRelay_.relayed())) {
+		moved = laneRelay_.relay(want) || moved;
+	}
+	else {
+		moved = laneRelay_.release() || moved;
+	}
+	return moved;
+}
+
 void RackEditor::setNest(ui::DeviceNest nest) {
 	if (nest == nest_) {
 		return;
 	}
 	nest_ = nest;
+	if (laneColumn_ != nullptr) {
+		laneColumn_->setNest(nest);
+	}
 	// **THE CARDS ARE RE-STAMPED RATHER THAN REBUILT.** A nest is not a reason to destroy a card — it
 	// changes only what colour the head wears and what key a panel this card opens is filed under. A
 	// rebuild here would also drop a live press, which `syncCards` goes to some trouble not to do.
@@ -2372,6 +2421,14 @@ float RackEditor::layOutColumn(float top) {
 			                         kMacroCellWidth - kMacroKnobWidth - kColumnGap, SourceArm::kHeight);
 		}
 	}
+	// THE MODULATOR LANE under the macros, the pane's width, whatever height is left; a pane too short for a card's head and the (+) shows none.
+	if (laneColumn_ != nullptr) {
+		const float laneTopY = my + static_cast<float>((8 + kMacroColumns - 1) / kMacroColumns) * (kMacroKnobHeight + kColumnGap) + kColumnGap;
+		const float room = static_cast<float>(height()) - laneTopY - kPad;
+		const bool fits = !macrosFolded && room >= ui::ModLaneColumn::kHeadHeight + ui::ChainColumn::kAddHeight * 2.0f;
+		laneColumn_->setBounds(mx0, laneTopY, kMacroColumnWidth, fits ? room : 0.0f);
+		laneColumn_->setVisible(fits);
+	}
 	return listTop;
 }
 
@@ -2636,6 +2693,9 @@ void RackEditor::showColumn() {
 	}
 	for (auto& a : macroArms_) {
 		show(a.get(), macros);
+	}
+	if (laneColumn_ != nullptr) {
+		show(laneColumn_.get(), macros && laneColumn_->height() > 0.0f);
 	}
 }
 

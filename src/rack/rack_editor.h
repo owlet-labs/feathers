@@ -33,7 +33,9 @@
 #include "plugin/ui/lane_selection.h"
 #include "plugin/ui/libra_door.h"
 #include "plugin/ui/macro_polarity.h"
+#include "plugin/ui/arm_relay.h"
 #include "plugin/ui/macro_slot.h"
+#include "plugin/ui/mod_lane_column.h"
 #include "plugin/ui/mod_state.h"
 #include "plugin/ui/notify_tray.h"
 #include "plugin/ui/rail.h"
@@ -624,6 +626,13 @@ public:
 	/// on the beat like the macros, so a load moves the partition and folds the band as saved. Returns
 	/// whether anything moved.
 	bool syncCanvas();
+	/// **GIVE THIS EDITOR A MODULATOR LANE** — a Chain's window: the holder says where the lane is (`ModLaneColumn::Provider`). Without it the
+	/// editor has none (the standalone rack, a lane that is not a Chain's).
+	void setLane(ui::ModLaneColumn::Provider provider);
+	/// The lane's tick: follow the holder's handle, sync its cards, lend the armed lane device to the chain. True when something moved.
+	bool syncLane();
+	[[nodiscard]] ui::ModLaneColumn* laneColumnForTest() const noexcept { return laneColumn_.get(); }
+	[[nodiscard]] ui::ModState& laneModForTest() noexcept { return laneMod_; }
 
 	/// HOW MANY TIMES A MACRO HAS BEEN MARKED STALE — a count produced BY the redrawing, so a road
 	/// that quietly stops redrawing cannot look like one that had nothing to do. `Gui::notify()`
@@ -810,6 +819,12 @@ private:
 	/// Place the macro column (and the door, Mix and Gain) from `top`; returns the y its last row ends at.
 	float layOutColumn(float top);
 	std::unique_ptr<ui::RouteList> routes_;
+	/// **THE CHAIN'S MODULATOR LANE** (`setLane`), under the macros. Its cards arm on `laneMod_`, and `syncLane` lends a lane device to `mod_` as the lane's
+	/// source (`Source::laneOutput`) so every control in the chain reads it. Declared after what its cards watch and write through.
+	ui::SurfaceLayers* outerLayers_ = nullptr;
+	ui::ModState laneMod_;
+	ui::BorrowedArmRelay laneRelay_;
+	std::unique_ptr<ui::ModLaneColumn> laneColumn_;
 	/// THE TWO PANES' RAILS (backlog QN): each one's toggle and heading when open, the whole strip when closed. The container's is first.
 	std::unique_ptr<ui::Rail> containerRail_;
 	std::unique_ptr<ui::Rail> macrosRail_;

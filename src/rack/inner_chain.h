@@ -229,6 +229,11 @@ public:
 	/// latency per block already, `LoopInsert::latency`). AUDIO THREAD.
 	void beginHostBlock();
 	void endHostBlock();
+	/// **ONE BLOCK OF THE MODULATORS ALONE** — a holder whose chain carries no audio (a container's modulator lane): the pending edits
+	/// are adopted, the engine runs one block of `frames` with nothing to run but modulators (and the devices they move), and the
+	/// mirror the editor reads is published. No buffers are touched. It costs what the modulators cost: an engine holding nothing
+	/// is not asked at all, by the holder. AUDIO THREAD; allocates nothing.
+	void tickModulatorsOnly(int frames);
 	/// THE LATENCY TAKEN AT `beginHostBlock`.
 	[[nodiscard]] uint32_t hostBlockLatency() const noexcept { return hostLatency_; }
 

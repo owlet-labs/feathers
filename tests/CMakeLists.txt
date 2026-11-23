@@ -2178,6 +2178,11 @@ add_test(NAME fx-spectral COMMAND test_fx_spectral)
 # THE RACK (backlog NO, stage 1): parallel chains summed through level, mute and solo, then Mix and Gain — every
 # claim a value, against probes whose gain and latency are their controls; latency against the Flanger; per voice
 # through Feathers' lane.
+add_executable(test_rack_lane test_rack_lane.cpp)
+target_link_libraries(test_rack_lane PRIVATE feathers-gui-bridge feathers-synth feathers-rack feathers-warnings)
+target_include_directories(test_rack_lane PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME rack-lane COMMAND test_rack_lane)
+
 add_executable(test_parallel_rack test_parallel_rack.cpp)
 target_link_libraries(test_parallel_rack PRIVATE feathers-gui-bridge feathers-synth feathers-rack feathers-warnings)
 target_include_directories(test_parallel_rack PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)

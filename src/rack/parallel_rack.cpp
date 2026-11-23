@@ -313,11 +313,66 @@ void Rack::reap() {
 	std::erase_if(retired_, [&](const Retired& r) { return r.serial <= adopted; });
 }
 
-device::OuterGate Rack::chainGate() const {
+device::OuterGate Rack::baseGate() const {
 	device::OuterGate gate = outerGate_;
 	gate.perVoiceUnavailable = kPolyInsideRack;
 	gate.setOwnField = nullptr; // the rack's own controls are the rack's to mirror, not its chains'
 	return gate;
+}
+
+device::OuterGate Rack::chainGate() const {
+	device::OuterGate gate = baseGate();
+	if (lane_ != nullptr) {
+		// A CHAIN ASKS "IS THIS OUTER SOURCE UPSTREAM OF ME?" OF THE RACK FIRST: a lane source is the rack's own and always is; every other
+		// outer source is the host's to answer, exactly as before. Only a rack that HAS a lane stands between the chain and its host.
+		gate.host = this;
+		gate.upstream = &Rack::laneGateUpstream;
+	}
+	return gate;
+}
+
+bool Rack::laneGateUpstream(const void* host, DeviceInstanceId self, backplane::Source s) {
+	const Rack& r = *static_cast<const Rack*>(host);
+	if (s.isLane() && !s.isOuter()) {
+		return r.laneHolds(s.device);
+	}
+	return r.outerGate_.upstream != nullptr && r.outerGate_.upstream(r.outerGate_.host, self, s);
+}
+
+InnerChain* Rack::ensureLane() {
+	if (lane_ != nullptr) {
+		return lane_.get();
+	}
+	auto lane = std::make_unique<InnerChain>(kRackAxes, &ids_); // the rack's own id counter: a lane device's id is never a chain device's
+	lane->setVoices(0);
+	lane->setOuterGate(baseGate());
+	if (adopted_) {
+		lane->adopt(catalogue_);
+	}
+	if (sampleRate_ > 0.0) {
+		lane->prepare(sampleRate_, maxFrames_);
+	}
+	for (size_t n = 0; n < composite::kMacroCount; ++n) {
+		lane->engine().setMacro(n, macros_[n]); // the built-in macros reach the lane's devices as they reach a chain's
+		if (!chains_.empty() && chains_.front()->chain.bridge() != nullptr && lane->bridge() != nullptr) {
+			lane->bridge()->setMacroBipolar(n, chains_.front()->chain.bridge()->macroBipolar(n));
+		}
+	}
+	lane_ = std::move(lane);
+	laneLive_.store(lane_.get(), std::memory_order_release);
+	// FROM NOW A CHAIN'S GATE ANSWERS THE LANE'S SOURCES (`chainGate`): every chain is handed the new one.
+	for (auto& branch : chains_) {
+		branch->chain.setOuterGate(chainGate());
+	}
+	return lane_.get();
+}
+
+bool Rack::laneHolds(DeviceInstanceId id) const noexcept {
+	return lane_ != nullptr && lane_->bridge() != nullptr && lane_->bridge()->descriptorOf(id) != nullptr;
+}
+
+bool Rack::laneHoldsDevices() const noexcept {
+	return lane_ != nullptr && lane_->bridge() != nullptr && lane_->bridge()->chainLength() > 0;
 }
 
 uint8_t Rack::freeSlot(uint8_t wanted) const noexcept {
@@ -462,6 +517,9 @@ bool Rack::macroBipolar(size_t macro) const {
 
 void Rack::setMacroBipolar(size_t macro, bool bipolar) {
 	bool moved = false;
+	if (lane_ != nullptr && lane_->bridge() != nullptr) {
+		lane_->bridge()->setMacroBipolar(macro, bipolar); // the lane's devices read a macro in the polarity the chains do
+	}
 	for (auto& b : chains_) {
 		if (b->chain.bridge() != nullptr) {
 			moved = moved || b->chain.bridge()->macroBipolar(macro) != bipolar;
@@ -743,6 +801,9 @@ void Rack::adopt(const device::Catalogue& catalogue) {
 		branch->chain.bridge()->setOwnerExports(&exports_);
 		branch->chain.setHostSlots(linkFor(*branch));
 	}
+	if (lane_ != nullptr) {
+		lane_->adopt(catalogue_);
+	}
 	// **A FRESH RACK HOLDS ONE EMPTY CHAIN, WHICH IS THE IDENTITY** — an empty chain is the dry path, so one of
 	// them sums to the input. Two would sum to +6 dB. A body loaded next replaces it.
 	if (chains_.empty()) {
@@ -772,6 +833,9 @@ void Rack::prepare(double sampleRate, int maxFrames) {
 	owedCount_ = 0;
 	sampleRate_ = sampleRate;
 	maxFrames_ = maxFrames;
+	if (lane_ != nullptr) {
+		lane_->prepare(sampleRate, maxFrames);
+	}
 	reap();
 	const auto scratch = static_cast<size_t>(device::scratchFrames(maxFrames));
 	for (std::vector<float>* v : { &inL_, &inR_, &workL_, &workR_, &sumL_, &sumR_, &serL_, &serR_, &bypL_, &bypR_ }) {
@@ -848,6 +912,9 @@ void Rack::reset() {
 		p.remaining = 0;
 		p.quiet = UINT32_MAX;
 	}
+	if (laneRunning_ != nullptr) {
+		laneRunning_->reset(); // the lane's modulators start over, as the chains' devices do
+	}
 	if (const Lineup* live = live_.load(std::memory_order_acquire); live != nullptr) {
 		for (Branch* b : live->branches) {
 			b->chain.reset();
@@ -888,6 +955,9 @@ void Rack::setOuterGate(const device::OuterGate& gate) {
 	else if (newHolder) {
 		markMirrorDue();
 	}
+	if (lane_ != nullptr) {
+		lane_->setOuterGate(baseGate());
+	}
 	for (auto& branch : chains_) {
 		branch->chain.setOuterGate(chainGate());
 	}
@@ -918,6 +988,9 @@ device::RouteDrop Rack::service() {
 }
 
 InnerChain* Rack::holding(DeviceInstanceId id) const noexcept {
+	if (laneHolds(id)) {
+		return lane_.get();
+	}
 	for (const auto& branch : chains_) {
 		const RackBridge* bridge = branch->chain.bridge();
 		if (bridge != nullptr && bridge->descriptorOf(id) != nullptr) {
@@ -939,9 +1012,19 @@ InnerChain* Rack::holding(DeviceInstanceId id) const noexcept {
 //------------------------------------------------------------------------------------------------//
 
 bool Rack::saveState(const device::ByteSink& sink) const {
+	// THE LANE IS WRITTEN ONLY WHILE IT HOLDS A DEVICE (version 4): a rack without one saves exactly the bytes it always did.
+	const bool laneHeld = laneHoldsDevices();
 	put(sink, kBodyMagic);
-	put(sink, kBodyVersion);
+	put(sink, laneHeld ? kBodyVersionLane : kBodyVersion);
 	put(sink, static_cast<uint32_t>(chains_.size()));
+	if (laneHeld) {
+		std::vector<uint8_t> laneBody;
+		if (!lane_->saveState(vectorSink(&laneBody))) {
+			return false;
+		}
+		put(sink, static_cast<uint32_t>(laneBody.size()));
+		sink(laneBody.data(), laneBody.size());
+	}
 	for (const auto& branch : chains_) {
 		put(sink, branch->id);
 		struct Field {
@@ -1032,11 +1115,30 @@ bool Rack::readBody(const uint8_t* data, size_t bytes, bool provision) {
 	uint32_t magic = 0;
 	uint16_t version = 0;
 	uint32_t count = 0;
-	if (!in.get(magic) || magic != kBodyMagic || !in.get(version) || (version != kBodyVersion && version != 2) || !in.get(count)) {
+	if (!in.get(magic) || magic != kBodyMagic || !in.get(version) || (version != kBodyVersion && version != 2 && version != kBodyVersionLane)
+	    || !in.get(count)) {
 		return false;
 	}
 	if (count > kMaxChains) {
 		return false; // a count no rack wrote: refused before a single chain is built
+	}
+	// THE LANE FIRST (version 4), so its devices exist when the chains' routes, which may read them, are gated; none in an older body: a lane
+	// this rack holds is emptied, as the chains are replaced.
+	uint32_t laneBytes = 0;
+	if (version == kBodyVersionLane) {
+		if (!in.get(laneBytes) || laneBytes == 0 || laneBytes > kMaxBodyBytes || in.size - in.at < laneBytes) {
+			return false;
+		}
+		if (!ensureLane()->canLoad(in.data + in.at, laneBytes)) {
+			return false;
+		}
+		if (!lane_->applyState(in.data + in.at, laneBytes)) {
+			return false;
+		}
+		(void)in.skip(laneBytes);
+	}
+	else if (laneHoldsDevices() && !lane_->applyState(nullptr, 0)) {
+		return false;
 	}
 	// ALL OR NOTHING: every chain is built and loaded BESIDE the running ones, and only a body that reads whole
 	// replaces them. Nothing of the old rack is touched on a refusal.
@@ -1166,8 +1268,8 @@ void Rack::installLive(Lineup* lineup) noexcept {
 		}
 		b->chain.setTransportClock(clock_);
 		b->chain.setNoteContext(note_);
-		if (haveOuter_) {
-			b->chain.setOuterSources(outer_);
+		if (haveOuter_ || laneRunning_ != nullptr) {
+			b->chain.setOuterSources(chainOuterSources());
 		}
 	}
 	adoptedSerial_.store(lineup->serial, std::memory_order_release);
@@ -1331,6 +1433,11 @@ void Rack::setFields(const float* fields, size_t present) {
 			}
 		}
 	}
+	if (laneRunning_ != nullptr) {
+		for (size_t n = 0; n < composite::kMacroCount; ++n) {
+			laneRunning_->engine().setMacro(n, macros_[n]); // the built-in macros move the lane's devices as they move a chain's
+		}
+	}
 }
 
 void Rack::setNoteContext(const device::NoteContext& note) {
@@ -1345,6 +1452,9 @@ void Rack::setNoteContext(const device::NoteContext& note) {
 		for (Branch* b : live->branches) {
 			b->chain.setNoteContext(padNoteFor(b, note));
 		}
+	}
+	if (laneRunning_ != nullptr) {
+		laneRunning_->setNoteContext(note);
 	}
 	padStruck_ = {}; // (a strike gates for the block it arrived in; a held pad goes on in `padHeld_`)
 	padStruckLast_ = -1;
@@ -1400,6 +1510,9 @@ device::NoteContext Rack::padNoteFor(const Branch* b, device::NoteContext note) 
 
 void Rack::setTransportClock(const device::TransportClock& clock) {
 	clock_ = clock;
+	if (laneRunning_ != nullptr) {
+		laneRunning_->setTransportClock(clock);
+	}
 	if (const Lineup* live = live_.load(std::memory_order_relaxed); live != nullptr) {
 		for (Branch* b : live->branches) {
 			b->chain.setTransportClock(clock);
@@ -1410,9 +1523,95 @@ void Rack::setTransportClock(const device::TransportClock& clock) {
 void Rack::setOuterSources(const device::OuterSources& outer) {
 	outer_ = outer;
 	haveOuter_ = true;
+	if (laneRunning_ != nullptr) {
+		laneRunning_->setOuterSources(outer); // the lane's devices read the host's sources as a chain's do
+	}
 	if (const Lineup* live = live_.load(std::memory_order_relaxed); live != nullptr) {
+		const device::OuterSources handed = chainOuterSources();
 		for (Branch* b : live->branches) {
-			b->chain.setOuterSources(outer);
+			b->chain.setOuterSources(handed);
+		}
+	}
+}
+
+void Rack::takeLane() noexcept {
+	InnerChain* lane = laneLive_.load(std::memory_order_acquire);
+	if (lane == laneRunning_) {
+		return;
+	}
+	laneRunning_ = lane;
+	if (lane == nullptr) {
+		return;
+	}
+	lane->setTransportClock(clock_);
+	lane->setNoteContext(note_);
+	if (haveOuter_) {
+		lane->setOuterSources(outer_);
+	}
+	for (size_t n = 0; n < composite::kMacroCount; ++n) {
+		lane->engine().setMacro(n, macros_[n]);
+	}
+	laneStamp_ = ~uint64_t { 0 }; // the chains are handed the reader at the first tick
+}
+
+device::OuterSources Rack::chainOuterSources() const noexcept {
+	if (laneRunning_ == nullptr) {
+		return outer_; // no lane: the chains read the host's sources directly, exactly as before
+	}
+	device::OuterSources handed = outer_; // self and the voice count are the host's
+	handed.host = this;
+	handed.cell = &Rack::laneCell;
+	handed.upstream = &Rack::laneUpstream;
+	handed.arrival = &Rack::laneArrival;
+	handed.perVoice = &Rack::laneRun;
+	return handed;
+}
+
+const float* Rack::laneCell(const void* host, backplane::Source s) {
+	const Rack& r = *static_cast<const Rack*>(host);
+	if (s.isLane() && !s.isOuter()) {
+		// A LANE SOURCE, spelled the rack's way (the hop that brought it here is off): the lane's engine's cell for that device's output. Looked
+		// up by the device's id, so a device that went answers null and a new one in its slot answers nothing for the old one's routes.
+		return r.laneRunning_ != nullptr ? r.laneRunning_->engine().sourceCell(backplane::Source::output(s.device, s.laneOutputIndex())) : nullptr;
+	}
+	return r.outer_.cell != nullptr ? r.outer_.cell(r.outer_.host, s) : nullptr;
+}
+
+bool Rack::laneUpstream(const void* host, DeviceInstanceId self, backplane::Source s) {
+	const Rack& r = *static_cast<const Rack*>(host);
+	if (s.isLane() && !s.isOuter()) {
+		return r.laneRunning_ != nullptr
+		       && r.laneRunning_->engine().sourceCell(backplane::Source::output(s.device, s.laneOutputIndex())) != nullptr; // the lane runs before every chain
+	}
+	return r.outer_.upstream != nullptr && r.outer_.upstream(r.outer_.host, self, s);
+}
+
+uint32_t Rack::laneArrival(const void* host, DeviceInstanceId self) {
+	const Rack& r = *static_cast<const Rack*>(host);
+	return r.outer_.arrival != nullptr ? r.outer_.arrival(r.outer_.host, self) : 0u;
+}
+
+const float* Rack::laneRun(const void* host, backplane::Source s) {
+	const Rack& r = *static_cast<const Rack*>(host);
+	if (s.isLane() && !s.isOuter()) {
+		return nullptr; // the lane is mono: one value per block, which a Poly device inside a chain reads as it reads any collapsed cell
+	}
+	return r.outer_.perVoice != nullptr ? r.outer_.perVoice(r.outer_.host, s) : nullptr;
+}
+
+void Rack::tickLane(int frames, const Lineup* live) noexcept {
+	// NO LANE, NO COST: a rack that never built one does nothing here. A built lane that holds nothing runs no modulator (`tickModulatorsOnly`
+	// checks); it polls its drain, which is how a device added to it is first seen.
+	if (laneRunning_ == nullptr) {
+		return;
+	}
+	laneRunning_->tickModulatorsOnly(frames);
+	const uint64_t stamp = laneRunning_->bridge() != nullptr ? laneRunning_->bridge()->structureStamp() : 0;
+	if (stamp != laneStamp_) {
+		laneStamp_ = stamp;
+		const device::OuterSources handed = chainOuterSources();
+		for (Branch* b : live->branches) {
+			b->chain.setOuterSources(handed);
 		}
 	}
 }
@@ -2355,6 +2554,7 @@ void Rack::processStereo(float* left, float* right, int frames) {
 
 	const auto scratch = static_cast<int>(inL_.size());
 	const size_t count = live->branches.size();
+	takeLane();
 	int done = 0;
 	while (done < frames) {
 		// **A CHUNK ENDS WHERE A FADE REACHES SILENCE**, so a mode switches only between chunks: everything a chunk does
@@ -2364,6 +2564,9 @@ void Rack::processStereo(float* left, float* right, int frames) {
 		if (fadingOut) {
 			n = std::min(n, modeRemaining_);
 		}
+		// THE LANE'S MODULATORS TICK FIRST, for this chunk's frames, so every chain below reads what they put out THIS chunk (a block-rate stair at the
+		// chunk, which is the host's block for any block up to the scratch size; the same rule the host's own modulators follow for a chain).
+		tickLane(n, live);
 		const auto bytes = static_cast<size_t>(n) * sizeof(float);
 		float* l = left + done;
 		float* r = right + done;
@@ -3386,14 +3589,29 @@ bool mapRackBody(std::span<const uint8_t> bytes, LaneMap map, void* ctx, std::ve
 	uint32_t magic = 0;
 	uint16_t version = 0;
 	uint32_t count = 0;
-	if (!in.get(magic) || magic != kBodyMagic || !in.get(version) || (version != kBodyVersion && version != 2) || !in.get(count)) {
+	if (!in.get(magic) || magic != kBodyMagic || !in.get(version) || (version != kBodyVersion && version != 2 && version != kBodyVersionLane)
+	    || !in.get(count)) {
 		return false;
 	}
 	std::vector<uint8_t> next;
 	const device::ByteSink sink = vectorSink(&next);
 	put(sink, magic);
-	put(sink, kBodyVersion); // rewritten in today's format, whichever it was read in
+	put(sink, version == kBodyVersionLane ? kBodyVersionLane : kBodyVersion); // rewritten in today's format, whichever it was read in
 	put(sink, count);
+	if (version == kBodyVersionLane) {
+		// THE LANE'S DOCUMENT is mapped as a chain's is (its devices are the rack's own, and its routes read the host's sources as a chain's do).
+		uint32_t laneBytes = 0;
+		if (!in.get(laneBytes) || laneBytes == 0 || laneBytes > kMaxBodyBytes || in.size - in.at < laneBytes) {
+			return false;
+		}
+		std::vector<uint8_t> lane;
+		if (!map(ctx, bytes.subspan(in.at, laneBytes), &lane)) {
+			return false;
+		}
+		(void)in.skip(laneBytes);
+		put(sink, static_cast<uint32_t>(lane.size()));
+		sink(lane.data(), lane.size());
+	}
 	for (uint32_t c = 0; c < count; ++c) {
 		// THE CHAIN'S HEAD — its id and its own controls — copied as it stands: nothing in it names a device.
 		const size_t headAt = in.at;

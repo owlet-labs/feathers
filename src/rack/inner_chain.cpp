@@ -398,6 +398,28 @@ void InnerChain::beginInner() {
 	}
 }
 
+void InnerChain::tickModulatorsOnly(int frames) {
+	if (frames <= 0) {
+		return;
+	}
+	if (!hosted_ && bridge_ != nullptr) {
+		endBegun();
+		bridge_->drain();
+	}
+	endBegun();
+	if (engine_.chainLength(0) == 0) {
+		if (bridge_ != nullptr) {
+			bridge_->publish(engine_);
+		}
+		return; // nothing to run: an empty lane costs a drain's poll
+	}
+	engine_.beginBlock(frames, backplane::BlockContext { clock_ });
+	engine_.endBlock();
+	if (bridge_ != nullptr) {
+		bridge_->publish(engine_);
+	}
+}
+
 void InnerChain::beginHostBlock() {
 	// THE PER-CALL DRAIN'S CONDITION, ONCE: a two-stage host drains at its own begin.
 	if (!hosted_ && !blockBegun_ && bridge_ != nullptr) {

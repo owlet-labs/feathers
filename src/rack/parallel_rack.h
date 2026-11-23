@@ -626,6 +626,10 @@ inline constexpr uint32_t kBodyMagic = 0x31504B52u;
 /// 2 since backlog NZ (b): the export table follows the chains (count u16, then row u16 · id u32 · index u16 each).
 /// 3 since NZ any depth (2026-10-31): the index is u32, whole, so a row may name an inner holder's export. 2 still reads.
 inline constexpr uint16_t kBodyVersion = 3;
+/// **THE BODY WITH A MODULATOR LANE**: written ONLY while the lane holds a device, so every other rack saves exactly the bytes it always did and
+/// an older build reads it. The lane's document stands right after the header, before the chains, so its devices exist when the chains' routes
+/// (which may read them) are gated.
+inline constexpr uint16_t kBodyVersionLane = 4;
 /// THE LARGEST BODY A READER WILL WALK — a bound on BYTES, not on chains: four times one chain's ceiling, which
 /// is already 32 MiB and far past anything a hand builds. A real chain's body is a few hundred bytes.
 inline constexpr size_t kMaxRackBodyBytes = 4 * kMaxBodyBytes;
@@ -680,6 +684,17 @@ public:
 	[[nodiscard]] const device::Catalogue& catalogue() const noexcept { return catalogue_; }
 	[[nodiscard]] bool adopted() const noexcept { return adopted_; }
 	/// The chain at `index` (display order), or null.
+	/// **THE RACK'S MODULATOR LANE** — modulators (LFOs, envelopes, Macros, ...) that belong to the rack and not to a chain, ticked once per
+	/// block BEFORE the chains, whose devices read their outputs as lane sources (`Source::laneOutput`, hop 1). BUILT ON FIRST USE:
+	/// a rack that never holds a lane device has none (no engine, no tick, no bytes in its body). MESSAGE THREAD. Never freed while the rack
+	/// lives (the audio thread's pointer cannot dangle); never keyed by address.
+	InnerChain* ensureLane();
+	[[nodiscard]] InnerChain* lane() noexcept { return lane_.get(); }
+	[[nodiscard]] const InnerChain* lane() const noexcept { return lane_.get(); }
+	/// Whether the lane holds device `id` (message thread).
+	[[nodiscard]] bool laneHolds(DeviceInstanceId id) const noexcept;
+	/// Whether the lane holds any device (message thread): what decides the body's version and whether a block ticks it.
+	[[nodiscard]] bool laneHoldsDevices() const noexcept;
 	[[nodiscard]] InnerChain* chainAt(size_t index) noexcept;
 	[[nodiscard]] const InnerChain* chainAt(size_t index) const noexcept;
 	/// Where the chain with stable id `id` stands now, or `SIZE_MAX`.
@@ -1251,6 +1266,22 @@ private:
 	device::NoteContext note_ {};
 	device::OuterSources outer_ {};
 	bool haveOuter_ = false;
+	// THE MODULATOR LANE (see `ensureLane`): the message thread's owner, the pointer it publishes, and what the audio thread has taken.
+	std::unique_ptr<InnerChain> lane_;
+	std::atomic<InnerChain*> laneLive_ { nullptr };
+	InnerChain* laneRunning_ = nullptr;
+	/// THE LANE'S STRUCTURE AS THE CHAINS LAST WERE HANDED IT (`RackBridge::structureStamp`): a cell pointer a chain resolved dies with
+	/// the device behind it, so the readers are handed again whenever the stamp moves.
+	uint64_t laneStamp_ = 0;
+	void takeLane() noexcept;
+	void tickLane(int frames, const Lineup* live) noexcept;
+	[[nodiscard]] device::OuterSources chainOuterSources() const noexcept;
+	[[nodiscard]] device::OuterGate baseGate() const;
+	static const float* laneCell(const void* host, backplane::Source s);
+	static bool laneUpstream(const void* host, DeviceInstanceId self, backplane::Source s);
+	static uint32_t laneArrival(const void* host, DeviceInstanceId self);
+	static const float* laneRun(const void* host, backplane::Source s);
+	static bool laneGateUpstream(const void* host, DeviceInstanceId self, backplane::Source s);
 	const float* sideL_ = nullptr;
 	const float* sideR_ = nullptr;
 	bool sideSounding_ = false;

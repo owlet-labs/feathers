@@ -24,6 +24,8 @@
 #include "backplane/axes.h"
 #include "plugin/device_registry.h"
 #include "fx/filter/filter_types.h"
+#include "mod/arp/arp_types.h"
+#include "mod/arp/pattern_types.h"
 #include "mod/lfo/lfo_types.h"
 #include "mod/samplehold/samplehold_types.h"
 #include "rack/parallel_rack.h"
@@ -38,7 +40,9 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <algorithm>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace feathers;
@@ -1187,4 +1191,136 @@ TEST_CASE("chain lane: copy and paste of a Chain device carries its lane, and th
 	rig.settle(12);
 	CHECK(Rig::resolved(inner.engineForTest(), g, 0) == doctest::Approx(2.0f + 0.25f * 1.0f * spanOf(kGain, 0)).epsilon(1e-5));
 	CHECK(Rig::resolved(copyInner.engineForTest(), copyGain, 0) == doctest::Approx(2.0f + 0.25f * 0.5f * spanOf(kGain, 0)).epsilon(1e-5));
+}
+
+//------------------------------------------------------------------------------------------------//
+// THE REAL ARP AND PATTERN IN A RACK'S LANE                                                         //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+struct Seen {
+	device::NoteEvent::Kind kind;
+	int key;
+	double velocity;
+	int64_t sample;
+	bool operator==(const Seen&) const = default;
+	bool operator<(const Seen& o) const {
+		return std::tie(sample, kind, key, velocity) < std::tie(o.sample, o.kind, o.key, o.velocity);
+	}
+};
+
+device::TransportClock songClock(int64_t sample, double bpm) {
+	const double spb = 60.0 / bpm;
+	device::TransportClock c = device::TransportClock::fromSecondsPerBeat(spb);
+	const double beats = static_cast<double>(sample) / kRate / spb;
+	c.songPositionBeats = beats;
+	c.songPositionSeconds = beats * spb;
+	c.playing = true;
+	return c;
+}
+
+/// THE DEVICE ALONE, as the synth drives a lane device: the chord through `processNotes` at sample 0, then the clock call at every sample it asks for
+/// (at most a 32-sample chunk apart), on the song at 120 bpm from beat 0.
+std::vector<Seen> deviceAlone(const device::Descriptor& d, const std::vector<int>& chord, int64_t until) {
+	REQUIRE(d.notes != nullptr);
+	const device::NoteOps& ops = *d.notes;
+	std::vector<unsigned char> raw(ops.stateBytes + ops.stateAlign);
+	void* mem = raw.data();
+	ops.construct(mem);
+	ops.prepare(mem, kRate);
+	std::vector<float> row;
+	for (const device::ParamDesc& p : d.params) {
+		row.push_back(static_cast<float>(p.def));
+	}
+	ops.setFields(mem, row.data(), row.size());
+	std::vector<Seen> seen;
+	int32_t id = 1;
+	for (const int key : chord) {
+		const device::NoteEvent on = noteOn(key, 0, id++);
+		std::array<device::NoteEvent, 8> out {};
+		size_t n = 0;
+		ops.processNotes(mem, &on, 1, out.data(), out.size(), &n);
+		for (size_t i = 0; i < n; ++i) {
+			seen.push_back({ out[i].kind, out[i].key, out[i].velocity, 0 + out[i].timeSamples });
+		}
+	}
+	std::vector<device::NoteEvent> out(256);
+	for (int64_t now = 0; now < until;) {
+		uint32_t next = 0;
+		const size_t n = ops.emitNotes(mem, songClock(now, 120.0), static_cast<uint64_t>(now), out.data(), out.size(), &next);
+		for (size_t i = 0; i < n; ++i) {
+			seen.push_back({ out[i].kind, out[i].key, out[i].velocity, now + static_cast<int64_t>(out[i].timeSamples) });
+		}
+		now += std::min<int64_t>({ std::max<int64_t>(next, 1), 32, until - now });
+	}
+	ops.destruct(mem);
+	std::sort(seen.begin(), seen.end());
+	return seen;
+}
+
+/// THE SAME DEVICE IN A RACK'S LANE, its notes heard by a chain that answers every key (a listener, mix fully wet): what leaves the rack.
+std::vector<Seen> deviceInLane(const device::Descriptor& d, const std::vector<int>& chord, int64_t until, size_t* heard) {
+	Rig rig;
+	rig.set(pr::Param::Mix, 1.0f);
+	(void)rig.seatChain(kListener, 0.0f);
+	const DeviceInstanceId dev = rig.lane().addDevice(d.traits.tag);
+	REQUIRE(dev != kNoInstance);
+	for (size_t i = 0; i < d.params.size(); ++i) {
+		rig.lane().setField(dev, i, static_cast<float>(d.params[i].def));
+	}
+	rig.settle();
+	g_heard.clear();
+	std::vector<Seen> seen;
+	int32_t id = 1;
+	std::vector<device::NoteEvent> in;
+	for (const int key : chord) {
+		in.push_back(noteOn(key, 0, id++));
+	}
+	for (const device::NoteEvent& e : notesThrough(rig, in)) {
+		seen.push_back({ e.kind, e.key, e.velocity, static_cast<int64_t>(e.timeSamples) });
+	}
+	std::vector<device::NoteEvent> out(256);
+	for (int64_t now = 0; now < until;) {
+		uint32_t next = 0;
+		const size_t n = rig.rack().emitNotes(songClock(now, 120.0), static_cast<uint64_t>(now), out.data(), out.size(), &next);
+		for (size_t i = 0; i < n; ++i) {
+			seen.push_back({ out[i].kind, out[i].key, out[i].velocity, now + static_cast<int64_t>(out[i].timeSamples) });
+		}
+		now += std::min<int64_t>({ std::max<int64_t>(next, 1), 32, until - now });
+	}
+	*heard = g_heard.size();
+	std::sort(seen.begin(), seen.end());
+	return seen;
+}
+
+void laneDeviceMakesTheDevicesNotes(const device::Descriptor& d) {
+	const std::vector<int> chord { 60, 64, 67 };
+	constexpr int64_t kUntil = 4 * 96000; // four bars at 120 bpm
+	const std::vector<Seen> alone = deviceAlone(d, chord, kUntil);
+	size_t heard = 0;
+	const std::vector<Seen> lane = deviceInLane(d, chord, kUntil, &heard);
+	size_t ons = 0;
+	for (const Seen& s : alone) {
+		ons += s.kind == device::NoteEvent::Kind::On ? 1u : 0u;
+	}
+	// THE DEVICE PLAYS A GOOD MANY NOTES over the four bars, so the comparison is not of two empty lists ...
+	REQUIRE(ons >= 16);
+	// ... AND THE CHAIN IN THE RACK HEARD EXACTLY WHAT THE DEVICE ALONE MAKES, note for note and sample for sample.
+	REQUIRE(lane.size() == alone.size());
+	for (size_t i = 0; i < alone.size(); ++i) {
+		INFO("event " << i);
+		CHECK(lane[i] == alone[i]);
+	}
+	CHECK(heard >= alone.size());
+}
+
+} // namespace
+
+TEST_CASE("lane notes, the real Arp: in a Rack's lane over four bars at 120 bpm it makes the notes it makes alone, and the chain behind it hears every one at its sample") {
+	laneDeviceMakesTheDevicesNotes(*deviceForTag(mod::arp::kTraits.tag));
+}
+
+TEST_CASE("lane notes, the real Pattern: in a Rack's lane over four bars at 120 bpm it makes the notes it makes alone, and the chain behind it hears every one at its sample") {
+	laneDeviceMakesTheDevicesNotes(*deviceForTag(mod::arp::pat::kTraits.tag));
 }

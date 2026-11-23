@@ -821,6 +821,10 @@ void Rack::prepare(double sampleRate, int maxFrames) {
 	noteRecords_.assign(kMaxNoteRecords, NoteRecord {});
 	staged_.assign(kMaxStagedNotes, StagedNote {});
 	chainNotes_.assign(RackEngine::kMaxNotes, device::NoteEvent {});
+	laneNotes_.assign(RackEngine::kMaxNotes, device::NoteEvent {});
+	laneEmitted_.assign(RackEngine::kMaxNotes, device::NoteEvent {});
+	laneOpen_.assign(kMaxLaneOpen, LaneOpen {});
+	laneOpenCount_ = 0;
 	keyedIn_.assign(RackEngine::kMaxNotes, device::NoteEvent {});
 	mergedIn_.assign(RackEngine::kMaxNotes, device::NoteEvent {});
 	chokes_.assign(RackEngine::kMaxNotes, ChokeFor {});
@@ -915,6 +919,7 @@ void Rack::reset() {
 	if (laneRunning_ != nullptr) {
 		laneRunning_->reset(); // the lane's modulators start over, as the chains' devices do
 	}
+	laneOpenCount_ = 0; // the chains' notes are ended by `releaseAll_`; the lane's own are forgotten with them
 	if (const Lineup* live = live_.load(std::memory_order_acquire); live != nullptr) {
 		for (Branch* b : live->branches) {
 			b->chain.reset();
@@ -2039,6 +2044,10 @@ size_t keyFilter(std::array<uint64_t, 2>& held, int key, bool takesAll, const de
 
 } // namespace
 
+bool Rack::laneNotesActive() const noexcept {
+	return laneRunning_ != nullptr && enabled_ && laneRunning_->engine().holdsNoteDevice();
+}
+
 size_t Rack::processNotes(const device::NoteEvent* in, size_t count, device::NoteEvent* out, size_t capacity) noexcept {
 	// THE STRIKE MASK FIRST, whichever chain takes the note (and when none holds a note device): a bit per key struck.
 	if (count > 0) {
@@ -2057,8 +2066,82 @@ size_t Rack::processNotes(const device::NoteEvent* in, size_t count, device::Not
 			struck_[1].fetch_or(hi, std::memory_order_relaxed);
 		}
 	}
+	// THE LANE'S NOTE DEVICES FIRST: the notes that arrived (the player's, the pads', a Drum's play button's own do not) are theirs to transform, and what
+	// they hand on is what the key routing below hands the chains. The strike mask above is the key the hand pressed, whatever the lane makes of it.
+	takeLane();
+	const bool active = laneNotesActive();
+	if (active && count <= laneNotes_.size()) {
+		const size_t made = laneRunning_->engine().processNotesNow(in, count, laneNotes_.data(), laneNotes_.size());
+		trackLane(laneNotes_.data(), made, false);
+		return routeNotes(laneNotes_.data(), made, out, capacity, kLaneSource, false);
+	}
+	if (!active && laneOpenCount_ > 0) {
+		// THE LANE STOPPED PROCESSING NOTES with some of its still sounding (its last note device removed, the rack bypassed): the end of each goes
+		// first, then the notes that arrived as they arrived.
+		size_t m = releaseLane(laneNotes_.data(), laneNotes_.size() / 2, false);
+		for (size_t i = 0; i < count && m < laneNotes_.size(); ++i) {
+			laneNotes_[m++] = in[i];
+		}
+		return routeNotes(laneNotes_.data(), m, out, capacity, kDrySource, false);
+	}
+	return routeNotes(in, count, out, capacity, kDrySource, false);
+}
+
+void Rack::trackLane(const device::NoteEvent* events, size_t n, bool invented) noexcept {
+	for (size_t i = 0; i < n; ++i) {
+		const device::NoteEvent& e = events[i];
+		if (e.kind == device::NoteEvent::Kind::On && e.velocity > 0.0) {
+			if (laneOpenCount_ < laneOpen_.size()) {
+				laneOpen_[laneOpenCount_++] = LaneOpen { e.port, e.channel, e.key, e.noteId, invented };
+			}
+		}
+		else if (e.kind == device::NoteEvent::Kind::Off || e.kind == device::NoteEvent::Kind::Choke
+		         || (e.kind == device::NoteEvent::Kind::On && e.velocity <= 0.0)) {
+			const bool all = e.key < 0 || e.kind == device::NoteEvent::Kind::Choke;
+			for (size_t r = 0; r < laneOpenCount_;) {
+				const LaneOpen& o = laneOpen_[r];
+				if (o.channel == e.channel && (all || (o.key == e.key && (e.noteId < 0 || o.noteId < 0 || o.noteId == e.noteId)))) {
+					laneOpen_[r] = laneOpen_[--laneOpenCount_];
+					if (!all) {
+						break;
+					}
+				}
+				else {
+					++r;
+				}
+			}
+		}
+	}
+}
+
+size_t Rack::releaseLane(device::NoteEvent* out, size_t capacity, bool inventedOnly) noexcept {
+	size_t made = 0;
+	for (size_t r = 0; r < laneOpenCount_;) {
+		const LaneOpen& o = laneOpen_[r];
+		if (inventedOnly && !o.invented) {
+			++r;
+			continue;
+		}
+		if (made < capacity) {
+			device::NoteEvent off {};
+			off.kind = device::NoteEvent::Kind::Off;
+			off.timeSamples = 0;
+			off.port = o.port;
+			off.channel = o.channel;
+			off.key = o.key;
+			off.noteId = o.noteId;
+			off.velocity = 0.0;
+			out[made++] = off;
+		}
+		laneOpen_[r] = laneOpen_[--laneOpenCount_];
+	}
+	return made;
+}
+
+size_t Rack::routeNotes(const device::NoteEvent* in, size_t count, device::NoteEvent* out, size_t capacity, uint16_t drySource, bool invented) noexcept {
 	const Lineup* live = live_.load(std::memory_order_acquire);
-	bool anyNotes = false;
+	// A LANE THAT HOLDS A NOTE DEVICE KEEPS THE NOTES ON THE RECORDED ROAD (never the transparent copy), so the lane's removal can end what it started.
+	bool anyNotes = drySource == kLaneSource;
 	if (live != nullptr) {
 		for (const Branch* b : live->branches) {
 			anyNotes = anyNotes || b->chain.engine().holdsNoteDevice();
@@ -2073,7 +2156,7 @@ size_t Rack::processNotes(const device::NoteEvent* in, size_t count, device::Not
 	stagedCount_ = 0;
 	const float dry = enabled_ ? 1.0f - mix_ : 1.0f;
 	for (size_t i = 0; i < count; ++i) {
-		stageNote(in[i], kDrySource, dry, false);
+		stageNote(in[i], drySource, dry, invented);
 	}
 	// THE EDITOR'S KEYS INSIDE THE CHAINS (a Drum's play button): a chain's own bridge holds its ring, and nothing above it drains that, so this
 	// rack does, into that chain alone — past the key filter, the mode and the chokes, which are about what a PLAYER sent, not about an
@@ -2231,8 +2314,43 @@ size_t Rack::emitNotes(const device::TransportClock& clock, uint64_t sampleNow, 
 			padMade = processNotes(padIn_.data(), n, out, capacity);
 		}
 	}
-	const size_t own = emitChainNotes(clock, sampleNow, out != nullptr ? out + padMade : nullptr, capacity - padMade, until);
-	return padMade + own;
+	// THE LANE'S SELF-CLOCKED NOTE DEVICES NEXT (an Arp makes notes between arrivals): what they make enters the key routing as notes that came
+	// from the lane, after the pads', before what the chains emit.
+	size_t laneMade = 0;
+	uint32_t laneNext = std::numeric_limits<uint32_t>::max();
+	takeLane();
+	if ((laneNotesActive() || laneOpenCount_ > 0) && !laneEmitted_.empty()) {
+		const bool active = laneNotesActive();
+		size_t total = 0;
+		size_t emitters = 0;
+		if (active) {
+			total = laneRunning_->engine().emitNotesNow(clock, sampleNow, laneEmitted_.data(), laneEmitted_.size(), &laneNext);
+			emitters = laneRunning_->engine().emittersSeen();
+			trackLane(laneEmitted_.data(), total, true);
+		}
+		// THE LANE'S NOTES ARE ENDED when it stops processing notes, or when its last self-clocked device leaves (the notes it invented).
+		if (laneOpenCount_ > 0 && (!active || (laneEmitters_ > 0 && emitters == 0))) {
+			device::NoteEvent* ends = laneNotes_.data();
+			const size_t m = releaseLane(ends, laneNotes_.size(), active);
+			if (m > 0 && total + m <= laneEmitted_.size()) {
+				std::copy_backward(laneEmitted_.begin(), laneEmitted_.begin() + static_cast<std::ptrdiff_t>(total),
+				                   laneEmitted_.begin() + static_cast<std::ptrdiff_t>(total + m));
+				std::copy_n(ends, m, laneEmitted_.begin()); // the ends first, then what the devices made
+				total += m;
+			}
+		}
+		laneEmitters_ = emitters;
+		if (total > 0 && padMade < capacity) {
+			laneMade = routeNotes(laneEmitted_.data(), total, out != nullptr ? out + padMade : nullptr, capacity - padMade,
+			                      active ? kLaneSource : kDrySource, true);
+		}
+	}
+	uint32_t chainNext = std::numeric_limits<uint32_t>::max();
+	const size_t own = emitChainNotes(clock, sampleNow, out != nullptr ? out + padMade + laneMade : nullptr, capacity - padMade - laneMade, &chainNext);
+	if (until != nullptr) {
+		*until = std::min(laneNext, chainNext);
+	}
+	return padMade + laneMade + own;
 }
 
 size_t Rack::emitChainNotes(const device::TransportClock& clock, uint64_t sampleNow, device::NoteEvent* out,
@@ -2330,7 +2448,7 @@ size_t Rack::deliverNotes(const Lineup* live, device::NoteEvent* out, size_t cap
 	for (size_t r = 0; r < recordCount_;) {
 		NoteRecord& rec = noteRecords_[r];
 		bool gone = releaseAll_ || rec.release;
-		if (!gone && rec.source != kDrySource) {
+		if (!gone && rec.source != kDrySource && rec.source != kLaneSource) { // the lane's notes end by their own offs (`releaseLane`), not by a source's going
 			gone = true;
 			if (live != nullptr) {
 				for (const Branch* b : live->branches) {

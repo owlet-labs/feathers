@@ -109,8 +109,115 @@ const device::Descriptor kHeld {
 	.mod = &kHeldOps,
 };
 
+
+//------------------------------------------------------------------------------------------------//
+// NOTE PROBES                                                                                      //
+//------------------------------------------------------------------------------------------------//
+
+/// EVERYTHING A CHAIN DEVICE WAS HANDED, in order — a test-only ledger (one thread; cleared per case).
+std::vector<device::NoteEvent> g_heard;
+
+/// A LISTENER: copies its input to its output and writes down what it was handed. Seated in a chain, it is what "the chain receives" means.
+constexpr device::NoteOps kListenOps {
+	.stateBytes = 1,
+	.stateAlign = 1,
+	.construct = [](void*) {},
+	.destruct = [](void*) {},
+	.prepare = [](void*, double) {},
+	.setFields = [](void*, const float*, size_t) {},
+	.processNotes =
+	    [](void*, const device::NoteEvent* in, size_t n, device::NoteEvent* out, size_t cap, size_t* made) {
+		    const size_t k = std::min(n, cap);
+		    for (size_t i = 0; i < k; ++i) {
+			    out[i] = in[i];
+			    g_heard.push_back(in[i]);
+		    }
+		    *made = k;
+	    },
+};
+const device::Descriptor kListener {
+	.traits = { .tag = "lnL", .name = "Lane Listener", .hasCard = false, .hasExpanded = false, .perVoiceControl = -1 },
+	.params = {},
+	.outputs = {},
+	.notes = &kListenOps,
+};
+
+/// A DOUBLER: every on and off also leaves an octave above (key + 12), at the same offset. A note the player never played.
+constexpr device::NoteOps kDoubleOps {
+	.stateBytes = 1,
+	.stateAlign = 1,
+	.construct = [](void*) {},
+	.destruct = [](void*) {},
+	.prepare = [](void*, double) {},
+	.setFields = [](void*, const float*, size_t) {},
+	.processNotes =
+	    [](void*, const device::NoteEvent* in, size_t n, device::NoteEvent* out, size_t cap, size_t* made) {
+		    size_t k = 0;
+		    for (size_t i = 0; i < n && k + 2 <= cap; ++i) {
+			    out[k++] = in[i];
+			    if (in[i].kind == device::NoteEvent::Kind::On || in[i].kind == device::NoteEvent::Kind::Off) {
+				    device::NoteEvent up = in[i];
+				    up.key = static_cast<int16_t>(in[i].key + 12);
+				    out[k++] = up;
+			    }
+		    }
+		    *made = k;
+	    },
+};
+const device::Descriptor kDoubler {
+	.traits = { .tag = "lnD", .name = "Lane Doubler", .hasCard = false, .hasExpanded = false, .perVoiceControl = -1 },
+	.params = {},
+	.outputs = {},
+	.notes = &kDoubleOps,
+};
+
+/// A PULSE: on its own clock (no note arrives), an on of key 80 at offset 5 on one call and its off at offset 5 on the next — a self-clocked
+/// device whose note is sounding half the time.
+struct Pulse {
+	bool sounding = false;
+};
+constexpr device::NoteOps kPulseOps {
+	.stateBytes = sizeof(Pulse),
+	.stateAlign = alignof(Pulse),
+	.construct = [](void* s) { new (s) Pulse {}; },
+	.destruct = [](void* s) { static_cast<Pulse*>(s)->~Pulse(); },
+	.prepare = [](void*, double) {},
+	.setFields = [](void*, const float*, size_t) {},
+	.processNotes =
+	    [](void*, const device::NoteEvent* in, size_t n, device::NoteEvent* out, size_t cap, size_t* made) {
+		    const size_t k = std::min(n, cap);
+		    for (size_t i = 0; i < k; ++i) {
+			    out[i] = in[i];
+		    }
+		    *made = k;
+	    },
+	.emitNotes =
+	    [](void* s, const device::TransportClock&, uint64_t, device::NoteEvent* out, size_t cap, uint32_t* next) -> size_t {
+		    Pulse& p = *static_cast<Pulse*>(s);
+		    *next = 64;
+		    if (cap == 0) {
+			    return 0;
+		    }
+		    device::NoteEvent e {};
+		    e.kind = p.sounding ? device::NoteEvent::Kind::Off : device::NoteEvent::Kind::On;
+		    e.timeSamples = 5;
+		    e.key = 80;
+		    e.noteId = 4242;
+		    e.velocity = p.sounding ? 0.0 : 1.0;
+		    p.sounding = !p.sounding;
+		    out[0] = e;
+		    return 1;
+	    },
+};
+const device::Descriptor kPulse {
+	.traits = { .tag = "lnP", .name = "Lane Pulse", .hasCard = false, .hasExpanded = false, .perVoiceControl = -1 },
+	.params = {},
+	.outputs = {},
+	.notes = &kPulseOps,
+};
+
 const device::Descriptor* findProbe(void*, const char* tag) {
-	for (const device::Descriptor* d : { &kGain, &kHeld }) {
+	for (const device::Descriptor* d : { &kGain, &kHeld, &kListener, &kDoubler, &kPulse }) {
 		if (device::sameTag(tag, d->traits.tag)) {
 			return d;
 		}
@@ -482,4 +589,188 @@ TEST_CASE("lane: a rack that never built a lane has none — no engine, no point
 	const std::vector<float> out = rig.runConstant(1.0f);
 	CHECK(out.back() == doctest::Approx(3.0f).epsilon(1e-6));
 	CHECK(rig.rack().lane() == nullptr); // running it built nothing
+}
+
+//------------------------------------------------------------------------------------------------//
+// THE LANE'S NOTES                                                                                 //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+device::NoteEvent noteOn(int key, uint32_t at, int32_t id = 1) {
+	device::NoteEvent e {};
+	e.kind = device::NoteEvent::Kind::On;
+	e.key = static_cast<int16_t>(key);
+	e.timeSamples = at;
+	e.noteId = id;
+	e.velocity = 0.8;
+	return e;
+}
+device::NoteEvent noteOff(int key, uint32_t at, int32_t id = 1) {
+	device::NoteEvent e = noteOn(key, at, id);
+	e.kind = device::NoteEvent::Kind::Off;
+	e.velocity = 0.0;
+	return e;
+}
+
+/// THE RACK'S NOTE ROAD, as its host calls it: notes in, the rack's output notes back.
+std::vector<device::NoteEvent> notesThrough(Rig& rig, const std::vector<device::NoteEvent>& in) {
+	std::vector<device::NoteEvent> out(256);
+	const size_t n = rig.rack().processNotes(in.data(), in.size(), out.data(), out.size());
+	out.resize(n);
+	return out;
+}
+/// THE SAME FOR THE BLOCK'S OWN EMISSIONS (self-clocked devices), as the host asks them at a chunk's start.
+std::vector<device::NoteEvent> emitted(Rig& rig, uint64_t sampleNow) {
+	std::vector<device::NoteEvent> out(256);
+	uint32_t until = 0;
+	const size_t n = rig.rack().emitNotes(device::TransportClock {}, sampleNow, out.data(), out.size(), &until);
+	out.resize(n);
+	return out;
+}
+size_t countOf(const std::vector<device::NoteEvent>& v, device::NoteEvent::Kind kind, int key) {
+	size_t n = 0;
+	for (const device::NoteEvent& e : v) {
+		n += e.kind == kind && e.key == key ? 1 : 0;
+	}
+	return n;
+}
+bool sameEvent(const device::NoteEvent& a, const device::NoteEvent& b) {
+	return a.kind == b.kind && a.timeSamples == b.timeSamples && a.noteId == b.noteId && a.key == b.key && a.velocity == b.velocity
+	       && a.port == b.port && a.channel == b.channel;
+}
+
+/// A KEYED RACK: one chain holding a listener, answering `key`; Keyed routing, mix fully wet (so only what a chain makes leaves).
+void keyedRack(Rig& rig, int key) {
+	rig.set(pr::Param::Mode, static_cast<float>(pr::Mode::Keyed));
+	rig.set(pr::Param::Mix, 1.0f);
+	(void)rig.seatChain(kListener, 0.0f);
+	rig.rack().setChainKey(0, key);
+	rig.settle();
+}
+
+} // namespace
+
+TEST_CASE("lane notes: a lane note device transforms the notes BEFORE the key routing — a chain keyed to a note the player never played hears it, at the played note's sample") {
+	g_heard.clear();
+	Rig rig;
+	keyedRack(rig, 72);
+	(void)rig.seatLane(kDoubler, 0.0f);
+	rig.settle();
+	REQUIRE(rig.rack().laneHoldsDevices());
+	g_heard.clear();
+	(void)notesThrough(rig, { noteOn(60, 37) });
+	// THE CHAIN KEYED TO 72 WAS HANDED THE LANE'S 72 (the doubler's octave) AT OFFSET 37, and nothing else: 60 is not its key.
+	REQUIRE(g_heard.size() == 1);
+	CHECK(g_heard[0].kind == device::NoteEvent::Kind::On);
+	CHECK(g_heard[0].key == 72);
+	CHECK(g_heard[0].timeSamples == 37u);
+	CHECK(g_heard[0].velocity == 0.8);
+	// THE OFF FOLLOWS THE SAME ROAD: the chain held 72, so the lane's off of 72 reaches it.
+	g_heard.clear();
+	(void)notesThrough(rig, { noteOff(60, 100) });
+	REQUIRE(g_heard.size() == 1);
+	CHECK(g_heard[0].kind == device::NoteEvent::Kind::Off);
+	CHECK(g_heard[0].key == 72);
+	CHECK(g_heard[0].timeSamples == 100u);
+}
+
+TEST_CASE("lane notes: an empty lane is the identity — a built-but-empty lane, and no lane at all, hand the same notes to the bit") {
+	std::vector<std::vector<device::NoteEvent>> runs;
+	std::vector<std::vector<device::NoteEvent>> heard;
+	for (const bool builtEmpty : { false, true }) {
+		g_heard.clear();
+		Rig rig;
+		keyedRack(rig, 60);
+		if (builtEmpty) {
+			(void)rig.lane(); // built, holding nothing
+		}
+		rig.settle();
+		g_heard.clear();
+		const std::vector<device::NoteEvent> in { noteOn(60, 3, 7), noteOn(64, 9, 8), noteOff(60, 200, 7), noteOff(64, 201, 8) };
+		runs.push_back(notesThrough(rig, in));
+		heard.push_back(g_heard);
+	}
+	REQUIRE(runs[0].size() == runs[1].size());
+	for (size_t i = 0; i < runs[0].size(); ++i) {
+		CHECK(sameEvent(runs[0][i], runs[1][i]));
+	}
+	REQUIRE(heard[0].size() == heard[1].size());
+	CHECK(heard[0].size() >= 2); // not vacuous: the chain heard its key
+	for (size_t i = 0; i < heard[0].size(); ++i) {
+		CHECK(sameEvent(heard[0][i], heard[1][i]));
+	}
+}
+
+TEST_CASE("lane notes: a lane's self-clocked device's notes enter the key routing too, at their own sample, and a chain keyed to them hears them") {
+	g_heard.clear();
+	Rig rig;
+	keyedRack(rig, 80);
+	(void)rig.seatLane(kPulse, 0.0f);
+	rig.settle();
+	g_heard.clear();
+	// THE FIRST EMIT: an on of key 80 at offset 5 (no note arrived); the chain keyed to 80 is handed it.
+	const std::vector<device::NoteEvent> first = emitted(rig, 0);
+	CHECK(countOf(first, device::NoteEvent::Kind::On, 80) >= 1);
+	bool at5 = false;
+	for (const device::NoteEvent& e : first) {
+		at5 = at5 || (e.kind == device::NoteEvent::Kind::On && e.key == 80 && e.timeSamples == 5u);
+	}
+	CHECK(at5);
+	REQUIRE(g_heard.size() >= 1);
+	CHECK(g_heard[0].key == 80);
+	CHECK(g_heard[0].timeSamples == 5u);
+}
+
+TEST_CASE("lane notes: nothing hangs — removing the lane's note device ends the notes it started, on and off for every on") {
+	g_heard.clear();
+	Rig rig;
+	keyedRack(rig, 60);
+	const DeviceInstanceId doubler = rig.seatLane(kDoubler, 0.0f);
+	rig.settle();
+	std::vector<device::NoteEvent> all = notesThrough(rig, { noteOn(60, 0) });
+	// WHAT LEFT THE RACK IS BALANCED AGAINST WHAT ENTERED: the doubler made two (60 and 72); one off for each is owed.
+	const size_t onsBefore = countOf(all, device::NoteEvent::Kind::On, 60) + countOf(all, device::NoteEvent::Kind::On, 72);
+	CHECK(onsBefore >= 1);
+	// THE DEVICE GOES; the drain adopts the removal at the next block; the next note call ends what it started.
+	rig.lane().removeDevice(doubler);
+	rig.settle();
+	const std::vector<device::NoteEvent> after = notesThrough(rig, {});
+	all.insert(all.end(), after.begin(), after.end());
+	for (const int key : { 60, 72 }) {
+		CAPTURE(key);
+		CHECK(countOf(all, device::NoteEvent::Kind::On, key) == countOf(all, device::NoteEvent::Kind::Off, key)); // every on has its off
+	}
+}
+
+TEST_CASE("lane notes: a bypassed rack and a reset (the transport stopping) end the lane's notes, and a bypassed rack passes the notes untouched") {
+	for (const bool bypass : { true, false }) {
+		CAPTURE(bypass);
+		g_heard.clear();
+		Rig rig;
+		keyedRack(rig, 60);
+		(void)rig.seatLane(kDoubler, 0.0f);
+		rig.settle();
+		std::vector<device::NoteEvent> all = notesThrough(rig, { noteOn(60, 0) });
+		REQUIRE(countOf(all, device::NoteEvent::Kind::On, 72) + countOf(all, device::NoteEvent::Kind::On, 60) >= 1);
+		if (bypass) {
+			rig.set(pr::Param::Enabled, 0.0f);
+			rig.settle();
+		}
+		else {
+			rig.rack().reset();
+		}
+		const std::vector<device::NoteEvent> after = notesThrough(rig, {});
+		all.insert(all.end(), after.begin(), after.end());
+		for (const int key : { 60, 72 }) {
+			CAPTURE(key);
+			CHECK(countOf(all, device::NoteEvent::Kind::On, key) == countOf(all, device::NoteEvent::Kind::Off, key));
+		}
+		if (bypass) {
+			// BYPASSED, THE LANE IS NOT CONSULTED: a new note comes out as it went in (no octave).
+			const std::vector<device::NoteEvent> raw = notesThrough(rig, { noteOn(64, 11, 3) });
+			CHECK(countOf(raw, device::NoteEvent::Kind::On, 76) == 0);
+			CHECK(countOf(raw, device::NoteEvent::Kind::On, 64) >= 1);
+		}
+	}
 }

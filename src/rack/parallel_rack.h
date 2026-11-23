@@ -1075,6 +1075,32 @@ private:
 		bool done = false;
 	};
 	static constexpr uint16_t kDrySource = 0xFFFF;
+	/// **THE LANE'S NOTES' SOURCE**: a note that left the lane's note devices and entered the rack's key routing. Its notes are ended when the lane
+	/// stops holding note devices (a device removed) or the rack is bypassed, as a removed chain's are, so nothing the lane started is left sounding.
+	static constexpr uint16_t kLaneSource = 0xFFFE;
+	std::vector<device::NoteEvent> laneNotes_;   ///< the lane's note devices' output for the notes that arrived
+	std::vector<device::NoteEvent> laneEmitted_; ///< what its self-clocked devices made this block
+	size_t laneEmitters_ = 0;                    ///< how many self-clocked devices its last emit found: when they fall to none, their notes are ended
+	/// **THE NOTES THE LANE HAS LET OUT AND NOT YET ENDED** (audio thread): an on adds, an off or a choke removes. When the lane stops processing notes (its last
+	/// note device removed, the rack bypassed) or its last self-clocked device leaves, an off for each is sent through the key routing as a note that
+	/// came from the lane, so every chain that was handed one is handed its end and nothing is left sounding.
+	struct LaneOpen {
+		int16_t port = 0;
+		int16_t channel = 0;
+		int16_t key = 0;
+		int32_t noteId = -1;
+		bool invented = false;
+	};
+	static constexpr size_t kMaxLaneOpen = 256;
+	std::vector<LaneOpen> laneOpen_;
+	size_t laneOpenCount_ = 0;
+	void trackLane(const device::NoteEvent* events, size_t n, bool invented) noexcept;
+	size_t releaseLane(device::NoteEvent* out, size_t capacity, bool inventedOnly) noexcept;
+	/// WHETHER THE LANE'S NOTE DEVICES PROCESS THE NOTES (audio thread): a lane that holds one, in a rack that is not bypassed. An empty lane is
+	/// the identity: the notes take the road they always took, to the bit.
+	[[nodiscard]] bool laneNotesActive() const noexcept;
+	/// THE KEY ROUTING, for `count` notes that have already been through the lane (`drySource` says whose they are): the old `processNotes`.
+	size_t routeNotes(const device::NoteEvent* in, size_t count, device::NoteEvent* out, size_t capacity, uint16_t drySource, bool invented) noexcept;
 	static constexpr size_t kMaxNoteRecords = 256;
 	static constexpr size_t kMaxStagedNotes = 1024;
 	std::vector<NoteRecord> noteRecords_;

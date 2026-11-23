@@ -1569,6 +1569,7 @@ device::OuterSources Rack::chainOuterSources() const noexcept {
 	handed.upstream = &Rack::laneUpstream;
 	handed.arrival = &Rack::laneArrival;
 	handed.perVoice = &Rack::laneRun;
+	handed.window = &Rack::laneWindow;
 	return handed;
 }
 
@@ -1596,6 +1597,14 @@ uint32_t Rack::laneArrival(const void* host, DeviceInstanceId self) {
 	return r.outer_.arrival != nullptr ? r.outer_.arrival(r.outer_.host, self) : 0u;
 }
 
+const float* Rack::laneWindow(const void* host, backplane::Source s) {
+	const Rack& r = *static_cast<const Rack*>(host);
+	if (s.isLane() && !s.isOuter()) {
+		return r.laneRunning_ != nullptr ? r.laneRunning_->engine().outputWindowOf(s.device, s.laneOutputIndex()) : nullptr;
+	}
+	return r.outer_.window != nullptr ? r.outer_.window(r.outer_.host, s) : nullptr;
+}
+
 const float* Rack::laneRun(const void* host, backplane::Source s) {
 	const Rack& r = *static_cast<const Rack*>(host);
 	if (s.isLane() && !s.isOuter()) {
@@ -1610,7 +1619,7 @@ void Rack::tickLane(int frames, const Lineup* live) noexcept {
 	if (laneRunning_ == nullptr) {
 		return;
 	}
-	laneRunning_->tickModulatorsOnly(frames);
+	laneRunning_->tickModulatorsOnly(frames); // 0: the drain's poll alone (a device added to the lane is first seen here)
 	const uint64_t stamp = laneRunning_->bridge() != nullptr ? laneRunning_->bridge()->structureStamp() : 0;
 	if (stamp != laneStamp_) {
 		laneStamp_ = stamp;
@@ -2682,9 +2691,14 @@ void Rack::processStereo(float* left, float* right, int frames) {
 		if (fadingOut) {
 			n = std::min(n, modeRemaining_);
 		}
-		// THE LANE'S MODULATORS TICK FIRST, for this chunk's frames, so every chain below reads what they put out THIS chunk (a block-rate stair at the
-		// chunk, which is the host's block for any block up to the scratch size; the same rule the host's own modulators follow for a chain).
-		tickLane(n, live);
+		// **WHILE THE LANE HOLDS A DEVICE THE CHUNK IS CUT ON THE CONTROL TICK**, so the lane ticks on the grid the chains' own modulators do (64 samples,
+		// not the host's block) and a lane source steps as finely as one inside the chain. A lane-less rack, or an empty lane, is cut as it always was.
+		const bool laneOn = laneRunning_ != nullptr && laneRunning_->engine().chainLength(0) > 0;
+		if (laneOn) {
+			n = std::min(n, device::kTickWindow - laneTickPhase_);
+		}
+		// THE LANE'S DRAIN POLL (nothing ticks yet: the lane ticks at the end of the chunk that closes a control tick, below).
+		tickLane(0, live);
 		const auto bytes = static_cast<size_t>(n) * sizeof(float);
 		float* l = left + done;
 		float* r = right + done;
@@ -2758,6 +2772,9 @@ void Rack::processStereo(float* left, float* right, int frames) {
 			b->chain.engine().setSidechain(sideL_ != nullptr ? sideL_ + done : nullptr,
 			                               sideR_ != nullptr ? sideR_ + done : nullptr, sideSounding_);
 			b->chain.engine().setCostLane("chain", static_cast<int>(k + 1)); // `RACK/chain2/DELA`, by its place now (backlog SR)
+			if (laneOn) {
+				b->chain.alignTickPhase(laneTickPhase_); // every chain on the lane's grid, so its own tick falls where the lane's does
+			}
 			b->chain.process(workL_.data(), workR_.data(), n);
 			++b->runs;
 			const uint32_t own = b->chain.latencySamples(sampleRate_);
@@ -2923,6 +2940,10 @@ void Rack::processStereo(float* left, float* right, int frames) {
 		// A FADE THAT REACHED SILENCE AT THIS CHUNK'S END: the new mode's weights, at once, for the chunk after.
 		if (fadingOut && modeStep_ > 0.0f) {
 			aimWeights(live, true);
+		}
+		laneTickPhase_ = (laneTickPhase_ + n) % device::kTickWindow;
+		if (laneOn && laneTickPhase_ == 0) {
+			tickLane(device::kTickWindow, live); // the tick closed: the lane advances by it, as a modulator inside a chain does after its chunk
 		}
 		done += n;
 	}

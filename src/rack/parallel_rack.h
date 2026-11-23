@@ -1299,6 +1299,10 @@ private:
 	/// THE LANE'S STRUCTURE AS THE CHAINS LAST WERE HANDED IT (`RackBridge::structureStamp`): a cell pointer a chain resolved dies with
 	/// the device behind it, so the readers are handed again whenever the stamp moves.
 	uint64_t laneStamp_ = 0;
+	/// **WHERE THE LANE STANDS IN ITS CONTROL TICK** (0..63): the rack cuts its chunks on the tick grid while a lane holds a device and ticks the lane at each
+	/// wrap, after the chunk it ran beside — the order a modulator inside a chain follows — and hands every chain the same phase, so a lane source moves a
+	/// chain's control exactly as the same source placed in that chain does.
+	int laneTickPhase_ = 0;
 	void takeLane() noexcept;
 	void tickLane(int frames, const Lineup* live) noexcept;
 	[[nodiscard]] device::OuterSources chainOuterSources() const noexcept;
@@ -1307,6 +1311,7 @@ private:
 	static bool laneUpstream(const void* host, DeviceInstanceId self, backplane::Source s);
 	static uint32_t laneArrival(const void* host, DeviceInstanceId self);
 	static const float* laneRun(const void* host, backplane::Source s);
+	static const float* laneWindow(const void* host, backplane::Source s);
 	static bool laneGateUpstream(const void* host, DeviceInstanceId self, backplane::Source s);
 	const float* sideL_ = nullptr;
 	const float* sideR_ = nullptr;

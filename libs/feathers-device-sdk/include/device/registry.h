@@ -267,6 +267,9 @@ struct OuterSources {
 	/// **HOW LATE THE CHAIN `self` STANDS IN THE OUTER HOST** (backlog LW): its arrival latency there, in samples. An outer
 	/// source is read that much later inside, on top of the inner device's own arrival. Null: 0.
 	uint32_t (*arrival)(const void* host, DeviceInstanceId self) = nullptr;
+	/// **THE SOURCE'S TICK WINDOW** (`tick_window.h`): what `s` is at each sample of the control tick in flight, as a source inside the reading chain
+	/// publishes it, so a windowed control moves by sample and not by tick. Null (the default) for a source with none: it is read from its cell.
+	const float* (*window)(const void* host, Source s) = nullptr;
 
 	//--------------------------------------------------------------------------------------------//
 	// THE PER-VOICE HALF.                                                                           //

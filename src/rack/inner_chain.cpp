@@ -399,7 +399,7 @@ void InnerChain::beginInner() {
 }
 
 void InnerChain::tickModulatorsOnly(int frames) {
-	if (frames <= 0) {
+	if (frames < 0) {
 		return;
 	}
 	if (!hosted_ && bridge_ != nullptr) {
@@ -407,11 +407,11 @@ void InnerChain::tickModulatorsOnly(int frames) {
 		bridge_->drain();
 	}
 	endBegun();
-	if (engine_.chainLength(0) == 0) {
+	if (engine_.chainLength(0) == 0 || frames == 0) {
 		if (bridge_ != nullptr) {
 			bridge_->publish(engine_);
 		}
-		return; // nothing to run: an empty lane costs a drain's poll
+		return; // nothing to run (an empty lane costs a drain's poll), or only the poll asked for
 	}
 	engine_.beginBlock(frames, backplane::BlockContext { clock_ });
 	engine_.endBlock();

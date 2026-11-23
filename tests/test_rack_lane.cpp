@@ -981,6 +981,7 @@ std::vector<float> renderLfoOnGain(size_t block, bool inLane, int blocks) {
 		const DeviceInstanceId lfo = rig.lane().addDevice(mod::lfo::kTraits.tag);
 		freeRun(rig.lane(), lfo);
 		rig.chain().setRouteAmount(backplane::Source::laneOutput(lfo, 0), backplane::Destination::control(gain, 0), 0.1f);
+		rig.lane().drain(); // seated now, as the chain's own device is at its first block: both LFOs start together
 	}
 	else {
 		const DeviceInstanceId lfo = rig.chain().addDeviceBefore(gain, mod::lfo::kTraits.tag);
@@ -998,23 +999,57 @@ std::vector<float> renderLfoOnGain(size_t block, bool inLane, int blocks) {
 
 } // namespace
 
-TEST_CASE("lane tick: a chain device hears a lane LFO as a stair as long as the rack's chunk, and the same LFO inside the chain as a stair of one control tick (MEASURED)") {
+TEST_CASE("lane tick: a chain device moved by a lane LFO is moved EXACTLY as by the same LFO inside the chain, sample for sample, at 256 and 1024 frames — in a Rack and in a Chain") {
 	for (const size_t block : { size_t { 256 }, size_t { 1024 } }) {
 		CAPTURE(block);
-		const Stair lane = stairOf(renderLfoOnGain(block, true, 40), 4 * block);
-		const Stair inner = stairOf(renderLfoOnGain(block, false, 40), 4 * block);
-		REQUIRE(lane.plateaus.size() > 8);
-		REQUIRE(inner.plateaus.size() > 8);
-		const size_t laneMedian = medianOf(lane.plateaus);
-		const size_t innerMedian = medianOf(inner.plateaus);
-		MESSAGE("block " << block << ": lane plateau " << laneMedian << " samples (" << 1000.0 * static_cast<double>(laneMedian) / kRate << " ms), biggest jump "
-		                 << lane.biggestJump << " of the gain's range 8; inside the chain " << innerMedian << " samples ("
-		                 << 1000.0 * static_cast<double>(innerMedian) / kRate << " ms), biggest jump " << inner.biggestJump);
-		// THE LANE UPDATES ONCE PER RACK CHUNK (the host's block here): a plateau is the block; the chain's own LFO moves on the control tick (64 samples).
-		CHECK(laneMedian == block);
-		CHECK(innerMedian <= 64);
-		// AND THE JUMP between two plateaus is that many times larger for the lane, since the same LFO moves the same amount per second.
-		CHECK(lane.biggestJump > inner.biggestJump);
+		// THE RACK.
+		const std::vector<float> inLane = renderLfoOnGain(block, true, 40);
+		const std::vector<float> inChain = renderLfoOnGain(block, false, 40);
+		REQUIRE(inLane.size() == inChain.size());
+		const Stair st = stairOf(inChain, 4 * block);
+		REQUIRE(st.plateaus.size() > 8);
+		CHECK(medianOf(st.plateaus) <= 64); // the in-chain LFO moves every control tick, and so now does the lane's
+		float worst = 0.0f;
+		for (size_t i = 0; i < inLane.size(); ++i) {
+			worst = std::max(worst, std::fabs(inLane[i] - inChain[i]));
+		}
+		CHECK(worst < 1e-6f);
+		// THE CHAIN DEVICE.
+		const auto chainRender = [&](bool inLaneNow) {
+			ChainRig rig;
+			const DeviceInstanceId gain = rig.chain().addDevice(kGain.traits.tag);
+			rig.chain().setField(gain, 0, 1.0f);
+			if (inLaneNow) {
+				const DeviceInstanceId lfo = rig.lane().addDevice(mod::lfo::kTraits.tag);
+				freeRun(rig.lane(), lfo);
+				rig.chain().setRouteAmount(backplane::Source::laneOutput(lfo, 0), backplane::Destination::control(gain, 0), 0.1f);
+				rig.lane().drain();
+			}
+			else {
+				const DeviceInstanceId lfo = rig.chain().addDeviceBefore(gain, mod::lfo::kTraits.tag);
+				freeRun(rig.chain(), lfo);
+				rig.chain().setRouteAmount(backplane::Source::output(lfo, 0), backplane::Destination::control(gain, 0), 0.1f);
+			}
+			rig.settle();
+			std::vector<float> all;
+			for (int b = 0; b < 40; ++b) {
+				std::vector<float> l(block, 1.0f), r(block, 1.0f);
+				rack::kDeviceAudioOps.setFields(rig.mem, rig.fields.data(), rig.fields.size());
+				rack::kDeviceAudioOps.processStereo(rig.mem, l.data(), r.data(), static_cast<int>(block));
+				all.insert(all.end(), l.begin(), l.end());
+			}
+			return all;
+		};
+		const std::vector<float> cLane = chainRender(true);
+		const std::vector<float> cIn = chainRender(false);
+		REQUIRE(cLane.size() == cIn.size());
+		float cWorst = 0.0f;
+		for (size_t i = 0; i < cLane.size(); ++i) {
+			cWorst = std::max(cWorst, std::fabs(cLane[i] - cIn[i]));
+		}
+		CHECK(cWorst < 1e-6f);
+		CHECK(medianOf(stairOf(cLane, 4 * block).plateaus) <= 64);
+		MESSAGE("block " << block << ": rack worst difference " << worst << ", chain " << cWorst);
 	}
 }
 

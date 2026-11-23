@@ -285,6 +285,8 @@ public:
 	/// invisible in the output of a chain holding nothing, so the claim is read here rather than
 	/// inferred from audio.
 	[[nodiscard]] int tickPhaseForTest() const noexcept { return tickPhase_; }
+	/// PUT THIS CHAIN ON A HOLDER'S TICK GRID: its phase is where the holder says (a rack whose lane ticks on the grid hands every chain the same one).
+	void alignTickPhase(int phase) noexcept { tickPhase_ = phase; }
 	/// TEST ONLY — how many inner blocks have been begun and ended since `prepare`. What "chunked on
 	/// the tick window" MEANS, as a number: 512 frames is eight, not one.
 	[[nodiscard]] uint64_t blocksBegunForTest() const noexcept { return blocksBegun_; }

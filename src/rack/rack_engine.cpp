@@ -2558,6 +2558,11 @@ void RackEngine::rebuildInputs() noexcept {
 			// one value in both ears, so its right ear is its cell.
 			const float* valueR = cell;
 			const float* windowR = nullptr;
+			// AN OUTER SOURCE'S WINDOW, when its host publishes one (a container's lane does): the same per-sample ramp a source inside the chain gives.
+			if (r.source.isOuter() && outer_.window != nullptr) {
+				window = outer_.window(outer_.host, r.source.inner());
+				windowR = window;
+			}
 			uint32_t sourceLane = UINT32_MAX;
 			if (r.source.isDevice()) {
 				if (const size_t src = slotOf(r.source.device); src != kNoSlot && r.source.index < slots_[src].outputs.size()) {

@@ -317,6 +317,13 @@ uint32_t laneArrival(const void* host, DeviceInstanceId self) {
 	const State& s = *static_cast<const State*>(host);
 	return s.outer.arrival != nullptr ? s.outer.arrival(s.outer.host, self) : 0u;
 }
+const float* laneWindow(const void* host, backplane::Source src) {
+	const State& s = *static_cast<const State*>(host);
+	if (src.isLane() && !src.isOuter()) {
+		return s.laneRunning != nullptr ? s.laneRunning->engine().outputWindowOf(src.device, src.laneOutputIndex()) : nullptr;
+	}
+	return s.outer.window != nullptr ? s.outer.window(s.outer.host, src) : nullptr;
+}
 const float* laneRun(const void* host, backplane::Source src) {
 	const State& s = *static_cast<const State*>(host);
 	if (src.isLane() && !src.isOuter()) {
@@ -356,6 +363,7 @@ void handOuter(State& s) noexcept {
 	handed.upstream = &laneUpstream;
 	handed.arrival = &laneArrival;
 	handed.perVoice = &laneRun;
+	handed.window = &laneWindow;
 	s.engine.setOuterSources(handed);
 }
 
@@ -550,7 +558,7 @@ void processStereo(void* storage, float* left, float* right, int frames) {
 		s.engine.processBus(l, r, static_cast<int>(n));
 		s.tickPhase = (s.tickPhase + static_cast<int>(n)) % device::kTickWindow;
 		s.engine.tickModulators(s.tickPhase == 0 ? device::kTickWindow : 0, block);
-		tickLane(s, static_cast<int>(n)); // with the chain's own modulators: what the devices read next chunk is one chunk behind, as theirs is
+		tickLane(s, s.tickPhase == 0 ? device::kTickWindow : 0); // at the tick's close with the chain's own modulators, by the same 64 they take; 0 only polls the drain
 		endBegun(s);
 
 		for (size_t i = 0; i < n; ++i) {

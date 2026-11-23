@@ -3376,7 +3376,10 @@ TEST_CASE("Rack modulator lane in the window: nothing is built until asked, it o
 	CHECK(in0.display().routable);
 	// A DRAG WRITES THE LANE ROUTE IN THE CHAIN THE CONTROL IS IN, and in no other.
 	const backplane::Destination dest = backplane::Destination::control(f0, cutoff);
+	const size_t told = panel->macroModForTest().framesToldForTest();
 	in0.setAmount(0.4f);
+	// THE WINDOW'S LIST WATCHES THE WINDOW'S STATE, a knob in a chain writes through the chain's: the route is told to the whole tree, so the list repaints at once.
+	CHECK(panel->macroModForTest().framesToldForTest() > told);
 	CHECK(chain0->routeAmount(asChains, dest) == doctest::Approx(0.4f));
 	CHECK(chain1->routeAmount(asChains, dest) == 0.0f);
 	// THE RACK'S LIST SHOWS IT AT ONCE (no tick, no re-arm: the route is told to the whole tree of states), edits it through the chain, and removes it.

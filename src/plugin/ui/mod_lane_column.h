@@ -18,6 +18,7 @@
 #pragma once
 
 #include "plugin/ui/chain_column.h"
+#include "plugin/ui/fx_lane.h" // FxLane::kWidth — the width a card is designed for
 
 #include <functional>
 #include <memory>
@@ -47,6 +48,9 @@ public:
 	};
 
 	static constexpr float kHeadHeight = 20.0f;
+	/// THE WIDTH A BUILT LANE NEEDS: the standard lane column's, since a card is laid out for it (narrower, its controls are clipped). Before a lane exists
+	/// the line "+ Modulator" fits whatever the pane gives it, so the pane widens when the lane is built and not before.
+	static constexpr float kBuiltWidth = FxLane::kWidth;
 
 	ModLaneColumn(Provider provider, WidgetRegistry& registry, ModState& mod, EditHistory& history, Notifier* notifier);
 	~ModLaneColumn() override;
@@ -60,6 +64,9 @@ public:
 	/// The column, or null while the lane does not exist.
 	[[nodiscard]] ChainColumn* column() const noexcept { return column_.get(); }
 	[[nodiscard]] rack::RackBridge* bridge() const noexcept { return bridge_; }
+	[[nodiscard]] bool built() const noexcept { return column_ != nullptr; }
+	/// Told after the column is built or dropped, so the pane that holds this frame can take the width a lane needs.
+	void onBuiltChanged(std::function<void()> f) { builtChanged_ = std::move(f); }
 	/// Press "+ Modulator", as a hand does: builds the lane. Returns false if it could not.
 	bool createForTest() { return create(); }
 	[[nodiscard]] visage::Bounds buttonBounds() const;
@@ -84,6 +91,7 @@ private:
 	DeviceNest nest_ {};
 	std::function<bool(std::span<const DeviceInstanceId>, visage::Point)> onDropOutside_;
 	std::unique_ptr<ChainColumn> column_;
+	std::function<void()> builtChanged_;
 };
 
 } // namespace feathers::ui

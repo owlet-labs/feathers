@@ -248,6 +248,8 @@ private:
 	[[nodiscard]] float knobY(size_t i) const;
 	/// Where the modulator lane starts in the macros' pane: under the last row of macros.
 	[[nodiscard]] float laneTop() const;
+	/// The macros pane's content width: the macros' two columns, or the lane's own width once a lane is built.
+	[[nodiscard]] float macrosInnerWidth() const;
 	[[nodiscard]] visage::Bounds dividerBounds() const;
 	[[nodiscard]] float railsWidth() const;
 	/// "+ Chain" — EMPTY (not drawn, not pressable) in a role mode (lead's call 2026-10-29, to be confirmed): there the

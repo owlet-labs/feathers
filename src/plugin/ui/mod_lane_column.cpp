@@ -58,6 +58,9 @@ void ModLaneColumn::rebuild(void* surface) {
 	}
 	resized();
 	redraw();
+	if (builtChanged_ != nullptr) {
+		builtChanged_();
+	}
 }
 
 bool ModLaneColumn::update() {

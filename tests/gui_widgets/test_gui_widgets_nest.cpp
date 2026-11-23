@@ -3335,9 +3335,14 @@ TEST_CASE("Rack modulator lane in the window: nothing is built until asked, it o
 	CHECK(rk->lane() == nullptr);
 	CHECK(lane->column() == nullptr);
 	CHECK(lane->buttonBounds().width() > 0.0f);
+	// BEFORE A LANE EXISTS THE MACROS PANE IS WHAT IT ALWAYS WAS; BUILT, IT IS AS WIDE AS A LANE'S CARDS NEED (a narrower column clips their controls).
+	const float macrosBefore = panel->macrosWidth();
+	CHECK(macrosBefore == doctest::Approx(ui::ParallelRackExpanded::kColumnWidth + 2.0f * ui::ParallelRackExpanded::kPad));
 	REQUIRE(lane->createForTest());
 	REQUIRE(rk->lane() != nullptr);
 	REQUIRE(lane->column() != nullptr);
+	CHECK(panel->macrosWidth() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth + 2.0f * ui::ParallelRackExpanded::kPad));
+	CHECK(lane->width() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth));
 
 	// WHAT THE LANE OFFERS is what belongs in a modulation rack — the same question the synth's row asks — and nothing else, by the menu and by the add.
 	const std::vector<const device::Descriptor*> offered = lane->column()->addable();

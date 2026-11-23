@@ -272,10 +272,15 @@ ParallelRackExpanded::ParallelRackExpanded(backplane::DeviceHost& host, WidgetRe
 		laneColumn_ = std::make_unique<ModLaneColumn>(std::move(lane), registry_, macroMod_, routeHistory_, notifier);
 		addChild(laneColumn_.get());
 		laneColumn_->setNest(innerNest());
+		laneColumn_->onBuiltChanged([this] {
+			minimumSizeChanged(); // the macros pane is as wide as a lane needs, and no wider before one exists
+			layOut();
+			redraw();
+		});
 	}
 	// THE TWO PANES' RAILS, and the frames each pane's fold hides.
 	const auto makeRail = [this](const char* label, bool macros) {
-		auto rail = std::make_unique<PaneRail>(label, macros ? std::function<float()>([] { return kColumnWidth + 2.0f * kPad; })
+		auto rail = std::make_unique<PaneRail>(label, macros ? std::function<float()>([this] { return macrosInnerWidth() + 2.0f * kPad; })
 		                                                     : std::function<float()>([this] { return containerOpenWidth(); }),
 		                                       macros ? macrosFoldControl_.get() : inspectorFoldControl_.get());
 		rail->handToggled = [this, macros] {
@@ -567,6 +572,10 @@ float ParallelRackExpanded::leftColumnBottom() const {
 	return bottom + kPad;
 }
 
+float ParallelRackExpanded::macrosInnerWidth() const {
+	return laneColumn_ != nullptr && laneColumn_->built() ? ModLaneColumn::kBuiltWidth : kColumnWidth;
+}
+
 float ParallelRackExpanded::laneTop() const {
 	return kPaneTop + kMacroRows * (kCellHeight + kPad);
 }
@@ -704,7 +713,7 @@ void ParallelRackExpanded::layOut() {
 		                   std::max(RouteList::kHeadingHeight + RouteList::kRowHeight, static_cast<float>(height()) - listTop - kPad));
 	}
 	if (laneColumn_ != nullptr) {
-		laneColumn_->setBounds(macrosLeft + kPad, laneTop(), kColumnWidth, std::max(0.0f, static_cast<float>(height()) - laneTop() - kPad));
+		laneColumn_->setBounds(macrosLeft + kPad, laneTop(), macrosInnerWidth(), std::max(0.0f, static_cast<float>(height()) - laneTop() - kPad));
 	}
 	// THE MODE ROW: the dropdown at the top of the left cell, the position's knob in the right one.
 	modeBox_->setBounds(kPad, kPaneTop, cell, ValueBox::kHeight);

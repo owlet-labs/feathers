@@ -120,7 +120,7 @@ static_assert(static_cast<float>(RackEditor::kHeight) >= kPad + ui::kCardUnitHei
 /// toggle in the column's top-right corner while open, and the 34 px strip with the upright label while closed.
 class ColumnRail final : public ui::Rail {
 public:
-	explicit ColumnRail(const char* label) : Rail(label, Side::Left) {
+	explicit ColumnRail(const char* label, std::function<float()> openWidth = {}) : Rail(label, Side::Left), openWidth_(std::move(openWidth)) {
 		onMouseDown() = [this](const visage::MouseEvent& e) {
 			if (toggleHit(e.position) && toggleCollapsed() && handToggled) {
 				handToggled(); // the hand's fold says so; a restore does not
@@ -129,8 +129,9 @@ public:
 	}
 	/// Told after a toggle the HAND made — the editor's notice. `setCollapsed` (a restore) tells nobody.
 	std::function<void()> handToggled;
+	std::function<float()> openWidth_;
 	/// The column, its pads included: what the backdrop covers.
-	float expandedWidth() const override { return RackEditor::kPaneWidth; }
+	float expandedWidth() const override { return openWidth_ != nullptr ? openWidth_() : RackEditor::kPaneWidth; }
 	void draw(visage::Canvas& canvas) override {
 		if (collapsed()) {
 			canvas.setColor(ui::kSurface);
@@ -420,7 +421,7 @@ RackEditor::RackEditor(RackBridge& engine, ui::ModState& mod, ui::EditHistory& h
 	// THE TWO PANES' RAILS (backlog QN): each toggle folds its pane SIDEWAYS to a strip, as the Engine rail does. A pane's widgets are hidden,
 	// not destroyed — a macro keeps its value, a route keeps its amount, the host keeps automating both.
 	const auto makeRail = [this](const char* label, bool collapsed, bool macros) {
-		auto rail = std::make_unique<ColumnRail>(label);
+		auto rail = std::make_unique<ColumnRail>(label, macros ? std::function<float()>([this] { return 12.0f + macrosInnerWidth() + 6.0f; }) : std::function<float()> {});
 		rail->handToggled = [this, macros] {
 			if (notify_ != nullptr) {
 				const bool folded = macros ? macrosFolded() : inspectorFolded();
@@ -663,6 +664,10 @@ void RackEditor::setOuterLayers(ui::SurfaceLayers* outer) {
 	resized();
 }
 
+float RackEditor::macrosInnerWidth() const {
+	return laneColumn_ != nullptr && laneColumn_->built() ? ui::ModLaneColumn::kBuiltWidth : kMacroColumnWidth;
+}
+
 void RackEditor::setLane(ui::ModLaneColumn::Provider provider) {
 	if (laneColumn_ != nullptr) {
 		removeChild(laneColumn_.get());
@@ -674,6 +679,10 @@ void RackEditor::setLane(ui::ModLaneColumn::Provider provider) {
 	}
 	laneColumn_ = std::make_unique<ui::ModLaneColumn>(std::move(provider), registry_, laneMod_, history_, notify_.get());
 	laneColumn_->setNest(nest_);
+	laneColumn_->onBuiltChanged([this] {
+		resized(); // the macros pane takes the width a lane needs
+		redraw();
+	});
 	laneColumn_->setPresentedOn(outerLayers_);
 	addChild(laneColumn_.get());
 	showColumn();
@@ -2426,7 +2435,7 @@ float RackEditor::layOutColumn(float top) {
 		const float laneTopY = my + static_cast<float>((8 + kMacroColumns - 1) / kMacroColumns) * (kMacroKnobHeight + kColumnGap) + kColumnGap;
 		const float room = static_cast<float>(height()) - laneTopY - kPad;
 		const bool fits = !macrosFolded && room >= ui::ModLaneColumn::kHeadHeight + ui::ChainColumn::kAddHeight * 2.0f;
-		laneColumn_->setBounds(mx0, laneTopY, kMacroColumnWidth, fits ? room : 0.0f);
+		laneColumn_->setBounds(mx0, laneTopY, macrosInnerWidth(), fits ? room : 0.0f);
 		laneColumn_->setVisible(fits);
 	}
 	return listTop;

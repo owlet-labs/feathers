@@ -7237,6 +7237,9 @@ TEST_CASE("Chain modulator lane in its window: nothing is built until asked, it 
 	REQUIRE(column->createForTest());
 	REQUIRE(rack::chainLaneOf(instance) != nullptr);
 	REQUIRE(column->column() != nullptr);
+	// BUILT, THE MACROS PANE IS AS WIDE AS A LANE'S CARDS NEED, and the column stands in it (a narrower one clips a card's controls).
+	CHECK(column->width() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth));
+	CHECK(editor->macrosInnerWidth() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth));
 
 	// A CHAIN'S LANE OFFERS MODULATORS, NOT NOTE EFFECTS: the Chain has no note road, so an Arp there would be a dead card.
 	const std::vector<const device::Descriptor*> offered = column->column()->addable();

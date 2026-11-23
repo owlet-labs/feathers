@@ -2435,9 +2435,9 @@ float RackEditor::layOutColumn(float top) {
 	if (laneColumn_ != nullptr) {
 		const float laneTopY = my + static_cast<float>((8 + kMacroColumns - 1) / kMacroColumns) * (kMacroKnobHeight + kColumnGap) + kColumnGap;
 		const float room = static_cast<float>(height()) - laneTopY - kPad;
-		const bool fits = !macrosFolded && room >= ui::ModLaneColumn::kHeadHeight + ui::ChainColumn::kAddHeight * 2.0f;
-		laneColumn_->setBounds(mx0, laneTopY, macrosInnerWidth(), fits ? room : 0.0f);
-		laneColumn_->setVisible(fits);
+		// NEVER HIDDEN FOR LACK OF HEIGHT (a control that vanishes with the window is not one): the column takes what is left, and its cards scroll in it.
+		laneColumn_->setBounds(mx0, laneTopY, macrosInnerWidth(), std::max(room, ui::ModLaneColumn::kHeadHeight + ui::ChainColumn::kAddHeight * 2.0f));
+		laneColumn_->setVisible(!macrosFolded);
 	}
 	return listTop;
 }
@@ -2705,7 +2705,7 @@ void RackEditor::showColumn() {
 		show(a.get(), macros);
 	}
 	if (laneColumn_ != nullptr) {
-		show(laneColumn_.get(), macros && laneColumn_->height() > 0.0f);
+		show(laneColumn_.get(), macros);
 	}
 }
 

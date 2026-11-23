@@ -7239,6 +7239,11 @@ TEST_CASE("Chain modulator lane in its window: nothing is built until asked, it 
 	REQUIRE(rack::chainLaneOf(instance) != nullptr);
 	REQUIRE(column->column() != nullptr);
 	// BUILT, THE MACROS PANE IS AS WIDE AS A LANE'S CARDS NEED, and the column stands in it (a narrower one clips a card's controls).
+	// AT THE WINDOW'S OWN HEIGHT THE LANE IS THERE AND INSIDE IT: shown, with room for its heading and a card's head and the (+), its bottom within the editor's.
+	CHECK(column->isVisible());
+	MESSAGE("lane column y " << column->y() << " height " << column->height() << " editor height " << editor->height());
+	CHECK(column->height() >= ui::ModLaneColumn::kHeadHeight + 2.0f * ui::ChainColumn::kAddHeight);
+	CHECK(column->y() + column->height() <= static_cast<float>(editor->height()));
 	CHECK(column->width() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth));
 	CHECK(editor->macrosInnerWidth() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth));
 

@@ -351,6 +351,9 @@ TEST_CASE("lane: a removed lane device's routes die with its id; a device added 
 	rig.lane().removeDevice(first);
 	const DeviceInstanceId second = rig.seatLane(kHeld, 1.0f);
 	REQUIRE(second != first);
+	// THE SLOT IS REUSED (the engine gives the new device the freed one), which is what makes this a test of identity and not of luck:
+	rig.settle();
+	CHECK(rig.rack().lane()->engine().slotOf(second) != rack::RackEngine::kNoSlot);
 	rig.settle();
 	(void)rig.runConstant(1.0f);
 	CHECK(rig.chainValue(gain) == doctest::Approx(2.0f).epsilon(1e-6)); // base only: neither the old route nor an inherited one

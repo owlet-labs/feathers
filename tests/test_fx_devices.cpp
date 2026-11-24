@@ -3079,7 +3079,7 @@ std::vector<std::string> honestyExpected() {
 	// side's level FALLS below what it has followed, and this probe is 256 frames of steady noise starting from silence: every sample takes the Attack road, so
 	// Release has nothing to act on. A fixture limit, not a gate the code could drop. Asserted by value in `test_fx_balance.cpp`'s "Release is how fast the
 	// measurement follows a side getting quieter, Attack louder", against the closed form of the two lags in a row (swapping the roads goes red there).
-	expected.push_back("Stereo Balance :: Balance Release");
+	expected.push_back("Wide Center :: Balance Release");
 	// **SIDECHAIN INJECT'S GAIN (backlog NW) SCALES THE SIDECHAIN, WHICH THIS SWEEP NEVER HANDS IT**: the fixture runs devices
 	// on the bus road with no `setSidechain`, so the term Gain scales is silence at every arrangement (the Spectral vocoder's
 	// controls are on this list for the same reason). Its claim is asserted as the number it is: test_fx_inject's "Inject at

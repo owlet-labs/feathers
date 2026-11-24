@@ -253,7 +253,7 @@ inline constexpr const char* kTags[] = { "dynamics", "fx" };
 
 inline constexpr device::Traits kTraits {
 	.tag = "balance",
-	.name = "Stereo Balance",
+	.name = "Wide Center",
 	.hasCard = true,
 	.hasExpanded = true,
 	.perVoiceControl = -1,

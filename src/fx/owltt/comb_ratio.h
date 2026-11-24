@@ -23,7 +23,7 @@
 #include <cstdio>
 #include <string>
 
-// THE COMB'S RATIOS AND THE KEY TRACK'S NOTE, shared by every device that splits by comb (OWLTT's Comb modes, Stereo Balance): how a
+// THE COMB'S RATIOS AND THE KEY TRACK'S NOTE, shared by every device that splits by comb (OWLTT's Comb modes, Wide Center): how a
 // spacing knob reads as a ratio to the played note, the detents a ratio snaps to, the names of the bands those spacings make, and the
 // note's frequency. MOVED, not copied, out of `owltt_types.h`, which includes this file: OWLTT's behaviour is unchanged to the bit.
 

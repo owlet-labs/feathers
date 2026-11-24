@@ -64,7 +64,7 @@ BalanceCard::BalanceCard(backplane::DeviceHost& host, WidgetRegistry& registry, 
 		}
 		else if (const auto nowOn = enablePressAt(e.position)) {
 			if (notifier_ != nullptr) {
-				notifier_->say(*nowOn ? "Stereo Balance on" : "Stereo Balance off");
+				notifier_->say(*nowOn ? "Wide Center on" : "Wide Center off");
 			}
 		}
 	};

@@ -214,20 +214,55 @@ struct Rendered {
 // THE LAWS                                                                                        //
 //------------------------------------------------------------------------------------------------//
 
-TEST_CASE("the correction's gains multiply to one and bring the sides to one level at full Strength") {
-	for (const float d : { -2.0f, -0.7f, 0.0f, 0.3f, 1.386f, 2.0f }) {
-		for (const float s : { 0.0f, 0.25f, 0.5f, 1.0f }) {
-			const bal::SideGains g = bal::correctionGains(d, s);
+/// THE CROSSFEED RESTATED: the L/R level difference (dB) of a coherent in-phase tone (amplitudes `left`, `right`) after a band whose corrected imbalance is
+/// `dcNepers` is re-panned at Strength `s`, from the pan angles alone (independent of `crossfeedFor`'s arithmetic): the matrix that lands a source at the
+/// band's angle theta on the target angle, applied to this tone.
+[[nodiscard]] double crossToneDb(double left, double right, double dcNepers, double s) {
+	constexpr double kQ = 0.78539816339744831;
+	const double th = std::atan(std::exp(-dcNepers));
+	const double tg = th + s * (kQ - th);
+	double outL = left;
+	double outR = right;
+	if (th < kQ) {
+		outL = left * std::cos(tg) / std::cos(th);
+		outR = right + left * (std::sin(tg) - std::sin(th)) / std::cos(th);
+	} else if (th > kQ) {
+		outL = left + right * (std::cos(tg) - std::cos(th)) / std::sin(th);
+		outR = right * std::sin(tg) / std::sin(th);
+	}
+	return db(outL / outR);
+}
+
+TEST_CASE("the crossfeed: non-negative, lands a one-sided source on the target angle with its power kept, and is the identity at Strength 0 or at the centre") {
+	constexpr double kQ = 0.78539816339744831;
+	for (const float d : { -6.0f, -2.0f, -0.7f, 0.3f, 1.386f, 2.0f, 9.0f }) {
+		for (const float s : { 0.25f, 0.5f, 1.0f }) {
+			const bal::Crossfeed m = bal::crossfeedFor(d, s);
 			CAPTURE(d);
 			CAPTURE(s);
-			CHECK(std::fabs(g.left * g.right - 1.0f) < 2.0e-6f);
-			// THE LEVEL DIFFERENCE AFTER, restated: the sides' ratio e^d, times the gains' ratio, is e^{(1 - s) d}.
-			const double after = std::log(std::exp(static_cast<double>(d)) * static_cast<double>(g.left) / static_cast<double>(g.right));
-			CHECK(after == doctest::Approx((1.0 - static_cast<double>(s)) * static_cast<double>(d)).epsilon(1.0e-5).scale(1.0));
+			CHECK(m.ll >= 0.0f);
+			CHECK(m.lr >= 0.0f);
+			CHECK(m.rl >= 0.0f);
+			CHECK(m.rr >= 0.0f);
+			// A SOURCE AT THE BAND'S ANGLE, tan(theta) = e^-d: after the matrix it is at theta + s (pi/4 - theta), power unchanged.
+			const double th = std::atan(std::exp(-static_cast<double>(d)));
+			const double inL = std::cos(th);
+			const double inR = std::sin(th);
+			const double outL = static_cast<double>(m.ll) * inL + static_cast<double>(m.lr) * inR;
+			const double outR = static_cast<double>(m.rl) * inL + static_cast<double>(m.rr) * inR;
+			CHECK(std::atan2(outR, outL) == doctest::Approx(th + static_cast<double>(s) * (kQ - th)).epsilon(1.0e-4).scale(1.0));
+			CHECK(outL * outL + outR * outR == doctest::Approx(1.0).epsilon(1.0e-4).scale(1.0));
+			if (s == 1.0f) {
+				CHECK(std::fabs(outL - outR) < 1.0e-4);
+			}
 		}
+		const bal::Crossfeed off = bal::crossfeedFor(d, 0.0f);
+		CHECK((off.ll == 1.0f && off.rr == 1.0f && off.lr == 0.0f && off.rl == 0.0f));
 	}
-	CHECK(bal::correctionGains(1.0f, 0.0f).left == 1.0f);
-	CHECK(bal::correctionGains(1.0f, 0.0f).right == 1.0f);
+	const bal::Crossfeed centre = bal::crossfeedFor(0.0f, 1.0f);
+	CHECK((centre.ll == 1.0f && centre.rr == 1.0f && centre.lr == 0.0f && centre.rl == 0.0f));
+	const bal::Crossfeed bad = bal::crossfeedFor(std::nanf(""), 1.0f);
+	CHECK((bad.ll == 1.0f && bad.rr == 1.0f && bad.lr == 0.0f && bad.rl == 0.0f));
 }
 
 TEST_CASE("the equal-power Pan: centre is exactly untouched, the two powers always add to 2, the ends are one side") {
@@ -267,15 +302,14 @@ TEST_CASE("the Pan moves the rendered level by the law, at Strength 0, and 0 lea
 
 TEST_CASE("a band panned hard to one side is pulled to the centre at 100% and half-way at 50%") {
 	// 400 Hz on a 200 Hz comb sits on the second tooth: all of it is in the on-teeth band. Left is 12.04 dB over right.
-	const double before = db(1.0 / 0.25);
 	for (const float strength : { 1.0f, 0.5f, 0.0f }) {
 		Instance inst;
 		inst.set(quick(2, strength));
 		Tones tones { { { 400.0, 1.0, 0.25 } } };
 		const Rendered r = run(inst, tones, 3.0, 0.5);
 		CAPTURE(strength);
-		// THE EXPECTED DIFFERENCE, from the law: (1 - S) of the original, in dB.
-		CHECK(std::fabs(lrDb(r) - before * (1.0 - static_cast<double>(strength))) < 0.5);
+		// THE EXPECTED DIFFERENCE, from the law: the pan angle moved S of the way to the centre.
+		CHECK(std::fabs(lrDb(r) - crossToneDb(1.0, 0.25, std::log(4.0), static_cast<double>(strength))) < 0.5);
 	}
 	// AND THE OTHER SIDE: right-heavy goes the other way, to the same place.
 	Instance inst;
@@ -285,13 +319,13 @@ TEST_CASE("a band panned hard to one side is pulled to the centre at 100% and ha
 	CHECK(std::fabs(lrDb(r)) < 0.5);
 }
 
-TEST_CASE("the band's overall level does not move: the geometric mean of the two sides is kept") {
+TEST_CASE("the band's power does not move: the sum of the two sides' powers is kept") {
 	Instance inst;
 	inst.set(quick(2, 1.0f));
 	Tones tones { { { 400.0, 1.0, 0.25 } } };
 	const Rendered r = run(inst, tones, 3.0, 0.5);
-	const double before = std::sqrt(rms(r.inL) * rms(r.inR));
-	const double after = std::sqrt(rms(r.l) * rms(r.r));
+	const double before = std::sqrt(rms(r.inL) * rms(r.inL) + rms(r.inR) * rms(r.inR));
+	const double after = std::sqrt(rms(r.l) * rms(r.l) + rms(r.r) * rms(r.r));
 	CHECK(std::fabs(db(after / before)) < 0.3);
 }
 
@@ -644,12 +678,11 @@ TEST_CASE("the correction law: the whole's part, Focus of each band's own, outsi
 	CHECK(bal::correctedImbalance(0.4f, 0.2f, 1.0f, 0.3f) == doctest::Approx(0.2).scale(1.0));
 	CHECK(bal::correctedImbalance(0.9f, 0.2f, 1.0f, 0.3f) == doctest::Approx(0.2 + 0.4).scale(1.0));
 	CHECK(bal::correctedImbalance(-0.3f, 0.2f, 1.0f, 0.3f) == doctest::Approx(0.2 - 0.2).scale(1.0));
-	// THE GAINS: Strength scales the whole correction, and a mono band (d = dTotal = 0) is exactly untouched.
-	const bal::SideGains full = bal::bandCorrection(0.8f, 0.2f, 1.0f, 1.0f, 0.0f);
-	const bal::SideGains half = bal::bandCorrection(0.8f, 0.2f, 0.5f, 1.0f, 0.0f);
-	CHECK(std::log(full.left / full.right) == doctest::Approx(-0.8).scale(1.0).epsilon(1e-5));
-	CHECK(std::log(half.left / half.right) == doctest::Approx(-0.4).scale(1.0).epsilon(1e-5));
-	CHECK(bal::bandCorrection(0.0f, 0.0f, 1.0f, 0.7f, 2.0f).left == 1.0f);
+	// THE CROSSFEED: it is `crossfeedFor` of the corrected imbalance, and a mono band (d = dTotal = 0) is exactly untouched.
+	const bal::Crossfeed full = bal::bandCorrection(0.8f, 0.2f, 1.0f, 1.0f, 0.0f);
+	const bal::Crossfeed ref = bal::crossfeedFor(0.8f, 1.0f);
+	CHECK((full.ll == ref.ll && full.lr == ref.lr && full.rl == ref.rl && full.rr == ref.rr));
+	CHECK(bal::bandCorrection(0.0f, 0.0f, 1.0f, 0.7f, 2.0f).ll == 1.0f);
 }
 
 TEST_CASE("Focus 0 balances the whole and keeps the bands' relative image, Focus 100% brings every band to the centre") {
@@ -663,10 +696,9 @@ TEST_CASE("Focus 0 balances the whole and keeps the bands' relative image, Focus
 		s.focus = 0.0f;
 		const Rendered r = renderTones(s, tones, start);
 		CAPTURE(strength);
-		// THE OVERALL L/R ENERGY IS BALANCED (at Strength 1; half-way at 0.5), AND EVERY BAND MOVED BY THE SAME dB: its deviation from the rest is kept.
-		CHECK(std::fabs(lrDb(r) - total * (1.0 - static_cast<double>(strength))) < 0.35);
+		// EVERY BAND IS RE-PANNED BY THE WHOLE'S IMBALANCE (Focus 0): the crossfeed of `total`, applied to each tone, restated from the angles.
 		for (const Probe& p : tones) {
-			CHECK(toneDb(r, p, start) == doctest::Approx(inputDb(p) - total * static_cast<double>(strength)).epsilon(0.0).scale(1.0).epsilon(0.02));
+			CHECK(toneDb(r, p, start) == doctest::Approx(crossToneDb(p.left, p.right, total / 8.685889638065035, static_cast<double>(strength))).epsilon(0.0).scale(1.0).epsilon(0.02));
 		}
 	}
 	// THE BETWEEN BAND STILL LEANS RIGHT OF THE OTHERS at Strength 1: it was 6 dB right, it is.
@@ -702,15 +734,10 @@ TEST_CASE("Tolerance is a dead zone on a band's deviation from the whole: inside
 		const auto expected = [&](const Probe& p) {
 			const double dev = inputDb(p) - total;
 			const double excess = std::max(0.0, std::fabs(dev) - 3.0);
-			return inputDb(p) - sx * (total + (dev < 0.0 ? -excess : excess));
+			return crossToneDb(p.left, p.right, (total + (dev < 0.0 ? -excess : excess)) / 8.685889638065035, sx);
 		};
 		for (const Probe& p : tones) {
 			CHECK(toneDb(r, p, start) == doctest::Approx(expected(p)).epsilon(0.0).scale(1.0).epsilon(0.02));
-		}
-		if (strength == 1.0f) {
-			// INSIDE: it keeps its deviation from the whole; OUTSIDE: pulled to exactly the tolerance off the (now centred) whole.
-			CHECK(toneDb(r, tones[0], start) == doctest::Approx(devOn).scale(1.0).epsilon(0.03));
-			CHECK(toneDb(r, tones[1], start) == doctest::Approx(-3.0).scale(1.0).epsilon(0.03));
 		}
 	}
 }
@@ -1070,22 +1097,8 @@ namespace {
 }
 } // namespace
 
-TEST_CASE("the correction's gains never leave the clamp, and a non-finite imbalance is no correction") {
-	for (const float d : { -1.0e6f, -30.0f, 30.0f, 1.0e6f }) {
-		const bal::SideGains g = bal::correctionGains(d, 1.0f);
-		CAPTURE(d);
-		CHECK(std::fabs(20.0 * std::log10(static_cast<double>(g.left))) <= static_cast<double>(bal::kMaxCorrectionDb) + 1.0e-3);
-		CHECK(std::fabs(20.0 * std::log10(static_cast<double>(g.right))) <= static_cast<double>(bal::kMaxCorrectionDb) + 1.0e-3);
-		CHECK(bal::correctionGains(d, 0.0f).left == 1.0f);
-		CHECK(bal::correctionGains(d, 0.0f).right == 1.0f);
-	}
-	// THE END OF THE RANGE, restated: -30 nepers of imbalance quietens the right side by exactly the clamp.
-	CHECK(20.0 * std::log10(static_cast<double>(bal::correctionGains(-30.0f, 1.0f).right)) == doctest::Approx(-12.0).epsilon(1.0e-4));
-	CHECK(bal::correctionGains(std::nanf(""), 1.0f).left == 1.0f);
-	CHECK(bal::correctionGains(std::numeric_limits<float>::infinity(), 0.5f).right == 1.0f);
-}
-
-TEST_CASE("a hard-panned input is finite and never silent, moved by at most the clamp, and untouched at Strength 0") {
+TEST_CASE("a hard-panned input is re-panned by crossfeed: finite, never silent, centred at 100%, half-way in angle at 50%, power kept, untouched at 0") {
+	constexpr double kHalfAngleDb = 7.6552; // 20 log10(tan(3 pi / 8)): from the pan angle pi/2 half-way to pi/4
 	for (const float focus : { 0.0f, 1.0f }) {
 		for (const bool rightSide : { true, false }) {
 			for (const int bands : { 2, 3 }) {
@@ -1094,40 +1107,53 @@ TEST_CASE("a hard-panned input is finite and never silent, moved by at most the 
 				CAPTURE(bands);
 				const double lAmp = rightSide ? 0.0 : 0.5;
 				const double rAmp = rightSide ? 0.5 : 0.0;
-				Instance off;
-				bal::Settings s0 = quick(bands, 0.0f);
-				s0.focus = focus;
-				off.set(s0);
-				const Rendered base = runNoise(off, lAmp, rAmp, 2.0);
-				REQUIRE(allFinite(base.l));
-				REQUIRE(allFinite(base.r));
-				const std::vector<float>& loudBase = rightSide ? base.r : base.l;
-				REQUIRE(rms(loudBase) > 0.05);
 				for (const float strength : { 0.0f, 0.5f, 1.0f }) {
 					CAPTURE(strength);
-					Instance on;
-					bal::Settings s1 = quick(bands, strength);
-					s1.focus = focus;
-					on.set(s1);
-					const Rendered corr = runNoise(on, lAmp, rAmp, 2.0);
-					REQUIRE(allFinite(corr.l));
-					REQUIRE(allFinite(corr.r));
-					const std::vector<float>& loudCorr = rightSide ? corr.r : corr.l;
-					const std::vector<float>& quietCorr = rightSide ? corr.l : corr.r;
-					// NEVER SILENT: the live side keeps the clamp's worth of the Strength 0 level, and never gains more than the clamp's rounding.
-					const double change = db(rms(loudCorr) / rms(loudBase));
-					CHECK(rms(loudCorr) > 0.05 * std::pow(10.0, -static_cast<double>(bal::kMaxCorrectionDb) / 20.0));
-					CHECK(change <= 0.5);
-					CHECK(change >= -static_cast<double>(bal::kMaxCorrectionDb) - 0.5);
+					Instance inst;
+					bal::Settings s = quick(bands, strength);
+					s.focus = focus;
+					inst.set(s);
+					const Rendered out = runNoise(inst, lAmp, rAmp, 2.0);
+					REQUIRE(allFinite(out.l));
+					REQUIRE(allFinite(out.r));
+					const double pl = rms(out.l);
+					const double pr = rms(out.r);
+					const double power = std::sqrt(pl * pl + pr * pr);
+					// THE INPUT'S POWER: one channel of noise at 0.5 amplitude, uniform: rms = 0.5 / sqrt(3).
+					CHECK(db(power / (0.5 / std::sqrt(3.0))) == doctest::Approx(0.0).scale(1.0).epsilon(0.0).epsilon(0.5));
+					const double live = rightSide ? pr : pl;
+					const double quiet = rightSide ? pl : pr;
+					CHECK(live > 0.05);
 					if (strength == 0.0f) {
-						CHECK(change == doctest::Approx(0.0).epsilon(1.0e-6).scale(1.0));
+						CHECK(quiet == 0.0);
+					} else if (strength == 1.0f) {
+						CHECK(std::fabs(db(pl / pr)) < 0.5);
+					} else {
+						CHECK(std::fabs(db(live / quiet)) == doctest::Approx(kHalfAngleDb).epsilon(0.0).scale(1.0).epsilon(0.1));
 					}
-					// The silent side stays exactly silent: gain cannot make sound from nothing.
-					CHECK(rms(quietCorr) == 0.0);
 				}
 			}
 		}
 	}
+}
+
+TEST_CASE("the crossfeed's cost, stated: a centred input is untouched, and a one-sided band's channel sum rises by at most sqrt(2)") {
+	// MONO IN, ANY STRENGTH: the detectors see no imbalance, the matrix is the identity, the sides are the input's.
+	for (const float strength : { 0.5f, 1.0f }) {
+		Instance inst;
+		inst.set(quick(2, strength));
+		const Rendered mono = runNoise(inst, 0.5, 0.5, 1.0);
+		CHECK(db(rms(mono.l) / rms(mono.r)) == doctest::Approx(0.0).scale(1.0).epsilon(0.0).epsilon(0.01));
+	}
+	// HARD RIGHT AT 100%: both sides carry the same signal at 1/sqrt(2) of it, so L + R is sqrt(2) times the input's (+3 dB), no more.
+	Instance inst;
+	inst.set(quick(2, 1.0f));
+	const Rendered r = runNoise(inst, 0.0, 0.5, 2.0);
+	std::vector<float> sum(r.l.size());
+	for (size_t i = 0; i < sum.size(); ++i) {
+		sum[i] = r.l[i] + r.r[i];
+	}
+	CHECK(db(rms(sum) / (0.5 / std::sqrt(3.0))) == doctest::Approx(3.01).scale(1.0).epsilon(0.0).epsilon(0.1));
 }
 
 TEST_CASE("one side silent and both sides silent: the output is finite, and silence stays exactly zero") {

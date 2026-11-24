@@ -76,7 +76,7 @@ struct OpsBalance {
 		float oR = 0.0f;
 		float aLR = 0.0f; // the mean product of the output sides, for the correlation
 		float d = 0.0f;
-		SideGains gains {};
+		Crossfeed gains {};
 		float level = 0.0f;
 	};
 	std::array<Detector, 3> band {};
@@ -308,10 +308,11 @@ struct OpsBalance {
 			const float tolNepers = toleranceNow / kNeperDb;
 			for (size_t b = 0; b < nb; ++b) {
 				Detector& s = band[b];
-				s.gains = bandCorrection(s.d, dTotal, strengthNow, focusNow, tolNepers);
-				cl[b] = bl[b] * s.gains.left;
-				cr[b] = br[b] * s.gains.right;
-				energy[b] = 0.5f * (s.gains.left * s.gains.left * s.eL + s.gains.right * s.gains.right * s.eR);
+				const Crossfeed& m = s.gains = bandCorrection(s.d, dTotal, strengthNow, focusNow, tolNepers);
+				cl[b] = m.ll * bl[b] + m.lr * br[b];
+				cr[b] = m.rl * bl[b] + m.rr * br[b];
+				// THE CORRECTED ENERGIES, for Widen's weights: the matrix on the measured energies (the cross term is left out, as the sides' correlation is not measured here).
+				energy[b] = 0.5f * ((m.ll * m.ll + m.rl * m.rl) * s.eL + (m.lr * m.lr + m.rr * m.rr) * s.eR);
 			}
 			// WIDEN: the pair's mids move between the channels (mono-safe), weighted by the corrected energies so the sides stay level. Off, nothing is touched.
 			if (widenNow != 0.0f) {
@@ -425,7 +426,10 @@ const OpsBalance& asOps(const void* storage) { return *static_cast<const OpsBala
 } // namespace
 
 float imbalanceForTest(const void* storage, size_t band) { return asOps(storage).band[std::min<size_t>(band, 2)].d; }
-SideGains gainsForTest(const void* storage, size_t band) { return asOps(storage).band[std::min<size_t>(band, 2)].gains; }
+SideGains gainsForTest(const void* storage, size_t band) {
+	const Crossfeed& m = asOps(storage).band[std::min<size_t>(band, 2)].gains;
+	return { m.ll, m.rr };
+}
 float strengthNowForTest(const void* storage) { return asOps(storage).strengthNow; }
 
 const device::AudioOps kAudioOps {

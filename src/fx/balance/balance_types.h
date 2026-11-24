@@ -36,14 +36,9 @@
 // right-heavy overtone are each corrected on their own.
 //
 // **THE LAW.** Per band, the detector keeps the mean square of each side over a 30 ms window, then smooths that with Attack (rising) and Release (falling); the imbalance is
-// `d = ln(rmsL / rmsR)`, in nepers of amplitude. With the Strength S in 0..1 the gains are
-//
-//     gL = exp(-S d / 2),   gR = exp(+S d / 2),   so  gL gR = 1.
-//
-// gL gR = 1 is what keeps the band's loudness where it was: the geometric mean of its two sides' levels does not move, only their difference
-// shrinks, to `(1 - S) d`. At S = 1 the two sides end at one level, at S = 1/2 half-way (in dB), at S = 0 the gains are exactly 1. It is the law of a
-// side-weighted band (one that is louder on one side); for a band whose two sides are correlated the power sum moves a little, which is the price
-// of a gain-only corrector that cannot invent or remove a width.
+// `d = ln(rmsL / rmsR)`, in nepers of amplitude. The band's pan angle is `theta = atan(rmsR / rmsL)` (pi/4 is the centre) and the correction moves it to
+// `theta + S (pi/4 - theta)` by a non-negative crossfeed (`crossfeedFor`: the matrix, and what it costs, are stated there). At S = 1 a one-sided or
+// correlated band ends in the centre with its power kept, at S = 1/2 half-way in angle, at S = 0 the matrix is exactly the identity.
 //
 // **THEN THE PAN** (`panGains`): a balance control after the correction, equal power, `gL = sqrt(2) cos(pi (1 + p) / 4)`, `gR = sqrt(2) sin(pi (1 + p) / 4)`,
 // so gL^2 + gR^2 = 2 at every position and p = 0 is exactly 1, 1 (no change). It places the corrected whole, lows included.
@@ -162,23 +157,46 @@ static_assert(static_cast<size_t>(Reading::PointSeq) + 1 == kPointsBase);
 static_assert(static_cast<size_t>(Reading::kCount) <= 224, "the readings store holds 224 values per device");
 [[nodiscard]] constexpr Reading bandReading(size_t band, size_t what) { return static_cast<Reading>(band * kBandReadings + what); }
 
-/// THE CORRECTION'S GAINS for an imbalance `d` (nepers, ln(rmsL / rmsR)) and a strength: see the law above.
+/// A PAIR OF SIDE GAINS (the Pan's).
 struct SideGains {
 	float left = 1.0f;
 	float right = 1.0f;
 };
-/// THE MOST ANY SIDE IS EVER MOVED, dB. Gain cannot centre a one-sided signal (zero times any gain is zero), and without a bound the detector's
-/// imbalance of a hard-panned band (tens of dB, bounded only by the energy floor) would take the loud side to silence. With the bound, a hard-right
-/// band stays right, at most this much quieter. A crossfeed correction that really centres it is a separate idea, not this law.
-inline constexpr float kMaxCorrectionDb = 12.0f;
-inline constexpr float kMaxCorrectionNepers = kMaxCorrectionDb / 8.685889638065035f;
-[[nodiscard]] inline SideGains correctionGains(float d, float strength) {
-	// A non-finite imbalance or strength is no correction; Strength 0 is exactly unity whatever d is.
-	if (!std::isfinite(d) || !std::isfinite(strength) || strength == 0.0f) {
+/// **THE CORRECTION IS A RE-PAN BY CROSSFEED, not a gain alone.** Gain cannot centre a one-sided band (zero times any gain is zero), so a band is moved
+/// the way a pan control moves a source: by feeding the quieter side from the louder one. Per band, with `d = ln(rmsL / rmsR)` already shaped by Focus and
+/// Tolerance (`correctedImbalance`), the band's pan angle is `theta = atan(rmsR / rmsL) = atan(e^-d)` in 0..pi/2 (pi/4 is the centre), and at Strength S
+/// the target is `theta' = theta + S (pi/4 - theta)`: S = 1 is the centre, S = 1/2 is half-way in ANGLE.
+///
+/// For a source with the band's pan angle (a fully correlated one, or a one-sided one), (L, R) = m (cos theta, sin theta), the matrix lands it exactly on
+/// (cos theta', sin theta') m: its power is kept. The matrix has NON-NEGATIVE coefficients only (no polarity flips), so it cannot cancel anything:
+///
+///     left-heavy (theta < pi/4):   outL = g inL,        outR = inR + k inL,    g = cos theta' / cos theta,   k = (sin theta' - sin theta) / cos theta
+///     right-heavy (theta > pi/4):  outL = inL + k inR,  outR = g inR,          g = sin theta' / sin theta,   k = (cos theta' - cos theta) / sin theta
+///
+/// WHAT IT COSTS. A band whose sides are decorrelated is narrowed in proportion to the feed (the louder side's content now also sits in the quieter
+/// side), and a band with a correlated image gains up to 3 dB in its channel SUM: L + R of a hard-sided source becomes (g + k) times larger, up to
+/// sqrt(2), since the power is kept while the two channels now carry the same signal. A centred band (S = 0, d = 0, or theta = pi/4) is the identity, exactly.
+struct Crossfeed {
+	float ll = 1.0f; // L from L
+	float lr = 0.0f; // L from R
+	float rl = 0.0f; // R from L
+	float rr = 1.0f; // R from R
+};
+[[nodiscard]] inline Crossfeed crossfeedFor(float d, float strength) {
+	// A non-finite imbalance or strength is no correction; Strength 0 and a centred band are exactly the identity.
+	if (!std::isfinite(d) || !std::isfinite(strength) || strength <= 0.0f || d == 0.0f) {
 		return {};
 	}
-	const float h = std::clamp(0.5f * strength * d, -kMaxCorrectionNepers, kMaxCorrectionNepers);
-	return { std::exp(-h), std::exp(h) };
+	constexpr float kQuarterPi = 0.7853981633974483f;
+	const float s = std::min(strength, 1.0f);
+	const float theta = std::atan(std::exp(-std::clamp(d, -20.0f, 20.0f)));
+	const float target = theta + s * (kQuarterPi - theta);
+	if (theta < kQuarterPi) {
+		const float c = std::cos(theta);
+		return { std::cos(target) / c, 0.0f, (std::sin(target) - std::sin(theta)) / c, 1.0f };
+	}
+	const float sn = std::sin(theta);
+	return { 1.0f, (std::cos(target) - std::cos(theta)) / sn, 0.0f, std::sin(target) / sn };
 }
 
 /// THE EQUAL-POWER BALANCE: p in -1..1. Exactly 1, 1 at 0.
@@ -196,14 +214,14 @@ inline constexpr float kMaxCorrectionNepers = kMaxCorrectionDb / 8.6858896380650
 /// **THE CORRECTION LAW, IN ONE PLACE.** `d` is a band's imbalance and `dTotal` the whole signal's (both ln(rmsL / rmsR), the whole's from the SUMMED band
 /// energies), `focus` 0..1, `toleranceNepers` >= 0. The band's deviation from the whole is `d - dTotal`; the tolerance is a dead zone on it (only the excess
 /// counts, with its sign); the imbalance the band is corrected by is `dTotal + focus * excess`. Focus 0 gives every band the whole's correction (the bands'
-/// relative image is kept), Focus 1 with no tolerance gives `d`: each band to the centre. The gains are then `correctionGains` of that at `strength`.
+/// relative image is kept), Focus 1 with no tolerance gives `d`: each band to the centre. The crossfeed is then `crossfeedFor` of that at `strength`.
 [[nodiscard]] inline float correctedImbalance(float d, float dTotal, float focus, float toleranceNepers) {
 	const float dev = d - dTotal;
 	const float excess = std::max(0.0f, std::fabs(dev) - toleranceNepers);
 	return dTotal + focus * (dev < 0.0f ? -excess : excess);
 }
-[[nodiscard]] inline SideGains bandCorrection(float d, float dTotal, float strength, float focus, float toleranceNepers) {
-	return correctionGains(correctedImbalance(d, dTotal, focus, toleranceNepers), strength);
+[[nodiscard]] inline Crossfeed bandCorrection(float d, float dTotal, float strength, float focus, float toleranceNepers) {
+	return crossfeedFor(correctedImbalance(d, dTotal, focus, toleranceNepers), strength);
 }
 
 /// **WIDEN'S AMOUNTS.** The first band of the pair goes left, the second right. Each band's mid is moved between the channels (`L += a m`, `R -= a m` for the
@@ -271,8 +289,8 @@ inline constexpr device::ParamDesc kParamDescs[] = {
      .tooltip = "Each comb run twice: narrower teeth and flat nulls, so the bands keep to their harmonics more tightly. The bands still sum to the input"},
     {.key = "balance_strength", .name = "Balance Strength", .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = device::Unit::Percent,
      .names = {}, .modulatable = true,
-     .tooltip = "How much of each band's left/right imbalance is taken out: 100% brings both sides to one level, 50% half-way (in dB), 0% leaves the bands as they are. "
-                "The gains are a pair that multiply to one, so a band's overall level does not move"},
+     .tooltip = "How much of each band's left/right imbalance is taken out: 100% moves each band to the centre, 50% half-way, 0% leaves the bands as they are. "
+                "The quieter side is fed from the louder one, so a band that sits hard to one side is re-panned and keeps its power"},
     {.key = "balance_attack", .name = "Balance Attack", .min = kAttackMinLog2, .max = kAttackMaxLog2, .def = kAttackDefLog2, .stepped = false,
      .unit = device::Unit::LogSeconds, .names = {}, .modulatable = true,
      .tooltip = "How fast the measurement follows a side getting louder. Longer reads a steadier, more integrated balance"},

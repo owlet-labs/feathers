@@ -17,6 +17,7 @@
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
+#include "platform_pin.h"
 
 #include "fx/dyn/oversampler.h"
 #include "fx/eroder/drive_stage.h"
@@ -991,26 +992,44 @@ TEST_CASE("The third row at its extremes in three chained stages with the loops 
 
 TEST_CASE("Every third-row control is wired in all three places: it changes the sound on its own Types, in the Drive and in each slot, and is read on no other") {
 	enum class Place { Drive, SlotA, SlotB };
-	const auto field = [](Settings& s, Place place, float SlotSettings::*slotField, float Settings::*driveField) -> float& {
-		return place == Place::Drive ? s.*driveField : (place == Place::SlotA ? s.slotA : s.slotB).*slotField;
+	// THE ROW IS NAMED, NOT ADDRESSED THROUGH A POINTER TO MEMBER: GCC 13.3 (CI's ubuntu-24.04) wrote the slot's
+	// member through `(cond ? s.slotA : s.slotB).*slotField` such that the render never saw it (every slot case read
+	// identical at 0 and 1); 13.4 and 14 did not. Each member is written by name below.
+	enum class Row { Hard, Sharp, Bias, Spread };
+	const auto slotRow = [](SlotSettings& slot, Row row) -> float& {
+		switch (row) {
+		case Row::Hard: return slot.hard;
+		case Row::Sharp: return slot.sharp;
+		case Row::Bias: return slot.bias;
+		case Row::Spread: break;
+		}
+		return slot.spread;
+	};
+	const auto driveRow = [](Settings& s, Row row) -> float& {
+		switch (row) {
+		case Row::Hard: return s.driveHard;
+		case Row::Sharp: return s.driveSharp;
+		case Row::Bias: return s.driveBias;
+		case Row::Spread: break;
+		}
+		return s.driveSpread;
 	};
 	struct Case {
 		const char* name;
 		DriveMode type;
 		DriveMode elsewhere;
-		float SlotSettings::*slotField;
-		float Settings::*driveField;
+		Row row;
 	};
 	const Case cases[] = {
-		{ "Hard on Soft", DriveMode::Soft, DriveMode::Chonk, &SlotSettings::hard, &Settings::driveHard },
-		{ "Hard on Tube", DriveMode::Tube, DriveMode::Chonk, &SlotSettings::hard, &Settings::driveHard },
-		{ "Sharp on Fold", DriveMode::Fold, DriveMode::Chonk, &SlotSettings::sharp, &Settings::driveSharp },
-		{ "Bias on Wreck", DriveMode::Wreck, DriveMode::Chonk, &SlotSettings::bias, &Settings::driveBias },
-		{ "Bias on Jag", DriveMode::Jag, DriveMode::Chonk, &SlotSettings::bias, &Settings::driveBias },
-		{ "Spread on Crush", DriveMode::Crush, DriveMode::Chonk, &SlotSettings::spread, &Settings::driveSpread },
-		{ "Spread on Decimate", DriveMode::Decimate, DriveMode::Chonk, &SlotSettings::spread, &Settings::driveSpread },
-		{ "Spread on Slew", DriveMode::Slew, DriveMode::Chonk, &SlotSettings::spread, &Settings::driveSpread },
-		{ "Spread on Lopside", DriveMode::Lopside, DriveMode::Chonk, &SlotSettings::spread, &Settings::driveSpread },
+		{ "Hard on Soft", DriveMode::Soft, DriveMode::Chonk, Row::Hard },
+		{ "Hard on Tube", DriveMode::Tube, DriveMode::Chonk, Row::Hard },
+		{ "Sharp on Fold", DriveMode::Fold, DriveMode::Chonk, Row::Sharp },
+		{ "Bias on Wreck", DriveMode::Wreck, DriveMode::Chonk, Row::Bias },
+		{ "Bias on Jag", DriveMode::Jag, DriveMode::Chonk, Row::Bias },
+		{ "Spread on Crush", DriveMode::Crush, DriveMode::Chonk, Row::Spread },
+		{ "Spread on Decimate", DriveMode::Decimate, DriveMode::Chonk, Row::Spread },
+		{ "Spread on Slew", DriveMode::Slew, DriveMode::Chonk, Row::Spread },
+		{ "Spread on Lopside", DriveMode::Lopside, DriveMode::Chonk, Row::Spread },
 	};
 	for (const Case& c : cases) {
 		for (const Place place : { Place::Drive, Place::SlotA, Place::SlotB }) {
@@ -1027,7 +1046,12 @@ TEST_CASE("Every third-row control is wired in all three places: it changes the 
 					slot.amount = 0.8f;
 					slot.type = type;
 				}
-				field(s, place, c.slotField, c.driveField) = value;
+				if (place == Place::Drive) {
+					driveRow(s, c.row) = value;
+				}
+				else {
+					slotRow(place == Place::SlotA ? s.slotA : s.slotB, c.row) = value;
+				}
 				return renderEtch(s, 24000, 4800, 480, true);
 			};
 			CHECK_FALSE(render(c.type, 0.0f) == render(c.type, 1.0f)); // it is heard on its own Type
@@ -1213,6 +1237,7 @@ TEST_CASE("Drive amount glide: once settled the stage is a stage built at the ta
 		// Both see the same input from here, for a second; the moved one has had 0.5 s to settle first.
 		moved.advance(24000);
 		size_t same = 0;
+		double worst = 0.0;
 		for (size_t i = 0; i < 48000; ++i) {
 			const float in = 0.1f + 0.4f * sineAt(i, 330.0, 1.0);
 			float a = in, b = in, c = in, d = in;
@@ -1220,11 +1245,19 @@ TEST_CASE("Drive amount glide: once settled the stage is a stage built at the ta
 			direct.process(c, d);
 			if (i >= 40000) {
 				same += (a == c && b == d) ? 1u : 0u;
+				worst = std::max({ worst, std::abs(static_cast<double>(a) - c), std::abs(static_cast<double>(b) - d) });
 			}
 		}
 		// Crush, Decimate and Slew carry phase or ramp state that a long run does not forget; the others are filters with a finite memory.
 		if (mode == DriveMode::Soft || mode == DriveMode::Tube) {
+#if FEATHERS_PINNED_PLATFORM
 			CHECK(same == 8000);
+#else
+			// OFF THE PINNED PLATFORM the settled stage matches by value, not to the bit (MSVC: 2105 of 8000 frames
+			// bit-equal); the bound below holds everywhere and is what a listener could hear.
+			(void)same;
+#endif
+			CHECK(worst < 1.0e-5);
 		}
 		CHECK(moved.stage.gainNowForTest() == direct.gainNowForTest());
 		CHECK(moved.stage.normNowForTest() == direct.normNowForTest());

@@ -2580,7 +2580,7 @@ TEST_CASE("CLIP's per-Type hover table: every Type has texts, and no hover in an
 
 // STEREO BALANCE: THE HANDLES ARE MODULATION TARGETS AND SHOW IT (the house rule: a handle beside or instead of a knob is modulable and draws the ring). Strength,
 // Widen and Pan are handles on the picture, each a `ModHandle`: a route on the control gives the card's handle its halo while a source is armed and its amount stroke.
-TEST_CASE("Stereo Balance's card: a route on Strength, Widen or Pan shows its modulation on the picture's handle") {
+TEST_CASE("Wide Center's card: a route on Strength, Widen or Pan shows its modulation on the picture's handle") {
 	namespace bal = feathers::fx::balance;
 	DynCardFixture<ui::BalanceCard> d(bal::kTraits.tag);
 	ui::BalanceView* view = d.card->viewForTest();
@@ -2615,7 +2615,7 @@ TEST_CASE("Stereo Balance's card: a route on Strength, Widen or Pan shows its mo
 	}
 }
 
-TEST_CASE("Stereo Balance's traces and meters take the OWLTT Comb's band colours, and the ghost is a neutral grey") {
+TEST_CASE("Wide Center's traces and meters take the OWLTT Comb's band colours, and the ghost is a neutral grey") {
 	using V = ui::BalanceView;
 	for (size_t b = 0; b < 3; ++b) {
 		CHECK(V::bandColour(b, 3) == ui::OwlttGraph::combBandColour(b));

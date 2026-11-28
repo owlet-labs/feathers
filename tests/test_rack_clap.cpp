@@ -63,6 +63,7 @@
 #include "rack/rack_axes.h"
 #include "rack/rack_bridge.h"
 #include "rack/rack_clap.h"
+#include "mod/lfo/lfo_types.h"
 #include "rack/rack_device.h"
 #include "rack/rack_engine.h"
 #include "rack/rack_gui.h"
@@ -5907,6 +5908,47 @@ TEST_CASE("backlog NG, the rack: the FIRST touch of a knob inside a nested chain
 	SlotLog next;
 	runBlock(v, nullptr, &next);
 	CHECK(next.events.empty());
+}
+
+TEST_CASE("host slots: a control on a device in a Chain's modulator lane takes a host slot like one in the chain — named by its path, sent on the first touch") {
+	HostLog host;
+	Venue v(host.host());
+	rack::RackBridge& bridge = bridgeOf(v);
+	const DeviceInstanceId chain = bridge.addDevice(rack::kDeviceDescriptor.traits.tag);
+	REQUIRE(chain != kNoInstance);
+	v.settle();
+	visit(v.plugin);
+	void* surface = bridge.containerSurfaceOf(chain);
+	REQUIRE(surface != nullptr);
+	rack::InnerChain* laneChain = rack::ensureChainLane(surface);
+	REQUIRE(laneChain != nullptr);
+	rack::RackBridge& lane = *laneChain->bridge();
+	const DeviceInstanceId lfo = lane.addDevice(mod::lfo::kTraits.tag);
+	REQUIRE(lfo != kNoInstance);
+	v.settle();
+	visit(v.plugin);
+	REQUIRE(slotStateOf(v.plugin, 0) == stateNumber(hostslots::SlotState::Empty));
+	const device::Descriptor* d = lane.descriptorOf(lfo);
+	REQUIRE(d != nullptr);
+	size_t control = d->params.size();
+	for (size_t i = 0; i < d->params.size(); ++i) {
+		if (std::string(d->params[i].key) == "rate") {
+			control = i;
+		}
+	}
+	REQUIRE(control < d->params.size());
+	// THE LANE DEVICE'S CONTROL ANSWERS THE HOST-SLOT QUESTION (before: no pool behind a lane, so no entry at all).
+	CHECK(lane.hostSlotOf(lfo, control).state != device::HostSlotStatus::State::Unavailable);
+	{
+		ui::DeviceControl knob(lane, lfo, *d, control);
+		knob.beginGesture();
+		knob.setValue(d->params[control].min + 0.25 * (d->params[control].max - d->params[control].min));
+		knob.endGesture();
+	}
+	visit(v.plugin);
+	const clap_param_info info = slotInfoOf(v.plugin, 0);
+	CHECK(std::string(info.name).find(d->traits.name) != std::string::npos);
+	CHECK((info.flags & CLAP_PARAM_IS_HIDDEN) == 0);
 }
 
 //------------------------------------------------------------------------------------------------//

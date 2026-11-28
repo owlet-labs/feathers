@@ -1003,6 +1003,8 @@ private:
 	/// Fold each live chain's gathered peak into its held, falling one and publish it (see `chainPeak`).
 	void advanceMeters(const Lineup* live, int frames) noexcept;
 	[[nodiscard]] device::HostSlotLink linkFor(const Branch& branch) const;
+	/// The link the lane's devices report under (`0xFF`, which no chain's lane byte starts at).
+	[[nodiscard]] device::HostSlotLink laneLink() const;
 	/// The gate every chain is handed: the holder's, saying that no host voice reaches in here (`kPolyInsideRack`).
 	[[nodiscard]] device::OuterGate chainGate() const;
 	/// **A HAND'S EDIT OF THE CHAINS IS AN EDIT OF THE HOLDER'S PATCH** (the body is saved in it): raise its dirty flag.

@@ -928,6 +928,11 @@ InnerChain* ensureLane(State& s) {
 	auto lane = std::make_unique<InnerChain>(kRackAxes, &s.bridge->fragmentIds()); // the chain's own counter: a lane device's id is never one of the chain's
 	lane->setVoices(s.engine.voiceCount()); // the chain's voices are the lane's: a Poly modulator in it runs per voice (0: mono, as ever)
 	lane->setIsLane(true);
+	{
+		device::HostSlotLink laneLink = s.slotLink;
+		laneLink.lane = 0xFFu;
+		lane->setHostSlots(laneLink);
+	}
 	lane->setOuterGate(laneBaseGate(s));
 	lane->setLeafHost(s.leafHost);
 	lane->adopt(s.engine.catalogue());
@@ -992,6 +997,11 @@ void setHostSlots(void* storage, const device::HostSlotLink& link) {
 	s.slotLink = link;
 	if (s.bridge != nullptr) {
 		s.bridge->setHostSlots(link);
+	}
+	if (s.lane != nullptr) {
+		device::HostSlotLink laneLink = link;
+		laneLink.lane = 0xFFu; // the lane's devices share the chain's pool under a lane byte of their own
+		s.lane->setHostSlots(laneLink);
 	}
 }
 

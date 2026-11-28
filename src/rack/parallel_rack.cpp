@@ -355,6 +355,7 @@ InnerChain* Rack::ensureLane() {
 	auto lane = std::make_unique<InnerChain>(kRackAxes, &ids_); // the rack's own id counter: a lane device's id is never a chain device's
 	lane->setVoices(0);
 	lane->setIsLane(true);
+	lane->setHostSlots(laneLink());
 	lane->setOuterGate(baseGate());
 	lane->setLeafHost(leafHost_);
 	if (adopted_) {
@@ -980,8 +981,18 @@ void Rack::setOuterGate(const device::OuterGate& gate) {
 	}
 }
 
+device::HostSlotLink Rack::laneLink() const {
+	// THE LANE'S DEVICES TAKE THEIR HOST SLOTS FROM THE SAME POOL AS THE CHAINS', under a lane byte no chain uses first (chain ids count up from 0).
+	device::HostSlotLink link = slotLink_;
+	link.lane = 0xFFu;
+	return link;
+}
+
 void Rack::setHostSlots(const device::HostSlotLink& link) {
 	slotLink_ = link;
+	if (lane_ != nullptr) {
+		lane_->setHostSlots(laneLink());
+	}
 	for (auto& branch : chains_) {
 		branch->chain.setHostSlots(linkFor(*branch));
 	}

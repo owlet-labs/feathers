@@ -304,7 +304,8 @@ struct OpsPlugin {
 		syncGlow();
 		frame->show();
 		hosted->guiShow();
-		if (services.offers(&device::LeafServices::registerFd)) {
+		// A FRAME WITH A DESCRIPTOR (X11's connection) IS POLLED THROUGH THE HOST'S FD ROAD; one without (Cocoa, Win32: the host's own loop delivers its messages) registers nothing.
+		if (frame->fd() >= 0 && services.offers(&device::LeafServices::registerFd)) {
 			frameFd = services.registerFd(services.host, services.self, frame->fd(), 1u) ? frame->fd() : -1;
 		}
 		editorNote.clear();

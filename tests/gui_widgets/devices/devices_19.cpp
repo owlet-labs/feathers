@@ -147,7 +147,9 @@ TEST_CASE("the Plugin card shows the parameters in use with a plus at the end of
 	// THE PLUGIN'S OWN NAME IN THE HEADER, the open control (this plugin has an editor), and the two parameters the body holds as knobs named for them.
 	CHECK(card->nameShown() == "Feathers Test Probe");
 	CHECK(card->headName() == "Feathers Test Probe");
-	CHECK(card->openButtonShown());
+#if defined(__linux__)
+	CHECK(card->openButtonShown()); // the probe's editor is an X11 one: only the Linux probe has any
+#endif
 	CHECK(card->knobsShown() == 2);
 	REQUIRE(card->knobForTest(0) != nullptr);
 	CHECK(std::string(card->knobForTest(0)->label()) == "Gain");

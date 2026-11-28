@@ -8427,3 +8427,155 @@ TEST_CASE("standalone Chain editor: a real drag on the lane's bound Macros 8 kno
 		}
 	}
 }
+
+//------------------------------------------------------------------------------------------------//
+// OLD STATES, WRITTEN BY THE OLD BINARY (tests/fixtures/old_states/, macros-old-state-cases-m)     //
+//------------------------------------------------------------------------------------------------//
+//
+// The standalone Chain and Note Rack plugins: the blob is what the plugin's own `state.save` wrote on main a3ef2ab27, when their macros were built in.
+// Loaded through `state.load` of the real plugin, every fact the old binary's getters reported is asserted by value; then saved again, loaded into a fresh
+// plugin, and asserted again. The bound Macros 8 sits in the plugin's lane, which the test seam does not reach live, so its type, polarity and labels are
+// read from the lane document the plugin saves (as the stage-B cases above do), and the routes from the live bridge by the M output's id.
+
+#include "fixtures/old_states/verify.h"
+
+namespace {
+
+namespace os = oldstate;
+
+struct LaneFacts {
+	DeviceInstanceId macros = kNoInstance;
+	bool bound = false;
+	int type[8] {};
+	bool bipolar[8] {};
+	std::string label[8];
+};
+
+LaneFacts laneFactsOf(const std::vector<char>& state) {
+	LaneFacts out;
+	rack::RackPatch patch;
+	const std::string whole(state.begin(), state.end());
+	REQUIRE(whole.rfind('}') != std::string::npos);
+	REQUIRE(rack::parseRackText(std::string_view(whole.data(), whole.rfind('}') + 1), &patch));
+	REQUIRE_FALSE(patch.lane.empty());
+	rack::RackPatch lane;
+	REQUIRE(rack::parseRackText(std::string_view(reinterpret_cast<const char*>(patch.lane.data()), patch.lane.size()), &lane));
+	REQUIRE(lane.device.size() >= 1);
+	const rack::RackPatch::Device& d = lane.device[0];
+	REQUIRE(device::sameTag(d.tag.data(), mod::macros8::kTraits.tag));
+	out.macros = d.instanceId;
+	constexpr size_t kN = mod::macros8::kMacroCount;
+	for (const rack::RackPatch::Value& v : d.values) {
+		if (v.key == "bound") {
+			out.bound = (v.kind == rack::RackPatch::Value::Kind::Number && v.number >= 0.5f) || (v.kind == rack::RackPatch::Value::Kind::Label && v.text == "On");
+		}
+		for (size_t n = 0; n < kN; ++n) {
+			if (v.key == mod::macros8::kParamDescs[mod::macros::bipolarField(kN, n)].key) {
+				out.bipolar[n] = (v.kind == rack::RackPatch::Value::Kind::Number && v.number >= 0.5f) || (v.kind == rack::RackPatch::Value::Kind::Label && v.text == "On");
+			}
+			if (v.key == mod::macros8::kParamDescs[mod::macros::typeField(kN, n)].key) {
+				if (v.kind == rack::RackPatch::Value::Kind::Number) {
+					out.type[n] = static_cast<int>(v.number);
+				}
+				else {
+					for (size_t t = 0; t < std::size(device::kMacroTypeNames); ++t) {
+						if (v.text == device::kMacroTypeNames[t]) {
+							out.type[n] = static_cast<int>(t);
+						}
+					}
+				}
+			}
+		}
+	}
+	for (const rack::RackPatch::Value& v : d.labels) {
+		for (size_t n = 0; n < kN; ++n) {
+			if (v.key == mod::macros8::kOutputs[n].key) {
+				out.label[n] = v.text;
+			}
+		}
+	}
+	return out;
+}
+
+/// ONE PASS OVER A STANDALONE PLUGIN LOADED WITH `bytes`: every fact by value. Returns what the plugin saves back.
+std::vector<char> verifyStandalone(const os::Fixture& f, const std::vector<char>& bytes, bool noteRack) {
+	Venue v(makeHost(), 512, noteRack);
+	REQUIRE(loadRackState(v.plugin, bytes));
+	v.settle();
+	// THE HOST'S PARAMETERS BY NUMBER, with the name the plugin gives each.
+	const clap_plugin_params* params = slotParamsOf(v.plugin);
+	for (const os::HostFact& h : f.hosts) {
+		CAPTURE(h.id);
+		double value = -1.0;
+		REQUIRE(params->get_value(v.plugin, h.id, &value));
+		CHECK(value == doctest::Approx(h.value).epsilon(1e-6).scale(1.0));
+		bool named = false;
+		for (uint32_t i = 0; i < params->count(v.plugin) && !named; ++i) {
+			clap_param_info info {};
+			if (params->get_info(v.plugin, i, &info) && info.id == h.id) {
+				named = true;
+				CHECK(std::string(info.name) == h.name);
+			}
+		}
+		CHECK(named);
+	}
+	const std::vector<char> saved = saveState(v.plugin);
+	const LaneFacts lane = laneFactsOf(saved);
+	CHECK(lane.bound);
+	for (const os::MacroFact& m : f.macros) {
+		if (m.where != "chain") {
+			continue;
+		}
+		CAPTURE(m.n);
+		CHECK(lane.type[m.n] == m.type);
+		CHECK(lane.bipolar[m.n] == m.bipolar);
+		if (m.renamed) {
+			CHECK(lane.label[m.n] == m.name);
+		}
+		else {
+			CHECK(lane.label[m.n].empty());
+		}
+	}
+	// THE MACRO'S VALUE reaches the bound Macros 8 as the plugin's own parameter: the bridge's macro reads what the host wrote.
+	rack::RackBridge& bridge = bridgeOf(v);
+	for (const os::HostFact& h : f.hosts) {
+		if (h.id < 8) {
+			CHECK(static_cast<double>(bridge.macro(h.id)) == doctest::Approx(h.value).epsilon(1e-6).scale(1.0));
+		}
+	}
+	os::Level level;
+	level.chain = [&bridge](size_t) { return &bridge; };
+	os::verifyRoutes(f, "chain", level, lane.macros);
+	if (!f.render.empty()) {
+		v.tone();
+		for (int b = 0; b < 8; ++b) {
+			v.run();
+		}
+		os::verifyRender(f.render, std::vector<float>(v.l.begin(), v.l.begin() + 64));
+		for (int b = 0; b < 200; ++b) {
+			v.run();
+		}
+		os::verifyRender(f.renderLate, std::vector<float>(v.l.begin(), v.l.begin() + 64));
+	}
+	return saved;
+}
+
+void runStandalone(const char* name, bool noteRack) {
+	const os::Fixture f = os::load(name);
+	std::vector<char> bytes(f.state.begin(), f.state.end());
+	for (int generation = 0; generation < 2; ++generation) {
+		CAPTURE(generation); // 0: the old binary's blob; 1: what the new build saved of it, loaded again
+		bytes = verifyStandalone(f, bytes, noteRack);
+		REQUIRE_FALSE(bytes.empty());
+	}
+}
+
+} // namespace
+
+TEST_CASE("old state d: the standalone Chain plugin, written by the old binary, loads with host ids 0-7, macro names, types, polarity and routes on the bound Macros 8") {
+	runStandalone("d_chain_plugin", false);
+}
+
+TEST_CASE("old state f: the standalone Note Rack plugin, written by the old binary, loads with host ids 0-7, macro names, types, polarity and routes on the bound Macros 8") {
+	runStandalone("f_note_rack_plugin", true);
+}

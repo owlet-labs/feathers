@@ -1001,3 +1001,72 @@ TEST_CASE("replaced chains, road 5: the host's state load into a Rack whose wind
 		}
 	}
 }
+
+//---------------------------------------------------------------------------------------------------------------------------------
+// OLD STATES, WRITTEN BY THE OLD BINARY (tests/fixtures/old_states/, macros-old-state-cases-m)
+//---------------------------------------------------------------------------------------------------------------------------------
+//
+// The blob is what the Rack plugin's own `state.save` wrote on main a3ef2ab27, when a Rack's macros were built in. Loaded through `state.load` of the real
+// plugin, every fact the old binary's getters reported is asserted by value (the macros are the plugin's own host parameters, 0x1000 + 3 + n, read by number);
+// then saved again, loaded into a fresh plugin, and asserted again.
+
+#include "fixtures/old_states/verify.h"
+
+namespace {
+
+namespace os = oldstate;
+
+std::vector<unsigned char> verifyOldRack(const os::Fixture& f, const std::vector<unsigned char>& bytes) {
+	Venue v;
+	REQUIRE(load(v.plugin, bytes));
+	v.run(512);
+	v.mainThread();
+	for (const os::HostFact& h : f.hosts) {
+		CAPTURE(h.id);
+		double value = -1.0;
+		REQUIRE(v.params()->get_value(v.plugin, h.id, &value));
+		CHECK(value == doctest::Approx(h.value).epsilon(1e-6).scale(1.0));
+	}
+	pr::Rack& root = rackOf(v);
+	REQUIRE(root.lane() != nullptr);
+	os::Level level;
+	level.lane = root.lane()->bridge();
+	level.laneChain = root.lane();
+	pr::Rack* rootPtr = &root;
+	level.chain = [rootPtr](size_t n) { return rootPtr->chainAt(n)->bridge(); };
+	const clap_plugin* plugin = v.plugin;
+	level.macroParam = [plugin](size_t n) {
+		double value = -1.0;
+		const auto* params = static_cast<const clap_plugin_params*>(plugin->get_extension(plugin, CLAP_EXT_PARAMS));
+		REQUIRE(params->get_value(plugin, static_cast<clap_id>(0x1000 + 3 + n), &value));
+		return value;
+	};
+	os::verifyLevel(f, "rack", level, false);
+	std::fill(v.inL.begin(), v.inL.end(), 0.5f);
+	std::fill(v.inR.begin(), v.inR.end(), 0.5f);
+	std::vector<float> kept;
+	for (int b = 0; b < 8; ++b) {
+		v.run(256, nullptr, &kept);
+	}
+	os::verifyRender(f.render, std::vector<float>(kept.begin(), kept.begin() + 64));
+	for (int b = 0; b < 200; ++b) {
+		v.run(256);
+	}
+	std::vector<float> late;
+	v.run(256, nullptr, &late);
+	os::verifyRender(f.renderLate, std::vector<float>(late.begin(), late.begin() + 64));
+	os::verifyLevel(f, "rack", level, true); // after the blocks: each Macros 8 knob's output cell carries the macro's value
+	return save(v.plugin);
+}
+
+} // namespace
+
+TEST_CASE("old state e: the standalone Rack plugin, written by the old binary, loads with its macros' host values, names, types, polarity and routes on the bound Macros 8") {
+	const os::Fixture f = os::load("e_rack_plugin");
+	std::vector<unsigned char> bytes = f.state;
+	for (int generation = 0; generation < 2; ++generation) {
+		CAPTURE(generation); // 0: the old binary's blob; 1: what the new build saved of it, loaded again
+		bytes = verifyOldRack(f, bytes);
+		REQUIRE_FALSE(bytes.empty());
+	}
+}

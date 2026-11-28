@@ -56,6 +56,7 @@ struct RouteFact {
 	size_t macro = 0;  ///< 0-based macro the route came from
 	std::string tag;   ///< the target device's tag
 	std::string key;   ///< the target control's key
+	size_t position = 0; ///< where the target stands in its chain (two devices may share a tag)
 	double amount = 0.0;
 	int transfer = 0;
 };
@@ -71,7 +72,8 @@ struct Fixture {
 	std::vector<ValueFact> values;
 	std::vector<RouteFact> routes;
 	std::vector<HostFact> hosts;
-	std::vector<float> render; ///< the first 64 left samples; empty when the scenario has none
+	std::vector<float> render; ///< 64 left samples after the first eight blocks of a loaded blob; empty when the scenario has none
+	std::vector<float> renderLate; ///< 64 samples of the same held note 200 blocks on
 };
 
 inline std::vector<uint8_t> readBytes(const std::string& path) {
@@ -133,7 +135,8 @@ inline Fixture load(const char* name) {
 			std::string target;
 			std::string amount;
 			std::string transfer;
-			in >> r.where >> source >> kind >> n >> source >> target >> amount >> r.amount >> transfer >> r.transfer;
+			std::string at;
+			in >> r.where >> source >> kind >> n >> source >> target >> at >> r.position >> amount >> r.amount >> transfer >> r.transfer;
 			REQUIRE(kind == "macro");
 			r.macro = n - 1;
 			const size_t dot = target.find('.');
@@ -149,10 +152,11 @@ inline Fixture load(const char* name) {
 			h.name = quotedAfter(line, "name");
 			f.hosts.push_back(h);
 		}
-		else if (word == "render") {
+		else if (word == "render" || word == "renderlate") {
+			std::vector<float>& into = word == "render" ? f.render : f.renderLate;
 			float s = 0.0f;
 			while (in >> s) {
-				f.render.push_back(s);
+				into.push_back(s);
 			}
 		}
 	}

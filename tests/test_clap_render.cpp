@@ -10408,14 +10408,21 @@ uint32_t loadedSlot(const clap_plugin* p) {
 }
 
 /// THE FIRST 64 LEFT SAMPLES after eight blocks of a held middle C — the same input the old binary rendered.
-std::vector<float> renderLoaded(HostedPlugin& host) {
+std::vector<float> renderLoaded(HostedPlugin& host, std::vector<float>* late = nullptr) {
 	EventList events;
 	events.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
 	for (int b = 0; b < 8; ++b) {
 		host.run(256, events);
 		events.clear();
 	}
-	return std::vector<float>(host.left().begin(), host.left().begin() + 64);
+	std::vector<float> first(host.left().begin(), host.left().begin() + 64);
+	if (late != nullptr) {
+		for (int b = 0; b < 200; ++b) {
+			host.run(256, events);
+		}
+		late->assign(host.left().begin(), host.left().begin() + 64);
+	}
+	return first;
 }
 
 /// LOAD `bytes` INTO A FRESH PLUGIN through `state.load`, and say what it saved back.
@@ -10463,7 +10470,10 @@ void runOldSynthScenario(const char* name, const std::function<void(HostedPlugin
 		bytes = loadSaveCycle(bytes, [&](HostedPlugin& host, uint32_t slot) {
 			verify(host, slot, fixture, false);
 			if (renders) {
-				os::verifyRender(fixture, renderLoaded(host));
+				std::vector<float> late;
+				const std::vector<float> first = renderLoaded(host, &late);
+				os::verifyRender(fixture.render, first);
+				os::verifyRender(fixture.renderLate, late);
 				verify(host, slot, fixture, true); // after the blocks: each Macros 8 knob's output cell carries the macro's value
 			}
 		});
@@ -10511,7 +10521,7 @@ TEST_CASE("old state c: a Rack nested in a Rack chain, its macro driven by the o
 		os::verifyLevel(f, "outer", outerLevel, knobs);
 		feathers::rack::RackBridge* outerChain = outer->chainAt(0)->bridge();
 		REQUIRE(outerChain != nullptr);
-		const feathers::DeviceInstanceId innerId = os::deviceWithTag(*outerChain, pr::kTraits.tag);
+		const feathers::DeviceInstanceId innerId = os::deviceWithTag(*outerChain, pr::kTraits.tag, 0);
 		REQUIRE(innerId != feathers::kNoInstance);
 		pr::Rack* inner = pr::rackOf(outerChain->containerSurfaceOf(innerId));
 		REQUIRE(inner != nullptr);

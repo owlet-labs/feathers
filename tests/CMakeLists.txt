@@ -1391,6 +1391,8 @@ add_test(NAME chain-record COMMAND test_chain_record)
 # THE RACK THROUGH THE REAL CLAP API — ports, parameters, notes and audio, with a host. The engine's
 # own suite proves the arithmetic headless; this proves the BINDING, which that suite cannot see.
 add_executable(test_rack_clap test_rack_clap.cpp)
+target_compile_definitions(test_rack_clap PRIVATE FEATHERS_OLD_STATE_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/old_states")
+target_include_directories(test_rack_clap PRIVATE ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(test_rack_clap PRIVATE feathers-rack-ui feathers-warnings)
 target_include_directories(test_rack_clap PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 # X11 for the one case that embeds the editor in a real parent window, the way a host does (the window's
@@ -1509,6 +1511,8 @@ set_tests_properties(drum-plugin PROPERTIES LABELS "headless-incompatible")
 
 # FEATHERS RACK — the parallel Rack as a plugin of its own (a fourth plugin in the Chain's bundle), through the real CLAP API.
 add_executable(test_rack_plugin test_rack_plugin.cpp)
+target_compile_definitions(test_rack_plugin PRIVATE FEATHERS_OLD_STATE_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/old_states")
+target_include_directories(test_rack_plugin PRIVATE ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(test_rack_plugin PRIVATE feathers-rack-ui feathers-warnings)
 target_include_directories(test_rack_plugin PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME rack-plugin COMMAND ${CMAKE_SOURCE_DIR}/scripts/venue-xvfb.sh run -- $<TARGET_FILE:test_rack_plugin>)

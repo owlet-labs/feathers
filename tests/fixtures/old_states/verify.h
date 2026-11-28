@@ -59,15 +59,11 @@ inline feathers::DeviceInstanceId boundMacros(const Level& level) {
 	return id;
 }
 
-inline feathers::DeviceInstanceId deviceWithTag(nr::RackBridge& bridge, const std::string& tag) {
-	for (size_t k = 0; k < bridge.chainLength(); ++k) {
-		const feathers::DeviceInstanceId id = bridge.deviceAtPosition(k);
-		const feathers::device::Descriptor* d = bridge.descriptorOf(id);
-		if (d != nullptr && tag == d->traits.tag) {
-			return id;
-		}
-	}
-	return feathers::kNoInstance;
+/// THE DEVICE OF `tag` AT `position` in the chain (the position the old binary reported), or none when that place holds another kind.
+inline feathers::DeviceInstanceId deviceWithTag(nr::RackBridge& bridge, const std::string& tag, size_t position = 0) {
+	const feathers::DeviceInstanceId id = bridge.deviceAtPosition(position);
+	const feathers::device::Descriptor* d = id != feathers::kNoInstance ? bridge.descriptorOf(id) : nullptr;
+	return d != nullptr && tag == d->traits.tag ? id : feathers::kNoInstance;
 }
 
 inline size_t controlWithKey(nr::RackBridge& bridge, feathers::DeviceInstanceId id, const std::string& key) {
@@ -80,6 +76,35 @@ inline size_t controlWithKey(nr::RackBridge& bridge, feathers::DeviceInstanceId 
 	}
 	FAIL("no control keyed " << key);
 	return 0;
+}
+
+/// EVERY ROUTE OF THE MANIFEST AT THE LEVEL NAMED `where`, now from the bound Macros 8's M output `macros` (the lane's device id): same target, depth and
+/// curve, and the old core-source route gone.
+inline void verifyRoutes(const Fixture& f, const std::string& where, const Level& level, feathers::DeviceInstanceId macros) {
+	for (const RouteFact& r : f.routes) {
+		std::string levelOf = r.where;
+		size_t chainAt = 0;
+		const size_t slash = r.where.rfind("/chain");
+		if (slash != std::string::npos && r.where.find('/', slash + 1) == std::string::npos && std::isdigit(static_cast<unsigned char>(r.where[slash + 6])) != 0) {
+			levelOf = r.where.substr(0, slash);
+			chainAt = static_cast<size_t>(std::atoi(r.where.c_str() + slash + 6));
+		}
+		if (levelOf != where) {
+			continue;
+		}
+		CAPTURE(r.where);
+		CAPTURE(r.key);
+		nr::RackBridge* bridge = level.chain(chainAt);
+		REQUIRE(bridge != nullptr);
+		const feathers::DeviceInstanceId target = deviceWithTag(*bridge, r.tag, r.position);
+		REQUIRE(target != feathers::kNoInstance);
+		const feathers::backplane::Destination dest = feathers::backplane::Destination::control(target, controlWithKey(*bridge, target, r.key));
+		// FROM THE M OUTPUT NOW: same depth, same curve; and nothing left on the old core source.
+		const feathers::backplane::Source now = feathers::backplane::Source::laneOutput(macros, r.macro);
+		CHECK(bridge->routeAmount(now, dest) == doctest::Approx(static_cast<float>(r.amount)).epsilon(1e-6).scale(1.0));
+		CHECK(static_cast<int>(bridge->routeTransfer(now, dest)) == r.transfer);
+		CHECK(bridge->routeAmount(feathers::backplane::Source::core(r.macro), dest) == 0.0f);
+	}
 }
 
 /// EVERY FACT OF THE MANIFEST ABOUT THE LEVEL NAMED `where`. `knobs`: also read each macro's value off the bound Macros 8's output cell (the engine must have run).
@@ -116,50 +141,31 @@ inline void verifyLevel(const Fixture& f, const std::string& where, const Level&
 		if (knobs && level.laneChain != nullptr) {
 			const float* cell = level.laneChain->engine().sourceCell(feathers::backplane::Source::output(macros, v.n));
 			REQUIRE(cell != nullptr);
-			// THE KNOB IS THE PARAMETER (bound): the output cell carries the old macro's value.
-			CHECK(static_cast<double>(*cell) == doctest::Approx(v.value).epsilon(1e-5).scale(1.0));
+			// THE KNOB IS THE PARAMETER (bound): the output cell carries the old macro's value, as the source the routes read: a bipolar macro's is 2v - 1.
+			bool bipolar = false;
+			for (const MacroFact& m : f.macros) {
+				bipolar = bipolar || (m.where == where && m.n == v.n && m.bipolar);
+			}
+			CHECK(static_cast<double>(*cell) == doctest::Approx(bipolar ? 2.0 * v.value - 1.0 : v.value).epsilon(1e-5).scale(1.0));
 		}
 	}
-	for (const RouteFact& r : f.routes) {
-		std::string levelOf = r.where;
-		size_t chainAt = 0;
-		const size_t slash = r.where.rfind("/chain");
-		if (slash != std::string::npos && r.where.find('/', slash + 1) == std::string::npos && std::isdigit(static_cast<unsigned char>(r.where[slash + 6])) != 0) {
-			levelOf = r.where.substr(0, slash);
-			chainAt = static_cast<size_t>(std::atoi(r.where.c_str() + slash + 6));
-		}
-		if (levelOf != where) {
-			continue;
-		}
-		CAPTURE(r.where);
-		CAPTURE(r.key);
-		nr::RackBridge* bridge = level.chain(chainAt);
-		REQUIRE(bridge != nullptr);
-		const feathers::DeviceInstanceId target = deviceWithTag(*bridge, r.tag);
-		REQUIRE(target != feathers::kNoInstance);
-		const feathers::backplane::Destination dest = feathers::backplane::Destination::control(target, controlWithKey(*bridge, target, r.key));
-		// FROM THE M OUTPUT NOW: same depth, same curve; and nothing left on the old core source.
-		const feathers::backplane::Source now = feathers::backplane::Source::laneOutput(macros, r.macro);
-		CHECK(bridge->routeAmount(now, dest) == doctest::Approx(static_cast<float>(r.amount)).epsilon(1e-6).scale(1.0));
-		CHECK(static_cast<int>(bridge->routeTransfer(now, dest)) == r.transfer);
-		CHECK(bridge->routeAmount(feathers::backplane::Source::core(r.macro), dest) == 0.0f);
-	}
+	verifyRoutes(f, where, level, macros);
 }
 
 /// THE RENDER AGREES with the old binary's first 64 samples within 1e-5 x the stored peak.
-inline void verifyRender(const Fixture& f, const std::vector<float>& now) {
-	REQUIRE(f.render.size() == 64);
+inline void verifyRender(const std::vector<float>& expected, const std::vector<float>& now) {
+	REQUIRE(expected.size() == 64);
 	REQUIRE(now.size() >= 64);
-	const double bound = 1e-5 * peakOf(f.render);
+	const double bound = 1e-5 * peakOf(expected);
 	REQUIRE(bound > 0.0);
 	double worst = 0.0;
 	for (size_t i = 0; i < 64; ++i) {
-		worst = std::max(worst, std::fabs(static_cast<double>(now[i]) - static_cast<double>(f.render[i])));
+		worst = std::max(worst, std::fabs(static_cast<double>(now[i]) - static_cast<double>(expected[i])));
 	}
 	if (std::getenv("OLDSTATE_DUMP") != nullptr) {
 		std::string row;
 		for (size_t i = 0; i < 64; i += 4) {
-			row += std::to_string(f.render[i]) + "/" + std::to_string(now[i]) + " ";
+			row += std::to_string(expected[i]) + "/" + std::to_string(now[i]) + " ";
 		}
 		MESSAGE("old/new " << row);
 	}

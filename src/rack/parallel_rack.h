@@ -630,6 +630,11 @@ inline constexpr uint16_t kBodyVersion = 3;
 /// an older build reads it. The lane's document stands right after the header, before the chains, so its devices exist when the chains' routes
 /// (which may read them) are gated.
 inline constexpr uint16_t kBodyVersionLane = 4;
+/// **THE BODY WITH THE MACROS IN THE LANE** (stage B): written always, the lane's document (length 0: none) right after the header. A body before it carries the
+/// built-in eight macros as core sources: it loads by being migrated — a Macros 8 is put at the front of the lane, its knobs bound to the Macro1..8 params, the
+/// macros' polarity, type and name carried over, and every chain route from a macro rewritten as a route from the lane's M1..M8. 5 with no lane document is a
+/// rack whose Macros 8 was deleted: nothing is preloaded then.
+inline constexpr uint16_t kBodyVersionMacros = 5;
 /// THE LARGEST BODY A READER WILL WALK — a bound on BYTES, not on chains: four times one chain's ceiling, which
 /// is already 32 MiB and far past anything a hand builds. A real chain's body is a few hundred bytes.
 inline constexpr size_t kMaxRackBodyBytes = 4 * kMaxBodyBytes;
@@ -1003,6 +1008,9 @@ private:
 	/// Fold each live chain's gathered peak into its held, falling one and publish it (see `chainPeak`).
 	void advanceMeters(const Lineup* live, int frames) noexcept;
 	[[nodiscard]] device::HostSlotLink linkFor(const Branch& branch) const;
+	/// STAGE B: a fresh container's lane starts with the one bound Macros 8 (`preloadMacros`); an old body is migrated onto one (`migrateBuiltInMacros`).
+	void preloadMacros();
+	void migrateBuiltInMacros(std::vector<std::unique_ptr<Branch>>& next);
 	/// The link the lane's devices report under (`0xFF`, which no chain's lane byte starts at).
 	[[nodiscard]] device::HostSlotLink laneLink() const;
 	/// The gate every chain is handed: the holder's, saying that no host voice reaches in here (`kPolyInsideRack`).

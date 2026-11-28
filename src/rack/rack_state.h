@@ -640,6 +640,9 @@ struct RackPatch {
 	/// with none writes exactly the document it always did, and a reader that does not know the member reads everything else and drops only the lane
 	/// (every member is read by key). Empty everywhere else — a Rack holds its lane in its own body.
 	std::vector<uint8_t> lane;
+	/// **THE MACROS LIVE IN THE LANE** (stage B): written as `"macrosInLane": true` by a Chain, which then holds its Macros 8 in `lane` (or none, when the hand
+	/// deleted it). A document without the member is older: its built-in macros are migrated onto a Macros 8 when it loads.
+	bool macrosInLane = false;
 	CanvasView canvas;
 	/// **WHETHER THE MACROS COLUMN IS FOLDED** (backlog QN) — in the patch, like the canvas's fold, so a rack or a chain reopens
 	/// the way it was left in a fresh instance. `"macrosColumn": {"collapsed": true}`, written only when folded.

@@ -31,11 +31,13 @@ namespace feathers::mod::macros8 {
 
 inline constexpr size_t kMacroCount = 8;
 
-inline constexpr auto kParamDescs = mod::macros::makeVariantParams<kMacroCount>();
+inline constexpr auto kParamDescs = mod::macros::makeVariantParams<kMacroCount, true>();
 inline constexpr auto kOutputs = mod::macros::makeVariantOutputs<kMacroCount>();
 
 inline constexpr size_t kEnabledField = mod::macros::enableField(kMacroCount);
-static_assert(kParamDescs.size() == kEnabledField + 1);
+/// THE BOUND SWITCH, after Enabled: the one preloaded device in a container's lane is the container's own Macro1..8 (see `makeVariantParams`).
+inline constexpr size_t kBoundField = kEnabledField + 1;
+static_assert(kParamDescs.size() == kBoundField + 1);
 
 inline constexpr device::ModOps kModOps = mod::macros::makeModOps<kMacroCount>();
 

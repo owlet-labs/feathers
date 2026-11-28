@@ -73,10 +73,12 @@ inline constexpr const char* kTypeTip[8] = {
 	"How Macro 8's control plays — a knob turns, a latch toggles, a momentary holds while pressed" };
 } // namespace variant_tables
 
-template <size_t N>
-[[nodiscard]] constexpr std::array<device::ParamDesc, 3 * N + 1> makeVariantParams() {
+/// `kBound` APPENDS ONE MORE CONTROL, the `bound` switch (`boundField(N)`): set on the one Macros 8 a container preloads in its modulator lane, it makes that
+/// device's eight knobs the container's own Macro1..8 (ids 0..7 of the plugins), one store. Not drawn; a Macros 8 a hand adds has it off.
+template <size_t N, bool kBound = false>
+[[nodiscard]] constexpr std::array<device::ParamDesc, 3 * N + 1 + (kBound ? 1 : 0)> makeVariantParams() {
 	static_assert(N >= 1 && N <= 8);
-	std::array<device::ParamDesc, 3 * N + 1> out {};
+	std::array<device::ParamDesc, 3 * N + 1 + (kBound ? 1 : 0)> out {};
 	for (size_t n = 0; n < N; ++n) {
 		out[macroField(n)] = device::ParamDesc { .key = variant_tables::kMacroKey[n], .name = variant_tables::kMacroName[n],
 			.min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = device::Unit::Percent, .names = {},
@@ -92,6 +94,11 @@ template <size_t N>
 	out[enableField(N)] = device::ParamDesc { .key = "enabled", .name = "Enabled", .min = 0.0, .max = 1.0, .def = 1.0,
 		.stepped = true, .unit = device::Unit::Choice, .names = kVariantOffOn, .modulatable = true,
 		.tooltip = "Bypass switch — off: every output rests at 0" };
+	if constexpr (kBound) {
+		out[3 * N + 1] = device::ParamDesc { .key = "bound", .name = "Bound", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true,
+			.unit = device::Unit::Choice, .names = kVariantOffOn, .modulatable = false,
+			.tooltip = "Whether this device's knobs are the container's own Macro 1-8 (set on the one a new Rack or Chain starts with)" };
+	}
 	return out;
 }
 

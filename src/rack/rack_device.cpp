@@ -19,6 +19,7 @@
 
 #include "backplane/block_context.h"
 #include "rack/export_table.h"
+#include "mod/macros8/macros8_types.h"
 #include "rack/inner_chain.h"
 #include "rack/nesting.h"
 #include "rack/rack_axes.h"
@@ -168,6 +169,7 @@ device::ByteSink vectorSink(std::vector<uint8_t>* out) {
 
 device::OuterGate chainGateOf(const State& s);
 void handOuter(State& s) noexcept;
+void preloadMacros(State& s);
 
 
 State& stateOf(void* storage) { return *static_cast<State*>(storage); }
@@ -852,6 +854,9 @@ device::RouteDrop service(void* storage) {
 	// THE HOST'S BEAT REACHES INSIDE (rack roadmap §7, hygiene): reap, and drop routes whose outer source
 	// the gate no longer admits.
 	State& s = stateOf(storage);
+	if (s.lane != nullptr) {
+		(void)s.lane->service(); // its level reports and adopts for the host-slot pool, which holds a takeover until every level has
+	}
 	return s.bridge != nullptr ? s.bridge->service() : device::RouteDrop {};
 }
 
@@ -1024,6 +1029,9 @@ void adopt(void* storage, const device::Catalogue& catalogue) {
 	if (s.lane != nullptr) {
 		s.lane->adopt(catalogue);
 	}
+	else {
+		preloadMacros(s); // a body loaded next replaces the lane with its own, or with none
+	}
 }
 
 /// A clap stream that forwards straight into the host's sink — so the rack's own `saveRack` writes the
@@ -1046,6 +1054,7 @@ bool saveState(const void* storage, const device::ByteSink& sink) {
 	if (s.bridge != nullptr) {
 		RackPatch patch = s.bridge->patch();
 		s.exports.save(&patch.exports); // the export table rides the body (NZ (b))
+		patch.macrosInLane = true; // its macros are the lane's Macros 8 (or none, if the hand deleted it)
 		if (s.lane != nullptr && s.lane->bridge() != nullptr && s.lane->bridge()->chainLength() > 0) {
 			// THE LANE RIDES THE DOCUMENT, only while it holds a device: a chain without one writes the document it always did.
 			if (!s.lane->saveState(vectorSink(&patch.lane))) {
@@ -1059,6 +1068,47 @@ bool saveState(const void* storage, const device::ByteSink& sink) {
 
 /// THE LANE A PATCH CARRIES goes in before the chain's routes: its own bytes through the lane's own `applyState`; a patch with none empties a lane the
 /// chain holds (an older patch, a preset made without one). False for bytes the lane refuses — nothing of the chain is touched yet.
+/// **A FRESH CHAIN'S LANE STARTS WITH THE ONE BOUND MACROS 8** (`RackEngine::bindHostMacros`): its knobs are this chain's own Macro1..8.
+void preloadMacros(State& s) {
+	InnerChain* lane = ensureLane(s);
+	RackBridge* bridge = lane != nullptr ? lane->bridge() : nullptr;
+	if (bridge == nullptr) {
+		return;
+	}
+	const DeviceInstanceId id = bridge->addDevice(mod::macros8::kTraits.tag);
+	if (id != kNoInstance) {
+		bridge->setField(id, mod::macros8::kBoundField, 1.0f);
+	}
+}
+
+/// **A DOCUMENT FROM BEFORE THE MACROS MOVED INTO THE LANE** carries them as the chain's core sources: a Macros 8 is put at the front of the lane, bound, with
+/// the macros' polarity, type and name carried over, and every route from a macro rewritten as the same route from its M-output (`Rack::migrateBuiltInMacros`).
+void migrateBuiltInMacros(State& s, const RackPatch& patch) {
+	if (patch.macrosInLane || !patch.present || s.bridge == nullptr) {
+		return;
+	}
+	InnerChain* lane = ensureLane(s);
+	RackBridge* lb = lane != nullptr ? lane->bridge() : nullptr;
+	if (lb == nullptr) {
+		return;
+	}
+	const DeviceInstanceId first = lb->chainLength() > 0 ? lb->deviceAtPosition(0) : kNoInstance;
+	const DeviceInstanceId macros = first != kNoInstance ? lb->addDeviceBefore(first, mod::macros8::kTraits.tag) : lb->addDevice(mod::macros8::kTraits.tag);
+	if (macros == kNoInstance) {
+		return;
+	}
+	lb->setField(macros, mod::macros8::kBoundField, 1.0f);
+	for (size_t n = 0; n < mod::macros8::kMacroCount; ++n) {
+		lb->setField(macros, mod::macros::bipolarField(mod::macros8::kMacroCount, n), s.bridge->macroBipolar(n) ? 1.0f : 0.0f);
+		lb->setField(macros, mod::macros::typeField(mod::macros8::kMacroCount, n), static_cast<float>(s.bridge->macroType(n)));
+		if (const std::string name = s.bridge->macroName(n); !name.empty()) {
+			lb->setOutputLabel(macros, n, name);
+		}
+	}
+	rewriteBuiltInMacroRoutes(*lb, macros, false);
+	rewriteBuiltInMacroRoutes(*s.bridge, macros, true);
+}
+
 bool loadLane(State& s, const RackPatch& patch) {
 	if (!patch.lane.empty()) {
 		InnerChain* lane = ensureLane(s);
@@ -1102,6 +1152,7 @@ bool loadState(void* storage, const uint8_t* data, size_t bytes) {
 			return false; // the lane first, so its devices exist when the routes that read them are gated
 		}
 		(void)s.bridge->loadPatch(patch);
+		migrateBuiltInMacros(s, patch);
 		s.exports.load(patch.exports);
 		s.bridge->drain();
 		s.bridge->publish(s.engine);
@@ -1125,6 +1176,7 @@ bool applyState(void* storage, const uint8_t* data, size_t bytes) {
 	RackPatch patch;
 	if (bytes == 0) {
 		patch.present = true; // an empty chain, not "a fresh instance" (which `loadPatch` would leave as it is)
+		patch.macrosInLane = true; // and no macros either: nothing to migrate
 	}
 	else {
 		ByteSource source { data, bytes, 0 };
@@ -1141,6 +1193,7 @@ bool applyState(void* storage, const uint8_t* data, size_t bytes) {
 		return false;
 	}
 	(void)s.bridge->loadPatch(patch);
+	migrateBuiltInMacros(s, patch);
 	s.exports.load(patch.exports);
 	return true;
 }

@@ -1586,6 +1586,10 @@ bool rackToText(const RackPatch& patch, std::string* out, bool indented) {
 		w.key("lane");
 		w.bytes(patch.lane);
 	}
+	if (patch.macrosInLane) {
+		w.key("macrosInLane");
+		w.boolean(true);
+	}
 	w.key("macros");
 	w.beginArray();
 	for (const float m : patch.macro) {
@@ -1821,6 +1825,7 @@ bool parseRackText(std::string_view text, RackPatch* out, LoadReport* report) {
 			out->exports.push_back({ row, id == 0 ? kNoInstance : static_cast<DeviceInstanceId>(id), index });
 		}
 	}
+	out->macrosInLane = doc.find("macrosInLane") != nullptr;
 	if (const json::Value* lane = doc.find("lane"); lane != nullptr && !lane->isNull()) {
 		if (!json::isBin(*lane) || !json::binOf(*lane, &out->lane, bundleMaxBytes(1))) {
 			return false; // a lane this build did not write

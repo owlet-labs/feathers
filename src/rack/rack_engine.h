@@ -1791,6 +1791,8 @@ private:
 	/// `writeOutputForVoice` and `startOutputForVoice`: a tick's ramp into `value`, or a start flat at it.
 	void writeVoiceOutput(DeviceInstanceId id, size_t output, size_t voice, float value, bool start) noexcept;
 	void advanceModulators(int frames, const backplane::BlockContext& block);
+	/// See `bindHostMacros` in the .cpp: the preloaded Macros 8's knobs are this engine's macros.
+	void bindHostMacros(Slot& slot, const device::Descriptor& d) noexcept;
 	void destroySlot(Slot& slot);
 	/// ONE INSTANCE OF `desc`, constructed, prepared at this engine's rate and (a container) handed its catalogue —
 	/// the bus instance and every voice's come from here. MESSAGE THREAD; allocates.

@@ -3090,7 +3090,7 @@ TEST_CASE("chain names: kept in the chain's own document, saved and loaded back,
 	CHECK(rack.chainLabel(2) == "Chain 3");
 	const std::vector<uint8_t> plain = rig.save();
 	REQUIRE(plain.size() > 6);
-	CHECK(plain[4] == pr::kBodyVersion);
+	CHECK(plain[4] == pr::kBodyVersionMacros);
 	// A WRITE MARKS THE HOLDER DIRTY ONCE, the same value does not, and the name is clamped like a macro's.
 	const int before = dirty.marks;
 	CHECK(rack.setChainName(1, "Kick"));
@@ -3103,7 +3103,7 @@ TEST_CASE("chain names: kept in the chain's own document, saved and loaded back,
 	CHECK(rack.chainLabel(1) == "Kick");
 	// THE RACK'S BODY IS STILL VERSION 3 (the names ride in the chains' documents), so a build that does not know them reads it whole.
 	const std::vector<uint8_t> body = rig.save();
-	CHECK(body[4] == pr::kBodyVersion);
+	CHECK(body[4] == pr::kBodyVersionMacros);
 	CHECK(body.size() > plain.size());
 	RackRig fresh;
 	REQUIRE(pr::kContainerOps.loadState(fresh.mem, body.data(), body.size()));

@@ -57,6 +57,10 @@ namespace feathers::rack {
 
 class RackBridge;
 
+/// **AN OLD BODY'S ROUTES FROM THE BUILT-IN MACROS, REWRITTEN AS ROUTES FROM THE BOUND MACROS 8's OUTPUTS** (stage B migration): in a chain's table the source becomes
+/// `Source::laneOutput(macros, n)`, in the lane's own `Source::output(macros, n)`; amount and curve are carried, the old route set to nothing.
+void rewriteBuiltInMacroRoutes(RackBridge& bridge, DeviceInstanceId macros, bool fromChain);
+
 /// **HOW DEEP THE LOAD IN PROGRESS IS, COUNTED ONCE FOR EVERY KIND OF CONTAINER.** Loading is
 /// recursive — a body holds chains whose bodies hold chains — and runs on one thread, so a counter on
 /// that thread is the whole of the guard.

@@ -16,6 +16,7 @@
  */
 
 #include "rack/parallel_rack.h"
+#include "mod/macros8/macros8_types.h"
 
 #include "rack/nesting.h"
 #include "rack/rack_axes.h"
@@ -823,6 +824,7 @@ void Rack::adopt(const device::Catalogue& catalogue) {
 		chains_.push_back(makeBranch(nextChainId_++));
 		chains_.back()->slot = freeSlot(kNoChainSlot); // its slot params' defaults are a fresh chain's values already
 		publish();
+		preloadMacros(); // a body loaded next replaces the lane with its own, or with none
 	}
 	// PROVISIONING, so nothing runs this instance yet: the lineup is live now rather than at a drain.
 	adoptPending();
@@ -981,6 +983,49 @@ void Rack::setOuterGate(const device::OuterGate& gate) {
 	}
 }
 
+void Rack::preloadMacros() {
+	// THE ONE BOUND MACROS 8 a fresh container's lane starts with: its knobs are this rack's own Macro1..8 (`RackEngine::bindHostMacros`).
+	InnerChain* lane = ensureLane();
+	RackBridge* bridge = lane != nullptr ? lane->bridge() : nullptr;
+	if (bridge == nullptr) {
+		return;
+	}
+	const DeviceInstanceId id = bridge->addDevice(mod::macros8::kTraits.tag);
+	if (id != kNoInstance) {
+		bridge->setField(id, mod::macros8::kBoundField, 1.0f);
+	}
+}
+
+void Rack::migrateBuiltInMacros(std::vector<std::unique_ptr<Branch>>& next) {
+	// AN OLD BODY'S BUILT-IN EIGHT MACROS BECOME THE BOUND MACROS 8: put at the lane's front (a lane device a macro modulated is after it, so the cycle rule
+	// holds), polarity, type and name carried from the chain that held them, and every route from a macro rewritten as the same route from its M-output.
+	InnerChain* lane = ensureLane();
+	RackBridge* lb = lane != nullptr ? lane->bridge() : nullptr;
+	if (lb == nullptr) {
+		return;
+	}
+	const DeviceInstanceId first = lb->chainLength() > 0 ? lb->deviceAtPosition(0) : kNoInstance;
+	const DeviceInstanceId macros = first != kNoInstance ? lb->addDeviceBefore(first, mod::macros8::kTraits.tag) : lb->addDevice(mod::macros8::kTraits.tag);
+	if (macros == kNoInstance) {
+		return;
+	}
+	lb->setField(macros, mod::macros8::kBoundField, 1.0f);
+	const RackBridge* ref = !next.empty() ? next.front()->chain.bridge() : nullptr;
+	for (size_t n = 0; ref != nullptr && n < mod::macros8::kMacroCount; ++n) {
+		lb->setField(macros, mod::macros::bipolarField(mod::macros8::kMacroCount, n), ref->macroBipolar(n) ? 1.0f : 0.0f);
+		lb->setField(macros, mod::macros::typeField(mod::macros8::kMacroCount, n), static_cast<float>(ref->macroType(n)));
+		if (const std::string name = ref->macroName(n); !name.empty() && name != device::defaultMacroName(n)) {
+			lb->setOutputLabel(macros, n, name);
+		}
+	}
+	rewriteBuiltInMacroRoutes(*lb, macros, false);
+	for (auto& branch : next) {
+		if (branch->chain.bridge() != nullptr) {
+			rewriteBuiltInMacroRoutes(*branch->chain.bridge(), macros, true);
+		}
+	}
+}
+
 device::HostSlotLink Rack::laneLink() const {
 	// THE LANE'S DEVICES TAKE THEIR HOST SLOTS FROM THE SAME POOL AS THE CHAINS', under a lane byte no chain uses first (chain ids count up from 0).
 	device::HostSlotLink link = slotLink_;
@@ -1046,6 +1091,11 @@ device::RouteDrop Rack::service() {
 		}
 		merged.count += one.count;
 	}
+	// THE LANE'S BEAT TOO: its level reports its devices to the host-slot pool and says it has adopted what was bound, and the pool holds a slot's takeover
+	// until EVERY level has — a lane never serviced would hold every nested control's first touch for ever.
+	if (lane_ != nullptr) {
+		(void)lane_->service();
+	}
 	return merged;
 }
 
@@ -1074,14 +1124,14 @@ InnerChain* Rack::holding(DeviceInstanceId id) const noexcept {
 //------------------------------------------------------------------------------------------------//
 
 bool Rack::saveState(const device::ByteSink& sink) const {
-	// THE LANE IS WRITTEN ONLY WHILE IT HOLDS A DEVICE (version 4): a rack without one saves exactly the bytes it always did.
+	// THE LANE'S DOCUMENT IS ALWAYS WRITTEN (version 5), length 0 when it holds no device: a rack whose Macros 8 was deleted saves no lane, and reads back with none.
 	const bool laneHeld = laneHoldsDevices();
 	put(sink, kBodyMagic);
-	put(sink, laneHeld ? kBodyVersionLane : kBodyVersion);
+	put(sink, kBodyVersionMacros);
 	put(sink, static_cast<uint32_t>(chains_.size()));
-	if (laneHeld) {
+	{
 		std::vector<uint8_t> laneBody;
-		if (!lane_->saveState(vectorSink(&laneBody))) {
+		if (laneHeld && !lane_->saveState(vectorSink(&laneBody))) {
 			return false;
 		}
 		put(sink, static_cast<uint32_t>(laneBody.size()));
@@ -1178,8 +1228,8 @@ bool Rack::readBody(const uint8_t* data, size_t bytes, bool provision) {
 	uint32_t magic = 0;
 	uint16_t version = 0;
 	uint32_t count = 0;
-	if (!in.get(magic) || magic != kBodyMagic || !in.get(version) || (version != kBodyVersion && version != 2 && version != kBodyVersionLane)
-	    || !in.get(count)) {
+	if (!in.get(magic) || magic != kBodyMagic || !in.get(version)
+	    || (version != kBodyVersion && version != 2 && version != kBodyVersionLane && version != kBodyVersionMacros) || !in.get(count)) {
 		return false;
 	}
 	if (count > kMaxChains) {
@@ -1188,17 +1238,25 @@ bool Rack::readBody(const uint8_t* data, size_t bytes, bool provision) {
 	// THE LANE FIRST (version 4), so its devices exist when the chains' routes, which may read them, are gated; none in an older body: a lane
 	// this rack holds is emptied, as the chains are replaced.
 	uint32_t laneBytes = 0;
-	if (version == kBodyVersionLane) {
-		if (!in.get(laneBytes) || laneBytes == 0 || laneBytes > kMaxBodyBytes || in.size - in.at < laneBytes) {
+	const bool migrate = version != kBodyVersionMacros; // a body before the macros moved into the lane carries them as core sources
+	if (version == kBodyVersionLane || version == kBodyVersionMacros) {
+		if (!in.get(laneBytes) || (laneBytes == 0 && version == kBodyVersionLane) || laneBytes > kMaxBodyBytes || in.size - in.at < laneBytes) {
 			return false;
 		}
-		if (!ensureLane()->canLoad(in.data + in.at, laneBytes)) {
-			return false;
+		if (laneBytes == 0) {
+			if (laneHoldsDevices() && !lane_->applyState(nullptr, 0)) {
+				return false;
+			}
 		}
-		if (!lane_->applyState(in.data + in.at, laneBytes)) {
-			return false;
+		else {
+			if (!ensureLane()->canLoad(in.data + in.at, laneBytes)) {
+				return false;
+			}
+			if (!lane_->applyState(in.data + in.at, laneBytes)) {
+				return false;
+			}
+			(void)in.skip(laneBytes);
 		}
-		(void)in.skip(laneBytes);
 	}
 	else if (laneHoldsDevices() && !lane_->applyState(nullptr, 0)) {
 		return false;
@@ -1280,6 +1338,9 @@ bool Rack::readBody(const uint8_t* data, size_t bytes, bool provision) {
 	std::vector<RackPatch::Export> exports;
 	if (!getExports(in, &exports, version) || in.at != bytes) {
 		return false;
+	}
+	if (migrate) {
+		migrateBuiltInMacros(next);
 	}
 	// THE OLD CHAINS' SLOTS: a project load (`provision`) brings its routes with it, so they are the body's to keep; a
 	// body applied into a running rack (a preset) leaves routes into the old chains, which the host prunes first. And a
@@ -3788,23 +3849,24 @@ bool mapRackBody(std::span<const uint8_t> bytes, LaneMap map, void* ctx, std::ve
 	uint32_t magic = 0;
 	uint16_t version = 0;
 	uint32_t count = 0;
-	if (!in.get(magic) || magic != kBodyMagic || !in.get(version) || (version != kBodyVersion && version != 2 && version != kBodyVersionLane)
-	    || !in.get(count)) {
+	if (!in.get(magic) || magic != kBodyMagic || !in.get(version)
+	    || (version != kBodyVersion && version != 2 && version != kBodyVersionLane && version != kBodyVersionMacros) || !in.get(count)) {
 		return false;
 	}
 	std::vector<uint8_t> next;
 	const device::ByteSink sink = vectorSink(&next);
 	put(sink, magic);
-	put(sink, version == kBodyVersionLane ? kBodyVersionLane : kBodyVersion); // rewritten in today's format, whichever it was read in
+	// A BODY KEEPS THE FORMAT IT WAS READ IN, so one that still carries built-in macros is still migrated when it loads.
+	put(sink, version == kBodyVersionLane || version == kBodyVersionMacros ? version : kBodyVersion);
 	put(sink, count);
-	if (version == kBodyVersionLane) {
+	if (version == kBodyVersionLane || version == kBodyVersionMacros) {
 		// THE LANE'S DOCUMENT is mapped as a chain's is (its devices are the rack's own, and its routes read the host's sources as a chain's do).
 		uint32_t laneBytes = 0;
-		if (!in.get(laneBytes) || laneBytes == 0 || laneBytes > kMaxBodyBytes || in.size - in.at < laneBytes) {
+		if (!in.get(laneBytes) || (laneBytes == 0 && version == kBodyVersionLane) || laneBytes > kMaxBodyBytes || in.size - in.at < laneBytes) {
 			return false;
 		}
 		std::vector<uint8_t> lane;
-		if (!map(ctx, bytes.subspan(in.at, laneBytes), &lane)) {
+		if (laneBytes > 0 && !map(ctx, bytes.subspan(in.at, laneBytes), &lane)) {
 			return false;
 		}
 		(void)in.skip(laneBytes);

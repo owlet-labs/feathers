@@ -19,6 +19,7 @@
 
 #include "backplane/block_context.h"
 #include "composite/composite_types.h"
+#include "mod/macros8/macros8_types.h"
 #include "rack/nesting.h"
 #include "rack/rack_bridge.h"
 #include "rack/rack_state.h"
@@ -606,6 +607,28 @@ void InnerChain::process(float* left, float* right, int frames) {
 			r[i] = r[i] * wetNow_ + dryRight_[i] * dryNow_;
 		}
 		done += n;
+	}
+}
+
+
+void rewriteBuiltInMacroRoutes(RackBridge& bridge, DeviceInstanceId macros, bool fromChain) {
+	std::vector<backplane::Route> old;
+	bridge.forEachRoute([&](const backplane::Route& r) {
+		for (size_t n = 0; n < mod::macros8::kMacroCount; ++n) {
+			if (r.source == backplane::Source::core(n)) {
+				old.push_back(r);
+			}
+		}
+	});
+	for (const backplane::Route& r : old) {
+		const size_t n = r.source.index;
+		const backplane::Source now = fromChain ? backplane::Source::laneOutput(macros, n) : backplane::Source::output(macros, n);
+		const backplane::Transfer transfer = bridge.routeTransfer(r.source, r.destination);
+		bridge.setRouteAmount(r.source, r.destination, 0.0f);
+		bridge.setRouteAmount(now, r.destination, r.amount);
+		if (transfer != backplane::Transfer::Lin) {
+			(void)bridge.setRouteTransfer(now, r.destination, transfer);
+		}
 	}
 }
 

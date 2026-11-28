@@ -3786,6 +3786,11 @@ TEST_CASE("KO, the rack: editing one control of a device never puts another of i
 			if (p.name == nullptr || p.derived) {
 				continue;
 			}
+			// A MACROS 8's `bound` switch makes its knobs the container's own Macro1..8 (the engine then writes their base each tick), so a sweep that turns it on
+			// would read the knobs back as the host's value, not its own: it is not a control this sweep can edit one-by-one.
+			if (std::string(p.key) == "bound") {
+				continue;
+			}
 			size_t same = 0;
 			for (const device::ParamDesc& q : desc->params) {
 				same += q.name != nullptr && std::strcmp(q.name, p.name) == 0 ? 1 : 0;

@@ -22,6 +22,7 @@
 #include <atomic>
 #include <thread>
 #include "rack/rack_engine.h"
+#include "mod/macros8/macros8_types.h"
 #include "rack/site_chains.h"
 
 #include "device/modulatable.h"
@@ -1513,6 +1514,19 @@ void RackEngine::retrigger() {
 }
 
 
+void RackEngine::bindHostMacros(Slot& slot, const device::Descriptor& d) noexcept {
+	// **THE ONE MACROS 8 A CONTAINER PRELOADS IS THE CONTAINER'S OWN MACRO 1-8**: while its `bound` switch is on, each knob's base is the engine's macro value
+	// (what the container's Macro1..8 parameters — the plugins' ids 0-7 — wrote into `setMacro`), so one number is the host's, the card's and the patch's, and
+	// a route into a knob still adds to it. A Macros 8 with the switch off (one a hand added) keeps its own row.
+	if (!device::sameTag(d.traits.tag, mod::macros8::kTraits.tag) || slot.base.size() <= mod::macros8::kBoundField
+	    || slot.base[mod::macros8::kBoundField] < 0.5f) {
+		return;
+	}
+	for (size_t n = 0; n < mod::macros8::kMacroCount && n < macroRaw_.size(); ++n) {
+		slot.base[mod::macros::macroField(n)] = macroRaw_[n];
+	}
+}
+
 void RackEngine::advanceModulators(int frames, const backplane::BlockContext& block) {
 	device::ModTickContext ctx;
 	ctx.gate = gate_;
@@ -1542,6 +1556,7 @@ void RackEngine::advanceModulators(int frames, const backplane::BlockContext& bl
 		}
 		// SETTINGS FIRST — a modulator is configured by the same row an audio device is, and the same
 		// resolve applies, so a routed modulator control is modulated exactly like any other.
+		bindHostMacros(slot, *d);
 		resolveInto(slot, *d);
 		d->mod->setFields(slot.storage.get(), slot.resolved.data(), slot.resolved.size());
 		// THE RIGHT EAR, only while a stereo route reaches one of this modulator's controls (backlog KU). A device

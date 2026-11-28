@@ -28,6 +28,7 @@
 #include "mod/dahdsr/dahdsr_types.h"
 #include "mod/arp/pattern_types.h"
 #include "mod/lfo/lfo_types.h"
+#include "mod/macros8/macros8_types.h"
 #include "mod/samplehold/samplehold_types.h"
 #include "rack/parallel_rack.h"
 #include "rack/fragment.h"
@@ -40,6 +41,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <cstdint>
 #include <algorithm>
 #include <string>
@@ -279,13 +281,18 @@ struct Rig {
 	std::array<float, static_cast<size_t>(pr::Param::kCount)> fields {};
 	FakeHost host;
 
-	explicit Rig(bool withHost = false) {
+	/// `keepPreload`: leave the bound Macros 8 a fresh rack's lane starts with. Every case but the ones about it wants the lane EMPTY, as before the macros moved in.
+	explicit Rig(bool withHost = false, bool keepPreload = false) {
 		mem = ::operator new(pr::kAudioOps.stateBytes, std::align_val_t { pr::kAudioOps.stateAlign });
 		pr::kAudioOps.construct(mem);
 		pr::kContainerOps.adopt(mem, kProbes);
 		pr::kAudioOps.prepare(mem, kRate, 4096);
 		for (size_t i = 0; i < fields.size(); ++i) {
 			fields[i] = static_cast<float>(pr::kParamDescs[i].def);
+		}
+		if (!keepPreload && rack().lane() != nullptr) {
+			REQUIRE(rack().lane()->applyState(nullptr, 0));
+			rack().lane()->bridge()->drain();
 		}
 		if (withHost) {
 			device::OuterGate gate;
@@ -535,13 +542,23 @@ TEST_CASE("lane: a removed lane device's routes die with its id; a device added 
 // THE STATE                                                                                        //
 //------------------------------------------------------------------------------------------------//
 
-TEST_CASE("lane: a rack with no lane saves the bytes it always did (version 3), and one that holds a lane device saves version 4") {
+namespace {
+/// THE LANE'S BYTE LENGTH in a version-5 body: the u32 after magic (4), version (2) and chain count (4).
+uint32_t laneBytesOf(const std::vector<uint8_t>& body) {
+	uint32_t n = 0;
+	std::memcpy(&n, body.data() + 10, sizeof(n));
+	return n;
+}
+} // namespace
+
+TEST_CASE("lane: a rack saves version 5 with a lane document of length 0 while its lane is empty, and the document's bytes once it holds a device") {
 	Rig plain;
 	(void)plain.seatChain(kGain, 2.0f);
 	const std::vector<uint8_t> bytes = plain.save();
-	REQUIRE(bytes.size() > 6);
-	CHECK(bytes[4] == static_cast<uint8_t>(pr::kBodyVersion)); // the u16 version after the magic
+	REQUIRE(bytes.size() > 14);
+	CHECK(bytes[4] == static_cast<uint8_t>(pr::kBodyVersionMacros)); // the u16 version after the magic
 	CHECK(bytes[5] == 0);
+	CHECK(laneBytesOf(bytes) == 0);
 	// A BUILT BUT EMPTY LANE WRITES NOTHING EITHER.
 	(void)plain.lane();
 	CHECK(plain.save() == bytes);
@@ -549,7 +566,8 @@ TEST_CASE("lane: a rack with no lane saves the bytes it always did (version 3), 
 	(void)held.seatChain(kGain, 2.0f);
 	(void)held.seatLane(kHeld, 0.5f);
 	const std::vector<uint8_t> withLane = held.save();
-	CHECK(withLane[4] == static_cast<uint8_t>(pr::kBodyVersionLane));
+	CHECK(withLane[4] == static_cast<uint8_t>(pr::kBodyVersionMacros));
+	CHECK(laneBytesOf(withLane) > 0);
 	CHECK(withLane.size() > bytes.size());
 }
 
@@ -565,7 +583,7 @@ TEST_CASE("lane: a lane's devices, fields, routes into a chain and a captured Sa
 	}
 	REQUIRE(a.chainValue(gain) == doctest::Approx(3.0f).epsilon(1e-6));
 	const std::vector<uint8_t> saved = a.save();
-	REQUIRE(saved[4] == static_cast<uint8_t>(pr::kBodyVersionLane));
+	REQUIRE(saved[4] == static_cast<uint8_t>(pr::kBodyVersionMacros));
 
 	Rig b;
 	REQUIRE(b.load(saved));
@@ -595,18 +613,20 @@ TEST_CASE("lane: a lane's devices, fields, routes into a chain and a captured Sa
 	CHECK(found);
 }
 
-TEST_CASE("lane: an older body (no lane) loads into a rack holding a lane and leaves it empty; an old rack's chains load unchanged") {
+TEST_CASE("lane: a version-3 body (no lane, built-in macros) loads into a rack holding a lane device, replacing it with the one bound Macros 8; its chains load unchanged") {
 	Rig old;
 	const DeviceInstanceId gain = old.seatChain(kGain, 2.0f);
-	const std::vector<uint8_t> v3 = old.save();
-	REQUIRE(v3[4] == static_cast<uint8_t>(pr::kBodyVersion));
+	std::vector<uint8_t> v3 = old.save(); // today's bytes, rewritten as the format before the lane: version 3, no lane document
+	v3[4] = static_cast<uint8_t>(pr::kBodyVersion);
+	v3.erase(v3.begin() + 10, v3.begin() + 14);
 	Rig b;
 	(void)b.seatLane(kHeld, 0.5f); // b has a lane device
 	REQUIRE(b.rack().laneHoldsDevices());
 	REQUIRE(b.load(v3));
-	CHECK_FALSE(b.rack().laneHoldsDevices());       // the older body replaced it with nothing
+	REQUIRE(b.rack().laneHoldsDevices());
+	CHECK(b.lane().chainLength() == 1);             // the lane's own device went; the migrated Macros 8 is all it holds
+	CHECK(device::sameTag(b.lane().descriptorOf(b.lane().deviceAtPosition(0))->traits.tag, mod::macros8::kTraits.tag));
 	CHECK(b.chain().descriptorOf(gain) != nullptr); // and its chain came as it was
-	CHECK(b.save() == v3);
 }
 
 //------------------------------------------------------------------------------------------------//
@@ -642,14 +662,17 @@ TEST_CASE("lane: a free-running lane modulator never keeps a silent rack awake, 
 	CHECK_FALSE(pr::kAudioOps.holdsTail(idle.mem));
 }
 
-TEST_CASE("lane: a rack that never built a lane has none — no engine, no pointer, an unchanged sound") {
-	Rig rig;
+TEST_CASE("lane: a fresh rack's lane holds exactly one Macros 8, bound, and the rack sounds as it did without it") {
+	Rig rig(false, true);
 	(void)rig.seatChain(kGain, 3.0f);
 	rig.settle();
-	CHECK(rig.rack().lane() == nullptr);
+	REQUIRE(rig.rack().lane() != nullptr);
+	REQUIRE(rig.lane().chainLength() == 1);
+	const DeviceInstanceId macros = rig.lane().deviceAtPosition(0);
+	CHECK(device::sameTag(rig.lane().descriptorOf(macros)->traits.tag, mod::macros8::kTraits.tag));
+	CHECK(rig.lane().fieldAt(macros, mod::macros8::kBoundField) == 1.0f);
 	const std::vector<float> out = rig.runConstant(1.0f);
 	CHECK(out.back() == doctest::Approx(3.0f).epsilon(1e-6));
-	CHECK(rig.rack().lane() == nullptr); // running it built nothing
 }
 
 //------------------------------------------------------------------------------------------------//
@@ -856,6 +879,10 @@ struct ChainRig {
 		for (size_t i = 0; i < fields.size(); ++i) {
 			fields[i] = static_cast<float>(composite::kParamDescs[i].def);
 		}
+		if (rack::InnerChain* preloaded = rack::chainLaneOf(mem); preloaded != nullptr) { // the bound Macros 8 a fresh Chain starts with: these cases want the lane empty
+			REQUIRE(preloaded->applyState(nullptr, 0));
+			preloaded->bridge()->drain();
+		}
 	}
 	~ChainRig() {
 		rack::kDeviceAudioOps.destruct(mem);
@@ -902,10 +929,9 @@ TEST_CASE("chain lane: a lane modulator moves a device's control inside the chai
 	REQUIRE(gain != kNoInstance);
 	rig.chain().setField(gain, 0, 2.0f);
 	rig.settle();
-	// NO LANE: the chain is its device (gain 2), and has built nothing.
-	CHECK(rack::chainLaneOf(rig.mem) == nullptr);
+	// AN EMPTY LANE: the chain is its device (gain 2).
 	CHECK(rig.runConstant(1.0f).back() == doctest::Approx(2.0f).epsilon(1e-6));
-	CHECK(rack::chainLaneOf(rig.mem) == nullptr);
+	CHECK(rack::chainLaneOf(rig.mem)->bridge()->chainLength() == 0);
 	// THE LANE: a held 0.5 into the gain at amount 0.25 — 2 + 0.25 · 0.5 · span(8) = 3, restated from the declaration.
 	const DeviceInstanceId held = rig.lane().addDevice(kHeld.traits.tag);
 	REQUIRE(held != kNoInstance);

@@ -36,6 +36,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <new>
 #include <vector>
@@ -136,6 +137,23 @@ struct State {
 	device::OuterSources outer {};
 	bool haveOuter = false;
 	std::array<float, composite::kMacroCount> macros {};
+
+	/// **THE NOTE ROAD** (`kNoteOps` below): scratch built here on the message thread, and a ledger of the notes this chain has
+	/// LET OUT and not yet seen ended — an on adds, an off or a choke removes. When the chain stops processing notes (its last
+	/// note device removed, it is bypassed) an off for each goes downstream, so nothing it started is left sounding.
+	struct NoteOpen {
+		int16_t port = 0;
+		int16_t channel = 0;
+		int16_t key = 0;
+		int32_t noteId = -1;
+	};
+	static constexpr size_t kMaxNoteOpen = 256;
+	std::vector<device::NoteEvent> noteMid;  ///< what the lane's note devices handed on, on its way to the chain's own
+	std::vector<device::NoteEvent> noteMade; ///< what the lane's self-clocked devices made, through the chain's own
+	std::vector<NoteOpen> noteOpen;
+	size_t noteOpenCount = 0;
+	/// A reset ended the sound this chain's notes were part of: the next call sends every open note's end.
+	bool noteReleaseOwed = false;
 };
 
 /// A SINK THAT APPENDS TO A VECTOR (the lane's bytes ride the patch).
@@ -182,7 +200,13 @@ void aim(State& s) {
 // AudioOps                                                                           //
 //----------------------------------------------------------------------------------//
 
-void construct(void* storage) { new (storage) State(); }
+void construct(void* storage) {
+	State* s = new (storage) State();
+	// THE NOTE SCRATCH IS BUILT HERE, on the message thread: the audio thread allocates nothing after activate.
+	s->noteMid.assign(RackEngine::kMaxNotes, device::NoteEvent {});
+	s->noteMade.assign(RackEngine::kMaxNotes, device::NoteEvent {});
+	s->noteOpen.assign(State::kMaxNoteOpen, State::NoteOpen {});
+}
 void destruct(void* storage) { stateOf(storage).~State(); }
 
 void prepare(void* storage, double sampleRate, int maxFrames) {
@@ -215,6 +239,7 @@ void reset(void* storage) {
 		s.laneRunning->reset();
 	}
 	s.dryDelay.reset();
+	s.noteReleaseOwed = s.noteOpenCount > 0; // the notes this chain let out end at the next note call
 	s.primed = false;
 	s.wetNow = s.wetTarget;
 	s.dryNow = s.dryTarget;
@@ -369,7 +394,7 @@ void handOuter(State& s) noexcept {
 
 /// THE LANE'S TURN, once per chunk with the chain's own modulators: adopt a newly published lane, tick it, and hand the readers again when its
 /// structure moved (a cell pointer the engine resolved dies with the device behind it).
-void tickLane(State& s, int frames) noexcept {
+void takeLane(State& s) noexcept {
 	InnerChain* lane = s.laneLive.load(std::memory_order_acquire);
 	if (lane != s.laneRunning) {
 		s.laneRunning = lane;
@@ -384,6 +409,10 @@ void tickLane(State& s, int frames) noexcept {
 			s.laneStamp = ~uint64_t { 0 };
 		}
 	}
+}
+
+void tickLane(State& s, int frames) noexcept {
+	takeLane(s);
 	if (s.laneRunning == nullptr) {
 		return;
 	}
@@ -395,6 +424,171 @@ void tickLane(State& s, int frames) noexcept {
 	}
 }
 
+
+//----------------------------------------------------------------------------------//
+// THE NOTE ROAD (backlog TV): notes reach the devices inside and the chain's own lane.     //
+//----------------------------------------------------------------------------------//
+//
+// A CHAIN IS A NOTE DEVICE ONLY WHILE SOMETHING IN IT IS. `kNoteOps.active` says so, and a host that asks passes a chain
+// holding none over exactly as it passes a device with no `NoteOps`, so every patch that never puts a note device in a chain
+// routes its notes, and renders, as it did. What a chain holding one does: the notes that arrive go through the LANE's note
+// devices first, then the chain's own, in chain order (the Rack's order: lane, then what the chains hold), and what leaves
+// is what the next device after the chain in the host sees. The inner engine walks its own devices, so a chain inside a
+// chain nests with no code of its own.
+//
+// THE TIME BASE IS THE HOST'S. A note device inside is handed the host's clock and sample count (`emitNotes`), the clock the
+// rest of the host's note devices run on, so what it emits lands on the host's sample.
+
+/// WHETHER THE CHAIN'S OWN LANE HOLDS A NOTE DEVICE (audio thread; the pointer the message thread published).
+bool laneHoldsNotes(const State& s) noexcept {
+	const InnerChain* lane = s.laneLive.load(std::memory_order_acquire);
+	return lane != nullptr && lane->engine().holdsNoteDevice();
+}
+
+/// WHETHER THE CHAIN PROCESSES NOTES: not bypassed, and a note device stands in it or in its lane.
+bool notesRun(const State& s) noexcept {
+	return s.enabled && (s.engine.holdsNoteDevice() || laneHoldsNotes(s));
+}
+
+bool notesActive(const void* storage) {
+	const State& s = stateOf(storage);
+	return s.noteReleaseOwed || s.noteOpenCount > 0 || notesRun(s);
+}
+
+void trackNotes(State& s, const device::NoteEvent* events, size_t n) noexcept {
+	for (size_t i = 0; i < n; ++i) {
+		const device::NoteEvent& e = events[i];
+		if (e.kind == device::NoteEvent::Kind::On && e.velocity > 0.0) {
+			if (s.noteOpenCount < s.noteOpen.size()) {
+				s.noteOpen[s.noteOpenCount++] = State::NoteOpen { e.port, e.channel, e.key, e.noteId };
+			}
+		}
+		else if (e.kind == device::NoteEvent::Kind::Off || e.kind == device::NoteEvent::Kind::Choke
+		         || (e.kind == device::NoteEvent::Kind::On && e.velocity <= 0.0)) {
+			const bool all = e.key < 0 || e.kind == device::NoteEvent::Kind::Choke;
+			for (size_t r = 0; r < s.noteOpenCount;) {
+				const State::NoteOpen& o = s.noteOpen[r];
+				if (o.channel == e.channel && (all || (o.key == e.key && (e.noteId < 0 || o.noteId < 0 || o.noteId == e.noteId)))) {
+					s.noteOpen[r] = s.noteOpen[--s.noteOpenCount];
+					if (!all) {
+						break;
+					}
+				}
+				else {
+					++r;
+				}
+			}
+		}
+	}
+}
+
+/// THE END OF EVERY NOTE THE CHAIN HAS LET OUT, at sample 0 of the call; the ledger is emptied.
+size_t releaseNotes(State& s, device::NoteEvent* out, size_t capacity) noexcept {
+	size_t made = 0;
+	while (s.noteOpenCount > 0 && made < capacity) {
+		const State::NoteOpen& o = s.noteOpen[--s.noteOpenCount];
+		device::NoteEvent off {};
+		off.kind = device::NoteEvent::Kind::Off;
+		off.timeSamples = 0;
+		off.port = o.port;
+		off.channel = o.channel;
+		off.key = o.key;
+		off.noteId = o.noteId;
+		off.velocity = 0.0;
+		out[made++] = off;
+	}
+	s.noteOpenCount = 0; // an end that did not fit is lost with the rest: the buffer is the host's whole stream
+	s.noteReleaseOwed = false;
+	return made;
+}
+
+void noteSetFields(void* storage, const float* fields, size_t fieldsPresent) {
+	// Only the switch: the notes of a chain that was just bypassed must end this call, not at the next block's audio.
+	State& s = stateOf(storage);
+	const auto i = static_cast<size_t>(composite::Param::Enabled);
+	s.enabled = (i < fieldsPresent && fields != nullptr ? fields[i] : static_cast<float>(composite::kParamDescs[i].def)) >= 0.5f;
+}
+
+void noteProcess(void* storage, const device::NoteEvent* in, size_t inCount, device::NoteEvent* out, size_t outCapacity,
+                 size_t* outCount) {
+	State& s = stateOf(storage);
+	takeLane(s);
+	size_t made = 0;
+	if (s.noteReleaseOwed || (s.noteOpenCount > 0 && !notesRun(s))) {
+		made = releaseNotes(s, out, outCapacity); // the ends first, then the notes that arrived
+	}
+	if (notesRun(s)) {
+		const device::NoteEvent* cur = in;
+		size_t count = std::min(inCount, s.noteMid.size());
+		if (s.laneRunning != nullptr && s.laneRunning->engine().holdsNoteDevice()) {
+			count = s.laneRunning->engine().processNotesNow(in, count, s.noteMid.data(), s.noteMid.size());
+			cur = s.noteMid.data();
+		}
+		if (s.engine.holdsNoteDevice() && made < outCapacity) {
+			// processNotesNow writes from its own start: a scratch hop keeps the ends released above in front.
+			const size_t got = s.engine.processNotesNow(cur, count, s.noteMade.data(), std::min(outCapacity - made, s.noteMade.size()));
+			std::copy_n(s.noteMade.data(), got, out + made);
+			trackNotes(s, out + made, got);
+			made += got;
+		}
+		else {
+			const size_t got = std::min(count, outCapacity - made);
+			std::copy_n(cur, got, out + made);
+			trackNotes(s, out + made, got);
+			made += got;
+		}
+	}
+	else {
+		const size_t got = std::min(inCount, outCapacity - made);
+		std::copy_n(in, got, out + made);
+		made += got;
+	}
+	if (outCount != nullptr) {
+		*outCount = made;
+	}
+}
+
+size_t noteEmit(void* storage, const device::TransportClock& clock, uint64_t sampleNow, device::NoteEvent* out,
+                size_t outCapacity, uint32_t* samplesUntilNext) {
+	State& s = stateOf(storage);
+	takeLane(s);
+	uint32_t next = std::numeric_limits<uint32_t>::max();
+	size_t made = 0;
+	if (s.noteReleaseOwed || (s.noteOpenCount > 0 && !notesRun(s))) {
+		made = releaseNotes(s, out, outCapacity);
+	}
+	if (notesRun(s)) {
+		const size_t first = made;
+		if (s.laneRunning != nullptr && s.laneRunning->engine().holdsNoteDevice()) {
+			uint32_t laneNext = std::numeric_limits<uint32_t>::max();
+			const size_t fromLane = s.laneRunning->engine().emitNotesNow(clock, sampleNow, s.noteMid.data(), s.noteMid.size(), &laneNext);
+			next = std::min(next, laneNext);
+			if (fromLane > 0) { // what the lane made travels on through the chain's own note devices, as an arriving note does
+				if (s.engine.holdsNoteDevice()) {
+					const size_t got = s.engine.processNotesNow(s.noteMid.data(), fromLane, s.noteMade.data(), s.noteMade.size());
+					const size_t room = std::min(got, outCapacity - made);
+					std::copy_n(s.noteMade.data(), room, out + made);
+					made += room;
+				}
+				else {
+					const size_t room = std::min(fromLane, outCapacity - made);
+					std::copy_n(s.noteMid.data(), room, out + made);
+					made += room;
+				}
+			}
+		}
+		if (s.engine.holdsNoteDevice() && made < outCapacity) {
+			uint32_t ownNext = std::numeric_limits<uint32_t>::max();
+			made += s.engine.emitNotesNow(clock, sampleNow, out + made, outCapacity - made, &ownNext);
+			next = std::min(next, ownNext);
+		}
+		trackNotes(s, out + first, made - first);
+	}
+	if (samplesUntilNext != nullptr) {
+		*samplesUntilNext = next;
+	}
+	return made;
+}
 
 //----------------------------------------------------------------------------------//
 // THE PASS-THROUGH MODEL (rack roadmap §8): a chain is not Poly; its   //
@@ -922,6 +1116,22 @@ const device::AudioOps kDeviceAudioOps {
 	.setSidechain = [](void* storage, const float* left, const float* right, int, bool sounding) {
 		stateOf(storage).engine.setSidechain(left, right, sounding);
 	},
+};
+
+/// **THE NOTE ROAD**. The storage is the audio road's (a device declaring several capabilities shares one, built by
+/// `AudioOps`), so construct and destruct here are never the ones that build it.
+const device::NoteOps kDeviceNoteOps {
+	.stateBytes = sizeof(State),
+	.stateAlign = alignof(State),
+	.construct = &construct,
+	.destruct = &destruct,
+	.prepare = [](void*, double) {},
+	.setFields = &noteSetFields,
+	.processNotes = &noteProcess,
+	.busNote = nullptr,
+	.emitNotes = &noteEmit,
+	.seedPassed = nullptr,
+	.active = &notesActive,
 };
 
 const device::ContainerOps kDeviceContainerOps {

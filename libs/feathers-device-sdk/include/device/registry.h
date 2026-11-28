@@ -910,6 +910,11 @@ struct NoteOps {
 	/// records them as passed, so their offs go on to the voices (with these ids) instead of being swallowed. Called by
 	/// the host once per built instance, before its first `processNotes`. AUDIO THREAD. Optional.
 	void (*seedPassed)(void* storage, const NoteEvent* ons, size_t count) = nullptr;
+	/// **WHETHER THIS INSTANCE HAS NOTES TO PROCESS RIGHT NOW — NULL MEANS ALWAYS.** A CONTAINER holds note devices
+	/// of its own, so whether it is a note device depends on what stands in it: a host asks, and a container
+	/// holding none (and owing no note's end) is passed over exactly as a device without `NoteOps` is, so a
+	/// patch that never puts a note device in a container renders and routes as it did. AUDIO THREAD.
+	bool (*active)(const void* storage) = nullptr;
 };
 
 struct ModOps {

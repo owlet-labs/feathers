@@ -215,7 +215,8 @@ bool RackEngine::holdsNoteDevice() const noexcept {
 			const size_t i = path.at(step);
 			if (i < slots_.size()) {
 				const device::Descriptor* d = slots_[i].live_desc();
-				if (d != nullptr && d->notes != nullptr) {
+				if (d != nullptr && d->notes != nullptr
+				    && (d->notes->active == nullptr || (slots_[i].storage != nullptr && d->notes->active(slots_[i].storage.get())))) {
 					return true;
 				}
 			}
@@ -453,7 +454,8 @@ size_t RackEngine::emitNotesNow(const device::TransportClock& clock, uint64_t sa
 			}
 			Slot& slot = slots_[i];
 			const device::Descriptor* d = slot.live_desc();
-			if (d == nullptr || slot.storage == nullptr || d->notes == nullptr) {
+			if (d == nullptr || slot.storage == nullptr || d->notes == nullptr
+			    || (d->notes->active != nullptr && !d->notes->active(slot.storage.get()))) {
 				continue;
 			}
 			const bool emits = d->notes->emitNotes != nullptr;
@@ -622,7 +624,8 @@ void RackEngine::advanceNotes() {
 		// ONE LOAD OF `desc`, held for the whole slot — the TOCTOU that crashed the removal case is
 		// exactly as available here.
 		const device::Descriptor* d = slot.live_desc();
-		if (d == nullptr || slot.storage == nullptr || d->notes == nullptr) {
+		if (d == nullptr || slot.storage == nullptr || d->notes == nullptr
+		    || (d->notes->active != nullptr && !d->notes->active(slot.storage.get()))) {
 			continue;
 		}
 

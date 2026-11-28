@@ -6421,8 +6421,9 @@ TEST_CASE("a Chain window's modulator lane, with real presses: + Modulator, pick
 	REQUIRE(lane->column() != nullptr);
 	visage::PopupMenuFrame* popup = menu_check::newestPopup(*lane);
 	REQUIRE(popup != nullptr);
-	// A CHAIN'S LANE OFFERS NO NOTE EFFECT: the real menu has no Arp row, and has the LFO.
-	CHECK(menu_check::findRow(*popup, mod::arp::kTraits.name) == nullptr);
+	// A CHAIN'S LANE OFFERS NOTE EFFECTS NOW THAT NOTES REACH IT (the Rack lane's rule): the real menu has an Arp row, and the LFO.
+	CHECK(menu_check::findRow(*popup, mod::arp::kTraits.name) != nullptr);
+	CHECK(menu_check::findRow(*popup, mod::lfo::kTraits.name) != nullptr);
 	REQUIRE(menu_check::pickRow(*popup, mod::lfo::kTraits.name));
 	popup->timerCallback();
 	for (int i = 0; i < 3; ++i) {

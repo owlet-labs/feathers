@@ -10171,3 +10171,81 @@ TEST_CASE("device names: naming a lane device renames its host slot's caption wi
 	// A DEVICE THAT IS NOT THERE TAKES NO NAME.
 	CHECK_FALSE(chain->set_device_name(p, 5, "Ghost"));
 }
+
+//--------------------------------------------------------------------------------------------------//
+// THE CHAIN'S NOTE ROAD, IN THE SYNTH'S FX LANE                                                       //
+//--------------------------------------------------------------------------------------------------//
+
+namespace {
+
+/// A CHAIN'S BODY HOLDING ONE DEVICE of `tag`, every control at its default, built through the Chain's own container ops.
+std::vector<uint8_t> chainBodyHolding(const char* tag) {
+	const feathers::device::Descriptor& chain = feathers::rack::kDeviceDescriptor;
+	const feathers::device::AudioOps& audio = *chain.audio;
+	void* mem = ::operator new(audio.stateBytes, std::align_val_t { audio.stateAlign });
+	audio.construct(mem);
+	chain.container->adopt(mem, feathers::hostCatalogue());
+	audio.prepare(mem, 48000.0, 4096);
+	feathers::rack::RackBridge* inner = feathers::rack::bridgeOf(mem);
+	REQUIRE(inner != nullptr);
+	REQUIRE(inner->addDevice(tag) != feathers::kNoInstance);
+	std::vector<uint8_t> body;
+	const feathers::device::ByteSink sink { &body, [](void* ctx, const uint8_t* data, size_t bytes) {
+		                                       auto* out = static_cast<std::vector<uint8_t>*>(ctx);
+		                                       out->insert(out->end(), data, data + bytes);
+	                                       } };
+	REQUIRE(chain.container->saveState(mem, sink));
+	audio.destruct(mem);
+	::operator delete(mem, std::align_val_t { audio.stateAlign });
+	return body;
+}
+
+/// A HELD TRIAD through 120 blocks of 256, the left channel of every one; the note device is where `road` puts it (0 none, 1 in the lane,
+/// 2 in a Chain in the lane).
+std::vector<float> triadThroughLane(int road) {
+	HostedPlugin host;
+	const clap_plugin* p = host.plugin();
+	const auto* chain = testChainOf(p);
+	if (road == 1) {
+		REQUIRE(chain->add_device(p, feathers::mod::arp::kTraits.tag) != UINT32_MAX);
+	}
+	else if (road == 2) {
+		const uint32_t slot = chain->add_device(p, feathers::rack::kDeviceDescriptor.traits.tag);
+		REQUIRE(slot != UINT32_MAX);
+		settle(host);
+		const std::vector<uint8_t> body = chainBodyHolding(feathers::mod::arp::kTraits.tag);
+		REQUIRE(chain->edit_device_body(p, slot, body.data(), body.size()));
+	}
+	settle(host);
+	constexpr uint32_t kFrames = 256;
+	EventList events;
+	events.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+	events.pushNote(CLAP_EVENT_NOTE_ON, 0, 64, 2, 1.0);
+	events.pushNote(CLAP_EVENT_NOTE_ON, 0, 67, 3, 1.0);
+	std::vector<float> heard;
+	for (int b = 0; b < 120; ++b) {
+		host.setTransport(static_cast<double>(b) * kFrames / 48000.0, true, false); // the Arp's Run is on Transport: the song plays at 120 bpm
+		host.run(kFrames, events);
+		events.clear();
+		heard.insert(heard.end(), host.left().begin(), host.left().begin() + kFrames);
+	}
+	return heard;
+}
+
+} // namespace
+
+TEST_CASE("chain notes: the real Arp in a Chain in the synth's fx lane plays what the same Arp plays directly in the lane, sample for sample") {
+	const std::vector<float> none = triadThroughLane(0);
+	const std::vector<float> direct = triadThroughLane(1);
+	const std::vector<float> inChain = triadThroughLane(2);
+	double peak = 0.0;
+	for (const float x : direct) {
+		peak = std::max(peak, static_cast<double>(std::fabs(x)));
+	}
+	REQUIRE(peak > 1.0e-3);
+	// NON-VACUITY: the Arp changes what the synth plays (a held triad against its arpeggio), by far more than nothing.
+	CHECK(maxDifference(none, direct) > 1.0e-3);
+	// THE CHAIN'S ROAD IS THE LANE'S: the same notes at the same samples reach the voices, so the render is the same to the bit.
+	REQUIRE(inChain.size() == direct.size());
+	CHECK(maxDifference(inChain, direct) == 0.0);
+}

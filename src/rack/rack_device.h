@@ -48,6 +48,7 @@ class InnerChain;
 InnerChain* ensureChainLane(void* storage);
 
 extern const device::AudioOps kDeviceAudioOps;
+extern const device::NoteOps kDeviceNoteOps;
 extern const device::ContainerOps kDeviceContainerOps;
 
 /// **HOW DEEP A LOAD MAY RECURSE.** A rack's contents are loaded recursively, and bytes do not bound
@@ -132,7 +133,7 @@ inline constexpr device::Descriptor kDeviceDescriptor {
 	.outputs = {},
 	.audio = &kDeviceAudioOps,
 	.mod = nullptr,
-	.notes = nullptr,
+	.notes = &kDeviceNoteOps,
 	.container = &kDeviceContainerOps,
 	.category = device::Category::Containers,
 };

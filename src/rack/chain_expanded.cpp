@@ -95,7 +95,7 @@ bool ChainExpanded::follow() {
 		ui::ModLaneColumn::Provider lane;
 		lane.surface = [this] { return host_.containerSurfaceOf(device_); };
 		lane.lane = [](void* surface, bool create) -> InnerChain* { return create ? ensureChainLane(surface) : chainLaneOf(surface); };
-		lane.admit = [](const device::Descriptor& d) { return maySitInModRack(d) && isTaggedModulator(d); };
+		lane.admit = [](const device::Descriptor& d) { return maySitInModRack(d) && belongsInModulationRack(d); }; // the Rack lane's rule: notes reach it
 		editor_->setLane(std::move(lane));
 	}
 	addChild(editor_.get());

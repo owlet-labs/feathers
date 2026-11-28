@@ -1359,3 +1359,324 @@ TEST_CASE("lane notes, the real Arp: in a Rack's lane over four bars at 120 bpm 
 TEST_CASE("lane notes, the real Pattern: in a Rack's lane over four bars at 120 bpm it makes the notes it makes alone, and the chain behind it hears every one at its sample") {
 	laneDeviceMakesTheDevicesNotes(*deviceForTag(mod::arp::pat::kTraits.tag));
 }
+
+//------------------------------------------------------------------------------------------------//
+// THE CHAIN'S NOTE ROAD: notes reach the devices inside a Chain, and the Chain's own lane           //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+/// THE CHAIN'S NOTE OPS, through its descriptor (a descriptor without them is a red here, not a link error).
+const device::NoteOps& chainNoteOps() {
+	REQUIRE(rack::kDeviceDescriptor.notes != nullptr);
+	return *rack::kDeviceDescriptor.notes;
+}
+
+/// WHAT A HOST DOES FOR A NOTE DEVICE, restated: it asks `active` and passes a device that says no over untouched; otherwise it hands the
+/// settings row and the notes.
+std::vector<device::NoteEvent> chainHostNotes(ChainRig& rig, const std::vector<device::NoteEvent>& in) {
+	const device::NoteOps& ops = chainNoteOps();
+	if (ops.active != nullptr && !ops.active(rig.mem)) {
+		return in;
+	}
+	ops.setFields(rig.mem, rig.fields.data(), rig.fields.size());
+	std::vector<device::NoteEvent> out(256);
+	size_t n = 0;
+	ops.processNotes(rig.mem, in.data(), in.size(), out.data(), out.size(), &n);
+	out.resize(n);
+	return out;
+}
+
+std::vector<device::NoteEvent> chainHostEmit(ChainRig& rig, const device::TransportClock& clock, uint64_t sampleNow, uint32_t* until = nullptr) {
+	const device::NoteOps& ops = chainNoteOps();
+	uint32_t next = UINT32_MAX;
+	std::vector<device::NoteEvent> out(256);
+	size_t n = 0;
+	if (ops.active == nullptr || ops.active(rig.mem)) {
+		ops.setFields(rig.mem, rig.fields.data(), rig.fields.size());
+		n = ops.emitNotes(rig.mem, clock, sampleNow, out.data(), out.size(), &next);
+	}
+	out.resize(n);
+	if (until != nullptr) {
+		*until = next;
+	}
+	return out;
+}
+
+} // namespace
+
+TEST_CASE("chain notes: a Chain is a note device only while something in it is — passed over empty, active holding one, passed over again once it is gone") {
+	ChainRig rig;
+	const device::NoteOps& ops = chainNoteOps();
+	REQUIRE(ops.active != nullptr);
+	CHECK_FALSE(ops.active(rig.mem));
+	// A CHAIN HOLDING ONLY AN AUDIO DEVICE IS NOT ONE EITHER: the notes go by, as they did before it had NoteOps.
+	(void)rig.chain().addDevice(kGain.traits.tag);
+	rig.settle();
+	CHECK_FALSE(ops.active(rig.mem));
+	const std::vector<device::NoteEvent> in { noteOn(60, 3, 1), noteOn(64, 9, 2) };
+	const std::vector<device::NoteEvent> same = chainHostNotes(rig, in);
+	REQUIRE(same.size() == in.size());
+	for (size_t i = 0; i < in.size(); ++i) {
+		CHECK(sameEvent(same[i], in[i]));
+	}
+	const DeviceInstanceId doubler = rig.chain().addDevice(kDoubler.traits.tag);
+	REQUIRE(doubler != kNoInstance);
+	rig.settle();
+	CHECK(ops.active(rig.mem));
+	rig.chain().removeDevice(doubler);
+	rig.settle();
+	CHECK_FALSE(ops.active(rig.mem));
+}
+
+TEST_CASE("chain notes: a note device inside a Chain transforms the notes at their own offsets, a Chain's lane note device transforms them BEFORE the chain's own, and a Chain holding none hands them on") {
+	g_heard.clear();
+	ChainRig rig;
+	(void)rig.chain().addDevice(kListener.traits.tag);
+	rig.settle();
+	// A LISTENER ALONE IS A NOTE DEVICE THAT CHANGES NOTHING: what leaves is what entered.
+	const std::vector<device::NoteEvent> out0 = chainHostNotes(rig, { noteOn(60, 37, 1) });
+	REQUIRE(out0.size() == 1);
+	CHECK(sameEvent(out0[0], noteOn(60, 37, 1)));
+	REQUIRE(g_heard.size() == 1);
+	// THE DOUBLER IN THE CHAIN'S OWN LANE comes first, so the chain's listener hears the octave too, at the same offset.
+	g_heard.clear();
+	(void)rig.lane().addDevice(kDoubler.traits.tag);
+	rig.settle();
+	const std::vector<device::NoteEvent> out1 = chainHostNotes(rig, { noteOn(60, 37, 1) });
+	REQUIRE(g_heard.size() == 2);
+	CHECK(countOf(g_heard, device::NoteEvent::Kind::On, 60) == 1);
+	CHECK(countOf(g_heard, device::NoteEvent::Kind::On, 72) == 1);
+	for (const device::NoteEvent& e : g_heard) {
+		CHECK(e.timeSamples == 37);
+	}
+	CHECK(out1.size() == 2);
+	CHECK(countOf(out1, device::NoteEvent::Kind::On, 72) == 1);
+}
+
+TEST_CASE("chain notes: bypass, a reset and the removal of the last note device each end every note the chain let out — on and off for every on, by count") {
+	for (const int how : { 0, 1, 2 }) { // 0 bypass, 1 reset, 2 the doubler removed
+		CAPTURE(how);
+		g_heard.clear();
+		ChainRig rig;
+		const DeviceInstanceId doubler = rig.chain().addDevice(kDoubler.traits.tag);
+		REQUIRE(doubler != kNoInstance);
+		rig.settle();
+		std::vector<device::NoteEvent> all = chainHostNotes(rig, { noteOn(60, 0, 1) });
+		REQUIRE(countOf(all, device::NoteEvent::Kind::On, 60) == 1);
+		REQUIRE(countOf(all, device::NoteEvent::Kind::On, 72) == 1);
+		if (how == 0) {
+			rig.fields[static_cast<size_t>(composite::Param::Enabled)] = 0.0f;
+			rig.settle();
+		}
+		else if (how == 1) {
+			rack::kDeviceAudioOps.reset(rig.mem);
+		}
+		else {
+			rig.chain().removeDevice(doubler);
+			rig.settle();
+		}
+		const std::vector<device::NoteEvent> after = chainHostNotes(rig, {});
+		all.insert(all.end(), after.begin(), after.end());
+		for (const int key : { 60, 72 }) {
+			CAPTURE(key);
+			CHECK(countOf(all, device::NoteEvent::Kind::On, key) == 1);
+			CHECK(countOf(all, device::NoteEvent::Kind::Off, key) == 1);
+		}
+		// AND NOTHING IS OWED TWICE: the next call hands back nothing.
+		CHECK(chainHostNotes(rig, {}).empty());
+		if (how == 0) {
+			// BYPASSED, THE DEVICES INSIDE ARE NOT CONSULTED: a new note comes out as it went in (no octave).
+			const std::vector<device::NoteEvent> raw = chainHostNotes(rig, { noteOn(64, 11, 3) });
+			CHECK(countOf(raw, device::NoteEvent::Kind::On, 76) == 0);
+			CHECK(countOf(raw, device::NoteEvent::Kind::On, 64) == 1);
+		}
+	}
+}
+
+TEST_CASE("chain notes: a self-clocked device inside a Chain makes its notes on the host's clock at their own sample, and its notes end when it is removed") {
+	g_heard.clear();
+	ChainRig rig;
+	const DeviceInstanceId pulse = rig.chain().addDevice(kPulse.traits.tag);
+	REQUIRE(pulse != kNoInstance);
+	rig.settle();
+	uint32_t until = 0;
+	const std::vector<device::NoteEvent> on = chainHostEmit(rig, device::TransportClock {}, 0, &until);
+	REQUIRE(on.size() == 1);
+	CHECK(on[0].kind == device::NoteEvent::Kind::On);
+	CHECK(on[0].key == 80);
+	CHECK(on[0].timeSamples == 5);
+	CHECK(until == 64); // the host cuts its chunk where the device next has something to say
+	// THE PULSE LEAVES WITH ITS NOTE SOUNDING: the end goes out at the next call, once.
+	rig.chain().removeDevice(pulse);
+	rig.settle();
+	const std::vector<device::NoteEvent> end = chainHostEmit(rig, device::TransportClock {}, 64);
+	CHECK(countOf(end, device::NoteEvent::Kind::Off, 80) == 1);
+	CHECK(chainHostEmit(rig, device::TransportClock {}, 128).empty());
+}
+
+namespace {
+
+/// THE DEVICE INSIDE A CHAIN THAT SITS IN A RACK'S CHAIN, after the key routing, with a listener after the Chain: what the rack hands out.
+std::vector<Seen> deviceInChainInRackChain(const device::Descriptor& d, const std::vector<int>& chord, int64_t until, size_t* heard) {
+	Rig rig;
+	rig.set(pr::Param::Mix, 1.0f);
+	const DeviceInstanceId holder = rig.seatChain(rack::kDeviceDescriptor, 1.0f);
+	(void)rig.seatChain(kListener, 0.0f);
+	rack::RackBridge* inner = rack::bridgeOf(rig.chain(0).containerSurfaceOf(holder));
+	REQUIRE(inner != nullptr);
+	const DeviceInstanceId dev = inner->addDevice(d.traits.tag);
+	REQUIRE(dev != kNoInstance);
+	for (size_t i = 0; i < d.params.size(); ++i) {
+		inner->setField(dev, i, static_cast<float>(d.params[i].def));
+	}
+	rig.settle();
+	g_heard.clear();
+	std::vector<Seen> seen;
+	int32_t id = 1;
+	std::vector<device::NoteEvent> in;
+	for (const int key : chord) {
+		in.push_back(noteOn(key, 0, id++));
+	}
+	for (const device::NoteEvent& e : notesThrough(rig, in)) {
+		seen.push_back({ e.kind, e.key, e.velocity, static_cast<int64_t>(e.timeSamples) });
+	}
+	std::vector<device::NoteEvent> out(256);
+	for (int64_t now = 0; now < until;) {
+		uint32_t next = 0;
+		const size_t n = rig.rack().emitNotes(songClock(now, 120.0), static_cast<uint64_t>(now), out.data(), out.size(), &next);
+		for (size_t i = 0; i < n; ++i) {
+			seen.push_back({ out[i].kind, out[i].key, out[i].velocity, now + static_cast<int64_t>(out[i].timeSamples) });
+		}
+		now += std::min<int64_t>({ std::max<int64_t>(next, 1), 32, until - now });
+	}
+	*heard = g_heard.size();
+	std::sort(seen.begin(), seen.end());
+	return seen;
+}
+
+void chainInRackMakesTheDevicesNotes(const device::Descriptor& d) {
+	const std::vector<int> chord { 60, 64, 67 };
+	constexpr int64_t kUntil = 4 * 96000; // four bars at 120 bpm
+	const std::vector<Seen> alone = deviceAlone(d, chord, kUntil);
+	size_t heard = 0;
+	const std::vector<Seen> nested = deviceInChainInRackChain(d, chord, kUntil, &heard);
+	size_t ons = 0;
+	for (const Seen& s : alone) {
+		ons += s.kind == device::NoteEvent::Kind::On ? 1u : 0u;
+	}
+	REQUIRE(ons >= 16);
+	// THE DEVICE IN A CHAIN IN A RACK'S CHAIN MAKES EXACTLY WHAT IT MAKES ALONE, note for note and sample for sample, and the device after the Chain hears every one.
+	REQUIRE(nested.size() == alone.size());
+	for (size_t i = 0; i < alone.size(); ++i) {
+		INFO("event " << i);
+		CHECK(nested[i] == alone[i]);
+	}
+	CHECK(heard >= alone.size());
+}
+
+} // namespace
+
+TEST_CASE("chain notes, the real Arp: in a Chain inside a Rack chain over four bars at 120 bpm it makes the notes it makes alone, and the device after it hears every one at its sample") {
+	chainInRackMakesTheDevicesNotes(*deviceForTag(mod::arp::kTraits.tag));
+}
+
+TEST_CASE("chain notes, the real Pattern: in a Chain inside a Rack chain over four bars at 120 bpm it makes the notes it makes alone") {
+	chainInRackMakesTheDevicesNotes(*deviceForTag(mod::arp::pat::kTraits.tag));
+}
+
+TEST_CASE("chain notes: a Rack whose chain holds a Chain with no note device hands the notes on exactly as a rack with no Chain does") {
+	g_heard.clear();
+	const std::vector<device::NoteEvent> in { noteOn(60, 4, 1), noteOn(67, 20, 2), noteOff(60, 40, 1) };
+	std::vector<device::NoteEvent> plain;
+	{
+		Rig rig;
+		rig.set(pr::Param::Mix, 1.0f);
+		(void)rig.seatChain(kListener, 0.0f);
+		rig.settle();
+		plain = notesThrough(rig, in);
+	}
+	std::vector<device::NoteEvent> withChain;
+	{
+		Rig rig;
+		rig.set(pr::Param::Mix, 1.0f);
+		const DeviceInstanceId holder = rig.seatChain(rack::kDeviceDescriptor, 1.0f);
+		(void)rack::bridgeOf(rig.chain(0).containerSurfaceOf(holder))->addDevice(kGain.traits.tag);
+		(void)rig.seatChain(kListener, 0.0f);
+		rig.settle();
+		withChain = notesThrough(rig, in);
+	}
+	REQUIRE(withChain.size() == plain.size());
+	for (size_t i = 0; i < plain.size(); ++i) {
+		CHECK(sameEvent(withChain[i], plain[i]));
+	}
+}
+
+TEST_CASE("chain notes: a Chain holding a Pattern saves, loads into a fresh Chain and makes the same notes — seed and humanize included") {
+	const device::Descriptor& pat = *deviceForTag(mod::arp::pat::kTraits.tag);
+	const auto indexOf = [&](const char* key) {
+		for (size_t i = 0; i < pat.params.size(); ++i) {
+			if (std::string(pat.params[i].key) == key) {
+				return i;
+			}
+		}
+		FAIL("no such control");
+		return size_t { 0 };
+	};
+	const auto notesOf = [&](ChainRig& rig) {
+		std::vector<Seen> seen;
+		int32_t id = 1;
+		for (const int key : { 60, 64, 67 }) {
+			for (const device::NoteEvent& e : chainHostNotes(rig, { noteOn(key, 0, id++) })) {
+				seen.push_back({ e.kind, e.key, e.velocity, static_cast<int64_t>(e.timeSamples) });
+			}
+		}
+		constexpr int64_t kUntil = 2 * 96000;
+		for (int64_t now = 0; now < kUntil;) {
+			uint32_t next = 0;
+			for (const device::NoteEvent& e : chainHostEmit(rig, songClock(now, 120.0), static_cast<uint64_t>(now), &next)) {
+				seen.push_back({ e.kind, e.key, e.velocity, now + static_cast<int64_t>(e.timeSamples) });
+			}
+			now += std::min<int64_t>({ std::max<int64_t>(next, 1), 32, kUntil - now });
+		}
+		return seen;
+	};
+	std::vector<uint8_t> body;
+	std::vector<Seen> original;
+	{
+		ChainRig rig;
+		const DeviceInstanceId p = rig.chain().addDevice(pat.traits.tag);
+		REQUIRE(p != kNoInstance);
+		rig.chain().setField(p, indexOf("humanize"), 12.0f);
+		rig.chain().setField(p, indexOf("humanize_amount"), 0.8f);
+		rig.chain().setField(p, indexOf("seed"), 7.0f);
+		rig.settle();
+		body = rig.save();
+		original = notesOf(rig);
+	}
+	std::vector<Seen> restored;
+	{
+		ChainRig rig;
+		REQUIRE(rig.load(body));
+		rig.settle();
+		restored = notesOf(rig);
+	}
+	REQUIRE(original.size() >= 16);
+	REQUIRE(restored.size() == original.size());
+	for (size_t i = 0; i < original.size(); ++i) {
+		INFO("event " << i);
+		CHECK(restored[i] == original[i]);
+	}
+	// NON-VACUITY: another seed makes other notes (or other times), so the comparison above saw the seed.
+	std::vector<Seen> other;
+	{
+		ChainRig rig;
+		const DeviceInstanceId p = rig.chain().addDevice(pat.traits.tag);
+		rig.chain().setField(p, indexOf("humanize"), 12.0f);
+		rig.chain().setField(p, indexOf("humanize_amount"), 0.8f);
+		rig.chain().setField(p, indexOf("seed"), 8.0f);
+		rig.settle();
+		other = notesOf(rig);
+	}
+	CHECK(other != original);
+}

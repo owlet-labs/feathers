@@ -10313,3 +10313,61 @@ TEST_CASE("chain notes: the real Arp in a Chain in the synth's fx lane plays wha
 	REQUIRE(inChain.size() == direct.size());
 	CHECK(maxDifference(inChain, direct) == 0.0);
 }
+
+namespace {
+
+/// A FILTER ADDED TO THE LANE, set as `directFilterRender` sets its device (its slot is the one returned), Poly as asked: the per-voice sound
+/// (Poly on) and the summed one (Poly off) a host-written Poly switch must choose between.
+uint32_t addShapedFilter(HostedPlugin& host, double poly) {
+	namespace flt = feathers::fx::filter;
+	const clap_plugin* p = host.plugin();
+	const auto* chain = testChainOf(p);
+	const uint32_t slot = chain->add_device(p, flt::kTraits.tag);
+	REQUIRE(slot != UINT32_MAX);
+	REQUIRE(chain->set_control(p, slot, "Filter Keytrack", 1.0));
+	REQUIRE(chain->set_control(p, slot, "Filter Cutoff", kPolyCutoffLog2));
+	REQUIRE(chain->set_control(p, slot, "Filter Poly", poly));
+	return slot;
+}
+
+std::vector<float> shapedFilterRender(double poly) {
+	HostedPlugin host;
+	(void)addShapedFilter(host, poly);
+	settle(host);
+	return twoNotes(host);
+}
+
+} // namespace
+
+TEST_CASE("a Poly switch the HOST writes, with no editor open, gets its voice instances at the next main-thread visit and the lane runs per voice") {
+	const std::vector<float> perVoice = shapedFilterRender(1.0);
+	const std::vector<float> summed = shapedFilterRender(0.0);
+	double peak = 0.0;
+	for (const float x : perVoice) {
+		peak = std::max(peak, static_cast<double>(std::fabs(x)));
+	}
+	REQUIRE(peak > 1.0e-3);
+	// NON-VACUITY: per voice and summed are different sounds, by far more than the tolerance below.
+	const double apart = maxDifference(perVoice, summed);
+	REQUIRE(apart > 1.0e-3);
+
+	HostedPlugin host;
+	const clap_plugin* p = host.plugin();
+	const auto* chain = testChainOf(p);
+	const uint32_t slot = addShapedFilter(host, 0.0);
+	settle(host); // Poly off, built on the bus alone: the voice instances are not built (a non-modulatable switch that is off)
+	// THE SWITCH ON A HOST SLOT, and then ONLY THE HOST'S ROADS: a write on the slot's id, the main-thread visits the plugin asked the host
+	// for, and blocks. No editor beat (`chain->provision` is the open editor's tick), and no state load.
+	REQUIRE(chain->pin_slot(p, slot, "Filter Poly") == 0u);
+	mainThreadVisit(p);
+	host.run(kBlock, EventList {});
+	hostWrites(host, 1.0);
+	for (int visit = 0; visit < 3; ++visit) {
+		mainThreadVisit(p);
+		host.run(kBlock, EventList {});
+	}
+	const std::vector<float> heard = twoNotes(host);
+	constexpr double kTolerance = 2.0e-5;
+	CHECK(maxDifference(heard, perVoice) < kTolerance);
+	CHECK(maxDifference(heard, summed) > apart * 0.5);
+}

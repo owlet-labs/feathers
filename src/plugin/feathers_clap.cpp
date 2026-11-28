@@ -550,6 +550,12 @@ protected:
 	void onMainThread() noexcept override {
 		sayTransportOnce();
 		serviceSlots();
+		// **A HOST WRITE THAT NEEDS INSTANCES BUILT GETS THEM HERE** (backlog TY): a Poly switch the host flips on a slot wants its voice
+		// instances, which only the message thread may allocate. With the editor closed no beat ran `provisionAndDrain`, so the lane would run
+		// the switch on the bus for ever. Not inside a load, which provisions when it ends; and idempotent: what is built is not built again.
+		if (!loadingState_) {
+			provisionLane();
+		}
 		if (!loadingState_ && bridge_.takeStateDirty() && _host.canUseState()) {
 			_host.stateMarkDirty();
 		}
@@ -1529,6 +1535,17 @@ protected:
 	/// thread may do. See GuiHost::guiTick; reproduced on Linux in test_clap_render.
 	void guiTick() noexcept override { provisionAndDrain(); }
 
+	/// **BUILD WHAT THE RECORD NOW WANTS, AND FREE WHAT THE AUDIO THREAD DROPPED** — the once-per-main-thread-visit work, on whichever visit
+	/// it is: the editor's beat, or the host's own `on_main_thread` (below), which is the only visit a host with no editor open makes.
+	/// Allocates and frees, so MESSAGE THREAD only.
+	void provisionLane() noexcept {
+		readingsHops_.grow(bridge_.chainState().capacity()); // a hop for every position the lane can reach
+		synth_.provisionDevices(bridge_.chainState(), bridge_.publishedChains().sequence(), &bridge_.fxBodies());
+		bridge_.noteRefusedRoutes(synth_.takeOuterDrops()); // what a chain dropped inside, said by the tray
+		sayBodyRefusals();
+		synth_.drainRetiredDevices();
+	}
+
 	void provisionAndDrain() noexcept {
 		// THE DEVICES THE GESTURE THAT JUST RAN ASKED FOR. The editor's add, remove and reorder land in
 		// the bridge's chain on the message thread; building here catches the new device in the SAME
@@ -1540,11 +1557,7 @@ protected:
 		// main-thread-visit place, whichever road brought us. An instance the audio thread dropped is
 		// parked, not destroyed; this is where it is actually freed, which is what makes a device
 		// REMOVED from the lane give its memory back rather than merely stop sounding.
-		readingsHops_.grow(bridge_.chainState().capacity()); // a hop for every position the lane can reach
-		synth_.provisionDevices(bridge_.chainState(), bridge_.publishedChains().sequence(), &bridge_.fxBodies());
-		bridge_.noteRefusedRoutes(synth_.takeOuterDrops()); // what a chain dropped inside, said by the tray
-		sayBodyRefusals();
-		synth_.drainRetiredDevices();
+		provisionLane();
 
 		// THE PATCH STATE THE HOST CANNOT SEE. Drift offsets and the orientation pin are saved with the
 		// patch but are not parameters, so nothing tells the host they moved — a project closed after

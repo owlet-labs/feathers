@@ -1004,3 +1004,52 @@ TEST_CASE("depth box sweep, sources: a chain's macro, a sibling modulator and th
 	INFO("sources with no box: " << list);
 	CHECK(silent.empty());
 }
+
+// A MODULATOR IN THE RACK'S LANE as the source of a route into a device in one of its chains: the box shows on that device's card with the control's own
+// text, read from the lane device's present output. It stood out of the depth-box sweep because standing a lane device up under a live chain card used
+// to crash (the lane's gate dropped the holder's enable question); with the lane gate forwarding it, it is a row of the sweep.
+TEST_CASE("depth box sweep, sources: a lane modulator's route into a chain device shows the box on the device's card") {
+	namespace pr = rack::parallel;
+	double clock = 1000.0;
+	ui::LiveAmount::setClockForTest([&clock] { return clock; });
+	Rig rig;
+	const DeviceInstanceId rackId = rig.add(pr::kTraits.tag);
+	pr::Rack* rack = pr::rackOf(rig.bridge.containerSurfaceOf(rackId));
+	REQUIRE(rack != nullptr);
+	while (rack->chainCount() < 1) {
+		REQUIRE(rack->addChain() != SIZE_MAX);
+	}
+	rack::RackBridge& chain = *rack->chainAt(0)->bridge();
+	const DeviceInstanceId filter = chain.addDevice(filt::kTraits.tag);
+	REQUIRE(rack->ensureLane() != nullptr);
+	rack::RackBridge* laneBridge = rack->lane()->bridge();
+	REQUIRE(laneBridge != nullptr);
+	const DeviceInstanceId lfo = laneBridge->addDevice(mod::lfo::kTraits.tag);
+	laneBridge->drain();
+	rig.bridge.drain();
+	rig.block();
+	const size_t cutoff = findParam(filt::kDescriptor, "Filter Cutoff");
+	const backplane::Source source = backplane::Source::laneOutput(lfo, 0);
+	const backplane::Destination dest = backplane::Destination::control(filter, cutoff);
+	chain.setRouteAmount(source, dest, 0.3f);
+	REQUIRE(chain.routeAmount(source, dest) == doctest::Approx(0.3f));
+	rig.bridge.drain();
+	ui::WidgetRegistry registry;
+	std::unique_ptr<ui::FxCard> card = ui::makeCustomCard(chain, registry, filter, filt::kDescriptor, nullptr, &rig.mod, &rig.history);
+	REQUIRE(card != nullptr);
+	card->setModulation(&rig.mod, &rig.history);
+	card->setLaneAxis(ui::FxCard::LaneAxis::Horizontal);
+	card->setBounds(0, 0, 420, 600);
+	ui::LiveAmount::begin(chain.routeIdentity(), source, dest);
+	for (int i = 0; i < 3; ++i) {
+		(void)card->update();
+		rig.block();
+	}
+	ui::DeviceControl dc(chain, filter, filt::kDescriptor, cutoff, &rig.mod, &rig.history);
+	const std::optional<ui::ModReadout> want = dc.routeReadout(source);
+	REQUIRE(want.has_value());
+	CHECK(card->modReadoutLayer().shown());
+	CHECK(card->modReadoutLayer().valueLine() == want->text);
+	ui::LiveAmount::end(chain.routeIdentity(), source, dest);
+	ui::LiveAmount::setClockForTest(nullptr);
+}

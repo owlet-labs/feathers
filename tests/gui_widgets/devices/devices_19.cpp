@@ -89,6 +89,8 @@ bool registered() {
 }
 
 void setGuest(const char* path) {
+	// THE ENVIRONMENT NAMES THE FILE ONLY WHERE THE BUILD ALLOWS IT (a release build does not): these cases need the one road a diagnostic build has.
+	pl::setEnvOverrideAllowed(true);
 	if (path == nullptr) {
 		unsetenv(pl::kPathVariable);
 	}

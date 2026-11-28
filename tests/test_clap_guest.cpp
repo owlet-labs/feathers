@@ -25,6 +25,10 @@
 #include "hosting/clap_guest.h"
 #include "hosting/module.h"
 #include "hosting/plugin_directory.h"
+#include "plugin/device_registry.h"
+#include "plugin/editor_lanes.h"
+#include "plugin/gui_bridge.h"
+#include "plugin/synth.h"
 #include "plugin/ui/plugin_offer.h"
 #include "rack/inner_chain.h"
 #include "rack/rack_axes.h"
@@ -2378,6 +2382,55 @@ TEST_CASE("the preference off: a scanned plugin is not loaded, and the device sa
 	REQUIRE(took);
 	CHECK_FALSE(device.status().active);
 	CHECK(device.status().error.find("switched off") != std::string_view::npos);
+}
+
+TEST_CASE("a scanned plugin added by the fx lane's own road (add the device, then file its body) is that plugin once the lane is provisioned, and it processes audio") {
+	ScanOnly scanOnly;
+	Desk desk;
+	placeProbe(kProbePath, desk.search() / "found.clap");
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	const ui::PluginOffer offer = ui::currentPluginOffer();
+	REQUIRE(offer.plugins.size() == 1);
+
+	ParamSet params;
+	Synth synth { params };
+	ParamBridge bridge;
+	synth.activate(kRate, 4096);
+	synth.setCatalogue(hostCatalogue());
+	std::vector<float> l(100, 0.0f);
+	std::vector<float> r(100, 0.0f);
+	const auto blocks = [&](int n) {
+		for (int i = 0; i < n; ++i) {
+			(void)publishEditorLanes(bridge, params, synth);
+			(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+			synth.render(l.data(), r.data(), 100);
+		}
+	};
+	// THE ORDER THE LANE'S PICK USES (`FxLane::addMenuForTest`): the device is added, and in the same call its body is filed; nothing provisions in between (the lane's
+	// pick and the provisioning are both on the main thread), so the device is first built from the body. A body filed AFTER a provision would not be loaded: that is the bad order.
+	const size_t slot = bridge.addFxDevice(fx::plugin::kTraits.tag);
+	REQUIRE(slot < kMaxFxSlots);
+	const DeviceInstanceId made = bridge.fxDeviceAt(slot);
+	const std::vector<uint8_t> body = ui::pluginBodyFor(offer.plugins[0]);
+	REQUIRE(bridge.fxBodies().store(made, body.data(), body.size()));
+	bridge.refresh();
+	blocks(2);
+	synth.noteOn(0, 60, 1, 1.0);
+	blocks(20);
+
+	const rack::RackEngine& e = synth.laneForTest().engineForTest();
+	void* storage = e.slotAtLane(e.slotOf(made)).storage.get();
+	REQUIRE(storage != nullptr);
+	const fx::plugin::Status status = fx::plugin::statusForTest(storage);
+	CHECK_MESSAGE(status.active, status.error);
+	CHECK_FALSE(status.missing);
+	const auto* guest = dynamic_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(storage));
+	REQUIRE(guest != nullptr);
+	CHECK(guest->pluginId() == probe::kPluginId);
+	// IT PROCESSED: the probe counts the pieces it was handed.
+	CHECK(reportOf(guest->raw()).process > 0);
 }
 
 TEST_CASE("adding a scanned plugin makes a plugin device bound to its id, built from the scan") {

@@ -22,6 +22,14 @@
 // PIECE 10 OF 18 of the devices suite: its cases in their original order, with the helpers only they use. See devices_common.h.
 
 #include "devices/devices_common.h"
+#include "fx/plugin/plugin_body.h"
+#include "fx/plugin/plugin_types.h"
+#include "hosting/plugin_directory.h"
+#include "plugin/ui/plugin_offer.h"
+
+#include <filesystem>
+#include <fstream>
+#include <unistd.h>
 
 TEST_CASE("MATH card: its knobs take routes") {
 	// ARMED THROUGH THE EDITOR'S OWN `ModState` and driven by each knob's own press-and-drag — the road a
@@ -2723,3 +2731,60 @@ TEST_CASE("RESONATE shows a chip for every sounding head: an eight-string raga a
 	}
 }
 
+
+namespace {
+/// A SCANNER THAT READS NO FILE: it answers with the plugin a test says a file holds.
+class OneEffectScanner final : public feathers::hosting::FileScanner {
+public:
+	bool scan(const std::string& path, std::vector<feathers::hosting::PluginInfo>* out, std::string*) override {
+		feathers::hosting::PluginInfo p;
+		p.id = "test.lane.effect";
+		p.name = "Lane Effect";
+		p.vendor = "Maker";
+		p.features = { "audio-effect" };
+		p.path = path;
+		out->push_back(std::move(p));
+		return true;
+	}
+};
+} // namespace
+
+TEST_CASE("picking a scanned plugin in the fx lane's add menu adds a plugin device and files the body that names that plugin before anything provisions it") {
+	namespace fs = std::filesystem;
+	const fs::path root = fs::temp_directory_path() / ("feathers-lane-offer-" + std::to_string(::getpid()));
+	fs::create_directories(root / "search");
+	std::ofstream(root / "search" / "pack.clap") << "not a plugin";
+	feathers::hosting::DirectoryPaths paths;
+	paths.searchPaths = { root / "search" };
+	paths.cacheFile = root / "cache" / "scan.cache";
+	paths.sentinelFile = root / "cache" / "scan.sentinel";
+	paths.blocklistFile = root / "config" / "blocklist.txt";
+	feathers::hosting::PluginDirectory directory(paths, std::make_unique<OneEffectScanner>());
+	directory.load();
+	directory.scan();
+	feathers::hosting::setPluginDirectoryForTest(&directory);
+	{
+		FilterFixture f;
+		const size_t before = f.lane->deviceCount();
+		const visage::PopupMenu menu = f.lane->addMenuForTest();
+		const std::vector<const feathers::device::Descriptor*> offered = f.lane->addableForTest();
+		const feathers::ui::PluginOffer offer = feathers::ui::currentPluginOffer();
+		REQUIRE(offer.plugins.size() == 1);
+		// THE ROW IS IN THE "Plugins" SUBMENU, by name and vendor, and its id is the plugin-row id the menu model defines.
+		const int id = static_cast<int>(feathers::ui::pluginRowBase(offered.size()));
+		menu.onSelection().callback(id);
+		REQUIRE(f.lane->deviceCount() == before + 1);
+		const feathers::DeviceInstanceId made = f.bridge.fxDeviceAt(before);
+		CHECK(fxHolds(f.bridge.fxChain(), before, feathers::fx::plugin::kTraits.tag));
+		// THE BODY IS FILED FOR THAT DEVICE AND NAMES THE PLUGIN.
+		REQUIRE(f.bridge.fxBodies().has(made));
+		const std::span<const uint8_t> bytes = f.bridge.fxBodies().bodyFor(made);
+		feathers::fx::plugin::Body body;
+		REQUIRE(feathers::fx::plugin::parseBody(bytes.data(), bytes.size(), &body));
+		CHECK(body.format == feathers::fx::plugin::kFormatClap);
+		CHECK(body.id == "test.lane.effect");
+	}
+	feathers::hosting::setPluginDirectoryForTest(nullptr);
+	std::error_code ec;
+	fs::remove_all(root, ec);
+}

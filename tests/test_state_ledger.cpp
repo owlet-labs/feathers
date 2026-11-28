@@ -462,12 +462,27 @@ std::string kHeaderFor(const std::string& tag) {
 	       "# difference means: a new line is pasted, a harmless change is refreshed (FEATHERS_LEDGER_WRITE=1), a MEANING change is a new key or a schema bump.\n";
 }
 
+/// A DEVICE THAT IS IN THE REGISTRY ONLY IN SOME BUILDS (the hosted Plugin, registered by diagnostic builds alone): its ledger
+/// file is read, compared and rewritten only by a build whose registry has it. In any other build the file is not a stale line
+/// ("device gone") but a record about a device that build never carried, and a refresh must not delete it.
+bool carriedByThisBuild(const std::string& tag) {
+	if (tag != "plugin") {
+		return true;
+	}
+	for (const Descriptor& d : feathers::kDevices) {
+		if (tag == d.traits.tag) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /// Every `*.ledger` file under `dir`, in file-name order. The ledger is one file PER DEVICE (plus `core`), named by
 /// the tag its lines carry (backlog NY.1: two branches adding two devices no longer append to the same file).
 std::vector<std::string> readLedger(const char* dir) {
 	std::vector<std::filesystem::path> files;
 	for (const auto& e : std::filesystem::directory_iterator(dir)) {
-		if (e.path().extension() == ".ledger") {
+		if (e.path().extension() == ".ledger" && carriedByThisBuild(e.path().stem().string())) {
 			files.push_back(e.path());
 		}
 	}
@@ -504,7 +519,8 @@ bool writeLedger(const char* dir, const std::vector<std::string>& lines) {
 		}
 	}
 	for (const auto& e : std::filesystem::directory_iterator(dir)) {
-		if (e.path().extension() == ".ledger" && byTag.find(e.path().stem().string()) == byTag.end()) {
+		if (e.path().extension() == ".ledger" && carriedByThisBuild(e.path().stem().string())
+		    && byTag.find(e.path().stem().string()) == byTag.end()) {
 			std::filesystem::remove(e.path());
 		}
 	}

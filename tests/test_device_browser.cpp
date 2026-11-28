@@ -257,7 +257,8 @@ TEST_CASE("every registered device files under the category it was assigned") {
 		CHECK(std::string(device::categoryName(d.category)) == std::string(device::categoryName(ruled->category)));
 		++matched;
 	}
-	CHECK(matched == std::size(kRuled));
+	// THE HOSTED PLUGIN IS RULED ABOVE BUT REGISTERED ONLY BY A DIAGNOSTIC BUILD, so a build without it matches one entry fewer.
+	CHECK(matched == std::size(kRuled) - (FEATHERS_GUEST_DEVICE_REGISTERED ? 0u : 1u));
 }
 
 TEST_CASE("groupByCategory files every offered device exactly once, headings in order, names alphabetical") {
@@ -354,4 +355,19 @@ TEST_CASE("kDevices keeps the order the registry had when devices began to regis
 		INFO("position " << i);
 		CHECK(device::sameTag(kDevices[i].traits.tag, kPinned[i]));
 	}
+}
+
+TEST_CASE("the hosted Plugin is in the registry exactly when the build is a diagnostic one") {
+	// THE REGISTRY IS WHAT THE PLUGIN AND THE RACK RUN FROM: every catalogue, menu and enumeration walks `kDevices`, so a tag absent
+	// from it is absent from the shipped binaries. The build says what it expects (`FEATHERS_GUEST_DEVICE_REGISTERED`, from
+	// FEATHERS_DIAGNOSTIC at configure time), and this asks the registry itself, never a source list or the binary's text.
+	size_t found = 0;
+	for (const device::Descriptor& d : kDevices) {
+		if (std::strcmp(d.traits.tag, "plugin") == 0) {
+			++found;
+		}
+	}
+	CHECK(found == (FEATHERS_GUEST_DEVICE_REGISTERED ? 1u : 0u));
+	// AND THE SAME FOR THE ROAD A CATALOGUE TAKES: a tag lookup finds the descriptor only where it is registered.
+	CHECK((deviceForTag("plugin") != nullptr) == static_cast<bool>(FEATHERS_GUEST_DEVICE_REGISTERED));
 }

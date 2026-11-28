@@ -23,6 +23,7 @@
 
 #include "device/device_groups.h"
 #include "plugin/ui/device_shortcuts.h"
+#include "plugin/ui/plugin_offer.h"
 
 #include <algorithm>
 #include <cstring>
@@ -54,7 +55,7 @@ namespace feathers::ui {
 /// menu is opened (a category the site does not offer is absent, never a reason to move another).
 template <typename Enabled>
 void addCategorisedDevices(visage::PopupMenu& menu, const std::vector<const device::Descriptor*>& offered,
-                           Enabled&& enabled) {
+                           Enabled&& enabled, const PluginOffer* plugins = nullptr) {
 	const std::vector<device::CategoryGroup> groups = device::groupByCategory(offered);
 	const auto row = [&](visage::PopupMenu& into, size_t i) {
 		into.addOption(static_cast<int>(i), offered[i]->traits.name).enable(enabled(i));
@@ -69,11 +70,33 @@ void addCategorisedDevices(visage::PopupMenu& menu, const std::vector<const devi
 			}
 		}
 	};
+	// THE SCANNED PLUGINS (`plugin_offer.h`), a submenu of their own after the categories, only when the site offers them and a scan found something or blocked something.
+	const auto pluginsMenu = [&]() {
+		if (plugins == nullptr || plugins->empty()) {
+			return;
+		}
+		visage::PopupMenu sub("Plugins");
+		const int base = static_cast<int>(pluginRowBase(offered.size()));
+		for (size_t k = 0; k < plugins->plugins.size(); ++k) {
+			sub.addOption(base + static_cast<int>(k), pluginRowLabel(plugins->plugins[k]));
+		}
+		if (!plugins->plugins.empty()) {
+			sub.addBreak();
+		}
+		sub.addOption(base + static_cast<int>(plugins->plugins.size()), "Rescan plugins");
+		for (size_t j = 0; j < plugins->blocked.size(); ++j) {
+			const hosting::BlockedFile& b = plugins->blocked[j];
+			sub.addOption(base + static_cast<int>(plugins->plugins.size() + 1 + j),
+			              "Retry " + std::filesystem::path(b.path).filename().string() + " (blocked: " + b.reason + ")");
+		}
+		menu.addSubMenu(std::move(sub));
+	};
 	if (groups.size() == 1) {
 		for (const size_t i : groups.front().members) {
 			row(menu, i);
 		}
 		shortcuts(menu, groups.front().category);
+		pluginsMenu();
 		return;
 	}
 	for (const device::CategoryGroup& g : groups) {
@@ -84,6 +107,7 @@ void addCategorisedDevices(visage::PopupMenu& menu, const std::vector<const devi
 		shortcuts(sub, g.category);
 		menu.addSubMenu(std::move(sub));
 	}
+	pluginsMenu();
 }
 
 } // namespace feathers::ui

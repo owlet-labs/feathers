@@ -758,17 +758,21 @@ struct OpsPlugin {
 		return r;
 	}
 
-	/// OFF THE AUDIO THREAD: find the plugin and make it ready. **THE ONLY FILE EVER OPENED IS THE ONE THE ENVIRONMENT NAMES**: a saved
-	/// patch must never choose which file the host loads (that would be code execution from a patch), so the path a body carries is
-	/// kept for display and diagnosis and is never opened. With a body the plugin is the one it names, taken from the environment's
-	/// file only if that file offers the id; without one, the first plugin in the environment's file.
+	/// OFF THE AUDIO THREAD: find the plugin and make it ready. **A PATCH NEVER CHOOSES WHICH FILE IS LOADED** (that would be code execution from a patch): the path a body
+	/// carries is kept for display and diagnosis and is never opened. A body names a plugin by FORMAT AND ID, and the plugin is loaded from a file a SCAN found in the search paths
+	/// that offers that id (`hosting::pluginDirectory().filesOffering`: by search path in the order listed, then by path, bytewise; the first that opens). A diagnostic build (or a
+	/// test) may instead name the file by `FEATHERS_GUEST_PATH`, which then is the only file looked at.
 	void open() {
 		stateRefused = false;
 		missing = false;
-		const char* env = std::getenv(kPathVariable);
+		const char* env = envOverrideAllowed() ? std::getenv(kPathVariable) : nullptr;
 		const std::string envPath = env != nullptr ? env : "";
-		std::string why = envPath.empty() ? std::string(kPathVariable) + " is not set" : "the plugin did not open";
-		if (hasBody && body.format != kFormatClap) {
+		const std::string where = envPath.empty() ? "the scanned plugin files" : envPath;
+		std::string why = "no plugin was chosen";
+		if (!hosting::hostingEnabled()) {
+			why = "plugin hosting is switched off (the editor's hostPlugins preference)";
+		}
+		else if (hasBody && body.format != kFormatClap) {
 			why = "a plugin format this build cannot host (" + body.format + ")";
 		}
 		else if (!envPath.empty()) {
@@ -778,15 +782,28 @@ struct OpsPlugin {
 			if (r.plugin != nullptr) {
 				hosted = std::move(r.plugin);
 			}
-			else if (!r.error.empty()) {
-				why = r.error;
+			else {
+				why = r.error.empty() ? "the plugin did not open" : r.error;
 			}
+		}
+		else if (hasBody) {
+			const std::vector<std::string> files = hosting::pluginDirectory().filesOffering(body.id);
+			why = files.empty() ? "no plugin file the scan found offers it" : "none of the files that offer it would open";
+			for (const std::string& file : files) {
+				hosting::OpenResult r = hosting::openHostedPlugin(file, body.id, roads());
+				if (r.plugin != nullptr) {
+					hosted = std::move(r.plugin);
+					break;
+				}
+				why = r.error.empty() ? why : r.error;
+			}
+		}
+		else if (envOverrideAllowed()) {
+			why = std::string(kPathVariable) + " is not set";
 		}
 		if (hosted == nullptr) {
 			missing = hasBody;
-			error = hasBody ? "Plugin missing: " + body.id + " (looked in " + (envPath.empty() ? std::string(kPathVariable) + ", unset" : envPath)
-			                      + ": " + why + "; saved from " + body.path + ")"
-			                : why;
+			error = hasBody ? "Plugin missing: " + body.id + " (looked in " + where + ": " + why + "; saved from " + body.path + ")" : why;
 			applyBindings();
 			return;
 		}
@@ -1014,5 +1031,20 @@ FaceInfo faceInfo(const void* storage) {
 	}
 	return f;
 }
+
+} // namespace feathers::fx::plugin
+
+namespace feathers::fx::plugin {
+
+namespace {
+#ifdef FEATHERS_DIAGNOSTIC
+std::atomic<bool> gEnvOverride { true };
+#else
+std::atomic<bool> gEnvOverride { false };
+#endif
+} // namespace
+
+bool envOverrideAllowed() noexcept { return gEnvOverride.load(); }
+void setEnvOverrideAllowed(bool allowed) noexcept { gEnvOverride.store(allowed); }
 
 } // namespace feathers::fx::plugin

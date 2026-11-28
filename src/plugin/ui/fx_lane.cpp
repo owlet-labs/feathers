@@ -29,6 +29,7 @@
 #include "fx/owltt/owltt.h"
 #include "plugin/ui/device_edits.h"
 #include "plugin/ui/device_menu.h"
+#include "plugin/ui/plugin_offer.h"
 #include "plugin/ui/automod_card.h"
 #include "plugin/ui/owltt_card.h"
 #include "plugin/ui/drawn_card.h"
@@ -1218,16 +1219,25 @@ visage::PopupMenu FxLane::addMenuForTest(size_t before, bool after) {
 	visage::PopupMenu menu;
 	// FILED BY CATEGORY, one submenu per heading (`device_menu.h` has the rules every add menu shares).
 	// Every row is live: the lane grows (unbounded devices step 6), so there is no "full" to grey for.
-	addCategorisedDevices(menu, offered, [](size_t) { return true; });
+	const PluginOffer plugins = currentPluginOffer();
+	addCategorisedDevices(menu, offered, [](size_t) { return true; }, &plugins);
 	// THE ANCHOR IS CAPTURED NOW, AS THE CARD'S DEVICE — its identity, not the position the menu was
 	// drawn at (backlog CR, by design). A card that moves between this open and the pick
 	// is still the card the hand meant.
 	const bool inserting = before < deviceCount();
 	const DeviceInstanceId anchor = inserting ? bridge_.fxDeviceAt(before) : kNoInstance;
-	menu.onSelection() = [this, offered, inserting, anchor, after](int id) {
+	menu.onSelection() = [this, offered, plugins, inserting, anchor, after](int id) {
 		const AddShortcut* shortcut = shortcutOfId(offered.size(), id);
-		if (shortcut != nullptr || (id >= 0 && static_cast<size_t>(id) < offered.size())) {
-			const char* tag = shortcut != nullptr ? shortcut->tag : offered[static_cast<size_t>(id)]->traits.tag;
+		// THE PLUGINS SUBMENU (`plugin_offer.h`): a rescan or a retry is an action; a plugin is a `plugin` device that arrives naming it.
+		const PluginPick pluginPick = pluginPickOfId(offered.size(), id, plugins);
+		if (pluginPick.kind == PluginPick::Kind::Rescan || pluginPick.kind == PluginPick::Kind::Retry) {
+			applyPluginAction(pluginPick);
+			return;
+		}
+		const bool pluginAdd = pluginPick.kind == PluginPick::Kind::Add;
+		if (pluginAdd || shortcut != nullptr || (id >= 0 && static_cast<size_t>(id) < offered.size())) {
+			const char* tag = pluginAdd ? fx::plugin::kTraits.tag
+			                            : (shortcut != nullptr ? shortcut->tag : offered[static_cast<size_t>(id)]->traits.tag);
 			std::set<DeviceInstanceId> knownBefore;
 			for (size_t i = 0; i < bridge_.fxChain().count; ++i) {
 				knownBefore.insert(bridge_.fxDeviceAt(i));
@@ -1241,8 +1251,8 @@ visage::PopupMenu FxLane::addMenuForTest(size_t before, bool after) {
 			else {
 				addDevice(tag);
 			}
-			// A SHORTCUT IS THE DEVICE, SET UP ON THE WAY IN: the one that arrived (the lane grew by one) is written its two settings.
-			if (shortcut != nullptr && bridge_.fxChain().count > knownBefore.size()) {
+			// A SHORTCUT OR A PLUGIN IS THE DEVICE, SET UP ON THE WAY IN: the one that arrived (the lane grew by one) is written its two settings, or its body.
+			if ((shortcut != nullptr || pluginAdd) && bridge_.fxChain().count > knownBefore.size()) {
 				DeviceInstanceId made = kNoInstance;
 				for (size_t i = 0; i < bridge_.fxChain().count; ++i) {
 					const DeviceInstanceId candidate = bridge_.fxDeviceAt(i);
@@ -1250,7 +1260,12 @@ visage::PopupMenu FxLane::addMenuForTest(size_t before, bool after) {
 						made = candidate;
 					}
 				}
-				if (made != kNoInstance) {
+				if (made != kNoInstance && pluginAdd) {
+					// THE BODY NAMES THE PLUGIN (format and id); the device is built from it at its first provision.
+					const std::vector<uint8_t> body = pluginBodyFor(*pluginPick.plugin);
+					(void)bridge_.fxBodies().store(made, body.data(), body.size());
+				}
+				else if (made != kNoInstance) {
 					bridge_.setDeviceControl(made, shortcut->view, shortcut->viewValue);
 					bridge_.setDeviceControl(made, shortcut->mode, shortcut->modeValue);
 				}

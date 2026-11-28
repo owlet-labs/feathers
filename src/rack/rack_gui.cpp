@@ -19,6 +19,7 @@
  * in all copies or substantial portions of this file.
  */
 
+#include "hosting/hosting_prefs.h"
 #include "rack/rack_gui.h"
 #include "plugin/ui/undo_chord.h"
 #if defined(FEATHERS_GUI_VISAGE)
@@ -81,6 +82,7 @@ bool RackGui::create(const char* api, bool isFloating) noexcept {
 	// THE GLOBAL UI SCALE, BEFORE THE WINDOW EXISTS (backlog EJ) — the same key Feathers' editor reads,
 	// so the two plugins and every instance come up at one size. See Gui::create for the ordering.
 	prefs_.load();
+	hosting::applyHostingPreference(prefs_.flag("hostPlugins", true));
 	window_.setUiScale(prefs_.number(ui::PluginWindow::kUiScaleKey, 1.0));
 	// THE CHOSEN PRESET ROOT, as Feathers' editor reads and keeps it — see Gui::create.
 	ui::restorePresetRoot(prefs_);

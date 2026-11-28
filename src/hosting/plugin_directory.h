@@ -1,0 +1,153 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the terms of the GNU
+ * General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * Feathers is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with Feathers. If not, see
+ * <https://www.gnu.org/licenses/>.
+ */
+
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+// **THE PLUGINS THIS MACHINE HAS, FOUND BY A SCAN, AND WHAT A SAVED PATCH MAY LOAD.** A scan reads each plugin file's factory descriptors (id, name, vendor, version,
+// features) and NEVER creates a plugin to list it; it runs off the audio and UI threads. The device loads a plugin only from a file a scan found in the search paths, chosen
+// by the id a patch names — a path a patch carries is a hint for display and is never opened.
+//
+// CRASH ISOLATION, IN-PROCESS FIRST (the sentinel). Before a file is opened its path and mtime are written to a sentinel file, and the sentinel is removed after the file has been
+// read. A sentinel found at the next start names the file that took the process down: it is blocklisted by path and mtime, with the reason, and not opened again until the file
+// changes or a user clears it. A hang is bounded only by the user. The scanner sits behind `FileScanner`, which an out-of-process helper replaces later without anything above changing.
+//
+// WHERE IT LIVES (`userCacheDir`, `userConfigDir`): the scan cache and the sentinel in the user's cache directory (Linux $XDG_CACHE_HOME/feathers else ~/.cache/feathers; macOS
+// ~/Library/Caches/Feathers; Windows %LOCALAPPDATA%\Feathers\Cache), the blocklist (a user's decisions) in the config directory (Linux $XDG_CONFIG_HOME/feathers else
+// ~/.config/feathers — where the editor's preferences are; macOS the same; Windows %LOCALAPPDATA%\Feathers). The cache is keyed by path, size and mtime, so an unchanged file is not reopened.
+
+namespace feathers::hosting {
+
+/// ONE PLUGIN A FILE OFFERS, as its factory describes it.
+struct PluginInfo {
+	std::string id;
+	std::string name;
+	std::string vendor;
+	std::string version;
+	std::vector<std::string> features;
+	std::string path; ///< the file it came from
+	/// WHETHER THE DEVICE CAN HOST IT TODAY: an audio effect. An instrument or a note effect is listed but unsupported (the device has no note road yet).
+	bool supported = false;
+	std::string note; ///< why not, when not
+};
+
+/// A FILE THE SCAN WILL NOT OPEN, by path and mtime (a changed file is tried again), and why.
+struct BlockedFile {
+	std::string path;
+	int64_t mtime = 0;
+	std::string reason;
+};
+
+/// **WHAT READING ONE FILE DOES**, the seam an out-of-process helper replaces: the plugins the file offers, or why it could not be read. Never creates a plugin.
+class FileScanner {
+public:
+	virtual ~FileScanner() = default;
+	[[nodiscard]] virtual bool scan(const std::string& path, std::vector<PluginInfo>* out, std::string* error) = 0;
+};
+
+/// THE IN-PROCESS SCANNER: opens the module, `clap_entry.init`, reads the factory's descriptors, `deinit`.
+[[nodiscard]] std::unique_ptr<FileScanner> makeInProcessScanner();
+
+/// WHERE EVERYTHING IS KEPT. A test hands a directory of its own; the platform's are `defaultPaths`.
+struct DirectoryPaths {
+	std::filesystem::path cacheFile;
+	std::filesystem::path blocklistFile;
+	std::filesystem::path sentinelFile;
+	std::vector<std::filesystem::path> searchPaths;
+};
+[[nodiscard]] DirectoryPaths defaultPaths();
+[[nodiscard]] std::filesystem::path userCacheDir();
+[[nodiscard]] std::filesystem::path userConfigDir();
+/// THE STANDARD CLAP SEARCH PATHS FOR THIS OS, then every entry of `CLAP_PATH` (':' separated; ';' on Windows).
+[[nodiscard]] std::vector<std::filesystem::path> clapSearchPaths();
+
+class PluginDirectory {
+public:
+	PluginDirectory(DirectoryPaths paths, std::unique_ptr<FileScanner> scanner);
+	~PluginDirectory();
+	PluginDirectory(const PluginDirectory&) = delete;
+	PluginDirectory& operator=(const PluginDirectory&) = delete;
+
+	/// READ THE CACHE AND THE BLOCKLIST, and recover from a sentinel a crashed scan left (its file is blocklisted, with the reason). Opens no plugin file. Safe at project load.
+	void load();
+	/// SCAN THE SEARCH PATHS, now, on the calling thread (so: not the UI's or the audio's): files already known by path, size and mtime are not reopened unless `force`. A
+	/// blocklisted file is not opened. Writes the cache.
+	void scan(bool force = false);
+	/// THE SAME ON A THREAD OF ITS OWN, at most one at a time.
+	void scanInBackground(bool force = false);
+	void waitForScan();
+	[[nodiscard]] bool scanning() const noexcept { return scanning_.load(); }
+	/// A USER'S "RESCAN": every file is read again.
+	void rescan() { scanInBackground(true); }
+	/// A USER'S "RETRY" for one blocklisted file: it is taken off the list and the next scan reads it.
+	bool unblock(const std::string& path);
+
+	/// THE PLUGINS TO OFFER: the supported ones, by name then vendor then id, each from the file the loading rule picks. Empty when nothing was found.
+	[[nodiscard]] std::vector<PluginInfo> offered() const;
+	/// EVERY PLUGIN FOUND, supported or not (the browser's own listing and the cases').
+	[[nodiscard]] std::vector<PluginInfo> everything() const;
+	/// THE FILES THAT OFFER `id`, in the order the device tries them: by search path (the order the paths are listed in), then by path, bytewise. Only files a scan found.
+	[[nodiscard]] std::vector<std::string> filesOffering(const std::string& id) const;
+	[[nodiscard]] std::vector<BlockedFile> blocked() const;
+	[[nodiscard]] const DirectoryPaths& paths() const noexcept { return paths_; }
+	/// HOW MANY FILES THE SCANNER HAS BEEN ASKED TO READ since this directory was made — a case's way to see that the cache was used.
+	[[nodiscard]] size_t filesReadForTest() const noexcept { return filesRead_.load(); }
+
+private:
+	struct FileEntry {
+		std::string path;
+		uint64_t size = 0;
+		int64_t mtime = 0;
+		std::string error;
+		std::vector<PluginInfo> plugins;
+	};
+	void saveCache() const;
+	void saveBlocklist() const;
+	void blockLocked(const std::string& path, int64_t mtime, std::string reason);
+	[[nodiscard]] size_t rootIndexOf(const std::string& path) const;
+
+	DirectoryPaths paths_;
+	std::unique_ptr<FileScanner> scanner_;
+	mutable std::mutex mutex_;
+	std::vector<FileEntry> files_;
+	std::vector<BlockedFile> blocked_;
+	std::atomic<bool> scanning_ { false };
+	std::atomic<size_t> filesRead_ { 0 };
+	std::thread worker_;
+};
+
+/// THE PROCESS'S DIRECTORY, made on first use with the platform's paths and the in-process scanner and loaded from the cache (no plugin file is opened).
+[[nodiscard]] PluginDirectory& pluginDirectory();
+/// A TEST'S OWN DIRECTORY in its place (null restores the process's).
+void setPluginDirectoryForTest(PluginDirectory* directory);
+
+/// **THE PREFERENCE THAT SWITCHES PLUGIN HOSTING**, default ON (the editor's `hostPlugins` flag): off, nothing is offered and the Plugin device loads nothing (dry, with the reason).
+[[nodiscard]] bool hostingEnabled() noexcept;
+void setHostingEnabled(bool on) noexcept;
+
+/// OUR OWN PLUGINS ARE NEVER HOSTED, by id and by file name (they sit in the same folder).
+[[nodiscard]] bool isOurOwn(const std::string& pluginId, const std::string& path);
+
+} // namespace feathers::hosting

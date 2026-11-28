@@ -24,6 +24,7 @@
 #include "plugin/ui/expanded_views.h"
 #include "plugin/ui/widget_registry.h"
 #include "plugin/ui/device_menu.h"
+#include "plugin/ui/plugin_offer.h"
 #include "plugin/ui/emitters_front.h"
 #include "plugin/ui/menu_anchor.h"
 #include "rack/device_browser.h"
@@ -844,10 +845,20 @@ void RackEditor::showAddMenu(visage::Frame& source, const visage::Bounds& anchor
 	}
 	visage::PopupMenu menu;
 	// Every row is live: the rack grows (unbounded devices step 6), so its menu is never greyed for room.
-	ui::addCategorisedDevices(menu, offered, [](size_t) { return true; });
-	menu.onSelection() = [this, offered](int id) {
+	const ui::PluginOffer plugins = ui::currentPluginOffer();
+	ui::addCategorisedDevices(menu, offered, [](size_t) { return true; }, &plugins);
+	menu.onSelection() = [this, offered, plugins](int id) {
 		const ui::AddShortcut* shortcut = ui::shortcutOfId(offered.size(), id);
-		if (shortcut != nullptr) {
+		// THE PLUGINS SUBMENU (`plugin_offer.h`): a rescan or a retry is an action; a plugin arrives as a `plugin` device whose body names it.
+		const ui::PluginPick pluginPick = ui::pluginPickOfId(offered.size(), id, plugins);
+		if (pluginPick.kind == ui::PluginPick::Kind::Rescan || pluginPick.kind == ui::PluginPick::Kind::Retry) {
+			ui::applyPluginAction(pluginPick);
+		}
+		else if (pluginPick.kind == ui::PluginPick::Kind::Add) {
+			const std::vector<uint8_t> body = ui::pluginBodyFor(*pluginPick.plugin);
+			(void)addDeviceByTag(fx::plugin::kTraits.tag, &body);
+		}
+		else if (shortcut != nullptr) {
 			// A SHORTCUT IS THE DEVICE, SET UP ON THE WAY IN (`device_shortcuts.h`).
 			if (const DeviceInstanceId made = addDeviceByTag(shortcut->tag); made != kNoInstance) {
 				laneOf(made).setField(made, shortcut->view, shortcut->viewValue);
@@ -866,7 +877,7 @@ void RackEditor::showAddMenu(visage::Frame& source, const visage::Bounds& anchor
 	ui::showMenuAt(std::move(menu), source, anchor);
 }
 
-DeviceInstanceId RackEditor::addDeviceByTag(const char* tag) {
+DeviceInstanceId RackEditor::addDeviceByTag(const char* tag, const std::vector<uint8_t>* body) {
 	// AN INSERT IF "ADD BEFORE" SET AN ANCHOR, AN APPEND OTHERWISE — one pick road for the (+) and "Add
 	// before…", which open the same menu, so the anchor is state here rather than a captured argument. The
 	// anchor is the card's DEVICE and the bridge resolves where it stands at apply time (backlog CR).
@@ -897,7 +908,8 @@ DeviceInstanceId RackEditor::addDeviceByTag(const char* tag) {
 		return kNoInstance;
 	}
 	const DeviceInstanceId added =
-	    anchor.has_value() ? lane.addDeviceBefore(*anchor, tag) : lane.addDevice(tag);
+	    body != nullptr ? lane.addDeviceWithBody(tag, body->data(), body->size(), anchor.value_or(kNoInstance))
+	    : anchor.has_value() ? lane.addDeviceBefore(*anchor, tag) : lane.addDevice(tag);
 	if (added == kNoInstance) {
 		// A REFUSAL SAYS SO. Silently doing nothing is the honesty rule's failure case: the click looked
 		// like it worked. It is not "the rack is full" any more (unbounded devices step 6): a rack is never

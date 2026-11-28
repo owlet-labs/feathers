@@ -331,7 +331,7 @@ target_link_libraries(feathers-params PUBLIC feathers-clap-sdk feathers-device P
 # THIRD-PARTY PLUGINS HOSTED IN-PROCESS (src/hosting): the format-neutral HostedPlugin seam, the CLAP implementation
 # of it, and the one file that loads a shared library for the platform. Needs the CLAP headers and the platform's
 # loader (libdl, which the static-link posture allows) and nothing of the rest of the plugin.
-add_library(feathers-hosting STATIC src/hosting/module.cpp src/hosting/clap_guest.cpp src/hosting/plugin_frame.cpp)
+add_library(feathers-hosting STATIC src/hosting/module.cpp src/hosting/clap_guest.cpp src/hosting/plugin_frame.cpp src/hosting/plugin_directory.cpp)
 target_include_directories(feathers-hosting PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(feathers-hosting PUBLIC feathers-clap-sdk ${CMAKE_DL_LIBS} PRIVATE feathers-warnings)
 # THE EDITOR FRAME (plugin_frame.cpp) is X11 on Linux, the platform every build has an X connection for already.

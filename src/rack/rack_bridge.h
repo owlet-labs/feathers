@@ -557,6 +557,8 @@ public:
 	/// A DEVICE AT THE END. Returns its id — the record issued it, so the answer is true at once — or
 	/// `kNoInstance` for a tag this build cannot run or a full rack.
 	DeviceInstanceId addDevice(const char* tag);
+	/// A device added WITH the body it is built from (a `plugin` device that names its plugin): the body is filed before the commit builds it.
+	DeviceInstanceId addDeviceWithBody(const char* tag, const uint8_t* body, size_t bytes, DeviceInstanceId before = kNoInstance);
 	/// A DEVICE IMMEDIATELY BEFORE `anchor` (backlog CR). `kNoInstance` when the anchor is not in the
 	/// chain — inserting before nothing is not appending.
 	DeviceInstanceId addDeviceBefore(DeviceInstanceId anchor, const char* tag);

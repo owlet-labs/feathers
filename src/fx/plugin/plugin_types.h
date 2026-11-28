@@ -20,6 +20,7 @@
 #include "device/device.h"
 #include "device/registry.h"
 #include "hosting/hosted_plugin.h"
+#include "hosting/plugin_directory.h"
 #include "hosting/plugin_frame.h"
 
 #include "fx/plugin/plugin_body.h"
@@ -53,6 +54,11 @@ inline constexpr const char* kPathVariable = "FEATHERS_GUEST_PATH";
 /// WHICH PLUGIN OF THAT FILE, by its CLAP id, when a file holds several. Unset takes the first; an id the file does not offer leaves the
 /// device dry with the reason. A saved body's own id wins over it (a patch names its plugin; the environment names the file).
 inline constexpr const char* kIdVariable = "FEATHERS_GUEST_ID";
+
+/// **MAY AN ENVIRONMENT VARIABLE NAME THE PLUGIN FILE?** A diagnostic build says yes (`FEATHERS_GUEST_PATH`, `FEATHERS_GUEST_ID`), a release build no: its device loads only from
+/// a file a scan found. A test sets it either way (the identity cases turn it off).
+[[nodiscard]] bool envOverrideAllowed() noexcept;
+void setEnvOverrideAllowed(bool allowed) noexcept;
 
 /// THE FORMAT A BODY NAMES FOR A CLAP PLUGIN.
 inline constexpr const char* kFormatClap = "clap";

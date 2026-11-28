@@ -1,0 +1,565 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the terms of the GNU
+ * General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * Feathers is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with Feathers. If not, see
+ * <https://www.gnu.org/licenses/>.
+ */
+
+#include "hosting/plugin_directory.h"
+
+#include "hosting/module.h"
+
+#include <clap/clap.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+
+namespace feathers::hosting {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+std::atomic<bool> gHostingEnabled { true };
+std::atomic<PluginDirectory*> gTestDirectory { nullptr };
+
+/// A FIELD OF A LINE: tabs and newlines are the file's own, so they are spaces inside a value.
+std::string clean(std::string s) {
+	std::replace_if(s.begin(), s.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
+	return s;
+}
+
+std::vector<std::string> split(const std::string& line, char sep) {
+	std::vector<std::string> out;
+	std::string field;
+	std::istringstream in(line);
+	while (std::getline(in, field, sep)) {
+		out.push_back(field);
+	}
+	if (!line.empty() && line.back() == sep) {
+		out.emplace_back();
+	}
+	return out;
+}
+
+std::string join(const std::vector<std::string>& v, char sep) {
+	std::string out;
+	for (size_t i = 0; i < v.size(); ++i) {
+		out += (i == 0 ? "" : std::string(1, sep)) + clean(v[i]);
+	}
+	return out;
+}
+
+bool has(const std::vector<std::string>& features, const char* f) {
+	return std::find(features.begin(), features.end(), f) != features.end();
+}
+
+int64_t mtimeOf(const fs::path& p) {
+	std::error_code ec;
+	const auto t = fs::last_write_time(p, ec);
+	return ec ? 0 : static_cast<int64_t>(t.time_since_epoch().count());
+}
+
+/// THE FILES A SEARCH PATH HOLDS THAT ARE PLUGINS: every `.clap` below it, bytewise ordered. (A macOS bundle is a directory; its binary is the file to open.)
+void collect(const fs::path& root, std::vector<fs::path>* out) {
+	std::error_code ec;
+	if (!fs::is_directory(root, ec)) {
+		return;
+	}
+	std::vector<fs::path> found;
+	for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+		const fs::path& p = it->path();
+		if (p.extension() != ".clap") {
+			continue;
+		}
+#if defined(__APPLE__)
+		if (it->is_directory(ec)) {
+			it.disable_recursion_pending();
+			for (const auto& inner : fs::directory_iterator(p / "Contents" / "MacOS", ec)) {
+				found.push_back(inner.path());
+				break;
+			}
+			continue;
+		}
+#endif
+		if (it->is_regular_file(ec)) {
+			found.push_back(p);
+		}
+	}
+	std::sort(found.begin(), found.end(), [](const fs::path& a, const fs::path& b) { return a.string() < b.string(); });
+	out->insert(out->end(), found.begin(), found.end());
+}
+
+class InProcessScanner final : public FileScanner {
+public:
+	bool scan(const std::string& path, std::vector<PluginInfo>* out, std::string* error) override {
+		Module module;
+		std::string why;
+		if (!module.open(path, why)) {
+			*error = "cannot open: " + why;
+			return false;
+		}
+		const auto* entry = static_cast<const clap_plugin_entry*>(module.symbol("clap_entry"));
+		if (entry == nullptr || entry->init == nullptr) {
+			*error = "not a CLAP plugin file (no clap_entry)";
+			return false;
+		}
+		if (!entry->init(path.c_str())) {
+			*error = "clap_entry.init refused";
+			return false;
+		}
+		const auto* factory = static_cast<const clap_plugin_factory*>(entry->get_factory(CLAP_PLUGIN_FACTORY_ID));
+		if (factory != nullptr) {
+			const uint32_t n = factory->get_plugin_count(factory);
+			for (uint32_t i = 0; i < n; ++i) {
+				const clap_plugin_descriptor* d = factory->get_plugin_descriptor(factory, i);
+				if (d == nullptr || d->id == nullptr) {
+					continue;
+				}
+				PluginInfo info;
+				info.id = d->id;
+				info.name = d->name != nullptr ? d->name : d->id;
+				info.vendor = d->vendor != nullptr ? d->vendor : "";
+				info.version = d->version != nullptr ? d->version : "";
+				for (const char* const* f = d->features; f != nullptr && *f != nullptr; ++f) {
+					info.features.emplace_back(*f);
+				}
+				info.path = path;
+				out->push_back(std::move(info));
+			}
+		}
+		entry->deinit();
+		if (factory == nullptr) {
+			*error = "the file offers no plugin factory";
+			return false;
+		}
+		return true;
+	}
+};
+
+} // namespace
+
+std::unique_ptr<FileScanner> makeInProcessScanner() { return std::make_unique<InProcessScanner>(); }
+
+bool hostingEnabled() noexcept { return gHostingEnabled.load(); }
+void setHostingEnabled(bool on) noexcept { gHostingEnabled.store(on); }
+
+bool isOurOwn(const std::string& pluginId, const std::string& path) {
+	if (pluginId.rfind("com.owlet.feathers", 0) == 0) {
+		return true;
+	}
+	std::string stem = fs::path(path).stem().string();
+	std::transform(stem.begin(), stem.end(), stem.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	return stem == "feathers" || stem.rfind("feathers-", 0) == 0; // feathers.clap, feathers-chain.clap, ... (the test probes are feathers_clap_probe*)
+}
+
+//------------------------------------------------------------------------------------------------//
+// WHERE THINGS ARE                                                                                 //
+//------------------------------------------------------------------------------------------------//
+
+fs::path userCacheDir() {
+#if defined(_WIN32)
+	if (const char* local = std::getenv("LOCALAPPDATA"); local != nullptr && local[0] != '\0') {
+		return fs::path(local) / "Feathers" / "Cache";
+	}
+	return {};
+#elif defined(__APPLE__)
+	if (const char* home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
+		return fs::path(home) / "Library" / "Caches" / "Feathers";
+	}
+	return {};
+#else
+	if (const char* xdg = std::getenv("XDG_CACHE_HOME"); xdg != nullptr && xdg[0] != '\0') {
+		return fs::path(xdg) / "feathers";
+	}
+	if (const char* home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
+		return fs::path(home) / ".cache" / "feathers";
+	}
+	return {};
+#endif
+}
+
+fs::path userConfigDir() {
+#if defined(_WIN32)
+	if (const char* local = std::getenv("LOCALAPPDATA"); local != nullptr && local[0] != '\0') {
+		return fs::path(local) / "Feathers";
+	}
+	return {};
+#else
+	// WHERE THE EDITOR'S PREFERENCES ARE (`EditorPrefs::path`): XDG_CONFIG_HOME, else ~/.config, on Linux and macOS alike.
+	if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg != nullptr && xdg[0] != '\0') {
+		return fs::path(xdg) / "feathers";
+	}
+	if (const char* home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
+		return fs::path(home) / ".config" / "feathers";
+	}
+	return {};
+#endif
+}
+
+std::vector<fs::path> clapSearchPaths() {
+	std::vector<fs::path> out;
+#if defined(_WIN32)
+	if (const char* c = std::getenv("COMMONPROGRAMFILES"); c != nullptr && c[0] != '\0') {
+		out.push_back(fs::path(c) / "CLAP");
+	}
+	if (const char* l = std::getenv("LOCALAPPDATA"); l != nullptr && l[0] != '\0') {
+		out.push_back(fs::path(l) / "Programs" / "Common" / "CLAP");
+	}
+	constexpr char kSep = ';';
+#elif defined(__APPLE__)
+	out.push_back("/Library/Audio/Plug-Ins/CLAP");
+	if (const char* home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
+		out.push_back(fs::path(home) / "Library" / "Audio" / "Plug-Ins" / "CLAP");
+	}
+	constexpr char kSep = ':';
+#else
+	out.push_back("/usr/lib/clap");
+	if (const char* home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
+		out.push_back(fs::path(home) / ".clap");
+	}
+	constexpr char kSep = ':';
+#endif
+	if (const char* extra = std::getenv("CLAP_PATH"); extra != nullptr && extra[0] != '\0') {
+		for (const std::string& p : split(extra, kSep)) {
+			if (!p.empty()) {
+				out.emplace_back(p);
+			}
+		}
+	}
+	return out;
+}
+
+DirectoryPaths defaultPaths() {
+	DirectoryPaths p;
+	const fs::path cache = userCacheDir();
+	const fs::path config = userConfigDir();
+	if (!cache.empty()) {
+		p.cacheFile = cache / "plugin-scan.cache";
+		p.sentinelFile = cache / "plugin-scan.sentinel";
+	}
+	if (!config.empty()) {
+		p.blocklistFile = config / "plugin-blocklist.txt";
+	}
+	p.searchPaths = clapSearchPaths();
+	return p;
+}
+
+//------------------------------------------------------------------------------------------------//
+// THE DIRECTORY                                                                                    //
+//------------------------------------------------------------------------------------------------//
+
+PluginDirectory::PluginDirectory(DirectoryPaths paths, std::unique_ptr<FileScanner> scanner)
+    : paths_(std::move(paths)), scanner_(std::move(scanner)) {}
+
+PluginDirectory::~PluginDirectory() { waitForScan(); }
+
+void PluginDirectory::load() {
+	std::lock_guard lock(mutex_);
+	files_.clear();
+	blocked_.clear();
+	if (!paths_.cacheFile.empty()) {
+		std::ifstream in(paths_.cacheFile);
+		std::string line;
+		while (std::getline(in, line)) {
+			const std::vector<std::string> f = split(line, '\t');
+			if (f.empty()) {
+				continue;
+			}
+			if (f[0] == "file" && f.size() >= 5) {
+				FileEntry e;
+				e.path = f[1];
+				e.size = std::strtoull(f[2].c_str(), nullptr, 10);
+				e.mtime = std::strtoll(f[3].c_str(), nullptr, 10);
+				e.error = f[4];
+				files_.push_back(std::move(e));
+			}
+			else if (f[0] == "plugin" && f.size() >= 9 && !files_.empty()) {
+				PluginInfo p;
+				p.id = f[1];
+				p.name = f[2];
+				p.vendor = f[3];
+				p.version = f[4];
+				p.features = split(f[5], ',');
+				p.supported = f[6] == "1";
+				p.note = f[7];
+				p.path = files_.back().path;
+				files_.back().plugins.push_back(std::move(p));
+			}
+		}
+	}
+	if (!paths_.blocklistFile.empty()) {
+		std::ifstream in(paths_.blocklistFile);
+		std::string line;
+		while (std::getline(in, line)) {
+			const std::vector<std::string> f = split(line, '\t');
+			if (f.size() >= 4 && f[0] == "block") {
+				blocked_.push_back({ f[1], std::strtoll(f[2].c_str(), nullptr, 10), f[3] });
+			}
+		}
+	}
+	// A SENTINEL LEFT BEHIND IS A SCAN THAT NEVER FINISHED: the file it names took the process down, so it is blocklisted by path and mtime.
+	if (!paths_.sentinelFile.empty()) {
+		std::error_code ec;
+		if (fs::exists(paths_.sentinelFile, ec)) {
+			std::ifstream in(paths_.sentinelFile);
+			std::string line;
+			std::getline(in, line);
+			const std::vector<std::string> f = split(line, '\t');
+			in.close();
+			if (f.size() >= 2) {
+				blockLocked(f[0], std::strtoll(f[1].c_str(), nullptr, 10),
+				            "the process ended while this file was being scanned (it most likely crashed)");
+			}
+			fs::remove(paths_.sentinelFile, ec);
+		}
+	}
+}
+
+void PluginDirectory::blockLocked(const std::string& path, int64_t mtime, std::string reason) {
+	std::erase_if(blocked_, [&](const BlockedFile& b) { return b.path == path; });
+	blocked_.push_back({ path, mtime, std::move(reason) });
+	std::erase_if(files_, [&](const FileEntry& e) { return e.path == path; });
+	saveBlocklist();
+	saveCache();
+}
+
+void PluginDirectory::saveCache() const {
+	if (paths_.cacheFile.empty()) {
+		return;
+	}
+	std::error_code ec;
+	fs::create_directories(paths_.cacheFile.parent_path(), ec);
+	std::ofstream out(paths_.cacheFile, std::ios::trunc);
+	for (const FileEntry& e : files_) {
+		out << "file\t" << clean(e.path) << '\t' << e.size << '\t' << e.mtime << '\t' << clean(e.error) << '\n';
+		for (const PluginInfo& p : e.plugins) {
+			out << "plugin\t" << clean(p.id) << '\t' << clean(p.name) << '\t' << clean(p.vendor) << '\t' << clean(p.version) << '\t'
+			    << join(p.features, ',') << '\t' << (p.supported ? "1" : "0") << '\t' << clean(p.note) << "\t-\n";
+		}
+	}
+}
+
+void PluginDirectory::saveBlocklist() const {
+	if (paths_.blocklistFile.empty()) {
+		return;
+	}
+	std::error_code ec;
+	fs::create_directories(paths_.blocklistFile.parent_path(), ec);
+	std::ofstream out(paths_.blocklistFile, std::ios::trunc);
+	for (const BlockedFile& b : blocked_) {
+		out << "block\t" << clean(b.path) << '\t' << b.mtime << '\t' << clean(b.reason) << '\n';
+	}
+}
+
+size_t PluginDirectory::rootIndexOf(const std::string& path) const {
+	for (size_t i = 0; i < paths_.searchPaths.size(); ++i) {
+		const std::string root = paths_.searchPaths[i].string();
+		if (!root.empty() && path.compare(0, root.size(), root) == 0) {
+			return i;
+		}
+	}
+	return paths_.searchPaths.size();
+}
+
+void PluginDirectory::scan(bool force) {
+	std::vector<fs::path> files;
+	for (const fs::path& root : paths_.searchPaths) {
+		collect(root, &files);
+	}
+	std::vector<FileEntry> next;
+	for (const fs::path& file : files) {
+		const std::string path = file.string();
+		if (isOurOwn("", path)) {
+			continue; // our own plugin files are never hosted, and never opened
+		}
+		std::error_code ec;
+		const uint64_t size = fs::file_size(file, ec);
+		const int64_t mtime = mtimeOf(file);
+		FileEntry reuse;
+		bool blockedNow = false;
+		bool cached = false;
+		{
+			std::lock_guard lock(mutex_);
+			for (auto it = blocked_.begin(); it != blocked_.end();) {
+				if (it->path == path && it->mtime == mtime) {
+					blockedNow = true;
+					++it;
+				}
+				else if (it->path == path) {
+					it = blocked_.erase(it); // the file changed: it is tried again
+					saveBlocklist();
+				}
+				else {
+					++it;
+				}
+			}
+			for (const FileEntry& e : files_) {
+				if (!force && e.path == path && e.size == size && e.mtime == mtime) {
+					reuse = e;
+					cached = true;
+				}
+			}
+		}
+		if (blockedNow) {
+			continue;
+		}
+		if (cached) {
+			next.push_back(std::move(reuse));
+			continue;
+		}
+		// THE SENTINEL AROUND THE OPEN: written before, removed after, so a file that ends the process is the one left named.
+		if (!paths_.sentinelFile.empty()) {
+			std::error_code mk;
+			fs::create_directories(paths_.sentinelFile.parent_path(), mk);
+			std::ofstream(paths_.sentinelFile, std::ios::trunc) << clean(path) << '\t' << mtime << '\n';
+		}
+		FileEntry e;
+		e.path = path;
+		e.size = size;
+		e.mtime = mtime;
+		++filesRead_;
+		std::string error;
+		std::vector<PluginInfo> found;
+		(void)scanner_->scan(path, &found, &error);
+		if (!paths_.sentinelFile.empty()) {
+			std::error_code rm;
+			fs::remove(paths_.sentinelFile, rm);
+		}
+		e.error = error;
+		for (PluginInfo& p : found) {
+			if (isOurOwn(p.id, path)) {
+				continue;
+			}
+			p.supported = has(p.features, CLAP_PLUGIN_FEATURE_AUDIO_EFFECT);
+			if (!p.supported) {
+				p.note = has(p.features, CLAP_PLUGIN_FEATURE_INSTRUMENT) ? "an instrument: the Plugin device has no note input yet"
+				         : has(p.features, CLAP_PLUGIN_FEATURE_NOTE_EFFECT) ? "a note effect: the Plugin device has no note road yet"
+				                                                            : "not an audio effect";
+			}
+			e.plugins.push_back(std::move(p));
+		}
+		next.push_back(std::move(e));
+	}
+	std::lock_guard lock(mutex_);
+	files_ = std::move(next);
+	saveCache();
+}
+
+void PluginDirectory::scanInBackground(bool force) {
+	bool expected = false;
+	if (!scanning_.compare_exchange_strong(expected, true)) {
+		return;
+	}
+	if (worker_.joinable()) {
+		worker_.join();
+	}
+	worker_ = std::thread([this, force] {
+		scan(force);
+		scanning_.store(false);
+	});
+}
+
+void PluginDirectory::waitForScan() {
+	if (worker_.joinable()) {
+		worker_.join();
+	}
+}
+
+bool PluginDirectory::unblock(const std::string& path) {
+	std::lock_guard lock(mutex_);
+	const size_t before = blocked_.size();
+	std::erase_if(blocked_, [&](const BlockedFile& b) { return b.path == path; });
+	saveBlocklist();
+	return blocked_.size() != before;
+}
+
+std::vector<PluginInfo> PluginDirectory::everything() const {
+	std::lock_guard lock(mutex_);
+	std::vector<PluginInfo> all;
+	for (const FileEntry& e : files_) {
+		all.insert(all.end(), e.plugins.begin(), e.plugins.end());
+	}
+	return all;
+}
+
+std::vector<std::string> PluginDirectory::filesOffering(const std::string& id) const {
+	std::lock_guard lock(mutex_);
+	std::vector<std::pair<size_t, std::string>> order;
+	for (const FileEntry& e : files_) {
+		for (const PluginInfo& p : e.plugins) {
+			if (p.id == id && p.supported) {
+				order.emplace_back(rootIndexOf(e.path), e.path);
+			}
+		}
+	}
+	std::sort(order.begin(), order.end());
+	std::vector<std::string> out;
+	for (auto& [index, path] : order) {
+		out.push_back(std::move(path));
+	}
+	return out;
+}
+
+std::vector<PluginInfo> PluginDirectory::offered() const {
+	std::vector<PluginInfo> all = everything();
+	std::vector<PluginInfo> out;
+	for (const PluginInfo& p : all) {
+		if (p.supported) {
+			out.push_back(p);
+		}
+	}
+	// ONE ROW PER ID, from the file the loading rule picks first (so what a menu names is what a pick will load).
+	std::sort(out.begin(), out.end(), [this](const PluginInfo& a, const PluginInfo& b) {
+		if (a.id != b.id) {
+			return a.name != b.name ? a.name < b.name : (a.vendor != b.vendor ? a.vendor < b.vendor : a.id < b.id);
+		}
+		const std::vector<std::string> order = filesOffering(a.id);
+		const auto rank = [&](const std::string& path) { return std::find(order.begin(), order.end(), path) - order.begin(); };
+		return rank(a.path) < rank(b.path);
+	});
+	std::vector<PluginInfo> unique;
+	for (PluginInfo& p : out) {
+		if (unique.empty() || unique.back().id != p.id) {
+			unique.push_back(std::move(p));
+		}
+	}
+	std::sort(unique.begin(), unique.end(), [](const PluginInfo& a, const PluginInfo& b) {
+		return a.name != b.name ? a.name < b.name : (a.vendor != b.vendor ? a.vendor < b.vendor : a.id < b.id);
+	});
+	return unique;
+}
+
+std::vector<BlockedFile> PluginDirectory::blocked() const {
+	std::lock_guard lock(mutex_);
+	return blocked_;
+}
+
+PluginDirectory& pluginDirectory() {
+	if (PluginDirectory* test = gTestDirectory.load()) {
+		return *test;
+	}
+	static PluginDirectory* const process = [] {
+		auto* d = new PluginDirectory(defaultPaths(), makeInProcessScanner()); // lives for the process
+		d->load();
+		return d;
+	}();
+	return *process;
+}
+
+void setPluginDirectoryForTest(PluginDirectory* directory) { gTestDirectory.store(directory); }
+
+} // namespace feathers::hosting

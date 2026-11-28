@@ -23,6 +23,9 @@
 #include "fx/plugin/plugin_body.h"
 #include "fx/plugin/plugin_types.h"
 #include "hosting/clap_guest.h"
+#include "hosting/module.h"
+#include "hosting/plugin_directory.h"
+#include "plugin/ui/plugin_offer.h"
 #include "rack/inner_chain.h"
 #include "rack/rack_axes.h"
 #include "rack/rack_bridge.h"
@@ -31,6 +34,12 @@
 
 #include <algorithm>
 #include <array>
+#include <set>
+#include <chrono>
+#if !defined(_WIN32)
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -69,6 +78,9 @@ using namespace feathers;
 namespace probe = feathers::test::probe;
 
 namespace {
+
+/// THE DEVICE MAY BE POINTED AT A PLUGIN FILE BY THE ENVIRONMENT IN THESE TESTS (a release build would not allow it): the identity cases switch it off for their scope.
+const bool kEnvOverrideOn = (fx::plugin::setEnvOverrideAllowed(true), true);
 
 const std::string kProbePath = FEATHERS_CLAP_PROBE_PATH;
 
@@ -2049,6 +2061,352 @@ TEST_CASE("a late latency reaches the chain through the restart road and loses n
 	CHECK(reported() == 287);
 }
 
+
+
+//================================================================================================//
+// THE SCAN: plugins found by listing their factories, crashes isolated, loaded by identity        //
+//================================================================================================//
+
+namespace {
+
+/// A DESK OF ITS OWN: search directories, a cache and a config directory under a scratch root, so a scan touches nothing of the user's.
+struct Desk {
+	std::filesystem::path root;
+	Desk() {
+		static int counter = 0;
+		root = std::filesystem::temp_directory_path() / ("feathers-m7-" + std::to_string(static_cast<long>(::getpid())) + "-" + std::to_string(counter++));
+		std::filesystem::create_directories(root / "cache");
+		std::filesystem::create_directories(root / "config");
+	}
+	~Desk() {
+		hosting::setPluginDirectoryForTest(nullptr);
+		std::error_code ec;
+		std::filesystem::remove_all(root, ec);
+	}
+	Desk(const Desk&) = delete;
+	Desk& operator=(const Desk&) = delete;
+
+	[[nodiscard]] std::filesystem::path search(int index = 0) {
+		const std::filesystem::path dir = root / ("search" + std::to_string(index));
+		std::filesystem::create_directories(dir);
+		return dir;
+	}
+	[[nodiscard]] hosting::DirectoryPaths paths(std::vector<std::filesystem::path> searches) const {
+		hosting::DirectoryPaths p;
+		p.searchPaths = std::move(searches);
+		p.cacheFile = root / "cache" / "plugin-scan.cache";
+		p.sentinelFile = root / "cache" / "plugin-scan.sentinel";
+		p.blocklistFile = root / "config" / "plugin-blocklist.txt";
+		return p;
+	}
+};
+
+std::string placeProbe(const std::string& from, const std::filesystem::path& to) {
+	std::filesystem::copy_file(from, to, std::filesystem::copy_options::overwrite_existing);
+	return to.string();
+}
+
+/// THE IN-PROCESS SCANNER, COUNTED: it remembers every file it was asked to read, and answers a stubbed file without opening it (so a case may retry a file that
+/// would end the process).
+class CountingScanner final : public hosting::FileScanner {
+public:
+	std::vector<std::string> asked;
+	std::set<std::string> stubbed;
+	bool scan(const std::string& path, std::vector<hosting::PluginInfo>* out, std::string* error) override {
+		asked.push_back(path);
+		if (stubbed.contains(path)) {
+			*error = "stubbed";
+			return false;
+		}
+		return inner_->scan(path, out, error);
+	}
+	[[nodiscard]] size_t askedAbout(const std::string& path) const { return static_cast<size_t>(std::count(asked.begin(), asked.end(), path)); }
+
+private:
+	std::unique_ptr<hosting::FileScanner> inner_ = hosting::makeInProcessScanner();
+};
+
+struct Directory {
+	std::unique_ptr<hosting::PluginDirectory> directory;
+	CountingScanner* scanner = nullptr;
+	Directory(Desk& desk, std::vector<std::filesystem::path> searches) {
+		auto counting = std::make_unique<CountingScanner>();
+		scanner = counting.get();
+		directory = std::make_unique<hosting::PluginDirectory>(desk.paths(std::move(searches)), std::move(counting));
+		directory->load();
+	}
+};
+
+/// A PROBE MODULE'S COUNTERS, read from the loaded image (a module is never unmapped, so a second open of the same path is the same image).
+uint32_t probeCounter(const std::string& path, const char* symbol) {
+	hosting::Module module;
+	std::string error;
+	REQUIRE_MESSAGE(module.open(path, error), error);
+	const auto fn = reinterpret_cast<uint32_t (*)()>(module.symbol(symbol));
+	REQUIRE(fn != nullptr);
+	return fn();
+}
+
+/// THE ENVIRONMENT'S ROAD TO A PLUGIN FILE SWITCHED OFF for a scope: only a scanned file can then be loaded, as in a release build.
+struct ScanOnly {
+	ScanOnly() {
+		fx::plugin::setEnvOverrideAllowed(false);
+		unsetGuestPath();
+	}
+	~ScanOnly() { fx::plugin::setEnvOverrideAllowed(true); }
+};
+
+std::vector<uint8_t> bodyNaming(const char* id, const std::string& path) {
+	fx::plugin::Body body;
+	body.format = fx::plugin::kFormatClap;
+	body.id = id;
+	body.path = path;
+	std::vector<uint8_t> bytes;
+	REQUIRE(fx::plugin::encodeBody(body, &bytes));
+	return bytes;
+}
+
+} // namespace
+
+TEST_CASE("a scan lists a plugin file's descriptors without ever creating the plugin") {
+	Desk desk;
+	const std::string file = placeProbe(kProbePath, desk.search() / "good.clap");
+	Directory d(desk, { desk.search() });
+	const uint32_t created = probeCounter(file, "feathers_probe_plugins_created");
+	d.directory->scan();
+	const std::vector<hosting::PluginInfo> all = d.directory->everything();
+	REQUIRE(all.size() == 1);
+	// THE PROBE'S OWN DECLARATION (probe.cpp): id, name, vendor, version, and its audio-effect feature.
+	CHECK(all[0].id == probe::kPluginId);
+	CHECK(all[0].name == "Feathers Test Probe");
+	CHECK(all[0].vendor == "Owlet Records");
+	CHECK(all[0].version == "1.0");
+	CHECK(all[0].path == file);
+	CHECK(std::find(all[0].features.begin(), all[0].features.end(), std::string(CLAP_PLUGIN_FEATURE_AUDIO_EFFECT)) != all[0].features.end());
+	CHECK(all[0].supported);
+	CHECK(d.directory->offered().size() == 1);
+	// THE FILE WAS OPENED (its entry initialised) AND NO PLUGIN WAS MADE FROM IT.
+	CHECK(probeCounter(file, "feathers_probe_plugins_created") == created);
+	CHECK(probeCounter(file, "feathers_probe_entry_inits") >= 1);
+	// OUR OWN PLUGIN FILES ARE NEVER READ, by name: a file called feathers.clap is skipped.
+	placeProbe(kProbePath, desk.search() / "feathers.clap");
+	const size_t before = d.scanner->asked.size();
+	d.directory->scan(true);
+	CHECK(d.scanner->askedAbout((desk.search() / "feathers.clap").string()) == 0);
+	CHECK(d.scanner->asked.size() == before + 1);
+}
+
+TEST_CASE("the cache is used for an unchanged file and dropped when its mtime changes") {
+	Desk desk;
+	const std::string file = placeProbe(kProbePath, desk.search() / "cached.clap");
+	const auto entryInits = [&] { return probeCounter(file, "feathers_probe_entry_inits"); };
+	const uint32_t start = entryInits();
+	{
+		Directory d(desk, { desk.search() });
+		d.directory->scan();
+		CHECK(entryInits() == start + 1); // read once
+		d.directory->scan();
+		CHECK(entryInits() == start + 1); // unchanged: the cache answers
+		CHECK(d.scanner->askedAbout(file) == 1);
+	}
+	{
+		// A NEW START (a new directory over the same cache file): the cache is read from disk, and the file is still not opened.
+		Directory d(desk, { desk.search() });
+		CHECK(d.directory->everything().size() == 1); // from the cache, before any scan
+		d.directory->scan();
+		CHECK(entryInits() == start + 1);
+		CHECK(d.scanner->askedAbout(file) == 0);
+		// THE FILE CHANGES (its mtime moves): it is read again.
+		std::filesystem::last_write_time(file, std::filesystem::last_write_time(file) + std::chrono::seconds(5));
+		d.directory->scan();
+		CHECK(entryInits() == start + 2);
+		CHECK(d.scanner->askedAbout(file) == 1);
+		// AND A USER'S RESCAN READS EVERYTHING AGAIN.
+		d.directory->scan(true);
+		CHECK(entryInits() == start + 3);
+	}
+}
+
+#if !defined(_WIN32)
+TEST_CASE("a plugin file that ends the process is blocklisted by path and mtime on the next start, and a good plugin beside it is still listed") {
+	Desk desk;
+	const std::filesystem::path dir = desk.search();
+	const std::string crash = placeProbe(FEATHERS_CLAP_ABORT_PATH, dir / "crash.clap"); // sorts before good.clap: it is read first
+	const std::string good = placeProbe(kProbePath, dir / "good.clap");
+	const int64_t mtime = static_cast<int64_t>(std::filesystem::last_write_time(crash).time_since_epoch().count());
+
+	// A CHILD PROCESS SCANS THE DIRECTORY AND DIES IN THE CRASHING FILE'S ENTRY, leaving its sentinel behind.
+	const std::string command = std::string("'") + FEATHERS_SCAN_CHILD_PATH + "' '" + dir.string() + "' '" + (desk.root / "cache").string() + "' '"
+	                            + (desk.root / "config").string() + "' > /dev/null 2>&1";
+	const int status = std::system(command.c_str());
+	CHECK(status != 0); // it died (the shell may report a signal as 128 + n)
+	CHECK(std::filesystem::exists(desk.root / "cache" / "plugin-scan.sentinel"));
+
+	// THE NEXT START: the sentinel names the file; it is blocklisted by path and mtime, with the reason, and the sentinel is gone.
+	Directory next(desk, { dir });
+	const std::vector<hosting::BlockedFile> blocked = next.directory->blocked();
+	REQUIRE(blocked.size() == 1);
+	CHECK(blocked[0].path == crash);
+	CHECK(blocked[0].mtime == mtime);
+	CHECK(blocked[0].reason.find("crashed") != std::string::npos);
+	CHECK_FALSE(std::filesystem::exists(desk.root / "cache" / "plugin-scan.sentinel"));
+	// THE SCAN THAT FOLLOWS NEVER OPENS IT, and the good plugin beside it is listed.
+	next.directory->scan();
+	CHECK(next.scanner->askedAbout(crash) == 0);
+	CHECK(next.scanner->askedAbout(good) == 1);
+	REQUIRE(next.directory->offered().size() == 1);
+	CHECK(next.directory->offered()[0].id == probe::kPluginId);
+	// THE BLOCKLIST IS KEPT (a later start still has it), and a changed file is tried again.
+	Directory later(desk, { dir });
+	CHECK(later.directory->blocked().size() == 1);
+	later.scanner->stubbed.insert(crash); // answered without opening: this case is not about dying twice
+	std::filesystem::last_write_time(crash, std::filesystem::last_write_time(crash) + std::chrono::seconds(5));
+	later.directory->scan();
+	CHECK(later.scanner->askedAbout(crash) == 1);
+	CHECK(later.directory->blocked().empty());
+	// A USER'S "RETRY": a blocked file taken off the list is read by the next scan.
+	later.directory->unblock(crash); // nothing left to clear: no harm
+	CHECK(later.directory->blocked().empty());
+}
+#endif
+
+TEST_CASE("a clean scan leaves no sentinel behind, so the next start blocklists nothing and still lists the plugin") {
+	Desk desk;
+	const std::filesystem::path dir = desk.search();
+	placeProbe(kProbePath, dir / "good.clap");
+	{
+		Directory d(desk, { dir });
+		d.directory->scan();
+		CHECK_FALSE(std::filesystem::exists(desk.root / "cache" / "plugin-scan.sentinel"));
+	}
+	Directory next(desk, { dir });
+	CHECK(next.directory->blocked().empty());
+	CHECK(next.directory->offered().size() == 1);
+}
+
+TEST_CASE("a body naming an id the scan found loads that plugin, from the file the scan found, whatever path the body carries") {
+	ScanOnly scanOnly;
+	Desk desk;
+	const std::string file = placeProbe(kProbePath, desk.search() / "found.clap");
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	hosting::setPluginDirectoryForTest(d.directory.get());
+
+	DeviceBox device;
+	REQUIRE(device.load(bodyNaming(probe::kPluginId, "/nowhere/at/all.clap"))); // the saved path is a hint, here a wrong one
+	REQUIRE(device.status().active);
+	CHECK_FALSE(device.status().missing);
+	const auto* guest = dynamic_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(device.storage()));
+	REQUIRE(guest != nullptr);
+	CHECK(guest->path() == file);
+	CHECK(guest->pluginId() == probe::kPluginId);
+}
+
+TEST_CASE("when several files offer an id, the first search path wins, then the path bytewise") {
+	ScanOnly scanOnly;
+	Desk desk;
+	// B holds a.clap; A holds z.clap and y.clap. The search paths are listed A then B: A's files come first whatever their names, y before z.
+	const std::string inB = placeProbe(kProbePath, desk.search(1) / "a.clap");
+	const std::string inAz = placeProbe(kProbePath, desk.search(0) / "z.clap");
+	const std::string inAy = placeProbe(kProbePath, desk.search(0) / "y.clap");
+	Directory d(desk, { desk.search(0), desk.search(1) });
+	d.directory->scan();
+	const std::vector<std::string> order = d.directory->filesOffering(probe::kPluginId);
+	REQUIRE(order.size() == 3);
+	CHECK(order[0] == inAy);
+	CHECK(order[1] == inAz);
+	CHECK(order[2] == inB);
+	CHECK(d.directory->offered().size() == 1); // one row per id, from the first file
+	CHECK(d.directory->offered()[0].path == inAy);
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	DeviceBox device;
+	REQUIRE(device.load(bodyNaming(probe::kPluginId, "")));
+	const auto* guest = dynamic_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(device.storage()));
+	REQUIRE(guest != nullptr);
+	CHECK(guest->path() == inAy);
+}
+
+TEST_CASE("a body naming an id no scanned file offers is the placeholder, with the reason, and keeps its bytes") {
+	ScanOnly scanOnly;
+	Desk desk;
+	placeProbe(kProbePath, desk.search() / "found.clap");
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	DeviceBox device;
+	const std::vector<uint8_t> body = bodyNaming("test.feathers.nobody.has.this", "/somewhere.clap");
+	REQUIRE(device.load(body));
+	const fx::plugin::Status status = device.status();
+	CHECK_FALSE(status.active);
+	CHECK(status.missing);
+	CHECK(status.error.find("test.feathers.nobody.has.this") != std::string_view::npos);
+	CHECK(status.error.find("no plugin file the scan found offers it") != std::string_view::npos);
+	CHECK(device.save() == body);
+}
+
+TEST_CASE("a body's path outside the search paths is never opened, even when it holds a valid plugin with that id") {
+	ScanOnly scanOnly;
+	Desk desk;
+	placeProbe(kProbePath, desk.search() / "inside.clap"); // a scan finds this one only, and it does not offer the id asked for below
+	const std::string outside = placeProbe(FEATHERS_CLAP_OTHER_PATH, desk.root / "outside-the-search-paths.clap");
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	// THE OUTSIDE FILE HOLDS "test.feathers.probe.other" AND IS A VALID PLUGIN; the body names it by id and carries its path.
+	DeviceBox device;
+	REQUIRE(device.load(bodyNaming("test.feathers.probe.other", outside)));
+	CHECK_FALSE(device.status().active);
+	CHECK(device.status().missing);
+	CHECK(device.status().error.find(outside) != std::string_view::npos); // said, as the path it was saved from
+	CHECK(device.raw() == nullptr);
+#if defined(__linux__)
+	CHECK_FALSE(mapped(outside)); // this process never opened it
+#endif
+}
+
+TEST_CASE("the preference off: a scanned plugin is not loaded, and the device says why") {
+	ScanOnly scanOnly;
+	Desk desk;
+	placeProbe(kProbePath, desk.search() / "found.clap");
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	hosting::setHostingEnabled(false);
+	DeviceBox device;
+	const bool took = device.load(bodyNaming(probe::kPluginId, ""));
+	hosting::setHostingEnabled(true);
+	REQUIRE(took);
+	CHECK_FALSE(device.status().active);
+	CHECK(device.status().error.find("switched off") != std::string_view::npos);
+}
+
+TEST_CASE("adding a scanned plugin makes a plugin device bound to its id, built from the scan") {
+	ScanOnly scanOnly;
+	Desk desk;
+	placeProbe(kProbePath, desk.search() / "found.clap");
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	const ui::PluginOffer offer = ui::currentPluginOffer();
+	REQUIRE(offer.plugins.size() == 1);
+	// THE PICK, as an add menu makes it: a `plugin` device, then the body that names the plugin, stored before the device is built.
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.prepare(kRate, 4096);
+	chain.adopt(kPluginCatalogue);
+	const DeviceInstanceId id = chain.bridge()->addDeviceWithBody(fx::plugin::kTraits.tag, ui::pluginBodyFor(offer.plugins[0]).data(), ui::pluginBodyFor(offer.plugins[0]).size());
+	REQUIRE(id != kNoInstance);
+	chain.bridge()->drain();
+	const size_t lane = chain.engine().slotOf(id);
+	REQUIRE(lane != rack::RackEngine::kNoSlot);
+	const fx::plugin::Status status = fx::plugin::statusForTest(storageIn(chain, lane));
+	CHECK_MESSAGE(status.active, status.error);
+	CHECK(rawIn(chain, lane)->desc->id == std::string(probe::kPluginId));
+	// AND IT PROCESSES: the plugin's own gain.
+	std::vector<float> in;
+	std::vector<float> out;
+	runOnAudioThread(chain, 1, 128, in, out);
+	CHECK(out[30] == doctest::Approx(static_cast<float>(probe::kGainDefault) * in[30]).epsilon(1e-6));
+}
 //================================================================================================//
 // CONDUIT (Surge Synth Team) — two plugins of an eight-plugin bundle, by id                       //
 //================================================================================================//

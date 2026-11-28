@@ -19,10 +19,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 
 #if defined(__linux__)
 #include <X11/Xlib.h> // after the CLAP headers: its macros (None, Status, Bool) collide with names above them
@@ -49,6 +51,9 @@ struct ProbeGui {
 #else
 struct ProbeGui {};
 #endif
+
+/// HOW OFTEN A PLUGIN WAS CREATED from its factory (`feathers_probe_plugins_created`): a scan that only lists never moves it.
+std::atomic<uint32_t> gCreated { 0 };
 
 struct Pending {
 	uint16_t type = 0;
@@ -756,6 +761,7 @@ const clap_plugin* factoryCreate(const clap_plugin_factory*, const clap_host* ho
 	if (chosen == nullptr) {
 		return nullptr;
 	}
+	++gCreated;
 	auto* s = new Probe();
 	s->host = host;
 	s->plugin.desc = chosen;
@@ -774,7 +780,15 @@ const clap_plugin* factoryCreate(const clap_plugin_factory*, const clap_host* ho
 }
 const clap_plugin_factory kFactory { factoryCount, factoryDescriptor, factoryCreate };
 
-bool entryInit(const char*) { return true; }
+// HOW OFTEN THE MODULE'S ENTRY WAS INITIALISED in this process (read through `feathers_probe_entry_inits`): a scan that reuses its cache does not move it.
+std::atomic<uint32_t> gEntryInits { 0 };
+bool entryInit(const char*) {
+	++gEntryInits;
+#ifdef FEATHERS_PROBE_ABORT_IN_ENTRY
+	std::abort(); // the crashing plugin of the sentinel cases: the process ends here
+#endif
+	return true;
+}
 void entryDeinit() {}
 const void* entryFactory(const char* id) { return std::strcmp(id, CLAP_PLUGIN_FACTORY_ID) == 0 ? &kFactory : nullptr; }
 
@@ -782,4 +796,9 @@ const void* entryFactory(const char* id) { return std::strcmp(id, CLAP_PLUGIN_FA
 
 extern "C" {
 CLAP_EXPORT const clap_plugin_entry clap_entry = { CLAP_VERSION_INIT, entryInit, entryDeinit, entryFactory };
+}
+
+extern "C" {
+CLAP_EXPORT uint32_t feathers_probe_entry_inits() { return gEntryInits.load(); }
+CLAP_EXPORT uint32_t feathers_probe_plugins_created() { return gCreated.load(); }
 }

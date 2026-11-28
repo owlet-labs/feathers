@@ -53,6 +53,9 @@ struct TestSandbox {
 		redirect("XDG_CONFIG_HOME", real / ".config", desk / "config");
 		redirect("XDG_DATA_HOME", real / ".local" / "share", desk / "data");
 		redirect("XDG_STATE_HOME", real / ".local" / "state", desk / "state");
+		// THE SCAN'S CACHE AND ITS SENTINEL live in the cache directory: a test never reaches the real one, and never scans the real search paths.
+		redirect("XDG_CACHE_HOME", real / ".cache", desk / "cache");
+		::setenv("FEATHERS_NO_PLUGIN_SCAN", "1", /*overwrite=*/0);
 	}
 
 	~TestSandbox() {

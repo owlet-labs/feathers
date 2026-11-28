@@ -58,6 +58,7 @@
 #include "plugin/ui/preset_browser.h"
 #include "plugin/ui/stage_rail.h"
 #include "plugin/ui/sound_stack.h"
+#include "hosting/hosting_prefs.h"
 #include "plugin/ui/theme.h"
 #include "plugin/ui/tooltip_prefs.h"
 #include "plugin/ui/chrome_hue_prefs.h"
@@ -1679,6 +1680,7 @@ bool Gui::create(const char* api, bool isFloating) noexcept {
 	// window is created, so the preference has to be on the shell by then — a value applied afterwards
 	// would open the editor at one size and jump. Shared with the rack's editor through the same key.
 	impl_->prefs.load();
+	hosting::applyHostingPreference(impl_->prefs.flag("hostPlugins", true));
 	impl_->window.setUiScale(impl_->prefs.number(PluginWindow::kUiScaleKey, 1.0));
 	// THE PRESET ROOT A PERSON CHOSE, BEFORE ANY BROWSER READS A BANK — and kept from here on, whichever
 	// browser in the process changes it.

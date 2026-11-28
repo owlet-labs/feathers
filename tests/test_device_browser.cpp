@@ -25,8 +25,15 @@
 #include "plugin/device_registry.h"
 #include "rack/device_browser.h"
 #include "device/device_groups.h"
+#include "plugin/ui/device_menu.h"
+#include "plugin/ui/plugin_offer.h"
+
+#include <clap/clap.h>
 
 #include <array>
+#include <filesystem>
+#include <fstream>
+#include <memory>
 #include <cstring>
 #include <string>
 
@@ -257,8 +264,8 @@ TEST_CASE("every registered device files under the category it was assigned") {
 		CHECK(std::string(device::categoryName(d.category)) == std::string(device::categoryName(ruled->category)));
 		++matched;
 	}
-	// THE HOSTED PLUGIN IS RULED ABOVE BUT REGISTERED ONLY BY A DIAGNOSTIC BUILD, so a build without it matches one entry fewer.
-	CHECK(matched == std::size(kRuled) - (FEATHERS_GUEST_DEVICE_REGISTERED ? 0u : 1u));
+
+	CHECK(matched == std::size(kRuled));
 }
 
 TEST_CASE("groupByCategory files every offered device exactly once, headings in order, names alphabetical") {
@@ -357,17 +364,126 @@ TEST_CASE("kDevices keeps the order the registry had when devices began to regis
 	}
 }
 
-TEST_CASE("the hosted Plugin is in the registry exactly when the build is a diagnostic one") {
-	// THE REGISTRY IS WHAT THE PLUGIN AND THE RACK RUN FROM: every catalogue, menu and enumeration walks `kDevices`, so a tag absent
-	// from it is absent from the shipped binaries. The build says what it expects (`FEATHERS_GUEST_DEVICE_REGISTERED`, from
-	// FEATHERS_DIAGNOSTIC at configure time), and this asks the registry itself, never a source list or the binary's text.
+namespace {
+
+/// A SCANNER THAT READS NO FILE: it answers with the plugins a test says a file holds, so the offer can be asked about without a plugin on disk.
+class CannedScanner final : public hosting::FileScanner {
+public:
+	std::vector<hosting::PluginInfo> plugins;
+	bool scan(const std::string& path, std::vector<hosting::PluginInfo>* out, std::string*) override {
+		for (hosting::PluginInfo p : plugins) {
+			p.path = path;
+			out->push_back(std::move(p));
+		}
+		return true;
+	}
+};
+
+hosting::PluginInfo effectNamed(const char* id, const char* name, const char* vendor) {
+	hosting::PluginInfo p;
+	p.id = id;
+	p.name = name;
+	p.vendor = vendor;
+	p.features = { CLAP_PLUGIN_FEATURE_AUDIO_EFFECT };
+	return p;
+}
+
+/// A DIRECTORY OF ITS OWN: a scratch search path holding one file the canned scanner "reads", and a cache that is the test's, never the user's.
+struct ScratchDirectory {
+	std::filesystem::path root = std::filesystem::temp_directory_path() / ("feathers-offer-" + std::to_string(reinterpret_cast<uintptr_t>(this)));
+	std::unique_ptr<hosting::PluginDirectory> directory;
+	CannedScanner* scanner = nullptr;
+	ScratchDirectory() {
+		std::filesystem::create_directories(root / "search");
+		std::ofstream(root / "search" / "pack.clap") << "not a plugin";
+		hosting::DirectoryPaths paths;
+		paths.searchPaths = { root / "search" };
+		paths.cacheFile = root / "cache" / "plugin-scan.cache";
+		paths.sentinelFile = root / "cache" / "plugin-scan.sentinel";
+		paths.blocklistFile = root / "config" / "plugin-blocklist.txt";
+		auto canned = std::make_unique<CannedScanner>();
+		scanner = canned.get();
+		directory = std::make_unique<hosting::PluginDirectory>(paths, std::move(canned));
+		directory->load();
+	}
+	~ScratchDirectory() {
+		hosting::setPluginDirectoryForTest(nullptr);
+		std::error_code ec;
+		std::filesystem::remove_all(root, ec);
+	}
+};
+
+} // namespace
+
+TEST_CASE("the hosted Plugin is registered in every build, never a row of its own, and its scanned plugins are offered only where a scan found them and hosting is on") {
+	// REGISTERED: a tag lookup and the registry walk both find it, once. (It was registered by diagnostic builds only until the scan existed.)
 	size_t found = 0;
 	for (const device::Descriptor& d : kDevices) {
 		if (std::strcmp(d.traits.tag, "plugin") == 0) {
 			++found;
+			// THE GENERIC DESCRIPTOR IS NOT A ROW OF ANY MENU: a "Plugin" that names no plugin does nothing.
+			CHECK(device::unlistedInAddMenus(d));
 		}
 	}
-	CHECK(found == (FEATHERS_GUEST_DEVICE_REGISTERED ? 1u : 0u));
-	// AND THE SAME FOR THE ROAD A CATALOGUE TAKES: a tag lookup finds the descriptor only where it is registered.
-	CHECK((deviceForTag("plugin") != nullptr) == static_cast<bool>(FEATHERS_GUEST_DEVICE_REGISTERED));
+	CHECK(found == 1);
+	CHECK(deviceForTag("plugin") != nullptr);
+	for (const rack::BrowserGroup& g : rack::browseDevices(kDevices)) {
+		for (const rack::BrowserEntry& e : g.entries) {
+			CHECK(std::strcmp(e.deviceTag, "plugin") != 0);
+		}
+	}
+
+	// A SCAN THAT FOUND NOTHING OFFERS NOTHING (the honesty rule): no rows, nothing blocked, so no submenu either.
+	ScratchDirectory scratch;
+	hosting::setPluginDirectoryForTest(scratch.directory.get());
+	scratch.directory->scan();
+	CHECK(ui::currentPluginOffer().empty());
+
+	// A SCAN THAT FOUND AN EFFECT AND AN INSTRUMENT: the effect is offered, by name and vendor; the instrument is listed as unsupported and left out.
+	scratch.scanner->plugins = { effectNamed("test.fx.one", "Echo One", "Maker"), effectNamed("test.fx.two", "Verb Two", "Other") };
+	hosting::PluginInfo synth;
+	synth.id = "test.synth";
+	synth.name = "A Synth";
+	synth.features = { CLAP_PLUGIN_FEATURE_INSTRUMENT };
+	scratch.scanner->plugins.push_back(synth);
+	scratch.directory->scan(true);
+	const ui::PluginOffer offer = ui::currentPluginOffer();
+	REQUIRE(offer.plugins.size() == 2);
+	CHECK(offer.plugins[0].name == "Echo One");
+	CHECK(offer.plugins[1].name == "Verb Two");
+	CHECK(ui::pluginRowLabel(offer.plugins[0]) == "Echo One (Maker)");
+	size_t unsupported = 0;
+	for (const hosting::PluginInfo& p : scratch.directory->everything()) {
+		unsupported += p.supported ? 0 : 1;
+		if (!p.supported) {
+			CHECK(p.id == "test.synth");
+			CHECK(!p.note.empty());
+		}
+	}
+	CHECK(unsupported == 1);
+
+	// THE MENU: a "Plugins" submenu after the categories, each row a pick that means "add this plugin", then the rescan row.
+	const std::vector<const device::Descriptor*> offered = rack::offeredDevices(kDevices);
+	visage::PopupMenu menu;
+	ui::addCategorisedDevices(menu, offered, [](size_t) { return true; }, &offer);
+	const ui::PluginPick first = ui::pluginPickOfId(offered.size(), static_cast<int>(ui::pluginRowBase(offered.size())), offer);
+	REQUIRE(first.kind == ui::PluginPick::Kind::Add);
+	CHECK(first.plugin->id == "test.fx.one");
+	const ui::PluginPick second = ui::pluginPickOfId(offered.size(), static_cast<int>(ui::pluginRowBase(offered.size()) + 1), offer);
+	REQUIRE(second.kind == ui::PluginPick::Kind::Add);
+	CHECK(second.plugin->id == "test.fx.two");
+	CHECK(ui::pluginPickOfId(offered.size(), static_cast<int>(ui::pluginRowBase(offered.size()) + 2), offer).kind == ui::PluginPick::Kind::Rescan);
+	// ADDING IT MAKES A DEVICE THAT IS BOUND TO THAT ID: the body the pick stores names the plugin's format and id, and the file only as a hint.
+	const std::vector<uint8_t> body = ui::pluginBodyFor(*first.plugin);
+	fx::plugin::Body parsed;
+	REQUIRE(fx::plugin::parseBody(body.data(), body.size(), &parsed));
+	CHECK(parsed.format == fx::plugin::kFormatClap);
+	CHECK(parsed.id == "test.fx.one");
+	CHECK(parsed.path == first.plugin->path);
+
+	// THE PREFERENCE OFF: nothing is offered, whatever the scan holds.
+	hosting::setHostingEnabled(false);
+	CHECK(ui::currentPluginOffer().empty());
+	hosting::setHostingEnabled(true);
+	CHECK_FALSE(ui::currentPluginOffer().empty());
 }

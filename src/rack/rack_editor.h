@@ -405,7 +405,7 @@ public:
 	/// silently, which is the exact bug the notifier was added to close.
 	/// Returns the new device's id, or `kNoInstance` when refused (and said so). An "Add before" that
 	/// set `insertAnchor_` lands here as an insert before that device (backlog CR).
-	DeviceInstanceId addDeviceByTag(const char* tag);
+	DeviceInstanceId addDeviceByTag(const char* tag, const std::vector<uint8_t>* body = nullptr);
 
 	/// **THE ADD MENU — FEATHERS' OWN** (backlog KP, 2026-09-28: the rack should use Feathers' browser,
 	/// by category). One submenu per category through `ui::addCategorisedDevices`, placed by `ui::showMenuAt`

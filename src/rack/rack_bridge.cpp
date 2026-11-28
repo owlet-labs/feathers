@@ -1389,3 +1389,21 @@ void RackBridge::releaseField(DeviceInstanceId device, size_t control, float val
 }
 
 } // namespace feathers::rack
+
+namespace feathers::rack {
+
+DeviceInstanceId RackBridge::addDeviceWithBody(const char* tag, const uint8_t* body, size_t bytes, DeviceInstanceId before) {
+	const size_t at = before == kNoInstance ? record_.length(0) : positionOf(before);
+	if (at == kNoSlot) {
+		return kNoInstance;
+	}
+	const DeviceInstanceId id = record_.insert(0, at, tag);
+	if (id != kNoInstance) {
+		(void)bodies_.store(id, body, bytes);
+		commit();
+		markStateDirty();
+	}
+	return id;
+}
+
+} // namespace feathers::rack

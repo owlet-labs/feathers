@@ -732,3 +732,110 @@ TEST_CASE("Diopser with its filter stages raised turns the phase and keeps the e
 	// NON-VACUOUS: the stage count took, because the waveform is not the input (24 stages rotate 3.2 kHz by a lot).
 	CHECK(diff > 0.1 * energy(in.data() + from, n));
 }
+
+//================================================================================================//
+// A FILE THAT HOLDS SEVERAL PLUGINS — the environment's id picks one                              //
+//================================================================================================//
+
+namespace {
+
+/// SETS FEATHERS_GUEST_ID FOR ITS SCOPE and clears it after, so no later case sees it.
+struct GuestIdScope {
+	explicit GuestIdScope(const char* id) {
+#if defined(_WIN32)
+		_putenv_s(fx::plugin::kIdVariable, id);
+#else
+		if (*id == '\0') {
+			unsetenv(fx::plugin::kIdVariable);
+		}
+		else {
+			setenv(fx::plugin::kIdVariable, id, 1);
+		}
+#endif
+	}
+	~GuestIdScope() {
+#if defined(_WIN32)
+		_putenv_s(fx::plugin::kIdVariable, "");
+#else
+		unsetenv(fx::plugin::kIdVariable);
+#endif
+	}
+};
+
+/// THE ID OF THE PLUGIN THE DEVICE ENDED UP HOLDING, as the PLUGIN's own descriptor says it (not what the host recorded).
+std::string idOfHeld(rack::InnerChain& chain, size_t lane) {
+	const clap_plugin* p = rawIn(chain, lane);
+	return p->desc != nullptr && p->desc->id != nullptr ? p->desc->id : "";
+}
+
+} // namespace
+
+TEST_CASE("FEATHERS_GUEST_ID picks the plugin of a two-plugin file; unset takes the first; an unknown id leaves the device dry with a reason") {
+	setGuestPath(FEATHERS_CLAP_PAIR_PATH);
+	{
+		GuestIdScope none("");
+		rack::InnerChain chain { rack::kRackAxes };
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		const size_t lane = seatPlugin(chain);
+		REQUIRE(fx::plugin::statusForTest(storageIn(chain, lane)).active);
+		CHECK(idOfHeld(chain, lane) == probe::kPluginId);
+	}
+	{
+		GuestIdScope second("test.feathers.probe.second");
+		rack::InnerChain chain { rack::kRackAxes };
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		const size_t lane = seatPlugin(chain);
+		REQUIRE(fx::plugin::statusForTest(storageIn(chain, lane)).active);
+		CHECK(idOfHeld(chain, lane) == "test.feathers.probe.second");
+		// AND IT PROCESSES: the second plugin is the same gain.
+		std::vector<float> in;
+		std::vector<float> out;
+		runOnAudioThread(chain, 1, 128, in, out);
+		CHECK(std::fabs(out[30] - static_cast<float>(probe::kGainDefault) * in[30]) < 1e-6f);
+	}
+	{
+		GuestIdScope unknown("test.feathers.nothing.here");
+		rack::InnerChain chain { rack::kRackAxes };
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		const size_t lane = seatPlugin(chain);
+		const fx::plugin::Status status = fx::plugin::statusForTest(storageIn(chain, lane));
+		CHECK(!status.active);
+		CHECK(status.error.find("test.feathers.nothing.here") != std::string::npos);
+		std::vector<float> in;
+		std::vector<float> out;
+		runOnAudioThread(chain, 1, 128, in, out);
+		CHECK(out == in);
+	}
+}
+
+TEST_CASE("a modulation offset set on the guest reaches the plugin as param_mod and leaves the parameter where it was") {
+	std::string error;
+	std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(kProbePath, {}, error);
+	REQUIRE_MESSAGE(guest != nullptr, error);
+	REQUIRE(guest->activate(kRate, 256));
+	const auto run = [&] {
+		std::array<float, 64> l {};
+		std::array<float, 64> r {};
+		l.fill(0.8f);
+		r.fill(0.8f);
+		REQUIRE(guest->processStereo(l.data(), r.data(), 64));
+		return l[10] / 0.8f;
+	};
+	// THE PROBE'S CONTRACT (probe.cpp): the sounding gain is the parameter's value plus the modulation offset.
+	const float base = static_cast<float>(probe::kGainDefault);
+	CHECK(run() == doctest::Approx(base).epsilon(1e-6));
+	REQUIRE(guest->setParamModulation(probe::kGainParamId, 0.25));
+	CHECK(run() == doctest::Approx(base + 0.25f).epsilon(1e-6));
+	// IT STANDS until set again, and returning it to zero returns the output.
+	CHECK(run() == doctest::Approx(base + 0.25f).epsilon(1e-6));
+	REQUIRE(guest->setParamModulation(probe::kGainParamId, 0.0));
+	CHECK(run() == doctest::Approx(base).epsilon(1e-6));
+	// THE LIMIT: sixteen parameters at once, and a seventeenth is refused.
+	for (clap_id id = 100; id < 100 + hosting::ClapGuest::kMaxModulated - 1; ++id) {
+		REQUIRE(guest->setParamModulation(id, 0.0));
+	}
+	CHECK_FALSE(guest->setParamModulation(999, 0.0));
+}

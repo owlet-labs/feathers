@@ -94,7 +94,9 @@ struct OpsPlugin {
 			why = "a plugin format this build cannot host (" + body.format + ")";
 		}
 		else if (!envPath.empty()) {
-			hosting::OpenResult r = hosting::openHostedPlugin(envPath, hasBody ? body.id : std::string {});
+			const char* idEnv = std::getenv(kIdVariable);
+			const std::string wanted = hasBody ? body.id : (idEnv != nullptr ? std::string(idEnv) : std::string {});
+			hosting::OpenResult r = hosting::openHostedPlugin(envPath, wanted);
 			if (r.plugin != nullptr) {
 				hosted = std::move(r.plugin);
 			}

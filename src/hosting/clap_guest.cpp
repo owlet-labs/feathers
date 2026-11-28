@@ -25,9 +25,11 @@ namespace {
 
 ClapGuest* guestOf(const clap_host* host) { return static_cast<ClapGuest*>(host->host_data); }
 
-// NO EVENTS IN, NONE OUT: an empty input list, and an output list that takes nothing.
-uint32_t noEventsSize(const clap_input_events*) { return 0; }
-const clap_event_header* noEventAt(const clap_input_events*, uint32_t) { return nullptr; }
+// EVENTS IN ARE THE MODULATION OFFSETS ONLY (`setParamModulation`); NONE OUT: an output list that takes nothing.
+uint32_t eventCount(const clap_input_events* list) { return static_cast<const ClapGuest*>(list->ctx)->pendingEventCount(); }
+const clap_event_header* eventAt(const clap_input_events* list, uint32_t i) {
+	return static_cast<const ClapGuest*>(list->ctx)->pendingEvent(i);
+}
 bool refuseEvent(const clap_output_events*, const clap_event_header*) { return false; }
 
 } // namespace
@@ -93,6 +95,25 @@ std::unique_ptr<ClapGuest> ClapGuest::open(const std::string& path, const std::s
 	return g;
 }
 
+bool ClapGuest::setParamModulation(clap_id param, double amount) noexcept {
+	for (ModSlot& m : mods_) {
+		if (m.id.load() == param) {
+			m.amount.store(amount);
+			m.dirty.store(true);
+			return true;
+		}
+	}
+	for (ModSlot& m : mods_) {
+		clap_id expected = CLAP_INVALID_ID;
+		if (m.id.compare_exchange_strong(expected, param)) {
+			m.amount.store(amount);
+			m.dirty.store(true);
+			return true;
+		}
+	}
+	return false;
+}
+
 bool ClapGuest::activate(double sampleRate, int maxFrames) {
 	deactivate();
 	if (plugin_ == nullptr || maxFrames < 1) {
@@ -143,7 +164,25 @@ bool ClapGuest::processStereo(float* left, float* right, int frames) {
 	clap_audio_buffer out {};
 	out.data32 = outCh;
 	out.channel_count = 2;
-	const clap_input_events inEvents { nullptr, noEventsSize, noEventAt };
+		// THE MODULATION OFFSETS SET SINCE THE LAST BLOCK, as param_mod events at frame 0 (no allocation: the array is a member).
+	pendingCount_ = 0;
+	for (ModSlot& m : mods_) {
+		if (m.dirty.exchange(false) && pendingCount_ < kMaxModulated) {
+			clap_event_param_mod& ev = pending_[pendingCount_++];
+			ev = {};
+			ev.header.size = sizeof(ev);
+			ev.header.time = 0;
+			ev.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+			ev.header.type = CLAP_EVENT_PARAM_MOD;
+			ev.param_id = m.id.load();
+			ev.note_id = -1;
+			ev.port_index = -1;
+			ev.channel = -1;
+			ev.key = -1;
+			ev.amount = m.amount.load();
+		}
+	}
+	const clap_input_events inEvents { this, eventCount, eventAt };
 	const clap_output_events outEvents { nullptr, refuseEvent };
 	clap_process p {};
 	p.steady_time = -1;

@@ -24,7 +24,7 @@
 #include <string_view>
 
 // PLUGIN — A THIRD-PARTY PLUGIN HOSTED AS A RACK DEVICE (first milestone). It loads the plugin file named by the
-// environment variable `FEATHERS_GUEST_PATH`, takes the first plugin in it, and passes the stereo signal through it.
+// environment variable `FEATHERS_GUEST_PATH`, takes the first plugin in it (or the one `FEATHERS_GUEST_ID` names), and passes the stereo signal through it.
 // It has no parameters, no window and no stored state yet.
 //
 // IT TALKS TO `hosting::HostedPlugin` AND TO NOTHING OF ANY PLUGIN FORMAT, so a second format is a new class behind
@@ -43,6 +43,10 @@
 namespace feathers::fx::plugin {
 
 inline constexpr const char* kPathVariable = "FEATHERS_GUEST_PATH";
+
+/// WHICH PLUGIN OF THAT FILE, by its CLAP id, when a file holds several. Unset takes the first; an id the file does not offer leaves the
+/// device dry with the reason. A saved body's own id wins over it (a patch names its plugin; the environment names the file).
+inline constexpr const char* kIdVariable = "FEATHERS_GUEST_ID";
 
 /// THE FORMAT A BODY NAMES FOR A CLAP PLUGIN.
 inline constexpr const char* kFormatClap = "clap";

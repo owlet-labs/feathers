@@ -35,7 +35,7 @@
 //     teardown:    stop_processing, deactivate, destroy, entry.deinit, dlclose      (main thread)
 //
 // THE HOST IT OFFERS IS THE MINIMUM: no extensions, and the three requests (restart, process, callback) are only
-// recorded (`requested*`) until a later milestone gives them somewhere to go. No events go in and none are read out.
+// recorded (`requested*`) until a later milestone gives them somewhere to go. The only events in are parameter-modulation offsets (`setParamModulation`); none are read out.
 // No parameters, no GUI; its state (the `state` extension) is saved and loaded as opaque bytes on the main thread.
 
 namespace feathers::hosting {
@@ -63,6 +63,16 @@ public:
 	[[nodiscard]] const clap_plugin* raw() const noexcept { return plugin_; }
 	[[nodiscard]] bool isActive() const noexcept { return active_; }
 
+	/// SET A PARAMETER'S MODULATION OFFSET (CLAP_EVENT_PARAM_MOD, in the parameter's own units), from any thread. It is delivered once, at
+	/// the start of the next block, and stands until set again; the plugin adds it to the parameter's value without moving it. At most
+	/// `kMaxModulated` parameters at once; returns false for one more.
+	static constexpr size_t kMaxModulated = 16;
+	bool setParamModulation(clap_id param, double amount) noexcept;
+
+	/// THE BLOCK IN FLIGHT'S EVENTS, for the `clap_input_events` the plugin is handed (audio thread).
+	[[nodiscard]] uint32_t pendingEventCount() const noexcept { return pendingCount_; }
+	[[nodiscard]] const clap_event_header* pendingEvent(uint32_t i) const noexcept { return i < pendingCount_ ? &pending_[i].header : nullptr; }
+
 	/// WHAT THE PLUGIN ASKED OF ITS HOST, recorded and not yet acted on.
 	[[nodiscard]] bool requestedRestart() const noexcept { return restartRequested_.load(); }
 	[[nodiscard]] bool requestedCallback() const noexcept { return callbackRequested_.load(); }
@@ -85,6 +95,15 @@ private:
 	/// THE PLUGIN'S OUTPUT, sized at `activate`: a plugin may not read and write one buffer, and a refused block must leave the caller's untouched.
 	std::vector<float> outL_;
 	std::vector<float> outR_;
+	struct ModSlot {
+		std::atomic<clap_id> id { CLAP_INVALID_ID };
+		std::atomic<double> amount { 0.0 };
+		std::atomic<bool> dirty { false };
+	};
+	ModSlot mods_[kMaxModulated];
+	/// THE EVENTS OF THE BLOCK IN FLIGHT, filled by `processStereo` (audio thread) and read through `clap_input_events`.
+	clap_event_param_mod pending_[kMaxModulated] {};
+	uint32_t pendingCount_ = 0;
 	std::atomic<bool> restartRequested_ { false };
 	std::atomic<bool> callbackRequested_ { false };
 };

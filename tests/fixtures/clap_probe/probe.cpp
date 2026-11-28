@@ -34,6 +34,8 @@ struct Probe {
 	bool active = false;
 	bool processing = false;
 	double gain = probe::kGainDefault;
+	/// THE GAIN'S MODULATION OFFSET (CLAP_EVENT_PARAM_MOD): the sounding gain is gain + gainMod, and the stored gain never moves.
+	double gainMod = 0.0;
 	probe::Report report {};
 };
 
@@ -53,6 +55,22 @@ const clap_plugin_descriptor kDescriptor {
 	.description = "A stereo gain for tests",
 	.features = kFeatures,
 };
+
+#ifdef FEATHERS_PROBE_SECOND_ID
+// A SECOND PLUGIN IN THE SAME FILE (the `clap_probe_pair` build), so a host's choice by id has something to choose between.
+const clap_plugin_descriptor kDescriptorSecond {
+	.clap_version = CLAP_VERSION_INIT,
+	.id = FEATHERS_PROBE_SECOND_ID,
+	.name = "Feathers Test Probe Second",
+	.vendor = "Owlet Records",
+	.url = "",
+	.manual_url = "",
+	.support_url = "",
+	.version = "1.0",
+	.description = "The second plugin of a two-plugin file",
+	.features = kFeatures,
+};
+#endif
 
 // --- audio ports: one stereo in, one stereo out ---
 uint32_t portCount(const clap_plugin*, bool) { return 1; }
@@ -104,6 +122,12 @@ void takeEvents(Probe& s, const clap_input_events* events) {
 	}
 	for (uint32_t i = 0; i < events->size(events); ++i) {
 		const clap_event_header* h = events->get(events, i);
+		if (h != nullptr && h->space_id == CLAP_CORE_EVENT_SPACE_ID && h->type == CLAP_EVENT_PARAM_MOD) {
+			const auto* e = reinterpret_cast<const clap_event_param_mod*>(h);
+			if (e->param_id == probe::kGainParamId) {
+				s.gainMod = e->amount;
+			}
+		}
 		if (h != nullptr && h->space_id == CLAP_CORE_EVENT_SPACE_ID && h->type == CLAP_EVENT_PARAM_VALUE) {
 			const auto* e = reinterpret_cast<const clap_event_param_value*>(h);
 			if (e->param_id == probe::kGainParamId) {
@@ -205,7 +229,7 @@ clap_process_status process(const clap_plugin* p, const clap_process* in) {
 		return CLAP_PROCESS_ERROR;
 	}
 	takeEvents(s, in->in_events);
-	const float g = static_cast<float>(s.gain);
+	const float g = static_cast<float>(s.gain + s.gainMod);
 	for (uint32_t ch = 0; ch < 2; ++ch) {
 		const float* src = in->audio_inputs[0].data32[ch];
 		float* dst = in->audio_outputs[0].data32[ch];
@@ -239,15 +263,34 @@ const void* extension(const clap_plugin*, const char* id) {
 void onMainThread(const clap_plugin*) {}
 
 // --- the factory and the entry ---
+#ifdef FEATHERS_PROBE_SECOND_ID
+uint32_t factoryCount(const clap_plugin_factory*) { return 2; }
+const clap_plugin_descriptor* factoryDescriptor(const clap_plugin_factory*, uint32_t index) {
+	return index == 0 ? &kDescriptor : index == 1 ? &kDescriptorSecond : nullptr;
+}
+#else
 uint32_t factoryCount(const clap_plugin_factory*) { return 1; }
 const clap_plugin_descriptor* factoryDescriptor(const clap_plugin_factory*, uint32_t index) { return index == 0 ? &kDescriptor : nullptr; }
+#endif
 const clap_plugin* factoryCreate(const clap_plugin_factory*, const clap_host* host, const char* id) {
-	if (id == nullptr || std::strcmp(id, probe::kPluginId) != 0) {
+	if (id == nullptr) {
+		return nullptr;
+	}
+	const clap_plugin_descriptor* chosen = nullptr;
+	if (std::strcmp(id, probe::kPluginId) == 0) {
+		chosen = &kDescriptor;
+	}
+#ifdef FEATHERS_PROBE_SECOND_ID
+	else if (std::strcmp(id, FEATHERS_PROBE_SECOND_ID) == 0) {
+		chosen = &kDescriptorSecond;
+	}
+#endif
+	if (chosen == nullptr) {
 		return nullptr;
 	}
 	auto* s = new Probe();
 	s->host = host;
-	s->plugin.desc = &kDescriptor;
+	s->plugin.desc = chosen;
 	s->plugin.plugin_data = s;
 	s->plugin.init = init;
 	s->plugin.destroy = destroy;

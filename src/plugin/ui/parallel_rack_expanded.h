@@ -108,8 +108,6 @@ public:
 	static constexpr float kPad = 14.0f;
 	/// TWO MACROS ACROSS AND NO WIDER (backlog OC, corrected): Mix and Gain on the top row, an H-line, the eight macros 2 across and 4 tall.
 	static constexpr float kColumnWidth = 2.0f * 76.0f;
-	/// A MACRO'S KNOB CELL, and beside it the arrow that arms it (`macroArmForTest`): the cell is `kColumnWidth / 2` wide.
-	static constexpr float kMacroKnobWidth = 52.0f;
 	/// Mix and Gain, the knobs before the macros in `knobBoundsForTest` order.
 	static constexpr size_t kTopKnobCount = 2;
 	static constexpr float kAddWidth = 64.0f;
@@ -118,16 +116,8 @@ public:
 	/// THE RACK'S OWN CONTROLS THE PANEL SEATS: Mix, Gain and the eight macros.
 	[[nodiscard]] std::vector<rack::parallel::Param> addressedParamsForTest() const;
 	[[nodiscard]] size_t railCountForTest() const noexcept { return rails_.size(); }
-	/// The knob at `i` in `addressedParamsForTest` order (Mix, Gain, M1..M8), and the divider and "+ Chain" boxes.
-	[[nodiscard]] visage::Bounds knobBoundsForTest(size_t i) const {
-		return i < kTopKnobCount ? knobs_[i]->bounds() : macroSlots_[i - kTopKnobCount]->bounds();
-	}
-	/// **THE MACRO AT `n` (0-based) AS THE SYNTH'S MACROS ARE SEATED**: one `MacroSlot` — the right-click menu (type, polarity,
-	/// Rename), the field the name is typed into, the pad a Latch or Momentary becomes. The name, type and polarity are the rack's
-	/// (`Rack::setMacroName`), saved in its chains' bodies.
-	[[nodiscard]] MacroSlot& macroSlotForTest(size_t n) const { return *macroSlots_[n]; }
-	/// The arrow of macro `n` (0-based), and the state it arms.
-	[[nodiscard]] SourceArm& macroArmForTest(size_t n) const { return *macroArms_[n]; }
+	/// The knob at `i` (Mix, Gain), and the divider and "+ Chain" boxes. The macros have no knob here: they are the lane's Macros 8.
+	[[nodiscard]] visage::Bounds knobBoundsForTest(size_t i) const { return knobs_[i]->bounds(); }
 	[[nodiscard]] ModState& macroModForTest() noexcept { return macroMod_; }
 	/// Runs the macro lend now, as the tick does.
 	void syncMacroArmForTest() { syncMacroArm(); }
@@ -237,10 +227,8 @@ public:
 	[[nodiscard]] Rail& containerRailForTest() const { return *containerRail_; }
 	[[nodiscard]] Rail& macrosRailForTest() const { return *macrosRail_; }
 	[[nodiscard]] RouteList& routeListForTest() const { return *routes_; }
-	[[nodiscard]] bool macroShownForTest(size_t n) const { return macroSlots_[n]->isVisible(); }
 	[[nodiscard]] bool inspectorShownForTest() const { return modeBox_->isVisible(); }
 	[[nodiscard]] visage::Bounds modeBoxBoundsForTest() const { return modeBox_->bounds(); }
-	[[nodiscard]] visage::Bounds macroBoundsForTest(size_t n) const { return macroSlots_[n]->bounds(); }
 	[[nodiscard]] visage::Bounds mixBoundsForTest() const { return knobs_[0]->bounds(); }
 	/// How wide each pane is right now: its strip folded, its open width open.
 	[[nodiscard]] float containerWidth() const;
@@ -313,16 +301,9 @@ private:
 	std::vector<std::unique_ptr<DeviceControl>> controls_;
 	/// Mix and Gain.
 	std::vector<std::unique_ptr<Knob>> knobs_;
-	/// **THE EIGHT MACROS, EACH A `MacroSlot`** over its control seen through the rack's polarity. The hooks and the naming hold
-	/// `alive_` weakly: a menu is parented to the root frame and can be picked after this window is gone.
+	/// What menus and the lane's bound-macro access hold WEAKLY: a menu is parented to the root frame and can be picked after this window is gone.
 	std::shared_ptr<void> alive_ = std::make_shared<char>(0);
-	std::vector<std::unique_ptr<BipolarMacro>> macroViews_;
-	std::vector<std::unique_ptr<MacroSlot>> macroSlots_;
-	[[nodiscard]] MacroMenuHooks macroHooks(size_t n);
-	[[nodiscard]] MacroSlot::Naming macroNaming(size_t n);
 	[[nodiscard]] rack::parallel::Rack* rackNow() const;
-	/// Re-seat any slot whose type or name moved under it. True when one did.
-	bool syncMacroSlots();
 	std::unique_ptr<DeviceControl> modeControl_;
 	std::unique_ptr<DeviceControl> positionControl_;
 	std::unique_ptr<ValueBox> modeBox_;
@@ -405,11 +386,9 @@ private:
 	/// **A MODULATOR ARMED IN ONE OF THE RACK'S CHAINS LIGHTS WHAT FOLLOWS THE RACK** (backlog NZ (b)): the rail's arm,
 	/// mirrored into the host's state as the Rack's export — borrowed and put back as found (`BorrowedArmRelay`).
 	BorrowedArmRelay relay_;
-	/// **THE EIGHT MACROS' ARROWS ARM HERE, and the rails follow** (a Chain's macro row, for a rack of chains). A macro is the same
-	/// source in every chain (`Rack::setMacro` fans it out), and each rail's state is its own, so the arrow arms this one state
-	/// (a child of the host's: one hand, one arm) and `syncMacroArm` lends its source to every rail. Declared before the arrows.
+	/// **THE LANE'S CARDS ARM HERE, and the rails follow**: a lane device's output armed in the lane's cards is this state's source, and `syncMacroArm` lends it to
+	/// every rail as the lane's own spelling (a child of the host's state: one hand, one arm). Declared before the lane column and the route list that watch it.
 	ModState macroMod_;
-	std::vector<std::unique_ptr<SourceArm>> macroArms_;
 	/// **THE ROUTE LIST WATCHES `macroMod_`, so it is declared BELOW it** (members die in reverse): above it, the list outlived the state it is
 	/// watching and its destructor unwatched into a state already gone (`~FrameWatchers`' assert, in a build that has asserts). Its history
 	/// is forwarded to the window's (and so the plugin's) when the window is bound: an edit there is one undo step there.

@@ -637,7 +637,7 @@ void feedRack(void* body, float amplitude, int blocks = 2) {
 }
 } // namespace
 
-TEST_CASE("OC: the Rack window seats Mix and Gain on top, an H-line, then the eight macros TWO ACROSS AND FOUR TALL in a narrow block at the left, and a small + Chain below them") {
+TEST_CASE("OC: the Rack window seats Mix and Gain on top, an H-line, then the macros' pane (the lane), and a small + Chain below them") {
 	namespace pr = feathers::rack::parallel;
 	ModFixture f;
 	RackOnLane r(f);
@@ -668,23 +668,9 @@ TEST_CASE("OC: the Rack window seats Mix and Gain on top, an H-line, then the ei
 	CHECK(line.x() == ui::ParallelRackExpanded::kPad);
 	CHECK(line.width() == ui::ParallelRackExpanded::kColumnWidth);
 	CHECK(line.height() <= 1.0f);
-	// THE MACROS STAND IN THEIR OWN PANE after the rack's: two columns, four rows; row r holds macros 2r and 2r+1, left to right.
-	const float macrosLeft = panel->containerWidth();
-	for (size_t row = 0; row < 4; ++row) {
-		const visage::Bounds left = panel->knobBoundsForTest(2 + 2 * row);
-		const visage::Bounds right = panel->knobBoundsForTest(3 + 2 * row);
-		CHECK(left.y() == right.y());
-		CHECK(left.right() <= right.x());
-		CHECK(left.x() == macrosLeft + mix.x()); // the first column is Mix's, the second Gain's, shifted into the macros' pane
-		CHECK(right.x() == macrosLeft + gain.x());
-		CHECK(left.y() >= ui::ParallelRackExpanded::kPad); // the pane's rows start under its toggle's head row, from its own top
-		if (row > 0) {
-			CHECK(left.y() >= panel->knobBoundsForTest(2 * row).bottom()); // below the row before
-		}
-	}
-	// THE LAST ROW ENDS INSIDE THE PANEL, and "+ Chain" is small and below it, inside the panel too: nothing is clipped.
-	const visage::Bounds last = panel->knobBoundsForTest(9);
-	CHECK(last.bottom() <= minimumHeight);
+	// THE MACROS HAVE NO KNOBS HERE (stage B): the lane column stands in their pane, inside the panel.
+	REQUIRE(panel->laneColumnForTest() != nullptr);
+	CHECK(panel->laneColumnForTest()->bounds().bottom() <= minimumHeight);
 	// STRIPS: "+ Chain" stands after the last chain's rail, level with the strips' heads (not below the macros any more).
 	CHECK(add.x() >= panel->railBoundsForTest(panel->railCountForTest() - 1).right());
 	CHECK(add.bottom() <= minimumHeight);

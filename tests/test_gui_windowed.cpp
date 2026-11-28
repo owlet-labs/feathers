@@ -5475,7 +5475,7 @@ TEST_CASE("column folds: in a real window the Rack window's rails take real pres
 		const float open = ui::ParallelRackExpanded::kColumnWidth + 2.0f * ui::ParallelRackExpanded::kPad;
 		const float macrosOpen = ui::ModLaneColumn::kBuiltWidth + 2.0f * ui::ParallelRackExpanded::kPad; // the macros pane is the lane's: as wide as its cards need
 		const visage::Bounds mode0 = panel->modeBoxBoundsForTest();
-		const visage::Bounds macro0 = panel->macroBoundsForTest(0);
+		const visage::Bounds macro0 = panel->laneColumnForTest()->bounds();
 		const float minWidth0 = panel->minimumSize().x;
 		REQUIRE(panel->laneColumnForTest()->isVisible());
 		REQUIRE(panel->inspectorShownForTest());
@@ -5486,8 +5486,8 @@ TEST_CASE("column folds: in a real window the Rack window's rails take real pres
 		CHECK_FALSE(panel->inspectorShownForTest());
 		CHECK_FALSE(panel->routeListForTest().isVisible());
 		CHECK(panel->laneColumnForTest()->isVisible());
-		CHECK(panel->macroBoundsForTest(0).x() == doctest::Approx(macro0.x() - (open - strip)));
-		CHECK(panel->macroBoundsForTest(0).y() == macro0.y());
+		CHECK(panel->laneColumnForTest()->bounds().x() == doctest::Approx(macro0.x() - (open - strip)));
+		CHECK(panel->laneColumnForTest()->bounds().y() == macro0.y());
 		CHECK(panel->minimumSize().x == doctest::Approx(minWidth0 - (open - strip)));
 		shot("inspector-folded");
 		// THE MACROS' RAIL: both strips, edge to edge in native pixels, and the window narrower by both panes less the strips.
@@ -5508,7 +5508,7 @@ TEST_CASE("column folds: in a real window the Rack window's rails take real pres
 		press(macros);
 		CHECK_FALSE(panel->macrosFolded());
 		CHECK(panel->laneColumnForTest()->isVisible());
-		CHECK(panel->macroBoundsForTest(0) == macro0);
+		CHECK(panel->laneColumnForTest()->bounds() == macro0);
 		CHECK(panel->minimumSize().x == doctest::Approx(minWidth0));
 	});
 }

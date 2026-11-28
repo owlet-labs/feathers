@@ -4439,7 +4439,7 @@ TEST_CASE("rack window folds: each pane's rail folds it SIDEWAYS to a strip, the
 	CHECK(w.routeListForTest().isVisible());
 	const visage::Bounds mode0 = w.modeBoxBoundsForTest();
 	const visage::Bounds mix0 = w.mixBoundsForTest();
-	const visage::Bounds macro0 = w.macroBoundsForTest(0);
+	const visage::Bounds macro0 = w.laneColumnForTest()->bounds();
 	const visage::Point min0 = w.minimumSize();
 	CHECK(macro0.x() >= open); // the macros stand in their own pane
 	// A PRESS ON THE RACK PANE'S TOGGLE: it folds to a strip; the macros' pane is untouched and moves left by what the rack pane gave up.
@@ -4453,8 +4453,8 @@ TEST_CASE("rack window folds: each pane's rail folds it SIDEWAYS to a strip, the
 	CHECK_FALSE(w.inspectorShownForTest());
 	CHECK_FALSE(w.routeListForTest().isVisible());
 	CHECK(macrosShown());
-	CHECK(w.macroBoundsForTest(0).x() == doctest::Approx(macro0.x() - (open - strip)));
-	CHECK(w.macroBoundsForTest(0).y() == macro0.y());
+	CHECK(w.laneColumnForTest()->bounds().x() == doctest::Approx(macro0.x() - (open - strip)));
+	CHECK(w.laneColumnForTest()->bounds().y() == macro0.y());
 	CHECK(w.minimumSize().x == doctest::Approx(min0.x - (open - strip)));
 	// THE MACROS' TOGGLE: both are strips, edge to edge in native pixels, and the window narrows by both panes less the strips.
 	press(macros);
@@ -4474,7 +4474,7 @@ TEST_CASE("rack window folds: each pane's rail folds it SIDEWAYS to a strip, the
 	press(macros);
 	CHECK_FALSE(w.macrosFolded());
 	CHECK(macrosShown());
-	CHECK(w.macroBoundsForTest(0) == macro0);
+	CHECK(w.laneColumnForTest()->bounds() == macro0);
 	CHECK(w.minimumSize().x == doctest::Approx(min0.x));
 }
 

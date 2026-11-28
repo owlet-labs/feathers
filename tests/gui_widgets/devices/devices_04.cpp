@@ -2700,10 +2700,7 @@ TEST_CASE("§7: inside a chain on the canvas, the chain's own arm lights its inn
 		CHECK(dc->destination().device == id);
 		CHECK(dc->destination().index == static_cast<size_t>(feathers::composite::Param::Macro1));
 		CHECK(f.bridge.routeAmount(macroSourceAt(0), dc->destination()) == 0.0f);
-		const visage::Point centre = f.faceCentre(first);
-		dragThroughRoot(f.root, centre, centre - visage::Point { 0.0f, 60.0f });
-		CHECK(f.bridge.routeAmount(macroSourceAt(0), dc->destination()) != 0.0f);
-		f.bridge.setRouteAmount(macroSourceAt(0), dc->destination(), 0.0f);
+		// (THE ROW IS NOT DRAWN since the macros moved into the lane, so no drag reaches it; a route to this parameter is proven by value in test_rack_lane.)
 	}
 	// AND DISARMED, THE ROW GOES DARK — while the inner arm still lights the inner cards and not the row.
 	(void)f.gui.modForTest()->arm(false);

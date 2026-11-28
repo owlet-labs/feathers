@@ -151,7 +151,7 @@ const hosting::ClapGuest* guestIn(rack::InnerChain& chain, size_t lane) {
 
 /// `blocks` blocks of a 440 Hz sine, `frames` long each, through the chain on a thread of its own (the audio thread's
 /// stand-in), appended to `out`. Returns that thread's number, as the probe numbers threads.
-uint64_t runOnAudioThread(rack::InnerChain& chain, int blocks, int frames, std::vector<float>& in, std::vector<float>& out) {
+uint64_t runOnAudioThread(rack::InnerChain& chain, int blocks, int frames, std::vector<float>& in, std::vector<float>& out, double amplitude = 0.8) {
 	uint64_t id = 0;
 	std::thread audio([&] {
 		id = probe::thisThread();
@@ -159,7 +159,7 @@ uint64_t runOnAudioThread(rack::InnerChain& chain, int blocks, int frames, std::
 			std::vector<float> l(static_cast<size_t>(frames));
 			for (int i = 0; i < frames; ++i) {
 				const double t = static_cast<double>(b * frames + i) / kRate;
-				l[static_cast<size_t>(i)] = static_cast<float>(0.8 * std::sin(2.0 * std::numbers::pi * 440.0 * t));
+				l[static_cast<size_t>(i)] = static_cast<float>(amplitude * std::sin(2.0 * std::numbers::pi * 440.0 * t));
 			}
 			in.insert(in.end(), l.begin(), l.end());
 			std::vector<float> r = l;
@@ -950,12 +950,12 @@ std::unique_ptr<hosting::ClapGuest> openConduit(const char* id, double rate = kR
 }
 
 /// `n` frames of a 440 Hz sine of amplitude 0.8 starting at sample `start`, through the guest in blocks of 256; returns the left output.
-std::vector<float> runSine(hosting::ClapGuest& guest, size_t start, size_t n, std::vector<float>* inOut = nullptr) {
+std::vector<float> runSine(hosting::ClapGuest& guest, size_t start, size_t n, std::vector<float>* inOut = nullptr, double amplitude = 0.8) {
 	std::vector<float> out;
 	for (size_t done = 0; done < n; done += 256) {
 		std::vector<float> l(256);
 		for (size_t i = 0; i < 256; ++i) {
-			l[i] = static_cast<float>(0.8 * std::sin(2.0 * std::numbers::pi * 440.0 * static_cast<double>(start + done + i) / kRate));
+			l[i] = static_cast<float>(amplitude * std::sin(2.0 * std::numbers::pi * 440.0 * static_cast<double>(start + done + i) / kRate));
 		}
 		if (inOut != nullptr) {
 			inOut->insert(inOut->end(), l.begin(), l.end());
@@ -1214,4 +1214,322 @@ TEST_CASE("Conduit Polymetric Delay: an impulse is echoed at each tap's delay, a
 	const float back = blockOut();
 	MESSAGE("dry back at 0: out/in = ", back, " (contract 0.5^3 = 0.125)");
 	CHECK(back == doctest::Approx(0.125).epsilon(1e-4));
+}
+
+//================================================================================================//
+// TRACT PLUGIN PACK — seven plugins, one .clap each, built by cmake/ExampleGuest.cmake            //
+//================================================================================================//
+
+// **EVERY EXPECTED VALUE IS FROM THE PACK'S OWN DOCUMENTATION AND PARAMETER DECLARATIONS** (README, AGENTS.md, the plugins' doc comments and
+// parameter ranges), never from the hosting code. These are nih-plug plugins: a float parameter crosses the CLAP boundary NORMALISED (0..1 over its
+// range, so a linear -30..0 dB range has -15 dB at 0.5), a stepped one as its integer, and a modulation offset (param_mod) is added in the
+// normalised domain.
+
+namespace {
+
+#ifdef FEATHERS_EXAMPLE_GUEST_TRACT_DIR
+constexpr bool kHaveTract = true;
+const std::string kTractDir = FEATHERS_EXAMPLE_GUEST_TRACT_DIR;
+#else
+constexpr bool kHaveTract = false;
+const std::string kTractDir;
+#endif
+
+std::string tractPath(const char* name) { return kTractDir + "/" + name + ".clap"; }
+
+#define TRACT_SKIP_IF_NOT_BUILT() \
+	if (!kHaveTract) { \
+		MESSAGE("SKIPPED: tract-plugin-pack was not built (configure with -DFEATHERS_EXAMPLE_GUEST_TRACT=ON)"); \
+		return; \
+	}
+
+/// A CHAIN HOLDING THE PLUGIN DEVICE with the named plugin of the pack loaded through the environment route.
+struct TractRig {
+	explicit TractRig(const char* name, const char* id) : chain(std::make_unique<rack::InnerChain>(rack::kRackAxes)) {
+		setGuestPath(tractPath(name));
+		chain->prepare(kRate, 4096);
+		chain->adopt(kPluginCatalogue);
+		lane = seatPlugin(*chain);
+		const fx::plugin::Status status = fx::plugin::statusForTest(storageIn(*chain, lane));
+		REQUIRE_MESSAGE(status.active, status.error);
+		CHECK(idOfHeld(*chain, lane) == id);
+		params = diopserParams(rawIn(*chain, lane));
+	}
+	const clap_plugin* raw() { return rawIn(*chain, lane); }
+	/// SET A PARAMETER BY ITS HOST NAME, as a host does (normalised for floats, the integer for a stepped one).
+	void set(const char* name, double value) {
+		const clap_id id = paramIdByName(params, name);
+		REQUIRE_MESSAGE(id != CLAP_INVALID_ID, name);
+		flushValue(raw(), id, value);
+	}
+	std::unique_ptr<rack::InnerChain> chain;
+	size_t lane = 0;
+	std::vector<DiopserParam> params;
+};
+
+/// WHAT THE PLUGIN SAYS ABOUT ITSELF: its latency and tail (the CLAP extensions), logged.
+void logLatencyTail(const char* what, const clap_plugin* p) {
+	std::ostringstream line;
+	line << what << ": ";
+	const auto* lat = static_cast<const clap_plugin_latency*>(p->get_extension(p, CLAP_EXT_LATENCY));
+	line << "latency " << (lat != nullptr ? std::to_string(lat->get(p)) : std::string("(no extension)"));
+	const auto* tail = static_cast<const clap_plugin_tail*>(p->get_extension(p, CLAP_EXT_TAIL));
+	line << ", tail " << (tail != nullptr ? std::to_string(tail->get(p)) : std::string("(no extension)"));
+	MESSAGE(line.str());
+}
+
+double peakOf(const std::vector<float>& x, size_t from) {
+	double p = 0.0;
+	for (size_t i = from; i < x.size(); ++i) {
+		p = std::max(p, static_cast<double>(std::fabs(x[i])));
+	}
+	return p;
+}
+
+} // namespace
+
+TEST_CASE("tract hd26 (chorus/widener) through the Plugin device: both stages' mix at zero returns the input") {
+	TRACT_SKIP_IF_NOT_BUILT();
+	TractRig rig("hd26", "com.mpd.hd26");
+	logParams("hd26", rig.params);
+	logLatencyTail("hd26", rig.raw());
+	// hd26.hyper: out = l + (wet - l) * mix, and the dimension stage returns its input at mix 0 (source: hyper.rs, dimension.rs).
+	rig.set("H Mix", 0.0);
+	rig.set("D Mix", 0.0);
+	std::vector<float> in;
+	std::vector<float> out;
+	runOnAudioThread(*rig.chain, 24, 512, in, out);
+	logLatencyTail("after processing", rig.raw());
+	double worst = 0.0;
+	for (size_t i = 8192; i < in.size(); ++i) {
+		worst = std::max(worst, std::fabs(static_cast<double>(out[i]) - static_cast<double>(in[i])));
+	}
+	MESSAGE("hd26 mixes at 0: worst |out - in| after the smoothers settle = ", worst);
+	CHECK(worst < 1e-5);
+	CHECK(peakOf(in, 8192) > 0.7);
+}
+
+TEST_CASE("tract lincoln (3-band compressor) through the Plugin device: bypassed, the output is the input delayed by the plugin's own latency") {
+	TRACT_SKIP_IF_NOT_BUILT();
+	TractRig rig("lincoln", "com.mpd.lincoln");
+	logParams("lincoln", rig.params);
+	logLatencyTail("lincoln", rig.raw());
+	rig.set("Bypass", 1.0);
+	std::vector<float> in;
+	std::vector<float> out;
+	runOnAudioThread(*rig.chain, 24, 512, in, out);
+	logLatencyTail("after processing", rig.raw());
+	const auto* lat = static_cast<const clap_plugin_latency*>(rig.raw()->get_extension(rig.raw(), CLAP_EXT_LATENCY));
+	const size_t latency = lat != nullptr ? lat->get(rig.raw()) : 0;
+	double worst = 0.0;
+	for (size_t i = 8192; i < in.size(); ++i) {
+		worst = std::max(worst, std::fabs(static_cast<double>(out[i]) - static_cast<double>(in[i - latency])));
+	}
+	MESSAGE("lincoln bypassed (latency ", latency, "): worst |out[i] - in[i - latency]| = ", worst);
+	CHECK(worst < 1e-5);
+	CHECK(peakOf(in, 8192) > 0.7);
+}
+
+TEST_CASE("tract nap (reverb) through the Plugin device: mix fully dry returns the input in Zero Latency mode") {
+	TRACT_SKIP_IF_NOT_BUILT();
+	TractRig rig("nap", "com.mpd.nap");
+	logParams("nap", rig.params);
+	logLatencyTail("nap", rig.raw());
+	// nap's dry/wet is `(1 - mix) * dry + mix * wet`, then the output gain (default 0 dB); Zero Latency is its default engine.
+	rig.set("Mix", 0.0);
+	std::vector<float> in;
+	std::vector<float> out;
+	runOnAudioThread(*rig.chain, 24, 512, in, out);
+	logLatencyTail("after processing", rig.raw());
+	double worst = 0.0;
+	for (size_t i = 8192; i < in.size(); ++i) {
+		worst = std::max(worst, std::fabs(static_cast<double>(out[i]) - static_cast<double>(in[i])));
+	}
+	MESSAGE("nap mix 0: worst |out - in| = ", worst);
+	CHECK(worst < 1e-5);
+	// AND WITH THE MIX UP THE TAIL IS THERE: the wet signal differs from the input.
+	TractRig wet("nap", "com.mpd.nap");
+	wet.set("Mix", 1.0);
+	std::vector<float> in2;
+	std::vector<float> out2;
+	runOnAudioThread(*wet.chain, 24, 512, in2, out2);
+	logLatencyTail("after processing", wet.raw());
+	double diff = 0.0;
+	for (size_t i = 8192; i < in2.size(); ++i) {
+		diff = std::max(diff, std::fabs(static_cast<double>(out2[i]) - static_cast<double>(in2[i])));
+	}
+	MESSAGE("nap mix 100%: worst |out - in| = ", diff);
+	CHECK(diff > 0.05);
+}
+
+TEST_CASE("tract tinylimit (limiter) through the Plugin device: a hot input never exceeds the ceiling") {
+	TRACT_SKIP_IF_NOT_BUILT();
+	TractRig rig("tinylimit", "com.mpd.tinylimit");
+	logParams("tinylimit", rig.params);
+	logLatencyTail("tinylimit", rig.raw());
+	// THE CEILING IS A LINEAR -30..0 dB PARAMETER (lib.rs), so 0.5 normalised is -15 dB; the limiter clamps to it (limiter.rs, the safety clip).
+	rig.set("Ceiling", 0.5);
+	const double ceiling = std::pow(10.0, -15.0 / 20.0);
+	std::vector<float> in;
+	std::vector<float> out;
+	runOnAudioThread(*rig.chain, 24, 512, in, out, 2.0);
+	logLatencyTail("after processing", rig.raw());
+	const double peak = peakOf(out, 8192);
+	MESSAGE("tinylimit, 2.0 peak input, ceiling -15 dB (", ceiling, "): output peak ", peak);
+	CHECK(peak <= ceiling + 1e-6);
+	// NON-VACUOUS: the input was far above it, and the limiter lets the signal through at about the ceiling rather than muting it.
+	CHECK(peakOf(in, 8192) > 1.9);
+	CHECK(peak > 0.5 * ceiling);
+}
+
+TEST_CASE("tract tinylimit: a param_mod on Ceiling moves the ceiling by the normalised offset, and zero returns it") {
+	TRACT_SKIP_IF_NOT_BUILT();
+	std::string error;
+	std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(tractPath("tinylimit"), {}, error);
+	REQUIRE_MESSAGE(guest != nullptr, error);
+	REQUIRE(guest->activate(kRate, 512));
+	const std::vector<DiopserParam> params = diopserParams(guest->raw());
+	const clap_id ceilingId = paramIdByName(params, "Ceiling");
+	REQUIRE(ceilingId != CLAP_INVALID_ID);
+	for (const DiopserParam& p : params) {
+		if (p.info.id == ceilingId) {
+			CHECK((p.info.flags & CLAP_PARAM_IS_MODULATABLE) != 0);
+		}
+	}
+	flushValue(guest->raw(), ceilingId, 0.5);
+	size_t pos = 0;
+	const auto peakNow = [&] {
+		(void)runSine(*guest, pos, 4096, nullptr, 2.0);
+		pos += 4096;
+		const std::vector<float> o = runSine(*guest, pos, 4096, nullptr, 2.0);
+		pos += 4096;
+		return peakOf(o, 0);
+	};
+	// -30..0 dB linear: 0.5 is -15 dB, and 0.5 + 0.25 is -7.5 dB.
+	const double base = peakNow();
+	REQUIRE(guest->setParamModulation(ceilingId, 0.25));
+	const double modulated = peakNow();
+	REQUIRE(guest->setParamModulation(ceilingId, 0.0));
+	const double back = peakNow();
+	MESSAGE("ceiling peak: base ", base, " (contract ", std::pow(10.0, -15.0 / 20.0), "), +0.25 ", modulated, " (contract ", std::pow(10.0, -7.5 / 20.0),
+		"), back ", back);
+	CHECK(base == doctest::Approx(std::pow(10.0, -15.0 / 20.0)).epsilon(0.01));
+	CHECK(modulated == doctest::Approx(std::pow(10.0, -7.5 / 20.0)).epsilon(0.01));
+	CHECK(back == doctest::Approx(base).epsilon(0.001));
+}
+
+TEST_CASE("tract imagine (stereo imager) through the Plugin device: at its defaults a mono sine keeps its energy") {
+	TRACT_SKIP_IF_NOT_BUILT();
+	TractRig rig("imagine", "com.mpd.imagine");
+	logParams("imagine", rig.params);
+	logLatencyTail("imagine", rig.raw());
+	// AGENTS.md: the crossover sums to an all-pass-equivalent magnitude, flat to +-0.05 dB, and Width 0 leaves the stereo image alone.
+	std::vector<float> in;
+	std::vector<float> out;
+	runOnAudioThread(*rig.chain, 48, 512, in, out);
+	logLatencyTail("after processing", rig.raw());
+	const size_t from = 12288;
+	const double ratio = energy(out.data() + from, out.size() - from) / energy(in.data() + from, in.size() - from);
+	MESSAGE("imagine defaults: settled energy ratio out/in = ", ratio);
+	CHECK(ratio == doctest::Approx(1.0).epsilon(0.02));
+	CHECK(peakOf(in, from) > 0.7);
+}
+
+TEST_CASE("tract minitosis through the Plugin device: no effect selected passes the input; Distortion keeps it within its clip range") {
+	TRACT_SKIP_IF_NOT_BUILT();
+	{
+		TractRig rig("minitosis", "com.mpd.minitosis");
+		logParams("minitosis", rig.params);
+		logLatencyTail("minitosis", rig.raw());
+		// THE DEFAULT SELECTION IS EffectKind::None, "audio passes through this track unchanged" (tract-effects, effects/mod.rs).
+		std::vector<float> in;
+		std::vector<float> out;
+		runOnAudioThread(*rig.chain, 24, 512, in, out);
+	logLatencyTail("after processing", rig.raw());
+		double worst = 0.0;
+		for (size_t i = 8192; i < in.size(); ++i) {
+			worst = std::max(worst, std::fabs(static_cast<double>(out[i]) - static_cast<double>(in[i])));
+		}
+		MESSAGE("minitosis default (None): worst |out - in| = ", worst);
+		CHECK(worst < 1e-5);
+	}
+	// SELECT THE DISTORTION EFFECT THROUGH ITS OWN HOST PARAMETER: `Effect` is a stepped parameter indexing the effects in declaration order
+	// (None 0, Svf 1, ... Distortion 13). Its default Soft shape is tanh, so |out| < 1 for any input.
+	TractRig rig("minitosis", "com.mpd.minitosis");
+	rig.set("Effect", 13.0);
+	std::vector<float> in;
+	std::vector<float> out;
+	runOnAudioThread(*rig.chain, 48, 512, in, out, 3.0);
+	logLatencyTail("after processing", rig.raw());
+	const double peak = peakOf(out, 16384);
+	MESSAGE("minitosis Distortion (Soft), input peak 3.0: output peak ", peak);
+	CHECK(peak <= 1.0);
+	CHECK(peak > 0.5);
+}
+
+TEST_CASE("tract multosis through the Plugin device: what it does with no transport and no MIDI") {
+	TRACT_SKIP_IF_NOT_BUILT();
+	TractRig rig("multosis", "com.mpd.multosis");
+	logParams("multosis", rig.params);
+	logLatencyTail("multosis", rig.raw());
+	std::vector<float> in;
+	std::vector<float> out;
+	runOnAudioThread(*rig.chain, 48, 512, in, out);
+	logLatencyTail("after processing", rig.raw());
+	for (const float v : out) {
+		REQUIRE(std::isfinite(v));
+	}
+	const size_t from = 8192;
+	const double ratio = energy(out.data() + from, out.size() - from) / energy(in.data() + from, in.size() - from);
+	MESSAGE("multosis, no transport, no MIDI: settled energy ratio out/in = ", ratio, ", output peak ", peakOf(out, from));
+	// THE SAME WITH A TEMPO-ONLY TRANSPORT (what `ClapGuest::setTempo` gives): not playing, 120 bpm.
+	std::string error;
+	std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(tractPath("multosis"), {}, error);
+	REQUIRE_MESSAGE(guest != nullptr, error);
+	REQUIRE(guest->activate(kRate, 512));
+	guest->setTempo(120.0);
+	(void)runSine(*guest, 0, 8192);
+	std::vector<float> src;
+	const std::vector<float> o = runSine(*guest, 8192, 16384, &src);
+	MESSAGE("multosis, tempo 120 and not playing: settled energy ratio out/in = ", energy(o.data(), o.size()) / energy(src.data(), src.size()));
+}
+
+TEST_CASE("tract pack: how long each plugin keeps sounding after the input stops (recorded, not asserted beyond finite)") {
+	TRACT_SKIP_IF_NOT_BUILT();
+	// ONE SECOND OF A 0.8 SINE, THEN SILENCE FOR UP TO 20 SECONDS: the last sample whose output is not exactly zero, or "still sounding".
+	// Each plugin at its defaults (minitosis with no effect selected is a pure passthrough, multosis runs its default grid).
+	for (const char* name : { "hd26", "lincoln", "nap", "tinylimit", "imagine", "minitosis", "multosis" }) {
+		std::string error;
+		std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(tractPath(name), {}, error);
+		REQUIRE_MESSAGE(guest != nullptr, error);
+		REQUIRE(guest->activate(kRate, 512));
+		(void)runSine(*guest, 0, 48000);
+		long lastNonZero = -1;
+		bool finite = true;
+		constexpr size_t kSilentBlocks = 20 * 48000 / 512;
+		for (size_t b = 0; b < kSilentBlocks; ++b) {
+			std::vector<float> l(512, 0.0f);
+			std::vector<float> r(512, 0.0f);
+			REQUIRE(guest->processStereo(l.data(), r.data(), 512));
+			for (size_t i = 0; i < 512; ++i) {
+				finite = finite && std::isfinite(l[i]) && std::isfinite(r[i]);
+				if (l[i] != 0.0f || r[i] != 0.0f) {
+					lastNonZero = static_cast<long>(b * 512 + i);
+				}
+			}
+		}
+		CHECK(finite);
+		std::ostringstream line;
+		line << name << ": after the input stops, ";
+		if (lastNonZero < 0) {
+			line << "the output is exactly zero from the first sample";
+		}
+		else if (lastNonZero >= static_cast<long>(kSilentBlocks * 512) - 512) {
+			line << "STILL SOUNDING at 20 s";
+		}
+		else {
+			line << "the last non-zero output sample is " << lastNonZero << " (" << static_cast<double>(lastNonZero) / kRate << " s)";
+		}
+		MESSAGE(line.str());
+	}
 }

@@ -1008,6 +1008,7 @@ endif()
 option(FEATHERS_BUILD_TOOLS "Build developer tools (guihost, bitwighost, cyclehost, macos-probe)" OFF)
 option(FEATHERS_EXAMPLE_GUEST "Build the example third-party CLAP guest (Diopser, Rust) for the hosting tests; needs cargo and the network" OFF)
 option(FEATHERS_EXAMPLE_GUEST_CONDUIT "Build the example third-party CLAP guest Conduit (C++, JUCE) for the hosting tests; needs the network, a few GB of disk and about 5 minutes" OFF)
+option(FEATHERS_EXAMPLE_GUEST_TRACT "Build seven plugins of the example third-party CLAP pack tract-plugin-pack (Rust, stable) for the hosting tests; needs cargo and the network" OFF)
 if(FEATHERS_BUILD_TOOLS AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 	# THE SAME SOURCE LIST AS windowed-probe: gui.cpp and plugin_window.cpp, the two editor files that
 	# read FEATHERS_GUI_VISAGE and so must be compiled by the consumer that sets it. editor_prefs.cpp

@@ -27,6 +27,7 @@
 #include "plugin/ui/plugin_offer.h"
 #include "plugin/ui/emitters_front.h"
 #include "plugin/ui/menu_anchor.h"
+#include "plugin/ui/retire_transients.h"
 #include "rack/device_browser.h"
 
 #include "plugin/ui/drop_gap.h"
@@ -1688,6 +1689,7 @@ bool RackEditor::syncLane(RackBridge& lane, std::vector<CardEntry>& cards, std::
 			// THE PARAMETER LIST IS NULL AND THAT IS A DECLARATION: a rack card's knobs are built
 			// through the `device::Modulatable` constructor, which deliberately does not register, so
 			// there is nothing of ours on `registry_`'s list to forget.
+			ui::closeTransientsUnder(*it->card);
 			ui::forgetFrameTree(it->card.get(), nullptr, nullptr, &mod.watchers());
 			removeChild(it->card.get());
 		}

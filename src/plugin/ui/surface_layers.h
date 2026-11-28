@@ -250,6 +250,8 @@ public:
 	/// card's expand mark does when its device's panel is already up. False, touching nothing, when
 	/// none is open, so the caller goes on to present one.
 	bool dismissPanelFor(DeviceInstanceId device, DeviceNest nest);
+	/// AND EVERY PANEL WHOSE DEVICE IS GONE (`ExpandedOverlay::dismissWhere`), asked of the same outermost layer.
+	size_t dismissWhere(const std::function<bool(DeviceInstanceId, DeviceNest)>& exists);
 	/// TAKE DOWN EVERY SPANNING SURFACE THIS HOST PRESENTED, each through the overlay's dismissal road.
 	/// The takeover is not touched.
 	void dismissPresented();

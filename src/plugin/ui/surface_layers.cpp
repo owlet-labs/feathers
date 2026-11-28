@@ -486,6 +486,13 @@ bool SurfaceLayers::dismissPanelFor(DeviceInstanceId device, DeviceNest nest) {
 	return overlay_->dismissPanelFor(device, nest);
 }
 
+size_t SurfaceLayers::dismissWhere(const std::function<bool(DeviceInstanceId, DeviceNest)>& exists) {
+	if (outer_ != nullptr) {
+		return outer_->dismissWhere(exists);
+	}
+	return overlay_->dismissWhere(exists);
+}
+
 SurfaceId SurfaceLayers::presentMounted(std::unique_ptr<MountedFrame> mounted, std::function<void()> onDismiss,
                                         const visage::Frame* opener) {
 	if (opener == nullptr) {

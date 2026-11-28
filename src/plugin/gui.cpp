@@ -854,6 +854,22 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 	/// THE HEARTBEAT'S PAYLOAD, which stays here because it is this editor's. `PluginWindow` owns the
 	/// timer and knows only that it must call something; what a beat DOES — the parameter diff, the
 	/// state channel, the accumulated report a case can ask about — is content.
+	void closeGonePanels() {
+		const auto exists = [this](DeviceInstanceId id, DeviceNest nest) {
+			if (!nest.top()) {
+				return true; // a chain nested in a device is its column's to judge
+			}
+			const DeviceInstanceId device = id & ~kSiteKeyBit;
+			return device == kNoInstance || bridge.descriptorOf(device) != nullptr;
+		};
+		if (surfaces != nullptr) {
+			(void)surfaces->dismissWhere(exists);
+		}
+		if (expandedWindow != nullptr && expandedWindow->open() && !exists(expandedWindow->shownDevice(), expandedWindow->shownNest())) {
+			expandedWindow->dismiss();
+		}
+	}
+
 	void tick() override {
 		const Gui::TickReport report = this->tickOnce();
 		driveReport.paramFrames += report.paramFrames;
@@ -1269,6 +1285,9 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 		if (modReadout != nullptr) {
 			(void)modReadout->advance();
 		}
+		// A DEVICE REMOVED WHILE ITS WINDOW IS OPEN (a card's menu, Delete, an undo, a load) TAKES THE WINDOW WITH IT, before the panels are ticked: nothing then draws or reads a device that is not there. Only this editor's
+		// own chain is judged here (a panel for a chain nested in a device is closed by the chain's column, as its cards go); a site's key is its holder's id with a bit set.
+		closeGonePanels();
 		if (surfaces != nullptr && surfaces->updateContent()) {
 			++report.deviceFrames;
 		}

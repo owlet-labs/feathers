@@ -23,6 +23,7 @@
 #include "plugin/ui/widget_registry.h"
 #include "plugin/bridge_device_host.h"
 #include "plugin/ui/menu_anchor.h"
+#include "plugin/ui/retire_transients.h"
 #include "plugin/device_registry.h"
 #include "plugin/ui/device_menu.h"
 #include "plugin/ui/param_knob.h"
@@ -2533,6 +2534,7 @@ bool ModPanel::ensureCard(size_t slot) {
 		// channel — it holds no `FrameWatchers*` and never did — and under the old two-argument
 		// signature it passed the MODULATION list into the slot `FxLane` used for the STATE one. The
 		// same argument meant two different lists at two call sites, and neither said so.
+		closeTransientsUnder(*cards_[slot]);
 		forgetFrameTree(cards_[slot].get(), &registry_, nullptr, &mod_.watchers());
 		removeChild(cards_[slot].get());
 		cards_[slot]->retired();

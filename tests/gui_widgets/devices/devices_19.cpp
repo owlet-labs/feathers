@@ -316,3 +316,30 @@ TEST_CASE("the Plugin card's bound knobs offer the shared control menu: expose t
 	CHECK(slotLine);
 	CHECK(unpin);
 }
+
+TEST_CASE("removing the hosted plugin's device closes the menu open on its bound knob and ends the lane's card for it") {
+	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, true);
+	if (!r) {
+		MESSAGE("the Plugin device is registered by diagnostic builds only");
+		return;
+	}
+	ui::PluginCard* card = r.d->card;
+	r.d->f.bridge.setDeviceControl(r.d->device, pl::kBoundControl, 2.0f);
+	ui::Knob* knob = card->knobForTest(0);
+	REQUIRE(knob != nullptr);
+	std::optional<visage::PopupMenu> menu = knob->contextMenu();
+	REQUIRE(menu.has_value());
+	REQUIRE(ui::showMenuAt(*menu, *knob, { 0.0f, 0.0f, knob->width(), knob->height() }));
+	REQUIRE(ui::menuOpenFor(*knob));
+	const size_t before = r.d->lane->deviceCount();
+	// THE LANE'S OWN REMOVAL ROAD (the card's menu, Delete): the card goes, and the menu with it, not left to pick on a device that is gone.
+	REQUIRE(r.d->lane->removeDeviceAtLane(r.d->slot));
+	CHECK(r.d->lane->deviceCount() == before - 1);
+	CHECK_FALSE(ui::menuOpenFor(*knob));
+	// NOTHING OF THE DEVICE IS READ AFTERWARDS: the lane lays out and the editor ticks over a chain that no longer holds it.
+	r.d->lane->resized();
+	for (int i = 0; i < 3; ++i) {
+		(void)r.d->f.gui.tickForTest();
+	}
+	CHECK(r.d->lane->cardAt(r.d->slot) == nullptr);
+}

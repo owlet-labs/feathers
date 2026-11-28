@@ -645,6 +645,9 @@ public:
 	/// the placement, size and fold are remembered and the panel reopens where it was left. Returns
 	/// false, touching nothing, when no panel is open for it; every other device's panel is left up.
 	bool dismissPanelFor(DeviceInstanceId device, DeviceNest nest);
+	/// **CLOSE EVERY PANEL WHOSE DEVICE IS GONE** — `exists` answers for a (device, chain): a device removed while its window is open (by its card's menu, a delete key, an undo, a patch load) leaves a window for something that
+	/// is not there. Closed through the one dismissal road, so the placement is remembered. Returns how many closed.
+	size_t dismissWhere(const std::function<bool(DeviceInstanceId, DeviceNest)>& exists);
 
 	/// TICK EVERY OPEN PANEL, and say whether any wants the screen. Both hosts carry this because an
 	/// `ExpandedView` lives in one or the other and never in both, and a road installed on only one

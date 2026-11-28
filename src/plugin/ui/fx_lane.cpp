@@ -21,6 +21,7 @@
 
 #include "plugin/ui/widget_registry.h"
 #include "plugin/ui/menu_anchor.h"
+#include "plugin/ui/retire_transients.h"
 #include "plugin/ui/fx_lane.h"
 
 #include "plugin/ui/card_factory.h"
@@ -503,6 +504,7 @@ void FxLane::ensureCard(size_t slot) {
 		// IT SURVIVED THREE NOTIFICATIONS FIRST, which is why it read as unrelated to the delete: a
 		// dangling read is undefined, not reliably fatal, so the crash landed on whichever gesture
 		// happened after the memory was reused rather than on the one that broke it.
+		closeTransientsUnder(*cards_[slot]); // its open menu and any text entry on it, before it leaves
 		forgetFrameTree(cards_[slot].get(), &registry_, watchers_,
 		                mod_ != nullptr ? &mod_->watchers() : nullptr);
 		removeChild(cards_[slot].get());

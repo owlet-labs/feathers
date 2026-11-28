@@ -769,6 +769,22 @@ bool ExpandedOverlay::dismissPanelFor(DeviceInstanceId device, DeviceNest nest) 
 	return false;
 }
 
+size_t ExpandedOverlay::dismissWhere(const std::function<bool(DeviceInstanceId, DeviceNest)>& exists) {
+	size_t closed = 0;
+	for (bool again = true; again;) {
+		again = false;
+		for (const auto& slot : slots_) {
+			if (!exists(slot->content->watchedDevice(), slot->content->nest())) {
+				dismissBy(*slot, Dismissal::Programmatic); // erases the entry: the walk starts again
+				++closed;
+				again = true;
+				break;
+			}
+		}
+	}
+	return closed;
+}
+
 void ExpandedOverlay::dismiss() {
 	while (!slots_.empty()) {
 		dismissBy(*slots_.back(), Dismissal::Programmatic);

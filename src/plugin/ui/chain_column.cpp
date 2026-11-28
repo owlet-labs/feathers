@@ -23,6 +23,7 @@
 #include "plugin/ui/device_rename.h"
 #include "plugin/ui/card_wheel_gate.h"
 #include "plugin/ui/menu_anchor.h"
+#include "plugin/ui/retire_transients.h"
 
 #include "plugin/device_registry.h"
 #include "plugin/ui/card_factory.h"
@@ -394,6 +395,7 @@ void ChainColumn::syncCards() {
 		}
 		if (it->card != nullptr) {
 			// FORGET IT BEFORE DESTROYING IT — see the destructor.
+			closeTransientsUnder(*it->card);
 			forgetFrameTree(it->card.get(), nullptr, nullptr, &mod_.watchers());
 			removeChild(it->card.get());
 		}

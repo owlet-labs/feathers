@@ -1794,3 +1794,66 @@ TEST_CASE("every card in the lane carries the lane's verbs where a hand can reac
 	}
 }
 
+
+TEST_CASE("removing a device whose expanded window is open closes that window and nothing of it is drawn or read afterwards") {
+	OwlttMeterFixture f;
+	f.gui.setPopoutWindowForTest(false);
+	ui::ExpandedOverlay* overlay = f.gui.expandedForTest();
+	REQUIRE(overlay != nullptr);
+	(void)f.gui.canvasForTest()->setCollapsed(true); // the window goes on the overlay
+	f.lane->onExpandDevice(OwlttMeterFixture::kSlot);
+	REQUIRE(overlay->open());
+	REQUIRE(f.lane->removeDeviceAtLane(OwlttMeterFixture::kSlot));
+	// THE EDITOR'S BEAT, a few times (what runs between a removal and the next hand): the panel is told its device is gone.
+	for (int i = 0; i < 3; ++i) {
+		(void)f.gui.tickForTest();
+	}
+	CHECK_FALSE(overlay->open());
+	// AND A PUBLISH FOR THE DEVICE THAT WENT, as the audio thread may still send for a block, reaches nothing and breaks nothing.
+	f.publish(0.5f);
+	(void)f.gui.tickForTest();
+	CHECK_FALSE(overlay->open());
+}
+
+TEST_CASE("removing a device closes the menu open on one of its controls and ends a text entry on another") {
+	FilterFixture f;
+	REQUIRE(f.lane->deviceCount() >= 1);
+	std::vector<ui::Knob*> knobs;
+	std::function<void(visage::Frame*)> walk = [&](visage::Frame* frame) {
+		if (auto* k = dynamic_cast<ui::Knob*>(frame)) {
+			if (k->width() > 0.0f) {
+				knobs.push_back(k);
+			}
+		}
+		for (visage::Frame* c : frame->children()) {
+			walk(c);
+		}
+	};
+	walk(f.card);
+	REQUIRE(knobs.size() >= 2);
+	// A KNOB'S CONTEXT MENU, OPEN (the host rows, which every knob offers).
+	ui::Knob* menuKnob = knobs[0];
+	std::optional<visage::PopupMenu> menu = menuKnob->contextMenu();
+	REQUIRE(menu.has_value());
+	REQUIRE(ui::showMenuAt(*menu, *menuKnob, { 0.0f, 0.0f, menuKnob->width(), menuKnob->height() }));
+	REQUIRE(ui::menuOpenFor(*menuKnob));
+	// AND A TEXT ENTRY OPEN ON ANOTHER: three clicks, as a hand opens one.
+	ui::Knob* typeKnob = knobs[1];
+	const float x = typeKnob->width() * 0.5f;
+	const float y = typeKnob->height() * 0.5f;
+	typeKnob->processMouseDown(at(x, y));
+	typeKnob->processMouseUp(at(x, y));
+	typeKnob->processMouseDown(doubleClickAt(x, y));
+	typeKnob->processMouseUp(at(x, y));
+	typeKnob->processMouseDown(tripleClickAt(x, y));
+	typeKnob->processMouseUp(at(x, y));
+	ui::TextField* field = typeKnob->typeInField();
+	REQUIRE(field != nullptr);
+	REQUIRE(field->editing());
+
+	// THE DEVICE GOES (the lane's own removal road): its card is retired, and with it what was open on it.
+	REQUIRE(f.lane->removeDeviceAtLane(0));
+	CHECK_FALSE(ui::menuOpenFor(*menuKnob));
+	CHECK_FALSE(field->editing());
+	CHECK_FALSE(ui::TextField::anyEditing()); // a lane's selection keys are not left standing down
+}

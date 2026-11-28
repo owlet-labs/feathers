@@ -104,6 +104,9 @@ public:
 	void dismiss();
 
 	[[nodiscard]] bool open() const noexcept { return content_ != nullptr; }
+	/// THE DEVICE AND CHAIN THE OPEN WINDOW SHOWS (none when closed), so a device that has gone can close its window.
+	[[nodiscard]] DeviceInstanceId shownDevice() const { return content_ != nullptr ? content_->watchedDevice() : kNoInstance; }
+	[[nodiscard]] DeviceNest shownNest() const { return content_ != nullptr ? content_->nest() : DeviceNest {}; }
 	/// IS THE OPEN WINDOW THIS DEVICE'S — matched on device and chain, as the overlay matches, so the
 	/// expand mark can close the window it opened rather than replace it with a twin.
 	[[nodiscard]] bool showsDevice(DeviceInstanceId device, DeviceNest nest) const {

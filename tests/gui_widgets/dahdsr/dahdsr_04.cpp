@@ -22,6 +22,7 @@
 // PIECE 4 OF 12 of the dahdsr suite: its cases in their original order, with the helpers only they use. See dahdsr_common.h.
 
 #include "dahdsr/dahdsr_common.h"
+#include "device/device_groups.h"
 
 TEST_CASE("the fx lane draws the CHAIN, not its one tenant") {
 	// WHAT THE LANE HELD BEFORE THIS: a bare `FilterCard*`, handed in from Gui::create, placed at one

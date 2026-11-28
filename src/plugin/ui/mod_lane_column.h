@@ -19,6 +19,7 @@
 
 #include "plugin/ui/chain_column.h"
 #include "plugin/ui/fx_lane.h" // FxLane::kWidth — the width a card is designed for
+#include "plugin/ui/tooltip.h"
 
 #include <functional>
 #include <memory>
@@ -36,7 +37,7 @@ namespace feathers::ui {
 ///
 /// **THE HANDLE IS COMPARED, NEVER DEREFERENCED FROM MEMORY** (`FxLaneRail::follow`'s rule): `surface` is the holder's answer this tick, and a changed
 /// answer drops the column before the instance behind it can have been replaced under it. Message thread.
-class ModLaneColumn final : public visage::Frame {
+class ModLaneColumn final : public visage::Frame, public TooltipSource {
 public:
 	struct Provider {
 		/// The holder's handle this tick (`DeviceHost::containerSurfaceOf`), or null.
@@ -70,6 +71,12 @@ public:
 	/// Press "+ Modulator", as a hand does: builds the lane. Returns false if it could not.
 	bool createForTest() { return create(); }
 	[[nodiscard]] visage::Bounds buttonBounds() const;
+
+	/// **THE DRAWN "+ Modulator" LINE SAYS WHAT PRESSING IT DOES** — it is an action (it builds the lane), not view state. Once the lane is built the
+	/// cards are the ChainColumn's own frames and answer for themselves, so this answers only over the line, and only while it is drawn.
+	[[nodiscard]] const char* tooltipAt(visage::Point local) const override;
+	/// It offers no device control: pressing it edits the chain's structure, not a control.
+	void offeredControls(std::vector<Offered>&) const override {}
 
 	void setPresentedOn(SurfaceLayers* host);
 	void setNest(DeviceNest nest);

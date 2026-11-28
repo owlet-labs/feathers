@@ -3340,7 +3340,14 @@ TEST_CASE("Rack modulator lane in the window: nothing is built until asked, it o
 	// BEFORE A LANE EXISTS THE MACROS PANE IS WHAT IT ALWAYS WAS; BUILT, IT IS AS WIDE AS A LANE'S CARDS NEED (a narrower column clips their controls).
 	const float macrosBefore = panel->macrosWidth();
 	CHECK(macrosBefore == doctest::Approx(ui::ParallelRackExpanded::kColumnWidth + 2.0f * ui::ParallelRackExpanded::kPad));
+	// THE DRAWN LINE IS AN ACTION AND SAYS SO ON HOVER; the heading beside it says nothing, and neither does anything once the lane is built.
+	const visage::Bounds btn = lane->buttonBounds();
+	const visage::Point overLine { btn.x() + btn.width() / 2.0f, btn.y() + btn.height() / 2.0f };
+	REQUIRE(lane->tooltipAt(overLine) != nullptr);
+	CHECK(std::string(lane->tooltipAt(overLine)).find("lane") != std::string::npos);
+	CHECK(lane->tooltipAt({ 1.0f, 1.0f }) == nullptr);
 	REQUIRE(lane->createForTest());
+	CHECK(lane->tooltipAt(overLine) == nullptr);
 	REQUIRE(rk->lane() != nullptr);
 	REQUIRE(lane->column() != nullptr);
 	CHECK(panel->macrosWidth() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth + 2.0f * ui::ParallelRackExpanded::kPad));

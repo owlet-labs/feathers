@@ -5959,6 +5959,55 @@ TEST_CASE("rack note out: an Arp in the rack plays its steps to the host on thei
 	h.checkBalanced();
 }
 
+namespace {
+
+/// THE ARP'S NOTES AS THE HOST HEARS THEM, at the top of the rack (`inChain` false) or inside a Chain device, for a chord that arrives at `arrive`.
+std::vector<Left> arpStepsHeard(bool inChain, uint32_t arrive) {
+	namespace ap = mod::arp;
+	Venue v(512);
+	if (inChain) {
+		rack::RackBridge& bridge = bridgeOf(v);
+		const DeviceInstanceId holder = bridge.addDevice(rack::kDeviceDescriptor.traits.tag);
+		REQUIRE(holder != kNoInstance);
+		v.settle();
+		visit(v.plugin);
+		rack::RackBridge* inner = rack::bridgeOf(bridge.containerSurfaceOf(holder));
+		REQUIRE(inner != nullptr);
+		REQUIRE(inner->addDevice(ap::kTraits.tag) != kNoInstance);
+	}
+	else {
+		REQUIRE(v.test()->add_device(v.plugin, ap::kTraits.tag) != 0);
+	}
+	v.settle();
+	NoteHost h { v };
+	h.at = 0;
+	NoteStream chord;
+	chord.note(CLAP_EVENT_NOTE_ON, 64, arrive, 1).note(CLAP_EVENT_NOTE_ON, 60, arrive, 2).note(CLAP_EVENT_NOTE_ON, 67, arrive, 3);
+	REQUIRE(h.block(&chord) == CLAP_PROCESS_CONTINUE);
+	while (h.at < 6000 * 6 + 1000) {
+		REQUIRE(h.block() == CLAP_PROCESS_CONTINUE);
+	}
+	return h.left;
+}
+
+} // namespace
+
+TEST_CASE("rack note out: an Arp inside a Chain plays its steps on the same samples as the Arp at the top, for a chord arriving at the block's start, mid-block and at its last frame") {
+	// THE PLUGIN'S BLOCK-GRANULAR NOTE ROAD (`setBlockNotes`, then the engine's block): measured here as the offset ERROR, in samples, of a
+	// device inside a Chain against the same device at the top of the rack. It is 0 for every arrival: the Chain asks the Arp at the host's own sample.
+	for (const uint32_t arrive : { 0u, 37u, 300u, 511u }) {
+		CAPTURE(arrive);
+		const std::vector<Left> top = arpStepsHeard(false, arrive);
+		const std::vector<Left> chain = arpStepsHeard(true, arrive);
+		size_t ons = 0;
+		for (const Left& e : top) {
+			ons += e.type == CLAP_EVENT_NOTE_ON ? 1u : 0u;
+		}
+		REQUIRE(ons >= 6);
+		CHECK(chain == top);
+	}
+}
+
 TEST_CASE("rack note out: no stuck notes — removing the Arp mid-note, a re-activate, a bypass and a transport stop "
           "each end what it had sounding") {
 	namespace ap = mod::arp;

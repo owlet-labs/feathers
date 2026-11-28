@@ -881,8 +881,10 @@ public:
 	void markEdited() noexcept { markStateDirty(); }
 	/// See `DeviceHost::perVoiceUnavailable` — what this rack's holder said in its gate.
 	const char* perVoiceUnavailable() const override { return perVoiceUnavailable_; }
-	/// A container's modulator lane's bridge says so (`setIsLane`), and its cards then hide the Poly switch: the lane has no voices.
-	bool perVoiceHidden() const override { return isLane_; }
+	/// A container's modulator lane's bridge says so (`setIsLane`), and its cards then hide the Poly switch UNLESS the lane runs per voice: a lane
+	/// whose holder passes voices through (a Chain where the host has them) offers it, one with none (a Rack's lane, a Chain inside a Rack, a Chain
+	/// outside a synth) does not, because there the switch would change nothing.
+	bool perVoiceHidden() const override { return isLane_ && !(engine_.voiceCount() > 0 && perVoiceUnavailable_ == nullptr); }
 	void setIsLane(bool lane) noexcept { isLane_ = lane; }
 	/// See `DeviceHost::bodyEdited`. A device this rack does not hold marks nothing.
 	void bodyEdited(DeviceInstanceId device) override {

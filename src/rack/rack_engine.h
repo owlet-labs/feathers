@@ -1200,6 +1200,13 @@ public:
 	/// voice past `voiceCount()` is ignored.
 	void setVoiceNote(size_t voice, int32_t noteId, int16_t channel, int16_t key) noexcept;
 	void clearVoiceNote(size_t voice) noexcept;
+	/// **A VOICE THE HOST HAS STOLEN AND IS FADING** (`ContainerOps::voiceNote` state 2): told to the containers this engine
+	/// seats only — its own per-voice cells are the host's to write or leave. AUDIO THREAD.
+	void freezeVoice(size_t voice) noexcept;
+	/// **THE PER-VOICE OUTPUTS OF THIS ENGINE'S OWN MODULATORS, written for every voice holding a note** (`setVoiceNote`) that
+	/// is not frozen: what a host that owns no voices of its own (a Chain's lane) does after its tick, as the Synth does for its
+	/// strip. A voice with no note contributes nothing and is skipped, as the Synth skips it. AUDIO THREAD.
+	void writePerVoiceOutputs() noexcept;
 
 	/// **WHICH INNER CHAIN THIS ENGINE IS, FOR THE SPIKE RECORDER'S PATHS (backlog SR)**: the name its holder gives it
 	/// ("post", "grain", "pre", "chain") and, for a container's numbered chains, which one (`-1`: none). A device it runs
@@ -1765,6 +1772,7 @@ private:
 	[[nodiscard]] static bool publishesFromVoices(const Slot& slot, const device::Descriptor& d) noexcept;
 	/// THE VOICE HOLDING A NOTE (`setVoiceNote`), matched as `resolveForNote` matches; `voices_` for none.
 	[[nodiscard]] size_t voiceHolding(int32_t noteId, int16_t channel, int16_t key) const noexcept;
+	void forwardVoiceNote(size_t voice, int32_t noteId, int16_t channel, int16_t key, int state) noexcept;
 	/// THE VOICE THAT TOOK A NOTE MOST RECENTLY, held or not — `PerNoteTable::newest`'s rule, the one every per-voice
 	/// modulator answers a destination with no voice by; `voices_` when no voice has held one.
 	[[nodiscard]] size_t newestVoice() const noexcept;
@@ -1873,6 +1881,7 @@ private:
 		int16_t channel = 0;
 		int16_t key = 0;
 		bool live = false;
+		bool frozen = false; ///< stolen and fading (`freezeVoice`): its per-voice values are not rewritten
 		/// WHEN THIS VOICE TOOK ITS NOTE, from `voiceNoteSerial_` — the newest is what a destination with no voice reads
 		/// of a device publishing from its voices (`newestVoice`). 0 for a voice that never held one.
 		uint64_t serial = 0;

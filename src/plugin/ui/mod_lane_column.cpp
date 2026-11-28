@@ -125,6 +125,13 @@ void ModLaneColumn::draw(visage::Canvas& canvas) {
 	canvas.text("+ Modulator", font(kKnobLabelSize), visage::Font::kCenter, add.x(), add.y(), add.width(), add.height());
 }
 
+const char* ModLaneColumn::tooltipAt(visage::Point local) const {
+	if (column_ != nullptr || !buttonBounds().contains(local)) {
+		return nullptr;
+	}
+	return "Add a modulator to this container's lane. An envelope, an LFO or another modulator (or a note effect) there moves the controls of the devices inside, and the lane is built the first time one is put in it.";
+}
+
 void ModLaneColumn::mouseDown(const visage::MouseEvent& e) {
 	if (column_ == nullptr && buttonBounds().contains(e.position) && create() && column_ != nullptr) {
 		column_->showAddMenu();

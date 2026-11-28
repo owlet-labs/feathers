@@ -143,6 +143,8 @@ public:
 	void setVoiceNote(size_t voice, int32_t noteId, int16_t channel, int16_t key) noexcept {
 		engine_.setVoiceNote(voice, noteId, channel, key);
 	}
+	/// A VOICE THE SYNTH HAS STOLEN AND IS FADING: the containers in the lane stop rewriting its per-voice values (`RackEngine::freezeVoice`).
+	void freezeVoice(size_t voice) noexcept { engine_.freezeVoice(voice); }
 	void clearVoiceNote(size_t voice) noexcept { engine_.clearVoiceNote(voice); }
 	/// THE SYNTH WRITES A PER-VOICE READING — it knows its voices and the note each holds; the engine
 	/// knows neither.

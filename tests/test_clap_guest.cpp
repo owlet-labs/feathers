@@ -71,6 +71,9 @@
 #include <thread>
 #include <X11/Xlib.h> // after the headers above: its macros (None, Status, Bool) collide with theirs
 #include <X11/keysym.h>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 // THE MACROS XLIB LEAVES BEHIND would rewrite this file's own names (`Status`, `None`, `Bool`, `True`, `False`): the types stay, the macros go.
 #undef Status
 #undef None
@@ -1302,11 +1305,37 @@ TEST_CASE("a plugin's timer and descriptor are registered with the outer host an
 
 namespace {
 
+/// ONE EDITOR CASE AT A TIME ON A DISPLAY. A case run per process in parallel (`run-cases.sh --jobs`) shares the display, every frame opens at the same place, and a
+/// pixel of a covered window reads back as 0. The turn is a lock file named after the display and the user, held until the case ends (or its process dies).
+struct DisplayTurn {
+	int fd = -1;
+	explicit DisplayTurn(const char* display) {
+		std::string name = "feathers-editor-turn-" + std::to_string(::getuid()) + "-";
+		for (const char* c = display; *c != '\0'; ++c) {
+			name += std::isalnum(static_cast<unsigned char>(*c)) != 0 ? *c : '_';
+		}
+		fd = ::open((std::filesystem::temp_directory_path() / name).c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+		while (fd >= 0 && ::flock(fd, LOCK_EX) != 0 && errno == EINTR) {
+		}
+	}
+	~DisplayTurn() {
+		if (fd >= 0) {
+			::close(fd);
+		}
+	}
+	DisplayTurn(const DisplayTurn&) = delete;
+	DisplayTurn& operator=(const DisplayTurn&) = delete;
+};
+
 /// THE TEST'S OWN X CONNECTION, to click and press keys in other windows, or null when there is no display (the cases then say so and stand aside:
 /// they run under the private display, `clap-guest-display`).
 struct XClient {
+	std::unique_ptr<DisplayTurn> turn; // taken before the first window, given back after the last (members outlive the rig declared after us)
 	Display* display = nullptr;
 	XClient() {
+		if (const char* name = std::getenv("DISPLAY"); name != nullptr) {
+			turn = std::make_unique<DisplayTurn>(name);
+		}
 		// A DISPLAY THAT IS NAMED BUT NOT YET ANSWERING is waited for; only a process with none named stands aside.
 		for (int i = 0; i < 100 && display == nullptr && std::getenv("DISPLAY") != nullptr; ++i) {
 			display = XOpenDisplay(nullptr);

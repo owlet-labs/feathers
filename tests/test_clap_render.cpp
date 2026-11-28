@@ -4916,6 +4916,10 @@ TEST_CASE("KO: editing one control of a lane device never puts another of its co
 			if (p.name == nullptr || p.derived) {
 				continue;
 			}
+			// A MACROS 8's `bound` switch makes its knobs the container's Macro parameters: not a control a one-by-one sweep can edit.
+			if (std::strcmp(p.key, "bound") == 0) {
+				continue;
+			}
 			size_t same = 0;
 			for (const feathers::device::ParamDesc& q : desc->params) {
 				same += q.name != nullptr && std::strcmp(q.name, p.name) == 0 ? 1 : 0;
@@ -4991,6 +4995,9 @@ TEST_CASE("KO: in a FULL lane, edits taken in turn across the devices never put 
 			for (const feathers::device::ParamDesc& p : desc->params) {
 				if (p.derived) {
 					continue; // a mirror the device writes itself (`ParamDesc::derived`)
+				}
+				if (p.key != nullptr && std::strcmp(p.key, "bound") == 0) {
+					continue; // a Macros 8's `bound` switch makes its knobs the container's Macro parameters: not a control this sweep can edit one-by-one
 				}
 				size_t same = 0;
 				for (const feathers::device::ParamDesc& q : desc->params) {

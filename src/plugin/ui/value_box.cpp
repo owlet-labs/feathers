@@ -19,6 +19,7 @@
  * in all copies or substantial portions of this file.
  */
 
+#include "plugin/ui/value_announce.h"
 #include "plugin/ui/value_box.h"
 
 #include "plugin/ui/menu_anchor.h"
@@ -792,6 +793,8 @@ void ValueBox::commit(double value) {
 	const double before = control_.value();
 	control_.setValue(value);
 	if (control_.value() != before) {
+		// THE VALUE POPUP, ONCE PER CHANGE, from the one place a drag, a typed number and a picked choice all pass.
+		announceFrom(*this, (label_.empty() ? std::string(control_.desc().name) : label_) + " " + control_.text());
 		redraw();
 		if (valueChanged_) {
 			valueChanged_();

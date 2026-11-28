@@ -15,6 +15,7 @@
  * <https://www.gnu.org/licenses/>.
  */
 
+#include "plugin/ui/value_announce.h"
 #include "plugin/ui/switch_chip.h"
 
 #include "device/device.h"
@@ -64,9 +65,16 @@ SwitchChip::SwitchChip(device::Modulatable& control, std::string label)
 			redraw();
 			return;
 		}
-		if (pressOverride_ && pressOverride_(e)) {
-			redraw();
-			return; // THE OWNER TOOK THE PRESS (`setPressOverride`)
+		if (pressOverride_) {
+			const double before = control_.value();
+			if (pressOverride_(e)) {
+				// THE OWNER TOOK THE PRESS (`setPressOverride`) and wrote the control its own way: what it now reads is still said.
+				if (control_.value() != before) {
+					announceFrom(*this, (label_.empty() ? std::string(control_.desc().name) : label_) + " " + control_.text());
+				}
+				redraw();
+				return;
+			}
 		}
 		if (behaviour_ == Behaviour::Momentary) {
 			press();
@@ -267,6 +275,7 @@ void SwitchChip::press() {
 	heldFrom_ = control_.value();
 	control_.beginGesture();
 	control_.setValue(control_.desc().max);
+	announceFrom(*this, (label_.empty() ? std::string(control_.desc().name) : label_) + " " + control_.text()); // the value popup, once per press
 	redraw();
 }
 
@@ -310,6 +319,7 @@ void SwitchChip::toggle() {
 	if (control_.value() == before) {
 		return; // the control refused it — say nothing rather than report an edit that did not happen
 	}
+	announceFrom(*this, (label_.empty() ? std::string(control_.desc().name) : label_) + " " + control_.text()); // the value popup, once per change
 	if (edited_) {
 		edited_(before, control_.value());
 	}

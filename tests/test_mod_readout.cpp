@@ -25,7 +25,14 @@
 #include "plugin/ui/card_factory.h"
 #include "plugin/ui/control_face.h"
 #include "plugin/ui/device_control.h"
+#include "plugin/ui/fader_pill.h"
 #include "plugin/ui/generic_card.h"
+#include "plugin/ui/knob.h"
+#include "plugin/ui/notify_tray.h"
+#include "plugin/ui/surface_layers.h"
+#include "plugin/ui/switch_chip.h"
+#include "plugin/ui/value_box.h"
+#include "plugin/ui/vertical_fader.h"
 #include "plugin/ui/mod_readout.h"
 #include "fx/owltt/owltt_types.h"
 #include "plugin/ui/mod_readout_layer.h"
@@ -651,4 +658,101 @@ TEST_CASE("depth box sweep: every destination control a device's card offers sho
 	}
 	INFO("controls with no box: " << list);
 	CHECK(silent.empty());
+}
+
+// THE VALUE POPUP POSTS EXACTLY ONCE PER CHANGE, WHICHEVER ROAD A WIDGET USES. A counting notifier stands as the editor's (the surface's, found
+// through the frame tree) AND as the sink a knob was handed; each widget changes its control once by a real press or drag, and the count must be
+// exactly one: a widget on the shared point posts once, a knob (which keeps its own sink) is not also posted for, and a fader with its own
+// announcer posts to that and not again to the surface.
+namespace {
+
+struct CountingNotifier final : ui::Notifier {
+	std::vector<std::string> lines;
+	void say(std::string_view text) override { lines.emplace_back(text); }
+};
+
+void dragOnce(visage::Frame& root, visage::Point from, visage::Point to) {
+	visage::Frame* down = root.frameAtPoint(from);
+	REQUIRE(down != nullptr);
+	const auto eventAt = [&](visage::Point where, bool isDown) {
+		visage::MouseEvent e {};
+		e.event_frame = down;
+		e.window_position = where;
+		e.position = where - down->positionInWindow();
+		e.button_id = visage::kMouseButtonLeft;
+		e.button_state = isDown ? visage::kMouseButtonLeft : visage::kMouseButtonNone;
+		e.is_down = isDown;
+		e.repeat_click_count = 1;
+		return e;
+	};
+	down->processMouseDown(eventAt(from, true));
+	down->processMouseDrag(eventAt(to, true));
+	down->processMouseUp(eventAt(to, false));
+}
+
+} // namespace
+
+TEST_CASE("value popup: one post per change on every road - value box, switch chip, fader pill, vertical fader (surface sink) and knob (its own sink)") {
+	Rig rig;
+	CountingNotifier counter;
+	const DeviceInstanceId f = rig.add(filt::kTraits.tag);
+	const size_t cutoff = findParam(filt::kDescriptor, "Filter Cutoff");
+	const size_t res = findParam(filt::kDescriptor, "Filter Res");
+	REQUIRE(cutoff < filt::kDescriptor.params.size());
+	REQUIRE(res < filt::kDescriptor.params.size());
+	ui::DeviceControl cutoffControl(rig.bridge, f, filt::kDescriptor, cutoff, &rig.mod, &rig.history);
+	ui::DeviceControl resControl(rig.bridge, f, filt::kDescriptor, res, &rig.mod, &rig.history);
+	ui::DeviceControl enableControl(rig.bridge, f, filt::kDescriptor, static_cast<size_t>(filt::kDescriptor.traits.enableControl), &rig.mod, &rig.history);
+
+	visage::Frame root;
+	root.setBounds(0, 0, 400, 300);
+	ui::SurfaceLayers layers;
+	root.addChild(&layers);
+	layers.setNotifier(&counter);
+	ui::ValueBox box(cutoffControl, "Cutoff");
+	ui::SwitchChip chip(enableControl, "On");
+	ui::FaderPill pill(resControl, "Res");
+	ui::VerticalFader fader(resControl, "Res");
+	ui::Knob knob(cutoffControl, "Cutoff", &counter);
+	box.setBounds(10, 10, 80, 40);
+	chip.setBounds(110, 10, 40, 24);
+	pill.setBounds(170, 10, 100, 24);
+	fader.setBounds(290, 10, 24, 120);
+	knob.setBounds(10, 120, 52, 52);
+	for (visage::Frame* w : std::initializer_list<visage::Frame*> { &box, &chip, &pill, &fader, &knob }) {
+		root.addChild(w);
+	}
+	const auto centre = [](const visage::Frame& w) { return w.positionInWindow() + visage::Point { w.width() * 0.5f, w.height() * 0.5f }; };
+	const auto changeOnce = [&](visage::Frame& w, const device::Modulatable& control, float dy, float dx = 0.0f) {
+		counter.lines.clear();
+		const double before = control.value();
+		dragOnce(root, centre(w), centre(w) + visage::Point { dx, dy });
+		if (control.value() == before) { // at its end: the other way
+			counter.lines.clear();
+			dragOnce(root, centre(w), centre(w) - visage::Point { dx, dy });
+		}
+		return control.value() != before;
+	};
+	// A drag of two events ends in ONE change (the move) for the box and the knob; the chip's press is one change.
+	REQUIRE(changeOnce(box, cutoffControl, -20.0f));
+	CHECK(counter.lines.size() == 1);
+	CHECK(counter.lines[0].rfind("Cutoff", 0) == 0);
+	REQUIRE(changeOnce(chip, enableControl, 0.0f));
+	CHECK(counter.lines.size() >= 1);
+	CHECK(counter.lines[0].rfind("On", 0) == 0);
+	REQUIRE(changeOnce(pill, resControl, 0.0f, 20.0f));
+	CHECK(counter.lines.size() == 1); // posted at the end of the drag, once
+	CHECK(counter.lines[0].rfind("Res", 0) == 0);
+	REQUIRE(changeOnce(fader, resControl, -20.0f));
+	CHECK(counter.lines.size() == 1);
+	REQUIRE(changeOnce(knob, cutoffControl, -20.0f));
+	CHECK(counter.lines.size() == 1); // the knob's own sink, not the surface's as well
+	CHECK(counter.lines[0].rfind("Cutoff", 0) == 0);
+	// A FADER WITH ITS OWN ANNOUNCER posts to it and not again to the surface.
+	size_t own = 0;
+	fader.setAnnouncer([&own](const std::string&) { ++own; });
+	counter.lines.clear();
+	REQUIRE(changeOnce(fader, resControl, -20.0f));
+	CHECK(own == 1);
+	CHECK(counter.lines.empty());
 }

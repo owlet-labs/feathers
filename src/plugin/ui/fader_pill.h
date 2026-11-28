@@ -21,6 +21,7 @@
 #include "plugin/ui/fine_adjust.h"
 #include "plugin/ui/frame_watchers.h"
 #include "plugin/ui/tooltip.h"
+#include "plugin/ui/value_announce.h"
 
 #include <functional>
 #include <string>
@@ -139,6 +140,9 @@ private:
 	void say(const std::string& line) const {
 		if (announce_) {
 			announce_(line);
+		}
+		else {
+			announceFrom(*this, line); // no sink of its own: the editor's, through the frame tree
 		}
 	}
 

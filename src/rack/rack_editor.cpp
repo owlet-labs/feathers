@@ -562,6 +562,7 @@ RackEditor::RackEditor(RackBridge& engine, ui::ModState& mod, ui::EditHistory& h
 	// that let the tray show through would be showing a message about a rack the player cannot see.
 	surfaces_ = std::make_unique<ui::SurfaceLayers>();
 	surfaces_->setAnchor(this); // a window this editor opens is OWNED by the window this editor sits in
+	surfaces_->setNotifier(notify_.get()); // the value popup's one sink, found through the frame tree (`announceFrom`)
 	surfaces_->setCanvas(canvas_.get());
 	// THE LAYERS FORGET THEIR CONTENT ON DISMISSAL — but only through the `ModState` they are given,
 	// and nothing had given the overlay one. The same dangling-watcher fault as the cards above, one

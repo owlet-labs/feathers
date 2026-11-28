@@ -60,6 +60,8 @@
 #include "plugin/chain_preset.h"
 #include "plugin/ui/knob.h"
 #include "plugin/ui/parallel_rack_card.h"
+#include "plugin/ui/switch_chip.h"
+#include "plugin/ui/value_box.h"
 #include "plugin/ui/parallel_rack_expanded.h"
 #include "rack/parallel_rack.h"
 #include "rack/chain_expanded.h"
@@ -7697,5 +7699,76 @@ TEST_CASE("value popup sweep: a real drag on every knob of every card the standa
 		list += s + "; ";
 	}
 	INFO("knobs whose drag said nothing: " << list);
+	CHECK(silent.empty());
+}
+
+// THE SAME FOR THE WIDGETS THAT WERE HANDED NO SINK AT ALL — value boxes and switch chips — which reach the editor's notifier through the frame
+// tree (`announceFrom`). Every drawn one in every registry device's card is changed by a real press or drag; where the value moved, the editor's
+// tray must read the widget's label and its control's text. The widget set is found by walking the cards, so a new card is swept unlisted.
+TEST_CASE("value popup sweep: a real change on every value box and switch chip of every card the standalone editor builds posts to the editor's notifier") {
+	size_t changed = 0;
+	std::vector<std::string> silent;
+	for (const device::Descriptor& d : kDevices) {
+		Fixture f;
+		f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+		const DeviceInstanceId id = f.add(d.traits.tag);
+		if (id == kNoInstance) {
+			continue;
+		}
+		f.editor.syncCards();
+		f.editor.resized();
+		ui::FxCard* card = f.editor.cardOfDeviceForTest(id);
+		if (card == nullptr) {
+			continue;
+		}
+		struct Found {
+			visage::Frame* frame;
+			const device::Modulatable* control;
+			std::string label;
+		};
+		std::vector<Found> found;
+		std::function<void(visage::Frame*)> walk = [&](visage::Frame* at) {
+			if (!at->isVisible()) {
+				return;
+			}
+			if (auto* box = dynamic_cast<ui::ValueBox*>(at); box != nullptr && box->width() > 0.0f) {
+				found.push_back({ box, &box->control(), box->label().empty() ? std::string(box->control().desc().name) : box->label() });
+			}
+			else if (auto* chip = dynamic_cast<ui::SwitchChip*>(at); chip != nullptr && chip->width() > 0.0f) {
+				found.push_back({ chip, &chip->control(), chip->label().empty() ? std::string(chip->control().desc().name) : chip->label() });
+			}
+			for (visage::Frame* child : at->children()) {
+				walk(child);
+			}
+		};
+		walk(card);
+		for (const Found& w : found) {
+			const visage::Point at = w.frame->positionInWindow() + visage::Point { w.frame->width() * 0.5f, w.frame->height() * 0.5f };
+			if (f.editor.frameAtPoint(at) != w.frame) {
+				continue;
+			}
+			auto& tray = static_cast<ui::NotifyTray&>(f.editor.notifier());
+			tray.say("");
+			const double before = w.control->value();
+			dragOnRoot(f.editor, at, at - visage::Point { 0.0f, 25.0f });
+			if (w.control->value() == before) {
+				dragOnRoot(f.editor, at, at + visage::Point { 0.0f, 25.0f });
+			}
+			if (w.control->value() == before) {
+				continue; // a control the hand could not move from where it stands (a gate, a locked state): nothing changed, nothing to say
+			}
+			++changed;
+			const std::string said = tray.text();
+			if (said.empty() || said.rfind(w.label, 0) != 0) {
+				silent.push_back(std::string(d.traits.name) + " / " + w.label + " [said: " + said + "]");
+			}
+		}
+	}
+	REQUIRE(changed > 50); // not vacuous
+	std::string list;
+	for (const std::string& s : silent) {
+		list += s + "; ";
+	}
+	INFO("widgets whose change said nothing: " << list);
 	CHECK(silent.empty());
 }

@@ -2148,6 +2148,7 @@ bool Gui::create(const char* api, bool isFloating) noexcept {
 		app->addChild(layers.get());
 		impl_->surfaces = std::move(layers);
 		impl_->surfaces->setCanvas(impl_->canvas.get());
+		impl_->surfaces->setNotifier(impl_->notify.get()); // the value popup's one sink, found through the frame tree (`announceFrom`)
 	}
 	// THE FX LANE'S CARDS THAT HOLD CARDS (the Rack's Tabs and Pads views) open their panels on the editor's layers.
 	impl_->fxLane->setPresentedOn(impl_->surfaces.get());

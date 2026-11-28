@@ -20,6 +20,8 @@
  */
 
 #include "plugin/ui/surface_layers.h"
+#include "plugin/ui/notify_tray.h"
+#include "plugin/ui/value_announce.h"
 
 #include "plugin/ui/expanded_canvas.h"
 #include "plugin/ui/fx_card.h"
@@ -267,6 +269,26 @@ EscapeStack* SurfaceLayers::escapeStackFor(const visage::Frame& frame) {
 		}
 	}
 	return nullptr;
+}
+
+Notifier* SurfaceLayers::notifierFor(const visage::Frame& frame) {
+	for (const visage::Frame* at = &frame; at != nullptr; at = at->parent()) {
+		if (auto* layers = dynamic_cast<SurfaceLayers*>(const_cast<visage::Frame*>(at)); layers != nullptr) {
+			return layers->notifier();
+		}
+		for (visage::Frame* child : at->children()) {
+			if (auto* layers = dynamic_cast<SurfaceLayers*>(child); layers != nullptr) {
+				return layers->notifier();
+			}
+		}
+	}
+	return nullptr;
+}
+
+void announceFrom(const visage::Frame& frame, std::string_view line) {
+	if (Notifier* notifier = SurfaceLayers::notifierFor(frame); notifier != nullptr) {
+		notifier->say(line);
+	}
 }
 
 void SurfaceLayers::panelWentDown(ExpandedOverlay::PanelId panel) {

@@ -167,6 +167,7 @@ private:
 	float contentHeight_ = 0.0f;
 };
 
+class Notifier;
 class SurfaceLayers final : public visage::Frame, public SurfaceHost {
 public:
 	SurfaceLayers();
@@ -203,6 +204,7 @@ public:
 	/// thing it names. The inner host then walks a freed frame in its own destructor. Knowing its
 	/// nested hosts is what lets an outer say "I am going" while its members are still intact.
 	void setOuterLayers(SurfaceLayers* outer);
+	/// (see `setNotifier`)
 	SurfaceLayers* outerLayers() const noexcept { return outer_; }
 	/// **THE FRAME THIS HOST'S PRESENTS COME FROM**, passed with each forwarded present so the outermost overlay can tell which window opened
 	/// the new one (`ExpandedOverlay::show`'s `opener`). The owner of this host (a frame), set once, and read only during a present.
@@ -222,6 +224,13 @@ public:
 	/// the road itself or beside it as a child of an ancestor (an editor root holds its layers as a child,
 	/// beside the frames they cover). Null for a frame in no editor, which then closes itself as it did.
 	static EscapeStack* escapeStackFor(const visage::Frame& frame);
+
+	/// **THE EDITOR'S NOTIFIER — THE ONE SINK A VALUE POPUP REACHES WITHOUT BEING HANDED ONE.** Set once by the editor that owns the tray; the
+	/// OUTERMOST host's when this one is nested, like the Esc stack. A widget finds it through the frame tree (`announceFrom`), so it needs
+	/// no per-card wiring and a nested host cannot drop it.
+	void setNotifier(Notifier* notifier) noexcept { notifier_ = notifier; }
+	[[nodiscard]] Notifier* notifier() const noexcept { return outer_ != nullptr && outer_->notifier() != nullptr ? outer_->notifier() : notifier_; }
+	[[nodiscard]] static Notifier* notifierFor(const visage::Frame& frame);
 
 	/// THE STATE AND MODULATION ROADS, handed on to the layer that mounts content.
 	void setStateWatchers(FrameWatchers* watchers);
@@ -319,6 +328,7 @@ private:
 	std::unique_ptr<ExpandedOverlay> overlay_;
 	ExpandedCanvas* canvas_ = nullptr;
 	SurfaceLayers* outer_ = nullptr;
+	Notifier* notifier_ = nullptr; ///< the editor's notifier (`setNotifier`)
 	const visage::Frame* anchor_ = nullptr;
 	FrameWatchers* watchers_ = nullptr;
 	ModState* mod_ = nullptr;

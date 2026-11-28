@@ -18,6 +18,7 @@
 #pragma once
 
 #include "device/modulatable.h"
+#include "plugin/ui/value_announce.h"
 #include "plugin/ui/frame_watchers.h"
 #include "plugin/ui/tooltip.h"
 
@@ -87,6 +88,10 @@ private:
 	[[nodiscard]] bool mappable(bool altDown) const { return !altDown && control_.display().routable; }
 	void refreshWatch();
 	void say(const std::string& line) const {
+		if (!announce_) {
+			announceFrom(*this, line); // no sink of its own: the editor's, through the frame tree
+			return;
+		}
 		if (announce_) {
 			announce_(line);
 		}

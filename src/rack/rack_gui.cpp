@@ -177,6 +177,8 @@ bool RackGui::create(const char* api, bool isFloating) noexcept {
 	// A DRUM'S WINDOW IS ITS DEVICE'S VIEW and nothing else: no chain, no canvas, no presets, no settings door.
 	if (drum_ || rack_) {
 		buildSettings(*app);
+		deviceTray_ = std::make_unique<ui::NotifyTray>();
+		deviceTray_->setIgnoresMouseEvents(true, false);
 		// THE LIBRA MARK, the Chain's door and the synth's logo, at the head's left in both device-rooted windows (Drum and Rack),
 		// opening the synth's Settings.
 		drumDoor_ = std::make_unique<ui::LibraDoor>();
@@ -287,8 +289,8 @@ void RackGui::buildDrumView() {
 	if (desc == nullptr) {
 		return;
 	}
-	// A DRUM'S AND A RACK'S WINDOW HAVE NO CHAIN EDITOR (`editor_` is null), so no notifier of its own: the view is then made with none, as it was.
-	drumView_ = ui::makeExpandedView(bridge_, nullptr, registry_, id, *desc, editor_ != nullptr ? &editor_->notifier() : nullptr);
+	// A DRUM'S AND A RACK'S WINDOW HAVE NO CHAIN EDITOR (`editor_` is null): the view says its values to the window's own tray (`deviceTray_`).
+	drumView_ = ui::makeExpandedView(bridge_, nullptr, registry_, id, *desc, editor_ != nullptr ? &editor_->notifier() : static_cast<ui::Notifier*>(deviceTray_.get()));
 	if (drumView_ == nullptr) {
 		return;
 	}
@@ -298,6 +300,10 @@ void RackGui::buildDrumView() {
 		drumView_->onMinimumSizeChanged([this] { window_.preferredSizeChanged(); });
 	}
 	app->addChild(drumView_.get());
+	if (deviceTray_ != nullptr) {
+		app->removeChild(deviceTray_.get()); // above the view it speaks for (it ignores the mouse)
+		app->addChild(deviceTray_.get());
+	}
 	if (rack_) {
 		// THE HEADER ROW: the Rack's Racks browser (prev/next, the bank), the view's own, seated right of the Libra door.
 		rackHeader_ = drumView_->titleAccessory();
@@ -327,6 +333,9 @@ void RackGui::layoutDeviceView() {
 		rackHeader_->setBounds(x, (head - rackHeader_->height()) * 0.5f, rackHeader_->width(), rackHeader_->height());
 	}
 	drumView_->setBounds(0, head, app->width(), std::max(0.0f, app->height() - head));
+	if (deviceTray_ != nullptr) {
+		deviceTray_->setBounds(0, 0, app->width(), app->height());
+	}
 	if (settings_ != nullptr) {
 		settings_->setBounds(0, 0, app->width(), app->height());
 	}

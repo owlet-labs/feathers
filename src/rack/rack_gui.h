@@ -29,6 +29,7 @@
 #include "plugin/ui/full_redraw.h"
 #include "plugin/ui/libra_door.h"
 #include "plugin/ui/escape_grab.h"
+#include "plugin/ui/notify_tray.h"
 #include "plugin/ui/escape_stack.h"
 #include "plugin/ui/mod_state.h"
 #include "plugin/ui/plugin_window.h"
@@ -89,6 +90,7 @@ public:
 	void setLane(class EngineLane* lane) noexcept { lane_ = lane; }
 	/// The drum's view, for a venue; null outside Drum mode and before the window.
 	ui::ExpandedView* drumViewForTest() noexcept { return drumView_.get(); }
+	ui::NotifyTray* deviceTrayForTest() noexcept { return deviceTray_.get(); }
 	/// WHAT THE EDITOR'S ADD MENU OFFERS (`RackEditor::offerFilter`), handed to each editor this builds — the Note Rack's narrowing.
 	std::function<bool(const device::Descriptor&)> offerFilter;
 	void destroy() noexcept;
@@ -262,6 +264,8 @@ private:
 	std::unique_ptr<ui::SettingsScreen> settings_;
 	/// The Drum window's Libra mark; null in the Chain, whose editor holds its own door.
 	std::unique_ptr<ui::LibraDoor> drumDoor_;
+	/// THE DEVICE-ROOTED WINDOWS' OWN SINK (Drum, Rack: no chain editor, so no editor tray): the value popup of the view's controls says here. Null in the Chain's window.
+	std::unique_ptr<ui::NotifyTray> deviceTray_;
 	void buildSettings(visage::ApplicationWindow& app);
 	/// Apply, persist and say a UI scale — the keys' road and the settings screen's, one place.
 	void setUiScale(double next);

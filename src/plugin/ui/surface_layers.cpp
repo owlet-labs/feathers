@@ -281,6 +281,13 @@ Notifier* SurfaceLayers::notifierFor(const visage::Frame& frame) {
 				return layers->notifier();
 			}
 		}
+		// A WINDOW WITH NO SURFACE HOST (the Drum's and the Rack's, which have no chain editor) seats its own tray beside its content: a tray among
+		// an ancestor's children is the sink, after the surface hosts of the same level (an editor's tray is its surface host's notifier anyway).
+		for (visage::Frame* child : at->children()) {
+			if (auto* tray = dynamic_cast<Notifier*>(child); tray != nullptr) {
+				return tray;
+			}
+		}
 	}
 	return nullptr;
 }

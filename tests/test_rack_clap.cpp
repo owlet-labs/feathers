@@ -7222,6 +7222,130 @@ TEST_CASE("alt pause: in the Rack plugin's window (no chain editor) a held Alt p
 	gui.destroy();
 }
 
+//------------------------------------------------------------------------------------------------//
+// THE VALUE POPUP IN THE WINDOWS WITH NO CHAIN EDITOR                                              //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+/// A REAL DRAG on whatever the root finds at `from`, as the editor's own sweep does: down, drag, up on the frame the press landed on.
+void dragThrough(visage::Frame& root, visage::Point from, visage::Point to) {
+	visage::Frame* down = root.frameAtPoint(from);
+	REQUIRE(down != nullptr);
+	const auto eventAt = [&](visage::Point where, bool isDown) {
+		visage::MouseEvent e {};
+		e.event_frame = down;
+		e.window_position = where;
+		e.position = where - down->positionInWindow();
+		e.button_id = visage::kMouseButtonLeft;
+		e.button_state = isDown ? visage::kMouseButtonLeft : visage::kMouseButtonNone;
+		e.is_down = isDown;
+		e.repeat_click_count = 1;
+		return e;
+	};
+	down->processMouseDown(eventAt(from, true));
+	down->processMouseDrag(eventAt(to, true));
+	down->processMouseUp(eventAt(to, false));
+}
+
+/// EVERY DRAWN CONTROL WIDGET OF THE VIEW (a knob, a value box, a switch chip, a fader pill: anything that offers its control through `ui::ControlFace`'s
+/// face road) dragged for real: where the drag moved the control, the window's own tray must say a line holding the control's text. Returns how many moved.
+size_t sweepWidgetsOf(rack::RackGui& gui) {
+	ui::ExpandedView* view = gui.drumViewForTest();
+	REQUIRE(view != nullptr);
+	ui::NotifyTray* tray = gui.deviceTrayForTest();
+	REQUIRE(tray != nullptr);
+	struct Found {
+		visage::Frame* frame;
+		const device::Modulatable* control;
+	};
+	std::vector<Found> found;
+	std::function<void(visage::Frame*)> walk = [&](visage::Frame* at) {
+		if (!at->isVisible()) {
+			return;
+		}
+		if (auto* face = dynamic_cast<ui::ControlFace*>(at); face != nullptr && at->width() > 0.0f) {
+			std::vector<ui::ControlFace::Offered> offered;
+			face->offeredControls(offered);
+			if (!offered.empty() && offered.front().control != nullptr && offered.front().road == ui::ControlFace::Road::Face) {
+				found.push_back({ at, offered.front().control });
+			}
+		}
+		for (visage::Frame* child : at->children()) {
+			walk(child);
+		}
+	};
+	walk(view);
+	visage::Frame& root = const_cast<visage::ApplicationWindow&>(*gui.appForTest());
+	size_t moved = 0;
+	std::string silent;
+	for (const Found& w : found) {
+		const visage::Point at = w.frame->positionInWindow() + visage::Point { w.frame->width() * 0.5f, w.frame->height() * 0.5f };
+		if (root.frameAtPoint(at) != w.frame) {
+			continue; // covered by something: not a drag on this widget
+		}
+		tray->say("");
+		const double before = w.control->value();
+		dragThrough(root, at, at - visage::Point { 0.0f, 25.0f });
+		if (w.control->value() == before) {
+			dragThrough(root, at, at + visage::Point { 0.0f, 25.0f }); // already at its top: drag it down
+		}
+		if (w.control->value() == before) {
+			continue; // a control the hand could not move from where it stands: nothing changed, nothing to say
+		}
+		const std::string name = w.control->desc().name;
+		if (name == "Trig") {
+			continue; // a NAMED GAP: the Drum's trigger pad is heard, not read; its press says nothing to the tray
+		}
+		++moved;
+		const std::string said = tray->text();
+		// THE TWO FOLDS SAY A LINE OF THEIR OWN ("Macros minimised"), not their value; every other control says its text.
+		const bool ownLine = name == "Rack Inspector Fold" || name == "Rack Macros Fold";
+		if (said.empty() || (!ownLine && said.find(w.control->text()) == std::string::npos)) {
+			silent += std::string(w.control->desc().name) + " [said: " + said + " vs " + w.control->text() + "]; ";
+		}
+	}
+	INFO("widgets whose change said nothing: " << silent);
+	CHECK(silent.empty());
+	// AND A WIDGET HANDED NO SINK finds the same tray through the frame tree.
+	tray->say("");
+	ui::announceFrom(*view, "reached");
+	CHECK(tray->text() == "reached");
+	return moved;
+}
+
+} // namespace
+
+TEST_CASE("value popup sweep: a real drag on every control widget of the Drum plugin's window says its name and value to the window's own tray") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	rack::RackEngine engine { rack::kRackAxes, hostCatalogue() };
+	rack::RackBridge bridge { engine };
+	REQUIRE(bridge.addDevice(fx::drumdevice::kTraits.tag) != kNoInstance);
+	bridge.drain();
+	rack::RackGui gui { bridge };
+	gui.setDrumMode(true);
+	REQUIRE(gui.create(CLAP_WINDOW_API_X11, false));
+	const size_t swept = sweepWidgetsOf(gui);
+	CHECK(swept >= 3); // not vacuous
+}
+
+TEST_CASE("value popup sweep: a real drag on every control widget of the Rack plugin's window says its name and value to the window's own tray") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	rack::RackEngine engine { rack::kRackAxes, hostCatalogue() };
+	rack::RackBridge bridge { engine };
+	REQUIRE(bridge.addDevice(rack::parallel::kTraits.tag) != kNoInstance);
+	bridge.drain();
+	rack::RackGui gui { bridge };
+	gui.setRackMode(true);
+	REQUIRE(gui.create(CLAP_WINDOW_API_X11, false));
+	const size_t swept = sweepWidgetsOf(gui);
+	CHECK(swept >= 3); // not vacuous
+}
+
 #if defined(__linux__) && defined(FEATHERS_HAVE_XTEST)
 
 #include "x_turn.h"

@@ -184,11 +184,11 @@ std::unique_ptr<PluginFrame> PluginFrame::create(uint64_t transientFor, const st
 
 } // namespace feathers::hosting
 
-#else
+#elif !defined(_WIN32) && !defined(__APPLE__)
 
 namespace feathers::hosting {
 
-// NO FRAME ON THIS PLATFORM YET: the device then offers no editor.
+// NO FRAME ON THIS PLATFORM: the device then offers no editor. (Windows: plugin_frame_win32.cpp. macOS: plugin_frame_cocoa.mm.)
 std::unique_ptr<PluginFrame> PluginFrame::create(uint64_t, const std::string&, uint32_t, uint32_t, double) { return nullptr; }
 
 } // namespace feathers::hosting

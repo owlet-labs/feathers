@@ -17,12 +17,29 @@
 
 #pragma once
 
+#include <filesystem>
 #include <string>
 
 // A LOADED SHARED LIBRARY, AND THE ONE FILE THAT KNOWS HOW THE PLATFORM LOADS ONE (`module.cpp`). Everything above
-// this asks for a path to be opened and a symbol by name; macOS bundles and Windows DLLs follow by editing that file alone.
+// this asks for a path to be opened and a symbol by name.
+//
+// PER PLATFORM (what \`open\` does; only the Linux row has been run):
+//   LINUX    dlopen(RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE).
+//   MACOS    a \`.clap\` is a BUNDLE (a directory): \`resolveModuleFile\` finds its executable (Contents/MacOS/<CFBundleExecutable>), which is dlopen'ed with the same flags. A plain file is opened as it is.
+//   WINDOWS  LoadLibraryExW on the UTF-16 path with LOAD_WITH_ALTERED_SEARCH_PATH, so a plugin's own DLLs beside it resolve.
+// A MODULE IS NEVER UNMAPPED on any of them (RTLD_NODELETE; no FreeLibrary): a plugin's library can leave pointers into itself in process-wide state.
 
 namespace feathers::hosting {
+
+/// **PATHS ARE UTF-8 STRINGS EVERYWHERE ABOVE THE FILESYSTEM** (the scan's identities, the cache, a body's display hint, `Module::open`): `std::filesystem::path::string()` is the ANSI code page on Windows, which breaks a
+/// path with a non-ASCII character in it (a user's name), so these two make the conversion explicit. On Linux and macOS they change no byte.
+[[nodiscard]] std::string utf8Of(const std::filesystem::path& p);
+[[nodiscard]] std::filesystem::path pathOfUtf8(const std::string& s);
+
+/// **THE FILE TO LOAD FOR A PLUGIN PATH.** A path that is a bundle directory (macOS's \`.clap\`) is its executable: \`Contents/MacOS/<CFBundleExecutable>\` from the bundle's \`Contents/Info.plist\` (an XML plist; a
+/// binary one, or a missing key, falls back to the bundle's own name without the extension, which is what plugin bundles are built with), or the empty string when the bundle holds no such file. Any other path comes back unchanged.
+/// Pure file reading: it runs, and is tested, on every platform.
+[[nodiscard]] std::string resolveModuleFile(const std::string& path);
 
 class Module {
 public:

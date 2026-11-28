@@ -80,7 +80,7 @@ namespace feathers::ui {
 	for (size_t j = 0; j < offer.blocked.size(); ++j) {
 		const hosting::BlockedFile& b = offer.blocked[j];
 		section.addOption(base + static_cast<int>(offer.plugins.size() + 1 + j),
-		                  "Retry " + std::filesystem::path(b.path).filename().string() + " (blocked: " + b.reason + ")");
+		                  "Retry " + hosting::utf8Of(hosting::pathOfUtf8(b.path).filename()) + " (blocked: " + b.reason + ")");
 	}
 	return section;
 }

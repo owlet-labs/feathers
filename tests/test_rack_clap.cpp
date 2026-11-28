@@ -25,6 +25,7 @@
 #include "plugin/ui/os_clipboard.h"
 #include "rack/fragment.h"
 #include <visage/app.h>
+#include <set>
 #include <thread>
 #include <atomic>
 #include <cstddef>
@@ -1692,27 +1693,69 @@ TEST_CASE("backlog GM/GP: SKLITTER's card in a real rack window has every visibl
 		}
 		CHECK(inLiveWindow);
 		CHECK(card->hiddenCount() == 0);
-		size_t visible = 0;
+		// **THE CARD IS ONE UNIT TALL IN THE RACK'S LANE AND ITS BODY SCROLLS** (`kCardUnitHeight`), and the outputs strip stands over its foot, so a
+		// control left half under the chips is not drawn until the scroll brings it in. WHAT IS PROVEN is reachability: every one of the eight
+		// controls is drawn inside the body at some scroll position, each drawn one actually DRAWN (a region with shapes), and none is ever under a chip.
+		std::set<const visage::Frame*> reached;
 		size_t undrawn = 0;
+		size_t underChip = 0;
 		const auto look = [&](visage::Frame* f) {
 			if (!effectivelyVisible(f) || f->width() <= 0.0f || f->height() <= 0.0f) {
 				return;
 			}
-			++visible;
 			if (f->region()->isEmpty()) {
 				++undrawn;
 			}
+			reached.insert(f);
 		};
-		for (const auto& knob : card->knobsForTest()) {
-			look(knob.get());
+		const auto sweep = [&] {
+			for (const auto& knob : card->knobsForTest()) {
+				look(knob.get());
+			}
+			for (const auto& box : card->boxesForTest()) {
+				look(box.get());
+			}
+			for (const auto& chip : card->chipsForTest()) {
+				look(chip.get());
+			}
+			// NO CONTROL UNDER A CHIP, at this position: the strip's chips as the lane places them, against every visible control.
+			const std::vector<visage::Bounds> chips = ui::outputChipBoundsFor(
+			    fx::sklitter::kDescriptor, card->ownFrame().outputs, card->outputLabels(), card->outputsShown());
+			const auto under = [&](const visage::Frame* f) {
+				if (!effectivelyVisible(f) || f->width() <= 0.0f) {
+					return;
+				}
+				for (const visage::Bounds& c : chips) {
+					if (c.width() > 0.0f && f->x() < c.right() - 0.5f && c.x() < f->x() + f->width() - 0.5f
+					    && f->y() < c.bottom() - 0.5f && c.y() < f->y() + f->height() - 0.5f) {
+						++underChip;
+					}
+				}
+			};
+			for (const auto& knob : card->knobsForTest()) {
+				under(knob.get());
+			}
+			for (const auto& box : card->boxesForTest()) {
+				under(box.get());
+			}
+			for (const auto& chip : card->chipsForTest()) {
+				under(chip.get());
+			}
+		};
+		sweep();
+		const float most = card->maxBodyScroll();
+		CHECK(most > 0.0f); // the card scrolls here (the bar is drawn when it does), so the wheel has something to move
+		for (const float at : { most * 0.5f, most }) {
+			card->scrollBodyTo(at);
+			for (int beat = 0; beat < 10; ++beat) {
+				gui.tick();
+				gui.processEvents();
+				std::this_thread::sleep_for(std::chrono::milliseconds(16));
+			}
+			sweep();
 		}
-		for (const auto& box : card->boxesForTest()) {
-			look(box.get());
-		}
-		for (const auto& chip : card->chipsForTest()) {
-			look(chip.get());
-		}
-		CHECK(visible == 8); // six until backlog KX put Freeze on the card's face, seven until MJ put Record Gate there
+		CHECK(reached.size() == 8); // six until backlog KX put Freeze on the card's face, seven until MJ put Record Gate there
+		CHECK(underChip == 0);
 		CHECK(undrawn == 0);
 		gui.destroy();
 		XDestroyWindow(display, container);

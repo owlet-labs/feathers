@@ -287,7 +287,8 @@ void RackGui::buildDrumView() {
 	if (desc == nullptr) {
 		return;
 	}
-	drumView_ = ui::makeExpandedView(bridge_, nullptr, registry_, id, *desc, &editor_->notifier());
+	// A DRUM'S AND A RACK'S WINDOW HAVE NO CHAIN EDITOR (`editor_` is null), so no notifier of its own: the view is then made with none, as it was.
+	drumView_ = ui::makeExpandedView(bridge_, nullptr, registry_, id, *desc, editor_ != nullptr ? &editor_->notifier() : nullptr);
 	if (drumView_ == nullptr) {
 		return;
 	}

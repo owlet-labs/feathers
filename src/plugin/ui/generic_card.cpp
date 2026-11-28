@@ -1049,10 +1049,19 @@ void GenericCard::hideRowsOutsideBody() {
 			continue;
 		}
 		const visage::Bounds b = row->bounds();
-		if (b.y() < body.y() - 0.5f || b.bottom() > body.bottom() + 0.5f) {
-			row->setVisible(false);
-			scrolledOut_[i] = 1;
+		if (b.y() >= body.y() - 0.5f && b.bottom() <= body.bottom() + 0.5f) {
+			continue; // wholly inside: drawn as placed
 		}
+		// **A ROW TALLER THAN THE BODY CAN NEVER BE WHOLLY INSIDE IT**, so "scrolled out" would be for ever with nothing to scroll to. Such a row is
+		// drawn while it overlaps the body, cut to the body (never under the head or the chips), and counts as drawn; off the body it is scrolled out.
+		if (b.height() > body.height() + 0.5f && b.y() < body.bottom() && b.bottom() > body.y()) {
+			const float top = std::max(b.y(), body.y());
+			const float bottom = std::min(b.bottom(), body.bottom());
+			row->setBounds(b.x(), top, b.width(), std::max(0.0f, bottom - top));
+			continue;
+		}
+		row->setVisible(false);
+		scrolledOut_[i] = 1;
 	}
 }
 

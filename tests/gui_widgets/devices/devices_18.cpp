@@ -2695,3 +2695,62 @@ TEST_CASE("a card's modulation output chips are whole, inside the card, pairwise
 		}
 	}
 }
+
+TEST_CASE("a card whose body is shorter than one row still draws that row, inside the body and clear of the chips, and every row stays reachable by the scroll") {
+	namespace sc = feathers::fx::sklitter;
+	ModFixture f;
+	auto* lane = findInTree<ui::FxLane>(f.root);
+	REQUIRE(lane != nullptr);
+	const size_t slot = f.bridge.addFxDevice(sc::kTraits.tag);
+	REQUIRE(slot < feathers::kMaxFxSlots);
+	lane->resized();
+	auto* card = dynamic_cast<ui::GenericCard*>(lane->cardAt(slot));
+	REQUIRE(card != nullptr);
+	card->setLaneAxis(ui::FxCard::LaneAxis::Horizontal);
+	const float width = card->laneExtent(ui::kCardUnitHeight);
+	// A BODY OF 30 PX: the head, the strip's rows, and that. A knob row is taller than this.
+	const float strip = card->outputStripHeightAt(width);
+	const float height = strip + 30.0f; // the head is the left spine in a horizontal chain, so it takes no height
+	(void)card->update();
+	card->setBounds(0.0f, 0.0f, width, height);
+	card->resized();
+	const visage::Bounds body = card->ownFrame().body;
+	REQUIRE(body.height() < 40.0f);
+	const std::vector<visage::Bounds> chips =
+	    ui::outputChipBoundsFor(sc::kDescriptor, card->ownFrame().outputs, card->outputLabels(), card->outputsShown());
+	const auto overlap = [](const visage::Bounds& a, const visage::Bounds& b) {
+		return a.x() < b.right() - 0.5f && b.x() < a.right() - 0.5f && a.y() < b.bottom() - 0.5f && b.y() < a.bottom() - 0.5f;
+	};
+	REQUIRE(card->scrollable());
+	std::set<const visage::Frame*> drawnAtSome;
+	size_t live = 0;
+	for (float at = 0.0f;; at += 6.0f) {
+		card->scrollBodyTo(at);
+		size_t visible = 0;
+		for (const visage::Frame* row : card->rowsForTest()) {
+			if (!row->isVisible()) {
+				continue;
+			}
+			++visible;
+			drawnAtSome.insert(row);
+			const visage::Bounds b = row->bounds();
+			// INSIDE THE BODY (cut to it), and so never under the head or a chip.
+			CHECK(b.y() >= body.y() - 0.5f);
+			CHECK(b.bottom() <= body.bottom() + 0.5f);
+			for (const visage::Bounds& chip : chips) {
+				CHECK_FALSE(overlap(b, chip));
+			}
+		}
+		if (at == 0.0f) {
+			live = visible + card->scrolledOutCount();
+			CHECK(live > 0);
+		}
+		// THE INVARIANT HOLDS AT EVERY SCROLL POSITION.
+		CHECK(visible + card->hiddenCount() + card->scrolledOutCount() == live);
+		if (at >= card->maxBodyScroll()) {
+			break;
+		}
+	}
+	// AND EVERY ROW WAS DRAWN AT SOME POSITION: none is for ever absent.
+	CHECK(drawnAtSome.size() == live);
+}

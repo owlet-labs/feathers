@@ -7195,7 +7195,7 @@ TEST_CASE("route list: in the Chain editor, a nested rack's macro armed as the r
 	CHECK(chain0.routeAmount(macro, dest) == 0.0f);
 }
 
-TEST_CASE("Chain modulator lane in its window: nothing is built until asked, it offers modulators only (a note effect has no road in a Chain), and a lane device armed there "
+TEST_CASE("Chain modulator lane in its window: nothing is built until asked, it offers modulators and note effects only (the Rack lane's rule, now that notes reach a Chain), and a lane device armed there "
           "reaches the chain's devices as the lane's source") {
 	namespace cmp = composite;
 	rack::registerChainExpandedView();
@@ -7257,16 +7257,19 @@ TEST_CASE("Chain modulator lane in its window: nothing is built until asked, it 
 	CHECK(column->width() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth));
 	CHECK(editor->macrosInnerWidth() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth));
 
-	// A CHAIN'S LANE OFFERS MODULATORS, NOT NOTE EFFECTS: the Chain has no note road, so an Arp there would be a dead card.
+	// A CHAIN'S LANE OFFERS MODULATORS AND NOTE EFFECTS, as a Rack's does: notes reach a Chain (its NoteOps), so an Arp there is a live card. Audio devices are still refused.
 	const std::vector<const device::Descriptor*> offered = column->column()->addable();
 	REQUIRE_FALSE(offered.empty());
+	bool arpOffered = false;
 	for (const device::Descriptor* d : offered) {
 		INFO("offered " << d->traits.tag);
 		CHECK(maySitInModRack(*d));
-		CHECK(isTaggedModulator(*d));
+		CHECK(belongsInModulationRack(*d));
+		arpOffered = arpOffered || device::sameTag(d->traits.tag, mod::arp::kTraits.tag);
 	}
-	CHECK(column->column()->addDevice(mod::arp::kTraits.tag) == kNoInstance);
+	CHECK(arpOffered);
 	CHECK(column->column()->addDevice(fx::owltt::kTraits.tag) == kNoInstance);
+	CHECK(column->column()->addDevice(fx::filter::kTraits.tag) == kNoInstance);
 	const DeviceInstanceId lfo = column->column()->addDevice(mod::lfo::kTraits.tag);
 	REQUIRE(lfo != kNoInstance);
 

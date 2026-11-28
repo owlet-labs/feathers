@@ -17,6 +17,8 @@
 
 #include "hosting/clap_guest.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <functional>
 #include <thread>
@@ -168,12 +170,20 @@ struct ClapHostExtensions {
 	}
 	static constexpr clap_host_gui kGui { resizeHintsChanged, requestResize, requestShow, requestHide, closed };
 
+	// latency: the plugin's report changed. CLAP lets it change only through a restart, so this is a request for one, which the host answers by deactivating and
+	// activating (and the device then asks the plugin again).
+	static void latencyChanged(const clap_host* h) { requestRestart(h); }
+	static constexpr clap_host_latency kLatency { latencyChanged };
+
 	static const void* extension(const clap_host* h, const char* id) {
 		if (std::strcmp(id, CLAP_EXT_THREAD_CHECK) == 0) {
 			return &kThreadCheck;
 		}
 		if (std::strcmp(id, CLAP_EXT_STATE) == 0) {
 			return &kState;
+		}
+		if (std::strcmp(id, CLAP_EXT_LATENCY) == 0) {
+			return &kLatency;
 		}
 		if (std::strcmp(id, CLAP_EXT_GUI) == 0) {
 			return &kGui;
@@ -276,6 +286,43 @@ bool ClapGuest::activate(double sampleRate, int maxFrames) {
 	const size_t n = static_cast<size_t>(maxFrames);
 	outL_.assign(n, 0.0f);
 	outR_.assign(n, 0.0f);
+	// THE PORTS THE PLUGIN DECLARES (CLAP's `audio-ports`). Port 0 is ours; any further input is given silence of its own channel count and any further output
+	// scratch to discard — all of it built here, so a block allocates nothing. A plugin with no extension has one stereo port each way.
+	const auto* ports = static_cast<const clap_plugin_audio_ports*>(plugin_->get_extension(plugin_, CLAP_EXT_AUDIO_PORTS));
+	const bool hasPorts = ports != nullptr && ports->count != nullptr && ports->get != nullptr;
+	const uint32_t inPorts = hasPorts ? std::max<uint32_t>(1, ports->count(plugin_, true)) : 1;
+	const uint32_t outPorts = hasPorts ? std::max<uint32_t>(1, ports->count(plugin_, false)) : 1;
+	const auto channelsOf = [&](uint32_t index, bool input) {
+		clap_audio_port_info info {};
+		return hasPorts && ports->get(plugin_, index, input, &info) ? std::clamp<uint32_t>(info.channel_count, 1, 2) : 2u;
+	};
+	inBuffers_.assign(inPorts, clap_audio_buffer {});
+	outBuffers_.assign(outPorts, clap_audio_buffer {});
+	inPtrs_.assign(static_cast<size_t>(inPorts) * 2, nullptr);
+	outPtrs_.assign(static_cast<size_t>(outPorts) * 2, nullptr);
+	silence_.clear();
+	discard_.clear();
+	silence_.reserve(static_cast<size_t>(inPorts) * 2);
+	discard_.reserve(static_cast<size_t>(outPorts) * 2);
+	port0In_ = channelsOf(0, true);
+	port0Out_ = channelsOf(0, false);
+	monoIn_.assign(port0In_ == 1 ? n : 0, 0.0f);
+	for (uint32_t i = 0; i < inPorts; ++i) {
+		inBuffers_[i].data32 = &inPtrs_[static_cast<size_t>(i) * 2];
+		inBuffers_[i].channel_count = i == 0 ? port0In_ : channelsOf(i, true);
+		for (uint32_t c = 0; i > 0 && c < inBuffers_[i].channel_count; ++c) {
+			silence_.emplace_back(n, 0.0f);
+			inPtrs_[static_cast<size_t>(i) * 2 + c] = silence_.back().data();
+		}
+	}
+	for (uint32_t i = 0; i < outPorts; ++i) {
+		outBuffers_[i].data32 = &outPtrs_[static_cast<size_t>(i) * 2];
+		outBuffers_[i].channel_count = i == 0 ? port0Out_ : channelsOf(i, false);
+		for (uint32_t c = 0; i > 0 && c < outBuffers_[i].channel_count; ++c) {
+			discard_.emplace_back(n, 0.0f);
+			outPtrs_[static_cast<size_t>(i) * 2 + c] = discard_.back().data();
+		}
+	}
 	if (!plugin_->activate(plugin_, sampleRate, 1, static_cast<uint32_t>(maxFrames))) {
 		return false;
 	}
@@ -311,25 +358,33 @@ bool ClapGuest::processStereo(float* left, float* right, int frames) {
 	if (frames > maxFrames_) {
 		return false;
 	}
-	float* inCh[2] = { left, right };
-	float* outCh[2] = { outL_.data(), outR_.data() };
-	clap_audio_buffer in {};
-	in.data32 = inCh;
-	in.channel_count = 2;
-	clap_audio_buffer out {};
-	out.data32 = outCh;
-	out.channel_count = 2;
+	// PORT 0 IS THE CALLER'S SIGNAL: stereo through, or a mono port fed the mix of both and answered to both. The other ports were built at `activate`.
+	if (port0In_ == 1) {
+		for (int i = 0; i < frames; ++i) {
+			monoIn_[static_cast<size_t>(i)] = 0.5f * (left[i] + right[i]);
+		}
+		inPtrs_[0] = monoIn_.data();
+		inPtrs_[1] = nullptr;
+	}
+	else {
+		inPtrs_[0] = left;
+		inPtrs_[1] = right;
+	}
+	outPtrs_[0] = outL_.data();
+	outPtrs_[1] = port0Out_ == 1 ? nullptr : outR_.data();
+	// THE TRANSPORT, every block (a plugin must never read one nobody wrote): what the host has, with the flags saying which parts it has.
+	buildTransport();
 	const clap_input_events inEvents { this, ClapEventLists::inSize, ClapEventLists::inAt };
 	const clap_output_events outEvents { this, ClapEventLists::outPush };
 	outCount_ = 0;
 	clap_process p {};
 	p.steady_time = -1;
 	p.frames_count = static_cast<uint32_t>(frames);
-	p.transport = nullptr;
-	p.audio_inputs = &in;
-	p.audio_inputs_count = 1;
-	p.audio_outputs = &out;
-	p.audio_outputs_count = 1;
+	p.transport = &transport_;
+	p.audio_inputs = inBuffers_.data();
+	p.audio_inputs_count = static_cast<uint32_t>(inBuffers_.size());
+	p.audio_outputs = outBuffers_.data();
+	p.audio_outputs_count = static_cast<uint32_t>(outBuffers_.size());
 	p.in_events = &inEvents;
 	p.out_events = &outEvents;
 	const clap_process_status status = plugin_->process(plugin_, &p);
@@ -340,7 +395,12 @@ bool ClapGuest::processStereo(float* left, float* right, int frames) {
 	}
 	// ONLY AN ANSWERED BLOCK REPLACES THE CALLER'S.
 	std::memcpy(left, outL_.data(), sizeof(float) * static_cast<size_t>(frames));
-	std::memcpy(right, outR_.data(), sizeof(float) * static_cast<size_t>(frames));
+	if (port0Out_ == 1) {
+		std::memcpy(right, outL_.data(), sizeof(float) * static_cast<size_t>(frames));
+	}
+	else {
+		std::memcpy(right, outR_.data(), sizeof(float) * static_cast<size_t>(frames));
+	}
 	return true;
 }
 
@@ -707,6 +767,64 @@ void ClapGuest::guiClose() {
 		}
 	}
 	guiOpen_ = false;
+}
+
+} // namespace feathers::hosting
+
+namespace feathers::hosting {
+
+void ClapGuest::buildTransport() noexcept {
+	const HostTransport& in = transportIn_;
+	clap_event_transport& t = transport_;
+	t = {};
+	t.header.size = sizeof(t);
+	t.header.time = 0;
+	t.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+	t.header.type = CLAP_EVENT_TRANSPORT;
+	t.header.flags = 0;
+	uint32_t flags = 0;
+	if (in.tempoBpm > 0.0) {
+		flags |= CLAP_TRANSPORT_HAS_TEMPO;
+		t.tempo = in.tempoBpm;
+	}
+	if (std::isfinite(in.songBeats)) {
+		flags |= CLAP_TRANSPORT_HAS_BEATS_TIMELINE;
+		t.song_pos_beats = static_cast<clap_beattime>(std::llround(in.songBeats * static_cast<double>(CLAP_BEATTIME_FACTOR)));
+	}
+	if (std::isfinite(in.songSeconds)) {
+		flags |= CLAP_TRANSPORT_HAS_SECONDS_TIMELINE;
+		t.song_pos_seconds = static_cast<clap_sectime>(std::llround(in.songSeconds * static_cast<double>(CLAP_SECTIME_FACTOR)));
+	}
+	if (in.signatureNumerator > 0 && in.signatureDenominator > 0) {
+		flags |= CLAP_TRANSPORT_HAS_TIME_SIGNATURE;
+		t.tsig_num = static_cast<uint16_t>(in.signatureNumerator);
+		t.tsig_denom = static_cast<uint16_t>(in.signatureDenominator);
+		// THE BAR THE SONG IS IN, when the beats are known: a bar is `num * 4 / den` quarter-note beats long.
+		if (std::isfinite(in.songBeats) && in.songBeats >= 0.0) {
+			const double barLength = static_cast<double>(in.signatureNumerator) * 4.0 / static_cast<double>(in.signatureDenominator);
+			const double bar = std::floor(in.songBeats / barLength);
+			t.bar_number = static_cast<int32_t>(bar);
+			t.bar_start = static_cast<clap_beattime>(std::llround(bar * barLength * static_cast<double>(CLAP_BEATTIME_FACTOR)));
+		}
+	}
+	if (in.playing) {
+		flags |= CLAP_TRANSPORT_IS_PLAYING;
+	}
+	if (in.recording) {
+		flags |= CLAP_TRANSPORT_IS_RECORDING;
+	}
+	if (in.looping) {
+		flags |= CLAP_TRANSPORT_IS_LOOP_ACTIVE;
+	}
+	t.flags = flags;
+}
+
+uint32_t ClapGuest::latencySamples() {
+	if (plugin_ == nullptr) {
+		return 0;
+	}
+	const auto* ext = static_cast<const clap_plugin_latency*>(plugin_->get_extension(plugin_, CLAP_EXT_LATENCY));
+	return ext != nullptr && ext->get != nullptr ? ext->get(plugin_) : 0u;
 }
 
 } // namespace feathers::hosting

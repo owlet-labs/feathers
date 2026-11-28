@@ -180,6 +180,9 @@ struct OpsPlugin {
 	std::array<int8_t, kBankSize> indicated {};
 	int mirroredMask = -1;
 	TouchRing ring;
+	/// THE HOST'S CLOCK for the block (`setTransportClock`, audio thread), handed to the plugin on every block; and the plugin's own latency, read after each activate.
+	device::TransportClock clock {};
+	std::atomic<uint32_t> latency { 0 };
 	// --- THE PLUGIN'S OWN EDITOR (message thread only). ---
 	/// The window the editor sits in, ours; null while no editor is open.
 	std::unique_ptr<hosting::PluginFrame> frame;
@@ -306,6 +309,7 @@ struct OpsPlugin {
 			hosted.reset();
 		}
 		guiKind = hosting::HostedPlugin::GuiKind::None;
+		latency.store(0, std::memory_order_release);
 		active = false;
 	}
 
@@ -319,6 +323,8 @@ struct OpsPlugin {
 			return;
 		}
 		active = true;
+		// THE PLUGIN'S OWN LATENCY, asked now that it is active (the only moment it may change), for the chain to compensate.
+		latency.store(hosted->latencySamples(), std::memory_order_release);
 		error.clear();
 	}
 
@@ -640,6 +646,17 @@ struct OpsPlugin {
 		refreshSnapshot();
 		sendBases();
 		sendMods();
+		// THE HOST'S TRANSPORT, every block: the clock the engine handed this piece, in the plugin's terms (a tempo the host has not given is 0, a position it has not given is NaN).
+		hosting::HostTransport t;
+		t.tempoBpm = clock.haveTempo() ? 60.0 / clock.secondsPerBeat : 0.0;
+		t.signatureNumerator = clock.timeSignatureNumerator;
+		t.signatureDenominator = clock.timeSignatureDenominator;
+		t.songBeats = clock.songPositionBeats;
+		t.songSeconds = clock.songPositionSeconds;
+		t.playing = clock.playing;
+		t.recording = clock.recording;
+		t.looping = clock.looping;
+		hosted->setTransport(t);
 		(void)hosted->processStereo(left, right, frames);
 		takeGuestEvents();
 	}
@@ -728,7 +745,9 @@ struct OpsPlugin {
 			why = "a plugin format this build cannot host (" + body.format + ")";
 		}
 		else if (!envPath.empty()) {
-			hosting::OpenResult r = hosting::openHostedPlugin(envPath, hasBody ? body.id : std::string {}, roads());
+			const char* idEnv = std::getenv(kIdVariable);
+			const std::string wanted = hasBody ? body.id : (idEnv != nullptr ? std::string(idEnv) : std::string {});
+			hosting::OpenResult r = hosting::openHostedPlugin(envPath, wanted, roads());
 			if (r.plugin != nullptr) {
 				hosted = std::move(r.plugin);
 			}
@@ -858,6 +877,7 @@ const device::AudioOps kAudioOps {
 		        s.resolved[i] = fields[i];
 	        }
         },
+    .setTransportClock = [](void* storage, const device::TransportClock& clock) { asPlugin(storage).clock = clock; },
     .processStereo =
         [](void* storage, float* left, float* right, int frames) {
 	        OpsPlugin& s = asPlugin(storage);
@@ -867,6 +887,7 @@ const device::AudioOps kAudioOps {
 	        }
         },
     .processMono = nullptr,
+    .latencySamples = [](const void* storage, const float*, size_t, double) -> uint32_t { return asPlugin(storage).latency.load(std::memory_order_acquire); },
     // TAKEN, NOT COPIED WHOLE: a host built against an older header offers a shorter table, and what it did not write is absent (`LeafServices::offers`).
     .setHost = [](void* storage, const device::LeafServices& services) { asPlugin(storage).services = device::LeafServices::taken(services); },
     .service = [](void* storage) { asPlugin(storage).service(); },

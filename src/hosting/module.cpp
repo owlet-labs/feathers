@@ -53,7 +53,15 @@ void* Module::symbol(const char* name) const noexcept {
 bool Module::open(const std::string& path, std::string& error) {
 	close();
 	// LOCAL AND NOW: the plugin's symbols stay out of ours, and a missing dependency fails here, not in the middle of a block.
-	handle_ = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+	// AND NEVER UNMAPPED: a plugin's library can leave pointers into itself in process-wide state (MEASURED with Conduit: after
+	// `dlclose` a later `std::cout <<` from the next load of it crashed, the stream's locale facets pointing into the unmapped image,
+	// and only when the next load landed at a different address). RTLD_NODELETE keeps the image mapped past `dlclose`, as hosts
+	// that reload plugins do; the cost is the file's pages staying resident.
+	int flags = RTLD_NOW | RTLD_LOCAL;
+#ifdef RTLD_NODELETE
+	flags |= RTLD_NODELETE;
+#endif
+	handle_ = dlopen(path.c_str(), flags);
 	if (handle_ == nullptr) {
 		const char* why = dlerror();
 		error = why != nullptr ? why : ("cannot open " + path);

@@ -19,6 +19,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -31,6 +32,19 @@
 // (the message thread, or a test's main thread); `processStereo` is the audio thread's and allocates nothing.
 
 namespace feathers::hosting {
+
+/// **THE HOST'S TRANSPORT AT THE START OF A BLOCK**, in the host's own terms, which a format turns into its own (CLAP's `clap_event_transport`). A value the host
+/// does not have is absent: tempo 0, a signature of 0/0, a position of NaN. Passed on every `processStereo` — a plugin must never read a transport nobody wrote.
+struct HostTransport {
+	double tempoBpm = 0.0;
+	uint32_t signatureNumerator = 0;
+	uint32_t signatureDenominator = 0;
+	double songBeats = std::numeric_limits<double>::quiet_NaN();
+	double songSeconds = std::numeric_limits<double>::quiet_NaN();
+	bool playing = false;
+	bool recording = false;
+	bool looping = false;
+};
 
 /// **WHAT THE DEVICE LENDS A HOSTED PLUGIN SO ITS REQUESTS TO ITS HOST HAVE SOMEWHERE TO GO** — the format-neutral form of the services a host gives a plugin
 /// (CLAP's `request_callback`, `request_restart`, `state.mark_dirty`, `timer-support`, `posix-fd-support`). Every entry is optional, and none is called
@@ -146,6 +160,11 @@ public:
 	/// A TIMER THE PLUGIN REGISTERED THROUGH `HostRoads::registerTimer` FIRED / A DESCRIPTOR IT WATCHES IS READY. MESSAGE THREAD.
 	virtual void onTimer(uint32_t timerId) = 0;
 	virtual void onFd(int fd, uint32_t flags) = 0;
+
+	/// THE TRANSPORT FOR THE NEXT `processStereo` (and every one after, until it is set again). AUDIO THREAD, no allocation.
+	virtual void setTransport(const HostTransport& transport) = 0;
+	/// THE LATENCY THE PLUGIN REPORTS, in samples (CLAP's `latency.get`). MESSAGE THREAD; read after `activate`, which is the only moment it may change.
+	[[nodiscard]] virtual uint32_t latencySamples() = 0;
 
 	/// ONE STEREO BLOCK, IN PLACE. True: `left` and `right` now hold the plugin's output. False: the plugin did not
 	/// produce output and BOTH BUFFERS ARE EXACTLY AS THEY ARRIVED, so a caller that ignores the answer passes the

@@ -20,6 +20,12 @@ if [ -n "${FEATHERS_TOOLCHAIN_DIR:-}" ]; then
 	export PATH="$FEATHERS_TOOLCHAIN_DIR/cmake/bin:$FEATHERS_TOOLCHAIN_DIR/ninja-build/bin:$PATH"
 fi
 export CC=gcc-14 CXX=g++-14
+# THE RUST TOOLCHAIN for the optional example guest (cmake/ExampleGuest.cmake, -DFEATHERS_EXAMPLE_GUEST=ON). It lives under
+# ~/.local, which the dev container mounts from the host, so it survives a container recreate; nothing is set when it is absent.
+if [ -x "$HOME/.local/cargo/bin/cargo" ]; then
+	export CARGO_HOME="$HOME/.local/cargo" RUSTUP_HOME="$HOME/.local/rustup"
+	case ":$PATH:" in *":$CARGO_HOME/bin:"*) ;; *) export PATH="$CARGO_HOME/bin:$PATH" ;; esac
+fi
 # ccache lives in ~/.local/bin (no root on this host; a static release binary). The top-level
 # CMakeLists.txt finds it on PATH and fronts the compiler with it -- a launcher, not a flag.
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac

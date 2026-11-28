@@ -2296,6 +2296,7 @@ private:
 		// anchors the slot. A host that offers no transport is not recording anything we can know of.
 		bridge_.setHostRecording(transport != nullptr && (transport->flags & CLAP_TRANSPORT_IS_RECORDING) != 0);
 		if (transport == nullptr) {
+			synth_.setTransportExtras(0, 0, false, false);
 			return;
 		}
 		// TEMPO FIRST AND UNCONDITIONALLY, because it is a different question from position. The
@@ -2304,6 +2305,10 @@ private:
 		// CLAP_TRANSPORT_IS_PLAYING. Reading it here means a stopped session — the commonest case a
 		// hand meets — still drives a musically-timed modulator at the right rate.
 		synth_.setTempo((transport->flags & CLAP_TRANSPORT_HAS_TEMPO) != 0 ? transport->tempo : 0.0);
+		// THE REST OF IT (signature, recording, loop) for a hosted plugin, read by the same clock.
+		synth_.setTransportExtras((transport->flags & CLAP_TRANSPORT_HAS_TIME_SIGNATURE) != 0 ? transport->tsig_num : 0,
+		                          (transport->flags & CLAP_TRANSPORT_HAS_TIME_SIGNATURE) != 0 ? transport->tsig_denom : 0,
+		                          (transport->flags & CLAP_TRANSPORT_IS_RECORDING) != 0, (transport->flags & CLAP_TRANSPORT_IS_LOOP_ACTIVE) != 0);
 
 		const bool playing = (transport->flags & CLAP_TRANSPORT_IS_PLAYING) != 0;
 

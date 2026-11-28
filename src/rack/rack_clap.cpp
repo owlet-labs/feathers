@@ -1034,6 +1034,13 @@ public:
 		// reports where it is stopped, and "stopped" is what tells a locked LFO to keep running
 		// instead of freezing on one position.
 		block.clock.playing = (tp.flags & CLAP_TRANSPORT_IS_PLAYING) != 0;
+		// THE SIGNATURE, RECORDING AND LOOP, for a hosted plugin: the same clock, the same rule.
+		if ((tp.flags & CLAP_TRANSPORT_HAS_TIME_SIGNATURE) != 0) {
+			block.clock.timeSignatureNumerator = tp.tsig_num;
+			block.clock.timeSignatureDenominator = tp.tsig_denom;
+		}
+		block.clock.recording = (tp.flags & CLAP_TRANSPORT_IS_RECORDING) != 0;
+		block.clock.looping = (tp.flags & CLAP_TRANSPORT_IS_LOOP_ACTIVE) != 0;
 		if ((tp.flags & CLAP_TRANSPORT_HAS_SECONDS_TIMELINE) != 0) {
 			block.clock.songPositionSeconds =
 			    device::onSample(static_cast<double>(tp.song_pos_seconds) / static_cast<double>(CLAP_SECTIME_FACTOR), sampleRate);

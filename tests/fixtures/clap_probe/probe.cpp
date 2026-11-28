@@ -17,6 +17,8 @@
 
 #include "probe_ext.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <atomic>
@@ -66,6 +68,7 @@ struct Probe {
 	uint32_t pendingCount = 0;
 	Pending pending[8] = {};
 	bool wantCallback = false;
+	uint32_t latency = 0;
 	ProbeGui gui {};
 	probe::Report report {};
 };
@@ -88,17 +91,38 @@ const clap_plugin_descriptor kDescriptor {
 	.features = kFeatures,
 };
 
+#ifdef FEATHERS_PROBE_SECOND_ID
+// A SECOND PLUGIN IN THE SAME FILE (the `clap_probe_pair` build), so a host's choice by id has something to choose between.
+const clap_plugin_descriptor kDescriptorSecond {
+	.clap_version = CLAP_VERSION_INIT,
+	.id = FEATHERS_PROBE_SECOND_ID,
+	.name = "Feathers Test Probe Second",
+	.vendor = "Owlet Records",
+	.url = "",
+	.manual_url = "",
+	.support_url = "",
+	.version = "1.0",
+	.description = "The second plugin of a two-plugin file",
+	.features = kFeatures,
+};
+#endif
+
 // --- audio ports: one stereo in, one stereo out ---
+#ifdef FEATHERS_PROBE_SECOND_ID
+// THE TWO-PLUGIN BUILD ALSO DECLARES A SIDECHAIN INPUT PORT, so a host's handling of an input the caller has no signal for is observable.
+uint32_t portCount(const clap_plugin*, bool) { return 2; } // a sidechain input and an auxiliary output
+#else
 uint32_t portCount(const clap_plugin*, bool) { return 1; }
+#endif
 bool portInfo(const clap_plugin*, uint32_t index, bool isInput, clap_audio_port_info* info) {
-	if (index != 0) {
+	if (index >= portCount(nullptr, isInput)) {
 		return false;
 	}
 	*info = {};
-	info->id = 0;
-	std::strncpy(info->name, isInput ? "in" : "out", sizeof(info->name) - 1);
+	info->id = index;
+	std::strncpy(info->name, isInput ? (index == 0 ? "in" : "sidechain") : (index == 0 ? "out" : "aux"), sizeof(info->name) - 1);
 	info->channel_count = 2;
-	info->flags = CLAP_AUDIO_PORT_IS_MAIN;
+	info->flags = index == 0 ? CLAP_AUDIO_PORT_IS_MAIN : 0;
 	info->port_type = CLAP_PORT_STEREO;
 	info->in_place_pair = CLAP_INVALID_ID;
 	return true;
@@ -491,12 +515,26 @@ uint32_t guiDestroyedTotal() { return 0; }
 void guiClose(const clap_plugin*) {}
 #endif
 
+// --- latency: what the plugin reports, changeable, with `latency.changed` to its host ---
+uint32_t latencyGet(const clap_plugin* p) { return self(p).latency; }
+const clap_plugin_latency kLatency { latencyGet };
+void setLatency(const clap_plugin* p, uint32_t samples) { self(p).latency = samples; }
+void changeLatency(const clap_plugin* p) {
+	Probe& s = self(p);
+	const auto* l = static_cast<const clap_host_latency*>(s.host->get_extension(s.host, CLAP_EXT_LATENCY));
+	if (l != nullptr) {
+		++s.report.latencyChanges;
+		l->changed(s.host);
+	}
+}
+
 // --- the test extension ---
 void reportOut(const clap_plugin* p, probe::Report* out) {
 	*out = self(p).report;
 	out->gain = self(p).gain;
 	out->mode = self(p).mode;
 	out->gainMod = self(p).gainMod;
+	out->latency = self(p).latency;
 	out->modeMod = self(p).modeMod;
 }
 void queuePending(Probe& s, uint16_t type, clap_id id, double value) {
@@ -518,7 +556,7 @@ void emitGesture(const clap_plugin* p, clap_id id, bool begin) {
 	queuePending(self(p), begin ? CLAP_EVENT_PARAM_GESTURE_BEGIN : CLAP_EVENT_PARAM_GESTURE_END, id, 0.0);
 }
 void setCounter(const clap_plugin* p, uint32_t value) { self(p).report.counter = value; }
-const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture, askCallbackInProcess, markDirtyNow, registerTimer, registerFd, guiWindowId, guiRequestResize, guiViolations, guiDestroyedTotal };
+const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture, askCallbackInProcess, markDirtyNow, registerTimer, registerFd, guiWindowId, guiRequestResize, guiViolations, guiDestroyedTotal, setLatency, changeLatency };
 
 // --- the plugin ---
 bool init(const clap_plugin* p) {
@@ -593,6 +631,57 @@ clap_process_status process(const clap_plugin* p, const clap_process* in) {
 		++s.report.logged;
 	}
 	++s.report.process;
+	s.report.lastInputPorts = in->audio_inputs_count;
+	// THE TRANSPORT THE HOST HANDED THIS BLOCK, by value (a null pointer is recorded as not seen).
+	if (in->transport != nullptr) {
+		const clap_event_transport& t = *in->transport;
+		s.report.transportSeen = true;
+		s.report.transportFlags = t.flags;
+		s.report.transportTempo = t.tempo;
+		s.report.lastTempo = t.tempo;
+		s.report.transportBeats = static_cast<double>(t.song_pos_beats) / static_cast<double>(CLAP_BEATTIME_FACTOR);
+		s.report.transportSeconds = static_cast<double>(t.song_pos_seconds) / static_cast<double>(CLAP_SECTIME_FACTOR);
+		s.report.sigNum = t.tsig_num;
+		s.report.sigDen = t.tsig_denom;
+		s.report.barStartBeats = static_cast<double>(t.bar_start) / static_cast<double>(CLAP_BEATTIME_FACTOR);
+		s.report.barNumber = static_cast<uint32_t>(t.bar_number);
+	}
+	else {
+		s.report.transportSeen = false;
+		s.report.lastTempo = -1.0;
+	}
+	if (in->audio_inputs_count > 1) {
+		// THE SIDECHAIN PORT'S PEAK, and its channel count: the host's extra input must be readable and silent.
+		const clap_audio_buffer& sc = in->audio_inputs[1];
+		s.report.sidechainChannels = sc.channel_count;
+		bool valid = sc.data32 != nullptr;
+		for (uint32_t c = 0; sc.data32 != nullptr && c < sc.channel_count; ++c) {
+			valid = valid && sc.data32[c] != nullptr;
+		}
+		s.report.sidechainValid = valid;
+		float peak = 0.0f;
+		for (uint32_t c = 0; sc.data32 != nullptr && c < sc.channel_count; ++c) {
+			for (uint32_t i = 0; sc.data32[c] != nullptr && i < in->frames_count; ++i) {
+				peak = std::max(peak, std::fabs(sc.data32[c][i]));
+			}
+		}
+		s.report.sidechainPeak = peak;
+	}
+	if (in->audio_outputs_count > 1) {
+		// THE AUXILIARY OUTPUT is written (ones) over the whole block: a host must have given it room.
+		const clap_audio_buffer& aux = in->audio_outputs[1];
+		s.report.auxOutputChannels = aux.channel_count;
+		bool auxOk = aux.data32 != nullptr;
+		for (uint32_t c = 0; aux.data32 != nullptr && c < aux.channel_count; ++c) {
+			auxOk = auxOk && aux.data32[c] != nullptr;
+		}
+		s.report.auxValid = auxOk;
+		for (uint32_t c = 0; aux.data32 != nullptr && c < aux.channel_count; ++c) {
+			for (uint32_t i = 0; aux.data32[c] != nullptr && i < in->frames_count; ++i) {
+				aux.data32[c][i] = 1.0f;
+			}
+		}
+	}
 	return CLAP_PROCESS_CONTINUE;
 }
 const void* extension(const clap_plugin*, const char* id) {
@@ -607,6 +696,9 @@ const void* extension(const clap_plugin*, const char* id) {
 		return &kGui;
 	}
 #endif
+	if (std::strcmp(id, CLAP_EXT_LATENCY) == 0) {
+		return &kLatency;
+	}
 	if (std::strcmp(id, CLAP_EXT_PARAM_INDICATION) == 0) {
 		return &kIndication;
 	}
@@ -626,15 +718,34 @@ const void* extension(const clap_plugin*, const char* id) {
 }
 
 // --- the factory and the entry ---
+#ifdef FEATHERS_PROBE_SECOND_ID
+uint32_t factoryCount(const clap_plugin_factory*) { return 2; }
+const clap_plugin_descriptor* factoryDescriptor(const clap_plugin_factory*, uint32_t index) {
+	return index == 0 ? &kDescriptor : index == 1 ? &kDescriptorSecond : nullptr;
+}
+#else
 uint32_t factoryCount(const clap_plugin_factory*) { return 1; }
 const clap_plugin_descriptor* factoryDescriptor(const clap_plugin_factory*, uint32_t index) { return index == 0 ? &kDescriptor : nullptr; }
+#endif
 const clap_plugin* factoryCreate(const clap_plugin_factory*, const clap_host* host, const char* id) {
-	if (id == nullptr || std::strcmp(id, probe::kPluginId) != 0) {
+	if (id == nullptr) {
+		return nullptr;
+	}
+	const clap_plugin_descriptor* chosen = nullptr;
+	if (std::strcmp(id, probe::kPluginId) == 0) {
+		chosen = &kDescriptor;
+	}
+#ifdef FEATHERS_PROBE_SECOND_ID
+	else if (std::strcmp(id, FEATHERS_PROBE_SECOND_ID) == 0) {
+		chosen = &kDescriptorSecond;
+	}
+#endif
+	if (chosen == nullptr) {
 		return nullptr;
 	}
 	auto* s = new Probe();
 	s->host = host;
-	s->plugin.desc = &kDescriptor;
+	s->plugin.desc = chosen;
 	s->plugin.plugin_data = s;
 	s->plugin.init = init;
 	s->plugin.destroy = destroy;

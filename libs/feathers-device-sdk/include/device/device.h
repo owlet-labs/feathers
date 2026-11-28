@@ -393,6 +393,13 @@ struct TransportClock {
 	/// falls back to a free-running counter while stopped — and the answer transfers unchanged.
 	bool playing = false;
 
+	/// **THE REST OF WHAT A HOST'S TRANSPORT SAYS** (a hosted plugin reads all of it): the time signature (0 when the host gave none) and whether it is recording or looping.
+	/// APPENDED after `playing`, so a clock built positionally keeps its meaning.
+	uint16_t timeSignatureNumerator = 0;
+	uint16_t timeSignatureDenominator = 0;
+	bool recording = false;
+	bool looping = false;
+
 	[[nodiscard]] bool havePositionSeconds() const noexcept {
 		return std::isfinite(songPositionSeconds);
 	}
@@ -420,7 +427,8 @@ struct TransportClock {
 		const auto samePosition = [](double x, double y) {
 			return (std::isnan(x) && std::isnan(y)) || x == y;
 		};
-		return a.secondsPerBeat == b.secondsPerBeat && a.playing == b.playing
+		return a.secondsPerBeat == b.secondsPerBeat && a.playing == b.playing && a.recording == b.recording && a.looping == b.looping
+		       && a.timeSignatureNumerator == b.timeSignatureNumerator && a.timeSignatureDenominator == b.timeSignatureDenominator
 		       && samePosition(a.songPositionSeconds, b.songPositionSeconds)
 		       && samePosition(a.songPositionBeats, b.songPositionBeats);
 	}

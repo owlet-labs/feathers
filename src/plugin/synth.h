@@ -472,6 +472,13 @@ public:
 	/// `bpm` <= 0 or non-finite means the host has not said. Absence as a value rather than as a
 	/// second boolean, the same choice `kNoSustain` makes.
 	void setTempo(double bpm) noexcept;
+	/// THE REST OF THE HOST'S TRANSPORT (time signature, recording, loop), carried into the clock a hosted plugin reads — see `device::TransportClock`. Audio thread.
+	void setTransportExtras(uint16_t signatureNumerator, uint16_t signatureDenominator, bool recording, bool looping) noexcept {
+		sigNumerator_ = signatureNumerator;
+		sigDenominator_ = signatureDenominator;
+		recording_ = recording;
+		looping_ = looping;
+	}
 
 	/// The clock the rack's modulators are ticked with — what the host said, or `unknown()`.
 	mod::TransportClock rackClock() const noexcept;
@@ -1666,6 +1673,10 @@ private:
 	bool transportPlaying_{false};
 	/// The host's tempo as of THIS BLOCK, or <= 0 when it has not said. Rewritten every block.
 	double tempoBpm_{0.0};
+	uint16_t sigNumerator_ = 0;
+	uint16_t sigDenominator_ = 0;
+	bool recording_ = false;
+	bool looping_ = false;
 	/// Advances on every rendered sample and is never re-anchored — what a stopped transport locks
 	/// to instead, so the oscillator keeps moving when the song is not.
 	double freeRunSamples_{0.0};

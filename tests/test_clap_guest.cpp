@@ -37,6 +37,7 @@
 #include <new>
 #include <cstdlib>
 #include <numbers>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -175,7 +176,32 @@ const device::Descriptor kRampDesc {
 };
 
 /// A CHAIN READY TO RUN holding the hosted Plugin device. The catalogue knows that one device, as it is in the build.
+/// A MODULATOR THAT PUBLISHES 1.0, always: a route's offset is then its amount times the destination's span, and nothing else.
+constexpr device::SourceDesc kConstSources[] = { { .key = "one", .name = "Test One" } };
+constexpr device::ModOps kConstOps {
+	.stateBytes = sizeof(Ramp),
+	.stateAlign = alignof(Ramp),
+	.construct = [](void* s) { new (s) Ramp {}; },
+	.destruct = [](void* s) { static_cast<Ramp*>(s)->~Ramp(); },
+	.prepare = [](void*, double) {},
+	.reset = [](void*) {},
+	.setFields = [](void*, const float*, size_t) {},
+	.blockSamples = 64,
+	.tick = [](void*, const device::ModTickContext&) {},
+	.outputAt = [](const void*, size_t) { return 1.0f; },
+	.playhead = nullptr,
+};
+const device::Descriptor kConstDesc {
+	.traits = { .tag = "TCNS", .name = "Test One", .hasCard = false, .hasExpanded = false, .perVoiceControl = -1 },
+	.params = {},
+	.outputs = kConstSources,
+	.mod = &kConstOps,
+};
+
 const device::Descriptor* findPlugin(void*, const char* tag) {
+	if (device::sameTag(tag, kConstDesc.traits.tag)) {
+		return &kConstDesc;
+	}
 	if (device::sameTag(tag, kRampDesc.traits.tag)) {
 		return &kRampDesc;
 	}
@@ -1550,4 +1576,798 @@ TEST_CASE("the body reads what it wrote and refuses what it cannot read whole") 
 	std::vector<uint8_t> other = bytes;
 	other[0] = 3;
 	CHECK_FALSE(fx::plugin::parseBody(other.data(), other.size(), &out));
+}
+
+//================================================================================================//
+// A PLUGIN THAT IS NOT OURS — Diopser (nih-plug), built by cmake/ExampleGuest.cmake               //
+//================================================================================================//
+
+// **WHAT DIOPSER'S OWN CONTRACT SAYS, and the only things asserted of it.** Diopser is a bank of all-pass filters (a
+// phase rotator): an all-pass filter passes every frequency at unit gain and only turns its phase, so for a steady sine
+// the output has the same energy as the input whatever the stage count, frequency or resonance. Its Filter Stages
+// parameter (an integer, 0..MAX_NUM_FILTERS) defaults to 0 in the plugin's source, so at the default there is no filter
+// at all and the output is the input. Nothing below is computed by our hosting code.
+
+namespace {
+
+#ifdef FEATHERS_EXAMPLE_GUEST_DIOPSER_PATH
+constexpr bool kHaveDiopser = true;
+const std::string kDiopserPath = FEATHERS_EXAMPLE_GUEST_DIOPSER_PATH;
+#else
+constexpr bool kHaveDiopser = false;
+const std::string kDiopserPath;
+#endif
+
+double energy(const float* x, size_t n) {
+	double e = 0.0;
+	for (size_t i = 0; i < n; ++i) {
+		e += static_cast<double>(x[i]) * static_cast<double>(x[i]);
+	}
+	return e;
+}
+
+struct DiopserParam {
+	clap_param_info info {};
+};
+
+std::vector<DiopserParam> diopserParams(const clap_plugin* plugin) {
+	std::vector<DiopserParam> all;
+	const auto* ext = static_cast<const clap_plugin_params*>(plugin->get_extension(plugin, CLAP_EXT_PARAMS));
+	REQUIRE(ext != nullptr);
+	const uint32_t n = ext->count(plugin);
+	for (uint32_t i = 0; i < n; ++i) {
+		DiopserParam p;
+		REQUIRE(ext->get_info(plugin, i, &p.info));
+		all.push_back(p);
+	}
+	return all;
+}
+
+/// ONE PARAMETER-VALUE EVENT, delivered through the plugin's own `params.flush` (the main-thread road for a plugin that is
+/// not processing), which is how a host sets a value before the first block.
+void flushValue(const clap_plugin* plugin, clap_id id, double value) {
+	const auto* ext = static_cast<const clap_plugin_params*>(plugin->get_extension(plugin, CLAP_EXT_PARAMS));
+	REQUIRE(ext != nullptr);
+	clap_event_param_value ev {};
+	ev.header.size = sizeof(ev);
+	ev.header.time = 0;
+	ev.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+	ev.header.type = CLAP_EVENT_PARAM_VALUE;
+	ev.header.flags = 0;
+	ev.param_id = id;
+	ev.cookie = nullptr;
+	ev.note_id = -1;
+	ev.port_index = -1;
+	ev.channel = -1;
+	ev.key = -1;
+	ev.value = value;
+	clap_input_events in {};
+	in.ctx = &ev;
+	in.size = [](const clap_input_events*) -> uint32_t { return 1; };
+	in.get = [](const clap_input_events* list, uint32_t) -> const clap_event_header_t* {
+		return &static_cast<const clap_event_param_value*>(list->ctx)->header;
+	};
+	clap_output_events out {};
+	out.ctx = nullptr;
+	out.try_push = [](const clap_output_events*, const clap_event_header_t*) -> bool { return true; };
+	ext->flush(plugin, &in, &out);
+}
+
+} // namespace
+
+TEST_CASE("Diopser through the Plugin device: finite, audible, and its energy is the input's at the default stage count") {
+	if (!kHaveDiopser) {
+		MESSAGE("SKIPPED: the example guest was not built (configure with -DFEATHERS_EXAMPLE_GUEST=ON and a Rust nightly)");
+		return;
+	}
+	setGuestPath(kDiopserPath);
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.prepare(kRate, 4096);
+	chain.adopt(kPluginCatalogue);
+	const size_t lane = seatPlugin(chain);
+	const fx::plugin::Status status = fx::plugin::statusForTest(storageIn(chain, lane));
+	REQUIRE_MESSAGE(status.active, status.error);
+
+	std::vector<float> in;
+	std::vector<float> out;
+	runOnAudioThread(chain, 16, 512, in, out);
+	REQUIRE(in.size() == 16 * 512);
+	REQUIRE(out.size() == in.size());
+	for (const float v : out) {
+		REQUIRE(std::isfinite(v));
+	}
+	const double eIn = energy(in.data(), in.size());
+	const double eOut = energy(out.data(), out.size());
+	// NOT SILENT: the sine is 0.8 peak, so its energy is about 0.32 per sample.
+	CHECK(eOut > 0.1 * eIn);
+	// AN ALL-PASS BANK KEEPS ENERGY (and at the default of zero stages there is no filter): the ratio is 1.
+	CAPTURE(eOut / eIn);
+	MESSAGE("default stages: output/input energy ratio ", eOut / eIn);
+	CHECK(std::fabs(eOut / eIn - 1.0) < 1e-3);
+}
+
+TEST_CASE("Diopser with its filter stages raised turns the phase and keeps the energy") {
+	if (!kHaveDiopser) {
+		MESSAGE("SKIPPED: the example guest was not built (configure with -DFEATHERS_EXAMPLE_GUEST=ON and a Rust nightly)");
+		return;
+	}
+	std::string error;
+	std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(kDiopserPath, {}, {}, error);
+	REQUIRE_MESSAGE(guest != nullptr, error);
+	const std::vector<DiopserParam> params = diopserParams(guest->raw());
+
+	// THE PARAMETER SET, as the plugin declares it: how many, and which can be modulated (the host-side modulation road
+	// a later milestone would offer). Recorded in the log so a change in a new Diopser shows.
+	size_t modulatable = 0;
+	clap_id stages = CLAP_INVALID_ID;
+	for (const DiopserParam& p : params) {
+		const bool mod = (p.info.flags & CLAP_PARAM_IS_MODULATABLE) != 0;
+		modulatable += mod ? 1 : 0;
+		MESSAGE("param ", p.info.id, " '", p.info.name, "' default ", p.info.default_value, " range ", p.info.min_value, "..",
+			p.info.max_value, " stepped ", ((p.info.flags & CLAP_PARAM_IS_STEPPED) != 0), " modulatable ", mod);
+		if (std::string(p.info.name) == "Filter Stages") {
+			stages = p.info.id;
+			CHECK(p.info.default_value == 0.0);
+			CHECK((p.info.flags & CLAP_PARAM_IS_STEPPED) != 0);
+		}
+	}
+	MESSAGE("Diopser declares ", params.size(), " parameters, ", modulatable, " flagged modulatable");
+	REQUIRE(stages != CLAP_INVALID_ID);
+
+	REQUIRE(guest->activate(kRate, 512));
+	constexpr double kStages = 24.0;
+	flushValue(guest->raw(), stages, kStages);
+
+	// A 3200 Hz sine is exactly 15 samples a period at 48 kHz, so a window of whole periods has no edge term. (MEASURED:
+	// with the plugin's default frequency, spread and resonance the stages turn 3.2 kHz far more than 200 or 480 Hz.)
+	constexpr size_t kPeriod = 15;
+	constexpr size_t kBlock = 480;
+	constexpr size_t kBlocks = 240;
+	std::vector<float> in;
+	std::vector<float> out;
+	for (size_t b = 0; b < kBlocks; ++b) {
+		std::vector<float> l(kBlock);
+		for (size_t i = 0; i < kBlock; ++i) {
+			const size_t n = b * kBlock + i;
+			l[i] = static_cast<float>(0.5 * std::sin(2.0 * std::numbers::pi * static_cast<double>(n % kPeriod) / static_cast<double>(kPeriod)));
+		}
+		in.insert(in.end(), l.begin(), l.end());
+		std::vector<float> r = l;
+		REQUIRE(guest->processStereo(l.data(), r.data(), static_cast<int>(kBlock)));
+		out.insert(out.end(), l.begin(), l.end());
+	}
+	for (const float v : out) {
+		REQUIRE(std::isfinite(v));
+	}
+	// THE SETTLED HALF (the filters ring in from rest): energy ratio, and how far the waveform moved.
+	const size_t from = in.size() / 2;
+	const size_t n = in.size() - from;
+	const double ratio = energy(out.data() + from, n) / energy(in.data() + from, n);
+	double diff = 0.0;
+	for (size_t i = from; i < in.size(); ++i) {
+		const double d = static_cast<double>(out[i]) - static_cast<double>(in[i]);
+		diff += d * d;
+	}
+	CAPTURE(ratio);
+	MESSAGE("24 stages, 3.2 kHz: settled energy ratio ", ratio, ", waveform difference / input energy ", diff / energy(in.data() + from, n));
+	CAPTURE(diff / energy(in.data() + from, n));
+	CHECK(std::fabs(ratio - 1.0) < 1e-2);
+	// NON-VACUOUS: the stage count took, because the waveform is not the input (24 stages rotate 3.2 kHz by a lot).
+	CHECK(diff > 0.1 * energy(in.data() + from, n));
+}
+
+//================================================================================================//
+// A FILE THAT HOLDS SEVERAL PLUGINS — the environment's id picks one                              //
+//================================================================================================//
+
+namespace {
+
+/// SETS FEATHERS_GUEST_ID FOR ITS SCOPE and clears it after, so no later case sees it.
+struct GuestIdScope {
+	explicit GuestIdScope(const char* id) {
+#if defined(_WIN32)
+		_putenv_s(fx::plugin::kIdVariable, id);
+#else
+		if (*id == '\0') {
+			unsetenv(fx::plugin::kIdVariable);
+		}
+		else {
+			setenv(fx::plugin::kIdVariable, id, 1);
+		}
+#endif
+	}
+	~GuestIdScope() {
+#if defined(_WIN32)
+		_putenv_s(fx::plugin::kIdVariable, "");
+#else
+		unsetenv(fx::plugin::kIdVariable);
+#endif
+	}
+};
+
+/// THE ID OF THE PLUGIN THE DEVICE ENDED UP HOLDING, as the PLUGIN's own descriptor says it (not what the host recorded).
+std::string idOfHeld(rack::InnerChain& chain, size_t lane) {
+	const clap_plugin* p = rawIn(chain, lane);
+	return p->desc != nullptr && p->desc->id != nullptr ? p->desc->id : "";
+}
+
+} // namespace
+
+TEST_CASE("FEATHERS_GUEST_ID picks the plugin of a two-plugin file; unset takes the first; an unknown id leaves the device dry with a reason") {
+	setGuestPath(FEATHERS_CLAP_PAIR_PATH);
+	{
+		GuestIdScope none("");
+		rack::InnerChain chain { rack::kRackAxes };
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		const size_t lane = seatPlugin(chain);
+		REQUIRE(fx::plugin::statusForTest(storageIn(chain, lane)).active);
+		CHECK(idOfHeld(chain, lane) == probe::kPluginId);
+	}
+	{
+		GuestIdScope second("test.feathers.probe.second");
+		rack::InnerChain chain { rack::kRackAxes };
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		const size_t lane = seatPlugin(chain);
+		REQUIRE(fx::plugin::statusForTest(storageIn(chain, lane)).active);
+		CHECK(idOfHeld(chain, lane) == "test.feathers.probe.second");
+		// AND IT PROCESSES: the second plugin is the same gain.
+		std::vector<float> in;
+		std::vector<float> out;
+		runOnAudioThread(chain, 1, 128, in, out);
+		CHECK(std::fabs(out[30] - static_cast<float>(probe::kGainDefault) * in[30]) < 1e-6f);
+	}
+	{
+		GuestIdScope unknown("test.feathers.nothing.here");
+		rack::InnerChain chain { rack::kRackAxes };
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		const size_t lane = seatPlugin(chain);
+		const fx::plugin::Status status = fx::plugin::statusForTest(storageIn(chain, lane));
+		CHECK(!status.active);
+		CHECK(status.error.find("test.feathers.nothing.here") != std::string::npos);
+		std::vector<float> in;
+		std::vector<float> out;
+		runOnAudioThread(chain, 1, 128, in, out);
+		CHECK(out == in);
+	}
+}
+
+
+//================================================================================================//
+// WHAT REAL PLUGINS NEED OF A HOST: ports, the transport, latency                                  //
+//================================================================================================//
+
+TEST_CASE("a plugin's sidechain input is fed silence and its auxiliary output has room, and a one-port plugin is given exactly one") {
+	// THE PAIR FILE'S PLUGINS (probe.cpp) DECLARE TWO INPUT PORTS (main, sidechain) AND TWO OUTPUT PORTS (main, aux), as Conduit's Ring Modulator reads its sidechain unconditionally.
+	setGuestPath(FEATHERS_CLAP_PAIR_PATH);
+	{
+		GuestIdScope none("");
+		rack::InnerChain chain { rack::kRackAxes };
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		const size_t lane = seatPlugin(chain);
+		REQUIRE(fx::plugin::statusForTest(storageIn(chain, lane)).active);
+		std::vector<float> in;
+		std::vector<float> out;
+		runOnAudioThread(chain, 2, 128, in, out);
+		const probe::Report rep = reportOf(rawIn(chain, lane));
+		CHECK(rep.lastInputPorts == 2);
+		CHECK(rep.sidechainChannels == 2);
+		CHECK(rep.sidechainValid); // every channel of it a real buffer
+		CHECK(rep.sidechainPeak == 0.0f); // and silent
+		CHECK(rep.auxOutputChannels == 2);
+		CHECK(rep.auxValid); // room to write the whole block, discarded
+		// THE MAIN PORT IS STILL THE SIGNAL: half the input, the probe's declared gain.
+		REQUIRE(out.size() == in.size());
+		CHECK(out[30] == doctest::Approx(static_cast<float>(probe::kGainDefault) * in[30]).epsilon(1e-6));
+	}
+	// A ONE-PORT PLUGIN is given exactly one each way.
+	setGuestPath(kProbePath);
+	rack::InnerChain single { rack::kRackAxes };
+	single.prepare(kRate, 4096);
+	single.adopt(kPluginCatalogue);
+	const size_t lane = seatPlugin(single);
+	runBlock(single);
+	const probe::Report rep = reportOf(rawIn(single, lane));
+	CHECK(rep.lastInputPorts == 1);
+	CHECK(rep.auxOutputChannels == 0);
+}
+
+TEST_CASE("the plugin is handed the host's transport on every block, by value: tempo, signature, position in beats and seconds, and the playing, recording and loop flags") {
+	setGuestPath(kProbePath);
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.prepare(kRate, 4096);
+	chain.adopt(kPluginCatalogue);
+	const size_t lane = seatPlugin(chain);
+	const clap_plugin* plugin = rawIn(chain, lane);
+
+	// A HOST AT 120 BPM, 3/4, on beat 8.5 (4.25 s), playing and looping, not recording — one 64-frame piece, so what the plugin saw is the piece's start.
+	device::TransportClock clock = device::TransportClock::fromSecondsPerBeat(0.5);
+	clock.songPositionBeats = 8.5;
+	clock.songPositionSeconds = 4.25;
+	clock.playing = true;
+	clock.looping = true;
+	clock.timeSignatureNumerator = 3;
+	clock.timeSignatureDenominator = 4;
+	chain.setTransportClock(clock);
+	runBlock(chain, 64);
+	probe::Report rep = reportOf(plugin);
+	REQUIRE(rep.transportSeen);
+	// THE FLAGS THE CLAP SPEC DEFINES, the transport's own contract (clap/events.h), not our code's: each part present because the host gave it.
+	constexpr uint32_t kWant = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_SECONDS_TIMELINE
+	                           | CLAP_TRANSPORT_HAS_TIME_SIGNATURE | CLAP_TRANSPORT_IS_PLAYING | CLAP_TRANSPORT_IS_LOOP_ACTIVE;
+	CHECK(rep.transportFlags == kWant);
+	CHECK(rep.transportTempo == doctest::Approx(120.0));
+	CHECK(rep.transportBeats == doctest::Approx(8.5));
+	CHECK(rep.transportSeconds == doctest::Approx(4.25));
+	CHECK(rep.sigNum == 3);
+	CHECK(rep.sigDen == 4);
+	// THE BAR: three beats long, the song in its third (bar 2 from zero), which began on beat 6.
+	CHECK(rep.barNumber == 2);
+	CHECK(rep.barStartBeats == doctest::Approx(6.0));
+
+	// THE NEXT PIECE OF A PLAYING TRANSPORT HAS MOVED ON by the 64 samples it took, in both timelines (the engine advances the clock a piece at a time).
+	runBlock(chain, 128); // two pieces; the report is the second's
+	rep = reportOf(plugin);
+	CHECK(rep.transportSeconds == doctest::Approx(4.25 + 64.0 / kRate).epsilon(1e-7));
+	CHECK(rep.transportBeats == doctest::Approx(8.5 + 64.0 / kRate / 0.5).epsilon(1e-7));
+
+	// RECORDING AND A STOPPED TRANSPORT, and a host that gave no tempo and no signature: those flags are absent, never garbage.
+	device::TransportClock bare = device::TransportClock::unknown();
+	bare.recording = true;
+	chain.setTransportClock(bare);
+	runBlock(chain, 64);
+	rep = reportOf(plugin);
+	REQUIRE(rep.transportSeen); // a transport is handed even when the host knows nothing
+	CHECK(rep.transportFlags == CLAP_TRANSPORT_IS_RECORDING);
+	CHECK(rep.transportTempo == 0.0);
+	CHECK(rep.sigNum == 0);
+}
+
+TEST_CASE("the device reports the plugin's latency to the chain, and a latency the plugin changes takes the restart road") {
+	setGuestPath(kProbePath);
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.prepare(kRate, 4096);
+	chain.adopt(kPluginCatalogue);
+	const size_t lane = seatPlugin(chain);
+	const clap_plugin* plugin = rawIn(chain, lane);
+	void* storage = storageIn(chain, lane);
+	const auto reported = [&] { return fx::plugin::kAudioOps.latencySamples(storage, nullptr, 0, kRate); };
+	CHECK(reported() == 0);
+	CHECK(chain.engine().latencySamples(kRate) == 0);
+
+	// THE PLUGIN'S LATENCY MOVES AND IT SAYS SO (`latency.changed`): the device passes it to the host as a restart, and does not change what it reports mid-flight.
+	probeExt(plugin).setLatency(plugin, 480);
+	probeExt(plugin).changeLatency(plugin);
+	CHECK(chain.bridge()->takeLeafRequests().restart);
+	CHECK(reported() == 0);
+	// THE HOST DEACTIVATES AND ACTIVATES (a re-prepare): the plugin is asked again, and the chain's total follows.
+	chain.prepare(kRate, 4096);
+	CHECK(reported() == 480);
+	CHECK(chain.engine().latencySamples(kRate) == 480);
+}
+//================================================================================================//
+// CONDUIT (Surge Synth Team) — two plugins of an eight-plugin bundle, by id                       //
+//================================================================================================//
+
+// **THE CONTRACT BEING TESTED IS CONDUIT'S OWN, read from its source (src/ring-modulator, src/polymetric-delay) and from the
+// parameter and port declarations the plugins make through the CLAP extensions.** Nothing below is computed by the code that hosts them.
+//
+//   RING MODULATOR (org.surge-synth-team.conduit.ring-modulator): two stereo input ports (main, sidechain), one output. Latency 4 samples
+//   (its block size). out = wet * mix + dry * (1 - mix), where dry is the input delayed by that latency and wet, with the Digital algorithm and
+//   the Internal source, is the input times 2 * sin(2 pi F t) (through its half-rate oversampling filters), F = 440 Hz * 2^(semitones / 12)
+//   for the Source Frequency parameter. So at mix 0 the output is the input delayed 4 samples, and at mix 1 a sine of frequency f comes out
+//   as its sum and difference frequencies f + F and |f - F|, each of the input's amplitude, with none left at f or F.
+//
+//   POLYMETRIC DELAY (org.surge-synth-team.conduit.polymetric-delay): four taps, tap t delayed N taps every M beats: spb * M / N samples, spb
+//   = sampleRate * 60 / tempo, the tempo from the host's transport. out = in * dry^3 + the taps, so before the first tap is heard the output is
+//   in * dry^3, and an impulse is echoed at each tap's delay (defaults N/M: 3/2, 4/3, 5/4, 6/5 beats).
+
+namespace {
+
+#ifdef FEATHERS_EXAMPLE_GUEST_CONDUIT_PATH
+constexpr bool kHaveConduit = true;
+const std::string kConduitPath = FEATHERS_EXAMPLE_GUEST_CONDUIT_PATH;
+#else
+constexpr bool kHaveConduit = false;
+const std::string kConduitPath;
+#endif
+constexpr const char* kRingModId = "org.surge-synth-team.conduit.ring-modulator";
+constexpr const char* kPolyDelayId = "org.surge-synth-team.conduit.polymetric-delay";
+
+/// AMPLITUDE OF THE SINE COMPONENT AT `hz` in `x[0..n)`, by a Hann-windowed correlation (a pure sine of amplitude A reads A).
+double amplitudeAt(const float* x, size_t n, double hz) {
+	double re = 0.0;
+	double im = 0.0;
+	double wsum = 0.0;
+	for (size_t i = 0; i < n; ++i) {
+		const double w = 0.5 - 0.5 * std::cos(2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(n));
+		const double ph = 2.0 * std::numbers::pi * hz * static_cast<double>(i) / kRate;
+		re += w * static_cast<double>(x[i]) * std::cos(ph);
+		im += w * static_cast<double>(x[i]) * std::sin(ph);
+		wsum += w;
+	}
+	return 2.0 * std::sqrt(re * re + im * im) / wsum;
+}
+
+clap_id paramIdByName(const std::vector<DiopserParam>& all, const char* name) {
+	for (const DiopserParam& p : all) {
+		if (std::string(p.info.name) == name) {
+			return p.info.id;
+		}
+	}
+	return CLAP_INVALID_ID;
+}
+
+/// THE PARAMETER TABLE of a plugin, to the log: id, name, range, default, stepped, modulatable. Returns the count and the modulatable count.
+void logParams(const std::string& what, const std::vector<DiopserParam>& all) {
+	size_t modulatable = 0;
+	for (const DiopserParam& p : all) {
+		const bool mod = (p.info.flags & CLAP_PARAM_IS_MODULATABLE) != 0;
+		modulatable += mod ? 1 : 0;
+		std::ostringstream line;
+		line << what << " param " << p.info.id << " '" << p.info.name << "' " << p.info.min_value << ".." << p.info.max_value << " default "
+			 << p.info.default_value << ((p.info.flags & CLAP_PARAM_IS_STEPPED) != 0 ? " stepped" : "") << (mod ? " modulatable" : "");
+		MESSAGE(line.str());
+	}
+	std::ostringstream total;
+	total << what << ": " << all.size() << " parameters, " << modulatable << " modulatable";
+	MESSAGE(total.str());
+}
+
+/// THE TRANSPORT OF A HOST AT `bpm`, for a guest driven without a device (a device hands the plugin its engine's clock).
+hosting::HostTransport atTempo(double bpm) {
+	hosting::HostTransport t;
+	t.tempoBpm = bpm;
+	return t;
+}
+
+/// A RACK WITH ONE CONDUIT PLUGIN (picked by id) AND, WHEN ASKED, A CONSTANT SOURCE OF 1.0, driven through the device's own roads: the plugin's parameter bound to the bank's
+/// first control by a body, the control's base set in the plugin's units, a route onto it, the host's clock handed to the chain. Nothing on the guest is poked.
+struct ConduitRig {
+	rack::InnerChain chain { rack::kRackAxes };
+	size_t lane = 0;
+	DeviceInstanceId id = kNoInstance;
+	DeviceInstanceId source = kNoInstance;
+	double min = 0.0;
+	double max = 1.0;
+
+	ConduitRig(const char* pluginId, bool withSource) {
+		setGuestPath(kConduitPath);
+		GuestIdScope pick(pluginId);
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		lane = seatPlugin(chain);
+		id = idIn(chain, lane);
+		const fx::plugin::Status status = fx::plugin::statusForTest(storageIn(chain, lane));
+		REQUIRE_MESSAGE(status.active, status.error);
+		if (withSource) {
+			source = chain.bridge()->addDevice(kConstDesc.traits.tag);
+			REQUIRE(source != kNoInstance);
+			chain.bridge()->drain();
+		}
+	}
+	/// THE HOST'S TEMPO, as the chain's clock (the engine hands it to the device every piece).
+	void setTempo(double bpm) { chain.setTransportClock(device::TransportClock::fromSecondsPerBeat(60.0 / bpm)); }
+	/// BIND THE BANK'S FIRST CONTROL TO `param` through the device's body (the plugin's own declaration fills in the range), then let the device mirror it into its row.
+	void bind(clap_id param) {
+		fx::plugin::Body body;
+		body.format = fx::plugin::kFormatClap;
+		body.id = hostedId();
+		fx::plugin::Binding b;
+		b.id = param;
+		body.bindings = { b };
+		std::vector<uint8_t> bytes;
+		REQUIRE(fx::plugin::encodeBody(body, &bytes));
+		void* storage = storageIn(chain, lane);
+		REQUIRE(fx::plugin::kBodyOps.loadState(storage, bytes.data(), bytes.size()));
+		fx::plugin::kAudioOps.service(storage);
+		chain.bridge()->drain();
+		fx::plugin::Binding got;
+		REQUIRE(fx::plugin::bindingOf(storage, 0, &got));
+		min = got.min;
+		max = got.max;
+	}
+	/// THE BOUND CONTROL'S BASE, given in the plugin's own units.
+	void setBaseUnits(double units) {
+		chain.bridge()->setField(id, kBank0, static_cast<float>((units - min) / (max - min)));
+		chain.bridge()->drain();
+	}
+	/// THE ROUTE FROM THE CONSTANT SOURCE onto the bound control, an offset of `unitsOffset` in the plugin's own units (amount x span 1 x source 1.0, over the range); 0 removes it.
+	void route(double unitsOffset) {
+		const backplane::Source from = backplane::Source::output(source, 0);
+		const backplane::Destination to = backplane::Destination::control(id, kBank0);
+		chain.bridge()->setRouteAmount(from, to, static_cast<float>(unitsOffset / (max - min)));
+		if (unitsOffset != 0.0) {
+			REQUIRE(chain.bridge()->routeAmount(from, to) != 0.0f);
+		}
+		chain.bridge()->drain();
+	}
+	[[nodiscard]] std::string hostedId() const {
+		const hosting::ClapGuest* g = dynamic_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(chain.engine().slotAtLane(lane).storage.get()));
+		return g != nullptr ? g->pluginId() : std::string {};
+	}
+};
+
+std::unique_ptr<hosting::ClapGuest> openConduit(const char* id, double rate = kRate) {
+	std::string error;
+	std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(kConduitPath, id, {}, error);
+	REQUIRE_MESSAGE(guest != nullptr, error);
+	REQUIRE(guest->activate(rate, 512));
+	return guest;
+}
+
+/// `n` frames of a 440 Hz sine of amplitude 0.8 starting at sample `start`, through the guest in blocks of 256; returns the left output.
+std::vector<float> runSine(hosting::ClapGuest& guest, size_t start, size_t n, std::vector<float>* inOut = nullptr) {
+	std::vector<float> out;
+	for (size_t done = 0; done < n; done += 256) {
+		std::vector<float> l(256);
+		for (size_t i = 0; i < 256; ++i) {
+			l[i] = static_cast<float>(0.8 * std::sin(2.0 * std::numbers::pi * 440.0 * static_cast<double>(start + done + i) / kRate));
+		}
+		if (inOut != nullptr) {
+			inOut->insert(inOut->end(), l.begin(), l.end());
+		}
+		std::vector<float> r = l;
+		REQUIRE(guest.processStereo(l.data(), r.data(), 256));
+		out.insert(out.end(), l.begin(), l.end());
+	}
+	return out;
+}
+
+} // namespace
+
+TEST_CASE("Conduit: both plugins open by id, and their parameter tables are recorded") {
+	if (!kHaveConduit) {
+		MESSAGE("SKIPPED: Conduit was not built (configure with -DFEATHERS_EXAMPLE_GUEST_CONDUIT=ON)");
+		return;
+	}
+	for (const char* id : { kRingModId, kPolyDelayId }) {
+		std::unique_ptr<hosting::ClapGuest> guest = openConduit(id);
+		CHECK(guest->pluginId() == id);
+		const std::vector<DiopserParam> params = diopserParams(guest->raw());
+		logParams(id, params);
+		CHECK(!params.empty());
+		for (const DiopserParam& p : params) {
+			const bool steppedAndModulated = (p.info.flags & CLAP_PARAM_IS_MODULATABLE) != 0 && (p.info.flags & CLAP_PARAM_IS_STEPPED) != 0;
+			CHECK_FALSE(steppedAndModulated);
+		}
+	}
+	// AN ID THE BUNDLE DOES NOT OFFER IS REFUSED with the id in the reason.
+	std::string error;
+	CHECK(hosting::ClapGuest::open(kConduitPath, "org.surge-synth-team.conduit.nothing", {}, error) == nullptr);
+	CHECK(error.find("conduit.nothing") != std::string::npos);
+}
+
+TEST_CASE("Conduit Ring Modulator through the Plugin device: mix fully dry is the input delayed by its latency") {
+	if (!kHaveConduit) {
+		MESSAGE("SKIPPED: Conduit was not built (configure with -DFEATHERS_EXAMPLE_GUEST_CONDUIT=ON)");
+		return;
+	}
+	setGuestPath(kConduitPath);
+	GuestIdScope pick(kRingModId);
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.prepare(kRate, 4096);
+	chain.adopt(kPluginCatalogue);
+	const size_t lane = seatPlugin(chain);
+	const fx::plugin::Status status = fx::plugin::statusForTest(storageIn(chain, lane));
+	REQUIRE_MESSAGE(status.active, status.error);
+	CHECK(idOfHeld(chain, lane) == kRingModId);
+
+	const std::vector<DiopserParam> params = diopserParams(rawIn(chain, lane));
+	const clap_id mix = paramIdByName(params, "Mix Level");
+	REQUIRE(mix != CLAP_INVALID_ID);
+	flushValue(rawIn(chain, lane), mix, 0.0);
+
+	std::vector<float> in;
+	std::vector<float> out;
+	runOnAudioThread(chain, 16, 512, in, out);
+	// THE PLUGIN'S DECLARED LATENCY, read from its latency extension, not assumed.
+	const auto* lat = static_cast<const clap_plugin_latency*>(rawIn(chain, lane)->get_extension(rawIn(chain, lane), CLAP_EXT_LATENCY));
+	REQUIRE(lat != nullptr);
+	const size_t latency = lat->get(rawIn(chain, lane));
+	MESSAGE("Ring Modulator latency ", latency, " samples");
+	REQUIRE(latency > 0);
+	// THE DEVICE REPORTS IT TO THE CHAIN: the plugin's own number, from the device and from the engine's total over the chain.
+	CHECK(fx::plugin::kAudioOps.latencySamples(storageIn(chain, lane), nullptr, 0, kRate) == latency);
+	CHECK(chain.engine().latencySamples(kRate) == latency);
+	double worst = 0.0;
+	for (size_t i = 6144; i < in.size(); ++i) {
+		worst = std::max(worst, std::fabs(static_cast<double>(out[i]) - static_cast<double>(in[i - latency])));
+	}
+	MESSAGE("mix 0: worst |out[i] - in[i - latency]| = ", worst);
+	CHECK(worst < 1e-5);
+	// NON-VACUOUS: the delayed input is not the input (the sine moves between samples), and the output is audible.
+	double undelayed = 0.0;
+	for (size_t i = 6144; i < in.size(); ++i) {
+		undelayed = std::max(undelayed, std::fabs(static_cast<double>(out[i]) - static_cast<double>(in[i])));
+	}
+	CHECK(undelayed > 0.05);
+}
+
+TEST_CASE("Conduit Ring Modulator with its mix up has the sum and difference frequencies and none of the input or the carrier") {
+	if (!kHaveConduit) {
+		MESSAGE("SKIPPED: Conduit was not built (configure with -DFEATHERS_EXAMPLE_GUEST_CONDUIT=ON)");
+		return;
+	}
+	std::unique_ptr<hosting::ClapGuest> guest = openConduit(kRingModId);
+	const std::vector<DiopserParam> params = diopserParams(guest->raw());
+	const clap_id mix = paramIdByName(params, "Mix Level");
+	const clap_id freq = paramIdByName(params, "Source Frequency");
+	REQUIRE(mix != CLAP_INVALID_ID);
+	REQUIRE(freq != CLAP_INVALID_ID);
+	constexpr double kSemitones = 7.0;
+	const double carrier = 440.0 * std::pow(2.0, kSemitones / 12.0);
+	flushValue(guest->raw(), mix, 1.0);
+	flushValue(guest->raw(), freq, kSemitones);
+	(void)runSine(*guest, 0, 4096);
+	const std::vector<float> out = runSine(*guest, 4096, 8192);
+	const double sum = amplitudeAt(out.data(), out.size(), 440.0 + carrier);
+	const double diff = amplitudeAt(out.data(), out.size(), carrier - 440.0);
+	const double atInput = amplitudeAt(out.data(), out.size(), 440.0);
+	const double atCarrier = amplitudeAt(out.data(), out.size(), carrier);
+	MESSAGE("carrier ", carrier, " Hz: sum ", sum, ", difference ", diff, ", at the input ", atInput, ", at the carrier ", atCarrier, " (input amplitude 0.8)");
+	// THE PRODUCT OF TWO SINES IS A SUM AND A DIFFERENCE OF EQUAL PARTS: a * sin(a) * c * sin(b) = a c / 2 (cos(a - b) - cos(a + b)). The two
+	// sidebands are equal, and the input and the carrier are gone. THE SIZE of each, 0.4, is MEASURED, and is half of what the naive
+	// reading of the DSP (input times 2 cos, amplitude 0.8) predicts; the half-rate up/down stages around the multiply are the likely
+	// source, but their gain was not read, so the figure is a regression pin and not a derivation.
+	CHECK(diff == doctest::Approx(sum).epsilon(0.01));
+	CHECK(sum == doctest::Approx(0.4).epsilon(0.03));
+	CHECK(atInput < 0.005);
+	CHECK(atCarrier < 0.005);
+}
+
+TEST_CASE("Conduit Ring Modulator: a route onto Mix Level, through a bank binding, moves the dry part by the amount the contract predicts, and removing it returns it") {
+	if (!kHaveConduit) {
+		MESSAGE("SKIPPED: Conduit was not built (configure with -DFEATHERS_EXAMPLE_GUEST_CONDUIT=ON)");
+		return;
+	}
+	ConduitRig rig(kRingModId, true);
+	const std::vector<DiopserParam> params = diopserParams(rawIn(rig.chain, rig.lane));
+	const clap_id mix = paramIdByName(params, "Mix Level");
+	const clap_id freq = paramIdByName(params, "Source Frequency");
+	REQUIRE(mix != CLAP_INVALID_ID);
+	for (const DiopserParam& p : params) {
+		if (p.info.id == mix) {
+			CHECK((p.info.flags & CLAP_PARAM_IS_MODULATABLE) != 0);
+		}
+	}
+	// THE DRY PART IS (1 - mix) * the input at 440 Hz (the wet part has only the sidebands of a 7 semitone carrier), so its amplitude
+	// reads (1 - mix) * 0.8 where mix is the parameter plus the modulation offset.
+	rig.bind(mix);
+	rig.setBaseUnits(0.5);
+	flushValue(rawIn(rig.chain, rig.lane), freq, 7.0);
+	const auto dryAmplitude = [&] {
+		std::vector<float> in;
+		std::vector<float> out;
+		runOnAudioThread(rig.chain, 48, 256, in, out); // 4096 frames to settle, then 8192 measured
+		return amplitudeAt(out.data() + 4096, 8192, 440.0);
+	};
+	const double base = dryAmplitude();
+	rig.route(0.25);
+	const double modulated = dryAmplitude();
+	rig.route(0.0);
+	const double back = dryAmplitude();
+	MESSAGE("dry amplitude: base ", base, ", with +0.25 ", modulated, ", back at 0 ", back, " (contract: 0.4, 0.2, 0.4)");
+	CHECK(base == doctest::Approx(0.4).epsilon(0.02));
+	CHECK(modulated == doctest::Approx(0.2).epsilon(0.02));
+	CHECK(back == doctest::Approx(base).epsilon(1e-3));
+	// A MODULATION OFFSET DOES NOT MOVE THE PARAMETER: its own value is still the one that was set.
+	const clap_plugin* plugin = rawIn(rig.chain, rig.lane);
+	const auto* ext = static_cast<const clap_plugin_params*>(plugin->get_extension(plugin, CLAP_EXT_PARAMS));
+	double value = -1.0;
+	REQUIRE(ext->get_value(plugin, mix, &value));
+	CHECK(value == doctest::Approx(0.5));
+}
+
+TEST_CASE("Conduit Polymetric Delay through the Plugin device: dry level before the first tap, and the taps where the tempo puts them") {
+	if (!kHaveConduit) {
+		MESSAGE("SKIPPED: Conduit was not built (configure with -DFEATHERS_EXAMPLE_GUEST_CONDUIT=ON)");
+		return;
+	}
+	setGuestPath(kConduitPath);
+	GuestIdScope pick(kPolyDelayId);
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.prepare(kRate, 4096);
+	chain.adopt(kPluginCatalogue);
+	const size_t lane = seatPlugin(chain);
+	const fx::plugin::Status status = fx::plugin::statusForTest(storageIn(chain, lane));
+	REQUIRE_MESSAGE(status.active, status.error);
+	CHECK(idOfHeld(chain, lane) == kPolyDelayId);
+	// THE DEVICE HANDS THE PLUGIN THE HOST'S TRANSPORT EVERY PIECE (this plugin keeps its tempo uninitialised until it sees one): 120 bpm, through the chain's clock.
+	chain.setTransportClock(device::TransportClock::fromSecondsPerBeat(0.5));
+
+	const std::vector<DiopserParam> params = diopserParams(rawIn(chain, lane));
+	logParams("polymetric-delay", params);
+	std::vector<float> in;
+	std::vector<float> out;
+	runOnAudioThread(chain, 32, 512, in, out);
+	// 120 bpm at 48 kHz is 24000 samples a beat; the earliest tap is 3 taps every 2 beats = 16000 samples. Before it, out = in * dry^3, dry = 0.5.
+	constexpr size_t kBeforeTap = 15900;
+	double worst = 0.0;
+	for (size_t i = 0; i < kBeforeTap; ++i) {
+		worst = std::max(worst, std::fabs(static_cast<double>(out[i]) - 0.125 * static_cast<double>(in[i])));
+	}
+	MESSAGE("before the first tap: worst |out - 0.125 * in| = ", worst);
+	CHECK(worst < 1e-5);
+	// NON-VACUOUS: the input is loud there, and the output is not the input.
+	CHECK(std::fabs(in[30]) > 0.5);
+	CHECK(std::fabs(out[30] - in[30]) > 0.3);
+}
+
+TEST_CASE("Conduit Polymetric Delay: an impulse is echoed at each tap's delay, and a param_mod on Dry Output Level scales the dry part by the cube") {
+	if (!kHaveConduit) {
+		MESSAGE("SKIPPED: Conduit was not built (configure with -DFEATHERS_EXAMPLE_GUEST_CONDUIT=ON)");
+		return;
+	}
+	std::unique_ptr<hosting::ClapGuest> guest = openConduit(kPolyDelayId);
+	guest->setTransport(atTempo(120.0)); // the host's transport, through the interface a device hands it by
+	const std::vector<DiopserParam> params = diopserParams(guest->raw());
+	const clap_id dry = paramIdByName(params, "Dry Output Level");
+	REQUIRE(dry != CLAP_INVALID_ID);
+	for (const DiopserParam& p : params) {
+		if (p.info.id == dry) {
+			CHECK((p.info.flags & CLAP_PARAM_IS_MODULATABLE) != 0);
+		}
+	}
+	// THE IMPULSE: the dry part at sample 0 is dry^3, then the four echoes at spb * M / N for (N, M) = (3, 2), (4, 3), (5, 4), (6, 5).
+	std::vector<float> out;
+	for (size_t b = 0; b < 100; ++b) {
+		std::vector<float> l(256, 0.0f);
+		if (b == 0) {
+			l[0] = 1.0f;
+		}
+		std::vector<float> r = l;
+		REQUIRE(guest->processStereo(l.data(), r.data(), 256));
+		out.insert(out.end(), l.begin(), l.end());
+	}
+	CHECK(out[0] == doctest::Approx(0.125).epsilon(1e-5));
+	const double spb = kRate * 60.0 / 120.0;
+	const struct {
+		int n;
+		int m;
+	} taps[] = { { 3, 2 }, { 4, 3 }, { 5, 4 }, { 6, 5 } };
+	for (const auto& t : taps) {
+		const double expected = spb * t.m / t.n;
+		// THE LOUDEST SAMPLE WITHIN A WINDOW AROUND THE PREDICTED POSITION.
+		size_t best = 0;
+		float peak = 0.0f;
+		const size_t centre = static_cast<size_t>(std::llround(expected));
+		for (size_t i = centre - 40; i < centre + 40; ++i) {
+			if (std::fabs(out[i]) > peak) {
+				peak = std::fabs(out[i]);
+				best = i;
+			}
+		}
+		MESSAGE("tap ", t.n, "/", t.m, ": predicted sample ", expected, ", peak ", peak, " at ", best);
+		CHECK(peak > 0.05f);
+		CHECK(std::fabs(static_cast<double>(best) - expected) <= 2.0);
+	}
+	// NOW THE MODULATION, on a fresh rack with a constant source (the first instance's delay line still carries echoes), through the device's own roads: the plugin's
+	// Dry Output Level bound to the bank's first control, a route onto it, no seam on the guest. A constant input before any tap has come round (the first tap is at 16000
+	// samples), dry 0.5 + 0.25 = 0.75 cubed 0.421875, and back to 0.125 when the route is gone.
+	ConduitRig fresh(kPolyDelayId, true);
+	fresh.setTempo(120.0);
+	fresh.bind(dry);
+	fresh.setBaseUnits(0.5);
+	const auto constantOut = [&](int blocks) {
+		float last = 0.0f;
+		for (int i = 0; i < blocks; ++i) {
+			std::vector<float> l(256, 0.5f);
+			std::vector<float> r = l;
+			fresh.chain.process(l.data(), r.data(), 256);
+			last = l[100] / 0.5f;
+		}
+		return last;
+	};
+	fresh.route(0.25);
+	const float modulated = constantOut(20);
+	MESSAGE("dry with +0.25: out/in = ", modulated, " (contract 0.75^3 = 0.421875)");
+	CHECK(modulated == doctest::Approx(0.421875).epsilon(1e-4));
+	fresh.route(0.0);
+	const float back = constantOut(4);
+	MESSAGE("dry back at 0: out/in = ", back, " (contract 0.5^3 = 0.125)");
+	CHECK(back == doctest::Approx(0.125).epsilon(1e-4));
 }

@@ -144,6 +144,28 @@ struct Report {
 	uint32_t stateLoads = 0;
 	uint64_t stateSaveThread = 0;
 	uint64_t stateLoadThread = 0;
+	/// WHAT THE LAST BLOCK'S `process` WAS HANDED: how many input ports, the transport's tempo (-1 with no transport), and (when there was a second
+	/// input port) its channel count and peak.
+	uint32_t lastInputPorts = 0;
+	double lastTempo = -1.0;
+	uint32_t sidechainChannels = 0;
+	float sidechainPeak = -1.0f;
+	/// THE TRANSPORT HANDED TO THE LAST BLOCK (a null transport reads as not seen), by value; the sidechain input and auxiliary output the host gave the last block.
+	bool transportSeen = false;
+	uint32_t transportFlags = 0;
+	double transportTempo = 0.0;
+	double transportBeats = 0.0;
+	double transportSeconds = 0.0;
+	uint32_t sigNum = 0;
+	uint32_t sigDen = 0;
+	double barStartBeats = 0.0;
+	uint32_t barNumber = 0;
+	bool sidechainValid = false;
+	uint32_t auxOutputChannels = 0;
+	bool auxValid = false;
+	/// THE LATENCY THE PLUGIN REPORTS (settable through the extension), and how often its host was told it changed.
+	uint32_t latency = 0;
+	uint32_t latencyChanges = 0;
 	/// The first `kMaxLoggedCalls` answered `process` calls: frames carried, and the thread each ran on.
 	uint32_t logged = 0;
 	uint32_t frames[kMaxLoggedCalls] = {};
@@ -175,6 +197,9 @@ struct Extension {
 	uint32_t (*guiOrderViolations)();
 	/// HOW MANY EDITORS HAVE BEEN DESTROYED IN THIS PROCESS, whichever instance owned them: what is left to read once a device is gone.
 	uint32_t (*guiDestroyedTotal)();
+	/// SET THE LATENCY THE PLUGIN REPORTS, and tell its host it changed (`latency.changed`, from the main thread).
+	void (*setLatency)(const clap_plugin* plugin, uint32_t samples);
+	void (*changeLatency)(const clap_plugin* plugin);
 };
 
 } // namespace feathers::test::probe

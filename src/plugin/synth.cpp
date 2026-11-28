@@ -4254,6 +4254,10 @@ mod::TransportClock Synth::rackClock() const noexcept {
 	mod::TransportClock clock = (std::isfinite(tempoBpm_) && tempoBpm_ > 0.0)
 	    ? mod::TransportClock::fromSecondsPerBeat(60.0 / tempoBpm_)
 	    : mod::TransportClock::unknown();
+	clock.timeSignatureNumerator = sigNumerator_;
+	clock.timeSignatureDenominator = sigDenominator_;
+	clock.recording = recording_;
+	clock.looping = looping_;
 	if (haveTransport_) {
 		// **THE SAME "NOW" THE OSCILLATOR LOCK USES**, block start plus what has been rendered since,
 		// so a device locking its phase and a voice locking its phase agree about what time it is.

@@ -71,6 +71,8 @@ public:
 	void guiShow() override;
 	void guiHide() override;
 	void guiClose() override;
+	void setTransport(const HostTransport& transport) override { transportIn_ = transport; }
+	[[nodiscard]] uint32_t latencySamples() override;
 	void onMainThread() override;
 	void onTimer(uint32_t timerId) override;
 	void onFd(int fd, uint32_t flags) override;
@@ -108,6 +110,22 @@ private:
 	/// THE PLUGIN'S OUTPUT, sized at `activate`: a plugin may not read and write one buffer, and a refused block must leave the caller's untouched.
 	std::vector<float> outL_;
 	std::vector<float> outR_;
+	/// THE PORTS THE PLUGIN DECLARES, built at `activate` so the audio thread allocates nothing: port 0 is the caller's stereo signal in and out; every further INPUT
+	/// port is fed silence of its own channel count, and every further OUTPUT port is given scratch of its own and discarded. (Where a real sidechain would connect later:
+	/// the silence buffers of an input port are what its signal would be copied into.)
+	std::vector<clap_audio_buffer> inBuffers_ = std::vector<clap_audio_buffer>(1);
+	std::vector<clap_audio_buffer> outBuffers_ = std::vector<clap_audio_buffer>(1);
+	std::vector<std::vector<float>> silence_;
+	std::vector<std::vector<float>> discard_;
+	std::vector<float*> inPtrs_;
+	std::vector<float*> outPtrs_;
+	/// THE HOST'S TRANSPORT as last handed, and the CLAP event built from it for each block.
+	HostTransport transportIn_ {};
+	uint32_t port0In_ = 2;
+	uint32_t port0Out_ = 2;
+	std::vector<float> monoIn_;
+	void buildTransport() noexcept;
+	clap_event_transport transport_ {};
 	/// THE PARAMETER VALUES WAITING FOR THE NEXT BLOCK, and what the plugin did to its parameters in the last one: fixed arrays, so the audio thread allocates nothing.
 	static constexpr size_t kEventCapacity = 64;
 	std::array<clap_event_param_value, kEventCapacity> inEvents_ {};

@@ -164,7 +164,7 @@ Racks nest inside racks and chains to any depth.
 #### Modulation FX
 
 - **Automod** (window): The Automodulator: an auto-wah whose filter, comb and envelope response are read from one position in the φ-field.
-- **Disperser** (window): A dispersion (allpass group-delay) effect.
+- **Owlpass** (window): A dispersion (allpass group-delay) effect.
 - **Phaser/Flanger** (window): Phaser and flanger, with a response view and an explore field.
 
 #### Utility

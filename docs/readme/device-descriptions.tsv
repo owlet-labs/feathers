@@ -30,7 +30,7 @@ MACROS8	Eight macro knobs as a modulator device.
 MATH	Combines two modulation inputs into one output, through a transfer curve.
 smth	Smooth Shaper: eight waveshapers behind one knob, and a Twist that sweeps four modifiers at once.
 eq	Parametric EQ for surgical and mastering work, with an analyser.
-DISPERSE	Disperser: a dispersion (allpass group-delay) effect.
+DISPERSE	Owlpass: a dispersion (allpass group-delay) effect.
 PHFL	Phaser and flanger, with a response view and an explore field.
 STEREO	Left/right modulation sources (split, width) for stereo routes.
 spectral	Spectral effect: the Additive engine's partial operators applied to any audio.

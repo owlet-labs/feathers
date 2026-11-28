@@ -100,7 +100,7 @@ DisperserCard::DisperserCard(backplane::DeviceHost& host, WidgetRegistry& regist
 		}
 		else if (const auto nowOn = enablePressAt(e.position)) {
 			if (notifier_ != nullptr) {
-				notifier_->say(*nowOn ? "Disperser on" : "Disperser off");
+				notifier_->say(*nowOn ? "Owlpass on" : "Owlpass off");
 			}
 		}
 	};

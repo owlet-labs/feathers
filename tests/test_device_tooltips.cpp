@@ -104,3 +104,46 @@ TEST_CASE("no device's user-facing text names the hardware reference: tooltips, 
 	// THE SWEEP READ THE REGISTRY, not an empty loop.
 	CHECK(strings > 500);
 }
+
+TEST_CASE("no device's user-facing text uses another company's product name for the Owlpass effect") {
+	// The device is called Owlpass. Stored keys keep their old spelling (they name a meaning, and saved patches
+	// carry them), so only what a user reads is swept: the device name, every control's name, short name and
+	// tooltip, every choice label and every zone name and description.
+	// The name is assembled rather than spelled so this file is not itself a hit.
+	static const std::string kOld = std::string("dis") + "perser";
+	auto has = [](const char* text) {
+		if (text == nullptr) {
+			return false;
+		}
+		std::string lower(text);
+		std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return std::tolower(c); });
+		return lower.find(kOld) != std::string::npos;
+	};
+	size_t strings = 0;
+	bool sawOwlpass = false;
+	for (const auto& d : feathers::kDevices) {
+		const std::string tag(d.traits.tag);
+		CAPTURE(tag);
+		CHECK_FALSE(has(d.traits.name));
+		++strings;
+		sawOwlpass = sawOwlpass || std::string(d.traits.name) == "Owlpass";
+		for (const auto& desc : d.params) {
+			CAPTURE(std::string(desc.name == nullptr ? "<unnamed>" : desc.name));
+			for (const char* text : { desc.name, desc.tooltip, desc.shortName }) {
+				CHECK_FALSE(has(text));
+				++strings;
+			}
+			for (const char* choice : desc.names) {
+				CHECK_FALSE(has(choice));
+				++strings;
+			}
+			for (const auto& zone : desc.zoneNames) {
+				CHECK_FALSE(has(zone.name));
+				CHECK_FALSE(has(zone.description));
+				strings += 2;
+			}
+		}
+	}
+	CHECK(sawOwlpass);
+	CHECK(strings > 500);
+}

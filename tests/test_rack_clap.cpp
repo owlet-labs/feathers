@@ -5362,7 +5362,7 @@ TEST_CASE("rack keytrack: the Phaser, the Disperser and Automod after a Tracker 
 	REQUIRE(disperser != 0);
 	REQUIRE(automod != 0);
 	setByName(v, 1, "Phaser Key Track", 1.0);
-	setByName(v, 2, "Disperser Key Track", 1.0);
+	setByName(v, 2, "Owlpass Key Track", 1.0);
 	setByName(v, 3, "Keytrack", 1.0);
 	v.tone();
 	v.settle();

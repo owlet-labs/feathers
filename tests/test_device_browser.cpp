@@ -225,7 +225,7 @@ TEST_CASE("every registered device files under the category it was assigned") {
 		{ "Resonate", device::Category::FilterEq },
 		// THE DISPERSER (2026-09-25): an allpass cascade is a phaser without its LFO, and the phaser's
 		// family is Modulation FX. The implementer's pick, KEPT.
-		{ "Disperser", device::Category::ModulationFx },
+		{ "Owlpass", device::Category::ModulationFx },
 		// THE PHASER/FLANGER (2026-10-03): the category the approved plan names. Its name is a working title
 		// (`phaser_types.h`'s `kDeviceName`), read from there.
 		{ fx::phaser::kDeviceName, device::Category::ModulationFx },

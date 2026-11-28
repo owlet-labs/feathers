@@ -293,7 +293,7 @@ collage_effects() {
 # Every expanded window, labelled, five to a row. montage reserves the label's row (drawn in the background
 # colour) and the visible label is then drawn four pixels lower, where the published sheet has it.
 collage_windows() {
-	local order="harm:Harm owltt:OWLTT sklitter:SKLITTER waypoint:Waypoint drawn:Drawn shaper:Shaper automod:Automod chain:Chain delay:Delay featherverb:Featherverb compressor:Compressor resonate:Resonate smooth-shaper:Smooth_Shaper eq:EQ disperser:Disperser phaser-flanger:Phaser/Flanger spectral:Spectral rack:Rack arp:Arp pattern:Pattern"
+	local order="harm:Harm owltt:OWLTT sklitter:SKLITTER waypoint:Waypoint drawn:Drawn shaper:Shaper automod:Automod chain:Chain delay:Delay featherverb:Featherverb compressor:Compressor resonate:Resonate smooth-shaper:Smooth_Shaper eq:EQ owlpass:Owlpass phaser-flanger:Phaser/Flanger spectral:Spectral rack:Rack arp:Arp pattern:Pattern"
 	local o f l tw x y i=0 args=() ann=()
 	for o in $order; do
 		f=${o%%:*}; l=${o#*:}; l=${l//_/ }
@@ -322,7 +322,7 @@ collage_cards() {
 		["Time & Space"]="delay featherverb"
 		["Pitch"]="pitch"
 		["Rhythm & Glitch"]="sklitter"
-		["Modulation FX"]="automod disperser phaser-flanger"
+		["Modulation FX"]="automod owlpass phaser-flanger"
 		["Utility"]="bus-utility harm noise sidechain-inject"
 		["Modulators"]="dahdsr follower lfo macros macro-1 macros-8 math mseg note-expressions random-trigger sample-hold step-seq stereo-tool tracker twin-field"
 		["Note FX"]="arp pattern"

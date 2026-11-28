@@ -2626,7 +2626,7 @@ std::vector<std::string> honestyExpected() {
 		// 2f off is heard only after TWO moves — Chirp up AND the power off. Its AMOUNT is reached since the pills
 		// default on (round 3, 2026-09-27): the varied row lifts Chirp's pill too. `test_gui_widgets_devices`'
 		// "DISPERSER's pills" asserts both move the blend the engine reads.
-		"Disperser :: Disperser 2f On",
+		"Owlpass :: Owlpass 2f On",
 		// THE ERODER'S IN LOOP moves the emphasis to after the feedback joins, so it changes the sound only with an emphasis AND a loop
 		// (Emphasis off zero, and Resonance, Loop or the Comb's own loop running); this sweep moves one control per arrangement and never
 		// has both. `test_fx_eroder`'s "In Loop" case asserts it differs exactly then, in all three engines.

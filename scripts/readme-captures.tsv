@@ -78,7 +78,7 @@ shot	w_wayp	-	widget-shot	wayp|--audio|3
 crop	windows/automod.png	w_AMOD	582x1077+639+12
 crop	windows/arp.png	w_ARP	624x733+618+185
 crop	windows/delay.png	w_DELAY	1302x642+279+230
-crop	windows/disperser.png	w_DISPERSE	996x618+432+242
+crop	windows/owlpass.png	w_DISPERSE	996x618+432+242
 crop	windows/featherverb.png	w_FVERB	624x1003+618+50
 crop	windows/harm.png	w_HARM	993x796+434+153
 crop	windows/owltt.png	w_OWLTT	1086x805+387+149
@@ -155,7 +155,7 @@ crop	cards/clipper.png	clip	354x324+1491+669
 crop	cards/resonate.png	RESONATE	354x512+1491+669
 crop	cards/smooth-shaper.png	smth	354x561+1491+669
 crop	cards/eq.png	eq	354x453+1491+669
-crop	cards/disperser.png	DISPERSE	354x431+1491+669
+crop	cards/owlpass.png	DISPERSE	354x431+1491+669
 crop	cards/phaser-flanger.png	PHFL	354x417+1491+669
 crop	cards/spectral.png	spectral	354x392+1491+669
 crop	cards/noise.png	noise	354x585+1491+669
@@ -201,7 +201,7 @@ name	featherverb	Featherverb
 name	pitch	Pitch
 name	sklitter	SKLITTER
 name	automod	Automod
-name	disperser	Disperser
+name	owlpass	Owlpass
 name	phaser-flanger	Phaser/Flanger
 name	bus-utility	Bus Utility
 name	harm	Harm

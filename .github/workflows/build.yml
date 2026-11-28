@@ -110,7 +110,8 @@ jobs:
             libxrandr-dev pkg-config libgl1-mesa-dev libglu1-mesa-dev libegl1-mesa-dev \
             libsm-dev libice-dev libxtst-dev \
             libfontconfig-dev libxcb-present-dev libx11-xcb-dev \
-            libxcb-randr0-dev libxcb-xfixes0-dev libxcb-sync-dev libxcb-render0-dev
+            libxcb-randr0-dev libxcb-xfixes0-dev libxcb-sync-dev libxcb-render0-dev \
+            libxcursor-dev libxcb-icccm4-dev libxcb-dri2-0-dev
 
       - name: Install macOS build dependencies
         if: runner.os == 'macOS'

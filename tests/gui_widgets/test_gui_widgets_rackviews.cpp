@@ -5074,13 +5074,35 @@ TEST_CASE("rack window route list: a long route name keeps the chain and the con
 	CHECK(list.shownName(rows[0], room(pair)) == pair);
 	// BELOW THE PAIR, the chain is shortened and the control stays whole.
 	const std::string cut = list.shownName(rows[0], room(pair) - 6.0f);
-	CHECK(cut.size() >= ctl.size());
-	CHECK(cut.compare(cut.size() - ctl.size(), ctl.size(), ctl) == 0);
+	// (a control that names its device, "Delay Time", may lose that first word: what must survive is the control's own last word)
+	const std::string tailWord = ctl.substr(ctl.rfind(' ') == std::string::npos ? 0 : ctl.rfind(' ') + 1);
+	CHECK(cut.size() >= tailWord.size());
+	CHECK(cut.compare(cut.size() - tailWord.size(), tailWord.size(), tailWord) == 0);
 	CHECK(ui::textWidth(cut, ui::font(ui::kKnobReadoutSize)) <= room(pair) - 6.0f);
 	// THE LIST'S OWN ROOM: whatever it shows fits, and still ends in the control.
 	const float own = list.nameRoomForTest(0);
 	const std::string shown = list.shownName(rows[0], own);
 	CHECK(ui::textWidth(shown, ui::font(ui::kKnobReadoutSize)) <= own);
-	CHECK(shown.size() >= ctl.size());
-	CHECK(shown.compare(shown.size() - ctl.size(), ctl.size(), ctl) == 0);
+	CHECK(shown.size() >= tailWord.size());
+	CHECK(shown.compare(shown.size() - tailWord.size(), tailWord.size(), tailWord) == 0);
+	// THE MULTIBAND SATURATION PRESET'S THREE ROUTES (its names, as the Rack window lists them) AT THE LIST'S OWN ROOM: pairwise distinct, each
+	// naming its own chain — the second keeps the 2 that tells it from the first, and a control that names its device ("Eroder Drive") does
+	// not push the chain out.
+	const std::string one = ui::fitRouteName("Clipper" + dot + "Clipper" + dot + "Clip Drive", ui::font(ui::kKnobReadoutSize), own);
+	const std::string two = ui::fitRouteName("Clipper 2" + dot + "Clipper" + dot + "Clip Drive", ui::font(ui::kKnobReadoutSize), own);
+	const std::string three = ui::fitRouteName("Eroder" + dot + "Eroder" + dot + "Eroder Drive", ui::font(ui::kKnobReadoutSize), own);
+	CHECK(one != two);
+	CHECK(one != three);
+	CHECK(two != three);
+	CHECK(one.rfind("Clipper", 0) == 0);
+	CHECK(one.find('2') == std::string::npos);
+	CHECK(two.rfind("Clip", 0) == 0);
+	CHECK(two.substr(0, two.find(dot)).back() == '2');
+	CHECK(three.rfind("Eroder", 0) == 0);
+	CHECK(three.find("Drive") != std::string::npos);
+	CHECK(three.find("Eroder" + dot + "Eroder") == std::string::npos);
+	// AND THE CHAIN'S TAIL SURVIVES A SHORTENING: where only "Clip...2" fits, the 2 is still there.
+	const std::string tight = ui::fitRouteName("Clipper 2" + dot + "Clipper" + dot + "Drive", ui::font(ui::kKnobReadoutSize),
+	                                           room("Clip...2" + dot + "Drive"));
+	CHECK(tight == "Clip...2" + dot + "Drive");
 }

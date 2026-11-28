@@ -21,6 +21,7 @@
 
 #include "plugin/ui/noise_card.h"
 
+#include "plugin/ui/card_wheel_gate.h"
 #include "plugin/ui/theme.h"
 
 #include <algorithm>
@@ -64,6 +65,16 @@ NoiseCard::NoiseCard(backplane::DeviceHost& host, WidgetRegistry& registry, Devi
     : host_(host), device_(id), notifier_(notifier) {
 	controls_.resize(static_cast<size_t>(P::kCount));
 	boxes_.resize(static_cast<size_t>(P::kCount));
+	// THE BODY SCROLLS IN A HORIZONTAL CHAIN, where the card has one unit of height and its fixed layout is taller (as `GenericCard`'s does):
+	// the wheel moves it, and a row the scroll leaves half under the outputs strip or the head is not drawn (`layOut`).
+	onMouseWheel() = [this](const visage::MouseEvent& e) {
+		if (!scrollable() || !cardTakesWheel(*this, e)) {
+			return false;
+		}
+		setBodyScroll(bodyScroll() + (-e.wheel_delta_y + e.wheel_delta_x) * 40.0f);
+		layOut();
+		return true;
+	};
 
 	plot_ = std::make_unique<NoisePlot>(host_, device_);
 	addChild(plot_.get());
@@ -170,6 +181,7 @@ uint32_t NoiseCard::layoutKey() const {
 
 void NoiseCard::layOut() {
 	laidOutKey_ = layoutKey();
+	setBodyScroll(bodyScroll()); // clamped to what the content now allows
 	const bool open = !folded();
 	const bool impulses = isLive(P::Timing);
 	const float left = bodyLeft() + kPad;
@@ -187,7 +199,7 @@ void NoiseCard::layOut() {
 
 	// ROW 1 — the source, both on the face, and Poly at the row's right end. `setBounds` unconditionally
 	// (CLAUDE.md's DPI rule).
-	float y = kSlotHeadHeight + 4.0f;
+	float y = kSlotHeadHeight + 4.0f - bodyScroll();
 	source_->setBounds(left, y, std::max(0.0f, width - kChipWidth - kRowGap), kSwitchHeight);
 	source_->setVisible(open);
 	poly_->setBounds(left + width - kChipWidth, y + 0.5f * (kSwitchHeight - SwitchChip::kHeight), kChipWidth,
@@ -248,6 +260,20 @@ void NoiseCard::layOut() {
 	seedMode_->setBounds(left, y + switchInset, 2.0f * cell - kRowGap, kSwitchHeight);
 	seedMode_->setVisible(open);
 	box(P::Seed, left + 2.0f * cell, y, cell);
+	// A WIDGET NOT WHOLLY IN THE BODY IS NOT DRAWN, horizontal chain only (a vertical lane grants the whole content): child frames are not
+	// clipped to the body, and the outputs chips are the host's frames drawn over the card, so a row half under them overlapped them.
+	if (laneAxis() == LaneAxis::Horizontal) {
+		const visage::Bounds body = ownFrame().body;
+		for (visage::Frame* child : children()) {
+			if (!child->isVisible()) {
+				continue;
+			}
+			const visage::Bounds b = child->bounds();
+			if (b.y() < body.y() - 0.5f || b.bottom() > body.bottom() + 0.5f) {
+				child->setVisible(false);
+			}
+		}
+	}
 	plot_->update();
 }
 
@@ -269,7 +295,11 @@ void NoiseCard::drawHeadExtras(visage::Canvas& canvas) {
 	drawSlotMenu(canvas, kMuted);
 }
 
-void NoiseCard::drawContent(visage::Canvas&) {}
+void NoiseCard::drawContent(visage::Canvas& canvas) {
+	if (scrollable()) {
+		drawBodyScrollBar(canvas, ownFrame().body, bodyScroll(), contentHeight() - kCardHeadHeight);
+	}
+}
 
 std::vector<P> NoiseCard::addressedParamsForTest() const {
 	// EVERY CONTROL THE SURFACE REACHES, HIDDEN OR NOT — the Source and the other gates reveal the rest.

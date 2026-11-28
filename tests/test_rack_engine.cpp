@@ -6680,3 +6680,83 @@ TEST_CASE("OM mono: under Poly a baked param modulated per voice moves the ONE t
 	CHECK(v1->targetForTest().drive == doctest::Approx(rack.resolvedFieldForVoiceForTest(s, drive, 1)));
 	CHECK(v0->targetForTest().drive != v1->targetForTest().drive);
 }
+
+// ---------------------------------------------------------------------------------------------
+// A TRANSFORMER LEAVING THE NOTE LANE WITH ITS EXTRA NOTE SOUNDING (the synth's lane is this engine).
+//
+// `emitNotesNow` ends the notes of an EMITTER that leaves (`inventedOffsInto`); nothing tracks what a device that
+// only transforms an arriving note let out. A doubler (every note also leaves an octave up) is removed while
+// its octave sounds, and the host's own off for the played key then reaches the voices alone: the octave has no
+// off. The Rack's lane and a Chain keep a ledger for this; the engine under the synth's lane does not.
+// RECORDED AS A KNOWN GAP: `should_fail` keeps the suite green while the gap stands and turns red the day it closes,
+// so whoever closes it deletes the marker.
+
+namespace {
+
+constexpr device::NoteOps kDoubleProbeOps {
+	.stateBytes = 1,
+	.stateAlign = 1,
+	.construct = [](void*) {},
+	.destruct = [](void*) {},
+	.prepare = [](void*, double) {},
+	.setFields = [](void*, const float*, size_t) {},
+	.processNotes =
+	    [](void*, const device::NoteEvent* in, size_t n, device::NoteEvent* out, size_t cap, size_t* made) {
+		    size_t k = 0;
+		    for (size_t i = 0; i < n && k + 2 <= cap; ++i) {
+			    out[k++] = in[i];
+			    if (in[i].kind == device::NoteEvent::Kind::On || in[i].kind == device::NoteEvent::Kind::Off) {
+				    device::NoteEvent up = in[i];
+				    up.key = static_cast<int16_t>(in[i].key + 12);
+				    out[k++] = up;
+			    }
+		    }
+		    *made = k;
+	    },
+};
+const device::Descriptor kDoubleProbe {
+	.traits = { .tag = "gpD", .name = "Gap Doubler", .hasCard = false, .hasExpanded = false, .perVoiceControl = -1 },
+	.params = {},
+	.outputs = {},
+	.notes = &kDoubleProbeOps,
+};
+const device::Descriptor* findGapProbe(void*, const char* tag) {
+	return device::sameTag(kDoubleProbe.traits.tag, tag) ? &kDoubleProbe : deviceForTag(tag);
+}
+const device::Catalogue kWithGapProbe { nullptr, &findGapProbe };
+
+} // namespace
+
+TEST_CASE("KNOWN GAP: a note device that only transforms is removed while its extra note sounds, and the engine ends that note" * doctest::should_fail()) {
+	rack::RackEngine engine { kAxes, kWithGapProbe };
+	engine.prepare(48000.0, 4096);
+	const size_t slot = engine.addDevice(kDoubleProbe.traits.tag);
+	REQUIRE(slot != rack::RackEngine::kNoSlot);
+	std::vector<float> l(256, 0.0f);
+	std::vector<float> r(256, 0.0f);
+	backplane::BlockContext block {};
+	engine.processStereo(l.data(), r.data(), 256, block);
+	std::array<device::NoteEvent, 1> on {};
+	on[0] = { device::NoteEvent::Kind::On, 0, 1, 0, 0, 60, 1.0 };
+	std::vector<device::NoteEvent> heard(64);
+	size_t n = engine.processNotesNow(on.data(), 1, heard.data(), heard.size());
+	std::vector<device::NoteEvent> all(heard.begin(), heard.begin() + static_cast<std::ptrdiff_t>(n));
+	REQUIRE(all.size() == 2); // 60 and the octave, 72
+	engine.removeDeviceAtLane(slot);
+	engine.processStereo(l.data(), r.data(), 256, block);
+	std::array<device::NoteEvent, 1> off {};
+	off[0] = { device::NoteEvent::Kind::Off, 0, 1, 0, 0, 60, 0.0 };
+	n = engine.processNotesNow(off.data(), 1, heard.data(), heard.size());
+	all.insert(all.end(), heard.begin(), heard.begin() + static_cast<std::ptrdiff_t>(n));
+	// EVERY ON HAS ITS OFF, by key.
+	size_t ons72 = 0;
+	size_t offs72 = 0;
+	for (const device::NoteEvent& e : all) {
+		if (e.key == 72) {
+			ons72 += e.kind == device::NoteEvent::Kind::On ? 1u : 0u;
+			offs72 += e.kind == device::NoteEvent::Kind::Off ? 1u : 0u;
+		}
+	}
+	CHECK(ons72 == 1);
+	CHECK(offs72 == 1);
+}

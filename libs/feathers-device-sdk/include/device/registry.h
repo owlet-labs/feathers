@@ -268,6 +268,9 @@ struct OuterSources {
 	/// **HOW LATE THE CHAIN `self` STANDS IN THE OUTER HOST** (backlog LW): its arrival latency there, in samples. An outer
 	/// source is read that much later inside, on top of the inner device's own arrival. Null: 0.
 	uint32_t (*arrival)(const void* host, DeviceInstanceId self) = nullptr;
+	/// **THE SOURCE'S TICK WINDOW** (`tick_window.h`): what `s` is at each sample of the control tick in flight, as a source inside the reading chain
+	/// publishes it, so a windowed control moves by sample and not by tick. Null (the default) for a source with none: it is read from its cell.
+	const float* (*window)(const void* host, Source s) = nullptr;
 
 	//--------------------------------------------------------------------------------------------//
 	// THE PER-VOICE HALF.                                                                           //
@@ -981,6 +984,11 @@ struct NoteOps {
 	/// records them as passed, so their offs go on to the voices (with these ids) instead of being swallowed. Called by
 	/// the host once per built instance, before its first `processNotes`. AUDIO THREAD. Optional.
 	void (*seedPassed)(void* storage, const NoteEvent* ons, size_t count) = nullptr;
+	/// **WHETHER THIS INSTANCE HAS NOTES TO PROCESS RIGHT NOW — NULL MEANS ALWAYS.** A CONTAINER holds note devices
+	/// of its own, so whether it is a note device depends on what stands in it: a host asks, and a container
+	/// holding none (and owing no note's end) is passed over exactly as a device without `NoteOps` is, so a
+	/// patch that never puts a note device in a container renders and routes as it did. AUDIO THREAD.
+	bool (*active)(const void* storage) = nullptr;
 };
 
 struct ModOps {
@@ -1352,6 +1360,12 @@ struct ContainerOps {
 	/// DAW automating the slot: the slot owner's visit puts its value in the record), since every hand edit mirrors at
 	/// once — so the body takes it, and the knob, the save and the next mirror follow. Returns whether anything moved.
 	bool (*adoptOwnFields)(void* storage, const float* fields, size_t present) = nullptr;
+	/// **WHICH NOTE EACH OF THE HOST'S VOICES HOLDS, TOLD TO THE CONTAINER** (`RackEngine::setVoiceNote`): the container's own
+	/// modulators (a Chain's lane) publish a per-voice output by the note a voice plays, and only the host knows its voices. `state`
+	/// is 0 for a voice holding no note (`noteId`, `channel` and `key` mean nothing), 1 for a voice holding one, 2 for a voice
+	/// that holds one but has been stolen and is fading: its per-voice values stop being written, so the fade runs down from where
+	/// the voice stood. AUDIO THREAD, before the host's modulator tick; allocates nothing; null for a container with no use for it.
+	void (*voiceNote)(void* storage, size_t voice, int32_t noteId, int16_t channel, int16_t key, int state) = nullptr;
 };
 
 //------------------------------------------------------------------------------------//

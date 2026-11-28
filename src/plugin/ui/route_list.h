@@ -118,6 +118,11 @@ public:
 	std::vector<Row> allRows() const;
 	/// What a row is drawn as — for a venue that reads the list rather than the pixels.
 	std::string nameOfForTest(const Row& row) const { return nameOf(row); }
+	/// THE ROW'S NAME AS DRAWN in `room` pixels: the chain and the control stay and the device between them goes first (`fitRouteName`). `draw`
+	/// paints from this, so what a test asserts is what the row shows.
+	[[nodiscard]] std::string shownName(const Row& row, float room) const;
+	/// The room the row at `index` gives its name (between its left edge and the chip, or the amount when there is no chip).
+	[[nodiscard]] float nameRoomForTest(size_t index) const;
 	/// A row's amount, its write and its removal, for a venue that reads values rather than pixels (the rows' own gestures call the same).
 	[[nodiscard]] float amountOfForTest(const Row& row) const { return amountOf(row); }
 	void writeForTest(const Row& row, float amount) { write(row, amount); }

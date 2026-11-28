@@ -82,6 +82,27 @@ inline constexpr device::Descriptor kDevices[] = {
 
 inline constexpr size_t kDeviceCount = std::size(kDevices);
 
+/// **WHETHER A DEVICE OFFERS A LINEAR-PHASE MODE** — it has a Choice control whose labels are the phase pair, Minimum and Linear (the EQ's
+/// Phase). A label "Linear" alone is not it: the Drum's wire contour has one, and it is a curve shape, not a phase. `widget-shot --device-table`
+/// reads this for the site's "Linear phase" extra.
+inline bool declaresLinearPhase(const device::Descriptor& d) {
+	for (const auto& p : d.params) {
+		if (p.unit != device::Unit::Choice) {
+			continue;
+		}
+		bool minimum = false;
+		bool linear = false;
+		for (const char* label : p.names) {
+			minimum = minimum || std::string_view(label) == "Minimum";
+			linear = linear || std::string_view(label) == "Linear";
+		}
+		if (minimum && linear) {
+			return true;
+		}
+	}
+	return false;
+}
+
 
 //------------------------------------------------------------------//
 // THE BOUNDS, CHECKED AGAINST THE DEVICES THAT ACTUALLY EXIST.      //

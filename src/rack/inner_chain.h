@@ -229,6 +229,11 @@ public:
 	/// latency per block already, `LoopInsert::latency`). AUDIO THREAD.
 	void beginHostBlock();
 	void endHostBlock();
+	/// **ONE BLOCK OF THE MODULATORS ALONE** — a holder whose chain carries no audio (a container's modulator lane): the pending edits
+	/// are adopted, the engine runs one block of `frames` with nothing to run but modulators (and the devices they move), and the
+	/// mirror the editor reads is published. No buffers are touched. It costs what the modulators cost: an engine holding nothing
+	/// is not asked at all, by the holder. AUDIO THREAD; allocates nothing.
+	void tickModulatorsOnly(int frames);
 	/// THE LATENCY TAKEN AT `beginHostBlock`.
 	[[nodiscard]] uint32_t hostBlockLatency() const noexcept { return hostLatency_; }
 
@@ -280,6 +285,10 @@ public:
 	/// invisible in the output of a chain holding nothing, so the claim is read here rather than
 	/// inferred from audio.
 	[[nodiscard]] int tickPhaseForTest() const noexcept { return tickPhase_; }
+	/// PUT THIS CHAIN ON A HOLDER'S TICK GRID: its phase is where the holder says (a rack whose lane ticks on the grid hands every chain the same one).
+	void alignTickPhase(int phase) noexcept { tickPhase_ = phase; }
+	/// THIS CHAIN IS A CONTAINER'S MODULATOR LANE (no voices: its cards hide the Poly switch, `DeviceHost::perVoiceHidden`). Applied to the bridge now or when it is built.
+	void setIsLane(bool lane) noexcept;
 	/// TEST ONLY — how many inner blocks have been begun and ended since `prepare`. What "chunked on
 	/// the tick window" MEANS, as a number: 512 frames is eight, not one.
 	[[nodiscard]] uint64_t blocksBegunForTest() const noexcept { return blocksBegun_; }
@@ -334,6 +343,7 @@ private:
 	bool inHostBlock_ = false;
 	uint32_t hostLatency_ = 0;
 	int tickPhase_ = 0;
+	bool isLane_ = false;
 	uint64_t blocksBegun_ = 0;
 
 	float wetNow_ = 1.0f;

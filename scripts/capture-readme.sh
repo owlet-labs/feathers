@@ -324,11 +324,11 @@ collage_cards() {
 		["Rhythm & Glitch"]="sklitter"
 		["Modulation FX"]="automod disperser phaser-flanger"
 		["Utility"]="bus-utility harm noise sidechain-inject"
-		["Modulators"]="dahdsr follower lfo macros math mseg note-expressions random-trigger sample-hold step-seq stereo-tool tracker twin-field"
+		["Modulators"]="dahdsr follower lfo macros macro-1 macros-8 math mseg note-expressions random-trigger sample-hold step-seq stereo-tool tracker twin-field"
 		["Note FX"]="arp pattern"
 		["Containers"]="chain rack"
 	)
-	local plan=("Filter & EQ|Pitch" "Dynamics|Drive & Colour|Rhythm & Glitch" "Time & Space|Modulation FX|Note FX" "Utility|Containers" "Modulators:0:7" "Modulators:7:13")
+	local plan=("Filter & EQ|Pitch" "Dynamics|Drive & Colour|Rhythm & Glitch" "Time & Space|Modulation FX|Note FX" "Utility|Containers" "Modulators:0:8" "Modulators:8:15")
 	local draws=() y=$M maxx=0 spec g a b items slug i x w h rh tw first label head
 	for spec in "${plan[@]}"; do
 		local IFS_OLD=$IFS cells=() cx=$M started=0

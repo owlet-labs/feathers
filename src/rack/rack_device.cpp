@@ -31,9 +31,12 @@
 #include "device/tick_window.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <new>
 #include <vector>
@@ -123,7 +126,46 @@ struct State {
 	device::OuterGate outerGate {};
 	/// THE POOL OUTSIDE (host slots T11), kept for the same reason.
 	device::HostSlotLink slotLink {};
+	/// **THE CHAIN'S MODULATOR LANE** (see `ensureChainLane`): modulators that belong to the chain and not to a device in it, ticked with the chain's own
+	/// modulators, whose outputs the devices inside read as lane sources (`Source::laneOutput`, hop 1). Built on first use; a chain that never holds a lane
+	/// device has none. DECLARED LAST, so it dies first. `laneLive` is the message thread's publish, `laneRunning` what the audio thread has taken.
+	std::unique_ptr<InnerChain> lane;
+	std::atomic<InnerChain*> laneLive { nullptr };
+	InnerChain* laneRunning = nullptr;
+	uint64_t laneStamp = 0;
+	/// THE HOST'S READER, kept: the lane's devices and the chain's read through it, the chain's through the lane's wrapper once a lane runs.
+	device::OuterSources outer {};
+	bool haveOuter = false;
+	std::array<float, composite::kMacroCount> macros {};
+
+	/// **THE NOTE ROAD** (`kNoteOps` below): scratch built here on the message thread, and a ledger of the notes this chain has
+	/// LET OUT and not yet seen ended — an on adds, an off or a choke removes. When the chain stops processing notes (its last
+	/// note device removed, it is bypassed) an off for each goes downstream, so nothing it started is left sounding.
+	struct NoteOpen {
+		int16_t port = 0;
+		int16_t channel = 0;
+		int16_t key = 0;
+		int32_t noteId = -1;
+	};
+	static constexpr size_t kMaxNoteOpen = 256;
+	std::vector<device::NoteEvent> noteMid;  ///< what the lane's note devices handed on, on its way to the chain's own
+	std::vector<device::NoteEvent> noteMade; ///< what the lane's self-clocked devices made, through the chain's own
+	std::vector<NoteOpen> noteOpen;
+	size_t noteOpenCount = 0;
+	/// A reset ended the sound this chain's notes were part of: the next call sends every open note's end.
+	bool noteReleaseOwed = false;
 };
+
+/// A SINK THAT APPENDS TO A VECTOR (the lane's bytes ride the patch).
+device::ByteSink vectorSink(std::vector<uint8_t>* out) {
+	return device::ByteSink { out, [](void* ctx, const uint8_t* data, size_t bytes) {
+		                         auto* v = static_cast<std::vector<uint8_t>*>(ctx);
+		                         v->insert(v->end(), data, data + bytes);
+	                         } };
+}
+
+device::OuterGate chainGateOf(const State& s);
+void handOuter(State& s) noexcept;
 
 
 State& stateOf(void* storage) { return *static_cast<State*>(storage); }
@@ -158,7 +200,13 @@ void aim(State& s) {
 // AudioOps                                                                           //
 //----------------------------------------------------------------------------------//
 
-void construct(void* storage) { new (storage) State(); }
+void construct(void* storage) {
+	State* s = new (storage) State();
+	// THE NOTE SCRATCH IS BUILT HERE, on the message thread: the audio thread allocates nothing after activate.
+	s->noteMid.assign(RackEngine::kMaxNotes, device::NoteEvent {});
+	s->noteMade.assign(RackEngine::kMaxNotes, device::NoteEvent {});
+	s->noteOpen.assign(State::kMaxNoteOpen, State::NoteOpen {});
+}
 void destruct(void* storage) { stateOf(storage).~State(); }
 
 void prepare(void* storage, double sampleRate, int maxFrames) {
@@ -169,6 +217,9 @@ void prepare(void* storage, double sampleRate, int maxFrames) {
 	// THE BRIDGE'S PREPARE provisions what its record holds at this rate (message thread, as this is).
 	if (s.bridge != nullptr) {
 		s.bridge->prepare(sampleRate, maxFrames);
+	}
+	if (s.lane != nullptr) {
+		s.lane->prepare(sampleRate, maxFrames);
 	}
 	const auto scratch = static_cast<size_t>(device::scratchFrames(maxFrames));
 	s.dryLeft.assign(scratch, 0.0f);
@@ -184,7 +235,11 @@ void prepare(void* storage, double sampleRate, int maxFrames) {
 void reset(void* storage) {
 	State& s = stateOf(storage);
 	s.engine.reset();
+	if (s.laneRunning != nullptr) {
+		s.laneRunning->reset();
+	}
 	s.dryDelay.reset();
+	s.noteReleaseOwed = s.noteOpenCount > 0; // the notes this chain let out end at the next note call
 	s.primed = false;
 	s.wetNow = s.wetTarget;
 	s.dryNow = s.dryTarget;
@@ -210,18 +265,30 @@ void setFields(void* storage, const float* fields, size_t fieldsPresent) {
 	// exactly as in the standalone rack. Setting one here is the same call the plugin's parameter makes.
 	for (size_t n = 0; n < composite::kMacroCount; ++n) {
 		const auto p = static_cast<composite::Param>(static_cast<size_t>(composite::Param::Macro1) + n);
-		s.engine.setMacro(n, std::clamp(at(p), 0.0f, 1.0f));
+		s.macros[n] = std::clamp(at(p), 0.0f, 1.0f);
+		s.engine.setMacro(n, s.macros[n]);
+		if (s.laneRunning != nullptr) {
+			s.laneRunning->engine().setMacro(n, s.macros[n]); // the built-in macros move the lane's devices as they move a device's
+		}
 	}
 	aim(s);
 }
 
 void setNoteContext(void* storage, const device::NoteContext& note) {
 	// THE WHOLE NOTE, not only its gate: a keytracking filter inside this rack needs the pitch.
-	stateOf(storage).engine.setExternalNote(note);
+	State& s = stateOf(storage);
+	s.engine.setExternalNote(note);
+	if (s.laneRunning != nullptr) {
+		s.laneRunning->setNoteContext(note);
+	}
 }
 
 void setTransportClock(void* storage, const device::TransportClock& clock) {
-	stateOf(storage).clock = clock;
+	State& s = stateOf(storage);
+	s.clock = clock;
+	if (s.laneRunning != nullptr) {
+		s.laneRunning->setTransportClock(clock);
+	}
 }
 
 /// **WHAT THE CHAIN INSIDE RUNS**, whatever this rack's own controls say — Enabled included (assumption L3).
@@ -243,9 +310,293 @@ bool holdsTail(const void* storage) {
 void setOuterSources(void* storage, const device::OuterSources& outer) {
 	// THE READER, HANDED THROUGH TO THE INNER ENGINE — rack roadmap §7: an inner control may read an
 	// outer source, and this is how the inner engine finds its cell and asks whether it is upstream.
-	stateOf(storage).engine.setOuterSources(outer);
+	State& s = stateOf(storage);
+	s.outer = outer;
+	s.haveOuter = true;
+	if (s.laneRunning != nullptr) {
+		s.laneRunning->setOuterSources(outer); // the lane's devices read the host's sources as the chain's do
+	}
+	handOuter(s);
 }
 
+//----------------------------------------------------------------------------------//
+// THE MODULATOR LANE                                                                   //
+//----------------------------------------------------------------------------------//
+
+const float* laneCell(const void* host, backplane::Source src) {
+	const State& s = *static_cast<const State*>(host);
+	if (src.isLane() && !src.isOuter()) {
+		return s.laneRunning != nullptr ? s.laneRunning->engine().sourceCell(backplane::Source::output(src.device, src.laneOutputIndex())) : nullptr;
+	}
+	return s.outer.cell != nullptr ? s.outer.cell(s.outer.host, src) : nullptr;
+}
+bool laneUpstream(const void* host, DeviceInstanceId self, backplane::Source src) {
+	const State& s = *static_cast<const State*>(host);
+	if (src.isLane() && !src.isOuter()) {
+		return s.laneRunning != nullptr
+		       && s.laneRunning->engine().sourceCell(backplane::Source::output(src.device, src.laneOutputIndex())) != nullptr;
+	}
+	return s.outer.upstream != nullptr && s.outer.upstream(s.outer.host, self, src);
+}
+uint32_t laneArrival(const void* host, DeviceInstanceId self) {
+	const State& s = *static_cast<const State*>(host);
+	return s.outer.arrival != nullptr ? s.outer.arrival(s.outer.host, self) : 0u;
+}
+const float* laneWindow(const void* host, backplane::Source src) {
+	const State& s = *static_cast<const State*>(host);
+	if (src.isLane() && !src.isOuter()) {
+		return s.laneRunning != nullptr ? s.laneRunning->engine().outputWindowOf(src.device, src.laneOutputIndex()) : nullptr;
+	}
+	return s.outer.window != nullptr ? s.outer.window(s.outer.host, src) : nullptr;
+}
+const float* laneRun(const void* host, backplane::Source src) {
+	const State& s = *static_cast<const State*>(host);
+	if (src.isLane() && !src.isOuter()) {
+		// THE LANE'S PER-VOICE RUN: a Poly modulator of the lane publishes one value per voice, by the note the voice holds (`voiceNote`,
+		// `RackEngine::writePerVoiceOutputs`). Null for an output with one value, and for a lane with no voices (a Chain where none arrive): the
+		// collapsed cell then stands, as it always did.
+		return s.laneRunning != nullptr
+		           ? s.laneRunning->engine().sourcePerVoiceRun(backplane::Source::output(src.device, src.laneOutputIndex()))
+		           : nullptr;
+	}
+	return s.outer.perVoice != nullptr ? s.outer.perVoice(s.outer.host, src) : nullptr;
+}
+bool laneGateUpstream(const void* host, DeviceInstanceId self, backplane::Source src) {
+	const State& s = *static_cast<const State*>(host);
+	if (src.isLane() && !src.isOuter()) {
+		return s.lane != nullptr && s.lane->bridge() != nullptr && s.lane->bridge()->descriptorOf(src.device) != nullptr;
+	}
+	return s.outerGate.upstream != nullptr && s.outerGate.upstream(s.outerGate.host, self, src);
+}
+
+/// THE GATE THE INNER RECORD ASKS: the host's, except that once a lane exists the chain answers its own lane's sources first.
+device::OuterGate chainGateOf(const State& s) {
+	device::OuterGate gate = s.outerGate;
+	if (s.lane != nullptr) {
+		gate.host = &s;
+		gate.upstream = &laneGateUpstream;
+	}
+	return gate;
+}
+
+/// THE READER THE INNER ENGINE READS (audio thread): the host's, or — once a lane runs — one that answers the lane's sources and passes the rest on.
+void handOuter(State& s) noexcept {
+	if (s.laneRunning == nullptr) {
+		if (s.haveOuter) {
+			s.engine.setOuterSources(s.outer);
+		}
+		return;
+	}
+	device::OuterSources handed = s.outer;
+	handed.host = &s;
+	handed.cell = &laneCell;
+	handed.upstream = &laneUpstream;
+	handed.arrival = &laneArrival;
+	handed.perVoice = &laneRun;
+	handed.window = &laneWindow;
+	s.engine.setOuterSources(handed);
+}
+
+/// THE LANE'S TURN, once per chunk with the chain's own modulators: adopt a newly published lane, tick it, and hand the readers again when its
+/// structure moved (a cell pointer the engine resolved dies with the device behind it).
+void takeLane(State& s) noexcept {
+	InnerChain* lane = s.laneLive.load(std::memory_order_acquire);
+	if (lane != s.laneRunning) {
+		s.laneRunning = lane;
+		if (lane != nullptr) {
+			lane->setTransportClock(s.clock);
+			if (s.haveOuter) {
+				lane->setOuterSources(s.outer);
+			}
+			for (size_t n = 0; n < composite::kMacroCount; ++n) {
+				lane->engine().setMacro(n, s.macros[n]);
+			}
+			s.laneStamp = ~uint64_t { 0 };
+		}
+	}
+}
+
+void tickLane(State& s, int frames) noexcept {
+	takeLane(s);
+	if (s.laneRunning == nullptr) {
+		return;
+	}
+	s.laneRunning->tickModulatorsOnly(frames);
+	if (frames > 0) {
+		s.laneRunning->engine().writePerVoiceOutputs(); // after the tick, as the Synth writes its strip's: nothing at all without voices
+	}
+	const uint64_t stamp = s.laneRunning->bridge() != nullptr ? s.laneRunning->bridge()->structureStamp() : 0;
+	if (stamp != s.laneStamp) {
+		s.laneStamp = stamp;
+		handOuter(s);
+	}
+}
+
+
+//----------------------------------------------------------------------------------//
+// THE NOTE ROAD (backlog TV): notes reach the devices inside and the chain's own lane.     //
+//----------------------------------------------------------------------------------//
+//
+// A CHAIN IS A NOTE DEVICE ONLY WHILE SOMETHING IN IT IS. `kNoteOps.active` says so, and a host that asks passes a chain
+// holding none over exactly as it passes a device with no `NoteOps`, so every patch that never puts a note device in a chain
+// routes its notes, and renders, as it did. What a chain holding one does: the notes that arrive go through the LANE's note
+// devices first, then the chain's own, in chain order (the Rack's order: lane, then what the chains hold), and what leaves
+// is what the next device after the chain in the host sees. The inner engine walks its own devices, so a chain inside a
+// chain nests with no code of its own.
+//
+// THE TIME BASE IS THE HOST'S. A note device inside is handed the host's clock and sample count (`emitNotes`), the clock the
+// rest of the host's note devices run on, so what it emits lands on the host's sample.
+
+/// WHETHER THE CHAIN'S OWN LANE HOLDS A NOTE DEVICE (audio thread; the pointer the message thread published).
+bool laneHoldsNotes(const State& s) noexcept {
+	const InnerChain* lane = s.laneLive.load(std::memory_order_acquire);
+	return lane != nullptr && lane->engine().holdsNoteDevice();
+}
+
+/// WHETHER THE CHAIN PROCESSES NOTES: not bypassed, and a note device stands in it or in its lane.
+bool notesRun(const State& s) noexcept {
+	return s.enabled && (s.engine.holdsNoteDevice() || laneHoldsNotes(s));
+}
+
+bool notesActive(const void* storage) {
+	const State& s = stateOf(storage);
+	return s.noteReleaseOwed || s.noteOpenCount > 0 || notesRun(s);
+}
+
+void trackNotes(State& s, const device::NoteEvent* events, size_t n) noexcept {
+	for (size_t i = 0; i < n; ++i) {
+		const device::NoteEvent& e = events[i];
+		if (e.kind == device::NoteEvent::Kind::On && e.velocity > 0.0) {
+			if (s.noteOpenCount < s.noteOpen.size()) {
+				s.noteOpen[s.noteOpenCount++] = State::NoteOpen { e.port, e.channel, e.key, e.noteId };
+			}
+		}
+		else if (e.kind == device::NoteEvent::Kind::Off || e.kind == device::NoteEvent::Kind::Choke
+		         || (e.kind == device::NoteEvent::Kind::On && e.velocity <= 0.0)) {
+			const bool all = e.key < 0 || e.kind == device::NoteEvent::Kind::Choke;
+			for (size_t r = 0; r < s.noteOpenCount;) {
+				const State::NoteOpen& o = s.noteOpen[r];
+				if (o.channel == e.channel && (all || (o.key == e.key && (e.noteId < 0 || o.noteId < 0 || o.noteId == e.noteId)))) {
+					s.noteOpen[r] = s.noteOpen[--s.noteOpenCount];
+					if (!all) {
+						break;
+					}
+				}
+				else {
+					++r;
+				}
+			}
+		}
+	}
+}
+
+/// THE END OF EVERY NOTE THE CHAIN HAS LET OUT, at sample 0 of the call; the ledger is emptied.
+size_t releaseNotes(State& s, device::NoteEvent* out, size_t capacity) noexcept {
+	size_t made = 0;
+	while (s.noteOpenCount > 0 && made < capacity) {
+		const State::NoteOpen& o = s.noteOpen[--s.noteOpenCount];
+		device::NoteEvent off {};
+		off.kind = device::NoteEvent::Kind::Off;
+		off.timeSamples = 0;
+		off.port = o.port;
+		off.channel = o.channel;
+		off.key = o.key;
+		off.noteId = o.noteId;
+		off.velocity = 0.0;
+		out[made++] = off;
+	}
+	s.noteOpenCount = 0; // an end that did not fit is lost with the rest: the buffer is the host's whole stream
+	s.noteReleaseOwed = false;
+	return made;
+}
+
+void noteSetFields(void* storage, const float* fields, size_t fieldsPresent) {
+	// Only the switch: the notes of a chain that was just bypassed must end this call, not at the next block's audio.
+	State& s = stateOf(storage);
+	const auto i = static_cast<size_t>(composite::Param::Enabled);
+	s.enabled = (i < fieldsPresent && fields != nullptr ? fields[i] : static_cast<float>(composite::kParamDescs[i].def)) >= 0.5f;
+}
+
+void noteProcess(void* storage, const device::NoteEvent* in, size_t inCount, device::NoteEvent* out, size_t outCapacity,
+                 size_t* outCount) {
+	State& s = stateOf(storage);
+	takeLane(s);
+	size_t made = 0;
+	if (s.noteReleaseOwed || (s.noteOpenCount > 0 && !notesRun(s))) {
+		made = releaseNotes(s, out, outCapacity); // the ends first, then the notes that arrived
+	}
+	if (notesRun(s)) {
+		const device::NoteEvent* cur = in;
+		size_t count = std::min(inCount, s.noteMid.size());
+		if (s.laneRunning != nullptr && s.laneRunning->engine().holdsNoteDevice()) {
+			count = s.laneRunning->engine().processNotesNow(in, count, s.noteMid.data(), s.noteMid.size());
+			cur = s.noteMid.data();
+		}
+		if (s.engine.holdsNoteDevice() && made < outCapacity) {
+			// processNotesNow writes from its own start: a scratch hop keeps the ends released above in front.
+			const size_t got = s.engine.processNotesNow(cur, count, s.noteMade.data(), std::min(outCapacity - made, s.noteMade.size()));
+			std::copy_n(s.noteMade.data(), got, out + made);
+			trackNotes(s, out + made, got);
+			made += got;
+		}
+		else {
+			const size_t got = std::min(count, outCapacity - made);
+			std::copy_n(cur, got, out + made);
+			trackNotes(s, out + made, got);
+			made += got;
+		}
+	}
+	else {
+		const size_t got = std::min(inCount, outCapacity - made);
+		std::copy_n(in, got, out + made);
+		made += got;
+	}
+	if (outCount != nullptr) {
+		*outCount = made;
+	}
+}
+
+size_t noteEmit(void* storage, const device::TransportClock& clock, uint64_t sampleNow, device::NoteEvent* out,
+                size_t outCapacity, uint32_t* samplesUntilNext) {
+	State& s = stateOf(storage);
+	takeLane(s);
+	uint32_t next = std::numeric_limits<uint32_t>::max();
+	size_t made = 0;
+	if (s.noteReleaseOwed || (s.noteOpenCount > 0 && !notesRun(s))) {
+		made = releaseNotes(s, out, outCapacity);
+	}
+	if (notesRun(s)) {
+		const size_t first = made;
+		if (s.laneRunning != nullptr && s.laneRunning->engine().holdsNoteDevice()) {
+			uint32_t laneNext = std::numeric_limits<uint32_t>::max();
+			const size_t fromLane = s.laneRunning->engine().emitNotesNow(clock, sampleNow, s.noteMid.data(), s.noteMid.size(), &laneNext);
+			next = std::min(next, laneNext);
+			if (fromLane > 0) { // what the lane made travels on through the chain's own note devices, as an arriving note does
+				if (s.engine.holdsNoteDevice()) {
+					const size_t got = s.engine.processNotesNow(s.noteMid.data(), fromLane, s.noteMade.data(), s.noteMade.size());
+					const size_t room = std::min(got, outCapacity - made);
+					std::copy_n(s.noteMade.data(), room, out + made);
+					made += room;
+				}
+				else {
+					const size_t room = std::min(fromLane, outCapacity - made);
+					std::copy_n(s.noteMid.data(), room, out + made);
+					made += room;
+				}
+			}
+		}
+		if (s.engine.holdsNoteDevice() && made < outCapacity) {
+			uint32_t ownNext = std::numeric_limits<uint32_t>::max();
+			made += s.engine.emitNotesNow(clock, sampleNow, out + made, outCapacity - made, &ownNext);
+			next = std::min(next, ownNext);
+		}
+		trackNotes(s, out + first, made - first);
+	}
+	if (samplesUntilNext != nullptr) {
+		*samplesUntilNext = next;
+	}
+	return made;
+}
 
 //----------------------------------------------------------------------------------//
 // THE PASS-THROUGH MODEL (rack roadmap §8): a chain is not Poly; its   //
@@ -257,7 +608,31 @@ void setVoices(void* storage, size_t voices) {
 	// THE HOST'S VOICES ARE THIS RACK'S VOICES: an inner device that declares Poly gets one instance per
 	// outer voice, and a per-voice outer source's run is indexed by the same voice. Message thread, at
 	// provision, before anything inside is provisioned.
-	stateOf(storage).engine.setVoices(voices);
+	State& s = stateOf(storage);
+	s.engine.setVoices(voices);
+	if (s.lane != nullptr) {
+		s.lane->setVoices(voices); // the lane's modulators run per voice where the chain's devices do
+	}
+}
+
+void voiceNote(void* storage, size_t voice, int32_t noteId, int16_t channel, int16_t key, int state) {
+	// THE HOST'S VOICE NOTES, handed to the chain's engine (for the containers it seats) and to its lane's: a Poly modulator in the lane
+	// answers per voice by the note the voice holds. AUDIO THREAD; nothing here allocates.
+	State& s = stateOf(storage);
+	const auto apply = [&](RackEngine& engine) {
+		if (state == 0) {
+			engine.clearVoiceNote(voice);
+			return;
+		}
+		engine.setVoiceNote(voice, noteId, channel, key);
+		if (state == 2) {
+			engine.freezeVoice(voice);
+		}
+	};
+	apply(s.engine);
+	if (s.laneRunning != nullptr) {
+		apply(s.laneRunning->engine());
+	}
 }
 
 /// End the inner block in flight, if one is.
@@ -409,6 +784,7 @@ void processStereo(void* storage, float* left, float* right, int frames) {
 		s.engine.processBus(l, r, static_cast<int>(n));
 		s.tickPhase = (s.tickPhase + static_cast<int>(n)) % device::kTickWindow;
 		s.engine.tickModulators(s.tickPhase == 0 ? device::kTickWindow : 0, block);
+		tickLane(s, s.tickPhase == 0 ? device::kTickWindow : 0); // at the tick's close with the chain's own modulators, by the same 64 they take; 0 only polls the drain
 		endBegun(s);
 
 		for (size_t i = 0; i < n; ++i) {
@@ -530,12 +906,42 @@ size_t nameDestination(const void* storage, device::Destination inner, char* out
 }
 
 // party's chain: each hands over its list of devices, and from here this rack is the same rack the
+device::OuterGate laneBaseGate(const State& s) { return s.outerGate; }
+
+/// **BUILD THE LANE IF IT IS NOT BUILT** — MESSAGE THREAD, after `adopt` (a lane needs the catalogue). Null before it.
+InnerChain* ensureLane(State& s) {
+	if (s.lane != nullptr) {
+		return s.lane.get();
+	}
+	if (s.bridge == nullptr) {
+		return nullptr;
+	}
+	auto lane = std::make_unique<InnerChain>(kRackAxes, &s.bridge->fragmentIds()); // the chain's own counter: a lane device's id is never one of the chain's
+	lane->setVoices(s.engine.voiceCount()); // the chain's voices are the lane's: a Poly modulator in it runs per voice (0: mono, as ever)
+	lane->setIsLane(true);
+	lane->setOuterGate(laneBaseGate(s));
+	lane->adopt(s.engine.catalogue());
+	if (s.sampleRate > 0.0) {
+		lane->prepare(s.sampleRate, s.maxFrames);
+	}
+	for (size_t n = 0; n < composite::kMacroCount; ++n) {
+		lane->engine().setMacro(n, s.macros[n]);
+	}
+	s.lane = std::move(lane);
+	s.laneLive.store(s.lane.get(), std::memory_order_release);
+	s.bridge->setOuterGate(chainGateOf(s)); // from now the chain's gate answers the lane's sources
+	return s.lane.get();
+}
+
 void setOuterGate(void* storage, const device::OuterGate& gate) {
 	// THE MESSAGE-THREAD HALF OF THE HOST OUTSIDE — the inner record's gate (rack roadmap §7).
 	State& s = stateOf(storage);
 	s.outerGate = gate;
+	if (s.lane != nullptr) {
+		s.lane->setOuterGate(laneBaseGate(s));
+	}
 	if (s.bridge != nullptr) {
-		s.bridge->setOuterGate(gate);
+		s.bridge->setOuterGate(chainGateOf(s));
 	}
 }
 
@@ -555,13 +961,16 @@ void adopt(void* storage, const device::Catalogue& catalogue) {
 	// THE BRIDGE, NOW THAT THE CATALOGUE IS KNOWN — its record copies the engine's catalogue at construction.
 	// Message thread (a provision), where it may allocate. Prepared at the rate the device already has.
 	s.bridge = std::make_unique<RackBridge>(s.engine);
-	s.bridge->setOuterGate(s.outerGate);
+	s.bridge->setOuterGate(chainGateOf(s));
 	s.bridge->setOwnerExports(&s.exports); // a re-exported row of this chain keeps the inner row it names (NZ, any depth)
 	// THIS RACK'S MACROS ARE THIS DEVICE'S `Macro1..8` (T11): a rename relabels a slot on one.
 	s.bridge->setMacrosAreDeviceControls(true);
 	s.bridge->setHostSlots(s.slotLink);
 	if (s.sampleRate > 0.0) {
 		s.bridge->prepare(s.sampleRate, s.maxFrames);
+	}
+	if (s.lane != nullptr) {
+		s.lane->adopt(catalogue);
 	}
 }
 
@@ -585,9 +994,28 @@ bool saveState(const void* storage, const device::ByteSink& sink) {
 	if (s.bridge != nullptr) {
 		RackPatch patch = s.bridge->patch();
 		s.exports.save(&patch.exports); // the export table rides the body (NZ (b))
+		if (s.lane != nullptr && s.lane->bridge() != nullptr && s.lane->bridge()->chainLength() > 0) {
+			// THE LANE RIDES THE DOCUMENT, only while it holds a device: a chain without one writes the document it always did.
+			if (!s.lane->saveState(vectorSink(&patch.lane))) {
+				return false;
+			}
+		}
 		return writeRack(&stream, patch, false); // compact: a body (see `rackToText`)
 	}
 	return saveRack(&stream, s.engine, false);
+}
+
+/// THE LANE A PATCH CARRIES goes in before the chain's routes: its own bytes through the lane's own `applyState`; a patch with none empties a lane the
+/// chain holds (an older patch, a preset made without one). False for bytes the lane refuses — nothing of the chain is touched yet.
+bool loadLane(State& s, const RackPatch& patch) {
+	if (!patch.lane.empty()) {
+		InnerChain* lane = ensureLane(s);
+		return lane != nullptr && lane->canLoad(patch.lane.data(), patch.lane.size()) && lane->applyState(patch.lane.data(), patch.lane.size());
+	}
+	if (s.lane != nullptr && s.lane->bridge() != nullptr && s.lane->bridge()->chainLength() > 0) {
+		return s.lane->applyState(nullptr, 0);
+	}
+	return true;
 }
 
 bool loadState(void* storage, const uint8_t* data, size_t bytes) {
@@ -617,6 +1045,9 @@ bool loadState(void* storage, const uint8_t* data, size_t bytes) {
 		RackPatch patch;
 		if (!parseRack(&stream, &patch)) {
 			return false;
+		}
+		if (!loadLane(s, patch)) {
+			return false; // the lane first, so its devices exist when the routes that read them are gated
 		}
 		(void)s.bridge->loadPatch(patch);
 		s.exports.load(patch.exports);
@@ -654,6 +1085,9 @@ bool applyState(void* storage, const uint8_t* data, size_t bytes) {
 	if (!fitsNesting(s.engine.catalogue().depth, patchHeight(patch, s.engine.catalogue()))) {
 		return false;
 	}
+	if (!loadLane(s, patch)) {
+		return false;
+	}
 	(void)s.bridge->loadPatch(patch);
 	s.exports.load(patch.exports);
 	return true;
@@ -683,6 +1117,14 @@ size_t exportRow(void* storage, backplane::Source inner) {
 }
 } // namespace
 
+InnerChain* chainLaneOf(void* storage) noexcept {
+	return stateOf(storage).lane.get();
+}
+
+InnerChain* ensureChainLane(void* storage) {
+	return ensureLane(stateOf(storage));
+}
+
 const device::AudioOps kDeviceAudioOps {
 	.stateBytes = sizeof(State),
 	.stateAlign = alignof(State),
@@ -706,6 +1148,22 @@ const device::AudioOps kDeviceAudioOps {
 	.setSidechain = [](void* storage, const float* left, const float* right, int, bool sounding) {
 		stateOf(storage).engine.setSidechain(left, right, sounding);
 	},
+};
+
+/// **THE NOTE ROAD**. The storage is the audio road's (a device declaring several capabilities shares one, built by
+/// `AudioOps`), so construct and destruct here are never the ones that build it.
+const device::NoteOps kDeviceNoteOps {
+	.stateBytes = sizeof(State),
+	.stateAlign = alignof(State),
+	.construct = &construct,
+	.destruct = &destruct,
+	.prepare = [](void*, double) {},
+	.setFields = &noteSetFields,
+	.processNotes = &noteProcess,
+	.busNote = nullptr,
+	.emitNotes = &noteEmit,
+	.seedPassed = nullptr,
+	.active = &notesActive,
 };
 
 const device::ContainerOps kDeviceContainerOps {
@@ -747,6 +1205,7 @@ const device::ContainerOps kDeviceContainerOps {
 		const auto& used = *static_cast<const std::vector<bool>*>(usedRows);
 		return stateOf(storage).exports.sweep([&](size_t r) { return r < used.size() && used[r]; }, published, drained);
 	},
+	.voiceNote = &voiceNote,
 };
 
 RackEngine& engineForTest(void* storage) { return stateOf(storage).engine; }

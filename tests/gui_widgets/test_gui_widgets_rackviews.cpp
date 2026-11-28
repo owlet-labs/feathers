@@ -16,6 +16,8 @@
  */
 
 #include "fixtures.h"
+#include "mod/macros/macros_types.h"
+#include "plugin/ui/mod_lane_column.h"
 #include "header_preset_check.h"
 #include "menu_placement_check.h"
 
@@ -2966,7 +2968,7 @@ TEST_CASE("rack layout: the Strips window's add-chain button stands after the la
 	const visage::Bounds before = r.panel->addBoundsForTest();
 	REQUIRE(before.width() > 0.0f);
 	// AFTER THE LAST STRIP, not in the left controls column (which is kPad + kColumnWidth wide).
-	const visage::Bounds lastRail = r.panel->railForTest(r.panel->railCountForTest() - 1).bounds();
+	const visage::Bounds lastRail = r.panel->railBoundsForTest(r.panel->railCountForTest() - 1);
 	CHECK(before.x() >= lastRail.right());
 	CHECK(before.x() > ui::ParallelRackExpanded::kPad + ui::ParallelRackExpanded::kColumnWidth);
 	r.panel->addChainForTest();
@@ -2976,7 +2978,7 @@ TEST_CASE("rack layout: the Strips window's add-chain button stands after the la
 	const visage::Bounds after = r.panel->addBoundsForTest();
 	CHECK(after.x() > before.x());
 	CHECK(after.width() == doctest::Approx(before.width()));
-	const visage::Bounds newLast = r.panel->railForTest(r.panel->railCountForTest() - 1).bounds();
+	const visage::Bounds newLast = r.panel->railBoundsForTest(r.panel->railCountForTest() - 1);
 	CHECK(after.x() >= newLast.right());
 	// THE WINDOW IS WIDE ENOUGH FOR IT.
 	CHECK(r.panel->minimumSize().x >= after.right());
@@ -3185,7 +3187,7 @@ TEST_CASE("rack layout: in the Rack window's Tabs view the tabs are a thin colum
 		out.column = r.panel->tabBarForTest().bounds();
 		out.add = r.panel->addBoundsForTest();
 		out.tabs = r.panel->tabBarForTest().tabsForTest().size();
-		out.railX = r.panel->railForTest(r.panel->viewModelForTest().viewedChain()).bounds().x();
+		out.railX = r.panel->railBoundsForTest(r.panel->viewModelForTest().viewedChain()).x();
 		out.firstTab = r.panel->tabBarForTest().x();
 		out.tabLength = out.tabs > 0 ? static_cast<float>(r.panel->tabBarForTest().height()) / static_cast<float>(out.tabs) : 0.0f;
 		return out;
@@ -4610,6 +4612,51 @@ TEST_CASE("PHOTO: the Rack window in Tabs and in Pads, the chain in front runnin
 	}
 }
 
+TEST_CASE("PHOTO: the Rack window with a modulator lane holding an LFO and a Macros 8 card (writes only under FEATHERS_LANE_SHOTS)") {
+	const char* keep = std::getenv("FEATHERS_LANE_SHOTS");
+	if (keep == nullptr) {
+		return;
+	}
+	RealRack r;
+	r.chains(2, 2, true);
+	ui::ModLaneColumn* lane = r.panel->laneColumnForTest();
+	REQUIRE(lane != nullptr);
+	for (const bool built : { false, true }) {
+		if (built) {
+			REQUIRE(lane->createForTest());
+			REQUIRE(lane->column()->addDevice("LFO") != feathers::kNoInstance);
+			REQUIRE(lane->column()->addDevice(feathers::mod::macros::kTraits.tag) != feathers::kNoInstance);
+		}
+		auto* editor = dynamic_cast<visage::ApplicationEditor*>(r.f.root);
+		REQUIRE(editor != nullptr);
+		const int w = static_cast<int>(r.f.root->width());
+		const int h = static_cast<int>(r.f.root->height());
+		visage::Frame backdrop;
+		backdrop.onDraw() = [](visage::Canvas& canvas) {
+			canvas.setColor(0xff101014);
+			canvas.fill(0.0f, 0.0f, 4000.0f, 4000.0f);
+		};
+		backdrop.setBounds(0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h));
+		r.f.root->addChild(&backdrop);
+		r.panel->setBounds(0.0f, 0.0f, 1000.0f, std::max(r.panel->minimumSize().y, 640.0f));
+		r.f.root->addChild(r.panel);
+		r.panel->resized();
+		r.refresh();
+		editor->setWindowless(w, h);
+		if (!visage::Renderer::instance().supported()) {
+			return;
+		}
+		r.f.root->redrawAll();
+		editor->drawWindow();
+		editor->drawWindow();
+		const visage::Screenshot& shot = editor->takeScreenshot();
+		REQUIRE(shot.width() > 0);
+		shot.save((std::string(keep) + (built ? "/lane-built.png" : "/lane-empty.png")).c_str());
+		r.f.root->removeChild(r.panel);
+		r.f.root->removeChild(&backdrop);
+	}
+}
+
 TEST_CASE("rack window route list: a route made inside the rack from its armed macro shows as a row in the rack pane, edits through the chain, and the synth's own list stays as it is") {
 	RealRack r;
 	r.chains(2, 2, true); // a Drum then a Delay in each of the first two chains
@@ -4930,4 +4977,132 @@ TEST_CASE("rack pane: the pane always shows the first device of the chain's MAIN
 		CHECK(p.column(0)->deviceCount() == chain.chainLength());
 		CHECK(p.column(0)->hiddenLead() == 1);
 	}
+}
+
+TEST_CASE("rack window Strips: a row of chains wider than the window scrolls, with a bar, and its last column can be brought wholly into view in every multi-column mode") {
+	// THE DEFAULT EDITOR'S PANEL IS NARROWER THAN THE ROW: three bands next to the two panes ask 1306 wide, and the overlay clamps a panel to its layer.
+	constexpr float kLayerContent = 1210.0f;
+	struct Setup {
+		pr::Mode mode;
+		size_t chains;
+		float bandCount; // BandCount's choice index (1 = three bands)
+	};
+	for (const Setup s : { Setup { pr::Mode::Bands, 3, 1.0f }, Setup { pr::Mode::Parallel, 5, 0.0f }, Setup { pr::Mode::Select, 5, 0.0f },
+	                       Setup { pr::Mode::Keyed, 5, 0.0f } }) {
+		CAPTURE(pr::kModeNames[static_cast<size_t>(s.mode)]);
+		RealRack r;
+		r.set(pr::Param::Mode, static_cast<float>(s.mode));
+		r.set(pr::Param::BandCount, s.bandCount);
+		r.chains(s.chains, 0);
+		for (size_t c = 0; c < r.rack().chainCount(); ++c) {
+			r.rack().setOpen(c, true); // `chains` closes them (a 34 px strip); a column is the open rail
+		}
+		ui::ParallelRackExpanded& w = *r.panel;
+		const auto native = [&](float logical) { return std::lround(logical * w.dpiScale()); };
+		w.setBounds(0.0f, 0.0f, kLayerContent, w.minimumSize().y);
+		r.refresh();
+		REQUIRE(w.railCountForTest() >= 3);
+		const visage::Frame& viewport = w.railsViewportForTest();
+		const long viewRight = native(viewport.x() + viewport.width());
+		const size_t last = w.railCountForTest() - 1;
+		// NOT VACUOUS: the row is longer than the room, so something would be cut at the right edge.
+		REQUIRE(w.railsRowLengthForTest() > static_cast<float>(viewport.width()));
+		REQUIRE(w.minimumSize().x > kLayerContent);
+		w.scrollRailsToForTest(0.0f);
+		CHECK(w.railScrollForTest() == 0.0f);
+		CHECK(native(w.railBoundsForTest(last).right()) > viewRight); // the last column is cut at scroll 0...
+		// ...and the bar is the affordance: shown, with a thumb shorter than its track (the row is longer than the room).
+		CHECK(w.railsScrollBarForTest().isVisible());
+		CHECK(w.railsScrollBarForTest().thumbLength() < static_cast<float>(w.railsScrollBarForTest().width()));
+		// THE WHEEL MOVES THE ROW: one notch of the vertical wheel, when nothing under it took the event.
+		visage::MouseEvent wheel {};
+		wheel.precise_wheel_delta_y = -1.0f;
+		CHECK(w.mouseWheel(wheel));
+		CHECK(w.railScrollForTest() == doctest::Approx(ui::RailsViewport::kNotch));
+		// AT THE END THE LAST COLUMN IS WHOLLY IN THE VIEWPORT.
+		w.scrollRailsToForTest(1.0e9f);
+		CHECK(native(w.railBoundsForTest(last).right()) <= viewRight);
+		CHECK(native(w.railBoundsForTest(last).x()) >= native(viewport.x()));
+		CHECK(w.railScrollForTest() == doctest::Approx(w.railsRowLengthForTest() - static_cast<float>(viewport.width())));
+		// A WINDOW AS WIDE AS THE ROW NEEDS: nothing scrolls, no bar, every column in view at once.
+		w.setBounds(0.0f, 0.0f, w.minimumSize().x, w.minimumSize().y);
+		r.refresh();
+		CHECK(w.railScrollForTest() == 0.0f);
+		CHECK_FALSE(w.railsScrollBarForTest().isVisible());
+		CHECK(native(w.railBoundsForTest(last).right()) <= native(viewport.x() + viewport.width()));
+	}
+}
+
+TEST_CASE("rack window route list: a long route name keeps the chain and the control and gives up the device between them, never the end") {
+	RealRack r;
+	r.chains(2, 2, true);
+	ui::RouteList& list = r.panel->routeListForTest();
+	feathers::rack::RackBridge& chain0 = *r.rack().chainAt(0)->bridge();
+	const feathers::DeviceInstanceId delay = chain0.deviceAtPosition(1);
+	REQUIRE(delay != feathers::kNoInstance);
+	const device::Descriptor* desc = chain0.descriptorOf(delay);
+	REQUIRE(desc != nullptr);
+	size_t control = 0;
+	for (size_t c = 0; c < desc->params.size(); ++c) {
+		if (desc->params[c].modulatable) {
+			control = c;
+			break;
+		}
+	}
+	const backplane::Source macro1 = backplane::Source::core(0);
+	r.panel->macroModForTest().focus(macro1);
+	r.panel->macroModForTest().arm(true);
+	chain0.setRouteAmount(macro1, backplane::Destination::control(delay, control), 0.5f);
+	r.refresh();
+	const std::vector<ui::RouteList::Row> rows = list.allRows();
+	REQUIRE(rows.size() == 1);
+	// THE PARTS, restated from the rack and the descriptor (not read back from the list).
+	const std::string dot = " \xC2\xB7 ";
+	const std::string chain = r.rack().chainLabel(0);
+	const std::string device = desc->traits.name;
+	const std::string ctl = desc->params[control].name;
+	const std::string whole = chain + dot + device + dot + ctl;
+	const std::string elided = chain + dot + "..." + dot + ctl;
+	const std::string pair = chain + dot + ctl;
+	REQUIRE(list.nameOfForTest(rows[0]) == whole);
+	const auto room = [](const std::string& text) { return ui::textWidth(text, ui::font(ui::kKnobReadoutSize)) + 0.25f; };
+	// EACH TIER, at the room that is just enough for it (the tiers are strictly narrower, so none of these is vacuous).
+	REQUIRE(room(elided) < room(whole));
+	REQUIRE(room(pair) < room(elided));
+	CHECK(list.shownName(rows[0], room(whole)) == whole);
+	CHECK(list.shownName(rows[0], room(elided)) == elided);
+	CHECK(list.shownName(rows[0], room(pair)) == pair);
+	// BELOW THE PAIR, the chain is shortened and the control stays whole.
+	const std::string cut = list.shownName(rows[0], room(pair) - 6.0f);
+	// (a control that names its device, "Delay Time", may lose that first word: what must survive is the control's own last word)
+	const std::string tailWord = ctl.substr(ctl.rfind(' ') == std::string::npos ? 0 : ctl.rfind(' ') + 1);
+	CHECK(cut.size() >= tailWord.size());
+	CHECK(cut.compare(cut.size() - tailWord.size(), tailWord.size(), tailWord) == 0);
+	CHECK(ui::textWidth(cut, ui::font(ui::kKnobReadoutSize)) <= room(pair) - 6.0f);
+	// THE LIST'S OWN ROOM: whatever it shows fits, and still ends in the control.
+	const float own = list.nameRoomForTest(0);
+	const std::string shown = list.shownName(rows[0], own);
+	CHECK(ui::textWidth(shown, ui::font(ui::kKnobReadoutSize)) <= own);
+	CHECK(shown.size() >= tailWord.size());
+	CHECK(shown.compare(shown.size() - tailWord.size(), tailWord.size(), tailWord) == 0);
+	// THE MULTIBAND SATURATION PRESET'S THREE ROUTES (its names, as the Rack window lists them) AT THE LIST'S OWN ROOM: pairwise distinct, each
+	// naming its own chain — the second keeps the 2 that tells it from the first, and a control that names its device ("Eroder Drive") does
+	// not push the chain out.
+	const std::string one = ui::fitRouteName("Clipper" + dot + "Clipper" + dot + "Clip Drive", ui::font(ui::kKnobReadoutSize), own);
+	const std::string two = ui::fitRouteName("Clipper 2" + dot + "Clipper" + dot + "Clip Drive", ui::font(ui::kKnobReadoutSize), own);
+	const std::string three = ui::fitRouteName("Eroder" + dot + "Eroder" + dot + "Eroder Drive", ui::font(ui::kKnobReadoutSize), own);
+	CHECK(one != two);
+	CHECK(one != three);
+	CHECK(two != three);
+	CHECK(one.rfind("Clipper", 0) == 0);
+	CHECK(one.find('2') == std::string::npos);
+	CHECK(two.rfind("Clip", 0) == 0);
+	CHECK(two.substr(0, two.find(dot)).back() == '2');
+	CHECK(three.rfind("Eroder", 0) == 0);
+	CHECK(three.find("Drive") != std::string::npos);
+	CHECK(three.find("Eroder" + dot + "Eroder") == std::string::npos);
+	// AND THE CHAIN'S TAIL SURVIVES A SHORTENING: where only "Clip...2" fits, the 2 is still there.
+	const std::string tight = ui::fitRouteName("Clipper 2" + dot + "Clipper" + dot + "Drive", ui::font(ui::kKnobReadoutSize),
+	                                           room("Clip...2" + dot + "Drive"));
+	CHECK(tight == "Clip...2" + dot + "Drive");
 }

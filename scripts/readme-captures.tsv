@@ -35,14 +35,15 @@ shot	f02	-	widget-shot	MSEG|--rack|--rack-add|MATH|--route-curves|--route-phi|1|
 shot	f03	-	widget-shot	TFIELD|--card|--twinfield-play|--height|1550
 shot	f05	-	widget-shot	FVERB|--host|Osc Type=${EXPLORE_ENGINE}|--explore|--likes|6|--radius-route|0.4:0.5|@env:FEATHERS_EXPLORE_ZOOM=${EXPLORE_ZOOM}
 shot	rot	-	widget-shot	FVERB|--host|Osc Type=${EXPLORE_ENGINE}|--explore|--likes|6|--radius-route|0.4:0.5|--explore-rotate|40|--explore-zoom-pump|2500|@env:FEATHERS_EXPLORE_ZOOM=${GIF_ZOOM}
-shot	f06	-	widget-shot	FVERB|--host|Osc Type=7|--drum-kit
+# The synth's Drum engine is retired (Osc Type 7 is read as the default engine, 8 is Pluck): the drum is the Drum device now, and its window is the kit view.
+shot	f06	-	widget-shot	DRUM|--height|1100
 crop	01-hero-full-editor.png	hero	-
 crop	02-modulation-lane-and-routes.png	f02	915x1370+0+80
 crop	03-twin-field-modulator.png	f03	354x647+1491+669
 crop	04-pattern-window.png	w_PAT	1222x1000+320+0
 crop	05-explore-terrain.png	f05	562x810+914+80
 gif	explore-rotate.gif	rot	562x810+914+80	40	4000	60	64
-crop	06-drum-kit.png	f06	1052x1084+404+0
+crop	06-drum-kit.png	f06	-
 # 07-13 are the window shots below with one more pixel of the editor on every side.
 crop	07-phaser-flanger.png	w_PHFL	1118x698+371+202
 crop	08-delay-multitap.png	w_DELAY	1304x644+278+229
@@ -127,6 +128,8 @@ shot	TRAK	-	widget-shot	TRAK|--rack|--card|--height|1550|--mod-run|3
 shot	NEXP	-	widget-shot	NEXP|--rack|--card|--height|1550|--mod-run|3
 shot	LFO	-	widget-shot	LFO|--rack|--card|--height|1550|--mod-run|3
 shot	MACROS	-	widget-shot	MACROS|--rack|--card|--height|1550|--mod-run|3
+shot	MACRO1	-	widget-shot	MACRO1|--rack|--card|--height|1550|--mod-run|3
+shot	MACROS8	-	widget-shot	MACROS8|--rack|--card|--height|1550|--mod-run|3
 shot	MATH	-	widget-shot	MATH|--rack|--card|--height|1550|--mod-run|3
 shot	rtrig	-	widget-shot	rtrig|--rack|--card|--height|1550|--mod-run|3
 shot	TFIELD	-	widget-shot	TFIELD|--rack|--card|--height|1550|--mod-run|3
@@ -167,6 +170,8 @@ crop	cards/tracker.png	TRAK	324x426+267+573
 crop	cards/note-expressions.png	NEXP	324x285+267+573
 crop	cards/lfo.png	LFO	324x363+267+573
 crop	cards/macros.png	MACROS	324x218+267+573
+crop	cards/macro-1.png	MACRO1	324x260+267+573
+crop	cards/macros-8.png	MACROS8	324x358+267+573
 crop	cards/math.png	MATH	324x276+267+573
 crop	cards/random-trigger.png	rtrig	324x414+267+573
 crop	cards/twin-field.png	TFIELD	324x647+267+573
@@ -206,6 +211,8 @@ name	dahdsr	DAHDSR
 name	follower	Follower
 name	lfo	LFO
 name	macros	Macros
+name	macro-1	Macro 1
+name	macros-8	Macros 8
 name	math	Math
 name	mseg	MSEG
 name	note-expressions	Note Expressions

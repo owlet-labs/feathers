@@ -17,6 +17,7 @@
 
 #include "plugin/ui/parallel_rack_expanded.h"
 #include "plugin/ui/rack_list_view.h"
+#include "plugin/device_row.h"
 #include "plugin/ui/menu_anchor.h"
 
 #include "plugin/ui/stored_edit.h"
@@ -42,6 +43,8 @@ constexpr std::array<const char*, 10> kCaptions { "Mix", "Gain", "M1", "M2", "M3
 constexpr size_t kPerRow = 2;
 constexpr size_t kTopKnobs = 2;
 constexpr float kMacroRows = 4.0f;
+/// The least room the modulator lane under the macros is given: its heading, a card's head and the (+).
+constexpr float kLaneMinHeight = 140.0f;
 /// A KNOB CELL AT THE ENGINE RAIL'S FACE SIZE (38), not the footer's 52: four rows of macros have to fit under Mix and Gain.
 constexpr float kCellHeight = Knob::columnHeight(Knob::kEngineRailDiameter);
 /// THE MODE ROW above Mix and Gain (stage 2): one knob cell and its gap.
@@ -190,14 +193,21 @@ ParallelRackExpanded::ParallelRackExpanded(backplane::DeviceHost& host, WidgetRe
 	           { cuts_[3].get(), pr::Param::Cut4 } };
 	// STEP 4'S VIEWS OVER THE RAILS (§7a): the spectrum strip in Bands, Mid/Side and Left/Right; the position bar in Select
 	// and Blend. The card's own, so the window offers everything the card does.
+	// THE CHAINS' COLUMNS STAND IN A VIEWPORT that clips the row to the room after the panes, with the bar under it (`layOut`).
+	viewport_ = std::make_unique<RailsViewport>();
+	addChild(viewport_.get());
+	railsBar_ = std::make_unique<RailsScrollBar>();
+	railsBar_->onScrollTo = [this](float offset) { scrollRailsTo(offset); };
+	railsBar_->setVisible(false);
+	addChild(railsBar_.get());
 	spectrum_ = std::make_unique<RackSpectrumStrip>(
 	    host_, id_,
 	    std::array<DeviceControl*, 4> { bandControls_[3].get(), bandControls_[4].get(), bandControls_[5].get(),
 	                                    bandControls_[6].get() },
 	    *modeControl_, *bandControls_[0]);
-	addChild(spectrum_.get());
+	viewport_->addChild(spectrum_.get());
 	positionBar_ = std::make_unique<RackPositionBar>(host_, id_, *positionControl_, *modeControl_);
-	addChild(positionBar_.get());
+	viewport_->addChild(positionBar_.get());
 	gated_.push_back({ positionBar_.get(), pr::Param::Position });
 	// THE TABS AND PADS VIEWS: the bar over the rails and the pads panel beside them, hidden until `View` asks. The chain strips keep
 	// every per-chain control (level, mute, solo, key, choke) for the chain in front; an empty pad offers "+".
@@ -258,9 +268,26 @@ ParallelRackExpanded::ParallelRackExpanded(backplane::DeviceHost& host, WidgetRe
 	routeHost_ = std::make_unique<RackRouteHost>(host_, id_);
 	routes_ = std::make_unique<RouteList>(*routeHost_, macroMod_, routeHistory_, notifier);
 	addChild(routes_.get());
+	{
+		ModLaneColumn::Provider lane;
+		lane.surface = [this] { return host_.containerSurfaceOf(id_); };
+		lane.lane = [](void* surface, bool create) -> rack::InnerChain* {
+			pr::Rack* rack = pr::rackOf(surface);
+			return rack == nullptr ? nullptr : (create ? rack->ensureLane() : rack->lane());
+		};
+		lane.admit = [](const device::Descriptor& d) { return maySitInModRack(d) && belongsInModulationRack(d); };
+		laneColumn_ = std::make_unique<ModLaneColumn>(std::move(lane), registry_, macroMod_, routeHistory_, notifier);
+		addChild(laneColumn_.get());
+		laneColumn_->setNest(innerNest());
+		laneColumn_->onBuiltChanged([this] {
+			minimumSizeChanged(); // the macros pane is as wide as a lane needs, and no wider before one exists
+			layOut();
+			redraw();
+		});
+	}
 	// THE TWO PANES' RAILS, and the frames each pane's fold hides.
 	const auto makeRail = [this](const char* label, bool macros) {
-		auto rail = std::make_unique<PaneRail>(label, macros ? std::function<float()>([] { return kColumnWidth + 2.0f * kPad; })
+		auto rail = std::make_unique<PaneRail>(label, macros ? std::function<float()>([this] { return macrosInnerWidth() + 2.0f * kPad; })
 		                                                     : std::function<float()>([this] { return containerOpenWidth(); }),
 		                                       macros ? macrosFoldControl_.get() : inspectorFoldControl_.get());
 		rail->handToggled = [this, macros] {
@@ -301,7 +328,7 @@ ParallelRackExpanded::ParallelRackExpanded(backplane::DeviceHost& host, WidgetRe
 	(void)showForMode();
 	applyFolds();
 	onMouseDown() = [this](const visage::MouseEvent& e) {
-		if (addBounds().contains(e.position)) {
+		if (addBounds().contains(e.position) && addInView()) {
 			addChain();
 			return;
 		}
@@ -316,7 +343,7 @@ ParallelRackExpanded::~ParallelRackExpanded() {
 		pane_->release();
 	}
 	for (auto& r : rails_) {
-		removeChild(r->rail.get());
+		viewport_->removeChild(r->rail.get());
 	}
 	rails_.clear(); // before the pin lets the instance go
 }
@@ -512,6 +539,9 @@ void ParallelRackExpanded::applyFolds() {
 			arm->setVisible(!macros);
 		}
 	}
+	if (laneColumn_ != nullptr && laneColumn_->isVisible() == macros) {
+		laneColumn_->setVisible(!macros);
+	}
 	if (inspectorChanged && !inspector) {
 		laidOutMode_ = -1.0; // the gates and the view pair are asked afresh
 		(void)showForMode();
@@ -544,9 +574,17 @@ float ParallelRackExpanded::leftColumnBottom() const {
 		bottom = std::max(bottom, Rail::kCollapsedMinimumHeight);
 	}
 	else {
-		bottom = std::max(bottom, kPaneTop + kMacroRows * (kCellHeight + kPad));
+		bottom = std::max(bottom, laneTop() + kLaneMinHeight);
 	}
 	return bottom + kPad;
+}
+
+float ParallelRackExpanded::macrosInnerWidth() const {
+	return laneColumn_ != nullptr && laneColumn_->built() ? ModLaneColumn::kBuiltWidth : kColumnWidth;
+}
+
+float ParallelRackExpanded::laneTop() const {
+	return kPaneTop + kMacroRows * (kCellHeight + kPad);
 }
 
 float ParallelRackExpanded::knobY(size_t i) const {
@@ -604,7 +642,8 @@ visage::Bounds ParallelRackExpanded::addSlotBounds() const {
 	// STRIPS: AFTER THE LAST CHAIN'S STRIP (and the roles' placeholders), level with the strips' heads, so it moves as chains are added. The other
 	// views keep it under the macros: their rails are one chain's, and the button adds a chain whichever is in front.
 	if (model_ != nullptr && model_->view() == RackViewKind::Strips) {
-		return { railsLeft() + railsWidth() + phantomsWidth() + kPad * 0.5f, railsTop() + kPad, kAddWidth, kAddHeight };
+		// THE ROW SCROLLS and the slot goes with it (`addInView` says whether it is clear of the panes the row scrolls under).
+		return { railsLeft() + rowLengthBeforeAdd() - railScroll_ + kPad * 0.5f, railsTop() + kPad, kAddWidth, kAddHeight };
 	}
 	// TABS: A "+" AT THE END OF THE TAB COLUMN, one tab's width, under the last tab.
 	if (model_ != nullptr && tabbedView(model_->view())) {
@@ -624,6 +663,11 @@ bool ParallelRackExpanded::addShown() const {
 }
 
 visage::Bounds ParallelRackExpanded::addBounds() const { return addShown() ? addSlotBounds() : visage::Bounds {}; }
+
+bool ParallelRackExpanded::addInView() const {
+	// A SLOT SCROLLED PARTLY UNDER THE PANES is neither drawn nor pressable there (they stand over that part); its far edge is the window's.
+	return addBounds().x() >= railsLeft();
+}
 
 visage::Bounds ParallelRackExpanded::dividerBounds() const {
 	return inspectorFolded() ? visage::Bounds {} : visage::Bounds { kPad, dividerY(), kColumnWidth, 1.0f };
@@ -680,6 +724,9 @@ void ParallelRackExpanded::layOut() {
 		const float listTop = leftColumnFoot().bottom() + kPad * 0.5f;
 		routes_->setBounds(kPad, listTop, kColumnWidth,
 		                   std::max(RouteList::kHeadingHeight + RouteList::kRowHeight, static_cast<float>(height()) - listTop - kPad));
+	}
+	if (laneColumn_ != nullptr) {
+		laneColumn_->setBounds(macrosLeft + kPad, laneTop(), macrosInnerWidth(), std::max(0.0f, static_cast<float>(height()) - laneTop() - kPad));
 	}
 	// THE MODE ROW: the dropdown at the top of the left cell, the position's knob in the right one.
 	modeBox_->setBounds(kPad, kPaneTop, cell, ValueBox::kHeight);
@@ -785,7 +832,19 @@ void ParallelRackExpanded::layOut() {
 	else {
 		laidOutPane_ = { 0.0f, 0.0f };
 	}
-	float x = railX0;
+	// **THE ROW STANDS IN THE VIEWPORT**, which starts where the rails' area does and runs to the window's right edge; a row longer than that
+	// scrolls (Strips view), with the bar under it. A scale change moves nothing logical, so every bound is re-set unconditionally.
+	const bool overflow = rowOverflows();
+	const float barRoom = overflow ? RailsScrollBar::kHeight : 0.0f;
+	const float viewW = rowRoom();
+	const float viewH = std::max(0.0f, static_cast<float>(height()) - barRoom);
+	railScroll_ = overflow ? std::clamp(railScroll_, 0.0f, rowLength() - viewW) : 0.0f;
+	viewport_->setBounds(x0, 0.0f, viewW, viewH);
+	railsBar_->setVisible(overflow);
+	railsBar_->setBounds(x0, static_cast<float>(height()) - barRoom, viewW, barRoom);
+	railsBar_->setRange(rowLength(), viewW, railScroll_);
+	const float rowStart = railX0 - x0 - railScroll_; // the first rail's left edge, in the viewport's coordinates
+	float x = rowStart;
 	for (size_t i = 0; i < rails_.size(); ++i) {
 		auto& r = rails_[i];
 		const bool shown = view == RackViewKind::Strips || i == viewed;
@@ -803,20 +862,20 @@ void ParallelRackExpanded::layOut() {
 		}
 		r->rail->setWidthOverride(0.0f);
 		float wide = r->rail->railWidth();
-		r->rail->setBounds(x, top, wide, std::max(0.0f, static_cast<float>(height()) - top));
+		r->rail->setBounds(x, top, wide, std::max(0.0f, viewH - top));
 		if (alongFlow && !r->rail->collapsed()) {
 			ChainColumn& column = *r->rail->column();
 			const float natural = column.contentHeightFor(column.cappedCross(static_cast<float>(column.height()))) + 2.0f * FxLaneRail::kPadX;
-			const float room = std::max(FxLaneRail::kWidth, static_cast<float>(width()) - x - kPad);
+			const float room = std::max(FxLaneRail::kWidth, viewW - x - kPad);
 			r->rail->setWidthOverride(std::clamp(natural, FxLaneRail::kWidth, room));
 			wide = r->rail->railWidth();
-			r->rail->setBounds(x, top, wide, std::max(0.0f, static_cast<float>(height()) - top));
+			r->rail->setBounds(x, top, wide, std::max(0.0f, viewH - top));
 		}
 		x += wide;
 	}
-	const float across = std::max(x - railX0 + phantomsWidth(), kPlaceholderWidth);
-	spectrum_->setBounds(x0, kPad * 0.5f, across, RackSpectrumStrip::kWindowHeight);
-	positionBar_->setBounds(x0, kPad * 0.5f, across, RackPositionBar::kHeight);
+	const float across = std::max(x - rowStart + phantomsWidth(), kPlaceholderWidth);
+	spectrum_->setBounds(-railScroll_, kPad * 0.5f, across, RackSpectrumStrip::kWindowHeight);
+	positionBar_->setBounds(-railScroll_, kPad * 0.5f, across, RackPositionBar::kHeight);
 	// A ROLE NO CHAIN FILLS (§2a): a PHANTOM RAIL after the last real one, an empty chain's face.
 	for (auto& phantom : phantoms_) {
 		phantom->rail->setVisible(view == RackViewKind::Strips);
@@ -825,7 +884,7 @@ void ParallelRackExpanded::layOut() {
 		}
 		// THE SAME RAIL A REAL EMPTY CHAIN GETS, at its own width: collapsed, the 34 px channel strip; open, its column.
 		const float wide = phantom->rail->railWidth();
-		phantom->rail->setBounds(x, top, wide, std::max(0.0f, static_cast<float>(height()) - top));
+		phantom->rail->setBounds(x, top, wide, std::max(0.0f, viewH - top));
 		x += wide;
 	}
 	laidOutMode_ = modeControl_->value();
@@ -834,10 +893,46 @@ void ParallelRackExpanded::layOut() {
 
 void ParallelRackExpanded::resized() { layOut(); }
 
+bool ParallelRackExpanded::mouseWheel(const visage::MouseEvent& e) {
+	if (!rowOverflows()) {
+		return false;
+	}
+	const float sideways = e.precise_wheel_delta_x != 0.0f ? e.precise_wheel_delta_x : e.precise_wheel_delta_y;
+	const float before = railScroll_;
+	scrollRailsTo(before - sideways * RailsViewport::kNotch);
+	return railScroll_ != before;
+}
+
+float ParallelRackExpanded::rowLengthBeforeAdd() const {
+	float w = phantomsWidth();
+	for (const auto& r : rails_) {
+		w += r->rail->railWidth();
+	}
+	return w;
+}
+
+float ParallelRackExpanded::rowLength() const {
+	const bool strips = model_ != nullptr && model_->view() == RackViewKind::Strips;
+	return rowLengthBeforeAdd() + (strips && addShown() ? kPad * 0.5f + kAddWidth + kPad : 0.0f);
+}
+
+float ParallelRackExpanded::rowRoom() const { return std::max(0.0f, static_cast<float>(width()) - railsLeft()); }
+
+bool ParallelRackExpanded::rowOverflows() const {
+	return model_ != nullptr && model_->view() == RackViewKind::Strips && width() > 0 && rowLength() > rowRoom() + 0.5f;
+}
+
+void ParallelRackExpanded::scrollRailsTo(float offset) {
+	railScroll_ = std::max(0.0f, offset);
+	layOut();
+	redraw();
+}
+
 void ParallelRackExpanded::addChain() {
 	pr::Rack* rack = pr::rackOf(host_.containerSurfaceOf(id_));
 	const size_t at = rack != nullptr ? rack->addChain() : SIZE_MAX;
 	if (at != SIZE_MAX) {
+		railScroll_ = 1.0e9f; // the new chain is at the end of the row: show it (layOut clamps this to the end)
 		// ONE UNDO STEP, the chain whole as it was made — a redo puts back this chain, under this id.
 		if (history_ != nullptr) {
 			history_->record(std::make_unique<ChainPresenceEdit>(host_, id_, at, rack->snapshotChain(at), true));
@@ -1012,13 +1107,13 @@ bool ParallelRackExpanded::follow() {
 				kept->rail->setOnDropOutside([this, from = ids[i]](std::span<const DeviceInstanceId> moved, visage::Point at) {
 					return moveAcrossChains(from, moved, at);
 				});
-				addChild(kept->rail.get());
+				viewport_->addChild(kept->rail.get());
 			}
 			next.push_back(std::move(kept));
 		}
 		for (auto& r : rails_) {
 			if (r != nullptr) {
-				removeChild(r->rail.get());
+				viewport_->removeChild(r->rail.get());
 			}
 		}
 		rails_ = std::move(next);
@@ -1064,7 +1159,7 @@ bool ParallelRackExpanded::follow() {
 	const auto phantomMode = static_cast<pr::Mode>(std::lround(modeControl_->value()));
 	if (phantoms_.size() != missingRoles() || phantomMode != phantomMode_) {
 		for (auto& phantom : phantoms_) {
-			removeChild(phantom->rail.get());
+			viewport_->removeChild(phantom->rail.get());
 		}
 		phantoms_.clear();
 		phantomMode_ = phantomMode;
@@ -1099,7 +1194,7 @@ bool ParallelRackExpanded::follow() {
 			if (presenter_ != nullptr) {
 				phantom->rail->setPresentedOn(presenter_);
 			}
-			addChild(phantom->rail.get());
+			viewport_->addChild(phantom->rail.get());
 			phantoms_.push_back(std::move(phantom));
 		}
 		rebuilt = true;
@@ -1200,6 +1295,9 @@ bool ParallelRackExpanded::updateContent() {
 	moved = spectrum_->refresh() || moved;
 	moved = (positionBar_->isVisible() && positionBar_->refresh()) || moved;
 	moved = syncMacroSlots() || moved;
+	if (laneColumn_ != nullptr && laneColumn_->isVisible()) {
+		moved = laneColumn_->update() || moved;
+	}
 	// THE VIEW MOVED (or the chain in front): the rails are laid out again.
 	if (static_cast<int>(model_->view()) != laidOutView_ || model_->viewedChain() != laidOutViewed_) {
 		minimumSizeChanged();
@@ -1316,6 +1414,18 @@ bool ParallelRackExpanded::syncMacroSlots() {
 	return moved;
 }
 
+device::Source ParallelRackExpanded::laneSpelled(device::Source source) const {
+	// A LANE DEVICE'S OUTPUT IS ARMED HERE BY ITS OWN ID (its cards live in the lane's chain); a chain reads it as the lane's source.
+	const pr::Rack* rack = rackNow();
+	const rack::InnerChain* lane = rack != nullptr ? rack->lane() : nullptr;
+	const rack::RackBridge* bridge = lane != nullptr ? lane->bridge() : nullptr;
+	if (source.isDevice() && !source.isOuter() && !source.isExport() && !source.isLane() && bridge != nullptr
+	    && bridge->descriptorOf(source.device) != nullptr) {
+		return device::Source::laneOutput(source.device, source.index);
+	}
+	return source;
+}
+
 void ParallelRackExpanded::syncMacroArm() {
 	// **A MACRO'S ARROW ARMS THE MACRO IN EVERY CHAIN.** The lend is by the hand's arm only (`armedLocally`: the host's own arm does
 	// not count), and a rail the hand armed for something of its own is left alone.
@@ -1324,7 +1434,7 @@ void ParallelRackExpanded::syncMacroArm() {
 		ModState& state = r->rail->modState();
 		r->macroRelay.setTarget(&state);
 		if (want && (!state.armedLocally() || r->macroRelay.relayed())) {
-			(void)r->macroRelay.relay(macroMod_.source());
+			(void)r->macroRelay.relay(laneSpelled(macroMod_.source()));
 		}
 		else {
 			(void)r->macroRelay.release();
@@ -1398,6 +1508,9 @@ void ParallelRackExpanded::setPresentedOn(SurfaceLayers* host) {
 	for (auto& r : rails_) {
 		r->rail->setPresentedOn(host);
 	}
+	if (laneColumn_ != nullptr) {
+		laneColumn_->setPresentedOn(host);
+	}
 	if (pane_ != nullptr) {
 		pane_->setPresentedOn(host);
 	}
@@ -1407,6 +1520,9 @@ void ParallelRackExpanded::onInnerNestChanged() {
 	// ONE NEST FOR EVERY RAIL: the nest is the holder's, and the chains share one instance counter (gap G3).
 	for (auto& r : rails_) {
 		r->rail->setNest(innerNest());
+	}
+	if (laneColumn_ != nullptr) {
+		laneColumn_->setNest(innerNest());
 	}
 	// WHAT THE PANE HOLDS WAS STAMPED WITH THE OLD NEST: it is built again under the new one.
 	if (pane_ != nullptr) {
@@ -1429,8 +1545,8 @@ void ParallelRackExpanded::draw(visage::Canvas& canvas) {
 	canvas.fill(line.x(), line.y(), line.width(), line.height());
 
 	const visage::Bounds add = addBounds();
-	if (add.width() <= 0.0f) {
-		return; // hidden in a role mode
+	if (add.width() <= 0.0f || !addInView()) {
+		return; // hidden in a role mode, or scrolled under the panes
 	}
 	canvas.setColor(withAlpha(kLine, 0.6f));
 	canvas.roundedRectangle(add.x(), add.y(), add.width(), add.height(), 4.0f);

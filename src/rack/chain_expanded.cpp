@@ -18,6 +18,7 @@
 #include "rack/chain_expanded.h"
 
 #include "composite/composite_types.h"
+#include "plugin/device_row.h"
 #include "plugin/ui/expanded_views.h"
 #include "plugin/ui/theme.h"
 #include "rack/rack_bridge.h"
@@ -89,6 +90,14 @@ bool ChainExpanded::follow() {
 	editor_->setNest(innerNest());
 	// THE MACRO ROW IS THE OUTER HOST'S: this device's eight params, on the outer state.
 	editor_->setOuterDevice(&host_, device_, outerMod_, outerHistory_);
+	// THE CHAIN'S MODULATOR LANE: where it is, asked of the holder's handle (never remembered), built only when a hand puts a modulator in it.
+	{
+		ui::ModLaneColumn::Provider lane;
+		lane.surface = [this] { return host_.containerSurfaceOf(device_); };
+		lane.lane = [](void* surface, bool create) -> InnerChain* { return create ? ensureChainLane(surface) : chainLaneOf(surface); };
+		lane.admit = [](const device::Descriptor& d) { return maySitInModRack(d) && belongsInModulationRack(d); }; // the Rack lane's rule: notes reach it
+		editor_->setLane(std::move(lane));
+	}
 	addChild(editor_.get());
 	editor_->setBounds(0, 0, width(), height());
 	// WHAT THE LOAD REFUSED, said now that there is a surface to say it on: an inner route whose outer
@@ -151,8 +160,9 @@ bool ChainExpanded::updateContent() {
 	sayRefusals(bridge_->takeLoadReport());
 	editor_->syncCards();
 	editor_->syncMacros();
+	const bool laneMoved = editor_->syncLane();
 	const bool relayed = relayArm();
-	return editor_->updateCards() > 0 || relayed;
+	return editor_->updateCards() > 0 || relayed || laneMoved;
 }
 
 bool ChainExpanded::relayArm() {

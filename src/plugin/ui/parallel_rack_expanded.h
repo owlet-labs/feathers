@@ -19,6 +19,7 @@
 
 #include "backplane/device_host.h"
 #include "device/subscribers.h"
+#include "plugin/ui/mod_lane_column.h"
 #include "plugin/ui/rack_route_host.h"
 #include "plugin/ui/rail.h"
 #include "plugin/ui/route_list.h"
@@ -39,6 +40,7 @@
 #include "plugin/ui/rack_view_adapter.h"
 #include "plugin/ui/rack_pad_add.h"
 #include "plugin/ui/rack_list_view.h"
+#include "plugin/ui/rack_rails_viewport.h"
 #include "plugin/ui/rack_views.h"
 #include "plugin/ui/rack_window_pane.h"
 #include "plugin/ui/widget_registry.h"
@@ -91,6 +93,8 @@ public:
 
 	void draw(visage::Canvas& canvas) override;
 	void resized() override;
+	/// THE WHEEL MOVES THE ROW OF CHAINS when it is longer than the window (a sideways wheel, or the vertical one nothing under it took).
+	bool mouseWheel(const visage::MouseEvent& e) override;
 	visage::Point minimumSize() const override;
 	std::string title() const override { return "Rack"; }
 	/// **THE RACK'S PRESETS** (backlog OU): `Racks/` in the title row. A load replaces the whole rack — its controls, its
@@ -130,6 +134,18 @@ public:
 	[[nodiscard]] visage::Bounds dividerBoundsForTest() const { return dividerBounds(); }
 	[[nodiscard]] visage::Bounds addBoundsForTest() const { return addBounds(); }
 	[[nodiscard]] FxLaneRail& railForTest(size_t i) const { return *rails_[i]->rail; }
+	/// THE RAIL'S RECTANGLE IN THIS WINDOW'S COORDINATES: the rails stand in the rails viewport, so `railForTest(i).bounds()` is relative to it.
+	[[nodiscard]] visage::Bounds railBoundsForTest(size_t i) const {
+		const visage::Bounds b = rails_[i]->rail->bounds();
+		return { b.x() + viewport_->x(), b.y() + viewport_->y(), b.width(), b.height() };
+	}
+	/// THE SCROLLING ROW: the viewport the rails stand in (its width is the room after the panes), the bar under it, how far the row runs and
+	/// how far it is scrolled, and a scroll to an offset as the bar's drag asks.
+	[[nodiscard]] RailsViewport& railsViewportForTest() const { return *viewport_; }
+	[[nodiscard]] RailsScrollBar& railsScrollBarForTest() const { return *railsBar_; }
+	[[nodiscard]] float railsRowLengthForTest() const { return rowLength(); }
+	[[nodiscard]] float railScrollForTest() const noexcept { return railScroll_; }
+	void scrollRailsToForTest(float offset) { scrollRailsTo(offset); }
 	[[nodiscard]] ChainStrip& stripForTest(size_t i) const { return *rails_[i]->strip; }
 	/// THE MODE'S DROPDOWN AND THE POSITION'S KNOB (stage 2), on the row above Mix and Gain.
 	/// THE TABS AND PADS VIEWS (`View`): the bar, the pads panel, the model, and which rails are shown.
@@ -245,6 +261,10 @@ private:
 	bool syncingFolds_ = false;
 	[[nodiscard]] float dividerY() const;
 	[[nodiscard]] float knobY(size_t i) const;
+	/// Where the modulator lane starts in the macros' pane: under the last row of macros.
+	[[nodiscard]] float laneTop() const;
+	/// The macros pane's content width: the macros' two columns, or the lane's own width once a lane is built.
+	[[nodiscard]] float macrosInnerWidth() const;
 	[[nodiscard]] visage::Bounds dividerBounds() const;
 	[[nodiscard]] float railsWidth() const;
 	/// "+ Chain" — EMPTY (not drawn, not pressable) in a role mode (lead's call 2026-10-29, to be confirmed): there the
@@ -323,6 +343,21 @@ private:
 	std::unique_ptr<ValueBox> bandsBox_;
 	std::unique_ptr<ValueBox> filteringBox_;
 	std::unique_ptr<ValueBox> slope_;
+	/// **THE ROW OF CHAINS' COLUMNS STANDS IN A VIEWPORT** that starts where the rails do and clips them; the bar under it shows when the row
+	/// is longer than the room (Strips view only: the other views show one chain). Declared before the rails, so it outlives them.
+	std::unique_ptr<RailsViewport> viewport_;
+	std::unique_ptr<RailsScrollBar> railsBar_;
+	float railScroll_ = 0.0f;
+	/// THE ROW'S LENGTH from the first rail's left edge: the rails, the roles' placeholders and the (+) after them.
+	[[nodiscard]] float rowLength() const;
+	[[nodiscard]] float rowLengthBeforeAdd() const;
+	/// The room for the row: from where the rails start to the window's right edge.
+	[[nodiscard]] float rowRoom() const;
+	/// Whether the row is longer than the room (Strips only, and only once the window has a width).
+	[[nodiscard]] bool rowOverflows() const;
+	/// Whether the (+) slot is clear of the panes the scrolled row passes under.
+	[[nodiscard]] bool addInView() const;
+	void scrollRailsTo(float offset);
 	std::unique_ptr<RackSpectrumStrip> spectrum_;
 	std::unique_ptr<RackPositionBar> positionBar_;
 	/// THE TABS AND PADS VIEWS: the model and the strike pulse are declared BEFORE the widgets that read them, so they outlive them.
@@ -376,10 +411,19 @@ private:
 	EditHistory routeHistory_;
 	std::unique_ptr<RackRouteHost> routeHost_;
 	std::unique_ptr<RouteList> routes_;
+	/// **THE RACK'S MODULATOR LANE**, under the eight macros in their pane (stage A: beside them, not instead). Its cards arm on `macroMod_` like
+	/// the macros' arrows do, and `syncMacroArm` lends a lane source to every chain as the lane's own spelling (`Source::laneOutput`). Declared
+	/// after `macroMod_` and `routeHistory_`, which its cards watch and write through.
+	std::unique_ptr<ModLaneColumn> laneColumn_;
 	bool relayArm();
+public:
+	[[nodiscard]] ModLaneColumn* laneColumnForTest() const noexcept { return laneColumn_.get(); }
+private:
 	/// **A MACRO ARMED HERE IS ARMED IN EVERY CHAIN** (see `macroMod_`): each rail's state is borrowed for the macro's source
 	/// while the hand holds it, and put back as found when it lets go.
 	void syncMacroArm();
+	/// A lane device's output as the chains spell it, and anything else as it came (`RackRouteHost::spelledForChains` is the same rule).
+	[[nodiscard]] device::Source laneSpelled(device::Source source) const;
 	ContainerPresets presets_;
 };
 

@@ -605,6 +605,7 @@ add_library(feathers-ui STATIC
 	src/plugin/ui/sklitter_card.cpp
 	src/plugin/ui/sklitter_expanded.cpp
 	src/plugin/ui/fx_lane_rail.cpp
+	src/plugin/ui/mod_lane_column.cpp
 	src/plugin/ui/generic_expanded.cpp
 	src/plugin/ui/featherverb_expanded.cpp
 	src/plugin/ui/featherverb_card.cpp
@@ -761,6 +762,7 @@ add_library(feathers-ui STATIC
 	src/plugin/ui/rack_pad_add.cpp
 	src/plugin/ui/device_preset_menu.cpp
 	src/plugin/ui/rack_list_view.cpp
+	src/plugin/ui/rack_rails_viewport.cpp
 	src/plugin/ui/device_rename.cpp
 	src/plugin/ui/parallel_rack_expanded.cpp
 	src/plugin/ui/container_presets.cpp

@@ -26,6 +26,7 @@
 #include <embedded/feathers_fonts.h>
 #include <visage_graphics/font.h>
 
+#include <cctype>
 #include <cstdint>
 #include <set>
 #include <list>
@@ -646,6 +647,93 @@ std::string fitText(const std::string& text, const visage::Font& face, float wid
 		}
 	}
 	return "...";
+}
+
+std::string fitRouteName(const std::string& text, const visage::Font& face, float width) {
+	if (textWidth(text, face) <= width) {
+		return text;
+	}
+	static const std::string kSeparator = " \xC2\xB7 "; // " · "
+	std::vector<std::string> parts;
+	for (size_t from = 0;;) {
+		const size_t at = text.find(kSeparator, from);
+		if (at == std::string::npos) {
+			parts.push_back(text.substr(from));
+			break;
+		}
+		parts.push_back(text.substr(from, at - from));
+		from = at + kSeparator.size();
+	}
+	if (parts.size() < 3) {
+		return fitText(text, face, width);
+	}
+	const std::string& chain = parts.front();
+	const std::string& control = parts.back();
+	const std::string elided = chain + kSeparator + "..." + kSeparator + control;
+	if (textWidth(elided, face) <= width) {
+		return elided;
+	}
+	// THE DEVICE DROPPED, the chain and the control whole.
+	const std::string pair = chain + kSeparator + control;
+	if (textWidth(pair, face) <= width) {
+		return pair;
+	}
+	// **A CONTROL THAT NAMES ITS DEVICE ("Eroder Drive" on the Eroder, "Clip Drive" on the Clipper) says the device twice once the device is
+	// dropped**, so its first word goes before the chain is made to give up letters: "Eroder · Drive" beats "Er... · Eroder Drive".
+	const std::string& device = parts[parts.size() - 2];
+	std::string bare = control;
+	if (const size_t space = control.find(' '); space != std::string::npos) {
+		const auto lower = [](std::string v) {
+			for (char& c : v) {
+				c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+			}
+			return v;
+		};
+		const std::string word = lower(control.substr(0, space));
+		const std::string dev = lower(device);
+		if (!word.empty() && !dev.empty() && (dev.rfind(word, 0) == 0 || word.rfind(dev, 0) == 0)) {
+			bare = control.substr(space + 1);
+		}
+	}
+	if (bare != control) {
+		const std::string barePair = chain + kSeparator + bare;
+		if (textWidth(barePair, face) <= width) {
+			return barePair;
+		}
+	}
+	// **THE CHAIN SHORTENED, ITS TAIL KEPT**: a trailing number is what tells "Clipper" from "Clipper 2", so the letters go from the middle
+	// ("Clip...2"), never from the end. A name with no number is cut from its end.
+	const auto shortened = [&](const std::string& name, float room) -> std::string {
+		size_t digits = name.size();
+		while (digits > 0 && std::isdigit(static_cast<unsigned char>(name[digits - 1])) != 0) {
+			--digits;
+		}
+		if (digits == name.size() || digits == 0) {
+			const std::string cut = fitText(name, face, room);
+			return cut.size() >= 4 && textWidth(cut, face) <= room ? cut : std::string {};
+		}
+		const std::string tail = name.substr(digits);
+		std::string head = name.substr(0, digits);
+		while (!head.empty() && head.back() == ' ') {
+			head.pop_back();
+		}
+		for (size_t keep = head.size(); keep >= 3; --keep) {
+			const std::string candidate = head.substr(0, keep) + "..." + tail;
+			if (textWidth(candidate, face) <= room) {
+				return candidate;
+			}
+		}
+		return {};
+	};
+	for (const std::string* ctl : std::initializer_list<const std::string*> { &control, &bare }) {
+		const float room = width - textWidth(kSeparator + *ctl, face);
+		if (room > 0.0f) {
+			if (const std::string shortChain = shortened(chain, room); !shortChain.empty()) {
+				return shortChain + kSeparator + *ctl;
+			}
+		}
+	}
+	return fitText(control, face, width);
 }
 
 std::string fitTracked(const std::string& text, const visage::Font& face, float tracking, float width) {

@@ -310,6 +310,9 @@ public:
 	/// control's PLACE rather than its device: a Poly switch inside a Rack (backlog NO), where the host's voices do
 	/// not reach. A widget over a control that answers greys and refuses the hand, and its tooltip is this line.
 	[[nodiscard]] virtual const char* unavailable() const { return nullptr; }
+	/// **THIS CONTROL IS NOT DRAWN WHERE IT STANDS** — the honesty rule's other half: a control only a host capability could enable (a Poly switch in a
+	/// container's modulator lane, which has no voices) is hidden, not greyed. A surface that draws it must not.
+	[[nodiscard]] virtual bool hidden() const { return false; }
 	/// **THIS CONTROL'S TOOLTIP WHERE ITS SURFACE SAYS MORE THAN ITS DECLARATION** — a field whose meaning follows a Mode
 	/// (Pattern's lane switches: a kit lane in Drum, "Mod N" in Modulation). Null: the declared tooltip.
 	[[nodiscard]] virtual const char* tooltipOverride() const { return nullptr; }

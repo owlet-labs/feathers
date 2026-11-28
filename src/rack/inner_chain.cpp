@@ -92,6 +92,13 @@ InnerChain::~InnerChain() = default;
 // MESSAGE THREAD                                                                                   //
 //------------------------------------------------------------------------------------------------//
 
+void InnerChain::setIsLane(bool lane) noexcept {
+	isLane_ = lane;
+	if (bridge_ != nullptr) {
+		bridge_->setIsLane(lane);
+	}
+}
+
 void InnerChain::adopt(const device::Catalogue& catalogue) {
 	engine_.setCatalogue(catalogue);
 	// THE BRIDGE, NOW THAT THE CATALOGUE IS KNOWN — its record copies the engine's catalogue at
@@ -100,6 +107,7 @@ void InnerChain::adopt(const device::Catalogue& catalogue) {
 	// **AND THE HOLDER'S COUNTER GOES IN HERE, NOT AT CONSTRUCTION** (gap G3) — the bridge is the thing
 	// that issues ids, and this is the first moment it exists.
 	bridge_ = std::make_unique<RackBridge>(engine_, sharedIds_);
+	bridge_->setIsLane(isLane_);
 	bridge_->setOuterGate(outerGate_);
 	bridge_->setHostSlots(slotLink_);
 	if (sampleRate_ > 0.0) {
@@ -395,6 +403,28 @@ void InnerChain::beginInner() {
 		engine_.beginBlock(0, backplane::BlockContext { clock_ });
 		blockBegun_ = true;
 		++blocksBegun_;
+	}
+}
+
+void InnerChain::tickModulatorsOnly(int frames) {
+	if (frames < 0) {
+		return;
+	}
+	if (!hosted_ && bridge_ != nullptr) {
+		endBegun();
+		bridge_->drain();
+	}
+	endBegun();
+	if (engine_.chainLength(0) == 0 || frames == 0) {
+		if (bridge_ != nullptr) {
+			bridge_->publish(engine_);
+		}
+		return; // nothing to run (an empty lane costs a drain's poll), or only the poll asked for
+	}
+	engine_.beginBlock(frames, backplane::BlockContext { clock_ });
+	engine_.endBlock();
+	if (bridge_ != nullptr) {
+		bridge_->publish(engine_);
 	}
 }
 

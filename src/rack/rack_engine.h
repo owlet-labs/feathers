@@ -1200,6 +1200,13 @@ public:
 	/// voice past `voiceCount()` is ignored.
 	void setVoiceNote(size_t voice, int32_t noteId, int16_t channel, int16_t key) noexcept;
 	void clearVoiceNote(size_t voice) noexcept;
+	/// **A VOICE THE HOST HAS STOLEN AND IS FADING** (`ContainerOps::voiceNote` state 2): told to the containers this engine
+	/// seats only — its own per-voice cells are the host's to write or leave. AUDIO THREAD.
+	void freezeVoice(size_t voice) noexcept;
+	/// **THE PER-VOICE OUTPUTS OF THIS ENGINE'S OWN MODULATORS, written for every voice holding a note** (`setVoiceNote`) that
+	/// is not frozen: what a host that owns no voices of its own (a Chain's lane) does after its tick, as the Synth does for its
+	/// strip. A voice with no note contributes nothing and is skipped, as the Synth skips it. AUDIO THREAD.
+	void writePerVoiceOutputs() noexcept;
 
 	/// **WHICH INNER CHAIN THIS ENGINE IS, FOR THE SPIKE RECORDER'S PATHS (backlog SR)**: the name its holder gives it
 	/// ("post", "grain", "pre", "chain") and, for a container's numbered chains, which one (`-1`: none). A device it runs
@@ -1635,6 +1642,8 @@ public:
 	/// says otherwise. Exposed because a claim about a VALUE cannot be read back out of a rendered
 	/// buffer — CLAUDE.md's rule, which cost two sessions independently before it was written down.
 	float resolvedFieldForTest(size_t slot, size_t control) const;
+	/// HOW MANY TIMES THE INPUT PLAN HAS BEEN REBUILT (every cell pointer a route resolved is re-resolved at one). Test-only.
+	[[nodiscard]] uint64_t inputRebuildsForTest() const noexcept { return inputRebuilds_; }
 	/// The right ear of `resolvedFieldForTest` — the left for a control no stereo route reaches. Test-only.
 	float resolvedFieldRForTest(size_t slot, size_t control) const;
 	/// TEST ONLY: control `control`'s per-sample window for `voice` in `slot` (flat flag last), or nullptr.
@@ -1763,6 +1772,7 @@ private:
 	[[nodiscard]] static bool publishesFromVoices(const Slot& slot, const device::Descriptor& d) noexcept;
 	/// THE VOICE HOLDING A NOTE (`setVoiceNote`), matched as `resolveForNote` matches; `voices_` for none.
 	[[nodiscard]] size_t voiceHolding(int32_t noteId, int16_t channel, int16_t key) const noexcept;
+	void forwardVoiceNote(size_t voice, int32_t noteId, int16_t channel, int16_t key, int state) noexcept;
 	/// THE VOICE THAT TOOK A NOTE MOST RECENTLY, held or not — `PerNoteTable::newest`'s rule, the one every per-voice
 	/// modulator answers a destination with no voice by; `voices_` when no voice has held one.
 	[[nodiscard]] size_t newestVoice() const noexcept;
@@ -1871,6 +1881,7 @@ private:
 		int16_t channel = 0;
 		int16_t key = 0;
 		bool live = false;
+		bool frozen = false; ///< stolen and fading (`freezeVoice`): its per-voice values are not rewritten
 		/// WHEN THIS VOICE TOOK ITS NOTE, from `voiceNoteSerial_` — the newest is what a destination with no voice reads
 		/// of a device publishing from its voices (`newestVoice`). 0 for a voice that never held one.
 		uint64_t serial = 0;
@@ -1951,6 +1962,7 @@ private:
 	/// MOVES AT EVERY REBUILD OF THE INPUTS — what a slot's resolve stamp compares (`Slot::resolvedRoutes`). Starts at 1 so a
 	/// slot that has never been resolved (stamp 0) cannot match it.
 	uint64_t routesSerial_ = 1;
+	uint64_t inputRebuilds_ = 0;
 	int tickPhase_ = -1; // see `setTickPhase`
 	/// WHERE `processStereo` STANDS INSIDE THE CONTROL TICK, across host blocks — the standalone rack's own tick grid.
 	int hostTickPhase_ = 0;

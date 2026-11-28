@@ -292,6 +292,9 @@ EnvCard::EnvCard(backplane::DeviceHost& host, DeviceInstanceId id, ModState& mod
 			return;
 		}
 		for (size_t chip = 0; chip < kChipCount; ++chip) {
+			if (hostHides(static_cast<size_t>(chips()[chip].param))) {
+				continue;
+			}
 			if (chipBounds(chip).contains(e.position)) {
 				if (chipLive(chip)) {
 					toggleChip(chip);
@@ -1183,6 +1186,9 @@ void EnvCard::drawContent(visage::Canvas& canvas) {
 
 	// THE CHIPS. Lit means the switch is on.
 	for (size_t chip = 0; chip < kChipCount; ++chip) {
+		if (hostHides(static_cast<size_t>(chips()[chip].param))) {
+			continue; // the host has no use for this switch here: not drawn, not pressable
+		}
 		const visage::Bounds b = chipBounds(chip);
 		const bool on = chipOn(chip);
 		// A DEAD CHIP (`chipLive`) IS DRAWN FAINT and does not take a press.
@@ -1307,7 +1313,7 @@ const char* EnvCard::contentTooltipAt(visage::Point local) const {
 		return nullptr;
 	}
 	for (size_t chip = 0; chip < kChipCount; ++chip) {
-		if (chipBounds(chip).contains(local)) {
+		if (!hostHides(static_cast<size_t>(chips()[chip].param)) && chipBounds(chip).contains(local)) {
 			return controlTooltip(static_cast<size_t>(chips()[chip].param));
 		}
 	}

@@ -168,11 +168,45 @@ struct Source {
 	}
 	/// The export table's row this source names (the scope bits off).
 	[[nodiscard]] constexpr size_t exportRow() const noexcept {
-		return index & ~(kExportBit | kContainerExportBit | kOuterBit | kOuterDepthMask);
+		return index & ~(kExportBit | kContainerExportBit | kOuterBit | kOuterDepthMask | kLaneBit);
 	}
+
+	//--------------------------------------------------------------------------------------------//
+	// A SOURCE IN A CONTAINER'S MODULATOR LANE — one bit of scope, beside the others.                //
+	//--------------------------------------------------------------------------------------------//
+	//
+	// A Rack may hold a LANE of modulators of its own, beside its chains; a device inside one of the Rack's chains reads a lane
+	// source as an OUTER source of the Rack (the same pull: the route lives with its reader). The lane's sources and the host
+	// outside the Rack are two different sets of ids (the lane's come from the Rack's own counter, the host's from the host's), so
+	// the same spelling cannot name both: this bit says "the lane of the host at this hop", `device` the lane device's id and `index`
+	// its output, the hop count beside it as for any outer source. It rides in `index` so the shape, the ordering, the codec (which
+	// writes `index` whole) and every equality stay what they were.
+	//
+	// BIT 31 IS THE ONE FREE BIT: 23-27 count the hops, 28 is a container's export, 29 a site's export, 30 is outer, and every index
+	// under 2^23 is a core index, an output or an export row. `nobody()` has every bit set and is not a lane source.
+	static constexpr uint32_t kLaneBit = 1u << 31;
+	static constexpr Source laneOutput(DeviceInstanceId d, size_t out) noexcept {
+		return { d, static_cast<uint32_t>(out) | kOuterBit | kLaneBit };
+	}
+	[[nodiscard]] constexpr bool isLane() const noexcept {
+		return device != kNoInstance && (index & kLaneBit) != 0 && index != static_cast<uint32_t>(-1);
+	}
+	/// The output index of a lane source (every scope bit off).
+	[[nodiscard]] constexpr size_t laneOutputIndex() const noexcept { return exportRow(); }
 
 	friend constexpr auto operator<=>(const Source&, const Source&) = default;
 };
+
+/// **THE SCOPE BITS OF `Source::index` ARE PAIRWISE DISJOINT AND ABOVE EVERY INDEX** — pinned, so a bit added later cannot collide
+/// silently with one of these: the hop count (23-27), a container's export (28), a site's export (29), outer (30), a lane (31).
+static_assert((Source::kOuterBit & Source::kExportBit) == 0 && (Source::kOuterBit & Source::kContainerExportBit) == 0
+                  && (Source::kExportBit & Source::kContainerExportBit) == 0 && (Source::kLaneBit & Source::kOuterBit) == 0
+                  && (Source::kLaneBit & Source::kExportBit) == 0 && (Source::kLaneBit & Source::kContainerExportBit) == 0,
+              "the scope bits of a Source's index must be distinct");
+static_assert((Source::kOuterDepthMask & (Source::kOuterBit | Source::kExportBit | Source::kContainerExportBit | Source::kLaneBit)) == 0,
+              "the hop count's bits must not overlap a scope bit");
+static_assert((Source::kOuterBit | Source::kExportBit | Source::kContainerExportBit | Source::kLaneBit | Source::kOuterDepthMask) == 0xFF800000u,
+              "bits 23-31 are the scope field, and nothing else: an index under 2^23 is below all of it");
 
 /// WHERE A ROUTE ARRIVES — a device's control, or one of the host's own parameters.
 struct Destination {

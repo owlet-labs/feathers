@@ -30,7 +30,10 @@
 #include "composite/composite_types.h"
 #include "fx/sklitter/sklitter.h"
 #include "fx/sklitter/sklitter_types.h"
+#include "plugin/device_row.h"
+#include "plugin/device_registry.h"
 #include "plugin/ui/chain_column.h"
+#include "plugin/ui/mod_lane_column.h"
 #include "plugin/ui/parallel_rack_card.h"
 #include "plugin/ui/expanded_views.h"
 #include "plugin/ui/sklitter_expanded.h"
@@ -53,6 +56,8 @@
 #include "fx/waypoint/waypoint_types.h"
 #include "fx/busutil/busutil_types.h"
 #include "mod/lfo/lfo_types.h"
+#include "mod/dahdsr/dahdsr_types.h"
+#include "plugin/ui/control_face.h"
 #include "plugin/device_preset.h"
 #include "plugin/preset_store.h"
 #include "plugin/ui/preset_browser.h"
@@ -3296,4 +3301,211 @@ TEST_CASE("NR: the Disperser's own card draws the site chip in its head once the
 	CHECK(chip.bottom() <= ui::kCardHeadHeight);
 	card.noteCardPress(centreOf(chip), 1);
 	CHECK(pressed == 1);
+}
+
+TEST_CASE("Rack modulator lane in the window: nothing is built until asked, it offers modulators and note effects only, and a lane device armed there lights every chain, "
+          "writes a lane route by a drag, and shows in the rack's list") {
+	SiteHost h;
+	const DeviceInstanceId rackId = h.bridge.addDevice(rack::parallel::kTraits.tag);
+	REQUIRE(rackId != kNoInstance);
+	auto* rk = rack::parallel::rackOf(h.bridge.containerSurfaceOf(rackId));
+	REQUIRE(rk != nullptr);
+	while (rk->chainCount() < 2) {
+		(void)rk->addChain();
+	}
+	rack::RackBridge* chain0 = rk->chainAt(0)->bridge();
+	rack::RackBridge* chain1 = rk->chainAt(1)->bridge();
+	REQUIRE(chain0 != nullptr);
+	REQUIRE(chain1 != nullptr);
+	const DeviceInstanceId f0 = chain0->addDevice(fx::filter::kTraits.tag);
+	REQUIRE(f0 != kNoInstance);
+	ui::ModState host;
+	ui::EditHistory history;
+	ui::WidgetRegistry registry;
+	auto view = ui::makeExpandedView(h.bridge, nullptr, registry, rackId, *h.bridge.descriptorOf(rackId));
+	auto* panel = dynamic_cast<ui::ParallelRackExpanded*>(view.get());
+	REQUIRE(panel != nullptr);
+	panel->modulationBound(&host, &history);
+	panel->setBounds(0, 0, 1200, 700);
+	(void)panel->updateContent();
+	REQUIRE(panel->railCountForTest() == 2);
+
+	// OPENING THE WINDOW AND TICKING IT BUILDS NO LANE: a rack nobody puts a modulator in stays as it was, and the line says how to start one.
+	ui::ModLaneColumn* lane = panel->laneColumnForTest();
+	REQUIRE(lane != nullptr);
+	(void)panel->updateContent();
+	CHECK(rk->lane() == nullptr);
+	CHECK(lane->column() == nullptr);
+	CHECK(lane->buttonBounds().width() > 0.0f);
+	// BEFORE A LANE EXISTS THE MACROS PANE IS WHAT IT ALWAYS WAS; BUILT, IT IS AS WIDE AS A LANE'S CARDS NEED (a narrower column clips their controls).
+	const float macrosBefore = panel->macrosWidth();
+	CHECK(macrosBefore == doctest::Approx(ui::ParallelRackExpanded::kColumnWidth + 2.0f * ui::ParallelRackExpanded::kPad));
+	// THE DRAWN LINE IS AN ACTION AND SAYS SO ON HOVER; the heading beside it says nothing, and neither does anything once the lane is built.
+	const visage::Bounds btn = lane->buttonBounds();
+	const visage::Point overLine { btn.x() + btn.width() / 2.0f, btn.y() + btn.height() / 2.0f };
+	REQUIRE(lane->tooltipAt(overLine) != nullptr);
+	CHECK(std::string(lane->tooltipAt(overLine)).find("lane") != std::string::npos);
+	CHECK(lane->tooltipAt({ 1.0f, 1.0f }) == nullptr);
+	REQUIRE(lane->createForTest());
+	CHECK(lane->tooltipAt(overLine) == nullptr);
+	REQUIRE(rk->lane() != nullptr);
+	REQUIRE(lane->column() != nullptr);
+	CHECK(panel->macrosWidth() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth + 2.0f * ui::ParallelRackExpanded::kPad));
+	CHECK(lane->width() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth));
+
+	// WHAT THE LANE OFFERS is what belongs in a modulation rack — the same question the synth's row asks — and nothing else, by the menu and by the add.
+	const std::vector<const device::Descriptor*> offered = lane->column()->addable();
+	size_t wanted = 0;
+	for (const device::Descriptor& d : kDevices) {
+		const bool want = maySitInModRack(d) && belongsInModulationRack(d);
+		wanted += want ? 1u : 0u;
+		const bool has = std::find(offered.begin(), offered.end(), &d) != offered.end();
+		INFO("device " << d.traits.tag);
+		CHECK(has == want);
+	}
+	CHECK(wanted > 0);
+	CHECK(offered.size() == wanted);
+	CHECK(lane->column()->addDevice(fx::filter::kTraits.tag) == kNoInstance); // an audio device is refused by every road, not only the menu
+	const DeviceInstanceId lfo = lane->column()->addDevice(mod::lfo::kTraits.tag);
+	REQUIRE(lfo != kNoInstance);
+
+	// ARMED IN THE WINDOW, the lane device is the lane's source in every chain.
+	const backplane::Source armed = backplane::Source::output(lfo, 0);
+	const backplane::Source asChains = backplane::Source::laneOutput(lfo, 0);
+	const auto cutoff = static_cast<size_t>(fx::filter::Param::Cutoff);
+	ui::DeviceControl in0 { *chain0, f0, fx::filter::kDescriptor, cutoff, &panel->railForTest(0).modForTest(), nullptr };
+	CHECK_FALSE(in0.display().routable);
+	panel->macroModForTest().focus(armed);
+	panel->macroModForTest().arm(true);
+	(void)panel->relayArmForTest(); // the host exports no lane device, so there is no glow out the back to assert
+	for (size_t c = 0; c < 2; ++c) {
+		CHECK(panel->railForTest(c).modForTest().armedLocally());
+		CHECK(panel->railForTest(c).modForTest().source() == asChains);
+	}
+	CHECK(in0.display().routable);
+	// A DRAG WRITES THE LANE ROUTE IN THE CHAIN THE CONTROL IS IN, and in no other.
+	const backplane::Destination dest = backplane::Destination::control(f0, cutoff);
+	const size_t told = panel->macroModForTest().framesToldForTest();
+	in0.setAmount(0.4f);
+	// THE WINDOW'S LIST WATCHES THE WINDOW'S STATE, a knob in a chain writes through the chain's: the route is told to the whole tree, so the list repaints at once.
+	CHECK(panel->macroModForTest().framesToldForTest() > told);
+	CHECK(chain0->routeAmount(asChains, dest) == doctest::Approx(0.4f));
+	CHECK(chain1->routeAmount(asChains, dest) == 0.0f);
+	// THE RACK'S LIST SHOWS IT AT ONCE (no tick, no re-arm: the route is told to the whole tree of states), edits it through the chain, and removes it.
+	ui::RouteList& list = panel->routeListForTest();
+	const std::vector<ui::RouteList::Row> rows = list.allRows();
+	REQUIRE(rows.size() == 1);
+	CHECK(rows[0].destination == dest);
+	list.writeForTest(rows[0], 0.25f);
+	CHECK(chain0->routeAmount(asChains, dest) == doctest::Approx(0.25f));
+	list.removeForTest(rows[0]);
+	CHECK(chain0->routeAmount(asChains, dest) == 0.0f);
+	// LET GO: the chains are put back.
+	panel->macroModForTest().arm(false);
+	(void)panel->relayArmForTest();
+	CHECK_FALSE(panel->railForTest(0).modForTest().armedLocally());
+}
+
+namespace {
+
+/// HOW MANY VISIBLE WIDGETS UNDER `at` OFFER A CONTROL NAMED "Poly" — a ControlFace walk over what is drawn (a hidden frame is not drawn, so what it holds is not offered to a hand).
+size_t polyDrawnByCard(ui::FxCard& card, size_t poly) {
+	// A CARD DRAWS SOME SWITCHES ITSELF, so the question is asked of its own surface: a point on the card where hovering says the Poly control's tooltip.
+	const char* want = card.controlTooltip(poly);
+	if (want == nullptr) {
+		return 0;
+	}
+	for (float y = 0.0f; y < static_cast<float>(card.height()); y += 3.0f) {
+		for (float x = 0.0f; x < static_cast<float>(card.width()); x += 3.0f) {
+			const char* tip = card.tooltipAt({ x, y });
+			if (tip != nullptr && std::string(tip) == want) {
+				return 1;
+			}
+		}
+	}
+	return 0;
+}
+
+size_t visiblePolyOffers(visage::Frame& at) {
+	if (!at.isVisible()) {
+		return 0;
+	}
+	size_t n = 0;
+	if (const auto* face = dynamic_cast<const ui::ControlFace*>(&at); face != nullptr) {
+		std::vector<ui::ControlFace::Offered> offered;
+		face->offeredControls(offered);
+		for (const ui::ControlFace::Offered& o : offered) {
+			n += o.control != nullptr && std::string(o.control->desc().name) == "Poly" ? 1u : 0u;
+		}
+	}
+	for (visage::Frame* child : at.children()) {
+		n += visiblePolyOffers(*child);
+	}
+	return n;
+}
+
+} // namespace
+
+TEST_CASE("a modulator in a container's lane shows no Poly control (the lane has no voices), the same modulators in a chain still do, and a stored Poly=on runs the lane device once") {
+	SiteHost h;
+	const DeviceInstanceId rackId = h.bridge.addDevice(rack::parallel::kTraits.tag);
+	REQUIRE(rackId != kNoInstance);
+	auto* rk = rack::parallel::rackOf(h.bridge.containerSurfaceOf(rackId));
+	REQUIRE(rk != nullptr);
+	while (rk->chainCount() < 1) {
+		(void)rk->addChain();
+	}
+	rack::RackBridge* chain0 = rk->chainAt(0)->bridge();
+	REQUIRE(chain0 != nullptr);
+	ui::ModState host;
+	ui::EditHistory history;
+	ui::WidgetRegistry registry;
+
+	// THE SAME TWO MODULATORS IN A CHAIN: each still offers its Poly switch (greyed there, with the reason).
+	const DeviceInstanceId inLfo = chain0->addDevice(mod::lfo::kTraits.tag);
+	const DeviceInstanceId inEnv = chain0->addDevice(mod::dahdsr::kTraits.tag);
+	REQUIRE(inLfo != kNoInstance);
+	REQUIRE(inEnv != kNoInstance);
+	chain0->drain();
+	{
+		ui::ChainColumn column { *chain0, registry, host, history };
+		column.setBounds(0, 0, ui::ModLaneColumn::kBuiltWidth, 900);
+		column.syncCards();
+		(void)column.updateCards();
+		REQUIRE(column.cardOf(inLfo) != nullptr);
+		REQUIRE(column.cardOf(inEnv) != nullptr);
+		CHECK(polyDrawnByCard(*column.cardOf(inLfo), static_cast<size_t>(mod::lfo::Param::Poly)) == 1);
+		CHECK(polyDrawnByCard(*column.cardOf(inEnv), static_cast<size_t>(mod::dahdsr::Param::Poly)) == 1);
+	}
+
+	// IN THE LANE: neither card offers one, after the build and after a tick that lets the cards gate their own widgets.
+	rack::InnerChain* laneChain = rk->ensureLane();
+	REQUIRE(laneChain != nullptr);
+	rack::RackBridge& lane = *laneChain->bridge();
+	ui::ChainColumn column { lane, registry, host, history };
+	column.setAdmit([](const device::Descriptor& d) { return maySitInModRack(d) && belongsInModulationRack(d); });
+	column.setBounds(0, 0, ui::ModLaneColumn::kBuiltWidth, 900);
+	const DeviceInstanceId lfo = column.addDevice(mod::lfo::kTraits.tag);
+	const DeviceInstanceId env = column.addDevice(mod::dahdsr::kTraits.tag);
+	REQUIRE(lfo != kNoInstance);
+	REQUIRE(env != kNoInstance);
+	lane.drain();
+	for (int i = 0; i < 3; ++i) {
+		column.syncCards();
+		(void)column.updateCards();
+	}
+	REQUIRE(column.cardOf(lfo) != nullptr);
+	REQUIRE(column.cardOf(env) != nullptr);
+	CHECK(visiblePolyOffers(*column.cardOf(lfo)) == 0);
+	CHECK(visiblePolyOffers(*column.cardOf(env)) == 0);
+	CHECK(polyDrawnByCard(*column.cardOf(lfo), static_cast<size_t>(mod::lfo::Param::Poly)) == 0);
+	CHECK(polyDrawnByCard(*column.cardOf(env), static_cast<size_t>(mod::dahdsr::Param::Poly)) == 0);
+
+	// A STORED POLY=ON IS KEPT AND MEANS NOTHING HERE: the lane runs the device once (no per-voice instance), so the engine reports no per-voice work
+	// and the stored value reads back unchanged.
+	const size_t polyLfo = static_cast<size_t>(mod::lfo::Param::Poly);
+	lane.setField(lfo, polyLfo, 1.0f);
+	lane.drain();
+	CHECK(lane.fieldAt(lfo, polyLfo) == 1.0f);
+	CHECK_FALSE(laneChain->engine().anyPerVoice());
 }

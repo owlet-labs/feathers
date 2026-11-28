@@ -891,6 +891,11 @@ public:
 	void markEdited() noexcept { markStateDirty(); }
 	/// See `DeviceHost::perVoiceUnavailable` — what this rack's holder said in its gate.
 	const char* perVoiceUnavailable() const override { return perVoiceUnavailable_; }
+	/// A container's modulator lane's bridge says so (`setIsLane`), and its cards then hide the Poly switch UNLESS the lane runs per voice: a lane
+	/// whose holder passes voices through (a Chain where the host has them) offers it, one with none (a Rack's lane, a Chain inside a Rack, a Chain
+	/// outside a synth) does not, because there the switch would change nothing.
+	bool perVoiceHidden() const override { return isLane_ && !(engine_.voiceCount() > 0 && perVoiceUnavailable_ == nullptr); }
+	void setIsLane(bool lane) noexcept { isLane_ = lane; }
 	/// See `DeviceHost::bodyEdited`. A device this rack does not hold marks nothing.
 	void bodyEdited(DeviceInstanceId device) override {
 		if (record_.rowOf(device).live()) {
@@ -945,6 +950,9 @@ public:
 	size_t pendingProvisionsForTest() const noexcept { return converger_.pendingCountForTest(); }
 	/// HOW MANY DRAINS RAN THE CONVERGE PASS, and HOW MANY PUBLISHES WALKED THE MIRROR — backlog NR's skips, as numbers.
 	uint64_t convergesForTest() const noexcept { return converges_; }
+	/// **A STAMP THAT MOVES WHEN THE DRAIN ADOPTED A NEW STRUCTURE** (a device added, removed or moved, a route changed): a holder that hands
+	/// this chain's cells to readers elsewhere compares it after each drain and hands them again when it moved. Audio thread.
+	[[nodiscard]] uint64_t structureStamp() const noexcept { return (static_cast<uint64_t>(drainedSequence_) << 32) ^ converges_; }
 	uint64_t mirrorWalksForTest() const noexcept { return mirrorWalks_; }
 	/// HOW MANY SITES THIS HOST'S CONVERGER HOLDS (backlog NR), wanted or waiting to be freed.
 	size_t siteCountForTest() const noexcept { return converger_.siteCountForTest(); }
@@ -1154,6 +1162,7 @@ private:
 	bool macrosAreDeviceControls_ = false;
 	/// See `perVoiceUnavailable`; from the holder's gate (`setOuterGate`).
 	const char* perVoiceUnavailable_ = nullptr;
+	bool isLane_ = false;
 	/// The renamed macros, as captions of the device's Macro controls, sent up (`setMacrosAreDeviceControls`).
 	void pushMacroCaptions();
 	/// See `fragmentOrigin`: a serial, never this bridge's address.

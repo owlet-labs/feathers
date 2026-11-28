@@ -1582,6 +1582,10 @@ bool rackToText(const RackPatch& patch, std::string* out, bool indented) {
 		}
 		w.endArray();
 	}
+	if (!patch.lane.empty()) {
+		w.key("lane");
+		w.bytes(patch.lane);
+	}
 	w.key("macros");
 	w.beginArray();
 	for (const float m : patch.macro) {
@@ -1815,6 +1819,11 @@ bool parseRackText(std::string_view text, RackPatch* out, LoadReport* report) {
 				return false; // a table this build did not write
 			}
 			out->exports.push_back({ row, id == 0 ? kNoInstance : static_cast<DeviceInstanceId>(id), index });
+		}
+	}
+	if (const json::Value* lane = doc.find("lane"); lane != nullptr && !lane->isNull()) {
+		if (!json::isBin(*lane) || !json::binOf(*lane, &out->lane, bundleMaxBytes(1))) {
+			return false; // a lane this build did not write
 		}
 	}
 	if (const json::Value* macros = doc.find("macros"); macros != nullptr && macros->isArray()) {

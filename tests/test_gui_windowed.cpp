@@ -70,6 +70,8 @@
 #include "composite/composite_types.h"
 #include "rack/rack_editor.h"
 #include "rack/parallel_rack.h"
+#include "rack/chain_expanded.h"
+#include "rack/rack_device.h"
 #include "rack/rack_engine.h"
 #include "rack/rack_axes.h"
 #include "plugin/ui/parallel_rack_card.h"
@@ -79,6 +81,12 @@
 #include "header_preset_check.h"
 #include "menu_placement_check.h"
 #include "plugin/ui/mod_state.h"
+#include "mod/arp/arp_types.h"
+#include "mod/lfo/lfo_types.h"
+#include "plugin/ui/chain_column.h"
+#include "plugin/ui/mod_lane_column.h"
+#include "plugin/ui/route_list.h"
+#include "plugin/ui/source_arm.h"
 // BEFORE Xlib, like everything above: `ZoneCoordBox::NameStyle` has a member Xlib's `None` macro
 // would rewrite to `0L`.
 #include "fx/shaper/shaper_types.h"
@@ -6113,4 +6121,445 @@ TEST_CASE("alt pause: with the keyboard on a frame other than the root, a held A
 	CHECK(keyFromFocusUp(held, escape));
 	CHECK_FALSE(mod->armed());
 }
+
+namespace {
+
+template <typename T>
+void collectFramesUnder(visage::Frame* at, std::vector<T*>& out) {
+	if (at == nullptr || !at->isVisible()) {
+		return;
+	}
+	if (auto* hit = dynamic_cast<T*>(at); hit != nullptr && hit->width() > 0.0f) {
+		out.push_back(hit);
+	}
+	for (visage::Frame* child : at->children()) {
+		collectFramesUnder<T>(child, out);
+	}
+}
+
+/// WHETHER `hit` is `frame` or something inside it.
+bool isWithin(const visage::Frame* frame, const visage::Frame* hit) {
+	for (; hit != nullptr; hit = hit->parent()) {
+		if (hit == frame) {
+			return true;
+		}
+	}
+	return false;
+}
+
+} // namespace
+
+TEST_CASE("a Rack window's modulator lane, with real presses: + Modulator, pick the LFO from the real menu, the card stands in the MACROS column and is topmost, its arm and a chain "
+          "device's control make a route the rack's list shows and the control follows, delete from its menu takes the row away, and folding MACROS hides and returns the lane") {
+	namespace pr = feathers::rack::parallel;
+	ReopenRig rig;
+	rig.f.gui.setPopoutWindowForTest(false);
+	feathers::rack::RackEngine bodies { feathers::rack::kRackAxes, feathers::hostCatalogue() };
+	bodies.prepare(48000.0, 4096);
+	const size_t at = bodies.addDevice(pr::kTraits.tag);
+	REQUIRE(at != feathers::rack::RackEngine::kNoSlot);
+	void* body = bodies.slotAtLane(at).storage.get();
+	REQUIRE(body != nullptr);
+	const size_t slot = rig.f.addFx(pr::kTraits.tag);
+	const DeviceInstanceId id = rig.f.bridge.fxDeviceAt(slot);
+	rig.f.bridge.fxBodies().attach(id, body);
+	pr::Rack* rk = pr::rackOf(body);
+	REQUIRE(rk != nullptr);
+	while (rk->chainCount() < 1) {
+		REQUIRE(rk->addChain() != SIZE_MAX);
+	}
+	rack::RackBridge& chain0 = *rk->chainAt(0)->bridge();
+	const DeviceInstanceId filter = chain0.addDevice(fx::filter::kTraits.tag);
+	REQUIRE(filter != kNoInstance);
+	chain0.drain();
+
+	ui::ExpandedOverlay* overlay = rig.f.gui.expandedForTest();
+	REQUIRE(overlay != nullptr);
+	rig.f.lane->onExpandDevice(slot);
+	pumpEditor(rig.f.gui, 5);
+	REQUIRE(overlay->open());
+	ui::ExpandedPanel* panel = overlay->panelForTest();
+	REQUIRE(panel != nullptr);
+	std::vector<ui::ParallelRackExpanded*> wins;
+	collectFramesUnder(panel, wins);
+	REQUIRE(wins.size() == 1);
+	ui::ParallelRackExpanded& win = *wins.front();
+	ui::ModLaneColumn* lane = win.laneColumnForTest();
+	REQUIRE(lane != nullptr);
+	for (int i = 0; i < 3; ++i) {
+		(void)rig.f.gui.tickForTest();
+		pumpEditor(rig.f.gui, 3);
+	}
+
+	// "+ MODULATOR": a real press on the drawn line builds the lane and opens the add menu.
+	REQUIRE(lane->column() == nullptr);
+	REQUIRE(lane->buttonBounds().width() > 0.0f);
+	realClick(rig, centreOf(*lane, lane->buttonBounds()), Button1);
+	REQUIRE(lane->column() != nullptr);
+	visage::PopupMenuFrame* popup = menu_check::newestPopup(*lane);
+	REQUIRE(popup != nullptr);
+	REQUIRE(menu_check::pickRow(*popup, mod::lfo::kTraits.name));
+	popup->timerCallback();
+	for (int i = 0; i < 3; ++i) {
+		(void)rig.f.gui.tickForTest();
+		pumpEditor(rig.f.gui, 3);
+	}
+	{
+		visage::PopupMenuFrame* still = menu_check::newestPopup(*lane); // dismissed by the pick: none is left up
+		CHECK((still == nullptr || !still->isVisible()));
+	}
+	REQUIRE(lane->column()->deviceCount() == 1);
+	const DeviceInstanceId lfo = lane->column()->deviceAt(0);
+	ui::FxCard* card = lane->column()->cardOf(lfo);
+	REQUIRE(card != nullptr);
+
+	// THE CARD STANDS INSIDE THE MACROS COLUMN, and is the topmost thing at its centre.
+	const visage::Point centre = centreOf(*card, { 0.0f, 0.0f, static_cast<float>(card->width()), static_cast<float>(card->height()) });
+	const float macrosLeft = win.positionInWindow().x + win.containerWidth();
+	CHECK(centre.x >= macrosLeft);
+	CHECK(centre.x <= macrosLeft + win.macrosWidth());
+	const visage::Point inRoot = centre;
+	visage::Frame* topmost = rig.f.root->frameAtPoint(inRoot);
+	CHECK(isWithin(card, topmost));
+
+	// THE LFO FREE-RUNNING AND FAST ENOUGH TO SEE (a value on the lane's own control, not a press).
+	rig.f.root->redrawAll();
+	lane->bridge()->setField(lfo, static_cast<size_t>(mod::lfo::Param::Mode), 3.0f);
+	lane->bridge()->setField(lfo, static_cast<size_t>(mod::lfo::Param::TimeScale), 3.0f);
+
+	// ITS OUTPUT ARM, pressed for real.
+	std::vector<ui::SourceArm*> arms;
+	collectFramesUnder(static_cast<visage::Frame*>(lane->column()), arms);
+	REQUIRE_FALSE(arms.empty());
+	// THE LANE IS SHORT UNDER THE MACROS AND A CARD IS TALL: a real wheel over the lane scrolls its column until the arm is inside the visible part.
+	for (int tries = 0; tries < 40; ++tries) {
+		const visage::Point ac = centreOf(*arms.front(), { 0.0f, 0.0f, static_cast<float>(arms.front()->width()), static_cast<float>(arms.front()->height()) });
+		const visage::Point laneTop = lane->positionInWindow();
+		if (ac.y > laneTop.y + ui::ModLaneColumn::kHeadHeight && ac.y < laneTop.y + static_cast<float>(lane->height())) {
+			break;
+		}
+		EditorPointer wheel = rig.pointer();
+		const double sc = rig.f.root->dpiScale();
+		const int wx = static_cast<int>((laneTop.x + 20.0f) * sc);
+		const int wy = static_cast<int>((laneTop.y + static_cast<float>(lane->height()) * 0.5f) * sc);
+		wheel.send(MotionNotify, wx, wy, 0, 0);
+		wheel.send(ButtonPress, wx, wy, Button5, 0);
+		wheel.send(ButtonRelease, wx, wy, Button5, Button5Mask);
+		pumpEditor(rig.f.gui, 3);
+	}
+	realClick(rig, centreOf(*arms.front(), { 0.0f, 0.0f, static_cast<float>(arms.front()->width()), static_cast<float>(arms.front()->height()) }), Button1);
+	CHECK(win.macroModForTest().armedLocally());
+	CHECK(win.macroModForTest().source() == backplane::Source::output(lfo, 0));
+
+	// A CHAIN DEVICE'S CONTROL, pressed for real: the route is made and the rack's list shows its row.
+	for (int i = 0; i < 3; ++i) {
+		(void)rig.f.gui.tickForTest();
+		pumpEditor(rig.f.gui, 3);
+	}
+	std::vector<ui::Knob*> knobs;
+	collectKnobsUnder(&win, knobs);
+	ui::Knob* target = nullptr;
+	for (ui::Knob* k : knobs) {
+		if (k->isModDestination() && k->haloLit() && dynamic_cast<ui::DeviceControl*>(k->control()) != nullptr) {
+			target = k;
+			break;
+		}
+	}
+	REQUIRE(target != nullptr);
+	ui::RouteList& list = win.routeListForTest();
+	CHECK(list.allRows().empty());
+	const visage::Point knobAt = centreOf(*target, { 0.0f, 0.0f, static_cast<float>(target->width()), static_cast<float>(target->height()) });
+	realClick(rig, knobAt, Button1);
+	std::vector<ui::RouteList::Row> rows = list.allRows();
+	if (rows.empty()) {
+		// A CLICK MAY ONLY FOCUS THE KNOB: a real drag upward writes the amount.
+		const double scale = rig.f.root->dpiScale();
+		EditorPointer p = rig.pointer();
+		const int x = static_cast<int>(knobAt.x * scale);
+		const int y = static_cast<int>(knobAt.y * scale);
+		p.send(MotionNotify, x, y, 0, 0);
+		p.send(ButtonPress, x, y, Button1, 0);
+		pumpEditor(rig.f.gui, 3);
+		for (int i = 1; i <= 8; ++i) {
+			p.send(MotionNotify, x, y - 6 * i, 0, Button1Mask);
+			pumpEditor(rig.f.gui, 2);
+		}
+		p.send(ButtonRelease, x, y - 48, Button1, Button1Mask);
+		pumpEditor(rig.f.gui, 4);
+		rows = list.allRows();
+	}
+	REQUIRE(rows.size() == 1);
+	const backplane::Source asChains = backplane::Source::laneOutput(lfo, 0);
+	CHECK(chain0.routeAmount(asChains, rows[0].destination) != 0.0f);
+
+	// THE CONTROL FOLLOWS (a seam): run blocks through the rack and read the controlled field as the engine resolved it.
+	std::vector<float> row;
+	for (const device::ParamDesc& p : pr::kParamDescs) {
+		row.push_back(static_cast<float>(p.def));
+	}
+	pr::kAudioOps.setFields(body, row.data(), row.size());
+	float lo = 1e30f, hi = -1e30f;
+	for (int b = 0; b < 60; ++b) {
+		std::vector<float> l(256, 0.1f), r(256, 0.1f);
+		pr::kAudioOps.processStereo(body, l.data(), r.data(), 256);
+		const float v = rk->chainAt(0)->engine().resolvedFieldForTest(rk->chainAt(0)->engine().slotOf(filter), rows[0].destination.index);
+		lo = std::min(lo, v);
+		hi = std::max(hi, v);
+	}
+	CHECK(hi - lo > 1e-3f);
+
+	// FOLD MACROS WITH THE LANE BUILT: the lane hides, the pane narrows to the strip; unfold and it returns at the lane's width.
+	const float openWidth = win.macrosWidth();
+	CHECK(openWidth == doctest::Approx(ui::ModLaneColumn::kBuiltWidth + 2.0f * ui::ParallelRackExpanded::kPad));
+	(void)win.setMacrosFolded(true);
+	pumpEditor(rig.f.gui, 3);
+	CHECK_FALSE(lane->isVisible());
+	CHECK(win.macrosWidth() < openWidth);
+	(void)win.setMacrosFolded(false);
+	pumpEditor(rig.f.gui, 3);
+	CHECK(lane->isVisible());
+	CHECK(win.macrosWidth() == doctest::Approx(openWidth));
+	CHECK(lane->column() != nullptr);
+
+	// DELETE THE LANE DEVICE FROM ITS OWN MENU: the card goes, and the chain's route from it goes with it (the gate drops a source that is gone).
+	card = lane->column()->cardOf(lfo);
+	REQUIRE(card != nullptr);
+	for (int tries = 0; tries < 40; ++tries) { // the wheel back up until the card's head (and its menu mark) is in the lane's view
+		const visage::Point mark = centreOf(*card, card->slotMenuBoundsForTest());
+		const visage::Point laneTop = lane->positionInWindow();
+		if (mark.y > laneTop.y + ui::ModLaneColumn::kHeadHeight && mark.y < laneTop.y + static_cast<float>(lane->height())) {
+			break;
+		}
+		EditorPointer wheel = rig.pointer();
+		const double sc = rig.f.root->dpiScale();
+		const int wx = static_cast<int>((laneTop.x + 20.0f) * sc);
+		const int wy = static_cast<int>((laneTop.y + static_cast<float>(lane->height()) * 0.5f) * sc);
+		wheel.send(MotionNotify, wx, wy, 0, 0);
+		wheel.send(ButtonPress, wx, wy, Button4, 0);
+		wheel.send(ButtonRelease, wx, wy, Button4, Button4Mask);
+		pumpEditor(rig.f.gui, 3);
+	}
+	realClick(rig, centreOf(*card, card->slotMenuBoundsForTest()), Button1);
+	popup = menu_check::newestPopup(*lane);
+	REQUIRE(popup != nullptr);
+	REQUIRE(menu_check::pickRow(*popup, "Remove"));
+	popup->timerCallback();
+	for (int i = 0; i < 6; ++i) {
+		(void)rig.f.gui.tickForTest();
+		pumpEditor(rig.f.gui, 3);
+		(void)rk->chainAt(0)->bridge()->service();
+	}
+	CHECK(lane->column()->deviceCount() == 0);
+	CHECK(chain0.routeAmount(asChains, rows[0].destination) == 0.0f);
+	win.macroModForTest().arm(false);
+	(void)win.relayArmForTest();
+	CHECK(list.allRows().empty());
+
+	rig.f.bridge.fxBodies().detach(id, body);
+	(void)rig.f.bridge.removeFxDevice(slot);
+}
+
+namespace {
+
+/// A REAL WHEEL STEP over `over`: Button4 up, Button5 down.
+void wheelOver(ReopenRig& rig, visage::Frame& over, bool down) {
+	const visage::Point at = over.positionInWindow();
+	EditorPointer wheel = rig.pointer();
+	const double sc = rig.f.root->dpiScale();
+	const int wx = static_cast<int>((at.x + 20.0f) * sc);
+	const int wy = static_cast<int>((at.y + static_cast<float>(over.height()) * 0.5f) * sc);
+	const unsigned int button = down ? Button5 : Button4;
+	wheel.send(MotionNotify, wx, wy, 0, 0);
+	wheel.send(ButtonPress, wx, wy, button, 0);
+	wheel.send(ButtonRelease, wx, wy, button, down ? Button5Mask : Button4Mask);
+	pumpEditor(rig.f.gui, 3);
+}
+
+} // namespace
+
+TEST_CASE("a Chain window's modulator lane, with real presses: + Modulator, pick the LFO from the real menu, the card stands in the MACROS column and is topmost, its arm and a chain "
+          "device's control make a route the editor's list shows and the control follows, delete from its menu takes the row away, and folding MACROS hides and returns the lane") {
+	ReopenRig rig;
+	rig.f.gui.setPopoutWindowForTest(false);
+	feathers::rack::RackEngine bodies { feathers::rack::kRackAxes, feathers::hostCatalogue() };
+	bodies.prepare(48000.0, 4096);
+	const size_t at = bodies.addDevice(composite::kTraits.tag);
+	REQUIRE(at != feathers::rack::RackEngine::kNoSlot);
+	void* body = bodies.slotAtLane(at).storage.get();
+	REQUIRE(body != nullptr);
+	const size_t slot = rig.f.addFx(composite::kTraits.tag);
+	const DeviceInstanceId id = rig.f.bridge.fxDeviceAt(slot);
+	rig.f.bridge.fxBodies().attach(id, body);
+	rack::RackBridge* inner = rack::bridgeOf(body);
+	REQUIRE(inner != nullptr);
+	const DeviceInstanceId filter = inner->addDevice(fx::filter::kTraits.tag);
+	REQUIRE(filter != kNoInstance);
+	inner->drain();
+
+	ui::ExpandedOverlay* overlay = rig.f.gui.expandedForTest();
+	REQUIRE(overlay != nullptr);
+	rig.f.lane->onExpandDevice(slot);
+	pumpEditor(rig.f.gui, 5);
+	REQUIRE(overlay->open());
+	ui::ExpandedPanel* panel = overlay->panelForTest();
+	REQUIRE(panel != nullptr);
+	std::vector<rack::ChainExpanded*> views;
+	collectFramesUnder(panel, views);
+	REQUIRE(views.size() == 1);
+	for (int i = 0; i < 3; ++i) {
+		(void)rig.f.gui.tickForTest();
+		pumpEditor(rig.f.gui, 3);
+	}
+	rack::RackEditor* editor = views.front()->editorForTest();
+	REQUIRE(editor != nullptr);
+	ui::ModLaneColumn* lane = editor->laneColumnForTest();
+	REQUIRE(lane != nullptr);
+	REQUIRE(lane->isVisible());
+
+	REQUIRE(lane->column() == nullptr);
+	realClick(rig, centreOf(*lane, lane->buttonBounds()), Button1);
+	REQUIRE(lane->column() != nullptr);
+	visage::PopupMenuFrame* popup = menu_check::newestPopup(*lane);
+	REQUIRE(popup != nullptr);
+	// A CHAIN'S LANE OFFERS NOTE EFFECTS NOW THAT NOTES REACH IT (the Rack lane's rule): the real menu has an Arp row, and the LFO.
+	CHECK(menu_check::findRow(*popup, mod::arp::kTraits.name) != nullptr);
+	CHECK(menu_check::findRow(*popup, mod::lfo::kTraits.name) != nullptr);
+	REQUIRE(menu_check::pickRow(*popup, mod::lfo::kTraits.name));
+	popup->timerCallback();
+	for (int i = 0; i < 3; ++i) {
+		(void)rig.f.gui.tickForTest();
+		pumpEditor(rig.f.gui, 3);
+	}
+	{
+		visage::PopupMenuFrame* still = menu_check::newestPopup(*lane);
+		CHECK((still == nullptr || !still->isVisible()));
+	}
+	REQUIRE(lane->column()->deviceCount() == 1);
+	const DeviceInstanceId lfo = lane->column()->deviceAt(0);
+	ui::FxCard* card = lane->column()->cardOf(lfo);
+	REQUIRE(card != nullptr);
+	const visage::Point centre = centreOf(*card, { 0.0f, 0.0f, static_cast<float>(card->width()), static_cast<float>(card->height()) });
+	const visage::Point laneAt = lane->positionInWindow();
+	CHECK(centre.x >= laneAt.x);
+	CHECK(centre.x <= laneAt.x + static_cast<float>(lane->width()));
+	CHECK(isWithin(card, rig.f.root->frameAtPoint(centre)));
+	lane->bridge()->setField(lfo, static_cast<size_t>(mod::lfo::Param::Mode), 3.0f);
+	lane->bridge()->setField(lfo, static_cast<size_t>(mod::lfo::Param::TimeScale), 3.0f);
+
+	std::vector<ui::SourceArm*> arms;
+	collectFramesUnder(static_cast<visage::Frame*>(lane->column()), arms);
+	REQUIRE_FALSE(arms.empty());
+	for (int tries = 0; tries < 40; ++tries) {
+		const visage::Point ac = centreOf(*arms.front(), { 0.0f, 0.0f, static_cast<float>(arms.front()->width()), static_cast<float>(arms.front()->height()) });
+		if (ac.y > laneAt.y + ui::ModLaneColumn::kHeadHeight && ac.y < laneAt.y + static_cast<float>(lane->height())) {
+			break;
+		}
+		wheelOver(rig, *lane, true);
+	}
+	realClick(rig, centreOf(*arms.front(), { 0.0f, 0.0f, static_cast<float>(arms.front()->width()), static_cast<float>(arms.front()->height()) }), Button1);
+	CHECK(editor->laneModForTest().armedLocally());
+	for (int i = 0; i < 3; ++i) {
+		(void)rig.f.gui.tickForTest();
+		pumpEditor(rig.f.gui, 3);
+	}
+	CHECK(views.front()->modForTest().source() == backplane::Source::laneOutput(lfo, 0));
+
+	std::vector<ui::Knob*> knobs;
+	collectKnobsUnder(editor->cardOfDeviceForTest(filter), knobs);
+	ui::Knob* target = nullptr;
+	for (ui::Knob* k : knobs) {
+		if (k->isModDestination() && k->haloLit() && dynamic_cast<ui::DeviceControl*>(k->control()) != nullptr) {
+			target = k;
+			break;
+		}
+	}
+	REQUIRE(target != nullptr);
+	ui::RouteList& list = editor->routeListForTest();
+	CHECK(list.allRows().empty());
+	const visage::Point knobAt = centreOf(*target, { 0.0f, 0.0f, static_cast<float>(target->width()), static_cast<float>(target->height()) });
+	realClick(rig, knobAt, Button1);
+	std::vector<ui::RouteList::Row> rows = list.allRows();
+	if (rows.empty()) {
+		const double scale = rig.f.root->dpiScale();
+		EditorPointer p = rig.pointer();
+		const int x = static_cast<int>(knobAt.x * scale);
+		const int y = static_cast<int>(knobAt.y * scale);
+		p.send(MotionNotify, x, y, 0, 0);
+		p.send(ButtonPress, x, y, Button1, 0);
+		pumpEditor(rig.f.gui, 3);
+		for (int i = 1; i <= 8; ++i) {
+			p.send(MotionNotify, x, y - 6 * i, 0, Button1Mask);
+			pumpEditor(rig.f.gui, 2);
+		}
+		p.send(ButtonRelease, x, y - 48, Button1, Button1Mask);
+		pumpEditor(rig.f.gui, 4);
+		rows = list.allRows();
+	}
+	REQUIRE(rows.size() == 1);
+	const backplane::Source asChain = backplane::Source::laneOutput(lfo, 0);
+	CHECK(inner->routeAmount(asChain, rows[0].destination) != 0.0f);
+
+	std::vector<float> row;
+	for (const device::ParamDesc& p : composite::kParamDescs) {
+		row.push_back(static_cast<float>(p.def));
+	}
+	rack::kDeviceAudioOps.setFields(body, row.data(), row.size());
+	float lo = 1e30f, hi = -1e30f;
+	rack::RackEngine& engine = rack::engineForTest(body);
+	for (int b = 0; b < 60; ++b) {
+		std::vector<float> l(256, 0.1f), r(256, 0.1f);
+		rack::kDeviceAudioOps.processStereo(body, l.data(), r.data(), 256);
+		const float v = engine.resolvedFieldForTest(engine.slotOf(filter), rows[0].destination.index);
+		lo = std::min(lo, v);
+		hi = std::max(hi, v);
+	}
+	CHECK(hi - lo > 1e-3f);
+
+	// FOLD MACROS WITH THE LANE BUILT, then unfold: the lane hides and returns, at the lane's width.
+	const float openWidth = static_cast<float>(editor->macrosInnerWidth());
+	CHECK(openWidth == doctest::Approx(ui::ModLaneColumn::kBuiltWidth));
+	inner->setMacrosCollapsed(true);
+	for (int i = 0; i < 3; ++i) {
+		(void)rig.f.gui.tickForTest();
+		pumpEditor(rig.f.gui, 3);
+	}
+	CHECK_FALSE(lane->isVisible());
+	inner->setMacrosCollapsed(false);
+	for (int i = 0; i < 3; ++i) {
+		(void)rig.f.gui.tickForTest();
+		pumpEditor(rig.f.gui, 3);
+	}
+	CHECK(lane->isVisible());
+	CHECK(lane->width() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth));
+
+	card = lane->column()->cardOf(lfo);
+	REQUIRE(card != nullptr);
+	for (int tries = 0; tries < 40; ++tries) {
+		const visage::Point mark = centreOf(*card, card->slotMenuBoundsForTest());
+		const visage::Point top = lane->positionInWindow();
+		if (mark.y > top.y + ui::ModLaneColumn::kHeadHeight && mark.y < top.y + static_cast<float>(lane->height())) {
+			break;
+		}
+		wheelOver(rig, *lane, false);
+	}
+	realClick(rig, centreOf(*card, card->slotMenuBoundsForTest()), Button1);
+	popup = menu_check::newestPopup(*lane);
+	REQUIRE(popup != nullptr);
+	REQUIRE(menu_check::pickRow(*popup, "Remove"));
+	popup->timerCallback();
+	for (int i = 0; i < 6; ++i) {
+		(void)rig.f.gui.tickForTest();
+		pumpEditor(rig.f.gui, 3);
+		(void)inner->service();
+	}
+	CHECK(lane->column()->deviceCount() == 0);
+	CHECK(inner->routeAmount(asChain, rows[0].destination) == 0.0f);
+	editor->laneModForTest().arm(false);
+	(void)editor->syncLane();
+	CHECK(list.allRows().empty());
+
+	rig.f.bridge.fxBodies().detach(id, body);
+	(void)rig.f.bridge.removeFxDevice(slot);
+}
+
 #endif // defined(__linux__): ReopenRig and keyFromFocusUp are Linux-only

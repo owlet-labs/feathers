@@ -48,6 +48,7 @@
 #include "plugin/ui/twinfield_card.h"
 #include "plugin/ui/source_arm.h"
 #include "plugin/device_registry.h"
+#include "plugin/device_row.h"
 #include "plugin/ui/filter_card.h"
 #include "plugin/ui/mod_route_menu.h"
 #include "plugin/ui/shaper_card.h"
@@ -1232,12 +1233,14 @@ TEST_CASE("a card past the cap shows what fits, hides the rest, and says how man
 	// THE HIDDEN KNOBS ARE INVISIBLE, NOT MERELY UNPLACED — a knob that stops being laid out keeps the
 	// bounds it last had and goes on drawing on top of one that IS placed.
 	size_t visible = 0;
-	for (const auto& knob : card->knobsForTest()) {
-		if (knob != nullptr && knob->isVisible()) {
+	for (const visage::Frame* row : card->rowsForTest()) {
+		if (row != nullptr && row->isVisible()) {
 			++visible;
 		}
 	}
-	CHECK(visible + card->hiddenCount() == card->knobsForTest().size());
+	// EVERY ROW (knob, box, chip) IS DRAWN, HIDDEN PAST THE CAP, OR SCROLLED OUT (the card's own scroll reaches it): none is silently absent.
+	CHECK(visible + card->hiddenCount() + card->scrolledOutCount() == card->rowsForTest().size());
+	CHECK(card->scrolledOutCount() > 0); // not vacuous: this card is one unit tall and 104 controls long
 }
 
 TEST_CASE("a card that shows everything offers no expand verb and hides nothing") {
@@ -6037,7 +6040,10 @@ TEST_CASE("backlog GM: SKLITTER's card in the rack shows exactly its live contro
 			const std::string control = desc.params[params[i]].name;
 			CAPTURE(control);
 			const bool want = !card.folded() && shouldShow(params[i]);
-			CHECK(rows[i]->isVisible() == want);
+			// A LIVE ROW IS DRAWN OR SCROLLED OUT (reachable by the card's own scroll), never both and never absent; a row its mode does not use is neither.
+			const bool reached = rows[i]->isVisible() || card.rowScrolledOutForTest(i);
+			CHECK(reached == want);
+			CHECK(static_cast<int>(rows[i]->isVisible()) + static_cast<int>(card.rowScrolledOutForTest(i)) <= 1);
 			if (want) {
 				++shown;
 				CHECK(rows[i]->width() > 0.0f);
@@ -6244,7 +6250,10 @@ TEST_CASE("backlog GM, the roads not yet tried: SKLITTER's card in a real rack e
 			const std::string control = desc.params[params[i]].name;
 			CAPTURE(control);
 			const bool want = !card->folded() && shouldShow(params[i]);
-			CHECK(rows[i]->isVisible() == want);
+			// A LIVE ROW IS DRAWN OR SCROLLED OUT (reachable by the card's own scroll), never both and never absent; a row its mode does not use is neither.
+			const bool reached = rows[i]->isVisible() || card->rowScrolledOutForTest(i);
+			CHECK(reached == want);
+			CHECK(static_cast<int>(rows[i]->isVisible()) + static_cast<int>(card->rowScrolledOutForTest(i)) <= 1);
 			if (want) {
 				++shown;
 				CHECK(rows[i]->width() > 0.0f);
@@ -7194,6 +7203,104 @@ TEST_CASE("route list: in the Chain editor, a nested rack's macro armed as the r
 	CHECK(chain0.routeAmount(macro, dest) == 0.0f);
 }
 
+TEST_CASE("Chain modulator lane in its window: nothing is built until asked, it offers modulators and note effects only (the Rack lane's rule, now that notes reach a Chain), and a lane device armed there "
+          "reaches the chain's devices as the lane's source") {
+	namespace cmp = composite;
+	rack::registerChainExpandedView();
+	Fixture f;
+	rack::RackEngine lane { kAxes, hostCatalogue() };
+	lane.prepare(48000.0, 4096);
+	ContainerBodies bodies;
+	rack::Converger converger { lane, nullptr };
+	constexpr DeviceInstanceId kChain = 7;
+	rack::ChainState want(kAxes.deviceSlots, 1);
+	{
+		rack::DeviceState row;
+		row.tag = device::tagOf(cmp::kTraits.tag);
+		row.instanceId = kChain;
+		REQUIRE(want.append(0, row));
+	}
+	(void)converger.provision(want, &bodies, 0);
+	converger.converge(want, 0);
+	converger.reap();
+	void* const instance = bodies.surfaceOf(kChain);
+	REQUIRE(instance != nullptr);
+
+	CarrierHost host { f.bridge, bodies };
+	rack::ChainExpanded view { host, kChain, nullptr };
+	view.setBounds(0, 0, rack::RackEditor::kWidth, rack::RackEditor::kHeight);
+	REQUIRE(view.liveForTest());
+	rack::RackEditor* editor = view.editorForTest();
+	REQUIRE(editor != nullptr);
+	ui::ModLaneColumn* column = editor->laneColumnForTest();
+	REQUIRE(column != nullptr);
+	const DeviceInstanceId inner = editor->addDeviceByTag(fx::filter::kTraits.tag);
+	REQUIRE(inner != kNoInstance);
+	view.bridgeForTest()->drain();
+
+	// OPENING AND TICKING BUILDS NO LANE.
+	(void)view.updateContent();
+	(void)editor->syncLane();
+	CHECK(rack::chainLaneOf(instance) == nullptr);
+	CHECK(column->column() == nullptr);
+	REQUIRE(column->createForTest());
+	REQUIRE(rack::chainLaneOf(instance) != nullptr);
+	REQUIRE(column->column() != nullptr);
+	// BUILT, THE MACROS PANE IS AS WIDE AS A LANE'S CARDS NEED, and the column stands in it (a narrower one clips a card's controls).
+	// AT THE WINDOW'S OWN HEIGHT THE LANE IS THERE AND INSIDE IT: shown, with room for its heading and a card's head and the (+), its bottom within the editor's.
+	CHECK(column->isVisible());
+	// STANDING OVER THE PANE'S GROUND: an opaque backdrop raised over the lane hid every card in the photograph while a hit test still found them.
+	{
+		int laneAt = -1, groundAt = -1;
+		for (size_t i = 0; i < editor->children().size(); ++i) {
+			laneAt = editor->children()[i] == column ? static_cast<int>(i) : laneAt;
+			groundAt = editor->children()[i] == editor->macrosBackdropForTest() ? static_cast<int>(i) : groundAt;
+		}
+		CHECK(laneAt > groundAt);
+		CHECK(groundAt >= 0);
+	}
+	MESSAGE("lane column y " << column->y() << " height " << column->height() << " editor height " << editor->height());
+	CHECK(column->height() >= ui::ModLaneColumn::kHeadHeight + 2.0f * ui::ChainColumn::kAddHeight);
+	CHECK(column->y() + column->height() <= static_cast<float>(editor->height()));
+	CHECK(column->width() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth));
+	CHECK(editor->macrosInnerWidth() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth));
+
+	// A CHAIN'S LANE OFFERS MODULATORS AND NOTE EFFECTS, as a Rack's does: notes reach a Chain (its NoteOps), so an Arp there is a live card. Audio devices are still refused.
+	const std::vector<const device::Descriptor*> offered = column->column()->addable();
+	REQUIRE_FALSE(offered.empty());
+	bool arpOffered = false;
+	for (const device::Descriptor* d : offered) {
+		INFO("offered " << d->traits.tag);
+		CHECK(maySitInModRack(*d));
+		CHECK(belongsInModulationRack(*d));
+		arpOffered = arpOffered || device::sameTag(d->traits.tag, mod::arp::kTraits.tag);
+	}
+	CHECK(arpOffered);
+	CHECK(column->column()->addDevice(fx::owltt::kTraits.tag) == kNoInstance);
+	CHECK(column->column()->addDevice(fx::filter::kTraits.tag) == kNoInstance);
+	const DeviceInstanceId lfo = column->column()->addDevice(mod::lfo::kTraits.tag);
+	REQUIRE(lfo != kNoInstance);
+
+	// ARMED IN THE LANE'S CARDS, THE LFO IS THE LANE'S SOURCE TO THE CHAIN, and a drag on a chain control writes the lane route in the chain's table.
+	const auto cutoff = static_cast<size_t>(fx::filter::Param::Cutoff);
+	ui::DeviceControl in { *view.bridgeForTest(), inner, fx::filter::kDescriptor, cutoff, &view.modForTest(), nullptr };
+	CHECK_FALSE(in.display().routable);
+	editor->laneModForTest().focus(backplane::Source::output(lfo, 0));
+	editor->laneModForTest().arm(true);
+	(void)editor->syncLane();
+	CHECK(view.modForTest().armedLocally());
+	CHECK(view.modForTest().source() == backplane::Source::laneOutput(lfo, 0));
+	CHECK(in.display().routable);
+	in.setAmount(0.4f);
+	const backplane::Destination dest = backplane::Destination::control(inner, cutoff);
+	CHECK(view.bridgeForTest()->routeAmount(backplane::Source::laneOutput(lfo, 0), dest) == doctest::Approx(0.4f));
+	// LET GO: the chain is put back as found.
+	editor->laneModForTest().arm(false);
+	(void)editor->syncLane();
+	CHECK_FALSE(view.modForTest().armedLocally());
+}
+
+
 TEST_CASE("route list refresh: in the Chain editor a route made by dragging a target knob while a macro is armed tells the editor's list at once") {
 	Fixture f;
 	f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
@@ -7325,4 +7432,206 @@ TEST_CASE("route list refresh: in the Chain editor a route made by a press in a 
 	(void)window->update();
 	CHECK(list.allRows().size() == 1);
 	CHECK(f.mod.framesToldForTest() > told);
+}
+
+TEST_CASE("Chain lane route list: with a lane LFO armed, a drag on a chain device's control makes the route, the editor's list shows the row at once, an edit and a removal "
+          "update at once, and no re-arm is needed") {
+	namespace cmp = composite;
+	rack::registerChainExpandedView();
+	Fixture f;
+	rack::RackEngine lane { kAxes, hostCatalogue() };
+	lane.prepare(48000.0, 4096);
+	ContainerBodies bodies;
+	rack::Converger converger { lane, nullptr };
+	constexpr DeviceInstanceId kChain = 7;
+	rack::ChainState want(kAxes.deviceSlots, 1);
+	{
+		rack::DeviceState row;
+		row.tag = device::tagOf(cmp::kTraits.tag);
+		row.instanceId = kChain;
+		REQUIRE(want.append(0, row));
+	}
+	(void)converger.provision(want, &bodies, 0);
+	converger.converge(want, 0);
+	converger.reap();
+	CarrierHost host { f.bridge, bodies };
+	rack::ChainExpanded view { host, kChain, nullptr };
+	view.setBounds(0, 0, rack::RackEditor::kWidth, rack::RackEditor::kHeight);
+	rack::RackEditor* editor = view.editorForTest();
+	REQUIRE(editor != nullptr);
+	const DeviceInstanceId inner = editor->addDeviceByTag(fx::filter::kTraits.tag);
+	REQUIRE(inner != kNoInstance);
+	view.bridgeForTest()->drain();
+	ui::ModLaneColumn* column = editor->laneColumnForTest();
+	REQUIRE(column != nullptr);
+	REQUIRE(column->createForTest());
+	const DeviceInstanceId lfo = column->column()->addDevice(mod::lfo::kTraits.tag);
+	REQUIRE(lfo != kNoInstance);
+	editor->laneModForTest().focus(backplane::Source::output(lfo, 0));
+	editor->laneModForTest().arm(true);
+	(void)editor->syncLane();
+	editor->syncCards();
+	editor->resized();
+	ui::RouteList& list = editor->routeListForTest();
+	CHECK(list.allRows().empty());
+	ui::FxCard* card = editor->cardOfDeviceForTest(inner);
+	REQUIRE(card != nullptr);
+	ui::DeviceControl* control = nullptr;
+	std::function<void(visage::Frame*)> walk = [&](visage::Frame* at) {
+		if (control == nullptr) {
+			if (auto* knob = dynamic_cast<ui::Knob*>(at); knob != nullptr && knob->isModDestination() && knob->haloLit() && knob->width() > 0.0f) {
+				control = dynamic_cast<ui::DeviceControl*>(knob->control());
+			}
+		}
+		for (visage::Frame* child : at->children()) {
+			walk(child);
+		}
+	};
+	walk(card);
+	REQUIRE(control != nullptr);
+	const size_t told = view.modForTest().framesToldForTest() + editor->laneModForTest().framesToldForTest();
+	control->beginGesture();
+	control->setAmount(0.5f);
+	control->endGesture();
+	// THE ROW IS THERE AT ONCE, from the lane's source, with no tick and no re-arm.
+	REQUIRE(list.allRows().size() == 1);
+	CHECK(view.modForTest().framesToldForTest() + editor->laneModForTest().framesToldForTest() > told);
+	CHECK(view.bridgeForTest()->routeAmount(backplane::Source::laneOutput(lfo, 0), list.allRows()[0].destination) == doctest::Approx(0.5f));
+	list.writeForTest(list.allRows()[0], 0.25f);
+	CHECK(view.bridgeForTest()->routeAmount(backplane::Source::laneOutput(lfo, 0), list.allRows()[0].destination) == doctest::Approx(0.25f));
+	list.removeForTest(list.allRows()[0]);
+	CHECK(list.allRows().empty());
+	CHECK(editor->laneModForTest().armedLocally()); // still armed throughout
+}
+
+TEST_CASE("PHOTO: a Chain window's MACROS column, with the empty \"+ Modulator\" line and then a lane holding an LFO and a Macros 8 card (writes only under FEATHERS_LANE_SHOTS)") {
+	namespace cmp = composite;
+	const char* keep = std::getenv("FEATHERS_LANE_SHOTS");
+	if (keep == nullptr) {
+		return;
+	}
+	rack::registerChainExpandedView();
+	Fixture f;
+	rack::RackEngine lane { kAxes, hostCatalogue() };
+	lane.prepare(48000.0, 4096);
+	ContainerBodies bodies;
+	rack::Converger converger { lane, nullptr };
+	constexpr DeviceInstanceId kChain = 7;
+	rack::ChainState want(kAxes.deviceSlots, 1);
+	{
+		rack::DeviceState row;
+		row.tag = device::tagOf(cmp::kTraits.tag);
+		row.instanceId = kChain;
+		REQUIRE(want.append(0, row));
+	}
+	(void)converger.provision(want, &bodies, 0);
+	converger.converge(want, 0);
+	converger.reap();
+	CarrierHost host { f.bridge, bodies };
+	rack::ChainExpanded view { host, kChain, nullptr };
+	const int w = rack::RackEditor::kWidth;
+	const int h = rack::RackEditor::kHeight;
+	view.setBounds(0, 0, w, h);
+	rack::RackEditor* editor = view.editorForTest();
+	REQUIRE(editor != nullptr);
+	(void)editor->addDeviceByTag(fx::filter::kTraits.tag);
+	view.bridgeForTest()->drain();
+	visage::ApplicationEditor app;
+	app.setBounds(0, 0, w, h);
+	app.addChild(&view);
+	app.setWindowless(w, h);
+	if (!visage::Renderer::instance().supported()) {
+		app.removeChild(&view);
+		return;
+	}
+	const auto shoot = [&](const char* name) {
+		(void)view.updateContent();
+		view.setBounds(0, 0, w, h);
+		app.redrawAll();
+		app.drawWindow();
+		app.drawWindow();
+		const visage::Screenshot& shot = app.takeScreenshot();
+		REQUIRE(shot.width() > 0);
+		shot.save((std::string(keep) + "/" + name).c_str());
+	};
+	shoot("chain-lane-empty.png");
+	ui::ModLaneColumn* column = editor->laneColumnForTest();
+	REQUIRE(column->createForTest());
+	REQUIRE(column->column()->addDevice(mod::lfo::kTraits.tag) != kNoInstance);
+	REQUIRE(column->column()->addDevice(mod::macros::kTraits.tag) != kNoInstance);
+	shoot("chain-lane-built.png");
+	app.removeChild(&view);
+}
+
+TEST_CASE("Chain lane: a modulator in a Chain's lane shows no Poly control (the lane has no voices) and the same modulator in the chain still does; a stored Poly=on is kept and the lane runs the device once") {
+	namespace cmp = composite;
+	rack::registerChainExpandedView();
+	Fixture f;
+	rack::RackEngine lane { kAxes, hostCatalogue() };
+	lane.prepare(48000.0, 4096);
+	ContainerBodies bodies;
+	rack::Converger converger { lane, nullptr };
+	constexpr DeviceInstanceId kChain = 7;
+	rack::ChainState want(kAxes.deviceSlots, 1);
+	{
+		rack::DeviceState row;
+		row.tag = device::tagOf(cmp::kTraits.tag);
+		row.instanceId = kChain;
+		REQUIRE(want.append(0, row));
+	}
+	(void)converger.provision(want, &bodies, 0);
+	converger.converge(want, 0);
+	converger.reap();
+	CarrierHost host { f.bridge, bodies };
+	rack::ChainExpanded view { host, kChain, nullptr };
+	view.setBounds(0, 0, rack::RackEditor::kWidth, rack::RackEditor::kHeight);
+	rack::RackEditor* editor = view.editorForTest();
+	REQUIRE(editor != nullptr);
+	const auto drawn = [](ui::FxCard& card, size_t poly) {
+		const char* want = card.controlTooltip(poly);
+		REQUIRE(want != nullptr);
+		for (float y = 0.0f; y < static_cast<float>(card.height()); y += 3.0f) {
+			for (float x = 0.0f; x < static_cast<float>(card.width()); x += 3.0f) {
+				const char* tip = card.tooltipAt({ x, y });
+				if (tip != nullptr && std::string(tip) == want) {
+					return true;
+				}
+			}
+		}
+		return false;
+	};
+	// IN THE CHAIN: the LFO and the DAHDSR offer Poly.
+	const DeviceInstanceId inLfo = editor->addDeviceByTag(mod::lfo::kTraits.tag);
+	const DeviceInstanceId inEnv = editor->addDeviceByTag(mod::dahdsr::kTraits.tag);
+	view.bridgeForTest()->drain();
+	editor->syncCards();
+	ui::FxCard* a = editor->cardOfDeviceForTest(inLfo);
+	ui::FxCard* b = editor->cardOfDeviceForTest(inEnv);
+	REQUIRE(a != nullptr);
+	REQUIRE(b != nullptr);
+	CHECK(drawn(*a, static_cast<size_t>(mod::lfo::Param::Poly)));
+	CHECK(drawn(*b, static_cast<size_t>(mod::dahdsr::Param::Poly)));
+	// IN THE LANE: neither does.
+	ui::ModLaneColumn* column = editor->laneColumnForTest();
+	REQUIRE(column != nullptr);
+	REQUIRE(column->createForTest());
+	const DeviceInstanceId lfo = column->column()->addDevice(mod::lfo::kTraits.tag);
+	const DeviceInstanceId env = column->column()->addDevice(mod::dahdsr::kTraits.tag);
+	REQUIRE(lfo != kNoInstance);
+	REQUIRE(env != kNoInstance);
+	column->bridge()->drain();
+	for (int i = 0; i < 3; ++i) {
+		(void)view.updateContent();
+	}
+	ui::FxCard* la = column->column()->cardOf(lfo);
+	ui::FxCard* lb = column->column()->cardOf(env);
+	REQUIRE(la != nullptr);
+	REQUIRE(lb != nullptr);
+	CHECK_FALSE(drawn(*la, static_cast<size_t>(mod::lfo::Param::Poly)));
+	CHECK_FALSE(drawn(*lb, static_cast<size_t>(mod::dahdsr::Param::Poly)));
+	// A STORED POLY=ON IS KEPT, AND THE LANE (no voices) RUNS THE DEVICE ONCE.
+	column->bridge()->setField(lfo, static_cast<size_t>(mod::lfo::Param::Poly), 1.0f);
+	column->bridge()->drain();
+	CHECK(column->bridge()->fieldAt(lfo, static_cast<size_t>(mod::lfo::Param::Poly)) == 1.0f);
+	CHECK_FALSE(rack::chainLaneOf(bodies.surfaceOf(kChain))->engine().anyPerVoice());
 }

@@ -1021,7 +1021,10 @@ TEST_CASE("the module includes nothing from the plugin") {
 			}
 			CAPTURE(lineNumber);
 			CAPTURE(line);
-			CHECK(line.find("plugin/") == std::string::npos);
+			// THE APP'S TREE IS src/plugin, reached as "plugin/..."; the hosted device's own folder, src/fx/plugin, is
+			// "fx/plugin/..." and a tenant of this module, so only a path that BEGINS with plugin/ is the reach.
+			CHECK(line.find("\"plugin/") == std::string::npos);
+			CHECK(line.find("<plugin/") == std::string::npos);
 			// AND NOTHING FROM THE GPL VENDOR LIBRARIES the licence migration took out of the effects
 			// (2026-09-24): the SVF is our MIT copy, and the one-pole, sinc line and fast math are ours.
 			CHECK(line.find("sst/basic-blocks") == std::string::npos);

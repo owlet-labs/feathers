@@ -39,7 +39,16 @@
 
 namespace feathers::rack {
 
+class InnerChain;
+
+/// **THE CHAIN'S MODULATOR LANE** (the instance a host filed at `storage`): its modulators tick with the chain's own and its outputs are read by the devices
+/// inside as lane sources (`Source::laneOutput`, hop 1). Null until built; a chain that never holds a lane device has none.
+[[nodiscard]] InnerChain* chainLaneOf(void* storage) noexcept;
+/// **BUILD THE LANE IF IT IS NOT BUILT, AND RETURN IT** — MESSAGE THREAD, after `adopt`. Null before the catalogue is adopted.
+InnerChain* ensureChainLane(void* storage);
+
 extern const device::AudioOps kDeviceAudioOps;
+extern const device::NoteOps kDeviceNoteOps;
 extern const device::ContainerOps kDeviceContainerOps;
 
 /// **HOW DEEP A LOAD MAY RECURSE.** A rack's contents are loaded recursively, and bytes do not bound
@@ -124,7 +133,7 @@ inline constexpr device::Descriptor kDeviceDescriptor {
 	.outputs = {},
 	.audio = &kDeviceAudioOps,
 	.mod = nullptr,
-	.notes = nullptr,
+	.notes = &kDeviceNoteOps,
 	.container = &kDeviceContainerOps,
 	.category = device::Category::Containers,
 };

@@ -70,7 +70,11 @@ public:
 	std::vector<InnerRoute> innerRoutesFrom(backplane::Source source) const override {
 		std::vector<InnerRoute> out;
 		const rack::parallel::Rack* rack = rackNow();
-		if (rack == nullptr || !isMacro(source)) {
+		if (rack == nullptr) {
+			return out;
+		}
+		source = spelledForChains(source);
+		if (!isMacro(source) && !source.isLane()) {
 			return out;
 		}
 		for (size_t i = 0; i < rack->chainCount(); ++i) {
@@ -88,10 +92,11 @@ public:
 	}
 	float innerRouteAmount(backplane::Source source, DeviceInstanceId, backplane::Destination inner) const override {
 		const rack::RackBridge* bridge = bridgeHolding(inner);
-		return bridge != nullptr ? bridge->routeAmount(source, inner) : 0.0f;
+		return bridge != nullptr ? bridge->routeAmount(spelledForChains(source), inner) : 0.0f;
 	}
 	bool setInnerRouteAmount(backplane::Source source, DeviceInstanceId, backplane::Destination inner, float amount) override {
 		rack::RackBridge* bridge = bridgeHolding(inner);
+		source = spelledForChains(source);
 		if (bridge == nullptr || (amount != 0.0f && !bridge->fragmentRecord().mayRoute(source, inner))) {
 			return false;
 		}
@@ -100,11 +105,11 @@ public:
 	}
 	backplane::Transfer innerRouteTransfer(backplane::Source source, DeviceInstanceId, backplane::Destination inner) const override {
 		const rack::RackBridge* bridge = bridgeHolding(inner);
-		return bridge != nullptr ? bridge->routeTransfer(source, inner) : backplane::Transfer::Lin;
+		return bridge != nullptr ? bridge->routeTransfer(spelledForChains(source), inner) : backplane::Transfer::Lin;
 	}
 	bool setInnerRouteTransfer(backplane::Source source, DeviceInstanceId, backplane::Destination inner, backplane::Transfer t) override {
 		rack::RackBridge* bridge = bridgeHolding(inner);
-		return bridge != nullptr && bridge->setRouteTransfer(source, inner, t);
+		return bridge != nullptr && bridge->setRouteTransfer(spelledForChains(source), inner, t);
 	}
 	/// "Kick · Filter · Cutoff": the chain's label first, as the rack names a route into it.
 	std::string innerDestinationName(DeviceInstanceId, backplane::Destination inner) const override {
@@ -123,6 +128,18 @@ private:
 	// are listed by the chain's own editor, and the Rack window has no way to arm one. Covering them here belongs with the container's
 	// modulator strip, not with this list. An outer source is the host's, so not this list's either.
 	[[nodiscard]] static bool isMacro(backplane::Source source) { return !source.isDevice() && !source.isOuter(); }
+	/// **A LANE DEVICE'S OUTPUT, AS THE CHAINS SPELL IT.** The window arms a lane device by its own id (a device source in the lane's chain); a
+	/// chain's table names it `Source::laneOutput`, the same device seen from outside its chain. Anything the lane does not hold, and every macro,
+	/// is left as it came.
+	[[nodiscard]] backplane::Source spelledForChains(backplane::Source source) const {
+		if (!source.isDevice() || source.isOuter() || source.isExport() || source.isLane()) {
+			return source;
+		}
+		const rack::parallel::Rack* rack = rackNow();
+		const rack::InnerChain* lane = rack != nullptr ? rack->lane() : nullptr;
+		const rack::RackBridge* bridge = lane != nullptr ? lane->bridge() : nullptr;
+		return bridge != nullptr && bridge->descriptorOf(source.device) != nullptr ? backplane::Source::laneOutput(source.device, source.index) : source;
+	}
 	[[nodiscard]] rack::RackBridge* bridgeHolding(backplane::Destination inner) const {
 		const rack::parallel::Rack* rack = rackNow();
 		rack::InnerChain* chain = rack != nullptr ? rack->holding(inner.device) : nullptr;

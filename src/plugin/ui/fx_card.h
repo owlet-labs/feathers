@@ -1178,6 +1178,13 @@ public:
 			out.push_back({ sw, Road::Face });
 		}
 	}
+	/// **WHETHER THE HOST HIDES THIS DEVICE'S CONTROL `index`** (`DeviceHost::perVoiceHidden`: a Poly switch in a container's modulator lane). A card that
+	/// draws a control itself does not draw or answer a press on one the host hides; asked of the control's place, never of the card's type.
+	[[nodiscard]] bool hostHides(size_t index) const {
+		const backplane::DeviceHost* host = deviceHost();
+		const device::Descriptor* d = descriptor();
+		return host != nullptr && d != nullptr && host->perVoiceHidden() && backplane::isPolySwitch(*d, index);
+	}
 	/// THE TOOLTIP OF THIS DEVICE'S CONTROL `index`, from its declaration — what a hand-drawn part
 	/// answers with. Null past the end, so a bad index says nothing rather than something wrong.
 	const char* controlTooltip(size_t index) const {

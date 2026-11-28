@@ -108,6 +108,7 @@ public:
 	/// A surface's own tooltip for this control (`Modulatable::tooltipOverride`); empty restores the declared one.
 	void setTooltipOverride(std::string text) { tooltipOverride_ = std::move(text); }
 	const char* tooltipOverride() const override { return tooltipOverride_.empty() ? nullptr : tooltipOverride_.c_str(); }
+	bool hidden() const override { return host_.perVoiceHidden() && backplane::isPolySwitch(*desc_, control_); }
 	const char* unavailable() const override {
 		if (static_cast<int>(control_) != desc_->traits.perVoiceControl) {
 			return nullptr;

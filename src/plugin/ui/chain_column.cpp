@@ -26,6 +26,7 @@
 
 #include "plugin/device_registry.h"
 #include "plugin/ui/card_factory.h"
+#include "plugin/ui/control_face.h"
 #include "plugin/ui/device_menu.h"
 #include "plugin/ui/drop_gap.h"
 #include "plugin/ui/expanded_views.h"
@@ -340,6 +341,34 @@ size_t ChainColumn::cardCountForTest() const noexcept {
 	return n;
 }
 
+namespace {
+
+/// **A CONTROL THE HOST HIDES IS NOT DRAWN** (`Modulatable::hidden`): every widget under `at` that holds controls and holds only hidden ones is made
+/// invisible. Asked of the control, never of the card's type; run after a card has gated its own widgets, because a gate would show one again.
+void hideHiddenControls(visage::Frame& at) {
+	if (const auto* face = dynamic_cast<const ControlFace*>(&at); face != nullptr) {
+		std::vector<ControlFace::Offered> offered;
+		face->offeredControls(offered);
+		bool any = false;
+		bool all = true;
+		for (const ControlFace::Offered& o : offered) {
+			any = true;
+			all = all && o.control != nullptr && o.control->hidden();
+		}
+		if (any && all) {
+			if (at.isVisible()) {
+				at.setVisible(false);
+			}
+			return;
+		}
+	}
+	for (visage::Frame* child : at.children()) {
+		hideHiddenControls(*child);
+	}
+}
+
+} // namespace
+
 void ChainColumn::syncCards() {
 	// COMPARE BEFORE BUILDING, `RackEditor::syncCards`' rule: a card is keyed by its DEVICE and not by
 	// where the device stands, so a reorder builds nothing and no card is rebuilt under a live press.
@@ -424,6 +453,13 @@ void ChainColumn::syncCards() {
 		if (indexOfChild(selectionOverlay_.get()) != static_cast<int>(children().size()) - 1) {
 			removeChild(selectionOverlay_.get());
 			addChild(selectionOverlay_.get());
+		}
+		if (bridge_.perVoiceHidden()) {
+			for (const CardEntry& entry : cards_) {
+				if (entry.card != nullptr) {
+					hideHiddenControls(*entry.card);
+				}
+			}
 		}
 		resized();
 		redraw();
@@ -757,6 +793,7 @@ void ChainColumn::expandSite(DeviceInstanceId device) {
 	}
 }
 
+
 size_t ChainColumn::updateCards() {
 	size_t told = 0;
 	for (const CardEntry& entry : cards_) {
@@ -764,6 +801,9 @@ size_t ChainColumn::updateCards() {
 		// frame anyway, and `resized()` below hides a card scrolled out of the column.
 		if (entry.card != nullptr && entry.card->isVisible() && entry.card->update()) {
 			++told;
+		}
+		if (entry.card != nullptr && bridge_.perVoiceHidden()) {
+			hideHiddenControls(*entry.card); // after the card's own gates, which would show one again
 		}
 	}
 	return told;
@@ -781,7 +821,7 @@ std::vector<const device::Descriptor*> ChainColumn::addable() const {
 	// its catalogue from whoever holds it and may know fewer devices than this process does.
 	std::vector<const device::Descriptor*> out;
 	for (const device::Descriptor& d : kDevices) {
-		if (!device::unlistedInAddMenus(d) && bridge_.descriptorFor(d.traits.tag) != nullptr) {
+		if (!device::unlistedInAddMenus(d) && bridge_.descriptorFor(d.traits.tag) != nullptr && (admit_ == nullptr || admit_(d))) {
 			out.push_back(&d);
 		}
 	}
@@ -813,6 +853,9 @@ DeviceInstanceId ChainColumn::addDevice(const char* tag, DeviceInstanceId before
 	// both the (+) and the card menu take. A guard only in `showAddMenu` would be a guard on one of the
 	// two roads, which is how a bound becomes a suggestion.
 	const device::Descriptor* wanted = bridge_.descriptorFor(tag);
+	if (wanted != nullptr && admit_ != nullptr && !admit_(*wanted)) {
+		return kNoInstance; // this column's chain does not take it, by any road
+	}
 	if (wanted != nullptr && wouldNest(*wanted) && nestingFull()) {
 		if (notifier_ != nullptr) {
 			notifier_->say(kNestingFull);

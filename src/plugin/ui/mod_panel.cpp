@@ -613,6 +613,15 @@ std::string RouteList::nameOf(const Row& row) const {
 	                                : host_.innerDestinationName(row.chain, row.destination);
 }
 
+std::string RouteList::shownName(const Row& row, float room) const {
+	return fitRouteName(nameOf(row), font(kKnobReadoutSize), room);
+}
+
+float RouteList::nameRoomForTest(size_t index) const {
+	const size_t first = firstRowIn(allRows().size());
+	return (host_.supportsRouteTransfers() ? chipBoundsFrom(index, first).x() : amountBoundsFrom(index, first).x()) - kRowGap;
+}
+
 void RouteList::write(const Row& row, float amount) {
 	if (row.chain == kNoInstance) {
 		host_.setRouteAmount(mod_.source(), row.destination, amount);
@@ -849,7 +858,7 @@ void RouteList::draw(visage::Canvas& canvas) {
 		}
 		else {
 			canvas.setColor(kMuted);
-			canvas.text(fitText(nameOf(found[index]), font(kKnobReadoutSize), nameRight), font(kKnobReadoutSize),
+			canvas.text(shownName(found[index], nameRight), font(kKnobReadoutSize),
 			            visage::Font::kLeft, 0.0f, row.y(), nameRight, row.height());
 		}
 

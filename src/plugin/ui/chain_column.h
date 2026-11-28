@@ -221,6 +221,10 @@ public:
 	/// already follows one axis over: *"a control that vanished at the bound would leave a player
 	/// wondering where it went."*
 	[[nodiscard]] std::vector<const device::Descriptor*> addable() const;
+	/// **WHAT THIS COLUMN WILL SEAT, when its chain is not a general one** (a container's MODULATOR lane takes modulators and note devices, nothing
+	/// that renders audio or holds a chain). Narrows `addable()` AND `addDevice`, so no road offers or makes what the lane could not run. Empty
+	/// admits every device the chain's catalogue knows.
+	void setAdmit(std::function<bool(const device::Descriptor&)> admit) { admit_ = std::move(admit); }
 
 	/// Whether adding this device would put a CHAIN inside this one — i.e. whether the nesting bound
 	/// has anything to say about it. A filter is not a container and is never refused for depth.
@@ -505,6 +509,7 @@ private:
 	Notifier* notifier_ = nullptr;
 	/// THE EAR ON OUTPUT RELABELS (`RackBridge::subscribeOutputLabel`) — see the constructor.
 	device::Subscription labelSubscription_;
+	std::function<bool(const device::Descriptor&)> admit_;
 	/// See `setCoreSourceNamer`.
 	std::function<std::string(size_t)> coreNamer_;
 	std::vector<CardEntry> cards_;

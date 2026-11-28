@@ -215,7 +215,8 @@ bool RackEngine::holdsNoteDevice() const noexcept {
 			const size_t i = path.at(step);
 			if (i < slots_.size()) {
 				const device::Descriptor* d = slots_[i].live_desc();
-				if (d != nullptr && d->notes != nullptr) {
+				if (d != nullptr && d->notes != nullptr
+				    && (d->notes->active == nullptr || (slots_[i].storage != nullptr && d->notes->active(slots_[i].storage.get())))) {
 					return true;
 				}
 			}
@@ -453,7 +454,8 @@ size_t RackEngine::emitNotesNow(const device::TransportClock& clock, uint64_t sa
 			}
 			Slot& slot = slots_[i];
 			const device::Descriptor* d = slot.live_desc();
-			if (d == nullptr || slot.storage == nullptr || d->notes == nullptr) {
+			if (d == nullptr || slot.storage == nullptr || d->notes == nullptr
+			    || (d->notes->active != nullptr && !d->notes->active(slot.storage.get()))) {
 				continue;
 			}
 			const bool emits = d->notes->emitNotes != nullptr;
@@ -622,7 +624,8 @@ void RackEngine::advanceNotes() {
 		// ONE LOAD OF `desc`, held for the whole slot — the TOCTOU that crashed the removal case is
 		// exactly as available here.
 		const device::Descriptor* d = slot.live_desc();
-		if (d == nullptr || slot.storage == nullptr || d->notes == nullptr) {
+		if (d == nullptr || slot.storage == nullptr || d->notes == nullptr
+		    || (d->notes->active != nullptr && !d->notes->active(slot.storage.get()))) {
 			continue;
 		}
 
@@ -2452,6 +2455,7 @@ backplane::DeviceView RackEngine::devices() const noexcept {
 }
 
 void RackEngine::rebuildInputs() noexcept {
+	++inputRebuilds_;
 	// **EVERY NODE'S INPUTS, FROM THE ROUTES BY IDENTITY — the whole plan, rebuilt at the drain
 	// (kill-lanes §2.4b).** Two passes over the routes and no allocation: count what reaches each
 	// control, lay the ranges out end to end, then fill. A route whose ends this engine cannot place —
@@ -2557,6 +2561,11 @@ void RackEngine::rebuildInputs() noexcept {
 			// one value in both ears, so its right ear is its cell.
 			const float* valueR = cell;
 			const float* windowR = nullptr;
+			// AN OUTER SOURCE'S WINDOW, when its host publishes one (a container's lane does): the same per-sample ramp a source inside the chain gives.
+			if (r.source.isOuter() && outer_.window != nullptr) {
+				window = outer_.window(outer_.host, r.source.inner());
+				windowR = window;
+			}
 			uint32_t sourceLane = UINT32_MAX;
 			if (r.source.isDevice()) {
 				if (const size_t src = slotOf(r.source.device); src != kNoSlot && r.source.index < slots_[src].outputs.size()) {
@@ -4576,7 +4585,54 @@ void RackEngine::setVoiceNote(size_t voice, int32_t noteId, int16_t channel, int
 		// THE HOST SAYS THIS EVERY TICK; a serial is stamped only when the voice takes a note it was not holding.
 		const VoiceNote& was = voiceNotes_[voice];
 		const bool fresh = !was.live || was.noteId != noteId || was.channel != channel || was.key != key;
-		voiceNotes_[voice] = VoiceNote { noteId, channel, key, true, fresh ? ++voiceNoteSerial_ : was.serial };
+		const bool wasFrozen = was.frozen && !fresh;
+		voiceNotes_[voice] = VoiceNote { noteId, channel, key, true, wasFrozen, fresh ? ++voiceNoteSerial_ : was.serial };
+		forwardVoiceNote(voice, noteId, channel, key, wasFrozen ? 2 : 1);
+	}
+}
+
+void RackEngine::freezeVoice(size_t voice) noexcept {
+	if (voice < voiceNotes_.size() && voiceNotes_[voice].live) {
+		voiceNotes_[voice].frozen = true;
+		forwardVoiceNote(voice, voiceNotes_[voice].noteId, voiceNotes_[voice].channel, voiceNotes_[voice].key, 2);
+	}
+}
+
+void RackEngine::forwardVoiceNote(size_t voice, int32_t noteId, int16_t channel, int16_t key, int state) noexcept {
+	// THE CONTAINERS THIS ENGINE SEATS learn it too, each in its own voices (a Chain passes the host's voices through).
+	for (Slot& slot : slots_) {
+		const device::Descriptor* d = slot.live_desc();
+		if (d != nullptr && d->container != nullptr && d->container->voiceNote != nullptr && slot.storage != nullptr) {
+			d->container->voiceNote(slot.storage.get(), voice, noteId, channel, key, state);
+		}
+	}
+}
+
+void RackEngine::writePerVoiceOutputs() noexcept {
+	if (voices_ == 0) {
+		return;
+	}
+	for (size_t i = 0; i < slots_.size(); ++i) {
+		Slot& slot = slots_[i];
+		const device::Descriptor* d = slot.live_desc();
+		if (d == nullptr || d->mod == nullptr || slot.storage == nullptr) {
+			continue;
+		}
+		for (size_t output = 0; output < d->outputs.size(); ++output) {
+			if (!d->outputs[output].perVoice) {
+				continue;
+			}
+			for (size_t v = 0; v < voiceNotes_.size() && v < voices_; ++v) {
+				const VoiceNote& n = voiceNotes_[v];
+				if (!n.live || n.frozen) {
+					continue;
+				}
+				const DeviceInstanceId id = slot.id;
+				writeOutputForVoice(id, output, v, outputForNoteAt(i, output, n.noteId, n.channel, n.key));
+				writeOutputWindowForVoice(id, output, v, n.noteId, n.channel, n.key);
+				writeOutputPairForVoice(id, output, v, n.noteId, n.channel, n.key, false);
+			}
+		}
 	}
 }
 
@@ -4609,6 +4665,8 @@ bool RackEngine::publishesFromVoices(const Slot& slot, const device::Descriptor&
 void RackEngine::clearVoiceNote(size_t voice) noexcept {
 	if (voice < voiceNotes_.size()) {
 		voiceNotes_[voice].live = false;
+		voiceNotes_[voice].frozen = false;
+		forwardVoiceNote(voice, -1, 0, 0, 0);
 	}
 }
 

@@ -25,6 +25,7 @@
 #include "plugin/ui/os_clipboard.h"
 #include "rack/fragment.h"
 #include <visage/app.h>
+#include <set>
 #include <thread>
 #include <atomic>
 #include <cstddef>
@@ -1692,27 +1693,69 @@ TEST_CASE("backlog GM/GP: SKLITTER's card in a real rack window has every visibl
 		}
 		CHECK(inLiveWindow);
 		CHECK(card->hiddenCount() == 0);
-		size_t visible = 0;
+		// **THE CARD IS ONE UNIT TALL IN THE RACK'S LANE AND ITS BODY SCROLLS** (`kCardUnitHeight`), and the outputs strip stands over its foot, so a
+		// control left half under the chips is not drawn until the scroll brings it in. WHAT IS PROVEN is reachability: every one of the eight
+		// controls is drawn inside the body at some scroll position, each drawn one actually DRAWN (a region with shapes), and none is ever under a chip.
+		std::set<const visage::Frame*> reached;
 		size_t undrawn = 0;
+		size_t underChip = 0;
 		const auto look = [&](visage::Frame* f) {
 			if (!effectivelyVisible(f) || f->width() <= 0.0f || f->height() <= 0.0f) {
 				return;
 			}
-			++visible;
 			if (f->region()->isEmpty()) {
 				++undrawn;
 			}
+			reached.insert(f);
 		};
-		for (const auto& knob : card->knobsForTest()) {
-			look(knob.get());
+		const auto sweep = [&] {
+			for (const auto& knob : card->knobsForTest()) {
+				look(knob.get());
+			}
+			for (const auto& box : card->boxesForTest()) {
+				look(box.get());
+			}
+			for (const auto& chip : card->chipsForTest()) {
+				look(chip.get());
+			}
+			// NO CONTROL UNDER A CHIP, at this position: the strip's chips as the lane places them, against every visible control.
+			const std::vector<visage::Bounds> chips = ui::outputChipBoundsFor(
+			    fx::sklitter::kDescriptor, card->ownFrame().outputs, card->outputLabels(), card->outputsShown());
+			const auto under = [&](const visage::Frame* f) {
+				if (!effectivelyVisible(f) || f->width() <= 0.0f) {
+					return;
+				}
+				for (const visage::Bounds& c : chips) {
+					if (c.width() > 0.0f && f->x() < c.right() - 0.5f && c.x() < f->x() + f->width() - 0.5f
+					    && f->y() < c.bottom() - 0.5f && c.y() < f->y() + f->height() - 0.5f) {
+						++underChip;
+					}
+				}
+			};
+			for (const auto& knob : card->knobsForTest()) {
+				under(knob.get());
+			}
+			for (const auto& box : card->boxesForTest()) {
+				under(box.get());
+			}
+			for (const auto& chip : card->chipsForTest()) {
+				under(chip.get());
+			}
+		};
+		sweep();
+		const float most = card->maxBodyScroll();
+		CHECK(most > 0.0f); // the card scrolls here (the bar is drawn when it does), so the wheel has something to move
+		for (const float at : { most * 0.5f, most }) {
+			card->scrollBodyTo(at);
+			for (int beat = 0; beat < 10; ++beat) {
+				gui.tick();
+				gui.processEvents();
+				std::this_thread::sleep_for(std::chrono::milliseconds(16));
+			}
+			sweep();
 		}
-		for (const auto& box : card->boxesForTest()) {
-			look(box.get());
-		}
-		for (const auto& chip : card->chipsForTest()) {
-			look(chip.get());
-		}
-		CHECK(visible == 8); // six until backlog KX put Freeze on the card's face, seven until MJ put Record Gate there
+		CHECK(reached.size() == 8); // six until backlog KX put Freeze on the card's face, seven until MJ put Record Gate there
+		CHECK(underChip == 0);
 		CHECK(undrawn == 0);
 		gui.destroy();
 		XDestroyWindow(display, container);
@@ -5957,6 +6000,55 @@ TEST_CASE("rack note out: an Arp in the rack plays its steps to the host on thei
 		CHECK(e.noteId == -1);
 	}
 	h.checkBalanced();
+}
+
+namespace {
+
+/// THE ARP'S NOTES AS THE HOST HEARS THEM, at the top of the rack (`inChain` false) or inside a Chain device, for a chord that arrives at `arrive`.
+std::vector<Left> arpStepsHeard(bool inChain, uint32_t arrive) {
+	namespace ap = mod::arp;
+	Venue v(512);
+	if (inChain) {
+		rack::RackBridge& bridge = bridgeOf(v);
+		const DeviceInstanceId holder = bridge.addDevice(rack::kDeviceDescriptor.traits.tag);
+		REQUIRE(holder != kNoInstance);
+		v.settle();
+		visit(v.plugin);
+		rack::RackBridge* inner = rack::bridgeOf(bridge.containerSurfaceOf(holder));
+		REQUIRE(inner != nullptr);
+		REQUIRE(inner->addDevice(ap::kTraits.tag) != kNoInstance);
+	}
+	else {
+		REQUIRE(v.test()->add_device(v.plugin, ap::kTraits.tag) != 0);
+	}
+	v.settle();
+	NoteHost h { v };
+	h.at = 0;
+	NoteStream chord;
+	chord.note(CLAP_EVENT_NOTE_ON, 64, arrive, 1).note(CLAP_EVENT_NOTE_ON, 60, arrive, 2).note(CLAP_EVENT_NOTE_ON, 67, arrive, 3);
+	REQUIRE(h.block(&chord) == CLAP_PROCESS_CONTINUE);
+	while (h.at < 6000 * 6 + 1000) {
+		REQUIRE(h.block() == CLAP_PROCESS_CONTINUE);
+	}
+	return h.left;
+}
+
+} // namespace
+
+TEST_CASE("rack note out: an Arp inside a Chain plays its steps on the same samples as the Arp at the top, for a chord arriving at the block's start, mid-block and at its last frame") {
+	// THE PLUGIN'S BLOCK-GRANULAR NOTE ROAD (`setBlockNotes`, then the engine's block): measured here as the offset ERROR, in samples, of a
+	// device inside a Chain against the same device at the top of the rack. It is 0 for every arrival: the Chain asks the Arp at the host's own sample.
+	for (const uint32_t arrive : { 0u, 37u, 300u, 511u }) {
+		CAPTURE(arrive);
+		const std::vector<Left> top = arpStepsHeard(false, arrive);
+		const std::vector<Left> chain = arpStepsHeard(true, arrive);
+		size_t ons = 0;
+		for (const Left& e : top) {
+			ons += e.type == CLAP_EVENT_NOTE_ON ? 1u : 0u;
+		}
+		REQUIRE(ons >= 6);
+		CHECK(chain == top);
+	}
 }
 
 TEST_CASE("rack note out: no stuck notes — removing the Arp mid-note, a re-activate, a bypass and a transport stop "

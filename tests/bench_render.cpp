@@ -95,6 +95,9 @@
 #ifndef BENCH_OLD_API
 #include "fx/featherverb/featherverb_types.h"
 #include "rack/parallel_rack.h"
+#include "rack/rack_device.h"
+#include "rack/rack_bridge.h"
+#include "fx/waypoint/waypoint_types.h"
 #include "fx/spectral/spectral_types.h"
 #endif
 #include "fx/shaper/shaper_types.h"
@@ -153,6 +156,10 @@ struct Options {
 	int release = 0;    ///< 1: release every held note at the end of warm-up, so the timed blocks are the tail
 	int verb = 0;       ///< 1: a Featherverb at the head of the lane (added after the routes are dealt)
 	int rack = 0;       ///< `--rack N`: a five-chain Rack at the head of the lane, 1 Parallel, 2..4 Bands 5 LR4 Before/Both/After
+	int chain = 0;      ///< `--chain M`: Chain devices at the head of the lane holding filter(1) waypoint(2) spectral(4)
+	int chainPoly = 0;  ///< `--chain-poly 1`: the inner devices run per voice
+	int chainLane = 0;  ///< `--chain-lane 1|2`: a DAHDSR in each Chain's lane (Poly on | off) routed into the Chain's filter Cutoff
+	int chains = 1;     ///< `--chains K`: how many such Chains (series)
 	int spectral = 0;   ///< 1..3: a Spectral (Fast, Balanced, Fine) at the head of the lane, its four Hz operators on
 	int spectralPoly = 0; ///< 1: that Spectral runs per voice (its Poly switch), each voice its own STFT and gain delay
 	int vocode = 0;     ///< 1: OE's Vocode on in every sound, a white-noise sidechain every block; 2: the same, frozen (the read alone); 3: live, Sibilance 0
@@ -275,6 +282,18 @@ Options parse(int argc, char** argv) {
 		}
 		else if (std::strcmp(argv[i], "--rack") == 0) {
 			o.rack = value;
+		}
+		else if (std::strcmp(argv[i], "--chain") == 0) {
+			o.chain = value;
+		}
+		else if (std::strcmp(argv[i], "--chain-poly") == 0) {
+			o.chainPoly = value;
+		}
+		else if (std::strcmp(argv[i], "--chain-lane") == 0) {
+			o.chainLane = value;
+		}
+		else if (std::strcmp(argv[i], "--chains") == 0) {
+			o.chains = value;
 		}
 		else if (std::strcmp(argv[i], "--spectral") == 0) {
 			o.spectral = value;
@@ -569,6 +588,15 @@ int main(int argc, char** argv) {
 		bridge.setDeviceControl(id, static_cast<size_t>(sp::Param::TiltAmount), 3.0f);
 		bridge.setDeviceControl(id, static_cast<size_t>(sp::Param::Poly), o.spectralPoly != 0 ? 1.0f : 0.0f);
 	}
+	if (o.chain != 0) {
+		for (int k = 0; k < o.chains; ++k) {
+			const size_t at = bridge.addFxDevice(feathers::composite::kTraits.tag);
+			if (at >= feathers::kMaxFxSlots || !bridge.moveFxDevice(at, 0)) {
+				std::fprintf(stderr, "bench_render: --chain could not place a Chain\n");
+				return 2;
+			}
+		}
+	}
 #endif
 #ifndef BENCH_OLD_API
 	// STANDS (`--stand P`, voice stacking step 4): the Stack Index into Pos X at P per mille, so each part stands apart.
@@ -614,6 +642,47 @@ int main(int argc, char** argv) {
 #endif
 	handOff(bridge, params, synth);
 #ifndef BENCH_OLD_API
+	if (o.chain != 0) {
+		for (int k = 0; k < o.chains; ++k) {
+			const feathers::DeviceInstanceId cid = bridge.fxDeviceAt(static_cast<size_t>(k));
+			feathers::rack::RackBridge* inner = feathers::rack::bridgeOf(bridge.fxBodies().surfaceOf(cid));
+			if (inner == nullptr) {
+				std::fprintf(stderr, "bench_render: --chain found no inner bridge\n");
+				return 2;
+			}
+			const float poly = o.chainPoly != 0 ? 1.0f : 0.0f;
+			if ((o.chain & 1) != 0) {
+				const auto id = inner->addDevice(feathers::fx::filter::kTraits.tag);
+				inner->setField(id, static_cast<size_t>(feathers::fx::filter::Param::Poly), poly);
+				if (o.chainLane != 0) {
+					feathers::rack::InnerChain* lane = feathers::rack::ensureChainLane(bridge.fxBodies().surfaceOf(cid));
+					if (lane == nullptr || lane->bridge() == nullptr) {
+						std::fprintf(stderr, "bench_render: --chain-lane found no lane\n");
+						return 2;
+					}
+					const auto env = lane->bridge()->addDevice(feathers::mod::dahdsr::kTraits.tag);
+					lane->bridge()->setField(env, static_cast<size_t>(feathers::mod::dahdsr::Param::Poly), o.chainLane == 1 ? 1.0f : 0.0f);
+					inner->setRouteAmount(feathers::backplane::Source::laneOutput(env, 0),
+					                      feathers::backplane::Destination::control(id, static_cast<size_t>(feathers::fx::filter::Param::Cutoff)), 0.5f);
+				}
+			}
+			if ((o.chain & 2) != 0) {
+				const auto id = inner->addDevice(feathers::fx::waypoint::kTraits.tag);
+				inner->setField(id, static_cast<size_t>(feathers::fx::waypoint::Param::Poly), poly);
+			}
+			if ((o.chain & 4) != 0) {
+				namespace sp = feathers::fx::spectral;
+				const auto id = inner->addDevice(sp::kTraits.tag);
+				inner->setField(id, static_cast<size_t>(sp::Param::Poly), poly);
+				for (const sp::Param q : { sp::Param::FilterOn, sp::Param::CombOn, sp::Param::VowelOn, sp::Param::TiltOn }) {
+					inner->setField(id, static_cast<size_t>(q), 1.0f);
+				}
+			}
+		}
+	}
+	if (o.chain != 0) {
+		handOff(bridge, params, synth);
+	}
 	if (o.rack != 0) {
 		// FIVE CHAINS, added to the running instance the bridge filed (the window's "+ Chain" road).
 		auto* rack = feathers::rack::parallel::rackOf(bridge.fxBodies().surfaceOf(bridge.fxDeviceAt(0)));

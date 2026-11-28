@@ -226,6 +226,10 @@ public:
 	/// admitting it. This is what the head's "+N" is drawn from and what makes the expand verb mean
 	/// something specific rather than "there might be more".
 	size_t hiddenCount() const;
+	/// HOW MANY ROWS THE BODY'S SCROLL HAS LEFT OUTSIDE IT (horizontal chain only): not drawn now, drawn when scrolled to. `visible + hiddenCount()
+	/// + scrolledOutCount()` is the card's row count in every host; a card that shows everything, or a vertical lane, has none scrolled out.
+	size_t scrolledOutCount() const;
+	[[nodiscard]] bool rowScrolledOutForTest(size_t row) const { return row < scrolledOut_.size() && scrolledOut_[row] != 0; }
 	void setModulation(ModState* state, EditHistory* history) override;
 
 	/// WHICH DEVICE THIS CARD IS THE FACE OF — the one card that can answer without naming a type.
@@ -352,6 +356,8 @@ public:
 	/// while `layOut` drew one per row. Exposing the placed bottom is what lets a case assert the
 	/// two agree instead of trusting that they must.
 	[[nodiscard]] float laidOutBottomForTest() const { return laidOutBottom_; }
+	/// SCROLL THE BODY TO `y` (clamped) and lay the rows out against it, as the wheel does.
+	void scrollBodyTo(float y);
 
 	/// One control, for a venue that wants to ask what a knob would ask.
 	const DeviceControl& controlForTest(size_t index) { return control(index); }
@@ -391,6 +397,8 @@ protected:
 
 private:
 	void layOut();
+	/// Hides the rows the scroll leaves partly outside the body (under the head or the outputs strip); `layOut` shows them again.
+	void hideRowsOutsideBody();
 	/// Whether the control at this param index is live under its gate's current value.
 	[[nodiscard]] bool relevant(size_t index) const;
 	/// This instance's own height: the rows its mode actually uses, plus the foot its device's outputs
@@ -465,6 +473,7 @@ private:
 	/// Two vectors laid out independently would be two orders that must agree, which this file has no
 	/// reason to invent.
 	std::vector<visage::Frame*> rows_;
+	std::vector<char> scrolledOut_; ///< per row: left outside the body by the scroll (`hideRowsOutsideBody`)
 	std::vector<size_t> paramIndices_;
 
 	/// HOW MANY ROWS WERE ACTUALLY PLACED at the last layout — the list's real length once the

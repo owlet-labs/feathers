@@ -2342,3 +2342,17 @@ add_executable(test_fx_balance test_fx_balance.cpp)
 target_link_libraries(test_fx_balance PRIVATE feathers-fx feathers-warnings)
 target_include_directories(test_fx_balance PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)
 add_test(NAME fx-balance COMMAND test_fx_balance)
+
+# A CLAP PLUGIN HOSTED AS A RACK DEVICE (src/hosting, src/fx/plugin), against an in-tree probe plugin built here as a real
+# .clap module (tests/fixtures/clap_probe): a stereo gain whose declaration (probe_ext.h) is where every expected value
+# comes from, and whose test extension reports the calls and threads it saw.
+add_library(clap_probe MODULE fixtures/clap_probe/probe.cpp)
+set_target_properties(clap_probe PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME "feathers_clap_probe")
+target_link_libraries(clap_probe PRIVATE feathers-clap-sdk)
+target_include_directories(clap_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
+add_executable(test_clap_guest test_clap_guest.cpp)
+add_dependencies(test_clap_guest clap_probe)
+target_link_libraries(test_clap_guest PRIVATE feathers-rack feathers-fx feathers-hosting feathers-warnings)
+target_include_directories(test_clap_guest PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
+target_compile_definitions(test_clap_guest PRIVATE "FEATHERS_CLAP_PROBE_PATH=\"$<TARGET_FILE:clap_probe>\"")
+add_test(NAME clap-guest COMMAND test_clap_guest)

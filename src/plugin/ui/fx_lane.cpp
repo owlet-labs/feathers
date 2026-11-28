@@ -892,7 +892,7 @@ std::vector<const device::Descriptor*> FxLane::addableForTest() const {
 	for (const device::Descriptor& d : kDevices) {
 		// AN AUDIO DEVICE, OR WHAT THE STRIP OFFERS — `ModPanel::addableForTest`'s own pair of questions, so the two
 		// menus cannot disagree about which modulators a hand is offered.
-		if (maySitInLane(d) && (maySitInAudioChain(d) || (maySitInModRack(d) && belongsInModulationRack(d)))) {
+		if (!device::unlistedInAddMenus(d) && maySitInLane(d) && (maySitInAudioChain(d) || (maySitInModRack(d) && belongsInModulationRack(d)))) {
 			out.push_back(&d);
 		}
 	}

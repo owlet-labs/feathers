@@ -36,7 +36,7 @@ std::vector<const device::Descriptor*> offeredDevices(std::span<const device::De
 		if (d.audio == nullptr && d.mod == nullptr) {
 			continue;
 		}
-		if (d.traits.tag == nullptr || d.traits.name == nullptr) {
+		if (d.traits.tag == nullptr || d.traits.name == nullptr || device::unlistedInAddMenus(d)) {
 			continue;
 		}
 		offered.push_back(&d);

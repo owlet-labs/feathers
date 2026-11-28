@@ -1,0 +1,179 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the terms of the GNU
+ * General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * Feathers is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with Feathers. If not, see
+ * <https://www.gnu.org/licenses/>.
+ */
+
+#include "hosting/clap_guest.h"
+
+#include <cstring>
+
+namespace feathers::hosting {
+
+namespace {
+
+ClapGuest* guestOf(const clap_host* host) { return static_cast<ClapGuest*>(host->host_data); }
+
+// NO EVENTS IN, NONE OUT: an empty input list, and an output list that takes nothing.
+uint32_t noEventsSize(const clap_input_events*) { return 0; }
+const clap_event_header* noEventAt(const clap_input_events*, uint32_t) { return nullptr; }
+bool refuseEvent(const clap_output_events*, const clap_event_header*) { return false; }
+
+} // namespace
+
+std::unique_ptr<ClapGuest> ClapGuest::open(const std::string& path, std::string& error) {
+	std::unique_ptr<ClapGuest> g(new ClapGuest());
+	g->host_.clap_version = CLAP_VERSION;
+	g->host_.host_data = g.get();
+	g->host_.name = "Feathers";
+	g->host_.vendor = "Owlet Records";
+	g->host_.url = nullptr;
+	g->host_.version = "0";
+	g->host_.get_extension = [](const clap_host*, const char*) -> const void* { return nullptr; };
+	g->host_.request_restart = [](const clap_host* h) { guestOf(h)->restartRequested_.store(true); };
+	g->host_.request_process = [](const clap_host*) {};
+	g->host_.request_callback = [](const clap_host* h) { guestOf(h)->callbackRequested_.store(true); };
+
+	std::string why;
+	if (!g->module_.open(path, why)) {
+		error = "cannot load the plugin file: " + why;
+		return nullptr;
+	}
+	g->entry_ = static_cast<const clap_plugin_entry*>(g->module_.symbol("clap_entry"));
+	if (g->entry_ == nullptr) {
+		error = "the file has no clap_entry";
+		return nullptr;
+	}
+	if (!g->entry_->init(path.c_str())) {
+		error = "clap_entry.init refused";
+		return nullptr;
+	}
+	g->entryInited_ = true;
+	const auto* factory = static_cast<const clap_plugin_factory*>(g->entry_->get_factory(CLAP_PLUGIN_FACTORY_ID));
+	if (factory == nullptr || factory->get_plugin_count(factory) == 0) {
+		error = "the file offers no plugin";
+		return nullptr;
+	}
+	const clap_plugin_descriptor* desc = factory->get_plugin_descriptor(factory, 0);
+	if (desc == nullptr || desc->id == nullptr) {
+		error = "the first plugin has no descriptor";
+		return nullptr;
+	}
+	g->plugin_ = factory->create_plugin(factory, &g->host_, desc->id);
+	if (g->plugin_ == nullptr) {
+		error = "create_plugin failed";
+		return nullptr;
+	}
+	if (!g->plugin_->init(g->plugin_)) {
+		// A plugin whose init refused is destroyed without a deactivate (it was never active).
+		error = "plugin.init refused";
+		return nullptr;
+	}
+	return g;
+}
+
+bool ClapGuest::activate(double sampleRate, int maxFrames) {
+	deactivate();
+	if (plugin_ == nullptr || maxFrames < 1) {
+		return false;
+	}
+	const size_t n = static_cast<size_t>(maxFrames);
+	outL_.assign(n, 0.0f);
+	outR_.assign(n, 0.0f);
+	if (!plugin_->activate(plugin_, sampleRate, 1, static_cast<uint32_t>(maxFrames))) {
+		return false;
+	}
+	maxFrames_ = maxFrames;
+	active_ = true;
+	return true;
+}
+
+void ClapGuest::deactivate() {
+	if (plugin_ == nullptr || !active_) {
+		return;
+	}
+	if (processing_) {
+		plugin_->stop_processing(plugin_);
+		processing_ = false;
+	}
+	plugin_->deactivate(plugin_);
+	active_ = false;
+}
+
+bool ClapGuest::processStereo(float* left, float* right, int frames) {
+	if (!active_ || frames <= 0) {
+		return false;
+	}
+	if (!processing_) {
+		if (!plugin_->start_processing(plugin_)) {
+			return false;
+		}
+		processing_ = true;
+	}
+	// A CALL LONGER THAN THE PROMISE is refused (dry), so the plugin is never handed more than it was activated for.
+	if (frames > maxFrames_) {
+		return false;
+	}
+	float* inCh[2] = { left, right };
+	float* outCh[2] = { outL_.data(), outR_.data() };
+	clap_audio_buffer in {};
+	in.data32 = inCh;
+	in.channel_count = 2;
+	clap_audio_buffer out {};
+	out.data32 = outCh;
+	out.channel_count = 2;
+	const clap_input_events inEvents { nullptr, noEventsSize, noEventAt };
+	const clap_output_events outEvents { nullptr, refuseEvent };
+	clap_process p {};
+	p.steady_time = -1;
+	p.frames_count = static_cast<uint32_t>(frames);
+	p.transport = nullptr;
+	p.audio_inputs = &in;
+	p.audio_inputs_count = 1;
+	p.audio_outputs = &out;
+	p.audio_outputs_count = 1;
+	p.in_events = &inEvents;
+	p.out_events = &outEvents;
+	if (plugin_->process(plugin_, &p) == CLAP_PROCESS_ERROR) {
+		return false;
+	}
+	// ONLY AN ANSWERED BLOCK REPLACES THE CALLER'S.
+	std::memcpy(left, outL_.data(), sizeof(float) * static_cast<size_t>(frames));
+	std::memcpy(right, outR_.data(), sizeof(float) * static_cast<size_t>(frames));
+	return true;
+}
+
+void ClapGuest::teardown() noexcept {
+	deactivate();
+	if (plugin_ != nullptr) {
+		plugin_->destroy(plugin_);
+		plugin_ = nullptr;
+	}
+	if (entryInited_ && entry_ != nullptr) {
+		entry_->deinit();
+		entryInited_ = false;
+	}
+	module_.close();
+}
+
+ClapGuest::~ClapGuest() { teardown(); }
+
+OpenResult openHostedPlugin(const std::string& path) {
+	OpenResult r;
+	// CLAP IS THE ONLY FORMAT SO FAR. A second one is tried here, by what the file is, and the device never learns which answered.
+	r.plugin = ClapGuest::open(path, r.error);
+	return r;
+}
+
+} // namespace feathers::hosting

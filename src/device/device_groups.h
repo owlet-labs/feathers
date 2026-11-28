@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
+#include <cstring>
 #include <span>
 #include <vector>
 
@@ -63,6 +64,21 @@ inline bool nameBefore(const char* a, const char* b) {
 	return *x == '\0' && *y != '\0';
 }
 } // namespace detail
+
+/// THE TAGS NO ADD MENU OFFERS, though the rack runs them: a device that does nothing until something outside the patch
+/// exists (the hosted Plugin needs a plugin file named by the environment). The honesty rule keeps it out; a patch that
+/// names it, or a test, still seats it. Every offer builder (the fx lane, a chain column, the rack's pad and its browser)
+/// asks `unlistedInAddMenus` before it offers a descriptor.
+inline constexpr const char* kUnlistedTags[] = { "plugin" };
+
+[[nodiscard]] inline bool unlistedInAddMenus(const Descriptor& d) {
+	for (const char* tag : kUnlistedTags) {
+		if (d.traits.tag != nullptr && std::strcmp(d.traits.tag, tag) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
 
 /// Categories in `Category`'s declaration order (`None` last), devices ALPHABETICAL within one —
 /// case-insensitively, so "SKLITTER" sorts as a word and not ahead of every lower-case letter. Equal

@@ -59,7 +59,8 @@ TEST_CASE("every device this build can run is offered exactly once") {
 	const auto groups = rack::browseDevices(kDevices);
 	size_t runnable = 0;
 	for (const device::Descriptor& d : kDevices) {
-		if (d.audio != nullptr || d.mod != nullptr) {
+		// A DEVICE THE RACK RUNS BUT NO ADD MENU OFFERS (the hosted Plugin) is not in the browser.
+		if ((d.audio != nullptr || d.mod != nullptr) && !device::unlistedInAddMenus(d)) {
 			++runnable;
 		}
 	}
@@ -69,7 +70,7 @@ TEST_CASE("every device this build can run is offered exactly once") {
 	// EXACTLY ONCE, which is what grouping by the FIRST tag buys. The MSEG declares three tags; listing
 	// it under all of them would make picking the same device twice look like picking two.
 	for (const device::Descriptor& d : kDevices) {
-		if (d.audio == nullptr && d.mod == nullptr) {
+		if ((d.audio == nullptr && d.mod == nullptr) || device::unlistedInAddMenus(d)) {
 			continue;
 		}
 		size_t seen = 0;
@@ -238,6 +239,8 @@ TEST_CASE("every registered device files under the category it was assigned") {
 		{ "Drum", device::Category::Oscillators },
 		// STEREO BALANCE: a corrective level tool on the signal, beside OWLTT and the Compressor.
 		{ "Wide Center", device::Category::Dynamics },
+		// THE HOSTED PLUGIN: a utility on the signal, in no add menu (it does nothing until a plugin file is named).
+		{ "Plugin", device::Category::Utility },
 	};
 	size_t matched = 0;
 	for (const device::Descriptor& d : kDevices) {
@@ -260,7 +263,9 @@ TEST_CASE("every registered device files under the category it was assigned") {
 TEST_CASE("groupByCategory files every offered device exactly once, headings in order, names alphabetical") {
 	std::vector<const device::Descriptor*> offered;
 	for (const device::Descriptor& d : kDevices) {
-		offered.push_back(&d);
+		if (!device::unlistedInAddMenus(d)) {
+			offered.push_back(&d);
+		}
 	}
 	const std::vector<device::CategoryGroup> groups = device::groupByCategory(offered);
 

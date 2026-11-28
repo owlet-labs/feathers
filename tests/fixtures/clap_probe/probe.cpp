@@ -115,9 +115,45 @@ void takeEvents(Probe& s, const clap_input_events* events) {
 void paramFlush(const clap_plugin* p, const clap_input_events* in, const clap_output_events*) { takeEvents(self(p), in); }
 const clap_plugin_params kParams { paramCount, paramInfo, paramValue, paramText, paramFromText, paramFlush };
 
+// --- state: the counter, behind a magic word, little-endian ---
+constexpr uint32_t kStateMagic = 0x42525046u; // "FPRB"
+bool stateSave(const clap_plugin* p, const clap_ostream* stream) {
+	Probe& s = self(p);
+	uint8_t bytes[8];
+	for (int i = 0; i < 4; ++i) {
+		bytes[i] = static_cast<uint8_t>((kStateMagic >> (8 * i)) & 0xFFu);
+		bytes[4 + i] = static_cast<uint8_t>((s.report.counter >> (8 * i)) & 0xFFu);
+	}
+	++s.report.stateSaves;
+	s.report.stateSaveThread = probe::thisThread();
+	return stream->write(stream, bytes, sizeof(bytes)) == static_cast<int64_t>(sizeof(bytes));
+}
+bool stateLoad(const clap_plugin* p, const clap_istream* stream) {
+	Probe& s = self(p);
+	uint8_t bytes[8];
+	if (stream->read(stream, bytes, sizeof(bytes)) != static_cast<int64_t>(sizeof(bytes))) {
+		return false;
+	}
+	uint32_t magic = 0;
+	uint32_t counter = 0;
+	for (int i = 0; i < 4; ++i) {
+		magic |= static_cast<uint32_t>(bytes[i]) << (8 * i);
+		counter |= static_cast<uint32_t>(bytes[4 + i]) << (8 * i);
+	}
+	if (magic != kStateMagic) {
+		return false;
+	}
+	s.report.counter = counter;
+	++s.report.stateLoads;
+	s.report.stateLoadThread = probe::thisThread();
+	return true;
+}
+const clap_plugin_state kState { stateSave, stateLoad };
+
 // --- the test extension ---
 void reportOut(const clap_plugin* p, probe::Report* out) { *out = self(p).report; }
-const probe::Extension kProbeExt { reportOut };
+void setCounter(const clap_plugin* p, uint32_t value) { self(p).report.counter = value; }
+const probe::Extension kProbeExt { reportOut, setCounter };
 
 // --- the plugin ---
 bool init(const clap_plugin* p) {
@@ -191,6 +227,9 @@ const void* extension(const clap_plugin*, const char* id) {
 	}
 	if (std::strcmp(id, CLAP_EXT_PARAMS) == 0) {
 		return &kParams;
+	}
+	if (std::strcmp(id, CLAP_EXT_STATE) == 0) {
+		return &kState;
 	}
 	if (std::strcmp(id, probe::kExtensionId) == 0) {
 		return &kProbeExt;

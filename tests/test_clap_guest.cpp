@@ -20,6 +20,7 @@
 
 #include "clap_probe/probe_ext.h"
 #include "device/tick_window.h"
+#include "fx/plugin/plugin_body.h"
 #include "fx/plugin/plugin_types.h"
 #include "hosting/clap_guest.h"
 #include "rack/inner_chain.h"
@@ -27,8 +28,10 @@
 #include "rack/rack_bridge.h"
 #include "rack/rack_engine.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <new>
 #include <cstdlib>
 #include <numbers>
 #include <string>
@@ -75,7 +78,7 @@ constexpr double kRate = 48000.0;
 
 TEST_CASE("the probe loads and scales a buffer by its default gain") {
 	std::string error;
-	std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(kProbePath, error);
+	std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(kProbePath, {}, error);
 	REQUIRE_MESSAGE(guest != nullptr, error);
 	REQUIRE(error.empty());
 	REQUIRE(guest->activate(kRate, 256));
@@ -113,7 +116,7 @@ TEST_CASE("the probe loads and scales a buffer by its default gain") {
 
 TEST_CASE("a file that is not a plugin is refused with a reason, and nothing is left loaded") {
 	std::string error;
-	CHECK(hosting::ClapGuest::open("/nonexistent/none.clap", error) == nullptr);
+	CHECK(hosting::ClapGuest::open("/nonexistent/none.clap", {}, error) == nullptr);
 	CHECK(!error.empty());
 	CHECK(hosting::openHostedPlugin("/nonexistent/none.clap").plugin == nullptr);
 }
@@ -262,4 +265,230 @@ TEST_CASE("an unset path variable is the same: dry, with a reason") {
 	std::vector<float> out;
 	runOnAudioThread(chain, 1, 128, in, out);
 	CHECK(out == in);
+}
+
+//================================================================================================//
+// THE DEVICE'S BODY — which plugin, from where, and what it saved                                 //
+//================================================================================================//
+
+namespace {
+
+std::vector<uint8_t> saveChain(const rack::InnerChain& chain) {
+	std::vector<uint8_t> body;
+	const device::ByteSink sink { &body, [](void* ctx, const uint8_t* d, size_t n) {
+		                             auto* out = static_cast<std::vector<uint8_t>*>(ctx);
+		                             out->insert(out->end(), d, d + n);
+	                             } };
+	REQUIRE(chain.saveState(sink));
+	return body;
+}
+
+void unsetGuestPath() {
+#if defined(_WIN32)
+	_putenv_s(fx::plugin::kPathVariable, "");
+#else
+	unsetenv(fx::plugin::kPathVariable);
+#endif
+}
+
+/// THE FIRST DEVICE OF A CHAIN, by position.
+size_t firstLane(const rack::InnerChain& chain) {
+	REQUIRE(chain.engine().chainLength(0) == 1);
+	return chain.engine().deviceAtPosition(0);
+}
+
+const clap_plugin* rawIn(rack::InnerChain& chain, size_t lane) {
+	const hosting::ClapGuest* g = guestIn(chain, lane);
+	REQUIRE(g != nullptr);
+	return g->raw();
+}
+
+void setProbeCounter(const clap_plugin* plugin, uint32_t value) {
+	const auto* ext = static_cast<const probe::Extension*>(plugin->get_extension(plugin, probe::kExtensionId));
+	REQUIRE(ext != nullptr);
+	ext->setCounter(plugin, value);
+}
+
+
+} // namespace
+
+TEST_CASE("the probe's state survives save/load into a fresh rack") {
+	constexpr uint32_t kCounter = 4242;
+	const uint64_t mainThread = probe::thisThread();
+	std::vector<uint8_t> body;
+	{
+		setGuestPath(kProbePath);
+		rack::InnerChain chain { rack::kRackAxes };
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		const size_t lane = seatPlugin(chain);
+		setProbeCounter(rawIn(chain, lane), kCounter);
+		body = saveChain(chain);
+		// THE SAVE ASKED THE PLUGIN, on the main thread (never the audio thread).
+		const probe::Report rep = reportOf(rawIn(chain, lane));
+		CHECK(rep.stateSaves == 1);
+		CHECK(rep.stateSaveThread == mainThread);
+	}
+	REQUIRE(!body.empty());
+
+	// A FRESH RACK, WITH NO PATH IN THE ENVIRONMENT: the plugin can only come from the body, and its state with it.
+	unsetGuestPath();
+	rack::InnerChain fresh { rack::kRackAxes };
+	fresh.prepare(kRate, 4096);
+	fresh.adopt(kPluginCatalogue);
+	REQUIRE(fresh.loadState(body.data(), body.size()));
+	const size_t lane = firstLane(fresh);
+	REQUIRE(fx::plugin::statusForTest(storageIn(fresh, lane)).active);
+	const probe::Report rep = reportOf(rawIn(fresh, lane));
+	// THE COUNTER, BY VALUE, and one load of it on the main thread.
+	CHECK(rep.counter == kCounter);
+	CHECK(rep.stateLoads == 1);
+	CHECK(rep.stateLoadThread == mainThread);
+	// AND IT IS THE PLUGIN, RUNNING: half the sine.
+	std::vector<float> in;
+	std::vector<float> out;
+	runOnAudioThread(fresh, 1, 128, in, out);
+	REQUIRE(out.size() == in.size());
+	CHECK(out[30] == doctest::Approx(static_cast<float>(probe::kGainDefault) * in[30]).epsilon(1e-6));
+
+	// NON-VACUOUS: a rack that was never loaded has the probe's own fresh counter, not this one.
+	setGuestPath(kProbePath);
+	rack::InnerChain blank { rack::kRackAxes };
+	blank.prepare(kRate, 4096);
+	blank.adopt(kPluginCatalogue);
+	const size_t blankLane = seatPlugin(blank);
+	CHECK(reportOf(rawIn(blank, blankLane)).counter != kCounter);
+}
+
+
+namespace {
+
+/// A DEVICE INSTANCE ON ITS OWN, driven through the descriptor's own tables and nothing else: the storage the engine would hold, its body
+/// loaded and saved through `BodyOps`, its blocks run through `AudioOps`. A plugin the body names can then be gone without any
+/// rack keeping a library mapped under its name.
+class DeviceBox {
+public:
+	DeviceBox() {
+		const device::AudioOps& ops = fx::plugin::kAudioOps;
+		storage_ = ::operator new(ops.stateBytes, std::align_val_t(ops.stateAlign));
+		ops.construct(storage_);
+		ops.prepare(storage_, kRate, 4096);
+	}
+	~DeviceBox() {
+		fx::plugin::kAudioOps.destruct(storage_);
+		::operator delete(storage_, std::align_val_t(fx::plugin::kAudioOps.stateAlign));
+	}
+	DeviceBox(const DeviceBox&) = delete;
+	DeviceBox& operator=(const DeviceBox&) = delete;
+
+	[[nodiscard]] bool load(const std::vector<uint8_t>& body) { return fx::plugin::kBodyOps.loadState(storage_, body.data(), body.size()); }
+	[[nodiscard]] std::vector<uint8_t> save() const {
+		std::vector<uint8_t> out;
+		const device::ByteSink sink { &out, [](void* ctx, const uint8_t* d, size_t n) {
+			                             auto* v = static_cast<std::vector<uint8_t>*>(ctx);
+			                             v->insert(v->end(), d, d + n);
+		                             } };
+		REQUIRE(fx::plugin::kBodyOps.saveState(storage_, sink));
+		return out;
+	}
+	void process(float* l, float* r, int frames) { fx::plugin::kAudioOps.processStereo(storage_, l, r, frames); }
+	[[nodiscard]] fx::plugin::Status status() const { return fx::plugin::statusForTest(storage_); }
+	[[nodiscard]] const clap_plugin* raw() const {
+		const auto* g = dynamic_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(storage_));
+		return g != nullptr ? g->raw() : nullptr;
+	}
+
+private:
+	void* storage_ = nullptr;
+};
+
+} // namespace
+
+TEST_CASE("a missing plugin's body re-saves byte-identical and the device passes dry") {
+	constexpr uint32_t kCounter = 777;
+	unsetGuestPath();
+	// A GENUINE BLOB: what the probe itself saves with its counter at 777, in a body that names a file that is not there.
+	std::vector<uint8_t> blob;
+	{
+		std::string error;
+		std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(kProbePath, {}, error);
+		REQUIRE_MESSAGE(guest != nullptr, error);
+		setProbeCounter(guest->raw(), kCounter);
+		REQUIRE(guest->saveState(blob));
+	}
+	REQUIRE(!blob.empty());
+	fx::plugin::Body named;
+	named.format = fx::plugin::kFormatClap;
+	named.id = probe::kPluginId;
+	named.path = "/nonexistent/feathers-gone-plugin.clap";
+	named.blob = blob;
+	std::vector<uint8_t> body;
+	REQUIRE(fx::plugin::encodeBody(named, &body));
+
+	DeviceBox device;
+	REQUIRE(device.load(body));
+	const fx::plugin::Status status = device.status();
+	CHECK(!status.active);
+	CHECK(status.missing);
+	CHECK(status.error.find(probe::kPluginId) != std::string_view::npos);
+	CHECK(device.raw() == nullptr);
+
+	// DRY: the same bits through the device's own block call.
+	std::array<float, 128> l {};
+	for (size_t i = 0; i < l.size(); ++i) {
+		l[i] = 0.01f * static_cast<float>(i) - 0.5f;
+	}
+	std::array<float, 128> r = l;
+	const auto inL = l;
+	device.process(l.data(), r.data(), static_cast<int>(l.size()));
+	CHECK(l == inL);
+	CHECK(r == inL);
+
+	// AND THE SAVE IS THE BODY IT WAS GIVEN, BYTE FOR BYTE — the blob with it.
+	CHECK(device.save() == body);
+
+	// NON-VACUOUS: the same body naming a file that IS there loads the plugin, restores the counter, and now halves the signal.
+	named.path = kProbePath;
+	std::vector<uint8_t> present;
+	REQUIRE(fx::plugin::encodeBody(named, &present));
+	DeviceBox back;
+	REQUIRE(back.load(present));
+	REQUIRE(back.status().active);
+	CHECK(!back.status().missing);
+	CHECK(reportOf(back.raw()).counter == kCounter);
+	std::array<float, 128> l2 = inL;
+	std::array<float, 128> r2 = inL;
+	back.process(l2.data(), r2.data(), static_cast<int>(l2.size()));
+	CHECK(l2[100] == doctest::Approx(static_cast<float>(probe::kGainDefault) * inL[100]).epsilon(1e-6));
+	// AND A BODY IT CANNOT READ WHOLE IS REFUSED, the device left as it was.
+	DeviceBox refuses;
+	CHECK_FALSE(refuses.load(std::vector<uint8_t>(present.begin(), present.begin() + 5)));
+	CHECK_FALSE(refuses.status().missing);
+}
+
+TEST_CASE("the body reads what it wrote and refuses what it cannot read whole") {
+	fx::plugin::Body in;
+	in.format = fx::plugin::kFormatClap;
+	in.id = "some.plugin";
+	in.path = "/some/where.clap";
+	in.blob = { 1, 2, 3, 0, 255 };
+	std::vector<uint8_t> bytes;
+	REQUIRE(fx::plugin::encodeBody(in, &bytes));
+	fx::plugin::Body out;
+	REQUIRE(fx::plugin::parseBody(bytes.data(), bytes.size(), &out));
+	CHECK(out.format == in.format);
+	CHECK(out.id == in.id);
+	CHECK(out.path == in.path);
+	CHECK(out.blob == in.blob);
+	// EVERY PROPER PREFIX IS REFUSED, and so are trailing bytes and an unknown version.
+	for (size_t n = 0; n < bytes.size(); ++n) {
+		fx::plugin::Body scratch;
+		CHECK_FALSE(fx::plugin::parseBody(bytes.data(), n, &scratch));
+	}
+	std::vector<uint8_t> longer = bytes;
+	longer.push_back(0);
+	CHECK_FALSE(fx::plugin::parseBody(longer.data(), longer.size(), &out));
+	std::vector<uint8_t> other = bytes;
+	other[0] = 2;
+	CHECK_FALSE(fx::plugin::parseBody(other.data(), other.size(), &out));
 }

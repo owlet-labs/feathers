@@ -44,6 +44,9 @@ namespace feathers::fx::plugin {
 
 inline constexpr const char* kPathVariable = "FEATHERS_GUEST_PATH";
 
+/// THE FORMAT A BODY NAMES FOR A CLAP PLUGIN.
+inline constexpr const char* kFormatClap = "clap";
+
 inline constexpr const char* kTags[] = { "utility", "fx" };
 
 inline constexpr device::Traits kTraits {
@@ -56,11 +59,16 @@ inline constexpr device::Traits kTraits {
 };
 
 extern const device::AudioOps kAudioOps;
+extern const device::BodyOps kBodyOps;
 
 /// TEST ONLY — what the device made of its plugin.
 struct Status {
 	/// A plugin is loaded and active.
 	bool active = false;
+	/// The body names a plugin that could not be loaded: the device is a placeholder (dry), its body kept as it was.
+	bool missing = false;
+	/// The plugin loaded but refused the state its body carries.
+	bool stateRefused = false;
 	/// Why not, when it is not: empty while active.
 	std::string_view error;
 };
@@ -74,6 +82,8 @@ inline constexpr device::Descriptor kDescriptor {
 	.params = {},
 	.outputs = {},
 	.audio = &kAudioOps,
+	// THE BODY: which plugin, where from, and what it saved (plugin_body.h).
+	.body = &kBodyOps,
 	.category = device::Category::Utility,
 };
 

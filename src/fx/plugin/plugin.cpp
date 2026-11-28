@@ -17,10 +17,14 @@
 
 #include "fx/plugin/plugin_types.h"
 
+#include "fx/plugin/plugin_body.h"
+
 #include <cstdlib>
 #include <memory>
 #include <new>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace feathers::fx::plugin {
 
@@ -28,37 +32,140 @@ namespace {
 
 struct OpsPlugin {
 	std::unique_ptr<hosting::HostedPlugin> hosted;
-	/// Whether the plugin file has been opened (or failed to) already: it is opened once, on the first prepare.
-	bool opened = false;
+	/// What `prepare` was last told, so a plugin opened later (by a body that arrives after it) is activated the same way.
+	double rate = 0.0;
+	int maxFrames = 0;
+	bool prepared = false;
 	bool active = false;
+
+	/// THE SAVED BODY, once one has loaded: parsed, and kept as the exact bytes it came as. The bytes are what a save writes
+	/// while the plugin it names is not running (missing, or its state refused), so a device that cannot host its plugin still
+	/// returns the user's work unchanged.
+	bool hasBody = false;
+	Body body;
+	std::vector<uint8_t> held;
+	/// The plugin is loaded but refused the state the body carries: the body stays the truth until it is replaced.
+	bool stateRefused = false;
+	/// The body names a plugin this build cannot load. The device is a placeholder: dry, with the body kept.
+	bool missing = false;
 	std::string error = "not prepared";
 
-	/// OFF THE AUDIO THREAD (`prepare` is only called there): open the file on the first call, then activate.
-	void prepare(double sampleRate, int maxFrames) {
+	/// OFF THE AUDIO THREAD. Let go of the plugin: deactivate and destroy it.
+	void drop() {
+		if (hosted != nullptr) {
+			hosted->deactivate();
+			hosted.reset();
+		}
 		active = false;
-		if (!opened) {
-			opened = true;
-			const char* path = std::getenv(kPathVariable);
-			if (path == nullptr || *path == '\0') {
-				error = std::string(kPathVariable) + " is not set";
-				return;
-			}
-			hosting::OpenResult r = hosting::openHostedPlugin(path);
-			if (r.plugin == nullptr) {
-				error = r.error.empty() ? "the plugin did not open" : r.error;
-				return;
-			}
-			hosted = std::move(r.plugin);
+	}
+
+	void activateIfPrepared() {
+		active = false;
+		if (hosted == nullptr || !prepared) {
+			return;
 		}
-		if (hosted == nullptr) {
-			return; // already failed to open; `error` says why
-		}
-		if (!hosted->activate(sampleRate, maxFrames)) {
+		if (!hosted->activate(rate, maxFrames)) {
 			error = "the plugin refused to activate";
 			return;
 		}
 		active = true;
 		error.clear();
+	}
+
+	/// PUT THE BODY'S SAVED STATE INTO THE LOADED PLUGIN. A plugin that refuses it keeps the body as the truth (`stateRefused`).
+	void restoreBlob() {
+		stateRefused = false;
+		if (hasBody && !body.blob.empty() && !hosted->loadState(body.blob.data(), body.blob.size())) {
+			stateRefused = true;
+		}
+	}
+
+	/// OFF THE AUDIO THREAD: find the plugin and make it ready. With a body the plugin is the one it names, looked for at the path it
+	/// was saved from and then at the path in the environment; without one, the first plugin at the environment's path.
+	void open() {
+		stateRefused = false;
+		missing = false;
+		const char* env = std::getenv(kPathVariable);
+		const std::string envPath = env != nullptr ? env : "";
+		std::vector<std::string> paths;
+		if (hasBody && !body.path.empty()) {
+			paths.push_back(body.path);
+		}
+		if (!envPath.empty() && (paths.empty() || paths.front() != envPath)) {
+			paths.push_back(envPath);
+		}
+		std::string why = envPath.empty() ? std::string(kPathVariable) + " is not set" : "the plugin did not open";
+		if (hasBody && body.format != kFormatClap) {
+			paths.clear();
+			why = "a plugin format this build cannot host (" + body.format + ")";
+		}
+		for (const std::string& path : paths) {
+			hosting::OpenResult r = hosting::openHostedPlugin(path, hasBody ? body.id : std::string {});
+			if (r.plugin != nullptr) {
+				hosted = std::move(r.plugin);
+				break;
+			}
+			why = r.error.empty() ? why : r.error;
+		}
+		if (hosted == nullptr) {
+			missing = hasBody;
+			error = hasBody ? "Plugin missing: " + body.id + " (" + why + ")" : why;
+			return;
+		}
+		restoreBlob();
+		activateIfPrepared();
+	}
+
+	/// OFF THE AUDIO THREAD (`prepare` is only called there).
+	void prepare(double sampleRate, int frames) {
+		rate = sampleRate;
+		maxFrames = frames;
+		prepared = true;
+		if (hosted == nullptr) {
+			open();
+		}
+		else {
+			activateIfPrepared();
+		}
+	}
+
+	/// TAKE A SAVED BODY (message thread, all or nothing: bytes this build cannot read leave the device as it was).
+	bool load(const uint8_t* data, size_t bytes) {
+		Body b;
+		if (!parseBody(data, bytes, &b)) {
+			return false;
+		}
+		held.assign(data, data + bytes);
+		body = std::move(b);
+		hasBody = true;
+		if (hosted != nullptr && hosted->format() == body.format && hosted->pluginId() == body.id) {
+			restoreBlob();
+			return true;
+		}
+		drop();
+		open();
+		return true;
+	}
+
+	/// WRITE THE BODY (message thread): the running plugin's own state when it is running, the held bytes verbatim when it is not.
+	bool save(const device::ByteSink& sink) {
+		if (hosted != nullptr && !stateRefused) {
+			Body b;
+			b.format = hosted->format();
+			b.id = hosted->pluginId();
+			b.path = hosted->path();
+			std::vector<uint8_t> bytes;
+			if (!hosted->saveState(b.blob) || !encodeBody(b, &bytes)) {
+				return false;
+			}
+			sink(bytes.data(), bytes.size());
+			return true;
+		}
+		if (hasBody) {
+			sink(held.data(), held.size());
+			return true;
+		}
+		return true; // nothing held: an empty body
 	}
 };
 
@@ -69,7 +176,7 @@ const OpsPlugin& asPlugin(const void* storage) { return *static_cast<const OpsPl
 
 Status statusForTest(const void* storage) {
 	const OpsPlugin& s = asPlugin(storage);
-	return Status { s.active, s.error };
+	return Status { s.active, s.missing, s.stateRefused, s.error };
 }
 
 const hosting::HostedPlugin* hostedForTest(const void* storage) { return asPlugin(storage).hosted.get(); }
@@ -81,11 +188,8 @@ const device::AudioOps kAudioOps {
     // DEACTIVATE AND DESTROY the plugin: the holder's thread, never the audio thread.
     .destruct =
         [](void* storage) {
-	        OpsPlugin& s = asPlugin(storage);
-	        if (s.hosted != nullptr) {
-		        s.hosted->deactivate();
-	        }
-	        s.~OpsPlugin();
+	        asPlugin(storage).drop();
+	        asPlugin(storage).~OpsPlugin();
         },
     .prepare = [](void* storage, double sampleRate, int maxFrames) { asPlugin(storage).prepare(sampleRate, maxFrames); },
     .reset = [](void*) {},
@@ -93,12 +197,18 @@ const device::AudioOps kAudioOps {
     .processStereo =
         [](void* storage, float* left, float* right, int frames) {
 	        OpsPlugin& s = asPlugin(storage);
-	        // A REFUSED BLOCK LEAVES THE BUFFERS AS THEY ARRIVED (`HostedPlugin::processStereo`): dry.
+	        // A REFUSED BLOCK LEAVES THE BUFFERS AS THEY ARRIVED (`HostedPlugin::processStereo`): dry. So does a placeholder.
 	        if (s.active) {
 		        (void)s.hosted->processStereo(left, right, frames);
 	        }
         },
     .processMono = nullptr,
+};
+
+const device::BodyOps kBodyOps {
+    .saveState = [](const void* storage, const device::ByteSink& sink) { return const_cast<OpsPlugin*>(&asPlugin(storage))->save(sink); },
+    .loadState = [](void* storage, const uint8_t* data, size_t bytes) { return asPlugin(storage).load(data, bytes); },
+    .maxBodyBytes = kMaxBodyBytes,
 };
 
 } // namespace feathers::fx::plugin

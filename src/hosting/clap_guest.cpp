@@ -32,7 +32,7 @@ bool refuseEvent(const clap_output_events*, const clap_event_header*) { return f
 
 } // namespace
 
-std::unique_ptr<ClapGuest> ClapGuest::open(const std::string& path, std::string& error) {
+std::unique_ptr<ClapGuest> ClapGuest::open(const std::string& path, const std::string& pluginId, std::string& error) {
 	std::unique_ptr<ClapGuest> g(new ClapGuest());
 	g->host_.clap_version = CLAP_VERSION;
 	g->host_.host_data = g.get();
@@ -65,11 +65,21 @@ std::unique_ptr<ClapGuest> ClapGuest::open(const std::string& path, std::string&
 		error = "the file offers no plugin";
 		return nullptr;
 	}
-	const clap_plugin_descriptor* desc = factory->get_plugin_descriptor(factory, 0);
-	if (desc == nullptr || desc->id == nullptr) {
-		error = "the first plugin has no descriptor";
+	// THE PLUGIN ASKED FOR BY ID, or the first when none is named.
+	const clap_plugin_descriptor* desc = nullptr;
+	const uint32_t count = factory->get_plugin_count(factory);
+	for (uint32_t i = 0; i < count && desc == nullptr; ++i) {
+		const clap_plugin_descriptor* d = factory->get_plugin_descriptor(factory, i);
+		if (d != nullptr && d->id != nullptr && (pluginId.empty() || pluginId == d->id)) {
+			desc = d;
+		}
+	}
+	if (desc == nullptr) {
+		error = pluginId.empty() ? "the first plugin has no descriptor" : "the file does not hold the plugin " + pluginId;
 		return nullptr;
 	}
+	g->id_ = desc->id;
+	g->path_ = path;
 	g->plugin_ = factory->create_plugin(factory, &g->host_, desc->id);
 	if (g->plugin_ == nullptr) {
 		error = "create_plugin failed";
@@ -154,6 +164,57 @@ bool ClapGuest::processStereo(float* left, float* right, int frames) {
 	return true;
 }
 
+bool ClapGuest::saveState(std::vector<uint8_t>& out) {
+	out.clear();
+	if (plugin_ == nullptr) {
+		return false;
+	}
+	const auto* ext = static_cast<const clap_plugin_state*>(plugin_->get_extension(plugin_, CLAP_EXT_STATE));
+	if (ext == nullptr || ext->save == nullptr) {
+		return true; // a plugin with no state has an empty one
+	}
+	clap_ostream stream {};
+	stream.ctx = &out;
+	stream.write = [](const clap_ostream* s, const void* buffer, uint64_t size) -> int64_t {
+		auto* bytes = static_cast<std::vector<uint8_t>*>(s->ctx);
+		const auto* p = static_cast<const uint8_t*>(buffer);
+		bytes->insert(bytes->end(), p, p + size);
+		return static_cast<int64_t>(size);
+	};
+	if (!ext->save(plugin_, &stream)) {
+		out.clear();
+		return false;
+	}
+	return true;
+}
+
+bool ClapGuest::loadState(const uint8_t* data, size_t bytes) {
+	if (plugin_ == nullptr) {
+		return false;
+	}
+	const auto* ext = static_cast<const clap_plugin_state*>(plugin_->get_extension(plugin_, CLAP_EXT_STATE));
+	if (ext == nullptr || ext->load == nullptr) {
+		return bytes == 0;
+	}
+	struct Cursor {
+		const uint8_t* data;
+		size_t left;
+	} cursor { data, bytes };
+	clap_istream stream {};
+	stream.ctx = &cursor;
+	stream.read = [](const clap_istream* s, void* buffer, uint64_t size) -> int64_t {
+		auto* c = static_cast<Cursor*>(s->ctx);
+		const size_t n = static_cast<size_t>(size) < c->left ? static_cast<size_t>(size) : c->left;
+		if (n > 0) {
+			std::memcpy(buffer, c->data, n);
+		}
+		c->data += n;
+		c->left -= n;
+		return static_cast<int64_t>(n);
+	};
+	return ext->load(plugin_, &stream);
+}
+
 void ClapGuest::teardown() noexcept {
 	deactivate();
 	if (plugin_ != nullptr) {
@@ -169,10 +230,10 @@ void ClapGuest::teardown() noexcept {
 
 ClapGuest::~ClapGuest() { teardown(); }
 
-OpenResult openHostedPlugin(const std::string& path) {
+OpenResult openHostedPlugin(const std::string& path, const std::string& pluginId) {
 	OpenResult r;
 	// CLAP IS THE ONLY FORMAT SO FAR. A second one is tried here, by what the file is, and the device never learns which answered.
-	r.plugin = ClapGuest::open(path, r.error);
+	r.plugin = ClapGuest::open(path, pluginId, r.error);
 	return r;
 }
 

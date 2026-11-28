@@ -17,8 +17,11 @@
 
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 // THE SEAM BETWEEN A DEVICE AND A PLUGIN LOADED FROM OUTSIDE. The rack device that hosts a third-party plugin
 // talks to this interface and to nothing of any plugin format: CLAP is its first implementation
@@ -40,6 +43,18 @@ public:
 	/// STOP IT. Off the audio thread; harmless when not active.
 	virtual void deactivate() = 0;
 
+	/// WHAT THIS PLUGIN IS, as a saved body names it: the format ("clap"), the plugin's own id within its file, and the path
+	/// of the file it was opened from.
+	[[nodiscard]] virtual const std::string& format() const = 0;
+	[[nodiscard]] virtual const std::string& pluginId() const = 0;
+	[[nodiscard]] virtual const std::string& path() const = 0;
+
+	/// THE PLUGIN'S OWN STATE, as opaque bytes. MESSAGE THREAD, never the audio thread (a plugin's state calls are the main
+	/// thread's). `saveState` replaces `out` and answers false when the plugin cannot save (no state support counts as an empty
+	/// blob and true). `loadState` answers false when the plugin refuses the bytes.
+	[[nodiscard]] virtual bool saveState(std::vector<uint8_t>& out) = 0;
+	[[nodiscard]] virtual bool loadState(const uint8_t* data, size_t bytes) = 0;
+
 	/// ONE STEREO BLOCK, IN PLACE. True: `left` and `right` now hold the plugin's output. False: the plugin did not
 	/// produce output and BOTH BUFFERS ARE EXACTLY AS THEY ARRIVED, so a caller that ignores the answer passes the
 	/// signal dry. No allocation.
@@ -52,8 +67,9 @@ struct OpenResult {
 	std::string error;
 };
 
-/// OPEN THE FIRST PLUGIN IN THE FILE AT `path`, whatever format the file is (CLAP is the one so far). The plugin
+/// OPEN THE PLUGIN `pluginId` FROM THE FILE AT `path` (the first plugin in it when `pluginId` is empty), whatever format the file is
+/// (CLAP is the one so far); a file that does not hold that id is a failure. The plugin
 /// is created and initialised but not active.
-[[nodiscard]] OpenResult openHostedPlugin(const std::string& path);
+[[nodiscard]] OpenResult openHostedPlugin(const std::string& path, const std::string& pluginId = {});
 
 } // namespace feathers::hosting

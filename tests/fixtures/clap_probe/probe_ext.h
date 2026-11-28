@@ -63,6 +63,13 @@ struct Report {
 	double sampleRate = 0.0;
 	uint32_t minFrames = 0;
 	uint32_t maxFrames = 0;
+	/// THE PLUGIN'S STATE: a counter the test sets (`Extension::setCounter`), what `state.save` writes and `state.load` restores, with how often each was
+	/// called and on which thread (the last call's).
+	uint32_t counter = 0;
+	uint32_t stateSaves = 0;
+	uint32_t stateLoads = 0;
+	uint64_t stateSaveThread = 0;
+	uint64_t stateLoadThread = 0;
 	/// The first `kMaxLoggedCalls` answered `process` calls: frames carried, and the thread each ran on.
 	uint32_t logged = 0;
 	uint32_t frames[kMaxLoggedCalls] = {};
@@ -74,6 +81,8 @@ inline uint64_t thisThread() { return static_cast<uint64_t>(std::hash<std::threa
 
 struct Extension {
 	void (*report)(const clap_plugin* plugin, Report* out);
+	/// SET THE COUNTER THE PLUGIN SAVES AS ITS STATE.
+	void (*setCounter)(const clap_plugin* plugin, uint32_t value);
 };
 
 } // namespace feathers::test::probe

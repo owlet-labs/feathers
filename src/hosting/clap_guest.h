@@ -36,7 +36,7 @@
 //
 // THE HOST IT OFFERS IS THE MINIMUM: no extensions, and the three requests (restart, process, callback) are only
 // recorded (`requested*`) until a later milestone gives them somewhere to go. No events go in and none are read out.
-// No parameters, no state, no GUI.
+// No parameters, no GUI; its state (the `state` extension) is saved and loaded as opaque bytes on the main thread.
 
 namespace feathers::hosting {
 
@@ -47,11 +47,17 @@ public:
 	ClapGuest& operator=(const ClapGuest&) = delete;
 
 	/// OPEN THE FIRST PLUGIN OF THE .clap AT `path`; null with `error` set on any step's failure (each names its step).
-	[[nodiscard]] static std::unique_ptr<ClapGuest> open(const std::string& path, std::string& error);
+	/// `pluginId` picks the plugin in the factory; empty is the first.
+	[[nodiscard]] static std::unique_ptr<ClapGuest> open(const std::string& path, const std::string& pluginId, std::string& error);
 
 	bool activate(double sampleRate, int maxFrames) override;
 	void deactivate() override;
 	bool processStereo(float* left, float* right, int frames) override;
+	[[nodiscard]] const std::string& format() const override { return format_; }
+	[[nodiscard]] const std::string& pluginId() const override { return id_; }
+	[[nodiscard]] const std::string& path() const override { return path_; }
+	[[nodiscard]] bool saveState(std::vector<uint8_t>& out) override;
+	[[nodiscard]] bool loadState(const uint8_t* data, size_t bytes) override;
 
 	/// THE PLUGIN ITSELF, for a caller that knows an extension this class does not (a test's probe, a later milestone).
 	[[nodiscard]] const clap_plugin* raw() const noexcept { return plugin_; }
@@ -65,6 +71,9 @@ private:
 	ClapGuest() = default;
 	void teardown() noexcept;
 
+	std::string format_ = "clap";
+	std::string id_;
+	std::string path_;
 	Module module_;
 	const clap_plugin_entry* entry_ = nullptr;
 	bool entryInited_ = false;

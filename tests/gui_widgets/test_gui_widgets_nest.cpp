@@ -56,6 +56,7 @@
 #include "fx/waypoint/waypoint_types.h"
 #include "fx/busutil/busutil_types.h"
 #include "mod/lfo/lfo_types.h"
+#include "mod/macros8/macros8_types.h"
 #include "mod/dahdsr/dahdsr_types.h"
 #include "plugin/ui/control_face.h"
 #include "plugin/device_preset.h"
@@ -3409,4 +3410,43 @@ TEST_CASE("the modulator lane's drawn \"+ Modulator\" line, for a holder that ha
 	CHECK(line.tooltipAt({ 1.0f, 1.0f }) == nullptr);
 	CHECK_FALSE(line.createForTest());
 	CHECK(line.column() == nullptr);
+}
+
+TEST_CASE("the bound Macros 8's knob in a Rack's lane IS the rack's Macro parameter: a host write shows on the knob, a turn of the knob is the parameter's write, and a Macros 8 a hand adds keeps its own") {
+	SiteHost h;
+	const DeviceInstanceId rackId = h.bridge.addDevice(rack::parallel::kTraits.tag);
+	REQUIRE(rackId != kNoInstance);
+	ui::ModState host;
+	ui::EditHistory history;
+	ui::WidgetRegistry registry;
+	auto view = ui::makeExpandedView(h.bridge, nullptr, registry, rackId, *h.bridge.descriptorOf(rackId));
+	auto* panel = dynamic_cast<ui::ParallelRackExpanded*>(view.get());
+	REQUIRE(panel != nullptr);
+	panel->modulationBound(&host, &history);
+	panel->setBounds(0, 0, 1200, 700);
+	(void)panel->updateContent();
+	ui::ModLaneColumn* lane = panel->laneColumnForTest();
+	REQUIRE(lane != nullptr);
+	REQUIRE(lane->column() != nullptr);
+	REQUIRE(lane->column()->deviceCount() == 1);
+	rack::RackBridge& bridge = *lane->bridge();
+	const DeviceInstanceId macros = lane->column()->deviceAt(0);
+	const device::Descriptor* desc = bridge.descriptorOf(macros);
+	REQUIRE(desc != nullptr);
+	const size_t third = static_cast<size_t>(composite::Param::Macro1) + 2;
+	ui::DeviceControl knob { bridge, macros, *desc, 2, nullptr, nullptr };
+	// THE HOST'S WRITE (ids 0..7 are these parameters) SHOWS ON THE KNOB.
+	h.bridge.setField(rackId, third, 0.37f);
+	CHECK(knob.value() == doctest::Approx(0.37));
+	// A TURN OF THE KNOB IS THE PARAMETER'S WRITE: one number.
+	knob.setValue(0.8);
+	CHECK(h.bridge.fieldAt(rackId, third) == doctest::Approx(0.8f));
+	CHECK(knob.value() == doctest::Approx(0.8));
+	// A SECOND MACROS 8, added by hand, is an ordinary device: its knob holds its own number and the parameter does not move.
+	const DeviceInstanceId second = lane->column()->addDevice(mod::macros8::kTraits.tag);
+	REQUIRE(second != kNoInstance);
+	ui::DeviceControl own { bridge, second, *desc, 2, nullptr, nullptr };
+	own.setValue(0.1);
+	CHECK(own.value() == doctest::Approx(0.1));
+	CHECK(h.bridge.fieldAt(rackId, third) == doctest::Approx(0.8f));
 }

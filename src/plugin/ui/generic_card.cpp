@@ -56,8 +56,7 @@ GenericCard::GenericCard(backplane::DeviceHost& host, DeviceInstanceId id,
 		// carry opposite conventions. A card scrolls DOWN its list, so y drives it and x is the
 		// trackpad's sideways gesture reaching the same list.
 		const float delta = -e.wheel_delta_y + e.wheel_delta_x;
-		setBodyScroll(bodyScroll() + delta * 40.0f);
-		layOut();
+		scrollBodyTo(bodyScroll() + delta * 40.0f);
 		return true;
 	};
 
@@ -1023,6 +1022,11 @@ void GenericCard::layOut() {
 	// from `extentOf` alone stayed green.
 	laidOutBottom_ = top + bodyScroll();
 	hideRowsOutsideBody();
+}
+
+void GenericCard::scrollBodyTo(float y) {
+	setBodyScroll(y);
+	layOut();
 }
 
 void GenericCard::hideRowsOutsideBody() {

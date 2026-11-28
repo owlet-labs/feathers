@@ -352,6 +352,8 @@ public:
 	/// while `layOut` drew one per row. Exposing the placed bottom is what lets a case assert the
 	/// two agree instead of trusting that they must.
 	[[nodiscard]] float laidOutBottomForTest() const { return laidOutBottom_; }
+	/// SCROLL THE BODY TO `y` (clamped) and lay the rows out against it, as the wheel does.
+	void scrollBodyTo(float y);
 
 	/// One control, for a venue that wants to ask what a knob would ask.
 	const DeviceControl& controlForTest(size_t index) { return control(index); }

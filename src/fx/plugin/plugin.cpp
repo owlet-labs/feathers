@@ -829,7 +829,7 @@ struct OpsPlugin {
 		const std::string where = envPath.empty() ? "the scanned plugin files" : envPath;
 		std::string why = "no plugin was chosen";
 		if (!hosting::hostingEnabled()) {
-			why = "plugin hosting is switched off (the editor's hostPlugins preference)";
+			why = "third-party plugins are turned off: turn them on in Settings (Host third-party plugins)";
 		}
 		else if (hasBody && body.format != kFormatClap) {
 			why = "a plugin format this build cannot host (" + body.format + ")";

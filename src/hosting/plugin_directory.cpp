@@ -33,7 +33,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-std::atomic<bool> gHostingEnabled { true };
+std::atomic<bool> gHostingEnabled { false }; // OFF until the user turns third-party plugins on: the scan runs in-process
 std::atomic<PluginDirectory*> gTestDirectory { nullptr };
 
 /// A FIELD OF A LINE: tabs and newlines are the file's own, so they are spaces inside a value.
@@ -518,6 +518,9 @@ void PluginDirectory::scan(bool force) {
 }
 
 void PluginDirectory::scanInBackground(bool force) {
+	if (!hostingEnabled()) {
+		return; // OFF: no plugin file is opened by the product's road (`scan` itself is the caller's, for cases)
+	}
 	bool expected = false;
 	if (!scanning_.compare_exchange_strong(expected, true)) {
 		return;

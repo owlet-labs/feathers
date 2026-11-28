@@ -84,7 +84,7 @@ bool RackGui::create(const char* api, bool isFloating) noexcept {
 	// so the two plugins and every instance come up at one size. See Gui::create for the ordering.
 	prefs_.load();
 	ui::applyPluginFolders(prefs_);
-	hosting::applyHostingPreference(prefs_.flag("hostPlugins", true));
+	hosting::applyHostingPreference(prefs_.flag(hosting::kHostPluginsKey, false));
 	window_.setUiScale(prefs_.number(ui::PluginWindow::kUiScaleKey, 1.0));
 	// THE CHOSEN PRESET ROOT, as Feathers' editor reads and keeps it — see Gui::create.
 	ui::restorePresetRoot(prefs_);
@@ -235,6 +235,7 @@ void RackGui::buildSettings(visage::ApplicationWindow& app) {
 	settings_ = std::make_unique<ui::SettingsScreen>();
 	settings_->uiScaleNow = [this] { return window_.uiScale(); };
 	settings_->onUiScale = [this](double scale) { setUiScale(scale); };
+	settings_->onHostPluginsChanged = [this](bool on) { prefs_.setFlag(hosting::kHostPluginsKey, on); };
 	settings_->onPluginFoldersChanged = [this](const std::vector<std::filesystem::path>& folders) { ui::storePluginFolders(prefs_, folders); };
 	settings_->onClose = [this] {
 		if (settings_ != nullptr) {

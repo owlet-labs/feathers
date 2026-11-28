@@ -99,7 +99,7 @@ public:
 	/// The panel's size in logical pixels; it is centred in the frame, and shrinks to the frame less a
 	/// margin when the editor is smaller than that.
 	static constexpr float kPanelWidth = 600.0f;
-	static constexpr float kPanelHeight = 490.0f;
+	static constexpr float kPanelHeight = 570.0f;
 
 	//-- PLUGIN LOCATIONS: the folders a scan looks in for plugins to host, on a page of their own opened from a row of this screen. The standard folders are listed and cannot be
 	// removed; the user's are added with the OS folder chooser and removed with a ×. The editor stores the user's list in its preferences (never in a patch or a preset), so it survives restart.
@@ -112,6 +112,13 @@ public:
 		std::string tag;    ///< "STANDARD" or "YOURS"
 		std::string status; ///< "3 plugins", "none found", "missing" or "cannot be read"
 	};
+	/// THE EDITOR'S ROAD for "Host third-party plugins": the switch changed; store it (`hostPlugins`). The screen itself switches the hosting layer (`hosting::switchHosting`).
+	std::function<void(bool on)> onHostPluginsChanged;
+	/// ON (0) and OFF (1): whether third-party plugins are hosted at all. Off by default: the scan opens plugin files inside this process.
+	visage::Bounds hostPluginsSegmentBounds(int index) const;
+	/// THE LINE UNDER THE SWITCH.
+	static constexpr const char* kHostPluginsHint =
+	    "Plugins run inside this process; a faulty one can take the host down. Turning this off stops offering them; ones already loaded stay until their device is removed or the patch is reloaded.";
 	[[nodiscard]] static std::vector<LocationRow> locationRows();
 	[[nodiscard]] bool locationsPageShown() const noexcept { return page_ == Page::Locations; }
 	void showLocations(bool on);

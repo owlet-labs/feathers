@@ -23,6 +23,7 @@
 #include "fx/plugin/plugin_body.h"
 #include "fx/plugin/plugin_types.h"
 #include "hosting/clap_guest.h"
+#include "hosting/hosting_prefs.h"
 #include "hosting/module.h"
 #include "hosting/plugin_directory.h"
 #include "plugin/device_registry.h"
@@ -89,6 +90,8 @@ namespace {
 
 /// THE DEVICE MAY BE POINTED AT A PLUGIN FILE BY THE ENVIRONMENT IN THESE TESTS (a release build would not allow it): the identity cases switch it off for their scope.
 const bool kEnvOverrideOn = (fx::plugin::setEnvOverrideAllowed(true), true);
+/// HOSTING IS OFF BY DEFAULT IN THE PRODUCT; these cases are about hosting, so they switch it on once (the cases about the preference set it as they need).
+const bool kHostingOn = (hosting::setHostingEnabled(true), true);
 
 const std::string kProbePath = FEATHERS_CLAP_PROBE_PATH;
 
@@ -2372,6 +2375,84 @@ TEST_CASE("a body's path outside the search paths is never opened, even when it 
 #endif
 }
 
+TEST_CASE("third-party plugins off: nothing is scanned and no plugin file is opened") {
+	ScanOnly scanOnly;
+	Desk desk;
+	const std::string file = placeProbe(kProbePath, desk.search() / "found.clap");
+	Directory d(desk, { desk.search() });
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	hosting::setHostingEnabled(false);
+	hosting::applyHostingPreference(false);
+	d.directory->scanInBackground(); // the product's road
+	d.directory->rescan();
+	d.directory->waitForScan();
+	hosting::setHostingEnabled(true);
+	CHECK(d.scanner->asked.empty());
+	CHECK(d.directory->everything().empty());
+	CHECK(ui::currentPluginOffer().empty());
+#if defined(__linux__)
+	CHECK_FALSE(mapped(file)); // the file was never opened
+#endif
+	// AND THE PLUGIN'S ENTRY WAS NEVER INITIALISED (read from the image, which this read maps).
+	CHECK(probeCounter(file, "feathers_probe_entry_inits") == 0);
+}
+
+TEST_CASE("turning third-party plugins on starts the scan and offers what it found") {
+	ScanOnly scanOnly;
+	Desk desk;
+	const std::string file = placeProbe(kProbePath, desk.search() / "found.clap");
+	Directory d(desk, { desk.search() });
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	hosting::setHostingEnabled(false);
+	const char* before = std::getenv("FEATHERS_NO_PLUGIN_SCAN");
+	const std::string saved = before != nullptr ? before : "";
+	::unsetenv("FEATHERS_NO_PLUGIN_SCAN"); // the sandbox sets it; this case is about the scan the switch starts
+	hosting::switchHosting(true);
+	d.directory->waitForScan();
+	if (before != nullptr) {
+		::setenv("FEATHERS_NO_PLUGIN_SCAN", saved.c_str(), 1);
+	}
+	CHECK(d.scanner->askedAbout(file) == 1);
+	REQUIRE(ui::currentPluginOffer().plugins.size() == 1);
+	// AND TURNING IT OFF STOPS OFFERING AT ONCE.
+	hosting::switchHosting(false);
+	CHECK(ui::currentPluginOffer().empty());
+	hosting::setHostingEnabled(true);
+}
+
+TEST_CASE("a patch holding a hosted plugin loaded while hosting is off is the placeholder and re-saves byte for byte") {
+	ScanOnly scanOnly;
+	Desk desk;
+	placeProbe(kProbePath, desk.search() / "found.clap");
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	fx::plugin::Body body;
+	body.format = fx::plugin::kFormatClap;
+	body.id = probe::kPluginId;
+	body.path = "/was/here.clap";
+	body.blob = { 1, 2, 3, 4, 5 };
+	fx::plugin::Binding b;
+	b.id = probe::kGainParamId;
+	body.bindings = { b };
+	std::vector<uint8_t> bytes;
+	REQUIRE(fx::plugin::encodeBody(body, &bytes));
+	hosting::setHostingEnabled(false);
+	{
+		DeviceBox device;
+		REQUIRE(device.load(bytes));
+		CHECK_FALSE(device.status().active);
+		CHECK(device.status().missing);
+		CHECK(device.status().error.find("turned off") != std::string_view::npos);
+		CHECK(device.save() == bytes);
+	}
+	hosting::setHostingEnabled(true);
+	// ON AGAIN: the same bytes load the plugin.
+	DeviceBox on;
+	REQUIRE(on.load(bytes));
+	CHECK_MESSAGE(on.status().active, on.status().error);
+}
+
 TEST_CASE("the preference off: a scanned plugin is not loaded, and the device says why") {
 	ScanOnly scanOnly;
 	Desk desk;
@@ -2385,7 +2466,8 @@ TEST_CASE("the preference off: a scanned plugin is not loaded, and the device sa
 	hosting::setHostingEnabled(true);
 	REQUIRE(took);
 	CHECK_FALSE(device.status().active);
-	CHECK(device.status().error.find("switched off") != std::string_view::npos);
+	CHECK(device.status().error.find("turned off") != std::string_view::npos);
+	CHECK(device.status().error.find("Settings") != std::string_view::npos); // and says where to turn it on
 }
 
 TEST_CASE("a scanned plugin added by the fx lane's own road (add the device, then file its body) is that plugin once the lane is provisioned, and it processes audio") {

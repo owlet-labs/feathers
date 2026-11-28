@@ -161,7 +161,7 @@ private:
 /// A TEST'S OWN DIRECTORY in its place (null restores the process's).
 void setPluginDirectoryForTest(PluginDirectory* directory);
 
-/// **THE PREFERENCE THAT SWITCHES PLUGIN HOSTING**, default ON (the editor's `hostPlugins` flag): off, nothing is offered and the Plugin device loads nothing (dry, with the reason).
+/// **THE PREFERENCE THAT SWITCHES PLUGIN HOSTING**, default OFF (the editor's `hostPlugins` flag, set from the settings screen): off, nothing is scanned, nothing is offered and the Plugin device loads nothing (dry, with the reason). The scan opens every plugin file in-process, and until an out-of-process scanner exists a user chooses to take that risk.
 [[nodiscard]] bool hostingEnabled() noexcept;
 void setHostingEnabled(bool on) noexcept;
 

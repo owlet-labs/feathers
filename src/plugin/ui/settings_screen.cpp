@@ -21,6 +21,7 @@
 
 #include "plugin/ui/settings_screen.h"
 
+#include "hosting/hosting_prefs.h"
 #include "hosting/plugin_directory.h"
 #include "plugin/event_log.h"
 #include "plugin/ui/chrome_hue.h"
@@ -221,9 +222,19 @@ visage::Bounds SettingsScreen::arpsFrontSegmentBounds(int index) const {
 	return { column.x() + kTooltipSegmentWidth * static_cast<float>(index), top, kTooltipSegmentWidth, kRowHeight };
 }
 
-visage::Bounds SettingsScreen::pluginLocationsButtonBounds() const {
+namespace {
+constexpr float kHostHintHeight = 36.0f; ///< the switch's explanation, up to three lines
+} // namespace
+
+visage::Bounds SettingsScreen::hostPluginsSegmentBounds(int index) const {
 	const visage::Bounds column = settingsColumn();
 	const float top = column.y() + 5.0f * kCaptionHeight + 4.0f * kRowHeight + 4.0f * kRowGap;
+	return { column.x() + kTooltipSegmentWidth * static_cast<float>(index), top, kTooltipSegmentWidth, kRowHeight };
+}
+
+visage::Bounds SettingsScreen::pluginLocationsButtonBounds() const {
+	const visage::Bounds column = settingsColumn();
+	const float top = column.y() + 6.0f * kCaptionHeight + 5.0f * kRowHeight + 5.0f * kRowGap + kHostHintHeight;
 	return { column.x(), top, kTooltipSegmentWidth * 2.0f, kRowHeight };
 }
 
@@ -243,7 +254,7 @@ visage::Bounds SettingsScreen::repaintSegmentBounds(int index) const {
 
 visage::Bounds SettingsScreen::hueStripBounds() const {
 	const visage::Bounds column = settingsColumn();
-	const float top = column.y() + 6.0f * kCaptionHeight + 5.0f * kRowHeight + 5.0f * kRowGap;
+	const float top = column.y() + 7.0f * kCaptionHeight + 6.0f * kRowHeight + 6.0f * kRowGap + kHostHintHeight;
 	return { column.x(), top, column.width() - kResetWidth - 8.0f, kStripHeight };
 }
 
@@ -323,6 +334,19 @@ void SettingsScreen::mouseDown(const visage::MouseEvent& e) {
 			}
 		}
 		return;
+	}
+	for (int i = 0; i < 2; ++i) {
+		if (hostPluginsSegmentBounds(i).contains(p)) {
+			const bool on = i == 0;
+			if (on != hosting::hostingEnabled()) {
+				hosting::switchHosting(on);
+				if (onHostPluginsChanged) {
+					onHostPluginsChanged(on);
+				}
+			}
+			redraw();
+			return;
+		}
 	}
 	if (pluginLocationsButtonBounds().contains(p)) {
 		showLocations(true);
@@ -480,6 +504,22 @@ void SettingsScreen::drawSettings(visage::Canvas& canvas, visage::Bounds column)
 	const std::array<std::string, 2> arpsFront { "ON", "OFF" };
 	drawSegments(canvas, arpsFront, emittersToFront() ? 0 : 1,
 	             [this](size_t i) { return arpsFrontSegmentBounds(static_cast<int>(i)); });
+
+	// HOST THIRD-PARTY PLUGINS — On | Off (off by default), and what the choice costs.
+	const visage::Bounds hostOn = hostPluginsSegmentBounds(0);
+	captionAt("HOST THIRD-PARTY PLUGINS", hostOn.y() - kCaptionHeight);
+	const std::array<std::string, 2> hostChoices { "ON", "OFF" };
+	drawSegments(canvas, hostChoices, hosting::hostingEnabled() ? 0 : 1,
+	             [this](size_t i) { return hostPluginsSegmentBounds(static_cast<int>(i)); });
+	{
+		const visage::Font& hintFace = font(kKnobLabelSize);
+		float hy = hostOn.bottom() + 3.0f;
+		canvas.setColor(kDisabled);
+		for (const std::string& line : wrapped(kHostPluginsHint, hintFace, column.width())) {
+			canvas.text(line, hintFace, visage::Font::kLeft, column.x(), hy, column.width(), 11.0f);
+			hy += 11.0f;
+		}
+	}
 
 	// PLUGIN LOCATIONS — one button, to the page that lists the folders a scan looks in.
 	const visage::Bounds locations = pluginLocationsButtonBounds();

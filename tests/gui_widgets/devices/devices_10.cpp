@@ -2751,6 +2751,7 @@ public:
 } // namespace
 
 TEST_CASE("picking a scanned plugin in the fx lane's add menu adds a plugin device and files the body that names that plugin before anything provisions it") {
+	feathers::hosting::setHostingEnabled(true);
 	namespace fs = std::filesystem;
 	const fs::path root = fs::temp_directory_path() / ("feathers-lane-offer-" + std::to_string(::getpid()));
 	fs::create_directories(root / "search");
@@ -2766,6 +2767,7 @@ TEST_CASE("picking a scanned plugin in the fx lane's add menu adds a plugin devi
 	feathers::hosting::setPluginDirectoryForTest(&directory);
 	{
 		FilterFixture f;
+		feathers::hosting::setHostingEnabled(true); // the editor applied its (off) preference when it opened
 		const size_t before = f.lane->deviceCount();
 		const visage::PopupMenu menu = f.lane->addMenuForTest();
 		const std::vector<const feathers::device::Descriptor*> offered = f.lane->addableForTest();
@@ -2786,11 +2788,13 @@ TEST_CASE("picking a scanned plugin in the fx lane's add menu adds a plugin devi
 		CHECK(body.id == "test.lane.effect");
 	}
 	feathers::hosting::setPluginDirectoryForTest(nullptr);
+	feathers::hosting::setHostingEnabled(false);
 	std::error_code ec;
 	fs::remove_all(root, ec);
 }
 
 TEST_CASE("a chain column's add menu offers a scanned plugin under Third Party - and a pick adds a plugin device whose body names it") {
+	feathers::hosting::setHostingEnabled(true);
 	namespace fs = std::filesystem;
 	const fs::path root = fs::temp_directory_path() / ("feathers-column-offer-" + std::to_string(::getpid()));
 	fs::create_directories(root / "search");
@@ -2827,11 +2831,13 @@ TEST_CASE("a chain column's add menu offers a scanned plugin under Third Party -
 		CHECK(body.id == "test.lane.effect");
 	}
 	feathers::hosting::setPluginDirectoryForTest(nullptr);
+	feathers::hosting::setHostingEnabled(false);
 	std::error_code ec;
 	fs::remove_all(root, ec);
 }
 
 TEST_CASE("the settings screen lists the folders a scan looks in - adds and removes the user's - reports a missing one - and tells the editor to store them") {
+	feathers::hosting::setHostingEnabled(true);
 	namespace fs = std::filesystem;
 	const fs::path root = fs::temp_directory_path() / ("feathers-locations-" + std::to_string(::getpid()));
 	fs::create_directories(root / "std");
@@ -2906,6 +2912,30 @@ TEST_CASE("the settings screen lists the folders a scan looks in - adds and remo
 		directory.waitForScan();
 	}
 	feathers::hosting::setPluginDirectoryForTest(nullptr);
+	feathers::hosting::setHostingEnabled(false);
 	std::error_code ec;
 	fs::remove_all(root, ec);
+}
+
+TEST_CASE("the settings screen's Host third-party plugins switch is off by default and turns hosting on and off and tells the editor") {
+	feathers::hosting::setHostingEnabled(false);
+	::setenv("FEATHERS_NO_PLUGIN_SCAN", "1", 1); // the switch's scan is covered by its own case; here only the state
+	ui::SettingsScreen screen;
+	screen.setBounds(0, 0, 900, 700);
+	std::vector<bool> told;
+	screen.onHostPluginsChanged = [&](bool on) { told.push_back(on); };
+	const auto click = [&](visage::Bounds b) {
+		visage::MouseEvent e;
+		e.position = { b.x() + b.width() * 0.5f, b.y() + b.height() * 0.5f };
+		screen.mouseDown(e);
+	};
+	CHECK_FALSE(feathers::hosting::hostingEnabled());
+	click(screen.hostPluginsSegmentBounds(0));
+	CHECK(feathers::hosting::hostingEnabled());
+	click(screen.hostPluginsSegmentBounds(0)); // already on: no second notice
+	click(screen.hostPluginsSegmentBounds(1));
+	CHECK_FALSE(feathers::hosting::hostingEnabled());
+	CHECK(told == std::vector<bool> { true, false });
+	// THE WORDS ARE ON THE FACE: what the switch risks.
+	CHECK(std::string(ui::SettingsScreen::kHostPluginsHint).find("take the host down") != std::string::npos);
 }

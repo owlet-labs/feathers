@@ -1682,7 +1682,7 @@ bool Gui::create(const char* api, bool isFloating) noexcept {
 	// would open the editor at one size and jump. Shared with the rack's editor through the same key.
 	impl_->prefs.load();
 	ui::applyPluginFolders(impl_->prefs);
-	hosting::applyHostingPreference(impl_->prefs.flag("hostPlugins", true));
+	hosting::applyHostingPreference(impl_->prefs.flag(hosting::kHostPluginsKey, false));
 	impl_->window.setUiScale(impl_->prefs.number(PluginWindow::kUiScaleKey, 1.0));
 	// THE PRESET ROOT A PERSON CHOSE, BEFORE ANY BROWSER READS A BANK — and kept from here on, whichever
 	// browser in the process changes it.
@@ -2374,6 +2374,7 @@ bool Gui::create(const char* api, bool isFloating) noexcept {
 	impl_->settings->uiScaleNow = [this] { return impl_->window.uiScale(); };
 	impl_->settings->onUiScale = [this](double scale) { impl_->setUiScale(scale); };
 	impl_->settings->onClose = [this] { impl_->closeSettings(); };
+	impl_->settings->onHostPluginsChanged = [this](bool on) { impl_->prefs.setFlag(hosting::kHostPluginsKey, on); };
 	impl_->settings->onPluginFoldersChanged = [this](const std::vector<std::filesystem::path>& folders) { ui::storePluginFolders(impl_->prefs, folders); };
 	app->addChild(impl_->settings.get(), false);
 	impl_->notify = std::move(notify);

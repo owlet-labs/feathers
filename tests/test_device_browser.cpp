@@ -366,6 +366,10 @@ TEST_CASE("kDevices keeps the order the registry had when devices began to regis
 	}
 }
 
+TEST_CASE("third-party hosting is off until it is switched on") {
+	CHECK_FALSE(hosting::hostingEnabled());
+}
+
 namespace {
 
 /// A SCANNER THAT READS NO FILE: it answers with the plugins a test says a file holds, so the offer can be asked about without a plugin on disk.
@@ -436,6 +440,7 @@ TEST_CASE("the hosted Plugin is registered in every build, never a row of its ow
 	}
 
 	// A SCAN THAT FOUND NOTHING OFFERS NOTHING (the honesty rule): no rows, nothing blocked, so no submenu either.
+	hosting::setHostingEnabled(true);
 	ScratchDirectory scratch;
 	hosting::setPluginDirectoryForTest(scratch.directory.get());
 	scratch.directory->scan();
@@ -488,6 +493,7 @@ TEST_CASE("the hosted Plugin is registered in every build, never a row of its ow
 	CHECK(ui::currentPluginOffer().empty());
 	hosting::setHostingEnabled(true);
 	CHECK_FALSE(ui::currentPluginOffer().empty());
+	hosting::setHostingEnabled(false); // as the product starts
 }
 
 TEST_CASE("the Linear phase extra belongs to the EQ alone: a Choice labelled Linear that is not a phase (the Drum's wire contour) does not claim it") {

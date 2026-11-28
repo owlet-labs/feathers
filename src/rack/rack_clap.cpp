@@ -49,6 +49,7 @@
 #include "plugin/feathers_test_chain.h"
 #include "rack/rack_entry.h"
 #include "rack/rack_bridge.h"
+#include "rack/engine_lane.h"
 #include "rack/rack_gui.h"
 #include "plugin/ui/preset_browser.h" // the test chain's `preset_face` (backlog QC)
 #include "rack/rack_state.h"
@@ -403,6 +404,11 @@ public:
 			setUpDrum();
 		} else if (rack_) {
 			setUpRack();
+		} else {
+			// THE CHAIN AND THE NOTE RACK START WITH A MODULATOR LANE HOLDING THE ONE BOUND MACROS 8: their ids 0..7 (the engine's macros) are its knobs.
+			lane_.preload();
+			(void)bridge_.takeStateDirty(); // a new instance is not an edited one
+			gui_.setLane(&lane_);
 		}
 	}
 
@@ -717,6 +723,7 @@ public:
 	/// renamed is owed as ONE `RESCAN_VALUES | RESCAN_INFO | RESCAN_TEXT`, sent now or, inside a state load, recorded for the
 	/// load's own rescan. Cheap when nothing moved: two compares and two bit-takes.
 	void serviceSlots() noexcept {
+		lane_.service();
 		(void)bridge_.serviceHostSlots();
 		try {
 			slotRescanOwed_ |= slotHost_.rescanOwed();
@@ -968,6 +975,7 @@ public:
 		// THROUGH THE BRIDGE: devices built at the old rate and not yet adopted are built again at this one.
 		// AND AT THE HOST'S LONGEST BLOCK (backlog GO), which every device sizes its scratch to.
 		bridge_.prepare(sampleRate, static_cast<int>(maxFrames));
+		lane_.prepare(sampleRate, static_cast<int>(maxFrames));
 		logBodyRefusals();
 		// AND EVERY NOTE AN ARP HAD SOUNDING DOWNSTREAM GETS ITS OFF IN THE FIRST BLOCK: the prepare reset the arp, which
 		// has forgotten them, and the instrument this rack plays has not.
@@ -1407,7 +1415,11 @@ public:
 		// buffer, the end marker appended (`state/state_trailer.h`), and only then handed to the host.
 		std::vector<uint8_t> bytes;
 		MemOStreamForState mem(&bytes);
-		if (!writeRack(&mem.stream, bridge_.patch())) {
+		RackPatch savedPatch = bridge_.patch();
+		if (!drum_ && !rack_) {
+			lane_.save(&savedPatch); // the lane and the macros in it ride the patch
+		}
+		if (!writeRack(&mem.stream, savedPatch)) {
 			log_.say("state-save FAILED bytes=0 why=unencodable; nothing written");
 			return false;
 		}
@@ -1505,7 +1517,14 @@ public:
 			return false;
 		}
 		loadingState_ = true;
+		const bool laneOn = !drum_ && !rack_;
+		if (laneOn) {
+			(void)lane_.loadLane(patch); // the lane first, so its devices exist when the chain's routes that read them are gated
+		}
 		const LoadReport refused = bridge_.loadPatch(patch);
+		if (laneOn) {
+			lane_.migrate(patch); // a state from before the macros moved into the lane: the built-in ones become the bound Macros 8
+		}
 		if (drum_ || rack_) {
 			pinDrumControls(); // the saved pool's pins stand; any control it lacked is pinned in the list's order
 		}
@@ -2272,6 +2291,8 @@ private:
 	/// bridge by reference, and the bridge is declared first.
 	ui::EditHistory testHistory_;
 
+	/// THE MODULATOR LANE of the Chain and the Note Rack (unused by the Drum and the Rack, whose device holds its own). After the bridge it reads, before the editor that shows it.
+	EngineLane lane_ { engine_, bridge_ };
 	RackGui gui_ { bridge_ };
 	/// **THE NOTE RACK** (`kNoteRackDescriptor`): the same engine and editor with no audio ports and a notes-only offer.
 	bool noteRack_ = false;

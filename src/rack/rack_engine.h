@@ -1244,6 +1244,12 @@ public:
 	/// **THE SIDECHAIN FOR THE FRAMES THE NEXT CALL RUNS** (design §10.1): `processStereo` reads it from its start and offsets it per
 	/// piece; a host that calls `processBus` itself (Feathers' Synth, chunk by chunk) sets it before each call. Null is silence.
 	/// Handed to every bus device that declares `AudioOps::setSidechain`. AUDIO THREAD; the pointers live for the call.
+	/// **A HOLDER'S OWN TICK**: called at the start of every control tick this engine's `processStereo` runs (a piece that begins on the grid), before the engine's
+	/// own modulators advance, with the tick's length and clock. The standalone plugin ticks its modulator lane here, on the same 64-sample grid. Null: none.
+	void setTickHook(void (*hook)(void* ctx, int frames, const backplane::BlockContext& block), void* ctx) noexcept {
+		tickHook_ = hook;
+		tickHookCtx_ = ctx;
+	}
 	void setSidechain(const float* left, const float* right, bool sounding) noexcept {
 		sideL_ = left;
 		sideR_ = right;
@@ -1968,6 +1974,8 @@ private:
 	int tickPhase_ = -1; // see `setTickPhase`
 	/// WHERE `processStereo` STANDS INSIDE THE CONTROL TICK, across host blocks — the standalone rack's own tick grid.
 	int hostTickPhase_ = 0;
+	void (*tickHook_)(void* ctx, int frames, const backplane::BlockContext& block) = nullptr;
+	void* tickHookCtx_ = nullptr;
 	/// THE ROUTES GATHERED FROM THE GRAPH, at a rebuild. Grown with the graph's edges by `setRouteAmount`.
 	backplane::RouteStage routeScratch_;
 	/// **THE ROUTES A HOST HANDED OVER** (`setHostRoutes`) — this engine's own copy, so the host's staging

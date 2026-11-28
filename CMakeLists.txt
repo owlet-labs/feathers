@@ -489,7 +489,7 @@ add_library(feathers-rack STATIC ${FEATHERS_RACK_DEVICE_SOURCES} src/rack/rack_e
                                  src/rack/nested_slots.cpp
                                  src/rack/rack_state.cpp src/rack/fragment.cpp src/rack/nesting.cpp
                                  src/rack/extra_state_harvest.cpp
-                                 src/rack/inner_chain.cpp src/rack/inner_chain_bundle.cpp src/rack/site_chains.cpp
+                                 src/rack/inner_chain.cpp src/rack/engine_lane.cpp src/rack/inner_chain_bundle.cpp src/rack/site_chains.cpp
                                  src/rack/device_browser.cpp src/rack/device_publishers.cpp)
 # THE SAME FLAG AS feathers-fx, AND IT WAS MISSING HERE (2026-11-08): this library compiles the device sources a second time for
 # the rack, so on Apple arm64 (clang contracts to FMA by default) the lane rendered through THESE objects and a lone device

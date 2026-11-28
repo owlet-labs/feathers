@@ -84,6 +84,9 @@ public:
 	/// **FEATHERS RACK** (rack_plugin.h): the window holds the Rack device's own view, as the Drum's does its device's, at the size the
 	/// view asks for (it grows with its chains and its mode). Set once, by the plugin, before any window.
 	void setRackMode(bool on) noexcept { rack_ = on; }
+	/// **THE MODULATOR LANE THE CHAIN AND THE NOTE RACK START WITH** (null: none — the Drum's and the Rack's windows hold a device's own view). The editor shows it in the
+	/// macros' pane in place of the macro block, over the bound Macros 8 whose knobs are the plugin's ids 0..7.
+	void setLane(class EngineLane* lane) noexcept { lane_ = lane; }
 	/// The drum's view, for a venue; null outside Drum mode and before the window.
 	ui::ExpandedView* drumViewForTest() noexcept { return drumView_.get(); }
 	/// WHAT THE EDITOR'S ADD MENU OFFERS (`RackEditor::offerFilter`), handed to each editor this builds — the Note Rack's narrowing.
@@ -212,6 +215,7 @@ private:
 	///
 	/// **AND THE RACK'S UI NOW NAMES THE ENGINE NOWHERE AT ALL** (AS 1a's guarantee, widened).
 	RackBridge& bridge_;
+	class EngineLane* lane_ = nullptr;
 	ui::ModState mod_;
 	int (*modifierProbe_)() = nullptr;
 	size_t altPauseFrames_ = 0;

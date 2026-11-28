@@ -22,6 +22,7 @@
 #include <atomic>
 #include <thread>
 #include "rack/rack_engine.h"
+#include <cstdio>
 #include "mod/macros8/macros8_types.h"
 #include "rack/site_chains.h"
 
@@ -1523,7 +1524,11 @@ void RackEngine::bindHostMacros(Slot& slot, const device::Descriptor& d) noexcep
 		return;
 	}
 	for (size_t n = 0; n < mod::macros8::kMacroCount && n < macroRaw_.size(); ++n) {
-		slot.base[mod::macros::macroField(n)] = macroRaw_[n];
+		float& knob = slot.base[mod::macros::macroField(n)];
+		if (knob != macroRaw_[n]) {
+			knob = macroRaw_[n];
+			++slot.baseSerial; // as `writeBaseControl`: the row is resolved again from the new base
+		}
 	}
 }
 
@@ -3511,6 +3516,9 @@ void RackEngine::processStereo(float* left, float* right, int frames,
 			if (part > 0) {
 				notesInA_ = true;
 				notesCount_ = 0;
+			}
+			if (part == 0 && phase == 0 && tickHook_ != nullptr) {
+				tickHook_(tickHookCtx_, device::kTickWindow, piece); // the holder's lane first, so this piece's rows resolve against it
 			}
 			beginPiece(part == 0 && phase == 0 ? device::kTickWindow : 0, piece, true);
 			int len = m - part;

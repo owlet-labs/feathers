@@ -35,6 +35,8 @@
 #include "rack/chain_expanded.h"
 
 #include "rack/rack_bridge.h"
+#include "rack/engine_lane.h"
+#include "plugin/device_row.h"
 #include "plugin/editor_prefs.h"
 #include "plugin/ui/preset_browser.h"
 #include "plugin/ui/tooltip_prefs.h"
@@ -188,6 +190,19 @@ bool RackGui::create(const char* api, bool isFloating) noexcept {
 
 	editor_ = std::make_unique<RackEditor>(bridge_, mod_, history_);
 	editor_->offerFilter = offerFilter;
+	if (lane_ != nullptr) {
+		ui::ModLaneColumn::Provider lane;
+		lane.surface = [this] { return static_cast<void*>(lane_); };
+		lane.lane = [](void* surface, bool create) -> InnerChain* {
+			auto* l = static_cast<EngineLane*>(surface);
+			return create ? l->ensure() : l->lane();
+		};
+		lane.admit = [](const device::Descriptor& d) { return maySitInModRack(d) && isTaggedModulator(d); }; // the plugin's lane carries no notes
+		lane.bind = [this](RackBridge& bridge) {
+			bridge.setBoundMacroAccess({ [this](size_t n) { return bridge_.macro(n); }, [this](size_t n, float v) { bridge_.setMacroByHand(n, v); } });
+		};
+		editor_->setLane(std::move(lane));
+	}
 	// ASSIGN MODE ON THE EDITOR'S ESC STACK (backlog NN) — the rack's whole follow-tree, nested chains included.
 	armEscape_.attach(mod_, editor_->escapeStack());
 	// WITH A PLUGIN'S WINDOW OPEN, ESC OUTSIDE A MODE IS THE HOST'S: it must not close the panel the plugin's device sits in under a hand working in it.
@@ -565,6 +580,7 @@ void RackGui::tick() {
 	}
 	if (editor_ != nullptr) {
 		editor_->syncMacros();
+		(void)editor_->syncLane();
 		editor_->syncCanvas();
 		// ADVANCE WHAT MOVES ON ITS OWN. **THE RACK HAD NO SUCH LINE**, and that is the whole of what
 		// Reported: an OWLTT analyser that animated only while the mouse was over it — visage

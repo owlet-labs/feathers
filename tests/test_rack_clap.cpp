@@ -64,6 +64,7 @@
 #include "rack/rack_bridge.h"
 #include "rack/rack_clap.h"
 #include "mod/lfo/lfo_types.h"
+#include "mod/macros8/macros8_types.h"
 #include "rack/rack_device.h"
 #include "rack/rack_engine.h"
 #include "rack/rack_gui.h"
@@ -1969,59 +1970,6 @@ TEST_CASE("the editor is laid out with real bounds once the window has a size") 
 		REQUIRE(knob != nullptr);
 		REQUIRE(knob->width() > 0);
 	}
-	gui->destroy(v.plugin);
-}
-
-TEST_CASE("the Chain plugin's own macro row shows a renamed macro's whole name on hover") {
-	if (!rack::RackGui::isAvailable()) {
-		return;
-	}
-	Venue v;
-	const auto* gui = static_cast<const clap_plugin_gui*>(v.plugin->get_extension(v.plugin, CLAP_EXT_GUI));
-#if defined(__APPLE__)
-	const char* api = CLAP_WINDOW_API_COCOA;
-#elif defined(_WIN32)
-	const char* api = CLAP_WINDOW_API_WIN32;
-#else
-	const char* api = CLAP_WINDOW_API_X11;
-#endif
-	REQUIRE(gui->create(v.plugin, api, false));
-	REQUIRE(hostSetSize(gui, v.plugin, rack::RackEditor::kWidth, rack::RackEditor::kHeight));
-	const auto* ext = static_cast<const clap_plugin_feathers_rack_test*>(
-	    v.plugin->get_extension(v.plugin, CLAP_EXT_FEATHERS_RACK_TEST));
-	REQUIRE(ext != nullptr);
-	rack::RackEditor* editor = static_cast<rack::RackEditor*>(ext->editor(v.plugin));
-	REQUIRE(editor != nullptr);
-	REQUIRE_FALSE(editor->macrosForTest().empty());
-
-	const std::string longName = "Humanize Amount Over Tim";
-	ui::MacroSlot& macro = *editor->macrosForTest().front();
-	macro.naming().rename(longName);
-	macro.refresh();
-	ui::Knob& knob = macro.knob();
-	REQUIRE(knob.isVisible());
-	// THE VALUE the hover composes, and the HOST it goes to: the editor is the tooltip host, so the layer exists in the plugin.
-	CHECK(ui::hoverText(knob, { knob.width() * 0.5f, knob.height() * 0.5f }).rfind(longName, 0) == 0);
-	visage::Frame* hostFrame = nullptr;
-	REQUIRE(ui::tooltipHostOf(knob, &hostFrame) == editor);
-	// AND THE ROAD: a real hover rests, then the editor's own tick shows the layer.
-	ui::TooltipLayer& layer = editor->tooltipLayer();
-	double now = 10'000.0;
-	layer.setClock([&now] { return now; });
-	layer.clear();
-	visage::MouseEvent e;
-	e.position = { knob.width() * 0.5f, knob.height() * 0.5f };
-	e.event_frame = &knob;
-	e.button_id = visage::kMouseButtonNone;
-	e.button_state = visage::kMouseButtonNone;
-	e.is_down = false;
-	knob.processMouseEnter(e);
-	now += ui::TooltipLayer::kDelayMs + 1.0;
-	(void)editor->tickTooltips();
-	REQUIRE(layer.shown());
-	CAPTURE(layer.text());
-	CHECK(layer.text().rfind(longName, 0) == 0);
-	knob.processMouseExit(e);
 	gui->destroy(v.plugin);
 }
 
@@ -8195,3 +8143,182 @@ TEST_CASE("a plugin window opened from a rack's panel loses its menu with the pa
 	feathers::hosting::setHostingEnabled(false);
 }
 #endif
+//------------------------------------------------------------------------------------------------//
+// STAGE B IN THE STANDALONE PLUGINS: THE CHAIN AND THE NOTE RACK START WITH A LANE HOLDING THE BOUND MACROS 8  //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+/// THE LANE'S MACROS 8 in a saved state: its id and whether it is bound, read from the state the plugin writes (the lane document rides the patch).
+struct SavedLane {
+	bool present = false;
+	bool macrosInLane = false;
+	size_t devices = 0;
+	DeviceInstanceId macros = kNoInstance;
+	bool bound = false;
+	bool isMacros8 = false;
+};
+
+SavedLane savedLaneOf(const std::vector<char>& state) {
+	SavedLane out;
+	rack::RackPatch patch;
+	const std::string whole(state.begin(), state.end());
+	REQUIRE(whole.rfind('}') != std::string::npos);
+	REQUIRE(rack::parseRackText(std::string_view(whole.data(), whole.rfind('}') + 1), &patch)); // the end marker after the document is not part of it
+	out.macrosInLane = patch.macrosInLane;
+	if (patch.lane.empty()) {
+		return out;
+	}
+	rack::RackPatch lane;
+	REQUIRE(rack::parseRackText(std::string_view(reinterpret_cast<const char*>(patch.lane.data()), patch.lane.size()), &lane));
+	out.present = true;
+	out.devices = lane.device.size();
+	if (!lane.device.empty()) {
+		out.macros = lane.device[0].instanceId;
+		out.isMacros8 = device::sameTag(lane.device[0].tag.data(), mod::macros8::kTraits.tag);
+		for (const rack::RackPatch::Value& v : lane.device[0].values) {
+			if (v.key == "bound") {
+				out.bound = (v.kind == rack::RackPatch::Value::Kind::Number && v.number >= 0.5f) || (v.kind == rack::RackPatch::Value::Kind::Label && v.text == "On");
+			}
+		}
+	}
+	return out;
+}
+
+/// A CHAIN PLUGIN holding a Filter whose cutoff is routed from `source` at `amount`; the filter's position and cutoff control.
+struct Routed {
+	DeviceInstanceId filter = kNoInstance;
+	size_t cutoff = 0;
+	backplane::Destination dest {};
+};
+
+} // namespace
+
+TEST_CASE("standalone plugins: the Chain and the Note Rack hold their macros as ids 0-7, by number, and start with one bound Macros 8 in a lane saved with the state") {
+	for (const bool noteRack : { false, true }) {
+		CAPTURE(noteRack);
+		HostLog host;
+		Venue v(host.host(), 512, noteRack);
+		// THE IDS, PINNED BY NUMBER: macro n is parameter id n (a host project automating one keeps working).
+		const std::vector<clap_id> ids = macroIdsOf(v.plugin);
+		for (uint32_t n = 0; n < 8; ++n) {
+			CHECK(ids[n] == n);
+		}
+		const SavedLane lane = savedLaneOf(saveState(v.plugin));
+		CHECK(lane.macrosInLane);
+		CHECK(lane.present);
+		CHECK(lane.devices == 1);
+		CHECK(lane.isMacros8);
+		CHECK(lane.bound);
+	}
+}
+
+TEST_CASE("standalone plugins: macro parameter 3 drives the bound Macros 8's output M3 into a chain control by value, and the lane is ticked") {
+	Venue v;
+	rack::RackBridge& bridge = bridgeOf(v);
+	const clap_plugin_feathers_test_chain* chain = slotChainOf(v.plugin);
+	REQUIRE(chain->add_device(v.plugin, fx::filter::kTraits.tag) == 0u);
+	v.settle();
+	const SavedLane lane = savedLaneOf(saveState(v.plugin));
+	REQUIRE(lane.bound);
+	const DeviceInstanceId filter = bridge.deviceAtPosition(0);
+	const device::Descriptor* desc = bridge.descriptorOf(filter);
+	REQUIRE(desc != nullptr);
+	size_t cutoff = desc->params.size();
+	for (size_t i = 0; i < desc->params.size(); ++i) {
+		if (std::string(desc->params[i].name) == "Filter Cutoff") {
+			cutoff = i;
+		}
+	}
+	REQUIRE(cutoff < desc->params.size());
+	const backplane::Destination dest = backplane::Destination::control(filter, cutoff);
+	bridge.setRouteAmount(backplane::Source::laneOutput(lane.macros, 2), dest, 0.5f);
+	REQUIRE(bridge.routeAmount(backplane::Source::laneOutput(lane.macros, 2), dest) == doctest::Approx(0.5f)); // the plugin's gate admits the lane's source
+	dragMacro(bridge, 2, { 0.8 });
+	v.settle();
+	for (int i = 0; i < 8; ++i) {
+		runBlock(v);
+	}
+	double base = 0.0;
+	double resolved = 0.0;
+	REQUIRE(chain->engine_control(v.plugin, 0, "Filter Cutoff", &base, &resolved));
+	// base + depth · M3 · span, restated from the declaration (the knob's value is 0.8, unipolar).
+	CHECK(resolved == doctest::Approx(base + 0.5 * 0.8 * device::routeSpanOf(desc->params[cutoff])).epsilon(1e-5));
+	CHECK(resolved != doctest::Approx(base));
+}
+
+TEST_CASE("standalone plugins: a state saved before the macros moved into the lane loads with its macro, its route's depth and its render as they were") {
+	// THE OLD FORMAT IS THE PATCH WITHOUT A LANE AND WITHOUT `macrosInLane` — the writer has not changed in any other byte — so the old build's state is exactly
+	// `bridge.patch()` written as text (an unmarked stream: legacy states carry no end marker), with the built-in macro 1 routed into the filter's cutoff at 0.5.
+	std::vector<char> old;
+	double oldResolved = 0.0;
+	double oldBase = 0.0;
+	{
+		Venue a;
+		rack::RackBridge& bridge = bridgeOf(a);
+		const clap_plugin_feathers_test_chain* chain = slotChainOf(a.plugin);
+		REQUIRE(chain->add_device(a.plugin, fx::filter::kTraits.tag) == 0u);
+		a.settle();
+		const DeviceInstanceId filter = bridge.deviceAtPosition(0);
+		const device::Descriptor* desc = bridge.descriptorOf(filter);
+		size_t cutoff = desc->params.size();
+		for (size_t i = 0; i < desc->params.size(); ++i) {
+			if (std::string(desc->params[i].name) == "Filter Cutoff") {
+				cutoff = i;
+			}
+		}
+		REQUIRE(cutoff < desc->params.size());
+		bridge.setMacroBipolar(0, true);
+		bridge.setRouteAmount(backplane::Source::core(0), backplane::Destination::control(filter, cutoff), 0.5f);
+		dragMacro(bridge, 0, { 0.7 });
+		a.settle();
+		for (int i = 0; i < 8; ++i) {
+			runBlock(a);
+		}
+		REQUIRE(chain->engine_control(a.plugin, 0, "Filter Cutoff", &oldBase, &oldResolved));
+		rack::RackPatch patch = bridge.patch();
+		REQUIRE_FALSE(patch.macrosInLane);
+		REQUIRE(patch.lane.empty());
+		std::string text;
+		REQUIRE(rack::rackToText(patch, &text, false));
+		old.assign(text.begin(), text.end());
+		// THE OLD RENDER restated: the macro reads 0.7 bipolar (0.4), so resolved = base + 0.5 · 0.4 · span.
+		CHECK(oldResolved == doctest::Approx(oldBase + 0.5 * (2.0 * 0.7 - 1.0) * device::routeSpanOf(desc->params[cutoff])).epsilon(1e-5));
+	}
+	Venue b;
+	REQUIRE(loadRackState(b.plugin, old));
+	b.settle();
+	for (int i = 0; i < 8; ++i) {
+		runBlock(b);
+	}
+	const SavedLane lane = savedLaneOf(saveState(b.plugin));
+	REQUIRE(lane.present);
+	CHECK(lane.devices == 1);
+	CHECK(lane.isMacros8);
+	CHECK(lane.bound);
+	rack::RackBridge& bridge = bridgeOf(b);
+	const DeviceInstanceId filter = bridge.deviceAtPosition(0);
+	const backplane::Destination dest = backplane::Destination::control(filter, [&] {
+		const device::Descriptor* d = bridge.descriptorOf(filter);
+		for (size_t i = 0; i < d->params.size(); ++i) {
+			if (std::string(d->params[i].name) == "Filter Cutoff") {
+				return i;
+			}
+		}
+		return size_t { 0 };
+	}());
+	// THE ROUTE MOVED: gone from the macro, standing from M1 at the same depth, and the macro's value is the parameter's.
+	CHECK(bridge.routeAmount(backplane::Source::core(0), dest) == 0.0f);
+	CHECK(bridge.routeAmount(backplane::Source::laneOutput(lane.macros, 0), dest) == doctest::Approx(0.5f));
+	// THE PARAMETER KEPT ITS VALUE (0.7), which the host reads back, and the render is the old one within 1e-5.
+	const clap_plugin_params* params = static_cast<const clap_plugin_params*>(b.plugin->get_extension(b.plugin, CLAP_EXT_PARAMS));
+	REQUIRE(params != nullptr);
+	double macroValue = 0.0;
+	REQUIRE(params->get_value(b.plugin, 0, &macroValue));
+	CHECK(macroValue == doctest::Approx(0.7).epsilon(1e-6));
+	double base = 0.0;
+	double resolved = 0.0;
+	REQUIRE(slotChainOf(b.plugin)->engine_control(b.plugin, 0, "Filter Cutoff", &base, &resolved));
+	CHECK(base == doctest::Approx(oldBase).epsilon(1e-5));
+	CHECK(resolved == doctest::Approx(oldResolved).epsilon(1e-5));
+}

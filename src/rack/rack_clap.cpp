@@ -809,6 +809,17 @@ public:
 	/// **A LATENCY MAY ONLY CHANGE DURING `activate`; WHILE ACTIVE, THE PLUGIN ASKS FOR A RESTART** (CLAP,
 	/// `ext/latency.h`). AUDIO THREAD, after the block: the engine's compensation has already moved (the
 	/// branches inside stay aligned), and the host is asked ONCE to deactivate and reactivate, where
+	/// A LEAF DEVICE'S REQUESTS (`device::LeafServices`), passed to the host at the end of a block: its own beat is run by the host's service visit,
+	/// which a callback asks for. Thread-safe.
+	void passLeafRequests() noexcept {
+		const rack::Converger::LeafRequests r = bridge_.takeLeafRequests();
+		if (r.callback) {
+			_host.requestCallback();
+		}
+		if (r.restart) {
+			_host.requestRestart();
+		}
+	}
 	/// `activate` reports the new number. `request_restart` is `[thread-safe]`.
 	void askRestartIfLatencyMoved() noexcept {
 		if (!restartAsked_ && engine_.latencySamples(engine_.sampleRate()) != reportedLatency_) {
@@ -1105,6 +1116,7 @@ public:
 			bridge_.publish(engine_);
 		}
 		askRestartIfLatencyMoved();
+		passLeafRequests();
 		if (!drum_) { // a drum plays its notes and passes none on
 			emitNotes(process->out_events);
 		}

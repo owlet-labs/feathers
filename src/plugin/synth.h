@@ -730,6 +730,8 @@ public:
 	/// WHAT THE CHAINS IN THE LANE DROPPED AT THEIR SERVICE since last taken — the plugin entry hands these
 	/// to the bridge's refusal road after each `provisionDevices`, so the editor's tray says them.
 	[[nodiscard]] rack::RouteRefusals takeOuterDrops() noexcept;
+	/// What a leaf device asked of the host since last taken (a callback, a restart). Thread-safe: the end of a block takes it.
+	[[nodiscard]] rack::Converger::LeafRequests takeLeafRequests() noexcept { return lane_.takeLeafRequests(); }
 	/// THE BODIES A DEVICE REFUSED at provisioning (backlog TM), for the plugin to say in its report and log.
 	[[nodiscard]] std::vector<rack::Converger::BodyRefusal> takeBodyRefusals() noexcept;
 

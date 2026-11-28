@@ -21,6 +21,9 @@
 #include "device/registry.h"
 #include "hosting/hosted_plugin.h"
 
+#include "fx/plugin/plugin_body.h"
+
+#include <array>
 #include <string_view>
 
 // PLUGIN — A THIRD-PARTY PLUGIN HOSTED AS A RACK DEVICE (first milestone). It loads the plugin file named by the
@@ -47,6 +50,56 @@ inline constexpr const char* kPathVariable = "FEATHERS_GUEST_PATH";
 /// THE FORMAT A BODY NAMES FOR A CLAP PLUGIN.
 inline constexpr const char* kFormatClap = "clap";
 
+
+// THE BANK: `kBankSize` (16) controls the user binds to the plugin's own parameters, plus one control, `bound`, that says how many are bound.
+// Control `k` of the bank is parameter `1 + k` of this device (`kFirstBank`). Each is 0..1 and drives its bound parameter linearly over the
+// parameter's own range (a stepped parameter rounds). WHICH PARAMETER A CONTROL DRIVES is not in the row: it is the device's body, so the
+// row holds only what each control is set to. `bound` is a MIRROR of the body's binding count (written by the device's `service` beat, never by a hand),
+// hidden everywhere; a bank control past it is hidden too, because a control bound to nothing changes no sound (the honesty rule).
+
+inline constexpr size_t kBoundControl = 0;
+inline constexpr size_t kFirstBank = 1;
+
+namespace detail {
+inline constexpr const char* kKeys[] = { "bound", "a01", "a02", "a03", "a04", "a05", "a06", "a07", "a08",
+	                                     "a09", "a10", "a11", "a12", "a13", "a14", "a15", "a16" };
+inline constexpr const char* kNames[] = { "Plugin Bound", "Plugin A01", "Plugin A02", "Plugin A03", "Plugin A04",
+	                                      "Plugin A05", "Plugin A06", "Plugin A07", "Plugin A08", "Plugin A09",
+	                                      "Plugin A10", "Plugin A11", "Plugin A12", "Plugin A13", "Plugin A14",
+	                                      "Plugin A15", "Plugin A16" };
+inline constexpr const char* kShortNames[] = { nullptr, "A01", "A02", "A03", "A04", "A05", "A06", "A07", "A08",
+	                                           "A09", "A10", "A11", "A12", "A13", "A14", "A15", "A16" };
+
+constexpr std::array<device::ParamDesc, kBankSize + 1> makeParams() {
+	std::array<device::ParamDesc, kBankSize + 1> p {};
+	// BOUND: a stepped count, not modulatable, no host slot, and hidden by a gate that is never open (a control whose gate is itself, with an empty mask).
+	p[0] = device::ParamDesc { .key = kKeys[0], .name = kNames[0], .min = 0.0, .max = static_cast<double>(kBankSize), .def = 0.0,
+		                       .stepped = true, .unit = device::Unit::Number, .names = {}, .modulatable = false,
+		                       .tooltip = "How many of the controls are bound to a parameter of the plugin (kept by the device)",
+		                       .gateControl = 0, .gateMask = 0, .hostSlot = false };
+	for (size_t k = 0; k < kBankSize; ++k) {
+		// RELEVANT WHILE `bound` > k: bits k+1 .. 16 of the gate's value mask.
+		const uint32_t mask = static_cast<uint32_t>(((uint64_t { 1 } << (kBankSize + 1)) - 1) & ~((uint64_t { 1 } << (k + 1)) - 1));
+		p[k + 1] = device::ParamDesc { .key = kKeys[k + 1], .name = kNames[k + 1], .min = 0.0, .max = 1.0, .def = 0.0,
+			                           .stepped = false, .unit = device::Unit::Number, .names = {}, .modulatable = true,
+			                           .tooltip = "A parameter of the hosted plugin, bound by touching it in the plugin's own window",
+			                           .gateControl = 0, .gateMask = mask, .shortName = kShortNames[k + 1] };
+	}
+	return p;
+}
+
+constexpr std::array<uint8_t, kBankSize> makeFace() {
+	std::array<uint8_t, kBankSize> f {};
+	for (size_t k = 0; k < kBankSize; ++k) {
+		f[k] = static_cast<uint8_t>(k + 1);
+	}
+	return f;
+}
+} // namespace detail
+
+inline constexpr std::array<device::ParamDesc, kBankSize + 1> kParamDescs = detail::makeParams();
+inline constexpr std::array<uint8_t, kBankSize> kFaceOrder = detail::makeFace();
+
 inline constexpr const char* kTags[] = { "utility", "fx" };
 
 inline constexpr device::Traits kTraits {
@@ -55,6 +108,7 @@ inline constexpr device::Traits kTraits {
 	.hasCard = false,
 	.hasExpanded = false,
 	.perVoiceControl = -1,
+	.faceOrder = kFaceOrder,
 	.tags = kTags,
 };
 
@@ -69,17 +123,28 @@ struct Status {
 	bool missing = false;
 	/// The plugin loaded but refused the state its body carries.
 	bool stateRefused = false;
+	/// How many bank controls are bound.
+	size_t boundCount = 0;
 	/// Why not, when it is not: empty while active.
 	std::string_view error;
 };
 [[nodiscard]] Status statusForTest(const void* storage);
+
+/// **TOUCH-TO-ASSIGN, THE SEAM A CARD OR A WINDOW CALLS** (message thread, on the instance's storage as the host files it): arm bank control `bankControl`
+/// (0..15, at most the next free one) so the NEXT parameter the plugin reports a gesture or a value for is bound to it; -1 disarms.
+/// A parameter already bound is never re-bound by a touch. Whatever the plugin did before arming is not a touch.
+void setArmed(void* storage, int bankControl);
+/// THE ARMED CONTROL, or -1.
+[[nodiscard]] int armedControl(const void* storage);
+/// THE BINDING OF BANK CONTROL `bankControl` (its parameter id, name and range), false when unbound.
+[[nodiscard]] bool bindingOf(const void* storage, size_t bankControl, Binding* out);
 
 /// TEST ONLY — the loaded plugin (null when there is none), for a test that knows its format and reads a probe's counts.
 [[nodiscard]] const hosting::HostedPlugin* hostedForTest(const void* storage);
 
 inline constexpr device::Descriptor kDescriptor {
 	.traits = kTraits,
-	.params = {},
+	.params = kParamDescs,
 	.outputs = {},
 	.audio = &kAudioOps,
 	// THE BODY: which plugin, where from, and what it saved (plugin_body.h).

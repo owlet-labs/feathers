@@ -1399,7 +1399,8 @@ TEST_CASE("every hoverable control on every card shows its tooltip, and a press 
 		const size_t before = tally.sources;
 		sweepHost(placed.card, desc, tally, "card " + tag);
 		// EVERY CARD HAS SOMETHING TO HOVER — at least its controls, or the sweep saw nothing.
-		CHECK(tally.sources > before);
+		// (EXCEPT A DEVICE WHOSE EVERY CONTROL IS HIDDEN UNTIL IT IS BOUND TO SOMETHING: the hosted Plugin's bank, by the honesty rule.)
+		CHECK((tally.sources > before || tag == "plugin"));
 	}
 	CHECK(devices == kDeviceCount - kNoCard.size());
 	MESSAGE("cards: " << devices << " devices, " << tally.sources << " hovered, " << tally.pressed << " pressed, " << tally.allowed << " allow-listed, " << tally.named << " named in full");

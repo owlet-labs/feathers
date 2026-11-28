@@ -1603,6 +1603,17 @@ protected:
 	/// **WHILE ACTIVE A LATENCY MAY NOT CHANGE, SO THE HOST IS ASKED TO RESTART** (CLAP, `ext/latency.h`).
 	/// AUDIO THREAD, after the render, once per activation; `activate` reports the new number. A patch
 	/// loaded with a latent device costs one restart here, because the lane adopts its devices at the first
+	/// A LEAF DEVICE'S REQUESTS (`device::LeafServices`), passed to the host at the end of a block: its own beat is run by the host's service visit,
+	/// which a callback asks for. Thread-safe.
+	void passLeafRequests() noexcept {
+		const rack::Converger::LeafRequests r = synth_.takeLeafRequests();
+		if (r.callback) {
+			_host.requestCallback();
+		}
+		if (r.restart) {
+			_host.requestRestart();
+		}
+	}
 	/// block rather than at `activate` (assumption L5).
 	void askRestartIfLatencyMoved() noexcept {
 		if (!restartAsked_ && synth_.latencySamples() != reportedLatency_) {
@@ -1852,6 +1863,7 @@ protected:
 			bridge_.publishMasterMeter(masterMeterReadingsOf(synth_.masterMeter())); // backlog DN
 			}
 		askRestartIfLatencyMoved(); // what the lane RAN this block, against what the host was told (backlog JM)
+		passLeafRequests();
 		sendNoteEnds(process->out_events, frames);
 
 		// SLEEP is a promise that no further audio arrives without new events. It holds exactly when

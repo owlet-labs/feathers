@@ -55,6 +55,34 @@ public:
 	[[nodiscard]] virtual bool saveState(std::vector<uint8_t>& out) = 0;
 	[[nodiscard]] virtual bool loadState(const uint8_t* data, size_t bytes) = 0;
 
+	/// A PARAMETER THE PLUGIN DECLARES, in its own units. MESSAGE THREAD for `paramInfo` and `paramValue`.
+	struct ParamInfo {
+		uint32_t id = 0;
+		std::string name;
+		double min = 0.0;
+		double max = 1.0;
+		double def = 0.0;
+		bool stepped = false;
+	};
+	/// THE DECLARATION OF PARAMETER `id`, false for an id the plugin does not have.
+	[[nodiscard]] virtual bool paramInfo(uint32_t id, ParamInfo* out) = 0;
+	/// ITS CURRENT VALUE, in its own units.
+	[[nodiscard]] virtual bool paramValue(uint32_t id, double* out) = 0;
+
+	/// SET PARAMETER `id` TO `value` (its own units) at the start of the next `processStereo`. AUDIO THREAD, no allocation: a fixed number
+	/// of values wait (a second value for the same id replaces the first; one past the capacity is dropped).
+	virtual void queueParamValue(uint32_t id, double value) = 0;
+
+	/// WHAT THE PLUGIN ITSELF DID TO ITS PARAMETERS during the last `processStereo`: a value it moved (its own GUI's knob) or a gesture it began or ended.
+	struct GuestEvent {
+		enum class Kind : uint8_t { Value, GestureBegin, GestureEnd };
+		Kind kind = Kind::Value;
+		uint32_t id = 0;
+		double value = 0.0;
+	};
+	/// MOVE THOSE EVENTS OUT, up to `capacity`, returning how many. AUDIO THREAD, right after `processStereo`; no allocation.
+	[[nodiscard]] virtual size_t takeEvents(GuestEvent* out, size_t capacity) = 0;
+
 	/// ONE STEREO BLOCK, IN PLACE. True: `left` and `right` now hold the plugin's output. False: the plugin did not
 	/// produce output and BOTH BUFFERS ARE EXACTLY AS THEY ARRIVED, so a caller that ignores the answer passes the
 	/// signal dry. No allocation.

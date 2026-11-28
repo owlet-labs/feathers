@@ -27,6 +27,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -147,6 +148,16 @@ public:
 	/// that is going. Called by the host's bridge FIRST in its destructor: the gates point into its record, and the
 	/// containers live in an engine that outlives it (`rack_device.cpp`'s `State` frees the bridge before the engine).
 	void unhookOuterGates() noexcept;
+	/// **WHAT A LEAF DEVICE ASKED OF ITS HOST SINCE LAST TAKEN** (`device::LeafServices::requestCallback` / `requestRestart`). Thread-safe,
+	/// so the audio thread's end of a block can take it and pass it to the DAW (`request_callback` / `request_restart`); the host's own
+	/// beat runs `AudioOps::service` for every leaf from `serviceContainers`.
+	struct LeafRequests {
+		bool callback = false;
+		bool restart = false;
+	};
+	[[nodiscard]] LeafRequests takeLeafRequests() noexcept {
+		return { leafCallback_.exchange(false, std::memory_order_acq_rel), leafRestart_.exchange(false, std::memory_order_acq_rel) };
+	}
 	/// **AND EVERY CONTAINER THIS CONVERGER LINKED TO A SLOT POOL, UNLINKED** (rack-teardown-uaf) — handed an empty
 	/// `HostSlotLink`, which each level passes down to its own containers (`RackBridge::setHostSlots`). A link points at
 	/// the pool's OWNER (`SlotOwner`), held by the outermost bridge, and the containers live in an engine that outlives
@@ -348,6 +359,19 @@ private:
 	}
 	/// See `takeBodyRefusals`.
 	std::vector<BodyRefusal> bodyRefusals_;
+	/// WHAT A LEAF'S SERVICES POINT AT: this converger and the device's id, so a request reaches this host and an own-field write goes through
+	/// the host's gate for that id. One per id, kept until shutdown.
+	struct LeafContext {
+		Converger* conv = nullptr;
+		DeviceInstanceId id = kNoInstance;
+	};
+	std::map<DeviceInstanceId, std::unique_ptr<LeafContext>> leafContexts_;
+	std::atomic<bool> leafCallback_ { false };
+	std::atomic<bool> leafRestart_ { false };
+	/// Hand `storage` (a leaf of kind `desc`, instance `self`) its services, or take them back (`give` false).
+	void handLeafServices(const device::Descriptor* desc, void* storage, DeviceInstanceId self, bool give);
+	/// EVERY LIVE LEAF'S OWN BEAT (`AudioOps::service`), message thread.
+	void serviceLeaves(const ChainState& want);
 	/// See `takeOuterDrops`.
 	RouteRefusals outerDrops_ {};
 	/// THE AUDIO THREAD'S RECORD of what each engine slot runs — the engine's pool, kept beside it.

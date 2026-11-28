@@ -495,6 +495,28 @@ inline constexpr int kMaxScratchFrames = 65536;
 	return maxFrames < 1 ? 1 : (maxFrames > kMaxScratchFrames ? kMaxScratchFrames : maxFrames);
 }
 
+/// **WHAT A HOST OFFERS A LEAF DEVICE ABOUT ITSELF** — the smallest table a device needs to write its own control, tell the host
+/// its patch changed, ask for a visit, and ask for a restart. It is the leaf's counterpart of `OuterGate` (a container's gate to its
+/// holder) and is shaped as a host-services table passed at init: a struct of plain function pointers over one `void*`, every
+/// entry optional (null where a host has no such road), no allocation and no exception across it.
+///
+/// WHICH THREAD EACH ENTRY MAY BE CALLED ON IS PART OF ITS CONTRACT: `setOwnField` and `markDirty` are MESSAGE THREAD (the device's
+/// `service` beat or a hand's edit); `requestCallback` and `requestRestart` are THREAD-SAFE (the audio thread may call them), and
+/// each is only a request: the host answers `requestCallback` with one `AudioOps::service` call on the message thread soon, and
+/// `requestRestart` by deactivating and re-activating (which re-prepares every device).
+struct LeafServices {
+	void* host = nullptr;
+	DeviceInstanceId self = kNoInstance;
+	/// WRITE THIS DEVICE'S OWN CONTROL `control` (the host's own field write: no undo step, and no write for a value already stored).
+	void (*setOwnField)(void* host, DeviceInstanceId self, size_t control, float value) = nullptr;
+	/// THE PATCH CHANGED IN A WAY ITS ROW CANNOT SHOW (a body edited): tell the DAW.
+	void (*markDirty)(void* host, DeviceInstanceId self) = nullptr;
+	/// ASK FOR ONE `AudioOps::service` CALL ON THE MESSAGE THREAD.
+	void (*requestCallback)(void* host, DeviceInstanceId self) = nullptr;
+	/// ASK THE HOST TO DEACTIVATE AND RE-ACTIVATE (a latency or a port layout that moved).
+	void (*requestRestart)(void* host, DeviceInstanceId self) = nullptr;
+};
+
 struct AudioOps {
 	size_t stateBytes;
 	size_t stateAlign;
@@ -718,6 +740,18 @@ struct AudioOps {
 	/// the bus instance). Never called while the device runs on the bus. AUDIO THREAD, allocation-free. NULL IS THE
 	/// DECLARATION that the voices share nothing. APPENDED.
 	void (*beginSharedBlock)(void* storage, const float* fields, size_t fieldsPresent, int frames) = nullptr;
+	/// **THE HOST'S SERVICES, HANDED ONCE** (`LeafServices`), on the message thread, after `construct` and before `prepare` and any body load;
+	/// and again, empty, when the host lets go of the device. NULL IS THE DECLARATION that a device has no use for them. APPENDED.
+	void (*setHost)(void* storage, const LeafServices& services) = nullptr;
+	/// **THE DEVICE'S OWN MESSAGE-THREAD BEAT**, called on the host's service visit (an editor's tick, a host callback, a save) for
+	/// every live instance: where it drains what its audio thread queued, writes its own controls (`LeafServices::setOwnField`, which it
+	/// may not do inside `construct`/`prepare`/a body load) and marks the patch. Never on the audio thread. APPENDED.
+	void (*service)(void* storage) = nullptr;
+	/// **THE BASE ROW, SEPARATELY FROM THE RESOLVED ONE**: `base` is the device's own stored values (`n` of them, absent ones not
+	/// present), before any modulation reaches them. Called by the engine on the audio thread just before `setFields`, in the same
+	/// pieces, from the same drain-consistent row (`setFields` still carries base plus modulation). For a device that must tell what
+	/// the hand set from what a route added. The pointer is valid for that call only. NULL for every device that reads only the resolved row. APPENDED.
+	void (*setBase)(void* storage, const float* base, size_t n) = nullptr;
 };
 
 /// WHAT A HOST TELLS A MODULATOR AT THE MOMENT IT ADVANCES IT.

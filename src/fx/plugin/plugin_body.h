@@ -21,14 +21,16 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 // THE HOSTED PLUGIN DEVICE'S SAVED BODY: which plugin it hosts and what that plugin saved, as bytes the device alone reads.
 //
-//     u8   version (1)
+//     u8   version (2)
 //     u32  format length, then the format ("clap")
 //     u32  plugin id length, then the id
-//     u32  path length, then the path the plugin was opened from
+//     u32  path length, then the path the plugin was opened from (display only: never opened)
+//     u32  binding count (0..16), then per binding: u32 parameter id, u32 name length + name, f64 min, f64 max, u8 stepped
 //     u32  blob length, then the plugin's own state (opaque to us)
 //
 // Little-endian lengths. `parseBody` is all-or-nothing and bounded by the bytes it is given: a length that runs past the end, a
@@ -37,16 +39,32 @@
 
 namespace feathers::fx::plugin {
 
-inline constexpr uint8_t kBodyVersion = 1;
+inline constexpr uint8_t kBodyVersion = 2;
 /// THE LARGEST BODY THE DEVICE WILL WRITE OR TAKE: a plugin's state blob is bounded here, and a bigger one is refused and never truncated.
 inline constexpr size_t kMaxBodyBytes = size_t { 32 } << 20;
-/// A STRING FIELD (format, id, path) BEYOND THIS IS NOT A PLUGIN'S NAME.
+/// A STRING FIELD (format, id, path, a parameter's name) BEYOND THIS IS NOT A PLUGIN'S NAME.
 inline constexpr size_t kMaxNameBytes = 4096;
+/// HOW MANY OF THE PLUGIN'S PARAMETERS THE DEVICE'S CONTROLS CAN BE BOUND TO.
+inline constexpr size_t kBankSize = 16;
+
+/// ONE BOUND PARAMETER, as the body carries it: the plugin's own id and the declaration it had when it was bound (its name, range and
+/// whether it is stepped), so a card can name the control and the mapping is known even while the plugin is missing.
+struct Binding {
+	uint32_t id = 0;
+	std::string name;
+	double min = 0.0;
+	double max = 1.0;
+	bool stepped = false;
+
+	friend bool operator==(const Binding&, const Binding&) = default;
+};
 
 struct Body {
 	std::string format;
 	std::string id;
 	std::string path;
+	/// THE BOUND CONTROLS, control 0 first: control `k` of the bank drives the plugin's parameter `bindings[k].id`. A prefix: unbound controls are absent.
+	std::vector<Binding> bindings;
 	std::vector<uint8_t> blob;
 };
 
@@ -56,9 +74,19 @@ inline void putU32(std::vector<uint8_t>& out, uint32_t v) {
 		out.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFFu));
 	}
 }
+inline void putU64(std::vector<uint8_t>& out, uint64_t v) {
+	for (int i = 0; i < 8; ++i) {
+		out.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFFu));
+	}
+}
 inline void putBytes(std::vector<uint8_t>& out, const uint8_t* p, size_t n) {
 	putU32(out, static_cast<uint32_t>(n));
 	out.insert(out.end(), p, p + n);
+}
+inline void putDouble(std::vector<uint8_t>& out, double d) {
+	uint64_t bits = 0;
+	std::memcpy(&bits, &d, sizeof(bits));
+	putU64(out, bits);
 }
 } // namespace detail
 
@@ -66,13 +94,24 @@ inline void putBytes(std::vector<uint8_t>& out, const uint8_t* p, size_t n) {
 [[nodiscard]] inline bool encodeBody(const Body& b, std::vector<uint8_t>* out) {
 	out->clear();
 	if (b.format.size() > kMaxNameBytes || b.id.size() > kMaxNameBytes || b.path.size() > kMaxNameBytes
-	    || b.blob.size() > kMaxBodyBytes) {
+	    || b.blob.size() > kMaxBodyBytes || b.bindings.size() > kBankSize) {
 		return false;
 	}
 	out->push_back(kBodyVersion);
 	detail::putBytes(*out, reinterpret_cast<const uint8_t*>(b.format.data()), b.format.size());
 	detail::putBytes(*out, reinterpret_cast<const uint8_t*>(b.id.data()), b.id.size());
 	detail::putBytes(*out, reinterpret_cast<const uint8_t*>(b.path.data()), b.path.size());
+	detail::putU32(*out, static_cast<uint32_t>(b.bindings.size()));
+	for (const Binding& g : b.bindings) {
+		if (g.name.size() > kMaxNameBytes) {
+			return false;
+		}
+		detail::putU32(*out, g.id);
+		detail::putBytes(*out, reinterpret_cast<const uint8_t*>(g.name.data()), g.name.size());
+		detail::putDouble(*out, g.min);
+		detail::putDouble(*out, g.max);
+		out->push_back(g.stepped ? 1 : 0);
+	}
 	detail::putBytes(*out, b.blob.data(), b.blob.size());
 	return out->size() <= kMaxBodyBytes;
 }
@@ -83,16 +122,20 @@ inline void putBytes(std::vector<uint8_t>& out, const uint8_t* p, size_t n) {
 		return false;
 	}
 	size_t at = 1;
-	const auto take = [&](size_t limit, const uint8_t** p, size_t* n) {
+	const auto u32 = [&](uint32_t* v) {
 		if (bytes - at < 4) {
 			return false;
 		}
-		uint32_t len = 0;
+		*v = 0;
 		for (int i = 0; i < 4; ++i) {
-			len |= static_cast<uint32_t>(data[at + static_cast<size_t>(i)]) << (8 * i);
+			*v |= static_cast<uint32_t>(data[at + static_cast<size_t>(i)]) << (8 * i);
 		}
 		at += 4;
-		if (len > limit || len > bytes - at) {
+		return true;
+	};
+	const auto span = [&](size_t limit, const uint8_t** p, size_t* n) {
+		uint32_t len = 0;
+		if (!u32(&len) || len > limit || len > bytes - at) {
 			return false;
 		}
 		*p = data + at;
@@ -100,20 +143,57 @@ inline void putBytes(std::vector<uint8_t>& out, const uint8_t* p, size_t n) {
 		at += len;
 		return true;
 	};
-	const uint8_t* p[4] = {};
-	size_t n[4] = {};
-	for (int i = 0; i < 4; ++i) {
-		if (!take(i < 3 ? kMaxNameBytes : kMaxBodyBytes, &p[i], &n[i])) {
+	const auto f64 = [&](double* d) {
+		if (bytes - at < 8) {
 			return false;
 		}
+		uint64_t bits = 0;
+		for (int i = 0; i < 8; ++i) {
+			bits |= static_cast<uint64_t>(data[at + static_cast<size_t>(i)]) << (8 * i);
+		}
+		at += 8;
+		std::memcpy(d, &bits, sizeof(*d));
+		return true;
+	};
+	Body b;
+	const uint8_t* p = nullptr;
+	size_t n = 0;
+	if (!span(kMaxNameBytes, &p, &n)) {
+		return false;
 	}
+	b.format.assign(reinterpret_cast<const char*>(p), n);
+	if (!span(kMaxNameBytes, &p, &n)) {
+		return false;
+	}
+	b.id.assign(reinterpret_cast<const char*>(p), n);
+	if (!span(kMaxNameBytes, &p, &n)) {
+		return false;
+	}
+	b.path.assign(reinterpret_cast<const char*>(p), n);
+	uint32_t count = 0;
+	if (!u32(&count) || count > kBankSize) {
+		return false;
+	}
+	for (uint32_t i = 0; i < count; ++i) {
+		Binding g;
+		if (!u32(&g.id) || !span(kMaxNameBytes, &p, &n)) {
+			return false;
+		}
+		g.name.assign(reinterpret_cast<const char*>(p), n);
+		if (!f64(&g.min) || !f64(&g.max) || bytes - at < 1) {
+			return false;
+		}
+		g.stepped = data[at++] != 0;
+		b.bindings.push_back(std::move(g));
+	}
+	if (!span(kMaxBodyBytes, &p, &n)) {
+		return false;
+	}
+	b.blob.assign(p, p + n);
 	if (at != bytes) {
 		return false;
 	}
-	out->format.assign(reinterpret_cast<const char*>(p[0]), n[0]);
-	out->id.assign(reinterpret_cast<const char*>(p[1]), n[1]);
-	out->path.assign(reinterpret_cast<const char*>(p[2]), n[2]);
-	out->blob.assign(p[3], p[3] + n[3]);
+	*out = std::move(b);
 	return true;
 }
 

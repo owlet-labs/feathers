@@ -25,12 +25,42 @@ namespace {
 
 ClapGuest* guestOf(const clap_host* host) { return static_cast<ClapGuest*>(host->host_data); }
 
-// NO EVENTS IN, NONE OUT: an empty input list, and an output list that takes nothing.
-uint32_t noEventsSize(const clap_input_events*) { return 0; }
-const clap_event_header* noEventAt(const clap_input_events*, uint32_t) { return nullptr; }
-bool refuseEvent(const clap_output_events*, const clap_event_header*) { return false; }
-
 } // namespace
+
+// THE EVENT LISTS THE PLUGIN IS HANDED: the parameter values waiting (`queueParamValue`), and a recorder for what it does to its own parameters.
+struct ClapEventLists {
+	static uint32_t inSize(const clap_input_events* l) { return static_cast<uint32_t>(static_cast<const ClapGuest*>(l->ctx)->inCount_); }
+	static const clap_event_header* inAt(const clap_input_events* l, uint32_t i) {
+		const auto* g = static_cast<const ClapGuest*>(l->ctx);
+		return i < g->inCount_ ? &g->inEvents_[i].header : nullptr;
+	}
+	static bool outPush(const clap_output_events* l, const clap_event_header* h) {
+		auto* g = static_cast<ClapGuest*>(l->ctx);
+		if (h == nullptr) {
+			return false;
+		}
+		if (h->space_id != CLAP_CORE_EVENT_SPACE_ID || g->outCount_ >= g->outEvents_.size()) {
+			return true; // not ours to record, or no room: taken and let go
+		}
+		ClapGuest::GuestEvent e;
+		if (h->type == CLAP_EVENT_PARAM_VALUE) {
+			const auto* v = reinterpret_cast<const clap_event_param_value*>(h);
+			e.kind = ClapGuest::GuestEvent::Kind::Value;
+			e.id = v->param_id;
+			e.value = v->value;
+		}
+		else if (h->type == CLAP_EVENT_PARAM_GESTURE_BEGIN || h->type == CLAP_EVENT_PARAM_GESTURE_END) {
+			const auto* v = reinterpret_cast<const clap_event_param_gesture*>(h);
+			e.kind = h->type == CLAP_EVENT_PARAM_GESTURE_BEGIN ? ClapGuest::GuestEvent::Kind::GestureBegin : ClapGuest::GuestEvent::Kind::GestureEnd;
+			e.id = v->param_id;
+		}
+		else {
+			return true; // an event we do not record is taken and let go
+		}
+		g->outEvents_[g->outCount_++] = e;
+		return true;
+	}
+};
 
 std::unique_ptr<ClapGuest> ClapGuest::open(const std::string& path, const std::string& pluginId, std::string& error) {
 	std::unique_ptr<ClapGuest> g(new ClapGuest());
@@ -143,8 +173,9 @@ bool ClapGuest::processStereo(float* left, float* right, int frames) {
 	clap_audio_buffer out {};
 	out.data32 = outCh;
 	out.channel_count = 2;
-	const clap_input_events inEvents { nullptr, noEventsSize, noEventAt };
-	const clap_output_events outEvents { nullptr, refuseEvent };
+	const clap_input_events inEvents { this, ClapEventLists::inSize, ClapEventLists::inAt };
+	const clap_output_events outEvents { this, ClapEventLists::outPush };
+	outCount_ = 0;
 	clap_process p {};
 	p.steady_time = -1;
 	p.frames_count = static_cast<uint32_t>(frames);
@@ -155,7 +186,9 @@ bool ClapGuest::processStereo(float* left, float* right, int frames) {
 	p.audio_outputs_count = 1;
 	p.in_events = &inEvents;
 	p.out_events = &outEvents;
-	if (plugin_->process(plugin_, &p) == CLAP_PROCESS_ERROR) {
+	const clap_process_status status = plugin_->process(plugin_, &p);
+	inCount_ = 0; // the plugin has had them, whatever it answered
+	if (status == CLAP_PROCESS_ERROR) {
 		return false;
 	}
 	// ONLY AN ANSWERED BLOCK REPLACES THE CALLER'S.
@@ -235,6 +268,77 @@ OpenResult openHostedPlugin(const std::string& path, const std::string& pluginId
 	// CLAP IS THE ONLY FORMAT SO FAR. A second one is tried here, by what the file is, and the device never learns which answered.
 	r.plugin = ClapGuest::open(path, pluginId, r.error);
 	return r;
+}
+
+} // namespace feathers::hosting
+
+namespace feathers::hosting {
+
+bool ClapGuest::paramInfo(uint32_t id, ParamInfo* out) {
+	if (plugin_ == nullptr) {
+		return false;
+	}
+	const auto* ext = static_cast<const clap_plugin_params*>(plugin_->get_extension(plugin_, CLAP_EXT_PARAMS));
+	if (ext == nullptr || ext->count == nullptr || ext->get_info == nullptr) {
+		return false;
+	}
+	const uint32_t n = ext->count(plugin_);
+	for (uint32_t i = 0; i < n; ++i) {
+		clap_param_info info {};
+		if (ext->get_info(plugin_, i, &info) && info.id == id) {
+			out->id = id;
+			out->name = info.name;
+			out->min = info.min_value;
+			out->max = info.max_value;
+			out->def = info.default_value;
+			out->stepped = (info.flags & CLAP_PARAM_IS_STEPPED) != 0;
+			return true;
+		}
+	}
+	return false;
+}
+
+bool ClapGuest::paramValue(uint32_t id, double* out) {
+	if (plugin_ == nullptr) {
+		return false;
+	}
+	const auto* ext = static_cast<const clap_plugin_params*>(plugin_->get_extension(plugin_, CLAP_EXT_PARAMS));
+	return ext != nullptr && ext->get_value != nullptr && ext->get_value(plugin_, id, out);
+}
+
+void ClapGuest::queueParamValue(uint32_t id, double value) {
+	for (size_t i = 0; i < inCount_; ++i) {
+		if (inEvents_[i].param_id == id) {
+			inEvents_[i].value = value;
+			return;
+		}
+	}
+	if (inCount_ >= inEvents_.size()) {
+		return;
+	}
+	clap_event_param_value e {};
+	e.header.size = sizeof(e);
+	e.header.time = 0;
+	e.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+	e.header.type = CLAP_EVENT_PARAM_VALUE;
+	e.header.flags = 0;
+	e.param_id = id;
+	e.cookie = nullptr;
+	e.note_id = -1;
+	e.port_index = -1;
+	e.channel = -1;
+	e.key = -1;
+	e.value = value;
+	inEvents_[inCount_++] = e;
+}
+
+size_t ClapGuest::takeEvents(GuestEvent* out, size_t capacity) {
+	const size_t n = outCount_ < capacity ? outCount_ : capacity;
+	for (size_t i = 0; i < n; ++i) {
+		out[i] = outEvents_[i];
+	}
+	outCount_ = 0;
+	return n;
 }
 
 } // namespace feathers::hosting

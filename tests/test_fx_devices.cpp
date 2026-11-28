@@ -49,6 +49,7 @@
 #include "fx/filter/multimode_filter.h"
 #include "fx/shaper/shaper.h"
 #include "fx/sklitter/sklitter.h"
+#include "device/device_groups.h"
 #include "plugin/device_registry.h"
 #include "rack/parallel_rack.h"
 #include "rack/rack_axes.h"
@@ -91,8 +92,8 @@ std::vector<const device::Descriptor*> audioDevices() {
 	std::vector<const device::Descriptor*> out;
 	for (const device::Descriptor& d : kDevices) {
 		// A LISTENER RENDERS NOTHING (`AudioOps::listensOnly`): every claim below would be true of it as of a wire.
-		// A DEVICE WITH NO CONTROLS HAS NO ENABLE TO SWEEP AND ITS SOUND IS ANOTHER PLUGIN'S (the hosted Plugin): `test_clap_guest` holds it, against a probe whose output is declared.
-		if (d.audio != nullptr && !d.audio->listensOnly && !d.params.empty()) {
+		// A DEVICE NO ADD MENU OFFERS HAS NO ENABLE TO SWEEP AND ITS SOUND IS ANOTHER PLUGIN'S (the hosted Plugin): `test_clap_guest` holds it, against a probe whose output is declared.
+		if (d.audio != nullptr && !d.audio->listensOnly && !device::unlistedInAddMenus(d)) {
 			out.push_back(&d);
 		}
 	}

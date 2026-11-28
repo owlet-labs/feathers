@@ -28,12 +28,21 @@ namespace probe = feathers::test::probe;
 
 namespace {
 
+struct Pending {
+	uint16_t type = 0;
+	clap_id id = 0;
+	double value = 0.0;
+};
+
 struct Probe {
 	clap_plugin plugin {};
 	const clap_host* host = nullptr;
 	bool active = false;
 	bool processing = false;
 	double gain = probe::kGainDefault;
+	double mode = probe::kModeDefault;
+	uint32_t pendingCount = 0;
+	Pending pending[8] = {};
 	probe::Report report {};
 };
 
@@ -71,27 +80,41 @@ bool portInfo(const clap_plugin*, uint32_t index, bool isInput, clap_audio_port_
 }
 const clap_plugin_audio_ports kAudioPorts { portCount, portInfo };
 
-// --- params: the gain ---
-uint32_t paramCount(const clap_plugin*) { return 1; }
+// --- params: the gain and a stepped mode ---
+uint32_t paramCount(const clap_plugin*) { return 2; }
 bool paramInfo(const clap_plugin*, uint32_t index, clap_param_info* info) {
-	if (index != 0) {
+	if (index > 1) {
 		return false;
 	}
 	*info = {};
-	info->id = probe::kGainParamId;
-	info->flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_MODULATABLE;
-	std::strncpy(info->name, "Gain", sizeof(info->name) - 1);
-	info->min_value = probe::kGainMin;
-	info->max_value = probe::kGainMax;
-	info->default_value = probe::kGainDefault;
+	if (index == 0) {
+		info->id = probe::kGainParamId;
+		info->flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_MODULATABLE;
+		std::strncpy(info->name, "Gain", sizeof(info->name) - 1);
+		info->min_value = probe::kGainMin;
+		info->max_value = probe::kGainMax;
+		info->default_value = probe::kGainDefault;
+	}
+	else {
+		info->id = probe::kModeParamId;
+		info->flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED;
+		std::strncpy(info->name, "Mode", sizeof(info->name) - 1);
+		info->min_value = probe::kModeMin;
+		info->max_value = probe::kModeMax;
+		info->default_value = probe::kModeDefault;
+	}
 	return true;
 }
 bool paramValue(const clap_plugin* p, clap_id id, double* out) {
-	if (id != probe::kGainParamId) {
-		return false;
+	if (id == probe::kGainParamId) {
+		*out = self(p).gain;
+		return true;
 	}
-	*out = self(p).gain;
-	return true;
+	if (id == probe::kModeParamId) {
+		*out = self(p).mode;
+		return true;
+	}
+	return false;
 }
 bool paramText(const clap_plugin*, clap_id, double value, char* out, uint32_t size) {
 	std::snprintf(out, size, "%.3f", value);
@@ -106,13 +129,52 @@ void takeEvents(Probe& s, const clap_input_events* events) {
 		const clap_event_header* h = events->get(events, i);
 		if (h != nullptr && h->space_id == CLAP_CORE_EVENT_SPACE_ID && h->type == CLAP_EVENT_PARAM_VALUE) {
 			const auto* e = reinterpret_cast<const clap_event_param_value*>(h);
+			if (s.report.eventCount < probe::kMaxLoggedEvents) {
+				s.report.events[s.report.eventCount] = probe::LoggedEvent { h->type, h->time, e->param_id, e->value };
+			}
+			++s.report.eventCount;
+			++s.report.valueEvents;
 			if (e->param_id == probe::kGainParamId) {
 				s.gain = e->value;
+			}
+			else if (e->param_id == probe::kModeParamId) {
+				s.mode = e->value;
 			}
 		}
 	}
 }
-void paramFlush(const clap_plugin* p, const clap_input_events* in, const clap_output_events*) { takeEvents(self(p), in); }
+/// WHAT THE PLUGIN'S "GUI" DID SINCE THE LAST CALL, pushed out at time 0.
+void sendPending(Probe& s, const clap_output_events* out) {
+	if (out == nullptr) {
+		s.pendingCount = 0;
+		return;
+	}
+	for (uint32_t i = 0; i < s.pendingCount; ++i) {
+		const Pending& e = s.pending[i];
+		if (e.type == CLAP_EVENT_PARAM_VALUE) {
+			clap_event_param_value v {};
+			v.header = { static_cast<uint32_t>(sizeof(v)), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
+			v.param_id = e.id;
+			v.note_id = -1;
+			v.port_index = -1;
+			v.channel = -1;
+			v.key = -1;
+			v.value = e.value;
+			out->try_push(out, &v.header);
+		}
+		else {
+			clap_event_param_gesture g {};
+			g.header = { static_cast<uint32_t>(sizeof(g)), 0, CLAP_CORE_EVENT_SPACE_ID, e.type, 0 };
+			g.param_id = e.id;
+			out->try_push(out, &g.header);
+		}
+	}
+	s.pendingCount = 0;
+}
+void paramFlush(const clap_plugin* p, const clap_input_events* in, const clap_output_events* out) {
+	takeEvents(self(p), in);
+	sendPending(self(p), out);
+}
 const clap_plugin_params kParams { paramCount, paramInfo, paramValue, paramText, paramFromText, paramFlush };
 
 // --- state: the counter, behind a magic word, little-endian ---
@@ -151,9 +213,31 @@ bool stateLoad(const clap_plugin* p, const clap_istream* stream) {
 const clap_plugin_state kState { stateSave, stateLoad };
 
 // --- the test extension ---
-void reportOut(const clap_plugin* p, probe::Report* out) { *out = self(p).report; }
+void reportOut(const clap_plugin* p, probe::Report* out) {
+	*out = self(p).report;
+	out->gain = self(p).gain;
+	out->mode = self(p).mode;
+}
+void queuePending(Probe& s, uint16_t type, clap_id id, double value) {
+	if (s.pendingCount < 8) {
+		s.pending[s.pendingCount++] = Pending { type, id, value };
+	}
+}
+void emitValue(const clap_plugin* p, clap_id id, double value) {
+	Probe& s = self(p);
+	if (id == probe::kGainParamId) {
+		s.gain = value;
+	}
+	else if (id == probe::kModeParamId) {
+		s.mode = value;
+	}
+	queuePending(s, CLAP_EVENT_PARAM_VALUE, id, value);
+}
+void emitGesture(const clap_plugin* p, clap_id id, bool begin) {
+	queuePending(self(p), begin ? CLAP_EVENT_PARAM_GESTURE_BEGIN : CLAP_EVENT_PARAM_GESTURE_END, id, 0.0);
+}
 void setCounter(const clap_plugin* p, uint32_t value) { self(p).report.counter = value; }
-const probe::Extension kProbeExt { reportOut, setCounter };
+const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture };
 
 // --- the plugin ---
 bool init(const clap_plugin* p) {
@@ -205,6 +289,7 @@ clap_process_status process(const clap_plugin* p, const clap_process* in) {
 		return CLAP_PROCESS_ERROR;
 	}
 	takeEvents(s, in->in_events);
+	sendPending(s, in->out_events);
 	const float g = static_cast<float>(s.gain);
 	for (uint32_t ch = 0; ch < 2; ++ch) {
 		const float* src = in->audio_inputs[0].data32[ch];

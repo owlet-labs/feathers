@@ -4387,6 +4387,9 @@ bool RackEngine::furnitureTargets(const Slot& slot, const device::Descriptor& d,
 void RackEngine::runDevice(Slot& slot, size_t lane, const device::Descriptor& d, float* left, float* right, int frames) {
 	const backplane::BlockContext& block = blockContext_;
 	const device::AudioOps& ops = *d.audio;
+	if (ops.setBase != nullptr) {
+		ops.setBase(slot.storage.get(), slot.base.data(), slot.base.size());
+	}
 	ops.setFields(slot.storage.get(), fieldsFor(d, slot.resolved), slot.resolved.size());
 	++slot.runs;
 	if (ops.pullHandBlocks != nullptr) {

@@ -43,6 +43,22 @@ inline constexpr double kGainMin = 0.0;
 inline constexpr double kGainMax = 2.0;
 inline constexpr double kGainDefault = 0.5;
 
+
+// THE SECOND PARAMETER: a stepped "Mode", 0..3, default 0, that changes no sound (its state is what a test reads).
+inline constexpr clap_id kModeParamId = 8;
+inline constexpr double kModeMin = 0.0;
+inline constexpr double kModeMax = 3.0;
+inline constexpr double kModeDefault = 0.0;
+
+inline constexpr uint32_t kMaxLoggedEvents = 64;
+
+/// ONE EVENT THE PLUGIN WAS HANDED, as it arrived: its CLAP type, the sample time within the call, the parameter and the value.
+struct LoggedEvent {
+	uint16_t type = 0;
+	uint32_t time = 0;
+	clap_id paramId = 0;
+	double value = 0.0;
+};
 inline constexpr const char* kExtensionId = "feathers.test.probe/1";
 
 inline constexpr uint32_t kMaxLoggedCalls = 256;
@@ -68,6 +84,13 @@ struct Report {
 	uint32_t maxFrames = 0;
 	/// THE PLUGIN'S STATE: a counter the test sets (`Extension::setCounter`), what `state.save` writes and `state.load` restores, with how often each was
 	/// called and on which thread (the last call's).
+	/// EVERY PARAMETER EVENT HANDED TO THE PLUGIN (in `process` or `params.flush`), the first `kMaxLoggedEvents` of them, and how many value events there were in all.
+	uint32_t eventCount = 0;
+	uint32_t valueEvents = 0;
+	LoggedEvent events[kMaxLoggedEvents] = {};
+	/// THE PARAMETERS' CURRENT VALUES, in the plugin's own units.
+	double gain = kGainDefault;
+	double mode = kModeDefault;
 	uint32_t counter = 0;
 	uint32_t stateSaves = 0;
 	uint32_t stateLoads = 0;
@@ -86,6 +109,9 @@ struct Extension {
 	void (*report)(const clap_plugin* plugin, Report* out);
 	/// SET THE COUNTER THE PLUGIN SAVES AS ITS STATE.
 	void (*setCounter)(const clap_plugin* plugin, uint32_t value);
+	/// HAVE THE PLUGIN DO WHAT ITS OWN GUI WOULD: move parameter `id` to `value` (its own units), or begin/end a gesture on it. The events go out in the next `process` (time 0), and a moved value is the plugin's own too.
+	void (*emitValue)(const clap_plugin* plugin, clap_id id, double value);
+	void (*emitGesture)(const clap_plugin* plugin, clap_id id, bool begin);
 };
 
 } // namespace feathers::test::probe

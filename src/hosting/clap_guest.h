@@ -22,6 +22,7 @@
 
 #include <clap/clap.h>
 
+#include <array>
 #include <atomic>
 #include <vector>
 
@@ -58,6 +59,10 @@ public:
 	[[nodiscard]] const std::string& path() const override { return path_; }
 	[[nodiscard]] bool saveState(std::vector<uint8_t>& out) override;
 	[[nodiscard]] bool loadState(const uint8_t* data, size_t bytes) override;
+	[[nodiscard]] bool paramInfo(uint32_t id, ParamInfo* out) override;
+	[[nodiscard]] bool paramValue(uint32_t id, double* out) override;
+	void queueParamValue(uint32_t id, double value) override;
+	[[nodiscard]] size_t takeEvents(GuestEvent* out, size_t capacity) override;
 
 	/// THE PLUGIN ITSELF, for a caller that knows an extension this class does not (a test's probe, a later milestone).
 	[[nodiscard]] const clap_plugin* raw() const noexcept { return plugin_; }
@@ -85,6 +90,13 @@ private:
 	/// THE PLUGIN'S OUTPUT, sized at `activate`: a plugin may not read and write one buffer, and a refused block must leave the caller's untouched.
 	std::vector<float> outL_;
 	std::vector<float> outR_;
+	/// THE PARAMETER VALUES WAITING FOR THE NEXT BLOCK, and what the plugin did to its parameters in the last one: fixed arrays, so the audio thread allocates nothing.
+	static constexpr size_t kEventCapacity = 64;
+	std::array<clap_event_param_value, kEventCapacity> inEvents_ {};
+	size_t inCount_ = 0;
+	std::array<GuestEvent, kEventCapacity> outEvents_ {};
+	size_t outCount_ = 0;
+	friend struct ClapEventLists;
 	std::atomic<bool> restartRequested_ { false };
 	std::atomic<bool> callbackRequested_ { false };
 };

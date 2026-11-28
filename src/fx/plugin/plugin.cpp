@@ -19,7 +19,12 @@
 
 #include "fx/plugin/plugin_body.h"
 
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <new>
 #include <string>
@@ -29,6 +34,74 @@
 namespace feathers::fx::plugin {
 
 namespace {
+
+constexpr uint32_t kNoParam = 0xFFFFFFFFu;
+constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+
+/// A CONTROL'S 0..1 AGAINST A PARAMETER'S OWN RANGE, and back. ONE FUNCTION FOR BOTH THREADS: the audio thread notes the normalised value it
+/// has seen the plugin move a parameter to, and the message thread writes the same number into the control, so the two agree to the bit and
+/// the control's arrival is not mistaken for a hand's edit.
+float normalOf(double value, double lo, double hi) {
+	if (!(hi > lo) || !std::isfinite(value)) {
+		return 0.0f;
+	}
+	return static_cast<float>(std::clamp((value - lo) / (hi - lo), 0.0, 1.0));
+}
+
+double valueOf(float normal, double lo, double hi, bool stepped) {
+	const double v = lo + static_cast<double>(std::clamp(normal, 0.0f, 1.0f)) * (hi - lo);
+	return stepped ? std::round(v) : v;
+}
+
+/// WHAT THE AUDIO THREAD KNOWS OF A BINDING, published by the message thread under a sequence number (a seqlock: odd while it writes, and
+/// the audio thread keeps its last whole copy when it cannot read a settled one). `epoch` moves whenever the control is bound afresh, even to the
+/// same parameter, so the audio thread starts that control's bookkeeping again.
+struct SharedSlot {
+	std::atomic<uint32_t> id { kNoParam };
+	std::atomic<double> min { 0.0 };
+	std::atomic<double> max { 1.0 };
+	std::atomic<bool> stepped { false };
+	/// The normalised value the plugin already holds for a binding made by a touch (not to be sent back), or NaN for a binding the row
+	/// is to impose (a loaded body: our row wins).
+	std::atomic<float> adopt { kNaN };
+	std::atomic<uint32_t> epoch { 0 };
+};
+
+struct SlotCopy {
+	uint32_t id = kNoParam;
+	double min = 0.0;
+	double max = 1.0;
+	bool stepped = false;
+	float adopt = kNaN;
+	uint32_t epoch = 0;
+};
+
+/// WHAT THE PLUGIN DID, FOR THE MESSAGE THREAD: a single-producer single-consumer ring of fixed size, written by the audio thread after a block.
+struct TouchRing {
+	static constexpr size_t kSize = 64;
+	std::array<hosting::HostedPlugin::GuestEvent, kSize> slot {};
+	std::atomic<size_t> head { 0 };
+	std::atomic<size_t> tail { 0 };
+
+	bool push(const hosting::HostedPlugin::GuestEvent& e) {
+		const size_t h = head.load(std::memory_order_relaxed);
+		if (h - tail.load(std::memory_order_acquire) >= kSize) {
+			return false;
+		}
+		slot[h % kSize] = e;
+		head.store(h + 1, std::memory_order_release);
+		return true;
+	}
+	bool pop(hosting::HostedPlugin::GuestEvent* e) {
+		const size_t t = tail.load(std::memory_order_relaxed);
+		if (t == head.load(std::memory_order_acquire)) {
+			return false;
+		}
+		*e = slot[t % kSize];
+		tail.store(t + 1, std::memory_order_release);
+		return true;
+	}
+};
 
 struct OpsPlugin {
 	std::unique_ptr<hosting::HostedPlugin> hosted;
@@ -49,6 +122,34 @@ struct OpsPlugin {
 	/// The body names a plugin this build cannot load. The device is a placeholder: dry, with the body kept.
 	bool missing = false;
 	std::string error = "not prepared";
+
+	// --- THE BANK. Message-thread truth: which parameter each control drives. ---
+	std::vector<Binding> table;
+	size_t boundCount = 0;
+	std::array<bool, kBankSize> dead {};
+	/// The value of `bound` this device last asked the host to store (-1: not yet).
+	int mirroredBound = -1;
+	/// THE CONTROL ARMED TO TAKE THE NEXT PARAMETER THE PLUGIN TOUCHES, or -1.
+	std::atomic<int> armed { -1 };
+	device::LeafServices services {};
+
+	// --- The audio thread's view and its own bookkeeping. ---
+	std::array<SharedSlot, kBankSize> shared {};
+	std::atomic<uint32_t> seq { 0 };
+	std::array<SlotCopy, kBankSize> snap {};
+	uint32_t snapSeq = 0xFFFFFFFFu;
+	/// Per control: the base last seen, and the normalised value last sent to (or taken from) the plugin. NaN is "not yet".
+	std::array<float, kBankSize> seenBase {};
+	std::array<float, kBankSize> sentNormal {};
+	std::array<float, kBankSize + 1> base {};
+	size_t baseCount = 0;
+	TouchRing ring;
+
+	OpsPlugin() {
+		seenBase.fill(kNaN);
+		sentNormal.fill(kNaN);
+		base.fill(kNaN);
+	}
 
 	/// OFF THE AUDIO THREAD. Let go of the plugin: deactivate and destroy it.
 	void drop() {
@@ -80,6 +181,216 @@ struct OpsPlugin {
 		}
 	}
 
+	// ---------------------------------------------------------------------------------------------
+	// THE BANK, MESSAGE THREAD
+	// ---------------------------------------------------------------------------------------------
+
+	[[nodiscard]] int slotOfId(uint32_t id) const {
+		for (size_t k = 0; k < boundCount && k < table.size(); ++k) {
+			if (!dead[k] && table[k].id == id) {
+				return static_cast<int>(k);
+			}
+		}
+		return -1;
+	}
+
+	/// PUBLISH CONTROL `k`'s BINDING TO THE AUDIO THREAD (or its absence), under the sequence.
+	void publishSlot(size_t k, bool bound, float adopt) {
+		seq.fetch_add(1, std::memory_order_acq_rel); // odd: writing
+		SharedSlot& s = shared[k];
+		if (bound) {
+			s.id.store(table[k].id, std::memory_order_relaxed);
+			s.min.store(table[k].min, std::memory_order_relaxed);
+			s.max.store(table[k].max, std::memory_order_relaxed);
+			s.stepped.store(table[k].stepped, std::memory_order_relaxed);
+		}
+		else {
+			s.id.store(kNoParam, std::memory_order_relaxed);
+		}
+		s.adopt.store(adopt, std::memory_order_relaxed);
+		s.epoch.fetch_add(1, std::memory_order_relaxed);
+		seq.fetch_add(1, std::memory_order_release); // even: settled
+	}
+
+	/// THE TABLE AS THE BODY HAS IT, against the plugin as it is now: each binding's declaration refreshed from the plugin (its truth), a parameter
+	/// the plugin no longer has marked dead (kept for the save, driving nothing), every binding published for the row to impose.
+	void applyBindings() {
+		table = hasBody ? body.bindings : std::vector<Binding> {};
+		if (table.size() > kBankSize) {
+			table.resize(kBankSize);
+		}
+		boundCount = table.size();
+		dead.fill(false);
+		for (size_t k = 0; k < kBankSize; ++k) {
+			if (k < boundCount && hosted != nullptr) {
+				hosting::HostedPlugin::ParamInfo info;
+				if (hosted->paramInfo(table[k].id, &info)) {
+					table[k].name = info.name;
+					table[k].min = info.min;
+					table[k].max = info.max;
+					table[k].stepped = info.stepped;
+				}
+				else {
+					dead[k] = true;
+				}
+			}
+			publishSlot(k, k < boundCount && hosted != nullptr && !dead[k], kNaN);
+		}
+		mirroredBound = -1;
+	}
+
+	/// BIND CONTROL `k` TO PARAMETER `id`, now (the plugin's value becomes the control's, so nothing jumps).
+	void bind(size_t k, uint32_t id) {
+		hosting::HostedPlugin::ParamInfo info;
+		if (hosted == nullptr || !hosted->paramInfo(id, &info)) {
+			return;
+		}
+		double current = info.def;
+		(void)hosted->paramValue(id, &current);
+		Binding b;
+		b.id = id;
+		b.name = info.name;
+		b.min = info.min;
+		b.max = info.max;
+		b.stepped = info.stepped;
+		if (k >= table.size()) {
+			table.resize(k + 1);
+		}
+		table[k] = std::move(b);
+		dead[k] = false;
+		if (k + 1 > boundCount) {
+			boundCount = k + 1;
+		}
+		const float adopt = normalOf(current, table[k].min, table[k].max);
+		publishSlot(k, true, adopt);
+		if (services.setOwnField != nullptr) {
+			services.setOwnField(services.host, services.self, kFirstBank + k, adopt);
+		}
+		if (services.markDirty != nullptr) {
+			services.markDirty(services.host, services.self);
+		}
+		armed.store(-1, std::memory_order_release);
+	}
+
+	/// THE MESSAGE THREAD'S BEAT: what the plugin did, into the controls and the bindings; and the `bound` mirror.
+	void service() {
+		hosting::HostedPlugin::GuestEvent e;
+		while (ring.pop(&e)) {
+			const int k = slotOfId(e.id);
+			if (k >= 0) {
+				if (e.kind == hosting::HostedPlugin::GuestEvent::Kind::Value && services.setOwnField != nullptr) {
+					const Binding& b = table[static_cast<size_t>(k)];
+					services.setOwnField(services.host, services.self, kFirstBank + static_cast<size_t>(k), normalOf(e.value, b.min, b.max));
+				}
+				continue;
+			}
+			// A PARAMETER NOT BOUND: it is bound to the armed control, if one is armed (a gesture or a value is a touch), and otherwise nothing happens.
+			const int want = armed.load(std::memory_order_acquire);
+			if (want >= 0 && e.kind != hosting::HostedPlugin::GuestEvent::Kind::GestureEnd) {
+				bind(std::min(static_cast<size_t>(want), boundCount), e.id);
+			}
+		}
+		const int desired = hosted != nullptr ? static_cast<int>(boundCount) : 0;
+		if (desired != mirroredBound && services.setOwnField != nullptr) {
+			services.setOwnField(services.host, services.self, kBoundControl, static_cast<float>(desired));
+			mirroredBound = desired;
+		}
+	}
+
+	// ---------------------------------------------------------------------------------------------
+	// THE BANK, AUDIO THREAD
+	// ---------------------------------------------------------------------------------------------
+
+	/// TAKE THE LATEST WHOLE COPY OF THE BINDINGS; a control bound afresh starts its bookkeeping again.
+	void refreshSnapshot() {
+		const uint32_t before = seq.load(std::memory_order_acquire);
+		if (before == snapSeq || (before & 1u) != 0u) {
+			return;
+		}
+		std::array<SlotCopy, kBankSize> copy;
+		for (size_t k = 0; k < kBankSize; ++k) {
+			const SharedSlot& s = shared[k];
+			copy[k] = SlotCopy { s.id.load(std::memory_order_relaxed), s.min.load(std::memory_order_relaxed),
+				                 s.max.load(std::memory_order_relaxed), s.stepped.load(std::memory_order_relaxed),
+				                 s.adopt.load(std::memory_order_relaxed), s.epoch.load(std::memory_order_relaxed) };
+		}
+		std::atomic_thread_fence(std::memory_order_acquire);
+		if (seq.load(std::memory_order_relaxed) != before) {
+			return; // it moved under the read: the last whole copy stands, and the next block tries again
+		}
+		for (size_t k = 0; k < kBankSize; ++k) {
+			if (copy[k].epoch != snap[k].epoch || copy[k].id != snap[k].id) {
+				// A touch's binding already holds its value in the plugin: the base seen now is the stale one, and what the row arrives at is not news.
+				const bool taken = !std::isnan(copy[k].adopt);
+				seenBase[k] = taken && k + 1 < baseCount ? base[k + 1] : kNaN;
+				sentNormal[k] = copy[k].adopt;
+			}
+		}
+		snap = copy;
+		snapSeq = before;
+	}
+
+	/// A BASE THAT CHANGED SINCE LAST BLOCK, AND IS NOT THE PLUGIN'S OWN DOING, GOES TO THE PLUGIN AT TIME 0 in its own units.
+	void sendBases() {
+		for (size_t k = 0; k < kBankSize; ++k) {
+			const SlotCopy& s = snap[k];
+			if (s.id == kNoParam || k + 1 >= baseCount) {
+				continue;
+			}
+			const float b = base[k + 1];
+			if (!std::isfinite(b) || b == seenBase[k]) {
+				continue;
+			}
+			seenBase[k] = b;
+			if (b == sentNormal[k]) {
+				continue; // the plugin moved there itself (or was told already): never send a value back to where it came from
+			}
+			sentNormal[k] = b;
+			hosted->queueParamValue(s.id, valueOf(b, s.min, s.max, s.stepped));
+		}
+	}
+
+	/// WHAT THE PLUGIN DID IN THE BLOCK JUST RUN, FOR THE MESSAGE THREAD.
+	void takeGuestEvents() {
+		std::array<hosting::HostedPlugin::GuestEvent, 16> events;
+		const size_t n = hosted->takeEvents(events.data(), events.size());
+		bool pushed = false;
+		for (size_t i = 0; i < n; ++i) {
+			const hosting::HostedPlugin::GuestEvent& e = events[i];
+			bool bound = false;
+			for (size_t k = 0; k < kBankSize; ++k) {
+				if (snap[k].id == e.id) {
+					bound = true;
+					if (e.kind == hosting::HostedPlugin::GuestEvent::Kind::Value) {
+						// THE PLUGIN'S OWN MOVE: remembered as already sent, so the base that follows it is not sent back.
+						sentNormal[k] = normalOf(e.value, snap[k].min, snap[k].max);
+					}
+					break;
+				}
+			}
+			// A PARAMETER NOT BOUND IS A TOUCH, whether or not anything is armed: the message thread, which owns the arming, is the one that decides.
+			const bool wanted = bound ? e.kind == hosting::HostedPlugin::GuestEvent::Kind::Value
+			                          : e.kind != hosting::HostedPlugin::GuestEvent::Kind::GestureEnd;
+			if (wanted && ring.push(e)) {
+				pushed = true;
+			}
+		}
+		if (pushed && services.requestCallback != nullptr) {
+			services.requestCallback(services.host, services.self);
+		}
+	}
+
+	void processBlock(float* left, float* right, int frames) {
+		refreshSnapshot();
+		sendBases();
+		(void)hosted->processStereo(left, right, frames);
+		takeGuestEvents();
+	}
+
+	// ---------------------------------------------------------------------------------------------
+	// FINDING THE PLUGIN
+	// ---------------------------------------------------------------------------------------------
+
 	/// OFF THE AUDIO THREAD: find the plugin and make it ready. **THE ONLY FILE EVER OPENED IS THE ONE THE ENVIRONMENT NAMES**: a saved
 	/// patch must never choose which file the host loads (that would be code execution from a patch), so the path a body carries is
 	/// kept for display and diagnosis and is never opened. With a body the plugin is the one it names, taken from the environment's
@@ -107,9 +418,11 @@ struct OpsPlugin {
 			error = hasBody ? "Plugin missing: " + body.id + " (looked in " + (envPath.empty() ? std::string(kPathVariable) + ", unset" : envPath)
 			                      + ": " + why + "; saved from " + body.path + ")"
 			                : why;
+			applyBindings();
 			return;
 		}
 		restoreBlob();
+		applyBindings();
 		activateIfPrepared();
 	}
 
@@ -137,6 +450,7 @@ struct OpsPlugin {
 		hasBody = true;
 		if (hosted != nullptr && hosted->format() == body.format && hosted->pluginId() == body.id) {
 			restoreBlob();
+			applyBindings();
 			return true;
 		}
 		drop();
@@ -151,6 +465,7 @@ struct OpsPlugin {
 			b.format = hosted->format();
 			b.id = hosted->pluginId();
 			b.path = hosted->path();
+			b.bindings.assign(table.begin(), table.begin() + static_cast<std::ptrdiff_t>(std::min(boundCount, table.size())));
 			std::vector<uint8_t> bytes;
 			if (!hosted->saveState(b.blob) || !encodeBody(b, &bytes)) {
 				return false;
@@ -173,10 +488,29 @@ const OpsPlugin& asPlugin(const void* storage) { return *static_cast<const OpsPl
 
 Status statusForTest(const void* storage) {
 	const OpsPlugin& s = asPlugin(storage);
-	return Status { s.active, s.missing, s.stateRefused, s.error };
+	return Status { s.active, s.missing, s.stateRefused, s.boundCount, s.error };
 }
 
 const hosting::HostedPlugin* hostedForTest(const void* storage) { return asPlugin(storage).hosted.get(); }
+
+void setArmed(void* storage, int bankControl) {
+	asPlugin(storage).armed.store(bankControl >= 0 && bankControl < static_cast<int>(kBankSize) ? bankControl : -1, std::memory_order_release);
+	// WHAT THE PLUGIN DID BEFORE THE ARMING IS NOT A TOUCH: the ring is emptied, so only a parameter moved after this binds.
+	hosting::HostedPlugin::GuestEvent e;
+	while (asPlugin(storage).ring.pop(&e)) {
+	}
+}
+
+int armedControl(const void* storage) { return asPlugin(storage).armed.load(std::memory_order_acquire); }
+
+bool bindingOf(const void* storage, size_t bankControl, Binding* out) {
+	const OpsPlugin& s = asPlugin(storage);
+	if (bankControl >= s.boundCount || bankControl >= s.table.size()) {
+		return false;
+	}
+	*out = s.table[bankControl];
+	return true;
+}
 
 const device::AudioOps kAudioOps {
     .stateBytes = sizeof(OpsPlugin),
@@ -190,16 +524,27 @@ const device::AudioOps kAudioOps {
         },
     .prepare = [](void* storage, double sampleRate, int maxFrames) { asPlugin(storage).prepare(sampleRate, maxFrames); },
     .reset = [](void*) {},
+    // THE ROW IS NOT READ: the bank's controls reach the plugin as BASES (`setBase`), and a modulated value is not sent until the next milestone.
     .setFields = [](void*, const float*, size_t) {},
     .processStereo =
         [](void* storage, float* left, float* right, int frames) {
 	        OpsPlugin& s = asPlugin(storage);
 	        // A REFUSED BLOCK LEAVES THE BUFFERS AS THEY ARRIVED (`HostedPlugin::processStereo`): dry. So does a placeholder.
 	        if (s.active) {
-		        (void)s.hosted->processStereo(left, right, frames);
+		        s.processBlock(left, right, frames);
 	        }
         },
     .processMono = nullptr,
+    .setHost = [](void* storage, const device::LeafServices& services) { asPlugin(storage).services = services; },
+    .service = [](void* storage) { asPlugin(storage).service(); },
+    .setBase =
+        [](void* storage, const float* base, size_t n) {
+	        OpsPlugin& s = asPlugin(storage);
+	        s.baseCount = std::min(n, s.base.size());
+	        for (size_t i = 0; i < s.baseCount; ++i) {
+		        s.base[i] = base[i];
+	        }
+        },
 };
 
 const device::BodyOps kBodyOps {

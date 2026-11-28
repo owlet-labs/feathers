@@ -210,6 +210,8 @@ public:
 	}
 	/// What the chains in this lane dropped at their service since last taken — see `Converger::takeOuterDrops`.
 	[[nodiscard]] rack::RouteRefusals takeOuterDrops() noexcept { return converger_.takeOuterDrops(); }
+	/// What a leaf device asked of the host since last taken — see `Converger::takeLeafRequests`. Thread-safe.
+	[[nodiscard]] rack::Converger::LeafRequests takeLeafRequests() noexcept { return converger_.takeLeafRequests(); }
 	/// The bodies a device refused at provisioning since last taken — see `Converger::takeBodyRefusals`.
 	[[nodiscard]] std::vector<rack::Converger::BodyRefusal> takeBodyRefusals() noexcept { return converger_.takeBodyRefusals(); }
 	/// THE LANE ALONE — an empty strip. For a host (or a case) with no modulators.

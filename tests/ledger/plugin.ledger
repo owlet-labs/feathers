@@ -1,3 +1,20 @@
 # Schema ledger for plugin (backlog JF, split per device by NY.1). Checked by tests/test_state_ledger.cpp, whose banner says what each
 # difference means: a new line is pasted, a harmless change is refreshed (FEATHERS_LEDGER_WRITE=1), a MEANING change is a new key or a schema bump.
 device plugin - schema=1
+param plugin bound unit=number min=0 max=16 stepped=1
+param plugin a01 unit=number min=0 max=1 stepped=0
+param plugin a02 unit=number min=0 max=1 stepped=0
+param plugin a03 unit=number min=0 max=1 stepped=0
+param plugin a04 unit=number min=0 max=1 stepped=0
+param plugin a05 unit=number min=0 max=1 stepped=0
+param plugin a06 unit=number min=0 max=1 stepped=0
+param plugin a07 unit=number min=0 max=1 stepped=0
+param plugin a08 unit=number min=0 max=1 stepped=0
+param plugin a09 unit=number min=0 max=1 stepped=0
+param plugin a10 unit=number min=0 max=1 stepped=0
+param plugin a11 unit=number min=0 max=1 stepped=0
+param plugin a12 unit=number min=0 max=1 stepped=0
+param plugin a13 unit=number min=0 max=1 stepped=0
+param plugin a14 unit=number min=0 max=1 stepped=0
+param plugin a15 unit=number min=0 max=1 stepped=0
+param plugin a16 unit=number min=0 max=1 stepped=0

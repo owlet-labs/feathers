@@ -70,10 +70,72 @@ void Converger::unhookOuterGates() noexcept {
 		    && slot.storage != nullptr) {
 			desc->container->setOuterGate(slot.storage.get(), none);
 		}
+		handLeafServices(desc, slot.storage.get(), kNoInstance, false);
 	}
 	for (HeldSite& held : sites_) {
 		if (held.site != nullptr) {
 			siteContainerOps().setOuterGate(held.site.get(), none);
+		}
+	}
+}
+
+void Converger::handLeafServices(const device::Descriptor* desc, void* storage, DeviceInstanceId self, bool give) {
+	if (desc == nullptr || desc->audio == nullptr || desc->audio->setHost == nullptr || storage == nullptr) {
+		return;
+	}
+	if (!give) {
+		desc->audio->setHost(storage, device::LeafServices {});
+		return;
+	}
+	std::unique_ptr<LeafContext>& ctx = leafContexts_[self];
+	if (ctx == nullptr) {
+		ctx = std::make_unique<LeafContext>(LeafContext { this, self });
+	}
+	device::LeafServices s;
+	s.host = ctx.get();
+	s.self = self;
+	// THE HOST'S OWN ROADS: the gate this host makes for any id already writes a field and marks the patch (the container's mirror).
+	s.setOwnField = [](void* host, DeviceInstanceId id, size_t control, float value) {
+		auto* c = static_cast<LeafContext*>(host);
+		if (c->conv->makeGate_ == nullptr) {
+			return;
+		}
+		const device::OuterGate g = c->conv->makeGate_(c->conv->gateHost_, id);
+		if (g.setOwnField != nullptr) {
+			g.setOwnField(g.dirtyHost, g.self, control, value);
+		}
+	};
+	s.markDirty = [](void* host, DeviceInstanceId id) {
+		auto* c = static_cast<LeafContext*>(host);
+		if (c->conv->makeGate_ == nullptr) {
+			return;
+		}
+		const device::OuterGate g = c->conv->makeGate_(c->conv->gateHost_, id);
+		if (g.markDirty != nullptr) {
+			g.markDirty(g.dirtyHost);
+		}
+	};
+	s.requestCallback = [](void* host, DeviceInstanceId) {
+		static_cast<LeafContext*>(host)->conv->leafCallback_.store(true, std::memory_order_release);
+	};
+	s.requestRestart = [](void* host, DeviceInstanceId) {
+		static_cast<LeafContext*>(host)->conv->leafRestart_.store(true, std::memory_order_release);
+	};
+	desc->audio->setHost(storage, s);
+}
+
+void Converger::serviceLeaves(const ChainState& want) {
+	for (size_t chain = 0; chain < want.chainCount(); ++chain) {
+		for (const DeviceState& row : want.chain(chain)) {
+			const size_t slot = engine_.slotOf(row.instanceId);
+			if (slot == RackEngine::kNoSlot) {
+				continue;
+			}
+			const Slot& s = engine_.slotAtLane(slot);
+			const device::Descriptor* desc = s.desc.load(std::memory_order_acquire);
+			if (desc != nullptr && desc->audio != nullptr && desc->audio->service != nullptr && s.storage != nullptr) {
+				desc->audio->service(s.storage.get());
+			}
 		}
 	}
 }
@@ -283,6 +345,8 @@ size_t Converger::pendingCountForTest() const noexcept {
 }
 
 void Converger::serviceContainers(const ChainState& want, ContainerBodies* bodies) {
+	// THE LEAVES FIRST: their own beat needs no carrier of bodies.
+	serviceLeaves(want);
 	if (bodies == nullptr) {
 		return;
 	}
@@ -419,6 +483,7 @@ size_t Converger::provision(const ChainState& want, ContainerBodies* bodies, uin
 			}
 			// AND THE POOL OUTSIDE (host slots T11), for the same reason: the devices the body builds are linked.
 			handSlotLink(desc, posted->provision.storage.get(), row.instanceId);
+			handLeafServices(desc, posted->provision.storage.get(), row.instanceId, true);
 			// **A CONTAINER'S CONTENTS, STILL ON THIS SIDE OF THE HANDOVER.** Loading builds members and
 			// allocates. A refused body leaves the container as it was built — empty — because `loadState`
 			// is all-or-nothing by contract.

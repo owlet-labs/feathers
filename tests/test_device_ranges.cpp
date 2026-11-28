@@ -22,6 +22,7 @@
 #include "rack/rack_engine.h"
 #include <cstdlib>
 
+#include "device/device_groups.h"
 #include "plugin/device_registry.h"
 #include "plugin/state_block_order.h"
 #include "codec_includes.inc"
@@ -313,8 +314,8 @@ TEST_CASE("every device's row codec carries the whole of every control's declare
 	for (const device::Descriptor& d : kDevices) {
 		++devices;
 		CAPTURE(std::string(d.traits.name));
-		// A DEVICE WITH NO CONTROLS HAS NO RANGE FOR A CODEC TO CARRY (the hosted Plugin, until it has a bank of controls), and no codec.
-		if (d.params.empty()) {
+		// A DEVICE WITH NO CONTROLS, OR ONE NO ADD MENU OFFERS (the hosted Plugin: its row has no codec, its body names the plugin), HAS NO CODEC RANGE TO CARRY.
+		if (d.params.empty() || device::unlistedInAddMenus(d)) {
 			continue;
 		}
 		// **EVERY REGISTERED DEVICE OR THE SUITE FAILS.** This is the line that makes the table above

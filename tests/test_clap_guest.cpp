@@ -395,6 +395,7 @@ public:
 	}
 	void process(float* l, float* r, int frames) { fx::plugin::kAudioOps.processStereo(storage_, l, r, frames); }
 	[[nodiscard]] fx::plugin::Status status() const { return fx::plugin::statusForTest(storage_); }
+	[[nodiscard]] void* storage() { return storage_; }
 	[[nodiscard]] const clap_plugin* raw() const {
 		const auto* g = dynamic_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(storage_));
 		return g != nullptr ? g->raw() : nullptr;
@@ -528,6 +529,241 @@ TEST_CASE("a patch's path is never opened: the plugin comes only from the file t
 	std::filesystem::remove(bait, ec);
 }
 
+
+//================================================================================================//
+// THE BANK — bases to the plugin, the plugin's own moves back, touch-to-assign                    //
+//================================================================================================//
+
+namespace {
+
+constexpr size_t kBound = fx::plugin::kBoundControl;
+constexpr size_t kBank0 = fx::plugin::kFirstBank;
+
+/// THE GAIN PARAMETER'S BINDING as the probe declares it.
+fx::plugin::Binding gainBinding() {
+	fx::plugin::Binding b;
+	b.id = probe::kGainParamId;
+	b.name = "Gain";
+	b.min = probe::kGainMin;
+	b.max = probe::kGainMax;
+	return b;
+}
+
+DeviceInstanceId idIn(rack::InnerChain& chain, size_t lane) { return chain.engine().slotAtLane(lane).id; }
+
+/// ONE BLOCK THROUGH THE CHAIN (its drain first: bases and the record meet the audio there).
+void runBlock(rack::InnerChain& chain, int frames = 64) {
+	std::vector<float> in;
+	std::vector<float> out;
+	runOnAudioThread(chain, 1, frames, in, out);
+}
+
+void service(rack::InnerChain& chain, size_t lane) { fx::plugin::kAudioOps.service(storageIn(chain, lane)); }
+
+void emitValue(const clap_plugin* plugin, clap_id id, double value) {
+	const auto* ext = static_cast<const probe::Extension*>(plugin->get_extension(plugin, probe::kExtensionId));
+	REQUIRE(ext != nullptr);
+	ext->emitValue(plugin, id, value);
+}
+
+void emitGesture(const clap_plugin* plugin, clap_id id, bool begin) {
+	const auto* ext = static_cast<const probe::Extension*>(plugin->get_extension(plugin, probe::kExtensionId));
+	REQUIRE(ext != nullptr);
+	ext->emitGesture(plugin, id, begin);
+}
+
+} // namespace
+
+TEST_CASE("a base on a bound control reaches the probe as the parameter's own value at time 0") {
+	setGuestPath(kProbePath);
+	fx::plugin::Body named;
+	named.format = fx::plugin::kFormatClap;
+	named.id = probe::kPluginId;
+	named.path = kProbePath;
+	named.bindings = { gainBinding() };
+	std::vector<uint8_t> body;
+	REQUIRE(fx::plugin::encodeBody(named, &body));
+
+	DeviceBox device;
+	REQUIRE(device.load(body));
+	REQUIRE(device.status().active);
+	CHECK(device.status().boundCount == 1);
+	const auto runWith = [&](float base) {
+		std::array<float, fx::plugin::kBankSize + 1> row {};
+		row[kBound] = 1.0f;
+		row[kBank0] = base;
+		fx::plugin::kAudioOps.setBase(device.storage(), row.data(), row.size());
+		std::array<float, 64> l {};
+		l.fill(1.0f);
+		std::array<float, 64> r = l;
+		device.process(l.data(), r.data(), 64);
+		return l[10];
+	};
+	// BASE 0.25 OF A 0..2 PARAMETER IS 0.5, in the plugin's units, handed at time 0 of the block.
+	const float first = runWith(0.25f);
+	probe::Report rep = reportOf(device.raw());
+	REQUIRE(rep.valueEvents == 1);
+	CHECK(rep.events[0].type == CLAP_EVENT_PARAM_VALUE);
+	CHECK(rep.events[0].paramId == probe::kGainParamId);
+	CHECK(rep.events[0].time == 0);
+	CHECK(rep.events[0].value == doctest::Approx(0.25 * (probe::kGainMax - probe::kGainMin) + probe::kGainMin));
+	CHECK(first == doctest::Approx(0.5f));
+	// AND THE SAME BASE AGAIN IS NOT SENT AGAIN; A NEW ONE IS (0.75 of 0..2 is 1.5, which the plugin then applies).
+	(void)runWith(0.25f);
+	CHECK(reportOf(device.raw()).valueEvents == 1);
+	const float second = runWith(0.75f);
+	rep = reportOf(device.raw());
+	REQUIRE(rep.valueEvents == 2);
+	CHECK(rep.events[1].value == doctest::Approx(1.5));
+	CHECK(second == doctest::Approx(1.5f));
+}
+
+TEST_CASE("a parameter move by the plugin itself becomes our base, and is not echoed back") {
+	setGuestPath(kProbePath);
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.prepare(kRate, 4096);
+	chain.adopt(kPluginCatalogue);
+	const size_t lane = seatPlugin(chain);
+	const DeviceInstanceId id = idIn(chain, lane);
+	const clap_plugin* plugin = rawIn(chain, lane);
+	rack::RackBridge* bridge = chain.bridge();
+
+	// BIND THE GAIN TO CONTROL 0 BY TOUCH: the plugin holds 0.5 of 0..2, so the control takes 0.25 and nothing is sent.
+	fx::plugin::setArmed(storageIn(chain, lane), 0);
+	emitGesture(plugin, probe::kGainParamId, true);
+	runBlock(chain);
+	// ASKING FOR A VISIT: the audio thread's touch asked the host for a beat.
+	CHECK(bridge->takeLeafRequests().callback);
+	service(chain, lane);
+	bridge->drain();
+	fx::plugin::Binding bound;
+	REQUIRE(fx::plugin::bindingOf(storageIn(chain, lane), 0, &bound));
+	CHECK(bound.id == probe::kGainParamId);
+	CHECK(bridge->fieldAt(id, kBound) == 1.0f);
+	CHECK(bridge->fieldAt(id, kBank0) == doctest::Approx(0.25f));
+	runBlock(chain);
+
+	// THE PLUGIN'S OWN GUI MOVES THE GAIN TO 1.5: our control follows, to 0.75 of its range.
+	emitValue(plugin, probe::kGainParamId, 1.5);
+	runBlock(chain);
+	service(chain, lane);
+	bridge->drain();
+	CHECK(bridge->fieldAt(id, kBank0) == doctest::Approx(0.75f));
+	runBlock(chain);
+	runBlock(chain);
+
+	// NOTHING WAS SENT BACK: the probe was handed no parameter value at all, and still holds the 1.5 it moved to.
+	probe::Report rep = reportOf(plugin);
+	CHECK(rep.valueEvents == 0);
+	CHECK(rep.gain == 1.5);
+
+	// NON-VACUOUS: a hand's edit of the control IS sent (0.5 of 0..2 is 1.0).
+	bridge->setField(id, kBank0, 0.5f);
+	runBlock(chain);
+	rep = reportOf(plugin);
+	REQUIRE(rep.valueEvents == 1);
+	CHECK(rep.events[0].paramId == probe::kGainParamId);
+	CHECK(rep.events[0].value == doctest::Approx(1.0));
+}
+
+TEST_CASE("arming a control then a gesture on the stepped parameter binds that id, and an unarmed gesture binds nothing") {
+	setGuestPath(kProbePath);
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.prepare(kRate, 4096);
+	chain.adopt(kPluginCatalogue);
+	const size_t lane = seatPlugin(chain);
+	const DeviceInstanceId id = idIn(chain, lane);
+	const clap_plugin* plugin = rawIn(chain, lane);
+	void* storage = storageIn(chain, lane);
+	fx::plugin::Binding got;
+
+	// UNARMED: the plugin touches its stepped Mode, and nothing is bound.
+	emitGesture(plugin, probe::kModeParamId, true);
+	emitGesture(plugin, probe::kModeParamId, false);
+	runBlock(chain);
+	service(chain, lane);
+	chain.bridge()->drain();
+	CHECK_FALSE(fx::plugin::bindingOf(storage, 0, &got));
+	CHECK(fx::plugin::statusForTest(storage).boundCount == 0);
+	CHECK(chain.bridge()->fieldAt(id, kBound) == 0.0f);
+	CHECK(fx::plugin::armedControl(storage) == -1);
+
+	// ARMED: the next gesture binds that parameter to the armed control, and disarms.
+	fx::plugin::setArmed(storage, 0);
+	CHECK(fx::plugin::armedControl(storage) == 0);
+	emitGesture(plugin, probe::kModeParamId, true);
+	runBlock(chain);
+	service(chain, lane);
+	chain.bridge()->drain();
+	REQUIRE(fx::plugin::bindingOf(storage, 0, &got));
+	CHECK(got.id == probe::kModeParamId);
+	CHECK(got.name == "Mode");
+	CHECK(got.stepped);
+	CHECK(got.min == probe::kModeMin);
+	CHECK(got.max == probe::kModeMax);
+	CHECK(fx::plugin::armedControl(storage) == -1);
+	CHECK(chain.bridge()->fieldAt(id, kBound) == 1.0f);
+
+	// A GESTURE BEFORE THE ARMING IS NOT A TOUCH: the next control takes the parameter touched AFTER it was armed.
+	emitGesture(plugin, probe::kGainParamId, true);
+	runBlock(chain);
+	fx::plugin::setArmed(storage, 1);
+	emitGesture(plugin, probe::kModeParamId, true); // already bound: no new binding
+	runBlock(chain);
+	service(chain, lane);
+	CHECK_FALSE(fx::plugin::bindingOf(storage, 1, &got));
+	CHECK(fx::plugin::armedControl(storage) == 1);
+	emitGesture(plugin, probe::kGainParamId, true);
+	runBlock(chain);
+	service(chain, lane);
+	REQUIRE(fx::plugin::bindingOf(storage, 1, &got));
+	CHECK(got.id == probe::kGainParamId);
+}
+
+TEST_CASE("the bindings survive save and load, and the control's base reaches the new instance's plugin") {
+	setGuestPath(kProbePath);
+	std::vector<uint8_t> body;
+	{
+		rack::InnerChain chain { rack::kRackAxes };
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		const size_t lane = seatPlugin(chain);
+		const DeviceInstanceId id = idIn(chain, lane);
+		fx::plugin::setArmed(storageIn(chain, lane), 0);
+		emitGesture(rawIn(chain, lane), probe::kModeParamId, true);
+		runBlock(chain);
+		service(chain, lane);
+		chain.bridge()->drain();
+		fx::plugin::Binding got;
+		REQUIRE(fx::plugin::bindingOf(storageIn(chain, lane), 0, &got));
+		// THE CONTROL SET TO 2 OF 0..3.
+		chain.bridge()->setField(id, kBank0, 2.0f / 3.0f);
+		chain.bridge()->drain();
+		body = saveChain(chain);
+	}
+	rack::InnerChain fresh { rack::kRackAxes };
+	fresh.prepare(kRate, 4096);
+	fresh.adopt(kPluginCatalogue);
+	REQUIRE(fresh.loadState(body.data(), body.size()));
+	const size_t lane = firstLane(fresh);
+	void* storage = storageIn(fresh, lane);
+	fx::plugin::Binding got;
+	REQUIRE(fx::plugin::bindingOf(storage, 0, &got));
+	CHECK(got.id == probe::kModeParamId);
+	CHECK(got.name == "Mode");
+	CHECK(got.max == probe::kModeMax);
+	CHECK_FALSE(fx::plugin::bindingOf(storage, 1, &got));
+	service(fresh, lane);
+	CHECK(fresh.bridge()->fieldAt(idIn(fresh, lane), kBound) == 1.0f);
+	// OUR ROW WINS: the first block hands the new plugin the Mode the control says, 2, at time 0.
+	runBlock(fresh);
+	const probe::Report rep = reportOf(rawIn(fresh, lane));
+	REQUIRE(rep.valueEvents >= 1);
+	CHECK(rep.events[0].paramId == probe::kModeParamId);
+	CHECK(rep.events[0].time == 0);
+	CHECK(rep.events[0].value == 2.0);
+	CHECK(rep.mode == 2.0);
+}
 TEST_CASE("the body reads what it wrote and refuses what it cannot read whole") {
 	fx::plugin::Body in;
 	in.format = fx::plugin::kFormatClap;
@@ -551,6 +787,6 @@ TEST_CASE("the body reads what it wrote and refuses what it cannot read whole") 
 	longer.push_back(0);
 	CHECK_FALSE(fx::plugin::parseBody(longer.data(), longer.size(), &out));
 	std::vector<uint8_t> other = bytes;
-	other[0] = 2;
+	other[0] = 3;
 	CHECK_FALSE(fx::plugin::parseBody(other.data(), other.size(), &out));
 }

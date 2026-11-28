@@ -41,8 +41,11 @@
 #include "fx/sklitter/sklitter_types.h"
 #include "fx/spectral/spectral_types.h"
 #include "plugin/ui/generic_card.h"
+#include "plugin/ui/chain_column.h"
 #include "plugin/ui/hosted_window.h"
 #include "plugin/ui/knob.h"
+#include "plugin/ui/macro_polarity.h"
+#include "plugin/ui/mod_lane_column.h"
 #include "plugin/ui/window_kind.h"
 #include "plugin/ui/macro_slot.h"
 #include "plugin/ui/tooltip.h"
@@ -68,6 +71,7 @@
 #include "rack/rack_device.h"
 #include "rack/rack_engine.h"
 #include "rack/rack_gui.h"
+#include "rack/engine_lane.h"
 #include "rack/rack_editor.h"
 #include "plugin/ui/chrome_hue.h"
 #include "plugin/ui/chrome_hue_prefs.h"
@@ -8321,4 +8325,105 @@ TEST_CASE("standalone plugins: a state saved before the macros moved into the la
 	REQUIRE(slotChainOf(b.plugin)->engine_control(b.plugin, 0, "Filter Cutoff", &base, &resolved));
 	CHECK(base == doctest::Approx(oldBase).epsilon(1e-5));
 	CHECK(resolved == doctest::Approx(oldResolved).epsilon(1e-5));
+}
+
+namespace {
+
+/// THE KNOB OF A DEVICE'S CONTROL in a frame tree (the card's own widget, as a hand reaches it), or null.
+ui::Knob* knobOfControl(visage::Frame* frame, DeviceInstanceId device, size_t control) {
+	if (auto* knob = dynamic_cast<ui::Knob*>(frame)) {
+		const device::Modulatable* seen = knob->control();
+		if (const auto* view = dynamic_cast<const ui::BipolarMacro*>(seen)) {
+			seen = &view->inner(); // a macro is seen through its polarity
+		}
+		if (const auto* dc = dynamic_cast<const ui::DeviceControl*>(seen)) {
+			if (dc->device() == device && dc->control() == control) {
+				return knob;
+			}
+		}
+	}
+	for (visage::Frame* child : frame->children()) {
+		if (ui::Knob* found = knobOfControl(child, device, control)) {
+			return found;
+		}
+	}
+	return nullptr;
+}
+
+} // namespace
+
+TEST_CASE("standalone Chain editor: a real drag on the lane's bound Macros 8 knob 3 moves host macro 3 (by number) and no other, and its lane offers modulators only, with no host slot") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	rack::RackEngine engine { rack::kRackAxes, hostCatalogue() };
+	rack::RackBridge bridge { engine };
+	rack::EngineLane lane { engine, bridge };
+	lane.preload();
+	lane.prepare(48000.0, 256);
+	rack::RackGui gui { bridge };
+	gui.setLane(&lane);
+#if defined(__APPLE__)
+	const char* api = CLAP_WINDOW_API_COCOA;
+#elif defined(_WIN32)
+	const char* api = CLAP_WINDOW_API_WIN32;
+#else
+	const char* api = CLAP_WINDOW_API_X11;
+#endif
+	REQUIRE(gui.create(api, false));
+	rack::RackEditor* editor = gui.editorForTest();
+	REQUIRE(editor != nullptr);
+	editor->setBounds(0, 0, rack::RackEditor::kWidth, rack::RackEditor::kHeight);
+	(void)editor->syncLane();
+	ui::ModLaneColumn* column = editor->laneColumnForTest();
+	REQUIRE(column != nullptr);
+	REQUIRE(column->column() != nullptr);
+	REQUIRE(column->column()->deviceCount() == 1);
+	rack::RackBridge& laneBridge = *column->bridge();
+	const DeviceInstanceId macros = column->column()->deviceAt(0);
+
+	// THE LANE OFFERS MODULATORS ONLY: an LFO is on the add menu, an Arp (a note device) is not there — not offered, not greyed.
+	bool lfo = false;
+	bool note = false;
+	for (const device::Descriptor* d : column->column()->addable()) {
+		lfo = lfo || device::sameTag(d->traits.tag, mod::lfo::kTraits.tag);
+		note = note || device::sameTag(d->traits.tag, mod::arp::kTraits.tag);
+	}
+	CHECK(lfo);
+	CHECK_FALSE(note);
+	// AND NO HOST SLOT: the plugin's own pool links nothing for a lane device's control.
+	const device::Descriptor* desc = laneBridge.descriptorOf(macros);
+	REQUIRE(desc != nullptr);
+	ui::DeviceControl probe { laneBridge, macros, *desc, 2, nullptr, nullptr };
+	CHECK(probe.hostSlot().state == device::HostSlotStatus::State::Unavailable);
+
+	// A REAL DRAG through the editor's frame tree, the knob's face centre up 40 px.
+	ui::Knob* knob = knobOfControl(editor, macros, 2);
+	REQUIRE(knob != nullptr);
+	REQUIRE(knob->isVisible());
+	CHECK(bridge.macro(2) == doctest::Approx(0.0f));
+	const visage::Point from = knob->positionInWindow() + visage::Point { knob->width() * 0.5f, knob->faceDiameter() * 0.5f };
+	const visage::Point to = from - visage::Point { 0.0f, 40.0f };
+	visage::Frame* down = editor->frameAtPoint(from);
+	REQUIRE(down != nullptr);
+	const auto eventAt = [&](visage::Point where, bool isDown) {
+		visage::MouseEvent e;
+		e.window_position = where;
+		e.position = where - down->positionInWindow();
+		e.event_frame = down;
+		e.button_id = visage::kMouseButtonLeft;
+		e.button_state = isDown ? visage::kMouseButtonLeft : visage::kMouseButtonNone;
+		e.is_down = isDown;
+		e.repeat_click_count = 1;
+		return e;
+	};
+	down->processMouseDown(eventAt(from, true));
+	down->processMouseDrag(eventAt(to, true));
+	down->processMouseUp(eventAt(to, false));
+	CHECK(bridge.macro(2) > 0.05f);
+	for (size_t n = 0; n < 8; ++n) {
+		if (n != 2) {
+			CHECK(bridge.macro(n) == doctest::Approx(0.0f));
+		}
+	}
 }

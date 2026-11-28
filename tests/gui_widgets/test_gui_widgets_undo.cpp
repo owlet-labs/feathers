@@ -327,6 +327,56 @@ TEST_CASE("undo, B4: the Spectral master switch, a sound's Curve switch and Flat
 // B5 — A MACRO'S NAME, POLARITY AND TYPE; A MACROS DEVICE'S OUTPUT LABEL                           //
 //------------------------------------------------------------------------------------------------//
 
+TEST_CASE("undo, B5: a macro's rename, polarity and type are a step each, and undo puts each back by value") {
+	ModFixture f;
+	ui::EditHistory& history = *f.gui.history();
+	constexpr size_t kMacro = 1;
+	ui::MacroSlot* slot = f.panel->macroSlotForTest(kMacro);
+	REQUIRE(slot != nullptr);
+
+	SUBCASE("rename") {
+		const std::string before = f.bridge.macroName(kMacro);
+		REQUIRE_FALSE(f.bridge.macroRenamed(kMacro));
+		const size_t steps = history.length();
+		slot->naming().rename("Wobble");
+		CHECK(f.bridge.macroName(kMacro) == "Wobble");
+		CHECK(history.length() == steps + 1);
+		history.undo();
+		CHECK(f.bridge.macroName(kMacro) == before);
+		CHECK_FALSE(f.bridge.macroRenamed(kMacro));
+		history.redo();
+		CHECK(f.bridge.macroName(kMacro) == "Wobble");
+	}
+	SUBCASE("polarity") {
+		const bool before = f.bridge.macroBipolar(kMacro);
+		const size_t steps = history.length();
+		slot->menuHooks().writeBipolar(!before);
+		CHECK(f.bridge.macroBipolar(kMacro) == !before);
+		CHECK(history.length() == steps + 1);
+		history.undo();
+		CHECK(f.bridge.macroBipolar(kMacro) == before);
+		history.redo();
+		CHECK(f.bridge.macroBipolar(kMacro) == !before);
+	}
+	SUBCASE("type") {
+		const device::MacroType before = f.bridge.macroType(kMacro);
+		REQUIRE(before == device::MacroType::Knob);
+		const size_t steps = history.length();
+		slot->menuHooks().writeType(device::MacroType::Latch);
+		CHECK(f.bridge.macroType(kMacro) == device::MacroType::Latch);
+		CHECK(history.length() == steps + 1);
+		history.undo();
+		CHECK(f.bridge.macroType(kMacro) == before);
+		history.redo();
+		CHECK(f.bridge.macroType(kMacro) == device::MacroType::Latch);
+	}
+	SUBCASE("a rename to the name it has is no step") {
+		const size_t steps = history.length();
+		slot->naming().rename(f.bridge.macroName(kMacro));
+		CHECK(history.length() == steps);
+	}
+}
+
 TEST_CASE("undo, B5: a MACROS device's output relabel is one step, by device and output") {
 	namespace mac = feathers::mod::macros;
 	ModFixture f;
@@ -558,6 +608,53 @@ TEST_CASE("relative macro: N turns of +d move Gamma's base by N.d.depth past the
 	CHECK(f.bridge.soundGamma().base[0] == expected);
 	CHECK(expected + vernier > g.max); // past where the vernier, or an absolute route, could ever carry it
 	CHECK(f.bridge.value(idOf(gamma)) == vernier);
+}
+
+TEST_CASE("relative macro: the header slot turns into an endless encoder, and one drag on it is one undo step") {
+	ModFixture f;
+	ui::EditHistory& history = *f.gui.history();
+	ui::MacroSlot* slot = f.panel->macroSlotForTest(0);
+	REQUIRE(slot != nullptr);
+	// THE MENU OFFERS IT ON A HEADER MACRO, and picking it is the type.
+	const std::vector<std::string> labels = ui::macroMenuLabelsForTest(slot->menuHooks());
+	CHECK(std::find(labels.begin(), labels.end(), "     Relative (encoder)") != labels.end());
+	ui::chooseMacroMenuEntry(slot->menuHooks(), ui::kMacroMenuRelative);
+	REQUIRE(f.bridge.macroType(0) == RelType::Relative);
+	CHECK(slot->encoder().isVisible());
+	CHECK_FALSE(slot->knob().isVisible());
+	CHECK_FALSE(slot->chip().isVisible());
+	// AND ITS MENU NO LONGER OFFERS A POLARITY, which would switch nothing.
+	const std::vector<std::string> relLabels = ui::macroMenuLabelsForTest(slot->menuHooks());
+	CHECK(std::none_of(relLabels.begin(), relLabels.end(),
+	                   [](const std::string& l) { return l.find("polar") != std::string::npos; }));
+
+	const ParamId gamma = soundParam(0, SoundField::Gamma);
+	const double span = descOf(gamma).max - descOf(gamma).min;
+	const float depth = 0.5f;
+	f.bridge.setRouteAmount(backplane::Source::core(0), coreParam(gamma), depth);
+	const double base0 = f.bridge.soundGamma().base[0];
+	const size_t steps = history.length();
+
+	// ONE UNIT UP: `kDragRange` pixels, in two moves, is a full unit of increment.
+	ui::EncoderFace& face = slot->encoder();
+	const float x = face.width() * 0.5f;
+	const float y = 200.0f;
+	face.processMouseDown(at(x, y));
+	face.processMouseDrag(at(x, y - ui::EncoderFace::kDragRange * 0.5f));
+	face.processMouseDrag(at(x, y - ui::EncoderFace::kDragRange));
+	face.processMouseUp(at(x, y - ui::EncoderFace::kDragRange));
+	const double after = base0 + 1.0 * static_cast<double>(depth) * span;
+	CHECK(f.bridge.soundGamma().base[0] == doctest::Approx(after).epsilon(1e-9));
+	CHECK(history.length() == steps + 1);
+	history.undo();
+	CHECK(f.bridge.soundGamma().base[0] == base0);
+	history.redo();
+	CHECK(f.bridge.soundGamma().base[0] == doctest::Approx(after).epsilon(1e-9));
+
+	// AND BACK TO A KNOB: the knob is on show again.
+	ui::chooseMacroMenuEntry(slot->menuHooks(), ui::kMacroMenuKnob);
+	CHECK(slot->knob().isVisible());
+	CHECK_FALSE(slot->encoder().isVisible());
 }
 
 TEST_CASE("relative macro: Theta wraps round, a bounded parameter clamps, and turning back leaves the end at once") {

@@ -1146,6 +1146,38 @@ TEST_CASE("choosing Rename begins a rename") {
 	CHECK(probe.bipolarWrites.empty());
 }
 
+TEST_CASE("a macro knob in the header offers the macro menu") {
+	ModFixture f;
+	for (size_t i = 0; i < kMacroCount; ++i) {
+		CAPTURE(i);
+		ui::Knob* knob = f.panel->macroKnobForTest(i);
+		REQUIRE(knob != nullptr);
+		REQUIRE(knob->hasMacroMenuForTest());
+		// THE KNOB'S OWN HOOKS READ THIS MACRO: a fresh bridge's Knob, unipolar.
+		CHECK(ui::macroMenuLabelsForTest(knob->macroMenuForTest())[0] == "X  Knob");
+	}
+	// A PICK THROUGH THE KNOB'S HOOKS LANDS IN THE BRIDGE, on that macro and no other.
+	ui::Knob* third = f.panel->macroKnobForTest(2);
+	(void)f.bridge.takeStateDirty();
+	ui::chooseMacroMenuEntry(third->macroMenuForTest(), ui::kMacroMenuLatch);
+	CHECK(f.bridge.macroType(2) == device::MacroType::Latch);
+	CHECK(f.bridge.macroType(1) == device::MacroType::Knob);
+	CHECK(f.bridge.takeStateDirty());
+	ui::chooseMacroMenuEntry(third->macroMenuForTest(), ui::kMacroMenuBipolar);
+	CHECK(f.bridge.macroBipolar(2));
+	CHECK_FALSE(f.bridge.macroBipolar(1));
+	// AND THE MENU NOW SAYS SO — read back through the bridge, not remembered.
+	CHECK(ui::macroMenuLabelsForTest(third->macroMenuForTest())
+	      == std::vector<std::string> { "     Knob", "X  Latch", "     Momentary", "     Relative (encoder)", "", "     Unipolar  0..100%",
+	                                    "X  Bipolar  -100..100%", "", "Rename…" });
+	// RENAME OPENS THE SLOT'S FIELD (A7) — and opening it writes nothing: the name moves on Enter.
+	ui::chooseMacroMenuEntry(third->macroMenuForTest(), ui::kMacroMenuRename);
+	REQUIRE(f.panel->macroSlotForTest(2) != nullptr);
+	CHECK(f.panel->macroSlotForTest(2)->renaming());
+	CHECK_FALSE(f.bridge.macroRenamed(2));
+	CHECK(f.bridge.macroType(2) == device::MacroType::Latch);
+}
+
 TEST_CASE("double-clicking a knob restores its parameter's default") {
 	ParamBridge bridge;
 	/// THE SAME BRIDGE AS THE DEVICE SEAM. Cards and panels are converging onto `backplane::DeviceHost`
@@ -8115,6 +8147,10 @@ void clickChip(ui::SwitchChip& chip) {
 	chip.onMouseUp().callback(at(x, y));
 }
 
+double macroValue(ParamBridge& bridge, size_t macro) {
+	return bridge.value(static_cast<clap_id>(macroParam(macro)));
+}
+
 /// A SLOT OVER PLAIN STATE — the type, the name and the rename verb are fields the case owns, so a
 /// case can hide or destroy the slot with nothing else in the way.
 struct SlotProbe {
@@ -8154,6 +8190,243 @@ std::unique_ptr<ui::MacroSlot> probeSlot(device::Modulatable& control, SlotProbe
 }
 
 } // namespace
+
+TEST_CASE("a macro set to Latch shows a chip and the chip writes the macro param") {
+	ModFixture f;
+	ui::MacroSlot* slot = f.panel->macroSlotForTest(0);
+	REQUIRE(slot != nullptr);
+	// A FRESH MACRO IS A KNOB: the knob on show, the chip built and hidden.
+	CHECK(slot->knob().isVisible());
+	CHECK_FALSE(slot->chip().isVisible());
+
+	ui::chooseMacroMenuEntry(slot->menuHooks(), ui::kMacroMenuLatch);
+	CHECK(f.bridge.macroType(0) == device::MacroType::Latch);
+	// RE-SEATED AT THE PICK, not a tick later.
+	CHECK_FALSE(slot->knob().isVisible());
+	CHECK(slot->chip().isVisible());
+	CHECK(slot->chip().behaviour() == ui::SwitchChip::Behaviour::Latch);
+	// **A PAD IN THE FACE**: the chip takes the knob's whole column, and its pad is a
+	// square of the face's side centred where the knob's face is centred — half the width across, half
+	// the diameter down (`Knob::draw`).
+	CHECK(slot->chip().presentation() == ui::SwitchChip::Presentation::Pad);
+	CHECK(slot->chip().bounds() == slot->knob().bounds());
+	const float face = slot->knob().faceDiameter();
+	REQUIRE(face == doctest::Approx(ui::ModPanel::kMacroDiameter));
+	const visage::Bounds pad = slot->chip().padBounds();
+	CHECK(pad.width() == doctest::Approx(face));
+	CHECK(pad.height() == doctest::Approx(face));
+	CHECK(pad.x() + pad.width() * 0.5f == doctest::Approx(slot->width() * 0.5f));
+	CHECK(pad.y() + pad.height() * 0.5f == doctest::Approx(face * 0.5f));
+	// NO TEXT ON THE PAD; the caption and the reading are under it, and the reading says OFF at rest.
+	CHECK(slot->chip().label() == "M1");
+	CHECK(slot->chip().readout() == "OFF");
+	// AND THE TYPE SWITCH WROTE NOTHING to the parameter.
+	CHECK(drain(f.bridge).empty());
+	// A PRESS ANYWHERE IN THE COLUMN FINDS THE PAD'S CHIP, as one anywhere finds a knob.
+	CHECK(slot->frameAtPoint({ pad.x() + pad.width() * 0.5f, pad.y() + pad.height() * 0.5f }) == &slot->chip());
+	CHECK(slot->frameAtPoint({ slot->width() * 0.5f, slot->height() - 4.0f }) == &slot->chip());
+
+	const ParamDesc& macro = descOf(ParamId::Macro1);
+	REQUIRE(macroValue(f.bridge, 0) < (macro.min + macro.max) * 0.5);
+	clickChip(slot->chip());
+	const std::vector<UiParamEvent> events = drain(f.bridge);
+	CHECK(macroValue(f.bridge, 0) == doctest::Approx(macro.max));
+	CHECK(slot->chip().readout() == "ON");
+	// ONE GESTURE AROUND ONE VALUE, on this macro's parameter.
+	REQUIRE(events.size() == 3);
+	CHECK(events[0].kind == UiParamEvent::Kind::GestureBegin);
+	CHECK(events[1].kind == UiParamEvent::Kind::Value);
+	CHECK(events[1].id == static_cast<clap_id>(macroParam(0)));
+	CHECK(events[1].value == doctest::Approx(macro.max));
+	CHECK(events[2].kind == UiParamEvent::Kind::GestureEnd);
+
+	// PRESSED AGAIN, THE LATCH LETS GO.
+	clickChip(slot->chip());
+	(void)drain(f.bridge);
+	CHECK(macroValue(f.bridge, 0) == doctest::Approx(macro.min));
+}
+
+TEST_CASE("a bipolar latch publishes -1/+1") {
+	// **THE ENGINE'S NUMBER, NOT THE WIDGET'S.** A latch on a bipolar macro writes the VIEW's ends,
+	// which the view maps to the parameter's 0 and 1; what a route reads is the core source cell, which
+	// `ParamSet::publishCoreSources` fills with `2v - 1` for a macro whose bit is set. So the case hands
+	// the parameter the chip left and the mask the bridge holds to a real ParamSet — the two lines
+	// `publishEditorLanes` and the engine's block run — and reads the cell.
+	ModFixture f;
+	ui::MacroSlot* slot = f.panel->macroSlotForTest(1);
+	REQUIRE(slot != nullptr);
+	ui::chooseMacroMenuEntry(slot->menuHooks(), ui::kMacroMenuBipolar);
+	ui::chooseMacroMenuEntry(slot->menuHooks(), ui::kMacroMenuLatch);
+	REQUIRE(f.bridge.macroBipolar(1));
+	REQUIRE(slot->chip().isVisible());
+
+	const auto published = [&f] {
+		ParamSet params;
+		params.setBase(static_cast<clap_id>(macroParam(1)), macroValue(f.bridge, 1));
+		params.setMacroBipolarMask(f.bridge.macroBipolarMask());
+		params.publishCoreSources();
+		return params.coreSourceCells()[1];
+	};
+
+	// AT REST, UNLIT: the parameter at 0, which bipolar publishes as -1 — the latch's off end.
+	REQUIRE_FALSE(slot->chip().on());
+	CHECK(published() == doctest::Approx(-1.0f));
+
+	clickChip(slot->chip());
+	(void)drain(f.bridge);
+	CHECK(macroValue(f.bridge, 1) == doctest::Approx(1.0)); // the parameter keeps its 0..1 shape
+	CHECK(published() == doctest::Approx(1.0f));
+
+	clickChip(slot->chip());
+	(void)drain(f.bridge);
+	CHECK(macroValue(f.bridge, 1) == doctest::Approx(0.0));
+	CHECK(published() == doctest::Approx(-1.0f));
+	// NEVER THE MIDDLE: a latch has two positions, and neither is the bipolar rest.
+}
+
+TEST_CASE("momentary macro: press max, release min") {
+	ModFixture f;
+	ui::MacroSlot* slot = f.panel->macroSlotForTest(3);
+	REQUIRE(slot != nullptr);
+	ui::chooseMacroMenuEntry(slot->menuHooks(), ui::kMacroMenuMomentary);
+	REQUIRE(slot->chip().isVisible());
+	CHECK(slot->chip().behaviour() == ui::SwitchChip::Behaviour::Momentary);
+	const ParamDesc& macro = descOf(ParamId::Macro4);
+	const float x = slot->chip().width() * 0.5f;
+
+	slot->chip().onMouseDown().callback(at(x, 8.0f));
+	(void)drain(f.bridge);
+	CHECK(macroValue(f.bridge, 3) == doctest::Approx(macro.max));
+	slot->chip().onMouseUp().callback(at(x, 8.0f));
+	(void)drain(f.bridge);
+	CHECK(macroValue(f.bridge, 3) == doctest::Approx(macro.min));
+}
+
+TEST_CASE("switching back to Knob keeps the value") {
+	ModFixture f;
+	ui::MacroSlot* slot = f.panel->macroSlotForTest(0);
+	REQUIRE(slot != nullptr);
+	ui::chooseMacroMenuEntry(slot->menuHooks(), ui::kMacroMenuLatch);
+	clickChip(slot->chip());
+	(void)drain(f.bridge);
+	REQUIRE(macroValue(f.bridge, 0) == doctest::Approx(1.0));
+
+	ui::chooseMacroMenuEntry(slot->menuHooks(), ui::kMacroMenuKnob);
+	CHECK(slot->knob().isVisible());
+	CHECK_FALSE(slot->chip().isVisible());
+	// NOTHING WRITTEN by the switch, and the knob reads the value the latch left.
+	CHECK(drain(f.bridge).empty());
+	CHECK(macroValue(f.bridge, 0) == doctest::Approx(1.0));
+	CHECK(slot->knob().control()->value() == doctest::Approx(1.0));
+}
+
+TEST_CASE("rename commits to the bridge and the caption reads the name") {
+	ModFixture f;
+	ui::MacroSlot* slot = f.panel->macroSlotForTest(2);
+	REQUIRE(slot != nullptr);
+	CHECK(slot->caption() == "M3");
+	CHECK(std::string(slot->knob().label()) == "M3");
+
+	ui::chooseMacroMenuEntry(slot->menuHooks(), ui::kMacroMenuRename);
+	REQUIRE(slot->renaming());
+	CHECK(slot->field().isVisible());
+	CHECK(slot->field().text() == "Macro 3"); // the name, not the short caption
+	// OVER THE CAPTION LINE, inside the column.
+	CHECK(slot->field().y() > slot->knob().faceDiameter() - 1.0f);
+	CHECK(slot->field().y() + slot->field().height() <= slot->height());
+
+	typeText(slot->field(), "Wobble");
+	typeKey(slot->field(), "\r", visage::KeyCode::Return);
+	CHECK(f.bridge.macroName(2) == "Wobble");
+	CHECK(f.bridge.macroRenamed(2));
+	CHECK_FALSE(f.bridge.macroRenamed(1));
+	CHECK_FALSE(slot->renaming());
+	CHECK_FALSE(slot->field().isVisible());
+	CHECK(slot->caption() == "Wobble");
+	CHECK(std::string(slot->knob().label()) == "Wobble");
+	CHECK(slot->chip().label() == "Wobble");
+
+	// AND A PAD CARRIES THE NAME TOO, under it; the field opens over the same caption line as a knob's.
+	const float knobFieldY = slot->field().y();
+	ui::chooseMacroMenuEntry(slot->menuHooks(), ui::kMacroMenuLatch);
+	CHECK(slot->chip().caption() == "Wobble");
+	ui::chooseMacroMenuEntry(slot->menuHooks(), ui::kMacroMenuRename);
+	CHECK(slot->field().text() == "Wobble");
+	CHECK(slot->field().y() == doctest::Approx(knobFieldY));
+	CHECK(slot->field().y() > slot->chip().padBounds().bottom() - 1.0f);
+	// CLEARED BACK TO THE DEFAULT, the short caption returns.
+	typeKey(slot->field(), "\b", visage::KeyCode::Backspace);
+	typeKey(slot->field(), "\r", visage::KeyCode::Return);
+	CHECK_FALSE(f.bridge.macroRenamed(2));
+	CHECK(slot->caption() == "M3");
+	CHECK(slot->chip().label() == "M3");
+}
+
+TEST_CASE("escape leaves the name unchanged") {
+	ModFixture f;
+	ui::MacroSlot* slot = f.panel->macroSlotForTest(1);
+	REQUIRE(slot != nullptr);
+	(void)f.bridge.takeStateDirty();
+	slot->beginRename();
+	REQUIRE(slot->renaming());
+	typeText(slot->field(), "Nope");
+	typeKey(slot->field(), "\x1b", visage::KeyCode::Escape);
+	CHECK_FALSE(slot->renaming());
+	CHECK_FALSE(slot->field().isVisible());
+	CHECK_FALSE(f.bridge.macroRenamed(1));
+	CHECK(f.bridge.macroName(1) == "Macro 2");
+	CHECK(slot->caption() == "M2");
+	CHECK_FALSE(f.bridge.takeStateDirty()); // not an edit
+}
+
+TEST_CASE("a patch restore relabels the slot") {
+	ModFixture f;
+	ui::MacroSlot* slot = f.panel->macroSlotForTest(1);
+	REQUIRE(slot != nullptr);
+	REQUIRE(slot->knob().isVisible());
+
+	MacroModes modes;
+	modes.name[1] = "Lead";
+	modes.type[1] = device::MacroType::Momentary;
+	f.bridge.restoreMacroModes(modes);
+	// THE NAME AT ONCE — the bridge's rename listener.
+	CHECK(slot->caption() == "Lead");
+	CHECK(slot->chip().label() == "Lead");
+	// THE TYPE ON THE EDITOR'S NEXT TICK — no listener reports a type, and the restore set the repaint
+	// flag the tick drains.
+	(void)f.gui.tickForTest();
+	CHECK_FALSE(slot->knob().isVisible());
+	CHECK(slot->chip().isVisible());
+	CHECK(slot->chip().behaviour() == ui::SwitchChip::Behaviour::Momentary);
+	// THE OTHER MACROS ARE WHAT THEY WERE.
+	CHECK(f.panel->macroSlotForTest(0)->knob().isVisible());
+	CHECK(f.panel->macroSlotForTest(0)->caption() == "M1");
+
+	// **A RESTORE THAT MOVES A TYPE AND NO NAME** — the one the rename listener never hears, so the
+	// tick is the only road. (The restore above changed the name too, and the listener's full refresh
+	// re-seated the control on its own: a known-bad deleting the tick's sync stayed green against it.)
+	modes.type[1] = device::MacroType::Latch;
+	f.bridge.restoreMacroModes(modes);
+	CHECK(slot->chip().behaviour() == ui::SwitchChip::Behaviour::Momentary); // nothing has told it yet
+	// THE TICK REPORTS WHAT IT RE-SEATED: one slot, this one — and a tick with nothing moved reports none.
+	CHECK(f.gui.tickForTest().macroSlots == 1);
+	CHECK(slot->chip().behaviour() == ui::SwitchChip::Behaviour::Latch);
+	CHECK(f.gui.tickForTest().macroSlots == 0);
+	CHECK(slot->type() == device::MacroType::Latch);
+	modes.type[1] = device::MacroType::Knob;
+	f.bridge.restoreMacroModes(modes);
+	(void)f.gui.tickForTest();
+	CHECK(slot->knob().isVisible());
+	CHECK_FALSE(slot->chip().isVisible());
+	CHECK(slot->caption() == "Lead");
+
+	// AND BACK: a restore of the defaults puts the knob and the short caption back.
+	f.bridge.restoreMacroModes(MacroModes {});
+	(void)f.gui.tickForTest();
+	CHECK(slot->caption() == "M2");
+	CHECK(slot->knob().isVisible());
+	CHECK_FALSE(slot->chip().isVisible());
+}
 
 TEST_CASE("hiding the slot mid-rename cancels") {
 	ChipSpy spy;

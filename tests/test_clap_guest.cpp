@@ -1436,6 +1436,27 @@ TEST_CASE("the probe's colour appears inside our frame at the expected rectangle
 	}
 }
 
+namespace {
+/// WHETHER A TOP-LEVEL WINDOW OF THIS ID STILL EXISTS on the display (the root's children): the frame's window, asked by someone with a connection of their own.
+bool topLevelExists(Display* display, uint64_t window) {
+	Window root = 0;
+	Window parent = 0;
+	Window* children = nullptr;
+	unsigned count = 0;
+	if (XQueryTree(display, DefaultRootWindow(display), &root, &parent, &children, &count) == 0) {
+		return false;
+	}
+	bool found = false;
+	for (unsigned i = 0; i < count; ++i) {
+		found = found || static_cast<uint64_t>(children[i]) == window;
+	}
+	if (children != nullptr) {
+		XFree(children);
+	}
+	return found;
+}
+} // namespace
+
 TEST_CASE("the editor opens, closes and reopens cleanly, and removing the device with it open leaves nothing standing") {
 	XClient x;
 	REQUIRE_DISPLAY(x);
@@ -1464,15 +1485,129 @@ TEST_CASE("the editor opens, closes and reopens cleanly, and removing the device
 		CHECK(fx::plugin::openEditor(rig.storage, 0, 1.0));
 		CHECK(reportOf(rig.plugin).guiCreates == 2);
 		// AND NOW THE DEVICE GOES, with the editor open: removed from the chain, the chain let go.
+		const uint64_t window = rig.frame()->windowId();
+		REQUIRE_FALSE(rig.outer.fds.empty());
 		rig.chain.bridge()->removeDevice(rig.id);
 		rig.chain.bridge()->drain();
 		runBlock(rig.chain);
 		runBlock(rig.chain);
-		CHECK(rig.outer.fdsGone.size() >= 0);
+		// THE EDITOR WENT WITH THE DEVICE, NOT WITH THE CHAIN: its window is gone and everything registered for it was given back while the chain still lives
+		// (the case below asks the same of more beats; these are the checks that used to be `fdsGone.size() >= 0`, which no state could fail).
+		CHECK_FALSE(topLevelExists(x.display, window));
+		CHECK(ext.guiDestroyedTotal() == destroyedBefore + 2);
+		CHECK(rig.outer.fdsGone.size() == rig.outer.fds.size());
+		CHECK(rig.outer.timersGone.size() == rig.outer.timers.size());
 	}
 	// EVERYTHING WE REGISTERED WITH THE OUTER HOST HAS BEEN GIVEN BACK, and the editors were destroyed in order: while their plugin was active, none left over.
 	CHECK(ext.guiDestroyedTotal() == destroyedBefore + 2);
 	CHECK(ext.guiOrderViolations() == violationsBefore);
+}
+
+
+TEST_CASE("removing the device with its editor open closes the editor and gives back everything it registered while the chain lives") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	EditorRig rig;
+	const probe::Extension& ext = probeExt(rig.plugin); // the probe's static table: valid after the instance is gone
+	const uint32_t destroyedBefore = ext.guiDestroyedTotal();
+	const uint32_t violationsBefore = ext.guiOrderViolations();
+	REQUIRE(fx::plugin::openEditor(rig.storage, 0, 1.0));
+	REQUIRE(rig.frame() != nullptr);
+	const uint64_t window = rig.frame()->windowId();
+	CHECK(topLevelExists(x.display, window));
+	REQUIRE_FALSE(rig.outer.fds.empty()); // the frame's connection, and what the plugin's own editor registered
+
+	// THE DEVICE GOES, the chain lives on: one drain and a few blocks and drains, the host's ordinary beat after an edit.
+	rig.chain.bridge()->removeDevice(rig.id);
+	for (int i = 0; i < 4; ++i) {
+		rig.chain.bridge()->drain();
+		runBlock(rig.chain);
+	}
+	for (int i = 0; i < 4; ++i) {
+		rig.chain.bridge()->drain();
+	}
+	// THE USER IS NEVER LEFT WITH A WINDOW FOR A DEVICE THAT IS GONE: the editor was destroyed, the frame window with it, and the connection and every timer given back to the outer host.
+	CHECK(ext.guiDestroyedTotal() == destroyedBefore + 1);
+	CHECK_FALSE(topLevelExists(x.display, window));
+	CHECK(rig.outer.fdsGone.size() == rig.outer.fds.size());
+	CHECK(rig.outer.timersGone.size() == rig.outer.timers.size());
+	CHECK(ext.guiOrderViolations() == violationsBefore); // the plugin's editor went before the plugin was deactivated
+}
+
+TEST_CASE("removing the device with a timer registered and no editor open gives the timer back while the chain lives") {
+	EditorRig rig;
+	const uint32_t id = probeExt(rig.plugin).registerTimer(rig.plugin, 25);
+	REQUIRE(id != 0);
+	REQUIRE(rig.outer.timers.size() == 1);
+	REQUIRE(rig.outer.timersGone.empty());
+	rig.chain.bridge()->removeDevice(rig.id);
+	rig.chain.bridge()->drain();
+	runBlock(rig.chain);
+	CHECK(rig.outer.timersGone.size() == 1);
+	CHECK(rig.outer.timersGone[0] == rig.outer.timers[0].first);
+}
+
+TEST_CASE("replacing the device's body with another plugin id while its editor is open closes the editor") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	EditorRig rig;
+	const probe::Extension& ext = probeExt(rig.plugin);
+	const uint32_t destroyedBefore = ext.guiDestroyedTotal();
+	REQUIRE(fx::plugin::openEditor(rig.storage, 0, 1.0));
+	const uint64_t window = rig.frame()->windowId();
+	const size_t fdsBefore = rig.outer.fds.size();
+	REQUIRE(fdsBefore > 0);
+	// THE BODY NOW NAMES A PLUGIN NO FILE OFFERS: the instance drops its plugin (editor first) and becomes the placeholder.
+	fx::plugin::Body other;
+	other.format = fx::plugin::kFormatClap;
+	other.id = "test.feathers.nobody.has.this";
+	std::vector<uint8_t> otherBytes;
+	REQUIRE(fx::plugin::encodeBody(other, &otherBytes));
+	REQUIRE(fx::plugin::kBodyOps.loadState(rig.storage, otherBytes.data(), otherBytes.size()));
+	CHECK_FALSE(fx::plugin::editorInfo(rig.storage).open);
+	CHECK_FALSE(topLevelExists(x.display, window));
+	CHECK(ext.guiDestroyedTotal() == destroyedBefore + 1);
+	CHECK(rig.outer.fdsGone.size() == fdsBefore);
+}
+
+TEST_CASE("turning third-party hosting off leaves an open editor alone and removing the device then closes it") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	EditorRig rig;
+	const probe::Extension& ext = probeExt(rig.plugin);
+	const uint32_t destroyedBefore = ext.guiDestroyedTotal();
+	REQUIRE(fx::plugin::openEditor(rig.storage, 0, 1.0));
+	// THE SWITCH STOPS OFFERING; a plugin already loaded stays loaded (the settings line says so), its open editor with it.
+	hosting::setHostingEnabled(false);
+	CHECK(fx::plugin::editorInfo(rig.storage).open);
+	CHECK(fx::plugin::statusForTest(rig.storage).active);
+	CHECK(ext.guiDestroyedTotal() == destroyedBefore);
+	hosting::setHostingEnabled(true);
+	rig.chain.bridge()->removeDevice(rig.id);
+	CHECK(ext.guiDestroyedTotal() == destroyedBefore + 1);
+}
+
+TEST_CASE("undoing a removal rebuilds the device from its body: a new instance, active, with its editor closed") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	EditorRig rig;
+	const probe::Extension& ext = probeExt(rig.plugin);
+	const uint32_t destroyedBefore = ext.guiDestroyedTotal();
+	setProbeCounter(rig.plugin, 4242);
+	REQUIRE(fx::plugin::openEditor(rig.storage, 0, 1.0));
+	const rack::RackPatch before = rig.chain.bridge()->patch(); // what the undo step holds
+	rig.chain.bridge()->removeDevice(rig.id);
+	CHECK(ext.guiDestroyedTotal() == destroyedBefore + 1);
+	(void)rig.chain.bridge()->loadPatch(before); // the undo: the device comes back under its id from the saved body
+	rig.chain.bridge()->drain();
+	runBlock(rig.chain);
+	const size_t lane = 0;
+	void* storage = storageIn(rig.chain, lane);
+	REQUIRE(storage != nullptr);
+	CHECK(fx::plugin::statusForTest(storage).active);
+	CHECK_FALSE(fx::plugin::editorInfo(storage).open);
+	CHECK(reportOf(rawIn(rig.chain, lane)).counter == 4242); // its state came back with it
+	CHECK(storage != rig.storage); // not the old instance (which is gone)
 }
 
 TEST_CASE("arming a control then a click in the plugin's editor binds that parameter and clears the armed state, and the frame glows exactly while armed") {

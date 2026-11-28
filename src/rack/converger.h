@@ -296,6 +296,9 @@ private:
 		/// of what the device IS: a Poly flip never rebuilds a device, so `==` leaves both out.
 		bool voices = false;
 		uint64_t voiceSerial = 0;
+		/// **THE LEAF INSTANCE THIS BELIEF WAS BUILT FOR, when it takes host services** (`AudioOps::setHost`): what `withdrawLeaf` reaches on the message thread the moment the device leaves the chain or is replaced, without
+		/// waiting for the audio thread to retire it and an epoch to pass. A handle, not an identity (the ABA rule): `withdrawLeaf` uses it only when the engine still holds the instance at that address. Not part of `==`.
+		void* leafStorage = nullptr;
 		friend bool operator==(const Identity& a, const Identity& b) noexcept {
 			return a.desc == b.desc && a.tag == b.tag && a.instanceId == b.instanceId && a.bodyGeneration == b.bodyGeneration;
 		}
@@ -400,6 +403,12 @@ private:
 	bool registerLeafFd(DeviceInstanceId device, int fd, uint32_t flags);
 	void unregisterLeafFd(DeviceInstanceId device, int fd);
 	void dropLeafRegistrations() noexcept;
+	/// THE SAME FOR ONE DEVICE: what it registered with the outer host (timers, descriptors) is given back.
+	void dropLeafRegistrationsOf(DeviceInstanceId id) noexcept;
+	/// **A LEAF DEVICE LEAVES THE CHAIN (or is replaced by a rebuild): ITS SERVICES ARE WITHDRAWN NOW, ON THIS THREAD.** The instance is retired by the audio thread and freed only after a block has passed and a later beat
+	/// reaps it, which may be long after (a host that has stopped calling `process` never passes the epoch). Everything the device holds that a user can see or the host can count (a plugin's editor window, its descriptors and
+	/// timers with the outer host) must not wait for that, so the removal is told to the device as `setHost` with an empty table, which it answers by closing them; what it still holds with the outer host is then given back here.
+	void withdrawLeaf(Identity& p, bool idLeaves) noexcept;
 	[[nodiscard]] void* storageOf(DeviceInstanceId id, const device::AudioOps** ops) const;
 	/// Hand `storage` (a leaf of kind `desc`, instance `self`) its services, or take them back (`give` false).
 	void handLeafServices(const device::Descriptor* desc, void* storage, DeviceInstanceId self, bool give);

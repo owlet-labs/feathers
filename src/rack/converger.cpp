@@ -204,6 +204,42 @@ void Converger::unregisterLeafFd(DeviceInstanceId device, int fd) {
 	}
 }
 
+void Converger::dropLeafRegistrationsOf(DeviceInstanceId id) noexcept {
+	for (const LeafTimer& t : leafTimers_) {
+		if (t.device == id && timerHooks_.unregisterTimer != nullptr) {
+			timerHooks_.unregisterTimer(timerHooks_.ctx, t.outerId);
+		}
+	}
+	for (const LeafFd& f : leafFds_) {
+		if (f.device == id && timerHooks_.unregisterFd != nullptr) {
+			timerHooks_.unregisterFd(timerHooks_.ctx, f.fd);
+		}
+	}
+	std::erase_if(leafTimers_, [id](const LeafTimer& t) { return t.device == id; });
+	std::erase_if(leafFds_, [id](const LeafFd& f) { return f.device == id; });
+}
+
+void Converger::withdrawLeaf(Identity& p, bool idLeaves) noexcept {
+	if (p.leafStorage == nullptr || p.desc == nullptr) {
+		return;
+	}
+	// ONLY AN INSTANCE THE ENGINE STILL HOLDS AT THIS ADDRESS IS ALIVE FOR SURE: a load or a restart can have freed it already (and then there is nothing to tell), and a newer instance under the same id is not this one.
+	void* storage = nullptr;
+	if (const size_t slot = engine_.slotOf(p.instanceId); slot != RackEngine::kNoSlot) {
+		storage = engine_.slotAtLane(slot).storage.get();
+	}
+	if (storage != nullptr && storage == p.leafStorage) {
+		handLeafServices(p.desc, storage, kNoInstance, false); // the device closes what it holds, through the services it still has
+	}
+	// A DEVICE THAT LEAVES TAKES EVERYTHING IT REGISTERED WITH THE OUTER HOST AND ITS CONTEXT; one REPLACED UNDER ITS OWN ID shares both with the instance that replaces it (registrations and context are keyed by the id),
+	// so only its editor goes now and the rest stays with the id.
+	if (idLeaves) {
+		dropLeafRegistrationsOf(p.instanceId);
+		leafContexts_.erase(p.instanceId);
+	}
+	p.leafStorage = nullptr;
+}
+
 void Converger::dropLeafRegistrations() noexcept {
 	for (const LeafTimer& t : leafTimers_) {
 		if (timerHooks_.unregisterTimer != nullptr) {
@@ -496,6 +532,18 @@ void Converger::serviceContainers(const ChainState& want, ContainerBodies* bodie
 
 size_t Converger::provision(const ChainState& want, ContainerBodies* bodies, uint32_t forPublish) {
 	bodies_ = bodies;
+	// A LEAF THE STATE NO LONGER WANTS IS WITHDRAWN BEFORE ANYTHING IS REAPED: its instance is still alive here (it is freed only after the audio thread retired it and a block passed, and this is the first visit
+	// after the edit), so its services can still be taken back; a visit later the pointer may be dangling.
+	for (Identity& p : provisioned_) {
+		if (p.leafStorage == nullptr) {
+			continue;
+		}
+		size_t chain = 0;
+		const DeviceState* row = rowOf(want, p.instanceId, &chain);
+		if (row == nullptr || wantedAs(*row, chain) == nullptr) {
+			withdrawLeaf(p, true);
+		}
+	}
 	reap();
 	// **AND ROOM FOR EVERY DEVICE THE STATE NAMES** (unbounded devices step 4) — asked here, where allocation is
 	// allowed, so the drain that converges to this state finds a graph big enough to place them in.
@@ -606,6 +654,7 @@ size_t Converger::provision(const ChainState& want, ContainerBodies* bodies, uin
 			// AND THE POOL OUTSIDE (host slots T11), for the same reason: the devices the body builds are linked.
 			handSlotLink(desc, posted->provision.storage.get(), row.instanceId);
 			handLeafServices(desc, posted->provision.storage.get(), row.instanceId, true);
+			wanted.leafStorage = desc->audio != nullptr && desc->audio->setHost != nullptr ? posted->provision.storage.get() : nullptr;
 			// **A CONTAINER'S CONTENTS, STILL ON THIS SIDE OF THE HANDOVER.** Loading builds members and
 			// allocates. A refused body leaves the container as it was built — empty — because `loadState`
 			// is all-or-nothing by contract.
@@ -644,6 +693,9 @@ size_t Converger::provision(const ChainState& want, ContainerBodies* bodies, uin
 				}
 				bodies->detach(row.instanceId);
 				if (held != provisioned_.end()) {
+					if (held->leafStorage != wanted.leafStorage) {
+						withdrawLeaf(*held, false); // the instance it replaces closes its editor now
+					}
 					*held = wanted;
 				}
 				else {
@@ -672,6 +724,9 @@ size_t Converger::provision(const ChainState& want, ContainerBodies* bodies, uin
 			                                     std::memory_order_relaxed)) {
 			}
 			if (held != provisioned_.end()) {
+				if (held->leafStorage != wanted.leafStorage) {
+					withdrawLeaf(*held, false); // the instance it replaces closes its editor now
+				}
 				*held = wanted;
 			}
 			else {

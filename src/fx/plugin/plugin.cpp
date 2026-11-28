@@ -993,7 +993,17 @@ const device::AudioOps kAudioOps {
     .latencySamples = [](const void* storage, const float*, size_t, double) -> uint32_t { return asPlugin(storage).latency.load(std::memory_order_acquire); },
     // TAKEN, NOT COPIED WHOLE: a host built against an older header offers a shorter table, and what it did not write is absent (`LeafServices::offers`).
     .holdsTail = [](const void* storage) { return asPlugin(storage).holdsTail(); },
-    .setHost = [](void* storage, const device::LeafServices& services) { asPlugin(storage).services = device::LeafServices::taken(services); },
+    // THE SERVICES ARE WITHDRAWN (an empty table) WHEN THE DEVICE LEAVES THE CHAIN OR IS REPLACED, on the message thread and before the instance is freed (which waits for the audio thread and a later beat): the editor and the
+    // frame, the descriptor and the timers registered for them, go NOW, so a user is never left with a window for a device that is gone. The plugin itself is deactivated and destroyed later, with the instance.
+    .setHost =
+        [](void* storage, const device::LeafServices& services) {
+	        OpsPlugin& s = asPlugin(storage);
+	        const device::LeafServices next = device::LeafServices::taken(services);
+	        if (next.host == nullptr && s.services.host != nullptr) {
+		        s.closeEditor(); // asks the host to unregister the frame's descriptor: the services it still holds
+	        }
+	        s.services = next;
+        },
     .service = [](void* storage) { asPlugin(storage).service(); },
     .setBase =
         [](void* storage, const float* base, size_t n) {

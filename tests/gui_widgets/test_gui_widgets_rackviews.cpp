@@ -18,6 +18,12 @@
 #include "fixtures.h"
 #include "mod/macros/macros_types.h"
 #include "plugin/ui/mod_lane_column.h"
+#include "fx/plugin/plugin_body.h"
+#include "fx/plugin/plugin_types.h"
+#include "hosting/plugin_directory.h"
+#include "plugin/ui/plugin_offer.h"
+#include "plugin/ui/rack_pad_add.h"
+#include <fstream>
 #include "header_preset_check.h"
 #include "menu_placement_check.h"
 
@@ -5105,4 +5111,71 @@ TEST_CASE("rack window route list: a long route name keeps the chain and the con
 	const std::string tight = ui::fitRouteName("Clipper 2" + dot + "Clipper" + dot + "Drive", ui::font(ui::kKnobReadoutSize),
 	                                           room("Clip...2" + dot + "Drive"));
 	CHECK(tight == "Clip...2" + dot + "Drive");
+}
+
+namespace {
+/// A SCANNER THAT READS NO FILE: it answers with the one plugin a test says a file holds.
+class PadScanner final : public feathers::hosting::FileScanner {
+public:
+	bool scan(const std::string& path, std::vector<feathers::hosting::PluginInfo>* out, std::string*) override {
+		feathers::hosting::PluginInfo p;
+		p.id = "test.pad.effect";
+		p.name = "Pad Effect";
+		p.vendor = "Maker";
+		p.features = { "audio-effect" };
+		p.path = path;
+		out->push_back(std::move(p));
+		return true;
+	}
+};
+} // namespace
+
+TEST_CASE("rack pads: a scanned plugin offered under Third Party makes the keyed chain holding a plugin device whose body names it") {
+	namespace fs = std::filesystem;
+	const fs::path root = fs::temp_directory_path() / ("feathers-pad-offer-" + std::to_string(::getpid()));
+	fs::create_directories(root / "search");
+	std::ofstream(root / "search" / "pack.clap") << "not a plugin";
+	feathers::hosting::DirectoryPaths paths;
+	paths.searchPaths = { root / "search" };
+	paths.cacheFile = root / "cache" / "scan.cache";
+	paths.sentinelFile = root / "cache" / "scan.sentinel";
+	paths.blocklistFile = root / "config" / "blocklist.txt";
+	feathers::hosting::PluginDirectory directory(paths, std::make_unique<PadScanner>());
+	directory.load();
+	directory.scan();
+	{
+		RealRack r;
+		r.chains(2, 2, true);
+		r.view_(2);
+		feathers::hosting::setPluginDirectoryForTest(&directory);
+		feathers::hosting::setHostingEnabled(true); // the editor applied its (off) preference when it opened
+		ui::RackPadAdd& add = r.panel->padAddForTest();
+		const size_t offered = add.offeredForTest().size();
+		const visage::PopupMenu menu = add.menuForTest(7);
+		const auto section = std::find_if(menu.options().begin(), menu.options().end(), [](const visage::PopupMenu& o) { return o.name().toUtf8() == "Third Party"; });
+		REQUIRE(section != menu.options().end());
+		const size_t before = r.rack().chainCount();
+		// THE PLUGIN'S ROW IS THE FIRST ID PAST THE DEVICES AND THE SHORTCUTS.
+		const size_t made = add.pickForTest(7, static_cast<int>(ui::pluginRowBase(offered)));
+		REQUIRE(made == before);
+		r.refresh();
+		REQUIRE(r.rack().chainCount() == before + 1);
+		CHECK(r.rack().chainKey(before) == 7);
+		feathers::rack::RackBridge* bridge = r.rack().chainAt(before)->bridge();
+		REQUIRE(bridge->chainLength() == 1);
+		const feathers::DeviceInstanceId device = bridge->deviceAtPosition(0);
+		CHECK(std::string(bridge->descriptorOf(device)->traits.tag) == feathers::fx::plugin::kTraits.tag);
+		const std::span<const uint8_t> bytes = bridge->containerBodyOf(device);
+		feathers::fx::plugin::Body body;
+		REQUIRE(feathers::fx::plugin::parseBody(bytes.data(), bytes.size(), &body));
+		CHECK(body.id == "test.pad.effect");
+		// A RESCAN ROW MAKES NO CHAIN.
+		const size_t after = r.rack().chainCount();
+		CHECK(add.pickForTest(6, static_cast<int>(ui::pluginRowBase(offered) + 1)) == ui::kNoChain);
+		CHECK(r.rack().chainCount() == after);
+	}
+	feathers::hosting::setPluginDirectoryForTest(nullptr);
+	feathers::hosting::setHostingEnabled(false);
+	std::error_code ec;
+	fs::remove_all(root, ec);
 }

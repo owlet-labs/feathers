@@ -31,6 +31,8 @@
 #include "plugin/gui_bridge.h"
 #include "plugin/synth.h"
 #include "hostslots/slot_pool.h"
+#include "plugin/chain_preset.h"
+#include "plugin/device_preset.h"
 #include "plugin/editor_prefs.h"
 #include "plugin/ui/plugin_folders.h"
 #include "plugin/ui/plugin_offer.h"
@@ -2809,6 +2811,32 @@ TEST_CASE("a pinned bank slot survives a save and a load into a fresh rack and r
 		fresh.block();
 		CHECK(fresh.owner().pool().state(slot) == hostslots::SlotState::Empty);
 	}
+}
+
+TEST_CASE("a pinned bank slot survives loading a rack preset into the same rack, which carries no slot map") {
+	ScanOnly scanOnly;
+	Desk desk;
+	placeProbe(kProbePath, desk.search() / "found.clap");
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	SlotRig rig;
+	std::string displaced;
+	REQUIRE(rig.top->exposeToHost(rig.dev, kBank0, &displaced));
+	const uint32_t slot = rig.top->hostSlotOf(rig.dev, kBank0).slot;
+	// A PRESET OF THE RACK: its device and bindings, and no slot map (host-slots plan: a preset carries none).
+	std::vector<uint8_t> preset;
+	size_t dropped = 0;
+	REQUIRE(captureTopPreset(*rig.top, &preset, &dropped));
+	rack::LoadReport report;
+	REQUIRE(applyTopPreset(*rig.top, preset, &report) == DevicePresetLoad::Loaded);
+	rig.dev = rig.top->deviceAtPosition(0);
+	rig.settle();
+	// THE SESSION'S PIN IS KEPT: the same control on the same slot, still named for the plugin's parameter.
+	const device::HostSlotStatus status = rig.top->hostSlotOf(rig.dev, kBank0);
+	CHECK(status.state == device::HostSlotStatus::State::Pinned);
+	CHECK(status.slot == slot);
+	CHECK(slotLabel(rig, slot).find("Feathers Test Probe: Gain") != std::string::npos);
 }
 
 TEST_CASE("adding a scanned plugin makes a plugin device bound to its id, built from the scan") {

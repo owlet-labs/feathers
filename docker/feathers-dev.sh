@@ -9,6 +9,11 @@
 #   docker/feathers-dev.sh up             start the container (idempotent; restarts a stopped one)
 #   docker/feathers-dev.sh sh             a shell inside, in the repo
 #   docker/feathers-dev.sh claude [args]  same as the no-argument form
+#   docker/feathers-dev.sh --code-mode [args]
+#                                         the same session with Claude Code's experimental Code Mode
+#                                         on (CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1, set for that one
+#                                         session only). The flag may also follow `claude`. A session
+#                                         started this way can be resumed only with the flag again.
 #   docker/feathers-dev.sh down           stop and remove the container (the image stays)
 #
 # After editing the Dockerfile: `build` then `down` then the one command. After editing the mount
@@ -114,8 +119,21 @@ if [ -n "${FEATHERS_TOOLCHAIN_DIR:-}" ]; then
   toolchain_mounts=(-v "${toolchain_root}:${toolchain_root}:ro")
 fi
 
-cmd="${1:-claude}"
-[ $# -gt 0 ] && shift
+# --code-mode is ours, not claude's: take it out of the arguments wherever it stands.
+code_mode=0
+args=()
+for a in "$@"; do
+  if [ "${a}" = "--code-mode" ]; then code_mode=1; else args+=("${a}"); fi
+done
+set -- "${args[@]+"${args[@]}"}"
+case "${1:-}" in
+  ""|-*) cmd=claude ;;   # no subcommand: every argument goes to claude
+  *) cmd="$1"; shift ;;
+esac
+if [ "${code_mode}" = 1 ] && [ "${cmd}" != claude ]; then
+  echo "--code-mode applies only to a claude session" >&2
+  exit 2
+fi
 
 build_image() {
   docker build -t "${IMAGE}" \
@@ -251,7 +269,11 @@ case "${cmd}" in
     # crossSessionInbound is loosened here too, on the command line, because a project or local
     # settings value for it can only TIGHTEN (a looser project/local value is ignored — measured: the
     # hold stayed with "accept" in settings.local.json); only user, managed or --settings can loosen.
-    exec docker exec -it -w "${REPO}" "${NAME}" claude --dangerously-skip-permissions \
+    # Code Mode goes in as an environment variable of this one exec, so sessions started without the
+    # flag are unaffected.
+    mode_env=()
+    [ "${code_mode}" = 1 ] && mode_env=(-e CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1)
+    exec docker exec -it "${mode_env[@]+"${mode_env[@]}"}" -w "${REPO}" "${NAME}" claude --dangerously-skip-permissions \
       --settings '{"permissions":{"blockReadsOutsideWorkingDirectories":false},"crossSessionInbound":"accept"}' "$@"
     ;;
 
@@ -260,7 +282,7 @@ case "${cmd}" in
     ;;
 
   *)
-    sed -n '2,9p' "${BASH_SOURCE[0]}"
+    sed -n '2,17p' "${BASH_SOURCE[0]}"
     exit 2
     ;;
 esac

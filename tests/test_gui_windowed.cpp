@@ -6599,4 +6599,241 @@ TEST_CASE("a Chain window's modulator lane, with real presses: + Modulator, pick
 	(void)rig.f.bridge.removeFxDevice(slot);
 }
 
+// A CONTAINER WITH A LANE UNDER A LIVE CHAIN DEVICE CARD, IN A REAL WINDOW. Once a Rack or a Chain has a lane its chains' gate is the container's own, and
+// a chain device's card asks its host `containersEnabled()` on every tick to dim itself while the container above is switched off (`FxCard`'s veil).
+// That question reads the OUTER host's record through the gate, so the gate has to hand it the object it was made for. No suite held a lane AND a live
+// chain card under a host that supplies the holder's enable, so a lane gate that forgot to forward it passed every round and crashed in use.
+//
+// This one builds the container (a Rack or a Chain) directly in the synth's fx lane and nested in a Rack chain, opens its window in the real editor,
+// presses the real "+ Modulator" line, runs editor ticks with a chain device's card alive, and asserts the card's dimming by value for an enabled and a
+// disabled holder, switched both ways after the lane exists. It is in this binary, not test_rack_editor, because the synth's fx lane and the overlay's
+// nested windows only exist in the assembled editor.
+namespace {
+
+enum class LaneContainer { Rack, Chain };
+
+void runLaneLive(LaneContainer kind, bool nested) {
+	namespace pr = feathers::rack::parallel;
+	EditorFixture f;
+	feathers::rack::RackEngine bodies { feathers::rack::kRackAxes, feathers::hostCatalogue() };
+	bodies.prepare(48000.0, 4096);
+	const bool outerIsRack = nested || kind == LaneContainer::Rack;
+	const char* outerTag = outerIsRack ? pr::kTraits.tag : feathers::rack::kDeviceDescriptor.traits.tag;
+	const size_t at = bodies.addDevice(outerTag);
+	REQUIRE(at != feathers::rack::RackEngine::kNoSlot);
+	void* body = bodies.slotAtLane(at).storage.get();
+	for (size_t s = 0; s < kMaxFxSlots; ++s) {
+		if (f.bridge.fxDeviceAt(s) != kNoInstance) {
+			(void)f.bridge.removeFxDevice(s);
+		}
+	}
+	const size_t slot = f.addFx(outerTag);
+	const DeviceInstanceId outerId = f.bridge.fxDeviceAt(slot);
+	f.bridge.fxBodies().attach(outerId, body);
+	// THE DEVICES THE CARDS ARE FOR, in the container under test (the outer one, or the one nested in the outer Rack's first chain).
+	const auto fill = [](feathers::rack::RackBridge& bridge) {
+		REQUIRE(bridge.addDevice(fx::harm::kTraits.tag) != kNoInstance);
+		REQUIRE(bridge.addDevice(fx::owltt::kTraits.tag) != kNoInstance);
+	};
+	feathers::rack::RackBridge* subjectBridge = nullptr; // the bridge of the chain the cards are in
+	DeviceInstanceId holderId = outerId;                  // the container whose enable the cards dim for
+	DeviceInstanceId innerId = kNoInstance;
+	feathers::rack::RackBridge* holderHostBridge = nullptr; // null: the synth's bridge holds the holder
+	if (outerIsRack) {
+		pr::Rack* outer = pr::rackOf(body);
+		while (outer->chainCount() < 1) {
+			REQUIRE(outer->addChain() != SIZE_MAX);
+		}
+		outer->setOpen(0, true);
+		feathers::rack::RackBridge& outerChain = *outer->chainAt(0)->bridge();
+		if (!nested) {
+			fill(outerChain);
+			subjectBridge = &outerChain;
+		}
+		else {
+			fill(outerChain); // the outer chain keeps cards of its own, beside the nested container
+			const char* innerTag = kind == LaneContainer::Rack ? pr::kTraits.tag : feathers::rack::kDeviceDescriptor.traits.tag;
+			innerId = outerChain.addDevice(innerTag);
+			REQUIRE(innerId != kNoInstance);
+			if (kind == LaneContainer::Rack) {
+				pr::Rack* inner = pr::rackOf(outerChain.containerSurfaceOf(innerId));
+				REQUIRE(inner != nullptr);
+				while (inner->chainCount() < 1) {
+					REQUIRE(inner->addChain() != SIZE_MAX);
+				}
+				inner->setOpen(0, true);
+				subjectBridge = inner->chainAt(0)->bridge();
+			}
+			else {
+				subjectBridge = feathers::rack::bridgeOf(outerChain.containerSurfaceOf(innerId));
+			}
+			REQUIRE(subjectBridge != nullptr);
+			fill(*subjectBridge);
+			holderId = innerId;
+			holderHostBridge = &outerChain;
+		}
+	}
+	else {
+		subjectBridge = feathers::rack::bridgeOf(body);
+		REQUIRE(subjectBridge != nullptr);
+		fill(*subjectBridge);
+	}
+	BridgeDeviceHost synthHost(f.bridge);
+	if (outerIsRack) {
+		synthHost.setField(outerId, static_cast<size_t>(pr::Param::View), 1.0f); // Tabs: the viewed chain's cards in a column
+	}
+	// THE GATE THE PLUGIN GIVES A CONTAINER IN THE SYNTH'S LANE (`feathers_clap.cpp` wires `ParamBridge::outerGateOver` as the maker, which this
+	// fixture has no plugin to do): without it the synth supplies no `holdersEnabled` and a card cannot dim for its holder at all.
+	{
+		const device::OuterGate gate = feathers::ParamBridge::outerGateOver(&f.bridge, outerId);
+		if (outerIsRack) {
+			pr::rackOf(body)->setOuterGate(gate);
+		}
+		else {
+			feathers::rack::kDeviceContainerOps.setOuterGate(body, gate);
+		}
+	}
+	f.lane->resized();
+	Display* display = XOpenDisplay(nullptr);
+	REQUIRE(display != nullptr);
+	const int screen = DefaultScreen(display);
+	uint32_t w = 0, h = 0;
+	REQUIRE(f.gui.getSize(&w, &h));
+	const ::Window parent = XCreateSimpleWindow(display, RootWindow(display, screen), 0, 0, w, h, 0, BlackPixel(display, screen), BlackPixel(display, screen));
+	XSync(display, False);
+	clap_window window {};
+	window.api = CLAP_WINDOW_API_X11;
+	window.x11 = parent;
+	REQUIRE(f.gui.setParent(&window));
+	f.gui.setPopoutWindowForTest(false);
+	visage::Frame* const top = f.gui.root()->topParentFrame();
+	f.lane->onExpandDevice(slot);
+	ui::ExpandedOverlay* overlay = f.gui.expandedForTest();
+	REQUIRE(overlay != nullptr);
+	REQUIRE(overlay->open());
+	// THE WINDOW OF THE CONTAINER UNDER TEST: the outer one, or the one opened from the outer Rack's column for the nested one.
+	ui::ParallelRackExpanded* outerPanel = outerIsRack ? treeFind<ui::ParallelRackExpanded>(top) : nullptr;
+	feathers::rack::ChainExpanded* chainWindow = nullptr;
+	ui::ParallelRackExpanded* rackWindow = nullptr;
+	const auto tick = [&] {
+		for (int i = 0; i < 4; ++i) {
+			(void)f.gui.tickForTest();
+			if (outerPanel != nullptr) {
+				(void)outerPanel->update();
+			}
+			if (rackWindow != nullptr && rackWindow != outerPanel) {
+				(void)rackWindow->update();
+			}
+		}
+	};
+	tick();
+	if (nested) {
+		REQUIRE(outerPanel != nullptr);
+		ui::ChainColumn* column = outerPanel->railForTest(0).column();
+		REQUIRE(column != nullptr);
+		column->expandDevice(innerId);
+		tick();
+	}
+	if (kind == LaneContainer::Rack) {
+		std::vector<ui::ParallelRackExpanded*> panels;
+		std::function<void(visage::Frame*)> collect = [&](visage::Frame* at) {
+			if (auto* p = dynamic_cast<ui::ParallelRackExpanded*>(at)) {
+				panels.push_back(p);
+			}
+			for (visage::Frame* child : at->children()) {
+				collect(child);
+			}
+		};
+		collect(top);
+		REQUIRE_FALSE(panels.empty());
+		rackWindow = nested ? panels.back() : panels.front();
+		REQUIRE((!nested || rackWindow != outerPanel));
+		pr::Rack* shown = pr::rackOf(nested ? nullptr : body);
+		(void)shown;
+	}
+	else {
+		chainWindow = treeFind<feathers::rack::ChainExpanded>(top);
+		REQUIRE(chainWindow != nullptr);
+	}
+	tick();
+	const auto laneColumn = [&]() -> ui::ModLaneColumn* {
+		return kind == LaneContainer::Rack ? rackWindow->laneColumnForTest() : chainWindow->editorForTest()->laneColumnForTest();
+	};
+	const DeviceInstanceId deviceId = subjectBridge->deviceAtPosition(0);
+	REQUIRE(deviceId != kNoInstance);
+	const auto cardNow = [&]() -> ui::FxCard* {
+		if (kind == LaneContainer::Rack) {
+			ui::ChainColumn* column = rackWindow->railForTest(0).column();
+			return column != nullptr ? column->cardOf(deviceId) : nullptr;
+		}
+		return chainWindow->editorForTest()->cardOfDeviceForTest(deviceId);
+	};
+	const size_t enableControl = static_cast<size_t>(kind == LaneContainer::Rack ? pr::kTraits.enableControl : feathers::rack::kDeviceDescriptor.traits.enableControl);
+	const auto setHolder = [&](bool enabled) {
+		if (holderHostBridge != nullptr) {
+			holderHostBridge->setField(holderId, enableControl, enabled ? 1.0f : 0.0f);
+		}
+		else {
+			synthHost.setField(holderId, enableControl, enabled ? 1.0f : 0.0f);
+			f.bridge.refresh();
+		}
+	};
+	const auto checkDimming = [&](bool enabled, const char* when) {
+		CAPTURE(std::string(when));
+		setHolder(enabled);
+		tick();
+		ui::FxCard* card = cardNow();
+		REQUIRE(card != nullptr);
+		// THE VEIL'S VISIBILITY IS THE DIMMING ANSWER: an enabled holder leaves an enabled card undimmed, a disabled one dims it.
+		CHECK(card->disabledVeilForTest().isVisible() == !enabled);
+	};
+	checkDimming(true, "before the lane");
+	checkDimming(false, "disabled, before the lane");
+	checkDimming(true, "enabled again, before the lane");
+	ui::ModLaneColumn* lane = laneColumn();
+	REQUIRE(lane != nullptr);
+	REQUIRE_FALSE(lane->built());
+	// THE REAL PRESS ON "+ Modulator": builds the lane under the chains. A card is alive across it.
+	const visage::Bounds button = lane->buttonBounds();
+	const visage::Point o = lane->positionInWindow();
+	pressAtWindow(top, { o.x + button.x() + button.width() * 0.5f, o.y + button.y() + button.height() * 0.5f }, false);
+	tick();
+	REQUIRE(lane->built());
+	checkDimming(true, "enabled holder, lane built");
+	checkDimming(false, "disabled holder, lane built");
+	checkDimming(true, "enabled again");
+	checkDimming(false, "disabled again");
+	for (int i = 0; i < 12; ++i) {
+		tick(); // several editor ticks with the card alive under a disabled holder: the per-tick dimming reads the gate every time
+	}
+	checkDimming(false, "after many ticks");
+	// THE WINDOWS ARE PUT AWAY BEFORE THE BODY THEY HOLD GOES.
+	for (int guard = 0; guard < 8 && overlay->open(); ++guard) {
+		overlay->dismiss();
+		(void)f.gui.tickForTest();
+	}
+	f.bridge.fxBodies().detach(outerId, body);
+	f.gui.destroy();
+	XDestroyWindow(display, parent);
+	XCloseDisplay(display);
+}
+
+} // namespace
+
+TEST_CASE("lane under a live card: a Rack directly in the synth's fx lane, after the real + Modulator press, dims its chain device's card right for an enabled and a disabled holder") {
+	runLaneLive(LaneContainer::Rack, false);
+}
+
+TEST_CASE("lane under a live card: a Chain directly in the synth's fx lane, after the real + Modulator press, dims its device's card right for an enabled and a disabled holder") {
+	runLaneLive(LaneContainer::Chain, false);
+}
+
+TEST_CASE("lane under a live card: a Rack nested in a Rack chain, after the real + Modulator press, dims its chain device's card right for an enabled and a disabled holder") {
+	runLaneLive(LaneContainer::Rack, true);
+}
+
+TEST_CASE("lane under a live card: a Chain nested in a Rack chain, after the real + Modulator press, dims its device's card right for an enabled and a disabled holder") {
+	runLaneLive(LaneContainer::Chain, true);
+}
+
 #endif // defined(__linux__): ReopenRig and keyFromFocusUp are Linux-only

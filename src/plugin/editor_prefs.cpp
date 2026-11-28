@@ -100,6 +100,12 @@ std::filesystem::path EditorPrefs::path() {
 	if (const char* home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
 		return refuseRealStoreUnderTest(std::filesystem::path(home) / ".config" / "feathers" / "editor.conf");
 	}
+#if defined(_WIN32)
+	// WINDOWS HAS NO HOME: the per-user local application data folder, where the plugin's other per-user files live too (`hosting::userConfigDir`).
+	if (const char* local = std::getenv("LOCALAPPDATA"); local != nullptr && local[0] != '\0') {
+		return refuseRealStoreUnderTest(std::filesystem::path(local) / "Feathers" / "editor.conf");
+	}
+#endif
 	// No home, no preferences. The editor works exactly as it did before this file existed.
 	return {};
 }

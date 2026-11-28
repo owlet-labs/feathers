@@ -57,10 +57,20 @@ public:
 	[[nodiscard]] const std::string& format() const override { return format_; }
 	[[nodiscard]] const std::string& pluginId() const override { return id_; }
 	[[nodiscard]] const std::string& path() const override { return path_; }
+	[[nodiscard]] const std::string& displayName() const override { return name_; }
 	[[nodiscard]] bool saveState(std::vector<uint8_t>& out) override;
 	[[nodiscard]] bool loadState(const uint8_t* data, size_t bytes) override;
 	[[nodiscard]] bool paramInfo(uint32_t id, ParamInfo* out) override;
 	[[nodiscard]] bool paramValue(uint32_t id, double* out) override;
+	[[nodiscard]] GuiKind guiKind() override;
+	[[nodiscard]] bool guiOpen(uint64_t parent, double scale, uint32_t* width, uint32_t* height) override;
+	[[nodiscard]] bool guiOpenFloating(uint64_t transientFor, double scale) override;
+	[[nodiscard]] bool guiOpen() const override { return guiOpen_; }
+	[[nodiscard]] bool guiCanResize() override;
+	[[nodiscard]] bool guiSetSize(uint32_t* width, uint32_t* height) override;
+	void guiShow() override;
+	void guiHide() override;
+	void guiClose() override;
 	void onMainThread() override;
 	void onTimer(uint32_t timerId) override;
 	void onFd(int fd, uint32_t flags) override;
@@ -85,6 +95,7 @@ private:
 	std::string format_ = "clap";
 	std::string id_;
 	std::string path_;
+	std::string name_;
 	Module module_;
 	const clap_plugin_entry* entry_ = nullptr;
 	bool entryInited_ = false;
@@ -92,6 +103,7 @@ private:
 	clap_host host_ {};
 	bool active_ = false;
 	bool processing_ = false;
+	bool guiOpen_ = false;
 	int maxFrames_ = 0;
 	/// THE PLUGIN'S OUTPUT, sized at `activate`: a plugin may not read and write one buffer, and a refused block must leave the caller's untouched.
 	std::vector<float> outL_;

@@ -331,9 +331,15 @@ target_link_libraries(feathers-params PUBLIC feathers-clap-sdk feathers-device P
 # THIRD-PARTY PLUGINS HOSTED IN-PROCESS (src/hosting): the format-neutral HostedPlugin seam, the CLAP implementation
 # of it, and the one file that loads a shared library for the platform. Needs the CLAP headers and the platform's
 # loader (libdl, which the static-link posture allows) and nothing of the rest of the plugin.
-add_library(feathers-hosting STATIC src/hosting/module.cpp src/hosting/clap_guest.cpp)
+add_library(feathers-hosting STATIC src/hosting/module.cpp src/hosting/clap_guest.cpp src/hosting/plugin_frame.cpp)
 target_include_directories(feathers-hosting PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(feathers-hosting PUBLIC feathers-clap-sdk ${CMAKE_DL_LIBS} PRIVATE feathers-warnings)
+# THE EDITOR FRAME (plugin_frame.cpp) is X11 on Linux, the platform every build has an X connection for already.
+if(UNIX AND NOT APPLE)
+	find_package(X11 REQUIRED)
+	target_include_directories(feathers-hosting SYSTEM PRIVATE ${X11_INCLUDE_DIR})
+	target_link_libraries(feathers-hosting PUBLIC ${X11_LIBRARIES})
+endif()
 
 # THE DEVICE VOCABULARY — what any device this plugin HOSTS rather than implements declares about
 # itself, and the one interface a widget implements to join the modulation surface. See
@@ -705,6 +711,7 @@ add_library(feathers-ui STATIC
 	src/plugin/ui/comp_plot.cpp
 	src/plugin/ui/comp_expanded.cpp
 	src/plugin/ui/inject_card.cpp
+	src/plugin/ui/plugin_card.cpp
 	src/plugin/ui/eq_card.cpp
 	src/plugin/ui/eq_controls.cpp
 	src/plugin/ui/eq_expanded.cpp

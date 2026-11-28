@@ -52,6 +52,12 @@ inline constexpr double kModeDefault = 0.0;
 
 inline constexpr uint32_t kMaxLoggedEvents = 64;
 
+// THE PROBE'S EDITOR (X11, Linux): a window of one known colour, 320 x 200 at scale 1 (scaled with the scale it is given), whose click anywhere makes the plugin
+// touch its stepped Mode (a gesture, a value, the gesture's end).
+inline constexpr uint32_t kGuiWidth = 320;
+inline constexpr uint32_t kGuiHeight = 200;
+inline constexpr uint32_t kGuiColor = 0x30A050;
+
 /// ONE EVENT THE PLUGIN WAS HANDED, as it arrived: its CLAP type, the sample time within the call, the parameter and the value.
 struct LoggedEvent {
 	uint16_t type = 0;
@@ -114,6 +120,15 @@ struct Report {
 	int lastFd = -1;
 	uint32_t lastFdFlags = 0;
 	uint64_t fdThread = 0;
+	/// THE EDITOR: how often it was created and destroyed, whether it is shown, the parent window it was given, its size and scale, and the clicks it took.
+	uint32_t guiCreates = 0;
+	uint32_t guiDestroys = 0;
+	bool guiShown = false;
+	uint64_t guiParent = 0;
+	uint32_t guiWidth = 0;
+	uint32_t guiHeight = 0;
+	double guiScale = 0.0;
+	uint32_t guiClicks = 0;
 	/// `param_mod` EVENTS HANDED TO THE PLUGIN (also in `events`, with `type` CLAP_EVENT_PARAM_MOD and the amount as `value`), and the offset it now holds on each parameter.
 	uint32_t modEvents = 0;
 	double gainMod = 0.0;
@@ -152,6 +167,14 @@ struct Extension {
 	/// THE PLUGIN REGISTERS A TIMER AND A DESCRIPTOR with its host: the timer id it was given (0 when refused), whether the descriptor was taken.
 	uint32_t (*registerTimer)(const clap_plugin* plugin, uint32_t periodMs);
 	bool (*registerFd)(const clap_plugin* plugin, int fd);
+	/// THE NATIVE WINDOW OF THE PLUGIN'S EDITOR (0 when none), for a test that clicks in it.
+	uint64_t (*guiWindow)(const clap_plugin* plugin);
+	/// THE PLUGIN ASKS ITS HOST TO RESIZE ITS EDITOR, as its own GUI would.
+	bool (*guiRequestResize)(const clap_plugin* plugin, uint32_t width, uint32_t height);
+	/// HOW OFTEN IN THIS PROCESS AN EDITOR WAS DESTROYED OUT OF ORDER (after the plugin was deactivated, or left standing when the plugin was destroyed): the order check.
+	uint32_t (*guiOrderViolations)();
+	/// HOW MANY EDITORS HAVE BEEN DESTROYED IN THIS PROCESS, whichever instance owned them: what is left to read once a device is gone.
+	uint32_t (*guiDestroyedTotal)();
 };
 
 } // namespace feathers::test::probe

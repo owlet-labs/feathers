@@ -180,6 +180,18 @@ struct OpsPlugin {
 	std::array<int8_t, kBankSize> indicated {};
 	int mirroredMask = -1;
 	TouchRing ring;
+	// --- THE PLUGIN'S OWN EDITOR (message thread only). ---
+	/// The window the editor sits in, ours; null while no editor is open.
+	std::unique_ptr<hosting::PluginFrame> frame;
+	/// What the plugin offers (read when it was opened), and why there is no editor when there is none.
+	hosting::HostedPlugin::GuiKind guiKind = hosting::HostedPlugin::GuiKind::None;
+	std::string editorNote;
+	bool editorFloating = false;
+	/// The descriptor of the frame's connection as the host's loop was asked to watch it (-1: none), and a close the user or the plugin asked for.
+	int frameFd = -1;
+	bool closeWanted = false;
+	/// THE ASSIGN GLOW'S COLOUR (0xRRGGBB), the card's: the host's own mapping colour.
+	uint32_t glowRgb = 0x7C86E8;
 
 	OpsPlugin() {
 		resolved.fill(kNaN);
@@ -189,12 +201,111 @@ struct OpsPlugin {
 		base.fill(kNaN);
 	}
 
+	// ---------------------------------------------------------------------------------------------
+	// THE PLUGIN'S EDITOR, MESSAGE THREAD
+	// ---------------------------------------------------------------------------------------------
+
+	/// WHAT THE EDITOR DOES FOR THE ASSIGN GESTURE: the frame's margin glows while a control is armed, and goes quiet when it is not.
+	void syncGlow() {
+		if (frame != nullptr) {
+			frame->setGlow(armed.load(std::memory_order_acquire) >= 0, glowRgb);
+		}
+	}
+
+	/// **OPEN THE PLUGIN'S EDITOR IN OUR FRAME**, above the host's window `transientFor` (0: none), at `scale`. An embeddable editor goes inside the frame (created
+	/// first at a placeholder size, resized to what the plugin reports); one that can only float is opened as the plugin's own window, and the note says so.
+	bool openEditor(uint64_t transientFor, double scale) {
+		if (hosted == nullptr) {
+			editorNote = missing ? "plugin missing" : "no plugin loaded";
+			return false;
+		}
+		if (frame != nullptr || hosted->guiOpen()) {
+			return true;
+		}
+		guiKind = hosted->guiKind();
+		editorFloating = false;
+		closeWanted = false;
+		if (guiKind == hosting::HostedPlugin::GuiKind::None) {
+			editorNote = "this plugin has no editor";
+			return false;
+		}
+		if (guiKind == hosting::HostedPlugin::GuiKind::FloatingOnly) {
+			editorNote = "this plugin's editor floats in a window of its own";
+			if (!hosted->guiOpenFloating(transientFor, scale)) {
+				return false;
+			}
+			editorFloating = true;
+			hosted->guiShow();
+			return true;
+		}
+		std::unique_ptr<hosting::PluginFrame> made = hosting::PluginFrame::create(transientFor, "Plugin", 64, 64, scale);
+		if (made == nullptr) {
+			editorNote = "no window could be made for the editor";
+			return false;
+		}
+		uint32_t width = 0;
+		uint32_t height = 0;
+		if (!hosted->guiOpen(made->contentWindow(), scale, &width, &height)) {
+			editorNote = "the plugin would not open its editor";
+			return false;
+		}
+		made->setContentSize(width, height);
+		hosting::PluginFrame::Callbacks cb;
+		cb.ctx = this;
+		cb.closeRequested = [](void* c) { static_cast<OpsPlugin*>(c)->closeWanted = true; };
+		cb.escape = [](void* c) {
+			auto* s = static_cast<OpsPlugin*>(c);
+			s->armed.store(-1, std::memory_order_release);
+			s->syncGlow();
+		};
+		made->setCallbacks(cb);
+		frame = std::move(made);
+		if (const std::string title = hosted->pluginId(); !title.empty()) {
+			frame->setTitle(title);
+		}
+		syncGlow();
+		frame->show();
+		hosted->guiShow();
+		if (services.offers(&device::LeafServices::registerFd)) {
+			frameFd = services.registerFd(services.host, services.self, frame->fd(), 1u) ? frame->fd() : -1;
+		}
+		editorNote.clear();
+		return true;
+	}
+
+	/// **CLOSE IT: the plugin's editor first, then our frame, then the descriptor given back** — never the other way, and the plugin's window is not touched after.
+	void closeEditor() {
+		if (hosted != nullptr) {
+			hosted->guiClose();
+		}
+		if (frameFd >= 0 && services.offers(&device::LeafServices::unregisterFd)) {
+			services.unregisterFd(services.host, services.self, frameFd);
+		}
+		frameFd = -1;
+		frame.reset();
+		editorFloating = false;
+		closeWanted = false;
+	}
+
+	/// THE FRAME'S EVENTS, then a close it asked for.
+	void pumpEditor() {
+		if (frame != nullptr) {
+			frame->pump();
+		}
+		if (closeWanted) {
+			closeEditor();
+		}
+	}
+
 	/// OFF THE AUDIO THREAD. Let go of the plugin: deactivate and destroy it.
 	void drop() {
+		// THE EDITOR BEFORE ANYTHING ELSE: its window is destroyed while the plugin is still whole, and nothing of it is touched afterwards.
+		closeEditor();
 		if (hosted != nullptr) {
 			hosted->deactivate();
 			hosted.reset();
 		}
+		guiKind = hosting::HostedPlugin::GuiKind::None;
 		active = false;
 	}
 
@@ -314,6 +425,7 @@ struct OpsPlugin {
 			services.markDirty(services.host, services.self);
 		}
 		armed.store(-1, std::memory_order_release);
+		syncGlow();
 	}
 
 	/// THE MESSAGE THREAD'S BEAT: what the plugin did, into the controls and the bindings; and the `bound` mirror.
@@ -322,6 +434,7 @@ struct OpsPlugin {
 		if (hosted != nullptr) {
 			hosted->onMainThread();
 		}
+		pumpEditor();
 		hosting::HostedPlugin::GuestEvent e;
 		while (ring.pop(&e)) {
 			const int k = slotOfId(e.id);
@@ -577,6 +690,27 @@ struct OpsPlugin {
 				s->services.unregisterFd(s->services.host, s->services.self, fd);
 			}
 		};
+		r.guiRequestResize = [](void* c, uint32_t w, uint32_t h) -> bool {
+			auto* s = static_cast<OpsPlugin*>(c);
+			if (s->frame == nullptr) {
+				return false;
+			}
+			s->frame->setContentSize(w, h);
+			return true;
+		};
+		r.guiRequestShow = [](void* c) {
+			auto* s = static_cast<OpsPlugin*>(c);
+			if (s->frame != nullptr) {
+				s->frame->show();
+			}
+		};
+		r.guiRequestHide = [](void* c) {
+			auto* s = static_cast<OpsPlugin*>(c);
+			if (s->frame != nullptr) {
+				s->frame->hide();
+			}
+		};
+		r.guiClosed = [](void* c, bool) { static_cast<OpsPlugin*>(c)->closeWanted = true; };
 		return r;
 	}
 
@@ -610,6 +744,7 @@ struct OpsPlugin {
 			applyBindings();
 			return;
 		}
+		guiKind = hosted->guiKind();
 		restoreBlob();
 		applyBindings();
 		activateIfPrepared();
@@ -684,6 +819,7 @@ const hosting::HostedPlugin* hostedForTest(const void* storage) { return asPlugi
 
 void setArmed(void* storage, int bankControl) {
 	asPlugin(storage).armed.store(bankControl >= 0 && bankControl < static_cast<int>(kBankSize) ? bankControl : -1, std::memory_order_release);
+	asPlugin(storage).syncGlow();
 	// WHAT THE PLUGIN DID BEFORE THE ARMING IS NOT A TOUCH: the ring is emptied, so only a parameter moved after this binds.
 	hosting::HostedPlugin::GuestEvent e;
 	while (asPlugin(storage).ring.pop(&e)) {
@@ -744,7 +880,16 @@ const device::AudioOps kAudioOps {
         },
     .routeRefusal = routeRefusal,
     .onTimer = [](void* storage, uint32_t timerId) { if (asPlugin(storage).hosted != nullptr) { asPlugin(storage).hosted->onTimer(timerId); } },
-    .onFd = [](void* storage, int fd, uint32_t flags) { if (asPlugin(storage).hosted != nullptr) { asPlugin(storage).hosted->onFd(fd, flags); } },
+    .onFd =
+        [](void* storage, int fd, uint32_t flags) {
+	        OpsPlugin& s = asPlugin(storage);
+	        if (s.frame != nullptr && fd == s.frameFd) {
+		        s.pumpEditor(); // our frame's own connection
+	        }
+	        else if (s.hosted != nullptr) {
+		        s.hosted->onFd(fd, flags);
+	        }
+        },
 };
 
 const device::BodyOps kBodyOps {
@@ -752,5 +897,73 @@ const device::BodyOps kBodyOps {
     .loadState = [](void* storage, const uint8_t* data, size_t bytes) { return asPlugin(storage).load(data, bytes); },
     .maxBodyBytes = kMaxBodyBytes,
 };
+
+} // namespace feathers::fx::plugin
+
+namespace feathers::fx::plugin {
+
+EditorInfo editorInfo(const void* storage) {
+	const OpsPlugin& s = asPlugin(storage);
+	EditorInfo info;
+	info.available = s.hosted != nullptr && s.guiKind != hosting::HostedPlugin::GuiKind::None;
+	info.open = s.frame != nullptr || (s.hosted != nullptr && s.hosted->guiOpen());
+	info.floatingOnly = s.guiKind == hosting::HostedPlugin::GuiKind::FloatingOnly;
+	info.note = s.editorNote;
+	return info;
+}
+
+bool openEditor(void* storage, uint64_t transientFor, double scale) { return asPlugin(storage).openEditor(transientFor, scale); }
+
+void closeEditor(void* storage) { asPlugin(storage).closeEditor(); }
+
+void setEditorGlowColor(void* storage, uint32_t rgb) {
+	asPlugin(storage).glowRgb = rgb & 0xFFFFFFu;
+	asPlugin(storage).syncGlow();
+}
+
+const hosting::PluginFrame* frameForTest(const void* storage) { return asPlugin(storage).frame.get(); }
+
+} // namespace feathers::fx::plugin
+
+namespace feathers::fx::plugin {
+
+FaceInfo faceInfo(const void* storage) {
+	const OpsPlugin& s = asPlugin(storage);
+	FaceInfo f;
+	f.missing = s.missing;
+	f.bound = s.boundCount;
+	f.armed = s.armed.load(std::memory_order_acquire);
+	for (size_t k = 0; k < s.boundCount && k < s.table.size(); ++k) {
+		f.boundNames.push_back(s.table[k].name);
+	}
+	if (s.hosted != nullptr) {
+		f.name = s.hosted->displayName().empty() ? s.hosted->pluginId() : s.hosted->displayName();
+	}
+	else if (s.hasBody && !s.body.id.empty()) {
+		f.name = s.body.id;
+	}
+	else {
+		f.name = "Plugin";
+	}
+	if (f.armed >= 0) {
+		f.status = "touch a control in the plugin";
+	}
+	else if (s.hosted == nullptr) {
+		f.status = s.missing ? "plugin missing: " + s.body.id : s.error;
+	}
+	else if (!s.editorNote.empty()) {
+		f.status = s.editorNote;
+	}
+	else if (s.guiKind == hosting::HostedPlugin::GuiKind::None) {
+		f.status = "this plugin has no editor";
+	}
+	else if (s.guiKind == hosting::HostedPlugin::GuiKind::FloatingOnly) {
+		f.status = "its editor floats in a window of its own";
+	}
+	else if (s.stateRefused) {
+		f.status = "the plugin refused its saved state";
+	}
+	return f;
+}
 
 } // namespace feathers::fx::plugin

@@ -656,6 +656,7 @@ if(TARGET visage)
 		devices/devices_16.cpp
 		devices/devices_17.cpp
 		devices/devices_18.cpp
+		devices/devices_19.cpp
 	)
 	# THE DAHDSR SUITE IN 12 PIECES, as the devices suite above (dahdsr_common.h holds the shared helpers and includes).
 	set(_feathers_widget_pieces_dahdsr
@@ -701,6 +702,10 @@ if(TARGET visage)
 	# HOST SLOTS T7: the devices suite reads an exposed control's slot name through `SlotHost`, the object the
 	# plugin answers `params.get_info` with — the CLAP glue, which the fixtures do not otherwise link.
 	target_link_libraries(test_gui_widgets_devices PRIVATE feathers-hostslots-clap)
+	# THE HOSTED PLUGIN'S CARD (devices_19.cpp) is driven over the probe plugin built above.
+	add_dependencies(test_gui_widgets_devices clap_probe clap_probe_other)
+	target_include_directories(test_gui_widgets_devices PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
+	target_compile_definitions(test_gui_widgets_devices PRIVATE "FEATHERS_CLAP_PROBE_PATH=\"$<TARGET_FILE:clap_probe>\"" "FEATHERS_CLAP_OTHER_PATH=\"$<TARGET_FILE:clap_probe_other>\"")
 	# FACTORY PRESETS: the presets suite checks the plugin's embedded set against presets/factory, and runs
 	# the embedding over a fixture folder of its own so the road is exercised while the real one is empty.
 	feathers_embed_presets(test_gui_widgets_presets DIR ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/factory-presets
@@ -2008,9 +2013,10 @@ if(FEATHERS_SANITIZE)
 			ENVIRONMENT "${_feathers_asan_env};RUN_CASES_TIMEOUT=2400"
 			FAIL_REGULAR_EXPRESSION "ERROR: AddressSanitizer")
 	endforeach()
+	# `clap-guest` is the HOSTED PLUGIN suite: its editor cases (open, close, reopen, the device removed with the editor open, the arm and the click) are lifetime cases.
 	# THE CLAP-HOSTING SUITES open an editor, so they run on a private display like the widget ones. drum-plugin joined with the Drum
 	# instrument: its plugin owns a rack engine, a bridge and the slot pool a host's writes land in, and opens the drum's editor.
-	foreach(_suite rack-clap clap-render drum-plugin rack-plugin)
+	foreach(_suite rack-clap clap-render drum-plugin rack-plugin clap-guest)
 		string(REPLACE "-" "_" _target "test_${_suite}")
 		add_test(NAME sanitize-${_suite} COMMAND ${CMAKE_SOURCE_DIR}/scripts/venue-xvfb.sh run --
 			${_feathers_each} $<TARGET_FILE:${_target}>)
@@ -2069,6 +2075,7 @@ if(FEATHERS_SANITIZE)
 		devices/devices_16.cpp
 		devices/devices_17.cpp
 		devices/devices_18.cpp
+		devices/devices_19.cpp
 	)
 	# THE DAHDSR SUITE IN 12 PIECES, as the devices suite above (dahdsr_common.h holds the shared helpers and includes).
 	set(_feathers_widget_pieces_dahdsr
@@ -2355,12 +2362,21 @@ add_test(NAME fx-balance COMMAND test_fx_balance)
 add_library(clap_probe MODULE fixtures/clap_probe/probe.cpp)
 set_target_properties(clap_probe PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME "feathers_clap_probe")
 target_link_libraries(clap_probe PRIVATE feathers-clap-sdk)
+if(UNIX AND NOT APPLE)
+	find_package(X11 REQUIRED)
+	target_include_directories(clap_probe SYSTEM PRIVATE ${X11_INCLUDE_DIR})
+	target_link_libraries(clap_probe PRIVATE ${X11_LIBRARIES})
+endif()
 target_include_directories(clap_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
 # THE SAME PROBE UNDER ANOTHER PLUGIN ID: a real, loadable plugin file whose factory lacks the first probe's id.
 add_library(clap_probe_other MODULE fixtures/clap_probe/probe.cpp)
 set_target_properties(clap_probe_other PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME "feathers_clap_probe_other")
-target_compile_definitions(clap_probe_other PRIVATE "FEATHERS_PROBE_PLUGIN_ID=\"test.feathers.probe.other\"")
+target_compile_definitions(clap_probe_other PRIVATE "FEATHERS_PROBE_PLUGIN_ID=\"test.feathers.probe.other\"" FEATHERS_PROBE_NO_GUI)
 target_link_libraries(clap_probe_other PRIVATE feathers-clap-sdk)
+if(UNIX AND NOT APPLE)
+	target_include_directories(clap_probe_other SYSTEM PRIVATE ${X11_INCLUDE_DIR})
+	target_link_libraries(clap_probe_other PRIVATE ${X11_LIBRARIES})
+endif()
 target_include_directories(clap_probe_other PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
 add_executable(test_clap_guest test_clap_guest.cpp)
 add_dependencies(test_clap_guest clap_probe clap_probe_other)
@@ -2368,3 +2384,9 @@ target_link_libraries(test_clap_guest PRIVATE feathers-rack feathers-fx feathers
 target_include_directories(test_clap_guest PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
 target_compile_definitions(test_clap_guest PRIVATE "FEATHERS_CLAP_PROBE_PATH=\"$<TARGET_FILE:clap_probe>\"" "FEATHERS_CLAP_OTHER_PATH=\"$<TARGET_FILE:clap_probe_other>\"")
 add_test(NAME clap-guest COMMAND test_clap_guest)
+
+# THE HOSTED PLUGIN'S EDITOR CASES NEED A DISPLAY: the same binary on the private one (they stand aside without), labelled as clap-render-display is.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	add_test(NAME clap-guest-display COMMAND ${CMAKE_SOURCE_DIR}/scripts/venue-xvfb.sh run -- $<TARGET_FILE:test_clap_guest>)
+	set_tests_properties(clap-guest-display PROPERTIES LABELS "headless-incompatible")
+endif()

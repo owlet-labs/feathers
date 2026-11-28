@@ -17,6 +17,8 @@ if(FEATHERS_DIAGNOSTIC)
 	feathers_register_device(
 		ORDER 600
 		DESCRIPTOR fx::plugin::kDescriptor
+		CARD_INCLUDE plugin/ui/cards/plugin.h
+		CARD_REG feathers::ui::cards::kPluginCard
 		INCLUDES fx/plugin/plugin_types.h
 		TARGET feathers-fx
 		SOURCES src/fx/plugin/plugin.cpp)

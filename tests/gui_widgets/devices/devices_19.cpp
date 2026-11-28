@@ -1,0 +1,276 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the
+ * terms of the GNU General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with this program.
+ * If not, see <https://www.gnu.org/licenses/>.
+ *
+ * --- Additional terms under GNU GPL version 3 section 7 ---
+ * This file requires preservation of the above copyright notice and author attribution
+ * in all copies or substantial portions of this file.
+ */
+
+// PIECE 19 OF 19 of the devices suite: the hosted Plugin's card. See devices_common.h.
+//
+// THE CARD IS DRIVEN OVER A REAL INSTANCE of the device (its own ops tables, a probe plugin from tests/fixtures/clap_probe), filed as the host files a running one
+// (`ContainerBodies::attach`), because the fixture's bridge has no engine to build one. The device is registered by diagnostic builds only, so the cases stand aside in
+// any other (the registry case in test_device_browser holds that).
+
+#include "devices/devices_common.h"
+
+#include "clap_probe/probe_ext.h"
+#include "fx/plugin/plugin_types.h"
+#include "plugin/ui/plugin_card.h"
+
+#include <cstdlib>
+#include <new>
+
+namespace {
+
+namespace pl = feathers::fx::plugin;
+namespace probe = feathers::test::probe;
+
+/// A RUNNING INSTANCE OF THE DEVICE, built the way the engine builds one (construct, prepare) and loaded from a body.
+struct PluginInstance {
+	void* storage = nullptr;
+	PluginInstance() {
+		const feathers::device::AudioOps& ops = pl::kAudioOps;
+		storage = ::operator new(ops.stateBytes, std::align_val_t(ops.stateAlign));
+		ops.construct(storage);
+		ops.prepare(storage, 48000.0, 4096);
+	}
+	~PluginInstance() {
+		pl::kAudioOps.destruct(storage);
+		::operator delete(storage, std::align_val_t(pl::kAudioOps.stateAlign));
+	}
+	PluginInstance(const PluginInstance&) = delete;
+	PluginInstance& operator=(const PluginInstance&) = delete;
+
+	/// A BODY NAMING THE PROBE WITH ITS GAIN AND MODE BOUND.
+	void loadProbeBody() {
+		pl::Body body;
+		body.format = pl::kFormatClap;
+		body.id = probe::kPluginId;
+		body.path = "(saved path)";
+		pl::Binding gain;
+		gain.id = probe::kGainParamId;
+		gain.name = "Gain";
+		gain.min = probe::kGainMin;
+		gain.max = probe::kGainMax;
+		pl::Binding mode;
+		mode.id = probe::kModeParamId;
+		mode.name = "Mode";
+		mode.max = probe::kModeMax;
+		mode.stepped = true;
+		body.bindings = { gain, mode };
+		std::vector<uint8_t> bytes;
+		REQUIRE(pl::encodeBody(body, &bytes));
+		REQUIRE(pl::kBodyOps.loadState(storage, bytes.data(), bytes.size()));
+	}
+};
+
+/// WHETHER THIS BUILD REGISTERS THE DEVICE (diagnostic builds do), asked of the registry itself.
+bool registered() {
+	for (const feathers::device::Descriptor& d : feathers::kDevices) {
+		if (feathers::device::sameTag(d.traits.tag, pl::kTraits.tag)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void setGuest(const char* path) {
+	if (path == nullptr) {
+		unsetenv(pl::kPathVariable);
+	}
+	else {
+		setenv(pl::kPathVariable, path, 1);
+	}
+}
+
+/// THE CARD OVER A RUNNING INSTANCE, or null when this build does not register the device (a release build).
+struct PluginCardRig {
+	std::unique_ptr<DynCardFixture<ui::PluginCard>> d;
+	/// BUILT AFTER THE ENVIRONMENT IS SET: the device opens its plugin in `prepare`.
+	std::unique_ptr<PluginInstance> inst;
+
+	PluginCardRig(const char* guestPath, bool probeBody) {
+		setGuest(guestPath);
+		if (!registered()) {
+			return;
+		}
+		inst = std::make_unique<PluginInstance>();
+		if (probeBody) {
+			inst->loadProbeBody();
+		}
+		d = std::make_unique<DynCardFixture<ui::PluginCard>>(pl::kTraits.tag);
+		d->f.bridge.fxBodies().attach(d->device, inst->storage);
+		(void)d->card->updateContent();
+	}
+	~PluginCardRig() {
+		if (d != nullptr) {
+			d->f.bridge.fxBodies().detach(d->device);
+		}
+	}
+	explicit operator bool() const { return d != nullptr; }
+};
+
+} // namespace
+
+TEST_CASE("the Plugin card is a header, a status line and an open control over the bound controls, with the next free slot offered to assign") {
+	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, true);
+	if (!r) {
+		MESSAGE("the Plugin device is registered by diagnostic builds only");
+		return;
+	}
+	ui::PluginCard* card = r.d->card;
+	// THE PLUGIN'S OWN NAME IN THE HEADER, the open control (this plugin has an editor), and the two bound controls as knobs named for their parameters.
+	CHECK(card->nameShown() == "Feathers Test Probe");
+	CHECK(card->headName() == "Feathers Test Probe");
+	CHECK(card->openButtonShown());
+	CHECK(card->knobsShown() == 2);
+	REQUIRE(card->knobForTest(0) != nullptr);
+	CHECK(std::string(card->knobForTest(0)->label()) == "Gain");
+	CHECK(std::string(card->knobForTest(1)->label()) == "Mode");
+	CHECK_FALSE(card->knobForTest(2)->isVisible());
+	// A CARD OF ITS OWN HEIGHT, not a lane of sixteen knobs: two rows.
+	CHECK(card->rowsNeeded() == 1); // two bound and the next free slot fit one row
+	CHECK(ui::PluginCard::heightForRows(1) < ui::PluginCard::maxHeight()); // it grows with the bound controls, to four rows at most
+
+	// THE ASSIGN TAGS: a press arms a control (the bound ones, and the next free), a second press disarms, one past the next free is no control yet.
+	void* storage = r.inst->storage;
+	CHECK(card->armedShown() == -1);
+	card->pressTagForTest(0);
+	CHECK(pl::armedControl(storage) == 0);
+	CHECK(card->armedShown() == 0);
+	CHECK(card->statusShown() == "touch a control in the plugin");
+	card->pressTagForTest(0);
+	CHECK(pl::armedControl(storage) == -1);
+	card->pressTagForTest(2);
+	CHECK(pl::armedControl(storage) == 2);
+	CHECK(card->armedShown() == 2);
+	card->pressTagForTest(5);
+	CHECK(pl::armedControl(storage) == 2); // not offered: the next free slot is 2
+	card->pressTagForTest(2);
+	CHECK(pl::armedControl(storage) == -1);
+}
+
+TEST_CASE("the Plugin card hides the open control for a plugin with no editor, and says so; a missing plugin says it is missing") {
+	{
+		PluginCardRig r(FEATHERS_CLAP_OTHER_PATH, false);
+		if (!r) {
+			return;
+		}
+		CHECK_FALSE(r.d->card->openButtonShown()); // hidden, not greyed
+		CHECK(r.d->card->statusShown() == "this plugin has no editor");
+		CHECK(r.d->card->knobsShown() == 0);
+	}
+	{
+		PluginCardRig r(nullptr, true);
+		if (!r) {
+			return;
+		}
+		CHECK_FALSE(r.d->card->openButtonShown());
+		CHECK(r.d->card->statusShown().find("plugin missing") == 0);
+		CHECK(r.d->card->nameShown() == probe::kPluginId);
+	}
+}
+
+TEST_CASE("the Plugin card's open control opens the editor in our frame, and arming glows the frame in the host's mapping colour") {
+	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, true);
+	if (!r) {
+		return;
+	}
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("no display");
+		return;
+	}
+	ui::PluginCard* card = r.d->card;
+	void* storage = r.inst->storage;
+	card->pressOpenForTest();
+	REQUIRE(pl::editorInfo(storage).open);
+	const feathers::hosting::PluginFrame* frame = pl::frameForTest(storage);
+	REQUIRE(frame != nullptr);
+	CHECK_FALSE(frame->glow());
+	card->pressTagForTest(0);
+	CHECK(frame->glow());
+	// THE GLOW IS THE HOST'S OWN MAPPING COLOUR (`kModulation`), handed on by the card.
+	(void)card->updateContent();
+	uint32_t pixel = 0;
+	REQUIRE(frame->pixelAt(frame->margin() / 2 + 1, frame->contentRect().y + 10, &pixel));
+	CHECK(pixel == (ui::kModulation & 0xFFFFFFu));
+	card->pressTagForTest(0); // the same press disarms, and the glow goes with it
+	CHECK_FALSE(frame->glow());
+	card->pressOpenForTest();
+	CHECK_FALSE(pl::editorInfo(storage).open);
+	CHECK(pl::frameForTest(storage) == nullptr);
+}
+
+// A PICTURE OF THE CARD, when FEATHERS_PLUGIN_SHOT_DIR names a directory: on the card's ground at both scales, with nothing bound, with two bound, and armed.
+TEST_CASE("The Plugin card is photographed at scale 1 and 1.75 when asked") {
+	const char* dir = std::getenv("FEATHERS_PLUGIN_SHOT_DIR");
+	if (dir == nullptr) {
+		return;
+	}
+	for (const char* variant : { "empty", "bound", "armed" }) {
+		for (const float scale : { 1.0f, 1.75f }) {
+			PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, std::string(variant) != "empty");
+			if (!r) {
+				return;
+			}
+			if (std::string(variant) == "armed") {
+				r.d->card->pressTagForTest(1);
+			}
+			(void)r.d->card->updateContent();
+			struct Ground final : visage::Frame {
+				void draw(visage::Canvas& canvas) override {
+					canvas.setColor(ui::kSurface);
+					canvas.fill(0.0f, 0.0f, static_cast<float>(width()), static_cast<float>(height()));
+				}
+			} ground;
+			ui::WidgetRegistry registry;
+			ui::PluginCard card(r.d->f.deviceHost, registry, r.d->device);
+			(void)card.updateContent();
+			constexpr float kMargin = 8.0f;
+			const float cardWidth = static_cast<float>(r.d->card->width());
+			const float w = cardWidth + 2.0f * kMargin;
+			const float h = ui::PluginCard::heightForRows(card.rowsNeeded()) + 2.0f * kMargin;
+			ground.addChild(&card);
+			visage::ApplicationEditor editor;
+			editor.setDpiScale(scale);
+			editor.setBounds(0.0f, 0.0f, w, h);
+			editor.addChild(&ground);
+			ground.setBounds(0.0f, 0.0f, w, h);
+			card.setBounds(kMargin, kMargin, cardWidth, ui::PluginCard::heightForRows(card.rowsNeeded()));
+			(void)card.updateContent();
+			const int pw = static_cast<int>(std::ceil(w * scale));
+			const int ph = static_cast<int>(std::ceil(h * scale));
+			editor.setWindowless(pw, ph);
+			if (!visage::Renderer::instance().supported()) {
+				MESSAGE("SKIP no renderer: " << visage::Renderer::instance().errorMessage());
+				ground.removeChild(&card);
+				editor.removeChild(&ground);
+				return;
+			}
+			editor.redrawAll();
+			editor.drawWindow();
+			editor.drawWindow();
+			const visage::Screenshot& shot = editor.takeScreenshot();
+			char name[96];
+			std::snprintf(name, sizeof(name), "/plugin-card-%s-%.2f.png", variant, static_cast<double>(scale));
+			shot.save(std::string(dir) + name);
+			MESSAGE("saved " << dir << name << " " << shot.width() << "x" << shot.height());
+			ground.removeChild(&card);
+			editor.removeChild(&ground);
+		}
+	}
+}

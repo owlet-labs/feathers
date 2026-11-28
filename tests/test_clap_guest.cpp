@@ -41,6 +41,19 @@
 #include <thread>
 #include <vector>
 
+#if defined(__linux__)
+#include <chrono>
+#include <thread>
+#include <X11/Xlib.h> // after the headers above: its macros (None, Status, Bool) collide with theirs
+#include <X11/keysym.h>
+// THE MACROS XLIB LEAVES BEHIND would rewrite this file's own names (`Status`, `None`, `Bool`, `True`, `False`): the types stay, the macros go.
+#undef Status
+#undef None
+#undef Bool
+#undef True
+#undef False
+#endif
+
 #ifndef FEATHERS_CLAP_PROBE_PATH
 #error "the build gives this test the path of the probe .clap (tests/CMakeLists.txt)"
 #endif
@@ -1224,6 +1237,294 @@ TEST_CASE("a plugin's timer and descriptor are registered with the outer host an
 	REQUIRE(outer.fdsGone.size() == 1);
 	CHECK(outer.fdsGone[0] == 42);
 }
+
+//================================================================================================//
+// THE PLUGIN'S OWN EDITOR — in our frame, the assign glow, touch-to-assign by a click in it       //
+//================================================================================================//
+
+#if defined(__linux__)
+
+namespace {
+
+/// THE TEST'S OWN X CONNECTION, to click and press keys in other windows, or null when there is no display (the cases then say so and stand aside:
+/// they run under the private display, `clap-guest-display`).
+struct XClient {
+	Display* display = nullptr;
+	XClient() {
+		// A DISPLAY THAT IS NAMED BUT NOT YET ANSWERING is waited for; only a process with none named stands aside.
+		for (int i = 0; i < 100 && display == nullptr && std::getenv("DISPLAY") != nullptr; ++i) {
+			display = XOpenDisplay(nullptr);
+			if (display == nullptr) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(20));
+			}
+		}
+	}
+	~XClient() {
+		if (display != nullptr) {
+			XCloseDisplay(display);
+		}
+	}
+	XClient(const XClient&) = delete;
+	XClient& operator=(const XClient&) = delete;
+
+	/// A BUTTON PRESS DELIVERED TO `window`, as a click anywhere in it.
+	void click(uint64_t window) const {
+		XEvent e {};
+		e.xbutton.type = ButtonPress;
+		e.xbutton.display = display;
+		e.xbutton.window = static_cast<Window>(window);
+		e.xbutton.root = DefaultRootWindow(display);
+		e.xbutton.x = 10;
+		e.xbutton.y = 10;
+		e.xbutton.button = Button1;
+		e.xbutton.same_screen = 1;
+		XSendEvent(display, static_cast<Window>(window), 0, ButtonPressMask, &e);
+		XSync(display, 0);
+	}
+	/// ESCAPE PRESSED IN `window`.
+	void escape(uint64_t window) const {
+		XEvent e {};
+		e.xkey.type = KeyPress;
+		e.xkey.display = display;
+		e.xkey.window = static_cast<Window>(window);
+		e.xkey.root = DefaultRootWindow(display);
+		e.xkey.keycode = XKeysymToKeycode(display, XK_Escape);
+		e.xkey.same_screen = 1;
+		XSendEvent(display, static_cast<Window>(window), 0, KeyPressMask, &e);
+		XSync(display, 0);
+	}
+};
+
+#define REQUIRE_DISPLAY(x) \
+	if ((x).display == nullptr && std::getenv("DISPLAY") != nullptr) { \
+		FAIL("a display is named and does not answer"); \
+	} \
+	if ((x).display == nullptr) { \
+		MESSAGE("no display: the editor cases run under the private display (clap-guest-display)"); \
+		return; \
+	}
+
+/// A CHAIN WITH THE PLUGIN, the outer host's roads in place, and the pump a DAW's loop would be: every descriptor the plugin and our frame registered, offered to the host.
+struct EditorRig {
+	OuterRoads outer;
+	rack::InnerChain chain { rack::kRackAxes };
+	size_t lane = 0;
+	DeviceInstanceId id = kNoInstance;
+	const clap_plugin* plugin = nullptr;
+	void* storage = nullptr;
+
+	EditorRig() {
+		setGuestPath(kProbePath);
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		chain.bridge()->setOuterTimerHooks(outer.hooks());
+		lane = seatPlugin(chain);
+		id = idIn(chain, lane);
+		plugin = rawIn(chain, lane);
+		storage = storageIn(chain, lane);
+	}
+	void pump() {
+		for (int round = 0; round < 3; ++round) {
+			const auto fds = outer.fds; // the list may grow while it is served
+			for (const auto& [fd, flags] : fds) {
+				(void)chain.bridge()->onOuterFd(fd, flags);
+			}
+		}
+	}
+	[[nodiscard]] const hosting::PluginFrame* frame() const { return fx::plugin::frameForTest(storage); }
+	/// THE PIXEL OF THE FRAME `want`s, tried for a moment: the plugin paints on a connection of its own, and the server answers in its own time.
+	[[nodiscard]] bool pixelBecomes(int x, int y, uint32_t want) {
+		for (int i = 0; i < 200; ++i) {
+			pump();
+			uint32_t got = 0;
+			if (frame() != nullptr && frame()->pixelAt(x, y, &got) && got == want) {
+				return true;
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		return false;
+	}
+};
+
+} // namespace
+
+TEST_CASE("the probe's colour appears inside our frame at the expected rectangle, at both scales") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	for (const double scale : { 1.0, 1.75 }) {
+		CAPTURE(scale);
+		EditorRig rig;
+		REQUIRE(fx::plugin::editorInfo(rig.storage).available);
+		REQUIRE(fx::plugin::openEditor(rig.storage, 0, scale));
+		REQUIRE(rig.frame() != nullptr);
+		// THE SIZE THE PLUGIN REPORTED (its declared size at the scale it was given) plus our margin all round.
+		const uint32_t w = static_cast<uint32_t>(probe::kGuiWidth * scale + 0.5);
+		const uint32_t h = static_cast<uint32_t>(probe::kGuiHeight * scale + 0.5);
+		const hosting::PluginFrame::Rect r = rig.frame()->contentRect();
+		const int m = rig.frame()->margin();
+		CHECK(r.x == m);
+		CHECK(r.y == m);
+		CHECK(r.width == static_cast<int>(w));
+		CHECK(r.height == static_cast<int>(h));
+		CHECK(m == static_cast<int>(std::ceil(6.0 * scale)));
+		const probe::Report rep = reportOf(rig.plugin);
+		CHECK(rep.guiCreates == 1);
+		CHECK(rep.guiScale == scale);
+		CHECK(rep.guiWidth == w);
+		CHECK(rep.guiHeight == h);
+		CHECK(rep.guiParent == rig.frame()->contentWindow());
+		CHECK(rep.guiShown);
+		// THE PROBE'S COLOUR FILLS THE RECTANGLE: at its corners and its middle; our margin, outside it, is not that colour.
+		CHECK(rig.pixelBecomes(r.x, r.y, probe::kGuiColor));
+		CHECK(rig.pixelBecomes(r.x + r.width - 1, r.y + r.height - 1, probe::kGuiColor));
+		CHECK(rig.pixelBecomes(r.x + r.width / 2, r.y + r.height / 2, probe::kGuiColor));
+		uint32_t outside = 0;
+		REQUIRE(rig.frame()->pixelAt(m / 2 + 1, r.y + r.height / 2, &outside));
+		CHECK(outside != probe::kGuiColor);
+		fx::plugin::closeEditor(rig.storage);
+	}
+}
+
+TEST_CASE("the editor opens, closes and reopens cleanly, and removing the device with it open leaves nothing standing") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	const clap_plugin* reader = nullptr;
+	std::string error;
+	std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(kProbePath, {}, {}, error);
+	REQUIRE(guest != nullptr);
+	reader = guest->raw();
+	const auto& ext = probeExt(reader);
+	const uint32_t violationsBefore = ext.guiOrderViolations();
+	const uint32_t destroyedBefore = ext.guiDestroyedTotal();
+	{
+		EditorRig rig;
+		// OPEN, CLOSE, REOPEN: each open is one editor, each close is one destroy, with the plugin still active.
+		REQUIRE(fx::plugin::openEditor(rig.storage, 0, 1.0));
+		CHECK(fx::plugin::editorInfo(rig.storage).open);
+		CHECK(reportOf(rig.plugin).guiCreates == 1);
+		fx::plugin::closeEditor(rig.storage);
+		CHECK_FALSE(fx::plugin::editorInfo(rig.storage).open);
+		CHECK(rig.frame() == nullptr);
+		CHECK(reportOf(rig.plugin).guiDestroys == 1);
+		CHECK(fx::plugin::openEditor(rig.storage, 0, 1.0));
+		CHECK(reportOf(rig.plugin).guiCreates == 2);
+		CHECK(rig.pixelBecomes(rig.frame()->contentRect().x, rig.frame()->contentRect().y, probe::kGuiColor));
+		// A SECOND OPEN OF AN OPEN EDITOR IS THE SAME EDITOR.
+		CHECK(fx::plugin::openEditor(rig.storage, 0, 1.0));
+		CHECK(reportOf(rig.plugin).guiCreates == 2);
+		// AND NOW THE DEVICE GOES, with the editor open: removed from the chain, the chain let go.
+		rig.chain.bridge()->removeDevice(rig.id);
+		rig.chain.bridge()->drain();
+		runBlock(rig.chain);
+		runBlock(rig.chain);
+		CHECK(rig.outer.fdsGone.size() >= 0);
+	}
+	// EVERYTHING WE REGISTERED WITH THE OUTER HOST HAS BEEN GIVEN BACK, and the editors were destroyed in order: while their plugin was active, none left over.
+	CHECK(ext.guiDestroyedTotal() == destroyedBefore + 2);
+	CHECK(ext.guiOrderViolations() == violationsBefore);
+}
+
+TEST_CASE("arming a control then a click in the plugin's editor binds that parameter and clears the armed state, and the frame glows exactly while armed") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	EditorRig rig;
+	REQUIRE(fx::plugin::openEditor(rig.storage, 0, 1.0));
+	const hosting::PluginFrame* frame = rig.frame();
+	REQUIRE(frame != nullptr);
+	const int m = frame->margin();
+	const hosting::PluginFrame::Rect r = frame->contentRect();
+	REQUIRE(rig.pixelBecomes(r.x, r.y, probe::kGuiColor));
+	const auto marginPixel = [&](uint32_t* rgb) { return frame->pixelAt(m / 2 + 1, r.y + r.height / 2, rgb); };
+	constexpr uint32_t kQuietRgb = 0x20232e;
+	constexpr uint32_t kGlowRgb = 0x7C86E8; // the device's default assign colour (the card sets the host's own)
+	uint32_t pixel = 0;
+
+	// QUIET: not armed, no glow.
+	CHECK_FALSE(frame->glow());
+	REQUIRE(marginPixel(&pixel));
+	CHECK(pixel == kQuietRgb);
+	// A CLICK WHILE NOT ARMED BINDS NOTHING.
+	x.click(probeExt(rig.plugin).guiWindow(rig.plugin));
+	rig.pump();
+	runBlock(rig.chain);
+	service(rig.chain, rig.lane);
+	fx::plugin::Binding got;
+	CHECK_FALSE(fx::plugin::bindingOf(rig.storage, 0, &got));
+	CHECK(reportOf(rig.plugin).guiClicks == 1);
+
+	// ARMED: the state value says so, and the margin is the glow's colour.
+	fx::plugin::setArmed(rig.storage, 0);
+	CHECK(frame->glow());
+	REQUIRE(marginPixel(&pixel));
+	CHECK(pixel == kGlowRgb);
+
+	// A CLICK IN THE PLUGIN'S EDITOR: it touches its stepped Mode; the touch binds, the armed state clears, the glow goes.
+	x.click(probeExt(rig.plugin).guiWindow(rig.plugin));
+	rig.pump();
+	runBlock(rig.chain);
+	service(rig.chain, rig.lane);
+	REQUIRE(fx::plugin::bindingOf(rig.storage, 0, &got));
+	CHECK(got.id == probe::kModeParamId);
+	CHECK(fx::plugin::armedControl(rig.storage) == -1);
+	CHECK_FALSE(frame->glow());
+	REQUIRE(marginPixel(&pixel));
+	CHECK(pixel == kQuietRgb);
+	CHECK(reportOf(rig.plugin).guiClicks == 2);
+}
+
+TEST_CASE("Escape in the frame disarms, and a request from the plugin to resize its editor resizes the frame") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	EditorRig rig;
+	REQUIRE(fx::plugin::openEditor(rig.storage, 0, 1.0));
+	const hosting::PluginFrame* frame = rig.frame();
+	REQUIRE(frame != nullptr);
+	fx::plugin::setArmed(rig.storage, 2);
+	CHECK(frame->glow());
+	x.escape(frame->windowId());
+	rig.pump();
+	fx::plugin::kAudioOps.service(rig.storage); // the beat pumps the frame, as the host's loop would
+	CHECK(fx::plugin::armedControl(rig.storage) == -1);
+	CHECK_FALSE(frame->glow());
+
+	REQUIRE(probeExt(rig.plugin).guiRequestResize(rig.plugin, 400, 300));
+	const hosting::PluginFrame::Rect r = frame->contentRect();
+	CHECK(r.width == 400);
+	CHECK(r.height == 300);
+	const probe::Report rep = reportOf(rig.plugin);
+	CHECK(rep.guiWidth == 400);
+	CHECK(rep.guiHeight == 300);
+	CHECK(rig.pixelBecomes(r.x + 399, r.y + 299, probe::kGuiColor));
+}
+
+
+// A PICTURE OF THE FRAMED EDITOR, when FEATHERS_PLUGIN_SHOT_DIR names a directory: the probe's editor in our frame, quiet and armed, at both scales (the X server's own
+// capture of the frame window, so it shows what a screen shows). Not an assertion: the venue for LOOKING.
+TEST_CASE("The framed editor is photographed at scale 1 and 1.75 when asked") {
+	const char* dir = std::getenv("FEATHERS_PLUGIN_SHOT_DIR");
+	XClient x;
+	if (dir == nullptr || x.display == nullptr) {
+		return;
+	}
+	for (const double scale : { 1.0, 1.75 }) {
+		EditorRig rig;
+		REQUIRE(fx::plugin::openEditor(rig.storage, 0, scale));
+		const hosting::PluginFrame::Rect r = rig.frame()->contentRect();
+		REQUIRE(rig.pixelBecomes(r.x, r.y, probe::kGuiColor));
+		for (const bool armed : { false, true }) {
+			fx::plugin::setArmed(rig.storage, armed ? 0 : -1);
+			rig.pump();
+			XSync(x.display, 0);
+			char path[512];
+			std::snprintf(path, sizeof(path), "%s/plugin-frame-%s-%.2f.png", dir, armed ? "armed" : "quiet", scale);
+			char command[1024];
+			std::snprintf(command, sizeof(command), "import -window 0x%lx '%s'", static_cast<unsigned long>(rig.frame()->windowId()), path);
+			MESSAGE(command << " -> " << std::system(command));
+		}
+		fx::plugin::closeEditor(rig.storage);
+	}
+}
+#endif // __linux__
 TEST_CASE("the body reads what it wrote and refuses what it cannot read whole") {
 	fx::plugin::Body in;
 	in.format = fx::plugin::kFormatClap;

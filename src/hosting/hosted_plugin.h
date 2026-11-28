@@ -49,6 +49,12 @@ struct HostRoads {
 	/// WATCH A DESCRIPTOR (`flags`: 1 readable, 2 writable, 4 error). Fires as `onFd(fd, flags)`. MESSAGE THREAD.
 	bool (*registerFd)(void* ctx, int fd, uint32_t flags) = nullptr;
 	void (*unregisterFd)(void* ctx, int fd) = nullptr;
+	/// THE PLUGIN'S OWN WINDOW (CLAP's `gui` host extension): all MESSAGE THREAD. `guiResize` answers whether the host took the new size.
+	bool (*guiRequestResize)(void* ctx, uint32_t width, uint32_t height) = nullptr;
+	void (*guiRequestShow)(void* ctx) = nullptr;
+	void (*guiRequestHide)(void* ctx) = nullptr;
+	/// THE PLUGIN CLOSED ITS WINDOW (or lost it); `wasDestroyed` says it is already gone.
+	void (*guiClosed)(void* ctx, bool wasDestroyed) = nullptr;
 };
 
 class HostedPlugin {
@@ -67,6 +73,8 @@ public:
 	[[nodiscard]] virtual const std::string& format() const = 0;
 	[[nodiscard]] virtual const std::string& pluginId() const = 0;
 	[[nodiscard]] virtual const std::string& path() const = 0;
+	/// THE NAME THE PLUGIN GIVES ITSELF, for a card's header.
+	[[nodiscard]] virtual const std::string& displayName() const = 0;
 
 	/// THE PLUGIN'S OWN STATE, as opaque bytes. MESSAGE THREAD, never the audio thread (a plugin's state calls are the main
 	/// thread's). `saveState` replaces `out` and answers false when the plugin cannot save (no state support counts as an empty
@@ -114,6 +122,23 @@ public:
 	};
 	/// MOVE THOSE EVENTS OUT, up to `capacity`, returning how many. AUDIO THREAD, right after `processStereo`; no allocation.
 	[[nodiscard]] virtual size_t takeEvents(GuestEvent* out, size_t capacity) = 0;
+
+	/// **THE PLUGIN'S OWN EDITOR** (all MESSAGE THREAD). `guiKind` says what it offers: nothing, a window that can be placed inside one of ours, or only a window of its own.
+	enum class GuiKind : uint8_t { None, Embedded, FloatingOnly };
+	[[nodiscard]] virtual GuiKind guiKind() = 0;
+	/// CREATE THE EDITOR, put it inside the native window `parent` (an X11 window id, an NSView or an HWND, as the platform's frame gave it) at `scale`, and answer its
+	/// size in pixels. False leaves no editor. Not shown yet.
+	[[nodiscard]] virtual bool guiOpen(uint64_t parent, double scale, uint32_t* width, uint32_t* height) = 0;
+	/// CREATE A FLOATING EDITOR (its own window), transient for `transientFor` (0: none).
+	[[nodiscard]] virtual bool guiOpenFloating(uint64_t transientFor, double scale) = 0;
+	[[nodiscard]] virtual bool guiOpen() const = 0;
+	/// The size the editor can take nearest to the one asked (`adjust_size`), and whether it can be resized at all.
+	[[nodiscard]] virtual bool guiCanResize() = 0;
+	[[nodiscard]] virtual bool guiSetSize(uint32_t* width, uint32_t* height) = 0;
+	virtual void guiShow() = 0;
+	virtual void guiHide() = 0;
+	/// DESTROY THE EDITOR. Always before the plugin is deactivated or destroyed, and the plugin's window is never touched after.
+	virtual void guiClose() = 0;
 
 	/// **THE HOST'S MESSAGE-THREAD BEAT FOR THIS PLUGIN**: runs what the plugin asked for from any thread (its `on_main_thread` once per request, a state change
 	/// passed on as `HostRoads::markDirty`). MESSAGE THREAD.

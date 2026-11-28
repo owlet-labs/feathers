@@ -19,6 +19,12 @@
 
 #include <cstdio>
 #include <cstring>
+#include <atomic>
+#include <cmath>
+
+#if defined(__linux__)
+#include <X11/Xlib.h> // after the CLAP headers: its macros (None, Status, Bool) collide with names above them
+#endif
 
 // A STEREO GAIN AS A CLAP PLUGIN, built by the tests as a .clap module and loaded through the real entry point. It does one
 // thing (multiply by its Gain parameter, id 7, default 0.5, range 0..2) and refuses what a CLAP host must not do: it answers
@@ -27,6 +33,20 @@
 namespace probe = feathers::test::probe;
 
 namespace {
+
+#if defined(__linux__)
+// THE EDITOR'S X STATE: a connection of its own and one window, whose parent is the host's frame.
+struct ProbeGui {
+	Display* display = nullptr;
+	Window window = 0;
+	bool created = false;
+	int fd = -1;
+	uint32_t width = 0;
+	uint32_t height = 0;
+};
+#else
+struct ProbeGui {};
+#endif
 
 struct Pending {
 	uint16_t type = 0;
@@ -46,10 +66,12 @@ struct Probe {
 	uint32_t pendingCount = 0;
 	Pending pending[8] = {};
 	bool wantCallback = false;
+	ProbeGui gui {};
 	probe::Report report {};
 };
 
 Probe& self(const clap_plugin* p) { return *static_cast<Probe*>(p->plugin_data); }
+void guiPump(const clap_plugin* p);
 
 const char* const kFeatures[] = { CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, CLAP_PLUGIN_FEATURE_UTILITY, nullptr };
 
@@ -278,6 +300,7 @@ void onFd(const clap_plugin* p, int fd, clap_posix_fd_flags_t flags) {
 	s.report.lastFd = fd;
 	s.report.lastFdFlags = flags;
 	s.report.fdThread = probe::thisThread();
+	guiPump(p);
 }
 const clap_plugin_posix_fd_support kFdSupport { onFd };
 void askCallbackInProcess(const clap_plugin* p) { self(p).wantCallback = true; }
@@ -299,6 +322,174 @@ bool registerFd(const clap_plugin* p, int fd) {
 	const auto* f = static_cast<const clap_host_posix_fd_support*>(s.host->get_extension(s.host, CLAP_EXT_POSIX_FD_SUPPORT));
 	return f != nullptr && f->register_fd(s.host, fd, CLAP_POSIX_FD_READ);
 }
+
+// --- the editor: an X11 window of one colour, on a connection of its own ---
+#if defined(__linux__)
+std::atomic<uint32_t> gOrderViolations { 0 };
+std::atomic<uint32_t> gDestroyedTotal { 0 };
+void queuePending(Probe& s, uint16_t type, clap_id id, double value);
+
+ProbeGui& guiOf(const clap_plugin* p) { return self(p).gui; }
+
+bool guiApiSupported(const clap_plugin*, const char* api, bool floating) { return !floating && std::strcmp(api, CLAP_WINDOW_API_X11) == 0; }
+bool guiPreferredApi(const clap_plugin*, const char** api, bool* floating) {
+	*api = CLAP_WINDOW_API_X11;
+	*floating = false;
+	return true;
+}
+bool guiCreate(const clap_plugin* p, const char* api, bool floating) {
+	if (!guiApiSupported(p, api, floating) || guiOf(p).created) {
+		return false;
+	}
+	guiOf(p).created = true;
+	++self(p).report.guiCreates;
+	return true;
+}
+void guiClose(const clap_plugin* p) {
+	Probe& s = self(p);
+	ProbeGui& g = s.gui;
+	if (!g.created) {
+		return;
+	}
+	// THE ORDER CHECK: an editor is destroyed while its plugin is still active; after the deactivate it is a violation.
+	if (!s.active) {
+		++gOrderViolations;
+	}
+	if (g.fd >= 0) {
+		const auto* f = static_cast<const clap_host_posix_fd_support*>(s.host->get_extension(s.host, CLAP_EXT_POSIX_FD_SUPPORT));
+		if (f != nullptr) {
+			f->unregister_fd(s.host, g.fd);
+		}
+	}
+	if (g.display != nullptr) {
+		if (g.window != 0) {
+			XDestroyWindow(g.display, g.window);
+		}
+		XCloseDisplay(g.display);
+	}
+	g = ProbeGui {};
+	++s.report.guiDestroys;
+	++gDestroyedTotal;
+	s.report.guiShown = false;
+}
+void guiDestroy(const clap_plugin* p) { guiClose(p); }
+bool guiSetScale(const clap_plugin* p, double scale) {
+	self(p).report.guiScale = scale;
+	return true;
+}
+bool guiGetSize(const clap_plugin* p, uint32_t* w, uint32_t* h) {
+	const double scale = self(p).report.guiScale > 0.0 ? self(p).report.guiScale : 1.0;
+	guiOf(p).width = static_cast<uint32_t>(probe::kGuiWidth * scale + 0.5);
+	guiOf(p).height = static_cast<uint32_t>(probe::kGuiHeight * scale + 0.5);
+	*w = guiOf(p).width;
+	*h = guiOf(p).height;
+	self(p).report.guiWidth = *w;
+	self(p).report.guiHeight = *h;
+	return true;
+}
+bool guiCanResize(const clap_plugin*) { return true; }
+bool guiGetResizeHints(const clap_plugin*, clap_gui_resize_hints* hints) {
+	*hints = {};
+	hints->can_resize_horizontally = true;
+	hints->can_resize_vertically = true;
+	return true;
+}
+bool guiAdjustSize(const clap_plugin*, uint32_t*, uint32_t*) { return true; }
+bool guiSetSize(const clap_plugin* p, uint32_t w, uint32_t h) {
+	ProbeGui& g = guiOf(p);
+	g.width = w;
+	g.height = h;
+	self(p).report.guiWidth = w;
+	self(p).report.guiHeight = h;
+	if (g.display != nullptr && g.window != 0) {
+		XResizeWindow(g.display, g.window, w, h);
+		XFlush(g.display);
+	}
+	return true;
+}
+void guiOnFd(const clap_plugin* p, int, clap_posix_fd_flags_t);
+bool guiSetParent(const clap_plugin* p, const clap_window* parent) {
+	Probe& s = self(p);
+	ProbeGui& g = s.gui;
+	if (!g.created || g.display != nullptr || parent == nullptr || std::strcmp(parent->api, CLAP_WINDOW_API_X11) != 0) {
+		return false;
+	}
+	g.display = XOpenDisplay(nullptr);
+	if (g.display == nullptr) {
+		return false;
+	}
+	g.window = XCreateSimpleWindow(g.display, static_cast<Window>(parent->x11), 0, 0, g.width, g.height, 0, 0, probe::kGuiColor);
+	XSelectInput(g.display, g.window, ButtonPressMask | ExposureMask);
+	s.report.guiParent = static_cast<uint64_t>(parent->x11);
+	XFlush(g.display);
+	g.fd = ConnectionNumber(g.display);
+	const auto* f = static_cast<const clap_host_posix_fd_support*>(s.host->get_extension(s.host, CLAP_EXT_POSIX_FD_SUPPORT));
+	if (f != nullptr) {
+		(void)f->register_fd(s.host, g.fd, CLAP_POSIX_FD_READ);
+	}
+	return true;
+}
+bool guiSetTransient(const clap_plugin*, const clap_window*) { return true; }
+void guiSuggestTitle(const clap_plugin*, const char*) {}
+bool guiShow(const clap_plugin* p) {
+	ProbeGui& g = guiOf(p);
+	if (g.display == nullptr) {
+		return false;
+	}
+	XMapRaised(g.display, g.window);
+	XFlush(g.display);
+	self(p).report.guiShown = true;
+	return true;
+}
+bool guiHide(const clap_plugin* p) {
+	ProbeGui& g = guiOf(p);
+	if (g.display == nullptr) {
+		return false;
+	}
+	XUnmapWindow(g.display, g.window);
+	XFlush(g.display);
+	self(p).report.guiShown = false;
+	return true;
+}
+const clap_plugin_gui kGui { guiApiSupported, guiPreferredApi, guiCreate, guiDestroy, guiSetScale, guiGetSize, guiCanResize, guiGetResizeHints,
+	                         guiAdjustSize, guiSetSize, guiSetParent, guiSetTransient, guiSuggestTitle, guiShow, guiHide };
+
+// A CLICK ANYWHERE IN THE EDITOR: the plugin touches its stepped Mode — a gesture, a value, the gesture's end — which go out with the next block.
+void guiPump(const clap_plugin* p) {
+	Probe& s = self(p);
+	ProbeGui& g = s.gui;
+	while (g.display != nullptr && XPending(g.display) > 0) {
+		XEvent e;
+		XNextEvent(g.display, &e);
+		if (e.type == ButtonPress) {
+			++s.report.guiClicks;
+			queuePending(s, CLAP_EVENT_PARAM_GESTURE_BEGIN, probe::kModeParamId, 0.0);
+			s.mode = std::fmod(s.mode + 1.0, probe::kModeMax + 1.0);
+			queuePending(s, CLAP_EVENT_PARAM_VALUE, probe::kModeParamId, s.mode);
+			queuePending(s, CLAP_EVENT_PARAM_GESTURE_END, probe::kModeParamId, 0.0);
+		}
+	}
+}
+uint64_t guiWindowId(const clap_plugin* p) { return static_cast<uint64_t>(guiOf(p).window); }
+bool guiRequestResize(const clap_plugin* p, uint32_t w, uint32_t h) {
+	Probe& s = self(p);
+	const auto* gui = static_cast<const clap_host_gui*>(s.host->get_extension(s.host, CLAP_EXT_GUI));
+	if (gui == nullptr || !gui->request_resize(s.host, w, h)) {
+		return false;
+	}
+	return guiSetSize(p, w, h);
+}
+uint32_t guiViolations() { return gOrderViolations.load(); }
+uint32_t guiDestroyedTotal() { return gDestroyedTotal.load(); }
+#else
+const clap_plugin_gui* const kGuiPtr = nullptr;
+void guiPump(const clap_plugin*) {}
+uint64_t guiWindowId(const clap_plugin*) { return 0; }
+bool guiRequestResize(const clap_plugin*, uint32_t, uint32_t) { return false; }
+uint32_t guiViolations() { return 0; }
+uint32_t guiDestroyedTotal() { return 0; }
+void guiClose(const clap_plugin*) {}
+#endif
 
 // --- the test extension ---
 void reportOut(const clap_plugin* p, probe::Report* out) {
@@ -327,7 +518,7 @@ void emitGesture(const clap_plugin* p, clap_id id, bool begin) {
 	queuePending(self(p), begin ? CLAP_EVENT_PARAM_GESTURE_BEGIN : CLAP_EVENT_PARAM_GESTURE_END, id, 0.0);
 }
 void setCounter(const clap_plugin* p, uint32_t value) { self(p).report.counter = value; }
-const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture, askCallbackInProcess, markDirtyNow, registerTimer, registerFd };
+const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture, askCallbackInProcess, markDirtyNow, registerTimer, registerFd, guiWindowId, guiRequestResize, guiViolations, guiDestroyedTotal };
 
 // --- the plugin ---
 bool init(const clap_plugin* p) {
@@ -335,6 +526,7 @@ bool init(const clap_plugin* p) {
 	return true;
 }
 void destroy(const clap_plugin* p) {
+	guiClose(p); // an editor left standing is destroyed here, and counted as out of order
 	Probe* s = &self(p);
 	++s->report.destroy;
 	delete s;
@@ -410,6 +602,11 @@ const void* extension(const clap_plugin*, const char* id) {
 	if (std::strcmp(id, CLAP_EXT_PARAMS) == 0) {
 		return &kParams;
 	}
+#if defined(__linux__) && !defined(FEATHERS_PROBE_NO_GUI) // the "other" probe has no editor at all
+	if (std::strcmp(id, CLAP_EXT_GUI) == 0) {
+		return &kGui;
+	}
+#endif
 	if (std::strcmp(id, CLAP_EXT_PARAM_INDICATION) == 0) {
 		return &kIndication;
 	}

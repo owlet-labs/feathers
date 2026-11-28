@@ -1,0 +1,196 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the terms of the GNU
+ * General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * Feathers is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with Feathers. If not, see
+ * <https://www.gnu.org/licenses/>.
+ */
+
+#include "hosting/plugin_frame.h"
+
+#if defined(__linux__)
+
+#include <X11/Xatom.h>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/keysym.h>
+
+#include <algorithm>
+#include <cmath>
+
+namespace feathers::hosting {
+
+namespace {
+
+constexpr int kBaseMargin = 6;
+/// THE QUIET BORDER: a dark blue-grey a little off the editor's ground.
+constexpr unsigned long kQuiet = 0x20232eul;
+constexpr unsigned long kQuietEdge = 0x3a3f50ul;
+
+class FrameX11 final : public PluginFrame {
+public:
+	FrameX11(Display* display, uint64_t transientFor, const std::string& title, uint32_t w, uint32_t h, double scale)
+	    : display_(display), margin_(std::max(1, static_cast<int>(std::ceil(kBaseMargin * scale)))), width_(w), height_(h) {
+		const int screen = DefaultScreen(display_);
+		frame_ = XCreateSimpleWindow(display_, RootWindow(display_, screen), 40, 40, w + 2u * margin_, h + 2u * margin_, 0, 0, kQuiet);
+		content_ = XCreateSimpleWindow(display_, frame_, margin_, margin_, w, h, 0, 0, 0);
+		XSelectInput(display_, frame_, ExposureMask | StructureNotifyMask | KeyPressMask);
+		gc_ = XCreateGC(display_, frame_, 0, nullptr);
+		deleteAtom_ = XInternAtom(display_, "WM_DELETE_WINDOW", False);
+		XSetWMProtocols(display_, frame_, &deleteAtom_, 1);
+		if (transientFor != 0) {
+			XSetTransientForHint(display_, frame_, static_cast<Window>(transientFor));
+		}
+		setTitle(title);
+		XMapWindow(display_, content_); // the content is mapped inside the frame; the frame itself is shown by `show`
+		XFlush(display_);
+	}
+
+	~FrameX11() override {
+		// THE PLUGIN'S WINDOW IS GONE BEFORE THIS (the owner closes the editor first), and so is nothing of ours referenced after it.
+		XFreeGC(display_, gc_);
+		XDestroyWindow(display_, frame_);
+		XFlush(display_);
+		XCloseDisplay(display_);
+	}
+
+	uint64_t contentWindow() const override { return static_cast<uint64_t>(content_); }
+	uint64_t windowId() const override { return static_cast<uint64_t>(frame_); }
+	Rect contentRect() const override { return { margin_, margin_, static_cast<int>(width_), static_cast<int>(height_) }; }
+	int margin() const override { return margin_; }
+
+	void setContentSize(uint32_t w, uint32_t h) override {
+		width_ = w;
+		height_ = h;
+		XResizeWindow(display_, content_, w, h);
+		XResizeWindow(display_, frame_, w + 2u * margin_, h + 2u * margin_);
+		XFlush(display_);
+	}
+
+	void show() override {
+		XMapRaised(display_, frame_);
+		XFlush(display_);
+		draw();
+	}
+	void hide() override {
+		XUnmapWindow(display_, frame_);
+		XFlush(display_);
+	}
+	void setTitle(const std::string& title) override {
+		XStoreName(display_, frame_, title.c_str());
+		const Atom name = XInternAtom(display_, "_NET_WM_NAME", False);
+		const Atom utf8 = XInternAtom(display_, "UTF8_STRING", False);
+		XChangeProperty(display_, frame_, name, utf8, 8, PropModeReplace, reinterpret_cast<const unsigned char*>(title.c_str()),
+		                static_cast<int>(title.size()));
+		XFlush(display_);
+	}
+
+	void setGlow(bool on, uint32_t rgb) override {
+		glow_ = on;
+		glowRgb_ = rgb & 0xFFFFFFu;
+		draw();
+	}
+	bool glow() const override { return glow_; }
+
+	int fd() const override { return ConnectionNumber(display_); }
+
+	void pump() override {
+		while (XPending(display_) > 0) {
+			XEvent e;
+			XNextEvent(display_, &e);
+			switch (e.type) {
+			case Expose:
+				if (e.xexpose.window == frame_ && e.xexpose.count == 0) {
+					draw();
+				}
+				break;
+			case ClientMessage:
+				if (static_cast<Atom>(e.xclient.data.l[0]) == deleteAtom_ && callbacks_.closeRequested != nullptr) {
+					callbacks_.closeRequested(callbacks_.ctx);
+				}
+				break;
+			case KeyPress:
+				if (XLookupKeysym(&e.xkey, 0) == XK_Escape && callbacks_.escape != nullptr) {
+					callbacks_.escape(callbacks_.ctx);
+				}
+				break;
+			default: break;
+			}
+		}
+	}
+
+	bool pixelAt(int x, int y, uint32_t* rgb) const override {
+		XSync(display_, False);
+		XImage* image = XGetImage(display_, frame_, x, y, 1, 1, AllPlanes, ZPixmap);
+		if (image == nullptr) {
+			return false;
+		}
+		*rgb = static_cast<uint32_t>(XGetPixel(image, 0, 0)) & 0xFFFFFFu;
+		XDestroyImage(image);
+		return true;
+	}
+
+private:
+	/// THE MARGIN, IN FOUR STRIPS (the content window covers the rest): the glow fills it while armed, the quiet border otherwise, and a one-pixel edge
+	/// against the editor so it reads as a frame either way.
+	void draw() {
+		const int w = static_cast<int>(width_) + 2 * margin_;
+		const int h = static_cast<int>(height_) + 2 * margin_;
+		const unsigned long fill = glow_ ? static_cast<unsigned long>(glowRgb_) : kQuiet;
+		XSetForeground(display_, gc_, fill);
+		XFillRectangle(display_, frame_, gc_, 0, 0, static_cast<unsigned>(w), static_cast<unsigned>(margin_));
+		XFillRectangle(display_, frame_, gc_, 0, h - margin_, static_cast<unsigned>(w), static_cast<unsigned>(margin_));
+		XFillRectangle(display_, frame_, gc_, 0, margin_, static_cast<unsigned>(margin_), static_cast<unsigned>(h - 2 * margin_));
+		XFillRectangle(display_, frame_, gc_, w - margin_, margin_, static_cast<unsigned>(margin_), static_cast<unsigned>(h - 2 * margin_));
+		XSetForeground(display_, gc_, glow_ ? fill : kQuietEdge);
+		XDrawRectangle(display_, frame_, gc_, 0, 0, static_cast<unsigned>(w - 1), static_cast<unsigned>(h - 1));
+		XFlush(display_);
+	}
+
+	Display* display_ = nullptr;
+	Window frame_ = 0;
+	Window content_ = 0;
+	GC gc_ = nullptr;
+	Atom deleteAtom_ = 0;
+	int margin_ = 0;
+	uint32_t width_ = 0;
+	uint32_t height_ = 0;
+	bool glow_ = false;
+	uint32_t glowRgb_ = 0;
+};
+
+} // namespace
+
+std::unique_ptr<PluginFrame> PluginFrame::create(uint64_t transientFor, const std::string& title, uint32_t contentWidth, uint32_t contentHeight,
+                                                 double scale) {
+	Display* display = XOpenDisplay(nullptr);
+	if (display == nullptr || contentWidth == 0 || contentHeight == 0) {
+		if (display != nullptr) {
+			XCloseDisplay(display);
+		}
+		return nullptr;
+	}
+	return std::make_unique<FrameX11>(display, transientFor, title, contentWidth, contentHeight, scale);
+}
+
+} // namespace feathers::hosting
+
+#else
+
+namespace feathers::hosting {
+
+// NO FRAME ON THIS PLATFORM YET: the device then offers no editor.
+std::unique_ptr<PluginFrame> PluginFrame::create(uint64_t, const std::string&, uint32_t, uint32_t, double) { return nullptr; }
+
+} // namespace feathers::hosting
+
+#endif

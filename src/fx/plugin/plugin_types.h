@@ -20,11 +20,14 @@
 #include "device/device.h"
 #include "device/registry.h"
 #include "hosting/hosted_plugin.h"
+#include "hosting/plugin_frame.h"
 
 #include "fx/plugin/plugin_body.h"
 
 #include <array>
+#include <string>
 #include <string_view>
+#include <vector>
 
 // PLUGIN — A THIRD-PARTY PLUGIN HOSTED AS A RACK DEVICE (first milestone). It loads the plugin file named by the
 // environment variable `FEATHERS_GUEST_PATH`, takes the first plugin in it, and passes the stereo signal through it.
@@ -144,6 +147,37 @@ void setArmed(void* storage, int bankControl);
 [[nodiscard]] int armedControl(const void* storage);
 /// THE BINDING OF BANK CONTROL `bankControl` (its parameter id, name and range), false when unbound.
 [[nodiscard]] bool bindingOf(const void* storage, size_t bankControl, Binding* out);
+
+/// **THE PLUGIN'S OWN EDITOR, FOR THE CARD** (message thread, on the instance's storage as the host files it). `available` is false for a plugin with no editor, and the card then
+/// shows no button (hidden, not greyed). `floatingOnly` is a plugin whose editor is a window of its own that cannot sit in ours. `note` says why an open failed, or what the
+/// editor is, in words for the status line.
+struct EditorInfo {
+	bool available = false;
+	bool open = false;
+	bool floatingOnly = false;
+	std::string note;
+};
+[[nodiscard]] EditorInfo editorInfo(const void* storage);
+/// OPEN THE EDITOR in our frame, above the host's window `transientFor` (a native id; 0 for none) at `scale`; true when it is open (or already was).
+bool openEditor(void* storage, uint64_t transientFor, double scale);
+/// CLOSE IT (the plugin's window first, then ours). Safe when none is open.
+void closeEditor(void* storage);
+/// THE ASSIGN GLOW'S COLOUR (0xRRGGBB): the card sets the host's own mapping colour; the frame wears it while a control is armed.
+
+/// **WHAT THE CARD SHOWS OF THE DEVICE**, read from the instance on the message thread: the plugin's own name, one line of status (missing, no editor, floating only, the armed
+/// state), how many controls are bound and which is armed (-1: none), and the name of each bound parameter.
+struct FaceInfo {
+	std::string name;
+	std::string status;
+	bool missing = false;
+	size_t bound = 0;
+	int armed = -1;
+	std::vector<std::string> boundNames;
+};
+[[nodiscard]] FaceInfo faceInfo(const void* storage);
+void setEditorGlowColor(void* storage, uint32_t rgb);
+/// TEST ONLY — the frame around the open editor, or null.
+[[nodiscard]] const hosting::PluginFrame* frameForTest(const void* storage);
 
 /// TEST ONLY — the loaded plugin (null when there is none), for a test that knows its format and reads a probe's counts.
 [[nodiscard]] const hosting::HostedPlugin* hostedForTest(const void* storage);

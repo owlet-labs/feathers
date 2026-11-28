@@ -135,12 +135,48 @@ struct ClapHostExtensions {
 	}
 	static constexpr clap_host_posix_fd_support kFd { registerFd, modifyFd, unregisterFd };
 
+	// gui: the plugin's own window asking its host. Passed to the device, which owns the frame the plugin sits in.
+	static void resizeHintsChanged(const clap_host*) {}
+	static bool requestResize(const clap_host* h, uint32_t w, uint32_t hgt) {
+		ClapGuest* g = guestOf(h);
+		return g->roads_.guiRequestResize != nullptr && g->roads_.guiRequestResize(g->roads_.ctx, w, hgt);
+	}
+	static bool requestShow(const clap_host* h) {
+		ClapGuest* g = guestOf(h);
+		if (g->roads_.guiRequestShow == nullptr) {
+			return false;
+		}
+		g->roads_.guiRequestShow(g->roads_.ctx);
+		return true;
+	}
+	static bool requestHide(const clap_host* h) {
+		ClapGuest* g = guestOf(h);
+		if (g->roads_.guiRequestHide == nullptr) {
+			return false;
+		}
+		g->roads_.guiRequestHide(g->roads_.ctx);
+		return true;
+	}
+	static void closed(const clap_host* h, bool wasDestroyed) {
+		ClapGuest* g = guestOf(h);
+		if (wasDestroyed) {
+			g->guiOpen_ = false; // the plugin let go of its window itself: it is not to be destroyed again
+		}
+		if (g->roads_.guiClosed != nullptr) {
+			g->roads_.guiClosed(g->roads_.ctx, wasDestroyed);
+		}
+	}
+	static constexpr clap_host_gui kGui { resizeHintsChanged, requestResize, requestShow, requestHide, closed };
+
 	static const void* extension(const clap_host* h, const char* id) {
 		if (std::strcmp(id, CLAP_EXT_THREAD_CHECK) == 0) {
 			return &kThreadCheck;
 		}
 		if (std::strcmp(id, CLAP_EXT_STATE) == 0) {
 			return &kState;
+		}
+		if (std::strcmp(id, CLAP_EXT_GUI) == 0) {
+			return &kGui;
 		}
 		if (std::strcmp(id, CLAP_EXT_TIMER_SUPPORT) == 0 && guestOf(h)->roads_.registerTimer != nullptr) {
 			return &kTimer;
@@ -216,6 +252,7 @@ std::unique_ptr<ClapGuest> ClapGuest::open(const std::string& path, const std::s
 		return nullptr;
 	}
 	g->id_ = desc->id;
+	g->name_ = desc->name != nullptr ? desc->name : "";
 	g->path_ = path;
 	g->plugin_ = factory->create_plugin(factory, &g->host_, desc->id);
 	if (g->plugin_ == nullptr) {
@@ -359,6 +396,8 @@ bool ClapGuest::loadState(const uint8_t* data, size_t bytes) {
 }
 
 void ClapGuest::teardown() noexcept {
+	// THE EDITOR GOES FIRST: its window is destroyed before the plugin is deactivated, and it is never touched after.
+	guiClose();
 	deactivate();
 	if (plugin_ != nullptr) {
 		plugin_->destroy(plugin_);
@@ -536,6 +575,138 @@ void ClapGuest::onFd(int fd, uint32_t flags) {
 	if (ext != nullptr && ext->on_fd != nullptr) {
 		ext->on_fd(plugin_, fd, static_cast<clap_posix_fd_flags_t>(flags));
 	}
+}
+
+} // namespace feathers::hosting
+
+namespace feathers::hosting {
+
+namespace {
+
+#if defined(__linux__)
+constexpr const char* kGuiApi = CLAP_WINDOW_API_X11;
+#elif defined(__APPLE__)
+constexpr const char* kGuiApi = CLAP_WINDOW_API_COCOA;
+#else
+constexpr const char* kGuiApi = CLAP_WINDOW_API_WIN32;
+#endif
+
+const clap_plugin_gui* guiExt(const clap_plugin* p) {
+	return p == nullptr ? nullptr : static_cast<const clap_plugin_gui*>(p->get_extension(p, CLAP_EXT_GUI));
+}
+
+clap_window windowOf(uint64_t native) {
+	clap_window w {};
+	w.api = kGuiApi;
+#if defined(__linux__)
+	w.x11 = static_cast<clap_xwnd>(native);
+#else
+	w.ptr = reinterpret_cast<void*>(static_cast<uintptr_t>(native));
+#endif
+	return w;
+}
+
+} // namespace
+
+ClapGuest::GuiKind ClapGuest::guiKind() {
+	const clap_plugin_gui* gui = guiExt(plugin_);
+	if (gui == nullptr || gui->is_api_supported == nullptr || gui->create == nullptr) {
+		return GuiKind::None;
+	}
+	if (gui->is_api_supported(plugin_, kGuiApi, false)) {
+		return GuiKind::Embedded;
+	}
+	return gui->is_api_supported(plugin_, kGuiApi, true) ? GuiKind::FloatingOnly : GuiKind::None;
+}
+
+bool ClapGuest::guiOpen(uint64_t parent, double scale, uint32_t* width, uint32_t* height) {
+	const clap_plugin_gui* gui = guiExt(plugin_);
+	if (gui == nullptr || guiOpen_ || guiKind() != GuiKind::Embedded) {
+		return false;
+	}
+	if (!gui->create(plugin_, kGuiApi, false)) {
+		return false;
+	}
+	guiOpen_ = true;
+	if (gui->set_scale != nullptr) {
+		(void)gui->set_scale(plugin_, scale); // a plugin that ignores it sizes itself
+	}
+	uint32_t w = 0;
+	uint32_t h = 0;
+	if (gui->get_size == nullptr || !gui->get_size(plugin_, &w, &h) || w == 0 || h == 0) {
+		guiClose();
+		return false;
+	}
+	const clap_window win = windowOf(parent);
+	if (gui->set_parent == nullptr || !gui->set_parent(plugin_, &win)) {
+		guiClose();
+		return false;
+	}
+	*width = w;
+	*height = h;
+	return true;
+}
+
+bool ClapGuest::guiOpenFloating(uint64_t transientFor, double scale) {
+	const clap_plugin_gui* gui = guiExt(plugin_);
+	if (gui == nullptr || guiOpen_ || guiKind() == GuiKind::None) {
+		return false;
+	}
+	if (!gui->create(plugin_, kGuiApi, true)) {
+		return false;
+	}
+	guiOpen_ = true;
+	if (gui->set_scale != nullptr) {
+		(void)gui->set_scale(plugin_, scale);
+	}
+	if (transientFor != 0 && gui->set_transient != nullptr) {
+		const clap_window win = windowOf(transientFor);
+		(void)gui->set_transient(plugin_, &win);
+	}
+	return true;
+}
+
+bool ClapGuest::guiCanResize() {
+	const clap_plugin_gui* gui = guiExt(plugin_);
+	return guiOpen_ && gui != nullptr && gui->can_resize != nullptr && gui->can_resize(plugin_);
+}
+
+bool ClapGuest::guiSetSize(uint32_t* width, uint32_t* height) {
+	const clap_plugin_gui* gui = guiExt(plugin_);
+	if (!guiOpen_ || gui == nullptr || gui->set_size == nullptr) {
+		return false;
+	}
+	if (gui->adjust_size != nullptr) {
+		(void)gui->adjust_size(plugin_, width, height);
+	}
+	return gui->set_size(plugin_, *width, *height);
+}
+
+void ClapGuest::guiShow() {
+	const clap_plugin_gui* gui = guiExt(plugin_);
+	if (guiOpen_ && gui != nullptr && gui->show != nullptr) {
+		(void)gui->show(plugin_);
+	}
+}
+
+void ClapGuest::guiHide() {
+	const clap_plugin_gui* gui = guiExt(plugin_);
+	if (guiOpen_ && gui != nullptr && gui->hide != nullptr) {
+		(void)gui->hide(plugin_);
+	}
+}
+
+void ClapGuest::guiClose() {
+	const clap_plugin_gui* gui = guiExt(plugin_);
+	if (guiOpen_ && gui != nullptr) {
+		if (gui->hide != nullptr) {
+			(void)gui->hide(plugin_);
+		}
+		if (gui->destroy != nullptr) {
+			gui->destroy(plugin_);
+		}
+	}
+	guiOpen_ = false;
 }
 
 } // namespace feathers::hosting

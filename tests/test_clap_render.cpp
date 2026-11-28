@@ -10393,18 +10393,18 @@ namespace {
 
 namespace os = oldstate;
 
-/// WHERE THE LOADED CONTAINER STANDS: the first position that holds a device with a Macro 1 control (the new synth's fx lane starts with a device of its own
-/// in front of it, which the old patch never had).
+/// WHERE THE LOADED CONTAINER STANDS: position 1. The fixture's lane document (written by the old binary) holds two devices, the synth's own default Filter
+/// (`flt1`, id 2) and then the container (id 3): position 0 is that filter, which the old patch had too. Asserted, not skipped over.
 uint32_t loadedSlot(const clap_plugin* p) {
 	const auto* chain = testChainOf(p);
-	for (uint32_t s = 0; s < 64; ++s) {
-		double v = 0.0;
-		if (chain->device_storage(p, s) != nullptr && chain->knob_value(p, s, "Macro 1", &v)) {
-			return s;
-		}
-	}
-	FAIL("the loaded patch holds no container");
-	return 0;
+	REQUIRE(chain->device_count(p) == 2);
+	double base = 0.0;
+	double resolved = 0.0;
+	REQUIRE(chain->engine_control(p, 0, "Filter Cutoff", &base, &resolved)); // the default Filter, in front
+	double macro = 0.0;
+	REQUIRE_FALSE(chain->knob_value(p, 0, "Macro 1", &macro));
+	REQUIRE(chain->knob_value(p, 1, "Macro 1", &macro)); // the container, as the old blob placed it
+	return 1;
 }
 
 /// THE FIRST 64 LEFT SAMPLES after eight blocks of a held middle C — the same input the old binary rendered.

@@ -18,6 +18,7 @@
 #pragma once
 
 #include "fx/plugin/plugin_types.h"
+#include "hosting/module.h"
 #include "hosting/plugin_directory.h"
 #include "plugin/ui/device_shortcuts.h"
 

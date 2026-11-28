@@ -210,7 +210,9 @@ TEST_CASE("the Plugin card is a pinned row over a list of every parameter in a c
 	ui::PluginCard* card = r.d->card;
 	CHECK(card->nameShown() == "Feathers Test Probe");
 	CHECK(card->headName() == "Feathers Test Probe");
-	CHECK(card->openButtonShown());
+#if defined(__linux__)
+	CHECK(card->openButtonShown()); // the probe's editor is an X11 one: only the Linux probe has any
+#endif
 	CHECK(card->laneHeightAt(static_cast<float>(card->width())) == fittedCard(*card, 2, false));
 	// EVERY PARAMETER THE PROBE DECLARES, in its order, nothing bound: the name over the plugin's own words for the value.
 	ui::KnobList& list = card->listForTest();
@@ -224,8 +226,10 @@ TEST_CASE("the Plugin card is a pinned row over a list of every parameter in a c
 	CHECK(list.rowFor(0)->labelPlacement() == ui::Knob::LabelPlacement::Right);
 	// NOTHING TOUCHED: no pinned row, and no status line taking its room.
 	CHECK(card->pinnedForTest() == nullptr);
+#if defined(__linux__) // elsewhere the probe has no editor, and the status line says so
 	CHECK(card->statusShown().empty());
 	CHECK(card->pinnedTop() == 28.0f); // a card's head of 24, and 4
+#endif
 	CHECK(list.y() > card->pinnedTop() + ui::KnobList::kRowHeight);
 }
 

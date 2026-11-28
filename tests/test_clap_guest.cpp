@@ -31,6 +31,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <new>
 #include <cstdlib>
 #include <numbers>
@@ -331,8 +333,8 @@ TEST_CASE("the probe's state survives save/load into a fresh rack") {
 	}
 	REQUIRE(!body.empty());
 
-	// A FRESH RACK, WITH NO PATH IN THE ENVIRONMENT: the plugin can only come from the body, and its state with it.
-	unsetGuestPath();
+	// A FRESH RACK: the plugin comes from the file the environment names, its state from the body.
+	setGuestPath(kProbePath);
 	rack::InnerChain fresh { rack::kRackAxes };
 	fresh.prepare(kRate, 4096);
 	fresh.adopt(kPluginCatalogue);
@@ -447,8 +449,9 @@ TEST_CASE("a missing plugin's body re-saves byte-identical and the device passes
 	// AND THE SAVE IS THE BODY IT WAS GIVEN, BYTE FOR BYTE — the blob with it.
 	CHECK(device.save() == body);
 
-	// NON-VACUOUS: the same body naming a file that IS there loads the plugin, restores the counter, and now halves the signal.
-	named.path = kProbePath;
+	// NON-VACUOUS: the same body with the environment naming the plugin's file loads it, restores the counter, and now halves the signal.
+	// (the body's path is never opened: the environment names the file)
+	setGuestPath(kProbePath);
 	std::vector<uint8_t> present;
 	REQUIRE(fx::plugin::encodeBody(named, &present));
 	DeviceBox back;
@@ -464,6 +467,65 @@ TEST_CASE("a missing plugin's body re-saves byte-identical and the device passes
 	DeviceBox refuses;
 	CHECK_FALSE(refuses.load(std::vector<uint8_t>(present.begin(), present.begin() + 5)));
 	CHECK_FALSE(refuses.status().missing);
+}
+
+/// WHETHER THIS PROCESS HAS A FILE MAPPED, by its path (Linux: /proc/self/maps; elsewhere the question is not asked).
+bool mapped(const std::string& path) {
+#if defined(__linux__)
+	std::ifstream maps("/proc/self/maps");
+	std::string line;
+	while (std::getline(maps, line)) {
+		if (line.find(path) != std::string::npos) {
+			return true;
+		}
+	}
+#else
+	(void)path;
+#endif
+	return false;
+}
+
+TEST_CASE("a patch's path is never opened: the plugin comes only from the file the environment names") {
+	// A REAL, LOADABLE PROBE at the path the body names. Were that path ever opened, this process would map it (and the probe
+	// would run its entry), so "never mapped" is the probe's zero calls, read from the process and not from our own code.
+	const std::string bait = (std::filesystem::temp_directory_path() / "feathers_patch_named_probe.clap").string();
+	std::filesystem::copy_file(kProbePath, bait, std::filesystem::copy_options::overwrite_existing);
+	REQUIRE(!mapped(bait));
+	fx::plugin::Body named;
+	named.format = fx::plugin::kFormatClap;
+	named.id = probe::kPluginId;
+	named.path = bait;
+	named.blob = { 'F', 'P', 'R', 'B', 9, 0, 0, 0 };
+	std::vector<uint8_t> body;
+	REQUIRE(fx::plugin::encodeBody(named, &body));
+
+	SUBCASE("the variable is unset") {
+		unsetGuestPath();
+		DeviceBox device;
+		REQUIRE(device.load(body));
+		CHECK(!device.status().active);
+		CHECK(device.status().missing);
+		CHECK(device.status().error.find(probe::kPluginId) != std::string_view::npos);
+		CHECK(device.status().error.find(bait) != std::string_view::npos); // saved from, said for diagnosis
+		CHECK(device.raw() == nullptr);
+		CHECK(!mapped(bait));
+		CHECK(device.save() == body);
+	}
+	SUBCASE("the variable names a real plugin file that lacks the id") {
+		// A LOADABLE plugin whose factory offers another id; the probe that DOES have the body's id sits at the body's path.
+		setGuestPath(FEATHERS_CLAP_OTHER_PATH);
+		DeviceBox device;
+		REQUIRE(device.load(body));
+		CHECK(!device.status().active);
+		CHECK(device.status().missing);
+		CHECK(device.status().error.find(probe::kPluginId) != std::string_view::npos);
+		CHECK(device.status().error.find(FEATHERS_CLAP_OTHER_PATH) != std::string::npos); // where it looked
+		CHECK(device.raw() == nullptr);
+		CHECK(!mapped(bait));
+		CHECK(device.save() == body);
+	}
+	std::error_code ec;
+	std::filesystem::remove(bait, ec);
 }
 
 TEST_CASE("the body reads what it wrote and refuses what it cannot read whole") {

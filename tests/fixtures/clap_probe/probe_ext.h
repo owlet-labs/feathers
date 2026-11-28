@@ -32,7 +32,10 @@
 
 namespace feathers::test::probe {
 
-inline constexpr const char* kPluginId = "test.feathers.probe";
+#ifndef FEATHERS_PROBE_PLUGIN_ID
+#define FEATHERS_PROBE_PLUGIN_ID "test.feathers.probe"
+#endif
+inline constexpr const char* kPluginId = FEATHERS_PROBE_PLUGIN_ID;
 
 // THE GAIN PARAMETER: id, range and default.
 inline constexpr clap_id kGainParamId = 7;

@@ -80,36 +80,33 @@ struct OpsPlugin {
 		}
 	}
 
-	/// OFF THE AUDIO THREAD: find the plugin and make it ready. With a body the plugin is the one it names, looked for at the path it
-	/// was saved from and then at the path in the environment; without one, the first plugin at the environment's path.
+	/// OFF THE AUDIO THREAD: find the plugin and make it ready. **THE ONLY FILE EVER OPENED IS THE ONE THE ENVIRONMENT NAMES**: a saved
+	/// patch must never choose which file the host loads (that would be code execution from a patch), so the path a body carries is
+	/// kept for display and diagnosis and is never opened. With a body the plugin is the one it names, taken from the environment's
+	/// file only if that file offers the id; without one, the first plugin in the environment's file.
 	void open() {
 		stateRefused = false;
 		missing = false;
 		const char* env = std::getenv(kPathVariable);
 		const std::string envPath = env != nullptr ? env : "";
-		std::vector<std::string> paths;
-		if (hasBody && !body.path.empty()) {
-			paths.push_back(body.path);
-		}
-		if (!envPath.empty() && (paths.empty() || paths.front() != envPath)) {
-			paths.push_back(envPath);
-		}
 		std::string why = envPath.empty() ? std::string(kPathVariable) + " is not set" : "the plugin did not open";
 		if (hasBody && body.format != kFormatClap) {
-			paths.clear();
 			why = "a plugin format this build cannot host (" + body.format + ")";
 		}
-		for (const std::string& path : paths) {
-			hosting::OpenResult r = hosting::openHostedPlugin(path, hasBody ? body.id : std::string {});
+		else if (!envPath.empty()) {
+			hosting::OpenResult r = hosting::openHostedPlugin(envPath, hasBody ? body.id : std::string {});
 			if (r.plugin != nullptr) {
 				hosted = std::move(r.plugin);
-				break;
 			}
-			why = r.error.empty() ? why : r.error;
+			else if (!r.error.empty()) {
+				why = r.error;
+			}
 		}
 		if (hosted == nullptr) {
 			missing = hasBody;
-			error = hasBody ? "Plugin missing: " + body.id + " (" + why + ")" : why;
+			error = hasBody ? "Plugin missing: " + body.id + " (looked in " + (envPath.empty() ? std::string(kPathVariable) + ", unset" : envPath)
+			                      + ": " + why + "; saved from " + body.path + ")"
+			                : why;
 			return;
 		}
 		restoreBlob();

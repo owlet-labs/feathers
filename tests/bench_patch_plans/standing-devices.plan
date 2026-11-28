@@ -13,7 +13,3 @@ spectral_poly --add spectral --set 1:Spectral_Poly=1 --idle 0.5 --held 1.5 --tai
 spectral_fine_poly_8 --add spectral --set 1:Spectral_Resolution=2 --set 1:Spectral_Poly=1 --notes 8 --step 2 --note 40 --idle 0.5 --held 1.5 --tail 0.5
 spectral_vocode --add spectral --set 1:Spectral_Vocode=1 --sidechain 1 --idle 0.5 --held 1.5 --tail 0.5
 spectral_vocode_fine --add spectral --set 1:Spectral_Vocode=1 --set 1:Spectral_Resolution=2 --sidechain 1 --idle 0.5 --held 1.5 --tail 0.5
-preset_baby_elf_bass --preset presets/factory/Feathers/baby_elf_bass.fpreset --idle 0.5 --held 1.5 --tail 0.5
-preset_book_of_dreams --preset presets/factory/Feathers/machine_elf_book_of_dreams.fpreset --idle 0.5 --held 1.5 --tail 0.5
-preset_pan_tanpura --preset presets/factory/Feathers/pan_tanpura.fpreset --idle 0.5 --held 1.5 --tail 0.5
-preset_wood_elves_pan --preset presets/factory/Feathers/wood_elves_pan.fpreset --idle 0.5 --held 1.5 --tail 0.5

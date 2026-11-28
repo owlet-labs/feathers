@@ -168,7 +168,7 @@ capture() {
 	local geom=${SHOT_GEOM[$id]} tool=${SHOT_TOOL[$id]} args=() cmd=()
 	[ "$geom" = "-" ] && geom=2560x1600x24
 	IFS='|' read -ra args <<<"${SHOT_ARGS[$id]}"
-	# An argument "@fpreset:<path>" is a factory preset, handed to guihost as the saved state it holds (a preset
+	# An argument "@fpreset:<path>" is a preset file, handed to guihost as the saved state it holds (a preset
 	# file is the magic, a version byte, a u32 length of its JSON header, the header, then the plugin state).
 	local i hdr
 	for i in "${!args[@]}"; do

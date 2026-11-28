@@ -24,345 +24,36 @@
 
 #include "fx/resonate/resonate_dsp.h"
 #include "fx/resonate/resonate_types.h"
-#include "plugin/device_preset.h"
-#include "plugin/device_registry.h"
-#include "plugin/factory_presets.h"
-#include "plugin/preset_store.h"
-#include "rack/rack_bridge.h"
-#include "rack/rack_engine.h"
-#include "rack/rack_axes.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
-// RESONATE'S FACTORY PRESETS.
-//
-// **THE FILES UNDER `presets/factory/Devices/RESONATE/` ARE THE MASTERS (2026-10-06), AND THE TABLE FOLLOWS THEM.**
-// All five were edited by ear and collected at b8480ed5, lane bodies and all. The table below is a
-// transcription of their control values; it was the other way round until then (the files were written from it).
-// Three things are asserted of what ships:
-// it is exactly the table (by VALUE, every control, through `readDevicePreset`), it is tagged `factory` in the
-// folder it sits in, and every preset stays under 0 dBFS at a typical input.
+// THE RESONATE DEVICE OVER WHOLE CONTROL ROWS, driven through its own ops: the fast render path against the reference
+// path to the bit over a spread of loads, and the Drone Detail switch by node count and residual.
 
 namespace rsn = feathers::fx::resonate;
-namespace fs = std::filesystem;
 using namespace feathers;
 
 namespace {
 
-constexpr const char* kBankPrefix = "Devices/RESONATE/";
-/// A FIXED SAVE TIME, so rewriting the files from an unchanged table changes no byte (2026-10-05 00:00 UTC).
-constexpr int64_t kSavedAt = 1791158400;
-
-/// One control as a preset sets it, BY ITS KEY (as the file stores it): a number, or a Choice by its LABEL.
+/// One control, BY ITS KEY (as a saved preset stores it): a number, or a Choice by its LABEL.
 struct Set {
 	const char* key;
 	double value = 0.0;
 	const char* label = nullptr;
 };
 
-struct FactoryPreset {
-	const char* category;
+struct Setup {
 	const char* name;
 	std::vector<Set> sets;
 };
-
-/// THE FACTORY SET, AS IT SHIPS (2026-10-06). **TRANSCRIBED FROM THE COMMITTED FILES, which are now the masters:** all
-/// five were edited by ear and collected at b8480ed5 (`presets/factory/Devices/RESONATE/`). Every
-/// control value each file holds is here, by KEY, a Choice by its label; a control a file does not name takes its
-/// default. To change a factory preset, change the FILE (save it from the plugin, collect it) and then this table to
-/// match — never the other way round (see the writer case).
-const std::vector<FactoryPreset>& factorySet() {
-	static const std::vector<FactoryPreset> set {
-		{ "Drones", "Tanpura",
-		  {
-		      { "resonate_enabled", 0, "On" },
-		      { "resonate_model", 0, "Ring" },
-		      { "resonate_character", 0.5 },
-		      { "resonate_morph", 0 },
-		      { "resonate_bow", 0 },
-		      { "resonate_drive", 0.5 },
-		      { "resonate_pluck_strength", 0.5 },
-		      { "resonate_voicing", 0, "Poly" },
-		      { "resonate_porta", -11 },
-		      { "resonate_octave", 0 },
-		      { "resonate_semitone", 0 },
-		      { "resonate_fine", 0 },
-		      { "resonate_drone_out", 0.5 },
-		      { "resonate_drone_excite", 0.3 },
-		      { "resonate_drone_attack", -4 },
-		      { "resonate_drone_decay", 3.5849626 },
-		      { "resonate_drone_chord_choice", 0, "Tanpura" },
-		      { "resonate_drone_character", 0.5 },
-		      { "resonate_drone_width", 0.7 },
-		      { "resonate_root", 42.51429 },
-		      { "resonate_size_taps", 64 },
-		      { "resonate_width", 0.3 },
-		      { "resonate_blend", 0.5 },
-		      { "resonate_level", 0.4 },
-		      { "resonate_mix", 1 },
-		      { "resonate_sustain", 0 },
-		      { "resonate_jawari", 0 },
-		      { "resonate_bridge_curve", 0.6 },
-		      { "resonate_sympathy_notes", 0.5425954 },
-		      { "resonate_drone_voice", 0.07142857 },
-		      { "resonate_drone_stiffness", 0.18095246 },
-		      { "resonate_drone_body", 0.6 },
-		      { "resonate_drone_twin", 0 },
-		      { "resonate_drone_cycle", 0.5 },
-		      { "resonate_drone_cycle_sync", 0, "1/2" },
-		      { "resonate_head_release", 0, "Ring" },
-		      { "resonate_drone_tuning", 0, "Just" },
-		      { "resonate_ring_decay", 0 },
-		      { "resonate_drone_cycle_level", 0.5 },
-		      { "resonate_bounce", 1 },
-		      { "resonate_tension", -2.309524 },
-		      { "resonate_drone_input", 0.5 },
-		      { "resonate_string", 0.5 },
-		      { "resonate_string_excite", 0.5 },
-		      { "resonate_drone_cycle_transport", 0, "Off" },
-		      { "resonate_pickup", 0 },
-		      { "resonate_bridge_fixed", 0 },
-		      { "resonate_drone_pluck", 0.6380953 },
-		      { "resonate_drone_jawari", 0.6809523 },
-		      { "resonate_drone_bounce", 0.70952386 },
-		      { "resonate_drone_sympathy", 0.8512668 },
-		      { "resonate_drone_to_wet_fx", 0, "On" },
-		      { "resonate_drone_thread", 0.023 },
-		      { "resonate_drone_follow", 0, "On" },
-		  } },
-		{ "Drones", "Rudra Veena",
-		  {
-		      { "resonate_enabled", 0, "On" },
-		      { "resonate_model", 0, "Ring" },
-		      { "resonate_character", 0.49537045 },
-		      { "resonate_morph", 0.7015099 },
-		      { "resonate_bow", 0 },
-		      { "resonate_drive", 0.36190465 },
-		      { "resonate_pluck_strength", 0.5 },
-		      { "resonate_voicing", 0, "Poly" },
-		      { "resonate_porta", -11 },
-		      { "resonate_octave", 0 },
-		      { "resonate_semitone", 0 },
-		      { "resonate_fine", 0 },
-		      { "resonate_drone_out", 0.2814 },
-		      { "resonate_drone_excite", 0 },
-		      { "resonate_drone_attack", -2 },
-		      { "resonate_drone_decay", 4 },
-		      { "resonate_drone_chord_choice", 0, "Fifth + Octave" },
-		      { "resonate_drone_character", 0.5 },
-		      { "resonate_drone_width", 0.5 },
-		      { "resonate_root", 36 },
-		      { "resonate_size_taps", 64 },
-		      { "resonate_width", 0.3 },
-		      { "resonate_blend", 0 },
-		      { "resonate_level", 0.268 },
-		      { "resonate_mix", 1 },
-		      { "resonate_sustain", 0 },
-		      { "resonate_jawari", 0.62380946 },
-		      { "resonate_bridge_curve", 0.19761917 },
-		      { "resonate_sympathy_notes", 1 },
-		      { "resonate_drone_voice", 0.2 },
-		      { "resonate_drone_stiffness", 0.15 },
-		      { "resonate_drone_body", 0.8 },
-		      { "resonate_drone_twin", 0.7 },
-		      { "resonate_drone_cycle", 0 },
-		      { "resonate_drone_cycle_sync", 0, "1/4" },
-		      { "resonate_head_release", 0, "Ring" },
-		      { "resonate_drone_tuning", 0, "Just" },
-		      { "resonate_ring_decay", 0 },
-		      { "resonate_drone_cycle_level", 0.5 },
-		      { "resonate_bounce", 0.71904755 },
-		      { "resonate_tension", -2 },
-		      { "resonate_drone_input", 0 },
-		      { "resonate_string", 1 },
-		      { "resonate_string_excite", 0 },
-		      { "resonate_drone_cycle_transport", 0, "Off" },
-		      { "resonate_pickup", 0.58095247 },
-		      { "resonate_bridge_fixed", 0 },
-		      { "resonate_drone_pluck", 0.5 },
-		      { "resonate_drone_jawari", 0.55 },
-		      { "resonate_drone_bounce", 0.71904755 },
-		      { "resonate_drone_sympathy", 0.66555256 },
-		      { "resonate_drone_to_wet_fx", 0, "On" },
-		      { "resonate_drone_thread", 0.025333328 },
-		      { "resonate_drone_follow", 0, "On" },
-		  } },
-		{ "Played", "Sitar Sympathy",
-		  {
-		      { "resonate_enabled", 0, "On" },
-		      { "resonate_model", 0, "Stiffening" },
-		      { "resonate_character", 0.15806887 },
-		      { "resonate_morph", 0.42569253 },
-		      { "resonate_bow", 0 },
-		      { "resonate_drive", 0.5 },
-		      { "resonate_pluck_strength", 0.6 },
-		      { "resonate_voicing", 0, "Poly" },
-		      { "resonate_porta", -11 },
-		      { "resonate_octave", 0 },
-		      { "resonate_semitone", 0 },
-		      { "resonate_fine", 0 },
-		      { "resonate_drone_out", 0.4 },
-		      { "resonate_drone_excite", 0.15 },
-		      { "resonate_drone_attack", -4 },
-		      { "resonate_drone_decay", 3.5849626 },
-		      { "resonate_drone_chord_choice", 0, "Sitar" },
-		      { "resonate_drone_character", 0.5 },
-		      { "resonate_drone_width", 0.5 },
-		      { "resonate_root", 50 },
-		      { "resonate_size_taps", 64 },
-		      { "resonate_width", 0.3 },
-		      { "resonate_blend", 0.5 },
-		      { "resonate_level", 0.42 },
-		      { "resonate_mix", 1 },
-		      { "resonate_sustain", 0.25 },
-		      { "resonate_jawari", 0.17380956 },
-		      { "resonate_bridge_curve", 0.55 },
-		      { "resonate_sympathy_notes", 0.5425954 },
-		      { "resonate_drone_voice", 0.2 },
-		      { "resonate_drone_stiffness", 0 },
-		      { "resonate_drone_body", 0.5 },
-		      { "resonate_drone_twin", 0 },
-		      { "resonate_drone_cycle", 0 },
-		      { "resonate_drone_cycle_sync", 0, "1/8" },
-		      { "resonate_head_release", 0, "Ring" },
-		      { "resonate_drone_tuning", 0, "Just" },
-		      { "resonate_ring_decay", 0 },
-		      { "resonate_drone_cycle_level", 0.5 },
-		      { "resonate_bounce", 0.64761895 },
-		      { "resonate_tension", -1.5 },
-		      { "resonate_drone_input", 0.5 },
-		      { "resonate_string", 1 },
-		      { "resonate_string_excite", 0 },
-		      { "resonate_drone_cycle_transport", 0, "Off" },
-		      { "resonate_pickup", 0.6999999 },
-		      { "resonate_bridge_fixed", 0 },
-		      { "resonate_drone_pluck", 0.5 },
-		      { "resonate_drone_jawari", 0.3 },
-		      { "resonate_drone_bounce", 0.71428573 },
-		      { "resonate_drone_sympathy", 0.66555256 },
-		      { "resonate_drone_to_wet_fx", 0, "On" },
-		      { "resonate_drone_thread", 0.03 },
-		      { "resonate_drone_follow", 0, "On" },
-		  } },
-		{ "Filters", "Clean Resonator",
-		  {
-		      { "resonate_enabled", 0, "On" },
-		      { "resonate_model", 0, "Ring" },
-		      { "resonate_character", 0.5 },
-		      { "resonate_morph", 0 },
-		      { "resonate_bow", 0 },
-		      { "resonate_drive", 0.35 },
-		      { "resonate_pluck_strength", 0.5 },
-		      { "resonate_voicing", 0, "Poly" },
-		      { "resonate_porta", -11 },
-		      { "resonate_octave", 0 },
-		      { "resonate_semitone", 0 },
-		      { "resonate_fine", 0 },
-		      { "resonate_drone_out", 0 },
-		      { "resonate_drone_excite", 0.3 },
-		      { "resonate_drone_attack", -4 },
-		      { "resonate_drone_decay", 3.5849626 },
-		      { "resonate_drone_chord_choice", 0, "Unison" },
-		      { "resonate_drone_character", 0.5 },
-		      { "resonate_drone_width", 0.5 },
-		      { "resonate_root", 48 },
-		      { "resonate_size_taps", 96 },
-		      { "resonate_width", 0.4 },
-		      { "resonate_blend", 1 },
-		      { "resonate_level", 0.45 },
-		      { "resonate_mix", 0.6 },
-		      { "resonate_sustain", 0 },
-		      { "resonate_jawari", 0 },
-		      { "resonate_bridge_curve", 0.5 },
-		      // (the file also holds the RETIRED `resonate_sympathy_bridge_wide` 0, which a load ignores: Sympathy takes its default)
-		      { "resonate_drone_voice", 0.2 },
-		      { "resonate_drone_stiffness", 0 },
-		      { "resonate_drone_body", 0 },
-		      { "resonate_drone_twin", 0 },
-		      { "resonate_drone_cycle", 0 },
-		      { "resonate_drone_cycle_sync", 0, "Off" },
-		      { "resonate_head_release", 0, "Gate" },
-		      { "resonate_drone_tuning", 0, "Just" },
-		      { "resonate_ring_decay", 0 },
-		      { "resonate_drone_cycle_level", 0.5 },
-		      { "resonate_bounce", 1 },
-		      { "resonate_tension", -1.5 },
-		      { "resonate_drone_input", 0.5 },
-		      { "resonate_string", 0.5 },
-		      { "resonate_string_excite", 0.5 },
-		      { "resonate_drone_cycle_transport", 0, "Off" },
-		      { "resonate_pickup", 0 },
-		      { "resonate_bridge_fixed", 0 },
-		      { "resonate_drone_pluck", 0.5 },
-		      { "resonate_drone_jawari", 0 },
-		      { "resonate_drone_to_wet_fx", 0, "On" },
-		  } },
-		{ "Pads", "Bowed Shimmer",
-		  {
-		      { "resonate_enabled", 0, "On" },
-		      { "resonate_model", 0, "Ring" },
-		      { "resonate_character", 0.5 },
-		      { "resonate_morph", 0.3 },
-		      { "resonate_bow", 0.45 },
-		      { "resonate_drive", 0.5 },
-		      { "resonate_pluck_strength", 0.5 },
-		      { "resonate_voicing", 0, "Poly" },
-		      { "resonate_porta", -11 },
-		      { "resonate_octave", 0 },
-		      { "resonate_semitone", 0 },
-		      { "resonate_fine", 0 },
-		      { "resonate_drone_out", 0.38 },
-		      { "resonate_drone_excite", 0.3 },
-		      { "resonate_drone_attack", -1 },
-		      { "resonate_drone_decay", 3.5849626 },
-		      { "resonate_drone_chord_choice", 0, "Fifth + Octave" },
-		      { "resonate_drone_character", 0.5 },
-		      { "resonate_drone_width", 0.9 },
-		      { "resonate_root", 60 },
-		      { "resonate_size_taps", 64 },
-		      { "resonate_width", 0.7 },
-		      { "resonate_blend", 0.2 },
-		      { "resonate_level", 0.38 },
-		      { "resonate_mix", 0.6 },
-		      { "resonate_sustain", 0.8 },
-		      { "resonate_jawari", 0 },
-		      { "resonate_bridge_curve", 0.5 },
-		      // (the file also holds the RETIRED `resonate_sympathy_bridge_wide` 0.6656, which a load ignores: Sympathy takes its default)
-		      { "resonate_drone_voice", 0.6 },
-		      { "resonate_drone_stiffness", 0 },
-		      { "resonate_drone_body", 0.5 },
-		      { "resonate_drone_twin", 0 },
-		      { "resonate_drone_cycle", 0 },
-		      { "resonate_drone_cycle_sync", 0, "Off" },
-		      { "resonate_head_release", 0, "Gate" },
-		      { "resonate_drone_tuning", 0, "Just" },
-		      { "resonate_ring_decay", 0 },
-		      { "resonate_drone_cycle_level", 0.5 },
-		      { "resonate_bounce", 1 },
-		      { "resonate_tension", -1.5 },
-		      { "resonate_drone_input", 0.5 },
-		      { "resonate_string", 0.5 },
-		      { "resonate_string_excite", 0.5 },
-		      { "resonate_drone_cycle_transport", 0, "Off" },
-		      { "resonate_pickup", 0.3 },
-		      { "resonate_bridge_fixed", 0 },
-		      { "resonate_drone_pluck", 0.5 },
-		      { "resonate_drone_jawari", 0 },
-		      { "resonate_drone_to_wet_fx", 0, "On" },
-		  } },
-	};
-	return set;
-}
 
 /// A Choice's index by its label, or -1.
 int labelIndex(const device::ParamDesc& d, const char* label) {
@@ -374,8 +65,8 @@ int labelIndex(const device::ParamDesc& d, const char* label) {
 	return -1;
 }
 
-/// THE ROW A PRESET MEANS: every control's declared default, then the preset's own.
-std::vector<float> rowOf(const FactoryPreset& preset) {
+/// THE ROW A SETUP MEANS: every control's declared default, then the setup's own.
+std::vector<float> rowOf(const Setup& preset) {
 	std::vector<float> row(rsn::kDescriptor.params.size());
 	for (size_t i = 0; i < row.size(); ++i) {
 		row[i] = static_cast<float>(rsn::kDescriptor.params[i].def);
@@ -385,7 +76,7 @@ std::vector<float> rowOf(const FactoryPreset& preset) {
 		while (i < rsn::kDescriptor.params.size() && std::string_view(rsn::kDescriptor.params[i].key) != s.key) {
 			++i;
 		}
-		// A KEY THE DEVICE NO LONGER DECLARES is a file that has drifted from the device: said, not skipped.
+		// A KEY THE DEVICE NO LONGER DECLARES is a setup that has drifted from the device: said, not skipped.
 		REQUIRE_MESSAGE(i < rsn::kDescriptor.params.size(), preset.name << ": no control keyed " << s.key);
 		const device::ParamDesc& d = rsn::kDescriptor.params[i];
 		double v = s.value;
@@ -400,34 +91,11 @@ std::vector<float> rowOf(const FactoryPreset& preset) {
 	return row;
 }
 
-/// THE PRESET AS A PERSON'S SAVE WRITES IT: a host holding the device, its controls set, captured.
-std::vector<uint8_t> capture(const std::vector<float>& row) {
-	rack::RackEngine engine { rack::kRackAxes, hostCatalogue() };
-	engine.prepare(48000.0, 4096);
-	rack::RackBridge bridge(engine);
-	bridge.prepare(48000.0, 4096);
-	const DeviceInstanceId id = bridge.addDevice(rsn::kTraits.tag);
-	REQUIRE(id != kNoInstance);
-	bridge.drain();
-	bridge.publish(engine);
-	for (size_t i = 0; i < row.size(); ++i) {
-		bridge.setField(id, i, row[i]);
-	}
-	std::vector<uint8_t> bytes;
-	REQUIRE(captureDevicePreset(bridge, rsn::kDescriptor, id, &bytes));
-	return bytes;
-}
-
-std::string pathOf(const FactoryPreset& p) {
-	return std::string(kBankPrefix) + p.category + "/" + p.name + ".fpreset";
-}
-
 //------------------------------------------------------------------------------------------------//
 // THE RENDER: the device's own ops, at a typical input.                                          //
 //------------------------------------------------------------------------------------------------//
 
 constexpr double kRate = 48000.0;
-constexpr int kBlock = 256;
 
 /// A TYPICAL INPUT, as Resonate meets one in Feathers' fx lane: a phrase of plucked notes, each a sawtooth at the
 /// note's pitch falling over 0.3 s from -6 dBFS, with the same notes on the note road (the synth's voices play what
@@ -462,144 +130,7 @@ Phrase typicalPhrase() {
 	return p;
 }
 
-/// THE PEAK OF BOTH CHANNELS out of the device's own ops, the row set, the phrase played.
-float renderPeak(const std::vector<float>& row, const Phrase& phrase) {
-	const device::AudioOps& audio = *rsn::kDescriptor.audio;
-	const device::NoteOps& notes = *rsn::kDescriptor.notes;
-	void* storage = ::operator new(audio.stateBytes, std::align_val_t { audio.stateAlign });
-	audio.construct(storage);
-	audio.prepare(storage, kRate, 4096);
-	audio.setFields(storage, row.data(), row.size());
-	std::vector<float> left(kBlock);
-	std::vector<float> right(kBlock);
-	float peak = 0.0f;
-	const int total = static_cast<int>(phrase.input.size());
-	std::vector<device::NoteEvent> in;
-	std::vector<device::NoteEvent> out(64);
-	for (int at = 0; at < total; at += kBlock) {
-		const int n = std::min(kBlock, total - at);
-		in.clear();
-		for (const Phrase::Note& note : phrase.notes) {
-			for (const auto& [when, kind] : { std::pair { note.on, device::NoteEvent::Kind::On },
-			                                  std::pair { note.off, device::NoteEvent::Kind::Off } }) {
-				if (when >= at && when < at + n) {
-					device::NoteEvent e;
-					e.kind = kind;
-					e.key = static_cast<int16_t>(note.key);
-					e.noteId = note.key;
-					e.velocity = kind == device::NoteEvent::Kind::On ? 0.8 : 0.0;
-					in.push_back(e);
-				}
-			}
-		}
-		size_t outCount = 0;
-		notes.processNotes(storage, in.data(), in.size(), out.data(), out.size(), &outCount);
-		std::copy_n(phrase.input.begin() + at, n, left.begin());
-		std::copy_n(phrase.input.begin() + at, n, right.begin());
-		audio.processStereo(storage, left.data(), right.data(), n);
-		for (int i = 0; i < n; ++i) {
-			peak = std::max({ peak, std::fabs(left[static_cast<size_t>(i)]), std::fabs(right[static_cast<size_t>(i)]) });
-		}
-	}
-	audio.destruct(storage);
-	::operator delete(storage, std::align_val_t { audio.stateAlign });
-	return peak;
-}
-
-/// The shipped Resonate files, by path.
-std::vector<FactoryPresetFile> shippedResonate() {
-	std::vector<FactoryPresetFile> out;
-	for (const FactoryPresetFile& f : factoryPresetFiles()) {
-		if (f.path.starts_with(kBankPrefix)) {
-			out.push_back(f);
-		}
-	}
-	return out;
-}
-
 } // namespace
-
-TEST_CASE("RESONATE factory presets: writes the factory files from the table (only with FEATHERS_RESONATE_PRESETS_OUT)") {
-	// **DO NOT RUN THIS OVER `presets/factory`.** Since 2026-10-06 the shipped files are hand-edited and
-	// carry LANE BODIES (devices in DRONE FX / WET FX) that this table cannot hold: a run here would rewrite every
-	// file from the table with EMPTY lanes and silently drop their lane devices and save metadata. The files are the
-	// masters; this case is kept only to write a fresh set into a scratch folder.
-	const char* outDir = std::getenv("FEATHERS_RESONATE_PRESETS_OUT");
-	if (outDir == nullptr || *outDir == '\0') {
-		MESSAGE("FEATHERS_RESONATE_PRESETS_OUT unset: nothing written");
-		return;
-	}
-	for (const FactoryPreset& p : factorySet()) {
-		PresetMeta meta;
-		meta.tags = { "factory" };
-		meta.saved = kSavedAt;
-		meta.category = p.category;
-		const std::vector<uint8_t> file = PresetStore::encode(meta, capture(rowOf(p)));
-		const fs::path path = fs::path(outDir) / pathOf(p);
-		fs::create_directories(path.parent_path());
-		std::ofstream os(path, std::ios::binary | std::ios::trunc);
-		os.write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
-		REQUIRE(os.good());
-		MESSAGE("wrote " << path.string());
-	}
-}
-
-TEST_CASE("RESONATE factory presets: what ships is exactly the table, control by control, tagged factory in its folder") {
-	const std::vector<FactoryPresetFile> shipped = shippedResonate();
-	REQUIRE(shipped.size() == factorySet().size());
-	for (const FactoryPreset& p : factorySet()) {
-		const std::string name = p.name;
-		CAPTURE(name);
-		const auto file = std::find_if(shipped.begin(), shipped.end(),
-		                               [&](const FactoryPresetFile& f) { return f.path == pathOf(p); });
-		REQUIRE(file != shipped.end());
-		PresetMeta meta;
-		std::vector<uint8_t> payload;
-		REQUIRE(PresetStore::decode(std::vector<uint8_t>(file->bytes.begin(), file->bytes.end()), &meta, &payload));
-		CHECK(std::find(meta.tags.begin(), meta.tags.end(), "factory") != meta.tags.end());
-		CHECK(meta.category == p.category);
-		DevicePresetContents contents;
-		REQUIRE(readDevicePreset(payload, &contents, &rsn::kDescriptor));
-		CHECK(contents.tag == rsn::kTraits.tag);
-		// CONTROL VALUES ONLY: the row, by key (`readDevicePreset`). The BODY — the preset's lane devices — is not compared;
-		// the table has no way to hold it.
-		const std::vector<float> want = rowOf(p);
-		REQUIRE(contents.field.size() >= want.size());
-		for (size_t i = 0; i < want.size(); ++i) {
-			CAPTURE(rsn::kDescriptor.params[i].name);
-			CHECK(contents.field[i] == want[i]);
-		}
-	}
-}
-
-TEST_CASE("RESONATE factory presets: every one stays under 0 dBFS at a typical input, and is heard") {
-	const Phrase phrase = typicalPhrase();
-	// **EVERY PRESET UNDER THE BOUND, NONE EXCEPTED.** The hand-edited Rudra Veena peaked at +3.95 dBFS here; the fix
-	// (2026-10-06) trimmed its OUTPUT and nothing else: Level 0.4 -> 0.268 and Drone Out
-	// 0.42 -> 0.2814, the same 0.67 on both faders ((2v)^2: -6.95 dB), so its tone/drone balance is kept. Level alone could
-	// not reach it (with the tone silent the drone alone peaks at +1.5 dBFS). MEASURED after: -3.0 dBFS. The set below is
-	// kept, and EMPTY, so a preset crossing the bound later is named rather than lost in one CHECK.
-	const std::vector<std::string> overAwaitingRuling {};
-	std::vector<std::string> over;
-	for (const FactoryPreset& p : factorySet()) {
-		const float peak = renderPeak(rowOf(p), phrase);
-		const std::string name = p.name;
-		CAPTURE(name);
-		MESSAGE(name << ": peak " << 20.0 * std::log10(std::max(1e-9f, peak)) << " dBFS (input -6 dBFS)");
-		if (peak >= 1.0f) {
-			over.push_back(name);
-		}
-		CHECK(peak > 0.05f); // non-vacuity: the render reached the output
-	}
-	CHECK(over == overAwaitingRuling);
-	// AND THE BOUND CAN GO RED: the same phrase through the loudest a preset could be — Level, Drone Out and Mix at
-	// their tops, every exciter up — is over it. A ceiling nothing could cross would prove nothing.
-	FactoryPreset loud { "x", "loud",
-		                 { { "resonate_level", 1.0 }, { "resonate_drone_out", 1.0 }, { "resonate_mix", 1.0 },
-		                   { "resonate_bow", 1.0 }, { "resonate_drive", 1.0 }, { "resonate_sustain", 1.0 },
-		                   { "resonate_drone_input", 1.0 } } };
-	CHECK(renderPeak(rowOf(loud), phrase) >= 1.0f);
-}
 
 //------------------------------------------------------------------------------------------------//
 // THE PERF PASS (backlog PB 2, 2026-10-29): the fast path is the path it replaced, to the bit.     //
@@ -705,8 +236,8 @@ Phrase busyPhrase() {
 	return p;
 }
 
-TEST_CASE("RESONATE perf pass: the fast path renders the reference path's bits, every factory preset and the heavy loads") {
-	// THE PHRASE'S FIRST 4 s (five notes, held and released, over the drone): every preset's strings are struck, ring and are
+TEST_CASE("RESONATE perf pass: the fast path renders the reference path's bits, varied setups and the heavy loads") {
+	// THE PHRASE'S FIRST 4 s (five notes, held and released, over the drone): every load's strings are struck, ring and are
 	// read, its drone is fed, and its FIR is heard where its Blend is up.
 	Phrase phrase = typicalPhrase();
 	phrase.input.resize(static_cast<size_t>(4.0 * kRate));
@@ -720,12 +251,26 @@ TEST_CASE("RESONATE perf pass: the fast path renders the reference path's bits, 
 		int laterAt = -1;
 	};
 	std::vector<Load> loads;
-	for (const FactoryPreset& p : factorySet()) {
-		loads.push_back({ p.name, rowOf(p), &phrase });
-	}
-	// THE BENCH'S HEAVY ROWS (bench_resonate) and the roads the presets leave untried: the longest FIR at Width 0 and not,
+	const auto with = [](std::vector<Set> sets) { return rowOf(Setup { "load", std::move(sets) }); };
+	// A STIFFENING MODEL HELD AND PICKED UP, a cycling drone with its twin body, and gated heads bowed into a mostly dry mix.
+	loads.push_back({ "Stiffening, sustained, picked up",
+	                  with({ { "resonate_model", 0, "Stiffening" }, { "resonate_character", 0.16 }, { "resonate_morph", 0.43 },
+	                         { "resonate_sustain", 0.25 }, { "resonate_pickup", 0.7 }, { "resonate_jawari", 0.17 },
+	                         { "resonate_drone_chord_choice", 0, "Sitar" }, { "resonate_drone_excite", 0.15 },
+	                         { "resonate_sympathy_notes", 0.54 } }),
+	                  &phrase });
+	loads.push_back({ "a cycling drone, twin body",
+	                  with({ { "resonate_morph", 0.7 }, { "resonate_drive", 0.36 }, { "resonate_drone_cycle", 0.5 },
+	                         { "resonate_drone_cycle_sync", 0, "1/2" }, { "resonate_drone_body", 0.8 }, { "resonate_drone_twin", 0.7 },
+	                         { "resonate_tension", -2.0 }, { "resonate_bounce", 0.72 }, { "resonate_drone_jawari", 0.68 } }),
+	                  &phrase });
+	loads.push_back({ "gated, bowed, mostly dry",
+	                  with({ { "resonate_head_release", 0, "Gate" }, { "resonate_bow", 0.45 }, { "resonate_sustain", 0.8 },
+	                         { "resonate_blend", 0.2 }, { "resonate_mix", 0.6 }, { "resonate_width", 0.7 },
+	                         { "resonate_drone_voice", 0.6 } }),
+	                  &phrase });
+	// THE BENCH'S HEAVY ROWS (bench_resonate) and the roads those leave untried: the longest FIR at Width 0 and not,
 	// the Membrane, eight strings, Bridge Fixed between 0 and 1 (pointHeight's full exponent), a stiff drone, the Bow.
-	const auto with = [](std::vector<Set> sets) { return rowOf(FactoryPreset { "x", "load", std::move(sets) }); };
 	loads.push_back({ "defaults", with({}), &phrase });
 	loads.push_back({ "Size 256", with({ { "resonate_size_taps", 256.0 } }), &phrase });
 	loads.push_back({ "Size 256, Width 0", with({ { "resonate_size_taps", 256.0 }, { "resonate_width", 0.0 } }), &phrase });
@@ -825,19 +370,19 @@ TEST_CASE("RESONATE Drone Detail: Full is the string as it was; each cap gives e
 	Phrase phrase = typicalPhrase();
 	phrase.input.resize(static_cast<size_t>(4.0 * kRate));
 	const std::vector<int> blocks { 256, 97, 1, 33, 512, 7 };
-	// WOOD ELVES' DRONE (its factory patch's Resonate): the eight strings of Bhairavi, 73-147 Hz, all at 128 nodes at Full.
-	const std::vector<Set> elves { { "resonate_drone_chord_choice", 0, "Bhairavi (Phrygian)" }, { "resonate_root", 62.212986 },
+	// A LOW EIGHT-STRING DRONE: the strings of Bhairavi, 73-147 Hz, all at 128 nodes at Full.
+	const std::vector<Set> lowDrone { { "resonate_drone_chord_choice", 0, "Bhairavi (Phrygian)" }, { "resonate_root", 62.212986 },
 		                           { "resonate_octave", -1.7142857 }, { "resonate_drone_out", 1.0 }, { "resonate_drone_decay", 3.321928 },
 		                           { "resonate_drone_sympathy", 0.66555256 } };
 	const auto with = [&](const char* detail) {
-		std::vector<Set> sets = elves;
+		std::vector<Set> sets = lowDrone;
 		if (detail != nullptr) {
 			sets.push_back({ "resonate_drone_detail", 0, detail });
 		}
-		return rowOf(FactoryPreset { "x", "detail", std::move(sets) });
+		return rowOf(Setup { "detail", std::move(sets) });
 	};
-	// FULL, STORED BY LABEL, IS THE ROW WITHOUT THE KEY to the bit (and the whole plugin's renders are the build before it to the bit:
-	// bench_patch's phase hashes on Wood Elves and Pan Tanpura, in the commit).
+	// FULL, STORED BY LABEL, IS THE ROW WITHOUT THE KEY to the bit (and the whole plugin's renders were the build before it to the bit
+	// by bench_patch's phase hashes).
 	std::vector<std::pair<double, int>> fullNodes;
 	const std::vector<float> full = renderAll(with("Full"), phrase, false, blocks, nullptr, -1, &fullNodes);
 	CHECK(bitsDiffering(renderAll(with(nullptr), phrase, false, blocks), full) == 0);
@@ -856,8 +401,8 @@ TEST_CASE("RESONATE Drone Detail: Full is the string as it was; each cap gives e
 		double highDb;
 	};
 	// MEASURED 2026-11-05, this phrase into the device alone (the drone heard bare): -16.9, -12.3 and -8.8 dB, pinned +-3 dB. Inside
-	// the factory patches (bench_patch, the whole plugin) the same switch is -69 / -69 / -66 dB on Wood Elves and -54 / -50 / -47 on
-	// Pan Tanpura: there the drone's strings are a small part of what is heard.
+	// two whole synth patches (bench_patch, the whole plugin) the same switch measured -69 to -47 dB: there the drone's strings are
+	// a small part of what is heard.
 	const Cap caps[] = { { "96", 96, -19.9, -13.9 }, { "64", 64, -15.3, -9.3 }, { "48", 48, -11.8, -5.8 } };
 	for (const Cap& c : caps) {
 		CAPTURE(c.label);

@@ -828,6 +828,9 @@ endif()
 add_executable(test_clap_render test_clap_render.cpp ${CMAKE_SOURCE_DIR}/src/plugin/feathers_entry.cpp)
 target_link_libraries(test_clap_render PRIVATE feathers-impl feathers-warnings)
 target_include_directories(test_clap_render PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)
+# One real patch saved by an older build (tests/fixtures/old-state): old-state load coverage.
+target_compile_definitions(test_clap_render PRIVATE
+	FEATHERS_OLD_STATE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/old-state")
 # X11 for the case that embeds the editor in a real parent window in Bitwig's order (backlog LX, 2026-10-10).
 if(UNIX AND NOT APPLE)
 	find_package(X11 REQUIRED)
@@ -1452,8 +1455,8 @@ target_link_libraries(test_state_evolution PRIVATE feathers-ui feathers-gui-brid
 target_include_directories(test_state_evolution PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME state-evolution COMMAND test_state_evolution)
 
-# RESONATE'S FACTORY PRESETS — the table is the spec, the shipped files are asserted against it by value, and every
-# one is rendered at a typical input and held under 0 dBFS. It also WRITES them (FEATHERS_RESONATE_PRESETS_OUT).
+# RESONATE OVER WHOLE CONTROL ROWS — the fast render path is the reference path to the bit over a spread of loads, and
+# Drone Detail by node count and residual.
 add_executable(test_resonate_presets test_resonate_presets.cpp)
 target_link_libraries(test_resonate_presets PRIVATE feathers-ui feathers-gui-bridge feathers-rack feathers-fx-sklitter
                       feathers-warnings)
@@ -2269,7 +2272,7 @@ target_link_libraries(test_delay_lane PRIVATE feathers-rack feathers-fx-sklitter
 target_include_directories(test_delay_lane PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME delay-lane COMMAND test_delay_lane)
 
-# THE DELAY'S FACTORY PRESETS (delay-love S5): lane recipes, by value, under 0 dBFS, and Init empties the lane.
+# THE DELAY'S PRESETS (delay-love S5): a lane captured and loaded into a fresh Delay by value, and Init empties it.
 add_executable(test_delay_presets test_delay_presets.cpp)
 target_link_libraries(test_delay_presets PRIVATE feathers-ui feathers-gui-bridge feathers-rack feathers-fx-sklitter
                       feathers-warnings)

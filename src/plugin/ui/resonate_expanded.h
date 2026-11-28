@@ -62,7 +62,7 @@ public:
 	static constexpr float kPad = 14.0f;
 
 	/// **THE PRESETS: FEATHERS' OWN BROWSER, THIS DEVICE'S BANK** — the one SKLITTER's and Featherverb's panels hold, in the title row, over `Devices/RESONATE`. A load
-	/// keeps only the bypass. "Init" is the declared defaults; the factory set ships under
+	/// keeps only the bypass. "Init" is the declared defaults; factory presets, when any ship, come from
 	/// `presets/factory/Devices/RESONATE/`.
 	[[nodiscard]] visage::Frame* titleAccessory() const override { return presets_.get(); }
 	[[nodiscard]] PresetBrowser& presetBrowserForTest() const { return *presets_; }

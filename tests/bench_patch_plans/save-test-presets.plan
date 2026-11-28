@@ -1,7 +1,8 @@
-# THE TEST PRESETS: every survey patch that is not already a factory preset, saved once through the browser's road
-# (bench_patch --save) under $FEATHERS_PRESET_ROOT/Feathers/Test, tagged test. Run from the repo root, --rounds 1, then
-# copy $FEATHERS_PRESET_ROOT/Feathers/Test/*.fpreset to presets/factory/Feathers/Test/. Host automation, note counts and a
-# sidechain are not patch state, so the automated-Pos-X and note-count rows of the other plans have no preset of their own.
+# THE TEST PRESETS: the survey's patches, saved once through the browser's road (bench_patch --save) under
+# $FEATHERS_PRESET_ROOT/Feathers/Test, tagged test. Run from the repo root, --rounds 1; copying
+# $FEATHERS_PRESET_ROOT/Feathers/Test/*.fpreset to presets/factory/Feathers/Test/ would ship them. Host automation, note
+# counts and a sidechain are not patch state, so the automated-Pos-X and note-count rows of the other plans have no preset
+# of their own.
 init_add --engine additive --save test_-_Init_on_Additive --idle 0.05 --held 0.05 --tail 0.05
 dev_flt1 --add flt1 --save test_-_Init_with_Filter --idle 0.05 --held 0.05 --tail 0.05
 dev_HARM --add HARM --save test_-_Init_with_Harm --idle 0.05 --held 0.05 --tail 0.05
@@ -53,33 +54,7 @@ dense_add --engine additive --add HARM --add OWLTT --add SHPR --add PHFL --add D
 mods_lane --add LFO --add LFO --add LFO --add LFO --add MSEG --add MSEG --add STEPSEQ --add SNH --add rtrig --add FOLLOWER --add MATH --add smth --save test_-_12_modulators_in_the_lane_unrouted --idle 0.05 --held 0.05 --tail 0.05
 v5_16 --voice-count 16 --save test_-_16_voices_V5 --idle 0.05 --held 0.05 --tail 0.05
 add_16 --engine additive --voice-count 16 --save test_-_16_voices_Additive --idle 0.05 --held 0.05 --tail 0.05
-book_16 --preset presets/factory/Feathers/machine_elf_book_of_dreams.fpreset --voice-count 16 --save test_-_16_voices_Book_of_Dreams --idle 0.05 --held 0.05 --tail 0.05
 v5_16_stack4 --voice-count 16 --param 0x65=4 --save test_-_16_voices_V5_stack_4 --idle 0.05 --held 0.05 --tail 0.05
 add_16_stack4 --engine additive --voice-count 16 --param 0x65=4 --save test_-_16_voices_Additive_stack_4 --idle 0.05 --held 0.05 --tail 0.05
 v5_16_stack8 --voice-count 16 --param 0x65=8 --save test_-_16_voices_V5_stack_8 --idle 0.05 --held 0.05 --tail 0.05
 add_16_stack8 --engine additive --voice-count 16 --param 0x65=8 --save test_-_16_voices_Additive_stack_8 --idle 0.05 --held 0.05 --tail 0.05
-baby_elf_bass_minus0 --preset presets/factory/Feathers/baby_elf_bass.fpreset --remove 0 --save test_-_Baby_Elf_Bass_without_Filter_1 --idle 0.05 --held 0.05 --tail 0.05
-baby_elf_bass_minus1 --preset presets/factory/Feathers/baby_elf_bass.fpreset --remove 1 --save test_-_Baby_Elf_Bass_without_Smooth_Shaper --idle 0.05 --held 0.05 --tail 0.05
-baby_elf_bass_minus2 --preset presets/factory/Feathers/baby_elf_bass.fpreset --remove 2 --save test_-_Baby_Elf_Bass_without_Filter_2 --idle 0.05 --held 0.05 --tail 0.05
-baby_elf_bass_minus3 --preset presets/factory/Feathers/baby_elf_bass.fpreset --remove 3 --save test_-_Baby_Elf_Bass_without_Harm --idle 0.05 --held 0.05 --tail 0.05
-baby_elf_bass_minus4 --preset presets/factory/Feathers/baby_elf_bass.fpreset --remove 4 --save test_-_Baby_Elf_Bass_without_Compressor --idle 0.05 --held 0.05 --tail 0.05
-baby_elf_bass_minus5 --preset presets/factory/Feathers/baby_elf_bass.fpreset --remove 5 --save test_-_Baby_Elf_Bass_without_Bus_Utility --idle 0.05 --held 0.05 --tail 0.05
-baby_elf_bass_none --preset presets/factory/Feathers/baby_elf_bass.fpreset --remove 0 --remove 1 --remove 2 --remove 3 --remove 4 --remove 5 --save test_-_Baby_Elf_Bass_engine_only_no_lane_devices --idle 0.05 --held 0.05 --tail 0.05
-machine_elf_book_of_dreams_minus0 --preset presets/factory/Feathers/machine_elf_book_of_dreams.fpreset --remove 0 --save test_-_Book_of_Dreams_without_Filter --idle 0.05 --held 0.05 --tail 0.05
-machine_elf_book_of_dreams_minus1 --preset presets/factory/Feathers/machine_elf_book_of_dreams.fpreset --remove 1 --save test_-_Book_of_Dreams_without_Featherverb --idle 0.05 --held 0.05 --tail 0.05
-machine_elf_book_of_dreams_minus2 --preset presets/factory/Feathers/machine_elf_book_of_dreams.fpreset --remove 2 --save test_-_Book_of_Dreams_without_Compressor --idle 0.05 --held 0.05 --tail 0.05
-machine_elf_book_of_dreams_minus3 --preset presets/factory/Feathers/machine_elf_book_of_dreams.fpreset --remove 3 --save test_-_Book_of_Dreams_without_SKLITTER --idle 0.05 --held 0.05 --tail 0.05
-machine_elf_book_of_dreams_none --preset presets/factory/Feathers/machine_elf_book_of_dreams.fpreset --remove 0 --remove 1 --remove 2 --remove 3 --save test_-_Book_of_Dreams_engine_only_no_lane_devices --idle 0.05 --held 0.05 --tail 0.05
-pan_tanpura_minus0 --preset presets/factory/Feathers/pan_tanpura.fpreset --remove 0 --save test_-_Pan_Tanpura_without_Filter --idle 0.05 --held 0.05 --tail 0.05
-pan_tanpura_minus1 --preset presets/factory/Feathers/pan_tanpura.fpreset --remove 1 --save test_-_Pan_Tanpura_without_EQ --idle 0.05 --held 0.05 --tail 0.05
-pan_tanpura_minus2 --preset presets/factory/Feathers/pan_tanpura.fpreset --remove 2 --save test_-_Pan_Tanpura_without_Resonate --idle 0.05 --held 0.05 --tail 0.05
-pan_tanpura_minus3 --preset presets/factory/Feathers/pan_tanpura.fpreset --remove 3 --save test_-_Pan_Tanpura_without_Delay --idle 0.05 --held 0.05 --tail 0.05
-pan_tanpura_none --preset presets/factory/Feathers/pan_tanpura.fpreset --remove 0 --remove 1 --remove 2 --remove 3 --save test_-_Pan_Tanpura_engine_only_no_lane_devices --idle 0.05 --held 0.05 --tail 0.05
-wood_elves_pan_minus0 --preset presets/factory/Feathers/wood_elves_pan.fpreset --remove 0 --save test_-_Wood_Elves_without_Eroder --idle 0.05 --held 0.05 --tail 0.05
-wood_elves_pan_minus1 --preset presets/factory/Feathers/wood_elves_pan.fpreset --remove 1 --save test_-_Wood_Elves_without_Resonate --idle 0.05 --held 0.05 --tail 0.05
-wood_elves_pan_minus2 --preset presets/factory/Feathers/wood_elves_pan.fpreset --remove 2 --save test_-_Wood_Elves_without_Delay --idle 0.05 --held 0.05 --tail 0.05
-wood_elves_pan_minus3 --preset presets/factory/Feathers/wood_elves_pan.fpreset --remove 3 --save test_-_Wood_Elves_without_Automod --idle 0.05 --held 0.05 --tail 0.05
-wood_elves_pan_minus4 --preset presets/factory/Feathers/wood_elves_pan.fpreset --remove 4 --save test_-_Wood_Elves_without_Featherverb --idle 0.05 --held 0.05 --tail 0.05
-wood_elves_pan_minus5 --preset presets/factory/Feathers/wood_elves_pan.fpreset --remove 5 --save test_-_Wood_Elves_without_Compressor --idle 0.05 --held 0.05 --tail 0.05
-wood_elves_pan_minus6 --preset presets/factory/Feathers/wood_elves_pan.fpreset --remove 6 --save test_-_Wood_Elves_without_Bus_Utility --idle 0.05 --held 0.05 --tail 0.05
-wood_elves_pan_none --preset presets/factory/Feathers/wood_elves_pan.fpreset --remove 0 --remove 1 --remove 2 --remove 3 --remove 4 --remove 5 --remove 6 --save test_-_Wood_Elves_engine_only_no_lane_devices --idle 0.05 --held 0.05 --tail 0.05

@@ -29,8 +29,10 @@ var	EXPLORE_ZOOM	0.0333333
 var	GIF_ZOOM	0.0333333
 #
 # --- the numbered pictures ---------------------------------------------------------------------------------
-# The hero is the PERFORM view (the editor opens on Perform; no surface switch is made), on a six-sound patch.
-shot	hero	-	guihost	--state|@fpreset:presets/factory/Feathers/Perform/Constellation.fpreset|--size|2400x1500|--play|3
+# The hero is the PERFORM view (the editor opens on Perform; no surface switch is made). It captures the default patch:
+# no factory preset ships to load. The committed picture shows a six-sound patch, so give `--state|@fpreset:<file>` one
+# before replacing it.
+shot	hero	-	guihost	--size|2400x1500|--play|3
 shot	f02	-	widget-shot	MSEG|--rack|--rack-add|MATH|--route-curves|--route-phi|1|--height|1500|--macro|1=Knob:Motion:0.65|--mod-run|3
 shot	f03	-	widget-shot	TFIELD|--card|--twinfield-play|--height|1550
 shot	f05	-	widget-shot	FVERB|--host|Osc Type=${EXPLORE_ENGINE}|--explore|--likes|6|--radius-route|0.4:0.5|@env:FEATHERS_EXPLORE_ZOOM=${EXPLORE_ZOOM}
@@ -63,7 +65,9 @@ shot	w_HARM	-	widget-shot	HARM|--audio|3
 shot	w_OWLTT	-	widget-shot	OWLTT|--audio|3
 shot	w_PAT	-	widget-shot	PAT|--pattern-like
 shot	w_PHFL	-	widget-shot	PHFL|Phaser Feedback=0.6|Phaser LFO Depth=0.6|--audio|3
-# (The Rack window's README capture loaded the factory Multiband Saturation preset, deleted with the macros' move into the lane: it needs a new preset.)
+# The Rack window over three chains of the capture tool's own, audio running through it. The committed picture shows a
+# Bands-mode rack: `--rack-preset|@path:<file>` loads a saved one (the browser's own load road).
+shot	w_RACK	-	widget-shot	RACK|--rack-chains|3:open|--audio|3
 shot	w_RESONATE	-	widget-shot	RESONATE|--resonate-drone|FVERB|--resonate-wet|DELAY|--audio|3
 shot	w_SHPR	-	widget-shot	SHPR|--audio|3
 shot	w_SKLITTER	-	widget-shot	SKLITTER|--rails|both|--chain-add|DELAY|--grain-add|PITCH|Engage=1|--audio|3

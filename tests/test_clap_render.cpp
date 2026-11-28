@@ -5188,44 +5188,68 @@ TEST_CASE("THE DEFAULT PATCH LETS A RELEASED NOTE GO: a fresh instance, a note h
 	CHECK(seconds < 1.5);  // and ended: one second of release plus margin
 }
 
-TEST_CASE("EVERY FACTORY PRESET LETS A RELEASED NOTE GO — loaded through the real state road, a note held and released, SLEEP within ninety seconds") {
-	// The same claim as the default patch's, for every `.fpreset` the plugin carries: a preset routing a source
-	// that rests above the floor (Note Expressions' neutral, a macro, an envelope ending high) into Voice Level
-	// would hold its released voices for ever under the 2026-10-03 rule. Each preset's seconds are printed.
-	size_t tried = 0;
+namespace {
+
+/// ONE PRESET FILE, by the name a failure is reported under.
+struct PresetUnderTest {
+	std::string name;
+	std::vector<uint8_t> file;
+};
+
+/// A REAL SYNTH PATCH SAVED BY AN OLDER BUILD (stream version 49): Filter, Featherverb, Compressor and SKLITTER in the lane.
+PresetUnderTest oldSavedPatch() {
+	std::ifstream in(std::filesystem::path(FEATHERS_OLD_STATE_DIR) / "synth-v49.fpreset", std::ios::binary);
+	PresetUnderTest out { "old-state/synth-v49.fpreset",
+		                  std::vector<uint8_t>(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()) };
+	REQUIRE_FALSE(out.file.empty());
+	return out;
+}
+
+/// THE SYNTH PATCHES THE PRESET CASES RUN OVER: the old saved patch, then every synth preset the plugin carries. Never
+/// empty, whatever presets/factory holds.
+std::vector<PresetUnderTest> synthPresetsUnderTest() {
+	std::vector<PresetUnderTest> out { oldSavedPatch() };
 	for (const feathers::FactoryPresetFile& file : feathers::factoryPresetFiles()) {
-		if (!file.path.starts_with("Feathers/")) {
-			continue; // device presets load into one device, not the plugin
+		if (file.path.starts_with("Feathers/")) { // a device's bank is a rack document, not this plugin's state
+			out.push_back({ std::string(file.path), std::vector<uint8_t>(file.bytes.begin(), file.bytes.end()) });
 		}
-		CAPTURE(std::string(file.path));
+	}
+	return out;
+}
+
+} // namespace
+
+TEST_CASE("EVERY SAVED PATCH LETS A RELEASED NOTE GO — an old saved patch and every shipped preset, loaded through the real state road, a note held and released, SLEEP within ninety seconds") {
+	// The same claim as the default patch's, over real patches: one routing a source that rests above the floor (Note
+	// Expressions' neutral, a macro, an envelope ending high) into Voice Level would hold its released voices for ever.
+	// Each patch's seconds are printed.
+	size_t tried = 0;
+	for (const PresetUnderTest& preset : synthPresetsUnderTest()) {
+		CAPTURE(preset.name);
 		HostedPlugin host;
 		const auto* state =
 		    static_cast<const clap_plugin_state*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_STATE));
 		REQUIRE(state != nullptr);
 		feathers::PresetMeta meta;
 		std::vector<uint8_t> payload;
-		REQUIRE(feathers::PresetStore::decode(std::vector<uint8_t>(file.bytes.begin(), file.bytes.end()), &meta, &payload));
+		REQUIRE(feathers::PresetStore::decode(preset.file, &meta, &payload));
 		if (std::find(meta.tags.begin(), meta.tags.end(), "test") != meta.tags.end()) {
-			// THE SURVEY'S STRESS PATCHES (README, "The `test` tag") are not rendered to SLEEP here: ninety of them,
-			// up to ninety seconds each, would make this case minutes long, and each is Init or a factory preset with
-			// one device added or removed — devices whose tails test_fx_devices' silence sweep already holds.
+			// STRESS PATCHES (presets/factory/README.md, "The `test` tag") are not rendered to SLEEP here: there can be
+			// dozens of them, up to ninety seconds each, and their devices' tails are held by test_fx_devices' silence sweep.
 			continue;
 		}
 		StateBytes bytes;
 		bytes.bytes = payload;
 		clap_istream in = bytes.in();
 		REQUIRE(state->load(host.plugin(), &in));
-		// NINETY SECONDS, MEASURED (2026-10-12): the worst is wood_elves_pan at 73.2 s, a real fx tail (-90 dB at 40 s);
-		// then pan_tanpura 60.7 s (its delay's 16 s line after the last repeat at 46 s), machine_elf_book_of_dreams 47.1 s
-		// (last sound at 32 s, then its own delay's line), baby_elf_bass 16.1 s, Init 1.0 s. 90 s is 23% over the worst.
-		// TWO OF THEM SLEPT TOO SOON until backlog MC, which was the defect: machine_elf said SLEEP at 30 s and sounded in
-		// 4118 more blocks, pan_tanpura at 31 s and sounded in 1935 more. And for one round machine_elf needed 166 s, held
+		// NINETY SECONDS: the old saved patch was MEASURED at 47.1 s (its last sound at 32 s, then its own delay's line).
+		// It once said SLEEP at 30 s and sounded in 4118 more blocks (backlog MC), and for one round needed 166 s, held
 		// awake by two loops decaying geometrically under -140 dBFS without ever arriving at zero (SKLITTER's capture,
 		// Featherverb's convolver feedback) while its output was exactly silent; both loops are now floored at -140 dBFS.
 		// AND THE PROMISE ITSELF: nothing sounds in the 20 s after the SLEEP, had the host gone on calling.
 		int soundAfter = -1;
 		const double seconds = secondsFromKeyToSleep(host, 0.3, 90.0, &soundAfter);
-		MESSAGE(std::string(file.path) << ": SLEEP " << seconds << " s after the key, " << soundAfter << " blocks sounding after it");
+		MESSAGE(preset.name << ": SLEEP " << seconds << " s after the key, " << soundAfter << " blocks sounding after it");
 		CHECK(seconds > 0.0);
 		CHECK(soundAfter == 0);
 		++tried;
@@ -5233,12 +5257,13 @@ TEST_CASE("EVERY FACTORY PRESET LETS A RELEASED NOTE GO — loaded through the r
 	CHECK(tried > 0);
 }
 
-TEST_CASE("pluck: every Pluck factory preset loads into a fresh instance on Pluck and sounds, and saved again reloads value "
+TEST_CASE("pluck: a saved Pluck preset loads into a fresh instance on Pluck and sounds, and saved again reloads value "
           "for value") {
-	// THE STARTER PRESETS (tests/bench_patch_plans/save-pluck-presets.plan), read back through the browser's load road into an
-	// instance that never held anything else: the engine is Pluck, a note sounds and stays finite, and the patch saved from
-	// that instance and loaded into ANOTHER fresh one carries every Pluck control and every sound's string scalers, value for
-	// value (CLAUDE.md's persistence shape: capture, save, load into a fresh instance, the same values).
+	// A PLUCK PATCH SET HERE, every Pluck control and every sound's string scalers moved, saved through the browser's
+	// save road and read back through its load road into an instance that never held anything else: the engine is Pluck,
+	// the values are the ones set, a note sounds and stays finite, and the patch saved from that instance and loaded into
+	// ANOTHER fresh one carries them all again (CLAUDE.md's persistence shape: capture, save, load into a fresh instance,
+	// the same values).
 	using feathers::ParamId;
 	std::vector<clap_id> ids;
 	for (const ParamId id : { ParamId::KsDecay, ParamId::KsDecayTrack, ParamId::KsRelease, ParamId::KsHardness,
@@ -5261,80 +5286,79 @@ TEST_CASE("pluck: every Pluck factory preset loads into a fresh instance on Pluc
 		}
 		return out;
 	};
-	size_t tried = 0;
-	for (const feathers::FactoryPresetFile& file : feathers::factoryPresetFiles()) {
-		if (!file.path.starts_with("Feathers/Plucks/")) {
-			continue;
-		}
-		CAPTURE(std::string(file.path));
-		feathers::PresetMeta meta;
-		std::vector<uint8_t> payload;
-		REQUIRE(feathers::PresetStore::decode(std::vector<uint8_t>(file.bytes.begin(), file.bytes.end()), &meta, &payload));
-		CHECK(std::find(meta.tags.begin(), meta.tags.end(), "factory") != meta.tags.end());
-		HostedPlugin host;
-		const auto* chain = testChainOf(host.plugin());
-		StateBytes bytes;
-		bytes.bytes = payload;
-		clap_istream in = bytes.in();
-		REQUIRE(chain->load_preset(host.plugin(), &in));
-		const std::vector<double> loaded = valuesOf(host.plugin());
-		CHECK(loaded[7] == static_cast<double>(feathers::OscType::Pluck)); // ids[7] is Osc Type
+	std::vector<uint8_t> file;
+	std::vector<double> set;
+	{
+		HostedPlugin maker;
+		const auto* params =
+		    static_cast<const clap_plugin_params*>(maker.plugin()->get_extension(maker.plugin(), CLAP_EXT_PARAMS));
+		const std::vector<double> defaults = valuesOf(maker.plugin());
+		std::vector<double> wanted;
 		EventList events;
-		events.pushNote(CLAP_EVENT_NOTE_ON, 0, 48, 1, 0.8);
-		float peak = 0.0f;
-		for (int block = 0; block < 16; ++block) {
-			CHECK(host.run(256, events) != CLAP_PROCESS_ERROR);
-			events.clear();
-			CHECK(allFinite(host.left(), 256));
-			peak = std::max(peak, peakOf(host.left(), 256));
+		for (size_t k = 0; k < ids.size(); ++k) {
+			clap_param_info info {};
+			bool found = false;
+			for (uint32_t i = 0; i < params->count(maker.plugin()) && !found; ++i) {
+				REQUIRE(params->get_info(maker.plugin(), i, &info));
+				found = info.id == ids[k];
+			}
+			REQUIRE(found);
+			// A PLACE IN THE RANGE THE HOST IS TOLD, a different one for neighbouring controls.
+			double v = info.min_value + (0.35 + 0.1 * static_cast<double>(k % 4)) * (info.max_value - info.min_value);
+			if ((info.flags & CLAP_PARAM_IS_STEPPED) != 0) {
+				v = std::round(v);
+			}
+			if (ids[k] == static_cast<clap_id>(ParamId::OscType)) {
+				v = static_cast<double>(feathers::OscType::Pluck);
+			}
+			wanted.push_back(v);
+			events.pushParam(0, ids[k], v);
 		}
-		CAPTURE(peak);
-		CHECK(peak > 0.02f);
-		CHECK(peak < 1.5f);
-		StateBytes saved;
-		REQUIRE(saveState(host.plugin(), &saved));
-		HostedPlugin fresh;
-		REQUIRE(loadState(fresh.plugin(), &saved));
-		CHECK(valuesOf(fresh.plugin()) == loaded);
-		++tried;
+		maker.run(256, events);
+		set = valuesOf(maker.plugin()); // as the plugin holds them: the reloads are compared exactly
+		for (size_t k = 0; k < ids.size(); ++k) {
+			CAPTURE(ids[k]);
+			CHECK(set[k] == doctest::Approx(wanted[k]));
+		}
+		CHECK(set != defaults);
+		StateBytes captured;
+		clap_ostream out = captured.out();
+		REQUIRE(testChainOf(maker.plugin())->capture_preset(maker.plugin(), &out));
+		feathers::PresetMeta meta;
+		meta.tags = { "pluck" };
+		file = feathers::PresetStore::encode(meta, captured.bytes);
 	}
-	CHECK(tried == 5);
+	feathers::PresetMeta meta;
+	std::vector<uint8_t> payload;
+	REQUIRE(feathers::PresetStore::decode(file, &meta, &payload));
+	HostedPlugin host;
+	const auto* chain = testChainOf(host.plugin());
+	StateBytes bytes;
+	bytes.bytes = payload;
+	clap_istream in = bytes.in();
+	REQUIRE(chain->load_preset(host.plugin(), &in));
+	const std::vector<double> loaded = valuesOf(host.plugin());
+	CHECK(loaded == set);
+	CHECK(loaded[7] == static_cast<double>(feathers::OscType::Pluck)); // ids[7] is Osc Type
+	EventList events;
+	events.pushNote(CLAP_EVENT_NOTE_ON, 0, 48, 1, 0.8);
+	float peak = 0.0f;
+	for (int block = 0; block < 16; ++block) {
+		CHECK(host.run(256, events) != CLAP_PROCESS_ERROR);
+		events.clear();
+		CHECK(allFinite(host.left(), 256));
+		peak = std::max(peak, peakOf(host.left(), 256));
+	}
+	CAPTURE(peak);
+	CHECK(peak > 0.02f);
+	CHECK(peak < 1.5f);
+	StateBytes saved;
+	REQUIRE(saveState(host.plugin(), &saved));
+	HostedPlugin fresh;
+	REQUIRE(loadState(fresh.plugin(), &saved));
+	CHECK(valuesOf(fresh.plugin()) == set);
 }
 
-TEST_CASE("every test-tagged factory preset loads into a fresh instance and renders a block") {
-	// THE SURVEY'S STRESS PATCHES (presets/factory/README.md, "The `test` tag"), written by bench_patch through the
-	// browser's save road (`capture_preset`), so each is read back through the browser's load road, into an instance
-	// that has never held anything else, and played: a note on, eight blocks, every sample finite and no error.
-	size_t tried = 0;
-	for (const feathers::FactoryPresetFile& file : feathers::factoryPresetFiles()) {
-		feathers::PresetMeta meta;
-		std::vector<uint8_t> payload;
-		REQUIRE(feathers::PresetStore::decode(std::vector<uint8_t>(file.bytes.begin(), file.bytes.end()), &meta, &payload));
-		if (std::find(meta.tags.begin(), meta.tags.end(), "test") == meta.tags.end()) {
-			continue;
-		}
-		CAPTURE(std::string(file.path));
-		CHECK(file.path.starts_with("Feathers/Test/")); // where the README says they live
-		HostedPlugin host;
-		const auto* chain = testChainOf(host.plugin());
-		StateBytes bytes;
-		bytes.bytes = payload;
-		clap_istream in = bytes.in();
-		REQUIRE(chain->load_preset(host.plugin(), &in));
-		EventList events;
-		events.pushNote(CLAP_EVENT_NOTE_ON, 0, 48, 1, 0.8);
-		for (int block = 0; block < 8; ++block) {
-			CAPTURE(block);
-			CHECK(host.run(256, events) != CLAP_PROCESS_ERROR);
-			events.clear();
-			CHECK(allFinite(host.left(), 256));
-			CHECK(allFinite(host.right(), 256));
-		}
-		++tried;
-	}
-	// NON-VACUITY: the folder holds the survey's 81, and a filter that matched nothing would pass above.
-	CHECK(tried >= 81);
-}
 
 //------------------------------------------------------------------------------------------------//
 // UNBOUNDED DEVICES, STEP 7 — THE PLUGIN WITH SIXTY-FOUR DEVICES                                 //
@@ -5965,27 +5989,40 @@ TEST_CASE("a save the host's stream cuts short returns false and is logged as a 
 	CHECK_FALSE(state->load(host.plugin(), &in));
 }
 
-TEST_CASE("every shipped factory preset of the synth loads under the version 49 rule — each one whole") {
-	// THE FACTORY FILES ARE VERSION 49 (written before the end marker), so they are read by 49's rule: every block
-	// present. A shipped preset that a cut-stream refusal turned away would be "Init does nothing" for every user.
-	HostedPlugin host;
-	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(
-	    host.plugin()->get_extension(host.plugin(), CLAP_EXT_FEATHERS_TEST_CHAIN));
-	REQUIRE(chain != nullptr);
-	size_t seen = 0;
-	for (const feathers::FactoryPresetFile& file : feathers::factoryPresetFiles()) {
-		if (!file.path.starts_with("Feathers/")) {
-			continue; // a device's bank, which is a rack document and not this plugin's state
-		}
-		CAPTURE(std::string(file.path));
-		feathers::PresetMeta meta;
+TEST_CASE("a real version 49 patch loads whole under the version 49 rule, and so does every shipped synth preset") {
+	// A FILE AN OLDER BUILD WROTE (version 49, before the end marker), so it is read by 49's rule: every block present.
+	// A saved patch that a cut-stream refusal turned away would be a lost sound. Shipped presets are held to the same.
+	{
 		std::vector<uint8_t> payload;
-		REQUIRE(feathers::PresetStore::decode(std::vector<uint8_t>(file.bytes.begin(), file.bytes.end()), &meta, &payload));
+		REQUIRE(feathers::PresetStore::decode(oldSavedPatch().file, nullptr, &payload));
+		REQUIRE(!payload.empty());
+		REQUIRE(payload[0] == feathers::kStateVersionUntrailered);
+		HostedPlugin host;
+		const auto* chain = testChainOf(host.plugin());
+		StateBytes stream;
+		stream.bytes = payload;
+		clap_istream in = stream.in();
+		REQUIRE(chain->load_preset(host.plugin(), &in));
+		CHECK(chain->device_count(host.plugin()) == 4); // Filter, Featherverb, Compressor, SKLITTER
+		// AND IT SURVIVES THIS BUILD'S SAVE: loaded into a fresh instance, the same devices and the same parameter values.
+		StateBytes saved;
+		REQUIRE(saveState(host.plugin(), &saved));
+		HostedPlugin fresh;
+		REQUIRE(loadState(fresh.plugin(), &saved));
+		CHECK(testChainOf(fresh.plugin())->device_count(fresh.plugin()) == 4);
+		CHECK(allParamValues(fresh.plugin()) == allParamValues(host.plugin()));
+	}
+	size_t seen = 0;
+	for (const PresetUnderTest& preset : synthPresetsUnderTest()) {
+		CAPTURE(preset.name);
+		HostedPlugin host;
+		std::vector<uint8_t> payload;
+		REQUIRE(feathers::PresetStore::decode(preset.file, nullptr, &payload));
 		REQUIRE(!payload.empty());
 		StateBytes stream;
 		stream.bytes = payload;
 		clap_istream in = stream.in();
-		CHECK(chain->load_preset(host.plugin(), &in));
+		CHECK(testChainOf(host.plugin())->load_preset(host.plugin(), &in));
 		++seen;
 	}
 	CHECK(seen >= 1);
@@ -8106,16 +8143,16 @@ void oqBuildStress(HostedPlugin& out) {
 
 } // namespace
 
-/// **THE BUDGETS (backlog OQ), from the measurements in the backlog's OQ section.** A shipped patch, and the stress patch
+/// **THE BUDGETS (backlog OQ), from the measurements in the backlog's OQ section.** A saved patch, and the stress patch
 /// at the caps a hand can reach. Each is roughly twice the largest measured, so ordinary growth passes and a block that
 /// starts writing a fixed table whatever it holds (the likes' 360 KB was that) fails here first.
-/// MEASURED 2026-10-30: default 12,759 B; the largest of 86 shipped presets 36,080 B (wood_elves_pan); the stress patch
+/// MEASURED 2026-10-30: default 12,759 B; the largest of 86 saved patches then 36,080 B; the stress patch
 /// 531,540 B, of which 360,228 B is its 64 likes (each like 5.6 KB: a double is four 16-bit words in four floats). NO TIME BUDGET: the times are recorded in the backlog but swing with
 /// this shared host's load, and a guard on them would be a flake.
 constexpr size_t kOqPatchBudget = 80u * 1024u;
 constexpr size_t kOqStressBudget = 1024u * 1024u;
 
-TEST_CASE("OQ: MEASURED — the saved state's size and its save and load time: the default patch, every shipped preset, and a stress patch") {
+TEST_CASE("OQ: MEASURED — the saved state's size and its save and load time: the default patch, an old saved patch and every shipped preset, and a stress patch") {
 	// THE HOST'S LOAD WHEN THE TIMES WERE TAKEN, printed beside them: on this shared host a time without it means little.
 	if (std::FILE* f = std::fopen("/proc/loadavg", "r")) {
 		char line[128] {};
@@ -8134,14 +8171,11 @@ TEST_CASE("OQ: MEASURED — the saved state's size and its save and load time: t
 	}
 	size_t presets = 0;
 	double worstSave = 0.0, worstLoad = 0.0;
-	for (const feathers::FactoryPresetFile& file : feathers::factoryPresetFiles()) {
-		if (!file.path.starts_with("Feathers/")) {
-			continue;
-		}
-		CAPTURE(std::string(file.path));
+	for (const PresetUnderTest& preset : synthPresetsUnderTest()) {
+		CAPTURE(preset.name);
 		feathers::PresetMeta meta;
 		std::vector<uint8_t> payload;
-		REQUIRE(feathers::PresetStore::decode(std::vector<uint8_t>(file.bytes.begin(), file.bytes.end()), &meta, &payload));
+		REQUIRE(feathers::PresetStore::decode(preset.file, &meta, &payload));
 		const bool test = std::find(meta.tags.begin(), meta.tags.end(), "test") != meta.tags.end();
 		HostedPlugin host;
 		StateBytes bytes;
@@ -8154,20 +8188,20 @@ TEST_CASE("OQ: MEASURED — the saved state's size and its save and load time: t
 		}
 		const OqCost c = oqMeasure(host, 3);
 		if (!test) {
-			MESSAGE("OQ " << std::string(file.path) << ": " << c.bytes << " B, save " << c.saveMs << " ms, load " << c.loadMs << " ms");
+			MESSAGE("OQ " << preset.name << ": " << c.bytes << " B, save " << c.saveMs << " ms, load " << c.loadMs << " ms");
 		}
 		CHECK(c.bytes <= kOqPatchBudget);
 		if (c.bytes > largest) {
 			largest = c.bytes;
-			largestName = std::string(file.path);
+			largestName = preset.name;
 		}
 		worstSave = std::max(worstSave, c.saveMs);
 		worstLoad = std::max(worstLoad, c.loadMs);
 		++presets;
 	}
-	MESSAGE("OQ " << presets << " shipped presets: largest " << largest << " B (" << largestName << "), worst save "
+	MESSAGE("OQ " << presets << " saved patches: largest " << largest << " B (" << largestName << "), worst save "
 	              << worstSave << " ms, worst load " << worstLoad << " ms");
-	CHECK(presets > 80);
+	CHECK(presets >= 1);
 	HostedPlugin stress;
 	oqBuildStress(stress);
 	const OqCost c = oqMeasure(stress);

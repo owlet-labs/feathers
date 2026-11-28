@@ -22,8 +22,7 @@
 #   scripts/bench-standing.sh show    [-b FILE]                            print the baseline's header
 #
 #   -r  rounds per plan, each round runs every line once, round-robin (default 5)
-#   -p  comma list of plans: devices,engine,mod,idle (default all four; one plan alone fits the 10-minute tool bound),
-#       and resonate (backlog PS: the factory presets that carry a Resonate, with and without it; not in the default)
+#   -p  comma list of plans: devices,engine,mod,idle (default all four; one plan alone fits the 10-minute tool bound)
 #   -t  flag threshold in percent over baseline (default 40: see the perf-survey README for where it comes from)
 #   -f  and a flagged row must also have moved by at least this many microseconds per block (default 60)
 #   -o  also write the fresh run in the baseline's own format (to diff or to promote)

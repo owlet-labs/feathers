@@ -33,8 +33,8 @@ irm https://raw.githubusercontent.com/owlet-labs/feathers/main/scripts/install.p
 
 Then restart your DAW or rescan its plugins. Options, the manual download and per-platform notes are under [Trying it](#trying-it). Pre-release: patches may not load the same way in later builds before 1.0.
 
-![The full editor with the Wood Elves factory preset](docs/readme/01-hero-full-editor.png)
-*The full editor with a factory preset (Wood Elves). From left to right: the Engine rail (voice, pitch and stack, with the route list for the focused source at the bottom), the modulator lane (DAHDSR, two LFOs), the sounds and their blend geometry, and the post-fx lane (Eroder, Resonate, Delay). The route list shows four routes from one modulator into two devices, each with its amount and transfer curve. The preset name box reads "Init" because the capture host loads the patch state directly, not through the preset browser.*
+![The full editor with a patch loaded](docs/readme/01-hero-full-editor.png)
+*The full editor with a patch loaded. From left to right: the Engine rail (voice, pitch and stack, with the route list for the focused source at the bottom), the modulator lane (DAHDSR, two LFOs), the sounds and their blend geometry, and the post-fx lane (Eroder, Resonate, Delay). The route list shows four routes from one modulator into two devices, each with its amount and transfer curve. The preset name box reads "Init" because the capture host loads the patch state directly, not through the preset browser.*
 
 ## Sound engines
 

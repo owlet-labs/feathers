@@ -50,6 +50,7 @@
 #include "rack/fragment.h"
 #include "fx/busutil/busutil_types.h"
 #include "mod/macros/macros_types.h"
+#include "synthetic_rack_preset.h"
 
 #include <algorithm>
 #include <array>
@@ -451,8 +452,14 @@ TEST_CASE("OU: each browser lists only its own kind") {
 	ui::ContainerPresets rackDevice = ui::makeRackDevicePresets(*rig.top, rackId, nullptr);
 	ui::ContainerPresets top = ui::makeTopPresets(*rig.top, nullptr);
 	const std::vector<std::string> chains { "Init", "Lead Chain" };
-	// (The factory Racks bank held one preset that carried the built-in macro state; it was deleted with the macros' move into the lane.)
-	const std::vector<std::string> racks { "Init", "Wide Rack" };
+	// Whatever the factory Racks bank holds installs into a fresh root, so it is listed too.
+	std::vector<std::string> racks { "Init", "Wide Rack" };
+	for (const FactoryPresetFile& f : factoryPresetFiles()) {
+		if (f.path.starts_with("Racks/")) {
+			racks.push_back(fs::path(std::string(f.path)).stem().string());
+		}
+	}
+	std::sort(racks.begin(), racks.end());
 	CHECK(chainDevice.browser->bank() == kChainPresetBank);
 	CHECK(rackDevice.browser->bank() == kRackPresetBank);
 	CHECK(namesOf(*chainDevice.browser) == chains);
@@ -1236,3 +1243,65 @@ TEST_CASE("header presets: Init is never overwritten, a taken name is not overwr
 	CHECK(b.top->fieldAt(probe, kRes) == doctest::Approx(0.1f));
 }
 
+//--------------------------------------------------------------------------------------------------//
+// EVERY RACK PRESET UNDER TEST LOADS INTO A RUNNING RACK, whatever the rack held, and the engine renders   //
+//--------------------------------------------------------------------------------------------------//
+
+namespace {
+
+float peakOf(const std::vector<float>& v) {
+	float p = 0.0f;
+	for (const float x : v) {
+		p = std::max(p, std::fabs(x));
+	}
+	return p;
+}
+
+} // namespace
+
+TEST_CASE("Rack presets: each loads into a Rack that held nothing, chains, or another preset, and the next blocks render") {
+	const auto presets = test::rackPresetsUnderTest();
+	// THE SYNTHETIC ONE ARRIVES WHOLE, by value: its mode, its chains, their devices and the macro route into each Filter.
+	{
+		Rig rig;
+		const DeviceInstanceId rackId = rig.add(kRackTag);
+		REQUIRE(applyDevicePreset(*rig.top, rackPresetDescriptor(), rackId, presets.front().payload) == DevicePresetLoad::Loaded);
+		rig.settle(12);
+		CHECK(rig.top->fieldAt(rackId, kRackMode) == static_cast<float>(pr::Mode::Bands));
+		REQUIRE(rig.rackOf(rackId).chainCount() == test::kSyntheticRackChains);
+		for (size_t c = 0; c < test::kSyntheticRackChains; ++c) {
+			CAPTURE(c);
+			rack::RackBridge& in = rig.chainOf(rackId, c);
+			REQUIRE(tagsOf(in) == std::vector<std::string> { fx::filter::kTraits.tag, fx::delay::kTraits.tag });
+			CHECK(in.routeAmount(Source::core(0), Destination::control(in.deviceAtPosition(0), kCutoff))
+			      == doctest::Approx(test::kSyntheticRackRoute));
+		}
+	}
+	for (const auto& [name, bytes] : presets) {
+		CAPTURE(name);
+		for (const int before : { 0, 1, 2 }) {
+			CAPTURE(before);
+			Rig rig;
+			const DeviceInstanceId rackId = rig.add(kRackTag);
+			if (before >= 1) {
+				while (rig.rackOf(rackId).chainCount() < 3) {
+					REQUIRE(rig.rackOf(rackId).addChain() != SIZE_MAX);
+				}
+				(void)rig.chainOf(rackId, 0).addDevice(fx::filter::kTraits.tag);
+				rig.settle();
+			}
+			if (before == 2) {
+				REQUIRE(applyDevicePreset(*rig.top, rackPresetDescriptor(), rackId, bytes) == DevicePresetLoad::Loaded);
+				rig.settle();
+			}
+			REQUIRE(applyDevicePreset(*rig.top, rackPresetDescriptor(), rackId, bytes) == DevicePresetLoad::Loaded);
+			rig.settle(12);
+			// AND IT SOUNDS LIKE A RACK THAT HOLDS SOMETHING: a block renders, finite.
+			for (const float x : rig.l) {
+				REQUIRE(std::isfinite(x));
+			}
+			CHECK(rig.rackOf(rackId).chainCount() >= 1);
+			(void)peakOf(rig.l);
+		}
+	}
+}

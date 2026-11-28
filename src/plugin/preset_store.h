@@ -96,9 +96,9 @@
 // A new file re-runs CMake by itself (the glob is CONFIGURE_DEPENDS). Hidden files are skipped.
 //
 // A bank's "Init" is computed when the editor opens (the state's defaults) UNLESS the folder holds a
-// `<bank>/Init.fpreset`, which is installed first and so wins. The synth's does (the tagged `init`,
-// 2026-09-27); the devices' are computed. `scripts/collect-factory-presets.sh` fills the folder from the
-// presets tagged `factory`, and `scripts/hooks/pre-push` refuses a push while it is out of date.
+// `<bank>/Init.fpreset`, which is installed first and so wins. No factory preset ships at the moment, so
+// every bank's is computed. `scripts/collect-factory-presets.sh` fills the folder from the presets tagged
+// `factory`, and `scripts/hooks/pre-push` refuses a push while it is out of date.
 
 namespace feathers {
 

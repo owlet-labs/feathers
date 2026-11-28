@@ -28,6 +28,7 @@
 #include "header_preset_check.h"
 #include "mod/lfo/lfo_types.h"
 #include "menu_placement_check.h"
+#include "../synthetic_rack_preset.h"
 
 #include <chrono>
 #include <filesystem>
@@ -4519,6 +4520,54 @@ TEST_CASE("rack window folds: each fold is saved with the patch, a fresh instanc
 	CHECK(c.panel->inspectorShownForTest());
 }
 
+TEST_CASE("Rack presets: each, picked in the open Rack window's browser, loads while Strips, Tabs, Pads or List is showing, and the editor follows") {
+	// THE LIBRARY IS A SCRATCH ONE: the presets are saved into it for the browser to list, never into the user's.
+	const std::filesystem::path scratch = std::filesystem::temp_directory_path() / ("feathers-rackpresets-" + std::to_string(::getpid()));
+	std::filesystem::remove_all(scratch);
+	std::filesystem::create_directories(scratch);
+	const char* was = std::getenv("FEATHERS_PRESET_ROOT");
+	const std::string wasValue = was != nullptr ? was : "";
+	::setenv("FEATHERS_PRESET_ROOT", scratch.c_str(), 1);
+	const std::vector<feathers::test::NamedRackPreset> presets = feathers::test::rackPresetsUnderTest();
+	for (const feathers::test::NamedRackPreset& named : presets) {
+		REQUIRE(feathers::PresetStore::save(named.name, named.payload, feathers::kRackPresetBank));
+	}
+	for (const int view : { 0, 1, 2, 3 }) {
+		for (const int before : { 0, 1 }) {
+			CAPTURE(view);
+			CAPTURE(before);
+			RealRack r;
+			r.chains(before == 0 ? 1 : 3, before == 0 ? 0 : 2, true);
+			r.view_(view);
+			for (int i = 0; i < 3; ++i) {
+				r.refresh();
+			}
+			ui::PresetBrowser& browser = r.panel->presetBrowserForTest();
+			size_t picked = 0;
+			for (size_t i = 0; i < browser.count(); ++i) {
+				if (browser.entry(i).name == "Init") {
+					continue;
+				}
+				CAPTURE(browser.entry(i).name);
+				REQUIRE(browser.selectIndex(static_cast<int>(i)));
+				++picked;
+				for (int k = 0; k < 6; ++k) {
+					r.refresh();
+				}
+				CHECK(r.rack().chainCount() >= 1);
+			}
+			CHECK(picked >= presets.size());
+		}
+	}
+	if (was != nullptr) {
+		::setenv("FEATHERS_PRESET_ROOT", wasValue.c_str(), 1);
+	}
+	else {
+		::unsetenv("FEATHERS_PRESET_ROOT");
+	}
+	std::filesystem::remove_all(scratch);
+}
+
 TEST_CASE("PHOTO: the Rack window in Tabs and in Pads, the chain in front running left to right (writes only under FEATHERS_LIST_VIEW_SHOTS)") {
 	const char* keep = std::getenv("FEATHERS_LIST_VIEW_SHOTS");
 	if (keep == nullptr) {
@@ -5119,7 +5168,7 @@ TEST_CASE("rack window route list: a long route name keeps the chain and the con
 	CHECK(ui::textWidth(shown, ui::font(ui::kKnobReadoutSize)) <= own);
 	CHECK(shown.size() >= tailWord.size());
 	CHECK(shown.compare(shown.size() - tailWord.size(), tailWord.size(), tailWord) == 0);
-	// THE MULTIBAND SATURATION PRESET'S THREE ROUTES (its names, as the Rack window lists them) AT THE LIST'S OWN ROOM: pairwise distinct, each
+	// THREE ROUTES OF A MULTIBAND RACK (their names, as the Rack window lists them) AT THE LIST'S OWN ROOM: pairwise distinct, each
 	// naming its own chain — the second keeps the 2 that tells it from the first, and a control that names its device ("Eroder Drive") does
 	// not push the chain out.
 	const std::string one = ui::fitRouteName("Clipper" + dot + "Clipper" + dot + "Clip Drive", ui::font(ui::kKnobReadoutSize), own);

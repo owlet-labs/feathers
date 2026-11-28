@@ -6,9 +6,7 @@
 # the number is the MEDIAN over rounds of each run's mean thread-CPU microseconds per 256-frame block (5333 us = 100% of real time at 48 kHz)
 # plan devices: 2026-10-29 commit db3f08fc, 6 rounds, loadavg before 33.46 25.60 18.35, after 34.17 27.78 19.76
 # plan engine: 2026-10-29 commit db3f08fc, 6 rounds, loadavg before 34.00 27.85 19.82, after 34.43 29.33 20.97
-# plan idle: 2026-10-31 commit 6400e69c, 5 rounds, loadavg before 4.94 5.52 7.04, after 4.94 5.51 7.03
 # plan mod: 2026-10-29 commit db3f08fc, 6 rounds, loadavg before 33.49 32.54 24.96, after 31.45 32.27 25.36
-# plan resonate: 2026-11-05 commit ca51275b, 3 rounds, loadavg before 57.70 59.42 56.50, after 57.64 58.65 56.46
 devices,base_v5/idle,6,124.74,116.12,135.04,163.81,0,0
 devices,base_v5/held,6,475.13,429.07,485.32,581.82,0,0
 devices,base_v5/tail,6,465.25,445.08,493.20,575.51,0,0
@@ -48,18 +46,6 @@ devices,spectral_vocode/tail,6,742.63,703.52,814.10,893.98,0,0
 devices,spectral_vocode_fine/idle,6,221.92,184.00,244.56,298.63,0,0
 devices,spectral_vocode_fine/held,6,726.97,712.91,756.65,1013.51,0,0
 devices,spectral_vocode_fine/tail,6,722.19,695.15,766.16,1011.57,0,0
-devices,preset_baby_elf_bass/idle,6,301.28,283.04,316.78,347.78,0,0
-devices,preset_baby_elf_bass/held,6,860.75,812.65,931.74,1110.48,0,0
-devices,preset_baby_elf_bass/tail,6,884.34,857.88,973.81,1070.13,0,0
-devices,preset_book_of_dreams/idle,6,895.00,828.11,1031.51,1006.34,0,0
-devices,preset_book_of_dreams/held,6,2420.10,2372.13,2823.53,2742.48,0,0
-devices,preset_book_of_dreams/tail,6,1199.19,1148.71,1398.49,1585.38,0,0
-devices,preset_pan_tanpura/idle,6,584.05,563.17,667.08,897.28,0,0
-devices,preset_pan_tanpura/held,6,2534.92,2279.20,2919.74,2985.21,0,0
-devices,preset_pan_tanpura/tail,6,1679.84,1421.00,1964.45,2038.13,0,0
-devices,preset_wood_elves_pan/idle,6,598.52,533.06,699.91,707.26,0,0
-devices,preset_wood_elves_pan/held,6,4033.24,3926.94,4369.15,4626.95,0,0
-devices,preset_wood_elves_pan/tail,6,3755.79,3437.27,3931.41,4165.62,0,0
 engine,v5_8/idle,6,123.84,118.17,144.87,151.42,0,0
 engine,v5_8/held,6,767.81,732.53,809.22,859.97,0,0
 engine,v5_8/tail,6,793.39,734.89,838.35,868.30,0,0
@@ -171,27 +157,3 @@ mod,voice_stereo_16/tail,6,2030.91,1880.89,2097.68,2178.04,0,0
 mod,voice_poly_stereo_16/idle,6,214.16,204.77,227.29,251.45,0,0
 mod,voice_poly_stereo_16/held,6,2041.30,2001.24,2119.92,2243.21,0,0
 mod,voice_poly_stereo_16/tail,6,2051.50,1968.18,2144.76,2158.11,0,0
-idle,book_idle/idle,5,342.36,336.18,343.27,407.49,0,0
-idle,book_idle/held,5,1135.31,1087.82,1228.66,1407.37,0,0
-idle,book_idle/tail,5,478.47,454.86,502.33,677.99,0,0
-idle,book_idle_nolane/idle,5,57.86,55.28,59.05,77.32,0,0
-idle,book_idle_nolane/held,5,691.76,673.97,723.90,953.31,0,0
-idle,book_idle_nolane/tail,5,71.67,68.47,73.57,274.46,0,0
-resonate,wood_elves_1n_1024/idle,3,2440.61,2362.21,2884.64,2648.79,0,0
-resonate,wood_elves_1n_1024/held,3,10807.38,10074.76,11961.86,12345.68,0,0
-resonate,wood_elves_1n_1024/tail,3,10352.73,9384.53,10404.69,11569.14,0,0
-resonate,wood_elves_nores_1n_1024/idle,3,2115.94,1823.98,2273.67,2364.68,0,0
-resonate,wood_elves_nores_1n_1024/held,3,5281.81,4835.18,5584.60,5871.44,0,0
-resonate,wood_elves_nores_1n_1024/tail,3,5453.96,4946.53,5491.26,6162.32,0,0
-resonate,pan_tanpura_1n_1024/idle,3,2738.62,2679.66,2805.41,3417.34,0,0
-resonate,pan_tanpura_1n_1024/held,3,7857.47,7591.73,7960.83,9747.15,0,0
-resonate,pan_tanpura_1n_1024/tail,3,6134.38,6119.58,6187.85,7251.27,0,0
-resonate,pan_tanpura_nores_1n_1024/idle,3,1261.27,1205.50,1280.44,1607.44,0,0
-resonate,pan_tanpura_nores_1n_1024/held,3,2254.48,2193.25,2323.96,2815.48,0,0
-resonate,pan_tanpura_nores_1n_1024/tail,3,1200.66,1133.31,1213.92,1520.53,0,0
-resonate,wood_elves_1n_256/idle,3,737.74,649.70,738.56,1033.82,0,0
-resonate,wood_elves_1n_256/held,3,2940.97,2574.94,3031.90,3548.55,0,0
-resonate,wood_elves_1n_256/tail,3,2858.43,2391.57,3030.61,3494.35,0,0
-resonate,pan_tanpura_1n_256/idle,3,643.32,630.38,800.33,1003.42,0,0
-resonate,pan_tanpura_1n_256/held,3,1922.85,1748.34,2522.27,2671.70,0,0
-resonate,pan_tanpura_1n_256/tail,3,1738.63,1411.58,2057.14,2312.71,0,0

@@ -46,7 +46,7 @@
 // block, a slow sine over its range), `--sidechain 1` (white noise at -12 dBFS on input 0, for a vocoder),
 // `--reactivate 0` (skip the reactivate that ends every build), `--dump 1` (round 0's held blocks to `<label>.blocks`),
 // `--save NAME` (round 0 saves the built patch through the browser's road as a `test` preset in the plugin bank's `Test`
-// category under `$FEATHERS_PRESET_ROOT`; tests/bench_patch_plans/save-test-presets.plan makes the shipped set).
+// category under `$FEATHERS_PRESET_ROOT`; tests/bench_patch_plans/save-test-presets.plan makes the survey's set).
 // A `--set` control name writes `_` for a space (`--set 1:Rack_Mode=5`), because a plan line splits on spaces; a
 // `--remove sN` (a strip slot) is refused by the seam today, so a strip modulator is silenced with `--set sN:Enabled=0`.
 // `--routes N` (N core routes over (source, destination) pairs, the way test_clap_render makes 520), `--droute
@@ -756,7 +756,7 @@ public:
 	/// **SAVE THE BUILT PATCH AS A PRESET, THROUGH THE BROWSER'S OWN ROAD** — `capture_preset` (what the browser's Save
 	/// writes) into `PresetStore::save`, in the plugin bank's `Test` category, tagged `test`. It lands under the preset
 	/// ROOT (`$FEATHERS_PRESET_ROOT`, which the caller points at a scratch directory); copying it into
-	/// presets/factory/Feathers/Test/ is what ships it. Called after the warm-up, so the drains have run.
+	/// presets/factory/Feathers/Test/ would ship it. Called after the warm-up, so the drains have run.
 	bool save(const std::string& name) const {
 		std::vector<uint8_t> payload;
 		clap_ostream out { &payload, [](const clap_ostream* s, const void* buffer, uint64_t size) -> int64_t {

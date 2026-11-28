@@ -17,6 +17,10 @@
 
 #include "hosting/module.h"
 
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
 #if defined(_WIN32)
 #include <windows.h>
 #else
@@ -30,23 +34,81 @@
 
 namespace feathers::hosting {
 
+std::string utf8Of(const std::filesystem::path& p) {
+	const std::u8string u = p.u8string();
+	return std::string(reinterpret_cast<const char*>(u.data()), u.size());
+}
+
+std::filesystem::path pathOfUtf8(const std::string& s) {
+	return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
+}
+
+std::string resolveModuleFile(const std::string& path) {
+	namespace fs = std::filesystem;
+	std::error_code ec;
+	const fs::path bundle = pathOfUtf8(path);
+	if (!fs::is_directory(bundle, ec)) {
+		return path; // a plain file: as it is
+	}
+	const fs::path macos = bundle / "Contents" / "MacOS";
+	std::string name;
+	{
+		std::ifstream in(bundle / "Contents" / "Info.plist");
+		std::stringstream text;
+		text << in.rdbuf();
+		const std::string plist = text.str();
+		const std::string key = "<key>CFBundleExecutable</key>";
+		if (const size_t at = plist.find(key); at != std::string::npos) {
+			const size_t open = plist.find("<string>", at + key.size());
+			const size_t close = open == std::string::npos ? std::string::npos : plist.find("</string>", open);
+			if (open != std::string::npos && close != std::string::npos) {
+				name = plist.substr(open + 8, close - (open + 8));
+			}
+		}
+	}
+	if (name.empty()) {
+		name = utf8Of(bundle.stem()); // the bundle's own name
+	}
+	const fs::path exe = macos / pathOfUtf8(name);
+	return fs::is_regular_file(exe, ec) ? utf8Of(exe) : std::string {};
+}
+
 #if defined(_WIN32)
+
+namespace {
+std::wstring wide(const std::string& utf8) {
+	if (utf8.empty()) {
+		return {};
+	}
+	const int n = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+	std::wstring out(static_cast<size_t>(n > 0 ? n : 0), L'\0');
+	if (n > 0) {
+		MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), n);
+	}
+	return out;
+}
+} // namespace
 
 bool Module::open(const std::string& path, std::string& error) {
 	close();
-	handle_ = static_cast<void*>(LoadLibraryA(path.c_str()));
+	// A BUNDLE DIRECTORY (what a scan hands over for one) IS ITS EXECUTABLE here too; a plain DLL path is itself.
+	const std::string file = resolveModuleFile(path);
+	if (file.empty()) {
+		error = "no executable inside the bundle " + path;
+		return false;
+	}
+	// UTF-16 PATH, and the DLL's own directory searched for its dependencies (a plugin ships its helper DLLs beside it).
+	handle_ = static_cast<void*>(LoadLibraryExW(wide(file).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH));
 	if (handle_ == nullptr) {
-		error = "LoadLibrary failed for " + path;
+		error = "LoadLibrary failed for " + path + " (error " + std::to_string(static_cast<unsigned long>(GetLastError())) + ")";
 		return false;
 	}
 	return true;
 }
 
 void Module::close() noexcept {
-	if (handle_ != nullptr) {
-		FreeLibrary(static_cast<HMODULE>(handle_));
-		handle_ = nullptr;
-	}
+	// NEVER FreeLibrary: a plugin's DLL can leave pointers into itself in process-wide state (see the header). The handle is forgotten; the image stays mapped for the life of the process.
+	handle_ = nullptr;
 }
 
 void* Module::symbol(const char* name) const noexcept {
@@ -90,6 +152,12 @@ std::string loaderName(const std::string& path) {
 
 bool Module::open(const std::string& path, std::string& error) {
 	close();
+	// A macOS BUNDLE IS ITS EXECUTABLE; elsewhere (and for a plain file) the path is the file.
+	const std::string file = resolveModuleFile(path);
+	if (file.empty()) {
+		error = "no executable inside the bundle " + path;
+		return false;
+	}
 	// LOCAL AND NOW: the plugin's symbols stay out of ours, and a missing dependency fails here, not in the middle of a block.
 	// AND NEVER UNMAPPED: a plugin's library can leave pointers into itself in process-wide state (MEASURED with Conduit: after
 	// `dlclose` a later `std::cout <<` from the next load of it crashed, the stream's locale facets pointing into the unmapped image,
@@ -99,10 +167,10 @@ bool Module::open(const std::string& path, std::string& error) {
 #ifdef RTLD_NODELETE
 	flags |= RTLD_NODELETE;
 #endif
-	handle_ = dlopen(loaderName(path).c_str(), flags);
+	handle_ = dlopen(loaderName(file).c_str(), flags);
 	if (handle_ == nullptr) {
 		const char* why = dlerror();
-		error = why != nullptr ? why : ("cannot open " + path);
+		error = why != nullptr ? why : ("cannot open " + file);
 		return false;
 	}
 	return true;

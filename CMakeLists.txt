@@ -338,11 +338,19 @@ target_link_libraries(feathers-hosting PUBLIC feathers-clap-sdk ${CMAKE_DL_LIBS}
 if(FEATHERS_DIAGNOSTIC)
 	set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/hosting/plugin_directory.cpp PROPERTIES COMPILE_DEFINITIONS FEATHERS_DIAGNOSTIC)
 endif()
-# THE EDITOR FRAME (plugin_frame.cpp) is X11 on Linux, the platform every build has an X connection for already.
+# THE EDITOR FRAME, ONE FILE PER PLATFORM: plugin_frame.cpp is X11 on Linux, the platform every build has an X connection for already; Windows is a Win32 window (plugin_frame_win32.cpp,
+# user32 and gdi32), macOS an NSWindow (plugin_frame_cocoa.mm, AppKit, ARC). Neither is run by anything here; CI compiles them.
 if(UNIX AND NOT APPLE)
 	find_package(X11 REQUIRED)
 	target_include_directories(feathers-hosting SYSTEM PRIVATE ${X11_INCLUDE_DIR})
 	target_link_libraries(feathers-hosting PUBLIC ${X11_LIBRARIES})
+elseif(WIN32)
+	target_sources(feathers-hosting PRIVATE src/hosting/plugin_frame_win32.cpp)
+	target_link_libraries(feathers-hosting PUBLIC user32 gdi32)
+elseif(APPLE)
+	target_sources(feathers-hosting PRIVATE src/hosting/plugin_frame_cocoa.mm)
+	set_source_files_properties(src/hosting/plugin_frame_cocoa.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+	target_link_libraries(feathers-hosting PUBLIC "-framework AppKit")
 endif()
 
 # THE DEVICE VOCABULARY — what any device this plugin HOSTS rather than implements declares about

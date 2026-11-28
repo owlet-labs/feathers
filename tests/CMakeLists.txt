@@ -834,6 +834,8 @@ if(UNIX AND NOT APPLE)
 	target_link_libraries(test_clap_render PRIVATE ${X11_LIBRARIES})
 	target_include_directories(test_clap_render PRIVATE ${X11_INCLUDE_DIR})
 endif()
+target_compile_definitions(test_clap_render PRIVATE FEATHERS_OLD_STATE_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/old_states")
+target_include_directories(test_clap_render PRIVATE ${CMAKE_SOURCE_DIR}/tests)
 add_test(NAME clap-render COMMAND test_clap_render)
 # THE SAME BINARY WITH A DISPLAY. The DE case (the first Mac build, 2026-09-07: devices added after
 # init never reached the synth) creates the real editor through the CLAP gui road, and on X11 that

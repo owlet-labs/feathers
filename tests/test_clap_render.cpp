@@ -10378,3 +10378,102 @@ TEST_CASE("a Poly switch the HOST writes, with no editor open, gets its voice in
 	CHECK(maxDifference(heard, perVoice) < kTolerance);
 	CHECK(maxDifference(heard, summed) > apart * 0.5);
 }
+
+//------------------------------------------------------------------------------------------------//
+// OLD STATES, WRITTEN BY THE OLD BINARY (tests/fixtures/old_states/, macros-old-state-cases-m)     //
+//------------------------------------------------------------------------------------------------//
+//
+// The blobs are what the plugin's own `state.save` wrote on main a3ef2ab27, when a Rack's and a Chain's macros were built in. Each case loads one through
+// `state.load` of the real plugin and asserts, by value, every fact the old binary's own getters reported at save time; then saves again, loads that into a
+// fresh plugin, and asserts the same.
+
+#include "fixtures/old_states/verify.h"
+
+namespace {
+
+namespace os = oldstate;
+
+/// WHERE THE LOADED CONTAINER STANDS: the first position that holds a device with a Macro 1 control (the new synth's fx lane starts with a device of its own
+/// in front of it, which the old patch never had).
+uint32_t loadedSlot(const clap_plugin* p) {
+	const auto* chain = testChainOf(p);
+	for (uint32_t s = 0; s < 64; ++s) {
+		double v = 0.0;
+		if (chain->device_storage(p, s) != nullptr && chain->knob_value(p, s, "Macro 1", &v)) {
+			return s;
+		}
+	}
+	FAIL("the loaded patch holds no container");
+	return 0;
+}
+
+/// THE FIRST 64 LEFT SAMPLES after eight blocks of a held middle C — the same input the old binary rendered.
+std::vector<float> renderLoaded(HostedPlugin& host) {
+	EventList events;
+	events.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+	for (int b = 0; b < 8; ++b) {
+		host.run(256, events);
+		events.clear();
+	}
+	return std::vector<float>(host.left().begin(), host.left().begin() + 64);
+}
+
+/// LOAD `bytes` INTO A FRESH PLUGIN through `state.load`, and say what it saved back.
+std::vector<uint8_t> loadSaveCycle(const std::vector<uint8_t>& bytes, const std::function<void(HostedPlugin&, uint32_t)>& check) {
+	HostedPlugin host;
+	const clap_plugin* p = host.plugin();
+	const auto* state = static_cast<const clap_plugin_state*>(p->get_extension(p, CLAP_EXT_STATE));
+	REQUIRE(state != nullptr);
+	StateBytes in;
+	in.bytes = bytes;
+	clap_istream stream = in.in();
+	REQUIRE(state->load(p, &stream));
+	settle(host);
+	check(host, loadedSlot(p));
+	StateBytes saved;
+	REQUIRE(saveState(p, &saved));
+	return saved.bytes;
+}
+
+os::Level rackLevel(HostedPlugin& host, uint32_t slot, bool withParam) {
+	const clap_plugin* p = host.plugin();
+	feathers::rack::parallel::Rack* rack = feathers::rack::parallel::rackOf(const_cast<void*>(testChainOf(p)->device_storage(p, slot)));
+	REQUIRE(rack != nullptr);
+	REQUIRE(rack->lane() != nullptr);
+	os::Level level;
+	level.lane = rack->lane()->bridge();
+	level.laneChain = rack->lane();
+	level.chain = [rack](size_t n) { return rack->chainAt(n)->bridge(); };
+	if (withParam) {
+		level.macroParam = [p, slot](size_t n) {
+			double v = -1.0;
+			REQUIRE(testChainOf(p)->knob_value(p, slot, ("Macro " + std::to_string(n + 1)).c_str(), &v));
+			return v;
+		};
+	}
+	return level;
+}
+
+void runOldSynthScenario(const char* name, const std::function<void(HostedPlugin&, uint32_t, const os::Fixture&)>& verify, bool renders) {
+	const os::Fixture fixture = os::load(name);
+	REQUIRE_FALSE(fixture.state.empty());
+	std::vector<uint8_t> bytes = fixture.state;
+	for (int generation = 0; generation < 2; ++generation) {
+		CAPTURE(generation); // 0: the old binary's blob; 1: what the new build saved of it, loaded again
+		bytes = loadSaveCycle(bytes, [&](HostedPlugin& host, uint32_t slot) {
+			verify(host, slot, fixture);
+			if (renders) {
+				os::verifyRender(fixture, renderLoaded(host));
+			}
+		});
+		REQUIRE_FALSE(bytes.empty());
+	}
+}
+
+} // namespace
+
+TEST_CASE("old state a: a Rack in the synth's fx lane, written by the old binary, loads with its macros' values, names, types, polarity and routes on the bound Macros 8") {
+	runOldSynthScenario("a_rack_in_fx_lane", [](HostedPlugin& host, uint32_t slot, const os::Fixture& f) {
+		os::verifyLevel(f, "rack", rackLevel(host, slot, true), false);
+	}, true);
+}

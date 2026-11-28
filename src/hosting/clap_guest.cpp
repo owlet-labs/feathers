@@ -172,7 +172,14 @@ struct ClapHostExtensions {
 
 	// latency: the plugin's report changed. CLAP lets it change only through a restart, so this is a request for one, which the host answers by deactivating and
 	// activating (and the device then asks the plugin again).
-	static void latencyChanged(const clap_host* h) { requestRestart(h); }
+	static void latencyChanged(const clap_host* h) {
+		ClapGuest* g = guestOf(h);
+		// THE SAME NUMBER AGAIN IS NOT A CHANGE: a plugin reports its latency once the host has activated it, and again after the restart that report caused.
+		if (g->plugin_ != nullptr && g->readLatency() == g->lastLatency_.load(std::memory_order_acquire)) {
+			return;
+		}
+		requestRestart(h);
+	}
 	static constexpr clap_host_latency kLatency { latencyChanged };
 
 	static const void* extension(const clap_host* h, const char* id) {
@@ -819,12 +826,30 @@ void ClapGuest::buildTransport() noexcept {
 	t.flags = flags;
 }
 
-uint32_t ClapGuest::latencySamples() {
+uint32_t ClapGuest::readLatency() const {
 	if (plugin_ == nullptr) {
 		return 0;
 	}
 	const auto* ext = static_cast<const clap_plugin_latency*>(plugin_->get_extension(plugin_, CLAP_EXT_LATENCY));
 	return ext != nullptr && ext->get != nullptr ? ext->get(plugin_) : 0u;
+}
+
+uint32_t ClapGuest::latencySamples() {
+	const uint32_t samples = readLatency();
+	lastLatency_.store(samples, std::memory_order_release);
+	return samples;
+}
+
+bool ClapGuest::tailSamples(uint32_t* out) {
+	if (plugin_ == nullptr) {
+		return false;
+	}
+	const auto* ext = static_cast<const clap_plugin_tail*>(plugin_->get_extension(plugin_, CLAP_EXT_TAIL));
+	if (ext == nullptr || ext->get == nullptr) {
+		return false;
+	}
+	*out = ext->get(plugin_);
+	return true;
 }
 
 } // namespace feathers::hosting

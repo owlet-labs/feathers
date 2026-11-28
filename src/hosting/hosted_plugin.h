@@ -165,6 +165,10 @@ public:
 	virtual void setTransport(const HostTransport& transport) = 0;
 	/// THE LATENCY THE PLUGIN REPORTS, in samples (CLAP's `latency.get`). MESSAGE THREAD; read after `activate`, which is the only moment it may change.
 	[[nodiscard]] virtual uint32_t latencySamples() = 0;
+	/// **HOW LONG THE PLUGIN KEEPS SOUNDING AFTER ITS INPUT STOPS**, in samples (CLAP's `tail.get`), when it says: false for a plugin with no tail extension, which is then
+	/// judged by its output alone. `kTailInfinite` (CLAP's 0xFFFFFFFF) is a plugin that never finishes. AUDIO THREAD, no allocation.
+	[[nodiscard]] virtual bool tailSamples(uint32_t* out) = 0;
+	static constexpr uint32_t kTailInfinite = 0xFFFFFFFFu;
 
 	/// ONE STEREO BLOCK, IN PLACE. True: `left` and `right` now hold the plugin's output. False: the plugin did not
 	/// produce output and BOTH BUFFERS ARE EXACTLY AS THEY ARRIVED, so a caller that ignores the answer passes the

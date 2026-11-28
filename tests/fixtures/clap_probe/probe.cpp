@@ -69,6 +69,8 @@ struct Probe {
 	Pending pending[8] = {};
 	bool wantCallback = false;
 	uint32_t latency = 0;
+	uint32_t tail = 0;
+	bool hasTail = false; ///< whether the plugin offers the tail extension at all
 	ProbeGui gui {};
 	probe::Report report {};
 };
@@ -528,6 +530,14 @@ void changeLatency(const clap_plugin* p) {
 	}
 }
 
+// --- tail: what the plugin says it keeps sounding after its input stops (offered only once a test gives it one) ---
+uint32_t tailGet(const clap_plugin* p) { return self(p).tail; }
+const clap_plugin_tail kTail { tailGet };
+void setTail(const clap_plugin* p, uint32_t samples, bool present) {
+	self(p).tail = samples;
+	self(p).hasTail = present;
+}
+
 // --- the test extension ---
 void reportOut(const clap_plugin* p, probe::Report* out) {
 	*out = self(p).report;
@@ -556,7 +566,7 @@ void emitGesture(const clap_plugin* p, clap_id id, bool begin) {
 	queuePending(self(p), begin ? CLAP_EVENT_PARAM_GESTURE_BEGIN : CLAP_EVENT_PARAM_GESTURE_END, id, 0.0);
 }
 void setCounter(const clap_plugin* p, uint32_t value) { self(p).report.counter = value; }
-const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture, askCallbackInProcess, markDirtyNow, registerTimer, registerFd, guiWindowId, guiRequestResize, guiViolations, guiDestroyedTotal, setLatency, changeLatency };
+const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture, askCallbackInProcess, markDirtyNow, registerTimer, registerFd, guiWindowId, guiRequestResize, guiViolations, guiDestroyedTotal, setLatency, changeLatency, setTail };
 
 // --- the plugin ---
 bool init(const clap_plugin* p) {
@@ -684,7 +694,7 @@ clap_process_status process(const clap_plugin* p, const clap_process* in) {
 	}
 	return CLAP_PROCESS_CONTINUE;
 }
-const void* extension(const clap_plugin*, const char* id) {
+const void* extension(const clap_plugin* p, const char* id) {
 	if (std::strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) {
 		return &kAudioPorts;
 	}
@@ -698,6 +708,9 @@ const void* extension(const clap_plugin*, const char* id) {
 #endif
 	if (std::strcmp(id, CLAP_EXT_LATENCY) == 0) {
 		return &kLatency;
+	}
+	if (std::strcmp(id, CLAP_EXT_TAIL) == 0) {
+		return self(p).hasTail ? &kTail : nullptr;
 	}
 	if (std::strcmp(id, CLAP_EXT_PARAM_INDICATION) == 0) {
 		return &kIndication;

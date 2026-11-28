@@ -183,6 +183,9 @@ struct OpsPlugin {
 	/// THE HOST'S CLOCK for the block (`setTransportClock`, audio thread), handed to the plugin on every block; and the plugin's own latency, read after each activate.
 	device::TransportClock clock {};
 	std::atomic<uint32_t> latency { 0 };
+	/// SAMPLES SINCE THE INPUT LAST CARRIED SOUND (saturating), kept by the audio thread for `holdsTail`. Starts "long ago": a device that has heard nothing holds nothing.
+	uint64_t samplesSinceInput = kNeverHeard;
+	static constexpr uint64_t kNeverHeard = 1ull << 40;
 	// --- THE PLUGIN'S OWN EDITOR (message thread only). ---
 	/// The window the editor sits in, ours; null while no editor is open.
 	std::unique_ptr<hosting::PluginFrame> frame;
@@ -298,6 +301,24 @@ struct OpsPlugin {
 		if (closeWanted) {
 			closeEditor();
 		}
+	}
+
+	/// **WHETHER THE PLUGIN STILL HOLDS SOUND THAT WILL COME OUT WITH NO NEW INPUT** (`AudioOps::holdsTail`), read from what the plugin says about its tail (CLAP's tail
+	/// extension, asked each time: it may change). A FINITE TAIL holds for that many samples after the input last sounded, and the lane may sleep only once the output is also
+	/// exactly silent (the host's own rule, which this does not replace). AN INFINITE TAIL (0xFFFFFFFF) holds for as long as the plugin is running, with no timeout: it
+	/// never finishes by design. NO TAIL EXTENSION holds nothing: the plugin is judged by its output alone, as every device without this op is. AUDIO THREAD.
+	[[nodiscard]] bool holdsTail() const {
+		if (!active || hosted == nullptr) {
+			return false;
+		}
+		uint32_t tail = 0;
+		if (!hosted->tailSamples(&tail)) {
+			return false;
+		}
+		if (tail == hosting::HostedPlugin::kTailInfinite) {
+			return true;
+		}
+		return samplesSinceInput < static_cast<uint64_t>(tail);
 	}
 
 	/// OFF THE AUDIO THREAD. Let go of the plugin: deactivate and destroy it.
@@ -657,6 +678,12 @@ struct OpsPlugin {
 		t.recording = clock.recording;
 		t.looping = clock.looping;
 		hosted->setTransport(t);
+		// THE INPUT'S LAST SOUND, for the tail (before the plugin rewrites the buffers in place).
+		bool heard = false;
+		for (int i = 0; i < frames && !heard; ++i) {
+			heard = left[i] != 0.0f || right[i] != 0.0f;
+		}
+		samplesSinceInput = heard ? 0 : std::min(kNeverHeard, samplesSinceInput + static_cast<uint64_t>(frames));
 		(void)hosted->processStereo(left, right, frames);
 		takeGuestEvents();
 	}
@@ -889,6 +916,7 @@ const device::AudioOps kAudioOps {
     .processMono = nullptr,
     .latencySamples = [](const void* storage, const float*, size_t, double) -> uint32_t { return asPlugin(storage).latency.load(std::memory_order_acquire); },
     // TAKEN, NOT COPIED WHOLE: a host built against an older header offers a shorter table, and what it did not write is absent (`LeafServices::offers`).
+    .holdsTail = [](const void* storage) { return asPlugin(storage).holdsTail(); },
     .setHost = [](void* storage, const device::LeafServices& services) { asPlugin(storage).services = device::LeafServices::taken(services); },
     .service = [](void* storage) { asPlugin(storage).service(); },
     .setBase =

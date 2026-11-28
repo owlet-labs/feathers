@@ -73,6 +73,8 @@ public:
 	void guiClose() override;
 	void setTransport(const HostTransport& transport) override { transportIn_ = transport; }
 	[[nodiscard]] uint32_t latencySamples() override;
+	[[nodiscard]] bool tailSamples(uint32_t* out) override;
+	[[nodiscard]] uint32_t readLatency() const;
 	void onMainThread() override;
 	void onTimer(uint32_t timerId) override;
 	void onFd(int fd, uint32_t flags) override;
@@ -136,6 +138,9 @@ private:
 	size_t outCount_ = 0;
 	friend struct ClapEventLists;
 	std::atomic<bool> restartRequested_ { false };
+	/// WHAT THE DEVICE WAS LAST TOLD THE LATENCY IS (`latencySamples`): a `latency.changed` that names the same number asks for nothing, so a plugin that reports its
+	/// latency again after the restart it caused does not start a restart loop.
+	std::atomic<uint32_t> lastLatency_ { 0 };
 	std::atomic<bool> callbackRequested_ { false };
 	std::atomic<bool> dirtyRequested_ { false };
 	HostRoads roads_ {};

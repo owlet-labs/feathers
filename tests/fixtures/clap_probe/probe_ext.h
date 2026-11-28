@@ -200,6 +200,8 @@ struct Extension {
 	/// SET THE LATENCY THE PLUGIN REPORTS, and tell its host it changed (`latency.changed`, from the main thread).
 	void (*setLatency)(const clap_plugin* plugin, uint32_t samples);
 	void (*changeLatency)(const clap_plugin* plugin);
+	/// SET THE TAIL THE PLUGIN REPORTS (CLAP's tail extension, 0xFFFFFFFF for infinite); `present` false takes the extension away (the plugin then has none).
+	void (*setTail)(const clap_plugin* plugin, uint32_t samples, bool present);
 };
 
 } // namespace feathers::test::probe

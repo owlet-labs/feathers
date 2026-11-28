@@ -1948,6 +1948,107 @@ TEST_CASE("the device reports the plugin's latency to the chain, and a latency t
 	CHECK(reported() == 480);
 	CHECK(chain.engine().latencySamples(kRate) == 480);
 }
+TEST_CASE("a plugin's tail decides whether the device holds a tail: finite until it has passed, infinite always, none never") {
+	setGuestPath(kProbePath);
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.prepare(kRate, 4096);
+	chain.adopt(kPluginCatalogue);
+	const size_t lane = seatPlugin(chain);
+	const clap_plugin* plugin = rawIn(chain, lane);
+	void* storage = storageIn(chain, lane);
+	constexpr int kFrames = 256;
+	const auto block = [&](bool sound) {
+		std::vector<float> l(kFrames, sound ? 0.5f : 0.0f);
+		std::vector<float> r = l;
+		chain.process(l.data(), r.data(), kFrames);
+	};
+	const auto holds = [&] { return fx::plugin::kAudioOps.holdsTail(storage); };
+
+	// NO TAIL EXTENSION: judged by its output alone, so nothing is held, sound or not.
+	probeExt(plugin).setTail(plugin, 0, false);
+	block(true);
+	CHECK_FALSE(holds());
+	CHECK_FALSE(chain.engine().holdsTail());
+
+	// A FINITE TAIL OF 1000 SAMPLES: held after sound, and until 1000 samples after the input stopped (a block is 256), then not.
+	probeExt(plugin).setTail(plugin, 1000, true);
+	block(true);
+	CHECK(holds());
+	CHECK(chain.engine().holdsTail()); // what the host asks before it may sleep
+	block(false); // 256 since the input
+	block(false); // 512
+	block(false); // 768
+	CHECK(holds());
+	block(false); // 1024: past the tail
+	CHECK_FALSE(holds());
+	CHECK_FALSE(chain.engine().holdsTail());
+	// NEW SOUND STARTS IT AGAIN.
+	block(true);
+	CHECK(holds());
+
+	// AN INFINITE TAIL (CLAP's 0xFFFFFFFF) NEVER FINISHES: held through a minute of silence, with no timeout.
+	probeExt(plugin).setTail(plugin, 0xFFFFFFFFu, true);
+	for (int i = 0; i < 60 * 48000 / kFrames; ++i) {
+		block(false);
+	}
+	CHECK(holds());
+	CHECK(chain.engine().holdsTail());
+
+	// AND BEFORE ANY SOUND HAS EVER BEEN HEARD: an infinite tail is held from the start, not only once the input has been quiet for less than a number.
+	rack::InnerChain fresh { rack::kRackAxes };
+	fresh.prepare(kRate, 4096);
+	fresh.adopt(kPluginCatalogue);
+	const size_t freshLane = seatPlugin(fresh);
+	probeExt(rawIn(fresh, freshLane)).setTail(rawIn(fresh, freshLane), 0xFFFFFFFFu, true);
+	std::vector<float> l(kFrames, 0.0f);
+	std::vector<float> r = l;
+	fresh.process(l.data(), r.data(), kFrames);
+	CHECK(fx::plugin::kAudioOps.holdsTail(storageIn(fresh, freshLane)));
+}
+
+TEST_CASE("a late latency reaches the chain through the restart road and loses neither state nor binding nor route and does not loop") {
+	ModRig rig;
+	rig.bindByTouch(0, probe::kGainParamId);
+	rack::RackBridge* bridge = rig.chain.bridge();
+	bridge->setRouteAmount(rig.source(), rig.control(0), 0.5f);
+	bridge->drain();
+	setProbeCounter(rig.plugin, 77);
+	runBlock(rig.chain, 512);
+	const auto reported = [&] { return fx::plugin::kAudioOps.latencySamples(rig.storage, nullptr, 0, kRate); };
+	CHECK(reported() == 0);
+	REQUIRE(bridge->fieldAt(rig.id, kBound) == 1.0f);
+
+	// THE PLUGIN SAYS 240, AFTER ITS FIRST BLOCK: a restart is asked for, and what the chain was told does not move mid-flight.
+	probeExt(rig.plugin).setLatency(rig.plugin, 240);
+	probeExt(rig.plugin).changeLatency(rig.plugin);
+	CHECK(bridge->takeLeafRequests().restart);
+	CHECK(reported() == 0);
+	// THE HOST'S RESTART (deactivate, activate): the chain's total follows.
+	rig.chain.prepare(kRate, 4096);
+	CHECK(reported() == 240);
+	CHECK(rig.chain.engine().latencySamples(kRate) == 240);
+	// NOTHING THE USER MADE IS LOST: the same plugin instance with its state, the control still bound, the route still standing and still reaching it.
+	CHECK(rawIn(rig.chain, rig.lane) == rig.plugin);
+	CHECK(reportOf(rig.plugin).counter == 77);
+	CHECK(bridge->fieldAt(rig.id, kBound) == 1.0f);
+	CHECK(bridge->routeAmount(rig.source(), rig.control(0)) == 0.5f);
+	const uint32_t modsBefore = reportOf(rig.plugin).modEvents;
+	runBlock(rig.chain, 512);
+	CHECK(reportOf(rig.plugin).modEvents > modsBefore);
+
+	// AND THE PLUGIN REPORTS THE SAME LATENCY AGAIN AFTER THE RESTART IT CAUSED (real plugins do): no second restart, however often.
+	for (int i = 0; i < 3; ++i) {
+		probeExt(rig.plugin).changeLatency(rig.plugin);
+		CHECK_FALSE(bridge->takeLeafRequests().restart);
+	}
+	// A DIFFERENT NUMBER IS A CHANGE AGAIN.
+	probeExt(rig.plugin).setLatency(rig.plugin, 287);
+	probeExt(rig.plugin).changeLatency(rig.plugin);
+	CHECK(bridge->takeLeafRequests().restart);
+	rig.chain.prepare(kRate, 4096);
+	CHECK(reported() == 287);
+}
+
 //================================================================================================//
 // CONDUIT (Surge Synth Team) — two plugins of an eight-plugin bundle, by id                       //
 //================================================================================================//
@@ -2034,8 +2135,8 @@ struct ConduitRig {
 	double min = 0.0;
 	double max = 1.0;
 
-	ConduitRig(const char* pluginId, bool withSource) {
-		setGuestPath(kConduitPath);
+	ConduitRig(const char* pluginId, bool withSource, const std::string& path = kConduitPath) {
+		setGuestPath(path);
 		GuestIdScope pick(pluginId);
 		chain.prepare(kRate, 4096);
 		chain.adopt(kPluginCatalogue);
@@ -2538,13 +2639,10 @@ TEST_CASE("tract tinylimit (limiter) through the Plugin device: a hot input neve
 	CHECK(peak > 0.5 * ceiling);
 }
 
-TEST_CASE("tract tinylimit: a param_mod on Ceiling moves the ceiling by the normalised offset, and zero returns it") {
+TEST_CASE("tract tinylimit: a route onto the bound Ceiling moves the ceiling by the offset, through the device, and removing it returns it") {
 	TRACT_SKIP_IF_NOT_BUILT();
-	std::string error;
-	std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(tractPath("tinylimit"), {}, error);
-	REQUIRE_MESSAGE(guest != nullptr, error);
-	REQUIRE(guest->activate(kRate, 512));
-	const std::vector<DiopserParam> params = diopserParams(guest->raw());
+	ConduitRig rig("com.mpd.tinylimit", true, tractPath("tinylimit"));
+	const std::vector<DiopserParam> params = diopserParams(rawIn(rig.chain, rig.lane));
 	const clap_id ceilingId = paramIdByName(params, "Ceiling");
 	REQUIRE(ceilingId != CLAP_INVALID_ID);
 	for (const DiopserParam& p : params) {
@@ -2552,26 +2650,51 @@ TEST_CASE("tract tinylimit: a param_mod on Ceiling moves the ceiling by the norm
 			CHECK((p.info.flags & CLAP_PARAM_IS_MODULATABLE) != 0);
 		}
 	}
-	flushValue(guest->raw(), ceilingId, 0.5);
-	size_t pos = 0;
+	rig.bind(ceilingId);
+	REQUIRE(rig.max - rig.min == doctest::Approx(1.0)); // the normalised 0..1 the contract below is written in
+	rig.setBaseUnits(0.5);
 	const auto peakNow = [&] {
-		(void)runSine(*guest, pos, 4096, nullptr, 2.0);
-		pos += 4096;
-		const std::vector<float> o = runSine(*guest, pos, 4096, nullptr, 2.0);
-		pos += 4096;
-		return peakOf(o, 0);
+		std::vector<float> in;
+		std::vector<float> out;
+		runOnAudioThread(rig.chain, 24, 512, in, out, 2.0);
+		return peakOf(out, 8192);
 	};
 	// -30..0 dB linear: 0.5 is -15 dB, and 0.5 + 0.25 is -7.5 dB.
 	const double base = peakNow();
-	REQUIRE(guest->setParamModulation(ceilingId, 0.25));
+	rig.route(0.25);
 	const double modulated = peakNow();
-	REQUIRE(guest->setParamModulation(ceilingId, 0.0));
+	rig.route(0.0);
 	const double back = peakNow();
-	MESSAGE("ceiling peak: base ", base, " (contract ", std::pow(10.0, -15.0 / 20.0), "), +0.25 ", modulated, " (contract ", std::pow(10.0, -7.5 / 20.0),
-		"), back ", back);
+	MESSAGE("ceiling peak: base ", base, " (contract ", std::pow(10.0, -15.0 / 20.0), "), +0.25 ", modulated, " (contract ", std::pow(10.0, -7.5 / 20.0), "), back ", back);
 	CHECK(base == doctest::Approx(std::pow(10.0, -15.0 / 20.0)).epsilon(0.01));
 	CHECK(modulated == doctest::Approx(std::pow(10.0, -7.5 / 20.0)).epsilon(0.01));
 	CHECK(back == doctest::Approx(base).epsilon(0.001));
+}
+
+TEST_CASE("tract tinylimit reports its latency only after its first block - the chain learns it through the restart road and a second report asks for nothing") {
+	TRACT_SKIP_IF_NOT_BUILT();
+	ConduitRig rig("com.mpd.tinylimit", false, tractPath("tinylimit"));
+	const auto reported = [&] { return fx::plugin::kAudioOps.latencySamples(storageIn(rig.chain, rig.lane), nullptr, 0, kRate); };
+	CHECK(reported() == 0); // before any block it says nothing
+	std::vector<float> in;
+	std::vector<float> out;
+	runOnAudioThread(rig.chain, 4, 512, in, out);
+	// THE PLUGIN ASKS FOR THE MAIN THREAD FROM THE AUDIO THREAD (nih-plug does) and says `latency.changed` there: the host's main-thread beat is what runs it.
+	service(rig.chain, rig.lane);
+	const bool asked = rig.chain.bridge()->takeLeafRequests().restart;
+	const uint32_t plugins = reported();
+	MESSAGE("tinylimit after its first blocks: restart asked ", asked, ", device still reports ", plugins);
+	CHECK(asked);
+	CHECK(plugins == 0); // what the chain was told does not move mid-flight
+	// THE PLUGIN'S OWN NUMBER, 240 samples (its look-ahead), reaches the chain once the host restarts.
+	rig.chain.prepare(kRate, 4096);
+	CHECK(reported() == 240);
+	CHECK(rig.chain.engine().latencySamples(kRate) == 240);
+	// AND IT SAYS IT AGAIN, as it runs on: no further restart.
+	runOnAudioThread(rig.chain, 16, 512, in, out);
+	service(rig.chain, rig.lane);
+	CHECK_FALSE(rig.chain.bridge()->takeLeafRequests().restart);
+	CHECK(reported() == 240);
 }
 
 TEST_CASE("tract imagine (stereo imager) through the Plugin device: at its defaults a mono sine keeps its energy") {
@@ -2638,54 +2761,77 @@ TEST_CASE("tract multosis through the Plugin device: what it does with no transp
 	const size_t from = 8192;
 	const double ratio = energy(out.data() + from, out.size() - from) / energy(in.data() + from, in.size() - from);
 	MESSAGE("multosis, no transport, no MIDI: settled energy ratio out/in = ", ratio, ", output peak ", peakOf(out, from));
-	// THE SAME WITH A TEMPO-ONLY TRANSPORT (what `ClapGuest::setTempo` gives): not playing, 120 bpm.
-	std::string error;
-	std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(tractPath("multosis"), {}, error);
-	REQUIRE_MESSAGE(guest != nullptr, error);
-	REQUIRE(guest->activate(kRate, 512));
-	guest->setTempo(120.0);
-	(void)runSine(*guest, 0, 8192);
+	// THE SAME WITH THE HOST'S TEMPO (the chain's clock, as the engine hands it to the device): 120 bpm.
+	ConduitRig tempoRig("com.mpd.multosis", false, tractPath("multosis"));
+	tempoRig.setTempo(120.0);
 	std::vector<float> src;
-	const std::vector<float> o = runSine(*guest, 8192, 16384, &src);
-	MESSAGE("multosis, tempo 120 and not playing: settled energy ratio out/in = ", energy(o.data(), o.size()) / energy(src.data(), src.size()));
+	std::vector<float> o;
+	runOnAudioThread(tempoRig.chain, 48, 512, src, o);
+	MESSAGE("multosis, tempo 120: settled energy ratio out/in = ", energy(o.data() + from, o.size() - from) / energy(src.data() + from, src.size() - from));
 }
 
-TEST_CASE("tract pack: how long each plugin keeps sounding after the input stops (recorded, not asserted beyond finite)") {
+TEST_CASE("tract pack through the Plugin device: what the plugin says its tail is decides whether the device holds a tail, and the output decides the rest") {
 	TRACT_SKIP_IF_NOT_BUILT();
-	// ONE SECOND OF A 0.8 SINE, THEN SILENCE FOR UP TO 20 SECONDS: the last sample whose output is not exactly zero, or "still sounding".
-	// Each plugin at its defaults (minitosis with no effect selected is a pure passthrough, multosis runs its default grid).
-	for (const char* name : { "hd26", "lincoln", "nap", "tinylimit", "imagine", "minitosis", "multosis" }) {
-		std::string error;
-		std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(tractPath(name), {}, error);
-		REQUIRE_MESSAGE(guest != nullptr, error);
-		REQUIRE(guest->activate(kRate, 512));
-		(void)runSine(*guest, 0, 48000);
+	// ONE SECOND OF A 0.8 SINE, THEN SILENCE FOR UP TO 20 SECONDS, through the device. The device's `holdsTail` is compared with the plugin's OWN tail report: a finite
+	// tail holds until that many samples after the input stopped, an infinite one always, no extension never. The last non-zero output sample is recorded.
+	struct Entry { const char* name; const char* id; };
+	for (const Entry e : { Entry { "hd26", "com.mpd.hd26" }, Entry { "lincoln", "com.mpd.lincoln" }, Entry { "nap", "com.mpd.nap" }, Entry { "tinylimit", "com.mpd.tinylimit" },
+	                       Entry { "imagine", "com.mpd.imagine" }, Entry { "minitosis", "com.mpd.minitosis" }, Entry { "multosis", "com.mpd.multosis" } }) {
+		CAPTURE(e.name);
+		ConduitRig rig(e.id, false, tractPath(e.name));
+		const clap_plugin* plugin = rawIn(rig.chain, rig.lane);
+		void* storage = storageIn(rig.chain, rig.lane);
+		const auto* tailExt = static_cast<const clap_plugin_tail*>(plugin->get_extension(plugin, CLAP_EXT_TAIL));
+		constexpr int kFrames = 512;
 		long lastNonZero = -1;
-		bool finite = true;
-		constexpr size_t kSilentBlocks = 20 * 48000 / 512;
-		for (size_t b = 0; b < kSilentBlocks; ++b) {
-			std::vector<float> l(512, 0.0f);
-			std::vector<float> r(512, 0.0f);
-			REQUIRE(guest->processStereo(l.data(), r.data(), 512));
-			for (size_t i = 0; i < 512; ++i) {
-				finite = finite && std::isfinite(l[i]) && std::isfinite(r[i]);
-				if (l[i] != 0.0f || r[i] != 0.0f) {
-					lastNonZero = static_cast<long>(b * 512 + i);
+		long lastHeld = -1;
+		long inputEnds = 0;
+		std::thread audio([&] {
+			const size_t sineBlocks = 48000 / kFrames;
+			const size_t silentBlocks = 20 * 48000 / kFrames;
+			for (size_t b = 0; b < sineBlocks + silentBlocks; ++b) {
+				std::vector<float> l(kFrames, 0.0f);
+				if (b < sineBlocks) {
+					for (int i = 0; i < kFrames; ++i) {
+						l[static_cast<size_t>(i)] = static_cast<float>(0.8 * std::sin(2.0 * std::numbers::pi * 440.0 * static_cast<double>(b * kFrames + static_cast<size_t>(i)) / kRate));
+					}
+					inputEnds = static_cast<long>((b + 1) * kFrames);
+				}
+				std::vector<float> r = l;
+				rig.chain.process(l.data(), r.data(), kFrames);
+				for (int i = 0; i < kFrames; ++i) {
+					if (l[static_cast<size_t>(i)] != 0.0f || r[static_cast<size_t>(i)] != 0.0f) {
+						lastNonZero = static_cast<long>(b * kFrames + static_cast<size_t>(i));
+					}
+				}
+				if (fx::plugin::kAudioOps.holdsTail(storage)) {
+					lastHeld = static_cast<long>((b + 1) * kFrames);
+				}
+				// THE PLUGIN'S OWN REPORT, asked again every block (several of them change it once they have run): a finite tail is held while fewer than that many samples have
+				// passed since the input stopped (to the block's resolution), an infinite one always.
+				const uint32_t tailNow = tailExt != nullptr ? tailExt->get(plugin) : 0;
+				if (b >= sineBlocks && tailExt != nullptr) {
+					const long since = static_cast<long>((b + 1) * kFrames) - inputEnds;
+					if (tailNow == 0xFFFFFFFFu || since + kFrames <= static_cast<long>(tailNow)) {
+						CHECK(fx::plugin::kAudioOps.holdsTail(storage));
+					}
+					else if (since - kFrames >= static_cast<long>(tailNow)) {
+						CHECK_FALSE(fx::plugin::kAudioOps.holdsTail(storage));
+					}
 				}
 			}
-		}
-		CHECK(finite);
+		});
+		audio.join();
 		std::ostringstream line;
-		line << name << ": after the input stops, ";
-		if (lastNonZero < 0) {
-			line << "the output is exactly zero from the first sample";
-		}
-		else if (lastNonZero >= static_cast<long>(kSilentBlocks * 512) - 512) {
-			line << "STILL SOUNDING at 20 s";
-		}
-		else {
-			line << "the last non-zero output sample is " << lastNonZero << " (" << static_cast<double>(lastNonZero) / kRate << " s)";
-		}
+		const uint32_t tail = tailExt != nullptr ? tailExt->get(plugin) : 0;
+		line << e.name << ": tail after the run " << (tailExt != nullptr ? std::to_string(tail) : std::string("(none)")) << ", last held at " << lastHeld << ", last non-zero output sample "
+			 << lastNonZero;
 		MESSAGE(line.str());
+		if (tailExt == nullptr) {
+			CHECK(lastHeld < 0); // judged by its output alone
+		}
+		if (tailExt != nullptr && tail == 0xFFFFFFFFu) {
+			CHECK(fx::plugin::kAudioOps.holdsTail(storage)); // never finishes, however long it has been quiet
+		}
 	}
 }

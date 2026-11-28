@@ -1,0 +1,15 @@
+scenario e: standalone Rack plugin
+host 4099 value 0.700000
+host 4100 value 0.250000
+host 4101 value 0.000000
+macro rack 1 name "Brightness" renamed 1 type 0 bipolar 0
+macro rack 2 name "Macro 2" renamed 0 type 0 bipolar 1
+macro rack 3 name "Macro 3" renamed 0 type 2 bipolar 0
+macro rack 4 name "Macro 4" renamed 0 type 0 bipolar 0
+macro rack 5 name "Macro 5" renamed 0 type 0 bipolar 0
+macro rack 6 name "Macro 6" renamed 0 type 0 bipolar 0
+macro rack 7 name "Macro 7" renamed 0 type 0 bipolar 0
+macro rack 8 name "Macro 8" renamed 0 type 0 bipolar 0
+route rack/chain0 source macro 1 target flt1.filter_cutoff_wide amount 0.500000 transfer 0
+route rack/chain1 source macro 2 target flt1.filter_res amount -0.300000 transfer 2
+render 0.126979 0.398665 0.553292 0.558120 0.563298 0.588542 0.618107 0.647179 0.676330 0.705607 0.734482 0.762510 0.789396 0.814926 0.838935 0.861311 0.881985 0.900930 0.918148 0.933668 0.947541 0.959836 0.970633 0.980022 0.988100 0.994967 1.000726 1.005478 1.009322 1.012356 1.014672 1.016359 1.017498 1.018167 1.018436 1.018370 1.018029 1.017465 1.016725 1.015852 1.014882 1.013847 1.012774 1.011688 1.010606 1.009546 1.008520 1.007538 1.006608 1.005736 1.004924 1.004176 1.003492 1.002872 1.002314 1.001817 1.001377 1.000991 1.000657 1.000370 1.000127 0.999924 0.999758 0.999624

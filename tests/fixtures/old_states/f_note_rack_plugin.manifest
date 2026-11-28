@@ -1,0 +1,20 @@
+scenario f: standalone Note Rack plugin
+host 0 value 0.100000 name "Brightness"
+host 1 value 0.200000 name "Macro 2"
+host 2 value 0.300000 name "Macro 3"
+host 3 value 0.400000 name "Macro 4"
+host 4 value 0.500000 name "Macro 5"
+host 5 value 0.600000 name "Macro 6"
+host 6 value 0.700000 name "Macro 7"
+host 7 value 0.800000 name "Macro 8"
+macro chain 1 name "Brightness" renamed 1 type 0 bipolar 0
+macro chain 2 name "Macro 2" renamed 0 type 0 bipolar 1
+macro chain 3 name "Macro 3" renamed 0 type 2 bipolar 0
+macro chain 4 name "Macro 4" renamed 0 type 0 bipolar 0
+macro chain 5 name "Macro 5" renamed 0 type 0 bipolar 0
+macro chain 6 name "Macro 6" renamed 0 type 0 bipolar 0
+macro chain 7 name "Macro 7" renamed 0 type 0 bipolar 0
+macro chain 8 name "Macro 8" renamed 0 type 0 bipolar 0
+route chain source macro 1 target ARP.rate amount 0.500000 transfer 0
+route chain source macro 2 target ARP.gate amount -0.300000 transfer 2
+render none (a note-only plugin has no audio)

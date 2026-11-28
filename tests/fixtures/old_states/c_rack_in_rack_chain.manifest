@@ -1,0 +1,21 @@
+scenario c: Rack nested in a Rack chain
+value outer 1 0.600000
+macro outer 1 name "Outer drive" renamed 1 type 0 bipolar 0
+macro outer 2 name "Macro 2" renamed 0 type 0 bipolar 0
+macro outer 3 name "Macro 3" renamed 0 type 0 bipolar 0
+macro outer 4 name "Macro 4" renamed 0 type 0 bipolar 0
+macro outer 5 name "Macro 5" renamed 0 type 0 bipolar 0
+macro outer 6 name "Macro 6" renamed 0 type 0 bipolar 0
+macro outer 7 name "Macro 7" renamed 0 type 0 bipolar 0
+macro outer 8 name "Macro 8" renamed 0 type 0 bipolar 0
+route outer/chain0 source macro 1 target RACK.macro_1 amount 0.800000 transfer 0
+macro outer/chain0/rack 1 name "Inner cutoff" renamed 1 type 0 bipolar 0
+macro outer/chain0/rack 2 name "Macro 2" renamed 0 type 0 bipolar 0
+macro outer/chain0/rack 3 name "Macro 3" renamed 0 type 0 bipolar 0
+macro outer/chain0/rack 4 name "Macro 4" renamed 0 type 0 bipolar 0
+macro outer/chain0/rack 5 name "Macro 5" renamed 0 type 0 bipolar 0
+macro outer/chain0/rack 6 name "Macro 6" renamed 0 type 0 bipolar 0
+macro outer/chain0/rack 7 name "Macro 7" renamed 0 type 0 bipolar 0
+macro outer/chain0/rack 8 name "Macro 8" renamed 0 type 0 bipolar 0
+route outer/chain0/rack/chain0 source macro 1 target flt1.filter_cutoff_wide amount 0.500000 transfer 0
+render -0.119102 -0.125781 -0.134778 -0.148321 -0.166905 -0.190781 -0.221326 -0.259520 -0.303942 -0.351517 -0.400004 -0.448651 -0.498593 -0.545618 -0.552772 -0.441431 -0.195110 0.043417 0.139002 0.126057 0.080568 0.037188 0.015155 0.018037 0.040839 0.054745 0.041483 0.018296 0.000089 -0.012561 -0.020399 -0.024035 -0.025569 -0.025086 -0.023510 -0.020636 -0.016648 -0.011388 -0.004776 0.003239 0.012819 0.023958 0.036826 0.051185 0.066157 0.079286 0.088301 0.092816 0.094140 0.093118 0.087404 0.067675 0.024029 -0.041389 -0.115701 -0.186943 -0.247129 -0.292007 -0.317512 -0.298876 -0.169355 0.108346 0.412865 0.565831

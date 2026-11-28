@@ -1,0 +1,15 @@
+scenario b: Chain in the fx lane
+value chain 1 0.700000
+value chain 2 0.250000
+value chain 3 0.000000
+macro chain 1 name "Brightness" renamed 1 type 0 bipolar 0
+macro chain 2 name "Macro 2" renamed 0 type 0 bipolar 1
+macro chain 3 name "Macro 3" renamed 0 type 2 bipolar 0
+macro chain 4 name "Macro 4" renamed 0 type 0 bipolar 0
+macro chain 5 name "Macro 5" renamed 0 type 0 bipolar 0
+macro chain 6 name "Macro 6" renamed 0 type 0 bipolar 0
+macro chain 7 name "Macro 7" renamed 0 type 0 bipolar 0
+macro chain 8 name "Macro 8" renamed 0 type 0 bipolar 0
+route chain source macro 1 target flt1.filter_cutoff_wide amount 0.500000 transfer 0
+route chain source macro 2 target flt1.filter_res amount -0.300000 transfer 2
+render 0.068744 0.050518 0.032525 0.014768 -0.002852 -0.020500 -0.038400 -0.056866 -0.076261 -0.096910 -0.119037 -0.142783 -0.168259 -0.195524 -0.224032 -0.251231 -0.271994 -0.281735 -0.280755 -0.273296 -0.262830 -0.250512 -0.236588 -0.221123 -0.204046 -0.185515 -0.166408 -0.147909 -0.130634 -0.114657 -0.099987 -0.086661 -0.074667 -0.063956 -0.054445 -0.046031 -0.038587 -0.031975 -0.026044 -0.020635 -0.015585 -0.010728 -0.005895 -0.000924 0.004330 0.009947 0.015899 0.022063 0.028284 0.034422 0.040311 0.045590 0.049505 0.050983 0.049055 0.043199 0.033359 0.019822 0.003168 -0.015441 -0.033188 -0.044735 -0.044559 -0.031842

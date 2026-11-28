@@ -1,0 +1,15 @@
+scenario a: Rack in the fx lane
+value rack 1 0.700000
+value rack 2 0.250000
+value rack 3 0.000000
+macro rack 1 name "Brightness" renamed 1 type 0 bipolar 0
+macro rack 2 name "Macro 2" renamed 0 type 0 bipolar 1
+macro rack 3 name "Macro 3" renamed 0 type 2 bipolar 0
+macro rack 4 name "Macro 4" renamed 0 type 0 bipolar 0
+macro rack 5 name "Macro 5" renamed 0 type 0 bipolar 0
+macro rack 6 name "Macro 6" renamed 0 type 0 bipolar 0
+macro rack 7 name "Macro 7" renamed 0 type 0 bipolar 0
+macro rack 8 name "Macro 8" renamed 0 type 0 bipolar 0
+route rack/chain0 source macro 1 target flt1.filter_cutoff_wide amount 0.500000 transfer 0
+route rack/chain1 source macro 2 target flt1.filter_res amount -0.300000 transfer 2
+render -0.074312 -0.099663 -0.132726 -0.172859 -0.216709 -0.265680 -0.324872 -0.393993 -0.466187 -0.536550 -0.606913 -0.680005 -0.759993 -0.828338 -0.773515 -0.438959 0.014991 0.105591 -0.158533 -0.303552 -0.282716 -0.252337 -0.210218 -0.154232 -0.091990 -0.100150 -0.156713 -0.162344 -0.136136 -0.122328 -0.112747 -0.100075 -0.089943 -0.077607 -0.066784 -0.054616 -0.042508 -0.029436 -0.015431 -0.000393 0.016320 0.034413 0.054706 0.076118 0.096598 0.110604 0.117435 0.121296 0.125863 0.128912 0.120226 0.076097 -0.009998 -0.106406 -0.184269 -0.245635 -0.294259 -0.330059 -0.344142 -0.260407 0.076172 0.606241 0.848911 0.607716

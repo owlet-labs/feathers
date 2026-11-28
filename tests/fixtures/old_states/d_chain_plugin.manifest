@@ -1,0 +1,20 @@
+scenario d: standalone Chain plugin
+host 0 value 0.100000 name "Brightness"
+host 1 value 0.200000 name "Macro 2"
+host 2 value 0.300000 name "Macro 3"
+host 3 value 0.400000 name "Macro 4"
+host 4 value 0.500000 name "Macro 5"
+host 5 value 0.600000 name "Macro 6"
+host 6 value 0.700000 name "Macro 7"
+host 7 value 0.800000 name "Macro 8"
+macro chain 1 name "Brightness" renamed 1 type 0 bipolar 0
+macro chain 2 name "Macro 2" renamed 0 type 0 bipolar 1
+macro chain 3 name "Macro 3" renamed 0 type 2 bipolar 0
+macro chain 4 name "Macro 4" renamed 0 type 0 bipolar 0
+macro chain 5 name "Macro 5" renamed 0 type 0 bipolar 0
+macro chain 6 name "Macro 6" renamed 0 type 0 bipolar 0
+macro chain 7 name "Macro 7" renamed 0 type 0 bipolar 0
+macro chain 8 name "Macro 8" renamed 0 type 0 bipolar 0
+route chain source macro 1 target flt1.filter_cutoff_wide amount 0.500000 transfer 0
+route chain source macro 2 target flt1.filter_res amount -0.300000 transfer 2
+render 0.496346 0.495353 0.493710 0.491172 0.487464 0.482330 0.475571 0.467061 0.456753 0.444681 0.430956 0.415750 0.399288 0.381837 0.363686 0.345143 0.326516 0.308105 0.290196 0.273054 0.256916 0.241986 0.228438 0.216412 0.206012 0.197311 0.190351 0.185142 0.181671 0.179900 0.179771 0.181207 0.184120 0.188406 0.193957 0.200657 0.208385 0.217021 0.226445 0.236537 0.247183 0.258272 0.269699 0.281365 0.293177 0.305051 0.316907 0.328674 0.340288 0.351692 0.362835 0.373672 0.384165 0.394281 0.403992 0.413274 0.422109 0.430481 0.438379 0.445794 0.452719 0.459151 0.465088 0.470530

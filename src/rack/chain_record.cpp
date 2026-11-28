@@ -93,6 +93,12 @@ backplane::DeviceView ChainRecord::devices() const noexcept {
 		                         [](const void* h, backplane::Source s, backplane::Destination d) {
 			                         return static_cast<const ChainRecord*>(h)->graph_.wouldCycle(s, d);
 		                         } };
+	// AND EACH DEVICE'S STORED ROW, for a device that gates its own routes (`AudioOps::routeRefusal`).
+	view.rowOf = [](const void* h, DeviceInstanceId id, size_t* present) -> const float* {
+		const DeviceState& row = static_cast<const ChainRecord*>(h)->rowOf(id);
+		*present = std::min(row.fieldsPresent, row.field.size());
+		return row.field.data();
+	};
 	// AND THE HOST OUTSIDE, when this record is a chain's (rack roadmap §7, `setOuterHost`).
 	if (outer_.upstream != nullptr) {
 		view.outerHost = this;
@@ -505,6 +511,7 @@ bool ChainRecord::setField(DeviceInstanceId id, size_t field, float value) {
 	row->fieldsPresent = std::max(row->fieldsPresent, field + 1);
 	pruned_.clear();
 	syncReadsAudio(id);
+	syncRouteRefusals(id);
 	syncEvaluationOrder();
 	++revision_;
 	return true;
@@ -518,6 +525,37 @@ void ChainRecord::syncReadsAudio(DeviceInstanceId id) {
 	const DeviceState& row = rowOf(id);
 	const size_t n = std::min(row.fieldsPresent, row.field.size());
 	(void)graph_.setReadsAudio(id, device::modReadsAudio(*d, row.field.data(), n), &pruned_);
+}
+
+const char* ChainRecord::routeRefusalOf(backplane::Destination d) const noexcept {
+	if (!d.isDevice()) {
+		return nullptr;
+	}
+	const device::Descriptor* desc = descriptorOf(d.device);
+	if (desc == nullptr || desc->audio == nullptr || desc->audio->routeRefusal == nullptr) {
+		return nullptr;
+	}
+	const DeviceState& row = rowOf(d.device);
+	return desc->audio->routeRefusal(row.field.data(), std::min(row.fieldsPresent, row.field.size()), d.index);
+}
+
+void ChainRecord::syncRouteRefusals(DeviceInstanceId id) {
+	const device::Descriptor* d = descriptorOf(id);
+	if (d == nullptr || d->audio == nullptr || d->audio->routeRefusal == nullptr) {
+		return;
+	}
+	// A ROUTE THE ROW NO LONGER ADMITS IS DROPPED AND REPORTED, never left standing to drive nothing.
+	std::vector<backplane::Route> doomed;
+	graph_.forEachRoute([&](const backplane::Route& r) {
+		if (r.destination.isDevice() && r.destination.device == id && routeRefusalOf(r.destination) != nullptr) {
+			doomed.push_back(r);
+		}
+	});
+	for (const backplane::Route& r : doomed) {
+		if (graph_.route(r.source, r.destination, 0.0f)) {
+			pruned_.push_back(r);
+		}
+	}
 }
 
 std::vector<backplane::Route> ChainRecord::takePrunedRoutes() {
@@ -536,6 +574,7 @@ bool ChainRecord::setFields(DeviceInstanceId id, std::span<const float> fields) 
 	row->fieldsPresent = fields.size();
 	pruned_.clear();
 	syncReadsAudio(id);
+	syncRouteRefusals(id);
 	syncEvaluationOrder();
 	++revision_;
 	return true;

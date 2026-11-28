@@ -41,6 +41,8 @@ struct Probe {
 	bool processing = false;
 	double gain = probe::kGainDefault;
 	double mode = probe::kModeDefault;
+	double gainMod = 0.0;
+	double modeMod = 0.0;
 	uint32_t pendingCount = 0;
 	Pending pending[8] = {};
 	probe::Report report {};
@@ -141,6 +143,20 @@ void takeEvents(Probe& s, const clap_input_events* events) {
 				s.mode = e->value;
 			}
 		}
+		else if (h != nullptr && h->space_id == CLAP_CORE_EVENT_SPACE_ID && h->type == CLAP_EVENT_PARAM_MOD) {
+			const auto* e = reinterpret_cast<const clap_event_param_mod*>(h);
+			if (s.report.eventCount < probe::kMaxLoggedEvents) {
+				s.report.events[s.report.eventCount] = probe::LoggedEvent { h->type, h->time, e->param_id, e->amount };
+			}
+			++s.report.eventCount;
+			++s.report.modEvents;
+			if (e->param_id == probe::kGainParamId) {
+				s.gainMod = e->amount;
+			}
+			else if (e->param_id == probe::kModeParamId) {
+				s.modeMod = e->amount;
+			}
+		}
 	}
 }
 /// WHAT THE PLUGIN'S "GUI" DID SINCE THE LAST CALL, pushed out at time 0.
@@ -212,11 +228,36 @@ bool stateLoad(const clap_plugin* p, const clap_istream* stream) {
 }
 const clap_plugin_state kState { stateSave, stateLoad };
 
+// --- param indication: what the host says it drives ---
+probe::Indication& indicationOf(const clap_plugin* p, clap_id id) {
+	Probe& s = self(p);
+	return s.report.indication[id == probe::kGainParamId ? 0 : 1];
+}
+void setMapping(const clap_plugin* p, clap_id id, bool has, const clap_color* color, const char* label, const char*) {
+	probe::Indication& i = indicationOf(p, id);
+	i.seen = true;
+	i.mapped = has;
+	if (color != nullptr) {
+		i.red = color->red;
+		i.green = color->green;
+		i.blue = color->blue;
+	}
+	std::snprintf(i.label, sizeof(i.label), "%s", label != nullptr ? label : "");
+}
+void setAutomation(const clap_plugin* p, clap_id id, uint32_t state, const clap_color*) {
+	probe::Indication& i = indicationOf(p, id);
+	i.seen = true;
+	i.automation = state;
+}
+const clap_plugin_param_indication kIndication { setMapping, setAutomation };
+
 // --- the test extension ---
 void reportOut(const clap_plugin* p, probe::Report* out) {
 	*out = self(p).report;
 	out->gain = self(p).gain;
 	out->mode = self(p).mode;
+	out->gainMod = self(p).gainMod;
+	out->modeMod = self(p).modeMod;
 }
 void queuePending(Probe& s, uint16_t type, clap_id id, double value) {
 	if (s.pendingCount < 8) {
@@ -290,7 +331,7 @@ clap_process_status process(const clap_plugin* p, const clap_process* in) {
 	}
 	takeEvents(s, in->in_events);
 	sendPending(s, in->out_events);
-	const float g = static_cast<float>(s.gain);
+	const float g = static_cast<float>(s.gain + s.gainMod);
 	for (uint32_t ch = 0; ch < 2; ++ch) {
 		const float* src = in->audio_inputs[0].data32[ch];
 		float* dst = in->audio_outputs[0].data32[ch];
@@ -312,6 +353,9 @@ const void* extension(const clap_plugin*, const char* id) {
 	}
 	if (std::strcmp(id, CLAP_EXT_PARAMS) == 0) {
 		return &kParams;
+	}
+	if (std::strcmp(id, CLAP_EXT_PARAM_INDICATION) == 0) {
+		return &kIndication;
 	}
 	if (std::strcmp(id, CLAP_EXT_STATE) == 0) {
 		return &kState;

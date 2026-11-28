@@ -162,6 +162,9 @@ struct DeviceView {
 	/// What `outerUpstream` is asked of — the ENGINE that holds the reader, which is not `host` (the
 	/// graph) and must not be confused with it.
 	const void* outerHost = nullptr;
+	/// **THE STORED ROW OF DEVICE `id`, for a device's own per-instance route gate** (`AudioOps::routeRefusal`): its fields and how many are present,
+	/// or null. A host that supplies none lets every device's routes through as its descriptor says.
+	const float* (*rowOf)(const void* host, DeviceInstanceId id, size_t* present) = nullptr;
 };
 
 /// **IS `source` — ONE OF THIS HOST'S OWN — UPSTREAM OF THE DEVICE `self`?** Rack roadmap §7: what a host
@@ -225,6 +228,16 @@ inline bool sourceUpstreamOf(const Axes& axes, const DeviceView& devices, Source
 	return devices.wouldCycle != nullptr && !devices.wouldCycle(devices.host, source, Destination::control(self, 0));
 }
 
+/// **DOES THE DEVICE ITSELF REFUSE A ROUTE ONTO THIS CONTROL, as its row stands?** (`AudioOps::routeRefusal`.) False for a device with no such gate.
+inline bool refusedByDevice(const DeviceView& devices, const device::Descriptor* to, Destination d) {
+	if (to == nullptr || to->audio == nullptr || to->audio->routeRefusal == nullptr || devices.rowOf == nullptr || !d.isDevice()) {
+		return false;
+	}
+	size_t present = 0;
+	const float* row = devices.rowOf(devices.host, d.device, &present);
+	return to->audio->routeRefusal(row, row != nullptr ? present : 0, d.index) != nullptr;
+}
+
 /// **WHETHER THIS SOURCE MAY REACH THIS DESTINATION AT ALL — BY ENDPOINT.** The authority `mayRoute`
 /// below states, asked of identities: a host end inside the host's table; a device end naming a device
 /// the host holds, with such an output (and a modulator) or such a MODULATABLE control; the host's
@@ -246,7 +259,7 @@ inline bool mayRoute(const Axes& axes, const DeviceView& devices, Source s, Dest
 			return false; // an outer source into this host's own core is the outer host's route, not this one's
 		}
 		to = devices.descriptorOf(devices.host, d.device);
-		if (to == nullptr || d.index >= to->params.size() || !to->params[d.index].modulatable) {
+		if (to == nullptr || d.index >= to->params.size() || !to->params[d.index].modulatable || refusedByDevice(devices, to, d)) {
 			return false;
 		}
 		return core(s, d);
@@ -280,7 +293,7 @@ inline bool mayRoute(const Axes& axes, const DeviceView& devices, Source s, Dest
 	}
 	if (d.isDevice()) {
 		to = devices.descriptorOf(devices.host, d.device);
-		if (to == nullptr || d.index >= to->params.size() || !to->params[d.index].modulatable) {
+		if (to == nullptr || d.index >= to->params.size() || !to->params[d.index].modulatable || refusedByDevice(devices, to, d)) {
 			return false;
 		}
 	}

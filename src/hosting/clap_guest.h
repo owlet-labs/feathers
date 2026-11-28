@@ -62,6 +62,9 @@ public:
 	[[nodiscard]] bool paramInfo(uint32_t id, ParamInfo* out) override;
 	[[nodiscard]] bool paramValue(uint32_t id, double* out) override;
 	void queueParamValue(uint32_t id, double value) override;
+	[[nodiscard]] bool nonDestructiveMod() const override { return true; }
+	void queueParamMod(uint32_t id, double amount) override;
+	void setParamIndication(uint32_t id, bool mapped, bool modulated, const char* label) override;
 	[[nodiscard]] size_t takeEvents(GuestEvent* out, size_t capacity) override;
 
 	/// THE PLUGIN ITSELF, for a caller that knows an extension this class does not (a test's probe, a later milestone).
@@ -94,6 +97,8 @@ private:
 	static constexpr size_t kEventCapacity = 64;
 	std::array<clap_event_param_value, kEventCapacity> inEvents_ {};
 	size_t inCount_ = 0;
+	std::array<clap_event_param_mod, kEventCapacity> modEvents_ {};
+	size_t modCount_ = 0;
 	std::array<GuestEvent, kEventCapacity> outEvents_ {};
 	size_t outCount_ = 0;
 	friend struct ClapEventLists;

@@ -752,6 +752,13 @@ struct AudioOps {
 	/// pieces, from the same drain-consistent row (`setFields` still carries base plus modulation). For a device that must tell what
 	/// the hand set from what a route added. The pointer is valid for that call only. NULL for every device that reads only the resolved row. APPENDED.
 	void (*setBase)(void* storage, const float* base, size_t n) = nullptr;
+	/// **WHY A ROUTE ONTO THIS CONTROL IS REFUSED RIGHT NOW, or null to admit it** — a PURE function of the device's stored row (`fieldsPresent`
+	/// of them), because the host asks it where it holds only rows: when a route is made (`backplane::mayRoute`), and again when the row
+	/// changes, when it drops a route the row no longer admits and says so (`ChainRecord::takePrunedRoutes`). For a control whose
+	/// `ParamDesc::modulatable` is static but whose meaning is not (the hosted Plugin's bank: bound to a plugin parameter that may or may not be
+	/// modulatable, or to none). Returns a static string the host may show; null for every control a device does not restrict. NULL IS THE
+	/// DECLARATION of a device that admits every route its descriptor does. APPENDED.
+	const char* (*routeRefusal)(const float* fields, size_t fieldsPresent, size_t control) = nullptr;
 };
 
 /// WHAT A HOST TELLS A MODULATOR AT THE MOMENT IT ADVANCES IT.

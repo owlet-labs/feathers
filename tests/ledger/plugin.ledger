@@ -18,3 +18,4 @@ param plugin a13 unit=number min=0 max=1 stepped=0
 param plugin a14 unit=number min=0 max=1 stepped=0
 param plugin a15 unit=number min=0 max=1 stepped=0
 param plugin a16 unit=number min=0 max=1 stepped=0
+param plugin modmask unit=number min=0 max=65535 stepped=1

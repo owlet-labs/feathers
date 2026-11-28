@@ -27,6 +27,7 @@
 #include "rack/rack_axes.h"
 #include "rack/rack_bridge.h"
 #include "rack/rack_engine.h"
+#include "backplane/routing.h"
 
 #include <algorithm>
 #include <array>
@@ -125,8 +126,46 @@ TEST_CASE("a file that is not a plugin is refused with a reason, and nothing is 
 
 namespace {
 
+/// A MODULATOR WHOSE EVERY READING IS KNOWN: tick `n` (from 0) publishes `((n % 7) + 1) / 8`, and logs it as it does, so a test restates the plugin's
+/// expected `param_mod` from the source's own numbers and not from anything the device computed.
+std::vector<float>& rampLog() {
+	static std::vector<float> log;
+	return log;
+}
+struct Ramp {
+	float value = 0.0f;
+};
+constexpr device::SourceDesc kRampSources[] = { { .key = "ramp", .name = "Test Ramp" } };
+constexpr device::ModOps kRampOps {
+	.stateBytes = sizeof(Ramp),
+	.stateAlign = alignof(Ramp),
+	.construct = [](void* s) { new (s) Ramp {}; },
+	.destruct = [](void* s) { static_cast<Ramp*>(s)->~Ramp(); },
+	.prepare = [](void*, double) {},
+	.reset = [](void*) {},
+	.setFields = [](void*, const float*, size_t) {},
+	.blockSamples = 64,
+	.tick =
+	    [](void* s, const device::ModTickContext&) {
+		    std::vector<float>& log = rampLog();
+		    static_cast<Ramp*>(s)->value = static_cast<float>(log.size() % 7 + 1) / 8.0f;
+		    log.push_back(static_cast<Ramp*>(s)->value);
+	    },
+	.outputAt = [](const void* s, size_t) { return static_cast<const Ramp*>(s)->value; },
+	.playhead = nullptr,
+};
+const device::Descriptor kRampDesc {
+	.traits = { .tag = "TRMP", .name = "Test Ramp", .hasCard = false, .hasExpanded = false, .perVoiceControl = -1 },
+	.params = {},
+	.outputs = kRampSources,
+	.mod = &kRampOps,
+};
+
 /// A CHAIN READY TO RUN holding the hosted Plugin device. The catalogue knows that one device, as it is in the build.
 const device::Descriptor* findPlugin(void*, const char* tag) {
+	if (device::sameTag(tag, kRampDesc.traits.tag)) {
+		return &kRampDesc;
+	}
 	return device::sameTag(tag, fx::plugin::kDescriptor.traits.tag) ? &fx::plugin::kDescriptor : nullptr;
 }
 const device::Catalogue kPluginCatalogue { nullptr, &findPlugin };
@@ -763,6 +802,197 @@ TEST_CASE("the bindings survive save and load, and the control's base reaches th
 	CHECK(rep.events[0].time == 0);
 	CHECK(rep.events[0].value == 2.0);
 	CHECK(rep.mode == 2.0);
+}
+
+//================================================================================================//
+// MODULATION — param_mod, never the value                                                         //
+//================================================================================================//
+
+namespace {
+
+/// A CHAIN WITH THE PLUGIN AND THE RAMP, the plugin's control 0 bound to the gain by touch (the plugin holds 0.5 of 0..2, so the control is 0.25).
+struct ModRig {
+	rack::InnerChain chain { rack::kRackAxes };
+	size_t lane = 0;
+	size_t rampLane = 0;
+	DeviceInstanceId id = kNoInstance;
+	DeviceInstanceId ramp = kNoInstance;
+	const clap_plugin* plugin = nullptr;
+	void* storage = nullptr;
+
+	ModRig() {
+		setGuestPath(kProbePath);
+		rampLog().clear();
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		lane = seatPlugin(chain);
+		id = idIn(chain, lane);
+		ramp = chain.bridge()->addDevice(kRampDesc.traits.tag);
+		REQUIRE(ramp != kNoInstance);
+		chain.bridge()->drain();
+		plugin = rawIn(chain, lane);
+		storage = storageIn(chain, lane);
+	}
+	void bindByTouch(size_t control, clap_id param) {
+		fx::plugin::setArmed(storage, static_cast<int>(control));
+		emitGesture(plugin, param, true);
+		runBlock(chain);
+		service(chain, lane);
+		chain.bridge()->drain();
+		runBlock(chain);
+	}
+	[[nodiscard]] backplane::Source source() const { return backplane::Source::output(ramp, 0); }
+	[[nodiscard]] backplane::Destination control(size_t bankControl) const { return backplane::Destination::control(id, kBank0 + bankControl); }
+};
+
+} // namespace
+
+TEST_CASE("a route onto a bound control reaches the plugin as param_mod per piece, in its units, and the value stream is unchanged") {
+	ModRig rig;
+	rig.bindByTouch(0, probe::kGainParamId);
+	rack::RackBridge* bridge = rig.chain.bridge();
+	REQUIRE(bridge->fieldAt(rig.id, kBank0) == doctest::Approx(0.25f));
+	const probe::Report before = reportOf(rig.plugin);
+	REQUIRE(before.valueEvents == 0);
+	REQUIRE(before.modEvents == 0);
+
+	bridge->setRouteAmount(rig.source(), rig.control(0), 0.5f);
+	REQUIRE(bridge->routeAmount(rig.source(), rig.control(0)) == 0.5f);
+	bridge->drain();
+	// THE ENGINE HANDS A DEVICE THE SOURCE'S READING FROM THE TICK BEFORE (as it does every device): the first piece sees what was published before this run.
+	REQUIRE(!rampLog().empty());
+	const float carried = rampLog().back();
+	rampLog().clear();
+	runBlock(rig.chain, 512); // eight pieces
+	const probe::Report rep = reportOf(rig.plugin);
+	REQUIRE(rampLog().size() == 8);
+
+	// PER PIECE: amount 0.5 x the source's reading x the parameter's span (2.0), handed at time 0, as `param_mod` and never as a value.
+	REQUIRE(rep.modEvents == 8);
+	REQUIRE(rep.eventCount == 8);
+	for (size_t i = 0; i < 8; ++i) {
+		CAPTURE(i);
+		CHECK(rep.events[i].type == CLAP_EVENT_PARAM_MOD);
+		CHECK(rep.events[i].paramId == probe::kGainParamId);
+		CHECK(rep.events[i].time == 0);
+		const double reading = i == 0 ? static_cast<double>(carried) : static_cast<double>(rampLog()[i - 1]);
+		CHECK(rep.events[i].value == doctest::Approx(0.5 * reading * (probe::kGainMax - probe::kGainMin)).epsilon(1e-5));
+	}
+	// THE VALUE STREAM IS UNCHANGED: no `param_value` was handed over, and the plugin's own value is still the 0.5 it held.
+	CHECK(rep.valueEvents == 0);
+	CHECK(rep.gain == 0.5);
+	// AND WHAT THE PLUGIN PLAYS IS ITS VALUE PLUS THE OFFSET: its last offset is the last piece's.
+	CHECK(rep.gainMod == doctest::Approx(0.5 * static_cast<double>(rampLog()[6]) * 2.0).epsilon(1e-5));
+
+	// REMOVING THE ROUTE SENDS ONE OFFSET OF 0, and then nothing more.
+	bridge->setRouteAmount(rig.source(), rig.control(0), 0.0f);
+	bridge->drain();
+	runBlock(rig.chain, 512);
+	const probe::Report gone = reportOf(rig.plugin);
+	REQUIRE(gone.modEvents == 9);
+	CHECK(gone.events[8].type == CLAP_EVENT_PARAM_MOD);
+	CHECK(gone.events[8].paramId == probe::kGainParamId);
+	CHECK(gone.events[8].value == 0.0);
+	CHECK(gone.gainMod == 0.0);
+	runBlock(rig.chain, 512);
+	CHECK(reportOf(rig.plugin).modEvents == 9);
+	CHECK(reportOf(rig.plugin).valueEvents == 0);
+}
+
+TEST_CASE("a route onto a control bound to a parameter the plugin does not let a host modulate is refused, with a reason, and the plugin sees no param_mod") {
+	ModRig rig;
+	rig.bindByTouch(0, probe::kGainParamId);
+	rig.bindByTouch(1, probe::kModeParamId); // the probe's stepped Mode: not modulatable
+	rack::RackBridge* bridge = rig.chain.bridge();
+	REQUIRE(bridge->fieldAt(rig.id, kBound) == 2.0f);
+
+	// THE MODULATABLE ONE TAKES A ROUTE; THE OTHER REFUSES, and says why.
+	CHECK(bridge->mayRoute(rig.source(), rig.control(0)));
+	CHECK(bridge->routeRefusalOf(rig.control(0)) == nullptr);
+	CHECK_FALSE(bridge->mayRoute(rig.source(), rig.control(1)));
+	const char* why = bridge->routeRefusalOf(rig.control(1));
+	REQUIRE(why != nullptr);
+	CHECK(std::string(why).find("does not allow") != std::string::npos);
+	bridge->setRouteAmount(rig.source(), rig.control(1), 0.5f);
+	CHECK(bridge->routeAmount(rig.source(), rig.control(1)) == 0.0f);
+
+	// A CONTROL BOUND TO NOTHING TAKES NO ROUTE EITHER, and the reason says so.
+	CHECK_FALSE(bridge->mayRoute(rig.source(), rig.control(2)));
+	const char* none = bridge->routeRefusalOf(rig.control(2));
+	REQUIRE(none != nullptr);
+	CHECK(std::string(none).find("bound to no parameter") != std::string::npos);
+	bridge->setRouteAmount(rig.source(), rig.control(2), 0.5f);
+	CHECK(bridge->routeAmount(rig.source(), rig.control(2)) == 0.0f);
+
+	runBlock(rig.chain, 512);
+	const probe::Report rep = reportOf(rig.plugin);
+	CHECK(rep.modEvents == 0);
+	CHECK(rep.modeMod == 0.0);
+}
+
+TEST_CASE("a binding that changes under a route leaves no offset on the parameter it left, and the route the new binding refuses is dropped") {
+	ModRig rig;
+	rig.bindByTouch(0, probe::kGainParamId);
+	rack::RackBridge* bridge = rig.chain.bridge();
+	bridge->setRouteAmount(rig.source(), rig.control(0), 0.5f);
+	bridge->drain();
+	runBlock(rig.chain, 512);
+	REQUIRE(reportOf(rig.plugin).gainMod != 0.0);
+
+	// RE-BIND CONTROL 0 TO THE MODE: the gain is handed an offset of 0, and the route (the Mode takes none) is dropped from the record.
+	fx::plugin::setArmed(rig.storage, 0);
+	emitGesture(rig.plugin, probe::kModeParamId, true);
+	runBlock(rig.chain);
+	service(rig.chain, rig.lane);
+	bridge->drain();
+	runBlock(rig.chain, 256);
+	fx::plugin::Binding now;
+	REQUIRE(fx::plugin::bindingOf(rig.storage, 0, &now));
+	CHECK(now.id == probe::kModeParamId);
+	const probe::Report rep = reportOf(rig.plugin);
+	CHECK(rep.gainMod == 0.0);
+	CHECK(rep.modeMod == 0.0);
+	CHECK(bridge->routeAmount(rig.source(), rig.control(0)) == 0.0f);
+	// AND NOTHING WAS HANDED TO THE MODE AS AN OFFSET, only the zero to the gain.
+	bool modeModded = false;
+	for (uint32_t i = 0; i < std::min(rep.eventCount, probe::kMaxLoggedEvents); ++i) {
+		modeModded = modeModded || (rep.events[i].type == CLAP_EVENT_PARAM_MOD && rep.events[i].paramId == probe::kModeParamId);
+	}
+	CHECK_FALSE(modeModded);
+}
+
+TEST_CASE("the plugin is told which parameters are mapped and which a route is moving") {
+	ModRig rig;
+	rig.bindByTouch(0, probe::kGainParamId);
+	rack::RackBridge* bridge = rig.chain.bridge();
+	service(rig.chain, rig.lane);
+	probe::Report rep = reportOf(rig.plugin);
+	// MAPPED, with the control's name and the host's colour; not yet moving.
+	REQUIRE(rep.indication[0].seen);
+	CHECK(rep.indication[0].mapped);
+	CHECK(std::string(rep.indication[0].label) == "A01");
+	CHECK(rep.indication[0].red == 0x2A);
+	CHECK(rep.indication[0].green == 0xB7);
+	CHECK(rep.indication[0].blue == 0xA8);
+	CHECK(rep.indication[0].automation == CLAP_PARAM_INDICATION_AUTOMATION_NONE);
+	CHECK_FALSE(rep.indication[1].seen);
+
+	// A ROUTE MOVING IT: told it is being driven.
+	bridge->setRouteAmount(rig.source(), rig.control(0), 0.5f);
+	bridge->drain();
+	runBlock(rig.chain, 512);
+	service(rig.chain, rig.lane);
+	CHECK(reportOf(rig.plugin).indication[0].automation == CLAP_PARAM_INDICATION_AUTOMATION_PLAYING);
+
+	// THE ROUTE GONE AND QUIET FOR A WHILE: back to none.
+	bridge->setRouteAmount(rig.source(), rig.control(0), 0.0f);
+	bridge->drain();
+	for (int i = 0; i < 40; ++i) {
+		runBlock(rig.chain, 4096);
+	}
+	service(rig.chain, rig.lane);
+	CHECK(reportOf(rig.plugin).indication[0].automation == CLAP_PARAM_INDICATION_AUTOMATION_NONE);
+	CHECK(reportOf(rig.plugin).indication[0].mapped);
 }
 TEST_CASE("the body reads what it wrote and refuses what it cannot read whole") {
 	fx::plugin::Body in;

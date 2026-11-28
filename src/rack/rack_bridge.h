@@ -303,6 +303,8 @@ public:
 	}
 	/// What a leaf device asked of the host since last taken — see `Converger::takeLeafRequests`. Thread-safe.
 	[[nodiscard]] Converger::LeafRequests takeLeafRequests() noexcept { return converger_.takeLeafRequests(); }
+	/// **WHY A ROUTE ONTO `d` IS REFUSED BY ITS DEVICE NOW**, or null (`AudioOps::routeRefusal`): what a control says when a route cannot land on it.
+	[[nodiscard]] const char* routeRefusalOf(backplane::Destination d) const noexcept { return record_.routeRefusalOf(d); }
 	[[nodiscard]] const RackEngine& engineForTest() const noexcept { return engine_; }
 
 	/// THE RECORD'S ROW. Absent is the declared default, never zero (`device_row.h`'s rule).

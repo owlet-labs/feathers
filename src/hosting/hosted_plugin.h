@@ -63,6 +63,8 @@ public:
 		double max = 1.0;
 		double def = 0.0;
 		bool stepped = false;
+		/// THE PLUGIN ALLOWS A HOST TO MODULATE IT (CLAP's `IS_MODULATABLE`): a parameter without it takes a base and nothing else.
+		bool modulatable = false;
 	};
 	/// THE DECLARATION OF PARAMETER `id`, false for an id the plugin does not have.
 	[[nodiscard]] virtual bool paramInfo(uint32_t id, ParamInfo* out) = 0;
@@ -72,6 +74,17 @@ public:
 	/// SET PARAMETER `id` TO `value` (its own units) at the start of the next `processStereo`. AUDIO THREAD, no allocation: a fixed number
 	/// of values wait (a second value for the same id replaces the first; one past the capacity is dropped).
 	virtual void queueParamValue(uint32_t id, double value) = 0;
+
+	/// **CAN THIS BACKEND MODULATE A PARAMETER WITHOUT MOVING ITS VALUE?** True for CLAP (`param_mod`: the value the plugin plays is its value plus an
+	/// offset the host owns). A format that can only set values (VST3) answers false and the device then treats every parameter as unmodulatable: a
+	/// modulation that overwrote the base would put an LFO's position into the plugin's saved state, so that path is not built.
+	[[nodiscard]] virtual bool nonDestructiveMod() const = 0;
+	/// SET THE OFFSET ON PARAMETER `id` to `amount` (its own units; 0 clears it) at the start of the next `processStereo`. AUDIO THREAD, no allocation, same
+	/// capacity rules as `queueParamValue`. Only for a backend whose `nonDestructiveMod()` is true.
+	virtual void queueParamMod(uint32_t id, double amount) = 0;
+	/// TELL THE PLUGIN WHICH OF ITS PARAMETERS THE HOST DRIVES (the plugin's own window may mark them): `mapped` is a binding, `modulated` a route
+	/// that is moving it; `label` names the host control. MESSAGE THREAD. A plugin without the extension ignores it.
+	virtual void setParamIndication(uint32_t id, bool mapped, bool modulated, const char* label) = 0;
 
 	/// WHAT THE PLUGIN ITSELF DID TO ITS PARAMETERS during the last `processStereo`: a value it moved (its own GUI's knob) or a gesture it began or ended.
 	struct GuestEvent {

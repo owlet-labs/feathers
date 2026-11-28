@@ -63,6 +63,17 @@ inline constexpr const char* kExtensionId = "feathers.test.probe/1";
 
 inline constexpr uint32_t kMaxLoggedCalls = 256;
 
+/// WHAT THE HOST LAST TOLD THE PLUGIN ABOUT ONE PARAMETER through the param-indication extension.
+struct Indication {
+	bool seen = false;
+	bool mapped = false;
+	uint32_t automation = 0; ///< the CLAP automation state (0 none, 2 playing)
+	uint8_t red = 0;
+	uint8_t green = 0;
+	uint8_t blue = 0;
+	char label[16] = {};
+};
+
 struct Report {
 	uint32_t init = 0;
 	uint32_t activate = 0;
@@ -87,6 +98,12 @@ struct Report {
 	/// EVERY PARAMETER EVENT HANDED TO THE PLUGIN (in `process` or `params.flush`), the first `kMaxLoggedEvents` of them, and how many value events there were in all.
 	uint32_t eventCount = 0;
 	uint32_t valueEvents = 0;
+	/// `param_mod` EVENTS HANDED TO THE PLUGIN (also in `events`, with `type` CLAP_EVENT_PARAM_MOD and the amount as `value`), and the offset it now holds on each parameter.
+	uint32_t modEvents = 0;
+	double gainMod = 0.0;
+	double modeMod = 0.0;
+	/// THE PARAM-INDICATION CALLS RECEIVED: [0] the gain, [1] the mode.
+	Indication indication[2] = {};
 	LoggedEvent events[kMaxLoggedEvents] = {};
 	/// THE PARAMETERS' CURRENT VALUES, in the plugin's own units.
 	double gain = kGainDefault;

@@ -1226,6 +1226,8 @@ public:
 	/// **WHAT EACH DEVICE IS AND WHERE IT STANDS, BY ID** — the record's view, for the routing authority
 	/// and for a surface that asks what a source or destination belongs to. Valid while this bridge is.
 	[[nodiscard]] backplane::DeviceView devices() const noexcept { return chains_.devices(); }
+	/// **WHY A ROUTE ONTO `d` IS REFUSED BY ITS DEVICE NOW**, or null (`AudioOps::routeRefusal`): what a control says when a route cannot land on it.
+	[[nodiscard]] const char* routeRefusalOf(backplane::Destination d) const noexcept { return chains_.routeRefusalOf(d); }
 	/// The device `id`, in either chain, or null.
 	[[nodiscard]] const device::Descriptor* descriptorOf(DeviceInstanceId id) const noexcept;
 

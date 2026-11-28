@@ -29,10 +29,16 @@ ClapGuest* guestOf(const clap_host* host) { return static_cast<ClapGuest*>(host-
 
 // THE EVENT LISTS THE PLUGIN IS HANDED: the parameter values waiting (`queueParamValue`), and a recorder for what it does to its own parameters.
 struct ClapEventLists {
-	static uint32_t inSize(const clap_input_events* l) { return static_cast<uint32_t>(static_cast<const ClapGuest*>(l->ctx)->inCount_); }
+	static uint32_t inSize(const clap_input_events* l) {
+		const auto* g = static_cast<const ClapGuest*>(l->ctx);
+		return static_cast<uint32_t>(g->inCount_ + g->modCount_);
+	}
 	static const clap_event_header* inAt(const clap_input_events* l, uint32_t i) {
 		const auto* g = static_cast<const ClapGuest*>(l->ctx);
-		return i < g->inCount_ ? &g->inEvents_[i].header : nullptr;
+		if (i < g->inCount_) {
+			return &g->inEvents_[i].header;
+		}
+		return i - g->inCount_ < g->modCount_ ? &g->modEvents_[i - g->inCount_].header : nullptr;
 	}
 	static bool outPush(const clap_output_events* l, const clap_event_header* h) {
 		auto* g = static_cast<ClapGuest*>(l->ctx);
@@ -188,6 +194,7 @@ bool ClapGuest::processStereo(float* left, float* right, int frames) {
 	p.out_events = &outEvents;
 	const clap_process_status status = plugin_->process(plugin_, &p);
 	inCount_ = 0; // the plugin has had them, whatever it answered
+	modCount_ = 0;
 	if (status == CLAP_PROCESS_ERROR) {
 		return false;
 	}
@@ -292,6 +299,7 @@ bool ClapGuest::paramInfo(uint32_t id, ParamInfo* out) {
 			out->max = info.max_value;
 			out->def = info.default_value;
 			out->stepped = (info.flags & CLAP_PARAM_IS_STEPPED) != 0;
+			out->modulatable = (info.flags & CLAP_PARAM_IS_MODULATABLE) != 0;
 			return true;
 		}
 	}
@@ -339,6 +347,55 @@ size_t ClapGuest::takeEvents(GuestEvent* out, size_t capacity) {
 	}
 	outCount_ = 0;
 	return n;
+}
+
+} // namespace feathers::hosting
+
+namespace feathers::hosting {
+
+void ClapGuest::queueParamMod(uint32_t id, double amount) {
+	for (size_t i = 0; i < modCount_; ++i) {
+		if (modEvents_[i].param_id == id) {
+			modEvents_[i].amount = amount;
+			return;
+		}
+	}
+	if (modCount_ >= modEvents_.size()) {
+		return;
+	}
+	clap_event_param_mod e {};
+	e.header.size = sizeof(e);
+	e.header.time = 0;
+	e.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+	e.header.type = CLAP_EVENT_PARAM_MOD;
+	e.header.flags = 0;
+	e.param_id = id;
+	e.cookie = nullptr;
+	e.note_id = -1;
+	e.port_index = -1;
+	e.channel = -1;
+	e.key = -1;
+	e.amount = amount;
+	modEvents_[modCount_++] = e;
+}
+
+void ClapGuest::setParamIndication(uint32_t id, bool mapped, bool modulated, const char* label) {
+	if (plugin_ == nullptr) {
+		return;
+	}
+	const auto* ext = static_cast<const clap_plugin_param_indication*>(plugin_->get_extension(plugin_, CLAP_EXT_PARAM_INDICATION));
+	if (ext == nullptr) {
+		return;
+	}
+	// THE HOST'S COLOUR for what it drives: a fixed teal, the same for a mapping and for a modulation, so a plugin window can say "ours".
+	const clap_color color { 255, 0x2A, 0xB7, 0xA8 };
+	if (ext->set_mapping != nullptr) {
+		ext->set_mapping(plugin_, id, mapped, mapped ? &color : nullptr, mapped ? label : nullptr, nullptr);
+	}
+	if (ext->set_automation != nullptr) {
+		ext->set_automation(plugin_, id, mapped && modulated ? CLAP_PARAM_INDICATION_AUTOMATION_PLAYING : CLAP_PARAM_INDICATION_AUTOMATION_NONE,
+		                    mapped && modulated ? &color : nullptr);
+	}
 }
 
 } // namespace feathers::hosting

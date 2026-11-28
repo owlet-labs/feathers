@@ -227,6 +227,8 @@ public:
 	/// live modulatable destination, and the host's own policy) asked of this record's structure. The one
 	/// gate a gesture, a loader and this record's own `setRoute` share.
 	[[nodiscard]] bool mayRoute(backplane::Source s, backplane::Destination d) const noexcept;
+	/// **WHY THE DEVICE REFUSES A ROUTE ONTO `d` NOW** (`AudioOps::routeRefusal`, asked of its stored row), or null: a static string a surface may show.
+	[[nodiscard]] const char* routeRefusalOf(backplane::Destination d) const noexcept;
 
 	// **NO ROUTE IS REFUSED FOR ROOM** (backlog OJ). The route cap (EA's `setRouteCap`/`fullFor`) is deleted: the
 	// graph's edge store grows (`Graph::makeEdgeRoom`) and so does everything downstream of the publish.
@@ -336,6 +338,8 @@ private:
 	[[nodiscard]] DeviceState* mutableRowOf(DeviceInstanceId id) noexcept;
 	/// TELL THE GRAPH WHETHER THE DEVICE READS ITS AUDIO, BY ITS ROW NOW — routes that forbids go into `pruned_`.
 	void syncReadsAudio(DeviceInstanceId id);
+	/// Drop (and report) the routes onto `id` that its own gate no longer admits.
+	void syncRouteRefusals(DeviceInstanceId id);
 
 	device::Catalogue catalogue_;
 	std::vector<ChainCapacity> capacities_;

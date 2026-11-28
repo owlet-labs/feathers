@@ -2476,3 +2476,51 @@ TEST_CASE("MATH card: the operator menu lists × + − min max") {
 	CHECK(seat.card->op().readout() == "min");
 }
 
+
+TEST_CASE("MACROS8 card: a type or polarity pick is one undo step and undo puts it back by value; a long output name and every type's face say the name whole on hover") {
+	ModFixture f;
+	ui::EditHistory& history = *f.gui.history();
+	const MacrosSeat seat = seatVariant(f, "MACROS8");
+	constexpr size_t kLast = 7;
+	ui::MacroSlot& slot = seat.card->slot(kLast);
+
+	// A TYPE PICK: one step; undo returns the field to its stored value, redo applies it again.
+	const double typeBefore = f.deviceHost.fieldAt(seat.device, mac::typeField(8, kLast));
+	const size_t steps = history.length();
+	ui::chooseMacroMenuEntry(slot.menuHooks(), ui::kMacroMenuLatch);
+	CHECK(f.deviceHost.fieldAt(seat.device, mac::typeField(8, kLast)) == doctest::Approx(1.0));
+	CHECK(history.length() == steps + 1);
+	history.undo();
+	CHECK(f.deviceHost.fieldAt(seat.device, mac::typeField(8, kLast)) == doctest::Approx(typeBefore));
+	history.redo();
+	CHECK(f.deviceHost.fieldAt(seat.device, mac::typeField(8, kLast)) == doctest::Approx(1.0));
+	// A POLARITY PICK likewise.
+	const size_t steps2 = history.length();
+	ui::chooseMacroMenuEntry(slot.menuHooks(), ui::kMacroMenuBipolar);
+	CHECK(f.deviceHost.fieldAt(seat.device, mac::bipolarField(8, kLast)) == doctest::Approx(1.0));
+	CHECK(history.length() == steps2 + 1);
+	history.undo();
+	CHECK(f.deviceHost.fieldAt(seat.device, mac::bipolarField(8, kLast)) == doctest::Approx(0.0));
+
+	// RELATIVE IS NOT OFFERED ON THIS CARD (the device has no relative road): the menu holds no such entry.
+	for (const std::string& label : ui::macroMenuLabelsForTest(slot.menuHooks())) {
+		CHECK(label.find("Relative") == std::string::npos);
+	}
+
+	// THE LONGEST NAME A HAND CAN TYPE (24) is the output's label; the slot's hover says it whole at the start, for each type its face can take.
+	const std::string longName = "Humanize Amount Over Tim";
+	ui::chooseMacroMenuEntry(slot.menuHooks(), ui::kMacroMenuRename);
+	REQUIRE(slot.renaming());
+	typeInto(slot.field(), longName);
+	REQUIRE(f.bridge.outputLabel(seat.device, kLast) == longName);
+	for (const int t : { ui::kMacroMenuKnob, ui::kMacroMenuLatch, ui::kMacroMenuMomentary }) {
+		CAPTURE(t);
+		ui::chooseMacroMenuEntry(slot.menuHooks(), t);
+		seat.card->resized();
+		visage::Frame* face = slot.frameAtPoint({ slot.width() * 0.5f, slot.height() * 0.5f });
+		REQUIRE(face != nullptr);
+		const auto* source = dynamic_cast<const ui::TooltipSource*>(face);
+		REQUIRE(source != nullptr);
+		CHECK(ui::hoverText(*source, { face->width() * 0.5f, face->height() * 0.5f }).rfind(longName, 0) == 0);
+	}
+}

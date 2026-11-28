@@ -22,6 +22,7 @@
 #include "plugin/ui/settings_screen.h"
 
 #include "hosting/hosting_prefs.h"
+#include "hosting/module.h"
 #include "hosting/plugin_directory.h"
 #include "plugin/event_log.h"
 #include "plugin/ui/chrome_hue.h"
@@ -936,7 +937,7 @@ void SettingsScreen::drawLocations(visage::Canvas& canvas) {
 		const float statusW = 96.0f;
 		const float removeW = rows[i].user ? kLocationRowHeight : 0.0f;
 		canvas.setColor(kInk);
-		canvas.text(rows[i].path.string(), face, visage::Font::kLeft, r.x(), r.y(), r.width() - tagW - statusW - removeW - 8.0f, r.height());
+		canvas.text(hosting::utf8Of(rows[i].path), face, visage::Font::kLeft, r.x(), r.y(), r.width() - tagW - statusW - removeW - 8.0f, r.height());
 		canvas.setColor(kMuted);
 		canvas.text(rows[i].tag, small, visage::Font::kLeft, r.right() - removeW - statusW - tagW, r.y(), tagW, r.height());
 		canvas.setColor(bad ? kAccent : kMuted);

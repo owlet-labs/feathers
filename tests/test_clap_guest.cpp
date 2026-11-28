@@ -994,6 +994,92 @@ TEST_CASE("the plugin is told which parameters are mapped and which a route is m
 	CHECK(reportOf(rig.plugin).indication[0].automation == CLAP_PARAM_INDICATION_AUTOMATION_NONE);
 	CHECK(reportOf(rig.plugin).indication[0].mapped);
 }
+
+//================================================================================================//
+// THE SERVICES TABLE GROWS AT THE END                                                              //
+//================================================================================================//
+
+namespace {
+
+struct ServiceTally {
+	int callbacks = 0;
+	int restarts = 0;
+	int dirty = 0;
+	std::vector<std::pair<size_t, float>> writes;
+};
+
+device::LeafServices talliedServices(ServiceTally* tally, uint32_t size) {
+	device::LeafServices s;
+	s.host = tally;
+	s.self = 7;
+	s.setOwnField = [](void* h, DeviceInstanceId, size_t control, float value) { static_cast<ServiceTally*>(h)->writes.emplace_back(control, value); };
+	s.markDirty = [](void* h, DeviceInstanceId) { ++static_cast<ServiceTally*>(h)->dirty; };
+	s.requestCallback = [](void* h, DeviceInstanceId) { ++static_cast<ServiceTally*>(h)->callbacks; };
+	s.requestRestart = [](void* h, DeviceInstanceId) { ++static_cast<ServiceTally*>(h)->restarts; };
+	s.size = size;
+	return s;
+}
+
+
+template <typename F>
+uint32_t offsetOf(F device::LeafServices::*member) {
+	const device::LeafServices probeTable;
+	return static_cast<uint32_t>(reinterpret_cast<const char*>(&(probeTable.*member)) - reinterpret_cast<const char*>(&probeTable));
+}
+
+/// A DEVICE HANDED `services`, TOUCHED BY THE PLUGIN WHILE ARMED: the block asks for a callback, the beat binds and writes its controls.
+void touchAndService(const device::LeafServices& services) {
+	setGuestPath(kProbePath);
+	DeviceBox device;
+	fx::plugin::kAudioOps.setHost(device.storage(), services);
+	fx::plugin::setArmed(device.storage(), 0);
+	emitGesture(device.raw(), probe::kGainParamId, true);
+	std::array<float, 64> l {};
+	std::array<float, 64> r {};
+	device.process(l.data(), r.data(), 64);
+	fx::plugin::kAudioOps.service(device.storage());
+	fx::plugin::Binding got;
+	// THE DEVICE WORKS WHATEVER THE TABLE: the touch still binds.
+	CHECK(fx::plugin::bindingOf(device.storage(), 0, &got));
+	CHECK(got.id == probe::kGainParamId);
+}
+
+} // namespace
+
+TEST_CASE("a host handing a shorter services table leaves the device working, with the entries beyond it absent") {
+	// THE SDK'S OWN RULE, first: an entry is offered only inside `size` and non-null, and `taken` copies no more than was written.
+	const uint32_t beforeRestart = offsetOf(&device::LeafServices::requestRestart);
+	const uint32_t beforeCallback = offsetOf(&device::LeafServices::requestCallback);
+	ServiceTally probeTally;
+	const device::LeafServices cutAtRestart = device::LeafServices::taken(talliedServices(&probeTally, beforeRestart));
+	CHECK(cutAtRestart.offers(&device::LeafServices::requestCallback));
+	CHECK(cutAtRestart.offers(&device::LeafServices::setOwnField));
+	CHECK_FALSE(cutAtRestart.offers(&device::LeafServices::requestRestart));
+	CHECK(cutAtRestart.requestRestart == nullptr);
+	CHECK(device::LeafServices::taken(talliedServices(&probeTally, sizeof(device::LeafServices))).offers(&device::LeafServices::requestRestart));
+
+	SUBCASE("cut before requestRestart: everything the device uses is there") {
+		ServiceTally tally;
+		touchAndService(talliedServices(&tally, beforeRestart));
+		CHECK(tally.callbacks == 1); // the audio thread's touch asked for a visit
+		CHECK(tally.restarts == 0);
+		CHECK(!tally.writes.empty()); // the beat wrote the control it bound, and the mirrors
+	}
+	SUBCASE("cut before requestCallback: the device asks for no visit, and still binds and writes") {
+		ServiceTally tally;
+		touchAndService(talliedServices(&tally, beforeCallback));
+		CHECK(tally.callbacks == 0);
+		CHECK(tally.restarts == 0);
+		CHECK(!tally.writes.empty());
+	}
+	SUBCASE("a table of nothing but its size: no entry is read, and the device still works") {
+		ServiceTally tally;
+		touchAndService(talliedServices(&tally, sizeof(uint32_t)));
+		CHECK(tally.callbacks == 0);
+		CHECK(tally.writes.empty());
+		CHECK(tally.dirty == 0);
+	}
+}
 TEST_CASE("the body reads what it wrote and refuses what it cannot read whole") {
 	fx::plugin::Body in;
 	in.format = fx::plugin::kFormatClap;

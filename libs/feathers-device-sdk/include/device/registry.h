@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <string>
 
@@ -505,6 +506,9 @@ inline constexpr int kMaxScratchFrames = 65536;
 /// each is only a request: the host answers `requestCallback` with one `AudioOps::service` call on the message thread soon, and
 /// `requestRestart` by deactivating and re-activating (which re-prepares every device).
 struct LeafServices {
+	/// **THE TABLE MAY GROW AT THE END.** `size` is `sizeof(LeafServices)` as the host that filled it was built; a device reads an entry only if it lies
+	/// within `size` and is non-null (`offers`), and takes the table with `taken`, which copies no more than the host wrote. A newer entry is then absent, not garbage.
+	uint32_t size = sizeof(LeafServices);
 	void* host = nullptr;
 	DeviceInstanceId self = kNoInstance;
 	/// WRITE THIS DEVICE'S OWN CONTROL `control` (the host's own field write: no undo step, and no write for a value already stored).
@@ -515,6 +519,23 @@ struct LeafServices {
 	void (*requestCallback)(void* host, DeviceInstanceId self) = nullptr;
 	/// ASK THE HOST TO DEACTIVATE AND RE-ACTIVATE (a latency or a port layout that moved).
 	void (*requestRestart)(void* host, DeviceInstanceId self) = nullptr;
+
+	/// WHETHER THIS TABLE HOLDS ENTRY `member` — inside `size` and non-null. Ask it before every call: `if (services.offers(&LeafServices::requestRestart))`.
+	template <typename F>
+	[[nodiscard]] bool offers(F LeafServices::*member) const noexcept {
+		const size_t at = static_cast<size_t>(reinterpret_cast<const char*>(&(this->*member)) - reinterpret_cast<const char*>(this));
+		return at + sizeof(F) <= size && this->*member != nullptr;
+	}
+	/// THE TABLE A HOST OFFERED, AS THIS DEVICE'S HEADER KNOWS IT: the first `min(size, sizeof)` bytes, the rest absent (null). Never reads past what the host wrote.
+	[[nodiscard]] static LeafServices taken(const LeafServices& offered) noexcept {
+		LeafServices own;
+		const size_t n = offered.size < sizeof(LeafServices) ? offered.size : sizeof(LeafServices);
+		if (n >= sizeof(uint32_t)) {
+			std::memcpy(&own, &offered, n);
+		}
+		own.size = static_cast<uint32_t>(n);
+		return own;
+	}
 };
 
 struct AudioOps {

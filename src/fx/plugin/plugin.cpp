@@ -307,10 +307,10 @@ struct OpsPlugin {
 		}
 		const float adopt = normalOf(current, table[k].min, table[k].max);
 		publishSlot(k, true, adopt);
-		if (services.setOwnField != nullptr) {
+		if (services.offers(&device::LeafServices::setOwnField)) {
 			services.setOwnField(services.host, services.self, kFirstBank + k, adopt);
 		}
-		if (services.markDirty != nullptr) {
+		if (services.offers(&device::LeafServices::markDirty)) {
 			services.markDirty(services.host, services.self);
 		}
 		armed.store(-1, std::memory_order_release);
@@ -322,7 +322,7 @@ struct OpsPlugin {
 		while (ring.pop(&e)) {
 			const int k = slotOfId(e.id);
 			if (k >= 0) {
-				if (e.kind == hosting::HostedPlugin::GuestEvent::Kind::Value && services.setOwnField != nullptr) {
+				if (e.kind == hosting::HostedPlugin::GuestEvent::Kind::Value && services.offers(&device::LeafServices::setOwnField)) {
 					const Binding& b = table[static_cast<size_t>(k)];
 					services.setOwnField(services.host, services.self, kFirstBank + static_cast<size_t>(k), normalOf(e.value, b.min, b.max));
 				}
@@ -354,7 +354,7 @@ struct OpsPlugin {
 	/// here, on the beat). The mask goes first: a control that becomes bound must not be refused for the beat between the two writes. The host
 	/// drops any route the row then no longer admits (`AudioOps::routeRefusal`) and says so.
 	void mirrorBank() {
-		if (services.setOwnField == nullptr) {
+		if (!services.offers(&device::LeafServices::setOwnField)) {
 			return;
 		}
 		const int mask = modMask();
@@ -514,7 +514,7 @@ struct OpsPlugin {
 				pushed = true;
 			}
 		}
-		if (pushed && services.requestCallback != nullptr) {
+		if (pushed && services.offers(&device::LeafServices::requestCallback)) {
 			services.requestCallback(services.host, services.self);
 		}
 	}
@@ -682,7 +682,8 @@ const device::AudioOps kAudioOps {
 	        }
         },
     .processMono = nullptr,
-    .setHost = [](void* storage, const device::LeafServices& services) { asPlugin(storage).services = services; },
+    // TAKEN, NOT COPIED WHOLE: a host built against an older header offers a shorter table, and what it did not write is absent (`LeafServices::offers`).
+    .setHost = [](void* storage, const device::LeafServices& services) { asPlugin(storage).services = device::LeafServices::taken(services); },
     .service = [](void* storage) { asPlugin(storage).service(); },
     .setBase =
         [](void* storage, const float* base, size_t n) {

@@ -451,8 +451,8 @@ TEST_CASE("OU: each browser lists only its own kind") {
 	ui::ContainerPresets rackDevice = ui::makeRackDevicePresets(*rig.top, rackId, nullptr);
 	ui::ContainerPresets top = ui::makeTopPresets(*rig.top, nullptr);
 	const std::vector<std::string> chains { "Init", "Lead Chain" };
-	// The factory Racks bank (Multiband Saturation) installs into a fresh root, so it is listed too.
-	const std::vector<std::string> racks { "Init", "Multiband Saturation", "Wide Rack" };
+	// (The factory Racks bank held one preset that carried the built-in macro state; it was deleted with the macros' move into the lane.)
+	const std::vector<std::string> racks { "Init", "Wide Rack" };
 	CHECK(chainDevice.browser->bank() == kChainPresetBank);
 	CHECK(rackDevice.browser->bank() == kRackPresetBank);
 	CHECK(namesOf(*chainDevice.browser) == chains);

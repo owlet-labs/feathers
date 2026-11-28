@@ -63,8 +63,7 @@ shot	w_HARM	-	widget-shot	HARM|--audio|3
 shot	w_OWLTT	-	widget-shot	OWLTT|--audio|3
 shot	w_PAT	-	widget-shot	PAT|--pattern-like
 shot	w_PHFL	-	widget-shot	PHFL|Phaser Feedback=0.6|Phaser LFO Depth=0.6|--audio|3
-# The Rack window loaded with the factory Bands-mode preset (the browser's own load road), audio running through it.
-shot	w_RACK	-	widget-shot	RACK|--rack-chains|1:open|--rack-preset|@path:presets/factory/Racks/Multiband Saturation.fpreset|--audio|3
+# (The Rack window's README capture loaded the factory Multiband Saturation preset, deleted with the macros' move into the lane: it needs a new preset.)
 shot	w_RESONATE	-	widget-shot	RESONATE|--resonate-drone|FVERB|--resonate-wet|DELAY|--audio|3
 shot	w_SHPR	-	widget-shot	SHPR|--audio|3
 shot	w_SKLITTER	-	widget-shot	SKLITTER|--rails|both|--chain-add|DELAY|--grain-add|PITCH|Engage=1|--audio|3

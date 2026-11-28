@@ -279,7 +279,7 @@ int main(int argc, char** argv) {
 	//   window     ui::hasExpandedView(d)                      (the editor's own question)
 	//   poly       traits.perVoiceControl >= 0                 (the device declares a Poly switch)
 	//   keytrack   a control whose key ends in `track`          (key_track, <device>_keytrack, eroder_track)
-	//   linear     a Choice control with a label "Linear"       (EQ's Phase: Minimum / Linear)
+	//   linear     declaresLinearPhase(d): a Choice with the labels Minimum and Linear (EQ's Phase), not any "Linear" label
 	//   sidechain  audio->setSidechain != null                  (the plugin's sidechain input is handed to it)
 	//   modout     !outputs.empty()                             (it publishes modulation sources)
 	//   notein     notes != null                                (it sits in the note lane)
@@ -291,16 +291,11 @@ int main(int argc, char** argv) {
 		rack::registerChainExpandedView();
 		for (const device::Descriptor& d : kDevices) {
 			bool keytrack = false;
-			bool linear = false;
+			const bool linear = declaresLinearPhase(d);
 			for (const auto& p : d.params) {
 				const std::string key = p.key;
 				if (key.size() >= 5 && key.compare(key.size() - 5, 5, "track") == 0) {
 					keytrack = true;
-				}
-				if (p.unit == device::Unit::Choice) {
-					for (const char* label : p.names) {
-						linear = linear || std::strcmp(label, "Linear") == 0;
-					}
 				}
 			}
 			std::printf("device\t%zu\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
@@ -663,6 +658,10 @@ int main(int argc, char** argv) {
 	/// `--rack-pane <chain>` with `--rack-chains`: the Rack window in Tabs with the first device's own window in a pane (`rack_front` = Window),
 	/// the chain at that index (0-based) in front.
 	int rackPane = -1;
+	/// `--rack-view tabs|pads` with `--rack-chains`: the Rack window in that view, the first chain in front (the horizontal-flow venue).
+	int rackViewKind = 0;
+	/// `--rack-chain-device <TAG>` with `--rack-chains`: that device in the first chain (a card in the Tabs or Pads row).
+	std::string rackChainDevice;
 	/// `--rack-rename <tabs|pads>:<chain>` with `--rack-chains`: the Rack window's Rename field opened by the context menu's own pick, "Kick" typed in.
 	std::string rackRename;
 	/// `--rack-arm-macro N` (1..8): press the Rack window's arrow for macro N, as a hand does, so the chains' controls light. 0 is not asked.
@@ -1302,6 +1301,15 @@ int main(int argc, char** argv) {
 		}
 		if (arg == "--rack-rename" && i + 1 < argc) {
 			rackRename = argv[++i];
+			continue;
+		}
+		if (arg == "--rack-view" && i + 1 < argc) {
+			const std::string v = argv[++i];
+			rackViewKind = v == "tabs" ? 1 : v == "pads" ? 2 : 0;
+			continue;
+		}
+		if (arg == "--rack-chain-device" && i + 1 < argc) {
+			rackChainDevice = argv[++i];
 			continue;
 		}
 		if (arg == "--rack-pane" && i + 1 < argc) {
@@ -2646,6 +2654,9 @@ int main(int argc, char** argv) {
 			if (rackChainsKeyed) {
 				rack.setChainKey(c, 36 + static_cast<int>(c));
 			}
+			if (c == 0 && !rackChainDevice.empty()) {
+				(void)rack.chainAt(c)->bridge()->addDevice(rackChainDevice.c_str());
+			}
 			if (rackChainsDevices && c > 0 && !(rackChainsNested && c == 1)) {
 				(void)rack.chainAt(c)->bridge()->addDevice(fx::drumdevice::kTraits.tag);
 				if (c % 2 == 0) {
@@ -2685,6 +2696,14 @@ int main(int argc, char** argv) {
 			std::printf("rack:     %zu chain(s), card only\n", rack.chainCount());
 		}
 		else {
+			if (rackViewKind > 0 && rackPane < 0) {
+				BridgeDeviceHost viewHost(bridge);
+				viewHost.setField(bridge.fxDeviceAt(slot), static_cast<size_t>(pr::Param::View), static_cast<float>(rackViewKind));
+				viewHost.setField(bridge.fxDeviceAt(slot), static_cast<size_t>(pr::Param::ViewedChain), 0.0f);
+				for (int i = 0; i < 3; ++i) {
+					(void)panel->updateContent();
+				}
+			}
 			if (rackPane >= 0) {
 				const DeviceInstanceId rackId = bridge.fxDeviceAt(slot);
 				BridgeDeviceHost paneHost(bridge);
@@ -2753,8 +2772,14 @@ int main(int argc, char** argv) {
 			if (rackChainsOpen) {
 				panel->railForTest(0).setCollapsed(false);
 			}
-			panel->setBounds(0.0f, 0.0f, std::max(static_cast<float>(panel->width()), panel->minimumSize().x),
-			                 std::max(static_cast<float>(panel->height()), panel->minimumSize().y));
+			// THE WINDOW'S OWN WIDTH, AS THE EDITOR GIVES IT: at least the minimum, but never past the layer the panel stands in (the overlay
+			// clamps a panel to its layer, and a row of chains wider than that scrolls). A harness that grew the content past the panel's edge
+			// showed a window the editor cannot make, and hid the clipping a narrow editor causes.
+			float wantWidth = std::max(static_cast<float>(panel->width()), panel->minimumSize().x);
+			if (const visage::Frame* holder = panel->parent(); holder != nullptr && holder->width() > 0) {
+				wantWidth = std::min(wantWidth, std::max(static_cast<float>(panel->width()), static_cast<float>(holder->width()) - 2.0f * ui::ExpandedOverlay::kPanelPad));
+			}
+			panel->setBounds(0.0f, 0.0f, wantWidth, std::max(static_cast<float>(panel->height()), panel->minimumSize().y));
 			pump(600);
 			(void)panel->updateContent();
 			pump(1200);

@@ -391,6 +391,8 @@ protected:
 
 private:
 	void layOut();
+	/// Hides the rows the scroll leaves partly outside the body (under the head or the outputs strip); `layOut` shows them again.
+	void hideRowsOutsideBody();
 	/// Whether the control at this param index is live under its gate's current value.
 	[[nodiscard]] bool relevant(size_t index) const;
 	/// This instance's own height: the rows its mode actually uses, plus the foot its device's outputs

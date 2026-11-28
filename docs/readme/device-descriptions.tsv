@@ -25,6 +25,8 @@ comp	Compressor, limiter and compander, with a lane between the compander's halv
 clip	Clipper with five characters and 4x oversampling.
 RESONATE	Scanned-string resonator: bowed and plucked notes plus a drone, with effects lanes for each.
 MACROS	Four macro knobs as a modulator device.
+MACRO1	One macro knob as a modulator device.
+MACROS8	Eight macro knobs as a modulator device.
 MATH	Combines two modulation inputs into one output, through a transfer curve.
 smth	Smooth Shaper: eight waveshapers behind one knob, and a Twist that sweeps four modifiers at once.
 eq	Parametric EQ for surgical and mastering work, with an analyser.
@@ -50,4 +52,3 @@ engine:Resonate	A resonator engine: a string, bar, tube or membrane model.
 engine:Basic Shapes	Classic oscillator shapes.
 engine:Additive	Additive synthesis, with a spectrum panel of partial operators and a vocoder.
 engine:Pluck	Plucked-string engine.
-engine:Drum	Eight-pad drum kit, with a hit picture per pad and a PAD FX rail.

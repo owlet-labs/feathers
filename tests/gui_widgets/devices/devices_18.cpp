@@ -2633,3 +2633,65 @@ TEST_CASE("Wide Center's traces and meters take the OWLTT Comb's band colours, a
 		CHECK(V::bandColour(b, 3) != g);
 	}
 }
+
+TEST_CASE("a card's modulation output chips are whole, inside the card, pairwise disjoint and clear of every control, in a horizontal chain at 1x and 1.75x") {
+	// SKLITTER's seven chips on its fixed-height card in a horizontal chain, and every other fx card with three or more outputs.
+	for (const feathers::device::Descriptor& d : feathers::kDevices) {
+		if (d.outputs.size() < 3 || d.audio == nullptr || !d.traits.hasCard) {
+			continue;
+		}
+		for (const float scale : { 1.0f, 1.75f }) {
+			CAPTURE(std::string(d.traits.name));
+			CAPTURE(scale);
+			ModFixture f;
+			auto* lane = findInTree<ui::FxLane>(f.root);
+			REQUIRE(lane != nullptr);
+			const size_t slot = f.bridge.addFxDevice(d.traits.tag);
+			if (slot >= feathers::kMaxFxSlots) {
+				continue;
+			}
+			lane->resized();
+			auto* card = dynamic_cast<ui::FxCard*>(lane->cardAt(slot));
+			if (card == nullptr) {
+				continue;
+			}
+			card->setLaneAxis(ui::FxCard::LaneAxis::Horizontal);
+			card->setBounds(0.0f, 0.0f, card->laneExtent(ui::kCardUnitHeight), ui::kCardUnitHeight);
+			card->resized();
+			(void)card->update();
+			if (std::string(d.traits.name) == "Noise" || std::string(d.traits.name) == "SKLITTER" || std::string(d.traits.name) == "Sklitter") {
+				CHECK(card->scrollable()); // not vacuous: these two are taller than the unit and are the ones the sweep exists for
+			}
+			const ui::CardFrame frame = card->ownFrame();
+			const std::vector<visage::Bounds> chips =
+			    ui::outputChipBoundsFor(d, frame.outputs, card->outputLabels(), card->outputsShown());
+			const visage::Bounds whole { 0.0f, 0.0f, static_cast<float>(card->width()), static_cast<float>(card->height()) };
+			const auto overlap = [](const visage::Bounds& a, const visage::Bounds& b) {
+				return a.x() < b.right() - 0.5f && b.x() < a.right() - 0.5f && a.y() < b.bottom() - 0.5f && b.y() < a.bottom() - 0.5f;
+			};
+			// THE NATIVE EDGES, so a rounding at 1.75x cannot hide a one-pixel overlap: compare on the device grid.
+			const auto native = [scale](const visage::Bounds& b) {
+				return visage::Bounds { std::round(b.x() * scale), std::round(b.y() * scale), std::round(b.width() * scale), std::round(b.height() * scale) };
+			};
+			for (size_t i = 0; i < chips.size(); ++i) {
+				if (chips[i].width() <= 0.0f) {
+					continue; // not shown on this card (another tab's output)
+				}
+				CAPTURE(i);
+				CHECK(chips[i].x() >= whole.x() - 0.5f);
+				CHECK(chips[i].right() <= whole.right() + 0.5f);
+				CHECK(chips[i].y() >= whole.y() - 0.5f);
+				CHECK(chips[i].bottom() <= whole.bottom() + 0.5f);
+				for (size_t j = i + 1; j < chips.size(); ++j) {
+					if (chips[j].width() > 0.0f) {
+						CHECK_FALSE(overlap(native(chips[i]), native(chips[j])));
+					}
+				}
+				// NO VISIBLE CONTROL UNDER A CHIP: the chips are the host's frames, drawn over the card.
+				for (const auto& entry : visibleControlsOf(*card)) {
+					CHECK_FALSE(overlap(native(entry.second), native(chips[i])));
+				}
+			}
+		}
+	}
+}

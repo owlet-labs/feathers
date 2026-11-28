@@ -973,6 +973,7 @@ void GenericCard::layOut() {
 		}
 		liveRows_ = placed;
 		laidOutBottom_ = top + bodyScroll();
+		hideRowsOutsideBody();
 		return;
 	}
 
@@ -1021,6 +1022,26 @@ void GenericCard::layOut() {
 	// to cover this; nothing checked that it did, and a known-bad that dropped the heading height
 	// from `extentOf` alone stayed green.
 	laidOutBottom_ = top + bodyScroll();
+	hideRowsOutsideBody();
+}
+
+void GenericCard::hideRowsOutsideBody() {
+	// **A ROW NOT WHOLLY IN THE BODY IS NOT DRAWN.** A child frame is not clipped to the body the way the card's own drawing is, so a row
+	// scrolled half under the outputs strip (the chips are the host's frames, drawn over the card) or half under the head showed through
+	// and overlapped them — SKLITTER's last knob row under its seven chips in a horizontal chain. It comes back when the scroll brings it in.
+	if (axis_ != LaneAxis::Horizontal) {
+		return; // a vertical lane grants the card its whole content, so nothing is left outside the body
+	}
+	const visage::Bounds body = ownFrame().body;
+	for (auto* row : rows_) {
+		if (!row->isVisible()) {
+			continue;
+		}
+		const visage::Bounds b = row->bounds();
+		if (b.y() < body.y() - 0.5f || b.bottom() > body.bottom() + 0.5f) {
+			row->setVisible(false);
+		}
+	}
 }
 
 /// **WHETHER THE CONTROL AT `index` IS LIVE RIGHT NOW**, asked of the descriptor and of the gate's

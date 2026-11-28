@@ -686,12 +686,12 @@ TEST_CASE("OC: the Rack window seats Mix and Gain on top, an H-line, then the ei
 	const visage::Bounds last = panel->knobBoundsForTest(9);
 	CHECK(last.bottom() <= minimumHeight);
 	// STRIPS: "+ Chain" stands after the last chain's rail, level with the strips' heads (not below the macros any more).
-	CHECK(add.x() >= panel->railForTest(panel->railCountForTest() - 1).bounds().right());
+	CHECK(add.x() >= panel->railBoundsForTest(panel->railCountForTest() - 1).right());
 	CHECK(add.bottom() <= minimumHeight);
 	CHECK(add.width() < ui::ParallelRackExpanded::kColumnWidth);
 	CHECK(ui::ParallelRackExpanded::kColumnWidth < 240.0f);
 	// AND THE RAILS START RIGHT AFTER THE COLUMN: nothing of the old wide column is left.
-	CHECK(panel->railForTest(0).bounds().x() == 2.0f * (ui::ParallelRackExpanded::kColumnWidth + 2.0f * ui::ParallelRackExpanded::kPad)); // after both panes
+	CHECK(panel->railBoundsForTest(0).x() == 2.0f * (ui::ParallelRackExpanded::kColumnWidth + 2.0f * ui::ParallelRackExpanded::kPad)); // after both panes
 	view.reset();
 	f.bridge.fxBodies().detach(r.id, r.body);
 	REQUIRE(f.bridge.removeFxDevice(r.slot));

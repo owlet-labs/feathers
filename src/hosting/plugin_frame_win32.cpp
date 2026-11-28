@@ -213,7 +213,7 @@ bool registerClasses() {
 		frame.cbSize = sizeof(frame);
 		frame.lpfnWndProc = frameProc;
 		frame.hInstance = GetModuleHandleW(nullptr);
-		frame.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+		frame.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)) /* IDC_ARROW, spelled wide whatever UNICODE says */;
 		frame.lpszClassName = kFrameClass;
 		WNDCLASSEXW content = frame;
 		content.lpfnWndProc = contentProc;

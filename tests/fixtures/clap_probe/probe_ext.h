@@ -202,6 +202,8 @@ struct Extension {
 	void (*changeLatency)(const clap_plugin* plugin);
 	/// SET THE TAIL THE PLUGIN REPORTS (CLAP's tail extension, 0xFFFFFFFF for infinite); `present` false takes the extension away (the plugin then has none).
 	void (*setTail)(const clap_plugin* plugin, uint32_t samples, bool present);
+	/// RENAME THE GAIN PARAMETER and tell the host the parameters changed (`params.rescan`, from the main thread).
+	void (*renameGain)(const clap_plugin* plugin, const char* name);
 };
 
 } // namespace feathers::test::probe

@@ -276,3 +276,42 @@ TEST_CASE("The Plugin card is photographed at scale 1 and 1.75 when asked") {
 		}
 	}
 }
+
+TEST_CASE("the Plugin card's bound knobs offer the shared control menu: expose to host, then the slot's state") {
+	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, true);
+	if (!r) {
+		MESSAGE("the Plugin device is registered by diagnostic builds only");
+		return;
+	}
+	ui::PluginCard* card = r.d->card;
+	// THE ROW MIRRORS HOW MANY CONTROLS ARE BOUND (the device writes it on its beat; this rig has no beat, so it is written as the beat would).
+	r.d->f.bridge.setDeviceControl(r.d->device, pl::kBoundControl, 2.0f);
+	ui::Knob* knob = card->knobForTest(0);
+	REQUIRE(knob != nullptr);
+	CHECK(knob->control()->hostSlot().state == device::HostSlotStatus::State::Unslotted);
+	std::optional<visage::PopupMenu> menu = knob->contextMenu();
+	REQUIRE(menu.has_value());
+	// THE SAME ROWS EVERY OTHER CARD'S KNOB OFFERS: "Expose to host" through the shared road (`mod_route_menu.h`), not a private one.
+	int exposeId = -1;
+	for (const visage::PopupMenu& row : menu->options()) {
+		if (row.name().toUtf8() == "Expose to host") {
+			exposeId = row.id();
+		}
+	}
+	REQUIRE(exposeId == ui::kControlMenuExpose);
+	menu->onSelection().callback(exposeId);
+	CHECK(knob->control()->hostSlot().state == device::HostSlotStatus::State::Pinned);
+	CHECK(knob->hostMarked());
+	// AND ITS MENU NOW SAYS WHERE IT STANDS, with the verb that state admits.
+	std::optional<visage::PopupMenu> after = knob->contextMenu();
+	REQUIRE(after.has_value());
+	bool slotLine = false;
+	bool unpin = false;
+	for (const visage::PopupMenu& row : after->options()) {
+		const std::string label = row.name().toUtf8();
+		slotLine = slotLine || label.rfind("Host: Slot", 0) == 0;
+		unpin = unpin || label == "Unpin";
+	}
+	CHECK(slotLine);
+	CHECK(unpin);
+}

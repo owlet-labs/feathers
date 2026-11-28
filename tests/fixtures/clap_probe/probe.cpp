@@ -67,6 +67,7 @@ struct Probe {
 	bool active = false;
 	bool processing = false;
 	double gain = probe::kGainDefault;
+	char gainName[CLAP_NAME_SIZE] = "Gain"; ///< what the plugin calls its gain parameter (a test renames it)
 	double mode = probe::kModeDefault;
 	double gainMod = 0.0;
 	double modeMod = 0.0;
@@ -138,7 +139,7 @@ const clap_plugin_audio_ports kAudioPorts { portCount, portInfo };
 
 // --- params: the gain and a stepped mode ---
 uint32_t paramCount(const clap_plugin*) { return 2; }
-bool paramInfo(const clap_plugin*, uint32_t index, clap_param_info* info) {
+bool paramInfo(const clap_plugin* p, uint32_t index, clap_param_info* info) {
 	if (index > 1) {
 		return false;
 	}
@@ -146,7 +147,7 @@ bool paramInfo(const clap_plugin*, uint32_t index, clap_param_info* info) {
 	if (index == 0) {
 		info->id = probe::kGainParamId;
 		info->flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_MODULATABLE;
-		std::strncpy(info->name, "Gain", sizeof(info->name) - 1);
+		std::strncpy(info->name, self(p).gainName, sizeof(info->name) - 1);
 		info->min_value = probe::kGainMin;
 		info->max_value = probe::kGainMax;
 		info->default_value = probe::kGainDefault;
@@ -543,6 +544,17 @@ void setTail(const clap_plugin* p, uint32_t samples, bool present) {
 	self(p).hasTail = present;
 }
 
+// --- a rename: the plugin calls its gain parameter something else and says its parameters changed (`params.rescan`) ---
+void renameGain(const clap_plugin* p, const char* name) {
+	Probe& s = self(p);
+	std::strncpy(s.gainName, name, sizeof(s.gainName) - 1);
+	s.gainName[sizeof(s.gainName) - 1] = '\0';
+	const auto* params = static_cast<const clap_host_params*>(s.host->get_extension(s.host, CLAP_EXT_PARAMS));
+	if (params != nullptr) {
+		params->rescan(s.host, CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_TEXT);
+	}
+}
+
 // --- the test extension ---
 void reportOut(const clap_plugin* p, probe::Report* out) {
 	*out = self(p).report;
@@ -571,7 +583,7 @@ void emitGesture(const clap_plugin* p, clap_id id, bool begin) {
 	queuePending(self(p), begin ? CLAP_EVENT_PARAM_GESTURE_BEGIN : CLAP_EVENT_PARAM_GESTURE_END, id, 0.0);
 }
 void setCounter(const clap_plugin* p, uint32_t value) { self(p).report.counter = value; }
-const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture, askCallbackInProcess, markDirtyNow, registerTimer, registerFd, guiWindowId, guiRequestResize, guiViolations, guiDestroyedTotal, setLatency, changeLatency, setTail };
+const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture, askCallbackInProcess, markDirtyNow, registerTimer, registerFd, guiWindowId, guiRequestResize, guiViolations, guiDestroyedTotal, setLatency, changeLatency, setTail, renameGain };
 
 // --- the plugin ---
 bool init(const clap_plugin* p) {

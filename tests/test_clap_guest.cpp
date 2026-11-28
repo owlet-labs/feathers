@@ -29,6 +29,7 @@
 #include "plugin/editor_lanes.h"
 #include "plugin/gui_bridge.h"
 #include "plugin/synth.h"
+#include "hostslots/slot_pool.h"
 #include "plugin/editor_prefs.h"
 #include "plugin/ui/plugin_folders.h"
 #include "plugin/ui/plugin_offer.h"
@@ -36,6 +37,7 @@
 #include "rack/rack_axes.h"
 #include "rack/rack_bridge.h"
 #include "rack/rack_engine.h"
+#include "rack/slot_owner.h"
 #include "backplane/routing.h"
 
 #include <algorithm>
@@ -2522,6 +2524,208 @@ TEST_CASE("the user's plugin folders survive a restart in the editor's preferenc
 	}
 	else {
 		::unsetenv("XDG_CONFIG_HOME");
+	}
+}
+
+//================================================================================================//
+// HOST SLOTS ON A HOSTED PLUGIN'S CONTROLS                                                        //
+//================================================================================================//
+
+namespace {
+
+/// THE STANDALONE RACK OWNING ITS POOL (`RackBridge::HostSlots::OwnPool`) holding a Plugin device built from a body that names the probe with its gain parameter bound to the bank's
+/// first control. The plugin is found by the scan, as in a release build.
+struct SlotRig {
+	rack::RackEngine engine { rack::kRackAxes, kPluginCatalogue };
+	std::unique_ptr<rack::RackBridge> top;
+	std::vector<float> l = std::vector<float>(64, 0.0f);
+	std::vector<float> r = std::vector<float>(64, 0.0f);
+	DeviceInstanceId dev = kNoInstance;
+
+	explicit SlotRig(bool bound = true) {
+		engine.prepare(kRate, 4096);
+		top = std::make_unique<rack::RackBridge>(engine, nullptr, rack::RackBridge::HostSlots::OwnPool);
+		fx::plugin::Body body;
+		body.format = fx::plugin::kFormatClap;
+		body.id = probe::kPluginId;
+		if (bound) {
+			fx::plugin::Binding b;
+			b.id = probe::kGainParamId;
+			body.bindings = { b };
+		}
+		std::vector<uint8_t> bytes;
+		REQUIRE(fx::plugin::encodeBody(body, &bytes));
+		dev = top->addDeviceWithBody(fx::plugin::kTraits.tag, bytes.data(), bytes.size());
+		REQUIRE(dev != kNoInstance);
+		settle();
+	}
+	void* storage() { return engine.slotAtLane(engine.slotOf(dev)).storage.get(); }
+	const clap_plugin* plugin() {
+		const auto* g = dynamic_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(storage()));
+		REQUIRE(g != nullptr);
+		return g->raw();
+	}
+	void block() {
+		top->drain();
+		std::fill(l.begin(), l.end(), 0.1f);
+		std::fill(r.begin(), r.end(), 0.1f);
+		engine.processStereo(l.data(), r.data(), 64, backplane::unknownBlock());
+		top->publish(engine);
+	}
+	/// THE HOST'S BEAT: the device's own message-thread service, then the pool's visit.
+	void visit() {
+		fx::plugin::kAudioOps.service(storage());
+		(void)top->serviceHostSlots();
+	}
+	void settle() {
+		for (int i = 0; i < 3; ++i) {
+			block();
+			visit();
+		}
+	}
+	rack::SlotOwner& owner() { return *top->hostSlots(); }
+};
+
+/// WHAT THE DAW IS TOLD A SLOT IS CALLED: the pool's own label for it.
+std::string slotLabel(SlotRig& rig, uint32_t slot) { return rig.owner().pool().target(slot).label; }
+
+} // namespace
+
+TEST_CASE("a touch on a bound bank control gives it a host slot named for the plugin's parameter") {
+	ScanOnly scanOnly;
+	Desk desk;
+	placeProbe(kProbePath, desk.search() / "found.clap");
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	SlotRig rig;
+	CHECK(rig.top->hostSlotOf(rig.dev, kBank0).state == device::HostSlotStatus::State::Unslotted);
+	rig.top->touchControl(rig.dev, kBank0);
+	const device::HostSlotStatus status = rig.top->hostSlotOf(rig.dev, kBank0);
+	REQUIRE(status.state == device::HostSlotStatus::State::Recent);
+	// THE DAW READS "<plugin name>: <parameter name>", never the bank's "A01".
+	const std::string label = slotLabel(rig, status.slot);
+	CHECK(label.find("Feathers Test Probe: Gain") != std::string::npos);
+	CHECK(label.find("A01") == std::string::npos);
+	CHECK(rig.owner().pool().target(status.slot).key == "a01");
+	CHECK(rig.owner().pool().target(status.slot).tag == std::string(fx::plugin::kTraits.tag));
+}
+
+TEST_CASE("an unbound bank control takes no host slot and says why") {
+	ScanOnly scanOnly;
+	Desk desk;
+	placeProbe(kProbePath, desk.search() / "found.clap");
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	SlotRig rig;
+	const uint64_t generation = rig.owner().pool().generation();
+	rig.top->touchControl(rig.dev, kBank0 + 5); // control 5 is bound to nothing
+	const device::HostSlotStatus status = rig.top->hostSlotOf(rig.dev, kBank0 + 5);
+	CHECK_FALSE(status.slotted());
+	CHECK_FALSE(status.canExpose);
+	std::string displaced;
+	CHECK_FALSE(rig.top->exposeToHost(rig.dev, kBank0 + 5, &displaced));
+	CHECK(rig.owner().pool().generation() == generation);
+	// THE REFUSAL IS THE DEVICE'S, from its row, with a reason.
+	const char* why = rig.top->recordForTest().slotRefusalOf(rig.dev, kBank0 + 5);
+	REQUIRE(why != nullptr);
+	CHECK(std::string(why).find("bound to no parameter") != std::string::npos);
+	// AND THE BOUND ONE IS NOT REFUSED.
+	CHECK(rig.top->recordForTest().slotRefusalOf(rig.dev, kBank0) == nullptr);
+}
+
+TEST_CASE("a DAW write to the slot moves the base and reaches the plugin as param_value in its units") {
+	ScanOnly scanOnly;
+	Desk desk;
+	placeProbe(kProbePath, desk.search() / "found.clap");
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	SlotRig rig;
+	std::string displaced;
+	REQUIRE(rig.top->exposeToHost(rig.dev, kBank0, &displaced));
+	rig.settle();
+	const device::HostSlotStatus status = rig.top->hostSlotOf(rig.dev, kBank0);
+	REQUIRE(status.state == device::HostSlotStatus::State::Pinned);
+	const probe::Report before = reportOf(rig.plugin());
+	// THE HOST'S AUTOMATION: normalised 0.15 on the slot. The control spans 0..1 over the plugin's 0..2, so the plugin hears 0.3.
+	REQUIRE(rig.owner().onHostValue(status.slot, 0.15));
+	rig.block();
+	rig.visit();
+	rig.block();
+	const probe::Report after = reportOf(rig.plugin());
+	CHECK(after.gain == doctest::Approx(0.15 * (probe::kGainMax - probe::kGainMin) + probe::kGainMin).epsilon(1e-6));
+	CHECK(after.valueEvents > before.valueEvents);
+	CHECK(rig.top->fieldAt(rig.dev, kBank0) == doctest::Approx(0.15f));
+}
+
+TEST_CASE("the caption a host reads follows a rebinding and the plugin's own rename and the pool's generation moves") {
+	ScanOnly scanOnly;
+	Desk desk;
+	placeProbe(kProbePath, desk.search() / "found.clap");
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	SlotRig rig;
+	std::string displaced;
+	REQUIRE(rig.top->exposeToHost(rig.dev, kBank0, &displaced));
+	const uint32_t slot = rig.top->hostSlotOf(rig.dev, kBank0).slot;
+	CHECK(slotLabel(rig, slot).find("Feathers Test Probe: Gain") != std::string::npos);
+
+	// THE PLUGIN RENAMES THE PARAMETER AND SAYS SO (`params.rescan`): the beat reads it again and the slot is renamed.
+	uint64_t generation = rig.owner().pool().generation();
+	probeExt(rig.plugin()).renameGain(rig.plugin(), "Level");
+	rig.visit();
+	CHECK(slotLabel(rig, slot).find("Feathers Test Probe: Level") != std::string::npos);
+	CHECK(rig.owner().pool().generation() > generation);
+
+	// THE CONTROL IS BOUND TO ANOTHER PARAMETER (the body names the stepped Mode): the same slot is now called for it.
+	generation = rig.owner().pool().generation();
+	fx::plugin::Body body;
+	body.format = fx::plugin::kFormatClap;
+	body.id = probe::kPluginId;
+	fx::plugin::Binding b;
+	b.id = probe::kModeParamId;
+	body.bindings = { b };
+	std::vector<uint8_t> bytes;
+	REQUIRE(fx::plugin::encodeBody(body, &bytes));
+	REQUIRE(fx::plugin::kBodyOps.loadState(rig.storage(), bytes.data(), bytes.size()));
+	rig.visit();
+	CHECK(slotLabel(rig, slot).find("Feathers Test Probe: Mode") != std::string::npos);
+	CHECK(rig.owner().pool().generation() > generation);
+}
+
+TEST_CASE("a pinned bank slot survives a save and a load into a fresh rack and removing the device frees it") {
+	ScanOnly scanOnly;
+	Desk desk;
+	placeProbe(kProbePath, desk.search() / "found.clap");
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	rack::RackPatch saved;
+	uint32_t slot = 0;
+	{
+		SlotRig rig;
+		std::string displaced;
+		REQUIRE(rig.top->exposeToHost(rig.dev, kBank0, &displaced));
+		slot = rig.top->hostSlotOf(rig.dev, kBank0).slot;
+		saved = rig.top->patch();
+		REQUIRE(saved.hostSlots.has_value());
+	}
+	{
+		SlotRig fresh(false); // a different rack with its own (unbound) plugin device; the load replaces it
+		(void)fresh.top->loadPatch(saved);
+		fresh.dev = fresh.top->deviceAtPosition(0);
+		REQUIRE(fresh.dev != kNoInstance);
+		fresh.settle();
+		const device::HostSlotStatus status = fresh.top->hostSlotOf(fresh.dev, kBank0);
+		CHECK(status.state == device::HostSlotStatus::State::Pinned);
+		CHECK(status.slot == slot);
+		// REMOVING THE DEVICE FREES ITS SLOT.
+		fresh.top->removeDevice(fresh.dev);
+		fresh.block();
+		CHECK(fresh.owner().pool().state(slot) == hostslots::SlotState::Empty);
 	}
 }
 

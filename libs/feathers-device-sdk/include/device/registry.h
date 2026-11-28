@@ -530,6 +530,10 @@ struct LeafServices {
 	/// The host answers with `AudioOps::onFd`. False when the host has none. APPENDED.
 	bool (*registerFd)(void* host, DeviceInstanceId self, int fd, uint32_t flags) = nullptr;
 	void (*unregisterFd)(void* host, DeviceInstanceId self, int fd) = nullptr;
+	/// **THE NAMES THE DAW SHOULD SEE ON THIS DEVICE'S HOST SLOTS** — the leaf's counterpart of a container's `HostSlotLink::captions`: `captions` names some of its controls
+	/// (a hosted plugin names a bound control after the parameter it drives), replacing any it gave before; an empty span takes them all back and the declared captions return.
+	/// A slot on a named control is relabelled at once, so the host hears the change. MESSAGE THREAD. APPENDED.
+	void (*setSlotCaptions)(void* host, DeviceInstanceId self, std::span<const HostSlotCaption> captions) = nullptr;
 
 	/// WHETHER THIS TABLE HOLDS ENTRY `member` — inside `size` and non-null. Ask it before every call: `if (services.offers(&LeafServices::requestRestart))`.
 	template <typename F>
@@ -795,6 +799,11 @@ struct AudioOps {
 	void (*onTimer)(void* storage, uint32_t timerId) = nullptr;
 	/// **A DESCRIPTOR THE DEVICE REGISTERED THROUGH `LeafServices::registerFd` IS READY** (`flags`: 1 readable, 2 writable, 4 error), MESSAGE THREAD. APPENDED.
 	void (*onFd)(void* storage, int fd, uint32_t flags) = nullptr;
+	/// **WHY A HOST SLOT MAY NOT BE GIVEN TO THIS CONTROL RIGHT NOW, or null to admit it** — a PURE function of the device's stored row (`fieldsPresent` of them), like
+	/// `routeRefusal`, for a control whose `ParamDesc::hostSlot` is static but whose meaning is not (a hosted plugin's bank control bound to no parameter: a slot on it would
+	/// declare a parameter the DAW can move and nothing hears). Asked when a slot is offered (a touch, a pin); returns a static string the host may show. NULL admits
+	/// every control the descriptor does. APPENDED.
+	const char* (*slotRefusal)(const float* fields, size_t fieldsPresent, size_t control) = nullptr;
 };
 
 /// WHAT A HOST TELLS A MODULATOR AT THE MOMENT IT ADVANCES IT.

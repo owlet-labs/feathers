@@ -229,6 +229,8 @@ public:
 	[[nodiscard]] bool mayRoute(backplane::Source s, backplane::Destination d) const noexcept;
 	/// **WHY THE DEVICE REFUSES A ROUTE ONTO `d` NOW** (`AudioOps::routeRefusal`, asked of its stored row), or null: a static string a surface may show.
 	[[nodiscard]] const char* routeRefusalOf(backplane::Destination d) const noexcept;
+	/// WHY A HOST SLOT MAY NOT GO ON CONTROL `control` OF `device` NOW (`AudioOps::slotRefusal`), or null.
+	[[nodiscard]] const char* slotRefusalOf(DeviceInstanceId device, size_t control) const noexcept;
 
 	// **NO ROUTE IS REFUSED FOR ROOM** (backlog OJ). The route cap (EA's `setRouteCap`/`fullFor`) is deleted: the
 	// graph's edge store grows (`Graph::makeEdgeRoom`) and so does everything downstream of the publish.

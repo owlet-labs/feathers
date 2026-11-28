@@ -60,6 +60,10 @@ std::optional<hostslots::Target> SlotOwner::targetOf(DeviceInstanceId device, si
 	    || !desc->params[control].hostSlot) {
 		return std::nullopt;
 	}
+	// A DEVICE THAT REFUSES A SLOT ON THIS CONTROL NOW (a hosted plugin's unbound bank control) offers none: neither a pin nor a touch seats it.
+	if (record_.slotRefusalOf(device, control) != nullptr) {
+		return std::nullopt;
+	}
 	hostslots::Target target;
 	target.path = { device };
 	target.key = desc->params[control].key;
@@ -322,7 +326,15 @@ uint32_t SlotOwner::reconcile() {
 	if (levels_.size() != levelsBefore) {
 		++levelsRevision_;
 	}
-	std::erase_if(captions_, [this](const Caption& c) { return !prefixReaches(c.path); });
+	// A CAPTION NAMES CONTROLS OF THE DEVICE AT ITS PATH: a container's (its path reaches) or a LEAF'S own (`LeafServices::setSlotCaptions`: its path ends in a device that holds
+	// nothing, but the level above it still stands).
+	std::erase_if(captions_, [this](const Caption& c) {
+		if (prefixReaches(c.path)) {
+			return false;
+		}
+		const std::span<const DeviceInstanceId> path(c.path);
+		return path.size() == 1 ? !record_.holds(path[0]) : !prefixReaches(path.first(path.size() - 1));
+	});
 	uint32_t freed = 0;
 	for (hostslots::SlotIndex n = 0; n < pool_.capacity(); ++n) {
 		if (pool_.state(n) != hostslots::SlotState::Empty && !resolve(pool_.target(n), nullptr, nullptr)
@@ -414,6 +426,9 @@ device::HostSlotStatus SlotOwner::statusOf(DeviceInstanceId device, size_t contr
 	if (desc == nullptr || control >= desc->params.size() || desc->params[control].key == nullptr
 	    || !desc->params[control].hostSlot) {
 		return {}; // nothing the pool could name (or may: `ParamDesc::hostSlot`): no entry, nothing to expose
+	}
+	if (record_.slotRefusalOf(device, control) != nullptr) {
+		return {}; // the device refuses a slot on it now (an unbound bank control): no entry either
 	}
 	// ONE WALK, TWO ANSWERS, NO `Target` BUILT: `targetOf` composes a label (a twin search over every chain)
 	// that identity does not need. Identity is the path and the key (`Target::sameControl`); this record is

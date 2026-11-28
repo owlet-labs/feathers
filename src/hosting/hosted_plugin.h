@@ -169,6 +169,8 @@ public:
 	/// judged by its output alone. `kTailInfinite` (CLAP's 0xFFFFFFFF) is a plugin that never finishes. AUDIO THREAD, no allocation.
 	[[nodiscard]] virtual bool tailSamples(uint32_t* out) = 0;
 	static constexpr uint32_t kTailInfinite = 0xFFFFFFFFu;
+	/// **WHETHER THE PLUGIN SAID ITS PARAMETER DECLARATIONS CHANGED** since this was last asked (CLAP's `params.rescan`): true once per change. MESSAGE THREAD.
+	[[nodiscard]] virtual bool takeParamsRescanned() = 0;
 
 	/// ONE STEREO BLOCK, IN PLACE. True: `left` and `right` now hold the plugin's output. False: the plugin did not
 	/// produce output and BOTH BUFFERS ARE EXACTLY AS THEY ARRIVED, so a caller that ignores the answer passes the

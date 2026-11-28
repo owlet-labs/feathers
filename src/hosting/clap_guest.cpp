@@ -182,6 +182,17 @@ struct ClapHostExtensions {
 	}
 	static constexpr clap_host_latency kLatency { latencyChanged };
 
+	// params: the plugin's declarations changed (a rename, a range, a count). It cannot be acted on from whatever thread this arrives on, so it is noted and the main thread's
+	// beat reads the table again (`takeParamsRescanned`). `request_flush` only needs a visit; there is nothing more to flush than the beat already sends.
+	static void paramsRescan(const clap_host* h, clap_param_rescan_flags) {
+		ClapGuest* g = guestOf(h);
+		g->paramsRescanned_.store(true, std::memory_order_release);
+		requestCallback(h);
+	}
+	static void paramsClear(const clap_host*, clap_id, clap_param_clear_flags) {}
+	static void paramsRequestFlush(const clap_host* h) { requestCallback(h); }
+	static constexpr clap_host_params kParamsHost { paramsRescan, paramsClear, paramsRequestFlush };
+
 	static const void* extension(const clap_host* h, const char* id) {
 		if (std::strcmp(id, CLAP_EXT_THREAD_CHECK) == 0) {
 			return &kThreadCheck;
@@ -191,6 +202,9 @@ struct ClapHostExtensions {
 		}
 		if (std::strcmp(id, CLAP_EXT_LATENCY) == 0) {
 			return &kLatency;
+		}
+		if (std::strcmp(id, CLAP_EXT_PARAMS) == 0) {
+			return &kParamsHost;
 		}
 		if (std::strcmp(id, CLAP_EXT_GUI) == 0) {
 			return &kGui;

@@ -134,6 +134,17 @@ void Converger::handLeafServices(const device::Descriptor* desc, void* storage, 
 	s.unregisterFd = [](void* host, DeviceInstanceId id, int fd) {
 		static_cast<LeafContext*>(host)->conv->unregisterLeafFd(id, fd);
 	};
+	// THE LEAF NAMES ITS OWN SLOTS: the same road a container's captions take, by the device's own path.
+	s.setSlotCaptions = [](void* host, DeviceInstanceId id, std::span<const device::HostSlotCaption> captions) {
+		auto* c = static_cast<LeafContext*>(host);
+		if (c->conv->makeLink_ == nullptr) {
+			return;
+		}
+		const device::HostSlotLink link = c->conv->makeLink_(c->conv->linkHost_, id);
+		if (link.captions != nullptr) {
+			link.captions(link.host, link.prefix, captions);
+		}
+	};
 	desc->audio->setHost(storage, s);
 }
 

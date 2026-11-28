@@ -99,6 +99,16 @@ const char* routeRefusal(const float* fields, size_t present, size_t control) {
 	return nullptr;
 }
 
+/// WHY A HOST SLOT IS NOT GIVEN TO A BANK CONTROL (`AudioOps::slotRefusal`): a control bound to no parameter would be a DAW parameter nothing hears, so it takes none (the same
+/// mirrored `bound` count the route refusal reads).
+const char* slotRefusal(const float* fields, size_t present, size_t control) {
+	if (control < kFirstBank || control >= kFirstBank + kBankSize) {
+		return nullptr;
+	}
+	const long bound = kBoundControl < present && fields != nullptr && std::isfinite(fields[kBoundControl]) ? std::lround(fields[kBoundControl]) : 0L;
+	return static_cast<long>(control - kFirstBank) >= bound ? "this control is bound to no parameter of the plugin: a host parameter on it would move nothing" : nullptr;
+}
+
 /// WHAT THE PLUGIN DID, FOR THE MESSAGE THREAD: a single-producer single-consumer ring of fixed size, written by the audio thread after a block.
 struct TouchRing {
 	static constexpr size_t kSize = 64;
@@ -183,6 +193,8 @@ struct OpsPlugin {
 	/// THE HOST'S CLOCK for the block (`setTransportClock`, audio thread), handed to the plugin on every block; and the plugin's own latency, read after each activate.
 	device::TransportClock clock {};
 	std::atomic<uint32_t> latency { 0 };
+	/// WHAT THE HOST WAS LAST TOLD ITS SLOTS ARE CALLED (`reportSlotCaptions`).
+	std::vector<device::HostSlotCaption> sentCaptions;
 	/// SAMPLES SINCE THE INPUT LAST CARRIED SOUND (saturating), kept by the audio thread for `holdsTail`. Starts "long ago": a device that has heard nothing holds nothing.
 	uint64_t samplesSinceInput = kNeverHeard;
 	static constexpr uint64_t kNeverHeard = 1ull << 40;
@@ -478,8 +490,55 @@ struct OpsPlugin {
 				bind(std::min(static_cast<size_t>(want), boundCount), e.id);
 			}
 		}
+		// A PARAMETER THE PLUGIN RENAMED OR RESCALED (`params.rescan`): the bound controls take its new declaration, and the DAW's slot names follow.
+		if (hosted != nullptr && hosted->takeParamsRescanned()) {
+			refreshBindingInfo();
+		}
 		mirrorBank();
 		announce();
+		reportSlotCaptions();
+	}
+
+	/// THE BOUND CONTROLS' DECLARATIONS READ AGAIN from the plugin (a `params.rescan`): name, range, stepped, modulatable. A range that moved is republished to the audio thread.
+	void refreshBindingInfo() {
+		for (size_t k = 0; k < boundCount && k < table.size(); ++k) {
+			hosting::HostedPlugin::ParamInfo info;
+			if (!hosted->paramInfo(table[k].id, &info)) {
+				continue;
+			}
+			const bool moved = table[k].min != info.min || table[k].max != info.max || table[k].stepped != info.stepped || table[k].modulatable != info.modulatable;
+			table[k].name = info.name;
+			table[k].min = info.min;
+			table[k].max = info.max;
+			table[k].stepped = info.stepped;
+			table[k].modulatable = info.modulatable;
+			if (moved) {
+				publishSlot(k, !dead[k], kNaN);
+			}
+		}
+		mirroredMask = -1; // modulatable flags may have changed
+	}
+
+	/// **WHAT THE DAW IS TOLD EACH SLOT IS CALLED**: "<plugin name>: <parameter name>" for a bound control, so a host's parameter list reads as the plugin's own and not as
+	/// the bank's "A01". Sent when it changed (a binding, a rename, a rescan); an unbound control has no caption, and the declared one returns.
+	void reportSlotCaptions() {
+		if (!services.offers(&device::LeafServices::setSlotCaptions)) {
+			return;
+		}
+		std::vector<device::HostSlotCaption> next;
+		if (hosted != nullptr) {
+			const std::string plugin = hosted->displayName().empty() ? hosted->pluginId() : hosted->displayName();
+			for (size_t k = 0; k < boundCount && k < table.size(); ++k) {
+				if (!dead[k] && !table[k].name.empty()) {
+					next.push_back(device::HostSlotCaption { .control = kFirstBank + k, .name = plugin + ": " + table[k].name });
+				}
+			}
+		}
+		if (next == sentCaptions) {
+			return;
+		}
+		sentCaptions = next;
+		services.setSlotCaptions(services.host, services.self, std::span<const device::HostSlotCaption>(next));
 	}
 
 	/// WHICH BOUND CONTROLS THE PLUGIN LETS A HOST MODULATE, as the bit mask the row mirrors (and `routeRefusal` reads). A binding to a parameter the
@@ -956,6 +1015,7 @@ const device::AudioOps kAudioOps {
 		        s.hosted->onFd(fd, flags);
 	        }
         },
+    .slotRefusal = slotRefusal,
 };
 
 const device::BodyOps kBodyOps {

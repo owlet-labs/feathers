@@ -70,33 +70,6 @@ std::string signedDegrees(double degrees) {
 	return (whole > 0 ? "+" : "") + std::to_string(whole) + "\xc2\xb0";
 }
 
-/// `text` broken into lines no wider than `width` in `face`, at spaces.
-std::vector<std::string> wrapped(const std::string& text, const visage::Font& face, float width) {
-	std::vector<std::string> lines;
-	std::string line;
-	size_t at = 0;
-	while (at < text.size()) {
-		size_t end = text.find(' ', at);
-		if (end == std::string::npos) {
-			end = text.size();
-		}
-		const std::string word = text.substr(at, end - at);
-		const std::string candidate = line.empty() ? word : line + " " + word;
-		if (!line.empty() && textWidth(candidate, face) > width) {
-			lines.push_back(line);
-			line = word;
-		}
-		else {
-			line = candidate;
-		}
-		at = end + 1;
-	}
-	if (!line.empty()) {
-		lines.push_back(line);
-	}
-	return lines;
-}
-
 } // namespace
 
 SettingsScreen::SettingsScreen() {
@@ -106,6 +79,16 @@ SettingsScreen::SettingsScreen() {
 			redraw();
 		} else {
 			frameTimingTimer_.stopTimer();
+		}
+	};
+	scanTimer_.onTimerCallback() = [this] {
+		// ASKED BEFORE THE POLL, so the tick that sees the scan over has delivered its result.
+		const bool running = hosting::pluginDirectory().scanProgress().running;
+		if (isVisible() && page_ == Page::Locations) {
+			(void)pollScanStatus();
+		}
+		if (!running || !isVisible() || page_ != Page::Locations) {
+			scanTimer_.stopTimer();
 		}
 	};
 }
@@ -324,7 +307,17 @@ void SettingsScreen::mouseDown(const visage::MouseEvent& e) {
 			hosting::pluginDirectory().rescan();
 			redraw();
 		}
+		else if (locationClearBounds().contains(p) && !hosting::pluginDirectory().blocked().empty()) {
+			clearBlocked();
+		}
 		else {
+			const size_t blocked = std::min(hosting::pluginDirectory().blocked().size(), blockedRowCapacity());
+			for (size_t i = 0; i < blocked; ++i) {
+				if (locationRetryBounds(i).contains(p)) {
+					(void)retryBlocked(i);
+					return;
+				}
+			}
 			const size_t rows = std::min(locationRows().size(), locationRowCapacity());
 			for (size_t i = 0; i < rows; ++i) {
 				if (locationRemoveBounds(i).contains(p)) {
@@ -515,7 +508,7 @@ void SettingsScreen::drawSettings(visage::Canvas& canvas, visage::Bounds column)
 		const visage::Font& hintFace = font(kKnobLabelSize);
 		float hy = hostOn.bottom() + 3.0f;
 		canvas.setColor(kDisabled);
-		for (const std::string& line : wrapped(kHostPluginsHint, hintFace, column.width())) {
+		for (const std::string& line : wrappedLines(kHostPluginsHint, hintFace, column.width())) {
 			canvas.text(line, hintFace, visage::Font::kLeft, column.x(), hy, column.width(), 11.0f);
 			hy += 11.0f;
 		}
@@ -652,7 +645,7 @@ void SettingsScreen::drawAbout(visage::Canvas& canvas, visage::Bounds column) {
 		const visage::Font& hintFace = font(kKnobLabelSize);
 		y = partial.bottom() + 3.0f;
 		canvas.setColor(kDisabled);
-		for (const std::string& line : wrapped(kRepaintHint, hintFace, column.width())) {
+		for (const std::string& line : wrappedLines(kRepaintHint, hintFace, column.width())) {
 			canvas.text(line, hintFace, visage::Font::kLeft, column.x(), y, column.width(), 11.0f);
 			y += 11.0f;
 		}
@@ -666,7 +659,7 @@ void SettingsScreen::drawAbout(visage::Canvas& canvas, visage::Bounds column) {
 			y += kCaptionHeight + 2.0f;
 			const visage::Font& small = font(kKnobLabelSize + 1.0f);
 			canvas.setColor(kInk);
-			for (const std::string& line : wrapped(frames, small, column.width())) {
+			for (const std::string& line : wrappedLines(frames, small, column.width())) {
 				canvas.text(line, small, visage::Font::kLeft, column.x(), y, column.width(), 11.0f);
 				y += 11.0f;
 			}
@@ -684,7 +677,7 @@ void SettingsScreen::drawAbout(visage::Canvas& canvas, visage::Bounds column) {
 	constexpr float kCreditLine = 11.0f;
 	canvas.setColor(kDisabled);
 	for (const char* credit : credits::kRequired) {
-		for (const std::string& line : wrapped(credit, small, column.width())) {
+		for (const std::string& line : wrappedLines(credit, small, column.width())) {
 			if (y + kCreditLine > column.bottom()) {
 				return;
 			}
@@ -708,7 +701,95 @@ constexpr float kLocationRowHeight = 24.0f;
 constexpr float kLocationsIntro = 40.0f;
 constexpr float kLocationsFoot = 40.0f;
 constexpr float kLocationButtonWidth = 110.0f;
+constexpr float kBlockedRowHeight = 36.0f;
+constexpr float kBlockedMoreHeight = 14.0f;
+constexpr float kBlockedShare = 0.6f; ///< the most of the page's list the blocklisted files take; the folders have the rest
+constexpr float kRetryWidth = 60.0f;
+constexpr int kScanPollMs = 150;
+
+std::string counted(size_t n, const char* one) { return std::to_string(n) + " " + one + (n == 1 ? "" : "s"); }
 } // namespace
+
+std::vector<SettingsScreen::BlockedRow> SettingsScreen::blockedRows() {
+	std::vector<BlockedRow> rows;
+	for (const hosting::BlockedFile& b : hosting::pluginDirectory().blocked()) {
+		const std::filesystem::path path(b.path);
+		rows.push_back({ b.path, path.filename().string() + "  in " + path.parent_path().string(), b.reason });
+	}
+	return rows;
+}
+
+std::string SettingsScreen::locationStatusLine() {
+	const hosting::PluginDirectory& directory = hosting::pluginDirectory();
+	if (const std::string running = directory.statusLine(); !running.empty()) {
+		return running;
+	}
+	if (!directory.scanFinished()) {
+		return kLocationsIntroText;
+	}
+	size_t files = 0;
+	for (const hosting::PluginDirectory::FolderInfo& folder : directory.folders()) {
+		files += folder.files;
+	}
+	const size_t blocked = directory.blocked().size();
+	return "Scan finished: " + counted(directory.everything().size(), "plugin") + " in " + counted(files, "file") + (blocked > 0 ? "; " + counted(blocked, "file") + " blocked" : std::string()) + ".";
+}
+
+std::string SettingsScreen::locationsSignature() {
+	std::string s = locationStatusLine();
+	for (const LocationRow& row : locationRows()) {
+		s += '\n' + row.path.string() + '\t' + row.status;
+	}
+	for (const BlockedRow& row : blockedRows()) {
+		s += '\n' + row.path;
+	}
+	return s;
+}
+
+bool SettingsScreen::pollScanStatus() {
+	std::string now = locationsSignature();
+	if (now == drawnLocations_) {
+		return false;
+	}
+	drawnLocations_ = std::move(now);
+	redraw();
+	return true;
+}
+
+bool SettingsScreen::retryBlocked(size_t row) {
+	const std::vector<BlockedRow> rows = blockedRows();
+	if (row >= rows.size() || !hosting::pluginDirectory().retry(rows[row].path)) {
+		return false;
+	}
+	redraw();
+	return true;
+}
+
+void SettingsScreen::clearBlocked() {
+	hosting::pluginDirectory().clearBlocked();
+	redraw();
+}
+
+size_t SettingsScreen::blockedRowCapacity() const {
+	const float list = locationsContent().height() - kLocationsIntro - kLocationsFoot;
+	return static_cast<size_t>(std::max(1.0f, list * kBlockedShare / kBlockedRowHeight));
+}
+
+float SettingsScreen::blockedHeight() const {
+	const size_t blocked = hosting::pluginDirectory().blocked().size();
+	const size_t shown = std::min(blocked, blockedRowCapacity());
+	return static_cast<float>(shown) * kBlockedRowHeight + (shown < blocked ? kBlockedMoreHeight : 0.0f);
+}
+
+visage::Bounds SettingsScreen::locationBlockedBounds(size_t row) const {
+	const visage::Bounds c = locationsContent();
+	return { c.x(), c.y() + kLocationsIntro + kBlockedRowHeight * static_cast<float>(row), c.width(), kBlockedRowHeight };
+}
+
+visage::Bounds SettingsScreen::locationRetryBounds(size_t row) const {
+	const visage::Bounds r = locationBlockedBounds(row);
+	return { r.right() - kRetryWidth, r.y() + (kBlockedRowHeight - kRowHeight) * 0.5f, kRetryWidth, kRowHeight };
+}
 
 std::vector<SettingsScreen::LocationRow> SettingsScreen::locationRows() {
 	std::vector<LocationRow> rows;
@@ -796,12 +877,12 @@ visage::Bounds SettingsScreen::locationsContent() const {
 
 size_t SettingsScreen::locationRowCapacity() const {
 	const visage::Bounds c = locationsContent();
-	return static_cast<size_t>(std::max(0.0f, (c.height() - kLocationsIntro - kLocationsFoot) / kLocationRowHeight));
+	return static_cast<size_t>(std::max(0.0f, (c.height() - kLocationsIntro - kLocationsFoot - blockedHeight()) / kLocationRowHeight));
 }
 
 visage::Bounds SettingsScreen::locationRowBounds(size_t row) const {
 	const visage::Bounds c = locationsContent();
-	return { c.x(), c.y() + kLocationsIntro + kLocationRowHeight * static_cast<float>(row), c.width(), kLocationRowHeight };
+	return { c.x(), c.y() + kLocationsIntro + blockedHeight() + kLocationRowHeight * static_cast<float>(row), c.width(), kLocationRowHeight };
 }
 
 visage::Bounds SettingsScreen::locationRemoveBounds(size_t row) const {
@@ -819,6 +900,11 @@ visage::Bounds SettingsScreen::locationRescanBounds() const {
 	return { add.right() + 10.0f, add.y(), kLocationButtonWidth, kRowHeight };
 }
 
+visage::Bounds SettingsScreen::locationClearBounds() const {
+	const visage::Bounds rescan = locationRescanBounds();
+	return { rescan.right() + 10.0f, rescan.y(), kLocationButtonWidth, kRowHeight };
+}
+
 visage::Bounds SettingsScreen::locationBackBounds() const {
 	const visage::Bounds c = locationsContent();
 	return { c.right() - kLocationButtonWidth, c.bottom() - kRowHeight - 6.0f, kLocationButtonWidth, kRowHeight };
@@ -830,8 +916,14 @@ void SettingsScreen::drawLocations(visage::Canvas& canvas) {
 	canvas.setColor(kMuted);
 	drawTracked(canvas, "PLUGIN LOCATIONS", caption, kBylineTracking, c.x(), c.y(), kCaptionHeight);
 	const visage::Font& small = font(kKnobLabelSize + 1.0f);
-	canvas.setColor(kDisabled);
-	canvas.text("Plugins are found by a scan of these folders and loaded only from them, by name.", small, visage::Font::kLeft, c.x(), c.y() + kCaptionHeight + 4.0f, c.width(), 12.0f);
+	// THE PAGE'S STATUS LINE: what the page is for until a scan runs, then where the scan stands and what it left.
+	drawnLocations_ = locationsSignature();
+	const bool scanning = hosting::pluginDirectory().scanProgress().running;
+	if (scanning && !scanTimer_.isRunning()) {
+		scanTimer_.startTimer(kScanPollMs);
+	}
+	canvas.setColor(scanning || hosting::pluginDirectory().scanFinished() ? kInk : kDisabled);
+	canvas.text(locationStatusLine(), small, visage::Font::kLeft, c.x(), c.y() + kCaptionHeight + 4.0f, c.width(), 12.0f);
 	const std::vector<LocationRow> rows = locationRows();
 	const size_t shown = std::min(rows.size(), locationRowCapacity());
 	const visage::Font& face = font(kControlSize);
@@ -867,8 +959,29 @@ void SettingsScreen::drawLocations(visage::Canvas& canvas) {
 		canvas.setColor(kInk);
 		canvas.text(label, face, visage::Font::kCenter, b.x(), b.y(), b.width(), b.height());
 	};
+	// THE BLOCKLISTED FILES, above the folders: which, why, and a way to try each again.
+	const std::vector<BlockedRow> blocked = blockedRows();
+	const size_t blockedShown = std::min(blocked.size(), blockedRowCapacity());
+	for (size_t i = 0; i < blockedShown; ++i) {
+		const visage::Bounds r = locationBlockedBounds(i);
+		const float textW = r.width() - kRetryWidth - 8.0f;
+		canvas.setColor(kLine);
+		canvas.fill(r.x(), r.bottom() - 1.0f, r.width(), 1.0f);
+		canvas.setColor(kInk);
+		canvas.text(blocked[i].title, face, visage::Font::kLeft, r.x(), r.y() + 3.0f, textW, 15.0f);
+		canvas.setColor(kAccent);
+		canvas.text("Blocked: " + blocked[i].reason, small, visage::Font::kLeft, r.x(), r.y() + 19.0f, textW, 13.0f);
+		button(locationRetryBounds(i), "RETRY");
+	}
+	if (blockedShown < blocked.size()) {
+		canvas.setColor(kDisabled);
+		canvas.text("... and " + std::to_string(blocked.size() - blockedShown) + " more blocked", small, visage::Font::kLeft, c.x(), locationBlockedBounds(blockedShown).y(), c.width(), kBlockedMoreHeight);
+	}
 	button(locationAddBounds(), FileDialog::available() ? "ADD FOLDER..." : "NO CHOOSER");
 	button(locationRescanBounds(), "RESCAN");
+	if (!blocked.empty()) {
+		button(locationClearBounds(), "CLEAR ALL");
+	}
 	button(locationBackBounds(), "BACK");
 }
 

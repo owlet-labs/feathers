@@ -31,8 +31,8 @@
 // by the id a patch names — a path a patch carries is a hint for display and is never opened.
 //
 // CRASH ISOLATION, IN-PROCESS FIRST (the sentinel). Before a file is opened its path and mtime are written to a sentinel file, and the sentinel is removed after the file has been
-// read. A sentinel found at the next start names the file that took the process down: it is blocklisted by path and mtime, with the reason, and not opened again until the file
-// changes or a user clears it. A hang is bounded only by the user. The scanner sits behind `FileScanner`, which an out-of-process helper replaces later without anything above changing.
+// read. A sentinel found at the next start names the file that took the process down: it is blocklisted by path and mtime, with the reason, and neither opened by a scan nor loaded
+// for a patch until the file changes (a scan then reads it again) or a user clears it. A hang is bounded only by the user. The scanner sits behind `FileScanner`, which an out-of-process helper replaces later without anything above changing.
 //
 // WHERE IT LIVES (`userCacheDir`, `userConfigDir`): the scan cache and the sentinel in the user's cache directory (Linux $XDG_CACHE_HOME/feathers else ~/.cache/feathers; macOS
 // ~/Library/Caches/Feathers; Windows %LOCALAPPDATA%\Feathers\Cache), the blocklist (a user's decisions) in the config directory (Linux $XDG_CONFIG_HOME/feathers else
@@ -95,20 +95,40 @@ public:
 	/// SCAN THE SEARCH PATHS, now, on the calling thread (so: not the UI's or the audio's): files already known by path, size and mtime are not reopened unless `force`. A
 	/// blocklisted file is not opened. Writes the cache.
 	void scan(bool force = false);
-	/// THE SAME ON A THREAD OF ITS OWN, at most one at a time.
+	/// THE SAME ON A THREAD OF ITS OWN, at most one at a time: one asked for while another runs follows it (a folder added or a file cleared meanwhile is not missed).
 	void scanInBackground(bool force = false);
 	void waitForScan();
 	[[nodiscard]] bool scanning() const noexcept { return scanning_.load(); }
+	/// **HOW FAR A SCAN HAS GOT**, for a status line while a first scan of many files runs: files looked at so far (read, cached or blocklisted) of the files it found. `running` is true from the moment a scan
+	/// starts, on whichever thread it runs.
+	struct ScanProgress {
+		bool running = false;
+		size_t done = 0;
+		size_t total = 0;
+	};
+	[[nodiscard]] ScanProgress scanProgress() const noexcept { return { scanRunning_.load() || scanning_.load(), scanDone_.load(), scanTotal_.load() }; }
+	/// THE PROGRESS AS A USER READS IT ("Scanning plugins: 3 of 40 files"), empty when no scan runs.
+	[[nodiscard]] std::string statusLine() const;
+	/// WHETHER A SCAN HAS COMPLETED since this directory was made (its result is then what the directory lists).
+	[[nodiscard]] bool scanFinished() const noexcept { return scanFinished_.load(); }
+	/// BLOCKLIST A FILE NOW, by path and its current mtime, with the reason (the same entry a crash makes). A blocklisted file is never offered and never loaded until its entry is cleared (`unblock`).
+	void block(const std::string& path, const std::string& reason);
+	/// WHY THIS FILE IS BLOCKLISTED, or empty when it is not.
+	[[nodiscard]] std::string blockedReasonFor(const std::string& path) const;
 	/// A USER'S "RESCAN": every file is read again.
 	void rescan() { scanInBackground(true); }
-	/// A USER'S "RETRY" for one blocklisted file: it is taken off the list and the next scan reads it.
+	/// A BLOCKLISTED FILE TAKEN OFF THE LIST: the next scan reads it.
 	bool unblock(const std::string& path);
+	/// A USER'S "RETRY": `unblock`, and a scan that reads what is not yet read. False for a file that is not on the list.
+	bool retry(const std::string& path);
+	/// A USER'S "CLEAR ALL": the blocklist emptied, and a scan that reads those files.
+	void clearBlocked();
 
 	/// THE PLUGINS TO OFFER: the supported ones, by name then vendor then id, each from the file the loading rule picks. Empty when nothing was found.
 	[[nodiscard]] std::vector<PluginInfo> offered() const;
 	/// EVERY PLUGIN FOUND, supported or not (the browser's own listing and the cases').
 	[[nodiscard]] std::vector<PluginInfo> everything() const;
-	/// THE FILES THAT OFFER `id`, in the order the device tries them: by search path (the order the paths are listed in), then by path, bytewise. Only files a scan found.
+	/// THE FILES THAT OFFER `id`, in the order the device tries them: by search path (the order the paths are listed in), then by path, bytewise. Only files a scan found, and never a blocklisted one.
 	[[nodiscard]] std::vector<std::string> filesOffering(const std::string& id) const;
 	[[nodiscard]] std::vector<BlockedFile> blocked() const;
 	[[nodiscard]] const DirectoryPaths& paths() const noexcept { return paths_; }
@@ -141,6 +161,8 @@ private:
 	void saveCache() const;
 	void saveBlocklist() const;
 	void blockLocked(const std::string& path, int64_t mtime, std::string reason);
+	/// THE BLOCKLIST, CONSULTED BY EVERY ROAD THAT OFFERS OR LOADS. Caller holds the lock.
+	[[nodiscard]] bool blockedLocked(const std::string& path) const;
 	[[nodiscard]] size_t rootIndexOf(const std::string& path) const;
 	/// THE STANDARD SEARCH PATHS THEN THE USER'S. Caller holds the lock.
 	[[nodiscard]] std::vector<std::filesystem::path> rootsLocked() const;
@@ -151,7 +173,13 @@ private:
 	std::vector<FileEntry> files_;
 	std::vector<std::filesystem::path> userFolders_;
 	std::vector<BlockedFile> blocked_;
+	bool again_ = false; ///< a scan was asked for while one ran
+	bool againForce_ = false;
 	std::atomic<bool> scanning_ { false };
+	std::atomic<bool> scanRunning_ { false };
+	std::atomic<bool> scanFinished_ { false };
+	std::atomic<size_t> scanDone_ { 0 };
+	std::atomic<size_t> scanTotal_ { 0 };
 	std::atomic<size_t> filesRead_ { 0 };
 	std::thread worker_;
 };

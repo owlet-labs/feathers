@@ -139,7 +139,7 @@ float PluginCard::heightForRows(size_t rows) {
 	return kSlotHeadHeight + 4.0f + kHeaderHeight + kRowGap + static_cast<float>(rows) * kCellHeight + kPad;
 }
 
-float PluginCard::laneHeightAt(float) const { return folded() ? foldedHeight() : heightForRows(rowsNeeded()); }
+float PluginCard::laneHeightAt(float) const { return folded() ? foldedHeight() : heightForRows(rowsNeeded()) + noticeHeight(); }
 
 float PluginCard::laneExtent(float cross) const {
 	if (folded()) {
@@ -153,7 +153,7 @@ std::string PluginCard::headName() const { return face_.name.empty() ? std::stri
 visage::Bounds PluginCard::cellBounds(size_t cell) const {
 	const float left = bodyLeft() + kPad;
 	const float cellWidth = std::max(0.0f, bodyWidth() - 2.0f * kPad) / static_cast<float>(kColumns);
-	const float top = kSlotHeadHeight + 4.0f + kHeaderHeight + kRowGap;
+	const float top = kSlotHeadHeight + 4.0f + kHeaderHeight + kRowGap + noticeHeight();
 	return { left + cellWidth * static_cast<float>(cell % kColumns), top + kCellHeight * static_cast<float>(cell / kColumns), cellWidth,
 		     kCellHeight };
 }
@@ -250,13 +250,14 @@ bool PluginCard::updateContent() {
 	bool changed = !drawnValid_;
 	const size_t rows = rowsNeeded();
 	changed = changed || rows != drawnRows_ || face_.name != drawnName_ || face_.status != drawnStatus_ || face_.bound != drawnBound_ || face_.armed != drawnArmed_
-	          || editor_.open != drawnEditorOpen_ || editor_.available != drawnEditorAvailable_;
+	          || face_.notice != drawnNotice_ || editor_.open != drawnEditorOpen_ || editor_.available != drawnEditorAvailable_;
 	if (changed) {
 		drawnValid_ = true;
 		drawnName_ = face_.name;
 		drawnStatus_ = face_.status;
 		drawnBound_ = face_.bound;
-		const bool taller = rows != drawnRows_;
+		const bool taller = rows != drawnRows_ || face_.notice.empty() != drawnNotice_.empty();
+		drawnNotice_ = face_.notice;
 		drawnRows_ = rows;
 		drawnArmed_ = face_.armed;
 		drawnEditorOpen_ = editor_.open;
@@ -290,6 +291,18 @@ void PluginCard::drawContent(visage::Canvas& canvas) {
 	// THE HEAD ALREADY NAMES THE PLUGIN: this row is its status (what is wrong, or what the armed assign wants), with the open control at its right.
 	canvas.setColor(face_.armed >= 0 ? kModulation : kMuted);
 	canvas.text(face_.status, font(kKnobLabelSize), visage::Font::kLeft, left, titleY, std::max(0.0f, width - buttonRoom), kHeaderHeight);
+	if (!face_.notice.empty()) {
+		float y = titleY + kHeaderHeight;
+		size_t lines = 0;
+		for (const std::string& line : wrappedLines(face_.notice, font(kKnobLabelSize), width)) {
+			if (lines++ == kNoticeLines) {
+				break;
+			}
+			canvas.setColor(kInk);
+			canvas.text(line, font(kKnobLabelSize), visage::Font::kLeft, left, y, width, kNoticeLine);
+			y += kNoticeLine;
+		}
+	}
 	for (size_t cell = 0; cell <= std::min(face_.bound, pl::kBankSize - 1); ++cell) {
 		const visage::Bounds c = cellBounds(cell);
 		const bool armed = face_.armed == static_cast<int>(cell);

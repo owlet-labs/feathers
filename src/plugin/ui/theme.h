@@ -778,6 +778,9 @@ FittedName fitName(const std::string& name, float room, float defaultSize, float
 /// measured as the one glyph it draws as.
 float textWidth(const std::string& text, const visage::Font& face);
 
+/// `text` broken into lines no wider than `width` in `face`, at spaces (a single word wider than that keeps a line of its own).
+std::vector<std::string> wrappedLines(const std::string& text, const visage::Font& face, float width);
+
 /// The arm arrow's nominal size where the modulation panel draws it. The source grid uses 11.
 inline constexpr float kArmArrowSize = 13.0f;
 

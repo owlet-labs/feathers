@@ -179,6 +179,8 @@ void closeEditor(void* storage);
 struct FaceInfo {
 	std::string name;
 	std::string status;
+	/// Why a blocklisted plugin is not loaded and where to clear it; empty otherwise.
+	std::string notice;
 	bool missing = false;
 	size_t bound = 0;
 	int armed = -1;

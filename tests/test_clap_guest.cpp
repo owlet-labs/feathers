@@ -36,6 +36,7 @@
 #include "plugin/editor_prefs.h"
 #include "plugin/ui/plugin_folders.h"
 #include "plugin/ui/plugin_offer.h"
+#include "plugin/ui/settings_screen.h"
 #include "rack/inner_chain.h"
 #include "rack/rack_axes.h"
 #include "rack/rack_bridge.h"
@@ -47,6 +48,9 @@
 #include <array>
 #include <set>
 #include <chrono>
+#include <condition_variable>
+#include <functional>
+#include <mutex>
 #if !defined(_WIN32)
 #include <sys/wait.h>
 #include <unistd.h>
@@ -2260,8 +2264,13 @@ class CountingScanner final : public hosting::FileScanner {
 public:
 	std::vector<std::string> asked;
 	std::set<std::string> stubbed;
+	/// RUN AS THE SCANNER IS ASKED ABOUT A FILE (on the scan's thread, outside the directory's lock): where a case acts "while the scan runs".
+	std::function<void(const std::string&)> onAsk;
 	bool scan(const std::string& path, std::vector<hosting::PluginInfo>* out, std::string* error) override {
 		asked.push_back(path);
+		if (onAsk) {
+			onAsk(path);
+		}
 		if (stubbed.contains(path)) {
 			*error = "stubbed";
 			return false;
@@ -2605,6 +2614,443 @@ TEST_CASE("the preference off: a scanned plugin is not loaded, and the device sa
 	CHECK_FALSE(device.status().active);
 	CHECK(device.status().error.find("turned off") != std::string_view::npos);
 	CHECK(device.status().error.find("Settings") != std::string_view::npos); // and says where to turn it on
+}
+
+namespace {
+
+constexpr const char* kOtherId = "test.feathers.probe.other";   // probe.cpp's second build
+constexpr const char* kSecondId = "test.feathers.probe.second"; // the pair file's second plugin
+constexpr const char* kDeadScanReason = "the process ended while this file was being scanned (it most likely crashed)";
+
+/// WHAT A SCAN THAT DIED LEAVES: the sentinel naming the file it was reading, by path and mtime.
+void leaveSentinel(const Desk& desk, const std::string& file) {
+	std::ofstream(desk.root / "cache" / "plugin-scan.sentinel", std::ios::trunc)
+	    << file << '\t' << static_cast<int64_t>(std::filesystem::last_write_time(file).time_since_epoch().count()) << '\n';
+}
+
+std::set<std::string> idsFrom(const hosting::PluginDirectory& directory, const std::string& path) {
+	std::set<std::string> ids;
+	for (const hosting::PluginInfo& p : directory.everything()) {
+		if (p.path == path) {
+			ids.insert(p.id);
+		}
+	}
+	return ids;
+}
+
+/// A DEVICE'S OUTPUT FOR A CONSTANT 1.0: the probe's default gain is 0.5, a placeholder passes it dry.
+float outputForOne(DeviceBox& device) {
+	std::array<float, 64> l;
+	std::array<float, 64> r;
+	l.fill(1.0f);
+	r.fill(1.0f);
+	device.process(l.data(), r.data(), static_cast<int>(l.size()));
+	CHECK(l.back() == r.back());
+	return l.back();
+}
+
+std::string guestPathOf(DeviceBox& device) {
+	const auto* guest = dynamic_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(device.storage()));
+	return guest != nullptr ? guest->path() : std::string {};
+}
+
+/// A SCAN HELD AT ONE FILE until the case lets it go.
+struct Gate {
+	std::mutex mutex;
+	std::condition_variable moved;
+	bool reached = false;
+	bool open = false;
+	void holdHere() {
+		std::unique_lock lock(mutex);
+		reached = true;
+		moved.notify_all();
+		moved.wait(lock, [this] { return open; });
+	}
+	[[nodiscard]] bool waitUntilReached() {
+		std::unique_lock lock(mutex);
+		return moved.wait_for(lock, std::chrono::seconds(30), [this] { return reached; });
+	}
+	void release() {
+		std::lock_guard lock(mutex);
+		open = true;
+		moved.notify_all();
+	}
+};
+
+void clickCentre(ui::SettingsScreen& screen, const visage::Bounds& b) {
+	visage::MouseEvent e;
+	e.position = { b.x() + b.width() * 0.5f, b.y() + b.height() * 0.5f };
+	screen.mouseDown(e);
+}
+
+} // namespace
+
+TEST_CASE("a blocklisted plugin file is never loaded by id: not from a patch - not from a menu pick - not after a rescan race - and the device says why and where to clear it") {
+	ScanOnly scanOnly;
+	Desk desk;
+	const std::string file = placeProbe(kProbePath, desk.search() / "found.clap");
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	REQUIRE(d.directory->offered().size() == 1);
+	// THE MENU WAS OPENED WITH THE PLUGIN OFFERED; THEN THE FILE IS BLOCKLISTED: the pick races it.
+	const ui::PluginOffer offered = ui::currentPluginOffer();
+	REQUIRE(offered.plugins.size() == 1);
+	const std::filesystem::path cacheFile = desk.root / "cache" / "plugin-scan.cache";
+	std::string staleCache;
+	{
+		std::ifstream in(cacheFile);
+		std::stringstream ss;
+		ss << in.rdbuf();
+		staleCache = ss.str(); // the cache as it stood when the file was still a plugin
+	}
+	REQUIRE_FALSE(staleCache.empty());
+	const uint32_t inits = probeCounter(file, "feathers_probe_entry_inits");
+	const uint32_t created = probeCounter(file, "feathers_probe_plugins_created");
+	d.directory->block(file, "it took the process down");
+	CHECK(ui::currentPluginOffer().plugins.empty());             // nothing is offered any more (a Retry row for the file remains)
+	CHECK(d.directory->filesOffering(probe::kPluginId).empty()); // and nothing is loadable by id
+	const std::vector<uint8_t> bytes = ui::pluginBodyFor(offered.plugins[0]); // the pick that was already on its way (path hint = the blocklisted file)
+	{
+		DeviceBox device;
+		REQUIRE(device.load(bytes));
+		CHECK_FALSE(device.status().active);
+		CHECK(device.status().missing);
+		CHECK(device.status().error.find("its file is on the plugin blocklist (it took the process down); clear it with Retry on the Plugin Locations page in Settings") != std::string_view::npos);
+		// THE PLACEHOLDER'S FACE: that it is blocked, which file, why, and where to clear it.
+		const fx::plugin::FaceInfo face = fx::plugin::faceInfo(device.storage());
+		CHECK(face.status == std::string("plugin blocked: ") + probe::kPluginId);
+		CHECK(face.notice == "found.clap: it took the process down. Clear it in Settings, Plugin Locations.");
+		CHECK(outputForOne(device) == 1.0f); // dry
+		CHECK(device.save() == bytes);       // the body is kept
+	}
+	CHECK(d.scanner->askedAbout(file) == 1); // read once by the scan before it was blocklisted, never again
+	// A CACHE OLDER THAN THE BLOCKLIST (another instance wrote it): the cache still lists the file, the blocklist names it: the next start does not offer or load it either.
+	std::ofstream(cacheFile, std::ios::trunc) << staleCache;
+	{
+		Directory later(desk, { desk.search() });
+		CHECK(later.directory->blocked().size() == 1);
+		CHECK(later.directory->offered().empty());
+		CHECK(later.directory->everything().empty());
+		CHECK(later.directory->filesOffering(probe::kPluginId).empty());
+		REQUIRE(later.directory->folders().size() == 1);
+		CHECK(later.directory->folders()[0].plugins == 0);
+		hosting::setPluginDirectoryForTest(later.directory.get());
+		DeviceBox device;
+		REQUIRE(device.load(bytes));
+		CHECK_FALSE(device.status().active);
+		CHECK(device.save() == bytes);
+		// THE FILE WAS NOT TOUCHED BY EITHER LOAD: no entry initialised, no plugin made.
+		CHECK(probeCounter(file, "feathers_probe_entry_inits") == inits);
+		CHECK(probeCounter(file, "feathers_probe_plugins_created") == created);
+		// TAKEN OFF THE LIST, THE OLD CACHE'S WORD IS NOT ENOUGH: it is offered again once a scan has read it.
+		REQUIRE(later.directory->unblock(file));
+		CHECK(later.directory->filesOffering(probe::kPluginId).empty());
+		later.directory->scan();
+		CHECK(later.scanner->askedAbout(file) == 1);
+	}
+	// CLEARING THE ENTRY AND SCANNING BRINGS IT BACK.
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	REQUIRE(d.directory->unblock(file));
+	d.directory->scan();
+	REQUIRE(d.directory->filesOffering(probe::kPluginId).size() == 1);
+	DeviceBox again;
+	REQUIRE(again.load(bytes));
+	CHECK_MESSAGE(again.status().active, again.status().error);
+	CHECK(fx::plugin::faceInfo(again.storage()).notice.empty());
+}
+
+TEST_CASE("a file blocklisted while a scan runs is neither offered nor loaded when the scan ends") {
+	ScanOnly scanOnly;
+	Desk desk;
+	const std::string a = placeProbe(kProbePath, desk.search() / "a.clap");
+	const std::string b = placeProbe(FEATHERS_CLAP_OTHER_PATH, desk.search() / "b.clap");
+	Directory d(desk, { desk.search() });
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	// a.clap HAS BEEN READ AND IS WAITING TO BE LISTED when it is blocklisted, as the scan reaches b.clap.
+	d.scanner->onAsk = [&](const std::string& path) {
+		if (path == b) {
+			d.directory->block(a, "blocklisted mid-scan");
+		}
+	};
+	d.directory->scan();
+	CHECK(d.directory->filesOffering(probe::kPluginId).empty());
+	CHECK(idsFrom(*d.directory, a).empty());
+	CHECK(idsFrom(*d.directory, b) == std::set<std::string> { kOtherId });
+	CHECK(ui::currentPluginOffer().plugins.size() == 1);
+	DeviceBox device;
+	REQUIRE(device.load(bodyNaming(probe::kPluginId, a)));
+	CHECK_FALSE(device.status().active);
+	CHECK(device.status().error.find("blocklisted mid-scan") != std::string_view::npos);
+}
+
+TEST_CASE("a blocklisted file is never read again by a start, a scan or a rescan: only retry or clear all reads it") {
+	Desk desk;
+	const std::string bad = placeProbe(kProbePath, desk.search() / "bad.clap");
+	const std::string worse = placeProbe(FEATHERS_CLAP_OTHER_PATH, desk.search() / "worse.clap");
+	const std::string good = placeProbe(FEATHERS_CLAP_PAIR_PATH, desk.search() / "good.clap");
+	{
+		Directory first(desk, { desk.search() });
+		first.directory->scan();
+	}
+	leaveSentinel(desk, bad);
+	Directory d(desk, { desk.search() });
+	d.directory->block(worse, "a second one");
+	d.directory->scan();
+	d.directory->scan(true);
+	d.directory->rescan();
+	d.directory->waitForScan();
+	CHECK(d.scanner->askedAbout(bad) == 0);
+	CHECK(d.scanner->askedAbout(worse) == 0);
+	CHECK(d.scanner->askedAbout(good) == 2); // the two forced scans: the case's scans did run
+	{
+		Directory later(desk, { desk.search() });
+		later.directory->scan(true);
+		CHECK(later.scanner->askedAbout(bad) == 0);
+		CHECK(later.scanner->askedAbout(worse) == 0);
+		CHECK(later.directory->blocked().size() == 2);
+	}
+	// RETRY: that file alone is read, and nothing already listed is read again.
+	REQUIRE(d.directory->retry(bad));
+	d.directory->waitForScan();
+	CHECK(d.scanner->askedAbout(bad) == 1);
+	CHECK(d.scanner->askedAbout(worse) == 0);
+	CHECK(d.scanner->askedAbout(good) == 2);
+	CHECK(d.directory->blocked().size() == 1);
+	CHECK(idsFrom(*d.directory, bad) == std::set<std::string> { probe::kPluginId });
+	CHECK_FALSE(d.directory->retry(bad)); // not on the list
+	// CLEAR ALL reads what is on the list.
+	d.directory->block(bad, "again");
+	REQUIRE(d.directory->blocked().size() == 2);
+	d.directory->clearBlocked();
+	d.directory->waitForScan();
+	CHECK(d.directory->blocked().empty());
+	CHECK(d.scanner->askedAbout(worse) == 1);
+	CHECK(d.scanner->askedAbout(bad) == 2);
+	CHECK(d.scanner->askedAbout(good) == 2);
+}
+
+namespace {
+/// A SCANNER THAT WAITS on the test between files, so the scan can be looked at while it runs.
+class GatedScanner final : public hosting::FileScanner {
+public:
+	std::mutex m;
+	std::condition_variable cv;
+	size_t allowed = 0;
+	size_t started = 0;
+	bool scan(const std::string&, std::vector<hosting::PluginInfo>*, std::string* error) override {
+		std::unique_lock lock(m);
+		++started;
+		cv.notify_all();
+		cv.wait(lock, [&] { return started <= allowed; });
+		*error = "not a plugin";
+		return false;
+	}
+	void waitFor(size_t n) {
+		std::unique_lock lock(m);
+		cv.wait_for(lock, std::chrono::seconds(30), [&] { return started >= n; });
+	}
+	void allow(size_t n) {
+		{
+			std::lock_guard lock(m);
+			allowed = n;
+		}
+		cv.notify_all();
+	}
+};
+} // namespace
+
+TEST_CASE("a scan of many files reports how far it has got and the status line says so") {
+	Desk desk;
+	for (int i = 0; i < 3; ++i) {
+		std::ofstream(desk.search() / ("f" + std::to_string(i) + ".clap")) << "x";
+	}
+	auto gated = std::make_unique<GatedScanner>();
+	GatedScanner* gate = gated.get();
+	hosting::PluginDirectory directory(desk.paths({ desk.search() }), std::move(gated));
+	directory.load();
+	CHECK_FALSE(directory.scanProgress().running);
+	CHECK_FALSE(directory.scanFinished());
+	CHECK(directory.statusLine().empty());
+	std::thread scanner([&] { directory.scan(); });
+	gate->waitFor(1); // the first file is being read: 0 of 3 done
+	CHECK(directory.scanProgress().running);
+	CHECK(directory.scanProgress().total == 3);
+	CHECK(directory.scanProgress().done == 0);
+	CHECK(directory.statusLine() == "Scanning plugins: 0 of 3 files");
+	gate->allow(1); // the first finishes; the second starts and waits
+	gate->waitFor(2);
+	CHECK(directory.scanProgress().done == 1);
+	CHECK(directory.statusLine() == "Scanning plugins: 1 of 3 files");
+	gate->allow(3);
+	scanner.join();
+	CHECK_FALSE(directory.scanProgress().running);
+	CHECK(directory.scanProgress().done == 3);
+	CHECK(directory.scanFinished());
+	CHECK(directory.statusLine().empty());
+}
+
+TEST_CASE("the locations page's status line is the scan's progress while it runs and then what it found, and the page is told to redraw as it moves") {
+	Desk desk;
+	const std::string a = placeProbe(kProbePath, desk.search() / "a.clap");
+	const std::string b = placeProbe(FEATHERS_CLAP_OTHER_PATH, desk.search() / "b.clap");
+	placeProbe(FEATHERS_CLAP_PAIR_PATH, desk.search() / "c.clap"); // two plugins
+	Directory d(desk, { desk.search() });
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	CHECK(ui::SettingsScreen::locationStatusLine() == ui::SettingsScreen::kLocationsIntroText);
+	d.directory->scan();
+	CHECK(ui::SettingsScreen::locationStatusLine() == "Scan finished: 4 plugins in 3 files.");
+	d.directory->block(a, "no");
+	CHECK(ui::SettingsScreen::locationStatusLine() == "Scan finished: 3 plugins in 2 files; 1 file blocked.");
+
+	// THE PRODUCT'S ROAD, in the background, with the page up: it is told to redraw when the scan moves and when it ends, and not otherwise.
+	ui::SettingsScreen screen;
+	screen.setBounds(0, 0, 900, 700);
+	screen.showLocations(true);
+	CHECK(screen.pollScanStatus()); // first asked
+	CHECK_FALSE(screen.pollScanStatus());
+	Gate gate;
+	d.scanner->onAsk = [&](const std::string& path) {
+		if (path == b) {
+			gate.holdHere();
+		}
+	};
+	d.directory->rescan();
+	CHECK(d.directory->scanProgress().running); // at once, before the thread has got anywhere
+	REQUIRE(gate.waitUntilReached());
+	CHECK(ui::SettingsScreen::locationStatusLine() == "Scanning plugins: 1 of 3 files"); // a.clap, blocked, is counted and passed over
+	CHECK(screen.pollScanStatus());
+	CHECK_FALSE(screen.pollScanStatus());
+	gate.release();
+	d.directory->waitForScan();
+	CHECK(screen.pollScanStatus());
+	CHECK(ui::SettingsScreen::locationStatusLine() == "Scan finished: 3 plugins in 2 files; 1 file blocked.");
+}
+
+TEST_CASE("a scan asked for while one runs follows it: a file added meanwhile is listed") {
+	Desk desk;
+	const std::string a = placeProbe(kProbePath, desk.search() / "a.clap");
+	Directory d(desk, { desk.search() });
+	Gate gate;
+	d.scanner->onAsk = [&](const std::string& path) {
+		if (path == a) {
+			gate.holdHere();
+		}
+	};
+	d.directory->scanInBackground();
+	REQUIRE(gate.waitUntilReached());
+	const std::string late = placeProbe(FEATHERS_CLAP_OTHER_PATH, desk.search() / "late.clap"); // after the folders were listed
+	d.directory->scanInBackground();
+	gate.release();
+	d.directory->waitForScan();
+	CHECK(d.scanner->askedAbout(late) == 1);
+	CHECK(d.scanner->askedAbout(a) == 1);
+	CHECK(idsFrom(*d.directory, late) == std::set<std::string> { kOtherId });
+	CHECK_FALSE(d.directory->scanProgress().running);
+	CHECK_FALSE(d.directory->scanning());
+}
+
+TEST_CASE("after a scan that died the locations page names the blocked file and why: retry reads that file alone, and clear all empties the list") {
+	Desk desk;
+	const std::string crash = placeProbe(kProbePath, desk.search() / "crash.clap");
+	const std::string other = placeProbe(FEATHERS_CLAP_OTHER_PATH, desk.search() / "other.clap");
+	leaveSentinel(desk, crash);
+	Directory d(desk, { desk.search() });
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	ui::SettingsScreen screen;
+	screen.setBounds(0, 0, 900, 700);
+	screen.showLocations(true);
+	std::vector<ui::SettingsScreen::BlockedRow> rows = ui::SettingsScreen::blockedRows();
+	REQUIRE(rows.size() == 1);
+	CHECK(rows[0].path == crash);
+	CHECK(rows[0].title == "crash.clap  in " + desk.search().string());
+	CHECK(rows[0].reason == kDeadScanReason);
+	// THE BLOCKED FILE SITS ABOVE THE FOLDERS, its RETRY inside its row, and CLEAR ALL beside RESCAN without touching BACK.
+	CHECK(screen.locationRowBounds(0).y() >= screen.locationBlockedBounds(0).bottom());
+	CHECK(screen.locationRetryBounds(0).y() >= screen.locationBlockedBounds(0).y());
+	CHECK(screen.locationRetryBounds(0).bottom() <= screen.locationBlockedBounds(0).bottom());
+	CHECK(screen.locationClearBounds().x() >= screen.locationRescanBounds().right());
+	CHECK(screen.locationClearBounds().right() <= screen.locationBackBounds().x());
+
+	d.directory->block(other, "a second one");
+	rows = ui::SettingsScreen::blockedRows();
+	REQUIRE(rows.size() == 2);
+	CHECK(rows[1].path == other);
+	CHECK(screen.locationRowBounds(0).y() >= screen.locationBlockedBounds(1).bottom());
+	clickCentre(screen, screen.locationRetryBounds(0));
+	d.directory->waitForScan();
+	CHECK(d.scanner->askedAbout(crash) == 1);
+	CHECK(d.scanner->askedAbout(other) == 0);
+	rows = ui::SettingsScreen::blockedRows();
+	REQUIRE(rows.size() == 1);
+	CHECK(rows[0].path == other);
+	CHECK(screen.locationsPageShown());
+	CHECK_FALSE(screen.retryBlocked(1));
+	clickCentre(screen, screen.locationClearBounds());
+	d.directory->waitForScan();
+	CHECK(ui::SettingsScreen::blockedRows().empty());
+	CHECK(d.scanner->askedAbout(other) == 1);
+	CHECK(d.scanner->askedAbout(crash) == 1);
+	// WITH NOTHING BLOCKED THERE IS NO SUCH BUTTON: its place takes no click.
+	clickCentre(screen, screen.locationClearBounds());
+	d.directory->waitForScan();
+	CHECK(d.scanner->asked.size() == 2);
+}
+
+TEST_CASE("a rescan while a hosted plugin runs lists the added, changed and removed files, and loads the changed file's new plugin") {
+	ScanOnly scanOnly;
+	Desk desk;
+	const std::string running = placeProbe(kProbePath, desk.search() / "running.clap");
+	const std::string changing = placeProbe(FEATHERS_CLAP_OTHER_PATH, desk.search() / "changing.clap");
+	const std::string added = (desk.search() / "added.clap").string();
+	Directory d(desk, { desk.search() });
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	d.directory->scan();
+	DeviceBox device;
+	REQUIRE(device.load(bodyNaming(probe::kPluginId, "")));
+	REQUIRE(guestPathOf(device) == running);
+	const hosting::HostedPlugin* const instance = fx::plugin::hostedForTest(device.storage());
+	CHECK(outputForOne(device) == 0.5f);
+	{
+		DeviceBox old; // the file about to change has been loaded in this process
+		REQUIRE(old.load(bodyNaming(kOtherId, "")));
+		REQUIRE(guestPathOf(old) == changing);
+	}
+
+	// AN UPDATE REPLACES changing.clap (another file takes its name, with a later mtime), and added.clap appears.
+	const std::filesystem::file_time_type before = std::filesystem::last_write_time(changing);
+	const std::string staged = placeProbe(FEATHERS_CLAP_PAIR_PATH, desk.search() / "changing.new");
+	std::filesystem::last_write_time(staged, before + std::chrono::seconds(5));
+	std::filesystem::rename(staged, changing);
+	placeProbe(FEATHERS_CLAP_OTHER_PATH, added);
+	d.directory->rescan();
+	d.directory->waitForScan();
+	CHECK(idsFrom(*d.directory, running) == std::set<std::string> { probe::kPluginId });
+	CHECK(idsFrom(*d.directory, changing) == std::set<std::string> { probe::kPluginId, kSecondId });
+	CHECK(idsFrom(*d.directory, added) == std::set<std::string> { kOtherId });
+	CHECK(d.directory->filesOffering(kOtherId) == std::vector<std::string> { added });
+	{
+		DeviceBox fresh;
+		REQUIRE(fresh.load(bodyNaming(kSecondId, "")));
+		REQUIRE_MESSAGE(fresh.status().active, fresh.status().error);
+		CHECK(guestPathOf(fresh) == changing);
+		CHECK(fx::plugin::hostedForTest(fresh.storage())->pluginId() == kSecondId);
+	}
+
+	// added.clap IS TAKEN AWAY: gone from the listing, and a body naming its plugin is the placeholder.
+	std::filesystem::remove(added);
+	d.directory->rescan();
+	d.directory->waitForScan();
+	CHECK(idsFrom(*d.directory, added).empty());
+	CHECK(d.directory->filesOffering(kOtherId).empty());
+	DeviceBox gone;
+	REQUIRE(gone.load(bodyNaming(kOtherId, added)));
+	CHECK(gone.status().error.find("no plugin file the scan found offers it") != std::string_view::npos);
+
+	// THE RUNNING PLUGIN WAS NOT DISTURBED: the same instance, still processing at its gain.
+	CHECK(fx::plugin::hostedForTest(device.storage()) == instance);
+	CHECK(device.status().active);
+	CHECK(outputForOne(device) == 0.5f);
 }
 
 TEST_CASE("a scanned plugin added by the fx lane's own road (add the device, then file its body) is that plugin once the lane is provisioned, and it processes audio") {

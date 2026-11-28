@@ -24,6 +24,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <new>
@@ -154,6 +155,8 @@ struct OpsPlugin {
 	bool stateRefused = false;
 	/// The body names a plugin this build cannot load. The device is a placeholder: dry, with the body kept.
 	bool missing = false;
+	/// Set when the reason is the blocklist: what the card shows under its status.
+	std::string blockedNotice;
 	std::string error = "not prepared";
 
 	// --- THE BANK. Message-thread truth: which parameter each control drives. ---
@@ -824,6 +827,7 @@ struct OpsPlugin {
 	void open() {
 		stateRefused = false;
 		missing = false;
+		blockedNotice.clear();
 		const char* env = envOverrideAllowed() ? std::getenv(kPathVariable) : nullptr;
 		const std::string envPath = env != nullptr ? env : "";
 		const std::string where = envPath.empty() ? "the scanned plugin files" : envPath;
@@ -848,6 +852,13 @@ struct OpsPlugin {
 		else if (hasBody) {
 			const std::vector<std::string> files = hosting::pluginDirectory().filesOffering(body.id);
 			why = files.empty() ? "no plugin file the scan found offers it" : "none of the files that offer it would open";
+			// A FILE THE PATCH WAS SAVED FROM THAT IS NOW BLOCKLISTED IS NEVER LOADED, and the placeholder says so and where to undo it. (The path is compared, never opened.)
+			if (files.empty()) {
+				if (const std::string blocked = hosting::pluginDirectory().blockedReasonFor(body.path); !blocked.empty()) {
+					why = "its file is on the plugin blocklist (" + blocked + "); clear it with Retry on the Plugin Locations page in Settings";
+					blockedNotice = std::filesystem::path(body.path).filename().string() + ": " + blocked + ". Clear it in Settings, Plugin Locations.";
+				}
+			}
 			for (const std::string& file : files) {
 				hosting::OpenResult r = hosting::openHostedPlugin(file, body.id, roads());
 				if (r.plugin != nullptr) {
@@ -1085,7 +1096,8 @@ FaceInfo faceInfo(const void* storage) {
 		f.status = "touch a control in the plugin";
 	}
 	else if (s.hosted == nullptr) {
-		f.status = s.missing ? "plugin missing: " + s.body.id : s.error;
+		f.status = s.missing ? (s.blockedNotice.empty() ? "plugin missing: " : "plugin blocked: ") + s.body.id : s.error;
+		f.notice = s.blockedNotice;
 	}
 	else if (!s.editorNote.empty()) {
 		f.status = s.editorNote;

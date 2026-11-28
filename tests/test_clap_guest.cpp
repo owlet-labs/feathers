@@ -2418,6 +2418,41 @@ TEST_CASE("a plugin file that ends the process is blocklisted by path and mtime 
 }
 #endif
 
+TEST_CASE("the device renders the same samples at any host block size: an unloaded plugin is an exact dry wire and a loaded one is the plugin's gain, to the bit") {
+	std::vector<float> reference;
+	for (const bool loaded : { false, true }) {
+		if (loaded) {
+			setGuestPath(kProbePath);
+		}
+		else {
+			unsetGuestPath();
+		}
+		std::vector<float> first;
+		for (const int block : { 32, 100, 250, 1000 }) { // all divide 4000, so every size renders the same 4000 samples
+			rack::InnerChain chain { rack::kRackAxes };
+			chain.prepare(kRate, 4096);
+			chain.adopt(kPluginCatalogue);
+			(void)seatPlugin(chain);
+			std::vector<float> in;
+			std::vector<float> out;
+			runOnAudioThread(chain, 4000 / block, block, in, out);
+			REQUIRE(out.size() == in.size());
+			if (!loaded) {
+				CHECK(out == in); // nothing to host: dry, exactly
+			}
+			else {
+				for (size_t i = 0; i < in.size(); ++i) {
+					REQUIRE(out[i] == static_cast<float>(static_cast<double>(in[i]) * probe::kGainDefault));
+				}
+			}
+			if (first.empty()) {
+				first = out;
+			}
+			CHECK(out == first); // and the same at every block size
+		}
+	}
+}
+
 TEST_CASE("a clean scan leaves no sentinel behind, so the next start blocklists nothing and still lists the plugin") {
 	Desk desk;
 	const std::filesystem::path dir = desk.search();

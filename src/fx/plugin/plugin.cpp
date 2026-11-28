@@ -174,10 +174,10 @@ struct OpsPlugin {
 	/// Per control: the base last seen, and the normalised value last sent to (or taken from) the plugin. NaN is "not yet".
 	std::array<float, kBankSize> seenBase {};
 	std::array<float, kBankSize> sentNormal {};
-	std::array<float, kBankSize + 2> base {};
+	std::array<float, kBankSize + 3> base {};
 	size_t baseCount = 0;
 	/// THE RESOLVED ROW (base plus what routes add), handed by `setFields` just after `setBase` in each piece.
-	std::array<float, kBankSize + 2> resolved {};
+	std::array<float, kBankSize + 3> resolved {};
 	size_t resolvedCount = 0;
 	/// Per control: the `param_mod` offset last handed to the plugin, in its own units (0: none), and how many pieces it has been 0 for.
 	std::array<double, kBankSize> lastMod {};

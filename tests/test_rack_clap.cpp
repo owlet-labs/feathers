@@ -3711,7 +3711,8 @@ TEST_CASE("KO, the rack: editing one control of a device never puts another of i
 		};
 		std::vector<Want> wants;
 		for (const device::ParamDesc& p : desc->params) {
-			if (p.name == nullptr) {
+			// A CONTROL THE DEVICE WRITES ITSELF (`ParamDesc::derived`, a mirror of its own state) is not one a hand sets: skipped by the declaration.
+			if (p.name == nullptr || p.derived) {
 				continue;
 			}
 			size_t same = 0;

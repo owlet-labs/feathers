@@ -74,24 +74,27 @@ inline constexpr size_t kBoundControl = 0;
 inline constexpr size_t kFirstBank = 1;
 /// The control after the bank: a MIRROR, a bit per bank control that is bound to a parameter the plugin lets a host modulate (hidden like `bound`).
 inline constexpr size_t kModMaskControl = kFirstBank + kBankSize;
+/// The last control: the device's ENABLE (a bypass: off, the signal passes dry and the plugin is not run), declared as every audio device's is, so the lane's head draws its switch.
+inline constexpr size_t kEnableControl = kModMaskControl + 1;
 
 namespace detail {
 inline constexpr const char* kKeys[] = { "bound", "a01", "a02", "a03", "a04", "a05", "a06", "a07", "a08",
-	                                     "a09", "a10", "a11", "a12", "a13", "a14", "a15", "a16", "modmask" };
+	                                     "a09", "a10", "a11", "a12", "a13", "a14", "a15", "a16", "modmask", "enabled" };
 inline constexpr const char* kNames[] = { "Plugin Bound", "Plugin A01", "Plugin A02", "Plugin A03", "Plugin A04",
 	                                      "Plugin A05", "Plugin A06", "Plugin A07", "Plugin A08", "Plugin A09",
 	                                      "Plugin A10", "Plugin A11", "Plugin A12", "Plugin A13", "Plugin A14",
-	                                      "Plugin A15", "Plugin A16", "Plugin Modulatable" };
+	                                      "Plugin A15", "Plugin A16", "Plugin Modulatable", "Plugin Enabled" };
 inline constexpr const char* kShortNames[] = { nullptr, "A01", "A02", "A03", "A04", "A05", "A06", "A07", "A08",
-	                                           "A09", "A10", "A11", "A12", "A13", "A14", "A15", "A16", nullptr };
+	                                           "A09", "A10", "A11", "A12", "A13", "A14", "A15", "A16", nullptr, nullptr };
+inline constexpr const char* kOffOnNames[] = { "Off", "On" };
 
-constexpr std::array<device::ParamDesc, kBankSize + 2> makeParams() {
-	std::array<device::ParamDesc, kBankSize + 2> p {};
+constexpr std::array<device::ParamDesc, kBankSize + 3> makeParams() {
+	std::array<device::ParamDesc, kBankSize + 3> p {};
 	// BOUND: a stepped count, not modulatable, no host slot, and hidden by a gate that is never open (a control whose gate is itself, with an empty mask).
 	p[0] = device::ParamDesc { .key = kKeys[0], .name = kNames[0], .min = 0.0, .max = static_cast<double>(kBankSize), .def = 0.0,
 		                       .stepped = true, .unit = device::Unit::Number, .names = {}, .modulatable = false,
 		                       .tooltip = "How many of the controls are bound to a parameter of the plugin (kept by the device)",
-		                       .gateControl = 0, .gateMask = 0, .hostSlot = false };
+		                       .gateControl = 0, .gateMask = 0, .hostSlot = false, .derived = true };
 	for (size_t k = 0; k < kBankSize; ++k) {
 		// RELEVANT WHILE `bound` > k: bits k+1 .. 16 of the gate's value mask.
 		const uint32_t mask = static_cast<uint32_t>(((uint64_t { 1 } << (kBankSize + 1)) - 1) & ~((uint64_t { 1 } << (k + 1)) - 1));
@@ -103,7 +106,10 @@ constexpr std::array<device::ParamDesc, kBankSize + 2> makeParams() {
 	p[kBankSize + 1] = device::ParamDesc { .key = kKeys[kBankSize + 1], .name = kNames[kBankSize + 1], .min = 0.0, .max = 65535.0, .def = 0.0,
 		                                   .stepped = true, .unit = device::Unit::Number, .names = {}, .modulatable = false,
 		                                   .tooltip = "Which bound controls the plugin lets a host modulate (kept by the device)",
-		                                   .gateControl = 0, .gateMask = 0, .hostSlot = false };
+		                                   .gateControl = 0, .gateMask = 0, .hostSlot = false, .derived = true };
+	p[kBankSize + 2] = device::ParamDesc { .key = kKeys[kBankSize + 2], .name = kNames[kBankSize + 2], .min = 0.0, .max = 1.0, .def = 1.0,
+		                                   .stepped = true, .unit = device::Unit::Choice, .names = kOffOnNames, .modulatable = true,
+		                                   .tooltip = "Whether the hosted plugin runs (off: the signal passes dry and the plugin is not run)" };
 	return p;
 }
 
@@ -116,7 +122,7 @@ constexpr std::array<uint8_t, kBankSize> makeFace() {
 }
 } // namespace detail
 
-inline constexpr std::array<device::ParamDesc, kBankSize + 2> kParamDescs = detail::makeParams();
+inline constexpr std::array<device::ParamDesc, kBankSize + 3> kParamDescs = detail::makeParams();
 inline constexpr std::array<uint8_t, kBankSize> kFaceOrder = detail::makeFace();
 
 inline constexpr const char* kTags[] = { "utility", "fx" };
@@ -127,6 +133,7 @@ inline constexpr device::Traits kTraits {
 	.hasCard = false,
 	.hasExpanded = false,
 	.perVoiceControl = -1,
+	.enableControl = static_cast<int>(kEnableControl),
 	.faceOrder = kFaceOrder,
 	.tags = kTags,
 };

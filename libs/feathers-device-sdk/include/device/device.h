@@ -834,6 +834,10 @@ struct ParamDesc {
 	/// "90 deg" all parse) — the value, its range and its modulation are untouched, so the unit enum and the schema
 	/// ledger do not change. 0 is every other control. Only `Unit::Percent` reads it. Appended LAST for `shortName`'s reason.
 	double readoutDegrees = 0.0;
+	/// **A CONTROL THE DEVICE WRITES ITSELF — A MIRROR OF ITS OWN STATE** (the hosted Plugin's `bound` count and its modulatable mask): no hand sets it, a host never moves it, and the device is the only authority
+	/// on its value, which it rewrites from its own state whenever that moves. Every sweep that edits controls and expects them to stay as set skips it, and no card or window offers it; it is still stored. Changes no stored
+	/// key. Appended LAST for `shortName`'s reason.
+	bool derived = false;
 };
 
 /// HOW CLOSE TO AN `offAtEnd` END A VALUE MAY SIT AND STILL BE OFF, in the control's own units — a ten-thousandth

@@ -4852,7 +4852,8 @@ TEST_CASE("KO: editing one control of a lane device never puts another of its co
 		};
 		std::vector<Want> wants;
 		for (const feathers::device::ParamDesc& p : desc->params) {
-			if (p.name == nullptr) {
+			// A CONTROL THE DEVICE WRITES ITSELF (`ParamDesc::derived`, a mirror of its own state) is not one a hand sets: it is skipped here, by the declaration.
+			if (p.name == nullptr || p.derived) {
 				continue;
 			}
 			size_t same = 0;
@@ -4928,6 +4929,9 @@ TEST_CASE("KO: in a FULL lane, edits taken in turn across the devices never put 
 			REQUIRE(desc != nullptr);
 			std::vector<Want> wants;
 			for (const feathers::device::ParamDesc& p : desc->params) {
+				if (p.derived) {
+					continue; // a mirror the device writes itself (`ParamDesc::derived`)
+				}
 				size_t same = 0;
 				for (const feathers::device::ParamDesc& q : desc->params) {
 					same += p.name != nullptr && q.name != nullptr && std::strcmp(q.name, p.name) == 0 ? 1 : 0;

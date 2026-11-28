@@ -1534,15 +1534,14 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 	}
 	}
 
-	// THE HOSTED PLUGIN: its card is a knob per BOUND bank control plus an assign tag for the next free one, so the sixteen bank controls are all reached (by a knob or by arming the tag); the two controls the device
-	// keeps for itself (`bound`, `modmask`: mirrors of its bindings the host reads) are on no surface by design.
+	// THE HOSTED PLUGIN: its card is a knob per BOUND bank control plus an assign tag for the next free one, so the sixteen bank controls are all reached (by a knob or by arming the tag); its enable is the head's
+	// square; the two controls it keeps for itself (`bound`, `modmask`) are `ParamDesc::derived` mirrors that the loop below skips by their declaration.
 	{
 		Entry e { "plugin", {}, {}, false };
 		for (size_t k = 0; k < 16; ++k) {
 			e.reached.insert(1 + k);
 		}
-		e.knownGaps[0] = "the bound count: a mirror the device keeps of its bindings, never drawn";
-		e.knownGaps[17] = "the modulatable mask: a mirror the device keeps of its bindings, never drawn";
+		e.knownGaps[18] = "Enabled - the bypass, drawn as the shared head's enable square rather than a knob";
 		table.push_back(e);
 	}
 	size_t visited = 0;
@@ -1572,6 +1571,10 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 
 		for (size_t i = 0; i < desc.params.size(); ++i) {
 			CAPTURE(std::string(desc.params[i].name));
+			if (desc.params[i].derived) {
+				++controlsChecked; // a mirror the device writes itself: no surface is owed it
+				continue;
+			}
 			const bool reached = entry->reached.count(i) > 0;
 			// **THE CHAIN FURNITURE IS REACHED BY THE SITE PANEL'S HEAD ROW, NOT BY THE CARD** (backlog NR,
 			// 2026-10-26: the custom cards are left alone). A control the slot applies (`Traits::mixControl` /

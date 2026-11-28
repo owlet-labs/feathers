@@ -27,7 +27,8 @@
 //   LINUX    dlopen(RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE).
 //   MACOS    a \`.clap\` is a BUNDLE (a directory): \`resolveModuleFile\` finds its executable (Contents/MacOS/<CFBundleExecutable>), which is dlopen'ed with the same flags. A plain file is opened as it is.
 //   WINDOWS  LoadLibraryExW on the UTF-16 path with LOAD_WITH_ALTERED_SEARCH_PATH, so a plugin's own DLLs beside it resolve.
-// A MODULE IS NEVER UNMAPPED on any of them (RTLD_NODELETE; no FreeLibrary): a plugin's library can leave pointers into itself in process-wide state.
+// A MODULE IS NEVER UNMAPPED on any of them (Linux: RTLD_NODELETE; macOS: never `dlclose`d, the flag alone did not keep an image there; Windows: no FreeLibrary): a plugin's
+// library can leave pointers into itself in process-wide state.
 
 namespace feathers::hosting {
 
@@ -56,6 +57,10 @@ public:
 		}
 		return *this;
 	}
+
+	/// **WHETHER THE FILE AT `path` HAS BEEN REPLACED SINCE THIS PROCESS MAPPED IT AND CANNOT BE READ AGAIN**: Windows answers a mapped DLL's path with the image it already holds,
+	/// so the file now there is read only by the next process. Always false elsewhere, where a replaced file is opened afresh.
+	[[nodiscard]] static bool heldImageIsStale(const std::string& path);
 
 	/// OPEN THE FILE AT `path`; on failure `error` says why and the module stays closed.
 	[[nodiscard]] bool open(const std::string& path, std::string& error);

@@ -260,7 +260,6 @@ bool allowListed(const visage::Frame& f, std::string* reason) {
 		// CHROME, NOT DEVICE CONTROLS.
 		{ "feathers::ui::FeatherverbExpanded::Strip", "the IR drawer's toggle strip" },
 		{ "feathers::ui::FxLaneRail", "a rail's own chrome around the cards it holds" },
-		{ "feathers::ui::ModLaneColumn", "a container's modulator lane: its heading and, before any device is in it, the drawn \"+ Modulator\" line that builds it (view state, no device control); once built its cards are the ChainColumn's and swept as devices' own" },
 		{ "feathers::ui::ItemStepper", "the preset browser, which is not a device control" },
 		{ "feathers::ui::(anonymous namespace)::PaneRail", "a pane's fold strip: chrome around the pane it folds, which edits no device control (view state)" },
 	};

@@ -1577,6 +1577,12 @@ add_test(NAME mod-readout-feathers COMMAND test_mod_readout_feathers)
 add_executable(test_device_browser test_device_browser.cpp)
 target_link_libraries(test_device_browser PRIVATE feathers-rack-ui feathers-warnings)
 target_include_directories(test_device_browser PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+# WHAT THE HOSTING PREFERENCE DEFAULTS TO in this build (one compile-time definition, not a grep): on in a diagnostic build, off otherwise.
+if(FEATHERS_DIAGNOSTIC)
+	target_compile_definitions(test_device_browser PRIVATE FEATHERS_EXPECT_HOSTING_DEFAULT=1)
+else()
+	target_compile_definitions(test_device_browser PRIVATE FEATHERS_EXPECT_HOSTING_DEFAULT=0)
+endif()
 add_test(NAME device-browser COMMAND test_device_browser)
 
 # WHAT EVERY DEVICE'S DECLARED RANGES PROMISE, AND WHETHER ITS DECODE KEEPS THE PROMISE. A pure

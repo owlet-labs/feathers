@@ -1701,7 +1701,7 @@ bool Gui::create(const char* api, bool isFloating) noexcept {
 	// would open the editor at one size and jump. Shared with the rack's editor through the same key.
 	impl_->prefs.load();
 	ui::applyPluginFolders(impl_->prefs);
-	hosting::applyHostingPreference(impl_->prefs.flag(hosting::kHostPluginsKey, false));
+	hosting::applyHostingPreference(impl_->prefs.flag(hosting::kHostPluginsKey, hosting::hostingDefault()));
 	impl_->window.setUiScale(impl_->prefs.number(PluginWindow::kUiScaleKey, 1.0));
 	// THE PRESET ROOT A PERSON CHOSE, BEFORE ANY BROWSER READS A BANK — and kept from here on, whichever
 	// browser in the process changes it.

@@ -29,11 +29,20 @@
 
 namespace feathers::hosting {
 
+// A CONSTANT, so the flag below is constant-initialised: a test binary's own static initialiser that sets it must not be overwritten by this unit's initialiser running later.
+#ifdef FEATHERS_DIAGNOSTIC
+inline constexpr bool kBuildDefault = true;
+#else
+inline constexpr bool kBuildDefault = false;
+#endif
+bool hostingDefault() noexcept { return kBuildDefault; }
+
+
 namespace fs = std::filesystem;
 
 namespace {
 
-std::atomic<bool> gHostingEnabled { false }; // OFF until the user turns third-party plugins on: the scan runs in-process
+std::atomic<bool> gHostingEnabled { kBuildDefault }; // the build's default until an editor applies the user's preference: the scan runs in-process
 std::atomic<PluginDirectory*> gTestDirectory { nullptr };
 
 /// A FIELD OF A LINE: tabs and newlines are the file's own, so they are spaces inside a value.

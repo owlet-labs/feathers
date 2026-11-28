@@ -334,6 +334,10 @@ target_link_libraries(feathers-params PUBLIC feathers-clap-sdk feathers-device P
 add_library(feathers-hosting STATIC src/hosting/module.cpp src/hosting/clap_guest.cpp src/hosting/plugin_frame.cpp src/hosting/plugin_directory.cpp)
 target_include_directories(feathers-hosting PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(feathers-hosting PUBLIC feathers-clap-sdk ${CMAKE_DL_LIBS} PRIVATE feathers-warnings)
+# THE DEFAULT OF THE HOSTING PREFERENCE FOLLOWS THE BUILD, in this one translation unit (`hostingDefault`): on in a diagnostic build, off otherwise.
+if(FEATHERS_DIAGNOSTIC)
+	set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/hosting/plugin_directory.cpp PROPERTIES COMPILE_DEFINITIONS FEATHERS_DIAGNOSTIC)
+endif()
 # THE EDITOR FRAME (plugin_frame.cpp) is X11 on Linux, the platform every build has an X connection for already.
 if(UNIX AND NOT APPLE)
 	find_package(X11 REQUIRED)

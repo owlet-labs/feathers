@@ -163,6 +163,9 @@ void setPluginDirectoryForTest(PluginDirectory* directory);
 
 /// **THE PREFERENCE THAT SWITCHES PLUGIN HOSTING**, default OFF (the editor's `hostPlugins` flag, set from the settings screen): off, nothing is scanned, nothing is offered and the Plugin device loads nothing (dry, with the reason). The scan opens every plugin file in-process, and until an out-of-process scanner exists a user chooses to take that risk.
 [[nodiscard]] bool hostingEnabled() noexcept;
+/// **WHAT THE PREFERENCE IS WHEN THE USER HAS NOT WRITTEN ONE — decided here, in ONE place, and read by both editors**: ON in a diagnostic build (FEATHERS_DIAGNOSTIC: the maintainer's own installs), OFF in every other. A
+/// value the user has written in the editor's preferences always wins, in both directions.
+[[nodiscard]] bool hostingDefault() noexcept;
 void setHostingEnabled(bool on) noexcept;
 
 /// OUR OWN PLUGINS ARE NEVER HOSTED, by id and by file name (they sit in the same folder).

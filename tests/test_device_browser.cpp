@@ -27,12 +27,16 @@
 #include "fx/eq/eq_types.h"
 #include "rack/device_browser.h"
 #include "device/device_groups.h"
+#include "hosting/hosting_prefs.h"
+#include "plugin/editor_prefs.h"
 #include "plugin/ui/device_menu.h"
 #include "plugin/ui/plugin_offer.h"
 
 #include <clap/clap.h>
 
 #include <array>
+#include <cstdlib>
+#include <unistd.h>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -366,8 +370,34 @@ TEST_CASE("kDevices keeps the order the registry had when devices began to regis
 	}
 }
 
-TEST_CASE("third-party hosting is off until it is switched on") {
-	CHECK_FALSE(hosting::hostingEnabled());
+TEST_CASE("third-party hosting starts as this build's default - on in a diagnostic build and off otherwise - and what a user has written wins") {
+	CHECK(hosting::hostingDefault() == (FEATHERS_EXPECT_HOSTING_DEFAULT != 0));
+	CHECK(hosting::hostingEnabled() == (FEATHERS_EXPECT_HOSTING_DEFAULT != 0));
+	// A PREFERENCE THE USER HAS WRITTEN WINS OVER THE DEFAULT, in both directions (the editors read it with the default as the fallback).
+	for (const bool written : { false, true }) {
+		const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("feathers-hostpref-" + std::to_string(::getpid()) + (written ? "t" : "f"));
+		std::filesystem::create_directories(dir);
+		const char* before = std::getenv("XDG_CONFIG_HOME");
+		const std::string saved = before != nullptr ? before : "";
+		::setenv("XDG_CONFIG_HOME", dir.string().c_str(), 1);
+		{
+			EditorPrefs prefs;
+			prefs.load();
+			CHECK(prefs.flag(hosting::kHostPluginsKey, hosting::hostingDefault()) == hosting::hostingDefault()); // nothing written: the default
+			prefs.setFlag(hosting::kHostPluginsKey, written);
+		}
+		EditorPrefs fresh;
+		fresh.load();
+		CHECK(fresh.flag(hosting::kHostPluginsKey, hosting::hostingDefault()) == written);
+		if (before != nullptr) {
+			::setenv("XDG_CONFIG_HOME", saved.c_str(), 1);
+		}
+		else {
+			::unsetenv("XDG_CONFIG_HOME");
+		}
+		std::error_code ec;
+		std::filesystem::remove_all(dir, ec);
+	}
 }
 
 namespace {
@@ -493,7 +523,7 @@ TEST_CASE("the hosted Plugin is registered in every build, never a row of its ow
 	CHECK(ui::currentPluginOffer().empty());
 	hosting::setHostingEnabled(true);
 	CHECK_FALSE(ui::currentPluginOffer().empty());
-	hosting::setHostingEnabled(false); // as the product starts
+	hosting::setHostingEnabled(hosting::hostingDefault()); // as the build starts
 }
 
 TEST_CASE("the Linear phase extra belongs to the EQ alone: a Choice labelled Linear that is not a phase (the Drum's wire contour) does not claim it") {

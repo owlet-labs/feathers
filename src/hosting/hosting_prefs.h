@@ -21,13 +21,13 @@
 
 #include <cstdlib>
 
-// THE EDITORS' ONE LINE ABOUT PLUGIN HOSTING, written once for both: the preference (`hostPlugins`, default OFF) is handed to the hosting layer, and — unless a test or a
+// THE EDITORS' ONE LINE ABOUT PLUGIN HOSTING, written once for both: the preference (`hostPlugins`, default `hostingDefault()`: on in a diagnostic build, off otherwise) is handed to the hosting layer, and — unless a test or a
 // user's environment says not to (`FEATHERS_NO_PLUGIN_SCAN`) — a scan is started on a thread of its own, once per process, so the add menus have something to offer.
 // No plugin file is opened on the caller's thread.
 
 namespace feathers::hosting {
 
-/// THE PREFERENCE'S KEY in the editor's preferences (`editor.conf`). DEFAULT OFF.
+/// THE PREFERENCE'S KEY in the editor's preferences (`editor.conf`). Its default is `hostingDefault()`.
 inline constexpr const char* kHostPluginsKey = "hostPlugins";
 
 /// THE INITIAL STATE, at editor start (before any scan): ON starts the first scan, once per process; OFF scans nothing and opens no plugin file.

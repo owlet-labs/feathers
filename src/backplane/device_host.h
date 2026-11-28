@@ -73,6 +73,19 @@
 namespace feathers::backplane {
 
 /// WHATEVER IS HOSTING A DEVICE — its values, its routes, and the shape of its modulation space.
+/// **WHETHER CONTROL `index` OF `d` IS THE DEVICE'S POLY SWITCH**, by what the device declares: the trait that names it (`perVoiceControl`), or — for the
+/// modulators, which declare no trait for it — a control whose key is `poly` or ends `_poly`. Asked of the declaration, never of a card's type.
+[[nodiscard]] inline bool isPolySwitch(const device::Descriptor& d, size_t index) {
+	if (static_cast<int>(index) == d.traits.perVoiceControl) {
+		return true;
+	}
+	if (index >= d.params.size() || d.params[index].key == nullptr) {
+		return false;
+	}
+	const std::string_view key = d.params[index].key;
+	return key == "poly" || (key.size() > 5 && key.substr(key.size() - 5) == "_poly");
+}
+
 class DeviceHost {
 public:
 	virtual ~DeviceHost() = default;
@@ -755,6 +768,9 @@ public:
 	/// **WHY A POLY SWITCH ON THIS HOST'S DEVICES CHANGES NOTHING, or null** (backlog NO) — inside a Rack no host voice
 	/// reaches, so a device there runs once on the bus. `DeviceControl::unavailable` asks it of a device's Poly control.
 	[[nodiscard]] virtual const char* perVoiceUnavailable() const { return nullptr; }
+	/// **WHETHER A DEVICE'S POLY SWITCH IS NOT DRAWN ON THIS HOST AT ALL** — a container's modulator lane has no voices to turn it on, ever, so its cards
+	/// hide the switch rather than grey it. A stored Poly value is kept and the lane's engine, which has no voices, runs the device once.
+	[[nodiscard]] virtual bool perVoiceHidden() const { return false; }
 	/// **WHICH OF A DEVICE'S OUTPUTS ITS CARD SHOWS** (Pattern design §7.10: a card shows the open tab's identity and
 	/// lanes, the window all of them) — a bit per output, every bit set by default. VIEW STATE ONLY: a route names its
 	/// source by (instance, index) and reads a hidden output exactly as a shown one. Set by the card on the message thread;

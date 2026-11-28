@@ -345,6 +345,7 @@ InnerChain* Rack::ensureLane() {
 	}
 	auto lane = std::make_unique<InnerChain>(kRackAxes, &ids_); // the rack's own id counter: a lane device's id is never a chain device's
 	lane->setVoices(0);
+	lane->setIsLane(true);
 	lane->setOuterGate(baseGate());
 	if (adopted_) {
 		lane->adopt(catalogue_);

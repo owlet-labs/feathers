@@ -881,6 +881,9 @@ public:
 	void markEdited() noexcept { markStateDirty(); }
 	/// See `DeviceHost::perVoiceUnavailable` — what this rack's holder said in its gate.
 	const char* perVoiceUnavailable() const override { return perVoiceUnavailable_; }
+	/// A container's modulator lane's bridge says so (`setIsLane`), and its cards then hide the Poly switch: the lane has no voices.
+	bool perVoiceHidden() const override { return isLane_; }
+	void setIsLane(bool lane) noexcept { isLane_ = lane; }
 	/// See `DeviceHost::bodyEdited`. A device this rack does not hold marks nothing.
 	void bodyEdited(DeviceInstanceId device) override {
 		if (record_.rowOf(device).live()) {
@@ -1147,6 +1150,7 @@ private:
 	bool macrosAreDeviceControls_ = false;
 	/// See `perVoiceUnavailable`; from the holder's gate (`setOuterGate`).
 	const char* perVoiceUnavailable_ = nullptr;
+	bool isLane_ = false;
 	/// The renamed macros, as captions of the device's Macro controls, sent up (`setMacrosAreDeviceControls`).
 	void pushMacroCaptions();
 	/// See `fragmentOrigin`: a serial, never this bridge's address.

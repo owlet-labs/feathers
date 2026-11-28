@@ -7551,3 +7551,76 @@ TEST_CASE("PHOTO: a Chain window's MACROS column, with the empty \"+ Modulator\"
 	shoot("chain-lane-built.png");
 	app.removeChild(&view);
 }
+
+TEST_CASE("Chain lane: a modulator in a Chain's lane shows no Poly control (the lane has no voices) and the same modulator in the chain still does; a stored Poly=on is kept and the lane runs the device once") {
+	namespace cmp = composite;
+	rack::registerChainExpandedView();
+	Fixture f;
+	rack::RackEngine lane { kAxes, hostCatalogue() };
+	lane.prepare(48000.0, 4096);
+	ContainerBodies bodies;
+	rack::Converger converger { lane, nullptr };
+	constexpr DeviceInstanceId kChain = 7;
+	rack::ChainState want(kAxes.deviceSlots, 1);
+	{
+		rack::DeviceState row;
+		row.tag = device::tagOf(cmp::kTraits.tag);
+		row.instanceId = kChain;
+		REQUIRE(want.append(0, row));
+	}
+	(void)converger.provision(want, &bodies, 0);
+	converger.converge(want, 0);
+	converger.reap();
+	CarrierHost host { f.bridge, bodies };
+	rack::ChainExpanded view { host, kChain, nullptr };
+	view.setBounds(0, 0, rack::RackEditor::kWidth, rack::RackEditor::kHeight);
+	rack::RackEditor* editor = view.editorForTest();
+	REQUIRE(editor != nullptr);
+	const auto drawn = [](ui::FxCard& card, size_t poly) {
+		const char* want = card.controlTooltip(poly);
+		REQUIRE(want != nullptr);
+		for (float y = 0.0f; y < static_cast<float>(card.height()); y += 3.0f) {
+			for (float x = 0.0f; x < static_cast<float>(card.width()); x += 3.0f) {
+				const char* tip = card.tooltipAt({ x, y });
+				if (tip != nullptr && std::string(tip) == want) {
+					return true;
+				}
+			}
+		}
+		return false;
+	};
+	// IN THE CHAIN: the LFO and the DAHDSR offer Poly.
+	const DeviceInstanceId inLfo = editor->addDeviceByTag(mod::lfo::kTraits.tag);
+	const DeviceInstanceId inEnv = editor->addDeviceByTag(mod::dahdsr::kTraits.tag);
+	view.bridgeForTest()->drain();
+	editor->syncCards();
+	ui::FxCard* a = editor->cardOfDeviceForTest(inLfo);
+	ui::FxCard* b = editor->cardOfDeviceForTest(inEnv);
+	REQUIRE(a != nullptr);
+	REQUIRE(b != nullptr);
+	CHECK(drawn(*a, static_cast<size_t>(mod::lfo::Param::Poly)));
+	CHECK(drawn(*b, static_cast<size_t>(mod::dahdsr::Param::Poly)));
+	// IN THE LANE: neither does.
+	ui::ModLaneColumn* column = editor->laneColumnForTest();
+	REQUIRE(column != nullptr);
+	REQUIRE(column->createForTest());
+	const DeviceInstanceId lfo = column->column()->addDevice(mod::lfo::kTraits.tag);
+	const DeviceInstanceId env = column->column()->addDevice(mod::dahdsr::kTraits.tag);
+	REQUIRE(lfo != kNoInstance);
+	REQUIRE(env != kNoInstance);
+	column->bridge()->drain();
+	for (int i = 0; i < 3; ++i) {
+		(void)view.updateContent();
+	}
+	ui::FxCard* la = column->column()->cardOf(lfo);
+	ui::FxCard* lb = column->column()->cardOf(env);
+	REQUIRE(la != nullptr);
+	REQUIRE(lb != nullptr);
+	CHECK_FALSE(drawn(*la, static_cast<size_t>(mod::lfo::Param::Poly)));
+	CHECK_FALSE(drawn(*lb, static_cast<size_t>(mod::dahdsr::Param::Poly)));
+	// A STORED POLY=ON IS KEPT, AND THE LANE (no voices) RUNS THE DEVICE ONCE.
+	column->bridge()->setField(lfo, static_cast<size_t>(mod::lfo::Param::Poly), 1.0f);
+	column->bridge()->drain();
+	CHECK(column->bridge()->fieldAt(lfo, static_cast<size_t>(mod::lfo::Param::Poly)) == 1.0f);
+	CHECK_FALSE(rack::chainLaneOf(bodies.surfaceOf(kChain))->engine().anyPerVoice());
+}

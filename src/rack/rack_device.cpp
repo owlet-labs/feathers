@@ -692,6 +692,7 @@ InnerChain* ensureLane(State& s) {
 	}
 	auto lane = std::make_unique<InnerChain>(kRackAxes, &s.bridge->fragmentIds()); // the chain's own counter: a lane device's id is never one of the chain's
 	lane->setVoices(0);
+	lane->setIsLane(true);
 	lane->setOuterGate(laneBaseGate(s));
 	lane->adopt(s.engine.catalogue());
 	if (s.sampleRate > 0.0) {

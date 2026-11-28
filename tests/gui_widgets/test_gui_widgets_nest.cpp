@@ -56,6 +56,8 @@
 #include "fx/waypoint/waypoint_types.h"
 #include "fx/busutil/busutil_types.h"
 #include "mod/lfo/lfo_types.h"
+#include "mod/dahdsr/dahdsr_types.h"
+#include "plugin/ui/control_face.h"
 #include "plugin/device_preset.h"
 #include "plugin/preset_store.h"
 #include "plugin/ui/preset_browser.h"
@@ -3395,4 +3397,108 @@ TEST_CASE("Rack modulator lane in the window: nothing is built until asked, it o
 	panel->macroModForTest().arm(false);
 	(void)panel->relayArmForTest();
 	CHECK_FALSE(panel->railForTest(0).modForTest().armedLocally());
+}
+
+namespace {
+
+/// HOW MANY VISIBLE WIDGETS UNDER `at` OFFER A CONTROL NAMED "Poly" — a ControlFace walk over what is drawn (a hidden frame is not drawn, so what it holds is not offered to a hand).
+size_t polyDrawnByCard(ui::FxCard& card, size_t poly) {
+	// A CARD DRAWS SOME SWITCHES ITSELF, so the question is asked of its own surface: a point on the card where hovering says the Poly control's tooltip.
+	const char* want = card.controlTooltip(poly);
+	if (want == nullptr) {
+		return 0;
+	}
+	for (float y = 0.0f; y < static_cast<float>(card.height()); y += 3.0f) {
+		for (float x = 0.0f; x < static_cast<float>(card.width()); x += 3.0f) {
+			const char* tip = card.tooltipAt({ x, y });
+			if (tip != nullptr && std::string(tip) == want) {
+				return 1;
+			}
+		}
+	}
+	return 0;
+}
+
+size_t visiblePolyOffers(visage::Frame& at) {
+	if (!at.isVisible()) {
+		return 0;
+	}
+	size_t n = 0;
+	if (const auto* face = dynamic_cast<const ui::ControlFace*>(&at); face != nullptr) {
+		std::vector<ui::ControlFace::Offered> offered;
+		face->offeredControls(offered);
+		for (const ui::ControlFace::Offered& o : offered) {
+			n += o.control != nullptr && std::string(o.control->desc().name) == "Poly" ? 1u : 0u;
+		}
+	}
+	for (visage::Frame* child : at.children()) {
+		n += visiblePolyOffers(*child);
+	}
+	return n;
+}
+
+} // namespace
+
+TEST_CASE("a modulator in a container's lane shows no Poly control (the lane has no voices), the same modulators in a chain still do, and a stored Poly=on runs the lane device once") {
+	SiteHost h;
+	const DeviceInstanceId rackId = h.bridge.addDevice(rack::parallel::kTraits.tag);
+	REQUIRE(rackId != kNoInstance);
+	auto* rk = rack::parallel::rackOf(h.bridge.containerSurfaceOf(rackId));
+	REQUIRE(rk != nullptr);
+	while (rk->chainCount() < 1) {
+		(void)rk->addChain();
+	}
+	rack::RackBridge* chain0 = rk->chainAt(0)->bridge();
+	REQUIRE(chain0 != nullptr);
+	ui::ModState host;
+	ui::EditHistory history;
+	ui::WidgetRegistry registry;
+
+	// THE SAME TWO MODULATORS IN A CHAIN: each still offers its Poly switch (greyed there, with the reason).
+	const DeviceInstanceId inLfo = chain0->addDevice(mod::lfo::kTraits.tag);
+	const DeviceInstanceId inEnv = chain0->addDevice(mod::dahdsr::kTraits.tag);
+	REQUIRE(inLfo != kNoInstance);
+	REQUIRE(inEnv != kNoInstance);
+	chain0->drain();
+	{
+		ui::ChainColumn column { *chain0, registry, host, history };
+		column.setBounds(0, 0, ui::ModLaneColumn::kBuiltWidth, 900);
+		column.syncCards();
+		(void)column.updateCards();
+		REQUIRE(column.cardOf(inLfo) != nullptr);
+		REQUIRE(column.cardOf(inEnv) != nullptr);
+		CHECK(polyDrawnByCard(*column.cardOf(inLfo), static_cast<size_t>(mod::lfo::Param::Poly)) == 1);
+		CHECK(polyDrawnByCard(*column.cardOf(inEnv), static_cast<size_t>(mod::dahdsr::Param::Poly)) == 1);
+	}
+
+	// IN THE LANE: neither card offers one, after the build and after a tick that lets the cards gate their own widgets.
+	rack::InnerChain* laneChain = rk->ensureLane();
+	REQUIRE(laneChain != nullptr);
+	rack::RackBridge& lane = *laneChain->bridge();
+	ui::ChainColumn column { lane, registry, host, history };
+	column.setAdmit([](const device::Descriptor& d) { return maySitInModRack(d) && belongsInModulationRack(d); });
+	column.setBounds(0, 0, ui::ModLaneColumn::kBuiltWidth, 900);
+	const DeviceInstanceId lfo = column.addDevice(mod::lfo::kTraits.tag);
+	const DeviceInstanceId env = column.addDevice(mod::dahdsr::kTraits.tag);
+	REQUIRE(lfo != kNoInstance);
+	REQUIRE(env != kNoInstance);
+	lane.drain();
+	for (int i = 0; i < 3; ++i) {
+		column.syncCards();
+		(void)column.updateCards();
+	}
+	REQUIRE(column.cardOf(lfo) != nullptr);
+	REQUIRE(column.cardOf(env) != nullptr);
+	CHECK(visiblePolyOffers(*column.cardOf(lfo)) == 0);
+	CHECK(visiblePolyOffers(*column.cardOf(env)) == 0);
+	CHECK(polyDrawnByCard(*column.cardOf(lfo), static_cast<size_t>(mod::lfo::Param::Poly)) == 0);
+	CHECK(polyDrawnByCard(*column.cardOf(env), static_cast<size_t>(mod::dahdsr::Param::Poly)) == 0);
+
+	// A STORED POLY=ON IS KEPT AND MEANS NOTHING HERE: the lane runs the device once (no per-voice instance), so the engine reports no per-voice work
+	// and the stored value reads back unchanged.
+	const size_t polyLfo = static_cast<size_t>(mod::lfo::Param::Poly);
+	lane.setField(lfo, polyLfo, 1.0f);
+	lane.drain();
+	CHECK(lane.fieldAt(lfo, polyLfo) == 1.0f);
+	CHECK_FALSE(laneChain->engine().anyPerVoice());
 }

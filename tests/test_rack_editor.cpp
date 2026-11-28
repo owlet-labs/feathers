@@ -7264,6 +7264,8 @@ TEST_CASE("Chain modulator lane in its window: nothing is built until asked, it 
 	}
 	MESSAGE("lane column y " << column->y() << " height " << column->height() << " editor height " << editor->height());
 	CHECK(column->height() >= ui::ModLaneColumn::kHeadHeight + 2.0f * ui::ChainColumn::kAddHeight);
+	// THE LANE TAKES THE ROOM THE KNOB BLOCK FREED: at the editor's own height it is as tall as the pane under its title row, not the ~122 px it was beneath the macros.
+	CHECK(column->height() >= 280.0f);
 	CHECK(column->y() + column->height() <= static_cast<float>(editor->height()));
 	CHECK(column->width() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth));
 	CHECK(editor->macrosInnerWidth() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth));
@@ -7557,11 +7559,10 @@ TEST_CASE("PHOTO: a Chain window's MACROS column, with the empty \"+ Modulator\"
 		REQUIRE(shot.width() > 0);
 		shot.save((std::string(keep) + "/" + name).c_str());
 	};
-	shoot("chain-lane-empty.png");
+	shoot("chain-lane-start.png"); // a fresh Chain: the macros pane is its lane, the Macros 8 first
 	ui::ModLaneColumn* column = editor->laneColumnForTest();
 	REQUIRE(column->createForTest());
-	REQUIRE(column->column()->addDevice(mod::lfo::kTraits.tag) != kNoInstance);
-	REQUIRE(column->column()->addDevice(mod::macros::kTraits.tag) != kNoInstance);
+	REQUIRE(column->column()->addDevice(mod::lfo::kTraits.tag) != kNoInstance); // after the bound Macros 8 the Chain starts with
 	shoot("chain-lane-built.png");
 	app.removeChild(&view);
 }

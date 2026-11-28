@@ -439,7 +439,6 @@ bool guiSetSize(const clap_plugin* p, uint32_t w, uint32_t h) {
 	}
 	return true;
 }
-void guiOnFd(const clap_plugin* p, int, clap_posix_fd_flags_t);
 bool guiSetParent(const clap_plugin* p, const clap_window* parent) {
 	Probe& s = self(p);
 	ProbeGui& g = s.gui;

@@ -15,6 +15,7 @@
  * <https://www.gnu.org/licenses/>.
  */
 
+#include "plugin/ui/value_announce.h"
 #include "plugin/ui/balance_view.h"
 
 #include "fx/owltt/comb_split.h"
@@ -245,6 +246,7 @@ BalanceView::BalanceView(backplane::DeviceHost& host, DeviceInstanceId device, d
 		}
 		else if (gestureOpen_) {
 			c.endGesture();
+			announceControl(*this, c);
 		}
 		gestureOpen_ = false;
 		dragging_ = -1;

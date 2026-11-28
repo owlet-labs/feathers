@@ -19,6 +19,7 @@
  * in all copies or substantial portions of this file.
  */
 
+#include "plugin/ui/value_announce.h"
 #include "plugin/ui/noise_plot.h"
 #include "plugin/ui/modulated_row.h"
 
@@ -99,7 +100,9 @@ NoisePlot::NoisePlot(backplane::DeviceHost& host, DeviceInstanceId id) : host_(h
 		}
 		else {
 			cutoff.endGesture();
+			announceControl(*this, cutoff);
 			control(nz::Param::Resonance).endGesture();
+			announceControl(*this, control(nz::Param::Resonance));
 		}
 		drag_ = {};
 	};

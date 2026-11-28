@@ -19,6 +19,7 @@
  * in all copies or substantial portions of this file.
  */
 
+#include "plugin/ui/value_announce.h"
 #include "plugin/ui/phaser_plot.h"
 
 #include "plugin/ui/celestial.h" // reducedMotionRequested — the barberpole's stripes hold still under it
@@ -170,9 +171,11 @@ PhaserPlot::PhaserPlot(backplane::DeviceHost& host, DeviceInstanceId id, bool la
 			// ONLY THE GESTURES THAT OPENED.
 			if (drag_.xOpen) {
 				ctrl.endGesture();
+				announceControl(*this, ctrl);
 			}
 			if (drag_.yOpen) {
 				control(static_cast<size_t>(ph::Param::Feedback)).endGesture();
+				announceControl(*this, control(static_cast<size_t>(ph::Param::Feedback)));
 			}
 		}
 		drag_ = {};

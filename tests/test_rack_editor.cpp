@@ -60,7 +60,10 @@
 #include "plugin/chain_preset.h"
 #include "plugin/ui/knob.h"
 #include "plugin/ui/parallel_rack_card.h"
+#include "plugin/ui/fader_pill.h"
 #include "plugin/ui/switch_chip.h"
+#include "plugin/ui/vertical_fader.h"
+#include "plugin/ui/controls.h"
 #include "plugin/ui/value_box.h"
 #include "plugin/ui/parallel_rack_expanded.h"
 #include "rack/parallel_rack.h"
@@ -7770,5 +7773,111 @@ TEST_CASE("value popup sweep: a real change on every value box and switch chip o
 		list += s + "; ";
 	}
 	INFO("widgets whose change said nothing: " << list);
+	CHECK(silent.empty());
+}
+
+// THE SAME FOR THE PLOTS AND HANDLES THAT WRITE A REAL CONTROL AS A SIDE ROAD (`ControlFace::Road::Gesture`): every drawn frame of every registry
+// device's card that offers a gesture-road control and is not a widget the sweeps above already cover is dragged from a grid of points over its face;
+// where the drag moved any control it offers, the editor's tray must say that control's name. A plot with no handle under a given point simply does
+// not move anything there, so the grid is a search for the handles, not a list of them: a plot none of the 45 points touches is counted, not judged.
+namespace {
+
+/// THE PLOT CLASSES THAT STILL SAY NOTHING WHEN A HANDLE MOVES, each by the part of its type name: a named gap, not a verdict. A class leaves this list
+/// when its gesture end calls `announceControl` (`value_announce.h`).
+const char* const kPlotsStillSilent[] = {};
+
+} // namespace
+
+TEST_CASE("value popup sweep: a drag on a plot or handle that writes a control posts that control's name to the editor's notifier") {
+	size_t dragged = 0;
+	std::vector<std::string> silent;
+	std::set<std::string> classesSeen;
+	for (const device::Descriptor& d : kDevices) {
+		Fixture f;
+		f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+		const DeviceInstanceId id = f.add(d.traits.tag);
+		if (id == kNoInstance) {
+			continue;
+		}
+		f.editor.syncCards();
+		f.editor.resized();
+		ui::FxCard* card = f.editor.cardOfDeviceForTest(id);
+		if (card == nullptr) {
+			continue;
+		}
+		std::vector<visage::Frame*> plots;
+		std::function<void(visage::Frame*)> walk = [&](visage::Frame* at) {
+			if (!at->isVisible()) {
+				return;
+			}
+			if (at != card && dynamic_cast<ui::Knob*>(at) == nullptr && dynamic_cast<ui::ValueBox*>(at) == nullptr && dynamic_cast<ui::SwitchChip*>(at) == nullptr
+			    && dynamic_cast<ui::FaderPill*>(at) == nullptr && dynamic_cast<ui::VerticalFader*>(at) == nullptr && dynamic_cast<ui::SegmentedControl*>(at) == nullptr) {
+				if (const auto* face = dynamic_cast<const ui::ControlFace*>(at)) {
+					std::vector<ui::ControlFace::Offered> offered;
+					face->offeredControls(offered);
+					bool gesture = false;
+					for (const auto& o : offered) {
+						gesture = gesture || (o.road == ui::ControlFace::Road::Gesture && dynamic_cast<const ui::DeviceControl*>(o.control) != nullptr);
+					}
+					if (gesture && at->width() > 8.0f && at->height() > 8.0f) {
+						plots.push_back(at);
+					}
+				}
+			}
+			for (visage::Frame* child : at->children()) {
+				walk(child);
+			}
+		};
+		walk(card);
+		for (visage::Frame* plot : plots) {
+			std::vector<ui::ControlFace::Offered> offered;
+			dynamic_cast<const ui::ControlFace*>(plot)->offeredControls(offered);
+			auto values = [&] {
+				std::vector<double> v;
+				for (const auto& o : offered) {
+					v.push_back(o.control != nullptr ? o.control->value() : 0.0);
+				}
+				return v;
+			};
+			const std::string cls = typeid(*plot).name();
+			classesSeen.insert(cls);
+			bool moved = false;
+			for (int gy = 1; gy <= 5 && !moved; ++gy) {
+				for (int gx = 1; gx <= 9 && !moved; ++gx) {
+					const visage::Point at = plot->positionInWindow() + visage::Point { plot->width() * static_cast<float>(gx) / 10.0f, plot->height() * static_cast<float>(gy) / 6.0f };
+					if (f.editor.frameAtPoint(at) != plot) {
+						continue;
+					}
+					auto& tray = static_cast<ui::NotifyTray&>(f.editor.notifier());
+					tray.say("");
+					const std::vector<double> before = values();
+					dragOnRoot(f.editor, at, at + visage::Point { 6.0f, -6.0f });
+					if (values() == before) {
+						continue;
+					}
+					moved = true;
+					++dragged;
+					const std::string said = tray.text();
+					bool named = false;
+					for (const auto& o : offered) {
+						named = named || (o.control != nullptr && o.control->desc().name != nullptr && said.rfind(o.control->desc().name, 0) == 0);
+					}
+					bool known = false;
+					for (const char* gap : kPlotsStillSilent) {
+						known = known || cls.find(gap) != std::string::npos;
+					}
+					if (!named && !known) {
+						silent.push_back(std::string(d.traits.name) + " / " + cls + " [said: " + said + "]");
+					}
+				}
+			}
+		}
+	}
+	REQUIRE(dragged > 10); // not vacuous
+	std::string list;
+	for (const std::string& s : silent) {
+		list += s + "; ";
+	}
+	INFO("plots whose handle drag said nothing: " << list);
 	CHECK(silent.empty());
 }

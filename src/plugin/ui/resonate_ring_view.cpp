@@ -15,6 +15,7 @@
  * <https://www.gnu.org/licenses/>.
  */
 
+#include "plugin/ui/value_announce.h"
 #include "plugin/ui/resonate_ring_view.h"
 
 #include "plugin/ui/theme.h"
@@ -91,6 +92,7 @@ ResonateRingView::ResonateRingView(const backplane::DeviceHost& host, DeviceInst
 				c->beginGesture();
 				c->setValue(c->desc().def);
 				c->endGesture();
+				announceControl(*this, *c);
 			}
 			(void)refresh();
 			return;
@@ -125,7 +127,9 @@ ResonateRingView::ResonateRingView(const backplane::DeviceHost& host, DeviceInst
 		}
 		dragging_ = false;
 		character_.endGesture();
+		announceControl(*this, character_);
 		morph_.endGesture();
+		announceControl(*this, morph_);
 	};
 	// A SCALE CHANGE MOVES NOTHING LOGICAL, so the bounds are re-set to convert the native rectangle at the
 	// new scale (CLAUDE.md's setBounds/DPI rule; `setBounds` dedups on both rectangles).

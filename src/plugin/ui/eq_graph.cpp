@@ -19,6 +19,7 @@
  * in all copies or substantial portions of this file.
  */
 
+#include "plugin/ui/value_announce.h"
 #include "plugin/ui/card_wheel_gate.h"
 #include "plugin/ui/eq_graph.h"
 
@@ -83,6 +84,7 @@ EqGraph::EqGraph(backplane::DeviceHost& host, DeviceInstanceId id, ControlFn con
 				on.beginGesture();
 				on.setValue(1.0);
 				on.endGesture();
+				announceControl(*this, on);
 				select(best);
 			}
 			return;
@@ -130,6 +132,7 @@ EqGraph::EqGraph(backplane::DeviceHost& host, DeviceInstanceId id, ControlFn con
 			on.beginGesture();
 			on.setValue(0.0);
 			on.endGesture();
+			announceControl(*this, on);
 			return;
 		}
 		select(b);
@@ -166,6 +169,7 @@ EqGraph::EqGraph(backplane::DeviceHost& host, DeviceInstanceId id, ControlFn con
 		q.beginGesture();
 		q.setValue(std::clamp(q.value() + step, d.min, d.max));
 		q.endGesture();
+		announceControl(*this, q);
 		redraw();
 		return true;
 	};
@@ -769,10 +773,13 @@ void EqGraph::endDrag() {
 	}
 	if (drag_.pivot) {
 		control_(eq::paramIndex(eq::Param::TiltPivot)).endGesture();
+		announceControl(*this, control_(eq::paramIndex(eq::Param::TiltPivot)));
 	}
 	else {
 		control_(eq::bandIndex(drag_.band, eq::BandField::Freq)).endGesture();
+		announceControl(*this, control_(eq::bandIndex(drag_.band, eq::BandField::Freq)));
 		control_(eq::bandIndex(drag_.band, drag_.yIsGain ? eq::BandField::Gain : eq::BandField::Q)).endGesture();
+		announceControl(*this, control_(eq::bandIndex(drag_.band, drag_.yIsGain ? eq::BandField::Gain : eq::BandField::Q)));
 	}
 	drag_ = {};
 	redraw();
@@ -791,6 +798,7 @@ void EqGraph::showTypeMenu(int band, visage::Point at) {
 		type.beginGesture();
 		type.setValue(static_cast<double>(id));
 		type.endGesture();
+		announceControl(*this, type);
 		redraw();
 	};
 	showMenuAt(std::move(menu), *this, { at.x, at.y, 0.0f, 0.0f });

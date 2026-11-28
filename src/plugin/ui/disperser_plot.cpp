@@ -19,6 +19,7 @@
  * in all copies or substantial portions of this file.
  */
 
+#include "plugin/ui/value_announce.h"
 #include "plugin/ui/disperser_plot.h"
 #include "plugin/ui/modulated_row.h"
 
@@ -143,8 +144,10 @@ DisperserPlot::DisperserPlot(backplane::DeviceHost& host, DeviceInstanceId id, b
 		}
 		else {
 			ctrl.endGesture();
+			announceControl(*this, ctrl);
 			if (drag_.qGesture) {
 				control(static_cast<size_t>(dsp::Param::QOffset)).endGesture();
+				announceControl(*this, control(static_cast<size_t>(dsp::Param::QOffset)));
 			}
 		}
 		drag_ = {};

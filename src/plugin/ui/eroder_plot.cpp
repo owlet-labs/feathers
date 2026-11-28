@@ -20,6 +20,7 @@
  */
 
 
+#include "plugin/ui/value_announce.h"
 #include "plugin/ui/card_wheel_gate.h"
 #include "plugin/ui/eroder_plot.h"
 #include "fx/eroder/loops.h"
@@ -233,6 +234,7 @@ EroderPlot::EroderPlot(backplane::DeviceHost& host, DeviceInstanceId id, bool la
 		if (drag_.smear) {
 			if (drag_.offsetGesture) {
 				control(ero::Param::SmearOffset).endGesture();
+				announceControl(*this, control(ero::Param::SmearOffset));
 			}
 			drag_ = {};
 			update();
@@ -241,9 +243,11 @@ EroderPlot::EroderPlot(backplane::DeviceHost& host, DeviceInstanceId id, bool la
 		if (drag_.emph) {
 			if (drag_.offsetGesture) {
 				control(ero::Param::EmphOffset).endGesture();
+				announceControl(*this, control(ero::Param::EmphOffset));
 			}
 			if (drag_.emphAmountGesture) {
 				control(ero::Param::EmphAmount).endGesture();
+				announceControl(*this, control(ero::Param::EmphAmount));
 			}
 			drag_ = {};
 			update();
@@ -251,6 +255,7 @@ EroderPlot::EroderPlot(backplane::DeviceHost& host, DeviceInstanceId id, bool la
 		}
 		if (drag_.cutoff) {
 			control(ero::Param::Cutoff).endGesture();
+			announceControl(*this, control(ero::Param::Cutoff));
 			drag_ = {};
 			update();
 			return;
@@ -258,6 +263,7 @@ EroderPlot::EroderPlot(backplane::DeviceHost& host, DeviceInstanceId id, bool la
 		DeviceControl& freq = control(ero::Param::Freq);
 		if (drag_.width) {
 			control(ero::Param::Width).endGesture();
+			announceControl(*this, control(ero::Param::Width));
 			drag_ = {};
 			update();
 			return;
@@ -272,8 +278,10 @@ EroderPlot::EroderPlot(backplane::DeviceHost& host, DeviceInstanceId id, bool la
 		}
 		else {
 			freq.endGesture();
+			announceControl(*this, freq);
 			if (drag_.amountGesture) {
 				control(ero::Param::Amount).endGesture();
+				announceControl(*this, control(ero::Param::Amount));
 			}
 		}
 		drag_ = {};
@@ -292,6 +300,7 @@ EroderPlot::EroderPlot(backplane::DeviceHost& host, DeviceInstanceId id, bool la
 		width.beginGesture();
 		width.setValue(std::clamp(now + (e.wheel_delta_y > 0.0f ? kWidthPerNotch : -kWidthPerNotch), 0.0, 1.0));
 		width.endGesture();
+		announceControl(*this, width);
 		update();
 		return true;
 	};

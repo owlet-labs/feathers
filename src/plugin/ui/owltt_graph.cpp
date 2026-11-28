@@ -16,6 +16,7 @@
  * <https://www.gnu.org/licenses/>.
  */
 
+#include "plugin/ui/value_announce.h"
 #include "plugin/ui/owltt_graph.h"
 
 #include "plugin/gui_bridge.h"
@@ -442,8 +443,10 @@ OwlttGraph::OwlttGraph(backplane::DeviceHost& host, DeviceInstanceId id, Notifie
 		}
 		else {
 			ctrl.endGesture();
+			announceControl(*this, ctrl);
 			if (dragState_.pair != nullptr) {
 				dragState_.pair->endGesture();
+				announceControl(*this, *dragState_.pair);
 				dragState_.pair = nullptr;
 				if (dragState_.history != nullptr) {
 					dragState_.history->endGroup();

@@ -19,6 +19,7 @@
  * in all copies or substantial portions of this file.
  */
 
+#include "plugin/ui/value_announce.h"
 #include "plugin/ui/follower_plot.h"
 
 #include "mod/follower/follower_core.h"
@@ -81,6 +82,7 @@ FollowerPlot::FollowerPlot(backplane::DeviceHost& host, DeviceInstanceId id, con
 		}
 		else {
 			t.endGesture();
+			announceControl(*this, t);
 		}
 		drag_ = {};
 	};

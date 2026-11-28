@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include "device/modulatable.h"
+
 #include <string_view>
 #include <visage/ui.h>
 
@@ -26,5 +28,9 @@ namespace feathers::ui {
 /// that was not handed a sink: the editor's `SurfaceLayers` holds its notifier and this finds it through the frame tree, so a card, a
 /// window, a nested chain or a list row needs no wiring of its own. A frame in no editor says nothing. Message thread.
 void announceFrom(const visage::Frame& frame, std::string_view line);
+
+/// **THE SAME FOR A CONTROL A PLOT OR HANDLE JUST WROTE**: "<its name> <its text>", the line a knob says. For a picture that writes a control as a
+/// side road (`ControlFace::Road::Gesture`), called where its gesture ends.
+void announceControl(const visage::Frame& frame, const device::Modulatable& control);
 
 } // namespace feathers::ui

@@ -19,6 +19,7 @@
  * in all copies or substantial portions of this file.
  */
 
+#include "plugin/ui/value_announce.h"
 #include "plugin/ui/smooth_picture.h"
 
 #include "plugin/ui/knob.h"
@@ -151,6 +152,7 @@ SmoothCurveView::SmoothCurveView(const SmoothPictureModel& model, device::Modula
 		}
 		else if (gestureOpen_) {
 			drive_.endGesture();
+			announceControl(*this, drive_);
 		}
 		gestureOpen_ = false;
 		dragging_ = false;

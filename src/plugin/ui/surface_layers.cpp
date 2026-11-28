@@ -291,6 +291,11 @@ void announceFrom(const visage::Frame& frame, std::string_view line) {
 	}
 }
 
+void announceControl(const visage::Frame& frame, const device::Modulatable& control) {
+	const char* name = control.desc().name;
+	announceFrom(frame, std::string(name != nullptr ? name : "") + " " + control.text());
+}
+
 void SurfaceLayers::panelWentDown(ExpandedOverlay::PanelId panel) {
 	for (auto it = presented_.begin(); it != presented_.end(); ++it) {
 		if (it->panel == panel) {

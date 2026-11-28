@@ -15,6 +15,7 @@
  * <https://www.gnu.org/licenses/>.
  */
 
+#include "plugin/ui/value_announce.h"
 #include "plugin/ui/card_wheel_gate.h"
 #include "plugin/ui/twinfield_pad.h"
 
@@ -64,7 +65,9 @@ TwinFieldPad::TwinFieldPad(std::array<LayerControls, tf::kLayers> layers) : laye
 		}
 		held_ = false;
 		layers_[layer_][static_cast<size_t>(LP::PanX)]->endGesture();
+		announceControl(*this, *layers_[layer_][static_cast<size_t>(LP::PanX)]);
 		layers_[layer_][static_cast<size_t>(LP::PanY)]->endGesture();
+		announceControl(*this, *layers_[layer_][static_cast<size_t>(LP::PanY)]);
 	};
 	// THE HOVER ROAD, LAST (`tooltip.h` says why it must come last).
 	installTooltipHover(*this, *this);
@@ -104,6 +107,7 @@ bool TwinFieldPad::mouseWheel(const visage::MouseEvent& e) {
 	zoom.setValue(std::clamp(zoom.value() + (delta > 0.0f ? kZoomStepOct : -kZoomStepOct), zoom.desc().min,
 	                         zoom.desc().max));
 	zoom.endGesture();
+	announceControl(*this, zoom);
 	redraw();
 	return true;
 }

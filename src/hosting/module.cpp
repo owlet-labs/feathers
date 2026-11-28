@@ -17,19 +17,19 @@
 
 #include "hosting/module.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <mutex>
 #include <sstream>
+#include <utility>
 
 #if defined(_WIN32)
 #include <windows.h>
 #else
 #include <dlfcn.h>
 #include <sys/stat.h>
-
-#include <map>
-#include <mutex>
-#include <utility>
 #endif
 
 namespace feathers::hosting {
@@ -87,7 +87,46 @@ std::wstring wide(const std::string& utf8) {
 	}
 	return out;
 }
+
+/// WHICH FILE a path names now, by volume and file index: the same through a change of its times, another once the file is replaced.
+using FileIdentity = std::pair<uint64_t, uint64_t>;
+
+bool identityOf(const std::string& file, FileIdentity* out) {
+	const HANDLE h = CreateFileW(wide(file).c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (h == INVALID_HANDLE_VALUE) {
+		return false;
+	}
+	BY_HANDLE_FILE_INFORMATION info {};
+	const bool read = GetFileInformationByHandle(h, &info) != 0;
+	CloseHandle(h);
+	if (read) {
+		*out = { info.dwVolumeSerialNumber, (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow };
+	}
+	return read;
+}
+
+std::mutex& mappedMutex() {
+	static std::mutex mutex;
+	return mutex;
+}
+
+/// EVERY FILE THIS PROCESS HAS MAPPED, as it was the first time (images are never freed, so the first is the one every later load answers with).
+std::map<std::string, FileIdentity>& mappedFiles() {
+	static std::map<std::string, FileIdentity> files;
+	return files;
+}
 } // namespace
+
+bool Module::heldImageIsStale(const std::string& path) {
+	const std::string file = resolveModuleFile(path);
+	FileIdentity now;
+	if (file.empty() || !identityOf(file, &now)) {
+		return false;
+	}
+	const std::lock_guard lock(mappedMutex());
+	const auto held = mappedFiles().find(file);
+	return held != mappedFiles().end() && held->second != now;
+}
 
 bool Module::open(const std::string& path, std::string& error) {
 	close();
@@ -98,10 +137,16 @@ bool Module::open(const std::string& path, std::string& error) {
 		return false;
 	}
 	// UTF-16 PATH, and the DLL's own directory searched for its dependencies (a plugin ships its helper DLLs beside it).
-	handle_ = static_cast<void*>(LoadLibraryExW(wide(file).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH));
+	// A NAME WITH NO EXTENSION (a bundle's executable) TAKES A TRAILING DOT, or the loader appends ".dll" to it.
+	const std::string asked = pathOfUtf8(file).has_extension() ? file : file + ".";
+	handle_ = static_cast<void*>(LoadLibraryExW(wide(asked).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH));
 	if (handle_ == nullptr) {
 		error = "LoadLibrary failed for " + path + " (error " + std::to_string(static_cast<unsigned long>(GetLastError())) + ")";
 		return false;
+	}
+	if (FileIdentity identity; identityOf(file, &identity)) {
+		const std::lock_guard lock(mappedMutex());
+		mappedFiles().try_emplace(file, identity);
 	}
 	return true;
 }
@@ -150,6 +195,8 @@ std::string loaderName(const std::string& path) {
 
 } // namespace
 
+bool Module::heldImageIsStale(const std::string&) { return false; } // a replaced file is opened afresh (`loaderName`)
+
 bool Module::open(const std::string& path, std::string& error) {
 	close();
 	// A macOS BUNDLE IS ITS EXECUTABLE; elsewhere (and for a plain file) the path is the file.
@@ -177,10 +224,13 @@ bool Module::open(const std::string& path, std::string& error) {
 }
 
 void Module::close() noexcept {
+#if !defined(__APPLE__)
 	if (handle_ != nullptr) {
 		dlclose(handle_);
-		handle_ = nullptr;
 	}
+#endif
+	// macOS KEEPS THE REFERENCE: with RTLD_NODELETE alone an image closed there did not stay mapped, and the next load started it again.
+	handle_ = nullptr;
 }
 
 void* Module::symbol(const char* name) const noexcept {

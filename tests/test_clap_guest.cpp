@@ -554,3 +554,181 @@ TEST_CASE("the body reads what it wrote and refuses what it cannot read whole") 
 	other[0] = 2;
 	CHECK_FALSE(fx::plugin::parseBody(other.data(), other.size(), &out));
 }
+
+//================================================================================================//
+// A PLUGIN THAT IS NOT OURS — Diopser (nih-plug), built by cmake/ExampleGuest.cmake               //
+//================================================================================================//
+
+// **WHAT DIOPSER'S OWN CONTRACT SAYS, and the only things asserted of it.** Diopser is a bank of all-pass filters (a
+// phase rotator): an all-pass filter passes every frequency at unit gain and only turns its phase, so for a steady sine
+// the output has the same energy as the input whatever the stage count, frequency or resonance. Its Filter Stages
+// parameter (an integer, 0..MAX_NUM_FILTERS) defaults to 0 in the plugin's source, so at the default there is no filter
+// at all and the output is the input. Nothing below is computed by our hosting code.
+
+namespace {
+
+#ifdef FEATHERS_EXAMPLE_GUEST_DIOPSER_PATH
+constexpr bool kHaveDiopser = true;
+const std::string kDiopserPath = FEATHERS_EXAMPLE_GUEST_DIOPSER_PATH;
+#else
+constexpr bool kHaveDiopser = false;
+const std::string kDiopserPath;
+#endif
+
+double energy(const float* x, size_t n) {
+	double e = 0.0;
+	for (size_t i = 0; i < n; ++i) {
+		e += static_cast<double>(x[i]) * static_cast<double>(x[i]);
+	}
+	return e;
+}
+
+struct DiopserParam {
+	clap_param_info info {};
+};
+
+std::vector<DiopserParam> diopserParams(const clap_plugin* plugin) {
+	std::vector<DiopserParam> all;
+	const auto* ext = static_cast<const clap_plugin_params*>(plugin->get_extension(plugin, CLAP_EXT_PARAMS));
+	REQUIRE(ext != nullptr);
+	const uint32_t n = ext->count(plugin);
+	for (uint32_t i = 0; i < n; ++i) {
+		DiopserParam p;
+		REQUIRE(ext->get_info(plugin, i, &p.info));
+		all.push_back(p);
+	}
+	return all;
+}
+
+/// ONE PARAMETER-VALUE EVENT, delivered through the plugin's own `params.flush` (the main-thread road for a plugin that is
+/// not processing), which is how a host sets a value before the first block.
+void flushValue(const clap_plugin* plugin, clap_id id, double value) {
+	const auto* ext = static_cast<const clap_plugin_params*>(plugin->get_extension(plugin, CLAP_EXT_PARAMS));
+	REQUIRE(ext != nullptr);
+	clap_event_param_value ev {};
+	ev.header.size = sizeof(ev);
+	ev.header.time = 0;
+	ev.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+	ev.header.type = CLAP_EVENT_PARAM_VALUE;
+	ev.header.flags = 0;
+	ev.param_id = id;
+	ev.cookie = nullptr;
+	ev.note_id = -1;
+	ev.port_index = -1;
+	ev.channel = -1;
+	ev.key = -1;
+	ev.value = value;
+	clap_input_events in {};
+	in.ctx = &ev;
+	in.size = [](const clap_input_events*) -> uint32_t { return 1; };
+	in.get = [](const clap_input_events* list, uint32_t) -> const clap_event_header_t* {
+		return &static_cast<const clap_event_param_value*>(list->ctx)->header;
+	};
+	clap_output_events out {};
+	out.ctx = nullptr;
+	out.try_push = [](const clap_output_events*, const clap_event_header_t*) -> bool { return true; };
+	ext->flush(plugin, &in, &out);
+}
+
+} // namespace
+
+TEST_CASE("Diopser through the Plugin device: finite, audible, and its energy is the input's at the default stage count") {
+	if (!kHaveDiopser) {
+		MESSAGE("SKIPPED: the example guest was not built (configure with -DFEATHERS_EXAMPLE_GUEST=ON and a Rust nightly)");
+		return;
+	}
+	setGuestPath(kDiopserPath);
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.prepare(kRate, 4096);
+	chain.adopt(kPluginCatalogue);
+	const size_t lane = seatPlugin(chain);
+	const fx::plugin::Status status = fx::plugin::statusForTest(storageIn(chain, lane));
+	REQUIRE_MESSAGE(status.active, status.error);
+
+	std::vector<float> in;
+	std::vector<float> out;
+	runOnAudioThread(chain, 16, 512, in, out);
+	REQUIRE(in.size() == 16 * 512);
+	REQUIRE(out.size() == in.size());
+	for (const float v : out) {
+		REQUIRE(std::isfinite(v));
+	}
+	const double eIn = energy(in.data(), in.size());
+	const double eOut = energy(out.data(), out.size());
+	// NOT SILENT: the sine is 0.8 peak, so its energy is about 0.32 per sample.
+	CHECK(eOut > 0.1 * eIn);
+	// AN ALL-PASS BANK KEEPS ENERGY (and at the default of zero stages there is no filter): the ratio is 1.
+	CAPTURE(eOut / eIn);
+	MESSAGE("default stages: output/input energy ratio ", eOut / eIn);
+	CHECK(std::fabs(eOut / eIn - 1.0) < 1e-3);
+}
+
+TEST_CASE("Diopser with its filter stages raised turns the phase and keeps the energy") {
+	if (!kHaveDiopser) {
+		MESSAGE("SKIPPED: the example guest was not built (configure with -DFEATHERS_EXAMPLE_GUEST=ON and a Rust nightly)");
+		return;
+	}
+	std::string error;
+	std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(kDiopserPath, {}, error);
+	REQUIRE_MESSAGE(guest != nullptr, error);
+	const std::vector<DiopserParam> params = diopserParams(guest->raw());
+
+	// THE PARAMETER SET, as the plugin declares it: how many, and which can be modulated (the host-side modulation road
+	// a later milestone would offer). Recorded in the log so a change in a new Diopser shows.
+	size_t modulatable = 0;
+	clap_id stages = CLAP_INVALID_ID;
+	for (const DiopserParam& p : params) {
+		const bool mod = (p.info.flags & CLAP_PARAM_IS_MODULATABLE) != 0;
+		modulatable += mod ? 1 : 0;
+		MESSAGE("param ", p.info.id, " '", p.info.name, "' default ", p.info.default_value, " range ", p.info.min_value, "..",
+			p.info.max_value, " stepped ", ((p.info.flags & CLAP_PARAM_IS_STEPPED) != 0), " modulatable ", mod);
+		if (std::string(p.info.name) == "Filter Stages") {
+			stages = p.info.id;
+			CHECK(p.info.default_value == 0.0);
+			CHECK((p.info.flags & CLAP_PARAM_IS_STEPPED) != 0);
+		}
+	}
+	MESSAGE("Diopser declares ", params.size(), " parameters, ", modulatable, " flagged modulatable");
+	REQUIRE(stages != CLAP_INVALID_ID);
+
+	REQUIRE(guest->activate(kRate, 512));
+	constexpr double kStages = 24.0;
+	flushValue(guest->raw(), stages, kStages);
+
+	// A 3200 Hz sine is exactly 15 samples a period at 48 kHz, so a window of whole periods has no edge term. (MEASURED:
+	// with the plugin's default frequency, spread and resonance the stages turn 3.2 kHz far more than 200 or 480 Hz.)
+	constexpr size_t kPeriod = 15;
+	constexpr size_t kBlock = 480;
+	constexpr size_t kBlocks = 240;
+	std::vector<float> in;
+	std::vector<float> out;
+	for (size_t b = 0; b < kBlocks; ++b) {
+		std::vector<float> l(kBlock);
+		for (size_t i = 0; i < kBlock; ++i) {
+			const size_t n = b * kBlock + i;
+			l[i] = static_cast<float>(0.5 * std::sin(2.0 * std::numbers::pi * static_cast<double>(n % kPeriod) / static_cast<double>(kPeriod)));
+		}
+		in.insert(in.end(), l.begin(), l.end());
+		std::vector<float> r = l;
+		REQUIRE(guest->processStereo(l.data(), r.data(), static_cast<int>(kBlock)));
+		out.insert(out.end(), l.begin(), l.end());
+	}
+	for (const float v : out) {
+		REQUIRE(std::isfinite(v));
+	}
+	// THE SETTLED HALF (the filters ring in from rest): energy ratio, and how far the waveform moved.
+	const size_t from = in.size() / 2;
+	const size_t n = in.size() - from;
+	const double ratio = energy(out.data() + from, n) / energy(in.data() + from, n);
+	double diff = 0.0;
+	for (size_t i = from; i < in.size(); ++i) {
+		const double d = static_cast<double>(out[i]) - static_cast<double>(in[i]);
+		diff += d * d;
+	}
+	CAPTURE(ratio);
+	MESSAGE("24 stages, 3.2 kHz: settled energy ratio ", ratio, ", waveform difference / input energy ", diff / energy(in.data() + from, n));
+	CAPTURE(diff / energy(in.data() + from, n));
+	CHECK(std::fabs(ratio - 1.0) < 1e-2);
+	// NON-VACUOUS: the stage count took, because the waveform is not the input (24 stages rotate 3.2 kHz by a lot).
+	CHECK(diff > 0.1 * energy(in.data() + from, n));
+}

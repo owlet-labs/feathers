@@ -133,5 +133,14 @@ ENV CCACHE_COMPILERCHECK=content
 USER ${USER}
 ENV HOME=/home/${USER}
 ENV PATH=/home/${USER}/.local/bin:${PATH}
+# THE RUST TOOLCHAIN for the optional example guest (cmake/ExampleGuest.cmake, -DFEATHERS_EXAMPLE_GUEST=ON). It is
+# installed under ~/.local, which feathers-dev.sh mounts from the host, so a container recreate keeps it; the lines below
+# do the same in a rebuilt image whose mounted ~/.local is empty. Diopser needs a NIGHTLY (std::simd), pinned by date to
+# the cmake cache variable FEATHERS_EXAMPLE_GUEST_RUST_TOOLCHAIN. scripts/env.sh puts it on PATH when it is there.
+# rustc links through `cc`, which this image does not have (only gcc-14), and the plugin's vizia GUI needs these -dev
+# packages at build time: libxcursor-dev libxcb-icccm4-dev libxcb-dri2-0-dev (add them to the apt line above).
+ENV CARGO_HOME=/home/${USER}/.local/cargo RUSTUP_HOME=/home/${USER}/.local/rustup
+RUN [ -x "${CARGO_HOME}/bin/cargo" ] || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path \
+ && "${CARGO_HOME}/bin/rustup" toolchain install nightly-2026-11-01 --profile minimal; }
 WORKDIR /home/${USER}/src/feathers
 CMD ["sleep", "infinity"]

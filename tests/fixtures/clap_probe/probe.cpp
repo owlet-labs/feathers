@@ -17,6 +17,8 @@
 
 #include "probe_ext.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -73,16 +75,21 @@ const clap_plugin_descriptor kDescriptorSecond {
 #endif
 
 // --- audio ports: one stereo in, one stereo out ---
+#ifdef FEATHERS_PROBE_SECOND_ID
+// THE TWO-PLUGIN BUILD ALSO DECLARES A SIDECHAIN INPUT PORT, so a host's handling of an input the caller has no signal for is observable.
+uint32_t portCount(const clap_plugin*, bool isInput) { return isInput ? 2 : 1; }
+#else
 uint32_t portCount(const clap_plugin*, bool) { return 1; }
+#endif
 bool portInfo(const clap_plugin*, uint32_t index, bool isInput, clap_audio_port_info* info) {
-	if (index != 0) {
+	if (index != 0 && !(isInput && index == 1 && portCount(nullptr, true) == 2)) {
 		return false;
 	}
 	*info = {};
-	info->id = 0;
-	std::strncpy(info->name, isInput ? "in" : "out", sizeof(info->name) - 1);
+	info->id = index;
+	std::strncpy(info->name, isInput ? (index == 0 ? "in" : "sidechain") : "out", sizeof(info->name) - 1);
 	info->channel_count = 2;
-	info->flags = CLAP_AUDIO_PORT_IS_MAIN;
+	info->flags = index == 0 ? CLAP_AUDIO_PORT_IS_MAIN : 0;
 	info->port_type = CLAP_PORT_STEREO;
 	info->in_place_pair = CLAP_INVALID_ID;
 	return true;
@@ -243,6 +250,19 @@ clap_process_status process(const clap_plugin* p, const clap_process* in) {
 		++s.report.logged;
 	}
 	++s.report.process;
+	s.report.lastInputPorts = in->audio_inputs_count;
+	s.report.lastTempo = in->transport != nullptr ? in->transport->tempo : -1.0;
+	if (in->audio_inputs_count > 1) {
+		// THE SIDECHAIN PORT'S PEAK, and its channel count: the host's extra input must be readable and silent.
+		s.report.sidechainChannels = in->audio_inputs[1].channel_count;
+		float peak = 0.0f;
+		for (uint32_t c = 0; c < in->audio_inputs[1].channel_count; ++c) {
+			for (uint32_t i = 0; i < in->frames_count; ++i) {
+				peak = std::max(peak, std::fabs(in->audio_inputs[1].data32[c][i]));
+			}
+		}
+		s.report.sidechainPeak = peak;
+	}
 	return CLAP_PROCESS_CONTINUE;
 }
 const void* extension(const clap_plugin*, const char* id) {

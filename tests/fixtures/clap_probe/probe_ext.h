@@ -73,6 +73,12 @@ struct Report {
 	uint32_t stateLoads = 0;
 	uint64_t stateSaveThread = 0;
 	uint64_t stateLoadThread = 0;
+	/// WHAT THE LAST BLOCK'S `process` WAS HANDED: how many input ports, the transport's tempo (-1 with no transport), and (when there was a second
+	/// input port) its channel count and peak.
+	uint32_t lastInputPorts = 0;
+	double lastTempo = -1.0;
+	uint32_t sidechainChannels = 0;
+	float sidechainPeak = -1.0f;
 	/// The first `kMaxLoggedCalls` answered `process` calls: frames carried, and the thread each ran on.
 	uint32_t logged = 0;
 	uint32_t frames[kMaxLoggedCalls] = {};

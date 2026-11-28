@@ -839,3 +839,34 @@ TEST_CASE("a modulation offset set on the guest reaches the plugin as param_mod 
 	}
 	CHECK_FALSE(guest->setParamModulation(999, 0.0));
 }
+
+TEST_CASE("the guest hands a plugin's extra input port silence, and its tempo when the host has one") {
+	std::string error;
+	std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(FEATHERS_CLAP_PAIR_PATH, {}, error);
+	REQUIRE_MESSAGE(guest != nullptr, error);
+	REQUIRE(guest->activate(kRate, 256));
+	std::array<float, 64> l {};
+	std::array<float, 64> r {};
+	l.fill(0.5f);
+	r.fill(0.5f);
+	REQUIRE(guest->processStereo(l.data(), r.data(), 64));
+	// THE PAIR FILE'S PLUGINS DECLARE TWO INPUT PORTS (probe.cpp): the plugin was given both, the second a stereo silence, and no transport.
+	probe::Report rep = reportOf(guest->raw());
+	CHECK(rep.lastInputPorts == 2);
+	CHECK(rep.sidechainChannels == 2);
+	CHECK(rep.sidechainPeak == 0.0f);
+	CHECK(rep.lastTempo == -1.0);
+	// A TEMPO SET ON THE HOST arrives as the transport's tempo, and stops when it is cleared.
+	guest->setTempo(133.5);
+	REQUIRE(guest->processStereo(l.data(), r.data(), 64));
+	CHECK(reportOf(guest->raw()).lastTempo == 133.5);
+	guest->setTempo(0.0);
+	REQUIRE(guest->processStereo(l.data(), r.data(), 64));
+	CHECK(reportOf(guest->raw()).lastTempo == -1.0);
+	// A ONE-PORT PLUGIN is still given exactly one.
+	std::unique_ptr<hosting::ClapGuest> single = hosting::ClapGuest::open(kProbePath, {}, error);
+	REQUIRE_MESSAGE(single != nullptr, error);
+	REQUIRE(single->activate(kRate, 256));
+	REQUIRE(single->processStereo(l.data(), r.data(), 64));
+	CHECK(reportOf(single->raw()).lastInputPorts == 1);
+}

@@ -17,6 +17,7 @@
 
 #include "hosting/clap_guest.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace feathers::hosting {
@@ -122,6 +123,27 @@ bool ClapGuest::activate(double sampleRate, int maxFrames) {
 	const size_t n = static_cast<size_t>(maxFrames);
 	outL_.assign(n, 0.0f);
 	outR_.assign(n, 0.0f);
+	// THE INPUT PORTS THE PLUGIN DECLARES, for the silent extras (port 0 is the caller's).
+	uint32_t inPorts = 1;
+	const auto* ports = static_cast<const clap_plugin_audio_ports*>(plugin_->get_extension(plugin_, CLAP_EXT_AUDIO_PORTS));
+	if (ports != nullptr && ports->count != nullptr) {
+		inPorts = std::max<uint32_t>(1, ports->count(plugin_, true));
+	}
+	inBuffers_.assign(inPorts, clap_audio_buffer {});
+	silence_.clear();
+	silencePtrs_.clear();
+	silence_.reserve(static_cast<size_t>(inPorts) * 2);
+	silencePtrs_.assign(static_cast<size_t>(inPorts) * 2, nullptr);
+	for (uint32_t i = 1; i < inPorts; ++i) {
+		clap_audio_port_info info {};
+		const uint32_t channels = ports->get(plugin_, i, true, &info) ? std::clamp<uint32_t>(info.channel_count, 1, 2) : 2;
+		inBuffers_[i].channel_count = channels;
+		inBuffers_[i].data32 = &silencePtrs_[static_cast<size_t>(i) * 2];
+		for (uint32_t c = 0; c < channels; ++c) {
+			silence_.emplace_back(n, 0.0f);
+			silencePtrs_[static_cast<size_t>(i) * 2 + c] = silence_.back().data();
+		}
+	}
 	if (!plugin_->activate(plugin_, sampleRate, 1, static_cast<uint32_t>(maxFrames))) {
 		return false;
 	}
@@ -158,13 +180,15 @@ bool ClapGuest::processStereo(float* left, float* right, int frames) {
 	}
 	float* inCh[2] = { left, right };
 	float* outCh[2] = { outL_.data(), outR_.data() };
-	clap_audio_buffer in {};
-	in.data32 = inCh;
-	in.channel_count = 2;
+	// THE INPUT PORTS: port 0 is the caller's stereo signal; any further port the plugin declares (a sidechain) is fed silence of its own
+	// channel count, so a plugin that reads every port it declared never reads past what it was given. Sized at `activate`.
+	inBuffers_[0] = {};
+	inBuffers_[0].data32 = inCh;
+	inBuffers_[0].channel_count = 2;
 	clap_audio_buffer out {};
 	out.data32 = outCh;
 	out.channel_count = 2;
-		// THE MODULATION OFFSETS SET SINCE THE LAST BLOCK, as param_mod events at frame 0 (no allocation: the array is a member).
+	// THE MODULATION OFFSETS SET SINCE THE LAST BLOCK, as param_mod events at frame 0 (no allocation: the array is a member).
 	pendingCount_ = 0;
 	for (ModSlot& m : mods_) {
 		if (m.dirty.exchange(false) && pendingCount_ < kMaxModulated) {
@@ -187,9 +211,23 @@ bool ClapGuest::processStereo(float* left, float* right, int frames) {
 	clap_process p {};
 	p.steady_time = -1;
 	p.frames_count = static_cast<uint32_t>(frames);
-	p.transport = nullptr;
-	p.audio_inputs = &in;
-	p.audio_inputs_count = 1;
+	// THE TRANSPORT, when the host has been given a tempo (`setTempo`): a stopped transport that knows only the tempo.
+	const double tempo = tempo_.load();
+	if (tempo > 0.0) {
+		transport_ = {};
+		transport_.header.size = sizeof(transport_);
+		transport_.header.time = 0;
+		transport_.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+		transport_.header.type = CLAP_EVENT_TRANSPORT;
+		transport_.flags = CLAP_TRANSPORT_HAS_TEMPO;
+		transport_.tempo = tempo;
+		p.transport = &transport_;
+	}
+	else {
+		p.transport = nullptr;
+	}
+	p.audio_inputs = inBuffers_.data();
+	p.audio_inputs_count = static_cast<uint32_t>(inBuffers_.size());
 	p.audio_outputs = &out;
 	p.audio_outputs_count = 1;
 	p.in_events = &inEvents;

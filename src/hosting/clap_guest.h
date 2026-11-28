@@ -69,6 +69,10 @@ public:
 	static constexpr size_t kMaxModulated = 16;
 	bool setParamModulation(clap_id param, double amount) noexcept;
 
+	/// THE HOST'S TEMPO in beats per minute, from any thread: with a positive value every block carries a transport that has only a tempo
+	/// (stopped, no timeline). Zero (the default) sends no transport. A tempo-synced plugin needs it to know how long a beat is.
+	void setTempo(double bpm) noexcept { tempo_.store(bpm); }
+
 	/// THE BLOCK IN FLIGHT'S EVENTS, for the `clap_input_events` the plugin is handed (audio thread).
 	[[nodiscard]] uint32_t pendingEventCount() const noexcept { return pendingCount_; }
 	[[nodiscard]] const clap_event_header* pendingEvent(uint32_t i) const noexcept { return i < pendingCount_ ? &pending_[i].header : nullptr; }
@@ -104,6 +108,12 @@ private:
 	/// THE EVENTS OF THE BLOCK IN FLIGHT, filled by `processStereo` (audio thread) and read through `clap_input_events`.
 	clap_event_param_mod pending_[kMaxModulated] {};
 	uint32_t pendingCount_ = 0;
+	std::atomic<double> tempo_ { 0.0 };
+	clap_event_transport transport_ {};
+	/// THE INPUT PORTS handed to `process`: [0] is the caller's stereo signal, the rest silence (`activate` builds them).
+	std::vector<clap_audio_buffer> inBuffers_ = std::vector<clap_audio_buffer>(1);
+	std::vector<std::vector<float>> silence_;
+	std::vector<float*> silencePtrs_;
 	std::atomic<bool> restartRequested_ { false };
 	std::atomic<bool> callbackRequested_ { false };
 };

@@ -61,7 +61,7 @@ RUN apt-get update \
       libsm-dev libice-dev libxtst-dev \
       libfontconfig-dev libxcb-present-dev libx11-xcb-dev \
       libxcb-randr0-dev libxcb-xfixes0-dev libxcb-sync-dev libxcb-render0-dev \
-      libxcursor-dev libxcb-icccm4-dev libxcb-dri2-0-dev \
+      libxcursor-dev libxcb-icccm4-dev libxcb-dri2-0-dev libxinerama-dev \
       xvfb x11-utils x11-xserver-utils libvulkan1 mesa-vulkan-drivers vulkan-tools \
       imagemagick python3 \
       binutils file procps psmisc bc xxd less nano \
@@ -139,7 +139,7 @@ ENV PATH=/home/${USER}/.local/bin:${PATH}
 # do the same in a rebuilt image whose mounted ~/.local is empty. Diopser needs a NIGHTLY (std::simd), pinned by date to
 # the cmake cache variable FEATHERS_EXAMPLE_GUEST_RUST_TOOLCHAIN. scripts/env.sh puts it on PATH when it is there.
 # rustc links through `cc`, which this image does not have (only gcc-14); cmake/ExampleGuest.cmake names gcc-14 as the
-# linker. The plugin's vizia GUI needs libxcursor-dev, libxcb-icccm4-dev and libxcb-dri2-0-dev (in the apt list above).
+# linker. The plugin's vizia GUI needs libxcursor-dev, libxcb-icccm4-dev and libxcb-dri2-0-dev (in the apt list above); the Conduit example guest's JUCE needs libxinerama-dev (same list).
 ENV CARGO_HOME=/home/${USER}/.local/cargo RUSTUP_HOME=/home/${USER}/.local/rustup
 RUN [ -x "${CARGO_HOME}/bin/cargo" ] || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path \
  && "${CARGO_HOME}/bin/rustup" toolchain install nightly-2026-11-01 --profile minimal; }

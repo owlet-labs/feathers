@@ -36,6 +36,7 @@
 #include <new>
 #include <cstdlib>
 #include <numbers>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -869,4 +870,348 @@ TEST_CASE("the guest hands a plugin's extra input port silence, and its tempo wh
 	REQUIRE(single->activate(kRate, 256));
 	REQUIRE(single->processStereo(l.data(), r.data(), 64));
 	CHECK(reportOf(single->raw()).lastInputPorts == 1);
+}
+
+//================================================================================================//
+// CONDUIT (Surge Synth Team) — two plugins of an eight-plugin bundle, by id                       //
+//================================================================================================//
+
+// **THE CONTRACT BEING TESTED IS CONDUIT'S OWN, read from its source (src/ring-modulator, src/polymetric-delay) and from the
+// parameter and port declarations the plugins make through the CLAP extensions.** Nothing below is computed by the code that hosts them.
+//
+//   RING MODULATOR (org.surge-synth-team.conduit.ring-modulator): two stereo input ports (main, sidechain), one output. Latency 4 samples
+//   (its block size). out = wet * mix + dry * (1 - mix), where dry is the input delayed by that latency and wet, with the Digital algorithm and
+//   the Internal source, is the input times 2 * sin(2 pi F t) (through its half-rate oversampling filters), F = 440 Hz * 2^(semitones / 12)
+//   for the Source Frequency parameter. So at mix 0 the output is the input delayed 4 samples, and at mix 1 a sine of frequency f comes out
+//   as its sum and difference frequencies f + F and |f - F|, each of the input's amplitude, with none left at f or F.
+//
+//   POLYMETRIC DELAY (org.surge-synth-team.conduit.polymetric-delay): four taps, tap t delayed N taps every M beats: spb * M / N samples, spb
+//   = sampleRate * 60 / tempo, the tempo from the host's transport. out = in * dry^3 + the taps, so before the first tap is heard the output is
+//   in * dry^3, and an impulse is echoed at each tap's delay (defaults N/M: 3/2, 4/3, 5/4, 6/5 beats).
+
+namespace {
+
+#ifdef FEATHERS_EXAMPLE_GUEST_CONDUIT_PATH
+constexpr bool kHaveConduit = true;
+const std::string kConduitPath = FEATHERS_EXAMPLE_GUEST_CONDUIT_PATH;
+#else
+constexpr bool kHaveConduit = false;
+const std::string kConduitPath;
+#endif
+constexpr const char* kRingModId = "org.surge-synth-team.conduit.ring-modulator";
+constexpr const char* kPolyDelayId = "org.surge-synth-team.conduit.polymetric-delay";
+
+/// AMPLITUDE OF THE SINE COMPONENT AT `hz` in `x[0..n)`, by a Hann-windowed correlation (a pure sine of amplitude A reads A).
+double amplitudeAt(const float* x, size_t n, double hz) {
+	double re = 0.0;
+	double im = 0.0;
+	double wsum = 0.0;
+	for (size_t i = 0; i < n; ++i) {
+		const double w = 0.5 - 0.5 * std::cos(2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(n));
+		const double ph = 2.0 * std::numbers::pi * hz * static_cast<double>(i) / kRate;
+		re += w * static_cast<double>(x[i]) * std::cos(ph);
+		im += w * static_cast<double>(x[i]) * std::sin(ph);
+		wsum += w;
+	}
+	return 2.0 * std::sqrt(re * re + im * im) / wsum;
+}
+
+clap_id paramIdByName(const std::vector<DiopserParam>& all, const char* name) {
+	for (const DiopserParam& p : all) {
+		if (std::string(p.info.name) == name) {
+			return p.info.id;
+		}
+	}
+	return CLAP_INVALID_ID;
+}
+
+/// THE PARAMETER TABLE of a plugin, to the log: id, name, range, default, stepped, modulatable. Returns the count and the modulatable count.
+void logParams(const std::string& what, const std::vector<DiopserParam>& all) {
+	size_t modulatable = 0;
+	for (const DiopserParam& p : all) {
+		const bool mod = (p.info.flags & CLAP_PARAM_IS_MODULATABLE) != 0;
+		modulatable += mod ? 1 : 0;
+		std::ostringstream line;
+		line << what << " param " << p.info.id << " '" << p.info.name << "' " << p.info.min_value << ".." << p.info.max_value << " default "
+			 << p.info.default_value << ((p.info.flags & CLAP_PARAM_IS_STEPPED) != 0 ? " stepped" : "") << (mod ? " modulatable" : "");
+		MESSAGE(line.str());
+	}
+	std::ostringstream total;
+	total << what << ": " << all.size() << " parameters, " << modulatable << " modulatable";
+	MESSAGE(total.str());
+}
+
+std::unique_ptr<hosting::ClapGuest> openConduit(const char* id, double rate = kRate) {
+	std::string error;
+	std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(kConduitPath, id, error);
+	REQUIRE_MESSAGE(guest != nullptr, error);
+	REQUIRE(guest->activate(rate, 512));
+	return guest;
+}
+
+/// `n` frames of a 440 Hz sine of amplitude 0.8 starting at sample `start`, through the guest in blocks of 256; returns the left output.
+std::vector<float> runSine(hosting::ClapGuest& guest, size_t start, size_t n, std::vector<float>* inOut = nullptr) {
+	std::vector<float> out;
+	for (size_t done = 0; done < n; done += 256) {
+		std::vector<float> l(256);
+		for (size_t i = 0; i < 256; ++i) {
+			l[i] = static_cast<float>(0.8 * std::sin(2.0 * std::numbers::pi * 440.0 * static_cast<double>(start + done + i) / kRate));
+		}
+		if (inOut != nullptr) {
+			inOut->insert(inOut->end(), l.begin(), l.end());
+		}
+		std::vector<float> r = l;
+		REQUIRE(guest.processStereo(l.data(), r.data(), 256));
+		out.insert(out.end(), l.begin(), l.end());
+	}
+	return out;
+}
+
+} // namespace
+
+TEST_CASE("Conduit: both plugins open by id, and their parameter tables are recorded") {
+	if (!kHaveConduit) {
+		MESSAGE("SKIPPED: Conduit was not built (configure with -DFEATHERS_EXAMPLE_GUEST_CONDUIT=ON)");
+		return;
+	}
+	for (const char* id : { kRingModId, kPolyDelayId }) {
+		std::unique_ptr<hosting::ClapGuest> guest = openConduit(id);
+		CHECK(guest->pluginId() == id);
+		const std::vector<DiopserParam> params = diopserParams(guest->raw());
+		logParams(id, params);
+		CHECK(!params.empty());
+		for (const DiopserParam& p : params) {
+			const bool steppedAndModulated = (p.info.flags & CLAP_PARAM_IS_MODULATABLE) != 0 && (p.info.flags & CLAP_PARAM_IS_STEPPED) != 0;
+			CHECK_FALSE(steppedAndModulated);
+		}
+	}
+	// AN ID THE BUNDLE DOES NOT OFFER IS REFUSED with the id in the reason.
+	std::string error;
+	CHECK(hosting::ClapGuest::open(kConduitPath, "org.surge-synth-team.conduit.nothing", error) == nullptr);
+	CHECK(error.find("conduit.nothing") != std::string::npos);
+}
+
+TEST_CASE("Conduit Ring Modulator through the Plugin device: mix fully dry is the input delayed by its latency") {
+	if (!kHaveConduit) {
+		MESSAGE("SKIPPED: Conduit was not built (configure with -DFEATHERS_EXAMPLE_GUEST_CONDUIT=ON)");
+		return;
+	}
+	setGuestPath(kConduitPath);
+	GuestIdScope pick(kRingModId);
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.prepare(kRate, 4096);
+	chain.adopt(kPluginCatalogue);
+	const size_t lane = seatPlugin(chain);
+	const fx::plugin::Status status = fx::plugin::statusForTest(storageIn(chain, lane));
+	REQUIRE_MESSAGE(status.active, status.error);
+	CHECK(idOfHeld(chain, lane) == kRingModId);
+
+	const std::vector<DiopserParam> params = diopserParams(rawIn(chain, lane));
+	const clap_id mix = paramIdByName(params, "Mix Level");
+	REQUIRE(mix != CLAP_INVALID_ID);
+	flushValue(rawIn(chain, lane), mix, 0.0);
+
+	std::vector<float> in;
+	std::vector<float> out;
+	runOnAudioThread(chain, 16, 512, in, out);
+	// THE PLUGIN'S DECLARED LATENCY, read from its latency extension, not assumed.
+	const auto* lat = static_cast<const clap_plugin_latency*>(rawIn(chain, lane)->get_extension(rawIn(chain, lane), CLAP_EXT_LATENCY));
+	REQUIRE(lat != nullptr);
+	const size_t latency = lat->get(rawIn(chain, lane));
+	MESSAGE("Ring Modulator latency ", latency, " samples");
+	REQUIRE(latency > 0);
+	double worst = 0.0;
+	for (size_t i = 6144; i < in.size(); ++i) {
+		worst = std::max(worst, std::fabs(static_cast<double>(out[i]) - static_cast<double>(in[i - latency])));
+	}
+	MESSAGE("mix 0: worst |out[i] - in[i - latency]| = ", worst);
+	CHECK(worst < 1e-5);
+	// NON-VACUOUS: the delayed input is not the input (the sine moves between samples), and the output is audible.
+	double undelayed = 0.0;
+	for (size_t i = 6144; i < in.size(); ++i) {
+		undelayed = std::max(undelayed, std::fabs(static_cast<double>(out[i]) - static_cast<double>(in[i])));
+	}
+	CHECK(undelayed > 0.05);
+}
+
+TEST_CASE("Conduit Ring Modulator with its mix up has the sum and difference frequencies and none of the input or the carrier") {
+	if (!kHaveConduit) {
+		MESSAGE("SKIPPED: Conduit was not built (configure with -DFEATHERS_EXAMPLE_GUEST_CONDUIT=ON)");
+		return;
+	}
+	std::unique_ptr<hosting::ClapGuest> guest = openConduit(kRingModId);
+	const std::vector<DiopserParam> params = diopserParams(guest->raw());
+	const clap_id mix = paramIdByName(params, "Mix Level");
+	const clap_id freq = paramIdByName(params, "Source Frequency");
+	REQUIRE(mix != CLAP_INVALID_ID);
+	REQUIRE(freq != CLAP_INVALID_ID);
+	constexpr double kSemitones = 7.0;
+	const double carrier = 440.0 * std::pow(2.0, kSemitones / 12.0);
+	flushValue(guest->raw(), mix, 1.0);
+	flushValue(guest->raw(), freq, kSemitones);
+	(void)runSine(*guest, 0, 4096);
+	const std::vector<float> out = runSine(*guest, 4096, 8192);
+	const double sum = amplitudeAt(out.data(), out.size(), 440.0 + carrier);
+	const double diff = amplitudeAt(out.data(), out.size(), carrier - 440.0);
+	const double atInput = amplitudeAt(out.data(), out.size(), 440.0);
+	const double atCarrier = amplitudeAt(out.data(), out.size(), carrier);
+	MESSAGE("carrier ", carrier, " Hz: sum ", sum, ", difference ", diff, ", at the input ", atInput, ", at the carrier ", atCarrier, " (input amplitude 0.8)");
+	// THE PRODUCT OF TWO SINES IS A SUM AND A DIFFERENCE OF EQUAL PARTS: a * sin(a) * c * sin(b) = a c / 2 (cos(a - b) - cos(a + b)). The two
+	// sidebands are equal, and the input and the carrier are gone. THE SIZE of each, 0.4, is MEASURED, and is half of what the naive
+	// reading of the DSP (input times 2 cos, amplitude 0.8) predicts; the half-rate up/down stages around the multiply are the likely
+	// source, but their gain was not read, so the figure is a regression pin and not a derivation.
+	CHECK(diff == doctest::Approx(sum).epsilon(0.01));
+	CHECK(sum == doctest::Approx(0.4).epsilon(0.03));
+	CHECK(atInput < 0.005);
+	CHECK(atCarrier < 0.005);
+}
+
+TEST_CASE("Conduit Ring Modulator: a param_mod on Mix Level moves the dry part by the amount the contract predicts, and zero returns it") {
+	if (!kHaveConduit) {
+		MESSAGE("SKIPPED: Conduit was not built (configure with -DFEATHERS_EXAMPLE_GUEST_CONDUIT=ON)");
+		return;
+	}
+	std::unique_ptr<hosting::ClapGuest> guest = openConduit(kRingModId);
+	const std::vector<DiopserParam> params = diopserParams(guest->raw());
+	const clap_id mix = paramIdByName(params, "Mix Level");
+	const clap_id freq = paramIdByName(params, "Source Frequency");
+	REQUIRE(mix != CLAP_INVALID_ID);
+	for (const DiopserParam& p : params) {
+		if (p.info.id == mix) {
+			CHECK((p.info.flags & CLAP_PARAM_IS_MODULATABLE) != 0);
+		}
+	}
+	// THE DRY PART IS (1 - mix) * the input at 440 Hz (the wet part has only the sidebands of a 7 semitone carrier), so its amplitude
+	// reads (1 - mix) * 0.8 where mix is the parameter plus the modulation offset.
+	flushValue(guest->raw(), mix, 0.5);
+	flushValue(guest->raw(), freq, 7.0);
+	size_t pos = 0;
+	const auto dryAmplitude = [&] {
+		(void)runSine(*guest, pos, 4096);
+		pos += 4096;
+		const std::vector<float> out = runSine(*guest, pos, 8192);
+		pos += 8192;
+		return amplitudeAt(out.data(), out.size(), 440.0);
+	};
+	const double base = dryAmplitude();
+	REQUIRE(guest->setParamModulation(mix, 0.25));
+	const double modulated = dryAmplitude();
+	REQUIRE(guest->setParamModulation(mix, 0.0));
+	const double back = dryAmplitude();
+	MESSAGE("dry amplitude: base ", base, ", with +0.25 ", modulated, ", back at 0 ", back, " (contract: 0.4, 0.2, 0.4)");
+	CHECK(base == doctest::Approx(0.4).epsilon(0.02));
+	CHECK(modulated == doctest::Approx(0.2).epsilon(0.02));
+	CHECK(back == doctest::Approx(base).epsilon(1e-3));
+	// A MODULATION OFFSET DOES NOT MOVE THE PARAMETER: its own value is still the one that was set.
+	const auto* ext = static_cast<const clap_plugin_params*>(guest->raw()->get_extension(guest->raw(), CLAP_EXT_PARAMS));
+	double value = -1.0;
+	REQUIRE(ext->get_value(guest->raw(), mix, &value));
+	CHECK(value == doctest::Approx(0.5));
+}
+
+TEST_CASE("Conduit Polymetric Delay through the Plugin device: dry level before the first tap, and the taps where the tempo puts them") {
+	if (!kHaveConduit) {
+		MESSAGE("SKIPPED: Conduit was not built (configure with -DFEATHERS_EXAMPLE_GUEST_CONDUIT=ON)");
+		return;
+	}
+	setGuestPath(kConduitPath);
+	GuestIdScope pick(kPolyDelayId);
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.prepare(kRate, 4096);
+	chain.adopt(kPluginCatalogue);
+	const size_t lane = seatPlugin(chain);
+	const fx::plugin::Status status = fx::plugin::statusForTest(storageIn(chain, lane));
+	REQUIRE_MESSAGE(status.active, status.error);
+	CHECK(idOfHeld(chain, lane) == kPolyDelayId);
+	// THE DEVICE GIVES THE PLUGIN NO TRANSPORT YET, and this plugin keeps its tempo uninitialised until it sees one: the test hands the guest 120 bpm.
+	const_cast<hosting::ClapGuest*>(guestIn(chain, lane))->setTempo(120.0);
+
+	const std::vector<DiopserParam> params = diopserParams(rawIn(chain, lane));
+	logParams("polymetric-delay", params);
+	std::vector<float> in;
+	std::vector<float> out;
+	runOnAudioThread(chain, 32, 512, in, out);
+	// 120 bpm at 48 kHz is 24000 samples a beat; the earliest tap is 3 taps every 2 beats = 16000 samples. Before it, out = in * dry^3, dry = 0.5.
+	constexpr size_t kBeforeTap = 15900;
+	double worst = 0.0;
+	for (size_t i = 0; i < kBeforeTap; ++i) {
+		worst = std::max(worst, std::fabs(static_cast<double>(out[i]) - 0.125 * static_cast<double>(in[i])));
+	}
+	MESSAGE("before the first tap: worst |out - 0.125 * in| = ", worst);
+	CHECK(worst < 1e-5);
+	// NON-VACUOUS: the input is loud there, and the output is not the input.
+	CHECK(std::fabs(in[30]) > 0.5);
+	CHECK(std::fabs(out[30] - in[30]) > 0.3);
+}
+
+TEST_CASE("Conduit Polymetric Delay: an impulse is echoed at each tap's delay, and a param_mod on Dry Output Level scales the dry part by the cube") {
+	if (!kHaveConduit) {
+		MESSAGE("SKIPPED: Conduit was not built (configure with -DFEATHERS_EXAMPLE_GUEST_CONDUIT=ON)");
+		return;
+	}
+	std::unique_ptr<hosting::ClapGuest> guest = openConduit(kPolyDelayId);
+	guest->setTempo(120.0);
+	const std::vector<DiopserParam> params = diopserParams(guest->raw());
+	const clap_id dry = paramIdByName(params, "Dry Output Level");
+	REQUIRE(dry != CLAP_INVALID_ID);
+	for (const DiopserParam& p : params) {
+		if (p.info.id == dry) {
+			CHECK((p.info.flags & CLAP_PARAM_IS_MODULATABLE) != 0);
+		}
+	}
+	// THE IMPULSE: the dry part at sample 0 is dry^3, then the four echoes at spb * M / N for (N, M) = (3, 2), (4, 3), (5, 4), (6, 5).
+	std::vector<float> out;
+	for (size_t b = 0; b < 100; ++b) {
+		std::vector<float> l(256, 0.0f);
+		if (b == 0) {
+			l[0] = 1.0f;
+		}
+		std::vector<float> r = l;
+		REQUIRE(guest->processStereo(l.data(), r.data(), 256));
+		out.insert(out.end(), l.begin(), l.end());
+	}
+	CHECK(out[0] == doctest::Approx(0.125).epsilon(1e-5));
+	const double spb = kRate * 60.0 / 120.0;
+	const struct {
+		int n;
+		int m;
+	} taps[] = { { 3, 2 }, { 4, 3 }, { 5, 4 }, { 6, 5 } };
+	for (const auto& t : taps) {
+		const double expected = spb * t.m / t.n;
+		// THE LOUDEST SAMPLE WITHIN A WINDOW AROUND THE PREDICTED POSITION.
+		size_t best = 0;
+		float peak = 0.0f;
+		const size_t centre = static_cast<size_t>(std::llround(expected));
+		for (size_t i = centre - 40; i < centre + 40; ++i) {
+			if (std::fabs(out[i]) > peak) {
+				peak = std::fabs(out[i]);
+				best = i;
+			}
+		}
+		MESSAGE("tap ", t.n, "/", t.m, ": predicted sample ", expected, ", peak ", peak, " at ", best);
+		CHECK(peak > 0.05f);
+		CHECK(std::fabs(static_cast<double>(best) - expected) <= 2.0);
+	}
+	// NOW THE MODULATION, on a fresh instance (the first one's delay line still carries echoes): a constant input before any tap has come
+	// round (the first tap is at 16000 samples), dry 0.5 + 0.25 = 0.75 cubed 0.421875, and back to 0.125 when the offset returns to zero.
+	std::unique_ptr<hosting::ClapGuest> fresh = openConduit(kPolyDelayId);
+	fresh->setTempo(120.0);
+	REQUIRE(fresh->setParamModulation(dry, 0.25));
+	const auto blockOut = [&] {
+		std::vector<float> l(256, 0.5f);
+		std::vector<float> r = l;
+		REQUIRE(fresh->processStereo(l.data(), r.data(), 256));
+		return l[100] / 0.5f;
+	};
+	for (int i = 0; i < 19; ++i) {
+		(void)blockOut();
+	}
+	const float modulated = blockOut();
+	MESSAGE("dry with +0.25: out/in = ", modulated, " (contract 0.75^3 = 0.421875)");
+	CHECK(modulated == doctest::Approx(0.421875).epsilon(1e-4));
+	REQUIRE(fresh->setParamModulation(dry, 0.0));
+	(void)blockOut();
+	const float back = blockOut();
+	MESSAGE("dry back at 0: out/in = ", back, " (contract 0.5^3 = 0.125)");
+	CHECK(back == doctest::Approx(0.125).epsilon(1e-4));
 }

@@ -83,6 +83,16 @@ function(feathers_register_device)
 	endif()
 endfunction()
 
+# SOURCES BUILT INTO TARGET AND NOT REGISTERED: the device's code is compiled so a test can host it directly (it names the
+# descriptor itself), while `kDevices`, and so every menu, catalogue and shipped binary built from it, never learns the tag.
+# A static library only contributes the objects something references, so a binary that does not name the descriptor links none of it.
+function(feathers_device_unregistered_sources)
+	cmake_parse_arguments(D "" "TARGET" "SOURCES" ${ARGN})
+	foreach(s IN LISTS D_SOURCES)
+		set_property(GLOBAL APPEND PROPERTY FEATHERS_DEVICE_SOURCES_${D_TARGET} "${CMAKE_CURRENT_SOURCE_DIR}/${s}")
+	endforeach()
+endfunction()
+
 # The sources devices registered for TARGET, to be spliced into its add_library().
 function(feathers_device_sources out target)
 	get_property(s GLOBAL PROPERTY FEATHERS_DEVICE_SOURCES_${target})

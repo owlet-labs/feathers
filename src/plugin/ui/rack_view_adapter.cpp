@@ -18,6 +18,7 @@
 #include "plugin/ui/rack_view_adapter.h"
 
 #include "fx/drum/drum_types.h"
+#include "device/device_groups.h"
 #include "plugin/device_registry.h"
 #include "plugin/ui/edit_history.h"
 #include "plugin/ui/parallel_rack_card.h"
@@ -231,7 +232,7 @@ std::vector<const device::Descriptor*> RackViewAdapter::addableDevices() const {
 		return out;
 	}
 	for (const device::Descriptor& d : kDevices) {
-		if (r->catalogue()(d.traits.tag) != nullptr) {
+		if (!device::unlistedInAddMenus(d) && r->catalogue()(d.traits.tag) != nullptr) {
 			out.push_back(&d);
 		}
 	}

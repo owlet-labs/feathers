@@ -1,0 +1,92 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the terms of the GNU
+ * General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * Feathers is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with Feathers. If not, see
+ * <https://www.gnu.org/licenses/>.
+ */
+
+#pragma once
+
+#include "hosting/hosted_plugin.h"
+#include "hosting/module.h"
+
+#include <clap/clap.h>
+
+#include <atomic>
+#include <vector>
+
+// A CLAP PLUGIN HOSTED IN THIS PROCESS — the first `HostedPlugin`. It opens the module, walks `clap_entry` to the
+// plugin factory, creates the FIRST plugin in it, and drives the lifecycle in the order the CLAP spec gives:
+//
+//     open:        dlopen, entry.init, factory, create_plugin, plugin.init          (main thread)
+//     activate:    plugin.activate(rate, 1, maxFrames)                              (main thread)
+//     processing:  start_processing on the first block after an activate, then
+//                  plugin.process per block                                         (audio thread)
+//     teardown:    stop_processing, deactivate, destroy, entry.deinit, dlclose      (main thread)
+//
+// THE HOST IT OFFERS IS THE MINIMUM: no extensions, and the three requests (restart, process, callback) are only
+// recorded (`requested*`) until a later milestone gives them somewhere to go. No events go in and none are read out.
+// No parameters, no GUI; its state (the `state` extension) is saved and loaded as opaque bytes on the main thread.
+
+namespace feathers::hosting {
+
+class ClapGuest final : public HostedPlugin {
+public:
+	~ClapGuest() override;
+	ClapGuest(const ClapGuest&) = delete;
+	ClapGuest& operator=(const ClapGuest&) = delete;
+
+	/// OPEN THE FIRST PLUGIN OF THE .clap AT `path`; null with `error` set on any step's failure (each names its step).
+	/// `pluginId` picks the plugin in the factory; empty is the first.
+	[[nodiscard]] static std::unique_ptr<ClapGuest> open(const std::string& path, const std::string& pluginId, std::string& error);
+
+	bool activate(double sampleRate, int maxFrames) override;
+	void deactivate() override;
+	bool processStereo(float* left, float* right, int frames) override;
+	[[nodiscard]] const std::string& format() const override { return format_; }
+	[[nodiscard]] const std::string& pluginId() const override { return id_; }
+	[[nodiscard]] const std::string& path() const override { return path_; }
+	[[nodiscard]] bool saveState(std::vector<uint8_t>& out) override;
+	[[nodiscard]] bool loadState(const uint8_t* data, size_t bytes) override;
+
+	/// THE PLUGIN ITSELF, for a caller that knows an extension this class does not (a test's probe, a later milestone).
+	[[nodiscard]] const clap_plugin* raw() const noexcept { return plugin_; }
+	[[nodiscard]] bool isActive() const noexcept { return active_; }
+
+	/// WHAT THE PLUGIN ASKED OF ITS HOST, recorded and not yet acted on.
+	[[nodiscard]] bool requestedRestart() const noexcept { return restartRequested_.load(); }
+	[[nodiscard]] bool requestedCallback() const noexcept { return callbackRequested_.load(); }
+
+private:
+	ClapGuest() = default;
+	void teardown() noexcept;
+
+	std::string format_ = "clap";
+	std::string id_;
+	std::string path_;
+	Module module_;
+	const clap_plugin_entry* entry_ = nullptr;
+	bool entryInited_ = false;
+	const clap_plugin* plugin_ = nullptr;
+	clap_host host_ {};
+	bool active_ = false;
+	bool processing_ = false;
+	int maxFrames_ = 0;
+	/// THE PLUGIN'S OUTPUT, sized at `activate`: a plugin may not read and write one buffer, and a refused block must leave the caller's untouched.
+	std::vector<float> outL_;
+	std::vector<float> outR_;
+	std::atomic<bool> restartRequested_ { false };
+	std::atomic<bool> callbackRequested_ { false };
+};
+
+} // namespace feathers::hosting

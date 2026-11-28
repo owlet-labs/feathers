@@ -59,7 +59,8 @@ TEST_CASE("every device this build can run is offered exactly once") {
 	const auto groups = rack::browseDevices(kDevices);
 	size_t runnable = 0;
 	for (const device::Descriptor& d : kDevices) {
-		if (d.audio != nullptr || d.mod != nullptr) {
+		// A DEVICE THE RACK RUNS BUT NO ADD MENU OFFERS (the hosted Plugin) is not in the browser.
+		if ((d.audio != nullptr || d.mod != nullptr) && !device::unlistedInAddMenus(d)) {
 			++runnable;
 		}
 	}
@@ -69,7 +70,7 @@ TEST_CASE("every device this build can run is offered exactly once") {
 	// EXACTLY ONCE, which is what grouping by the FIRST tag buys. The MSEG declares three tags; listing
 	// it under all of them would make picking the same device twice look like picking two.
 	for (const device::Descriptor& d : kDevices) {
-		if (d.audio == nullptr && d.mod == nullptr) {
+		if ((d.audio == nullptr && d.mod == nullptr) || device::unlistedInAddMenus(d)) {
 			continue;
 		}
 		size_t seen = 0;
@@ -238,6 +239,8 @@ TEST_CASE("every registered device files under the category it was assigned") {
 		{ "Drum", device::Category::Oscillators },
 		// STEREO BALANCE: a corrective level tool on the signal, beside OWLTT and the Compressor.
 		{ "Wide Center", device::Category::Dynamics },
+		// THE HOSTED PLUGIN: a utility on the signal, in no add menu (it does nothing until a plugin file is named).
+		{ "Plugin", device::Category::Utility },
 	};
 	size_t matched = 0;
 	for (const device::Descriptor& d : kDevices) {
@@ -254,13 +257,16 @@ TEST_CASE("every registered device files under the category it was assigned") {
 		CHECK(std::string(device::categoryName(d.category)) == std::string(device::categoryName(ruled->category)));
 		++matched;
 	}
-	CHECK(matched == std::size(kRuled));
+	// THE HOSTED PLUGIN IS RULED ABOVE BUT REGISTERED ONLY BY A DIAGNOSTIC BUILD, so a build without it matches one entry fewer.
+	CHECK(matched == std::size(kRuled) - (FEATHERS_GUEST_DEVICE_REGISTERED ? 0u : 1u));
 }
 
 TEST_CASE("groupByCategory files every offered device exactly once, headings in order, names alphabetical") {
 	std::vector<const device::Descriptor*> offered;
 	for (const device::Descriptor& d : kDevices) {
-		offered.push_back(&d);
+		if (!device::unlistedInAddMenus(d)) {
+			offered.push_back(&d);
+		}
 	}
 	const std::vector<device::CategoryGroup> groups = device::groupByCategory(offered);
 
@@ -349,4 +355,19 @@ TEST_CASE("kDevices keeps the order the registry had when devices began to regis
 		INFO("position " << i);
 		CHECK(device::sameTag(kDevices[i].traits.tag, kPinned[i]));
 	}
+}
+
+TEST_CASE("the hosted Plugin is in the registry exactly when the build is a diagnostic one") {
+	// THE REGISTRY IS WHAT THE PLUGIN AND THE RACK RUN FROM: every catalogue, menu and enumeration walks `kDevices`, so a tag absent
+	// from it is absent from the shipped binaries. The build says what it expects (`FEATHERS_GUEST_DEVICE_REGISTERED`, from
+	// FEATHERS_DIAGNOSTIC at configure time), and this asks the registry itself, never a source list or the binary's text.
+	size_t found = 0;
+	for (const device::Descriptor& d : kDevices) {
+		if (std::strcmp(d.traits.tag, "plugin") == 0) {
+			++found;
+		}
+	}
+	CHECK(found == (FEATHERS_GUEST_DEVICE_REGISTERED ? 1u : 0u));
+	// AND THE SAME FOR THE ROAD A CATALOGUE TAKES: a tag lookup finds the descriptor only where it is registered.
+	CHECK((deviceForTag("plugin") != nullptr) == static_cast<bool>(FEATHERS_GUEST_DEVICE_REGISTERED));
 }

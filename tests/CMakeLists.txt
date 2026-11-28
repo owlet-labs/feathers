@@ -1572,6 +1572,12 @@ add_test(NAME mod-readout-feathers COMMAND test_mod_readout_feathers)
 add_executable(test_device_browser test_device_browser.cpp)
 target_link_libraries(test_device_browser PRIVATE feathers-rack-ui feathers-warnings)
 target_include_directories(test_device_browser PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+# WHETHER THIS BUILD REGISTERS THE HOSTED PLUGIN (src/fx/plugin/device.cmake: diagnostic builds only); the case asks the registry.
+if(FEATHERS_DIAGNOSTIC)
+	target_compile_definitions(test_device_browser PRIVATE FEATHERS_GUEST_DEVICE_REGISTERED=1)
+else()
+	target_compile_definitions(test_device_browser PRIVATE FEATHERS_GUEST_DEVICE_REGISTERED=0)
+endif()
 add_test(NAME device-browser COMMAND test_device_browser)
 
 # WHAT EVERY DEVICE'S DECLARED RANGES PROMISE, AND WHETHER ITS DECODE KEEPS THE PROMISE. A pure
@@ -2347,3 +2353,23 @@ add_executable(test_fx_balance test_fx_balance.cpp)
 target_link_libraries(test_fx_balance PRIVATE feathers-fx feathers-warnings)
 target_include_directories(test_fx_balance PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)
 add_test(NAME fx-balance COMMAND test_fx_balance)
+
+# A CLAP PLUGIN HOSTED AS A RACK DEVICE (src/hosting, src/fx/plugin), against an in-tree probe plugin built here as a real
+# .clap module (tests/fixtures/clap_probe): a stereo gain whose declaration (probe_ext.h) is where every expected value
+# comes from, and whose test extension reports the calls and threads it saw.
+add_library(clap_probe MODULE fixtures/clap_probe/probe.cpp)
+set_target_properties(clap_probe PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME "feathers_clap_probe")
+target_link_libraries(clap_probe PRIVATE feathers-clap-sdk)
+target_include_directories(clap_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
+# THE SAME PROBE UNDER ANOTHER PLUGIN ID: a real, loadable plugin file whose factory lacks the first probe's id.
+add_library(clap_probe_other MODULE fixtures/clap_probe/probe.cpp)
+set_target_properties(clap_probe_other PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME "feathers_clap_probe_other")
+target_compile_definitions(clap_probe_other PRIVATE "FEATHERS_PROBE_PLUGIN_ID=\"test.feathers.probe.other\"")
+target_link_libraries(clap_probe_other PRIVATE feathers-clap-sdk)
+target_include_directories(clap_probe_other PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
+add_executable(test_clap_guest test_clap_guest.cpp)
+add_dependencies(test_clap_guest clap_probe clap_probe_other)
+target_link_libraries(test_clap_guest PRIVATE feathers-rack feathers-fx feathers-hosting feathers-warnings)
+target_include_directories(test_clap_guest PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
+target_compile_definitions(test_clap_guest PRIVATE "FEATHERS_CLAP_PROBE_PATH=\"$<TARGET_FILE:clap_probe>\"" "FEATHERS_CLAP_OTHER_PATH=\"$<TARGET_FILE:clap_probe_other>\"")
+add_test(NAME clap-guest COMMAND test_clap_guest)

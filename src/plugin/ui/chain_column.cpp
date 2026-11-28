@@ -821,7 +821,7 @@ std::vector<const device::Descriptor*> ChainColumn::addable() const {
 	// its catalogue from whoever holds it and may know fewer devices than this process does.
 	std::vector<const device::Descriptor*> out;
 	for (const device::Descriptor& d : kDevices) {
-		if (bridge_.descriptorFor(d.traits.tag) != nullptr && (admit_ == nullptr || admit_(d))) {
+		if (!device::unlistedInAddMenus(d) && bridge_.descriptorFor(d.traits.tag) != nullptr && (admit_ == nullptr || admit_(d))) {
 			out.push_back(&d);
 		}
 	}

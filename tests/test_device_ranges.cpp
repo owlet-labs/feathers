@@ -313,6 +313,10 @@ TEST_CASE("every device's row codec carries the whole of every control's declare
 	for (const device::Descriptor& d : kDevices) {
 		++devices;
 		CAPTURE(std::string(d.traits.name));
+		// A DEVICE WITH NO CONTROLS HAS NO RANGE FOR A CODEC TO CARRY (the hosted Plugin, until it has a bank of controls), and no codec.
+		if (d.params.empty()) {
+			continue;
+		}
 		// **EVERY REGISTERED DEVICE OR THE SUITE FAILS.** This is the line that makes the table above
 		// mechanical: a device cannot join the registry and quietly escape the sweep.
 		RowVec (*trip)(const RowVec&) = codecFor(d.traits.tag);

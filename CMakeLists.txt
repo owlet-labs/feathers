@@ -328,6 +328,13 @@ add_library(feathers-params STATIC src/plugin/params.cpp src/plugin/stack_index.
 target_include_directories(feathers-params PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(feathers-params PUBLIC feathers-clap-sdk feathers-device PRIVATE feathers-warnings)
 
+# THIRD-PARTY PLUGINS HOSTED IN-PROCESS (src/hosting): the format-neutral HostedPlugin seam, the CLAP implementation
+# of it, and the one file that loads a shared library for the platform. Needs the CLAP headers and the platform's
+# loader (libdl, which the static-link posture allows) and nothing of the rest of the plugin.
+add_library(feathers-hosting STATIC src/hosting/module.cpp src/hosting/clap_guest.cpp)
+target_include_directories(feathers-hosting PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(feathers-hosting PUBLIC feathers-clap-sdk ${CMAKE_DL_LIBS} PRIVATE feathers-warnings)
+
 # THE DEVICE VOCABULARY — what any device this plugin HOSTS rather than implements declares about
 # itself, and the one interface a widget implements to join the modulation surface. See
 # src/device/device.h; it is src/fx/fx_tenant.h promoted, because every word of that file's argument
@@ -409,7 +416,7 @@ add_library(feathers-fx STATIC ${FEATHERS_FX_DEVICE_SOURCES}
                                src/fx/conv/ir_browse.cpp)
 # feathers-mod for the MSEG's shape and geometry: Featherverb's IR envelope IS an MSEG shape, drawn and
 # evaluated by the MSEG's own code (backlog JD). feathers-mod links only feathers-device, so no cycle.
-target_link_libraries(feathers-fx PUBLIC feathers-pffft feathers-mod feathers-dsp)
+target_link_libraries(feathers-fx PUBLIC feathers-pffft feathers-mod feathers-dsp feathers-hosting)
 # dr_wav / dr_flac (libs/dr_libs, public domain or MIT-0): single headers, implemented in ir_file.cpp only.
 target_include_directories(feathers-fx SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/libs/dr_libs)
 target_include_directories(feathers-fx PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)

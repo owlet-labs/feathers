@@ -2254,6 +2254,32 @@ private:
 	std::array<device::NoteEvent, kPassSounding> passSounding_ {};
 	size_t passSoundingCount_ = 0;
 	void notePassSounding() noexcept;
+	/// **THE NOTES A TRANSFORMER LET OUT THAT THE HOST DID NOT PLAY** (backlog UH): an on that left the lane through a note device
+	/// (`advanceNotes`) with no on of the same key, channel and id arriving beside it: an octave doubler's extra, a transposer's
+	/// shifted note. It stays here until an off or choke of it leaves. When no note device in the lane runs any more (the last one
+	/// removed, or bypassed) an off for each goes downstream first, so nothing the lane started is left sounding without a maker.
+	/// The host's own notes are not here: their offs reach the voices as they always did. Fixed room: AUDIO THREAD, nothing allocates.
+	struct MadeNote {
+		int16_t port = 0;
+		int16_t channel = 0;
+		int16_t key = 0;
+		int32_t noteId = -1;
+	};
+	static constexpr size_t kMadeOpen = 128;
+	std::array<MadeNote, kMadeOpen> madeOpen_ {};
+	size_t madeOpenCount_ = 0;
+	/// The host ons that arrived this call, to tell a pass-through from a made note (fixed room; past it a note is taken as made).
+	static constexpr size_t kArrivedOns = 64;
+	std::array<MadeNote, kArrivedOns> arrivedOns_ {};
+	size_t arrivedOnCount_ = 0;
+	void trackMadeNotes() noexcept;
+	/// Offs for the made notes still open, put AHEAD of the stream that is arriving (the ends first, then the notes), as many as
+	/// the buffer has room for; the rest stay open for the next call.
+	void releaseMadeNotes() noexcept;
+public:
+	/// How many made notes are open — for a case.
+	[[nodiscard]] size_t madeOpenForTest() const noexcept { return madeOpenCount_; }
+private:
 	bool flushInvented_ = false;
 	/// Offs for every invented note still sounding, written to `out` (at most `room`), each at `at`; those written leave
 	/// the set. A full buffer keeps the rest held, so the next call ends them: delayed, never lost.

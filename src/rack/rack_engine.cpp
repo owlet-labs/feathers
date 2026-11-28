@@ -613,6 +613,14 @@ void RackEngine::advanceNotes() {
 	// **ORDER MATTERS MORE HERE THAN ANYWHERE, because notes CHAIN.** A device writes what leaves it
 	// and the next one sees that, so walking lanes rather than the path would feed an arp's output to
 	// whatever happened to be added first. `graph.h`: *"notes likewise along each chain."*
+	// THE HOST'S ONS THIS CALL, remembered: a note that leaves with one of these beside it is the host's own passing through.
+	arrivedOnCount_ = 0;
+	for (const device::NoteEvent& e : blockNotesOut()) {
+		if (e.kind == device::NoteEvent::Kind::On && e.velocity > 0.0 && arrivedOnCount_ < kArrivedOns) {
+			arrivedOns_[arrivedOnCount_++] = MadeNote { e.port, e.channel, e.key, e.noteId };
+		}
+	}
+	bool transformed = false; // a note device ran this call
 	const OrderSnapshot& order = orderSnapshot_[orderFront_.load(std::memory_order_acquire)];
 	for (const ChainOrder& path : order.chain) {
 		for (size_t step = 0; step < path.count; ++step) {
@@ -650,9 +658,77 @@ void RackEngine::advanceNotes() {
 		// not trust it to have honoured it: a count past the buffer would be read by the NEXT device.
 		notesCount_ = std::min(produced, kMaxNotes);
 		notesInA_ = !notesInA_;
+		transformed = true;
 		}
 	}
+	// WHAT A TRANSFORMER LET OUT IS TRACKED WHILE ONE RUNS, AND ENDED WHEN NONE DOES (backlog UH).
+	if (transformed) {
+		trackMadeNotes();
+	}
+	else if (madeOpenCount_ > 0) {
+		releaseMadeNotes();
+	}
 	notePassSounding(); // what left the lane: the host notes sounding through it (backlog QU)
+}
+
+void RackEngine::trackMadeNotes() noexcept {
+	for (const device::NoteEvent& e : blockNotesOut()) {
+		if (e.kind == device::NoteEvent::Kind::On && e.velocity > 0.0 && e.key >= 0) {
+			bool hosts = false;
+			for (size_t i = 0; i < arrivedOnCount_ && !hosts; ++i) {
+				hosts = arrivedOns_[i].key == e.key && arrivedOns_[i].channel == e.channel && arrivedOns_[i].noteId == e.noteId;
+			}
+			bool known = false;
+			for (size_t i = 0; i < madeOpenCount_ && !known; ++i) {
+				known = madeOpen_[i].key == e.key && madeOpen_[i].channel == e.channel && madeOpen_[i].noteId == e.noteId;
+			}
+			if (!hosts && !known && madeOpenCount_ < kMadeOpen) {
+				madeOpen_[madeOpenCount_++] = MadeNote { e.port, e.channel, e.key, e.noteId };
+			}
+		}
+		else if (e.kind == device::NoteEvent::Kind::Off || e.kind == device::NoteEvent::Kind::Choke
+		         || (e.kind == device::NoteEvent::Kind::On && e.velocity <= 0.0)) {
+			// CLAP'S WILDCARDS: a key, channel or id of -1 matches any; a choke ends every note of its channel.
+			const bool all = e.key < 0 || e.kind == device::NoteEvent::Kind::Choke;
+			for (size_t i = 0; i < madeOpenCount_;) {
+				const MadeNote& o = madeOpen_[i];
+				const bool match = (e.channel < 0 || o.channel == e.channel)
+				                   && (all || (o.key == e.key && (e.noteId < 0 || o.noteId < 0 || o.noteId == e.noteId)));
+				if (match) {
+					madeOpen_[i] = madeOpen_[--madeOpenCount_];
+				}
+				else {
+					++i;
+				}
+			}
+		}
+	}
+}
+
+void RackEngine::releaseMadeNotes() noexcept {
+	std::vector<device::NoteEvent>& live = notesInA_ ? notesA_ : notesB_;
+	const size_t room = kMaxNotes - std::min(notesCount_, kMaxNotes);
+	const size_t n = std::min(madeOpenCount_, room);
+	if (n == 0) {
+		return;
+	}
+	// THE ENDS FIRST: what arrived moves up, and the offs stand ahead of it.
+	for (size_t i = notesCount_; i > 0; --i) {
+		live[i - 1 + n] = live[i - 1];
+	}
+	for (size_t k = 0; k < n; ++k) {
+		const MadeNote& o = madeOpen_[--madeOpenCount_];
+		device::NoteEvent off {};
+		off.kind = device::NoteEvent::Kind::Off;
+		off.timeSamples = 0;
+		off.port = o.port;
+		off.channel = o.channel;
+		off.key = o.key;
+		off.noteId = o.noteId;
+		off.velocity = 0.0;
+		live[k] = off;
+	}
+	notesCount_ += n;
 }
 void RackEngine::notePassSounding() noexcept {
 	for (const device::NoteEvent& e : blockNotesOut()) {
@@ -3280,6 +3356,7 @@ void RackEngine::applyHostSlots() noexcept {
 
 void RackEngine::reset() noexcept {
 	passSoundingCount_ = 0; // the voices downstream reset with the devices: nothing passed is sounding any more
+	madeOpenCount_ = 0;     // and nothing a transformer made is either: its offs would end a sound that is already gone
 	// THE LATE DEVICES' NOTE HISTORY GOES WITH THE TAILS (backlog LW): what they still owed is gone with the audio it
 	// belonged to, so they take the note as it is from here.
 	historyHead_ = 0;

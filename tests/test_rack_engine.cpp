@@ -6684,12 +6684,10 @@ TEST_CASE("OM mono: under Poly a baked param modulated per voice moves the ONE t
 // ---------------------------------------------------------------------------------------------
 // A TRANSFORMER LEAVING THE NOTE LANE WITH ITS EXTRA NOTE SOUNDING (the synth's lane is this engine).
 //
-// `emitNotesNow` ends the notes of an EMITTER that leaves (`inventedOffsInto`); nothing tracks what a device that
-// only transforms an arriving note let out. A doubler (every note also leaves an octave up) is removed while
-// its octave sounds, and the host's own off for the played key then reaches the voices alone: the octave has no
-// off. The Rack's lane and a Chain keep a ledger for this; the engine under the synth's lane does not.
-// RECORDED AS A KNOWN GAP: `should_fail` keeps the suite green while the gap stands and turns red the day it closes,
-// so whoever closes it deletes the marker.
+// A doubler (every note also leaves an octave up) removed or bypassed while its octave sounds would leave the host's own off
+// for the played key reaching the voices alone: the octave would have no off. The engine keeps a ledger of the notes a
+// transformer let out that the host did not play, and ends them when no note device runs any more; a reset clears it, because the
+// voices it would end are gone. The Rack's lane and a Chain keep a ledger of their own.
 
 namespace {
 
@@ -6720,43 +6718,127 @@ const device::Descriptor kDoubleProbe {
 	.outputs = {},
 	.notes = &kDoubleProbeOps,
 };
+// THE SAME DOUBLER WITH A BYPASS: its one state byte is the switch (1 = bypassed), as a note device's `active` reports it.
+constexpr device::NoteOps kBypassableOps {
+	.stateBytes = 1,
+	.stateAlign = 1,
+	.construct = [](void* p) { *static_cast<uint8_t*>(p) = 0; },
+	.destruct = [](void*) {},
+	.prepare = [](void*, double) {},
+	.setFields = [](void*, const float*, size_t) {},
+	.processNotes = kDoubleProbeOps.processNotes,
+	.active = [](const void* p) { return *static_cast<const uint8_t*>(p) == 0; },
+};
+const device::Descriptor kBypassableDoubler {
+	.traits = { .tag = "gpB", .name = "Gap Doubler B", .hasCard = false, .hasExpanded = false, .perVoiceControl = -1 },
+	.params = {},
+	.outputs = {},
+	.notes = &kBypassableOps,
+};
 const device::Descriptor* findGapProbe(void*, const char* tag) {
+	if (device::sameTag(kBypassableDoubler.traits.tag, tag)) {
+		return &kBypassableDoubler;
+	}
 	return device::sameTag(kDoubleProbe.traits.tag, tag) ? &kDoubleProbe : deviceForTag(tag);
 }
 const device::Catalogue kWithGapProbe { nullptr, &findGapProbe };
 
 } // namespace
 
-TEST_CASE("KNOWN GAP: a note device that only transforms is removed while its extra note sounds, and the engine ends that note" * doctest::should_fail()) {
-	rack::RackEngine engine { kAxes, kWithGapProbe };
-	engine.prepare(48000.0, 4096);
-	const size_t slot = engine.addDevice(kDoubleProbe.traits.tag);
-	REQUIRE(slot != rack::RackEngine::kNoSlot);
-	std::vector<float> l(256, 0.0f);
-	std::vector<float> r(256, 0.0f);
-	backplane::BlockContext block {};
-	engine.processStereo(l.data(), r.data(), 256, block);
-	std::array<device::NoteEvent, 1> on {};
-	on[0] = { device::NoteEvent::Kind::On, 0, 1, 0, 0, 60, 1.0 };
-	std::vector<device::NoteEvent> heard(64);
-	size_t n = engine.processNotesNow(on.data(), 1, heard.data(), heard.size());
-	std::vector<device::NoteEvent> all(heard.begin(), heard.begin() + static_cast<std::ptrdiff_t>(n));
-	REQUIRE(all.size() == 2); // 60 and the octave, 72
-	engine.removeDeviceAtLane(slot);
-	engine.processStereo(l.data(), r.data(), 256, block);
-	std::array<device::NoteEvent, 1> off {};
-	off[0] = { device::NoteEvent::Kind::Off, 0, 1, 0, 0, 60, 0.0 };
-	n = engine.processNotesNow(off.data(), 1, heard.data(), heard.size());
-	all.insert(all.end(), heard.begin(), heard.begin() + static_cast<std::ptrdiff_t>(n));
-	// EVERY ON HAS ITS OFF, by key.
-	size_t ons72 = 0;
-	size_t offs72 = 0;
-	for (const device::NoteEvent& e : all) {
-		if (e.key == 72) {
-			ons72 += e.kind == device::NoteEvent::Kind::On ? 1u : 0u;
-			offs72 += e.kind == device::NoteEvent::Kind::Off ? 1u : 0u;
+namespace {
+
+/// The notes by key and kind out of `events`: how many ons and offs a key has.
+struct KeyTally {
+	size_t ons = 0;
+	size_t offs = 0;
+};
+KeyTally tallyKey(const std::vector<device::NoteEvent>& events, int16_t key) {
+	KeyTally t;
+	for (const device::NoteEvent& e : events) {
+		if (e.key == key) {
+			t.ons += e.kind == device::NoteEvent::Kind::On ? 1u : 0u;
+			t.offs += e.kind == device::NoteEvent::Kind::Off ? 1u : 0u;
 		}
 	}
-	CHECK(ons72 == 1);
-	CHECK(offs72 == 1);
+	return t;
+}
+
+/// A doubler standing in the lane with the host's note 60 held, so that 60 and its octave 72 have both left; the engine, the events
+/// that left so far, and the audio scratch the block passes need.
+struct DoublerRig {
+	rack::RackEngine engine { kAxes, kWithGapProbe };
+	std::vector<float> l = std::vector<float>(256, 0.0f);
+	std::vector<float> r = std::vector<float>(256, 0.0f);
+	backplane::BlockContext block {};
+	std::vector<device::NoteEvent> heard = std::vector<device::NoteEvent>(64);
+	std::vector<device::NoteEvent> all;
+	size_t slot = rack::RackEngine::kNoSlot;
+
+	explicit DoublerRig(const char* tag) {
+		engine.prepare(48000.0, 4096);
+		slot = engine.addDevice(tag);
+		REQUIRE(slot != rack::RackEngine::kNoSlot);
+		engine.processStereo(l.data(), r.data(), 256, block);
+		send(device::NoteEvent::Kind::On, 60);
+		REQUIRE(all.size() == 2); // 60 and the octave, 72
+	}
+	void send(device::NoteEvent::Kind kind, int16_t key) {
+		std::array<device::NoteEvent, 1> in {};
+		in[0] = { kind, 0, 1, 0, 0, key, kind == device::NoteEvent::Kind::On ? 1.0 : 0.0 };
+		const size_t n = engine.processNotesNow(in.data(), 1, heard.data(), heard.size());
+		all.insert(all.end(), heard.begin(), heard.begin() + static_cast<std::ptrdiff_t>(n));
+	}
+	/// A host block: the notes that leave the lane in it are what the host is handed (`blockNotesOut`).
+	void block256() {
+		engine.processStereo(l.data(), r.data(), 256, block);
+		const std::span<const device::NoteEvent> out = engine.blockNotesOut();
+		all.insert(all.end(), out.begin(), out.end());
+	}
+};
+
+} // namespace
+
+TEST_CASE("a note device that only transforms is removed while its extra note sounds, and the engine ends that note") {
+	DoublerRig rig(kDoubleProbe.traits.tag);
+	CHECK(rig.engine.madeOpenForTest() == 1); // the octave: the made note the host did not play
+	rig.engine.removeDeviceAtLane(rig.slot);
+	rig.block256();
+	rig.send(device::NoteEvent::Kind::Off, 60);
+	// EVERY ON HAS ITS OFF, by key: the octave's off came from the engine, the host's own note ended once by the host's off.
+	const KeyTally octave = tallyKey(rig.all, 72);
+	CHECK(octave.ons == 1);
+	CHECK(octave.offs == 1);
+	const KeyTally played = tallyKey(rig.all, 60);
+	CHECK(played.ons == 1);
+	CHECK(played.offs == 1);
+	CHECK(rig.engine.madeOpenForTest() == 0);
+}
+
+TEST_CASE("a note device that only transforms is bypassed while its extra note sounds, and the engine ends that note once") {
+	DoublerRig rig(kBypassableDoubler.traits.tag);
+	CHECK(rig.engine.madeOpenForTest() == 1);
+	// THE SWITCH, the way the device's own `active` reads it.
+	*reinterpret_cast<uint8_t*>(rig.engine.slotAtLane(rig.slot).storage.get()) = 1;
+	rig.send(device::NoteEvent::Kind::Off, 60);
+	const KeyTally octave = tallyKey(rig.all, 72);
+	CHECK(octave.ons == 1);
+	CHECK(octave.offs == 1);
+	CHECK(rig.engine.madeOpenForTest() == 0);
+	// A SECOND OFF, and a later note, owe nothing more: the ledger is empty and the pass-through is the host's own.
+	rig.send(device::NoteEvent::Kind::Off, 60);
+	CHECK(tallyKey(rig.all, 72).offs == 1);
+	rig.send(device::NoteEvent::Kind::On, 64);
+	CHECK(tallyKey(rig.all, 76).ons == 0);
+	CHECK(rig.engine.madeOpenForTest() == 0);
+}
+
+TEST_CASE("a reset empties the made-note ledger: the voices it would end are gone, so no off follows") {
+	DoublerRig rig(kDoubleProbe.traits.tag);
+	REQUIRE(rig.engine.madeOpenForTest() == 1);
+	rig.engine.reset();
+	CHECK(rig.engine.madeOpenForTest() == 0);
+	rig.engine.removeDeviceAtLane(rig.slot);
+	rig.block256();
+	rig.send(device::NoteEvent::Kind::Off, 60);
+	CHECK(tallyKey(rig.all, 72).offs == 0);
 }

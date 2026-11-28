@@ -26,6 +26,7 @@
 #include "fx/plugin/plugin_types.h"
 #include "hosting/plugin_directory.h"
 #include "plugin/ui/plugin_offer.h"
+#include "plugin/ui/settings_screen.h"
 
 #include <filesystem>
 #include <fstream>
@@ -2783,6 +2784,126 @@ TEST_CASE("picking a scanned plugin in the fx lane's add menu adds a plugin devi
 		REQUIRE(feathers::fx::plugin::parseBody(bytes.data(), bytes.size(), &body));
 		CHECK(body.format == feathers::fx::plugin::kFormatClap);
 		CHECK(body.id == "test.lane.effect");
+	}
+	feathers::hosting::setPluginDirectoryForTest(nullptr);
+	std::error_code ec;
+	fs::remove_all(root, ec);
+}
+
+TEST_CASE("a chain column's add menu offers a scanned plugin under Third Party - and a pick adds a plugin device whose body names it") {
+	namespace fs = std::filesystem;
+	const fs::path root = fs::temp_directory_path() / ("feathers-column-offer-" + std::to_string(::getpid()));
+	fs::create_directories(root / "search");
+	std::ofstream(root / "search" / "pack.clap") << "not a plugin";
+	feathers::hosting::DirectoryPaths paths;
+	paths.searchPaths = { root / "search" };
+	paths.cacheFile = root / "cache" / "scan.cache";
+	paths.sentinelFile = root / "cache" / "scan.sentinel";
+	paths.blocklistFile = root / "config" / "blocklist.txt";
+	feathers::hosting::PluginDirectory directory(paths, std::make_unique<OneEffectScanner>());
+	directory.load();
+	directory.scan();
+	feathers::hosting::setPluginDirectoryForTest(&directory);
+	{
+		HeldChain held;
+		ui::WidgetRegistry registry;
+		ui::ModState mod;
+		ui::EditHistory history;
+		ui::ChainColumn column(held.bridge(), registry, mod, history, nullptr);
+		column.setBounds(0, 0, static_cast<int>(ui::FxLaneRail::kWidth), 600);
+		const visage::PopupMenu menu = column.addMenuForTest();
+		const auto offered = column.addable();
+		const ui::PluginOffer offer = ui::currentPluginOffer();
+		REQUIRE(offer.plugins.size() == 1);
+		const auto section = std::find_if(menu.options().begin(), menu.options().end(), [](const visage::PopupMenu& o) { return o.name().toUtf8() == "Third Party"; });
+		REQUIRE(section != menu.options().end());
+		menu.onSelection().callback(static_cast<int>(ui::pluginRowBase(offered.size())));
+		REQUIRE(held.bridge().chainLength(0) == 1);
+		const feathers::DeviceInstanceId made = held.bridge().deviceAtPosition(0);
+		CHECK(std::string(held.bridge().descriptorOf(made)->traits.tag) == feathers::fx::plugin::kTraits.tag);
+		const std::span<const uint8_t> bytes = held.bridge().containerBodyOf(made);
+		feathers::fx::plugin::Body body;
+		REQUIRE(feathers::fx::plugin::parseBody(bytes.data(), bytes.size(), &body));
+		CHECK(body.id == "test.lane.effect");
+	}
+	feathers::hosting::setPluginDirectoryForTest(nullptr);
+	std::error_code ec;
+	fs::remove_all(root, ec);
+}
+
+TEST_CASE("the settings screen lists the folders a scan looks in - adds and removes the user's - reports a missing one - and tells the editor to store them") {
+	namespace fs = std::filesystem;
+	const fs::path root = fs::temp_directory_path() / ("feathers-locations-" + std::to_string(::getpid()));
+	fs::create_directories(root / "std");
+	fs::create_directories(root / "extra");
+	std::ofstream(root / "std" / "a.clap") << "x";
+	std::ofstream(root / "extra" / "b.clap") << "x";
+	feathers::hosting::DirectoryPaths paths;
+	paths.searchPaths = { root / "std" };
+	paths.cacheFile = root / "cache" / "scan.cache";
+	paths.sentinelFile = root / "cache" / "scan.sentinel";
+	paths.blocklistFile = root / "config" / "blocklist.txt";
+	feathers::hosting::PluginDirectory directory(paths, std::make_unique<OneEffectScanner>());
+	directory.load();
+	directory.scan();
+	feathers::hosting::setPluginDirectoryForTest(&directory);
+	{
+		ui::SettingsScreen screen;
+		screen.setBounds(0, 0, 900, 700);
+		std::vector<fs::path> stored;
+		int told = 0;
+		screen.onPluginFoldersChanged = [&](const std::vector<fs::path>& folders) {
+			stored = folders;
+			++told;
+		};
+		CHECK_FALSE(screen.locationsPageShown());
+		screen.showLocations(true);
+		CHECK(screen.locationsPageShown());
+		std::vector<ui::SettingsScreen::LocationRow> rows = ui::SettingsScreen::locationRows();
+		REQUIRE(rows.size() == 1);
+		CHECK(rows[0].tag == "STANDARD");
+		CHECK(rows[0].status == "1 plugin");
+		// A STANDARD FOLDER CANNOT BE REMOVED.
+		CHECK_FALSE(screen.removePluginFolder(0));
+
+		// ADD A FOLDER (what the chooser's answer does): listed as the user's, stored, scanned.
+		REQUIRE(screen.addPluginFolder(root / "extra"));
+		CHECK(told == 1);
+		CHECK(stored == std::vector<fs::path> { root / "extra" });
+		directory.waitForScan();
+		rows = ui::SettingsScreen::locationRows();
+		REQUIRE(rows.size() == 2);
+		CHECK(rows[1].user);
+		CHECK(rows[1].tag == "YOURS");
+		CHECK(rows[1].status == "1 plugin");
+		CHECK(directory.offered().size() == 1); // one id (both files answer the same canned plugin)
+		// THE SAME FOLDER AGAIN, OR A STANDARD ONE, IS NOT ADDED TWICE.
+		CHECK_FALSE(screen.addPluginFolder(root / "extra"));
+		CHECK_FALSE(screen.addPluginFolder(root / "std"));
+		CHECK(told == 1);
+		// A FOLDER THAT DOES NOT EXIST IS LISTED AS MISSING, not dropped.
+		REQUIRE(screen.addPluginFolder(root / "gone"));
+		directory.waitForScan();
+		rows = ui::SettingsScreen::locationRows();
+		REQUIRE(rows.size() == 3);
+		CHECK(rows[2].status == "missing");
+		// THE ROWS ARE CLICKABLE: the × of a user's row removes it.
+		REQUIRE(screen.locationRowCapacity() >= 3);
+		const visage::Bounds remove = screen.locationRemoveBounds(1);
+		visage::MouseEvent click;
+		click.position = { remove.x() + remove.width() * 0.5f, remove.y() + remove.height() * 0.5f };
+		screen.mouseDown(click);
+		directory.waitForScan();
+		rows = ui::SettingsScreen::locationRows();
+		REQUIRE(rows.size() == 2);
+		CHECK(rows[1].path == root / "gone");
+		CHECK(stored == std::vector<fs::path> { root / "gone" });
+		// BACK, and the screen opens on its main page next time it is closed and reopened.
+		visage::MouseEvent back;
+		back.position = { screen.locationBackBounds().x() + 2.0f, screen.locationBackBounds().y() + 2.0f };
+		screen.mouseDown(back);
+		CHECK_FALSE(screen.locationsPageShown());
+		directory.waitForScan();
 	}
 	feathers::hosting::setPluginDirectoryForTest(nullptr);
 	std::error_code ec;

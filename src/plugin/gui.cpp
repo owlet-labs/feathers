@@ -59,6 +59,7 @@
 #include "plugin/ui/stage_rail.h"
 #include "plugin/ui/sound_stack.h"
 #include "hosting/hosting_prefs.h"
+#include "plugin/ui/plugin_folders.h"
 #include "plugin/ui/theme.h"
 #include "plugin/ui/tooltip_prefs.h"
 #include "plugin/ui/chrome_hue_prefs.h"
@@ -1680,6 +1681,7 @@ bool Gui::create(const char* api, bool isFloating) noexcept {
 	// window is created, so the preference has to be on the shell by then — a value applied afterwards
 	// would open the editor at one size and jump. Shared with the rack's editor through the same key.
 	impl_->prefs.load();
+	ui::applyPluginFolders(impl_->prefs);
 	hosting::applyHostingPreference(impl_->prefs.flag("hostPlugins", true));
 	impl_->window.setUiScale(impl_->prefs.number(PluginWindow::kUiScaleKey, 1.0));
 	// THE PRESET ROOT A PERSON CHOSE, BEFORE ANY BROWSER READS A BANK — and kept from here on, whichever
@@ -2372,6 +2374,7 @@ bool Gui::create(const char* api, bool isFloating) noexcept {
 	impl_->settings->uiScaleNow = [this] { return impl_->window.uiScale(); };
 	impl_->settings->onUiScale = [this](double scale) { impl_->setUiScale(scale); };
 	impl_->settings->onClose = [this] { impl_->closeSettings(); };
+	impl_->settings->onPluginFoldersChanged = [this](const std::vector<std::filesystem::path>& folders) { ui::storePluginFolders(impl_->prefs, folders); };
 	app->addChild(impl_->settings.get(), false);
 	impl_->notify = std::move(notify);
 

@@ -519,3 +519,82 @@ TEST_CASE("the Linear phase extra belongs to the EQ alone: a Choice labelled Lin
 		CHECK(declaresLinearPhase(d) == (&d == eq));
 	}
 }
+
+namespace {
+const visage::PopupMenu* optionNamed(const visage::PopupMenu& menu, const std::string& name) {
+	for (const visage::PopupMenu& o : menu.options()) {
+		if (o.name().toUtf8() == name) {
+			return &o;
+		}
+	}
+	return nullptr;
+}
+std::vector<std::string> namesOf(const visage::PopupMenu& menu) {
+	std::vector<std::string> out;
+	for (const visage::PopupMenu& o : menu.options()) {
+		if (!o.isBreak()) {
+			out.emplace_back(o.name().toUtf8());
+		}
+	}
+	return out;
+}
+} // namespace
+
+TEST_CASE("the add menu's Third Party section groups scanned plugins by creator: vendors in order without regard to case - plugins by name within - unknown vendors last") {
+	// A SCAN OF THREE CREATORS: one written in lower case, one with spaces round it, and one with no vendor at all.
+	hosting::PluginInfo a = effectNamed("t.a2", "zulu", "alpha");
+	hosting::PluginInfo b = effectNamed("t.a1", "Echo", "alpha");
+	hosting::PluginInfo c = effectNamed("t.b1", "Verb", "  Beta Labs ");
+	hosting::PluginInfo d = effectNamed("t.u1", "Mystery", "");
+	ui::PluginOffer offer;
+	offer.plugins = { a, b, c, d };
+	const std::vector<const device::Descriptor*> offered = rack::offeredDevices(kDevices);
+	visage::PopupMenu menu;
+	ui::addCategorisedDevices(menu, offered, [](size_t) { return true; }, &offer);
+
+	// THE SECTION IS LAST, AFTER OUR OWN CATEGORIES, and is titled so.
+	REQUIRE(menu.size() >= 2);
+	CHECK(menu.options().back().name().toUtf8() == "Third Party");
+	const visage::PopupMenu* section = optionNamed(menu, "Third Party");
+	REQUIRE(section != nullptr);
+	// ONE SUBMENU PER VENDOR, in order: alpha, Beta Labs (trimmed), Unknown. Then the foot.
+	const std::vector<std::string> top = namesOf(*section);
+	REQUIRE(top.size() == 4);
+	CHECK(top[0] == "alpha");
+	CHECK(top[1] == "Beta Labs");
+	CHECK(top[2] == "Unknown");
+	CHECK(top[3] == "Rescan plugins");
+	// PLUGINS BY NAME WITHIN A VENDOR, without regard to case: Echo before zulu.
+	const visage::PopupMenu* alpha = optionNamed(*section, "alpha");
+	REQUIRE(alpha != nullptr);
+	CHECK(namesOf(*alpha) == std::vector<std::string> { "Echo", "zulu" });
+	// AND EVERY ROW CARRIES THE ID THAT PICKS IT: the plugin's index in the offer.
+	const int base = static_cast<int>(ui::pluginRowBase(offered.size()));
+	CHECK(alpha->options()[0].id() == base + 1); // Echo is plugins[1]
+	CHECK(alpha->options()[1].id() == base + 0); // zulu is plugins[0]
+	CHECK(ui::pluginPickOfId(offered.size(), alpha->options()[0].id(), offer).plugin->id == "t.a1");
+	CHECK(ui::pluginPickOfId(offered.size(), section->options().back().id(), offer).kind == ui::PluginPick::Kind::Rescan);
+
+	// A SINGLE CREATOR WITH FEW PLUGINS IS A FLAT LIST (no submenu): up to `kThirdPartyFlatMax`.
+	ui::PluginOffer one;
+	one.plugins = { a, b };
+	const visage::PopupMenu flat = ui::thirdPartySection(offered.size(), one);
+	const std::vector<std::string> flatNames = namesOf(flat);
+	REQUIRE(flatNames.size() == 3);
+	CHECK(flatNames[0] == "Echo (alpha)");
+	CHECK(flatNames[1] == "zulu (alpha)");
+	CHECK(flatNames[2] == "Rescan plugins");
+	// ONE CREATOR WITH MORE THAN THE THRESHOLD IS GROUPED.
+	ui::PluginOffer many;
+	for (size_t i = 0; i <= ui::kThirdPartyFlatMax; ++i) {
+		many.plugins.push_back(effectNamed(("t.m" + std::to_string(i)).c_str(), ("P" + std::to_string(i)).c_str(), "alpha"));
+	}
+	CHECK_FALSE(ui::thirdPartyIsFlat(many.plugins));
+	CHECK(ui::thirdPartyIsFlat(one.plugins));
+
+	// NOTHING IS OFFERED WHEN THE SCAN FOUND NOTHING (the honesty rule): no section at all.
+	visage::PopupMenu bare;
+	const ui::PluginOffer none;
+	ui::addCategorisedDevices(bare, offered, [](size_t) { return true; }, &none);
+	CHECK(optionNamed(bare, "Third Party") == nullptr);
+}

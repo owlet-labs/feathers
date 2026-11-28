@@ -112,6 +112,21 @@ public:
 	[[nodiscard]] std::vector<std::string> filesOffering(const std::string& id) const;
 	[[nodiscard]] std::vector<BlockedFile> blocked() const;
 	[[nodiscard]] const DirectoryPaths& paths() const noexcept { return paths_; }
+
+	/// **THE USER'S OWN FOLDERS**, scanned exactly like the standard ones (cache, sentinel, blocklist) and searched after them in the loading rule's order. The editor's preferences
+	/// hold them (never a patch or a preset) and hand them here at start; a change takes effect at the next scan, but a folder taken away stops offering and loading at once.
+	void setUserFolders(std::vector<std::filesystem::path> folders);
+	[[nodiscard]] std::vector<std::filesystem::path> userFolders() const;
+	/// EVERY FOLDER A SCAN LOOKS IN, the standard ones then the user's, each with what is known of it: whether it exists, whether it can be read, how many plugin files and plugins it holds.
+	struct FolderInfo {
+		std::filesystem::path path;
+		bool user = false;
+		bool exists = false;
+		bool readable = false;
+		size_t files = 0;
+		size_t plugins = 0;
+	};
+	[[nodiscard]] std::vector<FolderInfo> folders() const;
 	/// HOW MANY FILES THE SCANNER HAS BEEN ASKED TO READ since this directory was made — a case's way to see that the cache was used.
 	[[nodiscard]] size_t filesReadForTest() const noexcept { return filesRead_.load(); }
 
@@ -127,11 +142,14 @@ private:
 	void saveBlocklist() const;
 	void blockLocked(const std::string& path, int64_t mtime, std::string reason);
 	[[nodiscard]] size_t rootIndexOf(const std::string& path) const;
+	/// THE STANDARD SEARCH PATHS THEN THE USER'S. Caller holds the lock.
+	[[nodiscard]] std::vector<std::filesystem::path> rootsLocked() const;
 
 	DirectoryPaths paths_;
 	std::unique_ptr<FileScanner> scanner_;
 	mutable std::mutex mutex_;
 	std::vector<FileEntry> files_;
+	std::vector<std::filesystem::path> userFolders_;
 	std::vector<BlockedFile> blocked_;
 	std::atomic<bool> scanning_ { false };
 	std::atomic<size_t> filesRead_ { 0 };

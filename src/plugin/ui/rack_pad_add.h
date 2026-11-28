@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include "plugin/ui/plugin_offer.h"
 #include "plugin/ui/rack_view_adapter.h"
 
 #include <visage/ui.h>
@@ -56,7 +57,7 @@ public:
 
 private:
 	[[nodiscard]] visage::PopupMenu build(int key, std::vector<const device::Descriptor*> offered);
-	size_t pick(int key, const std::vector<const device::Descriptor*>& offered, int id);
+	size_t pick(int key, const std::vector<const device::Descriptor*>& offered, int id, const PluginOffer* plugins = nullptr);
 
 	RackViewAdapter& model_;
 	Notifier* notifier_ = nullptr;

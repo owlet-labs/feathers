@@ -848,7 +848,7 @@ bool ChainColumn::nestingFull() const noexcept {
 	return !rack::fitsNesting(std::max(static_cast<size_t>(nest_.depth), bridge_.nestingDepth()), 1);
 }
 
-DeviceInstanceId ChainColumn::addDevice(const char* tag, DeviceInstanceId before) {
+DeviceInstanceId ChainColumn::addDevice(const char* tag, DeviceInstanceId before, const std::vector<uint8_t>* body) {
 	// **THE NESTING BOUND IS CHECKED HERE BECAUSE THIS IS WHERE REFUSALS ARE WORDED** — the one road
 	// both the (+) and the card menu take. A guard only in `showAddMenu` would be a guard on one of the
 	// two roads, which is how a bound becomes a suggestion.
@@ -862,8 +862,8 @@ DeviceInstanceId ChainColumn::addDevice(const char* tag, DeviceInstanceId before
 		}
 		return kNoInstance;
 	}
-	const DeviceInstanceId added =
-	    before != kNoInstance ? bridge_.addDeviceBefore(before, tag) : bridge_.addDevice(tag);
+	const DeviceInstanceId added = body != nullptr ? bridge_.addDeviceWithBody(tag, body->data(), body->size(), before)
+	                               : before != kNoInstance ? bridge_.addDeviceBefore(before, tag) : bridge_.addDevice(tag);
 	if (added == kNoInstance) {
 		// REFUSED, AND SAID SO WHERE THERE IS SOMEWHERE TO SAY IT. Silently doing nothing is the honesty
 		// rule's failure case: the click looked like it worked.
@@ -940,13 +940,28 @@ visage::PopupMenu ChainColumn::addMenuForTest(DeviceInstanceId before, bool afte
 	// it. Dropping them also silently renumbered `addChoiceForTest`, which is the quieter half of why
 	// listing and disabling is the right shape.
 	const bool deepest = nestingFull();
+	const PluginOffer plugins = currentPluginOffer();
 	addCategorisedDevices(menu, offered, [&](size_t i) {
 		return !atCapacity && !(wouldNest(*offered[i]) && deepest);
-	});
+	}, &plugins);
 	// **THE ANCHOR IS THE CARD'S DEVICE, CAPTURED NOW** (backlog CR) — its identity, not the position the
 	// menu was drawn at. A card that moves between this open and the pick is still the card the hand meant.
-	menu.onSelection() = [this, offered, before, after](int id) {
+	menu.onSelection() = [this, offered, plugins, before, after](int id) {
 		const AddShortcut* shortcut = shortcutOfId(offered.size(), id);
+		// THE "Third Party" SECTION (`plugin_offer.h`): a rescan or a retry is an action; a plugin arrives as a `plugin` device whose body names it.
+		const PluginPick pluginPick = pluginPickOfId(offered.size(), id, plugins);
+		if (pluginPick.kind == PluginPick::Kind::Rescan || pluginPick.kind == PluginPick::Kind::Retry) {
+			applyPluginAction(pluginPick);
+			return;
+		}
+		if (pluginPick.kind == PluginPick::Kind::Add) {
+			if (!full()) {
+				const std::vector<uint8_t> body = pluginBodyFor(*pluginPick.plugin);
+				(void)(after && before != kNoInstance ? addDeviceAfter(before, fx::plugin::kTraits.tag, &body)
+				                                      : addDevice(fx::plugin::kTraits.tag, before, &body));
+			}
+			return;
+		}
 		if (shortcut != nullptr || (id >= 0 && static_cast<size_t>(id) < offered.size())) {
 			const char* tag = shortcut != nullptr ? shortcut->tag : offered[static_cast<size_t>(id)]->traits.tag;
 			const DeviceInstanceId made = after && before != kNoInstance ? addDeviceAfter(before, tag) : addDevice(tag, before);
@@ -960,7 +975,7 @@ visage::PopupMenu ChainColumn::addMenuForTest(DeviceInstanceId before, bool afte
 	return menu;
 }
 
-DeviceInstanceId ChainColumn::addDeviceAfter(DeviceInstanceId anchor, const char* tag) {
+DeviceInstanceId ChainColumn::addDeviceAfter(DeviceInstanceId anchor, const char* tag, const std::vector<uint8_t>* body) {
 	const size_t at = bridge_.positionOf(anchor);
 	if (at == rack::RackBridge::kNoSlot) {
 		if (notifier_ != nullptr) {
@@ -968,7 +983,7 @@ DeviceInstanceId ChainColumn::addDeviceAfter(DeviceInstanceId anchor, const char
 		}
 		return kNoInstance;
 	}
-	return addDevice(tag, at + 1 < deviceCount() ? deviceAt(at + 1) : kNoInstance);
+	return addDevice(tag, at + 1 < deviceCount() ? deviceAt(at + 1) : kNoInstance, body);
 }
 
 std::vector<ChainColumn::SlotOption> ChainColumn::slotOptionsFor(DeviceInstanceId device) const {

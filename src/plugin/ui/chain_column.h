@@ -266,11 +266,12 @@ public:
 
 	/// ADD ONE DEVICE AND LAY THE COLUMN OUT. The one road both the (+) and the menu take, so there is
 	/// one place a refusal is worded. `before == kNoInstance` appends.
-	DeviceInstanceId addDevice(const char* tag, DeviceInstanceId before = kNoInstance);
+	/// `body`, when given, is filed for the new device before it is built (a hosted plugin arrives naming its plugin).
+	DeviceInstanceId addDevice(const char* tag, DeviceInstanceId before = kNoInstance, const std::vector<uint8_t>* body = nullptr);
 	/// "ADD AFTER" IS "ADD BEFORE THE NEXT ONE" — or an append behind the last — through `addDevice`, so
 	/// the chain-full and nesting refusals are the same ones. `anchor` is resolved at the pick, not when
 	/// the menu opened (backlog CR: the card the hand meant, wherever it has moved).
-	DeviceInstanceId addDeviceAfter(DeviceInstanceId anchor, const char* tag);
+	DeviceInstanceId addDeviceAfter(DeviceInstanceId anchor, const char* tag, const std::vector<uint8_t>* body = nullptr);
 	/// Whether the chain has room for another. What the dimmed (+) is drawn from.
 	[[nodiscard]] bool full() const;
 

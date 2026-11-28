@@ -2397,7 +2397,7 @@ target_compile_definitions(clap_probe_pair PRIVATE "FEATHERS_PROBE_SECOND_ID=\"t
 target_link_libraries(clap_probe_pair PRIVATE feathers-clap-sdk)
 target_include_directories(clap_probe_pair PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
 add_dependencies(test_clap_guest clap_probe clap_probe_other clap_probe_pair clap_probe_abort scan_child)
-target_link_libraries(test_clap_guest PRIVATE feathers-gui-bridge feathers-synth feathers-rack feathers-fx feathers-hosting feathers-warnings)
+target_link_libraries(test_clap_guest PRIVATE feathers-ui feathers-gui-bridge feathers-synth feathers-rack feathers-fx feathers-hosting feathers-warnings)
 target_include_directories(test_clap_guest PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
 target_compile_definitions(test_clap_guest PRIVATE "FEATHERS_CLAP_PROBE_PATH=\"$<TARGET_FILE:clap_probe>\"" "FEATHERS_CLAP_OTHER_PATH=\"$<TARGET_FILE:clap_probe_other>\"" "FEATHERS_CLAP_PAIR_PATH=\"$<TARGET_FILE:clap_probe_pair>\"" "FEATHERS_CLAP_ABORT_PATH=\"$<TARGET_FILE:clap_probe_abort>\"" "FEATHERS_SCAN_CHILD_PATH=\"$<TARGET_FILE:scan_child>\"")
 if(FEATHERS_EXAMPLE_GUEST_CONDUIT)

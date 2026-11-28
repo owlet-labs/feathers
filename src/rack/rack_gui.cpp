@@ -20,6 +20,7 @@
  */
 
 #include "hosting/hosting_prefs.h"
+#include "plugin/ui/plugin_folders.h"
 #include "rack/rack_gui.h"
 #include "plugin/ui/undo_chord.h"
 #if defined(FEATHERS_GUI_VISAGE)
@@ -82,6 +83,7 @@ bool RackGui::create(const char* api, bool isFloating) noexcept {
 	// THE GLOBAL UI SCALE, BEFORE THE WINDOW EXISTS (backlog EJ) — the same key Feathers' editor reads,
 	// so the two plugins and every instance come up at one size. See Gui::create for the ordering.
 	prefs_.load();
+	ui::applyPluginFolders(prefs_);
 	hosting::applyHostingPreference(prefs_.flag("hostPlugins", true));
 	window_.setUiScale(prefs_.number(ui::PluginWindow::kUiScaleKey, 1.0));
 	// THE CHOSEN PRESET ROOT, as Feathers' editor reads and keeps it — see Gui::create.
@@ -233,6 +235,7 @@ void RackGui::buildSettings(visage::ApplicationWindow& app) {
 	settings_ = std::make_unique<ui::SettingsScreen>();
 	settings_->uiScaleNow = [this] { return window_.uiScale(); };
 	settings_->onUiScale = [this](double scale) { setUiScale(scale); };
+	settings_->onPluginFoldersChanged = [this](const std::vector<std::filesystem::path>& folders) { ui::storePluginFolders(prefs_, folders); };
 	settings_->onClose = [this] {
 		if (settings_ != nullptr) {
 			settings_->setVisible(false);

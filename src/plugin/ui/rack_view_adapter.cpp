@@ -248,7 +248,7 @@ void RackViewAdapter::setFirstDeviceField(size_t slot, size_t control, float val
 	}
 }
 
-size_t RackViewAdapter::addKeyedChain(int key, const char* tag, EditHistory* history) {
+size_t RackViewAdapter::addKeyedChain(int key, const char* tag, EditHistory* history, const std::vector<uint8_t>* body) {
 	pr::Rack* r = rack();
 	if (r == nullptr || key < 0 || key > 127 || tag == nullptr) {
 		return kNoChain;
@@ -263,7 +263,8 @@ size_t RackViewAdapter::addKeyedChain(int key, const char* tag, EditHistory* his
 	r->setOpen(at, true);
 	rack::InnerChain* chain = r->chainAt(at);
 	rack::RackBridge* bridge = chain != nullptr ? chain->bridge() : nullptr;
-	const DeviceInstanceId made = bridge != nullptr ? bridge->addDevice(tag) : kNoInstance;
+	const DeviceInstanceId made = bridge == nullptr ? kNoInstance
+	                              : body != nullptr ? bridge->addDeviceWithBody(tag, body->data(), body->size()) : bridge->addDevice(tag);
 	if (made == kNoInstance) {
 		// THE CHAIN REFUSED THE DEVICE: nothing was asked for but the pair, so neither stays.
 		(void)r->removeChain(at);

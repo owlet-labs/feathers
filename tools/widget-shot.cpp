@@ -43,6 +43,8 @@
 #include "plugin/gui.h"
 #include "plugin/ui/explore_stage.h"
 #include "plugin/ui/ui_state.h"
+#include "hosting/plugin_directory.h"
+#include "plugin/ui/settings_screen.h"
 #include "plugin/ui/rail.h"
 #include "plugin/ui/expanded_overlay.h"
 #include "host_common.h"
@@ -315,6 +317,7 @@ int main(int argc, char** argv) {
 		            "       [--hue <degrees>]  (the chrome hue, backlog LG, set once the editor is open)\n"
 		            "       [--accent-hue <degrees>]  (the accent hue: the roles turn by chrome + accent)\n"
 		            "       [--settings]  (open the settings screen through the header's Libra mark before the grab)\n"
+		            "       [--settings-locations]  (and its plugin-locations page)  [--canned-plugins]  (a scratch directory of scanned plugins, for the add menu's Third Party section and that page)\n"
 		            "       [--host \"<parameter name>=<value>\"]...  (seed a HOST parameter — Stack, Stack Shape —\n"
 		            "         before the editor opens; the unquoted form is the device's controls)\n"
 		            "       [--stack-route <amount>]  (route the Stack Index into Fine Tune at that amount)\n"
@@ -392,6 +395,46 @@ int main(int argc, char** argv) {
 	}
 	const char* tag = argv[1];
 	const std::string out = argv[2];
+
+	// `--canned-plugins`: A DIRECTORY OF SCANNED PLUGINS THAT NEEDS NO PLUGIN FILE, for photographing the add menus' Third Party section and the settings screen's plugin
+	// locations: three creators (one in lower case, one with no vendor) over a scratch folder, standing in for the process's own directory.
+	struct CannedPlugins final : hosting::FileScanner {
+		bool scan(const std::string& path, std::vector<hosting::PluginInfo>* out, std::string*) override {
+			const std::pair<const char*, const char*> table[] = { { "Echo Box", "alpha audio" }, { "Verb Hall", "alpha audio" }, { "Crusher", "Beta Labs" },
+				                                                 { "Gate", "Beta Labs" }, { "Mystery", "" } };
+			for (const auto& [name, vendor] : table) {
+				hosting::PluginInfo p;
+				p.id = std::string("shot.") + name;
+				p.name = name;
+				p.vendor = vendor;
+				p.features = { "audio-effect", "stereo" };
+				p.path = path;
+				out->push_back(std::move(p));
+			}
+			return true;
+		}
+	};
+	std::unique_ptr<hosting::PluginDirectory> cannedDirectory;
+	std::filesystem::path cannedRoot;
+	for (int i = 3; i < argc; ++i) {
+		if (std::strcmp(argv[i], "--canned-plugins") == 0) {
+			cannedRoot = std::filesystem::temp_directory_path() / ("feathers-shot-plugins-" + std::to_string(::getpid()));
+			std::filesystem::create_directories(cannedRoot / "standard");
+			std::filesystem::create_directories(cannedRoot / "yours");
+			std::ofstream(cannedRoot / "standard" / "pack.clap") << "x";
+			hosting::DirectoryPaths paths;
+			paths.searchPaths = { cannedRoot / "standard", cannedRoot / "never-made" };
+			paths.cacheFile = cannedRoot / "cache" / "scan.cache";
+			paths.sentinelFile = cannedRoot / "cache" / "scan.sentinel";
+			paths.blocklistFile = cannedRoot / "config" / "blocklist.txt";
+			cannedDirectory = std::make_unique<hosting::PluginDirectory>(paths, std::make_unique<CannedPlugins>());
+			cannedDirectory->setUserFolders({ cannedRoot / "yours" });
+			cannedDirectory->load();
+			cannedDirectory->scan();
+			hosting::setPluginDirectoryForTest(cannedDirectory.get());
+			::setenv("FEATHERS_NO_PLUGIN_SCAN", "1", 1);
+		}
+	}
 
 	// A STATE TO PHOTOGRAPH IN, because a widget at its defaults is the one state that says least.
 	// Every number this editor draws is zero out of the box, so a shot of the defaults cannot answer
@@ -480,6 +523,8 @@ int main(int argc, char** argv) {
 	double accentHueArg = 0.0;
 	/// `--settings`: open the settings screen (backlog LG) through the header's door before the grab.
 	bool settingsArg = false;
+	/// `--settings-locations`: and then the screen's plugin-locations page.
+	bool settingsLocations = false;
 	/// **ANY DEVICE'S READINGS, VERBATIM** — `--meter <r0>,<r1>,...` publishes these as the device's readings
 	/// in declared order (COMP's In/Out/GR, CLIP's In/Out/Over). `--readings` is Bus Utility's fixed set.
 	std::vector<float> meterArg;
@@ -1066,6 +1111,14 @@ int main(int argc, char** argv) {
 		if (arg == "--settings") {
 			settingsArg = true;
 			continue;
+		}
+		if (arg == "--settings-locations") {
+			settingsArg = true;
+			settingsLocations = true;
+			continue;
+		}
+		if (arg == "--canned-plugins") {
+			continue; // handled before the editor opens
 		}
 		if (arg == "--readings") {
 			haveReadings = true;
@@ -4250,6 +4303,21 @@ int main(int argc, char** argv) {
 		}
 		header->onSettings();
 		pump(400);
+		if (settingsLocations) {
+			ui::SettingsScreen* screen = gui.settingsForTest();
+			if (screen == nullptr) {
+				std::printf("--settings-locations: no settings screen\n");
+				return 1;
+			}
+			screen->showLocations(true);
+			if (!cannedRoot.empty()) {
+				(void)screen->addPluginFolder(cannedRoot / "yours");
+				(void)screen->addPluginFolder(cannedRoot / "not-yet-made");
+				cannedDirectory->waitForScan();
+			}
+			pump(400);
+			std::printf("settings-locations: %zu folders\n", ui::SettingsScreen::locationRows().size());
+		}
 	}
 	const Window target = captureTarget(display, parent);
 	const auto colourCount = [&]() -> long {

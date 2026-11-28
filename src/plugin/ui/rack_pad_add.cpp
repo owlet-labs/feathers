@@ -19,6 +19,7 @@
 
 #include "plugin/ui/device_menu.h"
 #include "plugin/ui/device_shortcuts.h"
+#include "plugin/ui/plugin_offer.h"
 #include "plugin/ui/menu_anchor.h"
 #include "plugin/ui/notify_tray.h"
 #include "plugin/ui/text_field.h"
@@ -28,23 +29,38 @@ namespace feathers::ui {
 visage::PopupMenu RackPadAdd::build(int key, std::vector<const device::Descriptor*> offered) {
 	visage::PopupMenu menu;
 	// THE LANES' OWN BUILDER, in the lanes' own category order (a heading never moves between menus).
-	addCategorisedDevices(menu, offered, [](size_t) { return true; });
+	const PluginOffer plugins = currentPluginOffer();
+	addCategorisedDevices(menu, offered, [](size_t) { return true; }, &plugins);
 	const std::weak_ptr<void> alive = alive_;
-	menu.onSelection() = [this, alive, key, offered = std::move(offered)](int id) {
+	menu.onSelection() = [this, alive, key, plugins, offered = std::move(offered)](int id) {
 		if (!alive.expired()) {
-			(void)pick(key, offered, id);
+			(void)pick(key, offered, id, &plugins);
 		}
 	};
 	return menu;
 }
 
-size_t RackPadAdd::pick(int key, const std::vector<const device::Descriptor*>& offered, int id) {
+size_t RackPadAdd::pick(int key, const std::vector<const device::Descriptor*>& offered, int id, const PluginOffer* plugins) {
 	const AddShortcut* shortcut = shortcutOfId(offered.size(), id);
-	if (shortcut == nullptr && (id < 0 || static_cast<size_t>(id) >= offered.size())) {
+	// THE "Third Party" SECTION: a rescan or a retry is an action and makes no chain; a plugin makes a chain holding a `plugin` device that names it.
+	std::vector<uint8_t> pluginBody;
+	bool pluginAdd = false;
+	if (plugins != nullptr) {
+		const PluginPick pluginPick = pluginPickOfId(offered.size(), id, *plugins);
+		if (pluginPick.kind == PluginPick::Kind::Rescan || pluginPick.kind == PluginPick::Kind::Retry) {
+			applyPluginAction(pluginPick);
+			return kNoChain;
+		}
+		if (pluginPick.kind == PluginPick::Kind::Add) {
+			pluginBody = pluginBodyFor(*pluginPick.plugin);
+			pluginAdd = true;
+		}
+	}
+	if (!pluginAdd && shortcut == nullptr && (id < 0 || static_cast<size_t>(id) >= offered.size())) {
 		return kNoChain; // a close, or a heading
 	}
-	const char* tag = shortcut != nullptr ? shortcut->tag : offered[static_cast<size_t>(id)]->traits.tag;
-	const size_t at = model_.addKeyedChain(key, tag, history_);
+	const char* tag = pluginAdd ? fx::plugin::kTraits.tag : shortcut != nullptr ? shortcut->tag : offered[static_cast<size_t>(id)]->traits.tag;
+	const size_t at = model_.addKeyedChain(key, tag, history_, pluginAdd ? &pluginBody : nullptr);
 	if (at == kNoChain) {
 		if (notifier_ != nullptr) {
 			notifier_->say("That device cannot go in a chain here; nothing added");
@@ -52,7 +68,7 @@ size_t RackPadAdd::pick(int key, const std::vector<const device::Descriptor*>& o
 		return kNoChain;
 	}
 	// A SHORTCUT IS THE DEVICE, SET UP ON THE WAY IN (`device_shortcuts.h`).
-	if (shortcut != nullptr) {
+	if (shortcut != nullptr && !pluginAdd) {
 		model_.setFirstDeviceField(at, shortcut->view, shortcut->viewValue);
 		model_.setFirstDeviceField(at, shortcut->mode, shortcut->modeValue);
 	}
@@ -79,7 +95,8 @@ visage::PopupMenu RackPadAdd::menuForTest(int key) {
 }
 
 size_t RackPadAdd::pickForTest(int key, int id) {
-	return pick(key, model_.addableDevices(), id);
+	const PluginOffer plugins = currentPluginOffer();
+	return pick(key, model_.addableDevices(), id, &plugins);
 }
 
 RackChainRename::RackChainRename(RackViewAdapter& model, visage::Frame& surface, Notifier* notifier)

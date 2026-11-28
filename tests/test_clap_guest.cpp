@@ -29,6 +29,8 @@
 #include "plugin/editor_lanes.h"
 #include "plugin/gui_bridge.h"
 #include "plugin/synth.h"
+#include "plugin/editor_prefs.h"
+#include "plugin/ui/plugin_folders.h"
 #include "plugin/ui/plugin_offer.h"
 #include "rack/inner_chain.h"
 #include "rack/rack_axes.h"
@@ -2431,6 +2433,96 @@ TEST_CASE("a scanned plugin added by the fx lane's own road (add the device, the
 	CHECK(guest->pluginId() == probe::kPluginId);
 	// IT PROCESSED: the probe counts the pieces it was handed.
 	CHECK(reportOf(guest->raw()).process > 0);
+}
+
+TEST_CASE("a folder the user added is scanned like the standard ones: its plugin is found and loadable by id - a folder not listed is not looked in - and a missing folder is reported") {
+	ScanOnly scanOnly;
+	Desk desk;
+	const std::filesystem::path standard = desk.search(0);
+	const std::filesystem::path mine = desk.search(1);
+	const std::filesystem::path unlisted = desk.search(2);
+	const std::filesystem::path missing = desk.root / "no-such-folder";
+	const std::string inMine = placeProbe(kProbePath, mine / "mine.clap");
+	placeProbe(FEATHERS_CLAP_OTHER_PATH, unlisted / "unlisted.clap"); // a valid plugin, in a folder nobody listed
+	Directory d(desk, { standard });
+	d.directory->setUserFolders({ mine, missing });
+	d.directory->scan();
+
+	// ITS PLUGIN IS FOUND, from the user's folder, and a device naming the id loads it.
+	REQUIRE(d.directory->offered().size() == 1);
+	CHECK(d.directory->offered()[0].id == probe::kPluginId);
+	CHECK(d.directory->filesOffering(probe::kPluginId) == std::vector<std::string> { inMine });
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	{
+		DeviceBox device;
+		REQUIRE(device.load(bodyNaming(probe::kPluginId, "")));
+		CHECK_MESSAGE(device.status().active, device.status().error);
+	}
+	// A FOLDER THAT IS NOT LISTED IS NOT LOOKED IN: its valid plugin is neither offered nor loadable, whatever path a body carries.
+	CHECK(d.directory->filesOffering("test.feathers.probe.other").empty());
+	CHECK(d.scanner->askedAbout((unlisted / "unlisted.clap").string()) == 0);
+	{
+		DeviceBox device;
+		REQUIRE(device.load(bodyNaming("test.feathers.probe.other", (unlisted / "unlisted.clap").string())));
+		CHECK_FALSE(device.status().active);
+		CHECK(device.status().missing);
+	}
+	// THE FOLDERS AS THE PAGE LISTS THEM: standard first, then the user's; the missing one is said to be missing, not dropped.
+	const std::vector<hosting::PluginDirectory::FolderInfo> folders = d.directory->folders();
+	REQUIRE(folders.size() == 3);
+	CHECK_FALSE(folders[0].user);
+	CHECK(folders[0].exists);
+	CHECK(folders[0].plugins == 0);
+	CHECK(folders[1].user);
+	CHECK(folders[1].path == mine);
+	CHECK(folders[1].exists);
+	CHECK(folders[1].readable);
+	CHECK(folders[1].plugins == 1);
+	CHECK(folders[2].path == missing);
+	CHECK_FALSE(folders[2].exists);
+
+	// TAKING THE FOLDER AWAY: nothing it held is offered or loaded from that moment, and a rescan forgets the files.
+	d.directory->setUserFolders({ missing });
+	CHECK(d.directory->offered().empty());
+	CHECK(d.directory->filesOffering(probe::kPluginId).empty());
+	{
+		DeviceBox device;
+		REQUIRE(device.load(bodyNaming(probe::kPluginId, "")));
+		CHECK_FALSE(device.status().active);
+		CHECK(device.status().missing);
+	}
+	d.directory->scan(true);
+	CHECK(d.directory->everything().empty());
+	CHECK(d.directory->folders().size() == 2);
+}
+
+TEST_CASE("the user's plugin folders survive a restart in the editor's preferences - and are in neither a patch nor a preset") {
+	Desk desk;
+	const char* before = std::getenv("XDG_CONFIG_HOME");
+	const std::string saved = before != nullptr ? before : "";
+	::setenv("XDG_CONFIG_HOME", (desk.root / "config").string().c_str(), 1);
+	const std::vector<std::filesystem::path> folders { "/music/plugins one", "/music/odd#name\\two" };
+	{
+		EditorPrefs prefs;
+		prefs.load();
+		ui::storePluginFolders(prefs, folders);
+	}
+	{
+		EditorPrefs fresh; // a new process: nothing but the file
+		fresh.load();
+		CHECK(ui::pluginFoldersIn(fresh) == folders);
+		// AND HANDED TO THE DIRECTORY AT START.
+		Directory d(desk, { desk.search(0) });
+		hosting::setPluginDirectoryForTest(d.directory.get());
+		ui::applyPluginFolders(fresh);
+		CHECK(d.directory->userFolders() == folders);
+	}
+	if (before != nullptr) {
+		::setenv("XDG_CONFIG_HOME", saved.c_str(), 1);
+	}
+	else {
+		::unsetenv("XDG_CONFIG_HOME");
+	}
 }
 
 TEST_CASE("adding a scanned plugin makes a plugin device bound to its id, built from the scan") {

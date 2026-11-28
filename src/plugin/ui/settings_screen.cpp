@@ -21,6 +21,7 @@
 
 #include "plugin/ui/settings_screen.h"
 
+#include "hosting/plugin_directory.h"
 #include "plugin/event_log.h"
 #include "plugin/ui/chrome_hue.h"
 #include "plugin/ui/emitters_front.h"
@@ -220,6 +221,12 @@ visage::Bounds SettingsScreen::arpsFrontSegmentBounds(int index) const {
 	return { column.x() + kTooltipSegmentWidth * static_cast<float>(index), top, kTooltipSegmentWidth, kRowHeight };
 }
 
+visage::Bounds SettingsScreen::pluginLocationsButtonBounds() const {
+	const visage::Bounds column = settingsColumn();
+	const float top = column.y() + 5.0f * kCaptionHeight + 4.0f * kRowHeight + 4.0f * kRowGap;
+	return { column.x(), top, kTooltipSegmentWidth * 2.0f, kRowHeight };
+}
+
 float SettingsScreen::debugOptionsTop() const {
 	// Under the About part's four lines (version, build, label, the plug link: 15 px each, after a caption) and a gap:
 	// see drawAbout.
@@ -236,7 +243,7 @@ visage::Bounds SettingsScreen::repaintSegmentBounds(int index) const {
 
 visage::Bounds SettingsScreen::hueStripBounds() const {
 	const visage::Bounds column = settingsColumn();
-	const float top = column.y() + 5.0f * kCaptionHeight + 4.0f * kRowHeight + 4.0f * kRowGap;
+	const float top = column.y() + 6.0f * kCaptionHeight + 5.0f * kRowHeight + 5.0f * kRowGap;
 	return { column.x(), top, column.width() - kResetWidth - 8.0f, kStripHeight };
 }
 
@@ -289,9 +296,36 @@ float SettingsScreen::accentX(double degrees) const {
 void SettingsScreen::mouseDown(const visage::MouseEvent& e) {
 	const visage::Point p = e.position;
 	if (closeBounds().contains(p) || !panelBounds().contains(p)) {
+		page_ = Page::Main; // it opens on the main page next time
 		if (onClose) {
 			onClose();
 		}
+		return;
+	}
+	if (page_ == Page::Locations) {
+		if (locationBackBounds().contains(p)) {
+			showLocations(false);
+		}
+		else if (locationAddBounds().contains(p)) {
+			beginAddFolder();
+		}
+		else if (locationRescanBounds().contains(p)) {
+			hosting::pluginDirectory().rescan();
+			redraw();
+		}
+		else {
+			const size_t rows = std::min(locationRows().size(), locationRowCapacity());
+			for (size_t i = 0; i < rows; ++i) {
+				if (locationRemoveBounds(i).contains(p)) {
+					(void)removePluginFolder(i);
+					break;
+				}
+			}
+		}
+		return;
+	}
+	if (pluginLocationsButtonBounds().contains(p)) {
+		showLocations(true);
 		return;
 	}
 	if (plugLinkBounds().contains(p)) {
@@ -446,6 +480,12 @@ void SettingsScreen::drawSettings(visage::Canvas& canvas, visage::Bounds column)
 	const std::array<std::string, 2> arpsFront { "ON", "OFF" };
 	drawSegments(canvas, arpsFront, emittersToFront() ? 0 : 1,
 	             [this](size_t i) { return arpsFrontSegmentBounds(static_cast<int>(i)); });
+
+	// PLUGIN LOCATIONS — one button, to the page that lists the folders a scan looks in.
+	const visage::Bounds locations = pluginLocationsButtonBounds();
+	captionAt("PLUGIN LOCATIONS", locations.y() - kCaptionHeight);
+	const std::array<std::string, 1> manage { "MANAGE..." };
+	drawSegments(canvas, manage, -1, [&locations](size_t) { return locations; });
 
 	// CHROME HUE and ACCENT HUE — each strip is painted in the accent AT the offset each x would choose
 	// (with the other strip's offset as it stands), so it is a picture of the choice before it is made.
@@ -619,6 +659,179 @@ void SettingsScreen::drawAbout(visage::Canvas& canvas, visage::Bounds column) {
 	}
 }
 
+//------------------------------------------------------------------------------------------------//
+// PLUGIN LOCATIONS                                                                                 //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+constexpr float kLocationRowHeight = 24.0f;
+constexpr float kLocationsIntro = 40.0f;
+constexpr float kLocationsFoot = 40.0f;
+constexpr float kLocationButtonWidth = 110.0f;
+} // namespace
+
+std::vector<SettingsScreen::LocationRow> SettingsScreen::locationRows() {
+	std::vector<LocationRow> rows;
+	for (const hosting::PluginDirectory::FolderInfo& f : hosting::pluginDirectory().folders()) {
+		LocationRow row;
+		row.path = f.path;
+		row.user = f.user;
+		row.tag = f.user ? "YOURS" : "STANDARD";
+		if (!f.exists) {
+			row.status = "missing";
+		}
+		else if (!f.readable) {
+			row.status = "cannot be read";
+		}
+		else if (f.plugins == 0) {
+			row.status = "none found";
+		}
+		else {
+			row.status = std::to_string(f.plugins) + (f.plugins == 1 ? " plugin" : " plugins");
+		}
+		rows.push_back(std::move(row));
+	}
+	return rows;
+}
+
+void SettingsScreen::showLocations(bool on) {
+	page_ = on ? Page::Locations : Page::Main;
+	redraw();
+}
+
+bool SettingsScreen::addPluginFolder(const std::filesystem::path& folder) {
+	if (folder.empty()) {
+		return false;
+	}
+	hosting::PluginDirectory& directory = hosting::pluginDirectory();
+	std::vector<std::filesystem::path> folders = directory.userFolders();
+	for (const hosting::PluginDirectory::FolderInfo& f : directory.folders()) {
+		if (f.path == folder) {
+			return false; // already looked in, standard or the user's
+		}
+	}
+	folders.push_back(folder);
+	directory.setUserFolders(folders);
+	if (onPluginFoldersChanged) {
+		onPluginFoldersChanged(directory.userFolders());
+	}
+	directory.rescan();
+	redraw();
+	return true;
+}
+
+bool SettingsScreen::removePluginFolder(size_t row) {
+	const std::vector<LocationRow> rows = locationRows();
+	if (row >= rows.size() || !rows[row].user) {
+		return false;
+	}
+	hosting::PluginDirectory& directory = hosting::pluginDirectory();
+	std::vector<std::filesystem::path> folders = directory.userFolders();
+	std::erase(folders, rows[row].path);
+	directory.setUserFolders(folders);
+	if (onPluginFoldersChanged) {
+		onPluginFoldersChanged(directory.userFolders());
+	}
+	directory.rescan();
+	redraw();
+	return true;
+}
+
+void SettingsScreen::beginAddFolder() {
+	FileDialogOptions options;
+	options.mode = FileDialogOptions::Mode::OpenFolder;
+	options.title = "Add a plugin folder";
+	options.parent = nativeWindowOf(this);
+	(void)fileDialog_.open(options, [this](const FileDialogResult& result) {
+		if (result.chosen()) {
+			(void)addPluginFolder(result.path);
+		}
+	});
+}
+
+visage::Bounds SettingsScreen::locationsContent() const {
+	const visage::Bounds panel = panelBounds();
+	return { panel.x() + kPad, panel.y() + kHeadHeight + kPad, panel.width() - 2.0f * kPad, panel.height() - kHeadHeight - 2.0f * kPad };
+}
+
+size_t SettingsScreen::locationRowCapacity() const {
+	const visage::Bounds c = locationsContent();
+	return static_cast<size_t>(std::max(0.0f, (c.height() - kLocationsIntro - kLocationsFoot) / kLocationRowHeight));
+}
+
+visage::Bounds SettingsScreen::locationRowBounds(size_t row) const {
+	const visage::Bounds c = locationsContent();
+	return { c.x(), c.y() + kLocationsIntro + kLocationRowHeight * static_cast<float>(row), c.width(), kLocationRowHeight };
+}
+
+visage::Bounds SettingsScreen::locationRemoveBounds(size_t row) const {
+	const visage::Bounds r = locationRowBounds(row);
+	return { r.right() - kLocationRowHeight, r.y(), kLocationRowHeight, r.height() };
+}
+
+visage::Bounds SettingsScreen::locationAddBounds() const {
+	const visage::Bounds c = locationsContent();
+	return { c.x(), c.bottom() - kRowHeight - 6.0f, kLocationButtonWidth, kRowHeight };
+}
+
+visage::Bounds SettingsScreen::locationRescanBounds() const {
+	const visage::Bounds add = locationAddBounds();
+	return { add.right() + 10.0f, add.y(), kLocationButtonWidth, kRowHeight };
+}
+
+visage::Bounds SettingsScreen::locationBackBounds() const {
+	const visage::Bounds c = locationsContent();
+	return { c.right() - kLocationButtonWidth, c.bottom() - kRowHeight - 6.0f, kLocationButtonWidth, kRowHeight };
+}
+
+void SettingsScreen::drawLocations(visage::Canvas& canvas) {
+	const visage::Bounds c = locationsContent();
+	const visage::Font& caption = font(kBylineSize);
+	canvas.setColor(kMuted);
+	drawTracked(canvas, "PLUGIN LOCATIONS", caption, kBylineTracking, c.x(), c.y(), kCaptionHeight);
+	const visage::Font& small = font(kKnobLabelSize + 1.0f);
+	canvas.setColor(kDisabled);
+	canvas.text("Plugins are found by a scan of these folders and loaded only from them, by name.", small, visage::Font::kLeft, c.x(), c.y() + kCaptionHeight + 4.0f, c.width(), 12.0f);
+	const std::vector<LocationRow> rows = locationRows();
+	const size_t shown = std::min(rows.size(), locationRowCapacity());
+	const visage::Font& face = font(kControlSize);
+	for (size_t i = 0; i < shown; ++i) {
+		const visage::Bounds r = locationRowBounds(i);
+		canvas.setColor(kLine);
+		canvas.fill(r.x(), r.bottom() - 1.0f, r.width(), 1.0f);
+		const bool bad = rows[i].status == "missing" || rows[i].status == "cannot be read";
+		const float tagW = 70.0f;
+		const float statusW = 96.0f;
+		const float removeW = rows[i].user ? kLocationRowHeight : 0.0f;
+		canvas.setColor(kInk);
+		canvas.text(rows[i].path.string(), face, visage::Font::kLeft, r.x(), r.y(), r.width() - tagW - statusW - removeW - 8.0f, r.height());
+		canvas.setColor(kMuted);
+		canvas.text(rows[i].tag, small, visage::Font::kLeft, r.right() - removeW - statusW - tagW, r.y(), tagW, r.height());
+		canvas.setColor(bad ? kAccent : kMuted);
+		canvas.text(rows[i].status, small, visage::Font::kRight, r.right() - removeW - statusW, r.y(), statusW, r.height());
+		if (rows[i].user) {
+			const visage::Bounds x = locationRemoveBounds(i);
+			canvas.setColor(kMuted);
+			canvas.text("\xc3\x97", font(16.0f), visage::Font::kCenter, x.x(), x.y(), x.width(), x.height());
+		}
+	}
+	if (shown < rows.size()) {
+		canvas.setColor(kDisabled);
+		canvas.text("... and " + std::to_string(rows.size() - shown) + " more", small, visage::Font::kLeft, c.x(), locationRowBounds(shown).y(), c.width(), 14.0f);
+	}
+	const auto button = [&](visage::Bounds b, const char* label) {
+		canvas.setColor(kLine);
+		canvas.fill(b.x(), b.y(), b.width(), b.height());
+		canvas.setColor(kSurfaceRaised);
+		canvas.fill(b.x() + 1.0f, b.y() + 1.0f, b.width() - 2.0f, b.height() - 2.0f);
+		canvas.setColor(kInk);
+		canvas.text(label, face, visage::Font::kCenter, b.x(), b.y(), b.width(), b.height());
+	};
+	button(locationAddBounds(), FileDialog::available() ? "ADD FOLDER..." : "NO CHOOSER");
+	button(locationRescanBounds(), "RESCAN");
+	button(locationBackBounds(), "BACK");
+}
+
 void SettingsScreen::draw(visage::Canvas& canvas) {
 	// THE SCRIM: the editor stays visible behind, dimmed, so a hue being dragged is seen in place.
 	canvas.setColor(withAlpha(kVoid, 0.55f));
@@ -652,6 +865,10 @@ void SettingsScreen::draw(visage::Canvas& canvas) {
 	            close.height());
 	canvas.setColor(kLine);
 	canvas.fill(panel.x() + 1.0f, panel.y() + kHeadHeight, panel.width() - 2.0f, 1.0f);
+	if (page_ == Page::Locations) {
+		drawLocations(canvas);
+		return;
+	}
 	// The rule between the two parts.
 	const float split = panel.x() + panel.width() * kSettingsShare;
 	canvas.fill(split, panel.y() + kHeadHeight + kPad, 1.0f, panel.height() - kHeadHeight - 2.0f * kPad);

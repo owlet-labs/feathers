@@ -365,19 +365,77 @@ void PluginDirectory::saveBlocklist() const {
 	}
 }
 
+std::vector<fs::path> PluginDirectory::rootsLocked() const {
+	std::vector<fs::path> roots = paths_.searchPaths;
+	for (const fs::path& user : userFolders_) {
+		if (std::find(roots.begin(), roots.end(), user) == roots.end()) {
+			roots.push_back(user);
+		}
+	}
+	return roots;
+}
+
 size_t PluginDirectory::rootIndexOf(const std::string& path) const {
-	for (size_t i = 0; i < paths_.searchPaths.size(); ++i) {
-		const std::string root = paths_.searchPaths[i].string();
-		if (!root.empty() && path.compare(0, root.size(), root) == 0) {
+	const std::vector<fs::path> roots = rootsLocked();
+	for (size_t i = 0; i < roots.size(); ++i) {
+		const std::string root = roots[i].string();
+		// UNDER THE FOLDER, not merely sharing its first letters ("/plugins" is not "/plugins-old/x.clap").
+		if (!root.empty() && path.size() > root.size() && path.compare(0, root.size(), root) == 0
+		    && (path[root.size()] == '/' || path[root.size()] == '\\' || root.back() == '/' || root.back() == '\\')) {
 			return i;
 		}
 	}
-	return paths_.searchPaths.size();
+	return roots.size();
+}
+
+void PluginDirectory::setUserFolders(std::vector<fs::path> folders) {
+	std::lock_guard lock(mutex_);
+	userFolders_.clear();
+	for (fs::path& f : folders) {
+		if (!f.empty() && std::find(userFolders_.begin(), userFolders_.end(), f) == userFolders_.end()) {
+			userFolders_.push_back(std::move(f));
+		}
+	}
+}
+
+std::vector<fs::path> PluginDirectory::userFolders() const {
+	std::lock_guard lock(mutex_);
+	return userFolders_;
+}
+
+std::vector<PluginDirectory::FolderInfo> PluginDirectory::folders() const {
+	std::lock_guard lock(mutex_);
+	std::vector<FolderInfo> out;
+	const std::vector<fs::path> roots = rootsLocked();
+	for (size_t i = 0; i < roots.size(); ++i) {
+		FolderInfo info;
+		info.path = roots[i];
+		info.user = i >= paths_.searchPaths.size();
+		std::error_code ec;
+		info.exists = fs::is_directory(roots[i], ec);
+		if (info.exists) {
+			fs::directory_iterator it(roots[i], ec);
+			info.readable = !ec;
+		}
+		for (const FileEntry& e : files_) {
+			if (rootIndexOf(e.path) == i) {
+				++info.files;
+				info.plugins += e.plugins.size();
+			}
+		}
+		out.push_back(std::move(info));
+	}
+	return out;
 }
 
 void PluginDirectory::scan(bool force) {
 	std::vector<fs::path> files;
-	for (const fs::path& root : paths_.searchPaths) {
+	std::vector<fs::path> roots;
+	{
+		std::lock_guard lock(mutex_);
+		roots = rootsLocked();
+	}
+	for (const fs::path& root : roots) {
 		collect(root, &files);
 	}
 	std::vector<FileEntry> next;
@@ -490,7 +548,11 @@ bool PluginDirectory::unblock(const std::string& path) {
 std::vector<PluginInfo> PluginDirectory::everything() const {
 	std::lock_guard lock(mutex_);
 	std::vector<PluginInfo> all;
+	const size_t none = rootsLocked().size();
 	for (const FileEntry& e : files_) {
+		if (rootIndexOf(e.path) == none) {
+			continue; // a folder taken away offers nothing, rescanned or not
+		}
 		all.insert(all.end(), e.plugins.begin(), e.plugins.end());
 	}
 	return all;
@@ -499,7 +561,11 @@ std::vector<PluginInfo> PluginDirectory::everything() const {
 std::vector<std::string> PluginDirectory::filesOffering(const std::string& id) const {
 	std::lock_guard lock(mutex_);
 	std::vector<std::pair<size_t, std::string>> order;
+	const size_t none = rootsLocked().size();
 	for (const FileEntry& e : files_) {
+		if (rootIndexOf(e.path) == none) {
+			continue; // loading is only from the folders listed now
+		}
 		for (const PluginInfo& p : e.plugins) {
 			if (p.id == id && p.supported) {
 				order.emplace_back(rootIndexOf(e.path), e.path);

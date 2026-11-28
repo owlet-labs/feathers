@@ -51,6 +51,50 @@
 
 namespace feathers::ui {
 
+/// THE "Third Party" SECTION AS A MENU MODEL, rows carrying the ids `pluginPickOfId` reads (`pluginRowBase(offeredDevices) + index into offer.plugins`). Null when there is nothing to
+/// show (no plugin and nothing blocked): a menu with no scan to report has no section. The caller adds the returned menu as a submenu.
+[[nodiscard]] inline visage::PopupMenu thirdPartySection(size_t offeredDevices, const PluginOffer& offer) {
+	visage::PopupMenu section(kThirdPartyHeading);
+	const int base = static_cast<int>(pluginRowBase(offeredDevices));
+	const std::vector<VendorGroup> groups = groupByVendor(offer.plugins);
+	if (thirdPartyIsFlat(offer.plugins)) {
+		for (const VendorGroup& g : groups) {
+			for (const size_t i : g.members) {
+				section.addOption(base + static_cast<int>(i), pluginRowLabel(offer.plugins[i]));
+			}
+		}
+	}
+	else {
+		for (const VendorGroup& g : groups) {
+			visage::PopupMenu sub(g.vendor);
+			for (const size_t i : g.members) {
+				sub.addOption(base + static_cast<int>(i), offer.plugins[i].name);
+			}
+			section.addSubMenu(std::move(sub));
+		}
+	}
+	if (!offer.plugins.empty()) {
+		section.addBreak();
+	}
+	section.addOption(base + static_cast<int>(offer.plugins.size()), "Rescan plugins");
+	for (size_t j = 0; j < offer.blocked.size(); ++j) {
+		const hosting::BlockedFile& b = offer.blocked[j];
+		section.addOption(base + static_cast<int>(offer.plugins.size() + 1 + j),
+		                  "Retry " + std::filesystem::path(b.path).filename().string() + " (blocked: " + b.reason + ")");
+	}
+	return section;
+}
+
+/// WHAT A RESCAN OR A RETRY DOES, on the process's directory and off the UI thread.
+inline void applyPluginAction(const PluginPick& pick) {
+	if (pick.kind == PluginPick::Kind::Retry) {
+		(void)hosting::pluginDirectory().unblock(pick.path);
+	}
+	if (pick.kind == PluginPick::Kind::Retry || pick.kind == PluginPick::Kind::Rescan) {
+		hosting::pluginDirectory().rescan();
+	}
+}
+
 /// THE CATEGORY ORDER IS FIXED: no call site promotes a category, so a heading sits in the same place relative to the others wherever the
 /// menu is opened (a category the site does not offer is absent, never a reason to move another).
 template <typename Enabled>
@@ -70,26 +114,12 @@ void addCategorisedDevices(visage::PopupMenu& menu, const std::vector<const devi
 			}
 		}
 	};
-	// THE SCANNED PLUGINS (`plugin_offer.h`), a submenu of their own after the categories, only when the site offers them and a scan found something or blocked something.
+	// THE SCANNED PLUGINS (`plugin_offer.h`): a "Third Party" section of their own after our categories, only when the site offers them and a scan found or blocked something.
 	const auto pluginsMenu = [&]() {
 		if (plugins == nullptr || plugins->empty()) {
 			return;
 		}
-		visage::PopupMenu sub("Plugins");
-		const int base = static_cast<int>(pluginRowBase(offered.size()));
-		for (size_t k = 0; k < plugins->plugins.size(); ++k) {
-			sub.addOption(base + static_cast<int>(k), pluginRowLabel(plugins->plugins[k]));
-		}
-		if (!plugins->plugins.empty()) {
-			sub.addBreak();
-		}
-		sub.addOption(base + static_cast<int>(plugins->plugins.size()), "Rescan plugins");
-		for (size_t j = 0; j < plugins->blocked.size(); ++j) {
-			const hosting::BlockedFile& b = plugins->blocked[j];
-			sub.addOption(base + static_cast<int>(plugins->plugins.size() + 1 + j),
-			              "Retry " + std::filesystem::path(b.path).filename().string() + " (blocked: " + b.reason + ")");
-		}
-		menu.addSubMenu(std::move(sub));
+		menu.addSubMenu(thirdPartySection(offered.size(), *plugins));
 	};
 	if (groups.size() == 1) {
 		for (const size_t i : groups.front().members) {

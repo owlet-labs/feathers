@@ -21,11 +21,17 @@
 #include "hosting/plugin_directory.h"
 #include "plugin/ui/device_shortcuts.h"
 
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
-// **THE SCANNED PLUGINS, AS AN ADD MENU OFFERS THEM** — a "Plugins" submenu after the categories: each audio-effect plugin a scan found by name and vendor (adding one
-// creates a `plugin` device whose body names that plugin's id), then "Rescan plugins", then a "Retry" row for each file the scan has blocklisted. With nothing found and
+// **THE SCANNED PLUGINS, AS AN ADD MENU OFFERS THEM** — a "Third Party" section after our own categories, apart from our devices: one submenu per CREATOR (the descriptor's vendor
+// string, trimmed; none is "Unknown"), plugins by name within it, both sorted without regard to case; a section whose plugins all share one vendor and number no more than
+// `kThirdPartyFlatMax` is a flat list instead. Adding one creates a `plugin` device whose body names that plugin's id. The section's foot is "Rescan plugins", then a "Retry" row
+// for each file the scan has blocklisted. With nothing found and
 // nothing blocklisted there is no submenu at all (nothing is offered that does nothing), and with the `hostPlugins` preference off there is never one.
 //
 // A ROW'S ID follows the devices' and the shortcuts' (`device_menu.h`): `offered + shortcuts + k`. Instruments and note effects are left out of the offer: the Plugin device has no
@@ -90,17 +96,62 @@ struct PluginPick {
 	return bytes;
 }
 
-/// THE ROW'S WORDS: the plugin's name and its vendor.
+/// THE ROW'S WORDS: the plugin's name (the vendor is the submenu's heading, or, in a flat list, follows in brackets).
 [[nodiscard]] inline std::string pluginRowLabel(const hosting::PluginInfo& p) { return p.vendor.empty() ? p.name : p.name + " (" + p.vendor + ")"; }
 
-/// WHAT A RESCAN OR A RETRY DOES, on the process's directory and off the UI thread.
-inline void applyPluginAction(const PluginPick& pick) {
-	if (pick.kind == PluginPick::Kind::Retry) {
-		(void)hosting::pluginDirectory().unblock(pick.path);
+/// A SECTION WITH ONE VENDOR AND NO MORE PLUGINS THAN THIS IS A FLAT LIST.
+inline constexpr size_t kThirdPartyFlatMax = 8;
+inline constexpr const char* kThirdPartyHeading = "Third Party";
+inline constexpr const char* kUnknownVendor = "Unknown";
+
+[[nodiscard]] inline std::string trimmed(const std::string& s) {
+	size_t a = 0;
+	size_t b = s.size();
+	while (a < b && std::isspace(static_cast<unsigned char>(s[a])) != 0) {
+		++a;
 	}
-	if (pick.kind == PluginPick::Kind::Retry || pick.kind == PluginPick::Kind::Rescan) {
-		hosting::pluginDirectory().rescan();
+	while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1])) != 0) {
+		--b;
 	}
+	return s.substr(a, b - a);
+}
+[[nodiscard]] inline std::string lowered(std::string s) {
+	std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	return s;
+}
+/// THE VENDOR A PLUGIN IS FILED UNDER.
+[[nodiscard]] inline std::string vendorOf(const hosting::PluginInfo& p) {
+	const std::string v = trimmed(p.vendor);
+	return v.empty() ? kUnknownVendor : v;
+}
+
+/// ONE VENDOR'S PLUGINS: indices into the offer's `plugins`, by name without regard to case.
+struct VendorGroup {
+	std::string vendor;
+	std::vector<size_t> members;
+};
+/// THE VENDORS IN ORDER (without regard to case; vendors differing only in case are one), each with its plugins in order. The ORDER of the groups and of their members is the menu's.
+[[nodiscard]] inline std::vector<VendorGroup> groupByVendor(const std::vector<hosting::PluginInfo>& plugins) {
+	std::map<std::string, VendorGroup> byKey;
+	for (size_t i = 0; i < plugins.size(); ++i) {
+		const std::string vendor = vendorOf(plugins[i]);
+		VendorGroup& g = byKey[lowered(vendor)];
+		if (g.vendor.empty()) {
+			g.vendor = vendor;
+		}
+		g.members.push_back(i);
+	}
+	std::vector<VendorGroup> out;
+	for (auto& [key, g] : byKey) {
+		std::stable_sort(g.members.begin(), g.members.end(), [&](size_t a, size_t b) { return lowered(plugins[a].name) < lowered(plugins[b].name); });
+		out.push_back(std::move(g));
+	}
+	return out;
+}
+
+/// WHETHER THE SECTION IS A FLAT LIST (see the header).
+[[nodiscard]] inline bool thirdPartyIsFlat(const std::vector<hosting::PluginInfo>& plugins) {
+	return groupByVendor(plugins).size() <= 1 && plugins.size() <= kThirdPartyFlatMax;
 }
 
 } // namespace feathers::ui

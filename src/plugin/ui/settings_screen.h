@@ -21,12 +21,16 @@
 
 #pragma once
 
+#include "plugin/ui/file_dialog.h"
+
 #include <visage/ui.h>
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <span>
 #include <string>
+#include <vector>
 
 // THE SETTINGS SCREEN (backlog LG: "settings screen and a setting in there to tweak
 // the color centers"; 2026-10-05: "we can also put an about/settings screen on a logo click").
@@ -95,7 +99,36 @@ public:
 	/// The panel's size in logical pixels; it is centred in the frame, and shrinks to the frame less a
 	/// margin when the editor is smaller than that.
 	static constexpr float kPanelWidth = 600.0f;
-	static constexpr float kPanelHeight = 440.0f;
+	static constexpr float kPanelHeight = 490.0f;
+
+	//-- PLUGIN LOCATIONS: the folders a scan looks in for plugins to host, on a page of their own opened from a row of this screen. The standard folders are listed and cannot be
+	// removed; the user's are added with the OS folder chooser and removed with a ×. The editor stores the user's list in its preferences (never in a patch or a preset), so it survives restart.
+	/// The editor's road: the user's folders changed (added or removed); store them. The directory itself is told by the screen.
+	std::function<void(const std::vector<std::filesystem::path>&)> onPluginFoldersChanged;
+	/// ONE FOLDER A SCAN LOOKS IN, as the page words it.
+	struct LocationRow {
+		std::filesystem::path path;
+		bool user = false;
+		std::string tag;    ///< "STANDARD" or "YOURS"
+		std::string status; ///< "3 plugins", "none found", "missing" or "cannot be read"
+	};
+	[[nodiscard]] static std::vector<LocationRow> locationRows();
+	[[nodiscard]] bool locationsPageShown() const noexcept { return page_ == Page::Locations; }
+	void showLocations(bool on);
+	/// ADD A FOLDER the chooser answered with (also the case's road): stored, scanned. False for a folder already listed or an empty path.
+	bool addPluginFolder(const std::filesystem::path& folder);
+	/// REMOVE THE USER'S FOLDER at `row` of `locationRows()`; false for a standard row or none.
+	bool removePluginFolder(size_t row);
+	/// ASK THE OS FOR A FOLDER (the same chooser the preset folder uses); the answer arrives through `addPluginFolder`.
+	void beginAddFolder();
+	visage::Bounds pluginLocationsButtonBounds() const;
+	visage::Bounds locationRowBounds(size_t row) const;
+	visage::Bounds locationRemoveBounds(size_t row) const;
+	visage::Bounds locationAddBounds() const;
+	visage::Bounds locationRescanBounds() const;
+	visage::Bounds locationBackBounds() const;
+	/// How many rows the page has room for before it clips.
+	[[nodiscard]] size_t locationRowCapacity() const;
 
 	//-- GEOMETRY, public so a case can click what the hand would click rather than guess.
 	visage::Bounds panelBounds() const;
@@ -159,6 +192,12 @@ private:
 
 	/// Redraws the About column's frame times twice a second while shown — started only in a diagnostic build.
 	visage::EventTimer frameTimingTimer_;
+
+	enum class Page { Main, Locations };
+	Page page_ = Page::Main;
+	FileDialog fileDialog_;
+	void drawLocations(visage::Canvas& canvas);
+	visage::Bounds locationsContent() const;
 
 	enum class Dragging { None, Chrome, Accent };
 	Dragging dragging_ = Dragging::None;

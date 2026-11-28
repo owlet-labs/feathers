@@ -3264,6 +3264,74 @@ TEST_CASE("a disabled hosted plugin passes the input dry delayed by the plugin's
 	CHECK(fresh.bridge()->fieldAt(freshId, kEnableControl) == 0.0f);
 }
 
+TEST_CASE("a .clap bundle directory is one plugin file: found by its bundle path and loaded through its executable") {
+	ScanOnly scanOnly;
+	Desk desk;
+	// A BUNDLE AS macOS BUILDS ONE: Contents/Info.plist naming the executable, Contents/MacOS/<it>. (The executable here is the probe, which this platform can load.)
+	const std::filesystem::path bundle = desk.search() / "Bundled.clap";
+	std::filesystem::create_directories(bundle / "Contents" / "MacOS");
+	std::ofstream(bundle / "Contents" / "Info.plist") << "<?xml version=\"1.0\"?><plist><dict><key>CFBundleName</key><string>x</string><key>CFBundleExecutable</key><string>RealName</string></dict></plist>";
+	const std::string exe = placeProbe(kProbePath, bundle / "Contents" / "MacOS" / "RealName");
+	CHECK(hosting::resolveModuleFile(bundle.string()) == exe);
+	CHECK(hosting::resolveModuleFile(exe) == exe); // a plain file is itself
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	REQUIRE(d.directory->offered().size() == 1);
+	CHECK(d.directory->offered()[0].path == bundle.string()); // named by the bundle, not by what is inside it
+	CHECK(d.scanner->askedAbout(bundle.string()) == 1);
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	DeviceBox device;
+	REQUIRE(device.load(bodyNaming(probe::kPluginId, "")));
+	CHECK_MESSAGE(device.status().active, device.status().error);
+	// WITHOUT THE PLIST KEY THE BUNDLE'S OWN NAME IS THE EXECUTABLE'S; with no such file there is nothing to load.
+	const std::filesystem::path plain = desk.search(1) / "Plain.clap";
+	std::filesystem::create_directories(plain / "Contents" / "MacOS");
+	CHECK(hosting::resolveModuleFile(plain.string()).empty());
+	const std::string named = placeProbe(kProbePath, plain / "Contents" / "MacOS" / "Plain");
+	CHECK(hosting::resolveModuleFile(plain.string()) == named);
+}
+
+TEST_CASE("CLAP_PATH is split on the platform's separator and its folders are searched after the standard ones") {
+#if defined(_WIN32)
+	const char sep = ';';
+#else
+	const char sep = ':';
+#endif
+	const char* before = std::getenv("CLAP_PATH");
+	const std::string saved = before != nullptr ? before : "";
+	const std::string extra = std::string("/one/clap") + sep + "/two/clap" + sep + sep; // an empty entry is ignored
+	::setenv("CLAP_PATH", extra.c_str(), 1);
+	const std::vector<std::filesystem::path> paths = hosting::clapSearchPaths();
+	if (before != nullptr) {
+		::setenv("CLAP_PATH", saved.c_str(), 1);
+	}
+	else {
+		::unsetenv("CLAP_PATH");
+	}
+	REQUIRE(paths.size() >= 2);
+	CHECK(paths[paths.size() - 2] == std::filesystem::path("/one/clap"));
+	CHECK(paths.back() == std::filesystem::path("/two/clap"));
+	// THE STANDARD FOLDERS PER OS come first: Linux ~/.clap and /usr/lib/clap, macOS /Library/Audio/Plug-Ins/CLAP and the user's, Windows %COMMONPROGRAMFILES%\CLAP and %LOCALAPPDATA%\Programs\Common\CLAP.
+	CHECK(paths.size() > 2);
+}
+
+TEST_CASE("a sentinel left by a scan that died blocklists its file at the next start, on every platform") {
+	// THE CRASH SENTINEL NEEDS NO fork AND NO SIGNAL: it is a file written before a plugin file is opened. A process that died leaves it; this writes what such a process leaves.
+	Desk desk;
+	const std::string crashed = placeProbe(kProbePath, desk.search() / "crashed.clap");
+	const int64_t mtime = static_cast<int64_t>(std::filesystem::last_write_time(crashed).time_since_epoch().count());
+	const hosting::DirectoryPaths paths = desk.paths({ desk.search() });
+	std::filesystem::create_directories(paths.sentinelFile.parent_path());
+	std::ofstream(paths.sentinelFile) << crashed << '\t' << mtime << '\n';
+	Directory d(desk, { desk.search() });
+	REQUIRE(d.directory->blocked().size() == 1);
+	CHECK(d.directory->blocked()[0].path == crashed);
+	CHECK(d.directory->blocked()[0].reason.find("crashed") != std::string::npos);
+	CHECK_FALSE(std::filesystem::exists(paths.sentinelFile));
+	d.directory->scan();
+	CHECK(d.scanner->askedAbout(crashed) == 0); // never opened again until it changes
+}
+
 TEST_CASE("a clean scan leaves no sentinel behind, so the next start blocklists nothing and still lists the plugin") {
 	Desk desk;
 	const std::filesystem::path dir = desk.search();

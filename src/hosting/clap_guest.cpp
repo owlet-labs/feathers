@@ -227,9 +227,12 @@ struct ClapHostExtensions {
 		if (std::strcmp(id, CLAP_EXT_TIMER_SUPPORT) == 0 && guestOf(h)->roads_.registerTimer != nullptr) {
 			return &kTimer;
 		}
+		// posix-fd-support IS NOT OFFERED ON WINDOWS (CLAP defines it for POSIX hosts; a Windows plugin has no descriptor to give): nothing there ever registers one.
+#if !defined(_WIN32)
 		if (std::strcmp(id, CLAP_EXT_POSIX_FD_SUPPORT) == 0 && guestOf(h)->roads_.registerFd != nullptr) {
 			return &kFd;
 		}
+#endif
 		return nullptr;
 	}
 	// request_callback / request_restart: recorded, then passed to the device's roads (thread-safe, from any thread). The callback is run, once, by `onMainThread`.
@@ -814,9 +817,14 @@ bool ClapGuest::guiOpen(uint64_t parent, double scale, uint32_t* width, uint32_t
 		return false;
 	}
 	guiOpen_ = true;
+	// SCALE: Windows and Linux editors are sized in physical pixels and told the scale; a macOS editor is sized in logical points and the system scales it, so CLAP's `set_scale` is not called there.
+#if !defined(__APPLE__)
 	if (gui->set_scale != nullptr) {
 		(void)gui->set_scale(plugin_, scale); // a plugin that ignores it sizes itself
 	}
+#else
+	(void)scale;
+#endif
 	uint32_t w = 0;
 	uint32_t h = 0;
 	if (gui->get_size == nullptr || !gui->get_size(plugin_, &w, &h) || w == 0 || h == 0) {
@@ -842,9 +850,13 @@ bool ClapGuest::guiOpenFloating(uint64_t transientFor, double scale) {
 		return false;
 	}
 	guiOpen_ = true;
+#if !defined(__APPLE__)
 	if (gui->set_scale != nullptr) {
 		(void)gui->set_scale(plugin_, scale);
 	}
+#else
+	(void)scale;
+#endif
 	if (transientFor != 0 && gui->set_transient != nullptr) {
 		const clap_window win = windowOf(transientFor);
 		(void)gui->set_transient(plugin_, &win);

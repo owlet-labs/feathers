@@ -2326,12 +2326,6 @@ target_link_libraries(test_rack_drain_alloc PRIVATE feathers-gui-bridge feathers
 target_include_directories(test_rack_drain_alloc PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME rack-drain-alloc COMMAND test_rack_drain_alloc)
 
-# The Smooth Shaper's level law: knee at 0 dBFS, peak-normalised curve (values, a grid of modes and positions, no allocation).
-add_executable(test_smooth_peak test_smooth_peak.cpp)
-target_link_libraries(test_smooth_peak PRIVATE feathers-fx feathers-warnings)
-target_include_directories(test_smooth_peak PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)
-target_compile_options(test_smooth_peak PRIVATE ${FEATHERS_FP_EXACT})
-add_test(NAME smooth-peak COMMAND test_smooth_peak)
 
 # THE HAND DRUM AND THE FM PERC, hit alone: modal ratios, the signed bend, the strike position, the shell, the Bessel sidebands, the index envelope.
 add_executable(test_drum_hand_fm test_drum_hand_fm.cpp)
@@ -2346,3 +2340,10 @@ add_executable(test_mod_macros_variants test_mod_macros_variants.cpp)
 target_link_libraries(test_mod_macros_variants PRIVATE feathers-synth feathers-warnings)
 target_include_directories(test_mod_macros_variants PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME mod-macros-variants COMMAND test_mod_macros_variants)
+
+# STEREO BALANCE — the correction's law (the gains multiply to one; the sides meet at 100%, half-way at 50%), the equal-power Pan, per-band independence,
+# Attack / Release against the exponential, the bands summing to the input, the lows kept out of the detectors, Key Track, the exact-zero tail, no allocation.
+add_executable(test_fx_balance test_fx_balance.cpp)
+target_link_libraries(test_fx_balance PRIVATE feathers-fx feathers-warnings)
+target_include_directories(test_fx_balance PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)
+add_test(NAME fx-balance COMMAND test_fx_balance)

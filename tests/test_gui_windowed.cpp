@@ -6069,6 +6069,7 @@ TEST_CASE("list fader: in a real window a row's slim fader is dragged vertically
 }
 
 #endif // defined(__linux__)
+#if defined(__linux__) // the alt-pause case below and its helpers: ReopenRig and keyFromFocusUp (above) exist only on Linux
 
 namespace {
 int windowedAltHeld() { return visage::kModifierAlt; }
@@ -6559,3 +6560,5 @@ TEST_CASE("a Chain window's modulator lane, with real presses: + Modulator, pick
 	rig.f.bridge.fxBodies().detach(id, body);
 	(void)rig.f.bridge.removeFxDevice(slot);
 }
+
+#endif // defined(__linux__): ReopenRig and keyFromFocusUp are Linux-only

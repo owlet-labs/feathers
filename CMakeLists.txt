@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(feathers VERSION 0.2.1 LANGUAGES C CXX)
+project(feathers VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -717,6 +717,9 @@ add_library(feathers-ui STATIC
 	src/plugin/ui/phaser_card.cpp
 	src/plugin/ui/phaser_plot.cpp
 	src/plugin/ui/phaser_expanded.cpp
+	src/plugin/ui/balance_card.cpp
+	src/plugin/ui/balance_expanded.cpp
+	src/plugin/ui/balance_view.cpp
 	src/plugin/ui/clip_card.cpp
 	src/plugin/ui/noise_card.cpp
 	src/plugin/ui/noise_plot.cpp

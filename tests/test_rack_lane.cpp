@@ -1971,3 +1971,168 @@ TEST_CASE("chain lane voices: a host engine's voice notes reach the Chain's lane
 	CHECK(cells[0] == stolen);
 	CHECK(cells[1] > kept);
 }
+
+//------------------------------------------------------------------------------------------------//
+// STAGE B: THE MACROS ARE A MACROS 8 IN THE LANE                                                    //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+/// A RACK BODY AS IT WAS BEFORE THE LANE EXISTED (version 3: no lane document), made from today's bytes by taking the version and the document out.
+std::vector<uint8_t> asVersion3(std::vector<uint8_t> body) {
+	body[4] = static_cast<uint8_t>(pr::kBodyVersion);
+	body.erase(body.begin() + 10, body.begin() + 14);
+	return body;
+}
+
+DeviceInstanceId firstLaneDevice(rack::RackBridge& lane) { return lane.deviceAtPosition(0); }
+
+bool isBoundMacros8(rack::RackBridge& lane, DeviceInstanceId id) {
+	const device::Descriptor* d = lane.descriptorOf(id);
+	return d != nullptr && device::sameTag(d->traits.tag, mod::macros8::kTraits.tag) && lane.fieldAt(id, mod::macros8::kBoundField) >= 0.5f;
+}
+
+} // namespace
+
+TEST_CASE("macros in the lane, Rack: an old body's macro value, polarity and one route's depth land on the bound Macros 8 and the rack renders what it rendered") {
+	// THE OLD SHAPE, built the way the old build wrote it: macro 1 held at 0.6, bipolar, one route from it into a gain at depth 0.25.
+	Rig old;
+	const DeviceInstanceId gain = old.seatChain(kGain, 2.0f);
+	old.chain().setMacroBipolar(0, true);
+	old.chain().setRouteAmount(backplane::Source::core(0), backplane::Destination::control(gain, 0), 0.25f);
+	const std::vector<uint8_t> v3 = asVersion3(old.save());
+	// WHAT THE OLD BUILD RENDERED, restated from the rule (resolved = base + depth · source · span; a bipolar macro's source is 2v − 1): 2 + 0.25 · 0.2 · 8.
+	const float expected = 2.0f + 0.25f * (2.0f * 0.6f - 1.0f) * spanOf(kGain, 0);
+
+	Rig now;
+	REQUIRE(now.load(v3));
+	REQUIRE(now.lane().chainLength() == 1);
+	const DeviceInstanceId macros = firstLaneDevice(now.lane());
+	REQUIRE(isBoundMacros8(now.lane(), macros));
+	// THE POLARITY CAME OVER, and the old route is gone and the same route stands from M1 — depth by value.
+	CHECK(now.lane().fieldAt(macros, mod::macros::bipolarField(mod::macros8::kMacroCount, 0)) == 1.0f);
+	CHECK(now.chain().routeAmount(backplane::Source::core(0), backplane::Destination::control(gain, 0)) == 0.0f);
+	CHECK(now.chain().routeAmount(backplane::Source::laneOutput(macros, 0), backplane::Destination::control(gain, 0)) == doctest::Approx(0.25f));
+	// THE MACRO'S VALUE IS THE HOST'S PARAMETER (ids 0..7), so the rack is told it as the host tells it: 0.6.
+	now.set(pr::Param::Macro1, 0.6f);
+	now.settle(12);
+	(void)now.runConstant(1.0f);
+	CHECK(now.chainValue(gain) == doctest::Approx(expected).epsilon(1e-5)); // within 1e-5 of what the old build rendered
+	CHECK(now.runConstant(1.0f).back() == doctest::Approx(expected).epsilon(1e-5));
+}
+
+TEST_CASE("macros in the lane, Rack: ids 0-7 drive the bound Macros 8's outputs, one store; a second Macros 8 a hand adds is an ordinary device") {
+	Rig rig(false, true);
+	const DeviceInstanceId gain = rig.seatChain(kGain, 1.0f);
+	REQUIRE(rig.lane().chainLength() == 1);
+	const DeviceInstanceId macros = firstLaneDevice(rig.lane());
+	REQUIRE(isBoundMacros8(rig.lane(), macros));
+	rig.chain().setRouteAmount(backplane::Source::laneOutput(macros, 2), backplane::Destination::control(gain, 0), 0.5f);
+	for (size_t n = 0; n < mod::macros8::kMacroCount; ++n) {
+		rig.set(static_cast<pr::Param>(static_cast<size_t>(pr::Param::Macro1) + n), 0.1f * static_cast<float>(n + 1));
+	}
+	rig.settle(12);
+	(void)rig.runConstant(1.0f);
+	// EVERY OUTPUT IS ITS PARAMETER'S VALUE (ids 0..7), by value — the knobs are the parameters.
+	for (size_t n = 0; n < mod::macros8::kMacroCount; ++n) {
+		const float* cell = rig.rack().lane()->engine().sourceCell(backplane::Source::output(macros, n));
+		REQUIRE(cell != nullptr);
+		CHECK(*cell == doctest::Approx(0.1f * static_cast<float>(n + 1)).epsilon(1e-6));
+	}
+	// AND A ROUTE FROM M3 MOVES A CHAIN CONTROL WITH IT: 1 + 0.5 · 0.3 · 8.
+	CHECK(rig.chainValue(gain) == doctest::Approx(1.0f + 0.5f * 0.3f * spanOf(kGain, 0)).epsilon(1e-5));
+	// A SECOND MACROS 8, added by hand, is bound to nothing: it keeps its own row whatever the parameters say.
+	const DeviceInstanceId second = rig.lane().addDevice(mod::macros8::kTraits.tag);
+	REQUIRE(second != kNoInstance);
+	rig.lane().setField(second, 0, 0.25f);
+	rig.settle(12);
+	CHECK(rig.lane().fieldAt(second, mod::macros8::kBoundField) == 0.0f);
+	const float* own = rig.rack().lane()->engine().sourceCell(backplane::Source::output(second, 0));
+	REQUIRE(own != nullptr);
+	CHECK(*own == doctest::Approx(0.25f).epsilon(1e-6));
+}
+
+TEST_CASE("macros in the lane, Rack: a deleted Macros 8 stays deleted through save and load, the parameters keep their values and move nothing, and a re-added one is not bound") {
+	Rig rig(false, true);
+	const DeviceInstanceId gain = rig.seatChain(kGain, 1.0f);
+	const DeviceInstanceId macros = firstLaneDevice(rig.lane());
+	rig.chain().setRouteAmount(backplane::Source::laneOutput(macros, 0), backplane::Destination::control(gain, 0), 0.5f);
+	rig.lane().removeDevice(macros);
+	rig.set(pr::Param::Macro1, 0.9f);
+	rig.settle(12);
+	(void)rig.runConstant(1.0f);
+	// THE PARAMETER KEEPS ITS VALUE (it is the host's, in the fields) AND NOTHING AUDIBLE MOVES: the route from the deleted device is gone with it.
+	CHECK(rig.fields[static_cast<size_t>(pr::Param::Macro1)] == 0.9f);
+	CHECK(rig.lane().chainLength() == 0);
+	CHECK(rig.chainValue(gain) == doctest::Approx(1.0f).epsilon(1e-6));
+	// SAVED AND LOADED, THE LANE STAYS EMPTY: a version-5 body with no lane document is a deleted Macros 8, not an old rack.
+	const std::vector<uint8_t> saved = rig.save();
+	CHECK(laneBytesOf(saved) == 0);
+	Rig back(false, true);
+	REQUIRE(back.load(saved));
+	CHECK(back.lane().chainLength() == 0);
+	// A MACROS 8 PUT BACK FROM THE MENU is an ordinary one (bound off): it does not take the parameters up again. Decision: no rebinding.
+	const DeviceInstanceId again = back.lane().addDevice(mod::macros8::kTraits.tag);
+	REQUIRE(again != kNoInstance);
+	CHECK(back.lane().fieldAt(again, mod::macros8::kBoundField) == 0.0f);
+}
+
+TEST_CASE("macros in the lane, Rack: the bound Macros 8 saves and loads with its flag, and a body round-trips equal") {
+	Rig a(false, true);
+	(void)a.seatChain(kGain, 2.0f);
+	const DeviceInstanceId macros = firstLaneDevice(a.lane());
+	a.lane().setField(macros, mod::macros::bipolarField(mod::macros8::kMacroCount, 3), 1.0f);
+	const std::vector<uint8_t> saved = a.save();
+	CHECK(laneBytesOf(saved) > 0);
+	Rig b;
+	REQUIRE(b.load(saved));
+	REQUIRE(b.lane().chainLength() == 1);
+	const DeviceInstanceId loaded = firstLaneDevice(b.lane());
+	CHECK(loaded == macros);
+	CHECK(isBoundMacros8(b.lane(), loaded));
+	CHECK(b.lane().fieldAt(loaded, mod::macros::bipolarField(mod::macros8::kMacroCount, 3)) == 1.0f);
+	CHECK(b.save() == saved);
+}
+
+TEST_CASE("macros in the lane, Chain: a fresh Chain holds exactly one bound Macros 8; an old document's polarity and route are migrated, and ids 0-7 drive its outputs") {
+	// A FRESH CHAIN, preload kept: the ChainRig above empties the lane, so this builds the device itself.
+	const device::AudioOps& ops = rack::kDeviceAudioOps;
+	void* mem = ::operator new(ops.stateBytes, std::align_val_t { ops.stateAlign });
+	ops.construct(mem);
+	rack::kDeviceContainerOps.adopt(mem, kProbes);
+	ops.prepare(mem, kRate, 4096);
+	rack::InnerChain* lane = rack::chainLaneOf(mem);
+	REQUIRE(lane != nullptr);
+	REQUIRE(lane->bridge()->chainLength() == 1);
+	CHECK(isBoundMacros8(*lane->bridge(), firstLaneDevice(*lane->bridge())));
+	ops.destruct(mem);
+	::operator delete(mem, std::align_val_t { ops.stateAlign });
+
+	// AN OLD DOCUMENT: macro 1 bipolar and a route from it, no `macrosInLane` member.
+	ChainRig old;
+	const DeviceInstanceId gain = old.chain().addDevice(kGain.traits.tag);
+	old.chain().setField(gain, 0, 2.0f);
+	old.chain().setMacroBipolar(0, true);
+	old.chain().setRouteAmount(backplane::Source::core(0), backplane::Destination::control(gain, 0), 0.25f);
+	std::vector<uint8_t> doc = old.save();
+	std::string text(doc.begin(), doc.end());
+	const size_t at = text.find("\"macrosInLane\"");
+	REQUIRE(at != std::string::npos);
+	text.erase(text.rfind(',', at), text.find("true", at) + 4 - text.rfind(',', at)); // the member out: the document as the old build wrote it
+	doc.assign(text.begin(), text.end());
+
+	ChainRig now;
+	REQUIRE(now.load(doc));
+	REQUIRE(now.lane().chainLength() == 1);
+	const DeviceInstanceId macros = firstLaneDevice(now.lane());
+	REQUIRE(isBoundMacros8(now.lane(), macros));
+	CHECK(now.lane().fieldAt(macros, mod::macros::bipolarField(mod::macros8::kMacroCount, 0)) == 1.0f);
+	CHECK(now.chain().routeAmount(backplane::Source::core(0), backplane::Destination::control(gain, 0)) == 0.0f);
+	CHECK(now.chain().routeAmount(backplane::Source::laneOutput(macros, 0), backplane::Destination::control(gain, 0)) == doctest::Approx(0.25f));
+	now.fields[static_cast<size_t>(composite::Param::Macro1)] = 0.6f;
+	now.settle(12);
+	(void)now.runConstant(1.0f);
+	CHECK(now.runConstant(1.0f).back() == doctest::Approx(2.0f + 0.25f * (2.0f * 0.6f - 1.0f) * spanOf(kGain, 0)).epsilon(1e-5));
+	// SAVED AGAIN, IT CARRIES THE MEMBER, so it is not migrated twice.
+	CHECK(hasText(now.save(), "macrosInLane"));
+}

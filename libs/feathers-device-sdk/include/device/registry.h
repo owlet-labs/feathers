@@ -1286,6 +1286,12 @@ struct ContainerOps {
 	/// DAW automating the slot: the slot owner's visit puts its value in the record), since every hand edit mirrors at
 	/// once — so the body takes it, and the knob, the save and the next mirror follow. Returns whether anything moved.
 	bool (*adoptOwnFields)(void* storage, const float* fields, size_t present) = nullptr;
+	/// **WHICH NOTE EACH OF THE HOST'S VOICES HOLDS, TOLD TO THE CONTAINER** (`RackEngine::setVoiceNote`): the container's own
+	/// modulators (a Chain's lane) publish a per-voice output by the note a voice plays, and only the host knows its voices. `state`
+	/// is 0 for a voice holding no note (`noteId`, `channel` and `key` mean nothing), 1 for a voice holding one, 2 for a voice
+	/// that holds one but has been stolen and is fading: its per-voice values stop being written, so the fade runs down from where
+	/// the voice stood. AUDIO THREAD, before the host's modulator tick; allocates nothing; null for a container with no use for it.
+	void (*voiceNote)(void* storage, size_t voice, int32_t noteId, int16_t channel, int16_t key, int state) = nullptr;
 };
 
 //------------------------------------------------------------------------------------//

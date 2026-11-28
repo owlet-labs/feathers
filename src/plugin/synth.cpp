@@ -2168,6 +2168,9 @@ bool Synth::tickEnvelopes() {
 		}
 		else {
 			lane_.setVoiceNote(static_cast<size_t>(v.slot), laneNoteIdOf(v), v.channel, v.key);
+			if (v.stage == Voice::Stage::Stealing) {
+				lane_.freezeVoice(static_cast<size_t>(v.slot)); // the Synth stops writing a stolen voice's per-voice values; so do the containers' lanes
+			}
 		}
 	}
 	lane_.tickModulators(context, static_cast<int>(PuckMotion::kTickSamples));

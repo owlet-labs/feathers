@@ -352,7 +352,12 @@ const float* laneWindow(const void* host, backplane::Source src) {
 const float* laneRun(const void* host, backplane::Source src) {
 	const State& s = *static_cast<const State*>(host);
 	if (src.isLane() && !src.isOuter()) {
-		return nullptr; // the lane is mono: one value per block
+		// THE LANE'S PER-VOICE RUN: a Poly modulator of the lane publishes one value per voice, by the note the voice holds (`voiceNote`,
+		// `RackEngine::writePerVoiceOutputs`). Null for an output with one value, and for a lane with no voices (a Chain where none arrive): the
+		// collapsed cell then stands, as it always did.
+		return s.laneRunning != nullptr
+		           ? s.laneRunning->engine().sourcePerVoiceRun(backplane::Source::output(src.device, src.laneOutputIndex()))
+		           : nullptr;
 	}
 	return s.outer.perVoice != nullptr ? s.outer.perVoice(s.outer.host, src) : nullptr;
 }
@@ -417,6 +422,9 @@ void tickLane(State& s, int frames) noexcept {
 		return;
 	}
 	s.laneRunning->tickModulatorsOnly(frames);
+	if (frames > 0) {
+		s.laneRunning->engine().writePerVoiceOutputs(); // after the tick, as the Synth writes its strip's: nothing at all without voices
+	}
 	const uint64_t stamp = s.laneRunning->bridge() != nullptr ? s.laneRunning->bridge()->structureStamp() : 0;
 	if (stamp != s.laneStamp) {
 		s.laneStamp = stamp;
@@ -600,7 +608,31 @@ void setVoices(void* storage, size_t voices) {
 	// THE HOST'S VOICES ARE THIS RACK'S VOICES: an inner device that declares Poly gets one instance per
 	// outer voice, and a per-voice outer source's run is indexed by the same voice. Message thread, at
 	// provision, before anything inside is provisioned.
-	stateOf(storage).engine.setVoices(voices);
+	State& s = stateOf(storage);
+	s.engine.setVoices(voices);
+	if (s.lane != nullptr) {
+		s.lane->setVoices(voices); // the lane's modulators run per voice where the chain's devices do
+	}
+}
+
+void voiceNote(void* storage, size_t voice, int32_t noteId, int16_t channel, int16_t key, int state) {
+	// THE HOST'S VOICE NOTES, handed to the chain's engine (for the containers it seats) and to its lane's: a Poly modulator in the lane
+	// answers per voice by the note the voice holds. AUDIO THREAD; nothing here allocates.
+	State& s = stateOf(storage);
+	const auto apply = [&](RackEngine& engine) {
+		if (state == 0) {
+			engine.clearVoiceNote(voice);
+			return;
+		}
+		engine.setVoiceNote(voice, noteId, channel, key);
+		if (state == 2) {
+			engine.freezeVoice(voice);
+		}
+	};
+	apply(s.engine);
+	if (s.laneRunning != nullptr) {
+		apply(s.laneRunning->engine());
+	}
 }
 
 /// End the inner block in flight, if one is.
@@ -885,7 +917,7 @@ InnerChain* ensureLane(State& s) {
 		return nullptr;
 	}
 	auto lane = std::make_unique<InnerChain>(kRackAxes, &s.bridge->fragmentIds()); // the chain's own counter: a lane device's id is never one of the chain's
-	lane->setVoices(0);
+	lane->setVoices(s.engine.voiceCount()); // the chain's voices are the lane's: a Poly modulator in it runs per voice (0: mono, as ever)
 	lane->setIsLane(true);
 	lane->setOuterGate(laneBaseGate(s));
 	lane->adopt(s.engine.catalogue());
@@ -1173,6 +1205,7 @@ const device::ContainerOps kDeviceContainerOps {
 		const auto& used = *static_cast<const std::vector<bool>*>(usedRows);
 		return stateOf(storage).exports.sweep([&](size_t r) { return r < used.size() && used[r]; }, published, drained);
 	},
+	.voiceNote = &voiceNote,
 };
 
 RackEngine& engineForTest(void* storage) { return stateOf(storage).engine; }

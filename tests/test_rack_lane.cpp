@@ -25,6 +25,7 @@
 #include "plugin/device_registry.h"
 #include "fx/filter/filter_types.h"
 #include "mod/arp/arp_types.h"
+#include "mod/dahdsr/dahdsr_types.h"
 #include "mod/arp/pattern_types.h"
 #include "mod/lfo/lfo_types.h"
 #include "mod/samplehold/samplehold_types.h"
@@ -225,8 +226,32 @@ const device::Descriptor kPulse {
 	.notes = &kPulseOps,
 };
 
+/// A POLY DEVICE WITH A MODULATABLE GAIN — control 0 is its Poly switch (modulatable, so its per-voice instances stand at once), control 1 the gain.
+/// It makes no sound; what a case reads is the gain each voice RESOLVED.
+constexpr std::array<device::ParamDesc, 2> kPolyGainParams { {
+	{ "poly", "Poly", 0.0, 1.0, 1.0, true, device::Unit::Number, {}, true },
+	{ "gain", "Gain", 0.0, 8.0, 1.0, false, device::Unit::Number, {}, true },
+} };
+constexpr device::AudioOps kPolyGainOps {
+	.stateBytes = sizeof(Gain),
+	.stateAlign = alignof(Gain),
+	.construct = [](void* s) { new (s) Gain {}; },
+	.destruct = [](void* s) { static_cast<Gain*>(s)->~Gain(); },
+	.prepare = [](void*, double, int) {},
+	.reset = [](void*) {},
+	.setSlot = nullptr,
+	.setFields = [](void* s, const float* f, size_t n) { static_cast<Gain*>(s)->gain = n > 1 ? f[1] : 1.0f; },
+	.processStereo = [](void*, float*, float*, int) {},
+};
+const device::Descriptor kPolyGain {
+	.traits = { .tag = "lnPG", .name = "Lane Poly Gain", .hasCard = false, .hasExpanded = false, .perVoiceControl = 0 },
+	.params = kPolyGainParams,
+	.outputs = {},
+	.audio = &kPolyGainOps,
+};
+
 const device::Descriptor* findProbe(void*, const char* tag) {
-	for (const device::Descriptor* d : { &kGain, &kHeld, &kListener, &kDoubler, &kPulse }) {
+	for (const device::Descriptor* d : { &kGain, &kHeld, &kListener, &kDoubler, &kPulse, &kPolyGain }) {
 		if (device::sameTag(tag, d->traits.tag)) {
 			return d;
 		}
@@ -1679,4 +1704,244 @@ TEST_CASE("chain notes: a Chain holding a Pattern saves, loads into a fresh Chai
 		other = notesOf(rig);
 	}
 	CHECK(other != original);
+}
+
+//------------------------------------------------------------------------------------------------//
+// THE CHAIN'S LANE, PER VOICE: a Poly modulator in the lane answers for the note each voice holds   //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+constexpr float kRouteAmount = 0.5f;
+
+/// A CHAIN HOLDING A POLY GAIN (its gain moved by the lane's envelope at 0.5) and a plain Gain (moved the same), the lane holding one DAHDSR with a
+/// one-second attack, so a note struck earlier stands higher on its ramp. Built for `voices` voices (0: where the Chain gets none).
+struct PolyLane {
+	ChainRig rig;
+	DeviceInstanceId poly = kNoInstance;
+	DeviceInstanceId mono = kNoInstance;
+	DeviceInstanceId env = kNoInstance;
+
+	explicit PolyLane(size_t voices, bool envPoly = true) {
+		const device::ContainerOps& ops = rack::kDeviceContainerOps;
+		ops.setVoices(rig.mem, voices);
+		poly = rig.chain().addDevice(kPolyGain.traits.tag);
+		mono = rig.chain().addDevice(kGain.traits.tag);
+		env = rig.lane().addDevice(mod::dahdsr::kTraits.tag);
+		REQUIRE(poly != kNoInstance);
+		REQUIRE(mono != kNoInstance);
+		REQUIRE(env != kNoInstance);
+		rig.lane().setField(env, static_cast<size_t>(mod::dahdsr::Param::Attack), 0.0f); // log2 seconds: one second
+		rig.lane().setField(env, static_cast<size_t>(mod::dahdsr::Param::Poly), envPoly ? 1.0f : 0.0f);
+		const backplane::Source out = backplane::Source::laneOutput(env, 0);
+		REQUIRE(rig.chain().mayRoute(out, backplane::Destination::control(poly, 1)));
+		rig.chain().setRouteAmount(out, backplane::Destination::control(poly, 1), kRouteAmount);
+		rig.chain().setRouteAmount(out, backplane::Destination::control(mono, 0), kRouteAmount);
+		rig.settle();
+	}
+	rack::RackEngine& inner() { return rack::engineForTest(rig.mem); }
+	rack::RackEngine& lane() { return rack::chainLaneOf(rig.mem)->engine(); }
+	/// ONE CONTROL TICK, the host's way: 64 frames.
+	void tick() {
+		std::vector<float> l(64, 0.0f);
+		std::vector<float> r(64, 0.0f);
+		rack::kDeviceAudioOps.setFields(rig.mem, rig.fields.data(), rig.fields.size());
+		rack::kDeviceAudioOps.processStereo(rig.mem, l.data(), r.data(), 64);
+	}
+	void ticks(int n) {
+		for (int i = 0; i < n; ++i) {
+			tick();
+		}
+	}
+	/// A NOTE STRUCK ON VOICE `voice`: through the Chain's note road, then the voice's note told as the host tells it.
+	void strike(size_t voice, int key, int32_t id) {
+		(void)chainHostNotes(rig, { noteOn(key, 0, id) });
+		device::NoteContext note; // the gate a mono envelope follows: the host's note, held
+		note.gate = true;
+		note.pitchSemitones = static_cast<float>(key);
+		rack::kDeviceAudioOps.setNoteContext(rig.mem, note);
+		rack::kDeviceContainerOps.voiceNote(rig.mem, voice, id, 0, static_cast<int16_t>(key), 1);
+	}
+	/// WHAT THE LANE'S ENVELOPE PUBLISHES FOR A NOTE, from the device itself — the per-voice cell's source of truth.
+	float envelopeOf(int32_t id, int key) {
+		return lane().outputForNoteAt(lane().slotOf(env), 0, id, 0, static_cast<int16_t>(key));
+	}
+	float resolvedGain(size_t voice) { return inner().resolvedFieldForVoiceForTest(inner().slotOf(poly), 1, voice); }
+	float resolvedMono() { return Rig::resolved(inner(), mono, 0); }
+};
+
+} // namespace
+
+TEST_CASE("chain lane voices: a Poly envelope in the lane hands each voice the value of the note it holds — two notes struck at different times, two values, by value") {
+	PolyLane lane(2);
+	lane.strike(0, 60, 1);
+	lane.ticks(40);
+	lane.strike(1, 64, 2);
+	lane.ticks(40);
+	// THE TWO NOTES ARE ON DIFFERENT PARTS OF THE ATTACK RAMP, so the lane's envelope holds two values, restated from the device: 40 ticks (53 ms)
+	// apart on a one-second ramp.
+	const float v0 = lane.envelopeOf(1, 60);
+	const float v1 = lane.envelopeOf(2, 64);
+	REQUIRE(v0 > v1 + 0.02f);
+	REQUIRE(v1 > 0.0f);
+	// THE PER-VOICE CELLS the lane's engine wrote for its own voices are the device's per-note values.
+	const float* cells = lane.lane().outputCellForVoiceOf(lane.env, 0);
+	REQUIRE(cells != nullptr);
+	CHECK(cells[0] == doctest::Approx(v0).epsilon(1e-6));
+	CHECK(cells[1] == doctest::Approx(v1).epsilon(1e-6));
+	// AND THE POLY DEVICE INSIDE THE CHAIN RESOLVED EACH VOICE'S GAIN FROM ITS OWN: base 1 + 0.5 x envelope x span 8, from the value the lane published at the tick that closed the block.
+	lane.tick();
+	const float before0 = lane.envelopeOf(1, 60);
+	const float before1 = lane.envelopeOf(2, 64);
+	CHECK(lane.resolvedGain(0) == doctest::Approx(1.0f + kRouteAmount * before0 * spanOf(kPolyGain, 1)).epsilon(1e-5));
+	CHECK(lane.resolvedGain(1) == doctest::Approx(1.0f + kRouteAmount * before1 * spanOf(kPolyGain, 1)).epsilon(1e-5));
+	CHECK(lane.resolvedGain(0) > lane.resolvedGain(1));
+}
+
+TEST_CASE("chain lane voices: a voice whose note ends or whose voice is stolen stops being rewritten, and a mono device reads one collapsed value") {
+	PolyLane lane(2);
+	lane.strike(0, 60, 1);
+	lane.strike(1, 64, 2);
+	lane.ticks(20);
+	// A STOLEN VOICE (state 2) KEEPS THE VALUE IT HAD: its cell is not rewritten while the other voice's moves.
+	rack::kDeviceContainerOps.voiceNote(lane.rig.mem, 0, 1, 0, 60, 2);
+	lane.ticks(1);
+	const float* cells = lane.lane().outputCellForVoiceOf(lane.env, 0);
+	REQUIRE(cells != nullptr);
+	const float frozen = cells[0];
+	lane.ticks(20);
+	CHECK(cells[0] == frozen);
+	CHECK(cells[1] > frozen); // the other voice's note kept rising (it was struck at the same time, so it is level with the frozen one at the freeze)
+	// A MONO DEVICE reads the collapsed cell: it is the same number whichever voice answers (the lane's own published output).
+	CHECK(lane.resolvedMono() == doctest::Approx(1.0f + kRouteAmount * lane.lane().publishedOutputAt(lane.lane().slotOf(lane.env), 0) * spanOf(kGain, 0)).epsilon(0.02));
+}
+
+TEST_CASE("chain lane voices: with Poly off the lane's value is the one a Chain with no voices reads, to the bit, for the Poly device and the plain one alike") {
+	PolyLane per(2, false);
+	PolyLane none(0, false);
+	per.strike(0, 60, 1);
+	per.strike(1, 64, 2);
+	none.strike(0, 60, 1);
+	none.strike(1, 64, 2);
+	for (int i = 0; i < 60; ++i) {
+		per.tick();
+		none.tick();
+		const float mono = none.resolvedMono();
+		CHECK(per.resolvedMono() == mono);
+		// THE POLY DEVICE'S TWO VOICES read that same collapsed value (`resolvedGain` re-resolves at the call, so the value is the one the tick
+		// that closed the block published, which the no-voices lane's own output restates).
+		const float collapsed = 1.0f + kRouteAmount * none.lane().publishedOutputAt(none.lane().slotOf(none.env), 0) * spanOf(kPolyGain, 1);
+		CHECK(per.resolvedGain(0) == doctest::Approx(collapsed).epsilon(1e-6));
+		CHECK(per.resolvedGain(1) == per.resolvedGain(0));
+	}
+	// NON-VACUITY: the envelope moved over those ticks.
+	CHECK(none.resolvedMono() > 1.0f);
+}
+
+TEST_CASE("chain lane voices: the Poly switch is offered on a Chain's lane modulators exactly when the Chain gets voices, and hidden where it gets none") {
+	{
+		PolyLane withVoices(2);
+		CHECK(withVoices.rig.lane().hostsVoices());
+		CHECK_FALSE(withVoices.rig.lane().perVoiceHidden());
+	}
+	{
+		PolyLane noVoices(0);
+		CHECK_FALSE(noVoices.rig.lane().hostsVoices());
+		CHECK(noVoices.rig.lane().perVoiceHidden());
+	}
+	{
+		// A CHAIN INSIDE A RACK CHAIN: the Rack's gate says Poly is unavailable there, and the lane inherits it.
+		ChainRig rig;
+		device::OuterGate gate;
+		gate.perVoiceUnavailable = "no voice reaches a Rack's chains";
+		rack::kDeviceContainerOps.setOuterGate(rig.mem, gate);
+		rack::kDeviceContainerOps.setVoices(rig.mem, 2);
+		(void)rig.lane().addDevice(mod::dahdsr::kTraits.tag);
+		CHECK(rig.lane().perVoiceHidden());
+	}
+	{
+		// A RACK'S OWN LANE has no voices: hidden, as it was.
+		Rig rig;
+		CHECK(rig.lane().perVoiceHidden());
+	}
+}
+
+TEST_CASE("chain lane voices: a Chain holding a Poly lane envelope saves and loads into a fresh Chain that answers per voice the same") {
+	std::vector<uint8_t> body;
+	{
+		PolyLane a(2);
+		body = a.rig.save();
+	}
+	PolyLane b(2);
+	// A FRESH CHAIN with its own lane envelope: loading the saved body replaces it, and the Poly switch and attack come back.
+	REQUIRE(b.rig.load(body));
+	b.rig.settle();
+	const DeviceInstanceId env = [&] {
+		for (DeviceInstanceId id = 1; id < 64; ++id) {
+			const device::Descriptor* d = rack::chainLaneOf(b.rig.mem)->bridge()->descriptorOf(id);
+			if (d != nullptr && device::sameTag(d->traits.tag, mod::dahdsr::kTraits.tag)) {
+				return id;
+			}
+		}
+		return kNoInstance;
+	}();
+	REQUIRE(env != kNoInstance);
+	CHECK(rack::chainLaneOf(b.rig.mem)->bridge()->fieldAt(env, static_cast<size_t>(mod::dahdsr::Param::Poly)) == 1.0f);
+	CHECK(rack::chainLaneOf(b.rig.mem)->bridge()->fieldAt(env, static_cast<size_t>(mod::dahdsr::Param::Attack)) == 0.0f);
+}
+
+TEST_CASE("chain lane voices: a host engine's voice notes reach the Chain's lane — the voice holding a note publishes it, a voice with none publishes nothing, and a stolen voice stops being rewritten") {
+	rack::RackEngine host { rack::kRackAxes, kProbes };
+	host.setVoices(2);
+	host.prepare(kRate, 4096);
+	rack::RackBridge bridge { host };
+	bridge.prepare(kRate, 4096);
+	const DeviceInstanceId chain = bridge.addDevice(composite::kTraits.tag);
+	REQUIRE(chain != kNoInstance);
+	const auto beat = [&](int blocks) {
+		for (int i = 0; i < blocks; ++i) {
+			bridge.drain();
+			std::vector<float> l(64, 0.0f);
+			std::vector<float> r(64, 0.0f);
+			host.processStereo(l.data(), r.data(), 64, backplane::unknownBlock());
+			bridge.publish(host);
+		}
+	};
+	beat(6);
+	void* surface = bridge.containerSurfaceOf(chain);
+	REQUIRE(surface != nullptr);
+	rack::InnerChain* lane = rack::ensureChainLane(surface);
+	REQUIRE(lane != nullptr);
+	const DeviceInstanceId env = lane->bridge()->addDevice(mod::dahdsr::kTraits.tag);
+	REQUIRE(env != kNoInstance);
+	lane->bridge()->setField(env, static_cast<size_t>(mod::dahdsr::Param::Attack), 0.0f);
+	beat(10);
+	REQUIRE(lane->engine().voiceCount() == 2);
+	// TWO NOTES, ONE STRUCK TWENTY TICKS BEFORE THE OTHER; the host tells which voice holds which, as the Synth does each tick.
+	std::vector<device::NoteEvent> heard(64);
+	const device::NoteEvent first = noteOn(60, 0, 1);
+	(void)host.processNotesNow(&first, 1, heard.data(), heard.size());
+	host.setVoiceNote(0, 1, 0, 60);
+	beat(20);
+	const device::NoteEvent second = noteOn(64, 0, 2);
+	(void)host.processNotesNow(&second, 1, heard.data(), heard.size());
+	host.setVoiceNote(1, 2, 0, 64);
+	beat(20);
+	const float* cells = lane->engine().outputCellForVoiceOf(env, 0);
+	REQUIRE(cells != nullptr);
+	CHECK(cells[0] > cells[1] + 0.01f);
+	CHECK(cells[1] > 0.0f);
+	// A VOICE WITH NO NOTE PUBLISHES NOTHING: told it holds none, its cell stays where it was written.
+	host.clearVoiceNote(1);
+	const float kept = cells[1];
+	beat(10);
+	CHECK(cells[1] == kept);
+	CHECK(cells[0] > kept);
+	// A STOLEN VOICE KEEPS THE VALUE IT HAD while the other voice's moves.
+	host.setVoiceNote(1, 2, 0, 64);
+	host.freezeVoice(0);
+	const float stolen = cells[0];
+	beat(10);
+	CHECK(cells[0] == stolen);
+	CHECK(cells[1] > kept);
 }

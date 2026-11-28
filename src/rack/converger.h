@@ -158,6 +158,20 @@ public:
 	[[nodiscard]] LeafRequests takeLeafRequests() noexcept {
 		return { leafCallback_.exchange(false, std::memory_order_acq_rel), leafRestart_.exchange(false, std::memory_order_acq_rel) };
 	}
+	/// **THE OUTER HOST'S TIMER AND FILE-DESCRIPTOR ROADS**, handed by the plugin that has them (the DAW's `timer-support` and `posix-fd-support`): a leaf device's
+	/// registrations are multiplexed onto them. Each function is optional; a null one refuses the registration. `registerTimer` fills the outer id. Message thread.
+	struct OuterTimerHooks {
+		void* ctx = nullptr;
+		bool (*registerTimer)(void* ctx, uint32_t periodMs, uint32_t* outerId) = nullptr;
+		void (*unregisterTimer)(void* ctx, uint32_t outerId) = nullptr;
+		bool (*registerFd)(void* ctx, int fd, uint32_t flags) = nullptr;
+		void (*unregisterFd)(void* ctx, int fd) = nullptr;
+	};
+	void setOuterTimerHooks(const OuterTimerHooks& hooks) noexcept { timerHooks_ = hooks; }
+	/// **THE OUTER HOST'S TIMER `outerId` FIRED** — message thread: true when a leaf device owns it (the device's `onTimer` has run) and the plugin's own handler must not.
+	bool onOuterTimer(uint32_t outerId);
+	/// The same for a descriptor the outer host reports ready.
+	bool onOuterFd(int fd, uint32_t flags);
 	/// **AND EVERY CONTAINER THIS CONVERGER LINKED TO A SLOT POOL, UNLINKED** (rack-teardown-uaf) — handed an empty
 	/// `HostSlotLink`, which each level passes down to its own containers (`RackBridge::setHostSlots`). A link points at
 	/// the pool's OWNER (`SlotOwner`), held by the outermost bridge, and the containers live in an engine that outlives
@@ -368,6 +382,25 @@ private:
 	std::map<DeviceInstanceId, std::unique_ptr<LeafContext>> leafContexts_;
 	std::atomic<bool> leafCallback_ { false };
 	std::atomic<bool> leafRestart_ { false };
+	OuterTimerHooks timerHooks_ {};
+	struct LeafTimer {
+		DeviceInstanceId device = kNoInstance;
+		uint32_t leafId = 0;
+		uint32_t outerId = 0;
+	};
+	struct LeafFd {
+		DeviceInstanceId device = kNoInstance;
+		int fd = -1;
+	};
+	std::vector<LeafTimer> leafTimers_;
+	std::vector<LeafFd> leafFds_;
+	uint32_t nextLeafTimer_ = 1;
+	uint32_t registerLeafTimer(DeviceInstanceId device, uint32_t periodMs);
+	void unregisterLeafTimer(DeviceInstanceId device, uint32_t leafId);
+	bool registerLeafFd(DeviceInstanceId device, int fd, uint32_t flags);
+	void unregisterLeafFd(DeviceInstanceId device, int fd);
+	void dropLeafRegistrations() noexcept;
+	[[nodiscard]] void* storageOf(DeviceInstanceId id, const device::AudioOps** ops) const;
 	/// Hand `storage` (a leaf of kind `desc`, instance `self`) its services, or take them back (`give` false).
 	void handLeafServices(const device::Descriptor* desc, void* storage, DeviceInstanceId self, bool give);
 	/// EVERY LIVE LEAF'S OWN BEAT (`AudioOps::service`), message thread.

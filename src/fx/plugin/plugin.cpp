@@ -318,6 +318,10 @@ struct OpsPlugin {
 
 	/// THE MESSAGE THREAD'S BEAT: what the plugin did, into the controls and the bindings; and the `bound` mirror.
 	void service() {
+		// WHAT THE PLUGIN ASKED FOR FROM ANY THREAD runs here, on the message thread: its `on_main_thread`, once per request, and its state change passed on.
+		if (hosted != nullptr) {
+			hosted->onMainThread();
+		}
 		hosting::HostedPlugin::GuestEvent e;
 		while (ring.pop(&e)) {
 			const int k = slotOfId(e.id);
@@ -531,6 +535,51 @@ struct OpsPlugin {
 	// FINDING THE PLUGIN
 	// ---------------------------------------------------------------------------------------------
 
+	/// WHAT THE HOSTED PLUGIN MAY ASK OF ITS HOST, answered through this device's services (`device::LeafServices`): each is passed on only if the host offered it.
+	[[nodiscard]] hosting::HostRoads roads() {
+		hosting::HostRoads r;
+		r.ctx = this;
+		r.requestMainThread = [](void* c) {
+			auto* s = static_cast<OpsPlugin*>(c);
+			if (s->services.offers(&device::LeafServices::requestCallback)) {
+				s->services.requestCallback(s->services.host, s->services.self);
+			}
+		};
+		r.requestRestart = [](void* c) {
+			auto* s = static_cast<OpsPlugin*>(c);
+			if (s->services.offers(&device::LeafServices::requestRestart)) {
+				s->services.requestRestart(s->services.host, s->services.self);
+			}
+		};
+		r.markDirty = [](void* c) {
+			auto* s = static_cast<OpsPlugin*>(c);
+			if (s->services.offers(&device::LeafServices::markDirty)) {
+				s->services.markDirty(s->services.host, s->services.self);
+			}
+		};
+		r.registerTimer = [](void* c, uint32_t periodMs) -> uint32_t {
+			auto* s = static_cast<OpsPlugin*>(c);
+			return s->services.offers(&device::LeafServices::registerTimer) ? s->services.registerTimer(s->services.host, s->services.self, periodMs) : 0u;
+		};
+		r.unregisterTimer = [](void* c, uint32_t id) {
+			auto* s = static_cast<OpsPlugin*>(c);
+			if (s->services.offers(&device::LeafServices::unregisterTimer)) {
+				s->services.unregisterTimer(s->services.host, s->services.self, id);
+			}
+		};
+		r.registerFd = [](void* c, int fd, uint32_t flags) -> bool {
+			auto* s = static_cast<OpsPlugin*>(c);
+			return s->services.offers(&device::LeafServices::registerFd) && s->services.registerFd(s->services.host, s->services.self, fd, flags);
+		};
+		r.unregisterFd = [](void* c, int fd) {
+			auto* s = static_cast<OpsPlugin*>(c);
+			if (s->services.offers(&device::LeafServices::unregisterFd)) {
+				s->services.unregisterFd(s->services.host, s->services.self, fd);
+			}
+		};
+		return r;
+	}
+
 	/// OFF THE AUDIO THREAD: find the plugin and make it ready. **THE ONLY FILE EVER OPENED IS THE ONE THE ENVIRONMENT NAMES**: a saved
 	/// patch must never choose which file the host loads (that would be code execution from a patch), so the path a body carries is
 	/// kept for display and diagnosis and is never opened. With a body the plugin is the one it names, taken from the environment's
@@ -545,7 +594,7 @@ struct OpsPlugin {
 			why = "a plugin format this build cannot host (" + body.format + ")";
 		}
 		else if (!envPath.empty()) {
-			hosting::OpenResult r = hosting::openHostedPlugin(envPath, hasBody ? body.id : std::string {});
+			hosting::OpenResult r = hosting::openHostedPlugin(envPath, hasBody ? body.id : std::string {}, roads());
 			if (r.plugin != nullptr) {
 				hosted = std::move(r.plugin);
 			}
@@ -694,6 +743,8 @@ const device::AudioOps kAudioOps {
 	        }
         },
     .routeRefusal = routeRefusal,
+    .onTimer = [](void* storage, uint32_t timerId) { if (asPlugin(storage).hosted != nullptr) { asPlugin(storage).hosted->onTimer(timerId); } },
+    .onFd = [](void* storage, int fd, uint32_t flags) { if (asPlugin(storage).hosted != nullptr) { asPlugin(storage).hosted->onFd(fd, flags); } },
 };
 
 const device::BodyOps kBodyOps {

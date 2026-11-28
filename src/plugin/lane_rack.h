@@ -212,6 +212,10 @@ public:
 	[[nodiscard]] rack::RouteRefusals takeOuterDrops() noexcept { return converger_.takeOuterDrops(); }
 	/// What a leaf device asked of the host since last taken — see `Converger::takeLeafRequests`. Thread-safe.
 	[[nodiscard]] rack::Converger::LeafRequests takeLeafRequests() noexcept { return converger_.takeLeafRequests(); }
+	/// The outer host's timer and fd roads for leaf devices — see `Converger::setOuterTimerHooks`.
+	void setOuterTimerHooks(const rack::Converger::OuterTimerHooks& hooks) noexcept { converger_.setOuterTimerHooks(hooks); }
+	[[nodiscard]] bool onOuterTimer(uint32_t outerId) { return converger_.onOuterTimer(outerId); }
+	[[nodiscard]] bool onOuterFd(int fd, uint32_t flags) { return converger_.onOuterFd(fd, flags); }
 	/// The bodies a device refused at provisioning since last taken — see `Converger::takeBodyRefusals`.
 	[[nodiscard]] std::vector<rack::Converger::BodyRefusal> takeBodyRefusals() noexcept { return converger_.takeBodyRefusals(); }
 	/// THE LANE ALONE — an empty strip. For a host (or a case) with no modulators.

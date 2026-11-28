@@ -121,7 +121,117 @@ void Converger::handLeafServices(const device::Descriptor* desc, void* storage, 
 	s.requestRestart = [](void* host, DeviceInstanceId) {
 		static_cast<LeafContext*>(host)->conv->leafRestart_.store(true, std::memory_order_release);
 	};
+	s.registerTimer = [](void* host, DeviceInstanceId id, uint32_t periodMs) -> uint32_t {
+		auto* c = static_cast<LeafContext*>(host);
+		return c->conv->registerLeafTimer(id, periodMs);
+	};
+	s.unregisterTimer = [](void* host, DeviceInstanceId id, uint32_t timerId) {
+		static_cast<LeafContext*>(host)->conv->unregisterLeafTimer(id, timerId);
+	};
+	s.registerFd = [](void* host, DeviceInstanceId id, int fd, uint32_t flags) -> bool {
+		return static_cast<LeafContext*>(host)->conv->registerLeafFd(id, fd, flags);
+	};
+	s.unregisterFd = [](void* host, DeviceInstanceId id, int fd) {
+		static_cast<LeafContext*>(host)->conv->unregisterLeafFd(id, fd);
+	};
 	desc->audio->setHost(storage, s);
+}
+
+void* Converger::storageOf(DeviceInstanceId id, const device::AudioOps** ops) const {
+	const size_t slot = engine_.slotOf(id);
+	if (slot == RackEngine::kNoSlot) {
+		return nullptr;
+	}
+	const Slot& s = engine_.slotAtLane(slot);
+	const device::Descriptor* desc = s.desc.load(std::memory_order_acquire);
+	if (desc == nullptr || desc->audio == nullptr || s.storage == nullptr) {
+		return nullptr;
+	}
+	*ops = desc->audio;
+	return s.storage.get();
+}
+
+uint32_t Converger::registerLeafTimer(DeviceInstanceId device, uint32_t periodMs) {
+	uint32_t outer = 0;
+	if (timerHooks_.registerTimer == nullptr || !timerHooks_.registerTimer(timerHooks_.ctx, periodMs, &outer)) {
+		return 0;
+	}
+	const uint32_t leaf = nextLeafTimer_++;
+	leafTimers_.push_back({ device, leaf, outer });
+	return leaf;
+}
+
+void Converger::unregisterLeafTimer(DeviceInstanceId device, uint32_t leafId) {
+	for (auto it = leafTimers_.begin(); it != leafTimers_.end(); ++it) {
+		if (it->device == device && it->leafId == leafId) {
+			if (timerHooks_.unregisterTimer != nullptr) {
+				timerHooks_.unregisterTimer(timerHooks_.ctx, it->outerId);
+			}
+			leafTimers_.erase(it);
+			return;
+		}
+	}
+}
+
+bool Converger::registerLeafFd(DeviceInstanceId device, int fd, uint32_t flags) {
+	if (timerHooks_.registerFd == nullptr || !timerHooks_.registerFd(timerHooks_.ctx, fd, flags)) {
+		return false;
+	}
+	leafFds_.push_back({ device, fd });
+	return true;
+}
+
+void Converger::unregisterLeafFd(DeviceInstanceId device, int fd) {
+	for (auto it = leafFds_.begin(); it != leafFds_.end(); ++it) {
+		if (it->device == device && it->fd == fd) {
+			if (timerHooks_.unregisterFd != nullptr) {
+				timerHooks_.unregisterFd(timerHooks_.ctx, fd);
+			}
+			leafFds_.erase(it);
+			return;
+		}
+	}
+}
+
+void Converger::dropLeafRegistrations() noexcept {
+	for (const LeafTimer& t : leafTimers_) {
+		if (timerHooks_.unregisterTimer != nullptr) {
+			timerHooks_.unregisterTimer(timerHooks_.ctx, t.outerId);
+		}
+	}
+	for (const LeafFd& f : leafFds_) {
+		if (timerHooks_.unregisterFd != nullptr) {
+			timerHooks_.unregisterFd(timerHooks_.ctx, f.fd);
+		}
+	}
+	leafTimers_.clear();
+	leafFds_.clear();
+}
+
+bool Converger::onOuterTimer(uint32_t outerId) {
+	for (const LeafTimer& t : leafTimers_) {
+		if (t.outerId == outerId) {
+			const device::AudioOps* ops = nullptr;
+			if (void* storage = storageOf(t.device, &ops); storage != nullptr && ops->onTimer != nullptr) {
+				ops->onTimer(storage, t.leafId);
+			}
+			return true;
+		}
+	}
+	return false;
+}
+
+bool Converger::onOuterFd(int fd, uint32_t flags) {
+	for (const LeafFd& f : leafFds_) {
+		if (f.fd == fd) {
+			const device::AudioOps* ops = nullptr;
+			if (void* storage = storageOf(f.device, &ops); storage != nullptr && ops->onFd != nullptr) {
+				ops->onFd(storage, fd, flags);
+			}
+			return true;
+		}
+	}
+	return false;
 }
 
 void Converger::serviceLeaves(const ChainState& want) {
@@ -178,6 +288,7 @@ void Converger::shutdown() noexcept {
 		return;
 	}
 	shutDown_ = true;
+	dropLeafRegistrations();
 	// THE MESSAGE THREAD, WITH NO BLOCK RUNNING — so everything in flight dies here: arrivals never
 	// taken, arrivals held for a later drain, and whatever the audio thread handed back. NOTHING IS HELD
 	// NOW: a pin cannot outlive the host whose carrier it is in, and the engine must not ask a dead one.

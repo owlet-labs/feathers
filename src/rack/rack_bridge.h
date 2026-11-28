@@ -303,6 +303,10 @@ public:
 	}
 	/// What a leaf device asked of the host since last taken — see `Converger::takeLeafRequests`. Thread-safe.
 	[[nodiscard]] Converger::LeafRequests takeLeafRequests() noexcept { return converger_.takeLeafRequests(); }
+	/// THE OUTER HOST'S TIMER AND FD ROADS, for the leaf devices that register through `LeafServices` (see `Converger::setOuterTimerHooks`).
+	void setOuterTimerHooks(const Converger::OuterTimerHooks& hooks) noexcept { converger_.setOuterTimerHooks(hooks); }
+	[[nodiscard]] bool onOuterTimer(uint32_t outerId) { return converger_.onOuterTimer(outerId); }
+	[[nodiscard]] bool onOuterFd(int fd, uint32_t flags) { return converger_.onOuterFd(fd, flags); }
 	/// **WHY A ROUTE ONTO `d` IS REFUSED BY ITS DEVICE NOW**, or null (`AudioOps::routeRefusal`): what a control says when a route cannot land on it.
 	[[nodiscard]] const char* routeRefusalOf(backplane::Destination d) const noexcept { return record_.routeRefusalOf(d); }
 	[[nodiscard]] const RackEngine& engineForTest() const noexcept { return engine_; }

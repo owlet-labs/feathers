@@ -32,6 +32,25 @@
 
 namespace feathers::hosting {
 
+/// **WHAT THE DEVICE LENDS A HOSTED PLUGIN SO ITS REQUESTS TO ITS HOST HAVE SOMEWHERE TO GO** — the format-neutral form of the services a host gives a plugin
+/// (CLAP's `request_callback`, `request_restart`, `state.mark_dirty`, `timer-support`, `posix-fd-support`). Every entry is optional, and none is called
+/// before the plugin asked. `ctx` is passed back.
+struct HostRoads {
+	void* ctx = nullptr;
+	/// ASK FOR ONE `onMainThread()` SOON. THREAD-SAFE: a plugin asks from its audio thread.
+	void (*requestMainThread)(void* ctx) = nullptr;
+	/// ASK THE HOST TO DEACTIVATE AND RE-ACTIVATE. THREAD-SAFE.
+	void (*requestRestart)(void* ctx) = nullptr;
+	/// THE PLUGIN'S STATE CHANGED. MESSAGE THREAD (from `onMainThread`).
+	void (*markDirty)(void* ctx) = nullptr;
+	/// A PERIODIC CALL: returns the timer id the plugin is given (never 0), 0 when none can be had. Fires as `onTimer(id)`. MESSAGE THREAD.
+	uint32_t (*registerTimer)(void* ctx, uint32_t periodMs) = nullptr;
+	void (*unregisterTimer)(void* ctx, uint32_t timerId) = nullptr;
+	/// WATCH A DESCRIPTOR (`flags`: 1 readable, 2 writable, 4 error). Fires as `onFd(fd, flags)`. MESSAGE THREAD.
+	bool (*registerFd)(void* ctx, int fd, uint32_t flags) = nullptr;
+	void (*unregisterFd)(void* ctx, int fd) = nullptr;
+};
+
 class HostedPlugin {
 public:
 	virtual ~HostedPlugin() = default;
@@ -96,6 +115,13 @@ public:
 	/// MOVE THOSE EVENTS OUT, up to `capacity`, returning how many. AUDIO THREAD, right after `processStereo`; no allocation.
 	[[nodiscard]] virtual size_t takeEvents(GuestEvent* out, size_t capacity) = 0;
 
+	/// **THE HOST'S MESSAGE-THREAD BEAT FOR THIS PLUGIN**: runs what the plugin asked for from any thread (its `on_main_thread` once per request, a state change
+	/// passed on as `HostRoads::markDirty`). MESSAGE THREAD.
+	virtual void onMainThread() = 0;
+	/// A TIMER THE PLUGIN REGISTERED THROUGH `HostRoads::registerTimer` FIRED / A DESCRIPTOR IT WATCHES IS READY. MESSAGE THREAD.
+	virtual void onTimer(uint32_t timerId) = 0;
+	virtual void onFd(int fd, uint32_t flags) = 0;
+
 	/// ONE STEREO BLOCK, IN PLACE. True: `left` and `right` now hold the plugin's output. False: the plugin did not
 	/// produce output and BOTH BUFFERS ARE EXACTLY AS THEY ARRIVED, so a caller that ignores the answer passes the
 	/// signal dry. No allocation.
@@ -111,6 +137,7 @@ struct OpenResult {
 /// OPEN THE PLUGIN `pluginId` FROM THE FILE AT `path` (the first plugin in it when `pluginId` is empty), whatever format the file is
 /// (CLAP is the one so far); a file that does not hold that id is a failure. The plugin
 /// is created and initialised but not active.
-[[nodiscard]] OpenResult openHostedPlugin(const std::string& path, const std::string& pluginId = {});
+/// `roads` is lent to the plugin from before it is created, so a request it makes while initialising has somewhere to go.
+[[nodiscard]] OpenResult openHostedPlugin(const std::string& path, const std::string& pluginId = {}, const HostRoads& roads = {});
 
 } // namespace feathers::hosting

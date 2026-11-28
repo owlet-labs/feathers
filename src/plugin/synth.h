@@ -732,6 +732,10 @@ public:
 	[[nodiscard]] rack::RouteRefusals takeOuterDrops() noexcept;
 	/// What a leaf device asked of the host since last taken (a callback, a restart). Thread-safe: the end of a block takes it.
 	[[nodiscard]] rack::Converger::LeafRequests takeLeafRequests() noexcept { return lane_.takeLeafRequests(); }
+	/// The outer host's timer and fd roads for leaf devices — see `Converger::setOuterTimerHooks`.
+	void setOuterTimerHooks(const rack::Converger::OuterTimerHooks& hooks) noexcept { lane_.setOuterTimerHooks(hooks); }
+	[[nodiscard]] bool onOuterTimer(uint32_t outerId) { return lane_.onOuterTimer(outerId); }
+	[[nodiscard]] bool onOuterFd(int fd, uint32_t flags) { return lane_.onOuterFd(fd, flags); }
 	/// THE BODIES A DEVICE REFUSED at provisioning (backlog TM), for the plugin to say in its report and log.
 	[[nodiscard]] std::vector<rack::Converger::BodyRefusal> takeBodyRefusals() noexcept;
 

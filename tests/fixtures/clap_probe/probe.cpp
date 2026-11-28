@@ -45,6 +45,7 @@ struct Probe {
 	double modeMod = 0.0;
 	uint32_t pendingCount = 0;
 	Pending pending[8] = {};
+	bool wantCallback = false;
 	probe::Report report {};
 };
 
@@ -251,6 +252,54 @@ void setAutomation(const clap_plugin* p, clap_id id, uint32_t state, const clap_
 }
 const clap_plugin_param_indication kIndication { setMapping, setAutomation };
 
+// --- the main-thread roads: thread-check, request_callback, timers, descriptors ---
+bool askHost(const clap_plugin* p, bool audio) {
+	const Probe& s = self(p);
+	const auto* tc = static_cast<const clap_host_thread_check*>(s.host->get_extension(s.host, CLAP_EXT_THREAD_CHECK));
+	return tc != nullptr && (audio ? tc->is_audio_thread(s.host) : tc->is_main_thread(s.host));
+}
+void onMainThread(const clap_plugin* p) {
+	Probe& s = self(p);
+	++s.report.onMainThreadCalls;
+	s.report.onMainThreadThread = probe::thisThread();
+	s.report.mainCallIsMain = askHost(p, false);
+	s.report.mainCallIsAudio = askHost(p, true);
+}
+void onTimer(const clap_plugin* p, clap_id id) {
+	Probe& s = self(p);
+	++s.report.timerFires;
+	s.report.lastTimerId = id;
+	s.report.timerThread = probe::thisThread();
+}
+const clap_plugin_timer_support kTimerSupport { onTimer };
+void onFd(const clap_plugin* p, int fd, clap_posix_fd_flags_t flags) {
+	Probe& s = self(p);
+	++s.report.fdFires;
+	s.report.lastFd = fd;
+	s.report.lastFdFlags = flags;
+	s.report.fdThread = probe::thisThread();
+}
+const clap_plugin_posix_fd_support kFdSupport { onFd };
+void askCallbackInProcess(const clap_plugin* p) { self(p).wantCallback = true; }
+void markDirtyNow(const clap_plugin* p) {
+	Probe& s = self(p);
+	const auto* st = static_cast<const clap_host_state*>(s.host->get_extension(s.host, CLAP_EXT_STATE));
+	if (st != nullptr) {
+		st->mark_dirty(s.host);
+	}
+}
+uint32_t registerTimer(const clap_plugin* p, uint32_t periodMs) {
+	Probe& s = self(p);
+	const auto* t = static_cast<const clap_host_timer_support*>(s.host->get_extension(s.host, CLAP_EXT_TIMER_SUPPORT));
+	clap_id id = 0;
+	return t != nullptr && t->register_timer(s.host, periodMs, &id) ? id : 0u;
+}
+bool registerFd(const clap_plugin* p, int fd) {
+	Probe& s = self(p);
+	const auto* f = static_cast<const clap_host_posix_fd_support*>(s.host->get_extension(s.host, CLAP_EXT_POSIX_FD_SUPPORT));
+	return f != nullptr && f->register_fd(s.host, fd, CLAP_POSIX_FD_READ);
+}
+
 // --- the test extension ---
 void reportOut(const clap_plugin* p, probe::Report* out) {
 	*out = self(p).report;
@@ -278,7 +327,7 @@ void emitGesture(const clap_plugin* p, clap_id id, bool begin) {
 	queuePending(self(p), begin ? CLAP_EVENT_PARAM_GESTURE_BEGIN : CLAP_EVENT_PARAM_GESTURE_END, id, 0.0);
 }
 void setCounter(const clap_plugin* p, uint32_t value) { self(p).report.counter = value; }
-const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture };
+const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture, askCallbackInProcess, markDirtyNow, registerTimer, registerFd };
 
 // --- the plugin ---
 bool init(const clap_plugin* p) {
@@ -298,6 +347,7 @@ bool activate(const clap_plugin* p, double rate, uint32_t minFrames, uint32_t ma
 	s.active = true;
 	++s.report.activate;
 	s.report.activateThread = probe::thisThread();
+	s.report.activateIsMain = askHost(p, false);
 	s.report.sampleRate = rate;
 	s.report.minFrames = minFrames;
 	s.report.maxFrames = maxFrames;
@@ -331,6 +381,12 @@ clap_process_status process(const clap_plugin* p, const clap_process* in) {
 	}
 	takeEvents(s, in->in_events);
 	sendPending(s, in->out_events);
+	s.report.processIsAudio = askHost(p, true);
+	s.report.processIsMain = askHost(p, false);
+	if (s.wantCallback) {
+		s.wantCallback = false;
+		s.host->request_callback(s.host);
+	}
 	const float g = static_cast<float>(s.gain + s.gainMod);
 	for (uint32_t ch = 0; ch < 2; ++ch) {
 		const float* src = in->audio_inputs[0].data32[ch];
@@ -357,6 +413,12 @@ const void* extension(const clap_plugin*, const char* id) {
 	if (std::strcmp(id, CLAP_EXT_PARAM_INDICATION) == 0) {
 		return &kIndication;
 	}
+	if (std::strcmp(id, CLAP_EXT_TIMER_SUPPORT) == 0) {
+		return &kTimerSupport;
+	}
+	if (std::strcmp(id, CLAP_EXT_POSIX_FD_SUPPORT) == 0) {
+		return &kFdSupport;
+	}
 	if (std::strcmp(id, CLAP_EXT_STATE) == 0) {
 		return &kState;
 	}
@@ -365,7 +427,6 @@ const void* extension(const clap_plugin*, const char* id) {
 	}
 	return nullptr;
 }
-void onMainThread(const clap_plugin*) {}
 
 // --- the factory and the entry ---
 uint32_t factoryCount(const clap_plugin_factory*) { return 1; }

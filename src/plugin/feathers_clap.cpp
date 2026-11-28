@@ -146,6 +146,7 @@ public:
 		// AND ITS CONTROLS TAKE THEIR HOST SLOTS FROM THIS PLUGIN'S POOL (host slots T11, design §7): the bridge
 		// owns it, and its address is fixed for the plugin's life.
 		synth_.setSlotLinkMaker(&ParamBridge::slotLinkOver, &bridge_);
+		installLeafTimerHooks();
 
 		synth_.setDspConnector([this](const char* tag, size_t slot, void* dspStorage) {
 			if (dspStorage == nullptr) {
@@ -1376,7 +1377,10 @@ protected:
 
 	bool implementsPosixFdSupport() const noexcept override { return true; }
 
-	void onPosixFd(int fd, clap_posix_fd_flags_t) noexcept override {
+	void onPosixFd(int fd, clap_posix_fd_flags_t flags) noexcept override {
+		if (synth_.onOuterFd(fd, flags)) {
+			return; // a leaf device's descriptor, not the editor's
+		}
 		if (fd == guiFd_) {
 			pumpEditor();
 		}
@@ -1385,6 +1389,9 @@ protected:
 	bool implementsTimerSupport() const noexcept override { return true; }
 
 	void onTimer(clap_id timerId) noexcept override {
+		if (synth_.onOuterTimer(timerId)) {
+			return; // a leaf device's timer (a hosted plugin's), not ours
+		}
 		if (timerId == guiTimer_) {
 			pumpEditor();
 		}
@@ -1603,6 +1610,38 @@ protected:
 	/// **WHILE ACTIVE A LATENCY MAY NOT CHANGE, SO THE HOST IS ASKED TO RESTART** (CLAP, `ext/latency.h`).
 	/// AUDIO THREAD, after the render, once per activation; `activate` reports the new number. A patch
 	/// loaded with a latent device costs one restart here, because the lane adopts its devices at the first
+	/// **A LEAF DEVICE'S TIMERS AND DESCRIPTORS ARE MULTIPLEXED ONTO THIS PLUGIN'S OWN DAW ROADS** (`device::LeafServices::registerTimer` / `registerFd`): the
+	/// converger asks, this registers with the host, and `onTimer` / `onPosixFd` below offer each firing to the converger first. Message thread.
+	void installLeafTimerHooks() noexcept {
+		rack::Converger::OuterTimerHooks h;
+		h.ctx = this;
+		h.registerTimer = [](void* c, uint32_t period, uint32_t* id) {
+			auto* self = static_cast<FeathersPlugin*>(c);
+			clap_id out = CLAP_INVALID_ID;
+			if (!self->_host.canUseTimerSupport() || !self->_host.timerSupportRegister(period, &out)) {
+				return false;
+			}
+			*id = out;
+			return true;
+		};
+		h.unregisterTimer = [](void* c, uint32_t id) {
+			auto* self = static_cast<FeathersPlugin*>(c);
+			if (self->_host.canUseTimerSupport()) {
+				(void)self->_host.timerSupportUnregister(id);
+			}
+		};
+		h.registerFd = [](void* c, int fd, uint32_t flags) {
+			auto* self = static_cast<FeathersPlugin*>(c);
+			return self->_host.canUsePosixFdSupport() && self->_host.posixFdSupportRegister(fd, static_cast<clap_posix_fd_flags_t>(flags));
+		};
+		h.unregisterFd = [](void* c, int fd) {
+			auto* self = static_cast<FeathersPlugin*>(c);
+			if (self->_host.canUsePosixFdSupport()) {
+				(void)self->_host.posixFdSupportUnregister(fd);
+			}
+		};
+		synth_.setOuterTimerHooks(h);
+	}
 	/// A LEAF DEVICE'S REQUESTS (`device::LeafServices`), passed to the host at the end of a block: its own beat is run by the host's service visit,
 	/// which a callback asks for. Thread-safe.
 	void passLeafRequests() noexcept {

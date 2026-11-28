@@ -49,7 +49,7 @@ public:
 
 	/// OPEN THE FIRST PLUGIN OF THE .clap AT `path`; null with `error` set on any step's failure (each names its step).
 	/// `pluginId` picks the plugin in the factory; empty is the first.
-	[[nodiscard]] static std::unique_ptr<ClapGuest> open(const std::string& path, const std::string& pluginId, std::string& error);
+	[[nodiscard]] static std::unique_ptr<ClapGuest> open(const std::string& path, const std::string& pluginId, const HostRoads& roads, std::string& error);
 
 	bool activate(double sampleRate, int maxFrames) override;
 	void deactivate() override;
@@ -61,6 +61,9 @@ public:
 	[[nodiscard]] bool loadState(const uint8_t* data, size_t bytes) override;
 	[[nodiscard]] bool paramInfo(uint32_t id, ParamInfo* out) override;
 	[[nodiscard]] bool paramValue(uint32_t id, double* out) override;
+	void onMainThread() override;
+	void onTimer(uint32_t timerId) override;
+	void onFd(int fd, uint32_t flags) override;
 	void queueParamValue(uint32_t id, double value) override;
 	[[nodiscard]] bool nonDestructiveMod() const override { return true; }
 	void queueParamMod(uint32_t id, double amount) override;
@@ -104,6 +107,12 @@ private:
 	friend struct ClapEventLists;
 	std::atomic<bool> restartRequested_ { false };
 	std::atomic<bool> callbackRequested_ { false };
+	std::atomic<bool> dirtyRequested_ { false };
+	HostRoads roads_ {};
+	/// THE THREADS THE PLUGIN MAY ASK ABOUT (`thread-check`): the one that opened and activated it (and runs `onMainThread`), and the last that processed a block.
+	std::atomic<uint64_t> mainThread_ { 0 };
+	std::atomic<uint64_t> audioThread_ { 0 };
+	friend struct ClapHostExtensions;
 };
 
 } // namespace feathers::hosting

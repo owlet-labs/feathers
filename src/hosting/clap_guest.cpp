@@ -18,6 +18,8 @@
 #include "hosting/clap_guest.h"
 
 #include <cstring>
+#include <functional>
+#include <thread>
 
 namespace feathers::hosting {
 
@@ -68,7 +70,104 @@ struct ClapEventLists {
 	}
 };
 
-std::unique_ptr<ClapGuest> ClapGuest::open(const std::string& path, const std::string& pluginId, std::string& error) {
+// WHAT THE PLUGIN MAY ASK ITS HOST (CLAP's host extensions), answered from the roads the device lent (`HostRoads`). Every call finds its guest through `host_data`.
+struct ClapHostExtensions {
+	static uint64_t thisThread() { return static_cast<uint64_t>(std::hash<std::thread::id> {}(std::this_thread::get_id())); }
+
+	// thread-check: the main thread is the one that opened the plugin (and runs `onMainThread`); the audio thread is the last that processed a block.
+	static bool isMain(const clap_host* h) { return guestOf(h)->mainThread_.load(std::memory_order_acquire) == thisThread(); }
+	static bool isAudio(const clap_host* h) { return guestOf(h)->audioThread_.load(std::memory_order_acquire) == thisThread(); }
+	static constexpr clap_host_thread_check kThreadCheck { isMain, isAudio };
+
+	// state: the plugin's state changed. Passed to the device on the main thread's beat, whichever thread asked.
+	static void markDirty(const clap_host* h) {
+		ClapGuest* g = guestOf(h);
+		g->dirtyRequested_.store(true, std::memory_order_release);
+		if (g->roads_.requestMainThread != nullptr) {
+			g->roads_.requestMainThread(g->roads_.ctx);
+		}
+	}
+	static constexpr clap_host_state kState { markDirty };
+
+	// timer-support: multiplexed onto the outer host's timers; the id the plugin is given is the device's.
+	static bool registerTimer(const clap_host* h, uint32_t periodMs, clap_id* id) {
+		ClapGuest* g = guestOf(h);
+		if (g->roads_.registerTimer == nullptr) {
+			return false;
+		}
+		const uint32_t got = g->roads_.registerTimer(g->roads_.ctx, periodMs);
+		if (got == 0) {
+			return false;
+		}
+		*id = got;
+		return true;
+	}
+	static bool unregisterTimer(const clap_host* h, clap_id id) {
+		ClapGuest* g = guestOf(h);
+		if (g->roads_.unregisterTimer == nullptr) {
+			return false;
+		}
+		g->roads_.unregisterTimer(g->roads_.ctx, id);
+		return true;
+	}
+	static constexpr clap_host_timer_support kTimer { registerTimer, unregisterTimer };
+
+	// posix-fd-support
+	static bool registerFd(const clap_host* h, int fd, clap_posix_fd_flags_t flags) {
+		ClapGuest* g = guestOf(h);
+		return g->roads_.registerFd != nullptr && g->roads_.registerFd(g->roads_.ctx, fd, flags);
+	}
+	static bool modifyFd(const clap_host* h, int fd, clap_posix_fd_flags_t flags) {
+		ClapGuest* g = guestOf(h);
+		if (g->roads_.registerFd == nullptr || g->roads_.unregisterFd == nullptr) {
+			return false;
+		}
+		g->roads_.unregisterFd(g->roads_.ctx, fd);
+		return g->roads_.registerFd(g->roads_.ctx, fd, flags);
+	}
+	static bool unregisterFd(const clap_host* h, int fd) {
+		ClapGuest* g = guestOf(h);
+		if (g->roads_.unregisterFd == nullptr) {
+			return false;
+		}
+		g->roads_.unregisterFd(g->roads_.ctx, fd);
+		return true;
+	}
+	static constexpr clap_host_posix_fd_support kFd { registerFd, modifyFd, unregisterFd };
+
+	static const void* extension(const clap_host* h, const char* id) {
+		if (std::strcmp(id, CLAP_EXT_THREAD_CHECK) == 0) {
+			return &kThreadCheck;
+		}
+		if (std::strcmp(id, CLAP_EXT_STATE) == 0) {
+			return &kState;
+		}
+		if (std::strcmp(id, CLAP_EXT_TIMER_SUPPORT) == 0 && guestOf(h)->roads_.registerTimer != nullptr) {
+			return &kTimer;
+		}
+		if (std::strcmp(id, CLAP_EXT_POSIX_FD_SUPPORT) == 0 && guestOf(h)->roads_.registerFd != nullptr) {
+			return &kFd;
+		}
+		return nullptr;
+	}
+	// request_callback / request_restart: recorded, then passed to the device's roads (thread-safe, from any thread). The callback is run, once, by `onMainThread`.
+	static void requestCallback(const clap_host* h) {
+		ClapGuest* g = guestOf(h);
+		g->callbackRequested_.store(true, std::memory_order_release);
+		if (g->roads_.requestMainThread != nullptr) {
+			g->roads_.requestMainThread(g->roads_.ctx);
+		}
+	}
+	static void requestRestart(const clap_host* h) {
+		ClapGuest* g = guestOf(h);
+		g->restartRequested_.store(true, std::memory_order_release);
+		if (g->roads_.requestRestart != nullptr) {
+			g->roads_.requestRestart(g->roads_.ctx);
+		}
+	}
+};
+
+std::unique_ptr<ClapGuest> ClapGuest::open(const std::string& path, const std::string& pluginId, const HostRoads& roads, std::string& error) {
 	std::unique_ptr<ClapGuest> g(new ClapGuest());
 	g->host_.clap_version = CLAP_VERSION;
 	g->host_.host_data = g.get();
@@ -76,10 +175,12 @@ std::unique_ptr<ClapGuest> ClapGuest::open(const std::string& path, const std::s
 	g->host_.vendor = "Owlet Records";
 	g->host_.url = nullptr;
 	g->host_.version = "0";
-	g->host_.get_extension = [](const clap_host*, const char*) -> const void* { return nullptr; };
-	g->host_.request_restart = [](const clap_host* h) { guestOf(h)->restartRequested_.store(true); };
+	g->roads_ = roads;
+	g->mainThread_.store(ClapHostExtensions::thisThread(), std::memory_order_release);
+	g->host_.get_extension = ClapHostExtensions::extension;
+	g->host_.request_restart = ClapHostExtensions::requestRestart;
 	g->host_.request_process = [](const clap_host*) {};
-	g->host_.request_callback = [](const clap_host* h) { guestOf(h)->callbackRequested_.store(true); };
+	g->host_.request_callback = ClapHostExtensions::requestCallback;
 
 	std::string why;
 	if (!g->module_.open(path, why)) {
@@ -130,6 +231,7 @@ std::unique_ptr<ClapGuest> ClapGuest::open(const std::string& path, const std::s
 }
 
 bool ClapGuest::activate(double sampleRate, int maxFrames) {
+	mainThread_.store(ClapHostExtensions::thisThread(), std::memory_order_release);
 	deactivate();
 	if (plugin_ == nullptr || maxFrames < 1) {
 		return false;
@@ -161,6 +263,7 @@ bool ClapGuest::processStereo(float* left, float* right, int frames) {
 	if (!active_ || frames <= 0) {
 		return false;
 	}
+	audioThread_.store(ClapHostExtensions::thisThread(), std::memory_order_release);
 	if (!processing_) {
 		if (!plugin_->start_processing(plugin_)) {
 			return false;
@@ -270,10 +373,10 @@ void ClapGuest::teardown() noexcept {
 
 ClapGuest::~ClapGuest() { teardown(); }
 
-OpenResult openHostedPlugin(const std::string& path, const std::string& pluginId) {
+OpenResult openHostedPlugin(const std::string& path, const std::string& pluginId, const HostRoads& roads) {
 	OpenResult r;
 	// CLAP IS THE ONLY FORMAT SO FAR. A second one is tried here, by what the file is, and the device never learns which answered.
-	r.plugin = ClapGuest::open(path, pluginId, r.error);
+	r.plugin = ClapGuest::open(path, pluginId, roads, r.error);
 	return r;
 }
 
@@ -395,6 +498,43 @@ void ClapGuest::setParamIndication(uint32_t id, bool mapped, bool modulated, con
 	if (ext->set_automation != nullptr) {
 		ext->set_automation(plugin_, id, mapped && modulated ? CLAP_PARAM_INDICATION_AUTOMATION_PLAYING : CLAP_PARAM_INDICATION_AUTOMATION_NONE,
 		                    mapped && modulated ? &color : nullptr);
+	}
+}
+
+} // namespace feathers::hosting
+
+namespace feathers::hosting {
+
+void ClapGuest::onMainThread() {
+	if (plugin_ == nullptr) {
+		return;
+	}
+	mainThread_.store(ClapHostExtensions::thisThread(), std::memory_order_release);
+	if (callbackRequested_.exchange(false, std::memory_order_acq_rel)) {
+		plugin_->on_main_thread(plugin_);
+	}
+	if (dirtyRequested_.exchange(false, std::memory_order_acq_rel) && roads_.markDirty != nullptr) {
+		roads_.markDirty(roads_.ctx);
+	}
+}
+
+void ClapGuest::onTimer(uint32_t timerId) {
+	if (plugin_ == nullptr) {
+		return;
+	}
+	const auto* ext = static_cast<const clap_plugin_timer_support*>(plugin_->get_extension(plugin_, CLAP_EXT_TIMER_SUPPORT));
+	if (ext != nullptr && ext->on_timer != nullptr) {
+		ext->on_timer(plugin_, timerId);
+	}
+}
+
+void ClapGuest::onFd(int fd, uint32_t flags) {
+	if (plugin_ == nullptr) {
+		return;
+	}
+	const auto* ext = static_cast<const clap_plugin_posix_fd_support*>(plugin_->get_extension(plugin_, CLAP_EXT_POSIX_FD_SUPPORT));
+	if (ext != nullptr && ext->on_fd != nullptr) {
+		ext->on_fd(plugin_, fd, static_cast<clap_posix_fd_flags_t>(flags));
 	}
 }
 

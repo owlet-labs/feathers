@@ -81,7 +81,7 @@ constexpr double kRate = 48000.0;
 
 TEST_CASE("the probe loads and scales a buffer by its default gain") {
 	std::string error;
-	std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(kProbePath, {}, error);
+	std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(kProbePath, {}, {}, error);
 	REQUIRE_MESSAGE(guest != nullptr, error);
 	REQUIRE(error.empty());
 	REQUIRE(guest->activate(kRate, 256));
@@ -119,7 +119,7 @@ TEST_CASE("the probe loads and scales a buffer by its default gain") {
 
 TEST_CASE("a file that is not a plugin is refused with a reason, and nothing is left loaded") {
 	std::string error;
-	CHECK(hosting::ClapGuest::open("/nonexistent/none.clap", {}, error) == nullptr);
+	CHECK(hosting::ClapGuest::open("/nonexistent/none.clap", {}, {}, error) == nullptr);
 	CHECK(!error.empty());
 	CHECK(hosting::openHostedPlugin("/nonexistent/none.clap").plugin == nullptr);
 }
@@ -435,6 +435,15 @@ public:
 	void process(float* l, float* r, int frames) { fx::plugin::kAudioOps.processStereo(storage_, l, r, frames); }
 	[[nodiscard]] fx::plugin::Status status() const { return fx::plugin::statusForTest(storage_); }
 	[[nodiscard]] void* storage() { return storage_; }
+	/// OPEN THE PLUGIN AGAIN, now that the host's services are in place (a plugin made before them was lent roads that had nowhere to go).
+	void setServices(const device::LeafServices& s) { services_ = s; }
+	void reopen() {
+		fx::plugin::kAudioOps.destruct(storage_);
+		fx::plugin::kAudioOps.construct(storage_);
+		fx::plugin::kAudioOps.setHost(storage_, services_);
+		fx::plugin::kAudioOps.prepare(storage_, kRate, 4096);
+	}
+	device::LeafServices services_ {};
 	[[nodiscard]] const clap_plugin* raw() const {
 		const auto* g = dynamic_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(storage_));
 		return g != nullptr ? g->raw() : nullptr;
@@ -453,7 +462,7 @@ TEST_CASE("a missing plugin's body re-saves byte-identical and the device passes
 	std::vector<uint8_t> blob;
 	{
 		std::string error;
-		std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(kProbePath, {}, error);
+		std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(kProbePath, {}, {}, error);
 		REQUIRE_MESSAGE(guest != nullptr, error);
 		setProbeCounter(guest->raw(), kCounter);
 		REQUIRE(guest->saveState(blob));
@@ -1079,6 +1088,141 @@ TEST_CASE("a host handing a shorter services table leaves the device working, wi
 		CHECK(tally.writes.empty());
 		CHECK(tally.dirty == 0);
 	}
+}
+
+//================================================================================================//
+// THE MAIN-THREAD ROADS — request_callback, thread-check, state.mark_dirty, timers, descriptors    //
+//================================================================================================//
+
+namespace {
+
+const probe::Extension& probeExt(const clap_plugin* plugin) {
+	const auto* ext = static_cast<const probe::Extension*>(plugin->get_extension(plugin, probe::kExtensionId));
+	REQUIRE(ext != nullptr);
+	return *ext;
+}
+
+/// THE OUTER HOST'S TIMER AND DESCRIPTOR ROADS, as a test host: it hands out ids and remembers what was asked.
+struct OuterRoads {
+	std::vector<std::pair<uint32_t, uint32_t>> timers; // outer id, period
+	std::vector<uint32_t> timersGone;
+	std::vector<std::pair<int, uint32_t>> fds;
+	std::vector<int> fdsGone;
+	uint32_t next = 100;
+
+	rack::Converger::OuterTimerHooks hooks() {
+		rack::Converger::OuterTimerHooks h;
+		h.ctx = this;
+		h.registerTimer = [](void* c, uint32_t period, uint32_t* id) {
+			auto* self = static_cast<OuterRoads*>(c);
+			*id = self->next++;
+			self->timers.emplace_back(*id, period);
+			return true;
+		};
+		h.unregisterTimer = [](void* c, uint32_t id) { static_cast<OuterRoads*>(c)->timersGone.push_back(id); };
+		h.registerFd = [](void* c, int fd, uint32_t flags) {
+			static_cast<OuterRoads*>(c)->fds.emplace_back(fd, flags);
+			return true;
+		};
+		h.unregisterFd = [](void* c, int fd) { static_cast<OuterRoads*>(c)->fdsGone.push_back(fd); };
+		return h;
+	}
+};
+
+} // namespace
+
+TEST_CASE("a request_callback from the plugin's audio thread runs exactly one on_main_thread, on the main thread") {
+	const uint64_t mainThread = probe::thisThread();
+	setGuestPath(kProbePath);
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.prepare(kRate, 4096);
+	chain.adopt(kPluginCatalogue);
+	const size_t lane = seatPlugin(chain);
+	const clap_plugin* plugin = rawIn(chain, lane);
+	REQUIRE(reportOf(plugin).activateIsMain); // thread-check, asked in `activate`
+
+	probeExt(plugin).askCallbackInProcess(plugin);
+	runBlock(chain); // the plugin asks, from inside `process`, on the audio thread
+	probe::Report rep = reportOf(plugin);
+	CHECK(rep.processIsAudio);
+	CHECK_FALSE(rep.processIsMain);
+	// NOT RUN WHERE IT WAS ASKED: the plugin has not been called back yet, and the host was asked for a visit.
+	CHECK(rep.onMainThreadCalls == 0);
+	CHECK(chain.bridge()->takeLeafRequests().callback);
+
+	// THE HOST'S VISIT: one call, on this (the main) thread, where the plugin is told it is the main thread and not the audio thread.
+	service(chain, lane);
+	rep = reportOf(plugin);
+	CHECK(rep.onMainThreadCalls == 1);
+	CHECK(rep.onMainThreadThread == mainThread);
+	CHECK(rep.mainCallIsMain);
+	CHECK_FALSE(rep.mainCallIsAudio);
+	// ONCE PER REQUEST: another visit with nothing asked calls nothing.
+	service(chain, lane);
+	CHECK(reportOf(plugin).onMainThreadCalls == 1);
+}
+
+TEST_CASE("a plugin's state.mark_dirty reaches the host as a dirty patch, on the main thread's beat") {
+	setGuestPath(kProbePath);
+	ServiceTally tally;
+	DeviceBox device;
+	device.setServices(talliedServices(&tally, sizeof(device::LeafServices)));
+	// THE DEVICE LENT ITS ROADS AT OPEN, BEFORE THE HOST'S SERVICES ARRIVED: reopen so the plugin is created with them in place.
+	device.reopen();
+	probeExt(device.raw()).markDirty(device.raw());
+	CHECK(tally.dirty == 0); // asked, and a beat requested; not yet told
+	CHECK(tally.callbacks >= 1);
+	fx::plugin::kAudioOps.service(device.storage());
+	CHECK(tally.dirty == 1);
+	fx::plugin::kAudioOps.service(device.storage());
+	CHECK(tally.dirty == 1);
+}
+
+TEST_CASE("a plugin's timer and descriptor are registered with the outer host and fire through it, on the main thread") {
+	const uint64_t mainThread = probe::thisThread();
+	setGuestPath(kProbePath);
+	OuterRoads outer;
+	{
+		rack::InnerChain chain { rack::kRackAxes };
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		chain.bridge()->setOuterTimerHooks(outer.hooks());
+		const size_t lane = seatPlugin(chain);
+		const clap_plugin* plugin = rawIn(chain, lane);
+		rack::RackBridge* bridge = chain.bridge();
+
+		// THE PLUGIN ASKS FOR A 25 ms TIMER: the outer host is asked for one, and the plugin is given an id of its own.
+		const uint32_t id = probeExt(plugin).registerTimer(plugin, 25);
+		REQUIRE(id != 0);
+		REQUIRE(outer.timers.size() == 1);
+		CHECK(outer.timers[0].second == 25);
+		const uint32_t outerId = outer.timers[0].first;
+		// THE OUTER HOST'S TIMER FIRES: the plugin's `on_timer` runs with ITS id, on this thread; an id that is nobody's is not ours.
+		CHECK(bridge->onOuterTimer(outerId));
+		CHECK_FALSE(bridge->onOuterTimer(outerId + 1000));
+		probe::Report rep = reportOf(plugin);
+		CHECK(rep.timerFires == 1);
+		CHECK(rep.lastTimerId == id);
+		CHECK(rep.timerThread == mainThread);
+
+		// A DESCRIPTOR, THE SAME WAY.
+		REQUIRE(probeExt(plugin).registerFd(plugin, 42));
+		REQUIRE(outer.fds.size() == 1);
+		CHECK(outer.fds[0].first == 42);
+		CHECK(outer.fds[0].second == 1u); // readable
+		CHECK(bridge->onOuterFd(42, 1u));
+		CHECK_FALSE(bridge->onOuterFd(43, 1u));
+		rep = reportOf(plugin);
+		CHECK(rep.fdFires == 1);
+		CHECK(rep.lastFd == 42);
+		CHECK(rep.fdThread == mainThread);
+		CHECK(outer.timersGone.empty());
+	}
+	// THE DEVICE GONE, WHAT IT REGISTERED IS GIVEN BACK to the outer host.
+	REQUIRE(outer.timersGone.size() == 1);
+	CHECK(outer.timersGone[0] == outer.timers[0].first);
+	REQUIRE(outer.fdsGone.size() == 1);
+	CHECK(outer.fdsGone[0] == 42);
 }
 TEST_CASE("the body reads what it wrote and refuses what it cannot read whole") {
 	fx::plugin::Body in;

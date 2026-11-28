@@ -519,6 +519,14 @@ struct LeafServices {
 	void (*requestCallback)(void* host, DeviceInstanceId self) = nullptr;
 	/// ASK THE HOST TO DEACTIVATE AND RE-ACTIVATE (a latency or a port layout that moved).
 	void (*requestRestart)(void* host, DeviceInstanceId self) = nullptr;
+	/// **A PERIODIC CALL ON THE MESSAGE THREAD, THROUGH THE HOST'S OWN TIMER** (the DAW's `timer-support`): MESSAGE THREAD. Returns a timer id (never 0) the host will
+	/// pass to `AudioOps::onTimer`, or 0 when the host has none. APPENDED (read through `offers`).
+	uint32_t (*registerTimer)(void* host, DeviceInstanceId self, uint32_t periodMs) = nullptr;
+	void (*unregisterTimer)(void* host, DeviceInstanceId self, uint32_t timerId) = nullptr;
+	/// **A FILE DESCRIPTOR WATCHED ON THE MESSAGE THREAD** (the DAW's `posix-fd-support`): `flags` is a bit set, 1 readable, 2 writable, 4 error. MESSAGE THREAD.
+	/// The host answers with `AudioOps::onFd`. False when the host has none. APPENDED.
+	bool (*registerFd)(void* host, DeviceInstanceId self, int fd, uint32_t flags) = nullptr;
+	void (*unregisterFd)(void* host, DeviceInstanceId self, int fd) = nullptr;
 
 	/// WHETHER THIS TABLE HOLDS ENTRY `member` — inside `size` and non-null. Ask it before every call: `if (services.offers(&LeafServices::requestRestart))`.
 	template <typename F>
@@ -780,6 +788,10 @@ struct AudioOps {
 	/// modulatable, or to none). Returns a static string the host may show; null for every control a device does not restrict. NULL IS THE
 	/// DECLARATION of a device that admits every route its descriptor does. APPENDED.
 	const char* (*routeRefusal)(const float* fields, size_t fieldsPresent, size_t control) = nullptr;
+	/// **A TIMER THE DEVICE REGISTERED THROUGH `LeafServices::registerTimer` FIRED**, MESSAGE THREAD. APPENDED.
+	void (*onTimer)(void* storage, uint32_t timerId) = nullptr;
+	/// **A DESCRIPTOR THE DEVICE REGISTERED THROUGH `LeafServices::registerFd` IS READY** (`flags`: 1 readable, 2 writable, 4 error), MESSAGE THREAD. APPENDED.
+	void (*onFd)(void* storage, int fd, uint32_t flags) = nullptr;
 };
 
 /// WHAT A HOST TELLS A MODULATOR AT THE MOMENT IT ADVANCES IT.

@@ -98,6 +98,22 @@ struct Report {
 	/// EVERY PARAMETER EVENT HANDED TO THE PLUGIN (in `process` or `params.flush`), the first `kMaxLoggedEvents` of them, and how many value events there were in all.
 	uint32_t eventCount = 0;
 	uint32_t valueEvents = 0;
+	/// THE MAIN-THREAD ROADS: `on_main_thread` calls (and the thread of the last), what `thread-check` answered in `activate`, in `process` and in
+	/// `on_main_thread` (as the plugin asked the host), and the timer and descriptor callbacks that reached it.
+	uint32_t onMainThreadCalls = 0;
+	uint64_t onMainThreadThread = 0;
+	bool activateIsMain = false;
+	bool processIsAudio = false;
+	bool processIsMain = false;
+	bool mainCallIsMain = false;
+	bool mainCallIsAudio = false;
+	uint32_t timerFires = 0;
+	uint32_t lastTimerId = 0;
+	uint64_t timerThread = 0;
+	uint32_t fdFires = 0;
+	int lastFd = -1;
+	uint32_t lastFdFlags = 0;
+	uint64_t fdThread = 0;
 	/// `param_mod` EVENTS HANDED TO THE PLUGIN (also in `events`, with `type` CLAP_EVENT_PARAM_MOD and the amount as `value`), and the offset it now holds on each parameter.
 	uint32_t modEvents = 0;
 	double gainMod = 0.0;
@@ -129,6 +145,13 @@ struct Extension {
 	/// HAVE THE PLUGIN DO WHAT ITS OWN GUI WOULD: move parameter `id` to `value` (its own units), or begin/end a gesture on it. The events go out in the next `process` (time 0), and a moved value is the plugin's own too.
 	void (*emitValue)(const clap_plugin* plugin, clap_id id, double value);
 	void (*emitGesture)(const clap_plugin* plugin, clap_id id, bool begin);
+	/// THE PLUGIN ASKS ITS HOST FOR A MAIN-THREAD CALLBACK from inside its next `process` (the audio thread).
+	void (*askCallbackInProcess)(const clap_plugin* plugin);
+	/// THE PLUGIN SAYS ITS STATE CHANGED (`state.mark_dirty`), now.
+	void (*markDirty)(const clap_plugin* plugin);
+	/// THE PLUGIN REGISTERS A TIMER AND A DESCRIPTOR with its host: the timer id it was given (0 when refused), whether the descriptor was taken.
+	uint32_t (*registerTimer)(const clap_plugin* plugin, uint32_t periodMs);
+	bool (*registerFd)(const clap_plugin* plugin, int fd);
 };
 
 } // namespace feathers::test::probe

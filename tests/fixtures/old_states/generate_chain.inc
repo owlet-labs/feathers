@@ -75,21 +75,25 @@ void hostValues(Manifest& m, Venue& v, bool write) {
 	}
 }
 
-void renderChain(Manifest& m, Venue& v) {
-	v.tone();
-	for (int b = 0; b < 8; ++b) {
-		v.run();
-	}
-	std::string samples;
-	for (size_t i = 0; i < 64; ++i) {
-		samples += f6(v.l[i]) + (i + 1 < 64 ? " " : "");
-	}
-	m.line("render " + samples);
-}
-
-void save(const std::string& name, Venue& v, Manifest& m) {
+/// SAVED THROUGH THE PLUGIN'S OWN state.save; THE RENDER IS TAKEN FROM THE BLOB ITSELF (a fresh plugin loads it, takes one settle, renders eight blocks of the
+/// same tone), because the instance built by hand carries the history of its own edits, which a case that loads a blob cannot reproduce.
+void save(const std::string& name, Venue& v, Manifest& m, bool renders) {
 	const std::vector<char> bytes = saveState(v.plugin);
 	writeFile(name + ".state", bytes.data(), bytes.size());
+	if (renders) {
+		Venue again;
+		REQUIRE(loadRackState(again.plugin, bytes));
+		again.settle();
+		again.tone();
+		for (int b = 0; b < 8; ++b) {
+			again.run();
+		}
+		std::string samples;
+		for (size_t i = 0; i < 64; ++i) {
+			samples += f6(again.l[i]) + (i + 1 < 64 ? " " : "");
+		}
+		m.line("render " + samples);
+	}
 	const std::string text = manifestText(m);
 	writeFile(name + ".manifest", text.data(), text.size());
 }
@@ -120,8 +124,7 @@ TEST_CASE("OLD STATE FIXTURES (generator, env-guarded): the standalone Chain plu
 	m.line("scenario d: standalone Chain plugin");
 	hostValues(m, v, true);
 	describeChain(m, "chain", bridge);
-	renderChain(m, v);
-	save("d_chain_plugin", v, m);
+	save("d_chain_plugin", v, m, true);
 }
 
 TEST_CASE("OLD STATE FIXTURES (generator, env-guarded): the standalone Note Rack plugin, macros routed inside, host ids 0-7 written" * doctest::skip(std::getenv("FEATHERS_OLD_STATE_DIR") == nullptr)) {
@@ -148,5 +151,5 @@ TEST_CASE("OLD STATE FIXTURES (generator, env-guarded): the standalone Note Rack
 	hostValues(m, v, true);
 	describeChain(m, "chain", bridge);
 	m.line("render none (a note-only plugin has no audio)");
-	save("f_note_rack_plugin", v, m);
+	save("f_note_rack_plugin", v, m, false);
 }

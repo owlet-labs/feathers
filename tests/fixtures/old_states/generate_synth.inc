@@ -58,10 +58,22 @@ void macroValues(Manifest& m, const std::string& where, HostedPlugin& host, uint
 	}
 }
 
+/// SAVED THROUGH THE PLUGIN'S OWN state.save, then THE RENDER IS TAKEN FROM THE BLOB ITSELF: a fresh plugin loads it, takes one settle (what a host's load is
+/// followed by) and renders eight blocks of a held middle C. A render of the instance that was built by hand would carry the build's own history (the blocks it
+/// ran while it was edited), which a case that loads a blob cannot reproduce.
 void saveScenario(const std::string& name, HostedPlugin& host, Manifest& m) {
 	StateBytes saved;
 	REQUIRE(saveState(host.plugin(), &saved));
 	writeFile(name + ".state", saved.bytes.data(), saved.bytes.size());
+	HostedPlugin again;
+	const auto* state = static_cast<const clap_plugin_state*>(again.plugin()->get_extension(again.plugin(), CLAP_EXT_STATE));
+	REQUIRE(state != nullptr);
+	StateBytes in;
+	in.bytes = saved.bytes;
+	clap_istream stream = in.in();
+	REQUIRE(state->load(again.plugin(), &stream));
+	settle(again);
+	renderInto(m, again);
 	const std::string text = m.text.str();
 	writeFile(name + ".manifest", text.data(), text.size());
 }
@@ -146,7 +158,6 @@ TEST_CASE("OLD STATE FIXTURES (generator, env-guarded): a Rack in the synth's fx
 	REQUIRE(live != nullptr);
 	macroValues(m, "rack", host, slot, kMacroNames, 3);
 	describeRack(m, "rack", *live);
-	renderInto(m, host);
 	saveScenario("a_rack_in_fx_lane", host, m);
 }
 
@@ -186,7 +197,6 @@ TEST_CASE("OLD STATE FIXTURES (generator, env-guarded): a Chain in the synth's f
 	REQUIRE(live != nullptr);
 	macroValues(m, "chain", host, slot, kMacroNames, 3);
 	describeChain(m, "chain", *live);
-	renderInto(m, host);
 	saveScenario("b_chain_in_fx_lane", host, m);
 }
 
@@ -228,6 +238,5 @@ TEST_CASE("OLD STATE FIXTURES (generator, env-guarded): a Rack nested in a Rack 
 	REQUIRE(live != nullptr);
 	macroValues(m, "outer", host, slot, kMacroNames, 1);
 	describeRack(m, "outer", *live);
-	renderInto(m, host);
 	saveScenario("c_rack_in_rack_chain", host, m);
 }

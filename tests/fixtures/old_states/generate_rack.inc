@@ -69,18 +69,24 @@ TEST_CASE("OLD STATE FIXTURES (generator, env-guarded): the standalone Rack plug
 		m.line("host " + std::to_string(id) + " value " + f6(value));
 	}
 	describeRack(m, "rack", theRack);
-	std::fill(v.inL.begin(), v.inL.end(), 0.5f);
-	std::fill(v.inR.begin(), v.inR.end(), 0.5f);
+	// SAVED THROUGH THE PLUGIN'S OWN state.save; THE RENDER IS TAKEN FROM THE BLOB ITSELF (a fresh plugin loads it, one block and a main-thread visit, then eight
+	// blocks of a constant 0.5 input), because the instance built by hand carries the history of its own edits.
+	const std::vector<unsigned char> bytes = save(v.plugin);
+	Venue again;
+	REQUIRE(load(again.plugin, bytes));
+	again.run(512);
+	again.mainThread();
+	std::fill(again.inL.begin(), again.inL.end(), 0.5f);
+	std::fill(again.inR.begin(), again.inR.end(), 0.5f);
 	std::vector<float> kept;
 	for (int b = 0; b < 8; ++b) {
-		v.run(256, nullptr, &kept);
+		again.run(256, nullptr, &kept);
 	}
 	std::string samples;
 	for (size_t i = 0; i < 64; ++i) {
-		samples += f6(kept[kept.size() - 8 * 256 + i]) + (i + 1 < 64 ? " " : "");
+		samples += f6(kept[i]) + (i + 1 < 64 ? " " : "");
 	}
 	m.line("render " + samples);
-	const std::vector<unsigned char> bytes = save(v.plugin);
 	writeFile("e_rack_plugin.state", bytes.data(), bytes.size());
 	const std::string text = manifestText(m);
 	writeFile("e_rack_plugin.manifest", text.data(), text.size());

@@ -23,6 +23,9 @@
 #include "mod/arp/pattern_types.h"
 #include "plugin/device_registry.h"
 #include "plugin/ui/card_factory.h"
+#include "plugin/ui/expanded_views.h"
+#include "plugin/ui/parallel_rack_card.h"
+#include "rack/parallel_rack.h"
 #include "plugin/ui/control_face.h"
 #include "plugin/ui/device_control.h"
 #include "plugin/ui/fader_pill.h"
@@ -755,4 +758,249 @@ TEST_CASE("value popup: one post per change on every road - value box, switch ch
 	REQUIRE(changeOnce(fader, resControl, -20.0f));
 	CHECK(own == 1);
 	CHECK(counter.lines.empty());
+}
+
+// THE SAME SWEEP, WIDENED TO EVERY HOST THIS BINARY CAN STAND UP WITHOUT A SYNTH: a device's WINDOW (the view `makeExpandedView` builds, which
+// carries its own layer), a container's card with devices in its chains (the Rack's front column, a Chain's own column, two deep: a Rack in a Chain
+// in a Rack), and a Rack's own window. Every destination control a drawn face offers is routed from a macro through ITS OWN host (the chain's
+// bridge for a control inside a chain), its depth is set, and the host's layer must show the box with that control's own text.
+namespace {
+
+struct SweepResult {
+	size_t destinations = 0;
+	std::vector<std::string> silent;
+};
+
+/// THE BOX SOME LAYER IN `frame`'S TREE SHOWS (the host's own, or a nested card's: a face drawn by an inner card is boxed by that card's layer, and
+/// only one box is shown for a route), as its value line; empty when none is showing.
+std::string shownLine(visage::Frame& frame) {
+	if (auto* layer = dynamic_cast<ui::ModReadoutLayer*>(&frame); layer != nullptr && layer->shown()) {
+		return layer->valueLine();
+	}
+	for (visage::Frame* child : frame.children()) {
+		if (std::string line = shownLine(*child); !line.empty()) {
+			return line;
+		}
+	}
+	return {};
+}
+
+/// One host: `frame` with its layer and update. `where` names it in a failure.
+void sweepHost(Rig& rig, visage::Frame& frame, ui::ModReadoutLayer& layer, const std::function<bool()>& update, const std::string& where,
+               double& clock, SweepResult& out) {
+	(void)update();
+	std::vector<const ui::DeviceControl*> controls;
+	collectDestinations(&frame, controls);
+	const backplane::Source source = backplane::Source::core(1);
+	for (const ui::DeviceControl* dc : controls) {
+		auto* host = static_cast<backplane::DeviceHost*>(const_cast<void*>(dc->readoutIdentity()));
+		const backplane::Destination dest = dc->destination();
+		host->setRouteAmount(source, dest, 0.3f);
+		rig.bridge.drain();
+		ui::LiveAmount::reset();
+		ui::LiveAmount::begin(dc->readoutIdentity(), source, dest);
+		(void)update();
+		rig.block();
+		(void)update();
+		rig.block(); // the engine answers the pair a window names one block later than a card does
+		(void)update();
+		++out.destinations;
+		const std::optional<ui::ModReadout> want = const_cast<ui::DeviceControl*>(dc)->routeReadout(source);
+		const std::string line = shownLine(frame);
+		(void)layer;
+		if (!want.has_value() || line != want->text) {
+			out.silent.push_back(where + " / " + dc->desc().name + (want.has_value() ? "" : " [no readout]") + (line.empty() ? " [nothing shown]" : " [said " + line + "]"));
+		}
+		ui::LiveAmount::end(dc->readoutIdentity(), source, dest);
+		clock += 3.0 * ui::LiveAmount::kLingerMs;
+		(void)update();
+		host->setRouteAmount(source, dest, 0.0f);
+		rig.bridge.drain();
+	}
+}
+
+} // namespace
+
+TEST_CASE("depth box sweep, windows and containers: every destination control in a device's window, a Rack's and Chain's columns two deep, and a Rack's window shows the box") {
+	double clock = 1000.0;
+	SweepResult result;
+	ui::LiveAmount::setClockForTest([&clock] { return clock; });
+	namespace pr = rack::parallel;
+	// EVERY DEVICE'S OWN WINDOW.
+	for (const device::Descriptor& d : kDevices) {
+		if (!ui::hasExpandedView(d)) {
+			continue;
+		}
+		Rig rig;
+		const DeviceInstanceId id = rig.add(d.traits.tag);
+		if (id == kNoInstance) {
+			continue;
+		}
+		ui::WidgetRegistry registry;
+		std::unique_ptr<ui::ExpandedView> view = ui::makeExpandedView(rig.bridge, nullptr, registry, id, d, nullptr);
+		if (view == nullptr) {
+			continue;
+		}
+		view->setModulation(&rig.mod, &rig.history);
+		const visage::Point want = view->minimumSize();
+		view->setBounds(0, 0, std::max(want.x, 200.0f), std::max(want.y, 200.0f));
+		view->resized();
+		rig.bridge.setMacro(1, 0.6f);
+		sweepHost(rig, *view, view->modReadoutLayer(), [&] { return view->update(); }, std::string("window of ") + d.traits.name, clock, result);
+	}
+	// A RACK WITH CHAINS HOLDING DEVICES, and a Chain holding a Rack holding a Chain with devices: two deep. The card and the window are stood
+	// up in rigs of their own, because a card and a window over one device both draw a face for its controls and only one box is ever shown.
+	// THE WINDOW IN EACH VIEW (Strips, Tabs, Pads, List) AND WITH THE PANE (Tabs + Window), the card once: seven hosts.
+	struct RackHost {
+		bool asWindow;
+		int view;
+		int front;
+		const char* name;
+	};
+	const RackHost rackHosts[] = { { false, 0, 0, "Rack card" }, { true, 0, 0, "Rack window Strips" }, { true, 1, 0, "Rack window Tabs" },
+		                           { true, 2, 0, "Rack window Pads" }, { true, 3, 0, "Rack window List" }, { true, 1, 1, "Rack window Tabs + pane" },
+		                           { true, 2, 1, "Rack window Pads + pane" } };
+	for (const RackHost& host : rackHosts) {
+		const bool asWindow = host.asWindow;
+		Rig rig;
+		const DeviceInstanceId rackId = rig.add(pr::kTraits.tag);
+		REQUIRE(rackId != kNoInstance);
+		pr::Rack* rack = pr::rackOf(rig.bridge.containerSurfaceOf(rackId));
+		REQUIRE(rack != nullptr);
+		while (rack->chainCount() < 2) {
+			REQUIRE(rack->addChain() != SIZE_MAX);
+		}
+		for (size_t c = 0; c < 2; ++c) {
+			REQUIRE(rack->chainAt(c)->bridge()->addDevice(filt::kTraits.tag) != kNoInstance);
+			rack->setOpen(c, true);
+		}
+		rack::RackBridge& chain0 = *rack->chainAt(0)->bridge();
+		const DeviceInstanceId inner = chain0.addDevice(rack::kDeviceDescriptor.traits.tag);
+		REQUIRE(inner != kNoInstance);
+		// AND THAT CHAIN HOLDS A RACK, whose chain holds a filter: a Rack in a Chain in a Rack's chain, three containers deep.
+		if (rack::RackBridge* innerChain = rack::bridgeOf(chain0.containerSurfaceOf(inner))) {
+			const DeviceInstanceId deepRack = innerChain->addDevice(pr::kTraits.tag);
+			REQUIRE(deepRack != kNoInstance);
+			if (pr::Rack* deep = pr::rackOf(innerChain->containerSurfaceOf(deepRack))) {
+				while (deep->chainCount() < 1) {
+					REQUIRE(deep->addChain() != SIZE_MAX);
+				}
+				REQUIRE(deep->chainAt(0)->bridge()->addDevice(filt::kTraits.tag) != kNoInstance);
+			}
+		}
+		rig.bridge.setField(rackId, static_cast<size_t>(pr::Param::View), static_cast<float>(host.view));
+		rig.bridge.setField(rackId, static_cast<size_t>(pr::Param::Front), static_cast<float>(host.front));
+		rig.bridge.drain();
+		rig.bridge.setMacro(1, 0.6f);
+		ui::WidgetRegistry registry;
+		if (!asWindow) {
+			std::unique_ptr<ui::FxCard> card = ui::makeCustomCard(rig.bridge, registry, rackId, pr::kDescriptor, nullptr, &rig.mod, &rig.history);
+			REQUIRE(card != nullptr);
+			card->setModulation(&rig.mod, &rig.history);
+			card->setLaneAxis(ui::FxCard::LaneAxis::Horizontal);
+			card->setBounds(0, 0, 900, 700);
+			sweepHost(rig, *card, card->modReadoutLayer(), [&] { return card->update(); }, host.name, clock, result);
+		}
+		else {
+			std::unique_ptr<ui::ExpandedView> window = ui::makeExpandedView(rig.bridge, nullptr, registry, rackId, pr::kDescriptor, nullptr);
+			REQUIRE(window != nullptr);
+			window->setModulation(&rig.mod, &rig.history);
+			const visage::Point want = window->minimumSize();
+			window->setBounds(0, 0, std::max(want.x, 600.0f), std::max(want.y, 500.0f));
+			window->resized();
+			sweepHost(rig, *window, window->modReadoutLayer(), [&] { return window->update(); }, host.name, clock, result);
+		}
+	}
+	ui::LiveAmount::setClockForTest(nullptr);
+	REQUIRE(result.destinations > 100); // not vacuous
+	std::string list;
+	for (const std::string& s : result.silent) {
+		list += s + "; ";
+	}
+	INFO("controls with no box: " << list);
+	CHECK(result.silent.empty());
+}
+
+// THE DEPTH BOX FOR THE KINDS OF SOURCE A ROUTE CAN COME FROM, into a control inside a chain of a Rack: a macro of the chain, a sibling
+// modulator in the chain, and the parent's own macro seen from inside (an outer source). A modulator in the Rack's LANE is NOT here: standing a
+// lane device up in this harness crashed the block (see the report), so that source kind is unexercised. The engine must be
+// able to read each source's present value, or the box has nothing to print.
+TEST_CASE("depth box sweep, sources: a chain's macro, a sibling modulator and the parent's macro each show the box on a control inside the chain") {
+	namespace pr = rack::parallel;
+	double clock = 1000.0;
+	ui::LiveAmount::setClockForTest([&clock] { return clock; });
+	Rig rig;
+	const DeviceInstanceId rackId = rig.add(pr::kTraits.tag);
+	REQUIRE(rackId != kNoInstance);
+	pr::Rack* rack = pr::rackOf(rig.bridge.containerSurfaceOf(rackId));
+	REQUIRE(rack != nullptr);
+	while (rack->chainCount() < 1) {
+		REQUIRE(rack->addChain() != SIZE_MAX);
+	}
+	rack::RackBridge& chain = *rack->chainAt(0)->bridge();
+	const DeviceInstanceId filter = chain.addDevice(filt::kTraits.tag);
+	const DeviceInstanceId lfo = chain.addDevice(mod::lfo::kTraits.tag);
+	REQUIRE(filter != kNoInstance);
+	REQUIRE(lfo != kNoInstance);
+	chain.setOuterGate(rack::ChainRecord::gateOver(&rig.bridge.recordForTest(), rackId));
+	rig.bridge.drain();
+	rig.bridge.setMacro(1, 0.6f);
+	struct Kind {
+		const char* name;
+		backplane::Source source;
+	};
+	std::vector<Kind> kinds = {
+		{ "chain macro", backplane::Source::core(1) },
+		{ "sibling modulator", backplane::Source::output(lfo, 0) },
+		{ "parent macro (outer)", backplane::Source::core(1).asOuter() },
+	};
+	ui::WidgetRegistry registry;
+	std::unique_ptr<ui::FxCard> card = ui::makeCustomCard(chain, registry, filter, filt::kDescriptor, nullptr, &rig.mod, &rig.history);
+	REQUIRE(card != nullptr);
+	card->setModulation(&rig.mod, &rig.history);
+	card->setLaneAxis(ui::FxCard::LaneAxis::Horizontal);
+	card->setBounds(0, 0, 420, 600);
+	std::vector<const ui::DeviceControl*> controls;
+	collectDestinations(card.get(), controls);
+	REQUIRE(controls.size() > 3);
+	std::vector<std::string> silent;
+	size_t tried = 0;
+	for (const Kind& kind : kinds) {
+		CAPTURE(kind.name);
+		size_t triedHere = 0;
+		for (const ui::DeviceControl* dc : controls) {
+			const backplane::Destination dest = dc->destination();
+			chain.setRouteAmount(kind.source, dest, 0.3f);
+			if (chain.routeAmount(kind.source, dest) == 0.0f) {
+				continue; // the routing rule refuses this pair (a source that may not reach it): no route, no box to want
+			}
+			rig.bridge.drain();
+			ui::LiveAmount::reset();
+			ui::LiveAmount::begin(chain.routeIdentity(), kind.source, dest);
+			for (int i = 0; i < 3; ++i) {
+				(void)card->update();
+				rig.block();
+			}
+			++tried;
+			++triedHere;
+			const std::optional<ui::ModReadout> want = const_cast<ui::DeviceControl*>(dc)->routeReadout(kind.source);
+			if (!want.has_value() || shownLine(*card) != want->text) {
+				silent.push_back(std::string(kind.name) + " -> " + dc->desc().name + (want.has_value() ? "" : " [no readout]"));
+			}
+			ui::LiveAmount::end(chain.routeIdentity(), kind.source, dest);
+			clock += 3.0 * ui::LiveAmount::kLingerMs;
+			(void)card->update();
+			chain.setRouteAmount(kind.source, dest, 0.0f);
+			rig.bridge.drain();
+		}
+		CHECK(triedHere > 0); // not vacuous for this kind: the routing rule admitted it somewhere
+	}
+	ui::LiveAmount::setClockForTest(nullptr);
+	REQUIRE(tried > 10);
+	std::string list;
+	for (const std::string& s : silent) {
+		list += s + "; ";
+	}
+	INFO("sources with no box: " << list);
+	CHECK(silent.empty());
 }

@@ -36,6 +36,41 @@ constexpr int kBaseMargin = 6;
 constexpr unsigned long kQuiet = 0x20232eul;
 constexpr unsigned long kQuietEdge = 0x3a3f50ul;
 
+/// THE TOP-LEVEL WINDOW THAT HOLDS `window`, the only kind a window manager keeps another window above: the first one up the tree that a manager manages (it
+/// carries `WM_STATE`), and with no such mark the one just under the root. A transient hint naming a child inside the host's window is ignored, and our frame
+/// then goes behind the host on its first click.
+Window topLevelOf(Display* display, Window window) {
+	const Atom managed = XInternAtom(display, "WM_STATE", False);
+	for (;;) {
+		Atom type = 0;
+		int format = 0;
+		unsigned long count = 0;
+		unsigned long after = 0;
+		unsigned char* data = nullptr;
+		const int got = XGetWindowProperty(display, window, managed, 0, 0, False, AnyPropertyType, &type, &format, &count, &after, &data);
+		if (data != nullptr) {
+			XFree(data);
+		}
+		if (got == Success && type != 0) {
+			return window;
+		}
+		Window root = 0;
+		Window parent = 0;
+		Window* children = nullptr;
+		unsigned int n = 0;
+		if (XQueryTree(display, window, &root, &parent, &children, &n) == 0) {
+			return window;
+		}
+		if (children != nullptr) {
+			XFree(children);
+		}
+		if (parent == 0 || parent == root) {
+			return window;
+		}
+		window = parent;
+	}
+}
+
 class FrameX11 final : public PluginFrame {
 public:
 	FrameX11(Display* display, uint64_t transientFor, const std::string& title, uint32_t w, uint32_t h, double scale)
@@ -48,7 +83,7 @@ public:
 		deleteAtom_ = XInternAtom(display_, "WM_DELETE_WINDOW", False);
 		XSetWMProtocols(display_, frame_, &deleteAtom_, 1);
 		if (transientFor != 0) {
-			XSetTransientForHint(display_, frame_, static_cast<Window>(transientFor));
+			XSetTransientForHint(display_, frame_, topLevelOf(display_, static_cast<Window>(transientFor)));
 		}
 		setTitle(title);
 		XMapWindow(display_, content_); // the content is mapped inside the frame; the frame itself is shown by `show`

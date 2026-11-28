@@ -1693,6 +1693,36 @@ TEST_CASE("arming a control then a click in the plugin's editor binds that param
 	CHECK(reportOf(rig.plugin).guiClicks == 2);
 }
 
+TEST_CASE("the plugin frame is transient for the host's top-level window and not for the child it was opened over") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	const Window root = DefaultRootWindow(x.display);
+	// A HOST AS A MANAGER LEAVES IT: the manager's frame, the host's top-level in it (marked WM_STATE), a child, and the editor's window in that.
+	const Window decoration = XCreateSimpleWindow(x.display, root, 0, 0, 600, 400, 0, 0, 0);
+	const Window top = XCreateSimpleWindow(x.display, decoration, 0, 0, 600, 400, 0, 0, 0);
+	const Window holder = XCreateSimpleWindow(x.display, top, 0, 0, 500, 300, 0, 0, 0);
+	const Window editor = XCreateSimpleWindow(x.display, holder, 0, 0, 500, 300, 0, 0, 0);
+	const Atom managed = XInternAtom(x.display, "WM_STATE", 0);
+	const long state[2] = { 1, 0 };
+	XChangeProperty(x.display, top, managed, managed, 32, PropModeReplace, reinterpret_cast<const unsigned char*>(state), 2);
+	XSync(x.display, 0);
+	EditorRig rig;
+	const auto transientOf = [&](Window over) -> Window {
+		REQUIRE(fx::plugin::openEditor(rig.storage, static_cast<uint64_t>(over), 1.0));
+		Window named = 0;
+		(void)XGetTransientForHint(x.display, static_cast<Window>(rig.frame()->windowId()), &named);
+		fx::plugin::closeEditor(rig.storage);
+		return named;
+	};
+	CHECK(transientOf(editor) == top);
+	CHECK(transientOf(top) == top);
+	// NO MANAGER'S MARK ANYWHERE: the window just under the root.
+	XDeleteProperty(x.display, top, managed);
+	XSync(x.display, 0);
+	CHECK(transientOf(editor) == decoration);
+	XDestroyWindow(x.display, decoration);
+}
+
 TEST_CASE("Escape in the frame disarms, and a request from the plugin to resize its editor resizes the frame") {
 	XClient x;
 	REQUIRE_DISPLAY(x);

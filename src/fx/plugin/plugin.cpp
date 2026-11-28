@@ -522,8 +522,8 @@ struct OpsPlugin {
 		mirroredMask = -1; // modulatable flags may have changed
 	}
 
-	/// **WHAT THE DAW IS TOLD EACH SLOT IS CALLED**: "<plugin name>: <parameter name>" for a bound control, so a host's parameter list reads as the plugin's own and not as
-	/// the bank's "A01". Sent when it changed (a binding, a rename, a rescan); an unbound control has no caption, and the declared one returns.
+	/// **WHAT THE DAW IS TOLD EACH SLOT IS CALLED**: "<plugin name>: <parameter name>" for a bound control (the plugin named as the caption's product, so no device
+	/// name goes in front), so a host's parameter list reads as the plugin's own and not as the bank's "A01". Sent when it changed (a binding, a rename, a rescan); an unbound control has no caption, and the declared one returns.
 	void reportSlotCaptions() {
 		if (!services.offers(&device::LeafServices::setSlotCaptions)) {
 			return;
@@ -533,7 +533,7 @@ struct OpsPlugin {
 			const std::string plugin = hosted->displayName().empty() ? hosted->pluginId() : hosted->displayName();
 			for (size_t k = 0; k < boundCount && k < table.size(); ++k) {
 				if (!dead[k] && !table[k].name.empty()) {
-					next.push_back(device::HostSlotCaption { .control = kFirstBank + k, .name = plugin + ": " + table[k].name });
+					next.push_back(device::HostSlotCaption { .control = kFirstBank + k, .name = table[k].name, .product = plugin });
 				}
 			}
 		}

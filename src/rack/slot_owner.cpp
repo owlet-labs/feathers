@@ -77,18 +77,73 @@ std::string SlotOwner::labelOf(DeviceInstanceId device, size_t control) const {
 	if (desc == nullptr || control >= desc->params.size() || desc->traits.name == nullptr) {
 		return {};
 	}
+	const std::span<const DeviceInstanceId> path(&device, 1);
+	if (const Caption* c = captionRecordAt(path, control); c != nullptr && !c->caption.product.empty()) {
+		return productLabel(path, c->caption);
+	}
 	// " · ", the route list's separator. The caption is the container's own name for it, when it gave one (T11).
-	return ownDeviceName(device) + " \xc2\xb7 " + captionAt(std::span<const DeviceInstanceId>(&device, 1), *desc, control);
+	return ownDeviceName(device) + " \xc2\xb7 " + captionAt(path, *desc, control);
 }
 
 std::string SlotOwner::captionAt(std::span<const DeviceInstanceId> path, const device::Descriptor& desc,
                                  size_t control) const {
+	const Caption* c = captionRecordAt(path, control);
+	return c != nullptr ? c->caption.name : captionOf(desc, control);
+}
+
+const SlotOwner::Caption* SlotOwner::captionRecordAt(std::span<const DeviceInstanceId> path, size_t control) const {
 	for (const Caption& c : captions_) {
 		if (c.caption.control == control && std::equal(c.path.begin(), c.path.end(), path.begin(), path.end())) {
-			return c.caption.name;
+			return &c;
 		}
 	}
-	return captionOf(desc, control);
+	return nullptr;
+}
+
+std::string SlotOwner::productLabel(std::span<const DeviceInstanceId> path, const device::HostSlotCaption& caption) const {
+	const DeviceInstanceId device = path.back();
+	std::string name;
+	if (path.size() == 1 && names_ != nullptr) {
+		name = std::string(names_->nameOf(device)); // the player's own name, with no twin number
+	}
+	if (name.empty()) {
+		name = caption.product;
+		// NUMBERED ONLY BESIDE ANOTHER DEVICE OF THE SAME PRODUCT in the same chain level, by position, as `ownDeviceName` numbers.
+		const std::span<const DeviceInstanceId> prefix = path.first(path.size() - 1);
+		const bool twin = std::any_of(captions_.begin(), captions_.end(), [&](const Caption& other) {
+			return other.caption.product == caption.product && other.path.size() == path.size() && other.path.back() != device
+			    && std::equal(prefix.begin(), prefix.end(), other.path.begin());
+		});
+		size_t position = ChainRecord::kNoPosition;
+		if (twin && path.size() == 1) {
+			position = record_.positionOf(device);
+		}
+		else if (twin) {
+			forEachLevelAt(prefix, [&](const NestedLevel& level) {
+				for (size_t i = 0; i < level.devices.size(); ++i) {
+					if (level.devices[i].id == device) {
+						position = i;
+					}
+				}
+			});
+		}
+		if (position != ChainRecord::kNoPosition) {
+			name += " ";
+			name += std::to_string(position + 1);
+		}
+	}
+	return name + ": " + caption.name;
+}
+
+void SlotOwner::relabelProducts() {
+	// A PRODUCT'S NUMBER DEPENDS ON THE OTHERS: every device naming one is relabelled when any of them comes, goes or changes.
+	std::vector<std::vector<DeviceInstanceId>> done;
+	for (const Caption& c : captions_) {
+		if (!c.caption.product.empty() && std::find(done.begin(), done.end(), c.path) == done.end()) {
+			done.push_back(c.path);
+			(void)pool_.rebase(c.path, c.path, [this](const hostslots::Target& t) { return labelForTarget(t); });
+		}
+	}
 }
 
 std::string SlotOwner::labelForTarget(const hostslots::Target& target) const {
@@ -119,12 +174,17 @@ bool SlotOwner::reportCaptions(const device::SlotPath& path, std::span<const dev
 	}
 	const std::span<const DeviceInstanceId> p = path.span();
 	std::vector<Caption> next;
+	bool products = false;
 	for (const Caption& c : captions_) {
 		if (!std::equal(c.path.begin(), c.path.end(), p.begin(), p.end())) {
 			next.push_back(c);
 		}
+		else {
+			products = products || !c.caption.product.empty();
+		}
 	}
 	for (const device::HostSlotCaption& c : captions) {
+		products = products || !c.product.empty();
 		next.push_back(Caption { .path = { p.begin(), p.end() }, .caption = c });
 	}
 	const auto same = [](const Caption& a, const Caption& b) { return a.path == b.path && a.caption == b.caption; };
@@ -135,6 +195,9 @@ bool SlotOwner::reportCaptions(const device::SlotPath& path, std::span<const dev
 	// EVERY SLOT UNDER THE CONTAINER RELABELLED — a rebase onto the same path moves nothing and renames each,
 	// so the host hears the new names at the next visit as one rescan.
 	(void)pool_.rebase(p, p, [this](const hostslots::Target& t) { return labelForTarget(t); });
+	if (products) {
+		relabelProducts();
+	}
 	return true;
 }
 
@@ -328,12 +391,15 @@ uint32_t SlotOwner::reconcile() {
 	}
 	// A CAPTION NAMES CONTROLS OF THE DEVICE AT ITS PATH: a container's (its path reaches) or a LEAF'S own (`LeafServices::setSlotCaptions`: its path ends in a device that holds
 	// nothing, but the level above it still stands).
-	std::erase_if(captions_, [this](const Caption& c) {
+	bool productGone = false;
+	std::erase_if(captions_, [this, &productGone](const Caption& c) {
 		if (prefixReaches(c.path)) {
 			return false;
 		}
 		const std::span<const DeviceInstanceId> path(c.path);
-		return path.size() == 1 ? !record_.holds(path[0]) : !prefixReaches(path.first(path.size() - 1));
+		const bool gone = path.size() == 1 ? !record_.holds(path[0]) : !prefixReaches(path.first(path.size() - 1));
+		productGone = productGone || (gone && !c.caption.product.empty());
+		return gone;
 	});
 	uint32_t freed = 0;
 	for (hostslots::SlotIndex n = 0; n < pool_.capacity(); ++n) {
@@ -341,6 +407,9 @@ uint32_t SlotOwner::reconcile() {
 		    && pool_.free(n)) {
 			++freed;
 		}
+	}
+	if (productGone) {
+		relabelProducts();
 	}
 	reconciledStructure_ = slotStructure();
 	reconciledGeneration_ = pool_.generation();
@@ -1233,13 +1302,16 @@ std::string SlotOwner::nestedLabelOf(const device::SlotPath& path, size_t contro
 		return {};
 	}
 	// "Chain · Delay · Mix": every container on the way, named in ITS level, then the control as its card says.
+	// A LEAF THAT NAMES ITS PRODUCT stands where its own device name and caption would: "Chain · <product>: <name>".
+	const Caption* own = captionRecordAt(path.span(), control);
+	const bool product = own != nullptr && !own->caption.product.empty();
 	std::string label = ownDeviceName(path.ids[0]);
-	for (size_t j = 1; j < path.depth; ++j) {
+	for (size_t j = 1; j + (product ? 1u : 0u) < path.depth; ++j) {
 		label += " \xc2\xb7 ";
 		label += levelDeviceName(path.span().first(j), path.ids[j]);
 	}
 	label += " \xc2\xb7 ";
-	label += captionAt(path.span(), *leaf, control);
+	label += product ? productLabel(path.span(), own->caption) : captionAt(path.span(), *leaf, control);
 	return label;
 }
 

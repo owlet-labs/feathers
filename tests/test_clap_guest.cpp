@@ -40,6 +40,7 @@
 #include "rack/inner_chain.h"
 #include "rack/rack_axes.h"
 #include "rack/rack_bridge.h"
+#include "rack/rack_device.h"
 #include "rack/rack_engine.h"
 #include "rack/slot_owner.h"
 #include "backplane/routing.h"
@@ -3337,13 +3338,13 @@ namespace {
 /// THE STANDALONE RACK OWNING ITS POOL (`RackBridge::HostSlots::OwnPool`) holding a Plugin device built from a body that names the probe with its gain parameter bound to the bank's
 /// first control. The plugin is found by the scan, as in a release build.
 struct SlotRig {
-	rack::RackEngine engine { rack::kRackAxes, kPluginCatalogue };
+	rack::RackEngine engine;
 	std::unique_ptr<rack::RackBridge> top;
 	std::vector<float> l = std::vector<float>(64, 0.0f);
 	std::vector<float> r = std::vector<float>(64, 0.0f);
 	DeviceInstanceId dev = kNoInstance;
 
-	explicit SlotRig(bool bound = true) {
+	explicit SlotRig(bool bound = true, device::Catalogue catalogue = kPluginCatalogue) : engine(rack::kRackAxes, catalogue) {
 		engine.prepare(kRate, 4096);
 		top = std::make_unique<rack::RackBridge>(engine, nullptr, rack::RackBridge::HostSlots::OwnPool);
 		fx::plugin::Body body;
@@ -3404,10 +3405,8 @@ TEST_CASE("a touch on a bound bank control gives it a host slot named for the pl
 	rig.top->touchControl(rig.dev, kBank0);
 	const device::HostSlotStatus status = rig.top->hostSlotOf(rig.dev, kBank0);
 	REQUIRE(status.state == device::HostSlotStatus::State::Recent);
-	// THE DAW READS "<plugin name>: <parameter name>", never the bank's "A01".
-	const std::string label = slotLabel(rig, status.slot);
-	CHECK(label.find("Feathers Test Probe: Gain") != std::string::npos);
-	CHECK(label.find("A01") == std::string::npos);
+	// THE DAW READS "<plugin name>: <parameter name>", with nothing in front: no device name, never the bank's "A01".
+	CHECK(slotLabel(rig, status.slot) == "Feathers Test Probe: Gain");
 	CHECK(rig.owner().pool().target(status.slot).key == "a01");
 	CHECK(rig.owner().pool().target(status.slot).tag == std::string(fx::plugin::kTraits.tag));
 }
@@ -3472,13 +3471,13 @@ TEST_CASE("the caption a host reads follows a rebinding and the plugin's own ren
 	std::string displaced;
 	REQUIRE(rig.top->exposeToHost(rig.dev, kBank0, &displaced));
 	const uint32_t slot = rig.top->hostSlotOf(rig.dev, kBank0).slot;
-	CHECK(slotLabel(rig, slot).find("Feathers Test Probe: Gain") != std::string::npos);
+	CHECK(slotLabel(rig, slot) == "Feathers Test Probe: Gain");
 
 	// THE PLUGIN RENAMES THE PARAMETER AND SAYS SO (`params.rescan`): the beat reads it again and the slot is renamed.
 	uint64_t generation = rig.owner().pool().generation();
 	probeExt(rig.plugin()).renameGain(rig.plugin(), "Level");
 	rig.visit();
-	CHECK(slotLabel(rig, slot).find("Feathers Test Probe: Level") != std::string::npos);
+	CHECK(slotLabel(rig, slot) == "Feathers Test Probe: Level");
 	CHECK(rig.owner().pool().generation() > generation);
 
 	// THE CONTROL IS BOUND TO ANOTHER PARAMETER (the body names the stepped Mode): the same slot is now called for it.
@@ -3493,8 +3492,90 @@ TEST_CASE("the caption a host reads follows a rebinding and the plugin's own ren
 	REQUIRE(fx::plugin::encodeBody(body, &bytes));
 	REQUIRE(fx::plugin::kBodyOps.loadState(rig.storage(), bytes.data(), bytes.size()));
 	rig.visit();
-	CHECK(slotLabel(rig, slot).find("Feathers Test Probe: Mode") != std::string::npos);
+	CHECK(slotLabel(rig, slot) == "Feathers Test Probe: Mode");
 	CHECK(rig.owner().pool().generation() > generation);
+}
+
+TEST_CASE("two devices of one plugin number their slot names by position and a player's name for a device wins") {
+	ScanOnly scanOnly;
+	Desk desk;
+	placeProbe(kProbePath, desk.search() / "found.clap");
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	SlotRig rig;
+	std::string displaced;
+	REQUIRE(rig.top->exposeToHost(rig.dev, kBank0, &displaced));
+	const uint32_t first = rig.top->hostSlotOf(rig.dev, kBank0).slot;
+	CHECK(slotLabel(rig, first) == "Feathers Test Probe: Gain");
+
+	// A SECOND DEVICE OF THE SAME PLUGIN, after the first: both names now carry their chain position, the one pinned before included.
+	fx::plugin::Body body;
+	body.format = fx::plugin::kFormatClap;
+	body.id = probe::kPluginId;
+	fx::plugin::Binding b;
+	b.id = probe::kModeParamId;
+	body.bindings = { b };
+	std::vector<uint8_t> bytes;
+	REQUIRE(fx::plugin::encodeBody(body, &bytes));
+	const DeviceInstanceId second = rig.top->addDeviceWithBody(fx::plugin::kTraits.tag, bytes.data(), bytes.size());
+	REQUIRE(second != kNoInstance);
+	for (int i = 0; i < 3; ++i) {
+		rig.block();
+		rig.visit();
+		fx::plugin::kAudioOps.service(rig.engine.slotAtLane(rig.engine.slotOf(second)).storage.get());
+	}
+	REQUIRE(rig.top->exposeToHost(second, kBank0, &displaced));
+	const uint32_t other = rig.top->hostSlotOf(second, kBank0).slot;
+	CHECK(slotLabel(rig, first) == "Feathers Test Probe 1: Gain");
+	CHECK(slotLabel(rig, other) == "Feathers Test Probe 2: Mode");
+
+	// THE PLAYER'S OWN NAME replaces the plugin's, unnumbered; the other keeps its number.
+	REQUIRE(rig.top->setUserName(second, "Crunch"));
+	rig.visit();
+	CHECK(slotLabel(rig, other) == "Crunch: Mode");
+	CHECK(slotLabel(rig, first) == "Feathers Test Probe 1: Gain");
+
+	// ONE LEAVES: the survivor is alone and its number goes.
+	rig.top->removeDevice(second);
+	rig.settle();
+	CHECK(slotLabel(rig, first) == "Feathers Test Probe: Gain");
+}
+
+TEST_CASE("a plugin inside a rack names its slot with the rack and the plugin and no device name between") {
+	ScanOnly scanOnly;
+	Desk desk;
+	placeProbe(kProbePath, desk.search() / "found.clap");
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	SlotRig rig(false, device::Catalogue { nullptr, [](void*, const char* tag) { return deviceForTag(tag); } });
+	const DeviceInstanceId holder = rig.top->addDevice(std::string(composite::kTraits.tag).c_str());
+	REQUIRE(holder != kNoInstance);
+	rig.settle();
+	rack::RackBridge* inner = rack::bridgeOf(rig.top->containerSurfaceOf(holder));
+	REQUIRE(inner != nullptr);
+	fx::plugin::Body body;
+	body.format = fx::plugin::kFormatClap;
+	body.id = probe::kPluginId;
+	fx::plugin::Binding b;
+	b.id = probe::kGainParamId;
+	body.bindings = { b };
+	std::vector<uint8_t> bytes;
+	REQUIRE(fx::plugin::encodeBody(body, &bytes));
+	const DeviceInstanceId nested = inner->addDeviceWithBody(fx::plugin::kTraits.tag, bytes.data(), bytes.size());
+	REQUIRE(nested != kNoInstance);
+	rack::RackEngine* engine = rack::engineOf(rig.top->containerSurfaceOf(holder));
+	REQUIRE(engine != nullptr);
+	for (int i = 0; i < 4; ++i) {
+		rig.block();
+		(void)rig.top->serviceHostSlots();
+		fx::plugin::kAudioOps.service(engine->slotAtLane(engine->slotOf(nested)).storage.get());
+	}
+	std::string displaced;
+	REQUIRE(inner->exposeToHost(nested, kBank0, &displaced));
+	const uint32_t slot = inner->hostSlotOf(nested, kBank0).slot;
+	CHECK(slotLabel(rig, slot) == std::string(composite::kTraits.name) + " \xc2\xb7 Feathers Test Probe: Gain");
 }
 
 TEST_CASE("a pinned bank slot survives a save and a load into a fresh rack and removing the device frees it") {
@@ -3553,7 +3634,7 @@ TEST_CASE("a pinned bank slot survives loading a rack preset into the same rack,
 	const device::HostSlotStatus status = rig.top->hostSlotOf(rig.dev, kBank0);
 	CHECK(status.state == device::HostSlotStatus::State::Pinned);
 	CHECK(status.slot == slot);
-	CHECK(slotLabel(rig, slot).find("Feathers Test Probe: Gain") != std::string::npos);
+	CHECK(slotLabel(rig, slot) == "Feathers Test Probe: Gain");
 }
 
 TEST_CASE("adding a scanned plugin makes a plugin device bound to its id, built from the scan") {

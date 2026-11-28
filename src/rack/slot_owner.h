@@ -449,6 +449,12 @@ private:
 	}
 	/// The declaration of the device at `path`, from the reports (null when not reported, or not held).
 	[[nodiscard]] const device::Descriptor* reportedDescriptorOf(const device::SlotPath& path) const;
+	struct Caption; // a name a device reported for one of its own controls (`captions_`)
+	[[nodiscard]] const Caption* captionRecordAt(std::span<const DeviceInstanceId> path, size_t control) const;
+	/// "<product>: <name>" for the device at `path`, whose caption names the product it stands in for (`HostSlotCaption::product`).
+	[[nodiscard]] std::string productLabel(std::span<const DeviceInstanceId> path, const device::HostSlotCaption& caption) const;
+	/// Every slot of every device that names a product, labelled again.
+	void relabelProducts();
 	/// A device's display name in its level: its name, numbered by its position there when a twin stands beside it.
 	[[nodiscard]] std::string ownDeviceName(DeviceInstanceId device) const;
 	[[nodiscard]] std::string levelDeviceName(std::span<const DeviceInstanceId> prefix, DeviceInstanceId device) const;

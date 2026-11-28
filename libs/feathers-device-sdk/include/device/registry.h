@@ -390,6 +390,9 @@ struct HostSlotLevelDevice {
 struct HostSlotCaption {
 	size_t control = 0;
 	std::string name;
+	/// **A DEVICE THAT STANDS IN FOR ANOTHER PRODUCT** (a hosted plugin) names that product here: the label then reads "<product>: <name>" where it would
+	/// have read "<device> · <name>". The player's own name for the device still wins, and two devices of one product are numbered. Empty: the device's name.
+	std::string product {};
 	friend bool operator==(const HostSlotCaption&, const HostSlotCaption&) = default;
 };
 

@@ -251,6 +251,11 @@ private:
 	[[nodiscard]] float containerOpenWidth() const;
 	/// How tall the left panes need the window to be.
 	[[nodiscard]] float leftColumnBottom() const;
+	/// The state whose source the route list shows, and what it showed last (`updateContent` repaints it when either moves).
+	[[nodiscard]] const ModState* listState() const;
+	const ModState* listShown_ = nullptr;
+	device::Source listSource_ = device::Source::nobody();
+	bool listArmed_ = false;
 	std::unique_ptr<DeviceControl> inspectorFoldControl_;
 	std::unique_ptr<DeviceControl> macrosFoldControl_;
 	std::unique_ptr<Rail> containerRail_;

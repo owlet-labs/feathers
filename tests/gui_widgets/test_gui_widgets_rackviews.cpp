@@ -25,6 +25,7 @@
 #include "plugin/ui/rack_pad_add.h"
 #include <fstream>
 #include "header_preset_check.h"
+#include "mod/lfo/lfo_types.h"
 #include "menu_placement_check.h"
 
 #include <chrono>
@@ -4870,6 +4871,85 @@ TEST_CASE("route list refresh: a route made by a press in a rack nested in a rac
 		(void)r.f.gui.tickForTest();
 	}
 	CHECK_FALSE(overlay->open());
+}
+
+TEST_CASE("rack window route list: a modulator armed in a chain's rail lists its routes there, disarming returns to the macro's list, and a route made while it is armed appears without toggling") {
+	RealRack r;
+	r.chains(2, 2, true); // a Drum then a Delay in each of the first two chains
+	r.rack().setOpen(0, true);
+	ui::EditHistory history;
+	r.panel->modulationBound(r.f.gui.modForTest(), &history);
+	r.refresh();
+	ui::ParallelRackExpanded& w = *r.panel;
+	feathers::rack::RackBridge& chain0 = *r.rack().chainAt(0)->bridge();
+	const feathers::DeviceInstanceId delay = chain0.deviceAtPosition(1);
+	const device::Descriptor* desc = chain0.descriptorOf(delay);
+	REQUIRE(desc != nullptr);
+	std::vector<size_t> modulatable;
+	for (size_t c = 0; c < desc->params.size(); ++c) {
+		if (desc->params[c].modulatable && static_cast<int>(c) != desc->traits.enableControl) {
+			modulatable.push_back(c);
+		}
+	}
+	REQUIRE(modulatable.size() >= 2);
+	const size_t control = modulatable[0];
+	const size_t second = modulatable[1];
+	const feathers::DeviceInstanceId lfo = chain0.addDevice(mod::lfo::kTraits.tag);
+	REQUIRE(lfo != feathers::kNoInstance);
+	const backplane::Source lfoOut = backplane::Source::output(lfo, 0);
+	const backplane::Destination viaLfo = backplane::Destination::control(delay, control);
+	const backplane::Destination viaMacro = backplane::Destination::control(delay, second);
+	chain0.setRouteAmount(lfoOut, viaLfo, 0.5f);
+	chain0.setRouteAmount(backplane::Source::core(0), viaMacro, 0.25f);
+	ui::RouteList& list = w.routeListForTest();
+	// NOTHING ARMED IN A RAIL: the list is the macro's, exactly as it was (pinned: one row, the macro's route).
+	w.macroModForTest().focus(backplane::Source::core(0));
+	r.refresh();
+	std::vector<ui::RouteList::Row> rows = list.allRows();
+	REQUIRE(rows.size() == 1);
+	CHECK(rows[0].destination == viaMacro);
+	CHECK(list.amountOfForTest(rows[0]) == doctest::Approx(0.25f));
+	// THE HAND ARMS THE MODULATOR IN CHAIN 0'S RAIL: the list is its routes, by value (target and depth), named through the rack.
+	ui::ModState& rail = w.railForTest(0).modState();
+	rail.focus(lfoOut);
+	rail.arm(true);
+	r.refresh();
+	rows = list.allRows();
+	REQUIRE(rows.size() == 1);
+	CHECK(rows[0].destination == viaLfo);
+	CHECK(list.amountOfForTest(rows[0]) == doctest::Approx(0.5f));
+	CHECK(list.nameOfForTest(rows[0]) == r.rack().chainLabel(0) + " \xC2\xB7 " + desc->traits.name + " \xC2\xB7 " + desc->params[control].name);
+	// EDITED FROM THE LIST: the amount is the chain's route from that modulator.
+	list.writeForTest(rows[0], 0.75f);
+	CHECK(chain0.routeAmount(lfoOut, viaLfo) == doctest::Approx(0.75f));
+	// A ROUTE MADE BY A DRAG WHILE IT IS ARMED joins the list without toggling the arm, and the list was told.
+	ui::ChainColumn* column = w.railForTest(0).column();
+	REQUIRE(column != nullptr);
+	ui::Knob* target = nullptr;
+	{
+		std::vector<ui::Knob*> knobs;
+		collectKnobs(column, &knobs);
+		for (ui::Knob* k : knobs) {
+			const auto* dc = dynamic_cast<const ui::DeviceControl*>(k->control());
+			if (target == nullptr && dc != nullptr && k->isModDestination() && k->haloLit() && k->width() > 0.0f && dc->destination() != viaLfo
+			    && chain0.routeAmount(lfoOut, dc->destination()) == 0.0f) {
+				target = k;
+			}
+		}
+	}
+	REQUIRE(target != nullptr);
+	const size_t told = w.macroModForTest().framesToldForTest();
+	const visage::Point at = target->positionInWindow() + visage::Point { target->width() * 0.5f, target->height() * 0.5f };
+	dragThroughRoot(r.panel, at, at - visage::Point { 0.0f, 60.0f });
+	r.refresh();
+	CHECK(list.allRows().size() == 2);
+	CHECK(w.macroModForTest().framesToldForTest() > told);
+	// DISARMED: back to the macro's list.
+	rail.arm(false);
+	r.refresh();
+	rows = list.allRows();
+	REQUIRE(rows.size() == 1);
+	CHECK(rows[0].destination == viaMacro);
 }
 
 TEST_CASE("synth route list: a rack macro armed from the synth's editor lists the routes that macro has inside the rack, heading and rows agreeing") {

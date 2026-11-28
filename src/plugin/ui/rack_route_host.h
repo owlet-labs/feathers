@@ -74,7 +74,9 @@ public:
 			return out;
 		}
 		source = spelledForChains(source);
-		if (!isMacro(source) && !source.isLane()) {
+		// A MACRO, A LANE DEVICE, OR A MODULATOR STANDING IN ONE OF THE CHAINS (armed in its rail): its routes sit in the chains' tables under
+		// the source as the chain spells it. Device ids are unique across the rack's chains, so only the chain that holds the device matches.
+		if (!isMacro(source) && !source.isLane() && !isChainDevice(source)) {
 			return out;
 		}
 		for (size_t i = 0; i < rack->chainCount(); ++i) {
@@ -124,9 +126,11 @@ public:
 
 private:
 	[[nodiscard]] const rack::parallel::Rack* rackNow() const { return rack::parallel::rackOf(host_.containerSurfaceOf(rack_)); }
-	// THIS LIST COVERS THE RACK'S OWN MACROS ONLY. A modulator device sitting in one of its chains is a device source (`isDevice`): its routes
-	// are listed by the chain's own editor, and the Rack window has no way to arm one. Covering them here belongs with the container's
-	// modulator strip, not with this list. An outer source is the host's, so not this list's either.
+	// THIS LIST COVERS THE RACK'S MACROS, ITS LANE'S DEVICES AND THE MODULATORS STANDING IN ITS CHAINS, whichever is armed (the window's list
+	// follows the hand's arm). An outer source is the host's, so not this list's.
+	[[nodiscard]] static bool isChainDevice(backplane::Source source) {
+		return source.isDevice() && !source.isOuter() && !source.isExport() && !source.isLane();
+	}
 	[[nodiscard]] static bool isMacro(backplane::Source source) { return !source.isDevice() && !source.isOuter(); }
 	/// **A LANE DEVICE'S OUTPUT, AS THE CHAINS SPELL IT.** The window arms a lane device by its own id (a device source in the lane's chain); a
 	/// chain's table names it `Source::laneOutput`, the same device seen from outside its chain. Anything the lane does not hold, and every macro,

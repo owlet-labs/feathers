@@ -267,6 +267,7 @@ ParallelRackExpanded::ParallelRackExpanded(backplane::DeviceHost& host, WidgetRe
 	// adapter host that reads them from the chains' own tables. It stands in the rack's pane under Mix and Gain and takes the height that is left.
 	routeHost_ = std::make_unique<RackRouteHost>(host_, id_);
 	routes_ = std::make_unique<RouteList>(*routeHost_, macroMod_, routeHistory_, notifier);
+	routes_->follow([this] { return listState(); });
 	addChild(routes_.get());
 	{
 		ModLaneColumn::Provider lane;
@@ -1268,6 +1269,18 @@ bool ParallelRackExpanded::showForMode() {
 	return changed;
 }
 
+const ModState* ParallelRackExpanded::listState() const {
+	// A MODULATOR THE HAND ARMED IN A CHAIN'S RAIL is the list's source (a hand arm is exclusive in the tree, so it is the only one); the
+	// macro arm the window lends to its rails is the macro's own and never counts. Nothing armed locally in a rail: the macro state, as before.
+	for (const auto& r : rails_) {
+		const ModState& state = r->rail->modState();
+		if (state.armedLocally() && !r->macroRelay.relayed()) {
+			return &state;
+		}
+	}
+	return &macroMod_;
+}
+
 bool ParallelRackExpanded::updateContent() {
 	const size_t before = rails_.size();
 	const size_t missingBefore = missingRoles();
@@ -1295,6 +1308,14 @@ bool ParallelRackExpanded::updateContent() {
 	moved = spectrum_->refresh() || moved;
 	moved = (positionBar_->isVisible() && positionBar_->refresh()) || moved;
 	moved = syncMacroSlots() || moved;
+	// THE LIST'S SOURCE MOVED (a rail's modulator armed or put back): it repaints for the one it follows now.
+	if (const ModState* state = listState(); state != listShown_ || state->source() != listSource_ || state->armed() != listArmed_) {
+		listShown_ = state;
+		listSource_ = state->source();
+		listArmed_ = state->armed();
+		routes_->redraw();
+		moved = true;
+	}
 	if (laneColumn_ != nullptr && laneColumn_->isVisible()) {
 		moved = laneColumn_->update() || moved;
 	}

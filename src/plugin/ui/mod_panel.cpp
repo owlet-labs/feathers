@@ -359,7 +359,7 @@ RouteList::RouteList(backplane::DeviceHost& host, ModState& mod, EditHistory& hi
 			}
 			// THE WHOLE DRAG IS ONE STEP, from where it started to where it ended — none if it came back.
 			if (drag.now != drag.before) {
-				history_.record(std::make_unique<RouteTransferEdit>(host_, mod_, mod_.source(), drag.row.chain,
+				history_.record(std::make_unique<RouteTransferEdit>(host_, mod_, shown().source(), drag.row.chain,
 				                                                    drag.row.destination, drag.before, drag.now));
 				if (notifier_ != nullptr) {
 					notifier_->say(nameOf(drag.row) + " curve " + device::transferName(drag.now) + " "
@@ -392,7 +392,7 @@ RouteList::RouteList(backplane::DeviceHost& host, ModState& mod, EditHistory& hi
 std::vector<backplane::Destination> RouteList::rows() const {
 	// THE EDGES OUT OF THIS SOURCE, from the ten routes that exist rather than 464 cells.
 	std::vector<backplane::Destination> found;
-	host_.forEachRouteFrom(mod_.source(), &found, [](void* ctx, backplane::Destination d) {
+	host_.forEachRouteFrom(shown().source(), &found, [](void* ctx, backplane::Destination d) {
 		static_cast<std::vector<backplane::Destination>*>(ctx)->push_back(d);
 	});
 	// IN DESTINATION ORDER — the host's parameters first, then each device's controls, device by id —
@@ -410,7 +410,7 @@ std::vector<RouteList::Row> RouteList::allRows() const {
 	}
 	// AND THE ROUTES INSIDE EVERY CHAIN IN THE LANE, from this same source (rack roadmap §7): a hand that
 	// armed a source and routed it into a chain's filter finds that route here, not only inside.
-	for (const backplane::DeviceHost::InnerRoute& r : host_.innerRoutesFrom(mod_.source())) {
+	for (const backplane::DeviceHost::InnerRoute& r : host_.innerRoutesFrom(shown().source())) {
 		out.push_back(Row { r.chain, r.destination });
 	}
 	return out;
@@ -501,8 +501,8 @@ visage::Bounds RouteList::chipBoundsFrom(size_t index, size_t first) const {
 }
 
 backplane::Transfer RouteList::transferOf(const Row& row) const {
-	return row.chain == kNoInstance ? host_.routeTransfer(mod_.source(), row.destination)
-	                                : host_.innerRouteTransfer(mod_.source(), row.chain, row.destination);
+	return row.chain == kNoInstance ? host_.routeTransfer(shown().source(), row.destination)
+	                                : host_.innerRouteTransfer(shown().source(), row.chain, row.destination);
 }
 
 visage::PopupMenu RouteList::transferMenu(const Row& row) {
@@ -520,7 +520,7 @@ visage::PopupMenu RouteList::transferMenu(const Row& row) {
 		// read by the macOS menu bar and nothing else. The same two-cell column, so the names line up.
 		std::string label = t == current ? std::string("X  ") : std::string("     ");
 		label += device::transferName(t);
-		menu.addOption(static_cast<int>(i), label).enable(host_.transferChoosable(mod_.source(), t));
+		menu.addOption(static_cast<int>(i), label).enable(host_.transferChoosable(shown().source(), t));
 	}
 	// THE PICK IS THE WHOLE EDIT — nothing moves while the menu is merely open. By value, not by `this`
 	// alone: the row is copied, so a list that rebuilt its rows while the menu was up still writes the
@@ -530,7 +530,7 @@ visage::PopupMenu RouteList::transferMenu(const Row& row) {
 			return;
 		}
 		const backplane::Transfer t = curveOfRow(static_cast<size_t>(id));
-		if (!host_.transferChoosable(mod_.source(), t)) {
+		if (!host_.transferChoosable(shown().source(), t)) {
 			return; // a greyed row is not a pick, whoever called this
 		}
 		pickTransfer(row, t);
@@ -544,13 +544,13 @@ void RouteList::pickTransfer(const Row& row, backplane::Transfer t) {
 		return;
 	}
 	const bool taken = row.chain == kNoInstance
-	                       ? host_.setRouteTransfer(mod_.source(), row.destination, t)
-	                       : host_.setInnerRouteTransfer(mod_.source(), row.chain, row.destination, t);
+	                       ? host_.setRouteTransfer(shown().source(), row.destination, t)
+	                       : host_.setInnerRouteTransfer(shown().source(), row.chain, row.destination, t);
 	if (!taken) {
 		return;
 	}
 	mod_.touched();
-	history_.record(std::make_unique<RouteTransferEdit>(host_, mod_, mod_.source(), row.chain, row.destination,
+	history_.record(std::make_unique<RouteTransferEdit>(host_, mod_, shown().source(), row.chain, row.destination,
 	                                                    before, t));
 	if (notifier_ != nullptr) {
 		std::string message = nameOf(row);
@@ -585,12 +585,12 @@ std::vector<visage::Point> RouteList::chipPointsForTest(size_t index) const {
 	if (index >= found.size()) {
 		return {};
 	}
-	return chipPoints(chipBounds(index), transferOf(found[index]), host_.sourceIsBipolarNow(mod_.source()));
+	return chipPoints(chipBounds(index), transferOf(found[index]), host_.sourceIsBipolarNow(shown().source()));
 }
 
 void RouteList::writeTransfer(const Row& row, backplane::Transfer t) {
-	(void)(row.chain == kNoInstance ? host_.setRouteTransfer(mod_.source(), row.destination, t)
-	                                : host_.setInnerRouteTransfer(mod_.source(), row.chain, row.destination, t));
+	(void)(row.chain == kNoInstance ? host_.setRouteTransfer(shown().source(), row.destination, t)
+	                                : host_.setInnerRouteTransfer(shown().source(), row.chain, row.destination, t));
 }
 
 void RouteList::drawChip(visage::Canvas& canvas, const visage::Bounds& chip, backplane::Transfer t,
@@ -605,8 +605,8 @@ void RouteList::drawChip(visage::Canvas& canvas, const visage::Bounds& chip, bac
 }
 
 float RouteList::amountOf(const Row& row) const {
-	return row.chain == kNoInstance ? host_.routeAmount(mod_.source(), row.destination)
-	                                : host_.innerRouteAmount(mod_.source(), row.chain, row.destination);
+	return row.chain == kNoInstance ? host_.routeAmount(shown().source(), row.destination)
+	                                : host_.innerRouteAmount(shown().source(), row.chain, row.destination);
 }
 
 std::string RouteList::nameOf(const Row& row) const {
@@ -625,23 +625,23 @@ float RouteList::nameRoomForTest(size_t index) const {
 
 void RouteList::write(const Row& row, float amount) {
 	if (row.chain == kNoInstance) {
-		host_.setRouteAmount(mod_.source(), row.destination, amount);
+		host_.setRouteAmount(shown().source(), row.destination, amount);
 		// THE AS-MODULATED READOUT (backlog PU): the box appears beside the destination's face, wherever it is drawn.
-		LiveAmount::touch(host_.routeIdentity(), mod_.source(), row.destination);
+		LiveAmount::touch(host_.routeIdentity(), shown().source(), row.destination);
 	}
 	else {
-		(void)host_.setInnerRouteAmount(mod_.source(), row.chain, row.destination, amount);
+		(void)host_.setInnerRouteAmount(shown().source(), row.chain, row.destination, amount);
 	}
 }
 
 void RouteList::recordEdit(const Row& row, float before, float after) {
 	if (row.chain == kNoInstance) {
-		history_.record(std::make_unique<RouteEditOver<backplane::DeviceHost>>(host_, mod_, mod_.source(),
+		history_.record(std::make_unique<RouteEditOver<backplane::DeviceHost>>(host_, mod_, shown().source(),
 		                                                                    row.destination, before, after));
 	}
 	else {
 		history_.record(
-		    std::make_unique<InnerRouteEdit>(host_, mod_, mod_.source(), row.chain, row.destination, before, after));
+		    std::make_unique<InnerRouteEdit>(host_, mod_, shown().source(), row.chain, row.destination, before, after));
 	}
 }
 
@@ -799,7 +799,7 @@ RouteList::HeadingName RouteList::headingName() const {
 	const float labelWidth = trackedWidth(font(kKnobLabelSize), "ROUTES", kKnobLabelTracking);
 	const float room = std::max(0.0f, static_cast<float>(width()) - labelWidth - 8.0f);
 	HeadingName out;
-	out.whole = mod_.sourceName(mod_.source());
+	out.whole = shown().sourceName(shown().source());
 	out.fitted = fitName(out.whole, room, kKnobReadoutSize, kNameFitFloorSize, 0.0f);
 	out.room = { static_cast<float>(width()) - room, 0.0f, room, kHeadingHeight };
 	return out;
@@ -824,7 +824,7 @@ void RouteList::draw(visage::Canvas& canvas) {
 	// The arrow grid above broke that: a hand that armed Sound C's weight sees a list of destinations
 	// with nothing to say which source they belong to. Right-aligned, so the section still reads as
 	// ROUTES first.
-	canvas.setColor(mod_.armed() ? kModulation : kMuted);
+	canvas.setColor(shown().armed() ? kModulation : kMuted);
 	// NAMED BY THE STATE'S OWN NAMER — the panel that arms sources installs it (Feathers: `modSourceName`;
 	// the rack: its editor), so the head and the arm agree whichever host this list is in.
 	// **A MACRO'S NAME IS FITTED, NOT SPILLED** (backlog OT): the room after "ROUTES", shrunk to the floor before it is cut.
@@ -840,7 +840,7 @@ void RouteList::draw(visage::Canvas& canvas) {
 	}
 
 	const bool chips = host_.supportsRouteTransfers();
-	const bool bipolar = host_.sourceIsBipolarNow(mod_.source());
+	const bool bipolar = host_.sourceIsBipolarNow(shown().source());
 	const size_t first = firstRowIn(found.size());
 	const size_t last = visibleRows() == SIZE_MAX ? found.size() : std::min(found.size(), first + visibleRows());
 	for (size_t index = first; index < last; ++index) {

@@ -79,6 +79,10 @@ public:
 		visage::Bounds room;
 	};
 	[[nodiscard]] HeadingName headingName() const;
+	/// **THE STATE WHOSE SOURCE THE LIST SHOWS**, when it is not the one it was built over (a Rack window's list shows a chain modulator's
+	/// routes while the hand has armed it in its rail, and its macro's otherwise). Asked at every read, never held; null falls back to the
+	/// state the list was built over. The edits and the repaint stay on that one: the tree tells every list.
+	void follow(std::function<const ModState*()> shown) { follow_ = std::move(shown); }
 	RouteList(backplane::DeviceHost& host, ModState& mod, EditHistory& history, Notifier* notifier = nullptr);
 
 	/// **IT UNREGISTERS ITSELF, BECAUSE IT REGISTERED ITSELF.** See `Knob::~Knob` for the rule and what
@@ -262,6 +266,12 @@ private:
 
 	backplane::DeviceHost& host_;
 	ModState& mod_;
+	std::function<const ModState*()> follow_;
+	/// The state the rows and the heading are for: the followed one, else the one the list was built over.
+	[[nodiscard]] const ModState& shown() const {
+		const ModState* followed = follow_ ? follow_() : nullptr;
+		return followed != nullptr ? *followed : mod_;
+	}
 	EditHistory& history_;
 	Notifier* notifier_ = nullptr;
 

@@ -94,21 +94,19 @@ void collect(const fs::path& root, std::vector<fs::path>* out) {
 		if (p.extension() != ".clap") {
 			continue;
 		}
-#if defined(__APPLE__)
+		// A BUNDLE (macOS's .clap directory) IS ONE PLUGIN FILE, named by the bundle's path: its executable is found by `resolveModuleFile` when it is read. It is not walked into.
 		if (it->is_directory(ec)) {
 			it.disable_recursion_pending();
-			for (const auto& inner : fs::directory_iterator(p / "Contents" / "MacOS", ec)) {
-				found.push_back(inner.path());
-				break;
+			if (!resolveModuleFile(utf8Of(p)).empty()) {
+				found.push_back(p);
 			}
 			continue;
 		}
-#endif
 		if (it->is_regular_file(ec)) {
 			found.push_back(p);
 		}
 	}
-	std::sort(found.begin(), found.end(), [](const fs::path& a, const fs::path& b) { return a.string() < b.string(); });
+	std::sort(found.begin(), found.end(), [](const fs::path& a, const fs::path& b) { return utf8Of(a) < utf8Of(b); });
 	out->insert(out->end(), found.begin(), found.end());
 }
 
@@ -170,7 +168,7 @@ bool isOurOwn(const std::string& pluginId, const std::string& path) {
 	if (pluginId.rfind("com.owlet.feathers", 0) == 0) {
 		return true;
 	}
-	std::string stem = fs::path(path).stem().string();
+	std::string stem = utf8Of(pathOfUtf8(path).stem());
 	std::transform(stem.begin(), stem.end(), stem.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 	return stem == "feathers" || stem.rfind("feathers-", 0) == 0; // feathers.clap, feathers-chain.clap, ... (the test probes are feathers_clap_probe*)
 }
@@ -412,7 +410,7 @@ std::vector<fs::path> PluginDirectory::rootsLocked() const {
 size_t PluginDirectory::rootIndexOf(const std::string& path) const {
 	const std::vector<fs::path> roots = rootsLocked();
 	for (size_t i = 0; i < roots.size(); ++i) {
-		const std::string root = roots[i].string();
+		const std::string root = utf8Of(roots[i]);
 		// UNDER THE FOLDER, not merely sharing its first letters ("/plugins" is not "/plugins-old/x.clap").
 		if (!root.empty() && path.size() > root.size() && path.compare(0, root.size(), root) == 0
 		    && (path[root.size()] == '/' || path[root.size()] == '\\' || root.back() == '/' || root.back() == '\\')) {
@@ -488,13 +486,15 @@ void PluginDirectory::scan(bool force) {
 			std::atomic<size_t>& n;
 			~Counted() { n.fetch_add(1); }
 		} counted { scanDone_ };
-		const std::string path = file.string();
+		const std::string path = utf8Of(file);
 		if (isOurOwn("", path)) {
 			continue; // our own plugin files are never hosted, and never opened
 		}
 		std::error_code ec;
-		const uint64_t size = fs::file_size(file, ec);
-		const int64_t mtime = mtimeOf(file);
+		// A BUNDLE'S SIZE AND MTIME ARE ITS EXECUTABLE'S (a directory's own change when nothing in the plugin did).
+		const fs::path target = pathOfUtf8(resolveModuleFile(path));
+		const uint64_t size = fs::file_size(target, ec);
+		const int64_t mtime = mtimeOf(target);
 		FileEntry reuse;
 		bool blockedNow = false;
 		bool cached = false;

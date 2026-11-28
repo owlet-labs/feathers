@@ -29,7 +29,7 @@
 // GPU window would add a swap chain and a second visage window per editor (the case `test_gui_windowed` records as unsafe in a busy process) to paint four
 // strips of one colour. This is a handful of Xlib calls on a connection of its own, whose descriptor the host's event loop polls.
 //
-// ALL PLATFORM CODE IS IN `plugin_frame.cpp`: X11 on Linux; elsewhere `create` answers null and the device offers no editor.
+// ONE FILE PER PLATFORM: `plugin_frame.cpp` is X11 (Linux), `plugin_frame_win32.cpp` a Win32 top-level window with a child window, `plugin_frame_cocoa.mm` an NSWindow with a container NSView. Windows and macOS have no descriptor to poll (`fd()` is -1): the host's own loop services the window. Sizes are PHYSICAL PIXELS on Windows and X11 (the margin scales), LOGICAL POINTS on macOS (the margin does not).
 
 namespace feathers::hosting {
 

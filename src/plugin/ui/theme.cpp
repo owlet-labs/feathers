@@ -623,6 +623,32 @@ float textWidth(const std::string& text, const visage::Font& face) {
 	return face.stringWidth(codes);
 }
 
+std::vector<std::string> wrappedLines(const std::string& text, const visage::Font& face, float width) {
+	std::vector<std::string> lines;
+	std::string line;
+	size_t at = 0;
+	while (at < text.size()) {
+		size_t end = text.find(' ', at);
+		if (end == std::string::npos) {
+			end = text.size();
+		}
+		const std::string word = text.substr(at, end - at);
+		const std::string candidate = line.empty() ? word : line + " " + word;
+		if (!line.empty() && textWidth(candidate, face) > width) {
+			lines.push_back(line);
+			line = word;
+		}
+		else {
+			line = candidate;
+		}
+		at = end + 1;
+	}
+	if (!line.empty()) {
+		lines.push_back(line);
+	}
+	return lines;
+}
+
 std::string fitText(const std::string& text, const visage::Font& face, float width) {
 	if (textWidth(text, face) <= width) {
 		return text;

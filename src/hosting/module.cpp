@@ -21,6 +21,11 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <sys/stat.h>
+
+#include <map>
+#include <mutex>
+#include <utility>
 #endif
 
 namespace feathers::hosting {
@@ -50,6 +55,39 @@ void* Module::symbol(const char* name) const noexcept {
 
 #else
 
+namespace {
+
+/// THE NAME TO HAND THE LOADER FOR THE FILE AT `path` AS IT IS NOW. Images are never unmapped (below), and the loader answers a name it has seen with the image it already holds
+/// without looking at the file: a file replaced on disk (an update: a new inode) would never be read again in this process. A replaced file is therefore asked for under another
+/// spelling of the same path ("dir/./name"), which the loader opens and, finding a file it does not hold, maps.
+std::string loaderName(const std::string& path) {
+	struct Seen {
+		std::pair<dev_t, ino_t> file;
+		size_t replaced = 0;
+	};
+	static std::mutex mutex;
+	static std::map<std::string, Seen> seen;
+	struct stat st {};
+	const size_t slash = path.rfind('/');
+	if (slash == std::string::npos || ::stat(path.c_str(), &st) != 0) {
+		return path;
+	}
+	const std::pair<dev_t, ino_t> file { st.st_dev, st.st_ino };
+	std::lock_guard lock(mutex);
+	Seen& s = seen.try_emplace(path, Seen { file }).first->second;
+	if (s.file != file) {
+		s.file = file;
+		++s.replaced;
+	}
+	std::string name = path.substr(0, slash + 1);
+	for (size_t i = 0; i < s.replaced; ++i) {
+		name += "./";
+	}
+	return name + path.substr(slash + 1);
+}
+
+} // namespace
+
 bool Module::open(const std::string& path, std::string& error) {
 	close();
 	// LOCAL AND NOW: the plugin's symbols stay out of ours, and a missing dependency fails here, not in the middle of a block.
@@ -61,7 +99,7 @@ bool Module::open(const std::string& path, std::string& error) {
 #ifdef RTLD_NODELETE
 	flags |= RTLD_NODELETE;
 #endif
-	handle_ = dlopen(path.c_str(), flags);
+	handle_ = dlopen(loaderName(path).c_str(), flags);
 	if (handle_ == nullptr) {
 		const char* why = dlerror();
 		error = why != nullptr ? why : ("cannot open " + path);

@@ -29,9 +29,12 @@
 
 #include "clap_probe/probe_ext.h"
 #include "fx/plugin/plugin_types.h"
+#include "hosting/plugin_directory.h"
 #include "plugin/ui/plugin_card.h"
 
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <new>
 
 namespace {
@@ -56,11 +59,11 @@ struct PluginInstance {
 	PluginInstance& operator=(const PluginInstance&) = delete;
 
 	/// A BODY NAMING THE PROBE WITH ITS GAIN AND MODE BOUND.
-	void loadProbeBody() {
+	void loadProbeBody(const char* savedPath = "(saved path)") {
 		pl::Body body;
 		body.format = pl::kFormatClap;
 		body.id = probe::kPluginId;
-		body.path = "(saved path)";
+		body.path = savedPath;
 		pl::Binding gain;
 		gain.id = probe::kGainParamId;
 		gain.name = "Gain";
@@ -186,6 +189,51 @@ TEST_CASE("the Plugin card hides the open control for a plugin with no editor, a
 		CHECK(r.d->card->statusShown().find("plugin missing") == 0);
 		CHECK(r.d->card->nameShown() == probe::kPluginId);
 	}
+}
+
+TEST_CASE("the Plugin card of a blocklisted plugin says it is blocked, why, and where to clear it, in room of its own above the cells") {
+	namespace fs = std::filesystem;
+	setGuest(nullptr);
+	if (!registered()) {
+		return;
+	}
+	pl::setEnvOverrideAllowed(false); // only the scan's road consults the blocklist
+	const fs::path root = fs::temp_directory_path() / ("feathers-blocked-card-" + std::to_string(::getpid()));
+	fs::create_directories(root);
+	const std::string reason = "the process ended while this file was being scanned (it most likely crashed)";
+	std::ofstream(root / "blocklist.txt") << "block\t/plugins/broken.clap\t0\t" << reason << '\n';
+	feathers::hosting::DirectoryPaths paths;
+	paths.blocklistFile = root / "blocklist.txt";
+	feathers::hosting::PluginDirectory directory(paths, feathers::hosting::makeInProcessScanner());
+	directory.load();
+	feathers::hosting::setPluginDirectoryForTest(&directory);
+	{
+		PluginInstance inst;
+		inst.loadProbeBody("/plugins/broken.clap");
+		DynCardFixture<ui::PluginCard> d(pl::kTraits.tag);
+		d.f.bridge.fxBodies().attach(d.device, inst.storage);
+		(void)d.card->updateContent();
+		ui::PluginCard* card = d.card;
+		CHECK(card->statusShown() == std::string("plugin blocked: ") + probe::kPluginId);
+		const std::string notice = "broken.clap: " + reason + ". Clear it in Settings, Plugin Locations.";
+		CHECK(card->noticeShown() == notice);
+		// THE WHOLE NOTICE FITS the room made for it, at the card's width.
+		const float textWidth = static_cast<float>(card->width()) - 2.0f * ui::PluginCard::kPad;
+		const std::vector<std::string> lines = ui::wrappedLines(notice, ui::font(ui::kKnobLabelSize), textWidth);
+		CHECK(lines.size() >= 2);
+		CHECK(lines.size() <= ui::PluginCard::kNoticeLines);
+		// THE ROOM: four lines and a gap, between the status row and the cells, and the card is that much taller.
+		constexpr float kRoom = 4.0f * 11.0f + 6.0f;
+		CHECK(card->noticeHeight() == kRoom);
+		CHECK(card->cellBounds(0).y() == doctest::Approx(24.0f + 4.0f + ui::PluginCard::kHeaderHeight + ui::PluginCard::kRowGap + kRoom)); // 24: a rack card's head
+		CHECK(card->laneHeightAt(static_cast<float>(card->width())) == doctest::Approx(ui::PluginCard::heightForRows(card->rowsNeeded()) + kRoom));
+		CHECK(card->knobsShown() == 2); // the body's bindings are kept
+		d.f.bridge.fxBodies().detach(d.device);
+	}
+	feathers::hosting::setPluginDirectoryForTest(nullptr);
+	pl::setEnvOverrideAllowed(true);
+	std::error_code ec;
+	fs::remove_all(root, ec);
 }
 
 TEST_CASE("the Plugin card's open control opens the editor in our frame, and arming glows the frame in the host's mapping colour") {

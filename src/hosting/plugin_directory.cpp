@@ -346,6 +346,31 @@ void PluginDirectory::blockLocked(const std::string& path, int64_t mtime, std::s
 	saveCache();
 }
 
+bool PluginDirectory::blockedLocked(const std::string& path) const {
+	return std::any_of(blocked_.begin(), blocked_.end(), [&](const BlockedFile& b) { return b.path == path; });
+}
+
+void PluginDirectory::block(const std::string& path, const std::string& reason) {
+	const int64_t mtime = mtimeOf(path);
+	std::lock_guard lock(mutex_);
+	blockLocked(path, mtime, reason);
+}
+
+std::string PluginDirectory::blockedReasonFor(const std::string& path) const {
+	std::lock_guard lock(mutex_);
+	for (const BlockedFile& b : blocked_) {
+		if (b.path == path) {
+			return b.reason;
+		}
+	}
+	return {};
+}
+
+std::string PluginDirectory::statusLine() const {
+	const ScanProgress p = scanProgress();
+	return p.running ? "Scanning plugins: " + std::to_string(p.done) + " of " + std::to_string(p.total) + " files" : std::string {};
+}
+
 void PluginDirectory::saveCache() const {
 	if (paths_.cacheFile.empty()) {
 		return;
@@ -427,7 +452,7 @@ std::vector<PluginDirectory::FolderInfo> PluginDirectory::folders() const {
 			info.readable = !ec;
 		}
 		for (const FileEntry& e : files_) {
-			if (rootIndexOf(e.path) == i) {
+			if (rootIndexOf(e.path) == i && !blockedLocked(e.path)) {
 				++info.files;
 				info.plugins += e.plugins.size();
 			}
@@ -447,8 +472,22 @@ void PluginDirectory::scan(bool force) {
 	for (const fs::path& root : roots) {
 		collect(root, &files);
 	}
+	// PROGRESS: the files found are the total; each one looked at (read, cached, blocklisted or skipped) counts, and the flag drops however the scan ends.
+	struct Running {
+		PluginDirectory& d;
+		explicit Running(PluginDirectory& dir, size_t total) : d(dir) {
+			d.scanDone_.store(0);
+			d.scanTotal_.store(total);
+			d.scanRunning_.store(true);
+		}
+		~Running() { d.scanRunning_.store(false); }
+	} running(*this, files.size());
 	std::vector<FileEntry> next;
 	for (const fs::path& file : files) {
+		const struct Counted {
+			std::atomic<size_t>& n;
+			~Counted() { n.fetch_add(1); }
+		} counted { scanDone_ };
 		const std::string path = file.string();
 		if (isOurOwn("", path)) {
 			continue; // our own plugin files are never hosted, and never opened
@@ -523,6 +562,7 @@ void PluginDirectory::scan(bool force) {
 	}
 	std::lock_guard lock(mutex_);
 	files_ = std::move(next);
+	scanFinished_.store(true);
 	saveCache();
 }
 
@@ -530,16 +570,35 @@ void PluginDirectory::scanInBackground(bool force) {
 	if (!hostingEnabled()) {
 		return; // OFF: no plugin file is opened by the product's road (`scan` itself is the caller's, for cases)
 	}
-	bool expected = false;
-	if (!scanning_.compare_exchange_strong(expected, true)) {
-		return;
+	{
+		std::lock_guard lock(mutex_);
+		if (scanning_.load()) { // one at a time: what is asked for meanwhile runs after it
+			again_ = true;
+			againForce_ = againForce_ || force;
+			return;
+		}
+		scanDone_.store(0);
+		scanTotal_.store(0);
+		scanning_.store(true);
 	}
 	if (worker_.joinable()) {
 		worker_.join();
 	}
 	worker_ = std::thread([this, force] {
-		scan(force);
-		scanning_.store(false);
+		bool forced = force;
+		for (;;) {
+			scan(forced);
+			std::lock_guard lock(mutex_);
+			if (!again_ || !hostingEnabled()) {
+				again_ = false;
+				againForce_ = false;
+				scanning_.store(false);
+				return;
+			}
+			forced = againForce_;
+			again_ = false;
+			againForce_ = false;
+		}
 	});
 }
 
@@ -554,7 +613,29 @@ bool PluginDirectory::unblock(const std::string& path) {
 	const size_t before = blocked_.size();
 	std::erase_if(blocked_, [&](const BlockedFile& b) { return b.path == path; });
 	saveBlocklist();
-	return blocked_.size() != before;
+	if (blocked_.size() == before) {
+		return false;
+	}
+	std::erase_if(files_, [&](const FileEntry& e) { return e.path == path; }); // whatever an older cache says of it, it is read again before it is offered
+	return true;
+}
+
+bool PluginDirectory::retry(const std::string& path) {
+	if (!unblock(path)) {
+		return false;
+	}
+	scanInBackground(false);
+	return true;
+}
+
+void PluginDirectory::clearBlocked() {
+	const std::vector<BlockedFile> was = blocked();
+	for (const BlockedFile& b : was) {
+		(void)unblock(b.path);
+	}
+	if (!was.empty()) {
+		scanInBackground(false);
+	}
 }
 
 std::vector<PluginInfo> PluginDirectory::everything() const {
@@ -562,8 +643,8 @@ std::vector<PluginInfo> PluginDirectory::everything() const {
 	std::vector<PluginInfo> all;
 	const size_t none = rootsLocked().size();
 	for (const FileEntry& e : files_) {
-		if (rootIndexOf(e.path) == none) {
-			continue; // a folder taken away offers nothing, rescanned or not
+		if (rootIndexOf(e.path) == none || blockedLocked(e.path)) {
+			continue; // a folder taken away offers nothing, rescanned or not; nor does a blocklisted file
 		}
 		all.insert(all.end(), e.plugins.begin(), e.plugins.end());
 	}
@@ -577,6 +658,10 @@ std::vector<std::string> PluginDirectory::filesOffering(const std::string& id) c
 	for (const FileEntry& e : files_) {
 		if (rootIndexOf(e.path) == none) {
 			continue; // loading is only from the folders listed now
+		}
+		// A BLOCKLISTED FILE IS NEVER LOADED, whatever a menu offered before it was blocklisted or a patch names: the rescan race, and a cache older than the blocklist.
+		if (blockedLocked(e.path)) {
+			continue;
 		}
 		for (const PluginInfo& p : e.plugins) {
 			if (p.id == id && p.supported) {

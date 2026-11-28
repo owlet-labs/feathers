@@ -38,7 +38,7 @@
 //
 // ARMING IS THE MACRO ASSIGN IDIOM, and reuses its glow and its cancel: a click on a tag arms that control (a second click disarms it, as arming a source twice does), the
 // armed cell takes the armed ground (`kArmGlowAlpha` of `kModulation`), and the frame around the plugin's own editor takes the same colour for as long as it is armed. A touch of a
-// parameter in the plugin binds it and disarms; Escape in the frame disarms too.
+// parameter in the plugin binds it and disarms; Escape in the frame disarms too. A placeholder for a blocklisted plugin also says, under the status line, why and where to clear it.
 //
 // WHAT REACHES WHAT, because the reachability guard takes this card's word: every bound control is a knob. The open-editor control and the tags are not parameters.
 
@@ -76,6 +76,11 @@ public:
 	static constexpr size_t kMaxRows = 4;
 	static constexpr float kCellHeight = Knob::columnHeight(kKnobDiameter) + kTagHeight + 2.0f;
 
+	/// THE ROOM FOR A BLOCKLISTED PLUGIN'S REASON, between the status line and the cells: none otherwise.
+	static constexpr float kNoticeLine = 11.0f;
+	static constexpr size_t kNoticeLines = 4;
+	[[nodiscard]] float noticeHeight() const { return face_.notice.empty() ? 0.0f : static_cast<float>(kNoticeLines) * kNoticeLine + kRowGap; }
+
 	/// THE CARD'S HEIGHT FOR `rows` ROWS OF CELLS; it grows as controls are bound (one row to start, four at most: sixteen controls).
 	[[nodiscard]] static float heightForRows(size_t rows);
 	[[nodiscard]] static float maxHeight() { return heightForRows(kMaxRows); }
@@ -85,6 +90,7 @@ public:
 	/// WHAT THE CARD SHOWS, by name, for the cases: the plugin's name and status line, which cell is armed, how many knobs are on the face.
 	[[nodiscard]] const std::string& nameShown() const noexcept { return face_.name; }
 	[[nodiscard]] const std::string& statusShown() const noexcept { return face_.status; }
+	[[nodiscard]] const std::string& noticeShown() const noexcept { return face_.notice; }
 	[[nodiscard]] int armedShown() const noexcept { return face_.armed; }
 	[[nodiscard]] size_t knobsShown() const;
 	[[nodiscard]] bool openButtonShown() const;
@@ -115,6 +121,7 @@ private:
 	bool drawnValid_ = false;
 	std::string drawnName_;
 	std::string drawnStatus_;
+	std::string drawnNotice_;
 	size_t drawnBound_ = 0;
 	size_t drawnRows_ = 1;
 	int drawnArmed_ = -1;

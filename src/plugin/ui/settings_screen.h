@@ -120,6 +120,27 @@ public:
 	static constexpr const char* kHostPluginsHint =
 	    "Plugins run inside this process; a faulty one can take the host down. Turning this off stops offering them; ones already loaded stay until their device is removed or the patch is reloaded.";
 	[[nodiscard]] static std::vector<LocationRow> locationRows();
+	/// A FILE THE SCAN WILL NOT OPEN, as the page words it, above the folders: which and why, with a RETRY of its own; CLEAR ALL empties the list.
+	struct BlockedRow {
+		std::string path;
+		std::string title;  ///< the file's name, then its folder
+		std::string reason;
+	};
+	[[nodiscard]] static std::vector<BlockedRow> blockedRows();
+	/// THE PAGE'S STATUS LINE: `kLocationsIntroText` until a scan has run, the directory's progress ("Scanning plugins: N of M files") while one does, then its result.
+	static constexpr const char* kLocationsIntroText = "Plugins are found by a scan of these folders and loaded only from them, by name.";
+	[[nodiscard]] static std::string locationStatusLine();
+	/// REDRAW IF WHAT THE PAGE SHOWS HAS MOVED since it was last drawn or asked (true then). A timer asks while a scan runs.
+	bool pollScanStatus();
+	/// RETRY the blocklisted file at `row` of `blockedRows()`: off the list, and read by a scan. False for no such row.
+	bool retryBlocked(size_t row);
+	/// CLEAR ALL: the blocklist emptied, and those files read by a scan.
+	void clearBlocked();
+	visage::Bounds locationBlockedBounds(size_t row) const;
+	visage::Bounds locationRetryBounds(size_t row) const;
+	visage::Bounds locationClearBounds() const;
+	/// How many blocklisted files the page has room to list.
+	[[nodiscard]] size_t blockedRowCapacity() const;
 	[[nodiscard]] bool locationsPageShown() const noexcept { return page_ == Page::Locations; }
 	void showLocations(bool on);
 	/// ADD A FOLDER the chooser answered with (also the case's road): stored, scanned. False for a folder already listed or an empty path.
@@ -205,6 +226,10 @@ private:
 	FileDialog fileDialog_;
 	void drawLocations(visage::Canvas& canvas);
 	visage::Bounds locationsContent() const;
+	[[nodiscard]] float blockedHeight() const;
+	[[nodiscard]] static std::string locationsSignature();
+	visage::EventTimer scanTimer_;
+	std::string drawnLocations_;
 
 	enum class Dragging { None, Chrome, Accent };
 	Dragging dragging_ = Dragging::None;

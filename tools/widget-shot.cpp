@@ -279,7 +279,7 @@ int main(int argc, char** argv) {
 	//   window     ui::hasExpandedView(d)                      (the editor's own question)
 	//   poly       traits.perVoiceControl >= 0                 (the device declares a Poly switch)
 	//   keytrack   a control whose key ends in `track`          (key_track, <device>_keytrack, eroder_track)
-	//   linear     a Choice control with a label "Linear"       (EQ's Phase: Minimum / Linear)
+	//   linear     declaresLinearPhase(d): a Choice with the labels Minimum and Linear (EQ's Phase), not any "Linear" label
 	//   sidechain  audio->setSidechain != null                  (the plugin's sidechain input is handed to it)
 	//   modout     !outputs.empty()                             (it publishes modulation sources)
 	//   notein     notes != null                                (it sits in the note lane)
@@ -291,16 +291,11 @@ int main(int argc, char** argv) {
 		rack::registerChainExpandedView();
 		for (const device::Descriptor& d : kDevices) {
 			bool keytrack = false;
-			bool linear = false;
+			const bool linear = declaresLinearPhase(d);
 			for (const auto& p : d.params) {
 				const std::string key = p.key;
 				if (key.size() >= 5 && key.compare(key.size() - 5, 5, "track") == 0) {
 					keytrack = true;
-				}
-				if (p.unit == device::Unit::Choice) {
-					for (const char* label : p.names) {
-						linear = linear || std::strcmp(label, "Linear") == 0;
-					}
 				}
 			}
 			std::printf("device\t%zu\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
@@ -2753,8 +2748,14 @@ int main(int argc, char** argv) {
 			if (rackChainsOpen) {
 				panel->railForTest(0).setCollapsed(false);
 			}
-			panel->setBounds(0.0f, 0.0f, std::max(static_cast<float>(panel->width()), panel->minimumSize().x),
-			                 std::max(static_cast<float>(panel->height()), panel->minimumSize().y));
+			// THE WINDOW'S OWN WIDTH, AS THE EDITOR GIVES IT: at least the minimum, but never past the layer the panel stands in (the overlay
+			// clamps a panel to its layer, and a row of chains wider than that scrolls). A harness that grew the content past the panel's edge
+			// showed a window the editor cannot make, and hid the clipping a narrow editor causes.
+			float wantWidth = std::max(static_cast<float>(panel->width()), panel->minimumSize().x);
+			if (const visage::Frame* holder = panel->parent(); holder != nullptr && holder->width() > 0) {
+				wantWidth = std::min(wantWidth, std::max(static_cast<float>(panel->width()), static_cast<float>(holder->width()) - 2.0f * ui::ExpandedOverlay::kPanelPad));
+			}
+			panel->setBounds(0.0f, 0.0f, wantWidth, std::max(static_cast<float>(panel->height()), panel->minimumSize().y));
 			pump(600);
 			(void)panel->updateContent();
 			pump(1200);

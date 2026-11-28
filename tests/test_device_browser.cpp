@@ -23,6 +23,8 @@
 #include "doctest.h"
 
 #include "plugin/device_registry.h"
+#include "fx/drum/drum_types.h"
+#include "fx/eq/eq_types.h"
 #include "rack/device_browser.h"
 #include "device/device_groups.h"
 
@@ -348,5 +350,35 @@ TEST_CASE("kDevices keeps the order the registry had when devices began to regis
 	for (size_t i = 0; i < std::size(kPinned); ++i) {
 		INFO("position " << i);
 		CHECK(device::sameTag(kDevices[i].traits.tag, kPinned[i]));
+	}
+}
+
+TEST_CASE("the Linear phase extra belongs to the EQ alone: a Choice labelled Linear that is not a phase (the Drum's wire contour) does not claim it") {
+	const device::Descriptor* drum = nullptr;
+	const device::Descriptor* eq = nullptr;
+	for (const device::Descriptor& d : kDevices) {
+		if (std::strcmp(d.traits.tag, fx::drumdevice::kTraits.tag) == 0) {
+			drum = &d;
+		}
+		if (std::strcmp(d.traits.tag, fx::eq::kTraits.tag) == 0) {
+			eq = &d;
+		}
+	}
+	REQUIRE(drum != nullptr);
+	REQUIRE(eq != nullptr);
+	// THE PREMISE: the Drum does carry a Choice with a label "Linear" (what the old test took for a phase), the EQ a Minimum/Linear pair.
+	bool drumHasLinearLabel = false;
+	for (const auto& p : drum->params) {
+		for (const char* label : p.names) {
+			drumHasLinearLabel = drumHasLinearLabel || std::strcmp(label, "Linear") == 0;
+		}
+	}
+	CHECK(drumHasLinearLabel);
+	CHECK_FALSE(declaresLinearPhase(*drum));
+	CHECK(declaresLinearPhase(*eq));
+	// AND NO OTHER DEVICE OF THE BUILD CLAIMS IT.
+	for (const device::Descriptor& d : kDevices) {
+		CAPTURE(d.traits.name);
+		CHECK(declaresLinearPhase(d) == (&d == eq));
 	}
 }

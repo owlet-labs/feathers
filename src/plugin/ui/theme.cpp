@@ -648,6 +648,46 @@ std::string fitText(const std::string& text, const visage::Font& face, float wid
 	return "...";
 }
 
+std::string fitRouteName(const std::string& text, const visage::Font& face, float width) {
+	if (textWidth(text, face) <= width) {
+		return text;
+	}
+	static const std::string kSeparator = " \xC2\xB7 "; // " · "
+	std::vector<std::string> parts;
+	for (size_t from = 0;;) {
+		const size_t at = text.find(kSeparator, from);
+		if (at == std::string::npos) {
+			parts.push_back(text.substr(from));
+			break;
+		}
+		parts.push_back(text.substr(from, at - from));
+		from = at + kSeparator.size();
+	}
+	if (parts.size() < 3) {
+		return fitText(text, face, width);
+	}
+	const std::string& chain = parts.front();
+	const std::string& control = parts.back();
+	const std::string elided = chain + kSeparator + "..." + kSeparator + control;
+	if (textWidth(elided, face) <= width) {
+		return elided;
+	}
+	// THE DEVICE DROPPED, the chain and the control whole.
+	const std::string pair = chain + kSeparator + control;
+	if (textWidth(pair, face) <= width) {
+		return pair;
+	}
+	// THE CHAIN SHORTENED, the control whole: the room left of " · control" is the chain's, and it keeps at least a few letters.
+	const float room = width - textWidth(kSeparator + control, face);
+	if (room > 0.0f) {
+		const std::string shortChain = fitText(chain, face, room);
+		if (shortChain.size() >= 4 && textWidth(shortChain, face) <= room) {
+			return shortChain + kSeparator + control;
+		}
+	}
+	return fitText(control, face, width);
+}
+
 std::string fitTracked(const std::string& text, const visage::Font& face, float tracking, float width) {
 	if (trackedWidth(face, text, tracking) <= width) {
 		return text;

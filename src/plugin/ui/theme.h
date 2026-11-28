@@ -748,6 +748,11 @@ visage::Bounds cardNameBounds(visage::Bounds card, size_t outputCount, CardHeadE
 /// Three full stops rather than U+2026 because this font is not guaranteed that glyph, and a missing
 /// glyph draws nothing.
 std::string fitText(const std::string& text, const visage::Font& face, float width);
+/// **A ROUTE'S NAME CUT FROM ITS MIDDLE, never from its end** — a destination is named `Chain · Device · Control`, and what tells two routes
+/// apart is the chain and the control, so those are what stay: the whole name if it fits, else the device elided between them
+/// (`Clipper · ... · Drive`), else the device dropped (`Clipper · Drive`), else the chain shortened ahead of the whole control
+/// (`Clip... · Drive`), else the control alone fitted (`fitText`). A name with fewer than three parts, or one that does not even fit that way, falls back to `fitText`.
+std::string fitRouteName(const std::string& text, const visage::Font& face, float width);
 /// **`fitText` FOR TRACKED TEXT** — measured with `trackedWidth` at `tracking`, as `drawTracked` will
 /// set it, so a knob column's caption can be fitted to the column it is drawn in (`Knob::columnCaption`).
 std::string fitTracked(const std::string& text, const visage::Font& face, float tracking, float width);

@@ -2640,11 +2640,6 @@ TEST_CASE("a card's modulation output chips are whole, inside the card, pairwise
 		if (d.outputs.size() < 3 || d.audio == nullptr || !d.traits.hasCard) {
 			continue;
 		}
-		// KNOWN GAP, NOT FIXED HERE: the Noise card is a fixed layout 346 tall above its strip while the horizontal chain's body is 270, and
-		// it neither scrolls nor refits, so its last rows run under the three chips. Left out by name so the sweep is green for what it covers.
-		if (std::string(d.traits.name) == "Noise") {
-			continue;
-		}
 		for (const float scale : { 1.0f, 1.75f }) {
 			CAPTURE(std::string(d.traits.name));
 			CAPTURE(scale);
@@ -2664,6 +2659,9 @@ TEST_CASE("a card's modulation output chips are whole, inside the card, pairwise
 			card->setBounds(0.0f, 0.0f, card->laneExtent(ui::kCardUnitHeight), ui::kCardUnitHeight);
 			card->resized();
 			(void)card->update();
+			if (std::string(d.traits.name) == "Noise" || std::string(d.traits.name) == "SKLITTER" || std::string(d.traits.name) == "Sklitter") {
+				CHECK(card->scrollable()); // not vacuous: these two are taller than the unit and are the ones the sweep exists for
+			}
 			const ui::CardFrame frame = card->ownFrame();
 			const std::vector<visage::Bounds> chips =
 			    ui::outputChipBoundsFor(d, frame.outputs, card->outputLabels(), card->outputsShown());

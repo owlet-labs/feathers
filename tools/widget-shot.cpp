@@ -658,6 +658,10 @@ int main(int argc, char** argv) {
 	/// `--rack-pane <chain>` with `--rack-chains`: the Rack window in Tabs with the first device's own window in a pane (`rack_front` = Window),
 	/// the chain at that index (0-based) in front.
 	int rackPane = -1;
+	/// `--rack-view tabs|pads` with `--rack-chains`: the Rack window in that view, the first chain in front (the horizontal-flow venue).
+	int rackViewKind = 0;
+	/// `--rack-chain-device <TAG>` with `--rack-chains`: that device in the first chain (a card in the Tabs or Pads row).
+	std::string rackChainDevice;
 	/// `--rack-rename <tabs|pads>:<chain>` with `--rack-chains`: the Rack window's Rename field opened by the context menu's own pick, "Kick" typed in.
 	std::string rackRename;
 	/// `--rack-arm-macro N` (1..8): press the Rack window's arrow for macro N, as a hand does, so the chains' controls light. 0 is not asked.
@@ -1297,6 +1301,15 @@ int main(int argc, char** argv) {
 		}
 		if (arg == "--rack-rename" && i + 1 < argc) {
 			rackRename = argv[++i];
+			continue;
+		}
+		if (arg == "--rack-view" && i + 1 < argc) {
+			const std::string v = argv[++i];
+			rackViewKind = v == "tabs" ? 1 : v == "pads" ? 2 : 0;
+			continue;
+		}
+		if (arg == "--rack-chain-device" && i + 1 < argc) {
+			rackChainDevice = argv[++i];
 			continue;
 		}
 		if (arg == "--rack-pane" && i + 1 < argc) {
@@ -2641,6 +2654,9 @@ int main(int argc, char** argv) {
 			if (rackChainsKeyed) {
 				rack.setChainKey(c, 36 + static_cast<int>(c));
 			}
+			if (c == 0 && !rackChainDevice.empty()) {
+				(void)rack.chainAt(c)->bridge()->addDevice(rackChainDevice.c_str());
+			}
 			if (rackChainsDevices && c > 0 && !(rackChainsNested && c == 1)) {
 				(void)rack.chainAt(c)->bridge()->addDevice(fx::drumdevice::kTraits.tag);
 				if (c % 2 == 0) {
@@ -2680,6 +2696,14 @@ int main(int argc, char** argv) {
 			std::printf("rack:     %zu chain(s), card only\n", rack.chainCount());
 		}
 		else {
+			if (rackViewKind > 0 && rackPane < 0) {
+				BridgeDeviceHost viewHost(bridge);
+				viewHost.setField(bridge.fxDeviceAt(slot), static_cast<size_t>(pr::Param::View), static_cast<float>(rackViewKind));
+				viewHost.setField(bridge.fxDeviceAt(slot), static_cast<size_t>(pr::Param::ViewedChain), 0.0f);
+				for (int i = 0; i < 3; ++i) {
+					(void)panel->updateContent();
+				}
+			}
 			if (rackPane >= 0) {
 				const DeviceInstanceId rackId = bridge.fxDeviceAt(slot);
 				BridgeDeviceHost paneHost(bridge);

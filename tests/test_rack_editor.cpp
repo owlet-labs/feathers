@@ -7635,3 +7635,63 @@ TEST_CASE("Chain lane: a modulator in a Chain's lane shows no Poly control (the 
 	CHECK(column->bridge()->fieldAt(lfo, static_cast<size_t>(mod::lfo::Param::Poly)) == 1.0f);
 	CHECK_FALSE(rack::chainLaneOf(bodies.surfaceOf(kChain))->engine().anyPerVoice());
 }
+
+// THE VALUE POPUP (the notifier line in the lower left), FOR EVERY KNOB EVERY CARD OF THE STANDALONE EDITOR BUILDS. The editor builds each device's
+// card itself, so the sink it hands them is the whole question: a card built with no sink turns without saying. Each registry device is added to
+// the editor in turn, every drawn knob in its card is dragged for real, and the editor's own tray must read that knob's label and its control's text.
+TEST_CASE("value popup sweep: a real drag on every knob of every card the standalone editor builds posts the knob's name and value to the editor's notifier") {
+	size_t knobs = 0;
+	std::vector<std::string> silent;
+	for (const device::Descriptor& d : kDevices) {
+		Fixture f;
+		f.editor.setBounds(0, 0, rack::RackEditor::kWidth, kEditorHeight);
+		const DeviceInstanceId id = f.add(d.traits.tag);
+		if (id == kNoInstance) {
+			continue;
+		}
+		f.editor.syncCards();
+		f.editor.resized();
+		ui::FxCard* card = f.editor.cardOfDeviceForTest(id);
+		if (card == nullptr) {
+			continue;
+		}
+		std::vector<ui::Knob*> found;
+		std::function<void(visage::Frame*)> walk = [&](visage::Frame* at) {
+			if (!at->isVisible()) {
+				return;
+			}
+			if (auto* knob = dynamic_cast<ui::Knob*>(at); knob != nullptr && knob->width() > 0.0f && knob->control() != nullptr) {
+				found.push_back(knob);
+			}
+			for (visage::Frame* child : at->children()) {
+				walk(child);
+			}
+		};
+		walk(card);
+		for (ui::Knob* knob : found) {
+			auto& tray = static_cast<ui::NotifyTray&>(f.editor.notifier());
+			tray.say("");
+			const visage::Point at = knob->positionInWindow() + visage::Point { knob->width() * 0.5f, knob->height() * 0.5f };
+			visage::Frame* hit = f.editor.frameAtPoint(at);
+			if (hit != knob) {
+				continue; // covered by something (another knob's caption, a pill): not a drag on this knob
+			}
+			dragOnRoot(f.editor, at, at - visage::Point { 0.0f, 25.0f });
+			if (tray.text().empty()) {
+				dragOnRoot(f.editor, at, at + visage::Point { 0.0f, 25.0f }); // a knob already at its top does not move up: drag it down
+			}
+			++knobs;
+			const std::string said = tray.text();
+			if (said.empty() || said.rfind(knob->label(), 0) != 0 || said.find(knob->control()->text()) == std::string::npos) {
+				silent.push_back(std::string(d.traits.name) + " / " + knob->label() + " [said: " + said + " vs " + knob->control()->text() + "]");
+			}
+		}
+	}
+	REQUIRE(knobs > 100); // not vacuous
+	std::string list;
+	for (const std::string& s : silent) {
+		list += s + "; ";
+	}
+	INFO("knobs whose drag said nothing: " << list);
+	CHECK(silent.empty());
+}

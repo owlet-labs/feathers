@@ -272,7 +272,7 @@ void RackGui::buildDrumView() {
 	if (desc == nullptr) {
 		return;
 	}
-	drumView_ = ui::makeExpandedView(bridge_, nullptr, registry_, id, *desc, nullptr);
+	drumView_ = ui::makeExpandedView(bridge_, nullptr, registry_, id, *desc, &editor_->notifier());
 	if (drumView_ == nullptr) {
 		return;
 	}

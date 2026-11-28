@@ -1613,7 +1613,7 @@ void RackEditor::toggleDevicePanel(backplane::DeviceHost& lane, DeviceInstanceId
 	// the parameter road declines rather than crashing — and the generic fallback below is
 	// what the player gets meanwhile.
 	std::unique_ptr<visage::Frame> content =
-	    ui::makeExpandedView(lane, nullptr, registry_, device, *desc, nullptr);
+	    ui::makeExpandedView(lane, nullptr, registry_, device, *desc, notify_.get());
 	// HOW THE PANEL WILL BE ADVANCED IS THE MOUNT'S BUSINESS NOW (`SurfaceLayers::mount`
 	// decides where the type is still known); what is decided here is only the modulation
 	// state, which the seam cannot carry.
@@ -1633,7 +1633,7 @@ void RackEditor::toggleDevicePanel(backplane::DeviceHost& lane, DeviceInstanceId
 		// THE GENERIC PANEL: the same card turned VERTICAL, which is the uncapped axis, so
 		// it shows the device's whole control set rather than the three columns the
 		// horizontal lane allows.
-		auto panel = std::make_unique<ui::GenericCard>(lane, device, *desc, nullptr);
+		auto panel = std::make_unique<ui::GenericCard>(lane, device, *desc, notify_.get());
 		panel->setLaneAxis(ui::FxCard::LaneAxis::Vertical);
 		panel->setModulation(&mod, &history);
 		panel->setNest(nest);
@@ -1715,9 +1715,9 @@ bool RackEditor::syncLane(RackBridge& lane, std::vector<CardEntry>& cards, std::
 			//
 			// THE SAME SELECTION FEATHERS USES, from `ui::makeCustomCard`, so the two hosts cannot
 			// disagree about which UI a device gets — which would make one device look like two.
-			card = ui::makeCustomCard(lane, registry_, i, *desc, nullptr, &mod, &history);
+			card = ui::makeCustomCard(lane, registry_, i, *desc, notify_.get(), &mod, &history);
 			if (card == nullptr) {
-				card = std::make_unique<ui::GenericCard>(lane, i, *desc, nullptr);
+				card = std::make_unique<ui::GenericCard>(lane, i, *desc, notify_.get());
 			}
 		}
 		else if (desc != nullptr) {
@@ -1823,7 +1823,7 @@ bool RackEditor::syncLane(RackBridge& lane, std::vector<CardEntry>& cards, std::
 					return;
 				}
 				std::unique_ptr<visage::Frame> content =
-				    ui::makeExpandedView(lane, nullptr, registry_, key, ui::siteViewDescriptor(), nullptr);
+				    ui::makeExpandedView(lane, nullptr, registry_, key, ui::siteViewDescriptor(), notify_.get());
 				if (content == nullptr) {
 					return;
 				}
@@ -1944,10 +1944,10 @@ bool RackEditor::syncTail() {
 		}
 		centreDesc_ = desc;
 		if (desc != nullptr) {
-			centreCard_ = ui::makeCustomCard(*tail_.outer, registry_, tail_.centre, *desc, nullptr, tail_.centreMod,
+			centreCard_ = ui::makeCustomCard(*tail_.outer, registry_, tail_.centre, *desc, notify_.get(), tail_.centreMod,
 			                                 tail_.centreHistory);
 			if (centreCard_ == nullptr) {
-				centreCard_ = std::make_unique<ui::GenericCard>(*tail_.outer, tail_.centre, *desc, nullptr);
+				centreCard_ = std::make_unique<ui::GenericCard>(*tail_.outer, tail_.centre, *desc, notify_.get());
 			}
 			centreCard_->setModulation(tail_.centreMod, tail_.centreHistory);
 			// NO HEAD MARKS, NO DRAG, NO SITE CHIP: the centre is where the site sits, not a device of this chain.

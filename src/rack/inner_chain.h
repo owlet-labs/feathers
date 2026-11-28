@@ -263,7 +263,9 @@ public:
 	/// are adopted, the engine runs one block of `frames` with nothing to run but modulators (and the devices they move), and the
 	/// mirror the editor reads is published. No buffers are touched. It costs what the modulators cost: an engine holding nothing
 	/// is not asked at all, by the holder. AUDIO THREAD; allocates nothing.
-	void tickModulatorsOnly(int frames);
+	/// `prime`: with `frames == 0`, publish the modulators' values now without advancing any of them (no tick, flat windows): what a lane does once when it is first
+	/// handed to the chains, so the chains' first piece reads the lane's values and not the unbuilt slots' 0.
+	void tickModulatorsOnly(int frames, bool prime = false);
 	/// THE LATENCY TAKEN AT `beginHostBlock`.
 	[[nodiscard]] uint32_t hostBlockLatency() const noexcept { return hostLatency_; }
 

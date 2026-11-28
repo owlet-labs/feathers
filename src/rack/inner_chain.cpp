@@ -419,7 +419,7 @@ void InnerChain::beginInner() {
 	}
 }
 
-void InnerChain::tickModulatorsOnly(int frames) {
+void InnerChain::tickModulatorsOnly(int frames, bool prime) {
 	if (frames < 0) {
 		return;
 	}
@@ -428,6 +428,14 @@ void InnerChain::tickModulatorsOnly(int frames) {
 		bridge_->drain();
 	}
 	endBegun();
+	if (prime && frames == 0 && engine_.chainLength(0) > 0) {
+		engine_.beginBlock(0, backplane::BlockContext { clock_ });
+		engine_.endBlock();
+		if (bridge_ != nullptr) {
+			bridge_->publish(engine_);
+		}
+		return;
+	}
 	if (engine_.chainLength(0) == 0 || frames == 0) {
 		if (bridge_ != nullptr) {
 			bridge_->publish(engine_);

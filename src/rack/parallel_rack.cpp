@@ -1744,6 +1744,7 @@ void Rack::tickLane(int frames, const Lineup* live) noexcept {
 	const uint64_t stamp = laneRunning_->bridge() != nullptr ? laneRunning_->bridge()->structureStamp() : 0;
 	if (stamp != laneStamp_) {
 		laneStamp_ = stamp;
+		laneRunning_->tickModulatorsOnly(0, true);
 		const device::OuterSources handed = chainOuterSources();
 		for (Branch* b : live->branches) {
 			b->chain.setOuterSources(handed);
@@ -1763,6 +1764,11 @@ bool Rack::beginPerVoiceBlock() {
 	hosted_ = true;
 	adoptPending();
 	if (const Lineup* live = live_.load(std::memory_order_relaxed); live != nullptr) {
+		// **THE LANE IS HANDED TO THE CHAINS BEFORE THEY BEGIN**: a chain's begin resolves its first piece's rows, and a row resolved before the lane's reader and
+		// published values are in place reads the base (a filter then snaps there and glides). The drain poll and the first hand-over are idempotent, so the
+		// chunk loop's own call after this one finds nothing to do.
+		takeLane();
+		tickLane(0, live);
 		for (Branch* b : live->branches) {
 			(void)b->chain.beginPerVoiceBlock();
 		}

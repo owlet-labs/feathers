@@ -2054,6 +2054,26 @@ TEST_CASE("macros in the lane, Rack: ids 0-7 drive the bound Macros 8's outputs,
 	CHECK(*own == doctest::Approx(0.25f).epsilon(1e-6));
 }
 
+TEST_CASE("lane prime: a fresh hosted rack's FIRST block already reads the lane's value on a chain control — the row resolved at the host's begin includes base + depth x value") {
+	Rig rig(false, true);
+	const DeviceInstanceId gain = rig.seatChain(kGain, 1.0f);
+	const DeviceInstanceId macros = firstLaneDevice(rig.lane());
+	REQUIRE(isBoundMacros8(rig.lane(), macros));
+	rig.chain().setRouteAmount(backplane::Source::laneOutput(macros, 2), backplane::Destination::control(gain, 0), 0.5f);
+	rig.set(static_cast<pr::Param>(static_cast<size_t>(pr::Param::Macro1) + 2), 0.3f);
+	// NO SETTLE: the very first block, as a host's begin (`beginPerVoiceBlock`) and then the bus stage run it. The chain resolves its first piece at the begin.
+	pr::kAudioOps.setFields(rig.mem, rig.fields.data(), rig.fields.size());
+	REQUIRE(pr::kAudioOps.beginPerVoiceBlock != nullptr);
+	(void)pr::kAudioOps.beginPerVoiceBlock(rig.mem);
+	std::vector<float> l(kBlock, 1.0f);
+	std::vector<float> r(kBlock, 1.0f);
+	pr::kAudioOps.processStereo(rig.mem, l.data(), r.data(), static_cast<int>(l.size()));
+	// THE RESOLVED ROW OF THAT FIRST PIECE, restated: 1 + 0.5 x 0.3 x the control's span (not the base 1, which a late hand-over leaves for a piece).
+	const float want = 1.0f + 0.5f * 0.3f * spanOf(kGain, 0);
+	CHECK(rig.chainValue(gain) == doctest::Approx(want).epsilon(1e-5));
+	CHECK(l[0] == doctest::Approx(want).epsilon(1e-3)); // and the first sample is the modulated gain, not the base 1
+}
+
 TEST_CASE("macros in the lane, Rack: a deleted Macros 8 stays deleted through save and load, the parameters keep their values and move nothing, and a re-added one is not bound") {
 	Rig rig(false, true);
 	const DeviceInstanceId gain = rig.seatChain(kGain, 1.0f);

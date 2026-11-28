@@ -439,6 +439,7 @@ void tickLane(State& s, int frames) noexcept {
 	const uint64_t stamp = s.laneRunning->bridge() != nullptr ? s.laneRunning->bridge()->structureStamp() : 0;
 	if (stamp != s.laneStamp) {
 		s.laneStamp = stamp;
+		s.laneRunning->tickModulatorsOnly(0, true); // the new lane's values are out before a chain reads them
 		handOuter(s);
 	}
 }
@@ -677,6 +678,8 @@ bool beginPerVoiceBlock(void* storage) {
 	if (s.bridge != nullptr) {
 		s.bridge->drain();
 	}
+	// THE LANE IS HANDED IN BEFORE THE FIRST INNER BLOCK RESOLVES ITS ROWS (a row resolved without it reads the base, and a filter snaps there and glides).
+	tickLane(s, 0);
 	beginInner(s);
 	// AND WHILE A BYPASS IS STILL FADING, the per-voice road keeps running so the fade has something
 	// to fade (backlog EH, shape 6); `processVoice` blends by `voiceWetNow`.

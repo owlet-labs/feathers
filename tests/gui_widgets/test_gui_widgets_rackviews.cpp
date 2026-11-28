@@ -3209,7 +3209,7 @@ TEST_CASE("rack layout: in the Rack window's Tabs view the tabs are a thin colum
 		CHECK(two.column.width() == doctest::Approx(ui::RackTabBar::kThickness));
 		CHECK(eight.column.width() == doctest::Approx(ui::RackTabBar::kThickness));
 		CHECK(two.column.height() > two.column.width());
-		CHECK(two.column.x() == doctest::Approx(2.0f * (ui::ParallelRackExpanded::kColumnWidth + 2.0f * ui::ParallelRackExpanded::kPad))); // after the rack's pane and the macros'
+		CHECK(two.column.x() == doctest::Approx((ui::ParallelRackExpanded::kColumnWidth + 2.0f * ui::ParallelRackExpanded::kPad) + (ui::ModLaneColumn::kBuiltWidth + 2.0f * ui::ParallelRackExpanded::kPad))); // after the rack's pane and the macros' (the lane's, as wide as its cards need)
 		CHECK(two.railX >= two.column.right());
 		// EACH TAB AT MOST THE CAP LONG: two tabs are a short column, not the window's whole height.
 		CHECK(two.tabLength <= ui::RackTabBar::kMaxLength + 0.5f);
@@ -4426,12 +4426,13 @@ TEST_CASE("rack window folds: each pane's rail folds it SIDEWAYS to a strip, the
 	};
 	const float strip = ui::Rail::kCollapsedWidth;
 	const float open = ui::ParallelRackExpanded::kColumnWidth + 2.0f * ui::ParallelRackExpanded::kPad;
-	const auto macrosShown = [&] { return w.macroShownForTest(0) && w.macroShownForTest(7); };
+	const float macrosOpen = ui::ModLaneColumn::kBuiltWidth + 2.0f * ui::ParallelRackExpanded::kPad; // the macros' pane is the lane's: as wide as its cards need
+	const auto macrosShown = [&] { return w.laneColumnForTest()->isVisible(); };
 	// BOTH OPEN: the rack's pane first, the macros' after it, the rails after both.
 	CHECK_FALSE(w.macrosFolded());
 	CHECK_FALSE(w.inspectorFolded());
 	CHECK(w.containerWidth() == doctest::Approx(open));
-	CHECK(w.macrosWidth() == doctest::Approx(open));
+	CHECK(w.macrosWidth() == doctest::Approx(macrosOpen));
 	CHECK(macrosShown());
 	CHECK(w.inspectorShownForTest());
 	CHECK(w.routeListForTest().isVisible());
@@ -4460,7 +4461,7 @@ TEST_CASE("rack window folds: each pane's rail folds it SIDEWAYS to a strip, the
 	CHECK(macros.width() == strip);
 	CHECK(container.nativeX() + container.nativeWidth() == macros.nativeX()); // no gap, no leftover margin
 	CHECK_FALSE(macrosShown());
-	CHECK(w.minimumSize().x == doctest::Approx(min0.x - 2.0f * (open - strip)));
+	CHECK(w.minimumSize().x == doctest::Approx(min0.x - (open - strip) - (macrosOpen - strip)));
 	// UNFOLD THE RACK PANE: it returns as it was, the macros stay a strip, now right after it.
 	press(container);
 	CHECK_FALSE(w.inspectorFolded());
@@ -4498,7 +4499,7 @@ TEST_CASE("rack window folds: each fold is saved with the patch, a fresh instanc
 			(void)b.panel->updateContent();
 			CHECK(b.panel->macrosFolded() == macros);
 			CHECK(b.panel->inspectorFolded() == inspector);
-			CHECK(b.panel->macroShownForTest(0) == !macros);
+			CHECK(b.panel->laneColumnForTest()->isVisible() == !macros);
 			CHECK(b.panel->inspectorShownForTest() == !inspector);
 		}
 	}
@@ -4513,7 +4514,7 @@ TEST_CASE("rack window folds: each fold is saved with the patch, a fresh instanc
 	(void)c.panel->updateContent();
 	CHECK_FALSE(c.panel->macrosFolded());
 	CHECK_FALSE(c.panel->inspectorFolded());
-	CHECK(c.panel->macroShownForTest(0));
+	CHECK(c.panel->laneColumnForTest()->isVisible());
 	CHECK(c.panel->inspectorShownForTest());
 }
 

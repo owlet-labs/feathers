@@ -96,6 +96,23 @@ bool ChainExpanded::follow() {
 		lane.surface = [this] { return host_.containerSurfaceOf(device_); };
 		lane.lane = [](void* surface, bool create) -> InnerChain* { return create ? ensureChainLane(surface) : chainLaneOf(surface); };
 		lane.admit = [](const device::Descriptor& d) { return maySitInModRack(d) && belongsInModulationRack(d); }; // the Rack lane's rule: notes reach it
+		lane.offers = [this](std::vector<const device::Modulatable*>& out) {
+			if (editor_ != nullptr) {
+				editor_->offerOuterMacros(out);
+			}
+		};
+		// (Held WEAKLY, as the Rack window's: the bridge can outlive this panel.)
+		lane.bind = [this, alive = std::weak_ptr<void>(alive_)](RackBridge& bridge) {
+			bridge.setBoundMacroAccess(
+			    { [this, alive](size_t n) {
+				     return alive.expired() ? 0.0f : host_.fieldAt(device_, static_cast<size_t>(composite::Param::Macro1) + n);
+			     },
+			      [this, alive](size_t n, float v) {
+				      if (!alive.expired()) {
+					      host_.setField(device_, static_cast<size_t>(composite::Param::Macro1) + n, v);
+				      }
+			      } });
+		};
 		editor_->setLane(std::move(lane));
 	}
 	addChild(editor_.get());

@@ -910,6 +910,14 @@ public:
 	/// outside a synth) does not, because there the switch would change nothing.
 	bool perVoiceHidden() const override { return isLane_ && !(engine_.voiceCount() > 0 && perVoiceUnavailable_ == nullptr); }
 	void setIsLane(bool lane) noexcept { isLane_ = lane; }
+	/// **THE BOUND MACROS 8's KNOBS ARE THE CONTAINER'S OWN MACRO PARAMETERS** (stage B): the window that holds this lane says how to read and write them (the
+	/// container device's Macro1..8 on its host), and a read or write of the bound Macros 8's `macro_n` through this bridge goes there, so the card, the host's ids
+	/// 0..7 and the patch are one number. Message thread. Empty functions: the knobs are the device's own, as in any other device.
+	struct BoundMacroAccess {
+		std::function<float(size_t)> read;
+		std::function<void(size_t, float)> write;
+	};
+	void setBoundMacroAccess(BoundMacroAccess access) { boundMacros_ = std::move(access); }
 	/// See `DeviceHost::bodyEdited`. A device this rack does not hold marks nothing.
 	void bodyEdited(DeviceInstanceId device) override {
 		if (record_.rowOf(device).live()) {
@@ -1177,6 +1185,9 @@ private:
 	/// See `perVoiceUnavailable`; from the holder's gate (`setOuterGate`).
 	const char* perVoiceUnavailable_ = nullptr;
 	bool isLane_ = false;
+	BoundMacroAccess boundMacros_;
+	/// Whether `device`'s `control` is a knob of the bound Macros 8 (its `bound` switch on).
+	[[nodiscard]] bool isBoundMacroKnob(DeviceInstanceId device, size_t control) const;
 	/// The renamed macros, as captions of the device's Macro controls, sent up (`setMacrosAreDeviceControls`).
 	void pushMacroCaptions();
 	/// See `fragmentOrigin`: a serial, never this bridge's address.

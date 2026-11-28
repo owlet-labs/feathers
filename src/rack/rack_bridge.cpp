@@ -19,6 +19,7 @@
 #include "rack/container_local_routes.h"
 #include "rack/export_table.h"
 #include "rack/extra_state_harvest.h"
+#include "mod/macros8/macros8_types.h"
 #include "rack/nesting.h"
 #include "rack/rack_device.h"
 #include "rack/site_chains.h"
@@ -421,7 +422,20 @@ size_t RackBridge::sweepExports() {
 // **EVERY DEVICE BY ITS ID (kill-lanes steps 2 and 3b)** — the record answers by id, and the mirrors below
 // are indexed by the ENGINE's slot, found by that same id. No number crosses between them.
 
+bool RackBridge::isBoundMacroKnob(DeviceInstanceId device, size_t control) const {
+	if (control >= mod::macros8::kMacroCount) {
+		return false;
+	}
+	const DeviceState& row = record_.rowOf(device);
+	const device::Descriptor* d = row.live() ? record_.descriptorOf(device) : nullptr;
+	return d != nullptr && device::sameTag(d->traits.tag, mod::macros8::kTraits.tag) && mod::macros8::kBoundField < row.fieldsPresent
+	       && mod::macros8::kBoundField < row.field.size() && row.field[mod::macros8::kBoundField] >= 0.5f;
+}
+
 float RackBridge::fieldAt(DeviceInstanceId device, size_t control) const {
+	if (boundMacros_.read != nullptr && isBoundMacroKnob(device, control)) {
+		return boundMacros_.read(control); // the container's own Macro parameter: one store
+	}
 	const DeviceState& row = record_.rowOf(device);
 	if (!row.live()) {
 		return 0.0f;
@@ -434,6 +448,10 @@ float RackBridge::fieldAt(DeviceInstanceId device, size_t control) const {
 }
 
 void RackBridge::setField(DeviceInstanceId device, size_t control, float value) {
+	if (boundMacros_.write != nullptr && isBoundMacroKnob(device, control)) {
+		boundMacros_.write(control, value); // a hand's turn of a bound knob is the container's parameter being written
+		return;
+	}
 	// COERCED AS THE ENGINE WILL COERCE IT (`device::coerceControl`), so the record holds — and the
 	// editor draws — the number the engine uses.
 	const device::Descriptor* d = record_.descriptorOf(device);

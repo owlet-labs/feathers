@@ -6963,6 +6963,8 @@ TEST_CASE("column folds: each pane's rail folds it SIDEWAYS to a strip and leave
 	const visage::Point size = view.minimumSize();
 	view.setBounds(0, 0, size.x, size.y);
 	REQUIRE(view.liveForTest());
+	(void)view.updateContent(); // the lane's column is built on the first beat: the macros' pane takes its width
+	view.setBounds(0, 0, view.minimumSize().x, view.minimumSize().y);
 	rack::RackEditor& e = *view.editorForTest();
 	REQUIRE(e.levelCountForTest() == 2);
 	ui::Rail& container = e.containerRailForTest();
@@ -6975,11 +6977,14 @@ TEST_CASE("column folds: each pane's rail folds it SIDEWAYS to a strip and leave
 	};
 	const float strip = ui::Rail::kCollapsedWidth;
 	const float shrink = rack::RackEditor::kPaneWidth - strip;
+	// THE MACROS' PANE IS THE LANE'S NOW (stage B): as wide as a lane's cards need, so the lane starts after the container's pane and this one.
+	const float macrosOpen = 12.0f + ui::ModLaneColumn::kBuiltWidth + 6.0f;
+	const float laneLeftOpen = rack::RackEditor::kPaneWidth + macrosOpen + 6.0f;
 	// BOTH OPEN: the container's pane first, the macros' after it, the lane after both; the pane's label is the container's kind.
 	CHECK_FALSE(e.inspectorFolded());
 	CHECK_FALSE(e.macrosFolded());
-	CHECK(e.laneLeft() == rack::RackEditor::kLaneLeft);
-	CHECK(e.macrosForTest()[0]->isVisible());
+	CHECK(e.laneLeft() == laneLeftOpen);
+	CHECK(e.laneColumnForTest()->isVisible());
 	CHECK(e.levelShownForTest(0));
 	CHECK(e.routeListForTest().isVisible());
 	CHECK(std::string(rack::RackEditor::kContainerLabel) == "CHAIN");
@@ -6994,10 +6999,10 @@ TEST_CASE("column folds: each pane's rail folds it SIDEWAYS to a strip and leave
 	CHECK(e.macroBoundsForTest(0).x() == doctest::Approx(strip + 12.0f)); // the macros' pane starts right after the strip: no gap, no margin
 	CHECK_FALSE(e.levelShownForTest(0));
 	CHECK_FALSE(e.routeListForTest().isVisible());
-	CHECK(e.macrosForTest()[0]->isVisible());
+	CHECK(e.laneColumnForTest()->isVisible());
 	CHECK(e.macroBoundsForTest(0).x() == doctest::Approx(macro0.x() - shrink));
 	CHECK(e.macroBoundsForTest(0).y() == macro0.y());
-	CHECK(e.laneLeft() == doctest::Approx(rack::RackEditor::kLaneLeft - shrink));
+	CHECK(e.laneLeft() == doctest::Approx(laneLeftOpen - shrink));
 	CHECK(view.bridgeForTest()->inspectorCollapsed());
 	CHECK_FALSE(view.bridgeForTest()->macrosCollapsed());
 	// AND THE MACROS' TOGGLE: both are strips, side by side, and the lane starts right after them (half a pad).
@@ -7005,7 +7010,7 @@ TEST_CASE("column folds: each pane's rail folds it SIDEWAYS to a strip and leave
 	CHECK(e.macrosFolded());
 	CHECK(macros.width() == strip);
 	CHECK(macros.x() == container.x() + container.width());
-	CHECK_FALSE(e.macrosForTest()[0]->isVisible());
+	CHECK_FALSE(e.laneColumnForTest()->isVisible());
 	CHECK(e.laneLeft() == doctest::Approx(2.0f * strip + 6.0f));
 	// UNFOLD THE CONTAINER: its pane comes back to where it was, the macros stay a strip.
 	press(container);
@@ -7020,7 +7025,7 @@ TEST_CASE("column folds: each pane's rail folds it SIDEWAYS to a strip and leave
 	press(macros);
 	CHECK_FALSE(e.macrosFolded());
 	CHECK(e.macroBoundsForTest(0) == macro0);
-	CHECK(e.laneLeft() == rack::RackEditor::kLaneLeft);
+	CHECK(e.laneLeft() == laneLeftOpen);
 }
 
 TEST_CASE("column folds: each fold is patch state under its own key, a saved patch loads into a fresh instance with the same two folds, and an old patch (one fold key) opens both the way it was") {
@@ -7238,14 +7243,12 @@ TEST_CASE("Chain modulator lane in its window: nothing is built until asked, it 
 	REQUIRE(inner != kNoInstance);
 	view.bridgeForTest()->drain();
 
-	// OPENING AND TICKING BUILDS NO LANE.
+	// A FRESH CHAIN'S LANE IS THERE FROM THE START (stage B), holding the one bound Macros 8.
 	(void)view.updateContent();
 	(void)editor->syncLane();
-	CHECK(rack::chainLaneOf(instance) == nullptr);
-	CHECK(column->column() == nullptr);
-	REQUIRE(column->createForTest());
 	REQUIRE(rack::chainLaneOf(instance) != nullptr);
 	REQUIRE(column->column() != nullptr);
+	CHECK(column->column()->deviceCount() == 1);
 	// BUILT, THE MACROS PANE IS AS WIDE AS A LANE'S CARDS NEED, and the column stands in it (a narrower one clips a card's controls).
 	// AT THE WINDOW'S OWN HEIGHT THE LANE IS THERE AND INSIDE IT: shown, with room for its heading and a card's head and the (+), its bottom within the editor's.
 	CHECK(column->isVisible());

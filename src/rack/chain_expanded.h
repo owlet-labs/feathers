@@ -115,6 +115,8 @@ private:
 	RackBridge* bridge_ = nullptr;
 	ui::ModState mod_;
 	ui::EditHistory history_;
+	/// WHAT THE LANE'S BOUND-MACRO ACCESS HOLDS A WEAK REFERENCE TO (it reads and writes this panel's host), so a bridge that outlives the panel cannot call into it.
+	std::shared_ptr<void> alive_ = std::make_shared<char>(0);
 	std::unique_ptr<RackEditor> editor_;
 	ui::SurfaceLayers* presenter_ = nullptr;
 	ui::ModState* outerMod_ = nullptr;

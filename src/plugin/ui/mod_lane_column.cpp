@@ -49,6 +49,9 @@ void ModLaneColumn::rebuild(void* surface) {
 	rack::InnerChain* lane = provider_.lane != nullptr && surface != nullptr ? provider_.lane(surface, false) : nullptr;
 	bridge_ = lane != nullptr ? lane->bridge() : nullptr;
 	if (bridge_ != nullptr) {
+		if (provider_.bind != nullptr) {
+			provider_.bind(*bridge_);
+		}
 		column_ = std::make_unique<ChainColumn>(*bridge_, registry_, mod_, history_, notifier_);
 		column_->setAdmit(provider_.admit);
 		column_->setPresentedOn(presenter_);
@@ -103,6 +106,17 @@ void ModLaneColumn::setOnDropOutside(std::function<bool(std::span<const DeviceIn
 	onDropOutside_ = std::move(f);
 	if (column_ != nullptr) {
 		column_->setOnDropOutside(onDropOutside_);
+	}
+}
+
+void ModLaneColumn::offeredControls(std::vector<Offered>& out) const {
+	if (provider_.offers == nullptr) {
+		return;
+	}
+	std::vector<const device::Modulatable*> stood;
+	provider_.offers(stood);
+	for (const device::Modulatable* control : stood) {
+		out.push_back({ control, Road::Face });
 	}
 }
 

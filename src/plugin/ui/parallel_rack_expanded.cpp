@@ -42,9 +42,8 @@ constexpr std::array<const char*, 10> kCaptions { "Mix", "Gain", "M1", "M2", "M3
 /// THE MACROS: TWO ACROSS AND FOUR TALL in a narrow block at the left; Mix and Gain stand above them on their own row.
 constexpr size_t kPerRow = 2;
 constexpr size_t kTopKnobs = 2;
-constexpr float kMacroRows = 4.0f;
 /// The least room the modulator lane under the macros is given: its heading, a card's head and the (+).
-constexpr float kLaneMinHeight = 140.0f;
+constexpr float kLaneMinHeight = 300.0f;
 /// A KNOB CELL AT THE ENGINE RAIL'S FACE SIZE (38), not the footer's 52: four rows of macros have to fit under Mix and Gain.
 constexpr float kCellHeight = Knob::columnHeight(Knob::kEngineRailDiameter);
 /// THE MODE ROW above Mix and Gain (stage 2): one knob cell and its gap.
@@ -277,6 +276,24 @@ ParallelRackExpanded::ParallelRackExpanded(backplane::DeviceHost& host, WidgetRe
 			return rack == nullptr ? nullptr : (create ? rack->ensureLane() : rack->lane());
 		};
 		lane.admit = [](const device::Descriptor& d) { return maySitInModRack(d) && belongsInModulationRack(d); };
+		// THE BOUND MACROS 8's KNOBS ARE THIS RACK'S Macro1..8 PARAMETERS: a read or a turn through the lane's bridge goes to the device on its host.
+		lane.offers = [this](std::vector<const device::Modulatable*>& out) {
+			for (size_t n = 0; n < composite::kMacroCount; ++n) {
+				out.push_back(controls_[kTopKnobs + n].get());
+			}
+		};
+		// (The access holds this window WEAKLY: the bridge can outlive the window, and the window never reaches back into a bridge that may be gone.)
+		lane.bind = [this, alive = std::weak_ptr<void>(alive_)](rack::RackBridge& bridge) {
+			bridge.setBoundMacroAccess(
+			    { [this, alive](size_t n) {
+				     return alive.expired() ? 0.0f : host_.fieldAt(id_, static_cast<size_t>(pr::Param::Macro1) + n);
+			     },
+			      [this, alive](size_t n, float v) {
+				      if (!alive.expired()) {
+					      host_.setField(id_, static_cast<size_t>(pr::Param::Macro1) + n, v);
+				      }
+			      } });
+		};
 		laneColumn_ = std::make_unique<ModLaneColumn>(std::move(lane), registry_, macroMod_, routeHistory_, notifier);
 		addChild(laneColumn_.get());
 		laneColumn_->setNest(innerNest());
@@ -530,14 +547,16 @@ void ParallelRackExpanded::applyFolds() {
 			frame->setVisible(!inspector);
 		}
 	}
+	// **THE BUILT-IN MACRO BLOCK IS NOT DRAWN ANY MORE** (stage B): the macros are the lane's Macros 8, whose knobs are these very parameters. The widgets stay
+	// built and answer as controls of this window (the window offers everything its card does), but nothing shows them.
 	for (auto& slot : macroSlots_) {
-		if (slot->isVisible() == macros) {
-			slot->setVisible(!macros);
+		if (slot->isVisible()) {
+			slot->setVisible(false);
 		}
 	}
 	for (auto& arm : macroArms_) {
-		if (arm->isVisible() == macros) {
-			arm->setVisible(!macros);
+		if (arm->isVisible()) {
+			arm->setVisible(false);
 		}
 	}
 	if (laneColumn_ != nullptr && laneColumn_->isVisible() == macros) {
@@ -585,7 +604,7 @@ float ParallelRackExpanded::macrosInnerWidth() const {
 }
 
 float ParallelRackExpanded::laneTop() const {
-	return kPaneTop + kMacroRows * (kCellHeight + kPad);
+	return kPaneTop; // the lane takes the macros' pane: its first card is the bound Macros 8
 }
 
 float ParallelRackExpanded::knobY(size_t i) const {

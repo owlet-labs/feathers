@@ -46,6 +46,12 @@ public:
 		std::function<rack::InnerChain*(void* surface, bool create)> lane;
 		/// What the lane may seat.
 		std::function<bool(const device::Descriptor&)> admit;
+		/// Told when the column takes a lane's bridge: the holder's window installs and removes the bound Macros 8's access to its
+		/// own Macro parameters there (`RackBridge::setBoundMacroAccess`). Optional.
+		std::function<void(rack::RackBridge&)> bind;
+		/// **THE HOLDER'S OWN CONTROLS THIS LANE STANDS FOR**: the bound Macros 8's knobs are the container's Macro1..8, so a window that shows the lane offers
+		/// those controls by it (the window offers everything its card does). Optional.
+		std::function<void(std::vector<const device::Modulatable*>&)> offers;
 	};
 
 	static constexpr float kHeadHeight = 20.0f;
@@ -75,8 +81,9 @@ public:
 	/// **THE DRAWN "+ Modulator" LINE SAYS WHAT PRESSING IT DOES** — it is an action (it builds the lane), not view state. Once the lane is built the
 	/// cards are the ChainColumn's own frames and answer for themselves, so this answers only over the line, and only while it is drawn.
 	[[nodiscard]] const char* tooltipAt(visage::Point local) const override;
-	/// It offers no device control: pressing it edits the chain's structure, not a control.
-	void offeredControls(std::vector<Offered>&) const override {}
+	/// It offers what the holder says the lane stands for (`Provider::offers`: the bound Macros 8's knobs are the container's Macro1..8) and nothing else:
+	/// pressing the line edits the chain's structure, not a control.
+	void offeredControls(std::vector<Offered>& out) const override;
 
 	void setPresentedOn(SurfaceLayers* host);
 	void setNest(DeviceNest nest);

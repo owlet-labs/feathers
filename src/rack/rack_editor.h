@@ -631,6 +631,12 @@ public:
 	/// **GIVE THIS EDITOR A MODULATOR LANE** — a Chain's window: the holder says where the lane is (`ModLaneColumn::Provider`). Without it the
 	/// editor has none (the standalone rack, a lane that is not a Chain's).
 	void setLane(ui::ModLaneColumn::Provider provider);
+	/// The container's own Macro1..8 controls this editor holds as device controls (the macros the lane's bound Macros 8 stands for), in order.
+	void offerOuterMacros(std::vector<const device::Modulatable*>& out) const {
+		for (const auto& macro : outerMacros_) {
+			out.push_back(macro.get());
+		}
+	}
 	/// The macros pane's content width: the macros' two columns, or a lane's own width once one is built.
 	[[nodiscard]] float macrosInnerWidth() const;
 	/// The lane's tick: follow the holder's handle, sync its cards, lend the armed lane device to the chain. True when something moved.

@@ -2453,7 +2453,7 @@ float RackEditor::layOutColumn(float top) {
 	}
 	// THE MODULATOR LANE under the macros, the pane's width, whatever height is left; a pane too short for a card's head and the (+) shows none.
 	if (laneColumn_ != nullptr) {
-		const float laneTopY = my + static_cast<float>((8 + kMacroColumns - 1) / kMacroColumns) * (kMacroKnobHeight + kColumnGap) + kColumnGap;
+		const float laneTopY = my; // the lane takes the macros' pane: its first card is the bound Macros 8, whose knobs are the Macro params
 		const float room = static_cast<float>(height()) - laneTopY - kPad;
 		// NEVER HIDDEN FOR LACK OF HEIGHT (a control that vanishes with the window is not one): the column takes what is left, and its cards scroll in it.
 		laneColumn_->setBounds(mx0, laneTopY, macrosInnerWidth(), std::max(room, ui::ModLaneColumn::kHeadHeight + ui::ChainColumn::kAddHeight * 2.0f));
@@ -2718,11 +2718,12 @@ void RackEditor::showColumn() {
 		show(k.get(), container);
 	}
 	show(macrosBackdrop_.get(), macros);
+	// THE BUILT-IN MACRO BLOCK GIVES WAY TO THE LANE where there is one (stage B): its widgets stay built and answer as controls, and are not drawn.
 	for (auto& s : macroSlots_) {
-		show(s.get(), macros);
+		show(s.get(), macros && laneColumn_ == nullptr);
 	}
 	for (auto& a : macroArms_) {
-		show(a.get(), macros);
+		show(a.get(), macros && laneColumn_ == nullptr);
 	}
 	if (laneColumn_ != nullptr) {
 		show(laneColumn_.get(), macros);

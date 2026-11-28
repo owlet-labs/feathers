@@ -5361,7 +5361,7 @@ TEST_CASE("column folds: in a real window a real press on each pane's rail folds
 	};
 	const auto seen = [&] {
 		Seen out {};
-		out.macros = editor->macrosForTest()[0]->isVisible();
+		out.macros = editor->laneColumnForTest()->isVisible();
 		out.levels = editor->levelCountForTest() > 0 && editor->levelShownForTest(0);
 		out.routes = editor->routeListForTest().isVisible();
 		out.level0 = editor->levelCountForTest() > 0 ? editor->levelBoundsForTest(0) : visage::Bounds {};
@@ -5473,10 +5473,11 @@ TEST_CASE("column folds: in a real window the Rack window's rails take real pres
 		ui::Rail& macros = panel->macrosRailForTest();
 		const float strip = ui::Rail::kCollapsedWidth;
 		const float open = ui::ParallelRackExpanded::kColumnWidth + 2.0f * ui::ParallelRackExpanded::kPad;
+		const float macrosOpen = ui::ModLaneColumn::kBuiltWidth + 2.0f * ui::ParallelRackExpanded::kPad; // the macros pane is the lane's: as wide as its cards need
 		const visage::Bounds mode0 = panel->modeBoxBoundsForTest();
 		const visage::Bounds macro0 = panel->macroBoundsForTest(0);
 		const float minWidth0 = panel->minimumSize().x;
-		REQUIRE(panel->macroShownForTest(0));
+		REQUIRE(panel->laneColumnForTest()->isVisible());
 		REQUIRE(panel->inspectorShownForTest());
 		// A REAL PRESS ON THE RACK PANE'S RAIL TOGGLE, through the window's root: it folds to a strip, the macros' pane keeps its state and moves left.
 		press(container);
@@ -5484,7 +5485,7 @@ TEST_CASE("column folds: in a real window the Rack window's rails take real pres
 		CHECK_FALSE(panel->macrosFolded());
 		CHECK_FALSE(panel->inspectorShownForTest());
 		CHECK_FALSE(panel->routeListForTest().isVisible());
-		CHECK(panel->macroShownForTest(0));
+		CHECK(panel->laneColumnForTest()->isVisible());
 		CHECK(panel->macroBoundsForTest(0).x() == doctest::Approx(macro0.x() - (open - strip)));
 		CHECK(panel->macroBoundsForTest(0).y() == macro0.y());
 		CHECK(panel->minimumSize().x == doctest::Approx(minWidth0 - (open - strip)));
@@ -5492,9 +5493,9 @@ TEST_CASE("column folds: in a real window the Rack window's rails take real pres
 		// THE MACROS' RAIL: both strips, edge to edge in native pixels, and the window narrower by both panes less the strips.
 		press(macros);
 		CHECK(panel->macrosFolded());
-		CHECK_FALSE(panel->macroShownForTest(0));
+		CHECK_FALSE(panel->laneColumnForTest()->isVisible());
 		CHECK(container.nativeX() + container.nativeWidth() == macros.nativeX());
-		CHECK(panel->minimumSize().x == doctest::Approx(minWidth0 - 2.0f * (open - strip)));
+		CHECK(panel->minimumSize().x == doctest::Approx(minWidth0 - (open - strip) - (macrosOpen - strip)));
 		shot("both-folded");
 		// UNFOLD THE RACK PANE: as it was; the macros stay a strip. Then the macros alone.
 		press(container);
@@ -5506,7 +5507,7 @@ TEST_CASE("column folds: in a real window the Rack window's rails take real pres
 		shot("macros-folded");
 		press(macros);
 		CHECK_FALSE(panel->macrosFolded());
-		CHECK(panel->macroShownForTest(0));
+		CHECK(panel->laneColumnForTest()->isVisible());
 		CHECK(panel->macroBoundsForTest(0) == macro0);
 		CHECK(panel->minimumSize().x == doctest::Approx(minWidth0));
 	});
@@ -6124,6 +6125,8 @@ TEST_CASE("alt pause: with the keyboard on a frame other than the root, a held A
 
 namespace {
 
+void wheelOver(ReopenRig& rig, visage::Frame& over, bool down); // defined below, with the Chain window's case
+
 template <typename T>
 void collectFramesUnder(visage::Frame* at, std::vector<T*>& out) {
 	if (at == nullptr || !at->isVisible()) {
@@ -6191,11 +6194,18 @@ TEST_CASE("a Rack window's modulator lane, with real presses: + Modulator, pick 
 		pumpEditor(rig.f.gui, 3);
 	}
 
-	// "+ MODULATOR": a real press on the drawn line builds the lane and opens the add menu.
-	REQUIRE(lane->column() == nullptr);
-	REQUIRE(lane->buttonBounds().width() > 0.0f);
-	realClick(rig, centreOf(*lane, lane->buttonBounds()), Button1);
+	// THE LANE ALREADY HOLDS THE BOUND MACROS 8 (stage B); AN LFO IS ADDED WITH THE COLUMN'S OWN (+), scrolled into view and pressed for real.
 	REQUIRE(lane->column() != nullptr);
+	REQUIRE(lane->column()->deviceCount() == 1);
+	for (int tries = 0; tries < 40; ++tries) {
+		const visage::Point add = centreOf(*lane->column(), lane->column()->addBounds());
+		const visage::Point top = lane->positionInWindow();
+		if (add.y > top.y + ui::ModLaneColumn::kHeadHeight && add.y < top.y + static_cast<float>(lane->height())) {
+			break;
+		}
+		wheelOver(rig, *lane, true);
+	}
+	realClick(rig, centreOf(*lane->column(), lane->column()->addBounds()), Button1);
 	visage::PopupMenuFrame* popup = menu_check::newestPopup(*lane);
 	REQUIRE(popup != nullptr);
 	REQUIRE(menu_check::pickRow(*popup, mod::lfo::kTraits.name));
@@ -6208,8 +6218,8 @@ TEST_CASE("a Rack window's modulator lane, with real presses: + Modulator, pick 
 		visage::PopupMenuFrame* still = menu_check::newestPopup(*lane); // dismissed by the pick: none is left up
 		CHECK((still == nullptr || !still->isVisible()));
 	}
-	REQUIRE(lane->column()->deviceCount() == 1);
-	const DeviceInstanceId lfo = lane->column()->deviceAt(0);
+	REQUIRE(lane->column()->deviceCount() == 2);
+	const DeviceInstanceId lfo = lane->column()->deviceAt(1); // after the Macros 8
 	ui::FxCard* card = lane->column()->cardOf(lfo);
 	REQUIRE(card != nullptr);
 
@@ -6231,9 +6241,18 @@ TEST_CASE("a Rack window's modulator lane, with real presses: + Modulator, pick 
 	std::vector<ui::SourceArm*> arms;
 	collectFramesUnder(static_cast<visage::Frame*>(lane->column()), arms);
 	REQUIRE_FALSE(arms.empty());
+	ui::SourceArm* lfoArm = nullptr;
+	for (ui::SourceArm* a : arms) { // the arm standing over the LFO's card (the Macros 8's chips stand over its own)
+		const visage::Point at = centreOf(*a, { 0.0f, 0.0f, static_cast<float>(a->width()), static_cast<float>(a->height()) });
+		const visage::Point c0 = card->positionInWindow();
+		if (at.x >= c0.x && at.x <= c0.x + static_cast<float>(card->width()) && at.y >= c0.y && at.y <= c0.y + static_cast<float>(card->height())) {
+			lfoArm = a;
+		}
+	}
+	REQUIRE(lfoArm != nullptr);
 	// THE LANE IS SHORT UNDER THE MACROS AND A CARD IS TALL: a real wheel over the lane scrolls its column until the arm is inside the visible part.
 	for (int tries = 0; tries < 40; ++tries) {
-		const visage::Point ac = centreOf(*arms.front(), { 0.0f, 0.0f, static_cast<float>(arms.front()->width()), static_cast<float>(arms.front()->height()) });
+		const visage::Point ac = centreOf(*lfoArm, { 0.0f, 0.0f, static_cast<float>(lfoArm->width()), static_cast<float>(lfoArm->height()) });
 		const visage::Point laneTop = lane->positionInWindow();
 		if (ac.y > laneTop.y + ui::ModLaneColumn::kHeadHeight && ac.y < laneTop.y + static_cast<float>(lane->height())) {
 			break;
@@ -6247,7 +6266,7 @@ TEST_CASE("a Rack window's modulator lane, with real presses: + Modulator, pick 
 		wheel.send(ButtonRelease, wx, wy, Button5, Button5Mask);
 		pumpEditor(rig.f.gui, 3);
 	}
-	realClick(rig, centreOf(*arms.front(), { 0.0f, 0.0f, static_cast<float>(arms.front()->width()), static_cast<float>(arms.front()->height()) }), Button1);
+	realClick(rig, centreOf(*lfoArm, { 0.0f, 0.0f, static_cast<float>(lfoArm->width()), static_cast<float>(lfoArm->height()) }), Button1);
 	CHECK(win.macroModForTest().armedLocally());
 	CHECK(win.macroModForTest().source() == backplane::Source::output(lfo, 0));
 
@@ -6349,7 +6368,7 @@ TEST_CASE("a Rack window's modulator lane, with real presses: + Modulator, pick 
 		pumpEditor(rig.f.gui, 3);
 		(void)rk->chainAt(0)->bridge()->service();
 	}
-	CHECK(lane->column()->deviceCount() == 0);
+	CHECK(lane->column()->deviceCount() == 1); // only the Macros 8 is left
 	CHECK(chain0.routeAmount(asChains, rows[0].destination) == 0.0f);
 	win.macroModForTest().arm(false);
 	(void)win.relayArmForTest();
@@ -6416,9 +6435,18 @@ TEST_CASE("a Chain window's modulator lane, with real presses: + Modulator, pick
 	REQUIRE(lane != nullptr);
 	REQUIRE(lane->isVisible());
 
-	REQUIRE(lane->column() == nullptr);
-	realClick(rig, centreOf(*lane, lane->buttonBounds()), Button1);
+	// THE LANE ALREADY HOLDS THE BOUND MACROS 8 (stage B); AN LFO IS ADDED WITH THE COLUMN'S OWN (+), scrolled into view and pressed for real.
 	REQUIRE(lane->column() != nullptr);
+	REQUIRE(lane->column()->deviceCount() == 1);
+	for (int tries = 0; tries < 40; ++tries) {
+		const visage::Point add = centreOf(*lane->column(), lane->column()->addBounds());
+		const visage::Point top = lane->positionInWindow();
+		if (add.y > top.y + ui::ModLaneColumn::kHeadHeight && add.y < top.y + static_cast<float>(lane->height())) {
+			break;
+		}
+		wheelOver(rig, *lane, true);
+	}
+	realClick(rig, centreOf(*lane->column(), lane->column()->addBounds()), Button1);
 	visage::PopupMenuFrame* popup = menu_check::newestPopup(*lane);
 	REQUIRE(popup != nullptr);
 	// A CHAIN'S LANE OFFERS NOTE EFFECTS NOW THAT NOTES REACH IT (the Rack lane's rule): the real menu has an Arp row, and the LFO.
@@ -6434,8 +6462,8 @@ TEST_CASE("a Chain window's modulator lane, with real presses: + Modulator, pick
 		visage::PopupMenuFrame* still = menu_check::newestPopup(*lane);
 		CHECK((still == nullptr || !still->isVisible()));
 	}
-	REQUIRE(lane->column()->deviceCount() == 1);
-	const DeviceInstanceId lfo = lane->column()->deviceAt(0);
+	REQUIRE(lane->column()->deviceCount() == 2);
+	const DeviceInstanceId lfo = lane->column()->deviceAt(1); // after the Macros 8
 	ui::FxCard* card = lane->column()->cardOf(lfo);
 	REQUIRE(card != nullptr);
 	const visage::Point centre = centreOf(*card, { 0.0f, 0.0f, static_cast<float>(card->width()), static_cast<float>(card->height()) });
@@ -6449,14 +6477,23 @@ TEST_CASE("a Chain window's modulator lane, with real presses: + Modulator, pick
 	std::vector<ui::SourceArm*> arms;
 	collectFramesUnder(static_cast<visage::Frame*>(lane->column()), arms);
 	REQUIRE_FALSE(arms.empty());
+	ui::SourceArm* lfoArm = nullptr;
+	for (ui::SourceArm* a : arms) { // the arm standing over the LFO's card (the Macros 8's chips stand over its own)
+		const visage::Point at = centreOf(*a, { 0.0f, 0.0f, static_cast<float>(a->width()), static_cast<float>(a->height()) });
+		const visage::Point c0 = card->positionInWindow();
+		if (at.x >= c0.x && at.x <= c0.x + static_cast<float>(card->width()) && at.y >= c0.y && at.y <= c0.y + static_cast<float>(card->height())) {
+			lfoArm = a;
+		}
+	}
+	REQUIRE(lfoArm != nullptr);
 	for (int tries = 0; tries < 40; ++tries) {
-		const visage::Point ac = centreOf(*arms.front(), { 0.0f, 0.0f, static_cast<float>(arms.front()->width()), static_cast<float>(arms.front()->height()) });
+		const visage::Point ac = centreOf(*lfoArm, { 0.0f, 0.0f, static_cast<float>(lfoArm->width()), static_cast<float>(lfoArm->height()) });
 		if (ac.y > laneAt.y + ui::ModLaneColumn::kHeadHeight && ac.y < laneAt.y + static_cast<float>(lane->height())) {
 			break;
 		}
 		wheelOver(rig, *lane, true);
 	}
-	realClick(rig, centreOf(*arms.front(), { 0.0f, 0.0f, static_cast<float>(arms.front()->width()), static_cast<float>(arms.front()->height()) }), Button1);
+	realClick(rig, centreOf(*lfoArm, { 0.0f, 0.0f, static_cast<float>(lfoArm->width()), static_cast<float>(lfoArm->height()) }), Button1);
 	CHECK(editor->laneModForTest().armedLocally());
 	for (int i = 0; i < 3; ++i) {
 		(void)rig.f.gui.tickForTest();
@@ -6552,7 +6589,7 @@ TEST_CASE("a Chain window's modulator lane, with real presses: + Modulator, pick
 		pumpEditor(rig.f.gui, 3);
 		(void)inner->service();
 	}
-	CHECK(lane->column()->deviceCount() == 0);
+	CHECK(lane->column()->deviceCount() == 1); // only the Macros 8 is left
 	CHECK(inner->routeAmount(asChain, rows[0].destination) == 0.0f);
 	editor->laneModForTest().arm(false);
 	(void)editor->syncLane();

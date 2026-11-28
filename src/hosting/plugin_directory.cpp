@@ -527,6 +527,16 @@ void PluginDirectory::scan(bool force) {
 			next.push_back(std::move(reuse));
 			continue;
 		}
+		// A FILE REPLACED UNDER AN IMAGE THIS PROCESS STILL HOLDS CANNOT BE READ NOW (`Module::heldImageIsStale`): what was read from that image stays, under its old size and
+		// time, so the next start reads the new file.
+		if (Module::heldImageIsStale(path)) {
+			const std::lock_guard lock(mutex_);
+			const auto before = std::find_if(files_.begin(), files_.end(), [&path](const FileEntry& e) { return e.path == path; });
+			if (before != files_.end()) {
+				next.push_back(*before);
+				continue;
+			}
+		}
 		// THE SENTINEL AROUND THE OPEN: written before, removed after, so a file that ends the process is the one left named.
 		if (!paths_.sentinelFile.empty()) {
 			std::error_code mk;

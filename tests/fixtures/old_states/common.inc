@@ -69,7 +69,8 @@ struct Manifest {
 	std::string dest = dd != nullptr && r.destination.index < dd->params.size()
 	                       ? std::string(dd->traits.tag) + "." + dd->params[r.destination.index].key
 	                       : "?";
-	m.line("route " + where + " source " + source + " target " + dest + " amount " + f6(r.amount) + " transfer " + std::to_string(static_cast<int>(r.transfer)));
+	const size_t position = bridge.positionOf(r.destination.device);
+	m.line("route " + where + " source " + source + " target " + dest + " at " + std::to_string(position) + " amount " + f6(r.amount) + " transfer " + std::to_string(static_cast<int>(r.transfer)));
 }
 
 [[maybe_unused]] void describeBridgeRoutes(Manifest& m, const std::string& where, feathers::rack::RackBridge& bridge) {

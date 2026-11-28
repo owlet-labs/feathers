@@ -38,15 +38,23 @@ void renderInto(Manifest& m, HostedPlugin& host) {
 	constexpr uint32_t kFrames = 256;
 	EventList events;
 	events.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+	const auto first64 = [&] {
+		std::string samples;
+		for (size_t i = 0; i < 64; ++i) {
+			samples += f6(host.left()[i]) + (i + 1 < 64 ? " " : "");
+		}
+		return samples;
+	};
 	for (int b = 0; b < 8; ++b) {
 		host.run(kFrames, events);
 		events.clear();
 	}
-	std::string samples;
-	for (size_t i = 0; i < 64; ++i) {
-		samples += f6(host.left()[i]) + (i + 1 < 64 ? " " : "");
+	m.line("render " + first64());
+	// THE SAME NOTE, STILL HELD, 200 BLOCKS LATER: the steady state, free of whatever a load's first blocks carry.
+	for (int b = 0; b < 200; ++b) {
+		host.run(kFrames, events);
 	}
-	m.line("render " + samples);
+	m.line("renderlate " + first64());
 }
 
 void macroValues(Manifest& m, const std::string& where, HostedPlugin& host, uint32_t slot, const char* const* names, size_t count) {

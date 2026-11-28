@@ -85,14 +85,21 @@ void save(const std::string& name, Venue& v, Manifest& m, bool renders) {
 		REQUIRE(loadRackState(again.plugin, bytes));
 		again.settle();
 		again.tone();
+		const auto first64 = [&] {
+			std::string samples;
+			for (size_t i = 0; i < 64; ++i) {
+				samples += f6(again.l[i]) + (i + 1 < 64 ? " " : "");
+			}
+			return samples;
+		};
 		for (int b = 0; b < 8; ++b) {
 			again.run();
 		}
-		std::string samples;
-		for (size_t i = 0; i < 64; ++i) {
-			samples += f6(again.l[i]) + (i + 1 < 64 ? " " : "");
+		m.line("render " + first64());
+		for (int b = 0; b < 200; ++b) {
+			again.run();
 		}
-		m.line("render " + samples);
+		m.line("renderlate " + first64());
 	}
 	const std::string text = manifestText(m);
 	writeFile(name + ".manifest", text.data(), text.size());

@@ -15,6 +15,6 @@ macro chain 5 name "Macro 5" renamed 0 type 0 bipolar 0
 macro chain 6 name "Macro 6" renamed 0 type 0 bipolar 0
 macro chain 7 name "Macro 7" renamed 0 type 0 bipolar 0
 macro chain 8 name "Macro 8" renamed 0 type 0 bipolar 0
-route chain source macro 1 target ARP.rate amount 0.500000 transfer 0
-route chain source macro 2 target ARP.gate amount -0.300000 transfer 2
+route chain source macro 1 target ARP.rate at 0 amount 0.500000 transfer 0
+route chain source macro 2 target ARP.gate at 1 amount -0.300000 transfer 2
 render none (a note-only plugin has no audio)

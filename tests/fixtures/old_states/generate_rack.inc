@@ -87,6 +87,16 @@ TEST_CASE("OLD STATE FIXTURES (generator, env-guarded): the standalone Rack plug
 		samples += f6(kept[i]) + (i + 1 < 64 ? " " : "");
 	}
 	m.line("render " + samples);
+	for (int b = 0; b < 200; ++b) {
+		again.run(256);
+	}
+	std::vector<float> late;
+	again.run(256, nullptr, &late);
+	samples.clear();
+	for (size_t i = 0; i < 64; ++i) {
+		samples += f6(late[i]) + (i + 1 < 64 ? " " : "");
+	}
+	m.line("renderlate " + samples);
 	writeFile("e_rack_plugin.state", bytes.data(), bytes.size());
 	const std::string text = manifestText(m);
 	writeFile("e_rack_plugin.manifest", text.data(), text.size());

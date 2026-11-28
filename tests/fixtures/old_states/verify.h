@@ -156,6 +156,13 @@ inline void verifyRender(const Fixture& f, const std::vector<float>& now) {
 	for (size_t i = 0; i < 64; ++i) {
 		worst = std::max(worst, std::fabs(static_cast<double>(now[i]) - static_cast<double>(f.render[i])));
 	}
+	if (std::getenv("OLDSTATE_DUMP") != nullptr) {
+		std::string row;
+		for (size_t i = 0; i < 64; i += 4) {
+			row += std::to_string(f.render[i]) + "/" + std::to_string(now[i]) + " ";
+		}
+		MESSAGE("old/new " << row);
+	}
 	CHECK_MESSAGE(worst <= bound, "worst sample difference " << worst << " against the bound " << bound);
 }
 

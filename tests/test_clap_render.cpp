@@ -10454,16 +10454,17 @@ os::Level rackLevel(HostedPlugin& host, uint32_t slot, bool withParam) {
 	return level;
 }
 
-void runOldSynthScenario(const char* name, const std::function<void(HostedPlugin&, uint32_t, const os::Fixture&)>& verify, bool renders) {
+void runOldSynthScenario(const char* name, const std::function<void(HostedPlugin&, uint32_t, const os::Fixture&, bool)>& verify, bool renders) {
 	const os::Fixture fixture = os::load(name);
 	REQUIRE_FALSE(fixture.state.empty());
 	std::vector<uint8_t> bytes = fixture.state;
 	for (int generation = 0; generation < 2; ++generation) {
 		CAPTURE(generation); // 0: the old binary's blob; 1: what the new build saved of it, loaded again
 		bytes = loadSaveCycle(bytes, [&](HostedPlugin& host, uint32_t slot) {
-			verify(host, slot, fixture);
+			verify(host, slot, fixture, false);
 			if (renders) {
 				os::verifyRender(fixture, renderLoaded(host));
+				verify(host, slot, fixture, true); // after the blocks: each Macros 8 knob's output cell carries the macro's value
 			}
 		});
 		REQUIRE_FALSE(bytes.empty());
@@ -10473,7 +10474,52 @@ void runOldSynthScenario(const char* name, const std::function<void(HostedPlugin
 } // namespace
 
 TEST_CASE("old state a: a Rack in the synth's fx lane, written by the old binary, loads with its macros' values, names, types, polarity and routes on the bound Macros 8") {
-	runOldSynthScenario("a_rack_in_fx_lane", [](HostedPlugin& host, uint32_t slot, const os::Fixture& f) {
-		os::verifyLevel(f, "rack", rackLevel(host, slot, true), false);
+	runOldSynthScenario("a_rack_in_fx_lane", [](HostedPlugin& host, uint32_t slot, const os::Fixture& f, bool knobs) {
+		os::verifyLevel(f, "rack", rackLevel(host, slot, true), knobs);
+	}, true);
+}
+
+TEST_CASE("old state b: a Chain in the synth's fx lane, written by the old binary, loads with its macros' values, names, types, polarity and routes on the bound Macros 8") {
+	runOldSynthScenario("b_chain_in_fx_lane", [](HostedPlugin& host, uint32_t slot, const os::Fixture& f, bool knobs) {
+		const clap_plugin* p = host.plugin();
+		void* storage = const_cast<void*>(testChainOf(p)->device_storage(p, slot));
+		feathers::rack::RackBridge* bridge = feathers::rack::bridgeOf(storage);
+		feathers::rack::InnerChain* lane = feathers::rack::chainLaneOf(storage);
+		REQUIRE(bridge != nullptr);
+		REQUIRE(lane != nullptr);
+		os::Level level;
+		level.lane = lane->bridge();
+		level.laneChain = lane;
+		level.chain = [bridge](size_t) { return bridge; };
+		level.macroParam = [p, slot](size_t n) {
+			double v = -1.0;
+			REQUIRE(testChainOf(p)->knob_value(p, slot, ("Macro " + std::to_string(n + 1)).c_str(), &v));
+			return v;
+		};
+		os::verifyLevel(f, "chain", level, knobs);
+	}, true);
+}
+
+TEST_CASE("old state c: a Rack nested in a Rack chain, its macro driven by the outer macro, written by the old binary, keeps both levels' routes, and the re-export, on their Macros 8") {
+	runOldSynthScenario("c_rack_in_rack_chain", [](HostedPlugin& host, uint32_t slot, const os::Fixture& f, bool knobs) {
+		namespace pr = feathers::rack::parallel;
+		const clap_plugin* p = host.plugin();
+		pr::Rack* outer = pr::rackOf(const_cast<void*>(testChainOf(p)->device_storage(p, slot)));
+		REQUIRE(outer != nullptr);
+		REQUIRE(outer->lane() != nullptr);
+		os::Level outerLevel = rackLevel(host, slot, true);
+		os::verifyLevel(f, "outer", outerLevel, knobs);
+		feathers::rack::RackBridge* outerChain = outer->chainAt(0)->bridge();
+		REQUIRE(outerChain != nullptr);
+		const feathers::DeviceInstanceId innerId = os::deviceWithTag(*outerChain, pr::kTraits.tag);
+		REQUIRE(innerId != feathers::kNoInstance);
+		pr::Rack* inner = pr::rackOf(outerChain->containerSurfaceOf(innerId));
+		REQUIRE(inner != nullptr);
+		REQUIRE(inner->lane() != nullptr);
+		os::Level innerLevel;
+		innerLevel.lane = inner->lane()->bridge();
+		innerLevel.laneChain = inner->lane();
+		innerLevel.chain = [inner](size_t n) { return inner->chainAt(n)->bridge(); };
+		os::verifyLevel(f, "outer/chain0/rack", innerLevel, knobs);
 	}, true);
 }

@@ -225,28 +225,39 @@ bool drawnUnder(const visage::Frame* f, const visage::Frame* host) {
 
 /// THE FIRST DRAWN FACE OF THE ROUTE'S DESTINATION under `frame`, depth first, skipping `skip` (this layer).
 RouteReadoutSubject* walk(visage::Frame* frame, const visage::Frame* host, const visage::Frame* skip, bool gesture,
-                          const LiveRoute& live, visage::Frame** at, std::vector<ControlFace::Offered>& scratch) {
+                          const LiveRoute& live, visage::Frame** at, visage::Bounds* part,
+                          std::vector<ControlFace::Offered>& scratch) {
 	if (frame == skip || !frame->isVisible()) {
 		return nullptr;
 	}
-	if (const auto* face = dynamic_cast<const ControlFace*>(frame); face != nullptr && frame != host) {
+	if (const auto* face = dynamic_cast<const ControlFace*>(frame); face != nullptr) {
 		scratch.clear();
 		face->offeredControls(scratch);
 		for (const ControlFace::Offered& o : scratch) {
 			if ((o.road != ControlFace::Road::Face && !gesture) || o.control == nullptr) {
 				continue;
 			}
+			// THE HOST OFFERS EVERYTHING IT HOLDS, so it is never the face itself — unless it says where this control is drawn in it
+			// (a card's enable chip in its head), which a layer whose host IS the card has no other way to reach.
+			std::optional<visage::Bounds> inside;
+			if (frame == host) {
+				inside = face->faceBoundsOf(*o.control);
+				if (!inside.has_value()) {
+					continue;
+				}
+			}
 			// A CONTROL FOUND IN THE LIVE TREE, so the pointer is good for this pass.
 			auto* subject = dynamic_cast<RouteReadoutSubject*>(const_cast<device::Modulatable*>(o.control));
 			if (subject != nullptr && subject->readoutIdentity() == live.host
 			    && subject->readoutDestination() == live.destination && drawnUnder(frame, host)) {
 				*at = frame;
+				*part = inside.has_value() ? *inside : visage::Bounds {};
 				return subject;
 			}
 		}
 	}
 	for (visage::Frame* child : frame->children()) {
-		if (RouteReadoutSubject* found = walk(child, host, skip, gesture, live, at, scratch); found != nullptr) {
+		if (RouteReadoutSubject* found = walk(child, host, skip, gesture, live, at, part, scratch); found != nullptr) {
 			return found;
 		}
 	}
@@ -264,15 +275,16 @@ RouteReadoutSubject* ModReadoutLayer::findFace(const LiveRoute& route, visage::B
 	}
 	std::vector<ControlFace::Offered> scratch;
 	visage::Frame* at = nullptr;
+	visage::Bounds part {};
 	// A FACE FIRST; FAILING THAT, A PLOT THAT WRITES THE CONTROL BY GESTURE (`Road::Gesture`: OWLTT's band handles, the
 	// EQ's nodes), anchored on the plot as a whole. A depth set on a handle used to show no box at all, because only
 	// a face was asked.
-	RouteReadoutSubject* subject = walk(host, host, this, false, route, &at, scratch);
+	RouteReadoutSubject* subject = walk(host, host, this, false, route, &at, &part, scratch);
 	if (subject == nullptr) {
-		subject = walk(host, host, this, true, route, &at, scratch);
+		subject = walk(host, host, this, true, route, &at, &part, scratch);
 	}
 	if (subject != nullptr) {
-		where = host->relativeBounds(at);
+		where = at == host && part.width() > 0.0f ? part : host->relativeBounds(at);
 	}
 	return subject;
 }

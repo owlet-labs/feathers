@@ -22,6 +22,8 @@
 #include "fx/filter/filter_types.h"
 #include "mod/arp/pattern_types.h"
 #include "plugin/device_registry.h"
+#include "plugin/ui/card_factory.h"
+#include "plugin/ui/control_face.h"
 #include "plugin/ui/device_control.h"
 #include "plugin/ui/generic_card.h"
 #include "plugin/ui/mod_readout.h"
@@ -565,4 +567,88 @@ TEST_CASE("assign readout: a route into a Trig says it fires on each rise, with 
 	REQUIRE(depth.has_value());
 	CHECK(depth->text.find("Fires") == std::string::npos);
 	CHECK(depth->sweeps());
+}
+
+// THE DEPTH BOX, FOR EVERY CONTROL EVERY CARD OFFERS: each device in the registry gets the card the editors
+// build for it (`makeCustomCard`, else the generic one), and every control that card offers through `ControlFace` and may be a destination
+// gets a route made and its amount set; the card's own layer must then show the box with that control's own text. Built from the registry
+// and the cards' own faces, so a device or a control added tomorrow is swept without being listed here.
+namespace {
+
+/// EVERY DESTINATION CONTROL `frame`'s DRAWN tree offers, once each, by the faces' own declaration.
+void collectDestinations(visage::Frame* frame, std::vector<const ui::DeviceControl*>& out) {
+	if (!frame->isVisible()) {
+		return; // a face that is not drawn (another tab, another mode) has no box to show
+	}
+	if (const auto* face = dynamic_cast<const ui::ControlFace*>(frame)) {
+		std::vector<ui::ControlFace::Offered> offered;
+		face->offeredControls(offered);
+		for (const ui::ControlFace::Offered& o : offered) {
+			const auto* dc = dynamic_cast<const ui::DeviceControl*>(o.control);
+			if (dc != nullptr && dc->isDestination() && std::find(out.begin(), out.end(), dc) == out.end()) {
+				out.push_back(dc);
+			}
+		}
+	}
+	for (visage::Frame* child : frame->children()) {
+		collectDestinations(child, out);
+	}
+}
+
+} // namespace
+
+TEST_CASE("depth box sweep: every destination control a device's card offers shows the as-modulated box with its own text while its depth is set") {
+	double clock = 1000.0;
+	size_t destinations = 0;
+	std::vector<std::string> silent;
+	for (const device::Descriptor& d : kDevices) {
+		Rig rig;
+		ui::LiveAmount::setClockForTest([&clock] { return clock; });
+		const DeviceInstanceId id = rig.add(d.traits.tag);
+		if (id == kNoInstance) {
+			continue;
+		}
+		ui::WidgetRegistry registry;
+		std::unique_ptr<ui::FxCard> card = ui::makeCustomCard(rig.bridge, registry, id, d, nullptr, &rig.mod, &rig.history);
+		if (card == nullptr) {
+			card = std::make_unique<ui::GenericCard>(rig.bridge, id, d, nullptr);
+		}
+		card->setModulation(&rig.mod, &rig.history);
+		card->setLaneAxis(ui::FxCard::LaneAxis::Horizontal);
+		card->setBounds(0, 0, 420, 1200);
+		(void)card->update();
+		rig.bridge.setMacro(1, 0.6f);
+		const backplane::Source source = backplane::Source::core(1);
+		std::vector<const ui::DeviceControl*> controls;
+		collectDestinations(card.get(), controls);
+		for (const ui::DeviceControl* dc : controls) {
+			const backplane::Destination dest = dc->destination();
+			rig.bridge.setRouteAmount(source, dest, 0.3f);
+			rig.bridge.drain();
+			ui::LiveAmount::reset();
+			ui::LiveAmount::begin(rig.bridge.routeIdentity(), source, dest);
+			(void)card->update(); // names the pair
+			rig.block();
+			(void)card->update();
+			++destinations;
+			const std::optional<ui::ModReadout> want = const_cast<ui::DeviceControl*>(dc)->routeReadout(source);
+			const ui::ModReadoutLayer& layer = card->modReadoutLayer();
+			if (!want.has_value() || !layer.shown() || layer.valueLine() != want->text) {
+				silent.push_back(std::string(d.traits.name) + " / " + dc->desc().name);
+			}
+			ui::LiveAmount::end(rig.bridge.routeIdentity(), source, dest);
+			clock += 3.0 * ui::LiveAmount::kLingerMs;
+			(void)card->update();
+			rig.bridge.setRouteAmount(source, dest, 0.0f);
+			rig.bridge.drain();
+		}
+	}
+	ui::LiveAmount::setClockForTest(nullptr);
+	REQUIRE(destinations > 100); // not vacuous: the registry's cards offer hundreds
+	std::string list;
+	for (const std::string& s : silent) {
+		list += s + "; ";
+	}
+	INFO("controls with no box: " << list);
+	CHECK(silent.empty());
 }

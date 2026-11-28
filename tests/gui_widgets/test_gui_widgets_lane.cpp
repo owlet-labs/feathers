@@ -26,7 +26,10 @@
 #include "device/route_resolve.h"
 #include "mod/lfo/lfo_types.h"
 #include "mod/macros/macros_types.h"
+#include "plugin/device_registry.h"
 #include "plugin/editor_lanes.h"
+#include "plugin/ui/control_face.h"
+#include "plugin/ui/mod_readout.h"
 #include "plugin/synth.h"
 #include "plugin/ui/expanded_canvas.h"
 #include "plugin/ui/menu_anchor.h"
@@ -7085,4 +7088,68 @@ TEST_CASE("header presets: the lane torn down while the preset popup and its sav
 		}
 		CHECK(true);
 	}
+}
+
+// THE DEPTH BOX'S REACH IN THE SYNTH'S OWN EDITOR: every control a face offers anywhere in the whole editor (the engine rail, the modulator strip,
+// the fx lane, with each device in the registry stood in its lane in turn) that may be a route's destination must be a `RouteReadoutSubject`, the
+// one thing the box's layer looks for. A control kind that writes a route amount but cannot say what it would receive shows no box, whatever
+// host it sits in; this finds it by the faces' own declarations, so a new control kind or device is swept without being listed.
+namespace {
+
+void collectUnreadable(visage::Frame* frame, std::vector<std::string>& out, size_t& destinations) {
+	if (!frame->isVisible()) {
+		return;
+	}
+	if (const auto* face = dynamic_cast<const ui::ControlFace*>(frame)) {
+		std::vector<ui::ControlFace::Offered> offered;
+		face->offeredControls(offered);
+		for (const ui::ControlFace::Offered& o : offered) {
+			if (o.control == nullptr || !o.control->display().isDestination) {
+				continue;
+			}
+			// THE ONE EXEMPTION, AND ITS REASON: the sound's Gamma is an EDIT-ONLY destination (`GammaControl::display`): a Relative macro's route
+			// turns the base it reads, so there is no as-modulated value to print.
+			if (std::string(o.control->desc().name) == "Gamma") {
+				continue;
+			}
+			++destinations;
+			if (dynamic_cast<const ui::RouteReadoutSubject*>(o.control) == nullptr) {
+				out.push_back(o.control->desc().name);
+			}
+		}
+	}
+	for (visage::Frame* child : frame->children()) {
+		collectUnreadable(child, out, destinations);
+	}
+}
+
+} // namespace
+
+TEST_CASE("depth box reach: every destination control any face offers in the synth's editor can say what it would receive") {
+	FilterFixture f;
+	std::vector<std::string> unreadable;
+	size_t destinations = 0;
+	collectUnreadable(f.root, unreadable, destinations); // the default editor: engine rail, strip, lane
+	for (const device::Descriptor& d : feathers::kDevices) {
+		const bool modulator = feathers::isTaggedModulator(d);
+		const size_t slot = modulator ? f.bridge.addRackDevice(d.traits.tag) : f.bridge.addFxDevice(d.traits.tag);
+		if (slot >= (modulator ? kMaxRackSlots : kMaxFxSlots)) {
+			continue;
+		}
+		f.settle();
+		std::vector<std::string> now;
+		collectUnreadable(f.root, now, destinations);
+		for (const std::string& name : now) {
+			unreadable.push_back(std::string(d.traits.name) + ": " + name);
+		}
+		(void)(modulator ? f.bridge.removeRackDevice(slot) : f.bridge.removeFxDevice(slot));
+		f.settle();
+	}
+	REQUIRE(destinations > 100); // not vacuous
+	std::string list;
+	for (const std::string& name : unreadable) {
+		list += name + "; ";
+	}
+	INFO("destinations that cannot say: " << list);
+	CHECK(unreadable.empty());
 }

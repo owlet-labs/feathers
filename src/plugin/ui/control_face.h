@@ -23,7 +23,9 @@
 
 #include "device/modulatable.h"
 
+#include <optional>
 #include <vector>
+#include <visage/ui.h>
 
 // **WHICH CONTROLS A WIDGET OFFERS, ASKED OF THE WIDGET** (the rule: a device's window is strictly a
 // superset of its card). The rule needs "what does this surface offer" for every card and every window, and a
@@ -58,6 +60,15 @@ public:
 	/// Appends every device control this widget offers. Hidden or disabled widgets answer too: "offered" is
 	/// what the surface holds, and a gate that closes it in this mode opens it in another.
 	virtual void offeredControls(std::vector<Offered>& out) const = 0;
+
+	/// **WHERE `control` IS DRAWN INSIDE THIS WIDGET, when the widget is a whole card or window that draws one control itself** (a card's
+	/// enable chip in its head). The as-modulated box (`ModReadoutLayer`) names a face by the frame that offers a control, and a layer
+	/// never takes its own host as a face (the host offers everything it holds): a host that is also the control's face says where, in
+	/// its own coordinates, and the box then stands beside that part. Empty (the default): the widget is the face itself.
+	[[nodiscard]] virtual std::optional<visage::Bounds> faceBoundsOf(const device::Modulatable& control) const {
+		(void)control;
+		return std::nullopt;
+	}
 
 	/// **WHAT THIS WIDGET DRAWS FOR MODULATION ON `control`, ASKED OF THE WIDGET** (Pattern's Go chip
 	/// did not glow). The glow-honesty rule — a face glows for an armed source iff a route can land on it, and shows a

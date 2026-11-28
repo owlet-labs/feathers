@@ -1188,6 +1188,14 @@ public:
 			out.push_back({ sw, Road::Face });
 		}
 	}
+	/// THE ENABLE CHIP IS DRAWN IN THE HEAD: where the as-modulated box stands beside it, on a layer whose host is this card itself.
+	[[nodiscard]] std::optional<visage::Bounds> faceBoundsOf(const device::Modulatable& control) const override {
+		const device::Modulatable* sw = const_cast<FxCard*>(this)->enableModulatable();
+		if (sw != nullptr && sw == &control) {
+			return enableBounds();
+		}
+		return std::nullopt;
+	}
 	/// **WHETHER THE HOST HIDES THIS DEVICE'S CONTROL `index`** (`DeviceHost::perVoiceHidden`: a Poly switch in a container's modulator lane). A card that
 	/// draws a control itself does not draw or answer a press on one the host hides; asked of the control's place, never of the card's type.
 	[[nodiscard]] bool hostHides(size_t index) const {

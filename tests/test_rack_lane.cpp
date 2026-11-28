@@ -269,7 +269,9 @@ const device::Catalogue kProbes { nullptr, &findProbe };
 /// A HOST'S SOURCES, as the outer reader the Rack is handed: four cells, all upstream.
 struct FakeHost {
 	std::array<float, 4> cell { 0.0f, 0.0f, 0.0f, 0.0f };
+	bool holdersOn = true; ///< what the host says when its holders are asked whether they are switched on
 };
+bool fakeHoldersEnabled(const void* host, DeviceInstanceId) { return static_cast<const FakeHost*>(host)->holdersOn; }
 const float* fakeCell(const void* host, backplane::Source s) {
 	auto* h = static_cast<const FakeHost*>(host);
 	return s.device == kNoInstance && s.index < h->cell.size() ? &h->cell[s.index] : nullptr;
@@ -2135,4 +2137,42 @@ TEST_CASE("macros in the lane, Chain: a fresh Chain holds exactly one bound Macr
 	CHECK(now.runConstant(1.0f).back() == doctest::Approx(2.0f + 0.25f * (2.0f * 0.6f - 1.0f) * spanOf(kGain, 0)).epsilon(1e-5));
 	// SAVED AGAIN, IT CARRIES THE MEMBER, so it is not migrated twice.
 	CHECK(hasText(now.save(), "macrosInLane"));
+}
+
+//------------------------------------------------------------------------------------------------//
+// A LANE MUST NOT TURN THE HOST'S "ARE MY HOLDERS ON" QUESTION INTO A CRASH                         //
+//------------------------------------------------------------------------------------------------//
+
+TEST_CASE("lane gate: once a Rack has a lane device, a chain's `containersEnabled` still asks the host it was made for (a card's dimming asks it every tick)") {
+	Rig rig(true);
+	FakeHost& host = rig.host;
+	device::OuterGate gate;
+	gate.host = &host;
+	gate.self = 7;
+	gate.upstream = &fakeUpstream;
+	gate.holdersEnabled = &fakeHoldersEnabled;
+	rig.rack().setOuterGate(gate);
+	(void)rig.seatChain(kGain, 1.0f);
+	(void)rig.seatLane(kHeld, 0.5f); // the lane exists: the chain's gate now stands between the chain and its host
+	host.holdersOn = true;
+	CHECK(rig.chain().containersEnabled());
+	host.holdersOn = false;
+	CHECK_FALSE(rig.chain().containersEnabled()); // the host's answer, not a pointer read as the wrong thing
+}
+
+TEST_CASE("lane gate: the same for a Chain device") {
+	ChainRig rig;
+	FakeHost host;
+	device::OuterGate gate;
+	gate.host = &host;
+	gate.self = 7;
+	gate.upstream = &fakeUpstream;
+	gate.holdersEnabled = &fakeHoldersEnabled;
+	rack::kDeviceContainerOps.setOuterGate(rig.mem, gate);
+	(void)rig.chain().addDevice(kGain.traits.tag);
+	(void)rig.lane().addDevice(kHeld.traits.tag);
+	host.holdersOn = true;
+	CHECK(rig.chain().containersEnabled());
+	host.holdersOn = false;
+	CHECK_FALSE(rig.chain().containersEnabled());
 }

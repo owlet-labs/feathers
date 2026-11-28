@@ -26,6 +26,7 @@ param MACROS8 type_6 unit=choice choice=Knob|Latch|Momentary
 param MACROS8 type_7 unit=choice choice=Knob|Latch|Momentary
 param MACROS8 type_8 unit=choice choice=Knob|Latch|Momentary
 param MACROS8 enabled unit=choice choice=Off|On
+param MACROS8 bound unit=choice choice=Off|On
 out MACROS8 macro_1 bipolar=1
 out MACROS8 macro_2 bipolar=1
 out MACROS8 macro_3 bipolar=1

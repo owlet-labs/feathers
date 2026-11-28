@@ -2253,7 +2253,7 @@ TEST_CASE("T11: a rack two levels down takes its slot by the whole path, and its
 	// THE MIDDLE RACK TOLD THE POOL IT HOLDS THE DEEP ONE THE MOMENT IT DID (a report per commit), so the
 	// path resolves through it: the deep knob is offered a slot before any visit has run.
 	CHECK(deepBridge->hostSlotOf(delay, delayMixIndex()).state == Status::Unslotted);
-	CHECK(rig.owner().nestedLevelCountForTest() == 2u);
+	CHECK(rig.owner().nestedLevelCountForTest() == 4u); // each of the two levels reports its chain and its lane (the bound Macros 8 every container starts with)
 	REQUIRE(deepBridge->exposeToHost(delay, delayMixIndex(), nullptr));
 	const hs::SlotPool& pool = rig.owner().pool();
 	CHECK(pool.target(0).path == std::vector<DeviceInstanceId> { outerRack, innerRack, delay });

@@ -36,6 +36,7 @@
 #include "plugin/ui/edit_history.h"
 #include "plugin/ui/surface_layers.h"
 #include "fx/filter/filter_types.h"
+#include "rack/rack_axes.h"
 #include "plugin/ui/parallel_rack_expanded.h"
 #include "plugin/ui/preset_browser.h"
 #include "plugin/ui/expanded_views.h"
@@ -782,70 +783,11 @@ TEST_CASE("the header's browser lists the Racks bank, and loading a rack through
 	CHECK(v.bridge().deviceAtPosition(1) == kNoInstance);
 }
 
-TEST_CASE("factory Rack presets: each loads into the Rack plugin while its window's view is built over the live bridge and audio runs, in every view") {
-	if (!rack::RackGui::isAvailable()) {
-		return;
-	}
-	size_t shipped = 0;
-	for (const feathers::FactoryPresetFile& f : feathers::factoryPresetFiles()) {
-		if (f.path.rfind("Racks/", 0) != 0) {
-			continue;
-		}
-		++shipped;
-		feathers::PresetMeta meta;
-		ui::PresetData preset;
-		REQUIRE(feathers::PresetStore::decode(std::vector<uint8_t>(f.bytes.begin(), f.bytes.end()), &meta, &preset.bytes));
-		for (const int view : { 0, 1, 2, 3 }) {
-			for (const bool twice : { false, true }) {
-				CAPTURE(std::string(f.path));
-				CAPTURE(view);
-				CAPTURE(twice);
-				Venue v;
-				const DeviceInstanceId id = v.bridge().deviceAtPosition(0);
-				v.bridge().setField(id, controlOfKey("rack_view"), static_cast<float>(view));
-				v.run(512);
-				ui::WidgetRegistry registry;
-				const device::Descriptor* desc = v.bridge().descriptorOf(id);
-				REQUIRE(desc != nullptr);
-				std::unique_ptr<ui::ExpandedView> window = ui::makeExpandedView(v.bridge(), nullptr, registry, id, *desc, nullptr);
-				REQUIRE(window != nullptr);
-				window->setBounds(0.0f, 0.0f, 1200.0f, 700.0f);
-				// AND THE RACK'S CARD, beside the window, over the same bridge (a lane shows both).
-				ui::ParallelRackCard card(v.bridge(), registry, id, nullptr);
-				card.setBounds(0.0f, 0.0f, 320.0f, 420.0f);
-				for (int i = 0; i < 3; ++i) {
-					v.run(512);
-					(void)window->update();
-					(void)card.update();
-				}
-				ui::ContainerPresets presets = ui::makeRackDevicePresets(v.bridge(), id, nullptr);
-				for (int load = 0; load < (twice ? 2 : 1); ++load) {
-					REQUIRE(presets.provider->apply(preset));
-					// THE EDITOR'S TICK AND THE AUDIO THREAD'S BLOCKS INTERLEAVE, as a host runs them.
-					for (int i = 0; i < 24; ++i) {
-						v.run(512);
-						if (i % 3 == 0) {
-							v.mainThread();
-						}
-						// A RESIZE OR A REPAINT CAN COME BEFORE THE TICK that rebinds what a preset replaced: layout first, then the tick.
-						window->resized();
-						card.resized();
-						(void)window->update();
-						(void)card.update();
-					}
-				}
-				for (const float x : v.l) {
-					REQUIRE(std::isfinite(x));
-				}
-			}
-		}
-	}
-	REQUIRE(shipped > 0);
-}
-
 //---------------------------------------------------------------------------------------------------------------------------------
 // THE SAME DEFECT FAMILY, ROAD BY ROAD: a preset (or a state) replaces the Rack's chains under whatever the editor has open
 //---------------------------------------------------------------------------------------------------------------------------------
+
+#include "fixtures/old_rack_preset.inc"
 
 namespace {
 
@@ -903,18 +845,12 @@ struct OpenRack {
 };
 
 std::vector<ui::PresetData> shippedRackPresets() {
-	std::vector<ui::PresetData> out;
-	for (const feathers::FactoryPresetFile& f : feathers::factoryPresetFiles()) {
-		if (f.path.rfind("Racks/", 0) != 0) {
-			continue;
-		}
-		feathers::PresetMeta meta;
-		ui::PresetData data;
-		REQUIRE(feathers::PresetStore::decode(std::vector<uint8_t>(f.bytes.begin(), f.bytes.end()), &meta, &data.bytes));
-		out.push_back(std::move(data));
-	}
-	REQUIRE_FALSE(out.empty());
-	return out;
+	// NO FACTORY RACK PRESET SHIPS ANY MORE (this one carried the built-in macro state, which moved into the lane): the cases load the old build's file, kept
+	// byte for byte, which is also the road a user's saved Rack takes.
+	feathers::PresetMeta meta;
+	ui::PresetData data;
+	REQUIRE(feathers::PresetStore::decode(std::vector<uint8_t>(std::begin(kOldRackPreset), std::end(kOldRackPreset)), &meta, &data.bytes));
+	return { data };
 }
 
 } // namespace
@@ -980,15 +916,30 @@ TEST_CASE("replaced chains, road 3: undo and redo of a Rack preset loaded from t
 	if (!rack::RackGui::isAvailable()) {
 		return;
 	}
-	size_t n = 0;
-	for (const feathers::FactoryPresetFile& f : feathers::factoryPresetFiles()) {
-		if (f.path.rfind("Racks/", 0) != 0) {
-			continue;
+	// THE PRESET LIBRARY IS A SCRATCH ONE, never the user's (the case this one followed used to set it up and leave it).
+	const std::filesystem::path scratch = std::filesystem::temp_directory_path() / ("feathers-rackplugin-road3-" + std::to_string(::getpid()));
+	std::filesystem::remove_all(scratch);
+	std::filesystem::create_directories(scratch);
+	const char* wasRoot = std::getenv("FEATHERS_PRESET_ROOT");
+	const std::string wasRootValue = wasRoot != nullptr ? wasRoot : "";
+	::setenv("FEATHERS_PRESET_ROOT", scratch.c_str(), 1);
+	struct Restore {
+		const char* was;
+		std::string value;
+		std::filesystem::path dir;
+		~Restore() {
+			if (was != nullptr) {
+				::setenv("FEATHERS_PRESET_ROOT", value.c_str(), 1);
+			}
+			else {
+				::unsetenv("FEATHERS_PRESET_ROOT");
+			}
+			std::filesystem::remove_all(dir);
 		}
-		feathers::PresetMeta meta;
-		std::vector<uint8_t> payload;
-		REQUIRE(feathers::PresetStore::decode(std::vector<uint8_t>(f.bytes.begin(), f.bytes.end()), &meta, &payload));
-		REQUIRE(feathers::PresetStore::save(std::filesystem::path(std::string(f.path)).stem().string(), payload, kRackPresetBank));
+	} restore { wasRoot, wasRootValue, scratch };
+	size_t n = 0;
+	for (const ui::PresetData& preset : shippedRackPresets()) {
+		REQUIRE(feathers::PresetStore::save("Multiband Saturation", preset.bytes, kRackPresetBank));
 		++n;
 	}
 	REQUIRE(n > 0);

@@ -1112,6 +1112,7 @@ void migrateBuiltInMacros(State& s, const RackPatch& patch) {
 bool loadLane(State& s, const RackPatch& patch) {
 	if (!patch.lane.empty()) {
 		InnerChain* lane = ensureLane(s);
+		const LaneLoadScope scope; // the lane is not a level (a Chain read at the deepest level still reads its lane)
 		return lane != nullptr && lane->canLoad(patch.lane.data(), patch.lane.size()) && lane->applyState(patch.lane.data(), patch.lane.size());
 	}
 	if (s.lane != nullptr && s.lane->bridge() != nullptr && s.lane->bridge()->chainLength() > 0) {

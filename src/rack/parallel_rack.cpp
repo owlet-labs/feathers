@@ -1249,6 +1249,7 @@ bool Rack::readBody(const uint8_t* data, size_t bytes, bool provision) {
 			}
 		}
 		else {
+			const LaneLoadScope scope; // the lane is not a level (a rack read at the deepest level still reads its lane)
 			if (!ensureLane()->canLoad(in.data + in.at, laneBytes)) {
 				return false;
 			}

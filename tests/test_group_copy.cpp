@@ -1635,6 +1635,14 @@ TEST_CASE("Depth gate, a drag into another chain: a Chain dragged into the chain
 		CHECK(markedDepths(*t.rig.top) == std::vector<size_t> { 1 });
 	}
 	Tower t(kTop - 1);
+	// A MOVE KEEPS THE DEVICE'S ID, and each chain issues its own: one that happens to equal an id the destination holds is refused (and put back). Every
+	// container now holds a lane device, which takes an id of its chain's counter, so the ids the Tower's chains hold moved — the ids spent here keep the
+	// moved chain's clear of them, which is not what this case is about.
+	for (int spent = 0; spent < 8; ++spent) {
+		const DeviceInstanceId spacer = t.rig.top->addDevice(fx::filter::kTraits.tag);
+		REQUIRE(spacer != kNoInstance);
+		t.rig.top->removeDevice(spacer);
+	}
 	const DeviceInstanceId marked = addMarkedChain(t.rig, *t.rig.top, 0);
 	REQUIRE(t.rig.verbs->moveInto(*t.at[kTop - 1], std::vector<DeviceInstanceId> { marked }, 0).size() == 1);
 	t.rig.settle();

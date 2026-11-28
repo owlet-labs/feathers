@@ -17,6 +17,7 @@
 
 #include "fixtures.h"
 #include "mod/macros/macros_types.h"
+#include "mod/macros8/macros8_types.h"
 #include "plugin/ui/mod_lane_column.h"
 #include "fx/plugin/plugin_body.h"
 #include "fx/plugin/plugin_types.h"
@@ -5133,6 +5134,32 @@ TEST_CASE("rack window route list: a long route name keeps the chain and the con
 	const std::string tight = ui::fitRouteName("Clipper 2" + dot + "Clipper" + dot + "Drive", ui::font(ui::kKnobReadoutSize),
 	                                           room("Clip...2" + dot + "Drive"));
 	CHECK(tight == "Clip...2" + dot + "Drive");
+}
+
+namespace {
+#include "fixtures/old_rack_preset.inc"
+} // namespace
+
+TEST_CASE("macros in the lane: a Rack preset saved by the build before it (the captured Multiband Saturation file) loads with its macro value on the parameter, one bound Macros 8 in the lane, and the Bands rack as it was") {
+	RealRack r;
+	feathers::PresetMeta meta;
+	std::vector<uint8_t> payload;
+	REQUIRE(feathers::PresetStore::decode(std::vector<uint8_t>(std::begin(kOldRackPreset), std::end(kOldRackPreset)), &meta, &payload));
+	REQUIRE(feathers::applyDevicePreset(r.f.deviceHost, pr::kDescriptor, r.id, payload) == feathers::DevicePresetLoad::Loaded);
+	r.refresh();
+	(void)r.panel->updateContent();
+	// THE MACRO'S VALUE, as the old file stored it (macro_1 = 0.3792207), is the Macro 1 parameter — the knob and the host's id are that one number.
+	CHECK(r.field(pr::Param::Macro1) == doctest::Approx(0.3792207f).epsilon(1e-6));
+	// THE LANE HOLDS EXACTLY ONE MACROS 8, BOUND, and its first knob reads that value through the bridge.
+	REQUIRE(r.rack().lane() != nullptr);
+	rack::RackBridge& lane = *r.rack().lane()->bridge();
+	REQUIRE(lane.chainLength() == 1);
+	const DeviceInstanceId macros = lane.deviceAtPosition(0);
+	CHECK(device::sameTag(lane.descriptorOf(macros)->traits.tag, mod::macros8::kTraits.tag));
+	CHECK(lane.fieldAt(macros, mod::macros8::kBoundField) == 1.0f);
+	CHECK(lane.fieldAt(macros, 0) == doctest::Approx(0.3792207f).epsilon(1e-6));
+	// THE BANDS RACK CAME AS IT WAS.
+	CHECK(r.field(pr::Param::Mode) == static_cast<float>(pr::Mode::Bands));
 }
 
 namespace {

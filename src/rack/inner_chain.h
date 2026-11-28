@@ -72,6 +72,28 @@ void rewriteBuiltInMacroRoutes(RackBridge& bridge, DeviceInstanceId macros, bool
 /// is deliberately not ported onto it yet (see the banner); the day it is, that hole closes with it.
 [[nodiscard]] size_t& containerLoadDepth() noexcept;
 
+/// **A LANE IS NOT A LEVEL**: its devices are modulators and note effects, so loading a container's lane opens no nesting of its own. While one stands in scope the
+/// open-load count is one lower, so a Chain read at the deepest level a hand may build to can still read the lane that every container now carries.
+class LaneLoadScope {
+public:
+	LaneLoadScope() noexcept {
+		if (size_t& d = containerLoadDepth(); d > 0) {
+			--d;
+			lowered_ = true;
+		}
+	}
+	~LaneLoadScope() {
+		if (lowered_) {
+			++containerLoadDepth();
+		}
+	}
+	LaneLoadScope(const LaneLoadScope&) = delete;
+	LaneLoadScope& operator=(const LaneLoadScope&) = delete;
+
+private:
+	bool lowered_ = false;
+};
+
 /// **THE CHAIN, AS ITS HOLDER SEES IT.** One object per holding device instance, living in the
 /// device's own storage. Every method below is the body of one `AudioOps` or `ContainerOps` entry;
 /// a holder's table is a set of one-line forwards.

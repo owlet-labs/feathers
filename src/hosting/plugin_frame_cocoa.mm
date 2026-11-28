@@ -32,10 +32,6 @@
 
 #include <algorithm>
 
-namespace feathers::hosting {
-class FrameCocoa;
-}
-
 @interface FeathersFrameView : NSView
 @property(nonatomic, assign) BOOL glow;
 @property(nonatomic, assign) uint32_t glowRgb;

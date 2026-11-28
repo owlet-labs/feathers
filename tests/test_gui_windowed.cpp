@@ -6685,7 +6685,14 @@ void runLaneLive(LaneContainer kind, bool nested) {
 	// THE GATE THE PLUGIN GIVES A CONTAINER IN THE SYNTH'S LANE (`feathers_clap.cpp` wires `ParamBridge::outerGateOver` as the maker, which this
 	// fixture has no plugin to do): without it the synth supplies no `holdersEnabled` and a card cannot dim for its holder at all.
 	{
+		// BUILT BY THE PLUGIN'S OWN FUNCTION, not a gate written here: `feathers_clap.cpp` hands exactly `ParamBridge::outerGateOver` to the synth as the
+		// maker, and the converger calls it with the bridge and the container's id. This fixture runs no synth, so the call is made directly; what it
+		// returns is asserted to carry the whole gate (host, self and the holder-enable question), so a maker that stopped supplying one cannot pass.
 		const device::OuterGate gate = feathers::ParamBridge::outerGateOver(&f.bridge, outerId);
+		REQUIRE(gate.host != nullptr);
+		CHECK(gate.self == outerId);
+		CHECK(gate.upstream != nullptr);
+		REQUIRE(gate.holdersEnabled != nullptr);
 		if (outerIsRack) {
 			pr::rackOf(body)->setOuterGate(gate);
 		}

@@ -4816,7 +4816,7 @@ TEST_CASE("route list refresh: a route made by a press in a rack nested in a rac
 	CHECK_FALSE(overlay->open());
 }
 
-TEST_CASE("rack window route list: a modulator armed in a chain's rail lists its routes there, disarming returns to the macro's list, and a route made while it is armed appears without toggling") {
+TEST_CASE("rack window route list: a modulator armed in a chain's rail lists its routes there, disarming returns to the lane's armed output's list, and a route made while it is armed appears without toggling") {
 	RealRack r;
 	r.chains(2, 2, true); // a Drum then a Delay in each of the first two chains
 	r.rack().setOpen(0, true);
@@ -4843,10 +4843,15 @@ TEST_CASE("rack window route list: a modulator armed in a chain's rail lists its
 	const backplane::Destination viaLfo = backplane::Destination::control(delay, control);
 	const backplane::Destination viaMacro = backplane::Destination::control(delay, second);
 	chain0.setRouteAmount(lfoOut, viaLfo, 0.5f);
-	chain0.setRouteAmount(backplane::Source::core(0), viaMacro, 0.25f);
+	// THE MACROS ARE THE LANE'S MACROS 8 (stage B): its output M1, armed in the lane's card, is the source of the list when no rail has one.
+	REQUIRE(w.laneColumnForTest() != nullptr);
+	REQUIRE(w.laneColumnForTest()->column() != nullptr);
+	const feathers::DeviceInstanceId macros8 = w.laneColumnForTest()->column()->deviceAt(0);
+	REQUIRE(macros8 != feathers::kNoInstance);
+	chain0.setRouteAmount(backplane::Source::laneOutput(macros8, 0), viaMacro, 0.25f);
 	ui::RouteList& list = w.routeListForTest();
 	// NOTHING ARMED IN A RAIL: the list is the macro's, exactly as it was (pinned: one row, the macro's route).
-	w.macroModForTest().focus(backplane::Source::core(0));
+	w.macroModForTest().focus(backplane::Source::output(macros8, 0));
 	r.refresh();
 	std::vector<ui::RouteList::Row> rows = list.allRows();
 	REQUIRE(rows.size() == 1);

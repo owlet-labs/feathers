@@ -54,7 +54,6 @@ public:
 	~PluginCard() override;
 
 	void drawContent(visage::Canvas& canvas) override;
-	bool headEnabled() const override { return true; }
 	void resized() override;
 	float laneHeightAt(float) const override;
 	float laneExtent(float cross) const override;

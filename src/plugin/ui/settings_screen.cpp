@@ -205,27 +205,23 @@ visage::Bounds SettingsScreen::arpsFrontSegmentBounds(int index) const {
 	return { column.x() + kTooltipSegmentWidth * static_cast<float>(index), top, kTooltipSegmentWidth, kRowHeight };
 }
 
-namespace {
-constexpr float kHostHintHeight = 36.0f; ///< the switch's explanation, up to three lines
-} // namespace
-
 visage::Bounds SettingsScreen::hostPluginsSegmentBounds(int index) const {
-	const visage::Bounds column = settingsColumn();
-	const float top = column.y() + 5.0f * kCaptionHeight + 4.0f * kRowHeight + 4.0f * kRowGap;
-	return { column.x() + kTooltipSegmentWidth * static_cast<float>(index), top, kTooltipSegmentWidth, kRowHeight };
+	// ON THE PLUGIN PAGE, at the top (the main page has no room for it in the editor's smallest window: one button there opens the page).
+	const visage::Bounds c = locationsContent();
+	return { c.x() + kTooltipSegmentWidth * static_cast<float>(index), c.y() + 40.0f + kCaptionHeight, kTooltipSegmentWidth, kRowHeight };
 }
 
 visage::Bounds SettingsScreen::pluginLocationsButtonBounds() const {
-	const visage::Bounds column = settingsColumn();
-	const float top = column.y() + 6.0f * kCaptionHeight + 5.0f * kRowHeight + 5.0f * kRowGap + kHostHintHeight;
-	return { column.x(), top, kTooltipSegmentWidth * 2.0f, kRowHeight };
+	// IN THE ABOUT COLUMN, under the plug link: one button to the third-party plugin page (the switch, the folders, the blocklist).
+	const visage::Bounds column = aboutColumn();
+	return { column.x(), column.y() + kCaptionHeight + 2.0f + 4.0f * 15.0f + 16.0f, std::min(column.width(), 170.0f), kRowHeight };
 }
 
 float SettingsScreen::debugOptionsTop() const {
 	// Under the About part's four lines (version, build, label, the plug link: 15 px each, after a caption) and a gap:
 	// see drawAbout.
 	const visage::Bounds column = aboutColumn();
-	return column.y() + kCaptionHeight + 2.0f + 4.0f * 15.0f + kRowGap;
+	return column.y() + kCaptionHeight + 2.0f + 4.0f * 15.0f + 16.0f + kRowHeight + kRowGap; // under the plugin-page button
 }
 
 visage::Bounds SettingsScreen::repaintSegmentBounds(int index) const {
@@ -237,7 +233,7 @@ visage::Bounds SettingsScreen::repaintSegmentBounds(int index) const {
 
 visage::Bounds SettingsScreen::hueStripBounds() const {
 	const visage::Bounds column = settingsColumn();
-	const float top = column.y() + 7.0f * kCaptionHeight + 6.0f * kRowHeight + 6.0f * kRowGap + kHostHintHeight;
+	const float top = column.y() + 5.0f * kCaptionHeight + 4.0f * kRowHeight + 4.0f * kRowGap;
 	return { column.x(), top, column.width() - kResetWidth - 8.0f, kStripHeight };
 }
 
@@ -297,6 +293,23 @@ void SettingsScreen::mouseDown(const visage::MouseEvent& e) {
 		return;
 	}
 	if (page_ == Page::Locations) {
+		bool hostChoice = false;
+		for (int i = 0; i < 2; ++i) {
+			if (hostPluginsSegmentBounds(i).contains(p)) {
+				hostChoice = true;
+				const bool on = i == 0;
+				if (on != hosting::hostingEnabled()) {
+					hosting::switchHosting(on);
+					if (onHostPluginsChanged) {
+						onHostPluginsChanged(on);
+					}
+				}
+				redraw();
+			}
+		}
+		if (hostChoice) {
+			return;
+		}
 		if (locationBackBounds().contains(p)) {
 			showLocations(false);
 		}
@@ -327,19 +340,6 @@ void SettingsScreen::mouseDown(const visage::MouseEvent& e) {
 			}
 		}
 		return;
-	}
-	for (int i = 0; i < 2; ++i) {
-		if (hostPluginsSegmentBounds(i).contains(p)) {
-			const bool on = i == 0;
-			if (on != hosting::hostingEnabled()) {
-				hosting::switchHosting(on);
-				if (onHostPluginsChanged) {
-					onHostPluginsChanged(on);
-				}
-			}
-			redraw();
-			return;
-		}
 	}
 	if (pluginLocationsButtonBounds().contains(p)) {
 		showLocations(true);
@@ -498,28 +498,6 @@ void SettingsScreen::drawSettings(visage::Canvas& canvas, visage::Bounds column)
 	drawSegments(canvas, arpsFront, emittersToFront() ? 0 : 1,
 	             [this](size_t i) { return arpsFrontSegmentBounds(static_cast<int>(i)); });
 
-	// HOST THIRD-PARTY PLUGINS — On | Off (off by default), and what the choice costs.
-	const visage::Bounds hostOn = hostPluginsSegmentBounds(0);
-	captionAt("HOST THIRD-PARTY PLUGINS", hostOn.y() - kCaptionHeight);
-	const std::array<std::string, 2> hostChoices { "ON", "OFF" };
-	drawSegments(canvas, hostChoices, hosting::hostingEnabled() ? 0 : 1,
-	             [this](size_t i) { return hostPluginsSegmentBounds(static_cast<int>(i)); });
-	{
-		const visage::Font& hintFace = font(kKnobLabelSize);
-		float hy = hostOn.bottom() + 3.0f;
-		canvas.setColor(kDisabled);
-		for (const std::string& line : wrappedLines(kHostPluginsHint, hintFace, column.width())) {
-			canvas.text(line, hintFace, visage::Font::kLeft, column.x(), hy, column.width(), 11.0f);
-			hy += 11.0f;
-		}
-	}
-
-	// PLUGIN LOCATIONS — one button, to the page that lists the folders a scan looks in.
-	const visage::Bounds locations = pluginLocationsButtonBounds();
-	captionAt("PLUGIN LOCATIONS", locations.y() - kCaptionHeight);
-	const std::array<std::string, 1> manage { "MANAGE..." };
-	drawSegments(canvas, manage, -1, [&locations](size_t) { return locations; });
-
 	// CHROME HUE and ACCENT HUE — each strip is painted in the accent AT the offset each x would choose
 	// (with the other strip's offset as it stands), so it is a picture of the choice before it is made.
 	const double chrome = chromeHueOffset();
@@ -625,6 +603,13 @@ void SettingsScreen::drawAbout(visage::Canvas& canvas, visage::Bounds column) {
 		canvas.fill(link.x(), link.bottom() - 1.0f, link.width(), 1.0f);
 	}
 	y += 15.0f + kRowGap;
+	// THE WAY TO THE THIRD-PARTY PLUGIN PAGE: one button (the switch, the folders and the blocklist are on it).
+	{
+		const visage::Bounds locations = pluginLocationsButtonBounds();
+		const std::array<std::string, 1> manage { "THIRD-PARTY PLUGINS..." };
+		drawSegments(canvas, manage, -1, [&locations](size_t) { return locations; });
+		y = locations.bottom() + kRowGap;
+	}
 
 #ifdef FEATHERS_DEBUG_OPTIONS
 	// DEBUG OPTIONS (its own section, so a release can drop the whole of it in one place —
@@ -698,7 +683,8 @@ void SettingsScreen::drawAbout(visage::Canvas& canvas, visage::Bounds column) {
 
 namespace {
 constexpr float kLocationRowHeight = 24.0f;
-constexpr float kLocationsIntro = 40.0f;
+constexpr float kHostBlock = 80.0f; ///< the host switch under the intro: its caption, the segments and the hint
+constexpr float kLocationsIntro = 40.0f + kHostBlock;
 constexpr float kLocationsFoot = 40.0f;
 constexpr float kLocationButtonWidth = 110.0f;
 constexpr float kBlockedRowHeight = 36.0f;
@@ -924,6 +910,20 @@ void SettingsScreen::drawLocations(visage::Canvas& canvas) {
 	}
 	canvas.setColor(scanning || hosting::pluginDirectory().scanFinished() ? kInk : kDisabled);
 	canvas.text(locationStatusLine(), small, visage::Font::kLeft, c.x(), c.y() + kCaptionHeight + 4.0f, c.width(), 12.0f);
+	// HOST THIRD-PARTY PLUGINS - On | Off, and what the choice costs: the switch lives on this page, beside the folders it governs.
+	{
+		const visage::Bounds on = hostPluginsSegmentBounds(0);
+		canvas.setColor(kMuted);
+		drawTracked(canvas, "HOST THIRD-PARTY PLUGINS", caption, kBylineTracking, c.x(), on.y() - kCaptionHeight, kCaptionHeight);
+		const std::array<std::string, 2> hostChoices { "ON", "OFF" };
+		drawSegments(canvas, hostChoices, hosting::hostingEnabled() ? 0 : 1, [this](size_t i) { return hostPluginsSegmentBounds(static_cast<int>(i)); });
+		float hy = on.bottom() + 3.0f;
+		canvas.setColor(kDisabled);
+		for (const std::string& line : wrappedLines(kHostPluginsHint, font(kKnobLabelSize), c.width())) {
+			canvas.text(line, font(kKnobLabelSize), visage::Font::kLeft, c.x(), hy, c.width(), 11.0f);
+			hy += 11.0f;
+		}
+	}
 	const std::vector<LocationRow> rows = locationRows();
 	const size_t shown = std::min(rows.size(), locationRowCapacity());
 	const visage::Font& face = font(kControlSize);

@@ -99,7 +99,7 @@ public:
 	/// The panel's size in logical pixels; it is centred in the frame, and shrinks to the frame less a
 	/// margin when the editor is smaller than that.
 	static constexpr float kPanelWidth = 600.0f;
-	static constexpr float kPanelHeight = 570.0f;
+	static constexpr float kPanelHeight = 440.0f;
 
 	//-- PLUGIN LOCATIONS: the folders a scan looks in for plugins to host, on a page of their own opened from a row of this screen. The standard folders are listed and cannot be
 	// removed; the user's are added with the OS folder chooser and removed with a ×. The editor stores the user's list in its preferences (never in a patch or a preset), so it survives restart.

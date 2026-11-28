@@ -97,6 +97,10 @@ PluginCard::PluginCard(backplane::DeviceHost& host, WidgetRegistry&, DeviceInsta
 			pressSlotMenu();
 			return;
 		}
+		// THE HEAD'S ENABLE SQUARE: the base owns the toggle (the bypass), the card only routes the press.
+		if (enablePressAt(e.position)) {
+			return;
+		}
 		if (folded()) {
 			return;
 		}

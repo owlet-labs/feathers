@@ -2929,6 +2929,7 @@ TEST_CASE("the settings screen's Host third-party plugins switch is off by defau
 		e.position = { b.x() + b.width() * 0.5f, b.y() + b.height() * 0.5f };
 		screen.mouseDown(e);
 	};
+	screen.showLocations(true); // the switch is on the plugin page
 	CHECK_FALSE(feathers::hosting::hostingEnabled());
 	click(screen.hostPluginsSegmentBounds(0));
 	CHECK(feathers::hosting::hostingEnabled());

@@ -7354,6 +7354,15 @@ TEST_CASE("every control every device declares modulatable is routable, and the 
 
 			const backplane::Destination destination =
 			    backplane::Destination::control(seated, control);
+			// A CONTROL THE DEVICE ITSELF REFUSES A ROUTE ONTO, BY DECLARATION (`AudioOps::routeRefusal`, a pure function of its default row): the hosted Plugin's bank control that is bound to no
+			// parameter declares `modulatable` (what it will be once bound) and refuses until it is. The sweep asks the declaration, and asserts the refusal is the host's answer too.
+			if (desc.audio != nullptr && desc.audio->routeRefusal != nullptr) {
+				const feathers::DeviceRow defaults = feathers::defaultRowFor(desc, { 1 });
+				if (desc.audio->routeRefusal(defaults.field.data(), defaults.fieldsPresent, control) != nullptr) {
+					CHECK_FALSE(bridge.mayRoute(macro0, destination));
+					continue;
+				}
+			}
 			// AND THE ONE AUTHORITY AGREES IT IS REACHABLE — the gate the editor's glow and the
 			// loader both ask.
 			CHECK(bridge.mayRoute(macro0, destination));

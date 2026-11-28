@@ -1337,6 +1337,11 @@ TEST_CASE("a plugin's timer and descriptor are registered with the outer host an
 		CHECK(rep.lastTimerId == id);
 		CHECK(rep.timerThread == mainThread);
 
+#if defined(_WIN32)
+		// NO DESCRIPTORS ON WINDOWS: CLAP defines posix-fd-support for POSIX hosts, and ours offers none there.
+		CHECK_FALSE(probeExt(plugin).registerFd(plugin, 42));
+		CHECK(outer.fds.empty());
+#else
 		// A DESCRIPTOR, THE SAME WAY.
 		REQUIRE(probeExt(plugin).registerFd(plugin, 42));
 		REQUIRE(outer.fds.size() == 1);
@@ -1348,13 +1353,16 @@ TEST_CASE("a plugin's timer and descriptor are registered with the outer host an
 		CHECK(rep.fdFires == 1);
 		CHECK(rep.lastFd == 42);
 		CHECK(rep.fdThread == mainThread);
+#endif
 		CHECK(outer.timersGone.empty());
 	}
 	// THE DEVICE GONE, WHAT IT REGISTERED IS GIVEN BACK to the outer host.
 	REQUIRE(outer.timersGone.size() == 1);
 	CHECK(outer.timersGone[0] == outer.timers[0].first);
+#if !defined(_WIN32)
 	REQUIRE(outer.fdsGone.size() == 1);
 	CHECK(outer.fdsGone[0] == 42);
+#endif
 }
 
 //================================================================================================//
@@ -2503,6 +2511,15 @@ std::string placeProbe(const std::string& from, const std::filesystem::path& to)
 	return to.string();
 }
 
+/// A PLUGIN FILE THIS PROCESS HAS LOADED, TAKEN AWAY: removed, or on Windows (which holds a loaded file, so it can only be renamed) moved to a name no scan reads.
+void takeAway(const std::filesystem::path& file) {
+#if defined(_WIN32)
+	std::filesystem::rename(file, std::filesystem::path(file).concat(".gone"));
+#else
+	std::filesystem::remove(file);
+#endif
+}
+
 /// THE IN-PROCESS SCANNER, COUNTED: it remembers every file it was asked to read, and answers a stubbed file without opening it (so a case may retry a file that
 /// would end the process).
 class CountingScanner final : public hosting::FileScanner {
@@ -3443,13 +3460,21 @@ TEST_CASE("a rescan while a hosted plugin runs lists the added, changed and remo
 	const std::filesystem::file_time_type before = std::filesystem::last_write_time(changing);
 	const std::string staged = placeProbe(FEATHERS_CLAP_PAIR_PATH, desk.search() / "changing.new");
 	std::filesystem::last_write_time(staged, before + std::chrono::seconds(5));
+#if defined(_WIN32)
+	std::filesystem::rename(changing, changing + ".replaced"); // a loaded file cannot be written over there
+#endif
 	std::filesystem::rename(staged, changing);
 	placeProbe(FEATHERS_CLAP_OTHER_PATH, added);
 	d.directory->rescan();
 	d.directory->waitForScan();
 	CHECK(idsFrom(*d.directory, running) == std::set<std::string> { probe::kPluginId });
-	CHECK(idsFrom(*d.directory, changing) == std::set<std::string> { probe::kPluginId, kSecondId });
 	CHECK(idsFrom(*d.directory, added) == std::set<std::string> { kOtherId });
+#if defined(_WIN32)
+	// A MAPPED FILE ANSWERS FOR ITS PATH UNTIL THE PROCESS ENDS THERE: the updated one keeps what was read from the image held, and is read at the next start.
+	CHECK(idsFrom(*d.directory, changing) == std::set<std::string> { kOtherId });
+	CHECK(d.directory->filesOffering(kOtherId) == std::vector<std::string> { added, changing });
+#else
+	CHECK(idsFrom(*d.directory, changing) == std::set<std::string> { probe::kPluginId, kSecondId });
 	CHECK(d.directory->filesOffering(kOtherId) == std::vector<std::string> { added });
 	{
 		DeviceBox fresh;
@@ -3459,15 +3484,20 @@ TEST_CASE("a rescan while a hosted plugin runs lists the added, changed and remo
 		CHECK(fx::plugin::hostedForTest(fresh.storage())->pluginId() == kSecondId);
 	}
 
-	// added.clap IS TAKEN AWAY: gone from the listing, and a body naming its plugin is the placeholder.
-	std::filesystem::remove(added);
+#endif
+
+	// added.clap IS TAKEN AWAY: gone from the listing.
+	takeAway(added);
 	d.directory->rescan();
 	d.directory->waitForScan();
 	CHECK(idsFrom(*d.directory, added).empty());
+#if !defined(_WIN32)
+	// AND NOTHING ELSE OFFERS ITS PLUGIN: a body naming it is the placeholder.
 	CHECK(d.directory->filesOffering(kOtherId).empty());
 	DeviceBox gone;
 	REQUIRE(gone.load(bodyNaming(kOtherId, added)));
 	CHECK(gone.status().error.find("no plugin file the scan found offers it") != std::string_view::npos);
+#endif
 
 	// THE RUNNING PLUGIN WAS NOT DISTURBED: the same instance, still processing at its gain.
 	CHECK(fx::plugin::hostedForTest(device.storage()) == instance);

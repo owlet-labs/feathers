@@ -1030,22 +1030,34 @@ void GenericCard::scrollBodyTo(float y) {
 }
 
 void GenericCard::hideRowsOutsideBody() {
-	// **A ROW NOT WHOLLY IN THE BODY IS NOT DRAWN.** A child frame is not clipped to the body the way the card's own drawing is, so a row
-	// scrolled half under the outputs strip (the chips are the host's frames, drawn over the card) or half under the head showed through
-	// and overlapped them — SKLITTER's last knob row under its seven chips in a horizontal chain. It comes back when the scroll brings it in.
+	// **ONE ACCOUNT OF EVERY PLACED ROW**: it is drawn (`isVisible`), or hidden past the cap (`hiddenCount`, none today), or SCROLLED OUT
+	// (`scrolledOutCount`): not wholly inside the body at this scroll, so not drawn, and reachable by the card's own scroll (the bar is drawn and
+	// the wheel moves it). `visible + hiddenCount + scrolledOutCount` is the number of rows a card has, in every host.
+	//
+	// A child frame is not clipped to the body the way the card's own drawing is, so a row scrolled half under the outputs strip (the chips are
+	// the host's frames, drawn over the card) or half under the head showed through and overlapped them — SKLITTER's last knob row under its
+	// seven chips in a horizontal chain. A row wholly past the card's edge was clipped by the card and stayed "visible"; it is now scrolled out
+	// too, so the count says the same thing for every row the body does not show.
+	scrolledOut_.assign(rows_.size(), 0);
 	if (axis_ != LaneAxis::Horizontal) {
 		return; // a vertical lane grants the card its whole content, so nothing is left outside the body
 	}
 	const visage::Bounds body = ownFrame().body;
-	for (auto* row : rows_) {
+	for (size_t i = 0; i < rows_.size(); ++i) {
+		visage::Frame* row = rows_[i];
 		if (!row->isVisible()) {
 			continue;
 		}
 		const visage::Bounds b = row->bounds();
 		if (b.y() < body.y() - 0.5f || b.bottom() > body.bottom() + 0.5f) {
 			row->setVisible(false);
+			scrolledOut_[i] = 1;
 		}
 	}
+}
+
+size_t GenericCard::scrolledOutCount() const {
+	return static_cast<size_t>(std::count(scrolledOut_.begin(), scrolledOut_.end(), char { 1 }));
 }
 
 /// **WHETHER THE CONTROL AT `index` IS LIVE RIGHT NOW**, asked of the descriptor and of the gate's

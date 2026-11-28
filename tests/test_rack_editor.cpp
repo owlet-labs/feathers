@@ -1233,12 +1233,14 @@ TEST_CASE("a card past the cap shows what fits, hides the rest, and says how man
 	// THE HIDDEN KNOBS ARE INVISIBLE, NOT MERELY UNPLACED — a knob that stops being laid out keeps the
 	// bounds it last had and goes on drawing on top of one that IS placed.
 	size_t visible = 0;
-	for (const auto& knob : card->knobsForTest()) {
-		if (knob != nullptr && knob->isVisible()) {
+	for (const visage::Frame* row : card->rowsForTest()) {
+		if (row != nullptr && row->isVisible()) {
 			++visible;
 		}
 	}
-	CHECK(visible + card->hiddenCount() == card->knobsForTest().size());
+	// EVERY ROW (knob, box, chip) IS DRAWN, HIDDEN PAST THE CAP, OR SCROLLED OUT (the card's own scroll reaches it): none is silently absent.
+	CHECK(visible + card->hiddenCount() + card->scrolledOutCount() == card->rowsForTest().size());
+	CHECK(card->scrolledOutCount() > 0); // not vacuous: this card is one unit tall and 104 controls long
 }
 
 TEST_CASE("a card that shows everything offers no expand verb and hides nothing") {
@@ -6038,7 +6040,10 @@ TEST_CASE("backlog GM: SKLITTER's card in the rack shows exactly its live contro
 			const std::string control = desc.params[params[i]].name;
 			CAPTURE(control);
 			const bool want = !card.folded() && shouldShow(params[i]);
-			CHECK(rows[i]->isVisible() == want);
+			// A LIVE ROW IS DRAWN OR SCROLLED OUT (reachable by the card's own scroll), never both and never absent; a row its mode does not use is neither.
+			const bool reached = rows[i]->isVisible() || card.rowScrolledOutForTest(i);
+			CHECK(reached == want);
+			CHECK(static_cast<int>(rows[i]->isVisible()) + static_cast<int>(card.rowScrolledOutForTest(i)) <= 1);
 			if (want) {
 				++shown;
 				CHECK(rows[i]->width() > 0.0f);
@@ -6245,7 +6250,10 @@ TEST_CASE("backlog GM, the roads not yet tried: SKLITTER's card in a real rack e
 			const std::string control = desc.params[params[i]].name;
 			CAPTURE(control);
 			const bool want = !card->folded() && shouldShow(params[i]);
-			CHECK(rows[i]->isVisible() == want);
+			// A LIVE ROW IS DRAWN OR SCROLLED OUT (reachable by the card's own scroll), never both and never absent; a row its mode does not use is neither.
+			const bool reached = rows[i]->isVisible() || card->rowScrolledOutForTest(i);
+			CHECK(reached == want);
+			CHECK(static_cast<int>(rows[i]->isVisible()) + static_cast<int>(card->rowScrolledOutForTest(i)) <= 1);
 			if (want) {
 				++shown;
 				CHECK(rows[i]->width() > 0.0f);

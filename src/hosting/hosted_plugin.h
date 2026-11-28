@@ -176,6 +176,8 @@ public:
 	/// produce output and BOTH BUFFERS ARE EXACTLY AS THEY ARRIVED, so a caller that ignores the answer passes the
 	/// signal dry. No allocation.
 	virtual bool processStereo(float* left, float* right, int frames) = 0;
+	/// CLEAR THE PLUGIN'S PROCESSING STATE (CLAP's `reset`: filters, delay lines, tails), as a host does when a device comes back from bypass. AUDIO THREAD, no allocation. A plugin with none ignores it.
+	virtual void resetPlugin() = 0;
 };
 
 /// THE OUTCOME OF OPENING A PLUGIN FILE: the plugin, or why not. Off the audio thread.

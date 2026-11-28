@@ -391,3 +391,30 @@ TEST_CASE("removing the hosted plugin's device closes the menu open on its bound
 	}
 	CHECK(r.d->lane->cardAt(r.d->slot) == nullptr);
 }
+
+TEST_CASE("the Plugin card wears the shared head furniture: the enable square, the expand mark for the editor, the menu, and the enable is the device's") {
+	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, true);
+	if (!r) {
+		MESSAGE("the Plugin device is registered by diagnostic builds only");
+		return;
+	}
+	ui::PluginCard* card = r.d->card;
+	// THE HEAD'S ENABLE SQUARE: drawn by the shared head, bound to the device's own enable (a bypass), whose faces are Off and On.
+	CHECK(card->hasEnable());
+	CHECK(card->enableControl() == pl::kEnableControl);
+	CHECK(card->enableBounds().width() > 0.0f);
+	// THE SHARED EXPAND MARK IS "OPEN THE EDITOR" for a plugin that has one, inboard of the square as every card's is, and the head's menu and fold are there too.
+	CHECK(card->openButtonShown());
+	REQUIRE(card->expandBounds().width() > 0.0f);
+	CHECK(card->expandBounds().right() <= card->enableBounds().x());
+	CHECK(card->slotMenuBounds().width() > 0.0f);
+	// A PLUGIN WITH NO EDITOR OFFERS NO MARK (hidden, not greyed).
+	PluginCardRig noEditor(FEATHERS_CLAP_OTHER_PATH, false);
+	if (noEditor) {
+		CHECK_FALSE(noEditor.d->card->openButtonShown());
+		CHECK(noEditor.d->card->expandBounds().width() == 0.0f);
+	}
+	// THE ENABLE SQUARE WRITES THE DEVICE'S ENABLE.
+	r.d->f.bridge.setDeviceControl(r.d->device, pl::kEnableControl, 0.0f);
+	CHECK(r.d->f.deviceHost.fieldAt(r.d->device, pl::kEnableControl) == 0.0f);
+}

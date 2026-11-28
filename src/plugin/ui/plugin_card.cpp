@@ -90,9 +90,6 @@ PluginCard::PluginCard(backplane::DeviceHost& host, WidgetRegistry&, DeviceInsta
 		addChild(knob.get());
 		knobs_.push_back(std::move(knob));
 	}
-	open_ = std::make_unique<PluginButton>([this] { toggleEditor(); });
-	open_->setVisible(false);
-	addChild(open_.get());
 	// THE HEAD'S OCCUPANTS, and the assign tags: a press on a tag arms (or disarms) its control.
 	onMouseDown() = [this](const visage::MouseEvent& e) {
 		noteCardPress(e);
@@ -122,6 +119,13 @@ DeviceControl& PluginCard::control(size_t k) const {
 	return *controls_[k];
 }
 
+device::Modulatable* PluginCard::enableModulatable() {
+	if (enable_ == nullptr) {
+		enable_ = std::make_unique<DeviceControl>(host_, device_, pl::kDescriptor, pl::kEnableControl, mod_, history_);
+	}
+	return enable_.get();
+}
+
 void* PluginCard::surface() const { return host_.containerSurfaceOf(device_); }
 
 void PluginCard::setModulation(ModState* mod, EditHistory* history) {
@@ -132,6 +136,9 @@ void PluginCard::setModulation(ModState* mod, EditHistory* history) {
 	}
 	for (size_t k = 0; k < pl::kBankSize; ++k) {
 		control(k).setModulation(mod, history);
+	}
+	if (enable_ != nullptr) {
+		enable_->setModulation(mod, history);
 	}
 }
 
@@ -174,11 +181,6 @@ void PluginCard::layOut() {
 		knobs_[k]->setBounds(c.x(), c.y(), c.width(), Knob::columnHeight(kKnobDiameter));
 		knobs_[k]->setVisible(open && k < face_.bound);
 	}
-	const float buttonWidth = 78.0f;
-	const float left = bodyLeft() + kPad;
-	const float right = left + std::max(0.0f, bodyWidth() - 2.0f * kPad);
-	open_->setBounds(right - buttonWidth, kSlotHeadHeight + 4.0f + 1.0f, buttonWidth, kHeaderHeight - 2.0f);
-	open_->setVisible(open && editor_.available);
 }
 
 size_t PluginCard::rowsNeeded() const {
@@ -195,7 +197,7 @@ size_t PluginCard::knobsShown() const {
 	return n;
 }
 
-bool PluginCard::openButtonShown() const { return open_->isVisible(); }
+bool PluginCard::openButtonShown() const { return offersExpand(); }
 
 void PluginCard::refreshFace() {
 	void* s = surface();
@@ -269,8 +271,6 @@ bool PluginCard::updateContent() {
 			}
 		}
 		layOut();
-		open_->setLabel(editor_.open ? "Close editor" : "Open editor");
-		open_->setActive(editor_.open);
 		// A CARD THAT GROWS AS CONTROLS ARE BOUND asks the lane that holds it to measure again.
 		if (taller && parent() != nullptr) {
 			parent()->resized();
@@ -287,7 +287,7 @@ void PluginCard::drawContent(visage::Canvas& canvas) {
 	const float left = bodyLeft() + kPad;
 	const float width = std::max(0.0f, bodyWidth() - 2.0f * kPad);
 	const float titleY = kSlotHeadHeight + 4.0f;
-	const float buttonRoom = editor_.available ? 78.0f + 6.0f : 0.0f;
+	const float buttonRoom = 0.0f;
 	// THE HEAD ALREADY NAMES THE PLUGIN: this row is its status (what is wrong, or what the armed assign wants), with the open control at its right.
 	canvas.setColor(face_.armed >= 0 ? kModulation : kMuted);
 	canvas.text(face_.status, font(kKnobLabelSize), visage::Font::kLeft, left, titleY, std::max(0.0f, width - buttonRoom), kHeaderHeight);

@@ -654,6 +654,7 @@ namespace {
 
 constexpr size_t kBound = fx::plugin::kBoundControl;
 constexpr size_t kBank0 = fx::plugin::kFirstBank;
+constexpr size_t kEnableControl = fx::plugin::kEnableControl;
 
 /// THE GAIN PARAMETER'S BINDING as the probe declares it.
 fx::plugin::Binding gainBinding() {
@@ -2460,6 +2461,77 @@ TEST_CASE("the device renders the same samples at any host block size: an unload
 			CHECK(out == first); // and the same at every block size
 		}
 	}
+}
+
+TEST_CASE("a disabled hosted plugin passes the input dry delayed by the plugin's latency and is not processed - and re-enabling resumes it") {
+	setGuestPath(kProbePath);
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.prepare(kRate, 4096);
+	chain.adopt(kPluginCatalogue);
+	const size_t lane = seatPlugin(chain);
+	const DeviceInstanceId id = idIn(chain, lane);
+	const clap_plugin* plugin = rawIn(chain, lane);
+	constexpr uint32_t kLatency = 64;
+	probeExt(plugin).setLatency(plugin, kLatency);
+	probeExt(plugin).changeLatency(plugin);
+	chain.prepare(kRate, 4096); // the host's restart: the chain learns the latency
+	REQUIRE(chain.engine().latencySamples(kRate) == kLatency);
+	rack::RackBridge* bridge = chain.bridge();
+	// A SINE THAT CONTINUES ACROSS SEGMENTS, so a segment's output can be compared with the input before it.
+	std::vector<float> in;
+	std::vector<float> out;
+	size_t at = 0;
+	const auto run = [&](int blocks) {
+		std::thread audio([&] {
+			for (int b = 0; b < blocks; ++b) {
+				std::vector<float> l(512);
+				for (size_t i = 0; i < l.size(); ++i) {
+					l[i] = static_cast<float>(0.7 * std::sin(2.0 * std::numbers::pi * 440.0 * static_cast<double>(at + i) / kRate));
+				}
+				at += l.size();
+				in.insert(in.end(), l.begin(), l.end());
+				std::vector<float> r = l;
+				chain.process(l.data(), r.data(), 512);
+				out.insert(out.end(), l.begin(), l.end());
+			}
+		});
+		audio.join();
+	};
+	run(4);
+	const uint32_t processedOn = reportOf(plugin).process;
+	REQUIRE(processedOn > 0);
+
+	// DISABLED: the plugin's enable is the row's, as every device's; the engine fades to the dry, parks the device, and hands on the dry delayed by the latency.
+	bridge->setField(id, kEnableControl, 0.0f);
+	bridge->drain();
+	run(8);
+	const size_t settled = out.size();
+	const uint32_t processedAtPark = reportOf(plugin).process;
+	run(4);
+	CHECK(reportOf(plugin).process == processedAtPark); // no process call reached the plugin while it was off
+	for (size_t i = settled; i < out.size(); ++i) {
+		REQUIRE(out[i] == in[i - kLatency]); // the exact dry, late by what the plugin reports: the chain's alignment holds
+	}
+
+	// RE-ENABLED: it runs again (after a reset) and plays its gain.
+	bridge->setField(id, kEnableControl, 1.0f);
+	bridge->drain();
+	run(8);
+	CHECK(reportOf(plugin).process > processedAtPark);
+	const size_t tail = out.size() - 256;
+	for (size_t i = tail; i < out.size(); ++i) {
+		CHECK(out[i] == doctest::Approx(static_cast<float>(probe::kGainDefault) * in[i]).epsilon(1e-5));
+	}
+	// THE ENABLE IS SAVED WITH THE DEVICE'S ROW and loaded with it.
+	bridge->setField(id, kEnableControl, 0.0f);
+	const rack::RackPatch saved = bridge->patch();
+	rack::InnerChain fresh { rack::kRackAxes };
+	fresh.prepare(kRate, 4096);
+	fresh.adopt(kPluginCatalogue);
+	(void)fresh.bridge()->loadPatch(saved);
+	const DeviceInstanceId freshId = fresh.bridge()->deviceAtPosition(0);
+	REQUIRE(freshId != kNoInstance);
+	CHECK(fresh.bridge()->fieldAt(freshId, kEnableControl) == 0.0f);
 }
 
 TEST_CASE("a clean scan leaves no sentinel behind, so the next start blocklists nothing and still lists the plugin") {

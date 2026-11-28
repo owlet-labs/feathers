@@ -54,6 +54,7 @@ public:
 	bool activate(double sampleRate, int maxFrames) override;
 	void deactivate() override;
 	bool processStereo(float* left, float* right, int frames) override;
+	void resetPlugin() override;
 	[[nodiscard]] const std::string& format() const override { return format_; }
 	[[nodiscard]] const std::string& pluginId() const override { return id_; }
 	[[nodiscard]] const std::string& path() const override { return path_; }

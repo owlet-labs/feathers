@@ -101,7 +101,12 @@ public:
 	[[nodiscard]] Knob* knobForTest(size_t k) const { return k < knobs_.size() ? knobs_[k].get() : nullptr; }
 
 private:
-	device::Modulatable* enableModulatable() override { return nullptr; }
+	/// THE HEAD'S ENABLE SQUARE is the device's enable (a bypass), through the shared head like every card's.
+	device::Modulatable* enableModulatable() override;
+	/// THE SHARED EXPAND MARK IS THIS DEVICE'S "OPEN THE EDITOR": offered when the plugin has an editor, the same verb as the old body button.
+	bool expandIsOwn() const override { return true; }
+	bool ownExpandAvailable() const override { return editor_.available; }
+	void ownExpandPressed() override { toggleEditor(); }
 	[[nodiscard]] DeviceControl& control(size_t k) const;
 	[[nodiscard]] void* surface() const;
 	[[nodiscard]] visage::Point cellOrigin(size_t cell) const;
@@ -132,7 +137,7 @@ private:
 	mutable std::vector<std::unique_ptr<DeviceControl>> controls_;
 	std::vector<std::unique_ptr<Knob>> knobs_;
 	std::vector<std::string> labels_;
-	std::unique_ptr<PluginButton> open_;
+	mutable std::unique_ptr<DeviceControl> enable_;
 	ModState* mod_ = nullptr;
 	EditHistory* history_ = nullptr;
 };

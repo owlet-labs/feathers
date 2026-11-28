@@ -867,3 +867,14 @@ bool ClapGuest::tailSamples(uint32_t* out) {
 }
 
 } // namespace feathers::hosting
+
+namespace feathers::hosting {
+
+void ClapGuest::resetPlugin() {
+	// ONLY A PLUGIN THAT IS PROCESSING has anything to clear (CLAP: `reset` is for the audio thread, active and started).
+	if (plugin_ != nullptr && plugin_->reset != nullptr && processing_) {
+		plugin_->reset(plugin_);
+	}
+}
+
+} // namespace feathers::hosting

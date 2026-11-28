@@ -981,7 +981,13 @@ const device::AudioOps kAudioOps {
 	        asPlugin(storage).~OpsPlugin();
         },
     .prepare = [](void* storage, double sampleRate, int maxFrames) { asPlugin(storage).prepare(sampleRate, maxFrames); },
-    .reset = [](void*) {},
+    // BACK FROM BYPASS (the engine resets a device it switched off before it runs again): the plugin's own state, tails and buffers, is cleared, so it does not sound what it held when it was switched off.
+    .reset = [](void* storage) {
+	        OpsPlugin& s = asPlugin(storage);
+	        if (s.active && s.hosted != nullptr) {
+		        s.hosted->resetPlugin();
+	        }
+        },
     // THE RESOLVED ROW (base plus routes) is kept for `sendMods`; the bases arrive separately through `setBase`.
     .setFields =
         [](void* storage, const float* fields, size_t n) {

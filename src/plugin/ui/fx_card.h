@@ -613,11 +613,19 @@ public:
 		if (!expandBounds().contains(position)) {
 			return false;
 		}
+		if (expandIsOwn()) {
+			ownExpandPressed(); // a card whose "expand" is not a panel (the hosted plugin's editor): the shared mark, its own verb
+			return true;
+		}
 		if (onExpand) {
 			onExpand();
 		}
 		return true;
 	}
+	/// A CARD WHOSE EXPAND MARK OPENS SOMETHING OTHER THAN AN EXPANDED PANEL (the hosted plugin's own editor): it is offered when `ownExpandAvailable`, and a press runs `ownExpandPressed`. Every other card is false here.
+	virtual bool expandIsOwn() const { return false; }
+	virtual bool ownExpandAvailable() const { return false; }
+	virtual void ownExpandPressed() {}
 
 	/// GENERIC DRAWS A COUNT INSTEAD (`+106`), which is a different promise from an arrow and must not
 	/// be drawn over by one.
@@ -1463,6 +1471,9 @@ public:
 	/// once called that registry itself, and the include carried `plugin/params.h` into the base
 	/// every card wears — the reach `feathers-device-ui-probe` exists to refuse.
 	bool offersExpand() const {
+		if (expandIsOwn()) {
+			return ownExpandAvailable();
+		}
 		const device::Descriptor* d = descriptor();
 		const backplane::DeviceHost* h = deviceHost();
 		return expandPresenter_ && d != nullptr && h != nullptr && h->hasExpandedViewFor(*d);

@@ -106,6 +106,16 @@ public:
 	[[nodiscard]] virtual backplane::DeviceHost* fragmentHost() { return nullptr; }
 	/// WHETHER GROUP INTO CHAIN / RACK IS OFFERED HERE. The modulator strip holds no containers: it says no.
 	[[nodiscard]] virtual bool fragmentGroups() const { return true; }
+	/// **THE BRIDGE A CHAIN INSIDE ONE OF THESE DEVICES NAMES AS ITS HOLDER** (`device::OuterGate::dirtyHost`), for
+	/// `fragmentWithin`. Null where nothing here can hold one.
+	[[nodiscard]] virtual const void* fragmentHolderKey() const { return nullptr; }
+	/// WHETHER THIS CHAIN STANDS INSIDE `device`, a device of the bridge `holder` names, at any depth — what a move
+	/// asks before it takes a container out of one chain to put it in another: never into itself.
+	[[nodiscard]] virtual bool fragmentWithin(const void* holder, DeviceInstanceId device) const {
+		(void)holder;
+		(void)device;
+		return false;
+	}
 };
 
 /// **THE DEVICES, IN CHAIN ORDER, AND EVERY ROUTE THAT TOUCHES ANY OF THEM.** `positions[i]` is where

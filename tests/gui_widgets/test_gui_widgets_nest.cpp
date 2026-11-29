@@ -39,6 +39,7 @@
 #include "plugin/ui/sklitter_expanded.h"
 #include "plugin/ui/surface_layers.h"
 #include "rack/chain_expanded.h"
+#include "rack/fragment.h"
 #include "rack/inner_chain.h"
 #include "rack/rack_bridge.h"
 #include "rack/rack_device.h"
@@ -3351,4 +3352,68 @@ TEST_CASE("the bound Macros 8's knob in a Rack's lane IS the rack's Macro parame
 	own.setValue(0.1);
 	CHECK(own.value() == doctest::Approx(0.1));
 	CHECK(h.bridge.fieldAt(rackId, third) == doctest::Approx(0.8f));
+}
+
+TEST_CASE("paste mark: an empty chain editor and an empty POST segment pressed with something to paste show the bumper and Ctrl+V lands there") {
+	rack::clearOsClipboard();
+	rack::clearPasteboard();
+	const visage::KeyEvent paste { visage::KeyCode::V, visage::kModifierRegCtrl, true };
+	// THE PRESS AS VISAGE DELIVERS IT: the focus first, then the press and release through the tree.
+	const auto pressBare = [](rack::RackEditor& editor, visage::Point at) {
+		REQUIRE(keyboardFocusAfterPress(&editor, at) == &editor);
+		REQUIRE(editor.frameAtPoint(at) == &editor);
+		editor.processFocusChanged(true, true);
+		dragThroughRoot(&editor, at, at);
+	};
+	{
+		SiteHost h;
+		ui::ModState mod;
+		ui::EditHistory history;
+		rack::RackEditor editor { h.bridge, mod, history };
+		editor.setBounds(0, 0, 1400, rack::RackEditor::kHeight);
+		editor.syncCards();
+		const visage::Point bare { 1200.0f, static_cast<float>(editor.height()) - 60.0f };
+		// NOTHING TO PASTE: no bumper.
+		pressBare(editor, bare);
+		CHECK_FALSE(editor.dropMarkBounds().has_value());
+		SiteHost donor;
+		const DeviceInstanceId made = donor.bridge.addDevice(fx::filter::kTraits.tag);
+		const DeviceInstanceId ids[] = { made };
+		rack::setPasteboard(rack::liftFragment(donor.bridge, ids));
+		editor.processFocusChanged(false, true);
+		CHECK_FALSE(editor.dropMarkBounds().has_value());
+		pressBare(editor, bare);
+		REQUIRE(editor.dropMarkBounds().has_value());
+		// BEFORE THE (+), upright, the height of the lane.
+		const visage::Bounds bar = *editor.dropMarkBounds();
+		CHECK(bar.width() == doctest::Approx(2.0f));
+		CHECK(bar.height() > 100.0f);
+		CHECK(bar.x() >= 0.0f);
+		CHECK(bar.right() <= editor.laneLeft());
+		CHECK(keyFromFocus(&editor, paste));
+		CHECK(h.bridge.chainLength(0) == 1);
+		CHECK_FALSE(editor.dropMarkBounds().has_value());
+	}
+	SitePanel s;
+	rack::RackBridge* pre = s.site->pre().bridge();
+	rack::RackBridge* post = s.site->post().bridge();
+	for (const DeviceInstanceId id : s.post) {
+		post->removeDevice(id);
+	}
+	post->reapRetired();
+	(void)s.panel->updateContent();
+	const DeviceInstanceId ids[] = { s.pre1 };
+	rack::setPasteboard(rack::liftFragment(*pre, ids));
+	rack::RackEditor& editor = *s.editor;
+	const visage::Bounds centre = editor.centreCardForTest()->bounds();
+	const visage::Point inPost { 3000.0f, centre.y() + 60.0f };
+	pressBare(editor, inPost);
+	REQUIRE(editor.dropMarkBounds().has_value());
+	CHECK(editor.dropMarkBounds()->x() > centre.right());
+	CHECK(editor.dropMarkBounds()->x() < inPost.x);
+	CHECK(keyFromFocus(&editor, paste));
+	CHECK(post->chainLength(0) == 1);
+	CHECK(pre->chainLength(0) == 1);
+	CHECK_FALSE(editor.dropMarkBounds().has_value());
+	rack::clearPasteboard();
 }

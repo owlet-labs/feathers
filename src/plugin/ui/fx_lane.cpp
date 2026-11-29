@@ -83,6 +83,10 @@ FxLane::FxLane(ParamBridge& bridge, WidgetRegistry& registry, ModState* mod, Edi
 	                                             std::move(selectionHooks));
 	selectionOverlay_ = std::make_unique<SelectionOverlay>(*selection_);
 	selection_->setPromptHost(this);
+	onFocusChange() += [this](bool focused, bool) {
+		ownFocus_ = focused;
+		refreshPasteMark();
+	};
 
 	rename_ = std::make_unique<DeviceRename>(*this, notifier_);
 	if (history_ != nullptr) {
@@ -177,7 +181,90 @@ void FxLane::afterVerb() {
 	resized(); // the cards follow the chain (`ensureCard` per slot)
 	selection_->prune();
 	applySelection();
+	refreshPasteMark(); // a cut under the keyboard may have emptied the lane
 	redraw();
+}
+
+std::vector<DeviceInstanceId> FxLane::heldBy(DeviceInstanceId device) const {
+	return selection_->movesBlock(device) ? selection_->selection().inOrder(laneOrder())
+	                                      : std::vector<DeviceInstanceId> { device };
+}
+
+void FxLane::endDrag() {
+	dragOut_.clear();
+	dragDevice_.reset();
+	dropGap_.reset();
+	dragging_ = false;
+	redraw();
+}
+
+bool FxLane::markElsewhere(visage::Point inLane) {
+	const std::vector<DeviceInstanceId> ids = heldBy(*dragDevice_);
+	return dragOut_.move(*this, bridge_, ids, positionInWindow() + inLane).has_value();
+}
+
+void FxLane::refreshPasteMark() {
+	// THE CLIPBOARD IS ASKED HERE, AT A FOCUS OR AN EDIT, AND NEVER IN A DRAW: it may be another process that answers.
+	clipHeld_ = ownFocus_ && deviceCount() == 0 && rack::pasteboardHolds();
+	redraw();
+}
+
+std::optional<size_t> FxLane::markedGap() const {
+	if (collapsed()) {
+		return std::nullopt;
+	}
+	// BY VALUE EACH TIME: copying the optional whole trips the compiler's uninitialised warning under the sanitizer.
+	if (foreignGap_.has_value()) {
+		return *foreignGap_;
+	}
+	if (dragging_ && dropGap_.has_value()) {
+		return *dropGap_;
+	}
+	return clipHeld_ && ownFocus_ && deviceCount() == 0 ? std::optional<size_t>(0) : std::nullopt;
+}
+
+std::optional<visage::Bounds> FxLane::dropMarkBounds() const {
+	const std::optional<size_t> gap = markedGap();
+	if (!gap.has_value()) {
+		return std::nullopt;
+	}
+	const visage::Bounds bar = gapBounds(*gap);
+	return bar.width() > 0.0f && bar.height() > 0.0f ? std::optional<visage::Bounds>(bar) : std::nullopt;
+}
+
+namespace {
+/// WHAT THE FX LANE TAKES, asked of the device: an audio device, or what the strip offers.
+bool laneTakes(const device::Descriptor& d) {
+	return maySitInLane(d) && (maySitInAudioChain(d) || (maySitInModRack(d) && belongsInModulationRack(d)));
+}
+} // namespace
+
+std::optional<DeviceDrop> FxLane::dropAt(visage::Point inWindow, std::span<const device::Descriptor* const> devices) {
+	if (collapsed()) {
+		return std::nullopt;
+	}
+	for (const device::Descriptor* d : devices) {
+		if (d != nullptr && !laneTakes(*d)) {
+			return std::nullopt;
+		}
+	}
+	const visage::Point p = inWindow - positionInWindow();
+	if (p.x < 0.0f || p.x >= width() || p.y < 0.0f || p.y >= height()) {
+		return std::nullopt;
+	}
+	const std::optional<size_t> gap = deviceCount() == 0 ? std::optional<size_t>(0) : dropGapAt(p);
+	if (!gap.has_value()) {
+		return std::nullopt;
+	}
+	return DeviceDrop { &bridge_, *gap };
+}
+
+void FxLane::showDrop(const std::optional<DeviceDrop>& drop) {
+	const std::optional<size_t> gap = drop.has_value() ? std::optional<size_t>(drop->position) : std::nullopt;
+	if (gap != foreignGap_) {
+		foreignGap_ = gap;
+		redraw();
+	}
 }
 
 bool FxLane::slotVerbForTest(size_t slot, FragmentVerb verb, const std::optional<visage::Bounds>& pressAt) {
@@ -773,7 +860,10 @@ visage::Bounds FxLane::gapBounds(size_t gap) const {
 	}
 	const float thickness = 2.0f;
 	float y = 0.0f;
-	if (gap < rows) {
+	if (rows == 0) {
+		y = emptySlotBounds().y() - kSlotGap * 0.5f - thickness * 0.5f;
+	}
+	else if (gap < rows) {
 		y = cardBounds(gap).y() - kSlotGap * 0.5f - thickness * 0.5f;
 	}
 	else {
@@ -808,29 +898,44 @@ void FxLane::cardDragForTest(size_t slot, FxCard::DragPhase phase, visage::Point
 		dragPoint_ = inLane;
 		break;
 	case FxCard::DragPhase::Cancel:
-		dragDevice_.reset();
-		dropGap_.reset();
-		dragging_ = false;
-		redraw();
+		endDrag();
 		break;
-	case FxCard::DragPhase::Move:
+	case FxCard::DragPhase::Move: {
 		if (!dragging_) {
 			return;
 		}
 		dragPoint_ = inLane;
-		dropGap_ = dropGapAt(inLane);
+		// ANOTHER SURFACE UNDER THE HAND TAKES THE BUMPER; the lane's own shows only while none does.
+		const bool elsewhere = dragSlot().has_value() && markElsewhere(inLane);
+		dropGap_ = elsewhere ? std::nullopt : dropGapAt(inLane);
 		redraw();
 		break;
+	}
 	case FxCard::DragPhase::End: {
 		// THE SLOT IS RESOLVED NOW, from the device the gesture began on: the chain may have been reordered or shortened
 		// under the hand, and a device that is gone moves nothing (nor does a neighbour that took its place).
 		const std::optional<size_t> from = dragSlot();
 		const std::optional<size_t> gap = dropGap_;
-		dragDevice_.reset();
-		dropGap_.reset();
-		dragging_ = false;
 		const DeviceInstanceId dragged = from.has_value() ? bridge_.fxDeviceAt(*from) : kNoInstance;
-		if (gap.has_value() && selection_->movesBlock(dragged)) {
+		// ASKED AGAIN AT THE RELEASE, so nothing remembered from an earlier beat is written to.
+		std::vector<DeviceInstanceId> ids;
+		std::optional<DeviceDrop> elsewhere;
+		if (dragged != kNoInstance) {
+			ids = heldBy(dragged);
+			elsewhere = dragOut_.move(*this, bridge_, ids, positionInWindow() + inLane);
+		}
+		endDrag();
+		if (elsewhere.has_value()) {
+			// INTO ANOTHER CHAIN, or (another view of this one) to that gap.
+			FragmentVerbs& verbs = selection_->verbs();
+			rack::FragmentSite& mine = bridge_;
+			const bool moved = elsewhere->site == &mine ? verbs.moveBlock(ids, elsewhere->position)
+			                                            : !verbs.moveInto(*elsewhere->site, ids, elsewhere->position).empty();
+			if (moved) {
+				afterVerb();
+			}
+		}
+		else if (gap.has_value() && selection_->movesBlock(dragged)) {
 			// **A SELECTED CARD CARRIES THE SELECTION** (backlog OA, D1): the block lands at the gap, in order, one
 			// undo step.
 			if (selection_->verbs().moveBlock(selection_->selection().inOrder(laneOrder()), *gap)) {
@@ -858,10 +963,7 @@ bool FxLane::tickDrag() {
 	}
 	if (!dragSlot().has_value()) {
 		// THE DEVICE UNDER THE HAND IS GONE (removed, or the chain was replaced): nothing is being dragged.
-		dragDevice_.reset();
-		dropGap_.reset();
-		dragging_ = false;
-		redraw();
+		endDrag();
 		return false;
 	}
 	const float w = static_cast<float>(width());
@@ -886,7 +988,7 @@ bool FxLane::tickDrag() {
 	}
 	// THE DROP TARGET FOLLOWS THE HAND: the cards moved under a still pointer, so the gap under it is a
 	// different one now. `setScroll` laid the cards out again; the gap is read off the new layout.
-	dropGap_ = dropGapAt(dragPoint_);
+	dropGap_ = markElsewhere(dragPoint_) ? std::nullopt : dropGapAt(dragPoint_);
 	redraw();
 	return true;
 }
@@ -896,7 +998,7 @@ std::vector<const device::Descriptor*> FxLane::addableForTest() const {
 	for (const device::Descriptor& d : kDevices) {
 		// AN AUDIO DEVICE, OR WHAT THE STRIP OFFERS — `ModPanel::addableForTest`'s own pair of questions, so the two
 		// menus cannot disagree about which modulators a hand is offered.
-		if (!device::unlistedInAddMenus(d) && maySitInLane(d) && (maySitInAudioChain(d) || (maySitInModRack(d) && belongsInModulationRack(d)))) {
+		if (!device::unlistedInAddMenus(d) && laneTakes(d)) {
 			out.push_back(&d);
 		}
 	}
@@ -1497,14 +1599,12 @@ void FxLane::draw(visage::Canvas& canvas) {
 		canvas.roundedRectangle(width() - 4.0f, thumbY, 2.0f, thumbHeight, 1.0f);
 	}
 
-	// THE BUMPER, if a card is being dragged — drawn before the (+) so it sits under nothing, and
-	// drawn by the LANE because a gap belongs to the list rather than to either card beside it.
-	if (dragging_ && dropGap_.has_value()) {
-		const visage::Bounds bumper = gapBounds(*dropGap_);
-		if (bumper.height() > 0.0f) {
-			canvas.setColor(kValue);
-			canvas.roundedRectangle(bumper.x(), bumper.y(), bumper.width(), bumper.height(), 1.0f);
-		}
+	// THE BUMPER, while a card is held over a gap (or an empty lane stands as the paste destination) — drawn before
+	// the (+) so it sits under nothing, and drawn by the LANE because a gap belongs to the list rather than to either
+	// card beside it.
+	if (const std::optional<visage::Bounds> bumper = dropMarkBounds()) {
+		canvas.setColor(kValue);
+		canvas.roundedRectangle(bumper->x(), bumper->y(), bumper->width(), bumper->height(), 1.0f);
 	}
 
 	// THE (+), DRAWN IN BOTH CASES — a chain with devices and a chain with none. An empty lane is

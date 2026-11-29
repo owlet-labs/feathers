@@ -75,6 +75,13 @@ public:
 	[[nodiscard]] ChainColumn* columnForTest() noexcept { return column_.get(); }
 	/// A key meant for the viewed chain (Ctrl+C / X / V ...): handed to its column, whose selection acts on the chain. False when there is none.
 	bool processKeyForChain(const visage::KeyEvent& e) { return column_ != nullptr && column_->processKeyPress(e); }
+	/// Whether the host holds the keyboard for the viewed chain (it hands the keys down above): an empty chain then marks
+	/// where a paste would land (`ChainColumn::setPasteFocus`). Remembered for the next column. Returns whether the mark
+	/// came or went.
+	bool setPasteFocus(bool hostHasKeys) {
+		hostHasKeys_ = hostHasKeys;
+		return column_ != nullptr && column_->setPasteFocus(hostHasKeys);
+	}
 	/// The padding between the cards (and none around them: a member card is as wide as the rack card's content).
 	static constexpr float kGap = 6.0f;
 
@@ -95,6 +102,7 @@ private:
 	rack::RackBridge* bridge_ = nullptr;
 	uint16_t chainId_ = 0xFFFF;
 	bool open_ = false;
+	bool hostHasKeys_ = false;
 	bool shown_ = true;
 	bool horizontal_ = false;
 	std::unique_ptr<ChainColumn> column_;

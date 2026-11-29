@@ -900,6 +900,8 @@ ParallelRackCard::ParallelRackCard(backplane::DeviceHost& host, WidgetRegistry& 
 		// A NAME BEING TYPED OWNS THE KEYBOARD: a chord the field leaves to the host (Ctrl+V, X, C) must not paste, cut or copy on the chain.
 		return !(chainRename_ != nullptr && chainRename_->renaming()) && !folded() && model_->view() != RackViewKind::Strips && front_->processKeyForChain(e);
 	};
+	// AND AN EMPTY CHAIN IN FRONT SAYS IT IS WHERE A PASTE WOULD GO while the card holds those keys.
+	onFocusChange() += [this](bool, bool) { (void)markPasteTarget(); };
 	onMouseDown() = [this](const visage::MouseEvent& e) {
 		noteCardPress(e);
 		if (slotMenuAt(e.position)) {
@@ -1496,6 +1498,7 @@ bool ParallelRackCard::followView() {
 	front_->setHorizontal(horizontalLane());
 	front_->setNest(DeviceNest::under(nest(), device_));
 	moved = front_->follow(viewed, padsView() ? model_->padsFront() == 2 : model_->expanded(viewed), !padsView() || model_->padsFront() > 0) || moved;
+	moved = markPasteTarget() || moved;
 	moved = front_->updateCards() > 0 || moved;
 	tabs_->refresh();
 	if (model_->view() == RackViewKind::List) {
@@ -1511,6 +1514,10 @@ bool ParallelRackCard::followView() {
 		moved = pulse_.poll(*model_) > 0 || moved;
 	}
 	return moved;
+}
+
+bool ParallelRackCard::markPasteTarget() {
+	return front_->setPasteFocus(hasKeyboardFocus() && !folded() && model_->view() != RackViewKind::Strips);
 }
 
 bool ParallelRackCard::updateContent() {

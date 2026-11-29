@@ -72,6 +72,7 @@ bool RackFrontColumn::follow(size_t viewed, bool open, bool shown) {
 			column_->setPadding(0.0f, 0.0f, kGap);
 			column_->setHorizontal(horizontal_);
 			addChild(column_.get());
+			(void)column_->setPasteFocus(hostHasKeys_);
 		}
 		changed = true;
 	}

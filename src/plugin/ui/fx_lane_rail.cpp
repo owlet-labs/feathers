@@ -80,6 +80,15 @@ FxLaneRail::FxLaneRail(const Spec& spec, WidgetRegistry& registry, Notifier* not
 			onPhantomAdd_(); // a phantom's (+): its chain made, and its add menu opened by the holder
 		}
 	};
+	// **A PRESS ON THE RAIL'S OWN FACE (its heading, its strip) CHOOSES ITS CHAIN FOR A PASTE.** The rail takes the
+	// keyboard there and hands Ctrl/Cmd+V down to its column. That chord alone: the others act on a selection the press
+	// did not make.
+	setAcceptsKeystrokes(true);
+	onKeyPress() = [this](const visage::KeyEvent& e) {
+		return column_ != nullptr && !collapsed() && e.isMainModifier() && e.keyCode() == visage::KeyCode::V
+		       && column_->processKeyPress(e);
+	};
+	onFocusChange() += [this](bool, bool) { (void)markPasteTarget(); };
 }
 
 bool FxLaneRail::pressHeading(const visage::MouseEvent& e) {
@@ -116,13 +125,6 @@ rack::RackBridge* FxLaneRail::bridgeIn(void* surface) const {
 	// to get wrong, and so a mutation of it lands on exactly one case.
 	rack::InnerChain* chain = spec_.chainOf != nullptr ? spec_.chainOf(surface) : nullptr;
 	return chain != nullptr ? chain->bridge() : nullptr;
-}
-
-void FxLaneRail::setOnDropOutside(std::function<bool(std::span<const DeviceInstanceId>, visage::Point)> f) {
-	onDropOutside_ = std::move(f);
-	if (column_ != nullptr) {
-		column_->setOnDropOutside(onDropOutside_);
-	}
 }
 
 void FxLaneRail::bindHistory() {
@@ -171,7 +173,6 @@ bool FxLaneRail::follow(void* surface) {
 	// again by a different road and only after a patch load.
 	column_->setPresentedOn(presenter_);
 	column_->setNest(nest_);
-	column_->setOnDropOutside(onDropOutside_);
 	// **AND WHAT THIS CHAIN'S CORE SOURCES ARE CALLED, WHICH ONLY THE HOLDER'S SURFACE KNOWS** (backlog
 	// HF). SKLITTER's are its own seven, published inward by `publishCoreSource(n, performOutput(n))`,
 	// so the route menu reads "Perf X" where it would otherwise read "Source 1". Set on every rebuild
@@ -184,6 +185,7 @@ bool FxLaneRail::follow(void* surface) {
 	// child, but it only runs on a TOGGLE — a column built while the rail is already closed would never
 	// have been told, and would draw across the 34px strip.
 	column_->setVisible(!collapsed());
+	(void)markPasteTarget();
 	resized();
 	return true;
 }

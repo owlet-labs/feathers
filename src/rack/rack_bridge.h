@@ -299,7 +299,7 @@ public:
 		};
 		// AN EDIT IN THAT CHAIN MARKS THIS RACK'S PATCH — the chain's body is saved in it (backlog JV).
 		gate.dirtyHost = const_cast<RackBridge*>(this); // a bridge is never const-defined
-		gate.markDirty = [](void* host) { static_cast<RackBridge*>(host)->markStateDirty(); };
+		gate.markDirty = &RackBridge::markDirtyFromInside;
 		// AND ITS OWN CONTROLS' MIRROR (backlog NO: a Rack's chain level, mute and solo), written as any field is.
 		gate.setOwnField = [](void* host, DeviceInstanceId self, size_t control, float value) {
 			auto* bridge = static_cast<RackBridge*>(host);
@@ -311,6 +311,9 @@ public:
 		gate.perVoiceUnavailable = perVoiceUnavailable_;
 		return gate;
 	}
+	/// A CHAIN HELD HERE WAS EDITED (`outerGateFor`'s `markDirty`). Named, so a gate carrying it is known to have a
+	/// `RackBridge` as its holder (`fragmentWithin`).
+	static void markDirtyFromInside(void* host) { static_cast<RackBridge*>(host)->markStateDirty(); }
 	/// What a leaf device asked of the host since last taken — see `Converger::takeLeafRequests`. Thread-safe.
 	[[nodiscard]] Converger::LeafRequests takeLeafRequests() noexcept { return converger_.takeLeafRequests(); }
 	/// THE OUTER HOST'S TIMER AND FD ROADS, for the leaf devices that register through `LeafServices` (see `Converger::setOuterTimerHooks`).
@@ -601,6 +604,20 @@ public:
 	std::weak_ptr<const void> fragmentLife() const override { return life_; }
 	backplane::DeviceHost* fragmentHost() override { return this; }
 	bool fragmentHostsVoices() const override { return engine_.voiceCount() > 0; }
+	const void* fragmentHolderKey() const override { return this; }
+	bool fragmentWithin(const void* holder, DeviceInstanceId device) const override {
+		// UP THROUGH THE GATES: each names the bridge holding this chain and the device there. Past a bridge that is not a
+		// rack's (the plugin's own) there is nothing further out.
+		const RackBridge* at = this;
+		for (size_t hop = 0; at != nullptr && at->record_.outerHolder() != kNoInstance && hop < kHolderWalk; ++hop) {
+			if (at->outerDirtyHost_ == holder && at->record_.outerHolder() == device) {
+				return true;
+			}
+			at = at->outerMarkDirty_ == &RackBridge::markDirtyFromInside ? static_cast<const RackBridge*>(at->outerDirtyHost_)
+			                                                             : nullptr;
+		}
+		return false;
+	}
 
 	/// **THE MESSAGE THREAD'S SERVICE** — destroys what the drain parked, and builds again any device the
 	/// engine could not take. Called by the editor's tick and after every edit. Never from the audio thread.
@@ -1165,6 +1182,8 @@ private:
 	std::atomic<bool> stateDirty_ { false };
 	/// Inside `loadPatch`, whose own verbs must not read as edits (`markStateDirty`).
 	bool loading_ = false;
+	/// How far `fragmentWithin` walks out: past any depth a chain may have.
+	static constexpr size_t kHolderWalk = 64;
 	/// The host outside this rack, when it is a chain in one — `device::OuterGate::markDirty`.
 	void* outerDirtyHost_ = nullptr;
 	void (*outerMarkDirty_)(void*) = nullptr;

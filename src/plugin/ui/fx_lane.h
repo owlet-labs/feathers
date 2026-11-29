@@ -30,6 +30,7 @@
 #include "plugin/ui/fx_card.h"
 #include "plugin/ui/lane_selection.h"
 #include "plugin/ui/device_rename.h"
+#include "plugin/ui/device_drop.h"
 // THE CHIP AT THE FOOT OF A CARD WHOSE DEVICE PUBLISHES — this lane owns them now; see `outputArms_`.
 #include "plugin/ui/source_arm.h"
 #include "plugin/ui/ui_state.h"
@@ -66,8 +67,10 @@
 
 namespace feathers::ui {
 
-class FxLane : public Rail {
+class FxLane : public Rail, public DeviceDropTarget {
 public:
+	~FxLane() override { closeDrops(); }
+
 	/// FREE THE CARDS A REBUILD RETIRED — call this only from a point that is provably NOT inside an
 	/// event dispatch or a draw.
 	///
@@ -260,8 +263,18 @@ public:
 	std::optional<size_t> dropGapAt(visage::Point position) const;
 
 	/// Where the bumper is drawn for a gap — a band in the space between two cards, above the first,
-	/// or below the last. Public so a case can ask the geometry rather than photograph it.
+	/// or below the last; an empty lane's one gap is above its empty slot. Public so a case can ask the geometry rather
+	/// than photograph it.
 	visage::Bounds gapBounds(size_t gap) const;
+
+	/// **A CARD FROM ANOTHER SURFACE** (`device_drop.h`): where it would land in this lane, and the bumper that says so.
+	[[nodiscard]] std::optional<DeviceDrop> dropAt(visage::Point inWindow,
+	                                               std::span<const device::Descriptor* const> devices) override;
+	void showDrop(const std::optional<DeviceDrop>& drop) override;
+	/// THE GAP THE BUMPER MARKS NOW — another surface's card, this lane's own drag, or, for an empty lane holding the
+	/// keyboard with something to paste, where the paste would land — and where it is drawn. None: no bumper.
+	[[nodiscard]] std::optional<size_t> markedGap() const;
+	[[nodiscard]] std::optional<visage::Bounds> dropMarkBounds() const;
 
 	/// Drive the whole gesture as a card would, for the cases: the card reports in ITS coordinates and
 	/// the lane converts, so a case that made up lane coordinates would be testing its own arithmetic.
@@ -477,6 +490,20 @@ private:
 	void applySelection();
 	/// After a verb: the cards follow the chain, the selection is pruned.
 	void afterVerb();
+	/// The devices a drag of `device`'s card carries: the selection when the card is in one, else the card alone.
+	[[nodiscard]] std::vector<DeviceInstanceId> heldBy(DeviceInstanceId device) const;
+	/// Ends the drag in hand, taking down whatever it marked.
+	void endDrag();
+	/// Marks what is under the hand for the held card, and says whether another surface takes it.
+	bool markElsewhere(visage::Point inLane);
+	/// Ask the clipboard again (a focus arriving, an edit under it) and repaint the bumper.
+	void refreshPasteMark();
+	/// The mark on the one other surface under a held card.
+	DeviceDragOut dragOut_;
+	/// The gap another surface's card is held over.
+	std::optional<size_t> foreignGap_;
+	bool ownFocus_ = false;
+	bool clipHeld_ = false;
 
 	/// Append one device by tag, announce it, and LAY THE LANE OUT. The one place the (+) and the menu
 	/// meet the bridge, so there is a single road to test and a single place a refusal is worded.

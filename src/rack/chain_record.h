@@ -245,6 +245,8 @@ public:
 	/// can be said; nothing changes when nothing went.
 	device::RouteDrop pruneOuterRoutes();
 	[[nodiscard]] bool hasOuterGate() const noexcept { return outer_.upstream != nullptr; }
+	/// THE DEVICE, IN THE CHAIN OUTSIDE, THAT HOLDS THIS ONE (the gate's `self`), or `kNoInstance` with no gate.
+	[[nodiscard]] DeviceInstanceId outerHolder() const noexcept { return outer_.self; }
 	/// **WHETHER THE CONTAINER THIS CHAIN SITS IN, AND EVERY ONE ABOVE IT, IS SWITCHED ON** — read from each holder's own enable field in
 	/// the record that holds it (the gate names that record and the holder). True with no gate: a top-level chain has no container.
 	[[nodiscard]] bool containersEnabled() const noexcept {

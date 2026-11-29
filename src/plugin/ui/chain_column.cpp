@@ -95,7 +95,12 @@ ChainColumn::ChainColumn(rack::RackBridge& bridge, WidgetRegistry& registry, Mod
 	};
 	selection_ = std::make_unique<LaneSelection>(bridge_, history_, notifier_, std::move(selectionHooks));
 	selectionOverlay_ = std::make_unique<SelectionOverlay>(*selection_);
+	selectionOverlay_->setBumper([this] { return dropMarkBounds(); });
 	selection_->setPromptHost(this);
+	onFocusChange() += [this](bool focused, bool) {
+		ownFocus_ = focused;
+		refreshPasteMark();
+	};
 
 	rename_ = std::make_unique<DeviceRename>(*this, notifier_);
 	rename_->setHistory(&history_);
@@ -176,6 +181,8 @@ ChainColumn::ChainColumn(rack::RackBridge& bridge, WidgetRegistry& registry, Mod
 }
 
 ChainColumn::~ChainColumn() {
+	closeDrops();
+	retiredCards_.clear(); // while everything a card reaches still stands
 	if (presenterBlock_ != nullptr) {
 		rack::RackBridge::releaseExpandedViewQuery(*presenterBlock_); // the last presenting column's going clears the answer; never touches a dead bridge
 		presenterBlock_.reset();
@@ -394,10 +401,16 @@ void ChainColumn::syncCards() {
 			(void)surfaces_->dismissPanelFor(siteKeyOf(it->device), nest_);
 		}
 		if (it->card != nullptr) {
-			// FORGET IT BEFORE DESTROYING IT — see the destructor.
+			// FORGET IT NOW, FREE IT ON THE TICK (see `retiredCards_` and the destructor).
 			closeTransientsUnder(*it->card);
 			forgetFrameTree(it->card.get(), nullptr, nullptr, &mod_.watchers());
 			removeChild(it->card.get());
+			it->card->retired();
+			retiredCards_.push_back(std::move(it->card));
+		}
+		// A CARD RETIRED FROM UNDER THE HAND ENDS ITS DRAG: it will hear no release.
+		if (dragDevice_ == it->device) {
+			endDrag();
 		}
 		if (it->device == focused_) {
 			focused_ = kNoInstance;
@@ -465,6 +478,9 @@ void ChainColumn::syncCards() {
 		}
 		resized();
 		redraw();
+		if (ownFocus_ || hostFocus_) {
+			refreshPasteMark(); // the chain under the keyboard may have emptied or filled
+		}
 		return;
 	}
 	// **A REORDER BUILDS NOTHING, SO NOTHING ABOVE NOTICES ONE** — and a reorder this column did not
@@ -798,6 +814,8 @@ void ChainColumn::expandSite(DeviceInstanceId device) {
 
 
 size_t ChainColumn::updateCards() {
+	// THE TICK, and so inside no card's handler.
+	retiredCards_.clear();
 	size_t told = 0;
 	for (const CardEntry& entry : cards_) {
 		// VISIBLE ONLY, which is free and already load-bearing: `Frame::redraw()` refuses an invisible
@@ -1102,8 +1120,7 @@ bool ChainColumn::removeDevice(DeviceInstanceId device) {
 		return false;
 	}
 	if (dragDevice_ == device) {
-		dragDevice_.reset();
-		dropGap_.reset();
+		endDrag();
 	}
 	bridge_.removeDevice(device);
 	// **REAPED ON THE MESSAGE THREAD, WHICH IS WHERE WE ARE.** `removeDevice` parks the instance for the
@@ -1133,6 +1150,97 @@ bool ChainColumn::moveDeviceTo(DeviceInstanceId device, size_t to) {
 	return true;
 }
 
+std::optional<DeviceDrop> ChainColumn::dropAt(visage::Point inWindow, std::span<const device::Descriptor* const> devices) {
+	// ONLY WHAT THIS CHAIN TAKES: a bumper over a chain that would refuse the card is a promise it cannot keep.
+	for (const device::Descriptor* d : devices) {
+		if (d != nullptr && (bridge_.descriptorFor(d->traits.tag) == nullptr || (admit_ != nullptr && !admit_(*d)))) {
+			return std::nullopt;
+		}
+	}
+	const std::optional<size_t> position = dropPositionAtWindow(inWindow);
+	if (!position.has_value()) {
+		return std::nullopt;
+	}
+	return DeviceDrop { &bridge_, *position };
+}
+
+void ChainColumn::showDrop(const std::optional<DeviceDrop>& drop) {
+	const std::optional<size_t> gap = drop.has_value() ? std::optional<size_t>(drop->position) : std::nullopt;
+	if (gap != foreignGap_) {
+		foreignGap_ = gap;
+		redrawMark();
+	}
+}
+
+bool ChainColumn::pasteMarked() const {
+	return clipHeld_ && (ownFocus_ || hostFocus_) && deviceCount() == 0;
+}
+
+void ChainColumn::refreshPasteMark() {
+	// THE CLIPBOARD IS ASKED HERE, AT A FOCUS OR AN EDIT, AND NEVER IN A DRAW: it may be another process that answers.
+	clipHeld_ = (ownFocus_ || hostFocus_) && deviceCount() == 0 && rack::pasteboardHolds();
+	redrawMark();
+}
+
+bool ChainColumn::setPasteFocus(bool hostHasKeys) {
+	if (hostHasKeys == hostFocus_) {
+		return false;
+	}
+	const bool was = pasteMarked();
+	hostFocus_ = hostHasKeys;
+	refreshPasteMark();
+	return was != pasteMarked();
+}
+
+std::optional<size_t> ChainColumn::markedGap() const {
+	// BY VALUE EACH TIME: copying the optional whole trips the compiler's uninitialised warning under the sanitizer.
+	if (foreignGap_.has_value()) {
+		return *foreignGap_;
+	}
+	if (dragDevice_.has_value() && dropGap_.has_value()) {
+		return *dropGap_;
+	}
+	return pasteMarked() ? std::optional<size_t>(0) : std::nullopt;
+}
+
+std::optional<visage::Bounds> ChainColumn::dropMarkBounds() const {
+	const std::optional<size_t> gap = markedGap();
+	if (!gap.has_value()) {
+		return std::nullopt;
+	}
+	const visage::Bounds bar = gapBounds(*gap);
+	return bar.width() > 0.0f && bar.height() > 0.0f ? std::optional<visage::Bounds>(bar) : std::nullopt;
+}
+
+void ChainColumn::redrawMark() {
+	redraw();
+	if (selectionOverlay_ != nullptr) {
+		selectionOverlay_->redraw();
+	}
+}
+
+std::vector<DeviceInstanceId> ChainColumn::heldBy(DeviceInstanceId device) const {
+	return selection_->movesBlock(device) ? selection_->selection().inOrder(chainOrder())
+	                                      : std::vector<DeviceInstanceId> { device };
+}
+
+void ChainColumn::endDrag() {
+	dragOut_.clear();
+	dragDevice_.reset();
+	dropGap_.reset();
+	redrawMark();
+}
+
+void ChainColumn::dropElsewhere(std::span<const DeviceInstanceId> ids, const DeviceDrop& drop) {
+	FragmentVerbs& verbs = selection_->verbs();
+	rack::FragmentSite& mine = bridge_;
+	const bool moved = drop.site == &mine ? verbs.moveBlock(ids, drop.position)
+	                                      : !verbs.moveInto(*drop.site, ids, drop.position).empty();
+	if (moved) {
+		afterVerb();
+	}
+}
+
 std::optional<size_t> ChainColumn::dropGapAt(visage::Point position) const {
 	const size_t devices = shownCount();
 	if (devices == 0) {
@@ -1158,14 +1266,24 @@ std::optional<size_t> ChainColumn::dropGapAt(visage::Point position) const {
 
 visage::Bounds ChainColumn::gapBounds(size_t gap) const {
 	const size_t devices = shownCount();
-	if (devices == 0 || gap > devices) {
+	if (gap > devices) {
 		return {};
 	}
 	constexpr float thickness = 2.0f;
 	// CENTRED IN THE SPACE BETWEEN TWO CARDS rather than butted against one, which would read as
-	// belonging to that card.
-	const float at = gap < devices ? flowStart(cardBounds(gap)) - slotGap_ * 0.5f - thickness * 0.5f
-	                               : flowEnd(cardBounds(devices - 1)) + slotGap_ * 0.5f - thickness * 0.5f;
+	// belonging to that card. AN EMPTY CHAIN'S ONE GAP stands before its (+), where the first card will.
+	float at = devices == 0 ? padY_ - slotGap_ * 0.5f - thickness * 0.5f
+	           : gap < devices ? flowStart(cardBounds(gap)) - slotGap_ * 0.5f - thickness * 0.5f
+	                           : flowEnd(cardBounds(devices - 1)) + slotGap_ * 0.5f - thickness * 0.5f;
+	// A COLUMN WITH NO PADDING (a card's front) has no room before its first card or after its last: the bar stands on
+	// the edge. A gap scrolled further off than that stays off.
+	const float extent = flowSize();
+	if (at < 0.0f && at > -(slotGap_ + thickness)) {
+		at = 0.0f;
+	}
+	else if (at > extent - thickness && at < extent + slotGap_) {
+		at = std::max(0.0f, extent - thickness);
+	}
 	return placed(at, thickness, padX_, std::max(0.0f, crossSize() - 2.0f * padX_));
 }
 
@@ -1188,8 +1306,7 @@ visage::Bounds ChainColumn::cardBoundsForTest(DeviceInstanceId device) const {
 void ChainColumn::cardDragForTest(DeviceInstanceId device, FxCard::DragPhase phase, visage::Point inCard) {
 	const size_t at = bridge_.positionOf(device);
 	if (at == rack::RackBridge::kNoSlot) {
-		dragDevice_.reset();
-		dropGap_.reset();
+		endDrag();
 		return;
 	}
 	const visage::Bounds box = cardBounds(at);
@@ -1197,44 +1314,44 @@ void ChainColumn::cardDragForTest(DeviceInstanceId device, FxCard::DragPhase pha
 
 	switch (phase) {
 	case FxCard::DragPhase::Cancel:
-		dragDevice_.reset();
-		dropGap_.reset();
-		redraw();
+		endDrag();
 		break;
 	case FxCard::DragPhase::Begin:
 		dragDevice_ = device;
 		dragPoint_ = inColumn;
 		break;
-	case FxCard::DragPhase::Move:
+	case FxCard::DragPhase::Move: {
 		if (dragDevice_ != device) {
 			return;
 		}
 		dragPoint_ = inColumn;
-		dropGap_ = dropGapAt(inColumn);
-		redraw();
+		// ANOTHER SURFACE UNDER THE HAND TAKES THE BUMPER; this column's own shows only while none does.
+		const std::vector<DeviceInstanceId> ids = heldBy(device);
+		const bool elsewhere = dragOut_.move(*this, bridge_, ids, positionInWindow() + inColumn).has_value();
+		dropGap_ = elsewhere ? std::nullopt : dropGapAt(inColumn);
+		redrawMark();
 		break;
+	}
 	case FxCard::DragPhase::End: {
-		const std::optional<DeviceInstanceId> from = dragDevice_;
+		if (dragDevice_ != device) {
+			endDrag();
+			return;
+		}
+		const std::vector<DeviceInstanceId> ids = heldBy(device);
+		// ASKED AGAIN AT THE RELEASE, so nothing remembered from an earlier beat is written to.
+		const std::optional<DeviceDrop> elsewhere = dragOut_.move(*this, bridge_, ids, positionInWindow() + inColumn);
 		const std::optional<size_t> gap = dropGap_;
-		dragDevice_.reset();
-		dropGap_.reset();
-		if (from == device && gap.has_value() && selection_->movesBlock(device)) {
+		endDrag();
+		if (elsewhere.has_value()) {
+			dropElsewhere(ids, *elsewhere);
+		}
+		else if (gap.has_value() && selection_->movesBlock(device)) {
 			// **A SELECTED CARD CARRIES THE SELECTION** (backlog OA, D1): the block lands at the gap, in order.
-			if (selection_->verbs().moveBlock(selection_->selection().inOrder(chainOrder()), *gap)) {
+			if (selection_->verbs().moveBlock(ids, *gap)) {
 				afterVerb();
 			}
 		}
-		else if (from == device && !gap.has_value() && onDropOutside_) {
-			// OUTSIDE THE COLUMN: the owner may take it into another chain (backlog NQ). The selection travels when the card
-			// carries it, as within the column.
-			const std::vector<DeviceInstanceId> ids = selection_->movesBlock(device)
-			                                              ? selection_->selection().inOrder(chainOrder())
-			                                              : std::vector<DeviceInstanceId> { device };
-			if (onDropOutside_(ids, positionInWindow() + inColumn)) {
-				afterVerb();
-			}
-		}
-		else if (from == device && gap.has_value()) {
+		else if (gap.has_value()) {
 			// THE TWO GAPS EITHER SIDE OF THE DRAGGED CARD ANSWER NOTHING — a drop where the card already
 			// is moves nothing and spends no undo step. `rowForGap` is shared with the other lanes
 			// rather than restated.
@@ -1255,7 +1372,7 @@ bool ChainColumn::tickDrag() {
 	const float w = static_cast<float>(width());
 	const float h = static_cast<float>(height());
 	if (dragPoint_.x < 0.0f || dragPoint_.x >= w || dragPoint_.y < 0.0f || dragPoint_.y >= h) {
-		return false; // outside the column is the cancel, not a scroll
+		return false; // outside the column is no scroll
 	}
 	float to = scroll_;
 	const float flowAt = along(dragPoint_);
@@ -1274,10 +1391,14 @@ bool ChainColumn::tickDrag() {
 		return false; // already at that end
 	}
 	// THE DROP TARGET FOLLOWS THE HAND: the cards moved under a still pointer.
-	dropGap_ = dropGapAt(dragPoint_);
-	redraw();
+	const std::vector<DeviceInstanceId> ids = heldBy(*dragDevice_);
+	const bool elsewhere = dragOut_.move(*this, bridge_, ids, positionInWindow() + dragPoint_).has_value();
+	dropGap_ = elsewhere ? std::nullopt : dropGapAt(dragPoint_);
+	redrawMark();
 	return true;
 }
+
+
 
 void ChainColumn::focusDevice(DeviceInstanceId device) {
 	// THE FOCUS IS A SELECTION OF ONE (backlog OA, D1): the flag every card draws is the selection's.
@@ -1317,6 +1438,7 @@ void ChainColumn::afterVerb() {
 	syncCards();
 	selection_->prune();
 	applySelection();
+	refreshPasteMark(); // a cut under the keyboard may have emptied the chain
 	redraw();
 }
 
@@ -1588,16 +1710,6 @@ void ChainColumn::draw(visage::Canvas& canvas) {
 		}
 		else {
 			canvas.roundedRectangle(width() - 4.0f, thumbAt, 2.0f, thumbLength, 1.0f);
-		}
-	}
-
-	// THE BUMPER, while a card is being dragged — drawn by the COLUMN, because a gap belongs to the list
-	// rather than to either card beside it, and it sits in the space between cards so no card covers it.
-	if (dragDevice_.has_value() && dropGap_.has_value()) {
-		const visage::Bounds bumper = gapBounds(*dropGap_);
-		if (bumper.height() > 0.0f) {
-			canvas.setColor(kValue);
-			canvas.roundedRectangle(bumper.x(), bumper.y(), bumper.width(), bumper.height(), 1.0f);
 		}
 	}
 

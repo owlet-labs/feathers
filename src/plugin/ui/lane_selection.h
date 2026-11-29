@@ -154,6 +154,9 @@ public:
 		setIgnoresMouseEvents(true, false);
 	}
 	void draw(visage::Canvas& canvas) override;
+	/// **A DESTINATION BUMPER THE SURFACE WANTS ABOVE ITS CARDS** (a chain with no room at its end for one beneath them),
+	/// asked at every draw. Unset, or answering none: nothing.
+	void setBumper(std::function<std::optional<visage::Bounds>()> bumper) { bumper_ = std::move(bumper); }
 	/// WHERE THE PILL STARTS — the lane's own left edge, so it is not drawn over a column beside the cards.
 	void setPillLeft(float x) {
 		pillLeft_ = x;
@@ -169,6 +172,7 @@ public:
 private:
 	const LaneSelection& selection_;
 	const LaneSelection* second_ = nullptr;
+	std::function<std::optional<visage::Bounds>()> bumper_;
 	float pillLeft_ = 6.0f;
 };
 

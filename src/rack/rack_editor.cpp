@@ -477,7 +477,13 @@ RackEditor::RackEditor(RackBridge& engine, ui::ModState& mod, ui::EditHistory& h
 	// THE LASSO STARTS ON THE BARE LANE: a press that reaches this frame itself hit no card, no column and no
 	// canvas (each is a child that takes its own presses). A click with no drag clears the selection.
 	// A SITE'S POST IS LASSOED BY THE SAME GESTURE (backlog OA), and the lasso keeps to the chain it touched first.
+	onFocusChange() += [this](bool focused, bool) {
+		keyFocus_ = focused;
+		refreshPasteMark();
+	};
 	onMouseDown() = [this](const visage::MouseEvent& e) {
+		pressedPost_ = tail_.outer != nullptr && tail_.post != nullptr && e.position.x >= partitionX_[1];
+		refreshPasteMark();
 		lassoChain_ = LassoChain::None;
 		selection_->lassoBegin(e.position, e.isShiftDown());
 		if (postSelection_ != nullptr) {
@@ -579,6 +585,8 @@ RackEditor::RackEditor(RackBridge& engine, ui::ModState& mod, ui::EditHistory& h
 }
 
 RackEditor::~RackEditor() {
+	closeDrops();
+	retiredCards_.clear(); // while everything a card reaches still stands
 	// THE PRESENTER COUNTS THIS EDITOR HELD on its own bridge and on its site's POST bridge (either may already be gone: the blocks never touch them).
 	if (engineQuery_ != nullptr) {
 		RackBridge::releaseExpandedViewQuery(*engineQuery_);
@@ -1039,6 +1047,8 @@ std::vector<ui::FxCard*> RackEditor::cardsForTest() const {
 }
 
 size_t RackEditor::updateCards() {
+	// THE TICK, and so inside no card's handler.
+	retiredCards_.clear();
 	ui::releaseRetiredPluginWindows(); // on the beat, outside any window's own dispatch
 	// THE INLINE CARDS FIRST. Each answers whether it asked for a frame; the count is produced BY the
 	// work rather than standing beside it, which is what makes it unfakeable — see `FxCard::update`.
@@ -1150,7 +1160,7 @@ ui::LaneSelection& RackEditor::selectionOf(DeviceInstanceId device) {
 }
 
 ui::LaneSelection& RackEditor::keySelection() {
-	return postSelection_ != nullptr && !postSelection_->selection().empty() ? *postSelection_ : *selection_;
+	return keysOnPost() ? *postSelection_ : *selection_;
 }
 
 void RackEditor::exclusiveSelection(ui::LaneSelection& changed) {
@@ -1158,6 +1168,7 @@ void RackEditor::exclusiveSelection(ui::LaneSelection& changed) {
 	if (lassoing_ || postSelection_ == nullptr || changed.selection().empty()) {
 		return;
 	}
+	pressedPost_ = &changed == postSelection_.get();
 	ui::LaneSelection& other = &changed == selection_.get() ? *postSelection_ : *selection_;
 	if (!other.selection().empty()) {
 		other.clear(); // its `changed` sees an empty selection, so it clears nothing back
@@ -1203,6 +1214,7 @@ void RackEditor::afterVerb(const std::vector<DeviceInstanceId>& before) {
 	}
 	applySelection();
 	resized();
+	refreshPasteMark(); // a cut under the keyboard may have emptied the chain
 }
 
 ui::MacroMenuHooks RackEditor::macroMenuHooks(size_t index) {
@@ -1287,7 +1299,7 @@ void RackEditor::redrawMacroKnob(size_t index) {
 	}
 }
 
-visage::Bounds RackEditor::gapBounds(size_t gap) const {
+visage::Bounds RackEditor::gapBounds(size_t gap, bool post) const {
 	// **THE LIVE CARDS, IN ORDER** — the same list `dropTargetAt` measures spans over, so a gap index
 	// means the same thing to both. Counting over `cards_` including the empty slots would make the
 	// two disagree the moment a rack has a hole in it.
@@ -1295,15 +1307,16 @@ visage::Bounds RackEditor::gapBounds(size_t gap) const {
 	// between cards as DRAWN — so walking the store would put the bar between the wrong two the moment
 	// a rack has been reordered, which is precisely when somebody is looking at it.
 	// **IN THE CHAIN THE GAP COUNTS IN** (backlog NZ): a site's POST, or this editor's own.
-	const std::vector<const ui::FxCard*> live = liveCards(dropIntoPost_);
+	const std::vector<const ui::FxCard*> live = liveCards(post);
 	constexpr float thickness = 2.0f;
 	const float laneTop = canvasExtent() + kPad;
 	const float laneHeight =
 	    std::max(0.0f, static_cast<float>(height()) - laneTop - kPad);
-	// AN EMPTY SEGMENT OF A SITE IS STILL A PLACE TO DROP: the bar stands where its first card would.
-	if (live.empty() && tail_.outer != nullptr && gap == 0) {
-		const float x = dropIntoPost_ ? partitionX_[1] + kPartitionGap * 0.5f : kPad - scroll_;
-		return { x - thickness * 0.5f, laneTop, thickness, laneHeight };
+	// AN EMPTY CHAIN (or segment of a site) IS STILL A PLACE TO DROP AND TO PASTE: the bar stands just before where its
+	// first card, and so its (+), begins.
+	if (live.empty() && gap == 0) {
+		const float first = post ? partitionX_[1] + kPartitionGap * 0.5f : laneLeft() - scroll_;
+		return { first - kPad * 0.25f - thickness * 0.5f, laneTop, thickness, laneHeight };
 	}
 	if (gap > live.size() || live.empty()) {
 		return {};
@@ -1346,9 +1359,103 @@ bool RackEditor::tickDrag() {
 		return false; // already at that end
 	}
 	// THE DROP TARGET FOLLOWS THE HAND: the cards moved under a still pointer.
-	setDropTarget(dropTargetAt(dragPoint_));
+	setDropTarget(markElsewhere(dragPoint_) ? std::nullopt : dropTargetAt(dragPoint_));
 	redraw();
 	return true;
+}
+
+std::vector<DeviceInstanceId> RackEditor::heldBy(DeviceInstanceId device) {
+	const bool post = tail_.post != nullptr && &laneOf(device) == tail_.post;
+	ui::LaneSelection& held = selectionOf(device);
+	return held.movesBlock(device) ? held.selection().inOrder(post ? postOrder() : chainOrder())
+	                               : std::vector<DeviceInstanceId> { device };
+}
+
+bool RackEditor::markElsewhere(visage::Point inEditor) {
+	if (!dragDevice_.has_value()) {
+		return false;
+	}
+	const std::vector<DeviceInstanceId> ids = heldBy(*dragDevice_);
+	return dragOut_.move(*this, laneOf(*dragDevice_), ids, positionInWindow() + inEditor).has_value();
+}
+
+void RackEditor::endDrag() {
+	dragOut_.clear();
+	dragDevice_.reset();
+	dropGap_.reset();
+	dropIntoPost_ = false;
+	redraw();
+}
+
+std::optional<ui::DeviceDrop> RackEditor::dropAt(visage::Point inWindow, std::span<const device::Descriptor* const> devices) {
+	for (const device::Descriptor* d : devices) {
+		if (d != nullptr && engine_.descriptorFor(d->traits.tag) == nullptr) {
+			return std::nullopt;
+		}
+	}
+	const visage::Point p = inWindow - positionInWindow();
+	std::optional<DropTarget> at = dropTargetAt(p);
+	// A PLAIN CHAIN WITH NOTHING IN IT has no gap of its own to reorder in, and takes another's card at its start.
+	if (!at.has_value() && tail_.outer == nullptr && engine_.chainLength(0) == 0 && p.x >= 0.0f
+	    && p.x < static_cast<float>(width()) && p.y >= canvasExtent() && p.y < static_cast<float>(height())) {
+		at = DropTarget { false, 0 };
+	}
+	if (!at.has_value()) {
+		return std::nullopt;
+	}
+	RackBridge* lane = at->post ? tail_.post : &engine_;
+	if (lane == nullptr) {
+		return std::nullopt;
+	}
+	return ui::DeviceDrop { lane, at->gap };
+}
+
+void RackEditor::showDrop(const std::optional<ui::DeviceDrop>& drop) {
+	std::optional<DropTarget> at;
+	if (drop.has_value()) {
+		at = DropTarget { tail_.post != nullptr && drop->site == static_cast<rack::FragmentSite*>(tail_.post), drop->position };
+	}
+	const bool same = at.has_value() == foreignDrop_.has_value()
+	                  && (!at.has_value() || (at->post == foreignDrop_->post && at->gap == foreignDrop_->gap));
+	if (!same) {
+		foreignDrop_ = at;
+		redraw();
+	}
+}
+
+bool RackEditor::keysOnPost() const {
+	if (postSelection_ == nullptr) {
+		return false;
+	}
+	return !postSelection_->selection().empty() || (selection_->selection().empty() && pressedPost_);
+}
+
+void RackEditor::refreshPasteMark() {
+	// THE CLIPBOARD IS ASKED HERE, AT A FOCUS, A PRESS OR AN EDIT, AND NEVER IN A DRAW: it may be another process that
+	// answers. Only an empty chain marks anything, so only then is it asked.
+	const bool anyEmpty = engine_.chainLength(0) == 0 || (tail_.post != nullptr && tail_.post->chainLength(0) == 0);
+	clipHeld_ = keyFocus_ && anyEmpty && rack::pasteboardHolds();
+	redraw();
+}
+
+std::optional<visage::Bounds> RackEditor::dropMarkBounds() const {
+	std::optional<DropTarget> at = foreignDrop_;
+	if (!at.has_value() && dragDevice_.has_value() && dropGap_.has_value()) {
+		at = DropTarget { dropIntoPost_, *dropGap_ };
+	}
+	if (!at.has_value() && keyFocus_ && clipHeld_) {
+		// THE PASTE DESTINATION, WHERE THERE IS NO CARD TO SHOW IT: the empty chain the keys would paste into.
+		const bool post = keysOnPost();
+		const RackBridge* lane = post ? tail_.post : &engine_;
+		if (lane != nullptr && lane->chainLength(0) == 0 && (post || tail_.outer == nullptr || preAvailable_)) {
+			at = DropTarget { post, 0 };
+		}
+	}
+	if (!at.has_value()) {
+		return std::nullopt;
+	}
+	const visage::Bounds bar = gapBounds(at->gap, at->post);
+	return bar.width() > 0.0f && bar.height() > 0.0f ? std::optional<visage::Bounds>(bar) : std::nullopt;
 }
 
 std::vector<const ui::FxCard*> RackEditor::liveCards(bool post) const {
@@ -1418,27 +1525,41 @@ void RackEditor::cardDragForTest(DeviceInstanceId device, ui::FxCard::DragPhase 
 		dragPoint_ = inLane;
 		break;
 	case ui::FxCard::DragPhase::Cancel:
-		dragDevice_.reset();
-		dropGap_.reset();
-		dropIntoPost_ = false;
-		redraw();
+		endDrag();
 		break;
 	case ui::FxCard::DragPhase::Move:
 		if (!dragDevice_.has_value()) {
 			return;
 		}
 		dragPoint_ = inLane;
-		setDropTarget(dropTargetAt(inLane));
+		// ANOTHER SURFACE UNDER THE HAND TAKES THE BUMPER; this lane's own shows only while none does.
+		setDropTarget(markElsewhere(inLane) ? std::nullopt : dropTargetAt(inLane));
 		redraw();
 		break;
 	case ui::FxCard::DragPhase::End: {
 		const std::optional<DeviceInstanceId> from = dragDevice_;
 		const std::optional<size_t> gap = dropGap_;
 		const bool intoPost = dropIntoPost_;
-		dragDevice_.reset();
-		dropGap_.reset();
-		dropIntoPost_ = false;
-		if (from.has_value() && gap.has_value()) {
+		// ASKED AGAIN AT THE RELEASE, so nothing remembered from an earlier beat is written to.
+		std::vector<DeviceInstanceId> held;
+		std::optional<ui::DeviceDrop> elsewhere;
+		if (from.has_value()) {
+			held = heldBy(*from);
+			elsewhere = dragOut_.move(*this, laneOf(*from), held, positionInWindow() + inLane);
+		}
+		endDrag();
+		if (elsewhere.has_value()) {
+			// INTO ANOTHER CHAIN, or (another view of this one) to that gap.
+			const std::vector<DeviceInstanceId> before = editOrder();
+			rack::FragmentSite& mine = laneOf(*from);
+			ui::FragmentVerbs& verbs = selectionOf(*from).verbs();
+			const bool moved = elsewhere->site == &mine ? verbs.moveBlock(held, elsewhere->position)
+			                                            : !verbs.moveInto(*elsewhere->site, held, elsewhere->position).empty();
+			if (moved) {
+				afterVerb(before);
+			}
+		}
+		else if (from.has_value() && gap.has_value()) {
 			// **THE TWO GAPS EITHER SIDE OF THE DRAGGED CARD ANSWER NOTHING.** A drop where the card
 			// already is moves nothing rather than moving by zero — see `rowForGap`, which exists to
 			// get exactly this off-by-one right and is shared with the fx lane rather than restated.
@@ -1696,6 +1817,13 @@ bool RackEditor::syncLane(RackBridge& lane, std::vector<CardEntry>& cards, std::
 			ui::closeTransientsUnder(*it->card);
 			ui::forgetFrameTree(it->card.get(), nullptr, nullptr, &mod.watchers());
 			removeChild(it->card.get());
+			// FREED ON THE TICK (see `retiredCards_`): this may be running inside the card's own release.
+			it->card->retired();
+			retiredCards_.push_back(std::move(it->card));
+		}
+		// A CARD RETIRED FROM UNDER THE HAND ENDS ITS DRAG: it will hear no release.
+		if (dragDevice_ == it->device) {
+			endDrag();
 		}
 		it = cards.erase(it);
 		changed = true;
@@ -2604,12 +2732,9 @@ void RackEditor::draw(visage::Canvas& canvas) {
 	// (It is painted after the background fill below, which is why this sits where it does rather than
 	// first: the fill would cover it.)
 
-	if (dragDevice_.has_value() && dropGap_.has_value()) {
-		const visage::Bounds bumper = gapBounds(*dropGap_);
-		if (bumper.height() > 0.0f) {
-			canvas.setColor(ui::kValue);
-			canvas.roundedRectangle(bumper.x(), bumper.y(), bumper.width(), bumper.height(), 1.0f);
-		}
+	if (const std::optional<visage::Bounds> bumper = dropMarkBounds()) {
+		canvas.setColor(ui::kValue);
+		canvas.roundedRectangle(bumper->x(), bumper->y(), bumper->width(), bumper->height(), 1.0f);
 	}
 
 	// **A SITE'S PARTITIONS AND ITS CENTRE** (backlog NZ): a rule each side of the device, and the device outlined — the

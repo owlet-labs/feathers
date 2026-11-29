@@ -242,6 +242,12 @@ void LaneSelection::clear() {
 }
 
 void SelectionOverlay::draw(visage::Canvas& canvas) {
+	if (bumper_) {
+		if (const std::optional<visage::Bounds> bar = bumper_()) {
+			canvas.setColor(kValue);
+			canvas.roundedRectangle(bar->x(), bar->y(), bar->width(), bar->height(), 1.0f);
+		}
+	}
 	// THE LASSO ONCE, from whichever chain is running it (both are, over one surface: the rectangle is the same).
 	std::optional<visage::Bounds> lasso = selection_.lassoRect();
 	if (!lasso.has_value() && second_ != nullptr) {

@@ -26,6 +26,7 @@
 #include "plugin/ui/fx_card.h"
 #include "plugin/ui/lane_selection.h"
 #include "plugin/ui/device_rename.h"
+#include "plugin/ui/device_drop.h"
 #include "plugin/ui/mod_state.h"
 #include "plugin/ui/surface_layers.h"
 #include "plugin/ui/widget_registry.h"
@@ -136,7 +137,7 @@ class Notifier;
 /// **IT IS NOT A `Rail`.** A rail is a column of the EDITOR; this is a frame a rail (or a panel, or a
 /// card) puts inside itself, so it draws no chrome, no heading and no hairline and owns no collapse.
 /// Its owner decides where it sits and how wide it is; it decides only how tall its content is.
-class ChainColumn : public visage::Frame {
+class ChainColumn : public visage::Frame, public DeviceDropTarget {
 public:
 	/// **BUILT OVER A LIVE BRIDGE AND REBUILT WHEN THAT BRIDGE CHANGES.** The bridge is a reference
 	/// rather than a pointer because a column without one has nothing to draw: the owner destroys this
@@ -308,23 +309,31 @@ public:
 	/// The device being dragged, if one is.
 	[[nodiscard]] std::optional<DeviceInstanceId> dragDevice() const noexcept { return dragDevice_; }
 	/// The gap the drag would drop into — 0 above the first card, `deviceCount()` below the last —
-	/// or none while the hand is outside the column, which is the cancel.
+	/// or none while the hand is outside the column or over another surface that would take the card.
 	[[nodiscard]] std::optional<size_t> dropGap() const noexcept { return dropGap_; }
 	/// The gap under a point in this column's coordinates. `ui::gapAlong` over the cards' spans, the
 	/// fx lane's arithmetic.
 	[[nodiscard]] std::optional<size_t> dropGapAt(visage::Point position) const;
-	/// Where the bumper for a gap is drawn — a bar in the space between two cards, or empty for a gap
-	/// the chain does not have.
+	/// Where the bumper for a gap is drawn — a bar in the space between two cards (an empty chain's one gap: above its
+	/// (+)), held inside the column, or empty for a gap the chain does not have.
 	[[nodiscard]] visage::Bounds gapBounds(size_t gap) const;
 	/// **SCROLL WHILE A DRAGGED CARD IS HELD AT AN EDGE** — one step per tick, the drop gap following
 	/// the hand. `FxLane::tickDrag`'s rule. Returns whether anything moved.
 	bool tickDrag();
-	/// **A DROP OUTSIDE THIS COLUMN, OFFERED TO THE OWNER** (backlog NQ): `ids` (the dragged card, or the selection it
-	/// carries, in chain order) released at `inWindow`. The owner answers whether it took them (a Rack's window moves them
-	/// into the chain under the hand); unanswered, a drop outside stays the cancel it always was.
-	void setOnDropOutside(std::function<bool(std::span<const DeviceInstanceId> ids, visage::Point inWindow)> f) {
-		onDropOutside_ = std::move(f);
-	}
+	/// **A CARD FROM ANOTHER SURFACE** (`device_drop.h`): where it would land here, and the bumper that says so.
+	[[nodiscard]] std::optional<DeviceDrop> dropAt(visage::Point inWindow,
+	                                               std::span<const device::Descriptor* const> devices) override;
+	void showDrop(const std::optional<DeviceDrop>& drop) override;
+	/// **THE PASTE DESTINATION OF AN EMPTY CHAIN.** A chain with no device has no card to select, so while the keyboard
+	/// is on it (its own focus, or a host's that hands the keys down: `setPasteFocus`) and there is something to paste,
+	/// it draws the bumper where the paste would land. Returns whether the mark came or went.
+	bool setPasteFocus(bool hostHasKeys);
+	/// THE GAP THE BUMPER MARKS NOW — another surface's card, this column's own drag, or the paste destination — and
+	/// where it is drawn. None: no bumper.
+	[[nodiscard]] std::optional<size_t> markedGap() const;
+	[[nodiscard]] std::optional<visage::Bounds> dropMarkBounds() const;
+	/// CARDS RETIRED AND NOT YET FREED, for a case.
+	[[nodiscard]] size_t retiredCountForTest() const noexcept { return retiredCards_.size(); }
 	/// **WHERE A DROP AT `inWindow` LANDS IN THIS COLUMN**, as a chain position: the gap under the point, the end below
 	/// the last card or in an empty chain; none outside the column.
 	[[nodiscard]] std::optional<size_t> dropPositionAtWindow(visage::Point inWindow) const;
@@ -514,6 +523,9 @@ private:
 	/// See `setCoreSourceNamer`.
 	std::function<std::string(size_t)> coreNamer_;
 	std::vector<CardEntry> cards_;
+	/// **A CARD IS FREED ON THE TICK, NOT WHERE IT LEAVES THE CHAIN** (`FxLane::retiredCards_`'s rule): a drag into
+	/// another chain takes the dragged card out from inside its own release handler. Freed at the next `updateCards`.
+	std::vector<std::unique_ptr<FxCard>> retiredCards_;
 	/// **WHAT A CHIP AT THE FOOT OF A CARD IS FOR** — `FxLane::OutputArm` and `RackEditor::OutputArm`'s
 	/// three fields, and they are kept for the same reasons: the DEVICE rather than a position, because
 	/// a reorder must move nothing; the OUTPUT, because a device may publish several and only the name
@@ -535,13 +547,29 @@ private:
 	std::unique_ptr<LaneSelection> selection_;
 	/// Expires with this column: what a menu that may outlive it asks before calling back.
 	std::shared_ptr<const bool> alive_ = std::make_shared<const bool>(true);
-	std::function<bool(std::span<const DeviceInstanceId>, visage::Point)> onDropOutside_;
 	std::unique_ptr<SelectionOverlay> selectionOverlay_;
 	std::unique_ptr<DeviceRename> rename_;
 	[[nodiscard]] std::vector<DeviceInstanceId> chainOrder() const;
 	void applySelection();
 	void afterVerb();
+	/// The devices a drag of `device`'s card carries: the selection when the card is in one, else the card alone.
+	[[nodiscard]] std::vector<DeviceInstanceId> heldBy(DeviceInstanceId device) const;
+	/// Ends the drag in hand, taking down whatever it marked.
+	void endDrag();
+	/// A card released over another surface: into that chain, or (another view of this one) to that gap.
+	void dropElsewhere(std::span<const DeviceInstanceId> ids, const DeviceDrop& drop);
+	[[nodiscard]] bool pasteMarked() const;
+	/// Ask the clipboard again (a focus arriving, an edit under it) and repaint the bumper.
+	void refreshPasteMark();
+	void redrawMark();
 	float scroll_ = 0.0f;
+	/// The mark on the one other surface under a held card.
+	DeviceDragOut dragOut_;
+	/// The gap another surface's card is held over.
+	std::optional<size_t> foreignGap_;
+	bool ownFocus_ = false;
+	bool hostFocus_ = false;
+	bool clipHeld_ = false;
 	/// **THE DRAG, BY DEVICE AND NOT BY POSITION** — a card belongs to its device here, so the thing
 	/// picked up is named the way the card is.
 	std::optional<DeviceInstanceId> dragDevice_;

@@ -67,11 +67,12 @@ public:
 	void recordAdded(std::span<const DeviceInstanceId> ids, const char* verb);
 	std::vector<DeviceInstanceId> group(std::span<const DeviceInstanceId> ids, rack::GroupKind kind);
 	bool moveBlock(std::span<const DeviceInstanceId> ids, size_t gap);
-	/// **A MOVE INTO ANOTHER CHAIN** (backlog NZ: a site's PRE and POST, which share one id counter, so every device
-	/// keeps its id). The devices leave this chain and land in `to` at `position`, as ONE undo step in this history.
-	/// Routes among them travel; a route from an outer source (the host's) is kept where `to`'s gate admits it; the
-	/// rest cannot be spelled in `to` and are said, not dropped silently. All or nothing: if `to` refuses a device,
-	/// nothing moves. Returns the ids as they landed.
+	/// **A MOVE INTO ANOTHER CHAIN**: the devices leave this chain and land in `to` at `position`, as ONE undo step in
+	/// this history. Where the two chains issue ids from one counter (a site's PRE and POST, a Rack's chains) every
+	/// device keeps its id, and a route from an outer source (the host's) is kept where `to`'s gate admits it;
+	/// otherwise the devices arrive under fresh ids, as a paste does. Routes among them travel; the rest cannot be
+	/// spelled in `to` and are said, not dropped silently. All or nothing: if `to` refuses a device, nothing moves.
+	/// Returns the ids as they landed.
 	std::vector<DeviceInstanceId> moveInto(rack::FragmentSite& to, std::span<const DeviceInstanceId> ids, size_t position);
 
 	[[nodiscard]] std::string groupRefusal(std::span<const DeviceInstanceId> ids) const {

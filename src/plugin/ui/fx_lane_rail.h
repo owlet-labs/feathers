@@ -197,9 +197,13 @@ public:
 	/// holding instance is replaced and a column built after the fact would otherwise come back with
 	/// no way in and the host's own tint. That is trap **T9** wearing a different hat.
 	void setPresentedOn(SurfaceLayers* host);
-	/// A DROP OUTSIDE THIS LANE'S COLUMN, offered to the owner (`ChainColumn::setOnDropOutside`, backlog NQ) — handed to
-	/// every column this rail builds, so a rebuild (trap T9) keeps it.
-	void setOnDropOutside(std::function<bool(std::span<const DeviceInstanceId>, visage::Point)> f);
+	/// WHETHER THE HOST HOLDS THE KEYBOARD FOR THIS CHAIN (the Rack's window, handing keys to the chain in view): an empty
+	/// chain then marks where a paste would land (`ChainColumn::setPasteFocus`), as it does while the rail holds it.
+	/// Remembered for the next column. Returns whether the mark came or went.
+	bool setPasteFocus(bool hostHasKeys) {
+		hostHasKeys_ = hostHasKeys;
+		return markPasteTarget();
+	}
 	/// **THE SAME NEST REACHES BOTH RAILS, and that is not a bug** — see the banner. The nest is the
 	/// HOLDER's and the holder is one device; `keyOf` stays unique because the two lanes share one
 	/// instance counter.
@@ -389,7 +393,8 @@ private:
 	rack::RackBridge* bridge_ = nullptr;
 	/// THE TWO FACTS A REBUILT COLUMN HAS TO BE TOLD AGAIN — see `setPresentedOn`.
 	SurfaceLayers* presenter_ = nullptr;
-	std::function<bool(std::span<const DeviceInstanceId>, visage::Point)> onDropOutside_;
+	bool hostHasKeys_ = false;
+	bool markPasteTarget() { return column_ != nullptr && column_->setPasteFocus(hostHasKeys_ || hasKeyboardFocus()); }
 	DeviceNest nest_ {};
 	std::unique_ptr<ChainColumn> column_;
 	float widthOverride_ = 0.0f;

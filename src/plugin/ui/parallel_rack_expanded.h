@@ -209,9 +209,9 @@ private:
 
 	void layOut();
 	[[nodiscard]] visage::PopupMenu chainPickerMenu(bool playing);
-	/// **A CARD DROPPED ON ANOTHER CHAIN** (backlog NQ): `ids`, dragged out of chain `from`, released at `inWindow` over
-	/// another chain's open column, move into it at the gap under the hand. False when no chain is under the hand.
-	bool moveAcrossChains(uint16_t from, std::span<const DeviceInstanceId> ids, visage::Point inWindow);
+	/// Tell each rail whether the window holds the keyboard for its chain (Tabs, Pads and List hand the keys to the chain
+	/// in view). True when a paste mark came or went.
+	bool markPasteTarget();
 	/// **A CONTROL IS HIDDEN, NOT GREYED, WHERE THE MODE DOES NOT READ IT** — the card's rule. True when it changed.
 	bool showForMode();
 	/// **THE WINDOW'S TWO PANES, EACH FOLDING SIDEWAYS** (no audio effect; patch state `rack_inspector_fold` / `rack_macros_fold`): the RACK's pane

@@ -56,7 +56,6 @@ void ModLaneColumn::rebuild(void* surface) {
 		column_->setAdmit(provider_.admit);
 		column_->setPresentedOn(presenter_);
 		column_->setNest(nest_);
-		column_->setOnDropOutside(onDropOutside_);
 		addChild(column_.get());
 	}
 	resized();
@@ -99,13 +98,6 @@ void ModLaneColumn::setNest(DeviceNest nest) {
 	nest_ = nest;
 	if (column_ != nullptr) {
 		column_->setNest(nest);
-	}
-}
-
-void ModLaneColumn::setOnDropOutside(std::function<bool(std::span<const DeviceInstanceId>, visage::Point)> f) {
-	onDropOutside_ = std::move(f);
-	if (column_ != nullptr) {
-		column_->setOnDropOutside(onDropOutside_);
 	}
 }
 

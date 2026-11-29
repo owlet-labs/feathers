@@ -1133,6 +1133,7 @@ public:
 	std::weak_ptr<const void> fragmentLife() const override { return life_; }
 	/// THE FX LANE RUNS THE VOICES (a Poly device in it runs per voice), so a Group into Rack here says what it moves to the bus.
 	bool fragmentHostsVoices() const override { return true; }
+	const void* fragmentHolderKey() const override { return this; }
 
 	/// **THE MODULATOR STRIP AS A FRAGMENT SITE** (backlog PN) — the same record, bodies, ids, views, labels and
 	/// origin as the fx lane above (this bridge's own answers, forwarded), but chain `kStripChain`. So the strip's
@@ -1159,6 +1160,7 @@ public:
 		uint64_t fragmentOrigin() const override { return b_.fragmentOrigin(); }
 		std::weak_ptr<const void> fragmentLife() const override { return b_.fragmentLife(); }
 		bool fragmentHostsVoices() const override { return false; }
+		const void* fragmentHolderKey() const override { return b_.fragmentHolderKey(); }
 		bool fragmentCopiesOutbound() const override { return true; }
 		bool fragmentGroups() const override { return false; }
 

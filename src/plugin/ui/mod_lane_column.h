@@ -87,7 +87,6 @@ public:
 
 	void setPresentedOn(SurfaceLayers* host);
 	void setNest(DeviceNest nest);
-	void setOnDropOutside(std::function<bool(std::span<const DeviceInstanceId>, visage::Point)> f);
 
 private:
 	bool create();
@@ -103,7 +102,6 @@ private:
 	rack::RackBridge* bridge_ = nullptr;
 	SurfaceLayers* presenter_ = nullptr;
 	DeviceNest nest_ {};
-	std::function<bool(std::span<const DeviceInstanceId>, visage::Point)> onDropOutside_;
 	std::unique_ptr<ChainColumn> column_;
 	std::function<void()> builtChanged_;
 };

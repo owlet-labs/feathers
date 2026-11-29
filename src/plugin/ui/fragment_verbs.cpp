@@ -324,9 +324,13 @@ bool FragmentVerbs::moveBlock(std::span<const DeviceInstanceId> ids, size_t gap)
 std::vector<DeviceInstanceId> FragmentVerbs::moveInto(rack::FragmentSite& to, std::span<const DeviceInstanceId> ids,
                                                       size_t position) {
 	const rack::Fragment lifted = rack::liftFragment(site_, ids);
-	if (lifted.empty()) {
+	if (lifted.empty() || &to == &site_) {
 		return {};
 	}
+	// **ONE ID SPACE OR TWO.** A site's PRE and POST, and a Rack's chains, issue from one counter: a device keeps its
+	// id. Two chains with their own counters (the fx lane and a chain inside one of its devices) cannot: the device
+	// arrives under a fresh id, as a paste does.
+	const bool oneIdSpace = &to.fragmentIds() == &site_.fragmentIds();
 	// THE DEPTH GATE, ASKED BEFORE ANYTHING LEAVES (`fitsNesting`): too tall for the chain it is dropped in, and
 	// nothing moves.
 	if (!rack::fragmentFits(to, lifted)) {
@@ -336,7 +340,8 @@ std::vector<DeviceInstanceId> FragmentVerbs::moveInto(rack::FragmentSite& to, st
 	const std::vector<DeviceInstanceId> moved = lifted.ids();
 	const std::vector<backplane::Route> touching = rack::routesTouching(site_, moved);
 	(void)rack::removeFragmentDevices(site_, moved);
-	const rack::PlaceResult placed = rack::placeFragment(to, lifted, position, rack::PlaceIds::Keep, false);
+	const rack::PlaceResult placed = rack::placeFragment(to, lifted, position,
+	                                                     oneIdSpace ? rack::PlaceIds::Keep : rack::PlaceIds::Fresh, false);
 	if (placed.placed.empty() || placed.devicesRefused > 0) {
 		// ALL OR NOTHING: what landed comes out again, and everything goes back where it stood, routes and all.
 		(void)rack::removeFragmentDevices(to, placed.placed);
@@ -344,13 +349,14 @@ std::vector<DeviceInstanceId> FragmentVerbs::moveInto(rack::FragmentSite& to, st
 		say("Nothing moved: that chain refused " + devicesWord(std::max<size_t>(placed.devicesRefused, 1)));
 		return {};
 	}
-	// THE HOST'S SOURCES ARE THE SAME ON BOTH SIDES: a route from outside the chain into a moved device names a source
-	// both chains read through the same host, so it is kept wherever the new chain's gate admits it (a POST device moved
-	// into PRE loses its route from PRE's own export, which PRE's gate refuses: it would read itself).
+	// THE HOST'S SOURCES ARE THE SAME ON BOTH SIDES OF ONE ID SPACE: a route from outside the chain into a moved device
+	// names a source both chains read through the same host, so it is kept wherever the new chain's gate admits it (a
+	// POST device moved into PRE loses its route from PRE's own export, which PRE's gate refuses: it would read itself).
+	// Across two id spaces an outer source's name means another thing at the far end, and the route is left and counted.
 	size_t kept = 0;
 	rack::ChainRecord& record = to.fragmentRecord();
 	for (const backplane::Route& r : touching) {
-		if (!r.source.isOuter() || !r.destination.isDevice()
+		if (!oneIdSpace || !r.source.isOuter() || !r.destination.isDevice()
 		    || std::find(moved.begin(), moved.end(), r.destination.device) == moved.end()) {
 			continue;
 		}

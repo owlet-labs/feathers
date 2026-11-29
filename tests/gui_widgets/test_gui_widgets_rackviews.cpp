@@ -51,6 +51,9 @@
 #include "plugin/ui/rack_view_adapter.h"
 #include "plugin/ui/rack_view_model.h"
 #include "plugin/ui/rack_list_view.h"
+#include "plugin/ui/fx_lane_rail.h"
+#include "rack/rack_editor.h"
+#include "rack/parallel_rack.h"
 #include "plugin/ui/rack_views.h"
 #include "plugin/ui_note_ring.h"
 #include "rack/fragment.h"
@@ -5281,4 +5284,565 @@ TEST_CASE("rack pads: a scanned plugin offered under Third Party makes the keyed
 	feathers::hosting::setHostingEnabled(false);
 	std::error_code ec;
 	fs::remove_all(root, ec);
+}
+
+//------------------------------------------------------------------------------------------------//
+// A DEVICE CARRIED BETWEEN CHAINS, AND WHERE A PASTE WOULD LAND                                     //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+/// THE HAND, AS VISAGE'S WINDOW DELIVERS IT: the keyboard focus moves to the nearest frame under a press that takes keys,
+/// the frame pressed hears the drag and the release wherever the pointer goes, and a key walks up from the focus.
+struct Hand {
+	visage::Frame* root = nullptr;
+	visage::Frame* down = nullptr;
+	visage::Frame* focus = nullptr;
+	visage::MouseEvent at(visage::Point w, bool isDown) const {
+		visage::MouseEvent e;
+		e.window_position = w;
+		e.position = w - down->positionInWindow();
+		e.event_frame = down;
+		e.button_id = visage::kMouseButtonLeft;
+		e.button_state = isDown ? visage::kMouseButtonLeft : visage::kMouseButtonNone;
+		e.is_down = isDown;
+		e.repeat_click_count = 1;
+		return e;
+	}
+	/// A frame taken off the tree has lost the keyboard (visage gives it up when a frame goes). Looked for from the root
+	/// down, so a frame that has been freed is never read.
+	static bool under(const visage::Frame* from, const visage::Frame* wanted) {
+		if (from == wanted) {
+			return true;
+		}
+		for (const visage::Frame* child : from->children()) {
+			if (under(child, wanted)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	void forgetGoneFocus() {
+		if (focus != nullptr && !under(root, focus)) {
+			focus = nullptr;
+		}
+	}
+	void press(visage::Point w) {
+		forgetGoneFocus();
+		visage::Frame* next = keyboardFocusAfterPress(root, w);
+		if (next != focus) {
+			if (focus != nullptr) {
+				focus->processFocusChanged(false, true);
+			}
+			focus = next;
+			if (focus != nullptr) {
+				focus->processFocusChanged(true, true);
+			}
+		}
+		down = root->frameAtPoint(w);
+		REQUIRE(down != nullptr);
+		down->processMouseDown(at(w, true));
+	}
+	void move(visage::Point w) { down->processMouseDrag(at(w, true)); }
+	void release(visage::Point w) {
+		down->processMouseUp(at(w, false));
+		down = nullptr;
+		forgetGoneFocus(); // at once: a retired frame is freed on a later tick, and must not be held past it
+	}
+	void click(visage::Point w) {
+		press(w);
+		release(w);
+	}
+	bool key(visage::KeyCode code) {
+		forgetGoneFocus();
+		const bool used = keyFromFocus(focus, visage::KeyEvent { code, visage::kModifierRegCtrl, true });
+		forgetGoneFocus();
+		return used;
+	}
+	/// PICK A CARD UP BY ITS HEAD: a point of the card's own face near its leading corner, and far enough to be a drag.
+	void pickUp(ui::FxCard& card) {
+		const visage::Point origin = card.positionInWindow();
+		for (float y = 8.0f; y < static_cast<float>(card.height()); y += 10.0f) {
+			for (float x = 8.0f; x < std::min(120.0f, static_cast<float>(card.width())); x += 8.0f) {
+				const visage::Point p = origin + visage::Point { x, y };
+				if (root->frameAtPoint(p) == &card && !card.expandBounds().contains({ x, y }) && !card.slotMenuBounds().contains({ x, y })
+				    && !card.enableBounds().contains({ x, y }) && !card.siteBounds().contains({ x, y })) {
+					press(p);
+					move(p + visage::Point { 12.0f, 12.0f });
+					return;
+				}
+			}
+		}
+		FAIL("no bare point on the card's face to pick it up by");
+	}
+};
+
+/// A RACK IN THE SYNTH'S FX LANE, ITS CARD IN THE LANE AND ITS WINDOW LAID OVER THE LEFT OF THE EDITOR (the lane stays
+/// clear of it on the right), two chains open, the holder's gate handed to them as the plugin hands it.
+struct DragRack {
+	/// DECLARED FIRST, so the window's widgets that watch it go before it does.
+	ui::ModState mod;
+	RealRack r;
+	ui::FxLane* lane = nullptr;
+	Hand hand;
+	explicit DragRack(int view = 0) {
+		r.chains(2, 0);
+		r.rack().setOuterGate(feathers::ParamBridge::outerGateOver(&r.f.bridge, r.id));
+		r.rack().setOpen(0, true);
+		r.rack().setOpen(1, true);
+		lane = findInTree<ui::FxLane>(r.f.root);
+		REQUIRE(lane != nullptr);
+		// THE LANE HOLDS THE RACK ALONE to start with.
+		for (size_t s = r.f.bridge.fxChain().count; s-- > 0;) {
+			if (r.f.bridge.fxDeviceAt(s) != r.id) {
+				REQUIRE(r.f.bridge.removeFxDevice(s));
+			}
+		}
+		r.slot = r.f.bridge.fxSlotOf(r.id);
+		r.f.root->addChild(r.panel);
+		r.panel->setBounds(0.0f, 0.0f, std::floor(lane->positionInWindow().x) - 20.0f, static_cast<float>(r.f.root->height()));
+		r.panel->modulationBound(&mod, r.f.gui.history()); // as the editor binds it: the window's edits are the editor's steps
+		r.view_(view);
+		sync();
+		hand.root = r.f.root;
+		feathers::rack::clearPasteboard();
+	}
+	~DragRack() {
+		r.f.root->removeChild(r.panel);
+		feathers::rack::clearPasteboard();
+	}
+	void sync() {
+		lane->resized();
+		card_()->resized();
+		r.refresh();
+		lane->resized();
+	}
+	ui::ParallelRackCard* card_() {
+		r.card = dynamic_cast<ui::ParallelRackCard*>(lane->cardAt(r.f.bridge.fxSlotOf(r.id)));
+		REQUIRE(r.card != nullptr);
+		return r.card;
+	}
+	feathers::rack::RackBridge& chain(size_t i) { return *r.rack().chainAt(i)->bridge(); }
+	ui::ChainColumn& rail(size_t i) {
+		ui::ChainColumn* column = r.panel->railForTest(i).columnForTest();
+		REQUIRE(column != nullptr);
+		return *column;
+	}
+	std::vector<feathers::DeviceInstanceId> order(size_t i) {
+		std::vector<feathers::DeviceInstanceId> out;
+		for (size_t p = 0; p < chain(i).chainLength(0); ++p) {
+			out.push_back(chain(i).deviceAtPosition(p));
+		}
+		return out;
+	}
+};
+
+/// THE BUMPER OF A RAIL'S COLUMN, restated: 2 deep, across the column inside its 10 of padding, centred in the 10 between
+/// cards; before an empty column's (+), 4 from its top.
+void checkBar(const std::optional<visage::Bounds>& bar, const ui::ChainColumn& column, float top) {
+	REQUIRE(bar.has_value());
+	CHECK(bar->x() == doctest::Approx(10.0f));
+	CHECK(bar->width() == doctest::Approx(static_cast<float>(column.width()) - 20.0f));
+	CHECK(bar->y() == doctest::Approx(top));
+	CHECK(bar->height() == doctest::Approx(2.0f));
+}
+
+visage::Point inFrame(const visage::Frame& f, float x, float y) { return f.positionInWindow() + visage::Point { x, y }; }
+
+} // namespace
+
+TEST_CASE("device drag: a card held over another rack chain draws the bumper at the gap in that chain and lands there") {
+	DragRack d;
+	const feathers::DeviceInstanceId moving = d.chain(0).addDevice("DELAY");
+	const feathers::DeviceInstanceId stays = d.chain(1).addDevice(feathers::fx::filter::kTraits.tag);
+	REQUIRE((moving != feathers::kNoInstance && stays != feathers::kNoInstance));
+	d.sync();
+	ui::ChainColumn& a = d.rail(0);
+	ui::ChainColumn& b = d.rail(1);
+	const size_t steps = d.r.f.gui.history()->length();
+	d.hand.pickUp(*a.cardOf(moving));
+	REQUIRE(a.dragDevice() == moving);
+	const visage::Bounds there = b.cardBoundsForTest(stays);
+	// OVER THE TOP HALF OF THE OTHER CHAIN'S CARD: the gap before it, said by that chain and not by the source.
+	d.hand.move(inFrame(b, b.width() * 0.5f, there.y() + 4.0f));
+	CHECK_FALSE(a.dropGap().has_value());
+	CHECK_FALSE(a.dropMarkBounds().has_value());
+	REQUIRE(b.markedGap() == std::optional<size_t>(0));
+	checkBar(b.dropMarkBounds(), b, there.y() - 6.0f);
+	// BELOW ITS MIDDLE: the gap after it.
+	d.hand.move(inFrame(b, b.width() * 0.5f, there.bottom() - 4.0f));
+	REQUIRE(b.markedGap() == std::optional<size_t>(1));
+	checkBar(b.dropMarkBounds(), b, there.bottom() + 4.0f);
+	// BACK OVER ITS OWN CHAIN: the other's bumper goes, its own shows.
+	d.hand.move(inFrame(a, a.width() * 0.5f, a.height() - 20.0f));
+	CHECK_FALSE(b.markedGap().has_value());
+	CHECK(a.dropGap() == std::optional<size_t>(1));
+	d.hand.move(inFrame(b, b.width() * 0.5f, there.y() + 4.0f));
+	d.hand.release(inFrame(b, b.width() * 0.5f, there.y() + 4.0f));
+	CHECK(d.order(0).empty());
+	CHECK(d.order(1) == std::vector<feathers::DeviceInstanceId> { moving, stays });
+	CHECK_FALSE(b.markedGap().has_value());
+	CHECK(d.r.f.gui.history()->length() == steps + 1);
+	d.r.f.gui.history()->undo();
+	CHECK(d.order(0) == std::vector<feathers::DeviceInstanceId> { moving });
+	CHECK(d.order(1) == std::vector<feathers::DeviceInstanceId> { stays });
+}
+
+TEST_CASE("device drag: an empty chain takes a held card and shows the bumper above its add button") {
+	DragRack d;
+	const feathers::DeviceInstanceId moving = d.chain(0).addDevice("DELAY");
+	d.sync();
+	ui::ChainColumn& a = d.rail(0);
+	ui::ChainColumn& b = d.rail(1);
+	REQUIRE(b.deviceCount() == 0);
+	d.hand.pickUp(*a.cardOf(moving));
+	const visage::Point over = inFrame(b, b.width() * 0.5f, b.height() * 0.6f);
+	d.hand.move(over);
+	REQUIRE(b.markedGap() == std::optional<size_t>(0));
+	checkBar(b.dropMarkBounds(), b, 4.0f);
+	// OFF EVERY CHAIN: no bumper anywhere, and a release there is the cancel.
+	const visage::Point nowhere = inFrame(*d.r.panel, 3.0f, 3.0f);
+	d.hand.move(nowhere);
+	CHECK_FALSE(b.markedGap().has_value());
+	CHECK_FALSE(a.markedGap().has_value());
+	d.hand.release(nowhere);
+	CHECK(d.order(0) == std::vector<feathers::DeviceInstanceId> { moving });
+	CHECK(d.order(1).empty());
+	// A DRAG WHOSE RELEASE NEVER ARRIVES takes the other chain's bumper down with it.
+	d.hand.pickUp(*a.cardOf(moving));
+	d.hand.move(over);
+	REQUIRE(b.markedGap().has_value());
+	CHECK(a.cardOf(moving)->cancelCardDrag());
+	CHECK_FALSE(b.markedGap().has_value());
+	d.hand.pickUp(*a.cardOf(moving));
+	d.hand.move(over);
+	d.hand.release(over);
+	CHECK(d.order(0).empty());
+	CHECK(d.order(1) == std::vector<feathers::DeviceInstanceId> { moving });
+}
+
+TEST_CASE("device drag: a card goes from the fx lane into the front chain on a rack card and into a rack chain and back under fresh ids") {
+	namespace delay = feathers::fx::delay;
+	DragRack d;
+	const size_t slot = d.r.f.bridge.addFxDevice("DELAY");
+	REQUIRE(slot < feathers::kMaxFxSlots);
+	const feathers::DeviceInstanceId inLane = d.r.f.bridge.fxDeviceAt(slot);
+	d.lane->moveDevice(slot, 0); // above the rack's card, where both are on screen
+	// A CONTINUOUS CONTROL, by its declaration, off its default.
+	const feathers::device::Descriptor& desc = delay::kDescriptor;
+	size_t c = 0;
+	while (c < desc.params.size() && (desc.params[c].stepped || c == static_cast<size_t>(desc.traits.enableControl))) {
+		++c;
+	}
+	REQUIRE(c < desc.params.size());
+	const float want = static_cast<float>(desc.params[c].min + 0.3 * (desc.params[c].max - desc.params[c].min));
+	d.r.f.deviceHost.setField(inLane, c, want);
+	d.r.view_(1); // Tabs: the card shows the viewed chain in front
+	d.r.set(pr::Param::ViewedChain, 0.0f);
+	d.sync();
+	ui::ChainColumn* front = d.card_()->frontForTest().columnForTest();
+	REQUIRE(front != nullptr);
+	REQUIRE(front->deviceCount() == 0);
+	REQUIRE(front->isVisible());
+	const size_t steps = d.r.f.gui.history()->length();
+
+	// LANE TO THE CARD'S FRONT, which stands INSIDE the lane: the chain under the hand wins over the lane around it.
+	d.hand.pickUp(*d.lane->cardAt(d.r.f.bridge.fxSlotOf(inLane)));
+	const visage::Point overFront = inFrame(*front, front->width() * 0.5f, front->height() * 0.5f);
+	d.hand.move(overFront);
+	CHECK_FALSE(d.lane->dropGap().has_value());
+	CHECK_FALSE(d.lane->markedGap().has_value());
+	REQUIRE(front->markedGap() == std::optional<size_t>(0));
+	REQUIRE(front->dropMarkBounds().has_value());
+	CHECK(front->dropMarkBounds()->y() == doctest::Approx(0.0f));
+	d.hand.release(overFront);
+	CHECK(d.r.f.bridge.fxSlotOf(inLane) == feathers::kNoPosition);
+	REQUIRE(d.order(0).size() == 1);
+	const feathers::DeviceInstanceId inChain = d.order(0)[0];
+	CHECK(d.chain(0).fieldAt(inChain, c) == doctest::Approx(want));
+	CHECK(d.r.f.gui.history()->length() == steps + 1);
+	d.r.f.gui.history()->undo();
+	CHECK(d.order(0).empty());
+	CHECK(d.r.f.bridge.fxSlotOf(inLane) != feathers::kNoPosition);
+	CHECK(d.r.f.deviceHost.fieldAt(inLane, c) == doctest::Approx(want));
+	d.r.f.gui.history()->redo();
+	REQUIRE(d.order(0).size() == 1);
+	d.sync();
+
+	// AND BACK, from a rail of the window onto the lane: the lane draws the bumper and takes it under an id of its own.
+	feathers::DeviceInstanceId back = feathers::kNoInstance;
+	for (int i = 0; i < 3; ++i) {
+		back = d.chain(1).addDevice(feathers::fx::filter::kTraits.tag); // the rack's counter runs ahead of the lane's, so a kept id would show
+	}
+	d.chain(1).removeDevice(d.chain(1).deviceAtPosition(0));
+	d.chain(1).removeDevice(d.chain(1).deviceAtPosition(0));
+	d.chain(1).reapRetired();
+	d.r.view_(0);
+	d.sync();
+	ui::ChainColumn& rail = d.rail(1);
+	d.hand.pickUp(*rail.cardOf(back));
+	const visage::Point overLane = inFrame(*d.lane, d.lane->width() * 0.5f, d.lane->height() - 12.0f);
+	REQUIRE(d.r.f.root->frameAtPoint(overLane) == d.lane);
+	d.hand.move(overLane);
+	const size_t held = d.r.f.bridge.fxChain().count;
+	REQUIRE(d.lane->markedGap() == std::optional<size_t>(held));
+	CHECK(d.lane->dropMarkBounds().has_value());
+	CHECK_FALSE(rail.markedGap().has_value());
+	d.hand.release(overLane);
+	CHECK(rail.bridge().positionOf(back) == feathers::rack::RackBridge::kNoSlot);
+	REQUIRE(d.r.f.bridge.fxChain().count == held + 1);
+	const feathers::DeviceInstanceId arrived = d.r.f.bridge.fxDeviceAt(held);
+	CHECK(arrived != back);
+	CHECK(arrived != d.r.id);
+	CHECK_FALSE(d.lane->markedGap().has_value());
+	// THE LANE'S COUNTER ISSUED IT: the next device the lane adds cannot take the same id.
+	const size_t next = d.r.f.bridge.addFxDevice("DELAY");
+	CHECK(d.r.f.bridge.fxDeviceAt(next) != arrived);
+}
+
+TEST_CASE("device drag: a rack is never offered a chain inside itself") {
+	DragRack d;
+	d.r.view_(1);
+	d.r.set(pr::Param::ViewedChain, 0.0f);
+	d.sync();
+	// ITS OWN FRONT, inside the card in hand.
+	ui::ChainColumn* front = d.card_()->frontForTest().columnForTest();
+	REQUIRE(front != nullptr);
+	d.hand.pickUp(*d.card_());
+	const visage::Point overFront = inFrame(*front, front->width() * 0.5f, front->height() * 0.5f);
+	d.hand.move(overFront);
+	CHECK_FALSE(front->markedGap().has_value());
+	d.hand.release(overFront);
+	CHECK(d.r.f.bridge.fxSlotOf(d.r.id) != feathers::kNoPosition);
+	CHECK(d.order(0).empty());
+	// ITS OWN WINDOW'S CHAINS, which are no part of the card: the holder's gate says they are inside it.
+	d.r.view_(0);
+	d.sync();
+	for (size_t i = 0; i < 2; ++i) {
+		CAPTURE(i);
+		ui::ChainColumn& rail = d.rail(i);
+		d.hand.pickUp(*d.card_());
+		const visage::Point over = inFrame(rail, rail.width() * 0.5f, rail.height() * 0.6f);
+		d.hand.move(over);
+		CHECK_FALSE(rail.markedGap().has_value());
+		d.hand.release(over);
+		CHECK(d.r.f.bridge.fxSlotOf(d.r.id) != feathers::kNoPosition);
+		CHECK(d.order(i).empty());
+	}
+	// AND A RACK NESTED IN ONE OF THEM is no more offered its holder.
+	const feathers::DeviceInstanceId nested = d.chain(0).addDevice("RACK");
+	REQUIRE(nested != feathers::kNoInstance);
+	d.sync();
+	pr::Rack* inner = pr::rackOf(d.chain(0).containerSurfaceOf(nested));
+	REQUIRE(inner != nullptr);
+	REQUIRE(inner->chainCount() >= 1);
+	const feathers::rack::RackBridge& deep = *inner->chainAt(0)->bridge();
+	CHECK(deep.fragmentWithin(d.chain(0).fragmentHolderKey(), nested));
+	CHECK(deep.fragmentWithin(d.r.f.bridge.fragmentHolderKey(), d.r.id));
+	CHECK_FALSE(deep.fragmentWithin(d.chain(0).fragmentHolderKey(), d.r.id));
+	CHECK_FALSE(d.chain(1).fragmentWithin(d.chain(0).fragmentHolderKey(), nested));
+}
+
+TEST_CASE("device drag: a chain editor over the synth takes a lane card and gives it back") {
+	DragRack d;
+	d.r.panel->setVisible(false);
+	feathers::rack::RackEngine engine { feathers::rack::kRackAxes, feathers::hostCatalogue() };
+	engine.prepare(48000.0, 4096);
+	feathers::rack::RackBridge bridge(engine);
+	bridge.prepare(48000.0, 4096);
+	ui::ModState mod;
+	ui::EditHistory history;
+	{
+		feathers::rack::RackEditor editor { bridge, mod, history };
+		d.r.f.root->addChild(&editor);
+		editor.setBounds(0.0f, 0.0f, std::floor(d.lane->positionInWindow().x) - 20.0f, static_cast<float>(d.r.f.root->height()));
+		editor.syncCards();
+		const size_t slot = d.r.f.bridge.addFxDevice("DELAY");
+		REQUIRE(slot < feathers::kMaxFxSlots);
+		const feathers::DeviceInstanceId inLane = d.r.f.bridge.fxDeviceAt(slot);
+		d.sync();
+		d.hand.pickUp(*d.lane->cardAt(d.r.f.bridge.fxSlotOf(inLane)));
+		const visage::Point over = inFrame(editor, editor.width() - 40.0f, editor.height() - 60.0f);
+		REQUIRE(d.r.f.root->frameAtPoint(over) == &editor);
+		d.hand.move(over);
+		REQUIRE(editor.dropMarkBounds().has_value());
+		CHECK_FALSE(d.lane->markedGap().has_value());
+		d.hand.release(over);
+		CHECK(d.r.f.bridge.fxSlotOf(inLane) == feathers::kNoPosition);
+		REQUIRE(bridge.chainLength(0) == 1);
+		CHECK_FALSE(editor.dropMarkBounds().has_value());
+		// AND BACK.
+		editor.syncCards();
+		const feathers::DeviceInstanceId held = bridge.deviceAtPosition(0);
+		ui::FxCard* card = editor.cardOfDeviceForTest(held);
+		REQUIRE(card != nullptr);
+		const size_t before = d.r.f.bridge.fxChain().count;
+		d.hand.pickUp(*card);
+		const visage::Point overLane = inFrame(*d.lane, d.lane->width() * 0.5f, d.lane->height() - 12.0f);
+		d.hand.move(overLane);
+		CHECK_FALSE(editor.dropGapForTest().has_value());
+		CHECK_FALSE(editor.dropMarkBounds().has_value());
+		REQUIRE(d.lane->markedGap() == std::optional<size_t>(before));
+		d.hand.release(overLane);
+		CHECK(bridge.chainLength(0) == 0);
+		CHECK(d.r.f.bridge.fxChain().count == before + 1);
+		(void)editor.updateCards();
+		d.r.f.root->removeChild(&editor);
+	}
+}
+
+TEST_CASE("device drag: a card front with no padding shows its first and last gaps inside itself") {
+	DragRack d;
+	d.r.panel->setVisible(false);
+	const feathers::DeviceInstanceId first = d.chain(0).addDevice(feathers::fx::filter::kTraits.tag);
+	const feathers::DeviceInstanceId second = d.chain(0).addDevice("DELAY");
+	d.r.view_(1);
+	d.r.set(pr::Param::ViewedChain, 0.0f);
+	d.sync();
+	if (shownCards(*d.card_()).size() < 2) {
+		d.card_()->chainArrowForTest().toggleForTest();
+		d.sync();
+	}
+	ui::ChainColumn* front = d.card_()->frontForTest().columnForTest();
+	REQUIRE(front != nullptr);
+	REQUIRE(front->shownCount() == 2);
+	front->setBounds(0.0f, 0.0f, front->width(), front->contentHeight());
+	const visage::Bounds top = front->cardBoundsForTest(first);
+	const visage::Bounds bottom = front->cardBoundsForTest(second);
+	REQUIRE(top.y() == doctest::Approx(0.0f));
+	const visage::Bounds before = front->gapBounds(0);
+	CHECK(before.y() == doctest::Approx(0.0f));
+	CHECK(before.height() == doctest::Approx(2.0f));
+	const visage::Bounds after = front->gapBounds(2);
+	CHECK(after.height() == doctest::Approx(2.0f));
+	CHECK(after.bottom() <= doctest::Approx(static_cast<float>(front->height())));
+	CHECK(after.y() >= bottom.bottom() - 2.0f);
+}
+
+TEST_CASE("device drag: every device a rack chain holds can be carried into another by its card and its card is freed on the tick") {
+	DragRack d;
+	size_t carried = 0;
+	for (const feathers::device::Descriptor& desc : feathers::kDevices) {
+		const std::string tag = desc.traits.tag;
+		if (feathers::device::unlistedInAddMenus(desc) || tag == "plug" || d.chain(0).descriptorFor(desc.traits.tag) == nullptr) {
+			continue;
+		}
+		CAPTURE(tag);
+		const feathers::DeviceInstanceId id = d.chain(0).addDevice(desc.traits.tag);
+		if (id == feathers::kNoInstance) {
+			continue;
+		}
+		d.sync();
+		ui::ChainColumn& a = d.rail(0);
+		ui::ChainColumn& b = d.rail(1);
+		ui::FxCard* card = a.cardOf(id);
+		REQUIRE(card != nullptr);
+		d.hand.pickUp(*card);
+		REQUIRE(a.dragDevice() == id);
+		const visage::Point over = inFrame(b, b.width() * 0.5f, b.height() * 0.6f);
+		d.hand.move(over);
+		CHECK(b.markedGap() == std::optional<size_t>(0));
+		d.hand.release(over);
+		CHECK(a.bridge().positionOf(id) == feathers::rack::RackBridge::kNoSlot);
+		REQUIRE(b.bridge().positionOf(id) != feathers::rack::RackBridge::kNoSlot);
+		// THE CARD THAT WAS IN HAND IS PARKED, not freed inside its own release, and goes on the next tick.
+		CHECK(a.retiredCountForTest() == 1);
+		(void)a.updateCards();
+		CHECK(a.retiredCountForTest() == 0);
+		d.chain(1).removeDevice(id);
+		d.chain(1).reapRetired();
+		d.sync();
+		++carried;
+	}
+	CHECK(carried > 20);
+}
+
+TEST_CASE("paste mark: an empty chain holding the keyboard with something to paste shows the bumper and Ctrl+V lands there") {
+	DragRack d;
+	const feathers::DeviceInstanceId made = d.chain(0).addDevice("DELAY");
+	d.sync();
+	feathers::rack::clearOsClipboard();
+	ui::ChainColumn& a = d.rail(0);
+	ui::ChainColumn& b = d.rail(1);
+	const visage::Point bare = inFrame(b, b.width() * 0.5f, b.height() * 0.6f);
+	// NOTHING TO PASTE: no bumper.
+	d.hand.click(bare);
+	CHECK_FALSE(b.markedGap().has_value());
+	// CUT FROM ONE CHAIN BY ITS KEY.
+	d.hand.pickUp(*a.cardOf(made));
+	a.cardOf(made)->cancelCardDrag();
+	REQUIRE(d.hand.key(visage::KeyCode::X));
+	d.sync();
+	REQUIRE(d.order(0).empty());
+	// THE BARE COLUMN CHOSEN: marked.
+	d.hand.click(bare);
+	REQUIRE(b.markedGap() == std::optional<size_t>(0));
+	checkBar(b.dropMarkBounds(), b, 4.0f);
+	CHECK_FALSE(a.markedGap().has_value());
+	// THE OTHER CHAIN CHOSEN: the mark goes with the hand.
+	d.hand.click(inFrame(a, a.width() * 0.5f, a.height() * 0.6f));
+	CHECK(a.markedGap() == std::optional<size_t>(0));
+	CHECK_FALSE(b.markedGap().has_value());
+	// THE CHAIN'S HEADING, above its column, chooses it too, and Ctrl+V goes there.
+	ui::FxLaneRail& railB = d.r.panel->railForTest(1);
+	d.hand.click(inFrame(railB, railB.width() * 0.5f, 14.0f));
+	REQUIRE(d.hand.focus == &railB);
+	REQUIRE(b.markedGap() == std::optional<size_t>(0));
+	CHECK(d.hand.key(visage::KeyCode::V));
+	CHECK(d.order(0).empty());
+	CHECK(d.order(1).size() == 1);
+	CHECK_FALSE(b.markedGap().has_value()); // it holds a device now
+
+	// THE CARD'S FRONT IN TABS: the tab pressed names the chain, and its empty front says so.
+	d.r.view_(1);
+	d.sync();
+	ui::RackTabBar& bar = d.card_()->tabBarForTest();
+	d.hand.click(inFrame(bar, bar.tabCentre(0).x, bar.tabCentre(0).y));
+	d.sync();
+	ui::ChainColumn* front = d.card_()->frontForTest().columnForTest();
+	REQUIRE(front != nullptr);
+	REQUIRE(front->deviceCount() == 0);
+	CHECK(front->markedGap() == std::optional<size_t>(0));
+	d.hand.click(inFrame(bar, bar.tabCentre(1).x, bar.tabCentre(1).y));
+	d.sync();
+	front = d.card_()->frontForTest().columnForTest();
+	REQUIRE(front != nullptr);
+	CHECK_FALSE(front->markedGap().has_value()); // that chain holds a device
+	d.hand.click(inFrame(bar, bar.tabCentre(0).x, bar.tabCentre(0).y));
+	d.sync();
+	front = d.card_()->frontForTest().columnForTest();
+	REQUIRE(front != nullptr);
+	CHECK(front->markedGap() == std::optional<size_t>(0));
+	CHECK(d.hand.key(visage::KeyCode::V));
+	CHECK(d.order(0).size() == 1);
+
+	// THE WINDOW'S TABS, the same.
+	d.chain(0).removeDevice(d.order(0)[0]);
+	d.sync();
+	ui::RackTabBar& windowBar = d.r.panel->tabBarForTest();
+	d.hand.click(inFrame(windowBar, windowBar.tabCentre(0).x, windowBar.tabCentre(0).y));
+	d.sync();
+	CHECK(d.rail(0).markedGap() == std::optional<size_t>(0));
+}
+
+TEST_CASE("paste mark: the empty fx lane pressed with something to paste shows the bumper above its empty slot") {
+	DragRack d;
+	d.r.panel->setVisible(false);
+	const feathers::DeviceInstanceId made = d.chain(0).addDevice("DELAY");
+	const feathers::DeviceInstanceId ids[] = { made };
+	feathers::rack::setPasteboard(feathers::rack::liftFragment(d.chain(0), ids));
+	REQUIRE(d.r.f.bridge.removeFxDevice(d.r.f.bridge.fxSlotOf(d.r.id)));
+	d.lane->resized();
+	REQUIRE(d.r.f.bridge.fxChain().count == 0);
+	CHECK_FALSE(d.lane->markedGap().has_value());
+	d.hand.click(inFrame(*d.lane, d.lane->width() * 0.5f, d.lane->height() - 12.0f));
+	REQUIRE(d.lane->markedGap() == std::optional<size_t>(0));
+	const visage::Bounds bar = *d.lane->dropMarkBounds();
+	CHECK(bar.height() == doctest::Approx(2.0f));
+	CHECK(bar.y() > 0.0f);
+	CHECK(bar.bottom() < d.lane->addBounds().y());
+	CHECK(d.hand.key(visage::KeyCode::V));
+	CHECK(d.r.f.bridge.fxChain().count == 1);
+	CHECK_FALSE(d.lane->markedGap().has_value());
+	d.r.slot = d.r.f.bridge.addFxDevice(pr::kTraits.tag); // what the fixture's destructor takes away
 }

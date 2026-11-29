@@ -107,6 +107,7 @@ ParallelRackExpanded::ParallelRackExpanded(backplane::DeviceHost& host, WidgetRe
 		return !(chainRename_ != nullptr && chainRename_->renaming()) && model_ != nullptr && model_->view() != RackViewKind::Strips && rail != nullptr && rail->rail != nullptr
 		       && rail->rail->column() != nullptr && rail->rail->column()->processKeyPress(e);
 	};
+	onFocusChange() += [this](bool, bool) { (void)markPasteTarget(); };
 	for (size_t i = 0; i < kKnobs.size(); ++i) {
 		controls_.push_back(
 		    std::make_unique<DeviceControl>(host, id, pr::kDescriptor, static_cast<size_t>(kKnobs[i])));
@@ -929,33 +930,19 @@ void ParallelRackExpanded::addChain() {
 	}
 }
 
-bool ParallelRackExpanded::moveAcrossChains(uint16_t from, std::span<const DeviceInstanceId> ids, visage::Point inWindow) {
-	// **A RACK'S CHAINS SHARE ONE ID COUNTER** (gap G3), so a device keeps its id across them — `FragmentVerbs::moveInto`
-	// (ids kept, its routes kept where the new chain's gate admits them, ONE undo step in the source chain's history,
-	// which forwards out to the host's).
-	ChainColumn* source = nullptr;
-	for (const auto& r : rails_) {
-		if (r->id == from) {
-			source = r->rail->column();
+bool ParallelRackExpanded::markPasteTarget() {
+	const ChainRail* viewed =
+	    hasKeyboardFocus() && model_ != nullptr && model_->view() != RackViewKind::Strips ? viewedRail() : nullptr;
+	bool changed = false;
+	for (auto& r : rails_) {
+		if (r != nullptr && r->rail != nullptr) {
+			changed = r->rail->setPasteFocus(r.get() == viewed) || changed;
 		}
 	}
-	if (source == nullptr || ids.empty()) {
-		return false;
-	}
-	for (const auto& r : rails_) {
-		ChainColumn* target = r->rail->column();
-		if (r->id == from || target == nullptr || r->rail->collapsed()) {
-			continue;
-		}
-		const std::optional<size_t> position = target->dropPositionAtWindow(inWindow);
-		if (!position.has_value()) {
-			continue;
-		}
-		const std::vector<DeviceInstanceId> moved = source->selection().verbs().moveInto(target->bridge(), ids, *position);
-		return !moved.empty();
-	}
-	return false;
+	return changed;
 }
+
+
 
 void ParallelRackExpanded::removeChain(uint16_t chainId) {
 	pr::Rack* rack = pr::rackOf(host_.containerSurfaceOf(id_));
@@ -1085,10 +1072,6 @@ bool ParallelRackExpanded::follow() {
 					kept->rail->setPresentedOn(presenter_);
 				}
 				kept->rail->setNest(innerNest());
-				// A CARD DROPPED ON ANOTHER CHAIN'S COLUMN MOVES THERE (backlog NQ).
-				kept->rail->setOnDropOutside([this, from = ids[i]](std::span<const DeviceInstanceId> moved, visage::Point at) {
-					return moveAcrossChains(from, moved, at);
-				});
 				viewport_->addChild(kept->rail.get());
 			}
 			next.push_back(std::move(kept));
@@ -1286,6 +1269,7 @@ bool ParallelRackExpanded::updateContent() {
 		minimumSizeChanged();
 		layOut();
 	}
+	moved = markPasteTarget() || moved;
 	moved = spectrum_->refresh() || moved;
 	moved = (positionBar_->isVisible() && positionBar_->refresh()) || moved;
 	// THE LIST'S SOURCE MOVED (a rail's modulator armed or put back): it repaints for the one it follows now.

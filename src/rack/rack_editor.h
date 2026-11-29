@@ -25,6 +25,7 @@
 #include "device/subscribers.h"
 #include "plugin/ui/edit_history.h"
 #include "plugin/ui/device_rename.h"
+#include "plugin/ui/device_drop.h"
 #include "plugin/ui/card_factory.h"
 #include "plugin/ui/device_control.h"
 #include "plugin/ui/expanded_canvas.h"
@@ -171,7 +172,7 @@ private:
 	bool dragging_ = false;
 };
 
-class RackEditor : public visage::Frame, public ui::TooltipHost {
+class RackEditor : public visage::Frame, public ui::TooltipHost, public ui::DeviceDropTarget {
 public:
 	RackEditor(RackBridge& bridge, ui::ModState& mod, ui::EditHistory& history);
 	~RackEditor() override;
@@ -326,6 +327,14 @@ public:
 	/// Whether the gap in flight is in a site's POST (backlog NZ) rather than this editor's own chain.
 	bool dropIntoPostForTest() const noexcept { return dropIntoPost_; }
 	visage::Bounds gapBoundsForTest(size_t gap) const { return gapBounds(gap); }
+	/// **A CARD FROM ANOTHER SURFACE** (`device_drop.h`): where it would land in this editor's chain (or a site's POST),
+	/// and the bumper that says so.
+	[[nodiscard]] std::optional<ui::DeviceDrop> dropAt(visage::Point inWindow,
+	                                                   std::span<const device::Descriptor* const> devices) override;
+	void showDrop(const std::optional<ui::DeviceDrop>& drop) override;
+	/// WHERE THE BUMPER STANDS NOW — another surface's card, this editor's own drag, or, for an empty chain holding the
+	/// keyboard with something to paste, where the paste would land (in a site, the segment last pressed). None: no bumper.
+	[[nodiscard]] std::optional<visage::Bounds> dropMarkBounds() const;
 	/// Where a device's card sits in this editor, for a case that drives a drag in the card's coordinates.
 	visage::Bounds cardBoundsForTest(DeviceInstanceId device) const;
 
@@ -670,7 +679,8 @@ private:
 	[[nodiscard]] std::vector<DeviceInstanceId> editOrder() const;
 	/// The selection a key, a menu or a drag of `device` acts on: POST's for a POST card, else this editor's own.
 	[[nodiscard]] ui::LaneSelection& selectionOf(DeviceInstanceId device);
-	/// The selection the keys act on: POST's while it holds anything, else this editor's own.
+	/// The selection the keys act on: POST's while it holds anything; with nothing selected in either, that of the
+	/// segment last pressed (so an empty POST can be pasted into); else this editor's own.
 	[[nodiscard]] ui::LaneSelection& keySelection();
 	/// The selection (and so the verbs and their history) of `lane`: POST's for POST, this editor's otherwise.
 	[[nodiscard]] ui::LaneSelection& selectionOfLane(RackBridge& lane);
@@ -689,6 +699,23 @@ private:
 	std::optional<size_t> dropGap_;
 	/// WHICH CHAIN `dropGap_` COUNTS IN (backlog NZ): a site's POST, or this editor's own (PRE, in a site).
 	bool dropIntoPost_ = false;
+	/// THE SEGMENT LAST CHOSEN BY HAND (a press on its bare lane, or a selection there): POST, or this editor's own.
+	bool pressedPost_ = false;
+	[[nodiscard]] bool keysOnPost() const;
+	/// The mark on the one other surface under a held card.
+	ui::DeviceDragOut dragOut_;
+	bool keyFocus_ = false;
+	bool clipHeld_ = false;
+	/// Ask the clipboard again (a focus arriving, a press, an edit under it) and repaint the bumper.
+	void refreshPasteMark();
+	/// Ends the drag in hand, taking down whatever it marked.
+	void endDrag();
+	/// The devices a drag of `device`'s card carries, and whether another surface takes them at `inEditor` (marking it).
+	[[nodiscard]] std::vector<DeviceInstanceId> heldBy(DeviceInstanceId device);
+	[[nodiscard]] bool markElsewhere(visage::Point inEditor);
+	/// **A CARD IS FREED ON THE TICK, NOT WHERE IT LEAVES THE CHAIN**: a drag into another chain takes the dragged card
+	/// out from inside its own release handler. Freed at the next `updateCards`.
+	std::vector<std::unique_ptr<ui::FxCard>> retiredCards_;
 	/// The gap a pointer names in a site's view, and in which chain: left of the first partition is PRE, right of the
 	/// second is POST, and over the centre is nothing (the device is where the site sits, not a place to drop).
 	struct DropTarget {
@@ -696,6 +723,8 @@ private:
 		size_t gap = 0;
 	};
 	std::optional<DropTarget> dropTargetAt(visage::Point position) const;
+	/// The gap another surface's card is held over.
+	std::optional<DropTarget> foreignDrop_;
 	void setDropTarget(std::optional<DropTarget> target) noexcept {
 		dropGap_ = target.has_value() ? std::optional<size_t> { target->gap } : std::nullopt;
 		dropIntoPost_ = target.has_value() && target->post;
@@ -708,7 +737,8 @@ private:
 	visage::Point dragPoint_ { 0.0f, 0.0f };
 	/// WHERE THE BUMPER IS DRAWN for a gap — a vertical bar BETWEEN two cards, which is the fx lane's
 	/// horizontal one turned ninety degrees along with everything else in this lane.
-	visage::Bounds gapBounds(size_t gap) const;
+	visage::Bounds gapBounds(size_t gap) const { return gapBounds(gap, dropIntoPost_); }
+	visage::Bounds gapBounds(size_t gap, bool post) const;
 	/// THE MACRO MENU'S HOOKS FOR MACRO `index` — the bridge's reads and verbs,
 	/// one spelling for the standalone row and both of `setOuterDevice`'s.
 	ui::MacroMenuHooks macroMenuHooks(size_t index);

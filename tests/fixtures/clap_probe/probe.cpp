@@ -380,11 +380,13 @@ bool registerFd(const clap_plugin* p, int fd) {
 	return f != nullptr && f->register_fd(s.host, fd, CLAP_POSIX_FD_READ);
 }
 
+/// A parameter event the editor or a test seam made, waiting for the next flush or block (defined with the extension).
+void queuePending(Probe& s, uint16_t type, clap_id id, double value);
+
 // --- the editor: an X11 window of one colour, on a connection of its own ---
 #if defined(__linux__)
 std::atomic<uint32_t> gOrderViolations { 0 };
 std::atomic<uint32_t> gDestroyedTotal { 0 };
-void queuePending(Probe& s, uint16_t type, clap_id id, double value);
 
 ProbeGui& guiOf(const clap_plugin* p) { return self(p).gui; }
 

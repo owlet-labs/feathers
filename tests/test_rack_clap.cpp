@@ -7632,6 +7632,68 @@ TEST_CASE("Escape over a detached panel cancels an armed assign and a menu opene
 	CHECK(v.overlay().panelCount() == 1); // the newest open thing was the arm
 }
 
+// A WINDOW OF OUR OWN IS DRAWN AT THE EDITOR'S ZOOM, as wide and as tall as its window, opened at a zoom and after the zoom changes with it open.
+TEST_CASE("a detached panel and a plugin's window are drawn at the editor's zoom across the whole window, opened at it and after it changes") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	PanelVenue v;
+	v.gui.setUiScaleForTest(1.5);
+	for (int i = 0; i < 5; ++i) {
+		v.gui.tick();
+	}
+	const ::Window w = v.leave();
+	auto frame = ui::pluginWindowMaker({ nullptr, nullptr, feathers::kNoInstance, "Hosted", {} })(v.editor, "Hosted", 320, 200, v.overlay().dpiScale());
+	REQUIRE(frame != nullptr);
+	frame->show();
+	ui::window_kind::moveTo(frame->windowId(), 1100, 500);
+	const uint32_t ground = ui::kSurfaceRaised & 0xFFFFFFu;
+	const auto check = [&](float scale) {
+		for (int i = 0; i < 60; ++i) {
+			v.gui.tick();
+			frame->pump();
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		CAPTURE(scale);
+		struct Looked {
+			::Window window;
+			const visage::Frame* head;
+			const char* name;
+		};
+		for (const Looked& l : { Looked { w, &v.panel(), "panel" }, Looked { static_cast<::Window>(frame->windowId()), ui::pluginWindowFacts(frame.get()).panel, "plugin" } }) {
+			CAPTURE(std::string(l.name));
+			const ui::window_kind::Facts f = v.facts(l.window);
+			CHECK(l.head->dpiScale() == scale);
+			CHECK(std::abs(l.head->nativeWidth() - f.width) <= 1);
+			CHECK(std::abs(l.head->nativeHeight() - f.height) <= 1);
+			// THE FAR EDGES ARE PAINTED, not a margin the drawing stopped short of (the corners are the panel's rounding).
+			uint32_t right = 0;
+			uint32_t bottom = 0;
+			const int in = static_cast<int>(std::lround(6.0f * scale)); // inside the panel's pad, clear of its outline
+			REQUIRE(ui::window_kind::pixelAt(l.window, f.width - in, f.height / 2, &right));
+			REQUIRE(ui::window_kind::pixelAt(l.window, f.width / 2, f.height - in, &bottom));
+			CHECK(right == ground);
+			CHECK(bottom == ground);
+		}
+		const auto content = frame->contentRect();
+		const ui::window_kind::Facts f = v.facts(static_cast<::Window>(frame->windowId()));
+		CHECK(f.width == content.width + 2 * frame->margin());
+	};
+	REQUIRE(v.overlay().dpiScale() == 1.5f);
+	check(1.5f);
+	v.gui.setUiScaleForTest(1.25);
+	for (int i = 0; i < 5; ++i) {
+		v.gui.tick();
+	}
+	const float now = v.overlay().dpiScale();
+	REQUIRE(now == 1.25f);
+	frame->setScale(now);
+	frame->setContentSize(260, 170);
+	check(now);
+	frame.reset();
+	ui::releaseRetiredPluginWindows();
+}
+
 // A PLUGIN INSIDE A RACK: its window outlives the rack's panel (the column its card sat in), so the head may call nothing of that column, its close mark
 // must still be acted on, and Escape outside a mode must leave the panel alone.
 TEST_CASE("a plugin window opened from a rack's panel loses its menu with the panel and gets it back, closes by its mark and keeps Escape from the panel") {

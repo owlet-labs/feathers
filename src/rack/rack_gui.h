@@ -129,6 +129,7 @@ public:
 	size_t altPauseFramesForTest() const noexcept { return altPauseFrames_; }
 	/// The global UI scale in force (backlog EJ) — the same preference Feathers' editor reads.
 	double uiScaleForTest() const noexcept { return window_.uiScale(); }
+	void setUiScaleForTest(double scale) { setUiScale(scale); }
 	double contentScaleForTest() const noexcept { return window_.contentScaleForTest(); }
 	/// The window the editor is IN, for a case asking whether a frame reached the live window (backlog GP).
 	const visage::ApplicationWindow* appForTest() const noexcept { return window_.app(); }

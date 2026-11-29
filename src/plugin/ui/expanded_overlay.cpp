@@ -470,7 +470,7 @@ void ExpandedOverlay::layOutDetached(Slot& slot) {
 	const int w = static_cast<int>(std::lround(width * shell.scale));
 	const int h = static_cast<int>(std::lround(height * shell.scale));
 	window_kind::resize(*shell.window, w, h);
-	shell.window->setDpiScale(shell.scale);
+	window_kind::applyScale(*shell.window, shell.scale, w, h);
 	slot.panel->setBounds(0.0f, 0.0f, static_cast<float>(w) / shell.scale, static_cast<float>(h) / shell.scale);
 	const visage::Bounds box = slot.panel->contentBounds();
 	slot.content->setBounds(box.x(), box.y(), box.width(), box.height());
@@ -1036,7 +1036,8 @@ bool ExpandedOverlay::updateContent() {
 			told = true;
 		}
 		// A DETACHED WINDOW FOLLOWS THE EDITOR'S SCALE, which moves nothing logical.
-		if (slot->shell != nullptr && dpiScale() > 0.0f && slot->shell->scale != dpiScale()) {
+		if (slot->shell != nullptr && dpiScale() > 0.0f
+		    && (slot->shell->scale != dpiScale() || (window_kind::scaleOf(*slot->shell->window) > 0.0f && window_kind::scaleOf(*slot->shell->window) != dpiScale()))) {
 			layOutDetached(*slot);
 		}
 	}

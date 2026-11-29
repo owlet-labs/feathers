@@ -28,6 +28,26 @@
 
 namespace feathers::ui::window_kind {
 
+void applyScale(visage::ApplicationWindow& window, float scale, int width, int height) {
+	visage::Window* native = window.window();
+	if (native == nullptr || !(scale > 0.0f) || width <= 0 || height <= 0) {
+		return;
+	}
+	if (native->drawScale() != scale) {
+#if defined(__APPLE__)
+		native->setContentScale(scale / native->dpiScale()); // the window's own scale is the display's backing scale: the editor's rides on top
+#else
+		native->setDpiScale(scale);
+#endif
+		native->handleResized(width, height + 1); // the top frame reads the scale only when laid out at other bounds
+	}
+	native->handleResized(width, height);
+}
+
+float scaleOf(const visage::ApplicationWindow& window) {
+	return window.window() != nullptr ? window.window()->drawScale() : 0.0f;
+}
+
 #if defined(__linux__)
 
 namespace {

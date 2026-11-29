@@ -254,6 +254,9 @@ public:
 			shell_->panel->redraw(); // the "..." goes and comes with whoever answers it
 		}
 		window_kind::handKeyboardBack(native_, content_);
+		if (const float drawn = window_kind::scaleOf(*shell_->window); drawn > 0.0f && drawn != scale_) {
+			layOut(); // the window took a scale of its own (another monitor)
+		}
 		// LAST: what it delivers may close this frame, so only the shell is touched afterwards. Never inside itself.
 		if (Shell* shell = shell_.get(); shell->window->window() != nullptr && !shell->delivering) {
 			shell->delivering = true;
@@ -282,7 +285,7 @@ private:
 		if (shell_ == nullptr || shell_->window == nullptr) {
 			return;
 		}
-		shell_->window->setDpiScale(scale_);
+		window_kind::applyScale(*shell_->window, scale_, fullWidth(), fullHeight());
 		const float w = static_cast<float>(fullWidth()) / scale_;
 		const float h = static_cast<float>(fullHeight()) / scale_;
 		shell_->panel->setBounds(0.0f, 0.0f, w, h);

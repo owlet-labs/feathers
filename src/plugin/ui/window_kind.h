@@ -35,6 +35,11 @@ namespace feathers::ui::window_kind {
 uint64_t show(visage::ApplicationWindow& window, int width, int height, uint64_t transientFor);
 /// Resize the shown window.
 void resize(visage::ApplicationWindow& window, int width, int height);
+/// DRAW THIS WINDOW, `width` by `height` native pixels, AT `scale`: set on the native window, which is what visage's top frame reads on every resize (a scale
+/// set on the frames alone is overwritten by the window's own), and laid out at once. Nothing without a native window.
+void applyScale(visage::ApplicationWindow& window, float scale, int width, int height);
+/// The scale the window is being drawn at (0 without a native window).
+[[nodiscard]] float scaleOf(const visage::ApplicationWindow& window);
 /// Where the window's top-left stands on the screen, and moving it there.
 [[nodiscard]] bool position(uint64_t window, int* x, int* y);
 void moveTo(uint64_t window, int x, int y);

@@ -240,6 +240,11 @@ public:
 		if (nested_ != nullptr) {
 			nested_->service([this] { commit(); });
 		}
+		// AND THE BEAT OF THE DEVICES HERE AND IN EVERY CHAIN INSIDE (a hosted plugin does its main-thread work on it, closing its window included). A
+		// bridge that owns the host slots gives it on its other visit (`serviceHostSlots`).
+		if (slots_ == nullptr) {
+			beatDevices();
+		}
 		return dropped;
 	}
 
@@ -266,6 +271,8 @@ public:
 	/// are one kind. A service's drops ADD to what is held; a load's report is ADDED too, so a chain loaded
 	/// twice before anybody looked says both.
 	void noteRefusedRoutes(const RouteRefusals& refused) { loadReport_.mergeRoutes(refused); }
+	/// The message-thread beat of every device here, then of every chain inside (`Converger::serviceContainers`), with what their gates refused.
+	void beatDevices() noexcept;
 	void noteLoadReport(const LoadReport& report) { loadReport_.merge(report); }
 	[[nodiscard]] LoadReport takeLoadReport() {
 		LoadReport out = std::move(loadReport_);

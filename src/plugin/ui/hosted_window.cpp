@@ -33,26 +33,36 @@ namespace {
 class HeadSource final : public ExpandedView {
 public:
 	/// `leaving` is told when a verb of the menu is about to take the device out, from inside the window's own dispatch.
-	HeadSource(const PluginWindowHead& head, std::function<void()> leaving) : name_(head.name) {
+	HeadSource(const PluginWindowHead& head, std::function<void()> leaving) : name_(head.name), menu_(head.openMenu), leaving_(std::move(leaving)) {
 		setWatched(head.host, head.descriptor, head.device);
-		if (head.openMenu) {
-			onDeviceMenu = [open = head.openMenu, leaving = std::move(leaving)](const SlotMenuOrigin& origin) {
-				SlotMenuOrigin ours = origin;
-				ours.closeWindow = [leaving, close = origin.closeWindow] {
-					leaving();
-					if (close) {
-						close();
-					}
-				};
-				open(ours);
-			};
-		}
 	}
 	visage::Point minimumSize() const override { return { 0.0f, 0.0f }; }
 	std::string title() const override { return name_; }
+	bool hasDeviceMenu() const override { return !menu_.expired(); }
+	void openDeviceMenu(const SlotMenuOrigin& origin) override {
+		const std::shared_ptr<PluginWindowMenu> open = menu_.lock(); // held for the call, which may take its card away
+		if (open == nullptr) {
+			return;
+		}
+		SlotMenuOrigin ours = origin;
+		ours.closeWindow = [leaving = leaving_, close = origin.closeWindow] {
+			leaving();
+			if (close) {
+				close();
+			}
+		};
+		(*open)(ours);
+	}
+	void offer(const std::shared_ptr<PluginWindowMenu>& menu) {
+		if (menu_.expired()) {
+			menu_ = menu;
+		}
+	}
 
 private:
 	std::string name_;
+	std::weak_ptr<PluginWindowMenu> menu_;
+	std::function<void()> leaving_;
 };
 
 /// THE ASSIGN GLOW, over the panel and under no pointer: the margin round the plugin's window, in the host's colour.
@@ -76,6 +86,8 @@ public:
 
 /// EVERYTHING visage OWNS FOR ONE WINDOW, retired as one.
 struct Shell {
+	/// Its window is handing out its own events right now.
+	bool delivering = false;
 	std::unique_ptr<HeadSource> source;
 	std::unique_ptr<ExpandedPanel> panel;
 	std::unique_ptr<Glow> glow;
@@ -90,6 +102,13 @@ std::vector<std::unique_ptr<Shell>>& retired() {
 
 class PluginWindowFrame;
 
+/// How many windows are handing out their events: visage's draw runs every timer there is, so an editor's beat, and with it a close or a release, can
+/// run inside a delivery. Nothing retired is freed while this is not zero.
+int& deliveries() {
+	static int n = 0;
+	return n;
+}
+
 /// Every window that stands, for the editor that opened it to put away and bring back. Never destroyed at process exit (see `retired`).
 std::vector<PluginWindowFrame*>& standing() {
 	static auto* frames = new std::vector<PluginWindowFrame*>;
@@ -99,7 +118,8 @@ std::vector<PluginWindowFrame*>& standing() {
 class PluginWindowFrame final : public hosting::PluginFrame {
 public:
 	PluginWindowFrame(const PluginWindowHead& head, uint64_t transientFor, uint32_t width, uint32_t height, double scale)
-	    : owner_(transientFor), scale_(scale > 0.0 ? static_cast<float>(scale) : 1.0f), width_(width), height_(height), shell_(std::make_unique<Shell>()) {
+	    : owner_(transientFor), host_(head.host), device_(head.device), scale_(scale > 0.0 ? static_cast<float>(scale) : 1.0f), width_(width),
+	      height_(height), shell_(std::make_unique<Shell>()) {
 		standing().push_back(this);
 		shell_->source = std::make_unique<HeadSource>(head, [this] { inDispatch_ = true; });
 		shell_->panel = std::make_unique<ExpandedPanel>(
@@ -146,8 +166,8 @@ public:
 
 	~PluginWindowFrame() override {
 		std::erase(standing(), this);
-		// THE CHILD FIRST (the plugin has let go of it), then the window. visage's objects are freed at once, except where a verb of the head's menu is taking the
-		// device out from inside this window's own dispatch: those are kept and freed on a later beat.
+		// THE CHILD FIRST (the plugin has let go of it), then the window. visage's objects are freed at once, except from inside this window's own dispatch (a verb of
+		// the head's menu taking the device out, a beat that ran while the window delivered its events): those are taken apart and freed on a later beat.
 		window_kind::destroyChild(content_);
 		if (shell_->window != nullptr) {
 			shell_->window->onWindowContentsResized().clear();
@@ -155,7 +175,12 @@ public:
 		window_kind::hide(native_);
 		shell_->panel->setEnableSource(nullptr);
 		shell_->panel->onKeyPress().clear();
-		if (inDispatch_) {
+		if (inDispatch_ || shell_->delivering) {
+			if (shell_->window != nullptr) {
+				// NOTHING MORE REACHES THE HEAD, whose callbacks are this frame's.
+				shell_->window->removeChild(shell_->panel.get());
+				shell_->window->removeChild(shell_->glow.get());
+			}
 			retired().push_back(std::move(shell_));
 		}
 	}
@@ -188,6 +213,11 @@ public:
 		window_kind::hide(native_);
 	}
 	[[nodiscard]] uint64_t owner() const { return owner_; }
+	void offerMenu(const backplane::DeviceHost* host, DeviceInstanceId device, const std::shared_ptr<PluginWindowMenu>& menu) {
+		if (host == host_ && device == device_ && shell_ != nullptr) {
+			shell_->source->offer(menu);
+		}
+	}
 	/// THE EDITOR GOES OUT OF SIGHT: so does this, remembering where it stood.
 	void putAway() {
 		if (shown_ && !putAway_) {
@@ -219,9 +249,18 @@ public:
 	void pump() override {
 		(void)shell_->panel->syncEnable();
 		(void)shell_->panel->syncSide();
+		if (const bool menu = shell_->source->hasDeviceMenu(); menu != menuShown_) {
+			menuShown_ = menu;
+			shell_->panel->redraw(); // the "..." goes and comes with whoever answers it
+		}
 		window_kind::handKeyboardBack(native_, content_);
-		if (shell_->window->window() != nullptr) {
-			shell_->window->window()->processPluginFdEvents(); // last: what it delivers may close this frame
+		// LAST: what it delivers may close this frame, so only the shell is touched afterwards. Never inside itself.
+		if (Shell* shell = shell_.get(); shell->window->window() != nullptr && !shell->delivering) {
+			shell->delivering = true;
+			++deliveries();
+			shell->window->window()->processPluginFdEvents();
+			--deliveries();
+			shell->delivering = false;
 		}
 	}
 	bool pixelAt(int x, int y, uint32_t* rgb) const override { return window_kind::pixelAt(native_, x, y, rgb); }
@@ -253,6 +292,10 @@ private:
 	}
 
 	uint64_t owner_ = 0;
+	/// Whose window this is: what an offer of a menu is matched by.
+	const backplane::DeviceHost* host_ = nullptr;
+	DeviceInstanceId device_ = kNoInstance;
+	bool menuShown_ = false;
 	bool shown_ = false;
 	bool putAway_ = false;
 	int keptX_ = 0;
@@ -287,7 +330,17 @@ hosting::PluginFrameMaker pluginWindowMaker(PluginWindowHead head) {
 	};
 }
 
-void releaseRetiredPluginWindows() { retired().clear(); }
+void releaseRetiredPluginWindows() {
+	if (deliveries() == 0) {
+		retired().clear();
+	}
+}
+
+void offerPluginWindowMenu(const backplane::DeviceHost* host, DeviceInstanceId device, const std::shared_ptr<PluginWindowMenu>& menu) {
+	for (PluginWindowFrame* frame : standing()) {
+		frame->offerMenu(host, device, menu);
+	}
+}
 
 void hidePluginWindows(uint64_t owner) {
 	for (PluginWindowFrame* frame : standing()) {

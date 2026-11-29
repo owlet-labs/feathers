@@ -2412,6 +2412,10 @@ target_include_directories(clap_probe_pair PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/f
 add_dependencies(test_clap_guest clap_probe clap_probe_other clap_probe_pair clap_probe_abort scan_child)
 # test_clap_render hosts the probe inside Feathers (a plugin's wake request against the plugin's sleep).
 add_dependencies(test_clap_render clap_probe)
+# test_rack_clap opens the probe's editor from a card inside the rack's editor.
+add_dependencies(test_rack_clap clap_probe)
+target_include_directories(test_rack_clap PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
+target_compile_definitions(test_rack_clap PRIVATE "FEATHERS_CLAP_PROBE_PATH=\"$<TARGET_FILE:clap_probe>\"")
 target_compile_definitions(test_clap_render PRIVATE "FEATHERS_CLAP_PROBE_PATH=\"$<TARGET_FILE:clap_probe>\"")
 target_link_libraries(test_clap_guest PRIVATE feathers-ui feathers-gui-bridge feathers-synth feathers-rack feathers-fx feathers-hosting feathers-warnings)
 target_include_directories(test_clap_guest PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)

@@ -4317,3 +4317,73 @@ TEST_CASE("per-device outputs: a device swapped at a slot is read through every 
 	render(2);
 	check();
 }
+
+// A RACK WITH A MODULATOR RACK OF ITS OWN STANDS BETWEEN ITS CHAINS AND ITS HOST for sources; whether it is switched on is still its host's to answer.
+TEST_CASE("a chain of a rack or a Chain that has a modulator rack still answers whether it is switched on, in Feathers' lane and nested") {
+	namespace pr = feathers::rack::parallel;
+	feathers::ParamSet params;
+	feathers::Synth synth { params };
+	feathers::ParamBridge bridge;
+	synth.activate(48000.0, 4096);
+	synth.setCatalogue(feathers::hostCatalogue());
+	synth.setOuterGateMaker(&feathers::rack::ChainRecord::gateOver, &bridge.chainRecord());
+	const auto place = [&](const char* tag) {
+		const size_t slot = bridge.addFxDevice(tag);
+		REQUIRE(slot < feathers::kMaxFxSlots);
+		bridge.refresh();
+		const feathers::DeviceInstanceId id = bridge.fxDeviceAt(slot);
+		REQUIRE(id != feathers::kNoInstance);
+		feathers::publishEditorLanes(bridge, params, synth);
+		(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+		REQUIRE(bridge.fxBodies().surfaceOf(id) != nullptr);
+		return id;
+	};
+	const feathers::DeviceInstanceId serial = place(feathers::composite::kTraits.tag);
+	const feathers::DeviceInstanceId parallel = place(pr::kDescriptor.traits.tag);
+
+	void* serialStorage = bridge.fxBodies().surfaceOf(serial);
+	feathers::rack::RackBridge* serialChain = feathers::rack::bridgeOf(serialStorage);
+	REQUIRE(serialChain != nullptr);
+	// A RACK INSIDE THE CHAIN, made before the Chain has a modulator rack and asked again after.
+	const feathers::DeviceInstanceId nested = serialChain->addDevice(pr::kDescriptor.traits.tag);
+	REQUIRE(nested != feathers::kNoInstance);
+	serialChain->drain();
+	pr::Rack* nestedRack = pr::rackOf(serialChain->containerSurfaceOf(nested));
+	REQUIRE(nestedRack != nullptr);
+	pr::Rack* parallelRack = pr::rackOf(bridge.fxBodies().surfaceOf(parallel));
+	REQUIRE(parallelRack != nullptr);
+
+	std::vector<feathers::rack::RackBridge*> lanes;
+	const auto giveLane = [&](feathers::rack::InnerChain* lane) {
+		REQUIRE(lane != nullptr);
+		REQUIRE(lane->bridge()->addDevice(feathers::mod::lfo::kTraits.tag) != feathers::kNoInstance);
+		lanes.push_back(lane->bridge());
+	};
+	giveLane(feathers::rack::ensureChainLane(serialStorage));
+	giveLane(parallelRack->ensureLane());
+	giveLane(nestedRack->ensureLane());
+
+	REQUIRE(parallelRack->chainAt(0) != nullptr);
+	REQUIRE(nestedRack->chainAt(0) != nullptr);
+	const std::vector<feathers::rack::RackBridge*> ofSerial { serialChain, lanes[0], nestedRack->chainAt(0)->bridge(), lanes[2] };
+	const std::vector<feathers::rack::RackBridge*> ofParallel { parallelRack->chainAt(0)->bridge(), lanes[1] };
+	for (const auto* b : ofSerial) {
+		CHECK(b->containersEnabled());
+	}
+	for (const auto* b : ofParallel) {
+		CHECK(b->containersEnabled());
+	}
+	const int off = feathers::composite::kDescriptor.traits.enableControl;
+	REQUIRE(off >= 0);
+	bridge.setDeviceControl(serial, static_cast<size_t>(off), 0.0f);
+	for (const auto* b : ofSerial) {
+		CHECK_FALSE(b->containersEnabled());
+	}
+	for (const auto* b : ofParallel) {
+		CHECK(b->containersEnabled());
+	}
+	bridge.setDeviceControl(parallel, static_cast<size_t>(pr::kDescriptor.traits.enableControl), 0.0f);
+	for (const auto* b : ofParallel) {
+		CHECK_FALSE(b->containersEnabled());
+	}
+}

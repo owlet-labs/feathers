@@ -1067,7 +1067,11 @@ void ChainColumn::showSlotMenu(DeviceInstanceId device, const SlotMenuOrigin* or
 	// WHERE THE HEADER WAS PRESSED, in the window's coordinates: the preset box stands there.
 	const visage::Bounds pressAt = origin != nullptr && origin->source != nullptr ? anchorInWindow(*origin->source, origin->anchor)
 	                                                                                : anchorInWindow(*this, menuAnchorFor(bridge_.positionOf(device)));
-	menu.onSelection() = [this, device, options, closeWindow, pressAt](int id) {
+	// THE MENU MAY STAND IN A PLUGIN'S WINDOW, which outlives this column.
+	menu.onSelection() = [this, alive = std::weak_ptr<const bool>(alive_), device, options, closeWindow, pressAt](int id) {
+		if (alive.expired()) {
+			return;
+		}
 		if (id == DeviceRename::kRenameRow || id == DeviceRename::kClearRow) {
 			if (FxCard* card = cardOf(device); card != nullptr) {
 				(void)rename_->pick(id, bridge_, device, *card, card->renameAnchor());

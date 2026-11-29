@@ -188,6 +188,8 @@ bool RackGui::create(const char* api, bool isFloating) noexcept {
 	editor_->offerFilter = offerFilter;
 	// ASSIGN MODE ON THE EDITOR'S ESC STACK (backlog NN) — the rack's whole follow-tree, nested chains included.
 	armEscape_.attach(mod_, editor_->escapeStack());
+	// WITH A PLUGIN'S WINDOW OPEN, ESC OUTSIDE A MODE IS THE HOST'S: it must not close the panel the plugin's device sits in under a hand working in it.
+	editor_->escapeStack().setLeaveStanding([this] { return !ui::pluginWindowIds(window_.app()).empty(); });
 	// THE CANVAS OPENING OR CLOSING IS THE ONE MOMENT THIS EDITOR'S PREFERRED SIZE CHANGES — so it
 	// is the one moment, besides a change of scale, that the host is asked for a size.
 	editor_->onCanvasExtentChanged = [this] { window_.preferredSizeChanged(); };

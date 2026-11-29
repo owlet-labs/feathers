@@ -377,6 +377,11 @@ device::OuterGate chainGateOf(const State& s) {
 	if (s.lane != nullptr) {
 		gate.host = &s;
 		gate.upstream = &laneGateUpstream;
+		// `host` IS THIS DEVICE NOW, so every question that reads it is answered here: this one by the gate outside, with its own host.
+		gate.holdersEnabled = [](const void* host, DeviceInstanceId) {
+			const device::OuterGate& g = static_cast<const State*>(host)->outerGate;
+			return g.holdersEnabled == nullptr || g.host == nullptr || g.holdersEnabled(g.host, g.self);
+		};
 	}
 	return gate;
 }

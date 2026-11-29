@@ -485,10 +485,21 @@ void PluginCard::toggleEditor() {
 	}
 	else {
 		// IN OUR DETACHED KIND OF WINDOW, its head standing for this device; where the platform has none, in the plain frame.
-		PluginWindowHead head { &host_, &pl::kDescriptor, device_, face_.name, onWindowMenu };
+		PluginWindowHead head { &host_, &pl::kDescriptor, device_, face_.name, windowMenu() };
 		(void)pl::openEditor(s, nativeWindowAbove(*this), static_cast<double>(dpiScale()), pluginWindowMaker(std::move(head)));
 	}
 	updateContent();
+}
+
+const std::shared_ptr<PluginWindowMenu>& PluginCard::windowMenu() {
+	if (windowMenu_ == nullptr && onWindowMenu) {
+		windowMenu_ = std::make_shared<PluginWindowMenu>([this](const SlotMenuOrigin& origin) {
+			if (const auto open = onWindowMenu; open) {
+				open(origin);
+			}
+		});
+	}
+	return windowMenu_;
 }
 
 void PluginCard::syncAssign() {
@@ -554,6 +565,9 @@ bool PluginCard::syncPinned() {
 bool PluginCard::updateContent() {
 	syncAssign();
 	refreshFace();
+	if (editor_.open) {
+		offerPluginWindowMenu(&host_, device_, windowMenu()); // a window opened from a card that has since gone takes this one's menu
+	}
 	// THE GLOW'S COLOUR IS THE HOST'S OWN MAPPING COLOUR, handed on to the frame whenever it changes (a hue rotation moves it).
 	void* s = surface();
 	if (s != nullptr) {

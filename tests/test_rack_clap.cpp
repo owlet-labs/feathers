@@ -81,6 +81,9 @@
 #include "rack/parallel_rack.h"
 #include "backplane/endpoint.h"
 #include "fx/harm/harm_types.h"
+#include "fx/plugin/plugin_types.h"
+#include "hosting/plugin_directory.h"
+#include "plugin/ui/plugin_card.h"
 #include "mod/arp/pattern_types.h"
 #include "fx/automod/automod.h"
 #include "fx/disperser/disperser.h"
@@ -7627,5 +7630,115 @@ TEST_CASE("Escape over a detached panel cancels an armed assign and a menu opene
 	v.gui.tick();
 	CHECK_FALSE(v.armed());
 	CHECK(v.overlay().panelCount() == 1); // the newest open thing was the arm
+}
+
+// A PLUGIN INSIDE A RACK: its window outlives the rack's panel (the column its card sat in), so the head may call nothing of that column, its close mark
+// must still be acted on, and Escape outside a mode must leave the panel alone.
+TEST_CASE("a plugin window opened from a rack's panel loses its menu with the panel and gets it back, closes by its mark and keeps Escape from the panel") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	namespace pl = fx::plugin;
+	pl::setEnvOverrideAllowed(true);
+	setenv(pl::kPathVariable, FEATHERS_CLAP_PROBE_PATH, 1);
+	const feathers::test::XTurn turn;
+	Display* host = XOpenDisplay(nullptr);
+	REQUIRE(host != nullptr);
+	{
+		rack::RackEngine engine { rack::kRackAxes, hostCatalogue() };
+		engine.prepare(48000.0, 512);
+		rack::RackBridge bridge { engine };
+		rack::RackGui gui { bridge };
+		REQUIRE(gui.create(CLAP_WINDOW_API_X11, false));
+		const ::Window top = XCreateSimpleWindow(host, DefaultRootWindow(host), 0, 0, 900, 600, 0, 0, 0);
+		XMapWindow(host, top);
+		XSync(host, False);
+		clap_window window {};
+		window.api = CLAP_WINDOW_API_X11;
+		window.x11 = top;
+		REQUIRE(gui.setParent(&window));
+		feathers::hosting::setHostingEnabled(true); // after the editor: opening one reads the setting
+		const auto beats = [&](int n) {
+			for (int i = 0; i < n; ++i) {
+				bridge.drain();
+				(void)bridge.serviceHostSlots();
+				gui.tick();
+				std::this_thread::sleep_for(std::chrono::milliseconds(2));
+			}
+		};
+		const DeviceInstanceId holder = bridge.addDevice(rack::parallel::kDescriptor.traits.tag); // its chains are columns of cards
+		REQUIRE(holder != kNoInstance);
+		beats(3);
+		rack::parallel::Rack* parent = rack::parallel::rackOf(bridge.containerSurfaceOf(holder));
+		REQUIRE(parent != nullptr);
+		rack::RackBridge* inner = parent->chainAt(0)->bridge();
+		const DeviceInstanceId plugin = inner->addDevice(pl::kTraits.tag);
+		REQUIRE(plugin != kNoInstance);
+		inner->drain();
+		beats(5);
+		void* storage = inner->containerSurfaceOf(plugin);
+		REQUIRE(storage != nullptr);
+		rack::RackEditor& editor = *gui.editorForTest();
+		const auto openPanel = [&] {
+			ui::FxCard* card = editor.cardOfDeviceForTest(holder);
+			REQUIRE(card != nullptr);
+			REQUIRE(card->onExpand);
+			card->onExpand();
+			beats(3);
+			REQUIRE(editor.overlayForTest().panelCount() == 1);
+		};
+		openPanel();
+		// THE CARD IN THE RACK'S PANEL (the column inside it), not the one its front shows.
+		const auto cardInPanel = [&] {
+			const ui::ExpandedOverlay::PanelId shown = editor.overlayForTest().panelIdsForTest().front();
+			return firstUnder<ui::PluginCard>(const_cast<ui::ExpandedView*>(editor.overlayForTest().contentForTest(shown)));
+		};
+		ui::PluginCard* card = cardInPanel();
+		REQUIRE(card != nullptr);
+		REQUIRE(card->openButtonShown());
+		card->pressOpenForTest();
+		beats(3);
+		const feathers::hosting::PluginFrame* frame = pl::frameForTest(storage);
+		REQUIRE(frame != nullptr);
+		ui::ExpandedPanel* head = ui::pluginWindowFacts(frame).panel;
+		REQUIRE(head != nullptr);
+		const auto press = [&](const visage::Bounds& at) {
+			visage::MouseEvent e {};
+			e.event_frame = head;
+			e.position = { at.x() + at.width() * 0.5f, at.y() + at.height() * 0.5f };
+			head->processMouseDown(e);
+		};
+		CHECK(head->menuBounds().width() > 0.0f);
+		// ESCAPE WITH NOTHING ARMED is not ours: the rack's panel stays.
+		CHECK_FALSE(editor.escapeStack().closeTop());
+		beats(2);
+		REQUIRE(editor.overlayForTest().panelCount() == 1);
+		// THE PANEL GOES, and the column with it; the window stays, with no menu.
+		const visage::Bounds dots = head->menuBounds();
+		editor.overlayForTest().dismiss(editor.overlayForTest().panelIdsForTest().front());
+		beats(5);
+		REQUIRE(editor.overlayForTest().panelCount() == 0);
+		REQUIRE(pl::editorInfo(storage).open);
+		CHECK(head->menuBounds().width() == 0.0f);
+		press(dots); // where the mark was
+		beats(2);
+		// OPENED AGAIN, the new card answers the same window.
+		openPanel();
+		CHECK(head->menuBounds().width() > 0.0f);
+		press(head->menuBounds());
+		beats(3);
+		editor.overlayForTest().dismiss(editor.overlayForTest().panelIdsForTest().front());
+		beats(3);
+		// THE CLOSE MARK, acted on by the rack's own beat with the panel gone.
+		press(head->closeBounds());
+		beats(3);
+		CHECK_FALSE(pl::editorInfo(storage).open);
+		ui::releaseRetiredPluginWindows();
+		gui.destroy();
+		XDestroyWindow(host, top);
+	}
+	XCloseDisplay(host);
+	unsetenv(pl::kPathVariable);
+	feathers::hosting::setHostingEnabled(false);
 }
 #endif

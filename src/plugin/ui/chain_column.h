@@ -533,6 +533,8 @@ private:
 	DeviceInstanceId focused_ = kNoInstance;
 	/// BACKLOG OA — see `selectionForTest`; and the frame that draws its lasso and pill above the cards.
 	std::unique_ptr<LaneSelection> selection_;
+	/// Expires with this column: what a menu that may outlive it asks before calling back.
+	std::shared_ptr<const bool> alive_ = std::make_shared<const bool>(true);
 	std::function<bool(std::span<const DeviceInstanceId>, visage::Point)> onDropOutside_;
 	std::unique_ptr<SelectionOverlay> selectionOverlay_;
 	std::unique_ptr<DeviceRename> rename_;

@@ -328,6 +328,11 @@ device::OuterGate Rack::chainGate() const {
 		// outer source is the host's to answer, exactly as before. Only a rack that HAS a lane stands between the chain and its host.
 		gate.host = this;
 		gate.upstream = &Rack::laneGateUpstream;
+		// `host` IS THIS RACK NOW, so every question that reads it is answered here: this one by the gate outside, with its own host.
+		gate.holdersEnabled = [](const void* host, DeviceInstanceId) {
+			const device::OuterGate& g = static_cast<const Rack*>(host)->outerGate_;
+			return g.holdersEnabled == nullptr || g.host == nullptr || g.holdersEnabled(g.host, g.self);
+		};
 	}
 	return gate;
 }

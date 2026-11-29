@@ -28,6 +28,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -48,6 +49,8 @@
 // bank control of this device once it has one. The device has no window of its own (the plugin's editor is the plugin's).
 
 namespace feathers::ui {
+
+using PluginWindowMenu = std::function<void(const SlotMenuOrigin&)>; // `hosted_window.h`
 
 class PluginRowControl;
 
@@ -142,6 +145,8 @@ private:
 	void layOut();
 	void refreshFace();
 	void toggleEditor();
+	/// This card's answer to the head of its plugin's window (empty while the lane gave it no menu): it goes with the card.
+	const std::shared_ptr<PluginWindowMenu>& windowMenu();
 	/// WHAT THE EDITOR AND THE DEVICE OWE EACH OTHER, on the card's beat: the running assign to the device, an Escape in the plugin's frame as the assign's end, and a
 	/// full bank said aloud.
 	void syncAssign();
@@ -166,6 +171,7 @@ private:
 	std::string pinnedText_;
 	uint32_t glowGiven_ = 0;
 	/// The running assign as this card holds it, and the instance it holds it on.
+	std::shared_ptr<PluginWindowMenu> windowMenu_;
 	std::shared_ptr<void> assignHold_;
 	const void* assignOn_ = nullptr;
 	/// The "In use" view: whether it is on, the ids it shows and their rows of the device's list (in the list's order), and the list they were found in.

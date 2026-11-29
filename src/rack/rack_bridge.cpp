@@ -1153,6 +1153,16 @@ uint32_t RackBridge::controlUseOf(DeviceInstanceId device, size_t control) const
 	return use;
 }
 
+void RackBridge::beatDevices() noexcept {
+	try {
+		converger_.serviceContainers(record_.state(), &bodies_);
+		noteRefusedRoutes(converger_.takeOuterDrops());
+	}
+	catch (...) {
+		// Out of memory on the main thread: the next visit does it.
+	}
+}
+
 uint32_t RackBridge::serviceHostSlots() noexcept {
 	// THE FALLS A QUICK PRESS LEFT WAITING, once the engine has adopted their rises (`HeldFalls`). Before the slots: a
 	// bridge with no pool (a nested rack) lands them too.

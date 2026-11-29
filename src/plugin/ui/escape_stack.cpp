@@ -32,12 +32,18 @@ struct EscapeTicket::Core {
 	};
 	/// BACK IS TOP: the most recently opened thing.
 	std::vector<Entry> entries;
+	/// See `EscapeStack::setLeaveStanding`.
+	std::function<bool()> leaveStanding;
 
 	std::vector<Entry>::iterator find(EscapeId id) {
 		return std::find_if(entries.begin(), entries.end(), [id](const Entry& e) { return e.id == id; });
 	}
 
 	bool closeTop() {
+		const bool mode = std::any_of(entries.begin(), entries.end(), [](const Entry& e) { return e.kind == EscapeKind::Mode; });
+		if (!mode && leaveStanding && leaveStanding()) {
+			return false;
+		}
 		// THE TOP IS COPIED BEFORE IT IS CALLED: a close releases tickets (its own, and whatever closing it
 		// took down with it) and may open something, so the vector is not to be trusted across the call.
 		while (!entries.empty()) {
@@ -122,6 +128,10 @@ EscapeTicket EscapeStack::push(std::function<bool()> close, EscapeKind kind) {
 bool EscapeStack::closeTop() {
 	const std::shared_ptr<EscapeTicket::Core> core = core_; // a close may take this stack with it
 	return core->closeTop();
+}
+
+void EscapeStack::setLeaveStanding(std::function<bool()> leave) {
+	core_->leaveStanding = std::move(leave);
 }
 
 bool EscapeTicket::closeTop() {

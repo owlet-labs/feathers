@@ -102,6 +102,10 @@ public:
 	/// Whether any entry on the stack is a mode.
 	[[nodiscard]] bool holdsMode() const noexcept;
 
+	/// **WHEN STANDING THINGS ARE LEFT ALONE**: while `leave` answers true and no mode is on the stack, Esc closes nothing and the key is not ours. An
+	/// editor with a plugin's window open says so: a hand working in that window must not lose the panel its device sits in.
+	void setLeaveStanding(std::function<bool()> leave);
+
 	/// **WHAT ESC DOES.** Close the most recently opened thing still open. False when there was nothing to
 	/// close — the key is then not ours, and goes back to the host.
 	bool closeTop();

@@ -20,6 +20,8 @@
 
 #include "plugin/ui/expanded_overlay.h"
 
+#include <functional>
+#include <memory>
 #include <vector>
 
 // **THE WINDOW A HOSTED PLUGIN'S EDITOR SITS IN, AS OUR OWN DETACHED KIND** (`window_kind.h`): the head every expanded panel of ours wears (`ExpandedPanel`:
@@ -32,13 +34,17 @@ class ApplicationWindow;
 
 namespace feathers::ui {
 
-/// What the head asks: the host and the device it stands for, and the opener of that device's slot menu (empty: no "..." mark).
+/// The head's "..." as whoever is alive answers it. HELD BY THE CARD that opens it and gone with that card, so a window that outlives the column its card
+/// sat in (a rack's panel closed over an open plugin) has no menu rather than one that calls into freed things.
+using PluginWindowMenu = std::function<void(const SlotMenuOrigin&)>;
+
+/// What the head asks: the host and the device it stands for, and the opener of that device's slot menu (empty or gone: no "..." mark).
 struct PluginWindowHead {
 	backplane::DeviceHost* host = nullptr;
 	const device::Descriptor* descriptor = nullptr;
 	DeviceInstanceId device = kNoInstance;
 	std::string name;
-	std::function<void(const SlotMenuOrigin&)> openMenu;
+	std::weak_ptr<PluginWindowMenu> openMenu;
 };
 
 /// The maker `fx::plugin::openEditor` is given, or an empty one where this platform has no such window (the device then keeps its plain frame).
@@ -47,6 +53,8 @@ struct PluginWindowHead {
 /// **THE EDITOR WAS HIDDEN OR DESTROYED, AND LATER SHOWN OR MADE AGAIN** (it is the same editor object throughout): the windows opened above its window
 /// `owner` are put away with their plugins' editors still open, and brought back where they stood. MESSAGE THREAD.
 void hidePluginWindows(uint64_t owner);
+/// A CARD SHOWING `device` OF `host` OFFERS ITS MENU: the device's window takes it when the one it had is gone. MESSAGE THREAD, every beat.
+void offerPluginWindowMenu(const backplane::DeviceHost* host, DeviceInstanceId device, const std::shared_ptr<PluginWindowMenu>& menu);
 void showPluginWindows(uint64_t owner);
 /// The native windows opened above the editor's window.
 [[nodiscard]] std::vector<uint64_t> pluginWindowIds(const visage::ApplicationWindow* editor);

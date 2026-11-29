@@ -2235,6 +2235,8 @@ bool Gui::create(const char* api, bool isFloating) noexcept {
 	// came after the arm — the overlay's old "nearest the hand" door (`onEscapeWhenClosed`) is no longer
 	// wired: every Esc handler in this editor asks the one stack.
 	impl_->armEscape.attach(impl_->mod, impl_->surfaces->escapeStack());
+	// WITH A PLUGIN'S WINDOW OPEN, ESC OUTSIDE A MODE IS THE HOST'S: it must not close the panel the plugin's device sits in under a hand working in it.
+	impl_->surfaces->escapeStack().setLeaveStanding([impl = impl_.get()] { return !ui::pluginWindowIds(impl->window.app()).empty(); });
 	// THE FX LANE'S SELECTION OF TWO OR MORE IS AN ENTRY ON THE SAME STACK (backlog OA, D1): Esc clears it.
 	if (impl_->fxLane != nullptr) {
 		impl_->fxLane->setEscapeStack(&impl_->surfaces->escapeStack());

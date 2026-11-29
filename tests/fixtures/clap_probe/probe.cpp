@@ -141,13 +141,26 @@ bool portInfo(const clap_plugin*, uint32_t index, bool isInput, clap_audio_port_
 const clap_plugin_audio_ports kAudioPorts { portCount, portInfo };
 
 // --- params: the gain and a stepped mode ---
-uint32_t paramCount(const clap_plugin*) { return 2; }
+/// FURTHER PARAMETERS AFTER THE TWO, for a list of thousands (`feathers_probe_extra_params`): ids `kExtraParamId` + i; every tenth hidden (i % 10 == 3) or not
+/// automatable (i % 10 == 5), the rest automatable and modulatable.
+std::atomic<uint32_t> gExtraParams { 0 };
+uint32_t paramCount(const clap_plugin*) { return 2 + gExtraParams.load(); }
 bool paramInfo(const clap_plugin* p, uint32_t index, clap_param_info* info) {
-	if (index > 1) {
+	if (index >= paramCount(p)) {
 		return false;
 	}
 	*info = {};
-	if (index == 0) {
+	if (index >= 2) {
+		const uint32_t i = index - 2;
+		info->id = probe::kExtraParamId + i;
+		info->flags = i % 10 == 3 ? (CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_HIDDEN)
+		              : i % 10 == 5 ? 0u : (CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_MODULATABLE);
+		std::snprintf(info->name, sizeof(info->name), "Extra %u", i);
+		info->min_value = 0.0;
+		info->max_value = 1.0;
+		info->default_value = 0.25;
+	}
+	else if (index == 0) {
 		info->id = probe::kGainParamId;
 		info->flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_MODULATABLE;
 		std::strncpy(info->name, self(p).gainName, sizeof(info->name) - 1);
@@ -172,6 +185,10 @@ bool paramValue(const clap_plugin* p, clap_id id, double* out) {
 	}
 	if (id == probe::kModeParamId) {
 		*out = self(p).mode;
+		return true;
+	}
+	if (id >= probe::kExtraParamId && id < probe::kExtraParamId + gExtraParams.load()) {
+		*out = 0.25;
 		return true;
 	}
 	return false;
@@ -854,5 +871,6 @@ CLAP_EXPORT void feathers_probe_ask_every_block(uint32_t on) {
 		askProcessEveryBlock(gLast, on != 0);
 	}
 }
+CLAP_EXPORT void feathers_probe_extra_params(uint32_t n) { gExtraParams.store(n); }
 CLAP_EXPORT uint32_t feathers_probe_pending() { return gLast != nullptr ? self(gLast).pendingCount : 0u; }
 }

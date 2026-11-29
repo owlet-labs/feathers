@@ -109,7 +109,15 @@ public:
 		bool stepped = false;
 		/// THE PLUGIN ALLOWS A HOST TO MODULATE IT (CLAP's `IS_MODULATABLE`): a parameter without it takes a base and nothing else.
 		bool modulatable = false;
+		/// The host may automate it; the plugin keeps it out of sight; only the plugin writes it.
+		bool automatable = false;
+		bool hidden = false;
+		bool readOnly = false;
 	};
+	/// EVERY PARAMETER THE PLUGIN DECLARES, in its own order. MESSAGE THREAD.
+	[[nodiscard]] virtual std::vector<ParamInfo> params() = 0;
+	/// THE PLUGIN'S OWN WORDS FOR `value` OF PARAMETER `id`, false when it gives none. MESSAGE THREAD.
+	[[nodiscard]] virtual bool valueText(uint32_t id, double value, std::string* out) = 0;
 	/// THE DECLARATION OF PARAMETER `id`, false for an id the plugin does not have.
 	[[nodiscard]] virtual bool paramInfo(uint32_t id, ParamInfo* out) = 0;
 	/// ITS CURRENT VALUE, in its own units.

@@ -50,6 +50,9 @@ inline constexpr double kModeMin = 0.0;
 inline constexpr double kModeMax = 3.0;
 inline constexpr double kModeDefault = 0.0;
 
+/// THE FIRST OF THE FURTHER PARAMETERS (probe.cpp, off unless a case asks for them).
+inline constexpr clap_id kExtraParamId = 1000;
+
 inline constexpr uint32_t kMaxLoggedEvents = 64;
 
 // THE PROBE'S EDITOR (X11, Linux): a window of one known colour, 320 x 200 at scale 1 (scaled with the scale it is given), whose click anywhere makes the plugin

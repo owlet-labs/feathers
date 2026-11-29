@@ -55,24 +55,19 @@ RackListView::RackListView(RackViewAdapter& model, backplane::DeviceHost& host, 
 
 RackListView::~RackListView() = default;
 
-float RackListView::maxScroll() const {
-	const float content = rows_.empty() ? 0.0f : heightFor(rows_.size());
-	return std::max(0.0f, content - static_cast<float>(height()));
-}
+float RackListView::maxScroll() const { return ScrollColumn::maxOffset(heightFor(rows_.size()), static_cast<float>(height())); }
 
 void RackListView::setScroll(float y) {
-	const float clamped = std::clamp(y, 0.0f, maxScroll());
-	if (clamped == scroll_) {
+	if (!scroll_.set(y, heightFor(rows_.size()), static_cast<float>(height()))) {
 		return;
 	}
-	scroll_ = clamped;
 	layoutRows();
 	redraw();
 }
 
 visage::Bounds RackListView::rowBoundsForTest(size_t slot) const {
 	const float x = kGutter;
-	return { x, static_cast<float>(slot) * kPitch - scroll_, std::max(0.0f, static_cast<float>(width()) - kGutter - kBarWidth), kRowHeight };
+	return { x, static_cast<float>(slot) * kPitch - scroll_.offset, std::max(0.0f, static_cast<float>(width()) - kGutter - kBarWidth), kRowHeight };
 }
 
 bool RackListView::rowVisibleForTest(size_t slot) const {
@@ -96,7 +91,7 @@ void RackListView::layoutRows() {
 }
 
 void RackListView::resized() {
-	scroll_ = std::clamp(scroll_, 0.0f, maxScroll());
+	scroll_.clamp(heightFor(rows_.size()), static_cast<float>(height()));
 	layoutRows();
 }
 
@@ -148,7 +143,7 @@ void RackListView::rebuild(const std::vector<uint16_t>& ids) {
 		addChild(raw);
 		rows_.push_back(std::move(row));
 	}
-	scroll_ = std::clamp(scroll_, 0.0f, maxScroll());
+	scroll_.clamp(heightFor(rows_.size()), static_cast<float>(height()));
 	layoutRows();
 }
 
@@ -196,10 +191,10 @@ void RackListView::scrollIntoView(size_t slot) {
 	}
 	const float top = static_cast<float>(slot) * kPitch;
 	const float bottom = top + kRowHeight;
-	if (bottom - scroll_ > static_cast<float>(height())) {
+	if (bottom - scroll_.offset > static_cast<float>(height())) {
 		setScroll(bottom - static_cast<float>(height()));
 	}
-	if (top - scroll_ < 0.0f) {
+	if (top - scroll_.offset < 0.0f) {
 		setScroll(top);
 	}
 }
@@ -208,16 +203,16 @@ bool RackListView::mouseWheel(const visage::MouseEvent& e) {
 	if (maxScroll() <= 0.0f) {
 		return false; // nothing to scroll: the wheel goes on to whatever holds the list
 	}
-	const float before = scroll_;
-	setScroll(scroll_ - e.precise_wheel_delta_y * kScrollNotch);
-	return scroll_ != before;
+	const float before = scroll_.offset;
+	setScroll(scroll_.offset - e.precise_wheel_delta_y * kScrollNotch);
+	return scroll_.offset != before;
 }
 
 int RackListView::rowAt(visage::Point at) const {
 	if (at.y < 0.0f || at.y >= static_cast<float>(height())) {
 		return -1;
 	}
-	const float y = at.y + scroll_;
+	const float y = at.y + scroll_.offset;
 	const int slot = static_cast<int>(std::floor(y / kPitch));
 	if (slot < 0 || static_cast<size_t>(slot) >= rows_.size() || y - static_cast<float>(slot) * kPitch > kRowHeight) {
 		return -1;
@@ -226,7 +221,7 @@ int RackListView::rowAt(visage::Point at) const {
 }
 
 visage::Point RackListView::dotCentreForTest(size_t slot) const {
-	return { kGutter * 0.5f, static_cast<float>(slot) * kPitch - scroll_ + kRowHeight * 0.5f };
+	return { kGutter * 0.5f, static_cast<float>(slot) * kPitch - scroll_.offset + kRowHeight * 0.5f };
 }
 
 bool RackListView::dotLitForTest(size_t slot) const {
@@ -259,7 +254,7 @@ void RackListView::surface(size_t slot, ChainStrip::Surface phase, const visage:
 	switch (phase) {
 	case ChainStrip::Surface::Down:
 		downY_ = e.window_position.y;
-		downScroll_ = scroll_;
+		downScroll_ = scroll_.offset;
 		dragging_ = false;
 		surfaceDown_ = true;
 		break;
@@ -321,15 +316,9 @@ void RackListView::draw(visage::Canvas& canvas) {
 		}
 	}
 	// THE SCROLL'S EXTENT, a slim bar at the right edge only while there is something to scroll to.
-	const float room = maxScroll();
-	if (room > 0.0f) {
-		const float h = static_cast<float>(height());
-		const float content = heightFor(rows_.size());
-		const float thumb = std::max(12.0f, h * h / content);
-		const float at = (h - thumb) * (scroll_ / room);
-		canvas.setColor(withAlpha(kMuted, 0.5f));
-		canvas.fill(static_cast<float>(width()) - kBarWidth + 1.0f, at, kBarWidth - 2.0f, thumb);
-	}
+	scroll_.drawBar(canvas, static_cast<float>(width()) - kBarWidth, heightFor(rows_.size()), static_cast<float>(height()), withAlpha(kMuted, 0.5f));
 }
+
+
 
 } // namespace feathers::ui

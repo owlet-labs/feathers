@@ -17,14 +17,15 @@
 
 #include "plugin/ui/plugin_card.h"
 
+#include "plugin/ui/mod_readout.h"
 #include "plugin/ui/mod_state.h"
+#include "plugin/ui/notify_tray.h"
 #include "plugin/ui/theme.h"
 
 #include <visage_app/application_editor.h>
 #include <visage_windowing/windowing.h>
 
 #include <algorithm>
-#include <bit>
 #include <cmath>
 
 namespace feathers::ui {
@@ -45,72 +46,203 @@ uint64_t nativeWindowAbove(const visage::Frame& frame) {
 
 } // namespace
 
-/// A LABELLED CONTROL THAT IS PRESSED, and nothing more (the card's open-editor control).
-class PluginButton final : public visage::Frame {
+/// ONE ROW'S CONTROL: whichever parameter the row points at. With a bank control standing for it, that control (routes, host slot and all); with none, the plugin's own
+/// parameter, set directly — and a bank control is taken the moment something is to stand on it.
+class PluginRowControl final : public device::Modulatable, public RoutedControl, public RecordsEdits, public RouteReadoutSubject {
 public:
-	explicit PluginButton(std::function<void()> pressed) : pressed_(std::move(pressed)) {
-		onMouseDown() = [this](const visage::MouseEvent&) {
-			if (pressed_) {
-				pressed_();
-			}
-		};
+	explicit PluginRowControl(PluginCard& card) : card_(card) {
+		desc_.key = "row";
+		desc_.name = "";
+		desc_.min = 0.0;
+		desc_.max = 1.0;
+		desc_.unit = device::Unit::Number;
 	}
-	void setLabel(std::string label) {
-		if (label != label_) {
-			label_ = std::move(label);
-			redraw();
+
+	void point(const pl::ParamRow* row) {
+		row_ = row != nullptr ? *row : pl::ParamRow {};
+		pointed_ = row != nullptr;
+		desc_.name = row_.name.c_str();
+		desc_.modulatable = pointed_ && row_.modulatable;
+	}
+	[[nodiscard]] bool pointed() const { return pointed_; }
+	[[nodiscard]] uint32_t id() const { return row_.id; }
+	[[nodiscard]] bool held() const { return held_; }
+
+	const device::ParamDesc& desc() const override { return desc_; }
+	double value() const override {
+		if (const DeviceControl* c = bound()) {
+			return c->value();
+		}
+		void* s = card_.surface();
+		if (s == nullptr || !pointed_ || !(row_.max > row_.min)) {
+			return 0.0;
+		}
+		return std::clamp((pl::paramValueOf(s, row_.id) - row_.min) / (row_.max - row_.min), 0.0, 1.0);
+	}
+	void setValue(double value) override {
+		touched();
+		if (DeviceControl* c = bound()) {
+			c->setValue(value);
+			return;
+		}
+		if (void* s = card_.surface(); s != nullptr && pointed_) {
+			const double plain = row_.min + std::clamp(value, 0.0, 1.0) * (row_.max - row_.min);
+			pl::setParamValue(s, row_.id, row_.stepped ? std::round(plain) : plain);
 		}
 	}
-	void setActive(bool active) {
-		if (active != active_) {
-			active_ = active;
-			redraw();
+	device::ModDisplay display() const override {
+		if (const DeviceControl* c = bound()) {
+			return c->display();
+		}
+		device::ModDisplay out;
+		out.isDestination = desc_.modulatable;
+		out.base = value();
+		out.modulated = out.base;
+		out.modulatedR = out.base;
+		if (out.isDestination && card_.mod_ != nullptr && card_.mod_->assigning()) {
+			out.armed = true;
+			// MAY THE ARMED SOURCE REACH THIS DEVICE — asked of the device's enable, which takes a route at any time; a bank control is taken when the drag begins.
+			out.routable = card_.host_.mayRoute(card_.mod_->source(), backplane::Destination::control(card_.device_, pl::kEnableControl));
+		}
+		return out;
+	}
+	float amountFor(device::Source source) const override {
+		const DeviceControl* c = bound();
+		return c != nullptr ? c->amountFor(source) : 0.0f;
+	}
+	void setAmount(float amount) override {
+		if (DeviceControl* c = amounting_ != nullptr ? amounting_ : take()) {
+			c->setAmount(amount);
 		}
 	}
-	void draw(visage::Canvas& canvas) override {
-		canvas.setColor(active_ ? kValue : kSurface);
-		canvas.roundedRectangle(0.0f, 0.0f, width(), height(), 3.0f);
-		canvas.setColor(active_ ? kSurface : kInk);
-		canvas.text(label_, font(kKnobLabelSize), visage::Font::kCenter, 0.0f, 0.0f, width(), height());
+	void beginGesture() override {
+		held_ = true;
+		touched();
+		gesture_ = bound();
+		if (gesture_ != nullptr) {
+			gesture_->beginGesture();
+		}
+	}
+	void endGesture() override {
+		held_ = false;
+		if (gesture_ != nullptr) {
+			gesture_->endGesture();
+			gesture_ = nullptr;
+		}
+	}
+	void beginAmountGesture() override {
+		held_ = true;
+		touched();
+		amounting_ = take();
+		if (amounting_ != nullptr) {
+			amounting_->beginAmountGesture();
+		}
+	}
+	void endAmountGesture() override {
+		held_ = false;
+		if (amounting_ != nullptr) {
+			amounting_->endAmountGesture();
+			amounting_ = nullptr;
+		}
+	}
+	void beginHostGesture() override {
+		if (DeviceControl* c = bound()) {
+			c->beginHostGesture();
+		}
+	}
+	void endHostGesture() override {
+		if (DeviceControl* c = bound()) {
+			c->endHostGesture();
+		}
+	}
+	/// THE PLUGIN'S OWN WORDS for where its parameter stands.
+	std::string text() const override {
+		void* s = card_.surface();
+		if (s == nullptr || !pointed_) {
+			return {};
+		}
+		const DeviceControl* c = bound();
+		const double plain = c != nullptr ? row_.min + c->value() * (row_.max - row_.min) : pl::paramValueOf(s, row_.id);
+		return pl::paramTextOf(s, row_.id, row_.stepped ? std::round(plain) : plain);
+	}
+	[[nodiscard]] device::HostSlotStatus hostSlot() const override {
+		if (const DeviceControl* c = bound()) {
+			return c->hostSlot();
+		}
+		// UNBOUND: a host with a pool offers the verb (asked of the enable, which always takes a slot).
+		device::HostSlotStatus status = card_.host_.hostSlotOf(card_.device_, pl::kEnableControl);
+		if (status.state == device::HostSlotStatus::State::Unavailable || !pointed_) {
+			return {};
+		}
+		device::HostSlotStatus unbound;
+		unbound.state = device::HostSlotStatus::State::Unslotted;
+		unbound.canExpose = true;
+		return unbound;
+	}
+	bool exposeToHost(std::string* displaced) override {
+		touched();
+		DeviceControl* c = take();
+		return c != nullptr && c->exposeToHost(displaced);
+	}
+	bool unpinFromHost() override {
+		DeviceControl* c = bound();
+		return c != nullptr && c->unpinFromHost();
+	}
+	[[nodiscard]] uint64_t hostSlotGeneration() const noexcept override { return card_.host_.hostSlotGeneration(); }
+
+	[[nodiscard]] ModState* routingState() const override { return card_.mod_; }
+	[[nodiscard]] EditHistory* recordsInto() const override { return card_.history_; }
+	[[nodiscard]] const void* readoutIdentity() const noexcept override { return this; }
+	[[nodiscard]] device::Destination readoutDestination() const noexcept override {
+		const DeviceControl* c = bound();
+		return c != nullptr ? c->readoutDestination() : backplane::Destination::control(card_.device_, pl::kEnableControl);
+	}
+	[[nodiscard]] std::optional<ModReadout> routeReadout(device::Source source) override {
+		DeviceControl* c = bound();
+		return c != nullptr ? c->routeReadout(source) : std::nullopt;
+	}
+	void readoutEnded() override {
+		if (DeviceControl* c = bound()) {
+			c->readoutEnded();
+		}
 	}
 
 private:
-	std::function<void()> pressed_;
-	std::string label_;
-	bool active_ = false;
+	[[nodiscard]] DeviceControl* bound() const {
+		void* s = card_.surface();
+		const int k = s != nullptr && pointed_ ? pl::controlOf(s, row_.id) : -1;
+		return k >= 0 ? &card_.control(static_cast<size_t>(k)) : nullptr;
+	}
+	/// The parameter's bank control, taken now if it has none; null (and the face says why) when all are in use.
+	DeviceControl* take() {
+		void* s = card_.surface();
+		const int k = s != nullptr && pointed_ ? pl::acquireControl(s, row_.id) : -1;
+		return k >= 0 ? &card_.control(static_cast<size_t>(k)) : nullptr;
+	}
+	void touched() {
+		if (void* s = card_.surface(); s != nullptr && pointed_) {
+			pl::noteTouched(s, row_.id);
+		}
+	}
+
+	PluginCard& card_;
+	pl::ParamRow row_;
+	bool pointed_ = false;
+	bool held_ = false;
+	DeviceControl* gesture_ = nullptr;
+	DeviceControl* amounting_ = nullptr;
+	device::ParamDesc desc_ {};
 };
 
 PluginCard::PluginCard(backplane::DeviceHost& host, WidgetRegistry&, DeviceInstanceId id, Notifier* notifier)
     : host_(host), device_(id), notifier_(notifier) {
-	controls_.resize(pl::kBankSize);
-	labels_.resize(pl::kBankSize);
-	for (size_t k = 0; k < pl::kBankSize; ++k) {
-		labels_[k] = "A" + std::string(k < 9 ? "0" : "") + std::to_string(k + 1);
-		auto knob = std::make_unique<Knob>(control(k), labels_[k].c_str(), notifier_);
-		knob->setFaceDiameter(kKnobDiameter);
-		knob->setVisible(false);
-		addChild(knob.get());
-		knobs_.push_back(std::move(knob));
-	}
-	for (size_t k = 0; k < pl::kBankSize; ++k) {
-		knobs_[k]->setCardRow({ .describe =
-		                            [this, k] {
-			                            void* s = surface();
-			                            const bool held = s != nullptr && pl::useOfControl(s, k) != 0u;
-			                            return std::pair<std::string, bool> { held ? "Remove from card (it has a route or a host pin)" : "Remove from card", !held };
-		                            },
-		                        .pick =
-		                            [this, k] {
-			                            if (void* s = surface()) {
-				                            pl::removeFromCard(s, k);
-				                            (void)updateContent();
-			                            }
-		                            } });
-	}
-	add_ = std::make_unique<PluginButton>([this] { pressAdd(); });
-	add_->setLabel("+");
-	add_->setVisible(false);
-	addChild(add_.get());
+	pinned_ = std::make_unique<Knob>(row(0), "", notifier_);
+	pinned_->setLabelPlacement(Knob::LabelPlacement::Right);
+	pinned_->setFaceDiameter(KnobList::kKnobDiameter);
+	pinned_->setVisible(false);
+	addChild(pinned_.get());
+	list_ = std::make_unique<KnobList>(static_cast<KnobListSource&>(*this), 1, notifier_);
+	addChild(list_.get());
 	// THE HEAD'S OCCUPANTS.
 	onMouseDown() = [this](const visage::MouseEvent& e) {
 		noteCardPress(e);
@@ -119,9 +251,7 @@ PluginCard::PluginCard(backplane::DeviceHost& host, WidgetRegistry&, DeviceInsta
 			return;
 		}
 		// THE HEAD'S ENABLE SQUARE: the base owns the toggle (the bypass), the card only routes the press.
-		if (enablePressAt(e.position)) {
-			return;
-		}
+		(void)enablePressAt(e.position);
 	};
 	refreshFace();
 	// What the device reported before this card stood is not news to it.
@@ -129,18 +259,40 @@ PluginCard::PluginCard(backplane::DeviceHost& host, WidgetRegistry&, DeviceInsta
 	escapesSeen_ = face_.escapes;
 }
 
-PluginCard::~PluginCard() {
-	// A CARD THAT GOES TAKES ITS INTENT WITH IT; one still standing for this device sets the assign again on its next beat.
-	if (void* s = surface(); s != nullptr && pl::intentOf(s) != pl::Intent::Idle) {
-		pl::setIntent(s, pl::Intent::Idle);
-	}
-}
+PluginCard::~PluginCard() = default;
 
 DeviceControl& PluginCard::control(size_t k) const {
 	if (controls_[k] == nullptr) {
 		controls_[k] = std::make_unique<DeviceControl>(host_, device_, pl::kDescriptor, pl::kFirstBank + k, mod_, history_);
 	}
 	return *controls_[k];
+}
+
+PluginRowControl& PluginCard::row(size_t slot) const {
+	while (rows_.size() <= slot) {
+		rows_.push_back(std::make_unique<PluginRowControl>(const_cast<PluginCard&>(*this)));
+	}
+	return *rows_[slot];
+}
+
+size_t PluginCard::count() const {
+	void* s = surface();
+	return s != nullptr ? pl::paramCount(s) : 0;
+}
+
+device::Modulatable& PluginCard::bind(size_t slot, size_t item) {
+	PluginRowControl& control = row(slot);
+	void* s = surface();
+	control.point(s != nullptr ? pl::paramRow(s, item) : nullptr);
+	return control;
+}
+
+bool PluginCard::held(size_t slot) const { return row(slot).held(); }
+
+std::string PluginCard::name(size_t item) const {
+	void* s = surface();
+	const pl::ParamRow* p = s != nullptr ? pl::paramRow(s, item) : nullptr;
+	return p != nullptr ? p->name : std::string {};
 }
 
 device::Modulatable* PluginCard::enableModulatable() {
@@ -155,22 +307,19 @@ void* PluginCard::surface() const { return host_.containerSurfaceOf(device_); }
 void PluginCard::setModulation(ModState* mod, EditHistory* history) {
 	mod_ = mod;
 	history_ = history;
-	for (auto& knob : knobs_) {
-		knob->setModulation(mod, history);
-	}
-	for (size_t k = 0; k < pl::kBankSize; ++k) {
-		control(k).setModulation(mod, history);
+	pinned_->setModulation(mod, history);
+	list_->setModulation(mod, history);
+	for (auto& c : controls_) {
+		if (c != nullptr) {
+			c->setModulation(mod, history);
+		}
 	}
 	if (enable_ != nullptr) {
 		enable_->setModulation(mod, history);
 	}
 }
 
-float PluginCard::heightForRows(size_t rows) {
-	return kSlotHeadHeight + 4.0f + kHeaderHeight + kRowGap + static_cast<float>(rows) * kCellHeight + kPad;
-}
-
-float PluginCard::laneHeightAt(float) const { return folded() ? foldedHeight() : heightForRows(rowsNeeded()) + noticeHeight(); }
+float PluginCard::laneHeightAt(float) const { return folded() ? foldedHeight() : kCardUnitHeight; }
 
 float PluginCard::laneExtent(float cross) const {
 	if (folded()) {
@@ -181,52 +330,31 @@ float PluginCard::laneExtent(float cross) const {
 
 std::string PluginCard::headName() const { return face_.name.empty() ? std::string("Plugin") : face_.name; }
 
-visage::Bounds PluginCard::cellBounds(size_t cell) const {
-	const float left = bodyLeft() + kPad;
-	const float cellWidth = std::max(0.0f, bodyWidth() - 2.0f * kPad) / static_cast<float>(kColumns);
-	const float top = kSlotHeadHeight + 4.0f + kHeaderHeight + kRowGap + noticeHeight();
-	return { left + cellWidth * static_cast<float>(cell % kColumns), top + kCellHeight * static_cast<float>(cell / kColumns), cellWidth,
-		     kCellHeight };
-}
-
-size_t PluginCard::cellOf(size_t k) const {
-	if (k >= pl::kBankSize || ((face_.shown >> k) & 1u) == 0u) {
-		return kNoCell;
+float PluginCard::pinnedTop() const {
+	float top = bodyTopEdge() + 4.0f;
+	if (!noticeShown().empty()) {
+		top += static_cast<float>(kNoticeLines) * kNoticeLine + kRowGap;
 	}
-	return static_cast<size_t>(std::popcount(face_.shown & ((1u << k) - 1u))); // the controls in use, in the bank's order
+	else if (!face_.status.empty()) {
+		top += kStatusHeight + kRowGap;
+	}
+	return top;
 }
-
-visage::Frame* PluginCard::addButtonForTest() const { return add_->isVisible() ? add_.get() : nullptr; }
 
 void PluginCard::resized() { layOut(); }
 void PluginCard::foldedChanged() { layOut(); }
 
 void PluginCard::layOut() {
 	const bool open = !folded();
-	for (size_t k = 0; k < pl::kBankSize; ++k) {
-		const size_t cell = cellOf(k);
-		const visage::Bounds c = cellBounds(cell == kNoCell ? k : cell);
-		// `setBounds` UNCONDITIONALLY, so a scale change reaches every knob (CLAUDE.md's DPI rule).
-		knobs_[k]->setBounds(c.x(), c.y(), c.width(), Knob::columnHeight(kKnobDiameter));
-		knobs_[k]->setVisible(open && cell != kNoCell);
-	}
-	// THE "+" ENDS THE STATUS ROW, above the cells, so it is there however many of them there are. A plugin with no editor can be touched nowhere and has none.
-	add_->setBounds(bodyLeft() + bodyWidth() - kPad - kAddWidth, kSlotHeadHeight + 4.0f + 2.0f, kAddWidth, kHeaderHeight - 4.0f);
-	add_->setVisible(open && editor_.available);
-}
-
-size_t PluginCard::rowsNeeded() const {
-	// THE CONTROLS IN USE, in rows of `kColumns`: one row to start, at most `kMaxRows`.
-	const auto cells = static_cast<size_t>(std::popcount(face_.shown));
-	return std::clamp((cells + kColumns - 1) / kColumns, size_t { 1 }, kMaxRows);
-}
-
-size_t PluginCard::knobsShown() const {
-	size_t n = 0;
-	for (const auto& knob : knobs_) {
-		n += knob->isVisible() ? 1 : 0;
-	}
-	return n;
+	const float left = bodyLeft() + kPad;
+	const float width = std::max(0.0f, bodyWidth() - 2.0f * kPad);
+	const float top = pinnedTop();
+	// `setBounds` UNCONDITIONALLY, so a scale change reaches every knob (CLAUDE.md's DPI rule).
+	pinned_->setBounds(left, top, std::max(0.0f, width - KnobList::kBarGrab), KnobList::kRowHeight);
+	pinned_->setVisible(open && row(0).pointed());
+	const float listTop = top + KnobList::kRowHeight + 2.0f * kRowGap;
+	list_->setBounds(left, listTop, width, std::max(0.0f, static_cast<float>(height()) - listTop - kRowGap));
+	list_->setVisible(open);
 }
 
 bool PluginCard::openButtonShown() const { return offersExpand(); }
@@ -258,138 +386,99 @@ void PluginCard::toggleEditor() {
 	updateContent();
 }
 
-visage::PopupMenu PluginCard::addMenu() {
-	visage::PopupMenu menu;
-	menu.addOption(kAddToCard, "Add to card");
-	// EXPOSE ONLY WHERE THERE IS A HOST TO EXPOSE TO — asked of the device's enable, which always takes a slot (a bank control with no parameter takes none).
-	if (enableModulatable()->hostSlot().state != device::HostSlotStatus::State::Unavailable) {
-		menu.addOption(kAddExposed, "Expose to host");
-	}
-	menu.onSelection() = [this, alive = std::weak_ptr<void>(alive_)](int id) {
-		if (!alive.expired() && (id == kAddToCard || id == kAddExposed)) {
-			want(id == kAddToCard ? pl::Intent::Add : pl::Intent::Pin);
-		}
-	};
-	return menu;
-}
-
-void PluginCard::pressAdd() {
+void PluginCard::syncAssign() {
 	void* s = surface();
 	if (s == nullptr) {
 		return;
 	}
-	// A SECOND PRESS TAKES BACK WHAT THE FIRST ASKED FOR.
-	if (const pl::Intent now = pl::intentOf(s); now == pl::Intent::Add || now == pl::Intent::Pin) {
-		pl::setIntent(s, pl::Intent::Idle);
-		(void)updateContent();
-		return;
-	}
-	(void)showMenuAt(addMenu(), *add_, { 0.0f, 0.0f, add_->width(), add_->height() });
-}
-
-void PluginCard::want(pl::Intent intent) {
-	void* s = surface();
-	if (s == nullptr) {
-		return;
-	}
-	if (!pl::editorInfo(s).open) {
-		(void)pl::openEditor(s, nativeWindowAbove(*this), static_cast<double>(dpiScale()));
-	}
-	pl::setIntent(s, intent);
-	if (notifier_ != nullptr) {
-		notifier_->say("Touch a parameter in the plugin's window");
-	}
-	(void)updateContent();
-}
-
-void PluginCard::syncIntent() {
-	void* s = surface();
-	if (s == nullptr) {
-		return;
-	}
-	if (const pl::FaceInfo now = pl::faceInfo(s); now.escapes != escapesSeen_) {
+	const pl::FaceInfo now = pl::faceInfo(s);
+	if (now.escapes != escapesSeen_) {
 		escapesSeen_ = now.escapes;
 		if (mod_ != nullptr && mod_->armed()) {
 			(void)mod_->disarmTree();
 		}
+		assignHold_.reset();
+		assignOn_ = nullptr;
 	}
-	// THE ASSIGN IS THE EDITOR'S, AND THE DEVICE IS TOLD: while a source is armed a touch takes a control. Asked of the state each beat, not of its changes.
-	const bool assigning = mod_ != nullptr && mod_->armed();
-	if (assigning && pl::intentOf(s) == pl::Intent::Idle) {
-		pl::setIntent(s, pl::Intent::Assign);
+	// THE ASSIGN IS THE EDITOR'S, held on the device while a source is armed. Taken back before another is taken: the instance may be a new one.
+	if (const bool armed = mod_ != nullptr && mod_->armed(); !armed || assignOn_ != s) {
+		assignHold_.reset();
+		assignOn_ = nullptr;
+		if (armed) {
+			assignHold_ = pl::holdAssign(s);
+			assignOn_ = s;
+		}
 	}
-	else if (!assigning && pl::intentOf(s) == pl::Intent::Assign) {
-		pl::setIntent(s, pl::Intent::Idle);
-	}
-	const pl::FaceInfo face = pl::faceInfo(s);
-	if (face.refusals != refusalsSeen_) {
-		refusalsSeen_ = face.refusals;
+	if (now.refusals != refusalsSeen_) {
+		refusalsSeen_ = now.refusals;
 		if (notifier_ != nullptr) {
 			notifier_->say(pl::kBankFullMessage);
 		}
 	}
-	if (face.pendingExpose >= 0) {
-		DeviceControl& made = control(static_cast<size_t>(face.pendingExpose));
-		std::string displaced;
-		const bool pinned = made.exposeToHost(&displaced) || made.hostSlot().state == device::HostSlotStatus::State::Pinned;
-		if (notifier_ != nullptr && !pinned) {
-			notifier_->say("No free host slot");
-		}
-		else if (notifier_ != nullptr && !displaced.empty()) {
-			notifier_->say("Host slot " + std::to_string(made.hostSlot().slot + 1) + " taken from " + displaced);
-		}
-		pl::exposeDone(s);
-	}
 }
 
-
+bool PluginCard::syncPinned() {
+	PluginRowControl& pin = row(0);
+	if (pin.held()) {
+		return false;
+	}
+	void* s = surface();
+	const pl::ParamRow* found = nullptr;
+	for (size_t i = 0; s != nullptr && face_.lastTouched >= 0 && found == nullptr; ++i) {
+		const pl::ParamRow* p = pl::paramRow(s, i);
+		if (p == nullptr) {
+			break;
+		}
+		found = static_cast<int64_t>(p->id) == face_.lastTouched ? p : nullptr;
+	}
+	pin.point(found);
+	std::string name = found != nullptr ? found->name : std::string {};
+	std::string text = found != nullptr ? pin.text() : std::string {};
+	const bool shown = found != nullptr && !folded();
+	if (name == pinnedName_ && text == pinnedText_ && shown == pinned_->isVisible()) {
+		return false;
+	}
+	pinnedName_ = std::move(name);
+	pinnedText_ = std::move(text);
+	pinned_->setLabel(pinnedName_.c_str());
+	pinned_->setVisible(shown);
+	pinned_->redraw();
+	return true;
+}
 
 bool PluginCard::updateContent() {
-	syncIntent();
+	syncAssign();
 	refreshFace();
 	// THE GLOW'S COLOUR IS THE HOST'S OWN MAPPING COLOUR, handed on to the frame whenever it changes (a hue rotation moves it).
-	if (void* s = surface(); s != nullptr) {
+	void* s = surface();
+	if (s != nullptr) {
 		const uint32_t rgb = kModulation & 0xFFFFFFu;
 		if (rgb != glowGiven_) {
 			glowGiven_ = rgb;
 			pl::setEditorGlowColor(s, rgb);
 		}
 	}
-	bool changed = !drawnValid_;
-	const size_t rows = rowsNeeded();
-	changed = changed || rows != drawnRows_ || face_.name != drawnName_ || face_.status != drawnStatus_ || face_.shown != drawnShown_ || face_.intent != drawnIntent_
-	          || face_.selected != drawnSelected_ || noticeShown() != drawnNotice_ || editor_.open != drawnEditorOpen_ || editor_.available != drawnEditorAvailable_;
-	// A KNOB IS NAMED FOR THE PARAMETER IT HOLDS NOW, which a control given to another parameter changes with the same controls on the face.
-	for (size_t k = 0; k < face_.boundNames.size() && k < labels_.size(); ++k) {
-		if (!face_.boundNames[k].empty() && face_.boundNames[k] != labels_[k]) {
-			labels_[k] = face_.boundNames[k];
-			knobs_[k]->setLabel(labels_[k].c_str());
-			changed = true;
-		}
-	}
+	bool changed = !drawnValid_ || face_.name != drawnName_ || face_.status != drawnStatus_ || noticeShown() != drawnNotice_ || editor_.available != drawnEditorAvailable_;
 	if (changed) {
 		drawnValid_ = true;
 		drawnName_ = face_.name;
 		drawnStatus_ = face_.status;
-		drawnShown_ = face_.shown;
-		const bool taller = rows != drawnRows_ || noticeShown().empty() != drawnNotice_.empty();
 		drawnNotice_ = noticeShown();
-		drawnRows_ = rows;
-		drawnIntent_ = face_.intent;
-		drawnSelected_ = face_.selected;
-		drawnEditorOpen_ = editor_.open;
 		drawnEditorAvailable_ = editor_.available;
 		layOut();
-		// A CARD THAT GROWS AS PARAMETERS COME INTO USE asks the lane that holds it to measure again.
-		if (taller && parent() != nullptr) {
-			parent()->resized();
-		}
 		redraw();
+	}
+	if (const uint32_t generation = s != nullptr ? pl::listGeneration(s) : 0u; generation != listSeen_) {
+		listSeen_ = generation;
+		list_->reset();
+		pinnedName_.clear();
+	}
+	changed = syncPinned() || changed;
+	if (!folded()) {
+		changed = list_->refresh() || changed;
 	}
 	return changed;
 }
-
-
 
 void PluginCard::drawContent(visage::Canvas& canvas) {
 	if (folded()) {
@@ -397,17 +486,10 @@ void PluginCard::drawContent(visage::Canvas& canvas) {
 	}
 	const float left = bodyLeft() + kPad;
 	const float width = std::max(0.0f, bodyWidth() - 2.0f * kPad);
-	const float titleY = kSlotHeadHeight + 4.0f;
-	const float buttonRoom = editor_.available ? kAddWidth + 4.0f : 0.0f;
-	// THE HEAD ALREADY NAMES THE PLUGIN: this row is its status (what is wrong, or what a touch is wanted for), with the "+" at its end. The full bank's message is too
-	// long for it and goes in the room below.
-	const bool wanted = face_.intent != pl::Intent::Idle;
-	if (face_.status != pl::kBankFullMessage) {
-		canvas.setColor(wanted ? kModulation : kMuted);
-		canvas.text(face_.status, font(kKnobLabelSize), visage::Font::kLeft, left, titleY, std::max(0.0f, width - buttonRoom), kHeaderHeight);
-	}
+	const float titleY = bodyTopEdge() + 4.0f;
+	// THE LINE ABOVE THE PINNED ROW is there only when something is wrong; what is too long for a line takes the room below it.
 	if (!noticeShown().empty()) {
-		float y = titleY + kHeaderHeight;
+		float y = titleY;
 		size_t lines = 0;
 		for (const std::string& line : wrappedLines(noticeShown(), font(kKnobLabelSize), width)) {
 			if (lines++ == kNoticeLines) {
@@ -418,22 +500,20 @@ void PluginCard::drawContent(visage::Canvas& canvas) {
 			y += kNoticeLine;
 		}
 	}
-	// THE CONTROL THE LAST TOUCH LANDED ON, on the armed ground (the mapping colour at `kArmGlowAlpha`).
-	if (face_.selected >= 0) {
-		if (const size_t cell = cellOf(static_cast<size_t>(face_.selected)); cell != kNoCell) {
-			const visage::Bounds c = cellBounds(cell);
-			canvas.setColor(withAlpha(kModulation, kArmGlowAlpha));
-			canvas.roundedRectangle(c.x(), c.y(), c.width(), c.height(), 4.0f);
-		}
-	}
-	if (face_.shown == 0u && editor_.available) {
-		const visage::Bounds first = cellBounds(0);
+	else if (!face_.status.empty()) {
 		canvas.setColor(kMuted);
-		canvas.text("+ adds a parameter", font(kKnobLabelSize), visage::Font::kCenter, left, first.y() + 6.0f, width, kNoticeLine);
-		canvas.text("or arm a modulator and touch one", font(kKnobLabelSize), visage::Font::kCenter, left, first.y() + 6.0f + kNoticeLine, width, kNoticeLine);
+		canvas.text(face_.status, font(kKnobLabelSize), visage::Font::kLeft, left, titleY, width, kStatusHeight);
+	}
+	// THE PINNED ROW'S GROUND, a rule under it where the scrolling starts, and what stands in it before anything is touched.
+	const float top = pinnedTop();
+	canvas.setColor(withAlpha(kMuted, 0.3f));
+	canvas.fill(left, top + KnobList::kRowHeight + kRowGap, width, 1.0f);
+	canvas.setColor(withAlpha(kMuted, 0.12f));
+	canvas.roundedRectangle(left - 3.0f, top - 3.0f, width + 6.0f, KnobList::kRowHeight + 6.0f, 4.0f);
+	if (pinnedName_.empty()) {
+		canvas.setColor(kMuted);
+		canvas.text("the last touched parameter", font(kKnobLabelSize), visage::Font::kCenter, left, top, width, KnobList::kRowHeight);
 	}
 }
-
-
 
 } // namespace feathers::ui

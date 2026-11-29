@@ -55,6 +55,8 @@ public:
 	void deactivate() override;
 	bool processStereo(float* left, float* right, int frames) override;
 	void flushParams() override;
+	[[nodiscard]] std::vector<ParamInfo> params() override;
+	[[nodiscard]] bool valueText(uint32_t id, double value, std::string* out) override;
 	void resetPlugin() override;
 	[[nodiscard]] const std::string& format() const override { return format_; }
 	[[nodiscard]] const std::string& pluginId() const override { return id_; }

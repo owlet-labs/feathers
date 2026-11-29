@@ -540,6 +540,57 @@ OpenResult openHostedPlugin(const std::string& path, const std::string& pluginId
 
 namespace feathers::hosting {
 
+namespace {
+HostedPlugin::ParamInfo declarationOf(const clap_param_info& info) {
+	HostedPlugin::ParamInfo p;
+	p.id = info.id;
+	p.name = info.name;
+	p.min = info.min_value;
+	p.max = info.max_value;
+	p.def = info.default_value;
+	p.stepped = (info.flags & CLAP_PARAM_IS_STEPPED) != 0;
+	p.modulatable = (info.flags & CLAP_PARAM_IS_MODULATABLE) != 0;
+	p.automatable = (info.flags & CLAP_PARAM_IS_AUTOMATABLE) != 0;
+	p.hidden = (info.flags & CLAP_PARAM_IS_HIDDEN) != 0;
+	p.readOnly = (info.flags & CLAP_PARAM_IS_READONLY) != 0;
+	return p;
+}
+} // namespace
+
+std::vector<HostedPlugin::ParamInfo> ClapGuest::params() {
+	std::vector<ParamInfo> all;
+	if (plugin_ == nullptr) {
+		return all;
+	}
+	const auto* ext = static_cast<const clap_plugin_params*>(plugin_->get_extension(plugin_, CLAP_EXT_PARAMS));
+	if (ext == nullptr || ext->count == nullptr || ext->get_info == nullptr) {
+		return all;
+	}
+	const uint32_t n = ext->count(plugin_);
+	all.reserve(n);
+	for (uint32_t i = 0; i < n; ++i) {
+		clap_param_info info {};
+		if (ext->get_info(plugin_, i, &info)) {
+			all.push_back(declarationOf(info));
+		}
+	}
+	return all;
+}
+
+bool ClapGuest::valueText(uint32_t id, double value, std::string* out) {
+	if (plugin_ == nullptr) {
+		return false;
+	}
+	const auto* ext = static_cast<const clap_plugin_params*>(plugin_->get_extension(plugin_, CLAP_EXT_PARAMS));
+	char text[CLAP_NAME_SIZE] = {};
+	if (ext == nullptr || ext->value_to_text == nullptr || !ext->value_to_text(plugin_, id, value, text, sizeof(text))) {
+		return false;
+	}
+	text[sizeof(text) - 1] = '\0';
+	*out = text;
+	return true;
+}
+
 bool ClapGuest::paramInfo(uint32_t id, ParamInfo* out) {
 	if (plugin_ == nullptr) {
 		return false;
@@ -552,18 +603,14 @@ bool ClapGuest::paramInfo(uint32_t id, ParamInfo* out) {
 	for (uint32_t i = 0; i < n; ++i) {
 		clap_param_info info {};
 		if (ext->get_info(plugin_, i, &info) && info.id == id) {
-			out->id = id;
-			out->name = info.name;
-			out->min = info.min_value;
-			out->max = info.max_value;
-			out->def = info.default_value;
-			out->stepped = (info.flags & CLAP_PARAM_IS_STEPPED) != 0;
-			out->modulatable = (info.flags & CLAP_PARAM_IS_MODULATABLE) != 0;
+			*out = declarationOf(info);
 			return true;
 		}
 	}
 	return false;
 }
+
+
 
 bool ClapGuest::paramValue(uint32_t id, double* out) {
 	if (plugin_ == nullptr) {

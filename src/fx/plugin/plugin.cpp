@@ -24,6 +24,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
@@ -179,15 +180,29 @@ struct OpsPlugin {
 	std::atomic<bool> resetOwed { false };
 	/// Whether this plugin has ever begun a gesture: one that never does says "touched" with a value alone.
 	bool gestures = false;
-	/// WHAT THE NEXT TOUCH IN THE PLUGIN IS WANTED FOR (`Intent`), the controls taken by the running assign, and what the face reports of the touches.
-	Intent intent = Intent::Idle;
-	std::array<bool, kBankSize> taken {};
-	int selected = -1;
-	uint32_t selections = 0;
+	/// THE LIST THE CARD SHOWS (`ParamRow`), and what the face reports of the touches and of a full bank.
+	std::vector<ParamRow> listed;
+	uint32_t listGeneration = 0;
+	int64_t lastTouched = -1;
+	uint32_t touches = 0;
 	uint32_t refusals = 0;
 	uint32_t escapes = 0;
 	bool full = false;
-	int pendingExpose = -1;
+	/// The assigns editors hold (`holdAssign`), whether Escape put the glow out, and what a hold finds this device by while it stands.
+	int assignHolds = 0;
+	bool glowEscaped = false;
+	std::shared_ptr<OpsPlugin*> alive = std::make_shared<OpsPlugin*>(this);
+	/// **A PARAMETER SET DIRECTLY** goes to the audio thread through a ring: the main thread writes `writes`, whoever holds the guest takes them up to it. Until then the
+	/// value as written is what `paramValueOf` answers.
+	struct Write {
+		uint32_t id = 0;
+		double value = 0.0;
+	};
+	static constexpr size_t kWrites = 64;
+	std::array<Write, kWrites> writeRing {};
+	std::atomic<uint64_t> writes { 0 };
+	std::atomic<uint64_t> written { 0 };
+	std::vector<Write> unapplied;
 	device::LeafServices services {};
 
 	// --- The audio thread's view and its own bookkeeping. ---
@@ -250,7 +265,7 @@ struct OpsPlugin {
 	/// WHAT THE EDITOR DOES FOR THE ASSIGN GESTURE: the frame's margin glows while a touch is wanted, and goes quiet when it is not.
 	void syncGlow() {
 		if (frame != nullptr) {
-			frame->setGlow(intent != Intent::Idle, glowRgb);
+			frame->setGlow(assignHolds > 0 && !glowEscaped, glowRgb);
 		}
 	}
 
@@ -361,6 +376,8 @@ struct OpsPlugin {
 		wakeAsked.store(false, std::memory_order_release);
 		resetOwed.store(false, std::memory_order_release);
 		gestures = false;
+		written.store(writes.load(std::memory_order_relaxed), std::memory_order_release); // values for the plugin going away are nobody's
+		unapplied.clear();
 		if (hosted != nullptr) {
 			hosted->deactivate();
 			hosted.reset();
@@ -434,10 +451,9 @@ struct OpsPlugin {
 		}
 		boundCount = table.size();
 		dead.fill(false);
-		taken.fill(false);
-		selected = -1;
-		pendingExpose = -1;
 		full = false;
+		lastTouched = -1;
+		readList();
 		for (size_t k = 0; k < kBankSize; ++k) {
 			if (k < boundCount && hosted != nullptr) {
 				hosting::HostedPlugin::ParamInfo info;
@@ -460,14 +476,13 @@ struct OpsPlugin {
 		indicatedId.fill(kNoParam);
 	}
 
-	/// BIND CONTROL `k` TO PARAMETER `id`, now (the plugin's value becomes the control's, so nothing jumps). False when the plugin does not offer it.
-	bool bind(size_t k, uint32_t id, bool added) {
+/// BIND CONTROL `k` TO PARAMETER `id`, now (the plugin's value becomes the control's, so nothing jumps). False when the plugin does not offer it.
+	bool bind(size_t k, uint32_t id) {
 		hosting::HostedPlugin::ParamInfo info;
 		if (hosted == nullptr || !hosted->paramInfo(id, &info)) {
 			return false;
 		}
-		double current = info.def;
-		(void)hosted->paramValue(id, &current);
+		const double current = paramValue(id);
 		Binding b;
 		b.id = id;
 		b.name = info.name;
@@ -475,7 +490,6 @@ struct OpsPlugin {
 		b.max = info.max;
 		b.stepped = info.stepped;
 		b.modulatable = info.modulatable;
-		b.added = added;
 		if (k >= table.size()) {
 			table.resize(k + 1);
 		}
@@ -505,91 +519,106 @@ struct OpsPlugin {
 		return services.controlUse(services.host, services.self, kFirstBank + k);
 	}
 
-	/// WHETHER CONTROL `k` IS ON THE CARD — which is also whether it is in use, and so not to be given to another parameter.
-	[[nodiscard]] bool shown(size_t k) const { return k < boundCount && k < table.size() && (table[k].added || taken[k] || useOf(k) != 0u); }
+	[[nodiscard]] bool inUse(size_t k) const { return k < boundCount && k < table.size() && useOf(k) != 0u; }
 
-	/// THE CONTROL FOR A PARAMETER THE USER TOUCHED: its own when it has one; else the next never bound; else one that nothing stands on, which takes the new
-	/// parameter (until then it keeps its old one, so an undone route removal finds it as it was). -1 when all sixteen are in use.
-	int controlFor(uint32_t id) {
+	/// THE CONTROL FOR A PARAMETER SOMETHING IS ABOUT TO STAND ON: its own when it has one; else the next never bound; else one that nothing stands on, which takes
+	/// the new parameter (until then it keeps its old one, so an undone route removal finds it as it was). -1 when all sixteen are in use.
+	int acquire(uint32_t id) {
 		if (const int have = slotOfId(id); have >= 0) {
+			full = false;
 			return have;
 		}
 		size_t k = std::min(boundCount, kBankSize);
 		for (size_t i = 0; k == kBankSize && i < kBankSize; ++i) {
-			if (!shown(i)) {
+			if (!inUse(i)) {
 				k = i;
 			}
 		}
-		return k < kBankSize && bind(k, id, false) ? static_cast<int>(k) : -1;
+		if (k < kBankSize && bind(k, id)) {
+			full = false;
+			return static_cast<int>(k);
+		}
+		hosting::HostedPlugin::ParamInfo info;
+		if (k == kBankSize && hosted != nullptr && hosted->paramInfo(id, &info)) { // a full bank, not a parameter the plugin does not offer
+			full = true;
+			++refusals;
+		}
+		return -1;
 	}
 
-	void select(size_t k) {
-		selected = static_cast<int>(k);
-		++selections;
-	}
-
-	/// A TOUCH IN THE PLUGIN (a gesture's beginning, or a value it moved), under the intent that is set.
-	void touched(const hosting::HostedPlugin::GuestEvent& e) {
-		using Kind = hosting::HostedPlugin::GuestEvent::Kind;
-		if (intent == Intent::Idle) {
-			if (const int have = slotOfId(e.id); have >= 0 && e.kind == Kind::GestureBegin) {
-				select(static_cast<size_t>(have));
-			}
-			return;
-		}
-		// WHILE ASSIGNING, ONLY A HAND TAKES A CONTROL: an assign lasts, and a plugin moves values of its own (a preset, a linked parameter). A plugin that never begins a
-		// gesture has only its values to say it with, and they count.
-		if (intent == Intent::Assign && e.kind != Kind::GestureBegin && gestures) {
-			return;
-		}
-		const int k = controlFor(e.id);
-		if (k < 0) {
-			hosting::HostedPlugin::ParamInfo info;
-			if (hosted != nullptr && hosted->paramInfo(e.id, &info)) { // a full bank, not a parameter the plugin does not offer
-				full = true;
-				++refusals;
-				if (intent != Intent::Assign) {
-					enterIntent(Intent::Idle);
+	/// READ THE LIST AGAIN from the plugin (it opened, or said its parameters changed): the automatable parameters it does not hide, in its order.
+	void readList() {
+		listed.clear();
+		if (hosted != nullptr) {
+			for (const hosting::HostedPlugin::ParamInfo& p : hosted->params()) {
+				if (p.automatable && !p.hidden && !p.readOnly) {
+					listed.push_back(ParamRow { p.id, p.name, p.min, p.max, p.stepped, p.modulatable && hosted->nonDestructiveMod() });
 				}
 			}
-			return;
 		}
-		full = false;
-		const size_t at = static_cast<size_t>(k);
-		select(at);
-		if (intent == Intent::Assign) {
-			taken[at] = true;
-			return;
+		++listGeneration;
+	}
+
+	/// THE VALUE AS THE HAND LAST LEFT IT while a write is on its way, else the plugin's.
+	[[nodiscard]] double paramValue(uint32_t id) {
+		if (written.load(std::memory_order_acquire) == writes.load(std::memory_order_relaxed)) {
+			unapplied.clear();
 		}
-		if (intent == Intent::Pin) {
-			taken[at] = true; // until the card has pinned it
-			pendingExpose = k;
-		}
-		else if (!table[at].added) {
-			table[at].added = true;
-			if (services.offers(&device::LeafServices::markDirty)) {
-				services.markDirty(services.host, services.self);
+		for (const Write& w : unapplied) {
+			if (w.id == id) {
+				return w.value;
 			}
 		}
-		enterIntent(Intent::Idle);
+		hosting::HostedPlugin::ParamInfo info;
+		double value = 0.0;
+		if (hosted == nullptr) {
+			return 0.0;
+		}
+		if (!hosted->paramValue(id, &value) && hosted->paramInfo(id, &info)) {
+			value = info.def;
+		}
+		return value;
 	}
 
-	/// ESCAPE IN THE PLUGIN'S FRAME: whatever was wanted is not any more, and the card ends a running assign, which is the editor's own state.
+	void writeParam(uint32_t id, double value) {
+		const uint64_t at = writes.load(std::memory_order_relaxed);
+		if (hosted == nullptr || at - written.load(std::memory_order_acquire) >= kWrites) {
+			return; // a full ring (a plugin nothing runs, dragged for longer than the main thread's own exchange takes): the next value of the drag follows
+		}
+		writeRing[at % kWrites] = Write { id, value };
+		writes.store(at + 1, std::memory_order_release);
+		std::erase_if(unapplied, [id](const Write& w) { return w.id == id; });
+		unapplied.push_back(Write { id, value });
+		askForProcessing();
+		if (services.offers(&device::LeafServices::markDirty)) {
+			services.markDirty(services.host, services.self);
+		}
+	}
+
+	/// WHOEVER HOLDS THE GUEST hands it the values set directly.
+	void takeWrites() {
+		const uint64_t end = writes.load(std::memory_order_acquire);
+		for (uint64_t at = written.load(std::memory_order_relaxed); at != end; ++at) {
+			hosted->queueParamValue(writeRing[at % kWrites].id, writeRing[at % kWrites].value);
+		}
+		written.store(end, std::memory_order_release);
+	}
+
+	void touch(uint32_t id) {
+		if (std::any_of(listed.begin(), listed.end(), [id](const ParamRow& p) { return p.id == id; })) {
+			lastTouched = static_cast<int64_t>(id);
+			++touches;
+		}
+	}
+
+	/// ESCAPE IN THE PLUGIN'S FRAME: the card ends a running assign, which is the editor's own state.
 	void escapePressed() {
 		++escapes;
-		enterIntent(Intent::Idle);
-	}
-
-	/// THE INTENT CHANGES (what is in the ring has been handled under the one it replaces).
-	void enterIntent(Intent next) {
-		if (intent == Intent::Assign && next != Intent::Assign) {
-			taken.fill(false);
-		}
-		intent = next;
+		glowEscaped = true;
 		syncGlow();
 	}
 
-	/// WHAT THE PLUGIN DID, FROM THE RING: a bound parameter's value is the control's base; a gesture or a value is also a touch.
+	/// WHAT THE PLUGIN DID, FROM THE RING: a bound parameter's value is the control's base; a gesture (or, from a plugin that never begins one, a value) is a touch.
 	void takeTouches() {
 		using Kind = hosting::HostedPlugin::GuestEvent::Kind;
 		hosting::HostedPlugin::GuestEvent e;
@@ -600,11 +629,13 @@ struct OpsPlugin {
 				services.setOwnField(services.host, services.self, kFirstBank + static_cast<size_t>(k), normalOf(e.value, b.min, b.max));
 			}
 			gestures = gestures || e.kind != Kind::Value;
-			if (e.kind != Kind::GestureEnd) {
-				touched(e);
+			if (e.kind == Kind::GestureBegin || (e.kind == Kind::Value && !gestures)) {
+				touch(e.id);
 			}
 		}
 	}
+
+
 
 
 
@@ -629,6 +660,7 @@ struct OpsPlugin {
 
 	/// THE BOUND CONTROLS' DECLARATIONS READ AGAIN from the plugin (a `params.rescan`): name, range, stepped, modulatable. A range that moved is republished to the audio thread.
 	void refreshBindingInfo() {
+		readList();
 		for (size_t k = 0; k < boundCount && k < table.size(); ++k) {
 			hosting::HostedPlugin::ParamInfo info;
 			if (!hosted->paramInfo(table[k].id, &info)) {
@@ -707,7 +739,7 @@ struct OpsPlugin {
 		}
 		const uint32_t moving = modulatedBits.load(std::memory_order_relaxed);
 		for (size_t k = 0; k < kBankSize; ++k) {
-			const bool mapped = shown(k) && !dead[k];
+			const bool mapped = inUse(k) && !dead[k];
 			const uint32_t id = mapped ? table[k].id : kNoParam;
 			const bool modulated = mapped && ((moving >> k) & 1u) != 0u;
 			const int8_t state = !mapped ? 0 : (modulated ? 2 : 1);
@@ -718,8 +750,7 @@ struct OpsPlugin {
 				hosted->setParamIndication(indicatedId[k], false, false, nullptr);
 			}
 			if (mapped) {
-				const std::string label = "A" + std::string(k < 9 ? "0" : "") + std::to_string(k + 1);
-				hosted->setParamIndication(id, true, modulated, label.c_str());
+				hosted->setParamIndication(id, true, modulated, "Feathers");
 			}
 			indicatedId[k] = id;
 			indicated[k] = state;
@@ -843,6 +874,7 @@ struct OpsPlugin {
 		    && nowNanos() - wakeAskedAt.load(std::memory_order_acquire) >= std::chrono::duration_cast<std::chrono::nanoseconds>(kFlushAfter).count()
 		    && !guestBusy.exchange(true, std::memory_order_acq_rel)) {
 			if (wakeAsked.exchange(false, std::memory_order_acq_rel)) {
+				takeWrites();
 				hosted->flushParams();
 				takeGuestEvents();
 			}
@@ -880,7 +912,7 @@ struct OpsPlugin {
 					break;
 				}
 			}
-			// A GESTURE'S BEGINNING OR A VALUE IS A TOUCH, whatever is wanted of it: the message thread, which holds the intent, is the one that decides.
+			// A GESTURE'S BEGINNING OR A VALUE MAY BE A TOUCH: the message thread, which knows whether this plugin begins gestures, decides.
 			if (e.kind != hosting::HostedPlugin::GuestEvent::Kind::GestureEnd && ring.push(e)) {
 				pushed = true;
 			}
@@ -891,6 +923,7 @@ struct OpsPlugin {
 	}
 
 	void processBlock(float* left, float* right, int frames) {
+		takeWrites();
 		refreshSnapshot();
 		sendBases();
 		sendMods();
@@ -1116,45 +1149,52 @@ Status statusForTest(const void* storage) {
 
 const hosting::HostedPlugin* hostedForTest(const void* storage) { return asPlugin(storage).hosted.get(); }
 
-void setIntent(void* storage, Intent intent) {
-	OpsPlugin& s = asPlugin(storage);
-	if (s.intent == intent) {
-		return;
-	}
-	s.takeTouches(); // what the plugin did before is handled under the intent it was done under
-	s.full = false;
-	s.enterIntent(intent);
+size_t paramCount(const void* storage) { return asPlugin(storage).listed.size(); }
+
+const ParamRow* paramRow(const void* storage, size_t index) {
+	const OpsPlugin& s = asPlugin(storage);
+	return index < s.listed.size() ? &s.listed[index] : nullptr;
 }
 
-Intent intentOf(const void* storage) { return asPlugin(storage).intent; }
+uint32_t listGeneration(const void* storage) { return asPlugin(storage).listGeneration; }
+
+int controlOf(const void* storage, uint32_t id) { return asPlugin(storage).slotOfId(id); }
+
+int acquireControl(void* storage, uint32_t id) { return asPlugin(storage).acquire(id); }
+
+double paramValueOf(void* storage, uint32_t id) { return asPlugin(storage).paramValue(id); }
+
+std::string paramTextOf(void* storage, uint32_t id, double value) {
+	OpsPlugin& s = asPlugin(storage);
+	std::string text;
+	if (s.hosted != nullptr && s.hosted->valueText(id, value, &text)) {
+		return text;
+	}
+	char number[32];
+	std::snprintf(number, sizeof(number), "%.2f", value);
+	return number;
+}
+
+void setParamValue(void* storage, uint32_t id, double value) { asPlugin(storage).writeParam(id, value); }
+
+void noteTouched(void* storage, uint32_t id) { asPlugin(storage).touch(id); }
+
+std::shared_ptr<void> holdAssign(void* storage) {
+	OpsPlugin& s = asPlugin(storage);
+	++s.assignHolds;
+	s.glowEscaped = false;
+	s.syncGlow();
+	return std::shared_ptr<void>(static_cast<void*>(nullptr), [device = std::weak_ptr<OpsPlugin*>(s.alive)](void*) {
+		if (const std::shared_ptr<OpsPlugin*> stands = device.lock()) {
+			--(*stands)->assignHolds;
+			(*stands)->syncGlow();
+		}
+	});
+}
 
 void pressEscapeForTest(void* storage) { asPlugin(storage).escapePressed(); }
 
-void exposeDone(void* storage) {
-	OpsPlugin& s = asPlugin(storage);
-	if (s.pendingExpose >= 0 && s.intent != Intent::Assign) {
-		s.taken[static_cast<size_t>(s.pendingExpose)] = false;
-	}
-	s.pendingExpose = -1;
-}
 
-void removeFromCard(void* storage, size_t bankControl) {
-	OpsPlugin& s = asPlugin(storage);
-	if (bankControl >= s.boundCount || bankControl >= s.table.size()) {
-		return;
-	}
-	s.taken[bankControl] = false;
-	s.full = false;
-	if (s.selected == static_cast<int>(bankControl)) {
-		s.selected = -1;
-	}
-	if (s.table[bankControl].added) {
-		s.table[bankControl].added = false;
-		if (s.services.offers(&device::LeafServices::markDirty)) {
-			s.services.markDirty(s.services.host, s.services.self);
-		}
-	}
-}
 
 uint32_t useOfControl(const void* storage, size_t bankControl) { return bankControl < kBankSize ? asPlugin(storage).useOf(bankControl) : 0u; }
 
@@ -1298,15 +1338,12 @@ FaceInfo faceInfo(const void* storage) {
 	FaceInfo f;
 	f.missing = s.missing;
 	f.bound = s.boundCount;
-	f.intent = s.intent;
-	f.selected = s.selected;
-	f.selections = s.selections;
+	f.lastTouched = s.lastTouched;
+	f.touches = s.touches;
 	f.refusals = s.refusals;
 	f.escapes = s.escapes;
-	f.pendingExpose = s.pendingExpose;
 	for (size_t k = 0; k < s.boundCount && k < s.table.size(); ++k) {
 		f.boundNames.push_back(s.table[k].name);
-		f.shown |= s.shown(k) ? 1u << k : 0u;
 	}
 	if (s.hosted != nullptr) {
 		f.name = s.hosted->displayName().empty() ? s.hosted->pluginId() : s.hosted->displayName();
@@ -1319,15 +1356,6 @@ FaceInfo faceInfo(const void* storage) {
 	}
 	if (s.full) {
 		f.status = kBankFullMessage;
-	}
-	else if (s.intent == Intent::Assign) {
-		f.status = "touch a parameter in the plugin to modulate it";
-	}
-	else if (s.intent == Intent::Add) {
-		f.status = "touch a parameter in the plugin to add it";
-	}
-	else if (s.intent == Intent::Pin) {
-		f.status = "touch a parameter in the plugin to expose it";
 	}
 	else if (s.hosted == nullptr) {
 		f.status = s.missing ? (s.blockedNotice.empty() ? "plugin missing: " : "plugin blocked: ") + s.body.id : s.error;

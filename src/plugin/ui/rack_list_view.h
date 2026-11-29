@@ -20,6 +20,7 @@
 #include "plugin/ui/parallel_rack_card.h"
 #include "plugin/ui/rack_pad_add.h"
 #include "plugin/ui/rack_view_adapter.h"
+#include "plugin/ui/scroll_column.h"
 #include "plugin/ui/tooltip.h"
 
 #include <visage/ui.h>
@@ -72,7 +73,7 @@ public:
 	static constexpr float kRowGap = 4.0f;
 	static constexpr float kPitch = kRowHeight + kRowGap;
 	static constexpr float kGutter = 14.0f;
-	static constexpr float kBarWidth = 4.0f;
+	static constexpr float kBarWidth = ScrollColumn::kBarWidth;
 	static constexpr float kColumnWidth = 176.0f;
 	/// How many rows a list shows before it scrolls, where its height is the card's to choose (a card in a top-down lane).
 	static constexpr size_t kCardRows = 5;
@@ -82,7 +83,7 @@ public:
 	// ---- for the cases: what is drawn, as values ----
 	[[nodiscard]] size_t rowCountForTest() const noexcept { return rows_.size(); }
 	[[nodiscard]] ChainStrip* rowForTest(size_t slot) const noexcept { return slot < rows_.size() ? rows_[slot].strip.get() : nullptr; }
-	[[nodiscard]] float scrollForTest() const noexcept { return scroll_; }
+	[[nodiscard]] float scrollForTest() const noexcept { return scroll_.offset; }
 	void setScrollForTest(float y) { setScroll(y); }
 	[[nodiscard]] float maxScrollForTest() const { return maxScroll(); }
 	/// Row k's rectangle in this frame's own coordinates, as laid out now (it may lie outside the frame while scrolled away).
@@ -118,7 +119,7 @@ private:
 	EditHistory* history_ = nullptr;
 	std::vector<Row> rows_;
 	std::function<std::string(size_t)> summaryFn_;
-	float scroll_ = 0.0f;
+	ScrollColumn scroll_;
 	size_t lastViewed_ = kNoChain;
 	int hover_ = -1;
 	// the drag that scrolls: where the hand went down, the scroll it went down at, and whether it has moved far enough to be a drag

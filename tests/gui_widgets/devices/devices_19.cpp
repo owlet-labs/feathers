@@ -30,6 +30,7 @@
 #include "clap_probe/probe_ext.h"
 #include "fx/plugin/plugin_types.h"
 #include "hosting/clap_guest.h"
+#include "hosting/module.h"
 #include "hosting/plugin_directory.h"
 #include "plugin/ui/mod_state.h"
 #include "plugin/ui/notify_tray.h"
@@ -37,6 +38,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -137,69 +140,261 @@ struct PluginCardRig {
 
 } // namespace
 
-TEST_CASE("the Plugin card shows the parameters in use with a plus at the end of its status row") {
-	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, true);
+namespace {
+
+/// A HOST'S ANSWERS FOR A CARD OVER AN INSTANCE NO CHAIN HOLDS: own-field writes into the fixture's bridge (the row's mirrors, which a route and a host slot are judged
+/// from), and what stands on a control where `standing` says.
+struct CardServices {
+	DynCardFixture<ui::PluginCard>* fixture = nullptr;
+	uint32_t standing = 0;
+	void give(void* storage) {
+		feathers::device::LeafServices s;
+		s.host = this;
+		s.setOwnField = [](void* host, feathers::DeviceInstanceId, size_t control, float value) { static_cast<CardServices*>(host)->fixture->set(control, value); };
+		s.controlUse = [](void* host, feathers::DeviceInstanceId, size_t control) {
+			return ((static_cast<CardServices*>(host)->standing >> (control - pl::kFirstBank)) & 1u) != 0u ? feathers::device::kControlHostPinned : 0u;
+		};
+		pl::kAudioOps.setHost(storage, s);
+	}
+};
+
+/// ONE BLOCK AND THE DEVICE'S BEAT, as a host's loop runs them.
+void runPlugin(void* storage) {
+	std::array<float, 64> left {};
+	std::array<float, 64> right {};
+	pl::kAudioOps.processStereo(storage, left.data(), right.data(), 64);
+	pl::kAudioOps.service(storage);
+}
+
+const clap_plugin* rawPlugin(void* storage) {
+	const auto* guest = dynamic_cast<const feathers::hosting::ClapGuest*>(pl::hostedForTest(storage));
+	REQUIRE(guest != nullptr);
+	return guest->raw();
+}
+
+const probe::Extension& probeOf(void* storage) {
+	const clap_plugin* p = rawPlugin(storage);
+	const auto* ext = static_cast<const probe::Extension*>(p->get_extension(p, probe::kExtensionId));
+	REQUIRE(ext != nullptr);
+	return *ext;
+}
+
+} // namespace
+
+TEST_CASE("the Plugin card is a pinned row over a list of every parameter in a card of one size") {
+	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
 	if (!r) {
 		MESSAGE("the Plugin device is registered by diagnostic builds only");
 		return;
 	}
 	ui::PluginCard* card = r.d->card;
-	// THE PLUGIN'S OWN NAME IN THE HEADER, the open control (this plugin has an editor), and the two parameters the body holds as knobs named for them.
 	CHECK(card->nameShown() == "Feathers Test Probe");
 	CHECK(card->headName() == "Feathers Test Probe");
 	CHECK(card->openButtonShown());
-	CHECK(card->knobsShown() == 2);
-	REQUIRE(card->knobForTest(0) != nullptr);
-	CHECK(std::string(card->knobForTest(0)->label()) == "Gain");
-	CHECK(std::string(card->knobForTest(1)->label()) == "Mode");
-	CHECK(card->cellOf(0) == 0);
-	CHECK(card->cellOf(1) == 1);
-	CHECK(card->cellOf(2) == ui::PluginCard::kNoCell);
-	CHECK_FALSE(card->knobForTest(2)->isVisible());
+	CHECK(card->laneHeightAt(static_cast<float>(card->width())) == ui::kCardUnitHeight);
+	// EVERY PARAMETER THE PROBE DECLARES, in its order, nothing bound: the name over the plugin's own words for the value.
+	ui::KnobList& list = card->listForTest();
+	REQUIRE(list.rowFor(0) != nullptr);
+	REQUIRE(list.rowFor(1) != nullptr);
+	CHECK(std::string(list.rowFor(0)->label()) == "Gain");
+	CHECK(std::string(list.rowFor(1)->label()) == "Mode");
+	CHECK(list.controlFor(0)->text() == "0.500");
+	CHECK(list.controlFor(0)->value() == doctest::Approx(0.25));
+	CHECK(list.rowWidgets() == 2);
+	CHECK(list.rowFor(0)->labelPlacement() == ui::Knob::LabelPlacement::Right);
+	// NOTHING TOUCHED: no pinned row, and no status line taking its room.
+	CHECK(card->pinnedForTest() == nullptr);
 	CHECK(card->statusShown().empty());
-	// A CARD OF ITS OWN HEIGHT, not a lane of sixteen knobs: one row for two parameters, four at most.
-	CHECK(card->rowsNeeded() == 1);
-	CHECK(ui::PluginCard::heightForRows(1) < ui::PluginCard::maxHeight());
-	// THE "+" is in the status row: above the first cell, inside the card. No cell offers a slot of the bank.
-	visage::Frame* add = card->addButtonForTest();
-	REQUIRE(add != nullptr);
-	CHECK(add->y() + add->height() <= card->cellBounds(0).y());
-	CHECK(add->x() + add->width() <= static_cast<float>(card->width()));
-	const std::vector<SeenRow> rows = rowsOf(card->addMenu());
-	REQUIRE(rows.size() == 2);
-	CHECK(rows[0].label == "Add to card");
-	CHECK(rows[1].label == "Expose to host");
+	CHECK(card->pinnedTop() == 28.0f); // a card's head of 24, and 4
+	CHECK(list.y() > card->pinnedTop() + ui::KnobList::kRowHeight);
 }
 
-TEST_CASE("the Plugin card's plus picks open the editor and want a touch and a second press takes it back") {
-	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, true);
-	if (!r || std::getenv("DISPLAY") == nullptr) {
+TEST_CASE("a Plugin card over thousands of parameters keeps widgets only for the rows in view and scrolls to the rest") {
+	setGuest(FEATHERS_CLAP_PROBE_PATH);
+	if (!registered()) {
+		return;
+	}
+	feathers::hosting::Module module;
+	std::string error;
+	REQUIRE_MESSAGE(module.open(FEATHERS_CLAP_PROBE_PATH, error), error);
+	const auto extra = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_extra_params"));
+	REQUIRE(extra != nullptr);
+	constexpr uint32_t kExtra = 3000;
+	extra(kExtra);
+	{
+		PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
+		REQUIRE(r);
+		ui::PluginCard* card = r.d->card;
+		ui::KnobList& list = card->listForTest();
+		// THE PROBE'S DECLARATION RESTATED: the two, and of the further ones all but the hidden (i % 10 == 3) and the not automatable (i % 10 == 5).
+		size_t listed = 2;
+		for (uint32_t i = 0; i < kExtra; ++i) {
+			listed += i % 10 != 3 && i % 10 != 5 ? 1 : 0;
+		}
+		REQUIRE(listed == 2402);
+		CHECK(pl::paramCount(r.inst->storage) == listed);
+		CHECK(std::string(list.rowFor(2)->label()) == "Extra 0");
+		CHECK(std::string(list.rowFor(5)->label()) == "Extra 4"); // 3 is hidden
+		const auto inView = static_cast<size_t>(std::ceil(static_cast<float>(list.height()) / ui::KnobList::kPitch));
+		CHECK(list.rowWidgets() <= inView + 1);
+		CHECK(list.rowWidgets() >= 6);
+		CHECK(list.contentHeight() == static_cast<float>(listed) * ui::KnobList::kPitch - ui::KnobList::kRowGap);
+		list.scrollTo(list.contentHeight());
+		CHECK(list.scrollOffset() == list.contentHeight() - static_cast<float>(list.height()));
+		REQUIRE(list.rowFor(listed - 1) != nullptr);
+		CHECK(std::string(list.rowFor(listed - 1)->label()) == "Extra 2999");
+		CHECK(list.rowFor(0) == nullptr);
+		CHECK(list.rowWidgets() <= inView + 1);
+	}
+	extra(0);
+}
+
+TEST_CASE("a touch pins the parameter above the list and leaves the list where it is") {
+	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
+	if (!r) {
 		return;
 	}
 	ui::PluginCard* card = r.d->card;
 	void* storage = r.inst->storage;
-	const struct Pick {
-		int row;
-		pl::Intent intent;
-		const char* status;
-	} picks[] = { { ui::PluginCard::kAddToCard, pl::Intent::Add, "touch a parameter in the plugin to add it" },
-		          { ui::PluginCard::kAddExposed, pl::Intent::Pin, "touch a parameter in the plugin to expose it" } };
-	for (const Pick& pick : picks) {
-		CAPTURE(pick.status);
-		visage::PopupMenu menu = card->addMenu();
-		menu.onSelection().callback(pick.row);
-		CHECK(pl::editorInfo(storage).open);
-		CHECK(pl::intentOf(storage) == pick.intent);
-		CHECK(card->statusShown() == pick.status);
-		card->pressAddForTest();
-		CHECK(pl::intentOf(storage) == pl::Intent::Idle);
-		CHECK(card->statusShown().empty());
-	}
+	card->setBounds(0, 0, card->width(), 110); // short, so that two rows scroll
+	card->listForTest().scrollTo(8.0f);
+	const float where = card->listForTest().scrollOffset();
+	REQUIRE(where > 0.0f);
+	// IN THE PLUGIN'S EDITOR: a gesture on the Mode.
+	probeOf(storage).emitGesture(rawPlugin(storage), probe::kModeParamId, true);
+	runPlugin(storage);
+	(void)card->updateContent();
+	REQUIRE(card->pinnedForTest() != nullptr);
+	CHECK(std::string(card->pinnedForTest()->label()) == "Mode");
+	CHECK(card->listForTest().scrollOffset() == where);
+	// A HAND IN THE LIST moves the pin too.
+	card->listForTest().scrollTo(0.0f);
+	card->listForTest().controlFor(0)->beginGesture();
+	card->listForTest().controlFor(0)->endGesture();
+	(void)card->updateContent();
+	CHECK(std::string(card->pinnedForTest()->label()) == "Gain");
 }
 
-TEST_CASE("an armed source makes the Plugin card want a touch and Escape in the plugin's frame ends the assign") {
-	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, true);
+TEST_CASE("a drag on a row nothing stands on sets the plugin's parameter and takes no bank control") {
+	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
 	if (!r) {
+		return;
+	}
+	ui::PluginCard* card = r.d->card;
+	void* storage = r.inst->storage;
+	device::Modulatable* gain = card->listForTest().controlFor(0);
+	REQUIRE(gain != nullptr);
+	gain->beginGesture();
+	gain->setValue(0.75);
+	gain->endGesture();
+	CHECK(gain->value() == doctest::Approx(0.75));
+	runPlugin(storage);
+	probe::Report rep;
+	probeOf(storage).report(rawPlugin(storage), &rep);
+	CHECK(rep.gain == doctest::Approx(0.75 * (probe::kGainMax - probe::kGainMin)));
+	CHECK(pl::statusForTest(storage).boundCount == 0);
+	CHECK(gain->text() == "1.500");
+}
+
+TEST_CASE("a route dragged onto a Plugin card row takes a bank control and the row is that control from then on") {
+	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
+	if (!r) {
+		return;
+	}
+	ui::PluginCard* card = r.d->card;
+	void* storage = r.inst->storage;
+	CardServices services { r.d.get(), 0 };
+	services.give(storage);
+	ui::ModState mod;
+	card->setModulation(&mod, nullptr);
+	(void)mod.arm(true);
+	(void)card->updateContent();
+	device::Modulatable* gain = card->listForTest().controlFor(0);
+	// THE ROW GLOWS FOR THE ARMED SOURCE before it has any control.
+	const device::ModDisplay before = gain->display();
+	CHECK(before.isDestination);
+	CHECK(before.armed);
+	CHECK(before.routable);
+	CHECK(pl::statusForTest(storage).boundCount == 0);
+	CHECK_FALSE(card->listForTest().controlFor(1)->display().isDestination); // the Mode takes no modulation
+	gain->beginAmountGesture();
+	gain->setAmount(0.5f);
+	gain->endAmountGesture();
+	CHECK(pl::controlOf(storage, probe::kGainParamId) == 0);
+	CHECK(r.d->f.deviceHost.routeAmount(mod.source(), backplane::Destination::control(r.d->device, pl::kFirstBank)) == 0.5f);
+	CHECK(gain->amountFor(mod.source()) == 0.5f);
+	(void)mod.arm(false);
+	pl::kAudioOps.setHost(storage, feathers::device::LeafServices {});
+}
+
+TEST_CASE("a Plugin card row nothing stands on offers expose to host and the pick takes a control and pins it") {
+	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
+	if (!r) {
+		return;
+	}
+	ui::PluginCard* card = r.d->card;
+	void* storage = r.inst->storage;
+	CardServices services { r.d.get(), 0 };
+	services.give(storage);
+	ui::Knob* knob = card->listForTest().rowFor(1); // the Mode: a host slot needs no modulation
+	REQUIRE(knob != nullptr);
+	std::optional<visage::PopupMenu> menu = knob->contextMenu();
+	REQUIRE(menu.has_value());
+	int exposeId = -1;
+	for (const SeenRow& row : rowsOf(*menu)) {
+		exposeId = row.label == "Expose to host" ? row.id : exposeId;
+	}
+	REQUIRE(exposeId == ui::kControlMenuExpose);
+	CHECK(pl::statusForTest(storage).boundCount == 0); // looking at the menu takes nothing
+	menu->onSelection().callback(exposeId);
+	CHECK(pl::controlOf(storage, probe::kModeParamId) == 0);
+	CHECK(knob->control()->hostSlot().state == device::HostSlotStatus::State::Pinned);
+	CHECK(knob->hostMarked());
+	pl::kAudioOps.setHost(storage, feathers::device::LeafServices {});
+}
+
+TEST_CASE("a Plugin card with a full bank says so under the status line and aloud") {
+	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
+	if (!r) {
+		return;
+	}
+	void* storage = r.inst->storage;
+	// SIXTEEN PARAMETERS BOUND AND EACH PINNED, none of them the probe's Mode.
+	pl::Body body;
+	body.format = pl::kFormatClap;
+	body.id = probe::kPluginId;
+	for (uint32_t k = 0; k < 16; ++k) {
+		pl::Binding b;
+		b.id = k == 0 ? probe::kGainParamId : 100u + k;
+		b.name = "p" + std::to_string(k);
+		body.bindings.push_back(b);
+	}
+	std::vector<uint8_t> bytes;
+	REQUIRE(pl::encodeBody(body, &bytes));
+	REQUIRE(pl::kBodyOps.loadState(storage, bytes.data(), bytes.size()));
+	CardServices services { r.d.get(), 0xFFFFu };
+	services.give(storage);
+	struct Heard final : ui::Notifier {
+		std::vector<std::string> said;
+		void say(std::string_view text) override { said.emplace_back(text); }
+	} heard;
+	ui::WidgetRegistry registry;
+	ui::PluginCard card(r.d->f.deviceHost, registry, r.d->device, &heard);
+	card.setBounds(0, 0, r.d->card->width(), ui::kCardUnitHeight);
+	(void)card.updateContent();
+	CHECK(card.noticeShown().empty());
+	CHECK_FALSE(card.listForTest().controlFor(1)->exposeToHost(nullptr));
+	(void)card.updateContent();
+	const std::string full = "16 plugin parameters in use: remove a route or a host pin to use another";
+	CHECK(card.noticeShown() == full);
+	CHECK(std::count(heard.said.begin(), heard.said.end(), full) == 1);
+	CHECK(card.pinnedTop() == 28.0f + 4.0f * 11.0f + 6.0f);
+	pl::kAudioOps.setHost(storage, feathers::device::LeafServices {});
+}
+
+TEST_CASE("an armed source glows the plugin's frame and Escape there ends the assign") {
+	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
+	if (!r || std::getenv("DISPLAY") == nullptr) {
 		return;
 	}
 	void* storage = r.inst->storage;
@@ -208,119 +403,31 @@ TEST_CASE("an armed source makes the Plugin card want a touch and Escape in the 
 		ui::WidgetRegistry registry;
 		ui::PluginCard card(r.d->f.deviceHost, registry, r.d->device);
 		card.setModulation(&mod, nullptr);
-		(void)card.updateContent();
-		CHECK(pl::intentOf(storage) == pl::Intent::Idle);
+		card.pressOpenForTest();
+		REQUIRE(pl::editorInfo(storage).open);
+		const feathers::hosting::PluginFrame* frame = pl::frameForTest(storage);
+		REQUIRE(frame != nullptr);
+		CHECK_FALSE(frame->glow());
 		(void)mod.arm(true);
 		(void)card.updateContent();
-		CHECK(pl::intentOf(storage) == pl::Intent::Assign);
-		CHECK(card.statusShown() == "touch a parameter in the plugin to modulate it");
-		(void)mod.arm(false);
-		(void)card.updateContent();
-		CHECK(pl::intentOf(storage) == pl::Intent::Idle);
-		// ESCAPE IN THE PLUGIN'S FRAME is the editor's Escape: the source is disarmed, and the card does not ask again.
-		(void)mod.arm(true);
-		(void)card.updateContent();
+		CHECK(frame->glow());
+		// IN THE HOST'S OWN MAPPING COLOUR, handed on by the card.
+		uint32_t pixel = 0;
+		REQUIRE(frame->pixelAt(frame->margin() / 2 + 1, frame->contentRect().y + 10, &pixel));
+		CHECK(pixel == (ui::kModulation & 0xFFFFFFu));
 		pl::pressEscapeForTest(storage);
 		(void)card.updateContent();
 		CHECK_FALSE(mod.armed());
-		CHECK(pl::intentOf(storage) == pl::Intent::Idle);
+		CHECK_FALSE(frame->glow());
 		(void)mod.arm(true);
 		(void)card.updateContent();
-		REQUIRE(pl::intentOf(storage) == pl::Intent::Assign);
+		REQUIRE(frame->glow());
 	}
-	// A CARD THAT GOES takes what it asked for with it.
-	CHECK(pl::intentOf(storage) == pl::Intent::Idle);
+	// A CARD THAT GOES takes its glow with it.
+	CHECK_FALSE(pl::frameForTest(storage)->glow());
+	(void)mod.arm(false);
+	pl::closeEditor(storage);
 }
-
-TEST_CASE("a Plugin card knob's menu offers expose to host and removal and a removal takes the knob off the card") {
-	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, true);
-	if (!r) {
-		return;
-	}
-	ui::PluginCard* card = r.d->card;
-	r.d->set(pl::kBoundControl, 2.0f); // the row's mirror of the two bindings, which a running chain writes: a host slot is judged from it
-	// THE HOST'S ANSWER: a route stands on the first bank control and nothing on the second.
-	struct RouteOnFirst {
-		static uint32_t use(void*, feathers::DeviceInstanceId, size_t control) { return control == pl::kFirstBank ? feathers::device::kControlRouted : 0u; }
-	};
-	feathers::device::LeafServices services;
-	services.host = card;
-	services.controlUse = &RouteOnFirst::use;
-	pl::kAudioOps.setHost(r.inst->storage, services);
-	(void)card->updateContent();
-	const auto find = [](const std::vector<SeenRow>& rows, const std::string& label) {
-		return std::find_if(rows.begin(), rows.end(), [&label](const SeenRow& row) { return row.label == label; });
-	};
-	std::optional<visage::PopupMenu> held = card->knobForTest(0)->contextMenu();
-	REQUIRE(held.has_value());
-	const std::vector<SeenRow> first = rowsOf(*held);
-	REQUIRE(find(first, "Remove from card (it has a route or a host pin)") != first.end());
-	CHECK_FALSE(find(first, "Remove from card (it has a route or a host pin)")->enabled);
-	std::optional<visage::PopupMenu> free = card->knobForTest(1)->contextMenu();
-	REQUIRE(free.has_value());
-	const std::vector<SeenRow> second = rowsOf(*free);
-	// PARITY WITH OUR OWN KNOBS: the same host row they offer.
-	CHECK(find(second, "Expose to host") != second.end());
-	REQUIRE(find(second, "Remove from card") != second.end());
-	CHECK(find(second, "Remove from card")->enabled);
-	free->onSelection().callback(ui::Knob::kCardRowId);
-	CHECK(card->knobsShown() == 1);
-	CHECK(card->cellOf(1) == ui::PluginCard::kNoCell);
-	CHECK(card->cellOf(0) == 0);
-	pl::kAudioOps.setHost(r.inst->storage, feathers::device::LeafServices {});
-}
-
-TEST_CASE("a full Plugin card keeps its plus above the cells and says under the status line that the bank is full") {
-	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
-	if (!r || std::getenv("DISPLAY") == nullptr) {
-		return;
-	}
-	void* storage = r.inst->storage;
-	// SIXTEEN PARAMETERS ADDED, none of them the probe's Mode.
-	pl::Body body;
-	body.format = pl::kFormatClap;
-	body.id = probe::kPluginId;
-	for (uint32_t k = 0; k < 16; ++k) {
-		pl::Binding b;
-		b.id = k == 0 ? probe::kGainParamId : 1000u + k;
-		b.name = "p" + std::to_string(k);
-		body.bindings.push_back(b);
-	}
-	std::vector<uint8_t> bytes;
-	REQUIRE(pl::encodeBody(body, &bytes));
-	REQUIRE(pl::kBodyOps.loadState(storage, bytes.data(), bytes.size()));
-	struct Heard final : ui::Notifier {
-		std::vector<std::string> said;
-		void say(std::string_view text) override { said.emplace_back(text); }
-	} heard;
-	ui::WidgetRegistry registry;
-	ui::PluginCard card(r.d->f.deviceHost, registry, r.d->device, &heard);
-	card.setBounds(0, 0, r.d->card->width(), ui::PluginCard::maxHeight());
-	(void)card.updateContent();
-	CHECK(card.knobsShown() == 16);
-	CHECK(card.rowsNeeded() == 4);
-	REQUIRE(card.addButtonForTest() != nullptr);
-	CHECK(card.addButtonForTest()->y() + card.addButtonForTest()->height() <= card.cellBounds(0).y());
-	CHECK(card.noticeShown().empty());
-	card.addMenu().onSelection().callback(ui::PluginCard::kAddToCard);
-	// THE SEVENTEENTH, touched in the plugin.
-	const auto* guest = dynamic_cast<const feathers::hosting::ClapGuest*>(pl::hostedForTest(storage));
-	REQUIRE(guest != nullptr);
-	const auto* ext = static_cast<const probe::Extension*>(guest->raw()->get_extension(guest->raw(), probe::kExtensionId));
-	REQUIRE(ext != nullptr);
-	ext->emitGesture(guest->raw(), probe::kModeParamId, true);
-	std::array<float, 64> left {};
-	std::array<float, 64> right {};
-	pl::kAudioOps.processStereo(storage, left.data(), right.data(), 64);
-	pl::kAudioOps.service(storage);
-	(void)card.updateContent();
-	const std::string full = "16 plugin parameters in use: remove one (card, routes, host pin) to add another";
-	CHECK(card.noticeShown() == full);
-	CHECK(std::count(heard.said.begin(), heard.said.end(), full) == 1);
-	CHECK(card.knobsShown() == 16);
-}
-
-
 
 TEST_CASE("the Plugin card hides the open control for a plugin with no editor, and says so; a missing plugin says it is missing") {
 	{
@@ -330,7 +437,7 @@ TEST_CASE("the Plugin card hides the open control for a plugin with no editor, a
 		}
 		CHECK_FALSE(r.d->card->openButtonShown()); // hidden, not greyed
 		CHECK(r.d->card->statusShown() == "this plugin has no editor");
-		CHECK(r.d->card->knobsShown() == 0);
+		CHECK(r.d->card->pinnedTop() == 28.0f + ui::PluginCard::kStatusHeight + ui::PluginCard::kRowGap);
 	}
 	{
 		PluginCardRig r(nullptr, true);
@@ -340,6 +447,7 @@ TEST_CASE("the Plugin card hides the open control for a plugin with no editor, a
 		CHECK_FALSE(r.d->card->openButtonShown());
 		CHECK(r.d->card->statusShown().find("plugin missing") == 0);
 		CHECK(r.d->card->nameShown() == probe::kPluginId);
+		CHECK(r.d->card->listForTest().rowWidgets() == 0);
 	}
 }
 
@@ -374,12 +482,11 @@ TEST_CASE("the Plugin card of a blocklisted plugin says it is blocked, why, and 
 		const std::vector<std::string> lines = ui::wrappedLines(notice, ui::font(ui::kKnobLabelSize), textWidth);
 		CHECK(lines.size() >= 2);
 		CHECK(lines.size() <= ui::PluginCard::kNoticeLines);
-		// THE ROOM: four lines and a gap, between the status row and the cells, and the card is that much taller.
+		// THE ROOM: four lines and a gap above the pinned row, and the card is the same size.
 		constexpr float kRoom = 4.0f * 11.0f + 6.0f;
-		CHECK(card->noticeHeight() == kRoom);
-		CHECK(card->cellBounds(0).y() == doctest::Approx(24.0f + 4.0f + ui::PluginCard::kHeaderHeight + ui::PluginCard::kRowGap + kRoom)); // 24: a rack card's head
-		CHECK(card->laneHeightAt(static_cast<float>(card->width())) == doctest::Approx(ui::PluginCard::heightForRows(card->rowsNeeded()) + kRoom));
-		CHECK(card->knobsShown() == 2); // the body's bindings are kept
+		CHECK(card->pinnedTop() == 28.0f + kRoom);
+		CHECK(card->laneHeightAt(static_cast<float>(card->width())) == ui::kCardUnitHeight);
+		CHECK(card->listForTest().rowWidgets() == 0); // no plugin, no parameters to list
 		d.f.bridge.fxBodies().detach(d.device);
 	}
 	feathers::hosting::setPluginDirectoryForTest(nullptr);
@@ -388,49 +495,25 @@ TEST_CASE("the Plugin card of a blocklisted plugin says it is blocked, why, and 
 	fs::remove_all(root, ec);
 }
 
-TEST_CASE("the Plugin card's open control opens the editor in our frame and a wanted touch glows it in the host's mapping colour") {
-	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, true);
-	if (!r) {
-		return;
-	}
-	if (std::getenv("DISPLAY") == nullptr) {
-		MESSAGE("no display");
-		return;
-	}
-	ui::PluginCard* card = r.d->card;
-	void* storage = r.inst->storage;
-	card->pressOpenForTest();
-	REQUIRE(pl::editorInfo(storage).open);
-	const feathers::hosting::PluginFrame* frame = pl::frameForTest(storage);
-	REQUIRE(frame != nullptr);
-	CHECK_FALSE(frame->glow());
-	card->addMenu().onSelection().callback(ui::PluginCard::kAddToCard);
-	CHECK(frame->glow());
-	// THE GLOW IS THE HOST'S OWN MAPPING COLOUR (`kModulation`), handed on by the card.
-	(void)card->updateContent();
-	uint32_t pixel = 0;
-	REQUIRE(frame->pixelAt(frame->margin() / 2 + 1, frame->contentRect().y + 10, &pixel));
-	CHECK(pixel == (ui::kModulation & 0xFFFFFFu));
-	card->pressAddForTest(); // a second press takes the want back, and the glow goes with it
-	CHECK_FALSE(frame->glow());
-	card->pressOpenForTest();
-	CHECK_FALSE(pl::editorInfo(storage).open);
-	CHECK(pl::frameForTest(storage) == nullptr);
-}
-
-// A PICTURE OF THE CARD, when FEATHERS_PLUGIN_SHOT_DIR names a directory: on the card's ground at both scales, with nothing in use, with two, and while an assign runs.
+// A PICTURE OF THE CARD, when FEATHERS_PLUGIN_SHOT_DIR names a directory: over a plugin of many parameters, in a vertical lane and a horizontal one, with a parameter
+// pinned and the list scrolled. Not an assertion: the venue for LOOKING.
 TEST_CASE("The Plugin card is photographed at scale 1 and 1.75 when asked") {
 	const char* dir = std::getenv("FEATHERS_PLUGIN_SHOT_DIR");
 	if (dir == nullptr) {
 		return;
 	}
-	for (const char* variant : { "empty", "bound", "assigning" }) {
+	setGuest(FEATHERS_CLAP_PROBE_PATH);
+	feathers::hosting::Module module;
+	std::string error;
+	REQUIRE_MESSAGE(module.open(FEATHERS_CLAP_PROBE_PATH, error), error);
+	const auto extra = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_extra_params"));
+	extra(40);
+	for (const bool horizontal : { false, true }) {
 		for (const float scale : { 1.0f, 1.75f }) {
-			PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, std::string(variant) != "empty");
+			PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
 			if (!r) {
 				return;
 			}
-			(void)r.d->card->updateContent();
 			struct Ground final : visage::Frame {
 				void draw(visage::Canvas& canvas) override {
 					canvas.setColor(ui::kSurface);
@@ -439,84 +522,45 @@ TEST_CASE("The Plugin card is photographed at scale 1 and 1.75 when asked") {
 			} ground;
 			ui::WidgetRegistry registry;
 			ui::PluginCard card(r.d->f.deviceHost, registry, r.d->device);
-			ui::ModState mod;
-			if (std::string(variant) == "assigning") {
-				card.setModulation(&mod, nullptr);
-				(void)mod.arm(true);
+			if (horizontal) {
+				card.setLaneAxis(ui::FxCard::LaneAxis::Horizontal);
 			}
-			(void)card.updateContent();
 			constexpr float kMargin = 8.0f;
-			const float cardWidth = static_cast<float>(r.d->card->width());
-			const float w = cardWidth + 2.0f * kMargin;
-			const float h = ui::PluginCard::heightForRows(card.rowsNeeded()) + 2.0f * kMargin;
+			const float w = ui::kCardUnitWidth + 2.0f * kMargin;
+			const float h = ui::kCardUnitHeight + 2.0f * kMargin;
 			ground.addChild(&card);
 			visage::ApplicationEditor editor;
 			editor.setDpiScale(scale);
 			editor.setBounds(0.0f, 0.0f, w, h);
 			editor.addChild(&ground);
 			ground.setBounds(0.0f, 0.0f, w, h);
-			card.setBounds(kMargin, kMargin, cardWidth, ui::PluginCard::heightForRows(card.rowsNeeded()));
+			card.setBounds(kMargin, kMargin, ui::kCardUnitWidth, ui::kCardUnitHeight);
 			(void)card.updateContent();
-			const int pw = static_cast<int>(std::ceil(w * scale));
-			const int ph = static_cast<int>(std::ceil(h * scale));
-			editor.setWindowless(pw, ph);
+			card.listForTest().controlFor(0)->beginGesture();
+			card.listForTest().controlFor(0)->endGesture();
+			card.listForTest().scrollTo(80.0f);
+			(void)card.updateContent();
+			editor.setWindowless(static_cast<int>(std::ceil(w * scale)), static_cast<int>(std::ceil(h * scale)));
 			if (!visage::Renderer::instance().supported()) {
 				MESSAGE("SKIP no renderer: " << visage::Renderer::instance().errorMessage());
 				ground.removeChild(&card);
 				editor.removeChild(&ground);
+				extra(0);
 				return;
 			}
 			editor.redrawAll();
 			editor.drawWindow();
 			editor.drawWindow();
-			const visage::Screenshot& shot = editor.takeScreenshot();
+			const visage::Screenshot& picture = editor.takeScreenshot();
 			char name[96];
-			std::snprintf(name, sizeof(name), "/plugin-card-%s-%.2f.png", variant, static_cast<double>(scale));
-			shot.save(std::string(dir) + name);
-			MESSAGE("saved " << dir << name << " " << shot.width() << "x" << shot.height());
+			std::snprintf(name, sizeof(name), "/plugin-card-%s-%.2f.png", horizontal ? "h" : "v", static_cast<double>(scale));
+			picture.save(std::string(dir) + name);
+			MESSAGE("saved " << dir << name << " " << picture.width() << "x" << picture.height());
 			ground.removeChild(&card);
 			editor.removeChild(&ground);
 		}
 	}
-}
-
-TEST_CASE("the Plugin card's bound knobs offer the shared control menu: expose to host, then the slot's state") {
-	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, true);
-	if (!r) {
-		MESSAGE("the Plugin device is registered by diagnostic builds only");
-		return;
-	}
-	ui::PluginCard* card = r.d->card;
-	// THE ROW MIRRORS HOW MANY CONTROLS ARE BOUND (the device writes it on its beat; this rig has no beat, so it is written as the beat would).
-	r.d->f.bridge.setDeviceControl(r.d->device, pl::kBoundControl, 2.0f);
-	ui::Knob* knob = card->knobForTest(0);
-	REQUIRE(knob != nullptr);
-	CHECK(knob->control()->hostSlot().state == device::HostSlotStatus::State::Unslotted);
-	std::optional<visage::PopupMenu> menu = knob->contextMenu();
-	REQUIRE(menu.has_value());
-	// THE SAME ROWS EVERY OTHER CARD'S KNOB OFFERS: "Expose to host" through the shared road (`mod_route_menu.h`), not a private one.
-	int exposeId = -1;
-	for (const visage::PopupMenu& row : menu->options()) {
-		if (row.name().toUtf8() == "Expose to host") {
-			exposeId = row.id();
-		}
-	}
-	REQUIRE(exposeId == ui::kControlMenuExpose);
-	menu->onSelection().callback(exposeId);
-	CHECK(knob->control()->hostSlot().state == device::HostSlotStatus::State::Pinned);
-	CHECK(knob->hostMarked());
-	// AND ITS MENU NOW SAYS WHERE IT STANDS, with the verb that state admits.
-	std::optional<visage::PopupMenu> after = knob->contextMenu();
-	REQUIRE(after.has_value());
-	bool slotLine = false;
-	bool unpin = false;
-	for (const visage::PopupMenu& row : after->options()) {
-		const std::string label = row.name().toUtf8();
-		slotLine = slotLine || label.rfind("Host: Slot", 0) == 0;
-		unpin = unpin || label == "Unpin";
-	}
-	CHECK(slotLine);
-	CHECK(unpin);
+	extra(0);
 }
 
 TEST_CASE("removing the hosted plugin's device closes the menu open on its bound knob and ends the lane's card for it") {
@@ -526,8 +570,8 @@ TEST_CASE("removing the hosted plugin's device closes the menu open on its bound
 		return;
 	}
 	ui::PluginCard* card = r.d->card;
-	r.d->f.bridge.setDeviceControl(r.d->device, pl::kBoundControl, 2.0f);
-	ui::Knob* knob = card->knobForTest(0);
+	r.d->f.bridge.setDeviceControl(r.d->device, pl::kBoundControl, 2.0f); // the row's mirror of the body's two bindings, as the device's beat writes it
+	ui::Knob* knob = card->listForTest().rowFor(0);
 	REQUIRE(knob != nullptr);
 	std::optional<visage::PopupMenu> menu = knob->contextMenu();
 	REQUIRE(menu.has_value());

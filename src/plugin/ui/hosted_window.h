@@ -20,6 +20,8 @@
 
 #include "plugin/ui/expanded_overlay.h"
 
+#include <vector>
+
 // **THE WINDOW A HOSTED PLUGIN'S EDITOR SITS IN, AS OUR OWN DETACHED KIND** (`window_kind.h`): the head every expanded panel of ours wears (`ExpandedPanel`:
 // the device's name, its enable square, its "..." menu and the ✕, dragged by the head), and under it the plugin's own window in a native child. The margin
 // round the child is where the assign glow is drawn. Its head asks the device through the host it was made with, so it lives no longer than that editor.
@@ -46,6 +48,8 @@ struct PluginWindowHead {
 /// `owner` are put away with their plugins' editors still open, and brought back where they stood. MESSAGE THREAD.
 void hidePluginWindows(uint64_t owner);
 void showPluginWindows(uint64_t owner);
+/// The native windows opened above the editor's window.
+[[nodiscard]] std::vector<uint64_t> pluginWindowIds(const visage::ApplicationWindow* editor);
 /// The same by the editor's window itself (null, or not yet made: nothing).
 void hidePluginWindows(const visage::ApplicationWindow* editor);
 void showPluginWindows(const visage::ApplicationWindow* editor);

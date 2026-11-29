@@ -28,6 +28,7 @@ struct EscapeTicket::Core {
 	struct Entry {
 		EscapeId id = kNoEscape;
 		std::function<bool()> close;
+		EscapeKind kind = EscapeKind::Standing;
 	};
 	/// BACK IS TOP: the most recently opened thing.
 	std::vector<Entry> entries;
@@ -108,9 +109,13 @@ EscapeStack::EscapeStack() : core_(std::make_shared<EscapeTicket::Core>()) {}
 
 EscapeStack::~EscapeStack() = default;
 
-EscapeTicket EscapeStack::push(std::function<bool()> close) {
+bool EscapeStack::holdsMode() const noexcept {
+	return std::any_of(core_->entries.begin(), core_->entries.end(), [](const auto& e) { return e.kind == EscapeKind::Mode; });
+}
+
+EscapeTicket EscapeStack::push(std::function<bool()> close, EscapeKind kind) {
 	const EscapeId id = nextEscapeId();
-	core_->entries.push_back({ id, std::move(close) });
+	core_->entries.push_back({ id, std::move(close), kind });
 	return EscapeTicket { core_, id };
 }
 
@@ -143,7 +148,7 @@ void ArmEscape::attach(ModState& root, EscapeStack& stack) {
 			return;
 		}
 		// ESC DISARMS THE WHOLE TREE — and the disarm is what takes this entry off, through the observer.
-		ticket_ = stack_->push([this] { return mod_->disarmTree() > 0; });
+		ticket_ = stack_->push([this] { return mod_->disarmTree() > 0; }, EscapeKind::Mode);
 	};
 	root.setTreeArmObserver([this, open](bool byHand) {
 		if (byHand) {

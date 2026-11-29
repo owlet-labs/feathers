@@ -41,6 +41,7 @@
 #include "plugin/ui/expanded_overlay.h"
 #include "plugin/ui/surface_layers.h"
 #include "plugin/ui/windowed_expanded.h"
+#include "plugin/ui/escape_grab.h"
 #include "plugin/ui/hosted_window.h"
 #include "plugin/bridge_device_host.h"
 #include "plugin/ui/expanded_views.h"
@@ -534,7 +535,7 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 				}
 				closeSettings();
 				return true;
-			});
+			}, EscapeKind::Mode);
 		}
 	}
 	void closeSettings() {
@@ -616,6 +617,7 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 	/// The same idiom the terrain and the notify tray use here: put the member where the SAFE order
 	/// is the default, rather than leaving it as a thing to remember.
 	std::unique_ptr<WindowedExpanded> expandedWindow;
+	EscapeGrab escapeGrab;
 
 	uint32_t width = kDefaultWidth;
 	uint32_t height = kDefaultHeight;
@@ -2502,9 +2504,15 @@ bool Gui::setParent(const clap_window* window) noexcept {
 	return true;
 }
 
-void Gui::hideHostedWindows() noexcept { ui::hidePluginWindows(impl_->window.app()); }
+void Gui::hideHostedWindows() noexcept {
+	impl_->escapeGrab.editorShown(false);
+	ui::hidePluginWindows(impl_->window.app());
+}
 
-void Gui::showHostedWindows() noexcept { ui::showPluginWindows(impl_->window.app()); }
+void Gui::showHostedWindows() noexcept {
+	impl_->escapeGrab.editorShown(true); // it may sit in another host window now: the next beat takes the key there
+	ui::showPluginWindows(impl_->window.app());
+}
 
 bool Gui::hasWindow() const noexcept {
 	return impl_->window.hasWindow();
@@ -2562,6 +2570,9 @@ void Gui::processEvents() noexcept {
 	// rows the diff names are the ones that get marked stale for the pump below to redraw.
 	impl_->tickOnce();
 	ui::pollKeyboardClaims(); // a click outside the editor ends a text entry's keyboard grab
+	// ESCAPE FROM OUTSIDE THE EDITOR'S WINDOW, while a mode is open (a hosted plugin's window takes no keyboard).
+	impl_->escapeGrab.sync(impl_->surfaces != nullptr && impl_->surfaces->escapeStack().holdsMode(), impl_->window.app(), ui::pluginWindowIds(impl_->window.app()),
+	                       [this] { return impl_->escapeTop(); });
 	impl_->window.app()->window()->processPluginFdEvents();
 	// AND THE POPOUT'S OWN CONNECTION, WHICH THE LINE ABOVE CANNOT REACH.
 	//

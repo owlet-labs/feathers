@@ -587,6 +587,7 @@ add_library(feathers-ui STATIC
 	src/plugin/ui/edit_history.cpp
 	src/plugin/ui/env_card.cpp
 	src/plugin/ui/trig_pad.cpp
+	src/plugin/ui/escape_grab.cpp
 	src/plugin/ui/escape_stack.cpp
 	src/plugin/ui/expanded_canvas.cpp
 	src/plugin/ui/expanded_overlay.cpp

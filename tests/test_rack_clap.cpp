@@ -7219,3 +7219,204 @@ TEST_CASE("alt pause: in the Rack plugin's window (no chain editor) a held Alt p
 	gui.setModifierProbeForTest(nullptr);
 	gui.destroy();
 }
+
+#if defined(__linux__) && defined(FEATHERS_HAVE_XTEST)
+
+#include <X11/extensions/XTest.h>
+#include <X11/keysym.h>
+
+namespace {
+
+bool gKeyRefused = false;
+
+/// THE HOST'S SIDE: a window with the keyboard that embeds the rack's editor and hears keys, and a hosted window of ours above the editor, with the pointer
+/// on it. Keys are pressed at the server (XTest), so grabs answer them as they answer a hand's.
+struct EscapeVenue {
+	Display* host = XOpenDisplay(nullptr);
+	rack::RackEngine engine { rack::kRackAxes, hostCatalogue() };
+	rack::RackBridge bridge { engine };
+	rack::RackGui gui { bridge };
+	::Window top = 0;
+	::Window editor = 0;
+	std::unique_ptr<hosting::PluginFrame> frame;
+	ui::SourceArm* arm = nullptr;
+
+	EscapeVenue() {
+		REQUIRE(host != nullptr);
+		REQUIRE(gui.create(CLAP_WINDOW_API_X11, false));
+		top = XCreateSimpleWindow(host, DefaultRootWindow(host), 0, 0, 900, 600, 0, 0, 0);
+		XSelectInput(host, top, KeyPressMask);
+		XMapWindow(host, top);
+		XSync(host, False);
+		clap_window window {};
+		window.api = CLAP_WINDOW_API_X11;
+		window.x11 = top;
+		REQUIRE(gui.setParent(&window));
+		editor = static_cast<::Window>(reinterpret_cast<uintptr_t>(gui.appForTest()->window()->nativeHandle()));
+		frame = ui::pluginWindowMaker({ nullptr, nullptr, feathers::kNoInstance, "Hosted", {} })(editor, "Hosted", 120, 90, 1.0);
+		REQUIRE(frame != nullptr);
+		frame->show();
+		ui::window_kind::moveTo(frame->windowId(), 950, 100);
+		XWarpPointer(host, 0, DefaultRootWindow(host), 0, 0, 0, 0, 1000, 150);
+		XSetInputFocus(host, top, RevertToParent, CurrentTime);
+		XSync(host, False);
+		arm = firstUnder<ui::SourceArm>(gui.editorForTest());
+		REQUIRE(arm != nullptr);
+		gui.tick();
+	}
+	~EscapeVenue() {
+		frame.reset();
+		gui.destroy();
+		XDestroyWindow(host, top);
+		XCloseDisplay(host);
+	}
+	void pressArm() { arm->processMouseDown(visage::MouseEvent {}); }
+	bool armed() { return gui.modForTest().armed(); }
+	/// Whether somebody holds Escape with these modifiers on `w`: asking for it ourselves is refused then.
+	bool taken(::Window w, unsigned modifiers = 0) {
+		gKeyRefused = false;
+		const auto previous = XSetErrorHandler([](Display*, XErrorEvent*) {
+			gKeyRefused = true;
+			return 0;
+		});
+		const KeyCode escape = XKeysymToKeycode(host, XK_Escape);
+		XGrabKey(host, escape, modifiers, w, False, GrabModeAsync, GrabModeAsync);
+		XSync(host, False);
+		if (!gKeyRefused) {
+			XUngrabKey(host, escape, modifiers, w);
+			XSync(host, False);
+		}
+		XSetErrorHandler(previous);
+		return gKeyRefused;
+	}
+	void escape() {
+		const KeyCode code = XKeysymToKeycode(host, XK_Escape);
+		XTestFakeKeyEvent(host, code, True, CurrentTime);
+		XTestFakeKeyEvent(host, code, False, CurrentTime);
+		XSync(host, False);
+	}
+	/// Whether the host's window was given a key since the last asking.
+	bool hostHeard() {
+		XSync(host, False);
+		XEvent event {};
+		bool heard = false;
+		while (XCheckWindowEvent(host, top, KeyPressMask, &event) != 0) {
+			heard = true;
+		}
+		return heard;
+	}
+};
+
+} // namespace
+
+TEST_CASE("an Escape pressed over a hosted window cancels the open mode and is the host's again once the mode has ended") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	EscapeVenue v;
+	// OUTSIDE A MODE nothing is taken: the key is the host's.
+	CHECK_FALSE(v.taken(v.top));
+	v.escape();
+	CHECK(v.hostHeard());
+
+	v.pressArm();
+	REQUIRE(v.armed());
+	v.gui.tick();
+	// Escape alone, with any lock on, on the host's window and ours; never with a real modifier and never on the root.
+	CHECK(v.taken(v.top));
+	CHECK(v.taken(v.top, LockMask));
+	CHECK(v.taken(static_cast<::Window>(v.frame->windowId())));
+	CHECK_FALSE(v.taken(v.top, ShiftMask));
+	CHECK_FALSE(v.taken(DefaultRootWindow(v.host)));
+	v.escape();
+	v.gui.tick();
+	CHECK_FALSE(v.armed());
+	CHECK_FALSE(v.hostHeard());
+	v.gui.tick();
+	CHECK_FALSE(v.taken(v.top));
+	v.escape();
+	CHECK(v.hostHeard());
+
+	// THE SAME WHEN THE PLUGIN'S SIDE OF THE HOSTED WINDOW HAS THE KEYBOARD.
+	v.pressArm();
+	v.gui.tick();
+	XSetInputFocus(v.host, static_cast<::Window>(v.frame->contentWindow()), RevertToParent, CurrentTime);
+	XSync(v.host, False);
+	v.escape();
+	v.gui.tick();
+	CHECK_FALSE(v.armed());
+}
+
+TEST_CASE("a grabbed Escape is handed on once the mode has ended by the pointer and while the editor's own window has the keyboard") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	EscapeVenue v;
+	v.pressArm();
+	v.gui.tick();
+	REQUIRE(v.taken(v.top));
+	// THE POINTER'S WAY OUT, the same as ever: the armed source pressed again, with the hosted window up. Then the key, before any beat.
+	v.pressArm();
+	REQUIRE_FALSE(v.armed());
+	v.escape();
+	v.gui.tick();
+	CHECK(v.hostHeard());
+	CHECK_FALSE(v.taken(v.top));
+
+	// WITH THE KEYBOARD IN THE EDITOR'S OWN WINDOW the editor answers its own key, as it always has: the grab hands it on untouched.
+	v.pressArm();
+	v.gui.tick();
+	XSetInputFocus(v.host, v.editor, RevertToParent, CurrentTime);
+	XSync(v.host, False);
+	v.escape();
+	v.gui.tick();
+	CHECK(v.armed()); // not ours to answer from outside: the editor's own event road has it now
+}
+
+TEST_CASE("Escape is let go the moment the editor is hidden or destroyed in a mode, and a key somebody else holds is left to them") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	EscapeVenue v;
+	v.pressArm();
+	v.gui.tick();
+	REQUIRE(v.taken(v.top));
+	v.gui.hideHostedWindows(); // the host's hide, its window left mapped
+	CHECK_FALSE(v.taken(v.top));
+	v.gui.tick();
+	CHECK_FALSE(v.taken(v.top));
+	v.gui.showHostedWindows();
+	v.gui.tick();
+	CHECK(v.taken(v.top));
+
+	// SOMEBODY ELSE'S GRAB on the host's window: no Escape from outside for that mode, and no X error of ours reaches anybody.
+	v.pressArm(); // out
+	v.gui.tick();
+	const KeyCode escape = XKeysymToKeycode(v.host, XK_Escape);
+	XGrabKey(v.host, escape, 0, v.top, False, GrabModeAsync, GrabModeAsync);
+	XSync(v.host, False);
+	static int errors;
+	errors = 0;
+	const auto previous = XSetErrorHandler([](Display*, XErrorEvent*) {
+		++errors;
+		return 0;
+	});
+	v.pressArm();
+	v.gui.tick();
+	CHECK(errors == 0);
+	CHECK_FALSE(v.taken(static_cast<::Window>(v.frame->windowId())));
+	XSetErrorHandler(previous);
+	XUngrabKey(v.host, escape, 0, v.top);
+	XSync(v.host, False);
+
+	// DESTROYED IN A MODE.
+	v.pressArm(); // out
+	v.gui.tick();
+	v.pressArm();
+	v.gui.tick();
+	REQUIRE(v.taken(v.top));
+	v.gui.destroy();
+	CHECK_FALSE(v.taken(v.top));
+}
+
+#endif

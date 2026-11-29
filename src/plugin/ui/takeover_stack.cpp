@@ -162,7 +162,7 @@ SurfaceId TakeoverStack::presentImpl(std::unique_ptr<visage::Frame> content, Sur
 				}
 			}
 			return false;
-		});
+		}, EscapeKind::Mode);
 	}
 
 	addChild(entry.content.get());

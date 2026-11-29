@@ -313,6 +313,17 @@ uint64_t ownerIdOf(const visage::ApplicationWindow* editor) {
 
 } // namespace
 
+std::vector<uint64_t> pluginWindowIds(const visage::ApplicationWindow* editor) {
+	const uint64_t owner = ownerIdOf(editor);
+	std::vector<uint64_t> ids;
+	for (const PluginWindowFrame* frame : standing()) {
+		if (owner != 0 && frame->owner() == owner && frame->windowId() != 0) {
+			ids.push_back(frame->windowId());
+		}
+	}
+	return ids;
+}
+
 void hidePluginWindows(const visage::ApplicationWindow* editor) { hidePluginWindows(ownerIdOf(editor)); }
 
 void showPluginWindows(const visage::ApplicationWindow* editor) { showPluginWindows(ownerIdOf(editor)); }

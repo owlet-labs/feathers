@@ -28,6 +28,7 @@
 #include "plugin/ui/emitters_front.h"
 #include "plugin/ui/full_redraw.h"
 #include "plugin/ui/libra_door.h"
+#include "plugin/ui/escape_grab.h"
 #include "plugin/ui/escape_stack.h"
 #include "plugin/ui/mod_state.h"
 #include "plugin/ui/plugin_window.h"
@@ -234,6 +235,8 @@ private:
 	/// THE SETTINGS SCREEN'S ENTRY on the same stack, while it shows.
 	ui::EscapeTicket settingsEscape_;
 	ui::PluginWindow window_ { *this };
+	/// ESCAPE WHILE A MODE IS OPEN, from outside the editor's window. After `window_`, which it asks about.
+	ui::EscapeGrab escapeGrab_;
 	/// The desk's preferences — read for the global UI scale at create, written when a key steps it.
 	EditorPrefs prefs_;
 	/// Keeps the chosen preset root in `prefs_` — a device panel in this rack may be where it was chosen,

@@ -50,6 +50,11 @@ void setTransient(uint64_t window, uint64_t transientFor);
 void placeChild(uint64_t child, int x, int y, int width, int height);
 void destroyChild(uint64_t child);
 
+/// The top-level window that holds `window` (0: none), whether a window is on screen, and whether `window` is `ancestor` or inside it.
+[[nodiscard]] uint64_t topLevel(uint64_t window);
+[[nodiscard]] bool viewable(uint64_t window);
+[[nodiscard]] bool within(uint64_t window, uint64_t ancestor);
+
 /// **THE KEYBOARD, HANDED BACK.** A window of ours asks for no focus, but what sits in it (a plugin's editor) may take it. Called on a beat with the window and
 /// the child the plugin was given: once the pointer has left the window with no button held, the focus returns to whoever had it before. NOT while the pointer
 /// is on a window of the plugin's own (transient for the window or the child, or an override-redirect popup of the same client as what it put in the child), nor

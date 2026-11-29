@@ -275,7 +275,7 @@ bool showMenuAt(visage::PopupMenu menu, visage::Frame& source, const visage::Bou
 	if (stack != nullptr) {
 		// THE ENTRY LIVES AS LONG AS THE POPUP: held by a child it owns, so the popup going by any road — a
 		// pick, a click elsewhere fading it — takes the entry with it.
-		shown->addChild(std::make_unique<EscapeHolder>(stack->push(escape)), false);
+		shown->addChild(std::make_unique<EscapeHolder>(stack->push(escape, EscapeKind::Mode)), false);
 	}
 	shown->onKeyPress() = [stack = stack != nullptr, shown, escape](const visage::KeyEvent& e) {
 		if (e.keyCode() != visage::KeyCode::Escape) {

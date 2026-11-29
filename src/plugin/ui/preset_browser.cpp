@@ -1517,7 +1517,7 @@ void PresetBrowser::openPrompt(PromptKind kind, const std::string& name, const s
 			}
 			cancelPrompt();
 			return true;
-		});
+		}, EscapeKind::Mode);
 	}
 	// IN THE WINDOW'S TOP FRAME, under the browser, so a 28 px title row does not clip it. On its own
 	// (a case with no window), the browser is its own top and the prompt hangs under it.

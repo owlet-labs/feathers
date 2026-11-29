@@ -391,7 +391,7 @@ void RackGui::openSettings() {
 			}
 			settings_->onClose();
 			return true;
-		});
+		}, ui::EscapeKind::Mode);
 	}
 }
 #else
@@ -421,9 +421,15 @@ bool RackGui::setParent(const clap_window* window) noexcept {
 	return true;
 }
 
-void RackGui::hideHostedWindows() noexcept { ui::hidePluginWindows(window_.app()); }
+void RackGui::hideHostedWindows() noexcept {
+	escapeGrab_.editorShown(false);
+	ui::hidePluginWindows(window_.app());
+}
 
-void RackGui::showHostedWindows() noexcept { ui::showPluginWindows(window_.app()); }
+void RackGui::showHostedWindows() noexcept {
+	escapeGrab_.editorShown(true); // it may sit in another host window now: the next beat takes the key there
+	ui::showPluginWindows(window_.app());
+}
 
 bool RackGui::getSize(uint32_t* w, uint32_t* h) const noexcept {
 	if (w == nullptr || h == nullptr) {
@@ -559,6 +565,9 @@ void RackGui::tick() {
 		// pointer has.
 		(void)editor_->tickDrag();
 		(void)editor_->tickTooltips();
+		// ESCAPE FROM OUTSIDE THE EDITOR'S WINDOW, while a mode is open (a hosted plugin's window takes no keyboard).
+		escapeGrab_.sync(editor_->escapeStack().holdsMode(), window_.app(), ui::pluginWindowIds(window_.app()),
+		                 [this] { return editor_ != nullptr && editor_->escapeStack().closeTop(); });
 	}
 }
 

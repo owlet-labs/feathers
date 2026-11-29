@@ -77,9 +77,18 @@ bool hasProperty(::Window w, ::Atom property) {
 	return 0;
 }
 
+bool isShown(::Window w) {
+	XWindowAttributes attributes {};
+	return XGetWindowAttributes(display(), w, &attributes) != 0 && attributes.map_state == IsViewable;
+}
+
 } // namespace
 
 bool available() noexcept { return display() != nullptr; }
+
+uint64_t topLevel(uint64_t window) { return display() != nullptr && window != 0 ? static_cast<uint64_t>(topLevelOf(static_cast<::Window>(window))) : 0; }
+
+bool viewable(uint64_t window) { return display() != nullptr && window != 0 && isShown(static_cast<::Window>(window)); }
 
 uint64_t show(visage::ApplicationWindow& window, int width, int height, uint64_t transientFor) {
 	if (display() == nullptr || width <= 0 || height <= 0) {
@@ -246,6 +255,11 @@ bool oneClient(::Window a, ::Window b) {
 
 } // namespace
 
+bool within(uint64_t window, uint64_t ancestor) {
+	// `None` and `PointerRoot`, which a focus query may answer, are inside nothing.
+	return display() != nullptr && window > PointerRoot && ancestor != 0 && isWithin(static_cast<::Window>(window), static_cast<::Window>(ancestor));
+}
+
 void handKeyboardBack(uint64_t window, uint64_t child) {
 	::Display* d = display();
 	if (d == nullptr || window == 0) {
@@ -339,6 +353,9 @@ void raise(uint64_t) {}
 void hide(uint64_t) {}
 void setTransient(uint64_t, uint64_t) {}
 void handKeyboardBack(uint64_t, uint64_t) {}
+uint64_t topLevel(uint64_t) { return 0; }
+bool viewable(uint64_t) { return false; }
+bool within(uint64_t, uint64_t) { return false; }
 uint64_t makeChild(uint64_t, int, int, int, int) { return 0; }
 void placeChild(uint64_t, int, int, int, int) {}
 void destroyChild(uint64_t) {}

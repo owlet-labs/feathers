@@ -81,6 +81,10 @@ private:
 	EscapeId id_ = kNoEscape;
 };
 
+/// WHAT KIND AN ENTRY IS. A MODE is something the hand is in the middle of (an assign, a menu, a browser, a prompt, settings); a STANDING thing is one it
+/// may leave open (a window, a selection). Esc closes either; only a mode is listened for from outside the editor's window (`EscapeGrab`).
+enum class EscapeKind : uint8_t { Standing, Mode };
+
 class EscapeStack {
 public:
 	EscapeStack();
@@ -93,7 +97,10 @@ public:
 	/// so an owner that vanished without saying so costs nothing but a skipped entry, never a swallowed key.
 	/// A `close` that stepped back without closing (a confirmation returning to its prompt) returns true and
 	/// keeps its entry: the entry leaves only when its ticket does.
-	[[nodiscard]] EscapeTicket push(std::function<bool()> close);
+	[[nodiscard]] EscapeTicket push(std::function<bool()> close, EscapeKind kind = EscapeKind::Standing);
+
+	/// Whether any entry on the stack is a mode.
+	[[nodiscard]] bool holdsMode() const noexcept;
 
 	/// **WHAT ESC DOES.** Close the most recently opened thing still open. False when there was nothing to
 	/// close — the key is then not ours, and goes back to the host.

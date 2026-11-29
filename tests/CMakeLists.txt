@@ -1397,6 +1397,11 @@ if(UNIX AND NOT APPLE)
 	find_package(X11 REQUIRED)
 	target_link_libraries(test_rack_clap PRIVATE ${X11_LIBRARIES})
 	target_include_directories(test_rack_clap PRIVATE ${X11_INCLUDE_DIR})
+	# XTest for the case that presses real keys at the venue's server (the Escape grab).
+	if(X11_Xtst_FOUND)
+		target_link_libraries(test_rack_clap PRIVATE ${X11_Xtst_LIB})
+		target_compile_definitions(test_rack_clap PRIVATE FEATHERS_HAVE_XTEST)
+	endif()
 endif()
 # ON THE PRIVATE DISPLAY TOO (2026-09-03): with the widget shards and gui-windowed venued, this was the
 # one entry a full ctest still ran on whatever DISPLAY it inherited -- and the one red in the A/B below

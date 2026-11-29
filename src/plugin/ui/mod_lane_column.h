@@ -57,7 +57,9 @@ public:
 	static constexpr float kHeadHeight = 20.0f;
 	/// THE WIDTH A BUILT LANE NEEDS: the standard lane column's, since a card is laid out for it (narrower, its controls are clipped). Before a lane exists
 	/// the line "+ Modulator" fits whatever the pane gives it, so the pane widens when the lane is built and not before.
-	static constexpr float kBuiltWidth = FxLane::kWidth;
+	/// **THE SYNTH'S OWN MODULATOR LANE IS THE SPEC** (`ModPanel::kWidth`): a card `kModCardWidth` wide with `ChainColumn::kPadX` either side, and the pane holds nothing
+	/// else around it. `mod_lane_column.cpp` asserts it equals `ModPanel::kWidth`.
+	static constexpr float kBuiltWidth = kModCardWidth + 2.0f * ChainColumn::kPadX;
 
 	ModLaneColumn(Provider provider, WidgetRegistry& registry, ModState& mod, EditHistory& history, Notifier* notifier);
 	~ModLaneColumn() override;

@@ -425,7 +425,7 @@ RackEditor::RackEditor(RackBridge& engine, ui::ModState& mod, ui::EditHistory& h
 	// THE TWO PANES' RAILS (backlog QN): each toggle folds its pane SIDEWAYS to a strip, as the Engine rail does. A pane's widgets are hidden,
 	// not destroyed — a macro keeps its value, a route keeps its amount, the host keeps automating both.
 	const auto makeRail = [this](const char* label, bool collapsed, bool macros) {
-		auto rail = std::make_unique<ColumnRail>(label, macros ? std::function<float()>([this] { return 12.0f + macrosInnerWidth() + 6.0f; }) : std::function<float()> {});
+		auto rail = std::make_unique<ColumnRail>(label, macros ? std::function<float()>([this] { return macrosPaneWidth(); }) : std::function<float()> {});
 		rail->handToggled = [this, macros] {
 			if (notify_ != nullptr) {
 				const bool folded = macros ? macrosFolded() : inspectorFolded();
@@ -675,6 +675,11 @@ void RackEditor::setOuterLayers(ui::SurfaceLayers* outer) {
 	// offered to open one here would be offering a canvas inside a canvas.
 	canvas_->setVisible(outer == nullptr);
 	resized();
+}
+
+float RackEditor::macrosPaneWidth() const {
+	// A BUILT LANE IS THE PANE, edge to edge (the synth's modulator lane has no frame around it: its cards stand `kPadX` in from its edge); before there is a lane, the macro block has its margins.
+	return laneColumn_ != nullptr && laneColumn_->built() ? ui::ModLaneColumn::kBuiltWidth : 12.0f + kMacroColumnWidth + 6.0f;
 }
 
 float RackEditor::macrosInnerWidth() const {
@@ -2585,7 +2590,7 @@ float RackEditor::layOutColumn(float top) {
 		const float laneTopY = my; // the lane takes the macros' pane: its first card is the bound Macros 8, whose knobs are the Macro params
 		const float room = static_cast<float>(height()) - laneTopY - kPad;
 		// NEVER HIDDEN FOR LACK OF HEIGHT (a control that vanishes with the window is not one): the column takes what is left, and its cards scroll in it.
-		laneColumn_->setBounds(mx0, laneTopY, macrosInnerWidth(), std::max(room, ui::ModLaneColumn::kHeadHeight + ui::ChainColumn::kAddHeight * 2.0f));
+		laneColumn_->setBounds(laneColumn_->built() ? macrosLeft : mx0, laneTopY, macrosInnerWidth(), std::max(room, ui::ModLaneColumn::kHeadHeight + ui::ChainColumn::kAddHeight * 2.0f));
 		laneColumn_->setVisible(!macrosFolded);
 	}
 	return listTop;

@@ -3133,7 +3133,7 @@ TEST_CASE("Rack modulator lane in the window: nothing is built until asked, it o
 	REQUIRE(rk->lane() != nullptr);
 	REQUIRE(lane->column() != nullptr);
 	REQUIRE(lane->column()->deviceCount() == 1);
-	CHECK(panel->macrosWidth() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth + 2.0f * ui::ParallelRackExpanded::kPad));
+	CHECK(panel->macrosWidth() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth));
 	CHECK(lane->width() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth));
 	CHECK(lane->column()->cardOf(lane->column()->deviceAt(0)) != nullptr);
 

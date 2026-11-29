@@ -46,6 +46,7 @@
 #include "plugin/ui/knob.h"
 #include "plugin/ui/macro_polarity.h"
 #include "plugin/ui/mod_lane_column.h"
+#include "plugin/ui/mod_panel.h"
 #include "plugin/ui/window_kind.h"
 #include "plugin/ui/macro_slot.h"
 #include "plugin/ui/tooltip.h"
@@ -8505,6 +8506,15 @@ TEST_CASE("standalone Chain editor: a real drag on the lane's bound Macros 8 kno
 	REQUIRE(column->column()->deviceCount() == 1);
 	rack::RackBridge& laneBridge = *column->bridge();
 	const DeviceInstanceId macros = column->column()->deviceAt(0);
+	// THE STANDALONE EDITOR'S LANE IS THE SYNTH'S MODULATOR LANE IN WIDTH AND GUTTERS (`ModPanel`): the pane is the lane, the card stands `kPadX` in.
+	{
+		ui::FxCard* card = column->column()->cardOf(macros);
+		REQUIRE(card != nullptr);
+		CHECK(static_cast<float>(column->width()) == doctest::Approx(ui::ModPanel::kWidth));
+		CHECK(static_cast<float>(card->x()) == doctest::Approx(ui::ModPanel::kPadX));
+		CHECK(static_cast<float>(card->width()) == doctest::Approx(ui::ModPanel::kCardWidth));
+		CHECK(static_cast<float>(column->width() - card->x() - card->width()) == doctest::Approx(ui::ModPanel::kPadX));
+	}
 
 	// THE LANE OFFERS MODULATORS ONLY: an LFO is on the add menu, an Arp (a note device) is not there — not offered, not greyed.
 	bool lfo = false;

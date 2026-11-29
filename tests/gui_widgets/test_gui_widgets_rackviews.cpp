@@ -3214,7 +3214,7 @@ TEST_CASE("rack layout: in the Rack window's Tabs view the tabs are a thin colum
 		CHECK(two.column.width() == doctest::Approx(ui::RackTabBar::kThickness));
 		CHECK(eight.column.width() == doctest::Approx(ui::RackTabBar::kThickness));
 		CHECK(two.column.height() > two.column.width());
-		CHECK(two.column.x() == doctest::Approx((ui::ParallelRackExpanded::kColumnWidth + 2.0f * ui::ParallelRackExpanded::kPad) + (ui::ModLaneColumn::kBuiltWidth + 2.0f * ui::ParallelRackExpanded::kPad))); // after the rack's pane and the macros' (the lane's, as wide as its cards need)
+		CHECK(two.column.x() == doctest::Approx((ui::ParallelRackExpanded::kColumnWidth + 2.0f * ui::ParallelRackExpanded::kPad) + ui::ModLaneColumn::kBuiltWidth)); // after the rack's pane and the macros' (the lane's, as wide as its cards need)
 		CHECK(two.railX >= two.column.right());
 		// EACH TAB AT MOST THE CAP LONG: two tabs are a short column, not the window's whole height.
 		CHECK(two.tabLength <= ui::RackTabBar::kMaxLength + 0.5f);
@@ -4431,7 +4431,7 @@ TEST_CASE("rack window folds: each pane's rail folds it SIDEWAYS to a strip, the
 	};
 	const float strip = ui::Rail::kCollapsedWidth;
 	const float open = ui::ParallelRackExpanded::kColumnWidth + 2.0f * ui::ParallelRackExpanded::kPad;
-	const float macrosOpen = ui::ModLaneColumn::kBuiltWidth + 2.0f * ui::ParallelRackExpanded::kPad; // the macros' pane is the lane's: as wide as its cards need
+	const float macrosOpen = ui::ModLaneColumn::kBuiltWidth; // the macros' pane is the lane, edge to edge, as the synth's modulator lane is
 	const auto macrosShown = [&] { return w.laneColumnForTest()->isVisible(); };
 	// BOTH OPEN: the rack's pane first, the macros' after it, the rails after both.
 	CHECK_FALSE(w.macrosFolded());
@@ -4654,6 +4654,70 @@ TEST_CASE("PHOTO: the Rack window with a modulator lane holding an LFO and a Mac
 		const visage::Screenshot& shot = editor->takeScreenshot();
 		REQUIRE(shot.width() > 0);
 		shot.save((std::string(keep) + (built ? "/lane-built.png" : "/lane-empty.png")).c_str());
+		r.f.root->removeChild(r.panel);
+		r.f.root->removeChild(&backdrop);
+	}
+}
+
+TEST_CASE("PHOTO: the synth's modulator lane and the Rack window's lane side by side, a Macros 8 and an LFO in each (writes only under FEATHERS_LANE_SHOTS)") {
+	const char* keep = std::getenv("FEATHERS_LANE_SHOTS");
+	if (keep == nullptr) {
+		return;
+	}
+	const auto shoot = [&](ModFixture& f, visage::Frame* frame, const char* name, visage::Bounds crop) {
+		auto* editor = dynamic_cast<visage::ApplicationEditor*>(f.root);
+		REQUIRE(editor != nullptr);
+		const int w = static_cast<int>(f.root->width());
+		const int h = static_cast<int>(f.root->height());
+		editor->setWindowless(w, h);
+		if (!visage::Renderer::instance().supported()) {
+			return false;
+		}
+		f.root->redrawAll();
+		editor->drawWindow();
+		editor->drawWindow();
+		const visage::Screenshot& shot = editor->takeScreenshot();
+		REQUIRE(shot.width() > 0);
+		shot.save((std::string(keep) + "/" + name + ".png").c_str());
+		std::ofstream(std::string(keep) + "/" + name + ".crop") << static_cast<int>(crop.x()) << " " << static_cast<int>(crop.y()) << " " << static_cast<int>(crop.width()) << " " << static_cast<int>(crop.height()) << "\n";
+		(void)frame;
+		return true;
+	};
+	{
+		ModFixture f;
+		const size_t s0 = f.bridge.addRackDevice("MACROS8");
+		const size_t s1 = f.bridge.addRackDevice(mod::lfo::kTraits.tag);
+		REQUIRE(s0 < feathers::kMaxRackSlots);
+		REQUIRE(s1 < feathers::kMaxRackSlots);
+		f.bridge.refresh();
+		f.panel->resized();
+		const visage::Point o = f.panel->positionInWindow();
+		const visage::Frame* first = f.panel->cardFrameForTest(s0);
+		REQUIRE(first != nullptr);
+		(void)shoot(f, f.panel, "synth-lane", visage::Bounds { o.x, o.y + static_cast<float>(first->y()) - 24.0f, static_cast<float>(f.panel->width()), 340.0f });
+	}
+	{
+		RealRack r;
+		r.chains(2, 2, true);
+		ui::ModLaneColumn* lane = r.panel->laneColumnForTest();
+		REQUIRE(lane != nullptr);
+		REQUIRE(lane->column()->addDevice(mod::lfo::kTraits.tag) != feathers::kNoInstance);
+		auto* editor = dynamic_cast<visage::ApplicationEditor*>(r.f.root);
+		REQUIRE(editor != nullptr);
+		visage::Frame backdrop;
+		backdrop.onDraw() = [](visage::Canvas& canvas) {
+			canvas.setColor(0xff101014);
+			canvas.fill(0.0f, 0.0f, 4000.0f, 4000.0f);
+		};
+		backdrop.setBounds(0.0f, 0.0f, static_cast<float>(r.f.root->width()), static_cast<float>(r.f.root->height()));
+		r.f.root->addChild(&backdrop);
+		r.panel->setBounds(0.0f, 0.0f, 1000.0f, std::max(r.panel->minimumSize().y, 640.0f));
+		r.f.root->addChild(r.panel);
+		r.panel->resized();
+		r.refresh();
+		const visage::Point o = lane->positionInWindow();
+		(void)shoot(r.f, r.panel, "rack-lane", visage::Bounds { o.x - r.panel->macrosWidth() + static_cast<float>(lane->width()), o.y, static_cast<float>(r.panel->macrosWidth()), 340.0f });
+		MESSAGE("lane x=" << lane->x() << " w=" << lane->width() << " pane w=" << r.panel->macrosWidth() << " crop origin x=" << o.x);
 		r.f.root->removeChild(r.panel);
 		r.f.root->removeChild(&backdrop);
 	}
@@ -5574,11 +5638,12 @@ TEST_CASE("device drag: a card goes from the fx lane into the front chain on a r
 
 	// AND BACK, from a rail of the window onto the lane: the lane draws the bumper and takes it under an id of its own.
 	feathers::DeviceInstanceId back = feathers::kNoInstance;
-	for (int i = 0; i < 3; ++i) {
+	for (int i = 0; i < 12; ++i) { // (the rack's lane now takes ids from the same counter, so the run is longer)
 		back = d.chain(1).addDevice(feathers::fx::filter::kTraits.tag); // the rack's counter runs ahead of the lane's, so a kept id would show
 	}
-	d.chain(1).removeDevice(d.chain(1).deviceAtPosition(0));
-	d.chain(1).removeDevice(d.chain(1).deviceAtPosition(0));
+	for (int i = 0; i < 11; ++i) {
+		d.chain(1).removeDevice(d.chain(1).deviceAtPosition(0));
+	}
 	d.chain(1).reapRetired();
 	d.r.view_(0);
 	d.sync();
@@ -5877,4 +5942,77 @@ TEST_CASE("paste mark: the empty fx lane pressed with something to paste shows t
 	CHECK(d.r.f.bridge.fxChain().count == 1);
 	CHECK_FALSE(d.lane->markedGap().has_value());
 	d.r.slot = d.r.f.bridge.addFxDevice(pr::kTraits.tag); // what the fixture's destructor takes away
+}
+
+TEST_CASE("modulator lane geometry: the Rack window's lane is the synth's own modulator lane in width, card width, gutters and card gap, folded and unfolded, at 1x and 1.75x") {
+	// THE SYNTH'S LANE, MEASURED OFF ITS REAL FRAMES (a Macros 8 then an LFO), not retyped: the container's lane must give exactly these.
+	float synthPanelWidth = 0.0f;
+	float synthCardX = 0.0f;
+	float synthCardWidth = 0.0f;
+	float synthGap = 0.0f;
+	{
+		ModFixture f;
+		const size_t s0 = f.bridge.addRackDevice("MACROS8");
+		const size_t s1 = f.bridge.addRackDevice(mod::lfo::kTraits.tag);
+		REQUIRE(s0 < feathers::kMaxRackSlots);
+		REQUIRE(s1 < feathers::kMaxRackSlots);
+		f.bridge.refresh();
+		f.panel->resized();
+		const visage::Frame* c0 = f.panel->cardFrameForTest(s0);
+		const visage::Frame* c1 = f.panel->cardFrameForTest(s1);
+		REQUIRE(c0 != nullptr);
+		REQUIRE(c1 != nullptr);
+		synthPanelWidth = static_cast<float>(f.panel->width());
+		synthCardX = static_cast<float>(c0->x());
+		synthCardWidth = static_cast<float>(c0->width());
+		synthGap = static_cast<float>(c1->y() - c0->y() - c0->height());
+		// ... and they are the constants the strip lays itself out by.
+		CHECK(synthCardX == doctest::Approx(ui::ModPanel::kPadX));
+		CHECK(synthCardWidth == doctest::Approx(ui::ModPanel::kCardWidth));
+		CHECK(synthPanelWidth == doctest::Approx(ui::ModPanel::kWidth));
+		CHECK(synthGap == doctest::Approx(ui::ModPanel::kCardGap));
+	}
+	RealRack r;
+	r.panel->setBounds(0.0f, 0.0f, 1200.0f, 700.0f);
+	(void)r.panel->updateContent();
+	ui::ModLaneColumn* lane = r.panel->laneColumnForTest();
+	REQUIRE(lane != nullptr);
+	REQUIRE(lane->column() != nullptr);
+	const feathers::DeviceInstanceId macros = lane->column()->deviceAt(0);
+	const feathers::DeviceInstanceId lfo = lane->column()->addDevice(mod::lfo::kTraits.tag);
+	REQUIRE(lfo != feathers::kNoInstance);
+	const auto check = [&](const char* when, float scale) {
+		CAPTURE(std::string(when));
+		CAPTURE(scale);
+		r.panel->setDpiScale(scale);
+		r.panel->resized();
+		(void)r.panel->updateContent();
+		lane->resized();
+		ui::FxCard* c0 = lane->column()->cardOf(macros);
+		ui::FxCard* c1 = lane->column()->cardOf(lfo);
+		REQUIRE(c0 != nullptr);
+		REQUIRE(c1 != nullptr);
+		CHECK(static_cast<float>(lane->width()) == doctest::Approx(synthPanelWidth));
+		CHECK(static_cast<float>(c0->x()) == doctest::Approx(synthCardX));
+		CHECK(static_cast<float>(c0->width()) == doctest::Approx(synthCardWidth));
+		CHECK(static_cast<float>(lane->width() - c0->x() - c0->width()) == doctest::Approx(synthCardX)); // the right gutter is the left one
+		CHECK(static_cast<float>(c1->y() - c0->y() - c0->height()) == doctest::Approx(synthGap));
+		// THE PANE IS THE LANE EDGE TO EDGE: no margin of its own around it.
+		CHECK(static_cast<float>(lane->x()) == doctest::Approx(r.panel->containerWidth()));
+		CHECK(r.panel->macrosWidth() == doctest::Approx(synthPanelWidth));
+		// AT NATIVE PIXELS the card is the scaled width (to a pixel).
+		CHECK(std::abs(static_cast<float>(c0->nativeWidth()) - scale * synthCardWidth) <= 1.0f);
+	};
+	for (const float scale : { 1.0f, 1.75f, 1.0f }) {
+		check("open", scale);
+	}
+	// FOLDED TO A STRIP AND UNFOLDED: the lane comes back at the same geometry.
+	r.panel->macrosRailForTest().setCollapsed(true);
+	r.panel->resized();
+	(void)r.panel->updateContent();
+	CHECK(r.panel->macrosWidth() == doctest::Approx(ui::Rail::kCollapsedWidth));
+	r.panel->macrosRailForTest().setCollapsed(false);
+	r.panel->resized();
+	(void)r.panel->updateContent();
+	check("unfolded", 1.0f);
 }

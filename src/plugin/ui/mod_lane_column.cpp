@@ -16,6 +16,7 @@
  */
 
 #include "plugin/ui/mod_lane_column.h"
+#include "plugin/ui/mod_panel.h"
 
 #include "plugin/ui/theme.h"
 #include "rack/inner_chain.h"
@@ -23,6 +24,11 @@
 #include <algorithm>
 
 namespace feathers::ui {
+
+// THE SYNTH'S MODULATOR LANE IS THE SPEC: the container's lane is exactly as wide, its cards as wide, its gutters the same (`ModPanel::kPadX`, `ModPanel::kCardWidth`).
+static_assert(ModLaneColumn::kBuiltWidth == ModPanel::kWidth);
+static_assert(ChainColumn::kPadX == ModPanel::kPadX);
+static_assert(kModCardWidth == ModPanel::kCardWidth);
 
 ModLaneColumn::ModLaneColumn(Provider provider, WidgetRegistry& registry, ModState& mod, EditHistory& history, Notifier* notifier)
     : provider_(std::move(provider)), registry_(registry), mod_(mod), history_(history), notifier_(notifier) {}
@@ -120,7 +126,7 @@ void ModLaneColumn::resized() {
 
 void ModLaneColumn::draw(visage::Canvas& canvas) {
 	canvas.setColor(kMuted);
-	drawTracked(canvas, "MODULATORS", font(kControlSize), kControlTracking, 0.0f, 2.0f, 14.0f);
+	drawTracked(canvas, "MODULATORS", font(kControlSize), kControlTracking, ChainColumn::kPadX, 2.0f, 14.0f); // inset as the synth lane's heading (`ModPanel::kPadX`)
 	const visage::Bounds add = buttonBounds();
 	if (add.width() <= 0.0f) {
 		return;

@@ -35,6 +35,7 @@
 #include "mod/mseg/mseg_types.h"
 #include "mod/lfo/lfo_types.h"
 #include "mod/arp/arp_types.h"
+#include "plugin/ui/mod_panel.h"
 #include "plugin/ui/emitters_front.h"
 #include "mod/arp/pattern_types.h"
 #include "mod/stereo/stereo_types.h"
@@ -6983,7 +6984,7 @@ TEST_CASE("column folds: each pane's rail folds it SIDEWAYS to a strip and leave
 	const float strip = ui::Rail::kCollapsedWidth;
 	const float shrink = rack::RackEditor::kPaneWidth - strip;
 	// THE MACROS' PANE IS THE LANE'S NOW (stage B): as wide as a lane's cards need, so the lane starts after the container's pane and this one.
-	const float macrosOpen = 12.0f + ui::ModLaneColumn::kBuiltWidth + 6.0f;
+	const float macrosOpen = ui::ModLaneColumn::kBuiltWidth;
 	const float laneLeftOpen = rack::RackEditor::kPaneWidth + macrosOpen + 6.0f;
 	// BOTH OPEN: the container's pane first, the macros' after it, the lane after both; the pane's label is the container's kind.
 	CHECK_FALSE(e.inspectorFolded());
@@ -7274,6 +7275,31 @@ TEST_CASE("Chain modulator lane in its window: nothing is built until asked, it 
 	CHECK(column->y() + column->height() <= static_cast<float>(editor->height()));
 	CHECK(column->width() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth));
 	CHECK(editor->macrosInnerWidth() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth));
+	// **THE SYNTH'S MODULATOR LANE IS THE SPEC** (`ModPanel`): the pane IS the lane, and the card stands `kPadX` in, `kCardWidth` wide, with the same gutter on the right
+	// and `kCardGap` between cards — at 1x and at 1.75x (native widths).
+	{
+		const DeviceInstanceId lfo = column->column()->addDevice(mod::lfo::kTraits.tag);
+		REQUIRE(lfo != kNoInstance);
+		for (const float scale : { 1.0f, 1.75f, 1.0f }) {
+			CAPTURE(scale);
+			view.setDpiScale(scale);
+			view.setBounds(0, 0, rack::RackEditor::kWidth, rack::RackEditor::kHeight);
+			(void)view.updateContent();
+			(void)editor->syncLane();
+			column->resized();
+			ui::FxCard* first = column->column()->cardOf(column->column()->deviceAt(0));
+			ui::FxCard* second = column->column()->cardOf(lfo);
+			REQUIRE(first != nullptr);
+			REQUIRE(second != nullptr);
+			CHECK(static_cast<float>(column->width()) == doctest::Approx(ui::ModPanel::kWidth));
+			CHECK(static_cast<float>(column->x()) == doctest::Approx(rack::RackEditor::kPaneWidth)); // the lane starts at the macros pane's own edge
+			CHECK(static_cast<float>(first->x()) == doctest::Approx(ui::ModPanel::kPadX));
+			CHECK(static_cast<float>(first->width()) == doctest::Approx(ui::ModPanel::kCardWidth));
+			CHECK(static_cast<float>(column->width() - first->x() - first->width()) == doctest::Approx(ui::ModPanel::kPadX));
+			CHECK(static_cast<float>(second->y() - first->y() - first->height()) == doctest::Approx(ui::ModPanel::kCardGap));
+			CHECK(std::abs(static_cast<float>(first->nativeWidth()) - scale * ui::ModPanel::kCardWidth) <= 1.0f);
+		}
+	}
 
 	// A CHAIN'S LANE OFFERS MODULATORS AND NOTE EFFECTS, as a Rack's does: notes reach a Chain (its NoteOps), so an Arp there is a live card. Audio devices are still refused.
 	const std::vector<const device::Descriptor*> offered = column->column()->addable();

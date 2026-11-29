@@ -5473,7 +5473,7 @@ TEST_CASE("column folds: in a real window the Rack window's rails take real pres
 		ui::Rail& macros = panel->macrosRailForTest();
 		const float strip = ui::Rail::kCollapsedWidth;
 		const float open = ui::ParallelRackExpanded::kColumnWidth + 2.0f * ui::ParallelRackExpanded::kPad;
-		const float macrosOpen = ui::ModLaneColumn::kBuiltWidth + 2.0f * ui::ParallelRackExpanded::kPad; // the macros pane is the lane's: as wide as its cards need
+		const float macrosOpen = ui::ModLaneColumn::kBuiltWidth; // the macros pane is the lane's: as wide as its cards need
 		const visage::Bounds mode0 = panel->modeBoxBoundsForTest();
 		const visage::Bounds macro0 = panel->laneColumnForTest()->bounds();
 		const float minWidth0 = panel->minimumSize().x;
@@ -6329,7 +6329,7 @@ TEST_CASE("a Rack window's modulator lane, with real presses: + Modulator, pick 
 
 	// FOLD MACROS WITH THE LANE BUILT: the lane hides, the pane narrows to the strip; unfold and it returns at the lane's width.
 	const float openWidth = win.macrosWidth();
-	CHECK(openWidth == doctest::Approx(ui::ModLaneColumn::kBuiltWidth + 2.0f * ui::ParallelRackExpanded::kPad));
+	CHECK(openWidth == doctest::Approx(ui::ModLaneColumn::kBuiltWidth));
 	(void)win.setMacrosFolded(true);
 	pumpEditor(rig.f.gui, 3);
 	CHECK_FALSE(lane->isVisible());

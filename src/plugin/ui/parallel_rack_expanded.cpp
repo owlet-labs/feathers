@@ -291,7 +291,7 @@ ParallelRackExpanded::ParallelRackExpanded(backplane::DeviceHost& host, WidgetRe
 	}
 	// THE TWO PANES' RAILS, and the frames each pane's fold hides.
 	const auto makeRail = [this](const char* label, bool macros) {
-		auto rail = std::make_unique<PaneRail>(label, macros ? std::function<float()>([this] { return macrosInnerWidth() + 2.0f * kPad; })
+		auto rail = std::make_unique<PaneRail>(label, macros ? std::function<float()>([this] { return laneColumn_ != nullptr && laneColumn_->built() ? macrosInnerWidth() : macrosInnerWidth() + 2.0f * kPad; })
 		                                                     : std::function<float()>([this] { return containerOpenWidth(); }),
 		                                       macros ? macrosFoldControl_.get() : inspectorFoldControl_.get());
 		rail->handToggled = [this, macros] {
@@ -720,7 +720,7 @@ void ParallelRackExpanded::layOut() {
 		                   std::max(RouteList::kHeadingHeight + RouteList::kRowHeight, static_cast<float>(height()) - listTop - kPad));
 	}
 	if (laneColumn_ != nullptr) {
-		laneColumn_->setBounds(macrosLeft + kPad, laneTop(), macrosInnerWidth(), std::max(0.0f, static_cast<float>(height()) - laneTop() - kPad));
+		laneColumn_->setBounds(laneColumn_->built() ? macrosLeft : macrosLeft + kPad, laneTop(), macrosInnerWidth(), std::max(0.0f, static_cast<float>(height()) - laneTop() - kPad));
 	}
 	// THE MODE ROW: the dropdown at the top of the left cell, the position's knob in the right one.
 	modeBox_->setBounds(kPad, kPaneTop, cell, ValueBox::kHeight);

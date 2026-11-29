@@ -648,6 +648,8 @@ public:
 	}
 	/// The macros pane's content width: the macros' two columns, or a lane's own width once one is built.
 	[[nodiscard]] float macrosInnerWidth() const;
+	/// The macros pane's open width: the built lane's own, or the macro block with its margins.
+	[[nodiscard]] float macrosPaneWidth() const;
 	/// The lane's tick: follow the holder's handle, sync its cards, lend the armed lane device to the chain. True when something moved.
 	bool syncLane();
 	[[nodiscard]] ui::ModLaneColumn* laneColumnForTest() const noexcept { return laneColumn_.get(); }

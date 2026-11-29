@@ -88,6 +88,9 @@ public:
 	/// WHAT THE EDITOR'S ADD MENU OFFERS (`RackEditor::offerFilter`), handed to each editor this builds — the Note Rack's narrowing.
 	std::function<bool(const device::Descriptor&)> offerFilter;
 	void destroy() noexcept;
+	/// The windows this editor opened (hosted plugins' editors) go out of sight with it and come back with it.
+	void hideHostedWindows() noexcept;
+	void showHostedWindows() noexcept;
 	bool setParent(const clap_window* window) noexcept;
 	bool hasWindow() const noexcept { return window_.hasWindow(); }
 	/// What the X server answered the last embed or detach (backlog GQ), and the rebuilds a host's early container

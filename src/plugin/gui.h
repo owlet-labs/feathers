@@ -171,6 +171,9 @@ public:
 
 	bool create(const char* api, bool isFloating) noexcept;
 	void destroy() noexcept;
+	/// The windows this editor opened (hosted plugins' editors) go out of sight with it and come back with it.
+	void hideHostedWindows() noexcept;
+	void showHostedWindows() noexcept;
 
 	/// Embeds the window in the host's, which is also what makes it visible: visage has no separate
 	/// show step for a plugin window.

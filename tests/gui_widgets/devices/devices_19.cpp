@@ -790,6 +790,56 @@ TEST_CASE("the Plugin card paints its menu mark in both flows clear of the other
 	}
 }
 
+TEST_CASE("the windows an editor opened are put away with it and come back where they stood with the plugin's editor open throughout") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		return;
+	}
+	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
+	if (!r) {
+		return;
+	}
+	void* storage = r.inst->storage;
+	// TWO EDITORS' WINDOWS, stood in for by windows of our kind: the plugin's window is opened above the first.
+	visage::ApplicationWindow mine;
+	visage::ApplicationWindow another;
+	const uint64_t owner = ui::window_kind::show(mine, 300, 200, 0);
+	const uint64_t other = ui::window_kind::show(another, 300, 200, 0);
+	REQUIRE(owner != 0);
+	REQUIRE(other != 0);
+	REQUIRE(pl::openEditor(storage, owner, 1.0, ui::pluginWindowMaker({ &r.d->f.deviceHost, &pl::kDescriptor, r.d->device, "Probe", {} })));
+	const uint64_t frame = pl::frameForTest(storage)->windowId();
+	const auto facts = [&] {
+		ui::window_kind::Facts f;
+		REQUIRE(ui::window_kind::facts(frame, &f));
+		return f;
+	};
+	REQUIRE(facts().mapped);
+	ui::window_kind::moveTo(frame, 311, 207); // where a hand dragged it
+	// ANOTHER EDITOR HIDING LEAVES IT ALONE.
+	ui::hidePluginWindows(other);
+	CHECK(facts().mapped);
+	// ITS OWN HIDING PUTS IT AWAY, the plugin's editor still open; twice over changes nothing.
+	ui::hidePluginWindows(owner);
+	CHECK_FALSE(facts().mapped);
+	CHECK(pl::editorInfo(storage).open);
+	ui::hidePluginWindows(owner);
+	ui::window_kind::moveTo(frame, 0, 0); // whatever happens to it while away
+	ui::showPluginWindows(owner);
+	CHECK(facts().mapped);
+	CHECK(facts().transientFor == owner);
+	int x = 0;
+	int y = 0;
+	REQUIRE(ui::window_kind::position(frame, &x, &y));
+	CHECK(x == 311);
+	CHECK(y == 207);
+	// A SHOW WITH NOTHING PUT AWAY MOVES NOTHING.
+	ui::window_kind::moveTo(frame, 120, 90);
+	ui::showPluginWindows(owner);
+	REQUIRE(ui::window_kind::position(frame, &x, &y));
+	CHECK(x == 120);
+	pl::closeEditor(storage);
+}
+
 // A PICTURE OF THE CARD, when FEATHERS_PLUGIN_SHOT_DIR names a directory: over a plugin of many parameters, in a vertical lane and a horizontal one, with a parameter
 // pinned and the list scrolled. Not an assertion: the venue for LOOKING.
 TEST_CASE("The Plugin card is photographed at scale 1 and 1.75 when asked") {

@@ -1343,11 +1343,17 @@ protected:
 	// order would have been told the editor refused to appear, which is the same silent nothing that
 	// cost us this bug once already. An embedded visage window is on screen from set_parent onward,
 	// so the truthful answer is simply whether there is a window.
-	bool guiShow() noexcept override { return gui_.hasWindow(); }
+	bool guiShow() noexcept override {
+		gui_.showHostedWindows();
+		return gui_.hasWindow();
+	}
 
 	// Nothing to undo: hiding an embedded editor is the host unmapping the container it owns. Saying
 	// so is better than a false that reads as failure.
-	bool guiHide() noexcept override { return gui_.hasWindow(); }
+	bool guiHide() noexcept override {
+		gui_.hideHostedWindows(); // a window of ours above the host's does not follow the host's hide by itself
+		return gui_.hasWindow();
+	}
 
 	bool guiSetScale(double scale) noexcept override { return gui_.setScale(scale); }
 

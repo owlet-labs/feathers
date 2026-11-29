@@ -88,10 +88,19 @@ std::vector<std::unique_ptr<Shell>>& retired() {
 	return *shells;
 }
 
+class PluginWindowFrame;
+
+/// Every window that stands, for the editor that opened it to put away and bring back. Never destroyed at process exit (see `retired`).
+std::vector<PluginWindowFrame*>& standing() {
+	static auto* frames = new std::vector<PluginWindowFrame*>;
+	return *frames;
+}
+
 class PluginWindowFrame final : public hosting::PluginFrame {
 public:
 	PluginWindowFrame(const PluginWindowHead& head, uint64_t transientFor, uint32_t width, uint32_t height, double scale)
-	    : scale_(scale > 0.0 ? static_cast<float>(scale) : 1.0f), width_(width), height_(height), shell_(std::make_unique<Shell>()) {
+	    : owner_(transientFor), scale_(scale > 0.0 ? static_cast<float>(scale) : 1.0f), width_(width), height_(height), shell_(std::make_unique<Shell>()) {
+		standing().push_back(this);
 		shell_->source = std::make_unique<HeadSource>(head, [this] { inDispatch_ = true; });
 		shell_->panel = std::make_unique<ExpandedPanel>(
 		    [this] {
@@ -136,6 +145,7 @@ public:
 	}
 
 	~PluginWindowFrame() override {
+		std::erase(standing(), this);
 		// THE CHILD FIRST (the plugin has let go of it), then the window. visage's objects are freed at once, except where a verb of the head's menu is taking the
 		// device out from inside this window's own dispatch: those are kept and freed on a later beat.
 		window_kind::destroyChild(content_);
@@ -168,8 +178,32 @@ public:
 			scale_ = static_cast<float>(scale); // laid out by the `setContentSize` that follows
 		}
 	}
-	void show() override { window_kind::raise(native_); }
-	void hide() override { window_kind::hide(native_); }
+	void show() override {
+		shown_ = true;
+		putAway_ = false;
+		window_kind::raise(native_);
+	}
+	void hide() override {
+		shown_ = false;
+		window_kind::hide(native_);
+	}
+	[[nodiscard]] uint64_t owner() const { return owner_; }
+	/// THE EDITOR GOES OUT OF SIGHT: so does this, remembering where it stood.
+	void putAway() {
+		if (shown_ && !putAway_) {
+			putAway_ = window_kind::position(native_, &keptX_, &keptY_);
+			window_kind::hide(native_);
+		}
+	}
+	/// AND COMES BACK: above whatever window now holds the editor, where it stood.
+	void bringBack() {
+		if (putAway_) {
+			putAway_ = false;
+			window_kind::setTransient(native_, owner_);
+			window_kind::raise(native_);
+			window_kind::moveTo(native_, keptX_, keptY_);
+		}
+	}
 	void setTitle(const std::string& title) override {
 		shell_->panel->setTitle(title);
 		shell_->window->setTitle(title);
@@ -217,6 +251,11 @@ private:
 		shell_->glow->redraw();
 	}
 
+	uint64_t owner_ = 0;
+	bool shown_ = false;
+	bool putAway_ = false;
+	int keptX_ = 0;
+	int keptY_ = 0;
 	float scale_ = 1.0f;
 	uint32_t width_ = 0;
 	uint32_t height_ = 0;
@@ -248,6 +287,34 @@ hosting::PluginFrameMaker pluginWindowMaker(PluginWindowHead head) {
 }
 
 void releaseRetiredPluginWindows() { retired().clear(); }
+
+void hidePluginWindows(uint64_t owner) {
+	for (PluginWindowFrame* frame : standing()) {
+		if (owner != 0 && frame->owner() == owner) {
+			frame->putAway();
+		}
+	}
+}
+
+void showPluginWindows(uint64_t owner) {
+	for (PluginWindowFrame* frame : standing()) {
+		if (owner != 0 && frame->owner() == owner) {
+			frame->bringBack();
+		}
+	}
+}
+
+namespace {
+
+uint64_t ownerIdOf(const visage::ApplicationWindow* editor) {
+	return editor != nullptr && editor->window() != nullptr ? static_cast<uint64_t>(reinterpret_cast<uintptr_t>(editor->window()->nativeHandle())) : 0;
+}
+
+} // namespace
+
+void hidePluginWindows(const visage::ApplicationWindow* editor) { hidePluginWindows(ownerIdOf(editor)); }
+
+void showPluginWindows(const visage::ApplicationWindow* editor) { showPluginWindows(ownerIdOf(editor)); }
 
 PluginWindowFacts pluginWindowFacts(const hosting::PluginFrame* frame) {
 	const auto* ours = dynamic_cast<const PluginWindowFrame*>(frame);

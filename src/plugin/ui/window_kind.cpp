@@ -164,6 +164,16 @@ void hide(uint64_t window) {
 	}
 }
 
+void setTransient(uint64_t window, uint64_t transientFor) {
+	if (display() == nullptr || window == 0 || transientFor == 0) {
+		return;
+	}
+	if (const ::Window top = topLevelOf(static_cast<::Window>(transientFor)); top != 0) {
+		XSetTransientForHint(display(), static_cast<::Window>(window), top);
+		XFlush(display());
+	}
+}
+
 uint64_t makeChild(uint64_t window, int x, int y, int width, int height) {
 	if (display() == nullptr || window == 0 || width <= 0 || height <= 0) {
 		return 0;
@@ -208,6 +218,7 @@ bool facts(uint64_t window, Facts* out) {
 	if (display() == nullptr || window == 0 || XGetWindowAttributes(display(), static_cast<::Window>(window), &a) == 0) {
 		return false;
 	}
+	out->mapped = a.map_state != IsUnmapped;
 	out->width = a.width;
 	out->height = a.height;
 	if (XWMHints* hints = XGetWMHints(display(), static_cast<::Window>(window)); hints != nullptr) {
@@ -229,6 +240,7 @@ bool pointer(int*, int*) { return false; }
 void moveTo(uint64_t, int, int) {}
 void raise(uint64_t) {}
 void hide(uint64_t) {}
+void setTransient(uint64_t, uint64_t) {}
 uint64_t makeChild(uint64_t, int, int, int, int) { return 0; }
 void placeChild(uint64_t, int, int, int, int) {}
 void destroyChild(uint64_t) {}

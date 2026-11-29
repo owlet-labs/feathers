@@ -24,6 +24,10 @@
 // the device's name, its enable square, its "..." menu and the ✕, dragged by the head), and under it the plugin's own window in a native child. The margin
 // round the child is where the assign glow is drawn. Its head asks the device through the host it was made with, so it lives no longer than that editor.
 
+namespace visage {
+class ApplicationWindow;
+}
+
 namespace feathers::ui {
 
 /// What the head asks: the host and the device it stands for, and the opener of that device's slot menu (empty: no "..." mark).
@@ -37,6 +41,14 @@ struct PluginWindowHead {
 
 /// The maker `fx::plugin::openEditor` is given, or an empty one where this platform has no such window (the device then keeps its plain frame).
 [[nodiscard]] hosting::PluginFrameMaker pluginWindowMaker(PluginWindowHead head);
+
+/// **THE EDITOR WAS HIDDEN OR DESTROYED, AND LATER SHOWN OR MADE AGAIN** (it is the same editor object throughout): the windows opened above its window
+/// `owner` are put away with their plugins' editors still open, and brought back where they stood. MESSAGE THREAD.
+void hidePluginWindows(uint64_t owner);
+void showPluginWindows(uint64_t owner);
+/// The same by the editor's window itself (null, or not yet made: nothing).
+void hidePluginWindows(const visage::ApplicationWindow* editor);
+void showPluginWindows(const visage::ApplicationWindow* editor);
 
 /// A window closed from inside its own event dispatch (its menu removed the device) is kept until this frees it, outside any dispatch.
 void releaseRetiredPluginWindows();

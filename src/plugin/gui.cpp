@@ -2475,6 +2475,8 @@ bool Gui::create(const char* api, bool isFloating) noexcept {
 }
 
 void Gui::destroy() noexcept {
+	// THE HOSTED PLUGINS' WINDOWS GO WITH THE EDITOR, still open: this object outlives the destroy, and `setParent` brings them back.
+	hideHostedWindows();
 	// NO ORPHANED PREVIEW, and it happens here rather than in the window — a latched preview is a
 	// listening mode whose only control is on a card in THIS editor, so cleaning it up is content
 	// teardown. An editor that closed with it on would leave the plugin playing one sound with nothing
@@ -2493,8 +2495,16 @@ void Gui::destroy() noexcept {
 }
 
 bool Gui::setParent(const clap_window* window) noexcept {
-	return impl_->window.setParent(window);
+	if (!impl_->window.setParent(window)) {
+		return false;
+	}
+	showHostedWindows();
+	return true;
 }
+
+void Gui::hideHostedWindows() noexcept { ui::hidePluginWindows(impl_->window.app()); }
+
+void Gui::showHostedWindows() noexcept { ui::showPluginWindows(impl_->window.app()); }
 
 bool Gui::hasWindow() const noexcept {
 	return impl_->window.hasWindow();
@@ -2729,6 +2739,8 @@ bool Gui::create(const char*, bool) noexcept {
 	return false;
 }
 void Gui::destroy() noexcept {}
+void Gui::hideHostedWindows() noexcept {}
+void Gui::showHostedWindows() noexcept {}
 bool Gui::setParent(const clap_window*) noexcept {
 	return false;
 }

@@ -42,6 +42,8 @@ void moveTo(uint64_t window, int x, int y);
 [[nodiscard]] bool pointer(int* x, int* y);
 void raise(uint64_t window);
 void hide(uint64_t window);
+/// Stand above the top-level window that holds `transientFor` from now on (the editor may sit in another host window than when the window was shown).
+void setTransient(uint64_t window, uint64_t transientFor);
 
 /// **A NATIVE CHILD** of a shown window, for a plugin to put its editor in: made, moved and sized, destroyed. 0 when it could not be made.
 [[nodiscard]] uint64_t makeChild(uint64_t window, int x, int y, int width, int height);
@@ -55,6 +57,7 @@ struct Facts {
 	int width = 0;
 	int height = 0;
 	bool takesInput = true;
+	bool mapped = false;
 	uint64_t transientFor = 0;
 };
 [[nodiscard]] bool facts(uint64_t window, Facts* out);

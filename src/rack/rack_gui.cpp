@@ -22,6 +22,8 @@
 #include "hosting/hosting_prefs.h"
 #include "plugin/ui/plugin_folders.h"
 #include "rack/rack_gui.h"
+
+#include "plugin/ui/hosted_window.h"
 #include "plugin/ui/undo_chord.h"
 #if defined(FEATHERS_GUI_VISAGE)
 #include "plugin/ui/alt_pause.h"
@@ -398,6 +400,7 @@ void RackGui::installWindowHandlers(visage::ApplicationWindow&) {}
 #endif
 
 void RackGui::destroy() noexcept {
+	hideHostedWindows(); // the hosted plugins' windows go with the editor, still open; `setParent` brings them back
 	// NOTHING OF THE WINDOW IS TORN DOWN — see PluginWindow. The editor stays built too, because it is
 	// the window's child and a reopen reuses both. WHICH IS WHY ASSIGN MODE IS ENDED HERE (backlog KS): a
 	// state that is never rebuilt would otherwise reopen armed. See `ModState::disarmTree`.
@@ -411,8 +414,16 @@ void RackGui::destroy() noexcept {
 }
 
 bool RackGui::setParent(const clap_window* window) noexcept {
-	return window_.setParent(window);
+	if (!window_.setParent(window)) {
+		return false;
+	}
+	showHostedWindows();
+	return true;
 }
+
+void RackGui::hideHostedWindows() noexcept { ui::hidePluginWindows(window_.app()); }
+
+void RackGui::showHostedWindows() noexcept { ui::showPluginWindows(window_.app()); }
 
 bool RackGui::getSize(uint32_t* w, uint32_t* h) const noexcept {
 	if (w == nullptr || h == nullptr) {

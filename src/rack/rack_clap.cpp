@@ -1374,8 +1374,14 @@ public:
 	bool spikePlaying_ = false;
 	bool spikeFirst_ = true;
 #endif
-	bool guiShow() noexcept override { return gui_.hasWindow(); }
-	bool guiHide() noexcept override { return true; }
+	bool guiShow() noexcept override {
+		gui_.showHostedWindows();
+		return gui_.hasWindow();
+	}
+	bool guiHide() noexcept override {
+		gui_.hideHostedWindows();
+		return true;
+	}
 	bool guiSetScale(double scale) noexcept override { return gui_.setScale(scale); }
 	bool guiCanResize() const noexcept override { return true; }
 	bool guiAdjustSize(uint32_t* w, uint32_t* h) noexcept override { return gui_.adjustSize(w, h); }

@@ -116,6 +116,10 @@ public:
 	std::function<void(bool on)> onHostPluginsChanged;
 	/// ON (0) and OFF (1): whether third-party plugins are hosted at all. Off by default: the scan opens plugin files inside this process.
 	visage::Bounds hostPluginsSegmentBounds(int index) const;
+	/// "NEW PLUGIN WINDOWS (EXPERIMENTAL)", beside it, only where there is such a switch (`window_kind::switchable`: Windows and macOS): ON (0) and OFF (1),
+	/// empty bounds elsewhere. The screen switches the window kind, for the next window opened; the editor stores it.
+	std::function<void(bool on)> onNewWindowsChanged;
+	visage::Bounds newWindowsSegmentBounds(int index) const;
 	/// THE LINE UNDER THE SWITCH.
 	static constexpr const char* kHostPluginsHint =
 	    "Plugins run inside this process; a faulty one can take the host down. Turning this off stops offering them; ones already loaded stay until their device is removed or the patch is reloaded.";

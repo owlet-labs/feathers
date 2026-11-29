@@ -50,6 +50,7 @@ struct KeyboardVenue {
 		XMapWindow(host, hostWindow);
 		XSync(host, 0);
 		ours = ui::window_kind::show(shell, 300, 200, 0);
+		ui::window_kind::raise(ours);
 		ui::window_kind::moveTo(ours, 0, 0);
 		child = ui::window_kind::makeChild(ours, 10, 30, 280, 160);
 		inside = XCreateSimpleWindow(plugin, child, 0, 0, 280, 160, 0, 0, 0);
@@ -157,6 +158,7 @@ TEST_CASE("a text field in a window of our kind takes the keyboard while it type
 	shell.addChild(&field);
 	const uint64_t ours = ui::window_kind::show(shell, 300, 200, 0);
 	REQUIRE(ours != 0);
+	ui::window_kind::raise(ours);
 	const auto focus = [&] {
 		Window at = 0;
 		int revert = 0;

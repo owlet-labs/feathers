@@ -855,6 +855,8 @@ TEST_CASE("the windows an editor opened are put away with it and come back where
 	const uint64_t other = ui::window_kind::show(another, 300, 200, 0);
 	REQUIRE(owner != 0);
 	REQUIRE(other != 0);
+	ui::window_kind::raise(owner);
+	ui::window_kind::raise(other);
 	REQUIRE(pl::openEditor(storage, owner, 1.0, ui::pluginWindowMaker({ &r.d->f.deviceHost, &pl::kDescriptor, r.d->device, "Probe", {} })));
 	const uint64_t frame = pl::frameForTest(storage)->windowId();
 	const auto facts = [&] {

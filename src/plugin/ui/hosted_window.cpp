@@ -17,6 +17,7 @@
 #include "plugin/ui/hosted_window.h"
 
 #include "plugin/ui/theme.h"
+#include "plugin/ui/menu_anchor.h"
 #include "plugin/ui/window_kind.h"
 
 #include <visage_app/application_window.h>
@@ -142,6 +143,7 @@ public:
 		ExpandedPanel& panel = *shell_->panel;
 		panel.wire();
 		panel.setTitle(head.name);
+		panel.setTint(head.tint);
 		panel.setEnableSource(shell_->source.get());
 		panel.onKeyPress() = [this](const visage::KeyEvent& e) {
 			if (e.keyCode() == visage::KeyCode::Escape && callbacks_.escape != nullptr) {
@@ -253,6 +255,12 @@ public:
 			menuShown_ = menu;
 			shell_->panel->redraw(); // the "..." goes and comes with whoever answers it
 		}
+		// THE PLUGIN'S WINDOW STANDS ABOVE EVERYTHING WE DRAW, so it steps aside while the head's menu is open.
+		if (const bool menu = menuOpenFor(*shell_->panel); menu != asideForMenu_) {
+			asideForMenu_ = menu;
+			window_kind::setChildShown(content_, !menu);
+			shell_->panel->redraw();
+		}
 		window_kind::handKeyboardBack(native_, content_);
 		if (const float drawn = window_kind::scaleOf(*shell_->window); drawn > 0.0f && drawn != scale_) {
 			layOut(); // the window took a scale of its own (another monitor)
@@ -299,6 +307,7 @@ private:
 	const backplane::DeviceHost* host_ = nullptr;
 	DeviceInstanceId device_ = kNoInstance;
 	bool menuShown_ = false;
+	bool asideForMenu_ = false;
 	bool shown_ = false;
 	bool putAway_ = false;
 	int keptX_ = 0;

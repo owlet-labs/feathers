@@ -326,7 +326,7 @@ const device::ParamDesc& PluginCard::InUseControl::desc() const {
 	static constexpr const char* kNames[] = { "Off", "On" };
 	static constexpr device::ParamDesc kDesc { .key = "view.in_use", .name = "In use", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true,
 		                                       .unit = device::Unit::Choice, .names = kNames, .modulatable = false,
-		                                       .tooltip = "Show only the parameters something stands on: a route, a host pin or automation",
+		                                       .tooltip = "Filter the list: show only the parameters in use here (a route, a host pin or automation). Press again for all",
 		                                       .gateControl = 0, .gateMask = 0, .hostSlot = false };
 	return kDesc;
 }
@@ -485,7 +485,7 @@ void PluginCard::toggleEditor() {
 	}
 	else {
 		// IN OUR DETACHED KIND OF WINDOW, its head standing for this device; where the platform has none, in the plain frame.
-		PluginWindowHead head { &host_, &pl::kDescriptor, device_, face_.name, windowMenu() };
+		PluginWindowHead head { &host_, &pl::kDescriptor, device_, face_.name, windowMenu(), instanceTintFor(device_, nest()) };
 		(void)pl::openEditor(s, nativeWindowAbove(*this), static_cast<double>(dpiScale()), pluginWindowMaker(std::move(head)));
 	}
 	updateContent();

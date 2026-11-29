@@ -565,6 +565,12 @@ public:
 	void setDetached(bool detached);
 	[[nodiscard]] bool detached() const noexcept { return detached_; }
 	visage::Bounds detachBounds() const;
+	/// The detach mark says what it does, on a rested pointer. The tooltip's delay runs on the holder's beat.
+	bool advanceTips() { return tips_.advance(); }
+	[[nodiscard]] TooltipLayer& tipsForTest() noexcept { return tips_; }
+	[[nodiscard]] static const char* detachTip(bool detached) {
+		return detached ? "Put this panel back inside the editor" : "Open this panel in a window of its own";
+	}
 
 	/// INSTALL THE HIT BEHAVIOUR. Done on first `show` rather than in the constructor because the
 	/// flags it sets are the ones that were wrong, and a single place to set them is a single place
@@ -585,6 +591,7 @@ private:
 	std::function<void()> onMaximize_;
 	std::function<void()> onDetach_;
 	bool detached_ = false;
+	TooltipLayer tips_;
 	std::string title_;
 	visage::Frame* accessory_ = nullptr;
 	ExpandedView* enableSource_ = nullptr;

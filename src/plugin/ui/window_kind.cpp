@@ -143,9 +143,8 @@ uint64_t show(visage::ApplicationWindow& window, int width, int height, uint64_t
 	if (const ::Window top = transientFor != 0 ? topLevelOf(static_cast<::Window>(transientFor)) : 0; top != 0) {
 		XSetTransientForHint(d, w, top);
 	}
-	XMapRaised(d, w);
 	XSync(d, False);
-	return w;
+	return w; // out of sight until `raise`: the caller puts it where it belongs, at its size, first
 }
 
 void resize(visage::ApplicationWindow& window, int width, int height) {
@@ -217,6 +216,13 @@ void placeChild(uint64_t child, int x, int y, int width, int height) {
 	if (display() != nullptr && child != 0 && width > 0 && height > 0) {
 		XMoveResizeWindow(display(), static_cast<::Window>(child), x, y, static_cast<unsigned>(width), static_cast<unsigned>(height));
 		XRaiseWindow(display(), static_cast<::Window>(child));
+		XSync(display(), False);
+	}
+}
+
+void setChildShown(uint64_t child, bool shown) {
+	if (display() != nullptr && child != 0) {
+		(void)(shown ? XMapWindow(display(), static_cast<::Window>(child)) : XUnmapWindow(display(), static_cast<::Window>(child)));
 		XSync(display(), False);
 	}
 }
@@ -378,6 +384,7 @@ bool viewable(uint64_t) { return false; }
 bool within(uint64_t, uint64_t) { return false; }
 uint64_t makeChild(uint64_t, int, int, int, int) { return 0; }
 void placeChild(uint64_t, int, int, int, int) {}
+void setChildShown(uint64_t, bool) {}
 void destroyChild(uint64_t) {}
 bool pixelAt(uint64_t, int, int, uint32_t*) { return false; }
 bool facts(uint64_t, Facts*) { return false; }

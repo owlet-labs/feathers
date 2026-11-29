@@ -30,14 +30,17 @@ namespace feathers::ui::window_kind {
 
 [[nodiscard]] bool available() noexcept;
 
-/// Show `window` (not yet shown) as the kind, `width` x `height` native pixels, above the top-level window that holds `transientFor` (0: none).
-/// Returns the native window, 0 when it could not be made.
+/// Make `window` (not yet shown) one of the kind, `width` x `height` native pixels, above the top-level window that holds `transientFor` (0: none).
+/// Returns the native window, 0 when it could not be made. IT IS LEFT OUT OF SIGHT: placed and laid out first, then shown by `raise`, so that it never
+/// appears at a place or a size it is about to leave.
 uint64_t show(visage::ApplicationWindow& window, int width, int height, uint64_t transientFor);
 /// Resize the shown window.
 void resize(visage::ApplicationWindow& window, int width, int height);
 /// DRAW THIS WINDOW, `width` by `height` native pixels, AT `scale`: set on the native window, which is what visage's top frame reads on every resize (a scale
 /// set on the frames alone is overwritten by the window's own), and laid out at once. Nothing without a native window.
 void applyScale(visage::ApplicationWindow& window, float scale, int width, int height);
+/// Show or hide a child made by `makeChild`: it stands above everything its window draws, so it steps aside while a menu of ours is open there.
+void setChildShown(uint64_t child, bool shown);
 /// The scale the window is being drawn at (0 without a native window).
 [[nodiscard]] float scaleOf(const visage::ApplicationWindow& window);
 /// Where the window's top-left stands on the screen, and moving it there.

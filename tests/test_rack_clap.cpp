@@ -7632,6 +7632,81 @@ TEST_CASE("Escape over a detached panel cancels an armed assign and a menu opene
 	CHECK(v.overlay().panelCount() == 1); // the newest open thing was the arm
 }
 
+// WHAT STANDS ABOVE OUR DRAWING AND WHAT SAYS WHAT A MARK DOES.
+TEST_CASE("a plugin's window wears its device's colour and steps its plugin aside while the head's menu is open") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	PanelVenue v;
+	int asked = 0;
+	auto menu = std::make_shared<ui::PluginWindowMenu>([&](const ui::SlotMenuOrigin& origin) {
+		++asked;
+		REQUIRE(origin.source != nullptr);
+		visage::PopupMenu popup;
+		popup.addOption(1, "A verb");
+		(void)ui::showMenuAt(std::move(popup), *origin.source, origin.anchor);
+	});
+	ui::PluginWindowHead head { nullptr, nullptr, feathers::kNoInstance, "Hosted", menu, 0xFF3FA7D6u };
+	auto frame = ui::pluginWindowMaker(head)(v.editor, "Hosted", 320, 200, 1.0);
+	REQUIRE(frame != nullptr);
+	frame->show();
+	ui::ExpandedPanel* panel = ui::pluginWindowFacts(frame.get()).panel;
+	REQUIRE(panel != nullptr);
+	CHECK(panel->edgeColor() == ui::instanceEdgeColor(0xFF3FA7D6u));
+	const auto childMapped = [&] {
+		XWindowAttributes attributes {};
+		XSync(v.host, False);
+		REQUIRE(XGetWindowAttributes(v.host, static_cast<::Window>(frame->contentWindow()), &attributes) != 0);
+		return attributes.map_state != IsUnmapped;
+	};
+	frame->pump();
+	CHECK(childMapped());
+	visage::MouseEvent press {};
+	press.event_frame = panel;
+	press.position = { panel->menuBounds().x() + panel->menuBounds().width() * 0.5f, panel->menuBounds().y() + panel->menuBounds().height() * 0.5f };
+	panel->processMouseDown(press);
+	REQUIRE(asked == 1);
+	REQUIRE(ui::menuOpenFor(*panel));
+	frame->pump();
+	CHECK_FALSE(childMapped());
+	panel->processMouseDown(press); // the mark again closes its menu
+	for (int i = 0; i < 100 && ui::menuOpenFor(*panel); ++i) {
+		frame->pump();
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	REQUIRE_FALSE(ui::menuOpenFor(*panel));
+	frame->pump();
+	CHECK(childMapped());
+	frame.reset();
+	ui::releaseRetiredPluginWindows();
+}
+
+TEST_CASE("a panel's detach mark says what it does after a rested pointer, in the editor and in a window of its own") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	PanelVenue v;
+	double now = 0.0;
+	const auto rest = [&](ui::ExpandedPanel& panel) {
+		panel.tipsForTest().setClock([&now] { return now; });
+		visage::MouseEvent over {};
+		over.event_frame = &panel;
+		over.position = { panel.detachBounds().x() + panel.detachBounds().width() * 0.5f, panel.detachBounds().y() + panel.detachBounds().height() * 0.5f };
+		panel.onMouseMove().callback(over);
+		now += ui::TooltipLayer::kDelayMs + 1.0;
+		v.gui.tick();
+		REQUIRE(panel.tipsForTest().shown());
+		const std::string said = panel.tipsForTest().text();
+		over.position = { 1.0f, panel.height() - 2.0f };
+		panel.onMouseMove().callback(over);
+		CHECK_FALSE(panel.tipsForTest().shown());
+		return said;
+	};
+	CHECK(rest(v.panel()) == "Open this panel in a window of its own");
+	(void)v.leave();
+	CHECK(rest(v.panel()) == "Put this panel back inside the editor");
+}
+
 // A WINDOW OF OUR OWN IS DRAWN AT THE EDITOR'S ZOOM, as wide and as tall as its window, opened at a zoom and after the zoom changes with it open.
 TEST_CASE("a detached panel and a plugin's window are drawn at the editor's zoom across the whole window, opened at it and after it changes") {
 	if (!rack::RackGui::isAvailable()) {

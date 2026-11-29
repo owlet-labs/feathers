@@ -45,6 +45,8 @@ struct PluginWindowHead {
 	DeviceInstanceId device = kNoInstance;
 	std::string name;
 	std::weak_ptr<PluginWindowMenu> openMenu;
+	/// The device's instance colour, which the window's outline and title bar wear as its card does (0: none).
+	uint32_t tint = 0;
 };
 
 /// The maker `fx::plugin::openEditor` is given, or an empty one where this platform has no such window (the device then keeps its plain frame).

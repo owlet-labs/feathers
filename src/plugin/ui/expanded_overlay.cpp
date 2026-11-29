@@ -283,6 +283,21 @@ void ExpandedPanel::wire() {
 			onRaise_();
 		}
 	};
+	// THE DETACH MARK'S TOOLTIP, beside the handlers above.
+	addChild(&tips_);
+	tips_.watch(*this);
+	const auto point = [this](const visage::MouseEvent& e) {
+		if ((e.event_frame == nullptr || e.event_frame == this) && detachBounds().contains(e.position)) {
+			tips_.hover(e.position, detachTip(detached_));
+		}
+		else {
+			(void)tips_.leave();
+		}
+	};
+	onMouseEnter() += point;
+	onMouseMove() += point;
+	onMouseExit() += [this](const visage::MouseEvent&) { (void)tips_.leave(); };
+	onMouseDown() += [this](const visage::MouseEvent&) { (void)tips_.press(); };
 }
 
 ExpandedOverlay::ExpandedOverlay() {
@@ -532,6 +547,14 @@ void ExpandedOverlay::detach(Slot& slot) {
 	Slot& moved = *taken;
 	detached_.push_back(std::move(taken));
 	layOutDetached(moved);
+	// SHOWN LAST, laid out and where it belongs; moved again once mapped, for a window manager that places what it maps.
+	int toX = 0;
+	int toY = 0;
+	const bool placed = window_kind::position(moved.shell->native, &toX, &toY);
+	window_kind::raise(moved.shell->native);
+	if (placed) {
+		window_kind::moveTo(moved.shell->native, toX, toY);
+	}
 	settleFront();
 	setVisible(!slots_.empty());
 	resized();
@@ -1033,6 +1056,9 @@ bool ExpandedOverlay::updateContent() {
 		}
 		// AND THE SIDE ITS CONTROLS SIT ON FOLLOWS THE DESK'S SETTING (backlog OD).
 		if (slot->panel->syncSide()) {
+			told = true;
+		}
+		if (slot->panel->advanceTips()) {
 			told = true;
 		}
 		// A DETACHED WINDOW FOLLOWS THE EDITOR'S SCALE, which moves nothing logical.

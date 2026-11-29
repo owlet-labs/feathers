@@ -24,6 +24,7 @@
 #include "rack/rack_gui.h"
 
 #include "plugin/ui/hosted_window.h"
+#include "plugin/ui/window_kind.h"
 #include "plugin/ui/undo_chord.h"
 #if defined(FEATHERS_GUI_VISAGE)
 #include "plugin/ui/alt_pause.h"
@@ -87,6 +88,7 @@ bool RackGui::create(const char* api, bool isFloating) noexcept {
 	prefs_.load();
 	ui::applyPluginFolders(prefs_);
 	hosting::applyHostingPreference(prefs_.flag(hosting::kHostPluginsKey, hosting::hostingDefault()));
+	ui::window_kind::setSwitch(prefs_.flag(ui::window_kind::kSwitchKey, false));
 	window_.setUiScale(prefs_.number(ui::PluginWindow::kUiScaleKey, 1.0));
 	// THE CHOSEN PRESET ROOT, as Feathers' editor reads and keeps it — see Gui::create.
 	ui::restorePresetRoot(prefs_);
@@ -239,6 +241,7 @@ void RackGui::buildSettings(visage::ApplicationWindow& app) {
 	settings_->onUiScale = [this](double scale) { setUiScale(scale); };
 	settings_->onHostPluginsChanged = [this](bool on) { prefs_.setFlag(hosting::kHostPluginsKey, on); };
 	settings_->onPluginFoldersChanged = [this](const std::vector<std::filesystem::path>& folders) { ui::storePluginFolders(prefs_, folders); };
+	settings_->onNewWindowsChanged = [this](bool on) { prefs_.setFlag(ui::window_kind::kSwitchKey, on); };
 	settings_->onClose = [this] {
 		if (settings_ != nullptr) {
 			settings_->setVisible(false);

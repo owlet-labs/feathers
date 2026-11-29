@@ -27,6 +27,7 @@
 #include "hosting/plugin_directory.h"
 #include "plugin/ui/plugin_offer.h"
 #include "plugin/ui/settings_screen.h"
+#include "plugin/ui/window_kind.h"
 
 #include <filesystem>
 #include <fstream>
@@ -2915,6 +2916,46 @@ TEST_CASE("the settings screen lists the folders a scan looks in - adds and remo
 	feathers::hosting::setHostingEnabled(false);
 	std::error_code ec;
 	fs::remove_all(root, ec);
+}
+
+TEST_CASE("the new plugin windows switch is offered only where there is one and is off until set and tells the editor and the environment overrides it") {
+	namespace kind = ui::window_kind;
+	::unsetenv("FEATHERS_PLUGIN_WINDOW");
+	kind::setSwitchableForTest(false);
+	ui::SettingsScreen screen;
+	screen.setBounds(0, 0, 900, 700);
+	std::vector<bool> told;
+	screen.onNewWindowsChanged = [&](bool on) { told.push_back(on); };
+	screen.showLocations(true);
+	// NO SWITCH HERE: nothing offered, and the kind is on.
+	CHECK(screen.newWindowsSegmentBounds(0).width() == 0.0f);
+	CHECK(kind::switchedOn());
+	kind::setSwitchableForTest(true);
+	const auto click = [&](visage::Bounds b) {
+		REQUIRE(b.width() > 0.0f);
+		visage::MouseEvent e;
+		e.position = { b.x() + b.width() * 0.5f, b.y() + b.height() * 0.5f };
+		screen.mouseDown(e);
+	};
+	CHECK_FALSE(kind::switchedOn());
+	CHECK_FALSE(kind::available()); // so a hosted editor opens in the plain frame and no panel offers to leave
+	// CLEAR OF THE OTHER SWITCH, inside the page.
+	CHECK(screen.newWindowsSegmentBounds(0).x() > screen.hostPluginsSegmentBounds(1).right());
+	CHECK(screen.newWindowsSegmentBounds(1).right() < static_cast<float>(screen.width()));
+	click(screen.newWindowsSegmentBounds(0));
+	CHECK(kind::switchedOn());
+	click(screen.newWindowsSegmentBounds(0)); // already on: no second notice
+	click(screen.newWindowsSegmentBounds(1));
+	CHECK_FALSE(kind::switchedOn());
+	CHECK(told == std::vector<bool> { true, false });
+	::setenv("FEATHERS_PLUGIN_WINDOW", "1", 1);
+	CHECK(kind::switchedOn());
+	kind::setSwitch(true);
+	::setenv("FEATHERS_PLUGIN_WINDOW", "0", 1);
+	CHECK_FALSE(kind::switchedOn());
+	::unsetenv("FEATHERS_PLUGIN_WINDOW");
+	kind::setSwitchableForTest(false);
+	kind::setSwitch(false);
 }
 
 TEST_CASE("the settings screen's Host third-party plugins switch is off by default and turns hosting on and off and tells the editor") {

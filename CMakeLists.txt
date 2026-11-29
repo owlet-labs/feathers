@@ -729,6 +729,7 @@ add_library(feathers-ui STATIC
 	src/plugin/ui/knob_list.cpp
 	src/plugin/ui/hosted_window.cpp
 	src/plugin/ui/window_kind.cpp
+	src/plugin/ui/window_kind_win32.cpp
 	src/plugin/ui/eq_card.cpp
 	src/plugin/ui/eq_controls.cpp
 	src/plugin/ui/eq_expanded.cpp
@@ -837,11 +838,12 @@ target_link_libraries(feathers-ui PRIVATE feathers-event-log)
 # new — the static-link posture, which `runtime-deps` checks. macOS is Objective-C++ under ARC, as
 # visage's own is; Windows is COM from the system DLLs every Windows has.
 if(APPLE)
-	target_sources(feathers-ui PRIVATE src/plugin/ui/file_dialog_mac.mm)
-	set_source_files_properties(src/plugin/ui/file_dialog_mac.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+	target_sources(feathers-ui PRIVATE src/plugin/ui/file_dialog_mac.mm src/plugin/ui/window_kind_cocoa.mm src/plugin/ui/escape_grab_cocoa.mm)
+	set_source_files_properties(src/plugin/ui/file_dialog_mac.mm src/plugin/ui/window_kind_cocoa.mm src/plugin/ui/escape_grab_cocoa.mm
+		PROPERTIES COMPILE_OPTIONS -fobjc-arc)
 	target_link_libraries(feathers-ui PUBLIC "-framework AppKit")
 elseif(WIN32)
-	target_link_libraries(feathers-ui PUBLIC ole32 shell32 uuid)
+	target_link_libraries(feathers-ui PUBLIC ole32 shell32 uuid user32 comctl32) # window_kind_win32: popups of ours, subclassed
 endif()
 target_compile_definitions(feathers-ui PRIVATE FEATHERS_VERSION="${PROJECT_VERSION}")
 # THE EDITOR RECOMPUTES THE CHARACTER, so it carries the same flag the layers under it do — the note

@@ -109,7 +109,7 @@ public:
 			    }
 		    },
 		    [this] {
-			    dragging_ = window_kind::position(native_, &fromX_, &fromY_) && window_kind::pointer(&grabX_, &grabY_);
+			    dragging_ = !window_kind::systemDrag(native_) && window_kind::position(native_, &fromX_, &fromY_) && window_kind::pointer(&grabX_, &grabY_);
 		    },
 		    [this](visage::Point) {
 			    // BY THE POINTER ON THE SCREEN: the window moves under the hand, so its own coordinates move with every step.
@@ -140,7 +140,7 @@ public:
 			return;
 		}
 		window_kind::hide(native_); // not shown until asked
-		content_ = window_kind::makeChild(native_, padPx(), titlePx(), static_cast<int>(width_), static_cast<int>(height_));
+		content_ = window_kind::makeChild(native_, padPx(), titlePx(), contentW(), contentH());
 		layOut();
 	}
 
@@ -164,13 +164,13 @@ public:
 
 	uint64_t contentWindow() const override { return content_; }
 	uint64_t windowId() const override { return native_; }
-	Rect contentRect() const override { return { padPx(), titlePx(), static_cast<int>(width_), static_cast<int>(height_) }; }
+	Rect contentRect() const override { return { padPx(), titlePx(), contentW(), contentH() }; }
 	int margin() const override { return padPx(); }
 	void setContentSize(uint32_t width, uint32_t height) override {
 		width_ = width;
 		height_ = height;
 		window_kind::resize(*shell_->window, fullWidth(), fullHeight());
-		window_kind::placeChild(content_, padPx(), titlePx(), static_cast<int>(width_), static_cast<int>(height_));
+		window_kind::placeChild(content_, padPx(), titlePx(), contentW(), contentH());
 		layOut(); // at once, from the size asked for: the window's own notice of it comes later, or not before the next draw
 	}
 	void setScale(double scale) override {
@@ -235,8 +235,11 @@ public:
 private:
 	[[nodiscard]] int padPx() const { return static_cast<int>(std::lround(ExpandedOverlay::kPanelPad * scale_)); }
 	[[nodiscard]] int titlePx() const { return static_cast<int>(std::lround(ExpandedOverlay::kTitleHeight * scale_)); }
-	[[nodiscard]] int fullWidth() const { return static_cast<int>(width_) + 2 * padPx(); }
-	[[nodiscard]] int fullHeight() const { return static_cast<int>(height_) + titlePx() + padPx(); }
+	/// The plugin's editor in the window's pixels (its own size is in points where the platform speaks them).
+	[[nodiscard]] int contentW() const { return static_cast<int>(std::lround(width_ * window_kind::pixelsPerPluginUnit(scale_))); }
+	[[nodiscard]] int contentH() const { return static_cast<int>(std::lround(height_ * window_kind::pixelsPerPluginUnit(scale_))); }
+	[[nodiscard]] int fullWidth() const { return contentW() + 2 * padPx(); }
+	[[nodiscard]] int fullHeight() const { return contentH() + titlePx() + padPx(); }
 	/// THE HEAD AND THE GLOW OVER THE WHOLE WINDOW, from the size the window is to be: logical units at the editor's scale, set every time (a scale change moves
 	/// nothing logical).
 	void layOut() {

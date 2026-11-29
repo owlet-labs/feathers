@@ -34,6 +34,7 @@
 #include "plugin/ui/theme.h"
 #include "plugin/ui/tooltip.h"
 #include "plugin/ui/window_controls_side.h"
+#include "plugin/ui/window_kind.h"
 
 #include <feathers/credits.h>
 
@@ -62,6 +63,7 @@ constexpr const char* kPlugText = "soundcloud.com/greatowlmusic";
 constexpr float kStripHeight = 18.0f;
 constexpr float kSettingsShare = 0.58f; ///< the settings column's share of the panel's width
 constexpr float kTooltipSegmentWidth = 64.0f;
+constexpr float kNewWindowsOffset = 288.0f; ///< the plugin page's second switch, right of the first
 constexpr float kRepaintSegmentWidth = 92.0f; ///< "EVERY FRAME" needs more than a 64 px segment
 constexpr float kResetWidth = 48.0f;
 constexpr float kSwatch = 12.0f;
@@ -212,6 +214,14 @@ visage::Bounds SettingsScreen::hostPluginsSegmentBounds(int index) const {
 	return { c.x() + kTooltipSegmentWidth * static_cast<float>(index), c.y() + 40.0f + kCaptionHeight, kTooltipSegmentWidth, kRowHeight };
 }
 
+visage::Bounds SettingsScreen::newWindowsSegmentBounds(int index) const {
+	if (!window_kind::switchable()) {
+		return {};
+	}
+	const visage::Bounds host = hostPluginsSegmentBounds(index);
+	return { host.x() + kNewWindowsOffset, host.y(), host.width(), host.height() };
+}
+
 visage::Bounds SettingsScreen::pluginLocationsButtonBounds() const {
 	// IN THE ABOUT COLUMN, under the plug link: one button to the third-party plugin page (the switch, the folders, the blocklist).
 	const visage::Bounds column = aboutColumn();
@@ -303,6 +313,19 @@ void SettingsScreen::mouseDown(const visage::MouseEvent& e) {
 					hosting::switchHosting(on);
 					if (onHostPluginsChanged) {
 						onHostPluginsChanged(on);
+					}
+				}
+				redraw();
+			}
+		}
+		for (int i = 0; i < 2; ++i) {
+			if (newWindowsSegmentBounds(i).contains(p)) {
+				hostChoice = true;
+				const bool on = i == 0;
+				if (on != window_kind::switchedOn()) {
+					window_kind::setSwitch(on);
+					if (onNewWindowsChanged) {
+						onNewWindowsChanged(on);
 					}
 				}
 				redraw();
@@ -924,6 +947,12 @@ void SettingsScreen::drawLocations(visage::Canvas& canvas) {
 			canvas.text(line, font(kKnobLabelSize), visage::Font::kLeft, c.x(), hy, c.width(), 11.0f);
 			hy += 11.0f;
 		}
+	}
+	if (const visage::Bounds on = newWindowsSegmentBounds(0); on.width() > 0.0f) {
+		canvas.setColor(kMuted);
+		drawTracked(canvas, "NEW PLUGIN WINDOWS (EXPERIMENTAL)", caption, kBylineTracking, on.x(), on.y() - kCaptionHeight, kCaptionHeight);
+		const std::array<std::string, 2> choices { "ON", "OFF" };
+		drawSegments(canvas, choices, window_kind::switchedOn() ? 0 : 1, [this](size_t i) { return newWindowsSegmentBounds(static_cast<int>(i)); });
 	}
 	const std::vector<LocationRow> rows = locationRows();
 	const size_t shown = std::min(rows.size(), locationRowCapacity());

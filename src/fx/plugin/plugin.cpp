@@ -1010,8 +1010,8 @@ struct OpsPlugin {
 	/// **WHETHER A VALUE THE PLUGIN PUT OUT IS OURS COMING BACK**: one of the last we sent, within half a percent of the span (a plugin that keeps coarse steps
 	/// answers near what it was given), or the same step. Taken for a hand's it would become the base, and the offset would pile on itself.
 	[[nodiscard]] static bool echoes(const ValueState& v, double seen, const SlotCopy& s) {
-		const double near = s.stepped ? 0.5 : 0.005 * std::abs(s.max - s.min);
-		return std::any_of(v.recent.begin(), v.recent.end(), [&](double sent) { return std::abs(sent - seen) < near; });
+		const double reach = s.stepped ? 0.5 : 0.005 * std::abs(s.max - s.min); // (not "near": a macro on one platform)
+		return std::any_of(v.recent.begin(), v.recent.end(), [&](double sent) { return std::abs(sent - seen) < reach; });
 	}
 
 	/// What the plugin did with a parameter on the value road. False: it is an echo, and nobody else hears of it.

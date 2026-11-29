@@ -19,6 +19,7 @@
 
 #include "plugin/ui/mod_state.h"
 #include "plugin/ui/widget_registry.h"
+#include "plugin/ui/window_kind.h"
 
 #include "plugin/ui/theme.h"
 
@@ -137,6 +138,9 @@ void WindowedExpanded::show(std::unique_ptr<ExpandedView> content) {
 	}
 
 	window_->show(visage::Dimension(wanted.x), visage::Dimension(wanted.y));
+	if (window_->window() != nullptr) {
+		window_kind::keepHostLoop(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(window_->window()->nativeHandle())));
+	}
 
 	// AND ASK IT TO DRAW, WHICH NOTHING ELSE WILL. MEASURED IN A HOST: a popout mapped, froze the
 	// pixels behind it, and never drew its own contents.

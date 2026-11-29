@@ -43,6 +43,7 @@
 #include "plugin/ui/windowed_expanded.h"
 #include "plugin/ui/escape_grab.h"
 #include "plugin/ui/hosted_window.h"
+#include "plugin/ui/window_kind.h"
 #include "plugin/bridge_device_host.h"
 #include "plugin/ui/expanded_views.h"
 #include "rack/chain_expanded.h"
@@ -1706,6 +1707,7 @@ bool Gui::create(const char* api, bool isFloating) noexcept {
 	impl_->prefs.load();
 	ui::applyPluginFolders(impl_->prefs);
 	hosting::applyHostingPreference(impl_->prefs.flag(hosting::kHostPluginsKey, hosting::hostingDefault()));
+	ui::window_kind::setSwitch(impl_->prefs.flag(ui::window_kind::kSwitchKey, false));
 	impl_->window.setUiScale(impl_->prefs.number(PluginWindow::kUiScaleKey, 1.0));
 	// THE PRESET ROOT A PERSON CHOSE, BEFORE ANY BROWSER READS A BANK — and kept from here on, whichever
 	// browser in the process changes it.
@@ -2399,6 +2401,7 @@ bool Gui::create(const char* api, bool isFloating) noexcept {
 	impl_->settings->onClose = [this] { impl_->closeSettings(); };
 	impl_->settings->onHostPluginsChanged = [this](bool on) { impl_->prefs.setFlag(hosting::kHostPluginsKey, on); };
 	impl_->settings->onPluginFoldersChanged = [this](const std::vector<std::filesystem::path>& folders) { ui::storePluginFolders(impl_->prefs, folders); };
+	impl_->settings->onNewWindowsChanged = [this](bool on) { impl_->prefs.setFlag(ui::window_kind::kSwitchKey, on); };
 	app->addChild(impl_->settings.get(), false);
 	impl_->notify = std::move(notify);
 

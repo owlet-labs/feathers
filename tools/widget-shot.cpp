@@ -71,6 +71,7 @@
 #include "plugin/ui/mod_panel.h"
 #include "plugin/ui/route_list.h"
 #include "plugin/ui/chain_column.h"
+#include "plugin/ui/mod_lane_column.h"
 #include "plugin/ui/sklitter_expanded.h"
 #include "plugin/ui/resonate_expanded.h"
 #include "fx/resonate/resonate_lanes.h"
@@ -2839,14 +2840,20 @@ int main(int argc, char** argv) {
 			std::printf("rack:     %zu chain(s), panel minimum %.0f x %.0f\n", rack.chainCount(), panel->minimumSize().x,
 			            panel->minimumSize().y);
 			if (rackArmMacro >= 1 && rackArmMacro <= 8) {
-				visage::MouseEvent press {};
-				press.position = { 1.0f, 1.0f };
-				panel->macroArmForTest(static_cast<size_t>(rackArmMacro - 1)).onMouseDown().callback(press);
+				// A RACK'S MACROS ARE THE LANE'S BOUND MACROS 8 NOW: arm its M output (the lane card's own arrow does the same through the window's arm state).
+				ui::ModLaneColumn* laneColumn = panel->laneColumnForTest();
+				if (laneColumn == nullptr || laneColumn->column() == nullptr || laneColumn->column()->deviceCount() == 0) {
+					std::printf("--rack-arm-macro: the Rack window's lane holds no Macros 8\n");
+				}
+				else {
+					panel->macroModForTest().focus(backplane::Source::output(laneColumn->column()->deviceAt(0), static_cast<size_t>(rackArmMacro - 1)));
+					(void)panel->macroModForTest().arm(true);
+				}
 				(void)panel->updateContent();
 				pump(600);
 				(void)panel->updateContent();
 				pump(600);
-				std::printf("armed:    the Rack window's Macro %d\n", rackArmMacro);
+				std::printf("armed:    the Rack window's Macros 8 output M%d\n", rackArmMacro);
 			}
 		}
 	}

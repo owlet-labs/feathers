@@ -124,6 +124,8 @@ private:
 
 	/// THE HEAD'S ENABLE SQUARE is the device's enable (a bypass), through the shared head like every card's.
 	device::Modulatable* enableModulatable() override;
+	/// THE HEAD'S "..." MARK, which every card paints for itself over the shared frame.
+	void drawHeadExtras(visage::Canvas& canvas) override;
 	/// THE SHARED EXPAND MARK IS THIS DEVICE'S "OPEN THE EDITOR": offered when the plugin has an editor.
 	bool expandIsOwn() const override { return true; }
 	bool ownExpandAvailable() const override { return editor_.available; }

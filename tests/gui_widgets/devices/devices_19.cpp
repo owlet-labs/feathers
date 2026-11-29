@@ -43,6 +43,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <new>
@@ -639,6 +640,7 @@ TEST_CASE("the plugin window's head toggles the device and opens its menu and cl
 	if (std::getenv("DISPLAY") == nullptr) {
 		return;
 	}
+	ui::ModState mod; // declared first: the rig's card watches it, so it must outlive the rig
 	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
 	if (!r) {
 		return;
@@ -650,7 +652,6 @@ TEST_CASE("the plugin window's head toggles the device and opens its menu and cl
 		++menus;
 		CHECK(origin.source != nullptr);
 	};
-	ui::ModState mod;
 	card->setModulation(&mod, nullptr);
 	const feathers::hosting::PluginFrame* frame = openedFrame(r);
 	ui::ExpandedPanel* panel = ui::pluginWindowFacts(frame).panel;
@@ -694,6 +695,82 @@ TEST_CASE("the plugin window's head toggles the device and opens its menu and cl
 	pl::kAudioOps.service(storage);
 	CHECK_FALSE(pl::editorInfo(storage).open);
 	ui::releaseRetiredPluginWindows();
+}
+
+TEST_CASE("the Plugin card paints its menu mark in both flows clear of the other head marks") {
+	for (const bool horizontal : { false, true }) {
+		CAPTURE(horizontal);
+		PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
+		if (!r) {
+			return;
+		}
+		// THE CARD ALONE, DRAWN, with a menu bound and without: what differs inside the mark's rectangle is the mark.
+		std::array<std::vector<uint8_t>, 2> drawn;
+		visage::Bounds mark;
+		for (const bool bound : { false, true }) {
+			struct Ground final : visage::Frame {
+				void draw(visage::Canvas& canvas) override {
+					canvas.setColor(ui::kSurface);
+					canvas.fill(0.0f, 0.0f, static_cast<float>(width()), static_cast<float>(height()));
+				}
+			} ground;
+			ui::WidgetRegistry registry;
+			ui::PluginCard card(r.d->f.deviceHost, registry, r.d->device);
+			if (horizontal) {
+				card.setLaneAxis(ui::FxCard::LaneAxis::Horizontal);
+			}
+			if (bound) {
+				card.onSlotMenu = [] {};
+			}
+			const float w = ui::kCardUnitWidth;
+			const float h = ui::kCardUnitHeight;
+			ground.addChild(&card);
+			visage::ApplicationEditor editor;
+			editor.setBounds(0.0f, 0.0f, w, h);
+			editor.addChild(&ground);
+			ground.setBounds(0.0f, 0.0f, w, h);
+			card.setBounds(0.0f, 0.0f, w, h);
+			(void)card.updateContent();
+			editor.setWindowless(static_cast<int>(w), static_cast<int>(h));
+			if (!visage::Renderer::instance().supported()) {
+				MESSAGE("SKIP no renderer: " << visage::Renderer::instance().errorMessage());
+				ground.removeChild(&card);
+				editor.removeChild(&ground);
+				return;
+			}
+			editor.redrawAll();
+			editor.drawWindow();
+			editor.drawWindow();
+			if (bound) {
+				mark = card.slotMenuBounds();
+				REQUIRE(mark.width() > 0.0f);
+				REQUIRE(mark.height() > 0.0f);
+				// INSIDE THE HEAD (the top strip, or the spine at the left), and clear of the switch and the open mark.
+				CHECK((horizontal ? mark.right() <= 24.0f : mark.bottom() <= 24.0f));
+				const auto apart = [&](visage::Bounds o) {
+					return o.width() <= 0.0f || o.right() <= mark.x() || mark.right() <= o.x() || o.bottom() <= mark.y() || mark.bottom() <= o.y();
+				};
+				REQUIRE(card.inUseForTest() != nullptr);
+				CHECK(apart(card.headChipBounds()));
+				CHECK(apart(card.expandBounds()));
+				CHECK(apart(card.enableBounds()));
+			}
+			const visage::Screenshot& shot = editor.takeScreenshot();
+			REQUIRE(shot.width() == static_cast<int>(w));
+			std::vector<uint8_t>& out = drawn[bound ? 1 : 0];
+			out.assign(shot.data(), shot.data() + static_cast<size_t>(shot.width()) * static_cast<size_t>(shot.height()) * 4);
+			ground.removeChild(&card);
+			editor.removeChild(&ground);
+		}
+		int painted = 0;
+		for (int y = static_cast<int>(mark.y()); y < static_cast<int>(mark.bottom()); ++y) {
+			for (int x = static_cast<int>(mark.x()); x < static_cast<int>(mark.right()); ++x) {
+				const size_t at = (static_cast<size_t>(y) * static_cast<size_t>(ui::kCardUnitWidth) + static_cast<size_t>(x)) * 4;
+				painted += std::memcmp(drawn[0].data() + at, drawn[1].data() + at, 3) != 0 ? 1 : 0;
+			}
+		}
+		CHECK(painted >= 9); // three dots
+	}
 }
 
 // A PICTURE OF THE CARD, when FEATHERS_PLUGIN_SHOT_DIR names a directory: over a plugin of many parameters, in a vertical lane and a horizontal one, with a parameter

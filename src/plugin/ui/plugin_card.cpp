@@ -379,6 +379,8 @@ visage::Bounds PluginCard::headChipBounds() const {
 	return { ref.x() - 6.0f - kChipWidth, (kCardHeadHeight - kChipHeight) * 0.5f, kChipWidth, kChipHeight };
 }
 
+void PluginCard::drawHeadExtras(visage::Canvas& canvas) { drawSlotMenu(canvas, kMuted); }
+
 device::Modulatable* PluginCard::enableModulatable() {
 	if (enable_ == nullptr) {
 		enable_ = std::make_unique<DeviceControl>(host_, device_, pl::kDescriptor, pl::kEnableControl, mod_, history_);

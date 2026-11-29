@@ -189,13 +189,14 @@ const probe::Extension& probeOf(void* storage) {
 	return *ext;
 }
 
-/// THE CARD IN A LANE THAT RUNS DOWN, restated: a head of 24 and 4, the pinned row, 12 under it, up to five rows 6 apart (or the one line saying nothing is in
-/// use), 6 under them, and the outputs' strip.
+/// THE CARD IN A LANE THAT RUNS DOWN, restated: a head of 24 and 4, a line of status where there is one (14 and 6; a notice's room is the caller's to add),
+/// the pinned row, 12 under it, up to five rows 6 apart (or the one line saying nothing is in use), 6 under them, and the outputs' strip.
 float fittedCard(const ui::PluginCard& card, size_t rows, bool emptyLine) {
 	constexpr float kRow = ui::KnobList::kRowHeight;
 	const auto shown = static_cast<float>(std::min<size_t>(rows, 5));
 	const float list = rows > 0 ? shown * kRow + (shown - 1.0f) * 6.0f : emptyLine ? kRow : 0.0f;
-	return 28.0f + kRow + 12.0f + list + 6.0f + card.outputStripHeightAt(static_cast<float>(card.width()));
+	const float status = card.noticeShown().empty() && !card.statusShown().empty() ? 14.0f + 6.0f : 0.0f;
+	return 28.0f + status + kRow + 12.0f + list + 6.0f + card.outputStripHeightAt(static_cast<float>(card.width()));
 }
 
 } // namespace

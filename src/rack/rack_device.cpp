@@ -363,6 +363,10 @@ const float* laneRun(const void* host, backplane::Source src) {
 	}
 	return s.outer.perVoice != nullptr ? s.outer.perVoice(s.outer.host, src) : nullptr;
 }
+bool laneHoldersEnabled(const void* host, DeviceInstanceId self) {
+	const State& s = *static_cast<const State*>(host);
+	return s.outerGate.holdersEnabled == nullptr || s.outerGate.holdersEnabled(s.outerGate.host, self);
+}
 bool laneGateUpstream(const void* host, DeviceInstanceId self, backplane::Source src) {
 	const State& s = *static_cast<const State*>(host);
 	if (src.isLane() && !src.isOuter()) {
@@ -377,11 +381,9 @@ device::OuterGate chainGateOf(const State& s) {
 	if (s.lane != nullptr) {
 		gate.host = &s;
 		gate.upstream = &laneGateUpstream;
-		// `host` IS THIS DEVICE NOW, so every question that reads it is answered here: this one by the gate outside, with its own host.
-		gate.holdersEnabled = [](const void* host, DeviceInstanceId) {
-			const device::OuterGate& g = static_cast<const State*>(host)->outerGate;
-			return g.holdersEnabled == nullptr || g.host == nullptr || g.holdersEnabled(g.host, g.self);
-		};
+		if (s.outerGate.holdersEnabled != nullptr) {
+			gate.holdersEnabled = &laneHoldersEnabled; // the host changed, so the question that reads it is passed on with the host it was made for
+		}
 	}
 	return gate;
 }

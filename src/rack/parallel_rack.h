@@ -1315,6 +1315,7 @@ private:
 	static uint32_t laneArrival(const void* host, DeviceInstanceId self);
 	static const float* laneRun(const void* host, backplane::Source s);
 	static const float* laneWindow(const void* host, backplane::Source s);
+	static bool laneHoldersEnabled(const void* host, DeviceInstanceId self);
 	static bool laneGateUpstream(const void* host, DeviceInstanceId self, backplane::Source s);
 	const float* sideL_ = nullptr;
 	const float* sideR_ = nullptr;

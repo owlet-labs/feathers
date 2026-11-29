@@ -25,6 +25,18 @@
 #include <X11/keysym.h>
 
 #include <algorithm>
+#elif defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include "plugin/ui/window_kind.h"
+
+#include <algorithm>
 #endif
 
 namespace feathers::ui {
@@ -197,7 +209,93 @@ void EscapeGrab::editorShown(bool shown) {
 
 bool EscapeGrab::held() const noexcept { return impl_->display != nullptr; }
 
-#else
+#elif defined(_WIN32)
+
+// ESCAPE ON WINDOWS: a keyboard hook on the editor's own thread alone, for the life of a mode, which takes an Escape that closes the mode and passes every
+// other key on. NEVER RUN (no Windows here).
+
+struct EscapeGrab::Impl {
+	HHOOK hook = nullptr;
+	HWND editor = nullptr;
+	bool mode = false;
+	bool hidden = false;
+	/// An Escape we took is still down: its release is ours too.
+	bool took = false;
+	std::function<bool()> cancel;
+
+	/// Every grab listening, so that the hook can find them. MESSAGE THREAD.
+	static std::vector<Impl*>& listening() {
+		static std::vector<Impl*> all;
+		return all;
+	}
+
+	static LRESULT CALLBACK heard(int code, WPARAM key, LPARAM info) {
+		if (code == HC_ACTION && key == VK_ESCAPE) {
+			const bool up = (static_cast<uint32_t>(info) & 0x80000000u) != 0u;
+			const bool plain = GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_MENU) >= 0;
+			const std::vector<Impl*> all = listening(); // a close may take one off the list
+			for (Impl* grab : all) {
+				if (std::find(listening().begin(), listening().end(), grab) == listening().end()) {
+					continue;
+				}
+				if (up && grab->took) {
+					grab->took = false;
+					return 1;
+				}
+				const HWND focus = GetFocus();
+				// THE EDITOR'S OWN WINDOW ANSWERS ITS OWN KEYS.
+				const bool editors = focus != nullptr && (focus == grab->editor || IsChild(grab->editor, focus));
+				if (!up && plain && !editors && grab->mode && grab->cancel && grab->cancel()) {
+					grab->took = true;
+					return 1;
+				}
+			}
+		}
+		return CallNextHookEx(nullptr, code, key, info);
+	}
+
+	void engage() {
+		hook = SetWindowsHookExW(WH_KEYBOARD, &Impl::heard, nullptr, GetCurrentThreadId());
+		if (hook != nullptr) {
+			listening().push_back(this);
+		}
+	}
+
+	void release() {
+		if (hook != nullptr) {
+			UnhookWindowsHookEx(hook);
+			hook = nullptr;
+		}
+		std::erase(listening(), this);
+		took = false;
+	}
+};
+
+EscapeGrab::EscapeGrab() : impl_(std::make_unique<Impl>()) {}
+
+EscapeGrab::~EscapeGrab() { impl_->release(); }
+
+void EscapeGrab::sync(bool mode, const visage::ApplicationWindow* editor, const std::vector<uint64_t>&, const std::function<bool()>& cancel) {
+	impl_->editor = editor != nullptr && editor->window() != nullptr ? static_cast<HWND>(editor->window()->nativeHandle()) : nullptr;
+	impl_->mode = mode;
+	impl_->cancel = cancel;
+	const bool wanted = window_kind::switchedOn() && mode && !impl_->hidden && impl_->editor != nullptr && IsWindowVisible(impl_->editor);
+	if (wanted && impl_->hook == nullptr) {
+		impl_->engage();
+	}
+	else if (!wanted && !impl_->took) {
+		impl_->release();
+	}
+}
+
+void EscapeGrab::editorShown(bool shown) {
+	impl_->hidden = !shown;
+	impl_->release();
+}
+
+bool EscapeGrab::held() const noexcept { return impl_->hook != nullptr; }
+
+#elif !defined(__APPLE__)
 
 struct EscapeGrab::Impl {};
 

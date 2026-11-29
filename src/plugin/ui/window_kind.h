@@ -30,6 +30,25 @@ namespace feathers::ui::window_kind {
 
 [[nodiscard]] bool available() noexcept;
 
+/// **THE SWITCH, where the kind is not yet the default** (Windows and macOS, where nobody has run it): the preference `newPluginWindows`, off until set, with
+/// `FEATHERS_PLUGIN_WINDOW=1` or `=0` over it. Asked when a window is about to be made, so it holds for the next one opened. Elsewhere there is no switch and
+/// the kind is on. It goes when the kind becomes the default there.
+inline constexpr const char* kSwitchKey = "newPluginWindows";
+[[nodiscard]] bool switchable() noexcept;
+void setSwitch(bool on) noexcept;
+[[nodiscard]] bool switchedOn() noexcept;
+/// TEST ONLY — behave as a platform with the switch does.
+void setSwitchableForTest(bool on) noexcept;
+
+/// Hand a drag of the window, just begun by a press, to the window system where it drags better than we do (macOS). True when it took it.
+[[nodiscard]] bool systemDrag(uint64_t window);
+/// How many of the window's native pixels one unit of a plugin editor's size is, at the editor's scale: 1 where a plugin speaks pixels, the scale where it
+/// speaks points (macOS).
+[[nodiscard]] double pixelsPerPluginUnit(double scale) noexcept;
+/// **A WINDOW OF visage's OWN, DESTROYED BY THE SYSTEM** (an owner window going takes it along), must not end the host's message loop: Windows only, and a
+/// no-op elsewhere. Called on every top-level window of ours as it is made, whatever the switch says later.
+void keepHostLoop(uint64_t window);
+
 /// Make `window` (not yet shown) one of the kind, `width` x `height` native pixels, above the top-level window that holds `transientFor` (0: none).
 /// Returns the native window, 0 when it could not be made. IT IS LEFT OUT OF SIGHT: placed and laid out first, then shown by `raise`, so that it never
 /// appears at a place or a size it is about to leave.

@@ -1374,7 +1374,8 @@ void ExpandedOverlay::resizePanelBy(visage::Point delta) {
 void ExpandedOverlay::beginPanelDrag(Slot& slot) {
 	if (DetachedShell* shell = slot.shell.get(); shell != nullptr) {
 		// BY THE POINTER ON THE SCREEN: the window moves under the hand, so its own coordinates move with every step.
-		shell->dragging = window_kind::position(shell->native, &shell->fromX, &shell->fromY) && window_kind::pointer(&shell->grabX, &shell->grabY);
+		shell->dragging = !window_kind::systemDrag(shell->native) && window_kind::position(shell->native, &shell->fromX, &shell->fromY)
+		                  && window_kind::pointer(&shell->grabX, &shell->grabY);
 		return;
 	}
 	if (slot.maximized) {

@@ -19,6 +19,9 @@
 #include <visage_app/application_window.h>
 #include <visage_windowing/windowing.h>
 
+#include <atomic>
+#include <cstdlib>
+
 #if defined(__linux__)
 // (after visage: Xlib's macros collide with its names)
 #include <X11/Xatom.h>
@@ -46,6 +49,33 @@ void applyScale(visage::ApplicationWindow& window, float scale, int width, int h
 
 float scaleOf(const visage::ApplicationWindow& window) {
 	return window.window() != nullptr ? window.window()->drawScale() : 0.0f;
+}
+
+namespace {
+std::atomic<bool> gSwitch { false };
+std::atomic<bool> gSwitchableForTest { false };
+} // namespace
+
+bool switchable() noexcept {
+#if defined(_WIN32) || defined(__APPLE__)
+	return true;
+#else
+	return gSwitchableForTest.load(std::memory_order_relaxed);
+#endif
+}
+
+void setSwitch(bool on) noexcept { gSwitch.store(on, std::memory_order_relaxed); }
+
+void setSwitchableForTest(bool on) noexcept { gSwitchableForTest.store(on, std::memory_order_relaxed); }
+
+bool switchedOn() noexcept {
+	if (!switchable()) {
+		return true;
+	}
+	if (const char* e = std::getenv("FEATHERS_PLUGIN_WINDOW"); e != nullptr && (e[0] == '0' || e[0] == '1') && e[1] == '\0') {
+		return e[0] == '1';
+	}
+	return gSwitch.load(std::memory_order_relaxed);
 }
 
 #if defined(__linux__)
@@ -104,7 +134,11 @@ bool isShown(::Window w) {
 
 } // namespace
 
-bool available() noexcept { return display() != nullptr; }
+bool available() noexcept { return switchedOn() && display() != nullptr; }
+
+bool systemDrag(uint64_t) { return false; }
+double pixelsPerPluginUnit(double) noexcept { return 1.0; }
+void keepHostLoop(uint64_t) {}
 
 uint64_t topLevel(uint64_t window) { return display() != nullptr && window != 0 ? static_cast<uint64_t>(topLevelOf(static_cast<::Window>(window))) : 0; }
 
@@ -367,9 +401,12 @@ bool facts(uint64_t window, Facts* out) {
 	return true;
 }
 
-#else
+#elif !defined(_WIN32) && !defined(__APPLE__)
 
 bool available() noexcept { return false; }
+bool systemDrag(uint64_t) { return false; }
+double pixelsPerPluginUnit(double) noexcept { return 1.0; }
+void keepHostLoop(uint64_t) {}
 uint64_t show(visage::ApplicationWindow&, int, int, uint64_t) { return 0; }
 void resize(visage::ApplicationWindow&, int, int) {}
 bool position(uint64_t, int*, int*) { return false; }

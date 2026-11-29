@@ -24,6 +24,8 @@
 
 #if defined(__linux__)
 
+#include "x_turn.h"
+
 #include <cstdlib>
 
 #include <X11/Xlib.h>
@@ -33,6 +35,7 @@ namespace {
 
 /// A HOST'S WINDOW AND A PLUGIN'S, over our window kind: connections of their own, as separate clients have.
 struct KeyboardVenue {
+	const feathers::test::XTurn turn; // first in, last out: every case here moves the focus or the pointer
 	Display* host = XOpenDisplay(nullptr);
 	Display* plugin = XOpenDisplay(nullptr);
 	visage::ApplicationWindow shell;
@@ -142,6 +145,7 @@ TEST_CASE("a text field in a window of our kind takes the keyboard while it type
 	if (std::getenv("DISPLAY") == nullptr) {
 		return;
 	}
+	const feathers::test::XTurn turn;
 	Display* host = XOpenDisplay(nullptr);
 	REQUIRE(host != nullptr);
 	const Window hostWindow = XCreateSimpleWindow(host, DefaultRootWindow(host), 600, 400, 100, 100, 0, 0, 0);

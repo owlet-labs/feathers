@@ -7222,6 +7222,8 @@ TEST_CASE("alt pause: in the Rack plugin's window (no chain editor) a held Alt p
 
 #if defined(__linux__) && defined(FEATHERS_HAVE_XTEST)
 
+#include "x_turn.h"
+
 #include <X11/extensions/XTest.h>
 #include <X11/keysym.h>
 
@@ -7232,6 +7234,7 @@ bool gKeyRefused = false;
 /// THE HOST'S SIDE: a window with the keyboard that embeds the rack's editor and hears keys, and a hosted window of ours above the editor, with the pointer
 /// on it. Keys are pressed at the server (XTest), so grabs answer them as they answer a hand's.
 struct EscapeVenue {
+	const feathers::test::XTurn turn; // first in, last out: these cases move the focus and the pointer and press keys at the server
 	Display* host = XOpenDisplay(nullptr);
 	rack::RackEngine engine { rack::kRackAxes, hostCatalogue() };
 	rack::RackBridge bridge { engine };

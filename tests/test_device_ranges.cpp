@@ -185,6 +185,7 @@ const Exemption kExemptions[] = {
 	{ "Macros :: Enabled", "the device does not read it; the host switches a modulator itself" },
 	{ "Macro 1 :: Type 1", "the device does not read it; the card's control drives the value by it" },
 	{ "Macro 1 :: Enabled", "the device does not read it; the host switches a modulator itself" },
+	{ "Macros 8 :: Bound", "the device does not read it; the engine reads it from the row (`RackEngine::bindHostMacros`) to make the knobs the container's own Macro 1-8, and the row, the patch and the body keep it" },
 	{ "Macros 8 :: Type 1", "the device does not read it; the card's control drives the value by it" },
 	{ "Macros 8 :: Type 2", "the device does not read it; the card's control drives the value by it" },
 	{ "Macros 8 :: Type 3", "the device does not read it; the card's control drives the value by it" },

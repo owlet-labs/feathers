@@ -810,6 +810,11 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 				e.reached.insert(static_cast<size_t>(p));
 			}
 			e.reached.insert(static_cast<size_t>(variant->traits.enableControl));
+			if (variant == &feathers::mod::macros8::kDescriptor) {
+				// THE BOUND SWITCH IS NOT A CONTROL ANY SURFACE OFFERS: a container sets it on the one Macros 8 it preloads (it makes the knobs the container's own
+				// Macro 1-8 parameters), and a hand rebinding a lane's Macros 8 is not a feature. Hidden by design, and pinned both ways by the loop below.
+				e.knownGaps[feathers::mod::macros8::kBoundField] = "set by the container that preloads the device; not a user control";
+			}
 			table.push_back(std::move(e));
 			// THE STRIP HAS ONLY SO MANY SEATS: free this one for the next.
 			REQUIRE(f.bridge.removeRackDevice(variantSlot));

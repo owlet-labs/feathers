@@ -20,6 +20,9 @@
  */
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "mod/macros8/macros8_types.h"
+#include "rack/parallel_rack.h"
+#include "rack/rack_device.h"
 #include "test_heap.h"
 #include "doctest.h"
 #include "portable_aligned_alloc.h"
@@ -471,7 +474,11 @@ TEST_CASE("a lane costs the devices it holds — and a per-voice device one inst
 		const int poly = desc->traits.perVoiceControl;
 		const bool on = poly >= 0 && desc->params[static_cast<size_t>(poly)].def >= 0.5;
 		const size_t instances = 1 + (on ? kVoices : 0);
-		CHECK(asked == desc->audio->stateBytes * instances);
+		// A CONTAINER (the Rack, the Chain) PRELOADS ITS LANE WITH ONE MACROS 8, built when the container is: that device's own state is part of what it costs
+		// (the lane's Macros 8 is a modulator, one instance, no voices).
+		const bool preloadsLane = std::string(desc->traits.tag) == feathers::rack::parallel::kTraits.tag || std::string(desc->traits.tag) == feathers::rack::kDeviceDescriptor.traits.tag;
+		const size_t preloaded = preloadsLane ? feathers::mod::macros8::kModOps.stateBytes : 0;
+		CHECK(asked == desc->audio->stateBytes * instances + preloaded);
 		syncGuarded(lane, chain);
 		lane.finish();
 	}

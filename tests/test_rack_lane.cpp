@@ -2074,6 +2074,43 @@ TEST_CASE("lane prime: a fresh hosted rack's FIRST block already reads the lane'
 	CHECK(l[0] == doctest::Approx(want).epsilon(1e-3)); // and the first sample is the modulated gain, not the base 1
 }
 
+TEST_CASE("macros in the lane: the bound flag rides the ROW road too — a lifted copy of the bound Macros 8 (copy, paste, duplicate, group) and its clip text read back bound, and the saved row keeps host id n driving knob n") {
+	Rig rig(false, true);
+	const DeviceInstanceId macros = firstLaneDevice(rig.lane());
+	REQUIRE(isBoundMacros8(rig.lane(), macros));
+	const std::array<DeviceInstanceId, 1> ids { macros };
+	rack::Fragment lifted = rack::liftFragment(rig.lane(), ids);
+	REQUIRE(lifted.size() == 1);
+	const auto boundOf = [](const rack::Fragment& f) {
+		for (const rack::RackPatch::Value& v : f.patch.device[0].values) {
+			if (v.key == "bound") {
+				return v.kind == rack::RackPatch::Value::Kind::Number ? v.number : (v.text == "On" ? 1.0f : 0.0f);
+			}
+		}
+		return -1.0f;
+	};
+	CHECK(boundOf(lifted) == 1.0f);
+	// THE CLIP TEXT (what Ctrl+C puts on the clipboard) reads back as the same row, bound still on.
+	const std::optional<rack::Fragment> back = rack::fragmentOfClipText(rack::clipText(lifted));
+	REQUIRE(back.has_value());
+	REQUIRE(back->size() == 1);
+	CHECK(boundOf(*back) == 1.0f);
+	// AND THE HOST'S ID n STILL DRIVES KNOB n AFTER A SAVE AND A LOAD INTO A FRESH RACK (the body road, restated here beside the row road).
+	rig.set(static_cast<pr::Param>(static_cast<size_t>(pr::Param::Macro1) + 4), 0.6f);
+	rig.settle(8);
+	const std::vector<uint8_t> saved = rig.save();
+	REQUIRE_FALSE(saved.empty());
+	Rig fresh(false, true);
+	REQUIRE(fresh.load(saved));
+	const DeviceInstanceId again = firstLaneDevice(fresh.lane());
+	CHECK(isBoundMacros8(fresh.lane(), again));
+	fresh.set(static_cast<pr::Param>(static_cast<size_t>(pr::Param::Macro1) + 4), 0.9f);
+	fresh.settle(8);
+	const float* cell = fresh.rack().lane()->engine().sourceCell(backplane::Source::output(again, 4));
+	REQUIRE(cell != nullptr);
+	CHECK(*cell == doctest::Approx(0.9f).epsilon(1e-6));
+}
+
 TEST_CASE("macros in the lane, Rack: a deleted Macros 8 stays deleted through save and load, the parameters keep their values and move nothing, and a re-added one is not bound") {
 	Rig rig(false, true);
 	const DeviceInstanceId gain = rig.seatChain(kGain, 1.0f);

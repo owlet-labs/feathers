@@ -68,7 +68,9 @@ struct Variant {
 TEST_CASE("the variants declare the four-macro device's conventions at their own count") {
 	for (const Variant& v : variants()) {
 		CAPTURE(v.n);
-		REQUIRE(v.d->params.size() == 3 * v.n + 1);
+		// THREE CONTROLS PER MACRO AND THE ENABLE, plus the hidden `bound` switch on the one variant a container preloads (the eight): declared extras, not a drift.
+		const size_t extras = std::string(v.d->traits.tag) == "MACROS8" ? 1 : 0;
+		REQUIRE(v.d->params.size() == 3 * v.n + 1 + extras);
 		REQUIRE(v.d->outputCount() == v.n);
 		CHECK(v.d->category == device::Category::Modulators);
 		for (size_t i = 0; i < v.n; ++i) {

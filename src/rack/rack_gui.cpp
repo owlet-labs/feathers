@@ -423,11 +423,17 @@ bool RackGui::setParent(const clap_window* window) noexcept {
 
 void RackGui::hideHostedWindows() noexcept {
 	escapeGrab_.editorShown(false);
+	if (editor_ != nullptr) {
+		editor_->overlay().putAwayDetached();
+	}
 	ui::hidePluginWindows(window_.app());
 }
 
 void RackGui::showHostedWindows() noexcept {
 	escapeGrab_.editorShown(true); // it may sit in another host window now: the next beat takes the key there
+	if (editor_ != nullptr) {
+		editor_->overlay().bringBackDetached();
+	}
 	ui::showPluginWindows(window_.app());
 }
 
@@ -566,7 +572,10 @@ void RackGui::tick() {
 		(void)editor_->tickDrag();
 		(void)editor_->tickTooltips();
 		// ESCAPE FROM OUTSIDE THE EDITOR'S WINDOW, while a mode is open (a hosted plugin's window takes no keyboard).
-		escapeGrab_.sync(editor_->escapeStack().holdsMode(), window_.app(), ui::pluginWindowIds(window_.app()),
+		std::vector<uint64_t> own = ui::pluginWindowIds(window_.app());
+		const std::vector<uint64_t> panels = editor_->overlay().detachedWindowIds();
+		own.insert(own.end(), panels.begin(), panels.end());
+		escapeGrab_.sync(editor_->escapeStack().holdsMode(), window_.app(), own,
 		                 [this] { return editor_ != nullptr && editor_->escapeStack().closeTop(); });
 	}
 }

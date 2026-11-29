@@ -552,6 +552,8 @@ public:
 	ui::NotifyTray& notifyTrayForTest() noexcept { return *notify_; }
 	ui::TakeoverStack& takeoverForTest() noexcept { return surfaces_->takeover(); }
 	ui::ExpandedOverlay& overlayForTest() noexcept { return surfaces_->overlay(); }
+	/// The layer this editor's panels stand in, for its window to put the detached ones away with it.
+	ui::ExpandedOverlay& overlay() noexcept { return surfaces_->overlay(); }
 
 	/// **THE SETTINGS SCREEN'S DOOR** (backlog LG): the Libra mark at the head of the macro column (backlog OC), which the
 	/// macros stand under. Feathers' door is its header's mark; the rack has no header, so the mark sits at

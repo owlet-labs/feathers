@@ -7419,4 +7419,210 @@ TEST_CASE("Escape is let go the moment the editor is hidden or destroyed in a mo
 	CHECK_FALSE(v.taken(v.top));
 }
 
+
+namespace {
+
+/// A filter in the rack, its panel opened from its card.
+struct PanelVenue : EscapeVenue {
+	DeviceInstanceId device = kNoInstance;
+	ui::ExpandedOverlay::PanelId id = 0;
+	PanelVenue() {
+		device = bridge.addDevice(fx::filter::kTraits.tag);
+		REQUIRE(device != kNoInstance);
+		bridge.drain();
+		gui.tick();
+		open();
+	}
+	ui::ExpandedOverlay& overlay() { return gui.editorForTest()->overlayForTest(); }
+	void open() {
+		ui::FxCard* card = gui.editorForTest()->cardOfDeviceForTest(device);
+		REQUIRE(card != nullptr);
+		REQUIRE(card->onExpand);
+		card->onExpand();
+		REQUIRE(overlay().panelCount() == 1);
+		id = overlay().panelIdsForTest().front();
+	}
+	ui::ExpandedPanel& panel() { return *overlay().panelForTest(id); }
+	void press(const visage::Bounds& at) {
+		REQUIRE(at.width() > 0.0f);
+		visage::MouseEvent e {};
+		e.event_frame = &panel();
+		e.position = { at.x() + at.width() * 0.5f, at.y() + at.height() * 0.5f };
+		panel().processMouseDown(e);
+	}
+	/// The panel's own window, gone out on a beat.
+	::Window leave() {
+		press(panel().detachBounds());
+		CHECK_FALSE(overlay().detached(id)); // never inside the press
+		gui.tick();
+		REQUIRE(overlay().detached(id));
+		REQUIRE(overlay().detachedWindowIds().size() == 1);
+		return static_cast<::Window>(overlay().detachedWindowIds().front());
+	}
+	ui::window_kind::Facts facts(::Window w) {
+		ui::window_kind::Facts f;
+		REQUIRE(ui::window_kind::facts(w, &f));
+		return f;
+	}
+	std::pair<int, int> at(::Window w) {
+		int x = 0;
+		int y = 0;
+		REQUIRE(ui::window_kind::position(w, &x, &y));
+		return { x, y };
+	}
+};
+
+} // namespace
+
+TEST_CASE("a device's panel leaves for a window of its own on a beat and comes back with the same content at native widths") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	PanelVenue v;
+	const visage::Frame* content = v.overlay().contentForTest(v.id);
+	const visage::Bounds before = v.overlay().panelBounds(v.id);
+	CHECK(v.panel().foldBounds().width() > 0.0f);
+	const ::Window w = v.leave();
+	CHECK(v.overlay().contentForTest(v.id) == content);
+	CHECK(v.panel().parent() != &v.overlay());
+	CHECK(v.panel().detached());
+	CHECK(v.panel().foldBounds().width() == 0.0f);
+	CHECK(v.panel().maximizeBounds().width() == 0.0f);
+	const float scale = v.overlay().dpiScale();
+	CHECK(v.facts(w).mapped);
+	CHECK_FALSE(v.facts(w).takesInput);
+	CHECK(v.facts(w).transientFor == v.top);
+	CHECK(v.facts(w).width == static_cast<int>(std::lround(before.width() * scale)));
+	// ITS WHOLE HEIGHT: no layer clips it there, as the editor's 500 rows clipped it here.
+	const auto minimum = [&] { return static_cast<const ui::ExpandedView*>(content)->minimumSize(); };
+	const float chrome = ui::ExpandedOverlay::kTitleHeight + 2.0f * ui::ExpandedOverlay::kPanelPad;
+	REQUIRE(minimum().y + chrome > before.height());
+	CHECK(v.facts(w).height == static_cast<int>(std::lround((minimum().y + chrome) * scale)));
+	CHECK(content->width() == doctest::Approx(before.width() - 2.0f * ui::ExpandedOverlay::kPanelPad));
+	// DRAWN THERE: the head's own ground, in the window's pad.
+	uint32_t shown = 0;
+	for (int beat = 0; beat < 100 && shown != (ui::kSurfaceRaised & 0xFFFFFFu); ++beat) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		v.gui.tick();
+		REQUIRE(ui::window_kind::pixelAt(w, static_cast<int>(3 * scale), static_cast<int>((ui::ExpandedOverlay::kTitleHeight + 40.0f) * scale), &shown));
+	}
+	CHECK(shown == (ui::kSurfaceRaised & 0xFFFFFFu));
+	// AND BACK, where it stood in the layer.
+	v.press(v.panel().detachBounds());
+	CHECK(v.overlay().detached(v.id));
+	v.gui.tick();
+	CHECK_FALSE(v.overlay().detached(v.id));
+	CHECK(v.panel().parent() == &v.overlay());
+	CHECK(v.overlay().contentForTest(v.id) == content);
+	CHECK(v.overlay().panelBounds(v.id).x() == before.x());
+	// (this view's least width follows the height it was last given)
+	CHECK(v.overlay().panelBounds(v.id).width() == minimum().x + 2.0f * ui::ExpandedOverlay::kPanelPad);
+	CHECK(v.overlay().panelBounds(v.id).height() == before.height());
+	CHECK(v.panel().foldBounds().width() > 0.0f);
+	CHECK(v.overlay().detachedWindowIds().empty());
+}
+
+TEST_CASE("a detached panel is dragged by its head and remembered per device and goes with its close mark and with its device") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	PanelVenue v;
+	::Window w = v.leave();
+	const auto from = v.at(w);
+	XWarpPointer(v.host, 0, DefaultRootWindow(v.host), 0, 0, 0, 0, 400, 300);
+	XSync(v.host, False);
+	const visage::Bounds title { 60.0f, 4.0f, 20.0f, 16.0f };
+	v.press(title);
+	XWarpPointer(v.host, 0, DefaultRootWindow(v.host), 0, 0, 0, 0, 437, 281);
+	XSync(v.host, False);
+	visage::MouseEvent drag {};
+	drag.event_frame = &v.panel();
+	v.panel().processMouseDrag(drag);
+	const std::pair<int, int> moved { from.first + 37, from.second - 19 };
+	CHECK(v.at(w) == moved);
+	// THE CLOSE MARK closes it; opened again it stands in the editor, and leaving again it goes where it was left.
+	v.press(v.panel().closeBounds());
+	CHECK(v.overlay().panelCount() == 0);
+	CHECK_FALSE(v.facts(w).mapped);
+	v.gui.tick();
+	v.open();
+	CHECK_FALSE(v.overlay().detached(v.id));
+	w = v.leave();
+	CHECK(v.at(w) == moved);
+	// THE CARD'S EXPAND MARK closes a detached panel as it closes an attached one.
+	ui::FxCard* card = v.gui.editorForTest()->cardOfDeviceForTest(v.device);
+	card->onExpand();
+	CHECK(v.overlay().panelCount() == 0);
+	v.gui.tick();
+	v.open();
+	w = v.leave();
+	// THE SWEEP OVER DEVICES THAT ARE GONE (the synth editor's road after a removal or a patch load) reaches it.
+	CHECK(v.overlay().dismissWhere([](DeviceInstanceId, ui::DeviceNest) { return false; }) == 1);
+	CHECK(v.overlay().panelCount() == 0);
+	v.gui.tick();
+	v.open();
+	w = v.leave();
+	v.bridge.removeDevice(v.device);
+	v.bridge.drain();
+	v.gui.tick();
+	CHECK(v.overlay().panelCount() == 0);
+	ui::window_kind::Facts gone; // out of sight, or already freed
+	CHECK((!ui::window_kind::facts(w, &gone) || !gone.mapped));
+	v.gui.tick();
+}
+
+TEST_CASE("detached panels are put away with the editor on hide and destroy and come back where they stood on show or the next parent") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	PanelVenue v;
+	const ::Window w = v.leave();
+	const auto stood = v.at(w);
+	v.gui.hideHostedWindows();
+	CHECK_FALSE(v.facts(w).mapped);
+	v.gui.tick();
+	CHECK_FALSE(v.facts(w).mapped);
+	v.gui.showHostedWindows();
+	CHECK(v.facts(w).mapped);
+	CHECK(v.at(w) == stood);
+	v.gui.destroy();
+	CHECK_FALSE(v.facts(w).mapped);
+	const ::Window second = XCreateSimpleWindow(v.host, DefaultRootWindow(v.host), 0, 0, 900, 600, 0, 0, 0);
+	XMapWindow(v.host, second);
+	XSync(v.host, False);
+	REQUIRE(v.gui.create(CLAP_WINDOW_API_X11, false));
+	clap_window window {};
+	window.api = CLAP_WINDOW_API_X11;
+	window.x11 = second;
+	REQUIRE(v.gui.setParent(&window));
+	CHECK(v.facts(w).mapped);
+	CHECK(v.facts(w).transientFor == second);
+	CHECK(v.at(w) == stood);
+	v.gui.tick();
+	CHECK(v.overlay().detached(v.id));
+	// AND THE EDITOR GOES WITH ONE STILL OUT (the venue's end).
+	v.gui.destroy();
+	XDestroyWindow(v.host, second);
+}
+
+TEST_CASE("Escape over a detached panel cancels an armed assign and a menu opened inside it is on the editor's own stack") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	PanelVenue v;
+	const ::Window w = v.leave();
+	CHECK(ui::SurfaceLayers::escapeStackFor(*v.overlay().contentForTest(v.id)) == &v.gui.editorForTest()->escapeStack());
+	ui::window_kind::moveTo(w, 950, 300);
+	XWarpPointer(v.host, 0, DefaultRootWindow(v.host), 0, 0, 0, 0, 1000, 350);
+	XSetInputFocus(v.host, v.top, RevertToParent, CurrentTime);
+	XSync(v.host, False);
+	v.pressArm();
+	REQUIRE(v.armed());
+	v.gui.tick();
+	CHECK(v.taken(w));
+	v.escape();
+	v.gui.tick();
+	CHECK_FALSE(v.armed());
+	CHECK(v.overlay().panelCount() == 1); // the newest open thing was the arm
+}
 #endif

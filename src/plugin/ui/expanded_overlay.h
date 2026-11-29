@@ -32,6 +32,7 @@
 #include "plugin/ui/tooltip.h"
 #include "plugin/ui/window_controls_side.h"
 
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <map>
@@ -558,6 +559,13 @@ public:
 	/// card's selected outline wears, or the plain line for an untinted panel. `draw` paints exactly this.
 	[[nodiscard]] uint32_t edgeColor() const noexcept;
 
+	/// **OUT INTO A WINDOW OF ITS OWN, AND BACK.** With an action set the head carries the mark between the window's buttons and the "..."; `setDetached`
+	/// says which way it points, and a detached panel offers no fold and no maximize.
+	void setDetachAction(std::function<void()> action);
+	void setDetached(bool detached);
+	[[nodiscard]] bool detached() const noexcept { return detached_; }
+	visage::Bounds detachBounds() const;
+
 	/// INSTALL THE HIT BEHAVIOUR. Done on first `show` rather than in the constructor because the
 	/// flags it sets are the ones that were wrong, and a single place to set them is a single place
 	/// to read them.
@@ -575,6 +583,8 @@ private:
 	std::function<void()> onRaise_;
 	std::function<void()> onFold_;
 	std::function<void()> onMaximize_;
+	std::function<void()> onDetach_;
+	bool detached_ = false;
 	std::string title_;
 	visage::Frame* accessory_ = nullptr;
 	ExpandedView* enableSource_ = nullptr;
@@ -590,6 +600,13 @@ private:
 	visage::Point dragOrigin_ { 0.0f, 0.0f };
 	bool resizing_ = false;
 	visage::Point resizeOrigin_ { 0.0f, 0.0f };
+};
+
+/// **WHERE A FRAME IN A WINDOW OF ITS OWN FINDS THE EDITOR'S ESC STACK** (`SurfaceLayers::escapeStackFor`): a child of that window, which draws nothing.
+class EscapeStackMarker final : public visage::Frame {
+public:
+	EscapeStackMarker() { setIgnoresMouseEvents(true, false); }
+	std::function<EscapeStack*()> stack;
 };
 
 class ExpandedOverlay : public visage::Frame {
@@ -631,8 +648,8 @@ public:
 	/// CLOSE ONE. A stale or unknown id is silence.
 	void dismiss(PanelId id);
 
-	bool open() const noexcept { return !slots_.empty(); }
-	size_t panelCount() const noexcept { return slots_.size(); }
+	bool open() const noexcept { return !slots_.empty() || !detached_.empty(); }
+	size_t panelCount() const noexcept { return slots_.size() + detached_.size(); }
 
 	/// **BRING THIS DEVICE'S PANEL TO THE FRONT, IF ONE IS OPEN** — the overlay's focus is its front
 	/// panel (the one Esc closes, the one drawn last). A press on the device's card
@@ -650,6 +667,25 @@ public:
 	/// **CLOSE EVERY PANEL WHOSE DEVICE IS GONE** — `exists` answers for a (device, chain): a device removed while its window is open (by its card's menu, a delete key, an undo, a patch load) leaves a window for something that
 	/// is not there. Closed through the one dismissal road, so the placement is remembered. Returns how many closed.
 	size_t dismissWhere(const std::function<bool(DeviceInstanceId, DeviceNest)>& exists);
+
+	//----------//
+	// Detached //
+	//----------//
+
+	// A PANEL MAY STAND IN A WINDOW OF OUR OWN KIND (`window_kind.h`) instead of in this layer, and come back. It stays this layer's: the same content,
+	// watches, Esc entry and ways of closing; only where it is drawn changes. The window is made and unmade on a beat (`updateContent`), never inside the
+	// press that asked. Where it stood and its size are remembered per device for this layer's lifetime, and nothing of it is saved with a patch.
+
+	/// Whether this platform has such a window; without one no panel offers to leave.
+	[[nodiscard]] static bool canDetach();
+	/// Ask for a panel to leave, or to come back, at the next beat. A stale id is silence.
+	void setDetached(PanelId id, bool detached);
+	[[nodiscard]] bool detached(PanelId id) const;
+	/// The native windows of the detached panels.
+	[[nodiscard]] std::vector<uint64_t> detachedWindowIds() const;
+	/// THE EDITOR GOES OUT OF SIGHT, AND LATER COMES BACK: its detached panels with it, each where it stood, with the windows opened above them.
+	void putAwayDetached();
+	void bringBackDetached();
 
 	/// TICK EVERY OPEN PANEL, and say whether any wants the screen. Both hosts carry this because an
 	/// `ExpandedView` lives in one or the other and never in both, and a road installed on only one
@@ -805,10 +841,10 @@ public:
 	/// word; and a named panel's.
 	const ExpandedView* contentForTest() const { return slots_.empty() ? nullptr : slots_.back()->content.get(); }
 	const ExpandedView* contentForTest(PanelId id) const;
-	/// Every open panel's id, back to front.
+	/// Every open panel's id, back to front, then the detached ones'.
 	std::vector<PanelId> panelIdsForTest() const {
 		std::vector<PanelId> out;
-		for (const auto& slot : slots_) {
+		for (const Slot* slot : every()) {
 			out.push_back(slot->id);
 		}
 		return out;
@@ -840,6 +876,7 @@ private:
 	/// subscription. **THE SUBSCRIPTION BESIDE THE CONTENT** — a flat list of tokens would hold a
 	/// dismissed panel on the watcher list after it was destroyed (see `FxLane::cardWatches_` for the
 	/// same shape and the bug it hid); the token goes when the slot goes.
+	struct DetachedShell;
 	struct Slot {
 		PanelId id = kNoPanel;
 		std::string key;
@@ -865,7 +902,20 @@ private:
 		Watch watch;
 		/// ITS ENTRY ON THE ESC STACK — off it when the slot goes, whatever took it.
 		EscapeTicket escape;
+		/// ASKED TO LEAVE OR COME BACK at the next beat.
+		std::optional<bool> asked;
+		/// ITS OWN WINDOW WHILE DETACHED. Declared last, so it goes first: its frame tree points at the panel above.
+		std::shared_ptr<DetachedShell> shell;
 	};
+
+	/// Every panel, in the layer and out of it.
+	std::vector<Slot*> every() const;
+	void detach(Slot& slot);
+	void attach(Slot& slot);
+	/// The window and the panel over it, at the editor's scale: set every time, since a scale change moves nothing logical.
+	void layOutDetached(Slot& slot);
+	/// The editor's own native window, 0 when there is none.
+	[[nodiscard]] uint64_t editorWindowId() const;
 
 	void dismissBy(Slot& slot, Dismissal how);
 	Slot* slotOf(PanelId id) const;
@@ -909,6 +959,11 @@ private:
 	/// THE OPEN PANELS, BACK IS FRONT: child order is draw order, and this vector is kept in the same
 	/// order as the children, so the last slot is the panel on top.
 	std::vector<std::unique_ptr<Slot>> slots_;
+	/// THE PANELS STANDING IN WINDOWS OF THEIR OWN, in no order: the window system stacks them.
+	std::vector<std::unique_ptr<Slot>> detached_;
+	/// WINDOWS CLOSED AND NOT YET DESTROYED: a close arrives from inside the window's own dispatch, so it is freed on a later beat.
+	std::vector<std::shared_ptr<DetachedShell>> retiredShells_;
+	std::map<std::string, std::pair<int, int>> rememberedScreen_;
 	PanelId next_ = 1;
 	std::optional<visage::Bounds> preferredRegion_;
 

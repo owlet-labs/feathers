@@ -261,6 +261,9 @@ EscapeStack* SurfaceLayers::escapeStackFor(const visage::Frame& frame) {
 			if (auto* layers = dynamic_cast<SurfaceLayers*>(child); layers != nullptr) {
 				return &layers->escapeStack();
 			}
+			if (auto* marker = dynamic_cast<EscapeStackMarker*>(child); marker != nullptr && marker->stack) {
+				return marker->stack();
+			}
 		}
 	}
 	return nullptr;

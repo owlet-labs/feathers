@@ -25,6 +25,10 @@
 #include "plugin/ui/theme.h"
 #include "plugin/ui/ui_state.h"
 #include "plugin/ui/window_controls_side.h"
+#include "plugin/ui/hosted_window.h"
+#include "plugin/ui/window_kind.h"
+
+#include <visage/app.h>
 
 #include <algorithm>
 #include <cmath>
@@ -213,8 +217,12 @@ void ExpandedPanel::wire() {
 		if (menuBounds().contains(e.position)
 		    || (e.shouldTriggerPopup() && titleBounds().contains(e.position) && !closeBounds().contains(e.position)
 		        && !foldBounds().contains(e.position) && !maximizeBounds().contains(e.position)
-		        && !enableBounds().contains(e.position))) {
+		        && !detachBounds().contains(e.position) && !enableBounds().contains(e.position))) {
 			(void)openMenu();
+			return;
+		}
+		if (detachBounds().contains(e.position)) {
+			onDetach_();
 			return;
 		}
 		// THE MAXIMIZE BUTTON (backlog OV), tested with the other head buttons and before the drag.
@@ -377,13 +385,209 @@ std::string ExpandedOverlay::keyOf(const ExpandedView& content) {
 	       + std::to_string(content.watchedDevice());
 }
 
-ExpandedOverlay::Slot* ExpandedOverlay::slotOf(PanelId id) const {
+std::vector<ExpandedOverlay::Slot*> ExpandedOverlay::every() const {
+	std::vector<Slot*> all;
+	all.reserve(slots_.size() + detached_.size());
 	for (const auto& slot : slots_) {
+		all.push_back(slot.get());
+	}
+	for (const auto& slot : detached_) {
+		all.push_back(slot.get());
+	}
+	return all;
+}
+
+ExpandedOverlay::Slot* ExpandedOverlay::slotOf(PanelId id) const {
+	for (Slot* slot : every()) {
 		if (slot->id == id) {
-			return slot.get();
+			return slot;
 		}
 	}
 	return nullptr;
+}
+
+/// A PANEL'S OWN WINDOW. The marker lets a menu opened inside it find the editor's Esc stack (`SurfaceLayers::escapeStackFor`).
+struct ExpandedOverlay::DetachedShell {
+	float scale = 1.0f;
+	uint64_t native = 0;
+	/// Out of sight with the editor, and where it stood.
+	bool putAway = false;
+	int keptX = 0;
+	int keptY = 0;
+	/// A drag in hand: where the window and the pointer were.
+	bool dragging = false;
+	int fromX = 0;
+	int fromY = 0;
+	int grabX = 0;
+	int grabY = 0;
+	std::unique_ptr<EscapeStackMarker> marker;
+	std::unique_ptr<visage::ApplicationWindow> window; // declared last: it goes first, its frame tree points at the above
+};
+
+bool ExpandedOverlay::canDetach() {
+	return window_kind::available();
+}
+
+void ExpandedOverlay::setDetached(PanelId id, bool detached) {
+	if (Slot* slot = slotOf(id); slot != nullptr) {
+		slot->asked = detached;
+	}
+}
+
+bool ExpandedOverlay::detached(PanelId id) const {
+	const Slot* slot = slotOf(id);
+	return slot != nullptr && slot->shell != nullptr;
+}
+
+std::vector<uint64_t> ExpandedOverlay::detachedWindowIds() const {
+	std::vector<uint64_t> ids;
+	for (const auto& slot : detached_) {
+		ids.push_back(slot->shell->native);
+	}
+	return ids;
+}
+
+uint64_t ExpandedOverlay::editorWindowId() const {
+	for (const visage::Frame* at = this; at != nullptr; at = at->parent()) {
+		if (const auto* editor = dynamic_cast<const visage::ApplicationEditor*>(at); editor != nullptr && editor->window() != nullptr) {
+			return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(editor->window()->nativeHandle()));
+		}
+		for (visage::Frame* child : at->children()) {
+			if (const auto* editor = dynamic_cast<const visage::ApplicationEditor*>(child); editor != nullptr && editor->window() != nullptr) {
+				return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(editor->window()->nativeHandle()));
+			}
+		}
+	}
+	return 0;
+}
+
+void ExpandedOverlay::layOutDetached(Slot& slot) {
+	DetachedShell& shell = *slot.shell;
+	shell.scale = dpiScale() > 0.0f ? dpiScale() : 1.0f;
+	const visage::Point content = contentSizeOf(slot);
+	const float width = content.x + 2.0f * kPanelPad;
+	const float height = content.y + kTitleHeight + 2.0f * kPanelPad;
+	const int w = static_cast<int>(std::lround(width * shell.scale));
+	const int h = static_cast<int>(std::lround(height * shell.scale));
+	window_kind::resize(*shell.window, w, h);
+	shell.window->setDpiScale(shell.scale);
+	slot.panel->setBounds(0.0f, 0.0f, static_cast<float>(w) / shell.scale, static_cast<float>(h) / shell.scale);
+	const visage::Bounds box = slot.panel->contentBounds();
+	slot.content->setBounds(box.x(), box.y(), box.width(), box.height());
+	slot.panel->redraw();
+	slot.content->redraw();
+}
+
+void ExpandedOverlay::detach(Slot& slot) {
+	const auto at = std::find_if(slots_.begin(), slots_.end(), [&slot](const auto& s) { return s.get() == &slot; });
+	if (at == slots_.end() || !canDetach()) {
+		return;
+	}
+	if (slot.folded) {
+		setFolded(slot, false);
+	}
+	if (slot.maximized) {
+		setMaximized(slot, false);
+	}
+	const visage::Bounds here = panelBoundsOf(slot);
+	const uint64_t editor = editorWindowId();
+	auto shell = std::make_shared<DetachedShell>();
+	shell->scale = dpiScale() > 0.0f ? dpiScale() : 1.0f;
+	shell->window = std::make_unique<visage::ApplicationWindow>();
+	const visage::Point content = contentSizeOf(slot);
+	shell->native = window_kind::show(*shell->window, static_cast<int>(std::lround((content.x + 2.0f * kPanelPad) * shell->scale)),
+	                                  static_cast<int>(std::lround((content.y + kTitleHeight + 2.0f * kPanelPad) * shell->scale)), editor);
+	if (shell->native == 0) {
+		return;
+	}
+	// WHERE IT WAS LEFT, else where the panel stands now on the screen, so leaving moves nothing.
+	int x = 0;
+	int y = 0;
+	if (const auto it = rememberedScreen_.find(slot.key); it != rememberedScreen_.end()) {
+		window_kind::moveTo(shell->native, it->second.first, it->second.second);
+	}
+	else if (editor != 0 && window_kind::position(editor, &x, &y)) {
+		const visage::Point origin = positionInWindow() + visage::Point { here.x(), here.y() };
+		window_kind::moveTo(shell->native, x + static_cast<int>(std::lround(origin.x * shell->scale)),
+		                    y + static_cast<int>(std::lround(origin.y * shell->scale)));
+	}
+	std::unique_ptr<Slot> taken = std::move(*at);
+	slots_.erase(at);
+	// OWNERSHIP IS AMONG THE PANELS OF THIS LAYER: what it owned passes to its owner, and it is owned by nobody.
+	for (const auto& s : slots_) {
+		if (s->owner == taken->id) {
+			s->owner = taken->owner;
+		}
+	}
+	taken->owner = kNoPanel;
+	taken->lifted = false;
+	removeChild(taken->panel.get());
+	taken->panel->setOnTop(false);
+	taken->panel->setDetached(true);
+	shell->marker = std::make_unique<EscapeStackMarker>();
+	shell->marker->stack = [this] { return escapeStack(); };
+	shell->window->addChild(taken->panel.get());
+	shell->window->addChild(shell->marker.get(), false);
+	taken->shell = std::move(shell);
+	Slot& moved = *taken;
+	detached_.push_back(std::move(taken));
+	layOutDetached(moved);
+	settleFront();
+	setVisible(!slots_.empty());
+	resized();
+	redraw();
+}
+
+void ExpandedOverlay::attach(Slot& slot) {
+	const auto at = std::find_if(detached_.begin(), detached_.end(), [&slot](const auto& s) { return s.get() == &slot; });
+	if (at == detached_.end()) {
+		return;
+	}
+	std::unique_ptr<Slot> taken = std::move(*at);
+	detached_.erase(at);
+	DetachedShell& shell = *taken->shell;
+	if (int x = 0, y = 0; !shell.putAway && window_kind::position(shell.native, &x, &y)) {
+		rememberedScreen_[taken->key] = { x, y };
+	}
+	hidePluginWindows(shell.native);
+	shell.window->removeChild(taken->panel.get());
+	window_kind::hide(shell.native);
+	retiredShells_.push_back(std::move(taken->shell));
+	taken->panel->setDetached(false);
+	addChild(taken->panel.get());
+	Slot& moved = *taken;
+	slots_.push_back(std::move(taken));
+	settleFront();
+	setVisible(true);
+	moved.escape.raise();
+	resized();
+	redraw();
+}
+
+void ExpandedOverlay::putAwayDetached() {
+	for (const auto& slot : detached_) {
+		DetachedShell& shell = *slot->shell;
+		if (!shell.putAway) {
+			shell.putAway = window_kind::position(shell.native, &shell.keptX, &shell.keptY);
+			hidePluginWindows(shell.native);
+			window_kind::hide(shell.native);
+		}
+	}
+}
+
+void ExpandedOverlay::bringBackDetached() {
+	const uint64_t editor = editorWindowId();
+	for (const auto& slot : detached_) {
+		DetachedShell& shell = *slot->shell;
+		if (shell.putAway) {
+			shell.putAway = false;
+			window_kind::setTransient(shell.native, editor);
+			window_kind::raise(shell.native);
+			window_kind::moveTo(shell.native, shell.keptX, shell.keptY);
+			showPluginWindows(shell.native);
+			layOutDetached(*slot);
+		}
+	}
 }
 
 ExpandedOverlay::PanelId ExpandedOverlay::show(std::unique_ptr<ExpandedView> content, const visage::Frame* opener) {
@@ -401,10 +605,10 @@ ExpandedOverlay::PanelId ExpandedOverlay::show(std::unique_ptr<ExpandedView> con
 	// other dismissal, so a host keying surfaces by panel is told (`onDismissPanel`) — but the opener
 	// is not told the layer "closed" (`onDismiss`), because it is mid-`show`.
 	const std::string key = keyOf(*content);
-	for (const auto& slot : slots_) {
+	for (Slot* slot : every()) {
 		if (slot->key == key) {
 			dismissBy(*slot, Dismissal::Replaced);
-			break; // `dismissBy` erased it; the loop's iterator is not to be trusted past this
+			break;
 		}
 	}
 
@@ -431,6 +635,9 @@ ExpandedOverlay::PanelId ExpandedOverlay::show(std::unique_ptr<ExpandedView> con
 	    [this, raw] { setFolded(*raw, !raw->folded); },
 	    [this, raw] { setMaximized(*raw, !raw->maximized); });
 	slot->panel->wire();
+	if (canDetach()) {
+		slot->panel->setDetachAction([raw] { raw->asked = raw->shell == nullptr; });
+	}
 	slot->panel->onPressedInside = [this, id = raw->id] {
 		if (Slot* open = slotOf(id); open != nullptr) {
 			raiseOnPress(*open);
@@ -721,6 +928,13 @@ void ExpandedOverlay::raise(Slot& slot) {
 	// BROUGHT TO THE FRONT IS OPENED AGAIN, for Esc's order too (backlog NN) — even when it already was the
 	// front panel, because something of another kind may have opened over it since.
 	slot.escape.raise();
+	if (slot.shell != nullptr) {
+		slot.shell->dragging = false;
+		if (!slot.shell->putAway) {
+			window_kind::raise(slot.shell->native);
+		}
+		return;
+	}
 	if (slots_.empty()) {
 		return;
 	}
@@ -736,7 +950,7 @@ void ExpandedOverlay::settleFront() {
 }
 
 void ExpandedOverlay::raiseOnPress(Slot& slot) {
-	if (slots_.empty()) {
+	if (slot.shell != nullptr || slots_.empty()) {
 		return;
 	}
 	// THE PRESSED PANEL IS NOT RE-PARENTED; see `applyOrder`.
@@ -747,9 +961,9 @@ bool ExpandedOverlay::focusPanelFor(DeviceInstanceId device, DeviceNest nest) {
 	if (device == kNoInstance) {
 		return false;
 	}
-	for (const auto& slot : slots_) {
+	for (Slot* slot : every()) {
 		if (slot->content->watchedDevice() == device && slot->content->nest() == nest) {
-			raise(*slot); // `raise` moves the vector's entries; the loop ends here
+			raise(*slot);
 			return true;
 		}
 	}
@@ -760,9 +974,9 @@ bool ExpandedOverlay::dismissPanelFor(DeviceInstanceId device, DeviceNest nest) 
 	if (device == kNoInstance) {
 		return false;
 	}
-	for (const auto& slot : slots_) {
+	for (Slot* slot : every()) {
 		if (slot->content->watchedDevice() == device && slot->content->nest() == nest) {
-			dismissBy(*slot, Dismissal::ExpandToggle); // erases the entry; the loop ends here
+			dismissBy(*slot, Dismissal::ExpandToggle);
 			return true;
 		}
 	}
@@ -773,7 +987,7 @@ size_t ExpandedOverlay::dismissWhere(const std::function<bool(DeviceInstanceId, 
 	size_t closed = 0;
 	for (bool again = true; again;) {
 		again = false;
-		for (const auto& slot : slots_) {
+		for (Slot* slot : every()) {
 			if (!exists(slot->content->watchedDevice(), slot->content->nest())) {
 				dismissBy(*slot, Dismissal::Programmatic); // erases the entry: the walk starts again
 				++closed;
@@ -786,8 +1000,8 @@ size_t ExpandedOverlay::dismissWhere(const std::function<bool(DeviceInstanceId, 
 }
 
 void ExpandedOverlay::dismiss() {
-	while (!slots_.empty()) {
-		dismissBy(*slots_.back(), Dismissal::Programmatic);
+	while (open()) {
+		dismissBy(*every().back(), Dismissal::Programmatic);
 	}
 }
 
@@ -801,8 +1015,9 @@ bool ExpandedOverlay::updateContent() {
 	// A TICK IS OUTSIDE EVERY DISPATCH, so a retired frame can be freed here as well as in `draw`
 	// — and a case can free one without a canvas to draw into.
 	reapParked(retired_); // NOT clear() — backlog HL; see `reapParked`
+	retiredShells_.clear();
 	bool told = false;
-	for (const auto& slot : slots_) {
+	for (Slot* slot : every()) {
 		if (slot->content->update()) {
 			told = true;
 		}
@@ -820,6 +1035,34 @@ bool ExpandedOverlay::updateContent() {
 		if (slot->panel->syncSide()) {
 			told = true;
 		}
+		// A DETACHED WINDOW FOLLOWS THE EDITOR'S SCALE, which moves nothing logical.
+		if (slot->shell != nullptr && dpiScale() > 0.0f && slot->shell->scale != dpiScale()) {
+			layOutDetached(*slot);
+		}
+	}
+	// THE DETACHED WINDOWS' OWN EVENTS, by id: what one delivers may close any panel.
+	std::vector<PanelId> out;
+	for (const auto& slot : detached_) {
+		out.push_back(slot->id);
+	}
+	for (const PanelId id : out) {
+		if (Slot* slot = slotOf(id); slot != nullptr && slot->shell != nullptr && slot->shell->window->window() != nullptr) {
+			const std::shared_ptr<DetachedShell> held = slot->shell; // the window outlives what it delivers
+			held->window->window()->processPluginFdEvents();
+		}
+	}
+	// AND WHAT WAS ASKED, now that no window's events are being delivered.
+	for (Slot* slot : every()) {
+		if (const std::optional<bool> asked = std::exchange(slot->asked, std::nullopt); asked.has_value()) {
+			if (*asked && slot->shell == nullptr) {
+				detach(*slot);
+				told = true;
+			}
+			else if (!*asked && slot->shell != nullptr) {
+				attach(*slot);
+				told = true;
+			}
+		}
 	}
 	return told;
 }
@@ -828,15 +1071,30 @@ void ExpandedOverlay::dismissBy(Slot& slot, Dismissal how) {
 	// TAKEN OUT OF THE LIST FIRST, so nothing below can find a half-closed panel, and so the reference
 	// this was called with stays valid while the slot is torn down.
 	std::unique_ptr<Slot> taken;
-	for (auto it = slots_.begin(); it != slots_.end(); ++it) {
-		if (it->get() == &slot) {
-			taken = std::move(*it);
-			slots_.erase(it);
+	for (std::vector<std::unique_ptr<Slot>>* list : { &slots_, &detached_ }) {
+		for (auto it = list->begin(); it != list->end(); ++it) {
+			if (it->get() == &slot) {
+				taken = std::move(*it);
+				list->erase(it);
+				break;
+			}
+		}
+		if (taken != nullptr) {
 			break;
 		}
 	}
 	if (taken == nullptr) {
 		return;
+	}
+	if (taken->shell != nullptr) {
+		// ITS WINDOW GOES OUT OF SIGHT AT ONCE and is freed on a later beat: this may be running inside that window's own dispatch.
+		if (int x = 0, y = 0; !taken->shell->putAway && window_kind::position(taken->shell->native, &x, &y)) {
+			rememberedScreen_[taken->key] = { x, y };
+		}
+		hidePluginWindows(taken->shell->native);
+		window_kind::hide(taken->shell->native);
+		taken->shell->window->removeChild(taken->panel.get());
+		retiredShells_.push_back(std::move(taken->shell));
 	}
 	// ITS OWNED WINDOWS PASS TO ITS OWNER (or to nobody): an id that names a closed window must not linger, and a later id is never reused.
 	for (const auto& s : slots_) {
@@ -878,7 +1136,9 @@ void ExpandedOverlay::dismissBy(Slot& slot, Dismissal how) {
 	rememberedMaximized_[taken->key] = taken->maximized;
 	taken->panel->removeChild(taken->content.get());
 	taken->panel->setVisible(false);
-	removeChild(taken->panel.get());
+	if (taken->panel->parent() == this) {
+		removeChild(taken->panel.get());
+	}
 	// RETIRED, NOT DESTROYED — the panel as well as the content. This runs from a mouse handler — the ✕
 	// — and visage is still walking the tree when it returns. Deleting a frame out from under that walk
 	// is how a SIGSEGV lands in an unrelated frame's handler, which is what happened. The next `show`,
@@ -953,7 +1213,7 @@ void ExpandedOverlay::setFolded(PanelId id, bool folded) {
 }
 
 void ExpandedOverlay::setFolded(Slot& slot, bool folded) {
-	if (slot.folded == folded) {
+	if (slot.folded == folded || slot.shell != nullptr) {
 		return;
 	}
 	if (folded && slot.maximized) {
@@ -984,7 +1244,7 @@ void ExpandedOverlay::setMaximized(PanelId id, bool maximized) {
 }
 
 void ExpandedOverlay::setMaximized(Slot& slot, bool maximized) {
-	if (slot.maximized == maximized) {
+	if (slot.maximized == maximized || slot.shell != nullptr) {
 		return;
 	}
 	// MAXIMIZING A FOLDED PANEL UNFOLDS IT: the two exclude each other (backlog OV).
@@ -1045,7 +1305,7 @@ visage::Bounds ExpandedOverlay::panelBounds() const {
 
 visage::Bounds ExpandedOverlay::panelBounds(PanelId id) const {
 	const Slot* slot = slotOf(id);
-	return slot != nullptr ? panelBoundsOf(*slot) : visage::Bounds {};
+	return slot != nullptr && slot->shell == nullptr ? panelBoundsOf(*slot) : visage::Bounds {};
 }
 
 const ExpandedView* ExpandedOverlay::contentForTest(PanelId id) const {
@@ -1083,6 +1343,11 @@ void ExpandedOverlay::resizePanelBy(visage::Point delta) {
 }
 
 void ExpandedOverlay::beginPanelDrag(Slot& slot) {
+	if (DetachedShell* shell = slot.shell.get(); shell != nullptr) {
+		// BY THE POINTER ON THE SCREEN: the window moves under the hand, so its own coordinates move with every step.
+		shell->dragging = window_kind::position(shell->native, &shell->fromX, &shell->fromY) && window_kind::pointer(&shell->grabX, &shell->grabY);
+		return;
+	}
 	if (slot.maximized) {
 		return; // the overlay owns a maximized panel's rectangle
 	}
@@ -1091,6 +1356,15 @@ void ExpandedOverlay::beginPanelDrag(Slot& slot) {
 }
 
 void ExpandedOverlay::dragPanelBy(Slot& slot, visage::Point delta) {
+	if (DetachedShell* shell = slot.shell.get(); shell != nullptr) {
+		int x = 0;
+		int y = 0;
+		if (shell->dragging && window_kind::pointer(&x, &y)) {
+			rememberedScreen_[slot.key] = { shell->fromX + x - shell->grabX, shell->fromY + y - shell->grabY };
+			window_kind::moveTo(shell->native, rememberedScreen_[slot.key].first, rememberedScreen_[slot.key].second);
+		}
+		return;
+	}
 	if (slot.maximized) {
 		return;
 	}
@@ -1112,6 +1386,9 @@ void ExpandedOverlay::beginPanelResize(Slot& slot) {
 	// FROM THE SIZE ON SCREEN, not the size remembered: a hand choice above a ceiling that has since
 	// dropped would otherwise be a dead zone the grip had to travel back through before anything moved.
 	slot.resizeAnchor = contentSizeOf(slot);
+	if (slot.shell != nullptr) {
+		return; // its own window's top-left stays by itself
+	}
 	// PIN THE NEAR CORNER. A resize is a gesture on the far corner and the near one stays; every shown
 	// panel is placed, but a layer resize may have clamped it, so the place is re-read here.
 	const visage::Bounds panel = panelBoundsOf(slot);
@@ -1129,6 +1406,13 @@ void ExpandedOverlay::resizePanelBy(Slot& slot, visage::Point delta) {
 	// overlay's edge from where the panel sits.
 	const visage::Point minimum = slot.content->minimumSize();
 	const visage::Point ceiling = ceilingOf(*slot.content);
+	if (slot.shell != nullptr) {
+		// NO LAYER HOLDS IT IN: the content's own floor and ceiling alone.
+		slot.sized = { std::clamp(slot.resizeAnchor.x + delta.x, minimum.x, ceiling.x), std::clamp(slot.resizeAnchor.y + delta.y, minimum.y, ceiling.y) };
+		rememberedSize_[slot.key] = *slot.sized;
+		layOutDetached(slot);
+		return;
+	}
 	const visage::Bounds panel = panelBoundsOf(slot);
 	const float roomX = std::max(minimum.x, std::min(ceiling.x, width() - panel.x() - 2.0f * kPanelPad));
 	const float roomY =
@@ -1164,8 +1448,8 @@ visage::Bounds ExpandedPanel::gripBounds() const {
 }
 
 visage::Bounds ExpandedPanel::foldBounds() const {
-	if (!onFold_) {
-		return {}; // no mark for a verb the host does not have
+	if (!onFold_ || detached_) {
+		return {}; // no mark for a verb the host does not have, nor one a window of its own has no use for
 	}
 	// BESIDE THE ✕, one button's gap to its left — the same square, so the two read as a pair.
 	const visage::Bounds close = closeBounds();
@@ -1177,7 +1461,7 @@ visage::Bounds ExpandedPanel::foldBounds() const {
 
 
 visage::Bounds ExpandedPanel::maximizeBounds() const {
-	if (!onMaximize_) {
+	if (!onMaximize_ || detached_) {
 		return {};
 	}
 	// ONE GAP INBOARD OF THE FOLD, the same square: close, fold, maximize read outward-in from the end the desk chose.
@@ -1200,7 +1484,41 @@ visage::Bounds ExpandedPanel::menuBounds() const {
 	return { x, max.y(), ExpandedOverlay::kCloseSize, ExpandedOverlay::kCloseSize };
 }
 
+visage::Bounds ExpandedPanel::detachBounds() const {
+	if (!onDetach_ || folded_) {
+		return {};
+	}
+	// ONE GAP INBOARD OF THE WINDOW'S OWN BUTTONS, the same square.
+	visage::Bounds inner = maximizeBounds();
+	if (inner.width() <= 0.0f) {
+		inner = foldBounds();
+	}
+	if (inner.width() <= 0.0f) {
+		inner = closeBounds();
+	}
+	constexpr float kGap = 6.0f;
+	const float x = windowControlsSide() == WindowControlsSide::Left ? inner.right() + kGap : inner.x() - kGap - ExpandedOverlay::kCloseSize;
+	return { x, inner.y(), ExpandedOverlay::kCloseSize, ExpandedOverlay::kCloseSize };
+}
+
+void ExpandedPanel::setDetachAction(std::function<void()> action) {
+	onDetach_ = std::move(action);
+	resized();
+	redraw();
+}
+
+void ExpandedPanel::setDetached(bool detached) {
+	detached_ = detached;
+	dragging_ = false;
+	resizing_ = false;
+	resized();
+	redraw();
+}
+
 visage::Bounds ExpandedPanel::innermostButton() const {
+	if (const visage::Bounds out = detachBounds(); out.width() > 0.0f) {
+		return out;
+	}
 	if (const visage::Bounds max = maximizeBounds(); max.width() > 0.0f) {
 		return max;
 	}
@@ -1435,6 +1753,19 @@ void ExpandedPanel::draw(visage::Canvas& canvas) {
 			canvas.fill(dx + static_cast<float>(i) * kStep, dy, kDot, kDot);
 		}
 	}
+	// THE WAY OUT AND BACK, AS GEOMETRY: a frame with an arrow leaving its top right corner, or one coming into it.
+	if (const visage::Bounds out = detachBounds(); out.width() > 0.0f) {
+		canvas.setColor(kMuted);
+		const float x = out.x();
+		const float y = out.y();
+		canvas.roundedRectangleBorder(x + 2.0f, y + 5.0f, 7.0f, 7.0f, 1.0f, 1.2f);
+		canvas.segment(x + 6.0f, y + 8.0f, x + 12.0f, y + 2.0f, 1.2f, true);
+		const float tx = detached_ ? x + 6.0f : x + 12.0f;
+		const float ty = detached_ ? y + 8.0f : y + 2.0f;
+		const float along = detached_ ? 1.0f : -1.0f;
+		canvas.segment(tx, ty, tx + along * 4.0f, ty, 1.2f, true);
+		canvas.segment(tx, ty, tx, ty - along * 4.0f, 1.2f, true);
+	}
 	// THE MAXIMIZE SQUARE, AS GEOMETRY: one outline square to grow, two offset ones (the restore mark) while maximized.
 	if (const visage::Bounds mx = maximizeBounds(); mx.width() > 0.0f) {
 		canvas.setColor(kMuted);
@@ -1525,6 +1856,10 @@ void ExpandedOverlay::resized() {
 			box = { box.x(), box.y(), std::min(box.width(), ceiling.x), std::min(box.height(), ceiling.y) };
 		}
 		slot->content->setBounds(box.x(), box.y(), box.width(), box.height());
+	}
+	// A CONTENT WHOSE MINIMUM MOVED in a window of its own: the window is fitted to it too.
+	for (const auto& slot : detached_) {
+		layOutDetached(*slot);
 	}
 }
 

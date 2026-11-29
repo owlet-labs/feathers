@@ -2506,11 +2506,17 @@ bool Gui::setParent(const clap_window* window) noexcept {
 
 void Gui::hideHostedWindows() noexcept {
 	impl_->escapeGrab.editorShown(false);
+	if (impl_->surfaces != nullptr) {
+		impl_->surfaces->overlay().putAwayDetached();
+	}
 	ui::hidePluginWindows(impl_->window.app());
 }
 
 void Gui::showHostedWindows() noexcept {
 	impl_->escapeGrab.editorShown(true); // it may sit in another host window now: the next beat takes the key there
+	if (impl_->surfaces != nullptr) {
+		impl_->surfaces->overlay().bringBackDetached();
+	}
 	ui::showPluginWindows(impl_->window.app());
 }
 
@@ -2571,8 +2577,12 @@ void Gui::processEvents() noexcept {
 	impl_->tickOnce();
 	ui::pollKeyboardClaims(); // a click outside the editor ends a text entry's keyboard grab
 	// ESCAPE FROM OUTSIDE THE EDITOR'S WINDOW, while a mode is open (a hosted plugin's window takes no keyboard).
-	impl_->escapeGrab.sync(impl_->surfaces != nullptr && impl_->surfaces->escapeStack().holdsMode(), impl_->window.app(), ui::pluginWindowIds(impl_->window.app()),
-	                       [this] { return impl_->escapeTop(); });
+	std::vector<uint64_t> own = ui::pluginWindowIds(impl_->window.app());
+	if (impl_->surfaces != nullptr) {
+		const std::vector<uint64_t> panels = impl_->surfaces->overlay().detachedWindowIds();
+		own.insert(own.end(), panels.begin(), panels.end());
+	}
+	impl_->escapeGrab.sync(impl_->surfaces != nullptr && impl_->surfaces->escapeStack().holdsMode(), impl_->window.app(), own, [this] { return impl_->escapeTop(); });
 	impl_->window.app()->window()->processPluginFdEvents();
 	// AND THE POPOUT'S OWN CONNECTION, WHICH THE LINE ABOVE CANNOT REACH.
 	//

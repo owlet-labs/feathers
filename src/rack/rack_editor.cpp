@@ -21,6 +21,8 @@
 
 #include "rack/rack_editor.h"
 
+#include "plugin/ui/hosted_window.h"
+
 #include "plugin/ui/expanded_views.h"
 #include "plugin/ui/widget_registry.h"
 #include "plugin/ui/device_menu.h"
@@ -1036,6 +1038,7 @@ std::vector<ui::FxCard*> RackEditor::cardsForTest() const {
 }
 
 size_t RackEditor::updateCards() {
+	ui::releaseRetiredPluginWindows(); // on the beat, outside any window's own dispatch
 	// THE INLINE CARDS FIRST. Each answers whether it asked for a frame; the count is produced BY the
 	// work rather than standing beside it, which is what makes it unfakeable — see `FxCard::update`.
 	size_t told = 0;

@@ -17,6 +17,8 @@
 
 #include "plugin/ui/plugin_card.h"
 
+#include "plugin/ui/hosted_window.h"
+
 #include "plugin/ui/mod_readout.h"
 #include "plugin/ui/mod_state.h"
 #include "plugin/ui/notify_tray.h"
@@ -247,6 +249,11 @@ PluginCard::PluginCard(backplane::DeviceHost& host, WidgetRegistry&, DeviceInsta
 	inUseChip_->setFullName("In use");
 	inUseChip_->setVisible(false);
 	addChild(inUseChip_.get());
+	onDpiChange() += [this] {
+		if (void* s = surface()) {
+			pl::setEditorScale(s, static_cast<double>(dpiScale()));
+		}
+	};
 	// THE HEAD'S OCCUPANTS.
 	onMouseDown() = [this](const visage::MouseEvent& e) {
 		noteCardPress(e);
@@ -462,7 +469,9 @@ void PluginCard::toggleEditor() {
 		pl::closeEditor(s);
 	}
 	else {
-		(void)pl::openEditor(s, nativeWindowAbove(*this), static_cast<double>(dpiScale()));
+		// IN OUR DETACHED KIND OF WINDOW, its head standing for this device; where the platform has none, in the plain frame.
+		PluginWindowHead head { &host_, &pl::kDescriptor, device_, face_.name, onWindowMenu };
+		(void)pl::openEditor(s, nativeWindowAbove(*this), static_cast<double>(dpiScale()), pluginWindowMaker(std::move(head)));
 	}
 	updateContent();
 }

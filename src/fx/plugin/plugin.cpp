@@ -271,7 +271,7 @@ struct OpsPlugin {
 
 	/// **OPEN THE PLUGIN'S EDITOR IN OUR FRAME**, above the host's window `transientFor` (0: none), at `scale`. An embeddable editor goes inside the frame (created
 	/// first at a placeholder size, resized to what the plugin reports); one that can only float is opened as the plugin's own window, and the note says so.
-	bool openEditor(uint64_t transientFor, double scale) {
+	bool openEditor(uint64_t transientFor, double scale, const hosting::PluginFrameMaker& maker) {
 		if (hosted == nullptr) {
 			editorNote = missing ? "plugin missing" : "no plugin loaded";
 			return false;
@@ -295,7 +295,10 @@ struct OpsPlugin {
 			hosted->guiShow();
 			return true;
 		}
-		std::unique_ptr<hosting::PluginFrame> made = hosting::PluginFrame::create(transientFor, "Plugin", 64, 64, scale);
+		std::unique_ptr<hosting::PluginFrame> made = maker ? maker(transientFor, "Plugin", 64, 64, scale) : nullptr;
+		if (made == nullptr) {
+			made = hosting::PluginFrame::create(transientFor, "Plugin", 64, 64, scale);
+		}
 		if (made == nullptr) {
 			editorNote = "no window could be made for the editor";
 			return false;
@@ -313,7 +316,7 @@ struct OpsPlugin {
 		cb.escape = [](void* c) { static_cast<OpsPlugin*>(c)->escapePressed(); };
 		made->setCallbacks(cb);
 		frame = std::move(made);
-		if (const std::string title = hosted->pluginId(); !title.empty()) {
+		if (const std::string title = hosted->displayName().empty() ? hosted->pluginId() : hosted->displayName(); !title.empty()) {
 			frame->setTitle(title);
 		}
 		syncGlow();
@@ -324,6 +327,18 @@ struct OpsPlugin {
 		}
 		editorNote.clear();
 		return true;
+	}
+
+	/// THE HOST'S SCALE CHANGED: the frame's furniture first, then the plugin, whose new size the frame follows.
+	void setEditorScale(double scale) {
+		if (frame == nullptr || hosted == nullptr) {
+			return;
+		}
+		frame->setScale(scale);
+		uint32_t width = static_cast<uint32_t>(frame->contentRect().width);
+		uint32_t height = static_cast<uint32_t>(frame->contentRect().height);
+		(void)hosted->guiRescale(scale, &width, &height);
+		frame->setContentSize(width, height);
 	}
 
 	/// **CLOSE IT: the plugin's editor first, then our frame, then the descriptor given back** — never the other way, and the plugin's window is not touched after.
@@ -1318,7 +1333,9 @@ EditorInfo editorInfo(const void* storage) {
 	return info;
 }
 
-bool openEditor(void* storage, uint64_t transientFor, double scale) { return asPlugin(storage).openEditor(transientFor, scale); }
+bool openEditor(void* storage, uint64_t transientFor, double scale, const hosting::PluginFrameMaker& maker) { return asPlugin(storage).openEditor(transientFor, scale, maker); }
+
+void setEditorScale(void* storage, double scale) { asPlugin(storage).setEditorScale(scale); }
 
 void closeEditor(void* storage) { asPlugin(storage).closeEditor(); }
 

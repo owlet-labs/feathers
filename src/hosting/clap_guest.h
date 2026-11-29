@@ -72,6 +72,7 @@ public:
 	[[nodiscard]] bool guiOpen() const override { return guiOpen_; }
 	[[nodiscard]] bool guiCanResize() override;
 	[[nodiscard]] bool guiSetSize(uint32_t* width, uint32_t* height) override;
+	[[nodiscard]] bool guiRescale(double scale, uint32_t* width, uint32_t* height) override;
 	void guiShow() override;
 	void guiHide() override;
 	void guiClose() override;

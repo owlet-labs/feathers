@@ -18,6 +18,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -71,6 +72,8 @@ public:
 	virtual void show() = 0;
 	virtual void hide() = 0;
 	virtual void setTitle(const std::string& title) = 0;
+	/// THE HOST'S SCALE CHANGED: a frame with furniture of its own draws it at the new one (the content size follows through `setContentSize`).
+	virtual void setScale(double scale) { (void)scale; }
 
 	/// **THE ASSIGN GLOW**: on, the margin is drawn in `rgb` (0xRRGGBB); off, it is the quiet border. `glow()` is the state the drawing is made from.
 	virtual void setGlow(bool on, uint32_t rgb) = 0;
@@ -88,5 +91,8 @@ protected:
 	PluginFrame() = default;
 	Callbacks callbacks_ {};
 };
+
+/// WHO MAKES THE FRAME, where a host of the device has a window of its own kind for it; the arguments are `PluginFrame::create`'s. Empty, the plain frame is made.
+using PluginFrameMaker = std::function<std::unique_ptr<PluginFrame>(uint64_t transientFor, const std::string& title, uint32_t contentWidth, uint32_t contentHeight, double scale)>;
 
 } // namespace feathers::hosting

@@ -1157,13 +1157,16 @@ visage::Bounds ExpandedPanel::closeBounds() const {
 		     ExpandedOverlay::kCloseSize };
 }
 visage::Bounds ExpandedPanel::gripBounds() const {
-	if (folded_ || maximized_) {
-		return {}; // a strip has no size to change
+	if (folded_ || maximized_ || !onResizeTo_) {
+		return {}; // a strip has no size to change, and a panel nobody resizes offers no grip
 	}
 	return { std::max(0.0f, width() - kGripSize), std::max(0.0f, height() - kGripSize), kGripSize, kGripSize };
 }
 
 visage::Bounds ExpandedPanel::foldBounds() const {
+	if (!onFold_) {
+		return {}; // no mark for a verb the host does not have
+	}
 	// BESIDE THE ✕, one button's gap to its left — the same square, so the two read as a pair.
 	const visage::Bounds close = closeBounds();
 	constexpr float kGap = 6.0f;
@@ -1174,8 +1177,11 @@ visage::Bounds ExpandedPanel::foldBounds() const {
 
 
 visage::Bounds ExpandedPanel::maximizeBounds() const {
+	if (!onMaximize_) {
+		return {};
+	}
 	// ONE GAP INBOARD OF THE FOLD, the same square: close, fold, maximize read outward-in from the end the desk chose.
-	const visage::Bounds fold = foldBounds();
+	const visage::Bounds fold = foldBounds().width() > 0.0f ? foldBounds() : closeBounds();
 	constexpr float kGap = 6.0f;
 	const float x = windowControlsSide() == WindowControlsSide::Left ? fold.right() + kGap
 	                                                                 : fold.x() - kGap - ExpandedOverlay::kCloseSize;
@@ -1186,17 +1192,25 @@ visage::Bounds ExpandedPanel::menuBounds() const {
 	if (enableSource_ == nullptr || !enableSource_->hasDeviceMenu()) {
 		return {};
 	}
-	// ONE GAP INBOARD OF THE MAXIMIZE SQUARE, the same square: the "..." reads left of the window's own buttons.
-	const visage::Bounds max = maximizeBounds();
+	// ONE GAP INBOARD OF THE WINDOW'S OWN BUTTONS, the same square: the "..." reads left of them.
+	const visage::Bounds max = innermostButton();
 	constexpr float kGap = 6.0f;
 	const float x = windowControlsSide() == WindowControlsSide::Left ? max.right() + kGap
 	                                                                 : max.x() - kGap - ExpandedOverlay::kCloseSize;
 	return { x, max.y(), ExpandedOverlay::kCloseSize, ExpandedOverlay::kCloseSize };
 }
 
+visage::Bounds ExpandedPanel::innermostButton() const {
+	if (const visage::Bounds max = maximizeBounds(); max.width() > 0.0f) {
+		return max;
+	}
+	const visage::Bounds fold = foldBounds();
+	return fold.width() > 0.0f ? fold : closeBounds();
+}
+
 visage::Bounds ExpandedPanel::menuOrMaximizeBounds() const {
 	const visage::Bounds menu = menuBounds();
-	return menu.width() > 0.0f ? menu : maximizeBounds();
+	return menu.width() > 0.0f ? menu : innermostButton();
 }
 
 bool ExpandedPanel::openMenu() {
@@ -1422,8 +1436,7 @@ void ExpandedPanel::draw(visage::Canvas& canvas) {
 		}
 	}
 	// THE MAXIMIZE SQUARE, AS GEOMETRY: one outline square to grow, two offset ones (the restore mark) while maximized.
-	{
-		const visage::Bounds mx = maximizeBounds();
+	if (const visage::Bounds mx = maximizeBounds(); mx.width() > 0.0f) {
 		canvas.setColor(kMuted);
 		if (maximized_) {
 			canvas.roundedRectangleBorder(mx.x() + 3.0f, mx.y() + 5.0f, 6.0f, 6.0f, 1.0f, 1.2f);
@@ -1434,22 +1447,24 @@ void ExpandedPanel::draw(visage::Canvas& canvas) {
 		}
 	}
 	// THE FOLD CHEVRON, THE SAME WAY: pointing down while open (fold me), right while folded (open me).
-	const visage::Bounds fold = foldBounds();
-	const float fx = fold.x() + fold.width() * 0.5f;
-	const float fy = fold.y() + fold.height() * 0.5f;
-	const float arm = 3.5f;
-	if (folded_) {
-		canvas.segment(fx - arm * 0.5f, fy - arm, fx + arm * 0.5f, fy, 1.4f, true);
-		canvas.segment(fx + arm * 0.5f, fy, fx - arm * 0.5f, fy + arm, 1.4f, true);
-		return; // a strip has no grip
+	if (const visage::Bounds fold = foldBounds(); fold.width() > 0.0f) {
+		const float fx = fold.x() + fold.width() * 0.5f;
+		const float fy = fold.y() + fold.height() * 0.5f;
+		const float arm = 3.5f;
+		canvas.setColor(kMuted);
+		if (folded_) {
+			canvas.segment(fx - arm * 0.5f, fy - arm, fx + arm * 0.5f, fy, 1.4f, true);
+			canvas.segment(fx + arm * 0.5f, fy, fx - arm * 0.5f, fy + arm, 1.4f, true);
+			return; // a strip has no grip
+		}
+		canvas.segment(fx - arm, fy - arm * 0.5f, fx, fy + arm * 0.5f, 1.4f, true);
+		canvas.segment(fx, fy + arm * 0.5f, fx + arm, fy - arm * 0.5f, 1.4f, true);
 	}
-	canvas.segment(fx - arm, fy - arm * 0.5f, fx, fy + arm * 0.5f, 1.4f, true);
-	canvas.segment(fx, fy + arm * 0.5f, fx + arm, fy - arm * 0.5f, 1.4f, true);
-	if (maximized_) {
-		return; // the overlay owns the rectangle, so there is nothing to drag
-	}
-	// THE GRIP: three short diagonals in the corner, the mark every desktop reads as "drag me to resize".
+	// THE GRIP: three short diagonals in the corner, the mark every desktop reads as "drag me to resize". None while maximized or where nothing resizes.
 	const visage::Bounds grip = gripBounds();
+	if (grip.width() <= 0.0f) {
+		return;
+	}
 	canvas.setColor(withAlpha(kMuted, 0.8f));
 	for (int i = 0; i < 3; ++i) {
 		const float step = 4.0f * static_cast<float>(i + 1);

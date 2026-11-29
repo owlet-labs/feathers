@@ -718,6 +718,8 @@ add_library(feathers-ui STATIC
 	src/plugin/ui/inject_card.cpp
 	src/plugin/ui/plugin_card.cpp
 	src/plugin/ui/knob_list.cpp
+	src/plugin/ui/hosted_window.cpp
+	src/plugin/ui/window_kind.cpp
 	src/plugin/ui/eq_card.cpp
 	src/plugin/ui/eq_controls.cpp
 	src/plugin/ui/eq_expanded.cpp

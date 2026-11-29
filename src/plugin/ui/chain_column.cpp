@@ -600,6 +600,7 @@ void ChainColumn::wireCard(FxCard& card, DeviceInstanceId device) {
 	// A CARD THAT HOLDS CARDS (a rack inside this chain) opens ITS panels on this column's layers, which escalate to the outermost host.
 	card.setPresentedOn(surfaces_.get());
 	card.onSlotMenu = [this, device] { showSlotMenu(device); };
+	card.onWindowMenu = [this, device](const SlotMenuOrigin& origin) { showSlotMenu(device, &origin); };
 	// **THE SELECTION'S TWO ROADS** (backlog OA, D1; `LaneSelection`'s banner).
 	card.onCardPressed = [this, device] { selection_->focusPress(device); };
 	card.onCardSelectPress = [this, device](CardSelection::Press kind) { selection_->cardPress(device, kind); };

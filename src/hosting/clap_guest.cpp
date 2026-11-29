@@ -783,6 +783,19 @@ ClapGuest::GuiKind ClapGuest::guiKind() {
 	return gui->is_api_supported(plugin_, kGuiApi, true) ? GuiKind::FloatingOnly : GuiKind::None;
 }
 
+bool ClapGuest::guiRescale(double scale, uint32_t* width, uint32_t* height) {
+	const clap_plugin_gui* gui = guiExt(plugin_);
+	uint32_t w = 0;
+	uint32_t h = 0;
+	if (gui == nullptr || !guiOpen_ || gui->set_scale == nullptr || !gui->set_scale(plugin_, scale) || gui->get_size == nullptr || !gui->get_size(plugin_, &w, &h)
+	    || w == 0 || h == 0) {
+		return false;
+	}
+	*width = w;
+	*height = h;
+	return true;
+}
+
 bool ClapGuest::guiOpen(uint64_t parent, double scale, uint32_t* width, uint32_t* height) {
 	const clap_plugin_gui* gui = guiExt(plugin_);
 	if (gui == nullptr || guiOpen_ || guiKind() != GuiKind::Embedded) {

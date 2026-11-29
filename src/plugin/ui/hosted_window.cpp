@@ -1,0 +1,240 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the terms of the GNU
+ * General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * Feathers is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with Feathers. If not, see
+ * <https://www.gnu.org/licenses/>.
+ */
+#include "plugin/ui/hosted_window.h"
+
+#include "plugin/ui/theme.h"
+#include "plugin/ui/window_kind.h"
+
+#include <visage_app/application_window.h>
+#include <visage_windowing/windowing.h>
+
+#include <cmath>
+#include <vector>
+
+namespace feathers::ui {
+
+namespace {
+
+/// THE HEAD'S SOURCE: the device as an expanded view asks about it. It draws nothing; the panel reads its name, enable and menu.
+class HeadSource final : public ExpandedView {
+public:
+	explicit HeadSource(const PluginWindowHead& head) : name_(head.name) {
+		setWatched(head.host, head.descriptor, head.device);
+		onDeviceMenu = head.openMenu;
+	}
+	visage::Point minimumSize() const override { return { 0.0f, 0.0f }; }
+	std::string title() const override { return name_; }
+
+private:
+	std::string name_;
+};
+
+/// THE ASSIGN GLOW, over the panel and under no pointer: the margin round the plugin's window, in the host's colour.
+class Glow final : public visage::Frame {
+public:
+	Glow() { setIgnoresMouseEvents(true, false); }
+	bool on = false;
+	uint32_t rgb = 0;
+	void draw(visage::Canvas& canvas) override {
+		if (!on) {
+			return;
+		}
+		const float pad = ExpandedOverlay::kPanelPad;
+		const float top = ExpandedOverlay::kTitleHeight;
+		canvas.setColor(0xff000000u | rgb);
+		canvas.fill(0.0f, top, pad, std::max(0.0f, height() - top));
+		canvas.fill(width() - pad, top, pad, std::max(0.0f, height() - top));
+		canvas.fill(pad, height() - pad, std::max(0.0f, width() - 2.0f * pad), pad);
+	}
+};
+
+/// EVERYTHING visage OWNS FOR ONE WINDOW, retired as one.
+struct Shell {
+	std::unique_ptr<HeadSource> source;
+	std::unique_ptr<ExpandedPanel> panel;
+	std::unique_ptr<Glow> glow;
+	std::unique_ptr<visage::ApplicationWindow> window; // declared last: it goes first, its frame tree points at the above
+};
+
+std::vector<std::unique_ptr<Shell>>& retired() {
+	static std::vector<std::unique_ptr<Shell>> shells;
+	return shells;
+}
+
+class PluginWindowFrame final : public hosting::PluginFrame {
+public:
+	PluginWindowFrame(const PluginWindowHead& head, uint64_t transientFor, uint32_t width, uint32_t height, double scale)
+	    : scale_(scale > 0.0 ? static_cast<float>(scale) : 1.0f), width_(width), height_(height), shell_(std::make_unique<Shell>()) {
+		shell_->source = std::make_unique<HeadSource>(head);
+		shell_->panel = std::make_unique<ExpandedPanel>(
+		    [this] {
+			    if (callbacks_.closeRequested != nullptr) {
+				    callbacks_.closeRequested(callbacks_.ctx);
+			    }
+		    },
+		    [this] {
+			    dragging_ = window_kind::position(native_, &fromX_, &fromY_) && window_kind::pointer(&grabX_, &grabY_);
+		    },
+		    [this](visage::Point) {
+			    // BY THE POINTER ON THE SCREEN: the window moves under the hand, so its own coordinates move with every step.
+			    int x = 0;
+			    int y = 0;
+			    if (dragging_ && window_kind::pointer(&x, &y)) {
+				    window_kind::moveTo(native_, fromX_ + x - grabX_, fromY_ + y - grabY_);
+			    }
+		    });
+		ExpandedPanel& panel = *shell_->panel;
+		panel.wire();
+		panel.setTitle(head.name);
+		panel.setEnableSource(shell_->source.get());
+		panel.onKeyPress() = [this](const visage::KeyEvent& e) {
+			if (e.keyCode() == visage::KeyCode::Escape && callbacks_.escape != nullptr) {
+				callbacks_.escape(callbacks_.ctx);
+				return true;
+			}
+			return false;
+		};
+		shell_->glow = std::make_unique<Glow>();
+		shell_->window = std::make_unique<visage::ApplicationWindow>();
+		shell_->window->addChild(shell_->panel.get());
+		shell_->window->addChild(shell_->glow.get());
+		shell_->window->onWindowContentsResized() += [this] { layOut(); };
+		native_ = window_kind::show(*shell_->window, fullWidth(), fullHeight(), transientFor);
+		if (native_ == 0) {
+			return;
+		}
+		window_kind::hide(native_); // not shown until asked
+		content_ = window_kind::makeChild(native_, padPx(), titlePx(), static_cast<int>(width_), static_cast<int>(height_));
+		layOut();
+	}
+
+	~PluginWindowFrame() override {
+		// THE CHILD FIRST (the plugin has let go of it), then the window put away; visage's objects are freed later, outside any dispatch.
+		window_kind::destroyChild(content_);
+		if (shell_->window != nullptr) {
+			shell_->window->onWindowContentsResized().clear();
+		}
+		window_kind::hide(native_);
+		shell_->panel->setEnableSource(nullptr);
+		shell_->panel->onKeyPress().clear();
+		retired().push_back(std::move(shell_));
+	}
+
+	[[nodiscard]] bool made() const { return native_ != 0 && content_ != 0; }
+
+	uint64_t contentWindow() const override { return content_; }
+	uint64_t windowId() const override { return native_; }
+	Rect contentRect() const override { return { padPx(), titlePx(), static_cast<int>(width_), static_cast<int>(height_) }; }
+	int margin() const override { return padPx(); }
+	void setContentSize(uint32_t width, uint32_t height) override {
+		width_ = width;
+		height_ = height;
+		window_kind::resize(*shell_->window, fullWidth(), fullHeight());
+		window_kind::placeChild(content_, padPx(), titlePx(), static_cast<int>(width_), static_cast<int>(height_));
+		layOut(); // at once, from the size asked for: the window's own notice of it comes later, or not before the next draw
+	}
+	void setScale(double scale) override {
+		if (scale > 0.0) {
+			scale_ = static_cast<float>(scale); // laid out by the `setContentSize` that follows
+		}
+	}
+	void show() override { window_kind::raise(native_); }
+	void hide() override { window_kind::hide(native_); }
+	void setTitle(const std::string& title) override {
+		shell_->panel->setTitle(title);
+		shell_->window->setTitle(title);
+		shell_->panel->redraw();
+	}
+	void setGlow(bool on, uint32_t rgb) override {
+		shell_->glow->on = on;
+		shell_->glow->rgb = rgb & 0xFFFFFFu;
+		shell_->glow->redraw();
+	}
+	bool glow() const override { return shell_->glow->on; }
+	int fd() const override { return shell_->window->window() != nullptr ? shell_->window->window()->posixFd() : -1; }
+	void pump() override {
+		(void)shell_->panel->syncEnable();
+		(void)shell_->panel->syncSide();
+		if (shell_->window->window() != nullptr) {
+			shell_->window->window()->processPluginFdEvents(); // last: what it delivers may close this frame
+		}
+	}
+	bool pixelAt(int x, int y, uint32_t* rgb) const override { return window_kind::pixelAt(native_, x, y, rgb); }
+
+	[[nodiscard]] PluginWindowFacts facts() const {
+		window_kind::Facts f;
+		(void)window_kind::facts(native_, &f);
+		return { shell_->panel.get(), static_cast<int>(std::lround(shell_->panel->width() * scale_)), f.width };
+	}
+
+private:
+	[[nodiscard]] int padPx() const { return static_cast<int>(std::lround(ExpandedOverlay::kPanelPad * scale_)); }
+	[[nodiscard]] int titlePx() const { return static_cast<int>(std::lround(ExpandedOverlay::kTitleHeight * scale_)); }
+	[[nodiscard]] int fullWidth() const { return static_cast<int>(width_) + 2 * padPx(); }
+	[[nodiscard]] int fullHeight() const { return static_cast<int>(height_) + titlePx() + padPx(); }
+	/// THE HEAD AND THE GLOW OVER THE WHOLE WINDOW, from the size the window is to be: logical units at the editor's scale, set every time (a scale change moves
+	/// nothing logical).
+	void layOut() {
+		if (shell_ == nullptr || shell_->window == nullptr) {
+			return;
+		}
+		shell_->window->setDpiScale(scale_);
+		const float w = static_cast<float>(fullWidth()) / scale_;
+		const float h = static_cast<float>(fullHeight()) / scale_;
+		shell_->panel->setBounds(0.0f, 0.0f, w, h);
+		shell_->glow->setBounds(0.0f, 0.0f, w, h);
+		shell_->panel->redraw();
+		shell_->glow->redraw();
+	}
+
+	float scale_ = 1.0f;
+	uint32_t width_ = 0;
+	uint32_t height_ = 0;
+	std::unique_ptr<Shell> shell_;
+	uint64_t native_ = 0;
+	uint64_t content_ = 0;
+	bool dragging_ = false;
+	int grabX_ = 0;
+	int grabY_ = 0;
+	int fromX_ = 0;
+	int fromY_ = 0;
+};
+
+} // namespace
+
+hosting::PluginFrameMaker pluginWindowMaker(PluginWindowHead head) {
+	if (!window_kind::available()) {
+		return {};
+	}
+	return [head = std::move(head)](uint64_t transientFor, const std::string&, uint32_t width, uint32_t height, double scale) -> std::unique_ptr<hosting::PluginFrame> {
+		releaseRetiredPluginWindows();
+		auto frame = std::make_unique<PluginWindowFrame>(head, transientFor, width, height, scale);
+		if (!frame->made()) {
+			return nullptr;
+		}
+		return frame;
+	};
+}
+
+void releaseRetiredPluginWindows() { retired().clear(); }
+
+PluginWindowFacts pluginWindowFacts(const hosting::PluginFrame* frame) {
+	const auto* ours = dynamic_cast<const PluginWindowFrame*>(frame);
+	return ours != nullptr ? ours->facts() : PluginWindowFacts {};
+}
+
+} // namespace feathers::ui

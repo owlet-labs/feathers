@@ -1,0 +1,240 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the terms of the GNU
+ * General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * Feathers is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with Feathers. If not, see
+ * <https://www.gnu.org/licenses/>.
+ */
+#include "plugin/ui/window_kind.h"
+
+#include <visage_app/application_window.h>
+#include <visage_windowing/windowing.h>
+
+#if defined(__linux__)
+// (after visage: Xlib's macros collide with its names)
+#include <X11/Xatom.h>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#endif
+
+namespace feathers::ui::window_kind {
+
+#if defined(__linux__)
+
+namespace {
+
+/// OUR OWN CONNECTION, for properties, moving and child windows; visage keeps its own for drawing.
+::Display* display() {
+	static ::Display* d = XOpenDisplay(nullptr);
+	return d;
+}
+
+::Atom atom(const char* name) { return XInternAtom(display(), name, False); }
+
+bool hasProperty(::Window w, ::Atom property) {
+	::Atom type = 0;
+	int format = 0;
+	unsigned long n = 0;
+	unsigned long after = 0;
+	unsigned char* data = nullptr;
+	const int result = XGetWindowProperty(display(), w, property, 0, 0, False, AnyPropertyType, &type, &format, &n, &after, &data);
+	if (data != nullptr) {
+		XFree(data);
+	}
+	return result == Success && type != 0;
+}
+
+/// The client top-level that holds `w`: the first window up the tree the window manager manages (WM_STATE), else the root's child.
+::Window topLevelOf(::Window w) {
+	while (w != 0) {
+		if (hasProperty(w, atom("WM_STATE"))) {
+			return w;
+		}
+		::Window root = 0;
+		::Window parent = 0;
+		::Window* children = nullptr;
+		unsigned count = 0;
+		if (XQueryTree(display(), w, &root, &parent, &children, &count) == 0) {
+			return 0;
+		}
+		if (children != nullptr) {
+			XFree(children);
+		}
+		if (parent == 0 || parent == root) {
+			return w;
+		}
+		w = parent;
+	}
+	return 0;
+}
+
+} // namespace
+
+bool available() noexcept { return display() != nullptr; }
+
+uint64_t show(visage::ApplicationWindow& window, int width, int height, uint64_t transientFor) {
+	if (display() == nullptr || width <= 0 || height <= 0) {
+		return 0;
+	}
+	// visage creates and maps in one call, so the window is first made one the window manager ignores (a popup: override-redirect), then handed to it with our
+	// hints in place before it sees it.
+	window.setWindowDecoration(visage::Window::Decoration::Popup);
+	window.show(visage::Dimension::nativePixels(width), visage::Dimension::nativePixels(height));
+	if (window.window() == nullptr) {
+		return 0;
+	}
+	const auto w = static_cast<::Window>(reinterpret_cast<uintptr_t>(window.window()->nativeHandle()));
+	::Display* d = display();
+	XSync(d, False);
+	XUnmapWindow(d, w);
+	XSetWindowAttributes attributes {};
+	attributes.override_redirect = False;
+	XChangeWindowAttributes(d, w, CWOverrideRedirect, &attributes);
+	XWMHints hints {};
+	hints.flags = InputHint;
+	hints.input = False;
+	XSetWMHints(d, w, &hints);
+	::Atom closeOnly = atom("WM_DELETE_WINDOW"); // and no WM_TAKE_FOCUS: the "no input" model
+	XSetWMProtocols(d, w, &closeOnly, 1);
+	const long motif[5] = { 2, 0, 0, 0, 0 }; // no decorations
+	XChangeProperty(d, w, atom("_MOTIF_WM_HINTS"), atom("_MOTIF_WM_HINTS"), 32, PropModeReplace, reinterpret_cast<const unsigned char*>(motif), 5);
+	const ::Atom type = atom("_NET_WM_WINDOW_TYPE_UTILITY");
+	XChangeProperty(d, w, atom("_NET_WM_WINDOW_TYPE"), XA_ATOM, 32, PropModeReplace, reinterpret_cast<const unsigned char*>(&type), 1);
+	const long userTime = 0; // do not take focus on mapping
+	XChangeProperty(d, w, atom("_NET_WM_USER_TIME"), XA_CARDINAL, 32, PropModeReplace, reinterpret_cast<const unsigned char*>(&userTime), 1);
+	if (const ::Window top = transientFor != 0 ? topLevelOf(static_cast<::Window>(transientFor)) : 0; top != 0) {
+		XSetTransientForHint(d, w, top);
+	}
+	XMapRaised(d, w);
+	XSync(d, False);
+	return w;
+}
+
+void resize(visage::ApplicationWindow& window, int width, int height) {
+	window.setWindowDimensions(visage::Dimension::nativePixels(width), visage::Dimension::nativePixels(height));
+	if (window.window() != nullptr && display() != nullptr) {
+		XResizeWindow(display(), static_cast<::Window>(reinterpret_cast<uintptr_t>(window.window()->nativeHandle())), static_cast<unsigned>(width),
+		              static_cast<unsigned>(height));
+		XSync(display(), False);
+	}
+}
+
+bool position(uint64_t window, int* x, int* y) {
+	::Window child = 0;
+	return display() != nullptr && window != 0
+	       && XTranslateCoordinates(display(), static_cast<::Window>(window), DefaultRootWindow(display()), 0, 0, x, y, &child) != 0;
+}
+
+void moveTo(uint64_t window, int x, int y) {
+	if (display() != nullptr && window != 0) {
+		XMoveWindow(display(), static_cast<::Window>(window), x, y);
+		XFlush(display());
+	}
+}
+
+bool pointer(int* x, int* y) {
+	::Window root = 0;
+	::Window child = 0;
+	int wx = 0;
+	int wy = 0;
+	unsigned mask = 0;
+	return display() != nullptr && XQueryPointer(display(), DefaultRootWindow(display()), &root, &child, x, y, &wx, &wy, &mask) != 0;
+}
+
+void raise(uint64_t window) {
+	if (display() != nullptr && window != 0) {
+		XMapRaised(display(), static_cast<::Window>(window));
+		XSync(display(), False);
+	}
+}
+
+void hide(uint64_t window) {
+	if (display() != nullptr && window != 0) {
+		XUnmapWindow(display(), static_cast<::Window>(window));
+		XSync(display(), False);
+	}
+}
+
+uint64_t makeChild(uint64_t window, int x, int y, int width, int height) {
+	if (display() == nullptr || window == 0 || width <= 0 || height <= 0) {
+		return 0;
+	}
+	const ::Window child = XCreateSimpleWindow(display(), static_cast<::Window>(window), x, y, static_cast<unsigned>(width), static_cast<unsigned>(height), 0, 0, 0);
+	XMapWindow(display(), child);
+	XSync(display(), False);
+	return child;
+}
+
+void placeChild(uint64_t child, int x, int y, int width, int height) {
+	if (display() != nullptr && child != 0 && width > 0 && height > 0) {
+		XMoveResizeWindow(display(), static_cast<::Window>(child), x, y, static_cast<unsigned>(width), static_cast<unsigned>(height));
+		XRaiseWindow(display(), static_cast<::Window>(child));
+		XSync(display(), False);
+	}
+}
+
+void destroyChild(uint64_t child) {
+	if (display() != nullptr && child != 0) {
+		XDestroyWindow(display(), static_cast<::Window>(child));
+		XSync(display(), False);
+	}
+}
+
+bool pixelAt(uint64_t window, int x, int y, uint32_t* rgb) {
+	if (display() == nullptr || window == 0) {
+		return false;
+	}
+	XSync(display(), False);
+	XImage* image = XGetImage(display(), static_cast<::Window>(window), x, y, 1, 1, AllPlanes, ZPixmap);
+	if (image == nullptr) {
+		return false;
+	}
+	*rgb = static_cast<uint32_t>(XGetPixel(image, 0, 0)) & 0xFFFFFFu;
+	XDestroyImage(image);
+	return true;
+}
+
+bool facts(uint64_t window, Facts* out) {
+	XWindowAttributes a {};
+	if (display() == nullptr || window == 0 || XGetWindowAttributes(display(), static_cast<::Window>(window), &a) == 0) {
+		return false;
+	}
+	out->width = a.width;
+	out->height = a.height;
+	if (XWMHints* hints = XGetWMHints(display(), static_cast<::Window>(window)); hints != nullptr) {
+		out->takesInput = (hints->flags & InputHint) == 0 || hints->input != False;
+		XFree(hints);
+	}
+	::Window top = 0;
+	out->transientFor = XGetTransientForHint(display(), static_cast<::Window>(window), &top) != 0 ? top : 0;
+	return true;
+}
+
+#else
+
+bool available() noexcept { return false; }
+uint64_t show(visage::ApplicationWindow&, int, int, uint64_t) { return 0; }
+void resize(visage::ApplicationWindow&, int, int) {}
+bool position(uint64_t, int*, int*) { return false; }
+bool pointer(int*, int*) { return false; }
+void moveTo(uint64_t, int, int) {}
+void raise(uint64_t) {}
+void hide(uint64_t) {}
+uint64_t makeChild(uint64_t, int, int, int, int) { return 0; }
+void placeChild(uint64_t, int, int, int, int) {}
+void destroyChild(uint64_t) {}
+bool pixelAt(uint64_t, int, int, uint32_t*) { return false; }
+bool facts(uint64_t, Facts*) { return false; }
+
+#endif
+
+} // namespace feathers::ui::window_kind

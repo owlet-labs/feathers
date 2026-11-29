@@ -583,6 +583,7 @@ void FxLane::ensureCard(size_t slot) {
 	// rebuilt after a remove is the face of a DIFFERENT device, so the slot has to be bound here
 	// rather than remembered by the card.
 	cards_[slot]->onSlotMenu = [this, slot] { showSlotMenu(slot); };
+	cards_[slot]->onWindowMenu = [this, id = bridge_.fxDeviceAt(slot)](const SlotMenuOrigin& origin) { (void)showSlotMenuFor(id, origin); };
 	// **THE SELECTION'S TWO ROADS** (backlog OA, D1; `LaneSelection`'s banner): any press on the card, a knob's
 	// included, and the card's own press with the modifier held. By DEVICE, which the selection keeps across a reorder.
 	cards_[slot]->onCardPressed = [this, device] { selection_->focusPress(device); };

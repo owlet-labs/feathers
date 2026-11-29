@@ -67,6 +67,8 @@
 
 namespace feathers::ui {
 
+struct SlotMenuOrigin;
+
 class SurfaceLayers;
 
 /// **THE ONE GREYING FOR EVERY CARD — A CHILD ON TOP, NOT A FILL UNDERNEATH.**
@@ -1511,6 +1513,9 @@ public:
 	/// this is and only the lane can act on the chain. A card whose callback is empty simply has no
 	/// such verb — which is what a card outside a lane should have.
 	std::function<void()> onSlotMenu;
+	/// The same menu opened from a window that stands for this card's device (the hosted plugin's editor), anchored where that window says. Installed by the
+	/// lane beside `onSlotMenu`, by the device's id, which a reorder keeps.
+	std::function<void(const SlotMenuOrigin&)> onWindowMenu;
 
 	void pressSlotMenu() {
 		if (onSlotMenu) {

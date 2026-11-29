@@ -208,7 +208,9 @@ struct EditorInfo {
 };
 [[nodiscard]] EditorInfo editorInfo(const void* storage);
 /// OPEN THE EDITOR in our frame, above the host's window `transientFor` (a native id; 0 for none) at `scale`; true when it is open (or already was).
-bool openEditor(void* storage, uint64_t transientFor, double scale);
+bool openEditor(void* storage, uint64_t transientFor, double scale, const hosting::PluginFrameMaker& maker = {});
+/// THE HOST'S SCALE CHANGED with the editor open (a zoom, another monitor): the frame and the plugin follow.
+void setEditorScale(void* storage, double scale);
 /// CLOSE IT (the plugin's window first, then ours). Safe when none is open.
 void closeEditor(void* storage);
 /// THE ASSIGN GLOW'S COLOUR (0xRRGGBB): the card sets the host's own mapping colour; the frame wears it while a modulation assign runs.

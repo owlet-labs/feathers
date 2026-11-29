@@ -41,6 +41,7 @@
 #include "plugin/ui/expanded_overlay.h"
 #include "plugin/ui/surface_layers.h"
 #include "plugin/ui/windowed_expanded.h"
+#include "plugin/ui/hosted_window.h"
 #include "plugin/bridge_device_host.h"
 #include "plugin/ui/expanded_views.h"
 #include "rack/chain_expanded.h"
@@ -1181,6 +1182,7 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 		// BEFORE `processPluginFdEvents` drains a single X event, so no dispatch is in flight and no
 		// draw is underway — which is exactly what freeing a retired card requires and what the lane
 		// could not check for itself. See `FxLane::releaseRetiredCards`.
+		ui::releaseRetiredPluginWindows();
 		if (fxLane != nullptr) {
 			fxLane->releaseRetiredCards();
 			// AND A CARD HELD AT THE LANE'S EDGE SCROLLS IT (backlog DB) — this tick is the only clock a

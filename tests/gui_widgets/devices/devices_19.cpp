@@ -35,6 +35,8 @@
 #include "plugin/ui/mod_state.h"
 #include "plugin/ui/notify_tray.h"
 #include "plugin/ui/plugin_card.h"
+#include "plugin/ui/hosted_window.h"
+#include "plugin/ui/window_kind.h"
 
 #include <algorithm>
 #include <array>
@@ -477,7 +479,11 @@ TEST_CASE("an armed source glows the plugin's frame and Escape there ends the as
 		CHECK(frame->glow());
 		// IN THE HOST'S OWN MAPPING COLOUR, handed on by the card.
 		uint32_t pixel = 0;
-		REQUIRE(frame->pixelAt(frame->margin() / 2 + 1, frame->contentRect().y + 10, &pixel));
+		for (int i = 0; i < 100 && pixel != (ui::kModulation & 0xFFFFFFu); ++i) {
+			pl::kAudioOps.service(storage); // the window draws on the device's beat
+			usleep(10000);
+			REQUIRE(frame->pixelAt(frame->margin() / 2 + 1, frame->contentRect().y + 10, &pixel));
+		}
 		CHECK(pixel == (ui::kModulation & 0xFFFFFFu));
 		pl::pressEscapeForTest(storage);
 		(void)card.updateContent();
@@ -557,6 +563,137 @@ TEST_CASE("the Plugin card of a blocklisted plugin says it is blocked, why, and 
 	pl::setEnvOverrideAllowed(true);
 	std::error_code ec;
 	fs::remove_all(root, ec);
+}
+
+namespace {
+
+/// THE CARD'S OPEN, which seats the editor in our own kind of window; the frame it made.
+const feathers::hosting::PluginFrame* openedFrame(PluginCardRig& r) {
+	r.d->card->pressOpenForTest();
+	REQUIRE(pl::editorInfo(r.inst->storage).open);
+	const feathers::hosting::PluginFrame* frame = pl::frameForTest(r.inst->storage);
+	REQUIRE(frame != nullptr);
+	return frame;
+}
+
+} // namespace
+
+TEST_CASE("the plugin editor's window is borderless with our head over the plugin's window at native widths and follows a resize at either scale") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		return;
+	}
+	for (const float scale : { 1.0f, 1.75f }) {
+		CAPTURE(scale);
+		PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
+		if (!r) {
+			return;
+		}
+		r.d->card->setDpiScale(scale);
+		const feathers::hosting::PluginFrame* frame = openedFrame(r);
+		const ui::PluginWindowFacts facts = ui::pluginWindowFacts(frame);
+		REQUIRE(facts.panel != nullptr); // our kind, not the plain frame
+		ui::window_kind::Facts native;
+		REQUIRE(ui::window_kind::facts(frame->windowId(), &native));
+		CHECK_FALSE(native.takesInput);
+		// THE PROBE'S EDITOR SIZE, with the head's 28 and the pad of the panel at the editor's scale, restated.
+		const auto px = [scale](float logical) { return static_cast<int>(std::lround(logical * scale)); };
+		const int pad = px(ui::ExpandedOverlay::kPanelPad);
+		const int head = px(28.0f);
+		const auto at = frame->contentRect();
+		CHECK(at.x == pad);
+		CHECK(at.y == head);
+		CHECK(native.width == at.width + 2 * pad);
+		CHECK(native.height == at.height + head + pad);
+		CHECK(std::abs(facts.headWidth - native.width) <= 1);
+		CHECK(facts.panel->title() == "Feathers Test Probe");
+		// THE PLUGIN ASKS FOR ANOTHER SIZE: the window and the head go with it at once.
+		probeOf(r.inst->storage).guiRequestResize(rawPlugin(r.inst->storage), 640, 200);
+		pl::kAudioOps.service(r.inst->storage);
+		pl::kAudioOps.service(r.inst->storage);
+		const ui::PluginWindowFacts after = ui::pluginWindowFacts(frame);
+		REQUIRE(ui::window_kind::facts(frame->windowId(), &native));
+		CHECK(frame->contentRect().width == 640);
+		CHECK(native.width == 640 + 2 * pad);
+		CHECK(native.height == 200 + head + pad);
+		CHECK(std::abs(after.headWidth - native.width) <= 1);
+		// AT ONCE, before any event of the window's is delivered: the head already spans what was asked for.
+		auto* asked = const_cast<feathers::hosting::PluginFrame*>(frame);
+		asked->setContentSize(500, 150);
+		const ui::PluginWindowFacts now = ui::pluginWindowFacts(frame);
+		CHECK(now.windowWidth == 500 + 2 * pad);
+		CHECK(std::abs(now.headWidth - now.windowWidth) <= 1);
+		// THE EDITOR'S SCALE CHANGES UNDER IT: the head and the margin follow, at native widths.
+		const float other = scale == 1.0f ? 1.5f : 1.25f;
+		r.d->card->setDpiScale(other);
+		const int pad2 = static_cast<int>(std::lround(ui::ExpandedOverlay::kPanelPad * other));
+		const ui::PluginWindowFacts scaled = ui::pluginWindowFacts(frame);
+		CHECK(frame->margin() == pad2);
+		CHECK(scaled.windowWidth == frame->contentRect().width + 2 * pad2);
+		CHECK(std::abs(scaled.headWidth - scaled.windowWidth) <= 1);
+		pl::closeEditor(r.inst->storage);
+		ui::releaseRetiredPluginWindows();
+	}
+}
+
+TEST_CASE("the plugin window's head toggles the device and opens its menu and closes the editor and its margin glows while an assign runs") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		return;
+	}
+	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
+	if (!r) {
+		return;
+	}
+	ui::PluginCard* card = r.d->card;
+	void* storage = r.inst->storage;
+	int menus = 0;
+	card->onWindowMenu = [&](const ui::SlotMenuOrigin& origin) {
+		++menus;
+		CHECK(origin.source != nullptr);
+	};
+	ui::ModState mod;
+	card->setModulation(&mod, nullptr);
+	const feathers::hosting::PluginFrame* frame = openedFrame(r);
+	ui::ExpandedPanel* panel = ui::pluginWindowFacts(frame).panel;
+	REQUIRE(panel != nullptr);
+	const auto press = [&](visage::Bounds b) {
+		panel->onMouseDown().callback(at(b.x() + b.width() * 0.5f, b.y() + b.height() * 0.5f));
+		panel->onMouseUp().callback(at(b.x() + b.width() * 0.5f, b.y() + b.height() * 0.5f));
+	};
+	CHECK(panel->foldBounds().width() == 0.0f); // no marks for verbs a window of this kind does not have
+	CHECK(panel->maximizeBounds().width() == 0.0f);
+	// THE ENABLE SQUARE IS THE DEVICE'S.
+	REQUIRE(panel->enableBounds().width() > 0.0f);
+	press(panel->enableBounds());
+	CHECK(r.d->f.deviceHost.fieldAt(r.d->device, pl::kEnableControl) == 0.0f);
+	press(panel->enableBounds());
+	CHECK(r.d->f.deviceHost.fieldAt(r.d->device, pl::kEnableControl) == 1.0f);
+	REQUIRE(panel->menuBounds().width() > 0.0f);
+	press(panel->menuBounds());
+	CHECK(menus == 1);
+	// THE GLOW IN THE MARGIN while a source is armed, on the screen.
+	(void)mod.arm(true);
+	(void)card->updateContent();
+	CHECK(frame->glow());
+	for (int i = 0; i < 20; ++i) {
+		pl::kAudioOps.service(storage);
+		usleep(10000);
+	}
+	uint32_t pixel = 0;
+	REQUIRE(frame->pixelAt(frame->margin() / 2, frame->contentRect().y + 10, &pixel));
+	CHECK(pixel == (ui::kModulation & 0xFFFFFFu));
+	if (const char* dir = std::getenv("FEATHERS_PLUGIN_SHOT_DIR")) { // the venue for LOOKING
+		char command[1024];
+		std::snprintf(command, sizeof(command), "import -window 0x%llx '%s/plugin-window-armed.png'", static_cast<unsigned long long>(frame->windowId()), dir);
+		MESSAGE(command << " -> " << std::system(command));
+	}
+	(void)mod.arm(false);
+	(void)card->updateContent();
+	CHECK_FALSE(frame->glow());
+	// THE ✕ CLOSES THE EDITOR, on the device's next beat.
+	press(panel->closeBounds());
+	pl::kAudioOps.service(storage);
+	CHECK_FALSE(pl::editorInfo(storage).open);
+	ui::releaseRetiredPluginWindows();
 }
 
 // A PICTURE OF THE CARD, when FEATHERS_PLUGIN_SHOT_DIR names a directory: over a plugin of many parameters, in a vertical lane and a horizontal one, with a parameter

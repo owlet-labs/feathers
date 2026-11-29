@@ -497,6 +497,8 @@ public:
 private:
 	/// The innermost of the fixed marks: the "..." when there is one, else the maximize square. What the enable chip and the accessory sit inboard of.
 	visage::Bounds menuOrMaximizeBounds() const;
+	/// The window button furthest in: maximize, else the fold, else the ✕ (a host without a verb has no mark for it).
+	visage::Bounds innermostButton() const;
 public:
 	void setMaximized(bool maximized) { maximized_ = maximized; }
 	[[nodiscard]] bool maximized() const noexcept { return maximized_; }

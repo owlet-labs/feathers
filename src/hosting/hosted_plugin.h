@@ -160,6 +160,8 @@ public:
 	/// The size the editor can take nearest to the one asked (`adjust_size`), and whether it can be resized at all.
 	[[nodiscard]] virtual bool guiCanResize() = 0;
 	[[nodiscard]] virtual bool guiSetSize(uint32_t* width, uint32_t* height) = 0;
+	/// THE HOST'S SCALE CHANGED WITH THE EDITOR OPEN: told to the plugin; true with its size when it took the scale and says how large it now is.
+	[[nodiscard]] virtual bool guiRescale(double scale, uint32_t* width, uint32_t* height) = 0;
 	virtual void guiShow() = 0;
 	virtual void guiHide() = 0;
 	/// DESTROY THE EDITOR. Always before the plugin is deactivated or destroyed, and the plugin's window is never touched after.

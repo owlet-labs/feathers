@@ -567,6 +567,14 @@ struct LeafServices {
 	}
 };
 
+/// WHERE A CONTAINER'S HOST SENDS BACK WHAT FIRED of the leaf roads it handed the container (`ContainerOps::setLeafHost`): a timer registered through them, a
+/// descriptor watched through them. Either may be null.
+struct LeafEvents {
+	void* ctx = nullptr;
+	void (*timer)(void* ctx, uint32_t timerId) = nullptr;
+	void (*fd)(void* ctx, int fd, uint32_t flags) = nullptr;
+};
+
 struct AudioOps {
 	size_t stateBytes;
 	size_t stateAlign;
@@ -1389,6 +1397,11 @@ struct ContainerOps {
 	/// that holds one but has been stolen and is fading: its per-voice values stop being written, so the fade runs down from where
 	/// the voice stood. AUDIO THREAD, before the host's modulator tick; allocates nothing; null for a container with no use for it.
 	void (*voiceNote)(void* storage, size_t voice, int32_t noteId, int16_t channel, int16_t key, int state) = nullptr;
+	/// **THE HOST'S LEAF ROADS, FOR THE DEVICES INSIDE** — handed to a container as `AudioOps::setHost` hands them to a leaf: at provision, before the body loads,
+	/// and withdrawn (an empty table) while the table before is still good, so that what the devices inside registered is given back. The container passes it to
+	/// every chain it holds, now or built later, and each serves its own devices through it (a wake, a callback, a restart, timers, descriptors), at any depth.
+	/// Returns where the host sends back a timer or a descriptor of this table's that fired. MESSAGE THREAD. APPENDED.
+	LeafEvents (*setLeafHost)(void* storage, const LeafServices& services) = nullptr;
 };
 
 //------------------------------------------------------------------------------------//

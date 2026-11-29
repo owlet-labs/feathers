@@ -832,6 +832,8 @@ public:
 	void setVoices(size_t voices);
 	void setOuterGate(const device::OuterGate& gate);
 	void setHostSlots(const device::HostSlotLink& link);
+	/// THE HOST'S LEAF ROADS, to every chain's devices and the lane's (`ContainerOps::setLeafHost`).
+	device::LeafEvents setLeafHost(const device::LeafServices& above);
 	device::RouteDrop service();
 	bool saveState(const device::ByteSink& sink) const;
 	bool loadState(const uint8_t* data, size_t bytes);
@@ -1034,6 +1036,7 @@ private:
 	size_t voices_ = 0;
 	device::OuterGate outerGate_ {};
 	device::HostSlotLink slotLink_ {};
+	device::LeafServices leafHost_ {};
 	uint16_t nextChainId_ = 0;
 	uint64_t revision_ = 0;
 	/// The chain count the host last had text for (`retextIfCountMoved`).

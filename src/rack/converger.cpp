@@ -70,30 +70,143 @@ void Converger::unhookOuterGates() noexcept {
 		    && slot.storage != nullptr) {
 			desc->container->setOuterGate(slot.storage.get(), none);
 		}
-		handLeafServices(desc, slot.storage.get(), kNoInstance, false);
+		handLeafServices(desc, slot.storage.get(), slot.id, false);
 	}
 	for (HeldSite& held : sites_) {
 		if (held.site != nullptr) {
 			siteContainerOps().setOuterGate(held.site.get(), none);
+			handSite(held, false);
 		}
 	}
 }
 
 void Converger::handLeafServices(const device::Descriptor* desc, void* storage, DeviceInstanceId self, bool give) {
-	if (desc == nullptr || desc->audio == nullptr || desc->audio->setHost == nullptr || storage == nullptr) {
+	if (desc == nullptr || storage == nullptr) {
+		return;
+	}
+	// A LEAF TAKES THE TABLE ITSELF; A CONTAINER TAKES IT FOR THE DEVICES INSIDE, and answers with where to send back what fires.
+	const bool leaf = desc->audio != nullptr && desc->audio->setHost != nullptr;
+	const bool container = desc->container != nullptr && desc->container->setLeafHost != nullptr;
+	if (!leaf && !container) {
 		return;
 	}
 	if (!give) {
-		desc->audio->setHost(storage, device::LeafServices {});
+		if (container) {
+			(void)desc->container->setLeafHost(storage, device::LeafServices {});
+		}
+		if (leaf) {
+			desc->audio->setHost(storage, device::LeafServices {});
+		}
 		return;
 	}
 	std::unique_ptr<LeafContext>& ctx = leafContexts_[self];
 	if (ctx == nullptr) {
-		ctx = std::make_unique<LeafContext>(LeafContext { this, self });
+		ctx = std::make_unique<LeafContext>(LeafContext { this, self, false });
 	}
+	const device::LeafServices s = servicesFor(ctx.get());
+	if (container) {
+		leafEvents_[{ self, false }] = desc->container->setLeafHost(storage, s);
+	}
+	if (leaf) {
+		desc->audio->setHost(storage, s);
+	}
+}
+
+void Converger::handSite(HeldSite& held, bool give) noexcept {
+	const device::ContainerOps& ops = siteContainerOps();
+	if (held.site == nullptr || held.hosted == give || ops.setLeafHost == nullptr) {
+		return;
+	}
+	held.hosted = give;
+	if (!give) {
+		(void)ops.setLeafHost(held.site.get(), device::LeafServices {});
+		leafEvents_.erase({ held.id, true });
+		return;
+	}
+	std::unique_ptr<LeafContext>& ctx = siteContexts_[held.id];
+	if (ctx == nullptr) {
+		ctx = std::make_unique<LeafContext>(LeafContext { this, held.id, true });
+	}
+	leafEvents_[{ held.id, true }] = ops.setLeafHost(held.site.get(), servicesFor(ctx.get()));
+}
+
+void Converger::handEveryLeaf(bool give) noexcept {
+	for (size_t lane = 0; lane < engine_.slotCount(); ++lane) {
+		const Slot& slot = engine_.slotAtLane(lane);
+		handLeafServices(slot.desc.load(std::memory_order_acquire), slot.storage.get(), slot.id, give);
+	}
+	for (HeldSite& held : sites_) {
+		handSite(held, give);
+	}
+}
+
+void Converger::setLeafHost(const device::LeafServices& above) {
+	const device::LeafServices next = device::LeafServices::taken(above);
+	if (next.host == nullptr) {
+		if (above_.host != nullptr) {
+			handEveryLeaf(false); // while the table is still good, so that what they registered is given back
+			dropLeafRegistrations();
+			above_ = {};
+			timerHooks_ = {};
+			withdrawn_ = true;
+		}
+		return;
+	}
+	above_ = next;
+	OuterTimerHooks h;
+	h.ctx = &above_;
+	h.registerTimer = [](void* ctx, uint32_t periodMs, uint32_t* outerId) {
+		const auto* a = static_cast<const device::LeafServices*>(ctx);
+		if (!a->offers(&device::LeafServices::registerTimer)) {
+			return false;
+		}
+		*outerId = a->registerTimer(a->host, a->self, periodMs);
+		return *outerId != 0;
+	};
+	h.unregisterTimer = [](void* ctx, uint32_t outerId) {
+		const auto* a = static_cast<const device::LeafServices*>(ctx);
+		if (a->offers(&device::LeafServices::unregisterTimer)) {
+			a->unregisterTimer(a->host, a->self, outerId);
+		}
+	};
+	h.registerFd = [](void* ctx, int fd, uint32_t flags) {
+		const auto* a = static_cast<const device::LeafServices*>(ctx);
+		return a->offers(&device::LeafServices::registerFd) && a->registerFd(a->host, a->self, fd, flags);
+	};
+	h.unregisterFd = [](void* ctx, int fd) {
+		const auto* a = static_cast<const device::LeafServices*>(ctx);
+		if (a->offers(&device::LeafServices::unregisterFd)) {
+			a->unregisterFd(a->host, a->self, fd);
+		}
+	};
+	h.requestCallback = [](void* ctx) {
+		const auto* a = static_cast<const device::LeafServices*>(ctx);
+		if (a->offers(&device::LeafServices::requestCallback)) {
+			a->requestCallback(a->host, a->self);
+		}
+	};
+	h.requestProcess = [](void* ctx) {
+		const auto* a = static_cast<const device::LeafServices*>(ctx);
+		if (a->offers(&device::LeafServices::requestProcess)) {
+			a->requestProcess(a->host, a->self);
+		}
+	};
+	h.requestRestart = [](void* ctx) {
+		const auto* a = static_cast<const device::LeafServices*>(ctx);
+		if (a->offers(&device::LeafServices::requestRestart)) {
+			a->requestRestart(a->host, a->self);
+		}
+	};
+	timerHooks_ = h;
+	if (std::exchange(withdrawn_, false)) {
+		handEveryLeaf(true); // a chain taken back whole: its devices get their services again
+	}
+}
+
+device::LeafServices Converger::servicesFor(LeafContext* ctx) {
 	device::LeafServices s;
-	s.host = ctx.get();
-	s.self = self;
+	s.host = ctx;
+	s.self = ctx->id;
 	// THE HOST'S OWN ROADS: the gate this host makes for any id already writes a field and marks the patch (the container's mirror).
 	s.setOwnField = [](void* host, DeviceInstanceId id, size_t control, float value) {
 		auto* c = static_cast<LeafContext*>(host);
@@ -130,17 +243,22 @@ void Converger::handLeafServices(const device::Descriptor* desc, void* storage, 
 		}
 	};
 	s.requestRestart = [](void* host, DeviceInstanceId) {
-		static_cast<LeafContext*>(host)->conv->leafRestart_.store(true, std::memory_order_release);
+		Converger* conv = static_cast<LeafContext*>(host)->conv;
+		conv->leafRestart_.store(true, std::memory_order_release);
+		if (conv->timerHooks_.requestRestart != nullptr) {
+			conv->timerHooks_.requestRestart(conv->timerHooks_.ctx);
+		}
 	};
 	s.registerTimer = [](void* host, DeviceInstanceId id, uint32_t periodMs) -> uint32_t {
 		auto* c = static_cast<LeafContext*>(host);
-		return c->conv->registerLeafTimer(id, periodMs);
+		return c->conv->registerLeafTimer(id, c->site, periodMs);
 	};
 	s.unregisterTimer = [](void* host, DeviceInstanceId id, uint32_t timerId) {
 		static_cast<LeafContext*>(host)->conv->unregisterLeafTimer(id, timerId);
 	};
 	s.registerFd = [](void* host, DeviceInstanceId id, int fd, uint32_t flags) -> bool {
-		return static_cast<LeafContext*>(host)->conv->registerLeafFd(id, fd, flags);
+		auto* c = static_cast<LeafContext*>(host);
+		return c->conv->registerLeafFd(id, c->site, fd, flags);
 	};
 	s.unregisterFd = [](void* host, DeviceInstanceId id, int fd) {
 		static_cast<LeafContext*>(host)->conv->unregisterLeafFd(id, fd);
@@ -162,7 +280,7 @@ void Converger::handLeafServices(const device::Descriptor* desc, void* storage, 
 			return c->conv->leafUse_(c->conv->leafUseHost_, id, control);
 		};
 	}
-	desc->audio->setHost(storage, s);
+	return s;
 }
 
 void* Converger::storageOf(DeviceInstanceId id, const device::AudioOps** ops) const {
@@ -179,13 +297,13 @@ void* Converger::storageOf(DeviceInstanceId id, const device::AudioOps** ops) co
 	return s.storage.get();
 }
 
-uint32_t Converger::registerLeafTimer(DeviceInstanceId device, uint32_t periodMs) {
+uint32_t Converger::registerLeafTimer(DeviceInstanceId device, bool site, uint32_t periodMs) {
 	uint32_t outer = 0;
 	if (timerHooks_.registerTimer == nullptr || !timerHooks_.registerTimer(timerHooks_.ctx, periodMs, &outer)) {
 		return 0;
 	}
 	const uint32_t leaf = nextLeafTimer_++;
-	leafTimers_.push_back({ device, leaf, outer });
+	leafTimers_.push_back({ device, leaf, outer, site });
 	return leaf;
 }
 
@@ -201,11 +319,11 @@ void Converger::unregisterLeafTimer(DeviceInstanceId device, uint32_t leafId) {
 	}
 }
 
-bool Converger::registerLeafFd(DeviceInstanceId device, int fd, uint32_t flags) {
+bool Converger::registerLeafFd(DeviceInstanceId device, bool site, int fd, uint32_t flags) {
 	if (timerHooks_.registerFd == nullptr || !timerHooks_.registerFd(timerHooks_.ctx, fd, flags)) {
 		return false;
 	}
-	leafFds_.push_back({ device, fd });
+	leafFds_.push_back({ device, fd, site });
 	return true;
 }
 
@@ -222,18 +340,20 @@ void Converger::unregisterLeafFd(DeviceInstanceId device, int fd) {
 }
 
 void Converger::dropLeafRegistrationsOf(DeviceInstanceId id) noexcept {
+	// THE DEVICE'S OWN, not its site's: a site is handed and withdrawn on its own (`handSite`).
 	for (const LeafTimer& t : leafTimers_) {
-		if (t.device == id && timerHooks_.unregisterTimer != nullptr) {
+		if (t.device == id && !t.site && timerHooks_.unregisterTimer != nullptr) {
 			timerHooks_.unregisterTimer(timerHooks_.ctx, t.outerId);
 		}
 	}
 	for (const LeafFd& f : leafFds_) {
-		if (f.device == id && timerHooks_.unregisterFd != nullptr) {
+		if (f.device == id && !f.site && timerHooks_.unregisterFd != nullptr) {
 			timerHooks_.unregisterFd(timerHooks_.ctx, f.fd);
 		}
 	}
-	std::erase_if(leafTimers_, [id](const LeafTimer& t) { return t.device == id; });
-	std::erase_if(leafFds_, [id](const LeafFd& f) { return f.device == id; });
+	std::erase_if(leafTimers_, [id](const LeafTimer& t) { return t.device == id && !t.site; });
+	std::erase_if(leafFds_, [id](const LeafFd& f) { return f.device == id && !f.site; });
+	leafEvents_.erase({ id, false });
 }
 
 void Converger::withdrawLeaf(Identity& p, bool idLeaves) noexcept {
@@ -246,7 +366,7 @@ void Converger::withdrawLeaf(Identity& p, bool idLeaves) noexcept {
 		storage = engine_.slotAtLane(slot).storage.get();
 	}
 	if (storage != nullptr && storage == p.leafStorage) {
-		handLeafServices(p.desc, storage, kNoInstance, false); // the device closes what it holds, through the services it still has
+		handLeafServices(p.desc, storage, p.instanceId, false); // the device closes what it holds, through the services it still has
 	}
 	// A DEVICE THAT LEAVES TAKES EVERYTHING IT REGISTERED WITH THE OUTER HOST AND ITS CONTEXT; one REPLACED UNDER ITS OWN ID shares both with the instance that replaces it (registrations and context are keyed by the id),
 	// so only its editor goes now and the rest stays with the id.
@@ -270,15 +390,14 @@ void Converger::dropLeafRegistrations() noexcept {
 	}
 	leafTimers_.clear();
 	leafFds_.clear();
+	leafEvents_.clear();
 }
 
 bool Converger::onOuterTimer(uint32_t outerId) {
 	for (const LeafTimer& t : leafTimers_) {
 		if (t.outerId == outerId) {
-			const device::AudioOps* ops = nullptr;
-			if (void* storage = storageOf(t.device, &ops); storage != nullptr && ops->onTimer != nullptr) {
-				ops->onTimer(storage, t.leafId);
-			}
+			const LeafTimer fired = t; // what runs may register or let go, moving the list
+			sendBack(fired.device, fired.site, fired.leafId, -1, 0);
 			return true;
 		}
 	}
@@ -288,14 +407,37 @@ bool Converger::onOuterTimer(uint32_t outerId) {
 bool Converger::onOuterFd(int fd, uint32_t flags) {
 	for (const LeafFd& f : leafFds_) {
 		if (f.fd == fd) {
-			const device::AudioOps* ops = nullptr;
-			if (void* storage = storageOf(f.device, &ops); storage != nullptr && ops->onFd != nullptr) {
-				ops->onFd(storage, fd, flags);
-			}
+			const LeafFd ready = f;
+			sendBack(ready.device, ready.site, 0, fd, flags);
 			return true;
 		}
 	}
 	return false;
+}
+
+void Converger::sendBack(DeviceInstanceId device, bool site, uint32_t timerId, int fd, uint32_t flags) {
+	// A CONTAINER OR A SITE: to where it said (its entry goes with its registrations, so it names a live one).
+	if (const auto at = leafEvents_.find({ device, site }); at != leafEvents_.end()) {
+		const device::LeafEvents events = at->second;
+		if (fd < 0 && events.timer != nullptr) {
+			events.timer(events.ctx, timerId);
+		}
+		else if (fd >= 0 && events.fd != nullptr) {
+			events.fd(events.ctx, fd, flags);
+		}
+		return;
+	}
+	const device::AudioOps* ops = nullptr;
+	void* storage = storageOf(device, &ops);
+	if (storage == nullptr) {
+		return;
+	}
+	if (fd < 0 && ops->onTimer != nullptr) {
+		ops->onTimer(storage, timerId);
+	}
+	else if (fd >= 0 && ops->onFd != nullptr) {
+		ops->onFd(storage, fd, flags);
+	}
 }
 
 void Converger::serviceLeaves(const ChainState& want) {
@@ -671,7 +813,8 @@ size_t Converger::provision(const ChainState& want, ContainerBodies* bodies, uin
 			// AND THE POOL OUTSIDE (host slots T11), for the same reason: the devices the body builds are linked.
 			handSlotLink(desc, posted->provision.storage.get(), row.instanceId);
 			handLeafServices(desc, posted->provision.storage.get(), row.instanceId, true);
-			wanted.leafStorage = desc->audio != nullptr && desc->audio->setHost != nullptr ? posted->provision.storage.get() : nullptr;
+			const bool takesRoads = (desc->audio != nullptr && desc->audio->setHost != nullptr) || (desc->container != nullptr && desc->container->setLeafHost != nullptr);
+			wanted.leafStorage = takesRoads ? posted->provision.storage.get() : nullptr;
 			// **A CONTAINER'S CONTENTS, STILL ON THIS SIDE OF THE HANDOVER.** Loading builds members and
 			// allocates. A refused body leaves the container as it was built — empty — because `loadState`
 			// is all-or-nothing by contract.
@@ -1204,6 +1347,7 @@ void Converger::serviceSites(const ChainState* want) {
 					if (makeLink_ != nullptr) {
 						ops.setHostSlots(fresh.site.get(), makeLink_(linkHost_, row.instanceId));
 					}
+					handSite(fresh, true); // before the body: the devices it builds find the roads there
 					const std::span<const uint8_t> body = bodies_->bodyFor(siteKeyOf(row.instanceId));
 					(void)fresh.site->loadState(body.data(), body.size());
 					// THE RUNNING SITE'S HANDLE, BESIDE ITS BODY — what the host's save and its site editor read.
@@ -1231,6 +1375,8 @@ void Converger::serviceSites(const ChainState* want) {
 	for (HeldSite& held : sites_) {
 		SiteChains* site = held.site.get();
 		const bool installed = engine_.siteOf(held.id) == site;
+		// THE ROADS FOLLOW WHETHER THE SITE IS WANTED: one being let go closes what its devices hold now, and one taken back whole has them again.
+		handSite(held, held.wanted);
 		if (held.wanted) {
 			held.idleSince = 0;
 			if (!installed && held.inFlight == 0) {

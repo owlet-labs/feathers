@@ -267,6 +267,7 @@ std::unique_ptr<Rack::Branch> Rack::makeBranch(uint16_t id) {
 	branch->chain.setVoices(0); // see `setVoices`
 	branch->chain.setOuterGate(chainGate());
 	branch->chain.setHostSlots(linkFor(*branch));
+	branch->chain.setLeafHost(leafHost_); // before anything is built in it
 	if (adopted_) {
 		branch->chain.adopt(catalogue_);
 		// THE RACK'S MACROS ARE THIS DEVICE'S `Macro1..8` in every chain (T11), as the Chain's are.
@@ -347,6 +348,7 @@ InnerChain* Rack::ensureLane() {
 	lane->setVoices(0);
 	lane->setIsLane(true);
 	lane->setOuterGate(baseGate());
+	lane->setLeafHost(leafHost_);
 	if (adopted_) {
 		lane->adopt(catalogue_);
 	}
@@ -582,6 +584,7 @@ bool Rack::removeChain(size_t index) {
 		releasing_.push_back(chains_[index]->slot);
 	}
 	// FREED ONCE THE AUDIO THREAD HAS ADOPTED THE LINEUP PUBLISHED NEXT, the first one without it.
+	chains_[index]->chain.setLeafHost(device::LeafServices {}); // its devices close what they hold now, not when the chain is freed
 	retired_.push_back({ nextSerial_, std::move(chains_[index]) });
 	chains_.erase(chains_.begin() + static_cast<std::ptrdiff_t>(index));
 	publish();
@@ -976,6 +979,40 @@ void Rack::setHostSlots(const device::HostSlotLink& link) {
 	}
 }
 
+device::LeafEvents Rack::setLeafHost(const device::LeafServices& above) {
+	leafHost_ = device::LeafServices::taken(above);
+	for (auto& branch : chains_) {
+		branch->chain.setLeafHost(leafHost_);
+	}
+	if (lane_ != nullptr) {
+		lane_->setLeafHost(leafHost_);
+	}
+	// WHAT FIRES GOES TO WHICHEVER CHAIN'S DEVICE OWNS IT.
+	return device::LeafEvents { this,
+		                        [](void* ctx, uint32_t timerId) {
+		                            Rack& rack = *static_cast<Rack*>(ctx);
+		                            for (auto& branch : rack.chains_) {
+			                            if (branch->chain.onOuterTimer(timerId)) {
+				                            return;
+			                            }
+		                            }
+		                            if (rack.lane_ != nullptr) {
+			                            (void)rack.lane_->onOuterTimer(timerId);
+		                            }
+		                        },
+		                        [](void* ctx, int fd, uint32_t flags) {
+		                            Rack& rack = *static_cast<Rack*>(ctx);
+		                            for (auto& branch : rack.chains_) {
+			                            if (branch->chain.onOuterFd(fd, flags)) {
+				                            return;
+			                            }
+		                            }
+		                            if (rack.lane_ != nullptr) {
+			                            (void)rack.lane_->onOuterFd(fd, flags);
+		                            }
+		                        } };
+}
+
 device::RouteDrop Rack::service() {
 	reap();
 	device::RouteDrop merged {};
@@ -1088,6 +1125,7 @@ bool Rack::applyState(const uint8_t* data, size_t bytes) {
 			if (old->slot < kChainSlots) {
 				releasing_.push_back(old->slot);
 			}
+			old->chain.setLeafHost(device::LeafServices {});
 			retired_.push_back({ nextSerial_, std::move(old) });
 		}
 		chains_.clear();
@@ -1234,6 +1272,7 @@ bool Rack::readBody(const uint8_t* data, size_t bytes, bool provision) {
 		if (!provision && old->slot < kChainSlots) {
 			releasing_.push_back(old->slot);
 		}
+		old->chain.setLeafHost(device::LeafServices {});
 		retired_.push_back({ nextSerial_, std::move(old) });
 	}
 	chains_.clear();
@@ -3691,6 +3730,7 @@ const device::ContainerOps kContainerOps {
 	.adoptOwnFields = [](void* storage, const float* fields, size_t present) {
 		return rackAt(storage).adoptOwnFields(fields, present);
 	},
+	.setLeafHost = [](void* storage, const device::LeafServices& above) { return rackAt(storage).setLeafHost(above); },
 };
 
 std::vector<uint8_t> bodyOfOneChain(std::span<const uint8_t> chain, const std::vector<RackPatch::Export>& exports) {

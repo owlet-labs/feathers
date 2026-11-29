@@ -184,6 +184,32 @@ constexpr device::ContainerOps laneContainerOps() {
 			    const auto lanes = LanesOf(storage);
 			    return applyChainBundle(lanes, data, bytes);
 		    },
+		// THE HOST'S LEAF ROADS TO EVERY LANE, and what fires to whichever lane's device owns it.
+		.setLeafHost =
+		    [](void* storage, const device::LeafServices& above) {
+			    for (const BundleLane& lane : LanesOf(storage)) {
+				    if (lane.chain != nullptr) {
+					    lane.chain->setLeafHost(above);
+				    }
+			    }
+			    return device::LeafEvents {
+				    storage,
+				    [](void* ctx, uint32_t timerId) {
+				        for (const BundleLane& lane : LanesOf(ctx)) {
+					        if (lane.chain != nullptr && lane.chain->onOuterTimer(timerId)) {
+						        return;
+					        }
+				        }
+				    },
+				    [](void* ctx, int fd, uint32_t flags) {
+				        for (const BundleLane& lane : LanesOf(ctx)) {
+					        if (lane.chain != nullptr && lane.chain->onOuterFd(fd, flags)) {
+						        return;
+					        }
+				        }
+				    },
+			    };
+		    },
 	};
 }
 

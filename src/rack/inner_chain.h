@@ -187,6 +187,10 @@ public:
 	void setNoteContext(const device::NoteContext& note);
 	/// The reader for an inner control that volunteers to read one of the OUTER host's sources.
 	void setOuterSources(const device::OuterSources& outer);
+	/// THE HOST'S LEAF ROADS (`ContainerOps::setLeafHost`), kept for the bridge `adopt` builds later; and what the host sends back, true when a device here owns it.
+	void setLeafHost(const device::LeafServices& above);
+	bool onOuterTimer(uint32_t timerId);
+	bool onOuterFd(int fd, uint32_t flags);
 
 	/// **THE HOLDER'S OWN PUBLISHED VALUES, AS THE CHAIN'S CORE SOURCES** (decision D3(a)).
 	///
@@ -321,6 +325,7 @@ private:
 	/// Kept here because it can arrive before `adopt` builds the bridge.
 	device::OuterGate outerGate_ {};
 	device::HostSlotLink slotLink_ {};
+	device::LeafServices leafHost_ {};
 
 	bool enabled_ = true;
 	float mix_ = 1.0f;

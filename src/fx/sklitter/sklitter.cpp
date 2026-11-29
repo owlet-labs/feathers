@@ -4685,6 +4685,20 @@ const device::ContainerOps kContainerOps {
 		    const auto lanes = lanesOf(storage);
 		    return rack::applyChainBundle(lanes, data, bytes);
 	    },
+	// THE HOST'S LEAF ROADS, to both lanes.
+	.setLeafHost =
+	    [](void* storage, const device::LeafServices& above) {
+		    forEachLane(storage, [&](rack::InnerChain& c) { c.setLeafHost(above); });
+		    return device::LeafEvents { storage,
+			                            [](void* ctx, uint32_t timerId) {
+			                                bool taken = false;
+			                                forEachLane(ctx, [&](rack::InnerChain& c) { taken = taken || c.onOuterTimer(timerId); });
+			                            },
+			                            [](void* ctx, int fd, uint32_t flags) {
+			                                bool taken = false;
+			                                forEachLane(ctx, [&](rack::InnerChain& c) { taken = taken || c.onOuterFd(fd, flags); });
+			                            } };
+	    },
 };
 
 /// THE CONTROLS READ PER SAMPLE WHEN MODULATED — see `AudioOps::windowedControls`.

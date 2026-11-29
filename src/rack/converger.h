@@ -177,8 +177,13 @@ public:
 		/// `takeLeafRequests` is read.
 		void (*requestCallback)(void* ctx) = nullptr;
 		void (*requestProcess)(void* ctx) = nullptr;
+		/// A CHAIN INSIDE A CONTAINER ASKS THE HOST ABOVE FOR A RESTART at once; a plugin's own chain leaves this null and reads `takeLeafRequests`.
+		void (*requestRestart)(void* ctx) = nullptr;
 	};
 	void setOuterTimerHooks(const OuterTimerHooks& hooks) noexcept { timerHooks_ = hooks; }
+	/// **THE ROADS OF THE HOST ABOVE, FOR A CHAIN INSIDE A CONTAINER** (`ContainerOps::setLeafHost`): the same roads as `setOuterTimerHooks`, over the table the
+	/// container was handed. An empty table withdraws every device inside first, while the table before is still good. Message thread.
+	void setLeafHost(const device::LeafServices& above);
 	/// **THE OUTER HOST'S TIMER `outerId` FIRED** — message thread: true when a leaf device owns it (the device's `onTimer` has run) and the plugin's own handler must not.
 	bool onOuterTimer(uint32_t outerId);
 	/// The same for a descriptor the outer host reports ready.
@@ -395,8 +400,21 @@ private:
 	struct LeafContext {
 		Converger* conv = nullptr;
 		DeviceInstanceId id = kNoInstance;
+		/// The services are the site's that hangs on device `id`, not the device's own.
+		bool site = false;
 	};
 	std::map<DeviceInstanceId, std::unique_ptr<LeafContext>> leafContexts_;
+	std::map<DeviceInstanceId, std::unique_ptr<LeafContext>> siteContexts_;
+	/// Where a container's, or a site's, timers and descriptors are sent back (`ContainerOps::setLeafHost`'s answer), by device id and whether it is the site.
+	std::map<std::pair<DeviceInstanceId, bool>, device::LeafEvents> leafEvents_;
+	/// The table the host above handed this converger (`setLeafHost`), and whether the devices here have had theirs taken back since.
+	device::LeafServices above_ {};
+	bool withdrawn_ = false;
+	[[nodiscard]] device::LeafServices servicesFor(LeafContext* ctx);
+	/// Every device and site here handed its services again (`give`), or has them taken back.
+	void handEveryLeaf(bool give) noexcept;
+	/// A timer (`fd` -1) or a descriptor that fired, to what registered it.
+	void sendBack(DeviceInstanceId device, bool site, uint32_t timerId, int fd, uint32_t flags);
 	std::atomic<bool> leafCallback_ { false };
 	std::atomic<bool> leafRestart_ { false };
 	std::atomic<bool> leafProcess_ { false };
@@ -405,17 +423,19 @@ private:
 		DeviceInstanceId device = kNoInstance;
 		uint32_t leafId = 0;
 		uint32_t outerId = 0;
+		bool site = false;
 	};
 	struct LeafFd {
 		DeviceInstanceId device = kNoInstance;
 		int fd = -1;
+		bool site = false;
 	};
 	std::vector<LeafTimer> leafTimers_;
 	std::vector<LeafFd> leafFds_;
 	uint32_t nextLeafTimer_ = 1;
-	uint32_t registerLeafTimer(DeviceInstanceId device, uint32_t periodMs);
+	uint32_t registerLeafTimer(DeviceInstanceId device, bool site, uint32_t periodMs);
 	void unregisterLeafTimer(DeviceInstanceId device, uint32_t leafId);
-	bool registerLeafFd(DeviceInstanceId device, int fd, uint32_t flags);
+	bool registerLeafFd(DeviceInstanceId device, bool site, int fd, uint32_t flags);
 	void unregisterLeafFd(DeviceInstanceId device, int fd);
 	void dropLeafRegistrations() noexcept;
 	/// THE SAME FOR ONE DEVICE: what it registered with the outer host (timers, descriptors) is given back.
@@ -463,7 +483,11 @@ private:
 		size_t inFlight = 0;
 		/// The block epoch when the site was last seen held by nothing; 0 while it is still held or wanted.
 		uint64_t idleSince = 0;
+		/// The site has the host's leaf roads (`handSite`).
+		bool hosted = false;
 	};
+	/// Hand the chains of `held` the host's leaf roads, or take them back.
+	void handSite(HeldSite& held, bool give) noexcept;
 	std::vector<HeldSite> sites_;
 	/// Build, offer, detach and free sites against `want` and the carrier (`provision`'s and `reap`'s last step).
 	void serviceSites(const ChainState* want);

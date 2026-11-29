@@ -110,6 +110,7 @@ void InnerChain::adopt(const device::Catalogue& catalogue) {
 	bridge_->setIsLane(isLane_);
 	bridge_->setOuterGate(outerGate_);
 	bridge_->setHostSlots(slotLink_);
+	bridge_->setLeafHost(leafHost_); // before anything is built in it
 	if (sampleRate_ > 0.0) {
 		bridge_->prepare(sampleRate_, maxFrames_);
 	}
@@ -164,6 +165,17 @@ void InnerChain::setHostSlots(const device::HostSlotLink& link) {
 		bridge_->setHostSlots(link);
 	}
 }
+
+void InnerChain::setLeafHost(const device::LeafServices& above) {
+	leafHost_ = device::LeafServices::taken(above);
+	if (bridge_ != nullptr) {
+		bridge_->setLeafHost(leafHost_);
+	}
+}
+
+bool InnerChain::onOuterTimer(uint32_t timerId) { return bridge_ != nullptr && bridge_->onOuterTimer(timerId); }
+
+bool InnerChain::onOuterFd(int fd, uint32_t flags) { return bridge_ != nullptr && bridge_->onOuterFd(fd, flags); }
 
 device::RouteDrop InnerChain::service() {
 	return bridge_ != nullptr ? bridge_->service() : device::RouteDrop {};

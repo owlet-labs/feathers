@@ -126,6 +126,8 @@ struct State {
 	device::OuterGate outerGate {};
 	/// THE POOL OUTSIDE (host slots T11), kept for the same reason.
 	device::HostSlotLink slotLink {};
+	/// THE HOST'S LEAF ROADS, kept for the same reason.
+	device::LeafServices leafHost {};
 	/// **THE CHAIN'S MODULATOR LANE** (see `ensureChainLane`): modulators that belong to the chain and not to a device in it, ticked with the chain's own
 	/// modulators, whose outputs the devices inside read as lane sources (`Source::laneOutput`, hop 1). Built on first use; a chain that never holds a lane
 	/// device has none. DECLARED LAST, so it dies first. `laneLive` is the message thread's publish, `laneRunning` what the audio thread has taken.
@@ -920,6 +922,7 @@ InnerChain* ensureLane(State& s) {
 	lane->setVoices(s.engine.voiceCount()); // the chain's voices are the lane's: a Poly modulator in it runs per voice (0: mono, as ever)
 	lane->setIsLane(true);
 	lane->setOuterGate(laneBaseGate(s));
+	lane->setLeafHost(s.leafHost);
 	lane->adopt(s.engine.catalogue());
 	if (s.sampleRate > 0.0) {
 		lane->prepare(s.sampleRate, s.maxFrames);
@@ -945,6 +948,37 @@ void setOuterGate(void* storage, const device::OuterGate& gate) {
 	}
 }
 
+device::LeafEvents setLeafHost(void* storage, const device::LeafServices& above) {
+	// THE HOST'S LEAF ROADS, to the chain's own devices and to its modulator lane's.
+	State& s = stateOf(storage);
+	s.leafHost = device::LeafServices::taken(above);
+	if (s.lane != nullptr) {
+		s.lane->setLeafHost(s.leafHost);
+	}
+	if (s.bridge != nullptr) {
+		s.bridge->setLeafHost(s.leafHost);
+	}
+	return device::LeafEvents { storage,
+		                        [](void* ctx, uint32_t timerId) {
+		                            State& c = stateOf(ctx);
+		                            if (c.bridge != nullptr && c.bridge->onOuterTimer(timerId)) {
+			                            return;
+		                            }
+		                            if (c.lane != nullptr) {
+			                            (void)c.lane->onOuterTimer(timerId);
+		                            }
+		                        },
+		                        [](void* ctx, int fd, uint32_t flags) {
+		                            State& c = stateOf(ctx);
+		                            if (c.bridge != nullptr && c.bridge->onOuterFd(fd, flags)) {
+			                            return;
+		                            }
+		                            if (c.lane != nullptr) {
+			                            (void)c.lane->onOuterFd(fd, flags);
+		                            }
+		                        } };
+}
+
 void setHostSlots(void* storage, const device::HostSlotLink& link) {
 	// THE POOL OUTSIDE (host slots T11): this rack's controls take their slots from the outermost plugin.
 	State& s = stateOf(storage);
@@ -966,6 +1000,7 @@ void adopt(void* storage, const device::Catalogue& catalogue) {
 	// THIS RACK'S MACROS ARE THIS DEVICE'S `Macro1..8` (T11): a rename relabels a slot on one.
 	s.bridge->setMacrosAreDeviceControls(true);
 	s.bridge->setHostSlots(s.slotLink);
+	s.bridge->setLeafHost(s.leafHost); // before anything is built in it
 	if (s.sampleRate > 0.0) {
 		s.bridge->prepare(s.sampleRate, s.maxFrames);
 	}
@@ -1206,6 +1241,7 @@ const device::ContainerOps kDeviceContainerOps {
 		return stateOf(storage).exports.sweep([&](size_t r) { return r < used.size() && used[r]; }, published, drained);
 	},
 	.voiceNote = &voiceNote,
+	.setLeafHost = &setLeafHost,
 };
 
 RackEngine& engineForTest(void* storage) { return stateOf(storage).engine; }

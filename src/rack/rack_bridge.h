@@ -305,6 +305,8 @@ public:
 	[[nodiscard]] Converger::LeafRequests takeLeafRequests() noexcept { return converger_.takeLeafRequests(); }
 	/// THE OUTER HOST'S TIMER AND FD ROADS, for the leaf devices that register through `LeafServices` (see `Converger::setOuterTimerHooks`).
 	void setOuterTimerHooks(const Converger::OuterTimerHooks& hooks) noexcept { converger_.setOuterTimerHooks(hooks); }
+	/// THE SAME ROADS FOR A CHAIN INSIDE A CONTAINER, over the table its container was handed (`Converger::setLeafHost`).
+	void setLeafHost(const device::LeafServices& above) { converger_.setLeafHost(above); }
 	[[nodiscard]] bool onOuterTimer(uint32_t outerId) { return converger_.onOuterTimer(outerId); }
 	[[nodiscard]] bool onOuterFd(int fd, uint32_t flags) { return converger_.onOuterFd(fd, flags); }
 	/// **WHY A ROUTE ONTO `d` IS REFUSED BY ITS DEVICE NOW**, or null (`AudioOps::routeRefusal`): what a control says when a route cannot land on it.

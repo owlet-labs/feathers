@@ -21,6 +21,8 @@
 #include "clap_probe/probe_ext.h"
 #include "device/tick_window.h"
 #include "fx/plugin/plugin_body.h"
+#include "fx/delay/delay_lanes.h"
+#include "fx/delay/delay_types.h"
 #include "fx/plugin/plugin_types.h"
 #include "hosting/clap_guest.h"
 #include "hosting/hosting_prefs.h"
@@ -41,7 +43,9 @@
 #include "rack/rack_axes.h"
 #include "rack/rack_bridge.h"
 #include "rack/rack_device.h"
+#include "rack/parallel_rack.h"
 #include "rack/rack_engine.h"
+#include "rack/site_chains.h"
 #include "rack/slot_owner.h"
 #include "backplane/routing.h"
 
@@ -1240,6 +1244,7 @@ struct OuterRoads {
 	std::vector<int> fdsGone;
 	uint32_t next = 100;
 	std::atomic<int> processAsked { 0 };
+	std::atomic<int> callbackAsked { 0 };
 
 	rack::Converger::OuterTimerHooks hooks() {
 		rack::Converger::OuterTimerHooks h;
@@ -1257,11 +1262,200 @@ struct OuterRoads {
 		};
 		h.unregisterFd = [](void* c, int fd) { static_cast<OuterRoads*>(c)->fdsGone.push_back(fd); };
 		h.requestProcess = [](void* c) { ++static_cast<OuterRoads*>(c)->processAsked; };
+		h.requestCallback = [](void* c) { ++static_cast<OuterRoads*>(c)->callbackAsked; };
 		return h;
 	}
 };
 
 } // namespace
+
+//================================================================================================//
+// A PLUGIN IN A RACK IN A RACK: THE HOST'S ROADS REACH IT AT ANY DEPTH                             //
+//================================================================================================//
+
+namespace {
+
+const device::Descriptor* findNested(void* ctx, const char* tag) {
+	if (const device::Descriptor* d = findPlugin(ctx, tag); d != nullptr) {
+		return d;
+	}
+	if (device::sameTag(tag, rack::kDeviceDescriptor.traits.tag)) {
+		return &rack::kDeviceDescriptor;
+	}
+	if (device::sameTag(tag, fx::delay::kDescriptor.traits.tag)) {
+		return &fx::delay::kDescriptor;
+	}
+	return device::sameTag(tag, rack::parallel::kDescriptor.traits.tag) ? &rack::parallel::kDescriptor : nullptr;
+}
+const device::Catalogue kNestedCatalogue { nullptr, &findNested };
+
+/// A CHAIN AS THE HOST HOLDS IT, then a rack in it, a second container in that one, and the plugin in the second: two containers between the plugin and the host.
+struct NestedRig {
+	OuterRoads outer; // outlives the chain, so what it was told as the chain went can be read after
+	rack::InnerChain chain { rack::kRackAxes };
+	DeviceInstanceId first = kNoInstance;
+	rack::RackBridge* middle = nullptr;
+	DeviceInstanceId second = kNoInstance;
+	rack::RackBridge* inner = nullptr;
+	DeviceInstanceId plugin = kNoInstance;
+	void* storage = nullptr;
+
+	explicit NestedRig(bool parallelInside = false) {
+		setGuestPath(kProbePath);
+		chain.prepare(kRate, 4096);
+		chain.adopt(kNestedCatalogue);
+		chain.bridge()->setOuterTimerHooks(outer.hooks());
+		first = chain.bridge()->addDevice(rack::kDeviceDescriptor.traits.tag);
+		REQUIRE(first != kNoInstance);
+		chain.bridge()->drain();
+		middle = rack::bridgeOf(chain.bridge()->containerSurfaceOf(first));
+		REQUIRE(middle != nullptr);
+		second = middle->addDevice(parallelInside ? rack::parallel::kDescriptor.traits.tag : rack::kDeviceDescriptor.traits.tag);
+		REQUIRE(second != kNoInstance);
+		middle->drain();
+		void* surface = middle->containerSurfaceOf(second);
+		REQUIRE(surface != nullptr);
+		inner = parallelInside ? static_cast<rack::parallel::Rack*>(surface)->chainAt(0)->bridge() : rack::bridgeOf(surface);
+		REQUIRE(inner != nullptr);
+		plugin = inner->addDevice(fx::plugin::kDescriptor.traits.tag);
+		REQUIRE(plugin != kNoInstance);
+		inner->drain();
+		storage = inner->containerSurfaceOf(plugin);
+		REQUIRE(storage != nullptr);
+		REQUIRE(fx::plugin::statusForTest(storage).active);
+	}
+	[[nodiscard]] const clap_plugin* raw() const {
+		const auto* guest = dynamic_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(storage));
+		REQUIRE(guest != nullptr);
+		return guest->raw();
+	}
+	/// THE HOST'S BEAT, all the way down.
+	void beat() {
+		(void)chain.bridge()->service();
+		chain.bridge()->drain();
+	}
+};
+
+} // namespace
+
+TEST_CASE("a plugin two containers down wakes the host when it asks to be processed and asks it for a visit") {
+	for (const bool parallelInside : { false, true }) {
+		CAPTURE(parallelInside);
+		NestedRig rig(parallelInside);
+		const int asked = rig.outer.processAsked.load();
+		const int visits = rig.outer.callbackAsked.load();
+		probeExt(rig.raw()).touchFromGui(rig.raw(), probe::kGainParamId);
+		CHECK(rig.outer.processAsked.load() == asked + 1);
+		CHECK(rig.outer.callbackAsked.load() > visits);
+	}
+}
+
+TEST_CASE("a timer a plugin two containers down registers reaches the host and its firing reaches the plugin") {
+	for (const bool parallelInside : { false, true }) {
+		CAPTURE(parallelInside);
+		NestedRig rig(parallelInside);
+		const size_t before = rig.outer.timers.size();
+		REQUIRE(probeExt(rig.raw()).registerTimer(rig.raw(), 50) != 0u);
+		REQUIRE(rig.outer.timers.size() == before + 1);
+		const uint32_t outerId = rig.outer.timers.back().first;
+		CHECK(rig.outer.timers.back().second == 50);
+		const uint32_t fired = reportOf(rig.raw()).timerFires;
+		REQUIRE(rig.chain.bridge()->onOuterTimer(outerId));
+		CHECK(reportOf(rig.raw()).timerFires == fired + 1);
+		CHECK_FALSE(rig.chain.bridge()->onOuterTimer(outerId + 1000));
+		// THE OUTER CONTAINER REMOVED: what was registered through it is given back, and the host's late firing reaches nothing.
+		rig.chain.bridge()->removeDevice(rig.first);
+		rig.beat();
+		CHECK(std::count(rig.outer.timersGone.begin(), rig.outer.timersGone.end(), outerId) == 1);
+		CHECK_FALSE(rig.chain.bridge()->onOuterTimer(outerId));
+	}
+}
+
+#if !defined(_WIN32) // a pipe's end as the descriptor
+TEST_CASE("a descriptor a plugin two containers down watches reaches the host and a restart it asks for reaches the top") {
+	NestedRig rig;
+	int ends[2] = { -1, -1 };
+	REQUIRE(::pipe(ends) == 0);
+	REQUIRE(probeExt(rig.raw()).registerFd(rig.raw(), ends[0]));
+	CHECK(std::count_if(rig.outer.fds.begin(), rig.outer.fds.end(), [&](const auto& f) { return f.first == ends[0]; }) == 1);
+	const uint32_t ready = reportOf(rig.raw()).fdFires;
+	REQUIRE(rig.chain.bridge()->onOuterFd(ends[0], 1u));
+	CHECK(reportOf(rig.raw()).fdFires == ready + 1);
+	CHECK(reportOf(rig.raw()).lastFd == ends[0]);
+	(void)rig.chain.bridge()->takeLeafRequests();
+	probeExt(rig.raw()).setLatency(rig.raw(), 128);
+	probeExt(rig.raw()).changeLatency(rig.raw());
+	fx::plugin::kAudioOps.service(rig.storage);
+	CHECK(rig.chain.bridge()->takeLeafRequests().restart);
+	::close(ends[0]);
+	::close(ends[1]);
+}
+#endif
+
+TEST_CASE("a plugin in a device's site two containers down has the host's roads and gives them back when the site's device goes") {
+	NestedRig rig;
+	REQUIRE(rig.middle->openSite(rig.second));
+	rig.beat();
+	rig.beat();
+	auto* site = static_cast<rack::SiteChains*>(rig.middle->containerSurfaceOf(siteKeyOf(rig.second)));
+	REQUIRE(site != nullptr);
+	rack::RackBridge* pre = site->pre().bridge();
+	REQUIRE(pre != nullptr);
+	const DeviceInstanceId id = pre->addDevice(fx::plugin::kDescriptor.traits.tag);
+	REQUIRE(id != kNoInstance);
+	pre->drain();
+	void* storage = pre->containerSurfaceOf(id);
+	REQUIRE(storage != nullptr);
+	const auto* guest = dynamic_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(storage));
+	REQUIRE(guest != nullptr);
+	const clap_plugin* plugin = guest->raw();
+	const size_t before = rig.outer.timers.size();
+	REQUIRE(probeExt(plugin).registerTimer(plugin, 40) != 0u);
+	REQUIRE(rig.outer.timers.size() == before + 1);
+	const uint32_t outerId = rig.outer.timers.back().first;
+	REQUIRE(rig.chain.bridge()->onOuterTimer(outerId));
+	CHECK(reportOf(plugin).timerFires == 1u);
+	rig.middle->removeDevice(rig.second);
+	rig.beat();
+	CHECK(std::count(rig.outer.timersGone.begin(), rig.outer.timersGone.end(), outerId) == 1);
+	CHECK_FALSE(rig.chain.bridge()->onOuterTimer(outerId));
+}
+
+TEST_CASE("a plugin in a Delay's feedback lane built after the Delay was seated has the host's roads") {
+	NestedRig rig;
+	const DeviceInstanceId delay = rig.middle->addDevice(fx::delay::kDescriptor.traits.tag);
+	REQUIRE(delay != kNoInstance);
+	rig.middle->drain();
+	// THE LANE IS BUILT ONLY NOW: it takes the roads its holder was handed before it existed.
+	rack::InnerChain* lane = fx::delay::ensureFeedbackLane(rig.middle->containerSurfaceOf(delay));
+	REQUIRE(lane != nullptr);
+	rack::RackBridge* bridge = lane->bridge();
+	REQUIRE(bridge != nullptr);
+	const DeviceInstanceId id = bridge->addDevice(fx::plugin::kDescriptor.traits.tag);
+	REQUIRE(id != kNoInstance);
+	bridge->drain();
+	const auto* guest = dynamic_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(bridge->containerSurfaceOf(id)));
+	REQUIRE(guest != nullptr);
+	const clap_plugin* plugin = guest->raw();
+	const size_t before = rig.outer.timers.size();
+	REQUIRE(probeExt(plugin).registerTimer(plugin, 30) != 0u);
+	REQUIRE(rig.outer.timers.size() == before + 1);
+	REQUIRE(rig.chain.bridge()->onOuterTimer(rig.outer.timers.back().first));
+	CHECK(reportOf(plugin).timerFires == 1u);
+}
+
+TEST_CASE("every registered container and the site pass the host's leaf roads inward") {
+	size_t containers = 0;
+	for (const device::Descriptor& d : feathers::kDevices) {
+		if (d.container != nullptr) {
+			++containers;
+			CAPTURE(d.traits.tag);
+			CHECK(d.container->setLeafHost != nullptr);
+		}
+	}
+	CHECK(containers >= 6);
+	CHECK(rack::siteContainerOps().setLeafHost != nullptr);
+}
 
 TEST_CASE("a request_callback from the plugin's audio thread runs exactly one on_main_thread, on the main thread") {
 	const uint64_t mainThread = probe::thisThread();
@@ -1905,6 +2099,38 @@ TEST_CASE("the plugin frame is transient for the host's top-level window and not
 	XSync(x.display, 0);
 	CHECK(transientOf(editor) == decoration);
 	XDestroyWindow(x.display, decoration);
+}
+
+TEST_CASE("removing the outer container closes the editor of a plugin two containers down on that visit") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	for (const bool parallelInside : { false, true }) {
+		CAPTURE(parallelInside);
+		NestedRig rig(parallelInside);
+		REQUIRE(fx::plugin::openEditor(rig.storage, 0, 1.0));
+		REQUIRE(fx::plugin::editorInfo(rig.storage).open);
+		REQUIRE(rig.outer.fds.size() >= 1); // the frame's own descriptor reached the host
+		REQUIRE(rig.outer.fdsGone.empty());
+		// NO BLOCK RUNS, so the instance is not yet freed: what closes the editor is the roads being taken back.
+		rig.chain.bridge()->removeDevice(rig.first);
+		(void)rig.chain.bridge()->service();
+		CHECK_FALSE(fx::plugin::editorInfo(rig.storage).open);
+		CHECK(rig.outer.fdsGone.size() == rig.outer.fds.size());
+	}
+}
+
+TEST_CASE("removing the chain that holds a plugin's rack closes the plugin's editor at once and gives back its descriptor") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	NestedRig rig(true);
+	auto* parallel = static_cast<rack::parallel::Rack*>(rig.middle->containerSurfaceOf(rig.second));
+	REQUIRE(parallel != nullptr);
+	REQUIRE(fx::plugin::openEditor(rig.storage, 0, 1.0));
+	REQUIRE(rig.outer.fds.size() >= 1); // the frame's, and the editor's own
+	REQUIRE(rig.outer.fdsGone.empty());
+	REQUIRE(parallel->removeChain(0));
+	CHECK_FALSE(fx::plugin::editorInfo(rig.storage).open);
+	CHECK(rig.outer.fdsGone.size() == rig.outer.fds.size()); // every one given back
 }
 
 TEST_CASE("Escape in the frame ends the glow, and a request from the plugin to resize its editor resizes the frame") {

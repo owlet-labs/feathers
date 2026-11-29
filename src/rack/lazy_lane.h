@@ -67,6 +67,7 @@ public:
 			if (haveSlots_) {
 				lane->setHostSlots(slots_);
 			}
+			lane->setLeafHost(leafHost_);
 			lane->setVoices(voices_);
 			if (havePrepared_) {
 				lane->prepare(sampleRate_, maxFrames_);
@@ -92,6 +93,12 @@ public:
 		haveGate_ = true;
 		if (owned_ != nullptr) {
 			owned_->setOuterGate(gate);
+		}
+	}
+	void setLeafHost(const device::LeafServices& above) {
+		leafHost_ = device::LeafServices::taken(above);
+		if (owned_ != nullptr) {
+			owned_->setLeafHost(leafHost_);
 		}
 	}
 	/// STAMPED AS LANE 0 — the holder's one lane.
@@ -196,6 +203,7 @@ private:
 	device::OuterGate gate_ {};
 	bool haveSlots_ = false;
 	device::HostSlotLink slots_ {};
+	device::LeafServices leafHost_ {};
 	size_t voices_ = 0;
 	bool havePrepared_ = false;
 	double sampleRate_ = 48000.0;
@@ -227,6 +235,10 @@ struct LazyLaneOps {
 		ops.setOuterGate = [](void* storage, const device::OuterGate& gate) { LaneOf(storage).setOuterGate(gate); };
 		ops.setHostSlots = [](void* storage, const device::HostSlotLink& link) { LaneOf(storage).setHostSlots(link); };
 		ops.setVoices = [](void* storage, size_t voices) { LaneOf(storage).setVoices(voices); };
+		ops.setLeafHost = [](void* storage, const device::LeafServices& above) {
+			LaneOf(storage).setLeafHost(above); // kept for a lane not built yet
+			return base.setLeafHost(storage, above);
+		};
 		// **A BODY WITH DEVICES IN THE LANE BUILDS IT FIRST**; one without leaves an unbuilt lane unbuilt (and loads into a
 		// built one as `readChainBundle` does: an empty lane body leaves it as it was).
 		ops.loadState = [](void* storage, const uint8_t* data, size_t bytes) {

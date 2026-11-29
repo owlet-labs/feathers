@@ -47,6 +47,8 @@
 #include <filesystem>
 #include <fstream>
 #include <new>
+#include <thread>
+#include <chrono>
 
 namespace {
 
@@ -482,7 +484,7 @@ TEST_CASE("an armed source glows the plugin's frame and Escape there ends the as
 		uint32_t pixel = 0;
 		for (int i = 0; i < 100 && pixel != (ui::kModulation & 0xFFFFFFu); ++i) {
 			pl::kAudioOps.service(storage); // the window draws on the device's beat
-			usleep(10000);
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
 			REQUIRE(frame->pixelAt(frame->margin() / 2 + 1, frame->contentRect().y + 10, &pixel));
 		}
 		CHECK(pixel == (ui::kModulation & 0xFFFFFFu));
@@ -675,7 +677,7 @@ TEST_CASE("the plugin window's head toggles the device and opens its menu and cl
 		int painted = 0;
 		for (int i = 0; i < 100 && painted == 0; ++i) {
 			pl::kAudioOps.service(storage);
-			usleep(10000);
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
 			uint32_t ground = 0;
 			REQUIRE(frame->pixelAt(static_cast<int>(dots.x()) - 3, static_cast<int>(dots.y()) + 1, &ground));
 			for (int x = static_cast<int>(dots.x()); x < static_cast<int>(dots.right()); ++x) {
@@ -694,7 +696,7 @@ TEST_CASE("the plugin window's head toggles the device and opens its menu and cl
 	CHECK(frame->glow());
 	for (int i = 0; i < 20; ++i) {
 		pl::kAudioOps.service(storage);
-		usleep(10000);
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
 	}
 	uint32_t pixel = 0;
 	REQUIRE(frame->pixelAt(frame->margin() / 2, frame->contentRect().y + 10, &pixel));

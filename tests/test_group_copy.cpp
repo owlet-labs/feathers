@@ -1729,3 +1729,17 @@ TEST_CASE("Depth gate, presets: a device preset with a site, a Chain preset, a R
 		CHECK(t.markedAfterReload() == std::vector<size_t> { kTop });
 	}
 }
+
+TEST_CASE("a host visit's device beats are LINEAR in the nesting depth: each bridge beats its devices once, not once per road into it") {
+	// MEASURED BY COUNT (`RackBridge::beatCountForTest`), never by wall time: at depth 12 the old shape ran 8190 beats for one visit (two roads into every container, doubling per
+	// level); one beat per bridge is depth + 1 at most, and the lanes and the top add a constant per level.
+	for (const size_t depth : { 1u, 2u, 4u, 8u, 12u }) {
+		CAPTURE(depth);
+		Tower t(depth);
+		const size_t before = rack::RackBridge::beatCountForTest();
+		(void)t.rig.top->serviceHostSlots();
+		const size_t beats = rack::RackBridge::beatCountForTest() - before;
+		CHECK(beats >= depth); // not vacuous: every level beat
+		CHECK(beats <= 4 * (depth + 1));
+	}
+}

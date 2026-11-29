@@ -1153,9 +1153,17 @@ uint32_t RackBridge::controlUseOf(DeviceInstanceId device, size_t control) const
 	return use;
 }
 
+size_t& RackBridge::beatCountForTest_() noexcept {
+	static size_t n = 0;
+	return n;
+}
+
 void RackBridge::beatDevices() noexcept {
+	++beatCountForTest_();
 	try {
-		converger_.serviceContainers(record_.state(), &bodies_);
+		// THE LEAVES HERE ONLY: the chains inside are reached through `reapRetired` -> `provision` -> each container's own service (which beats ITS leaves), once per level.
+		// `serviceContainers` here as well made every level service the levels below twice: 2^depth beats per visit (depth 12: 8190).
+		converger_.serviceLeafBeats(record_.state());
 		noteRefusedRoutes(converger_.takeOuterDrops());
 	}
 	catch (...) {

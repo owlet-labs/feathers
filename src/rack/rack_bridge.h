@@ -273,6 +273,9 @@ public:
 	void noteRefusedRoutes(const RouteRefusals& refused) { loadReport_.mergeRoutes(refused); }
 	/// The message-thread beat of every device here, then of every chain inside (`Converger::serviceContainers`), with what their gates refused.
 	void beatDevices() noexcept;
+	static size_t& beatCountForTest_() noexcept;
+	/// How many device beats ran in this process (every bridge): a test bounds the work of a visit by this COUNT, not by wall time.
+	[[nodiscard]] static size_t beatCountForTest() noexcept { return beatCountForTest_(); }
 	void noteLoadReport(const LoadReport& report) { loadReport_.merge(report); }
 	[[nodiscard]] LoadReport takeLoadReport() {
 		LoadReport out = std::move(loadReport_);

@@ -115,6 +115,9 @@ public:
 	/// not an editor's tick (a host's `request_callback`, a save). What a chain drops is kept, as `provision`
 	/// keeps it. Message thread.
 	void serviceContainers(const ChainState& want, ContainerBodies* bodies);
+	/// **EVERY LIVE LEAF'S OWN BEAT** (`AudioOps::service`) AND NOTHING ELSE: no container is serviced, so no level below is reached from here — `provision` (run by every
+	/// service) already services each container once, and a second road into the containers doubled the work at every nesting level. Message thread.
+	void serviceLeafBeats(const ChainState& want) { serviceLeaves(want); }
 	/// **HOW A CONTAINER THIS HOST PROVISIONS REACHES THE HOST SLOT POOL** — host slots T11, the same road as the
 	/// gate: every container built or re-filed by `provision` is handed `make(host, its id)` beside the gate,
 	/// BEFORE its body is loaded, so the devices a loaded body builds already have their link. Null: none.

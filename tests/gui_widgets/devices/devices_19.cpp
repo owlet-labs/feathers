@@ -353,6 +353,70 @@ TEST_CASE("a Plugin card row nothing stands on offers expose to host and the pic
 	pl::kAudioOps.setHost(storage, feathers::device::LeafServices {});
 }
 
+TEST_CASE("the In use switch leaves in the list only the rows something stands on in the plugin's order and the pinned row alone") {
+	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
+	if (!r) {
+		return;
+	}
+	ui::PluginCard* card = r.d->card;
+	void* storage = r.inst->storage;
+	CardServices services { r.d.get(), 0 };
+	services.give(storage);
+	ui::KnobList& list = card->listForTest();
+	ui::SwitchChip* chip = card->inUseForTest();
+	REQUIRE(chip != nullptr);
+	// ON THE HEAD, inside the card's width and clear of the enable square, and the name stops before it.
+	CHECK(chip->y() + chip->height() <= 24.0f);
+	CHECK(chip->x() + chip->width() <= card->enableBounds().x());
+	CHECK(card->headLayout().nameBox.right() <= chip->x());
+	const auto press = [&] {
+		chip->onMouseDown().callback(at(chip->width() * 0.5f, chip->height() * 0.5f));
+		chip->onMouseUp().callback(at(chip->width() * 0.5f, chip->height() * 0.5f));
+		(void)card->updateContent();
+	};
+	// THE MODE TAKES CONTROL 0 AND THE GAIN CONTROL 1, so that the bank's order is not the plugin's.
+	REQUIRE(pl::acquireControl(storage, probe::kModeParamId) == 0);
+	REQUIRE(pl::acquireControl(storage, probe::kGainParamId) == 1);
+	(void)card->updateContent();
+	press();
+	// BOUND AND NOTHING ON EITHER: neither is in use.
+	CHECK(chip->control().value() == 1.0);
+	CHECK(list.rowFor(0) == nullptr);
+	CHECK(list.contentHeight() <= 0.0f);
+	// A PIN ON THE MODE: it alone, first in the list though second of the plugin's.
+	services.standing = 0b01u;
+	(void)card->updateContent();
+	REQUIRE(list.rowFor(0) != nullptr);
+	CHECK(std::string(list.rowFor(0)->label()) == "Mode");
+	CHECK(list.rowFor(1) == nullptr);
+	// A PIN ON THE GAIN INSTEAD: it alone. THEN ONE ON THE MODE TOO: both, the gain first as the plugin has them.
+	services.standing = 0b10u;
+	(void)card->updateContent();
+	REQUIRE(list.rowFor(0) != nullptr);
+	CHECK(std::string(list.rowFor(0)->label()) == "Gain");
+	CHECK(list.rowFor(1) == nullptr);
+	services.standing = 0b11u;
+	(void)card->updateContent();
+	REQUIRE(list.rowFor(1) != nullptr);
+	CHECK(std::string(list.rowFor(0)->label()) == "Gain");
+	CHECK(std::string(list.rowFor(1)->label()) == "Mode");
+	// THE PINNED ROW IS NOT FILTERED: the mode touched, with only the gain in use.
+	services.standing = 0b10u;
+	card->listForTest().controlFor(1)->beginGesture();
+	card->listForTest().controlFor(1)->endGesture();
+	(void)card->updateContent();
+	REQUIRE(card->pinnedForTest() != nullptr);
+	CHECK(std::string(card->pinnedForTest()->label()) == "Mode");
+	CHECK(list.rowFor(1) == nullptr);
+	// OFF AGAIN: every parameter.
+	services.standing = 0;
+	press();
+	CHECK(chip->control().value() == 0.0);
+	REQUIRE(list.rowFor(1) != nullptr);
+	CHECK(std::string(list.rowFor(1)->label()) == "Mode");
+	pl::kAudioOps.setHost(storage, feathers::device::LeafServices {});
+}
+
 TEST_CASE("a Plugin card with a full bank says so under the status line and aloud") {
 	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
 	if (!r) {

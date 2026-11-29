@@ -1418,6 +1418,8 @@ public:
 		const float size = ref.height();
 		return { ref.x() - 6.0f - size, ref.y(), size, size };
 	}
+	/// **A MARK OF THE CARD'S OWN IN THE HEAD** (a view switch it seats there), inboard of the others; empty for none. The name stops before it.
+	virtual visage::Bounds headChipBounds() const { return {}; }
 	/// Whether this card offers a site at all — the device runs audio and declares a site (a Rack and a Chain do since
 	/// D3 was lifted, 2026-10-29), and the host has bound the verb. The honesty rule: the chip is drawn exactly when
 	/// pressing it opens one.
@@ -1646,6 +1648,7 @@ public:
 			add("expand", expandBounds());
 		}
 		add("site", siteBounds());
+		add("chip", headChipBounds());
 		add("enable", enableBounds());
 		if (hasSlotMenu()) {
 			add("slot menu", slotMenuBounds());

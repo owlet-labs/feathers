@@ -243,6 +243,10 @@ PluginCard::PluginCard(backplane::DeviceHost& host, WidgetRegistry&, DeviceInsta
 	addChild(pinned_.get());
 	list_ = std::make_unique<KnobList>(static_cast<KnobListSource&>(*this), 1, notifier_);
 	addChild(list_.get());
+	inUseChip_ = std::make_unique<SwitchChip>(inUse_, "In use");
+	inUseChip_->setFullName("In use");
+	inUseChip_->setVisible(false);
+	addChild(inUseChip_.get());
 	// THE HEAD'S OCCUPANTS.
 	onMouseDown() = [this](const visage::MouseEvent& e) {
 		noteCardPress(e);
@@ -277,13 +281,16 @@ PluginRowControl& PluginCard::row(size_t slot) const {
 
 size_t PluginCard::count() const {
 	void* s = surface();
-	return s != nullptr ? pl::paramCount(s) : 0;
+	if (s == nullptr) {
+		return 0;
+	}
+	return inUseOnly_ ? shownRows_.size() : pl::paramCount(s);
 }
 
 device::Modulatable& PluginCard::bind(size_t slot, size_t item) {
 	PluginRowControl& control = row(slot);
 	void* s = surface();
-	control.point(s != nullptr ? pl::paramRow(s, item) : nullptr);
+	control.point(s != nullptr ? pl::paramRow(s, rowOfItem(item)) : nullptr);
 	return control;
 }
 
@@ -291,8 +298,78 @@ bool PluginCard::held(size_t slot) const { return row(slot).held(); }
 
 std::string PluginCard::name(size_t item) const {
 	void* s = surface();
-	const pl::ParamRow* p = s != nullptr ? pl::paramRow(s, item) : nullptr;
+	const pl::ParamRow* p = s != nullptr ? pl::paramRow(s, rowOfItem(item)) : nullptr;
 	return p != nullptr ? p->name : std::string {};
+}
+
+const device::ParamDesc& PluginCard::InUseControl::desc() const {
+	static constexpr const char* kNames[] = { "Off", "On" };
+	static constexpr device::ParamDesc kDesc { .key = "view.in_use", .name = "In use", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true,
+		                                       .unit = device::Unit::Choice, .names = kNames, .modulatable = false,
+		                                       .tooltip = "Show only the parameters something stands on: a route, a host pin or automation",
+		                                       .gateControl = 0, .gateMask = 0, .hostSlot = false };
+	return kDesc;
+}
+
+bool PluginCard::syncInUse() {
+	void* s = surface();
+	std::vector<uint32_t> ids;
+	for (size_t k = 0; s != nullptr && k < pl::kBankSize; ++k) {
+		pl::Binding b;
+		if (pl::useOfControl(s, k) != 0u && pl::bindingOf(s, k, &b)) {
+			ids.push_back(b.id);
+		}
+	}
+	std::sort(ids.begin(), ids.end());
+	const uint32_t list = s != nullptr ? pl::listGeneration(s) : 0u;
+	if (ids == inUseIds_ && list == inUseList_) {
+		return false;
+	}
+	inUseIds_ = std::move(ids);
+	inUseList_ = list;
+	// THE ROWS OF THE DEVICE'S LIST THAT CARRY ONE OF THEM, in that list's order: a row does not move because something was put on it.
+	shownRows_.clear();
+	for (size_t i = 0, n = s != nullptr ? pl::paramCount(s) : 0; i < n && shownRows_.size() < inUseIds_.size(); ++i) {
+		if (std::binary_search(inUseIds_.begin(), inUseIds_.end(), pl::paramRow(s, i)->id)) {
+			shownRows_.push_back(i);
+		}
+	}
+	return true;
+}
+
+void PluginCard::showInUseOnly(bool only) {
+	if (only == inUseOnly_) {
+		return;
+	}
+	inUseOnly_ = only;
+	inUseIds_.clear();
+	shownRows_.clear();
+	inUseList_ = 0;
+	if (only) {
+		(void)syncInUse();
+	}
+	list_->reset();
+	(void)list_->refresh();
+	inUseChip_->redraw();
+	redraw();
+}
+
+visage::Bounds PluginCard::headChipBounds() const {
+	void* s = surface();
+	if (folded() || s == nullptr || pl::paramCount(s) == 0) {
+		return {};
+	}
+	if (headEdge() == CardHeadEdge::Left) {
+		// ON A SPINE, above the marks stacked from its foot.
+		const visage::Bounds mark = spineMark(5);
+		return mark.width() > 0.0f ? visage::Bounds { 1.0f, mark.y(), kCardHeadHeight - 2.0f, kChipHeight } : visage::Bounds {};
+	}
+	// INBOARD OF THE LEFTMOST MARK THE HEAD HAS.
+	const visage::Bounds site = siteBounds();
+	const visage::Bounds expand = expandBounds();
+	const visage::Bounds enable = enableBounds();
+	const visage::Bounds ref = site.width() > 0.0f ? site : expand.width() > 0.0f ? expand : enable.width() > 0.0f ? enable : slotMenuBounds();
+	return { ref.x() - 6.0f - kChipWidth, (kCardHeadHeight - kChipHeight) * 0.5f, kChipWidth, kChipHeight };
 }
 
 device::Modulatable* PluginCard::enableModulatable() {
@@ -355,6 +432,10 @@ void PluginCard::layOut() {
 	const float listTop = top + KnobList::kRowHeight + 2.0f * kRowGap;
 	list_->setBounds(left, listTop, width, std::max(0.0f, static_cast<float>(height()) - listTop - kRowGap));
 	list_->setVisible(open);
+	const visage::Bounds chip = headChipBounds();
+	inUseChip_->setLabel(headEdge() == CardHeadEdge::Left ? "Use" : "In use"); // a spine is as wide as the short word
+	inUseChip_->setBounds(chip);
+	inUseChip_->setVisible(chip.width() > 0.0f);
 }
 
 bool PluginCard::openButtonShown() const { return offersExpand(); }
@@ -472,6 +553,12 @@ bool PluginCard::updateContent() {
 		listSeen_ = generation;
 		list_->reset();
 		pinnedName_.clear();
+		layOut(); // a list that appeared or went takes the head's switch with it
+	}
+	if (inUseOnly_ && syncInUse()) {
+		list_->reset();
+		changed = true;
+		redraw();
 	}
 	changed = syncPinned() || changed;
 	if (!folded()) {
@@ -503,6 +590,10 @@ void PluginCard::drawContent(visage::Canvas& canvas) {
 	else if (!face_.status.empty()) {
 		canvas.setColor(kMuted);
 		canvas.text(face_.status, font(kKnobLabelSize), visage::Font::kLeft, left, titleY, width, kStatusHeight);
+	}
+	if (inUseOnly_ && shownRows_.empty()) {
+		canvas.setColor(kMuted);
+		canvas.text("nothing routed, pinned or automated", font(kKnobLabelSize), visage::Font::kCenter, left, list_->y(), width, KnobList::kRowHeight);
 	}
 	// THE PINNED ROW'S GROUND, a rule under it where the scrolling starts, and what stands in it before anything is touched.
 	const float top = pinnedTop();

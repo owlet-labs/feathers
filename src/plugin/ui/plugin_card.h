@@ -23,9 +23,11 @@
 #include "plugin/ui/device_control.h"
 #include "plugin/ui/fx_card.h"
 #include "plugin/ui/knob_list.h"
+#include "plugin/ui/switch_chip.h"
 #include "plugin/ui/widget_registry.h"
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -34,6 +36,8 @@
 // editor), then:
 // - THE PARAMETER LAST TOUCHED, in the plugin's editor or in the list, PINNED at the top in the list's own row;
 // - EVERY PARAMETER OF THE PLUGIN (automatable, not hidden, in its order) as a list of tiny knobs that scrolls (`KnobList`), in a card of one size in either flow.
+// An "In use" switch on the head leaves in the list only the rows something stands on (a route, a host pin or automation), in the same order; the pinned row is
+// not filtered. It is a view: nothing of it is saved.
 // A line above the pinned row says what is wrong (missing, no editor, a full bank), and is not there otherwise.
 //
 // A ROW IS A CONTROL LIKE ANY OF OURS. While nothing stands on its parameter it reads and sets the plugin directly. A route dragged onto it, or "Expose to host",
@@ -87,10 +91,37 @@ public:
 	[[nodiscard]] Knob* pinnedForTest() const { return pinned_ != nullptr && pinned_->isVisible() ? pinned_.get() : nullptr; }
 	[[nodiscard]] float pinnedTop() const;
 	[[nodiscard]] KnobList& listForTest() const { return *list_; }
+	/// The head's "In use" switch, or null while the card has no parameters to filter.
+	[[nodiscard]] SwitchChip* inUseForTest() const { return inUseChip_ != nullptr && inUseChip_->isVisible() ? inUseChip_.get() : nullptr; }
+	[[nodiscard]] visage::Bounds headChipBounds() const override;
 	void pressOpenForTest() { toggleEditor(); }
 
 private:
 	friend class PluginRowControl;
+	/// THE HEAD SWITCH'S CONTROL: a view choice the card owns.
+	class InUseControl final : public device::Modulatable {
+	public:
+		explicit InUseControl(PluginCard& card) : card_(card) {}
+		const device::ParamDesc& desc() const override;
+		double value() const override { return card_.inUseOnly_ ? 1.0 : 0.0; }
+		void setValue(double value) override { card_.showInUseOnly(value > 0.5); }
+		device::ModDisplay display() const override { return {}; }
+		void setAmount(float) override {}
+		void beginGesture() override {}
+		void endGesture() override {}
+		std::string text() const override { return card_.inUseOnly_ ? "On" : "Off"; }
+
+	private:
+		PluginCard& card_;
+	};
+	static constexpr float kChipWidth = 44.0f;
+	static constexpr float kChipHeight = 14.0f;
+	void showInUseOnly(bool only);
+	/// The listed parameters something stands on, read again; true when they are other ones than before.
+	bool syncInUse();
+	/// The list's item `item` as a row of the device's list.
+	[[nodiscard]] size_t rowOfItem(size_t item) const { return inUseOnly_ ? shownRows_[item] : item; }
+
 	/// THE HEAD'S ENABLE SQUARE is the device's enable (a bypass), through the shared head like every card's.
 	device::Modulatable* enableModulatable() override;
 	/// THE SHARED EXPAND MARK IS THIS DEVICE'S "OPEN THE EDITOR": offered when the plugin has an editor.
@@ -135,6 +166,13 @@ private:
 	/// The running assign as this card holds it, and the instance it holds it on.
 	std::shared_ptr<void> assignHold_;
 	const void* assignOn_ = nullptr;
+	/// The "In use" view: whether it is on, the ids it shows and their rows of the device's list (in the list's order), and the list they were found in.
+	bool inUseOnly_ = false;
+	std::vector<uint32_t> inUseIds_;
+	std::vector<size_t> shownRows_;
+	uint32_t inUseList_ = 0;
+	InUseControl inUse_ { *this };
+	std::unique_ptr<SwitchChip> inUseChip_;
 
 	mutable std::array<std::unique_ptr<DeviceControl>, fx::plugin::kBankSize> controls_;
 	/// One control per row widget: slot 0 is the pinned row's, the list's follow.

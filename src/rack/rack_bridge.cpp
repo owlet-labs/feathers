@@ -84,6 +84,8 @@ RackBridge::RackBridge(RackEngine& engine, backplane::InstanceCounter* shared, H
 	converger_.setOuterGateMaker(
 	    [](const void* host, DeviceInstanceId self) { return static_cast<const RackBridge*>(host)->outerGateFor(self); },
 	    this);
+	converger_.setLeafUseProbe(
+	    [](const void* host, DeviceInstanceId device, size_t control) { return static_cast<const RackBridge*>(host)->controlUseOf(device, control); }, this);
 	// **THE OUTERMOST RACK OWNS THE HOST SLOTS** (T10), and the engine reads their values from its bus for
 	// this bridge's whole life — handed before any block runs, as Feathers hands its lane the bridge's.
 	if (slots == HostSlots::OwnPool) {
@@ -1131,6 +1133,24 @@ LoadReport RackBridge::loadPatch(const RackPatch& patch) {
 	// AND THE BODIES A DEVICE REFUSED WHILE THIS LOAD WAS BUILT (backlog TM): latched by `commit` already, returned with it.
 	refused.merge(bodyRefusalNotes_);
 	return refused;
+}
+
+uint32_t RackBridge::controlUseOf(DeviceInstanceId device, size_t control) const {
+	uint32_t use = 0;
+	const backplane::Destination into = backplane::Destination::control(device, control);
+	record_.graph().forEachRoute([&](const backplane::Route& r) {
+		if (r.destination == into) {
+			use |= device::kControlRouted;
+		}
+	});
+	const device::HostSlotStatus::State slot = hostSlotOf(device, control).state;
+	if (slot == device::HostSlotStatus::State::Pinned) {
+		use |= device::kControlHostPinned;
+	}
+	else if (slot == device::HostSlotStatus::State::Anchored) {
+		use |= device::kControlHostAutomated;
+	}
+	return use;
 }
 
 uint32_t RackBridge::serviceHostSlots() noexcept {

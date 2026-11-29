@@ -24,6 +24,7 @@
 #include "plugin/ui/fx_card.h"
 #include "plugin/ui/knob.h"
 #include "plugin/ui/widget_registry.h"
+#include "plugin/ui/menu_anchor.h"
 
 #include <array>
 #include <functional>
@@ -31,16 +32,17 @@
 #include <string>
 #include <vector>
 
-// THE HOSTED PLUGIN'S CARD — what a plugin that wrote nothing for us looks like (rung 0 of the native face: the bank card). Not a knob list: a HEADER that says whose
-// plugin this is and one line of status (missing, no editor, floating only, or what the armed assign wants), an OPEN EDITOR control beside it, and under them the BOUND
-// controls, each a knob with its ring and, beneath it, its assign tag. The next unbound slot is offered as "+ assign". Nothing else is drawn: an unbound control changes
-// no sound (the honesty rule), so it is not on the card.
+// THE HOSTED PLUGIN'S CARD — what a plugin that wrote nothing for us looks like (rung 0 of the native face). Not a knob list: a HEADER that says whose plugin this is, one
+// line of status with a "+" at its end, and under them the PARAMETERS IN USE, each a knob with its ring and menu: added by the user, taken by a running assign, or with a
+// route or a host pin on it. The user never manages the device's bank of controls (`fx::plugin::Intent`):
+// - A MODULATION ASSIGN is the editor's own: while a source is armed, a parameter the user takes hold of in the plugin's editor appears here, lit, and the amount is
+//   dragged on its knob as on any other.
+// - "+" opens the plugin's editor and offers "Add to card" or "Expose to host"; the next touch does it. A second press cancels.
+// - A knob's right-click offers what every control's does (routes, expose to host) and "Remove from card".
+// The frame around the plugin's editor glows while a touch is wanted; Escape there cancels, an assign included. A touch with nothing wanted lights the control the
+// parameter already has. A full bank says so under the status line. A placeholder for a blocklisted plugin says, in the same room, why and where to clear it.
 //
-// ARMING IS THE MACRO ASSIGN IDIOM, and reuses its glow and its cancel: a click on a tag arms that control (a second click disarms it, as arming a source twice does), the
-// armed cell takes the armed ground (`kArmGlowAlpha` of `kModulation`), and the frame around the plugin's own editor takes the same colour for as long as it is armed. A touch of a
-// parameter in the plugin binds it and disarms; Escape in the frame disarms too. A placeholder for a blocklisted plugin also says, under the status line, why and where to clear it.
-//
-// WHAT REACHES WHAT, because the reachability guard takes this card's word: every bound control is a knob. The open-editor control and the tags are not parameters.
+// WHAT REACHES WHAT, because the reachability guard takes this card's word: every control on the card is a knob. The "+" is not a parameter.
 
 namespace feathers::ui {
 
@@ -69,34 +71,46 @@ public:
 	static constexpr float kPad = 10.0f;
 	static constexpr float kRowGap = 6.0f;
 	static constexpr float kHeaderHeight = 22.0f;
-	static constexpr float kTagHeight = 12.0f;
 	static constexpr float kKnobDiameter = 26.0f;
+	static constexpr float kAddWidth = 22.0f;
 	static constexpr size_t kColumns = 4;
 	static constexpr size_t kMaxRows = 4;
-	static constexpr float kCellHeight = Knob::columnHeight(kKnobDiameter) + kTagHeight + 2.0f;
+	static constexpr float kCellHeight = Knob::columnHeight(kKnobDiameter) + 4.0f;
+	static constexpr size_t kNoCell = static_cast<size_t>(-1);
 
 	/// THE ROOM FOR A BLOCKLISTED PLUGIN'S REASON, between the status line and the cells: none otherwise.
 	static constexpr float kNoticeLine = 11.0f;
 	static constexpr size_t kNoticeLines = 4;
-	[[nodiscard]] float noticeHeight() const { return face_.notice.empty() ? 0.0f : static_cast<float>(kNoticeLines) * kNoticeLine + kRowGap; }
+	[[nodiscard]] float noticeHeight() const { return noticeShown().empty() ? 0.0f : static_cast<float>(kNoticeLines) * kNoticeLine + kRowGap; }
 
-	/// THE CARD'S HEIGHT FOR `rows` ROWS OF CELLS; it grows as controls are bound (one row to start, four at most: sixteen controls).
+	/// THE CARD'S HEIGHT FOR `rows` ROWS OF CELLS; it grows as parameters come into use (one row to start, four at most: sixteen).
 	[[nodiscard]] static float heightForRows(size_t rows);
 	[[nodiscard]] static float maxHeight() { return heightForRows(kMaxRows); }
 	[[nodiscard]] size_t rowsNeeded() const;
 	[[nodiscard]] static constexpr float foldedHeight() { return kSlotHeadHeight; }
 
-	/// WHAT THE CARD SHOWS, by name, for the cases: the plugin's name and status line, which cell is armed, how many knobs are on the face.
+	/// WHAT THE CARD SHOWS, by name, for the cases: the plugin's name, the status line, the lines under it, how many knobs are on the face and where each control's is.
 	[[nodiscard]] const std::string& nameShown() const noexcept { return face_.name; }
 	[[nodiscard]] const std::string& statusShown() const noexcept { return face_.status; }
-	[[nodiscard]] const std::string& noticeShown() const noexcept { return face_.notice; }
-	[[nodiscard]] int armedShown() const noexcept { return face_.armed; }
+	/// The room under the status line: a blocklisted plugin's reason, or the full bank's message (too long for the line).
+	[[nodiscard]] const std::string& noticeShown() const noexcept {
+		return face_.notice.empty() && face_.status == fx::plugin::kBankFullMessage ? face_.status : face_.notice;
+	}
 	[[nodiscard]] size_t knobsShown() const;
 	[[nodiscard]] bool openButtonShown() const;
 	[[nodiscard]] visage::Bounds cellBounds(size_t cell) const;
-	/// THE GESTURES, as a hand makes them: press the open-editor control, and press a cell's tag.
+	/// The cell bank control `k` sits in, or `kNoCell` when it is not on the card.
+	[[nodiscard]] size_t cellOf(size_t k) const;
+	[[nodiscard]] int selectedShown() const noexcept { return face_.selected; }
+	/// Null when there is no "+" on the face.
+	[[nodiscard]] visage::Frame* addButtonForTest() const;
+	/// What a press on "+" opens, built and not shown.
+	[[nodiscard]] visage::PopupMenu addMenu();
+	static constexpr int kAddToCard = 1;
+	static constexpr int kAddExposed = 2;
+	/// THE GESTURES, as a hand makes them: press the open-editor control, and press "+".
 	void pressOpenForTest() { toggleEditor(); }
-	void pressTagForTest(size_t cell) { toggleArm(cell); }
+	void pressAddForTest() { pressAdd(); }
 	[[nodiscard]] Knob* knobForTest(size_t k) const { return k < knobs_.size() ? knobs_[k].get() : nullptr; }
 
 private:
@@ -112,8 +126,12 @@ private:
 	void layOut();
 	void refreshFace();
 	void toggleEditor();
-	void toggleArm(size_t cell);
-	[[nodiscard]] visage::Bounds tagBounds(size_t cell) const;
+	void pressAdd();
+	/// A pick from the "+" menu: the editor opened if it is not, and the intent set.
+	void want(fx::plugin::Intent intent);
+	/// WHAT THE EDITOR AND THE DEVICE OWE EACH OTHER, on the card's beat: the assign as the device's intent, an Escape in the plugin's frame as the assign's end, a host
+	/// pin the device asked for, and a full bank said aloud.
+	void syncIntent();
 
 	backplane::DeviceHost& host_;
 	DeviceInstanceId device_ = kNoInstance;
@@ -126,9 +144,12 @@ private:
 	std::string drawnName_;
 	std::string drawnStatus_;
 	std::string drawnNotice_;
-	size_t drawnBound_ = 0;
+	uint32_t drawnShown_ = 0;
 	size_t drawnRows_ = 1;
-	int drawnArmed_ = -1;
+	fx::plugin::Intent drawnIntent_ = fx::plugin::Intent::Idle;
+	int drawnSelected_ = -1;
+	uint32_t refusalsSeen_ = 0;
+	uint32_t escapesSeen_ = 0;
 	bool drawnEditorOpen_ = false;
 	bool drawnEditorAvailable_ = false;
 	uint32_t glowGiven_ = 0;
@@ -136,6 +157,8 @@ private:
 	mutable std::vector<std::unique_ptr<DeviceControl>> controls_;
 	std::vector<std::unique_ptr<Knob>> knobs_;
 	std::vector<std::string> labels_;
+	std::unique_ptr<PluginButton> add_;
+	std::shared_ptr<void> alive_ = std::make_shared<char>(0);
 	mutable std::unique_ptr<DeviceControl> enable_;
 	ModState* mod_ = nullptr;
 	EditHistory* history_ = nullptr;

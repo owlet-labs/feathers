@@ -30,7 +30,8 @@
 //     u32  format length, then the format ("clap")
 //     u32  plugin id length, then the id
 //     u32  path length, then the path the plugin was opened from (display only: never opened)
-//     u32  binding count (0..16), then per binding: u32 parameter id, u32 name length + name, f64 min, f64 max, u8 flags (1 stepped, 2 modulatable)
+//     u32  binding count (0..16), then per binding: u32 parameter id, u32 name length + name, f64 min, f64 max, u8 flags (1 stepped, 2 modulatable,
+//          4 taken only for a route or a host pin: the user did not add it to the card; absent in older bodies, whose bindings are all on the card)
 //     u32  blob length, then the plugin's own state (opaque to us)
 //
 // Little-endian lengths. `parseBody` is all-or-nothing and bounded by the bytes it is given: a length that runs past the end, a
@@ -57,6 +58,9 @@ struct Binding {
 	bool stepped = false;
 	/// The plugin allows a host to modulate it (CLAP's `IS_MODULATABLE`), as it declared when this was bound.
 	bool modulatable = false;
+	/// The user keeps it on the card, whatever stands on it. A control taken for a route or a host pin is not: it is on the card while one stands, and is given to
+	/// another parameter when the bank has no other left.
+	bool added = true;
 
 	friend bool operator==(const Binding&, const Binding&) = default;
 };
@@ -112,7 +116,7 @@ inline void putDouble(std::vector<uint8_t>& out, double d) {
 		detail::putBytes(*out, reinterpret_cast<const uint8_t*>(g.name.data()), g.name.size());
 		detail::putDouble(*out, g.min);
 		detail::putDouble(*out, g.max);
-		out->push_back(static_cast<uint8_t>((g.stepped ? 1 : 0) | (g.modulatable ? 2 : 0)));
+		out->push_back(static_cast<uint8_t>((g.stepped ? 1 : 0) | (g.modulatable ? 2 : 0) | (g.added ? 0 : 4)));
 	}
 	detail::putBytes(*out, b.blob.data(), b.blob.size());
 	return out->size() <= kMaxBodyBytes;
@@ -188,6 +192,7 @@ inline void putDouble(std::vector<uint8_t>& out, double d) {
 		const uint8_t flags = data[at++];
 		g.stepped = (flags & 1) != 0;
 		g.modulatable = (flags & 2) != 0;
+		g.added = (flags & 4) == 0;
 		b.bindings.push_back(std::move(g));
 	}
 	if (!span(kMaxBodyBytes, &p, &n)) {

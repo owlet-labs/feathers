@@ -750,7 +750,7 @@ TEST_CASE("a parameter move by the plugin itself becomes our base, and is not ec
 	rack::RackBridge* bridge = chain.bridge();
 
 	// BIND THE GAIN TO CONTROL 0 BY TOUCH: the plugin holds 0.5 of 0..2, so the control takes 0.25 and nothing is sent.
-	fx::plugin::setArmed(storageIn(chain, lane), 0);
+	fx::plugin::setIntent(storageIn(chain, lane), fx::plugin::Intent::Add);
 	emitGesture(plugin, probe::kGainParamId, true);
 	runBlock(chain);
 	// ASKING FOR A VISIT: the audio thread's touch asked the host for a beat.
@@ -787,7 +787,7 @@ TEST_CASE("a parameter move by the plugin itself becomes our base, and is not ec
 	CHECK(rep.events[0].value == doctest::Approx(1.0));
 }
 
-TEST_CASE("arming a control then a gesture on the stepped parameter binds that id, and an unarmed gesture binds nothing") {
+TEST_CASE("a wanted touch gives the stepped parameter a control and a touch nobody wanted binds nothing") {
 	setGuestPath(kProbePath);
 	rack::InnerChain chain { rack::kRackAxes };
 	chain.prepare(kRate, 4096);
@@ -797,49 +797,61 @@ TEST_CASE("arming a control then a gesture on the stepped parameter binds that i
 	const clap_plugin* plugin = rawIn(chain, lane);
 	void* storage = storageIn(chain, lane);
 	fx::plugin::Binding got;
+	const auto beat = [&] {
+		runBlock(chain);
+		service(chain, lane);
+		chain.bridge()->drain();
+	};
 
-	// UNARMED: the plugin touches its stepped Mode, and nothing is bound.
+	// NOTHING WANTED: the plugin touches its stepped Mode, and nothing is bound.
 	emitGesture(plugin, probe::kModeParamId, true);
 	emitGesture(plugin, probe::kModeParamId, false);
-	runBlock(chain);
-	service(chain, lane);
-	chain.bridge()->drain();
+	beat();
 	CHECK_FALSE(fx::plugin::bindingOf(storage, 0, &got));
 	CHECK(fx::plugin::statusForTest(storage).boundCount == 0);
 	CHECK(chain.bridge()->fieldAt(id, kBound) == 0.0f);
-	CHECK(fx::plugin::armedControl(storage) == -1);
+	CHECK(fx::plugin::intentOf(storage) == fx::plugin::Intent::Idle);
 
-	// ARMED: the next gesture binds that parameter to the armed control, and disarms.
-	fx::plugin::setArmed(storage, 0);
-	CHECK(fx::plugin::armedControl(storage) == 0);
+	// WANTED ON THE CARD: the next gesture gives that parameter a control, added, and the want is over.
+	fx::plugin::setIntent(storage, fx::plugin::Intent::Add);
+	CHECK(fx::plugin::faceInfo(storage).status == "touch a parameter in the plugin to add it");
 	emitGesture(plugin, probe::kModeParamId, true);
-	runBlock(chain);
-	service(chain, lane);
-	chain.bridge()->drain();
+	beat();
 	REQUIRE(fx::plugin::bindingOf(storage, 0, &got));
 	CHECK(got.id == probe::kModeParamId);
 	CHECK(got.name == "Mode");
 	CHECK(got.stepped);
 	CHECK(got.min == probe::kModeMin);
 	CHECK(got.max == probe::kModeMax);
-	CHECK(fx::plugin::armedControl(storage) == -1);
+	CHECK(got.added);
+	CHECK(fx::plugin::intentOf(storage) == fx::plugin::Intent::Idle);
+	CHECK(fx::plugin::faceInfo(storage).shown == 1u);
+	CHECK(fx::plugin::faceInfo(storage).selected == 0);
 	CHECK(chain.bridge()->fieldAt(id, kBound) == 1.0f);
 
-	// A GESTURE BEFORE THE ARMING IS NOT A TOUCH: the next control takes the parameter touched AFTER it was armed.
+	// A GESTURE BEFORE THE WANT IS NOT ITS TOUCH: the control goes to the parameter touched after it.
 	emitGesture(plugin, probe::kGainParamId, true);
 	runBlock(chain);
-	fx::plugin::setArmed(storage, 1);
-	emitGesture(plugin, probe::kModeParamId, true); // already bound: no new binding
-	runBlock(chain);
+	fx::plugin::setIntent(storage, fx::plugin::Intent::Add);
 	service(chain, lane);
 	CHECK_FALSE(fx::plugin::bindingOf(storage, 1, &got));
-	CHECK(fx::plugin::armedControl(storage) == 1);
+	CHECK(fx::plugin::intentOf(storage) == fx::plugin::Intent::Add);
 	emitGesture(plugin, probe::kGainParamId, true);
-	runBlock(chain);
-	service(chain, lane);
+	beat();
 	REQUIRE(fx::plugin::bindingOf(storage, 1, &got));
 	CHECK(got.id == probe::kGainParamId);
+	CHECK(fx::plugin::faceInfo(storage).selected == 1);
+
+	// A TOUCH OF A BOUND PARAMETER WITH NOTHING WANTED lights its control, and binds nothing more.
+	const uint32_t selections = fx::plugin::faceInfo(storage).selections;
+	emitGesture(plugin, probe::kModeParamId, true);
+	beat();
+	CHECK(fx::plugin::faceInfo(storage).selected == 0);
+	CHECK(fx::plugin::faceInfo(storage).selections == selections + 1);
+	CHECK(fx::plugin::statusForTest(storage).boundCount == 2);
 }
+
+
 
 TEST_CASE("the bindings survive save and load, and the control's base reaches the new instance's plugin") {
 	setGuestPath(kProbePath);
@@ -850,7 +862,7 @@ TEST_CASE("the bindings survive save and load, and the control's base reaches th
 		chain.adopt(kPluginCatalogue);
 		const size_t lane = seatPlugin(chain);
 		const DeviceInstanceId id = idIn(chain, lane);
-		fx::plugin::setArmed(storageIn(chain, lane), 0);
+		fx::plugin::setIntent(storageIn(chain, lane), fx::plugin::Intent::Add);
 		emitGesture(rawIn(chain, lane), probe::kModeParamId, true);
 		runBlock(chain);
 		service(chain, lane);
@@ -916,12 +928,15 @@ struct ModRig {
 		storage = storageIn(chain, lane);
 	}
 	void bindByTouch(size_t control, clap_id param) {
-		fx::plugin::setArmed(storage, static_cast<int>(control));
+		fx::plugin::setIntent(storage, fx::plugin::Intent::Add);
 		emitGesture(plugin, param, true);
 		runBlock(chain);
 		service(chain, lane);
 		chain.bridge()->drain();
 		runBlock(chain);
+		fx::plugin::Binding made;
+		REQUIRE(fx::plugin::bindingOf(storage, control, &made));
+		REQUIRE(made.id == param);
 	}
 	[[nodiscard]] backplane::Source source() const { return backplane::Source::output(ramp, 0); }
 	[[nodiscard]] backplane::Destination control(size_t bankControl) const { return backplane::Destination::control(id, kBank0 + bankControl); }
@@ -1012,6 +1027,128 @@ TEST_CASE("a route onto a control bound to a parameter the plugin does not let a
 	CHECK(rep.modeMod == 0.0);
 }
 
+TEST_CASE("while an assign runs a hand's gesture takes a control and a value alone does not and one parameter never takes two") {
+	ModRig rig;
+	const auto beat = [&] {
+		runBlock(rig.chain);
+		service(rig.chain, rig.lane);
+		rig.chain.bridge()->drain();
+	};
+	const auto face = [&] { return fx::plugin::faceInfo(rig.storage); };
+	fx::plugin::setIntent(rig.storage, fx::plugin::Intent::Assign);
+	// A VALUE THE PLUGIN MOVES BY ITSELF is not a hand.
+	emitValue(rig.plugin, probe::kGainParamId, 1.5);
+	beat();
+	CHECK(fx::plugin::statusForTest(rig.storage).boundCount == 0);
+	// A HAND'S GESTURE: control 0, on the card while the assign runs, not added by the user.
+	emitGesture(rig.plugin, probe::kGainParamId, true);
+	emitGesture(rig.plugin, probe::kGainParamId, false);
+	beat();
+	fx::plugin::Binding got;
+	REQUIRE(fx::plugin::bindingOf(rig.storage, 0, &got));
+	CHECK(got.id == probe::kGainParamId);
+	CHECK_FALSE(got.added);
+	CHECK(face().shown == 1u);
+	CHECK(face().selected == 0);
+	CHECK(face().intent == fx::plugin::Intent::Assign);
+	CHECK(face().status == "touch a parameter in the plugin to modulate it");
+	// THE ASSIGN GOES ON: a second parameter takes the next control, and the first touched again is selected, not bound again.
+	emitGesture(rig.plugin, probe::kModeParamId, true);
+	beat();
+	CHECK(face().shown == 3u);
+	CHECK(face().selected == 1);
+	emitGesture(rig.plugin, probe::kGainParamId, true);
+	beat();
+	CHECK(fx::plugin::statusForTest(rig.storage).boundCount == 2);
+	CHECK(face().selected == 0);
+	// THE ASSIGN ENDS with nothing routed: both leave the card, and keep their parameters.
+	fx::plugin::setIntent(rig.storage, fx::plugin::Intent::Idle);
+	CHECK(face().shown == 0u);
+	CHECK(face().bound == 2);
+	REQUIRE(fx::plugin::bindingOf(rig.storage, 1, &got));
+	CHECK(got.id == probe::kModeParamId);
+}
+
+TEST_CASE("a control with a route stays on the card after the assign ends and leaves it when the route goes keeping its parameter") {
+	ModRig rig;
+	rack::RackBridge* bridge = rig.chain.bridge();
+	fx::plugin::setIntent(rig.storage, fx::plugin::Intent::Assign);
+	emitGesture(rig.plugin, probe::kGainParamId, true);
+	runBlock(rig.chain);
+	service(rig.chain, rig.lane);
+	bridge->drain();
+	// THE AMOUNT AS A HAND DRAGS IT, at once on the control just taken (the row already says it is bound).
+	bridge->setRouteAmount(rig.source(), rig.control(0), 0.5f);
+	bridge->drain();
+	REQUIRE(bridge->routeAmount(rig.source(), rig.control(0)) == 0.5f);
+	fx::plugin::setIntent(rig.storage, fx::plugin::Intent::Idle);
+	CHECK(fx::plugin::useOfControl(rig.storage, 0) == device::kControlRouted);
+	CHECK(fx::plugin::faceInfo(rig.storage).shown == 1u);
+	// TAKING IT OFF THE CARD changes nothing while the route stands.
+	fx::plugin::removeFromCard(rig.storage, 0);
+	CHECK(fx::plugin::faceInfo(rig.storage).shown == 1u);
+	bridge->setRouteAmount(rig.source(), rig.control(0), 0.0f);
+	bridge->drain();
+	CHECK(fx::plugin::useOfControl(rig.storage, 0) == 0u);
+	CHECK(fx::plugin::faceInfo(rig.storage).shown == 0u);
+	fx::plugin::Binding got;
+	REQUIRE(fx::plugin::bindingOf(rig.storage, 0, &got));
+	CHECK(got.id == probe::kGainParamId);
+}
+
+TEST_CASE("an expose want takes a control and asks for the host pin and lets the control go once that is answered") {
+	ModRig rig;
+	fx::plugin::setIntent(rig.storage, fx::plugin::Intent::Pin);
+	emitGesture(rig.plugin, probe::kGainParamId, true);
+	runBlock(rig.chain);
+	service(rig.chain, rig.lane);
+	rig.chain.bridge()->drain();
+	CHECK(fx::plugin::faceInfo(rig.storage).pendingExpose == 0);
+	CHECK(fx::plugin::intentOf(rig.storage) == fx::plugin::Intent::Idle);
+	CHECK(fx::plugin::faceInfo(rig.storage).shown == 1u);
+	// ANSWERED WITH NO PIN MADE: nothing stands on it, so it leaves the card.
+	fx::plugin::exposeDone(rig.storage);
+	CHECK(fx::plugin::faceInfo(rig.storage).pendingExpose == -1);
+	CHECK(fx::plugin::faceInfo(rig.storage).shown == 0u);
+}
+
+TEST_CASE("a control taken only for a route is saved as not added and a body from before has every binding on the card") {
+	// THE FLAGS BYTE, restated from the body's layout (plugin_body.h): 1 stepped, 2 modulatable, 4 not added. A body from before the third bit existed has it clear.
+	fx::plugin::Body body;
+	body.format = fx::plugin::kFormatClap;
+	body.id = probe::kPluginId;
+	fx::plugin::Binding b;
+	b.id = probe::kGainParamId;
+	b.name = "g";
+	b.modulatable = true;
+	body.bindings = { b };
+	const size_t flagsAt = 1 + (4 + 4) + (4 + std::strlen(probe::kPluginId)) + 4 + 4 + 4 + (4 + 1) + 16;
+	std::vector<uint8_t> before;
+	REQUIRE(fx::plugin::encodeBody(body, &before));
+	CHECK(static_cast<int>(before[flagsAt]) == 2);
+	body.bindings[0].added = false;
+	std::vector<uint8_t> taken;
+	REQUIRE(fx::plugin::encodeBody(body, &taken));
+	CHECK(static_cast<int>(taken[flagsAt]) == 6);
+	fx::plugin::Body read;
+	REQUIRE(fx::plugin::parseBody(before.data(), before.size(), &read));
+	CHECK(read.bindings.at(0).added);
+	REQUIRE(fx::plugin::parseBody(taken.data(), taken.size(), &read));
+	CHECK_FALSE(read.bindings.at(0).added);
+	// AND THE DEVICE WRITES WHAT IT HOLDS.
+	ModRig rig;
+	fx::plugin::setIntent(rig.storage, fx::plugin::Intent::Assign);
+	emitGesture(rig.plugin, probe::kGainParamId, true);
+	runBlock(rig.chain);
+	service(rig.chain, rig.lane);
+	std::vector<uint8_t> saved;
+	const device::ByteSink sink { &saved, [](void* ctx, const uint8_t* data, size_t n) { static_cast<std::vector<uint8_t>*>(ctx)->assign(data, data + n); } };
+	REQUIRE(fx::plugin::kBodyOps.saveState(rig.storage, sink));
+	REQUIRE(fx::plugin::parseBody(saved.data(), saved.size(), &read));
+	REQUIRE(read.bindings.size() == 1);
+	CHECK_FALSE(read.bindings[0].added);
+}
+
 TEST_CASE("a binding that changes under a route leaves no offset on the parameter it left, and the route the new binding refuses is dropped") {
 	ModRig rig;
 	rig.bindByTouch(0, probe::kGainParamId);
@@ -1021,9 +1158,16 @@ TEST_CASE("a binding that changes under a route leaves no offset on the paramete
 	runBlock(rig.chain, 512);
 	REQUIRE(reportOf(rig.plugin).gainMod != 0.0);
 
-	// RE-BIND CONTROL 0 TO THE MODE: the gain is handed an offset of 0, and the route (the Mode takes none) is dropped from the record.
-	fx::plugin::setArmed(rig.storage, 0);
-	emitGesture(rig.plugin, probe::kModeParamId, true);
+	// CONTROL 0 BECOMES THE MODE'S (a body that says so): the gain is handed an offset of 0, and the route (the Mode takes none) is dropped from the record.
+	fx::plugin::Body body;
+	body.format = fx::plugin::kFormatClap;
+	body.id = probe::kPluginId;
+	fx::plugin::Binding mode;
+	mode.id = probe::kModeParamId;
+	body.bindings = { mode };
+	std::vector<uint8_t> bytes;
+	REQUIRE(fx::plugin::encodeBody(body, &bytes));
+	REQUIRE(fx::plugin::kBodyOps.loadState(rig.storage, bytes.data(), bytes.size()));
 	runBlock(rig.chain);
 	service(rig.chain, rig.lane);
 	bridge->drain();
@@ -1114,7 +1258,7 @@ void touchAndService(const device::LeafServices& services) {
 	setGuestPath(kProbePath);
 	DeviceBox device;
 	fx::plugin::kAudioOps.setHost(device.storage(), services);
-	fx::plugin::setArmed(device.storage(), 0);
+	fx::plugin::setIntent(device.storage(), fx::plugin::Intent::Add);
 	emitGesture(device.raw(), probe::kGainParamId, true);
 	std::array<float, 64> l {};
 	std::array<float, 64> r {};
@@ -1645,7 +1789,7 @@ TEST_CASE("undoing a removal rebuilds the device from its body: a new instance, 
 	CHECK(storage != rig.storage); // not the old instance (which is gone)
 }
 
-TEST_CASE("arming a control then a click in the plugin's editor binds that parameter and clears the armed state, and the frame glows exactly while armed") {
+TEST_CASE("a wanted click in the plugin's editor gives the parameter a control and ends the want and the frame glows exactly while wanted") {
 	XClient x;
 	REQUIRE_DISPLAY(x);
 	EditorRig rig;
@@ -1660,11 +1804,11 @@ TEST_CASE("arming a control then a click in the plugin's editor binds that param
 	constexpr uint32_t kGlowRgb = 0x7C86E8; // the device's default assign colour (the card sets the host's own)
 	uint32_t pixel = 0;
 
-	// QUIET: not armed, no glow.
+	// QUIET: nothing wanted, no glow.
 	CHECK_FALSE(frame->glow());
 	REQUIRE(marginPixel(&pixel));
 	CHECK(pixel == kQuietRgb);
-	// A CLICK WHILE NOT ARMED BINDS NOTHING.
+	// A CLICK NOBODY WANTED BINDS NOTHING.
 	x.click(probeExt(rig.plugin).guiWindow(rig.plugin));
 	rig.pump();
 	runBlock(rig.chain);
@@ -1673,20 +1817,20 @@ TEST_CASE("arming a control then a click in the plugin's editor binds that param
 	CHECK_FALSE(fx::plugin::bindingOf(rig.storage, 0, &got));
 	CHECK(reportOf(rig.plugin).guiClicks == 1);
 
-	// ARMED: the state value says so, and the margin is the glow's colour.
-	fx::plugin::setArmed(rig.storage, 0);
+	// WANTED: the margin is the glow's colour.
+	fx::plugin::setIntent(rig.storage, fx::plugin::Intent::Add);
 	CHECK(frame->glow());
 	REQUIRE(marginPixel(&pixel));
 	CHECK(pixel == kGlowRgb);
 
-	// A CLICK IN THE PLUGIN'S EDITOR: it touches its stepped Mode; the touch binds, the armed state clears, the glow goes.
+	// A CLICK IN THE PLUGIN'S EDITOR: it touches its stepped Mode; the touch binds, the want is over, the glow goes.
 	x.click(probeExt(rig.plugin).guiWindow(rig.plugin));
 	rig.pump();
 	runBlock(rig.chain);
 	service(rig.chain, rig.lane);
 	REQUIRE(fx::plugin::bindingOf(rig.storage, 0, &got));
 	CHECK(got.id == probe::kModeParamId);
-	CHECK(fx::plugin::armedControl(rig.storage) == -1);
+	CHECK(fx::plugin::intentOf(rig.storage) == fx::plugin::Intent::Idle);
 	CHECK_FALSE(frame->glow());
 	REQUIRE(marginPixel(&pixel));
 	CHECK(pixel == kQuietRgb);
@@ -1723,19 +1867,20 @@ TEST_CASE("the plugin frame is transient for the host's top-level window and not
 	XDestroyWindow(x.display, decoration);
 }
 
-TEST_CASE("Escape in the frame disarms, and a request from the plugin to resize its editor resizes the frame") {
+TEST_CASE("Escape in the frame ends the want, and a request from the plugin to resize its editor resizes the frame") {
 	XClient x;
 	REQUIRE_DISPLAY(x);
 	EditorRig rig;
 	REQUIRE(fx::plugin::openEditor(rig.storage, 0, 1.0));
 	const hosting::PluginFrame* frame = rig.frame();
 	REQUIRE(frame != nullptr);
-	fx::plugin::setArmed(rig.storage, 2);
+	fx::plugin::setIntent(rig.storage, fx::plugin::Intent::Assign);
 	CHECK(frame->glow());
 	x.escape(frame->windowId());
 	rig.pump();
 	fx::plugin::kAudioOps.service(rig.storage); // the beat pumps the frame, as the host's loop would
-	CHECK(fx::plugin::armedControl(rig.storage) == -1);
+	CHECK(fx::plugin::intentOf(rig.storage) == fx::plugin::Intent::Idle);
+	CHECK(fx::plugin::faceInfo(rig.storage).escapes == 1u); // the card ends the editor's assign on this
 	CHECK_FALSE(frame->glow());
 
 	REQUIRE(probeExt(rig.plugin).guiRequestResize(rig.plugin, 400, 300));
@@ -1763,7 +1908,7 @@ TEST_CASE("The framed editor is photographed at scale 1 and 1.75 when asked") {
 		const hosting::PluginFrame::Rect r = rig.frame()->contentRect();
 		REQUIRE(rig.pixelBecomes(r.x, r.y, probe::kGuiColor));
 		for (const bool armed : { false, true }) {
-			fx::plugin::setArmed(rig.storage, armed ? 0 : -1);
+			fx::plugin::setIntent(rig.storage, armed ? fx::plugin::Intent::Add : fx::plugin::Intent::Idle);
 			rig.pump();
 			XSync(x.display, 0);
 			char path[512];
@@ -3606,6 +3751,110 @@ TEST_CASE("a plugin inside a rack names its slot with the rack and the plugin an
 	REQUIRE(inner->exposeToHost(nested, kBank0, &displaced));
 	const uint32_t slot = inner->hostSlotOf(nested, kBank0).slot;
 	CHECK(slotLabel(rig, slot) == std::string(composite::kTraits.name) + " \xc2\xb7 Feathers Test Probe: Gain");
+}
+
+namespace {
+
+/// ALL SIXTEEN CONTROLS BOUND: control 0 to the probe's gain, the others to parameters the probe does not have (kept for the save, driving nothing).
+void loadFullBank(SlotRig& rig, bool added) {
+	fx::plugin::Body body;
+	body.format = fx::plugin::kFormatClap;
+	body.id = probe::kPluginId;
+	for (uint32_t k = 0; k < 16; ++k) {
+		fx::plugin::Binding b;
+		b.id = k == 0 ? probe::kGainParamId : 1000u + k;
+		b.name = "p" + std::to_string(k);
+		b.modulatable = true;
+		b.added = added;
+		body.bindings.push_back(b);
+	}
+	std::vector<uint8_t> bytes;
+	REQUIRE(fx::plugin::encodeBody(body, &bytes));
+	REQUIRE(fx::plugin::kBodyOps.loadState(rig.storage(), bytes.data(), bytes.size()));
+	rig.settle();
+}
+
+void touchMode(SlotRig& rig) {
+	emitGesture(rig.plugin(), probe::kModeParamId, true);
+	rig.block();
+	rig.visit();
+	rig.block();
+}
+
+} // namespace
+
+TEST_CASE("a full bank gives a further parameter a control nothing stands on and passes over a route and a host pin") {
+	ScanOnly scanOnly;
+	Desk desk;
+	placeProbe(kProbePath, desk.search() / "found.clap");
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	SlotRig rig(false, kPluginCatalogue);
+	loadFullBank(rig, false);
+	const DeviceInstanceId ramp = rig.top->addDevice(kRampDesc.traits.tag);
+	REQUIRE(ramp != kNoInstance);
+	rig.settle();
+	// A ROUTE ON CONTROL 0 AND A HOST PIN ON CONTROL 1.
+	const backplane::Destination first = backplane::Destination::control(rig.dev, kBank0);
+	rig.top->setRouteAmount(backplane::Source::output(ramp, 0), first, 0.5f);
+	rig.settle();
+	REQUIRE(rig.top->routeAmount(backplane::Source::output(ramp, 0), first) == 0.5f);
+	std::string displaced;
+	REQUIRE(rig.top->exposeToHost(rig.dev, kBank0 + 1, &displaced));
+	CHECK(fx::plugin::useOfControl(rig.storage(), 1) == device::kControlHostPinned);
+	CHECK(fx::plugin::faceInfo(rig.storage()).shown == 3u);
+
+	fx::plugin::setIntent(rig.storage(), fx::plugin::Intent::Add);
+	touchMode(rig);
+	fx::plugin::Binding got;
+	REQUIRE(fx::plugin::bindingOf(rig.storage(), 2, &got));
+	CHECK(got.id == probe::kModeParamId);
+	CHECK(got.added);
+	REQUIRE(fx::plugin::bindingOf(rig.storage(), 0, &got));
+	CHECK(got.id == probe::kGainParamId);
+	REQUIRE(fx::plugin::bindingOf(rig.storage(), 1, &got));
+	CHECK(got.id == 1001u);
+	CHECK(fx::plugin::faceInfo(rig.storage()).shown == 7u);
+	CHECK(fx::plugin::statusForTest(rig.storage()).boundCount == 16);
+}
+
+TEST_CASE("with all sixteen controls in use a further parameter is refused and the face says so until one is taken off") {
+	ScanOnly scanOnly;
+	Desk desk;
+	placeProbe(kProbePath, desk.search() / "found.clap");
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	SlotRig rig(false);
+	loadFullBank(rig, true);
+	fx::plugin::setIntent(rig.storage(), fx::plugin::Intent::Add);
+	touchMode(rig);
+	const auto face = [&] { return fx::plugin::faceInfo(rig.storage()); };
+	CHECK(face().refusals == 1u);
+	CHECK(face().status == "16 plugin parameters in use: remove one (card, routes, host pin) to add another");
+	CHECK(face().intent == fx::plugin::Intent::Idle);
+	CHECK(face().shown == 0xFFFFu);
+	for (size_t k = 0; k < 16; ++k) {
+		fx::plugin::Binding got;
+		REQUIRE(fx::plugin::bindingOf(rig.storage(), k, &got));
+		CHECK(got.id != probe::kModeParamId);
+	}
+	// AN ASSIGN THAT MEETS THE FULL BANK goes on: a bound parameter can still be taken hold of.
+	fx::plugin::setIntent(rig.storage(), fx::plugin::Intent::Assign);
+	touchMode(rig);
+	CHECK(face().refusals == 2u);
+	CHECK(face().intent == fx::plugin::Intent::Assign);
+	fx::plugin::setIntent(rig.storage(), fx::plugin::Intent::Idle);
+	// ONE TAKEN OFF THE CARD is the one the next parameter gets.
+	fx::plugin::removeFromCard(rig.storage(), 5);
+	CHECK(face().status != fx::plugin::kBankFullMessage);
+	fx::plugin::setIntent(rig.storage(), fx::plugin::Intent::Add);
+	touchMode(rig);
+	fx::plugin::Binding got;
+	REQUIRE(fx::plugin::bindingOf(rig.storage(), 5, &got));
+	CHECK(got.id == probe::kModeParamId);
+	CHECK(face().refusals == 2u);
 }
 
 TEST_CASE("a pinned bank slot survives a save and a load into a fresh rack and removing the device frees it") {

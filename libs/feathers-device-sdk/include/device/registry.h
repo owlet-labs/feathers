@@ -511,6 +511,11 @@ inline constexpr int kMaxScratchFrames = 65536;
 /// `service` beat or a hand's edit); `requestCallback` and `requestRestart` are THREAD-SAFE (the audio thread may call them), and
 /// each is only a request: the host answers `requestCallback` with one `AudioOps::service` call on the message thread soon, and
 /// `requestRestart` by deactivating and re-activating (which re-prepares every device).
+/// WHAT STANDS ON A LEAF'S CONTROL OUTSIDE ITS ROW (`LeafServices::controlUse`): a route into it, a host slot pinned to it, a host slot the DAW automates it by.
+inline constexpr uint32_t kControlRouted = 1u;
+inline constexpr uint32_t kControlHostPinned = 2u;
+inline constexpr uint32_t kControlHostAutomated = 4u;
+
 struct LeafServices {
 	/// **THE TABLE MAY GROW AT THE END.** `size` is `sizeof(LeafServices)` as the host that filled it was built; a device reads an entry only if it lies
 	/// within `size` and is non-null (`offers`), and takes the table with `taken`, which copies no more than the host wrote. A newer entry is then absent, not garbage.
@@ -537,6 +542,9 @@ struct LeafServices {
 	/// (a hosted plugin names a bound control after the parameter it drives), replacing any it gave before; an empty span takes them all back and the declared captions return.
 	/// A slot on a named control is relabelled at once, so the host hears the change. MESSAGE THREAD. APPENDED.
 	void (*setSlotCaptions)(void* host, DeviceInstanceId self, std::span<const HostSlotCaption> captions) = nullptr;
+	/// **WHAT STANDS ON ONE OF THIS DEVICE'S CONTROLS**, a bit set of `kControlRouted`, `kControlHostPinned` and `kControlHostAutomated`: a device that hands its
+	/// controls out (a hosted plugin's bank) asks before it takes one back. MESSAGE THREAD. APPENDED.
+	uint32_t (*controlUse)(void* host, DeviceInstanceId self, size_t control) = nullptr;
 
 	/// WHETHER THIS TABLE HOLDS ENTRY `member` — inside `size` and non-null. Ask it before every call: `if (services.offers(&LeafServices::requestRestart))`.
 	template <typename F>

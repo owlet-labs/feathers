@@ -104,6 +104,11 @@ public:
 		makeGate_ = make;
 		gateHost_ = host;
 	}
+	/// **HOW A LEAF'S CONTROL IS ASKED WHAT STANDS ON IT** (`LeafServices::controlUse`): the host's own routes and slots. Null: its leaves are offered no such entry.
+	void setLeafUseProbe(uint32_t (*use)(const void* host, DeviceInstanceId device, size_t control), const void* host) noexcept {
+		leafUse_ = use;
+		leafUseHost_ = host;
+	}
 	/// **EVERY LIVE CONTAINER'S OWN SERVICE, AND NOTHING ELSE** (host slots T11) — what `provision` does for a
 	/// container already running, without building, reaping or forgetting anything: the host's slot visit runs
 	/// it so a nested level pulls its bindings, mirrors the host's writes and adopts, even on a visit that is
@@ -374,6 +379,9 @@ private:
 			desc->container->setHostSlots(storage, makeLink_(linkHost_, self));
 		}
 	}
+	/// See `setLeafUseProbe`.
+	uint32_t (*leafUse_)(const void* host, DeviceInstanceId device, size_t control) = nullptr;
+	const void* leafUseHost_ = nullptr;
 	/// See `takeBodyRefusals`.
 	std::vector<BodyRefusal> bodyRefusals_;
 	/// WHAT A LEAF'S SERVICES POINT AT: this converger and the device's id, so a request reaches this host and an own-field write goes through

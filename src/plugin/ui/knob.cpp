@@ -385,6 +385,33 @@ std::optional<visage::PopupMenu> Knob::contextMenu() {
 	if (control_ == nullptr) {
 		return std::nullopt;
 	}
+	std::optional<visage::PopupMenu> menu = controlRows();
+	if (!cardRow_.describe) {
+		return menu;
+	}
+	if (!menu.has_value()) {
+		menu.emplace();
+	}
+	if (menu->size() > 0) {
+		menu->addBreak();
+	}
+	const auto [words, enabled] = cardRow_.describe();
+	menu->addOption(kCardRowId, words).enable(enabled);
+	const visage::CallbackList<void(int)> earlier = menu->onSelection();
+	menu->onSelection() = [alive = std::weak_ptr<void>(alive_), pick = cardRow_.pick, earlier](int id) {
+		if (alive.expired()) {
+			return;
+		}
+		if (id == kCardRowId) {
+			pick();
+			return;
+		}
+		earlier.callback(id);
+	};
+	return menu;
+}
+
+std::optional<visage::PopupMenu> Knob::controlRows() {
 	// AFTER A HOST VERB THAT MOVED SOMETHING: the corner mark follows at once, and a slot taken from a used
 	// Recent is SAID (design §2: the last resort is announced) — whatever lane the host kept on it now
 	// drives this control. Reached only while `alive_` holds, so `this` is safe here.

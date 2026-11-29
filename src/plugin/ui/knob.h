@@ -648,6 +648,16 @@ public:
 	/// Opens `contextMenu()` under the knob; false when there is nothing to list. The right-click's road.
 	bool showContextMenu();
 
+	/// **ONE ROW OF THE OWNING CARD'S OWN**, at the end of the right-click menu: `describe` gives its words and whether it can be picked, asked each time the menu is
+	/// built; `pick` runs only while this knob stands. A knob with a row always answers a right-click.
+	struct CardRow {
+		std::function<std::pair<std::string, bool>()> describe;
+		std::function<void()> pick;
+	};
+	/// Its id in the menu, far past the route, macro and host rows.
+	static constexpr int kCardRowId = 2000;
+	void setCardRow(CardRow row) { cardRow_ = std::move(row); }
+
 	/// **IS THIS CONTROL KEPT ON A HOST SLOT — Pinned or Anchored** — the one fact the knob's corner dot
 	/// draws (see `draw`). Not Default or Recent: those can be taken over at any touch, and a mark that
 	/// could vanish without a hand on this knob would promise a lane the host may not keep.
@@ -772,6 +782,9 @@ private:
 	Notifier* notifier_ = nullptr;
 	/// The macro menu's hooks, incomplete on every knob but a structural macro's.
 	MacroMenuHooks macroMenu_;
+	/// The rows the control itself offers (routes, macro, host), without the card's.
+	[[nodiscard]] std::optional<visage::PopupMenu> controlRows();
+	CardRow cardRow_;
 	/// **THE KNOB, FOR A MENU THAT MAY OUTLIVE IT** — `contextMenu`'s picks hold it weakly and do nothing
 	/// once it is gone (`MathCard::alive_`'s shape). The control a pick writes through outlives the knob
 	/// (a card declares its controls before its widgets), so while this holds, so does the control.

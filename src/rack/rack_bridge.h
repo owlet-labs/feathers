@@ -309,6 +309,8 @@ public:
 	[[nodiscard]] bool onOuterFd(int fd, uint32_t flags) { return converger_.onOuterFd(fd, flags); }
 	/// **WHY A ROUTE ONTO `d` IS REFUSED BY ITS DEVICE NOW**, or null (`AudioOps::routeRefusal`): what a control says when a route cannot land on it.
 	[[nodiscard]] const char* routeRefusalOf(backplane::Destination d) const noexcept { return record_.routeRefusalOf(d); }
+	/// WHAT STANDS ON `control` OF `device` (`LeafServices::controlUse`): a route of this record into it, a host slot pinned or automated on it.
+	[[nodiscard]] uint32_t controlUseOf(DeviceInstanceId device, size_t control) const;
 	[[nodiscard]] const RackEngine& engineForTest() const noexcept { return engine_; }
 
 	/// THE RECORD'S ROW. Absent is the declared default, never zero (`device_row.h`'s rule).

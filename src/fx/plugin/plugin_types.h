@@ -156,12 +156,26 @@ struct Status {
 };
 [[nodiscard]] Status statusForTest(const void* storage);
 
-/// **TOUCH-TO-ASSIGN, THE SEAM A CARD OR A WINDOW CALLS** (message thread, on the instance's storage as the host files it): arm bank control `bankControl`
-/// (0..15, at most the next free one) so the NEXT parameter the plugin reports a gesture or a value for is bound to it; -1 disarms.
-/// A parameter already bound is never re-bound by a touch. Whatever the plugin did before arming is not a touch.
-void setArmed(void* storage, int bankControl);
-/// THE ARMED CONTROL, or -1.
-[[nodiscard]] int armedControl(const void* storage);
+/// **BINDING IS IMPLICIT** (message thread, on the instance's storage as the host files it). The user never manages the bank: an INTENT says what the next
+/// parameter the plugin reports a touch of is wanted for, and the device finds it a control. One control per parameter: a parameter that has one is selected,
+/// never bound again. With no free control, one that nothing stands on (not on the card, no route, no host pin or automation) is given to the new parameter; with
+/// all sixteen in use nothing is bound and the face says so. Whatever the plugin did before an intent was set is handled under the one it replaced.
+enum class Intent : uint8_t {
+	Idle,   ///< nothing wanted: a touch of a bound parameter selects its control, and nothing is bound
+	Assign, ///< a modulation assign is running: every parameter the user takes hold of (a gesture) gets a control, kept on the card while it runs
+	Add,    ///< the next parameter touched is added to the card
+	Pin,    ///< the next parameter touched gets a control for the card to pin to a host slot
+};
+void setIntent(void* storage, Intent intent);
+[[nodiscard]] Intent intentOf(const void* storage);
+/// TEST ONLY — Escape, as the frame around the editor hands it on.
+void pressEscapeForTest(void* storage);
+/// THE CARD HAS MADE (OR COULD NOT MAKE) THE HOST PIN `FaceInfo::pendingExpose` ASKED FOR.
+void exposeDone(void* storage);
+/// TAKE BANK CONTROL `bankControl` OFF THE CARD. It stays on it while a route or a host pin stands on it.
+void removeFromCard(void* storage, size_t bankControl);
+/// WHAT STANDS ON BANK CONTROL `bankControl` OUTSIDE ITS ROW (`device::kControlRouted` and the host-slot bits), as the host answers it.
+[[nodiscard]] uint32_t useOfControl(const void* storage, size_t bankControl);
 /// THE BINDING OF BANK CONTROL `bankControl` (its parameter id, name and range), false when unbound.
 [[nodiscard]] bool bindingOf(const void* storage, size_t bankControl, Binding* out);
 
@@ -179,10 +193,10 @@ struct EditorInfo {
 bool openEditor(void* storage, uint64_t transientFor, double scale);
 /// CLOSE IT (the plugin's window first, then ours). Safe when none is open.
 void closeEditor(void* storage);
-/// THE ASSIGN GLOW'S COLOUR (0xRRGGBB): the card sets the host's own mapping colour; the frame wears it while a control is armed.
+/// THE ASSIGN GLOW'S COLOUR (0xRRGGBB): the card sets the host's own mapping colour; the frame wears it while an intent is set.
 
-/// **WHAT THE CARD SHOWS OF THE DEVICE**, read from the instance on the message thread: the plugin's own name, one line of status (missing, no editor, floating only, the armed
-/// state), how many controls are bound and which is armed (-1: none), and the name of each bound parameter.
+/// **WHAT THE CARD SHOWS OF THE DEVICE**, read from the instance on the message thread: the plugin's own name, one line of status (missing, no editor, floating only, what
+/// the intent wants, a full bank), how many controls are bound and which of them are on the card, and the name of each bound parameter.
 struct FaceInfo {
 	std::string name;
 	std::string status;
@@ -190,9 +204,21 @@ struct FaceInfo {
 	std::string notice;
 	bool missing = false;
 	size_t bound = 0;
-	int armed = -1;
 	std::vector<std::string> boundNames;
+	/// A bit per bank control that is on the card: added by the user, taken by the running assign, or with a route or a host pin on it.
+	uint32_t shown = 0;
+	Intent intent = Intent::Idle;
+	/// The control the last touch landed on (-1: none), and a count that moves with every such landing.
+	int selected = -1;
+	uint32_t selections = 0;
+	/// How many touches found all sixteen controls in use, and how many times Escape was pressed in the editor's frame.
+	uint32_t refusals = 0;
+	uint32_t escapes = 0;
+	/// A control waiting for the card to pin it to a host slot (-1: none).
+	int pendingExpose = -1;
 };
+/// WHAT THE FACE SAYS WHEN A TOUCH FINDS NO CONTROL TO GIVE.
+inline constexpr const char* kBankFullMessage = "16 plugin parameters in use: remove one (card, routes, host pin) to add another";
 [[nodiscard]] FaceInfo faceInfo(const void* storage);
 void setEditorGlowColor(void* storage, uint32_t rgb);
 /// TEST ONLY — the frame around the open editor, or null.

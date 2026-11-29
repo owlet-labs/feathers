@@ -145,6 +145,12 @@ void Converger::handLeafServices(const device::Descriptor* desc, void* storage, 
 			link.captions(link.host, link.prefix, captions);
 		}
 	};
+	if (leafUse_ != nullptr) {
+		s.controlUse = [](void* host, DeviceInstanceId id, size_t control) -> uint32_t {
+			auto* c = static_cast<LeafContext*>(host);
+			return c->conv->leafUse_(c->conv->leafUseHost_, id, control);
+		};
+	}
 	desc->audio->setHost(storage, s);
 }
 

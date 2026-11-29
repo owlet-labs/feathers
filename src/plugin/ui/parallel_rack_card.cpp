@@ -1517,7 +1517,7 @@ bool ParallelRackCard::followView() {
 }
 
 bool ParallelRackCard::markPasteTarget() {
-	return front_->setPasteFocus(hasKeyboardFocus() && !folded() && model_->view() != RackViewKind::Strips);
+	return front_->setPasteFocus(hasKeyboardFocus() && !cardDragging() && !folded() && model_->view() != RackViewKind::Strips);
 }
 
 bool ParallelRackCard::updateContent() {

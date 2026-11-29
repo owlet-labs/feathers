@@ -257,6 +257,9 @@ public:
 			}
 			const bool starting = !dragging_;
 			dragging_ = true;
+			if (starting) {
+				draggingChanged();
+			}
 			if (onCardDrag) {
 				if (starting) {
 					onCardDrag(DragPhase::Begin, e.position);
@@ -280,6 +283,9 @@ public:
 		anchor_.reset();
 		dragging_ = false;
 		armed_ = false;
+		if (was) {
+			draggingChanged();
+		}
 		if (was && onCardDrag) {
 			onCardDrag(DragPhase::Cancel, visage::Point {});
 		}
@@ -293,6 +299,9 @@ public:
 			anchor_.reset();
 			dragging_ = false;
 			armed_ = false;
+			if (was) {
+				draggingChanged();
+			}
 			if (was && onCardDrag) {
 				onCardDrag(DragPhase::End, e.position);
 				return;
@@ -1013,6 +1022,10 @@ public:
 	/// that stays), and a retired card refreshing itself on its device's news is a card nobody can see
 	/// doing work nobody asked for. Called once, after `removeChild`; the card is still whole.
 	virtual void retired() {}
+
+	/// **THE CARD WAS PICKED UP, OR PUT DOWN** (`cardDragging()` says which), told before the host hears the same: for a
+	/// card whose own face must say something else while it is in hand.
+	virtual void draggingChanged() {}
 
 protected:
 	/// PROTECTED, because cards READ it while laying out — `folded()` is the public question and this

@@ -5405,6 +5405,9 @@ struct DragRack {
 		r.view_(view);
 		sync();
 		hand.root = r.f.root;
+		// NOTHING TO PASTE, WHATEVER AN EARLIER CASE LEFT: the editor binds the system's clipboard on a display, and a clip put
+		// there outlives its case. The seam is taken out as well as the board emptied.
+		feathers::rack::clearOsClipboard();
 		feathers::rack::clearPasteboard();
 	}
 	~DragRack() {
@@ -5641,6 +5644,35 @@ TEST_CASE("device drag: a rack is never offered a chain inside itself") {
 	CHECK(deep.fragmentWithin(d.r.f.bridge.fragmentHolderKey(), d.r.id));
 	CHECK_FALSE(deep.fragmentWithin(d.chain(0).fragmentHolderKey(), d.r.id));
 	CHECK_FALSE(d.chain(1).fragmentWithin(d.chain(0).fragmentHolderKey(), nested));
+}
+
+TEST_CASE("paste mark: a rack card in hand shows no bumper in its own empty front and shows it again once put down") {
+	DragRack d;
+	const feathers::DeviceInstanceId made = d.chain(1).addDevice("DELAY");
+	const feathers::DeviceInstanceId ids[] = { made };
+	feathers::rack::setPasteboard(feathers::rack::liftFragment(d.chain(1), ids));
+	d.r.view_(1);
+	d.r.set(pr::Param::ViewedChain, 0.0f);
+	d.sync();
+	ui::ChainColumn* front = d.card_()->frontForTest().columnForTest();
+	REQUIRE(front != nullptr);
+	REQUIRE(front->deviceCount() == 0);
+	// IN HAND: a bumper in the front would read as a drop there, which the rack never takes.
+	d.hand.pickUp(*d.card_());
+	CHECK_FALSE(front->markedGap().has_value());
+	const visage::Point overFront = inFrame(*front, front->width() * 0.5f, front->height() * 0.5f);
+	d.hand.move(overFront);
+	d.sync(); // a tick under the held card
+	CHECK_FALSE(front->markedGap().has_value());
+	CHECK_FALSE(front->dropMarkBounds().has_value());
+	// PUT DOWN, the card still holds the keys and there is a clip: the front is the paste destination.
+	d.hand.release(overFront);
+	CHECK(front->markedGap() == std::optional<size_t>(0));
+	// AND THE SAME FOR A DRAG WHOSE RELEASE NEVER ARRIVES.
+	d.hand.pickUp(*d.card_());
+	CHECK_FALSE(front->markedGap().has_value());
+	CHECK(d.card_()->cancelCardDrag());
+	CHECK(front->markedGap() == std::optional<size_t>(0));
 }
 
 TEST_CASE("device drag: a chain editor over the synth takes a lane card and gives it back") {

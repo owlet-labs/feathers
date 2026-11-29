@@ -499,7 +499,9 @@ private:
 	/// Rebuild the strips when the chains changed; re-read their summaries. True when anything moved.
 	bool follow();
 	/// Tell the front column whether this card holds the keyboard for its chain. True when its paste mark came or went.
+	/// Not while the card is in hand: a bumper inside it would read as a place to drop it.
 	bool markPasteTarget();
+	void draggingChanged() override { (void)markPasteTarget(); }
 	/// **A CONTROL IS HIDDEN, NOT GREYED, WHERE THE MODE DOES NOT READ IT** (`rack::parallel::controlShown`): the
 	/// Position outside Select and Blend, Unused outside the role modes. True when anything changed.
 	bool showForMode();

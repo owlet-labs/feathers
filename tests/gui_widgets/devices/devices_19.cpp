@@ -299,6 +299,7 @@ TEST_CASE("a drag on a row nothing stands on sets the plugin's parameter and tak
 }
 
 TEST_CASE("a route dragged onto a Plugin card row takes a bank control and the row is that control from then on") {
+	ui::ModState mod; // declared first: the rig's card watches it, so it must outlive the rig
 	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
 	if (!r) {
 		return;
@@ -307,7 +308,6 @@ TEST_CASE("a route dragged onto a Plugin card row takes a bank control and the r
 	void* storage = r.inst->storage;
 	CardServices services { r.d.get(), 0 };
 	services.give(storage);
-	ui::ModState mod;
 	card->setModulation(&mod, nullptr);
 	(void)mod.arm(true);
 	(void)card->updateContent();

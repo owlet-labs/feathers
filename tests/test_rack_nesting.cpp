@@ -4387,3 +4387,56 @@ TEST_CASE("a chain of a rack or a Chain that has a modulator rack still answers 
 		CHECK_FALSE(b->containersEnabled());
 	}
 }
+
+// A HOSTED DEVICE'S MAIN-THREAD WORK RUNS ON ITS BEAT: in a nest of any depth a visit beats the device at the bottom, and exactly once.
+namespace {
+int gBeats = 0;
+const feathers::device::Descriptor& beatCounter() {
+	static feathers::device::AudioOps ops = [] {
+		feathers::device::AudioOps o = *feathers::fx::filter::kDescriptor.audio;
+		o.service = [](void*) { ++gBeats; };
+		return o;
+	}();
+	static const feathers::device::Descriptor d = [] {
+		feathers::device::Descriptor c = feathers::fx::filter::kDescriptor;
+		c.traits.tag = "zbeatct";
+		c.audio = &ops;
+		return c;
+	}();
+	return d;
+}
+const feathers::device::Descriptor* findBeatCounter(void*, const char* tag) {
+	return feathers::device::sameTag(tag, "zbeatct") ? &beatCounter() : feathers::hostCatalogue()(tag);
+}
+} // namespace
+
+TEST_CASE("a device at the bottom of a nest is beaten exactly once a visit, one deep, two deep and ten deep") {
+	for (const int depth : { 1, 2, 10 }) {
+		CAPTURE(depth);
+		feathers::rack::RackEngine engine { feathers::rack::kRackAxes, feathers::device::Catalogue { nullptr, &findBeatCounter } };
+		engine.prepare(48000.0, 512);
+		feathers::rack::RackBridge top { engine, nullptr, feathers::rack::RackBridge::HostSlots::OwnPool }; // as the rack plugin's own
+		std::vector<feathers::rack::RackBridge*> chain { &top };
+		for (int level = 0; level < depth; ++level) {
+			const feathers::DeviceInstanceId rack = chain.back()->addDevice(feathers::composite::kTraits.tag);
+			REQUIRE(rack != feathers::kNoInstance);
+			chain.back()->drain();
+			feathers::rack::RackBridge* inner = feathers::rack::bridgeOf(chain.back()->containerSurfaceOf(rack));
+			REQUIRE(inner != nullptr);
+			chain.push_back(inner);
+		}
+		REQUIRE(chain.back()->addDevice(beatCounter().traits.tag) != feathers::kNoInstance);
+		for (int settle = 0; settle < 3; ++settle) {
+			for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+				(*it)->drain();
+			}
+			(void)top.serviceHostSlots();
+		}
+		gBeats = 0;
+		(void)top.serviceHostSlots();
+		CHECK(gBeats == 1);
+		gBeats = 0;
+		(void)top.serviceHostSlots();
+		CHECK(gBeats == 1); // and on the next visit, with nothing changed
+	}
+}

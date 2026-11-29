@@ -54,6 +54,8 @@ struct ProbeGui {};
 
 /// HOW OFTEN A PLUGIN WAS CREATED from its factory (`feathers_probe_plugins_created`): a scan that only lists never moves it.
 std::atomic<uint32_t> gCreated { 0 };
+/// The plugin created last, while it lives: what the module's own exports act on, for a case that cannot reach the instance through its host.
+const clap_plugin* gLast = nullptr;
 
 struct Pending {
 	uint16_t type = 0;
@@ -74,6 +76,7 @@ struct Probe {
 	uint32_t pendingCount = 0;
 	Pending pending[8] = {};
 	bool wantCallback = false;
+	bool wantProcessAlways = false;
 	uint32_t latency = 0;
 	uint32_t tail = 0;
 	bool hasTail = false; ///< whether the plugin offers the tail extension at all
@@ -243,8 +246,13 @@ void sendPending(Probe& s, const clap_output_events* out) {
 	s.pendingCount = 0;
 }
 void paramFlush(const clap_plugin* p, const clap_input_events* in, const clap_output_events* out) {
-	takeEvents(self(p), in);
-	sendPending(self(p), out);
+	Probe& s = self(p);
+	++s.report.flushes;
+	s.report.flushThread = probe::thisThread();
+	const auto* check = static_cast<const clap_host_thread_check*>(s.host->get_extension(s.host, CLAP_EXT_THREAD_CHECK));
+	s.report.flushIsAudio = check != nullptr && check->is_audio_thread(s.host);
+	takeEvents(s, in);
+	sendPending(s, out);
 }
 const clap_plugin_params kParams { paramCount, paramInfo, paramValue, paramText, paramFromText, paramFlush };
 
@@ -498,6 +506,10 @@ void guiPump(const clap_plugin* p) {
 			s.mode = std::fmod(s.mode + 1.0, probe::kModeMax + 1.0);
 			queuePending(s, CLAP_EVENT_PARAM_VALUE, probe::kModeParamId, s.mode);
 			queuePending(s, CLAP_EVENT_PARAM_GESTURE_END, probe::kModeParamId, 0.0);
+			const auto* params = static_cast<const clap_host_params*>(s.host->get_extension(s.host, CLAP_EXT_PARAMS));
+			if (params != nullptr) {
+				params->request_flush(s.host); // as a framework whose GUI has its own thread does
+			}
 		}
 	}
 }
@@ -544,6 +556,18 @@ void setTail(const clap_plugin* p, uint32_t samples, bool present) {
 }
 
 // --- a rename: the plugin calls its gain parameter something else and says its parameters changed (`params.rescan`) ---
+void touchFromGui(const clap_plugin* p, clap_id id) {
+	Probe& s = self(p);
+	queuePending(s, CLAP_EVENT_PARAM_GESTURE_BEGIN, id, 0.0);
+	queuePending(s, CLAP_EVENT_PARAM_VALUE, id, id == probe::kGainParamId ? s.gain : s.mode);
+	queuePending(s, CLAP_EVENT_PARAM_GESTURE_END, id, 0.0);
+	const auto* params = static_cast<const clap_host_params*>(s.host->get_extension(s.host, CLAP_EXT_PARAMS));
+	if (params != nullptr) {
+		params->request_flush(s.host);
+	}
+}
+void askProcessEveryBlock(const clap_plugin* p, bool on) { self(p).wantProcessAlways = on; }
+
 void renameGain(const clap_plugin* p, const char* name) {
 	Probe& s = self(p);
 	std::strncpy(s.gainName, name, sizeof(s.gainName) - 1);
@@ -582,7 +606,7 @@ void emitGesture(const clap_plugin* p, clap_id id, bool begin) {
 	queuePending(self(p), begin ? CLAP_EVENT_PARAM_GESTURE_BEGIN : CLAP_EVENT_PARAM_GESTURE_END, id, 0.0);
 }
 void setCounter(const clap_plugin* p, uint32_t value) { self(p).report.counter = value; }
-const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture, askCallbackInProcess, markDirtyNow, registerTimer, registerFd, guiWindowId, guiRequestResize, guiViolations, guiDestroyedTotal, setLatency, changeLatency, setTail, renameGain };
+const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture, askCallbackInProcess, markDirtyNow, registerTimer, registerFd, guiWindowId, guiRequestResize, guiViolations, guiDestroyedTotal, setLatency, changeLatency, setTail, renameGain, touchFromGui, askProcessEveryBlock };
 
 // --- the plugin ---
 bool init(const clap_plugin* p) {
@@ -591,6 +615,9 @@ bool init(const clap_plugin* p) {
 }
 void destroy(const clap_plugin* p) {
 	guiClose(p); // an editor left standing is destroyed here, and counted as out of order
+	if (gLast == p) {
+		gLast = nullptr;
+	}
 	Probe* s = &self(p);
 	++s->report.destroy;
 	delete s;
@@ -642,6 +669,9 @@ clap_process_status process(const clap_plugin* p, const clap_process* in) {
 	if (s.wantCallback) {
 		s.wantCallback = false;
 		s.host->request_callback(s.host);
+	}
+	if (s.wantProcessAlways) {
+		s.host->request_process(s.host);
 	}
 	const float g = static_cast<float>(s.gain + s.gainMod);
 	for (uint32_t ch = 0; ch < 2; ++ch) {
@@ -787,6 +817,7 @@ const clap_plugin* factoryCreate(const clap_plugin_factory*, const clap_host* ho
 	s->plugin.process = process;
 	s->plugin.get_extension = extension;
 	s->plugin.on_main_thread = onMainThread;
+	gLast = &s->plugin;
 	return &s->plugin;
 }
 const clap_plugin_factory kFactory { factoryCount, factoryDescriptor, factoryCreate };
@@ -812,4 +843,16 @@ CLAP_EXPORT const clap_plugin_entry clap_entry = { CLAP_VERSION_INIT, entryInit,
 extern "C" {
 CLAP_EXPORT uint32_t feathers_probe_entry_inits() { return gEntryInits.load(); }
 CLAP_EXPORT uint32_t feathers_probe_plugins_created() { return gCreated.load(); }
+// THE LAST PLUGIN CREATED, DRIVEN FROM OUTSIDE ITS HOST: a touch in its window (`touchFromGui`), the ask-in-every-block switch, and how many events still wait.
+CLAP_EXPORT void feathers_probe_touch_last(uint32_t id) {
+	if (gLast != nullptr) {
+		touchFromGui(gLast, id);
+	}
+}
+CLAP_EXPORT void feathers_probe_ask_every_block(uint32_t on) {
+	if (gLast != nullptr) {
+		askProcessEveryBlock(gLast, on != 0);
+	}
+}
+CLAP_EXPORT uint32_t feathers_probe_pending() { return gLast != nullptr ? self(gLast).pendingCount : 0u; }
 }

@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -165,6 +166,19 @@ struct OpsPlugin {
 	std::array<bool, kBankSize> dead {};
 	/// The value of `bound` this device last asked the host to store (-1: not yet).
 	int mirroredBound = -1;
+	/// **A PLUGIN NOBODY IS PROCESSING IS STILL HEARD.** `wakeAsked`: the plugin asked to be processed and no block has run since; the DAW was asked once. When none comes
+	/// within `kFlushAfter` (the device is switched off, the DAW's engine is stopped), the main thread exchanges the events itself (`HostedPlugin::flushParams`).
+	/// `guestBusy` keeps that exchange and a block apart: whichever holds it is the plugin's one audio thread.
+	static constexpr std::chrono::milliseconds kFlushAfter { 100 };
+	std::atomic<bool> wakeAsked { false };
+	std::atomic<int64_t> wakeAskedAt { 0 };
+	std::atomic<bool> guestBusy { false };
+	/// The host timer that brings the main thread back for the exchange (0: none).
+	uint32_t wakeTimer = 0;
+	/// A bypass ended: the plugin is reset by the next block, before it processes.
+	std::atomic<bool> resetOwed { false };
+	/// Whether this plugin has ever begun a gesture: one that never does says "touched" with a value alone.
+	bool gestures = false;
 	/// WHAT THE NEXT TOUCH IN THE PLUGIN IS WANTED FOR (`Intent`), the controls taken by the running assign, and what the face reports of the touches.
 	Intent intent = Intent::Idle;
 	std::array<bool, kBankSize> taken {};
@@ -343,6 +357,10 @@ struct OpsPlugin {
 	void drop() {
 		// THE EDITOR BEFORE ANYTHING ELSE: its window is destroyed while the plugin is still whole, and nothing of it is touched afterwards.
 		closeEditor();
+		stopWakeTimer();
+		wakeAsked.store(false, std::memory_order_release);
+		resetOwed.store(false, std::memory_order_release);
+		gestures = false;
 		if (hosted != nullptr) {
 			hosted->deactivate();
 			hosted.reset();
@@ -519,8 +537,9 @@ struct OpsPlugin {
 			}
 			return;
 		}
-		// WHILE ASSIGNING, ONLY A HAND TAKES A CONTROL: an assign lasts, and a plugin moves values of its own (a preset, a linked parameter).
-		if (intent == Intent::Assign && e.kind != Kind::GestureBegin) {
+		// WHILE ASSIGNING, ONLY A HAND TAKES A CONTROL: an assign lasts, and a plugin moves values of its own (a preset, a linked parameter). A plugin that never begins a
+		// gesture has only its values to say it with, and they count.
+		if (intent == Intent::Assign && e.kind != Kind::GestureBegin && gestures) {
 			return;
 		}
 		const int k = controlFor(e.id);
@@ -580,6 +599,7 @@ struct OpsPlugin {
 				const Binding& b = table[static_cast<size_t>(k)];
 				services.setOwnField(services.host, services.self, kFirstBank + static_cast<size_t>(k), normalOf(e.value, b.min, b.max));
 			}
+			gestures = gestures || e.kind != Kind::Value;
 			if (e.kind != Kind::GestureEnd) {
 				touched(e);
 			}
@@ -595,6 +615,7 @@ struct OpsPlugin {
 			hosted->onMainThread();
 		}
 		pumpEditor();
+		serveWake();
 		takeTouches();
 
 		// A PARAMETER THE PLUGIN RENAMED OR RESCALED (`params.rescan`): the bound controls take its new declaration, and the DAW's slot names follow.
@@ -799,7 +820,51 @@ struct OpsPlugin {
 		}
 	}
 
-	/// WHAT THE PLUGIN DID IN THE BLOCK JUST RUN, FOR THE MESSAGE THREAD.
+	[[nodiscard]] static int64_t nowNanos() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+	/// THE PLUGIN ASKED TO BE PROCESSED (any thread): the DAW is asked once, and the main thread visited, until a block or the main thread's exchange answers it.
+	void askForProcessing() {
+		if (wakeAsked.exchange(true, std::memory_order_acq_rel)) {
+			return;
+		}
+		wakeAskedAt.store(nowNanos(), std::memory_order_release);
+		if (services.offers(&device::LeafServices::requestProcess)) {
+			services.requestProcess(services.host, services.self);
+		}
+		if (services.offers(&device::LeafServices::requestCallback)) {
+			services.requestCallback(services.host, services.self);
+		}
+	}
+
+	/// THE MAIN THREAD'S HALF: a request no block has answered in time is answered here. A timer of the host's brings us back for it.
+	void serveWake() {
+		const bool asked = wakeAsked.load(std::memory_order_acquire);
+		if (asked && active && hosted != nullptr
+		    && nowNanos() - wakeAskedAt.load(std::memory_order_acquire) >= std::chrono::duration_cast<std::chrono::nanoseconds>(kFlushAfter).count()
+		    && !guestBusy.exchange(true, std::memory_order_acq_rel)) {
+			if (wakeAsked.exchange(false, std::memory_order_acq_rel)) {
+				hosted->flushParams();
+				takeGuestEvents();
+			}
+			guestBusy.store(false, std::memory_order_release);
+		}
+		const bool waiting = wakeAsked.load(std::memory_order_acquire);
+		if (waiting && wakeTimer == 0 && services.offers(&device::LeafServices::registerTimer)) {
+			wakeTimer = services.registerTimer(services.host, services.self, static_cast<uint32_t>(kFlushAfter.count()) + 20u);
+		}
+		else if (!waiting) {
+			stopWakeTimer();
+		}
+	}
+
+	void stopWakeTimer() {
+		if (wakeTimer != 0 && services.offers(&device::LeafServices::unregisterTimer)) {
+			services.unregisterTimer(services.host, services.self, wakeTimer);
+		}
+		wakeTimer = 0;
+	}
+
+	/// WHAT THE PLUGIN DID IN THE BLOCK JUST RUN (or the exchange just made), FOR THE MESSAGE THREAD.
 	void takeGuestEvents() {
 		std::array<hosting::HostedPlugin::GuestEvent, 16> events;
 		const size_t n = hosted->takeEvents(events.data(), events.size());
@@ -858,6 +923,7 @@ struct OpsPlugin {
 	[[nodiscard]] hosting::HostRoads roads() {
 		hosting::HostRoads r;
 		r.ctx = this;
+		r.requestProcess = [](void* c) { static_cast<OpsPlugin*>(c)->askForProcessing(); };
 		r.requestMainThread = [](void* c) {
 			auto* s = static_cast<OpsPlugin*>(c);
 			if (s->services.offers(&device::LeafServices::requestCallback)) {
@@ -1117,9 +1183,7 @@ const device::AudioOps kAudioOps {
     // BACK FROM BYPASS (the engine resets a device it switched off before it runs again): the plugin's own state, tails and buffers, is cleared, so it does not sound what it held when it was switched off.
     .reset = [](void* storage) {
 	        OpsPlugin& s = asPlugin(storage);
-	        if (s.active && s.hosted != nullptr) {
-		        s.hosted->resetPlugin();
-	        }
+	        s.resetOwed.store(true, std::memory_order_release); // done by the next block, which has the guest to itself
         },
     // THE RESOLVED ROW (base plus routes) is kept for `sendMods`; the bases arrive separately through `setBase`.
     .setFields =
@@ -1135,8 +1199,14 @@ const device::AudioOps kAudioOps {
         [](void* storage, float* left, float* right, int frames) {
 	        OpsPlugin& s = asPlugin(storage);
 	        // A REFUSED BLOCK LEAVES THE BUFFERS AS THEY ARRIVED (`HostedPlugin::processStereo`): dry. So does a placeholder.
-	        if (s.active) {
+	        // THE GUEST IS ONE THREAD'S AT A TIME: while the main thread exchanges events with a plugin nobody was processing (`serveWake`), this block passes dry.
+	        if (s.active && !s.guestBusy.exchange(true, std::memory_order_acq_rel)) {
+		        s.wakeAsked.store(false, std::memory_order_release); // this block answers whatever the plugin asked to be processed for
+		        if (s.resetOwed.exchange(false, std::memory_order_acq_rel)) {
+			        s.hosted->resetPlugin();
+		        }
 		        s.processBlock(left, right, frames);
+		        s.guestBusy.store(false, std::memory_order_release);
 	        }
         },
     .processMono = nullptr,
@@ -1151,6 +1221,7 @@ const device::AudioOps kAudioOps {
 	        const device::LeafServices next = device::LeafServices::taken(services);
 	        if (next.host == nullptr && s.services.host != nullptr) {
 		        s.closeEditor(); // asks the host to unregister the frame's descriptor: the services it still holds
+		        s.stopWakeTimer();
 	        }
 	        s.services = next;
         },
@@ -1164,7 +1235,16 @@ const device::AudioOps kAudioOps {
 	        }
         },
     .routeRefusal = routeRefusal,
-    .onTimer = [](void* storage, uint32_t timerId) { if (asPlugin(storage).hosted != nullptr) { asPlugin(storage).hosted->onTimer(timerId); } },
+    .onTimer =
+        [](void* storage, uint32_t timerId) {
+	        OpsPlugin& s = asPlugin(storage);
+	        if (s.wakeTimer != 0 && timerId == s.wakeTimer) {
+		        s.service(); // the unanswered request's own beat
+	        }
+	        else if (s.hosted != nullptr) {
+		        s.hosted->onTimer(timerId);
+	        }
+        },
     .onFd =
         [](void* storage, int fd, uint32_t flags) {
 	        OpsPlugin& s = asPlugin(storage);

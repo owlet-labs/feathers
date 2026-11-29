@@ -159,9 +159,11 @@ public:
 	struct LeafRequests {
 		bool callback = false;
 		bool restart = false;
+		bool process = false;
 	};
 	[[nodiscard]] LeafRequests takeLeafRequests() noexcept {
-		return { leafCallback_.exchange(false, std::memory_order_acq_rel), leafRestart_.exchange(false, std::memory_order_acq_rel) };
+		return { leafCallback_.exchange(false, std::memory_order_acq_rel), leafRestart_.exchange(false, std::memory_order_acq_rel),
+			     leafProcess_.exchange(false, std::memory_order_acq_rel) };
 	}
 	/// **THE OUTER HOST'S TIMER AND FILE-DESCRIPTOR ROADS**, handed by the plugin that has them (the DAW's `timer-support` and `posix-fd-support`): a leaf device's
 	/// registrations are multiplexed onto them. Each function is optional; a null one refuses the registration. `registerTimer` fills the outer id. Message thread.
@@ -171,6 +173,10 @@ public:
 		void (*unregisterTimer)(void* ctx, uint32_t outerId) = nullptr;
 		bool (*registerFd)(void* ctx, int fd, uint32_t flags) = nullptr;
 		void (*unregisterFd)(void* ctx, int fd) = nullptr;
+		/// THE DAW'S `request_callback` AND `request_process`, asked at once and from any thread: a DAW that has stopped processing us never reaches the end of a block, where
+		/// `takeLeafRequests` is read.
+		void (*requestCallback)(void* ctx) = nullptr;
+		void (*requestProcess)(void* ctx) = nullptr;
 	};
 	void setOuterTimerHooks(const OuterTimerHooks& hooks) noexcept { timerHooks_ = hooks; }
 	/// **THE OUTER HOST'S TIMER `outerId` FIRED** — message thread: true when a leaf device owns it (the device's `onTimer` has run) and the plugin's own handler must not.
@@ -393,6 +399,7 @@ private:
 	std::map<DeviceInstanceId, std::unique_ptr<LeafContext>> leafContexts_;
 	std::atomic<bool> leafCallback_ { false };
 	std::atomic<bool> leafRestart_ { false };
+	std::atomic<bool> leafProcess_ { false };
 	OuterTimerHooks timerHooks_ {};
 	struct LeafTimer {
 		DeviceInstanceId device = kNoInstance;

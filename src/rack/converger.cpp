@@ -116,7 +116,18 @@ void Converger::handLeafServices(const device::Descriptor* desc, void* storage, 
 		}
 	};
 	s.requestCallback = [](void* host, DeviceInstanceId) {
-		static_cast<LeafContext*>(host)->conv->leafCallback_.store(true, std::memory_order_release);
+		Converger* conv = static_cast<LeafContext*>(host)->conv;
+		conv->leafCallback_.store(true, std::memory_order_release);
+		if (conv->timerHooks_.requestCallback != nullptr) {
+			conv->timerHooks_.requestCallback(conv->timerHooks_.ctx);
+		}
+	};
+	s.requestProcess = [](void* host, DeviceInstanceId) {
+		Converger* conv = static_cast<LeafContext*>(host)->conv;
+		conv->leafProcess_.store(true, std::memory_order_release);
+		if (conv->timerHooks_.requestProcess != nullptr) {
+			conv->timerHooks_.requestProcess(conv->timerHooks_.ctx);
+		}
 	};
 	s.requestRestart = [](void* host, DeviceInstanceId) {
 		static_cast<LeafContext*>(host)->conv->leafRestart_.store(true, std::memory_order_release);

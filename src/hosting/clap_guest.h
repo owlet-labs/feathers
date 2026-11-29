@@ -54,6 +54,7 @@ public:
 	bool activate(double sampleRate, int maxFrames) override;
 	void deactivate() override;
 	bool processStereo(float* left, float* right, int frames) override;
+	void flushParams() override;
 	void resetPlugin() override;
 	[[nodiscard]] const std::string& format() const override { return format_; }
 	[[nodiscard]] const std::string& pluginId() const override { return id_; }
@@ -150,6 +151,8 @@ private:
 	/// THE THREADS THE PLUGIN MAY ASK ABOUT (`thread-check`): the one that opened and activated it (and runs `onMainThread`), and the last that processed a block.
 	std::atomic<uint64_t> mainThread_ { 0 };
 	std::atomic<uint64_t> audioThread_ { 0 };
+	/// True while the plugin's own `process` runs: a request for processing made from inside it is already being served.
+	std::atomic<bool> inProcess_ { false };
 	friend struct ClapHostExtensions;
 };
 

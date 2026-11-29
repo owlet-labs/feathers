@@ -1036,14 +1036,14 @@ TEST_CASE("while an assign runs a hand's gesture takes a control and a value alo
 	};
 	const auto face = [&] { return fx::plugin::faceInfo(rig.storage); };
 	fx::plugin::setIntent(rig.storage, fx::plugin::Intent::Assign);
-	// A VALUE THE PLUGIN MOVES BY ITSELF is not a hand.
-	emitValue(rig.plugin, probe::kGainParamId, 1.5);
-	beat();
-	CHECK(fx::plugin::statusForTest(rig.storage).boundCount == 0);
 	// A HAND'S GESTURE: control 0, on the card while the assign runs, not added by the user.
 	emitGesture(rig.plugin, probe::kGainParamId, true);
 	emitGesture(rig.plugin, probe::kGainParamId, false);
 	beat();
+	// AFTER IT, A VALUE THE PLUGIN MOVES BY ITSELF is not a hand: this plugin says when one is.
+	emitValue(rig.plugin, probe::kModeParamId, 2.0);
+	beat();
+	CHECK(fx::plugin::statusForTest(rig.storage).boundCount == 1);
 	fx::plugin::Binding got;
 	REQUIRE(fx::plugin::bindingOf(rig.storage, 0, &got));
 	CHECK(got.id == probe::kGainParamId);
@@ -1326,6 +1326,7 @@ struct OuterRoads {
 	std::vector<std::pair<int, uint32_t>> fds;
 	std::vector<int> fdsGone;
 	uint32_t next = 100;
+	std::atomic<int> processAsked { 0 };
 
 	rack::Converger::OuterTimerHooks hooks() {
 		rack::Converger::OuterTimerHooks h;
@@ -1342,6 +1343,7 @@ struct OuterRoads {
 			return true;
 		};
 		h.unregisterFd = [](void* c, int fd) { static_cast<OuterRoads*>(c)->fdsGone.push_back(fd); };
+		h.requestProcess = [](void* c) { ++static_cast<OuterRoads*>(c)->processAsked; };
 		return h;
 	}
 };
@@ -1440,6 +1442,133 @@ TEST_CASE("a plugin's timer and descriptor are registered with the outer host an
 	CHECK(outer.timersGone[0] == outer.timers[0].first);
 	REQUIRE(outer.fdsGone.size() == 1);
 	CHECK(outer.fdsGone[0] == 42);
+}
+
+//================================================================================================//
+// A PLUGIN NOBODY IS PROCESSING IS STILL HEARD                                                    //
+//================================================================================================//
+
+namespace {
+
+/// A CHAIN WITH THE PROBE AND THE OUTER HOST'S ROADS, nothing processing it unless a case runs a block.
+struct IdleRig {
+	OuterRoads outer;
+	rack::InnerChain chain { rack::kRackAxes };
+	size_t lane = 0;
+	DeviceInstanceId id = kNoInstance;
+	const clap_plugin* plugin = nullptr;
+	void* storage = nullptr;
+
+	IdleRig() {
+		setGuestPath(kProbePath);
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		chain.bridge()->setOuterTimerHooks(outer.hooks());
+		lane = seatPlugin(chain);
+		id = idIn(chain, lane);
+		plugin = rawIn(chain, lane);
+		storage = storageIn(chain, lane);
+		runBlock(chain);
+		visit();
+		outer.processAsked = 0;
+	}
+	void visit() {
+		service(chain, lane);
+		chain.bridge()->drain();
+	}
+	/// THE HOST'S TIMERS FIRE, as its loop would fire them.
+	void fireTimers() {
+		const auto timers = outer.timers;
+		for (const auto& [timer, period] : timers) {
+			if (std::find(outer.timersGone.begin(), outer.timersGone.end(), timer) == outer.timersGone.end()) {
+				(void)chain.bridge()->onOuterTimer(timer);
+			}
+		}
+		chain.bridge()->drain();
+	}
+};
+
+} // namespace
+
+TEST_CASE("a touch made while nothing is processing asks the DAW to process once and the block that follows delivers it") {
+	IdleRig rig;
+	fx::plugin::setIntent(rig.storage, fx::plugin::Intent::Add);
+	probeExt(rig.plugin).touchFromGui(rig.plugin, probe::kModeParamId);
+	probeExt(rig.plugin).touchFromGui(rig.plugin, probe::kModeParamId);
+	rig.visit();
+	// ASKED ONCE, however often the plugin asked; and nothing has arrived, because nothing has run.
+	CHECK(rig.outer.processAsked == 1);
+	CHECK(fx::plugin::statusForTest(rig.storage).boundCount == 0);
+	CHECK(reportOf(rig.plugin).flushes == 0);
+	runBlock(rig.chain);
+	rig.visit();
+	fx::plugin::Binding got;
+	REQUIRE(fx::plugin::bindingOf(rig.storage, 0, &got));
+	CHECK(got.id == probe::kModeParamId);
+	CHECK(rig.outer.processAsked == 1);
+	// ANSWERED: the next ask is a new one.
+	probeExt(rig.plugin).touchFromGui(rig.plugin, probe::kGainParamId);
+	CHECK(rig.outer.processAsked == 2);
+}
+
+TEST_CASE("a plugin that asks to be processed from inside every block is not passed on to the DAW") {
+	IdleRig rig;
+	probeExt(rig.plugin).askProcessEveryBlock(rig.plugin, true);
+	for (int i = 0; i < 5; ++i) {
+		runBlock(rig.chain);
+		rig.visit();
+	}
+	CHECK(rig.outer.processAsked == 0);
+	// NOT VACUOUS: the same plugin asking from outside its block is heard.
+	probeExt(rig.plugin).touchFromGui(rig.plugin, probe::kModeParamId);
+	CHECK(rig.outer.processAsked == 1);
+}
+
+TEST_CASE("a touch reaches a plugin that no block ever comes to by a flush on the main thread whether switched off or not") {
+	for (const bool switchedOff : { false, true }) {
+		CAPTURE(switchedOff);
+		IdleRig rig;
+		if (switchedOff) {
+			rig.chain.bridge()->setField(rig.id, kEnableControl, 0.0f);
+			rig.chain.bridge()->drain();
+			for (int i = 0; i < 8; ++i) {
+				runBlock(rig.chain);
+			}
+			rig.visit();
+		}
+		const uint32_t processed = reportOf(rig.plugin).process;
+		rig.outer.processAsked = 0;
+		fx::plugin::setIntent(rig.storage, fx::plugin::Intent::Add);
+		probeExt(rig.plugin).touchFromGui(rig.plugin, probe::kModeParamId);
+		rig.visit();
+		// THE DAW IS GIVEN ITS CHANCE FIRST.
+		CHECK(reportOf(rig.plugin).flushes == 0);
+		CHECK(fx::plugin::statusForTest(rig.storage).boundCount == 0);
+		REQUIRE_FALSE(rig.outer.timers.empty()); // what brings the main thread back
+		std::this_thread::sleep_for(std::chrono::milliseconds(150));
+		rig.fireTimers();
+		const probe::Report rep = reportOf(rig.plugin);
+		CHECK(rep.flushes == 1);
+		CHECK(rep.flushThread == probe::thisThread());
+		CHECK(rep.flushIsAudio); // the thread that flushes is the plugin's audio thread for the call
+		CHECK(rep.process == processed);
+		fx::plugin::Binding got;
+		REQUIRE(fx::plugin::bindingOf(rig.storage, 0, &got));
+		CHECK(got.id == probe::kModeParamId);
+		CHECK(rig.outer.timersGone.size() == rig.outer.timers.size()); // the timer is given back once answered
+	}
+}
+
+TEST_CASE("while an assign runs a plugin that never begins a gesture takes a control with a value alone") {
+	IdleRig rig;
+	fx::plugin::setIntent(rig.storage, fx::plugin::Intent::Assign);
+	emitValue(rig.plugin, probe::kGainParamId, 1.5);
+	runBlock(rig.chain);
+	rig.visit();
+	fx::plugin::Binding got;
+	REQUIRE(fx::plugin::bindingOf(rig.storage, 0, &got));
+	CHECK(got.id == probe::kGainParamId);
+	CHECK(fx::plugin::faceInfo(rig.storage).shown == 1u);
 }
 
 //================================================================================================//

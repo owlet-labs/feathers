@@ -840,6 +840,8 @@ public:
 				(void)self->_host.posixFdSupportUnregister(fd);
 			}
 		};
+		h.requestCallback = [](void* c) { static_cast<RackPlugin*>(c)->_host.requestCallback(); };
+		h.requestProcess = [](void* c) { static_cast<RackPlugin*>(c)->_host.requestProcess(); };
 		bridge_.setOuterTimerHooks(h);
 	}
 	/// A LEAF DEVICE'S REQUESTS (`device::LeafServices`), passed to the host at the end of a block: its own beat is run by the host's service visit,

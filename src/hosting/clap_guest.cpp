@@ -183,14 +183,26 @@ struct ClapHostExtensions {
 	static constexpr clap_host_latency kLatency { latencyChanged };
 
 	// params: the plugin's declarations changed (a rename, a range, a count). It cannot be acted on from whatever thread this arrives on, so it is noted and the main thread's
-	// beat reads the table again (`takeParamsRescanned`). `request_flush` only needs a visit; there is nothing more to flush than the beat already sends.
+	// beat reads the table again (`takeParamsRescanned`).
 	static void paramsRescan(const clap_host* h, clap_param_rescan_flags) {
 		ClapGuest* g = guestOf(h);
 		g->paramsRescanned_.store(true, std::memory_order_release);
 		requestCallback(h);
 	}
 	static void paramsClear(const clap_host*, clap_id, clap_param_clear_flags) {}
-	static void paramsRequestFlush(const clap_host* h) { requestCallback(h); }
+	static void paramsRequestFlush(const clap_host* h) { requestProcess(h); }
+
+	/// `request_process` and `request_flush`: passed on, so that a plugin nobody is processing is heard. Dropped when it comes from inside the plugin's own block —
+	/// forwarding that would keep the DAW calling us for as long as the plugin kept asking, output silent or not.
+	static void requestProcess(const clap_host* h) {
+		ClapGuest* g = guestOf(h);
+		if (g->inProcess_.load(std::memory_order_acquire) && isAudio(h)) {
+			return;
+		}
+		if (g->roads_.requestProcess != nullptr) {
+			g->roads_.requestProcess(g->roads_.ctx);
+		}
+	}
 	static constexpr clap_host_params kParamsHost { paramsRescan, paramsClear, paramsRequestFlush };
 
 	static const void* extension(const clap_host* h, const char* id) {
@@ -246,7 +258,7 @@ std::unique_ptr<ClapGuest> ClapGuest::open(const std::string& path, const std::s
 	g->mainThread_.store(ClapHostExtensions::thisThread(), std::memory_order_release);
 	g->host_.get_extension = ClapHostExtensions::extension;
 	g->host_.request_restart = ClapHostExtensions::requestRestart;
-	g->host_.request_process = [](const clap_host*) {};
+	g->host_.request_process = ClapHostExtensions::requestProcess;
 	g->host_.request_callback = ClapHostExtensions::requestCallback;
 
 	std::string why;
@@ -408,7 +420,9 @@ bool ClapGuest::processStereo(float* left, float* right, int frames) {
 	p.audio_outputs_count = static_cast<uint32_t>(outBuffers_.size());
 	p.in_events = &inEvents;
 	p.out_events = &outEvents;
+	inProcess_.store(true, std::memory_order_release);
 	const clap_process_status status = plugin_->process(plugin_, &p);
+	inProcess_.store(false, std::memory_order_release);
 	inCount_ = 0; // the plugin has had them, whatever it answered
 	modCount_ = 0;
 	if (status == CLAP_PROCESS_ERROR) {
@@ -423,6 +437,28 @@ bool ClapGuest::processStereo(float* left, float* right, int frames) {
 		std::memcpy(right, outR_.data(), sizeof(float) * static_cast<size_t>(frames));
 	}
 	return true;
+}
+
+void ClapGuest::flushParams() {
+	if (!active_ || plugin_ == nullptr) {
+		return;
+	}
+	const auto* ext = static_cast<const clap_plugin_params*>(plugin_->get_extension(plugin_, CLAP_EXT_PARAMS));
+	if (ext == nullptr || ext->flush == nullptr) {
+		return;
+	}
+	const clap_input_events inEvents { this, ClapEventLists::inSize, ClapEventLists::inAt };
+	const clap_output_events outEvents { this, ClapEventLists::outPush };
+	outCount_ = 0;
+	// THIS THREAD IS THE AUDIO THREAD FOR THE CALL (CLAP lets a host name any thread, one at a time: the caller keeps processing out meanwhile), and a request made from
+	// inside it is served by it.
+	const uint64_t before = audioThread_.exchange(ClapHostExtensions::thisThread(), std::memory_order_acq_rel);
+	inProcess_.store(true, std::memory_order_release);
+	ext->flush(plugin_, &inEvents, &outEvents);
+	inProcess_.store(false, std::memory_order_release);
+	audioThread_.store(before, std::memory_order_release);
+	inCount_ = 0;
+	modCount_ = 0;
 }
 
 bool ClapGuest::saveState(std::vector<uint8_t>& out) {

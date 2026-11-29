@@ -76,6 +76,9 @@
 #include "fx/filter/filter_types.h"
 #include "device/format_value.h"
 #include "plugin/device_registry.h"
+#include "fx/plugin/plugin_types.h"
+#include "hosting/hosting_prefs.h"
+#include "hosting/module.h"
 #include "fx/delay/delay_types.h"
 #include "fx/featherverb/featherverb_types.h"
 #include "fx/resonate/resonate_types.h"
@@ -917,6 +920,63 @@ TEST_CASE("pluck: process allocates nothing — notes, a stolen voice, a moving 
 	host.run(kFrames, events);
 	CHECK(host.allocationsInLastProcess() == 0);
 }
+
+#if defined(__linux__)
+TEST_CASE("a hosted plugin's flush request wakes a sleeping Feathers once and it sleeps again with the touch delivered") {
+	feathers::hosting::setHostingEnabled(true);
+	feathers::fx::plugin::setEnvOverrideAllowed(true);
+	::setenv(feathers::fx::plugin::kPathVariable, FEATHERS_CLAP_PROBE_PATH, 1);
+	static std::atomic<int> asked;
+	clap_host counting = kHost;
+	counting.request_process = [](const clap_host*) { ++asked; };
+	HostedPlugin host(&counting);
+	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(
+	    host.plugin()->get_extension(host.plugin(), CLAP_EXT_FEATHERS_TEST_CHAIN));
+	REQUIRE(chain != nullptr);
+	REQUIRE(chain->add_device(host.plugin(), feathers::fx::plugin::kTraits.tag) != UINT32_MAX);
+	const clap_plugin* p = host.plugin();
+	p->stop_processing(p);
+	p->deactivate(p);
+	REQUIRE(p->activate(p, 48000.0, 1, 4096)); // the hosted plugin is opened and activated here
+	REQUIRE(p->start_processing(p));
+	// THE PROBE'S OWN EXPORTS, on the instance the device just made.
+	feathers::hosting::Module probe;
+	std::string error;
+	REQUIRE_MESSAGE(probe.open(FEATHERS_CLAP_PROBE_PATH, error), error);
+	const auto touch = reinterpret_cast<void (*)(uint32_t)>(probe.symbol("feathers_probe_touch_last"));
+	const auto everyBlock = reinterpret_cast<void (*)(uint32_t)>(probe.symbol("feathers_probe_ask_every_block"));
+	const auto pending = reinterpret_cast<uint32_t (*)()>(probe.symbol("feathers_probe_pending"));
+	REQUIRE(touch != nullptr);
+	REQUIRE(everyBlock != nullptr);
+	REQUIRE(pending != nullptr);
+
+	constexpr uint32_t kFrames = 256;
+	EventList events;
+	bool slept = false;
+	for (int b = 0; b < 200 && !slept; ++b) {
+		slept = host.run(kFrames, events) == CLAP_PROCESS_SLEEP;
+	}
+	REQUIRE(slept); // asleep, as a DAW that stops calling would find it
+
+	asked = 0;
+	touch(7); // the probe's gain (probe_ext.h)
+	touch(7);
+	CHECK(asked == 1);
+	CHECK(pending() > 0u); // nothing has run: nothing has gone out
+	// THE ONE BLOCK THE WAKE BUYS delivers the touch, and its output is silent: asleep again at once.
+	CHECK(host.run(kFrames, events) == CLAP_PROCESS_SLEEP);
+	CHECK(pending() == 0u);
+	CHECK(peakOf(host.left(), kFrames) == 0.0f);
+	// A PLUGIN ASKING FROM INSIDE EVERY BLOCK neither keeps us awake nor asks the DAW for more.
+	everyBlock(1);
+	for (int b = 0; b < 10; ++b) {
+		CHECK(host.run(kFrames, events) == CLAP_PROCESS_SLEEP);
+	}
+	CHECK(asked == 1);
+	everyBlock(0);
+	::unsetenv(feathers::fx::plugin::kPathVariable);
+}
+#endif
 
 TEST_CASE("a reverb's tail keeps the plugin awake: SLEEP is never promised while the output is still sounding") {
 	// A crackle in the LATE, QUIET tail of every reverb that decays (Owl, which sustains, was clean),

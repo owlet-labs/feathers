@@ -545,6 +545,9 @@ struct LeafServices {
 	/// **WHAT STANDS ON ONE OF THIS DEVICE'S CONTROLS**, a bit set of `kControlRouted`, `kControlHostPinned` and `kControlHostAutomated`: a device that hands its
 	/// controls out (a hosted plugin's bank) asks before it takes one back. MESSAGE THREAD. APPENDED.
 	uint32_t (*controlUse)(void* host, DeviceInstanceId self, size_t control) = nullptr;
+	/// **ASK THE DAW TO RUN PROCESSING AGAIN** (a hosted plugin with something to say while the DAW has put us to sleep). THREAD-SAFE. It wakes; it does not keep awake:
+	/// whether the host sleeps again is decided by the output, as always. APPENDED.
+	void (*requestProcess)(void* host, DeviceInstanceId self) = nullptr;
 
 	/// WHETHER THIS TABLE HOLDS ENTRY `member` — inside `size` and non-null. Ask it before every call: `if (services.offers(&LeafServices::requestRestart))`.
 	template <typename F>

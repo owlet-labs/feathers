@@ -114,6 +114,10 @@ struct Report {
 	bool mainCallIsMain = false;
 	bool mainCallIsAudio = false;
 	uint32_t timerFires = 0;
+	/// `params.flush` calls, the thread of the last, and whether the host called that thread its audio thread.
+	uint32_t flushes = 0;
+	uint64_t flushThread = 0;
+	bool flushIsAudio = false;
 	uint32_t lastTimerId = 0;
 	uint64_t timerThread = 0;
 	uint32_t fdFires = 0;
@@ -204,6 +208,11 @@ struct Extension {
 	void (*setTail)(const clap_plugin* plugin, uint32_t samples, bool present);
 	/// RENAME THE GAIN PARAMETER and tell the host the parameters changed (`params.rescan`, from the main thread).
 	void (*renameGain)(const clap_plugin* plugin, const char* name);
+	/// WHAT A HAND IN THE PLUGIN'S WINDOW DOES, as a framework with its own GUI thread does it: a gesture's beginning, the parameter's value and the gesture's end wait to
+	/// go out, and the plugin asks its host to flush them (`params.request_flush`).
+	void (*touchFromGui)(const clap_plugin* plugin, clap_id id);
+	/// WHILE ON, every `process` asks the host to process (`request_process`).
+	void (*askProcessEveryBlock)(const clap_plugin* plugin, bool on);
 };
 
 } // namespace feathers::test::probe

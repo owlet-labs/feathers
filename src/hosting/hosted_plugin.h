@@ -55,6 +55,9 @@ struct HostRoads {
 	void (*requestMainThread)(void* ctx) = nullptr;
 	/// ASK THE HOST TO DEACTIVATE AND RE-ACTIVATE. THREAD-SAFE.
 	void (*requestRestart)(void* ctx) = nullptr;
+	/// THE PLUGIN HAS SOMETHING TO SAY OR DO AND WANTS TO BE PROCESSED (CLAP's `request_process`, and `params.request_flush`: what its own window did to a parameter comes
+	/// out of a process or a flush). Never asked for from inside its own `processStereo`, whose block is already running. THREAD-SAFE.
+	void (*requestProcess)(void* ctx) = nullptr;
 	/// THE PLUGIN'S STATE CHANGED. MESSAGE THREAD (from `onMainThread`).
 	void (*markDirty)(void* ctx) = nullptr;
 	/// A PERIODIC CALL: returns the timer id the plugin is given (never 0), 0 when none can be had. Fires as `onTimer(id)`. MESSAGE THREAD.
@@ -176,6 +179,9 @@ public:
 	/// produce output and BOTH BUFFERS ARE EXACTLY AS THEY ARRIVED, so a caller that ignores the answer passes the
 	/// signal dry. No allocation.
 	virtual bool processStereo(float* left, float* right, int frames) = 0;
+	/// **EXCHANGE PARAMETER EVENTS WITHOUT PROCESSING** (CLAP's `params.flush`), for a plugin nobody is processing: what waits for it goes in, and what it did comes out through
+	/// `takeEvents`. The calling thread acts as the audio thread for the call, so the caller guarantees that no `processStereo` runs at the same time. No allocation.
+	virtual void flushParams() = 0;
 	/// CLEAR THE PLUGIN'S PROCESSING STATE (CLAP's `reset`: filters, delay lines, tails), as a host does when a device comes back from bypass. AUDIO THREAD, no allocation. A plugin with none ignores it.
 	virtual void resetPlugin() = 0;
 };

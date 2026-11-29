@@ -41,7 +41,9 @@
 #include "fx/sklitter/sklitter_types.h"
 #include "fx/spectral/spectral_types.h"
 #include "plugin/ui/generic_card.h"
+#include "plugin/ui/hosted_window.h"
 #include "plugin/ui/knob.h"
+#include "plugin/ui/window_kind.h"
 #include "plugin/ui/macro_slot.h"
 #include "plugin/ui/tooltip.h"
 #include "plugin/ui/mod_state.h"
@@ -1324,6 +1326,71 @@ TEST_CASE("the rack's window, opened the way Bitwig opens it, takes its first dr
 		gui->destroy(v.plugin);
 		XDestroyWindow(display, parent);
 	}
+	XCloseDisplay(display);
+}
+
+TEST_CASE("the rack's hosted windows go with its editor when the host hides or destroys it and come back on show or on the next parent") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	Display* display = XOpenDisplay(nullptr);
+	REQUIRE(display != nullptr);
+	Venue v { makeGuiHost() };
+	const auto* gui = static_cast<const clap_plugin_gui*>(v.plugin->get_extension(v.plugin, CLAP_EXT_GUI));
+	REQUIRE(gui != nullptr);
+	const auto container = [&] {
+		const ::Window parent = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, 900, 600, 0, 0, 0);
+		XMapWindow(display, parent);
+		XSync(display, False);
+		return parent;
+	};
+	const auto embed = [&](::Window parent, bool andShow = true) {
+		REQUIRE(gui->create(v.plugin, CLAP_WINDOW_API_X11, false));
+		clap_window window {};
+		window.api = CLAP_WINDOW_API_X11;
+		window.x11 = parent;
+		REQUIRE(gui->set_parent(v.plugin, &window));
+		if (andShow) {
+			REQUIRE(gui->show(v.plugin));
+		}
+		XSync(display, False);
+	};
+	const ::Window first = container();
+	embed(first);
+	// THE EDITOR'S OWN WINDOW, the child the host's container now holds: what a card would open a window above.
+	::Window root = 0;
+	::Window up = 0;
+	::Window* children = nullptr;
+	unsigned count = 0;
+	REQUIRE(XQueryTree(display, first, &root, &up, &children, &count) != 0);
+	REQUIRE(count == 1);
+	const ::Window editor = children[0];
+	XFree(children);
+	auto frame = ui::pluginWindowMaker({ nullptr, nullptr, feathers::kNoInstance, "Hosted", {} })(editor, "Hosted", 120, 90, 1.0);
+	REQUIRE(frame != nullptr);
+	frame->show();
+	const auto facts = [&] {
+		ui::window_kind::Facts f;
+		REQUIRE(ui::window_kind::facts(frame->windowId(), &f));
+		return f;
+	};
+	REQUIRE(facts().mapped);
+	// THE HOST'S FIRST ROAD: hide and show a live editor.
+	REQUIRE(gui->hide(v.plugin));
+	CHECK_FALSE(facts().mapped);
+	REQUIRE(gui->show(v.plugin));
+	CHECK(facts().mapped);
+	// THE SECOND: destroy, and later create and a parent again. The window comes back above the new container.
+	gui->destroy(v.plugin);
+	CHECK_FALSE(facts().mapped);
+	const ::Window second = container();
+	embed(second, false); // the parent alone brings it back; a show that follows is not needed
+	CHECK(facts().mapped);
+	CHECK(facts().transientFor == second);
+	frame.reset();
+	gui->destroy(v.plugin);
+	XDestroyWindow(display, first);
+	XDestroyWindow(display, second);
 	XCloseDisplay(display);
 }
 

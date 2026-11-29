@@ -189,9 +189,18 @@ const probe::Extension& probeOf(void* storage) {
 	return *ext;
 }
 
+/// THE CARD IN A LANE THAT RUNS DOWN, restated: a head of 24 and 4, the pinned row, 12 under it, up to five rows 6 apart (or the one line saying nothing is in
+/// use), 6 under them, and the outputs' strip.
+float fittedCard(const ui::PluginCard& card, size_t rows, bool emptyLine) {
+	constexpr float kRow = ui::KnobList::kRowHeight;
+	const auto shown = static_cast<float>(std::min<size_t>(rows, 5));
+	const float list = rows > 0 ? shown * kRow + (shown - 1.0f) * 6.0f : emptyLine ? kRow : 0.0f;
+	return 28.0f + kRow + 12.0f + list + 6.0f + card.outputStripHeightAt(static_cast<float>(card.width()));
+}
+
 } // namespace
 
-TEST_CASE("the Plugin card is a pinned row over a list of every parameter in a card of one size") {
+TEST_CASE("the Plugin card is a pinned row over a list of every parameter in a card as tall as its rows") {
 	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
 	if (!r) {
 		MESSAGE("the Plugin device is registered by diagnostic builds only");
@@ -201,7 +210,7 @@ TEST_CASE("the Plugin card is a pinned row over a list of every parameter in a c
 	CHECK(card->nameShown() == "Feathers Test Probe");
 	CHECK(card->headName() == "Feathers Test Probe");
 	CHECK(card->openButtonShown());
-	CHECK(card->laneHeightAt(static_cast<float>(card->width())) == ui::kCardUnitHeight);
+	CHECK(card->laneHeightAt(static_cast<float>(card->width())) == fittedCard(*card, 2, false));
 	// EVERY PARAMETER THE PROBE DECLARES, in its order, nothing bound: the name over the plugin's own words for the value.
 	ui::KnobList& list = card->listForTest();
 	REQUIRE(list.rowFor(0) != nullptr);
@@ -243,11 +252,17 @@ TEST_CASE("a Plugin card over thousands of parameters keeps widgets only for the
 		}
 		REQUIRE(listed == 2402);
 		CHECK(pl::paramCount(r.inst->storage) == listed);
+		// THE CARD AT THE HEIGHT A LANE THAT RUNS DOWN GIVES IT: five rows.
+		card->setBounds(0, 0, card->width(), card->laneExtent(static_cast<float>(card->width())));
+		(void)card->updateContent();
 		CHECK(std::string(list.rowFor(2)->label()) == "Extra 0");
+		CHECK(list.rowFor(5) == nullptr);
+		list.scrollTo(ui::KnobList::kPitch);
+		REQUIRE(list.rowFor(5) != nullptr);
 		CHECK(std::string(list.rowFor(5)->label()) == "Extra 4"); // 3 is hidden
 		const auto inView = static_cast<size_t>(std::ceil(static_cast<float>(list.height()) / ui::KnobList::kPitch));
 		CHECK(list.rowWidgets() <= inView + 1);
-		CHECK(list.rowWidgets() >= 6);
+		CHECK(list.rowWidgets() >= 5);
 		CHECK(list.contentHeight() == static_cast<float>(listed) * ui::KnobList::kPitch - ui::KnobList::kRowGap);
 		list.scrollTo(list.contentHeight());
 		CHECK(list.scrollOffset() == list.contentHeight() - static_cast<float>(list.height()));
@@ -602,10 +617,10 @@ TEST_CASE("the Plugin card of a blocklisted plugin says it is blocked, why, and 
 		const std::vector<std::string> lines = ui::wrappedLines(notice, ui::font(ui::kKnobLabelSize), textWidth);
 		CHECK(lines.size() >= 2);
 		CHECK(lines.size() <= ui::PluginCard::kNoticeLines);
-		// THE ROOM: four lines and a gap above the pinned row, and the card is the same size.
+		// THE ROOM: four lines and a gap above the pinned row, and the card is that much taller than one with nothing to say.
 		constexpr float kRoom = 4.0f * 11.0f + 6.0f;
 		CHECK(card->pinnedTop() == 28.0f + kRoom);
-		CHECK(card->laneHeightAt(static_cast<float>(card->width())) == ui::kCardUnitHeight);
+		CHECK(card->laneHeightAt(static_cast<float>(card->width())) == fittedCard(*card, 0, false) + kRoom);
 		CHECK(card->listForTest().rowWidgets() == 0); // no plugin, no parameters to list
 		d.f.bridge.fxBodies().detach(d.device);
 	}
@@ -1011,4 +1026,117 @@ TEST_CASE("the Plugin card wears the shared head furniture: the enable square, t
 	// THE ENABLE SQUARE WRITES THE DEVICE'S ENABLE.
 	r.d->f.bridge.setDeviceControl(r.d->device, pl::kEnableControl, 0.0f);
 	CHECK(r.d->f.deviceHost.fieldAt(r.d->device, pl::kEnableControl) == 0.0f);
+}
+
+TEST_CASE("a Plugin card in a lane that runs down is as tall as its rows up to five, and one height in a lane that runs across") {
+	setGuest(FEATHERS_CLAP_PROBE_PATH);
+	if (!registered()) {
+		return;
+	}
+	feathers::hosting::Module module;
+	std::string error;
+	REQUIRE_MESSAGE(module.open(FEATHERS_CLAP_PROBE_PATH, error), error);
+	const auto extra = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_extra_params"));
+	REQUIRE(extra != nullptr);
+	// THE PROBE'S TWO, and of the further ones all but the hidden (i % 10 == 3) and the not automatable (i % 10 == 5).
+	const auto listed = [](uint32_t further) {
+		size_t n = 2;
+		for (uint32_t i = 0; i < further; ++i) {
+			n += i % 10 != 3 && i % 10 != 5 ? 1u : 0u;
+		}
+		return n;
+	};
+	REQUIRE(listed(1) == 3);
+	REQUIRE(listed(3) == 5);
+	REQUIRE(listed(48) == 40);
+	for (const uint32_t further : { 0u, 1u, 3u, 48u }) {
+		extra(further);
+		PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
+		REQUIRE(r);
+		ui::PluginCard* card = r.d->card;
+		const size_t rows = listed(further);
+		CAPTURE(rows);
+		const auto width = static_cast<float>(card->width());
+		const float tall = card->laneExtent(width);
+		CHECK(tall == fittedCard(*card, rows, false));
+		card->setBounds(0, 0, width, tall);
+		(void)card->updateContent();
+		ui::KnobList& list = card->listForTest();
+		const size_t shown = std::min<size_t>(rows, 5);
+		CHECK(list.height() == static_cast<float>(shown) * ui::KnobList::kPitch - 6.0f);
+		CHECK(list.rowFor(shown - 1) != nullptr);
+		CHECK((rows <= 5 || list.rowFor(5) == nullptr)); // the sixth is scrolled to
+		CHECK(list.y() + list.height() + 6.0f + card->outputStripHeightAt(width) == tall);
+		card->setLaneAxis(ui::FxCard::LaneAxis::Horizontal);
+		CHECK(card->laneHeightAt(width) == ui::kCardUnitHeight);
+		CHECK(card->laneExtent(ui::kCardUnitHeight) == ui::kCardUnitWidth);
+	}
+	extra(0);
+}
+
+TEST_CASE("the In use switch changes a Plugin card's height to the rows in use, down to the line saying there are none, and its neighbours in the lane move with it") {
+	setGuest(FEATHERS_CLAP_PROBE_PATH);
+	if (!registered()) {
+		return;
+	}
+	{
+		// THE HEIGHTS BY THE ROWS IN USE, over a host that says what stands on the bank.
+		PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
+		REQUIRE(r);
+		ui::PluginCard* card = r.d->card;
+		CardServices services { r.d.get(), 0 };
+		services.give(r.inst->storage);
+		REQUIRE(pl::acquireControl(r.inst->storage, probe::kGainParamId) == 0);
+		REQUIRE(pl::acquireControl(r.inst->storage, probe::kModeParamId) == 1);
+		(void)card->updateContent();
+		ui::SwitchChip* chip = card->inUseForTest();
+		REQUIRE(chip != nullptr);
+		chip->onMouseDown().callback(at(chip->width() * 0.5f, chip->height() * 0.5f));
+		chip->onMouseUp().callback(at(chip->width() * 0.5f, chip->height() * 0.5f));
+		const auto width = static_cast<float>(card->width());
+		CHECK(card->laneExtent(width) == fittedCard(*card, 0, true));
+		services.standing = 0b01u;
+		(void)card->updateContent();
+		CHECK(card->laneExtent(width) == fittedCard(*card, 1, true));
+		services.standing = 0b11u;
+		(void)card->updateContent();
+		CHECK(card->laneExtent(width) == fittedCard(*card, 2, true));
+		pl::kAudioOps.setHost(r.inst->storage, feathers::device::LeafServices {});
+	}
+	// IN A COLUMN: the card under it stands where its height puts it, before and after, and at another scale in native pixels.
+	HeldChain held;
+	held.device.postChain()->prepare(48000.0, 512);
+	ui::WidgetRegistry registry;
+	ui::ModState mod;
+	ui::EditHistory history;
+	ui::ChainColumn column(held.bridge(), registry, mod, history, nullptr);
+	column.setBounds(0, 0, static_cast<int>(ui::FxLaneRail::kWidth), 1200);
+	setGuest(FEATHERS_CLAP_PROBE_PATH); // making a column reads the editor's settings, hosting's among them
+	const DeviceInstanceId plugin = column.addDevice(pl::kTraits.tag);
+	const DeviceInstanceId below = column.addDevice(feathers::fx::filter::kTraits.tag);
+	REQUIRE(plugin != feathers::kNoInstance);
+	REQUIRE(below != feathers::kNoInstance);
+	held.bridge().drain();
+	(void)column.updateCards();
+	(void)column.updateCards();
+	auto* card = dynamic_cast<ui::PluginCard*>(column.cardOf(plugin));
+	REQUIRE(card != nullptr);
+	REQUIRE(card->inUseForTest() != nullptr);
+	const ui::FxCard* next = column.cardOf(below);
+	const float gap = next->y() - (card->y() + card->height());
+	CHECK(card->height() == fittedCard(*card, 2, false));
+	const float before = next->y();
+	ui::SwitchChip* chip = card->inUseForTest();
+	chip->onMouseDown().callback(at(chip->width() * 0.5f, chip->height() * 0.5f));
+	chip->onMouseUp().callback(at(chip->width() * 0.5f, chip->height() * 0.5f));
+	CHECK(card->height() == fittedCard(*card, 0, true));
+	CHECK(next->y() == before - (fittedCard(*card, 2, false) - fittedCard(*card, 0, true)));
+	CHECK(next->y() - (card->y() + card->height()) == gap);
+	column.setDpiScale(1.75f);
+	column.setBounds(0, 0, static_cast<int>(ui::FxLaneRail::kWidth), 1201);
+	CHECK(card->height() == fittedCard(*card, 0, true));
+	CHECK(std::abs(card->nativeHeight() - static_cast<int>(std::lround(card->height() * 1.75f))) <= 1);
+	chip->onMouseDown().callback(at(chip->width() * 0.5f, chip->height() * 0.5f));
+	chip->onMouseUp().callback(at(chip->width() * 0.5f, chip->height() * 0.5f));
+	CHECK(card->height() == fittedCard(*card, 2, false));
 }

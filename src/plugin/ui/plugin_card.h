@@ -63,7 +63,7 @@ public:
 
 	void drawContent(visage::Canvas& canvas) override;
 	void resized() override;
-	float laneHeightAt(float) const override;
+	float laneHeightAt(float width) const override;
 	float laneExtent(float cross) const override;
 	void setModulation(ModState* mod, EditHistory* history) override;
 	void foldedChanged() override;
@@ -75,6 +75,8 @@ public:
 	DeviceInstanceId device() const override { return device_; }
 
 	static constexpr float kPad = 10.0f;
+	/// THE ROWS THE LIST SHOWS AT MOST WHERE THE CARD CHOOSES ITS HEIGHT (a lane that runs downward); the rest are scrolled to.
+	static constexpr size_t kListRows = 5;
 	static constexpr float kRowGap = 6.0f;
 	static constexpr float kStatusHeight = 14.0f;
 	/// THE ROOM FOR WHAT DOES NOT FIT THE STATUS LINE (a blocklisted plugin's reason, the full bank's message).
@@ -143,6 +145,13 @@ private:
 	[[nodiscard]] PluginRowControl& row(size_t slot) const;
 	[[nodiscard]] void* surface() const;
 	void layOut();
+	/// Where the list starts: under the pinned row and the rule below it.
+	[[nodiscard]] float listTop() const;
+	/// The height that fits the rows there are: the head, any line of status, the pinned row, up to `kListRows` rows (the line saying nothing is in use
+	/// where that view is empty) and the outputs' strip.
+	[[nodiscard]] float fittedHeight(float width) const;
+	/// Tells the lane when that height has changed.
+	void syncExtent();
 	void refreshFace();
 	void toggleEditor();
 	/// This card's answer to the head of its plugin's window (empty while the lane gave it no menu): it goes with the card.
@@ -176,6 +185,8 @@ private:
 	const void* assignOn_ = nullptr;
 	/// The "In use" view: whether it is on, the ids it shows and their rows of the device's list (in the list's order), and the list they were found in.
 	bool inUseOnly_ = false;
+	/// The fitted height the lane was last told of.
+	float toldHeight_ = 0.0f;
 	std::vector<uint32_t> inUseIds_;
 	std::vector<size_t> shownRows_;
 	uint32_t inUseList_ = 0;

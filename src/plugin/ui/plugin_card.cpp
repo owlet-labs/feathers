@@ -372,6 +372,7 @@ void PluginCard::showInUseOnly(bool only) {
 	(void)list_->refresh();
 	inUseChip_->redraw();
 	redraw();
+	syncExtent();
 }
 
 visage::Bounds PluginCard::headChipBounds() const {
@@ -418,7 +419,32 @@ void PluginCard::setModulation(ModState* mod, EditHistory* history) {
 	}
 }
 
-float PluginCard::laneHeightAt(float) const { return folded() ? foldedHeight() : kCardUnitHeight; }
+float PluginCard::laneHeightAt(float width) const {
+	if (folded()) {
+		return foldedHeight();
+	}
+	// A LANE THAT RUNS ACROSS GIVES EVERY CARD ITS HEIGHT; one that runs down asks the card, which takes what its rows need.
+	return laneAxis() == LaneAxis::Horizontal ? kCardUnitHeight : fittedHeight(width);
+}
+
+float PluginCard::listTop() const { return pinnedTop() + KnobList::kRowHeight + 2.0f * kRowGap; }
+
+float PluginCard::fittedHeight(float width) const {
+	const size_t rows = std::min(count(), kListRows);
+	const float list = rows > 0 ? static_cast<float>(rows) * KnobList::kPitch - KnobList::kRowGap : inUseOnly_ ? KnobList::kRowHeight : 0.0f;
+	return listTop() + list + kRowGap + outputStripHeightAt(width);
+}
+
+void PluginCard::syncExtent() {
+	if (folded() || laneAxis() != LaneAxis::Vertical) {
+		return;
+	}
+	if (const float now = fittedHeight(static_cast<float>(this->width())); now != toldHeight_) {
+		toldHeight_ = now;
+		extentChanged();
+		layOut(); // a lane that left the card's rectangle alone still gets its rows put right
+	}
+}
 
 float PluginCard::laneExtent(float cross) const {
 	if (folded()) {
@@ -451,8 +477,8 @@ void PluginCard::layOut() {
 	// `setBounds` UNCONDITIONALLY, so a scale change reaches every knob (CLAUDE.md's DPI rule).
 	pinned_->setBounds(left, top, std::max(0.0f, width - KnobList::kBarGrab), KnobList::kRowHeight);
 	pinned_->setVisible(open && row(0).pointed());
-	const float listTop = top + KnobList::kRowHeight + 2.0f * kRowGap;
-	list_->setBounds(left, listTop, width, std::max(0.0f, static_cast<float>(height()) - listTop - kRowGap));
+	const float strip = laneAxis() == LaneAxis::Vertical ? outputStripHeight() : 0.0f;
+	list_->setBounds(left, listTop(), width, std::max(0.0f, static_cast<float>(height()) - listTop() - kRowGap - strip));
 	list_->setVisible(open);
 	const visage::Bounds chip = headChipBounds();
 	inUseChip_->setLabel(headEdge() == CardHeadEdge::Left ? "Use" : "In use"); // a spine is as wide as the short word
@@ -598,6 +624,7 @@ bool PluginCard::updateContent() {
 		changed = true;
 		redraw();
 	}
+	syncExtent();
 	changed = syncPinned() || changed;
 	if (!folded()) {
 		changed = list_->refresh() || changed;
@@ -633,16 +660,12 @@ void PluginCard::drawContent(visage::Canvas& canvas) {
 		canvas.setColor(kMuted);
 		canvas.text("nothing routed, pinned or automated", font(kKnobLabelSize), visage::Font::kCenter, left, list_->y(), width, KnobList::kRowHeight);
 	}
-	// THE PINNED ROW'S GROUND, a rule under it where the scrolling starts, and what stands in it before anything is touched.
+	// THE PINNED ROW'S GROUND (empty until something is touched), and a rule under it where the scrolling starts.
 	const float top = pinnedTop();
 	canvas.setColor(withAlpha(kMuted, 0.3f));
 	canvas.fill(left, top + KnobList::kRowHeight + kRowGap, width, 1.0f);
 	canvas.setColor(withAlpha(kMuted, 0.12f));
 	canvas.roundedRectangle(left - 3.0f, top - 3.0f, width + 6.0f, KnobList::kRowHeight + 6.0f, 4.0f);
-	if (pinnedName_.empty()) {
-		canvas.setColor(kMuted);
-		canvas.text("the last touched parameter", font(kKnobLabelSize), visage::Font::kCenter, left, top, width, KnobList::kRowHeight);
-	}
 }
 
 } // namespace feathers::ui

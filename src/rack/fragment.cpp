@@ -21,6 +21,8 @@
 
 #include "rack/fragment.h"
 
+#include "mod/macros8/macros8_types.h"
+
 #include "rack/inner_chain_bundle.h"
 #include "rack/nesting.h"
 #include "rack/parallel_rack.h"
@@ -450,6 +452,22 @@ PlaceResult placeFragment(FragmentSite& site, const Fragment& f, size_t position
 	const bool outboundTravels =
 	    outbound || (ids == PlaceIds::Fresh && sameOrigin && site.fragmentCopiesOutbound());
 	RackPatch patch = f.patch;
+	// **A COPY IS NEVER THE CONTAINER'S OWN MACROS**: only the one Macros 8 a container preloads binds (its knobs ARE the container's Macro 1-8). A paste or a duplicate
+	// (fresh ids) of that device is an ordinary Macros 8 — otherwise two devices alias one set of parameters in a lane, a paste into another container's lane would take
+	// THAT container's, and a paste into a chain would drive its output from the macros while its knobs showed a record value. A put-back (an undo of a delete) keeps its flag.
+	if (ids == PlaceIds::Fresh) {
+		for (RackPatch::Device& device : patch.device) {
+			if (device::sameTag(device.tag.data(), mod::macros8::kTraits.tag)) {
+				for (RackPatch::Value& v : device.values) {
+					if (v.key == "bound") {
+						v.kind = RackPatch::Value::Kind::Number;
+						v.number = 0.0f;
+						v.text.clear();
+					}
+				}
+			}
+		}
+	}
 	patch.route.clear();
 	for (const RackPatch::Route& route : f.patch.route) {
 		const RouteClass c = classify(f, route);

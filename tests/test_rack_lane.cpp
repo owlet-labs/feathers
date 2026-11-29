@@ -2111,6 +2111,55 @@ TEST_CASE("macros in the lane: the bound flag rides the ROW road too — a lifte
 	CHECK(*cell == doctest::Approx(0.9f).epsilon(1e-6));
 }
 
+TEST_CASE("macros in the lane: a duplicate or a paste of the bound Macros 8 is an ordinary one — in the same lane, in another container's lane, in a chain — while an undo's put-back keeps the flag") {
+	const auto lift = [](Rig& rig) {
+		const DeviceInstanceId macros = firstLaneDevice(rig.lane());
+		REQUIRE(isBoundMacros8(rig.lane(), macros));
+		const std::array<DeviceInstanceId, 1> ids { macros };
+		return rack::liftFragment(rig.lane(), ids);
+	};
+	const auto boundField = [](rack::RackBridge& bridge, DeviceInstanceId id) { return bridge.fieldAt(id, mod::macros8::kBoundField); };
+	Rig a(false, true);
+	Rig b(false, true);
+	const DeviceInstanceId original = firstLaneDevice(a.lane());
+	const rack::Fragment clip = lift(a);
+
+	// (a) A DUPLICATE IN THE SAME LANE: the copy is ordinary, the original still binds, and the parameter drives the original's knob only.
+	const rack::PlaceResult dup = rack::placeFragment(a.lane(), clip, 1, rack::PlaceIds::Fresh, false);
+	REQUIRE(dup.placed.size() == 1);
+	CHECK(boundField(a.lane(), dup.placed[0]) == 0.0f);
+	CHECK(boundField(a.lane(), original) == 1.0f);
+	a.set(static_cast<pr::Param>(static_cast<size_t>(pr::Param::Macro1) + 2), 0.7f);
+	a.settle(8);
+	const float* own = a.rack().lane()->engine().sourceCell(backplane::Source::output(original, 2));
+	const float* copy = a.rack().lane()->engine().sourceCell(backplane::Source::output(dup.placed[0], 2));
+	REQUIRE(own != nullptr);
+	REQUIRE(copy != nullptr);
+	CHECK(*own == doctest::Approx(0.7f).epsilon(1e-6));
+	CHECK(*copy != doctest::Approx(0.7f)); // it keeps its own row, not the container's parameter
+
+	// (b) A PASTE INTO ANOTHER CONTAINER'S LANE, which has its own bound one: the paste is ordinary there too.
+	const DeviceInstanceId theirs = firstLaneDevice(b.lane());
+	const rack::PlaceResult pasted = rack::placeFragment(b.lane(), clip, 1, rack::PlaceIds::Fresh, false);
+	REQUIRE(pasted.placed.size() == 1);
+	CHECK(boundField(b.lane(), pasted.placed[0]) == 0.0f);
+	CHECK(boundField(b.lane(), theirs) == 1.0f);
+
+	// (c) A PASTE INTO A CHAIN (no container's parameters behind it): ordinary, so its knobs and its output agree.
+	b.seatChain(kGain, 1.0f);
+	const rack::PlaceResult inChain = rack::placeFragment(b.chain(), clip, 1, rack::PlaceIds::Fresh, false);
+	REQUIRE(inChain.placed.size() == 1);
+	CHECK(boundField(b.chain(), inChain.placed[0]) == 0.0f);
+
+	// AN UNDO'S PUT-BACK (a delete undone, `Keep` ids) is the same device again: bound.
+	const std::array<DeviceInstanceId, 1> ids { original };
+	REQUIRE(rack::removeFragmentDevices(a.lane(), ids) == 1);
+	a.lane().drain();
+	const rack::PlaceResult back = rack::placeFragment(a.lane(), clip, rack::kOriginalPositions, rack::PlaceIds::Keep, true);
+	REQUIRE(back.placed.size() == 1);
+	CHECK(boundField(a.lane(), back.placed[0]) == 1.0f);
+}
+
 TEST_CASE("macros in the lane, Rack: a deleted Macros 8 stays deleted through save and load, the parameters keep their values and move nothing, and a re-added one is not bound") {
 	Rig rig(false, true);
 	const DeviceInstanceId gain = rig.seatChain(kGain, 1.0f);

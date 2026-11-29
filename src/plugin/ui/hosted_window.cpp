@@ -219,6 +219,7 @@ public:
 	void pump() override {
 		(void)shell_->panel->syncEnable();
 		(void)shell_->panel->syncSide();
+		window_kind::handKeyboardBack(native_, content_);
 		if (shell_->window->window() != nullptr) {
 			shell_->window->window()->processPluginFdEvents(); // last: what it delivers may close this frame
 		}

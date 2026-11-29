@@ -199,6 +199,103 @@ void destroyChild(uint64_t child) {
 	}
 }
 
+namespace {
+
+bool isWithin(::Window w, ::Window ancestor) {
+	while (w != 0 && w != PointerRoot) {
+		if (w == ancestor) {
+			return true;
+		}
+		::Window root = 0;
+		::Window parent = 0;
+		::Window* children = nullptr;
+		unsigned count = 0;
+		if (XQueryTree(display(), w, &root, &parent, &children, &count) == 0) {
+			return false;
+		}
+		if (children != nullptr) {
+			XFree(children);
+		}
+		if (parent == root) {
+			return false;
+		}
+		w = parent;
+	}
+	return false;
+}
+
+/// The first window the plugin put in the child it was given, or 0.
+::Window pluginWindowIn(::Window child) {
+	::Window root = 0;
+	::Window parent = 0;
+	::Window* children = nullptr;
+	unsigned count = 0;
+	::Window found = 0;
+	if (child != 0 && XQueryTree(display(), child, &root, &parent, &children, &count) != 0 && children != nullptr) {
+		found = count > 0 ? children[0] : 0;
+		XFree(children);
+	}
+	return found;
+}
+
+/// TWO WINDOWS OF ONE X CLIENT share their ids' high bits (the server hands each client a range).
+bool oneClient(::Window a, ::Window b) {
+	constexpr unsigned long kOwnBits = 0x001FFFFFul; // the server's per-client id mask
+	return a != 0 && b != 0 && (a & ~kOwnBits) == (b & ~kOwnBits);
+}
+
+} // namespace
+
+void handKeyboardBack(uint64_t window, uint64_t child) {
+	::Display* d = display();
+	if (d == nullptr || window == 0) {
+		return;
+	}
+	static ::Window before = 0; // who had the keyboard before something in a window of ours did
+	const auto w = static_cast<::Window>(window);
+	::Window focus = 0;
+	int revert = 0;
+	XGetInputFocus(d, &focus, &revert);
+	if (!isWithin(focus, w)) {
+		before = focus;
+		return;
+	}
+	::Window root = 0;
+	::Window under = 0;
+	int rx = 0;
+	int ry = 0;
+	int x = 0;
+	int y = 0;
+	unsigned mask = 0;
+	XWindowAttributes a {};
+	if (XQueryPointer(d, w, &root, &under, &rx, &ry, &x, &y, &mask) == 0 || XGetWindowAttributes(d, w, &a) == 0) {
+		return;
+	}
+	const bool out = x < 0 || y < 0 || x >= a.width || y >= a.height;
+	if (!out || (mask & (Button1Mask | Button2Mask | Button3Mask)) != 0 || before == 0 || before == PointerRoot) {
+		return;
+	}
+	// A WINDOW OF THE PLUGIN'S UNDER THE POINTER: the top-level there, by the root's own children.
+	::Window top = 0;
+	if (XQueryPointer(d, DefaultRootWindow(d), &root, &top, &rx, &ry, &x, &y, &mask) != 0 && top != 0) {
+		::Window owner = 0;
+		if (XGetTransientForHint(d, top, &owner) != 0 && (owner == w || owner == static_cast<::Window>(child))) {
+			return;
+		}
+		XWindowAttributes there {};
+		if (XGetWindowAttributes(d, top, &there) != 0 && there.override_redirect != False && oneClient(top, pluginWindowIn(static_cast<::Window>(child)))) {
+			return;
+		}
+	}
+	// SOMEBODY HOLDS THE POINTER (a menu of the plugin's open, a drag under way): asking for it ourselves says so, and gives it straight back.
+	if (XGrabPointer(d, w, False, 0, GrabModeAsync, GrabModeAsync, 0, 0, CurrentTime) != GrabSuccess) {
+		return;
+	}
+	XUngrabPointer(d, CurrentTime);
+	XSetInputFocus(d, before, RevertToParent, CurrentTime);
+	XSync(d, False);
+}
+
 bool pixelAt(uint64_t window, int x, int y, uint32_t* rgb) {
 	if (display() == nullptr || window == 0) {
 		return false;
@@ -241,6 +338,7 @@ void moveTo(uint64_t, int, int) {}
 void raise(uint64_t) {}
 void hide(uint64_t) {}
 void setTransient(uint64_t, uint64_t) {}
+void handKeyboardBack(uint64_t, uint64_t) {}
 uint64_t makeChild(uint64_t, int, int, int, int) { return 0; }
 void placeChild(uint64_t, int, int, int, int) {}
 void destroyChild(uint64_t) {}

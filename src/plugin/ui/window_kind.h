@@ -50,6 +50,12 @@ void setTransient(uint64_t window, uint64_t transientFor);
 void placeChild(uint64_t child, int x, int y, int width, int height);
 void destroyChild(uint64_t child);
 
+/// **THE KEYBOARD, HANDED BACK.** A window of ours asks for no focus, but what sits in it (a plugin's editor) may take it. Called on a beat with the window and
+/// the child the plugin was given: once the pointer has left the window with no button held, the focus returns to whoever had it before. NOT while the pointer
+/// is on a window of the plugin's own (transient for the window or the child, or an override-redirect popup of the same client as what it put in the child), nor
+/// while anybody holds the pointer grabbed: a menu or a second window of the plugin's keeps the keyboard it needs.
+void handKeyboardBack(uint64_t window, uint64_t child);
+
 /// TEST ONLY — the colour (0xRRGGBB) the server shows at a point of the window.
 [[nodiscard]] bool pixelAt(uint64_t window, int x, int y, uint32_t* rgb);
 /// TEST ONLY — the window's size, whether it asks for input, and the window it is transient for.

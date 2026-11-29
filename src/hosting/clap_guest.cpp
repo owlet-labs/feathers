@@ -184,8 +184,11 @@ struct ClapHostExtensions {
 
 	// params: the plugin's declarations changed (a rename, a range, a count). It cannot be acted on from whatever thread this arrives on, so it is noted and the main thread's
 	// beat reads the table again (`takeParamsRescanned`).
-	static void paramsRescan(const clap_host* h, clap_param_rescan_flags) {
+	static void paramsRescan(const clap_host* h, clap_param_rescan_flags flags) {
 		ClapGuest* g = guestOf(h);
+		if ((flags & (CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_ALL)) != 0) {
+			g->valuesRescanned_.store(true, std::memory_order_release);
+		}
 		g->paramsRescanned_.store(true, std::memory_order_release);
 		requestCallback(h);
 	}

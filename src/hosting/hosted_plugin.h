@@ -183,7 +183,10 @@ public:
 	[[nodiscard]] virtual bool tailSamples(uint32_t* out) = 0;
 	static constexpr uint32_t kTailInfinite = 0xFFFFFFFFu;
 	/// **WHETHER THE PLUGIN SAID ITS PARAMETER DECLARATIONS CHANGED** since this was last asked (CLAP's `params.rescan`): true once per change. MESSAGE THREAD.
-	[[nodiscard]] virtual bool takeParamsRescanned() = 0;
+	/// Asked on the audio thread too (with null), which sends no value while it is true. `values` is set when the plugin said values moved.
+	[[nodiscard]] virtual bool paramsRescanPending(bool* values) const noexcept = 0;
+	/// The change has been read and acted on. MESSAGE THREAD.
+	virtual void paramsRescanHandled() = 0;
 
 	/// ONE STEREO BLOCK, IN PLACE. True: `left` and `right` now hold the plugin's output. False: the plugin did not
 	/// produce output and BOTH BUFFERS ARE EXACTLY AS THEY ARRIVED, so a caller that ignores the answer passes the

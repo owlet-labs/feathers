@@ -82,6 +82,9 @@ public:
 		return std::clamp((pl::paramValueOf(s, row_.id) - row_.min) / (row_.max - row_.min), 0.0, 1.0);
 	}
 	void setValue(double value) override {
+		if (row_.unavailable) {
+			return; // its route is kept; the plugin takes nothing from us on it now
+		}
 		touched();
 		if (DeviceControl* c = bound()) {
 			c->setValue(value);
@@ -93,6 +96,13 @@ public:
 		}
 	}
 	device::ModDisplay display() const override {
+		if (row_.unavailable) {
+			device::ModDisplay quiet; // no glow and no ring where nothing is sent
+			quiet.base = value();
+			quiet.modulated = quiet.base;
+			quiet.modulatedR = quiet.base;
+			return quiet;
+		}
 		if (const DeviceControl* c = bound()) {
 			return c->display();
 		}
@@ -162,6 +172,9 @@ public:
 		void* s = card_.surface();
 		if (s == nullptr || !pointed_) {
 			return {};
+		}
+		if (row_.unavailable) {
+			return "unavailable";
 		}
 		const DeviceControl* c = bound();
 		const double plain = c != nullptr ? row_.min + c->value() * (row_.max - row_.min) : pl::paramValueOf(s, row_.id);

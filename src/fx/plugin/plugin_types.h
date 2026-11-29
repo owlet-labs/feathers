@@ -168,7 +168,10 @@ struct ParamRow {
 	double min = 0.0;
 	double max = 1.0;
 	bool stepped = false;
+	/// A route may stand on it: as the plugin's own offset where it lets a host modulate it, else by its value (base plus offset).
 	bool modulatable = false;
+	/// A ROUTE STANDS ON A PARAMETER THAT TAKES NONE ANY MORE (the plugin took it away, or stopped it being automated): the route is kept and sends nothing.
+	bool unavailable = false;
 };
 [[nodiscard]] size_t paramCount(const void* storage);
 /// Row `index` of the list, or null past its end.

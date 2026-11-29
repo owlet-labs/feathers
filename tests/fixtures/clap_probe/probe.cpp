@@ -71,6 +71,11 @@ struct Probe {
 	double gain = probe::kGainDefault;
 	char gainName[CLAP_NAME_SIZE] = "Gain"; ///< what the plugin calls its gain parameter (a test renames it)
 	double mode = probe::kModeDefault;
+	clap_id gainId = probe::kGainParamId;
+	double gainMin = probe::kGainMin;
+	double gainMax = probe::kGainMax;
+	uint32_t gainFlags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_MODULATABLE;
+	double echoQuantum = -1.0;
 	double gainMod = 0.0;
 	double modeMod = 0.0;
 	uint32_t pendingCount = 0;
@@ -161,11 +166,11 @@ bool paramInfo(const clap_plugin* p, uint32_t index, clap_param_info* info) {
 		info->default_value = 0.25;
 	}
 	else if (index == 0) {
-		info->id = probe::kGainParamId;
-		info->flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_MODULATABLE;
+		info->id = self(p).gainId;
+		info->flags = self(p).gainFlags;
 		std::strncpy(info->name, self(p).gainName, sizeof(info->name) - 1);
-		info->min_value = probe::kGainMin;
-		info->max_value = probe::kGainMax;
+		info->min_value = self(p).gainMin;
+		info->max_value = self(p).gainMax;
 		info->default_value = probe::kGainDefault;
 	}
 	else {
@@ -179,7 +184,7 @@ bool paramInfo(const clap_plugin* p, uint32_t index, clap_param_info* info) {
 	return true;
 }
 bool paramValue(const clap_plugin* p, clap_id id, double* out) {
-	if (id == probe::kGainParamId) {
+	if (id == self(p).gainId) {
 		*out = self(p).gain;
 		return true;
 	}
@@ -198,6 +203,7 @@ bool paramText(const clap_plugin*, clap_id, double value, char* out, uint32_t si
 	return true;
 }
 bool paramFromText(const clap_plugin*, clap_id, const char*, double*) { return false; }
+void queuePending(Probe& s, uint16_t type, clap_id id, double value);
 void takeEvents(Probe& s, const clap_input_events* events) {
 	if (events == nullptr) {
 		return;
@@ -211,11 +217,14 @@ void takeEvents(Probe& s, const clap_input_events* events) {
 			}
 			++s.report.eventCount;
 			++s.report.valueEvents;
-			if (e->param_id == probe::kGainParamId) {
+			if (e->param_id == s.gainId) {
 				s.gain = e->value;
 			}
 			else if (e->param_id == probe::kModeParamId) {
 				s.mode = e->value;
+			}
+			if (s.echoQuantum >= 0.0) {
+				queuePending(s, CLAP_EVENT_PARAM_VALUE, e->param_id, s.echoQuantum > 0.0 ? std::round(e->value / s.echoQuantum) * s.echoQuantum : e->value);
 			}
 		}
 		else if (h != nullptr && h->space_id == CLAP_CORE_EVENT_SPACE_ID && h->type == CLAP_EVENT_PARAM_MOD) {
@@ -597,6 +606,22 @@ void renameGain(const clap_plugin* p, const char* name) {
 	}
 }
 
+void reuseGain(const clap_plugin* p, clap_id id, const char* name, double min, double max, double value, uint32_t flags) {
+	Probe& s = self(p);
+	s.gainId = id;
+	std::strncpy(s.gainName, name, sizeof(s.gainName) - 1);
+	s.gainName[sizeof(s.gainName) - 1] = '\0';
+	s.gainMin = min;
+	s.gainMax = max;
+	s.gain = value;
+	s.gainFlags = flags;
+	const auto* params = static_cast<const clap_host_params*>(s.host->get_extension(s.host, CLAP_EXT_PARAMS));
+	if (params != nullptr) {
+		params->rescan(s.host, CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
+	}
+}
+void setEcho(const clap_plugin* p, double quantum) { self(p).echoQuantum = quantum; }
+
 // --- the test extension ---
 void reportOut(const clap_plugin* p, probe::Report* out) {
 	*out = self(p).report;
@@ -625,7 +650,7 @@ void emitGesture(const clap_plugin* p, clap_id id, bool begin) {
 	queuePending(self(p), begin ? CLAP_EVENT_PARAM_GESTURE_BEGIN : CLAP_EVENT_PARAM_GESTURE_END, id, 0.0);
 }
 void setCounter(const clap_plugin* p, uint32_t value) { self(p).report.counter = value; }
-const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture, askCallbackInProcess, markDirtyNow, registerTimer, registerFd, guiWindowId, guiRequestResize, guiViolations, guiDestroyedTotal, setLatency, changeLatency, setTail, renameGain, touchFromGui, askProcessEveryBlock };
+const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture, askCallbackInProcess, markDirtyNow, registerTimer, registerFd, guiWindowId, guiRequestResize, guiViolations, guiDestroyedTotal, setLatency, changeLatency, setTail, renameGain, touchFromGui, askProcessEveryBlock, reuseGain, setEcho };
 
 // --- the plugin ---
 bool init(const clap_plugin* p) {

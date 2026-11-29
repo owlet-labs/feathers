@@ -56,6 +56,41 @@ double valueOf(float normal, double lo, double hi, bool stepped) {
 	return stepped ? std::round(v) : v;
 }
 
+/// HOW A ROUTE REACHES A PARAMETER: as an offset beside its value (`param_mod`), as the value itself (base plus offset, for one the plugin lets a host
+/// automate and not modulate), or not at all (hidden, written by the plugin alone, or neither).
+enum class Road : uint8_t { None, Offset, Value };
+Road roadOf(const hosting::HostedPlugin::ParamInfo& p, bool offsets) {
+	if (p.hidden || p.readOnly) {
+		return Road::None;
+	}
+	if (p.modulatable && offsets) {
+		return Road::Offset;
+	}
+	return p.automatable ? Road::Value : Road::None;
+}
+
+/// THE AUDIO THREAD'S BOOKKEEPING FOR A CONTROL ON THE VALUE ROAD.
+struct ValueState {
+	static constexpr size_t kRecent = 4;
+	/// What the plugin holds as far as we know (NaN: nothing said yet), the base in the same units, and the last few values we sent: what an echo repeats.
+	double sent = std::numeric_limits<double>::quiet_NaN();
+	double baseValue = 0.0;
+	std::array<double, kRecent> recent { sent, sent, sent, sent };
+	size_t at = 0;
+	bool offset = false;
+	/// A hand is on the parameter in the plugin: nothing is sent over it.
+	bool gesture = false;
+	/// The base the row is about to show (the plugin moved, or its declaration did), the one it showed then, and how long we have waited.
+	float awaiting = std::numeric_limits<float>::quiet_NaN();
+	float awaitingFrom = std::numeric_limits<float>::quiet_NaN();
+	uint32_t held = 0;
+
+	void remember(double value) {
+		sent = value;
+		recent[at++ % kRecent] = value;
+	}
+};
+
 /// WHAT THE AUDIO THREAD KNOWS OF A BINDING, published by the message thread under a sequence number (a seqlock: odd while it writes, and
 /// the audio thread keeps its last whole copy when it cannot read a settled one). `epoch` moves whenever the control is bound afresh, even to the
 /// same parameter, so the audio thread starts that control's bookkeeping again.
@@ -64,8 +99,7 @@ struct SharedSlot {
 	std::atomic<double> min { 0.0 };
 	std::atomic<double> max { 1.0 };
 	std::atomic<bool> stepped { false };
-	/// The plugin lets a host modulate this parameter, and its backend can do it without moving the value.
-	std::atomic<bool> modulatable { false };
+	std::atomic<Road> road { Road::None };
 	/// The normalised value the plugin already holds for a binding made by a touch (not to be sent back), or NaN for a binding the row
 	/// is to impose (a loaded body: our row wins).
 	std::atomic<float> adopt { kNaN };
@@ -77,7 +111,7 @@ struct SlotCopy {
 	double min = 0.0;
 	double max = 1.0;
 	bool stepped = false;
-	bool modulatable = false;
+	Road road = Road::None;
 	float adopt = kNaN;
 	uint32_t epoch = 0;
 };
@@ -224,6 +258,14 @@ struct OpsPlugin {
 	/// A BIT PER CONTROL whose offset is moving (set at once, cleared after `kQuietPieces` pieces of none): what the plugin's indication is told.
 	std::atomic<uint32_t> modulatedBits { 0 };
 	static constexpr uint32_t kQuietPieces = 2048;
+	/// The value road (audio thread), what the plugin holds of each control as far as we know (read by the message thread), and which road each takes
+	/// (message thread); the quiet controls the list was last made with.
+	std::array<ValueState, kBankSize> byValue {};
+	std::array<std::atomic<double>, kBankSize> shadow {};
+	std::array<Road, kBankSize> takesBy {};
+	uint32_t quietListed = 0;
+	/// How long a base the row is expected to show is waited for, in pieces.
+	static constexpr uint32_t kAwaitPieces = 256;
 	/// Message thread: what the plugin was last told about each control (id, mapped, modulated) and the `modmask` last written to the row.
 	std::array<uint32_t, kBankSize> indicatedId {};
 	std::array<int8_t, kBankSize> indicated {};
@@ -447,10 +489,11 @@ struct OpsPlugin {
 			s.min.store(table[k].min, std::memory_order_relaxed);
 			s.max.store(table[k].max, std::memory_order_relaxed);
 			s.stepped.store(table[k].stepped, std::memory_order_relaxed);
-			s.modulatable.store(table[k].modulatable && (hosted == nullptr || hosted->nonDestructiveMod()), std::memory_order_relaxed);
+			s.road.store(takesBy[k], std::memory_order_relaxed);
 		}
 		else {
 			s.id.store(kNoParam, std::memory_order_relaxed);
+			s.road.store(Road::None, std::memory_order_relaxed);
 		}
 		s.adopt.store(adopt, std::memory_order_relaxed);
 		s.epoch.fetch_add(1, std::memory_order_relaxed);
@@ -468,7 +511,7 @@ struct OpsPlugin {
 		dead.fill(false);
 		full = false;
 		lastTouched = -1;
-		readList();
+		takesBy.fill(Road::None);
 		for (size_t k = 0; k < kBankSize; ++k) {
 			if (k < boundCount && hosted != nullptr) {
 				hosting::HostedPlugin::ParamInfo info;
@@ -478,13 +521,16 @@ struct OpsPlugin {
 					table[k].max = info.max;
 					table[k].stepped = info.stepped;
 					table[k].modulatable = info.modulatable;
+					takesBy[k] = roadOf(info, hosted->nonDestructiveMod());
 				}
 				else {
 					dead[k] = true;
 				}
 			}
+			shadow[k].store(std::numeric_limits<double>::quiet_NaN(), std::memory_order_relaxed);
 			publishSlot(k, k < boundCount && hosted != nullptr && !dead[k], kNaN);
 		}
+		readList();
 		mirroredBound = -1;
 		mirroredMask = -1;
 		indicated.fill(0);
@@ -509,6 +555,7 @@ struct OpsPlugin {
 			table.resize(k + 1);
 		}
 		table[k] = std::move(b);
+		takesBy[k] = roadOf(info, hosted->nonDestructiveMod());
 		dead[k] = false;
 		if (k + 1 > boundCount) {
 			boundCount = k + 1;
@@ -567,11 +614,35 @@ struct OpsPlugin {
 		if (hosted != nullptr) {
 			for (const hosting::HostedPlugin::ParamInfo& p : hosted->params()) {
 				if (p.automatable && !p.hidden && !p.readOnly) {
-					listed.push_back(ParamRow { p.id, p.name, p.min, p.max, p.stepped, p.modulatable && hosted->nonDestructiveMod() });
+					listed.push_back(ParamRow { p.id, p.name, p.min, p.max, p.stepped, roadOf(p, hosted->nonDestructiveMod()) != Road::None, false });
 				}
 			}
 		}
+		// AND THOSE A ROUTE STILL STANDS ON THOUGH THEY TAKE NONE, said as unavailable.
+		quietListed = quietMask();
+		for (size_t k = 0; k < kBankSize && k < table.size(); ++k) {
+			if (((quietListed >> k) & 1u) != 0u) {
+				const uint32_t id = table[k].id;
+				std::erase_if(listed, [id](const ParamRow& p) { return p.id == id; });
+				listed.push_back(ParamRow { id, table[k].name, table[k].min, table[k].max, table[k].stepped, false, true });
+			}
+		}
 		++listGeneration;
+	}
+
+	/// WHETHER A ROUTE STANDS ON CONTROL `k`, as far as the host can say.
+	[[nodiscard]] bool routed(size_t k) const {
+		return services.offers(&device::LeafServices::controlUse) && (useOf(k) & device::kControlRouted) != 0u;
+	}
+	/// The bound controls a route stands on whose parameter takes none now.
+	[[nodiscard]] uint32_t quietMask() const {
+		uint32_t mask = 0;
+		for (size_t k = 0; hosted != nullptr && k < boundCount && k < table.size(); ++k) {
+			if (takesBy[k] == Road::None && routed(k)) {
+				mask |= 1u << k;
+			}
+		}
+		return mask;
 	}
 
 	/// THE VALUE AS THE HAND LAST LEFT IT while a write is on its way, else the plugin's.
@@ -665,33 +736,65 @@ struct OpsPlugin {
 		takeTouches();
 
 		// A PARAMETER THE PLUGIN RENAMED OR RESCALED (`params.rescan`): the bound controls take its new declaration, and the DAW's slot names follow.
-		if (hosted != nullptr && hosted->takeParamsRescanned()) {
-			refreshBindingInfo();
+		if (bool valuesMoved = false; hosted != nullptr && hosted->paramsRescanPending(&valuesMoved)) {
+			refreshBindingInfo(valuesMoved);
+			hosted->paramsRescanHandled(); // after the bindings are published: the audio thread sends nothing in between
+		}
+		else if (quietMask() != quietListed) {
+			readList();
 		}
 		mirrorBank();
 		announce();
 		reportSlotCaptions();
 	}
 
-	/// THE BOUND CONTROLS' DECLARATIONS READ AGAIN from the plugin (a `params.rescan`): name, range, stepped, modulatable. A range that moved is republished to the audio thread.
-	void refreshBindingInfo() {
-		readList();
+	/// Whether two values of a parameter of this span are the same one, as far as a plugin that keeps floats can tell them apart.
+	[[nodiscard]] static bool sameValue(double a, double b, double span) { return std::abs(a - b) <= 1e-5 * std::max(std::abs(span), 1e-9); }
+
+	/// THE BOUND CONTROLS' DECLARATIONS READ AGAIN from the plugin (a `params.rescan`): name, range, stepped, what a route may do. One that is gone is kept
+	/// (a route on it stands and sends nothing) and taken up again if it returns. **WHERE THE PLUGIN NOW HOLDS A PARAMETER OTHER THAN AS WE LEFT IT** (its
+	/// meaning changed, or the plugin said values moved), that value is the base from now on, read from the plugin: never the old base carried over. Where it
+	/// holds what we sent, our base stands and is sent again in the new range, with whatever a route adds to it.
+	void refreshBindingInfo(bool valuesMoved) {
 		for (size_t k = 0; k < boundCount && k < table.size(); ++k) {
 			hosting::HostedPlugin::ParamInfo info;
 			if (!hosted->paramInfo(table[k].id, &info)) {
+				if (!dead[k]) {
+					dead[k] = true;
+					takesBy[k] = Road::None;
+					publishSlot(k, false, kNaN);
+				}
 				continue;
 			}
-			const bool moved = table[k].min != info.min || table[k].max != info.max || table[k].stepped != info.stepped || table[k].modulatable != info.modulatable;
+			const Road road = roadOf(info, hosted->nonDestructiveMod());
+			const bool back = dead[k];
+			const bool meaning = back || table[k].name != info.name || table[k].min != info.min || table[k].max != info.max || table[k].stepped != info.stepped;
+			const bool moved = meaning || table[k].modulatable != info.modulatable || takesBy[k] != road;
+			const double held = paramValue(info.id);
+			const double ours = shadow[k].load(std::memory_order_relaxed);
 			table[k].name = info.name;
 			table[k].min = info.min;
 			table[k].max = info.max;
 			table[k].stepped = info.stepped;
 			table[k].modulatable = info.modulatable;
-			if (moved) {
-				publishSlot(k, !dead[k], kNaN);
+			takesBy[k] = road;
+			dead[k] = false;
+			// NOTHING SAID YET (a load): the row wins, whatever the plugin's state holds.
+			const bool rebase = (meaning || valuesMoved) && std::isfinite(held) && (back || (std::isfinite(ours) && !sameValue(held, ours, info.max - info.min)));
+			if (rebase) {
+				const float normal = normalOf(held, info.min, info.max);
+				shadow[k].store(held, std::memory_order_relaxed);
+				publishSlot(k, true, normal);
+				if (services.offers(&device::LeafServices::setOwnField)) {
+					services.setOwnField(services.host, services.self, kFirstBank + k, normal);
+				}
+			}
+			else if (moved) {
+				publishSlot(k, true, kNaN);
 			}
 		}
-		mirroredMask = -1; // modulatable flags may have changed
+		readList();
+		mirroredMask = -1; // what takes a route may have changed
 	}
 
 	/// **WHAT THE DAW IS TOLD EACH SLOT IS CALLED**: "<plugin name>: <parameter name>" for a bound control (the plugin named as the caption's product, so no device
@@ -721,7 +824,9 @@ struct OpsPlugin {
 	[[nodiscard]] int modMask() const {
 		int mask = 0;
 		for (size_t k = 0; k < boundCount && k < table.size(); ++k) {
-			if (!dead[k] && table[k].modulatable && (hosted == nullptr || hosted->nonDestructiveMod())) {
+			// A ROUTE THAT STANDS IS NEVER TAKEN AWAY because the plugin changed its mind: it goes quiet.
+			const bool takes = hosted == nullptr ? table[k].modulatable : (!dead[k] && takesBy[k] != Road::None);
+			if (takes || routed(k)) {
 				mask |= 1 << k;
 			}
 		}
@@ -787,7 +892,7 @@ struct OpsPlugin {
 			const SharedSlot& s = shared[k];
 			copy[k] = SlotCopy { s.id.load(std::memory_order_relaxed), s.min.load(std::memory_order_relaxed),
 				                 s.max.load(std::memory_order_relaxed), s.stepped.load(std::memory_order_relaxed),
-				                 s.modulatable.load(std::memory_order_relaxed),
+				                 s.road.load(std::memory_order_relaxed),
 				                 s.adopt.load(std::memory_order_relaxed), s.epoch.load(std::memory_order_relaxed) };
 		}
 		std::atomic_thread_fence(std::memory_order_acquire);
@@ -800,12 +905,22 @@ struct OpsPlugin {
 				if (lastMod[k] != 0.0 && snap[k].id != kNoParam) {
 					hosted->queueParamMod(snap[k].id, 0.0);
 				}
+				// A CONTROL TAKEN FOR ANOTHER PARAMETER while a route held the old one off its base by value: the old one is given its base back.
+				if (snap[k].road == Road::Value && byValue[k].offset && copy[k].id != kNoParam && copy[k].id != snap[k].id) {
+					hosted->queueParamValue(snap[k].id, byValue[k].baseValue);
+				}
 				lastMod[k] = 0.0;
 				quietPieces[k] = 0;
 				// A touch's binding already holds its value in the plugin: the base seen now is the stale one, and what the row arrives at is not news.
 				const bool taken = !std::isnan(copy[k].adopt);
 				seenBase[k] = taken && k + 1 < baseCount ? base[k + 1] : kNaN;
 				sentNormal[k] = copy[k].adopt;
+				byValue[k] = ValueState {};
+				if (taken && k + 1 < baseCount) {
+					byValue[k].remember(valueOf(copy[k].adopt, copy[k].min, copy[k].max, copy[k].stepped));
+					byValue[k].awaiting = copy[k].adopt;
+					byValue[k].awaitingFrom = base[k + 1];
+				}
 			}
 		}
 		snap = copy;
@@ -816,8 +931,8 @@ struct OpsPlugin {
 	void sendBases() {
 		for (size_t k = 0; k < kBankSize; ++k) {
 			const SlotCopy& s = snap[k];
-			if (s.id == kNoParam || k + 1 >= baseCount) {
-				continue;
+			if (s.id == kNoParam || s.road == Road::Value || k + 1 >= baseCount) {
+				continue; // the value road sends base and offset as one (`sendValues`)
 			}
 			const float b = base[k + 1];
 			if (!std::isfinite(b) || b == seenBase[k]) {
@@ -828,8 +943,95 @@ struct OpsPlugin {
 				continue; // the plugin moved there itself (or was told already): never send a value back to where it came from
 			}
 			sentNormal[k] = b;
-			hosted->queueParamValue(s.id, valueOf(b, s.min, s.max, s.stepped));
+			const double plain = valueOf(b, s.min, s.max, s.stepped);
+			shadow[k].store(plain, std::memory_order_relaxed);
+			hosted->queueParamValue(s.id, plain);
 		}
+	}
+
+	/// A BIT PER CONTROL A ROUTE IS MOVING: set at once, cleared after `kQuietPieces` pieces of none.
+	void markMoving(uint32_t& bits, size_t k, bool moving) {
+		if (moving) {
+			quietPieces[k] = 0;
+			bits |= 1u << k;
+		}
+		else if (quietPieces[k] < kQuietPieces && ++quietPieces[k] == kQuietPieces) {
+			bits &= ~(1u << k);
+		}
+	}
+
+	/// **THE VALUE ROAD**, for a parameter the plugin lets a host automate and not modulate: the base plus what the routes add, quantised to its steps and held
+	/// to its range, sent AS THE VALUE once per piece and only when it differs from what the plugin holds. The base stays the row's: a route removed or at no
+	/// depth sends the base itself. Nothing is sent while a hand is on the parameter in the plugin, while the row has yet to show what the plugin last said, or
+	/// while a change of declarations waits to be read.
+	void sendValues() {
+		if (hosted->paramsRescanPending(nullptr)) {
+			return;
+		}
+		uint32_t bits = modulatedBits.load(std::memory_order_relaxed);
+		const uint32_t before = bits;
+		for (size_t k = 0; k < kBankSize; ++k) {
+			const SlotCopy& s = snap[k];
+			if (s.id == kNoParam || s.road != Road::Value || k + 1 >= baseCount) {
+				continue;
+			}
+			ValueState& v = byValue[k];
+			const float b = base[k + 1];
+			const float r = k + 1 < resolvedCount ? resolved[k + 1] : b;
+			if (!std::isfinite(b) || !std::isfinite(r)) {
+				continue;
+			}
+			if (!std::isnan(v.awaiting)) {
+				// THE ROW SHOWS IT, or somebody else has moved the base since, or it is never coming.
+				if (b != v.awaiting && b == v.awaitingFrom && ++v.held < kAwaitPieces) {
+					continue;
+				}
+				v.awaiting = kNaN;
+			}
+			if (v.gesture) {
+				continue;
+			}
+			const double to = valueOf(r, s.min, s.max, s.stepped);
+			v.baseValue = valueOf(b, s.min, s.max, s.stepped);
+			v.offset = to != v.baseValue;
+			if (to != v.sent) {
+				v.remember(to);
+				shadow[k].store(to, std::memory_order_relaxed);
+				hosted->queueParamValue(s.id, to);
+			}
+			markMoving(bits, k, v.offset);
+		}
+		if (bits != before) {
+			modulatedBits.store(bits, std::memory_order_relaxed);
+		}
+	}
+
+	/// **WHETHER A VALUE THE PLUGIN PUT OUT IS OURS COMING BACK**: one of the last we sent, within half a percent of the span (a plugin that keeps coarse steps
+	/// answers near what it was given), or the same step. Taken for a hand's it would become the base, and the offset would pile on itself.
+	[[nodiscard]] static bool echoes(const ValueState& v, double seen, const SlotCopy& s) {
+		const double near = s.stepped ? 0.5 : 0.005 * std::abs(s.max - s.min);
+		return std::any_of(v.recent.begin(), v.recent.end(), [&](double sent) { return std::abs(sent - seen) < near; });
+	}
+
+	/// What the plugin did with a parameter on the value road. False: it is an echo, and nobody else hears of it.
+	bool takeValueEvent(size_t k, const hosting::HostedPlugin::GuestEvent& e) {
+		using Kind = hosting::HostedPlugin::GuestEvent::Kind;
+		ValueState& v = byValue[k];
+		if (e.kind != Kind::Value) {
+			v.gesture = e.kind == Kind::GestureBegin;
+			return true;
+		}
+		if (!v.gesture && echoes(v, e.value, snap[k])) {
+			return false;
+		}
+		// THE PLUGIN'S OWN MOVE: the base to be, once the row shows it; the offset goes on top of it then.
+		v.remember(e.value);
+		shadow[k].store(e.value, std::memory_order_relaxed);
+		v.awaiting = normalOf(e.value, snap[k].min, snap[k].max);
+		v.awaitingFrom = k + 1 < baseCount ? base[k + 1] : kNaN;
+		v.held = 0;
+		sentNormal[k] = v.awaiting;
+		return true;
 	}
 
 	/// WHAT THE ROUTES ADD TO A BOUND, MODULATABLE CONTROL GOES TO THE PLUGIN AS `param_mod`, in its own units, once per piece: the offset is the
@@ -840,7 +1042,7 @@ struct OpsPlugin {
 		const uint32_t before = bits;
 		for (size_t k = 0; k < kBankSize; ++k) {
 			const SlotCopy& s = snap[k];
-			if (s.id == kNoParam || !s.modulatable || k + 1 >= baseCount || k + 1 >= resolvedCount) {
+			if (s.id == kNoParam || s.road != Road::Offset || k + 1 >= baseCount || k + 1 >= resolvedCount) {
 				continue;
 			}
 			const float b = base[k + 1];
@@ -853,13 +1055,7 @@ struct OpsPlugin {
 				lastMod[k] = amount;
 				hosted->queueParamMod(s.id, amount);
 			}
-			if (amount != 0.0) {
-				quietPieces[k] = 0;
-				bits |= 1u << k;
-			}
-			else if (quietPieces[k] < kQuietPieces && ++quietPieces[k] == kQuietPieces) {
-				bits &= ~(1u << k);
-			}
+			markMoving(bits, k, amount != 0.0);
 		}
 		if (bits != before) {
 			modulatedBits.store(bits, std::memory_order_relaxed);
@@ -918,17 +1114,22 @@ struct OpsPlugin {
 		bool pushed = false;
 		for (size_t i = 0; i < n; ++i) {
 			const hosting::HostedPlugin::GuestEvent& e = events[i];
+			bool echo = false;
 			for (size_t k = 0; k < kBankSize; ++k) {
 				if (snap[k].id == e.id) {
-					if (e.kind == hosting::HostedPlugin::GuestEvent::Kind::Value) {
+					if (snap[k].road == Road::Value) {
+						echo = !takeValueEvent(k, e);
+					}
+					else if (e.kind == hosting::HostedPlugin::GuestEvent::Kind::Value) {
 						// THE PLUGIN'S OWN MOVE: remembered as already sent, so the base that follows it is not sent back.
 						sentNormal[k] = normalOf(e.value, snap[k].min, snap[k].max);
+						shadow[k].store(e.value, std::memory_order_relaxed);
 					}
 					break;
 				}
 			}
 			// A GESTURE'S BEGINNING OR A VALUE MAY BE A TOUCH: the message thread, which knows whether this plugin begins gestures, decides.
-			if (e.kind != hosting::HostedPlugin::GuestEvent::Kind::GestureEnd && ring.push(e)) {
+			if (!echo && e.kind != hosting::HostedPlugin::GuestEvent::Kind::GestureEnd && ring.push(e)) {
 				pushed = true;
 			}
 		}
@@ -942,6 +1143,7 @@ struct OpsPlugin {
 		refreshSnapshot();
 		sendBases();
 		sendMods();
+		sendValues();
 		// THE HOST'S TRANSPORT, every block: the clock the engine handed this piece, in the plugin's terms (a tempo the host has not given is 0, a position it has not given is NaN).
 		hosting::HostTransport t;
 		t.tempoBpm = clock.haveTempo() ? 60.0 / clock.secondsPerBeat : 0.0;

@@ -854,7 +854,7 @@ TEST_CASE("the list is the plugin's automatable parameters it does not hide in i
 	CHECK(fx::plugin::paramRow(storage, 0)->name == "Gain");
 	CHECK(fx::plugin::paramRow(storage, 0)->modulatable);
 	CHECK(fx::plugin::paramRow(storage, 1)->id == probe::kModeParamId);
-	CHECK_FALSE(fx::plugin::paramRow(storage, 1)->modulatable);
+	CHECK(fx::plugin::paramRow(storage, 1)->modulatable); // not flagged, and automatable: a route reaches it by its value
 	CHECK(fx::plugin::paramRow(storage, 2) == nullptr);
 	CHECK(fx::plugin::paramValueOf(storage, probe::kGainParamId) == probe::kGainDefault);
 	// SET DIRECTLY: read back as written at once, then handed to the plugin by its next block, in its own units, with no control taken.
@@ -926,6 +926,12 @@ TEST_CASE("the bindings survive save and load, and the control's base reaches th
 //================================================================================================//
 
 namespace {
+
+const probe::Extension* probeOf(const clap_plugin* plugin) {
+	const auto* ext = static_cast<const probe::Extension*>(plugin->get_extension(plugin, probe::kExtensionId));
+	REQUIRE(ext != nullptr);
+	return ext;
+}
 
 /// A CHAIN WITH THE PLUGIN AND THE RAMP, the plugin's control 0 bound to the gain by touch (the plugin holds 0.5 of 0..2, so the control is 0.25).
 struct ModRig {
@@ -1018,8 +1024,10 @@ TEST_CASE("a route onto a bound control reaches the plugin as param_mod per piec
 
 TEST_CASE("a route onto a control bound to a parameter the plugin does not let a host modulate is refused, with a reason, and the plugin sees no param_mod") {
 	ModRig rig;
-	rig.bind(0, probe::kGainParamId);
-	rig.bind(1, probe::kModeParamId); // the probe's stepped Mode: not modulatable
+	rig.bind(0, probe::kModeParamId); // not flagged modulatable, and automatable: a route reaches it by its value
+	probeOf(rig.plugin)->reuseGain(rig.plugin, probe::kGainParamId, "Gain", 0.0, 2.0, 0.5, CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_HIDDEN);
+	service(rig.chain, rig.lane);
+	rig.bind(1, probe::kGainParamId);
 	rack::RackBridge* bridge = rig.chain.bridge();
 	REQUIRE(bridge->fieldAt(rig.id, kBound) == 2.0f);
 
@@ -1047,6 +1055,255 @@ TEST_CASE("a route onto a control bound to a parameter the plugin does not let a
 	CHECK(rep.modeMod == 0.0);
 }
 
+//------------------------------------------------------------------------------------------------//
+// THE VALUE ROAD: a parameter the plugin lets a host automate and not modulate                    //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+constexpr uint32_t kOnlyAutomatable = CLAP_PARAM_IS_AUTOMATABLE;
+
+/// THE GAIN AS A PARAMETER THAT IS NOT FLAGGED MODULATABLE (0..2, held at 0.5, so its control is 0.25), bound on control 0, with a route of `amount` from the ramp.
+struct ValueRig : ModRig {
+	explicit ValueRig(float amount, double echo = -1.0) {
+		probeOf(plugin)->reuseGain(plugin, probe::kGainParamId, "Gain", 0.0, 2.0, 0.5, kOnlyAutomatable);
+		beat();
+		probeOf(plugin)->echo(plugin, echo);
+		bind(0, probe::kGainParamId);
+		REQUIRE(chain.bridge()->fieldAt(id, kBank0) == 0.25f);
+		REQUIRE(chain.bridge()->mayRoute(source(), control(0)));
+		route(amount);
+	}
+	void route(float amount) {
+		chain.bridge()->setRouteAmount(source(), control(0), amount);
+		chain.bridge()->drain();
+	}
+	void beat() {
+		service(chain, lane);
+		chain.bridge()->drain();
+	}
+	/// One piece, then the main thread's beat. Returns the reading the piece's route used.
+	float piece() {
+		const float carried = rampLog().empty() ? 0.0f : rampLog().back();
+		runBlock(chain, 64);
+		beat();
+		return carried;
+	}
+	[[nodiscard]] float base() { return chain.bridge()->fieldAt(id, kBank0); }
+	[[nodiscard]] probe::Report said() { return reportOf(plugin); }
+	/// The plain value of a control at `base` with the route's offset over a span.
+	[[nodiscard]] static double summed(float base, float amount, float reading, double lo = 0.0, double hi = 2.0) {
+		return lo + static_cast<double>(std::clamp(base + amount * reading, 0.0f, 1.0f)) * (hi - lo);
+	}
+};
+
+} // namespace
+
+TEST_CASE("a route on a parameter the plugin does not flag modulatable reaches it as base plus offset once a piece and gives it exactly the base when it goes") {
+	ValueRig rig(0.5f);
+	rig.piece();
+	for (int i = 0; i < 6; ++i) {
+		CAPTURE(i);
+		const uint32_t before = rig.said().valueEvents;
+		const float reading = rig.piece();
+		CHECK(rig.said().valueEvents - before <= 1);
+		CHECK(rig.said().gain == doctest::Approx(ValueRig::summed(0.25f, 0.5f, reading)).epsilon(1e-6));
+	}
+	CHECK(rig.said().modEvents == 0);
+	CHECK(rig.base() == 0.25f); // never the modulated value
+	// REMOVED: the base itself, once, and nothing after it.
+	rig.route(0.0f);
+	const uint32_t before = rig.said().valueEvents;
+	rig.piece();
+	CHECK(rig.said().gain == 0.5);
+	CHECK(rig.said().valueEvents == before + 1);
+	rig.piece();
+	rig.piece();
+	CHECK(rig.said().valueEvents == before + 1);
+	// A BASE THE HOST MOVES (automation, a pin, our own knob) moves what is sent, with the offset on top.
+	rig.route(0.25f);
+	rig.chain.bridge()->setField(rig.id, kBank0, 0.5f);
+	rig.chain.bridge()->drain();
+	rig.piece();
+	const float reading = rig.piece();
+	CHECK(rig.said().gain == doctest::Approx(ValueRig::summed(0.5f, 0.25f, reading)).epsilon(1e-6));
+}
+
+TEST_CASE("a stepped parameter takes the sum at its steps within its range and is sent nothing while the sum stays on one step") {
+	ModRig rig;
+	rig.bind(0, probe::kModeParamId);
+	rack::RackBridge* bridge = rig.chain.bridge();
+	bridge->setField(rig.id, kBank0, 1.0f / 3.0f); // the step 1 of 0..3
+	bridge->drain();
+	runBlock(rig.chain, 64);
+	REQUIRE(reportOf(rig.plugin).mode == 1.0);
+	// A DEPTH TOO SMALL TO LEAVE THE STEP: nothing more is sent however the source moves.
+	REQUIRE(bridge->mayRoute(rig.source(), rig.control(0)));
+	bridge->setRouteAmount(rig.source(), rig.control(0), 0.05f);
+	bridge->drain();
+	const uint32_t quiet = reportOf(rig.plugin).valueEvents;
+	runBlock(rig.chain, 640);
+	CHECK(reportOf(rig.plugin).valueEvents == quiet);
+	// A FULL DEPTH: whole steps only, never past the last one.
+	bridge->setRouteAmount(rig.source(), rig.control(0), 1.0f);
+	bridge->drain();
+	bool moved = false;
+	for (int i = 0; i < 24; ++i) {
+		const float reading = rampLog().back();
+		runBlock(rig.chain, 64);
+		const double mode = reportOf(rig.plugin).mode;
+		CHECK(mode == std::round(std::clamp(1.0f / 3.0f + reading, 0.0f, 1.0f) * 3.0f));
+		moved = moved || mode != 1.0;
+	}
+	CHECK(moved);
+	CHECK(reportOf(rig.plugin).modEvents == 0);
+}
+
+TEST_CASE("what a hand does in the plugin's window becomes the base with the offset still on top and our own values echoed back never do") {
+	for (const double quantum : { 0.0, 2.0 / 127.0 }) { // echoed as given and rounded to coarse steps
+		CAPTURE(quantum);
+		ValueRig rig(0.3f, quantum);
+		for (int i = 0; i < 12; ++i) {
+			rig.piece();
+		}
+		CHECK(rig.base() == 0.25f);
+		// A GESTURE: nothing is sent over the hand, its value is the base, and the offset goes back on at the end.
+		emitGesture(rig.plugin, probe::kGainParamId, true);
+		rig.piece();
+		const uint32_t held = rig.said().valueEvents;
+		emitValue(rig.plugin, probe::kGainParamId, 1.2);
+		rig.piece();
+		rig.piece();
+		CHECK(rig.said().valueEvents == held);
+		CHECK(rig.base() == doctest::Approx(0.6f));
+		emitGesture(rig.plugin, probe::kGainParamId, false);
+		rig.piece();
+		float reading = rig.piece();
+		CHECK(rig.said().valueEvents > held);
+		CHECK(rig.said().gain == doctest::Approx(ValueRig::summed(rig.base(), 0.3f, reading)).epsilon(1e-6));
+		CHECK(rig.base() == doctest::Approx(0.6f));
+		// WITHOUT A GESTURE (a plugin that never begins one): a value that is none of ours is a hand's.
+		emitValue(rig.plugin, probe::kGainParamId, 1.9);
+		rig.piece();
+		rig.piece();
+		CHECK(rig.base() == doctest::Approx(0.95f));
+		reading = rig.piece();
+		CHECK(rig.said().gain == doctest::Approx(ValueRig::summed(0.95f, 0.3f, reading)).epsilon(1e-6));
+	}
+}
+
+TEST_CASE("a saved rack holds the base of a modulated parameter and the loaded plugin is given it with the route over it") {
+	std::vector<uint8_t> body;
+	DeviceInstanceId id = kNoInstance;
+	{
+		ValueRig rig(0.5f, 0.0);
+		for (int i = 0; i < 8; ++i) {
+			rig.piece();
+		}
+		REQUIRE(rig.said().gain != 0.5); // the plugin holds a modulated value now
+		id = rig.id;
+		body = saveChain(rig.chain);
+	}
+	rack::InnerChain fresh { rack::kRackAxes };
+	fresh.prepare(kRate, 4096);
+	fresh.adopt(kPluginCatalogue);
+	REQUIRE(fresh.loadState(body.data(), body.size()));
+	CHECK(fresh.bridge()->fieldAt(id, kBank0) == 0.25f);
+}
+
+TEST_CASE("a parameter slot the plugin gives another meaning keeps its route and takes the plugin's new value as its base and is never given the old one") {
+	ValueRig rig(0.3f);
+	for (int i = 0; i < 4; ++i) {
+		rig.piece();
+	}
+	// VALUES ALONE MOVED (a preset loaded inside the plugin, said by a rescan): the value it holds is the base, the route stays on top.
+	probeOf(rig.plugin)->reuseGain(rig.plugin, probe::kGainParamId, "Gain", 0.0, 2.0, 1.5, kOnlyAutomatable);
+	rig.beat();
+	CHECK(rig.base() == doctest::Approx(0.75f));
+	rig.piece();
+	const float after = rig.piece();
+	CHECK(rig.said().gain == doctest::Approx(ValueRig::summed(0.75f, 0.3f, after)).epsilon(1e-6));
+	// ANOTHER PARAMETER IN THE SLOT: new name, new range, its own value. The plugin processes before the main thread has read it: nothing of ours goes in.
+	probeOf(rig.plugin)->reuseGain(rig.plugin, probe::kGainParamId, "Shape", -10.0, 10.0, 4.0, kOnlyAutomatable);
+	const uint32_t before = rig.said().valueEvents;
+	runBlock(rig.chain, 64);
+	CHECK(rig.said().valueEvents == before);
+	CHECK(rig.said().gain == 4.0);
+	rig.beat();
+	CHECK(rig.base() == doctest::Approx(0.7f)); // (4 + 10) / 20
+	fx::plugin::Binding got;
+	REQUIRE(fx::plugin::bindingOf(rig.storage, 0, &got));
+	CHECK(got.name == "Shape");
+	CHECK(rig.chain.bridge()->routeAmount(rig.source(), rig.control(0)) == 0.3f);
+	for (int i = 0; i < 6; ++i) {
+		const float reading = rig.piece();
+		CHECK(rig.said().gain >= 4.0 - 1e-5); // never a value made from the old base, which would lie far below
+		if (i > 0) {
+			CHECK(rig.said().gain == doctest::Approx(ValueRig::summed(rig.base(), 0.3f, reading, -10.0, 10.0)).epsilon(1e-5));
+		}
+	}
+	CHECK(rig.base() == doctest::Approx(0.7f));
+}
+
+TEST_CASE("a route on a parameter that stops being automated or goes away stands and sends nothing and is listed as unavailable until it returns") {
+	ValueRig rig(0.3f);
+	rig.piece();
+	const auto listed = [&]() -> const fx::plugin::ParamRow* {
+		for (size_t i = 0; i < fx::plugin::paramCount(rig.storage); ++i) {
+			if (fx::plugin::paramRow(rig.storage, i)->id == probe::kGainParamId) {
+				return fx::plugin::paramRow(rig.storage, i);
+			}
+		}
+		return nullptr;
+	};
+	REQUIRE(listed() != nullptr);
+	CHECK_FALSE(listed()->unavailable);
+	for (const bool gone : { false, true }) {
+		CAPTURE(gone);
+		probeOf(rig.plugin)->reuseGain(rig.plugin, gone ? 4242u : probe::kGainParamId, "Gain", 0.0, 2.0, 0.8, gone ? kOnlyAutomatable : 0u);
+		rig.beat();
+		const uint32_t before = rig.said().valueEvents;
+		for (int i = 0; i < 4; ++i) {
+			rig.piece();
+		}
+		CHECK(rig.said().valueEvents == before);
+		CHECK(rig.said().modEvents == 0);
+		CHECK(rig.chain.bridge()->routeAmount(rig.source(), rig.control(0)) == 0.3f);
+		REQUIRE(listed() != nullptr);
+		CHECK(listed()->unavailable);
+		CHECK_FALSE(listed()->modulatable);
+		// IT RETURNS, holding 1.0: that is the base, and the route runs again.
+		probeOf(rig.plugin)->reuseGain(rig.plugin, probe::kGainParamId, "Gain", 0.0, 2.0, 1.0, kOnlyAutomatable);
+		rig.beat();
+		CHECK(rig.base() == doctest::Approx(0.5f));
+		rig.piece();
+		const float reading = rig.piece();
+		CHECK(rig.said().gain == doctest::Approx(ValueRig::summed(0.5f, 0.3f, reading)).epsilon(1e-6));
+		CHECK_FALSE(listed()->unavailable);
+	}
+	// A ROUTE TAKEN AWAY WHILE IT IS QUIET takes the row with it.
+	probeOf(rig.plugin)->reuseGain(rig.plugin, probe::kGainParamId, "Gain", 0.0, 2.0, 0.8, 0u);
+	rig.beat();
+	REQUIRE(listed() != nullptr);
+	rig.route(0.0f);
+	rig.beat();
+	CHECK(listed() == nullptr);
+}
+
+TEST_CASE("a parameter hidden or written by the plugin alone takes no route") {
+	for (const uint32_t flags : { kOnlyAutomatable | CLAP_PARAM_IS_HIDDEN, kOnlyAutomatable | CLAP_PARAM_IS_READONLY, 0u }) {
+		CAPTURE(flags);
+		ModRig rig;
+		probeOf(rig.plugin)->reuseGain(rig.plugin, probe::kGainParamId, "Gain", 0.0, 2.0, 0.5, flags);
+		service(rig.chain, rig.lane);
+		rig.bind(0, probe::kGainParamId);
+		CHECK_FALSE(rig.chain.bridge()->mayRoute(rig.source(), rig.control(0)));
+		const char* why = rig.chain.bridge()->routeRefusalOf(rig.control(0));
+		REQUIRE(why != nullptr);
+		CHECK(std::string(why).find("does not allow") != std::string::npos);
+	}
+}
+
 TEST_CASE("a route on a parameter's control is what stands on it and the control keeps its parameter when the route goes") {
 	ModRig rig;
 	rack::RackBridge* bridge = rig.chain.bridge();
@@ -1066,7 +1323,7 @@ TEST_CASE("a route on a parameter's control is what stands on it and the control
 
 
 
-TEST_CASE("a binding that changes under a route leaves no offset on the parameter it left, and the route the new binding refuses is dropped") {
+TEST_CASE("a binding that changes under a route leaves no offset on the parameter it left and the route reaches the new one by its own road") {
 	ModRig rig;
 	rig.bind(0, probe::kGainParamId);
 	rack::RackBridge* bridge = rig.chain.bridge();
@@ -1075,7 +1332,7 @@ TEST_CASE("a binding that changes under a route leaves no offset on the paramete
 	runBlock(rig.chain, 512);
 	REQUIRE(reportOf(rig.plugin).gainMod != 0.0);
 
-	// CONTROL 0 BECOMES THE MODE'S (a body that says so): the gain is handed an offset of 0, and the route (the Mode takes none) is dropped from the record.
+	// CONTROL 0 BECOMES THE MODE'S (a body that says so): the gain is handed an offset of 0, and the route moves the Mode by its value, never as an offset.
 	fx::plugin::Body body;
 	body.format = fx::plugin::kFormatClap;
 	body.id = probe::kPluginId;
@@ -1095,7 +1352,7 @@ TEST_CASE("a binding that changes under a route leaves no offset on the paramete
 	const probe::Report rep = reportOf(rig.plugin);
 	CHECK(rep.gainMod == 0.0);
 	CHECK(rep.modeMod == 0.0);
-	CHECK(bridge->routeAmount(rig.source(), rig.control(0)) == 0.0f);
+	CHECK(bridge->routeAmount(rig.source(), rig.control(0)) == 0.5f);
 	// AND NOTHING WAS HANDED TO THE MODE AS AN OFFSET, only the zero to the gain.
 	bool modeModded = false;
 	for (uint32_t i = 0; i < std::min(rep.eventCount, probe::kMaxLoggedEvents); ++i) {

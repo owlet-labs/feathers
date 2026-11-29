@@ -216,6 +216,11 @@ struct Extension {
 	void (*touchFromGui)(const clap_plugin* plugin, clap_id id);
 	/// WHILE ON, every `process` asks the host to process (`request_process`).
 	void (*askProcessEveryBlock)(const clap_plugin* plugin, bool on);
+	/// THE FIRST PARAMETER IS GIVEN ANOTHER MEANING, as a plugin with reused slots does: its id (another than the gain's: the gain is gone), name, range, value and
+	/// CLAP flags; then `params.rescan` (info, values and text), from the main thread.
+	void (*reuseGain)(const clap_plugin* plugin, clap_id id, const char* name, double min, double max, double value, uint32_t flags);
+	/// FROM NOW ON every value the plugin is given comes back out of it, rounded to `quantum` when that is above 0 (below 0: no echo).
+	void (*echo)(const clap_plugin* plugin, double quantum);
 };
 
 } // namespace feathers::test::probe

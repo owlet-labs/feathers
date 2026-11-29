@@ -152,12 +152,17 @@ namespace {
 struct CardServices {
 	DynCardFixture<ui::PluginCard>* fixture = nullptr;
 	uint32_t standing = 0;
+	/// A bit per bank control a route stands on.
+	uint32_t routed = 0;
 	void give(void* storage) {
 		feathers::device::LeafServices s;
 		s.host = this;
 		s.setOwnField = [](void* host, feathers::DeviceInstanceId, size_t control, float value) { static_cast<CardServices*>(host)->fixture->set(control, value); };
 		s.controlUse = [](void* host, feathers::DeviceInstanceId, size_t control) {
-			return ((static_cast<CardServices*>(host)->standing >> (control - pl::kFirstBank)) & 1u) != 0u ? feathers::device::kControlHostPinned : 0u;
+			const auto* self = static_cast<CardServices*>(host);
+			const size_t bit = control - pl::kFirstBank;
+			return (((self->standing >> bit) & 1u) != 0u ? feathers::device::kControlHostPinned : 0u)
+			       | (((self->routed >> bit) & 1u) != 0u ? feathers::device::kControlRouted : 0u);
 		};
 		pl::kAudioOps.setHost(storage, s);
 	}
@@ -321,13 +326,55 @@ TEST_CASE("a route dragged onto a Plugin card row takes a bank control and the r
 	CHECK(before.armed);
 	CHECK(before.routable);
 	CHECK(pl::statusForTest(storage).boundCount == 0);
-	CHECK_FALSE(card->listForTest().controlFor(1)->display().isDestination); // the Mode takes no modulation
+	CHECK(card->listForTest().controlFor(1)->display().isDestination); // the Mode, automatable and not flagged: reached by its value
 	gain->beginAmountGesture();
 	gain->setAmount(0.5f);
 	gain->endAmountGesture();
 	CHECK(pl::controlOf(storage, probe::kGainParamId) == 0);
 	CHECK(r.d->f.deviceHost.routeAmount(mod.source(), backplane::Destination::control(r.d->device, pl::kFirstBank)) == 0.5f);
 	CHECK(gain->amountFor(mod.source()) == 0.5f);
+	(void)mod.arm(false);
+	pl::kAudioOps.setHost(storage, feathers::device::LeafServices {});
+}
+
+TEST_CASE("a Plugin card row whose parameter stops taking modulation under a route says unavailable with no glow and no ring until it takes it again") {
+	ui::ModState mod; // declared first: the rig's card watches it, so it must outlive the rig
+	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
+	if (!r) {
+		return;
+	}
+	ui::PluginCard* card = r.d->card;
+	void* storage = r.inst->storage;
+	CardServices services { r.d.get(), 0 };
+	services.give(storage);
+	card->setModulation(&mod, nullptr);
+	(void)mod.arm(true);
+	(void)card->updateContent();
+	device::Modulatable* gain = card->listForTest().controlFor(0);
+	gain->beginAmountGesture();
+	gain->setAmount(0.5f);
+	gain->endAmountGesture();
+	REQUIRE(gain->amountFor(mod.source()) == 0.5f);
+	services.routed = 1u;
+	const auto say = [&](uint32_t flags) {
+		probeOf(storage).reuseGain(rawPlugin(storage), probe::kGainParamId, "Gain", 0.0, 2.0, 0.5, flags);
+		pl::kAudioOps.service(storage);
+		(void)card->updateContent();
+	};
+	say(0); // neither automatable nor modulatable now
+	device::Modulatable* quiet = card->listForTest().controlFor(1); // after the Mode
+	REQUIRE(quiet != nullptr);
+	REQUIRE(std::string(quiet->desc().name) == "Gain");
+	CHECK(quiet->text() == "unavailable");
+	CHECK_FALSE(quiet->display().isDestination);
+	CHECK_FALSE(quiet->display().armed);
+	CHECK(r.d->f.deviceHost.routeAmount(mod.source(), backplane::Destination::control(r.d->device, pl::kFirstBank)) == 0.5f);
+	say(CLAP_PARAM_IS_AUTOMATABLE);
+	device::Modulatable* back = card->listForTest().controlFor(0);
+	REQUIRE(std::string(back->desc().name) == "Gain");
+	CHECK(back->display().isDestination);
+	CHECK(back->display().armed);
+	CHECK(back->amountFor(mod.source()) == 0.5f);
 	(void)mod.arm(false);
 	pl::kAudioOps.setHost(storage, feathers::device::LeafServices {});
 }

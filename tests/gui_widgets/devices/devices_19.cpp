@@ -669,6 +669,23 @@ TEST_CASE("the plugin window's head toggles the device and opens its menu and cl
 	press(panel->enableBounds());
 	CHECK(r.d->f.deviceHost.fieldAt(r.d->device, pl::kEnableControl) == 1.0f);
 	REQUIRE(panel->menuBounds().width() > 0.0f);
+	{
+		// AND ITS DOTS ARE ON THE SCREEN (the editor's scale here is 1): pixels in the mark's rectangle that are not the head's ground beside it.
+		const visage::Bounds dots = panel->menuBounds();
+		int painted = 0;
+		for (int i = 0; i < 100 && painted == 0; ++i) {
+			pl::kAudioOps.service(storage);
+			usleep(10000);
+			uint32_t ground = 0;
+			REQUIRE(frame->pixelAt(static_cast<int>(dots.x()) - 3, static_cast<int>(dots.y()) + 1, &ground));
+			for (int x = static_cast<int>(dots.x()); x < static_cast<int>(dots.right()); ++x) {
+				uint32_t pixel = 0;
+				REQUIRE(frame->pixelAt(x, static_cast<int>(dots.y() + dots.height() * 0.5f), &pixel));
+				painted += pixel != ground && ground != 0 ? 1 : 0;
+			}
+		}
+		CHECK(painted >= 3);
+	}
 	press(panel->menuBounds());
 	CHECK(menus == 1);
 	// THE GLOW IN THE MARGIN while a source is armed, on the screen.

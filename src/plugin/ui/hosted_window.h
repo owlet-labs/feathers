@@ -38,7 +38,7 @@ struct PluginWindowHead {
 /// The maker `fx::plugin::openEditor` is given, or an empty one where this platform has no such window (the device then keeps its plain frame).
 [[nodiscard]] hosting::PluginFrameMaker pluginWindowMaker(PluginWindowHead head);
 
-/// Windows already closed but not yet freed (one may have been closed from inside its own event dispatch): freed here, outside any dispatch.
+/// A window closed from inside its own event dispatch (its menu removed the device) is kept until this frees it, outside any dispatch.
 void releaseRetiredPluginWindows();
 
 /// TEST ONLY — what a frame made by `pluginWindowMaker` shows: its head, and the window's own width as the head covers it, both in native pixels.

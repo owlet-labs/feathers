@@ -32,9 +32,21 @@ namespace {
 /// THE HEAD'S SOURCE: the device as an expanded view asks about it. It draws nothing; the panel reads its name, enable and menu.
 class HeadSource final : public ExpandedView {
 public:
-	explicit HeadSource(const PluginWindowHead& head) : name_(head.name) {
+	/// `leaving` is told when a verb of the menu is about to take the device out, from inside the window's own dispatch.
+	HeadSource(const PluginWindowHead& head, std::function<void()> leaving) : name_(head.name) {
 		setWatched(head.host, head.descriptor, head.device);
-		onDeviceMenu = head.openMenu;
+		if (head.openMenu) {
+			onDeviceMenu = [open = head.openMenu, leaving = std::move(leaving)](const SlotMenuOrigin& origin) {
+				SlotMenuOrigin ours = origin;
+				ours.closeWindow = [leaving, close = origin.closeWindow] {
+					leaving();
+					if (close) {
+						close();
+					}
+				};
+				open(ours);
+			};
+		}
 	}
 	visage::Point minimumSize() const override { return { 0.0f, 0.0f }; }
 	std::string title() const override { return name_; }
@@ -71,15 +83,16 @@ struct Shell {
 };
 
 std::vector<std::unique_ptr<Shell>>& retired() {
-	static std::vector<std::unique_ptr<Shell>> shells;
-	return shells;
+	// NEVER DESTROYED AT PROCESS EXIT: visage may be gone by then. What waits here is freed on a beat (`releaseRetiredPluginWindows`).
+	static auto* shells = new std::vector<std::unique_ptr<Shell>>;
+	return *shells;
 }
 
 class PluginWindowFrame final : public hosting::PluginFrame {
 public:
 	PluginWindowFrame(const PluginWindowHead& head, uint64_t transientFor, uint32_t width, uint32_t height, double scale)
 	    : scale_(scale > 0.0 ? static_cast<float>(scale) : 1.0f), width_(width), height_(height), shell_(std::make_unique<Shell>()) {
-		shell_->source = std::make_unique<HeadSource>(head);
+		shell_->source = std::make_unique<HeadSource>(head, [this] { inDispatch_ = true; });
 		shell_->panel = std::make_unique<ExpandedPanel>(
 		    [this] {
 			    if (callbacks_.closeRequested != nullptr) {
@@ -123,7 +136,8 @@ public:
 	}
 
 	~PluginWindowFrame() override {
-		// THE CHILD FIRST (the plugin has let go of it), then the window put away; visage's objects are freed later, outside any dispatch.
+		// THE CHILD FIRST (the plugin has let go of it), then the window. visage's objects are freed at once, except where a verb of the head's menu is taking the
+		// device out from inside this window's own dispatch: those are kept and freed on a later beat.
 		window_kind::destroyChild(content_);
 		if (shell_->window != nullptr) {
 			shell_->window->onWindowContentsResized().clear();
@@ -131,7 +145,9 @@ public:
 		window_kind::hide(native_);
 		shell_->panel->setEnableSource(nullptr);
 		shell_->panel->onKeyPress().clear();
-		retired().push_back(std::move(shell_));
+		if (inDispatch_) {
+			retired().push_back(std::move(shell_));
+		}
 	}
 
 	[[nodiscard]] bool made() const { return native_ != 0 && content_ != 0; }
@@ -208,6 +224,7 @@ private:
 	uint64_t native_ = 0;
 	uint64_t content_ = 0;
 	bool dragging_ = false;
+	bool inDispatch_ = false;
 	int grabX_ = 0;
 	int grabY_ = 0;
 	int fromX_ = 0;

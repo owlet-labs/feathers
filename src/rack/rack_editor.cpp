@@ -429,7 +429,7 @@ RackEditor::RackEditor(RackBridge& engine, ui::ModState& mod, ui::EditHistory& h
 		rail->handToggled = [this, macros] {
 			if (notify_ != nullptr) {
 				const bool folded = macros ? macrosFolded() : inspectorFolded();
-				notify_->say(std::string(macros ? "Macros" : "Container") + (folded ? " minimised" : " shown"));
+				notify_->say(std::string(macros ? "Modulators" : "Container") + (folded ? " minimised" : " shown"));
 			}
 		};
 		// OPENED THE WAY THE PATCH LEFT IT, from the first frame (before the width hook, so nothing is written back or said); a
@@ -447,11 +447,11 @@ RackEditor::RackEditor(RackBridge& engine, ui::ModState& mod, ui::EditHistory& h
 		return rail;
 	};
 	containerRail_ = makeRail(kContainerLabel, engine_.inspectorCollapsed(), false);
-	macrosRail_ = makeRail("MACROS", engine_.macrosCollapsed(), true);
+	macrosRail_ = makeRail("MODULATORS", engine_.macrosCollapsed(), true);
 	foldsAppliedMacros_ = engine_.macrosCollapsed();
 	foldsAppliedInspector_ = engine_.inspectorCollapsed();
 	macrosBackdrop_ = std::make_unique<ColumnBackdrop>();
-	macrosBackdrop_->setTitle("MACROS");
+	macrosBackdrop_->setTitle(""); // the lane column draws the one heading, MODULATORS
 	addChild(macrosBackdrop_.get());
 
 	// **THE SELECTION OVER THIS EDITOR'S OWN CHAIN** (backlog OA, D1): which cards are selected, the verbs over them,

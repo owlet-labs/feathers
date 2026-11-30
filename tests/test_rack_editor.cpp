@@ -6536,7 +6536,7 @@ TEST_CASE("QN: the Macros pane folds to the rail's strip and back — the lane s
 	press.position = { t.x() + t.width() * 0.5f, t.y() + t.height() * 0.5f };
 	rail.processMouseDown(press);
 	REQUIRE(f.editor.macrosCollapsed());
-	CHECK(f.editor.notifierTextForTest() == "Macros minimised");
+	CHECK(f.editor.notifierTextForTest() == "Modulators minimised");
 	CHECK(told == std::vector<bool> { true });
 	// FOLDED: the strip is the rail's own width, the lane starts at it, and the column's widgets are hidden.
 	CHECK(rail.width() == doctest::Approx(ui::Rail::kCollapsedWidth));
@@ -6990,6 +6990,7 @@ TEST_CASE("column folds: each pane's rail folds it SIDEWAYS to a strip and leave
 	CHECK_FALSE(e.inspectorFolded());
 	CHECK_FALSE(e.macrosFolded());
 	CHECK(e.laneLeft() == laneLeftOpen);
+	CHECK(macros.labelForTest() == "MODULATORS"); // the pane is the modulators lane
 	CHECK(e.laneColumnForTest()->isVisible());
 	CHECK(e.levelShownForTest(0));
 	CHECK(e.routeListForTest().isVisible());

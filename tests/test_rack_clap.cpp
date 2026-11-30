@@ -7300,8 +7300,11 @@ size_t sweepWidgetsOf(rack::RackGui& gui) {
 		}
 		++moved;
 		const std::string said = tray->text();
-		// THE TWO FOLDS SAY A LINE OF THEIR OWN ("Macros minimised"), not their value; every other control says its text.
+		// THE TWO FOLDS SAY A LINE OF THEIR OWN ("Modulators minimised"), not their value; every other control says its text.
 		const bool ownLine = name == "Rack Inspector Fold" || name == "Rack Macros Fold";
+		if (name == "Rack Macros Fold") {
+			CHECK(said.rfind("Modulators ", 0) == 0); // the pane IS the modulators lane: its fold says so ("Modulators minimised"/"Modulators shown")
+		}
 		if (said.empty() || (!ownLine && said.find(w.control->text()) == std::string::npos)) {
 			silent += std::string(w.control->desc().name) + " [said: " + said + " vs " + w.control->text() + "]; ";
 		}

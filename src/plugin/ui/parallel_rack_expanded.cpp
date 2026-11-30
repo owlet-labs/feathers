@@ -297,7 +297,7 @@ ParallelRackExpanded::ParallelRackExpanded(backplane::DeviceHost& host, WidgetRe
 		rail->handToggled = [this, macros] {
 			if (notifier_ != nullptr) {
 				const bool folded = macros ? macrosFolded() : inspectorFolded();
-				notifier_->say(std::string(macros ? "Macros" : "Rack") + (folded ? " minimised" : " shown"));
+				notifier_->say(std::string(macros ? "Modulators" : "Rack") + (folded ? " minimised" : " shown"));
 			}
 		};
 		addChild(rail.get());
@@ -306,7 +306,7 @@ ParallelRackExpanded::ParallelRackExpanded(backplane::DeviceHost& host, WidgetRe
 	inspectorFoldControl_ = std::make_unique<DeviceControl>(host_, id_, pr::kDescriptor, static_cast<size_t>(pr::Param::InspectorFold));
 	macrosFoldControl_ = std::make_unique<DeviceControl>(host_, id_, pr::kDescriptor, static_cast<size_t>(pr::Param::MacrosFold));
 	containerRail_ = makeRail("RACK", false);
-	macrosRail_ = makeRail("MACROS", true);
+	macrosRail_ = makeRail("MODULATORS", true);
 	(void)containerRail_->setCollapsed(inspectorFolded());
 	(void)macrosRail_->setCollapsed(macrosFolded());
 	containerRail_->onRailWidthChanged([this] {
@@ -1428,9 +1428,7 @@ void ParallelRackExpanded::draw(visage::Canvas& canvas) {
 	if (!inspectorFolded()) {
 		drawTracked(canvas, "RACK", font(kControlSize), kControlTracking, 10.0f, 12.0f, 14.0f);
 	}
-	if (!macrosFolded()) {
-		drawTracked(canvas, "MACROS", font(kControlSize), kControlTracking, containerWidth() + 10.0f, 12.0f, 14.0f);
-	}
+	// (THE MACROS PANE HAS NO TITLE OF ITS OWN: the lane column draws the one heading, MODULATORS.)
 	// THE H-LINE BETWEEN MIX/GAIN AND THE MACROS.
 	const visage::Bounds line = dividerBounds();
 	canvas.setColor(withAlpha(kLine, 0.6f));

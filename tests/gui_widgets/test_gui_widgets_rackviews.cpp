@@ -6016,3 +6016,11 @@ TEST_CASE("modulator lane geometry: the Rack window's lane is the synth's own mo
 	(void)r.panel->updateContent();
 	check("unfolded", 1.0f);
 }
+
+TEST_CASE("modulators lane naming: the Rack window's lane pane is called MODULATORS on its fold strip, and nothing else heads it") {
+	RealRack r;
+	r.panel->setBounds(0.0f, 0.0f, 1200.0f, 700.0f);
+	(void)r.panel->updateContent();
+	CHECK(r.panel->macrosRailForTest().labelForTest() == "MODULATORS");
+	CHECK(r.panel->containerRailForTest().labelForTest() == "RACK");
+}

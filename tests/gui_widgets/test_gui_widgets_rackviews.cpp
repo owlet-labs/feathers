@@ -4865,6 +4865,76 @@ TEST_CASE("PHOTO: assign mode with the LFO armed — the Macros 8 card beside it
 	}
 }
 
+TEST_CASE("PHOTO: assign mode with a SYNTH macro armed — the Macros 8 card, synth lane and Rack window lane, side by side (writes only under FEATHERS_LANE_SHOTS)") {
+	const char* keep = std::getenv("FEATHERS_LANE_SHOTS");
+	if (keep == nullptr) {
+		return;
+	}
+	const auto shoot = [&](ModFixture& f, visage::Frame* frame, const char* name, visage::Bounds crop) {
+		auto* editor = dynamic_cast<visage::ApplicationEditor*>(f.root);
+		REQUIRE(editor != nullptr);
+		const int w = static_cast<int>(f.root->width());
+		const int h = static_cast<int>(f.root->height());
+		editor->setWindowless(w, h);
+		if (!visage::Renderer::instance().supported()) {
+			return false;
+		}
+		f.root->redrawAll();
+		editor->drawWindow();
+		editor->drawWindow();
+		const visage::Screenshot& shot = editor->takeScreenshot();
+		REQUIRE(shot.width() > 0);
+		shot.save((std::string(keep) + "/" + name + ".png").c_str());
+		std::ofstream(std::string(keep) + "/" + name + ".crop") << static_cast<int>(crop.x()) << " " << static_cast<int>(crop.y()) << " " << static_cast<int>(crop.width()) << " " << static_cast<int>(crop.height()) << "\n";
+		(void)frame;
+		return true;
+	};
+	{
+		ModFixture f;
+		const size_t s0 = f.bridge.addRackDevice("MACROS8");
+		const size_t s1 = f.bridge.addRackDevice(mod::lfo::kTraits.tag);
+		REQUIRE(s0 < feathers::kMaxRackSlots);
+		REQUIRE(s1 < feathers::kMaxRackSlots);
+		f.bridge.refresh();
+		f.panel->resized();
+		f.gui.modForTest()->focus(ui::macroSourceAt(0));
+		(void)f.gui.modForTest()->arm(true);
+		f.panel->resized();
+		const visage::Point o = f.panel->positionInWindow();
+		const visage::Frame* first = f.panel->cardFrameForTest(s0);
+		REQUIRE(first != nullptr);
+		(void)shoot(f, f.panel, "assigncore-synth", visage::Bounds { o.x, o.y + static_cast<float>(first->y()) - 24.0f, static_cast<float>(f.panel->width()), 340.0f });
+	}
+	{
+		RealRack r;
+		r.chains(2, 2, true);
+		ui::ModLaneColumn* lane = r.panel->laneColumnForTest();
+		REQUIRE(lane != nullptr);
+		REQUIRE(lane->column()->addDevice(mod::lfo::kTraits.tag) != feathers::kNoInstance);
+		r.panel->modulationBound(r.f.gui.modForTest(), nullptr);
+		r.f.gui.modForTest()->focus(ui::macroSourceAt(0));
+		(void)r.f.gui.modForTest()->arm(true);
+		auto* editor = dynamic_cast<visage::ApplicationEditor*>(r.f.root);
+		REQUIRE(editor != nullptr);
+		visage::Frame backdrop;
+		backdrop.onDraw() = [](visage::Canvas& canvas) {
+			canvas.setColor(0xff101014);
+			canvas.fill(0.0f, 0.0f, 4000.0f, 4000.0f);
+		};
+		backdrop.setBounds(0.0f, 0.0f, static_cast<float>(r.f.root->width()), static_cast<float>(r.f.root->height()));
+		r.f.root->addChild(&backdrop);
+		r.panel->setBounds(0.0f, 0.0f, 1000.0f, std::max(r.panel->minimumSize().y, 640.0f));
+		r.f.root->addChild(r.panel);
+		r.panel->resized();
+		r.refresh();
+		const visage::Point o = lane->positionInWindow();
+		(void)shoot(r.f, r.panel, "assigncore-rack", visage::Bounds { o.x - r.panel->macrosWidth() + static_cast<float>(lane->width()), o.y, static_cast<float>(r.panel->macrosWidth()), 340.0f });
+		MESSAGE("lane x=" << lane->x() << " w=" << lane->width() << " pane w=" << r.panel->macrosWidth() << " crop origin x=" << o.x);
+		r.f.root->removeChild(r.panel);
+		r.f.root->removeChild(&backdrop);
+	}
+}
+
 TEST_CASE("rack window route list: a route made inside the rack from its armed macro shows as a row in the rack pane, edits through the chain, and the synth's own list stays as it is") {
 	RealRack r;
 	r.chains(2, 2, true); // a Drum then a Delay in each of the first two chains

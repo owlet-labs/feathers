@@ -257,3 +257,40 @@ TEST_CASE("the right ear of each macro is carried at every count") {
 	CHECK(p3.right == doctest::Approx(0.5)); // not live: its right ear stays where the left put it
 	CHECK(core.pairAt(8).left == 0.0f);
 }
+
+TEST_CASE("a Relative type rests that macro's output at 0 in either polarity and leaves every other macro as it was — and the device declares the fourth type") {
+	for (const Variant& v : variants()) {
+		for (const bool bipolar : { false, true }) {
+			CAPTURE(v.n);
+			CAPTURE(bipolar);
+			// THE TYPE IS DECLARED 0..3 (Knob, Latch, Momentary, Relative), stored by index — the same index `device::MacroType` is.
+			for (size_t i = 0; i < v.n; ++i) {
+				const device::ParamDesc& type = v.d->params[mc::typeField(v.n, i)];
+				CHECK(type.max == 3.0);
+				REQUIRE(type.names.size() == 4);
+				CHECK(std::string(type.names[3]) == "Relative");
+			}
+			std::vector<bool> bip(v.n, bipolar);
+			std::vector<float> row = rowFor(v, bip);
+			const size_t relative = v.n - 1; // the last macro (the only one of Macro 1)
+			row[mc::typeField(v.n, relative)] = static_cast<float>(device::MacroType::Relative);
+			persist::Rig rig;
+			rig.seat(v.d->traits.tag, row);
+			rig.block();
+			const size_t lane = rig.engine.slotOf(rig.id);
+			for (size_t i = 0; i < v.n; ++i) {
+				CAPTURE(i);
+				const double value = valueOf(i, v.n);
+				const double want = i == relative ? 0.0 : (bipolar ? 2.0 * value - 1.0 : value);
+				CHECK(std::abs(static_cast<double>(rig.engine.publishedOutputAt(lane, i)) - want) < 1e-6); // absolute: Approx adds its scale, and the want is 0
+			}
+			// NON-VACUITY: the same row with the type back at Knob publishes the macro's own value (a Relative that changed nothing would pass above only at 0).
+			row[mc::typeField(v.n, relative)] = static_cast<float>(device::MacroType::Knob);
+			persist::Rig knob;
+			knob.seat(v.d->traits.tag, row);
+			knob.block();
+			const double value = valueOf(relative, v.n);
+			CHECK(knob.engine.publishedOutputAt(knob.engine.slotOf(knob.id), relative) == doctest::Approx(bipolar ? 2.0 * value - 1.0 : value));
+		}
+	}
+}

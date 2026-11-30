@@ -999,12 +999,26 @@ public:
 	/// as a hidden "Slot N", and a host's recently-touched list did not put the control on top. AFTER `beginGesture`,
 	/// so the rebind sees the hand down and keeps its gesture open.
 	void beginControlGesture(DeviceInstanceId device, size_t control) noexcept {
+		if (isBoundMacroKnob(device, control)) {
+			beginGesture(static_cast<clap_id>(hostMacroParam(control))); // the host's own parameter is being turned
+			return;
+		}
 		slots_.beginGesture(device, control);
 		if (std::exchange(firstGrab_, false) && firstGrabService_) {
 			firstGrabService_();
 		}
 	}
-	void endControlGesture(DeviceInstanceId device, size_t control) noexcept { slots_.endGesture(device, control); }
+	void endControlGesture(DeviceInstanceId device, size_t control) noexcept {
+		if (isBoundMacroKnob(device, control)) {
+			endGesture(static_cast<clap_id>(hostMacroParam(control)));
+			return;
+		}
+		slots_.endGesture(device, control);
+	}
+	/// **WHETHER KNOB `control` OF `device` IS A BOUND MACROS 8's** — the one Macros 8 whose `bound` switch is on: its eight knobs ARE the eight macro host
+	/// parameters (`hostMacroParam`), so a hand's turn writes the parameter, a read answers it, and the engine reads the same number (`RackEngine::bindHostMacros`).
+	/// One store, as a container's Macro1..8 are. A Macros 8 with the switch off keeps its own row. Main thread.
+	[[nodiscard]] bool isBoundMacroKnob(DeviceInstanceId device, size_t control) const noexcept;
 	/// **A HAND TOOK A CONTROL: THE RECENT RING** (T9) — `SlotOwner::touch`. A new mapping is a change to the
 	/// saved pool, so it marks the patch dirty; a recency bump alone does not. Main thread.
 	void touchControl(DeviceInstanceId device, size_t control) noexcept {
@@ -1636,9 +1650,18 @@ public:
 		if (destination.isDevice() || !isEditOnlyDestination(destination.index)) {
 			return true;
 		}
-		return !source.isDevice() && source.index < kMacroCount
-		       && macroModes_.type[source.index] == device::MacroType::Relative;
+		if (source.isDevice()) {
+			return isRelativeMacroOutput(source); // a Macros device's output whose `Type n` is Relative (synth Macros 8 plan, S1)
+		}
+		return source.index < kMacroCount && macroModes_.type[source.index] == device::MacroType::Relative;
 	}
+	/// **WHETHER `source` IS OUTPUT n OF A MACROS 8 (OR MACRO 1) WHOSE `Type n` IS RELATIVE** — a bound one or a hand's, in the strip or the lane. The same
+	/// fact `macroModes_.type` states for a header macro, read from the record's row.
+	[[nodiscard]] bool isRelativeMacroOutput(backplane::Source source) const noexcept;
+	/// **WHETHER THE MACROS CARDS OFFER RELATIVE HERE** (synth Macros 8 plan, S1): off until the synth's macros move onto the device (S2/S3), on in a case. The
+	/// road works either way (`ui::RelativeMacroGesture` over any macro source); this decides only whether a card's menu lists it and its slot shows the encoder.
+	[[nodiscard]] bool relativeMacrosOffered() const noexcept { return relativeMacrosOffered_.load(std::memory_order_relaxed); }
+	void setRelativeMacrosOffered(bool offered) noexcept { relativeMacrosOffered_.store(offered, std::memory_order_relaxed); }
 
 	/// HOW FAR ONE SOURCE REACHES ONE DESTINATION, or 0 — one read of the record's graph.
 	float routeAmount(backplane::Source source, backplane::Destination destination) const noexcept;
@@ -1784,6 +1807,7 @@ private:
 	/// Which colour each sound wears. Main thread only, for the reason the variations beside it are.
 	SoundHues hues_ {};
 	MacroModes macroModes_ {};
+	std::atomic<bool> relativeMacrosOffered_ { false };
 	/// THE TERRAIN'S LIKES (backlog ON): patch state beside the parameters, main thread only, read by nothing on the audio thread.
 	TerrainLikes terrainLikes_ {};
 	PresetIdentity presetIdentity_ {};

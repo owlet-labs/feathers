@@ -139,6 +139,8 @@ public:
 	[[nodiscard]] const float* outputCellForVoiceOf(DeviceInstanceId device, size_t output) const noexcept {
 		return engine_.outputCellForVoiceOf(device, output);
 	}
+	/// A BOUND MACROS 8's KNOB VALUES, from the host parameters (`RackEngine::setBoundMacro`).
+	void setBoundMacro(size_t index, float value) noexcept { engine_.setBoundMacro(index, value); }
 	/// AND WHICH NOTE EACH VOICE HOLDS (backlog MV, B) — see `RackEngine::setVoiceNote`.
 	void setVoiceNote(size_t voice, int32_t noteId, int16_t channel, int16_t key) noexcept {
 		engine_.setVoiceNote(voice, noteId, channel, key);

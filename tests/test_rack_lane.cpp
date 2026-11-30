@@ -30,6 +30,11 @@
 #include "mod/lfo/lfo_types.h"
 #include "mod/macros8/macros8_types.h"
 #include "mod/samplehold/samplehold_types.h"
+#include "plugin/editor_lanes.h"
+#include "plugin/gui_bridge.h"
+#include "plugin/synth.h"
+#include "mod/macros8/macros8_types.h"
+#include "rack/chain_record.h"
 #include "rack/parallel_rack.h"
 #include "rack/fragment.h"
 #include "rack/rack_device.h"
@@ -2281,4 +2286,141 @@ TEST_CASE("lane gate: the same for a Chain device") {
 	CHECK(rig.chain().containersEnabled());
 	host.holdersOn = false;
 	CHECK_FALSE(rig.chain().containersEnabled());
+}
+
+TEST_CASE("bound Macros 8 in the synth's strip: the strip engine reads the macro host parameters — every knob's published output is its parameter's value, an unbound one is not") {
+	namespace m8 = mod::macros8;
+	ParamSet params;
+	Synth synth { params };
+	ParamBridge bridge;
+	synth.activate(kRate, 4096);
+	synth.setCatalogue(hostCatalogue());
+	synth.setOuterGateMaker(&rack::ChainRecord::gateOver, &bridge.chainRecord());
+	const size_t boundSlot = bridge.addRackDevice(m8::kTraits.tag);
+	const size_t plainSlot = bridge.addRackDevice(m8::kTraits.tag);
+	REQUIRE(boundSlot < kMaxRackSlots);
+	REQUIRE(plainSlot < kMaxRackSlots);
+	const DeviceInstanceId bound = bridge.rackDeviceAt(boundSlot);
+	const DeviceInstanceId plain = bridge.rackDeviceAt(plainSlot);
+	bridge.setDeviceControl(bound, m8::kBoundField, 1.0f);
+	bridge.setDeviceControl(plain, 4, 0.5f); // the unbound one's own knob 5
+	const auto provision = [&] {
+		publishEditorLanes(bridge, params, synth);
+		(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+	};
+	std::vector<float> l(64, 0.0f);
+	std::vector<float> r(64, 0.0f);
+	provision();
+	for (int i = 0; i < 4; ++i) {
+		synth.render(l.data(), r.data(), 64);
+	}
+	// THE HOST'S PARAMETERS, as a host writes them (ids pinned by number); eight values of the test's own.
+	const double hosted[8] = { 0.9, 0.7, 0.55, 0.4, 0.31, 0.2, 0.13, 0.05 };
+	for (size_t n = 0; n < 8; ++n) {
+		params.setBase(static_cast<clap_id>(hostMacroParam(n)), hosted[n]);
+	}
+	provision();
+	for (int i = 0; i < 6; ++i) {
+		synth.render(l.data(), r.data(), 64);
+	}
+	for (size_t n = 0; n < 8; ++n) {
+		CAPTURE(n);
+		CHECK(synth.laneForTest().publishedOutputOf(bound, n) == doctest::Approx(static_cast<float>(hosted[n])).epsilon(1e-6));
+	}
+	// THE UNBOUND MACROS 8 KEEPS ITS OWN ROW: knob 5 is 0.5, not the parameter's 0.31; and the rest are its defaults (0).
+	CHECK(synth.laneForTest().publishedOutputOf(plain, 4) == doctest::Approx(0.5f).epsilon(1e-6));
+	CHECK(synth.laneForTest().publishedOutputOf(plain, 0) == 0.0f);
+}
+
+namespace {
+
+/// A HELD NOTE THROUGH A FILTER IN THE FX LANE whose Cutoff a macro moves, the macro's HOST PARAMETER automated in a ramp that steps every 16 samples (the
+/// way a host's events slice a block). `bound`: the macro is a hand-placed bound Macros 8's knob 1 (S1's road); else it is the built-in header macro 1. Left channel.
+std::vector<float> macroRampIntoCutoff(bool bound) {
+	namespace m8 = mod::macros8;
+	ParamSet params;
+	Synth synth { params };
+	ParamBridge bridge;
+	synth.activate(kRate, 4096);
+	params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
+	synth.setCatalogue(hostCatalogue());
+	synth.setOuterGateMaker(&rack::ChainRecord::gateOver, &bridge.chainRecord());
+	const size_t filterSlot = bridge.addFxDevice(fx::filter::kTraits.tag);
+	REQUIRE(filterSlot < kMaxFxSlots);
+	bridge.refresh();
+	const DeviceInstanceId filter = bridge.fxDeviceAt(filterSlot);
+	bridge.setDeviceControl(filter, static_cast<size_t>(fx::filter::kDescriptor.traits.perVoiceControl), 0.0f);
+	bridge.setDeviceControl(filter, static_cast<size_t>(fx::filter::Param::Cutoff), 8.0f);
+	backplane::Source source = backplane::Source::core(0);
+	if (bound) {
+		const size_t slot = bridge.addRackDevice(m8::kTraits.tag);
+		REQUIRE(slot < kMaxRackSlots);
+		const DeviceInstanceId macros = bridge.rackDeviceAt(slot);
+		bridge.setDeviceControl(macros, m8::kBoundField, 1.0f);
+		source = backplane::Source::output(macros, 0);
+	}
+	const backplane::Destination cutoff = backplane::Destination::control(filter, static_cast<size_t>(fx::filter::Param::Cutoff));
+	bridge.setRouteAmount(source, cutoff, 0.6f);
+	REQUIRE(bridge.routeAmount(source, cutoff) == 0.6f);
+	const auto provision = [&] {
+		publishEditorLanes(bridge, params, synth);
+		(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+	};
+	std::vector<float> l(16, 0.0f);
+	std::vector<float> r(16, 0.0f);
+	provision();
+	for (int i = 0; i < 16; ++i) {
+		synth.render(l.data(), r.data(), 16);
+	}
+	synth.noteOn(0, 48, 1, 0.8);
+	for (int i = 0; i < 64; ++i) {
+		synth.render(l.data(), r.data(), 16); // the attack and the first ticks, macro at rest
+	}
+	std::vector<float> out;
+	constexpr int kChunks = 600; // 9600 samples: the ramp is 0 -> 1 over the first 500 chunks
+	for (int k = 0; k < kChunks; ++k) {
+		params.setBase(static_cast<clap_id>(ParamId::Macro1), std::min(1.0, static_cast<double>(k) / 500.0));
+		synth.render(l.data(), r.data(), 16);
+		out.insert(out.end(), l.begin(), l.end());
+	}
+	return out;
+}
+
+} // namespace
+
+TEST_CASE("MEASURE: a host-automated macro ramp into a filter's cutoff — the bound Macros 8's output against the built-in macro: samples of arrival and the worst per-sample difference") {
+	const std::vector<float> builtIn = macroRampIntoCutoff(false);
+	const std::vector<float> bound = macroRampIntoCutoff(true);
+	REQUIRE(builtIn.size() == bound.size());
+	double peak = 0.0;
+	double worst = 0.0;
+	for (size_t i = 0; i < builtIn.size(); ++i) {
+		peak = std::max(peak, static_cast<double>(std::fabs(builtIn[i])));
+		worst = std::max(worst, static_cast<double>(std::fabs(builtIn[i] - bound[i])));
+	}
+	REQUIRE(peak > 0.02);
+	// THE ARRIVAL: the integer lag (the bound road's output delayed by `lag` samples) that makes the two most alike, over the whole ramp.
+	int bestLag = 0;
+	double bestError = 1.0e30;
+	double worstAtBest = 0.0;
+	for (int lag = -160; lag <= 160; ++lag) {
+		double error = 0.0;
+		double w = 0.0;
+		for (size_t i = 200; i + 200 < builtIn.size(); ++i) {
+			const double d = std::fabs(static_cast<double>(builtIn[i]) - static_cast<double>(bound[static_cast<size_t>(static_cast<int64_t>(i) + lag)]));
+			error += d;
+			w = std::max(w, d);
+		}
+		if (error < bestError) {
+			bestError = error;
+			bestLag = lag;
+			worstAtBest = w;
+		}
+	}
+	MESSAGE("MEASURE macro ramp into cutoff, 16-sample steps: peak " << peak << ", worst per-sample difference at lag 0 " << worst << " (" << 100.0 * worst / peak
+	        << "% of peak); best lag " << bestLag << " samples (bound output read at i + lag matches built-in at i), worst difference at that lag " << worstAtBest
+	        << " (" << 100.0 * worstAtBest / peak << "% of peak)");
+	// THE CLAIM THE PLAN MADE (decision (b)): the bound road may be up to ONE control tick late, never more, and never early.
+	CHECK(bestLag >= 0);
+	CHECK(bestLag <= 64);
 }

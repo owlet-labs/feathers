@@ -17,6 +17,9 @@
 
 #include "plugin/ui/macros_card.h"
 
+#include "plugin/bridge_device_host.h"
+#include "plugin/ui/relative_macro.h"
+
 #include "plugin/ui/stored_edit.h"
 #include "plugin/ui/theme.h"
 
@@ -32,10 +35,13 @@ namespace mac = feathers::mod::macros;
 
 /// A STORED `Type n` AS THE TYPE IT NAMES — rounded and clamped, so a value between two steps (an old
 /// patch, a host that wrote one) reads as the nearest type rather than as nothing.
-[[nodiscard]] device::MacroType typeOf(double stored) {
+[[nodiscard]] device::MacroType typeOf(double stored, bool relativeRoad) {
 	const long rounded = std::lround(stored);
-	const long last = static_cast<long>(device::kAbsoluteMacroTypeCount) - 1; // no relative road here (backlog PQ)
-	return static_cast<device::MacroType>(std::clamp(rounded, 0L, last));
+	if (rounded >= static_cast<long>(device::kAbsoluteMacroTypeCount)) {
+		// RELATIVE ONLY WHERE THE HOST HAS THE ROAD (backlog PQ): elsewhere the stored type reads as a knob, the face that would not do nothing.
+		return relativeRoad ? device::MacroType::Relative : device::MacroType::Knob;
+	}
+	return static_cast<device::MacroType>(std::max(rounded, 0L));
 }
 
 } // namespace
@@ -66,6 +72,34 @@ MacrosCard::MacrosCard(backplane::DeviceHost& host, DeviceInstanceId id, Notifie
 		});
 		slots_[n] = std::make_unique<MacroSlot>(*views_[n], captionOf(n), namingFor(n), hooksFor(n), notifier_);
 		slots_[n]->setFaceDiameter(shape_.faceDiameter);
+		if (ParamBridge* bridge = relativeBridge()) {
+			// A RELATIVE MACRO'S TURN EDITS EVERY BASE IT IS ROUTED TO, one undo step a drag (`relative_macro.h`), from this output.
+			const std::weak_ptr<void> alive = alive_;
+			slots_[n]->setRelativeHooks(EncoderFace::Hooks {
+			    .begin =
+			        [this, n, bridge, alive] {
+				        if (alive.expired()) {
+					        return;
+				        }
+				        if (relativeGesture_ == nullptr) {
+					        relativeGesture_ = std::make_unique<RelativeMacroGesture>(*bridge, host_);
+				        }
+				        relativeGesture_->begin(backplane::Source::output(device_, n));
+			        },
+			    .turn =
+			        [this, alive](double delta) {
+				        if (!alive.expired() && relativeGesture_ != nullptr) {
+					        relativeGesture_->turn(delta);
+				        }
+			        },
+			    .end =
+			        [this, alive] {
+				        if (!alive.expired() && relativeGesture_ != nullptr) {
+					        relativeGesture_->end(history_);
+				        }
+			        },
+			});
+		}
 		// **A DESTINATION, UNLIKE A HEADER MACRO** — the knob takes a route while a source is armed and
 		// draws the ring of whatever rides `Macro n`.
 		slots_[n]->setModulation(mod_, history_);
@@ -132,7 +166,7 @@ MacroMenuHooks MacrosCard::hooksFor(size_t n) {
 		    },
 		.readType =
 		    [this, n, alive] {
-			    return alive.expired() ? device::MacroType::Knob : typeOf(control(mac::typeField(shape_.count, n)).value());
+			    return alive.expired() ? device::MacroType::Knob : typeOf(control(mac::typeField(shape_.count, n)).value(), relativeBridge() != nullptr);
 		    },
 		.writeType =
 		    [this, n, alive](device::MacroType type) {
@@ -143,7 +177,13 @@ MacroMenuHooks MacrosCard::hooksFor(size_t n) {
 		    },
 		// THE SLOT'S OWN: `MacroSlot` answers Rename with its field, through its own weak handle.
 		.beginRename = [] {},
+		.offerRelative = relativeBridge() != nullptr,
 	};
+}
+
+ParamBridge* MacrosCard::relativeBridge() const {
+	auto* bridgeHost = dynamic_cast<BridgeDeviceHost*>(&host_);
+	return bridgeHost != nullptr && bridgeHost->bridge().relativeMacrosOffered() ? &bridgeHost->bridge() : nullptr;
 }
 
 MacroSlot::Naming MacrosCard::namingFor(size_t n) {

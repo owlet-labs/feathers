@@ -137,6 +137,9 @@ public:
 	/// draws. inside measured it at 5.85 us for one card and 14-40 us for eight. The bridge answers a
 	/// field directly, from whichever chain holds the device.
 	float fieldAt(DeviceInstanceId device, size_t control) const override {
+		if (bridge_.isBoundMacroKnob(device, control)) {
+			return static_cast<float>(bridge_.value(static_cast<clap_id>(hostMacroParam(control)))); // the host parameter itself
+		}
 		if (const size_t rack = bridge_.rackSlotOf(device); rack != kNoPosition) {
 			return bridge_.rackFieldAt(rack, control);
 		}
@@ -147,6 +150,9 @@ public:
 	/// it `DeviceHost`'s default answers `fieldAt`, the base, and a card's ring sits still however much
 	/// is routed at it — as reported on 2026-09-03.
 	float modulatedFieldAt(DeviceInstanceId device, size_t control) const override {
+		if (bridge_.isBoundMacroKnob(device, control)) {
+			return static_cast<float>(bridge_.modulated(static_cast<clap_id>(hostMacroParam(control))));
+		}
 		if (const size_t rack = bridge_.rackSlotOf(device); rack != kNoPosition) {
 			return bridge_.rackModulatedFieldAt(rack, control);
 		}

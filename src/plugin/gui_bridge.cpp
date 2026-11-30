@@ -23,6 +23,8 @@
 #include "device/format_value.h"
 #include "plugin/device_registry.h"
 #include "plugin/gui_bridge.h"
+#include "mod/macro1/macro1_types.h"
+#include "mod/macros8/macros8_types.h"
 #include "rack/container_local_routes.h"
 #include "rack/export_table.h"
 #include "rack/extra_state_harvest.h"
@@ -2000,6 +2002,40 @@ void ParamBridge::setDeviceState(DeviceInstanceId device, size_t index, float va
 	stateDirty_.store(true, std::memory_order_relaxed);
 }
 
+bool ParamBridge::isRelativeMacroOutput(backplane::Source source) const noexcept {
+	if (!source.isDevice() || !chains_.holds(source.device)) {
+		return false;
+	}
+	const rack::DeviceState& row = chains_.rowOf(source.device);
+	const device::Descriptor* d = row.live() ? chains_.descriptorOf(source.device) : nullptr;
+	if (d == nullptr) {
+		return false;
+	}
+	size_t count = 0;
+	if (device::sameTag(d->traits.tag, mod::macros8::kTraits.tag)) {
+		count = mod::macros8::kMacroCount;
+	}
+	else if (device::sameTag(d->traits.tag, mod::macro1::kTraits.tag)) {
+		count = 1;
+	}
+	if (count == 0 || source.index >= count) {
+		return false;
+	}
+	const size_t field = mod::macros::typeField(count, source.index);
+	return field < row.fieldsPresent && field < kMaxDeviceFields
+	       && std::lround(row.field[field]) == static_cast<long>(device::MacroType::Relative);
+}
+
+bool ParamBridge::isBoundMacroKnob(DeviceInstanceId device, size_t control) const noexcept {
+	if (control >= mod::macros8::kMacroCount || !chains_.holds(device)) {
+		return false;
+	}
+	const rack::DeviceState& row = chains_.rowOf(device);
+	const device::Descriptor* d = row.live() ? chains_.descriptorOf(device) : nullptr;
+	return d != nullptr && device::sameTag(d->traits.tag, mod::macros8::kTraits.tag) && mod::macros8::kBoundField < row.fieldsPresent
+	       && mod::macros8::kBoundField < kMaxDeviceFields && row.field[mod::macros8::kBoundField] >= 0.5f;
+}
+
 void ParamBridge::setDeviceControl(DeviceInstanceId device, size_t control, float value) noexcept {
 	// **AN ID IN, AND AN ID ALL THE WAY DOWN (kill-lanes step 2, then 3b).** This was two roads — by fx lane
 	// and by mod-rack slot — and before that by fx position, and each change of address was a `size_t`
@@ -2022,6 +2058,10 @@ void ParamBridge::setDeviceControl(DeviceInstanceId device, size_t control, floa
 	// because this is the knob road and a hand stops at the end of the travel whatever an offset may do.
 	// `device::coerceControl` — the one rule every host stores a base by (backlog DV).
 	const float coerced = device::coerceControl(desc->params[control], value);
+	if (isBoundMacroKnob(device, control)) {
+		setValue(static_cast<clap_id>(hostMacroParam(control)), coerced); // a bound knob IS the macro's host parameter: one store
+		return;
+	}
 
 	// THE WIDTH IS WIDENED IF IT HAS TO BE, never narrowed — the record's `setField` rule. A row that
 	// reached only part of the way across a device — a patch from a build that declared fewer controls —

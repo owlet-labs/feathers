@@ -971,6 +971,11 @@ constexpr ParamDesc kParams[] = {
     {ParamId::Macro2, "Macro 2", "Macros", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}},
     {ParamId::Macro3, "Macro 3", "Macros", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}},
     {ParamId::Macro4, "Macro 4", "Macros", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}},
+    // MACROS 5..8, at the END of the table so no existing host index moves (a host reads ids; the indices after it are the declared slots').
+    {ParamId::Macro5, "Macro 5", "Macros", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}},
+    {ParamId::Macro6, "Macro 6", "Macros", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}},
+    {ParamId::Macro7, "Macro 7", "Macros", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}},
+    {ParamId::Macro8, "Macro 8", "Macros", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}},
 
     // THE FX LANE'S FIRST TENANT HAS LEFT THIS TABLE. Its eleven rows sat here until the filter was
     // swallowed; a docked device's controls are its own state now, carried in its chain row and

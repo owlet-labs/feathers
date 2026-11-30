@@ -53,7 +53,13 @@
 // editor, and with it this card, can be rebuilt on a tick while either is open. Every hook and naming
 // function asks `alive_` first, so a late pick writes nothing and a late read answers the default.
 
+namespace feathers {
+class ParamBridge;
+}
+
 namespace feathers::ui {
+
+class RelativeMacroGesture;
 
 class Notifier;
 
@@ -141,6 +147,9 @@ private:
 	[[nodiscard]] MacroSlot::Naming namingFor(size_t n);
 	/// ONE CHOICE WRITTEN AS A HAND WRITES IT — begin, set, end — so the edit is one undo step.
 	void writeAsGesture(size_t control, double value);
+	/// **THE RELATIVE ROAD, WHERE THE HOST OFFERS IT** (synth Macros 8 plan, S1): Feathers' bridge, when it says its macros cards may (`ParamBridge::relativeMacrosOffered`;
+	/// off by default, so no card offers it yet), else null — and then a Relative type is not listed and a stored one shows the knob.
+	[[nodiscard]] ParamBridge* relativeBridge() const;
 	[[nodiscard]] visage::Bounds slotBounds(size_t n) const;
 
 	backplane::DeviceHost& host_;
@@ -161,6 +170,8 @@ private:
 	/// only when an undo, a load or the host moved one under it.
 	std::vector<float> drawnValue_;
 	std::vector<float> drawnPolarity_;
+	/// One gesture object for the card's relative slots (built on the first turn).
+	std::unique_ptr<RelativeMacroGesture> relativeGesture_;
 	/// THE EAR ON OUTPUT RELABELS — it refreshes `slots_`, so it is declared after them and dies first.
 	device::Subscription labelSubscription_;
 };

@@ -38,6 +38,9 @@
 #include "plugin/ui/param_edit.h"
 #include "plugin/audition.h"
 #include "plugin/ui/relative_macro.h"
+#include "mod/macros8/macros8_types.h"
+#include "plugin/ui/macro_menu.h"
+#include "plugin/ui/macros_card.h"
 #include "plugin/ui/gamma_control.h"
 #include "plugin/ui/mod_state.h"
 #include "plugin/ui/phaser_pad.h"
@@ -822,4 +825,148 @@ TEST_CASE("relative macro: the tray's Gamma box is a destination for a Relative 
 	history.undo();
 	CHECK(f.bridge.routeAmount(backplane::Source::core(1), gamma.destination()) == 0.0f);
 	(void)mod.arm(false);
+}
+
+TEST_CASE("relative macro, on the Macros 8 device: a Relative output reaches a sound's identity and its turns edit the base as a header macro's do, in one undo step; as a Knob it may not") {
+	namespace m8 = feathers::mod::macros8;
+	ModFixture f;
+	const size_t slot = f.bridge.addRackDevice(m8::kTraits.tag);
+	REQUIRE(slot < feathers::kMaxRackSlots);
+	const DeviceInstanceId id = f.bridge.rackDeviceAt(slot);
+	REQUIRE(id != feathers::kNoInstance);
+	const backplane::Source source = backplane::Source::output(id, 2);
+	const ParamId gamma = soundParam(0, SoundField::Gamma);
+	const ParamDesc& g = descOf(gamma);
+	const double span = g.max - g.min;
+	const float depth = 0.5f;
+	const size_t typeField = feathers::mod::macros::typeField(m8::kMacroCount, 2);
+	// A KNOB IS NO ONE'S WAY INTO A SOUND'S IDENTITY (A32): refused, and nothing is written.
+	CHECK_FALSE(f.bridge.mayRoute(source, coreParam(gamma)));
+	f.bridge.setRouteAmount(source, coreParam(gamma), depth);
+	CHECK(f.bridge.routeAmount(source, coreParam(gamma)) == 0.0f);
+	// RELATIVE, ON THE DEVICE'S OWN `Type 3`: allowed, and the other outputs of the same device are not.
+	f.bridge.setDeviceControl(id, typeField, static_cast<float>(RelType::Relative));
+	CHECK(f.bridge.mayRoute(source, coreParam(gamma)));
+	CHECK_FALSE(f.bridge.mayRoute(backplane::Source::output(id, 3), coreParam(gamma)));
+	f.bridge.setRouteAmount(source, coreParam(gamma), depth);
+	REQUIRE(f.bridge.routeAmount(source, coreParam(gamma)) == depth);
+	const double base0 = f.bridge.soundGamma().base[0];
+	ui::RelativeMacroGesture turn { f.bridge, f.deviceHost };
+	turn.begin(source);
+	REQUIRE(turn.targetCount() == 1);
+	constexpr int kTurns = 40;
+	constexpr double kStep = 0.25;
+	for (int i = 0; i < kTurns; ++i) {
+		turn.turn(kStep);
+	}
+	turn.end(f.gui.history());
+	// EXACT, as the header macro's case: every term is a power of two.
+	CHECK(f.bridge.soundGamma().base[0] == base0 + kTurns * kStep * static_cast<double>(depth) * span);
+	// ONE STEP FOR THE WHOLE TURN.
+	f.gui.history()->undo();
+	CHECK(f.bridge.soundGamma().base[0] == base0);
+	// BACK TO A KNOB: a new route is refused again, and the one there may be taken away.
+	f.bridge.setDeviceControl(id, typeField, static_cast<float>(RelType::Knob));
+	CHECK_FALSE(f.bridge.mayRoute(source, coreParam(gamma)));
+	f.bridge.setRouteAmount(source, coreParam(gamma), 0.0f);
+	CHECK(f.bridge.routeAmount(source, coreParam(gamma)) == 0.0f);
+}
+
+TEST_CASE("the Macros 8 card offers Relative only where the host says so, and then its slot is an encoder whose turn edits the routed base") {
+	namespace m8 = feathers::mod::macros8;
+	ModFixture f;
+	const auto seat = [&](bool offered) {
+		f.bridge.setRelativeMacrosOffered(offered);
+		const size_t slot = f.bridge.addRackDevice(m8::kTraits.tag);
+		REQUIRE(slot < feathers::kMaxRackSlots);
+		f.bridge.refresh();
+		f.panel->resized();
+		auto* card = const_cast<ui::MacrosCard*>(dynamic_cast<const ui::MacrosCard*>(f.panel->cardFrameForTest(slot)));
+		REQUIRE(card != nullptr);
+		return std::pair<ui::MacrosCard*, DeviceInstanceId> { card, f.bridge.rackDeviceAt(slot) };
+	};
+	const auto hasRelative = [](const ui::MacroSlot& slot) {
+		for (const std::string& label : ui::macroMenuLabelsForTest(slot.menuHooks())) {
+			if (label.find("Relative") != std::string::npos) {
+				return true;
+			}
+		}
+		return false;
+	};
+	// OFF (the default, the containers' cards and the synth until its macros move): not listed, and a stored Relative shows the knob.
+	{
+		const auto [card, id] = seat(false);
+		CHECK_FALSE(hasRelative(card->slot(1)));
+		f.bridge.setDeviceControl(id, feathers::mod::macros::typeField(m8::kMacroCount, 1), static_cast<float>(RelType::Relative));
+		(void)card->slot(1).syncType();
+		CHECK(card->slot(1).type() == RelType::Knob);
+	}
+	// ON: listed, the slot is the encoder, and a drag of it is the gesture over this output's routes, one undo step.
+	{
+		const auto [card, id] = seat(true);
+		REQUIRE(hasRelative(card->slot(1)));
+		ui::chooseMacroMenuEntry(card->slot(1).menuHooks(), ui::kMacroMenuRelative); // the card's own pick writes the device's `Type 2`
+		CHECK(card->slot(1).type() == RelType::Relative);
+		const backplane::Source source = backplane::Source::output(id, 1);
+		const ParamId gamma = soundParam(0, SoundField::Gamma);
+		f.bridge.setRouteAmount(source, coreParam(gamma), 0.5f);
+		REQUIRE(f.bridge.routeAmount(source, coreParam(gamma)) == 0.5f);
+		const double base0 = f.bridge.soundGamma().base[0];
+		const size_t steps = f.gui.history()->length();
+		CHECK(card->slot(1).encoder().isVisible());
+		ui::EncoderFace& face = card->slot(1).encoder();
+		const float x = face.width() * 0.5f;
+		const float y = 200.0f;
+		face.processMouseDown(at(x, y));
+		face.processMouseDrag(at(x, y - ui::EncoderFace::kDragRange * 0.5f));
+		face.processMouseDrag(at(x, y - ui::EncoderFace::kDragRange));
+		face.processMouseUp(at(x, y - ui::EncoderFace::kDragRange));
+		CHECK(f.bridge.soundGamma().base[0] > base0);
+		CHECK(f.gui.history()->length() == steps + 1);
+	}
+}
+
+TEST_CASE("bound Macros 8 in the synth's strip: knob n IS host parameter Macro n — a hand's turn writes the parameter, the host's value reads back on the knob, and an unbound Macros 8 keeps its own row") {
+	namespace m8 = feathers::mod::macros8;
+	ModFixture f;
+	const size_t boundSlot = f.bridge.addRackDevice(m8::kTraits.tag);
+	const size_t plainSlot = f.bridge.addRackDevice(m8::kTraits.tag);
+	REQUIRE(boundSlot < feathers::kMaxRackSlots);
+	REQUIRE(plainSlot < feathers::kMaxRackSlots);
+	const DeviceInstanceId bound = f.bridge.rackDeviceAt(boundSlot);
+	const DeviceInstanceId plain = f.bridge.rackDeviceAt(plainSlot);
+	f.bridge.setDeviceControl(bound, m8::kBoundField, 1.0f);
+	REQUIRE(f.bridge.isBoundMacroKnob(bound, 0));
+	CHECK_FALSE(f.bridge.isBoundMacroKnob(plain, 0));
+	CHECK_FALSE(f.bridge.isBoundMacroKnob(bound, m8::kMacroCount)); // only the eight knobs, not the polarity/type rows
+	// THE IDS ARE PINNED BY NUMBER: the first four are the old blocks, the second four are 0x00E0...
+	const uint32_t pinned[8] = { 0x80, 0x90, 0xA0, 0xB0, 0xE0, 0xE1, 0xE2, 0xE3 };
+	for (size_t n = 0; n < 8; ++n) {
+		CHECK(static_cast<uint32_t>(feathers::hostMacroParam(n)) == pinned[n]);
+	}
+	// A HAND'S TURN OF KNOB n (begin, set, end — a gesture on the host parameter) is the parameter written: one store.
+	for (size_t n = 0; n < 8; ++n) {
+		const float turned = 0.05f + 0.1f * static_cast<float>(n);
+		f.deviceHost.beginControlGesture(bound, n);
+		f.bridge.setDeviceControl(bound, n, turned);
+		f.deviceHost.endControlGesture(bound, n);
+		CAPTURE(n);
+		CHECK(f.bridge.value(static_cast<clap_id>(feathers::hostMacroParam(n))) == doctest::Approx(turned).epsilon(1e-6));
+		CHECK(f.deviceHost.fieldAt(bound, n) == doctest::Approx(turned).epsilon(1e-6));
+	}
+	// THE HOST'S VALUE IS THE KNOB'S: a parameter moved from outside reads back through the device.
+	for (size_t n = 0; n < 8; ++n) {
+		const double hosted = 0.95 - 0.1 * static_cast<double>(n);
+		f.bridge.setValue(static_cast<clap_id>(feathers::hostMacroParam(n)), hosted);
+		CAPTURE(n);
+		CHECK(f.deviceHost.fieldAt(bound, n) == doctest::Approx(static_cast<float>(hosted)).epsilon(1e-6));
+	}
+	// A MACROS 8 WITH THE SWITCH OFF HAS ITS OWN ROW, and writes no parameter.
+	const double before = f.bridge.value(static_cast<clap_id>(feathers::hostMacroParam(3)));
+	f.bridge.setDeviceControl(plain, 3, 0.77f);
+	CHECK(f.deviceHost.fieldAt(plain, 3) == doctest::Approx(0.77f).epsilon(1e-6));
+	CHECK(f.bridge.value(static_cast<clap_id>(feathers::hostMacroParam(3))) == before);
+	// AND TURNING THE SWITCH OFF GIVES THE KNOB BACK ITS ROW (the record's own value, untouched by the parameter's moves).
+	f.bridge.setDeviceControl(bound, m8::kBoundField, 0.0f);
+	CHECK_FALSE(f.bridge.isBoundMacroKnob(bound, 0));
 }

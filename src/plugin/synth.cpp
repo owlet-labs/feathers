@@ -2173,6 +2173,11 @@ bool Synth::tickEnvelopes() {
 			}
 		}
 	}
+	// **THE HOST MACROS A BOUND MACROS 8 READS** (synth Macros 8 plan, S1): each knob's base is the macro host parameter, as resolved now (a host's
+	// modulation included, as a core macro is read). Nothing reads them while no bound device stands in the strip, so this changes no render.
+	for (size_t macro = 0; macro < kHostMacroCount; ++macro) {
+		lane_.setBoundMacro(macro, static_cast<float>(params_.resolved(hostMacroParam(macro))));
+	}
 	lane_.tickModulators(context, static_cast<int>(PuckMotion::kTickSamples));
 
 	// **AND WHAT THE ENGINE RESOLVED, FOR THE EDITOR** — the strip's modulated rows, read back rather

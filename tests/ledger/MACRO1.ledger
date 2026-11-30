@@ -3,6 +3,6 @@
 device MACRO1 - schema=1
 param MACRO1 macro_1 unit=percent min=0 max=1 stepped=0
 param MACRO1 bipolar_1 unit=choice choice=Off|On
-param MACRO1 type_1 unit=choice choice=Knob|Latch|Momentary
+param MACRO1 type_1 unit=choice choice=Knob|Latch|Momentary|Relative
 param MACRO1 enabled unit=choice choice=Off|On
 out MACRO1 macro_1 bipolar=1

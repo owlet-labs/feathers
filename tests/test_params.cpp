@@ -353,7 +353,8 @@ TEST_CASE("the param table is what it was") {
 		// AND 2026-11-07 (stage (c), the layer slot): seven more per pad at the end of the second block, 45 -> 52.
 		// AND THE KIT STANCE REDESIGN (2026-11-14): the Walk and Kit Gamma, Zone, Offset gone (-5), each pad's Lock, Offset X/Y and
 		// Terrain Pitch added and its second layer's copies of every control a hit reads in a third block at 0x0800 + slot*0x40.
-		constexpr uint64_t kRecordedIds =  0x6b1b4be0f7f902a8ull;
+		// AND 2026-11-30: Macro 5..8 appended at the end (0x00E0..0x00E3, 0..1, default 0), the bound Macros 8's second half; no existing id or range moved.
+		constexpr uint64_t kRecordedIds =  0x90d3ce76fe7f17d4ull;
 		CHECK(paramIdFingerprint() == kRecordedIds);
 	}
 
@@ -484,7 +485,7 @@ TEST_CASE("the param table is what it was") {
 		// And each pad's Bend 0..1 default 1 (the whole Bend range).
 		// And the layer: Kind 0..5 default Off, Level -60..6 dB default 0, Delay 0..10 ms default 0, High Pass log2 20 Hz..2048 Hz
 		// default 20 Hz, Lock 0..1 default 1, Offset X and Y -1..1 default 0.
-		constexpr uint64_t kRecordedRanges =  0x81aa6d5c0fd14321ull; // (the synth's Drum engine retired: every drum pad and kit-trim row left the table; no other id or range moved)
+		constexpr uint64_t kRecordedRanges =  0x347b297c87904ea5ull; // (+ Macro 5..8 at the end, 2026-11-30; before: the synth's Drum engine retired: every drum pad and kit-trim row left the table; no other id or range moved)
 		CHECK(paramRangeFingerprint() == kRecordedRanges);
 	}
 }
@@ -1250,6 +1251,40 @@ TEST_CASE("the destination list is the host's own then the lane's tenants, and i
 			CHECK((desc->flags & CLAP_PARAM_IS_MODULATABLE) != 0);
 			CHECK((desc->flags & CLAP_PARAM_IS_STEPPED) == 0);
 		}
+	}
+
+	SUBCASE("macros 5..8: pinned ids after the first four, at the end of the table, on no other row's id") {
+		// THE BOUND MACROS 8'S SECOND HALF (synth Macros 8 plan, S1): four more host parameters, read by nothing but a bound Macros 8.
+		CHECK(feathers::kHostMacroCount == 8);
+		for (size_t i = 0; i < feathers::kMacroCount; ++i) {
+			CHECK(feathers::hostMacroParam(i) == feathers::macroParam(i)); // the first four are the old blocks
+		}
+		CHECK(static_cast<uint32_t>(feathers::hostMacroParam(4)) == 0x00E0u);
+		CHECK(static_cast<uint32_t>(feathers::hostMacroParam(5)) == 0x00E1u);
+		CHECK(static_cast<uint32_t>(feathers::hostMacroParam(6)) == 0x00E2u);
+		CHECK(static_cast<uint32_t>(feathers::hostMacroParam(7)) == 0x00E3u);
+		CHECK(feathers::hostMacroParam(4) == ParamId::Macro5);
+		CHECK(feathers::hostMacroParam(7) == ParamId::Macro8);
+		const std::span<const ParamDesc> table = feathers::paramDescs();
+		for (size_t i = 4; i < feathers::kHostMacroCount; ++i) {
+			const ParamDesc* desc = findParam(static_cast<clap_id>(feathers::hostMacroParam(i)));
+			REQUIRE(desc != nullptr);
+			CAPTURE(std::string(desc->name));
+			CHECK(std::string(desc->name) == "Macro " + std::to_string(i + 1));
+			CHECK(desc->min == 0.0);
+			CHECK(desc->max == 1.0);
+			CHECK(desc->def == 0.0);
+			CHECK((desc->flags & CLAP_PARAM_IS_AUTOMATABLE) != 0);
+			// THE LAST FOUR ROWS OF THE TABLE, so no earlier host index moved.
+			CHECK(&table[table.size() - (feathers::kHostMacroCount - i)] == desc);
+		}
+		// NO OTHER ROW WEARS ONE OF THESE IDS (the table's distinctness is checked below; this names the four).
+		size_t seen = 0;
+		for (const ParamDesc& d : table) {
+			const auto id = static_cast<uint32_t>(d.id);
+			seen += id >= 0x00E0u && id <= 0x00E3u ? 1u : 0u;
+		}
+		CHECK(seen == 4);
 	}
 
 	SUBCASE("the macros' own ids are a block apiece, and pinned") {

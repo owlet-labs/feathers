@@ -37,6 +37,7 @@
 #include "rack/chain_state.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <array>
@@ -819,6 +820,16 @@ public:
 	/// filed as its own item rather than smuggled in here.
 	void setMacro(size_t index, float value);
 	/// **THE HOST'S MODULATION OF MACRO `index`** — an offset on the hand's value (see `setMacro`'s thread rule).
+	/// **THE VALUE A BOUND MACROS 8's KNOB READS, FROM A HOST THAT KEEPS ITS MACROS ELSEWHERE** (the Synth's host parameters): a store of its own — not
+	/// `macroRaw_`, which `setCoreSource` writes for every core source (in the Synth the indices 4..7 are its weights') — and no core cell, bipolar or mod.
+	/// The first write switches `bindHostMacros` to it for good; a container host, which never calls this, reads `macroRaw_` as it always did. Held to 0..1, a
+	/// NaN is not a write. AUDIO THREAD; allocates nothing.
+	void setBoundMacro(size_t index, float value) noexcept {
+		if (index < boundMacro_.size() && std::isfinite(value)) {
+			boundMacro_[index] = std::clamp(value, 0.0f, 1.0f);
+			boundMacroOwn_ = true;
+		}
+	}
 	void setMacroMod(size_t index, float offset);
 	/// **A HOST'S CORE SOURCE, IN ITS OWN READING — written to the cell as it is** (-1..+1 for a source that
 	/// reads bipolar, 0..1 otherwise), not through `setMacro`: a host's source has already been through its own
@@ -2186,6 +2197,8 @@ private:
 	/// cell is derived from it (backlog EG). Sized once, never moved: the pointers depend on it.
 	std::vector<float> macros_;
 	std::vector<float> macroRaw_;
+	std::array<float, 8> boundMacro_ {}; ///< `setBoundMacro`'s store (a bound Macros 8's knobs, from a host that keeps its macros elsewhere)
+	bool boundMacroOwn_ = false;        ///< `bindHostMacros` reads `boundMacro_` rather than `macroRaw_`
 	std::vector<float> macroMod_; ///< the host's modulation offset per macro, 0 at rest
 	std::vector<uint8_t> macroBipolar_;
 	/// Each macro's type and name — the patch's, message thread only (see `setMacroType`). Sized like the rest.

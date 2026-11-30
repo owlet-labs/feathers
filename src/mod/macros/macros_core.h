@@ -63,6 +63,10 @@ public:
 			const float raw = at(macroField(n), 0.0f);
 			value_[n] = std::isnan(raw) ? 0.0f : std::clamp(raw, 0.0f, 1.0f);
 			bipolar_[n] = at(bipolarField(N, n), 0.0f) >= 0.5f;
+			// A RELATIVE MACRO HAS NO VALUE (backlog PQ): its turn edits each destination's base, so what it publishes rests at 0, whatever its polarity says
+			// and whatever its knob holds — `ParamSet::publishCoreSources`' rule for a header macro, read from this row's `Type n`.
+			const float typeRaw = at(typeField(N, n), 0.0f);
+			relative_[n] = !std::isnan(typeRaw) && std::lround(typeRaw) == static_cast<long>(device::MacroType::Relative);
 		}
 		valueR_ = value_; // MONO UNTIL `setFieldsR` SAYS OTHERWISE
 	}
@@ -76,6 +80,9 @@ public:
 		}
 		// READ FROM THE ROW RATHER THAN FROM A TICK'S COPY, so what a pass publishes is the row that pass
 		// resolved even when no tick fell inside it (a block shorter than `blockSamples`).
+		if (relative_[n]) {
+			return 0.0f;
+		}
 		return bipolar_[n] ? static_cast<float>(device::macroToBipolar(value_[n])) : value_[n];
 	}
 	/// THE RIGHT EAR OF EACH MACRO (backlog KU) — taken where `live` marks it, its left otherwise.
@@ -93,6 +100,9 @@ public:
 		if (n >= N) {
 			return {};
 		}
+		if (relative_[n]) {
+			return { 0.0f, 0.0f };
+		}
 		const auto shaped = [&](float v) { return bipolar_[n] ? static_cast<float>(device::macroToBipolar(v)) : v; };
 		return { shaped(value_[n]), shaped(valueR_[n]) };
 	}
@@ -102,10 +112,12 @@ public:
 	/// absent because the device does not read them.
 	[[nodiscard]] float valueForTest(size_t n) const noexcept { return n < N ? value_[n] : 0.0f; }
 	[[nodiscard]] bool bipolarForTest(size_t n) const noexcept { return n < N && bipolar_[n]; }
+	[[nodiscard]] bool relativeForTest(size_t n) const noexcept { return n < N && relative_[n]; }
 
 private:
 	std::array<float, N> value_ {};
 	std::array<bool, N> bipolar_ {};
+	std::array<bool, N> relative_ {}; ///< `Type n` is Relative: the output rests at 0
 	/// The right ear (backlog KU): equal to `value_` after every `setFields`, until `setFieldsR` says otherwise.
 	std::array<float, N> valueR_ {};
 };

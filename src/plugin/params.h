@@ -477,6 +477,15 @@ enum class ParamId : uint32_t {
 	Macro2 = 0x0090,
 	Macro3 = 0x00A0,
 	Macro4 = 0x00B0,
+	/// **MACROS 5..8 — THE BOUND MACROS 8'S SECOND HALF** (synth Macros 8 plan, S1). Host parameters like the first four, 0..1, default 0, and read by
+	/// nothing but a bound Macros 8 (`kHostMacroCount`, `hostMacroParam`). They stand at 0x00E0..0x00E3 because the stride the first four sit on
+	/// (0x80, 0x90, 0xA0, 0xB0) would have put the fifth on 0x00C0, the Karplus-Strong block, and the sixth to eighth inside the retired Drum engine's
+	/// 0x00C8..0x00D6, which is never reused; 0x00D7..0x00DF stay empty as a margin. Every id below 0x0400 was checked against the enumerators: none else is
+	/// at 0x00E0..0x00FF.
+	Macro5 = 0x00E0,
+	Macro6 = 0x00E1,
+	Macro7 = 0x00E2,
+	Macro8 = 0x00E3,
 
 	// THE FX LANE'S TENANTS, one 0x10 block per device at stride 0x0300 + n·0x10 — a block per
 	// addressable unit, the same rule the sound slots and the modulator cards follow.
@@ -2098,6 +2107,15 @@ constexpr ParamId macroParam(size_t index) {
 	return static_cast<ParamId>(0x0080u + static_cast<uint32_t>(index) * 0x10u);
 }
 
+/// **HOW MANY MACRO HOST PARAMETERS THERE ARE** — eight, the Macros 8 device's own count. The strip's header macros (`kMacroCount`, core sources, the cards in the
+/// mod row) are still the first four; macros 5..8 are parameters a bound Macros 8 reads and nothing else yet.
+inline constexpr size_t kHostMacroCount = 8;
+
+/// Macro `index`'s host parameter, 0..7: the four on their blocks (`macroParam`), then 0x00E0.. (see `ParamId::Macro5`).
+constexpr ParamId hostMacroParam(size_t index) {
+	return index < kMacroCount ? macroParam(index) : static_cast<ParamId>(0x00E0u + static_cast<uint32_t>(index - kMacroCount));
+}
+
 // THE SOURCES THAT ARE NOT KNOBS — the per-sound activation weights, one per slot.
 //
 // A macro is a hand-set position, so it is a parameter and a host may automate it. A weight is a
@@ -2858,7 +2876,7 @@ constexpr bool maySourceRouteToIgnoringDevice(backplane::Source source, backplan
 // AND OE, 2026-10-26: the engine vocoder's analysis, Resolution .. Key Track (+6).
 // AND OE2, 2026-10-27: Spacing, Widths, Stereo, Sibilance (+4).
 // AND THE KARPLUS-STRONG ENGINE, 2026-10-31: eight engine-wide controls (+8) and five field scalers per sound (19 -> 24).
-inline constexpr size_t kParamCount = 49 + 4 + 1 + 1 + 3 + 6 + 4 + 8 + 6 * 3 + kMaxSounds * 24 + kMacroCount
+inline constexpr size_t kParamCount = 49 + 4 + 1 + 1 + 3 + 6 + 4 + 8 + 6 * 3 + kMaxSounds * 24 + kHostMacroCount
                                       + kMaxSounds * kSpectralControlCount;
 
 /// Every declared param, in table order. Host param indices are positions in this span.

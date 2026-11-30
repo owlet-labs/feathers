@@ -73,6 +73,8 @@ public:
 
 	/// Opens a gesture on header macro `macro`. Ends any gesture still open first (recording it).
 	void begin(size_t macro);
+	/// Opens a gesture on any macro source: a header macro's core source, or one output of a Macros device whose `Type n` is Relative.
+	void begin(backplane::Source source);
 	/// `delta` macro units — positive clockwise. Nothing outside a gesture.
 	void turn(double delta);
 	/// Closes the gesture and records one step into `history` (null records nothing), titled "Turn".
@@ -102,7 +104,7 @@ private:
 		double written = 0.0;    ///< what was last written (rounded when stepped)
 	};
 
-	void collect(size_t macro);
+	void collect(backplane::Source source);
 	[[nodiscard]] double read(const Target& t) const;
 	void write(const Target& t, double value);
 	void openHostGesture(const Target& t);

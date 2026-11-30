@@ -17,14 +17,14 @@ param MACROS8 bipolar_5 unit=choice choice=Off|On
 param MACROS8 bipolar_6 unit=choice choice=Off|On
 param MACROS8 bipolar_7 unit=choice choice=Off|On
 param MACROS8 bipolar_8 unit=choice choice=Off|On
-param MACROS8 type_1 unit=choice choice=Knob|Latch|Momentary
-param MACROS8 type_2 unit=choice choice=Knob|Latch|Momentary
-param MACROS8 type_3 unit=choice choice=Knob|Latch|Momentary
-param MACROS8 type_4 unit=choice choice=Knob|Latch|Momentary
-param MACROS8 type_5 unit=choice choice=Knob|Latch|Momentary
-param MACROS8 type_6 unit=choice choice=Knob|Latch|Momentary
-param MACROS8 type_7 unit=choice choice=Knob|Latch|Momentary
-param MACROS8 type_8 unit=choice choice=Knob|Latch|Momentary
+param MACROS8 type_1 unit=choice choice=Knob|Latch|Momentary|Relative
+param MACROS8 type_2 unit=choice choice=Knob|Latch|Momentary|Relative
+param MACROS8 type_3 unit=choice choice=Knob|Latch|Momentary|Relative
+param MACROS8 type_4 unit=choice choice=Knob|Latch|Momentary|Relative
+param MACROS8 type_5 unit=choice choice=Knob|Latch|Momentary|Relative
+param MACROS8 type_6 unit=choice choice=Knob|Latch|Momentary|Relative
+param MACROS8 type_7 unit=choice choice=Knob|Latch|Momentary|Relative
+param MACROS8 type_8 unit=choice choice=Knob|Latch|Momentary|Relative
 param MACROS8 enabled unit=choice choice=Off|On
 param MACROS8 bound unit=choice choice=Off|On
 out MACROS8 macro_1 bipolar=1

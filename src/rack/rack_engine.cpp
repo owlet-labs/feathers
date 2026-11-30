@@ -1525,8 +1525,9 @@ void RackEngine::bindHostMacros(Slot& slot, const device::Descriptor& d) noexcep
 	}
 	for (size_t n = 0; n < mod::macros8::kMacroCount && n < macroRaw_.size(); ++n) {
 		float& knob = slot.base[mod::macros::macroField(n)];
-		if (knob != macroRaw_[n]) {
-			knob = macroRaw_[n];
+		const float value = boundMacroOwn_ ? boundMacro_[n] : macroRaw_[n];
+		if (knob != value) {
+			knob = value;
 			++slot.baseSerial; // as `writeBaseControl`: the row is resolved again from the new base
 		}
 	}

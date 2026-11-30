@@ -80,9 +80,8 @@ RelativeMacroGesture::~RelativeMacroGesture() {
 	}
 }
 
-void RelativeMacroGesture::collect(size_t macro) {
+void RelativeMacroGesture::collect(backplane::Source source) {
 	targets_.clear();
-	const backplane::Source source = backplane::Source::core(macro);
 	struct Ctx {
 		RelativeMacroGesture* self;
 		backplane::Source source;
@@ -205,11 +204,13 @@ void RelativeMacroGesture::closeHostGesture(const Target& t) {
 	}
 }
 
-void RelativeMacroGesture::begin(size_t macro) {
+void RelativeMacroGesture::begin(size_t macro) { begin(backplane::Source::core(macro)); }
+
+void RelativeMacroGesture::begin(backplane::Source source) {
 	if (open_) {
 		end(nullptr);
 	}
-	collect(macro);
+	collect(source);
 	for (Target& t : targets_) {
 		t.before = read(t);
 		t.running = t.kind == Kind::Radius ? radiusFace(t.before) : t.before;

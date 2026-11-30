@@ -63,14 +63,14 @@ inline constexpr const char* kBipolarTip[8] = {
 	"Macro 7's output swings -1 to +1, centred on the knob's middle, instead of 0 to 1",
 	"Macro 8's output swings -1 to +1, centred on the knob's middle, instead of 0 to 1" };
 inline constexpr const char* kTypeTip[8] = {
-	"How Macro 1's control plays — a knob turns, a latch toggles, a momentary holds while pressed",
-	"How Macro 2's control plays — a knob turns, a latch toggles, a momentary holds while pressed",
-	"How Macro 3's control plays — a knob turns, a latch toggles, a momentary holds while pressed",
-	"How Macro 4's control plays — a knob turns, a latch toggles, a momentary holds while pressed",
-	"How Macro 5's control plays — a knob turns, a latch toggles, a momentary holds while pressed",
-	"How Macro 6's control plays — a knob turns, a latch toggles, a momentary holds while pressed",
-	"How Macro 7's control plays — a knob turns, a latch toggles, a momentary holds while pressed",
-	"How Macro 8's control plays — a knob turns, a latch toggles, a momentary holds while pressed" };
+	"How Macro 1's control plays — a knob turns, a latch toggles, a momentary holds while pressed; a relative one is an endless encoder whose turn edits each destination (where the host offers it)",
+	"How Macro 2's control plays — a knob turns, a latch toggles, a momentary holds while pressed; a relative one is an endless encoder whose turn edits each destination (where the host offers it)",
+	"How Macro 3's control plays — a knob turns, a latch toggles, a momentary holds while pressed; a relative one is an endless encoder whose turn edits each destination (where the host offers it)",
+	"How Macro 4's control plays — a knob turns, a latch toggles, a momentary holds while pressed; a relative one is an endless encoder whose turn edits each destination (where the host offers it)",
+	"How Macro 5's control plays — a knob turns, a latch toggles, a momentary holds while pressed; a relative one is an endless encoder whose turn edits each destination (where the host offers it)",
+	"How Macro 6's control plays — a knob turns, a latch toggles, a momentary holds while pressed; a relative one is an endless encoder whose turn edits each destination (where the host offers it)",
+	"How Macro 7's control plays — a knob turns, a latch toggles, a momentary holds while pressed; a relative one is an endless encoder whose turn edits each destination (where the host offers it)",
+	"How Macro 8's control plays — a knob turns, a latch toggles, a momentary holds while pressed; a relative one is an endless encoder whose turn edits each destination (where the host offers it)" };
 } // namespace variant_tables
 
 /// `kBound` APPENDS ONE MORE CONTROL, the `bound` switch (`boundField(N)`): set on the one Macros 8 a container preloads in its modulator lane, it makes that
@@ -87,8 +87,8 @@ template <size_t N, bool kBound = false>
 			.min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = device::Unit::Choice, .names = kVariantOffOn,
 			.modulatable = false, .tooltip = variant_tables::kBipolarTip[n] };
 		out[typeField(N, n)] = device::ParamDesc { .key = variant_tables::kTypeKey[n], .name = variant_tables::kTypeName[n],
-			.min = 0.0, .max = 2.0, .def = 0.0, .stepped = true, .unit = device::Unit::Choice,
-			.names = device::kAbsoluteMacroTypeNames, .modulatable = false, .tooltip = variant_tables::kTypeTip[n] };
+			.min = 0.0, .max = 3.0, .def = 0.0, .stepped = true, .unit = device::Unit::Choice,
+			.names = device::kMacroTypeNames, .modulatable = false, .tooltip = variant_tables::kTypeTip[n] };
 	}
 	// ON BY DEFAULT — a modulator added to a chain should modulate.
 	out[enableField(N)] = device::ParamDesc { .key = "enabled", .name = "Enabled", .min = 0.0, .max = 1.0, .def = 1.0,

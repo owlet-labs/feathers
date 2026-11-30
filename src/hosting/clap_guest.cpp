@@ -790,8 +790,14 @@ bool ClapGuest::guiRescale(double scale, uint32_t* width, uint32_t* height) {
 	const clap_plugin_gui* gui = guiExt(plugin_);
 	uint32_t w = 0;
 	uint32_t h = 0;
-	if (gui == nullptr || !guiOpen_ || gui->set_scale == nullptr || !gui->set_scale(plugin_, scale) || gui->get_size == nullptr || !gui->get_size(plugin_, &w, &h)
-	    || w == 0 || h == 0) {
+	if (gui == nullptr || !guiOpen_ || gui->get_size == nullptr) {
+		return false;
+	}
+	if (gui->set_scale != nullptr) {
+		(void)gui->set_scale(plugin_, scale); // one that refuses keeps its own size, which is what it answers below
+	}
+	// THE SIZE IS WHAT THE PLUGIN SAYS IT IS, whether or not it took the scale.
+	if (!gui->get_size(plugin_, &w, &h) || w == 0 || h == 0) {
 		return false;
 	}
 	*width = w;

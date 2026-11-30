@@ -119,8 +119,8 @@ std::vector<PluginWindowFrame*>& standing() {
 class PluginWindowFrame final : public hosting::PluginFrame {
 public:
 	PluginWindowFrame(const PluginWindowHead& head, uint64_t transientFor, uint32_t width, uint32_t height, double scale)
-	    : owner_(transientFor), host_(head.host), device_(head.device), scale_(scale > 0.0 ? static_cast<float>(scale) : 1.0f), width_(width),
-	      height_(height), shell_(std::make_unique<Shell>()) {
+	    : owner_(transientFor), host_(head.host), device_(head.device), editorScale_(scale > 0.0 ? static_cast<float>(scale) : 1.0f), scale_(editorScale_),
+	      width_(width), height_(height), shell_(std::make_unique<Shell>()) {
 		standing().push_back(this);
 		shell_->source = std::make_unique<HeadSource>(head, [this] { inDispatch_ = true; });
 		shell_->panel = std::make_unique<ExpandedPanel>(
@@ -196,13 +196,15 @@ public:
 	void setContentSize(uint32_t width, uint32_t height) override {
 		width_ = width;
 		height_ = height;
+		scale_ = window_kind::drawScaleFor(native_, editorScale_, owner_);
 		window_kind::resize(*shell_->window, fullWidth(), fullHeight());
 		window_kind::placeChild(content_, padPx(), titlePx(), static_cast<int>(width_), static_cast<int>(height_));
 		layOut(); // at once, from the size asked for: the window's own notice of it comes later, or not before the next draw
 	}
 	void setScale(double scale) override {
 		if (scale > 0.0) {
-			scale_ = static_cast<float>(scale); // laid out by the `setContentSize` that follows
+			editorScale_ = static_cast<float>(scale);
+			setContentSize(width_, height_); // our furniture follows the scale at once; the plugin keeps the size it has until it says another
 		}
 	}
 	void show() override {
@@ -262,8 +264,10 @@ public:
 			shell_->panel->redraw();
 		}
 		window_kind::handKeyboardBack(native_, content_);
-		if (const float drawn = window_kind::scaleOf(*shell_->window); drawn > 0.0f && drawn != scale_) {
-			layOut(); // the window took a scale of its own (another monitor)
+		// ANOTHER SCREEN: the window took a scale of its own, or is to be drawn at another; it is sized and laid out again.
+		if (const float drawn = window_kind::scaleOf(*shell_->window), want = window_kind::drawScaleFor(native_, editorScale_, owner_);
+		    want != scale_ || (drawn > 0.0f && drawn != want)) {
+			setContentSize(width_, height_);
 		}
 		// LAST: what it delivers may close this frame, so only the shell is touched afterwards. Never inside itself.
 		if (Shell* shell = shell_.get(); shell->window->window() != nullptr && !shell->delivering) {
@@ -312,6 +316,8 @@ private:
 	bool putAway_ = false;
 	int keptX_ = 0;
 	int keptY_ = 0;
+	/// The editor's scale, and the scale this window is drawn at (`window_kind::drawScaleFor`: on another screen they may differ).
+	float editorScale_ = 1.0f;
 	float scale_ = 1.0f;
 	uint32_t width_ = 0;
 	uint32_t height_ = 0;

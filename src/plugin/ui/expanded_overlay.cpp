@@ -478,7 +478,7 @@ uint64_t ExpandedOverlay::editorWindowId() const {
 
 void ExpandedOverlay::layOutDetached(Slot& slot) {
 	DetachedShell& shell = *slot.shell;
-	shell.scale = dpiScale() > 0.0f ? dpiScale() : 1.0f;
+	shell.scale = window_kind::drawScaleFor(shell.native, dpiScale() > 0.0f ? dpiScale() : 1.0f, editorWindowId());
 	const visage::Point content = contentSizeOf(slot);
 	const float width = content.x + 2.0f * kPanelPad;
 	const float height = content.y + kTitleHeight + 2.0f * kPanelPad;
@@ -523,8 +523,8 @@ void ExpandedOverlay::detach(Slot& slot) {
 	}
 	else if (editor != 0 && window_kind::position(editor, &x, &y)) {
 		const visage::Point origin = positionInWindow() + visage::Point { here.x(), here.y() };
-		window_kind::moveTo(shell->native, x + static_cast<int>(std::lround(origin.x * shell->scale)),
-		                    y + static_cast<int>(std::lround(origin.y * shell->scale)));
+		const double unit = window_kind::screenUnitsPerLogical(editor, shell->scale);
+		window_kind::moveTo(shell->native, x + static_cast<int>(std::lround(origin.x * unit)), y + static_cast<int>(std::lround(origin.y * unit)));
 	}
 	std::unique_ptr<Slot> taken = std::move(*at);
 	slots_.erase(at);
@@ -1062,9 +1062,11 @@ bool ExpandedOverlay::updateContent() {
 			told = true;
 		}
 		// A DETACHED WINDOW FOLLOWS THE EDITOR'S SCALE, which moves nothing logical.
-		if (slot->shell != nullptr && dpiScale() > 0.0f
-		    && (slot->shell->scale != dpiScale() || (window_kind::scaleOf(*slot->shell->window) > 0.0f && window_kind::scaleOf(*slot->shell->window) != dpiScale()))) {
-			layOutDetached(*slot);
+		if (slot->shell != nullptr && dpiScale() > 0.0f) {
+			const float want = window_kind::drawScaleFor(slot->shell->native, dpiScale(), editorWindowId());
+			if (const float drawn = window_kind::scaleOf(*slot->shell->window); slot->shell->scale != want || (drawn > 0.0f && drawn != want)) {
+				layOutDetached(*slot); // the zoom moved, or the window is on another screen
+			}
 		}
 	}
 	// THE DETACHED WINDOWS' OWN EVENTS, by id: what one delivers may close any panel.

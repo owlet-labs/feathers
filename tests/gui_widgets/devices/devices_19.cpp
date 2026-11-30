@@ -1141,3 +1141,47 @@ TEST_CASE("the In use switch changes a Plugin card's height to the rows in use, 
 	chip->onMouseUp().callback(at(chip->width() * 0.5f, chip->height() * 0.5f));
 	CHECK(card->height() == fittedCard(*card, 2, false));
 }
+
+TEST_CASE("the plugin's window is exactly the size the plugin says at every zoom whether the plugin takes the scale or refuses it") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		return;
+	}
+	setGuest(FEATHERS_CLAP_PROBE_PATH);
+	feathers::hosting::Module module;
+	std::string error;
+	REQUIRE_MESSAGE(module.open(FEATHERS_CLAP_PROBE_PATH, error), error);
+	const auto refuse = reinterpret_cast<void (*)(bool)>(module.symbol("feathers_probe_refuse_scale"));
+	REQUIRE(refuse != nullptr);
+	for (const bool refuses : { false, true }) {
+		for (const float opened : { 1.0f, 1.75f }) {
+			CAPTURE(refuses);
+			CAPTURE(opened);
+			refuse(refuses);
+			PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
+			if (!r) {
+				break;
+			}
+			r.d->card->setDpiScale(opened);
+			const feathers::hosting::PluginFrame* frame = openedFrame(r);
+			for (const float scale : { opened, 1.0f, 1.25f, 1.5f, 1.75f, 1.25f }) {
+				CAPTURE(scale);
+				r.d->card->setDpiScale(scale);
+				pl::kAudioOps.service(r.inst->storage);
+				// THE PROBE'S EDITOR: its own size times the scale it took, its own size where it takes none.
+				const float took = refuses ? 1.0f : scale;
+				const auto at = frame->contentRect();
+				CHECK(at.width == static_cast<int>(std::lround(probe::kGuiWidth * took)));
+				CHECK(at.height == static_cast<int>(std::lround(probe::kGuiHeight * took)));
+				// AND ONLY OUR HEAD AND MARGIN FOLLOW THE ZOOM.
+				const int pad = static_cast<int>(std::lround(ui::ExpandedOverlay::kPanelPad * scale));
+				ui::window_kind::Facts native;
+				REQUIRE(ui::window_kind::facts(frame->windowId(), &native));
+				CHECK(at.x == pad);
+				CHECK(native.width == at.width + 2 * pad);
+			}
+			pl::closeEditor(r.inst->storage);
+			ui::releaseRetiredPluginWindows();
+		}
+	}
+	refuse(false);
+}

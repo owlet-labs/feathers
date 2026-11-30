@@ -44,6 +44,16 @@ void applyScale(visage::ApplicationWindow& window, float scale, int width, int h
 	native->handleResized(width, height);
 }
 
+#if !defined(__APPLE__)
+float drawScaleFor(uint64_t, float editorScale, uint64_t) {
+	return editorScale;
+}
+
+double screenUnitsPerLogical(uint64_t, float editorScale) {
+	return editorScale;
+}
+#endif
+
 float scaleOf(const visage::ApplicationWindow& window) {
 	return window.window() != nullptr ? window.window()->drawScale() : 0.0f;
 }

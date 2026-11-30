@@ -41,6 +41,11 @@ void resize(visage::ApplicationWindow& window, int width, int height);
 void applyScale(visage::ApplicationWindow& window, float scale, int width, int height);
 /// Show or hide a child made by `makeChild`: it stands above everything its window draws, so it steps aside while a menu of ours is open there.
 void setChildShown(uint64_t child, bool shown);
+/// THE SCALE `window` IS TO BE DRAWN AT, where the editor (`editor`, its window) draws at `editorScale`: the same number where a screen's units are pixels;
+/// on macOS the editor's zoom over the backing scale of the screen THIS window is on, which may be another than the editor's.
+[[nodiscard]] float drawScaleFor(uint64_t window, float editorScale, uint64_t editor);
+/// How far one logical unit of the editor's reaches in the units `position` and `moveTo` speak.
+[[nodiscard]] double screenUnitsPerLogical(uint64_t editor, float editorScale);
 /// The scale the window is being drawn at (0 without a native window).
 [[nodiscard]] float scaleOf(const visage::ApplicationWindow& window);
 /// Where the window's top-left stands on the screen, and moving it there.

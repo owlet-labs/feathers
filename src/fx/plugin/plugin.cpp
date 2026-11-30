@@ -377,10 +377,11 @@ struct OpsPlugin {
 			return;
 		}
 		frame->setScale(scale);
-		uint32_t width = static_cast<uint32_t>(frame->contentRect().width);
-		uint32_t height = static_cast<uint32_t>(frame->contentRect().height);
-		(void)hosted->guiRescale(scale, &width, &height);
-		frame->setContentSize(width, height);
+		uint32_t width = 0;
+		uint32_t height = 0;
+		if (hosted->guiRescale(scale, &width, &height)) {
+			frame->setContentSize(width, height); // in the plugin's own units, as it says them: never the frame's pixels handed back
+		}
 	}
 
 	/// **CLOSE IT: the plugin's editor first, then our frame, then the descriptor given back** — never the other way, and the plugin's window is not touched after.

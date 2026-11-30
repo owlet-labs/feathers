@@ -441,7 +441,12 @@ void guiClose(const clap_plugin* p) {
 	s.report.guiShown = false;
 }
 void guiDestroy(const clap_plugin* p) { guiClose(p); }
+/// `feathers_probe_refuse_scale`: the editor takes no scale from its host and stays its own size.
+std::atomic<bool> gRefuseScale { false };
 bool guiSetScale(const clap_plugin* p, double scale) {
+	if (gRefuseScale.load()) {
+		return false;
+	}
 	self(p).report.guiScale = scale;
 	return true;
 }
@@ -899,5 +904,8 @@ CLAP_EXPORT void feathers_probe_ask_every_block(uint32_t on) {
 	}
 }
 CLAP_EXPORT void feathers_probe_extra_params(uint32_t n) { gExtraParams.store(n); }
+#if defined(__linux__) && !defined(FEATHERS_PROBE_NO_GUI)
+CLAP_EXPORT void feathers_probe_refuse_scale(bool refuse) { gRefuseScale.store(refuse); }
+#endif
 CLAP_EXPORT uint32_t feathers_probe_pending() { return gLast != nullptr ? self(gLast).pendingCount : 0u; }
 }

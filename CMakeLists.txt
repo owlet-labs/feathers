@@ -532,7 +532,7 @@ target_compile_options(feathers-synth PRIVATE ${FEATHERS_FP_EXACT})
 # The editor's half of the parameter road, built apart from the editor itself for the same reason the
 # param contract is built apart from the plugin: it is where the queue and the change detection live,
 # it needs no window and no host, and a test should be able to call it directly.
-add_library(feathers-gui-bridge STATIC src/plugin/audition.cpp src/plugin/gui_bridge.cpp)
+add_library(feathers-gui-bridge STATIC src/plugin/audition.cpp src/plugin/gui_bridge.cpp src/plugin/lane_order.cpp)
 target_include_directories(feathers-gui-bridge PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 # feathers-fx is PUBLIC because the bridge's fx channel takes a fx::filter::State in its interface —
 # setFilterSettings — so every consumer of this library sees that type. It arrived with the channel:

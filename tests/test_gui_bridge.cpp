@@ -41,6 +41,7 @@
 #include "fx/sklitter/sklitter_types.h"
 #include "plugin/device_row.h"
 #include "plugin/audition.h"
+#include "plugin/lane_order.h"
 #include "dsp/slice_build.h"
 #include "plugin/character_params.h"
 #include "plugin/rotate_sound.h"
@@ -4420,9 +4421,98 @@ TEST_CASE("the state blocks come in one pinned order, and it is append-only") {
 	// **AND 52 SINCE THE `likes` BLOCK WAS APPENDED** (backlog ON), on the same terms.
 	// **AND 53 SINCE THE `preset` BLOCK WAS APPENDED** (backlog QC: which preset the patch came from), on the same terms.
 	// **AND 54 SINCE THE `drumlanes` BLOCK WAS APPENDED after it** (drum proposal §17 P4), on the same terms.
-	// **AND 55 SINCE THE SYNTH'S MACROS MOVED ONTO THE BOUND MACROS 8** (synth Macros 8 plan, S2): the `macros` block is written with a count of zero, so a 54
-	// build refuses the patch rather than read its macros as unipolar knobs with dangling routes; 54 and older are still read, and migrated at load.
-	CHECK(static_cast<int>(feathers::kStateVersion) == 55);
+	// **AND 55 SINCE CHAIN ORDER BECAME TIME ORDER** in the fx lane: no block moved, the byte says which order a lane was written to play in, and a
+	// stream below it has its lane migrated on load (`migrateLaneOrder`).
+	CHECK(static_cast<int>(feathers::kStateVersionLaneTimeOrder) == 55);
+	// **AND 56 SINCE THE SYNTH'S MACROS MOVED ONTO THE BOUND MACROS 8** (synth Macros 8 plan, S2): the `macros` block is written with a count of zero, so a 55
+	// build refuses the patch rather than read its macros as unipolar knobs with dangling routes; 55 and older are still read, and migrated at load.
+	CHECK(static_cast<int>(feathers::kStateVersion) == 56);
+	CHECK(static_cast<int>(feathers::kStateVersionBoundMacros) == 56);
+}
+
+namespace {
+
+/// A LANE FILTER FOR A HAND-BUILT PATCH: its id, whether it is on, and whether it is Poly.
+feathers::rack::RackPatch::Device laneFilter(uint32_t id, bool enabled, bool poly, uint32_t chain = feathers::kLaneChain) {
+	feathers::rack::RackPatch::Device d;
+	d.chain = chain;
+	std::strncpy(d.tag.data(), feathers::fx::filter::kTraits.tag, d.tag.size() - 1);
+	d.instanceId = id;
+	d.values.push_back(feathers::rack::RackPatch::Value::of("filter_enabled", enabled ? 1.0f : 0.0f));
+	d.values.push_back(feathers::rack::RackPatch::Value::of("filter_poly", poly ? 1.0f : 0.0f));
+	return d;
+}
+
+std::vector<uint32_t> idsOf(const feathers::rack::RackPatch& patch, uint32_t chain) {
+	std::vector<uint32_t> ids;
+	for (const auto& d : patch.device) {
+		if (d.chain == chain) {
+			ids.push_back(d.instanceId);
+		}
+	}
+	return ids;
+}
+
+} // namespace
+
+TEST_CASE("lane order migration: a Poly device after a bus device is moved ahead of it, in the order the Poly devices already ran in") {
+	const auto migrate = [](std::vector<feathers::rack::RackPatch::Device> devices, size_t* moved = nullptr) {
+		feathers::rack::RackPatch patch;
+		patch.device = std::move(devices);
+		const size_t n = feathers::migrateLaneOrder(patch, feathers::hostCatalogue(), static_cast<uint32_t>(feathers::kLaneChain));
+		if (moved != nullptr) {
+			*moved = n;
+		}
+		return idsOf(patch, static_cast<uint32_t>(feathers::kLaneChain));
+	};
+	size_t moved = 0;
+	// B P -> P B
+	CHECK(migrate({ laneFilter(10, true, false), laneFilter(11, true, true) }, &moved) == std::vector<uint32_t> { 11, 10 });
+	CHECK(moved == 1);
+	// B P1 P2 B2 -> P1 P2 B B2: both go, in their own order
+	CHECK(migrate({ laneFilter(10, true, false), laneFilter(11, true, true), laneFilter(12, true, true), laneFilter(13, true, false) }, &moved)
+	      == std::vector<uint32_t> { 11, 12, 10, 13 });
+	CHECK(moved == 2);
+	// P B stays: already the order it played in
+	CHECK(migrate({ laneFilter(10, true, true), laneFilter(11, true, false) }, &moved) == std::vector<uint32_t> { 10, 11 });
+	CHECK(moved == 0);
+	// A SWITCHED-OFF BUS DEVICE IS ABSENT: B(off) P stays, and B(off) B P becomes B(off) P B
+	CHECK(migrate({ laneFilter(10, false, false), laneFilter(11, true, true) }, &moved) == std::vector<uint32_t> { 10, 11 });
+	CHECK(moved == 0);
+	CHECK(migrate({ laneFilter(10, false, false), laneFilter(11, true, false), laneFilter(12, true, true) }, &moved)
+	      == std::vector<uint32_t> { 10, 12, 11 });
+	CHECK(moved == 1);
+	// NO POLY AT ALL, AND NO BUS AT ALL
+	CHECK(migrate({ laneFilter(10, true, false), laneFilter(11, true, false) }, &moved) == std::vector<uint32_t> { 10, 11 });
+	CHECK(moved == 0);
+	CHECK(migrate({ laneFilter(10, true, true), laneFilter(11, true, true) }, &moved) == std::vector<uint32_t> { 10, 11 });
+	CHECK(moved == 0);
+}
+
+TEST_CASE("lane order migration: a container stops the scan, the strip is left alone, and a device this build does not know is never crossed") {
+	feathers::rack::RackPatch patch;
+	feathers::rack::RackPatch::Device chain;
+	chain.chain = static_cast<uint32_t>(feathers::kLaneChain);
+	std::strncpy(chain.tag.data(), feathers::composite::kTraits.tag, chain.tag.size() - 1);
+	chain.instanceId = 20;
+	// B C P: the Chain may hold Poly devices of its own, so moving P across it would change the order the voices ran in
+	patch.device = { laneFilter(10, true, false), chain, laneFilter(11, true, true) };
+	CHECK(feathers::migrateLaneOrder(patch, feathers::hostCatalogue(), static_cast<uint32_t>(feathers::kLaneChain)) == 0);
+	CHECK(idsOf(patch, static_cast<uint32_t>(feathers::kLaneChain)) == std::vector<uint32_t> { 10, 20, 11 });
+	// B P C P2: P moves (before the container), P2 stays
+	patch.device = { laneFilter(10, true, false), laneFilter(11, true, true), chain, laneFilter(12, true, true) };
+	CHECK(feathers::migrateLaneOrder(patch, feathers::hostCatalogue(), static_cast<uint32_t>(feathers::kLaneChain)) == 1);
+	CHECK(idsOf(patch, static_cast<uint32_t>(feathers::kLaneChain)) == std::vector<uint32_t> { 11, 10, 20, 12 });
+	// THE STRIP (chain 0) IS NOT THE LANE: the same shape there is untouched, and its devices keep their places among the others
+	patch.device = { laneFilter(1, true, false, 0), laneFilter(2, true, true, 0), laneFilter(10, true, false), laneFilter(11, true, true) };
+	CHECK(feathers::migrateLaneOrder(patch, feathers::hostCatalogue(), static_cast<uint32_t>(feathers::kLaneChain)) == 1);
+	CHECK(idsOf(patch, 0) == std::vector<uint32_t> { 1, 2 });
+	CHECK(idsOf(patch, static_cast<uint32_t>(feathers::kLaneChain)) == std::vector<uint32_t> { 11, 10 });
+	// A TAG THIS BUILD CANNOT RUN is never crossed
+	feathers::rack::RackPatch::Device stranger = laneFilter(30, true, false);
+	std::strncpy(stranger.tag.data(), "zzzz", stranger.tag.size() - 1);
+	patch.device = { laneFilter(10, true, false), stranger, laneFilter(11, true, true) };
+	CHECK(feathers::migrateLaneOrder(patch, feathers::hostCatalogue(), static_cast<uint32_t>(feathers::kLaneChain)) == 0);
 }
 
 TEST_CASE("backlog DN: the master meter's readings cross the bridge as published — at rest they read silence, no peak and no clip; a non-finite reading is dropped rather than crossed") {

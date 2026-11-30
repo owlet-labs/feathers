@@ -10660,6 +10660,122 @@ TEST_CASE("synth macros, old state: a default patch with untouched macros loads 
 	verifySynthMacroBlob("synth_macro_default");
 }
 
+//------------------------------------------------------------------------------------------------//
+// THE FX LANE'S ORDER: PATCHES WRITTEN WHEN A POLY DEVICE RAN AHEAD OF EVERY BUS DEVICE (tests/fixtures/old_states/lane_*)  //
+//------------------------------------------------------------------------------------------------//
+//
+// The blobs are what the plugin's own `state.save` wrote (kStateVersion 54) when a Poly device ran inside the voices ahead of every bus device whatever the lane's
+// order said, and each manifest holds the lane as that build read it back and its renders (eight blocks and 200 later, a held C4). From kStateVersion 55 a Poly
+// device after a bus device runs after it, so such a lane is MIGRATED ON LOAD: the Poly devices move ahead of the first bus device and the patch sounds as it did.
+// Each case loads one through `state.load` of the real plugin and asserts the lane's order by value against the order the migration is to leave, the renders
+// within 1e-5 x their peak, then saves, loads that into a fresh plugin and asserts the same (the new save is a 55: nothing moves a second time).
+
+#include "fixtures/old_states/lane_order_facts.inc"
+
+namespace {
+
+/// THE OLD LANE, parsed from the manifest's `lane` lines.
+std::vector<lo::LaneDevice> oldLaneOf(const sm::Manifest& manifest) {
+	std::vector<lo::LaneDevice> lane;
+	for (const std::string& fact : manifest.facts) {
+		std::istringstream words(fact);
+		std::string tag;
+		std::string word;
+		size_t at = 0;
+		lo::LaneDevice d;
+		std::string kind;
+		words >> tag >> at >> word >> kind >> word >> d.enabled >> word >> d.poly >> word >> d.value;
+		d.kind = kind.empty() ? '?' : kind[0];
+		REQUIRE(tag == "lane");
+		REQUIRE(at == lane.size());
+		lane.push_back(d);
+	}
+	return lane;
+}
+
+void verifyLaneOrderBlob(const char* name, const std::vector<size_t>& newOrder) {
+	const std::string base = std::string(FEATHERS_OLD_STATE_FIXTURES) + "/" + name;
+	const sm::Manifest manifest = sm::readManifest(base + ".manifest");
+	REQUIRE(manifest.first.size() == 64);
+	REQUIRE(manifest.late.size() == 64);
+	std::vector<uint8_t> bytes = oldstate::readBytes(base + ".state");
+	REQUIRE_FALSE(bytes.empty());
+	REQUIRE(bytes[0] == 54); // written before chain order was time order
+	const std::vector<lo::LaneDevice> before = oldLaneOf(manifest);
+	REQUIRE(newOrder.size() == before.size());
+	for (int generation = 0; generation < 2; ++generation) {
+		CAPTURE(generation); // 0: the blob as it was written; 1: what this build saved of it, loaded again
+		HostedPlugin host;
+		REQUIRE(sm::loadBytes(host.plugin(), bytes));
+		settle(host);
+		const std::vector<lo::LaneDevice> lane = lo::readLane(host.plugin());
+		REQUIRE(lane.size() == before.size());
+		for (size_t at = 0; at < lane.size(); ++at) {
+			CAPTURE(at);
+			const lo::LaneDevice& want = before[newOrder[at]];
+			CHECK(lane[at].kind == want.kind);
+			CHECK(lane[at].enabled == want.enabled);
+			CHECK(lane[at].poly == want.poly);
+			CHECK(lane[at].value == doctest::Approx(want.value).epsilon(1e-5));
+		}
+		bytes = sm::saveBytes(host.plugin());
+		CHECK(bytes[0] == 55);
+		const sm::Renders renders = sm::render(host);
+		oldstate::verifyRender(manifest.first, renders.first);
+		oldstate::verifyRender(manifest.late, renders.late);
+	}
+}
+
+} // namespace
+
+TEST_CASE("lane order, old state: a Poly filter after a bus filter is moved ahead of it on load, and the patch sounds as the old build played it") {
+	verifyLaneOrderBlob("lane_poly_after_bus", { 1, 0 });
+}
+
+TEST_CASE("lane order, old state: two Poly filters after a bus filter go ahead of the first bus filter in their own order, the last bus filter stays last") {
+	verifyLaneOrderBlob("lane_two_poly_after_bus", { 1, 2, 0, 3 });
+}
+
+TEST_CASE("lane order, old state: a Poly filter already ahead of the bus filter, and one after a switched-off bus filter, are left where they stand") {
+	verifyLaneOrderBlob("lane_poly_before_bus", { 0, 1 });
+	verifyLaneOrderBlob("lane_poly_after_off_bus", { 0, 1 });
+}
+
+TEST_CASE("lane order, old state: the same lane in the OLD order, built by this build, sounds different — the migration is what keeps the old sound") {
+	// NOT VACUOUS: a build that did not migrate would play this lane (a bus filter, then the Poly shaper) in chain order, and that is not what the old build played.
+	const std::string base = std::string(FEATHERS_OLD_STATE_FIXTURES) + "/lane_poly_after_bus";
+	const sm::Manifest manifest = sm::readManifest(base + ".manifest");
+	const std::vector<lo::LaneDevice> old = oldLaneOf(manifest);
+	REQUIRE(old.size() == 2);
+	HostedPlugin host;
+	const clap_plugin* p = host.plugin();
+	const auto* chain = testChainOf(p);
+	REQUIRE(chain->add_device(p, feathers::fx::shaper::kTraits.tag) != UINT32_MAX);
+	settle(host);
+	REQUIRE(old[0].kind == 'F');
+	REQUIRE(old[1].kind == 'S');
+	REQUIRE(chain->set_control(p, 0, "Filter Enabled", old[0].enabled ? 1.0 : 0.0));
+	REQUIRE(chain->set_control(p, 0, "Filter Poly", old[0].poly ? 1.0 : 0.0));
+	REQUIRE(chain->set_control(p, 0, "Filter Cutoff", old[0].value));
+	REQUIRE(chain->set_control(p, 1, "Enabled", old[1].enabled ? 1.0 : 0.0));
+	REQUIRE(chain->set_control(p, 1, "Shaper Poly", old[1].poly ? 1.0 : 0.0));
+	REQUIRE(chain->set_control(p, 1, "Shaper Drive", old[1].value));
+	settle(host);
+	const sm::Renders renders = sm::render(host);
+	double worst = 0.0;
+	double peak = 0.0;
+	for (size_t i = 0; i < 64; ++i) {
+		worst = std::max(worst, std::fabs(static_cast<double>(renders.late[i]) - static_cast<double>(manifest.late[i])));
+		peak = std::max(peak, std::fabs(static_cast<double>(manifest.late[i])));
+	}
+	CHECK(worst > 1e-2 * peak);
+}
+
+#ifdef FEATHERS_OLD_STATE_GEN
+#include "fixtures/old_states/generate_synth_macros.inc"
+#endif
+
+
 namespace {
 
 /// HOW MANY MACROS 8 THE STRIP HOLDS in a save, and how many of them are bound; and the first strip device's tag.
@@ -10752,7 +10868,3 @@ TEST_CASE("synth macros, new patch: a save without the bound Macros 8 loads with
 	CHECK(added.total == 1);
 	CHECK(added.bound == 0);
 }
-
-#ifdef FEATHERS_OLD_STATE_GEN
-#include "fixtures/old_states/generate_synth_macros.inc"
-#endif

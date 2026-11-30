@@ -32,6 +32,7 @@
 #include "plugin/feathers_entry.h"
 #include "plugin/feathers_test_chain.h"
 #include "plugin/gui.h"
+#include "plugin/lane_order.h"
 #include "plugin/editor_lanes.h"
 #include "plugin/event_log.h"
 #include "plugin/gui_bridge.h"
@@ -889,6 +890,10 @@ protected:
 			      if (!*present) {
 				      *patch = rack::RackPatch {};
 			      }
+			      // A LANE SAVED BEFORE CHAIN ORDER WAS TIME ORDER plays as it sounded: its Poly devices stand ahead of its bus devices.
+			      else if (loadVersion_ < kStateVersionLaneTimeOrder) {
+				      loadLaneMoved_ = migrateLaneOrder(*patch, hostCatalogue(), kLaneChain);
+			      }
 			      // ONE SIDE ONLY — THE BRIDGE — and what makes that correct: every restore PUBLISHES the
 			      // bridge's record, and `publishEditorLanes` has the synth adopt the published chains
 			      // whenever they moved (`Synth::adoptChains`, chain-as-a-device 5b C4), from BOTH entry
@@ -1155,6 +1160,8 @@ protected:
 		}
 		chainsParseReport_ = {};
 		chainsRestoreReport_ = {};
+		loadVersion_ = version; // the chains block reads it (`migrateLaneOrder`)
+		loadLaneMoved_ = 0;
 		std::array<Commit, kStateBlockOrder.size()> commits;
 		const auto blocks = stateBlocks();
 		for (size_t i = 0; i < blocks.size(); ++i) {
@@ -1191,6 +1198,9 @@ protected:
 		                   + (trailered ? " end-marker=ok" : " end-marker=none (v49)");
 		if (in.at != bytes.size()) {
 			line += " unread=" + std::to_string(bytes.size() - in.at);
+		}
+		if (loadLaneMoved_ > 0) {
+			line += " lane-order-migrated=" + std::to_string(loadLaneMoved_) + " (Poly devices moved ahead of the bus devices they used to run before)";
 		}
 		rack::LoadReport report = chainsParseReport_;
 		report.merge(chainsRestoreReport_);
@@ -3473,6 +3483,9 @@ private:
 	eventlog::Instance log_ { kDescriptor.id };
 	/// What the last load's chains block said while it PARSED, and what restoring it said — the log's detail.
 	rack::LoadReport chainsParseReport_ {};
+	/// THE VERSION OF THE STREAM BEING LOADED, for the chains block (`migrateLaneOrder`), and how many lane devices it moved. Main thread, inside `loadWalk`.
+	uint8_t loadVersion_ = kStateVersion;
+	size_t loadLaneMoved_ = 0;
 	rack::LoadReport chainsRestoreReport_ {};
 	/// **THE HOST'S RENAME SUBSCRIPTION, DECLARED AFTER `bridge_` SO IT IS DESTROYED BEFORE IT** — the
 	/// callback captures `this`, and members die in reverse order. (The token would be safe the other

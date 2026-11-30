@@ -331,10 +331,10 @@ TEST_CASE("undo, B4: the Spectral master switch, a sound's Curve switch and Flat
 //------------------------------------------------------------------------------------------------//
 
 TEST_CASE("undo, B5: a macro's rename, polarity and type are a step each, and undo puts each back by value") {
-	ModFixture f;
+	ModFixture f(true);
 	ui::EditHistory& history = *f.gui.history();
 	constexpr size_t kMacro = 1;
-	ui::MacroSlot* slot = f.panel->macroSlotForTest(kMacro);
+	ui::MacroSlot* slot = f.macroSlot(kMacro);
 	REQUIRE(slot != nullptr);
 
 	SUBCASE("rename") {
@@ -614,9 +614,9 @@ TEST_CASE("relative macro: N turns of +d move Gamma's base by N.d.depth past the
 }
 
 TEST_CASE("relative macro: the header slot turns into an endless encoder, and one drag on it is one undo step") {
-	ModFixture f;
+	ModFixture f(true);
 	ui::EditHistory& history = *f.gui.history();
-	ui::MacroSlot* slot = f.panel->macroSlotForTest(0);
+	ui::MacroSlot* slot = f.macroSlot(0);
 	REQUIRE(slot != nullptr);
 	// THE MENU OFFERS IT ON A HEADER MACRO, and picking it is the type.
 	const std::vector<std::string> labels = ui::macroMenuLabelsForTest(slot->menuHooks());
@@ -634,7 +634,7 @@ TEST_CASE("relative macro: the header slot turns into an endless encoder, and on
 	const ParamId gamma = soundParam(0, SoundField::Gamma);
 	const double span = descOf(gamma).max - descOf(gamma).min;
 	const float depth = 0.5f;
-	f.bridge.setRouteAmount(backplane::Source::core(0), coreParam(gamma), depth);
+	f.bridge.setRouteAmount(backplane::Source::output(f.bridge.boundMacrosDevice(), 0), coreParam(gamma), depth);
 	const double base0 = f.bridge.soundGamma().base[0];
 	const size_t steps = history.length();
 

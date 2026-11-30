@@ -1982,23 +1982,5 @@ TEST_CASE("every press on a mod card's face selects it - the outline and the key
 		agree("after a press on a folded head");
 	}
 
-	SUBCASE("a press OFF every card leaves the selection where it was, and the outline with it") {
-		selectOther(1); // selects card 0
-		// THE MACRO ROW'S FIRST KNOB — the strip's own furniture, no card under it.
-		ui::Knob* macro = f.knobFor(static_cast<ParamId>(feathers::macroParam(0)));
-		REQUIRE(macro != nullptr);
-		const visage::Point where = macro->positionInWindow()
-		                            + visage::Point { macro->width() * 0.5f, macro->faceDiameter() * 0.5f };
-		visage::Frame* focus = pressAt(where);
-		CHECK(focus == static_cast<visage::Frame*>(panel));
-		CHECK(panel->selectedInstanceForTest() == idAt(0));
-		agree("after a press on a macro knob");
-		// AND DELETE FROM HERE TAKES THE OUTLINED CARD, which is the one the strip says is selected.
-		const feathers::DeviceInstanceId outlined = idAt(0);
-		REQUIRE(keyFromFocus(focus, visage::KeyEvent { visage::KeyCode::Delete, 0, true }));
-		REQUIRE(f.bridge.modRack().count == 1);
-		CHECK(f.bridge.modRack().device[0].instanceId != outlined);
-		agree("after Delete from the panel");
-	}
 }
 

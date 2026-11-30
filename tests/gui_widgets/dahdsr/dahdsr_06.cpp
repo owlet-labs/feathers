@@ -1239,11 +1239,12 @@ TEST_CASE("the strip asks the RACK whether a source is its own, not the lane's n
 
 	SUBCASE("a macro is still a macro, and a weight source is still nobody's") {
 		// THE OTHER TWO ARMS OF THE DISPATCH, so "not the rack's" is not quietly reading as "a macro".
+		// A BUILT-IN MACRO HAS NO COLUMN ANY MORE (the bound Macros 8's card holds the macros): no rectangle, no arrow, no height.
 		const backplane::Source macro = backplane::Source::core(0);
 		REQUIRE(macro.index < feathers::kMacroCount);
-		CHECK(panel->sourceBounds(macro).width() > 0.0f);
-		CHECK(panel->arrowBounds(macro).width() > 0.0f);
-		CHECK(panel->sourceHeight(macro) == doctest::Approx(ui::ModPanel::kMacroRowHeight));
+		CHECK(panel->sourceBounds(macro).width() == doctest::Approx(0.0f));
+		CHECK(panel->arrowBounds(macro).width() == doctest::Approx(0.0f));
+		CHECK(panel->sourceHeight(macro) == doctest::Approx(0.0f));
 		// A WEIGHT SOURCE HAS NO RECTANGLE IN THIS STRIP AT ALL — `sourceBounds` has said so since it
 		// was written, and `arrowBounds` now agrees with it instead of computing a column past the end.
 		const backplane::Source weight = backplane::Source::core(feathers::kFirstWeightSource);

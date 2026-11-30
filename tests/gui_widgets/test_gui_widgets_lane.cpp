@@ -621,14 +621,6 @@ TEST_CASE("a folded card is its head row, and what is under it comes up to meet 
 		}
 	}
 
-	SUBCASE("and the macro row is never hidden by a fold, because it is not a card") {
-		// THE HEADER ROW IS PERMANENT. It is the mod-IN — the only modulation a host with no
-		// modulation lane of its own can give this plugin — so no per-card verb may take it away.
-		ui::Knob* dial = f.knobFor(static_cast<ParamId>(macroParam(0)));
-		REQUIRE(dial != nullptr);
-		CHECK(dial->isVisible());
-	}
-
 	SUBCASE("and folding arms nothing, which is the mock's stopPropagation") {
 		// A hand tidying a card away has said nothing about which macro it is pointing, so no knob
 		// anywhere may become mappable.
@@ -790,35 +782,15 @@ TEST_CASE("the strip scrolls rather than leaving its last card off the end") {
 		f.panel->setScroll(0.0f);
 		REQUIRE(f.panel->maxScroll() > 0.0f);
 
-		// THE MACRO ROW IS THE FIRST THING IN THE STRIP since it stopped being four cards, so the
-		// scroll's effect is measured on it — a column's own coordinate, and the dial that lives in it.
-		const visage::Bounds firstColumn = f.panel->macroColumnBounds(0);
-		const visage::Point onFirst { firstColumn.x() + firstColumn.width() * 0.5f,
-			                          firstColumn.y() + firstColumn.height() - 4.0f };
-		REQUIRE(f.panel->hitAt(onFirst).source == macroSourceAt(0));
-
-		std::vector<ui::Knob*> dials;
-		collectKnobs(f.panel, &dials);
-		REQUIRE(dials.size() == kMacroCount);
-		// IN THE PANEL'S COORDINATES: the dial sits inside its macro's `MacroSlot` (A7), which is the
-		// frame the panel places, so its own y is the slot's offset and never moves.
-		const auto dialY = [&f](const visage::Frame* dial) {
-			float y = 0.0f;
-			for (const visage::Frame* frame = dial; frame != nullptr && frame != f.panel; frame = frame->parent()) {
-				y += frame->y();
-			}
-			return y;
-		};
-		const float dialBefore = dialY(dials[0]);
-
-		const float pitch = ui::ModPanel::kMacroRowHeight + ui::ModPanel::kCardGap;
+		// THE FIRST CARD IS THE FIRST THING IN THE STRIP (the macros are the bound Macros 8's card now), so the scroll's effect is measured on it.
+		const backplane::Source firstSource = backplane::Source::output(f.bridge.rackDeviceAt(0), 0);
+		const visage::Bounds firstColumn = f.panel->sourceBounds(firstSource);
+		REQUIRE(firstColumn.height() > 0.0f);
+		const visage::Point onFirst { firstColumn.x() + firstColumn.width() * 0.5f, firstColumn.y() + 4.0f };
+		const float pitch = ui::ModPanel::kWheelStep;
 		f.panel->setScroll(pitch);
-		// THE DIAL WENT WITH ITS ROW, which is the half a list of CHILD FRAMES gets wrong: the knobs
-		// are placed rather than drawn, so a strip that scrolled its own painting and left its
-		// children behind would look right until you tried to turn one.
-		CHECK(dialY(dials[0]) == doctest::Approx(dialBefore - pitch));
-		// And the geometry moved with it, so a hit test follows without being told.
-		CHECK(f.panel->macroColumnBounds(0).y() == doctest::Approx(firstColumn.y() - pitch));
+		// AND THE GEOMETRY MOVED WITH IT, so a hit test follows without being told.
+		CHECK(f.panel->sourceBounds(firstSource).y() == doctest::Approx(firstColumn.y() - pitch));
 
 		f.panel->setScroll(f.panel->maxScroll());
 		CHECK(f.panel->cvCardBounds().bottom() <= f.panel->height());
@@ -858,9 +830,8 @@ TEST_CASE("the strip scrolls rather than leaving its last card off the end") {
 		f.panel->setBounds(f.panel->x(), f.panel->y(), ui::ModPanel::kWidth, 1000.0f);
 		CHECK(f.panel->maxScroll() == doctest::Approx(0.0f));
 		CHECK(f.panel->scroll() == doctest::Approx(0.0f));
-		CHECK(f.panel->macroRowBounds().y()
-		      == doctest::Approx(ui::ModPanel::kPadTop + ui::ModPanel::kHeadingHeight
-		                         + ui::ModPanel::kCardGap));
+		CHECK(f.panel->sourceBounds(backplane::Source::output(f.bridge.rackDeviceAt(0), 0)).y()
+		      == doctest::Approx(ui::ModPanel::kPadTop + ui::ModPanel::kHeadingHeight + ui::ModPanel::kCardGap));
 		CHECK_FALSE(f.panel->mouseWheel(wheel));
 	}
 }

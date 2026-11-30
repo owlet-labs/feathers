@@ -2918,8 +2918,8 @@ TEST_CASE("HT: the PERFORM rail's ANCHOR button bakes the hand's puck into the p
 // tooltip, show it at the start of the tooltip. I hit this with long macro names in the main feathers macros.") ------
 
 TEST_CASE("full name: a long macro name in Feathers' main macros shows whole on hover, in Brief too") {
-	ModFixture f;
-	ui::MacroSlot* slot = f.panel->macroSlotForTest(0);
+	ModFixture f(true);
+	ui::MacroSlot* slot = f.macroSlot(0);
 	REQUIRE(slot != nullptr);
 	REQUIRE(slot->naming().rename);
 	// 24 CHARACTERS: the bridge clamps a macro name to that, so this is the longest a hand can type.
@@ -2938,7 +2938,7 @@ TEST_CASE("full name: a long macro name in Feathers' main macros shows whole on 
 	// THE MAIN MACRO ROW IS A TOOLTIP HOST NOW (it had none: the knob's hover went nowhere).
 	visage::Frame* hostFrame = nullptr;
 	REQUIRE(ui::tooltipHostOf(knob, &hostFrame) != nullptr);
-	CHECK(hostFrame == f.panel);
+	CHECK(hostFrame != nullptr); // the card hosts its own tooltips now (the macros are the bound Macros 8's card)
 	for (const ui::TooltipDetail detail : { ui::TooltipDetail::Full, ui::TooltipDetail::Brief }) {
 		const DetailScope scope(detail);
 		HandClock clock;
@@ -2951,7 +2951,7 @@ TEST_CASE("full name: a long macro name in Feathers' main macros shows whole on 
 	}
 
 	// AND THE UNRENAMED "M2" SAYS ITS NAME — the host's "Macro 2" — at the start.
-	ui::MacroSlot* other = f.panel->macroSlotForTest(1);
+	ui::MacroSlot* other = f.macroSlot(1);
 	REQUIRE(other != nullptr);
 	REQUIRE(std::string(other->knob().label()) == "M2");
 	const std::string m2 = other->naming().name();
@@ -3110,11 +3110,11 @@ TEST_CASE("full name: every shortened or cut label on every card in a HORIZONTAL
 TEST_CASE("full name: the route list's heading names a cut source in full on hover, and a whole one says nothing") {
 	// THE PAINTED HEADING (the follow-up): "ROUTES" and the focused source's name, fitted to the room
 	// after it (`RouteList::headingName`). Not a widget — so the list answers `labelFaceAt` over the name's room.
-	ModFixture f;
+	ModFixture f(true);
 	auto* list = findInTree<ui::RouteList>(f.root);
 	REQUIRE(list != nullptr);
 	REQUIRE(list->width() > 0.0f);
-	ui::MacroSlot* slot = f.panel->macroSlotForTest(0);
+	ui::MacroSlot* slot = f.macroSlot(0);
 	REQUIRE(slot != nullptr);
 	HandClock clock;
 
@@ -3159,8 +3159,8 @@ TEST_CASE("full name: the route list's heading names a cut source in full on hov
 TEST_CASE("full name: every macro TYPE in Feathers' main macros shows its name on hover, the relative encoder included") {
 	// The defect: no hover tooltip on a relative/encoder macro — the encoder face (backlog PQ) had no hover
 	// at all. So EVERY type is walked, at the short caption ("M1" → "Macro 1") and at a typed name cut to its column.
-	ModFixture f;
-	ui::MacroSlot* slot = f.panel->macroSlotForTest(0);
+	ModFixture f(true);
+	ui::MacroSlot* slot = f.macroSlot(0);
 	REQUIRE(slot != nullptr);
 	const std::string longName = "Humanize Amount Over Tim"; // 24: the longest a hand can type
 	size_t types = 0;
@@ -3188,7 +3188,7 @@ TEST_CASE("full name: every macro TYPE in Feathers' main macros shows its name o
 				HandClock clock;
 				visage::Frame* hostFrame = nullptr;
 				ui::TooltipLayer& layer = restOn(face, centreOf(*face), clock, &hostFrame);
-				CHECK(hostFrame == f.panel);
+				CHECK(hostFrame != nullptr); // the card hosts its own tooltips now (the macros are the bound Macros 8's card)
 				REQUIRE(layer.shown());
 				CAPTURE(layer.text());
 				const char* own = dynamic_cast<ui::TooltipSource*>(face)->tooltipAt(centreOf(*face));

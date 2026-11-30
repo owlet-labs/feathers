@@ -911,7 +911,9 @@ struct ModFixture {
 	/// thinks. Measured from the editor rather than assumed to be 1.
 	float scale = 1.0f;
 
-	ModFixture() {
+	/// `adoptMacros`: the synth as the product builds it — the bound Macros 8 preloaded at the strip's head (`ParamBridge::adoptBuiltInMacros`), whose card IS the macro UI.
+	/// Off, the strip is empty as the cases that predate the synth's Macros 8 were written.
+	explicit ModFixture(bool adoptMacros = false) {
 		// A FIXTURE THAT ROUTES NOTHING. A fresh bridge carries the default patch's one route — the
 		// strip's envelope into Level (backlog EF) — and every case on this fixture reasons from "no
 		// route" (`routeList().count() == 0`, every end a core end) about the route ITS hand makes. Taking
@@ -921,6 +923,11 @@ struct ModFixture {
 		                      backplane::Destination::core(static_cast<size_t>(modDestinationIndexOf(ParamId::VoiceLevel))),
 		                      0.0f);
 		(void)bridge.takeStateDirty(); // the removal is the fixture's, not a hand's
+		if (adoptMacros) {
+			REQUIRE(bridge.adoptBuiltInMacros());
+			bridge.setRelativeMacrosOffered(true); // as the plugin sets it: the synth's card offers Relative
+			(void)bridge.takeStateDirty();
+		}
 		bridge.refresh();
 		REQUIRE(gui.create(CLAP_WINDOW_API_X11, false));
 		// EXPANDED VIEWS STAY IN THE EDITOR FOR THESE CASES. The popout preference defaults ON, and an
@@ -939,6 +946,21 @@ struct ModFixture {
 		// Every case below wants the canvas the layout was written for.
 		REQUIRE(gui.setSize(static_cast<uint32_t>(Gui::kLogicalWidth * scale),
 		                    static_cast<uint32_t>(Gui::kLogicalHeight * scale)));
+	}
+
+	/// THE BOUND MACROS 8's CARD in the strip (null without `adoptMacros`), and macro n's slot and knob on it — the macro UI the header row's columns used to be.
+	[[nodiscard]] ui::MacrosCard* macrosCard() const {
+		const DeviceInstanceId bound = bridge.boundMacrosDevice();
+		const size_t slot = bound != kNoInstance ? bridge.rackSlotOf(bound) : kNoPosition;
+		return slot != kNoPosition ? const_cast<ui::MacrosCard*>(dynamic_cast<const ui::MacrosCard*>(panel->cardFrameForTest(slot))) : nullptr;
+	}
+	[[nodiscard]] ui::MacroSlot* macroSlot(size_t n) const {
+		ui::MacrosCard* card = macrosCard();
+		return card != nullptr && n < card->slotCount() ? &card->slot(n) : nullptr;
+	}
+	[[nodiscard]] ui::Knob* macroKnob(size_t n) const {
+		ui::MacroSlot* slot = macroSlot(n);
+		return slot != nullptr ? &slot->knob() : nullptr;
 	}
 
 	/// WHERE THE ARROW IS, in the coordinates the top frame receives events in. Exposed so a case can
@@ -972,6 +994,18 @@ struct ModFixture {
 
 	/// Click the real arrow of a real card, through the real tree.
 	void arm(backplane::Source source) {
+		// A BUILT-IN MACRO HAS NO ARROW IN THE STRIP ANY MORE (its column is gone): the arm is the state the arrow would have set — press toggles, a press on another moves.
+		if (!source.isDevice() && source.index < feathers::kMacroCount) {
+			ui::ModState& mod = *gui.modForTest();
+			if (mod.armed() && mod.source() == source) {
+				(void)mod.arm(false);
+			}
+			else {
+				mod.focus(source);
+				(void)mod.arm(true);
+			}
+			return;
+		}
 		const visage::Point at = armPoint(source);
 		dragThroughRoot(root, at, at);
 	}
@@ -1008,7 +1042,7 @@ struct FilterFixture : ModFixture {
 	ui::FxLane* lane = nullptr;
 	ui::FilterCard* card = nullptr;
 
-	FilterFixture() {
+	explicit FilterFixture(bool adoptMacros = false) : ModFixture(adoptMacros) {
 		lane = findInTree<ui::FxLane>(root);
 		REQUIRE(lane != nullptr);
 		card = lane->filterCard();

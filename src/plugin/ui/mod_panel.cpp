@@ -65,14 +65,6 @@ namespace feathers::ui {
 
 namespace {
 
-/// WHAT A MACRO IS CALLED IN THE HEADER ROW, which is a different question from what it is called in
-/// prose — the route list's heading, the tray, anywhere the name has to carry the context alone, which
-/// `ParamBridge::macroName` answers (the user's name, or "Macro N") and modSourceName asks.
-/// A column is 54px and "Macro 1" is most of that in 8px type; the row's own heading already says
-/// what these are, so each knob only has to say WHICH. The long names stay wherever the context does
-/// not.
-constexpr std::array<const char*, kMacroCount> kMacroShortNames { "M1", "M2", "M3", "M4" };
-
 constexpr float kDotDiameter = 8.0f;
 constexpr float kCardPadX = 9.0f;
 constexpr float kCornerRadius = 5.0f;
@@ -180,8 +172,11 @@ std::string modDestinationName(const ParamBridge& bridge, backplane::Destination
 
 std::vector<backplane::Source> feathersSources(const ParamBridge& bridge) {
 	std::vector<backplane::Source> out;
-	for (size_t macro = 0; macro < kMacroCount; ++macro) {
-		out.push_back(macroSourceAt(macro));
+	// THE BUILT-IN MACROS, only while a route from one may still be made (`builtInMacroRoutesAllowed`): the strip's bound Macros 8 holds the macros, walked below like every device.
+	if (bridge.builtInMacroRoutesAllowed()) {
+		for (size_t macro = 0; macro < kMacroCount; ++macro) {
+			out.push_back(macroSourceAt(macro));
+		}
 	}
 	for (size_t slot = 0; slot < kWeightSourceCount; ++slot) {
 		out.push_back(weightSourceAt(slot));
@@ -899,11 +894,7 @@ ModPanel::~ModPanel() {
 	// into a dead object the first time somebody right-clicked it.
 	mod_.setSourceNamer(nullptr);
 	mod_.setSourceLister(nullptr);
-	// AND THE RENAME SUBSCRIPTION, which captures `this` — ended here rather than left to the member's
-	// own destructor so the order is written down: the bridge outlives the editor, and a rename heard
-	// after this panel went would refresh slots that are gone. Only OUR subscription ends; the host's
-	// (A9) is its own token and hears on.
-	renameSubscription_.reset();
+	// OUR LABEL SUBSCRIPTION ends here rather than in the member's own destructor, so the order is written down: the bridge outlives the editor.
 	labelSubscription_.reset();
 }
 
@@ -911,7 +902,6 @@ ModPanel::ModPanel(ParamBridge& bridge, backplane::DeviceHost& host, WidgetRegis
                    Notifier* notifier)
     : Rail("MODULATORS", Rail::Side::Left), bridge_(bridge), host_(host), registry_(registry), mod_(mod),
       history_(history), notifier_(notifier) {
-	relativeTurn_ = std::make_unique<RelativeMacroGesture>(bridge, host);
 	// **THE SELECTION OVER THE STRIP** (backlog PN) — the fx lane's `LaneSelection` over the bridge's strip site,
 	// built FIRST because every layout ends in `applySelection`.
 	LaneSelection::Hooks selectionHooks;
@@ -932,104 +922,12 @@ ModPanel::ModPanel(ParamBridge& bridge, backplane::DeviceHost& host, WidgetRegis
 	                                             std::move(selectionHooks));
 	selectionOverlay_ = std::make_unique<SelectionOverlay>(*selection_);
 	selection_->setPromptHost(this);
-	for (size_t source = 0; source < kMacroCount; ++source) {
-		// SHORT CAPTIONS IN THE ROW. "Macro 1" is 54px of text in a 54px column; the row's own heading
-		// says what these are, so each knob only has to say which. modSourceName still answers with the
-		// full name everywhere a source is named in prose — the route list, the tray — because there
-		// the context is missing.
-		// **THROUGH ITS POLARITY (backlog EG):** the knob is built over a `BipolarMacro` view of the
-		// parameter's control, which reads the bridge's mode each call — so a switch in the menu below
-		// re-ranges the knob, its readout and its default at once, and the parameter underneath, which
-		// the DAW automates, never changes shape. `paramKnob` would have owned the control inside the
-		// knob; here the panel owns both layers, and subscribes the knob for redraws the way it does.
-		const ParamDesc* desc = findParam(static_cast<clap_id>(macroParam(source)));
-		macroParams_.push_back(std::make_unique<ParamControl>(bridge, desc));
-		macroViews_.push_back(std::make_unique<BipolarMacro>(
-		    *macroParams_.back(), [&bridge, source] { return bridge.macroBipolar(source); }));
-		// **A SLOT, NOT A BARE KNOB (A7):** the knob, the chip a Latch or Momentary macro becomes, and
-		// the field Rename opens, over the one view — the type picks which is shown (`macro_slot.h`).
-		// THE MODE SWITCH IS ON THE CONTROL — a mode switch or context menu — and the type and
-		// the name beside it (`macro_menu.h`). The verbs are the bridge's, so a case flips them without
-		// a menu; the panel repaints every knob because each one reading this macro's routes draws a
-		// different reach now, and the macro's own slot because it reads through the new polarity —
-		// found by index at the pick rather than captured, the shape the rack's row needs (it rebuilds).
-		// `this` IS SAFE TO HOLD HERE, unlike the rack editor's (`RackEditor::alive_`): the panel dies only
-		// with the root frame, which is the frame visage parents the popup to, so no pick can outlive it.
-		// Rename and the re-seat after a type pick are the slot's own, and guard themselves.
-		auto slot = std::make_unique<MacroSlot>(
-		    *macroViews_.back(), kMacroShortNames[source],
-		    MacroSlot::Naming {
-		        .name = [&bridge, source] { return bridge.macroName(source); },
-		        .renamed = [&bridge, source] { return bridge.macroRenamed(source); },
-		        // EACH OF THE THREE VERBS IS ONE UNDO STEP (backlog JB), written back through the same verb by
-		        // index — the name as the bridge reads it, which the verb normalises the same way going back.
-		        .rename =
-		            [&bridge, source](const std::string& name) {
-			            (void)writeStoredAsEdit<std::string>(
-			                bridge.editHistory(), [&bridge, source] { return bridge.macroName(source); },
-			                [&bridge, source](const std::string& n) { bridge.setMacroName(source, n); }, name,
-			                "Rename");
-		            },
-		    },
-		    MacroMenuHooks {
-		        .readBipolar = [&bridge, source] { return bridge.macroBipolar(source); },
-		        .writeBipolar =
-		            [this, &bridge, source](bool bipolar) {
-			            (void)writeStoredAsEdit<bool>(
-			                bridge.editHistory(), [&bridge, source] { return bridge.macroBipolar(source); },
-			                [&bridge, source](const bool& b) { bridge.setMacroBipolar(source, b); }, bipolar,
-			                "Polarity");
-			            if (source < slots_.size()) {
-				            slots_[source]->knob().redraw();
-				            slots_[source]->chip().redraw();
-			            }
-			            redraw();
-		            },
-		        .readType = [&bridge, source] { return bridge.macroType(source); },
-		        .writeType =
-		            [this, &bridge, source](device::MacroType type) {
-			            (void)writeStoredAsEdit<device::MacroType>(
-			                bridge.editHistory(), [&bridge, source] { return bridge.macroType(source); },
-			                [&bridge, source](const device::MacroType& t) { bridge.setMacroType(source, t); }, type,
-			                "Macro type");
-			            redraw();
-		            },
-		        .beginRename = [] {}, // the slot's own
-		        // FEATHERS' HEADER MACROS HAVE THE RELATIVE ROAD (backlog PQ): the slot's encoder, below.
-		        .offerRelative = true,
-		    },
-		    notifier);
-		// BOTH CONTROLS WATCH THE PARAMETER: whichever is on show has to follow the host's automation.
-		if (desc != nullptr) {
-			slot->holdWatch(registry.watchToken(static_cast<clap_id>(desc->id), &slot->knob()));
-			slot->holdWatch(registry.watchToken(static_cast<clap_id>(desc->id), &slot->chip()));
-		}
-		// **A RELATIVE MACRO'S TURN EDITS EVERY BASE IT IS ROUTED TO** — one undo step per drag, into the history
-		// every other macro verb above writes to (`relative_macro.h`).
-		slot->setRelativeHooks(EncoderFace::Hooks {
-		    .begin = [this, source] { relativeTurn_->begin(source); },
-		    .turn = [this](double delta) { relativeTurn_->turn(delta); },
-		    .end = [this, &bridge] { relativeTurn_->end(bridge.editHistory()); },
-		});
-		slot->setFaceDiameter(kMacroDiameter);
-		// A MACRO IS NOT ITSELF A DESTINATION, so its own knob is never mappable and never draws a ring
-		// — but it is still handed the state, because the panel's cards redraw when the arm moves and a
-		// knob that watched nothing would keep the old focus ring for a frame.
-		slot->setModulation(&mod, &history);
-		addChild(slot.get());
-		slots_.push_back(std::move(slot));
-	}
 	// **A NAME HEARD FROM THE HOST RELABELS ITS SLOT** — a rename from anywhere (the slot's own field
 	// included, which is harmless: the caption is already right) and each name a patch restore moved.
 	// Ended in the destructor: the bridge outlives this panel.
 	// THE TOOLTIP LAYER, over the whole rail — `EngineRail`'s arrangement (see `tips_`).
 	addChild(&tips_);
 	tips_.watch(*this);
-	renameSubscription_ = bridge_.subscribeMacroRename([this](size_t macro) {
-		if (macro < slots_.size()) {
-			slots_[macro]->refresh();
-		}
-	});
 	// **A RELABELLED OUTPUT RE-LAYS THE STRIP**: `pruneOutputArms` drops the arm whose label moved and
 	// `resized` builds it again with the new word at the new word's width. Heard inside the MACROS card's
 	// rename commit, which is safe because nothing here destroys a card — the card's key is its kind and
@@ -1289,14 +1187,6 @@ size_t ModPanel::updateCards() {
 	return told;
 }
 
-size_t ModPanel::syncMacroSlots() {
-	size_t moved = 0;
-	for (const std::unique_ptr<MacroSlot>& slot : slots_) {
-		moved += slot->syncType() ? 1u : 0u;
-	}
-	return moved;
-}
-
 size_t ModPanel::deviceCount() const {
 	// THE RACK DECIDES HOW MANY CARDS THERE ARE, not the panel. One today; the browser will make it
 	// more without this file changing.
@@ -1484,16 +1374,15 @@ float ModPanel::sourceHeight(backplane::Source source) const {
 	if (source.isDevice()) {
 		return 0.0f;
 	}
-	// EVERY MACRO REPORTS THE WHOLE ROW, because a macro's rectangle IS a column of a row they share
-	// and the row's height is what any caller asking "how tall is this" wants back.
-	return kMacroRowHeight;
+	// A BUILT-IN MACRO OR A WEIGHT HAS NO RECTANGLE IN THE STRIP (the macros are the bound Macros 8's card now).
+	return 0.0f;
 }
 
 float ModPanel::contentHeight() const {
 	// SUMMED RATHER THAN MULTIPLIED, because the pieces have different heights and a device card can
 	// fold. This is the number the scroll is clamped against, so a fold that did not reach it would
 	// leave the strip able to scroll past its own end.
-	float total = kPadTop + kHeadingHeight + kCardGap + kMacroRowHeight + kCardGap;
+	float total = kPadTop + kHeadingHeight + kCardGap;
 	for (size_t slot = 0; slot < deviceCount(); ++slot) {
 		total += sourceHeight(sourceOfOutput(slot, 0)) + kCardGap;
 	}
@@ -1531,26 +1420,14 @@ bool ModPanel::mouseWheel(const visage::MouseEvent& e) {
 	// the sound rail's reason: the thing the eye is tracking. A device card is now most of the strip's
 	// height, so a notch of one card would be the whole view and the wheel would teleport rather than
 	// scroll. The macro row is the smaller unit and the better one.
-	setScroll(scroll_ - e.precise_wheel_delta_y * (kMacroRowHeight + kCardGap));
+	setScroll(scroll_ - e.precise_wheel_delta_y * kWheelStep);
 	return true;
-}
-
-visage::Bounds ModPanel::macroRowBounds() const {
-	// THE SCROLL IS IN THE GEOMETRY, so a hit test, a knob's placement and the drawing all follow it
-	// without one of them being told: what sits under a coordinate changes when the strip moves.
-	return { kPadX, kPadTop + kHeadingHeight + kCardGap - scroll_, kCardWidth, kMacroRowHeight };
-}
-
-visage::Bounds ModPanel::macroColumnBounds(size_t macro) const {
-	const visage::Bounds row = macroRowBounds();
-	const float columnWidth = row.width() / static_cast<float>(kMacroColumns);
-	return { row.x() + static_cast<float>(macro) * columnWidth, row.y(), columnWidth, row.height() };
 }
 
 visage::Bounds ModPanel::envCardBounds(size_t slot) const {
 	// WALKED RATHER THAN INDEXED, because the cards above this one may be folded and a card's place
 	// is the sum of what is actually above it.
-	float top = kPadTop + kHeadingHeight + kCardGap + kMacroRowHeight + kCardGap;
+	float top = kPadTop + kHeadingHeight + kCardGap;
 	for (size_t above = 0; above < slot; ++above) {
 		top += sourceHeight(sourceOfOutput(above, 0)) + kCardGap;
 	}
@@ -1560,9 +1437,6 @@ visage::Bounds ModPanel::envCardBounds(size_t slot) const {
 visage::Bounds ModPanel::sourceBounds(backplane::Source source) const {
 	if (const size_t slot = rackSlotOfSource(source); slot != kNoPosition) {
 		return envCardBounds(slot);
-	}
-	if (isMacroSource(source)) {
-		return macroColumnBounds(source.index);
 	}
 	// A weight source has no rectangle in this strip at all — it is armed from the Engine rail's arrow
 	// grid. Answering an empty rectangle is the honest reply; answering a plausible one would put a
@@ -1981,16 +1855,7 @@ visage::Bounds ModPanel::arrowBounds(backplane::Source source) const {
 	// has carried the third arm the whole time — *"a weight source has no rectangle in this strip at
 	// all... answering a plausible one would put a hit test somewhere nothing is drawn"* — and this
 	// is that sentence applied to the arrow.
-	if (!isMacroSource(source)) {
-		return {};
-	}
-	// A MACRO'S ARROW IS STILL THIS PANEL'S OWN, drawn under its column — macros are not devices and
-	// have no card to carry a strip.
-	const visage::Bounds column = macroColumnBounds(source.index);
-	if (column.width() <= 0.0f) {
-		return {};
-	}
-	return { column.x() + (column.width() - size) * 0.5f, column.bottom() - size, size, size };
+	return {}; // (a built-in macro has no arrow here any more)
 }
 
 visage::Bounds ModPanel::addBounds() const {
@@ -1998,7 +1863,7 @@ visage::Bounds ModPanel::addBounds() const {
 	// rack's order, so a `(+)` at the end is a picture of an append; anywhere else would draw an
 	// insertion, and there is no insertion behind it.
 	const size_t devices = deviceCount();
-	const visage::Bounds last = devices > 0 ? envCardBounds(devices - 1) : macroRowBounds();
+	const visage::Bounds last = devices > 0 ? envCardBounds(devices - 1) : visage::Bounds { kPadX, kPadTop + kHeadingHeight - scroll_, kCardWidth, 0.0f };
 	return { kPadX, last.bottom() + kCardGap, kCardWidth, kAddHeight };
 }
 
@@ -2206,17 +2071,6 @@ ModPanel::Hit ModPanel::hitAt(visage::Point pixels) const {
 	// they are: it is a small target and the things near it are large.
 	if (addBounds().contains(pixels)) {
 		return { Part::Add, {} };
-	}
-	for (size_t macro = 0; macro < kMacroCount; ++macro) {
-		if (arrowBounds(macroSourceAt(macro)).contains(pixels)) {
-			return { Part::Arrow, macroSourceAt(macro) };
-		}
-		// THE COLUMN MINUS ITS KNOB. The dial is a child frame with its own mouse handling, so a
-		// column-wide target here would sit under it and never see a press anyway — but the caption
-		// and the space around the arrow should still focus the macro, which is what this catches.
-		if (macroColumnBounds(macro).contains(pixels)) {
-			return { Part::Macro, macroSourceAt(macro) };
-		}
 	}
 	return {};
 }
@@ -2593,6 +2447,15 @@ bool ModPanel::ensureCard(size_t slot) {
 			cards_[slot] = std::make_unique<EnvCard>(host_, device, mod_, history_);
 			break;
 	}
+	// **THE BOUND MACROS 8's KNOBS WATCH THEIR HOST PARAMETERS**, as the header macros' knobs did: the host automates a macro, and the knob and the chip on show have to follow
+	// it. (Each knob IS the parameter: `isBoundMacroKnob`.)
+	if (auto* macros = dynamic_cast<MacrosCard*>(cards_[slot].get()); macros != nullptr && device == bridge_.boundMacrosDevice()) {
+		for (size_t n = 0; n < kHostMacroCount && n < macros->slotCount(); ++n) {
+			MacroSlot& macroSlot = macros->slot(n);
+			macroSlot.holdWatch(registry_.watchToken(static_cast<clap_id>(hostMacroParam(n)), &macroSlot.knob()));
+			macroSlot.holdWatch(registry_.watchToken(static_cast<clap_id>(hostMacroParam(n)), &macroSlot.chip()));
+		}
+	}
 	cardTag_[slot] = tag;
 	// BOTH HALVES OF THE KEY, WRITTEN TOGETHER — see `cardDevice_`. Recording the device anywhere other
 	// than beside the tag is how the two come apart again.
@@ -2667,17 +2530,6 @@ void ModPanel::resized() {
 	// content off the top of a frame that no longer needs it held anywhere. Clamped here rather than
 	// through setScroll, which calls this.
 	scroll_ = std::clamp(scroll_, 0.0f, maxScroll());
-	for (size_t macro = 0; macro < slots_.size(); ++macro) {
-		const visage::Bounds column = macroColumnBounds(macro);
-		// SIZED WHETHER SHOWN OR NOT, the discipline the Explore width knobs already follow: a
-		// zero-size child frame is one setVisible away from painting at the window origin.
-		slots_[macro]->setBounds(column.x(), column.y(), column.width(),
-		                         MacroSlot::columnHeight(kMacroDiameter));
-		// The macro row is permanent — it is the mod-IN, not a device — so only the rail's own
-		// collapse can hide it. A collapse mid-rename abandons the edit and lets a held momentary go:
-		// the slot does both when it is hidden.
-		slots_[macro]->setVisible(!collapsed());
-	}
 	for (size_t slot = 0; slot < cards_.size(); ++slot) {
 		const visage::Bounds card = envCardBounds(slot);
 		// BELOW THE HEAD ROW *AND* THE OUTPUTS ROW, both of which the strip owns and draws. A card
@@ -2891,37 +2743,6 @@ void ModPanel::draw(visage::Canvas& canvas) {
 	drawTracked(canvas, "MODULATORS", heading, kControlTracking, kPadX, kPadTop - scroll_,
 	            kHeadingHeight);
 	drawRailChrome(canvas);
-
-	// THE MACRO HEADER ROW. No card behind it, deliberately — a card is the unit of "a device the
-	// rack holds", and these are parameters the host can automate. The row draws a rule under itself
-	// instead, which is a divider rather than a container.
-	const visage::Bounds row = macroRowBounds();
-	for (size_t macro = 0; macro < kMacroCount; ++macro) {
-		const visage::Bounds column = macroColumnBounds(macro);
-		const bool focused = mod_.source() == macroSourceAt(macro);
-		const bool armed = focused && mod_.armed();
-
-		// The focused macro gets a faint ground behind its column, which is what a card's border used
-		// to say. Faint because the row is furniture: four lit boxes would read as four buttons.
-		if (focused) {
-			canvas.setColor(withAlpha(armed ? kModulation : kAccent, 0.16f));
-			canvas.roundedRectangle(column.x() + 1.0f, column.y(), column.width() - 2.0f,
-			                        column.height(), kCornerRadius);
-		}
-
-		// THE ARROW, drawn rather than set: a chevron and a stem, in the modulation colour when it is
-		// armed and in the muted one when it is not, so the strip states its own mode without a word.
-		// A16's lesson — this font has no `➤` and a missing glyph is an invisible control.
-		const visage::Bounds arrow = arrowBounds(macroSourceAt(macro));
-		const float cx = arrow.x() + arrow.width() * 0.5f;
-		const float cy = arrow.y() + arrow.height() * 0.5f;
-		canvas.setColor(armed ? kModulation : (focused ? kAccent : kMuted));
-		drawArmArrow(canvas, cx, cy, kArrowSize);
-	}
-	// The divider under the row: this is where the mod-IN ends and the devices begin, and the two
-	// tiers should not read as one list.
-	canvas.setColor(withAlpha(kLine, 0.9f));
-	canvas.rectangle(row.x(), row.bottom() + kCardGap * 0.5f, row.width(), 1.0f);
 
 	// WHAT IS LEFT FOR THE STRIP: THE OUTPUTS ROW AND THE FOLD.
 	//

@@ -1197,7 +1197,7 @@ TEST_CASE("every declared parameter a hand should be able to reach has a control
 	//
 	// So this walks the other way: from the DECLARED PARAMS to the widgets, and asks which ones
 	// nothing can reach.
-	ModFixture f;
+	ModFixture f(true); // the macros are reached through the bound Macros 8 card
 
 	// THE EXCEPTION IS ONE PARAMETER, AND IT IS HAND-KEPT BECAUSE NOTHING DERIVES IT — measured
 	// rather than assumed. Master Gain carries `kContinuous`, exactly the flags Level and every other

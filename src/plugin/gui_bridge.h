@@ -1029,7 +1029,7 @@ public:
 	/// route from core source n < `kMacroCount` as the same route from the device's output n (amount and curve kept), and resets `macroModes_` to the defaults
 	/// (the device holds them now). False when the strip has no room: the macros stay what they were (core sources, `macroModes_`).
 	bool adoptBuiltInMacros();
-	/// WHETHER A NEW ROUTE MAY NAME A BUILT-IN MACRO (core source 0..`kMacroCount`-1) AS ITS SOURCE. True by default: the header macros' columns are still in the mod row.
+	/// WHETHER A NEW ROUTE MAY NAME A BUILT-IN MACRO (core source 0..`kMacroCount`-1) AS ITS SOURCE. True by default until the macros' route sources move to the bound Macros 8 everywhere (S3 step 3).
 	/// Their removal turns it off — the four stay as dead placeholders in the source table (the weights' and the stack index's numbers must not move), and a route
 	/// already in a patch is not touched by this, only the making of one.
 	[[nodiscard]] bool builtInMacroRoutesAllowed() const noexcept { return builtInMacroRoutes_.load(std::memory_order_relaxed); }
@@ -1055,9 +1055,15 @@ public:
 	/// logic is the owner's, shared with the standalone rack. Each verb that changed the pool MARKS THE PATCH
 	/// DIRTY here: the pool is saved with the project. The host hears a slot's new name at the next visit.
 	[[nodiscard]] device::HostSlotStatus hostSlotStatusOf(DeviceInstanceId device, size_t control) const {
+		if (isBoundMacroKnob(device, control)) {
+			return {}; // a bound macro's knob IS a host parameter already (as a header macro was): nothing to expose, nothing to pin
+		}
 		return slots_.statusOf(device, control);
 	}
 	bool exposeToHost(DeviceInstanceId device, size_t control, std::string* displaced) {
+		if (isBoundMacroKnob(device, control)) {
+			return false;
+		}
 		return markedIf(slots_.expose(device, control, displaced));
 	}
 	bool unpinFromHost(DeviceInstanceId device, size_t control) { return markedIf(slots_.unpin(device, control)); }

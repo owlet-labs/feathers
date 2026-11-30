@@ -6385,3 +6385,26 @@ TEST_CASE("armed output: arming ONE output of a multi-output modulator marks tha
 		}
 	}
 }
+
+TEST_CASE("PHOTO: the synth's mod row from its top, 340 px (writes only under FEATHERS_LANE_SHOTS)") {
+	const char* keep = std::getenv("FEATHERS_LANE_SHOTS");
+	if (keep == nullptr) {
+		return;
+	}
+	ModFixture f(true); // the synth as built: the bound Macros 8 at the strip's head
+	f.panel->resized();
+	auto* editor = dynamic_cast<visage::ApplicationEditor*>(f.root);
+	REQUIRE(editor != nullptr);
+	editor->setWindowless(static_cast<int>(f.root->width()), static_cast<int>(f.root->height()));
+	if (!visage::Renderer::instance().supported()) {
+		return;
+	}
+	f.root->redrawAll();
+	editor->drawWindow();
+	editor->drawWindow();
+	const visage::Screenshot& shot = editor->takeScreenshot();
+	REQUIRE(shot.width() > 0);
+	shot.save((std::string(keep) + "/mod-row.png").c_str());
+	const visage::Point o = f.panel->positionInWindow();
+	std::ofstream(std::string(keep) + "/mod-row.crop") << static_cast<int>(o.x) << " " << static_cast<int>(o.y) << " " << static_cast<int>(f.panel->width()) << " 340\n";
+}

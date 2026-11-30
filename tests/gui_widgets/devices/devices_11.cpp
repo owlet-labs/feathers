@@ -785,8 +785,8 @@ TEST_CASE("GG placement: every dropdown in the editor hangs off the box it was o
 	}
 
 	SUBCASE("a macro knob's menu, and a routed knob's inbound-route menu") {
-		FilterFixture f;
-		ui::Knob* macro = f.panel->macroKnobForTest(0);
+		FilterFixture f(true);
+		ui::Knob* macro = f.macroKnob(0);
 		REQUIRE(macro != nullptr);
 		REQUIRE(macro->showMacroMenu());
 		checkHangsOff(ui::lastMenuPlacementForTest(), inTop(*macro, { 0.0f, 0.0f, macro->width(), macro->height() }));
@@ -842,7 +842,7 @@ TEST_CASE("GG placement: every dropdown in the editor hangs off the box it was o
 
 	SUBCASE("a zone selector — SKLITTER's Groove Mode, on its panel") {
 		namespace sc = feathers::fx::sklitter;
-		ModFixture f;
+		ModFixture f(true);
 		ui::WidgetRegistry reg;
 		const DeviceInstanceId id = f.bridge.fxDeviceAt(f.bridge.addFxDevice(sc::kTraits.tag));
 		f.bridge.setDeviceControl(id, static_cast<size_t>(sc::Param::Mode), static_cast<float>(sc::Mode::Shuffle));
@@ -960,8 +960,8 @@ TEST_CASE("GG on the macro menu: the knob's and the pad's menu hang off their bo
 	// placement and the re-click toggle the rest of the editor's dropdowns have.
 	using menu_check::checkHangsOff;
 	using menu_check::inTop;
-	FilterFixture f;
-	ui::Knob* macro = f.panel->macroKnobForTest(0);
+	FilterFixture f(true);
+	ui::Knob* macro = f.macroKnob(0);
 	REQUIRE(macro != nullptr);
 	REQUIRE(macro->showMacroMenu());
 	CHECK(ui::menuOpenFor(*macro));
@@ -1967,8 +1967,8 @@ TEST_CASE("a control whose host has no pool shows no entry") {
 	// Expose to host too"). A pool-less bridge keeps
 	// `DeviceHost`'s defaults, so the control answers `Unavailable` and a right-click with nothing routed
 	// opens nothing at all, exactly as before T7.
-	FilterFixture f;
-	ui::Knob* macro = f.panel->macroKnobForTest(0);
+	FilterFixture f(true);
+	ui::Knob* macro = f.macroKnob(0);
 	REQUIRE(macro != nullptr);
 	REQUIRE(macro->control() != nullptr);
 	CHECK(macro->control()->hostSlot().state == feathers::device::HostSlotStatus::State::Unavailable);

@@ -1352,23 +1352,20 @@ TEST_CASE("clicking a modulator while the OWLTT panel is open") {
 	// this case did.
 	// A SOURCE THE POPOUT DOES NOT COVER, and not 0: the window is as wide as its plot wants, so which arrows it hides depends
 	// on its width. The first of sources 2, 1, 3 whose arrow the window leaves open is clicked.
-	backplane::Source chosen = backplane::Source::core(2);
-	visage::Point arrow {};
-	for (const uint32_t k : { 2u, 1u, 3u }) {
-		const backplane::Source candidate = backplane::Source::core(k);
-		const visage::Point at = f.panel->positionInWindow()
-		                         + visage::Point { f.panel->arrowBounds(candidate).x() + 8.0f,
-			                                       f.panel->arrowBounds(candidate).y() + 8.0f };
-		chosen = candidate;
-		arrow = at;
-		if (f.root->frameAtPoint(at - f.root->positionInWindow()) == static_cast<visage::Frame*>(f.panel)) {
-			break;
-		}
-	}
+	// THE STRIP'S FIRST DEVICE'S OUTPUT (the built-in macros have no arrows any more): its chip is the click.
+	const backplane::Source chosen = backplane::Source::output(f.bridge.rackDeviceAt(0), 0);
+	const visage::Point arrow = f.panel->positionInWindow()
+	                            + visage::Point { f.panel->arrowBounds(chosen).x() + 8.0f, f.panel->arrowBounds(chosen).y() + 8.0f };
 	// THE CLICK REALLY REACHES THE PANEL with the popout open -- asserted, because "no crash" from a
 	// click that landed on the overlay instead would be a case passing for the wrong reason.
-	CHECK(f.root->frameAtPoint(arrow - f.root->positionInWindow())
-	      == static_cast<visage::Frame*>(f.panel));
+	{
+		const visage::Frame* hit = f.root->frameAtPoint(arrow - f.root->positionInWindow());
+		bool inPanel = false;
+		for (; hit != nullptr && !inPanel; hit = hit->parent()) {
+			inPanel = hit == f.panel; // the chip is a child of the strip's card, under the panel
+		}
+		CHECK(inPanel);
+	}
 	dragThroughRoot(f.root, arrow, arrow);
 
 	// GETTING HERE IS THE ASSERTION. A use-after-free in the notify walk takes the process down

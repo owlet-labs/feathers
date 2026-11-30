@@ -198,15 +198,8 @@ public:
 	// AND IT BUYS THE ROOM THE CARDS NEED. Four macro cards were four times
 	// (24 + columnHeight(44)) = 408px of a 534px rail, which left nowhere for a device to go. The row
 	// is under a hundred, and the difference is exactly what the envelope card sits in.
-	static constexpr size_t kMacroColumns = kMacroCount;
-	/// Smaller than the 44px the cards carried, because four across 216px is 54px a column and a dial
-	/// has to leave room for its own caption.
-	static constexpr float kMacroDiameter = 36.0f;
-	/// The arrow sits UNDER its knob rather than beside it — a column is 54px wide and a row of
-	/// knob-then-arrow would leave the dial 34px of it.
-	static constexpr float kMacroArrowHeight = 14.0f;
-	static constexpr float kMacroRowHeight =
-	    Knob::columnHeight(kMacroDiameter) + 3.0f + kMacroArrowHeight;
+	/// ONE WHEEL NOTCH, in pixels of scroll.
+	static constexpr float kWheelStep = 48.0f;
 
 	/// The strip's own heading, `Modulators`.
 	static constexpr float kHeadingHeight = 16.0f;
@@ -232,7 +225,7 @@ public:
 	/// `Macro` IS WHAT `Card` WAS, AND ONLY FOR MACROS. The old name covered two unrelated things: a
 	/// macro COLUMN, which focuses, and a device's HEAD, which armed. The head half is gone (see
 	/// above); the macro half stays and gets a name that says which it is.
-	enum class Part { None, Collapse, Fold, Arrow, Add, SlotMenu, Macro };
+	enum class Part { None, Collapse, Fold, Arrow, Add, SlotMenu };
 
 	struct Hit {
 		Part part = Part::None;
@@ -322,9 +315,6 @@ public:
 
 	static constexpr float kOutputRowHeight = 20.0f;
 
-	/// The whole header row, and one macro's column within it.
-	visage::Bounds macroRowBounds() const;
-	visage::Bounds macroColumnBounds(size_t macro) const;
 
 	/// One device card. `slot` is a POSITION in the rack — the order the strip draws — never an address:
 	/// the device standing there is `ParamBridge::rackDeviceAt(slot)`.
@@ -549,15 +539,6 @@ public:
 	/// The selected device's CURRENT position, or `kNoFocus`. Resolved now, never remembered.
 	size_t selectedSlot() const;
 	size_t selectedSlotForTest() const { return selectedSlot(); }
-	/// THE MACRO ROW'S KNOB FOR MACRO `index`, or null — built over its polarity view (backlog EG).
-	/// Shown only while the macro's type is Knob; it is built either way (`MacroSlot`).
-	[[nodiscard]] Knob* macroKnobForTest(size_t index) const {
-		return index < slots_.size() ? &slots_[index]->knob() : nullptr;
-	}
-	/// THE WHOLE SLOT — the knob, the chip and the rename field one macro's column holds.
-	[[nodiscard]] MacroSlot* macroSlotForTest(size_t index) const {
-		return index < slots_.size() ? slots_[index].get() : nullptr;
-	}
 	/// THE ANCHOR OF THE SELECTION — the card a single Delete acts on (the old single focus).
 	DeviceInstanceId selectedInstanceForTest() const noexcept { return selection_->selection().anchor(); }
 
@@ -655,18 +636,6 @@ private:
 	ModState& mod_;
 	EditHistory& history_;
 	Notifier* notifier_ = nullptr;
-	/// THE MACROS' CONTROLS, in two layers (backlog EG): the parameter, and the polarity view over it
-	/// that the slot's knob and chip are both built on. Declared before `slots_` so they outlive the
-	/// slots — a held momentary lets go through the view as its chip is destroyed.
-	std::vector<std::unique_ptr<ParamControl>> macroParams_;
-	std::vector<std::unique_ptr<BipolarMacro>> macroViews_;
-	/// **THE TURN IN FLIGHT ON A RELATIVE MACRO (backlog PQ)** — one at a time, since one hand turns one encoder.
-	/// Declared before `slots_`, whose encoders call into it, so it outlives them.
-	std::unique_ptr<RelativeMacroGesture> relativeTurn_;
-	std::vector<std::unique_ptr<MacroSlot>> slots_;
-	/// THE PANEL'S EAR ON MACRO RENAMES — it refreshes `slots_`, so it is DECLARED AFTER them and dies
-	/// first (and the destructor ends it earlier still).
-	device::Subscription renameSubscription_;
 	/// **THE MACRO ROW'S TOOLTIPS** (a long macro name cut in its column, read by hovering it) — a
 	/// layer over the whole rail, `EngineRail`'s arrangement. The strip's cards host their own, and the NEAREST host
 	/// wins, so this one only ever speaks for what sits on the rail itself: the macro slots.
@@ -775,13 +744,6 @@ public:
 	/// `FxLane::updateCards()` line for line, and the count is a count produced BY the work — the
 	/// only thing that cannot be had without doing it, which is what makes it worth returning at all.
 	size_t updateCards();
-
-	/// **RE-SEAT ANY MACRO WHOSE TYPE MOVED UNDER THE ROW** — a patch restore, which reports a type to
-	/// nobody (`restoreMacroModes` fires the rename listener for NAMES only). Called by the editor's tick
-	/// on the frame the bridge's repaint flag is taken, which every type write and every restore sets;
-	/// a pick in the slot's own menu has re-seated it already and this finds nothing to do. Returns how
-	/// many slots moved.
-	size_t syncMacroSlots();
 
 	/// **REBUILD AND RE-LAY THE STRIP IF THE RACK NO LONGER MATCHES ITS CARDS** — a patch load, which
 	/// replaces the rack under the strip and tells the editor only by the repaint flag. `FxLane::syncCards`

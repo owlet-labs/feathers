@@ -878,7 +878,6 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 		const Gui::TickReport report = this->tickOnce();
 		driveReport.paramFrames += report.paramFrames;
 		driveReport.stateFrames += report.stateFrames;
-		driveReport.macroSlots += report.macroSlots;
 		// AND THE PLUGIN'S OWN BEAT, after the editor's: the device the gesture just added is
 		// provisioned from HERE on a platform whose host never calls back. See GuiHost::guiTick.
 		host.guiTick();
@@ -1235,12 +1234,6 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 				(void)modPanel->syncCards();
 			}
 			report.stateFrames += stateWatchers.notify();
-			// **AND A MACRO WHOSE TYPE MOVED UNDER ITS SLOT IS RE-SEATED** — a patch restore sets this
-			// flag and tells nobody which type moved, and a redraw alone would repaint a knob that should
-			// now be a chip. Here, batched, for the reason above: never from inside the restore.
-			if (modPanel != nullptr) {
-				report.macroSlots += modPanel->syncMacroSlots();
-			}
 		}
 		// **AND A HOST'S STATE LOAD THAT RENAMED THE PATCH UNDER AN OPEN EDITOR** (backlog QC): the face follows the name
 		// the patch now carries. A browser change moves the serial too, but `onCurrentChanged` records it as seen.

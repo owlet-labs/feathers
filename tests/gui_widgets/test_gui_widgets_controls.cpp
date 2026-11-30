@@ -1006,10 +1006,10 @@ TEST_CASE("backlog EG: a macro seen through its polarity — the view re-ranges 
 }
 
 TEST_CASE("backlog EG: the strip's macro knobs carry the polarity menu, and the switch is the bridge's verb") {
-	ModFixture f;
+	ModFixture f(true);
 	for (size_t i = 0; i < kMacroCount; ++i) {
 		CAPTURE(i);
-		ui::Knob* knob = f.panel->macroKnobForTest(i);
+		ui::Knob* knob = f.macroKnob(i);
 		REQUIRE(knob != nullptr);
 		CHECK(knob->hasMacroMenuForTest());
 	}
@@ -1025,10 +1025,12 @@ TEST_CASE("backlog EG: the strip's macro knobs carry the polarity menu, and the 
 	CHECK(f.bridge.macroBipolar(2));
 	CHECK(f.bridge.takeStateDirty());
 	// DECLARED AND LIVE, BOTH — a macro's polarity is its mode, so the two readers a surface has agree.
-	CHECK(sourceIsBipolar(f.bridge, backplane::Source::core(2)));
-	CHECK(sourceIsBipolarNow(f.bridge, backplane::Source::core(2)));
-	CHECK_FALSE(sourceIsBipolar(f.bridge, backplane::Source::core(1)));
-	CHECK_FALSE(sourceIsBipolarNow(f.bridge, backplane::Source::core(1)));
+	const DeviceInstanceId bound = f.bridge.boundMacrosDevice();
+	REQUIRE(bound != kNoInstance);
+	CHECK(sourceIsBipolar(f.bridge, backplane::Source::output(bound, 2)));
+	CHECK(sourceIsBipolarNow(f.bridge, backplane::Source::output(bound, 2)));
+	// (A DEVICE OUTPUT'S DECLARED POLARITY IS 'MAY BE BIPOLAR', true for every macro output; the live reading is what differs.)
+	CHECK_FALSE(sourceIsBipolarNow(f.bridge, backplane::Source::output(bound, 1)));
 }
 
 namespace {
@@ -1147,17 +1149,17 @@ TEST_CASE("choosing Rename begins a rename") {
 }
 
 TEST_CASE("a macro knob in the header offers the macro menu") {
-	ModFixture f;
+	ModFixture f(true);
 	for (size_t i = 0; i < kMacroCount; ++i) {
 		CAPTURE(i);
-		ui::Knob* knob = f.panel->macroKnobForTest(i);
+		ui::Knob* knob = f.macroKnob(i);
 		REQUIRE(knob != nullptr);
 		REQUIRE(knob->hasMacroMenuForTest());
 		// THE KNOB'S OWN HOOKS READ THIS MACRO: a fresh bridge's Knob, unipolar.
 		CHECK(ui::macroMenuLabelsForTest(knob->macroMenuForTest())[0] == "X  Knob");
 	}
 	// A PICK THROUGH THE KNOB'S HOOKS LANDS IN THE BRIDGE, on that macro and no other.
-	ui::Knob* third = f.panel->macroKnobForTest(2);
+	ui::Knob* third = f.macroKnob(2);
 	(void)f.bridge.takeStateDirty();
 	ui::chooseMacroMenuEntry(third->macroMenuForTest(), ui::kMacroMenuLatch);
 	CHECK(f.bridge.macroType(2) == device::MacroType::Latch);
@@ -1172,8 +1174,8 @@ TEST_CASE("a macro knob in the header offers the macro menu") {
 	                                    "X  Bipolar  -100..100%", "", "Rename…" });
 	// RENAME OPENS THE SLOT'S FIELD (A7) — and opening it writes nothing: the name moves on Enter.
 	ui::chooseMacroMenuEntry(third->macroMenuForTest(), ui::kMacroMenuRename);
-	REQUIRE(f.panel->macroSlotForTest(2) != nullptr);
-	CHECK(f.panel->macroSlotForTest(2)->renaming());
+	REQUIRE(f.macroSlot(2) != nullptr);
+	CHECK(f.macroSlot(2)->renaming());
 	CHECK_FALSE(f.bridge.macroRenamed(2));
 	CHECK(f.bridge.macroType(2) == device::MacroType::Latch);
 }
@@ -8192,8 +8194,8 @@ std::unique_ptr<ui::MacroSlot> probeSlot(device::Modulatable& control, SlotProbe
 } // namespace
 
 TEST_CASE("a macro set to Latch shows a chip and the chip writes the macro param") {
-	ModFixture f;
-	ui::MacroSlot* slot = f.panel->macroSlotForTest(0);
+	ModFixture f(true);
+	ui::MacroSlot* slot = f.macroSlot(0);
 	REQUIRE(slot != nullptr);
 	// A FRESH MACRO IS A KNOB: the knob on show, the chip built and hidden.
 	CHECK(slot->knob().isVisible());
@@ -8211,7 +8213,7 @@ TEST_CASE("a macro set to Latch shows a chip and the chip writes the macro param
 	CHECK(slot->chip().presentation() == ui::SwitchChip::Presentation::Pad);
 	CHECK(slot->chip().bounds() == slot->knob().bounds());
 	const float face = slot->knob().faceDiameter();
-	REQUIRE(face == doctest::Approx(ui::ModPanel::kMacroDiameter));
+	REQUIRE(face > 0.0f); // the card's own face (it sets its own diameter)
 	const visage::Bounds pad = slot->chip().padBounds();
 	CHECK(pad.width() == doctest::Approx(face));
 	CHECK(pad.height() == doctest::Approx(face));
@@ -8252,8 +8254,8 @@ TEST_CASE("a bipolar latch publishes -1/+1") {
 	// `ParamSet::publishCoreSources` fills with `2v - 1` for a macro whose bit is set. So the case hands
 	// the parameter the chip left and the mask the bridge holds to a real ParamSet — the two lines
 	// `publishEditorLanes` and the engine's block run — and reads the cell.
-	ModFixture f;
-	ui::MacroSlot* slot = f.panel->macroSlotForTest(1);
+	ModFixture f(true);
+	ui::MacroSlot* slot = f.macroSlot(1);
 	REQUIRE(slot != nullptr);
 	ui::chooseMacroMenuEntry(slot->menuHooks(), ui::kMacroMenuBipolar);
 	ui::chooseMacroMenuEntry(slot->menuHooks(), ui::kMacroMenuLatch);
@@ -8285,8 +8287,8 @@ TEST_CASE("a bipolar latch publishes -1/+1") {
 }
 
 TEST_CASE("momentary macro: press max, release min") {
-	ModFixture f;
-	ui::MacroSlot* slot = f.panel->macroSlotForTest(3);
+	ModFixture f(true);
+	ui::MacroSlot* slot = f.macroSlot(3);
 	REQUIRE(slot != nullptr);
 	ui::chooseMacroMenuEntry(slot->menuHooks(), ui::kMacroMenuMomentary);
 	REQUIRE(slot->chip().isVisible());
@@ -8303,8 +8305,8 @@ TEST_CASE("momentary macro: press max, release min") {
 }
 
 TEST_CASE("switching back to Knob keeps the value") {
-	ModFixture f;
-	ui::MacroSlot* slot = f.panel->macroSlotForTest(0);
+	ModFixture f(true);
+	ui::MacroSlot* slot = f.macroSlot(0);
 	REQUIRE(slot != nullptr);
 	ui::chooseMacroMenuEntry(slot->menuHooks(), ui::kMacroMenuLatch);
 	clickChip(slot->chip());
@@ -8321,8 +8323,8 @@ TEST_CASE("switching back to Knob keeps the value") {
 }
 
 TEST_CASE("rename commits to the bridge and the caption reads the name") {
-	ModFixture f;
-	ui::MacroSlot* slot = f.panel->macroSlotForTest(2);
+	ModFixture f(true);
+	ui::MacroSlot* slot = f.macroSlot(2);
 	REQUIRE(slot != nullptr);
 	CHECK(slot->caption() == "M3");
 	CHECK(std::string(slot->knob().label()) == "M3");
@@ -8363,8 +8365,8 @@ TEST_CASE("rename commits to the bridge and the caption reads the name") {
 }
 
 TEST_CASE("escape leaves the name unchanged") {
-	ModFixture f;
-	ui::MacroSlot* slot = f.panel->macroSlotForTest(1);
+	ModFixture f(true);
+	ui::MacroSlot* slot = f.macroSlot(1);
 	REQUIRE(slot != nullptr);
 	(void)f.bridge.takeStateDirty();
 	slot->beginRename();
@@ -8380,15 +8382,14 @@ TEST_CASE("escape leaves the name unchanged") {
 }
 
 TEST_CASE("a patch restore relabels the slot") {
-	ModFixture f;
-	ui::MacroSlot* slot = f.panel->macroSlotForTest(1);
+	ModFixture f(true);
+	ui::MacroSlot* slot = f.macroSlot(1);
 	REQUIRE(slot != nullptr);
 	REQUIRE(slot->knob().isVisible());
 
-	MacroModes modes;
-	modes.name[1] = "Lead";
-	modes.type[1] = device::MacroType::Momentary;
-	f.bridge.restoreMacroModes(modes);
+	// WHAT A LOAD MOVES (names and types land on the bound device): the bridge's header verbs write the device.
+	f.bridge.setMacroName(1, "Lead");
+	f.bridge.setMacroType(1, device::MacroType::Momentary);
 	// THE NAME AT ONCE — the bridge's rename listener.
 	CHECK(slot->caption() == "Lead");
 	CHECK(slot->chip().label() == "Lead");
@@ -8399,29 +8400,26 @@ TEST_CASE("a patch restore relabels the slot") {
 	CHECK(slot->chip().isVisible());
 	CHECK(slot->chip().behaviour() == ui::SwitchChip::Behaviour::Momentary);
 	// THE OTHER MACROS ARE WHAT THEY WERE.
-	CHECK(f.panel->macroSlotForTest(0)->knob().isVisible());
-	CHECK(f.panel->macroSlotForTest(0)->caption() == "M1");
+	CHECK(f.macroSlot(0)->knob().isVisible());
+	CHECK(f.macroSlot(0)->caption() == "M1");
 
 	// **A RESTORE THAT MOVES A TYPE AND NO NAME** — the one the rename listener never hears, so the
 	// tick is the only road. (The restore above changed the name too, and the listener's full refresh
 	// re-seated the control on its own: a known-bad deleting the tick's sync stayed green against it.)
-	modes.type[1] = device::MacroType::Latch;
-	f.bridge.restoreMacroModes(modes);
+	f.bridge.setMacroType(1, device::MacroType::Latch);
 	CHECK(slot->chip().behaviour() == ui::SwitchChip::Behaviour::Momentary); // nothing has told it yet
-	// THE TICK REPORTS WHAT IT RE-SEATED: one slot, this one — and a tick with nothing moved reports none.
-	CHECK(f.gui.tickForTest().macroSlots == 1);
+	// THE CARD'S OWN TICK RE-SEATS IT (the editor's tick updates every card).
+	(void)f.gui.tickForTest();
 	CHECK(slot->chip().behaviour() == ui::SwitchChip::Behaviour::Latch);
-	CHECK(f.gui.tickForTest().macroSlots == 0);
 	CHECK(slot->type() == device::MacroType::Latch);
-	modes.type[1] = device::MacroType::Knob;
-	f.bridge.restoreMacroModes(modes);
+	f.bridge.setMacroType(1, device::MacroType::Knob);
 	(void)f.gui.tickForTest();
 	CHECK(slot->knob().isVisible());
 	CHECK_FALSE(slot->chip().isVisible());
 	CHECK(slot->caption() == "Lead");
 
 	// AND BACK: a restore of the defaults puts the knob and the short caption back.
-	f.bridge.restoreMacroModes(MacroModes {});
+	f.bridge.setMacroName(1, "");
 	(void)f.gui.tickForTest();
 	CHECK(slot->caption() == "M2");
 	CHECK(slot->knob().isVisible());

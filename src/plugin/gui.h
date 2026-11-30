@@ -326,10 +326,6 @@ public:
 		/// How many frames the BYPASS flag told this tick — the polled Alt/Option road, counted by
 		/// `ModState::setBypass`'s own return. Zero on every frame the modifier did not change.
 		size_t bypassFrames = 0;
-		/// How many header macros were RE-SEATED as another control this tick — a type that moved under
-		/// the row without the row's own menu moving it, which is a patch restore. Counted by
-		/// `ModPanel::syncMacroSlots`'s own return, beside `stateFrames` on the same repaint flag.
-		size_t macroSlots = 0;
 	};
 
 	/// TEST ONLY. Run one frame's worth of editor bookkeeping — the body processEvents() runs before

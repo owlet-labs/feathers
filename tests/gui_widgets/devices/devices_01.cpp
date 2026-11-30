@@ -1645,7 +1645,7 @@ TEST_CASE("every implementation of setAmount announces it, and the tree names th
 	// ASSERTED AS THE VALUE AND THE ANNOUNCEMENT. `touched()` returns what `FrameWatchers::notify()`
 	// returned, so the tally cannot rise for a call that reached an empty list; and the amount is
 	// read back so a road that announced without writing cannot pass either.
-	ModFixture f;
+	ModFixture f(true);
 	namespace ms = feathers::mod::mseg;
 	namespace hrm = feathers::fx::harm;
 	REQUIRE(f.bridge.addRackDevice(ms::kTraits.tag) < kMaxRackSlots);

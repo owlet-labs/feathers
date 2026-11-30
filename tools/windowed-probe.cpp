@@ -1063,10 +1063,7 @@ int main() {
 		            engineRail->width() + strip->width());
 		std::printf("lane:     %.0fpx %s, its inboard edge at x=%.0f\n", lane->width(),
 		            lane->collapsed() ? "closed" : "open", lane->x());
-		// THE MACRO ROW AND THE DEVICE CARDS, which is what the strip is made of since the macros
-		// became a header row rather than four cards. Reported separately because they are different
-		// kinds of thing: the row is permanent and never folds, a device card does both.
-		std::printf("macros:   one row, %.0fpx\n", ui::ModPanel::kMacroRowHeight);
+		// THE DEVICE CARDS, which is what the strip is made of (the macros are the bound Macros 8's card).
 		std::printf("cards:    ");
 		for (size_t slot = 0; slot < strip->deviceCount(); ++slot) {
 			// THE DEVICE AT THIS POSITION, BY ID, AND ITS FIRST OUTPUT (kill-lanes step 2) — a source names

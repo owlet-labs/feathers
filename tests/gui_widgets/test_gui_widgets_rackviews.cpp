@@ -4725,6 +4725,146 @@ TEST_CASE("PHOTO: the synth's modulator lane and the Rack window's lane side by 
 	}
 }
 
+TEST_CASE("PHOTO: assign mode — the synth's lane with its Macros 8 output M1 armed and the Rack window's lane with its own armed, side by side (writes only under FEATHERS_LANE_SHOTS)") {
+	const char* keep = std::getenv("FEATHERS_LANE_SHOTS");
+	if (keep == nullptr) {
+		return;
+	}
+	const auto shoot = [&](ModFixture& f, visage::Frame* frame, const char* name, visage::Bounds crop) {
+		auto* editor = dynamic_cast<visage::ApplicationEditor*>(f.root);
+		REQUIRE(editor != nullptr);
+		const int w = static_cast<int>(f.root->width());
+		const int h = static_cast<int>(f.root->height());
+		editor->setWindowless(w, h);
+		if (!visage::Renderer::instance().supported()) {
+			return false;
+		}
+		f.root->redrawAll();
+		editor->drawWindow();
+		editor->drawWindow();
+		const visage::Screenshot& shot = editor->takeScreenshot();
+		REQUIRE(shot.width() > 0);
+		shot.save((std::string(keep) + "/" + name + ".png").c_str());
+		std::ofstream(std::string(keep) + "/" + name + ".crop") << static_cast<int>(crop.x()) << " " << static_cast<int>(crop.y()) << " " << static_cast<int>(crop.width()) << " " << static_cast<int>(crop.height()) << "\n";
+		(void)frame;
+		return true;
+	};
+	{
+		ModFixture f;
+		const size_t s0 = f.bridge.addRackDevice("MACROS8");
+		const size_t s1 = f.bridge.addRackDevice(mod::lfo::kTraits.tag);
+		REQUIRE(s0 < feathers::kMaxRackSlots);
+		REQUIRE(s1 < feathers::kMaxRackSlots);
+		f.bridge.refresh();
+		f.panel->resized();
+		f.gui.modForTest()->focus(backplane::Source::output(f.bridge.rackDeviceAt(s0), 0));
+		(void)f.gui.modForTest()->arm(true);
+		f.panel->resized();
+		const visage::Point o = f.panel->positionInWindow();
+		const visage::Frame* first = f.panel->cardFrameForTest(s0);
+		REQUIRE(first != nullptr);
+		(void)shoot(f, f.panel, "assign-synth", visage::Bounds { o.x, o.y + static_cast<float>(first->y()) - 24.0f, static_cast<float>(f.panel->width()), 340.0f });
+	}
+	{
+		RealRack r;
+		r.chains(2, 2, true);
+		ui::ModLaneColumn* lane = r.panel->laneColumnForTest();
+		REQUIRE(lane != nullptr);
+		REQUIRE(lane->column()->addDevice(mod::lfo::kTraits.tag) != feathers::kNoInstance);
+		r.panel->modulationBound(r.f.gui.modForTest(), nullptr);
+		r.panel->macroModForTest().focus(backplane::Source::output(lane->column()->deviceAt(0), 0));
+		(void)r.panel->macroModForTest().arm(true);
+		auto* editor = dynamic_cast<visage::ApplicationEditor*>(r.f.root);
+		REQUIRE(editor != nullptr);
+		visage::Frame backdrop;
+		backdrop.onDraw() = [](visage::Canvas& canvas) {
+			canvas.setColor(0xff101014);
+			canvas.fill(0.0f, 0.0f, 4000.0f, 4000.0f);
+		};
+		backdrop.setBounds(0.0f, 0.0f, static_cast<float>(r.f.root->width()), static_cast<float>(r.f.root->height()));
+		r.f.root->addChild(&backdrop);
+		r.panel->setBounds(0.0f, 0.0f, 1000.0f, std::max(r.panel->minimumSize().y, 640.0f));
+		r.f.root->addChild(r.panel);
+		r.panel->resized();
+		r.refresh();
+		const visage::Point o = lane->positionInWindow();
+		(void)shoot(r.f, r.panel, "assign-rack", visage::Bounds { o.x - r.panel->macrosWidth() + static_cast<float>(lane->width()), o.y, static_cast<float>(r.panel->macrosWidth()), 340.0f });
+		MESSAGE("lane x=" << lane->x() << " w=" << lane->width() << " pane w=" << r.panel->macrosWidth() << " crop origin x=" << o.x);
+		r.f.root->removeChild(r.panel);
+		r.f.root->removeChild(&backdrop);
+	}
+}
+
+TEST_CASE("PHOTO: assign mode with the LFO armed — the Macros 8 card beside it, synth lane and Rack window lane, side by side (writes only under FEATHERS_LANE_SHOTS)") {
+	const char* keep = std::getenv("FEATHERS_LANE_SHOTS");
+	if (keep == nullptr) {
+		return;
+	}
+	const auto shoot = [&](ModFixture& f, visage::Frame* frame, const char* name, visage::Bounds crop) {
+		auto* editor = dynamic_cast<visage::ApplicationEditor*>(f.root);
+		REQUIRE(editor != nullptr);
+		const int w = static_cast<int>(f.root->width());
+		const int h = static_cast<int>(f.root->height());
+		editor->setWindowless(w, h);
+		if (!visage::Renderer::instance().supported()) {
+			return false;
+		}
+		f.root->redrawAll();
+		editor->drawWindow();
+		editor->drawWindow();
+		const visage::Screenshot& shot = editor->takeScreenshot();
+		REQUIRE(shot.width() > 0);
+		shot.save((std::string(keep) + "/" + name + ".png").c_str());
+		std::ofstream(std::string(keep) + "/" + name + ".crop") << static_cast<int>(crop.x()) << " " << static_cast<int>(crop.y()) << " " << static_cast<int>(crop.width()) << " " << static_cast<int>(crop.height()) << "\n";
+		(void)frame;
+		return true;
+	};
+	{
+		ModFixture f;
+		const size_t s0 = f.bridge.addRackDevice("MACROS8");
+		const size_t s1 = f.bridge.addRackDevice(mod::lfo::kTraits.tag);
+		REQUIRE(s0 < feathers::kMaxRackSlots);
+		REQUIRE(s1 < feathers::kMaxRackSlots);
+		f.bridge.refresh();
+		f.panel->resized();
+		f.gui.modForTest()->focus(backplane::Source::output(f.bridge.rackDeviceAt(s1), 0));
+		(void)f.gui.modForTest()->arm(true);
+		f.panel->resized();
+		const visage::Point o = f.panel->positionInWindow();
+		const visage::Frame* first = f.panel->cardFrameForTest(s0);
+		REQUIRE(first != nullptr);
+		(void)shoot(f, f.panel, "assignlfo-synth", visage::Bounds { o.x, o.y + static_cast<float>(first->y()) - 24.0f, static_cast<float>(f.panel->width()), 340.0f });
+	}
+	{
+		RealRack r;
+		r.chains(2, 2, true);
+		ui::ModLaneColumn* lane = r.panel->laneColumnForTest();
+		REQUIRE(lane != nullptr);
+		REQUIRE(lane->column()->addDevice(mod::lfo::kTraits.tag) != feathers::kNoInstance);
+		r.panel->modulationBound(r.f.gui.modForTest(), nullptr);
+		r.panel->macroModForTest().focus(backplane::Source::output(lane->column()->deviceAt(1), 0));
+		(void)r.panel->macroModForTest().arm(true);
+		auto* editor = dynamic_cast<visage::ApplicationEditor*>(r.f.root);
+		REQUIRE(editor != nullptr);
+		visage::Frame backdrop;
+		backdrop.onDraw() = [](visage::Canvas& canvas) {
+			canvas.setColor(0xff101014);
+			canvas.fill(0.0f, 0.0f, 4000.0f, 4000.0f);
+		};
+		backdrop.setBounds(0.0f, 0.0f, static_cast<float>(r.f.root->width()), static_cast<float>(r.f.root->height()));
+		r.f.root->addChild(&backdrop);
+		r.panel->setBounds(0.0f, 0.0f, 1000.0f, std::max(r.panel->minimumSize().y, 640.0f));
+		r.f.root->addChild(r.panel);
+		r.panel->resized();
+		r.refresh();
+		const visage::Point o = lane->positionInWindow();
+		(void)shoot(r.f, r.panel, "assignlfo-rack", visage::Bounds { o.x - r.panel->macrosWidth() + static_cast<float>(lane->width()), o.y, static_cast<float>(r.panel->macrosWidth()), 340.0f });
+		MESSAGE("lane x=" << lane->x() << " w=" << lane->width() << " pane w=" << r.panel->macrosWidth() << " crop origin x=" << o.x);
+		r.f.root->removeChild(r.panel);
+		r.f.root->removeChild(&backdrop);
+	}
+}
+
 TEST_CASE("rack window route list: a route made inside the rack from its armed macro shows as a row in the rack pane, edits through the chain, and the synth's own list stays as it is") {
 	RealRack r;
 	r.chains(2, 2, true); // a Drum then a Delay in each of the first two chains
@@ -6082,4 +6222,34 @@ TEST_CASE("lane routes: a Macros 8 output routed to a LATER lane device is liste
 	CHECK(lb.routeAmount(source, dest) == 0.0f);
 	r.refresh();
 	CHECK(list.allRows().empty());
+}
+
+TEST_CASE("lane rename: a lane device renamed from its header menu shows the new name on its card at the next tick, with no click off and on, through undo and redo too") {
+	RealRack r;
+	ui::EditHistory history;
+	r.panel->modulationBound(r.f.gui.modForTest(), &history);
+	r.panel->setBounds(0.0f, 0.0f, 1200.0f, 700.0f);
+	(void)r.panel->updateContent();
+	ui::ModLaneColumn* lane = r.panel->laneColumnForTest();
+	REQUIRE(lane != nullptr);
+	const feathers::DeviceInstanceId lfo = lane->column()->addDevice(mod::lfo::kTraits.tag);
+	REQUIRE(lfo != feathers::kNoInstance);
+	(void)r.panel->updateContent();
+	ui::FxCard* card = lane->column()->cardOf(lfo);
+	REQUIRE(card != nullptr);
+	CHECK(lane->column()->paintedNameForTest(lfo).empty());
+	// THE HEADER MENU'S ROW, then the commit (Enter in the field), as the card's own menu does.
+	ui::DeviceRename& rename = lane->column()->renameForTest();
+	REQUIRE(rename.pick(ui::DeviceRename::kRenameRow, *lane->bridge(), lfo, *card, visage::Bounds(0, 0, 200, 24)));
+	REQUIRE(rename.commitForTest("Pump"));
+	(void)r.panel->updateContent(); // ONE TICK, no further press
+	CHECK(lane->bridge()->userNameOf(lfo) == "Pump");
+	CHECK(card->titleForTest() == "Pump");
+	CHECK(lane->column()->paintedNameForTest(lfo) == "Pump"); // the card was told to repaint with it
+	lane->column()->historyForTest().undo();
+	(void)r.panel->updateContent();
+	CHECK(lane->column()->paintedNameForTest(lfo).empty());
+	lane->column()->historyForTest().redo();
+	(void)r.panel->updateContent();
+	CHECK(lane->column()->paintedNameForTest(lfo) == "Pump");
 }

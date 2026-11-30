@@ -345,6 +345,11 @@ public:
 	/// The history this column records into — the owner's, so a case can walk the step a drag made.
 	[[nodiscard]] EditHistory& historyForTest() noexcept { return history_; }
 	[[nodiscard]] DeviceRename& renameForTest() noexcept { return *rename_; }
+	/// The name the card of `device` was last (re)painted with, for a case: it follows a rename on the next tick with no click.
+	[[nodiscard]] std::string paintedNameForTest(DeviceInstanceId device) const {
+		const CardEntry* entry = entryOf(device);
+		return entry != nullptr ? entry->name : std::string {};
+	}
 	static constexpr float kEdgeScrollBand = 24.0f;
 	static constexpr float kEdgeScrollStep = 12.0f;
 
@@ -489,6 +494,8 @@ private:
 		const void* desc = nullptr;
 		device::Tag missing {};
 		std::unique_ptr<FxCard> card;
+		/// THE NAME THE CARD'S HEAD WAS LAST DRAWN WITH (`DeviceHost::userNameOf`): a rename, its undo or a load moves it, and `syncCards` repaints the card when it differs.
+		std::string name;
 	};
 	[[nodiscard]] CardEntry* entryOf(DeviceInstanceId device) noexcept;
 	[[nodiscard]] const CardEntry* entryOf(DeviceInstanceId device) const noexcept;

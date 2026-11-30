@@ -453,8 +453,20 @@ void ChainColumn::syncCards() {
 		}
 		// RECORDED EVEN WITH NO CARD (a device with neither a descriptor nor a tag), so it is not
 		// "arriving" again on every sync.
-		cards_.push_back(CardEntry { i, desc, missing, std::move(card) });
+		cards_.push_back(CardEntry { i, desc, missing, std::move(card), bridge_.userNameOf(i) });
 		changed = true;
+	}
+	// **A DEVICE RENAMED SINCE ITS HEAD WAS DRAWN REPAINTS ITS CARD** — the rename (a menu pick, a double-click), its undo and redo, and a load all end in the label map, which tells
+	// nobody: a card in a pane with nothing animating (a container's modulator lane) kept the old name until a click made it redraw.
+	for (CardEntry& entry : cards_) {
+		if (entry.card == nullptr) {
+			continue;
+		}
+		std::string name = bridge_.userNameOf(entry.device);
+		if (name != entry.name) {
+			entry.name = std::move(name);
+			entry.card->redraw();
+		}
 	}
 	if (changed) {
 		// **THE ARMS BEFORE THE LAYOUT, BECAUSE THE LAYOUT IS WHAT PLACES THEM.** `resized()` walks the

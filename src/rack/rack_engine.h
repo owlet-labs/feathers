@@ -35,6 +35,7 @@
 #include "hostslots/slot_bus.h"
 #include "mod/tracker/tracker.h"
 #include "rack/chain_state.h"
+#include "rack/segment_plan.h"
 
 #include <algorithm>
 #include <cmath>
@@ -401,6 +402,8 @@ struct Slot {
 	/// WHAT IT WAS LAST BLOCK, so the instances that stop being responsible are reset rather than left
 	/// holding a tail that a flip back would replay — the rule `FxRunner` pays for with a case.
 	bool polyLastBlock = false;
+	/// WHERE THIS SLOT STANDS IN THE LANE THIS BLOCK (`segment_plan.h`). Read-only: valid only while `planSummary_.anyPoly()`.
+	Role role = Role::Shared;
 
 	/// **THE COURTESY OUTPUT METER** (backlog MK): the loudest sample this device put out, held and falling — see
 	/// `RackEngine::outputPeakAt`. `outputChunkPeak` gathers one chunk (the bus pass and every voice's), and the end of
@@ -1298,6 +1301,15 @@ public:
 	/// a filter must not open on the last note's ringing. AUDIO THREAD.
 	void resetVoice(size_t voice) noexcept;
 
+	/// THE LAST BLOCK'S LANE PLAN: how many devices ran per voice, on the bus, or per voice after a bus device (the one
+	/// that runs earlier in time than the chain shows). Zero in every field when nothing is Poly. Audio thread.
+	[[nodiscard]] const PlanSummary& planSummary() const noexcept { return planSummary_; }
+	/// The role of the audio device at `lane` in the last block; Shared for anything else, and for every device while
+	/// nothing is Poly.
+	[[nodiscard]] Role roleOfLane(size_t lane) const noexcept {
+		return planSummary_.anyPoly() && lane < slots_.size() && slots_[lane].isAudio() ? slots_[lane].role : Role::Shared;
+	}
+
 	/// TEST ONLY — whether the slot at `lane` ran per voice in the last block.
 	[[nodiscard]] bool polyForTest(size_t lane) const noexcept {
 		return lane < slots_.size() && slots_[lane].polyThisBlock;
@@ -2159,6 +2171,7 @@ private:
 	size_t anchorCount_ = 0;
 	/// SEE `anyPerVoice`. AUDIO THREAD ONLY.
 	bool anyPerVoice_ = false;
+	PlanSummary planSummary_ {};
 	uint32_t perVoiceLatency_ = 0;
 	const float* sideL_ = nullptr;
 	const float* sideR_ = nullptr;

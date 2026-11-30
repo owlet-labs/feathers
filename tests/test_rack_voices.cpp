@@ -760,3 +760,148 @@ TEST_CASE("a hand's block applied to the bus instance reaches EVERY voice instan
 	block();
 	CHECK(voiceOf(e, lane, 0).handCopy.serial == serial);
 }
+
+//------------------------------------------------------------------------------------------------//
+// THE LANE AS SEGMENTS — `segment_plan.h`. It names where each device stands; it changes nothing that runs. //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+using rack::Item;
+using rack::Role;
+using rack::SegmentClassifier;
+
+/// One block of one voice through the engine, the host's way: the voice pass, the sum, the bus pass.
+float runOneVoice(RackEngine& e, float in, float& busOut) {
+	std::array<float, kFrames> voice {};
+	std::array<float, kFrames> busL {};
+	std::array<float, kFrames> busR {};
+	voice.fill(in);
+	e.beginBlock(kFrames, kBlock);
+	e.processVoice(0, voice.data(), nullptr, kFrames, noteAt(60.0f));
+	busL = voice;
+	busR = voice;
+	e.processBus(busL.data(), busR.data(), kFrames);
+	e.endBlock();
+	busOut = busL[kFrames - 1];
+	return voice[kFrames - 1];
+}
+
+} // namespace
+
+TEST_CASE("the classifier names each device's place: per voice before the first bus device, fan-out after it") {
+	SegmentClassifier c;
+	CHECK(c.summary() == rack::PlanSummary {});
+	const std::array<Item, 7> in { Item::Poly, Item::Poly, Item::Bus, Item::Poly, Item::Poly, Item::Bus, Item::Poly };
+	const std::array<Role, 7> want { Role::PerVoice, Role::PerVoice, Role::Shared, Role::FanOut,
+	                                 Role::FanOut,   Role::Shared,   Role::FanOut };
+	for (size_t i = 0; i < in.size(); ++i) {
+		CHECK(c.next(in[i]) == want[i]);
+	}
+	CHECK(c.summary().perVoice == 2);
+	CHECK(c.summary().fanOut == 3);
+	CHECK(c.summary().shared == 2);
+	CHECK(c.summary().segments == 5); // PV, Sh, FO FO, Sh, FO
+	CHECK(c.summary().misordered());
+
+	SegmentClassifier allBus;
+	for (int i = 0; i < 4; ++i) {
+		CHECK(allBus.next(Item::Bus) == Role::Shared);
+	}
+	CHECK(allBus.summary().segments == 1);
+	CHECK_FALSE(allBus.summary().anyPoly());
+
+	SegmentClassifier polyFirst; // every Poly device ahead of every bus device is today's order exactly: nothing out of time order
+	polyFirst.next(Item::Poly);
+	polyFirst.next(Item::Poly);
+	polyFirst.next(Item::Bus);
+	CHECK_FALSE(polyFirst.summary().misordered());
+	CHECK(polyFirst.summary().segments == 2);
+}
+
+TEST_CASE("the engine's plan marks a Poly device after a bus device, and the audio is still today's: Poly first") {
+	// B → P. y = x·gain + offset does not commute. Today P runs inside the voice and B on the bus: (3·2) + 1 = 7.
+	// Chain order read as time would give (3 + 1)·2 = 8. THE PLAN SAYS FAN-OUT, AND THE SOUND IS STILL 7.
+	RackEngine e { rack::kRackAxes, kProbes };
+	e.setVoices(1);
+	e.prepare(48000.0, 4096);
+	const size_t b = e.addDevice("prbB");
+	const size_t p = e.addDevice("prbV");
+	REQUIRE(p != RackEngine::kNoSlot);
+	e.setField(b, 2, 1.0f);
+	e.setField(p, 0, 1.0f);
+	e.setField(p, 1, 2.0f);
+	float bus = 0.0f;
+	const float voice = runOneVoice(e, 3.0f, bus);
+	CHECK(voice == doctest::Approx(6.0f));
+	CHECK(bus == doctest::Approx(7.0f));
+	CHECK(e.roleOfLane(b) == Role::Shared);
+	CHECK(e.roleOfLane(p) == Role::FanOut);
+	CHECK(e.planSummary().fanOut == 1);
+	CHECK(e.planSummary().shared == 1);
+	CHECK(e.planSummary().segments == 2);
+	CHECK(e.planSummary().misordered());
+}
+
+TEST_CASE("the engine's plan over P, B, P, P: per voice, shared, then one fan-out run of two") {
+	RackEngine e { rack::kRackAxes, kProbes };
+	e.setVoices(1);
+	e.prepare(48000.0, 4096);
+	const size_t a = e.addDevice("prbV");
+	const size_t b = e.addDevice("prbB");
+	const size_t c = e.addDevice("prbV");
+	const size_t d = e.addDevice("prbV");
+	REQUIRE(d != RackEngine::kNoSlot);
+	for (const size_t lane : { a, c, d }) {
+		e.setField(lane, 0, 1.0f);
+	}
+	float bus = 0.0f;
+	runOneVoice(e, 1.0f, bus);
+	CHECK(e.roleOfLane(a) == Role::PerVoice);
+	CHECK(e.roleOfLane(b) == Role::Shared);
+	CHECK(e.roleOfLane(c) == Role::FanOut);
+	CHECK(e.roleOfLane(d) == Role::FanOut);
+	CHECK(e.planSummary() == rack::PlanSummary { .perVoice = 1, .fanOut = 2, .shared = 1, .segments = 3 });
+}
+
+TEST_CASE("a plan follows the chain: moving the Poly device ahead of the bus device clears the fan-out, and Poly off clears it all") {
+	RackEngine e { rack::kRackAxes, kProbes };
+	e.setVoices(1);
+	e.prepare(48000.0, 4096);
+	const size_t b = e.addDevice("prbB");
+	const size_t p = e.addDevice("prbV");
+	REQUIRE(p != RackEngine::kNoSlot);
+	e.setField(p, 0, 1.0f);
+	float bus = 0.0f;
+	runOneVoice(e, 1.0f, bus);
+	REQUIRE(e.planSummary().fanOut == 1);
+
+	REQUIRE(e.moveDevice(e.positionOfLane(p), 0).has_value());
+	runOneVoice(e, 1.0f, bus);
+	CHECK(e.roleOfLane(p) == Role::PerVoice);
+	CHECK(e.roleOfLane(b) == Role::Shared);
+	CHECK_FALSE(e.planSummary().misordered());
+	CHECK(e.planSummary().perVoice == 1);
+
+	e.setField(p, 0, 0.0f); // nothing is Poly: the plan is empty, and the device reads as bus
+	runOneVoice(e, 1.0f, bus);
+	CHECK(e.planSummary() == rack::PlanSummary {});
+	CHECK(e.roleOfLane(p) == Role::Shared);
+}
+
+TEST_CASE("a rack with no voices has no plan, whatever the Poly switch says") {
+	RackEngine e { rack::kRackAxes, kProbes };
+	e.prepare(48000.0, 4096);
+	const size_t b = e.addDevice("prbB");
+	const size_t p = e.addDevice("prbV");
+	REQUIRE(p != RackEngine::kNoSlot);
+	e.setField(p, 0, 1.0f);
+	std::array<float, kFrames> l {};
+	std::array<float, kFrames> r {};
+	e.beginBlock(kFrames, kBlock);
+	e.processBus(l.data(), r.data(), kFrames);
+	e.endBlock();
+	CHECK(e.planSummary() == rack::PlanSummary {});
+	CHECK(e.roleOfLane(b) == Role::Shared);
+	CHECK(e.roleOfLane(p) == Role::Shared);
+}

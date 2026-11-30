@@ -3857,6 +3857,22 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 		}
 		}
 	}
+	// THE LANE AS SEGMENTS (`segment_plan.h`): which devices are per voice, on the bus, or per voice AFTER a bus device,
+	// the last being out of time order. READ ONLY — nothing below changes what runs. Nothing is Poly: nothing is walked.
+	planSummary_ = PlanSummary {};
+	if (anyPerVoice_) {
+		SegmentClassifier classify;
+		for (const ChainOrder& path : order.chain) {
+			for (size_t step = 0; step < path.count; ++step) {
+				const size_t i = path.at(step);
+				if (i >= slots_.size() || !slots_[i].isAudio()) {
+					continue;
+				}
+				slots_[i].role = classify.next(slots_[i].polyThisBlock ? Item::Poly : Item::Bus);
+			}
+		}
+		planSummary_ = classify.summary();
+	}
 	// THE BUS DEVICES' SHARE OF THE PER-VOICE ROAD, corrected now that it is known — only when it moved (a latent device
 	// turning per voice, or its latency changing), so every other piece takes no second walk.
 	if (perVoiceLatency_ != voiceShare_) {

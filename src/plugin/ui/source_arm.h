@@ -49,6 +49,8 @@ namespace feathers::ui {
 class SourceArm : public visage::Frame, public TooltipSource {
 public:
 	SourceArm(ModState& mod, device::Source source, std::string label = {});
+	/// Whether this chip is the armed one (what its draw lights), for a case.
+	[[nodiscard]] bool armedForTest() const { return mod_.armed() && mod_.source() == source(); }
 	~SourceArm() override;
 
 	void draw(visage::Canvas& canvas) override;

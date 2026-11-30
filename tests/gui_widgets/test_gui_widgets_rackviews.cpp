@@ -6323,3 +6323,65 @@ TEST_CASE("lane rename: a lane device renamed from its header menu shows the new
 	(void)r.panel->updateContent();
 	CHECK(lane->column()->paintedNameForTest(lfo) == "Pump");
 }
+
+TEST_CASE("armed output: arming ONE output of a multi-output modulator marks that output's chip and leaves the card body at its resting fill, in the synth's lane and in a container's lane; a single-output modulator keeps the glow") {
+	const auto check = [](ui::FxCard& card, ui::ModState& mod, backplane::DeviceHost& host, feathers::DeviceInstanceId device, size_t armedOutput, size_t outputs,
+	                      const std::function<const ui::SourceArm*(size_t)>& armOf) {
+		mod.focus(backplane::Source::output(device, armedOutput));
+		(void)mod.arm(true);
+		(void)host;
+		CHECK(card.headArmed());
+		CHECK_FALSE(card.frameStyle().glow); // the body keeps its resting fill
+		for (size_t o = 0; o < outputs; ++o) {
+			CAPTURE(o);
+			const ui::SourceArm* arm = armOf(o);
+			REQUIRE(arm != nullptr);
+			CHECK(arm->armedForTest() == (o == armedOutput)); // chip n is marked, the others are not
+		}
+	};
+	SUBCASE("the synth's lane: Macros 8 (and Macro 1, Macros)") {
+		for (const char* tag : { "MACROS8", "MACROS", "MACRO1" }) {
+			CAPTURE(std::string(tag));
+			ModFixture f;
+			const size_t slot = f.bridge.addRackDevice(tag);
+			REQUIRE(slot < feathers::kMaxRackSlots);
+			f.bridge.refresh();
+			f.panel->resized();
+			auto* card = const_cast<ui::FxCard*>(dynamic_cast<const ui::FxCard*>(f.panel->cardFrameForTest(slot)));
+			REQUIRE(card != nullptr);
+			const feathers::DeviceInstanceId device = f.bridge.rackDeviceAt(slot);
+			const size_t outputs = f.bridge.descriptorOf(device)->outputCount();
+			if (outputs > 1) {
+				check(*card, *f.gui.modForTest(), f.deviceHost, device, outputs - 1, outputs, [&](size_t o) { return f.panel->outputArmForTest(slot, o); });
+			}
+			else {
+				f.gui.modForTest()->focus(backplane::Source::output(device, 0));
+				(void)f.gui.modForTest()->arm(true);
+				CHECK(card->frameStyle().glow); // one output: the card IS the source, and keeps the glow
+			}
+		}
+	}
+	SUBCASE("a container's lane") {
+		RealRack r;
+		ui::EditHistory history;
+		r.panel->modulationBound(r.f.gui.modForTest(), &history);
+		r.panel->setBounds(0.0f, 0.0f, 1200.0f, 700.0f);
+		(void)r.panel->updateContent();
+		ui::ModLaneColumn* lane = r.panel->laneColumnForTest();
+		REQUIRE(lane != nullptr);
+		const feathers::DeviceInstanceId m8 = lane->column()->deviceAt(0);
+		ui::FxCard* card = lane->column()->cardOf(m8);
+		REQUIRE(card != nullptr);
+		check(*card, r.panel->macroModForTest(), *lane->bridge(), m8, 2, 8, [&](size_t o) { return lane->column()->outputArmOf(m8, o); });
+		// A SINGLE-OUTPUT MODULATOR'S CARD KEEPS THE GLOW: an LFO shows one chip.
+		const feathers::DeviceInstanceId lfo = lane->column()->addDevice(mod::lfo::kTraits.tag);
+		(void)r.panel->updateContent();
+		ui::FxCard* lfoCard = lane->column()->cardOf(lfo);
+		REQUIRE(lfoCard != nullptr);
+		r.panel->macroModForTest().focus(backplane::Source::output(lfo, 0));
+		(void)r.panel->macroModForTest().arm(true);
+		if (lfoCard->shownOutputCount() <= 1) {
+			CHECK(lfoCard->frameStyle().glow);
+		}
+	}
+}

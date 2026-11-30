@@ -746,7 +746,26 @@ public:
 	/// **WHAT THE FRAME WILL BE DRAWN WITH, AS A VALUE.** The three reports above, folded by the one
 	/// rule in `ui::cardFrameStyleOf`; `draw()` paints exactly this and a case asserts exactly this.
 	CardFrameStyle frameStyle() const {
-		return cardFrameStyleOf(headFocused(), headSourceFocused(), headArmed(), tintedHeadMarks().tint);
+		CardFrameStyle style = cardFrameStyleOf(headFocused(), headSourceFocused(), headArmed(), tintedHeadMarks().tint);
+		// **A CARD WITH SEVERAL OUTPUT CHIPS IS NOT ARMED AS A WHOLE**: arming M3 of a Macros 8 marks the M3 chip (an arm's own state), not the ground of the whole card — the ground
+		// says "this card's one source is armed", which is true of a single-output modulator only.
+		if (shownOutputCount() > 1) {
+			style.glow = false;
+		}
+		return style;
+	}
+	/// HOW MANY OUTPUT CHIPS THE CARD SHOWS (the declared outputs less those it hides).
+	size_t shownOutputCount() const {
+		const device::Descriptor* d = descriptor();
+		if (d == nullptr) {
+			return 0;
+		}
+		size_t count = 0;
+		const uint64_t shown = outputsShown();
+		for (size_t o = 0; o < d->outputCount() && o < 64; ++o) {
+			count += ((shown >> o) & 1u) != 0 ? 1u : 0u;
+		}
+		return count;
 	}
 
 protected:

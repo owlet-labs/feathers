@@ -818,11 +818,27 @@ bool saveMacroModes(const clap_ostream* stream, const MacroModes& modes) {
 	return true;
 }
 
+bool saveMacroModesMoved(const clap_ostream* stream) {
+	if (stream == nullptr) {
+		return false;
+	}
+	// THE BLOCK STAYS (the order is positional and every stream carries every block), AND SAYS NO MACROS: a count of zero, nothing after it. Each macro's polarity,
+	// type and name are the bound Macros 8's now — fields and output labels of the chains block.
+	return writeAll(stream, kMacroModesTag, sizeof(kMacroModesTag)) && writeFloat(stream, 0.0f);
+}
+
 bool loadMacroModes(const clap_istream* stream, MacroModes* out, bool* present) {
+	return loadMacroModes(stream, out, present, nullptr);
+}
+
+bool loadMacroModes(const clap_istream* stream, MacroModes* out, bool* present, size_t* written) {
 	if (stream == nullptr || out == nullptr || present == nullptr) {
 		return false;
 	}
 	*present = false;
+	if (written != nullptr) {
+		*written = 0;
+	}
 
 	uint8_t tag[4];
 	bool ended = false;
@@ -842,10 +858,13 @@ bool loadMacroModes(const clap_istream* stream, MacroModes* out, bool* present) 
 	if (!(count >= 0.0f) || count > 64.0f) {
 		return false;
 	}
-	const auto written = static_cast<size_t>(count);
+	const auto writtenCount = static_cast<size_t>(count);
+	if (written != nullptr) {
+		*written = writtenCount;
+	}
 
 	MacroModes modes;
-	for (size_t i = 0; i < written; ++i) {
+	for (size_t i = 0; i < writtenCount; ++i) {
 		float flag = 0.0f;
 		if (!readFloat(stream, &flag)) {
 			return false;
@@ -861,7 +880,7 @@ bool loadMacroModes(const clap_istream* stream, MacroModes* out, bool* present) 
 	// MALFORMED, not an old patch: `ParamSet::load` refuses any version but this one before a block is
 	// read, so every stream that reaches this reader was written with these fields, and a short read
 	// mid-block is a truncation like any other in this file.
-	for (size_t i = 0; i < written; ++i) {
+	for (size_t i = 0; i < writtenCount; ++i) {
 		float type = 0.0f;
 		if (!readFloat(stream, &type)) {
 			return false;

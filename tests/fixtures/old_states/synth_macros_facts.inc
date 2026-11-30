@@ -29,6 +29,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdio>
 #include <map>
 #include <sstream>
@@ -88,32 +89,17 @@ std::string paramName(const clap_plugin* p, clap_id id) {
 
 clap_id macroParamId(size_t n) { return static_cast<clap_id>(feathers::ParamId::Macro1) + static_cast<clap_id>(0x10 * n); }
 
-/// **HELPER 1 OF 2 — WHERE A MACRO'S VALUE AND STRUCTURE LIVE.** Today: its host parameter (value, and the name the host is shown), and block "macros" of the
-/// plugin's own save (polarity, type, the user's name).
+/// **HELPER 1 OF 2 — WHERE A MACRO'S VALUE AND STRUCTURE LIVE.** Its value and the name the host is shown: the host parameter. Its polarity, type and name: since
+/// the macros moved (synth Macros 8 plan, S2) fields `Bipolar n` and `Type n` and output label `macro_n` of the strip's BOUND Macros 8, read from the chains
+/// block of the plugin's own save (before the move: block "macros").
 struct MacroStructure {
 	std::array<double, kMacros> value {};
 	std::array<std::string, kMacros> paramName {};
 	feathers::MacroModes modes;
 };
 
-MacroStructure readMacroStructure(const clap_plugin* p) {
-	MacroStructure out;
-	for (size_t n = 0; n < kMacros; ++n) {
-		out.value[n] = paramValue(p, macroParamId(n));
-		out.paramName[n] = paramName(p, macroParamId(n));
-	}
-	const std::vector<uint8_t> bytes = saveBytes(p);
-	StateBytes slice = from(bytes, "FSMB");
-	clap_istream in = slice.in();
-	bool present = false;
-	REQUIRE(feathers::loadMacroModes(&in, &out.modes, &present));
-	REQUIRE(present);
-	return out;
-}
-
-/// **HELPER 2 OF 2 — WHERE A ROUTE FROM A MACRO (OR A WEIGHT, OR THE STACK INDEX) LIVES.** Today: the chains block of the plugin's own save, each route's
-/// source a host kind and an index. A line per route, the device ends named by tag, the n-th of that tag, and the control's key (never an instance id).
-std::vector<std::string> readMacroRoutes(const clap_plugin* p) {
+/// THE CHAINS BLOCK OF A SAVE, parsed.
+feathers::rack::RackPatch chainsOf(const clap_plugin* p) {
 	const std::vector<uint8_t> bytes = saveBytes(p);
 	StateBytes slice = from(bytes, "FSC1");
 	clap_istream in = slice.in();
@@ -121,6 +107,69 @@ std::vector<std::string> readMacroRoutes(const clap_plugin* p) {
 	bool present = false;
 	REQUIRE(feathers::loadChainsBlock(&in, &patch, &present));
 	REQUIRE(present);
+	return patch;
+}
+
+/// THE BOUND MACROS 8 IN A PATCH: the device of that tag whose `bound` value is on, or null.
+const feathers::rack::RackPatch::Device* boundMacrosIn(const feathers::rack::RackPatch& patch) {
+	for (const auto& d : patch.device) {
+		if (std::string(d.tag.data()) != "MACROS8") {
+			continue;
+		}
+		for (const auto& v : d.values) {
+			if (v.key == "bound" && ((v.kind == feathers::rack::RackPatch::Value::Kind::Number && v.number >= 0.5f)
+			                         || (v.kind == feathers::rack::RackPatch::Value::Kind::Label && v.text == "On"))) {
+				return &d;
+			}
+		}
+	}
+	return nullptr;
+}
+
+MacroStructure readMacroStructure(const clap_plugin* p) {
+	MacroStructure out;
+	for (size_t n = 0; n < kMacros; ++n) {
+		out.value[n] = paramValue(p, macroParamId(n));
+		out.paramName[n] = paramName(p, macroParamId(n));
+	}
+	const feathers::rack::RackPatch patch = chainsOf(p);
+	const auto* macros = boundMacrosIn(patch);
+	REQUIRE(macros != nullptr);
+	for (size_t n = 0; n < kMacros; ++n) {
+		const std::string k = std::to_string(n + 1);
+		for (const auto& v : macros->values) {
+			if (v.key == "bipolar_" + k) {
+				out.modes.bipolar[n] = (v.kind == feathers::rack::RackPatch::Value::Kind::Label ? v.text == "On" : v.number >= 0.5f) ? 1 : 0;
+			}
+			else if (v.key == "type_" + k) {
+				if (v.kind == feathers::rack::RackPatch::Value::Kind::Label) {
+					static const char* const kNames[] = { "Knob", "Latch", "Momentary", "Relative" };
+					for (size_t t = 0; t < 4; ++t) {
+						if (v.text == kNames[t]) {
+							out.modes.type[n] = static_cast<feathers::device::MacroType>(t);
+						}
+					}
+				}
+				else {
+					out.modes.type[n] = static_cast<feathers::device::MacroType>(static_cast<int>(v.number));
+				}
+			}
+		}
+		for (const auto& label : macros->labels) {
+			if (label.key == "macro_" + k) {
+				out.modes.name[n] = label.text;
+			}
+		}
+	}
+	return out;
+}
+
+/// **HELPER 2 OF 2 — WHERE A ROUTE FROM A MACRO (OR A WEIGHT, OR THE STACK INDEX) LIVES.** The chains block of the plugin's own save, each route's source a host
+/// kind and an index; a route from the bound Macros 8's output n is printed as the built-in macro n it was (`macro:n`), so the manifests written by the old binary hold.
+/// A line per route, the device ends named by tag, the n-th of that tag, and the control's key (never an instance id).
+std::vector<std::string> readMacroRoutes(const clap_plugin* p) {
+	const feathers::rack::RackPatch patch = chainsOf(p);
+	const auto* bound = boundMacrosIn(patch);
 	// THE n-th OF A TAG: counted over the devices in record order.
 	std::map<uint32_t, std::string> names;
 	{
@@ -134,6 +183,11 @@ std::vector<std::string> readMacroRoutes(const clap_plugin* p) {
 		std::ostringstream out;
 		if (isSource) {
 			static const char* const kKinds[] = { "macro", "weight", "device", "outer", "stack", "export", "cexport" };
+			if (c.kind == static_cast<uint32_t>(feathers::rack::SourceKind::Device) && bound != nullptr && c.a == bound->instanceId
+			    && c.key.rfind("macro_", 0) == 0) {
+				out << "macro:" << (std::stoi(c.key.substr(6)) - 1);
+				return out.str();
+			}
 			out << (c.kind < 7 ? kKinds[c.kind] : "kind?") << ":";
 			if (c.kind == static_cast<uint32_t>(feathers::rack::SourceKind::Device)) {
 				out << names[c.a] << "." << c.key;
@@ -154,10 +208,28 @@ std::vector<std::string> readMacroRoutes(const clap_plugin* p) {
 		}
 		return out.str();
 	};
-	std::vector<std::string> lines;
+	// THE OLD RECORD'S ORDER, which the manifests hold: the strip's device routes first, then the built-in macros by index, then the other core sources (the
+	// weights, the stack index). A macro is a device output now, so the lines are put back in that order — stable within a group.
+	struct Line {
+		int group;
+		int key;
+		size_t seq;
+		std::string text;
+	};
+	std::vector<Line> ordered;
 	for (const auto& r : patch.route) {
-		lines.push_back("route " + end(r.source, true) + " -> " + end(r.destination, false) + " amount " + num(r.amount) + " transfer "
-		                + std::to_string(static_cast<int>(r.transfer)));
+		const bool isMacro = r.source.kind == static_cast<uint32_t>(feathers::rack::SourceKind::Device) && bound != nullptr && r.source.a == bound->instanceId
+		                     && r.source.key.rfind("macro_", 0) == 0;
+		const bool isDevice = r.source.kind == static_cast<uint32_t>(feathers::rack::SourceKind::Device);
+		const int group = isMacro ? 1 : (isDevice ? 0 : 2);
+		ordered.push_back({ group, isMacro ? std::stoi(r.source.key.substr(6)) : (group == 2 ? static_cast<int>(r.source.kind) * 1000 + static_cast<int>(r.source.a) : 0), ordered.size(),
+		                    "route " + end(r.source, true) + " -> " + end(r.destination, false) + " amount " + num(r.amount) + " transfer "
+		                        + std::to_string(static_cast<int>(r.transfer)) });
+	}
+	std::stable_sort(ordered.begin(), ordered.end(), [](const Line& a, const Line& b) { return a.group != b.group ? a.group < b.group : a.key < b.key; });
+	std::vector<std::string> lines;
+	for (const Line& l : ordered) {
+		lines.push_back(l.text);
 	}
 	return lines;
 }
@@ -214,7 +286,7 @@ Renders render(HostedPlugin& host) {
 	return out;
 }
 
-std::string samples(const std::vector<float>& v) {
+[[maybe_unused]] std::string samples(const std::vector<float>& v) {
 	std::string out;
 	for (size_t i = 0; i < v.size(); ++i) {
 		out += num(v[i]) + (i + 1 < v.size() ? " " : "");

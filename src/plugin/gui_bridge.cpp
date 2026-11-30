@@ -1364,12 +1364,37 @@ void ParamBridge::restoreSoundHues(const SoundHues& hues) noexcept {
 	// A patch load is not an edit — the same rule every channel above follows.
 }
 
+DeviceInstanceId ParamBridge::boundMacrosDevice() const noexcept {
+	for (size_t slot = 0; slot < kMaxRackSlots; ++slot) {
+		const DeviceInstanceId id = rackDeviceAt(slot);
+		if (id != kNoInstance && isBoundMacroKnob(id, 0)) {
+			return id;
+		}
+	}
+	return kNoInstance;
+}
+
+namespace {
+/// A STORED FIELD OF A STRIP DEVICE'S ROW, or the fallback where the row is shorter.
+float rowField(const rack::ChainRecord& record, DeviceInstanceId device, size_t control, float fallback) noexcept {
+	const rack::DeviceState& row = record.rowOf(device);
+	return row.live() && control < row.fieldsPresent && control < kMaxDeviceFields ? row.field[control] : fallback;
+}
+} // namespace
+
 bool ParamBridge::macroBipolar(size_t index) const noexcept {
+	if (const DeviceInstanceId id = boundMacrosDevice(); id != kNoInstance && index < kMacroCount) {
+		return rowField(chains_, id, mod::macros::bipolarField(mod::macros8::kMacroCount, index), 0.0f) >= 0.5f;
+	}
 	return index < kMacroCount && macroModes_.bipolar[index] != 0;
 }
 
 void ParamBridge::setMacroBipolar(size_t index, bool bipolar) noexcept {
 	if (index >= kMacroCount) {
+		return;
+	}
+	if (const DeviceInstanceId id = boundMacrosDevice(); id != kNoInstance) {
+		setDeviceControl(id, mod::macros::bipolarField(mod::macros8::kMacroCount, index), bipolar ? 1.0f : 0.0f); // the device's own field: one store
 		return;
 	}
 	if (macroBipolar(index) == bipolar) {
@@ -1408,12 +1433,82 @@ void ParamBridge::restoreMacroModes(const MacroModes& modes) {
 	}
 }
 
+bool ParamBridge::adoptBuiltInMacros() {
+	namespace m8 = mod::macros8;
+	if (boundMacrosDevice() != kNoInstance) {
+		return false;
+	}
+	// THE DEVICE AT THE STRIP'S HEAD: before every device a macro's route reaches, which is what the cycle rule needs (a route from it to a later strip modulator).
+	ModRack rack = modRack();
+	const DeviceInstanceId head = rackDeviceAt(0);
+	const size_t slot = head != kNoInstance ? feathers::insertRackDeviceBefore(&rack, head, m8::kTraits.tag) : feathers::addRackDevice(&rack, m8::kTraits.tag);
+	if (slot == kNoPosition) {
+		return false; // the strip is full: the macros stay core sources, with `macroModes_`
+	}
+	restoreModRack(rack);
+	const DeviceInstanceId id = rackDeviceAt(slot);
+	if (id == kNoInstance) {
+		return false;
+	}
+	// THE FIELDS FIRST, so a route that needs a Relative source (a sound's identity) finds one: bound, then each macro's polarity and type.
+	(void)chains_.setField(id, m8::kBoundField, 1.0f);
+	const rack::DeviceLabels labelsBefore = outputLabels_;
+	for (size_t n = 0; n < kMacroCount; ++n) {
+		(void)chains_.setField(id, mod::macros::bipolarField(m8::kMacroCount, n), macroModes_.bipolar[n] != 0 ? 1.0f : 0.0f);
+		(void)chains_.setField(id, mod::macros::typeField(m8::kMacroCount, n), static_cast<float>(macroModes_.type[n]));
+		if (!macroModes_.name[n].empty()) {
+			outputLabels_.set(id, n, macroModes_.name[n]);
+		}
+	}
+	// EVERY ROUTE FROM A BUILT-IN MACRO, as the same route from the device's output: same destination, amount and curve. Through the record's gate (a source
+	// at the head is upstream of everything it reached); an amount of 0 takes the old route away. Collected first: the graph changes under the walk otherwise.
+	std::vector<backplane::Route> old;
+	chains_.graph().forEachRoute([&](const backplane::Route& r) {
+		if (!r.source.isDevice() && r.source.index < kMacroCount) {
+			old.push_back(r);
+		}
+	});
+	for (const backplane::Route& r : old) {
+		const backplane::Transfer transfer = chains_.routeTransfer(r.source, r.destination);
+		const backplane::Source now = backplane::Source::output(id, r.source.index);
+		(void)chains_.setRoute(r.source, r.destination, 0.0f);
+		if (chains_.setRoute(now, r.destination, r.amount) && transfer != backplane::Transfer::Lin) {
+			(void)chains_.setRouteTransfer(now, r.destination, transfer);
+		}
+	}
+	// THE HEADER MACROS NOW READ THE DEVICE (`macroBipolar`, `macroType`, `macroName` follow it): the old store goes back to the defaults, so a later delete of the
+	// device does not resurrect a stale copy.
+	const std::array<std::string, kMacroCount> namesBefore = macroModes_.name;
+	macroModes_ = MacroModes {};
+	for (size_t i = 0; i < kMacroCount; ++i) {
+		coreSourceDescs_[i].bipolar = false;
+		if (!namesBefore[i].empty()) {
+			macroRenameSubscribers_.notify(i); // the host parameter's name is the device's label from here
+		}
+	}
+	rack::DeviceLabels::forEachDifference(labelsBefore, outputLabels_, [this](DeviceInstanceId device, size_t output) {
+		outputLabelSubscribers_.notify(device, output);
+	});
+	publishRoutes();
+	publishChains();
+	repaintDirty_.store(true, std::memory_order_relaxed);
+	return true; // not an edit: a load, or a fresh instance
+}
+
 device::MacroType ParamBridge::macroType(size_t index) const noexcept {
+	if (const DeviceInstanceId id = boundMacrosDevice(); id != kNoInstance && index < kMacroCount) {
+		const long type = std::lround(rowField(chains_, id, mod::macros::typeField(mod::macros8::kMacroCount, index), 0.0f));
+		return static_cast<device::MacroType>(std::clamp(type, 0L, static_cast<long>(device::MacroType::kCount) - 1));
+	}
 	return index < kMacroCount ? macroModes_.type[index] : device::MacroType::Knob;
 }
 
 void ParamBridge::setMacroType(size_t index, device::MacroType type) noexcept {
 	if (index >= kMacroCount || type >= device::MacroType::kCount) {
+		return;
+	}
+	if (const DeviceInstanceId id = boundMacrosDevice(); id != kNoInstance) {
+		setDeviceControl(id, mod::macros::typeField(mod::macros8::kMacroCount, index), static_cast<float>(type));
 		return;
 	}
 	if (macroModes_.type[index] == type) {
@@ -1426,6 +1521,10 @@ void ParamBridge::setMacroType(size_t index, device::MacroType type) noexcept {
 }
 
 std::string ParamBridge::macroName(size_t index) const {
+	if (const DeviceInstanceId id = boundMacrosDevice(); id != kNoInstance && index < kMacroCount) {
+		const std::string_view label = outputLabels_.labelOf(id, index);
+		return label.empty() ? defaultMacroName(index) : std::string(label);
+	}
 	if (index < kMacroCount && !macroModes_.name[index].empty()) {
 		return macroModes_.name[index];
 	}
@@ -1433,11 +1532,18 @@ std::string ParamBridge::macroName(size_t index) const {
 }
 
 bool ParamBridge::macroRenamed(size_t index) const noexcept {
+	if (const DeviceInstanceId id = boundMacrosDevice(); id != kNoInstance && index < kMacroCount) {
+		return !outputLabels_.labelOf(id, index).empty();
+	}
 	return index < kMacroCount && !macroModes_.name[index].empty();
 }
 
 void ParamBridge::setMacroName(size_t index, std::string_view name) {
 	if (index >= kMacroCount) {
+		return;
+	}
+	if (const DeviceInstanceId id = boundMacrosDevice(); id != kNoInstance) {
+		setOutputLabel(id, index, name); // the device's output label: one store (it tells the rename listeners too)
 		return;
 	}
 	std::string next = normalisedMacroName(index, name);
@@ -1661,7 +1767,7 @@ bool ParamBridge::readPlot(SpectralPlotFrame& out, uint32_t& serial) const noexc
 uint32_t ParamBridge::macroBipolarMask() const noexcept {
 	uint32_t mask = 0;
 	for (size_t i = 0; i < kMacroCount; ++i) {
-		mask |= macroModes_.bipolar[i] != 0 ? (1u << i) : 0u;
+		mask |= macroBipolar(i) ? (1u << i) : 0u;
 	}
 	return mask;
 }
@@ -1669,7 +1775,7 @@ uint32_t ParamBridge::macroBipolarMask() const noexcept {
 uint32_t ParamBridge::macroRelativeMask() const noexcept {
 	uint32_t mask = 0;
 	for (size_t i = 0; i < kMacroCount; ++i) {
-		mask |= macroModes_.type[i] == device::MacroType::Relative ? (1u << i) : 0u;
+		mask |= macroType(i) == device::MacroType::Relative ? (1u << i) : 0u;
 	}
 	return mask;
 }
@@ -2167,6 +2273,9 @@ void ParamBridge::setOutputLabel(DeviceInstanceId device, size_t output, std::st
 	stateDirty_.store(true, std::memory_order_relaxed);
 	repaintDirty_.store(true, std::memory_order_relaxed);
 	outputLabelSubscribers_.notify(device, output);
+	if (output < kMacroCount && device == boundMacrosDevice()) {
+		macroRenameSubscribers_.notify(output); // the header macro's name (and the host parameter's) is this label
+	}
 }
 
 bool ParamBridge::setUserName(DeviceInstanceId device, std::string_view name) {
@@ -2240,6 +2349,9 @@ rack::LoadReport ParamBridge::restoreChainRecord(const rack::RackPatch& patch) {
 	const auto tellLabels = [&] {
 		rack::DeviceLabels::forEachDifference(labelsBefore, outputLabels_, [this](DeviceInstanceId id, size_t output) {
 			outputLabelSubscribers_.notify(id, output);
+			if (output < kMacroCount && id == boundMacrosDevice()) {
+				macroRenameSubscribers_.notify(output); // the header macro's name — and the host parameter's — is the bound Macros 8's label
+			}
 		});
 	};
 	if (!patch.present) {
@@ -2566,8 +2678,9 @@ void ParamBridge::setRouteAmount(backplane::Source source, backplane::Destinatio
 	// A ROUTE INTO A SOUND'S IDENTITY (backlog PQ) is made only from a Relative macro — but REMOVING one is always
 	// allowed, or a macro switched back to Absolute would leave a row nobody could take away.
 	if (!chains_.mayRoute(source, destination) || !std::isfinite(amount)
-	    || (amount != 0.0f && !mayReachEditOnly(source, destination))) {
-		return;
+	    || (amount != 0.0f && !mayReachEditOnly(source, destination))
+	    || (amount != 0.0f && !source.isDevice() && source.index < kMacroCount && !builtInMacroRoutesAllowed())) {
+		return; // (a built-in macro as a NEW route's source is refused once the macros are the device's; taking one away never is)
 	}
 	const float clamped = std::clamp(amount, -kMaxRouteAmount, kMaxRouteAmount);
 	stateDirty_.store(true, std::memory_order_relaxed);

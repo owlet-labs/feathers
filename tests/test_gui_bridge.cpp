@@ -34,6 +34,7 @@
 #include "mod/mseg/mseg_types.h"
 #include "mod/follower/follower_types.h"
 #include "mod/lfo/lfo_types.h"
+#include "mod/macros8/macros8_types.h"
 #include "mod/tracker/tracker_types.h"
 #include "fx/automod/automod_types.h"
 #include "fx/shaper/shaper_types.h"
@@ -4419,7 +4420,9 @@ TEST_CASE("the state blocks come in one pinned order, and it is append-only") {
 	// **AND 52 SINCE THE `likes` BLOCK WAS APPENDED** (backlog ON), on the same terms.
 	// **AND 53 SINCE THE `preset` BLOCK WAS APPENDED** (backlog QC: which preset the patch came from), on the same terms.
 	// **AND 54 SINCE THE `drumlanes` BLOCK WAS APPENDED after it** (drum proposal §17 P4), on the same terms.
-	CHECK(static_cast<int>(feathers::kStateVersion) == 54);
+	// **AND 55 SINCE THE SYNTH'S MACROS MOVED ONTO THE BOUND MACROS 8** (synth Macros 8 plan, S2): the `macros` block is written with a count of zero, so a 54
+	// build refuses the patch rather than read its macros as unipolar knobs with dangling routes; 54 and older are still read, and migrated at load.
+	CHECK(static_cast<int>(feathers::kStateVersion) == 55);
 }
 
 TEST_CASE("backlog DN: the master meter's readings cross the bridge as published — at rest they read silence, no peak and no clip; a non-finite reading is dropped rather than crossed") {
@@ -9717,4 +9720,121 @@ TEST_CASE("the editor's note ring: keys come out in order with their velocity, a
 	}
 	CHECK(drained == feathers::UiNoteRing::kCapacity);
 	CHECK(bridge.postNote(60, true, 0.5f)); // room again
+}
+
+//------------------------------------------------------------------------------------------------//
+// SYNTH MACROS 8, S2: THE BUILT-IN MACROS BECOME THE BOUND MACROS 8                                  //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+backplane::Destination coreOf(ParamId id) { return backplane::Destination::core(static_cast<size_t>(modDestinationIndexOf(id))); }
+
+} // namespace
+
+TEST_CASE("S2: adoptBuiltInMacros puts one bound Macros 8 at the strip's head, carries polarity, type and names, and moves every route from a built-in macro to the same output, amount and curve kept") {
+	namespace m8 = mod::macros8;
+	ParamBridge bridge;
+	const ParamId gamma = soundParam(0, SoundField::Gamma);
+	const ParamId destinationA = static_cast<ParamId>(0x31); // two core destinations a macro routes to (the S0 fixtures use the same)
+	const ParamId destinationB = static_cast<ParamId>(0x32);
+	// THE OLD WORLD: structure in `macroModes_`, routes from core sources.
+	MacroModes modes;
+	modes.bipolar[1] = 1;
+	modes.type[1] = device::MacroType::Relative;
+	modes.type[2] = device::MacroType::Latch;
+	modes.type[3] = device::MacroType::Momentary;
+	modes.name[0] = "Bright";
+	modes.name[3] = "Kick";
+	bridge.restoreMacroModes(modes);
+	CHECK(bridge.macroName(0) == "Bright");
+	bridge.setRouteAmount(backplane::Source::core(0), coreOf(destinationA), 0.5f);
+	bridge.setRouteAmount(backplane::Source::core(2), coreOf(destinationB), -0.25f);
+	bridge.setRouteAmount(backplane::Source::core(1), coreOf(gamma), 0.75f); // a Relative macro into a sound's identity
+	REQUIRE(bridge.routeAmount(backplane::Source::core(1), coreOf(gamma)) == 0.75f);
+	const backplane::Transfer curved = backplane::Transfer::Exp;
+	REQUIRE(bridge.setRouteTransfer(backplane::Source::core(2), coreOf(destinationB), curved));
+	REQUIRE(bridge.boundMacrosDevice() == kNoInstance);
+
+	REQUIRE(bridge.adoptBuiltInMacros());
+	const DeviceInstanceId id = bridge.boundMacrosDevice();
+	REQUIRE(id != kNoInstance);
+	// AT THE HEAD OF THE STRIP, once.
+	CHECK(bridge.rackDeviceAt(0) == id);
+	CHECK_FALSE(bridge.adoptBuiltInMacros()); // already there: nothing happens, nothing is added
+	size_t macros8Count = 0;
+	for (size_t slot = 0; slot < kMaxRackSlots; ++slot) {
+		const device::Descriptor* d = bridge.descriptorOf(bridge.rackDeviceAt(slot));
+		macros8Count += d != nullptr && device::sameTag(d->traits.tag, m8::kTraits.tag) ? 1u : 0u;
+	}
+	CHECK(macros8Count == 1);
+	// THE STRUCTURE IS THE DEVICE'S NOW, and the header macros read it from there.
+	CHECK(bridge.macroBipolar(1));
+	CHECK_FALSE(bridge.macroBipolar(0));
+	CHECK(bridge.macroType(1) == device::MacroType::Relative);
+	CHECK(bridge.macroType(2) == device::MacroType::Latch);
+	CHECK(bridge.macroType(3) == device::MacroType::Momentary);
+	CHECK(bridge.macroName(0) == "Bright");
+	CHECK(bridge.macroName(3) == "Kick");
+	CHECK(bridge.macroName(1) == "Macro 2");
+	CHECK(bridge.macroModes() == MacroModes {}); // the old store is back at its defaults
+	CHECK(bridge.macroRelativeMask() == (1u << 1));
+	CHECK(bridge.macroBipolarMask() == (1u << 1));
+	// EVERY ROUTE MOVED, amount and curve kept; none left on a core source.
+	CHECK(bridge.routeAmount(backplane::Source::output(id, 0), coreOf(destinationA)) == 0.5f);
+	CHECK(bridge.routeAmount(backplane::Source::output(id, 2), coreOf(destinationB)) == -0.25f);
+	CHECK(bridge.routeTransfer(backplane::Source::output(id, 2), coreOf(destinationB)) == curved);
+	CHECK(bridge.routeAmount(backplane::Source::output(id, 1), coreOf(gamma)) == 0.75f); // the Relative one into a sound's identity
+	CHECK(bridge.routeAmount(backplane::Source::core(0), coreOf(destinationA)) == 0.0f);
+	CHECK(bridge.routeAmount(backplane::Source::core(2), coreOf(destinationB)) == 0.0f);
+	CHECK(bridge.routeAmount(backplane::Source::core(1), coreOf(gamma)) == 0.0f);
+	// A RENAME FROM HERE ON IS THE DEVICE'S LABEL, and tells the rename listeners (the host parameter's name follows).
+	size_t told = 0;
+	const auto token = bridge.subscribeMacroRename([&](size_t) { ++told; });
+	bridge.setMacroName(2, "Hold");
+	CHECK(told == 1);
+	CHECK(bridge.macroName(2) == "Hold");
+	CHECK(bridge.outputLabel(id, 2) == "Hold");
+	(void)token;
+}
+
+TEST_CASE("S2: with the built-in macro routes switched off a new route from a core macro is refused, taking one away is not, and a route already in a patch stays") {
+	ParamBridge bridge;
+	const backplane::Destination dest = coreOf(static_cast<ParamId>(0x31));
+	bridge.setRouteAmount(backplane::Source::core(0), dest, 0.5f);
+	REQUIRE(bridge.routeAmount(backplane::Source::core(0), dest) == 0.5f);
+	bridge.setBuiltInMacroRoutesAllowed(false);
+	CHECK_FALSE(bridge.mayRoute(backplane::Source::core(1), dest));
+	bridge.setRouteAmount(backplane::Source::core(1), dest, 0.3f);
+	CHECK(bridge.routeAmount(backplane::Source::core(1), dest) == 0.0f);
+	CHECK(bridge.routeAmount(backplane::Source::core(0), dest) == 0.5f); // not touched
+}
+
+TEST_CASE("S2: deleting the bound Macros 8 hands the header macros back their defaults, and a Macros 8 the hand adds afterwards is unbound") {
+	namespace m8 = mod::macros8;
+	ParamBridge bridge;
+	MacroModes modes;
+	modes.bipolar[2] = 1;
+	modes.name[1] = "Depth";
+	bridge.restoreMacroModes(modes);
+	REQUIRE(bridge.adoptBuiltInMacros());
+	const DeviceInstanceId id = bridge.boundMacrosDevice();
+	REQUIRE(id != kNoInstance);
+	CHECK(bridge.macroBipolar(2));
+	CHECK(bridge.macroName(1) == "Depth");
+	// DELETE IT: the macros fall back to defaults (the old store was emptied when they moved, so no stale copy comes back).
+	size_t slot = kNoPosition;
+	for (size_t i = 0; i < kMaxRackSlots; ++i) {
+		slot = bridge.rackDeviceAt(i) == id ? i : slot;
+	}
+	REQUIRE(slot != kNoPosition);
+	REQUIRE(bridge.removeRackDevice(slot));
+	CHECK(bridge.boundMacrosDevice() == kNoInstance);
+	CHECK_FALSE(bridge.macroBipolar(2));
+	CHECK(bridge.macroName(1) == "Macro 2");
+	// ONE THE HAND ADDS IS AN ORDINARY ONE: `bound` is off, so nothing takes it for the macros.
+	const size_t added = bridge.addRackDevice(m8::kTraits.tag);
+	REQUIRE(added < kMaxRackSlots);
+	CHECK(bridge.boundMacrosDevice() == kNoInstance);
+	CHECK_FALSE(bridge.isBoundMacroKnob(bridge.rackDeviceAt(added), 0));
 }

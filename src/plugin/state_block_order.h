@@ -339,7 +339,11 @@ inline constexpr std::array<const char*, 13> kStateBlockOrder = {
 // **53, 2026-11-06 — THE `preset` BLOCK IS APPENDED (backlog QC)**: which preset the patch came from, keyed. 52 and older are still read.
 // **54, 2026-11-07 — THE `drumlanes` BLOCK IS APPENDED after it (drum proposal §17 P4)**: each kit pad's fx lane, keyed by pad. 53
 // and older are still read. (Built as 53 on drum-engine; renumbered 54 when it merged after the preset block's 53.)
-inline constexpr uint8_t kStateVersion = 54;
+// **55, 2026-12-01 — THE SYNTH'S MACROS MOVED ONTO THE BOUND MACROS 8 (synth Macros 8 plan, S2)**: the `macros` block (`FSMB`) is written with a count of zero —
+// each macro's polarity, type and name are now fields and output labels of a strip device in the chains block — and every route from a macro names that device's
+// output. The block's framing is unchanged and a stream of 54 or older is still read (its macros migrated at load), but a 54 build would read a 55 patch's macros
+// as unipolar knobs with their routes dangling, so the byte refuses it instead.
+inline constexpr uint8_t kStateVersion = 55;
 
 /// **50, READ AND NEVER WRITTEN** — the first version with the trailer, and the last before the spectral block.
 /// Every version from here to `kStateVersion` carries the end marker.

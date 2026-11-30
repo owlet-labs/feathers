@@ -29,6 +29,7 @@
 #include "hostslots/slot_pool.h"
 #include "mod/lfo/lfo_types.h"
 #include "mod/macros/macros_types.h"
+#include "mod/macros8/macros8_types.h"
 #include "plugin/chain_preset.h"
 #include "plugin/device_preset.h"
 #include "plugin/device_registry.h"
@@ -1750,4 +1751,22 @@ TEST_CASE("a host visit's device beats are LINEAR in the nesting depth: each bri
 		CHECK(beats >= depth); // not vacuous: every level beat
 		CHECK(beats <= 4 * (depth + 1));
 	}
+}
+
+TEST_CASE("synth Macros 8, S2: in the strip a duplicate of the bound Macros 8 is an ordinary one (its knobs are its own), the original stays bound, and a cut put back by undo keeps its flag") {
+	namespace m8 = feathers::mod::macros8;
+	StripRig rig;
+	const DeviceInstanceId bound = rig.addStrip(m8::kTraits.tag);
+	rig.bridge.setDeviceControl(bound, m8::kBoundField, 1.0f);
+	rig.settle();
+	REQUIRE(rig.bridge.isBoundMacroKnob(bound, 0));
+	const std::vector<DeviceInstanceId> made = rig.strip->duplicate(std::vector<DeviceInstanceId> { bound });
+	REQUIRE(made.size() == 1);
+	CHECK_FALSE(rig.bridge.isBoundMacroKnob(made[0], 0)); // a copy is never the macros: two devices would alias one set of parameters
+	CHECK(rig.bridge.isBoundMacroKnob(bound, 0));
+	// A PUT-BACK (the undo of a cut) KEEPS THE FLAG.
+	(void)rig.strip->cut(std::vector<DeviceInstanceId> { bound });
+	CHECK_FALSE(rig.bridge.chainRecord().holds(bound));
+	rig.history.undo();
+	CHECK(rig.bridge.isBoundMacroKnob(bound, 0));
 }

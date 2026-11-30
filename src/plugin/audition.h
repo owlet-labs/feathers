@@ -213,6 +213,10 @@ bool saveMacroModes(const clap_ostream* stream, const MacroModes& modes);
 
 /// Reads them, or reports the block absent at a clean end of stream.
 bool loadMacroModes(const clap_istream* stream, MacroModes* out, bool* present);
+/// THE BLOCK AS A BUILD THAT HAS MOVED THE MACROS ONTO THE BOUND MACROS 8 WRITES IT (synth Macros 8 plan, S2): its tag and a count of zero. `loadMacroModes` reads
+/// it as present with every macro at its default and, through `written`, says how many macros the block carried — 0 here, the macro count in a patch from before.
+bool saveMacroModesMoved(const clap_ostream* stream);
+bool loadMacroModes(const clap_istream* stream, MacroModes* out, bool* present, size_t* written);
 
 /// THE SPECTRAL DRAWER'S STORED STATE (spectral_state.h) — the master switch and the drawn curve, as KEYED values:
 /// the tag, an entry count, then per entry its key (a byte count and the bytes), a float count and the floats. A key

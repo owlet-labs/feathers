@@ -123,6 +123,10 @@ public:
 		// **THE HOST HEARS A MACRO'S NEW NAME** (macro A9). For the plugin's whole life, beside the editor's
 		// own subscription, which is why the bridge keeps a list. See `onMacroRenamed`.
 		macroRenamed_ = bridge_.subscribeMacroRename([this](size_t) { onMacroRenamed(); });
+		// **A FRESH INSTANCE'S MACROS ARE THE BOUND MACROS 8** (synth Macros 8 plan, S2): its knobs are the macro host parameters, preloaded at the strip's head; a
+		// state or preset that loads next brings its own (or migrates its built-in ones the same way). Relative is offered on its card: nothing is lost.
+		bridge_.setRelativeMacrosOffered(true);
+		(void)bridge_.adoptBuiltInMacros();
 		// A FIRST GRAB IS SERVICED AT ITS BEGIN (`ParamBridge::beginControlGesture`): bound and rescanned now, so the
 		// host hears the Begin in the next block on a slot it already knows by name. Main thread, as the hand is.
 		bridge_.setFirstGrabService([this] { serviceSlots(); });
@@ -917,13 +921,23 @@ protected:
 		      // reads as every macro unipolar, which is what it was; `restore` rather than `set`, so
 		      // opening a patch does not report it as modified. The engine hears it at the next
 		      // `publishEditorLanes`, like every other thing the bridge holds.
-		      [this](const clap_ostream* out) { return saveMacroModes(out, bridge_.macroModes()); },
+		      // SINCE 55 THE BLOCK CARRIES NO MACROS: each one's polarity, type and name are the bound Macros 8's (fields and output labels of the chains block), so
+		      // the block is its tag and a count of zero. A patch that still carries them (a count above zero) or has no block at all is from before the move: its
+		      // macros are migrated onto a bound Macros 8 once the chains are in (`adoptBuiltInMacros`), after this commit — the chains block commits first.
+		      [this](const clap_ostream* out) { return saveMacroModesMoved(out); },
 		      [this](const clap_istream* in, Commit* commit, bool* present) {
 			      MacroModes modes;
-			      if (!loadMacroModes(in, &modes, present)) {
+			      size_t written = 0;
+			      if (!loadMacroModes(in, &modes, present, &written)) {
 				      return false;
 			      }
-			      *commit = [this, modes = *present ? modes : MacroModes {}] { bridge_.restoreMacroModes(modes); };
+			      const bool beforeTheMove = !*present || written > 0;
+			      *commit = [this, modes = *present ? modes : MacroModes {}, beforeTheMove] {
+				      bridge_.restoreMacroModes(modes);
+				      if (beforeTheMove) {
+					      (void)bridge_.adoptBuiltInMacros();
+				      }
+			      };
 			      return true;
 		      } },
 		    { kStateBlockOrder[9], // spectral

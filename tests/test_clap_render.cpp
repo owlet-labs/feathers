@@ -1948,35 +1948,63 @@ TEST_CASE("backlog EG: the macros' polarity rides the real save and load as the 
 		CHECK(read == feathers::MacroModes {});
 	}
 
-	// A PATCH WITH MACRO 1 AND 3 BIPOLAR, made by replacing the block: loaded, then saved again, the
-	// modes are the ones that went in — read back by value, not by "the bytes differ".
-	feathers::MacroModes modes;
-	modes.bipolar[1] = 1;
-	modes.bipolar[3] = 1;
-	StateBytes with;
-	with.bytes.assign(saved.bytes.begin(), saved.bytes.begin() + static_cast<std::ptrdiff_t>(tail));
-	clap_ostream withOut = with.out();
-	REQUIRE(feathers::saveMacroModes(&withOut, modes));
-	// AND THE SPECTRAL BLOCK AFTER IT (kStateVersion 51), as the plugin wrote it: since 50 every block must be present.
-	REQUIRE(feathers::saveSpectralState(&withOut, feathers::SpectralState {}));
-	REQUIRE(feathers::saveTerrainLikes(&withOut, feathers::TerrainLikes {})); // and the likes (kStateVersion 52)
-	REQUIRE(feathers::savePresetIdentity(&withOut, feathers::PresetIdentity {})); // and the preset's name after it (kStateVersion 53)
-	REQUIRE(feathers::saveDrumLanes(&withOut, feathers::DrumLanes {})); // and the pad lanes after it (kStateVersion 54)
-	seal(with);
-	clap_istream withIn = with.in();
-	REQUIRE(state->load(host.plugin(), &withIn));
+	// A PATCH WITH MACRO 2 AND 4 BIPOLAR (since 55 the polarity is the bound Macros 8's `Bipolar n`, a field of the chains block): set as a hand sets them, saved
+	// by the real road, loaded into a FRESH plugin and read back by value from ITS save — and the macros block says nothing of them.
+	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_FEATHERS_TEST_CHAIN));
+	REQUIRE(chain != nullptr);
+	REQUIRE(chain->set_control(host.plugin(), CLAP_FEATHERS_TEST_STRIP | 0u, "Bipolar 2", 1.0));
+	REQUIRE(chain->set_control(host.plugin(), CLAP_FEATHERS_TEST_STRIP | 0u, "Bipolar 4", 1.0));
+	const auto bipolarOf = [](const std::vector<uint8_t>& bytes) {
+		std::array<int, 4> out {};
+		StateBytes slice = from(bytes, "FSC1");
+		clap_istream in = slice.in();
+		feathers::rack::RackPatch patch;
+		bool present = false;
+		REQUIRE(feathers::loadChainsBlock(&in, &patch, &present));
+		for (const auto& d : patch.device) {
+			if (std::string(d.tag.data()) != "MACROS8") {
+				continue;
+			}
+			for (const auto& v : d.values) {
+				for (size_t n = 0; n < 4; ++n) {
+					if (v.key == "bipolar_" + std::to_string(n + 1)) {
+						out[n] = (v.kind == feathers::rack::RackPatch::Value::Kind::Label ? v.text == "On" : v.number >= 0.5f) ? 1 : 0;
+					}
+				}
+			}
+		}
+		return out;
+	};
+	StateBytes withBipolar;
 	{
-		StateBytes resaved;
-		clap_ostream resavedOut = resaved.out();
-		REQUIRE(state->save(host.plugin(), &resavedOut));
-		StateBytes slice = from(resaved.bytes, "FSMB");
+		clap_ostream o = withBipolar.out();
+		REQUIRE(state->save(host.plugin(), &o));
+	}
+	CHECK(bipolarOf(withBipolar.bytes) == std::array<int, 4> { 0, 1, 0, 1 });
+	{
+		StateBytes slice = from(withBipolar.bytes, "FSMB");
 		clap_istream in = slice.in();
 		feathers::MacroModes read;
 		bool present = false;
-		REQUIRE(feathers::loadMacroModes(&in, &read, &present));
+		size_t written = 99;
+		REQUIRE(feathers::loadMacroModes(&in, &read, &present, &written));
 		CHECK(present);
-		CHECK(read == modes);
+		CHECK(written == 0); // the block carries no macro
+		CHECK(read == feathers::MacroModes {});
 	}
+	HostedPlugin fresh;
+	const auto* freshState = static_cast<const clap_plugin_state*>(fresh.plugin()->get_extension(fresh.plugin(), CLAP_EXT_STATE));
+	REQUIRE(freshState != nullptr);
+	{
+		clap_istream in = withBipolar.in();
+		REQUIRE(freshState->load(fresh.plugin(), &in));
+	}
+	StateBytes resaved;
+	{
+		clap_ostream o = resaved.out();
+		REQUIRE(freshState->save(fresh.plugin(), &o));
+	}
+	CHECK(bipolarOf(resaved.bytes) == std::array<int, 4> { 0, 1, 0, 1 });
 }
 
 namespace {
@@ -2256,7 +2284,7 @@ TEST_CASE("a patch with routes, a gamma base and a variation survives the real s
 	REQUIRE(feathers::saveChainsBlock(&patchOut, chains));
 	// AND THE LAST BLOCK, the macros' polarity (backlog EG), every macro unipolar — written so the
 	// bytes-identical subcase below compares a whole patch with a whole resave.
-	REQUIRE(feathers::saveMacroModes(&patchOut, feathers::MacroModes {}));
+	REQUIRE(feathers::saveMacroModesMoved(&patchOut)); // since 55 the block says "no macros here": they are the bound Macros 8's
 	// AND THE SPECTRAL DRAWER'S STATE (kStateVersion 51), at its defaults, so the patch is whole.
 	REQUIRE(feathers::saveSpectralState(&patchOut, feathers::SpectralState {}));
 	REQUIRE(feathers::saveTerrainLikes(&patchOut, feathers::TerrainLikes {})); // AND THE LIKES (kStateVersion 52), none
@@ -10630,6 +10658,99 @@ TEST_CASE("synth macros, old state: host parameters 0x80/0x90/0xA0/0xB0 written 
 
 TEST_CASE("synth macros, old state: a default patch with untouched macros loads and re-saves as written") {
 	verifySynthMacroBlob("synth_macro_default");
+}
+
+namespace {
+
+/// HOW MANY MACROS 8 THE STRIP HOLDS in a save, and how many of them are bound; and the first strip device's tag.
+struct StripMacros {
+	size_t total = 0;
+	size_t bound = 0;
+	std::string head;
+};
+
+StripMacros stripMacrosIn(const feathers::rack::RackPatch& patch) {
+	StripMacros out;
+	for (const auto& d : patch.device) {
+		if (d.chain != 0) {
+			continue;
+		}
+		if (out.head.empty()) {
+			out.head = d.tag.data();
+		}
+		if (std::string(d.tag.data()) == "MACROS8") {
+			++out.total;
+		}
+	}
+	out.bound = sm::boundMacrosIn(patch) != nullptr ? 1 : 0;
+	return out;
+}
+
+} // namespace
+
+TEST_CASE("synth macros, new patch: a fresh instance has the bound Macros 8 at the head of the strip exactly once, it survives a save and a load into another fresh instance, and the macros block carries no macro") {
+	HostedPlugin first;
+	const feathers::rack::RackPatch patch = sm::chainsOf(first.plugin());
+	const StripMacros held = stripMacrosIn(patch);
+	CHECK(held.head == "MACROS8");
+	CHECK(held.total == 1);
+	CHECK(held.bound == 1);
+	// NOTHING IS ROUTED FROM IT BUT THE DEFAULT PATCH'S OWN ROUTES (the envelope into Voice Level): a fresh instance's macros drive nothing, as before.
+	for (const std::string& line : sm::readMacroRoutes(first.plugin())) {
+		CHECK(line.find("route macro:") == std::string::npos);
+	}
+	const std::vector<uint8_t> bytes = sm::saveBytes(first.plugin());
+	HostedPlugin second;
+	REQUIRE(sm::loadBytes(second.plugin(), bytes));
+	settle(second);
+	const StripMacros again = stripMacrosIn(sm::chainsOf(second.plugin()));
+	CHECK(again.head == "MACROS8");
+	CHECK(again.total == 1); // not added a second time
+	CHECK(again.bound == 1);
+}
+
+TEST_CASE("synth macros, new patch: a save without the bound Macros 8 loads without it (the macros block says no macros here, which is not a patch from before the move), and one added by hand is unbound") {
+	HostedPlugin host;
+	const clap_plugin* p = host.plugin();
+	const std::vector<uint8_t> saved = sm::saveBytes(p);
+	// THE SAME SAVE WITH THE DEVICE LEFT OUT OF THE CHAINS BLOCK (and the routes that named it): what a patch saved after a hand deleted it holds.
+	feathers::rack::RackPatch patch = sm::chainsOf(p);
+	const auto* bound = sm::boundMacrosIn(patch);
+	REQUIRE(bound != nullptr);
+	const uint32_t gone = bound->instanceId;
+	std::erase_if(patch.device, [&](const feathers::rack::RackPatch::Device& d) { return d.instanceId == gone; });
+	std::erase_if(patch.route, [&](const feathers::rack::RackPatch::Route& r) { return r.source.a == gone; });
+	StateBytes without;
+	const size_t tail = blockAt(saved, "FSC1");
+	REQUIRE(tail < saved.size());
+	without.bytes.assign(saved.begin(), saved.begin() + static_cast<std::ptrdiff_t>(tail));
+	clap_ostream out = without.out();
+	REQUIRE(feathers::saveChainsBlock(&out, patch));
+	StateBytes original;
+	original.bytes = saved;
+	finishFrom(without, original.bytes, "FSMB"); // the blocks after the chains: the macros block on
+	HostedPlugin other;
+	{
+		clap_istream in = without.in();
+		const auto* state = static_cast<const clap_plugin_state*>(other.plugin()->get_extension(other.plugin(), CLAP_EXT_STATE));
+		REQUIRE(state != nullptr);
+		REQUIRE(state->load(other.plugin(), &in));
+	}
+	settle(other);
+	CHECK(sm::boundMacrosIn(sm::chainsOf(other.plugin())) == nullptr);
+	CHECK(stripMacrosIn(sm::chainsOf(other.plugin())).total == 0);
+	// THE EIGHT HOST PARAMETERS ARE STILL THERE (they move nothing now, as a container's Macro 1-8 with no bound device).
+	for (size_t n = 0; n < 8; ++n) {
+		CHECK(sm::paramName(other.plugin(), static_cast<clap_id>(feathers::hostMacroParam(n))) == "Macro " + std::to_string(n + 1));
+	}
+	// A MACROS 8 THE HAND ADDS IS AN ORDINARY ONE: its `bound` is off, so its knobs are its own.
+	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(other.plugin()->get_extension(other.plugin(), CLAP_EXT_FEATHERS_TEST_CHAIN));
+	REQUIRE(chain != nullptr);
+	REQUIRE(chain->add_mod_device(other.plugin(), "MACROS8") != UINT32_MAX);
+	settle(other);
+	const StripMacros added = stripMacrosIn(sm::chainsOf(other.plugin()));
+	CHECK(added.total == 1);
+	CHECK(added.bound == 0);
 }
 
 #ifdef FEATHERS_OLD_STATE_GEN

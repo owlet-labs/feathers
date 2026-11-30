@@ -1019,6 +1019,21 @@ public:
 	/// parameters (`hostMacroParam`), so a hand's turn writes the parameter, a read answers it, and the engine reads the same number (`RackEngine::bindHostMacros`).
 	/// One store, as a container's Macro1..8 are. A Macros 8 with the switch off keeps its own row. Main thread.
 	[[nodiscard]] bool isBoundMacroKnob(DeviceInstanceId device, size_t control) const noexcept;
+	/// **THE STRIP'S BOUND MACROS 8, or `kNoInstance`** (synth Macros 8 plan, S2): the one device whose knobs are the macro host parameters and which now carries
+	/// what the header macros' block used to — each macro's polarity (`Bipolar n`), type (`Type n`, Relative included) and name (output n's label). While it
+	/// stands, the header macros' polarity, type and name ARE its fields and labels (one store); without it they are `macroModes_`, as before. Main thread.
+	[[nodiscard]] DeviceInstanceId boundMacrosDevice() const noexcept;
+	/// **A PATCH'S BUILT-IN MACROS BECOME THE BOUND MACROS 8** — preload and migration, one road (message thread, a load: not an edit). Does nothing where a bound
+	/// Macros 8 already stands. Otherwise puts one at the head of the strip (before anything a macro modulated, so the cycle rule holds), carries every macro's
+	/// polarity, type and name from `macroModes_` (restored from the patch's macros block just before; a fresh instance's are the defaults), rewrites every
+	/// route from core source n < `kMacroCount` as the same route from the device's output n (amount and curve kept), and resets `macroModes_` to the defaults
+	/// (the device holds them now). False when the strip has no room: the macros stay what they were (core sources, `macroModes_`).
+	bool adoptBuiltInMacros();
+	/// WHETHER A NEW ROUTE MAY NAME A BUILT-IN MACRO (core source 0..`kMacroCount`-1) AS ITS SOURCE. True by default: the header macros' columns are still in the mod row.
+	/// Their removal turns it off — the four stay as dead placeholders in the source table (the weights' and the stack index's numbers must not move), and a route
+	/// already in a patch is not touched by this, only the making of one.
+	[[nodiscard]] bool builtInMacroRoutesAllowed() const noexcept { return builtInMacroRoutes_.load(std::memory_order_relaxed); }
+	void setBuiltInMacroRoutesAllowed(bool allowed) noexcept { builtInMacroRoutes_.store(allowed, std::memory_order_relaxed); }
 	/// **A HAND TOOK A CONTROL: THE RECENT RING** (T9) — `SlotOwner::touch`. A new mapping is a change to the
 	/// saved pool, so it marks the patch dirty; a recency bump alone does not. Main thread.
 	void touchControl(DeviceInstanceId device, size_t control) noexcept {
@@ -1641,6 +1656,9 @@ public:
 	/// upstream of a live modulatable destination, and Feathers' own weight-to-puck rule), the one gate a
 	/// gesture's glow and its write both ask.
 	[[nodiscard]] bool mayRoute(backplane::Source source, backplane::Destination destination) const noexcept {
+		if (!source.isDevice() && source.index < kMacroCount && !builtInMacroRoutesAllowed()) {
+			return false; // a dead placeholder: the macros are the bound Macros 8's outputs now
+		}
 		return chains_.mayRoute(source, destination) && mayReachEditOnly(source, destination);
 	}
 	/// **A SOUND'S IDENTITY IS REACHED BY A RELATIVE MACRO OR NOT AT ALL (backlog PQ)** — true for every destination
@@ -1653,7 +1671,7 @@ public:
 		if (source.isDevice()) {
 			return isRelativeMacroOutput(source); // a Macros device's output whose `Type n` is Relative (synth Macros 8 plan, S1)
 		}
-		return source.index < kMacroCount && macroModes_.type[source.index] == device::MacroType::Relative;
+		return source.index < kMacroCount && macroType(source.index) == device::MacroType::Relative;
 	}
 	/// **WHETHER `source` IS OUTPUT n OF A MACROS 8 (OR MACRO 1) WHOSE `Type n` IS RELATIVE** — a bound one or a hand's, in the strip or the lane. The same
 	/// fact `macroModes_.type` states for a header macro, read from the record's row.
@@ -1808,6 +1826,7 @@ private:
 	SoundHues hues_ {};
 	MacroModes macroModes_ {};
 	std::atomic<bool> relativeMacrosOffered_ { false };
+	std::atomic<bool> builtInMacroRoutes_ { true };
 	/// THE TERRAIN'S LIKES (backlog ON): patch state beside the parameters, main thread only, read by nothing on the audio thread.
 	TerrainLikes terrainLikes_ {};
 	PresetIdentity presetIdentity_ {};

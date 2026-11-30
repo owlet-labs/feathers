@@ -3771,6 +3771,14 @@ const device::ContainerOps kContainerOps {
 		    if (c == nullptr || out == nullptr || capacity == 0) {
 			    return size_t { 0 };
 		    }
+		    if (c == rack.lane()) {
+			    const device::Descriptor* d = c->bridge() != nullptr ? c->bridge()->descriptorOf(inner.device) : nullptr;
+			    if (d == nullptr || inner.index >= d->params.size()) {
+				    return size_t { 0 };
+			    }
+			    const int len = std::snprintf(out, capacity, "Modulators \xC2\xB7 %s \xC2\xB7 %s", d->traits.name, d->params[inner.index].name);
+			    return static_cast<size_t>(std::clamp(len, 0, static_cast<int>(capacity) - 1));
+		    }
 		    // THE CHAIN'S ONE LABEL FIRST ("Kick · Filter · Cutoff"): a route into a rack names which chain it reaches, by the name the tab shows.
 		    char inside[96] = {};
 		    const size_t n = c->nameDestination(inner, inside, sizeof(inside));

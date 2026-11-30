@@ -1260,6 +1260,14 @@ std::string RackBridge::destinationName(backplane::Destination destination) cons
 
 std::vector<RackBridge::InnerRoute> RackBridge::innerRoutesFrom(backplane::Source source) const {
 	std::vector<InnerRoute> out;
+	// A LANE DEVICE'S ROUTES TO OTHER LANE DEVICES sit in the lane's own table, under the source the lane spells (`Source::output`).
+	if (const backplane::Source own = laneSpelling(source); own != backplane::Source::nobody()) {
+		laneRoutes_->forEachRoute([&](const backplane::Route& r) {
+			if (r.source == own) {
+				out.push_back(InnerRoute { kLaneRowsKey, r.destination, r.amount });
+			}
+		});
+	}
 	if (source.isOuter()) {
 		return out; // this host's sources only: a source already scoped is not one of ours to walk
 	}
@@ -1281,8 +1289,19 @@ std::vector<RackBridge::InnerRoute> RackBridge::innerRoutesFrom(backplane::Sourc
 	return out;
 }
 
+backplane::Source RackBridge::laneSpelling(backplane::Source source) const {
+	if (laneRoutes_ == nullptr || !source.isLane() || laneRoutes_->descriptorOf(source.device) == nullptr) { // (a lane output is outer-scoped from the chain: `isOuter` is set)
+		return backplane::Source::nobody();
+	}
+	return backplane::Source::output(source.device, source.laneOutputIndex());
+}
+
 float RackBridge::innerRouteAmount(backplane::Source source, DeviceInstanceId chain,
                                    backplane::Destination inner) const {
+	if (chain == kLaneRowsKey) {
+		const backplane::Source own = laneSpelling(source);
+		return own != backplane::Source::nobody() ? laneRoutes_->routeAmount(own, inner) : 0.0f;
+	}
 	if (chain == kNoInstance) {
 		return 0.0f;
 	}
@@ -1297,6 +1316,14 @@ float RackBridge::innerRouteAmount(backplane::Source source, DeviceInstanceId ch
 
 bool RackBridge::setInnerRouteAmount(backplane::Source source, DeviceInstanceId chain, backplane::Destination inner,
                                      float amount) {
+	if (chain == kLaneRowsKey) {
+		const backplane::Source own = laneSpelling(source);
+		if (own == backplane::Source::nobody() || (amount != 0.0f && !laneRoutes_->fragmentRecord().mayRoute(own, inner))) {
+			return false;
+		}
+		laneRoutes_->setRouteAmount(own, inner, amount);
+		return true;
+	}
 	if (chain == kNoInstance) {
 		return false;
 	}
@@ -1315,6 +1342,10 @@ bool RackBridge::setInnerRouteAmount(backplane::Source source, DeviceInstanceId 
 
 backplane::Transfer RackBridge::innerRouteTransfer(backplane::Source source, DeviceInstanceId chain,
                                                    backplane::Destination inner) const {
+	if (chain == kLaneRowsKey) {
+		const backplane::Source own = laneSpelling(source);
+		return own != backplane::Source::nobody() ? laneRoutes_->routeTransfer(own, inner) : backplane::Transfer::Lin;
+	}
 	if (chain == kNoInstance) {
 		return backplane::Transfer::Lin;
 	}
@@ -1329,6 +1360,10 @@ backplane::Transfer RackBridge::innerRouteTransfer(backplane::Source source, Dev
 
 bool RackBridge::setInnerRouteTransfer(backplane::Source source, DeviceInstanceId chain, backplane::Destination inner,
                                        backplane::Transfer t) {
+	if (chain == kLaneRowsKey) {
+		const backplane::Source own = laneSpelling(source);
+		return own != backplane::Source::nobody() && laneRoutes_->setRouteTransfer(own, inner, t);
+	}
 	if (chain == kNoInstance) {
 		return false;
 	}
@@ -1342,6 +1377,13 @@ bool RackBridge::setInnerRouteTransfer(backplane::Source source, DeviceInstanceI
 }
 
 std::string RackBridge::innerDestinationName(DeviceInstanceId chain, backplane::Destination inner) const {
+	if (chain == kLaneRowsKey) {
+		const device::Descriptor* d = laneRoutes_ != nullptr ? laneRoutes_->descriptorOf(inner.device) : nullptr;
+		if (d == nullptr || inner.index >= d->params.size()) {
+			return "Modulators";
+		}
+		return std::string("Modulators \xC2\xB7 ") + d->traits.name + " \xC2\xB7 " + d->params[inner.index].name;
+	}
 	// A SITE'S ROW IS NAMED BY ITS HOLDER AND LANE ("Filter 2 PRE · Filter · Cutoff"); a container's by its place.
 	if (isSiteKey(chain)) {
 		const DeviceInstanceId holder = chain & ~kSiteKeyBit;

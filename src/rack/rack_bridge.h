@@ -550,6 +550,12 @@ public:
 		});
 	}
 	std::string destinationName(backplane::Destination destination) const override;
+	/// **A CONTAINER'S MODULATOR LANE IS ANOTHER TABLE OF ROUTES** (a lane device's output to a later lane device lives in the lane's bridge, not in this chain's): the window over
+	/// this chain tells this bridge where the lane's is, and the armed lane device's routes there are listed as inner rows under `kLaneRowsKey`, edited and removed through it.
+	static constexpr DeviceInstanceId kLaneRowsKey = DeviceInstanceId { 1 } << 30;
+	void setLaneRoutes(RackBridge* lane) noexcept { laneRoutes_ = lane; }
+	[[nodiscard]] RackBridge* laneRoutesForTest() const noexcept { return laneRoutes_; }
+	[[nodiscard]] backplane::Source laneSpelling(backplane::Source source) const;
 	std::vector<InnerRoute> innerRoutesFrom(backplane::Source source) const override;
 	float innerRouteAmount(backplane::Source source, DeviceInstanceId chain,
 	                       backplane::Destination inner) const override;
@@ -1204,6 +1210,7 @@ private:
 	/// See `perVoiceUnavailable`; from the holder's gate (`setOuterGate`).
 	const char* perVoiceUnavailable_ = nullptr;
 	bool isLane_ = false;
+	RackBridge* laneRoutes_ = nullptr; ///< the lane's own bridge, for the route list of an armed lane device (`setLaneRoutes`)
 	BoundMacroAccess boundMacros_;
 	/// Whether `device`'s `control` is a knob of the bound Macros 8 (its `bound` switch on).
 	[[nodiscard]] bool isBoundMacroKnob(DeviceInstanceId device, size_t control) const;

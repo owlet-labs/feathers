@@ -68,6 +68,7 @@
 #include "rack/rack_bridge.h"
 #include "rack/rack_clap.h"
 #include "mod/lfo/lfo_types.h"
+#include "mod/macro1/macro1_types.h"
 #include "mod/macros8/macros8_types.h"
 #include "rack/rack_device.h"
 #include "rack/rack_engine.h"
@@ -8562,6 +8563,24 @@ TEST_CASE("standalone Chain editor: a real drag on the lane's bound Macros 8 kno
 		if (n != 2) {
 			CHECK(bridge.macro(n) == doctest::Approx(0.0f));
 		}
+	}
+	// A LANE DEVICE'S ROUTE TO A LATER LANE DEVICE is listed in this editor's list while its source is armed (the lane's own table), and deletes through it.
+	{
+		const DeviceInstanceId later = column->column()->addDevice(mod::macro1::kTraits.tag);
+		REQUIRE(later != kNoInstance);
+		const backplane::Source source = backplane::Source::output(macros, 2);
+		const backplane::Destination dest = backplane::Destination::control(later, 0);
+		laneBridge.setRouteAmount(source, dest, 0.5f);
+		editor->laneModForTest().focus(source);
+		(void)editor->laneModForTest().arm(true);
+		for (int i = 0; i < 3; ++i) {
+			(void)editor->syncLane();
+		}
+		std::vector<ui::RouteList::Row> rows = editor->routeListForTest().allRows();
+		REQUIRE(rows.size() == 1);
+		CHECK(rows[0].destination == dest);
+		editor->routeListForTest().removeForTest(rows[0]);
+		CHECK(laneBridge.routeAmount(source, dest) == 0.0f);
 	}
 }
 

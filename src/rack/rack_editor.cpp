@@ -585,6 +585,7 @@ RackEditor::RackEditor(RackBridge& engine, ui::ModState& mod, ui::EditHistory& h
 }
 
 RackEditor::~RackEditor() {
+	engine_.setLaneRoutes(nullptr); // the lane's table is not this bridge's to name once the window is gone
 	closeDrops();
 	retiredCards_.clear(); // while everything a card reaches still stands
 	// THE PRESENTER COUNTS THIS EDITOR HELD on its own bridge and on its site's POST bridge (either may already be gone: the blocks never touch them).
@@ -691,6 +692,7 @@ void RackEditor::setLane(ui::ModLaneColumn::Provider provider) {
 		removeChild(laneColumn_.get());
 		laneColumn_.reset();
 	}
+	engine_.setLaneRoutes(nullptr);
 	(void)laneRelay_.release();
 	if (provider.lane == nullptr) {
 		return;
@@ -713,6 +715,7 @@ bool RackEditor::syncLane() {
 		return false;
 	}
 	bool moved = laneColumn_->update();
+	engine_.setLaneRoutes(laneColumn_->bridge()); // the route list reads the lane's own table for an armed lane device
 	// A LANE DEVICE ARMED IN THE LANE'S CARDS IS THE LANE'S SOURCE TO THE CHAIN: lent to the chain's state while the hand holds it, put back when it
 	// lets go; a source the hand armed in the chain itself is left alone.
 	laneRelay_.setTarget(&mod_);

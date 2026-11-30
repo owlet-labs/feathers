@@ -35,6 +35,7 @@
 #include "mod/mseg/mseg_types.h"
 #include "mod/lfo/lfo_types.h"
 #include "mod/arp/arp_types.h"
+#include "mod/macro1/macro1_types.h"
 #include "plugin/ui/mod_panel.h"
 #include "plugin/ui/emitters_front.h"
 #include "mod/arp/pattern_types.h"
@@ -7276,6 +7277,32 @@ TEST_CASE("Chain modulator lane in its window: nothing is built until asked, it 
 	CHECK(column->y() + column->height() <= static_cast<float>(editor->height()));
 	CHECK(column->width() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth));
 	CHECK(editor->macrosInnerWidth() == doctest::Approx(ui::ModLaneColumn::kBuiltWidth));
+	// A LANE DEVICE'S ROUTE TO A LATER LANE DEVICE (stored in the lane's own table) IS LISTED while its source is armed, and edits and deletes through the list.
+	{
+		const DeviceInstanceId m8 = column->column()->deviceAt(0);
+		const DeviceInstanceId later = column->column()->addDevice(mod::macro1::kTraits.tag);
+		REQUIRE(later != kNoInstance);
+		rack::RackBridge& lb = *column->bridge();
+		const backplane::Source source = backplane::Source::output(m8, 2);
+		const backplane::Destination dest = backplane::Destination::control(later, 0);
+		lb.setRouteAmount(source, dest, 0.5f);
+		editor->laneModForTest().focus(source);
+		(void)editor->laneModForTest().arm(true);
+		for (int i = 0; i < 3; ++i) {
+			(void)view.updateContent();
+			(void)editor->syncLane();
+		}
+		std::vector<ui::RouteList::Row> rows = editor->routeListForTest().allRows();
+		REQUIRE(rows.size() == 1);
+		CHECK(rows[0].destination == dest);
+		CHECK(editor->routeListForTest().amountOfForTest(rows[0]) == doctest::Approx(0.5f));
+		editor->routeListForTest().writeForTest(rows[0], 0.25f);
+		CHECK(lb.routeAmount(source, dest) == doctest::Approx(0.25f));
+		editor->routeListForTest().removeForTest(rows[0]);
+		CHECK(lb.routeAmount(source, dest) == 0.0f);
+		(void)editor->laneModForTest().arm(false);
+		(void)column->column()->removeDevice(later); // (the geometry block below counts two cards)
+	}
 	// **THE SYNTH'S MODULATOR LANE IS THE SPEC** (`ModPanel`): the pane IS the lane, and the card stands `kPadX` in, `kCardWidth` wide, with the same gutter on the right
 	// and `kCardGap` between cards — at 1x and at 1.75x (native widths).
 	{

@@ -17,6 +17,8 @@
 
 #include "fixtures.h"
 #include "mod/macros/macros_types.h"
+#include "mod/macro1/macro1_types.h"
+#include "plugin/ui/macro_polarity.h"
 #include "mod/macros8/macros8_types.h"
 #include "plugin/ui/mod_lane_column.h"
 #include "fx/plugin/plugin_body.h"
@@ -6023,4 +6025,61 @@ TEST_CASE("modulators lane naming: the Rack window's lane pane is called MODULAT
 	(void)r.panel->updateContent();
 	CHECK(r.panel->macrosRailForTest().labelForTest() == "MODULATORS");
 	CHECK(r.panel->containerRailForTest().labelForTest() == "RACK");
+}
+
+TEST_CASE("lane routes: a Macros 8 output routed to a LATER lane device is listed in the Rack window's list while it is armed, edits and deletes there, and a route made by a drag appears without toggling the arm") {
+	RealRack r;
+	ui::EditHistory history;
+	r.panel->modulationBound(r.f.gui.modForTest(), &history);
+	r.panel->setBounds(0.0f, 0.0f, 1200.0f, 700.0f);
+	(void)r.panel->updateContent();
+	ui::ModLaneColumn* lane = r.panel->laneColumnForTest();
+	REQUIRE(lane != nullptr);
+	const feathers::DeviceInstanceId m8 = lane->column()->deviceAt(0);
+	const feathers::DeviceInstanceId m1 = lane->column()->addDevice(mod::macro1::kTraits.tag); // a Macro 1 device AFTER the bound Macros 8
+	REQUIRE(m1 != feathers::kNoInstance);
+	r.refresh();
+	(void)r.panel->updateContent();
+	feathers::rack::RackBridge& lb = *lane->bridge();
+	const backplane::Source source = backplane::Source::output(m8, 2); // M3
+	const backplane::Destination dest = backplane::Destination::control(m1, 0);
+	ui::RouteList& list = r.panel->routeListForTest();
+	r.panel->macroModForTest().focus(source);
+	(void)r.panel->macroModForTest().arm(true);
+	r.refresh();
+	CHECK(list.allRows().empty());
+	// A ROUTE MADE BY A REAL DRAG ON THE LATER DEVICE'S KNOB, WHILE ARMED: the list shows it without a re-arm.
+	ui::Knob* target = nullptr;
+	{
+		std::vector<ui::Knob*> knobs;
+		collectKnobs(lane->column(), &knobs);
+		for (ui::Knob* k : knobs) {
+			const device::Modulatable* seen = k->control();
+			if (const auto* view = dynamic_cast<const ui::BipolarMacro*>(seen)) {
+				seen = &view->inner(); // a macro is seen through its polarity
+			}
+			const auto* dc = dynamic_cast<const ui::DeviceControl*>(seen);
+			if (target == nullptr && dc != nullptr && dc->destination() == dest && k->width() > 0.0f) {
+				target = k;
+			}
+		}
+	}
+	REQUIRE(target != nullptr);
+	const visage::Point at = target->positionInWindow() + visage::Point { target->width() * 0.5f, target->faceDiameter() * 0.5f };
+	dragThroughRoot(r.panel, at, at - visage::Point { 0.0f, 60.0f });
+	r.refresh();
+	(void)r.panel->updateContent();
+	REQUIRE(lb.routeAmount(source, dest) != 0.0f); // the lane's own table holds it
+	std::vector<ui::RouteList::Row> rows = list.allRows();
+	REQUIRE(rows.size() == 1);
+	CHECK(rows[0].destination == dest);
+	CHECK(list.amountOfForTest(rows[0]) == doctest::Approx(lb.routeAmount(source, dest)));
+	CHECK(list.nameOfForTest(rows[0]).find(mod::macro1::kTraits.name) != std::string::npos);
+	// EDITED FROM THE LIST, then DELETED FROM IT, each landing in the lane's table.
+	list.writeForTest(rows[0], 0.25f);
+	CHECK(lb.routeAmount(source, dest) == doctest::Approx(0.25f));
+	list.removeForTest(rows[0]);
+	CHECK(lb.routeAmount(source, dest) == 0.0f);
+	r.refresh();
+	CHECK(list.allRows().empty());
 }

@@ -73,6 +73,7 @@ public:
 		if (rack == nullptr) {
 			return out;
 		}
+		const backplane::Source armed = source; // as the window arms it (a lane device by its own id), which is how the LANE's own table spells it
 		source = spelledForChains(source);
 		// A MACRO, A LANE DEVICE, OR A MODULATOR STANDING IN ONE OF THE CHAINS (armed in its rail): its routes sit in the chains' tables under
 		// the source as the chain spells it. Device ids are unique across the rack's chains, so only the chain that holds the device matches.
@@ -90,15 +91,25 @@ public:
 				}
 			});
 		}
+		// AND THE LANE'S OWN TABLE: a lane device's output routed to a LATER lane device is stored in the lane's bridge, which no chain walks.
+		if (armed.isDevice() && !armed.isOuter() && !armed.isExport() && !armed.isLane()) {
+			if (const rack::InnerChain* lane = rack->lane(); lane != nullptr && lane->bridge() != nullptr && lane->bridge()->descriptorOf(armed.device) != nullptr) {
+				lane->bridge()->forEachRoute([&](const backplane::Route& r) {
+					if (r.source == armed) {
+						out.push_back(InnerRoute { rack_, r.destination, r.amount });
+					}
+				});
+			}
+		}
 		return out;
 	}
 	float innerRouteAmount(backplane::Source source, DeviceInstanceId, backplane::Destination inner) const override {
 		const rack::RackBridge* bridge = bridgeHolding(inner);
-		return bridge != nullptr ? bridge->routeAmount(spelledForChains(source), inner) : 0.0f;
+		return bridge != nullptr ? bridge->routeAmount(spellingFor(bridge, source), inner) : 0.0f;
 	}
 	bool setInnerRouteAmount(backplane::Source source, DeviceInstanceId, backplane::Destination inner, float amount) override {
 		rack::RackBridge* bridge = bridgeHolding(inner);
-		source = spelledForChains(source);
+		source = bridge != nullptr ? spellingFor(bridge, source) : source;
 		if (bridge == nullptr || (amount != 0.0f && !bridge->fragmentRecord().mayRoute(source, inner))) {
 			return false;
 		}
@@ -107,11 +118,11 @@ public:
 	}
 	backplane::Transfer innerRouteTransfer(backplane::Source source, DeviceInstanceId, backplane::Destination inner) const override {
 		const rack::RackBridge* bridge = bridgeHolding(inner);
-		return bridge != nullptr ? bridge->routeTransfer(spelledForChains(source), inner) : backplane::Transfer::Lin;
+		return bridge != nullptr ? bridge->routeTransfer(spellingFor(bridge, source), inner) : backplane::Transfer::Lin;
 	}
 	bool setInnerRouteTransfer(backplane::Source source, DeviceInstanceId, backplane::Destination inner, backplane::Transfer t) override {
 		rack::RackBridge* bridge = bridgeHolding(inner);
-		return bridge != nullptr && bridge->setRouteTransfer(spelledForChains(source), inner, t);
+		return bridge != nullptr && bridge->setRouteTransfer(spellingFor(bridge, source), inner, t);
 	}
 	/// "Kick · Filter · Cutoff": the chain's label first, as the rack names a route into it.
 	std::string innerDestinationName(DeviceInstanceId, backplane::Destination inner) const override {
@@ -143,6 +154,12 @@ private:
 		const rack::InnerChain* lane = rack != nullptr ? rack->lane() : nullptr;
 		const rack::RackBridge* bridge = lane != nullptr ? lane->bridge() : nullptr;
 		return bridge != nullptr && bridge->descriptorOf(source.device) != nullptr ? backplane::Source::laneOutput(source.device, source.index) : source;
+	}
+	/// THE SOURCE AS THE TABLE OF `bridge` SPELLS IT: a chain's table names a lane device `laneOutput`; the lane's own table names it by its own output.
+	[[nodiscard]] backplane::Source spellingFor(const rack::RackBridge* bridge, backplane::Source source) const {
+		const rack::parallel::Rack* rack = rackNow();
+		const rack::InnerChain* lane = rack != nullptr ? rack->lane() : nullptr;
+		return lane != nullptr && bridge == lane->bridge() ? source : spelledForChains(source);
 	}
 	[[nodiscard]] rack::RackBridge* bridgeHolding(backplane::Destination inner) const {
 		const rack::parallel::Rack* rack = rackNow();

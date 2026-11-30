@@ -796,9 +796,13 @@ bool ClapGuest::guiRescale(double scale, uint32_t* width, uint32_t* height) {
 	if (gui == nullptr || !guiOpen_ || gui->get_size == nullptr) {
 		return false;
 	}
+#if !defined(__APPLE__) // a macOS editor is sized in points and the system scales it (see `guiOpen`)
 	if (gui->set_scale != nullptr) {
 		(void)gui->set_scale(plugin_, scale); // one that refuses keeps its own size, which is what it answers below
 	}
+#else
+	(void)scale;
+#endif
 	// THE SIZE IS WHAT THE PLUGIN SAYS IT IS, whether or not it took the scale.
 	if (!gui->get_size(plugin_, &w, &h) || w == 0 || h == 0) {
 		return false;

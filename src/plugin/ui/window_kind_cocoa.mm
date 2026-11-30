@@ -19,6 +19,7 @@
 #if defined(__APPLE__)
 
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
 #include <visage_app/application_window.h>
@@ -29,6 +30,15 @@
 // THE ONE KIND OF WINDOW ON MACOS: a borderless window that is never made key by showing it, a child of the host's window so it stands above it and moves
 // with it, dragged by the window system. Written against AppKit's documented contract and NEVER RUN (no Mac here), which is why it sits behind the switch.
 // Windows are named by their content view, as visage and CLAP name them. Positions are backing pixels from the primary screen's top left.
+
+/// A window of ours takes a new frame at once: visage sets frames with animation on, and a window that grows on screen after a zoom looks like a fault.
+@interface FeathersStillWindow : NSWindow
+@end
+@implementation FeathersStillWindow
+- (NSTimeInterval)animationResizeTime:(NSRect)frame {
+	return 0.0;
+}
+@end
 
 /// A window another remembers without keeping it alive.
 @interface FeathersWindowRef : NSObject
@@ -79,6 +89,7 @@ uint64_t show(visage::ApplicationWindow& window, int width, int height, uint64_t
 	const auto id = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(window.window()->nativeHandle()));
 	NSWindow* made = windowOf(id);
 	made.animationBehavior = NSWindowAnimationBehaviorNone;
+	object_setClass(made, FeathersStillWindow.class); // no ivars of its own: only the one method above
 	[made orderOut:nil]; // visage orders it front as it makes it: out again before the screen is next drawn, until `raise`
 	made.level = NSNormalWindowLevel;
 	made.hidesOnDeactivate = NO;
@@ -97,7 +108,11 @@ void resize(visage::ApplicationWindow& window, int width, int height) {
 	NSRect frame = w.frame;
 	frame.origin.y += frame.size.height - height / s;
 	frame.size = NSMakeSize(width / s, height / s);
+	// AT ONCE, the layer with it: no frame animation and none implicit on the layer under it.
+	[CATransaction begin];
+	[CATransaction setDisableActions:YES];
 	[w setFrame:frame display:YES animate:NO];
+	[CATransaction commit];
 }
 
 bool position(uint64_t window, int* x, int* y) {
@@ -105,23 +120,40 @@ bool position(uint64_t window, int* x, int* y) {
 	if (w == nil) {
 		return false;
 	}
-	const CGFloat s = scaleOf(w);
-	*x = static_cast<int>(std::lround(w.frame.origin.x * s));
-	*y = static_cast<int>(std::lround((screenTop() - NSMaxY(w.frame)) * s));
+	// POINTS from the primary screen's top left: one space across screens of any backing scale, so a place kept on one screen means the same on another.
+	*x = static_cast<int>(std::lround(w.frame.origin.x));
+	*y = static_cast<int>(std::lround(screenTop() - NSMaxY(w.frame)));
 	return true;
 }
 
 void moveTo(uint64_t window, int x, int y) {
 	NSWindow* w = windowOf(window);
-	const CGFloat s = scaleOf(w);
-	[w setFrameTopLeftPoint:NSMakePoint(x / s, screenTop() - y / s)];
+	if (w == nil) {
+		return;
+	}
+	NSRect frame = w.frame;
+	frame.origin = NSMakePoint(x, screenTop() - y - frame.size.height);
+	// A PLACE NO SCREEN SHOWS (a screen gone, an offset carried to a smaller one) would lose the window: its head must be reachable on some screen, else it
+	// is put on its owner's.
+	const NSRect head = NSMakeRect(frame.origin.x, NSMaxY(frame) - 28, frame.size.width, 28);
+	BOOL reachable = NO;
+	for (NSScreen* screen in NSScreen.screens) {
+		const NSRect seen = NSIntersectionRect(head, screen.visibleFrame);
+		reachable = reachable || (seen.size.width >= 40 && seen.size.height >= 14);
+	}
+	if (!reachable) {
+		NSScreen* screen = ownerOf(w).screen != nil ? ownerOf(w).screen : NSScreen.mainScreen;
+		const NSRect area = screen.visibleFrame;
+		frame.origin.x = NSMinX(area) + 40;
+		frame.origin.y = NSMaxY(area) - 40 - frame.size.height;
+	}
+	[w setFrameTopLeftPoint:NSMakePoint(frame.origin.x, NSMaxY(frame))];
 }
 
 bool pointer(int* x, int* y) {
 	const NSPoint p = NSEvent.mouseLocation;
-	const CGFloat s = NSScreen.mainScreen.backingScaleFactor;
-	*x = static_cast<int>(std::lround(p.x * s));
-	*y = static_cast<int>(std::lround((screenTop() - p.y) * s));
+	*x = static_cast<int>(std::lround(p.x));
+	*y = static_cast<int>(std::lround(screenTop() - p.y));
 	return true;
 }
 
@@ -218,7 +250,25 @@ bool systemDrag(uint64_t window) {
 
 void setChildShown(uint64_t child, bool shown) { viewOf(child).hidden = shown ? NO : YES; }
 
-double pixelsPerPluginUnit(double scale) noexcept { return scale > 0.0 ? scale : 1.0; }
+double pixelsPerPluginUnit(uint64_t window) noexcept {
+	NSWindow* w = windowOf(window);
+	if (w != nil) {
+		return scaleOf(w);
+	}
+	return NSScreen.mainScreen != nil && NSScreen.mainScreen.backingScaleFactor > 0 ? NSScreen.mainScreen.backingScaleFactor : 1.0;
+}
+
+float drawScaleFor(uint64_t window, float editorScale, uint64_t editor) {
+	NSWindow* ours = windowOf(window);
+	NSWindow* theirs = windowOf(editor);
+	// THE EDITOR'S SCALE IS ITS SCREEN'S BACKING SCALE TIMES ITS ZOOM: the zoom is kept, the backing scale is this window's screen's.
+	return ours != nil && theirs != nil ? static_cast<float>(editorScale * scaleOf(ours) / scaleOf(theirs)) : editorScale;
+}
+
+double screenUnitsPerLogical(uint64_t editor, float editorScale) {
+	NSWindow* theirs = windowOf(editor);
+	return theirs != nil ? editorScale / scaleOf(theirs) : editorScale; // points, the unit of `position` and `moveTo`
+}
 
 void keepHostLoop(uint64_t) {}
 

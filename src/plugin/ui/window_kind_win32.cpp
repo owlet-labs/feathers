@@ -250,7 +250,7 @@ void handKeyboardBack(uint64_t window, uint64_t) {
 
 bool systemDrag(uint64_t) { return false; }
 
-double pixelsPerPluginUnit(double) noexcept { return 1.0; }
+double pixelsPerPluginUnit(uint64_t) noexcept { return 1.0; }
 
 bool pixelAt(uint64_t, int, int, uint32_t*) { return false; }
 

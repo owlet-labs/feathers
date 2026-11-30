@@ -147,7 +147,7 @@ bool isShown(::Window w) {
 bool available() noexcept { return switchedOn() && display() != nullptr; }
 
 bool systemDrag(uint64_t) { return false; }
-double pixelsPerPluginUnit(double) noexcept { return 1.0; }
+double pixelsPerPluginUnit(uint64_t) noexcept { return 1.0; }
 void keepHostLoop(uint64_t) {}
 
 uint64_t topLevel(uint64_t window) { return display() != nullptr && window != 0 ? static_cast<uint64_t>(topLevelOf(static_cast<::Window>(window))) : 0; }
@@ -415,7 +415,7 @@ bool facts(uint64_t window, Facts* out) {
 
 bool available() noexcept { return false; }
 bool systemDrag(uint64_t) { return false; }
-double pixelsPerPluginUnit(double) noexcept { return 1.0; }
+double pixelsPerPluginUnit(uint64_t) noexcept { return 1.0; }
 void keepHostLoop(uint64_t) {}
 uint64_t show(visage::ApplicationWindow&, int, int, uint64_t) { return 0; }
 void resize(visage::ApplicationWindow&, int, int) {}

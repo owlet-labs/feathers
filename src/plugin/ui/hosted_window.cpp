@@ -290,8 +290,8 @@ private:
 	[[nodiscard]] int padPx() const { return static_cast<int>(std::lround(ExpandedOverlay::kPanelPad * scale_)); }
 	[[nodiscard]] int titlePx() const { return static_cast<int>(std::lround(ExpandedOverlay::kTitleHeight * scale_)); }
 	/// The plugin's editor in the window's pixels (its own size is in points where the platform speaks them).
-	[[nodiscard]] int contentW() const { return static_cast<int>(std::lround(width_ * window_kind::pixelsPerPluginUnit(scale_))); }
-	[[nodiscard]] int contentH() const { return static_cast<int>(std::lround(height_ * window_kind::pixelsPerPluginUnit(scale_))); }
+	[[nodiscard]] int contentW() const { return static_cast<int>(std::lround(width_ * window_kind::pixelsPerPluginUnit(native_))); }
+	[[nodiscard]] int contentH() const { return static_cast<int>(std::lround(height_ * window_kind::pixelsPerPluginUnit(native_))); }
 	[[nodiscard]] int fullWidth() const { return contentW() + 2 * padPx(); }
 	[[nodiscard]] int fullHeight() const { return contentH() + titlePx() + padPx(); }
 	/// THE HEAD AND THE GLOW OVER THE WHOLE WINDOW, from the size the window is to be: logical units at the editor's scale, set every time (a scale change moves

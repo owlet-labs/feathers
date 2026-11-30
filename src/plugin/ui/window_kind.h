@@ -42,9 +42,9 @@ void setSwitchableForTest(bool on) noexcept;
 
 /// Hand a drag of the window, just begun by a press, to the window system where it drags better than we do (macOS). True when it took it.
 [[nodiscard]] bool systemDrag(uint64_t window);
-/// How many of the window's native pixels one unit of a plugin editor's size is, at the editor's scale: 1 where a plugin speaks pixels, the scale where it
-/// speaks points (macOS).
-[[nodiscard]] double pixelsPerPluginUnit(double scale) noexcept;
+/// How many of `window`'s native pixels one unit of a plugin editor's size is (0: a window not yet made): 1 where a plugin speaks pixels; where it speaks
+/// points (macOS), the backing scale of the screen the window is on, never the editor's zoom, which a plugin does not take there.
+[[nodiscard]] double pixelsPerPluginUnit(uint64_t window) noexcept;
 /// **A WINDOW OF visage's OWN, DESTROYED BY THE SYSTEM** (an owner window going takes it along), must not end the host's message loop: Windows only, and a
 /// no-op elsewhere. Called on every top-level window of ours as it is made, whatever the switch says later.
 void keepHostLoop(uint64_t window);

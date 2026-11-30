@@ -158,6 +158,7 @@ struct Options {
 	int rack = 0;       ///< `--rack N`: a five-chain Rack at the head of the lane, 1 Parallel, 2..4 Bands 5 LR4 Before/Both/After
 	int chain = 0;      ///< `--chain M`: Chain devices at the head of the lane holding filter(1) waypoint(2) spectral(4)
 	int chainPoly = 0;  ///< `--chain-poly 1`: the inner devices run per voice
+	int fan = 0;        ///< `--fan N`: two lane filters: 1 bus then Poly (a fan-out), 2 Poly then bus (the voice stage first), 3 both bus, 4 Poly alone, 5 bus alone
 	int chainLane = 0;  ///< `--chain-lane 1|2`: a DAHDSR in each Chain's lane (Poly on | off) routed into the Chain's filter Cutoff
 	int chains = 1;     ///< `--chains K`: how many such Chains (series)
 	int spectral = 0;   ///< 1..3: a Spectral (Fast, Balanced, Fine) at the head of the lane, its four Hz operators on
@@ -288,6 +289,9 @@ Options parse(int argc, char** argv) {
 		}
 		else if (std::strcmp(argv[i], "--chain-poly") == 0) {
 			o.chainPoly = value;
+		}
+		else if (std::strcmp(argv[i], "--fan") == 0) {
+			o.fan = value;
 		}
 		else if (std::strcmp(argv[i], "--chain-lane") == 0) {
 			o.chainLane = value;
@@ -640,6 +644,37 @@ int main(int argc, char** argv) {
 		}
 	}
 #endif
+	if (o.fan != 0) {
+		namespace flt = feathers::fx::filter;
+		const bool polyFirst = o.fan == 2;
+		const bool aBus = o.fan != 4;
+		const bool bPoly = o.fan == 1 || o.fan == 2 || o.fan == 4;
+		const bool both = o.fan != 4 && o.fan != 5;
+		const auto add = [&](bool poly, double hz) {
+			const size_t at = bridge.addFxDevice(flt::kTraits.tag);
+			if (at >= feathers::kMaxFxSlots) {
+				std::fprintf(stderr, "bench_render: --fan could not add a filter\n");
+				return feathers::kNoInstance;
+			}
+			const feathers::DeviceInstanceId id = bridge.fxDeviceAt(at);
+			bridge.setDeviceControl(id, static_cast<size_t>(flt::Param::Enabled), 1.0f);
+			bridge.setDeviceControl(id, static_cast<size_t>(flt::Param::Cutoff), static_cast<float>(std::log2(hz)));
+			bridge.setDeviceControl(id, static_cast<size_t>(flt::Param::Poly), poly ? 1.0f : 0.0f);
+			return id;
+		};
+		if (polyFirst) {
+			add(true, 600.0);
+			add(false, 1500.0);
+		}
+		else {
+			if (aBus) {
+				add(false, 1500.0);
+			}
+			if (both || o.fan == 4) {
+				add(bPoly, 600.0);
+			}
+		}
+	}
 	handOff(bridge, params, synth);
 #ifndef BENCH_OLD_API
 	if (o.chain != 0) {

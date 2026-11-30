@@ -404,6 +404,10 @@ struct Slot {
 	bool polyLastBlock = false;
 	/// WHERE THIS SLOT STANDS IN THE LANE THIS BLOCK (`segment_plan.h`). Read-only: valid only while `planSummary_.anyPoly()`.
 	Role role = Role::Shared;
+	/// WHETHER THIS SLOT RUNS AS A FAN-OUT THIS BLOCK: a Poly device after a bus device, in a host that enabled it
+	/// (`enableFanOut`). It does not run in the voice stage; the bus pass runs one instance per sounding note over the
+	/// one shared signal, and a rest instance (`storage`) when no note sounds.
+	bool fanThisBlock = false;
 
 	/// **THE COURTESY OUTPUT METER** (backlog MK): the loudest sample this device put out, held and falling — see
 	/// `RackEngine::outputPeakAt`. `outputChunkPeak` gathers one chunk (the bus pass and every voice's), and the end of
@@ -1310,6 +1314,22 @@ public:
 		return planSummary_.anyPoly() && lane < slots_.size() && slots_[lane].isAudio() ? slots_[lane].role : Role::Shared;
 	}
 
+	/// **FAN-OUT** (chain order is time order): a Poly device placed after a bus device runs at its place, over the one shared
+	/// signal, as one instance per sounding note with that note's own parameters; the instances' outputs are weighted by each
+	/// note's share of the voices' gain (the shares sum to 1) and summed where the run of such devices ends. With no note
+	/// sounding, the device's bus instance runs alone ("rest"). One note is exactly the mono chain. MESSAGE THREAD, before
+	/// `setVoices` and `prepare`; off by default, so a container's engine and the standalone rack keep their arrangement.
+	void enableFanOut(bool on) noexcept { fanOutEnabled_ = on; }
+	/// A fan-out device ran this block (it takes the voice pass's notes and `setVoiceShare`).
+	[[nodiscard]] bool anyFanOut() const noexcept { return anyFanOut_; }
+	/// THE HOST SAYS HOW LOUD A VOICE ENDED THE CHUNK in the sum (its applied gain), before `processBus`. Zero (the default each
+	/// chunk) is a voice not sounding. AUDIO THREAD.
+	void setVoiceShare(size_t voice, float gain) noexcept {
+		if (voice < fanShare_.size()) {
+			fanShare_[voice] = gain;
+		}
+	}
+
 	/// TEST ONLY — whether the slot at `lane` ran per voice in the last block.
 	[[nodiscard]] bool polyForTest(size_t lane) const noexcept {
 		return lane < slots_.size() && slots_[lane].polyThisBlock;
@@ -1960,7 +1980,17 @@ private:
 	/// The furniture ramp's length in samples at the running rate (5 ms).
 	int furnitureRampSamples_ = 1;
 	/// RUN ONE AUDIO SLOT'S DEVICE ON THE BUS WITH ITS SITE AND ITS FURNITURE AROUND IT — see `processBus`.
-	void runBusSlot(Slot& slot, size_t lane, const device::Descriptor& d, float* left, float* right, int frames);
+	void runBusSlot(Slot& slot, size_t lane, const device::Descriptor& d, float* left, float* right, int frames,
+	                bool forceBus = false);
+	/// One voice's instance of one per-voice device over `left`/`right` (the voice stage's, and a fan-out's).
+	void runVoiceInstance(Slot& slot, size_t i, const device::Descriptor& d, size_t voice, float* left, float* right, int frames,
+	                      const device::NoteContext& handed);
+	void planFan() noexcept;
+	void openFanRun(float* left, float* right, int frames) noexcept;
+	void runFanDevice(Slot& slot, size_t i, const device::Descriptor& d, float* left, float* right, int frames);
+	void closeFanRun(float* left, float* right, int frames) noexcept;
+	void commitFan() noexcept;
+	void sizeFan();
 	/// The device's own bus call — `processBus`'s body before NR, unchanged.
 	void runDevice(Slot& slot, size_t lane, const device::Descriptor& d, float* left, float* right, int frames);
 	/// Whether the slot blends its furniture (a declared Mix, not the device's own), and the targets it aims at.
@@ -2172,6 +2202,25 @@ private:
 	/// SEE `anyPerVoice`. AUDIO THREAD ONLY.
 	bool anyPerVoice_ = false;
 	PlanSummary planSummary_ {};
+	// FAN-OUT STATE (`enableFanOut`) — all sized on the message thread (`sizeFan`), none grown on the audio thread.
+	bool fanOutEnabled_ = false;
+	bool anyFanOut_ = false;
+	static constexpr size_t kFanCap = 256;      ///< frames a fan-out run holds per voice; a longer call runs the rest instance alone
+	size_t fanCap_ = 0;
+	std::vector<float> fanShare_;               ///< per voice: the gain it ended this chunk with (`setVoiceShare`), cleared by the bus pass
+	std::vector<float> fanPrev_;                ///< per voice: its weight at the end of the last chunk
+	std::vector<float> fanTarget_;              ///< per voice: its weight at the end of this one
+	std::vector<uint32_t> fanActive_;           ///< the voices whose instance runs this chunk (weight now or a moment ago)
+	std::vector<device::NoteContext> fanNote_;  ///< per voice: the note the voice pass last handed it
+	std::vector<float> fanL_, fanR_;            ///< voices x fanCap_: each note's signal through the run
+	std::vector<float> fanRestL_, fanRestR_;    ///< the rest instance's signal through the run
+	float fanRestPrev_ = 1.0f;                  ///< the rest instance's weight at the end of the last chunk (1 while no note has sounded)
+	float fanRestTarget_ = 1.0f;
+	size_t fanActiveCount_ = 0;
+	bool fanPlanned_ = false;                   ///< this bus pass planned its weights
+	bool fanRestStart_ = false;                 ///< the rest instance starts being heard this chunk: its state is from before
+	bool fanRunOpen_ = false;
+	bool fanRestAlone_ = false;                 ///< no note sounds or ramps: the run is the bus devices' own road
 	uint32_t perVoiceLatency_ = 0;
 	const float* sideL_ = nullptr;
 	const float* sideR_ = nullptr;

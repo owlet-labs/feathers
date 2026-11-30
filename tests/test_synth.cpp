@@ -3158,6 +3158,64 @@ TEST_CASE("poly puts a HARM on every voice, each tracking its own note") {
 	}
 }
 
+TEST_CASE("fan-out in the synth lane: one held note through a bus filter and then a Poly HARM sounds as the two on the bus; two notes are shared out by gain") {
+	// A POLY DEVICE AFTER A BUS DEVICE RUNS AFTER IT (chain order is time order). With one note the share is 1, so the Poly
+	// device is the same device on the same signal as a bus device would be: the two arms differ only by what the instance
+	// remembers from before the note, which has died away well before the window. With two equal notes each instance strips
+	// its own note's fundamental from the WHOLE signal and the outputs are averaged by the shares (1/2 each), so each
+	// fundamental is left at about half; where the Poly device ran first it was stripped from each voice alone.
+	namespace hrm = feathers::fx::harm;
+	constexpr uint32_t kFrames = 16384;
+	constexpr int16_t kKeyG4 = 67;
+	const auto play = [&](bool poly, bool harmOn, std::vector<Event> script) {
+		Rig rig;
+		rig.setFilter(feathers::fx::filter::Param::Enabled, 1.0);
+		rig.setFilter(feathers::fx::filter::Param::Cutoff, std::log2(1500.0));
+		REQUIRE(feathers::addFxDevice(&rig.chain, hrm::kTraits.tag) == 1);
+		hrm::State harm;
+		harm.settings.enabled = harmOn;
+		harm.settings.level = 0.0f;
+		harm.settings.width = 0.15f;
+		harm.settings.harmonic = hrm::kUnisonHarmonic;
+		harm.poly = poly;
+		rig.chain.device[1].row =
+		    feathers::toDeviceRow(hrm::kTraits.tag, feathers::identityOf(rig.chain.device[1].row), hrm::rowOf(harm));
+		rig.publishChain();
+		std::vector<float> out = rig.play(std::move(script), kFrames, 256);
+		// WHICH ROAD RAN: the Poly HARM is a fan-out (a Poly device after the enabled bus filter), the bus one is not.
+		CHECK(rig.synth.laneForTest().engineForTest().planSummary().fanOut == (poly ? 1u : 0u));
+		return out;
+	};
+	const std::vector<float> bus = play(false, true, {noteOn(0, kKeyC4, 1)});
+	const std::vector<float> fan = play(true, true, {noteOn(0, kKeyC4, 1)});
+	REQUIRE(bus.size() == fan.size());
+	const float peak = peakOf(bus, 4096, kFrames);
+	REQUIRE(peak > 0.01f);
+	float worst = 0.0f;
+	for (size_t i = 4096; i < bus.size(); ++i) {
+		worst = std::max(worst, std::abs(bus[i] - fan[i]));
+	}
+	CHECK(worst < peak * 1e-3f);
+
+	const std::vector<float> chordPlain = play(true, false, {noteOn(0, kKeyC4, 1), noteOn(0, kKeyG4, 2)});
+	const std::vector<float> chord = play(true, true, {noteOn(0, kKeyC4, 1), noteOn(0, kKeyG4, 2)});
+	const feathers::test::Window win(static_cast<int>(kFrames));
+	const auto at = [&](const std::vector<float>& x, double hz) {
+		return feathers::test::magnitudeAt(x, win, kSampleRate, hz);
+	};
+	const auto hz = [](int key) { return 440.0 * std::exp2((static_cast<double>(key) - 69.0) / 12.0); };
+	REQUIRE(at(chordPlain, hz(kKeyC4)) > 1e-4);
+	REQUIRE(at(chordPlain, hz(kKeyG4)) > 1e-4);
+	const double c4 = at(chord, hz(kKeyC4)) / at(chordPlain, hz(kKeyC4));
+	const double g4 = at(chord, hz(kKeyG4)) / at(chordPlain, hz(kKeyG4));
+	CAPTURE(c4);
+	CAPTURE(g4);
+	CHECK(c4 > 0.35);
+	CHECK(c4 < 0.65);
+	CHECK(g4 > 0.35);
+	CHECK(g4 < 0.65);
+}
+
 TEST_CASE("per-voice HARM strips every note's fundamental, where the bus strips only one") {
 	// THE HALF THE FREQUENCY CASE ABOVE CANNOT SEE, and the half that says WHY per-voice is the right
 	// arrangement for this device rather than merely a possible one.

@@ -905,3 +905,175 @@ TEST_CASE("a rack with no voices has no plan, whatever the Poly switch says") {
 	CHECK(e.roleOfLane(b) == Role::Shared);
 	CHECK(e.roleOfLane(p) == Role::Shared);
 }
+
+//------------------------------------------------------------------------------------------------//
+// FAN-OUT — a Poly device after a bus device runs at its place, over the one shared signal.          //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+/// One chunk the synth's way: every sounding voice's pass, the voices' sum (a constant per voice here), the voices' gains,
+/// then the bus pass. `sum` is what the bus starts as.
+struct FanChunk {
+	std::array<float, kFrames> l {};
+	std::array<float, kFrames> r {};
+};
+
+FanChunk runFan(RackEngine& e, float sum, std::initializer_list<std::pair<size_t, float>> sounding) {
+	FanChunk c;
+	c.l.fill(sum);
+	c.r.fill(sum);
+	e.beginBlock(kFrames, kBlock);
+	for (const auto& [voice, gain] : sounding) {
+		std::array<float, kFrames> v {};
+		v.fill(1.0f);
+		e.processVoice(voice, v.data(), nullptr, kFrames, noteAt(60.0f + static_cast<float>(voice)));
+		e.setVoiceShare(voice, gain);
+	}
+	e.processBus(c.l.data(), c.r.data(), kFrames);
+	e.endBlock();
+	return c;
+}
+
+} // namespace
+
+TEST_CASE("fan-out: one note through B then P is the chain as written: (3 + 1) * 2, on that note's own instance") {
+	RackEngine e { rack::kRackAxes, kProbes };
+	e.enableFanOut(true);
+	e.setVoices(2);
+	e.prepare(48000.0, 4096);
+	const size_t b = e.addDevice("prbB");
+	const size_t p = e.addDevice("prbV");
+	REQUIRE(p != RackEngine::kNoSlot);
+	e.setField(b, 2, 1.0f); // B adds one
+	e.setField(p, 0, 1.0f);
+	e.setField(p, 1, 2.0f); // P doubles
+	FanChunk c = runFan(e, 3.0f, { { 0, 0.7f } });
+	c = runFan(e, 3.0f, { { 0, 0.7f } }); // the weights have settled: the note holds the whole signal
+	CHECK(e.roleOfLane(p) == Role::FanOut);
+	for (int k = 0; k < kFrames; ++k) {
+		CHECK(c.l[static_cast<size_t>(k)] == 8.0f); // exactly: weight 1.0 times the instance's output
+		CHECK(c.r[static_cast<size_t>(k)] == 8.0f);
+	}
+	CHECK(voiceOf(e, p, 0).pitch == 60.0f); // the note this voice's pass was handed
+	CHECK(voiceOf(e, p, 0).processed == 2);
+	CHECK(voiceOf(e, p, 1).processed == 0); // a voice that never sounded ran nothing
+}
+
+TEST_CASE("fan-out: no note sounding runs the device's own instance on the shared signal, so an upstream tail is heard through it") {
+	RackEngine e { rack::kRackAxes, kProbes };
+	e.enableFanOut(true);
+	e.setVoices(2);
+	e.prepare(48000.0, 4096);
+	const size_t b = e.addDevice("prbB");
+	const size_t p = e.addDevice("prbV");
+	e.setField(b, 2, 1.0f);
+	e.setField(p, 0, 1.0f);
+	e.setField(p, 1, 2.0f);
+	const FanChunk c = runFan(e, 3.0f, {});
+	for (int k = 0; k < kFrames; ++k) {
+		CHECK(c.l[static_cast<size_t>(k)] == 8.0f);
+	}
+	CHECK(busOf(e, p).processed == 1);
+	CHECK(voiceOf(e, p, 0).processed == 0);
+}
+
+TEST_CASE("fan-out: two notes are weighted by their share of the gain, and the weights sum to 1") {
+	RackEngine e { rack::kRackAxes, kProbes };
+	e.enableFanOut(true);
+	e.setVoices(2);
+	e.prepare(48000.0, 4096);
+	const size_t b = e.addDevice("prbB");
+	const size_t p = e.addDevice("prbV");
+	e.setField(b, 2, 1.0f);
+	e.setField(p, 0, 1.0f);
+	e.setField(p, 1, 2.0f);
+	// Two instances that DIFFER per note: voice 0 doubles, voice 1 sextuples. After B the signal is 3 + 1 = 4, so the
+	// instances give 8 and 24; with gains 1 and 3 the shares are 1/4 and 3/4: 8/4 + 24*3/4 = 20.
+	runFan(e, 3.0f, { { 0, 1.0f }, { 1, 3.0f } }); // the first chunk crosses over from the rest instance
+	e.beginBlock(kFrames, kBlock);
+	voiceOf(e, p, 0).gain = 2.0f; // beginBlock handed both the device's row; the instances are told apart after it
+	voiceOf(e, p, 1).gain = 6.0f;
+	std::array<float, kFrames> l {};
+	std::array<float, kFrames> r {};
+	l.fill(3.0f);
+	r.fill(3.0f);
+	for (const size_t voice : { size_t { 0 }, size_t { 1 } }) {
+		std::array<float, kFrames> v {};
+		v.fill(1.0f);
+		e.processVoice(voice, v.data(), nullptr, kFrames, noteAt(60.0f));
+		e.setVoiceShare(voice, voice == 0 ? 1.0f : 3.0f);
+	}
+	e.processBus(l.data(), r.data(), kFrames);
+	e.endBlock();
+	for (int k = 0; k < kFrames; ++k) {
+		CHECK(l[static_cast<size_t>(k)] == doctest::Approx(20.0f));
+	}
+}
+
+TEST_CASE("fan-out: a note starting or ending is a crossfade whose weights sum to 1, sample by sample") {
+	// All instances are the same device with the same setting, so every instance gives the same number for the same input, and
+	// ANY weights that sum to 1 give that number: a sample off it is a weight that did not.
+	RackEngine e { rack::kRackAxes, kProbes };
+	e.enableFanOut(true);
+	e.setVoices(3);
+	e.prepare(48000.0, 4096);
+	const size_t b = e.addDevice("prbB");
+	const size_t p = e.addDevice("prbV");
+	e.setField(b, 2, 1.0f);
+	e.setField(p, 0, 1.0f);
+	e.setField(p, 1, 2.0f);
+	const std::array<std::initializer_list<std::pair<size_t, float>>, 5> chunks { {
+		{},                          // rest
+		{ { 0, 0.5f } },             // a note starts: rest out, note in
+		{ { 0, 0.5f }, { 2, 0.25f } }, // a second note
+		{ { 2, 0.25f } },            // the first ends
+		{},                          // the last ends: back to rest
+	} };
+	for (const auto& sounding : chunks) {
+		const FanChunk c = runFan(e, 3.0f, sounding);
+		for (int k = 0; k < kFrames; ++k) {
+			CHECK(c.l[static_cast<size_t>(k)] == doctest::Approx(8.0f).epsilon(1e-6));
+			CHECK(c.r[static_cast<size_t>(k)] == doctest::Approx(8.0f).epsilon(1e-6));
+		}
+	}
+}
+
+TEST_CASE("fan-out: a run of two fan-out devices keeps each note's own signal through both, collapsing once at its end") {
+	// B P Q B2: the notes go through P and then Q as their own signals; the collapse is once, before B2.
+	RackEngine e { rack::kRackAxes, kProbes };
+	e.enableFanOut(true);
+	e.setVoices(2);
+	e.prepare(48000.0, 4096);
+	const size_t b = e.addDevice("prbB");
+	const size_t p = e.addDevice("prbV");
+	const size_t q = e.addDevice("prbV");
+	const size_t b2 = e.addDevice("prbB");
+	e.setField(b, 2, 1.0f);   // + 1
+	e.setField(p, 0, 1.0f);
+	e.setField(p, 1, 2.0f);   // * 2
+	e.setField(q, 0, 1.0f);
+	e.setField(q, 2, 10.0f);  // + 10
+	e.setField(b2, 1, 3.0f);  // * 3
+	runFan(e, 3.0f, { { 0, 1.0f } });
+	const FanChunk c = runFan(e, 3.0f, { { 0, 1.0f } });
+	CHECK(e.roleOfLane(q) == Role::FanOut);
+	CHECK(e.roleOfLane(b2) == Role::Shared);
+	CHECK(c.l[kFrames - 1] == ((3.0f + 1.0f) * 2.0f + 10.0f) * 3.0f); // 54, in chain order
+	CHECK(voiceOf(e, q, 0).processed == 2);
+}
+
+TEST_CASE("fan-out is off where the host did not enable it: the Poly device still runs in the voice, first") {
+	RackEngine e { rack::kRackAxes, kProbes };
+	e.setVoices(1);
+	e.prepare(48000.0, 4096);
+	const size_t b = e.addDevice("prbB");
+	const size_t p = e.addDevice("prbV");
+	e.setField(b, 2, 1.0f);
+	e.setField(p, 0, 1.0f);
+	e.setField(p, 1, 2.0f);
+	float bus = 0.0f;
+	runOneVoice(e, 3.0f, bus);
+	CHECK(bus == doctest::Approx(7.0f)); // (3 * 2) + 1, as before
+	CHECK_FALSE(e.anyFanOut());
+}

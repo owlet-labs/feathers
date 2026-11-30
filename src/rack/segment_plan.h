@@ -42,15 +42,18 @@ namespace feathers::rack {
 
 enum class Role : uint8_t { Shared = 0, PerVoice = 1, FanOut = 2 };
 
-/// What one audio device is this block, for the classifier.
-enum class Item : uint8_t { Bus = 0, Poly = 1 };
+/// What one audio device is this block, for the classifier. Legacy is a Poly device the engine keeps in the voice stage
+/// wherever it stands (a container, a latent device, one with a chain site): it takes the voice stage's place in the
+/// plan and does not make what follows it "after a bus device".
+enum class Item : uint8_t { Bus = 0, Poly = 1, Legacy = 2 };
 
 struct PlanSummary {
 	uint32_t perVoice = 0; ///< devices whose role is PerVoice
 	uint32_t fanOut = 0;   ///< devices whose role is FanOut (out of time order today)
 	uint32_t shared = 0;   ///< devices whose role is Shared
 	uint32_t segments = 0; ///< maximal runs of one role; consecutive FanOut devices are one run
-	[[nodiscard]] bool anyPoly() const noexcept { return perVoice + fanOut != 0; }
+	uint32_t legacy = 0;   ///< Poly devices kept in the voice stage wherever they stand (role PerVoice, not counted in perVoice)
+	[[nodiscard]] bool anyPoly() const noexcept { return perVoice + fanOut + legacy != 0; }
 	[[nodiscard]] bool misordered() const noexcept { return fanOut != 0; }
 	bool operator==(const PlanSummary&) const noexcept = default;
 };
@@ -61,7 +64,11 @@ public:
 	/// The role of the next device, and the summary updated.
 	Role next(Item item) noexcept {
 		Role role = Role::Shared;
-		if (item == Item::Bus) {
+		if (item == Item::Legacy) {
+			role = Role::PerVoice;
+			++sum_.legacy;
+		}
+		else if (item == Item::Bus) {
 			sharedSeen_ = true;
 			++sum_.shared;
 		}

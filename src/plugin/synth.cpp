@@ -4022,6 +4022,11 @@ void Synth::renderChunk(float* mix, int n) {
 			}
 		}
 
+		// WHAT THIS VOICE ENDED THE CHUNK AT in the sum, for a fan-out device's note shares (`RackEngine::enableFanOut`).
+		if (lane_.anyFanOut()) {
+			lane_.setVoiceShare(static_cast<size_t>(v.slot), v.level * (windowed ? gainRun[static_cast<size_t>(n - 1)] : gain));
+		}
+
 		// Checked after the chunk rather than inside it: a voice that reached silence part way through
 		// contributes zeroes for the rest, which is what it should contribute anyway.
 		// A RELEASED VOICE DRAINS ITS DELAYED TAIL FIRST: its gain closed `gainDelay_` samples before its audio does.
@@ -4175,6 +4180,10 @@ void Synth::renderChunkStereo(float* left, float* right, int n, bool earsLive) {
 			const float amp = ring == nullptr ? now : delayedGain(v, ring, now);
 			outL[i] += scratch_[i] * amp;
 			outR[i] += scratchR_[i] * amp;
+		}
+
+		if (lane_.anyFanOut()) {
+			lane_.setVoiceShare(static_cast<size_t>(v.slot), v.level * (windowed ? gainRun[static_cast<size_t>(n - 1)] : gain));
 		}
 
 		// Checked after the chunk rather than inside it, exactly as the mono loop checks — and one of

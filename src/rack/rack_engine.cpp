@@ -305,7 +305,11 @@ bool RackEngine::holdsTail() const noexcept {
 				return true;
 			}
 			if (slot.polyThisBlock && !slot.voices.empty()) {
-				continue; // its bus instance did not run (`processBus`)
+				// A FAN-OUT's rest instance runs while no note sounds, and then it is the tail that counts; an idle one
+				// holds state from before and must not keep the plugin awake.
+				if (!slot.fanThisBlock || fanRestPrev_ <= 0.0f) {
+					continue; // its bus instance did not run (`processBus`)
+				}
 			}
 			const device::Descriptor* d = slot.live_desc();
 			if (d != nullptr && d->audio != nullptr && d->audio->holdsTail != nullptr && slot.storage != nullptr
@@ -1404,6 +1408,7 @@ void RackEngine::prepare(double sampleRate, int maxFrames) {
 	modRings_.assign(kModRings, ModRing {});
 	modRingBuf_.assign(kModRings * ringLen_ * 2, 0.0f);
 	sizeVoiceDelays();
+	sizeFan();
 	routesDirty_ = true; // any ring the inputs held is gone; they re-take them at the next drain
 	for (Slot& slot : slots_) {
 		if (slot.isAudio()) {
@@ -3654,6 +3659,7 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 	blockEpoch_.fetch_add(1, std::memory_order_seq_cst);
 	blockContext_ = block;
 	anyPerVoice_ = false;
+	anyFanOut_ = false;
 	perVoiceLatency_ = 0;
 	anyPerVoiceStereo_ = false;
 	// THE WRITES WHOSE TURN HAS COME (backlog LW step 3), before anything below reads a row.
@@ -3710,6 +3716,7 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 	uint32_t upstream = voiceShare_; // the bus's: every voice reaches it the per-voice road late (last piece's; fixed below)
 	uint32_t voiceUp = 0;            // the voices'
 	uint32_t latest = 0;
+	SegmentClassifier classify; // the lane as segments (`segment_plan.h`): where each audio device stands, in path order
 	bool moved = false;
 	bool voiceLate = false;
 	const auto arrive = [&](size_t i, bool inVoice, bool hasSite, uint32_t pre, uint32_t own, uint32_t post) {
@@ -3745,6 +3752,7 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 		const device::Descriptor* d = slot.live_desc();
 		if (d == nullptr || slot.storage == nullptr || d->audio == nullptr) {
 			slot.polyThisBlock = false;
+			slot.fanThisBlock = false;
 			continue;
 		}
 		const device::AudioOps& ops = *d->audio;
@@ -3778,6 +3786,8 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 				                      maxArrival_ > 0 && a > 0 ? clockAt(busClock_ >= a ? busClock_ - a : 0) : block.clock);
 			}
 			const bool inside = ops.beginPerVoiceBlock(slot.storage.get());
+			slot.role = classify.next(inside ? Item::Legacy : Item::Bus); // a container plans its own inside
+			slot.fanThisBlock = false;
 			slot.polyThisBlock = inside;
 			slot.polyLastBlock = inside;
 			anyPerVoice_ = anyPerVoice_ || inside;
@@ -3793,8 +3803,22 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 		const bool latentOk = latency == 0
 		                      || (d->traits.latentPerVoice && perVoiceLatency_ + static_cast<uint64_t>(latency) <= latentPerVoiceCap_);
 		const bool poly = !slot.voices.empty() && polyInRow(*d, slot.resolved) && latentOk;
+		// WHERE IT STANDS IN THE LANE. A latent device, or one with a chain site, keeps the voice stage wherever it stands
+		// (`Item::Legacy`); every other Poly device after a bus device is a fan-out when the host enabled it.
+		// A SWITCHED-OFF BUS DEVICE IS ABSENT (it hands the dry on): it does not make what follows it "after a bus device".
+		// AND A DEVICE BEHIND A LATE ONE keeps the voice stage too, until a fan-out's notes are aligned to a late signal
+		// (`upstream`, the arrival at this place, is the bus's: a latent bus device, or a latent per-voice road, before it).
+		const bool absent = !poly && engineEnable(*d) && !enabledIn(slot.resolved, *d);
+		if (absent) {
+			slot.role = Role::Shared;
+		}
+		else {
+			slot.role = classify.next(!poly ? Item::Bus : (latency > 0 || site != nullptr || upstream > 0 ? Item::Legacy : Item::Poly));
+		}
+		slot.fanThisBlock = fanOutEnabled_ && poly && slot.role == Role::FanOut;
+		anyFanOut_ = anyFanOut_ || slot.fanThisBlock;
 		if (i < arrival_->capacity()) {
-			arrive(i, poly, site != nullptr, sitePre, latency, sitePost);
+			arrive(i, poly && !slot.fanThisBlock, site != nullptr, sitePre, latency, sitePost);
 		}
 		if (poly) {
 			perVoiceLatency_ += latency;
@@ -3857,22 +3881,7 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 		}
 		}
 	}
-	// THE LANE AS SEGMENTS (`segment_plan.h`): which devices are per voice, on the bus, or per voice AFTER a bus device,
-	// the last being out of time order. READ ONLY — nothing below changes what runs. Nothing is Poly: nothing is walked.
-	planSummary_ = PlanSummary {};
-	if (anyPerVoice_) {
-		SegmentClassifier classify;
-		for (const ChainOrder& path : order.chain) {
-			for (size_t step = 0; step < path.count; ++step) {
-				const size_t i = path.at(step);
-				if (i >= slots_.size() || !slots_[i].isAudio()) {
-					continue;
-				}
-				slots_[i].role = classify.next(slots_[i].polyThisBlock ? Item::Poly : Item::Bus);
-			}
-		}
-		planSummary_ = classify.summary();
-	}
+	planSummary_ = anyPerVoice_ ? classify.summary() : PlanSummary {}; // empty while nothing is Poly
 	// THE BUS DEVICES' SHARE OF THE PER-VOICE ROAD, corrected now that it is known — only when it moved (a latent device
 	// turning per voice, or its latency changing), so every other piece takes no second walk.
 	if (perVoiceLatency_ != voiceShare_) {
@@ -4115,6 +4124,10 @@ void RackEngine::processVoice(size_t voice, float* left, float* right, int frame
 	if (left == nullptr || frames <= 0) {
 		return;
 	}
+	// THE NOTE A FAN-OUT DEVICE'S INSTANCE FOR THIS VOICE IS HANDED, at the bus pass (`runFanDevice`).
+	if (anyFanOut_ && voice < fanNote_.size()) {
+		fanNote_[voice] = note;
+	}
 	// THE VOICE ROAD (backlog LW step 4): the voice's note into its history while a device behind a latent per-voice
 	// one runs in it, so that device is handed the note its audio belongs to.
 	if (lateInVoice_) {
@@ -4130,7 +4143,7 @@ void RackEngine::processVoice(size_t voice, float* left, float* right, int frame
 				continue;
 			}
 			Slot& slot = slots_[i];
-			if (!slot.polyThisBlock) {
+			if (!slot.polyThisBlock || slot.fanThisBlock) { // a fan-out runs at its place in the bus pass, over the shared signal
 				continue;
 			}
 			const device::Descriptor* d = slot.live_desc();
@@ -4150,81 +4163,88 @@ void RackEngine::processVoice(size_t voice, float* left, float* right, int frame
 				}
 				continue;
 			}
-			if (voice >= slot.voices.size()) {
-				continue;
-			}
-			void* instance = slot.voices[voice].get();
-			// DELIVERED NOW, per chunk, as `FxRunner::setNote` did: a voice's note moves once per chunk,
-			// and a note latched at the top of the block would leave the first chunk of a new note
-			// tracking the note before it.
-			if (ops.setNoteContext != nullptr) {
-				ops.setNoteContext(instance, handed);
-			}
-			// THE VOICE'S MOVING CONTROLS, PER SAMPLE (backlog FK): its own windows when a per-voice input reaches the row,
-			// the collapsed row's otherwise — the same choice `beginBlock` made for its scalar row.
-			if (!slot.controlWindow.empty()) {
-				const size_t width = slot.base.size();
-				const auto stride = static_cast<size_t>(device::kTickWindowStride);
-				const bool own = slot.anyPerVoiceInput && (voice + 1) * width * stride <= slot.controlWindowVoice.size();
-				handWindows(ops, instance, own ? &slot.controlWindowVoice[voice * width * stride] : slot.controlWindow.data(), width, frames);
-			}
-			// **THE FURNITURE, PER VOICE** (backlog NR): the voice's own Mix and wet Gain, its own ramp, against what entered
-			// the voice's device. No delay: a latent device runs per voice only by opting in (`latentPerVoice`), and none of
-			// those lets the slot blend.
-			float wet = 1.0f;
-			float dry = 0.0f;
-			FurnitureRamp* ramp = voice < slot.furnitureVoice.size() && furnitureTargets(slot, *d, voice, &wet, &dry)
-			                          ? &slot.furnitureVoice[voice]
-			                          : nullptr;
-			// THE ENABLE, PER VOICE INSTANCE (backlog KW), as on the bus: reset coming back from parked, parked once faded.
-			const bool gates = ramp != nullptr && engineEnable(*d);
-			const bool on = !gates || enabledIn(slot.resolved, *d);
-			if (gates && on && ramp->parked) {
-				if (ops.reset != nullptr) {
-					ops.reset(instance);
-				}
-				ramp->parked = false;
-			}
-			if (ramp != nullptr) {
-				ramp->aim(wet, dry, furnitureRampSamples_);
-			}
-			if (gates && !on && ramp->remaining == 0) {
-				ramp->parked = true;
-			}
-			if (ramp != nullptr && ramp->parked) {
-				// The voice's output is what entered it, and that is still what the device's meter reads (backlog MK).
-				slot.outputChunkPeak = std::max(slot.outputChunkPeak, peakOf(left, right, frames));
-				continue;
-			}
-			const bool runs = right != nullptr || ops.processMono != nullptr;
-			const bool blend = runs && ramp != nullptr && !ramp->identity() && static_cast<size_t>(frames) <= furnitureDryL_.size();
-			if (blend) {
-				std::copy_n(left, static_cast<size_t>(frames), furnitureDryL_.begin());
-				if (right != nullptr) {
-					std::copy_n(right, static_cast<size_t>(frames), furnitureDryR_.begin());
-				}
-			}
-			if (right != nullptr) {
-				ops.processStereo(instance, left, right, frames);
-			}
-			else if (ops.processMono != nullptr) {
-				// A DEVICE WITH NO MONO ROAD IS SKIPPED rather than handed a null second channel.
-				ops.processMono(instance, left, frames);
-			}
-			if (blend) {
-				for (int k = 0; k < frames; ++k) {
-					const auto i = static_cast<size_t>(k);
-					ramp->step();
-					left[k] = left[k] * ramp->wet + furnitureDryL_[i] * ramp->dry;
-					if (right != nullptr) {
-						right[k] = right[k] * ramp->wet + furnitureDryR_[i] * ramp->dry;
-					}
-				}
-			}
-			// THE COURTESY METER (backlog MK): the loudest of the voices, folded at the end of `processBus`.
-			slot.outputChunkPeak = std::max(slot.outputChunkPeak, peakOf(left, right, frames));
+			runVoiceInstance(slot, i, *d, voice, left, right, frames, handed);
 		}
 	}
+}
+
+void RackEngine::runVoiceInstance(Slot& slot, size_t i, const device::Descriptor& d, size_t voice, float* left, float* right,
+                                  int frames, const device::NoteContext& handed) {
+	(void)i;
+	const device::AudioOps& ops = *d.audio;
+	if (voice >= slot.voices.size()) {
+		return;
+	}
+	void* instance = slot.voices[voice].get();
+	// DELIVERED NOW, per chunk, as `FxRunner::setNote` did: a voice's note moves once per chunk,
+	// and a note latched at the top of the block would leave the first chunk of a new note
+	// tracking the note before it.
+	if (ops.setNoteContext != nullptr) {
+		ops.setNoteContext(instance, handed);
+	}
+	// THE VOICE'S MOVING CONTROLS, PER SAMPLE (backlog FK): its own windows when a per-voice input reaches the row,
+	// the collapsed row's otherwise — the same choice `beginBlock` made for its scalar row.
+	if (!slot.controlWindow.empty()) {
+		const size_t width = slot.base.size();
+		const auto stride = static_cast<size_t>(device::kTickWindowStride);
+		const bool own = slot.anyPerVoiceInput && (voice + 1) * width * stride <= slot.controlWindowVoice.size();
+		handWindows(ops, instance, own ? &slot.controlWindowVoice[voice * width * stride] : slot.controlWindow.data(), width, frames);
+	}
+	// **THE FURNITURE, PER VOICE** (backlog NR): the voice's own Mix and wet Gain, its own ramp, against what entered
+	// the voice's device. No delay: a latent device runs per voice only by opting in (`latentPerVoice`), and none of
+	// those lets the slot blend.
+	float wet = 1.0f;
+	float dry = 0.0f;
+	FurnitureRamp* ramp = voice < slot.furnitureVoice.size() && furnitureTargets(slot, d, voice, &wet, &dry)
+	                          ? &slot.furnitureVoice[voice]
+	                          : nullptr;
+	// THE ENABLE, PER VOICE INSTANCE (backlog KW), as on the bus: reset coming back from parked, parked once faded.
+	const bool gates = ramp != nullptr && engineEnable(d);
+	const bool on = !gates || enabledIn(slot.resolved, d);
+	if (gates && on && ramp->parked) {
+		if (ops.reset != nullptr) {
+			ops.reset(instance);
+		}
+		ramp->parked = false;
+	}
+	if (ramp != nullptr) {
+		ramp->aim(wet, dry, furnitureRampSamples_);
+	}
+	if (gates && !on && ramp->remaining == 0) {
+		ramp->parked = true;
+	}
+	if (ramp != nullptr && ramp->parked) {
+		// The voice's output is what entered it, and that is still what the device's meter reads (backlog MK).
+		slot.outputChunkPeak = std::max(slot.outputChunkPeak, peakOf(left, right, frames));
+		return;
+	}
+	const bool runs = right != nullptr || ops.processMono != nullptr;
+	const bool blend = runs && ramp != nullptr && !ramp->identity() && static_cast<size_t>(frames) <= furnitureDryL_.size();
+	if (blend) {
+		std::copy_n(left, static_cast<size_t>(frames), furnitureDryL_.begin());
+		if (right != nullptr) {
+			std::copy_n(right, static_cast<size_t>(frames), furnitureDryR_.begin());
+		}
+	}
+	if (right != nullptr) {
+		ops.processStereo(instance, left, right, frames);
+	}
+	else if (ops.processMono != nullptr) {
+		// A DEVICE WITH NO MONO ROAD IS SKIPPED rather than handed a null second channel.
+		ops.processMono(instance, left, frames);
+	}
+	if (blend) {
+		for (int k = 0; k < frames; ++k) {
+			const auto ki = static_cast<size_t>(k);
+			ramp->step();
+			left[k] = left[k] * ramp->wet + furnitureDryL_[ki] * ramp->dry;
+			if (right != nullptr) {
+				right[k] = right[k] * ramp->wet + furnitureDryR_[ki] * ramp->dry;
+			}
+		}
+	}
+	// THE COURTESY METER (backlog MK): the loudest of the voices, folded at the end of `processBus`.
+	slot.outputChunkPeak = std::max(slot.outputChunkPeak, peakOf(left, right, frames));
 }
 
 float RackEngine::peakOf(const float* left, const float* right, int frames) noexcept {
@@ -4450,6 +4470,8 @@ void RackEngine::processBus(float* left, float* right, int frames) {
 	if (left != nullptr && right != nullptr && frames > 0) {
 		const OrderSnapshot& order = orderSnapshot_[blockFront_];
 		fillBusNotes(order); // the collapsed note, and each Tracker's pitch for the devices after it
+		fanPlanned_ = false;
+		fanRunOpen_ = false;
 		for (const ChainOrder& path : order.chain) {
 			for (size_t step = 0; step < path.count; ++step) {
 				const size_t i = path.at(step);
@@ -4463,14 +4485,177 @@ void RackEngine::processBus(float* left, float* right, int frames) {
 					continue;
 				}
 				const CostScope cost(i, d->traits.tag, costLane_, costLaneIndex_); // the spike recorder's, when one is set (backlog SR)
+				if (slot.fanThisBlock) {
+					// A RUN OF FAN-OUT DEVICES shares one set of per-note signals, collapsed where the run ends.
+					if (!fanRunOpen_) {
+						openFanRun(left, right, frames);
+					}
+					runFanDevice(slot, i, *d, left, right, frames);
+					continue;
+				}
+				if (fanRunOpen_) {
+					closeFanRun(left, right, frames); // a bus device collapses the notes
+				}
 				runBusSlot(slot, i, *d, left, right, frames);
 			}
+			if (fanRunOpen_) {
+				closeFanRun(left, right, frames); // a chain's end collapses them too
+			}
+		}
+		if (anyFanOut_ || fanPlanned_) {
+			commitFan();
 		}
 	}
 	if (frames > 0) {
 		advanceOutputMeters(frames);
 		busClock_ += static_cast<uint64_t>(frames); // the bus clock the note history is kept on (backlog LW)
 	}
+}
+
+//------------------------------------------------------------------------------------------------//
+// FAN-OUT — a Poly device after a bus device runs at its place, over the one shared signal             //
+//------------------------------------------------------------------------------------------------//
+//
+// The bus signal is the voices' sum, already through every bus device before this one. Each sounding note gets its OWN
+// instance of the device (the voice's, with that voice's note and per-note controls) reading a copy of that one signal,
+// and the instances' outputs are weighted by each note's share of the voices' gain and summed where the run of fan-out
+// devices ends. Nothing upstream is copied or run per note; only the Poly device is. The shares sum to 1, so one note is the
+// mono chain exactly (weight 1.0 times its output) and identical notes are the mono device to rounding. While no note
+// sounds the device's bus instance runs alone — the REST instance — so what a bus device upstream still rings is heard
+// through it. Weights ramp across the chunk from the last chunk's, so a note ending or starting is a crossfade.
+
+void RackEngine::sizeFan() {
+	const size_t v = fanOutEnabled_ ? voices_ : 0;
+	fanCap_ = v == 0 ? 0 : std::min(kFanCap, static_cast<size_t>(device::scratchFrames(std::max(maxFrames_, 1))));
+	fanShare_.assign(v, 0.0f);
+	fanPrev_.assign(v, 0.0f);
+	fanTarget_.assign(v, 0.0f);
+	fanActive_.assign(v, 0u);
+	fanNote_.assign(v, device::NoteContext {});
+	fanL_.assign(v * fanCap_, 0.0f);
+	fanR_.assign(v * fanCap_, 0.0f);
+	fanRestL_.assign(fanCap_, 0.0f);
+	fanRestR_.assign(fanCap_, 0.0f);
+	fanRestPrev_ = 1.0f;
+	fanRestTarget_ = 1.0f;
+	fanPlanned_ = false;
+	fanRunOpen_ = false;
+}
+
+void RackEngine::planFan() noexcept {
+	fanPlanned_ = true;
+	float sum = 0.0f;
+	for (const float e : fanShare_) {
+		if (e > 0.0f && std::isfinite(e)) {
+			sum += e;
+		}
+	}
+	fanActiveCount_ = 0;
+	for (size_t v = 0; v < fanShare_.size(); ++v) {
+		const float e = fanShare_[v];
+		const float target = sum > 0.0f && e > 0.0f && std::isfinite(e) ? e / sum : 0.0f;
+		fanTarget_[v] = target;
+		if (target > 0.0f || fanPrev_[v] > 0.0f) {
+			fanActive_[fanActiveCount_++] = static_cast<uint32_t>(v);
+		}
+	}
+	fanRestTarget_ = sum > 0.0f ? 0.0f : 1.0f;
+	fanRestStart_ = fanRestTarget_ > 0.0f && fanRestPrev_ <= 0.0f;
+	fanRestAlone_ = fanActiveCount_ == 0;
+}
+
+void RackEngine::openFanRun(float* left, float* right, int frames) noexcept {
+	if (!fanPlanned_) {
+		planFan();
+	}
+	fanRunOpen_ = true;
+	if (static_cast<size_t>(frames) > fanCap_ && !fanRestAlone_) {
+		// A CALL LONGER THAN THE SCRATCH (the synth's pieces never are): the rest instance alone, weights back to rest.
+		std::fill(fanTarget_.begin(), fanTarget_.end(), 0.0f);
+		fanRestTarget_ = 1.0f;
+		fanRestStart_ = false;
+		fanRestAlone_ = true;
+	}
+	if (fanRestAlone_) {
+		return;
+	}
+	const auto n = static_cast<size_t>(frames);
+	for (size_t k = 0; k < fanActiveCount_; ++k) {
+		const size_t v = fanActive_[k];
+		std::copy_n(left, n, fanL_.data() + v * fanCap_);
+		std::copy_n(right, n, fanR_.data() + v * fanCap_);
+	}
+	if (fanRestTarget_ > 0.0f || fanRestPrev_ > 0.0f) {
+		std::copy_n(left, n, fanRestL_.data());
+		std::copy_n(right, n, fanRestR_.data());
+	}
+}
+
+void RackEngine::runFanDevice(Slot& slot, size_t i, const device::Descriptor& d, float* left, float* right, int frames) {
+	if (fanRestAlone_) {
+		runBusSlot(slot, i, d, left, right, frames, true);
+		return;
+	}
+	for (size_t k = 0; k < fanActiveCount_; ++k) {
+		const size_t v = fanActive_[k];
+		runVoiceInstance(slot, i, d, v, fanL_.data() + v * fanCap_, fanR_.data() + v * fanCap_, frames, fanNote_[v]);
+	}
+	if (fanRestTarget_ > 0.0f || fanRestPrev_ > 0.0f) {
+		if (fanRestStart_ && d.audio->reset != nullptr) {
+			d.audio->reset(slot.storage.get()); // heard again after notes: its state is from before them
+		}
+		runBusSlot(slot, i, d, fanRestL_.data(), fanRestR_.data(), frames, true);
+	}
+}
+
+void RackEngine::closeFanRun(float* left, float* right, int frames) noexcept {
+	fanRunOpen_ = false;
+	if (fanRestAlone_) {
+		return; // the bus buffers are the output
+	}
+	const auto n = static_cast<size_t>(frames);
+	const float inv = 1.0f / static_cast<float>(frames);
+	bool first = true;
+	const auto mix = [&](const float* yl, const float* yr, float w0, float w1) {
+		if (w0 == w1) {
+			if (first) {
+				for (size_t k = 0; k < n; ++k) {
+					left[k] = w1 * yl[k];
+					right[k] = w1 * yr[k];
+				}
+			}
+			else {
+				for (size_t k = 0; k < n; ++k) {
+					left[k] += w1 * yl[k];
+					right[k] += w1 * yr[k];
+				}
+			}
+		}
+		else {
+			for (size_t k = 0; k < n; ++k) {
+				const float w = w0 + (w1 - w0) * static_cast<float>(k + 1) * inv;
+				left[k] = (first ? 0.0f : left[k]) + w * yl[k];
+				right[k] = (first ? 0.0f : right[k]) + w * yr[k];
+			}
+		}
+		first = false;
+	};
+	for (size_t k = 0; k < fanActiveCount_; ++k) {
+		const size_t v = fanActive_[k];
+		mix(fanL_.data() + v * fanCap_, fanR_.data() + v * fanCap_, fanPrev_[v], fanTarget_[v]);
+	}
+	if (fanRestTarget_ > 0.0f || fanRestPrev_ > 0.0f) {
+		mix(fanRestL_.data(), fanRestR_.data(), fanRestPrev_, fanRestTarget_);
+	}
+}
+
+void RackEngine::commitFan() noexcept {
+	if (fanPlanned_) {
+		fanPrev_ = fanTarget_; // no allocation: same size
+		fanRestPrev_ = fanRestTarget_;
+	}
+	std::fill(fanShare_.begin(), fanShare_.end(), 0.0f);
+	fanPlanned_ = false;
 }
 
 const float* RackEngine::fieldsFor(const device::Descriptor& d, const std::vector<float>& row) noexcept {
@@ -4552,7 +4737,7 @@ void RackEngine::runDevice(Slot& slot, size_t lane, const device::Descriptor& d,
 }
 
 void RackEngine::runBusSlot(Slot& slot, size_t lane, const device::Descriptor& d, float* left, float* right,
-                            int frames) {
+                            int frames, bool forceBus) {
 	// **THE SLOT AS A CHAIN ACCESS SITE** (backlog NR): the signal that entered → PRE → the device → POST → × wet Gain,
 	// crossfaded by the Mix against what entered, delayed by everything the slot's path takes. Each part costs nothing
 	// while it is absent: no site is one load, and a Mix at 100% with the wet Gain at unity — every device's default —
@@ -4576,7 +4761,7 @@ void RackEngine::runBusSlot(Slot& slot, size_t lane, const device::Descriptor& d
 			++lateWork_;
 		}
 	}
-	if (slot.polyThisBlock && !slot.voices.empty()) {
+	if (!forceBus && slot.polyThisBlock && !slot.voices.empty()) {
 		// IT RAN INSIDE THE VOICES, with its furniture there (`processVoice`). Its POST runs here, ON THE VOICES' SUM, at
 		// the device's place in the chain (D4); no PRE can feed instances that have already run.
 		if (site != nullptr) {
@@ -4823,6 +5008,7 @@ bool RackEngine::resolveForNote(const void* context, size_t control, int32_t not
 void RackEngine::setVoices(size_t voices) noexcept {
 	voices_ = voices;
 	voiceNotes_.assign(voices, VoiceNote {});
+	sizeFan();
 	sizeVoiceDelays(); // the voice road's history and rings (backlog LW step 4)
 	// **THE PER-VOICE CELLS, FOR EVERY SLOT, ONCE.** A host node's input may point into a slot's cells
 	// across an adoption, so they are sized here — message thread, before any device is added, where

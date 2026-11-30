@@ -66,6 +66,7 @@ void LaneRack::prepare(double sampleRate, size_t voices, int maxFrames) {
 	// a rate that is not the host's. It goes, and the mirror forgets it, so the next `provision` builds
 	// it again at this one.
 	converger_.dropPending();
+	engine_.enableFanOut(true); // a Poly device after a bus device runs at its place, over the shared signal
 	engine_.setVoices(voices);
 	engine_.prepare(sampleRate, maxFrames);
 	// THIS LANE COMPENSATES LATENT PER-VOICE DEVICES up to `device::perVoiceLatencyBound` in all: the Synth delays each voice's

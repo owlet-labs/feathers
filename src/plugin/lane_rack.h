@@ -333,6 +333,9 @@ public:
 	uint64_t extraStateOf(DeviceInstanceId device, float* extra, size_t capacity, size_t* count) const;
 
 	[[nodiscard]] bool anyPerVoice() const noexcept { return engine_.anyPerVoice(); }
+	/// A Poly device runs at its place over the shared signal this block: the host reports each voice's gain (`setVoiceShare`).
+	[[nodiscard]] bool anyFanOut() const noexcept { return engine_.anyFanOut(); }
+	void setVoiceShare(size_t voice, float gain) noexcept { engine_.setVoiceShare(voice, gain); }
 	/// A per-voice device with a stereo route this block (backlog KU) — see `RackEngine::anyPerVoiceStereo`.
 	[[nodiscard]] bool anyPerVoiceStereo() const noexcept { return engine_.anyPerVoiceStereo(); }
 	void processVoice(size_t voice, float* left, float* right, int frames,

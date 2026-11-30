@@ -3035,7 +3035,7 @@ TEST_CASE("grabbing controls measures each string once, through more distinct gr
 	};
 	size_t distinctGrabs = 0;
 	for (ui::Knob* k : knobs) {
-		for (const int step : { 6, 9, 13, 20 }) {
+		for (const int step : { 6, 9, 13, 20, 27 }) { // (a fifth drag length: the macro row's four knobs left the strip)
 			const double start = k->control()->value();
 			grab(k, step);
 			if (k->control()->value() == start) {

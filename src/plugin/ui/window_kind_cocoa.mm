@@ -31,15 +31,6 @@
 // with it, dragged by the window system. Written against AppKit's documented contract and NEVER RUN (no Mac here), which is why it sits behind the switch.
 // Windows are named by their content view, as visage and CLAP name them. Positions are backing pixels from the primary screen's top left.
 
-/// A window of ours takes a new frame at once: visage sets frames with animation on, and a window that grows on screen after a zoom looks like a fault.
-@interface FeathersStillWindow : NSWindow
-@end
-@implementation FeathersStillWindow
-- (NSTimeInterval)animationResizeTime:(NSRect)frame {
-	return 0.0;
-}
-@end
-
 /// A window another remembers without keeping it alive.
 @interface FeathersWindowRef : NSObject
 @property(nonatomic, weak) NSWindow* window;
@@ -89,7 +80,6 @@ uint64_t show(visage::ApplicationWindow& window, int width, int height, uint64_t
 	const auto id = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(window.window()->nativeHandle()));
 	NSWindow* made = windowOf(id);
 	made.animationBehavior = NSWindowAnimationBehaviorNone;
-	object_setClass(made, FeathersStillWindow.class); // no ivars of its own: only the one method above
 	[made orderOut:nil]; // visage orders it front as it makes it: out again before the screen is next drawn, until `raise`
 	made.level = NSNormalWindowLevel;
 	made.hidesOnDeactivate = NO;
@@ -98,7 +88,8 @@ uint64_t show(visage::ApplicationWindow& window, int width, int height, uint64_t
 }
 
 void resize(visage::ApplicationWindow& window, int width, int height) {
-	// NOT THROUGH visage's SETTER, which animates the frame: the frame is set at once, its top left held, and the view's own notice tells visage.
+	// NOT THROUGH visage's SETTER, which animates the frame: the frame is set at once, its top left held, and the view's own notice tells visage. A WINDOW'S
+	// CLASS IS NEVER CHANGED to get this: AppKit observes its windows' keys by class, and one whose class was swapped throws when it is deallocated.
 	NSWindow* w = window.window() != nullptr ? windowOf(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(window.window()->nativeHandle()))) : nil;
 	if (w == nil) {
 		window.setWindowDimensions(visage::Dimension::nativePixels(width), visage::Dimension::nativePixels(height));

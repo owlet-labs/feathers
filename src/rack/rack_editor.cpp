@@ -585,7 +585,11 @@ RackEditor::RackEditor(RackBridge& engine, ui::ModState& mod, ui::EditHistory& h
 }
 
 RackEditor::~RackEditor() {
-	engine_.setLaneRoutes(nullptr); // the lane's table is not this bridge's to name once the window is gone
+	// The lane's table is not this bridge's to name once the window is gone. THE BRIDGE MAY ALREADY BE GONE (an inner chain's panel stands while its device
+	// goes, `RackBridge::ExpandedPresenters`): then there is nothing to tell.
+	if (engineQuery_->engine != nullptr) {
+		engine_.setLaneRoutes(nullptr);
+	}
 	closeDrops();
 	retiredCards_.clear(); // while everything a card reaches still stands
 	// THE PRESENTER COUNTS THIS EDITOR HELD on its own bridge and on its site's POST bridge (either may already be gone: the blocks never touch them).

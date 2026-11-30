@@ -7124,3 +7124,113 @@ TEST_CASE("depth box reach: every destination control any face offers in the syn
 	INFO("destinations that cannot say: " << list);
 	CHECK(unreadable.empty());
 }
+
+TEST_CASE("synth Macros 8: each output arms by a real press on its chip, the route list follows the armed output and names it by its label, and a rename on the card is one undo step that renames the source everywhere") {
+	ModFixture f(true);
+	const DeviceInstanceId bound = f.bridge.boundMacrosDevice();
+	REQUIRE(bound != kNoInstance);
+	auto* list = findInTree<ui::RouteList>(f.root);
+	REQUIRE(list != nullptr);
+	ui::EditHistory& history = *f.gui.history();
+	ui::ModState& mod = *f.gui.modForTest();
+
+	// EVERY OUTPUT ARMS BY ITS OWN CHIP, as a real press: M1..M8 are eight sources, each armed alone.
+	for (size_t n = 0; n < 8; ++n) {
+		CAPTURE(n);
+		f.arm(backplane::Source::output(bound, n));
+		CHECK(mod.armed());
+		CHECK(mod.source() == backplane::Source::output(bound, n));
+		const ui::SourceArm* arm = f.panel->outputArmForTest(f.bridge.rackSlotOf(bound), n);
+		REQUIRE(arm != nullptr);
+		CHECK(arm->armedForTest());
+		f.arm(backplane::Source::output(bound, n)); // a second press disarms
+		CHECK_FALSE(mod.armed());
+	}
+
+	// A ROUTE FROM M3 TO PATH, made by a real drag: the list is that output's, with one row.
+	f.arm(backplane::Source::output(bound, 2));
+	ui::Knob* path = f.knobFor(ParamId::Path);
+	REQUIRE(path != nullptr);
+	const visage::Point centre = f.faceCentre(path);
+	dragThroughRoot(f.root, centre, { centre.x, centre.y - 35.0f });
+	REQUIRE(list->rows().size() == 1);
+	CHECK(f.bridge.routeAmount(backplane::Source::output(bound, 2), list->rows().front()) != 0.0f);
+	// ANOTHER OUTPUT'S LIST IS EMPTY: the list belongs to the focused output.
+	f.arm(backplane::Source::output(bound, 3));
+	CHECK(list->rows().empty());
+	f.arm(backplane::Source::output(bound, 2));
+	REQUIRE(list->rows().size() == 1);
+
+	// A RENAME ON THE CARD (the slot's own field) IS THE OUTPUT'S LABEL: one undo step, and the source is called by it in the route list's heading.
+	ui::MacroSlot* slot = f.macroSlot(2);
+	REQUIRE(slot != nullptr);
+	const size_t steps = history.length();
+	slot->naming().rename("Wobble"); // what Enter in the slot's field commits
+	CHECK(f.bridge.outputLabel(bound, 2) == "Wobble");
+	CHECK(f.bridge.macroName(2) == "Wobble"); // the host parameter's name follows the label
+	CHECK(history.length() == steps + 1);
+	CHECK(ui::modSourceName(f.bridge, backplane::Source::output(bound, 2)).find("Wobble") != std::string::npos);
+	history.undo();
+	CHECK(f.bridge.outputLabel(bound, 2) == "Macro 3");
+	history.redo();
+	CHECK(f.bridge.outputLabel(bound, 2) == "Wobble");
+}
+
+TEST_CASE("synth Macros 8: each bound knob and chip watches its host parameter, answers no host-slot entry, and a host write moves the knob's value") {
+	ModFixture f(true);
+	for (size_t n = 0; n < feathers::kHostMacroCount; ++n) {
+		CAPTURE(n);
+		ui::MacroSlot* slot = f.macroSlot(n);
+		REQUIRE(slot != nullptr);
+		const clap_id id = static_cast<clap_id>(feathers::hostMacroParam(n));
+		// WATCHED, so the host's automation repaints what is on show (the knob, or the chip a Latch/Momentary macro becomes).
+		const std::span<visage::Frame* const> watchers = f.gui.widgets()->watchers(id);
+		CHECK(std::find(watchers.begin(), watchers.end(), static_cast<visage::Frame*>(&slot->knob())) != watchers.end());
+		CHECK(std::find(watchers.begin(), watchers.end(), static_cast<visage::Frame*>(&slot->chip())) != watchers.end());
+		// A BOUND KNOB IS A HOST PARAMETER ALREADY: nothing to expose.
+		REQUIRE(slot->knob().control() != nullptr);
+		CHECK(slot->knob().control()->hostSlot().state == feathers::device::HostSlotStatus::State::Unavailable);
+		// AND THE HOST'S WRITE IS THE KNOB'S VALUE, by value (one store).
+		f.bridge.setValue(id, 0.25 + 0.05 * static_cast<double>(n));
+		CHECK(slot->knob().control()->value() == doctest::Approx(0.25 + 0.05 * static_cast<double>(n)).epsilon(1e-6));
+	}
+}
+
+TEST_CASE("synth strip: no control of the old macro columns is reachable — every macro slot in the editor stands inside the bound Macros 8 card, and no point of the strip hits a built-in macro") {
+	ModFixture f(true);
+	// EVERY MACRO SLOT IN THE WHOLE EDITOR has the card as an ancestor (a column's slots were children of the strip itself).
+	std::vector<ui::MacroSlot*> slots;
+	std::function<void(visage::Frame*)> walk = [&](visage::Frame* at) {
+		if (auto* slot = dynamic_cast<ui::MacroSlot*>(at)) {
+			slots.push_back(slot);
+		}
+		for (visage::Frame* child : at->children()) {
+			walk(child);
+		}
+	};
+	walk(f.root);
+	REQUIRE(slots.size() == 8); // the card's eight, and nothing else
+	for (ui::MacroSlot* slot : slots) {
+		bool inCard = false;
+		for (const visage::Frame* up = slot->parent(); up != nullptr && !inCard; up = up->parent()) {
+			inCard = dynamic_cast<const ui::MacrosCard*>(up) != nullptr;
+		}
+		CHECK(inCard);
+	}
+	// NO POINT OF THE STRIP ANSWERS A BUILT-IN MACRO (arrow, column or card): a hit is a device's or nobody's.
+	size_t probed = 0;
+	for (float y = 0.0f; y < static_cast<float>(f.panel->height()); y += 6.0f) {
+		for (float x = 0.0f; x < static_cast<float>(f.panel->width()); x += 6.0f) {
+			const ui::ModPanel::Hit hit = f.panel->hitAt({ x, y });
+			CHECK_FALSE((!hit.source.isDevice() && hit.part != ui::ModPanel::Part::None && hit.part != ui::ModPanel::Part::Add && hit.part != ui::ModPanel::Part::Collapse
+			             && hit.source.index < feathers::kMacroCount));
+			++probed;
+		}
+	}
+	CHECK(probed > 500);
+	for (size_t n = 0; n < feathers::kMacroCount; ++n) {
+		const backplane::Source macro = backplane::Source::core(n);
+		CHECK(f.panel->arrowBounds(macro).width() == doctest::Approx(0.0f));
+		CHECK(f.panel->sourceBounds(macro).width() == doctest::Approx(0.0f));
+	}
+}

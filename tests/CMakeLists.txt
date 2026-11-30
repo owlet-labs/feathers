@@ -838,6 +838,12 @@ if(UNIX AND NOT APPLE)
 	target_include_directories(test_clap_render PRIVATE ${X11_INCLUDE_DIR})
 endif()
 target_compile_definitions(test_clap_render PRIVATE FEATHERS_OLD_STATE_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/old_states")
+# THE OLD-STATE FIXTURE GENERATORS (tests/fixtures/old_states/generate_*.inc): off by default; configure with -DFEATHERS_OLD_STATE_GEN=ON on the code the
+# fixtures are to describe, then run the "SYNTH MACRO FIXTURES" cases with FEATHERS_OLD_STATE_DIR=<dir>. Never part of an ordinary build.
+option(FEATHERS_OLD_STATE_GEN "Build the old-state fixture generators into test_clap_render" OFF)
+if(FEATHERS_OLD_STATE_GEN)
+	target_compile_definitions(test_clap_render PRIVATE FEATHERS_OLD_STATE_GEN=1)
+endif()
 target_include_directories(test_clap_render PRIVATE ${CMAKE_SOURCE_DIR}/tests)
 add_test(NAME clap-render COMMAND test_clap_render)
 # THE SAME BINARY WITH A DISPLAY. The DE case (the first Mac build, 2026-09-07: devices added after

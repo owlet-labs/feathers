@@ -10567,3 +10567,71 @@ TEST_CASE("old state c: a Rack nested in a Rack chain, its macro driven by the o
 		os::verifyLevel(f, "outer/chain0/rack", innerLevel, knobs);
 	}, true);
 }
+
+#include "fixtures/old_states/synth_macros_facts.inc"
+
+
+//------------------------------------------------------------------------------------------------//
+// THE SYNTH'S OWN MACROS: PATCHES WRITTEN BEFORE THEY MOVE (tests/fixtures/old_states/synth_*)       //
+//------------------------------------------------------------------------------------------------//
+//
+// The blobs are what the plugin's own `state.save` wrote while the four macros were host parameters 0x80/0x90/0xA0/0xB0, their structure a block of the state,
+// and every route from one a core source. Each case loads one through `state.load` of the real plugin, asserts every fact of its manifest by value (the macros'
+// values, host names, types, polarity and names, every route's ends, amount and curve, the engine's base and resolved values) and the renders within 1e-5 x
+// their peak, then saves, loads that into a fresh plugin and asserts the same. WHERE A MACRO LIVES is read by `sm::readMacroStructure` and
+// `sm::readMacroRoutes` alone, so the stage that moves the macros repoints those two functions and these cases are its contract.
+
+namespace {
+
+void verifySynthMacroBlob(const char* name) {
+	const std::string base = std::string(FEATHERS_OLD_STATE_FIXTURES) + "/" + name;
+	const sm::Manifest manifest = sm::readManifest(base + ".manifest");
+	REQUIRE_FALSE(manifest.facts.empty());
+	REQUIRE(manifest.first.size() == 64);
+	REQUIRE(manifest.late.size() == 64);
+	std::vector<uint8_t> bytes = oldstate::readBytes(base + ".state");
+	REQUIRE_FALSE(bytes.empty());
+	for (int generation = 0; generation < 2; ++generation) {
+		CAPTURE(generation); // 0: the blob as it was written; 1: what this build saved of it, loaded again
+		HostedPlugin host;
+		REQUIRE(sm::loadBytes(host.plugin(), bytes));
+		settle(host);
+		const std::vector<std::string> lines = sm::describe(host, manifest.probes);
+		REQUIRE(lines.size() == manifest.facts.size());
+		for (size_t i = 0; i < lines.size(); ++i) {
+			CAPTURE(lines[i]);
+			CAPTURE(manifest.facts[i]);
+			CHECK(sm::sameFact(lines[i], manifest.facts[i]));
+		}
+		bytes = sm::saveBytes(host.plugin());
+		const sm::Renders renders = sm::render(host);
+		oldstate::verifyRender(manifest.first, renders.first);
+		oldstate::verifyRender(manifest.late, renders.late);
+	}
+}
+
+} // namespace
+
+TEST_CASE("synth macros, old state: all four macros routed, renamed, typed and bipolar, with host values 0.7 / 0.25 / 1 / 0, load and re-save as written") {
+	verifySynthMacroBlob("synth_macros_all_four");
+}
+
+TEST_CASE("synth macros, old state: a Relative macro routed into a sound's identity and into a control at a non-zero base loads and re-saves as written") {
+	verifySynthMacroBlob("synth_macro_relative");
+}
+
+TEST_CASE("synth macros, old state: macros routed into a strip LFO, an fx-lane filter and a Rack, with weights and the stack index also routed, load and re-save as written") {
+	verifySynthMacroBlob("synth_macro_lanes");
+}
+
+TEST_CASE("synth macros, old state: host parameters 0x80/0x90/0xA0/0xB0 written as host events, a route from each, load and re-save as written") {
+	verifySynthMacroBlob("synth_macro_host_values");
+}
+
+TEST_CASE("synth macros, old state: a default patch with untouched macros loads and re-saves as written") {
+	verifySynthMacroBlob("synth_macro_default");
+}
+
+#ifdef FEATHERS_OLD_STATE_GEN
+#include "fixtures/old_states/generate_synth_macros.inc"
+#endif

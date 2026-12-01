@@ -85,20 +85,20 @@ struct ClapEventLists {
 	static void outControl(ClapGuest& g, const clap_event_header& h) {
 		ClapGuest::GuestEvent e;
 		const char* key = nullptr;
-		if ((h.type == OWLET_EVENT_CONTROL_GESTURE_BEGIN || h.type == OWLET_EVENT_CONTROL_GESTURE_END) && h.size >= sizeof(owlet_event_control_gesture)) {
-			e.kind = h.type == OWLET_EVENT_CONTROL_GESTURE_BEGIN ? ClapGuest::GuestEvent::Kind::ControlBegin : ClapGuest::GuestEvent::Kind::ControlEnd;
-			key = reinterpret_cast<const owlet_event_control_gesture&>(h).key;
+		if ((h.type == OPTIN_EVENT_CONTROL_GESTURE_BEGIN || h.type == OPTIN_EVENT_CONTROL_GESTURE_END) && h.size >= sizeof(optin_event_control_gesture)) {
+			e.kind = h.type == OPTIN_EVENT_CONTROL_GESTURE_BEGIN ? ClapGuest::GuestEvent::Kind::ControlBegin : ClapGuest::GuestEvent::Kind::ControlEnd;
+			key = reinterpret_cast<const optin_event_control_gesture&>(h).key;
 		}
-		else if (h.type == OWLET_EVENT_CONTROL_SET && h.size >= sizeof(owlet_event_control_set)) {
-			const auto& set = reinterpret_cast<const owlet_event_control_set&>(h);
+		else if (h.type == OPTIN_EVENT_CONTROL_SET && h.size >= sizeof(optin_event_control_set)) {
+			const auto& set = reinterpret_cast<const optin_event_control_set&>(h);
 			e.kind = ClapGuest::GuestEvent::Kind::ControlValue;
 			e.value = set.value;
 			key = set.key;
 		}
-		if (key == nullptr || key[0] == 0 || std::memchr(key, 0, OWLET_KEY_SIZE) == nullptr || !std::isfinite(e.value)) {
+		if (key == nullptr || key[0] == 0 || std::memchr(key, 0, OPTIN_KEY_SIZE) == nullptr || !std::isfinite(e.value)) {
 			return;
 		}
-		static_assert(ClapGuest::GuestEvent::kKeyBytes == OWLET_KEY_SIZE);
+		static_assert(ClapGuest::GuestEvent::kKeyBytes == OPTIN_KEY_SIZE);
 		std::memcpy(e.key.data(), key, std::strlen(key) + 1);
 		// A RUN OF VALUES FOR ONE CONTROL IS ITS LAST, so that a long drag within a block leaves room for its end.
 		if (e.kind == ClapGuest::GuestEvent::Kind::ControlValue && g.outCount_ > 0 && g.outEvents_[g.outCount_ - 1].kind == e.kind
@@ -263,12 +263,12 @@ struct ClapHostExtensions {
 		ClapGuest* g = guestOfCtx(ctx);
 		return g->roads_.modDisplayGeneration(g->roads_.ctx);
 	}
-	static bool modGet(void* ctx, uint32_t id, owlet_param_mod_display* out) {
+	static bool modGet(void* ctx, uint32_t id, optin_param_mod_display* out) {
 		ClapGuest* g = guestOfCtx(ctx);
 		if (out == nullptr) {
 			return false;
 		}
-		owlet_param_mod_display full {};
+		optin_param_mod_display full {};
 		full.size = sizeof(full);
 		if (!g->roads_.modDisplayGet(g->roads_.ctx, id, &full)) {
 			return false;
@@ -277,7 +277,7 @@ struct ClapHostExtensions {
 		return true;
 	}
 	// MANY AT ONCE: the device fills its whole structs from one snapshot, each then copied no further than the plugin's own `size` for it.
-	static bool modGetMany(void* ctx, const uint32_t* ids, uint32_t n, owlet_param_mod_display* out) {
+	static bool modGetMany(void* ctx, const uint32_t* ids, uint32_t n, optin_param_mod_display* out) {
 		ClapGuest* g = guestOfCtx(ctx);
 		if (out == nullptr || (ids == nullptr && n > 0)) {
 			return false;
@@ -285,9 +285,9 @@ struct ClapHostExtensions {
 		constexpr uint32_t kChunk = 64; // the stack, not the heap: an editor with more dials is answered in chunks of one snapshot each
 		for (uint32_t at = 0; at < n; at += kChunk) {
 			const uint32_t m = std::min(kChunk, n - at);
-			std::array<owlet_param_mod_display, kChunk> full {};
+			std::array<optin_param_mod_display, kChunk> full {};
 			for (uint32_t i = 0; i < m; ++i) {
-				full[i].size = sizeof(owlet_param_mod_display);
+				full[i].size = sizeof(optin_param_mod_display);
 			}
 			if (!g->roads_.modDisplayGetMany(g->roads_.ctx, ids + at, m, full.data())) {
 				return false;
@@ -298,12 +298,12 @@ struct ClapHostExtensions {
 		}
 		return true;
 	}
-	static bool modColors(void* ctx, owlet_param_mod_display_colors* out) {
+	static bool modColors(void* ctx, optin_param_mod_display_colors* out) {
 		ClapGuest* g = guestOfCtx(ctx);
 		if (out == nullptr) {
 			return false;
 		}
-		owlet_param_mod_display_colors full {};
+		optin_param_mod_display_colors full {};
 		full.size = sizeof(full);
 		if (!g->roads_.modDisplayColors(g->roads_.ctx, &full)) {
 			return false;
@@ -326,12 +326,12 @@ struct ClapHostExtensions {
 		return g->roads_.modDisplayAssignDrag != nullptr && g->roads_.modDisplayAssignDrag(g->roads_.ctx, id, phase, travel);
 	}
 
-	static bool modGetControl(void* ctx, const char* key, owlet_param_mod_display* out) {
+	static bool modGetControl(void* ctx, const char* key, optin_param_mod_display* out) {
 		ClapGuest* g = guestOfCtx(ctx);
 		if (key == nullptr || out == nullptr || g->roads_.modDisplayGetControl == nullptr) {
 			return false;
 		}
-		owlet_param_mod_display full {};
+		optin_param_mod_display full {};
 		full.size = sizeof(full);
 		if (!g->roads_.modDisplayGetControl(g->roads_.ctx, key, &full)) {
 			return false;
@@ -358,7 +358,7 @@ struct ClapHostExtensions {
 
 	// event-registry: the one space beside the core's this host speaks, the declared controls' events.
 	static bool queryEventSpace(const clap_host* h, const char* name, uint16_t* space) {
-		if (name == nullptr || space == nullptr || std::strcmp(name, OWLET_CONTROL_EVENT_SPACE) != 0) {
+		if (name == nullptr || space == nullptr || std::strcmp(name, OPTIN_CONTROL_EVENT_SPACE) != 0) {
 			if (space != nullptr) {
 				*space = UINT16_MAX;
 			}
@@ -374,13 +374,13 @@ struct ClapHostExtensions {
 		if (std::strcmp(id, CLAP_EXT_EVENT_REGISTRY) == 0) {
 			return &kEventRegistry;
 		}
-		if (std::strcmp(id, OWLET_EXT_MOD_OUTPUTS_HOST) == 0) {
+		if (std::strcmp(id, OPTIN_EXT_MOD_OUTPUTS_HOST) == 0) {
 			return &guestOf(h)->modOutputsHostTable_;
 		}
-		if (std::strcmp(id, OWLET_EXT_DECLARATION_HOST) == 0) {
+		if (std::strcmp(id, OPTIN_EXT_DECLARATION_HOST) == 0) {
 			return &guestOf(h)->declarationHostTable_;
 		}
-		if (std::strcmp(id, OWLET_EXT_PARAM_MOD_DISPLAY) == 0 || std::strcmp(id, OWLET_EXT_PARAM_MOD_DISPLAY_BEFORE) == 0) {
+		if (std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY) == 0 || std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE) == 0) {
 			const HostRoads& r = guestOf(h)->roads_;
 			return r.modDisplayGeneration != nullptr && r.modDisplayGet != nullptr && r.modDisplayGetMany != nullptr && r.modDisplayColors != nullptr
 			               && r.modDisplayAssignClick != nullptr
@@ -445,10 +445,10 @@ std::unique_ptr<ClapGuest> ClapGuest::open(const std::string& path, const std::s
 	g->host_.request_process = ClapHostExtensions::requestProcess;
 	g->host_.request_callback = ClapHostExtensions::requestCallback;
 	// WHAT THIS HOST HONOURS of mod outputs: both values of a stereo output.
-	g->modOutputsHostTable_ = owlet_host_mod_outputs { sizeof(owlet_host_mod_outputs), &g->host_, OWLET_MOD_OUTPUTS_HOST_STEREO, ClapHostExtensions::modOutputsChanged };
-	g->declarationHostTable_ = owlet_host_declaration { sizeof(owlet_host_declaration), &g->host_,
-		                                                OWLET_DECLARATION_HOST_STEREO | (roads.takesControlEdits ? OWLET_DECLARATION_HOST_EDITS : 0u) };
-	g->modDisplayTable_ = owlet_host_param_mod_display { sizeof(owlet_host_param_mod_display), &g->host_, ClapHostExtensions::modGeneration,
+	g->modOutputsHostTable_ = optin_host_mod_outputs { sizeof(optin_host_mod_outputs), &g->host_, OPTIN_MOD_OUTPUTS_HOST_STEREO, ClapHostExtensions::modOutputsChanged };
+	g->declarationHostTable_ = optin_host_declaration { sizeof(optin_host_declaration), &g->host_,
+		                                                OPTIN_DECLARATION_HOST_STEREO | (roads.takesControlEdits ? OPTIN_DECLARATION_HOST_EDITS : 0u) };
+	g->modDisplayTable_ = optin_host_param_mod_display { sizeof(optin_host_param_mod_display), &g->host_, ClapHostExtensions::modGeneration,
 		                                                 ClapHostExtensions::modGet, ClapHostExtensions::modGetMany, ClapHostExtensions::modColors,
 		                                                 ClapHostExtensions::modAssignClick, ClapHostExtensions::modAssignDrag, ClapHostExtensions::modDrawsFromBase,
 		                                                 ClapHostExtensions::modGetControl, ClapHostExtensions::modAssignClickControl,
@@ -501,13 +501,13 @@ std::unique_ptr<ClapGuest> ClapGuest::open(const std::string& path, const std::s
 		return nullptr;
 	}
 	// ITS MODULATION OUTPUTS, if it publishes them: a table whose three calls lie within its size, or none.
-	if (const auto* mo = static_cast<const owlet_plugin_mod_outputs*>(g->plugin_->get_extension(g->plugin_, OWLET_EXT_MOD_OUTPUTS));
-	    mo != nullptr && mo->size >= offsetof(owlet_plugin_mod_outputs, values) + sizeof(mo->values) && mo->count != nullptr && mo->get_info != nullptr && mo->values != nullptr) {
+	if (const auto* mo = static_cast<const optin_plugin_mod_outputs*>(g->plugin_->get_extension(g->plugin_, OPTIN_EXT_MOD_OUTPUTS));
+	    mo != nullptr && mo->size >= offsetof(optin_plugin_mod_outputs, values) + sizeof(mo->values) && mo->count != nullptr && mo->get_info != nullptr && mo->values != nullptr) {
 		g->modOutputs_ = mo;
 	}
 	// ITS DECLARED SOURCES' VALUES come through its declaration's table, where it has that entry.
-	if (const auto* said = static_cast<const owlet_plugin_declaration*>(g->plugin_->get_extension(g->plugin_, OWLET_EXT_DECLARATION));
-	    said != nullptr && said->size >= offsetof(owlet_plugin_declaration, source_values) + sizeof(said->source_values) && said->source_values != nullptr) {
+	if (const auto* said = static_cast<const optin_plugin_declaration*>(g->plugin_->get_extension(g->plugin_, OPTIN_EXT_DECLARATION));
+	    said != nullptr && said->size >= offsetof(optin_plugin_declaration, source_values) + sizeof(said->source_values) && said->source_values != nullptr) {
 		g->declaration_ = said;
 	}
 	return g;
@@ -519,7 +519,7 @@ bool ClapGuest::modOutputInfo(size_t index, ModOutputInfo* out) {
 	if (modOutputs_ == nullptr || out == nullptr) {
 		return false;
 	}
-	owlet_mod_output_info info {};
+	optin_mod_output_info info {};
 	info.size = sizeof(info);
 	if (!modOutputs_->get_info(modOutputs_->ctx, static_cast<uint32_t>(index), &info)) {
 		return false;
@@ -527,8 +527,8 @@ bool ClapGuest::modOutputInfo(size_t index, ModOutputInfo* out) {
 	info.name[sizeof(info.name) - 1] = 0;
 	out->id = info.id;
 	out->name = info.name;
-	out->bipolar = (info.flags & OWLET_MOD_OUTPUTS_BIPOLAR) != 0u;
-	out->stereo = (info.flags & OWLET_MOD_OUTPUTS_STEREO) != 0u;
+	out->bipolar = (info.flags & OPTIN_MOD_OUTPUTS_BIPOLAR) != 0u;
+	out->stereo = (info.flags & OPTIN_MOD_OUTPUTS_STEREO) != 0u;
 	out->rgb = (static_cast<uint32_t>(info.color.red) << 16) | (static_cast<uint32_t>(info.color.green) << 8) | info.color.blue;
 	return true;
 }
@@ -902,7 +902,7 @@ namespace feathers::hosting {
 
 bool ClapGuest::declaration(Declaration* out, std::string* why, std::vector<uint32_t>* at) {
 	why->clear();
-	const auto* table = plugin_ != nullptr ? static_cast<const owlet_plugin_declaration*>(plugin_->get_extension(plugin_, OWLET_EXT_DECLARATION)) : nullptr;
+	const auto* table = plugin_ != nullptr ? static_cast<const optin_plugin_declaration*>(plugin_->get_extension(plugin_, OPTIN_EXT_DECLARATION)) : nullptr;
 	return table != nullptr && readDeclaration(table, out, why, at);
 }
 
@@ -925,7 +925,7 @@ bool ClapGuest::queueControlValue(uint32_t control, double value) {
 	if (space == 0 || controlCount_ >= controlEvents_.size()) {
 		return false;
 	}
-	auto e = controlEvent<owlet_event_control_value>(space, OWLET_EVENT_CONTROL_VALUE, control);
+	auto e = controlEvent<optin_event_control_value>(space, OPTIN_EVENT_CONTROL_VALUE, control);
 	e.value = value;
 	controlEvents_[controlCount_++].value = e;
 	return true;
@@ -936,7 +936,7 @@ bool ClapGuest::queueControlMod(uint32_t control, double left, double right) {
 	if (space == 0 || controlCount_ >= controlEvents_.size()) {
 		return false;
 	}
-	auto e = controlEvent<owlet_event_control_mod>(space, OWLET_EVENT_CONTROL_MOD, control);
+	auto e = controlEvent<optin_event_control_mod>(space, OPTIN_EVENT_CONTROL_MOD, control);
 	e.left = left;
 	e.right = right;
 	controlEvents_[controlCount_++].mod = e;

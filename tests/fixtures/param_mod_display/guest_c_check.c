@@ -22,7 +22,7 @@
 
 #include <string.h>
 
-typedef struct owlet_pmd_c_answers {
+typedef struct optin_pmd_c_answers {
 	float angle_mid;
 	float from;
 	float to;
@@ -36,25 +36,25 @@ typedef struct owlet_pmd_c_answers {
 	int colors_fallback;
 	int click_refused;
 	uint32_t record_size;
-} owlet_pmd_c_answers;
+} optin_pmd_c_answers;
 
-void owlet_pmd_c_check(owlet_pmd_c_answers* out) {
-	out->angle_mid = owlet_pmd_angle(0.5f);
-	owlet_pmd_arc(0.75f, 0.25f, &out->from, &out->to);
-	owlet_param_mod_display r;
+void optin_pmd_c_check(optin_pmd_c_answers* out) {
+	out->angle_mid = optin_pmd_angle(0.5f);
+	optin_pmd_arc(0.75f, 0.25f, &out->from, &out->to);
+	optin_param_mod_display r;
 	memset(&r, 0, sizeof(r));
 	r.size = (uint32_t)sizeof(r);
 	r.reach_lo_norm = -0.25;
 	r.reach_hi_norm = 0.125;
-	(void)owlet_pmd_reach_span(0.5f, &r, &out->lo, &out->hi);
-	owlet_pmd_track_span(0.25f, 0.75f, 200.0f, &out->x0, &out->x1);
-	out->glow_armed = owlet_pmd_glow(OWLET_PARAM_MOD_DISPLAY_ASSIGNING | OWLET_PARAM_MOD_DISPLAY_ASSIGNABLE);
-	const owlet_host_param_mod_display* ext = owlet_param_mod_display_from_clap(NULL);
+	(void)optin_pmd_reach_span(0.5f, &r, &out->lo, &out->hi);
+	optin_pmd_track_span(0.25f, 0.75f, 200.0f, &out->x0, &out->x1);
+	out->glow_armed = optin_pmd_glow(OPTIN_PARAM_MOD_DISPLAY_ASSIGNING | OPTIN_PARAM_MOD_DISPLAY_ASSIGNABLE);
+	const optin_host_param_mod_display* ext = optin_param_mod_display_from_clap(NULL);
 	out->fetched_null = ext == NULL;
-	owlet_param_mod_display d;
-	out->read_quiet = !owlet_pmd_read(ext, 7u, &d) && d.flags == 0u && d.host_control == -1 && d.reach_hi == 0.0 && d.value_flags == 0u;
+	optin_param_mod_display d;
+	out->read_quiet = !optin_pmd_read(ext, 7u, &d) && d.flags == 0u && d.host_control == -1 && d.reach_hi == 0.0 && d.value_flags == 0u;
 	out->record_size = d.size;
-	owlet_param_mod_display_colors c;
-	out->colors_fallback = !owlet_pmd_colors(ext, &c) && c.mapped.red == 0x2A && c.modulated.blue == 0xF2;
-	out->click_refused = !owlet_pmd_assign_click(ext, 7u);
-	(void)owlet_pmd_generation(ext);}
+	optin_param_mod_display_colors c;
+	out->colors_fallback = !optin_pmd_colors(ext, &c) && c.mapped.red == 0x2A && c.modulated.blue == 0xF2;
+	out->click_refused = !optin_pmd_assign_click(ext, 7u);
+	(void)optin_pmd_generation(ext);}

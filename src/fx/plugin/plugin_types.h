@@ -404,9 +404,9 @@ bool bindExport(void* storage, size_t k, uint32_t outputId);
 /// TEST ONLY — told of each record the plugin's editor reads and of each press the host takes from it (a click or a drag's beginning), on the thread that
 /// asked and under the display's lock: a watcher calls nothing back. Set while no editor reads.
 struct EditorWatch {
-	std::function<void(uint32_t paramId, const owlet_param_mod_display& record)> read;
+	std::function<void(uint32_t paramId, const optin_param_mod_display& record)> read;
 	std::function<void(uint32_t paramId)> taken;
-	std::function<void(const char* key, const owlet_param_mod_display& record)> readControl;
+	std::function<void(const char* key, const optin_param_mod_display& record)> readControl;
 	std::function<void(const char* key)> takenControl;
 };
 void watchEditorForTest(void* storage, EditorWatch watch);

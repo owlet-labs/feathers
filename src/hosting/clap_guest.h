@@ -161,8 +161,8 @@ private:
 	size_t modCount_ = 0;
 	/// The declared controls' events waiting (`guest/control_events.h`), room for a base and an offset for every control a declaration may have.
 	union ControlEvent {
-		owlet_event_control_value value;
-		owlet_event_control_mod mod;
+		optin_event_control_value value;
+		optin_event_control_mod mod;
 	};
 	static constexpr size_t kControlEvents = 2 * kMaxDeclaredControls;
 	std::array<ControlEvent, kControlEvents> controlEvents_ {};
@@ -188,14 +188,14 @@ private:
 	std::atomic<bool> inProcess_ { false };
 	friend struct ClapHostExtensions;
 	/// THE PARAM-MOD-DISPLAY TABLE THIS GUEST HANDS ITS PLUGIN (its context is `host_`), made at `open`.
-	owlet_host_param_mod_display modDisplayTable_ {};
+	optin_host_param_mod_display modDisplayTable_ {};
 	/// THE PLUGIN'S DECLARATION TABLE as found at `open` (null: it declares nothing), for the audio thread's read of its sources.
-	const owlet_plugin_declaration* declaration_ = nullptr;
+	const optin_plugin_declaration* declaration_ = nullptr;
 	/// WHAT THIS HOST HONOURS OF A PLUGIN'S DECLARATION, made at `open`.
-	owlet_host_declaration declarationHostTable_ {};
+	optin_host_declaration declarationHostTable_ {};
 	/// THE PLUGIN'S MOD-OUTPUTS TABLE (null: it publishes none), found at `open`; and the host's own table it may ask for.
-	const owlet_plugin_mod_outputs* modOutputs_ = nullptr;
-	owlet_host_mod_outputs modOutputsHostTable_ {};
+	const optin_plugin_mod_outputs* modOutputs_ = nullptr;
+	optin_host_mod_outputs modOutputsHostTable_ {};
 };
 
 } // namespace feathers::hosting

@@ -26,15 +26,15 @@
  * unit it does not know reads as a plain number, a flag it does not know is ignored.
  *
  * FORMATS. The tables and records are format-independent: plain data and calls on each table's own context. The id string below is
- * the CLAP binding: the plugin returns its table from `clap_plugin.get_extension(OWLET_EXT_DECLARATION)`.
+ * the CLAP binding: the plugin returns its table from `clap_plugin.get_extension(OPTIN_EXT_DECLARATION)`.
  *
  * WITHOUT IT: a host sees the plugin's parameters, as any host does.
  *
  * DRAFT. A revision that changes meaning takes a new number.
  */
 
-#ifndef OWLET_DECLARATION_H
-#define OWLET_DECLARATION_H
+#ifndef OPTIN_DECLARATION_H
+#define OPTIN_DECLARATION_H
 
 #include "guest/opt_in.h"
 
@@ -45,40 +45,40 @@
 extern "C" {
 #endif
 
-#define OWLET_EXT_DECLARATION "com.owletrecords.opt-in.declaration.draft/2"
+#define OPTIN_EXT_DECLARATION "com.owletrecords.opt-in.declaration.draft/2"
 
 /* THE LONGEST KEY, terminator included. A key is `[a-z0-9_.]`, unique among a plugin's controls (and, apart, among its sources). */
-#define OWLET_KEY_SIZE 64
+#define OPTIN_KEY_SIZE 64
 
-/* WHAT A CONTROL IS (`owlet_control_info.kind`). */
-#define OWLET_CONTROL_NUMBER 0u /* min .. max */
-#define OWLET_CONTROL_SWITCH 1u /* off (0) or on (1) */
-#define OWLET_CONTROL_CHOICE 2u /* one of `choices` names, 0 .. choices-1 */
+/* WHAT A CONTROL IS (`optin_control_info.kind`). */
+#define OPTIN_CONTROL_NUMBER 0u /* min .. max */
+#define OPTIN_CONTROL_SWITCH 1u /* off (0) or on (1) */
+#define OPTIN_CONTROL_CHOICE 2u /* one of `choices` names, 0 .. choices-1 */
 
-/* WHAT ELSE IS TRUE OF IT (`owlet_control_info.flags`). */
+/* WHAT ELSE IS TRUE OF IT (`optin_control_info.flags`). */
 /* A host's modulation may be routed onto it. */
-#define OWLET_CONTROL_MODULATABLE (1u << 0)
+#define OPTIN_CONTROL_MODULATABLE (1u << 0)
 /* It takes whole numbers only. */
-#define OWLET_CONTROL_STEPPED (1u << 1)
-/* It takes a left and a right offset: a host that honours that (OWLET_DECLARATION_HOST_STEREO) lets a stereo modulation reach each ear apart. On a
+#define OPTIN_CONTROL_STEPPED (1u << 1)
+/* It takes a left and a right offset: a host that honours that (OPTIN_DECLARATION_HOST_STEREO) lets a stereo modulation reach each ear apart. On a
  * control without this flag, and from a host without that one, the two are equal: what the modulation says to the left ear. Only a control that takes
  * modulation can be stereo. */
-#define OWLET_CONTROL_STEREO (1u << 2)
+#define OPTIN_CONTROL_STEREO (1u << 2)
 /* [min, max] is a knob's travel and not the limit: an offset may carry it past either end, and the plugin bounds it. */
-#define OWLET_CONTROL_UNBOUNDED (1u << 3)
+#define OPTIN_CONTROL_UNBOUNDED (1u << 3)
 
-/* HOW A NUMBER IS SAID (`owlet_control_info.unit`). */
-#define OWLET_UNIT_NUMBER 0u
-#define OWLET_UNIT_PERCENT 1u /* 0 .. 1 shown as per cent */
-#define OWLET_UNIT_HERTZ 2u
-#define OWLET_UNIT_SECONDS 3u
-#define OWLET_UNIT_DECIBEL 4u
+/* HOW A NUMBER IS SAID (`optin_control_info.unit`). */
+#define OPTIN_UNIT_NUMBER 0u
+#define OPTIN_UNIT_PERCENT 1u /* 0 .. 1 shown as per cent */
+#define OPTIN_UNIT_HERTZ 2u
+#define OPTIN_UNIT_SECONDS 3u
+#define OPTIN_UNIT_DECIBEL 4u
 
 /* No parameter, no gate. */
-#define OWLET_NONE 0xFFFFFFFFu
+#define OPTIN_NONE 0xFFFFFFFFu
 
 /* ONE CONTROL. The host sets `size` before the call; the plugin writes at most that many bytes and sets `size`. */
-typedef struct owlet_control_info {
+typedef struct optin_control_info {
 	uint32_t size;
 	uint32_t kind;
 	uint32_t flags;
@@ -86,43 +86,43 @@ typedef struct owlet_control_info {
 	double min;
 	double max;
 	double def;
-	/* How many choices (OWLET_CONTROL_CHOICE only). */
+	/* How many choices (OPTIN_CONTROL_CHOICE only). */
 	uint32_t choices;
-	/* This control matters only while control `gate` (an index below 32, or OWLET_NONE) stands on a value whose bit is in `gate_mask`. */
+	/* This control matters only while control `gate` (an index below 32, or OPTIN_NONE) stands on a value whose bit is in `gate_mask`. */
 	uint32_t gate;
 	uint32_t gate_mask;
-	/* The plugin parameter this control is, in the format's own parameter ids, or OWLET_NONE for a control that is no parameter. A control that is one is
+	/* The plugin parameter this control is, in the format's own parameter ids, or OPTIN_NONE for a control that is no parameter. A control that is one is
 	 * in that parameter's units (`min` and `max` the parameter's own): what a host saved under the parameter before it was declared carries over to the
 	 * control. A host goes on offering, beside the declared controls, every parameter none of them is. */
 	uint32_t param_id;
-	char key[OWLET_KEY_SIZE];
-	char name[OWLET_NAME_SIZE];
-	char tooltip[OWLET_NAME_SIZE];
-} owlet_control_info;
+	char key[OPTIN_KEY_SIZE];
+	char name[OPTIN_NAME_SIZE];
+	char tooltip[OPTIN_NAME_SIZE];
+} optin_control_info;
 
-/* WHAT A SOURCE IS (`owlet_source_info.flags`): -1 .. 1 resting at 0, and a left and right pair. */
-#define OWLET_SOURCE_BIPOLAR (1u << 0)
-#define OWLET_SOURCE_STEREO (1u << 1)
+/* WHAT A SOURCE IS (`optin_source_info.flags`): -1 .. 1 resting at 0, and a left and right pair. */
+#define OPTIN_SOURCE_BIPOLAR (1u << 0)
+#define OPTIN_SOURCE_STEREO (1u << 1)
 
 /* ONE MODULATION SOURCE. Its value comes through the table's `source_values`, in the order the sources are listed. */
-typedef struct owlet_source_info {
+typedef struct optin_source_info {
 	uint32_t size;
 	uint32_t flags;
-	char key[OWLET_KEY_SIZE];
-	char name[OWLET_NAME_SIZE];
-} owlet_source_info;
+	char key[OPTIN_KEY_SIZE];
+	char name[OPTIN_NAME_SIZE];
+} optin_source_info;
 
-/* THE PLUGIN'S SIDE. `size` is `sizeof(owlet_plugin_declaration)` as the plugin was built; `ctx` is passed back unchanged.
+/* THE PLUGIN'S SIDE. `size` is `sizeof(optin_plugin_declaration)` as the plugin was built; `ctx` is passed back unchanged.
  * Everything but `source_values` is [main-thread]; what it describes is fixed for the plugin instance's life. */
-typedef struct owlet_plugin_declaration {
+typedef struct optin_plugin_declaration {
 	uint32_t size;
 	void* ctx;
 	uint32_t (*control_count)(void* ctx);
-	bool (*control_info)(void* ctx, uint32_t index, owlet_control_info* out);
+	bool (*control_info)(void* ctx, uint32_t index, optin_control_info* out);
 	/* The name of choice `choice` of control `index`, terminated, into at most `capacity` bytes. */
 	bool (*choice_name)(void* ctx, uint32_t index, uint32_t choice, char* out, uint32_t capacity);
 	uint32_t (*source_count)(void* ctx);
-	bool (*source_info)(void* ctx, uint32_t index, owlet_source_info* out);
+	bool (*source_info)(void* ctx, uint32_t index, optin_source_info* out);
 	/* THE SOURCES' VALUES NOW, written to `out` in order (two for a stereo source, left then right), at most `capacity`; returns how many it
 	 * wrote. A unipolar source says 0..1, a bipolar one -1..1, as it stands at the END of the process call just made; a host may clamp past that,
 	 * may read a stereo source's left value alone, and holds each until the next call. The host calls it right after each process call, on the
@@ -132,28 +132,28 @@ typedef struct owlet_plugin_declaration {
 	/* KEYS THAT ONCE NAMED SOMETHING AND DO NO LONGER: never to be reused. */
 	uint32_t (*retired_count)(void* ctx);
 	bool (*retired_key)(void* ctx, uint32_t index, char* out, uint32_t capacity);
-} owlet_plugin_declaration;
+} optin_plugin_declaration;
 
 /* THE HOST'S SIDE: what it honours of a declaration. What it does not honour still works, read the simpler way, and a host without the table honours
- * none of these. The plugin asks for it through the format's own query (CLAP: `clap_host.get_extension(OWLET_EXT_DECLARATION_HOST)`). */
-#define OWLET_EXT_DECLARATION_HOST "com.owletrecords.opt-in.declaration-host.draft/1"
+ * none of these. The plugin asks for it through the format's own query (CLAP: `clap_host.get_extension(OPTIN_EXT_DECLARATION_HOST)`). */
+#define OPTIN_EXT_DECLARATION_HOST "com.owletrecords.opt-in.declaration-host.draft/1"
 
 /* A control declared STEREO is given each ear apart: `left` and `right` of its modulation events (`control_events.h`) differ under a stereo
  * modulation. */
-#define OWLET_DECLARATION_HOST_STEREO (1u << 0)
+#define OPTIN_DECLARATION_HOST_STEREO (1u << 0)
 /* What the plugin's editor does to a declared control is taken: the gesture and value events of `control_events.h`. */
-#define OWLET_DECLARATION_HOST_EDITS (1u << 1)
+#define OPTIN_DECLARATION_HOST_EDITS (1u << 1)
 
-/* `size` is `sizeof(owlet_host_declaration)` as the host was built; `ctx` is the host's. */
-typedef struct owlet_host_declaration {
+/* `size` is `sizeof(optin_host_declaration)` as the host was built; `ctx` is the host's. */
+typedef struct optin_host_declaration {
 	uint32_t size;
 	void* ctx;
-	/* What it honours, fixed for the plugin's life (OWLET_DECLARATION_HOST_*). */
+	/* What it honours, fixed for the plugin's life (OPTIN_DECLARATION_HOST_*). */
 	uint32_t flags;
-} owlet_host_declaration;
+} optin_host_declaration;
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* OWLET_DECLARATION_H */
+#endif /* OPTIN_DECLARATION_H */

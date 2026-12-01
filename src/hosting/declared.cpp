@@ -34,7 +34,7 @@ constexpr uint32_t kMaxRetired = 4096;
 
 /// Whether `table` is large enough to hold the entry at `member`.
 template <typename F>
-bool holds(const owlet_plugin_declaration& table, F owlet_plugin_declaration::*member) {
+bool holds(const optin_plugin_declaration& table, F optin_plugin_declaration::*member) {
 	const auto* base = reinterpret_cast<const char*>(&table);
 	const auto at = static_cast<size_t>(reinterpret_cast<const char*>(&(table.*member)) - base);
 	return table.size >= at + sizeof(F) && (table.*member) != nullptr;
@@ -46,30 +46,30 @@ std::string words(const char (&text)[N]) {
 }
 
 /// A name or a sentence of a length a table can carry, with no end inside it.
-bool goodText(const std::string& s) { return s.size() < OWLET_NAME_SIZE && s.find('\0') == std::string::npos; }
+bool goodText(const std::string& s) { return s.size() < OPTIN_NAME_SIZE && s.find('\0') == std::string::npos; }
 
 bool goodKey(const std::string& key) {
-	return !key.empty() && key.size() < OWLET_KEY_SIZE
+	return !key.empty() && key.size() < OPTIN_KEY_SIZE
 	       && std::all_of(key.begin(), key.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.'; });
 }
 
 device::Unit unitOf(uint32_t unit) {
-	if (unit == OWLET_UNIT_PERCENT) {
+	if (unit == OPTIN_UNIT_PERCENT) {
 		return device::Unit::Percent;
 	}
-	return unit == OWLET_UNIT_DECIBEL ? device::Unit::Decibel : device::Unit::Number; // hertz and seconds are linear here, and said as numbers
+	return unit == OPTIN_UNIT_DECIBEL ? device::Unit::Decibel : device::Unit::Number; // hertz and seconds are linear here, and said as numbers
 }
 
 } // namespace
 
-bool readDeclaration(const owlet_plugin_declaration* table, Declaration* out, std::string* why, std::vector<uint32_t>* at) {
+bool readDeclaration(const optin_plugin_declaration* table, Declaration* out, std::string* why, std::vector<uint32_t>* at) {
 	const auto refuse = [&](const char* reason) {
 		*why = reason;
 		return false;
 	};
 	*out = {};
-	if (table == nullptr || table->size < sizeof(uint32_t) || !holds(*table, &owlet_plugin_declaration::control_count)
-	    || !holds(*table, &owlet_plugin_declaration::control_info)) {
+	if (table == nullptr || table->size < sizeof(uint32_t) || !holds(*table, &optin_plugin_declaration::control_count)
+	    || !holds(*table, &optin_plugin_declaration::control_info)) {
 		return refuse("the plugin's declaration table is incomplete");
 	}
 	const uint32_t controls = table->control_count(table->ctx);
@@ -77,17 +77,17 @@ bool readDeclaration(const owlet_plugin_declaration* table, Declaration* out, st
 		return refuse("it declares more controls than a device can hold");
 	}
 	std::vector<uint32_t> kept; // the table index of each control taken
-	std::vector<uint32_t> placed(controls, OWLET_NONE); // and where each index of the table went
+	std::vector<uint32_t> placed(controls, OPTIN_NONE); // and where each index of the table went
 	for (uint32_t i = 0; i < controls; ++i) {
-		auto info = std::make_unique<owlet_control_info>();
+		auto info = std::make_unique<optin_control_info>();
 		std::memset(info.get(), 0, sizeof(*info));
 		info->size = sizeof(*info);
-		info->gate = OWLET_NONE;
-		info->param_id = OWLET_NONE;
+		info->gate = OPTIN_NONE;
+		info->param_id = OPTIN_NONE;
 		if (!table->control_info(table->ctx, i, info.get())) {
 			return refuse("a control it declares cannot be read");
 		}
-		if (info->kind > OWLET_CONTROL_CHOICE) {
+		if (info->kind > OPTIN_CONTROL_CHOICE) {
 			continue; // a kind this host does not know: the rest stands
 		}
 		placed[i] = static_cast<uint32_t>(out->controls.size());
@@ -105,12 +105,12 @@ bool readDeclaration(const owlet_plugin_declaration* table, Declaration* out, st
 		c.gate = info->gate;
 		c.gateMask = info->gate_mask;
 		c.paramId = info->param_id;
-		if (c.kind == OWLET_CONTROL_CHOICE) {
-			if (info->choices > kMaxDeclaredChoices || !holds(*table, &owlet_plugin_declaration::choice_name)) {
+		if (c.kind == OPTIN_CONTROL_CHOICE) {
+			if (info->choices > kMaxDeclaredChoices || !holds(*table, &optin_plugin_declaration::choice_name)) {
 				return refuse("a choice it declares has too many entries, or no names");
 			}
 			for (uint32_t n = 0; n < info->choices; ++n) {
-				char name[OWLET_NAME_SIZE] = {};
+				char name[OPTIN_NAME_SIZE] = {};
 				if (!table->choice_name(table->ctx, i, n, name, sizeof(name))) {
 					return refuse("a choice's name cannot be read");
 				}
@@ -123,19 +123,19 @@ bool readDeclaration(const owlet_plugin_declaration* table, Declaration* out, st
 	for (Declaration::Control& c : out->controls) {
 		if (c.gate < placed.size()) {
 			c.gate = placed[c.gate];
-			c.gateMask = c.gate == OWLET_NONE ? 0u : c.gateMask;
+			c.gateMask = c.gate == OPTIN_NONE ? 0u : c.gateMask;
 		}
 	}
 	if (at != nullptr) {
 		*at = std::move(kept);
 	}
-	if (holds(*table, &owlet_plugin_declaration::source_count) && holds(*table, &owlet_plugin_declaration::source_info)) {
+	if (holds(*table, &optin_plugin_declaration::source_count) && holds(*table, &optin_plugin_declaration::source_info)) {
 		const uint32_t sources = table->source_count(table->ctx);
 		if (sources > device::kMaxDeviceOutputs) {
 			return refuse("it declares more sources than a device can have");
 		}
 		for (uint32_t i = 0; i < sources; ++i) {
-			auto info = std::make_unique<owlet_source_info>();
+			auto info = std::make_unique<optin_source_info>();
 			std::memset(info.get(), 0, sizeof(*info));
 			info->size = sizeof(*info);
 			if (!table->source_info(table->ctx, i, info.get())) {
@@ -144,10 +144,10 @@ bool readDeclaration(const owlet_plugin_declaration* table, Declaration* out, st
 			out->sources.push_back({ words(info->key), words(info->name), info->flags });
 		}
 	}
-	if (holds(*table, &owlet_plugin_declaration::retired_count) && holds(*table, &owlet_plugin_declaration::retired_key)) {
+	if (holds(*table, &optin_plugin_declaration::retired_count) && holds(*table, &optin_plugin_declaration::retired_key)) {
 		const uint32_t retired = std::min<uint32_t>(table->retired_count(table->ctx), kMaxRetired);
 		for (uint32_t i = 0; i < retired; ++i) {
-			char key[OWLET_KEY_SIZE] = {};
+			char key[OPTIN_KEY_SIZE] = {};
 			if (table->retired_key(table->ctx, i, key, sizeof(key))) {
 				out->retired.push_back(words(key));
 			}
@@ -176,7 +176,7 @@ std::string admissionRefusal(const Declaration& d) {
 		}
 		// AN UNDECLARED PARAMETER'S ENTRY is a number under its own parameter's key, and nothing else is under such a key.
 		const bool plain = (c.flags & kPlainControl) != 0u;
-		if ((plain || c.key.rfind("param.", 0) == 0) && !(plain && c.kind == OWLET_CONTROL_NUMBER && c.paramId != OWLET_NONE && c.key == plainKey(c.paramId))) {
+		if ((plain || c.key.rfind("param.", 0) == 0) && !(plain && c.kind == OPTIN_CONTROL_NUMBER && c.paramId != OPTIN_NONE && c.key == plainKey(c.paramId))) {
 			return who + ": a key beginning param. is the host's own";
 		}
 		if (!keys.insert(c.key).second) {
@@ -191,25 +191,25 @@ std::string admissionRefusal(const Declaration& d) {
 		if (!goodText(c.name) || !goodText(c.tooltip) || !std::all_of(c.choices.begin(), c.choices.end(), goodText) || c.choices.size() > kMaxDeclaredChoices) {
 			return who + ": a text too long or broken";
 		}
-		if (c.kind > OWLET_CONTROL_CHOICE) {
+		if (c.kind > OPTIN_CONTROL_CHOICE) {
 			return who + ": a kind this host does not know";
 		}
-		if (c.kind == OWLET_CONTROL_NUMBER && !(std::isfinite(c.min) && std::isfinite(c.max) && c.min < c.max && c.def >= c.min && c.def <= c.max)) {
+		if (c.kind == OPTIN_CONTROL_NUMBER && !(std::isfinite(c.min) && std::isfinite(c.max) && c.min < c.max && c.def >= c.min && c.def <= c.max)) {
 			return who + ": its range or default makes no sense";
 		}
-		if (c.kind == OWLET_CONTROL_CHOICE
+		if (c.kind == OPTIN_CONTROL_CHOICE
 		    && (c.choices.size() < 2 || std::any_of(c.choices.begin(), c.choices.end(), [](const std::string& n) { return n.empty(); })
 		        || !(c.def >= 0.0 && c.def < static_cast<double>(c.choices.size()) && c.def == std::floor(c.def)))) {
 			return who + ": a choice needs two named entries or more, and a default among them";
 		}
-		if (c.kind == OWLET_CONTROL_SWITCH && c.def != 0.0 && c.def != 1.0) {
+		if (c.kind == OPTIN_CONTROL_SWITCH && c.def != 0.0 && c.def != 1.0) {
 			return who + ": a switch rests at 0 or 1";
 		}
-		if (c.gate != OWLET_NONE) {
+		if (c.gate != OPTIN_NONE) {
 			// THE GATE IS A SWITCH OR A CHOICE OF AT MOST 32, declared among the first 32 and not the control itself.
 			const bool real = c.gate < 32u && c.gate < d.controls.size() && c.gate != i && c.gateMask != 0u;
 			const Declaration::Control* g = real ? &d.controls[c.gate] : nullptr;
-			if (g == nullptr || !(g->kind == OWLET_CONTROL_SWITCH || (g->kind == OWLET_CONTROL_CHOICE && g->choices.size() <= 32))) {
+			if (g == nullptr || !(g->kind == OPTIN_CONTROL_SWITCH || (g->kind == OPTIN_CONTROL_CHOICE && g->choices.size() <= 32))) {
 				return who + ": it is gated by something that cannot gate it";
 			}
 		}
@@ -495,7 +495,7 @@ Declaration mergeDeclarations(const Declaration& live, const Declaration& saved)
 		if (!covered && std::none_of(live.controls.begin(), live.controls.end(), [&](const Declaration::Control& l) { return l.key == c.key; })) {
 			Declaration::Control kept = c;
 			kept.flags |= kRetainedControl;
-			kept.gate = OWLET_NONE;
+			kept.gate = OPTIN_NONE;
 			kept.gateMask = 0;
 			m.controls.push_back(std::move(kept));
 		}
@@ -539,11 +539,11 @@ const DeclaredShape* admitDeclaration(const std::string& pluginId, const Declara
 		p.min = c.min;
 		p.max = c.max;
 		p.def = c.def;
-		p.stepped = c.kind != OWLET_CONTROL_NUMBER || (c.flags & OWLET_CONTROL_STEPPED) != 0u;
+		p.stepped = c.kind != OPTIN_CONTROL_NUMBER || (c.flags & OPTIN_CONTROL_STEPPED) != 0u;
 		p.unit = unitOf(c.unit);
-		if (c.kind == OWLET_CONTROL_SWITCH || c.kind == OWLET_CONTROL_CHOICE) {
+		if (c.kind == OPTIN_CONTROL_SWITCH || c.kind == OPTIN_CONTROL_CHOICE) {
 			std::vector<const char*>& names = shape->choiceNames.emplace_back();
-			if (c.kind == OWLET_CONTROL_SWITCH) {
+			if (c.kind == OPTIN_CONTROL_SWITCH) {
 				names = { "Off", "On" };
 			}
 			else {
@@ -556,11 +556,11 @@ const DeclaredShape* admitDeclaration(const std::string& pluginId, const Declara
 			p.max = static_cast<double>(names.size() - 1);
 			p.names = std::span<const char* const>(names.data(), names.size());
 		}
-		p.modulatable = (c.flags & OWLET_CONTROL_MODULATABLE) != 0u;
-		p.offsetsMayLeaveRange = (c.flags & OWLET_CONTROL_UNBOUNDED) != 0u;
+		p.modulatable = (c.flags & OPTIN_CONTROL_MODULATABLE) != 0u;
+		p.offsetsMayLeaveRange = (c.flags & OPTIN_CONTROL_UNBOUNDED) != 0u;
 		p.tooltip = c.tooltip.empty() ? nullptr : keep(c.tooltip);
-		p.stereo = p.modulatable && (c.flags & OWLET_CONTROL_STEREO) != 0u; // only a destination can be stereo
-		if (c.gate != OWLET_NONE) {
+		p.stereo = p.modulatable && (c.flags & OPTIN_CONTROL_STEREO) != 0u; // only a destination can be stereo
+		if (c.gate != OPTIN_NONE) {
 			p.gateControl = static_cast<int16_t>(c.gate);
 			p.gateMask = c.gateMask;
 		}
@@ -570,12 +570,12 @@ const DeclaredShape* admitDeclaration(const std::string& pluginId, const Declara
 		device::SourceDesc out {};
 		out.key = keep(s.key);
 		out.name = keep(s.name);
-		out.bipolar = (s.flags & OWLET_SOURCE_BIPOLAR) != 0u;
-		out.pairAlways = (s.flags & OWLET_SOURCE_STEREO) != 0u;
+		out.bipolar = (s.flags & OPTIN_SOURCE_BIPOLAR) != 0u;
+		out.pairAlways = (s.flags & OPTIN_SOURCE_STEREO) != 0u;
 		shape->outputs.push_back(out);
 	}
 	for (const Declaration::Control& c : d.controls) {
-		if ((c.flags & (kPlainControl | kRetainedControl)) == 0u && c.paramId != OWLET_NONE) {
+		if ((c.flags & (kPlainControl | kRetainedControl)) == 0u && c.paramId != OPTIN_NONE) {
 			device::RetiredKey was { keep(plainKey(c.paramId)), "-", "the plugin declares this parameter now", keep(c.key) };
 			was.followedByRoutes = true;
 			shape->carried.push_back(was);

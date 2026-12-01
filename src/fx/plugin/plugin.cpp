@@ -1371,7 +1371,7 @@ struct OpsPlugin {
 			e.id = id;
 			e.control = static_cast<int32_t>(k);
 			e.byValue = fieldRoad[k].load(std::memory_order_relaxed) == Road::Value;
-			e.flags = OWLET_PARAM_MOD_DISPLAY_MAPPED;
+			e.flags = OPTIN_PARAM_MOD_DISPLAY_MAPPED;
 			float lo = 0.0f;
 			float hi = 0.0f;
 			if (services.offers(&device::LeafServices::routeReach) && services.routeReach(services.host, services.self, k, &lo, &hi)) {
@@ -1383,13 +1383,13 @@ struct OpsPlugin {
 				e.hi = e.hiNorm * span;
 			}
 			if (e.lo != 0.0 || e.hi != 0.0) {
-				e.flags |= OWLET_PARAM_MOD_DISPLAY_MODULATED;
+				e.flags |= OPTIN_PARAM_MOD_DISPLAY_MODULATED;
 			}
 			e.stereo = shownStereo[k].load(std::memory_order_relaxed);
 			if (e.stereo) {
-				e.flags |= OWLET_PARAM_MOD_DISPLAY_STEREO;
+				e.flags |= OPTIN_PARAM_MOD_DISPLAY_STEREO;
 			}
-			e.toldOffset = liveControl[k].load(std::memory_order_relaxed) != kPlainField && (e.flags & OWLET_PARAM_MOD_DISPLAY_MODULATED) != 0u;
+			e.toldOffset = liveControl[k].load(std::memory_order_relaxed) != kPlainField && (e.flags & OPTIN_PARAM_MOD_DISPLAY_MODULATED) != 0u;
 			next.push_back(e);
 		}
 		for (size_t k = 0; !declaredDevice && k < kBankSize && k < boundCount && k < table.size(); ++k) {
@@ -1404,7 +1404,7 @@ struct OpsPlugin {
 			e.id = table[k].id;
 			e.control = static_cast<int32_t>(k);
 			e.byValue = takesBy[k] == Road::Value;
-			e.flags = OWLET_PARAM_MOD_DISPLAY_MAPPED;
+			e.flags = OPTIN_PARAM_MOD_DISPLAY_MAPPED;
 			float lo = 0.0f;
 			float hi = 0.0f;
 			if (services.offers(&device::LeafServices::routeReach) && services.routeReach(services.host, services.self, kFirstBank + k, &lo, &hi)) {
@@ -1417,7 +1417,7 @@ struct OpsPlugin {
 				e.hi = e.hiNorm * span;
 			}
 			if (e.lo != 0.0 || e.hi != 0.0) {
-				e.flags |= OWLET_PARAM_MOD_DISPLAY_MODULATED;
+				e.flags |= OPTIN_PARAM_MOD_DISPLAY_MODULATED;
 			}
 		}
 		const std::array<uint32_t, 3> colors { kMappedRgb, glowRgb, glowRgb };
@@ -1441,7 +1441,7 @@ struct OpsPlugin {
 				}
 			}
 			for (size_t k = 0; declaredDevice && shape != nullptr && k < shape->params.size() && k < liveParam.size(); ++k) {
-				if (const uint32_t id = liveParam[k].load(std::memory_order_relaxed); id != OWLET_NONE && shape->params[k].modulatable) {
+				if (const uint32_t id = liveParam[k].load(std::memory_order_relaxed); id != OPTIN_NONE && shape->params[k].modulatable) {
 					takes.push_back(id);
 				}
 			}
@@ -1465,7 +1465,7 @@ struct OpsPlugin {
 	}
 
 	/// ONE RECORD FROM THE SNAPSHOT; the lock is held by the caller.
-	void fillRecord(uint64_t target, owlet_param_mod_display* out) const {
+	void fillRecord(uint64_t target, optin_param_mod_display* out) const {
 		const bool named = target != kNoTarget && (target & kByField) != 0u;
 		const auto id = static_cast<uint32_t>(target);
 		out->flags = 0;
@@ -1495,7 +1495,7 @@ struct OpsPlugin {
 				// A DECLARED CONTROL'S OFFSET is told to the plugin's audio as events, which its editor does not hear: the record says what is added now. No
 				// base: the plugin's own value is it.
 				if (e.toldOffset && e.control >= 0) {
-					out->value_flags = OWLET_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET;
+					out->value_flags = OPTIN_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET;
 					out->live_offset = static_cast<double>(shownOffset[static_cast<size_t>(e.control)].load(std::memory_order_relaxed));
 				}
 				// WHERE THE VALUE ITSELF IS MOVED the plugin cannot tell base from modulated: both are given, read afresh each time.
@@ -1504,7 +1504,7 @@ struct OpsPlugin {
 					const double base = declaredDevice ? static_cast<double>(shownBase[k].load(std::memory_order_relaxed)) : shadowBase[k].load(std::memory_order_relaxed);
 					const double held = declaredDevice ? static_cast<double>(shownHeld[k].load(std::memory_order_relaxed)) : shadow[k].load(std::memory_order_relaxed);
 					if (std::isfinite(base) && std::isfinite(held)) {
-						out->value_flags = OWLET_PARAM_MOD_DISPLAY_HAS_BASE | OWLET_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET;
+						out->value_flags = OPTIN_PARAM_MOD_DISPLAY_HAS_BASE | OPTIN_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET;
 						out->base = base;
 						out->live_offset = held - base;
 						// WHOEVER SAID IT DRAWS FROM OUR BASE, and has now been given one, may be sent values over its own hand.
@@ -1525,7 +1525,7 @@ struct OpsPlugin {
 			const ControlKey* asked = named ? keyOfField(id) : nullptr;
 			const bool takes = named ? asked != nullptr && asked->modulatable : std::binary_search(displayTakes.begin(), displayTakes.end(), id);
 			const bool pickable = !mapped && displayRoom && takes;
-			out->flags |= OWLET_PARAM_MOD_DISPLAY_ASSIGNING | (pickable ? OWLET_PARAM_MOD_DISPLAY_ASSIGNABLE : 0u);
+			out->flags |= OPTIN_PARAM_MOD_DISPLAY_ASSIGNING | (pickable ? OPTIN_PARAM_MOD_DISPLAY_ASSIGNABLE : 0u);
 		}
 	}
 
@@ -1538,13 +1538,13 @@ struct OpsPlugin {
 	}
 
 	/// THE EDITOR'S READS, ANY THREAD.
-	bool displayGet(uint32_t id, owlet_param_mod_display* out) const {
+	bool displayGet(uint32_t id, optin_param_mod_display* out) const {
 		const std::lock_guard<std::mutex> lock(displayMutex);
 		fillRecord(id, out);
 		sawRead(id, *out);
 		return true;
 	}
-	void sawRead(uint32_t id, const owlet_param_mod_display& record) const {
+	void sawRead(uint32_t id, const optin_param_mod_display& record) const {
 		if (watch.read) {
 			watch.read(id, record);
 		}
@@ -1569,7 +1569,7 @@ struct OpsPlugin {
 		return at != displayKeys.end() ? kByField | at->field : kNoTarget;
 	}
 	/// THE EDITOR'S CALLS ON A DECLARED CONTROL, ANY THREAD.
-	bool displayGetControl(const char* key, owlet_param_mod_display* out) const {
+	bool displayGetControl(const char* key, optin_param_mod_display* out) const {
 		const std::lock_guard<std::mutex> lock(displayMutex);
 		const uint64_t target = targetOfKey(key);
 		if (target == kNoTarget) {
@@ -1586,7 +1586,7 @@ struct OpsPlugin {
 		return targetOfKey(key);
 	}
 	/// MANY, FROM ONE SNAPSHOT: one lock for the call.
-	bool displayGetMany(const uint32_t* ids, size_t n, owlet_param_mod_display* out) const {
+	bool displayGetMany(const uint32_t* ids, size_t n, optin_param_mod_display* out) const {
 		const std::lock_guard<std::mutex> lock(displayMutex);
 		for (size_t i = 0; i < n; ++i) {
 			fillRecord(ids[i], &out[i]);
@@ -1598,11 +1598,11 @@ struct OpsPlugin {
 	/// does meanwhile.
 	bool displayDrag(uint64_t target, uint32_t phase, double travel) {
 		const std::lock_guard<std::mutex> lock(displayMutex);
-		if (phase == OWLET_PMD_DRAG_BEGIN) {
-			owlet_param_mod_display d {};
+		if (phase == OPTIN_PMD_DRAG_BEGIN) {
+			optin_param_mod_display d {};
 			fillRecord(target, &d);
-			if ((d.flags & OWLET_PARAM_MOD_DISPLAY_ASSIGNING) == 0u
-			    || (d.flags & (OWLET_PARAM_MOD_DISPLAY_ASSIGNABLE | OWLET_PARAM_MOD_DISPLAY_MAPPED)) == 0u) {
+			if ((d.flags & OPTIN_PARAM_MOD_DISPLAY_ASSIGNING) == 0u
+			    || (d.flags & (OPTIN_PARAM_MOD_DISPLAY_ASSIGNABLE | OPTIN_PARAM_MOD_DISPLAY_MAPPED)) == 0u) {
 				return false;
 			}
 			dragging = target;
@@ -1615,20 +1615,20 @@ struct OpsPlugin {
 				services.requestCallback(services.host, services.self);
 			}
 		}
-		else if (target != dragging || phase > OWLET_PMD_DRAG_END || !std::isfinite(travel)) {
+		else if (target != dragging || phase > OPTIN_PMD_DRAG_END || !std::isfinite(travel)) {
 			return false;
 		}
-		if (phase == OWLET_PMD_DRAG_END) {
+		if (phase == OPTIN_PMD_DRAG_END) {
 			dragging = kNoTarget;
 		}
 		const GuestDrag next { target, phase, std::isfinite(travel) ? travel : 0.0 };
-		if (dragCount > 0 && phase == OWLET_PMD_DRAG_MOVE && drags[dragCount - 1].phase == OWLET_PMD_DRAG_MOVE) {
+		if (dragCount > 0 && phase == OPTIN_PMD_DRAG_MOVE && drags[dragCount - 1].phase == OPTIN_PMD_DRAG_MOVE) {
 			drags[dragCount - 1] = next;
 		}
 		else if (dragCount < drags.size()) {
 			drags[dragCount++] = next;
 		}
-		else if (phase == OWLET_PMD_DRAG_END) {
+		else if (phase == OPTIN_PMD_DRAG_END) {
 			drags[dragCount - 1] = next; // an end is never lost
 		}
 		return true;
@@ -1646,7 +1646,7 @@ struct OpsPlugin {
 		std::vector<AssignDrag> out;
 		for (size_t i = 0; i < n; ++i) {
 			const GuestDrag& d = taken[i];
-			if (d.phase == OWLET_PMD_DRAG_BEGIN) {
+			if (d.phase == OPTIN_PMD_DRAG_BEGIN) {
 				// AS A PICK: the parameter takes its bank control (a declared one needs none) and is the last touched.
 				pickFromEditor(d.target);
 				const int bank = declaredDevice ? -1 : slotOfId(static_cast<uint32_t>(d.target));
@@ -2224,14 +2224,14 @@ struct OpsPlugin {
 			const std::lock_guard<std::mutex> lock(s->displayMutex);
 			return s->displayGeneration;
 		};
-		r.modDisplayGet = [](void* c, uint32_t id, owlet_param_mod_display* out) { return static_cast<const OpsPlugin*>(c)->displayGet(id, out); };
-		r.modDisplayGetMany = [](void* c, const uint32_t* ids, size_t n, owlet_param_mod_display* out) {
+		r.modDisplayGet = [](void* c, uint32_t id, optin_param_mod_display* out) { return static_cast<const OpsPlugin*>(c)->displayGet(id, out); };
+		r.modDisplayGetMany = [](void* c, const uint32_t* ids, size_t n, optin_param_mod_display* out) {
 			return static_cast<const OpsPlugin*>(c)->displayGetMany(ids, n, out);
 		};
-		r.modDisplayColors = [](void* c, owlet_param_mod_display_colors* out) {
+		r.modDisplayColors = [](void* c, optin_param_mod_display_colors* out) {
 			const auto* s = static_cast<const OpsPlugin*>(c);
 			const std::lock_guard<std::mutex> lock(s->displayMutex);
-			const auto rgb = [](uint32_t v) { return owlet_rgb8 { static_cast<uint8_t>(v >> 16), static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v), 0 }; };
+			const auto rgb = [](uint32_t v) { return optin_rgb8 { static_cast<uint8_t>(v >> 16), static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v), 0 }; };
 			out->mapped = rgb(s->displayColors[0]);
 			out->modulated = rgb(s->displayColors[1]);
 			out->armed = rgb(s->displayColors[2]);
@@ -2242,7 +2242,7 @@ struct OpsPlugin {
 		r.modDisplayAssignClick = [](void* c, uint32_t id) { return static_cast<OpsPlugin*>(c)->displayClick(id); };
 		r.modDisplayAssignDrag = [](void* c, uint32_t id, uint32_t phase, double travel) { return static_cast<OpsPlugin*>(c)->displayDrag(id, phase, travel); };
 		r.modDisplayDrawsFromBase = [](void* c, uint32_t id) { static_cast<OpsPlugin*>(c)->displayDrawsFromBase(id); };
-		r.modDisplayGetControl = [](void* c, const char* key, owlet_param_mod_display* out) { return static_cast<const OpsPlugin*>(c)->displayGetControl(key, out); };
+		r.modDisplayGetControl = [](void* c, const char* key, optin_param_mod_display* out) { return static_cast<const OpsPlugin*>(c)->displayGetControl(key, out); };
 		r.modDisplayAssignClickControl = [](void* c, const char* key) {
 			auto* s = static_cast<OpsPlugin*>(c);
 			const uint64_t target = s->targetOfKeyNow(key);
@@ -2400,7 +2400,7 @@ struct OpsPlugin {
 	void mapDeclared(bool valuesMoved = false) {
 		for (size_t k = 0; k < liveControl.size(); ++k) {
 			liveControl[k].store(kNoField, std::memory_order_relaxed);
-			liveParam[k].store(OWLET_NONE, std::memory_order_relaxed);
+			liveParam[k].store(OPTIN_NONE, std::memory_order_relaxed);
 			fieldRoad[k].store(Road::None, std::memory_order_relaxed);
 		}
 		unoffered = 0;
@@ -2430,7 +2430,7 @@ struct OpsPlugin {
 							liveControl[k].store(static_cast<int32_t>(places[i]), std::memory_order_release);
 						}
 					}
-					if (const uint32_t id = liveParam[k].load(std::memory_order_relaxed); id != OWLET_NONE) {
+					if (const uint32_t id = liveParam[k].load(std::memory_order_relaxed); id != OPTIN_NONE) {
 						claimed.push_back(id);
 					}
 				}
@@ -2475,7 +2475,7 @@ struct OpsPlugin {
 			}
 			double value = 0.0;
 			const uint32_t id = liveParam[k].load(std::memory_order_relaxed);
-			if (id != OWLET_NONE && hosted->paramValue(id, &value) && std::isfinite(value)) {
+			if (id != OPTIN_NONE && hosted->paramValue(id, &value) && std::isfinite(value)) {
 				adoptValue[k].store(static_cast<float>(value), std::memory_order_release);
 				services.setOwnField(services.host, services.self, k, static_cast<float>(value));
 			}
@@ -2494,10 +2494,10 @@ struct OpsPlugin {
 			for (size_t j = 0; shape != nullptr && k < shape->said.sources.size() && j < live.sources.size(); ++j) {
 				if (live.sources[j].key == shape->said.sources[k].key) {
 					offset = next; // a stereo source's two values are left then right
-					bipolar = (live.sources[j].flags & OWLET_SOURCE_BIPOLAR) != 0u;
-					stereo = (live.sources[j].flags & OWLET_SOURCE_STEREO) != 0u;
+					bipolar = (live.sources[j].flags & OPTIN_SOURCE_BIPOLAR) != 0u;
+					stereo = (live.sources[j].flags & OPTIN_SOURCE_STEREO) != 0u;
 				}
-				next += (live.sources[j].flags & OWLET_SOURCE_STEREO) != 0u ? 2 : 1;
+				next += (live.sources[j].flags & OPTIN_SOURCE_STEREO) != 0u ? 2 : 1;
 			}
 			exportOffset[k].store(offset, std::memory_order_relaxed);
 			exportBipolar[k].store(bipolar, std::memory_order_relaxed);
@@ -3192,8 +3192,8 @@ namespace {
 /// A name as a declaration may carry it: cut to what it holds, never inside a character.
 std::string declarable(const std::string& name, uint32_t id) {
 	std::string out = name.substr(0, name.find('\0'));
-	if (out.size() >= OWLET_NAME_SIZE) {
-		size_t cut = OWLET_NAME_SIZE - 1;
+	if (out.size() >= OPTIN_NAME_SIZE) {
+		size_t cut = OPTIN_NAME_SIZE - 1;
 		while (cut > 0 && (static_cast<unsigned char>(out[cut]) & 0xC0u) == 0x80u) {
 			--cut;
 		}
@@ -3213,15 +3213,15 @@ void offerPlain(hosting::Declaration& d, const std::vector<hosting::HostedPlugin
 		if (d.controls.empty() || d.controls.size() >= hosting::kMaxDeclaredControls) {
 			return;
 		}
-		if (!p.automatable || p.hidden || p.readOnly || p.id == OWLET_NONE || !(std::isfinite(p.min) && std::isfinite(p.max) && p.min < p.max)
+		if (!p.automatable || p.hidden || p.readOnly || p.id == OPTIN_NONE || !(std::isfinite(p.min) && std::isfinite(p.max) && p.min < p.max)
 		    || !claimed.insert(p.id).second) {
 			continue;
 		}
 		hosting::Declaration::Control c;
 		c.key = hosting::plainKey(p.id);
 		c.name = declarable(p.name, p.id);
-		c.kind = OWLET_CONTROL_NUMBER;
-		c.flags = OWLET_CONTROL_MODULATABLE | (p.stepped ? OWLET_CONTROL_STEPPED : 0u) | hosting::kPlainControl;
+		c.kind = OPTIN_CONTROL_NUMBER;
+		c.flags = OPTIN_CONTROL_MODULATABLE | (p.stepped ? OPTIN_CONTROL_STEPPED : 0u) | hosting::kPlainControl;
 		c.min = p.min;
 		c.max = p.max;
 		c.def = std::isfinite(p.def) ? std::clamp(p.def, p.min, p.max) : p.min;

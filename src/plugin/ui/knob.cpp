@@ -807,8 +807,8 @@ ModRingGeometry modRingGeometry(float diameter) {
 }
 
 // THE SDK'S GUEST GEOMETRY (`guest/param_mod_display_draw.h`), the one a plugin's own widget draws a host's reach with, so the two arcs agree by construction.
-ModRingAngles modRingAngles(float lo, float hi) { return ModRingAngles { owlet_pmd_angle(lo), owlet_pmd_angle(hi) }; }
-float modDotAngle(float at) { return owlet_pmd_angle(at); }
+ModRingAngles modRingAngles(float lo, float hi) { return ModRingAngles { optin_pmd_angle(lo), optin_pmd_angle(hi) }; }
+float modDotAngle(float at) { return optin_pmd_angle(at); }
 
 void drawModulationRing(visage::Canvas& canvas, float centreX, float centreY, float diameter, float lo,
                         float hi, float glow) {

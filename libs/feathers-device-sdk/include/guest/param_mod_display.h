@@ -18,7 +18,7 @@
  *      `param_mod_display.h`, `_guest.h`, `_draw.h`; level 2: `mod_outputs.h`; level 3: `declaration.h`, `control_events.h`). Plain
  *      types more than one level uses live in `opt_in.h`, the only header a level may include that is not its own.
  *   2. Each of its ids is "com.owletrecords.opt-in.<name>.draft/<n>", found through the format's own query (CLAP: get_extension).
- *   3. Its names begin `owlet_` or `OWLET_`; every struct and table begins with `uint32_t size`.
+ *   3. Its names begin `optin_` or `OPTIN_`; every struct and table begins with `uint32_t size`.
  *   4. A table carries its own opaque context, passed back as the first argument of each call: no format type in a signature.
  *   5. A level never requires another: each is useful alone, and a party that knows only some levels ignores the rest.
  *
@@ -58,8 +58,8 @@
  * Only plain data crosses: no string, no pointer the host keeps, no pointer the plugin must free.
  */
 
-#ifndef OWLET_PARAM_MOD_DISPLAY_H
-#define OWLET_PARAM_MOD_DISPLAY_H
+#ifndef OPTIN_PARAM_MOD_DISPLAY_H
+#define OPTIN_PARAM_MOD_DISPLAY_H
 
 #include "guest/opt_in.h"
 
@@ -71,33 +71,33 @@ extern "C" {
 #endif
 
 /* The CLAP binding: the id a plugin passes to `clap_host.get_extension`. */
-#define OWLET_EXT_PARAM_MOD_DISPLAY "com.owletrecords.opt-in.param-mod-display.draft/4"
+#define OPTIN_EXT_PARAM_MOD_DISPLAY "com.owletrecords.opt-in.param-mod-display.draft/4"
 /* THE NUMBER BEFORE, the same table without `draws_from_base`: a host answers both, and a plugin that finds no 4 asks for this. What 4 changed: a host
  * sends values over a hand only to a plugin that has said it draws from the base, where under 3 reading the record said so. */
-#define OWLET_EXT_PARAM_MOD_DISPLAY_BEFORE "com.owletrecords.opt-in.param-mod-display.draft/3"
+#define OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE "com.owletrecords.opt-in.param-mod-display.draft/3"
 
-/* WHAT IS TRUE OF ONE PARAMETER (`owlet_param_mod_display.flags`). */
+/* WHAT IS TRUE OF ONE PARAMETER (`optin_param_mod_display.flags`). */
 /* A host control drives this parameter (`host_control` says which). */
-#define OWLET_PARAM_MOD_DISPLAY_MAPPED (1u << 0)
+#define OPTIN_PARAM_MOD_DISPLAY_MAPPED (1u << 0)
 /* The host's modulation can move it: `reach_lo` .. `reach_hi` is not 0 .. 0. */
-#define OWLET_PARAM_MOD_DISPLAY_MODULATED (1u << 1)
+#define OPTIN_PARAM_MOD_DISPLAY_MODULATED (1u << 1)
 /* The host is in assign mode: it waits for the user to pick a parameter (the same for every parameter). */
-#define OWLET_PARAM_MOD_DISPLAY_ASSIGNING (1u << 2)
+#define OPTIN_PARAM_MOD_DISPLAY_ASSIGNING (1u << 2)
 /* Assigning, and a click on this parameter would BIND it: the one a widget marks most strongly while the host is assigning. */
-#define OWLET_PARAM_MOD_DISPLAY_ASSIGNABLE (1u << 3)
+#define OPTIN_PARAM_MOD_DISPLAY_ASSIGNABLE (1u << 3)
 /* A STEREO MODULATION REACHES IT NOW (a control the plugin declared stereo, `declaration.h`): `offset_left` and `offset_right` say what
  * each ear is given. */
-#define OWLET_PARAM_MOD_DISPLAY_STEREO (1u << 5)
+#define OPTIN_PARAM_MOD_DISPLAY_STEREO (1u << 5)
 
-/* WHICH OF THE OPTIONAL VALUES ARE SET (`owlet_param_mod_display.value_flags`). */
+/* WHICH OF THE OPTIONAL VALUES ARE SET (`optin_param_mod_display.value_flags`). */
 /* `base` holds the parameter's base value. */
-#define OWLET_PARAM_MOD_DISPLAY_HAS_BASE (1u << 0)
+#define OPTIN_PARAM_MOD_DISPLAY_HAS_BASE (1u << 0)
 /* `live_offset` holds the host's modulation offset now. */
-#define OWLET_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET (1u << 1)
+#define OPTIN_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET (1u << 1)
 
-/* ONE PARAMETER, as the host last published it. The plugin sets `size` to `sizeof(owlet_param_mod_display)` before the call; the
+/* ONE PARAMETER, as the host last published it. The plugin sets `size` to `sizeof(optin_param_mod_display)` before the call; the
  * host writes at most that many bytes and sets `size` to what it wrote. */
-typedef struct owlet_param_mod_display {
+typedef struct optin_param_mod_display {
 	uint32_t size;
 	uint32_t flags;
 	/* The reach of the host's modulation: the lowest and highest offset it can add to the base, in the plugin's units. 0, 0 when
@@ -129,25 +129,25 @@ typedef struct owlet_param_mod_display {
 	 * time: they never move `generation` (the flag does). The reach above stays one reach for both ears. */
 	double offset_left;
 	double offset_right;
-} owlet_param_mod_display;
+} optin_param_mod_display;
 
 /* THE HOST'S COLOURS, one per role, so the plugin's marks match the host's own. `size` as for the record. */
-typedef struct owlet_param_mod_display_colors {
+typedef struct optin_param_mod_display_colors {
 	uint32_t size;
 	/* A parameter a host control drives. */
-	owlet_rgb8 mapped;
+	optin_rgb8 mapped;
 	/* The reach ring. */
-	owlet_rgb8 modulated;
+	optin_rgb8 modulated;
 	/* The assign glow (drawn strongest where a click would bind). */
-	owlet_rgb8 armed;
+	optin_rgb8 armed;
 	/* The marks of the two ears of a stereo modulation (the flag `STEREO`). */
-	owlet_rgb8 left;
-	owlet_rgb8 right;
-} owlet_param_mod_display_colors;
+	optin_rgb8 left;
+	optin_rgb8 right;
+} optin_param_mod_display_colors;
 
-/* THE HOST'S SIDE. `size` is `sizeof(owlet_host_param_mod_display)` as the host was built: a plugin calls an entry only if it lies
+/* THE HOST'S SIDE. `size` is `sizeof(optin_host_param_mod_display)` as the host was built: a plugin calls an entry only if it lies
  * within `size` and is not null. `ctx` is the host's, passed back unchanged as each call's first argument. */
-typedef struct owlet_host_param_mod_display {
+typedef struct optin_host_param_mod_display {
 	uint32_t size;
 	void* ctx;
 
@@ -161,16 +161,16 @@ typedef struct owlet_host_param_mod_display {
 	 * the host has nothing to say about any parameter; a parameter the host does not drive answers true with flags 0 (or
 	 * ASSIGNING/ASSIGNABLE while assigning).
 	 * [thread-safe] */
-	bool (*get)(void* ctx, uint32_t param_id, owlet_param_mod_display* out);
+	bool (*get)(void* ctx, uint32_t param_id, optin_param_mod_display* out);
 
 	/* `n` PARAMETERS AT ONCE, from one snapshot (an immediate-mode editor reads every dial each frame): `out[i]` for `ids[i]`, each
 	 * with its own `size` set by the plugin, as for `get`. False as for `get`.
 	 * [thread-safe] */
-	bool (*get_many)(void* ctx, const uint32_t* ids, uint32_t n, owlet_param_mod_display* out);
+	bool (*get_many)(void* ctx, const uint32_t* ids, uint32_t n, optin_param_mod_display* out);
 
 	/* THE HOST'S COLOURS. False leaves `out` untouched: the plugin uses its own.
 	 * [thread-safe] */
-	bool (*get_colors)(void* ctx, owlet_param_mod_display_colors* out);
+	bool (*get_colors)(void* ctx, optin_param_mod_display_colors* out);
 
 	/* THE USER CLICKED PARAMETER `param_id` IN THE PLUGIN'S EDITOR WHILE ASSIGNING. True whenever the host is assigning: the click is
 	 * the host's, and the plugin starts no value edit. On an unbound parameter it is the pick (the host binds on its main thread soon,
@@ -181,7 +181,7 @@ typedef struct owlet_host_param_mod_display {
 
 	/* THE USER IS DRAGGING ON PARAMETER `param_id` IN THE PLUGIN'S EDITOR: while assigning, that sets how much the host's armed source
 	 * moves it, as the same drag on the host's own control would (the host makes the route if there is none). Call it with
-	 * OWLET_PMD_DRAG_BEGIN on the press, MOVE as the pointer goes and END on release; `travel` is how far the whole drag has come as a
+	 * OPTIN_PMD_DRAG_BEGIN on the press, MOVE as the pointer goes and END on release; `travel` is how far the whole drag has come as a
 	 * share of the parameter's range, up positive (0 on BEGIN). THE AMOUNT IS THE HOST'S, by the rules of its own control: a source that did
 	 * not move the parameter yet begins at 0.4 of its range; the travel adds to that, or to the amount that stood, held within twice the
 	 * range either way; a drag let go within 0.03 of nothing removes the route. True: the drag is the host's, and the plugin moves no value for it (a
@@ -198,18 +198,18 @@ typedef struct owlet_host_param_mod_display {
 	/* `get`, `assign_click` and `assign_drag` FOR THE DECLARED CONTROL `key` (terminated), a parameter or not. `get_control` answers
 	 * false too for a key the host knows no control by.
 	 * [thread-safe] */
-	bool (*get_control)(void* ctx, const char* key, owlet_param_mod_display* out);
+	bool (*get_control)(void* ctx, const char* key, optin_param_mod_display* out);
 	bool (*assign_click_control)(void* ctx, const char* key);
 	bool (*assign_drag_control)(void* ctx, const char* key, uint32_t phase, double travel);
-} owlet_host_param_mod_display;
+} optin_host_param_mod_display;
 
 /* WHERE A DRAG STANDS (`assign_drag`'s `phase`). */
-#define OWLET_PMD_DRAG_BEGIN 0u
-#define OWLET_PMD_DRAG_MOVE 1u
-#define OWLET_PMD_DRAG_END 2u
+#define OPTIN_PMD_DRAG_BEGIN 0u
+#define OPTIN_PMD_DRAG_MOVE 1u
+#define OPTIN_PMD_DRAG_END 2u
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* OWLET_PARAM_MOD_DISPLAY_H */
+#endif /* OPTIN_PARAM_MOD_DISPLAY_H */

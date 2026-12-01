@@ -697,7 +697,7 @@ void PluginCard::takeGuestDrags() {
 	void* s = surface();
 	if (s != nullptr && (assignOn_ != nullptr || guestDrag_ != nullptr)) { // (the hold itself points at nothing: only its end matters)
 		for (const pl::AssignDrag& d : pl::takeAssignDrags(s, this)) {
-			if (d.phase == OWLET_PMD_DRAG_BEGIN) {
+			if (d.phase == OPTIN_PMD_DRAG_BEGIN) {
 				endGuestDrag();
 				DeviceControl& c = declared_ != nullptr ? declaredControl(d.field) : control(d.field - pl::kFirstBank);
 				if (mod_ == nullptr || !c.display().isDestination) {
@@ -710,10 +710,10 @@ void PluginCard::takeGuestDrags() {
 				c.beginAmountGesture();
 				c.setAmount(guestAnchor_);
 			}
-			else if (guestDrag_ != nullptr && d.phase == OWLET_PMD_DRAG_MOVE) {
+			else if (guestDrag_ != nullptr && d.phase == OPTIN_PMD_DRAG_MOVE) {
 				guestDrag_->setAmount(std::clamp(guestAnchor_ + static_cast<float>(d.travel), -device::kMaxAmount, device::kMaxAmount));
 			}
-			else if (d.phase == OWLET_PMD_DRAG_END) {
+			else if (d.phase == OPTIN_PMD_DRAG_END) {
 				endGuestDrag();
 			}
 		}

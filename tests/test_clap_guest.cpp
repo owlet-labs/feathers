@@ -1611,10 +1611,10 @@ uint64_t generationOf(const clap_plugin* plugin) {
 	return reportOf(plugin).modGeneration;
 }
 
-constexpr uint32_t kMapped = OWLET_PARAM_MOD_DISPLAY_MAPPED;
-constexpr uint32_t kModulated = OWLET_PARAM_MOD_DISPLAY_MODULATED;
-constexpr uint32_t kAssigning = OWLET_PARAM_MOD_DISPLAY_ASSIGNING;
-constexpr uint32_t kAssignable = OWLET_PARAM_MOD_DISPLAY_ASSIGNABLE;
+constexpr uint32_t kMapped = OPTIN_PARAM_MOD_DISPLAY_MAPPED;
+constexpr uint32_t kModulated = OPTIN_PARAM_MOD_DISPLAY_MODULATED;
+constexpr uint32_t kAssigning = OPTIN_PARAM_MOD_DISPLAY_ASSIGNING;
+constexpr uint32_t kAssignable = OPTIN_PARAM_MOD_DISPLAY_ASSIGNABLE;
 
 /// THE MOD RIG WITH A BIPOLAR SOURCE BESIDE THE RAMP. The reach comes from the chain's bridge, which owns the routes, through the device's host services:
 /// no card is lent anything.
@@ -1640,7 +1640,7 @@ TEST_CASE("param-mod-display: the reach the plugin reads is each route's amount 
 	probe::ModRead gain = modReadOf(rig.plugin, probe::kGainParamId);
 	REQUIRE(gain.extension);
 	REQUIRE(gain.answered);
-	CHECK(gain.size == sizeof(owlet_param_mod_display));
+	CHECK(gain.size == sizeof(optin_param_mod_display));
 	CHECK(gain.flags == 0u);
 	CHECK(gain.hostControl == -1);
 	CHECK(gain.reachLo == 0.0);
@@ -1678,7 +1678,7 @@ TEST_CASE("param-mod-display: the reach the plugin reads is each route's amount 
 	CHECK(many.modRead[0].hostControl == 0);
 	CHECK(many.modRead[1].flags == 0u);
 	CHECK(many.modRead[1].hostControl == -1);
-	CHECK(many.modRead[0].size == sizeof(owlet_param_mod_display));
+	CHECK(many.modRead[0].size == sizeof(optin_param_mod_display));
 
 	// THE BIPOLAR ROUTE THROUGH "POS HALF": its source can now only add, so the low end returns to 0 and the high end keeps both routes.
 	REQUIRE(bridge->setRouteTransfer(rig.bipolar(), rig.control(0), device::Transfer::Pos));
@@ -1728,7 +1728,7 @@ TEST_CASE("param-mod-display: our host modulates non-destructively, so the optio
 	CHECK(gain.valueFlags == 0u);
 	CHECK(gain.base == 0.0);
 	CHECK(gain.liveOffset == 0.0);
-	CHECK(gain.size == sizeof(owlet_param_mod_display));
+	CHECK(gain.size == sizeof(optin_param_mod_display));
 }
 
 TEST_CASE("param-mod-display: while an assign is held every parameter says assigning and one a pick would take says assignable") {
@@ -3074,7 +3074,7 @@ void watchGuest(void* storage, const std::string& log) {
 	auto last = std::make_shared<std::map<uint32_t, std::string>>();
 	const auto append = [log](const std::string& line) { std::ofstream(log, std::ios::app) << line << '\n'; };
 	fx::plugin::EditorWatch watch;
-	watch.read = [last, append](uint32_t id, const owlet_param_mod_display& d) {
+	watch.read = [last, append](uint32_t id, const optin_param_mod_display& d) {
 		char line[224];
 		std::snprintf(line, sizeof(line), "read id=%u flags=%u lo=%.9g hi=%.9g control=%d base=%.9g live=%.9g", id, d.flags, d.reach_lo, d.reach_hi,
 		              d.host_control, d.base, d.live_offset);
@@ -3251,10 +3251,10 @@ TEST_CASE("param-mod-display end to end: a real guest's editor reads our reach a
 
 			// ASSIGNING: every dial says so, and the ones nothing stands on may be picked.
 			std::shared_ptr<void> assign = fx::plugin::holdAssign(rig.storage);
-			r = waitRead(bindId, [](const GuestRead& v) { return (v.flags & OWLET_PARAM_MOD_DISPLAY_ASSIGNING) != 0u; });
-			CHECK(r.flags == (OWLET_PARAM_MOD_DISPLAY_ASSIGNING | OWLET_PARAM_MOD_DISPLAY_ASSIGNABLE));
+			r = waitRead(bindId, [](const GuestRead& v) { return (v.flags & OPTIN_PARAM_MOD_DISPLAY_ASSIGNING) != 0u; });
+			CHECK(r.flags == (OPTIN_PARAM_MOD_DISPLAY_ASSIGNING | OPTIN_PARAM_MOD_DISPLAY_ASSIGNABLE));
 			CHECK(waitRead(otherId, [](const GuestRead& v) { return v.flags != 0u; }).flags
-			      == (OWLET_PARAM_MOD_DISPLAY_ASSIGNING | OWLET_PARAM_MOD_DISPLAY_ASSIGNABLE));
+			      == (OPTIN_PARAM_MOD_DISPLAY_ASSIGNING | OPTIN_PARAM_MOD_DISPLAY_ASSIGNABLE));
 			shoot("assigning");
 
 			// A CLICK ON THE DIAL WHILE ASSIGNING: the guest sends it as its pick, we take it, and the parameter takes control 0.
@@ -3297,8 +3297,8 @@ TEST_CASE("param-mod-display end to end: a real guest's editor reads our reach a
 			// control the route stands on. (An amount is a fraction of its destination's range, a bank control's or a declared control's alike.)
 			rig.chain.bridge()->setRouteAmount(backplane::Source::output(one, 0), backplane::Destination::control(rig.id, target), 0.25f);
 			// NOTHING TELLS THE DEVICE OF THE ROUTE: its own beats (here the service a host loop runs; the timer case pins the timer alone) publish the reach the bridge answers.
-			r = waitRead(bindId, [](const GuestRead& v) { return (v.flags & OWLET_PARAM_MOD_DISPLAY_MODULATED) != 0u; });
-			CHECK(r.flags == (OWLET_PARAM_MOD_DISPLAY_MAPPED | OWLET_PARAM_MOD_DISPLAY_MODULATED));
+			r = waitRead(bindId, [](const GuestRead& v) { return (v.flags & OPTIN_PARAM_MOD_DISPLAY_MODULATED) != 0u; });
+			CHECK(r.flags == (OPTIN_PARAM_MOD_DISPLAY_MAPPED | OPTIN_PARAM_MOD_DISPLAY_MODULATED));
 			CHECK(r.lo == 0.0);
 			CHECK(r.hi == doctest::Approx(0.25 * span));
 			CHECK(r.control == control);
@@ -3306,8 +3306,8 @@ TEST_CASE("param-mod-display end to end: a real guest's editor reads our reach a
 
 			// ASSIGNING AGAIN: the routed dial says so beside its mapping, and is no pick.
 			assign = fx::plugin::holdAssign(rig.storage);
-			r = waitRead(bindId, [](const GuestRead& v) { return (v.flags & OWLET_PARAM_MOD_DISPLAY_ASSIGNING) != 0u; });
-			CHECK(r.flags == (OWLET_PARAM_MOD_DISPLAY_MAPPED | OWLET_PARAM_MOD_DISPLAY_MODULATED | OWLET_PARAM_MOD_DISPLAY_ASSIGNING));
+			r = waitRead(bindId, [](const GuestRead& v) { return (v.flags & OPTIN_PARAM_MOD_DISPLAY_ASSIGNING) != 0u; });
+			CHECK(r.flags == (OPTIN_PARAM_MOD_DISPLAY_MAPPED | OPTIN_PARAM_MOD_DISPLAY_MODULATED | OPTIN_PARAM_MOD_DISPLAY_ASSIGNING));
 			shoot("assigning-routed");
 			if (shots != nullptr) {
 				CHECK(hashes["rest"] != hashes["assigning"]); // the guest's glow
@@ -3328,7 +3328,7 @@ TEST_CASE("param-mod-display end to end: the demo's editor is told what a route 
 	for (const bool declared : { false, true }) {
 		CAPTURE(declared);
 		std::mutex lock;
-		owlet_param_mod_display seen {};
+		optin_param_mod_display seen {};
 		EditorRig rig(kDemoGuest, declared ? "com.example.guest-demo" : nullptr);
 		const DeviceInstanceId one = rig.chain.bridge()->addDevice(kConstDesc.traits.tag);
 		REQUIRE(one != kNoInstance);
@@ -3358,7 +3358,7 @@ TEST_CASE("param-mod-display end to end: the demo's editor is told what a route 
 		rig.chain.bridge()->setRouteAmount(from, onto, 0.25f);
 		rig.chain.bridge()->drain();
 		fx::plugin::EditorWatch watch;
-		watch.read = [&](uint32_t id, const owlet_param_mod_display& d) {
+		watch.read = [&](uint32_t id, const optin_param_mod_display& d) {
 			if (id == rate) {
 				const std::lock_guard<std::mutex> held(lock);
 				seen = d;
@@ -3367,7 +3367,7 @@ TEST_CASE("param-mod-display end to end: the demo's editor is told what a route 
 		fx::plugin::watchEditorForTest(rig.storage, watch);
 		REQUIRE(fx::plugin::openEditor(rig.storage, 0, 1.0));
 		const auto waitFor = [&](const auto& want) {
-			owlet_param_mod_display now {};
+			optin_param_mod_display now {};
 			for (int i = 0; i < 300; ++i) {
 				beat();
 				{
@@ -3382,14 +3382,14 @@ TEST_CASE("param-mod-display end to end: the demo's editor is told what a route 
 		};
 		// WHAT THE DEMO'S DOT IS DRAWN FROM: the offset now, a quarter of the rate's 0.1 .. 20 from a source standing at 1. The Plugin device, which moves
 		// the value, gives the base beside it; the declared device gives the offset alone, the plugin's own value being the base.
-		const owlet_param_mod_display routed = waitFor([](const owlet_param_mod_display& d) { return d.live_offset != 0.0; });
-		CHECK((routed.value_flags & OWLET_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET) != 0u);
+		const optin_param_mod_display routed = waitFor([](const optin_param_mod_display& d) { return d.live_offset != 0.0; });
+		CHECK((routed.value_flags & OPTIN_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET) != 0u);
 		CHECK(routed.live_offset == doctest::Approx(0.25 * (20.0 - 0.1)).epsilon(1e-5));
-		CHECK(((routed.value_flags & OWLET_PARAM_MOD_DISPLAY_HAS_BASE) != 0u) == !declared);
+		CHECK(((routed.value_flags & OPTIN_PARAM_MOD_DISPLAY_HAS_BASE) != 0u) == !declared);
 		// THE ROUTE GONE, nothing is added.
 		rig.chain.bridge()->setRouteAmount(from, onto, 0.0f);
 		rig.chain.bridge()->drain();
-		const owlet_param_mod_display gone = waitFor([](const owlet_param_mod_display& d) { return d.live_offset == 0.0 && d.reach_hi == 0.0; });
+		const optin_param_mod_display gone = waitFor([](const optin_param_mod_display& d) { return d.live_offset == 0.0 && d.reach_hi == 0.0; });
 		CHECK(gone.live_offset == 0.0);
 		CHECK(gone.reach_hi == 0.0);
 		fx::plugin::closeEditor(rig.storage);
@@ -3457,10 +3457,10 @@ TEST_CASE("param-mod-display end to end: a drag on a dial in the guest's own edi
 	REQUIRE(collect(2));
 	send(ButtonRelease, ButtonReleaseMask, 109, Button1Mask);
 	REQUIRE(collect(3));
-	CHECK(got[0].phase == OWLET_PMD_DRAG_BEGIN);
-	CHECK(got[1].phase == OWLET_PMD_DRAG_MOVE);
+	CHECK(got[0].phase == OPTIN_PMD_DRAG_BEGIN);
+	CHECK(got[1].phase == OPTIN_PMD_DRAG_MOVE);
 	CHECK(got[1].travel == doctest::Approx(0.3).epsilon(1e-4));
-	CHECK(got[2].phase == OWLET_PMD_DRAG_END);
+	CHECK(got[2].phase == OPTIN_PMD_DRAG_END);
 	CHECK(got[0].field == kBank0);
 	CHECK(value() == 2.0);
 	// WITHOUT AN ASSIGN the same drag is the guest's own: its value moves and the host hears no drag.
@@ -3594,7 +3594,7 @@ TEST_CASE("param-mod-display end to end: the demo's editor works its Shape which
 	for (const bool declared : { true, false }) {
 		CAPTURE(declared);
 		std::mutex lock;
-		owlet_param_mod_display seen {};
+		optin_param_mod_display seen {};
 		ServiceTally tally;
 		EditorRig rig(kDemoGuest, declared ? "com.example.guest-demo" : nullptr);
 		const DeviceInstanceId one = rig.chain.bridge()->addDevice(kConstDesc.traits.tag);
@@ -3617,7 +3617,7 @@ TEST_CASE("param-mod-display end to end: the demo's editor works its Shape which
 			fx::plugin::kAudioOps.setHost(rig.storage, talliedServices(&tally, sizeof(device::LeafServices)));
 		}
 		fx::plugin::EditorWatch watch;
-		watch.readControl = [&](const char* key, const owlet_param_mod_display& d) {
+		watch.readControl = [&](const char* key, const optin_param_mod_display& d) {
 			if (std::strcmp(key, "shape") == 0) {
 				const std::lock_guard<std::mutex> held(lock);
 				seen = d;
@@ -3662,8 +3662,8 @@ TEST_CASE("param-mod-display end to end: the demo's editor works its Shape which
 			};
 			REQUIRE(until([&] { return read().live_offset != 0.0; }));
 			CHECK(read().live_offset == 1.0);
-			CHECK((read().flags & OWLET_PARAM_MOD_DISPLAY_MAPPED) != 0u);
-			CHECK((read().value_flags & OWLET_PARAM_MOD_DISPLAY_HAS_BASE) == 0u);
+			CHECK((read().flags & OPTIN_PARAM_MOD_DISPLAY_MAPPED) != 0u);
+			CHECK((read().value_flags & OPTIN_PARAM_MOD_DISPLAY_HAS_BASE) == 0u);
 			rig.chain.bridge()->setRouteAmount(from, onto, 0.0f);
 			rig.chain.bridge()->drain();
 			CHECK(rig.chain.bridge()->fieldAt(rig.id, shape) == 0.0f);
@@ -3693,9 +3693,9 @@ TEST_CASE("param-mod-display end to end: the demo's editor works its Shape which
 				}
 				return got.size() >= 2;
 			}));
-			CHECK(got.front().phase == OWLET_PMD_DRAG_BEGIN);
+			CHECK(got.front().phase == OPTIN_PMD_DRAG_BEGIN);
 			CHECK(got.front().field == shape);
-			CHECK(got.back().phase == OWLET_PMD_DRAG_END);
+			CHECK(got.back().phase == OPTIN_PMD_DRAG_END);
 			CHECK(rig.chain.bridge()->fieldAt(rig.id, shape) == 3.0f);
 		}
 		else {
@@ -6999,7 +6999,7 @@ TEST_CASE("mod-outputs: the plugin's outputs are prefilled into the export bank 
 	// THE HOST SAYS WHAT IT HONOURS: both values of a stereo output, and nothing per voice.
 	const probe::Report rep = reportOf(rig.pluginA);
 	REQUIRE(rep.modHostSeen);
-	CHECK(rep.modHostFlags == OWLET_MOD_OUTPUTS_HOST_STEREO);
+	CHECK(rep.modHostFlags == OPTIN_MOD_OUTPUTS_HOST_STEREO);
 	// NOTHING OFFERS AN EXPORT UNTIL A CARD SHOWS THE BOUND ONES: the declaration hides all sixteen, and a host keeping no card's word shows none.
 	CHECK(fx::plugin::kDescriptor.outputsShownByDefault() == 0u);
 	CHECK(bridge->outputsShown(rig.a) == 0u);
@@ -7377,7 +7377,7 @@ TEST_CASE("param-mod-display: a parameter modulated by its value carries its bas
 	probe::ModRead gain = modReadOf(rig.plugin, probe::kGainParamId);
 	REQUIRE(gain.answered);
 	CHECK(gain.flags == (kMapped | kModulated));
-	CHECK(gain.valueFlags == (OWLET_PARAM_MOD_DISPLAY_HAS_BASE | OWLET_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET));
+	CHECK(gain.valueFlags == (OPTIN_PARAM_MOD_DISPLAY_HAS_BASE | OPTIN_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET));
 	CHECK(gain.base == 0.5);
 	REQUIRE(rig.said().gain > 0.5);
 	CHECK(gain.base + gain.liveOffset == doctest::Approx(rig.said().gain).epsilon(1e-9));
@@ -7578,15 +7578,15 @@ hosting::Declaration goodDeclaration() {
 	hosting::Declaration::Control mode;
 	mode.key = "mode";
 	mode.name = "Mode";
-	mode.kind = OWLET_CONTROL_CHOICE;
+	mode.kind = OPTIN_CONTROL_CHOICE;
 	mode.choices = { "One", "Two", "Three" };
 	mode.def = 1.0;
 	hosting::Declaration::Control gain;
 	gain.key = "row.1.gain";
 	gain.name = "Gain";
 	gain.tooltip = "How loud";
-	gain.unit = OWLET_UNIT_DECIBEL;
-	gain.flags = OWLET_CONTROL_MODULATABLE | OWLET_CONTROL_STEREO | OWLET_CONTROL_UNBOUNDED;
+	gain.unit = OPTIN_UNIT_DECIBEL;
+	gain.flags = OPTIN_CONTROL_MODULATABLE | OPTIN_CONTROL_STEREO | OPTIN_CONTROL_UNBOUNDED;
 	gain.min = -24.0;
 	gain.max = 24.0;
 	gain.gate = 0;
@@ -7594,10 +7594,10 @@ hosting::Declaration goodDeclaration() {
 	hosting::Declaration::Control on;
 	on.key = "on";
 	on.name = "On";
-	on.kind = OWLET_CONTROL_SWITCH;
+	on.kind = OPTIN_CONTROL_SWITCH;
 	on.def = 1.0;
 	d.controls = { mode, gain, on };
-	d.sources = { { "env", "Envelope", 0u }, { "lfo", "Wobble", OWLET_SOURCE_BIPOLAR } };
+	d.sources = { { "env", "Envelope", 0u }, { "lfo", "Wobble", OPTIN_SOURCE_BIPOLAR } };
 	d.retired = { "old_gain" };
 	return d;
 }
@@ -7629,14 +7629,14 @@ TEST_CASE("level 3: a declaration a host cannot take is refused with the rule it
 		{ "a key of its own", [](auto& d) { d.sources[1].key = "env"; } },
 		{ "a key of its own", [](auto& d) { d.sources[0].name = ""; } },
 		{ "more than a device", [](auto& d) { d.sources.resize(device::kMaxDeviceOutputs + 1, { "x", "X", 0u }); } },
-		{ "too long or broken", [](auto& d) { d.controls[1].name = std::string(OWLET_NAME_SIZE, 'n'); } },
+		{ "too long or broken", [](auto& d) { d.controls[1].name = std::string(OPTIN_NAME_SIZE, 'n'); } },
 		{ "too long or broken", [](auto& d) { d.controls[0].choices[0] = std::string("a\0b", 3); } },
 		{ "retired keys", [](auto& d) { d.retired.push_back("Not A Key"); } },
 		{ "more than a saved patch", [](auto& d) {
 			 for (int i = 0; i < 12; ++i) {
 				 hosting::Declaration::Control c = d.controls[0];
 				 c.key = "many." + std::to_string(i);
-				 c.choices.assign(hosting::kMaxDeclaredChoices, std::string(OWLET_NAME_SIZE - 1, 'c'));
+				 c.choices.assign(hosting::kMaxDeclaredChoices, std::string(OPTIN_NAME_SIZE - 1, 'c'));
 				 d.controls.push_back(c);
 			 }
 		 } },
@@ -7713,7 +7713,7 @@ TEST_CASE("level 3: the guest demo's declaration reads through its table and is 
 	chain.adopt(kPluginCatalogue);
 	const size_t lane = seatPlugin(chain);
 	const clap_plugin* plugin = rawIn(chain, lane);
-	const auto* table = static_cast<const owlet_plugin_declaration*>(plugin->get_extension(plugin, OWLET_EXT_DECLARATION));
+	const auto* table = static_cast<const optin_plugin_declaration*>(plugin->get_extension(plugin, OPTIN_EXT_DECLARATION));
 	REQUIRE(table != nullptr);
 	hosting::Declaration said;
 	std::string why;
@@ -7723,8 +7723,8 @@ TEST_CASE("level 3: the guest demo's declaration reads through its table and is 
 	const auto* params = static_cast<const clap_plugin_params*>(plugin->get_extension(plugin, CLAP_EXT_PARAMS));
 	// SHAPE, the sixth control, is a setting of the plugin's own: declared with no parameter behind it, and modulatable all the same.
 	CHECK(said.controls[5].key == "shape");
-	CHECK(said.controls[5].paramId == OWLET_NONE);
-	CHECK((said.controls[5].flags & OWLET_CONTROL_MODULATABLE) != 0u);
+	CHECK(said.controls[5].paramId == OPTIN_NONE);
+	CHECK((said.controls[5].flags & OPTIN_CONTROL_MODULATABLE) != 0u);
 	REQUIRE(params->count(plugin) == 6u);
 	for (uint32_t i = 0; i < 6; ++i) {
 		CAPTURE(i);
@@ -7759,16 +7759,16 @@ TEST_CASE("level 3: the guest demo's declaration reads through its table and is 
 		longer->record.size = static_cast<uint32_t>(last - 1);
 		CHECK_FALSE(ask(&longer->record));
 	};
-	takes(owlet_control_info {}, offsetof(owlet_control_info, tooltip) + OWLET_NAME_SIZE,
-	      [&](owlet_control_info* out) { return table->control_info(table->ctx, 0, out); });
-	takes(owlet_source_info {}, offsetof(owlet_source_info, name) + OWLET_NAME_SIZE, [&](owlet_source_info* out) { return table->source_info(table->ctx, 0, out); });
-	const auto* outputs = static_cast<const owlet_plugin_mod_outputs*>(plugin->get_extension(plugin, OWLET_EXT_MOD_OUTPUTS));
+	takes(optin_control_info {}, offsetof(optin_control_info, tooltip) + OPTIN_NAME_SIZE,
+	      [&](optin_control_info* out) { return table->control_info(table->ctx, 0, out); });
+	takes(optin_source_info {}, offsetof(optin_source_info, name) + OPTIN_NAME_SIZE, [&](optin_source_info* out) { return table->source_info(table->ctx, 0, out); });
+	const auto* outputs = static_cast<const optin_plugin_mod_outputs*>(plugin->get_extension(plugin, OPTIN_EXT_MOD_OUTPUTS));
 	REQUIRE(outputs != nullptr);
-	takes(owlet_mod_output_info {}, offsetof(owlet_mod_output_info, name) + OWLET_NAME_SIZE,
-	      [&](owlet_mod_output_info* out) { return outputs->get_info(outputs->ctx, 0, out); });
+	takes(optin_mod_output_info {}, offsetof(optin_mod_output_info, name) + OPTIN_NAME_SIZE,
+	      [&](optin_mod_output_info* out) { return outputs->get_info(outputs->ctx, 0, out); });
 	// ITS SOURCES' VALUES come through this table, all sixteen, each a left and a right, and no more than there is room for in whole pairs.
 	for (const hosting::Declaration::Source& source : said.sources) {
-		CHECK((source.flags & OWLET_SOURCE_STEREO) != 0u);
+		CHECK((source.flags & OPTIN_SOURCE_STEREO) != 0u);
 	}
 	REQUIRE(table->source_values != nullptr);
 	std::array<float, 40> values {};
@@ -7776,7 +7776,7 @@ TEST_CASE("level 3: the guest demo's declaration reads through its table and is 
 	CHECK(table->source_values(table->ctx, values.data(), 20) == 20u);
 	CHECK(table->source_values(table->ctx, values.data(), 5) == 4u);
 	// A TABLE CUT SHORT is refused rather than read past.
-	owlet_plugin_declaration cut = *table;
+	optin_plugin_declaration cut = *table;
 	cut.size = sizeof(uint32_t) + sizeof(void*);
 	CHECK_FALSE(hosting::readDeclaration(&cut, &said, &why));
 	CHECK(why.find("incomplete") != std::string::npos);
@@ -7785,7 +7785,7 @@ TEST_CASE("level 3: the guest demo's declaration reads through its table and is 
 	bare.prepare(kRate, 4096);
 	bare.adopt(kPluginCatalogue);
 	const size_t bareLane = seatPlugin(bare);
-	CHECK(rawIn(bare, bareLane)->get_extension(rawIn(bare, bareLane), OWLET_EXT_DECLARATION) == nullptr);
+	CHECK(rawIn(bare, bareLane)->get_extension(rawIn(bare, bareLane), OPTIN_EXT_DECLARATION) == nullptr);
 	setGuestPath(kProbePath);
 }
 #endif
@@ -7816,7 +7816,7 @@ TEST_CASE("level 3: a declaration kept as bytes reads back the same and anything
 	CHECK_FALSE(hosting::parseDeclaration(nullptr, 10, &back));
 	// ONE WHOLE DECLARATION OVER THE BOUND, well formed in every other way.
 	hosting::Declaration big = goodDeclaration();
-	big.controls[0].choices.assign(hosting::kMaxDeclaredChoices, std::string(OWLET_NAME_SIZE - 1, 'c'));
+	big.controls[0].choices.assign(hosting::kMaxDeclaredChoices, std::string(OPTIN_NAME_SIZE - 1, 'c'));
 	for (int i = 0; i < 4; ++i) {
 		big.controls.push_back(big.controls[0]);
 	}
@@ -8092,7 +8092,7 @@ hosting::Declaration probeSays(uint32_t variant) {
 		hosting::Declaration::Control c;
 		c.key = key;
 		c.name = name;
-		c.flags = OWLET_CONTROL_MODULATABLE;
+		c.flags = OPTIN_CONTROL_MODULATABLE;
 		c.min = min;
 		c.max = max;
 		c.def = def;
@@ -8100,16 +8100,16 @@ hosting::Declaration probeSays(uint32_t variant) {
 		return c;
 	};
 	const auto gain = number("gain", "Gain", 0.0, 2.0, 0.5, probe::kGainParamId);
-	const auto drive = number("drive", "Drive", 0.0, 1.0, 0.25, OWLET_NONE);
-	const auto tone = number("tone", "Tone", 0.0, 10.0, 5.0, OWLET_NONE);
-	hosting::Declaration::Control shape = number("shape", "Shape", 0.0, 2.0, 0.0, OWLET_NONE);
-	shape.kind = OWLET_CONTROL_CHOICE;
+	const auto drive = number("drive", "Drive", 0.0, 1.0, 0.25, OPTIN_NONE);
+	const auto tone = number("tone", "Tone", 0.0, 10.0, 5.0, OPTIN_NONE);
+	hosting::Declaration::Control shape = number("shape", "Shape", 0.0, 2.0, 0.0, OPTIN_NONE);
+	shape.kind = OPTIN_CONTROL_CHOICE;
 	shape.flags = 0;
 	shape.choices = { "Soft", "Hard", "Fold" };
 	hosting::Declaration d;
 	if (variant == 4) {
 		for (uint32_t k = 0; k < probe::kManyControls; ++k) {
-			d.controls.push_back(number("", "", 0.0, 1.0, 0.0, OWLET_NONE));
+			d.controls.push_back(number("", "", 0.0, 1.0, 0.0, OPTIN_NONE));
 			d.controls.back().key = "c" + std::to_string(k);
 			d.controls.back().name = "Control " + std::to_string(k);
 		}
@@ -8132,7 +8132,7 @@ hosting::Declaration probeOffers(uint32_t variant) {
 		hosting::Declaration::Control c;
 		c.key = key;
 		c.name = name;
-		c.flags = OWLET_CONTROL_MODULATABLE | flags | hosting::kPlainControl;
+		c.flags = OPTIN_CONTROL_MODULATABLE | flags | hosting::kPlainControl;
 		c.min = min;
 		c.max = max;
 		c.def = def;
@@ -8140,7 +8140,7 @@ hosting::Declaration probeOffers(uint32_t variant) {
 		d.controls.push_back(c);
 	};
 	plain("param.7", "Gain", 0.0, 2.0, 0.5, probe::kGainParamId, 0u);
-	plain("param.8", "Mode", probe::kModeMin, probe::kModeMax, probe::kModeDefault, probe::kModeParamId, OWLET_CONTROL_STEPPED);
+	plain("param.8", "Mode", probe::kModeMin, probe::kModeMax, probe::kModeDefault, probe::kModeParamId, OPTIN_CONTROL_STEPPED);
 	return d;
 }
 
@@ -8563,7 +8563,7 @@ TEST_CASE("level 3: a plugin declaring forty controls still offers every other p
 		REQUIRE(modProbe(rig.plugin()).drawsFromBase(rig.plugin(), probe::kModeParamId));
 		fx::plugin::publishModDisplay(storageIn(rig.chain, rig.lane()));
 		const probe::ModRead mode = modReadOf(rig.plugin(), probe::kModeParamId);
-		CHECK(mode.valueFlags == (OWLET_PARAM_MOD_DISPLAY_HAS_BASE | OWLET_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET));
+		CHECK(mode.valueFlags == (OPTIN_PARAM_MOD_DISPLAY_HAS_BASE | OPTIN_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET));
 		CHECK(mode.base == 2.0);
 		CHECK(mode.liveOffset == 1.0);
 		emitGesture(rig.plugin(), probe::kModeParamId, true);
@@ -8618,7 +8618,7 @@ TEST_CASE("level 3: a stereo modulation gives a control declared stereo each ear
 		// THE HOST SAYS WHAT IT HONOURS.
 		rig.beat();
 		CHECK(reportOf(rig.plugin()).declarationHostSeen);
-		CHECK(reportOf(rig.plugin()).declarationHostFlags == (OWLET_DECLARATION_HOST_STEREO | OWLET_DECLARATION_HOST_EDITS));
+		CHECK(reportOf(rig.plugin()).declarationHostFlags == (OPTIN_DECLARATION_HOST_STEREO | OPTIN_DECLARATION_HOST_EDITS));
 		const auto route = [&](size_t k, float amount) {
 			const auto source = backplane::Source::output(ears, 0);
 			REQUIRE(rig.chain.bridge()->mayRoute(source, backplane::Destination::control(rig.id, k)));
@@ -8667,9 +8667,9 @@ TEST_CASE("level 3: a stereo modulation gives a control declared stereo each ear
 		// THE PLUGIN'S EDITOR: the record says each ear's offset, in the parameter's units, with the host's two ear colours.
 		fx::plugin::publishModDisplay(storageIn(rig.chain, rig.lane()));
 		const probe::ModRead read = modReadOf(rig.plugin(), probe::kGainParamId);
-		CHECK((read.flags & OWLET_PARAM_MOD_DISPLAY_STEREO) != 0u);
+		CHECK((read.flags & OPTIN_PARAM_MOD_DISPLAY_STEREO) != 0u);
 		// THE ONE-DOT PAIR BESIDE THE EARS, for an editor that draws one: the left ear's, with no base.
-		CHECK(read.valueFlags == OWLET_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET);
+		CHECK(read.valueFlags == OPTIN_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET);
 		CHECK(read.liveOffset == doctest::Approx(0.5));
 		CHECK(read.offsetLeft == doctest::Approx(0.5));
 		CHECK(read.offsetRight == doctest::Approx(0.125));
@@ -8693,7 +8693,7 @@ TEST_CASE("level 3: a stereo modulation gives a control declared stereo each ear
 		CHECK(seen(0).right == 0.0);
 		fx::plugin::publishModDisplay(storageIn(rig.chain, rig.lane()));
 		const probe::ModRead after = modReadOf(rig.plugin(), probe::kGainParamId);
-		CHECK((after.flags & OWLET_PARAM_MOD_DISPLAY_STEREO) == 0u);
+		CHECK((after.flags & OPTIN_PARAM_MOD_DISPLAY_STEREO) == 0u);
 		CHECK(after.offsetLeft == 0.0);
 		CHECK(after.offsetRight == 0.0);
 		CHECK(after.valueFlags == 0u);
@@ -8719,10 +8719,10 @@ TEST_CASE("level 3: a declaration calling a control stereo that takes no modulat
 	hosting::Declaration::Control still;
 	still.key = "still";
 	still.name = "Still";
-	still.flags = OWLET_CONTROL_STEREO;
+	still.flags = OPTIN_CONTROL_STEREO;
 	hosting::Declaration::Control moved = still;
 	moved.key = "moved";
-	moved.flags = OWLET_CONTROL_STEREO | OWLET_CONTROL_MODULATABLE;
+	moved.flags = OPTIN_CONTROL_STEREO | OPTIN_CONTROL_MODULATABLE;
 	d.controls = { still, moved };
 	std::string why;
 	const hosting::DeclaredShape* shape = hosting::admitDeclaration("com.example.stereo", d, &why);
@@ -8767,7 +8767,7 @@ TEST_CASE("level 3: a declared plugin with no mod outputs hands its sources' val
 	DeclaredChain rig;
 	rig.pick();
 	const device::Descriptor& d = rig.desc();
-	REQUIRE(rig.plugin()->get_extension(rig.plugin(), OWLET_EXT_MOD_OUTPUTS) == nullptr);
+	REQUIRE(rig.plugin()->get_extension(rig.plugin(), OPTIN_EXT_MOD_OUTPUTS) == nullptr);
 	REQUIRE(d.outputs.size() == 3);
 	CHECK_FALSE(d.outputs[0].bipolar);
 	CHECK(d.outputs[1].bipolar);
@@ -8798,7 +8798,7 @@ TEST_CASE("mod-outputs: a plugin's table is taken when it reaches its values ent
 	REQUIRE_MESSAGE(module.open(FEATHERS_CLAP_MOD_PATH, error), error);
 	const auto say = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_mod_table_size"));
 	REQUIRE(say != nullptr);
-	constexpr auto kThrough = static_cast<uint32_t>(offsetof(owlet_plugin_mod_outputs, values) + sizeof(void*));
+	constexpr auto kThrough = static_cast<uint32_t>(offsetof(optin_plugin_mod_outputs, values) + sizeof(void*));
 	for (const auto& [size, count] : { std::pair<uint32_t, size_t> { kThrough, 2u }, { kThrough + 64u, 2u }, { kThrough - 1u, 0u } }) {
 		CAPTURE(size);
 		say(size);
@@ -8921,7 +8921,7 @@ TEST_CASE("level 3: a picked plugin that declares itself arrives as a device of 
 
 TEST_CASE("level 3: a declared plugin's sources carry the values its outputs hand over and one a route reads keeps it running") {
 	// THE MOD PROBE'S DECLARATION restated: its two outputs as sources, the second bipolar.
-	const std::vector<hosting::Declaration::Source> sources { { "ramp", "Ramp", 0u }, { "swing", "Swing", OWLET_SOURCE_BIPOLAR } };
+	const std::vector<hosting::Declaration::Source> sources { { "ramp", "Ramp", 0u }, { "swing", "Swing", OPTIN_SOURCE_BIPOLAR } };
 	DeclaredRig rig(1, 1, 0, FEATHERS_CLAP_MOD_PATH, "test.feathers.probe.mod", sources);
 	REQUIRE(rig.d->mod != nullptr);
 	REQUIRE(rig.d->outputs.size() == 2);
@@ -9244,9 +9244,9 @@ struct HandRig : DeclaredRig {
 		said.clear();
 	}
 	~HandRig() { d->audio->setHost(storage, device::LeafServices {}); }
-	void begin(const char* key) { ext->controlEdit(plugin, OWLET_EVENT_CONTROL_GESTURE_BEGIN, key, 0.0); }
-	void set(const char* key, double v) { ext->controlEdit(plugin, OWLET_EVENT_CONTROL_SET, key, v); }
-	void end(const char* key) { ext->controlEdit(plugin, OWLET_EVENT_CONTROL_GESTURE_END, key, 0.0); }
+	void begin(const char* key) { ext->controlEdit(plugin, OPTIN_EVENT_CONTROL_GESTURE_BEGIN, key, 0.0); }
+	void set(const char* key, double v) { ext->controlEdit(plugin, OPTIN_EVENT_CONTROL_SET, key, v); }
+	void end(const char* key) { ext->controlEdit(plugin, OPTIN_EVENT_CONTROL_GESTURE_END, key, 0.0); }
 	/// A block and the main thread's visit.
 	void beat(const std::vector<float>& resolved = {}) {
 		(void)run(resolved);
@@ -9446,8 +9446,8 @@ TEST_CASE("level 3: a hand in a declared plugin's editor on a stereo control tha
 		const uint32_t values = seen().values;
 		const probe::Extension& ext = modProbe(rig.plugin());
 		const auto edit = [&](uint16_t type, double v) { ext.controlEdit(rig.plugin(), type, "drive", v); };
-		edit(OWLET_EVENT_CONTROL_GESTURE_BEGIN, 0.0);
-		edit(OWLET_EVENT_CONTROL_SET, 0.5);
+		edit(OPTIN_EVENT_CONTROL_GESTURE_BEGIN, 0.0);
+		edit(OPTIN_EVENT_CONTROL_SET, 0.5);
 		rig.beat();
 		CHECK(rig.field(drive) == 0.5f);
 		CHECK(rig.chain.bridge()->modulatedFieldAt(id, drive) == doctest::Approx(0.75f));
@@ -9460,18 +9460,18 @@ TEST_CASE("level 3: a hand in a declared plugin's editor on a stereo control tha
 		fx::plugin::publishModDisplay(storageIn(rig.chain, rig.lane()));
 		probe::ModRead read;
 		REQUIRE(ext.queryControlDisplay(rig.plugin(), "drive", &read));
-		CHECK((read.flags & (kMapped | kModulated | OWLET_PARAM_MOD_DISPLAY_STEREO)) == (kMapped | kModulated | OWLET_PARAM_MOD_DISPLAY_STEREO));
+		CHECK((read.flags & (kMapped | kModulated | OPTIN_PARAM_MOD_DISPLAY_STEREO)) == (kMapped | kModulated | OPTIN_PARAM_MOD_DISPLAY_STEREO));
 		CHECK(read.reachLo == 0.0);
 		CHECK(read.reachHi == doctest::Approx(0.25));
 		CHECK(read.reachHiNorm == doctest::Approx(0.25));
-		CHECK(read.valueFlags == OWLET_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET);
+		CHECK(read.valueFlags == OPTIN_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET);
 		CHECK(read.liveOffset == doctest::Approx(0.25));
 		CHECK(read.offsetLeft == doctest::Approx(0.25));
 		CHECK(read.offsetRight == doctest::Approx(0.1875));
 		CHECK(read.base == 0.0);
 		CHECK_FALSE(ext.queryControlDisplay(rig.plugin(), "nothing", &read));
-		edit(OWLET_EVENT_CONTROL_SET, 0.625);
-		edit(OWLET_EVENT_CONTROL_GESTURE_END, 0.0);
+		edit(OPTIN_EVENT_CONTROL_SET, 0.625);
+		edit(OPTIN_EVENT_CONTROL_GESTURE_END, 0.0);
 		rig.beat();
 		CHECK(rig.field(drive) == 0.625f);
 		CHECK(seen().values == values);
@@ -9497,7 +9497,7 @@ TEST_CASE("level 3: a declared plugin's editor picks and drags on a control that
 	REQUIRE(ext.queryControlDisplay(rig.plugin, "drive", &read));
 	CHECK(read.flags == 0u);
 	CHECK(ext.assignClickControl(rig.plugin, "drive") == 0); // no assign runs
-	CHECK(ext.assignDragControl(rig.plugin, "drive", OWLET_PMD_DRAG_BEGIN, 0.0) == 0);
+	CHECK(ext.assignDragControl(rig.plugin, "drive", OPTIN_PMD_DRAG_BEGIN, 0.0) == 0);
 	const std::shared_ptr<void> hold = fx::plugin::holdAssign(rig.storage);
 	REQUIRE(ext.queryControlDisplay(rig.plugin, "drive", &read));
 	CHECK(read.flags == (kAssigning | kAssignable));
@@ -9511,14 +9511,14 @@ TEST_CASE("level 3: a declared plugin's editor picks and drags on a control that
 	rig.beat();
 	CHECK(fx::plugin::faceInfo(rig.storage).lastTouched == static_cast<int64_t>(drive));
 	rig.beat();
-	CHECK(ext.assignDragControl(rig.plugin, "gain", OWLET_PMD_DRAG_BEGIN, 0.0) == 1);
-	CHECK(ext.assignDragControl(rig.plugin, "drive", OWLET_PMD_DRAG_MOVE, 0.5) == 0); // not the drag that runs
-	CHECK(ext.assignDragControl(rig.plugin, "gain", OWLET_PMD_DRAG_END, 0.0) == 1);
+	CHECK(ext.assignDragControl(rig.plugin, "gain", OPTIN_PMD_DRAG_BEGIN, 0.0) == 1);
+	CHECK(ext.assignDragControl(rig.plugin, "drive", OPTIN_PMD_DRAG_MOVE, 0.5) == 0); // not the drag that runs
+	CHECK(ext.assignDragControl(rig.plugin, "gain", OPTIN_PMD_DRAG_END, 0.0) == 1);
 	const int owner = 0;
 	(void)fx::plugin::takeAssignDrags(rig.storage, &owner);
-	CHECK(ext.assignDragControl(rig.plugin, "drive", OWLET_PMD_DRAG_BEGIN, 0.0) == 1);
-	CHECK(ext.assignDragControl(rig.plugin, "drive", OWLET_PMD_DRAG_MOVE, 0.25) == 1);
-	CHECK(ext.assignDragControl(rig.plugin, "drive", OWLET_PMD_DRAG_END, 0.0) == 1);
+	CHECK(ext.assignDragControl(rig.plugin, "drive", OPTIN_PMD_DRAG_BEGIN, 0.0) == 1);
+	CHECK(ext.assignDragControl(rig.plugin, "drive", OPTIN_PMD_DRAG_MOVE, 0.25) == 1);
+	CHECK(ext.assignDragControl(rig.plugin, "drive", OPTIN_PMD_DRAG_END, 0.0) == 1);
 	const std::vector<fx::plugin::AssignDrag> drags = fx::plugin::takeAssignDrags(rig.storage, &owner);
 	REQUIRE(drags.size() == 3);
 	for (const fx::plugin::AssignDrag& g : drags) {
@@ -9588,14 +9588,14 @@ TEST_CASE("level 3: a hand in a declared plugin's editor on a pinned control is 
 	using Heard = std::vector<std::pair<Kind, float>>;
 	const clap_plugin* plugin = static_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(storage()))->raw();
 	const probe::Extension& ext = modProbe(plugin);
-	ext.controlEdit(plugin, OWLET_EVENT_CONTROL_GESTURE_BEGIN, "drive", 0.0);
-	ext.controlEdit(plugin, OWLET_EVENT_CONTROL_SET, "drive", 0.5);
+	ext.controlEdit(plugin, OPTIN_EVENT_CONTROL_GESTURE_BEGIN, "drive", 0.0);
+	ext.controlEdit(plugin, OPTIN_EVENT_CONTROL_SET, "drive", 0.5);
 	beat();
 	CHECK(heard() == Heard { { Kind::Begin, 0.0f }, { Kind::Value, 0.5f } });
 	(void)card->updateContent();
 	CHECK_FALSE(history.canUndo()); // the hand is still on it
-	ext.controlEdit(plugin, OWLET_EVENT_CONTROL_SET, "drive", 0.75);
-	ext.controlEdit(plugin, OWLET_EVENT_CONTROL_GESTURE_END, "drive", 0.0);
+	ext.controlEdit(plugin, OPTIN_EVENT_CONTROL_SET, "drive", 0.75);
+	ext.controlEdit(plugin, OPTIN_EVENT_CONTROL_GESTURE_END, "drive", 0.0);
 	beat();
 	CHECK(heard() == Heard { { Kind::Value, 0.75f }, { Kind::End, 0.0f } });
 	(void)card->updateContent();
@@ -9616,9 +9616,9 @@ TEST_CASE("level 3: a hand in a declared plugin's editor on a pinned control is 
 	REQUIRE(control(1, &seen));
 	CHECK(seen.value == 0.75);
 	// A CARD MADE LATER records nothing of what was done before it stood.
-	ext.controlEdit(plugin, OWLET_EVENT_CONTROL_GESTURE_BEGIN, "drive", 0.0);
-	ext.controlEdit(plugin, OWLET_EVENT_CONTROL_SET, "drive", 0.125);
-	ext.controlEdit(plugin, OWLET_EVENT_CONTROL_GESTURE_END, "drive", 0.0);
+	ext.controlEdit(plugin, OPTIN_EVENT_CONTROL_GESTURE_BEGIN, "drive", 0.0);
+	ext.controlEdit(plugin, OPTIN_EVENT_CONTROL_SET, "drive", 0.125);
+	ext.controlEdit(plugin, OPTIN_EVENT_CONTROL_GESTURE_END, "drive", 0.0);
 	beat();
 	ui::EditHistory later;
 	const std::unique_ptr<ui::FxCard> second = ui::makeCustomCard(top, registry, id, desc(), nullptr);

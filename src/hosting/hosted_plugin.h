@@ -82,17 +82,17 @@ struct HostRoads {
 	/// four: a plugin's editor may run on a thread of its own. A format offers the extension only when all five are given. `get` and `colors` fill the host's
 	/// whole struct (the format copies what the plugin's `size` allows); `assignClick` answers whether the click was taken as the user's pick.
 	uint64_t (*modDisplayGeneration)(void* ctx) = nullptr;
-	bool (*modDisplayGet)(void* ctx, uint32_t paramId, owlet_param_mod_display* out) = nullptr;
+	bool (*modDisplayGet)(void* ctx, uint32_t paramId, optin_param_mod_display* out) = nullptr;
 	/// MANY RECORDS FROM ONE SNAPSHOT (the host's whole structs, `n` of them).
-	bool (*modDisplayGetMany)(void* ctx, const uint32_t* paramIds, size_t n, owlet_param_mod_display* out) = nullptr;
-	bool (*modDisplayColors)(void* ctx, owlet_param_mod_display_colors* out) = nullptr;
+	bool (*modDisplayGetMany)(void* ctx, const uint32_t* paramIds, size_t n, optin_param_mod_display* out) = nullptr;
+	bool (*modDisplayColors)(void* ctx, optin_param_mod_display_colors* out) = nullptr;
 	bool (*modDisplayAssignClick)(void* ctx, uint32_t paramId) = nullptr;
 	/// A drag on a parameter while assigning (the extension's `assign_drag`): whether the host takes it. May be null: then none is.
 	bool (*modDisplayAssignDrag)(void* ctx, uint32_t paramId, uint32_t phase, double travel) = nullptr;
 	/// The plugin's editor draws this parameter's control from the base our records give (the extension's `draws_from_base`). THREAD-SAFE; may be null.
 	void (*modDisplayDrawsFromBase)(void* ctx, uint32_t paramId) = nullptr;
 	/// `get`, `assignClick` and `assignDrag` for a control the plugin DECLARES, by its key. THREAD-SAFE; each may be null.
-	bool (*modDisplayGetControl)(void* ctx, const char* key, owlet_param_mod_display* out) = nullptr;
+	bool (*modDisplayGetControl)(void* ctx, const char* key, optin_param_mod_display* out) = nullptr;
 	bool (*modDisplayAssignClickControl)(void* ctx, const char* key) = nullptr;
 	bool (*modDisplayAssignDragControl)(void* ctx, const char* key, uint32_t phase, double travel) = nullptr;
 	/// THE DEVICE KEEPS WHAT THE PLUGIN'S EDITOR DOES TO A DECLARED CONTROL (`GuestEvent`'s control kinds): only then is the plugin told it does.

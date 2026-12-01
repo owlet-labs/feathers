@@ -17,8 +17,8 @@
  * no level's header has to include another's. Plain C, no calls.
  */
 
-#ifndef OWLET_OPT_IN_H
-#define OWLET_OPT_IN_H
+#ifndef OPTIN_OPT_IN_H
+#define OPTIN_OPT_IN_H
 
 #include <stdint.h>
 
@@ -27,18 +27,18 @@ extern "C" {
 #endif
 
 /* A COLOUR, 8 bits a channel. */
-typedef struct owlet_rgb8 {
+typedef struct optin_rgb8 {
 	uint8_t red;
 	uint8_t green;
 	uint8_t blue;
 	uint8_t reserved;
-} owlet_rgb8;
+} optin_rgb8;
 
 /* THE LONGEST NAME A LEVEL CARRIES, terminator included (CLAP's own name size). */
-#define OWLET_NAME_SIZE 256
+#define OPTIN_NAME_SIZE 256
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* OWLET_OPT_IN_H */
+#endif /* OPTIN_OPT_IN_H */

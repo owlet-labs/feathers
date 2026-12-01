@@ -37,16 +37,16 @@ struct Declaration {
 		std::string key;
 		std::string name;
 		std::string tooltip;
-		uint32_t kind = OWLET_CONTROL_NUMBER;
+		uint32_t kind = OPTIN_CONTROL_NUMBER;
 		uint32_t flags = 0;
-		uint32_t unit = OWLET_UNIT_NUMBER;
+		uint32_t unit = OPTIN_UNIT_NUMBER;
 		double min = 0.0;
 		double max = 1.0;
 		double def = 0.0;
 		std::vector<std::string> choices;
-		uint32_t gate = OWLET_NONE;
+		uint32_t gate = OPTIN_NONE;
 		uint32_t gateMask = 0;
-		uint32_t paramId = OWLET_NONE;
+		uint32_t paramId = OPTIN_NONE;
 		friend bool operator==(const Control&, const Control&) = default;
 	};
 	struct Source {
@@ -80,7 +80,7 @@ inline constexpr size_t kMaxDeclarationBytes = 256u * 1024u;
 /// reason in `why` for a table that cannot be read.
 /// A CONTROL OF A KIND THIS HOST DOES NOT KNOW IS LEFT OUT, and a gate on it with it; `at`, when asked, says where in the plugin's table each control
 /// kept stands (what the plugin's control events count by).
-[[nodiscard]] bool readDeclaration(const owlet_plugin_declaration* table, Declaration* out, std::string* why, std::vector<uint32_t>* at = nullptr);
+[[nodiscard]] bool readDeclaration(const optin_plugin_declaration* table, Declaration* out, std::string* why, std::vector<uint32_t>* at = nullptr);
 
 /// WHAT A DEVICE IS WHEN THE LIVE DECLARATION IS NOT THE SAVED ONE: the live controls and sources as they stand, then the saved ones whose keys the live
 /// declaration lacks (controls marked `kRetainedControl`, gated by nothing) — but a saved undeclared parameter that a live control now stands for is that

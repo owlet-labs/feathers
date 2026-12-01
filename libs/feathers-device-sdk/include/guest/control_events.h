@@ -25,7 +25,7 @@
  * whenever it moves; a modulation offset stands until another replaces it, and one of 0 takes it off. A declared control that is
  * also a parameter is spoken of by the host through these events and not through the format's parameter events.
  *
- * A HAND IN THE PLUGIN'S EDITOR moves that base: a host that takes such edits says so (`OWLET_DECLARATION_HOST_EDITS`) and keeps
+ * A HAND IN THE PLUGIN'S EDITOR moves that base: a host that takes such edits says so (`OPTIN_DECLARATION_HOST_EDITS`) and keeps
  * the value as its own base, which it saves, shows on its own control and lets its user undo, one step for each hand.
  *   - Put out GESTURE_BEGIN as the hand takes the control, a SET for each value it sets, and GESTURE_END as it lets go (a click is
  *     all three at once). A SET outside a gesture is a change with no hand on it: kept, and no step of its own.
@@ -40,8 +40,8 @@
  * DRAFT. A revision that changes meaning takes a new number.
  */
 
-#ifndef OWLET_CONTROL_EVENTS_H
-#define OWLET_CONTROL_EVENTS_H
+#ifndef OPTIN_CONTROL_EVENTS_H
+#define OPTIN_CONTROL_EVENTS_H
 
 #include "guest/declaration.h"
 
@@ -51,56 +51,56 @@
 extern "C" {
 #endif
 
-#define OWLET_CONTROL_EVENT_SPACE "com.owletrecords.opt-in.control-events.draft/1"
+#define OPTIN_CONTROL_EVENT_SPACE "com.owletrecords.opt-in.control-events.draft/1"
 
-#define OWLET_EVENT_CONTROL_VALUE 0u
-#define OWLET_EVENT_CONTROL_MOD 1u
+#define OPTIN_EVENT_CONTROL_VALUE 0u
+#define OPTIN_EVENT_CONTROL_MOD 1u
 /* The plugin's, to the host. */
-#define OWLET_EVENT_CONTROL_GESTURE_BEGIN 2u
-#define OWLET_EVENT_CONTROL_GESTURE_END 3u
-#define OWLET_EVENT_CONTROL_SET 4u
+#define OPTIN_EVENT_CONTROL_GESTURE_BEGIN 2u
+#define OPTIN_EVENT_CONTROL_GESTURE_END 3u
+#define OPTIN_EVENT_CONTROL_SET 4u
 
-typedef struct owlet_event_header {
+typedef struct optin_event_header {
 	uint32_t size;
 	uint32_t time;
 	uint16_t space_id;
 	uint16_t type;
 	uint32_t flags;
-} owlet_event_header;
+} optin_event_header;
 
 /* THE BASE of control `control` (its index in the declaration), in its own units. */
-typedef struct owlet_event_control_value {
-	owlet_event_header header;
+typedef struct optin_event_control_value {
+	optin_event_header header;
 	uint32_t control;
 	uint32_t reserved;
 	double value;
-} owlet_event_control_value;
+} optin_event_control_value;
 
 /* WHAT MODULATION ADDS to it, in its own units, each ear. THE TWO ARE EQUAL for a control not declared stereo, and from a host that does not honour
  * that (`declaration.h`): a plugin with one value for both reads `left`. */
-typedef struct owlet_event_control_mod {
-	owlet_event_header header;
+typedef struct optin_event_control_mod {
+	optin_event_header header;
 	uint32_t control;
 	uint32_t reserved;
 	double left;
 	double right;
-} owlet_event_control_mod;
+} optin_event_control_mod;
 
 /* A HAND TAKES, OR LETS GO OF, the control the plugin declared as `key` (terminated). */
-typedef struct owlet_event_control_gesture {
-	owlet_event_header header;
-	char key[OWLET_KEY_SIZE];
-} owlet_event_control_gesture;
+typedef struct optin_event_control_gesture {
+	optin_event_header header;
+	char key[OPTIN_KEY_SIZE];
+} optin_event_control_gesture;
 
 /* THE VALUE IT SETS, in the control's units (the host holds it to the range and the steps). */
-typedef struct owlet_event_control_set {
-	owlet_event_header header;
+typedef struct optin_event_control_set {
+	optin_event_header header;
 	double value;
-	char key[OWLET_KEY_SIZE];
-} owlet_event_control_set;
+	char key[OPTIN_KEY_SIZE];
+} optin_event_control_set;
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* OWLET_CONTROL_EVENTS_H */
+#endif /* OPTIN_CONTROL_EVENTS_H */

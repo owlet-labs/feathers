@@ -741,34 +741,34 @@ TEST_CASE("a drag in the plugin's editor during an assign makes the route and se
 		return answer;
 	};
 	// NO ASSIGN HELD: the press is the plugin's, and nothing is made of it.
-	CHECK(drag(OWLET_PMD_DRAG_BEGIN, 0.0) == 0);
-	CHECK(drag(OWLET_PMD_DRAG_MOVE, 0.5) == 0);
+	CHECK(drag(OPTIN_PMD_DRAG_BEGIN, 0.0) == 0);
+	CHECK(drag(OPTIN_PMD_DRAG_MOVE, 0.5) == 0);
 	CHECK(pl::controlOf(storage, probe::kGainParamId) < 0);
 	mod.arm(true);
 	(void)card->updateContent();
 	const size_t steps = history.length();
 	const double held = pl::paramValueOf(storage, probe::kGainParamId);
-	CHECK(drag(OWLET_PMD_DRAG_BEGIN, 0.0) == 1);
+	CHECK(drag(OPTIN_PMD_DRAG_BEGIN, 0.0) == 1);
 	const int bank = pl::controlOf(storage, probe::kGainParamId);
 	REQUIRE(bank >= 0);
 	const feathers::backplane::Destination onto = feathers::backplane::Destination::control(r.d->device, pl::kFirstBank + static_cast<size_t>(bank));
 	CHECK(r.d->f.deviceHost.routeAmount(source, onto) == ui::Knob::kRouteSeedAmount); // the press, as on our own knob
-	CHECK(drag(OWLET_PMD_DRAG_MOVE, 0.25) == 1);
+	CHECK(drag(OPTIN_PMD_DRAG_MOVE, 0.25) == 1);
 	CHECK(r.d->f.deviceHost.routeAmount(source, onto) == doctest::Approx(ui::Knob::kRouteSeedAmount + 0.25f));
-	CHECK(drag(OWLET_PMD_DRAG_MOVE, -0.1) == 1); // the travel is the whole drag so far, not a step
+	CHECK(drag(OPTIN_PMD_DRAG_MOVE, -0.1) == 1); // the travel is the whole drag so far, not a step
 	CHECK(r.d->f.deviceHost.routeAmount(source, onto) == doctest::Approx(ui::Knob::kRouteSeedAmount - 0.1f));
 	CHECK(history.length() == steps);
-	CHECK(drag(OWLET_PMD_DRAG_END, 0.0) == 1);
+	CHECK(drag(OPTIN_PMD_DRAG_END, 0.0) == 1);
 	CHECK(history.length() == steps + 1);
 	CHECK(pl::paramValueOf(storage, probe::kGainParamId) == held); // no value moved
 	history.undo();
 	CHECK(r.d->f.deviceHost.routeAmount(source, onto) == 0.0f);
 	history.redo();
 	// A SECOND DRAG begins from the amount that stands, and one dragged back to nothing leaves no route.
-	CHECK(drag(OWLET_PMD_DRAG_BEGIN, 0.0) == 1);
+	CHECK(drag(OPTIN_PMD_DRAG_BEGIN, 0.0) == 1);
 	CHECK(r.d->f.deviceHost.routeAmount(source, onto) == doctest::Approx(ui::Knob::kRouteSeedAmount - 0.1f));
-	CHECK(drag(OWLET_PMD_DRAG_MOVE, -(static_cast<double>(ui::Knob::kRouteSeedAmount) - 0.11)) == 1);
-	CHECK(drag(OWLET_PMD_DRAG_END, 0.0) == 1);
+	CHECK(drag(OPTIN_PMD_DRAG_MOVE, -(static_cast<double>(ui::Knob::kRouteSeedAmount) - 0.11)) == 1);
+	CHECK(drag(OPTIN_PMD_DRAG_END, 0.0) == 1);
 	CHECK(r.d->f.deviceHost.routeAmount(source, onto) == 0.0f);
 	// ALT HELD: the assign is suspended in the plugin's editor as on our own controls: nothing says assigning, and the press is the plugin's.
 	(void)mod.setBypass(true);
@@ -776,15 +776,15 @@ TEST_CASE("a drag in the plugin's editor during an assign makes the route and se
 	REQUIRE(ext.queryModDisplay(plugin, probe::kGainParamId));
 	probe::Report report {};
 	ext.report(plugin, &report);
-	CHECK((report.modRead[0].flags & (OWLET_PARAM_MOD_DISPLAY_ASSIGNING | OWLET_PARAM_MOD_DISPLAY_ASSIGNABLE)) == 0u);
+	CHECK((report.modRead[0].flags & (OPTIN_PARAM_MOD_DISPLAY_ASSIGNING | OPTIN_PARAM_MOD_DISPLAY_ASSIGNABLE)) == 0u);
 	const size_t before = history.length();
-	CHECK(drag(OWLET_PMD_DRAG_BEGIN, 0.0) == 0);
+	CHECK(drag(OPTIN_PMD_DRAG_BEGIN, 0.0) == 0);
 	CHECK(ext.assignClick(plugin, probe::kGainParamId) == 0);
 	CHECK(r.d->f.deviceHost.routeAmount(source, onto) == 0.0f);
 	CHECK(history.length() == before);
 	(void)mod.setBypass(false);
 	(void)card->updateContent();
-	CHECK(drag(OWLET_PMD_DRAG_BEGIN, 0.0) == 1);
+	CHECK(drag(OPTIN_PMD_DRAG_BEGIN, 0.0) == 1);
 	// THE ASSIGN ENDED UNDER THE HAND: the gesture closes with what was set.
 	mod.arm(false);
 	(void)card->updateContent();
@@ -1515,7 +1515,7 @@ TEST_CASE("level 3: a declared device whose plugin is missing or declares nothin
 				probe::Report report;
 				REQUIRE(probeOf(storage).queryModDisplay(rawPlugin(storage), probe::kGainParamId));
 				probeOf(storage).report(rawPlugin(storage), &report);
-				CHECK(((report.modRead[0].flags & OWLET_PARAM_MOD_DISPLAY_ASSIGNING) != 0u) == !deaf);
+				CHECK(((report.modRead[0].flags & OPTIN_PARAM_MOD_DISPLAY_ASSIGNING) != 0u) == !deaf);
 				if (std::getenv("DISPLAY") != nullptr) {
 					card->pressOpenForTest();
 					CHECK(pl::editorInfo(storage).open);

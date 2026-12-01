@@ -20,8 +20,8 @@
  * hands the host one value per output after each process call. THE HOST'S SIDE lets the plugin say its list changed.
  *
  * FORMATS. The tables and records are format-independent: plain data and calls on each table's own context. The id strings below are
- * the CLAP binding: the plugin returns its table from `clap_plugin.get_extension(OWLET_EXT_MOD_OUTPUTS)`, the host its own from
- * `clap_host.get_extension(OWLET_EXT_MOD_OUTPUTS_HOST)`.
+ * the CLAP binding: the plugin returns its table from `clap_plugin.get_extension(OPTIN_EXT_MOD_OUTPUTS)`, the host its own from
+ * `clap_host.get_extension(OPTIN_EXT_MOD_OUTPUTS_HOST)`.
  *
  * VALUES. A unipolar output says 0..1, a bipolar one -1..1; a host may clamp past that. A value is the output as it stands at the END
  * of the process call just made, in the plugin's OUTPUT time (aligned with its delayed audio when it reports latency). A host reads
@@ -35,8 +35,8 @@
  * WITHOUT IT: a plugin with no table publishes nothing, and one whose host lacks the extension runs exactly as it does today.
  */
 
-#ifndef OWLET_MOD_OUTPUTS_H
-#define OWLET_MOD_OUTPUTS_H
+#ifndef OPTIN_MOD_OUTPUTS_H
+#define OPTIN_MOD_OUTPUTS_H
 
 #include "guest/opt_in.h"
 
@@ -48,30 +48,30 @@ extern "C" {
 #endif
 
 /* The CLAP binding: the plugin's table, and the host's. */
-#define OWLET_EXT_MOD_OUTPUTS "com.owletrecords.opt-in.mod-outputs.draft/2"
-#define OWLET_EXT_MOD_OUTPUTS_HOST "com.owletrecords.opt-in.mod-outputs-host.draft/2"
+#define OPTIN_EXT_MOD_OUTPUTS "com.owletrecords.opt-in.mod-outputs.draft/2"
+#define OPTIN_EXT_MOD_OUTPUTS_HOST "com.owletrecords.opt-in.mod-outputs-host.draft/2"
 
-/* WHAT AN OUTPUT IS (`owlet_mod_output_info.flags`). */
+/* WHAT AN OUTPUT IS (`optin_mod_output_info.flags`). */
 /* It says -1..1, rest at 0; without it, 0..1, rest at 0. */
-#define OWLET_MOD_OUTPUTS_BIPOLAR (1u << 0)
+#define OPTIN_MOD_OUTPUTS_BIPOLAR (1u << 0)
 /* It is a stereo pair: it takes TWO consecutive values, left then right. */
-#define OWLET_MOD_OUTPUTS_STEREO (1u << 1)
+#define OPTIN_MOD_OUTPUTS_STEREO (1u << 1)
 
 /* ONE OUTPUT'S DECLARATION. The host sets `size` before the call; the plugin writes at most that many bytes and sets `size`. */
-typedef struct owlet_mod_output_info {
+typedef struct optin_mod_output_info {
 	uint32_t size;
 	/* Stable across versions (see IDENTITY). */
 	uint32_t id;
 	uint32_t flags;
 	/* A suggestion: a host may draw the output in its own colour instead. */
-	owlet_rgb8 color;
+	optin_rgb8 color;
 	/* Null-terminated UTF-8, for menus and labels. */
-	char name[OWLET_NAME_SIZE];
-} owlet_mod_output_info;
+	char name[OPTIN_NAME_SIZE];
+} optin_mod_output_info;
 
-/* THE PLUGIN'S SIDE. `size` is `sizeof(owlet_plugin_mod_outputs)` as the plugin was built: a host calls an entry only if it lies
+/* THE PLUGIN'S SIDE. `size` is `sizeof(optin_plugin_mod_outputs)` as the plugin was built: a host calls an entry only if it lies
  * within `size` and is not null. `ctx` is the plugin's, passed back unchanged. */
-typedef struct owlet_plugin_mod_outputs {
+typedef struct optin_plugin_mod_outputs {
 	uint32_t size;
 	void* ctx;
 
@@ -81,33 +81,33 @@ typedef struct owlet_plugin_mod_outputs {
 
 	/* THE OUTPUT AT `index` (0 .. count-1), in the plugin's own order, which a host may use to prefill.
 	 * [main-thread] */
-	bool (*get_info)(void* ctx, uint32_t index, owlet_mod_output_info* out);
+	bool (*get_info)(void* ctx, uint32_t index, optin_mod_output_info* out);
 
 	/* THE VALUES NOW, written to `out` in index order (two for a stereo output), at most `capacity`; returns how many it wrote. The
 	 * host calls it right after each process call, on the same thread. It allocates nothing, takes no lock, and calls nothing back.
 	 * [audio-thread] */
 	uint32_t (*values)(void* ctx, float* out, uint32_t capacity);
-} owlet_plugin_mod_outputs;
+} optin_plugin_mod_outputs;
 
-/* WHAT THE HOST HONOURS (`owlet_host_mod_outputs.flags`): a declaration it does not honour still works, read the simpler way (a stereo
+/* WHAT THE HOST HONOURS (`optin_host_mod_outputs.flags`): a declaration it does not honour still works, read the simpler way (a stereo
  * output's left value only), so a plugin may read these and declare only what will be used. */
 /* Both values of a stereo output reach their destinations, as a pair. */
-#define OWLET_MOD_OUTPUTS_HOST_STEREO (1u << 0)
+#define OPTIN_MOD_OUTPUTS_HOST_STEREO (1u << 0)
 
 /* THE HOST'S SIDE. `size` and `ctx` as above. */
-typedef struct owlet_host_mod_outputs {
+typedef struct optin_host_mod_outputs {
 	uint32_t size;
 	void* ctx;
-	/* What it honours, fixed for the plugin's life (OWLET_MOD_OUTPUTS_HOST_*). */
+	/* What it honours, fixed for the plugin's life (OPTIN_MOD_OUTPUTS_HOST_*). */
 	uint32_t flags;
 
 	/* THE PLUGIN'S LIST CHANGED (count, ids, names or flags): the host reads it again soon, as it does `params.rescan`.
 	 * [main-thread] */
 	void (*changed)(void* ctx);
-} owlet_host_mod_outputs;
+} optin_host_mod_outputs;
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* OWLET_MOD_OUTPUTS_H */
+#endif /* OPTIN_MOD_OUTPUTS_H */

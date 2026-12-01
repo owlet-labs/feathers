@@ -7228,6 +7228,12 @@ TEST_CASE("synth strip: no control of the old macro columns is reachable — eve
 		}
 	}
 	CHECK(probed > 500);
+	// THE LANE'S HEADING AND PADDING ARE UNCHANGED (S3 step 5): the Macros 8 card stands where the macro row did, at the strip's own inset and card width.
+	const visage::Bounds head = f.panel->sourceBounds(backplane::Source::output(f.bridge.boundMacrosDevice(), 0));
+	CHECK(head.x() == doctest::Approx(ui::ModPanel::kPadX));
+	CHECK(head.width() == doctest::Approx(ui::ModPanel::kCardWidth));
+	CHECK(head.y() == doctest::Approx(ui::ModPanel::kPadTop + ui::ModPanel::kHeadingHeight + ui::ModPanel::kCardGap));
+	CHECK(static_cast<float>(f.panel->width()) == doctest::Approx(ui::ModPanel::kWidth));
 	for (size_t n = 0; n < feathers::kMacroCount; ++n) {
 		const backplane::Source macro = backplane::Source::core(n);
 		CHECK(f.panel->arrowBounds(macro).width() == doctest::Approx(0.0f));

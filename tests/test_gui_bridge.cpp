@@ -9949,3 +9949,35 @@ TEST_CASE("S2: deleting the bound Macros 8 hands the header macros back their de
 	CHECK(bridge.boundMacrosDevice() == kNoInstance);
 	CHECK_FALSE(bridge.isBoundMacroKnob(bridge.rackDeviceAt(added), 0));
 }
+
+TEST_CASE("S3: the synth's bound Macros 8 as the racks have it — a duplicate is an ordinary Macros 8, a delete leaves the host parameters unbound and an undo's put-back binds again") {
+	namespace m8 = mod::macros8;
+	ParamBridge bridge;
+	REQUIRE(bridge.adoptBuiltInMacros());
+	const DeviceInstanceId bound = bridge.boundMacrosDevice();
+	REQUIRE(bound != kNoInstance);
+	rack::FragmentSite& site = bridge.stripFragmentSite();
+	const std::array<DeviceInstanceId, 1> ids { bound };
+	const rack::Fragment lifted = rack::liftFragment(site, ids);
+	REQUIRE(lifted.size() == 1);
+
+	// A DUPLICATE (fresh ids) IS UNBOUND: its knobs hold their own row, the parameters still drive the original.
+	const size_t before = bridge.chainState().length(kStripChain);
+	const rack::PlaceResult copy = rack::placeFragment(site, lifted, rack::kOriginalPositions - 1, rack::PlaceIds::Fresh, false);
+	REQUIRE(copy.placed.size() == 1);
+	CHECK(bridge.chainState().length(kStripChain) == before + 1);
+	CHECK(bridge.boundMacrosDevice() == bound);
+	CHECK_FALSE(bridge.isBoundMacroKnob(copy.placed[0], 0));
+	CHECK(bridge.isBoundMacroKnob(bound, 0));
+	REQUIRE(rack::removeFragmentDevices(site, std::array<DeviceInstanceId, 1> { copy.placed[0] }) == 1);
+
+	// DELETING THE BOUND ONE hands the header macros their defaults (no device holds them: the four parameters move nothing), as S2 pins.
+	REQUIRE(rack::removeFragmentDevices(site, ids) == 1);
+	CHECK(bridge.boundMacrosDevice() == kNoInstance);
+	CHECK_FALSE(bridge.isBoundMacroKnob(bound, 0));
+	// AN UNDO'S PUT-BACK (Keep ids) IS THE SAME DEVICE AGAIN: bound, and its knobs are the parameters once more.
+	const rack::PlaceResult back = rack::placeFragment(site, lifted, rack::kOriginalPositions, rack::PlaceIds::Keep, true);
+	REQUIRE(back.placed.size() == 1);
+	CHECK(bridge.boundMacrosDevice() == back.placed[0]);
+	CHECK(bridge.isBoundMacroKnob(back.placed[0], 0));
+}

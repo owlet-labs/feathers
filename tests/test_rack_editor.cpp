@@ -1530,6 +1530,10 @@ TEST_CASE("pressing a capped card's expand opens a panel holding every control")
 	// rather than reaching for one class of them, which is also the form that cannot go vacuous again.
 	const device::Descriptor* biggest = nullptr;
 	for (const device::Descriptor& d : kDevices) {
+		// NOT THE HOSTED PLUGIN, whose card lists a plugin's parameters and offers its editor where it has none (no plugin runs here).
+		if (std::string(d.traits.tag) == fx::plugin::kTraits.tag) {
+			continue;
+		}
 		if (biggest == nullptr || d.params.size() > biggest->params.size()) {
 			biggest = &d;
 		}

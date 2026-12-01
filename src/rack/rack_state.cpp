@@ -1415,7 +1415,8 @@ size_t rowOfValues(const device::Descriptor& d, const RackPatch::Device& in, std
 	}
 	for (size_t i = 0; i < params; ++i) {
 		// NOT A CONTROL THAT COUNTS ONLY BELOW A COUNT (a hosted plugin's bank): a patch saved when the count could not reach it lacks nothing.
-		if (!seen[i] && d.params[i].gateFloor < 0) {
+		// OR A MIRROR THE DEVICE WRITES ITSELF (`ParamDesc::derived`): a patch that predates it holds no choice of the user's to default.
+		if (!seen[i] && d.params[i].gateFloor < 0 && !d.params[i].derived) {
 			r.note(Kind::KeyMissing, where, d.params[i].key);
 		}
 	}

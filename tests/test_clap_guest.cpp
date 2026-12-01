@@ -1822,16 +1822,18 @@ TEST_CASE("param-mod-display: a click while assigning picks the parameter which 
 	CHECK(ext.assignClick(rig.plugin, probe::kGainParamId) == 0);
 	CHECK(ext.assignClick(rig.plugin, probe::kModeParamId) == 0);
 	service(rig.chain, rig.lane);
-	CHECK(fx::plugin::statusForTest(rig.storage).boundCount == 0);
+	CHECK(fx::plugin::controlOf(rig.storage, probe::kGainParamId) == -1); // both rest: given a control and taken by nobody
+	CHECK(fx::plugin::controlOf(rig.storage, probe::kModeParamId) == -1);
 	CHECK(fx::plugin::faceInfo(rig.storage).lastTouched == -1);
 
-	// ASSIGNING: a click on the gain is TAKEN (the plugin starts no edit while the host is assigning), and on the main thread's beat the gain takes control 0.
+	// ASSIGNING: a click on the gain is TAKEN (the plugin starts no edit while the host is assigning), and on the main thread's beat the gain's control is taken.
 	std::shared_ptr<void> assign = fx::plugin::holdAssign(rig.storage);
 	CHECK(ext.assignClick(rig.plugin, probe::kGainParamId) == 1);
-	CHECK(fx::plugin::statusForTest(rig.storage).boundCount == 0);
+	CHECK(fx::plugin::controlOf(rig.storage, probe::kGainParamId) == -1);
 	service(rig.chain, rig.lane);
 	fx::plugin::Binding got;
 	REQUIRE(fx::plugin::bindingOf(rig.storage, 0, &got));
+	CHECK(fx::plugin::controlOf(rig.storage, probe::kGainParamId) == 0);
 	CHECK(got.id == probe::kGainParamId);
 	CHECK(got.min == probe::kGainMin);
 	CHECK(got.max == probe::kGainMax);
@@ -1839,8 +1841,9 @@ TEST_CASE("param-mod-display: a click while assigning picks the parameter which 
 	// AGAIN: one parameter never takes two.
 	CHECK(ext.assignClick(rig.plugin, probe::kGainParamId) == 1);
 	service(rig.chain, rig.lane);
-	CHECK(fx::plugin::statusForTest(rig.storage).boundCount == 1);
-	// THE MODE, NOT FLAGGED MODULATABLE AND AUTOMATABLE, takes the next control: a route reaches it by its value.
+	CHECK(fx::plugin::controlOf(rig.storage, probe::kGainParamId) == 0);
+	CHECK(fx::plugin::controlOf(rig.storage, probe::kModeParamId) == -1);
+	// THE MODE, NOT FLAGGED MODULATABLE AND AUTOMATABLE, takes its control: a route reaches it by its value.
 	CHECK(ext.assignClick(rig.plugin, probe::kModeParamId) == 1);
 	service(rig.chain, rig.lane);
 	CHECK(fx::plugin::statusForTest(rig.storage).boundCount == 2);
@@ -5783,6 +5786,75 @@ TEST_CASE("a rack an earlier build saved with a bank of sixteen loads with its v
 	say(0);
 }
 
+
+// WRITTEN BY THE INSTALLED BUILD AND BY THE ONE BEFORE IT (bodies of version 3, with the export mirrors), read here and never regenerated: Mode on control 0 set to 2
+// and pinned to host slot 0, the gain on control 1 set to 1.2 with a source routed onto it at 0.25.
+TEST_CASE("a rack the installed build and the one before it saved with a bank of sixteen loads with its values route amount pin and slot whether the plugin is here or missing") {
+	for (const char* name : { "bank16_a.rack", "bank16_installed.rack" }) {
+		for (const bool here : { true, false }) {
+			CAPTURE(name);
+			CAPTURE(here);
+			std::ifstream file(std::string(FEATHERS_BANK_PATCH_DIR) + "/" + name, std::ios::binary);
+			std::string text { std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>() };
+			REQUIRE_FALSE(text.empty());
+			// THE EARLIER BUILD'S FILE, then this build's own save of what it loaded, with the plugin there for the second.
+			for (const int round : { 1, 2 }) {
+				CAPTURE(round);
+				const bool running = here || round == 2;
+				setGuestPath(running ? kProbePath : "/nonexistent/feathers-no-such-plugin.clap");
+				rack::RackPatch patch;
+				rack::LoadReport report;
+				REQUIRE(rack::parseRackText(text, &patch, &report));
+				rack::RackEngine engine(rack::kRackAxes, kPluginCatalogue);
+				engine.prepare(kRate, 4096);
+				rack::RackBridge top(engine, nullptr, rack::RackBridge::HostSlots::OwnPool);
+				const rack::LoadReport loaded = top.loadPatch(patch);
+				for (size_t kind = 0; kind < rack::LoadReport::kKinds; ++kind) {
+					CAPTURE(kind);
+					CHECK(loaded.countOf(static_cast<rack::LoadReport::Kind>(kind)) == 0u);
+				}
+				const DeviceInstanceId id = top.deviceAtPosition(0);
+				const DeviceInstanceId ramp = top.deviceAtPosition(1);
+				REQUIRE(ramp != kNoInstance);
+				std::vector<float> l(64, 0.1f);
+				std::vector<float> r(64, 0.1f);
+				void* storage = nullptr;
+				for (int i = 0; i < 12; ++i) {
+					top.drain();
+					engine.processStereo(l.data(), r.data(), 64, backplane::unknownBlock());
+					top.publish(engine);
+					const size_t at = engine.slotOf(id);
+					storage = engine.slotAtLane(at).storage.get();
+					engine.slotAtLane(at).desc.load()->audio->service(storage);
+					(void)top.serviceHostSlots();
+				}
+				top.drain();
+				fx::plugin::Binding got;
+				CHECK(fx::plugin::statusForTest(storage).boundCount == 2);
+				REQUIRE(fx::plugin::bindingOf(storage, 0, &got));
+				CHECK(got.id == probe::kModeParamId);
+				CHECK_FALSE(got.resting);
+				REQUIRE(fx::plugin::bindingOf(storage, 1, &got));
+				CHECK(got.id == probe::kGainParamId);
+				CHECK_FALSE(got.resting);
+				CHECK(top.fieldAt(id, kBank0) == doctest::Approx(2.0f / 3.0f));
+				CHECK(top.fieldAt(id, kBank0 + 1) == 0.6f);
+				CHECK(top.routeAmount(backplane::Source::output(ramp, 0), backplane::Destination::control(id, kBank0 + 1)) == 0.25f);
+				const device::HostSlotStatus pin = top.hostSlotOf(id, kBank0);
+				CHECK(pin.state == device::HostSlotStatus::State::Pinned);
+				CHECK(pin.slot == 0u);
+				CHECK(fx::plugin::statusForTest(storage).missing == !running);
+				if (running) {
+					const probe::Report rep = reportOf(static_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(storage))->raw());
+					CHECK(rep.mode == 2.0);
+					CHECK(rep.gain == doctest::Approx(1.2));
+				}
+				text.clear();
+				REQUIRE(rack::rackToText(top.patch(), &text, true));
+			}
+		}
+	}
+}
 TEST_CASE("a route and a host pin made on a resting control take it from where the plugin holds the parameter") {
 	setGuestPath(kProbePath);
 	SlotRig rig(false);
@@ -7466,14 +7538,16 @@ TEST_CASE("the guest demo built without the opt-in is a plain plugin whose param
 		// SIXTEEN OUTPUTS WITH THE OPT-IN, NONE WITHOUT.
 		CHECK(fx::plugin::exportsOnMask(storage) == (opted ? 0xFFFFu : 0u));
 		const uint32_t depth = demoId("depth");
-		REQUIRE(fx::plugin::acquireControl(storage, depth) == 0);
+		const int taken = fx::plugin::acquireControl(storage, depth);
+		REQUIRE(taken >= 0); // each parameter has its control, in its own order
+		const size_t control = kBank0 + static_cast<size_t>(taken);
 		runBlock(chain, 64);
 		service(chain, lane);
 		chain.bridge()->drain();
-		const float base = chain.bridge()->fieldAt(id, kBank0);
+		const float base = chain.bridge()->fieldAt(id, control);
 		CHECK(base == doctest::Approx(0.6f));
 		const backplane::Source source = backplane::Source::output(ramp, 0);
-		const backplane::Destination dst = backplane::Destination::control(id, kBank0);
+		const backplane::Destination dst = backplane::Destination::control(id, control);
 		REQUIRE(chain.bridge()->mayRoute(source, dst));
 		chain.bridge()->setRouteAmount(source, dst, 0.3f);
 		chain.bridge()->drain();
@@ -7483,7 +7557,7 @@ TEST_CASE("the guest demo built without the opt-in is a plain plugin whose param
 			runBlock(chain, 64);
 			CHECK(demoValue(rawIn(chain, lane), depth) == doctest::Approx(std::clamp(base + 0.3f * reading, 0.0f, 1.0f)).epsilon(1e-6));
 		}
-		CHECK(chain.bridge()->fieldAt(id, kBank0) == base);
+		CHECK(chain.bridge()->fieldAt(id, control) == base);
 		chain.bridge()->setRouteAmount(source, dst, 0.0f);
 		chain.bridge()->drain();
 		runBlock(chain, 64);

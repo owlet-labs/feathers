@@ -129,14 +129,10 @@ std::optional<std::vector<uint8_t>> siteBodyOwnedBy(std::span<const uint8_t> bod
 	return rack::remapOuterSources(body, &reOwn, &map, nullptr);
 }
 
-/// THE CONTROL WHOSE KEY IS `key`, or `SIZE_MAX`.
+/// THE CONTROL A ROUTE SAVED UNDER `key` LANDS ON (`device::controlSavedAs`), or `SIZE_MAX`.
 size_t controlOfKey(const device::Descriptor& desc, const std::string& key) {
-	for (size_t i = 0; i < desc.params.size(); ++i) {
-		if (desc.params[i].key != nullptr && key == desc.params[i].key) {
-			return i;
-		}
-	}
-	return SIZE_MAX;
+	const size_t at = device::controlSavedAs(desc, key.c_str());
+	return at < desc.params.size() ? at : SIZE_MAX;
 }
 
 /// THE ROUTES FROM THE DEVICE'S PRE INTO ITS OWN CONTROLS, as this host holds them.

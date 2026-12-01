@@ -319,6 +319,7 @@ device::OuterGate Rack::baseGate() const {
 	device::OuterGate gate = outerGate_;
 	gate.perVoiceUnavailable = kPolyInsideRack;
 	gate.setOwnField = nullptr; // the rack's own controls are the rack's to mirror, not its chains'
+	gate.controlGesture = nullptr;
 	return gate;
 }
 

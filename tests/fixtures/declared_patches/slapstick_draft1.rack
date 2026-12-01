@@ -1,0 +1,176 @@
+{
+	"format": "feathers.rack",
+	"major": 1,
+	"chains": [
+		[
+			{
+				"tag": "gw5ew5ru",
+				"id": 1,
+				"schema": 1,
+				"view": 0,
+				"values": {
+					"rate": 7.5,
+					"depth": 0.25,
+					"tone": 0.8,
+					"drive": 0.125,
+					"mix": 0.75,
+					"shape": "Square",
+					"spread": "On",
+					"host.enable": "On"
+				},
+				"body": {
+					"$bin": "REVDQgEWAAAAY29tLmV4YW1wbGUuZ3Vlc3QtZGVtbwkAAABTbGFwc3RpY2sRAAAALi9ndWVzdF9kZW1vLmNsYXAVBAAAAQAAAAEAAAAHAAAABAAAAHJhdGUEAAAAUmF0ZQAAAAAAAAAAAQAAAAIAAACamZmZmZm5PwAAAAAAADRAAAAAAAAAAEAAAAAA/////wAAAADgTDUABQAAAGRlcHRoBQAAAERlcHRoAAAAAAAAAAABAAAAAQAAAAAAAAAAAAAAAAAAAAAA8D8zMzMzMzPjPwAAAAD/////AAAAAMPKsAUEAAAAdG9uZQQAAABUb25lAAAAAAAAAAABAAAAAQAAAAAAAAAAAAAAAAAAAAAA8D8AAAAAAADwPwAAAAD/////AAAAAHJpNgAFAAAAZHJpdmUFAAAARHJpdmUAAAAAAAAAAAEAAAABAAAAAAAAAAAAAAAAAAAAAADwPwAAAAAAAAAAAAAAAP////8AAAAAipm2BQMAAABtaXgDAAAATWl4AAAAAAAAAAABAAAAAQAAAAAAAAAAAAAAAAAAAAAA8D8AAAAAAADwPwAAAAD/////AAAAAFymAQAFAAAAc2hhcGUFAAAAU2hhcGUAAAAAAgAAAAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAIQAAAAAAAAAAABAAAAAQAAABTaW5lCAAAAFRyaWFuZ2xlBgAAAFNxdWFyZQMAAABTYXf/////AAAAAKFPhQYGAAAAc3ByZWFkBgAAAFNwcmVhZAAAAAABAAAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAPA/AAAAAAAAAAAAAAAA/////wAAAABz8ZxKEAAAAAcAAABwaGFzZV8wCgAAAFBoYXNlIDAvMTYAAAAABwAAAHBoYXNlXzEKAAAAUGhhc2UgMS8xNgAAAAAHAAAAcGhhc2VfMgoAAABQaGFzZSAyLzE2AAAAAAcAAABwaGFzZV8zCgAAAFBoYXNlIDMvMTYAAAAABwAAAHBoYXNlXzQKAAAAUGhhc2UgNC8xNgAAAAAHAAAAcGhhc2VfNQoAAABQaGFzZSA1LzE2AAAAAAcAAABwaGFzZV82CgAAAFBoYXNlIDYvMTYAAAAABwAAAHBoYXNlXzcKAAAAUGhhc2UgNy8xNgAAAAAHAAAAcGhhc2VfOAoAAABQaGFzZSA4LzE2AAAAAAcAAABwaGFzZV85CgAAAFBoYXNlIDkvMTYAAAAACAAAAHBoYXNlXzEwCwAAAFBoYXNlIDEwLzE2AAAAAAgAAABwaGFzZV8xMQsAAABQaGFzZSAxMS8xNgAAAAAIAAAAcGhhc2VfMTILAAAAUGhhc2UgMTIvMTYAAAAACAAAAHBoYXNlXzEzCwAAAFBoYXNlIDEzLzE2AAAAAAgAAABwaGFzZV8xNAsAAABQaGFzZSAxNC8xNgAAAAAIAAAAcGhhc2VfMTULAAAAUGhhc2UgMTUvMTYAAAAAAAAAADgAAAAAAAAAAAAeQAAAAAAAANA/AAAAoJmZ6T8AAAAAAADAPwAAAAAAAOg/AAAAAAAAAEAAAAAAAADwPw==",
+					"size": 1174
+				}
+			},
+			{
+				"tag": "TCNS",
+				"id": 2,
+				"schema": 1,
+				"view": 0,
+				"values": {},
+				"body": null
+			},
+			{
+				"tag": "TREC",
+				"id": 3,
+				"schema": 1,
+				"view": 0,
+				"values": {
+					"level": 0
+				},
+				"body": null
+			}
+		]
+	],
+	"routes": [
+		{
+			"src": {
+				"device": 2,
+				"out": "one"
+			},
+			"dst": {
+				"device": 1,
+				"control": "rate"
+			},
+			"amount": 0.25
+		},
+		{
+			"src": {
+				"device": 2,
+				"out": "one"
+			},
+			"dst": {
+				"device": 1,
+				"control": "depth"
+			},
+			"amount": 0.5
+		},
+		{
+			"src": {
+				"device": 1,
+				"out": "phase_3"
+			},
+			"dst": {
+				"device": 3,
+				"control": "level"
+			},
+			"amount": 0.375
+		}
+	],
+	"macros": [
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0
+	],
+	"bipolar": [
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0
+	],
+	"macroTypes": [
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0
+	],
+	"macroNames": [
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		""
+	],
+	"canvas": {
+		"extent": 0,
+		"collapsed": false
+	},
+	"hostSlots": {
+		"capacity": 256,
+		"clock": 3,
+		"slots": [
+			{
+				"n": 0,
+				"state": "pinned",
+				"path": [
+					1
+				],
+				"tag": "gw5ew5ru",
+				"key": "rate",
+				"label": "Slapstick · Rate",
+				"recent": 1,
+				"level": 0,
+				"rank": 0,
+				"chainOrder": 0,
+				"beforeAnchor": "recent"
+			},
+			{
+				"n": 1,
+				"state": "pinned",
+				"path": [
+					1
+				],
+				"tag": "gw5ew5ru",
+				"key": "tone",
+				"label": "Slapstick · Tone",
+				"recent": 2,
+				"level": 0,
+				"rank": 0,
+				"chainOrder": 0,
+				"beforeAnchor": "recent"
+			},
+			{
+				"n": 2,
+				"state": "pinned",
+				"path": [
+					1
+				],
+				"tag": "gw5ew5ru",
+				"key": "shape",
+				"label": "Slapstick · Shape",
+				"recent": 3,
+				"level": 0,
+				"rank": 0,
+				"chainOrder": 0,
+				"beforeAnchor": "recent"
+			}
+		]
+	}
+}

@@ -181,6 +181,10 @@ const char* tooltipOf(const device::Modulatable* control) {
 	if (const char* why = control->unavailable(); why != nullptr) {
 		return why;
 	}
+	// AND ONE THAT REFUSES THE ARMED SOURCE SAYS WHY, while it is armed: a refusal is never silent.
+	if (const char* why = control->routeRefusal(); why != nullptr) {
+		return why;
+	}
 	const device::ParamDesc& p = control->desc();
 	if (const char* own = control->tooltipOverride(); own != nullptr) {
 		return own;

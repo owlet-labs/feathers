@@ -18,6 +18,8 @@
 #pragma once
 
 #include "hosting/hosted_plugin.h"
+
+#include "guest/control_events.h"
 #include "hosting/module.h"
 
 #include <clap/clap.h>
@@ -86,6 +88,10 @@ public:
 		}
 		return pending;
 	}
+	[[nodiscard]] bool declaration(Declaration* out, std::string* why, std::vector<uint32_t>* at = nullptr) override;
+	[[nodiscard]] size_t declaredSourceValues(float* out, size_t capacity) override;
+	bool queueControlValue(uint32_t control, double value) override;
+	bool queueControlMod(uint32_t control, double left, double right) override;
 	void paramsRescanHandled() override {
 		valuesRescanned_.store(false, std::memory_order_release);
 		paramsRescanned_.store(false, std::memory_order_release);
@@ -98,6 +104,9 @@ public:
 	[[nodiscard]] bool nonDestructiveMod() const override { return true; }
 	void queueParamMod(uint32_t id, double amount) override;
 	void setParamIndication(uint32_t id, bool mapped, bool modulated, const char* label) override;
+	[[nodiscard]] size_t modOutputCount() override;
+	[[nodiscard]] bool modOutputInfo(size_t index, ModOutputInfo* out) override;
+	[[nodiscard]] size_t modOutputValues(float* out, size_t capacity) override;
 	[[nodiscard]] size_t takeEvents(GuestEvent* out, size_t capacity) override;
 
 	/// THE PLUGIN ITSELF, for a caller that knows an extension this class does not (a test's probe, a later milestone).
@@ -150,6 +159,16 @@ private:
 	size_t inCount_ = 0;
 	std::array<clap_event_param_mod, kEventCapacity> modEvents_ {};
 	size_t modCount_ = 0;
+	/// The declared controls' events waiting (`guest/control_events.h`), room for a base and an offset for every control a declaration may have.
+	union ControlEvent {
+		owlet_event_control_value value;
+		owlet_event_control_mod mod;
+	};
+	static constexpr size_t kControlEvents = 2 * kMaxDeclaredControls;
+	std::array<ControlEvent, kControlEvents> controlEvents_ {};
+	size_t controlCount_ = 0;
+	/// The id the plugin was given for the control events' space, once it has asked (0: it has not).
+	std::atomic<uint16_t> controlSpace_ { 0 };
 	std::array<GuestEvent, kEventCapacity> outEvents_ {};
 	size_t outCount_ = 0;
 	friend struct ClapEventLists;
@@ -168,6 +187,15 @@ private:
 	/// True while the plugin's own `process` runs: a request for processing made from inside it is already being served.
 	std::atomic<bool> inProcess_ { false };
 	friend struct ClapHostExtensions;
+	/// THE PARAM-MOD-DISPLAY TABLE THIS GUEST HANDS ITS PLUGIN (its context is `host_`), made at `open`.
+	owlet_host_param_mod_display modDisplayTable_ {};
+	/// THE PLUGIN'S DECLARATION TABLE as found at `open` (null: it declares nothing), for the audio thread's read of its sources.
+	const owlet_plugin_declaration* declaration_ = nullptr;
+	/// WHAT THIS HOST HONOURS OF A PLUGIN'S DECLARATION, made at `open`.
+	owlet_host_declaration declarationHostTable_ {};
+	/// THE PLUGIN'S MOD-OUTPUTS TABLE (null: it publishes none), found at `open`; and the host's own table it may ask for.
+	const owlet_plugin_mod_outputs* modOutputs_ = nullptr;
+	owlet_host_mod_outputs modOutputsHostTable_ {};
 };
 
 } // namespace feathers::hosting

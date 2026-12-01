@@ -20,7 +20,7 @@ feathers_register_device(
 	CARD_REG feathers::ui::cards::kPluginCard
 	INCLUDES fx/plugin/plugin_types.h
 	TARGET feathers-fx
-	SOURCES src/fx/plugin/plugin.cpp)
+	SOURCES src/fx/plugin/plugin.cpp src/fx/plugin/declared_device.cpp)
 if(FEATHERS_DIAGNOSTIC)
 	set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/fx/plugin/plugin.cpp PROPERTIES COMPILE_DEFINITIONS FEATHERS_DIAGNOSTIC)
 endif()

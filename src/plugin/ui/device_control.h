@@ -109,6 +109,13 @@ public:
 	void setTooltipOverride(std::string text) { tooltipOverride_ = std::move(text); }
 	const char* tooltipOverride() const override { return tooltipOverride_.empty() ? nullptr : tooltipOverride_.c_str(); }
 	bool hidden() const override { return host_.perVoiceHidden() && backplane::isPolySwitch(*desc_, control_); }
+	/// THE HOST'S REASON FOR REFUSING THE ARMED SOURCE HERE, while one is armed.
+	const char* routeRefusal() const override {
+		if (mod_ == nullptr || !mod_->assigning()) {
+			return nullptr;
+		}
+		return host_.routeRefusalOf(mod_->source(), destination());
+	}
 	const char* unavailable() const override {
 		if (static_cast<int>(control_) != desc_->traits.perVoiceControl) {
 			return nullptr;

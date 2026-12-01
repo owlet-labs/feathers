@@ -28,6 +28,8 @@ namespace feathers::hosting {
 namespace {
 
 ClapGuest* guestOf(const clap_host* host) { return static_cast<ClapGuest*>(host->host_data); }
+/// The id this host gives the control events' space (the core space is 0; any other number is ours to choose).
+constexpr uint16_t kControlSpaceId = 1;
 
 } // namespace
 
@@ -35,19 +37,28 @@ ClapGuest* guestOf(const clap_host* host) { return static_cast<ClapGuest*>(host-
 struct ClapEventLists {
 	static uint32_t inSize(const clap_input_events* l) {
 		const auto* g = static_cast<const ClapGuest*>(l->ctx);
-		return static_cast<uint32_t>(g->inCount_ + g->modCount_);
+		return static_cast<uint32_t>(g->inCount_ + g->modCount_ + g->controlCount_);
 	}
 	static const clap_event_header* inAt(const clap_input_events* l, uint32_t i) {
 		const auto* g = static_cast<const ClapGuest*>(l->ctx);
 		if (i < g->inCount_) {
 			return &g->inEvents_[i].header;
 		}
-		return i - g->inCount_ < g->modCount_ ? &g->modEvents_[i - g->inCount_].header : nullptr;
+		if (i - g->inCount_ < g->modCount_) {
+			return &g->modEvents_[i - g->inCount_].header;
+		}
+		const size_t at = i - g->inCount_ - g->modCount_;
+		// ITS FIRST FIVE WORDS ARE A CLAP EVENT'S HEADER (`control_events.h`).
+		return at < g->controlCount_ ? reinterpret_cast<const clap_event_header*>(&g->controlEvents_[at]) : nullptr;
 	}
 	static bool outPush(const clap_output_events* l, const clap_event_header* h) {
 		auto* g = static_cast<ClapGuest*>(l->ctx);
 		if (h == nullptr) {
 			return false;
+		}
+		if (const uint16_t space = g->controlSpace_.load(std::memory_order_acquire); space != 0 && h->space_id == space) {
+			outControl(*g, *h);
+			return true;
 		}
 		if (h->space_id != CLAP_CORE_EVENT_SPACE_ID || g->outCount_ >= g->outEvents_.size()) {
 			return true; // not ours to record, or no room: taken and let go
@@ -69,6 +80,34 @@ struct ClapEventLists {
 		}
 		g->outEvents_[g->outCount_++] = e;
 		return true;
+	}
+	/// A HAND ON A DECLARED CONTROL (`control_events.h`): an event too short, with no key, or a value that is no number is let go.
+	static void outControl(ClapGuest& g, const clap_event_header& h) {
+		ClapGuest::GuestEvent e;
+		const char* key = nullptr;
+		if ((h.type == OWLET_EVENT_CONTROL_GESTURE_BEGIN || h.type == OWLET_EVENT_CONTROL_GESTURE_END) && h.size >= sizeof(owlet_event_control_gesture)) {
+			e.kind = h.type == OWLET_EVENT_CONTROL_GESTURE_BEGIN ? ClapGuest::GuestEvent::Kind::ControlBegin : ClapGuest::GuestEvent::Kind::ControlEnd;
+			key = reinterpret_cast<const owlet_event_control_gesture&>(h).key;
+		}
+		else if (h.type == OWLET_EVENT_CONTROL_SET && h.size >= sizeof(owlet_event_control_set)) {
+			const auto& set = reinterpret_cast<const owlet_event_control_set&>(h);
+			e.kind = ClapGuest::GuestEvent::Kind::ControlValue;
+			e.value = set.value;
+			key = set.key;
+		}
+		if (key == nullptr || key[0] == 0 || std::memchr(key, 0, OWLET_KEY_SIZE) == nullptr || !std::isfinite(e.value)) {
+			return;
+		}
+		static_assert(ClapGuest::GuestEvent::kKeyBytes == OWLET_KEY_SIZE);
+		std::memcpy(e.key.data(), key, std::strlen(key) + 1);
+		// A RUN OF VALUES FOR ONE CONTROL IS ITS LAST, so that a long drag within a block leaves room for its end.
+		if (e.kind == ClapGuest::GuestEvent::Kind::ControlValue && g.outCount_ > 0 && g.outEvents_[g.outCount_ - 1].kind == e.kind
+		    && g.outEvents_[g.outCount_ - 1].key == e.key) {
+			g.outEvents_[g.outCount_ - 1] = e;
+		}
+		else if (g.outCount_ < g.outEvents_.size()) {
+			g.outEvents_[g.outCount_++] = e;
+		}
 	}
 };
 
@@ -207,8 +246,147 @@ struct ClapHostExtensions {
 		}
 	}
 	static constexpr clap_host_params kParamsHost { paramsRescan, paramsClear, paramsRequestFlush };
+	// param-mod-display (draft, `guest/param_mod_display.h`): THREAD-SAFE, answered from the device's published snapshot. Each struct is filled whole on our
+	// side and copied no further than the plugin's `size` says, which is then set to what was written: a plugin built against a shorter struct gets its prefix.
+	template <typename T>
+	static void copyPrefix(T* out, const T& full) {
+		const uint32_t n = std::min<uint32_t>(out->size, static_cast<uint32_t>(sizeof(T)));
+		if (n < sizeof(uint32_t)) {
+			return;
+		}
+		std::memcpy(reinterpret_cast<char*>(out) + sizeof(uint32_t), reinterpret_cast<const char*>(&full) + sizeof(uint32_t), n - sizeof(uint32_t));
+		out->size = n;
+	}
+	// THE TABLE'S CONTEXT IS THE GUEST'S OWN `clap_host` (the CLAP binding's choice), so each call finds its guest as every other extension does.
+	static ClapGuest* guestOfCtx(void* ctx) { return guestOf(static_cast<const clap_host*>(ctx)); }
+	static uint64_t modGeneration(void* ctx) {
+		ClapGuest* g = guestOfCtx(ctx);
+		return g->roads_.modDisplayGeneration(g->roads_.ctx);
+	}
+	static bool modGet(void* ctx, uint32_t id, owlet_param_mod_display* out) {
+		ClapGuest* g = guestOfCtx(ctx);
+		if (out == nullptr) {
+			return false;
+		}
+		owlet_param_mod_display full {};
+		full.size = sizeof(full);
+		if (!g->roads_.modDisplayGet(g->roads_.ctx, id, &full)) {
+			return false;
+		}
+		copyPrefix(out, full);
+		return true;
+	}
+	// MANY AT ONCE: the device fills its whole structs from one snapshot, each then copied no further than the plugin's own `size` for it.
+	static bool modGetMany(void* ctx, const uint32_t* ids, uint32_t n, owlet_param_mod_display* out) {
+		ClapGuest* g = guestOfCtx(ctx);
+		if (out == nullptr || (ids == nullptr && n > 0)) {
+			return false;
+		}
+		constexpr uint32_t kChunk = 64; // the stack, not the heap: an editor with more dials is answered in chunks of one snapshot each
+		for (uint32_t at = 0; at < n; at += kChunk) {
+			const uint32_t m = std::min(kChunk, n - at);
+			std::array<owlet_param_mod_display, kChunk> full {};
+			for (uint32_t i = 0; i < m; ++i) {
+				full[i].size = sizeof(owlet_param_mod_display);
+			}
+			if (!g->roads_.modDisplayGetMany(g->roads_.ctx, ids + at, m, full.data())) {
+				return false;
+			}
+			for (uint32_t i = 0; i < m; ++i) {
+				copyPrefix(&out[at + i], full[i]);
+			}
+		}
+		return true;
+	}
+	static bool modColors(void* ctx, owlet_param_mod_display_colors* out) {
+		ClapGuest* g = guestOfCtx(ctx);
+		if (out == nullptr) {
+			return false;
+		}
+		owlet_param_mod_display_colors full {};
+		full.size = sizeof(full);
+		if (!g->roads_.modDisplayColors(g->roads_.ctx, &full)) {
+			return false;
+		}
+		copyPrefix(out, full);
+		return true;
+	}
+	static void modDrawsFromBase(void* ctx, uint32_t id) {
+		ClapGuest* g = guestOfCtx(ctx);
+		if (g->roads_.modDisplayDrawsFromBase != nullptr) {
+			g->roads_.modDisplayDrawsFromBase(g->roads_.ctx, id);
+		}
+	}
+	static bool modAssignClick(void* ctx, uint32_t id) {
+		ClapGuest* g = guestOfCtx(ctx);
+		return g->roads_.modDisplayAssignClick(g->roads_.ctx, id);
+	}
+	static bool modAssignDrag(void* ctx, uint32_t id, uint32_t phase, double travel) {
+		ClapGuest* g = guestOfCtx(ctx);
+		return g->roads_.modDisplayAssignDrag != nullptr && g->roads_.modDisplayAssignDrag(g->roads_.ctx, id, phase, travel);
+	}
+
+	static bool modGetControl(void* ctx, const char* key, owlet_param_mod_display* out) {
+		ClapGuest* g = guestOfCtx(ctx);
+		if (key == nullptr || out == nullptr || g->roads_.modDisplayGetControl == nullptr) {
+			return false;
+		}
+		owlet_param_mod_display full {};
+		full.size = sizeof(full);
+		if (!g->roads_.modDisplayGetControl(g->roads_.ctx, key, &full)) {
+			return false;
+		}
+		copyPrefix(out, full);
+		return true;
+	}
+	static bool modAssignClickControl(void* ctx, const char* key) {
+		ClapGuest* g = guestOfCtx(ctx);
+		return key != nullptr && g->roads_.modDisplayAssignClickControl != nullptr && g->roads_.modDisplayAssignClickControl(g->roads_.ctx, key);
+	}
+	static bool modAssignDragControl(void* ctx, const char* key, uint32_t phase, double travel) {
+		ClapGuest* g = guestOfCtx(ctx);
+		return key != nullptr && g->roads_.modDisplayAssignDragControl != nullptr && g->roads_.modDisplayAssignDragControl(g->roads_.ctx, key, phase, travel);
+	}
+
+	// mod-outputs, the host's side (draft, `guest/mod_outputs.h`): the plugin's list changed. Main thread, passed to the device.
+	static void modOutputsChanged(void* ctx) {
+		ClapGuest* g = guestOfCtx(ctx);
+		if (g->roads_.modOutputsChanged != nullptr) {
+			g->roads_.modOutputsChanged(g->roads_.ctx);
+		}
+	}
+
+	// event-registry: the one space beside the core's this host speaks, the declared controls' events.
+	static bool queryEventSpace(const clap_host* h, const char* name, uint16_t* space) {
+		if (name == nullptr || space == nullptr || std::strcmp(name, OWLET_CONTROL_EVENT_SPACE) != 0) {
+			if (space != nullptr) {
+				*space = UINT16_MAX;
+			}
+			return false;
+		}
+		*space = kControlSpaceId;
+		guestOf(h)->controlSpace_.store(kControlSpaceId, std::memory_order_release);
+		return true;
+	}
+	static constexpr clap_host_event_registry kEventRegistry { queryEventSpace };
 
 	static const void* extension(const clap_host* h, const char* id) {
+		if (std::strcmp(id, CLAP_EXT_EVENT_REGISTRY) == 0) {
+			return &kEventRegistry;
+		}
+		if (std::strcmp(id, OWLET_EXT_MOD_OUTPUTS_HOST) == 0) {
+			return &guestOf(h)->modOutputsHostTable_;
+		}
+		if (std::strcmp(id, OWLET_EXT_DECLARATION_HOST) == 0) {
+			return &guestOf(h)->declarationHostTable_;
+		}
+		if (std::strcmp(id, OWLET_EXT_PARAM_MOD_DISPLAY) == 0 || std::strcmp(id, OWLET_EXT_PARAM_MOD_DISPLAY_BEFORE) == 0) {
+			const HostRoads& r = guestOf(h)->roads_;
+			return r.modDisplayGeneration != nullptr && r.modDisplayGet != nullptr && r.modDisplayGetMany != nullptr && r.modDisplayColors != nullptr
+			               && r.modDisplayAssignClick != nullptr
+			           ? &guestOf(h)->modDisplayTable_
+			           : nullptr;
+		}
 		if (std::strcmp(id, CLAP_EXT_THREAD_CHECK) == 0) {
 			return &kThreadCheck;
 		}
@@ -266,6 +444,15 @@ std::unique_ptr<ClapGuest> ClapGuest::open(const std::string& path, const std::s
 	g->host_.request_restart = ClapHostExtensions::requestRestart;
 	g->host_.request_process = ClapHostExtensions::requestProcess;
 	g->host_.request_callback = ClapHostExtensions::requestCallback;
+	// WHAT THIS HOST HONOURS of mod outputs: both values of a stereo output.
+	g->modOutputsHostTable_ = owlet_host_mod_outputs { sizeof(owlet_host_mod_outputs), &g->host_, OWLET_MOD_OUTPUTS_HOST_STEREO, ClapHostExtensions::modOutputsChanged };
+	g->declarationHostTable_ = owlet_host_declaration { sizeof(owlet_host_declaration), &g->host_,
+		                                                OWLET_DECLARATION_HOST_STEREO | (roads.takesControlEdits ? OWLET_DECLARATION_HOST_EDITS : 0u) };
+	g->modDisplayTable_ = owlet_host_param_mod_display { sizeof(owlet_host_param_mod_display), &g->host_, ClapHostExtensions::modGeneration,
+		                                                 ClapHostExtensions::modGet, ClapHostExtensions::modGetMany, ClapHostExtensions::modColors,
+		                                                 ClapHostExtensions::modAssignClick, ClapHostExtensions::modAssignDrag, ClapHostExtensions::modDrawsFromBase,
+		                                                 ClapHostExtensions::modGetControl, ClapHostExtensions::modAssignClickControl,
+		                                                 ClapHostExtensions::modAssignDragControl };
 
 	std::string why;
 	if (!g->module_.open(path, why)) {
@@ -313,7 +500,53 @@ std::unique_ptr<ClapGuest> ClapGuest::open(const std::string& path, const std::s
 		error = "plugin.init refused";
 		return nullptr;
 	}
+	// ITS MODULATION OUTPUTS, if it publishes them: a table whose three calls lie within its size, or none.
+	if (const auto* mo = static_cast<const owlet_plugin_mod_outputs*>(g->plugin_->get_extension(g->plugin_, OWLET_EXT_MOD_OUTPUTS));
+	    mo != nullptr && mo->size >= offsetof(owlet_plugin_mod_outputs, values) + sizeof(mo->values) && mo->count != nullptr && mo->get_info != nullptr && mo->values != nullptr) {
+		g->modOutputs_ = mo;
+	}
+	// ITS DECLARED SOURCES' VALUES come through its declaration's table, where it has that entry.
+	if (const auto* said = static_cast<const owlet_plugin_declaration*>(g->plugin_->get_extension(g->plugin_, OWLET_EXT_DECLARATION));
+	    said != nullptr && said->size >= offsetof(owlet_plugin_declaration, source_values) + sizeof(said->source_values) && said->source_values != nullptr) {
+		g->declaration_ = said;
+	}
 	return g;
+}
+
+size_t ClapGuest::modOutputCount() { return modOutputs_ != nullptr ? modOutputs_->count(modOutputs_->ctx) : 0; }
+
+bool ClapGuest::modOutputInfo(size_t index, ModOutputInfo* out) {
+	if (modOutputs_ == nullptr || out == nullptr) {
+		return false;
+	}
+	owlet_mod_output_info info {};
+	info.size = sizeof(info);
+	if (!modOutputs_->get_info(modOutputs_->ctx, static_cast<uint32_t>(index), &info)) {
+		return false;
+	}
+	info.name[sizeof(info.name) - 1] = 0;
+	out->id = info.id;
+	out->name = info.name;
+	out->bipolar = (info.flags & OWLET_MOD_OUTPUTS_BIPOLAR) != 0u;
+	out->stereo = (info.flags & OWLET_MOD_OUTPUTS_STEREO) != 0u;
+	out->rgb = (static_cast<uint32_t>(info.color.red) << 16) | (static_cast<uint32_t>(info.color.green) << 8) | info.color.blue;
+	return true;
+}
+
+size_t ClapGuest::modOutputValues(float* out, size_t capacity) {
+	if (modOutputs_ == nullptr || out == nullptr || capacity == 0 || !active_) {
+		return 0;
+	}
+	const uint32_t n = modOutputs_->values(modOutputs_->ctx, out, static_cast<uint32_t>(std::min<size_t>(capacity, UINT32_MAX)));
+	return std::min<size_t>(n, capacity);
+}
+
+size_t ClapGuest::declaredSourceValues(float* out, size_t capacity) {
+	if (declaration_ == nullptr || out == nullptr || capacity == 0 || !active_) {
+		return 0;
+	}
+	const uint32_t n = declaration_->source_values(declaration_->ctx, out, static_cast<uint32_t>(std::min<size_t>(capacity, UINT32_MAX)));
+	return std::min<size_t>(n, capacity);
 }
 
 bool ClapGuest::activate(double sampleRate, int maxFrames) {
@@ -431,6 +664,7 @@ bool ClapGuest::processStereo(float* left, float* right, int frames) {
 	inProcess_.store(false, std::memory_order_release);
 	inCount_ = 0; // the plugin has had them, whatever it answered
 	modCount_ = 0;
+	controlCount_ = 0;
 	if (status == CLAP_PROCESS_ERROR) {
 		return false;
 	}
@@ -465,6 +699,7 @@ void ClapGuest::flushParams() {
 	audioThread_.store(before, std::memory_order_release);
 	inCount_ = 0;
 	modCount_ = 0;
+	controlCount_ = 0;
 }
 
 bool ClapGuest::saveState(std::vector<uint8_t>& out) {
@@ -664,6 +899,49 @@ size_t ClapGuest::takeEvents(GuestEvent* out, size_t capacity) {
 } // namespace feathers::hosting
 
 namespace feathers::hosting {
+
+bool ClapGuest::declaration(Declaration* out, std::string* why, std::vector<uint32_t>* at) {
+	why->clear();
+	const auto* table = plugin_ != nullptr ? static_cast<const owlet_plugin_declaration*>(plugin_->get_extension(plugin_, OWLET_EXT_DECLARATION)) : nullptr;
+	return table != nullptr && readDeclaration(table, out, why, at);
+}
+
+namespace {
+template <typename E>
+E controlEvent(uint16_t space, uint16_t type, uint32_t control) {
+	E e {};
+	e.header.size = sizeof(E);
+	e.header.time = 0;
+	e.header.space_id = space;
+	e.header.type = type;
+	e.header.flags = 0;
+	e.control = control;
+	return e;
+}
+} // namespace
+
+bool ClapGuest::queueControlValue(uint32_t control, double value) {
+	const uint16_t space = controlSpace_.load(std::memory_order_acquire);
+	if (space == 0 || controlCount_ >= controlEvents_.size()) {
+		return false;
+	}
+	auto e = controlEvent<owlet_event_control_value>(space, OWLET_EVENT_CONTROL_VALUE, control);
+	e.value = value;
+	controlEvents_[controlCount_++].value = e;
+	return true;
+}
+
+bool ClapGuest::queueControlMod(uint32_t control, double left, double right) {
+	const uint16_t space = controlSpace_.load(std::memory_order_acquire);
+	if (space == 0 || controlCount_ >= controlEvents_.size()) {
+		return false;
+	}
+	auto e = controlEvent<owlet_event_control_mod>(space, OWLET_EVENT_CONTROL_MOD, control);
+	e.left = left;
+	e.right = right;
+	controlEvents_[controlCount_++].mod = e;
+	return true;
+}
 
 void ClapGuest::queueParamMod(uint32_t id, double amount) {
 	for (size_t i = 0; i < modCount_; ++i) {

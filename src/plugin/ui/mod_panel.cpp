@@ -116,7 +116,9 @@ std::string modSourceName(const ParamBridge& bridge, backplane::Source source) {
 			return "Source"; // an id nothing holds, or a device this build lacks, names nothing
 		}
 		const std::string named = bridge.userNameOf(source.device); // a NAMED instance wears its name alone
-		std::string name = named.empty() ? std::string(desc->traits.name) : named;
+		// ELSE WHAT THE DEVICE CALLS ITSELF AT RUN TIME (a hosted plugin's own name), else its declared name.
+		const std::string caption = bridge.deviceCaptionOf(source.device);
+		std::string name = !named.empty() ? named : (!caption.empty() ? caption : std::string(desc->traits.name));
 		// NUMBERED BY WHERE THE DEVICE SITS — the label a player reads to know which card a route came
 		// from. (It was numbered by position rather than by lane for the same reason, back when a lane
 		// was the other number to hand.)

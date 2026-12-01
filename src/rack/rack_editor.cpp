@@ -357,7 +357,8 @@ RackEditor::RackEditor(RackBridge& engine, ui::ModState& mod, ui::EditHistory& h
 		}
 		std::string name = engine_.userNameOf(source.device); // a NAMED instance wears its name alone
 		if (name.empty()) {
-			name = d->traits.name;
+			const std::string caption = engine_.deviceCaptionOf(source.device); // what it calls itself at run time (a hosted plugin)
+			name = caption.empty() ? std::string(d->traits.name) : caption;
 			if (const size_t position = engine_.positionOf(source.device); position != RackBridge::kNoSlot) {
 				name += " ";
 				name += std::to_string(position + 1);
@@ -939,8 +940,8 @@ void RackEditor::showAddMenu(visage::Frame& source, const visage::Bounds& anchor
 			ui::applyPluginAction(pluginPick);
 		}
 		else if (pluginPick.kind == ui::PluginPick::Kind::Add) {
-			const std::vector<uint8_t> body = ui::pluginBodyFor(*pluginPick.plugin);
-			(void)addDeviceByTag(fx::plugin::kTraits.tag, &body);
+			const ui::PluginArrival arrival = ui::pluginArrivalFor(*pluginPick.plugin);
+			(void)addDeviceByTag(arrival.tag.c_str(), &arrival.body);
 		}
 		else if (shortcut != nullptr) {
 			// A SHORTCUT IS THE DEVICE, SET UP ON THE WAY IN (`device_shortcuts.h`).

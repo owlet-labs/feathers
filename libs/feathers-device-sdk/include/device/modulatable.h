@@ -313,6 +313,11 @@ public:
 	/// **THIS CONTROL IS NOT DRAWN WHERE IT STANDS** — the honesty rule's other half: a control only a host capability could enable (a Poly switch in a
 	/// container's modulator lane, which has no voices) is hidden, not greyed. A surface that draws it must not.
 	[[nodiscard]] virtual bool hidden() const { return false; }
+
+	/// **WHY THE ARMED SOURCE MAY NOT BE ROUTED HERE, or null** — asked only while a source is armed: the host's reason for refusing that route (a control bound to
+	/// nothing, a parameter its plugin will not let a host modulate, a device's output onto its own control). A refusal is never silent: a widget that does not
+	/// glow for the armed source shows this as its tooltip.
+	[[nodiscard]] virtual const char* routeRefusal() const { return nullptr; }
 	/// **THIS CONTROL'S TOOLTIP WHERE ITS SURFACE SAYS MORE THAN ITS DECLARATION** — a field whose meaning follows a Mode
 	/// (Pattern's lane switches: a kit lane in Drum, "Mod N" in Modulation). Null: the declared tooltip.
 	[[nodiscard]] virtual const char* tooltipOverride() const { return nullptr; }

@@ -19,6 +19,9 @@
 
 #include <clap/clap.h>
 
+#include "guest/mod_outputs.h"
+#include "guest/param_mod_display.h"
+
 #include <cstdint>
 #include <functional>
 #include <thread>
@@ -53,7 +56,38 @@ inline constexpr double kModeDefault = 0.0;
 /// THE FIRST OF THE FURTHER PARAMETERS (probe.cpp, off unless a case asks for them).
 inline constexpr clap_id kExtraParamId = 1000;
 
+// AS A PLUGIN THAT DECLARES ITSELF (level 3), off unless a case asks (`feathers_probe_declare(variant)`, read when a plugin is made). By variant, in order:
+//   1: gain (a number 0..2 resting at 0.5, the gain parameter), drive (0..1 at 0.25, no parameter), shape (Soft, Hard or Fold, no parameter)
+//   2: shape, tone (0..10 at 5, new), gain, drive
+//   3: gain, shape
+//   4: forty numbers (`kManyControls`)
+//   5: as 1, with the gain declared stereo (and taking modulation); drive and shape are not
+//   6: a control of an unknown kind (over the mode parameter), shape, gain (gated on the shape's Hard), drive (gated on the unknown one)
+//   7: drive, and where the probe publishes no mod outputs three sources of its own: "low" 0.25; "wide" (bipolar, stereo) -0.5 and 0.75; "last" 0.125
+//   8: drive twice under one key, which no host takes
+//   9: gain (as in 1), drive declared stereo and no parameter, shape
+// All numbers take modulation. The probe records the control events it is sent, by index (`feathers_probe_control`).
+struct ControlSeen {
+	double value = 0.0;
+	double left = 0.0;
+	double right = 0.0;
+	uint32_t values = 0;
+	uint32_t mods = 0;
+};
+inline constexpr uint32_t kMaxSeenControls = 48;
+/// Variant 4: this many numbers, "c0" upward, 0..1 at 0, taking modulation, none a parameter.
+inline constexpr uint32_t kManyControls = 40;
+
 inline constexpr uint32_t kMaxLoggedEvents = 64;
+
+// THE MOD-OUTPUTS PROBE (built with FEATHERS_PROBE_MOD_OUTPUTS): two modulation outputs, a value each after every process call, as functions of how many calls
+// the probe has answered (`Report::process`, counted before the values are read): a unipolar RAMP in eighths, and a bipolar SWING that only goes down.
+inline constexpr uint32_t kRampOutputId = 100;
+inline constexpr uint32_t kSwingOutputId = 101;
+inline constexpr float rampValue(uint32_t calls) { return static_cast<float>(calls % 8u) / 8.0f; }
+inline constexpr float swingValue(uint32_t calls) { return -static_cast<float>(calls % 4u) / 8.0f; }
+/// The SWING's right ear while it is a stereo pair (`Extension::stereoSwing`): the other way, half as far.
+inline constexpr float swingRight(uint32_t calls) { return -0.5f * swingValue(calls); }
 
 // THE PROBE'S EDITOR (X11, Linux): a window of one known colour, 320 x 200 at scale 1 (scaled with the scale it is given), whose click anywhere makes the plugin
 // touch its stepped Mode (a gesture, a value, the gesture's end).
@@ -81,6 +115,29 @@ struct Indication {
 	uint8_t green = 0;
 	uint8_t blue = 0;
 	char label[16] = {};
+};
+
+/// ONE PARAMETER AS THE PLUGIN READ IT through the host's param-mod-display extension (`guest/param_mod_display.h`): whether the host offered the extension,
+/// whether `get` answered, and the record's fields; and the thread the read ran on.
+struct ModRead {
+	bool extension = false;
+	bool answered = false;
+	uint32_t size = 0;
+	uint32_t flags = 0;
+	uint64_t generation = 0;
+	double reachLo = 0.0;
+	double reachHi = 0.0;
+	double reachLoNorm = 0.0;
+	double reachHiNorm = 0.0;
+	int32_t hostControl = -1;
+	/// The optional values a destructive host sets (`value_flags`, `base`, `live_offset`), as read.
+	uint32_t valueFlags = 0;
+	double base = 0.0;
+	double liveOffset = 0.0;
+	/// What each ear is given under a stereo modulation, as read.
+	double offsetLeft = 0.0;
+	double offsetRight = 0.0;
+	uint64_t thread = 0;
 };
 
 struct Report {
@@ -177,6 +234,27 @@ struct Report {
 	uint32_t logged = 0;
 	uint32_t frames[kMaxLoggedCalls] = {};
 	uint64_t processThread[kMaxLoggedCalls] = {};
+	/// WHAT THE PLUGIN LAST READ THROUGH ITS HOST'S param-mod-display EXTENSION (`Extension::queryModDisplay`), as it read it: [0] the gain, [1] the mode.
+	ModRead modRead[2] = {};
+	/// The generation the last query read through `generation()`, the host's colours as read, and the assign clicks sent and taken.
+	uint64_t modGeneration = 0;
+	bool colorsRead = false;
+	uint8_t mappedRgb[3] = {};
+	uint8_t modulatedRgb[3] = {};
+	uint8_t armedRgb[3] = {};
+	uint32_t assignClicks = 0;
+	uint32_t assignTaken = 0;
+	/// THE MOD-OUTPUTS PROBE'S READ OF ITS HOST'S SIDE: whether the table was there, and its `flags` (what the host honours).
+	bool modHostSeen = false;
+	uint32_t modHostFlags = 0;
+	/// A DECLARING PROBE'S READ OF ITS HOST'S SIDE OF THE DECLARATION (at init): whether the table was there, and its `flags`.
+	bool declarationHostSeen = false;
+	uint32_t declarationHostFlags = 0;
+	/// Whether the host answers the display extension's number before with the same table (asked with each single read).
+	bool numberBeforeSame = false;
+	/// The host's colours for the two ears, as read.
+	uint8_t leftRgb[3] = {};
+	uint8_t rightRgb[3] = {};
 };
 
 /// A THREAD'S NUMBER, the same for the plugin and for the test that asks which thread it was.
@@ -216,11 +294,33 @@ struct Extension {
 	void (*touchFromGui)(const clap_plugin* plugin, clap_id id);
 	/// WHILE ON, every `process` asks the host to process (`request_process`).
 	void (*askProcessEveryBlock)(const clap_plugin* plugin, bool on);
+	/// THE PLUGIN ASKS ITS HOST, AS ITS EDITOR WOULD, how parameter `id` (the gain or the mode) is modulated (param-mod-display: `generation`, `get`, `get_colors`), on
+	/// the calling thread, and records what it read in `Report::modRead`. False when the host offers no such extension.
+	bool (*queryModDisplay)(const clap_plugin* plugin, clap_id id);
+	/// THE PLUGIN'S EDITOR SENDS AN ASSIGN CLICK ON PARAMETER `id`: -1 when the host offers no extension, else what `assign_click` answered (1 taken, 0 not).
+	int (*assignClick)(const clap_plugin* plugin, clap_id id);
+	/// THE MOD-OUTPUTS PROBE WITHDRAWS ITS BIPOLAR OUTPUT and tells its host its list changed (a no-op in a probe built without outputs).
+	void (*dropSwing)(const clap_plugin* plugin);
+	/// THE PLUGIN ASKS FOR THE GAIN AND THE MODE IN ONE `get_many`, recording both in `Report::modRead`.
+	bool (*queryModDisplayMany)(const clap_plugin* plugin);
 	/// THE FIRST PARAMETER IS GIVEN ANOTHER MEANING, as a plugin with reused slots does: its id (another than the gain's: the gain is gone), name, range, value and
 	/// CLAP flags; then `params.rescan` (info, values and text), from the main thread.
 	void (*reuseGain)(const clap_plugin* plugin, clap_id id, const char* name, double min, double max, double value, uint32_t flags);
 	/// FROM NOW ON every value the plugin is given comes back out of it, rounded to `quantum` when that is above 0 (below 0: no echo).
 	void (*echo)(const clap_plugin* plugin, double quantum);
+	/// THE PLUGIN'S EDITOR REPORTS A DRAG (`assign_drag`): -1 when the host offers no extension or no such entry, else what it answered.
+	int (*assignDrag)(const clap_plugin* plugin, clap_id id, uint32_t phase, double travel);
+	/// THE PLUGIN'S EDITOR SAYS IT DRAWS PARAMETER `id`'s CONTROL FROM THE HOST'S BASE (`draws_from_base`): false when the host has no such entry.
+	bool (*drawsFromBase)(const clap_plugin* plugin, clap_id id);
+	/// ONE CONTROL EVENT OF THE PLUGIN'S EDITOR (`guest/control_events.h`: a gesture's beginning or end, or a set value) naming `key`: it waits to go out
+	/// and the plugin asks for a flush.
+	void (*controlEdit)(const clap_plugin* plugin, uint16_t type, const char* key, double value);
+	/// `get_control`, `assign_click_control` and `assign_drag_control` as the editor would call them (-1: the host has no such entry).
+	bool (*queryControlDisplay)(const clap_plugin* plugin, const char* key, ModRead* out);
+	int (*assignClickControl)(const clap_plugin* plugin, const char* key);
+	int (*assignDragControl)(const clap_plugin* plugin, const char* key, uint32_t phase, double travel);
+	/// The SWING output becomes a stereo pair, or one value again, and the plugin says its list changed.
+	void (*stereoSwing)(const clap_plugin* plugin, bool pair);
 };
 
 } // namespace feathers::test::probe

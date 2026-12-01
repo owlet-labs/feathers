@@ -282,7 +282,8 @@ void ChainColumn::installSourceList() {
 		}
 		std::string name = bridge_.userNameOf(source.device); // a NAMED instance wears its name alone
 		if (name.empty()) {
-			name = d->traits.name;
+			const std::string caption = bridge_.deviceCaptionOf(source.device); // what it calls itself at run time (a hosted plugin)
+			name = caption.empty() ? std::string(d->traits.name) : caption;
 			if (const size_t position = bridge_.positionOf(source.device); position != rack::RackBridge::kNoSlot) {
 				name += " ";
 				name += std::to_string(position + 1);
@@ -989,9 +990,9 @@ visage::PopupMenu ChainColumn::addMenuForTest(DeviceInstanceId before, bool afte
 		}
 		if (pluginPick.kind == PluginPick::Kind::Add) {
 			if (!full()) {
-				const std::vector<uint8_t> body = pluginBodyFor(*pluginPick.plugin);
-				(void)(after && before != kNoInstance ? addDeviceAfter(before, fx::plugin::kTraits.tag, &body)
-				                                      : addDevice(fx::plugin::kTraits.tag, before, &body));
+				const PluginArrival arrival = pluginArrivalFor(*pluginPick.plugin);
+				(void)(after && before != kNoInstance ? addDeviceAfter(before, arrival.tag.c_str(), &arrival.body)
+				                                      : addDevice(arrival.tag.c_str(), before, &arrival.body));
 			}
 			return;
 		}

@@ -102,6 +102,12 @@ size_t paramIndexOf(const device::Descriptor& d, std::string_view key) {
 	return kNoIndex;
 }
 
+/// The control a ROUTE saved under `key` lands on (`device::controlSavedAs`: a key routes follow into its successor counts).
+size_t destinationIndexOf(const device::Descriptor& d, const std::string& key) {
+	const size_t at = device::controlSavedAs(d, key.c_str());
+	return at < d.params.size() ? at : kNoIndex;
+}
+
 size_t outputIndexOf(const device::Descriptor& d, std::string_view key) {
 	for (size_t i = 0; i < d.outputs.size(); ++i) {
 		if (d.outputs[i].key != nullptr && key == d.outputs[i].key) {
@@ -486,7 +492,7 @@ backplane::Destination destinationOfPatchCoord(const PatchCoord& coord, const Co
 			return backplane::Destination::nobody();
 		}
 		const device::Descriptor* desc = holder.declaredOf(coord.a);
-		const size_t index = desc != nullptr ? paramIndexOf(*desc, coord.key) : kNoIndex;
+		const size_t index = desc != nullptr ? destinationIndexOf(*desc, coord.key) : kNoIndex;
 		if (desc != nullptr && index == kNoIndex) {
 			return backplane::Destination::nobody();
 		}
@@ -551,7 +557,7 @@ bool resolve(const CoreCodec& codec, const Placement& placed, const Holder& hold
 	if (in.destination.kind == static_cast<uint32_t>(DestKind::Device)) {
 		const DeviceInstanceId worn = placed.wornFor(in.destination.a);
 		const device::Descriptor* desc = worn != kNoInstance ? holder.descOf(holder.host, worn) : nullptr;
-		const size_t index = desc != nullptr ? paramIndexOf(*desc, in.destination.key) : kNoIndex;
+		const size_t index = desc != nullptr ? destinationIndexOf(*desc, in.destination.key) : kNoIndex;
 		if (index == kNoIndex || !desc->params[index].modulatable) {
 			ok = false;
 		}
@@ -2114,7 +2120,7 @@ size_t placePatchInRecord(const RackPatch& patch, ChainRecord* record, Container
 		// a Choice by its label. A device this build cannot run keeps nothing in its row — it has no
 		// controls here — and ALL of what it came with is carried beside the body, so it saves back out as
 		// it arrived.
-		const device::Descriptor* d = record->descriptorFor(row.tag.data());
+		const device::Descriptor* d = record->descriptorFor(row.tag.data(), std::span<const uint8_t>(device.body.data(), device.body.size()));
 		const std::string where = deviceWhere(d != nullptr ? d->traits.name : device.tag.data(), chain, at);
 		RackPatch::Device leftovers;
 		if (d != nullptr) {
@@ -2348,6 +2354,7 @@ void applyRack(const RackPatch& patch, RackEngine* rack, LoadReport* report) {
 		// The engine's own slot for it — the file names none — and the FILE'S ID, so the engine and the patch
 		// name the device alike; a malformed file naming one id twice gets a fresh one for the second.
 		const std::string where = deviceWhere(device.tag.data(), 0, rack->chainLength(0));
+		(void)rack->catalogue().saved(device.tag.data(), reinterpret_cast<const uint8_t*>(device.body.data()), device.body.size());
 		RackEngine::Provision p = rack->provision(device.tag.data());
 		if (!p.live()) {
 			report->note(LoadReport::Kind::DeviceUnknown, where, device.tag.data());

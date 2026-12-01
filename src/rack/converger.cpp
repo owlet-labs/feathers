@@ -218,6 +218,16 @@ device::LeafServices Converger::servicesFor(LeafContext* ctx) {
 			g.setOwnField(g.dirtyHost, g.self, control, value);
 		}
 	};
+	s.ownControlGesture = [](void* host, DeviceInstanceId id, size_t control, bool begin) {
+		auto* c = static_cast<LeafContext*>(host);
+		if (c->conv->makeGate_ == nullptr) {
+			return;
+		}
+		const device::OuterGate g = c->conv->makeGate_(c->conv->gateHost_, id);
+		if (g.controlGesture != nullptr) {
+			g.controlGesture(g.dirtyHost, g.self, control, begin);
+		}
+	};
 	s.markDirty = [](void* host, DeviceInstanceId id) {
 		auto* c = static_cast<LeafContext*>(host);
 		if (c->conv->makeGate_ == nullptr) {
@@ -280,6 +290,33 @@ device::LeafServices Converger::servicesFor(LeafContext* ctx) {
 			return c->conv->leafUse_(c->conv->leafUseHost_, id, control);
 		};
 	}
+	// THE ROUTES' REACH, from the gate this host makes for the id: the host that owns the routes answers.
+	s.routeReach = [](void* host, DeviceInstanceId id, size_t control, float* lo, float* hi) -> bool {
+		auto* c = static_cast<LeafContext*>(host);
+		if (c->conv->makeGate_ == nullptr) {
+			return false;
+		}
+		const device::OuterGate g = c->conv->makeGate_(c->conv->gateHost_, id);
+		return g.routeReach != nullptr && g.routeReach(g.reachHost, id, control, lo, hi);
+	};
+	s.outputRouted = [](void* host, DeviceInstanceId id, size_t output) -> bool {
+		auto* c = static_cast<LeafContext*>(host);
+		if (c->conv->makeGate_ == nullptr) {
+			return false;
+		}
+		const device::OuterGate g = c->conv->makeGate_(c->conv->gateHost_, id);
+		return g.outputRouted != nullptr && g.outputRouted(g.reachHost, id, output);
+	};
+	s.setOutputCaptions = [](void* host, DeviceInstanceId id, std::span<const device::OutputCaption> captions) {
+		auto* c = static_cast<LeafContext*>(host);
+		if (c->conv->makeGate_ == nullptr) {
+			return;
+		}
+		const device::OuterGate g = c->conv->makeGate_(c->conv->gateHost_, id);
+		if (g.setOutputCaptions != nullptr) {
+			g.setOutputCaptions(g.captionHost, id, captions);
+		}
+	};
 	return s;
 }
 

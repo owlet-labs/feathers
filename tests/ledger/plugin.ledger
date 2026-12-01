@@ -20,3 +20,67 @@ param plugin a15 unit=number min=0 max=1 stepped=0
 param plugin a16 unit=number min=0 max=1 stepped=0
 param plugin modmask unit=number min=0 max=65535 stepped=1
 param plugin enabled unit=choice choice=Off|On
+param plugin e01_on unit=number min=0 max=1 stepped=1
+param plugin e01_bi unit=number min=0 max=1 stepped=1
+param plugin e02_on unit=number min=0 max=1 stepped=1
+param plugin e02_bi unit=number min=0 max=1 stepped=1
+param plugin e03_on unit=number min=0 max=1 stepped=1
+param plugin e03_bi unit=number min=0 max=1 stepped=1
+param plugin e04_on unit=number min=0 max=1 stepped=1
+param plugin e04_bi unit=number min=0 max=1 stepped=1
+param plugin e05_on unit=number min=0 max=1 stepped=1
+param plugin e05_bi unit=number min=0 max=1 stepped=1
+param plugin e06_on unit=number min=0 max=1 stepped=1
+param plugin e06_bi unit=number min=0 max=1 stepped=1
+param plugin e07_on unit=number min=0 max=1 stepped=1
+param plugin e07_bi unit=number min=0 max=1 stepped=1
+param plugin e08_on unit=number min=0 max=1 stepped=1
+param plugin e08_bi unit=number min=0 max=1 stepped=1
+param plugin e09_on unit=number min=0 max=1 stepped=1
+param plugin e09_bi unit=number min=0 max=1 stepped=1
+param plugin e10_on unit=number min=0 max=1 stepped=1
+param plugin e10_bi unit=number min=0 max=1 stepped=1
+param plugin e11_on unit=number min=0 max=1 stepped=1
+param plugin e11_bi unit=number min=0 max=1 stepped=1
+param plugin e12_on unit=number min=0 max=1 stepped=1
+param plugin e12_bi unit=number min=0 max=1 stepped=1
+param plugin e13_on unit=number min=0 max=1 stepped=1
+param plugin e13_bi unit=number min=0 max=1 stepped=1
+param plugin e14_on unit=number min=0 max=1 stepped=1
+param plugin e14_bi unit=number min=0 max=1 stepped=1
+param plugin e15_on unit=number min=0 max=1 stepped=1
+param plugin e15_bi unit=number min=0 max=1 stepped=1
+param plugin e16_on unit=number min=0 max=1 stepped=1
+param plugin e16_bi unit=number min=0 max=1 stepped=1
+param plugin e01_st unit=number min=0 max=1 stepped=1
+param plugin e02_st unit=number min=0 max=1 stepped=1
+param plugin e03_st unit=number min=0 max=1 stepped=1
+param plugin e04_st unit=number min=0 max=1 stepped=1
+param plugin e05_st unit=number min=0 max=1 stepped=1
+param plugin e06_st unit=number min=0 max=1 stepped=1
+param plugin e07_st unit=number min=0 max=1 stepped=1
+param plugin e08_st unit=number min=0 max=1 stepped=1
+param plugin e09_st unit=number min=0 max=1 stepped=1
+param plugin e10_st unit=number min=0 max=1 stepped=1
+param plugin e11_st unit=number min=0 max=1 stepped=1
+param plugin e12_st unit=number min=0 max=1 stepped=1
+param plugin e13_st unit=number min=0 max=1 stepped=1
+param plugin e14_st unit=number min=0 max=1 stepped=1
+param plugin e15_st unit=number min=0 max=1 stepped=1
+param plugin e16_st unit=number min=0 max=1 stepped=1
+out plugin e01 bipolar=1
+out plugin e02 bipolar=1
+out plugin e03 bipolar=1
+out plugin e04 bipolar=1
+out plugin e05 bipolar=1
+out plugin e06 bipolar=1
+out plugin e07 bipolar=1
+out plugin e08 bipolar=1
+out plugin e09 bipolar=1
+out plugin e10 bipolar=1
+out plugin e11 bipolar=1
+out plugin e12 bipolar=1
+out plugin e13 bipolar=1
+out plugin e14 bipolar=1
+out plugin e15 bipolar=1
+out plugin e16 bipolar=1

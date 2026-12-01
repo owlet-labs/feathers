@@ -504,6 +504,9 @@ struct RetiredKey {
 	/// holds this one's meaning. A patch's value under the retired key is read as that control's — a label through its
 	/// `ChoiceAlias`es, a number coerced — wherever the patch names no value for the successor itself. Null: dropped.
 	const char* carriedInto = nullptr;
+	/// A ROUTE OR A HOST PIN saved under the retired key stands on the successor too (`controlSavedAs`): said where the successor means exactly what
+	/// the retired key did. APPENDED.
+	bool followedByRoutes = false;
 };
 
 /// **IS THIS A KEY A PATCH MAY STORE A VALUE UNDER?** Non-empty, `[a-z0-9_.]` only. Asked at compile time
@@ -1230,6 +1233,10 @@ struct Traits {
 	/// declared order, in every host — the grid is the device's, so no host can draw it another way. A chip narrower
 	/// than its name prints the name's last word (`SourceArm::draw`).
 	uint8_t outputGridColumns = 0;
+
+	/// **ITS OUTPUTS ARE MADE BY ITS AUDIO PROCESSING, NOT BY ITS TICK** (a hosted plugin's exports: the values come from the plugin's process calls). Such a
+	/// device publishes nothing where only its mod road runs, so it does not sit in the modulator strip (`maySitInModRack`). APPENDED.
+	bool outputsFromAudio = false;
 };
 
 /// WHICH CONTROL SWITCHES A DEVICE, or `kNoControl` — asked of the declaration, never assumed.

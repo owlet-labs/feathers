@@ -159,10 +159,8 @@ std::string SlotOwner::labelForTarget(const hostslots::Target& target) const {
 		desc = reportedDescriptorOf(path);
 	}
 	if (desc != nullptr) {
-		for (size_t c = 0; c < desc->params.size(); ++c) {
-			if (desc->params[c].key != nullptr && device::sameKey(desc->params[c].key, target.key.c_str())) {
-				return target.path.size() == 1 ? labelOf(target.path[0], c) : nestedLabelOf(path, c);
-			}
+		if (const size_t c = device::controlSavedAs(*desc, target.key.c_str()); c < desc->params.size()) {
+			return target.path.size() == 1 ? labelOf(target.path[0], c) : nestedLabelOf(path, c);
 		}
 	}
 	return target.label;
@@ -237,20 +235,18 @@ bool SlotOwner::textSite(const hostslots::Target& target, DeviceInstanceId* devi
 	if (d == nullptr || (!target.tag.empty() && !device::sameTag(d->traits.tag, target.tag.c_str()))) {
 		return false;
 	}
-	for (size_t i = 0; i < d->params.size(); ++i) {
-		if (d->params[i].key != nullptr && device::sameKey(d->params[i].key, target.key.c_str())) {
-			const DeviceState& row = record_.rowOf(id);
-			site->text = d->text;
-			site->control = i;
-			site->fields.resize(d->params.size());
-			for (size_t f = 0; f < d->params.size(); ++f) {
-				site->fields[f] = f < row.fieldsPresent ? row.field[f] : static_cast<float>(d->params[f].def);
-			}
-			if (device != nullptr) {
-				*device = id;
-			}
-			return true;
+	if (const size_t i = device::controlSavedAs(*d, target.key.c_str()); i < d->params.size()) {
+		const DeviceState& row = record_.rowOf(id);
+		site->text = d->text;
+		site->control = i;
+		site->fields.resize(d->params.size());
+		for (size_t f = 0; f < d->params.size(); ++f) {
+			site->fields[f] = f < row.fieldsPresent ? row.field[f] : static_cast<float>(d->params[f].def);
 		}
+		if (device != nullptr) {
+			*device = id;
+		}
+		return true;
 	}
 	return false;
 }
@@ -331,23 +327,22 @@ bool SlotOwner::resolve(const hostslots::Target& target, const device::ParamDesc
 		if (reachNested(target, &leaf) == Reach::Gone || leaf == nullptr) {
 			return false;
 		}
-		for (const device::ParamDesc& p : leaf->params) {
-			if (p.key != nullptr && device::sameKey(p.key, target.key.c_str())) {
-				if (desc != nullptr) {
-					*desc = &p;
-				}
-				if (!p.hostSlot) {
-					return false; // no slot may carry it: a reconcile frees whatever names it
-				}
-				if (value != nullptr) {
-					*value = p.def;
-					const hostslots::SlotIndex n = pool_.slotOf(target);
-					if (n < nestedBindings_.size() && nestedBindings_[n].live && !held_[n]) {
-						*value = device::coerceControl(p, bus_.valueOf(n));
-					}
-				}
-				return true;
+		if (const size_t at = device::controlSavedAs(*leaf, target.key.c_str()); at < leaf->params.size()) {
+			const device::ParamDesc& p = leaf->params[at];
+			if (desc != nullptr) {
+				*desc = &p;
 			}
+			if (!p.hostSlot) {
+				return false; // no slot may carry it: a reconcile frees whatever names it
+			}
+			if (value != nullptr) {
+				*value = p.def;
+				const hostslots::SlotIndex n = pool_.slotOf(target);
+				if (n < nestedBindings_.size() && nestedBindings_[n].live && !held_[n]) {
+					*value = device::coerceControl(p, bus_.valueOf(n));
+				}
+			}
+			return true;
 		}
 		return false;
 	}
@@ -360,20 +355,18 @@ bool SlotOwner::resolve(const hostslots::Target& target, const device::ParamDesc
 	if (d == nullptr || (!target.tag.empty() && !device::sameTag(d->traits.tag, target.tag.c_str()))) {
 		return false;
 	}
-	for (size_t i = 0; i < d->params.size(); ++i) {
-		if (d->params[i].key != nullptr && device::sameKey(d->params[i].key, target.key.c_str())) {
-			const DeviceState& row = record_.rowOf(device);
-			if (desc != nullptr) {
-				*desc = &d->params[i];
-			}
-			if (!d->params[i].hostSlot) {
-				return false; // no slot may carry it: a reconcile frees whatever names it
-			}
-			if (value != nullptr) {
-				*value = i < row.fieldsPresent ? static_cast<double>(row.field[i]) : d->params[i].def;
-			}
-			return true;
+	if (const size_t i = device::controlSavedAs(*d, target.key.c_str()); i < d->params.size()) {
+		const DeviceState& row = record_.rowOf(device);
+		if (desc != nullptr) {
+			*desc = &d->params[i];
 		}
+		if (!d->params[i].hostSlot) {
+			return false; // no slot may carry it: a reconcile frees whatever names it
+		}
+		if (value != nullptr) {
+			*value = i < row.fieldsPresent ? static_cast<double>(row.field[i]) : d->params[i].def;
+		}
+		return true;
 	}
 	return false;
 }
@@ -847,16 +840,13 @@ bool SlotOwner::republishBindings() noexcept {
 			const hostslots::Target& target = pool_.target(static_cast<hostslots::SlotIndex>(n));
 			const device::Descriptor* leaf = nullptr;
 			if (reachNested(target, &leaf) == Reach::Resolved && leaf != nullptr) {
-				for (const device::ParamDesc& p : leaf->params) {
-					if (p.key != nullptr && device::sameKey(p.key, target.key.c_str())) {
-						device::SlotPath prefix;
-						for (size_t i = 0; i + 1 < target.path.size() && i < device::SlotPath::kCapacity; ++i) {
-							prefix.ids[prefix.depth++] = target.path[i];
-						}
-						wantNested = NestedBinding { .prefix = prefix, .device = target.path.back(), .live = true };
-						wantDesc = &p;
-						break;
+				if (const size_t at = device::controlSavedAs(*leaf, target.key.c_str()); at < leaf->params.size()) {
+					device::SlotPath prefix;
+					for (size_t i = 0; i + 1 < target.path.size() && i < device::SlotPath::kCapacity; ++i) {
+						prefix.ids[prefix.depth++] = target.path[i];
 					}
+					wantNested = NestedBinding { .prefix = prefix, .device = target.path.back(), .live = true };
+					wantDesc = &leaf->params[at];
 				}
 			}
 		}
@@ -1245,11 +1235,9 @@ SlotOwner::Reach SlotOwner::reachNested(const hostslots::Target& target, const d
 		if (!target.tag.empty() && !device::sameTag(found->traits.tag, target.tag.c_str())) {
 			return Reach::Gone;
 		}
-		for (const device::ParamDesc& p : found->params) {
-			if (p.key != nullptr && device::sameKey(p.key, target.key.c_str())) {
-				*leaf = found;
-				return Reach::Resolved;
-			}
+		if (device::controlSavedAs(*found, target.key.c_str()) < found->params.size()) {
+			*leaf = found;
+			return Reach::Resolved;
 		}
 		return Reach::Gone;
 	}

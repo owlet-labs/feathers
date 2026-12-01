@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include "rack/device_captions.h"
+#include "backplane/route_reach.h"
 #include "backplane/device_host.h"
 #include "plugin/ui_note_ring.h"
 #include "backplane/inner_routes.h"
@@ -307,8 +309,38 @@ public:
 				bridge->setField(self, control, value);
 			}
 		};
+		// AND A HAND IN A DEVICE'S OWN WINDOW, bracketed for the DAW as one on a card's knob is.
+		gate.controlGesture = [](void* host, DeviceInstanceId self, size_t control, bool begin) {
+			auto* bridge = static_cast<RackBridge*>(host);
+			if (begin) {
+				bridge->touchControl(self, control);
+				bridge->beginControlGesture(self, control);
+			}
+			else {
+				bridge->endControlGesture(self, control);
+			}
+		};
 		// AND WHAT THIS CHAIN WAS TOLD ABOUT VOICES, handed on: a Chain inside a Rack has none either (backlog NO).
 		gate.perVoiceUnavailable = perVoiceUnavailable_;
+		// AND THE ROUTES' REACH INTO A DEVICE HELD HERE, from this bridge, which owns the routes and every source's polarity (a macro's too).
+		gate.reachHost = this;
+		gate.routeReach = [](const void* host, DeviceInstanceId self, size_t control, float* lo, float* hi) {
+			const backplane::RouteReach r = backplane::routeReachInto(*static_cast<const RackBridge*>(host), backplane::Destination::control(self, control));
+			*lo = r.lo;
+			*hi = r.hi;
+			return true;
+		};
+		gate.captionHost = const_cast<RackBridge*>(this); // a bridge is never const-defined
+		gate.setOutputCaptions = [](void* host, DeviceInstanceId self, std::span<const device::OutputCaption> captions) {
+			static_cast<RackBridge*>(host)->setOutputCaptions(self, captions);
+		};
+		gate.outputRouted = [](const void* host, DeviceInstanceId self, size_t output) {
+			bool any = false;
+			static_cast<const RackBridge*>(host)->record_.graph().forEachRoute([&](const backplane::Route& r) {
+				any = any || r.source == backplane::Source::output(self, output);
+			});
+			return any;
+		};
 		return gate;
 	}
 	/// A CHAIN HELD HERE WAS EDITED (`outerGateFor`'s `markDirty`). Named, so a gate carrying it is known to have a
@@ -326,6 +358,12 @@ public:
 	[[nodiscard]] const char* routeRefusalOf(backplane::Destination d) const noexcept { return record_.routeRefusalOf(d); }
 	/// WHAT STANDS ON `control` OF `device` (`LeafServices::controlUse`): a route of this record into it, a host slot pinned or automated on it.
 	[[nodiscard]] uint32_t controlUseOf(DeviceInstanceId device, size_t control) const;
+	[[nodiscard]] const char* routeRefusalOf(backplane::Source s, backplane::Destination d) const noexcept override { return record_.routeRefusalOf(s, d); }
+	/// WHAT A DEVICE CALLS ITSELF AND ITS OUTPUTS AT RUN TIME (`LeafServices::setOutputCaptions`), told to every output-label listener whose name moved.
+	void setOutputCaptions(DeviceInstanceId device, std::span<const device::OutputCaption> captions) {
+		captions_.set(device, captions, [&](size_t output) { outputLabelSubscribers_.notify(device, output == device::kDeviceCaption ? 0 : output); });
+	}
+	[[nodiscard]] std::string deviceCaptionOf(DeviceInstanceId device) const override { return std::string(captions_.deviceOf(device)); }
 	[[nodiscard]] const RackEngine& engineForTest() const noexcept { return engine_; }
 
 	/// THE RECORD'S ROW. Absent is the declared default, never zero (`device_row.h`'s rule).
@@ -1092,6 +1130,7 @@ private:
 	/// Which preset the rack plugin's own browser last loaded or saved (backlog QC) — `topPreset`.
 	PresetIdentity topPreset_ {};
 	device::Subscribers<DeviceInstanceId, size_t> outputLabelSubscribers_;
+	rack::DeviceCaptions captions_;
 	/// WHICH OUTPUTS EACH DEVICE'S CARD SHOWS — see `outputsShown`. Absent: all.
 	std::unordered_map<DeviceInstanceId, uint64_t> outputsShown_;
 	CanvasView canvasView_;

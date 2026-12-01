@@ -26,6 +26,7 @@
 #include "fx/plugin/plugin_body.h"
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -78,6 +79,20 @@ inline constexpr size_t kModMaskControl = kFirstBank + kBankSize;
 /// The last control: the device's ENABLE (a bypass: off, the signal passes dry and the plugin is not run), declared as every audio device's is, so the lane's head draws its switch.
 inline constexpr size_t kEnableControl = kModMaskControl + 1;
 
+// THE EXPORT BANK (the draft mod-outputs extension, `guest/mod_outputs.h`): `kExportCount` (16) sources the device publishes, `e01`..`e16`, each bound in the body
+// to one of the plugin's declared modulation outputs by that output's stable id, prefilled in the plugin's own order. Each export has two hidden MIRRORS in the
+// row (written by the device's beat, never by a hand): ON, whether it is bound to an output the running plugin has (an export that is not publishes its rest
+// value, `SourceDesc::enableControl`), and BIPOLAR, the output's declared polarity (`SourceDesc::bipolarControl`). An export that is not ON is not shown on any
+// card (`cardHidden`, and the card shows only the ON ones), so nothing offers it as a source.
+inline constexpr size_t kExportCount = 16;
+inline constexpr size_t kFirstExportControl = kEnableControl + 1;
+[[nodiscard]] constexpr size_t exportOnControl(size_t k) { return kFirstExportControl + 2 * k; }
+[[nodiscard]] constexpr size_t exportBipolarControl(size_t k) { return kFirstExportControl + 2 * k + 1; }
+/// AFTER THEM, a third mirror per export: STEREO, whether its output is a left and right pair, which is what makes the source one (`SourceDesc::pairWhile`).
+inline constexpr size_t kFirstStereoControl = kFirstExportControl + 2 * kExportCount;
+[[nodiscard]] constexpr size_t exportStereoControl(size_t k) { return kFirstStereoControl + k; }
+inline constexpr size_t kParamCount = kFirstStereoControl + kExportCount;
+
 namespace detail {
 inline constexpr const char* kKeys[] = { "bound", "a01", "a02", "a03", "a04", "a05", "a06", "a07", "a08",
 	                                     "a09", "a10", "a11", "a12", "a13", "a14", "a15", "a16", "modmask", "enabled" };
@@ -88,9 +103,34 @@ inline constexpr const char* kNames[] = { "Plugin Bound", "Plugin A01", "Plugin 
 inline constexpr const char* kShortNames[] = { nullptr, "A01", "A02", "A03", "A04", "A05", "A06", "A07", "A08",
 	                                           "A09", "A10", "A11", "A12", "A13", "A14", "A15", "A16", nullptr, nullptr };
 inline constexpr const char* kOffOnNames[] = { "Off", "On" };
+inline constexpr const char* kExportStereoKeys[] = { "e01_st", "e02_st", "e03_st", "e04_st", "e05_st", "e06_st", "e07_st", "e08_st",
+	                                                 "e09_st", "e10_st", "e11_st", "e12_st", "e13_st", "e14_st", "e15_st", "e16_st" };
+inline constexpr const char* kExportStereoNames[] = { "Plugin E01 Stereo", "Plugin E02 Stereo", "Plugin E03 Stereo", "Plugin E04 Stereo",
+	                                                  "Plugin E05 Stereo", "Plugin E06 Stereo", "Plugin E07 Stereo", "Plugin E08 Stereo",
+	                                                  "Plugin E09 Stereo", "Plugin E10 Stereo", "Plugin E11 Stereo", "Plugin E12 Stereo",
+	                                                  "Plugin E13 Stereo", "Plugin E14 Stereo", "Plugin E15 Stereo", "Plugin E16 Stereo" };
+inline constexpr const char* kExportKeys[] = { "e01", "e02", "e03", "e04", "e05", "e06", "e07", "e08",
+	                                           "e09", "e10", "e11", "e12", "e13", "e14", "e15", "e16" };
+inline constexpr const char* kExportNames[] = { "Plugin E01", "Plugin E02", "Plugin E03", "Plugin E04", "Plugin E05", "Plugin E06",
+	                                            "Plugin E07", "Plugin E08", "Plugin E09", "Plugin E10", "Plugin E11", "Plugin E12",
+	                                            "Plugin E13", "Plugin E14", "Plugin E15", "Plugin E16" };
+inline constexpr const char* kExportShort[] = { "E01", "E02", "E03", "E04", "E05", "E06", "E07", "E08",
+	                                            "E09", "E10", "E11", "E12", "E13", "E14", "E15", "E16" };
+inline constexpr const char* kExportOnKeys[] = { "e01_on", "e02_on", "e03_on", "e04_on", "e05_on", "e06_on", "e07_on", "e08_on",
+	                                             "e09_on", "e10_on", "e11_on", "e12_on", "e13_on", "e14_on", "e15_on", "e16_on" };
+inline constexpr const char* kExportBiKeys[] = { "e01_bi", "e02_bi", "e03_bi", "e04_bi", "e05_bi", "e06_bi", "e07_bi", "e08_bi",
+	                                             "e09_bi", "e10_bi", "e11_bi", "e12_bi", "e13_bi", "e14_bi", "e15_bi", "e16_bi" };
+inline constexpr const char* kExportOnNames[] = { "Plugin E01 Bound", "Plugin E02 Bound", "Plugin E03 Bound", "Plugin E04 Bound",
+	                                              "Plugin E05 Bound", "Plugin E06 Bound", "Plugin E07 Bound", "Plugin E08 Bound",
+	                                              "Plugin E09 Bound", "Plugin E10 Bound", "Plugin E11 Bound", "Plugin E12 Bound",
+	                                              "Plugin E13 Bound", "Plugin E14 Bound", "Plugin E15 Bound", "Plugin E16 Bound" };
+inline constexpr const char* kExportBiNames[] = { "Plugin E01 Bipolar", "Plugin E02 Bipolar", "Plugin E03 Bipolar", "Plugin E04 Bipolar",
+	                                              "Plugin E05 Bipolar", "Plugin E06 Bipolar", "Plugin E07 Bipolar", "Plugin E08 Bipolar",
+	                                              "Plugin E09 Bipolar", "Plugin E10 Bipolar", "Plugin E11 Bipolar", "Plugin E12 Bipolar",
+	                                              "Plugin E13 Bipolar", "Plugin E14 Bipolar", "Plugin E15 Bipolar", "Plugin E16 Bipolar" };
 
-constexpr std::array<device::ParamDesc, kBankSize + 3> makeParams() {
-	std::array<device::ParamDesc, kBankSize + 3> p {};
+constexpr std::array<device::ParamDesc, kParamCount> makeParams() {
+	std::array<device::ParamDesc, kParamCount> p {};
 	// BOUND: a stepped count, not modulatable, no host slot, and hidden by a gate that is never open (a control whose gate is itself, with an empty mask).
 	p[0] = device::ParamDesc { .key = kKeys[0], .name = kNames[0], .min = 0.0, .max = static_cast<double>(kBankSize), .def = 0.0,
 		                       .stepped = true, .unit = device::Unit::Number, .names = {}, .modulatable = false,
@@ -108,10 +148,34 @@ constexpr std::array<device::ParamDesc, kBankSize + 3> makeParams() {
 		                                   .stepped = true, .unit = device::Unit::Number, .names = {}, .modulatable = false,
 		                                   .tooltip = "Which bound controls the plugin lets a host modulate (kept by the device)",
 		                                   .gateControl = 0, .gateMask = 0, .hostSlot = false, .derived = true };
-	p[kBankSize + 2] = device::ParamDesc { .key = kKeys[kBankSize + 2], .name = kNames[kBankSize + 2], .min = 0.0, .max = 1.0, .def = 1.0,
+	p[kEnableControl] = device::ParamDesc { .key = kKeys[kEnableControl], .name = kNames[kEnableControl], .min = 0.0, .max = 1.0, .def = 1.0,
 		                                   .stepped = true, .unit = device::Unit::Choice, .names = kOffOnNames, .modulatable = true,
 		                                   .tooltip = "Whether the hosted plugin runs (off: the signal passes dry and the plugin is not run)" };
+	for (size_t k = 0; k < kExportCount; ++k) {
+		p[exportOnControl(k)] = device::ParamDesc { .key = kExportOnKeys[k], .name = kExportOnNames[k], .min = 0.0, .max = 1.0, .def = 0.0,
+			                                        .stepped = true, .unit = device::Unit::Number, .names = {}, .modulatable = false,
+			                                        .tooltip = "Whether this export is bound to an output the plugin has (kept by the device)",
+			                                        .gateControl = 0, .gateMask = 0, .hostSlot = false, .derived = true };
+		p[exportBipolarControl(k)] = device::ParamDesc { .key = kExportBiKeys[k], .name = kExportBiNames[k], .min = 0.0, .max = 1.0, .def = 0.0,
+			                                             .stepped = true, .unit = device::Unit::Number, .names = {}, .modulatable = false,
+			                                             .tooltip = "Whether this export's output swings both ways (kept by the device)",
+			                                             .gateControl = 0, .gateMask = 0, .hostSlot = false, .derived = true };
+		p[exportStereoControl(k)] = device::ParamDesc { .key = kExportStereoKeys[k], .name = kExportStereoNames[k], .min = 0.0, .max = 1.0, .def = 0.0,
+			                                            .stepped = true, .unit = device::Unit::Number, .names = {}, .modulatable = false,
+			                                            .tooltip = "Whether this export's output has a left and a right (kept by the device)",
+			                                            .gateControl = 0, .gateMask = 0, .hostSlot = false, .derived = true };
+	}
 	return p;
+}
+
+constexpr std::array<device::SourceDesc, kExportCount> makeOutputs() {
+	std::array<device::SourceDesc, kExportCount> o {};
+	for (size_t k = 0; k < kExportCount; ++k) {
+		o[k] = device::SourceDesc { .key = kExportKeys[k], .name = kExportNames[k], .bipolar = true,
+			                        .bipolarControl = static_cast<int>(exportBipolarControl(k)), .pairWhile = static_cast<int>(exportStereoControl(k)),
+			                        .cardHidden = true, .shortName = kExportShort[k], .enableControl = static_cast<int>(exportOnControl(k)) };
+	}
+	return o;
 }
 
 constexpr std::array<uint8_t, kBankSize> makeFace() {
@@ -123,7 +187,8 @@ constexpr std::array<uint8_t, kBankSize> makeFace() {
 }
 } // namespace detail
 
-inline constexpr std::array<device::ParamDesc, kBankSize + 3> kParamDescs = detail::makeParams();
+inline constexpr std::array<device::ParamDesc, kParamCount> kParamDescs = detail::makeParams();
+inline constexpr std::array<device::SourceDesc, kExportCount> kExportOutputs = detail::makeOutputs();
 inline constexpr std::array<uint8_t, kBankSize> kFaceOrder = detail::makeFace();
 
 inline constexpr const char* kTags[] = { "utility", "fx" };
@@ -137,10 +202,15 @@ inline constexpr device::Traits kTraits {
 	.enableControl = static_cast<int>(kEnableControl),
 	.faceOrder = kFaceOrder,
 	.tags = kTags,
+	// THE EXPORTS COME FROM THE PLUGIN'S PROCESS CALLS: in the modulator strip, where only the mod road runs, they would never move.
+	.outputsFromAudio = true,
 };
 
 extern const device::AudioOps kAudioOps;
 extern const device::BodyOps kBodyOps;
+/// THE EXPORTS' MOD ROAD, over the same object: each export's value is the plugin's output as it stood after its last process call, so a destination reads it
+/// one tick later, as it reads our own modulators.
+extern const device::ModOps kModOps;
 
 /// TEST ONLY — what the device made of its plugin.
 struct Status {
@@ -189,6 +259,28 @@ int acquireControl(void* storage, uint32_t id);
 void setParamValue(void* storage, uint32_t id, double value);
 /// A HAND ON PARAMETER `id` IN THE CARD'S LIST: it is the last touched, as one moved in the plugin's editor is.
 void noteTouched(void* storage, uint32_t id);
+/// A DRAG IN THE PLUGIN'S EDITOR WHILE ASSIGNING (param-mod-display's `assign_drag`), for whoever holds the assign: `field` is the device's control the
+/// parameter is reached through (a bank control, taken at the drag's beginning; a declared device's own), `travel` the whole drag so far.
+struct AssignDrag {
+	uint32_t phase = 0;
+	size_t field = 0;
+	double travel = 0.0;
+};
+/// What came since the last call, for `owner`: a drag goes whole to the one that took its beginning. MESSAGE THREAD.
+[[nodiscard]] std::vector<AssignDrag> takeAssignDrags(void* storage, const void* owner);
+/// **A HAND THE PLUGIN'S EDITOR PUT ON A DECLARED CONTROL, FINISHED** (control events, or the parameter's gesture): the device's control, what it stood on
+/// when taken and what the hand left it at. The device has written the row and told the host's parameters; the undo step is an editor's to record.
+struct HandStep {
+	size_t field = 0;
+	float before = 0.0f;
+	float after = 0.0f;
+};
+/// Those finished since the last call. MESSAGE THREAD.
+[[nodiscard]] std::vector<HandStep> takeHandSteps(void* storage);
+/// A DECLARED DEVICE's control `field` touched (its card, a pick in the editor): the last touched is then that field. And what stands on it (`DeviceHost`
+/// routes and slots, the bits of `controlUse`). Nothing for the Plugin device.
+void noteTouchedField(void* storage, size_t field);
+[[nodiscard]] uint32_t useOfField(const void* storage, size_t field);
 /// **A MODULATION ASSIGN RUNNING IN AN EDITOR**, held for as long as what is returned lives: the frame around the plugin's editor glows while any hold stands (an
 /// Escape in that frame puts the glow out). Dropping the hold calls nothing of the host's, and is safe after the device has gone.
 [[nodiscard]] std::shared_ptr<void> holdAssign(void* storage);
@@ -226,6 +318,8 @@ struct FaceInfo {
 	/// Why a blocklisted plugin is not loaded and where to clear it; empty otherwise.
 	std::string notice;
 	bool missing = false;
+	/// A DECLARED DEVICE WHOSE CONTROLS REACH NOTHING: its plugin is not running, or declares nothing this version can read.
+	bool deaf = false;
 	size_t bound = 0;
 	std::vector<std::string> boundNames;
 	/// The parameter last touched, in the plugin's editor or in the list (-1: none yet), and a count that moves with every touch.
@@ -236,12 +330,42 @@ struct FaceInfo {
 	uint32_t escapes = 0;
 };
 
+/// WHAT THE FACE SAYS OF A DECLARED DEVICE WHOSE RUNNING PLUGIN DECLARES NOTHING THIS VERSION CAN READ.
+inline constexpr const char* kUnreadDeclarationMessage = "this version can't read its declaration";
+
 /// WHAT THE FACE SAYS WHEN A TOUCH FINDS NO CONTROL TO GIVE.
 inline constexpr const char* kBankFullMessage = "16 plugin parameters in use: remove a route or a host pin to use another";
 [[nodiscard]] FaceInfo faceInfo(const void* storage);
 void setEditorGlowColor(void* storage, uint32_t rgb);
+/// **PUBLISH WHAT THE PLUGIN'S OWN EDITOR READS, NOW** (the draft param-mod-display extension, `guest/param_mod_display.h`; message thread): the bindings, the
+/// arming, the colours, and the REACH of the routes onto each bound control, asked of the host that owns the routes (`LeafServices::routeReach`), into the snapshot
+/// the editor reads from any thread. The generation it reads moves only when something in it changed. The device publishes on its own beats: a bind, an arming,
+/// `service`, and a timer that runs while its editor is open (a route edited elsewhere tells the device nothing). A card may call this too; it adds nothing but
+/// promptness.
+void publishModDisplay(void* storage);
+
+/// **THE EXPORT BANK, FOR THE CARD AND THE CASES** (message thread): export `k`'s binding (false when unbound), and which exports are ON (bound to an output the
+/// running plugin has) as a bit mask: what the card shows, and nothing else.
+[[nodiscard]] bool exportOf(const void* storage, size_t k, ExportBinding* out);
+[[nodiscard]] uint32_t exportsOnMask(const void* storage);
+/// **BIND EXPORT `k` TO THE PLUGIN'S OUTPUT `outputId`** (message thread; `k` at most the next free export): the export reads that output from now on, its name
+/// follows, and the patch is dirty. False for an output the running plugin does not declare.
+bool bindExport(void* storage, size_t k, uint32_t outputId);
+/// TEST ONLY — export `k`'s published value (what `ModOps::outputAt` answers), and whether the device holds its plugin awake because an export is routed.
+[[nodiscard]] float exportValueForTest(const void* storage, size_t k);
+
 /// TEST ONLY — the frame around the open editor, or null.
 [[nodiscard]] const hosting::PluginFrame* frameForTest(const void* storage);
+
+/// TEST ONLY — told of each record the plugin's editor reads and of each press the host takes from it (a click or a drag's beginning), on the thread that
+/// asked and under the display's lock: a watcher calls nothing back. Set while no editor reads.
+struct EditorWatch {
+	std::function<void(uint32_t paramId, const owlet_param_mod_display& record)> read;
+	std::function<void(uint32_t paramId)> taken;
+	std::function<void(const char* key, const owlet_param_mod_display& record)> readControl;
+	std::function<void(const char* key)> takenControl;
+};
+void watchEditorForTest(void* storage, EditorWatch watch);
 
 /// TEST ONLY — the loaded plugin (null when there is none), for a test that knows its format and reads a probe's counts.
 [[nodiscard]] const hosting::HostedPlugin* hostedForTest(const void* storage);
@@ -249,8 +373,9 @@ void setEditorGlowColor(void* storage, uint32_t rgb);
 inline constexpr device::Descriptor kDescriptor {
 	.traits = kTraits,
 	.params = kParamDescs,
-	.outputs = {},
+	.outputs = kExportOutputs,
 	.audio = &kAudioOps,
+	.mod = &kModOps,
 	// THE BODY: which plugin, where from, and what it saved (plugin_body.h).
 	.body = &kBodyOps,
 	.category = device::Category::Utility,

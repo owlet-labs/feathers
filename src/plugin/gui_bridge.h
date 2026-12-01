@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include "rack/device_captions.h"
 #include "fx/sklitter/sklitter_types.h"
 #include "fx/eq/eq_types.h"
 #include "dsp/slice_basis.h"
@@ -1086,8 +1087,35 @@ public:
 				bridge->setDeviceControl(self, control, value);
 			}
 		};
+		// AND A HAND IN A DEVICE'S OWN WINDOW, bracketed for the DAW as one on a card's knob is.
+		gate.controlGesture = [](void* host, DeviceInstanceId self, size_t control, bool begin) {
+			auto* bridge = static_cast<ParamBridge*>(host);
+			if (begin) {
+				bridge->touchControl(self, control);
+				bridge->beginControlGesture(self, control);
+			}
+			else {
+				bridge->endControlGesture(self, control);
+			}
+		};
+		// AND THE ROUTES' REACH INTO A DEVICE IN THE LANE, from this bridge, which owns the routes and every source's polarity.
+		gate.reachHost = b;
+		gate.routeReach = &ParamBridge::routeReachOver;
+		gate.captionHost = const_cast<ParamBridge*>(b); // a bridge is never const-defined
+		gate.setOutputCaptions = [](void* bridge, DeviceInstanceId self, std::span<const device::OutputCaption> captions) {
+			static_cast<ParamBridge*>(bridge)->setOutputCaptions(self, captions);
+		};
+		gate.outputRouted = [](const void* bridge, DeviceInstanceId self, size_t output) {
+			bool any = false;
+			static_cast<const ParamBridge*>(bridge)->forEachRoute([&](const backplane::Route& r) {
+				any = any || r.source == backplane::Source::output(self, output);
+			});
+			return any;
+		};
 		return gate;
 	}
+	/// THE ROUTES' REACH INTO `self`'s CONTROL `control` (the gate's `routeReach`), answered through the bridge's device host. Message thread.
+	static bool routeReachOver(const void* bridge, DeviceInstanceId self, size_t control, float* lo, float* hi);
 
 	/// **THE POOL, FOR A CHAIN IN THE LANE** (host slots T11) — the maker the plugin hands `Synth::setSlotLinkMaker`
 	/// over this bridge, beside the gate: a control inside a rack in the lane takes its slot from THIS pool, by
@@ -1265,6 +1293,21 @@ public:
 	[[nodiscard]] backplane::DeviceView devices() const noexcept { return chains_.devices(); }
 	/// **WHY A ROUTE ONTO `d` IS REFUSED BY ITS DEVICE NOW**, or null (`AudioOps::routeRefusal`): what a control says when a route cannot land on it.
 	[[nodiscard]] const char* routeRefusalOf(backplane::Destination d) const noexcept { return chains_.routeRefusalOf(d); }
+	/// THE DESTINATION'S OWN REASON, THEN THE PAIR'S: a device's output onto its own control, which this bridge's routing refuses.
+	[[nodiscard]] const char* routeRefusalOf(backplane::Source s, backplane::Destination d) const noexcept {
+		if (const char* why = chains_.routeRefusalOf(d); why != nullptr) {
+			return why;
+		}
+		if (s.isDevice() && !s.isOuter() && !s.isExport() && d.isDevice() && s.device == d.device && !mayRoute(s, d)) {
+			return rack::ChainRecord::kSelfRouteRefusal;
+		}
+		return nullptr;
+	}
+	/// WHAT A DEVICE CALLS ITSELF AND ITS OUTPUTS AT RUN TIME (`LeafServices::setOutputCaptions`), told to every output-label listener whose name moved.
+	void setOutputCaptions(DeviceInstanceId device, std::span<const device::OutputCaption> captions) {
+		captions_.set(device, captions, [&](size_t output) { outputLabelSubscribers_.notify(device, output == device::kDeviceCaption ? 0 : output); });
+	}
+	[[nodiscard]] std::string deviceCaptionOf(DeviceInstanceId device) const { return std::string(captions_.deviceOf(device)); }
 	/// The device `id`, in either chain, or null.
 	[[nodiscard]] const device::Descriptor* descriptorOf(DeviceInstanceId id) const noexcept;
 
@@ -1925,6 +1968,7 @@ private:
 	rack::DeviceViews cardViews_;
 	/// WHAT EACH DEVICE'S OUTPUTS ARE CALLED — see `outputLabel`. Beside the folds, on their road and rule.
 	rack::DeviceLabels outputLabels_;
+	rack::DeviceCaptions captions_;
 	/// Told when one moves (`subscribeOutputLabel`). Main thread only.
 	device::Subscribers<DeviceInstanceId, size_t> outputLabelSubscribers_;
 	/// WHICH OUTPUTS EACH DEVICE'S CARD SHOWS — see `outputsShown`. Absent: all.

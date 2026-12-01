@@ -37,6 +37,7 @@
 // No synthetic input, no pointer moved, nothing touched outside this process's own window.
 
 #include "fx/filter/filter_types.h"
+#include "fx/plugin/plugin_types.h"
 #include "fx/owltt/owltt_types.h"
 #include "fx/automod/automod_types.h"
 #include "mod/lfo/lfo_types.h"
@@ -714,6 +715,8 @@ int main(int argc, char** argv) {
 	int rackArmMacro = 0;
 	/// `--chain-window` (backlog OC): the CHAIN device's window over a running body with a filter and a delay in it.
 	bool chainWindow = false;
+	/// --plugin-instance: the hosted Plugin device RUNNING, built over the plugin FEATHERS_GUEST_PATH names and filed for its card (no engine runs here).
+	bool pluginInstance = false;
 	/// `--chain-rack <mode>:<chains>:<band count index>` with `--chain-window`: a RACK beside the Filter in the window's
 	/// horizontal chain, in that mode with that many chains — the h-chain venue for the Rack card's height.
 	std::string chainRack;
@@ -1344,6 +1347,10 @@ int main(int argc, char** argv) {
 			chainWindow = true;
 			continue;
 		}
+		if (arg == "--plugin-instance") {
+			pluginInstance = true;
+			continue;
+		}
 		if (arg == "--rack-chains" && i + 1 < argc) {
 			const std::string spec = argv[++i];
 			rackChains = std::atoi(spec.c_str());
@@ -1635,6 +1642,28 @@ int main(int argc, char** argv) {
 		            "empty lane (addFxDevice answered %zu, which is its refusal)\n",
 		            tag, slot);
 		return 1;
+	}
+	if (!rackMode && pluginInstance) {
+		// THE DEVICE AS THE ENGINE BUILDS IT (construct, prepare: the plugin opens and its exports prefill), then filed for the card; held to the process' end.
+		const device::AudioOps& ops = fx::plugin::kAudioOps;
+		void* held = ::operator new(ops.stateBytes, std::align_val_t { ops.stateAlign });
+		ops.construct(held);
+		ops.prepare(held, 48000.0, 4096);
+		bridge.fxBodies().attach(bridge.fxDeviceAt(slot), held);
+		// ITS NAMES THROUGH THE LANE'S GATE, as the synth's converger hands them (the captions road), and one beat so it says them.
+		static device::OuterGate gate;
+		gate = ParamBridge::outerGateOver(&bridge, bridge.fxDeviceAt(slot));
+		device::LeafServices services;
+		services.host = &gate;
+		services.self = bridge.fxDeviceAt(slot);
+		services.setOutputCaptions = [](void* h, DeviceInstanceId self, std::span<const device::OutputCaption> c) {
+			auto* g = static_cast<device::OuterGate*>(h);
+			g->setOutputCaptions(g->captionHost, self, c);
+		};
+		ops.setHost(held, services);
+		ops.service(held);
+		std::printf("plugin:   running instance filed, exports on 0x%x, E01 called \"%s\"\n", fx::plugin::exportsOnMask(held),
+		            bridge.outputLabel(bridge.fxDeviceAt(slot), 0).c_str());
 	}
 	if (!rackMode) {
 		bridge.refresh();

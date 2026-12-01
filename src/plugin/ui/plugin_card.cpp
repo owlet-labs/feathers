@@ -17,6 +17,8 @@
 
 #include "plugin/ui/plugin_card.h"
 
+#include "fx/plugin/declared_device.h"
+
 #include "plugin/ui/hosted_window.h"
 
 #include "plugin/ui/mod_readout.h"
@@ -60,17 +62,25 @@ public:
 		desc_.unit = device::Unit::Number;
 	}
 
+	/// A DECLARED PLUGIN'S ROW is one of the device's own controls, which does everything a control does.
+	/// `plainParam`, for a parameter the plugin does not declare, is its id: the plugin has words for its values.
+	void pointDeclared(DeviceControl* control, size_t field, std::optional<uint32_t> plainParam) {
+		declared_ = control;
+		field_ = field;
+		plainParam_ = plainParam;
+	}
+
 	void point(const pl::ParamRow* row) {
 		row_ = row != nullptr ? *row : pl::ParamRow {};
 		pointed_ = row != nullptr;
 		desc_.name = row_.name.c_str();
 		desc_.modulatable = pointed_ && row_.modulatable;
 	}
-	[[nodiscard]] bool pointed() const { return pointed_; }
+	[[nodiscard]] bool pointed() const { return pointed_ || declared_ != nullptr; }
 	[[nodiscard]] uint32_t id() const { return row_.id; }
 	[[nodiscard]] bool held() const { return held_; }
 
-	const device::ParamDesc& desc() const override { return desc_; }
+	const device::ParamDesc& desc() const override { return declared_ != nullptr ? declared_->desc() : desc_; }
 	double value() const override {
 		if (const DeviceControl* c = bound()) {
 			return c->value();
@@ -81,8 +91,11 @@ public:
 		}
 		return std::clamp((pl::paramValueOf(s, row_.id) - row_.min) / (row_.max - row_.min), 0.0, 1.0);
 	}
+	/// A DECLARED PLUGIN'S ROW THAT REACHES NOTHING (the plugin not running, or its declaration unread) is greyed and offers nothing, and what stands on it is
+	/// kept.
+	const char* unavailable() const override { return card_.deaf() ? "nothing set here reaches the plugin now: see the card's top line" : nullptr; }
 	void setValue(double value) override {
-		if (row_.unavailable) {
+		if (row_.unavailable || card_.deaf()) {
 			return; // its route is kept; the plugin takes nothing from us on it now
 		}
 		touched();
@@ -96,7 +109,7 @@ public:
 		}
 	}
 	device::ModDisplay display() const override {
-		if (row_.unavailable) {
+		if (row_.unavailable || card_.deaf()) {
 			device::ModDisplay quiet; // no glow and no ring where nothing is sent
 			quiet.base = value();
 			quiet.modulated = quiet.base;
@@ -169,6 +182,16 @@ public:
 	}
 	/// THE PLUGIN'S OWN WORDS for where its parameter stands.
 	std::string text() const override {
+		if (declared_ != nullptr) {
+			void* s = card_.surface();
+			if (s == nullptr || !plainParam_.has_value()) {
+				return declared_->text();
+			}
+			const device::ParamDesc& d = declared_->desc();
+			const double plain = d.min + declared_->value() * (d.max - d.min);
+			const std::string words = pl::paramTextOf(s, *plainParam_, d.stepped ? std::round(plain) : plain);
+			return words.empty() ? declared_->text() : words;
+		}
 		void* s = card_.surface();
 		if (s == nullptr || !pointed_) {
 			return {};
@@ -182,7 +205,9 @@ public:
 	}
 	[[nodiscard]] device::HostSlotStatus hostSlot() const override {
 		if (const DeviceControl* c = bound()) {
-			return c->hostSlot();
+			device::HostSlotStatus status = c->hostSlot();
+			status.canExpose = status.canExpose && !card_.deaf(); // a pin that stands is said; no new one is offered onto nothing
+			return status;
 		}
 		// UNBOUND: a host with a pool offers the verb (asked of the enable, which always takes a slot).
 		device::HostSlotStatus status = card_.host_.hostSlotOf(card_.device_, pl::kEnableControl);
@@ -204,6 +229,18 @@ public:
 		return c != nullptr && c->unpinFromHost();
 	}
 	[[nodiscard]] uint64_t hostSlotGeneration() const noexcept override { return card_.host_.hostSlotGeneration(); }
+	[[nodiscard]] const char* routeRefusal() const override { return declared_ != nullptr ? declared_->routeRefusal() : nullptr; }
+	[[nodiscard]] const char* tooltipOverride() const override { return declared_ != nullptr ? declared_->tooltipOverride() : nullptr; }
+	void releaseValue(double value) override {
+		if (card_.deaf()) {
+			return;
+		}
+		if (declared_ != nullptr) {
+			declared_->releaseValue(value);
+			return;
+		}
+		setValue(value);
+	}
 
 	[[nodiscard]] ModState* routingState() const override { return card_.mod_; }
 	[[nodiscard]] EditHistory* recordsInto() const override { return card_.history_; }
@@ -224,23 +261,38 @@ public:
 
 private:
 	[[nodiscard]] DeviceControl* bound() const {
+		if (declared_ != nullptr) {
+			return declared_;
+		}
 		void* s = card_.surface();
 		const int k = s != nullptr && pointed_ ? pl::controlOf(s, row_.id) : -1;
 		return k >= 0 ? &card_.control(static_cast<size_t>(k)) : nullptr;
 	}
 	/// The parameter's bank control, taken now if it has none; null (and the face says why) when all are in use.
 	DeviceControl* take() {
+		if (card_.deaf()) {
+			return nullptr;
+		}
+		if (declared_ != nullptr) {
+			return declared_;
+		}
 		void* s = card_.surface();
 		const int k = s != nullptr && pointed_ ? pl::acquireControl(s, row_.id) : -1;
 		return k >= 0 ? &card_.control(static_cast<size_t>(k)) : nullptr;
 	}
 	void touched() {
-		if (void* s = card_.surface(); s != nullptr && pointed_) {
+		if (void* s = card_.surface(); s != nullptr && declared_ != nullptr) {
+			pl::noteTouchedField(s, field_);
+		}
+		else if (s != nullptr && pointed_) {
 			pl::noteTouched(s, row_.id);
 		}
 	}
 
 	PluginCard& card_;
+	DeviceControl* declared_ = nullptr;
+	size_t field_ = 0;
+	std::optional<uint32_t> plainParam_;
 	pl::ParamRow row_;
 	bool pointed_ = false;
 	bool held_ = false;
@@ -251,6 +303,16 @@ private:
 
 PluginCard::PluginCard(backplane::DeviceHost& host, WidgetRegistry&, DeviceInstanceId id, Notifier* notifier)
     : host_(host), device_(id), notifier_(notifier) {
+	const device::Descriptor* d = host.descriptorOf(id);
+	if (const hosting::DeclaredShape* shape = pl::declared::shapeOfDescriptor(d); shape != nullptr) {
+		declared_ = d;
+		for (size_t k = 0; k < shape->said.controls.size(); ++k) {
+			if ((shape->said.controls[k].flags & hosting::kRetainedControl) == 0u) {
+				shownDeclared_.push_back(k); // what only the patch knows is shown nowhere
+			}
+		}
+		declaredControls_.resize(d->params.size());
+	}
 	pinned_ = std::make_unique<Knob>(row(0), "", notifier_);
 	pinned_->setLabelPlacement(Knob::LabelPlacement::Right);
 	pinned_->setFaceDiameter(KnobList::kKnobDiameter);
@@ -281,9 +343,25 @@ PluginCard::PluginCard(backplane::DeviceHost& host, WidgetRegistry&, DeviceInsta
 	// What the device reported before this card stood is not news to it.
 	refusalsSeen_ = face_.refusals;
 	escapesSeen_ = face_.escapes;
+	if (void* s = surface(); s != nullptr && declared_ != nullptr) {
+		(void)pl::takeHandSteps(s);
+	}
 }
 
-PluginCard::~PluginCard() = default;
+PluginCard::~PluginCard() { endGuestDrag(); }
+
+void PluginCard::takeGuestHands() {
+	void* s = surface();
+	if (s == nullptr || declared_ == nullptr) {
+		return;
+	}
+	// ONE UNDO STEP FOR EACH HAND, as a drag on our own knob records: the value is in the row already.
+	for (const pl::HandStep& step : pl::takeHandSteps(s)) {
+		if (history_ != nullptr) {
+			history_->record(std::make_unique<DeviceValueEdit>(host_, device_, step.field, static_cast<double>(step.before), static_cast<double>(step.after)));
+		}
+	}
+}
 
 DeviceControl& PluginCard::control(size_t k) const {
 	if (controls_[k] == nullptr) {
@@ -299,16 +377,39 @@ PluginRowControl& PluginCard::row(size_t slot) const {
 	return *rows_[slot];
 }
 
+std::optional<uint32_t> PluginCard::plainParamOf(size_t field) const {
+	const hosting::DeclaredShape* shape = pl::declared::shapeOfDescriptor(declared_);
+	if (shape == nullptr || field >= shape->said.controls.size() || (shape->said.controls[field].flags & hosting::kPlainControl) == 0u) {
+		return std::nullopt;
+	}
+	return shape->said.controls[field].paramId;
+}
+
+DeviceControl& PluginCard::declaredControl(size_t k) const {
+	if (declaredControls_[k] == nullptr) {
+		declaredControls_[k] = std::make_unique<DeviceControl>(host_, device_, *declared_, k, mod_, history_);
+	}
+	return *declaredControls_[k];
+}
+
 size_t PluginCard::count() const {
 	void* s = surface();
-	if (s == nullptr) {
-		return 0;
+	if (inUseOnly_) {
+		return s != nullptr ? shownRows_.size() : 0;
 	}
-	return inUseOnly_ ? shownRows_.size() : pl::paramCount(s);
+	if (declared_ != nullptr) {
+		return shownDeclared_.size();
+	}
+	return s != nullptr ? pl::paramCount(s) : 0;
 }
 
 device::Modulatable& PluginCard::bind(size_t slot, size_t item) {
 	PluginRowControl& control = row(slot);
+	if (declared_ != nullptr) {
+		const size_t field = shownDeclared_[rowOfItem(item)];
+		control.pointDeclared(&declaredControl(field), field, plainParamOf(field));
+		return control;
+	}
 	void* s = surface();
 	control.point(s != nullptr ? pl::paramRow(s, rowOfItem(item)) : nullptr);
 	return control;
@@ -317,6 +418,9 @@ device::Modulatable& PluginCard::bind(size_t slot, size_t item) {
 bool PluginCard::held(size_t slot) const { return row(slot).held(); }
 
 std::string PluginCard::name(size_t item) const {
+	if (declared_ != nullptr) {
+		return declared_->params[shownDeclared_[rowOfItem(item)]].name;
+	}
 	void* s = surface();
 	const pl::ParamRow* p = s != nullptr ? pl::paramRow(s, rowOfItem(item)) : nullptr;
 	return p != nullptr ? p->name : std::string {};
@@ -333,8 +437,13 @@ const device::ParamDesc& PluginCard::InUseControl::desc() const {
 
 bool PluginCard::syncInUse() {
 	void* s = surface();
-	std::vector<uint32_t> ids;
-	for (size_t k = 0; s != nullptr && k < pl::kBankSize; ++k) {
+	std::vector<uint32_t> ids; // the parameters of the bank's controls in use; of a declared device, its own controls in use
+	for (size_t i = 0; s != nullptr && declared_ != nullptr && i < shownDeclared_.size(); ++i) {
+		if (pl::useOfField(s, shownDeclared_[i]) != 0u) {
+			ids.push_back(static_cast<uint32_t>(shownDeclared_[i]));
+		}
+	}
+	for (size_t k = 0; s != nullptr && declared_ == nullptr && k < pl::kBankSize; ++k) {
 		pl::Binding b;
 		if (pl::useOfControl(s, k) != 0u && pl::bindingOf(s, k, &b)) {
 			ids.push_back(b.id);
@@ -349,7 +458,12 @@ bool PluginCard::syncInUse() {
 	inUseList_ = list;
 	// THE ROWS OF THE DEVICE'S LIST THAT CARRY ONE OF THEM, in that list's order: a row does not move because something was put on it.
 	shownRows_.clear();
-	for (size_t i = 0, n = s != nullptr ? pl::paramCount(s) : 0; i < n && shownRows_.size() < inUseIds_.size(); ++i) {
+	for (size_t i = 0; declared_ != nullptr && i < shownDeclared_.size(); ++i) {
+		if (std::binary_search(inUseIds_.begin(), inUseIds_.end(), static_cast<uint32_t>(shownDeclared_[i]))) {
+			shownRows_.push_back(i);
+		}
+	}
+	for (size_t i = 0, n = s != nullptr && declared_ == nullptr ? pl::paramCount(s) : 0; i < n && shownRows_.size() < inUseIds_.size(); ++i) {
 		if (std::binary_search(inUseIds_.begin(), inUseIds_.end(), pl::paramRow(s, i)->id)) {
 			shownRows_.push_back(i);
 		}
@@ -377,7 +491,7 @@ void PluginCard::showInUseOnly(bool only) {
 
 visage::Bounds PluginCard::headChipBounds() const {
 	void* s = surface();
-	if (folded() || s == nullptr || pl::paramCount(s) == 0) {
+	if (folded() || s == nullptr || (declared_ != nullptr ? shownDeclared_.empty() : pl::paramCount(s) == 0)) {
 		return {};
 	}
 	if (headEdge() == CardHeadEdge::Left) {
@@ -397,7 +511,8 @@ void PluginCard::drawHeadExtras(visage::Canvas& canvas) { drawSlotMenu(canvas, k
 
 device::Modulatable* PluginCard::enableModulatable() {
 	if (enable_ == nullptr) {
-		enable_ = std::make_unique<DeviceControl>(host_, device_, pl::kDescriptor, pl::kEnableControl, mod_, history_);
+		const size_t at = declared_ != nullptr ? static_cast<size_t>(declared_->traits.enableControl) : pl::kEnableControl;
+		enable_ = std::make_unique<DeviceControl>(host_, device_, *descriptor(), at, mod_, history_);
 	}
 	return enable_.get();
 }
@@ -414,6 +529,11 @@ void PluginCard::setModulation(ModState* mod, EditHistory* history) {
 			c->setModulation(mod, history);
 		}
 	}
+	for (auto& c : declaredControls_) {
+		if (c != nullptr) {
+			c->setModulation(mod, history);
+		}
+	}
 	if (enable_ != nullptr) {
 		enable_->setModulation(mod, history);
 	}
@@ -425,6 +545,16 @@ float PluginCard::laneHeightAt(float width) const {
 	}
 	// A LANE THAT RUNS ACROSS GIVES EVERY CARD ITS HEIGHT; one that runs down asks the card, which takes what its rows need.
 	return laneAxis() == LaneAxis::Horizontal ? kCardUnitHeight : fittedHeight(width);
+}
+
+size_t PluginCard::outputRowCap() const {
+	if (laneAxis() != LaneAxis::Horizontal) {
+		return kOutputRows;
+	}
+	const float card = height() > 0.0f ? static_cast<float>(height()) : kCardUnitHeight;
+	const float list = static_cast<float>(kListRows) * KnobList::kPitch - KnobList::kRowGap;
+	const float room = std::floor((card - listTop() - list - kRowGap) / kCardOutputStripHeight);
+	return static_cast<size_t>(std::clamp(room, 1.0f, static_cast<float>(kOutputRows)));
 }
 
 float PluginCard::listTop() const { return pinnedTop() + KnobList::kRowHeight + 2.0f * kRowGap; }
@@ -477,8 +607,9 @@ void PluginCard::layOut() {
 	// `setBounds` UNCONDITIONALLY, so a scale change reaches every knob (CLAUDE.md's DPI rule).
 	pinned_->setBounds(left, top, std::max(0.0f, width - KnobList::kBarGrab), KnobList::kRowHeight);
 	pinned_->setVisible(open && row(0).pointed());
-	const float strip = laneAxis() == LaneAxis::Vertical ? outputStripHeight() : 0.0f;
-	list_->setBounds(left, listTop(), width, std::max(0.0f, static_cast<float>(height()) - listTop() - kRowGap - strip));
+	// DOWN TO THE OUTPUTS STRIP: the chips of the exports the card shows have rows of their own under the list.
+	const visage::Bounds body = ownFrame().body;
+	list_->setBounds(left, listTop(), width, std::max(0.0f, body.y() + body.height() - listTop() - kRowGap));
 	list_->setVisible(open);
 	const visage::Bounds chip = headChipBounds();
 	inUseChip_->setLabel(headEdge() == CardHeadEdge::Left ? "Use" : "In use"); // a spine is as wide as the short word
@@ -494,6 +625,7 @@ void PluginCard::refreshFace() {
 		face_ = {};
 		face_.name = "Plugin";
 		face_.status = "not running";
+		face_.deaf = declared_ != nullptr;
 		editor_ = {};
 		return;
 	}
@@ -511,7 +643,7 @@ void PluginCard::toggleEditor() {
 	}
 	else {
 		// IN OUR DETACHED KIND OF WINDOW, its head standing for this device; where the platform has none, in the plain frame.
-		PluginWindowHead head { &host_, &pl::kDescriptor, device_, face_.name, windowMenu(), instanceTintFor(device_, nest()), nest() };
+		PluginWindowHead head { &host_, descriptor(), device_, face_.name, windowMenu(), instanceTintFor(device_, nest()), nest() };
 		(void)pl::openEditor(s, nativeWindowAbove(*this), static_cast<double>(dpiScale()), pluginWindowMaker(std::move(head)));
 	}
 	updateContent();
@@ -542,8 +674,10 @@ void PluginCard::syncAssign() {
 		assignHold_.reset();
 		assignOn_ = nullptr;
 	}
-	// THE ASSIGN IS THE EDITOR'S, held on the device while a source is armed. Taken back before another is taken: the instance may be a new one.
-	if (const bool armed = mod_ != nullptr && mod_->armed(); !armed || assignOn_ != s) {
+	// THE ASSIGN IS THE EDITOR'S, held on the device while a source is armed AND NOT SUSPENDED (Alt held pauses it here and, by this, in the plugin's own
+	// editor: its look goes and its presses are the plugin's own again). Taken back before another is taken: the instance may be a new one.
+	// A DEVICE WHOSE CONTROLS REACH NOTHING takes no assign: its editor is not marked as waiting for one.
+	if (const bool armed = mod_ != nullptr && mod_->assigning() && !now.deaf; !armed || assignOn_ != s) {
 		assignHold_.reset();
 		assignOn_ = nullptr;
 		if (armed) {
@@ -559,24 +693,79 @@ void PluginCard::syncAssign() {
 	}
 }
 
+void PluginCard::takeGuestDrags() {
+	void* s = surface();
+	if (s != nullptr && (assignOn_ != nullptr || guestDrag_ != nullptr)) { // (the hold itself points at nothing: only its end matters)
+		for (const pl::AssignDrag& d : pl::takeAssignDrags(s, this)) {
+			if (d.phase == OWLET_PMD_DRAG_BEGIN) {
+				endGuestDrag();
+				DeviceControl& c = declared_ != nullptr ? declaredControl(d.field) : control(d.field - pl::kFirstBank);
+				if (mod_ == nullptr || !c.display().isDestination) {
+					continue;
+				}
+				// AS A PRESS ON OUR OWN KNOB (`Knob::beginRouteDrag`): one undo step opens, and a control the source does not reach yet is given the seed.
+				const float before = c.amountFor(mod_->source());
+				guestDrag_ = &c;
+				guestAnchor_ = before != 0.0f ? before : Knob::kRouteSeedAmount;
+				c.beginAmountGesture();
+				c.setAmount(guestAnchor_);
+			}
+			else if (guestDrag_ != nullptr && d.phase == OWLET_PMD_DRAG_MOVE) {
+				guestDrag_->setAmount(std::clamp(guestAnchor_ + static_cast<float>(d.travel), -device::kMaxAmount, device::kMaxAmount));
+			}
+			else if (d.phase == OWLET_PMD_DRAG_END) {
+				endGuestDrag();
+			}
+		}
+	}
+	if (guestDrag_ != nullptr && (s == nullptr || mod_ == nullptr || !mod_->armed())) {
+		endGuestDrag(); // the assign ended under the hand
+	}
+}
+
+void PluginCard::endGuestDrag() {
+	if (guestDrag_ == nullptr || mod_ == nullptr) {
+		guestDrag_ = nullptr;
+		return;
+	}
+	// AN AMOUNT DRAGGED BACK TO NOTHING IS GONE, as on our own knob.
+	if (const float amount = guestDrag_->amountFor(mod_->source()); amount != 0.0f && std::abs(amount) < device::kAmountUnroutedBelow) {
+		guestDrag_->setAmount(0.0f);
+	}
+	guestDrag_->endAmountGesture();
+	guestDrag_ = nullptr;
+}
+
 bool PluginCard::syncPinned() {
 	PluginRowControl& pin = row(0);
 	if (pin.held()) {
 		return false;
 	}
 	void* s = surface();
-	const pl::ParamRow* found = nullptr;
-	for (size_t i = 0; s != nullptr && face_.lastTouched >= 0 && found == nullptr; ++i) {
-		const pl::ParamRow* p = pl::paramRow(s, i);
-		if (p == nullptr) {
-			break;
-		}
-		found = static_cast<int64_t>(p->id) == face_.lastTouched ? p : nullptr;
+	std::string name;
+	bool pointed = false;
+	if (declared_ != nullptr) {
+		// THE LAST TOUCHED IS A CONTROL OF THE DEVICE'S OWN (its place in the row), where the running plugin still has it.
+		const auto at = std::find_if(shownDeclared_.begin(), shownDeclared_.end(), [this](size_t k) { return static_cast<int64_t>(k) == face_.lastTouched; });
+		pointed = at != shownDeclared_.end();
+		pin.pointDeclared(pointed ? &declaredControl(*at) : nullptr, pointed ? *at : 0, pointed ? plainParamOf(*at) : std::nullopt);
+		name = pointed ? declared_->params[*at].name : "";
 	}
-	pin.point(found);
-	std::string name = found != nullptr ? found->name : std::string {};
-	std::string text = found != nullptr ? pin.text() : std::string {};
-	const bool shown = found != nullptr && !folded();
+	else {
+		const pl::ParamRow* found = nullptr;
+		for (size_t i = 0; s != nullptr && face_.lastTouched >= 0 && found == nullptr; ++i) {
+			const pl::ParamRow* p = pl::paramRow(s, i);
+			if (p == nullptr) {
+				break;
+			}
+			found = static_cast<int64_t>(p->id) == face_.lastTouched ? p : nullptr;
+		}
+		pin.point(found);
+		pointed = found != nullptr;
+		name = pointed ? found->name : std::string {};
+	}
+	std::string text = pointed ? pin.text() : std::string {};
+	const bool shown = pointed && !folded();
 	if (name == pinnedName_ && text == pinnedText_ && shown == pinned_->isVisible()) {
 		return false;
 	}
@@ -590,6 +779,8 @@ bool PluginCard::syncPinned() {
 
 bool PluginCard::updateContent() {
 	syncAssign();
+	takeGuestDrags();
+	takeGuestHands();
 	refreshFace();
 	if (editor_.open) {
 		offerPluginWindowMenu(&host_, device_, windowMenu()); // a window opened from a card that has since gone takes this one's menu
@@ -602,10 +793,23 @@ bool PluginCard::updateContent() {
 			glowGiven_ = rgb;
 			pl::setEditorGlowColor(s, rgb);
 		}
+		// ONE MORE BEAT FOR WHAT THE PLUGIN'S OWN EDITOR READS (the device publishes on its own while the editor is open): a route edited on this card reaches
+		// the editor this frame. The generation the editor polls moves only when something it draws changed.
+		pl::publishModDisplay(s);
+		// THE EXPORTS THE CARD SHOWS ARE THE BOUND ONES THE RUNNING PLUGIN HAS (mod-outputs): an export that is not is offered nowhere.
+		host_.setOutputsShown(device_, pl::exportsOnMask(s));
 	}
-	bool changed = !drawnValid_ || face_.name != drawnName_ || face_.status != drawnStatus_ || noticeShown() != drawnNotice_ || editor_.available != drawnEditorAvailable_;
+	const uint64_t outputs = s != nullptr ? outputsShown() : 0u;
+	if (face_.deaf != drawnDeaf_) {
+		drawnDeaf_ = face_.deaf;
+		list_->reset(); // every row is greyed, or live again
+		pinnedName_.clear();
+		pinned_->redraw();
+	}
+	bool changed = !drawnValid_ || outputs != drawnOutputs_ || face_.name != drawnName_ || face_.status != drawnStatus_ || noticeShown() != drawnNotice_ || editor_.available != drawnEditorAvailable_;
 	if (changed) {
 		drawnValid_ = true;
+		drawnOutputs_ = outputs;
 		drawnName_ = face_.name;
 		drawnStatus_ = face_.status;
 		drawnNotice_ = noticeShown();

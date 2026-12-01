@@ -31,6 +31,7 @@
 #include "plugin/ui/card_meter.h"
 #include "plugin/ui/theme.h"
 #include "plugin/ui/mod_readout_layer.h"
+#include "plugin/ui/scroll_column.h"
 #include "plugin/ui/tooltip.h"
 
 #include <visage/ui.h>
@@ -39,6 +40,8 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -431,10 +434,83 @@ public:
 	/// read the width the card had LAST layout — zero on the first, which reports one row for seven
 	/// chips and under-reserves the card by 22px a row. The same shape as every other "asked before it
 	/// was placed" bug in this tree; see `ModPanel::outputChipWidth`.
-	size_t outputRowsAt(float cardWidth) const {
-		const device::Descriptor* d = descriptor();
-		return d != nullptr ? outputChipRowsFor(*d, outputStripWidthAt(cardWidth), outputLabels(), outputsShown()) : 0;
+	size_t outputRowsAt(float cardWidth) const { return std::min(outputRowsNeededAt(cardWidth), std::max<size_t>(1, outputRowCap())); }
+
+	/// **THE MOST ROWS OF CHIPS THIS CARD SHOWS**: all of them, unless a card whose device may publish any number says fewer, so as to keep its body; the rest
+	/// are then scrolled to (the wheel over the strip).
+	virtual size_t outputRowCap() const { return std::numeric_limits<size_t>::max(); }
+	/// The width a strip that scrolls keeps for its bar.
+	static constexpr float kStripBarRoom = ScrollColumn::kBarWidth + 2.0f;
+	/// The width the chips are laid in on a card this wide: the strip's, less the bar's room where there are more rows than are shown.
+	float outputChipsWidthAt(float cardWidth) const {
+		const float strip = outputStripWidthAt(cardWidth);
+		return rowsAcross(strip) > std::max<size_t>(1, outputRowCap()) ? std::max(0.0f, strip - kStripBarRoom) : strip;
 	}
+	/// Every row the chips take on a card this wide, shown or scrolled to.
+	size_t outputRowsNeededAt(float cardWidth) const { return rowsAcross(outputChipsWidthAt(cardWidth)); }
+	/// The first row of chips shown. A view of a view: never saved.
+	size_t outputScroll() const {
+		const float w = static_cast<float>(width());
+		const size_t needed = outputRowsNeededAt(w);
+		return std::min(stripScroll_, needed - std::min(needed, outputRowsAt(w)));
+	}
+	/// Move the strip by `rows` (down positive); true where the strip scrolls at all, so that the wheel over it goes no further.
+	bool scrollOutputs(int rows) {
+		const float w = static_cast<float>(width());
+		const size_t needed = outputRowsNeededAt(w);
+		const size_t shown = outputRowsAt(w);
+		if (folded() || needed <= shown) {
+			return false;
+		}
+		const auto to = static_cast<size_t>(std::clamp<long long>(static_cast<long long>(outputScroll()) + rows, 0, static_cast<long long>(needed - shown)));
+		if (to != stripScroll_) {
+			stripScroll_ = to;
+			redraw();
+			extentChanged(); // the host places the arms again
+		}
+		return true;
+	}
+	/// What an arm of this card's is given to scroll the strip with, which ends with the card.
+	const std::shared_ptr<std::function<bool(int)>>& stripScroller() const {
+		if (stripScroller_ == nullptr) {
+			stripScroller_ = std::make_shared<std::function<bool(int)>>([card = const_cast<FxCard*>(this)](int rows) { return card->scrollOutputs(rows); });
+		}
+		return stripScroller_;
+	}
+	bool mouseWheel(const visage::MouseEvent& e) override {
+		const visage::Bounds strip = ownFrame().outputs;
+		if (e.wheel_delta_y == 0.0f || e.position.y < strip.y() || e.position.y > strip.bottom() || e.position.x < strip.x() || e.position.x > strip.right()) {
+			return false;
+		}
+		return scrollOutputs(e.wheel_delta_y < 0.0f ? 1 : -1);
+	}
+
+private:
+	size_t rowsAcross(float width) const {
+		const device::Descriptor* d = descriptor();
+		// A CARD SHOWING NONE OF ITS OUTPUTS HAS NO STRIP (a hosted plugin that publishes nothing): the room is the body's.
+		return d != nullptr && outputsShown() != 0u ? outputChipRowsFor(*d, width, outputLabels(), outputsShown()) : 0;
+	}
+	/// THE STRIP'S BAR, beside the chips, only where there are rows to scroll to.
+	void drawStripBar(visage::Canvas& canvas) const {
+		const float w = static_cast<float>(width());
+		const size_t needed = outputRowsNeededAt(w);
+		const size_t shown = outputRowsAt(w);
+		if (needed <= shown) {
+			return;
+		}
+		const visage::Bounds strip = ownFrame().outputs;
+		const float content = static_cast<float>(needed) * kCardOutputStripHeight;
+		const float view = static_cast<float>(shown) * kCardOutputStripHeight;
+		ScrollColumn column;
+		column.offset = static_cast<float>(outputScroll()) * kCardOutputStripHeight;
+		canvas.setColor(kMuted);
+		canvas.fill(strip.right() - ScrollColumn::kBarWidth, strip.y() + column.thumbTop(content, view), ScrollColumn::kBarWidth - 2.0f, ScrollColumn::thumbLength(content, view));
+	}
+	size_t stripScroll_ = 0;
+	mutable std::shared_ptr<std::function<bool(int)>> stripScroller_;
+
+public:
 
 	/// **WHICH OUTPUTS THIS CARD SHOWS** (`DeviceHost::outputsShown`): all, unless its device says otherwise.
 	uint64_t outputsShown() const {
@@ -478,9 +554,14 @@ public:
 	CardFrame ownFrame() const {
 		const float w = static_cast<float>(width());
 		const float h = static_cast<float>(height());
-		return cardFrameOf({ 0.0f, 0.0f, w, h },
-		                   descriptor() != nullptr ? descriptor()->outputCount() : 0, headEdge(),
-		                   outputRows());
+		return cardFrameOf({ 0.0f, 0.0f, w, h }, outputsOnFace(), headEdge(), outputRows());
+	}
+
+	/// HOW MANY OUTPUTS THE HEAD AND THE FOOT ANSWER FOR: the device's declared count, none while the card shows none of them (a hosted plugin that publishes
+	/// nothing has no source dot and no strip).
+	size_t outputsOnFace() const {
+		const device::Descriptor* d = descriptor();
+		return d != nullptr && outputsShown() != 0u ? d->outputCount() : 0;
 	}
 
 	/// **THE HEADER IS THE BASE'S JOB AND THE CONTENT IS THE CARD'S.**
@@ -499,10 +580,9 @@ public:
 	/// at the point it happens, rather than the current arrangement where every card silently opts in
 	/// by writing its own.
 	void draw(visage::Canvas& canvas) override {
-		const device::Descriptor* desc = descriptor();
 		const HeadLayout head = headLayout();
 		drawCardFrame(canvas, { 0.0f, 0.0f, static_cast<float>(width()), static_cast<float>(height()) },
-		              head.name.c_str(), head.nameBox, desc != nullptr ? desc->outputCount() : 0,
+		              head.name.c_str(), head.nameBox, outputsOnFace(),
 		              frameStyle(), tintedHeadMarks(), headEdge());
 		drawHeadCaption(canvas, head);
 		// **THE HEAD'S OWN EXTRAS, OUTSIDE THE BODY'S CLAMP.** A card's slot menu and its `+N` expand
@@ -514,6 +594,9 @@ public:
 		drawExpandMark(canvas);
 		drawSiteMark(canvas);
 		drawHeadExtras(canvas);
+		if (!folded()) {
+			drawStripBar(canvas);
+		}
 		if (folded()) {
 			// A FOLDED CARD IS ITS HEAD AND NOTHING ELSE — but the head's extras are still drawn above,
 			// which is what keeps a folded card's menu reachable.
@@ -1668,8 +1751,7 @@ public:
 		const auto h = static_cast<float>(height());
 		const visage::Bounds card { 0.0f, 0.0f, w, h };
 		const bool spine = headEdge() == CardHeadEdge::Left;
-		const device::Descriptor* desc = descriptor();
-		const size_t outputs = desc != nullptr ? desc->outputCount() : 0;
+		const size_t outputs = outputsOnFace();
 		const CardHeadMarks host = tintedHeadMarks();
 
 		HeadLayout out;
@@ -2164,9 +2246,15 @@ inline void layOutCardOutputArms(const FxCard& card, std::span<SourceArm* const>
 	const CardFrame own = card.ownFrame();
 	const visage::Bounds strip { own.outputs.x() + box.x(), own.outputs.y() + box.y(),
 		                         own.outputs.width(), own.outputs.height() };
+	// ALL THE ROWS, STANDING AS FAR UP AS THE STRIP IS SCROLLED; those outside the strip are not shown.
+	const size_t needed = card.outputRowsNeededAt(static_cast<float>(box.width()));
+	const bool scrolls = needed > card.outputRows();
+	const visage::Bounds rows = scrolls ? visage::Bounds { strip.x(), strip.y() - static_cast<float>(card.outputScroll()) * kCardOutputStripHeight,
+		                                                   card.outputChipsWidthAt(static_cast<float>(box.width())), static_cast<float>(needed) * kCardOutputStripHeight }
+	                                    : strip;
 	// MEASURED BY THE LABELS THE ARMS PRINT, so a relabelled chip gets its label's width.
 	const std::vector<visage::Bounds> chips =
-	    desc != nullptr ? outputChipBoundsFor(*desc, strip, card.outputLabels(), card.outputsShown()) : std::vector<visage::Bounds> {};
+	    desc != nullptr ? outputChipBoundsFor(*desc, rows, card.outputLabels(), card.outputsShown()) : std::vector<visage::Bounds> {};
 	// **A FOLDED CARD IS ITS HEAD AND NOTHING ELSE, AND AN INVISIBLE CARD SHOWS NOTHING AT ALL.** The
 	// strip is body, so it folds away with the device's surface — `ModPanel`'s rule, and its reason: an
 	// arrow that survived a fold would be the head carrying an output again by the back door. The
@@ -2182,8 +2270,10 @@ inline void layOutCardOutputArms(const FxCard& card, std::span<SourceArm* const>
 		// **AND AN EMPTY CHIP IS AN OUTPUT THAT DOES NOT FIT INSIDE THIS CARD** — hidden rather than
 		// drawn outside it (the 2026-09-19 decision; `layoutOutputChips` carries it and has
 		// the two ways a chip can fail to fit).
-		const bool shown = showsBody && output < chips.size() && chips[output].width() > 0.0f;
+		const bool shown = showsBody && output < chips.size() && chips[output].width() > 0.0f
+		                   && (!scrolls || (chips[output].y() >= strip.y() - 0.5f && chips[output].bottom() <= strip.bottom() + 0.5f));
 		arm->setVisible(shown);
+		arm->setStripScroll(scrolls ? card.stripScroller() : nullptr);
 		if (!shown) {
 			continue;
 		}

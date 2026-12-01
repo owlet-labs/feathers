@@ -19,6 +19,8 @@
  * in all copies or substantial portions of this file.
  */
 
+#include "backplane/route_reach.h"
+#include "plugin/bridge_polarity.h"
 #include "backplane/inner_routes.h"
 #include "device/format_value.h"
 #include "plugin/device_registry.h"
@@ -2251,6 +2253,9 @@ std::string ParamBridge::outputLabel(DeviceInstanceId device, size_t output) con
 	if (const std::string_view label = outputLabels_.labelOf(device, output); !label.empty()) {
 		return std::string(label);
 	}
+	if (const std::string_view caption = captions_.outputOf(device, output); !caption.empty()) {
+		return std::string(caption); // what the device calls it at run time (a hosted plugin's own output name)
+	}
 	const std::string_view declared = rack::declaredOutputName(descriptorOf(device), output);
 	return declared.empty() ? std::string("Source") : std::string(declared);
 }
@@ -3018,6 +3023,21 @@ void ParamBridge::releaseDeviceControl(DeviceInstanceId device, size_t control, 
 		}
 	}
 	setDeviceControl(device, control, value);
+}
+
+bool ParamBridge::routeReachOver(const void* bridge, DeviceInstanceId self, size_t control, float* lo, float* hi) {
+	// THE BRIDGE'S OWN ROUTES, each read as a ring reads it (the same polarity rule the device host forwards to).
+	const auto* b = static_cast<const ParamBridge*>(bridge);
+	const backplane::Destination d = backplane::Destination::control(self, control);
+	backplane::RouteReach r;
+	b->forEachRoute([&](const backplane::Route& route) {
+		if (route.destination == d) {
+			backplane::addRouteReach(r, route.amount, route.transfer, sourceIsBipolarNow(*b, route.source));
+		}
+	});
+	*lo = r.lo;
+	*hi = r.hi;
+	return true;
 }
 
 } // namespace feathers

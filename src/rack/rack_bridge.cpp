@@ -735,6 +735,9 @@ std::string RackBridge::outputLabel(DeviceInstanceId device, size_t output) cons
 	if (const std::string_view label = outputLabels_.labelOf(device, output); !label.empty()) {
 		return std::string(label);
 	}
+	if (const std::string_view caption = captions_.outputOf(device, output); !caption.empty()) {
+		return std::string(caption); // what the device calls it at run time (a hosted plugin's own output name)
+	}
 	const std::string_view declared = declaredOutputName(descriptorOf(device), output);
 	return declared.empty() ? std::string("Source") : std::string(declared);
 }

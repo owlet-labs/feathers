@@ -149,6 +149,8 @@ public:
 	/// WHAT A TAG WOULD RUN AS HERE — the record's catalogue, asked before a row is placed; null for a
 	/// tag this build does not know.
 	[[nodiscard]] const device::Descriptor* descriptorFor(const char* tag) const { return catalogue_(tag); }
+	/// And for a row about to be loaded, whose saved body may be what says what the tag is (`Catalogue::saved`).
+	[[nodiscard]] const device::Descriptor* descriptorFor(const char* tag, std::span<const uint8_t> body) const { return catalogue_.saved(tag, body.data(), body.size()); }
 	/// The catalogue the record builds from — and with it how many chains down this record's chains stand
 	/// (`Catalogue::depth`), which is what the depth gate (`fitsNesting`) asks of every road that deepens.
 	[[nodiscard]] const device::Catalogue& catalogue() const noexcept { return catalogue_; }
@@ -231,6 +233,10 @@ public:
 	[[nodiscard]] const char* routeRefusalOf(backplane::Destination d) const noexcept;
 	/// WHY A HOST SLOT MAY NOT GO ON CONTROL `control` OF `device` NOW (`AudioOps::slotRefusal`), or null.
 	[[nodiscard]] const char* slotRefusalOf(DeviceInstanceId device, size_t control) const noexcept;
+	/// **WHY THE ROUTE FROM `s` ONTO `d` IS REFUSED, or null** — the destination's own reason first, then the one refusal only the pair can explain: a device's output
+	/// onto its own control, which the device has not declared downstream of its outputs (`Descriptor::mayRouteToSelf`). A refusal is never silent.
+	[[nodiscard]] const char* routeRefusalOf(backplane::Source s, backplane::Destination d) const noexcept;
+	static constexpr const char* kSelfRouteRefusal = "a device's output cannot modulate its own controls: what it makes would feed what it is made from";
 
 	// **NO ROUTE IS REFUSED FOR ROOM** (backlog OJ). The route cap (EA's `setRouteCap`/`fullFor`) is deleted: the
 	// graph's edge store grows (`Graph::makeEdgeRoom`) and so does everything downstream of the publish.

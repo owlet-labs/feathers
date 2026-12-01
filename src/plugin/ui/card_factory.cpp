@@ -21,6 +21,9 @@
 
 #include "plugin/ui/card_factory.h"
 
+#include "fx/plugin/declared_device.h"
+#include "plugin/ui/plugin_card.h"
+
 #include "card_includes.inc"
 
 namespace feathers::ui {
@@ -55,7 +58,7 @@ const CardReg* entryFor(const device::Descriptor& desc) noexcept {
 } // namespace
 
 bool hasCustomCard(const device::Descriptor& desc) noexcept {
-	return entryFor(desc) != nullptr;
+	return entryFor(desc) != nullptr || fx::plugin::declared::serialOf(&desc) != 0;
 }
 
 StripHeightFn stripHeightFor(const device::Descriptor& desc) noexcept {
@@ -67,6 +70,9 @@ std::unique_ptr<FxCard> makeCustomCard(backplane::DeviceHost& host, WidgetRegist
                                        DeviceInstanceId id, const device::Descriptor& desc,
                                        Notifier* notifier, ModState* mod, EditHistory* history) {
 	const CardReg* entry = entryFor(desc);
+	if (entry == nullptr && fx::plugin::declared::serialOf(&desc) != 0) {
+		return std::make_unique<PluginCard>(host, registry, id, notifier); // a declared plugin's own device wears the Plugin card
+	}
 	return entry != nullptr ? entry->make(host, registry, id, notifier, mod, history) : nullptr;
 }
 

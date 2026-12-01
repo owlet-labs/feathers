@@ -17,7 +17,13 @@
 
 #pragma once
 
+#include "guest/mod_outputs.h"
+#include "guest/param_mod_display.h"
+
+#include <array>
 #include <cstddef>
+#include "hosting/declared.h"
+
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -72,6 +78,27 @@ struct HostRoads {
 	void (*guiRequestHide)(void* ctx) = nullptr;
 	/// THE PLUGIN CLOSED ITS WINDOW (or lost it); `wasDestroyed` says it is already gone.
 	void (*guiClosed)(void* ctx, bool wasDestroyed) = nullptr;
+	/// **HOW THE HOST MODULATES EACH PARAMETER, FOR THE PLUGIN'S OWN EDITOR** (the draft param-mod-display extension, `guest/param_mod_display.h`). THREAD-SAFE, all
+	/// four: a plugin's editor may run on a thread of its own. A format offers the extension only when all five are given. `get` and `colors` fill the host's
+	/// whole struct (the format copies what the plugin's `size` allows); `assignClick` answers whether the click was taken as the user's pick.
+	uint64_t (*modDisplayGeneration)(void* ctx) = nullptr;
+	bool (*modDisplayGet)(void* ctx, uint32_t paramId, owlet_param_mod_display* out) = nullptr;
+	/// MANY RECORDS FROM ONE SNAPSHOT (the host's whole structs, `n` of them).
+	bool (*modDisplayGetMany)(void* ctx, const uint32_t* paramIds, size_t n, owlet_param_mod_display* out) = nullptr;
+	bool (*modDisplayColors)(void* ctx, owlet_param_mod_display_colors* out) = nullptr;
+	bool (*modDisplayAssignClick)(void* ctx, uint32_t paramId) = nullptr;
+	/// A drag on a parameter while assigning (the extension's `assign_drag`): whether the host takes it. May be null: then none is.
+	bool (*modDisplayAssignDrag)(void* ctx, uint32_t paramId, uint32_t phase, double travel) = nullptr;
+	/// The plugin's editor draws this parameter's control from the base our records give (the extension's `draws_from_base`). THREAD-SAFE; may be null.
+	void (*modDisplayDrawsFromBase)(void* ctx, uint32_t paramId) = nullptr;
+	/// `get`, `assignClick` and `assignDrag` for a control the plugin DECLARES, by its key. THREAD-SAFE; each may be null.
+	bool (*modDisplayGetControl)(void* ctx, const char* key, owlet_param_mod_display* out) = nullptr;
+	bool (*modDisplayAssignClickControl)(void* ctx, const char* key) = nullptr;
+	bool (*modDisplayAssignDragControl)(void* ctx, const char* key, uint32_t phase, double travel) = nullptr;
+	/// THE DEVICE KEEPS WHAT THE PLUGIN'S EDITOR DOES TO A DECLARED CONTROL (`GuestEvent`'s control kinds): only then is the plugin told it does.
+	bool takesControlEdits = false;
+	/// **THE PLUGIN'S MODULATION OUTPUTS CHANGED** (the draft mod-outputs extension's host side): read them again. MESSAGE THREAD.
+	void (*modOutputsChanged)(void* ctx) = nullptr;
 };
 
 class HostedPlugin {
@@ -138,13 +165,18 @@ public:
 	/// that is moving it; `label` names the host control. MESSAGE THREAD. A plugin without the extension ignores it.
 	virtual void setParamIndication(uint32_t id, bool mapped, bool modulated, const char* label) = 0;
 
-	/// WHAT THE PLUGIN ITSELF DID TO ITS PARAMETERS during the last `processStereo`: a value it moved (its own GUI's knob) or a gesture it began or ended.
+	/// WHAT THE PLUGIN ITSELF DID during the last `processStereo`: to its parameters (`id`), a value it moved (its own GUI's knob) or a gesture it began or
+	/// ended; and the same to a control it declares, named by `key` (the control kinds).
 	struct GuestEvent {
-		enum class Kind : uint8_t { Value, GestureBegin, GestureEnd };
+		enum class Kind : uint8_t { Value, GestureBegin, GestureEnd, ControlValue, ControlBegin, ControlEnd };
+		static constexpr size_t kKeyBytes = 64;
 		Kind kind = Kind::Value;
 		uint32_t id = 0;
 		double value = 0.0;
+		std::array<char, kKeyBytes> key {};
 	};
+	/// The most events one block hands on.
+	static constexpr size_t kMaxGuestEvents = 64;
 	/// MOVE THOSE EVENTS OUT, up to `capacity`, returning how many. AUDIO THREAD, right after `processStereo`; no allocation.
 	[[nodiscard]] virtual size_t takeEvents(GuestEvent* out, size_t capacity) = 0;
 
@@ -174,6 +206,28 @@ public:
 	virtual void onTimer(uint32_t timerId) = 0;
 	virtual void onFd(int fd, uint32_t flags) = 0;
 
+	/// **THE PLUGIN'S MODULATION OUTPUTS** (the draft mod-outputs extension, `guest/mod_outputs.h`), for a plugin that publishes them; none for one that does
+	/// not. `modOutputCount` and `modOutputInfo` are MESSAGE THREAD; `modOutputValues` is AUDIO THREAD, right after `processStereo`, no allocation: the values
+	/// as they stand at the end of that call, in index order (two for a stereo output), returning how many were written.
+	struct ModOutputInfo {
+		uint32_t id = 0;
+		std::string name;
+		bool bipolar = false;
+		bool stereo = false;
+		uint32_t rgb = 0;
+	};
+	[[nodiscard]] virtual size_t modOutputCount() { return 0; }
+	[[nodiscard]] virtual bool modOutputInfo(size_t index, ModOutputInfo* out) {
+		(void)index;
+		(void)out;
+		return false;
+	}
+	[[nodiscard]] virtual size_t modOutputValues(float* out, size_t capacity) {
+		(void)out;
+		(void)capacity;
+		return 0;
+	}
+
 	/// THE TRANSPORT FOR THE NEXT `processStereo` (and every one after, until it is set again). AUDIO THREAD, no allocation.
 	virtual void setTransport(const HostTransport& transport) = 0;
 	/// THE LATENCY THE PLUGIN REPORTS, in samples (CLAP's `latency.get`). MESSAGE THREAD; read after `activate`, which is the only moment it may change.
@@ -185,6 +239,20 @@ public:
 	/// **WHETHER THE PLUGIN SAID ITS PARAMETER DECLARATIONS CHANGED** since this was last asked (CLAP's `params.rescan`): true once per change. MESSAGE THREAD.
 	/// Asked on the audio thread too (with null), which sends no value while it is true. `values` is set when the plugin said values moved.
 	[[nodiscard]] virtual bool paramsRescanPending(bool* values) const noexcept = 0;
+	/// THE PLUGIN'S DECLARATION (the opt-in's level 3), read afresh: false for a plugin without one, or, with the reason, one whose table cannot be read.
+	/// MESSAGE THREAD.
+	[[nodiscard]] virtual bool declaration(Declaration* out, std::string* why, std::vector<uint32_t>* at = nullptr) = 0;
+	/// THE DECLARED SOURCES' VALUES, in the order the declaration lists them (two for a stereo one), returning how many were written: none for a plugin
+	/// that hands none. AUDIO THREAD, right after `processStereo`, no allocation.
+	[[nodiscard]] virtual size_t declaredSourceValues(float* out, size_t capacity) {
+		(void)out;
+		(void)capacity;
+		return 0;
+	}
+	/// A DECLARED CONTROL'S BASE, or what modulation adds to it (left and right), by its index in the declaration, ahead of the next `processStereo` or flush.
+	/// AUDIO THREAD, no allocation. False when it could not be queued (full, or the plugin never asked for these events): try again.
+	virtual bool queueControlValue(uint32_t control, double value) = 0;
+	virtual bool queueControlMod(uint32_t control, double left, double right) = 0;
 	/// The change has been read and acted on. MESSAGE THREAD.
 	virtual void paramsRescanHandled() = 0;
 

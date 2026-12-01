@@ -28,13 +28,22 @@
 #include "devices/devices_common.h"
 
 #include "clap_probe/probe_ext.h"
+#include "fx/plugin/declared_device.h"
+#include "plugin/ui/card_factory.h"
 #include "fx/plugin/plugin_types.h"
 #include "hosting/clap_guest.h"
 #include "hosting/module.h"
 #include "hosting/plugin_directory.h"
+#include "fx/owltt/owltt_types.h"
+#include "mod/lfo/lfo_types.h"
+#include "plugin/ui/device_control.h"
+#include "plugin/ui/mod_panel.h"
 #include "plugin/ui/mod_state.h"
 #include "plugin/ui/notify_tray.h"
 #include "plugin/ui/plugin_card.h"
+#include "plugin/ui/source_arm.h"
+#include "plugin/ui/tooltip.h"
+#include "rack/chain_record.h"
 #include "plugin/ui/hosted_window.h"
 #include "plugin/ui/window_kind.h"
 
@@ -46,6 +55,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <span>
 #include <new>
 #include <thread>
 #include <chrono>
@@ -705,6 +715,80 @@ TEST_CASE("the plugin editor's window is borderless with our head over the plugi
 	}
 }
 
+TEST_CASE("a drag in the plugin's editor during an assign makes the route and sets its amount as one undo step and Alt held leaves the press to the plugin") {
+	ui::ModState mod; // declared first: the rig's card watches it, so it must outlive the rig
+	ui::EditHistory history;
+	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
+	if (!r) {
+		return;
+	}
+	ui::PluginCard* card = r.d->card;
+	void* storage = r.inst->storage;
+	CardServices services { r.d.get(), 0 };
+	services.give(storage);
+	card->setModulation(&mod, &history);
+	const probe::Extension& ext = probeOf(storage);
+	const clap_plugin* plugin = rawPlugin(storage);
+	const feathers::device::Source source = mod.source();
+	(void)card->updateContent();
+	const auto drag = [&](uint32_t phase, double travel) {
+		const int answer = ext.assignDrag(plugin, probe::kGainParamId, phase, travel);
+		(void)card->updateContent();
+		return answer;
+	};
+	// NO ASSIGN HELD: the press is the plugin's, and nothing is made of it.
+	CHECK(drag(OWLET_PMD_DRAG_BEGIN, 0.0) == 0);
+	CHECK(drag(OWLET_PMD_DRAG_MOVE, 0.5) == 0);
+	CHECK(pl::controlOf(storage, probe::kGainParamId) < 0);
+	mod.arm(true);
+	(void)card->updateContent();
+	const size_t steps = history.length();
+	const double held = pl::paramValueOf(storage, probe::kGainParamId);
+	CHECK(drag(OWLET_PMD_DRAG_BEGIN, 0.0) == 1);
+	const int bank = pl::controlOf(storage, probe::kGainParamId);
+	REQUIRE(bank >= 0);
+	const feathers::backplane::Destination onto = feathers::backplane::Destination::control(r.d->device, pl::kFirstBank + static_cast<size_t>(bank));
+	CHECK(r.d->f.deviceHost.routeAmount(source, onto) == ui::Knob::kRouteSeedAmount); // the press, as on our own knob
+	CHECK(drag(OWLET_PMD_DRAG_MOVE, 0.25) == 1);
+	CHECK(r.d->f.deviceHost.routeAmount(source, onto) == doctest::Approx(ui::Knob::kRouteSeedAmount + 0.25f));
+	CHECK(drag(OWLET_PMD_DRAG_MOVE, -0.1) == 1); // the travel is the whole drag so far, not a step
+	CHECK(r.d->f.deviceHost.routeAmount(source, onto) == doctest::Approx(ui::Knob::kRouteSeedAmount - 0.1f));
+	CHECK(history.length() == steps);
+	CHECK(drag(OWLET_PMD_DRAG_END, 0.0) == 1);
+	CHECK(history.length() == steps + 1);
+	CHECK(pl::paramValueOf(storage, probe::kGainParamId) == held); // no value moved
+	history.undo();
+	CHECK(r.d->f.deviceHost.routeAmount(source, onto) == 0.0f);
+	history.redo();
+	// A SECOND DRAG begins from the amount that stands, and one dragged back to nothing leaves no route.
+	CHECK(drag(OWLET_PMD_DRAG_BEGIN, 0.0) == 1);
+	CHECK(r.d->f.deviceHost.routeAmount(source, onto) == doctest::Approx(ui::Knob::kRouteSeedAmount - 0.1f));
+	CHECK(drag(OWLET_PMD_DRAG_MOVE, -(static_cast<double>(ui::Knob::kRouteSeedAmount) - 0.11)) == 1);
+	CHECK(drag(OWLET_PMD_DRAG_END, 0.0) == 1);
+	CHECK(r.d->f.deviceHost.routeAmount(source, onto) == 0.0f);
+	// ALT HELD: the assign is suspended in the plugin's editor as on our own controls: nothing says assigning, and the press is the plugin's.
+	(void)mod.setBypass(true);
+	(void)card->updateContent();
+	REQUIRE(ext.queryModDisplay(plugin, probe::kGainParamId));
+	probe::Report report {};
+	ext.report(plugin, &report);
+	CHECK((report.modRead[0].flags & (OWLET_PARAM_MOD_DISPLAY_ASSIGNING | OWLET_PARAM_MOD_DISPLAY_ASSIGNABLE)) == 0u);
+	const size_t before = history.length();
+	CHECK(drag(OWLET_PMD_DRAG_BEGIN, 0.0) == 0);
+	CHECK(ext.assignClick(plugin, probe::kGainParamId) == 0);
+	CHECK(r.d->f.deviceHost.routeAmount(source, onto) == 0.0f);
+	CHECK(history.length() == before);
+	(void)mod.setBypass(false);
+	(void)card->updateContent();
+	CHECK(drag(OWLET_PMD_DRAG_BEGIN, 0.0) == 1);
+	// THE ASSIGN ENDED UNDER THE HAND: the gesture closes with what was set.
+	mod.arm(false);
+	(void)card->updateContent();
+	CHECK(history.length() == before + 1);
+	card->setModulation(nullptr, nullptr);
+	pl::kAudioOps.setHost(storage, feathers::device::LeafServices {});
+}
+
 TEST_CASE("the plugin window's head toggles the device and opens its menu and closes the editor and its margin glows while an assign runs") {
 	if (std::getenv("DISPLAY") == nullptr) {
 		return;
@@ -994,6 +1078,192 @@ TEST_CASE("the windows an editor opened are put away with it and come back where
 	pl::closeEditor(storage);
 }
 
+namespace {
+/// A card of `n` outputs and no body, for its strip.
+struct ManyOutputsCard final : ui::FxCard {
+	std::vector<std::string> names;
+	std::vector<feathers::device::SourceDesc> outs;
+	feathers::device::Descriptor made;
+	explicit ManyOutputsCard(size_t n) {
+		for (size_t k = 0; k < n; ++k) {
+			names.push_back("Phase " + std::to_string(k));
+		}
+		for (const std::string& name : names) {
+			outs.push_back(feathers::device::SourceDesc { .key = name.c_str(), .name = name.c_str() });
+		}
+		made = feathers::device::Descriptor { .traits = { .tag = "TMNY", .name = "Many", .hasCard = true, .hasExpanded = false, .perVoiceControl = -1 },
+			                                    .params = {},
+			                                    .outputs = outs };
+	}
+	const feathers::device::Descriptor* descriptor() const override { return &made; }
+	float laneHeightAt(float) const override { return ui::kCardUnitHeight; }
+	void drawContent(visage::Canvas&) override {}
+	size_t outputRowCap() const override { return 5; }
+};
+} // namespace
+
+TEST_CASE("a card that caps its outputs strip shows that many rows and the wheel over a chip or the strip scrolls to every one of the rest") {
+	for (const size_t n : { size_t { 16 }, size_t { 64 } }) {
+		CAPTURE(n);
+		ui::ModState mod;
+		ManyOutputsCard card(n);
+		card.setBounds(0.0f, 0.0f, ui::kCardUnitWidth, ui::kCardUnitHeight);
+		const auto width = static_cast<float>(card.width());
+		const size_t needed = card.outputRowsNeededAt(width);
+		REQUIRE(needed > 5);
+		CHECK(card.outputRows() == 5);
+		CHECK(card.ownFrame().outputs.height() == 5.0f * 22.0f);
+		std::vector<std::unique_ptr<ui::SourceArm>> arms;
+		std::vector<ui::SourceArm*> placed;
+		for (size_t k = 0; k < n; ++k) {
+			arms.push_back(std::make_unique<ui::SourceArm>(mod, feathers::device::Source::output(1, k), card.names[k]));
+			placed.push_back(arms.back().get());
+		}
+		std::vector<bool> seen(n, false);
+		const auto place = [&] {
+			ui::layOutCardOutputArms(card, placed);
+			const visage::Bounds strip = card.ownFrame().outputs;
+			for (size_t k = 0; k < n; ++k) {
+				if (!arms[k]->isVisible()) {
+					continue;
+				}
+				seen[k] = true;
+				CAPTURE(k);
+				CHECK(arms[k]->y() >= strip.y() - 0.5f);
+				CHECK(arms[k]->y() + arms[k]->height() <= strip.bottom() + 0.5f);
+				CHECK(arms[k]->x() + arms[k]->width() <= strip.right() - ui::ScrollColumn::kBarWidth); // clear of the bar
+			}
+		};
+		card.onFoldChanged = place; // as a lane re-lays itself
+		place();
+		CHECK(arms.front()->isVisible());
+		CHECK_FALSE(arms.back()->isVisible());
+		visage::MouseEvent down;
+		down.wheel_delta_y = -1.0f;
+		ui::SourceArm* under = arms.front().get();
+		for (size_t i = 0; i < needed; ++i) {
+			const auto shown = std::find_if(arms.begin(), arms.end(), [](const auto& a) { return a->isVisible(); });
+			REQUIRE(shown != arms.end());
+			under = shown->get();
+			CHECK(under->mouseWheel(down)); // consumed, at the end too
+		}
+		CHECK(card.outputScroll() == needed - 5);
+		CHECK(arms.back()->isVisible());
+		CHECK_FALSE(arms.front()->isVisible());
+		CHECK(std::all_of(seen.begin(), seen.end(), [](bool s) { return s; }));
+		// OVER THE STRIP BETWEEN CHIPS the card hears it; over the body it is not the strip's.
+		visage::MouseEvent up;
+		up.wheel_delta_y = 1.0f;
+		const visage::Bounds strip = card.ownFrame().outputs;
+		up.position = { strip.x() + 1.0f, strip.y() + 1.0f };
+		CHECK(card.mouseWheel(up));
+		CHECK(card.outputScroll() == needed - 6);
+		up.position = { strip.x() + 1.0f, strip.y() - 20.0f };
+		CHECK_FALSE(card.mouseWheel(up));
+		CHECK(card.outputScroll() == needed - 6);
+	}
+}
+
+TEST_CASE("sixteen and sixty-four sources in a lane that runs across leave the Plugin card its pinned row and five rows of list with every source reached in the strip") {
+	setGuest(FEATHERS_CLAP_PROBE_PATH);
+	if (!registered()) {
+		return;
+	}
+	namespace dev = feathers::fx::plugin::declared;
+	for (const size_t n : { size_t { 16 }, size_t { 64 } }) {
+		CAPTURE(n);
+		dev::forgetAllForTest();
+		dev::Body body;
+		body.pluginId = "com.example.many-sources";
+		body.name = "Many Sources";
+		for (uint32_t k = 0; k < 6; ++k) {
+			feathers::hosting::Declaration::Control c;
+			c.key = "c" + std::to_string(k);
+			c.name = "Control " + std::to_string(k);
+			body.said.controls.push_back(c);
+		}
+		for (size_t k = 0; k < n; ++k) {
+			body.said.sources.push_back({ "s" + std::to_string(k), "Phase " + std::to_string(k), 0u });
+		}
+		std::vector<uint8_t> bytes;
+		REQUIRE(dev::encodeBody(body, &bytes));
+		const feathers::device::Tag tag = feathers::hosting::tagFor(body.pluginId);
+		const std::string tagged(tag.begin(), tag.end());
+		const feathers::device::Descriptor* d = dev::learn(tagged.c_str(), bytes.data(), bytes.size());
+		REQUIRE(d != nullptr);
+		REQUIRE(d->outputCount() == n);
+		ui::ModState mod; // before what watches it
+		void* storage = ::operator new(d->audio->stateBytes, std::align_val_t(d->audio->stateAlign));
+		d->audio->construct(storage);
+		d->audio->prepare(storage, 48000.0, 4096);
+		REQUIRE(d->bodyLoader()(storage, bytes.data(), bytes.size()));
+		DynCardFixture<ui::PluginCard> fixture(d->traits.tag);
+		fixture.f.bridge.fxBodies().attach(fixture.device, storage);
+		struct Ground final : visage::Frame {
+			void draw(visage::Canvas& canvas) override {
+				canvas.setColor(ui::kSurface);
+				canvas.fill(0.0f, 0.0f, static_cast<float>(width()), static_cast<float>(height()));
+			}
+		} ground;
+		ui::WidgetRegistry registry;
+		ui::PluginCard card(fixture.f.deviceHost, registry, fixture.device);
+		std::vector<std::unique_ptr<ui::SourceArm>> arms;
+		std::vector<ui::SourceArm*> placed;
+		card.setLaneAxis(ui::FxCard::LaneAxis::Horizontal);
+		ground.addChild(&card);
+		ground.setBounds(0.0f, 0.0f, ui::kCardUnitWidth, ui::kCardUnitHeight);
+		card.setBounds(0.0f, 0.0f, ui::kCardUnitWidth, ui::kCardUnitHeight);
+		(void)card.updateContent();
+		for (size_t k = 0; k < n; ++k) {
+			arms.push_back(std::make_unique<ui::SourceArm>(mod, feathers::device::Source::output(fixture.device, k), "Phase " + std::to_string(k)));
+			placed.push_back(arms.back().get());
+			ground.addChild(arms.back().get(), false);
+		}
+		card.onFoldChanged = [&] { ui::layOutCardOutputArms(card, placed); };
+		card.listForTest().controlFor(0)->beginGesture();
+		card.listForTest().controlFor(0)->endGesture();
+		(void)card.updateContent();
+		// AS WITH THE PLUGIN RUNNING: every source shown (a card whose plugin is not here shows none, and there is none of this name to run).
+		fixture.f.deviceHost.setOutputsShown(fixture.device, ~uint64_t { 0 });
+		card.resized();
+		ui::layOutCardOutputArms(card, placed);
+		const float five = 5.0f * ui::KnobList::kPitch - ui::KnobList::kRowGap;
+		CHECK(card.listForTest().height() >= five);
+		REQUIRE(card.pinnedForTest() != nullptr);
+		CHECK(card.pinnedForTest()->y() + card.pinnedForTest()->height() <= card.listForTest().y());
+		CHECK(card.listForTest().y() + card.listForTest().height() <= card.ownFrame().outputs.y());
+		CHECK(card.outputRows() <= 5);
+		CHECK(card.outputRows() >= 1);
+		if (const char* dir = std::getenv("FEATHERS_PLUGIN_SHOT_DIR"); dir != nullptr && n == 16) {
+			visage::ApplicationEditor editor;
+			editor.setDpiScale(1.0f);
+			editor.setBounds(0.0f, 0.0f, ui::kCardUnitWidth, ui::kCardUnitHeight);
+			editor.addChild(&ground);
+			editor.setWindowless(static_cast<int>(ui::kCardUnitWidth), static_cast<int>(ui::kCardUnitHeight));
+			if (visage::Renderer::instance().supported()) {
+				editor.redrawAll();
+				editor.drawWindow();
+				editor.drawWindow();
+				editor.takeScreenshot().save(std::string(dir) + "/strip-across-16.png");
+			}
+			editor.removeChild(&ground);
+		}
+		for (size_t step = 0; step < card.outputRowsNeededAt(static_cast<float>(card.width())); ++step) {
+			(void)card.scrollOutputs(1);
+		}
+		CHECK(arms.back()->isVisible());
+		CHECK(card.listForTest().height() >= five); // scrolling moves nothing else
+		ground.removeChild(&card);
+		for (auto& arm : arms) {
+			ground.removeChild(arm.get());
+		}
+		fixture.f.bridge.fxBodies().detach(fixture.device);
+		d->audio->destruct(storage);
+		::operator delete(storage, std::align_val_t(d->audio->stateAlign));
+	}
+	dev::forgetAllForTest();
+}
+
 // A PICTURE OF THE CARD, when FEATHERS_PLUGIN_SHOT_DIR names a directory: over a plugin of many parameters, in a vertical lane and a horizontal one, with a parameter
 // pinned and the list scrolled. Not an assertion: the venue for LOOKING.
 TEST_CASE("The Plugin card is photographed at scale 1 and 1.75 when asked") {
@@ -1115,6 +1385,372 @@ TEST_CASE("the Plugin card wears the shared head furniture: the enable square, t
 	r.d->f.bridge.setDeviceControl(r.d->device, pl::kEnableControl, 0.0f);
 	CHECK(r.d->f.deviceHost.fieldAt(r.d->device, pl::kEnableControl) == 0.0f);
 }
+TEST_CASE("level 3: a declared device whose plugin is missing or declares nothing this version reads greys its rows under a line saying so and keeps what stands on them") {
+	setGuest(FEATHERS_CLAP_PROBE_PATH);
+	if (!registered()) {
+		return;
+	}
+	namespace dev = feathers::fx::plugin::declared;
+	feathers::hosting::Module module;
+	std::string error;
+	REQUIRE_MESSAGE(module.open(FEATHERS_CLAP_PROBE_PATH, error), error);
+	const auto declare = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_declare"));
+	REQUIRE(declare != nullptr);
+	/// What the plugin declares by the time the saved device runs (0: nothing, as a plugin of another draft answers; 8: what no host takes), or no plugin.
+	struct Live {
+		uint32_t variant;
+		bool gone;
+		std::string says;
+	};
+	const Live lives[] = { { 1, false, "" },
+		                   { 0, false, pl::kUnreadDeclarationMessage },
+		                   { 8, false, pl::kUnreadDeclarationMessage },
+		                   { 1, true, std::string("plugin missing: ") + probe::kPluginId } };
+	for (const Live& live : lives) {
+		CAPTURE(live.variant);
+		CAPTURE(live.gone);
+		const bool deaf = !live.says.empty();
+		setGuest(FEATHERS_CLAP_PROBE_PATH);
+		declare(1);
+		dev::forgetAllForTest();
+		std::vector<uint8_t> bytes;
+		const std::string tag = dev::arrivalFor(probe::kPluginId, "Declared Probe", FEATHERS_CLAP_PROBE_PATH, &bytes);
+		REQUIRE_FALSE(tag.empty());
+		// A FRESH PROCESS meets the patch with the plugin as it now is.
+		dev::forgetAllForTest();
+		declare(live.variant);
+		if (live.gone) {
+			setGuest(nullptr);
+		}
+		std::string why;
+		const feathers::device::Descriptor* d = dev::learn(tag.c_str(), bytes.data(), bytes.size(), &why);
+		REQUIRE_MESSAGE(d != nullptr, why);
+		void* storage = ::operator new(d->audio->stateBytes, std::align_val_t(d->audio->stateAlign));
+		d->audio->construct(storage);
+		d->audio->prepare(storage, 48000.0, 4096);
+		REQUIRE(d->bodyLoader()(storage, bytes.data(), bytes.size()));
+		{
+			ui::ModState mod; // declared first: the card watches it
+			DynCardFixture<ui::PluginCard> fixture(d->traits.tag);
+			fixture.f.bridge.fxBodies().attach(fixture.device, storage);
+			ui::PluginCard* card = fixture.card;
+			// A ROUTE AND A HOST PIN THAT STAND on the drive before the card looks.
+			const size_t lfoSlot = fixture.f.bridge.addRackDevice(feathers::mod::lfo::kTraits.tag);
+			REQUIRE(lfoSlot != feathers::kNoPosition);
+			const auto source = feathers::backplane::Source::output(fixture.f.bridge.rackDeviceAt(lfoSlot), 0);
+			const auto onto = feathers::backplane::Destination::control(fixture.device, 1);
+			fixture.f.bridge.setRouteAmount(source, onto, 0.25f);
+			REQUIRE(fixture.f.bridge.routeAmount(source, onto) == 0.25f);
+			std::string displaced;
+			REQUIRE(fixture.f.deviceHost.exposeToHost(fixture.device, 1, &displaced));
+			card->setModulation(&mod, nullptr);
+			(void)mod.arm(true);
+			(void)card->updateContent();
+			card->setBounds(0, 0, card->width(), card->laneExtent(static_cast<float>(card->width())));
+			(void)card->updateContent();
+			CHECK(card->statusShown() == live.says);
+			if (deaf && !live.gone) {
+				// THE LINE IS ONE LINE at the card's width.
+				const float textWidth = static_cast<float>(card->width()) - 2.0f * ui::PluginCard::kPad;
+				CHECK(ui::wrappedLines(card->statusShown(), ui::font(ui::kKnobLabelSize), textWidth).size() == 1);
+			}
+			ui::KnobList& list = card->listForTest();
+			for (size_t k = 0; k < 3; ++k) {
+				CAPTURE(k);
+				REQUIRE(list.rowFor(k) != nullptr);
+				CHECK(list.rowFor(k)->usable() == !deaf);
+				CHECK((list.controlFor(k)->unavailable() != nullptr) == deaf);
+			}
+			feathers::device::Modulatable* gain = list.controlFor(0);
+			feathers::device::Modulatable* drive = list.controlFor(1);
+			CHECK(drive->display().isDestination == !deaf);
+			CHECK(drive->display().armed == !deaf);
+			CHECK(gain->hostSlot().canExpose == !deaf);
+			CHECK(drive->hostSlot().state == fixture.f.deviceHost.hostSlotOf(fixture.device, 1).state);
+			CHECK(fixture.f.deviceHost.hostSlotOf(fixture.device, 1).state == feathers::device::HostSlotStatus::State::Pinned);
+			if (deaf) {
+				// NOTHING THE ROWS ARE ASKED MOVES ANYTHING: no value, no route, no new pin; what stood still stands.
+				const float before = fixture.f.deviceHost.fieldAt(fixture.device, 1);
+				drive->beginGesture();
+				drive->setValue(0.75);
+				drive->endGesture();
+				drive->releaseValue(0.5);
+				CHECK(fixture.f.deviceHost.fieldAt(fixture.device, 1) == before);
+				gain->beginAmountGesture();
+				gain->setAmount(0.5f);
+				gain->endAmountGesture();
+				CHECK(fixture.f.bridge.routeAmount(source, feathers::backplane::Destination::control(fixture.device, 0)) == 0.0f);
+				CHECK_FALSE(gain->exposeToHost(&displaced));
+				CHECK(fixture.f.deviceHost.hostSlotOf(fixture.device, 0).state != feathers::device::HostSlotStatus::State::Pinned);
+			}
+			CHECK(fixture.f.bridge.routeAmount(source, onto) == 0.25f);
+			// A DEAF DEVICE'S BODY STILL SAYS WHAT IT SAID of its controls (one that hears its plugin adds what that offers now).
+			std::vector<uint8_t> kept;
+			feathers::device::ByteSink sink;
+			sink.ctx = &kept;
+			sink.write = [](void* ctx, const uint8_t* data, size_t n) {
+				auto* out = static_cast<std::vector<uint8_t>*>(ctx);
+				out->insert(out->end(), data, data + n);
+			};
+			REQUIRE(d->bodySaver()(storage, sink));
+			dev::Body before;
+			dev::Body after;
+			REQUIRE(dev::parseBody(bytes.data(), bytes.size(), &before));
+			REQUIRE(dev::parseBody(kept.data(), kept.size(), &after));
+			CHECK((after.said.controls == before.said.controls) == deaf);
+			// THE PLUGIN, WHERE IT IS HERE, STILL SOUNDS AT ITS OWN STATE AND ITS EDITOR STILL OPENS, marked as waiting for no pick.
+			std::array<float, 64> l {};
+			std::array<float, 64> r {};
+			l.fill(0.5f);
+			r.fill(0.5f);
+			d->audio->processStereo(storage, l.data(), r.data(), 64);
+			CHECK((l[0] != 0.5f) == !live.gone);
+			CHECK(card->openButtonShown() == !live.gone);
+			if (!live.gone) {
+				pl::publishModDisplay(storage);
+				probe::Report report;
+				REQUIRE(probeOf(storage).queryModDisplay(rawPlugin(storage), probe::kGainParamId));
+				probeOf(storage).report(rawPlugin(storage), &report);
+				CHECK(((report.modRead[0].flags & OWLET_PARAM_MOD_DISPLAY_ASSIGNING) != 0u) == !deaf);
+				if (std::getenv("DISPLAY") != nullptr) {
+					card->pressOpenForTest();
+					CHECK(pl::editorInfo(storage).open);
+					pl::closeEditor(storage);
+					ui::releaseRetiredPluginWindows();
+				}
+			}
+			(void)mod.arm(false);
+			fixture.f.bridge.fxBodies().detach(fixture.device);
+		}
+		d->audio->destruct(storage);
+		::operator delete(storage, std::align_val_t(d->audio->stateAlign));
+	}
+	declare(0);
+	setGuest(FEATHERS_CLAP_PROBE_PATH);
+	dev::forgetAllForTest();
+}
+
+TEST_CASE("param-mod-display in the synth's own fx lane: a route's reach reaches the plugin through the bridge's routeReach, and follows the source's polarity") {
+	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, true);
+	if (!r) {
+		MESSAGE("the Plugin device is registered by diagnostic builds only");
+		return;
+	}
+	feathers::ParamBridge& bridge = r.d->f.bridge;
+	void* storage = r.inst->storage;
+	// THE DEVICE'S HOST SERVICES AS THE LANE HANDS THEM: the reach answered by the gate the synth makes over this bridge (`ParamBridge::outerGateOver`).
+	struct GateHost {
+		feathers::device::OuterGate gate;
+	} host { feathers::ParamBridge::outerGateOver(&bridge, r.d->device) };
+	REQUIRE(host.gate.routeReach != nullptr);
+	feathers::device::LeafServices services;
+	services.host = &host;
+	services.self = r.d->device;
+	services.routeReach = [](void* h, feathers::DeviceInstanceId self, size_t control, float* lo, float* hi) {
+		const auto& g = static_cast<GateHost*>(h)->gate;
+		return g.routeReach(g.reachHost, self, control, lo, hi);
+	};
+	pl::kAudioOps.setHost(storage, services);
+	// THE ROW'S MIRRORS, as the device's beat would write them: two bound, the gain modulatable.
+	bridge.setDeviceControl(r.d->device, pl::kBoundControl, 2.0f);
+	bridge.setDeviceControl(r.d->device, pl::kModMaskControl, 1.0f);
+
+	// AN LFO IN THE STRIP, ROUTED AT 0.25 ONTO CONTROL 0 (the gain, 0..2): its Tab 1 rests unipolar, so the reach is 0 .. 0.25 of the range.
+	const size_t lfoSlot = bridge.addRackDevice(feathers::mod::lfo::kTraits.tag);
+	REQUIRE(lfoSlot != feathers::kNoPosition);
+	const feathers::DeviceInstanceId lfo = bridge.rackDeviceAt(lfoSlot);
+	const feathers::backplane::Source src = feathers::backplane::Source::output(lfo, 0);
+	const feathers::backplane::Destination dst = feathers::backplane::Destination::control(r.d->device, pl::kFirstBank);
+	bridge.setRouteAmount(src, dst, 0.25f);
+	REQUIRE(bridge.routeAmount(src, dst) == 0.25f);
+	pl::publishModDisplay(storage);
+	const clap_plugin* plugin = static_cast<const feathers::hosting::ClapGuest*>(pl::hostedForTest(storage))->raw();
+	const auto* ext = static_cast<const probe::Extension*>(plugin->get_extension(plugin, probe::kExtensionId));
+	REQUIRE(ext != nullptr);
+	const auto read = [&] {
+		REQUIRE(ext->queryModDisplay(plugin, probe::kGainParamId));
+		probe::Report rep;
+		ext->report(plugin, &rep);
+		return rep.modRead[0];
+	};
+	probe::ModRead gain = read();
+	CHECK(gain.reachLoNorm == 0.0);
+	CHECK(gain.reachHiNorm == doctest::Approx(0.25));
+	CHECK(gain.reachHi == doctest::Approx(0.25 * (probe::kGainMax - probe::kGainMin)));
+	CHECK(gain.hostControl == 0);
+
+	// THE LFO SWITCHED BIPOLAR (its own control, in the strip): the reach straddles the base, -0.25 .. +0.25.
+	bridge.setDeviceControl(lfo, static_cast<size_t>(feathers::mod::lfo::Param::Bipolar), 1.0f);
+	pl::publishModDisplay(storage);
+	gain = read();
+	CHECK(gain.reachLoNorm == doctest::Approx(-0.25));
+	CHECK(gain.reachHiNorm == doctest::Approx(0.25));
+	pl::kAudioOps.setHost(storage, feathers::device::LeafServices {});
+}
+
+TEST_CASE("mod-outputs in the synth's own fx lane: a route from an export, seen through the bridge's gate, keeps the plugin running, and stops when it goes") {
+	PluginCardRig r(FEATHERS_CLAP_MOD_PATH, false);
+	if (!r) {
+		MESSAGE("the Plugin device is registered by diagnostic builds only");
+		return;
+	}
+	feathers::ParamBridge& bridge = r.d->f.bridge;
+	void* storage = r.inst->storage;
+	REQUIRE(pl::exportsOnMask(storage) == 0b11u); // the mod probe's two outputs, prefilled
+	struct GateHost {
+		feathers::device::OuterGate gate;
+	} host { feathers::ParamBridge::outerGateOver(&bridge, r.d->device) };
+	REQUIRE(host.gate.outputRouted != nullptr);
+	feathers::device::LeafServices services;
+	services.host = &host;
+	services.self = r.d->device;
+	services.outputRouted = [](void* h, feathers::DeviceInstanceId self, size_t output) {
+		const auto& g = static_cast<GateHost*>(h)->gate;
+		return g.outputRouted(g.reachHost, self, output);
+	};
+	pl::kAudioOps.setHost(storage, services);
+	pl::kAudioOps.service(storage);
+	CHECK_FALSE(pl::kAudioOps.holdsTail(storage));
+
+	// A DEVICE AFTER IT IN THE LANE, with a control a route may reach: export 0 routed onto it.
+	const size_t next = bridge.addFxDevice(feathers::fx::owltt::kTraits.tag);
+	REQUIRE(next != feathers::kNoPosition);
+	const feathers::DeviceInstanceId to = bridge.fxDeviceAt(next);
+	size_t control = 0;
+	while (control < feathers::fx::owltt::kDescriptor.params.size()
+	       && !bridge.mayRoute(feathers::backplane::Source::output(r.d->device, 0), feathers::backplane::Destination::control(to, control))) {
+		++control;
+	}
+	REQUIRE(control < feathers::fx::owltt::kDescriptor.params.size());
+	const feathers::backplane::Source src = feathers::backplane::Source::output(r.d->device, 0);
+	const feathers::backplane::Destination dst = feathers::backplane::Destination::control(to, control);
+	bridge.setRouteAmount(src, dst, 0.5f);
+	REQUIRE(bridge.routeAmount(src, dst) == 0.5f);
+	pl::kAudioOps.service(storage);
+	CHECK(pl::kAudioOps.holdsTail(storage));
+	bridge.setRouteAmount(src, dst, 0.0f);
+	pl::kAudioOps.service(storage);
+	CHECK_FALSE(pl::kAudioOps.holdsTail(storage));
+	pl::kAudioOps.setHost(storage, feathers::device::LeafServices {});
+}
+
+TEST_CASE("the Plugin card shows exactly its bound exports as output chips in a strip of its own") {
+	PluginCardRig r(FEATHERS_CLAP_MOD_PATH, false);
+	if (!r) {
+		MESSAGE("the Plugin device is registered by diagnostic builds only");
+		return;
+	}
+	ui::PluginCard* card = r.d->card;
+	REQUIRE(pl::exportsOnMask(r.inst->storage) == 0b11u);
+	(void)card->updateContent();
+	CHECK(card->outputsShown() == 0b11u);
+	// THE STRIP IS INSIDE THE CARD'S ONE SIZE: its chips take their row from the list, which ends above it.
+	const float w = static_cast<float>(card->width());
+	CHECK(card->laneHeightAt(w) == fittedCard(*card, pl::paramCount(r.inst->storage), false));
+	CHECK(card->outputStripHeightAt(w) == ui::kCardOutputStripHeight);
+	const ui::KnobList& list = card->listForTest();
+	CHECK(list.y() + list.height() == doctest::Approx(static_cast<float>(card->height()) - ui::kCardOutputStripHeight - ui::PluginCard::kRowGap).epsilon(0.001));
+	const visage::Bounds strip { 0.0f, 0.0f, w, ui::kCardOutputStripHeight };
+	const std::vector<visage::Bounds> chips = ui::outputChipBoundsFor(pl::kDescriptor, strip, card->outputLabels(), card->outputsShown());
+	REQUIRE(chips.size() == pl::kExportCount);
+	for (size_t k = 0; k < chips.size(); ++k) {
+		CAPTURE(k);
+		CHECK((chips[k].width() > 0.0f) == (k < 2)); // shown: the two bound exports, and no other
+	}
+	// THE PROBE WITHOUT OUTPUTS: no chip, and no strip.
+	PluginCardRig plain(FEATHERS_CLAP_PROBE_PATH, true);
+	(void)plain.d->card->updateContent();
+	CHECK(plain.d->card->outputsShown() == 0u);
+	CHECK(plain.d->card->statusShown().empty());
+	CHECK(plain.d->card->laneHeightAt(w) == fittedCard(*plain.d->card, pl::paramCount(plain.inst->storage), false));
+	// AND NO SOURCE DOT, where the card with outputs has one.
+	const auto dots = [](const ui::PluginCard& c) {
+		const ui::FxCard::HeadLayout head = c.headLayout();
+		return std::count_if(head.marks.begin(), head.marks.end(), [](const auto& m) { return std::string_view(m.what) == "source dot"; });
+	};
+	CHECK(dots(*card) == 1);
+	CHECK(dots(*plain.d->card) == 0);
+	const ui::KnobList& whole = plain.d->card->listForTest();
+	CHECK(whole.y() + whole.height() == doctest::Approx(static_cast<float>(plain.d->card->height()) - ui::PluginCard::kRowGap).epsilon(0.001));
+}
+
+namespace {
+/// THE PLUGIN DEVICE'S HOST SERVICES AS THE SYNTH'S LANE HANDS THEM, from the gate `ParamBridge::outerGateOver` makes: captions, reach and routed outputs.
+struct LaneServices {
+	feathers::device::OuterGate gate;
+	feathers::device::LeafServices services;
+	LaneServices(feathers::ParamBridge& bridge, feathers::DeviceInstanceId device) : gate(feathers::ParamBridge::outerGateOver(&bridge, device)) {
+		services.host = this;
+		services.self = device;
+		services.setOutputCaptions = [](void* h, feathers::DeviceInstanceId self, std::span<const feathers::device::OutputCaption> c) {
+			auto& g = static_cast<LaneServices*>(h)->gate;
+			g.setOutputCaptions(g.captionHost, self, c);
+		};
+	}
+};
+} // namespace
+
+TEST_CASE("the route list names a hosted plugin's export by the plugin's own output name, under the plugin's name, before and after rebinding") {
+	PluginCardRig r(FEATHERS_CLAP_MOD_PATH, false);
+	if (!r) {
+		MESSAGE("the Plugin device is registered by diagnostic builds only");
+		return;
+	}
+	feathers::ParamBridge& bridge = r.d->f.bridge;
+	void* storage = r.inst->storage;
+	LaneServices lane(bridge, r.d->device);
+	pl::kAudioOps.setHost(storage, lane.services);
+	pl::kAudioOps.service(storage);
+	const feathers::backplane::Source e0 = feathers::backplane::Source::output(r.d->device, 0);
+	// THE ROUTE LIST'S ONE AUTHORITY (`modSourceName`): the plugin's name where a device's name stands, its place in the lane, and the output's own name.
+	// (THE POSITION IS THE LANE'S: the fixture's lane already holds a device, so it is asked of the lane, not assumed.)
+	const std::string where = " (FX " + std::to_string(r.d->slot + 1) + ") \xc2\xb7 ";
+	CHECK(ui::modSourceName(bridge, e0) == "Feathers Test Probe" + where + "Ramp");
+	REQUIRE(pl::bindExport(storage, 0, probe::kSwingOutputId));
+	CHECK(ui::modSourceName(bridge, e0) == "Feathers Test Probe" + where + "Swing");
+	// AND THE CARD'S CHIP READS THE SAME LABEL.
+	(void)r.d->card->updateContent();
+	const std::vector<std::string> labels = r.d->card->outputLabels();
+	REQUIRE(labels.size() >= 2);
+	CHECK(labels[0] == "Swing");
+	CHECK(labels[1] == "Swing");
+	pl::kAudioOps.setHost(storage, feathers::device::LeafServices {});
+}
+
+TEST_CASE("a hosted plugin's control that refuses the armed source says why in its tooltip: unbound, not modulatable, and its own export") {
+	PluginCardRig r(FEATHERS_CLAP_MOD_PATH, false);
+	if (!r) {
+		MESSAGE("the Plugin device is registered by diagnostic builds only");
+		return;
+	}
+	feathers::ParamBridge& bridge = r.d->f.bridge;
+	const size_t lfoSlot = bridge.addRackDevice(feathers::mod::lfo::kTraits.tag);
+	REQUIRE(lfoSlot != feathers::kNoPosition);
+	const feathers::backplane::Source lfo = feathers::backplane::Source::output(bridge.rackDeviceAt(lfoSlot), 0);
+	const feathers::backplane::Source own = feathers::backplane::Source::output(r.d->device, 0);
+	// THE ROW AS THE DEVICE MIRRORS IT: two controls bound, the first modulatable, the second not.
+	bridge.setDeviceControl(r.d->device, pl::kBoundControl, 2.0f);
+	bridge.setDeviceControl(r.d->device, pl::kModMaskControl, 1.0f);
+	ui::ModState mod;
+	ui::EditHistory history;
+	ui::DeviceControl first(r.d->f.deviceHost, r.d->device, pl::kDescriptor, pl::kFirstBank, &mod, &history);
+	ui::DeviceControl second(r.d->f.deviceHost, r.d->device, pl::kDescriptor, pl::kFirstBank + 1, &mod, &history);
+	ui::DeviceControl third(r.d->f.deviceHost, r.d->device, pl::kDescriptor, pl::kFirstBank + 2, &mod, &history);
+	// NOTHING ARMED: the declared tooltips, no refusal.
+	CHECK(first.routeRefusal() == nullptr);
+	CHECK(std::string(ui::tooltipOf(&first)) == pl::kDescriptor.params[pl::kFirstBank].tooltip);
+	// AN LFO ARMED: the first takes it (its own tooltip), the second and third say why not.
+	mod.focus(lfo);
+	mod.arm(true);
+	CHECK(first.routeRefusal() == nullptr);
+	CHECK(std::string(ui::tooltipOf(&second)).find("does not allow") != std::string::npos);
+	CHECK(std::string(ui::tooltipOf(&third)).find("bound to no parameter") != std::string::npos);
+	// THE PLUGIN'S OWN EXPORT ARMED: the first, which would take any other source, refuses its own device's output, and says so.
+	mod.focus(own);
+	REQUIRE(first.routeRefusal() != nullptr);
+	CHECK(std::string(ui::tooltipOf(&first)) == feathers::rack::ChainRecord::kSelfRouteRefusal);
+	mod.arm(false);
+}
 
 TEST_CASE("a Plugin card in a lane that runs down is as tall as its rows up to five, and one height in a lane that runs across") {
 	setGuest(FEATHERS_CLAP_PROBE_PATH);
@@ -1227,6 +1863,155 @@ TEST_CASE("the In use switch changes a Plugin card's height to the rows in use, 
 	chip->onMouseDown().callback(at(chip->width() * 0.5f, chip->height() * 0.5f));
 	chip->onMouseUp().callback(at(chip->width() * 0.5f, chip->height() * 0.5f));
 	CHECK(card->height() == fittedCard(*card, 2, false));
+}
+
+TEST_CASE("level 3: a declared device wears the Plugin card with a row for each control the plugin has, which turns the device's own control and is offered to the host") {
+	setGuest(FEATHERS_CLAP_PROBE_PATH);
+	if (!registered()) {
+		return;
+	}
+	namespace dev = feathers::fx::plugin::declared;
+	feathers::hosting::Module module;
+	std::string error;
+	REQUIRE_MESSAGE(module.open(FEATHERS_CLAP_PROBE_PATH, error), error);
+	const auto declare = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_declare"));
+	REQUIRE(declare != nullptr);
+	declare(1);
+	dev::forgetAllForTest();
+	// A PATCH SAVED WITH A CONTROL THE PLUGIN NO LONGER HAS ("tone"), beside one it does.
+	dev::Body body;
+	body.pluginId = probe::kPluginId;
+	body.name = "Declared Probe";
+	feathers::hosting::Declaration::Control gone;
+	gone.key = "tone";
+	gone.name = "Tone";
+	gone.max = 10.0;
+	gone.def = 5.0;
+	body.said.controls = { gone };
+	std::vector<uint8_t> bytes;
+	REQUIRE(dev::encodeBody(body, &bytes));
+	const feathers::device::Tag tag = feathers::hosting::tagFor(probe::kPluginId);
+	const std::string tagged(tag.begin(), tag.end());
+	std::string why;
+	const feathers::device::Descriptor* d = dev::learn(tagged.c_str(), bytes.data(), bytes.size(), &why);
+	REQUIRE_MESSAGE(d != nullptr, why);
+	void* storage = ::operator new(d->audio->stateBytes, std::align_val_t(d->audio->stateAlign));
+	d->audio->construct(storage);
+	d->audio->prepare(storage, 48000.0, 4096);
+	REQUIRE(d->bodyLoader()(storage, bytes.data(), bytes.size()));
+	{
+		DynCardFixture<ui::PluginCard> fixture(d->traits.tag);
+		fixture.f.bridge.fxBodies().attach(fixture.device, storage);
+		ui::PluginCard* card = fixture.card;
+		(void)card->updateContent();
+		CHECK(card->descriptor() == d);
+		ui::WidgetRegistry registry;
+		CHECK(ui::hasCustomCard(*d));
+		const std::unique_ptr<ui::FxCard> made = ui::makeCustomCard(fixture.f.deviceHost, registry, fixture.device, *d, nullptr);
+		CHECK(dynamic_cast<ui::PluginCard*>(made.get()) != nullptr);
+		CHECK(card->openButtonShown());
+		CHECK(card->pinnedForTest() == nullptr); // nothing touched yet
+		const auto width = static_cast<float>(card->width());
+		card->setBounds(0, 0, card->width(), card->laneExtent(width));
+		(void)card->updateContent();
+		ui::KnobList& list = card->listForTest();
+		// THE PLUGIN'S THREE, in its order, and not the one only the patch knows.
+		REQUIRE(list.rowFor(2) != nullptr);
+		CHECK(std::string(list.rowFor(0)->label()) == "Gain");
+		CHECK(std::string(list.rowFor(1)->label()) == "Drive");
+		CHECK(std::string(list.rowFor(2)->label()) == "Shape");
+		// THEN WHAT THE PLUGIN DECLARES NO CONTROL FOR, under its own name and in its own words.
+		REQUIRE(list.rowFor(3) != nullptr);
+		CHECK(std::string(list.rowFor(3)->label()) == "Mode");
+		CHECK(list.controlFor(3)->text() == "0.000");
+		CHECK(list.contentHeight() == 4.0f * ui::KnobList::kPitch - ui::KnobList::kRowGap);
+		CHECK(card->laneExtent(width) == fittedCard(*card, 4, false)); // the pinned row's place and the four rows, as the Plugin card's
+		// A ROW TURNS THE DEVICE'S OWN CONTROL, in its own units, and says it in the declared words.
+		feathers::device::Modulatable* drive = list.controlFor(1);
+		REQUIRE(drive != nullptr);
+		CHECK(drive->value() == doctest::Approx(0.25));
+		drive->beginGesture();
+		drive->setValue(0.75);
+		drive->endGesture();
+		CHECK(fixture.f.deviceHost.fieldAt(fixture.device, 1) == 0.75f);
+		fixture.f.deviceHost.setField(fixture.device, 2, 2.0f);
+		(void)card->updateContent();
+		CHECK(list.controlFor(2)->text() == "Fold");
+		// AND IS OFFERED TO THE HOST AS ANY DEVICE'S CONTROL IS.
+		const auto status = list.controlFor(0)->hostSlot();
+		CHECK(status.state == fixture.f.deviceHost.hostSlotOf(fixture.device, 0).state);
+		CHECK(status.canExpose);
+		// THE ROW LAST TURNED IS PINNED above the list.
+		REQUIRE(card->pinnedForTest() != nullptr);
+		CHECK(std::string(card->pinnedForTest()->label()) == "Drive");
+		list.controlFor(0)->beginGesture();
+		list.controlFor(0)->endGesture();
+		(void)card->updateContent();
+		CHECK(std::string(card->pinnedForTest()->label()) == "Gain");
+		// "IN USE" leaves the rows something stands on, and the pinned row alone.
+		static uint32_t standing = 0; // bit k: something stands on field k
+		standing = 0;
+		feathers::device::LeafServices services;
+		services.controlUse = [](void*, feathers::DeviceInstanceId, size_t field) -> uint32_t {
+			return ((standing >> field) & 1u) != 0u ? feathers::device::kControlRouted : 0u;
+		};
+		d->audio->setHost(storage, services);
+		ui::SwitchChip* chip = card->inUseForTest();
+		REQUIRE(chip != nullptr);
+		CHECK(chip->x() + chip->width() <= card->enableBounds().x());
+		const auto press = [&] {
+			chip->onMouseDown().callback(at(chip->width() * 0.5f, chip->height() * 0.5f));
+			chip->onMouseUp().callback(at(chip->width() * 0.5f, chip->height() * 0.5f));
+			(void)card->updateContent();
+		};
+		press();
+		CHECK(list.rowFor(0) == nullptr);
+		CHECK(card->laneExtent(width) == fittedCard(*card, 0, true));
+		standing = 0b100u;
+		(void)card->updateContent();
+		REQUIRE(list.rowFor(0) != nullptr);
+		CHECK(std::string(list.rowFor(0)->label()) == "Shape");
+		CHECK(list.rowFor(1) == nullptr);
+		CHECK(list.controlFor(0)->text() == "Fold");
+		CHECK(std::string(card->pinnedForTest()->label()) == "Gain");
+		CHECK(card->laneExtent(width) == fittedCard(*card, 1, false));
+		press();
+		REQUIRE(list.rowFor(2) != nullptr);
+		CHECK(std::string(list.rowFor(0)->label()) == "Gain");
+		d->audio->setHost(storage, feathers::device::LeafServices {});
+		// ITS EDITOR OPENS IN OUR KIND OF WINDOW, as any hosted plugin's does: the head names it, its square is this device's enable and its marks open the
+		// lane's menu for the card.
+		CHECK(static_cast<bool>(card->onWindowMenu));
+		if (std::getenv("DISPLAY") != nullptr) {
+			int menus = 0;
+			card->onWindowMenu = [&menus](const ui::SlotMenuOrigin&) { ++menus; };
+			card->pressOpenForTest();
+			const feathers::hosting::PluginFrame* frame = pl::frameForTest(storage);
+			REQUIRE(frame != nullptr);
+			ui::ExpandedPanel* panel = ui::pluginWindowFacts(frame).panel;
+			REQUIRE(panel != nullptr);
+			CHECK(panel->title() == card->nameShown());
+			const auto push = [&](visage::Bounds b) {
+				panel->onMouseDown().callback(at(b.x() + b.width() * 0.5f, b.y() + b.height() * 0.5f));
+				panel->onMouseUp().callback(at(b.x() + b.width() * 0.5f, b.y() + b.height() * 0.5f));
+			};
+			REQUIRE(panel->enableBounds().width() > 0.0f);
+			push(panel->enableBounds());
+			CHECK(fixture.f.deviceHost.fieldAt(fixture.device, static_cast<size_t>(d->traits.enableControl)) == 0.0f);
+			push(panel->enableBounds());
+			CHECK(fixture.f.deviceHost.fieldAt(fixture.device, static_cast<size_t>(d->traits.enableControl)) == 1.0f);
+			REQUIRE(panel->menuBounds().width() > 0.0f);
+			push(panel->menuBounds());
+			CHECK(menus == 1);
+			pl::closeEditor(storage);
+			ui::releaseRetiredPluginWindows();
+		}
+		fixture.f.bridge.fxBodies().detach(fixture.device);
+	}
+	d->audio->destruct(storage);
+	::operator delete(storage, std::align_val_t(d->audio->stateAlign));
+	declare(0);
+	dev::forgetAllForTest();
 }
 
 TEST_CASE("the plugin's window is exactly the size the plugin says at every zoom whether the plugin takes the scale or refuses it") {

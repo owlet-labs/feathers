@@ -377,7 +377,7 @@ constexpr bool maySitInAudioChain(const device::Descriptor& desc) { return desc.
 /// device belongs there iff it declares an output. The filter declares none and is refused; a future
 /// note effect that both passes notes and publishes a source satisfies BOTH predicates, which is
 /// exactly the case a lane-implies-capability rule would have got wrong.
-constexpr bool maySitInModRack(const device::Descriptor& desc) { return desc.outputCount() > 0; }
+constexpr bool maySitInModRack(const device::Descriptor& desc) { return desc.outputCount() > 0 && !desc.traits.outputsFromAudio; }
 
 /// **MAY THIS DEVICE SIT IN THE FX LANE?** An audio device, a modulator or a note device — every kind
 /// the engine runs., which is what the standalone rack's chains already were (`Converger::fitsAnywhere`). A

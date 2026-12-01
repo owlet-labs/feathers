@@ -548,6 +548,16 @@ const char* ChainRecord::slotRefusalOf(DeviceInstanceId device, size_t control) 
 	return desc->audio->slotRefusal(row.field.data(), std::min(row.fieldsPresent, row.field.size()), control);
 }
 
+const char* ChainRecord::routeRefusalOf(backplane::Source s, backplane::Destination d) const noexcept {
+	if (const char* why = routeRefusalOf(d); why != nullptr) {
+		return why;
+	}
+	if (s.isDevice() && !s.isOuter() && !s.isExport() && d.isDevice() && s.device == d.device && !mayRoute(s, d)) {
+		return kSelfRouteRefusal;
+	}
+	return nullptr;
+}
+
 void ChainRecord::syncRouteRefusals(DeviceInstanceId id) {
 	const device::Descriptor* d = descriptorOf(id);
 	if (d == nullptr || d->audio == nullptr || d->audio->routeRefusal == nullptr) {

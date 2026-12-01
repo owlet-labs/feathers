@@ -753,6 +753,19 @@ public:
 		(void)device;
 		(void)identity;
 	}
+	/// **WHAT A DEVICE CALLS ITSELF AT RUN TIME** (`LeafServices::setOutputCaptions`, `device::kDeviceCaption`: a hosted plugin's own name) — empty for none. A source
+	/// list shows it where the declared name would stand; a user's name for the instance still wins. Message thread.
+	[[nodiscard]] virtual std::string deviceCaptionOf(DeviceInstanceId device) const {
+		(void)device;
+		return {};
+	}
+	/// **WHY A ROUTE FROM `source` ONTO `destination` IS REFUSED, or null** — the destination's own reason, or the pair's (a device's output onto its own
+	/// control). What a control says, in its tooltip, while a source it refuses is armed. Message thread.
+	[[nodiscard]] virtual const char* routeRefusalOf(Source source, Destination destination) const {
+		(void)source;
+		(void)destination;
+		return nullptr;
+	}
 	/// **WHAT THE USER CALLS A DEVICE INSTANCE** — empty for none (the declared name stands). Patch state beside the labels
 	/// (`rack::DeviceLabels::nameOf`); a host that keeps none answers empty and declines a set.
 	[[nodiscard]] virtual std::string userNameOf(DeviceInstanceId device) const {

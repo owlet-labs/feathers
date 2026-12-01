@@ -303,6 +303,16 @@ struct RouteDrop {
 	Destination firstDestination = Destination::nobody();
 };
 
+/// **WHAT A DEVICE CALLS ITS OWN OUTPUTS, AND ITSELF, WHEN THAT IS ONLY KNOWN AT RUN TIME** — `LeafServices::setOutputCaptions`, the outputs' counterpart of
+/// `HostSlotCaption`: a hosted plugin names an export after the plugin's output it reads. `output` is the device's output index, or `kDeviceCaption` for the
+/// device's own name (what a host shows where a device's declared name would stand, as a source list's prefix).
+inline constexpr size_t kDeviceCaption = static_cast<size_t>(-1);
+struct OutputCaption {
+	size_t output = 0;
+	std::string name;
+	friend bool operator==(const OutputCaption&, const OutputCaption&) = default;
+};
+
 struct OuterGate {
 	const void* host = nullptr;
 	DeviceInstanceId self = kNoInstance;
@@ -324,6 +334,17 @@ struct OuterGate {
 	/// **WHETHER THE HOLDER AND EVERY CONTAINER ABOVE IT IS SWITCHED ON, or null** (a gate whose host cannot say): read for the card dimming a
 	/// chain's devices while their container is off. Only a host whose `host` is a record that can answer sets it.
 	bool (*holdersEnabled)(const void* host, DeviceInstanceId self) = nullptr;
+	/// **THE ROUTES' REACH INTO `self`'s CONTROL `control`, or null** (a host that cannot say): what `LeafServices::routeReach` answers
+	/// for a device held here. `reachHost` is the host that owns the routes. Message thread.
+	const void* reachHost = nullptr;
+	bool (*routeReach)(const void* reachHost, DeviceInstanceId self, size_t control, float* lo, float* hi) = nullptr;
+	/// **WHETHER ANY ROUTE READS `self`'s OUTPUT `output`, or null**: what `LeafServices::outputRouted` answers. Same host. Message thread.
+	bool (*outputRouted)(const void* reachHost, DeviceInstanceId self, size_t output) = nullptr;
+	/// **THE CAPTIONS FOR `self`'s OUTPUTS, or null** (`LeafServices::setOutputCaptions`), kept by the host that names its sources. `captionHost` is that host. Message thread.
+	void* captionHost = nullptr;
+	void (*setOutputCaptions)(void* captionHost, DeviceInstanceId self, std::span<const OutputCaption> captions) = nullptr;
+	/// **A HAND TOOK, OR LET GO OF, `self`'s CONTROL `control`, or null**: what `LeafServices::ownControlGesture` asks. Its host is `dirtyHost`. Message thread.
+	void (*controlGesture)(void* dirtyHost, DeviceInstanceId self, size_t control, bool begin) = nullptr;
 };
 
 //------------------------------------------------------------------------------------//
@@ -395,6 +416,7 @@ struct HostSlotCaption {
 	std::string product {};
 	friend bool operator==(const HostSlotCaption&, const HostSlotCaption&) = default;
 };
+
 
 /// **THE POOL OUTSIDE, FOR THE CONTROLS INSIDE** — design §7: a control inside a nested rack takes its slot
 /// from the OUTERMOST plugin, which alone has a host to declare parameters to. Modelled on `OuterGate` (plan
@@ -548,6 +570,21 @@ struct LeafServices {
 	/// **ASK THE DAW TO RUN PROCESSING AGAIN** (a hosted plugin with something to say while the DAW has put us to sleep). THREAD-SAFE. It wakes; it does not keep awake:
 	/// whether the host sleeps again is decided by the output, as always. APPENDED.
 	void (*requestProcess)(void* host, DeviceInstanceId self) = nullptr;
+	/// **HOW FAR THE ROUTES INTO THIS DEVICE'S CONTROL `control` CAN MOVE IT**, summed over the routes: the lowest and highest offset
+	/// they can add, as a fraction of the control's route span (`routeSpanOf`; a 0..1 control: its own units), signed, not clamped. Each route adds its amount
+	/// times its curve's extremes over what its source can say now, as a ring draws it. False when the host cannot say. MESSAGE
+	/// THREAD. APPENDED.
+	bool (*routeReach)(void* host, DeviceInstanceId self, size_t control, float* lo, float* hi) = nullptr;
+	/// **WHETHER ANY ROUTE READS THIS DEVICE'S OUTPUT `output`** (a device whose outputs come from something it must keep running asks, so it can keep it
+	/// running only while they are read). MESSAGE THREAD. APPENDED.
+	bool (*outputRouted)(void* host, DeviceInstanceId self, size_t output) = nullptr;
+	/// **THE NAMES A HOST SHOULD SHOW FOR THIS DEVICE'S OUTPUTS, AND FOR THE DEVICE** (`OutputCaption`), replacing any it gave before; an empty span takes them all back
+	/// and the declared names return. A user's own label still wins over a caption. Every chip and source list names them at once. MESSAGE THREAD. APPENDED.
+	void (*setOutputCaptions)(void* host, DeviceInstanceId self, std::span<const OutputCaption> captions) = nullptr;
+	/// **A HAND ON ONE OF THIS DEVICE'S CONTROLS SOMEWHERE THE HOST CANNOT SEE** (a hosted plugin's own window): `begin` as it takes the control, false as it
+	/// lets go, around the `setOwnField`s it makes. A host that has the control as a host parameter brackets it for the DAW, as it does a drag on its own
+	/// knob. Always a pair. No undo step: the device's card records that. MESSAGE THREAD. APPENDED.
+	void (*ownControlGesture)(void* host, DeviceInstanceId self, size_t control, bool begin) = nullptr;
 
 	/// WHETHER THIS TABLE HOLDS ENTRY `member` — inside `size` and non-null. Ask it before every call: `if (services.offers(&LeafServices::requestRestart))`.
 	template <typename F>
@@ -1220,12 +1257,24 @@ struct Catalogue {
 	/// because the catalogue is the one thing every host already hands every container it builds (`adopt`), so a
 	/// chain knows its depth from the moment it can hold anything, with or without an editor watching it.
 	uint32_t depth = 0;
+	/// **A TAG IT DOES NOT KNOW, WITH THE BODY SAVED UNDER IT**: a host that can make a device out of what was saved does so here, and answers it from `find`
+	/// afterwards. Null for a host that cannot.
+	void (*learn)(void* host, const char* tag, const uint8_t* body, size_t bytes) = nullptr;
 
 	[[nodiscard]] const Descriptor* operator()(const char* tag) const {
 		return find != nullptr ? find(host, tag) : nullptr;
 	}
+	/// The device a saved record names: as `operator()`, and for an unknown tag with a body, asked again once the host has had the body.
+	[[nodiscard]] const Descriptor* saved(const char* tag, const uint8_t* body, size_t bytes) const {
+		const Descriptor* d = (*this)(tag);
+		if (d == nullptr && learn != nullptr && body != nullptr && bytes != 0) {
+			learn(host, tag, body, bytes);
+			d = (*this)(tag);
+		}
+		return d;
+	}
 	/// The same catalogue as a container built in this chain hands its own chains: one deeper.
-	[[nodiscard]] Catalogue inner() const noexcept { return Catalogue { host, find, depth + 1 }; }
+	[[nodiscard]] Catalogue inner() const noexcept { return Catalogue { host, find, depth + 1, learn }; }
 };
 
 /// **WHERE A DEVICE WRITES ITS BODY.** `write` appends; the host decides where the bytes go — a buffer,
@@ -1726,6 +1775,27 @@ struct Descriptor {
 		return seen;
 	}
 };
+
+/// THE CONTROL A ROUTE OR A HOST PIN SAVED UNDER `key` STANDS ON, or `params.size()`: the one of that key; else, for a retired key whose entry says routes
+/// follow it, its successor's.
+[[nodiscard]] constexpr size_t controlSavedAs(const Descriptor& d, const char* key) {
+	const auto of = [&d](const char* wanted) {
+		for (size_t i = 0; i < d.params.size(); ++i) {
+			if (d.params[i].key != nullptr && sameKey(d.params[i].key, wanted)) {
+				return i;
+			}
+		}
+		return d.params.size();
+	};
+	size_t at = of(key);
+	for (size_t r = 0; at == d.params.size() && r < d.traits.retiredKeys.size(); ++r) {
+		const RetiredKey& was = d.traits.retiredKeys[r];
+		if (was.followedByRoutes && was.carriedInto != nullptr && sameKey(was.key, key)) {
+			at = of(was.carriedInto);
+		}
+	}
+	return at;
+}
 
 /// **WHETHER THIS DEVICE'S MOD ROAD READS ITS AUDIO, BY THIS ROW** (backlog OP) — `ModOps::readsAudioOf` when the
 /// device declares one, its static `readsAudio` otherwise; false for a device with no mod road. `fields` holds

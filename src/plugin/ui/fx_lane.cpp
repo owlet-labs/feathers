@@ -1341,7 +1341,8 @@ visage::PopupMenu FxLane::addMenuForTest(size_t before, bool after) {
 		}
 		const bool pluginAdd = pluginPick.kind == PluginPick::Kind::Add;
 		if (pluginAdd || shortcut != nullptr || (id >= 0 && static_cast<size_t>(id) < offered.size())) {
-			const char* tag = pluginAdd ? fx::plugin::kTraits.tag
+			const PluginArrival arrival = pluginAdd ? pluginArrivalFor(*pluginPick.plugin) : PluginArrival {};
+			const char* tag = pluginAdd ? arrival.tag.c_str()
 			                            : (shortcut != nullptr ? shortcut->tag : offered[static_cast<size_t>(id)]->traits.tag);
 			std::set<DeviceInstanceId> knownBefore;
 			for (size_t i = 0; i < bridge_.fxChain().count; ++i) {
@@ -1366,9 +1367,8 @@ visage::PopupMenu FxLane::addMenuForTest(size_t before, bool after) {
 					}
 				}
 				if (made != kNoInstance && pluginAdd) {
-					// THE BODY NAMES THE PLUGIN (format and id); the device is built from it at its first provision.
-					const std::vector<uint8_t> body = pluginBodyFor(*pluginPick.plugin);
-					(void)bridge_.fxBodies().store(made, body.data(), body.size());
+					// THE BODY NAMES THE PLUGIN; the device is built from it at its first provision.
+					(void)bridge_.fxBodies().store(made, arrival.body.data(), arrival.body.size());
 				}
 				else if (made != kNoInstance) {
 					bridge_.setDeviceControl(made, shortcut->view, shortcut->viewValue);

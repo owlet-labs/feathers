@@ -17,6 +17,9 @@
 
 #include "probe_ext.h"
 
+#include "guest/control_events.h"
+#include "guest/declaration.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -57,10 +60,13 @@ std::atomic<uint32_t> gCreated { 0 };
 /// The plugin created last, while it lives: what the module's own exports act on, for a case that cannot reach the instance through its host.
 const clap_plugin* gLast = nullptr;
 
+constexpr uint32_t kPending = 16;
 struct Pending {
 	uint16_t type = 0;
 	clap_id id = 0;
 	double value = 0.0;
+	/// A control event (`guest/control_events.h`) naming `key`, when it has one.
+	char key[OWLET_KEY_SIZE] {};
 };
 
 struct Probe {
@@ -79,7 +85,7 @@ struct Probe {
 	double gainMod = 0.0;
 	double modeMod = 0.0;
 	uint32_t pendingCount = 0;
-	Pending pending[8] = {};
+	Pending pending[kPending] = {};
 	bool wantCallback = false;
 	bool wantProcessAlways = false;
 	uint32_t latency = 0;
@@ -87,9 +93,147 @@ struct Probe {
 	bool hasTail = false; ///< whether the plugin offers the tail extension at all
 	ProbeGui gui {};
 	probe::Report report {};
+	/// As a declared plugin: the variant it was made as (0: it declares nothing), the space it was given for control events, and what came in it.
+	uint32_t declared = 0;
+	uint16_t controlSpace = UINT16_MAX;
+	probe::ControlSeen seen[probe::kMaxSeenControls] {};
+	owlet_plugin_declaration declaration {};
+#if defined(FEATHERS_PROBE_MOD_OUTPUTS)
+	/// ITS MODULATION OUTPUTS (mod-outputs): the table, with this probe as its context, and whether the bipolar one has been withdrawn.
+	owlet_plugin_mod_outputs modOutputs {};
+	bool swingGone = false;
+	bool swingPair = false;
+#endif
 };
 
 Probe& self(const clap_plugin* p) { return *static_cast<Probe*>(p->plugin_data); }
+
+std::atomic<uint32_t> gDeclare { 0 };
+std::atomic<uint32_t> gModTableSize { 0 };
+
+struct ProbeControl {
+	const char* key;
+	const char* name;
+	uint32_t kind;
+	double min;
+	double max;
+	double def;
+	uint32_t param;
+	uint32_t flags;
+	uint32_t gate = OWLET_NONE;
+	uint32_t gateMask = 0;
+};
+constexpr ProbeControl kDeclaredGain { "gain", "Gain", OWLET_CONTROL_NUMBER, 0.0, 2.0, 0.5, probe::kGainParamId, OWLET_CONTROL_MODULATABLE };
+constexpr ProbeControl kDeclaredDrive { "drive", "Drive", OWLET_CONTROL_NUMBER, 0.0, 1.0, 0.25, OWLET_NONE, OWLET_CONTROL_MODULATABLE };
+constexpr ProbeControl kDeclaredShape { "shape", "Shape", OWLET_CONTROL_CHOICE, 0.0, 2.0, 0.0, OWLET_NONE, 0 };
+constexpr ProbeControl kDeclaredTone { "tone", "Tone", OWLET_CONTROL_NUMBER, 0.0, 10.0, 5.0, OWLET_NONE, OWLET_CONTROL_MODULATABLE };
+constexpr ProbeControl kDeclaredStereoGain { "gain", "Gain", OWLET_CONTROL_NUMBER, 0.0, 2.0, 0.5, probe::kGainParamId, OWLET_CONTROL_MODULATABLE | OWLET_CONTROL_STEREO };
+// A KIND NO HOST KNOWS, over the mode parameter; a gain gated on the shape (index 1 of the table) and a drive gated on the unknown one (index 0).
+constexpr ProbeControl kDeclaredOdd { "odd", "Odd", 77u, 0.0, 1.0, 0.0, probe::kModeParamId, OWLET_CONTROL_MODULATABLE };
+constexpr ProbeControl kDeclaredGatedGain { "gain", "Gain", OWLET_CONTROL_NUMBER, 0.0, 2.0, 0.5, probe::kGainParamId, OWLET_CONTROL_MODULATABLE, 1u, 0b010u };
+constexpr ProbeControl kDeclaredGatedDrive { "drive", "Drive", OWLET_CONTROL_NUMBER, 0.0, 1.0, 0.25, OWLET_NONE, OWLET_CONTROL_MODULATABLE, 0u, 0b001u };
+// A STEREO CONTROL THAT IS NO PARAMETER.
+constexpr ProbeControl kDeclaredStereoDrive { "drive", "Drive", OWLET_CONTROL_NUMBER, 0.0, 1.0, 0.25, OWLET_NONE, OWLET_CONTROL_MODULATABLE | OWLET_CONTROL_STEREO };
+const ProbeControl* const kVariants[10][4] = { {},
+	                                          { &kDeclaredGain, &kDeclaredDrive, &kDeclaredShape },
+	                                          { &kDeclaredShape, &kDeclaredTone, &kDeclaredGain, &kDeclaredDrive },
+	                                          { &kDeclaredGain, &kDeclaredShape },
+	                                          {}, // 4 is made by number
+	                                          { &kDeclaredStereoGain, &kDeclaredDrive, &kDeclaredShape },
+	                                          { &kDeclaredOdd, &kDeclaredShape, &kDeclaredGatedGain, &kDeclaredGatedDrive },
+	                                          { &kDeclaredDrive },
+	                                          { &kDeclaredDrive, &kDeclaredDrive }, // one key twice: refused
+	                                          { &kDeclaredGain, &kDeclaredStereoDrive, &kDeclaredShape } };
+uint32_t declCount(void* ctx) {
+	if (static_cast<Probe*>(ctx)->declared == 4) {
+		return probe::kManyControls;
+	}
+	uint32_t n = 0;
+	while (n < 4 && kVariants[static_cast<Probe*>(ctx)->declared][n] != nullptr) {
+		++n;
+	}
+	return n;
+}
+bool declInfo(void* ctx, uint32_t index, owlet_control_info* out) {
+	if (index >= declCount(ctx) || out == nullptr || out->size < sizeof(*out)) {
+		return false;
+	}
+	if (static_cast<Probe*>(ctx)->declared == 4) {
+		*out = {};
+		out->size = sizeof(*out);
+		out->kind = OWLET_CONTROL_NUMBER;
+		out->flags = OWLET_CONTROL_MODULATABLE;
+		out->max = 1.0;
+		out->gate = OWLET_NONE;
+		out->param_id = OWLET_NONE;
+		std::snprintf(out->key, sizeof(out->key), "c%u", index);
+		std::snprintf(out->name, sizeof(out->name), "Control %u", index);
+		return true;
+	}
+	const ProbeControl& c = *kVariants[static_cast<Probe*>(ctx)->declared][index];
+	*out = {};
+	out->size = sizeof(*out);
+	out->kind = c.kind;
+	out->flags = c.flags;
+	out->min = c.min;
+	out->max = c.max;
+	out->def = c.def;
+	out->choices = c.kind == OWLET_CONTROL_CHOICE ? 3u : 0u;
+	out->gate = c.gate;
+	out->gate_mask = c.gateMask;
+	out->param_id = c.param;
+	std::snprintf(out->key, sizeof(out->key), "%s", c.key);
+	std::snprintf(out->name, sizeof(out->name), "%s", c.name);
+	return true;
+}
+bool declChoice(void*, uint32_t, uint32_t choice, char* out, uint32_t capacity) {
+	const char* const names[] = { "Soft", "Hard", "Fold" };
+	if (choice >= 3) {
+		return false;
+	}
+	std::snprintf(out, capacity, "%s", names[choice]);
+	return true;
+}
+uint32_t declNone(void*) { return 0; }
+// ITS SOURCES, where it publishes outputs (the mod probe): "ramp" and "swing", in the order its values come in.
+#if defined(FEATHERS_PROBE_MOD_OUTPUTS)
+uint32_t declSources(void*) { return 2; }
+bool declSource(void*, uint32_t index, owlet_source_info* out) {
+	if (index >= 2 || out == nullptr || out->size < sizeof(*out)) {
+		return false;
+	}
+	*out = {};
+	out->size = sizeof(*out);
+	out->flags = index == 0 ? 0u : OWLET_SOURCE_BIPOLAR;
+	std::snprintf(out->key, sizeof(out->key), "%s", index == 0 ? "ramp" : "swing");
+	std::snprintf(out->name, sizeof(out->name), "%s", index == 0 ? "Ramp" : "Swing");
+	return true;
+}
+// AS A DECLARED PLUGIN IT HANDS THE SAME VALUES THROUGH ITS DECLARATION.
+uint32_t modValues(void* ctx, float* out, uint32_t capacity);
+uint32_t declValues(void* ctx, float* out, uint32_t capacity) { return modValues(ctx, out, capacity); }
+#else
+uint32_t declSources(void* ctx) { return static_cast<Probe*>(ctx)->declared == 7 ? 3u : 0u; }
+bool declSource(void* ctx, uint32_t index, owlet_source_info* out) {
+	if (index >= declSources(ctx) || out == nullptr || out->size < sizeof(*out)) {
+		return false;
+	}
+	*out = {};
+	out->size = sizeof(*out);
+	out->flags = index == 1 ? OWLET_SOURCE_BIPOLAR | OWLET_SOURCE_STEREO : 0u;
+	const char* const keys[] = { "low", "wide", "last" };
+	std::snprintf(out->key, sizeof(out->key), "%s", keys[index]);
+	std::snprintf(out->name, sizeof(out->name), "%s", keys[index]);
+	return true;
+}
+uint32_t declValues(void* ctx, float* out, uint32_t capacity) {
+	const float values[] = { 0.25f, -0.5f, 0.75f, 0.125f };
+	const uint32_t n = declSources(ctx) != 0 ? std::min(capacity, 4u) : 0u;
+	std::copy_n(values, n, out);
+	return n;
+}
+#endif
+bool declNoKey(void*, uint32_t, char*, uint32_t) { return false; }
 void guiPump(const clap_plugin* p);
 
 const char* const kFeatures[] = { CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, CLAP_PLUGIN_FEATURE_UTILITY, nullptr };
@@ -210,7 +354,25 @@ void takeEvents(Probe& s, const clap_input_events* events) {
 	}
 	for (uint32_t i = 0; i < events->size(events); ++i) {
 		const clap_event_header* h = events->get(events, i);
-		if (h != nullptr && h->space_id == CLAP_CORE_EVENT_SPACE_ID && h->type == CLAP_EVENT_PARAM_VALUE) {
+		if (h != nullptr && s.controlSpace != UINT16_MAX && h->space_id == s.controlSpace) {
+			// A CONTROL EVENT: its first five words are a CLAP header.
+			if (h->type == OWLET_EVENT_CONTROL_VALUE && h->size >= sizeof(owlet_event_control_value)) {
+				const auto* e = reinterpret_cast<const owlet_event_control_value*>(h);
+				if (e->control < probe::kMaxSeenControls) {
+					s.seen[e->control].value = e->value;
+					++s.seen[e->control].values;
+				}
+			}
+			else if (h->type == OWLET_EVENT_CONTROL_MOD && h->size >= sizeof(owlet_event_control_mod)) {
+				const auto* e = reinterpret_cast<const owlet_event_control_mod*>(h);
+				if (e->control < probe::kMaxSeenControls) {
+					s.seen[e->control].left = e->left;
+					s.seen[e->control].right = e->right;
+					++s.seen[e->control].mods;
+				}
+			}
+		}
+		else if (h != nullptr && h->space_id == CLAP_CORE_EVENT_SPACE_ID && h->type == CLAP_EVENT_PARAM_VALUE) {
 			const auto* e = reinterpret_cast<const clap_event_param_value*>(h);
 			if (s.report.eventCount < probe::kMaxLoggedEvents) {
 				s.report.events[s.report.eventCount] = probe::LoggedEvent { h->type, h->time, e->param_id, e->value };
@@ -251,7 +413,25 @@ void sendPending(Probe& s, const clap_output_events* out) {
 	}
 	for (uint32_t i = 0; i < s.pendingCount; ++i) {
 		const Pending& e = s.pending[i];
-		if (e.type == CLAP_EVENT_PARAM_VALUE) {
+		if (e.key[0] != 0) {
+			if (s.controlSpace == UINT16_MAX) {
+				continue;
+			}
+			if (e.type == OWLET_EVENT_CONTROL_SET) {
+				owlet_event_control_set c {};
+				c.header = { static_cast<uint32_t>(sizeof(c)), 0, s.controlSpace, e.type, 0 };
+				c.value = e.value;
+				std::memcpy(c.key, e.key, sizeof(c.key));
+				out->try_push(out, reinterpret_cast<const clap_event_header*>(&c));
+			}
+			else {
+				owlet_event_control_gesture c {};
+				c.header = { static_cast<uint32_t>(sizeof(c)), 0, s.controlSpace, e.type, 0 };
+				std::memcpy(c.key, e.key, sizeof(c.key));
+				out->try_push(out, reinterpret_cast<const clap_event_header*>(&c));
+			}
+		}
+		else if (e.type == CLAP_EVENT_PARAM_VALUE) {
 			clap_event_param_value v {};
 			v.header = { static_cast<uint32_t>(sizeof(v)), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
 			v.param_id = e.id;
@@ -637,8 +817,21 @@ void reportOut(const clap_plugin* p, probe::Report* out) {
 	out->modeMod = self(p).modeMod;
 }
 void queuePending(Probe& s, uint16_t type, clap_id id, double value) {
-	if (s.pendingCount < 8) {
+	if (s.pendingCount < kPending) {
 		s.pending[s.pendingCount++] = Pending { type, id, value };
+	}
+}
+/// ONE CONTROL EVENT FROM THE PLUGIN'S "EDITOR", and the ask for a flush its own thread would make.
+void controlEdit(const clap_plugin* p, uint16_t type, const char* key, double value) {
+	Probe& s = self(p);
+	if (s.pendingCount < kPending) {
+		Pending e { type, 0, value };
+		std::snprintf(e.key, sizeof(e.key), "%s", key);
+		s.pending[s.pendingCount++] = e;
+	}
+	const auto* params = static_cast<const clap_host_params*>(s.host->get_extension(s.host, CLAP_EXT_PARAMS));
+	if (params != nullptr) {
+		params->request_flush(s.host);
 	}
 }
 void emitValue(const clap_plugin* p, clap_id id, double value) {
@@ -655,11 +848,165 @@ void emitGesture(const clap_plugin* p, clap_id id, bool begin) {
 	queuePending(self(p), begin ? CLAP_EVENT_PARAM_GESTURE_BEGIN : CLAP_EVENT_PARAM_GESTURE_END, id, 0.0);
 }
 void setCounter(const clap_plugin* p, uint32_t value) { self(p).report.counter = value; }
-const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture, askCallbackInProcess, markDirtyNow, registerTimer, registerFd, guiWindowId, guiRequestResize, guiViolations, guiDestroyedTotal, setLatency, changeLatency, setTail, renameGain, touchFromGui, askProcessEveryBlock, reuseGain, setEcho };
+// param-mod-display, asked as a plugin's editor would ask it: the table found through `get_extension`, each entry used only inside the table's `size`.
+const owlet_host_param_mod_display* modDisplayOf(const Probe& s) {
+	const auto* ext = static_cast<const owlet_host_param_mod_display*>(s.host->get_extension(s.host, OWLET_EXT_PARAM_MOD_DISPLAY));
+	return ext != nullptr && ext->size >= sizeof(owlet_host_param_mod_display) ? ext : nullptr;
+}
+bool queryModDisplay(const clap_plugin* p, clap_id id) {
+	Probe& s = self(p);
+	probe::ModRead& r = s.report.modRead[id == probe::kModeParamId ? 1 : 0];
+	r = probe::ModRead {};
+	r.thread = probe::thisThread();
+	const owlet_host_param_mod_display* ext = modDisplayOf(s);
+	if (ext == nullptr) {
+		return false;
+	}
+	r.extension = true;
+	s.report.numberBeforeSame = s.host->get_extension(s.host, OWLET_EXT_PARAM_MOD_DISPLAY_BEFORE) == ext;
+	s.report.modGeneration = ext->generation(ext->ctx);
+	owlet_param_mod_display d {};
+	d.size = sizeof(d);
+	r.answered = ext->get(ext->ctx, id, &d);
+	r.size = d.size;
+	r.flags = d.flags;
+	r.generation = s.report.modGeneration;
+	r.reachLo = d.reach_lo;
+	r.reachHi = d.reach_hi;
+	r.reachLoNorm = d.reach_lo_norm;
+	r.reachHiNorm = d.reach_hi_norm;
+	r.hostControl = d.host_control;
+	r.valueFlags = d.value_flags;
+	r.base = d.base;
+	r.liveOffset = d.live_offset;
+	r.offsetLeft = d.offset_left;
+	r.offsetRight = d.offset_right;
+	owlet_param_mod_display_colors c {};
+	c.size = sizeof(c);
+	s.report.colorsRead = ext->get_colors(ext->ctx, &c);
+	const uint8_t mapped[3] { c.mapped.red, c.mapped.green, c.mapped.blue };
+	const uint8_t modulated[3] { c.modulated.red, c.modulated.green, c.modulated.blue };
+	const uint8_t armed[3] { c.armed.red, c.armed.green, c.armed.blue };
+	std::memcpy(s.report.mappedRgb, mapped, 3);
+	std::memcpy(s.report.modulatedRgb, modulated, 3);
+	std::memcpy(s.report.armedRgb, armed, 3);
+	const uint8_t left[3] { c.left.red, c.left.green, c.left.blue };
+	const uint8_t right[3] { c.right.red, c.right.green, c.right.blue };
+	std::memcpy(s.report.leftRgb, left, 3);
+	std::memcpy(s.report.rightRgb, right, 3);
+	return true;
+}
+bool queryModDisplayMany(const clap_plugin* p) {
+	Probe& s = self(p);
+	const owlet_host_param_mod_display* ext = modDisplayOf(s);
+	if (ext == nullptr || ext->get_many == nullptr) {
+		return false;
+	}
+	const uint32_t ids[2] = { probe::kGainParamId, probe::kModeParamId };
+	owlet_param_mod_display d[2] {};
+	d[0].size = sizeof(d[0]);
+	d[1].size = sizeof(d[1]);
+	const bool answered = ext->get_many(ext->ctx, ids, 2, d);
+	s.report.modGeneration = ext->generation(ext->ctx);
+	for (int i = 0; i < 2; ++i) {
+		probe::ModRead& r = s.report.modRead[i];
+		r = probe::ModRead {};
+		r.thread = probe::thisThread();
+		r.extension = true;
+		r.answered = answered;
+		r.size = d[i].size;
+		r.flags = d[i].flags;
+		r.generation = s.report.modGeneration;
+		r.reachLo = d[i].reach_lo;
+		r.reachHi = d[i].reach_hi;
+		r.reachLoNorm = d[i].reach_lo_norm;
+		r.reachHiNorm = d[i].reach_hi_norm;
+		r.hostControl = d[i].host_control;
+		r.valueFlags = d[i].value_flags;
+		r.base = d[i].base;
+		r.liveOffset = d[i].live_offset;
+		r.offsetLeft = d[i].offset_left;
+		r.offsetRight = d[i].offset_right;
+	}
+	return answered;
+}
+int assignClick(const clap_plugin* p, clap_id id) {
+	Probe& s = self(p);
+	const owlet_host_param_mod_display* ext = modDisplayOf(s);
+	if (ext == nullptr) {
+		return -1;
+	}
+	++s.report.assignClicks;
+	const bool taken = ext->assign_click(ext->ctx, id);
+	if (taken) {
+		++s.report.assignTaken;
+	}
+	return taken ? 1 : 0;
+}
+bool drawsFromBase(const clap_plugin* p, clap_id id) {
+	const owlet_host_param_mod_display* ext = modDisplayOf(self(p));
+	if (ext == nullptr || ext->draws_from_base == nullptr) {
+		return false;
+	}
+	ext->draws_from_base(ext->ctx, id);
+	return true;
+}
+void dropSwing(const clap_plugin* p);
+void stereoSwing(const clap_plugin* p, bool pair);
+bool queryControlDisplay(const clap_plugin* p, const char* key, probe::ModRead* out) {
+	const owlet_host_param_mod_display* ext = modDisplayOf(self(p));
+	*out = probe::ModRead {};
+	if (ext == nullptr || ext->get_control == nullptr) {
+		return false;
+	}
+	out->extension = true;
+	owlet_param_mod_display d {};
+	d.size = sizeof(d);
+	out->answered = ext->get_control(ext->ctx, key, &d);
+	out->size = d.size;
+	out->flags = d.flags;
+	out->reachLo = d.reach_lo;
+	out->reachHi = d.reach_hi;
+	out->reachLoNorm = d.reach_lo_norm;
+	out->reachHiNorm = d.reach_hi_norm;
+	out->hostControl = d.host_control;
+	out->valueFlags = d.value_flags;
+	out->base = d.base;
+	out->liveOffset = d.live_offset;
+	out->offsetLeft = d.offset_left;
+	out->offsetRight = d.offset_right;
+	return out->answered;
+}
+int assignClickControl(const clap_plugin* p, const char* key) {
+	const owlet_host_param_mod_display* ext = modDisplayOf(self(p));
+	return ext == nullptr || ext->assign_click_control == nullptr ? -1 : ext->assign_click_control(ext->ctx, key) ? 1 : 0;
+}
+int assignDragControl(const clap_plugin* p, const char* key, uint32_t phase, double travel) {
+	const owlet_host_param_mod_display* ext = modDisplayOf(self(p));
+	return ext == nullptr || ext->assign_drag_control == nullptr ? -1 : ext->assign_drag_control(ext->ctx, key, phase, travel) ? 1 : 0;
+}
+int assignDrag(const clap_plugin* p, clap_id id, uint32_t phase, double travel) {
+	const owlet_host_param_mod_display* ext = modDisplayOf(self(p));
+	if (ext == nullptr || ext->size < sizeof(owlet_host_param_mod_display) || ext->assign_drag == nullptr) {
+		return -1;
+	}
+	return ext->assign_drag(ext->ctx, id, phase, travel) ? 1 : 0;
+}
+const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture, askCallbackInProcess, markDirtyNow, registerTimer, registerFd, guiWindowId, guiRequestResize, guiViolations, guiDestroyedTotal, setLatency, changeLatency, setTail, renameGain, touchFromGui, askProcessEveryBlock, queryModDisplay, assignClick, dropSwing, queryModDisplayMany, reuseGain, setEcho, assignDrag, drawsFromBase, controlEdit, queryControlDisplay, assignClickControl, assignDragControl, stereoSwing };
 
 // --- the plugin ---
 bool init(const clap_plugin* p) {
-	++self(p).report.init;
+	Probe& s = self(p);
+	++s.report.init;
+	if (s.declared != 0) {
+		const auto* registry = static_cast<const clap_host_event_registry*>(s.host->get_extension(s.host, CLAP_EXT_EVENT_REGISTRY));
+		if (registry == nullptr || !registry->query(s.host, OWLET_CONTROL_EVENT_SPACE, &s.controlSpace)) {
+			s.controlSpace = UINT16_MAX;
+		}
+		const auto* said = static_cast<const owlet_host_declaration*>(s.host->get_extension(s.host, OWLET_EXT_DECLARATION_HOST));
+		s.report.declarationHostSeen = said != nullptr && said->size >= sizeof(*said);
+		s.report.declarationHostFlags = s.report.declarationHostSeen ? said->flags : 0xFFFFFFFFu;
+	}
 	return true;
 }
 void destroy(const clap_plugin* p) {
@@ -789,7 +1136,73 @@ clap_process_status process(const clap_plugin* p, const clap_process* in) {
 	}
 	return CLAP_PROCESS_CONTINUE;
 }
-const void* extension(const clap_plugin* p, const char* id) {
+#if defined(FEATHERS_PROBE_MOD_OUTPUTS)
+// THE MODULATION OUTPUTS (mod-outputs, `guest/mod_outputs.h`): the ramp and the bipolar swing of `probe_ext.h`, each a function of how many process calls the
+// probe has answered, read by the host right after the call.
+uint32_t modCount(void* ctx) { return static_cast<Probe*>(ctx)->swingGone ? 1u : 2u; }
+/// WHAT THE PROBE READ OF ITS HOST'S SIDE (the table, and what it honours), asked as a plugin would at init.
+void readModHost(Probe& s) {
+	const auto* h = static_cast<const owlet_host_mod_outputs*>(s.host->get_extension(s.host, OWLET_EXT_MOD_OUTPUTS_HOST));
+	s.report.modHostSeen = h != nullptr && h->size >= sizeof(*h);
+	s.report.modHostFlags = s.report.modHostSeen ? h->flags : 0xFFFFFFFFu;
+}
+bool modInfo(void* ctx, uint32_t index, owlet_mod_output_info* out) {
+	readModHost(*static_cast<Probe*>(ctx));
+	if (index >= modCount(ctx) || out == nullptr) {
+		return false;
+	}
+	out->size = sizeof(*out);
+	out->id = index == 0 ? probe::kRampOutputId : probe::kSwingOutputId;
+	out->flags = index == 0 ? 0u : OWLET_MOD_OUTPUTS_BIPOLAR | (static_cast<Probe*>(ctx)->swingPair ? OWLET_MOD_OUTPUTS_STEREO : 0u);
+	out->color = owlet_rgb8 { 0x40, 0x80, 0xC0, 0 };
+	std::snprintf(out->name, sizeof(out->name), "%s", index == 0 ? "Ramp" : "Swing");
+	return true;
+}
+uint32_t modValues(void* ctx, float* out, uint32_t capacity) {
+	const Probe& s = *static_cast<Probe*>(ctx);
+	const uint32_t n = std::min(capacity, modCount(ctx));
+	if (n > 0) {
+		out[0] = probe::rampValue(s.report.process);
+	}
+	if (n > 1) {
+		out[1] = probe::swingValue(s.report.process);
+	}
+	if (s.swingPair && n == 2 && capacity > 2) {
+		out[2] = probe::swingRight(s.report.process);
+		return 3;
+	}
+	return n;
+}
+void stereoSwing(const clap_plugin* p, bool pair) {
+	Probe& s = self(p);
+	s.swingPair = pair;
+	const auto* h = static_cast<const owlet_host_mod_outputs*>(s.host->get_extension(s.host, OWLET_EXT_MOD_OUTPUTS_HOST));
+	if (h != nullptr && h->size >= sizeof(*h) && h->changed != nullptr) {
+		h->changed(h->ctx);
+	}
+}
+void dropSwing(const clap_plugin* p) {
+	Probe& s = self(p);
+	s.swingGone = true;
+	const auto* h = static_cast<const owlet_host_mod_outputs*>(s.host->get_extension(s.host, OWLET_EXT_MOD_OUTPUTS_HOST));
+	if (h != nullptr && h->size >= sizeof(*h) && h->changed != nullptr) {
+		h->changed(h->ctx);
+	}
+}
+#else
+void dropSwing(const clap_plugin*) {}
+void stereoSwing(const clap_plugin*, bool) {}
+#endif
+
+const void* extension(const clap_plugin* plugin, const char* id) {
+#if defined(FEATHERS_PROBE_MOD_OUTPUTS)
+	if (std::strcmp(id, OWLET_EXT_MOD_OUTPUTS) == 0) {
+		return &self(plugin).modOutputs;
+	}
+#endif
+	if (std::strcmp(id, OWLET_EXT_DECLARATION) == 0) {
+		return self(plugin).declared != 0 ? &self(plugin).declaration : nullptr;
+	}
 	if (std::strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) {
 		return &kAudioPorts;
 	}
@@ -805,7 +1218,7 @@ const void* extension(const clap_plugin* p, const char* id) {
 		return &kLatency;
 	}
 	if (std::strcmp(id, CLAP_EXT_TAIL) == 0) {
-		return self(p).hasTail ? &kTail : nullptr;
+		return self(plugin).hasTail ? &kTail : nullptr;
 	}
 	if (std::strcmp(id, CLAP_EXT_PARAM_INDICATION) == 0) {
 		return &kIndication;
@@ -866,7 +1279,12 @@ const clap_plugin* factoryCreate(const clap_plugin_factory*, const clap_host* ho
 	s->plugin.process = process;
 	s->plugin.get_extension = extension;
 	s->plugin.on_main_thread = onMainThread;
+	s->declared = std::min(gDeclare.load(), 9u);
+	s->declaration = owlet_plugin_declaration { sizeof(owlet_plugin_declaration), s, declCount, declInfo, declChoice, declSources, declSource, declValues, declNone, declNoKey };
 	gLast = &s->plugin;
+#if defined(FEATHERS_PROBE_MOD_OUTPUTS)
+	s->modOutputs = owlet_plugin_mod_outputs { gModTableSize.load() != 0 ? gModTableSize.load() : static_cast<uint32_t>(sizeof(owlet_plugin_mod_outputs)), s, modCount, modInfo, modValues };
+#endif
 	return &s->plugin;
 }
 const clap_plugin_factory kFactory { factoryCount, factoryDescriptor, factoryCreate };
@@ -904,6 +1322,16 @@ CLAP_EXPORT void feathers_probe_ask_every_block(uint32_t on) {
 	}
 }
 CLAP_EXPORT void feathers_probe_extra_params(uint32_t n) { gExtraParams.store(n); }
+CLAP_EXPORT void feathers_probe_declare(uint32_t variant) { gDeclare.store(variant); }
+/// The size the next instance's mod-outputs table says it is (0: the header's own), as a plugin built with another header's would.
+CLAP_EXPORT void feathers_probe_mod_table_size(uint32_t bytes) { gModTableSize.store(bytes); }
+CLAP_EXPORT bool feathers_probe_control(uint32_t index, feathers::test::probe::ControlSeen* out) {
+	if (gLast == nullptr || index >= feathers::test::probe::kMaxSeenControls || out == nullptr) {
+		return false;
+	}
+	*out = self(gLast).seen[index];
+	return true;
+}
 #if defined(__linux__) && !defined(FEATHERS_PROBE_NO_GUI)
 CLAP_EXPORT void feathers_probe_refuse_scale(bool refuse) { gRefuseScale.store(refuse); }
 #endif

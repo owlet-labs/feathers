@@ -24,6 +24,7 @@
 #include "rack/rack_engine.h"
 #include "device/registry.h"
 #include "device_includes.inc"
+#include "fx/plugin/declared_device.h"
 #include "plugin/params.h"
 #include "backplane/routing.h"
 
@@ -396,7 +397,8 @@ constexpr const device::Descriptor* deviceForTag(const char* tag) {
 			return &d;
 		}
 	}
-	return nullptr;
+	// A PLUGIN THAT DECLARED ITSELF, once something saved or running has said what it is (never in a constant evaluation: those name shipped devices).
+	return fx::plugin::declared::find(tag);
 }
 
 /// **THIS BUILD'S DEVICES, AS A CATALOGUE** — what Feathers and the standalone rack hand a device that
@@ -414,13 +416,16 @@ inline const device::Descriptor*& seatedDeviceForTest() noexcept {
 }
 
 inline device::Catalogue hostCatalogue() {
-	return device::Catalogue { nullptr, [](void*, const char* tag) {
-		const device::Descriptor* seated = seatedDeviceForTest();
-		if (seated != nullptr && device::sameTag(seated->traits.tag, tag)) {
-			return seated;
-		}
-		return deviceForTag(tag);
-	} };
+	return device::Catalogue { nullptr,
+		                       [](void*, const char* tag) {
+			                       const device::Descriptor* seated = seatedDeviceForTest();
+			                       if (seated != nullptr && device::sameTag(seated->traits.tag, tag)) {
+				                       return seated;
+			                       }
+			                       return deviceForTag(tag);
+		                       },
+		                       0,
+		                       [](void*, const char* tag, const uint8_t* body, size_t bytes) { (void)fx::plugin::declared::learn(tag, body, bytes); } };
 }
 
 } // namespace feathers

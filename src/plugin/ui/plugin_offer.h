@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include "fx/plugin/declared_device.h"
 #include "fx/plugin/plugin_types.h"
 #include "hosting/module.h"
 #include "hosting/plugin_directory.h"
@@ -95,6 +96,22 @@ struct PluginPick {
 	std::vector<uint8_t> bytes;
 	(void)fx::plugin::encodeBody(body, &bytes);
 	return bytes;
+}
+
+/// HOW A PICKED PLUGIN ARRIVES in a chain: the device to add and the body to add it with. A plugin that declares itself is a device of its own
+/// (`fx::plugin::declared`); any other is the `plugin` device naming it.
+struct PluginArrival {
+	std::string tag;
+	std::vector<uint8_t> body;
+};
+[[nodiscard]] inline PluginArrival pluginArrivalFor(const hosting::PluginInfo& plugin) {
+	PluginArrival a;
+	a.tag = fx::plugin::declared::arrivalFor(plugin.id, plugin.name, plugin.path, &a.body);
+	if (a.tag.empty()) {
+		a.tag = fx::plugin::kTraits.tag;
+		a.body = pluginBodyFor(plugin);
+	}
+	return a;
 }
 
 /// THE ROW'S WORDS: the plugin's name (the vendor is the submenu's heading, or, in a flat list, follows in brackets).

@@ -331,9 +331,10 @@ target_link_libraries(feathers-params PUBLIC feathers-clap-sdk feathers-device P
 # THIRD-PARTY PLUGINS HOSTED IN-PROCESS (src/hosting): the format-neutral HostedPlugin seam, the CLAP implementation
 # of it, and the one file that loads a shared library for the platform. Needs the CLAP headers and the platform's
 # loader (libdl, which the static-link posture allows) and nothing of the rest of the plugin.
-add_library(feathers-hosting STATIC src/hosting/module.cpp src/hosting/clap_guest.cpp src/hosting/plugin_frame.cpp src/hosting/plugin_directory.cpp)
+add_library(feathers-hosting STATIC
+	src/hosting/declared.cpp src/hosting/module.cpp src/hosting/clap_guest.cpp src/hosting/plugin_frame.cpp src/hosting/plugin_directory.cpp)
 target_include_directories(feathers-hosting PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(feathers-hosting PUBLIC feathers-clap-sdk ${CMAKE_DL_LIBS} PRIVATE feathers-warnings)
+target_link_libraries(feathers-hosting PUBLIC feathers-clap-sdk feathers-device-sdk ${CMAKE_DL_LIBS} PRIVATE feathers-warnings)
 # THE DEFAULT OF THE HOSTING PREFERENCE FOLLOWS THE BUILD, in this one translation unit (`hostingDefault`): on in a diagnostic build, off otherwise.
 if(FEATHERS_DIAGNOSTIC)
 	set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/hosting/plugin_directory.cpp PROPERTIES COMPILE_DEFINITIONS FEATHERS_DIAGNOSTIC)
@@ -1517,6 +1518,13 @@ endif()
 add_executable(dump_character tools/dump_character.cpp)
 target_link_libraries(dump_character PRIVATE feathers-character feathers-warnings)
 target_include_directories(dump_character PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tools)
+
+# THE GUEST DEMO (examples/guest-demo, MIT): a plugin with an editor of its own, built with the opt-in and without it, for the hosting cases and as the
+# example of how little adopting it takes. Linux (X11) so far; not part of the installed plugin set.
+option(FEATHERS_BUILD_GUEST_DEMO "Build examples/guest-demo, the opt-in demo plugin" ON)
+if(FEATHERS_BUILD_GUEST_DEMO AND UNIX AND NOT APPLE)
+	add_subdirectory(examples/guest-demo)
+endif()
 
 enable_testing()
 add_subdirectory(tests)

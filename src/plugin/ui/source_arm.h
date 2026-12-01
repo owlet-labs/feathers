@@ -37,6 +37,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <span>
 #include <string>
 #include <utility>
@@ -54,6 +55,13 @@ public:
 	~SourceArm() override;
 
 	void draw(visage::Canvas& canvas) override;
+
+	/// WHERE THE STRIP THIS ARM STANDS IN SCROLLS, the wheel over the arm scrolls it (the arm is the host's child, so the card does not hear it).
+	void setStripScroll(const std::shared_ptr<std::function<bool(int)>>& scroll) { stripScroll_ = scroll; }
+	bool mouseWheel(const visage::MouseEvent& e) override {
+		const std::shared_ptr<std::function<bool(int)>> scroll = stripScroll_.lock();
+		return scroll != nullptr && e.wheel_delta_y != 0.0f && (*scroll)(e.wheel_delta_y < 0.0f ? 1 : -1);
+	}
 
 	/// TALL ENOUGH TO CONTAIN ITS OWN ARROW. It was 14 while the glyph it draws is `kArmArrowSize + 6`
 	/// = 19 — so the chip was SMALLER than the arrow inside it, and a case asking whether the chip
@@ -159,6 +167,7 @@ public:
 	std::function<void()> onPressed;
 
 private:
+	std::weak_ptr<std::function<bool(int)>> stripScroll_;
 	/// WHICH SOURCE THIS ARM IS FOR, RIGHT NOW. Every read goes through here — the press, the paint —
 	/// so there is one answer and it is never older than the question.
 	device::Source source() const { return source_ ? source_() : fixedSource_; }

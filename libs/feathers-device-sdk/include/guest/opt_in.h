@@ -1,0 +1,39 @@
+/*
+ * Copyright © 2026 Owlet Records
+ * SPDX-License-Identifier: MIT
+ *
+ * This file is part of the Feathers Device SDK, which is MIT-licensed (see LICENSE in the SDK's
+ * root) so that devices of any licence, open or closed, may build against it. Feathers itself,
+ * which vendors this SDK, is GPL-3.0-or-later.
+ */
+
+/*
+ * THE OPT-IN FAMILY'S SHARED PLAIN TYPES (see the rule at the top of `param_mod_display.h`): what more than one level uses, so
+ * no level's header has to include another's. Plain C, no calls.
+ */
+
+#ifndef OWLET_OPT_IN_H
+#define OWLET_OPT_IN_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* A COLOUR, 8 bits a channel. */
+typedef struct owlet_rgb8 {
+	uint8_t red;
+	uint8_t green;
+	uint8_t blue;
+	uint8_t reserved;
+} owlet_rgb8;
+
+/* THE LONGEST NAME A LEVEL CARRIES, terminator included (CLAP's own name size). */
+#define OWLET_NAME_SIZE 256
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* OWLET_OPT_IN_H */

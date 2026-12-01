@@ -25,10 +25,12 @@
 #include "fx/delay/delay_types.h"
 #include "fx/plugin/plugin_types.h"
 #include "hosting/clap_guest.h"
+#include "hosting/declared.h"
+#include "fx/plugin/declared_device.h"
+#include "plugin/device_registry.h"
 #include "hosting/hosting_prefs.h"
 #include "hosting/module.h"
 #include "hosting/plugin_directory.h"
-#include "plugin/device_registry.h"
 #include "plugin/editor_lanes.h"
 #include "plugin/gui_bridge.h"
 #include "plugin/synth.h"
@@ -36,6 +38,11 @@
 #include "plugin/chain_preset.h"
 #include "plugin/device_preset.h"
 #include "plugin/editor_prefs.h"
+#include "plugin/ui/card_factory.h"
+#include "plugin/ui/knob_list.h"
+#include "plugin/ui/edit_history.h"
+#include "plugin/ui/plugin_card.h"
+#include "plugin/ui/theme.h"
 #include "plugin/ui/plugin_folders.h"
 #include "plugin/ui/plugin_offer.h"
 #include "plugin/ui/settings_screen.h"
@@ -48,6 +55,7 @@
 #include "rack/site_chains.h"
 #include "rack/slot_owner.h"
 #include "backplane/routing.h"
+#include "backplane/route_reach.h"
 
 #include <algorithm>
 #include <array>
@@ -55,13 +63,17 @@
 #include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <limits>
 #include <mutex>
 #if !defined(_WIN32)
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
 #include <cmath>
+#include <cstring>
 #include <filesystem>
+#include <map>
+#include <cstdio>
 #include <fstream>
 #include <new>
 #include <cstdlib>
@@ -70,6 +82,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+/// Which controls hear their right ear, under a name Xlib's macro of the same spelling leaves alone.
+using EarControls = feathers::device::ControlMask;
 
 #if defined(__linux__)
 #include <chrono>
@@ -235,14 +250,47 @@ const device::Descriptor kConstDesc {
 	.mod = &kConstOps,
 };
 
+/// THE SAME CONSTANT FROM A SOURCE THAT DECLARES ITSELF BIPOLAR (fixed: no switch), so a route from it reaches both ways.
+constexpr device::SourceDesc kBipolarSources[] = { { .key = "both", .name = "Test Both", .bipolar = true } };
+const device::Descriptor kBipolarDesc {
+	.traits = { .tag = "TBIP", .name = "Test Both", .hasCard = false, .hasExpanded = false, .perVoiceControl = -1 },
+	.params = {},
+	.outputs = kBipolarSources,
+	.mod = &kConstOps,
+};
+
+/// A MODULATOR WHOSE ONE OUTPUT IS ALWAYS AN EAR PAIR: 1.0 to the left, and to the right what a case says (0.25).
+float gPairRight = 0.25f;
+constexpr device::SourceDesc kPairSources[] = { { .key = "ears", .name = "Test Ears", .pairAlways = true } };
+const device::ModOps kPairOps = [] {
+	device::ModOps o = kConstOps;
+	o.outputPairAt = [](const void*, size_t) { return device::EarPair { 1.0f, gPairRight }; };
+	return o;
+}();
+const device::Descriptor kPairDesc {
+	.traits = { .tag = "TEAR", .name = "Test Ears", .hasCard = false, .hasExpanded = false, .perVoiceControl = -1 },
+	.params = {},
+	.outputs = kPairSources,
+	.mod = &kPairOps,
+};
+
 const device::Descriptor* findPlugin(void*, const char* tag) {
+	if (device::sameTag(tag, kPairDesc.traits.tag)) {
+		return &kPairDesc;
+	}
+	if (device::sameTag(tag, kBipolarDesc.traits.tag)) {
+		return &kBipolarDesc;
+	}
 	if (device::sameTag(tag, kConstDesc.traits.tag)) {
 		return &kConstDesc;
 	}
 	if (device::sameTag(tag, kRampDesc.traits.tag)) {
 		return &kRampDesc;
 	}
-	return device::sameTag(tag, fx::plugin::kDescriptor.traits.tag) ? &fx::plugin::kDescriptor : nullptr;
+	if (device::sameTag(tag, fx::plugin::kDescriptor.traits.tag)) {
+		return &fx::plugin::kDescriptor;
+	}
+	return fx::plugin::declared::find(tag); // a device made from a plugin's declaration, where one has been learnt
 }
 const device::Catalogue kPluginCatalogue { nullptr, &findPlugin };
 
@@ -921,6 +969,16 @@ TEST_CASE("the bindings survive save and load, and the control's base reaches th
 	CHECK(rep.mode == 2.0);
 }
 
+namespace {
+/// examples/guest-demo built with the opt-in (and without it), where it was built.
+#ifdef FEATHERS_GUEST_DEMO_PATH
+constexpr const char* kDemoGuest = FEATHERS_GUEST_DEMO_PATH;
+#else
+constexpr const char* kDemoGuest = nullptr;
+#endif
+
+} // namespace
+
 //================================================================================================//
 // MODULATION — param_mod, never the value                                                         //
 //================================================================================================//
@@ -1393,6 +1451,272 @@ TEST_CASE("the plugin is told which parameters are mapped and which a route is m
 	service(rig.chain, rig.lane);
 	CHECK(reportOf(rig.plugin).indication[0].automation == CLAP_PARAM_INDICATION_AUTOMATION_NONE);
 	CHECK_FALSE(reportOf(rig.plugin).indication[0].mapped);
+}
+
+//================================================================================================//
+// PARAM-MOD-DISPLAY: WHAT THE PLUGIN'S OWN EDITOR READS OF OUR MODULATION                         //
+//================================================================================================//
+
+namespace {
+
+const probe::Extension& modProbe(const clap_plugin* plugin) {
+	const auto* ext = static_cast<const probe::Extension*>(plugin->get_extension(plugin, probe::kExtensionId));
+	REQUIRE(ext != nullptr);
+	return *ext;
+}
+
+/// THE PLUGIN ASKS, as its editor would, and the test reads back what IT read (the probe's record), for the gain [0] or the mode [1].
+probe::ModRead modReadOf(const clap_plugin* plugin, clap_id id) {
+	REQUIRE(modProbe(plugin).queryModDisplay(plugin, id));
+	return reportOf(plugin).modRead[id == probe::kModeParamId ? 1 : 0];
+}
+
+uint64_t generationOf(const clap_plugin* plugin) {
+	REQUIRE(modProbe(plugin).queryModDisplay(plugin, probe::kGainParamId));
+	return reportOf(plugin).modGeneration;
+}
+
+constexpr uint32_t kMapped = OWLET_PARAM_MOD_DISPLAY_MAPPED;
+constexpr uint32_t kModulated = OWLET_PARAM_MOD_DISPLAY_MODULATED;
+constexpr uint32_t kAssigning = OWLET_PARAM_MOD_DISPLAY_ASSIGNING;
+constexpr uint32_t kAssignable = OWLET_PARAM_MOD_DISPLAY_ASSIGNABLE;
+
+/// THE MOD RIG WITH A BIPOLAR SOURCE BESIDE THE RAMP. The reach comes from the chain's bridge, which owns the routes, through the device's host services:
+/// no card is lent anything.
+struct DisplayRig : ModRig {
+	DeviceInstanceId both = kNoInstance;
+	DisplayRig() {
+		both = chain.bridge()->addDevice(kBipolarDesc.traits.tag);
+		REQUIRE(both != kNoInstance);
+		chain.bridge()->drain();
+	}
+	[[nodiscard]] backplane::Source bipolar() const { return backplane::Source::output(both, 0); }
+};
+
+} // namespace
+
+TEST_CASE("param-mod-display: the reach the plugin reads is each route's amount times its source's swing times the parameter's span, summed") {
+	DisplayRig rig;
+	rig.bind(0, probe::kGainParamId);
+	rack::RackBridge* bridge = rig.chain.bridge();
+	constexpr double kSpan = probe::kGainMax - probe::kGainMin;
+
+	// THE GAIN HAS CONTROL 0 AND NOTHING STANDS ON IT: not published as the host's, and no reach. The mode, unbound, is nothing at all.
+	probe::ModRead gain = modReadOf(rig.plugin, probe::kGainParamId);
+	REQUIRE(gain.extension);
+	REQUIRE(gain.answered);
+	CHECK(gain.size == sizeof(owlet_param_mod_display));
+	CHECK(gain.flags == 0u);
+	CHECK(gain.hostControl == -1);
+	CHECK(gain.reachLo == 0.0);
+	CHECK(gain.reachHi == 0.0);
+	const probe::ModRead mode = modReadOf(rig.plugin, probe::kModeParamId);
+	CHECK(mode.answered);
+	CHECK(mode.flags == 0u);
+	CHECK(mode.hostControl == -1);
+
+	// A UNIPOLAR ROUTE OF 0.25: from the base up by 0.25 of the span, never down.
+	bridge->setRouteAmount(rig.source(), rig.control(0), 0.25f);
+	fx::plugin::publishModDisplay(rig.storage);
+	gain = modReadOf(rig.plugin, probe::kGainParamId);
+	CHECK(gain.flags == (kMapped | kModulated));
+	CHECK(gain.reachLo == 0.0);
+	CHECK(gain.reachHi == doctest::Approx(0.25 * 1.0 * kSpan));
+	// THE SAME REACH AS FRACTIONS OF THE GAIN'S DECLARED RANGE: the route's amount itself, here.
+	CHECK(gain.reachLoNorm == 0.0);
+	CHECK(gain.reachHiNorm == doctest::Approx(0.25));
+
+	// AND A BIPOLAR ROUTE OF 0.125 BESIDE IT: both ways by 0.125 of the span, added to the first.
+	bridge->setRouteAmount(rig.bipolar(), rig.control(0), 0.125f);
+	fx::plugin::publishModDisplay(rig.storage);
+	gain = modReadOf(rig.plugin, probe::kGainParamId);
+	CHECK(gain.reachLo == doctest::Approx(-0.125 * kSpan));
+	CHECK(gain.reachHi == doctest::Approx((0.25 + 0.125) * kSpan));
+	CHECK(gain.reachLoNorm == doctest::Approx(-0.125));
+	CHECK(gain.reachHiNorm == doctest::Approx(0.375));
+	// AND READ WITH THE MODE IN ONE `get_many`: the same record, and the mode's beside it.
+	REQUIRE(modProbe(rig.plugin).queryModDisplayMany(rig.plugin));
+	const probe::Report many = reportOf(rig.plugin);
+	CHECK(many.modRead[0].flags == gain.flags);
+	CHECK(many.modRead[0].reachLo == gain.reachLo);
+	CHECK(many.modRead[0].reachHiNorm == gain.reachHiNorm);
+	CHECK(many.modRead[0].hostControl == 0);
+	CHECK(many.modRead[1].flags == 0u);
+	CHECK(many.modRead[1].hostControl == -1);
+	CHECK(many.modRead[0].size == sizeof(owlet_param_mod_display));
+
+	// THE BIPOLAR ROUTE THROUGH "POS HALF": its source can now only add, so the low end returns to 0 and the high end keeps both routes.
+	REQUIRE(bridge->setRouteTransfer(rig.bipolar(), rig.control(0), device::Transfer::Pos));
+	fx::plugin::publishModDisplay(rig.storage);
+	gain = modReadOf(rig.plugin, probe::kGainParamId);
+	CHECK(gain.reachLo == 0.0);
+	CHECK(gain.reachHi == doctest::Approx((0.25 + 0.125) * kSpan));
+
+	// THE SAME RECORD READ FROM ANOTHER THREAD (an editor's own): the same values, and the read ran there.
+	probe::ModRead other;
+	std::thread gui([&] { other = modReadOf(rig.plugin, probe::kGainParamId); });
+	gui.join();
+	CHECK(other.thread != probe::thisThread());
+	CHECK(other.reachHi == gain.reachHi);
+	CHECK(other.flags == gain.flags);
+
+	// THE HOST'S COLOURS: its mapping teal, and the glow's colour for the ring and the glow (the default until a card sets it).
+	const probe::Report rep = reportOf(rig.plugin);
+	REQUIRE(rep.colorsRead);
+	CHECK(rep.mappedRgb[0] == 0x2A);
+	CHECK(rep.mappedRgb[1] == 0xB7);
+	CHECK(rep.mappedRgb[2] == 0xA8);
+	CHECK(rep.armedRgb[0] == 0x7C);
+	CHECK(rep.armedRgb[1] == 0x86);
+	CHECK(rep.armedRgb[2] == 0xE8);
+	CHECK(rep.modulatedRgb[2] == 0xE8);
+
+	// BOTH ROUTES GONE: the reach is 0 again.
+	bridge->setRouteAmount(rig.source(), rig.control(0), 0.0f);
+	bridge->setRouteAmount(rig.bipolar(), rig.control(0), 0.0f);
+	fx::plugin::publishModDisplay(rig.storage);
+	gain = modReadOf(rig.plugin, probe::kGainParamId);
+	CHECK(gain.flags == 0u);
+	CHECK(gain.reachHi == 0.0);
+}
+
+TEST_CASE("param-mod-display: our host modulates non-destructively, so the optional base and live offset are reported invalid") {
+	DisplayRig rig;
+	rig.bind(0, probe::kGainParamId);
+	rig.chain.bridge()->setRouteAmount(rig.source(), rig.control(0), 0.25f);
+	rig.chain.bridge()->drain();
+	runBlock(rig.chain, 512); // a live offset exists now (param_mod is moving the gain)
+	fx::plugin::publishModDisplay(rig.storage);
+	const probe::ModRead gain = modReadOf(rig.plugin, probe::kGainParamId);
+	REQUIRE(gain.answered);
+	CHECK(gain.flags == (kMapped | kModulated)); // the record is live, and still
+	CHECK(gain.valueFlags == 0u);
+	CHECK(gain.base == 0.0);
+	CHECK(gain.liveOffset == 0.0);
+	CHECK(gain.size == sizeof(owlet_param_mod_display));
+}
+
+TEST_CASE("param-mod-display: while an assign is held every parameter says assigning and one a pick would take says assignable") {
+	DisplayRig rig;
+
+	// NOT ASSIGNING: no flag anywhere.
+	CHECK(modReadOf(rig.plugin, probe::kGainParamId).flags == 0u);
+	CHECK(modReadOf(rig.plugin, probe::kModeParamId).flags == 0u);
+
+	// HELD: everything says assigning; the gain (flagged modulatable) and the mode (automatable only, reached by its value) may be picked; a parameter the
+	// plugin does not list may not; nothing is an armed target.
+	std::shared_ptr<void> assign = fx::plugin::holdAssign(rig.storage);
+	CHECK(modReadOf(rig.plugin, probe::kGainParamId).flags == (kAssigning | kAssignable));
+	CHECK(modReadOf(rig.plugin, probe::kModeParamId).flags == (kAssigning | kAssignable));
+	CHECK(modReadOf(rig.plugin, 987654u).flags == kAssigning);
+
+	// ITS CONTROL TAKEN AND NOTHING YET ON IT: still a pick, and not published as the host's.
+	rig.bind(0, probe::kGainParamId);
+	CHECK(modReadOf(rig.plugin, probe::kGainParamId).flags == (kAssigning | kAssignable));
+	CHECK(modReadOf(rig.plugin, probe::kGainParamId).hostControl == -1);
+
+	// A ROUTE STANDS ON IT: mapped to control 0, and no longer a pick.
+	rig.chain.bridge()->setRouteAmount(rig.source(), rig.control(0), 0.25f);
+	fx::plugin::publishModDisplay(rig.storage);
+	CHECK(modReadOf(rig.plugin, probe::kGainParamId).flags == (kMapped | kModulated | kAssigning));
+	CHECK(modReadOf(rig.plugin, probe::kGainParamId).hostControl == 0);
+
+	// LET GO: back to the quiet flags.
+	assign.reset();
+	CHECK(modReadOf(rig.plugin, probe::kGainParamId).flags == (kMapped | kModulated));
+	CHECK(modReadOf(rig.plugin, probe::kModeParamId).flags == 0u);
+}
+
+TEST_CASE("param-mod-display: the generation moves when, and only when, something the editor draws changed") {
+	DisplayRig rig;
+	rig.bind(0, probe::kGainParamId);
+	rack::RackBridge* bridge = rig.chain.bridge();
+	const uint64_t g0 = generationOf(rig.plugin);
+	CHECK(g0 != 0u);
+
+	// NOTHING DRAWN CHANGED: publishing, servicing and running audio leave it.
+	fx::plugin::publishModDisplay(rig.storage);
+	fx::plugin::publishModDisplay(rig.storage);
+	service(rig.chain, rig.lane);
+	runBlock(rig.chain, 512);
+	CHECK(generationOf(rig.plugin) == g0);
+	// THE RECORD CARRIES THE GENERATION IT WAS READ AT.
+	CHECK(modReadOf(rig.plugin, probe::kGainParamId).generation == g0);
+
+	// A ROUTE: it moves, once.
+	bridge->setRouteAmount(rig.source(), rig.control(0), 0.25f);
+	fx::plugin::publishModDisplay(rig.storage);
+	const uint64_t g1 = generationOf(rig.plugin);
+	CHECK(g1 > g0);
+	fx::plugin::publishModDisplay(rig.storage);
+	runBlock(rig.chain, 512);
+	service(rig.chain, rig.lane);
+	CHECK(generationOf(rig.plugin) == g1);
+
+	// THE ROUTE'S AMOUNT CHANGED: the reach is new.
+	bridge->setRouteAmount(rig.source(), rig.control(0), 0.5f);
+	fx::plugin::publishModDisplay(rig.storage);
+	const uint64_t g2 = generationOf(rig.plugin);
+	CHECK(g2 > g1);
+
+	// THE SAME GLOW COLOUR AGAIN: nothing; A NEW ONE: it moves.
+	fx::plugin::setEditorGlowColor(rig.storage, 0x7C86E8);
+	CHECK(generationOf(rig.plugin) == g2);
+	fx::plugin::setEditorGlowColor(rig.storage, 0x112233);
+	const uint64_t g3 = generationOf(rig.plugin);
+	CHECK(g3 > g2);
+	CHECK(reportOf(rig.plugin).modulatedRgb[0] == 0x11);
+
+	// AN ASSIGN HELD AND LET GO: each moves it; a second hold beside the first does not.
+	std::shared_ptr<void> assign = fx::plugin::holdAssign(rig.storage);
+	const uint64_t g4 = generationOf(rig.plugin);
+	CHECK(g4 > g3);
+	std::shared_ptr<void> second = fx::plugin::holdAssign(rig.storage);
+	CHECK(generationOf(rig.plugin) == g4);
+	assign.reset();
+	CHECK(generationOf(rig.plugin) == g4);
+	second.reset();
+	CHECK(generationOf(rig.plugin) > g4);
+}
+
+TEST_CASE("param-mod-display: a click while assigning picks the parameter which takes its control and is the last touched while a click at other times does nothing") {
+	DisplayRig rig;
+	const probe::Extension& ext = modProbe(rig.plugin);
+
+	// NOT ASSIGNING: refused, and after the beat nothing is bound or touched.
+	CHECK(ext.assignClick(rig.plugin, probe::kGainParamId) == 0);
+	CHECK(ext.assignClick(rig.plugin, probe::kModeParamId) == 0);
+	service(rig.chain, rig.lane);
+	CHECK(fx::plugin::statusForTest(rig.storage).boundCount == 0);
+	CHECK(fx::plugin::faceInfo(rig.storage).lastTouched == -1);
+
+	// ASSIGNING: a click on the gain is TAKEN (the plugin starts no edit while the host is assigning), and on the main thread's beat the gain takes control 0.
+	std::shared_ptr<void> assign = fx::plugin::holdAssign(rig.storage);
+	CHECK(ext.assignClick(rig.plugin, probe::kGainParamId) == 1);
+	CHECK(fx::plugin::statusForTest(rig.storage).boundCount == 0);
+	service(rig.chain, rig.lane);
+	fx::plugin::Binding got;
+	REQUIRE(fx::plugin::bindingOf(rig.storage, 0, &got));
+	CHECK(got.id == probe::kGainParamId);
+	CHECK(got.min == probe::kGainMin);
+	CHECK(got.max == probe::kGainMax);
+	CHECK(fx::plugin::faceInfo(rig.storage).lastTouched == static_cast<int64_t>(probe::kGainParamId));
+	// AGAIN: one parameter never takes two.
+	CHECK(ext.assignClick(rig.plugin, probe::kGainParamId) == 1);
+	service(rig.chain, rig.lane);
+	CHECK(fx::plugin::statusForTest(rig.storage).boundCount == 1);
+	// THE MODE, NOT FLAGGED MODULATABLE AND AUTOMATABLE, takes the next control: a route reaches it by its value.
+	CHECK(ext.assignClick(rig.plugin, probe::kModeParamId) == 1);
+	service(rig.chain, rig.lane);
+	CHECK(fx::plugin::statusForTest(rig.storage).boundCount == 2);
+	CHECK(fx::plugin::faceInfo(rig.storage).lastTouched == static_cast<int64_t>(probe::kModeParamId));
+	// AND NO VALUE WAS EDITED.
+	CHECK(reportOf(rig.plugin).gain == 0.5);
+	CHECK(reportOf(rig.plugin).mode == probe::kModeDefault);
+	assign.reset();
+	CHECK(ext.assignClick(rig.plugin, probe::kGainParamId) == 0);
+	CHECK(reportOf(rig.plugin).assignClicks == 6);
+	CHECK(reportOf(rig.plugin).assignTaken == 3);
 }
 
 //================================================================================================//
@@ -1950,6 +2274,30 @@ TEST_CASE("a plugin that never begins a gesture says a parameter was touched wit
 // THE PLUGIN'S OWN EDITOR — in our frame, the assign glow, touch-to-assign by a click in it       //
 //================================================================================================//
 
+#ifdef FEATHERS_GUEST_DEMO_PATH
+namespace {
+
+/// The seven numbers the demo saves, in its own order: rate, depth, tone, drive, mix, shape, spread.
+std::array<double, 7> demoState(const clap_plugin* plugin) {
+	std::vector<uint8_t> bytes;
+	const clap_ostream into { &bytes, [](const clap_ostream* s, const void* data, uint64_t size) -> int64_t {
+		                          auto* to = static_cast<std::vector<uint8_t>*>(s->ctx);
+		                          const auto* at = static_cast<const uint8_t*>(data);
+		                          to->insert(to->end(), at, at + size);
+		                          return static_cast<int64_t>(size);
+		                      } };
+	const auto* state = static_cast<const clap_plugin_state*>(plugin->get_extension(plugin, CLAP_EXT_STATE));
+	REQUIRE(state != nullptr);
+	REQUIRE(state->save(plugin, &into));
+	std::array<double, 7> out {};
+	REQUIRE(bytes.size() == sizeof(out));
+	std::memcpy(out.data(), bytes.data(), sizeof(out));
+	return out;
+}
+
+} // namespace
+#endif
+
 #if defined(__linux__)
 
 namespace {
@@ -2047,12 +2395,26 @@ struct EditorRig {
 	const clap_plugin* plugin = nullptr;
 	void* storage = nullptr;
 
-	EditorRig() {
-		setGuestPath(kProbePath);
+	/// The plugin in the Plugin device, or (`declaredId` given) as the device made from its own declaration.
+	explicit EditorRig(const std::string& path = kProbePath, const char* declaredId = nullptr) {
+		setGuestPath(path);
 		chain.prepare(kRate, 4096);
 		chain.adopt(kPluginCatalogue);
 		chain.bridge()->setOuterTimerHooks(outer.hooks());
-		lane = seatPlugin(chain);
+		if (declaredId != nullptr) {
+			feathers::fx::plugin::declared::forgetAllForTest();
+			std::vector<uint8_t> body;
+			const std::string tag = feathers::fx::plugin::declared::arrivalFor(declaredId, declaredId, path.c_str(), &body);
+			REQUIRE_FALSE(tag.empty());
+			id = chain.bridge()->addDeviceWithBody(tag.c_str(), body.data(), body.size());
+			REQUIRE(id != kNoInstance);
+			chain.bridge()->drain();
+			lane = chain.engine().slotOf(id);
+			REQUIRE(lane != rack::RackEngine::kNoSlot);
+		}
+		else {
+			lane = seatPlugin(chain);
+		}
 		id = idIn(chain, lane);
 		plugin = rawIn(chain, lane);
 		storage = storageIn(chain, lane);
@@ -2366,6 +2728,65 @@ TEST_CASE("the plugin frame is transient for the host's top-level window and not
 	XDestroyWindow(x.display, decoration);
 }
 
+TEST_CASE("param-mod-display: with the editor open and no card anywhere, a route edited on the bridge reaches the editor on the device's own timer") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	EditorRig rig;
+	// THE GAIN TAKES CONTROL 0, as a route about to be made on it does.
+	REQUIRE(fx::plugin::acquireControl(rig.storage, probe::kGainParamId) == 0);
+	service(rig.chain, rig.lane);
+	const DeviceInstanceId one = rig.chain.bridge()->addDevice(kConstDesc.traits.tag);
+	REQUIRE(one != kNoInstance);
+	rig.chain.bridge()->drain();
+	REQUIRE(fx::plugin::openEditor(rig.storage, 0, 1.0));
+	const size_t timersBefore = rig.outer.timers.size();
+	REQUIRE(timersBefore >= 1); // the device's display timer, registered with the outer host while the editor is open
+	const probe::ModRead before = modReadOf(rig.plugin, probe::kGainParamId);
+	CHECK(before.flags == 0u); // nothing stands on the control yet
+	CHECK(before.reachHi == 0.0);
+
+	// A ROUTE EDITED ON THE BRIDGE, and nothing else: no card, no publish, no service beat. Only the outer host's timers fire.
+	rig.chain.bridge()->setRouteAmount(backplane::Source::output(one, 0), backplane::Destination::control(rig.id, kBank0), 0.25f);
+	CHECK(modReadOf(rig.plugin, probe::kGainParamId).reachHi == 0.0); // not yet: nothing has published
+	for (const auto& [outerId, period] : rig.outer.timers) {
+		(void)period;
+		(void)rig.chain.bridge()->onOuterTimer(outerId);
+	}
+	const probe::ModRead after = modReadOf(rig.plugin, probe::kGainParamId);
+	CHECK(after.flags == (kMapped | kModulated));
+	CHECK(after.reachLo == 0.0);
+	CHECK(after.reachHi == doctest::Approx(0.25 * (probe::kGainMax - probe::kGainMin)));
+	CHECK(after.generation > before.generation);
+
+	// CLOSED: the timer is given back; and nothing else of ours stays registered.
+	const uint32_t displayTimer = rig.outer.timers.back().first;
+	fx::plugin::closeEditor(rig.storage);
+	CHECK(std::count(rig.outer.timersGone.begin(), rig.outer.timersGone.end(), displayTimer) == 1);
+
+}
+
+TEST_CASE("param-mod-display: the editor's publish timer is given back when the chain holding the device is torn down with the editor open") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	OuterRoads outer; // outlives the chain, so what it was told as the chain went can be read after
+	uint32_t timer = 0;
+	{
+		setGuestPath(kProbePath);
+		rack::InnerChain chain { rack::kRackAxes };
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		chain.bridge()->setOuterTimerHooks(outer.hooks());
+		const size_t lane = seatPlugin(chain);
+		void* storage = storageIn(chain, lane);
+		const size_t before = outer.timers.size();
+		REQUIRE(fx::plugin::openEditor(storage, 0, 1.0));
+		REQUIRE(outer.timers.size() == before + 1);
+		timer = outer.timers.back().first;
+		CHECK(std::count(outer.timersGone.begin(), outer.timersGone.end(), timer) == 0);
+	}
+	CHECK(std::count(outer.timersGone.begin(), outer.timersGone.end(), timer) == 1);
+}
+
 TEST_CASE("removing the outer container closes the editor of a plugin two containers down on that visit") {
 	XClient x;
 	REQUIRE_DISPLAY(x);
@@ -2450,6 +2871,711 @@ TEST_CASE("The framed editor is photographed at scale 1 and 1.75 when asked") {
 		fx::plugin::closeEditor(rig.storage);
 	}
 }
+//================================================================================================//
+// PARAM-MOD-DISPLAY END TO END: a real plugin's own editor reads what we publish, and its dial picks //
+//================================================================================================//
+
+namespace {
+
+/// A REAL GUEST BUILT WITH THE DRAFT EXTENSION'S GUEST SIDE, named by the environment (a local build: these cases stand aside without it). Its
+/// parameter ids are its framework's: the 31-bit hash of the parameter's string id. Its dial's centre is in the editor's own pixels at scale 1.
+struct ModDisplayGuest {
+	const char* pathVariable;
+	const char* shot;
+	const char* bindParam;
+	const char* otherParam;
+	double dialX;
+	double dialY;
+	uint32_t width;
+	uint32_t height;
+};
+constexpr ModDisplayGuest kModDisplayGuests[] = {
+	{ "FEATHERS_MODDISPLAY_GUEST_A", "demo", "rate", "depth", 90.0, 130.0, 560, 320 }, // examples/guest-demo unless the variable names another
+	{ "FEATHERS_MODDISPLAY_GUEST_B", "b", "release", "attack", 211.5, 340.0, 500, 600 },
+};
+
+uint32_t frameworkParamHash(const char* id) {
+	uint32_t h = 0;
+	for (const char* c = id; *c != 0; ++c) {
+		h = h * 31u + static_cast<uint8_t>(*c);
+	}
+	return h & ~(1u << 31);
+}
+
+/// WHAT THE GUEST'S DIAL READ, from a log (`read id=.. flags=.. lo=.. hi=.. control=..`: our watch's for the demo, a third party's guest's own): the last
+/// line for `id` in the file, or false.
+struct GuestRead {
+	uint32_t flags = 0;
+	double lo = 0.0;
+	double hi = 0.0;
+	int control = -2;
+	/// The base and the live offset, where the log has them (the demo's).
+	double base = 0.0;
+	double live = 0.0;
+};
+bool lastReadOf(const std::string& log, uint32_t id, GuestRead* out) {
+	std::ifstream in(log);
+	std::string line;
+	bool found = false;
+	const std::string key = "read id=" + std::to_string(id) + " ";
+	while (std::getline(in, line)) {
+		if (line.rfind(key, 0) != 0) {
+			continue;
+		}
+		GuestRead r;
+		if (std::sscanf(line.c_str() + key.size(), "flags=%u lo=%lf hi=%lf control=%d base=%lf live=%lf", &r.flags, &r.lo, &r.hi, &r.control, &r.base, &r.live) >= 4) {
+			*out = r;
+			found = true;
+		}
+	}
+	return found;
+}
+/// WHAT THE DEMO'S EDITOR IS ANSWERED, watched on our side and appended to `log` as `lastReadOf` reads it: a record when it differs from the last one that
+/// parameter was given, and each press we take. Set before the editor opens.
+void watchGuest(void* storage, const std::string& log) {
+	auto last = std::make_shared<std::map<uint32_t, std::string>>();
+	const auto append = [log](const std::string& line) { std::ofstream(log, std::ios::app) << line << '\n'; };
+	fx::plugin::EditorWatch watch;
+	watch.read = [last, append](uint32_t id, const owlet_param_mod_display& d) {
+		char line[224];
+		std::snprintf(line, sizeof(line), "read id=%u flags=%u lo=%.9g hi=%.9g control=%d base=%.9g live=%.9g", id, d.flags, d.reach_lo, d.reach_hi,
+		              d.host_control, d.base, d.live_offset);
+		if ((*last)[id] != line) {
+			(*last)[id] = line;
+			append(line);
+		}
+	};
+	watch.taken = [append](uint32_t id) { append("click id=" + std::to_string(id) + " taken=true"); };
+	fx::plugin::watchEditorForTest(storage, std::move(watch));
+}
+bool logHas(const std::string& log, const std::string& text) {
+	std::ifstream in(log);
+	std::string line;
+	while (std::getline(in, line)) {
+		if (line == text) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/// THE GUEST'S OWN WINDOW: the one child of our frame's content window.
+Window guestWindowIn(Display* d, uint64_t content) {
+	Window root = 0;
+	Window parent = 0;
+	Window* children = nullptr;
+	unsigned int n = 0;
+	Window found = 0;
+	if (XQueryTree(d, static_cast<Window>(content), &root, &parent, &children, &n) != 0 && n > 0) {
+		found = children[n - 1];
+	}
+	if (children != nullptr) {
+		XFree(children);
+	}
+	return found;
+}
+
+/// A POINTER MOVED TO (x, y) IN `w`, THEN A LEFT PRESS AND RELEASE THERE, as a hand's click.
+void clickAt(Display* d, Window w, int x, int y) {
+	XEvent e {};
+	e.xmotion.type = MotionNotify;
+	e.xmotion.display = d;
+	e.xmotion.window = w;
+	e.xmotion.root = DefaultRootWindow(d);
+	e.xmotion.x = x;
+	e.xmotion.y = y;
+	e.xmotion.same_screen = 1;
+	XSendEvent(d, w, 0, PointerMotionMask, &e);
+	XSync(d, 0);
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	XEvent b {};
+	b.xbutton.type = ButtonPress;
+	b.xbutton.display = d;
+	b.xbutton.window = w;
+	b.xbutton.root = DefaultRootWindow(d);
+	b.xbutton.x = x;
+	b.xbutton.y = y;
+	b.xbutton.button = Button1;
+	b.xbutton.same_screen = 1;
+	XSendEvent(d, w, 0, ButtonPressMask, &b);
+	XSync(d, 0);
+	std::this_thread::sleep_for(std::chrono::milliseconds(30));
+	b.xbutton.type = ButtonRelease;
+	XSendEvent(d, w, 0, ButtonReleaseMask, &b);
+	XSync(d, 0);
+}
+
+std::string sha256Of(const std::string& path) {
+	const std::string command = "sha256sum '" + path + "'";
+	std::string out;
+	if (FILE* p = popen(command.c_str(), "r"); p != nullptr) {
+		char buf[128] = {};
+		if (std::fgets(buf, sizeof(buf), p) != nullptr) {
+			out = std::string(buf).substr(0, 64);
+		}
+		pclose(p);
+	}
+	return out;
+}
+
+} // namespace
+
+TEST_CASE("param-mod-display end to end: a real guest's editor reads our reach and assign state, and a click on its dial while assigning picks that parameter") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	const char* shots = std::getenv("FEATHERS_PLUGIN_SHOT_DIR");
+	const char* logEnv = std::getenv("TRACT_HOST_MOD_LOG");
+	int ran = 0;
+	const std::string demoLog = (std::filesystem::temp_directory_path() / ("feathers-guest-demo-" + std::to_string(::getpid()) + ".log")).string();
+	for (const ModDisplayGuest& g : kModDisplayGuests) {
+		const char* named = std::getenv(g.pathVariable);
+		const bool demo = named == nullptr && std::strcmp(g.shot, "demo") == 0;
+		const char* path = demo ? kDemoGuest : named;
+		if (path == nullptr || (!demo && logEnv == nullptr)) {
+			MESSAGE("SKIPPED ", g.pathVariable, ": set it to a guest built with the guest side, and TRACT_HOST_MOD_LOG to its log");
+			continue;
+		}
+		const std::string log = demo ? demoLog : std::string(logEnv);
+		const uint32_t bindId = frameworkParamHash(g.bindParam);
+		const uint32_t otherId = frameworkParamHash(g.otherParam);
+		// THE DEMO RUNS TWICE: in the Plugin device, and as the device made from its own declaration (level 3), whose controls are the routes' destinations.
+		for (const auto& [scale, declared] : { std::pair { 1.0, false }, { 1.75, false }, { 1.0, true }, { 1.75, true } }) {
+			if (declared && !demo) {
+				continue;
+			}
+			CAPTURE(g.pathVariable);
+			CAPTURE(scale);
+			CAPTURE(declared);
+			++ran;
+			EditorRig rig(path, declared ? "com.example.guest-demo" : nullptr);
+			REQUIRE_MESSAGE(fx::plugin::statusForTest(rig.storage).active, fx::plugin::statusForTest(rig.storage).error);
+			const DeviceInstanceId one = rig.chain.bridge()->addDevice(kConstDesc.traits.tag);
+			REQUIRE(one != kNoInstance);
+			rig.chain.bridge()->drain();
+			std::ofstream(log, std::ios::trunc).close();
+			if (demo) {
+				watchGuest(rig.storage, log);
+			}
+
+			REQUIRE(fx::plugin::openEditor(rig.storage, 0, scale));
+			auto* hosted = const_cast<hosting::HostedPlugin*>(fx::plugin::hostedForTest(rig.storage));
+			if (scale != 1.0 && hosted->guiCanResize()) {
+				uint32_t w = static_cast<uint32_t>(g.width * scale + 0.5);
+				uint32_t h = static_cast<uint32_t>(g.height * scale + 0.5);
+				REQUIRE(hosted->guiSetSize(&w, &h));
+				const_cast<hosting::PluginFrame*>(rig.frame())->setContentSize(w, h);
+			}
+			const Window guest = guestWindowIn(x.display, rig.frame()->contentWindow());
+			REQUIRE(guest != 0);
+			// WAIT FOR THE GUEST'S DIALS TO READ A RECORD THAT SATISFIES `want` (they read once a frame), pumping our side as a host's loop would.
+			const auto waitRead = [&](uint32_t id, const auto& want) {
+				GuestRead r;
+				for (int i = 0; i < 300; ++i) {
+					rig.pump();
+					service(rig.chain, rig.lane);
+					if (lastReadOf(log, id, &r) && want(r)) {
+						return r;
+					}
+					std::this_thread::sleep_for(std::chrono::milliseconds(10));
+				}
+				return r;
+			};
+			std::map<std::string, std::string> hashes;
+			const auto shoot = [&](const char* state) {
+				if (shots == nullptr) {
+					return;
+				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(150)); // two of the guest's frames after the read
+				// THE GUEST'S OWN WINDOW, not our frame (whose margin glows while armed), so two states differ only by what the guest drew.
+				char windowHex[32];
+				std::snprintf(windowHex, sizeof(windowHex), "%lx", static_cast<unsigned long>(guest));
+				char file[512];
+				std::snprintf(file, sizeof(file), "%s/moddisplay-%s%s-%s-%.2f.png", shots, g.shot, declared ? "-declared" : "", state, scale);
+				const std::string cmd = std::string("import -window 0x") + windowHex + " '" + file + "'";
+				CHECK(std::system(cmd.c_str()) == 0);
+				// THE SAME STATE PHOTOGRAPHED TWICE IS THE SAME FRAME: the venue is awake and nothing in it moves.
+				const std::string again = std::string(file) + ".again.png";
+				std::this_thread::sleep_for(std::chrono::milliseconds(100));
+				CHECK(std::system((std::string("import -window 0x") + windowHex + " '" + again + "'").c_str()) == 0);
+				hashes[state] = sha256Of(file);
+				CHECK(hashes[state].size() == 64);
+				CHECK(sha256Of(again) == hashes[state]);
+				std::remove(again.c_str());
+				MESSAGE(file, " sha256 ", hashes[state]);
+			};
+
+			// AT REST: the guest's dial read a quiet record (nothing maps it, no one is assigning).
+			GuestRead r = waitRead(bindId, [](const GuestRead&) { return true; });
+			CHECK(r.flags == 0u);
+			CHECK(r.control == -1);
+			CHECK(r.hi == 0.0);
+			shoot("rest");
+
+			// ASSIGNING: every dial says so, and the ones nothing stands on may be picked.
+			std::shared_ptr<void> assign = fx::plugin::holdAssign(rig.storage);
+			r = waitRead(bindId, [](const GuestRead& v) { return (v.flags & OWLET_PARAM_MOD_DISPLAY_ASSIGNING) != 0u; });
+			CHECK(r.flags == (OWLET_PARAM_MOD_DISPLAY_ASSIGNING | OWLET_PARAM_MOD_DISPLAY_ASSIGNABLE));
+			CHECK(waitRead(otherId, [](const GuestRead& v) { return v.flags != 0u; }).flags
+			      == (OWLET_PARAM_MOD_DISPLAY_ASSIGNING | OWLET_PARAM_MOD_DISPLAY_ASSIGNABLE));
+			shoot("assigning");
+
+			// A CLICK ON THE DIAL WHILE ASSIGNING: the guest sends it as its pick, we take it, and the parameter takes control 0.
+			clickAt(x.display, guest, static_cast<int>(g.dialX * scale), static_cast<int>(g.dialY * scale));
+			// THE CONTROL A ROUTE LANDS ON, its span in the parameter's units, and what the last touched then is: bank control 0, taken by the pick; or the
+			// declared control of that key, which needs nothing taken.
+			size_t target = kBank0;
+			double span = 0.0;
+			int64_t touched = static_cast<int64_t>(bindId);
+			// NO AUDIO RUNS IN THESE CASES, so the guest's meters stay still and a photograph differs only by what we published.
+			for (int i = 0; i < 300 && fx::plugin::faceInfo(rig.storage).lastTouched < 0; ++i) {
+				rig.pump();
+				service(rig.chain, rig.lane);
+				std::this_thread::sleep_for(std::chrono::milliseconds(10));
+			}
+			if (declared) {
+				const device::Descriptor& d = *rig.chain.engine().slotAtLane(rig.lane).desc.load();
+				target = d.params.size();
+				for (size_t k = 0; k < d.params.size(); ++k) {
+					if (std::string(d.params[k].key) == g.bindParam) {
+						target = k;
+						span = static_cast<double>(d.params[k].max) - static_cast<double>(d.params[k].min);
+					}
+				}
+				REQUIRE(target < d.params.size());
+				touched = static_cast<int64_t>(target);
+			}
+			else {
+				fx::plugin::Binding got;
+				REQUIRE(fx::plugin::bindingOf(rig.storage, 0, &got));
+				CHECK(got.id == bindId);
+				span = got.max - got.min;
+			}
+			const int32_t control = declared ? static_cast<int32_t>(target) : 0;
+			CHECK(fx::plugin::faceInfo(rig.storage).lastTouched == touched);
+			CHECK(logHas(log, "click id=" + std::to_string(bindId) + " taken=true"));
+			assign.reset();
+
+			// A ROUTE OF A QUARTER OF THE RANGE FROM A UNIPOLAR SOURCE: the guest reads a reach of 0 .. a quarter of the parameter's range, mapped to the
+			// control the route stands on. (An amount is a fraction of its destination's range, a bank control's or a declared control's alike.)
+			rig.chain.bridge()->setRouteAmount(backplane::Source::output(one, 0), backplane::Destination::control(rig.id, target), 0.25f);
+			// NOTHING TELLS THE DEVICE OF THE ROUTE: its own beats (here the service a host loop runs; the timer case pins the timer alone) publish the reach the bridge answers.
+			r = waitRead(bindId, [](const GuestRead& v) { return (v.flags & OWLET_PARAM_MOD_DISPLAY_MODULATED) != 0u; });
+			CHECK(r.flags == (OWLET_PARAM_MOD_DISPLAY_MAPPED | OWLET_PARAM_MOD_DISPLAY_MODULATED));
+			CHECK(r.lo == 0.0);
+			CHECK(r.hi == doctest::Approx(0.25 * span));
+			CHECK(r.control == control);
+			shoot("route");
+
+			// ASSIGNING AGAIN: the routed dial says so beside its mapping, and is no pick.
+			assign = fx::plugin::holdAssign(rig.storage);
+			r = waitRead(bindId, [](const GuestRead& v) { return (v.flags & OWLET_PARAM_MOD_DISPLAY_ASSIGNING) != 0u; });
+			CHECK(r.flags == (OWLET_PARAM_MOD_DISPLAY_MAPPED | OWLET_PARAM_MOD_DISPLAY_MODULATED | OWLET_PARAM_MOD_DISPLAY_ASSIGNING));
+			shoot("assigning-routed");
+			if (shots != nullptr) {
+				CHECK(hashes["rest"] != hashes["assigning"]); // the guest's glow
+				CHECK(hashes["rest"] != hashes["route"]);     // the reach ring
+			}
+			assign.reset();
+			fx::plugin::closeEditor(rig.storage);
+		}
+	}
+	MESSAGE("guest runs: ", ran);
+}
+
+#if defined(FEATHERS_GUEST_DEMO_PATH)
+TEST_CASE("param-mod-display end to end: the demo's editor is told what a route adds now to a control it draws whether it runs in the Plugin device or as its own device") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	const uint32_t rate = frameworkParamHash("rate");
+	for (const bool declared : { false, true }) {
+		CAPTURE(declared);
+		std::mutex lock;
+		owlet_param_mod_display seen {};
+		EditorRig rig(kDemoGuest, declared ? "com.example.guest-demo" : nullptr);
+		const DeviceInstanceId one = rig.chain.bridge()->addDevice(kConstDesc.traits.tag);
+		REQUIRE(one != kNoInstance);
+		rig.chain.bridge()->drain();
+		const auto beat = [&] {
+			runBlock(rig.chain, 64);
+			rig.pump();
+			service(rig.chain, rig.lane);
+			rig.chain.bridge()->drain();
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		};
+		size_t control = 0;
+		if (declared) {
+			const device::Descriptor& d = *rig.chain.engine().slotAtLane(rig.chain.engine().slotOf(rig.id)).desc.load();
+			while (control < d.params.size() && std::string(d.params[control].key) != "rate") {
+				++control;
+			}
+			REQUIRE(control < d.params.size());
+		}
+		else {
+			REQUIRE(fx::plugin::acquireControl(rig.storage, rate) == 0);
+			beat();
+			control = kBank0;
+		}
+		const backplane::Source from = backplane::Source::output(one, 0);
+		const backplane::Destination onto = backplane::Destination::control(rig.id, control);
+		rig.chain.bridge()->setRouteAmount(from, onto, 0.25f);
+		rig.chain.bridge()->drain();
+		fx::plugin::EditorWatch watch;
+		watch.read = [&](uint32_t id, const owlet_param_mod_display& d) {
+			if (id == rate) {
+				const std::lock_guard<std::mutex> held(lock);
+				seen = d;
+			}
+		};
+		fx::plugin::watchEditorForTest(rig.storage, watch);
+		REQUIRE(fx::plugin::openEditor(rig.storage, 0, 1.0));
+		const auto waitFor = [&](const auto& want) {
+			owlet_param_mod_display now {};
+			for (int i = 0; i < 300; ++i) {
+				beat();
+				{
+					const std::lock_guard<std::mutex> held(lock);
+					now = seen;
+				}
+				if (want(now)) {
+					break;
+				}
+			}
+			return now;
+		};
+		// WHAT THE DEMO'S DOT IS DRAWN FROM: the offset now, a quarter of the rate's 0.1 .. 20 from a source standing at 1. The Plugin device, which moves
+		// the value, gives the base beside it; the declared device gives the offset alone, the plugin's own value being the base.
+		const owlet_param_mod_display routed = waitFor([](const owlet_param_mod_display& d) { return d.live_offset != 0.0; });
+		CHECK((routed.value_flags & OWLET_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET) != 0u);
+		CHECK(routed.live_offset == doctest::Approx(0.25 * (20.0 - 0.1)).epsilon(1e-5));
+		CHECK(((routed.value_flags & OWLET_PARAM_MOD_DISPLAY_HAS_BASE) != 0u) == !declared);
+		// THE ROUTE GONE, nothing is added.
+		rig.chain.bridge()->setRouteAmount(from, onto, 0.0f);
+		rig.chain.bridge()->drain();
+		const owlet_param_mod_display gone = waitFor([](const owlet_param_mod_display& d) { return d.live_offset == 0.0 && d.reach_hi == 0.0; });
+		CHECK(gone.live_offset == 0.0);
+		CHECK(gone.reach_hi == 0.0);
+		fx::plugin::closeEditor(rig.storage);
+		fx::plugin::watchEditorForTest(rig.storage, {});
+	}
+}
+
+TEST_CASE("param-mod-display end to end: a drag on a dial in the guest's own editor during an assign is the host's with its travel and moves no value and is the guest's again without one") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	const std::string log = (std::filesystem::temp_directory_path() / ("feathers-guest-assign-" + std::to_string(::getpid()) + ".log")).string();
+	const uint32_t rate = frameworkParamHash("rate");
+	EditorRig rig(kDemoGuest);
+	std::ofstream(log, std::ios::trunc).close();
+	watchGuest(rig.storage, log);
+	REQUIRE(fx::plugin::openEditor(rig.storage, 0, 1.0));
+	const Window guest = guestWindowIn(x.display, rig.frame()->contentWindow());
+	REQUIRE(guest != 0);
+	const auto beat = [&] {
+		runBlock(rig.chain, 64);
+		rig.pump();
+		service(rig.chain, rig.lane);
+		rig.chain.bridge()->drain();
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	};
+	const auto send = [&](int type, long mask, int y, unsigned state) {
+		XEvent e {};
+		e.xbutton.type = type;
+		e.xbutton.display = x.display;
+		e.xbutton.window = guest;
+		e.xbutton.root = DefaultRootWindow(x.display);
+		e.xbutton.x = 90;
+		e.xbutton.y = y;
+		e.xbutton.state = state;
+		e.xbutton.button = type == MotionNotify ? 0u : static_cast<unsigned>(Button1);
+		e.xbutton.same_screen = 1;
+		XSendEvent(x.display, guest, 0, mask, &e);
+		XSync(x.display, 0);
+	};
+	const auto* params = static_cast<const clap_plugin_params*>(rig.plugin->get_extension(rig.plugin, CLAP_EXT_PARAMS));
+	REQUIRE(params != nullptr);
+	const auto value = [&] {
+		double v = 0.0;
+		REQUIRE(params->get_value(rig.plugin, rate, &v));
+		return v;
+	};
+	std::shared_ptr<void> assign = fx::plugin::holdAssign(rig.storage);
+	for (int i = 0; i < 40; ++i) {
+		beat();
+	}
+	const int self = 0; // this test, as the holder of the assign
+	std::vector<fx::plugin::AssignDrag> got;
+	const auto collect = [&](size_t want) {
+		for (int i = 0; i < 300 && got.size() < want; ++i) {
+			beat();
+			for (const fx::plugin::AssignDrag& d : fx::plugin::takeAssignDrags(rig.storage, &self)) {
+				got.push_back(d);
+			}
+		}
+		return got.size() >= want;
+	};
+	send(ButtonPress, ButtonPressMask, 130, 0u);
+	REQUIRE(collect(1));
+	send(MotionNotify, ButtonMotionMask, 109, Button1Mask); // 21 pixels up: 0.3 at 70 to the range
+	REQUIRE(collect(2));
+	send(ButtonRelease, ButtonReleaseMask, 109, Button1Mask);
+	REQUIRE(collect(3));
+	CHECK(got[0].phase == OWLET_PMD_DRAG_BEGIN);
+	CHECK(got[1].phase == OWLET_PMD_DRAG_MOVE);
+	CHECK(got[1].travel == doctest::Approx(0.3).epsilon(1e-4));
+	CHECK(got[2].phase == OWLET_PMD_DRAG_END);
+	CHECK(got[0].field == kBank0);
+	CHECK(value() == 2.0);
+	// WITHOUT AN ASSIGN the same drag is the guest's own: its value moves and the host hears no drag.
+	assign.reset();
+	for (int i = 0; i < 40; ++i) {
+		beat();
+	}
+	send(ButtonPress, ButtonPressMask, 130, 0u);
+	send(MotionNotify, ButtonMotionMask, 100, Button1Mask);
+	send(ButtonRelease, ButtonReleaseMask, 100, Button1Mask);
+	for (int i = 0; i < 100 && value() == 2.0; ++i) {
+		beat();
+	}
+	CHECK(value() == doctest::Approx(2.0 + 30.0 / 150.0 * 19.9).epsilon(1e-4));
+	CHECK(fx::plugin::takeAssignDrags(rig.storage, &self).empty());
+	fx::plugin::closeEditor(rig.storage);
+}
+
+TEST_CASE("param-mod-display end to end: a hand on a routed dial in the guest's own editor moves the base it draws, with a route that holds still and one that moves") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	const std::string log = (std::filesystem::temp_directory_path() / ("feathers-guest-drag-" + std::to_string(::getpid()) + ".log")).string();
+	const uint32_t rate = frameworkParamHash("rate");
+	for (const bool moving : { false, true }) {
+		CAPTURE(moving);
+		rampLog().clear();
+		EditorRig rig(kDemoGuest);
+		const DeviceInstanceId source = rig.chain.bridge()->addDevice(moving ? kRampDesc.traits.tag : kConstDesc.traits.tag);
+		REQUIRE(source != kNoInstance);
+		rig.chain.bridge()->drain();
+		std::ofstream(log, std::ios::trunc).close();
+		const auto beat = [&] {
+			runBlock(rig.chain, 64);
+			rig.pump();
+			service(rig.chain, rig.lane);
+			rig.chain.bridge()->drain();
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		};
+		REQUIRE(fx::plugin::acquireControl(rig.storage, rate) == 0);
+		beat();
+		const backplane::Source from = backplane::Source::output(source, 0);
+		const backplane::Destination onto = backplane::Destination::control(rig.id, kBank0);
+		rig.chain.bridge()->setRouteAmount(from, onto, 0.25f);
+		rig.chain.bridge()->drain();
+		watchGuest(rig.storage, log);
+		REQUIRE(fx::plugin::openEditor(rig.storage, 0, 1.0));
+		const Window guest = guestWindowIn(x.display, rig.frame()->contentWindow());
+		REQUIRE(guest != 0);
+		// WHAT THE GUEST'S RATE DIAL READS ONCE ITS BASE IS NEAR `want`, beats running.
+		const auto reads = [&](double want) {
+			GuestRead r;
+			for (int i = 0; i < 400; ++i) {
+				beat();
+				if (lastReadOf(log, rate, &r) && std::abs(r.base - want) < 0.02) {
+					break;
+				}
+			}
+			return r.base;
+		};
+		REQUIRE(reads(2.0) == doctest::Approx(2.0).epsilon(0.005)); // the demo's Rate: 0.1 .. 20, born at 2
+		const auto send = [&](int type, long mask, int y, unsigned state) {
+			XEvent e {};
+			e.xbutton.type = type; // a motion's fields lie as a button's do, but for the last
+			e.xbutton.display = x.display;
+			e.xbutton.window = guest;
+			e.xbutton.root = DefaultRootWindow(x.display);
+			e.xbutton.x = 90;
+			e.xbutton.y = y;
+			e.xbutton.state = state;
+			e.xbutton.button = type == MotionNotify ? 0u : static_cast<unsigned>(Button1);
+			e.xbutton.same_screen = 1;
+			XSendEvent(x.display, guest, 0, mask, &e);
+			XSync(x.display, 0);
+		};
+		// THE DIAL TAKES A SPAN PER 150 PIXELS: 45 up is 0.3 of the range.
+		send(ButtonPress, ButtonPressMask, 130, 0u);
+		send(MotionNotify, ButtonMotionMask, 85, Button1Mask);
+		const double up = 2.0 + 0.3 * 19.9;
+		CHECK(reads(up) == doctest::Approx(up).epsilon(0.001)); // WHILE THE HAND IS ON IT
+		CHECK(rig.chain.bridge()->fieldAt(rig.id, kBank0) == doctest::Approx((up - 0.1) / 19.9).epsilon(0.001));
+		// THE ROUTE GOES ON SOUNDING under the hand: each block the plugin holds the hand's base with that block's offset on it, the base standing.
+		const auto* params = static_cast<const clap_plugin_params*>(rig.plugin->get_extension(rig.plugin, CLAP_EXT_PARAMS));
+		REQUIRE(params != nullptr);
+		const auto sounds = [&](double base) {
+			std::set<int64_t> heard;
+			for (int i = 0; i < 12; ++i) {
+				const float reading = rampLog().empty() ? 0.0f : rampLog().back();
+				beat();
+				double held = 0.0;
+				REQUIRE(params->get_value(rig.plugin, rate, &held));
+				const double normal = std::clamp((base - 0.1) / 19.9 + 0.25 * static_cast<double>(reading), 0.0, 1.0);
+				CAPTURE(i);
+				CHECK(held == doctest::Approx(0.1 + normal * 19.9).epsilon(0.001));
+				heard.insert(std::llround(held * 1000.0));
+				GuestRead r;
+				REQUIRE(lastReadOf(log, rate, &r));
+				CHECK(r.base == doctest::Approx(base).epsilon(0.001));
+			}
+			CHECK(heard.size() > 3); // it moved
+		};
+		if (moving) {
+			sounds(up);
+		}
+		// SHORT STEPS BACK DOWN, a pixel at a time.
+		for (int y = 86; y <= 100; ++y) {
+			send(MotionNotify, ButtonMotionMask, y, Button1Mask);
+			beat();
+		}
+		const double back = 2.0 + 0.2 * 19.9;
+		CHECK(reads(back) == doctest::Approx(back).epsilon(0.001));
+		send(ButtonRelease, ButtonReleaseMask, 100, Button1Mask);
+		for (int i = 0; i < 30; ++i) {
+			beat();
+		}
+		CHECK(reads(back) == doctest::Approx(back).epsilon(0.001)); // AND AFTER IT
+		CHECK(rig.chain.bridge()->fieldAt(rig.id, kBank0) == doctest::Approx((back - 0.1) / 19.9).epsilon(0.001));
+		CHECK(rig.chain.bridge()->routeAmount(from, onto) == 0.25f);
+		if (moving) {
+			sounds(back); // no drift once the hand is gone
+		}
+		fx::plugin::closeEditor(rig.storage);
+	}
+}
+
+TEST_CASE("param-mod-display end to end: the demo's editor works its Shape which is no parameter by its key as its own device and in the Plugin device keeps it and says its state changed") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	// SHAPE'S CHOICE in the editor's logical units runs 346 .. 518 across and 218 .. 246 down, its fourth cell (Saw) at the right.
+	constexpr int kSawX = 497;
+	constexpr int kShapeY = 232;
+	for (const bool declared : { true, false }) {
+		CAPTURE(declared);
+		std::mutex lock;
+		owlet_param_mod_display seen {};
+		ServiceTally tally;
+		EditorRig rig(kDemoGuest, declared ? "com.example.guest-demo" : nullptr);
+		const DeviceInstanceId one = rig.chain.bridge()->addDevice(kConstDesc.traits.tag);
+		REQUIRE(one != kNoInstance);
+		rig.chain.bridge()->drain();
+		const auto beat = [&] {
+			runBlock(rig.chain, 64);
+			rig.pump();
+			service(rig.chain, rig.lane);
+			rig.chain.bridge()->drain();
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		};
+		const auto until = [&](const auto& done) {
+			for (int i = 0; i < 300 && !done(); ++i) {
+				beat();
+			}
+			return done();
+		};
+		if (!declared) {
+			fx::plugin::kAudioOps.setHost(rig.storage, talliedServices(&tally, sizeof(device::LeafServices)));
+		}
+		fx::plugin::EditorWatch watch;
+		watch.readControl = [&](const char* key, const owlet_param_mod_display& d) {
+			if (std::strcmp(key, "shape") == 0) {
+				const std::lock_guard<std::mutex> held(lock);
+				seen = d;
+			}
+		};
+		fx::plugin::watchEditorForTest(rig.storage, watch);
+		REQUIRE(fx::plugin::openEditor(rig.storage, 0, 1.0));
+		const Window guest = guestWindowIn(x.display, rig.frame()->contentWindow());
+		REQUIRE(guest != 0);
+		const auto press = [&](int px) {
+			for (const int type : { ButtonPress, ButtonRelease }) {
+				XEvent e {};
+				e.xbutton.type = type;
+				e.xbutton.display = x.display;
+				e.xbutton.window = guest;
+				e.xbutton.root = DefaultRootWindow(x.display);
+				e.xbutton.x = px;
+				e.xbutton.y = kShapeY;
+				e.xbutton.state = type == ButtonRelease ? static_cast<unsigned>(Button1Mask) : 0u;
+				e.xbutton.button = static_cast<unsigned>(Button1);
+				e.xbutton.same_screen = 1;
+				XSendEvent(x.display, guest, 0, type == ButtonPress ? ButtonPressMask : ButtonReleaseMask, &e);
+				XSync(x.display, 0);
+			}
+		};
+		if (declared) {
+			const device::Descriptor& d = *rig.chain.engine().slotAtLane(rig.chain.engine().slotOf(rig.id)).desc.load();
+			size_t shape = 0;
+			while (shape < d.params.size() && std::string(d.params[shape].key) != "shape") {
+				++shape;
+			}
+			REQUIRE(shape < d.params.size());
+			const backplane::Source from = backplane::Source::output(one, 0);
+			const backplane::Destination onto = backplane::Destination::control(rig.id, shape);
+			rig.chain.bridge()->setRouteAmount(from, onto, 0.25f);
+			rig.chain.bridge()->drain();
+			// THE EDITOR ASKS BY THE KEY: a quarter of Shape's 0 .. 3 from a source standing at 1 is three quarters of a step, which a choice sounds as one whole
+			// step; and no base.
+			const auto read = [&] {
+				const std::lock_guard<std::mutex> held(lock);
+				return seen;
+			};
+			REQUIRE(until([&] { return read().live_offset != 0.0; }));
+			CHECK(read().live_offset == 1.0);
+			CHECK((read().flags & OWLET_PARAM_MOD_DISPLAY_MAPPED) != 0u);
+			CHECK((read().value_flags & OWLET_PARAM_MOD_DISPLAY_HAS_BASE) == 0u);
+			rig.chain.bridge()->setRouteAmount(from, onto, 0.0f);
+			rig.chain.bridge()->drain();
+			CHECK(rig.chain.bridge()->fieldAt(rig.id, shape) == 0.0f);
+			// A CLICK ON ITS SAW CELL is the row's new value and one step for the card to record.
+			press(kSawX);
+			REQUIRE(until([&] { return rig.chain.bridge()->fieldAt(rig.id, shape) != 0.0f; }));
+			for (int i = 0; i < 10; ++i) {
+				beat();
+			}
+			CHECK(rig.chain.bridge()->fieldAt(rig.id, shape) == 3.0f);
+			const std::vector<fx::plugin::HandStep> steps = fx::plugin::takeHandSteps(rig.storage);
+			REQUIRE(steps.size() == 1);
+			CHECK(steps[0].field == shape);
+			CHECK(steps[0].before == 0.0f);
+			CHECK(steps[0].after == 3.0f);
+			// WHILE THE HOST ASSIGNS, the same press is the host's, on that control, and moves nothing.
+			std::shared_ptr<void> assign = fx::plugin::holdAssign(rig.storage);
+			for (int i = 0; i < 40; ++i) {
+				beat();
+			}
+			const int self = 0; // this test, as the holder of the assign
+			std::vector<fx::plugin::AssignDrag> got;
+			press(360);
+			REQUIRE(until([&] {
+				for (const fx::plugin::AssignDrag& g : fx::plugin::takeAssignDrags(rig.storage, &self)) {
+					got.push_back(g);
+				}
+				return got.size() >= 2;
+			}));
+			CHECK(got.front().phase == OWLET_PMD_DRAG_BEGIN);
+			CHECK(got.front().field == shape);
+			CHECK(got.back().phase == OWLET_PMD_DRAG_END);
+			CHECK(rig.chain.bridge()->fieldAt(rig.id, shape) == 3.0f);
+		}
+		else {
+			// IT IS NO ROW OF THE PLUGIN DEVICE: six parameters, and the plugin's own state holds Shape.
+			REQUIRE(until([&] { return fx::plugin::paramCount(rig.storage) == 6u; }));
+			CHECK(demoState(rig.plugin)[5] == 0.0);
+			CHECK(tally.dirty == 0);
+			press(kSawX);
+			REQUIRE(until([&] { return tally.dirty > 0; }));
+			CHECK(tally.dirty == 1);
+			CHECK(demoState(rig.plugin)[5] == 3.0);
+		}
+		fx::plugin::closeEditor(rig.storage);
+		fx::plugin::watchEditorForTest(rig.storage, {});
+	}
+}
+#endif
+
 #endif // __linux__
 TEST_CASE("the body reads what it wrote and refuses what it cannot read whole") {
 	fx::plugin::Body in;
@@ -2474,7 +3600,7 @@ TEST_CASE("the body reads what it wrote and refuses what it cannot read whole") 
 	longer.push_back(0);
 	CHECK_FALSE(fx::plugin::parseBody(longer.data(), longer.size(), &out));
 	std::vector<uint8_t> other = bytes;
-	other[0] = 3;
+	other[0] = static_cast<uint8_t>(fx::plugin::kBodyVersion + 1);
 	CHECK_FALSE(fx::plugin::parseBody(other.data(), other.size(), &out));
 }
 
@@ -5331,3 +6457,2720 @@ TEST_CASE("tract pack through the Plugin device: what the plugin says its tail i
 		}
 	}
 }
+
+//================================================================================================//
+// MOD-OUTPUTS: THE PLUGIN AS A MODULATION SOURCE (the export bank)                                 //
+//================================================================================================//
+
+namespace {
+
+/// TWO PLUGIN DEVICES ON THE MOD-OUTPUTS PROBE (the environment names one file for both): A publishes, B listens. B's control 0 is bound to its gain by touch,
+/// so a route onto it reaches B's probe as `param_mod` = amount x the source x the gain's span (2), at time 0 of each piece. The outer host's timers are
+/// recorded so a case can fire them.
+struct ExportRig {
+	OuterRoads outer;
+	rack::InnerChain chain { rack::kRackAxes };
+	size_t laneA = 0;
+	size_t laneB = 0;
+	DeviceInstanceId a = kNoInstance;
+	DeviceInstanceId b = kNoInstance;
+	void* storageA = nullptr;
+	void* storageB = nullptr;
+	const clap_plugin* pluginA = nullptr;
+	const clap_plugin* pluginB = nullptr;
+
+	ExportRig() {
+		setGuestPath(FEATHERS_CLAP_MOD_PATH);
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		chain.bridge()->setOuterTimerHooks(outer.hooks());
+		laneA = seatPlugin(chain);
+		a = idIn(chain, laneA);
+		laneB = seatPlugin(chain);
+		b = idIn(chain, laneB);
+		refresh();
+		REQUIRE(fx::plugin::acquireControl(storageB, probe::kGainParamId) == 0);
+		runBlock(chain);
+		beat();
+	}
+	void refresh() {
+		laneA = chain.engine().slotOf(a);
+		laneB = chain.engine().slotOf(b);
+		storageA = storageIn(chain, laneA);
+		storageB = storageIn(chain, laneB);
+		pluginA = rawIn(chain, laneA);
+		pluginB = rawIn(chain, laneB);
+	}
+	/// THE MESSAGE THREAD'S BEAT FOR BOTH DEVICES, and the record handed to the engine.
+	void beat() {
+		service(chain, laneA);
+		service(chain, laneB);
+		chain.bridge()->drain();
+	}
+	[[nodiscard]] backplane::Source exportOf(size_t k) const { return backplane::Source::output(a, k); }
+	[[nodiscard]] backplane::Destination controlB() const { return backplane::Destination::control(b, kBank0); }
+};
+
+/// B's `param_mod` events on the gain, in order, from its report.
+std::vector<double> gainModsOf(const clap_plugin* plugin) {
+	const probe::Report rep = reportOf(plugin);
+	std::vector<double> out;
+	for (uint32_t i = 0; i < std::min(rep.eventCount, probe::kMaxLoggedEvents); ++i) {
+		if (rep.events[i].type == CLAP_EVENT_PARAM_MOD && rep.events[i].paramId == probe::kGainParamId) {
+			out.push_back(rep.events[i].value);
+		}
+	}
+	return out;
+}
+
+} // namespace
+
+TEST_CASE("mod-outputs: the plugin's outputs are prefilled into the export bank in its own order, and only bound ones are shown") {
+	ExportRig rig;
+	fx::plugin::ExportBinding e;
+	REQUIRE(fx::plugin::exportOf(rig.storageA, 0, &e));
+	CHECK(e.id == probe::kRampOutputId);
+	CHECK(e.name == "Ramp");
+	CHECK_FALSE(e.bipolar);
+	REQUIRE(fx::plugin::exportOf(rig.storageA, 1, &e));
+	CHECK(e.id == probe::kSwingOutputId);
+	CHECK(e.bipolar);
+	CHECK_FALSE(fx::plugin::exportOf(rig.storageA, 2, &e));
+	CHECK(fx::plugin::exportsOnMask(rig.storageA) == 0b11u);
+	// THE ROW'S MIRRORS: on, and the polarity the engine reads.
+	rack::RackBridge* bridge = rig.chain.bridge();
+	CHECK(bridge->fieldAt(rig.a, fx::plugin::exportOnControl(0)) == 1.0f);
+	CHECK(bridge->fieldAt(rig.a, fx::plugin::exportOnControl(1)) == 1.0f);
+	CHECK(bridge->fieldAt(rig.a, fx::plugin::exportOnControl(2)) == 0.0f);
+	CHECK(bridge->fieldAt(rig.a, fx::plugin::exportBipolarControl(0)) == 0.0f);
+	CHECK(bridge->fieldAt(rig.a, fx::plugin::exportBipolarControl(1)) == 1.0f);
+	// THE HOST SAYS WHAT IT HONOURS: both values of a stereo output, and nothing per voice.
+	const probe::Report rep = reportOf(rig.pluginA);
+	REQUIRE(rep.modHostSeen);
+	CHECK(rep.modHostFlags == OWLET_MOD_OUTPUTS_HOST_STEREO);
+	// NOTHING OFFERS AN EXPORT UNTIL A CARD SHOWS THE BOUND ONES: the declaration hides all sixteen, and a host keeping no card's word shows none.
+	CHECK(fx::plugin::kDescriptor.outputsShownByDefault() == 0u);
+	CHECK(bridge->outputsShown(rig.a) == 0u);
+}
+
+TEST_CASE("mod-outputs: the plugin's ramp routed to another device's control arrives one tick after the call that made it, by value") {
+	ExportRig rig;
+	rack::RackBridge* bridge = rig.chain.bridge();
+	REQUIRE(bridge->mayRoute(rig.exportOf(0), rig.controlB()));
+	bridge->setRouteAmount(rig.exportOf(0), rig.controlB(), 0.5f);
+	bridge->drain();
+	const size_t before = gainModsOf(rig.pluginB).size();
+	const uint32_t callsBefore = reportOf(rig.pluginA).process;
+	runBlock(rig.chain, 512); // eight pieces
+	const std::vector<double> mods = gainModsOf(rig.pluginB);
+	REQUIRE(mods.size() == before + 8);
+	CHECK(reportOf(rig.pluginA).process == callsBefore + 8);
+	for (size_t j = 0; j < 8; ++j) {
+		CAPTURE(j);
+		// PIECE j READS WHAT A's CALL BEFORE IT LEFT: the ramp after call (callsBefore + j), times the amount and the gain's span.
+		const double expected = 0.5 * static_cast<double>(probe::rampValue(callsBefore + static_cast<uint32_t>(j))) * (probe::kGainMax - probe::kGainMin);
+		CHECK(mods[before + j] == doctest::Approx(expected).epsilon(1e-5));
+	}
+	// AND THE SOURCE AS THE ENGINE READS IT AFTER THE RUN: the ramp after A's last call.
+	CHECK(fx::plugin::exportValueForTest(rig.storageA, 0) == probe::rampValue(callsBefore + 8));
+}
+
+TEST_CASE("mod-outputs: a stereo output reaches its export as a pair left then right and goes back to one value when the plugin says so") {
+	ExportRig rig;
+	rack::RackBridge* bridge = rig.chain.bridge();
+	const auto& engine = rig.chain.engine();
+	const auto left = [&](size_t k) { return *engine.outputCellOf(rig.a, k); };
+	const auto right = [&](size_t k) { return *engine.outputCellROf(rig.a, k); };
+	CHECK(bridge->fieldAt(rig.a, fx::plugin::exportStereoControl(1)) == 0.0f);
+	for (const bool pair : { true, false }) {
+		CAPTURE(pair);
+		probeExt(rig.pluginA).stereoSwing(rig.pluginA, pair);
+		for (int i = 0; i < 3; ++i) {
+			rig.beat();
+			runBlock(rig.chain);
+		}
+		rig.beat();
+		CHECK(bridge->fieldAt(rig.a, fx::plugin::exportStereoControl(0)) == 0.0f);
+		CHECK(bridge->fieldAt(rig.a, fx::plugin::exportStereoControl(1)) == (pair ? 1.0f : 0.0f));
+		for (int piece = 0; piece < 5; ++piece) {
+			CAPTURE(piece);
+			runBlock(rig.chain);
+			const uint32_t calls = reportOf(rig.pluginA).process;
+			CHECK_FALSE(engine.emitsPairForTest(rig.laneA, 0));
+			CHECK(engine.emitsPairForTest(rig.laneA, 1) == pair);
+			// AFTER A ONE-PIECE BLOCK the cells hold what its call left. The mono ramp says one value to both ears.
+			CHECK(left(0) == probe::rampValue(calls));
+			CHECK(right(0) == probe::rampValue(calls));
+			CHECK(left(1) == probe::swingValue(calls));
+			CHECK(right(1) == (pair ? probe::swingRight(calls) : probe::swingValue(calls)));
+		}
+	}
+}
+
+TEST_CASE("mod-outputs: a bipolar output keeps its sign and scale") {
+	ExportRig rig;
+	rack::RackBridge* bridge = rig.chain.bridge();
+	bridge->setRouteAmount(rig.exportOf(1), rig.controlB(), 0.5f);
+	bridge->drain();
+	const size_t before = gainModsOf(rig.pluginB).size();
+	const uint32_t callsBefore = reportOf(rig.pluginA).process;
+	runBlock(rig.chain, 256); // four pieces: a whole swing
+	const std::vector<double> mods = gainModsOf(rig.pluginB);
+	REQUIRE(mods.size() >= before + 3);
+	bool sawNegative = false;
+	size_t at = before;
+	double last = 0.0;
+	for (size_t j = 0; j < 4; ++j) {
+		const double expected = 0.5 * static_cast<double>(probe::swingValue(callsBefore + static_cast<uint32_t>(j))) * (probe::kGainMax - probe::kGainMin);
+		if (j > 0 && expected == last) {
+			continue; // an unchanged offset is not sent again
+		}
+		CAPTURE(j);
+		REQUIRE(at < mods.size());
+		CHECK(mods[at] == doctest::Approx(expected).epsilon(1e-5));
+		sawNegative = sawNegative || mods[at] < 0.0;
+		last = expected;
+		++at;
+	}
+	CHECK(sawNegative);
+}
+
+TEST_CASE("mod-outputs: an export routed keeps the plugin running while it is silent, and it may sleep once the route is gone") {
+	ExportRig rig;
+	rack::RackBridge* bridge = rig.chain.bridge();
+	// NOTHING ROUTED: the device holds nothing its silent output does not show.
+	rig.beat();
+	CHECK_FALSE(fx::plugin::kAudioOps.holdsTail(rig.storageA));
+	bridge->setRouteAmount(rig.exportOf(0), rig.controlB(), 0.5f);
+	bridge->drain();
+	// THE ROUTE REACHES THE DEVICE ON ITS OWN BEAT: the outer host's timer, nothing else.
+	REQUIRE_FALSE(rig.outer.timers.empty());
+	for (const auto& [id, period] : rig.outer.timers) {
+		(void)period;
+		(void)bridge->onOuterTimer(id);
+	}
+	CHECK(fx::plugin::kAudioOps.holdsTail(rig.storageA));
+	// SILENCE IN, SILENCE OUT, AND STILL CALLED: the export moves on every block, and the engine says it may not sleep.
+	const uint32_t calls = reportOf(rig.pluginA).process;
+	std::vector<float> l(64, 0.0f);
+	std::vector<float> r(64, 0.0f);
+	for (int i = 0; i < 4; ++i) {
+		std::thread audio([&] { rig.chain.process(l.data(), r.data(), 64); });
+		audio.join();
+	}
+	CHECK(reportOf(rig.pluginA).process == calls + 4);
+	CHECK(std::all_of(l.begin(), l.end(), [](float v) { return v == 0.0f; }));
+	CHECK(rig.chain.engine().holdsTail());
+	// THE ROUTE GONE: on the next beat the device holds nothing.
+	bridge->setRouteAmount(rig.exportOf(0), rig.controlB(), 0.0f);
+	bridge->drain();
+	for (const auto& [id, period] : rig.outer.timers) {
+		(void)period;
+		(void)bridge->onOuterTimer(id);
+	}
+	CHECK_FALSE(fx::plugin::kAudioOps.holdsTail(rig.storageA));
+	CHECK_FALSE(rig.chain.engine().holdsTail());
+}
+
+TEST_CASE("mod-outputs: an export routed onto the plugin's own control is refused, with a reason") {
+	ExportRig rig;
+	rack::RackBridge* bridge = rig.chain.bridge();
+	// A's control 0 bound to its own gain, so the control is a destination at all.
+	REQUIRE(fx::plugin::acquireControl(rig.storageA, probe::kGainParamId) == 0);
+	runBlock(rig.chain);
+	rig.beat();
+	const backplane::Destination own = backplane::Destination::control(rig.a, kBank0);
+	const DeviceInstanceId one = bridge->addDevice(kConstDesc.traits.tag);
+	REQUIRE(one != kNoInstance);
+	bridge->drain();
+	REQUIRE(bridge->mayRoute(backplane::Source::output(one, 0), own)); // a modulator may reach it: the control takes routes
+	CHECK_FALSE(bridge->mayRoute(rig.exportOf(0), own));
+	bridge->setRouteAmount(rig.exportOf(0), own, 0.5f);
+	CHECK(bridge->routeAmount(rig.exportOf(0), own) == 0.0f);
+	// REFUSED WITH A REASON, never silently: the pair's own reason, since the control by itself takes routes.
+	CHECK(bridge->routeRefusalOf(own) == nullptr);
+	const char* why = bridge->routeRefusalOf(rig.exportOf(0), own);
+	REQUIRE(why != nullptr);
+	CHECK(std::string(why) == rack::ChainRecord::kSelfRouteRefusal);
+	CHECK(std::string(why).find("its own controls") != std::string::npos);
+	CHECK(bridge->routeRefusalOf(backplane::Source::output(one, 0), own) == nullptr); // a route that is allowed has no reason
+}
+
+TEST_CASE("mod-outputs: routes from exports survive save and load, and with the plugin missing or its output gone the route stands at the rest value") {
+	std::vector<uint8_t> body;
+	{
+		ExportRig rig;
+		rig.chain.bridge()->setRouteAmount(rig.exportOf(0), rig.controlB(), 0.5f);
+		rig.chain.bridge()->setRouteAmount(rig.exportOf(1), rig.controlB(), 0.25f);
+		rig.chain.bridge()->drain();
+		runBlock(rig.chain, 128);
+		rig.beat();
+		body = saveChain(rig.chain);
+	}
+	// LOADED WITH THE PLUGIN THERE: both routes, both exports bound by id, and values flowing again.
+	{
+		setGuestPath(FEATHERS_CLAP_MOD_PATH);
+		rack::InnerChain fresh { rack::kRackAxes };
+		fresh.prepare(kRate, 4096);
+		fresh.adopt(kPluginCatalogue);
+		REQUIRE(fresh.loadState(body.data(), body.size()));
+		REQUIRE(fresh.engine().chainLength(0) == 2);
+		const size_t laneA = fresh.engine().deviceAtPosition(0);
+		const DeviceInstanceId a = idIn(fresh, laneA);
+		const DeviceInstanceId b = idIn(fresh, fresh.engine().deviceAtPosition(1));
+		CHECK(fresh.bridge()->routeAmount(backplane::Source::output(a, 0), backplane::Destination::control(b, kBank0)) == 0.5f);
+		CHECK(fresh.bridge()->routeAmount(backplane::Source::output(a, 1), backplane::Destination::control(b, kBank0)) == 0.25f);
+		fx::plugin::ExportBinding e;
+		REQUIRE(fx::plugin::exportOf(storageIn(fresh, laneA), 1, &e));
+		CHECK(e.id == probe::kSwingOutputId);
+		const uint32_t calls = reportOf(rawIn(fresh, laneA)).process;
+		runBlock(fresh, 64);
+		CHECK(fx::plugin::exportValueForTest(storageIn(fresh, laneA), 0) == probe::rampValue(calls + 1));
+		// ITS BIPOLAR OUTPUT WITHDRAWN BY THE PLUGIN: the export goes off at the rest value, the route stands, the ramp still flows.
+		probeExt(rawIn(fresh, laneA)).dropSwing(rawIn(fresh, laneA));
+		service(fresh, laneA);
+		fresh.bridge()->drain();
+		CHECK(fx::plugin::exportsOnMask(storageIn(fresh, laneA)) == 0b01u);
+		CHECK(fresh.bridge()->fieldAt(a, fx::plugin::exportOnControl(1)) == 0.0f);
+		CHECK(fx::plugin::exportValueForTest(storageIn(fresh, laneA), 1) == 0.0f);
+		CHECK(fresh.bridge()->routeAmount(backplane::Source::output(a, 1), backplane::Destination::control(b, kBank0)) == 0.25f);
+		REQUIRE(fx::plugin::exportOf(storageIn(fresh, laneA), 1, &e)); // still bound, by id, for when it comes back
+		CHECK(e.id == probe::kSwingOutputId);
+	}
+	// LOADED WITH THE PLUGIN MISSING: the routes stand, every export publishes its rest value.
+	{
+		setGuestPath("/nonexistent/feathers_clap_probe_mod.clap");
+		rack::InnerChain missing { rack::kRackAxes };
+		missing.prepare(kRate, 4096);
+		missing.adopt(kPluginCatalogue);
+		REQUIRE(missing.loadState(body.data(), body.size()));
+		REQUIRE(missing.engine().chainLength(0) == 2);
+		const size_t laneA = missing.engine().deviceAtPosition(0);
+		const DeviceInstanceId a = idIn(missing, laneA);
+		CHECK(fx::plugin::statusForTest(storageIn(missing, laneA)).missing);
+		const DeviceInstanceId b = idIn(missing, missing.engine().deviceAtPosition(1));
+		CHECK(missing.bridge()->routeAmount(backplane::Source::output(a, 0), backplane::Destination::control(b, kBank0)) == 0.5f);
+		runBlock(missing, 128);
+		CHECK(fx::plugin::exportValueForTest(storageIn(missing, laneA), 0) == 0.0f);
+		CHECK(fx::plugin::exportsOnMask(storageIn(missing, laneA)) == 0u);
+		fx::plugin::ExportBinding e;
+		CHECK(fx::plugin::exportOf(storageIn(missing, laneA), 0, &e)); // the binding kept verbatim for when the plugin returns
+		CHECK(e.id == probe::kRampOutputId);
+	}
+	setGuestPath(kProbePath);
+}
+
+//================================================================================================//
+// MOD-OUTPUTS END TO END: a real plugin's modulation outputs routed onto another device's control   //
+//================================================================================================//
+
+namespace {
+
+/// A DEVICE THAT RECORDS ITS ONE CONTROL AS RESOLVED, each piece (base plus what routes add): the destination a real guest's export is routed onto.
+std::vector<float>& recorderLog() {
+	static std::vector<float> log;
+	return log;
+}
+struct Recorder {
+	int unused = 0;
+};
+constexpr device::ParamDesc kRecorderParams[] = {
+	device::ParamDesc { .key = "level", .name = "Test Level", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = device::Unit::Number,
+		                .names = {}, .modulatable = true, .tooltip = "A level the case reads back" },
+};
+const device::AudioOps kRecorderOps {
+	.stateBytes = sizeof(Recorder),
+	.stateAlign = alignof(Recorder),
+	.construct = [](void* s) { new (s) Recorder {}; },
+	.destruct = [](void* s) { static_cast<Recorder*>(s)->~Recorder(); },
+	.prepare = [](void*, double, int) {},
+	.reset = [](void*) {},
+	.setFields =
+	    [](void*, const float* fields, size_t n) {
+		    if (n > 0) {
+			    recorderLog().push_back(fields[0]);
+		    }
+	    },
+	.processStereo = [](void*, float*, float*, int) {},
+};
+const device::Descriptor kRecorderDesc {
+	.traits = { .tag = "TREC", .name = "Test Recorder", .hasCard = false, .hasExpanded = false, .perVoiceControl = -1 },
+	.params = kRecorderParams,
+	.outputs = {},
+	.audio = &kRecorderOps,
+};
+const device::Descriptor* findWithRecorder(void* ctx, const char* tag) {
+	if (device::sameTag(tag, kRecorderDesc.traits.tag)) {
+		return &kRecorderDesc;
+	}
+	return findPlugin(ctx, tag);
+}
+const device::Catalogue kRecorderCatalogue { nullptr, &findWithRecorder };
+
+} // namespace
+
+TEST_CASE("mod-outputs end to end: a real guest's modulation outputs are prefilled, and one routed onto another device's control arrives a tick later by value") {
+	const char* named = std::getenv("FEATHERS_MODOUTPUTS_GUEST");
+	const char* path = named != nullptr ? named : kDemoGuest;
+	if (path == nullptr) {
+		MESSAGE("SKIPPED: set FEATHERS_MODOUTPUTS_GUEST to a plugin built with the mod-outputs extension");
+		return;
+	}
+	setGuestPath(path);
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.prepare(kRate, 4096);
+	chain.adopt(kRecorderCatalogue);
+	// A TEMPO AND A RUNNING TRANSPORT: a guest's tempo-synced curves freeze without one. 240 BPM, so a beat-long curve turns over within the run.
+	device::TransportClock clock = device::TransportClock::fromSecondsPerBeat(0.25);
+	clock.playing = true;
+	clock.songPositionBeats = 0.0;
+	clock.songPositionSeconds = 0.0;
+	chain.setTransportClock(clock);
+	const size_t lane = seatPlugin(chain);
+	const DeviceInstanceId a = idIn(chain, lane);
+	REQUIRE_MESSAGE(fx::plugin::statusForTest(storageIn(chain, lane)).active, fx::plugin::statusForTest(storageIn(chain, lane)).error);
+	const DeviceInstanceId rec = chain.bridge()->addDevice(kRecorderDesc.traits.tag);
+	REQUIRE(rec != kNoInstance);
+	chain.bridge()->drain();
+	service(chain, lane);
+	chain.bridge()->drain();
+	void* storage = storageIn(chain, lane);
+	// THE GUEST'S OWN DECLARATION, PREFILLED IN ITS ORDER: as many exports as it declares (at most sixteen), each on.
+	size_t declared = 0;
+	fx::plugin::ExportBinding e;
+	while (declared < fx::plugin::kExportCount && fx::plugin::exportOf(storage, declared, &e)) {
+		MESSAGE("export ", declared, ": id ", e.id, " '", e.name, "'", (e.bipolar ? " bipolar" : " unipolar"));
+		++declared;
+	}
+	REQUIRE(declared >= 1);
+	CHECK(fx::plugin::exportsOnMask(storage) == (1u << declared) - 1u);
+
+	// WHICH OF ITS OUTPUTS MOVE with the transport running and no audio in (a curve on a gate or an audio trigger stands still): watched for a while first.
+	std::vector<float> wlo(declared, 2.0f);
+	std::vector<float> whi(declared, -2.0f);
+	for (int piece = 0; piece < 400; ++piece) {
+		runBlock(chain, 64);
+		for (size_t k = 0; k < declared; ++k) {
+			wlo[k] = std::min(wlo[k], fx::plugin::exportValueForTest(storage, k));
+			whi[k] = std::max(whi[k], fx::plugin::exportValueForTest(storage, k));
+		}
+	}
+	size_t moving = declared;
+	for (size_t k = 0; k < declared; ++k) {
+		MESSAGE("export ", k, " over 400 pieces: ", wlo[k], " .. ", whi[k]);
+		if (moving == declared && whi[k] - wlo[k] > 0.1f) {
+			moving = k;
+		}
+	}
+	REQUIRE_MESSAGE(moving < declared, "no output of the guest moved");
+	// THAT EXPORT ROUTED, AT FULL AMOUNT, ONTO THE RECORDER'S LEVEL (base 0): what the recorder resolves in each piece is the value the guest left after its
+	// call in the piece before, as our host took it.
+	const backplane::Source src = backplane::Source::output(a, moving);
+	const backplane::Destination dst = backplane::Destination::control(rec, 0);
+	REQUIRE(chain.bridge()->mayRoute(src, dst));
+	chain.bridge()->setRouteAmount(src, dst, 1.0f);
+	chain.bridge()->drain();
+	runBlock(chain, 64);
+	float lo = 1.0f;
+	float hi = 0.0f;
+	for (int piece = 0; piece < 200; ++piece) {
+		const float before = fx::plugin::exportValueForTest(storage, moving);
+		recorderLog().clear();
+		runBlock(chain, 64);
+		if (piece % 16 == 0) {
+			service(chain, lane);
+		}
+		REQUIRE(recorderLog().size() == 1);
+		CAPTURE(piece);
+		CHECK(recorderLog()[0] == doctest::Approx(std::clamp(before, 0.0f, 1.0f)).epsilon(1e-6));
+		lo = std::min(lo, before);
+		hi = std::max(hi, before);
+	}
+	MESSAGE("routed export ", moving, " over 200 pieces: ", lo, " .. ", hi);
+	CHECK(hi - lo > 0.1f); // the guest's curve moved: the values compared above are not one constant
+	setGuestPath(kProbePath);
+}
+
+TEST_CASE("mod-outputs: an export is named by the plugin's own output, under the plugin's own name, and the name follows a rebinding and the plugin's changed") {
+	ExportRig rig;
+	rack::RackBridge* bridge = rig.chain.bridge();
+	rig.beat();
+	// THE PLUGIN'S NAMES, not "Plugin E01": each export after the output it reads, the device after the plugin.
+	CHECK(bridge->outputLabel(rig.a, 0) == "Ramp");
+	CHECK(bridge->outputLabel(rig.a, 1) == "Swing");
+	CHECK(bridge->outputLabel(rig.a, 2) == "Plugin E03"); // unbound: the declared name, and never shown
+	CHECK(bridge->deviceCaptionOf(rig.a) == "Feathers Test Probe");
+	// REBOUND: export 0 now reads the swing, and is called so.
+	REQUIRE(fx::plugin::bindExport(rig.storageA, 0, probe::kSwingOutputId));
+	CHECK(bridge->outputLabel(rig.a, 0) == "Swing");
+	// THE PLUGIN WITHDRAWS THE SWING: both exports reading it go off, and their captions go with them.
+	probeExt(rig.pluginA).dropSwing(rig.pluginA);
+	rig.beat();
+	CHECK(fx::plugin::exportsOnMask(rig.storageA) == 0u);
+	CHECK(bridge->outputLabel(rig.a, 0) == "Plugin E01");
+	CHECK(bridge->outputLabel(rig.a, 1) == "Plugin E02");
+	// A USER'S OWN LABEL STILL WINS OVER A CAPTION.
+	REQUIRE(fx::plugin::bindExport(rig.storageA, 0, probe::kRampOutputId));
+	CHECK(bridge->outputLabel(rig.a, 0) == "Ramp");
+	bridge->setOutputLabel(rig.a, 0, "My Ramp");
+	CHECK(bridge->outputLabel(rig.a, 0) == "My Ramp");
+}
+
+TEST_CASE("param-mod-display: a parameter modulated by its value carries its base and the live offset and one that goes quiet is not marked") {
+	ValueRig rig(0.25f);
+	for (int i = 0; i < 4; ++i) {
+		rig.piece();
+	}
+	fx::plugin::publishModDisplay(rig.storage);
+	probe::ModRead gain = modReadOf(rig.plugin, probe::kGainParamId);
+	REQUIRE(gain.answered);
+	CHECK(gain.flags == (kMapped | kModulated));
+	CHECK(gain.valueFlags == (OWLET_PARAM_MOD_DISPLAY_HAS_BASE | OWLET_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET));
+	CHECK(gain.base == 0.5);
+	REQUIRE(rig.said().gain > 0.5);
+	CHECK(gain.base + gain.liveOffset == doctest::Approx(rig.said().gain).epsilon(1e-9));
+	probeOf(rig.plugin)->reuseGain(rig.plugin, probe::kGainParamId, "Gain", 0.0, 2.0, 0.5, 0u);
+	rig.beat();
+	fx::plugin::publishModDisplay(rig.storage);
+	gain = modReadOf(rig.plugin, probe::kGainParamId);
+	CHECK(gain.flags == 0u);
+	CHECK(gain.valueFlags == 0u);
+}
+
+//================================================================================================//
+// THE GUEST DEMO (examples/guest-demo): with the opt-in and without it                            //
+//================================================================================================//
+
+#ifdef FEATHERS_GUEST_DEMO_PATH
+namespace {
+
+/// A parameter's id as the demo makes it from its name.
+uint32_t demoId(const char* name) {
+	uint32_t h = 0;
+	for (const char* c = name; *c != 0; ++c) {
+		h = h * 31u + static_cast<uint8_t>(*c);
+	}
+	return h & ~(1u << 31);
+}
+
+double demoValue(const clap_plugin* plugin, uint32_t id) {
+	const auto* params = static_cast<const clap_plugin_params*>(plugin->get_extension(plugin, CLAP_EXT_PARAMS));
+	double v = -1.0;
+	REQUIRE(params != nullptr);
+	REQUIRE(params->get_value(plugin, id, &v));
+	return v;
+}
+
+} // namespace
+
+TEST_CASE("param-mod-display: reading a base sends nothing over a hand until the plugin has said it draws that very control from it") {
+	ValueRig rig(0.25f, -1.0);
+	const DeviceInstanceId held = rig.chain.bridge()->addDevice(kConstDesc.traits.tag);
+	REQUIRE(held != kNoInstance);
+	rig.chain.bridge()->drain();
+	rig.route(0.0f);
+	rig.chain.bridge()->setRouteAmount(backplane::Source::output(held, 0), rig.control(0), 0.25f);
+	rig.chain.bridge()->drain();
+	for (int i = 0; i < 4; ++i) {
+		rig.piece();
+	}
+	const double offset = rig.said().gain - 0.5;
+	REQUIRE(offset > 0.0);
+	const auto hand = [&](double v) {
+		emitValue(rig.plugin, probe::kGainParamId, v);
+		runBlock(rig.chain, 64);
+		rig.beat();
+		fx::plugin::publishModDisplay(rig.storage);
+		const probe::ModRead read = modReadOf(rig.plugin, probe::kGainParamId);
+		rig.piece();
+		rig.piece();
+		return read;
+	};
+	emitGesture(rig.plugin, probe::kGainParamId, true);
+	rig.piece();
+	// READ, BUT NOT SAID: the plugin holds what its hand set, and nothing of ours.
+	(void)hand(1.2);
+	CHECK(rig.said().gain == doctest::Approx(1.2).epsilon(1e-5));
+	CHECK(hand(1.3).liveOffset == doctest::Approx(0.0));
+	// SAID OF ANOTHER PARAMETER: still nothing over this one.
+	REQUIRE(modProbe(rig.plugin).drawsFromBase(rig.plugin, probe::kModeParamId));
+	(void)hand(1.4);
+	CHECK(rig.said().gain == doctest::Approx(1.4).epsilon(1e-5));
+	// SAID OF THIS ONE: from its next read on, the sum.
+	REQUIRE(modProbe(rig.plugin).drawsFromBase(rig.plugin, probe::kGainParamId));
+	(void)hand(1.0);
+	CHECK(rig.said().gain == doctest::Approx(1.0 + offset).epsilon(1e-5));
+	// BOTH NUMBERS OF THE EXTENSION name the one table.
+	CHECK(reportOf(rig.plugin).numberBeforeSame);
+	emitGesture(rig.plugin, probe::kGainParamId, false);
+}
+
+TEST_CASE("param-mod-display: a hand on a parameter modulated by its value moves the base the plugin's editor is told as it goes, with a gesture or without, and the route stands") {
+	// THE PLUGIN HANDING BACK WHAT IT IS SENT (echo 0) must not walk the base off by the offset.
+	for (const auto& [gesture, echo] : { std::pair { true, -1.0 }, { false, -1.0 }, { true, 0.0 }, { false, 0.0 } }) {
+		CAPTURE(gesture);
+		CAPTURE(echo);
+		ValueRig rig(0.25f, echo);
+		REQUIRE(modProbe(rig.plugin).drawsFromBase(rig.plugin, probe::kGainParamId));
+		// A SOURCE THAT HOLDS STILL in the ramp's place, so what is added is one number throughout.
+		const DeviceInstanceId held = rig.chain.bridge()->addDevice(kConstDesc.traits.tag);
+		REQUIRE(held != kNoInstance);
+		rig.chain.bridge()->drain();
+		rig.route(0.0f);
+		const backplane::Source still = backplane::Source::output(held, 0);
+		rig.chain.bridge()->setRouteAmount(still, rig.control(0), 0.25f);
+		rig.chain.bridge()->drain();
+		for (int i = 0; i < 4; ++i) {
+			rig.piece();
+		}
+		const double offset = rig.said().gain - 0.5;
+		REQUIRE(offset > 0.0);
+		if (gesture) {
+			emitGesture(rig.plugin, probe::kGainParamId, true);
+			rig.piece();
+		}
+		// A DRAG: a long step, then short ones (each under half a percent of the range from the one before), then another long one.
+		for (const double v : { 1.2, 1.204, 1.208, 1.212, 0.9 }) {
+			CAPTURE(v);
+			emitValue(rig.plugin, probe::kGainParamId, v);
+			runBlock(rig.chain, 64); // the host has heard it; the row has not
+			fx::plugin::publishModDisplay(rig.storage);
+			CHECK(modReadOf(rig.plugin, probe::kGainParamId).base == v);
+			runBlock(rig.chain, 64); // and one more block before the row shows it: under a gesture the offset is already on the hand's value
+			CHECK(rig.said().gain == doctest::Approx(gesture ? v + offset : v).epsilon(1e-5));
+			rig.beat();
+			CHECK(rig.base() == static_cast<float>(v / 2.0));
+			rig.piece();
+			fx::plugin::publishModDisplay(rig.storage);
+			const probe::ModRead read = modReadOf(rig.plugin, probe::kGainParamId);
+			CHECK(read.base == doctest::Approx(v).epsilon(1e-6));
+			// THIS PLUGIN DRAWS FROM OUR BASE (it said so, and has read one), so the offset goes on over its hand as without a gesture, and is what it holds.
+			CHECK(read.liveOffset == doctest::Approx(offset).epsilon(1e-5));
+			CHECK(rig.said().gain == doctest::Approx(v + offset).epsilon(1e-5));
+		}
+		if (gesture) {
+			emitGesture(rig.plugin, probe::kGainParamId, false);
+		}
+		rig.piece();
+		rig.piece();
+		fx::plugin::publishModDisplay(rig.storage);
+		const probe::ModRead after = modReadOf(rig.plugin, probe::kGainParamId);
+		CHECK(after.base == doctest::Approx(0.9).epsilon(1e-6));
+		CHECK(after.liveOffset == doctest::Approx(offset).epsilon(1e-5));
+		CHECK(rig.said().gain == doctest::Approx(0.9 + offset).epsilon(1e-5));
+		CHECK(rig.chain.bridge()->routeAmount(still, rig.control(0)) == 0.25f);
+	}
+}
+
+TEST_CASE("the guest demo built without the opt-in is a plain plugin whose parameters a route reaches by their value and which offers no outputs") {
+	for (const bool opted : { false, true }) {
+		CAPTURE(opted);
+		setGuestPath(opted ? FEATHERS_GUEST_DEMO_PATH : FEATHERS_GUEST_DEMO_BARE_PATH);
+		rack::InnerChain chain { rack::kRackAxes };
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		const size_t lane = seatPlugin(chain);
+		const DeviceInstanceId id = idIn(chain, lane);
+		const DeviceInstanceId ramp = chain.bridge()->addDevice(kRampDesc.traits.tag);
+		REQUIRE(ramp != kNoInstance);
+		chain.bridge()->drain();
+		void* storage = storageIn(chain, lane);
+		REQUIRE_MESSAGE(fx::plugin::statusForTest(storage).active, fx::plugin::statusForTest(storage).error);
+		service(chain, lane);
+		chain.bridge()->drain();
+		REQUIRE(fx::plugin::paramCount(storage) == 6); // Shape is no parameter of it
+		CHECK(fx::plugin::paramRow(storage, 0)->name == "Rate");
+		for (size_t i = 0; i < 6; ++i) {
+			CHECK(fx::plugin::paramRow(storage, i)->modulatable); // automatable, none flagged: all by their value
+		}
+		// SIXTEEN OUTPUTS WITH THE OPT-IN, NONE WITHOUT.
+		CHECK(fx::plugin::exportsOnMask(storage) == (opted ? 0xFFFFu : 0u));
+		const uint32_t depth = demoId("depth");
+		REQUIRE(fx::plugin::acquireControl(storage, depth) == 0);
+		runBlock(chain, 64);
+		service(chain, lane);
+		chain.bridge()->drain();
+		const float base = chain.bridge()->fieldAt(id, kBank0);
+		CHECK(base == doctest::Approx(0.6f));
+		const backplane::Source source = backplane::Source::output(ramp, 0);
+		const backplane::Destination dst = backplane::Destination::control(id, kBank0);
+		REQUIRE(chain.bridge()->mayRoute(source, dst));
+		chain.bridge()->setRouteAmount(source, dst, 0.3f);
+		chain.bridge()->drain();
+		runBlock(chain, 64);
+		for (int piece = 0; piece < 6; ++piece) {
+			const float reading = rampLog().back();
+			runBlock(chain, 64);
+			CHECK(demoValue(rawIn(chain, lane), depth) == doctest::Approx(std::clamp(base + 0.3f * reading, 0.0f, 1.0f)).epsilon(1e-6));
+		}
+		CHECK(chain.bridge()->fieldAt(id, kBank0) == base);
+		chain.bridge()->setRouteAmount(source, dst, 0.0f);
+		chain.bridge()->drain();
+		runBlock(chain, 64);
+		CHECK(demoValue(rawIn(chain, lane), depth) == doctest::Approx(base).epsilon(1e-7));
+	}
+	setGuestPath(kProbePath);
+}
+#endif
+
+//================================================================================================//
+// LEVEL 3: a plugin's declaration, read and admitted                                              //
+//================================================================================================//
+
+namespace {
+
+hosting::Declaration goodDeclaration() {
+	hosting::Declaration d;
+	hosting::Declaration::Control mode;
+	mode.key = "mode";
+	mode.name = "Mode";
+	mode.kind = OWLET_CONTROL_CHOICE;
+	mode.choices = { "One", "Two", "Three" };
+	mode.def = 1.0;
+	hosting::Declaration::Control gain;
+	gain.key = "row.1.gain";
+	gain.name = "Gain";
+	gain.tooltip = "How loud";
+	gain.unit = OWLET_UNIT_DECIBEL;
+	gain.flags = OWLET_CONTROL_MODULATABLE | OWLET_CONTROL_STEREO | OWLET_CONTROL_UNBOUNDED;
+	gain.min = -24.0;
+	gain.max = 24.0;
+	gain.gate = 0;
+	gain.gateMask = 0b110;
+	hosting::Declaration::Control on;
+	on.key = "on";
+	on.name = "On";
+	on.kind = OWLET_CONTROL_SWITCH;
+	on.def = 1.0;
+	d.controls = { mode, gain, on };
+	d.sources = { { "env", "Envelope", 0u }, { "lfo", "Wobble", OWLET_SOURCE_BIPOLAR } };
+	d.retired = { "old_gain" };
+	return d;
+}
+
+} // namespace
+
+TEST_CASE("level 3: a declaration a host cannot take is refused with the rule it breaks") {
+	REQUIRE(hosting::admissionRefusal(goodDeclaration()).empty());
+	using Break = std::pair<const char*, std::function<void(hosting::Declaration&)>>;
+	const Break breaks[] = {
+		{ "no controls", [](auto& d) { d.controls.clear(); } },
+		{ "a key is made of", [](auto& d) { d.controls[1].key = "Gain"; } },
+		{ "a key is made of", [](auto& d) { d.controls[1].key = ""; } },
+		{ "declared twice", [](auto& d) { d.controls[1].key = "mode"; } },
+		{ "retired key", [](auto& d) { d.controls[1].key = "old_gain"; } },
+		{ "has no name", [](auto& d) { d.controls[1].name = ""; } },
+		{ "does not know", [](auto& d) { d.controls[1].kind = 9; } },
+		{ "range or default", [](auto& d) { d.controls[1].max = d.controls[1].min; } },
+		{ "range or default", [](auto& d) { d.controls[1].def = 25.0; } },
+		{ "range or default", [](auto& d) { d.controls[1].min = std::numeric_limits<double>::quiet_NaN(); } },
+		{ "two named entries", [](auto& d) { d.controls[0].choices = { "One" }; } },
+		{ "two named entries", [](auto& d) { d.controls[0].choices[2] = ""; } },
+		{ "two named entries", [](auto& d) { d.controls[0].def = 3.0; } },
+		{ "rests at 0 or 1", [](auto& d) { d.controls[2].def = 0.5; } },
+		{ "cannot gate", [](auto& d) { d.controls[1].gate = 1; } },
+		{ "cannot gate", [](auto& d) { d.controls[1].gate = 7; } },
+		{ "cannot gate", [](auto& d) { d.controls[1].gateMask = 0; } },
+		{ "cannot gate", [](auto& d) { d.controls[2].gate = 1; d.controls[2].gateMask = 1; } },
+		{ "a key of its own", [](auto& d) { d.sources[1].key = "env"; } },
+		{ "a key of its own", [](auto& d) { d.sources[0].name = ""; } },
+		{ "more than a device", [](auto& d) { d.sources.resize(device::kMaxDeviceOutputs + 1, { "x", "X", 0u }); } },
+		{ "too long or broken", [](auto& d) { d.controls[1].name = std::string(OWLET_NAME_SIZE, 'n'); } },
+		{ "too long or broken", [](auto& d) { d.controls[0].choices[0] = std::string("a\0b", 3); } },
+		{ "retired keys", [](auto& d) { d.retired.push_back("Not A Key"); } },
+		{ "more than a saved patch", [](auto& d) {
+			 for (int i = 0; i < 12; ++i) {
+				 hosting::Declaration::Control c = d.controls[0];
+				 c.key = "many." + std::to_string(i);
+				 c.choices.assign(hosting::kMaxDeclaredChoices, std::string(OWLET_NAME_SIZE - 1, 'c'));
+				 d.controls.push_back(c);
+			 }
+		 } },
+	};
+	for (const auto& [rule, breakIt] : breaks) {
+		CAPTURE(rule);
+		hosting::Declaration d = goodDeclaration();
+		breakIt(d);
+		std::string why;
+		CHECK(hosting::admitDeclaration("com.example.broken", d, &why) == nullptr);
+		CHECK_MESSAGE(why.find(rule) != std::string::npos, why);
+	}
+}
+
+TEST_CASE("level 3: an admitted declaration becomes controls and sources in the device vocabulary under a tag of its own and stays put") {
+	std::string why;
+	const hosting::DeclaredShape* shape = hosting::admitDeclaration("com.example.shape", goodDeclaration(), &why);
+	REQUIRE_MESSAGE(shape != nullptr, why);
+	REQUIRE(shape->params.size() == 3);
+	const device::ParamDesc& mode = shape->params[0];
+	CHECK(std::string(mode.key) == "mode");
+	CHECK(mode.unit == device::Unit::Choice);
+	CHECK(mode.stepped);
+	CHECK(mode.min == 0.0);
+	CHECK(mode.max == 2.0);
+	CHECK(mode.def == 1.0);
+	REQUIRE(mode.names.size() == 3);
+	CHECK(std::string(mode.names[2]) == "Three");
+	CHECK_FALSE(mode.modulatable);
+	const device::ParamDesc& gain = shape->params[1];
+	CHECK(std::string(gain.name) == "Gain");
+	CHECK(std::string(gain.tooltip) == "How loud");
+	CHECK(gain.unit == device::Unit::Decibel);
+	CHECK(gain.modulatable);
+	CHECK(gain.stereo);
+	CHECK(gain.offsetsMayLeaveRange);
+	CHECK_FALSE(gain.stepped);
+	CHECK(gain.gateControl == 0);
+	CHECK(gain.gateMask == 0b110u);
+	CHECK(shape->params[2].names.size() == 2);
+	CHECK(shape->params[2].gateControl == -1);
+	REQUIRE(shape->outputs.size() == 2);
+	CHECK(std::string(shape->outputs[1].key) == "lfo");
+	CHECK(shape->outputs[1].bipolar);
+	CHECK_FALSE(shape->outputs[0].bipolar);
+	// THE TAG: g and seven characters, the id's own.
+	CHECK(shape->tag[0] == 'g');
+	for (const char c : shape->tag) {
+		CHECK(c != '\0');
+	}
+	CHECK(shape->tag == hosting::tagFor("com.example.shape"));
+	CHECK(shape->tag != hosting::tagFor("com.example.shapf"));
+	// THE SAME WORDS, THE SAME SHAPE; OTHER WORDS, A SHAPE BESIDE IT, the first still whole.
+	CHECK(hosting::admitDeclaration("com.example.shape", goodDeclaration(), &why) == shape);
+	hosting::Declaration renamed = goodDeclaration();
+	renamed.controls[1].name = "Level";
+	const hosting::DeclaredShape* next = hosting::admitDeclaration("com.example.shape", renamed, &why);
+	REQUIRE(next != nullptr);
+	CHECK(next != shape);
+	CHECK(next->tag == shape->tag);
+	for (int i = 0; i < 64; ++i) { // many more beside it, so that a shape that moved or was freed would show
+		renamed.retired = { "gone_" + std::to_string(i) };
+		REQUIRE(hosting::admitDeclaration("com.example.shape", renamed, &why) != nullptr);
+	}
+	CHECK(std::string(shape->params[1].name) == "Gain");
+	CHECK(std::string(next->params[1].name) == "Level");
+}
+
+#ifdef FEATHERS_GUEST_DEMO_PATH
+TEST_CASE("level 3: the guest demo's declaration reads through its table and is admitted and its controls are its parameters but for Shape and its sources its outputs") {
+	setGuestPath(FEATHERS_GUEST_DEMO_PATH);
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.prepare(kRate, 4096);
+	chain.adopt(kPluginCatalogue);
+	const size_t lane = seatPlugin(chain);
+	const clap_plugin* plugin = rawIn(chain, lane);
+	const auto* table = static_cast<const owlet_plugin_declaration*>(plugin->get_extension(plugin, OWLET_EXT_DECLARATION));
+	REQUIRE(table != nullptr);
+	hosting::Declaration said;
+	std::string why;
+	REQUIRE_MESSAGE(hosting::readDeclaration(table, &said, &why), why);
+	REQUIRE(said.controls.size() == 7);
+	REQUIRE(said.sources.size() == 16);
+	const auto* params = static_cast<const clap_plugin_params*>(plugin->get_extension(plugin, CLAP_EXT_PARAMS));
+	// SHAPE, the sixth control, is a setting of the plugin's own: declared with no parameter behind it, and modulatable all the same.
+	CHECK(said.controls[5].key == "shape");
+	CHECK(said.controls[5].paramId == OWLET_NONE);
+	CHECK((said.controls[5].flags & OWLET_CONTROL_MODULATABLE) != 0u);
+	REQUIRE(params->count(plugin) == 6u);
+	for (uint32_t i = 0; i < 6; ++i) {
+		CAPTURE(i);
+		const hosting::Declaration::Control& control = said.controls[i < 5 ? i : i + 1];
+		clap_param_info info {};
+		REQUIRE(params->get_info(plugin, i, &info));
+		CHECK(control.paramId == info.id);
+		CHECK(control.name == info.name);
+		CHECK(control.min == info.min_value);
+		CHECK(control.max == info.max_value);
+	}
+	CHECK(said.sources[15].name == "Phase 15/16");
+	const hosting::DeclaredShape* shape = hosting::admitDeclaration("com.example.guest-demo", said, &why);
+	REQUIRE_MESSAGE(shape != nullptr, why);
+	CHECK(shape->params.size() == 7);
+	CHECK(shape->params[5].names.size() == 4);
+	// EACH RECORD IS HELD TO THE FIELDS THE DEMO WRITES: a longer one (a later host's) is filled and told how far, one a byte short is refused.
+	const auto takes = [](auto record, size_t last, const auto& ask) {
+		using Record = decltype(record);
+		struct Longer {
+			Record record;
+			char more[32];
+		};
+		auto longer = std::make_unique<Longer>();
+		std::memset(longer.get(), 0, sizeof(Longer));
+		longer->record.size = static_cast<uint32_t>(sizeof(Longer));
+		CHECK(ask(&longer->record));
+		CHECK(longer->record.size == sizeof(Record));
+		longer->record.size = static_cast<uint32_t>(last);
+		CHECK(ask(&longer->record));
+		CHECK(longer->record.size == last);
+		longer->record.size = static_cast<uint32_t>(last - 1);
+		CHECK_FALSE(ask(&longer->record));
+	};
+	takes(owlet_control_info {}, offsetof(owlet_control_info, tooltip) + OWLET_NAME_SIZE,
+	      [&](owlet_control_info* out) { return table->control_info(table->ctx, 0, out); });
+	takes(owlet_source_info {}, offsetof(owlet_source_info, name) + OWLET_NAME_SIZE, [&](owlet_source_info* out) { return table->source_info(table->ctx, 0, out); });
+	const auto* outputs = static_cast<const owlet_plugin_mod_outputs*>(plugin->get_extension(plugin, OWLET_EXT_MOD_OUTPUTS));
+	REQUIRE(outputs != nullptr);
+	takes(owlet_mod_output_info {}, offsetof(owlet_mod_output_info, name) + OWLET_NAME_SIZE,
+	      [&](owlet_mod_output_info* out) { return outputs->get_info(outputs->ctx, 0, out); });
+	// ITS SOURCES' VALUES come through this table, all sixteen, each a left and a right, and no more than there is room for in whole pairs.
+	for (const hosting::Declaration::Source& source : said.sources) {
+		CHECK((source.flags & OWLET_SOURCE_STEREO) != 0u);
+	}
+	REQUIRE(table->source_values != nullptr);
+	std::array<float, 40> values {};
+	CHECK(table->source_values(table->ctx, values.data(), 40) == 32u);
+	CHECK(table->source_values(table->ctx, values.data(), 20) == 20u);
+	CHECK(table->source_values(table->ctx, values.data(), 5) == 4u);
+	// A TABLE CUT SHORT is refused rather than read past.
+	owlet_plugin_declaration cut = *table;
+	cut.size = sizeof(uint32_t) + sizeof(void*);
+	CHECK_FALSE(hosting::readDeclaration(&cut, &said, &why));
+	CHECK(why.find("incomplete") != std::string::npos);
+	setGuestPath(FEATHERS_GUEST_DEMO_BARE_PATH);
+	rack::InnerChain bare { rack::kRackAxes };
+	bare.prepare(kRate, 4096);
+	bare.adopt(kPluginCatalogue);
+	const size_t bareLane = seatPlugin(bare);
+	CHECK(rawIn(bare, bareLane)->get_extension(rawIn(bare, bareLane), OWLET_EXT_DECLARATION) == nullptr);
+	setGuestPath(kProbePath);
+}
+#endif
+
+TEST_CASE("level 3: a declaration kept as bytes reads back the same and anything but one whole declaration is refused") {
+	const hosting::Declaration d = goodDeclaration();
+	const std::vector<uint8_t> bytes = hosting::encodeDeclaration(d);
+	hosting::Declaration back;
+	REQUIRE(hosting::parseDeclaration(bytes.data(), bytes.size(), &back));
+	CHECK(back == d);
+	CHECK(back.controls[1].gateMask == 0b110u);
+	CHECK(back.retired.size() == 1);
+	for (size_t n = 0; n < bytes.size(); ++n) { // every proper prefix, each in memory of its own length
+		const std::vector<uint8_t> cut(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(n));
+		hosting::Declaration scratch;
+		CHECK_FALSE(hosting::parseDeclaration(cut.data(), cut.size(), &scratch));
+	}
+	std::vector<uint8_t> longer = bytes;
+	longer.push_back(0);
+	CHECK_FALSE(hosting::parseDeclaration(longer.data(), longer.size(), &back));
+	std::vector<uint8_t> other = bytes;
+	other[0] = 9; // another version
+	CHECK_FALSE(hosting::parseDeclaration(other.data(), other.size(), &back));
+	std::vector<uint8_t> many = bytes;
+	many[8] = 0xFF; // the count of controls
+	many[9] = 0xFF;
+	CHECK_FALSE(hosting::parseDeclaration(many.data(), many.size(), &back));
+	CHECK_FALSE(hosting::parseDeclaration(nullptr, 10, &back));
+	// ONE WHOLE DECLARATION OVER THE BOUND, well formed in every other way.
+	hosting::Declaration big = goodDeclaration();
+	big.controls[0].choices.assign(hosting::kMaxDeclaredChoices, std::string(OWLET_NAME_SIZE - 1, 'c'));
+	for (int i = 0; i < 4; ++i) {
+		big.controls.push_back(big.controls[0]);
+	}
+	const std::vector<uint8_t> huge = hosting::encodeDeclaration(big);
+	REQUIRE(huge.size() > hosting::kMaxDeclarationBytes);
+	CHECK_FALSE(hosting::parseDeclaration(huge.data(), huge.size(), &back));
+}
+
+TEST_CASE("level 3: the declaration cache answers only for the file as it was read and keeps a refusal and survives a save and load") {
+	const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("feathers-decl-cache-" + std::to_string(::getpid()));
+	std::filesystem::remove_all(dir);
+	const std::filesystem::path file = dir / "declarations.cache";
+	hosting::DeclarationCache cache;
+	CHECK_FALSE(cache.load(file));
+	cache.put({ "com.example.a", "/plugins/a.clap", 100u, 7, "", goodDeclaration() });
+	cache.put({ "com.example.b", "/plugins/a.clap", 100u, 7, "it declares no controls", {} });
+	REQUIRE(cache.save(file));
+	hosting::DeclarationCache read;
+	REQUIRE(read.load(file));
+	REQUIRE(read.size() == 2);
+	const auto* a = read.find("com.example.a", "/plugins/a.clap", 100u, 7);
+	REQUIRE(a != nullptr);
+	CHECK(a->said == goodDeclaration());
+	CHECK(a->refusal.empty());
+	const auto* b = read.find("com.example.b", "/plugins/a.clap", 100u, 7);
+	REQUIRE(b != nullptr);
+	CHECK(b->refusal == "it declares no controls");
+	// A CHANGED FILE, another path or another plugin: nothing.
+	CHECK(read.find("com.example.a", "/plugins/a.clap", 101u, 7) == nullptr);
+	CHECK(read.find("com.example.a", "/plugins/a.clap", 100u, 8) == nullptr);
+	CHECK(read.find("com.example.a", "/plugins/other.clap", 100u, 7) == nullptr);
+	CHECK(read.find("com.example.c", "/plugins/a.clap", 100u, 7) == nullptr);
+	// READ AGAIN FROM THE SAME FILE, it replaces what was known.
+	read.put({ "com.example.a", "/plugins/a.clap", 101u, 9, "", goodDeclaration() });
+	CHECK(read.size() == 2);
+	CHECK(read.find("com.example.a", "/plugins/a.clap", 100u, 7) == nullptr);
+	CHECK(read.find("com.example.a", "/plugins/a.clap", 101u, 9) != nullptr);
+	// A FILE CUT SHORT is nothing, whole or not at all.
+	std::filesystem::resize_file(file, std::filesystem::file_size(file) - 3);
+	CHECK_FALSE(read.load(file));
+	CHECK(read.size() == 0);
+	std::filesystem::remove_all(dir);
+}
+
+//------------------------------------------------------------------------------------------------//
+// A DECLARED PLUGIN AS A DEVICE OF ITS OWN, known from what a patch saved                         //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+namespace dev = feathers::fx::plugin::declared;
+
+/// The host's own catalogue (which learns declared devices from saved bodies) with the test's ramp and recorder beside it.
+const device::Catalogue kDeclaredCatalogue = [] {
+	device::Catalogue c = feathers::hostCatalogue();
+	c.find = [](void*, const char* tag) -> const device::Descriptor* {
+		if (device::sameTag(tag, kRampDesc.traits.tag)) {
+			return &kRampDesc;
+		}
+		if (device::sameTag(tag, kRecorderDesc.traits.tag)) {
+			return &kRecorderDesc;
+		}
+		return feathers::hostCatalogue()(tag);
+	};
+	return c;
+}();
+
+dev::Body declaredBody(const hosting::Declaration& said, const char* pluginId = "com.example.declared") {
+	dev::Body body;
+	body.pluginId = pluginId;
+	body.name = "Declared Thing";
+	body.path = "/nowhere/thing.clap";
+	body.said = said;
+	body.state = { 9, 8, 7 };
+	return body;
+}
+
+std::string tagText(const char* pluginId = "com.example.declared") {
+	const device::Tag tag = hosting::tagFor(pluginId);
+	return std::string(tag.begin(), tag.end());
+}
+
+/// A chain holding the declared device with its three controls set (mode 2, gain -6, on 0), the ramp routed onto the gain and the device's wobble onto the
+/// recorder. Returns the chain's saved bytes.
+struct DeclaredPatch {
+	std::vector<uint8_t> bytes;
+	DeviceInstanceId id = kNoInstance;
+	DeviceInstanceId ramp = kNoInstance;
+	DeviceInstanceId recorder = kNoInstance;
+	explicit DeclaredPatch(const dev::Body& body, const dev::Body* swapped = nullptr) {
+		dev::forgetAllForTest();
+		std::vector<uint8_t> held;
+		REQUIRE(dev::encodeBody(body, &held));
+		std::string why;
+		const device::Descriptor* d = dev::learn(tagText(body.pluginId.c_str()).c_str(), held.data(), held.size(), &why);
+		REQUIRE_MESSAGE(d != nullptr, why);
+		rack::InnerChain chain { rack::kRackAxes };
+		chain.prepare(kRate, 4096);
+		chain.adopt(kDeclaredCatalogue);
+		ramp = chain.bridge()->addDevice(kRampDesc.traits.tag);
+		id = chain.bridge()->addDevice(d->traits.tag);
+		recorder = chain.bridge()->addDevice(kRecorderDesc.traits.tag);
+		REQUIRE(id != kNoInstance);
+		chain.bridge()->drain();
+		size_t lane = 0;
+		while (lane < rack::kRackAxes.deviceSlots && idIn(chain, lane) != id) {
+			++lane;
+		}
+		REQUIRE(lane < rack::kRackAxes.deviceSlots);
+		if (swapped != nullptr) {
+			REQUIRE(dev::encodeBody(*swapped, &held));
+		}
+		REQUIRE(d->bodyLoader()(storageIn(chain, lane), held.data(), held.size()));
+		chain.bridge()->setField(id, 0, 2.0f);
+		chain.bridge()->setField(id, 1, -6.0f);
+		chain.bridge()->setField(id, 2, 0.0f);
+		chain.bridge()->setRouteAmount(backplane::Source::output(ramp, 0), backplane::Destination::control(id, 1), 0.25f);
+		chain.bridge()->setRouteAmount(backplane::Source::output(id, 1), backplane::Destination::control(recorder, 0), 0.5f);
+		chain.bridge()->drain();
+		REQUIRE(chain.bridge()->routeAmount(backplane::Source::output(ramp, 0), backplane::Destination::control(id, 1)) == 0.25f);
+		bytes = saveChain(chain);
+	}
+};
+
+struct Loaded {
+	rack::InnerChain chain { rack::kRackAxes };
+	explicit Loaded(const std::vector<uint8_t>& bytes) {
+		chain.prepare(kRate, 4096);
+		chain.adopt(kDeclaredCatalogue);
+		REQUIRE(chain.loadState(bytes.data(), bytes.size()));
+		chain.bridge()->drain();
+	}
+};
+
+} // namespace
+
+TEST_CASE("level 3: a saved declared device loads as that device before any plugin exists with its values and routes and saves back byte for byte") {
+	const DeclaredPatch patch(declaredBody(goodDeclaration()));
+	dev::forgetAllForTest(); // as a fresh process
+	REQUIRE(dev::find(tagText().c_str()) == nullptr);
+	Loaded l(patch.bytes);
+	const device::Descriptor* d = l.chain.bridge()->descriptorOf(patch.id);
+	REQUIRE(d != nullptr);
+	CHECK(d == dev::find(tagText().c_str()));
+	CHECK(dev::serialOf(d) != 0);
+	CHECK(std::string(d->traits.name) == "Declared Thing");
+	REQUIRE(d->params.size() == 4); // the declared three, then the host's own enable
+	CHECK(std::string(d->params[1].key) == "row.1.gain");
+	CHECK(std::string(d->params[3].key) == "host.enable");
+	CHECK(d->traits.enableControl == 3);
+	CHECK(l.chain.bridge()->fieldAt(patch.id, 0) == 2.0f);
+	CHECK(l.chain.bridge()->fieldAt(patch.id, 1) == -6.0f);
+	CHECK(l.chain.bridge()->fieldAt(patch.id, 2) == 0.0f);
+	CHECK(l.chain.bridge()->routeAmount(backplane::Source::output(patch.ramp, 0), backplane::Destination::control(patch.id, 1)) == 0.25f);
+	CHECK(l.chain.bridge()->routeAmount(backplane::Source::output(patch.id, 1), backplane::Destination::control(patch.recorder, 0)) == 0.5f);
+	CHECK(saveChain(l.chain) == patch.bytes);
+	dev::forgetAllForTest();
+}
+
+TEST_CASE("level 3: a saved declaration a host refuses leaves the device in its place as one it cannot run and saves it back as it came") {
+	dev::Body broken = declaredBody(goodDeclaration());
+	broken.said.controls[1].key = "mode"; // declared twice
+	const dev::Body good = declaredBody(goodDeclaration());
+	const DeclaredPatch patch(good, &broken);
+	dev::forgetAllForTest();
+	Loaded l(patch.bytes);
+	CHECK(l.chain.bridge()->descriptorOf(patch.id) == nullptr);
+	CHECK(dev::find(tagText().c_str()) == nullptr);
+	// THE DEVICES AS THEY CAME, values and body and all. (Routes at a device this build cannot run are dropped, as for any such device.)
+	const std::vector<uint8_t> out = saveChain(l.chain);
+	const std::string was(patch.bytes.begin(), patch.bytes.end());
+	const std::string now(out.begin(), out.end());
+	const size_t routes = was.find("\"routes\"");
+	REQUIRE(routes != std::string::npos);
+	CHECK(now.substr(0, routes) == was.substr(0, routes));
+	CHECK(now.find("\"routes\":[]") == routes);
+	// AND A BODY FILED UNDER ANOTHER PLUGIN'S TAG is not believed.
+	std::vector<uint8_t> bytes;
+	REQUIRE(dev::encodeBody(good, &bytes));
+	std::string why;
+	CHECK(dev::learn(tagText("com.example.other").c_str(), bytes.data(), bytes.size(), &why) == nullptr);
+	CHECK(why.find("another plugin's tag") != std::string::npos);
+	for (size_t n = 0; n < bytes.size(); ++n) {
+		const std::vector<uint8_t> cut(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(n));
+		dev::Body scratch;
+		CHECK_FALSE(dev::parseBody(cut.data(), cut.size(), &scratch));
+	}
+	dev::forgetAllForTest();
+}
+
+TEST_CASE("level 3: a declared device loaded where the plugin is already known by a reordered and grown declaration keeps its state by key") {
+	const DeclaredPatch patch(declaredBody(goodDeclaration()));
+	// THE DECLARATION THIS PROCESS KNOWS: gain first, then a new control, then the mode; "on" is gone.
+	hosting::Declaration newer = goodDeclaration();
+	hosting::Declaration::Control fresh;
+	fresh.key = "new.one";
+	fresh.name = "New One";
+	fresh.def = 0.5;
+	newer.controls = { goodDeclaration().controls[1], fresh, goodDeclaration().controls[0] };
+	newer.controls[0].gate = 2;
+	dev::forgetAllForTest();
+	std::vector<uint8_t> held;
+	REQUIRE(dev::encodeBody(declaredBody(newer), &held));
+	REQUIRE(dev::learn(tagText().c_str(), held.data(), held.size()) != nullptr);
+	std::vector<uint8_t> again;
+	{
+		Loaded l(patch.bytes);
+		const device::Descriptor* d = l.chain.bridge()->descriptorOf(patch.id);
+		REQUIRE(d != nullptr);
+		REQUIRE(std::string(d->params[1].key) == "new.one");
+		CHECK(l.chain.bridge()->fieldAt(patch.id, 0) == -6.0f); // the gain, by its key
+		CHECK(l.chain.bridge()->fieldAt(patch.id, 1) == 0.5f);  // new: its default
+		CHECK(l.chain.bridge()->fieldAt(patch.id, 2) == 2.0f);  // the mode, by its key
+		CHECK(l.chain.bridge()->routeAmount(backplane::Source::output(patch.ramp, 0), backplane::Destination::control(patch.id, 0)) == 0.25f);
+		again = saveChain(l.chain);
+	}
+	// BACK UNDER THE OLD DECLARATION, what the newer one did not have is still there.
+	dev::forgetAllForTest();
+	Loaded back(again);
+	CHECK(back.chain.bridge()->fieldAt(patch.id, 0) == 2.0f);
+	CHECK(back.chain.bridge()->fieldAt(patch.id, 1) == -6.0f);
+	CHECK(back.chain.bridge()->fieldAt(patch.id, 2) == 0.0f);
+	CHECK(back.chain.bridge()->routeAmount(backplane::Source::output(patch.ramp, 0), backplane::Destination::control(patch.id, 1)) == 0.25f);
+	dev::forgetAllForTest();
+}
+
+TEST_CASE("level 3: a declared device saved inside a rack is known again from its body there too") {
+	dev::forgetAllForTest();
+	std::vector<uint8_t> held;
+	REQUIRE(dev::encodeBody(declaredBody(goodDeclaration()), &held));
+	const device::Descriptor* d = dev::learn(tagText().c_str(), held.data(), held.size());
+	REQUIRE(d != nullptr);
+	std::vector<uint8_t> bytes;
+	DeviceInstanceId outer = kNoInstance;
+	DeviceInstanceId id = kNoInstance;
+	{
+		rack::InnerChain chain { rack::kRackAxes };
+		chain.prepare(kRate, 4096);
+		chain.adopt(kDeclaredCatalogue);
+		outer = chain.bridge()->addDevice(rack::kDeviceDescriptor.traits.tag);
+		REQUIRE(outer != kNoInstance);
+		chain.bridge()->drain();
+		rack::RackBridge* inner = rack::bridgeOf(chain.bridge()->containerSurfaceOf(outer));
+		REQUIRE(inner != nullptr);
+		id = inner->addDevice(d->traits.tag);
+		REQUIRE(id != kNoInstance);
+		inner->drain();
+		chain.bridge()->drain();
+		void* storage = inner->containerSurfaceOf(id);
+		REQUIRE(storage != nullptr);
+		REQUIRE(d->bodyLoader()(storage, held.data(), held.size()));
+		inner->setField(id, 1, 12.0f);
+		inner->drain();
+		chain.bridge()->drain();
+		bytes = saveChain(chain);
+	}
+	dev::forgetAllForTest();
+	Loaded l(bytes);
+	rack::RackBridge* inner = rack::bridgeOf(l.chain.bridge()->containerSurfaceOf(outer));
+	REQUIRE(inner != nullptr);
+	REQUIRE(inner->descriptorOf(id) != nullptr);
+	CHECK(inner->descriptorOf(id) == dev::find(tagText().c_str()));
+	CHECK(inner->fieldAt(id, 1) == 12.0f);
+	CHECK(saveChain(l.chain) == bytes);
+	dev::forgetAllForTest();
+}
+
+namespace {
+
+/// THE PROBE'S DECLARATION, restated from its contract (`probe_ext.h`).
+hosting::Declaration probeSays(uint32_t variant) {
+	const auto number = [](const char* key, const char* name, double min, double max, double def, uint32_t param) {
+		hosting::Declaration::Control c;
+		c.key = key;
+		c.name = name;
+		c.flags = OWLET_CONTROL_MODULATABLE;
+		c.min = min;
+		c.max = max;
+		c.def = def;
+		c.paramId = param;
+		return c;
+	};
+	const auto gain = number("gain", "Gain", 0.0, 2.0, 0.5, probe::kGainParamId);
+	const auto drive = number("drive", "Drive", 0.0, 1.0, 0.25, OWLET_NONE);
+	const auto tone = number("tone", "Tone", 0.0, 10.0, 5.0, OWLET_NONE);
+	hosting::Declaration::Control shape = number("shape", "Shape", 0.0, 2.0, 0.0, OWLET_NONE);
+	shape.kind = OWLET_CONTROL_CHOICE;
+	shape.flags = 0;
+	shape.choices = { "Soft", "Hard", "Fold" };
+	hosting::Declaration d;
+	if (variant == 4) {
+		for (uint32_t k = 0; k < probe::kManyControls; ++k) {
+			d.controls.push_back(number("", "", 0.0, 1.0, 0.0, OWLET_NONE));
+			d.controls.back().key = "c" + std::to_string(k);
+			d.controls.back().name = "Control " + std::to_string(k);
+		}
+		return d;
+	}
+	d.controls = variant == 1   ? std::vector<hosting::Declaration::Control> { gain, drive, shape }
+	             : variant == 2 ? std::vector<hosting::Declaration::Control> { shape, tone, gain, drive }
+	                            : std::vector<hosting::Declaration::Control> { gain, shape };
+	return d;
+}
+
+/// WHAT A DEVICE OF THE PROBE'S HOLDS: its declaration, then every parameter of the probe no declared control is (gain, id 7, where none says it; mode,
+/// id 8, always), restated from what the probe tells a host of them.
+hosting::Declaration probeOffers(uint32_t variant) {
+	hosting::Declaration d = probeSays(variant);
+	const auto plain = [&d](const char* key, const char* name, double min, double max, double def, uint32_t param, uint32_t flags) {
+		if (std::any_of(d.controls.begin(), d.controls.end(), [param](const hosting::Declaration::Control& c) { return c.paramId == param; })) {
+			return;
+		}
+		hosting::Declaration::Control c;
+		c.key = key;
+		c.name = name;
+		c.flags = OWLET_CONTROL_MODULATABLE | flags | hosting::kPlainControl;
+		c.min = min;
+		c.max = max;
+		c.def = def;
+		c.paramId = param;
+		d.controls.push_back(c);
+	};
+	plain("param.7", "Gain", 0.0, 2.0, 0.5, probe::kGainParamId, 0u);
+	plain("param.8", "Mode", probe::kModeMin, probe::kModeMax, probe::kModeDefault, probe::kModeParamId, OWLET_CONTROL_STEPPED);
+	return d;
+}
+
+/// THE DECLARED PROBE AS A DEVICE: a patch's body saved under variant `saved`, learned and run while the plugin declares variant `live`.
+struct DeclaredRig {
+	hosting::Module module;
+	void (*declare)(uint32_t) = nullptr;
+	bool (*seen)(uint32_t, probe::ControlSeen*) = nullptr;
+	std::vector<uint8_t> held;
+	const device::Descriptor* d = nullptr;
+	void* storage = nullptr;
+	std::vector<float> row;
+	/// What the device wrote into its row (`setOwnField`).
+	std::vector<std::pair<size_t, float>> wrote;
+	/// `atRun`, when not 0, is what the plugin declares by the time the device runs it (updated after the device was made known).
+	/// `offered` false: a saved declaration without the plugin's undeclared parameters.
+	DeclaredRig(uint32_t saved, uint32_t live, uint32_t atRun = 0, const char* file = FEATHERS_CLAP_PROBE_PATH, const char* pluginId = probe::kPluginId,
+	            const std::vector<hosting::Declaration::Source>& sources = {}, bool offered = true) {
+		setGuestPath(file);
+		std::string error;
+		REQUIRE_MESSAGE(module.open(file, error), error);
+		declare = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_declare"));
+		seen = reinterpret_cast<bool (*)(uint32_t, probe::ControlSeen*)>(module.symbol("feathers_probe_control"));
+		REQUIRE(declare != nullptr);
+		REQUIRE(seen != nullptr);
+		declare(live);
+		dev::forgetAllForTest();
+		hosting::Declaration said = offered ? probeOffers(saved) : probeSays(saved);
+		said.sources = sources;
+		dev::Body body = declaredBody(said, pluginId);
+		body.state.clear();
+		REQUIRE(dev::encodeBody(body, &held));
+		std::string why;
+		d = dev::learn(tagText(pluginId).c_str(), held.data(), held.size(), &why);
+		REQUIRE_MESSAGE(d != nullptr, why);
+		if (atRun != 0) {
+			declare(atRun);
+		}
+		storage = ::operator new(d->audio->stateBytes, std::align_val_t(d->audio->stateAlign));
+		d->audio->construct(storage);
+		d->audio->prepare(storage, kRate, 512);
+		REQUIRE(d->bodyLoader()(storage, held.data(), held.size()));
+		for (const device::ParamDesc& p : d->params) {
+			row.push_back(static_cast<float>(p.def));
+		}
+	}
+	~DeclaredRig() {
+		d->audio->destruct(storage);
+		::operator delete(storage, std::align_val_t(d->audio->stateAlign));
+		declare(0);
+		dev::forgetAllForTest();
+	}
+	DeclaredRig(const DeclaredRig&) = delete;
+	DeclaredRig& operator=(const DeclaredRig&) = delete;
+	[[nodiscard]] std::vector<std::string> keys() const {
+		std::vector<std::string> out;
+		for (const device::ParamDesc& p : d->params) {
+			out.emplace_back(p.key);
+		}
+		return out;
+	}
+	[[nodiscard]] size_t at(const char* key) const {
+		const auto k = keys();
+		const auto i = std::find(k.begin(), k.end(), key);
+		REQUIRE(i != k.end());
+		return static_cast<size_t>(i - k.begin());
+	}
+	/// One block: the row as the base, and `resolved` (the row when empty) as what routes make of it.
+	std::pair<float, float> run(std::vector<float> resolved = {}) {
+		if (resolved.empty()) {
+			resolved = row;
+		}
+		d->audio->setBase(storage, row.data(), row.size());
+		d->audio->setFields(storage, resolved.data(), resolved.size());
+		std::vector<float> l(64, 0.5f);
+		std::vector<float> r(64, 0.5f);
+		d->audio->processStereo(storage, l.data(), r.data(), 64);
+		return { l[0], r[0] };
+	}
+	[[nodiscard]] probe::ControlSeen control(uint32_t i) const {
+		probe::ControlSeen c;
+		REQUIRE(seen(i, &c));
+		return c;
+	}
+	[[nodiscard]] dev::Body saved() {
+		std::vector<uint8_t> bytes;
+		device::ByteSink sink;
+		sink.ctx = &bytes;
+		sink.write = [](void* ctx, const uint8_t* data, size_t n) {
+			auto* out = static_cast<std::vector<uint8_t>*>(ctx);
+			out->insert(out->end(), data, data + n);
+		};
+		REQUIRE(d->bodySaver()(storage, sink));
+		dev::Body b;
+		REQUIRE(dev::parseBody(bytes.data(), bytes.size(), &b));
+		return b;
+	}
+};
+
+} // namespace
+
+TEST_CASE("level 3: a declared plugin runs as its own device and is told its controls by control events with offsets that follow and come off and saves its live declaration") {
+	DeclaredRig rig(1, 1);
+	CHECK(rig.keys() == std::vector<std::string> { "gain", "drive", "shape", "param.8", "host.enable" });
+	rig.row[rig.at("gain")] = 0.8f;
+	rig.row[rig.at("drive")] = 0.4f;
+	rig.row[rig.at("shape")] = 2.0f;
+	(void)rig.run();
+	CHECK(rig.control(0).value == static_cast<double>(0.8f));
+	CHECK(rig.control(1).value == static_cast<double>(0.4f));
+	CHECK(rig.control(2).value == 2.0);
+	for (const uint32_t k : { 0u, 1u, 2u }) {
+		CHECK(rig.control(k).values == 1);
+		CHECK(rig.control(k).mods == 0);
+	}
+	(void)rig.run(); // nothing moved: nothing said
+	CHECK(rig.control(1).values == 1);
+	std::vector<float> moved = rig.row;
+	moved[rig.at("drive")] = 0.55f;
+	(void)rig.run(moved);
+	CHECK(rig.control(1).left == static_cast<double>(0.55f - 0.4f));
+	CHECK(rig.control(1).right == static_cast<double>(0.55f - 0.4f));
+	CHECK(rig.control(1).mods == 1);
+	CHECK(rig.control(1).values == 1);
+	CHECK(rig.control(0).mods == 0);
+	(void)rig.run(); // the route gone: the offset taken off
+	CHECK(rig.control(1).left == 0.0);
+	CHECK(rig.control(1).mods == 2);
+	rig.row[rig.at("drive")] = 0.9f;
+	(void)rig.run();
+	CHECK(rig.control(1).value == static_cast<double>(0.9f));
+	CHECK(rig.control(1).values == 2);
+	CHECK(rig.control(0).values == 1);
+	const dev::Body saved = rig.saved();
+	CHECK(saved.pluginId == probe::kPluginId);
+	CHECK(saved.path == kProbePath);
+	CHECK(saved.said == probeOffers(1));
+	CHECK_FALSE(saved.state.empty());
+}
+
+TEST_CASE("level 3: the declaration the plugin makes now wins over the saved one by key and a control it no longer has is kept in the patch and never told") {
+	{
+		DeclaredRig rig(1, 2); // reordered, and grown by a tone
+		CHECK(rig.keys() == std::vector<std::string> { "shape", "tone", "gain", "drive", "param.8", "host.enable" });
+		CHECK(rig.row[rig.at("tone")] == 5.0f);
+		rig.row[rig.at("shape")] = 1.0f;
+		rig.row[rig.at("gain")] = 0.8f;
+		rig.row[rig.at("drive")] = 0.4f;
+		(void)rig.run();
+		CHECK(rig.control(0).value == 1.0);
+		CHECK(rig.control(1).value == 5.0);
+		CHECK(rig.control(2).value == static_cast<double>(0.8f));
+		CHECK(rig.control(3).value == static_cast<double>(0.4f));
+		CHECK(rig.saved().said == probeOffers(2));
+	}
+	{
+		// THE PLUGIN CHANGES UNDER A DEVICE ALREADY MADE KNOWN: the running instance is still told by key.
+		DeclaredRig rig(1, 1, 2);
+		rig.row[rig.at("gain")] = 0.8f;
+		rig.row[rig.at("drive")] = 0.4f;
+		(void)rig.run();
+		CHECK(rig.control(2).value == static_cast<double>(0.8f));
+		CHECK(rig.control(3).value == static_cast<double>(0.4f));
+		CHECK(rig.control(1).values == 0); // the tone the device does not know
+	}
+	DeclaredRig rig(1, 3); // the drive dropped
+	CHECK(rig.keys() == std::vector<std::string> { "gain", "shape", "param.8", "drive", "host.enable" });
+	rig.row[rig.at("drive")] = 0.4f;
+	(void)rig.run();
+	CHECK(rig.control(0).values == 1);
+	CHECK(rig.control(1).values == 1);
+	CHECK(rig.control(2).values == 0);
+	hosting::Declaration kept = probeOffers(3);
+	kept.controls.push_back(probeSays(1).controls[1]);
+	kept.controls.back().flags |= hosting::kRetainedControl;
+	CHECK(rig.saved().said == kept);
+}
+
+TEST_CASE("level 3: a parameter a declared plugin moves itself goes into the row of the control it is and is not sent back") {
+	DeclaredRig rig(1, 1);
+	device::LeafServices services;
+	services.host = &rig;
+	services.setOwnField = [](void* host, DeviceInstanceId, size_t control, float value) { static_cast<DeclaredRig*>(host)->wrote.emplace_back(control, value); };
+	rig.d->audio->setHost(rig.storage, services);
+	(void)rig.run();
+	REQUIRE(rig.control(0).values == 1);
+	const clap_plugin* plugin = static_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(rig.storage))->raw();
+	const auto* ext = static_cast<const probe::Extension*>(plugin->get_extension(plugin, probe::kExtensionId));
+	REQUIRE(ext != nullptr);
+	ext->emitValue(plugin, probe::kGainParamId, 1.5);
+	(void)rig.run();
+	rig.d->audio->service(rig.storage);
+	REQUIRE(rig.wrote.size() == 1);
+	CHECK(rig.wrote[0] == std::pair<size_t, float> { rig.at("gain"), 1.5f });
+	(void)rig.run(); // the row has yet to show it: the old base is not said again
+	CHECK(rig.control(0).values == 1);
+	rig.row[rig.at("gain")] = 1.5f;
+	(void)rig.run();
+	CHECK(rig.control(0).values == 1); // nor the plugin's own value back to it
+	rig.row[rig.at("gain")] = 1.0f;
+	(void)rig.run();
+	CHECK(rig.control(0).values == 2);
+	CHECK(rig.control(0).value == 1.0);
+	rig.d->audio->setHost(rig.storage, device::LeafServices {});
+}
+
+TEST_CASE("level 3: nothing is said over a hand on a declared control's parameter in the plugin while its offsets still follow and its card's row is the last touched") {
+	DeclaredRig rig(1, 1);
+	device::LeafServices services;
+	services.host = &rig;
+	services.setOwnField = [](void* host, DeviceInstanceId, size_t control, float value) { static_cast<DeclaredRig*>(host)->wrote.emplace_back(control, value); };
+	rig.d->audio->setHost(rig.storage, services);
+	const size_t gain = rig.at("gain");
+	(void)rig.run();
+	REQUIRE(rig.control(0).values == 1);
+	CHECK(fx::plugin::faceInfo(rig.storage).lastTouched == -1);
+	const clap_plugin* plugin = static_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(rig.storage))->raw();
+	const auto* ext = static_cast<const probe::Extension*>(plugin->get_extension(plugin, probe::kExtensionId));
+	REQUIRE(ext != nullptr);
+	ext->emitGesture(plugin, probe::kGainParamId, true);
+	(void)rig.run();
+	rig.d->audio->service(rig.storage);
+	CHECK(fx::plugin::faceInfo(rig.storage).lastTouched == static_cast<int64_t>(gain));
+	rig.row[gain] = 0.25f;
+	std::vector<float> moved = rig.row;
+	moved[gain] = 0.75f;
+	(void)rig.run(moved);
+	CHECK(rig.control(0).values == 1); // the host's new base waits for the hand to leave
+	CHECK(rig.control(0).left == 0.5);
+	// UNDER THE HAND A VALUE IS THE HAND'S, however near what was said it lies.
+	ext->emitValue(plugin, probe::kGainParamId, 0.501);
+	(void)rig.run();
+	rig.d->audio->service(rig.storage);
+	REQUIRE(rig.wrote.size() == 1);
+	CHECK(rig.wrote[0] == std::pair<size_t, float> { gain, 0.501f });
+	ext->emitGesture(plugin, probe::kGainParamId, false);
+	rig.row[gain] = 0.501f;
+	(void)rig.run();
+	rig.row[gain] = 1.75f;
+	(void)rig.run();
+	CHECK(rig.control(0).values == 2);
+	CHECK(rig.control(0).value == 1.75);
+	rig.d->audio->setHost(rig.storage, device::LeafServices {});
+}
+
+TEST_CASE("level 3: a declared plugin handing back the value it was told or that value with its offset is not taken for a move of its own") {
+	DeclaredRig rig(1, 1);
+	device::LeafServices services;
+	services.host = &rig;
+	services.setOwnField = [](void* host, DeviceInstanceId, size_t control, float value) { static_cast<DeclaredRig*>(host)->wrote.emplace_back(control, value); };
+	rig.d->audio->setHost(rig.storage, services);
+	const size_t gain = rig.at("gain");
+	rig.row[gain] = 0.5f;
+	std::vector<float> moved = rig.row;
+	moved[gain] = 1.0f;
+	(void)rig.run(moved);
+	REQUIRE(rig.control(0).value == 0.5);
+	REQUIRE(rig.control(0).left == 0.5);
+	const clap_plugin* plugin = static_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(rig.storage))->raw();
+	const auto* ext = static_cast<const probe::Extension*>(plugin->get_extension(plugin, probe::kExtensionId));
+	REQUIRE(ext != nullptr);
+	// Within half a percent of the range (0..2) of either.
+	for (const double echo : { 0.5, 0.509, 1.0, 0.991 }) {
+		ext->emitValue(plugin, probe::kGainParamId, echo);
+		(void)rig.run(moved);
+		rig.d->audio->service(rig.storage);
+		CAPTURE(echo);
+		CHECK(rig.wrote.empty());
+	}
+	ext->emitValue(plugin, probe::kGainParamId, 0.75);
+	(void)rig.run(moved);
+	rig.d->audio->service(rig.storage);
+	REQUIRE(rig.wrote.size() == 1);
+	CHECK(rig.wrote[0] == std::pair<size_t, float> { gain, 0.75f });
+	rig.d->audio->setHost(rig.storage, device::LeafServices {});
+}
+
+TEST_CASE("level 3: a hand's short steps without a gesture all reach the row of a declared control") {
+	DeclaredRig rig(1, 1);
+	device::LeafServices services;
+	services.host = &rig;
+	services.setOwnField = [](void* host, DeviceInstanceId, size_t control, float value) { static_cast<DeclaredRig*>(host)->wrote.emplace_back(control, value); };
+	rig.d->audio->setHost(rig.storage, services);
+	const size_t gain = rig.at("gain");
+	rig.row[gain] = 0.5f;
+	(void)rig.run();
+	const clap_plugin* plugin = static_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(rig.storage))->raw();
+	const auto* ext = static_cast<const probe::Extension*>(plugin->get_extension(plugin, probe::kExtensionId));
+	REQUIRE(ext != nullptr);
+	// Each step is under half a percent of the range (0..2) from the one before.
+	for (const double v : { 0.62, 0.624, 0.628, 0.632 }) {
+		CAPTURE(v);
+		const size_t before = rig.wrote.size();
+		ext->emitValue(plugin, probe::kGainParamId, v);
+		(void)rig.run();
+		rig.d->audio->service(rig.storage);
+		REQUIRE(rig.wrote.size() == before + 1);
+		CHECK(rig.wrote.back() == std::pair<size_t, float> { gain, static_cast<float>(v) });
+		rig.row[gain] = static_cast<float>(v);
+		(void)rig.run();
+	}
+	rig.d->audio->setHost(rig.storage, device::LeafServices {});
+}
+
+namespace {
+/// The test catalogue, learning a declared device from what a patch saved beside its tag.
+const device::Catalogue kLearningCatalogue { nullptr, &findPlugin, 0,
+	                                         [](void*, const char* tag, const uint8_t* body, size_t bytes) { (void)feathers::fx::plugin::declared::learn(tag, body, bytes); } };
+
+/// A chain holding the probe as the device made from its declaration, as a pick adds it.
+struct DeclaredChain {
+	rack::InnerChain chain { rack::kRackAxes };
+	DeviceInstanceId id = kNoInstance;
+	DeviceInstanceId one = kNoInstance;
+	DeclaredChain() {
+		setGuestPath(kProbePath);
+		chain.prepare(kRate, 4096);
+		chain.adopt(kLearningCatalogue);
+	}
+	void pick() {
+		std::vector<uint8_t> body;
+		const std::string tag = dev::arrivalFor(probe::kPluginId, "Probe", kProbePath, &body);
+		REQUIRE_FALSE(tag.empty());
+		id = chain.bridge()->addDeviceWithBody(tag.c_str(), body.data(), body.size());
+		REQUIRE(id != kNoInstance);
+		one = chain.bridge()->addDevice(kConstDesc.traits.tag);
+		chain.bridge()->drain();
+	}
+	[[nodiscard]] size_t lane() { return chain.engine().slotOf(id); }
+	[[nodiscard]] const device::Descriptor& desc() { return *chain.engine().slotAtLane(lane()).desc.load(); }
+	[[nodiscard]] size_t at(const std::string& key) {
+		const device::Descriptor& d = desc();
+		for (size_t k = 0; k < d.params.size(); ++k) {
+			if (key == d.params[k].key) {
+				return k;
+			}
+		}
+		return d.params.size();
+	}
+	void beat() {
+		for (int i = 0; i < 3; ++i) {
+			runBlock(chain, 64);
+			service(chain, lane());
+			chain.bridge()->drain();
+		}
+	}
+	[[nodiscard]] const clap_plugin* plugin() { return rawIn(chain, lane()); }
+	[[nodiscard]] float field(size_t k) { return chain.bridge()->fieldAt(id, k); }
+	void set(size_t k, float v) {
+		chain.bridge()->setField(id, k, v);
+		chain.bridge()->drain();
+	}
+	/// The constant 1 onto control `k` at `amount` of its range.
+	void route(size_t k, float amount) {
+		REQUIRE(chain.bridge()->mayRoute(backplane::Source::output(one, 0), backplane::Destination::control(id, k)));
+		chain.bridge()->setRouteAmount(backplane::Source::output(one, 0), backplane::Destination::control(id, k), amount);
+		chain.bridge()->drain();
+	}
+	[[nodiscard]] float amount(size_t k) { return chain.bridge()->routeAmount(backplane::Source::output(one, 0), backplane::Destination::control(id, k)); }
+};
+
+/// The probe declaring `variant`, with `extra` further parameters, nothing yet learnt.
+struct ProbeDeclaring {
+	hosting::Module module;
+	ProbeDeclaring(uint32_t variant, uint32_t extra) {
+		std::string error;
+		REQUIRE_MESSAGE(module.open(kProbePath, error), error);
+		say(variant, extra);
+	}
+	void say(uint32_t variant, uint32_t extra) {
+		reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_declare"))(variant);
+		reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_extra_params"))(extra);
+		dev::forgetAllForTest();
+	}
+	~ProbeDeclaring() { say(0, 0); }
+};
+} // namespace
+
+TEST_CASE("level 3: a plugin declaring forty controls still offers every other parameter it has and a route and a host's value reach each by the road it allows and are saved") {
+	ProbeDeclaring probeSaying(4, 20);
+	std::vector<uint8_t> saved;
+	DeviceInstanceId id = kNoInstance;
+	DeviceInstanceId one = kNoInstance;
+	{
+		DeclaredChain rig;
+		rig.pick();
+		id = rig.id;
+		one = rig.one;
+		const device::Descriptor& d = rig.desc();
+		// Forty declared, then the gain, the mode, and of twenty further parameters those a host may automate and see (not 3, 5, 13 or 15); then the switch.
+		REQUIRE(d.params.size() == 40 + 2 + 16 + 1);
+		CHECK(std::string(d.params[40].key) == "param.7");
+		CHECK(std::string(d.params[40].name) == "Gain");
+		CHECK(std::string(d.params[41].key) == "param.8");
+		CHECK(std::string(d.params[41].name) == "Mode");
+		CHECK(std::string(d.params[42].key) == "param.1000");
+		CHECK(std::string(d.params[42].name) == "Extra 0");
+		CHECK(rig.at("param.1003") == d.params.size());
+		CHECK(rig.at("param.1019") == d.params.size() - 2);
+		rig.beat();
+		CHECK(rig.field(40) == static_cast<float>(probe::kGainDefault));
+		CHECK(rig.field(41) == static_cast<float>(probe::kModeDefault));
+		// A HOST'S VALUE (its knob, its automation) reaches the parameter.
+		rig.set(40, 1.5f);
+		rig.set(41, 2.0f);
+		rig.beat();
+		CHECK(reportOf(rig.plugin()).gain == 1.5);
+		CHECK(reportOf(rig.plugin()).mode == 2.0);
+		// A ROUTE: beside the value where the plugin takes modulation (the gain: a quarter of 0..2), as the value where it only automates (the mode, on
+		// its steps: a third of 0..3).
+		rig.route(40, 0.25f);
+		rig.route(41, 1.0f / 3.0f);
+		rig.beat();
+		CHECK(reportOf(rig.plugin()).gain == 1.5);
+		CHECK(reportOf(rig.plugin()).gainMod == doctest::Approx(0.5));
+		CHECK(reportOf(rig.plugin()).mode == 3.0);
+		CHECK(rig.field(41) == 2.0f);
+		// THE PLUGIN'S EDITOR IS TOLD of the value road's one its base and offset; and having said it draws from that and read it, it is sent the sum under its own
+		// hand too.
+		REQUIRE(modProbe(rig.plugin()).drawsFromBase(rig.plugin(), probe::kModeParamId));
+		fx::plugin::publishModDisplay(storageIn(rig.chain, rig.lane()));
+		const probe::ModRead mode = modReadOf(rig.plugin(), probe::kModeParamId);
+		CHECK(mode.valueFlags == (OWLET_PARAM_MOD_DISPLAY_HAS_BASE | OWLET_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET));
+		CHECK(mode.base == 2.0);
+		CHECK(mode.liveOffset == 1.0);
+		emitGesture(rig.plugin(), probe::kModeParamId, true);
+		emitValue(rig.plugin(), probe::kModeParamId, 1.0);
+		rig.beat();
+		CHECK(rig.field(41) == 1.0f);
+		CHECK(reportOf(rig.plugin()).mode == 2.0);
+		emitGesture(rig.plugin(), probe::kModeParamId, false);
+		rig.set(41, 2.0f);
+		rig.beat();
+		saved = saveChain(rig.chain);
+	}
+	dev::forgetAllForTest(); // a fresh process: the device is learnt again from what was saved
+	DeclaredChain fresh;
+	REQUIRE(fresh.chain.loadState(saved.data(), saved.size()));
+	fresh.id = id;
+	fresh.one = one;
+	fresh.chain.bridge()->drain();
+	REQUIRE(fresh.desc().params.size() == 40 + 2 + 16 + 1);
+	fresh.beat();
+	CHECK(fresh.field(40) == 1.5f);
+	CHECK(fresh.field(41) == 2.0f);
+	CHECK(fresh.amount(40) == 0.25f);
+	CHECK(fresh.amount(41) == doctest::Approx(1.0f / 3.0f));
+	CHECK(reportOf(fresh.plugin()).gain == 1.5);
+	CHECK(reportOf(fresh.plugin()).gainMod == doctest::Approx(0.5));
+	CHECK(reportOf(fresh.plugin()).mode == 3.0);
+}
+
+TEST_CASE("level 3: a stereo modulation gives a control declared stereo each ear apart and any other the left twice in its events and its card's ring and the plugin's record") {
+	ProbeDeclaring probeSaying(5, 0);
+	const auto seen = [&](uint32_t control) {
+		probe::ControlSeen c;
+		REQUIRE(reinterpret_cast<bool (*)(uint32_t, probe::ControlSeen*)>(probeSaying.module.symbol("feathers_probe_control"))(control, &c));
+		return c;
+	};
+	std::vector<uint8_t> saved;
+	DeviceInstanceId id = kNoInstance;
+	DeviceInstanceId one = kNoInstance;
+	{
+		DeclaredChain rig;
+		rig.pick();
+		id = rig.id;
+		one = rig.one;
+		const DeviceInstanceId ears = rig.chain.bridge()->addDevice(kPairDesc.traits.tag);
+		REQUIRE(ears != kNoInstance);
+		rig.chain.bridge()->drain();
+		const size_t gain = rig.at("gain");
+		const size_t drive = rig.at("drive");
+		REQUIRE(rig.desc().params[gain].stereo);
+		REQUIRE_FALSE(rig.desc().params[drive].stereo);
+		// THE HOST SAYS WHAT IT HONOURS.
+		rig.beat();
+		CHECK(reportOf(rig.plugin()).declarationHostSeen);
+		CHECK(reportOf(rig.plugin()).declarationHostFlags == (OWLET_DECLARATION_HOST_STEREO | OWLET_DECLARATION_HOST_EDITS));
+		const auto route = [&](size_t k, float amount) {
+			const auto source = backplane::Source::output(ears, 0);
+			REQUIRE(rig.chain.bridge()->mayRoute(source, backplane::Destination::control(rig.id, k)));
+			rig.chain.bridge()->setRouteAmount(source, backplane::Destination::control(rig.id, k), amount);
+			rig.chain.bridge()->drain();
+		};
+		route(gain, 0.25f);
+		route(drive, 0.5f);
+		rig.beat();
+		// THE EVENTS, by the control's place in the declaration. The gain is 0..2: a quarter of its range is 0.5, times 1.0 and 0.25. The drive is 0..1 and
+		// takes the left ear's half twice.
+		CHECK(seen(0).left == doctest::Approx(0.5));
+		CHECK(seen(0).right == doctest::Approx(0.125));
+		CHECK(seen(1).left == doctest::Approx(0.5));
+		CHECK(seen(1).right == doctest::Approx(0.5));
+		// THE RIGHT EAR MOVING ALONE is sent too.
+		gPairRight = 0.75f;
+		rig.beat();
+		CHECK(seen(0).left == doctest::Approx(0.5));
+		CHECK(seen(0).right == doctest::Approx(0.375));
+		gPairRight = 0.25f;
+		rig.beat();
+		CHECK(seen(0).right == doctest::Approx(0.125));
+		// THE CARD'S ROW AND ITS RING: both ears where the control is stereo (from a base of 0.5 of 0..2), one place where it is not.
+		{
+			ui::WidgetRegistry registry;
+			const std::unique_ptr<ui::FxCard> made = ui::makeCustomCard(*rig.chain.bridge(), registry, rig.id, rig.desc(), nullptr);
+			auto* card = dynamic_cast<ui::PluginCard*>(made.get());
+			REQUIRE(card != nullptr);
+			(void)card->updateContent();
+			const auto width = static_cast<float>(card->width() > 0.0f ? card->width() : 300.0f);
+			card->setBounds(0, 0, width, card->laneExtent(width));
+			(void)card->updateContent();
+			device::Modulatable* gainRow = card->listForTest().controlFor(0);
+			device::Modulatable* driveRow = card->listForTest().controlFor(1);
+			REQUIRE(gainRow != nullptr);
+			REQUIRE(driveRow != nullptr);
+			CHECK(gainRow->display().stereo);
+			CHECK(gainRow->display().stereoLive);
+			CHECK(gainRow->normalizedModulated() == doctest::Approx((0.5 + 0.5) / 2.0));
+			CHECK(gainRow->normalizedModulatedR() == doctest::Approx((0.5 + 0.125) / 2.0));
+			CHECK_FALSE(driveRow->display().stereo);
+			CHECK_FALSE(driveRow->display().stereoLive);
+			CHECK(driveRow->normalizedModulatedR() == driveRow->normalizedModulated());
+		}
+		// THE PLUGIN'S EDITOR: the record says each ear's offset, in the parameter's units, with the host's two ear colours.
+		fx::plugin::publishModDisplay(storageIn(rig.chain, rig.lane()));
+		const probe::ModRead read = modReadOf(rig.plugin(), probe::kGainParamId);
+		CHECK((read.flags & OWLET_PARAM_MOD_DISPLAY_STEREO) != 0u);
+		// THE ONE-DOT PAIR BESIDE THE EARS, for an editor that draws one: the left ear's, with no base.
+		CHECK(read.valueFlags == OWLET_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET);
+		CHECK(read.liveOffset == doctest::Approx(0.5));
+		CHECK(read.offsetLeft == doctest::Approx(0.5));
+		CHECK(read.offsetRight == doctest::Approx(0.125));
+		const probe::Report colours = reportOf(rig.plugin());
+		CHECK(colours.leftRgb[0] == ((ui::kModulationL >> 16) & 0xFFu));
+		CHECK(colours.leftRgb[1] == ((ui::kModulationL >> 8) & 0xFFu));
+		CHECK(colours.leftRgb[2] == (ui::kModulationL & 0xFFu));
+		CHECK(colours.rightRgb[0] == ((ui::kModulationR >> 16) & 0xFFu));
+		CHECK(colours.rightRgb[1] == ((ui::kModulationR >> 8) & 0xFFu));
+		CHECK(colours.rightRgb[2] == (ui::kModulationR & 0xFFu));
+		// ITS OWN SUM COMING BACK AS A VALUE, EITHER EAR'S, is not a hand: the row keeps the base.
+		emitValue(rig.plugin(), probe::kGainParamId, 0.625);
+		rig.beat();
+		CHECK(rig.field(gain) == 0.5f);
+		saved = saveChain(rig.chain);
+		// THE ROUTE GONE: both ears come off, the record drops the flag, and the generation says so.
+		rig.chain.bridge()->setRouteAmount(backplane::Source::output(ears, 0), backplane::Destination::control(rig.id, gain), 0.0f);
+		rig.chain.bridge()->drain();
+		rig.beat();
+		CHECK(seen(0).left == 0.0);
+		CHECK(seen(0).right == 0.0);
+		fx::plugin::publishModDisplay(storageIn(rig.chain, rig.lane()));
+		const probe::ModRead after = modReadOf(rig.plugin(), probe::kGainParamId);
+		CHECK((after.flags & OWLET_PARAM_MOD_DISPLAY_STEREO) == 0u);
+		CHECK(after.offsetLeft == 0.0);
+		CHECK(after.offsetRight == 0.0);
+		CHECK(after.valueFlags == 0u);
+		CHECK(after.generation != read.generation);
+	}
+	dev::forgetAllForTest(); // a fresh process: the device is learnt again from what was saved
+	DeclaredChain fresh;
+	REQUIRE(fresh.chain.loadState(saved.data(), saved.size()));
+	fresh.id = id;
+	fresh.one = one;
+	fresh.chain.bridge()->drain();
+	REQUIRE(fresh.desc().params[fresh.at("gain")].stereo);
+	fresh.beat();
+	fresh.beat();
+	CHECK(seen(0).left == doctest::Approx(0.5));
+	CHECK(seen(0).right == doctest::Approx(0.125));
+	CHECK(seen(1).left == doctest::Approx(0.5));
+	CHECK(seen(1).right == doctest::Approx(0.5));
+}
+
+TEST_CASE("level 3: a declaration calling a control stereo that takes no modulation makes a mono one") {
+	hosting::Declaration d;
+	hosting::Declaration::Control still;
+	still.key = "still";
+	still.name = "Still";
+	still.flags = OWLET_CONTROL_STEREO;
+	hosting::Declaration::Control moved = still;
+	moved.key = "moved";
+	moved.flags = OWLET_CONTROL_STEREO | OWLET_CONTROL_MODULATABLE;
+	d.controls = { still, moved };
+	std::string why;
+	const hosting::DeclaredShape* shape = hosting::admitDeclaration("com.example.stereo", d, &why);
+	REQUIRE_MESSAGE(shape != nullptr, why);
+	CHECK_FALSE(shape->params[0].stereo);
+	CHECK(shape->params[1].stereo);
+}
+
+TEST_CASE("level 3: a control of a kind this host does not know is left out and the rest keep their places in the plugin's events and their gates") {
+	ProbeDeclaring probeSaying(6, 0);
+	const auto seen = [&](uint32_t control) {
+		probe::ControlSeen c;
+		REQUIRE(reinterpret_cast<bool (*)(uint32_t, probe::ControlSeen*)>(probeSaying.module.symbol("feathers_probe_control"))(control, &c));
+		return c;
+	};
+	DeclaredChain rig;
+	rig.pick();
+	const device::Descriptor& d = rig.desc();
+	// THE TABLE'S FOUR, LESS THE ODD ONE, in order; the parameter it stood over (the mode) is offered as any other the plugin declares no control for.
+	std::vector<std::string> keys;
+	for (const device::ParamDesc& p : d.params) {
+		keys.emplace_back(p.key);
+	}
+	REQUIRE(keys == std::vector<std::string> { "shape", "gain", "drive", "param.8", "host.enable" });
+	// THE GAIN IS STILL GATED BY THE SHAPE, wherever that now stands; the drive's gate went with the control it named.
+	CHECK(d.params[1].gateControl == 0);
+	CHECK(d.params[1].gateMask == 0b010u);
+	CHECK(d.params[2].gateControl == -1);
+	rig.set(0, 2.0f);
+	rig.set(1, 1.5f);
+	rig.set(2, 0.75f);
+	rig.beat();
+	// EACH EVENT BY THE PLUGIN'S OWN INDEX: the odd one's is never spoken of.
+	CHECK(seen(0).values == 0u);
+	CHECK(seen(1).value == 2.0);
+	CHECK(seen(2).value == 1.5);
+	CHECK(seen(3).value == 0.75);
+}
+
+TEST_CASE("level 3: a declared plugin with no mod outputs hands its sources' values through its declaration and a stereo source is a pair") {
+	ProbeDeclaring probeSaying(7, 0);
+	DeclaredChain rig;
+	rig.pick();
+	const device::Descriptor& d = rig.desc();
+	REQUIRE(rig.plugin()->get_extension(rig.plugin(), OWLET_EXT_MOD_OUTPUTS) == nullptr);
+	REQUIRE(d.outputs.size() == 3);
+	CHECK_FALSE(d.outputs[0].bipolar);
+	CHECK(d.outputs[1].bipolar);
+	rig.beat();
+	rig.beat();
+	const void* storage = storageIn(rig.chain, rig.lane());
+	CHECK(d.mod->outputAt(storage, 0) == 0.25f);
+	CHECK(d.mod->outputAt(storage, 1) == -0.5f);
+	CHECK(d.mod->outputAt(storage, 2) == 0.125f); // past the stereo one's two
+	// THE STEREO ONE IS A PAIR, left then right, and the engine publishes both; the others say one value to both ears.
+	CHECK_FALSE(d.outputs[0].pairAlways);
+	CHECK(d.outputs[1].pairAlways);
+	CHECK_FALSE(d.outputs[2].pairAlways);
+	const device::EarPair wide = d.mod->outputPairAt(storage, 1);
+	CHECK(wide.left == -0.5f);
+	CHECK(wide.right == 0.75f);
+	const DeviceInstanceId id = idIn(rig.chain, rig.lane());
+	REQUIRE(rig.chain.engine().outputCellROf(id, 1) != nullptr);
+	CHECK(*rig.chain.engine().outputCellOf(id, 1) == -0.5f);
+	CHECK(*rig.chain.engine().outputCellROf(id, 1) == 0.75f);
+	CHECK(*rig.chain.engine().outputCellROf(id, 0) == 0.25f);
+	CHECK(*rig.chain.engine().outputCellROf(id, 2) == 0.125f);
+}
+
+TEST_CASE("mod-outputs: a plugin's table is taken when it reaches its values entry whatever more it says it holds and not a byte short of that") {
+	hosting::Module module;
+	std::string error;
+	REQUIRE_MESSAGE(module.open(FEATHERS_CLAP_MOD_PATH, error), error);
+	const auto say = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_mod_table_size"));
+	REQUIRE(say != nullptr);
+	constexpr auto kThrough = static_cast<uint32_t>(offsetof(owlet_plugin_mod_outputs, values) + sizeof(void*));
+	for (const auto& [size, count] : { std::pair<uint32_t, size_t> { kThrough, 2u }, { kThrough + 64u, 2u }, { kThrough - 1u, 0u } }) {
+		CAPTURE(size);
+		say(size);
+		const std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(FEATHERS_CLAP_MOD_PATH, "test.feathers.probe.mod", {}, error);
+		REQUIRE_MESSAGE(guest != nullptr, error);
+		CHECK(guest->modOutputCount() == count);
+	}
+	say(0);
+}
+
+TEST_CASE("level 3: a declaration that grows to cover an undeclared parameter takes over its saved value and its route under the declared key") {
+	ProbeDeclaring probeSaying(4, 0); // the gain is no declared control
+	std::vector<uint8_t> saved;
+	DeviceInstanceId id = kNoInstance;
+	DeviceInstanceId one = kNoInstance;
+	{
+		DeclaredChain rig;
+		rig.pick();
+		id = rig.id;
+		one = rig.one;
+		const size_t gain = rig.at("param.7");
+		REQUIRE(gain < rig.desc().params.size());
+		rig.beat();
+		rig.set(gain, 1.5f);
+		rig.route(gain, 0.25f);
+		rig.beat();
+		saved = saveChain(rig.chain);
+	}
+	probeSaying.say(1, 0); // now it is: "gain", parameter 7
+	DeclaredChain fresh;
+	REQUIRE(fresh.chain.loadState(saved.data(), saved.size()));
+	fresh.id = id;
+	fresh.one = one;
+	fresh.chain.bridge()->drain();
+	const size_t gain = fresh.at("gain");
+	REQUIRE(gain < fresh.desc().params.size());
+	CHECK(fresh.at("param.7") == fresh.desc().params.size());
+	CHECK(fresh.field(gain) == 1.5f);
+	CHECK(fresh.amount(gain) == 0.25f);
+	fresh.beat();
+	const auto seen = reinterpret_cast<bool (*)(uint32_t, probe::ControlSeen*)>(probeSaying.module.symbol("feathers_probe_control"));
+	probe::ControlSeen told;
+	REQUIRE(seen(0, &told)); // the declared control, told by control events now
+	CHECK(told.value == 1.5);
+	CHECK(told.left == doctest::Approx(0.5));
+}
+
+TEST_CASE("level 3: an undeclared parameter the patch holds nothing for takes the plugin's own value and takes it again when the plugin says its values moved") {
+	{
+		DeclaredRig older(1, 1, 0, FEATHERS_CLAP_PROBE_PATH, probe::kPluginId, {}, false);
+		device::LeafServices services;
+		services.host = &older;
+		services.setOwnField = [](void* host, DeviceInstanceId, size_t control, float value) { static_cast<DeclaredRig*>(host)->wrote.emplace_back(control, value); };
+		older.d->audio->setHost(older.storage, services);
+		(void)older.run();
+		older.d->audio->service(older.storage);
+		CHECK(older.wrote == std::vector<std::pair<size_t, float>> { { older.at("param.8"), static_cast<float>(probe::kModeDefault) } });
+		older.d->audio->setHost(older.storage, device::LeafServices {});
+	}
+	ProbeDeclaring probeSaying(4, 0);
+	DeclaredChain rig;
+	rig.pick();
+	rig.beat();
+	const size_t gain = rig.at("param.7");
+	REQUIRE(rig.field(gain) == 0.5f);
+	// A PRESET OF THE PLUGIN'S OWN: another value, and the word that values moved.
+	probeOf(rig.plugin())->reuseGain(rig.plugin(), probe::kGainParamId, "Gain", 0.0, 2.0, 1.25, CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_MODULATABLE);
+	rig.beat();
+	CHECK(rig.field(gain) == 1.25f);
+	CHECK(reportOf(rig.plugin()).gain == 1.25); // the row's old value was not put back over it
+}
+
+TEST_CASE("level 3: a declared device whose plugin cannot run passes sound untouched and keeps its body as it came") {
+	hosting::setHostingEnabled(false);
+	{
+		DeclaredRig rig(1, 1);
+		CHECK(rig.run() == std::pair<float, float> { 0.5f, 0.5f });
+		std::vector<uint8_t> bytes;
+		device::ByteSink sink;
+		sink.ctx = &bytes;
+		sink.write = [](void* ctx, const uint8_t* data, size_t n) {
+			auto* out = static_cast<std::vector<uint8_t>*>(ctx);
+			out->insert(out->end(), data, data + n);
+		};
+		REQUIRE(rig.d->bodySaver()(rig.storage, sink));
+		CHECK(bytes == rig.held);
+	}
+	hosting::setHostingEnabled(true);
+}
+
+TEST_CASE("level 3: a picked plugin that declares itself arrives as a device of its own made from its declaration and any other as the Plugin device") {
+	hosting::Module module;
+	std::string error;
+	REQUIRE_MESSAGE(module.open(kProbePath, error), error);
+	const auto declare = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_declare"));
+	REQUIRE(declare != nullptr);
+	dev::forgetAllForTest();
+	// A PLUGIN THAT DECLARES NOTHING (its own file, so that nothing remembered of the probe answers for it).
+	declare(0);
+	std::vector<uint8_t> body;
+	CHECK(dev::arrivalFor(probe::kPluginId, "Probe", FEATHERS_CLAP_OTHER_PATH, &body).empty());
+	CHECK(body.empty());
+	declare(1);
+	const std::string tag = dev::arrivalFor(probe::kPluginId, "Probe", kProbePath, &body);
+	CHECK(tag == tagText(probe::kPluginId));
+	dev::Body made;
+	REQUIRE(dev::parseBody(body.data(), body.size(), &made));
+	CHECK(made.pluginId == probe::kPluginId);
+	CHECK(made.name == "Probe");
+	CHECK(made.said == probeSays(1));
+	CHECK(made.state.empty());
+	const device::Descriptor* d = dev::find(tag.c_str());
+	REQUIRE(d != nullptr);
+	CHECK(d->params.size() == probeOffers(1).controls.size() + 1);
+	// WHAT A FILE DECLARES IS REMEMBERED WHILE THE FILE STANDS: not opened again to ask.
+	declare(0);
+	CHECK(dev::arrivalFor(probe::kPluginId, "Probe", kProbePath, &body) == tag);
+	dev::forgetAllForTest();
+}
+
+TEST_CASE("level 3: a declared plugin's sources carry the values its outputs hand over and one a route reads keeps it running") {
+	// THE MOD PROBE'S DECLARATION restated: its two outputs as sources, the second bipolar.
+	const std::vector<hosting::Declaration::Source> sources { { "ramp", "Ramp", 0u }, { "swing", "Swing", OWLET_SOURCE_BIPOLAR } };
+	DeclaredRig rig(1, 1, 0, FEATHERS_CLAP_MOD_PATH, "test.feathers.probe.mod", sources);
+	REQUIRE(rig.d->mod != nullptr);
+	REQUIRE(rig.d->outputs.size() == 2);
+	CHECK(std::string(rig.d->outputs[1].key) == "swing");
+	CHECK(rig.d->outputs[1].bipolar);
+	struct Told {
+		uint32_t routed = 0;
+		std::vector<device::OutputCaption> captions;
+	} told;
+	device::LeafServices services;
+	services.host = &told;
+	services.outputRouted = [](void* host, DeviceInstanceId, size_t output) { return ((static_cast<Told*>(host)->routed >> output) & 1u) != 0u; };
+	services.setOutputCaptions = [](void* host, DeviceInstanceId, std::span<const device::OutputCaption> c) { static_cast<Told*>(host)->captions.assign(c.begin(), c.end()); };
+	rig.d->audio->setHost(rig.storage, services);
+	for (uint32_t block = 1; block <= 5; ++block) {
+		CAPTURE(block);
+		(void)rig.run();
+		CHECK(rig.d->mod->outputAt(rig.storage, 0) == probe::rampValue(block));
+		CHECK(rig.d->mod->outputAt(rig.storage, 1) == probe::swingValue(block));
+	}
+	rig.d->audio->service(rig.storage);
+	CHECK_FALSE(rig.d->audio->holdsTail(rig.storage));
+	// THE HOST IS TOLD WHAT TO CALL THEM: the plugin for the device, and each source by its declared name alone.
+	const std::string product = static_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(rig.storage))->displayName();
+	CHECK(told.captions == std::vector<device::OutputCaption> { { device::kDeviceCaption, product }, { 0, "Ramp" }, { 1, "Swing" } });
+	told.routed = 0b10u;
+	rig.d->audio->service(rig.storage);
+	CHECK(rig.d->audio->holdsTail(rig.storage));
+	rig.d->audio->setHost(rig.storage, device::LeafServices {});
+}
+
+TEST_CASE("level 3: a declared plugin of forty controls has them all, with no bank of sixteen, each told its value and its offset") {
+	DeclaredRig rig(4, 4);
+	REQUIRE(rig.d->params.size() == probe::kManyControls + 3); // the probe's two parameters beside them, and the switch
+	std::vector<float> moved;
+	for (uint32_t k = 0; k < probe::kManyControls; ++k) {
+		rig.row[k] = static_cast<float>(k) / 64.0f;
+	}
+	moved = rig.row;
+	for (uint32_t k = 0; k < probe::kManyControls; ++k) {
+		moved[k] += 0.25f;
+	}
+	(void)rig.run(moved);
+	for (uint32_t k = 0; k < probe::kManyControls; ++k) {
+		CAPTURE(k);
+		CHECK(rig.control(k).value == static_cast<double>(rig.row[k]));
+		CHECK(rig.control(k).left == 0.25);
+		CHECK(rig.control(k).values == 1);
+		CHECK(rig.control(k).mods == 1);
+	}
+	CHECK(rig.saved().said == probeOffers(4));
+}
+
+#if defined(FEATHERS_GUEST_DEMO_PATH)
+TEST_CASE("level 3: the guest demo picked from a menu arrives as its own device and its sound follows the offsets it is told") {
+	dev::forgetAllForTest();
+	setGuestPath(FEATHERS_GUEST_DEMO_PATH);
+	std::vector<uint8_t> body;
+	const std::string tag = dev::arrivalFor("com.example.guest-demo", "Slapstick", FEATHERS_GUEST_DEMO_PATH, &body);
+	REQUIRE_FALSE(tag.empty());
+	const device::Descriptor* d = dev::find(tag.c_str());
+	REQUIRE(d != nullptr);
+	void* storage = ::operator new(d->audio->stateBytes, std::align_val_t(d->audio->stateAlign));
+	d->audio->construct(storage);
+	d->audio->prepare(storage, 48000.0, 512);
+	REQUIRE(d->bodyLoader()(storage, body.data(), body.size()));
+	std::vector<float> row;
+	size_t rate = d->params.size();
+	size_t depth = d->params.size();
+	for (size_t k = 0; k < d->params.size(); ++k) {
+		row.push_back(static_cast<float>(d->params[k].def));
+		rate = std::string(d->params[k].key) == "rate" ? k : rate;
+		depth = std::string(d->params[k].key) == "depth" ? k : depth;
+	}
+	REQUIRE(rate < row.size());
+	REQUIRE(depth < row.size());
+	row[rate] = 20.0f;
+	row[depth] = 0.0f;
+	// THE BASE SAYS NO TREMOLO; THE OFFSET MAKES IT WHOLE. The demo's gain at a quarter turn of its sine is 1 - depth/2, its tone wide open and drive off.
+	std::vector<float> resolved = row;
+	resolved[depth] = 1.0f;
+	std::vector<float> l(480, 0.5f);
+	std::vector<float> r(480, 0.5f);
+	d->audio->setBase(storage, row.data(), row.size());
+	d->audio->setFields(storage, resolved.data(), resolved.size());
+	d->audio->processStereo(storage, l.data(), r.data(), 480);
+	const double turns = 479.0 * 20.0 / 48000.0;
+	const double wave = 0.5 - 0.5 * std::cos(6.283185307179586 * turns);
+	CHECK(l[479] == doctest::Approx(0.5 * (1.0 - wave)).epsilon(0.001));
+	d->audio->destruct(storage);
+	::operator delete(storage, std::align_val_t(d->audio->stateAlign));
+	dev::forgetAllForTest();
+}
+
+TEST_CASE("level 3: the guest demo hands each source's right ear a quarter turn on while its spread is on and the left's value while it is off") {
+	dev::forgetAllForTest();
+	setGuestPath(FEATHERS_GUEST_DEMO_PATH);
+	std::vector<uint8_t> body;
+	const std::string tag = dev::arrivalFor("com.example.guest-demo", "Slapstick", FEATHERS_GUEST_DEMO_PATH, &body);
+	REQUIRE_FALSE(tag.empty());
+	const device::Descriptor* d = dev::find(tag.c_str());
+	REQUIRE(d != nullptr);
+	REQUIRE(d->outputs.size() == 16);
+	for (const device::SourceDesc& out : d->outputs) {
+		CHECK(out.pairAlways);
+	}
+	for (const bool spread : { true, false }) {
+		CAPTURE(spread);
+		void* storage = ::operator new(d->audio->stateBytes, std::align_val_t(d->audio->stateAlign));
+		d->audio->construct(storage);
+		d->audio->prepare(storage, 48000.0, 512);
+		REQUIRE(d->bodyLoader()(storage, body.data(), body.size()));
+		std::vector<float> row;
+		for (size_t k = 0; k < d->params.size(); ++k) {
+			const std::string key = d->params[k].key;
+			// A SAW, whose value is the phase itself: the right ear's lead reads straight off the two values.
+			row.push_back(key == "shape" ? 3.0f : (key == "spread" ? (spread ? 1.0f : 0.0f) : static_cast<float>(d->params[k].def)));
+		}
+		std::vector<float> l(480, 0.5f);
+		std::vector<float> r(480, 0.5f);
+		d->audio->setBase(storage, row.data(), row.size());
+		d->audio->setFields(storage, row.data(), row.size());
+		d->audio->processStereo(storage, l.data(), r.data(), 480);
+		for (const size_t k : { size_t { 0 }, size_t { 5 }, size_t { 15 } }) {
+			CAPTURE(k);
+			const device::EarPair pair = d->mod->outputPairAt(storage, k);
+			const double turns = 480.0 * 2.0 / 48000.0 + static_cast<double>(k) / 16.0; // the Rate's default, 2 Hz
+			CHECK(pair.left == doctest::Approx(turns - std::floor(turns)).epsilon(1e-4));
+			const double on = turns + (spread ? 0.25 : 0.0);
+			CHECK(pair.right == doctest::Approx(on - std::floor(on)).epsilon(1e-4));
+		}
+		d->audio->destruct(storage);
+		::operator delete(storage, std::align_val_t(d->audio->stateAlign));
+	}
+	dev::forgetAllForTest();
+}
+
+TEST_CASE("level 3: the guest demo runs each channel's tremolo at its own ear's rate under a stereo modulation of its Rate and both together without one") {
+	dev::forgetAllForTest();
+	setGuestPath(FEATHERS_GUEST_DEMO_PATH);
+	std::vector<uint8_t> body;
+	const std::string tag = dev::arrivalFor("com.example.guest-demo", "Slapstick", FEATHERS_GUEST_DEMO_PATH, &body);
+	REQUIRE_FALSE(tag.empty());
+	const device::Descriptor* d = dev::find(tag.c_str());
+	REQUIRE(d != nullptr);
+	std::vector<float> row;
+	size_t rate = d->params.size();
+	size_t depth = d->params.size();
+	for (size_t k = 0; k < d->params.size(); ++k) {
+		row.push_back(static_cast<float>(d->params[k].def));
+		rate = std::string(d->params[k].key) == "rate" ? k : rate;
+		depth = std::string(d->params[k].key) == "depth" ? k : depth;
+	}
+	REQUIRE(rate < row.size());
+	REQUIRE(depth < row.size());
+	// ITS RATE IS THE ONE CONTROL IT DECLARES STEREO.
+	for (size_t k = 0; k + 1 < d->params.size(); ++k) {
+		CAPTURE(k);
+		CHECK(d->params[k].stereo == (k == rate));
+	}
+	REQUIRE(d->audio->setFieldsR != nullptr);
+	void* storage = ::operator new(d->audio->stateBytes, std::align_val_t(d->audio->stateAlign));
+	d->audio->construct(storage);
+	d->audio->prepare(storage, 48000.0, 512);
+	REQUIRE(d->bodyLoader()(storage, body.data(), body.size()));
+	// A BASE OF 15 HZ, 5 more to the left ear and 5 less to the right; the tremolo whole in both.
+	row[rate] = 15.0f;
+	row[depth] = 1.0f;
+	std::vector<float> left = row;
+	left[rate] = 20.0f;
+	std::vector<float> right = row;
+	right[rate] = 10.0f;
+	EarControls live;
+	live.set(rate);
+	std::vector<float> l(480, 0.5f);
+	std::vector<float> r(480, 0.5f);
+	d->audio->setBase(storage, row.data(), row.size());
+	d->audio->setFields(storage, left.data(), left.size());
+	d->audio->setFieldsR(storage, right.data(), right.size(), live);
+	d->audio->processStereo(storage, l.data(), r.data(), 480);
+	const auto sounded = [](double hertz) { return 0.5 * (1.0 - (0.5 - 0.5 * std::cos(6.283185307179586 * 479.0 * hertz / 48000.0))); };
+	CHECK(l[479] == doctest::Approx(sounded(20.0)).epsilon(0.001));
+	CHECK(r[479] == doctest::Approx(sounded(10.0)).epsilon(0.001));
+	// NOTHING STEREO NOW (the row says mono until told otherwise): the channels are one again, sample for sample.
+	std::fill(l.begin(), l.end(), 0.5f);
+	std::fill(r.begin(), r.end(), 0.5f);
+	d->audio->setBase(storage, row.data(), row.size());
+	d->audio->setFields(storage, left.data(), left.size());
+	d->audio->processStereo(storage, l.data(), r.data(), 480);
+	CHECK(l == r);
+	d->audio->destruct(storage);
+	::operator delete(storage, std::align_val_t(d->audio->stateAlign));
+	dev::forgetAllForTest();
+}
+
+TEST_CASE("level 3: a rack an earlier build saved with a declared device loads as that device with its values routes and host pins and keeps loading after it is saved again") {
+	// WRITTEN BY AN EARLIER BUILD OF THE HOST AND OF THE DEMO (declaration draft/1, which had a word before its calls and no sources' values): the file is
+	// read here and never regenerated. The device was set (rate 7.5, depth 0.25, tone 0.8, drive 0.125, mix 0.75, shape Square, spread on), a constant 1
+	// routed onto its rate at 0.25 and its depth at 0.5, its fourth source onto a recorder's level at 0.375, and rate, tone and shape pinned to host slots.
+	std::ifstream file(std::string(FEATHERS_DECLARED_PATCH_DIR) + "/slapstick_draft1.rack", std::ios::binary);
+	std::string text { std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>() };
+	REQUIRE_FALSE(text.empty());
+	setGuestPath(FEATHERS_GUEST_DEMO_PATH);
+	device::Catalogue catalogue = kDeclaredCatalogue;
+	catalogue.find = [](void*, const char* tag) -> const device::Descriptor* {
+		if (device::sameTag(tag, kConstDesc.traits.tag)) {
+			return &kConstDesc;
+		}
+		if (device::sameTag(tag, kRecorderDesc.traits.tag)) {
+			return &kRecorderDesc;
+		}
+		return feathers::hostCatalogue()(tag);
+	};
+	const std::pair<const char*, float> values[] = { { "rate", 7.5f }, { "depth", 0.25f }, { "tone", 0.8f }, { "drive", 0.125f }, { "mix", 0.75f },
+		                                             { "shape", 2.0f }, { "spread", 1.0f } };
+	// THE EARLIER BUILD'S FILE, then this build's own save of what it loaded.
+	for (const int round : { 1, 2 }) {
+		CAPTURE(round);
+		dev::forgetAllForTest(); // a fresh process: the device is learnt from what was saved
+		rack::RackPatch patch;
+		rack::LoadReport report;
+		REQUIRE(rack::parseRackText(text, &patch, &report));
+		rack::RackEngine engine(rack::kRackAxes, catalogue);
+		engine.prepare(kRate, 4096);
+		rack::RackBridge top(engine, nullptr, rack::RackBridge::HostSlots::OwnPool);
+		const rack::LoadReport loaded = top.loadPatch(patch);
+		for (size_t kind = 0; kind < rack::LoadReport::kKinds; ++kind) {
+			CAPTURE(kind);
+			CHECK(loaded.countOf(static_cast<rack::LoadReport::Kind>(kind)) == 0u);
+		}
+		const DeviceInstanceId id = top.deviceAtPosition(0);
+		const DeviceInstanceId one = top.deviceAtPosition(1);
+		const DeviceInstanceId recorder = top.deviceAtPosition(2);
+		REQUIRE(id != kNoInstance);
+		REQUIRE(recorder != kNoInstance);
+		top.drain();
+		const auto desc = [&]() -> const device::Descriptor& { return *engine.slotAtLane(engine.slotOf(id)).desc.load(); };
+		REQUIRE(dev::shapeOfDescriptor(&desc()) != nullptr); // the declared device, not the Plugin device or a placeholder
+		const auto at = [&](const char* key) {
+			size_t k = 0;
+			while (k < desc().params.size() && std::string(desc().params[k].key) != key) {
+				++k;
+			}
+			REQUIRE_MESSAGE(k < desc().params.size(), key);
+			return k;
+		};
+		std::vector<float> l(64, 0.1f);
+		std::vector<float> r(64, 0.1f);
+		recorderLog().clear();
+		for (int i = 0; i < 400; ++i) {
+			top.drain();
+			engine.processStereo(l.data(), r.data(), 64, backplane::unknownBlock());
+			top.publish(engine);
+			desc().audio->service(engine.slotAtLane(engine.slotOf(id)).storage.get());
+			(void)top.serviceHostSlots();
+		}
+		// THE LIVE DECLARATION STANDS NOW: the rate is stereo, which the earlier one did not say.
+		CHECK(desc().params[at("rate")].stereo);
+		const clap_plugin* plugin = static_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(engine.slotAtLane(engine.slotOf(id)).storage.get()))->raw();
+		// AND THE PLUGIN HOLDS EACH, told by this build's control events: Shape too, which was a parameter when the file was written and is none now.
+		const std::array<double, 7> held = demoState(plugin);
+		size_t nth = 0;
+		for (const auto& [key, v] : values) {
+			CAPTURE(key);
+			CHECK(top.fieldAt(id, at(key)) == v);
+			CHECK(held[nth++] == static_cast<double>(v));
+		}
+		CHECK(top.routeAmount(backplane::Source::output(one, 0), backplane::Destination::control(id, at("rate"))) == 0.25f);
+		CHECK(top.routeAmount(backplane::Source::output(one, 0), backplane::Destination::control(id, at("depth"))) == 0.5f);
+		CHECK(top.modulatedFieldAt(id, at("rate")) == doctest::Approx(7.5f + 0.25f * (20.0f - 0.1f)));
+		CHECK(top.modulatedFieldAt(id, at("depth")) == doctest::Approx(0.75f));
+		CHECK(top.routeAmount(backplane::Source::output(id, 3), backplane::Destination::control(recorder, 0)) == 0.375f);
+		// THE SOURCE SOUNDS, through the declaration's own call now: the recorder hears 0.375 of a wave that runs 0..1.
+		REQUIRE_FALSE(recorderLog().empty());
+		const auto [low, high] = std::minmax_element(recorderLog().begin(), recorderLog().end());
+		CHECK(*low >= 0.0f);
+		CHECK(*high <= 0.375f);
+		CHECK(*high > 0.3f);
+		uint32_t slot = 0;
+		for (const char* key : { "rate", "tone", "shape" }) {
+			CAPTURE(key);
+			const device::HostSlotStatus status = top.hostSlotOf(id, at(key));
+			CHECK(status.state == device::HostSlotStatus::State::Pinned);
+			CHECK(status.slot == slot++);
+		}
+		text.clear();
+		REQUIRE(rack::rackToText(top.patch(), &text, true));
+	}
+	dev::forgetAllForTest();
+}
+
+
+namespace {
+
+/// What a declared device asked of its host on a plugin editor's behalf, in order.
+struct HandRig : DeclaredRig {
+	std::vector<std::string> said;
+	const probe::Extension* ext = nullptr;
+	const clap_plugin* plugin = nullptr;
+	HandRig() : DeclaredRig(9, 9) {
+		device::LeafServices services;
+		services.setOwnField = [](void* host, DeviceInstanceId, size_t control, float value) {
+			auto* rig = static_cast<HandRig*>(static_cast<DeclaredRig*>(host));
+			rig->wrote.emplace_back(control, value);
+			rig->said.push_back("write " + std::string(rig->d->params[control].key));
+			rig->row[control] = value; // as a host's row does
+		};
+		services.ownControlGesture = [](void* host, DeviceInstanceId, size_t control, bool begin) {
+			auto* rig = static_cast<HandRig*>(static_cast<DeclaredRig*>(host));
+			rig->said.push_back(std::string(begin ? "begin " : "end ") + rig->d->params[control].key);
+		};
+		services.controlUse = [](void*, DeviceInstanceId, size_t) -> uint32_t { return 0u; }; // nothing stands on any control
+		services.host = static_cast<DeclaredRig*>(this);
+		d->audio->setHost(storage, services);
+		(void)run();
+		plugin = static_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(storage))->raw();
+		ext = static_cast<const probe::Extension*>(plugin->get_extension(plugin, probe::kExtensionId));
+		REQUIRE(ext != nullptr);
+		wrote.clear();
+		said.clear();
+	}
+	~HandRig() { d->audio->setHost(storage, device::LeafServices {}); }
+	void begin(const char* key) { ext->controlEdit(plugin, OWLET_EVENT_CONTROL_GESTURE_BEGIN, key, 0.0); }
+	void set(const char* key, double v) { ext->controlEdit(plugin, OWLET_EVENT_CONTROL_SET, key, v); }
+	void end(const char* key) { ext->controlEdit(plugin, OWLET_EVENT_CONTROL_GESTURE_END, key, 0.0); }
+	/// A block and the main thread's visit.
+	void beat(const std::vector<float>& resolved = {}) {
+		(void)run(resolved);
+		d->audio->service(storage);
+	}
+	[[nodiscard]] std::vector<std::array<float, 3>> steps() {
+		std::vector<std::array<float, 3>> out;
+		for (const fx::plugin::HandStep& s : fx::plugin::takeHandSteps(storage)) {
+			out.push_back({ static_cast<float>(s.field), s.before, s.after });
+		}
+		return out;
+	}
+};
+using Said = std::vector<std::string>;
+using Steps = std::vector<std::array<float, 3>>;
+
+} // namespace
+
+TEST_CASE("level 3: a hand in a declared plugin's editor on a control that is no parameter reaches the row between a gesture's ends and is one step") {
+	HandRig rig;
+	const auto drive = static_cast<float>(rig.at("drive"));
+	const auto shape = static_cast<float>(rig.at("shape"));
+	rig.begin("drive");
+	rig.set("drive", 0.5);
+	rig.beat();
+	CHECK(rig.said == Said { "begin drive", "write drive" });
+	CHECK(rig.row[rig.at("drive")] == 0.5f);
+	CHECK(fx::plugin::faceInfo(rig.storage).lastTouched == static_cast<int64_t>(drive));
+	CHECK(rig.steps().empty()); // the hand is still on it
+	rig.set("drive", 0.75);
+	rig.end("drive");
+	rig.beat();
+	CHECK(rig.said == Said { "begin drive", "write drive", "write drive", "end drive" });
+	CHECK(rig.steps() == Steps { { drive, 0.25f, 0.75f } });
+	CHECK(rig.steps().empty());
+	// A CLICK, all three at once; the value held to the choices and to a whole one.
+	rig.said.clear();
+	rig.begin("shape");
+	rig.set("shape", 1.7);
+	rig.end("shape");
+	rig.beat();
+	CHECK(rig.said == Said { "begin shape", "write shape", "end shape" });
+	CHECK(rig.row[rig.at("shape")] == 2.0f);
+	CHECK(rig.steps() == Steps { { shape, 0.0f, 2.0f } });
+	rig.begin("drive");
+	rig.set("drive", 9.0);
+	rig.end("drive");
+	rig.beat();
+	CHECK(rig.row[rig.at("drive")] == 1.0f);
+	CHECK(rig.steps() == Steps { { drive, 0.75f, 1.0f } });
+	// A HAND THAT SET NOTHING is no step, and writes nothing; a value with no hand on it is written and is no step; an end with no beginning, a key no
+	// control has and a value that is no number are nothing.
+	rig.said.clear();
+	rig.begin("drive");
+	rig.end("drive");
+	rig.beat();
+	CHECK(rig.said == Said { "begin drive", "end drive" });
+	rig.said.clear();
+	rig.set("drive", 0.125);
+	rig.beat();
+	CHECK(rig.said == Said { "write drive" });
+	rig.said.clear();
+	rig.end("drive");
+	rig.set("nothing", 0.5);
+	rig.begin("nothing");
+	rig.set("drive", std::numeric_limits<double>::quiet_NaN());
+	rig.beat();
+	CHECK(rig.said.empty());
+	CHECK(rig.steps().empty());
+	CHECK(rig.row[rig.at("drive")] == 0.125f);
+	// A PARAMETER'S CONTROL may be told by key too.
+	rig.begin("gain");
+	rig.set("gain", 1.5);
+	rig.end("gain");
+	rig.beat();
+	CHECK(rig.row[rig.at("gain")] == 1.5f);
+	CHECK(rig.steps() == Steps { { static_cast<float>(rig.at("gain")), 0.5f, 1.5f } });
+	// AND BY ITS PARAMETER'S OWN GESTURE, bracketed and a step the same way.
+	rig.said.clear();
+	rig.ext->emitGesture(rig.plugin, probe::kGainParamId, true);
+	rig.ext->emitValue(rig.plugin, probe::kGainParamId, 1.0);
+	rig.ext->emitGesture(rig.plugin, probe::kGainParamId, false);
+	rig.beat();
+	CHECK(rig.said == Said { "begin gain", "write gain", "end gain" });
+	CHECK(rig.steps() == Steps { { static_cast<float>(rig.at("gain")), 1.5f, 1.0f } });
+}
+
+TEST_CASE("level 3: a declared plugin is sent no base under its editor's hand while offsets go on and is sent the row's afterwards where it differs") {
+	HandRig rig;
+	const size_t drive = rig.at("drive");
+	REQUIRE(rig.control(1).values == 1);
+	CHECK(rig.control(1).value == 0.25);
+	std::vector<float> moved = rig.row;
+	rig.begin("drive");
+	rig.set("drive", 0.5);
+	rig.beat();
+	// ANOTHER HAND ON THE ROW (a host's automation) under this one: not sent. A route moves what is added: sent.
+	for (const float added : { 0.125f, 0.25f }) {
+		rig.row[drive] = 0.0625f;
+		moved = rig.row;
+		moved[drive] = rig.row[drive] + added;
+		rig.beat(moved);
+		CHECK(rig.control(1).values == 1);
+		CHECK(rig.control(1).left == static_cast<double>(added));
+		CHECK(rig.control(1).right == static_cast<double>(added));
+	}
+	rig.set("drive", 0.75);
+	rig.end("drive");
+	rig.beat();
+	(void)rig.run();
+	CHECK(rig.row[drive] == 0.75f);
+	CHECK(rig.control(1).values == 1); // what the hand left is not sent back
+	rig.row[drive] = 0.375f;
+	(void)rig.run();
+	CHECK(rig.control(1).values == 2);
+	CHECK(rig.control(1).value == 0.375);
+	// A NEWER VALUE IN THE ROW when the end is heard stays: the end writes nothing over it.
+	rig.begin("drive");
+	rig.set("drive", 0.5);
+	rig.beat();
+	rig.end("drive");
+	(void)rig.run();
+	rig.row[drive] = 0.9375f; // before the main thread's visit
+	rig.d->audio->service(rig.storage);
+	(void)rig.run();
+	CHECK(rig.row[drive] == 0.9375f);
+	CHECK(rig.control(1).value == 0.9375);
+}
+
+TEST_CASE("level 3: a hand the main thread hears late keeps its last value and its end and a hand left on a closing editor is let go") {
+	HandRig rig;
+	const auto drive = static_cast<float>(rig.at("drive"));
+	// FAR MORE VALUES THAN WAIT FOR THE MAIN THREAD, then the end: nothing is heard until all of it has been said.
+	rig.begin("drive");
+	(void)rig.run();
+	for (int i = 1; i <= 400; ++i) {
+		rig.set("drive", static_cast<double>(i) / 512.0);
+		(void)rig.run();
+	}
+	rig.end("drive");
+	(void)rig.run();
+	rig.d->audio->service(rig.storage); // room again
+	(void)rig.run(); // what was owed
+	rig.d->audio->service(rig.storage);
+	CHECK(rig.row[rig.at("drive")] == 400.0f / 512.0f);
+	CHECK(rig.said.front() == "begin drive");
+	CHECK(rig.said.back() == "end drive");
+	CHECK(std::count(rig.said.begin(), rig.said.end(), "end drive") == 1);
+	CHECK(rig.steps() == Steps { { drive, 0.25f, 400.0f / 512.0f } });
+	// A HAND STILL ON when the editor goes: let go, a step for what it did, and the host's base is heard again.
+	rig.said.clear();
+	rig.begin("drive");
+	rig.set("drive", 0.125);
+	(void)rig.run();
+	fx::plugin::closeEditor(rig.storage);
+	CHECK(rig.said == Said { "begin drive", "write drive", "end drive" });
+	CHECK(rig.steps() == Steps { { drive, 400.0f / 512.0f, 0.125f } });
+	const uint32_t told = rig.control(1).values;
+	rig.row[rig.at("drive")] = 0.625f;
+	(void)rig.run();
+	CHECK(rig.control(1).values == told + 1);
+	CHECK(rig.control(1).value == 0.625);
+	// AND ONE ON A DEVICE LEAVING ITS CHAIN: the bracket is closed through the services it still has.
+	rig.said.clear();
+	rig.begin("drive");
+	rig.beat();
+	rig.d->audio->setHost(rig.storage, device::LeafServices {});
+	CHECK(rig.said == Said { "begin drive", "end drive" });
+}
+
+TEST_CASE("level 3: a hand in a declared plugin's editor on a stereo control that is no parameter moves it under a moving stereo route in a rack and is saved") {
+	ProbeDeclaring probeSaying(9, 0);
+	const auto seen = [&]() {
+		probe::ControlSeen c;
+		REQUIRE(reinterpret_cast<bool (*)(uint32_t, probe::ControlSeen*)>(probeSaying.module.symbol("feathers_probe_control"))(1, &c));
+		return c;
+	};
+	std::vector<uint8_t> saved;
+	DeviceInstanceId id = kNoInstance;
+	DeviceInstanceId one = kNoInstance;
+	{
+		DeclaredChain rig;
+		rig.pick();
+		id = rig.id;
+		one = rig.one;
+		const DeviceInstanceId ears = rig.chain.bridge()->addDevice(kPairDesc.traits.tag);
+		rig.chain.bridge()->drain();
+		const size_t drive = rig.at("drive");
+		REQUIRE(rig.desc().params[drive].stereo);
+		const auto source = backplane::Source::output(ears, 0);
+		rig.chain.bridge()->setRouteAmount(source, backplane::Destination::control(id, drive), 0.25f);
+		rig.chain.bridge()->drain();
+		gPairRight = 0.25f;
+		rig.beat();
+		CHECK(seen().left == doctest::Approx(0.25));
+		CHECK(seen().right == doctest::Approx(0.0625));
+		const uint32_t values = seen().values;
+		const probe::Extension& ext = modProbe(rig.plugin());
+		const auto edit = [&](uint16_t type, double v) { ext.controlEdit(rig.plugin(), type, "drive", v); };
+		edit(OWLET_EVENT_CONTROL_GESTURE_BEGIN, 0.0);
+		edit(OWLET_EVENT_CONTROL_SET, 0.5);
+		rig.beat();
+		CHECK(rig.field(drive) == 0.5f);
+		CHECK(rig.chain.bridge()->modulatedFieldAt(id, drive) == doctest::Approx(0.75f));
+		// THE ROUTE MOVES under the hand: each ear's offset follows, and no base is sent.
+		gPairRight = 0.75f;
+		rig.beat();
+		CHECK(seen().left == doctest::Approx(0.25));
+		CHECK(seen().right == doctest::Approx(0.1875));
+		// THE PLUGIN'S EDITOR reads the control by its key: the reach, what each ear is given now, and no base.
+		fx::plugin::publishModDisplay(storageIn(rig.chain, rig.lane()));
+		probe::ModRead read;
+		REQUIRE(ext.queryControlDisplay(rig.plugin(), "drive", &read));
+		CHECK((read.flags & (kMapped | kModulated | OWLET_PARAM_MOD_DISPLAY_STEREO)) == (kMapped | kModulated | OWLET_PARAM_MOD_DISPLAY_STEREO));
+		CHECK(read.reachLo == 0.0);
+		CHECK(read.reachHi == doctest::Approx(0.25));
+		CHECK(read.reachHiNorm == doctest::Approx(0.25));
+		CHECK(read.valueFlags == OWLET_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET);
+		CHECK(read.liveOffset == doctest::Approx(0.25));
+		CHECK(read.offsetLeft == doctest::Approx(0.25));
+		CHECK(read.offsetRight == doctest::Approx(0.1875));
+		CHECK(read.base == 0.0);
+		CHECK_FALSE(ext.queryControlDisplay(rig.plugin(), "nothing", &read));
+		edit(OWLET_EVENT_CONTROL_SET, 0.625);
+		edit(OWLET_EVENT_CONTROL_GESTURE_END, 0.0);
+		rig.beat();
+		CHECK(rig.field(drive) == 0.625f);
+		CHECK(seen().values == values);
+		saved = saveChain(rig.chain);
+	}
+	dev::forgetAllForTest(); // a fresh process: the device is learnt again from what was saved
+	DeclaredChain fresh;
+	REQUIRE(fresh.chain.loadState(saved.data(), saved.size()));
+	fresh.id = id;
+	fresh.one = one;
+	fresh.chain.bridge()->drain();
+	fresh.beat();
+	CHECK(fresh.field(fresh.at("drive")) == 0.625f);
+	CHECK(seen().value == 0.625);
+}
+
+TEST_CASE("level 3: a declared plugin's editor picks and drags on a control that is no parameter by its key") {
+	HandRig rig;
+	const size_t drive = rig.at("drive");
+	const probe::Extension& ext = *rig.ext;
+	probe::ModRead read;
+	fx::plugin::publishModDisplay(rig.storage);
+	REQUIRE(ext.queryControlDisplay(rig.plugin, "drive", &read));
+	CHECK(read.flags == 0u);
+	CHECK(ext.assignClickControl(rig.plugin, "drive") == 0); // no assign runs
+	CHECK(ext.assignDragControl(rig.plugin, "drive", OWLET_PMD_DRAG_BEGIN, 0.0) == 0);
+	const std::shared_ptr<void> hold = fx::plugin::holdAssign(rig.storage);
+	REQUIRE(ext.queryControlDisplay(rig.plugin, "drive", &read));
+	CHECK(read.flags == (kAssigning | kAssignable));
+	REQUIRE(ext.queryControlDisplay(rig.plugin, "gain", &read));
+	CHECK(read.flags == (kAssigning | kAssignable));
+	REQUIRE(ext.queryControlDisplay(rig.plugin, "shape", &read));
+	CHECK(read.flags == kAssigning); // it takes no modulation
+	CHECK(ext.assignClickControl(rig.plugin, "nothing") == 0);
+	CHECK(ext.assignClickControl(rig.plugin, "drive") == 1);
+	CHECK(fx::plugin::faceInfo(rig.storage).lastTouched == -1);
+	rig.beat();
+	CHECK(fx::plugin::faceInfo(rig.storage).lastTouched == static_cast<int64_t>(drive));
+	rig.beat();
+	CHECK(ext.assignDragControl(rig.plugin, "gain", OWLET_PMD_DRAG_BEGIN, 0.0) == 1);
+	CHECK(ext.assignDragControl(rig.plugin, "drive", OWLET_PMD_DRAG_MOVE, 0.5) == 0); // not the drag that runs
+	CHECK(ext.assignDragControl(rig.plugin, "gain", OWLET_PMD_DRAG_END, 0.0) == 1);
+	const int owner = 0;
+	(void)fx::plugin::takeAssignDrags(rig.storage, &owner);
+	CHECK(ext.assignDragControl(rig.plugin, "drive", OWLET_PMD_DRAG_BEGIN, 0.0) == 1);
+	CHECK(ext.assignDragControl(rig.plugin, "drive", OWLET_PMD_DRAG_MOVE, 0.25) == 1);
+	CHECK(ext.assignDragControl(rig.plugin, "drive", OWLET_PMD_DRAG_END, 0.0) == 1);
+	const std::vector<fx::plugin::AssignDrag> drags = fx::plugin::takeAssignDrags(rig.storage, &owner);
+	REQUIRE(drags.size() == 3);
+	for (const fx::plugin::AssignDrag& g : drags) {
+		CHECK(g.field == drive);
+	}
+	CHECK(drags[1].travel == 0.25);
+}
+
+
+TEST_CASE("level 3: a hand in a declared plugin's editor on a pinned control is one gesture of the host's parameter and one undo step of the card's") {
+	ProbeDeclaring probeSaying(9, 0);
+	setGuestPath(kProbePath);
+	rack::RackEngine engine(rack::kRackAxes, kLearningCatalogue);
+	engine.prepare(kRate, 4096);
+	rack::RackBridge top(engine, nullptr, rack::RackBridge::HostSlots::OwnPool);
+	std::vector<uint8_t> body;
+	const std::string tag = dev::arrivalFor(probe::kPluginId, "Probe", kProbePath, &body);
+	REQUIRE_FALSE(tag.empty());
+	const DeviceInstanceId id = top.addDeviceWithBody(tag.c_str(), body.data(), body.size());
+	REQUIRE(id != kNoInstance);
+	top.drain();
+	const auto desc = [&]() -> const device::Descriptor& { return *engine.slotAtLane(engine.slotOf(id)).desc.load(); };
+	const auto storage = [&]() { return engine.slotAtLane(engine.slotOf(id)).storage.get(); };
+	const auto beat = [&]() {
+		std::vector<float> l(64, 0.1f);
+		std::vector<float> r(64, 0.1f);
+		for (int i = 0; i < 3; ++i) {
+			top.drain();
+			engine.processStereo(l.data(), r.data(), 64, backplane::unknownBlock());
+			top.publish(engine);
+			desc().audio->service(storage());
+			(void)top.serviceHostSlots();
+		}
+		top.drain();
+	};
+	beat();
+	size_t drive = 0;
+	while (std::string(desc().params[drive].key) != "drive") {
+		++drive;
+		REQUIRE(drive < desc().params.size());
+	}
+	std::string displaced;
+	REQUIRE(top.exposeToHost(id, drive, &displaced));
+	const device::HostSlotStatus status = top.hostSlotOf(id, drive);
+	REQUIRE(status.state == device::HostSlotStatus::State::Pinned);
+	ui::ModState mod;
+	ui::EditHistory history;
+	ui::WidgetRegistry registry;
+	const std::unique_ptr<ui::FxCard> card = ui::makeCustomCard(top, registry, id, desc(), nullptr);
+	REQUIRE(dynamic_cast<ui::PluginCard*>(card.get()) != nullptr);
+	card->setModulation(&mod, &history);
+	beat();
+	(void)card->updateContent();
+	/// What the host was told of the pinned slot since the last call: its beginnings, values and ends.
+	const auto heard = [&]() {
+		std::vector<std::pair<hostslots::SlotEventKind, float>> out;
+		top.hostSlots()->outbox().drain([&](hostslots::SlotEventKind kind, uint16_t slot, float value) noexcept {
+			if (slot == status.slot) {
+				out.emplace_back(kind, kind == hostslots::SlotEventKind::Value ? value : 0.0f);
+			}
+			return true;
+		});
+		return out;
+	};
+	(void)heard();
+	using Kind = hostslots::SlotEventKind;
+	using Heard = std::vector<std::pair<Kind, float>>;
+	const clap_plugin* plugin = static_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(storage()))->raw();
+	const probe::Extension& ext = modProbe(plugin);
+	ext.controlEdit(plugin, OWLET_EVENT_CONTROL_GESTURE_BEGIN, "drive", 0.0);
+	ext.controlEdit(plugin, OWLET_EVENT_CONTROL_SET, "drive", 0.5);
+	beat();
+	CHECK(heard() == Heard { { Kind::Begin, 0.0f }, { Kind::Value, 0.5f } });
+	(void)card->updateContent();
+	CHECK_FALSE(history.canUndo()); // the hand is still on it
+	ext.controlEdit(plugin, OWLET_EVENT_CONTROL_SET, "drive", 0.75);
+	ext.controlEdit(plugin, OWLET_EVENT_CONTROL_GESTURE_END, "drive", 0.0);
+	beat();
+	CHECK(heard() == Heard { { Kind::Value, 0.75f }, { Kind::End, 0.0f } });
+	(void)card->updateContent();
+	REQUIRE(history.canUndo());
+	history.undo();
+	beat();
+	CHECK(top.fieldAt(id, drive) == 0.25f);
+	CHECK(heard() == Heard { { Kind::Begin, 0.0f }, { Kind::Value, 0.25f }, { Kind::End, 0.0f } });
+	probe::ControlSeen seen;
+	const auto control = reinterpret_cast<bool (*)(uint32_t, probe::ControlSeen*)>(probeSaying.module.symbol("feathers_probe_control"));
+	REQUIRE(control(1, &seen));
+	CHECK(seen.value == 0.25); // the plugin is told what the undo put back
+	CHECK_FALSE(history.canUndo()); // one step for the whole hand
+	REQUIRE(history.canRedo());
+	history.redo();
+	beat();
+	CHECK(top.fieldAt(id, drive) == 0.75f);
+	REQUIRE(control(1, &seen));
+	CHECK(seen.value == 0.75);
+	// A CARD MADE LATER records nothing of what was done before it stood.
+	ext.controlEdit(plugin, OWLET_EVENT_CONTROL_GESTURE_BEGIN, "drive", 0.0);
+	ext.controlEdit(plugin, OWLET_EVENT_CONTROL_SET, "drive", 0.125);
+	ext.controlEdit(plugin, OWLET_EVENT_CONTROL_GESTURE_END, "drive", 0.0);
+	beat();
+	ui::EditHistory later;
+	const std::unique_ptr<ui::FxCard> second = ui::makeCustomCard(top, registry, id, desc(), nullptr);
+	second->setModulation(&mod, &later);
+	(void)second->updateContent();
+	CHECK_FALSE(later.canUndo());
+}
+
+#endif

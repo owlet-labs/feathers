@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -64,13 +65,17 @@ public:
 	void drawContent(visage::Canvas& canvas) override;
 	void resized() override;
 	float laneHeightAt(float width) const override;
+	/// A PLUGIN MAY PUBLISH ANY NUMBER OF OUTPUTS: the strip shows five rows of them at most, and in a lane that runs across, where the card's height is given,
+	/// only as many as leave the list its `kListRows` rows.
+	static constexpr size_t kOutputRows = 5;
+	size_t outputRowCap() const override;
 	float laneExtent(float cross) const override;
 	void setModulation(ModState* mod, EditHistory* history) override;
 	void foldedChanged() override;
 	bool updateContent() override;
 	std::string headName() const override;
 
-	const device::Descriptor* descriptor() const override { return &fx::plugin::kDescriptor; }
+	const device::Descriptor* descriptor() const override { return declared_ != nullptr ? declared_ : &fx::plugin::kDescriptor; }
 	const backplane::DeviceHost* deviceHost() const override { return &host_; }
 	DeviceInstanceId device() const override { return device_; }
 
@@ -159,20 +164,40 @@ private:
 	/// WHAT THE EDITOR AND THE DEVICE OWE EACH OTHER, on the card's beat: the running assign to the device, an Escape in the plugin's frame as the assign's end, and a
 	/// full bank said aloud.
 	void syncAssign();
+	/// The drags made on controls in the plugin's own editor while assigning, applied to our controls as a hand on our knob would.
+	void takeGuestDrags();
+	void endGuestDrag();
+	/// The hands the plugin's own editor put on a declared control, each recorded as an undo step.
+	void takeGuestHands();
+	/// The control a drag in the plugin's editor is on, and the amount it began from.
+	DeviceControl* guestDrag_ = nullptr;
+	float guestAnchor_ = 0.0f;
 	bool syncPinned();
 
 	backplane::DeviceHost& host_;
 	DeviceInstanceId device_ = kNoInstance;
+	/// A DECLARED PLUGIN'S DESCRIPTOR (level 3; null for the Plugin device): the list, the pinned row and "In use" are then over its own controls, the ones the
+	/// running plugin has.
+	const device::Descriptor* declared_ = nullptr;
+	std::vector<size_t> shownDeclared_;
+	mutable std::vector<std::unique_ptr<DeviceControl>> declaredControls_;
+	[[nodiscard]] DeviceControl& declaredControl(size_t k) const;
+	/// The parameter's id where field `field` of a declared device is one the plugin does not declare.
+	[[nodiscard]] std::optional<uint32_t> plainParamOf(size_t field) const;
 	Notifier* notifier_ = nullptr;
 
 	fx::plugin::FaceInfo face_ {};
 	fx::plugin::EditorInfo editor_ {};
 	/// WHAT THE SCREEN WAS LAST DRAWN FROM — `updateContent`'s contract.
 	bool drawnValid_ = false;
+	uint64_t drawnOutputs_ = 0;
 	std::string drawnName_;
 	std::string drawnStatus_;
 	std::string drawnNotice_;
 	bool drawnEditorAvailable_ = false;
+	bool drawnDeaf_ = false;
+	/// A declared device's rows reach nothing now (`FaceInfo::deaf`).
+	[[nodiscard]] bool deaf() const { return face_.deaf; }
 	uint32_t listSeen_ = 0;
 	uint32_t refusalsSeen_ = 0;
 	uint32_t escapesSeen_ = 0;

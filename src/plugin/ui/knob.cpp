@@ -21,6 +21,8 @@
 
 #include "plugin/ui/knob.h"
 
+#include "guest/param_mod_display_draw.h"
+
 #include "plugin/ui/menu_anchor.h"
 #include "plugin/ui/mod_route_menu.h"
 
@@ -804,11 +806,9 @@ ModRingGeometry modRingGeometry(float diameter) {
 	return g;
 }
 
-ModRingAngles modRingAngles(float lo, float hi) {
-	return ModRingAngles { kArcUp - kHalfSweep + 2.0f * kHalfSweep * lo, kArcUp - kHalfSweep + 2.0f * kHalfSweep * hi };
-}
-
-float modDotAngle(float at) { return kArcUp - kHalfSweep + 2.0f * kHalfSweep * std::clamp(at, 0.0f, 1.0f); }
+// THE SDK'S GUEST GEOMETRY (`guest/param_mod_display_draw.h`), the one a plugin's own widget draws a host's reach with, so the two arcs agree by construction.
+ModRingAngles modRingAngles(float lo, float hi) { return ModRingAngles { owlet_pmd_angle(lo), owlet_pmd_angle(hi) }; }
+float modDotAngle(float at) { return owlet_pmd_angle(at); }
 
 void drawModulationRing(visage::Canvas& canvas, float centreX, float centreY, float diameter, float lo,
                         float hi, float glow) {

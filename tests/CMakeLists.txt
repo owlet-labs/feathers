@@ -704,7 +704,8 @@ if(TARGET visage)
 	# plugin answers `params.get_info` with — the CLAP glue, which the fixtures do not otherwise link.
 	target_link_libraries(test_gui_widgets_devices PRIVATE feathers-hostslots-clap)
 	# THE HOSTED PLUGIN'S CARD (devices_19.cpp) is driven over the probe plugin built above.
-	add_dependencies(test_gui_widgets_devices clap_probe clap_probe_other)
+	add_dependencies(test_gui_widgets_devices clap_probe clap_probe_other clap_probe_mod)
+	target_compile_definitions(test_gui_widgets_devices PRIVATE "FEATHERS_CLAP_MOD_PATH=\"$<TARGET_FILE:clap_probe_mod>\"")
 	target_include_directories(test_gui_widgets_devices PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
 	target_compile_definitions(test_gui_widgets_devices PRIVATE "FEATHERS_CLAP_PROBE_PATH=\"$<TARGET_FILE:clap_probe>\"" "FEATHERS_CLAP_OTHER_PATH=\"$<TARGET_FILE:clap_probe_other>\"")
 	# FACTORY PRESETS: the presets suite checks the plugin's embedded set against presets/factory, and runs
@@ -1753,6 +1754,16 @@ target_compile_definitions(test_composite_surface PRIVATE FEATHERS_DEVICE_SOURCE
 target_compile_definitions(test_composite_surface PRIVATE FEATHERS_DEVICE_SDK_DIR="${CMAKE_SOURCE_DIR}/libs/feathers-device-sdk")
 add_test(NAME composite-surface COMMAND test_composite_surface)
 
+# THE GUEST SIDE OF THE DRAFT PARAM-MOD-DISPLAY EXTENSION (SDK `guest/param_mod_display_guest.h`): its geometry by value, its roads through
+# CLAP's own host struct, and the header compiled as C99 (a .c file beside the case).
+add_executable(test_param_mod_display_guest test_param_mod_display_guest.cpp fixtures/param_mod_display/guest_c_check.c)
+if(NOT MSVC)
+	set_source_files_properties(fixtures/param_mod_display/guest_c_check.c PROPERTIES COMPILE_OPTIONS "-std=c99;-Wall;-Wextra;-Werror;-pedantic")
+endif()
+target_link_libraries(test_param_mod_display_guest PRIVATE feathers-clap-sdk)
+target_include_directories(test_param_mod_display_guest PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/libs/feathers-device-sdk/include)
+add_test(NAME param-mod-display-guest COMMAND test_param_mod_display_guest)
+
 # WHERE A CONTAINER'S BODY WAITS between the record read and the device's construction. Header-only,
 # so it links nothing but the warnings interface.
 add_executable(test_container_bodies test_container_bodies.cpp)
@@ -2417,6 +2428,16 @@ if(UNIX AND NOT APPLE)
 endif()
 add_executable(scan_child scan_child.cpp)
 target_link_libraries(scan_child PRIVATE feathers-hosting feathers-warnings)
+# THE MOD-OUTPUTS PROBE: the same gain, publishing two modulation outputs (probe_ext.h), for the export bank's cases.
+add_library(clap_probe_mod MODULE fixtures/clap_probe/probe.cpp)
+set_target_properties(clap_probe_mod PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME "feathers_clap_probe_mod")
+target_compile_definitions(clap_probe_mod PRIVATE "FEATHERS_PROBE_PLUGIN_ID=\"test.feathers.probe.mod\"" FEATHERS_PROBE_MOD_OUTPUTS FEATHERS_PROBE_NO_GUI)
+target_link_libraries(clap_probe_mod PRIVATE feathers-clap-sdk)
+if(UNIX AND NOT APPLE)
+	target_include_directories(clap_probe_mod SYSTEM PRIVATE ${X11_INCLUDE_DIR})
+	target_link_libraries(clap_probe_mod PRIVATE ${X11_LIBRARIES})
+endif()
+target_include_directories(clap_probe_mod PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
 add_executable(test_clap_guest test_clap_guest.cpp)
 # THE TWO-PLUGIN FILE: the same probe with a second plugin in its factory, for a choice by id.
 add_library(clap_probe_pair MODULE fixtures/clap_probe/probe.cpp)
@@ -2424,7 +2445,8 @@ set_target_properties(clap_probe_pair PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT
 target_compile_definitions(clap_probe_pair PRIVATE "FEATHERS_PROBE_SECOND_ID=\"test.feathers.probe.second\"")
 target_link_libraries(clap_probe_pair PRIVATE feathers-clap-sdk)
 target_include_directories(clap_probe_pair PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
-add_dependencies(test_clap_guest clap_probe clap_probe_other clap_probe_pair clap_probe_abort scan_child)
+add_dependencies(test_clap_guest clap_probe clap_probe_other clap_probe_pair clap_probe_abort clap_probe_mod scan_child)
+target_compile_definitions(test_clap_guest PRIVATE "FEATHERS_CLAP_MOD_PATH=\"$<TARGET_FILE:clap_probe_mod>\"")
 # test_clap_render hosts the probe inside Feathers (a plugin's wake request against the plugin's sleep).
 add_dependencies(test_clap_render clap_probe)
 # test_rack_clap opens the probe's editor from a card inside the rack's editor.
@@ -2435,6 +2457,13 @@ target_compile_definitions(test_clap_render PRIVATE "FEATHERS_CLAP_PROBE_PATH=\"
 target_link_libraries(test_clap_guest PRIVATE feathers-ui feathers-gui-bridge feathers-synth feathers-rack feathers-fx feathers-hosting feathers-warnings)
 target_include_directories(test_clap_guest PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
 target_compile_definitions(test_clap_guest PRIVATE "FEATHERS_CLAP_PROBE_PATH=\"$<TARGET_FILE:clap_probe>\"" "FEATHERS_CLAP_OTHER_PATH=\"$<TARGET_FILE:clap_probe_other>\"" "FEATHERS_CLAP_PAIR_PATH=\"$<TARGET_FILE:clap_probe_pair>\"" "FEATHERS_CLAP_ABORT_PATH=\"$<TARGET_FILE:clap_probe_abort>\"" "FEATHERS_SCAN_CHILD_PATH=\"$<TARGET_FILE:scan_child>\"")
+# THE GUEST DEMO'S TWO BUILDS (examples/guest-demo): the opt-in cases' own guest, and the same plugin without it.
+if(TARGET guest_demo)
+	add_dependencies(test_clap_guest guest_demo guest_demo_bare)
+	target_compile_definitions(test_clap_guest PRIVATE "FEATHERS_GUEST_DEMO_PATH=\"$<TARGET_FILE:guest_demo>\"" "FEATHERS_GUEST_DEMO_BARE_PATH=\"$<TARGET_FILE:guest_demo_bare>\"")
+	# PATCHES EARLIER BUILDS WROTE with a declared device in them: read, never rewritten.
+	target_compile_definitions(test_clap_guest PRIVATE "FEATHERS_DECLARED_PATCH_DIR=\"${CMAKE_SOURCE_DIR}/tests/fixtures/declared_patches\"")
+endif()
 if(FEATHERS_EXAMPLE_GUEST_CONDUIT)
 	include(${CMAKE_SOURCE_DIR}/cmake/ExampleGuestConduit.cmake)
 	if(FEATHERS_EXAMPLE_GUEST_CONDUIT_PATH)

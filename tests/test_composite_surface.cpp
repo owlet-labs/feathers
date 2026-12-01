@@ -275,6 +275,48 @@ TEST_CASE("the device SDK includes only itself and the standard library, so its 
 	CHECK(quotedIncludes >= 3); // non-vacuity: the SDK's headers do include one another
 }
 
+TEST_CASE("the opt-in guest headers include only the standard library and CLAP and each other and are MIT as is the demo built on them") {
+	// THE GUEST HEADERS ARE A THIRD PARTY'S TO TAKE ALONE, so they reach for nothing of ours, not even the rest of the SDK; and the demo plugin that shows them
+	// reaches for nothing but them, CLAP, the standard library, its windowing system and its own files.
+	const std::filesystem::path sdk(FEATHERS_DEVICE_SDK_DIR);
+	const std::filesystem::path headers = sdk / "include" / "guest";
+	const std::filesystem::path demo = sdk / ".." / ".." / "examples" / "guest-demo";
+	for (const auto& [root, isDemo] : { std::pair<std::filesystem::path, bool> { headers, false }, { demo, true } }) {
+		REQUIRE(std::filesystem::exists(root));
+		int filesRead = 0;
+		for (const auto& entry : std::filesystem::recursive_directory_iterator(root)) {
+			if (!entry.is_regular_file()) {
+				continue;
+			}
+			CAPTURE(entry.path().string());
+			std::ifstream in(entry.path());
+			REQUIRE(in.good());
+			++filesRead;
+			bool sawMit = false;
+			std::string line;
+			while (std::getline(in, line)) {
+				sawMit = sawMit || line.find("SPDX-License-Identifier: MIT") != std::string::npos;
+				if (line.rfind("#include", 0) != 0) {
+					continue;
+				}
+				CAPTURE(line);
+				const size_t open = line.find_first_of("<\"", 8);
+				REQUIRE(open != std::string::npos);
+				const std::string named = line.substr(open + 1, line.find_first_of(">\"", open + 1) - open - 1);
+				const bool clap = named.rfind("clap/", 0) == 0;
+				const bool guest = named.rfind("guest/", 0) == 0 && std::filesystem::exists(sdk / "include" / named);
+				const bool standard = line[open] == '<' && named.find('/') == std::string::npos && (named.find(".h") == std::string::npos || named == "stdint.h" || named == "stdbool.h" || named == "stddef.h" || named == "string.h");
+				const bool window = isDemo && (named.rfind("X11/", 0) == 0 || named == "poll.h");
+				const bool own = isDemo && line[open] == '"' && std::filesystem::exists(entry.path().parent_path() / named);
+				const bool allowed = clap || guest || standard || window || own;
+				CHECK(allowed);
+			}
+			CHECK(sawMit);
+		}
+		CHECK(filesRead >= (isDemo ? 8 : 4));
+	}
+}
+
 TEST_CASE("the one thing a host hands a device that holds devices is its catalogue, callable through "
           "the vocabulary alone") {
 	// **A DEVICE THAT HOLDS DEVICES MAY BE BUILT SEPARATELY FROM WHATEVER HOSTS IT** — a third party's

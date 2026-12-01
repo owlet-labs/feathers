@@ -43,7 +43,7 @@ visage::PopupMenu RackPadAdd::build(int key, std::vector<const device::Descripto
 size_t RackPadAdd::pick(int key, const std::vector<const device::Descriptor*>& offered, int id, const PluginOffer* plugins) {
 	const AddShortcut* shortcut = shortcutOfId(offered.size(), id);
 	// THE "Third Party" SECTION: a rescan or a retry is an action and makes no chain; a plugin makes a chain holding a `plugin` device that names it.
-	std::vector<uint8_t> pluginBody;
+	PluginArrival arrival;
 	bool pluginAdd = false;
 	if (plugins != nullptr) {
 		const PluginPick pluginPick = pluginPickOfId(offered.size(), id, *plugins);
@@ -52,15 +52,15 @@ size_t RackPadAdd::pick(int key, const std::vector<const device::Descriptor*>& o
 			return kNoChain;
 		}
 		if (pluginPick.kind == PluginPick::Kind::Add) {
-			pluginBody = pluginBodyFor(*pluginPick.plugin);
+			arrival = pluginArrivalFor(*pluginPick.plugin);
 			pluginAdd = true;
 		}
 	}
 	if (!pluginAdd && shortcut == nullptr && (id < 0 || static_cast<size_t>(id) >= offered.size())) {
 		return kNoChain; // a close, or a heading
 	}
-	const char* tag = pluginAdd ? fx::plugin::kTraits.tag : shortcut != nullptr ? shortcut->tag : offered[static_cast<size_t>(id)]->traits.tag;
-	const size_t at = model_.addKeyedChain(key, tag, history_, pluginAdd ? &pluginBody : nullptr);
+	const char* tag = pluginAdd ? arrival.tag.c_str() : shortcut != nullptr ? shortcut->tag : offered[static_cast<size_t>(id)]->traits.tag;
+	const size_t at = model_.addKeyedChain(key, tag, history_, pluginAdd ? &arrival.body : nullptr);
 	if (at == kNoChain) {
 		if (notifier_ != nullptr) {
 			notifier_->say("That device cannot go in a chain here; nothing added");

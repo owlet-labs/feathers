@@ -1414,7 +1414,8 @@ size_t rowOfValues(const device::Descriptor& d, const RackPatch::Device& in, std
 		}
 	}
 	for (size_t i = 0; i < params; ++i) {
-		if (!seen[i]) {
+		// NOT A CONTROL THAT COUNTS ONLY BELOW A COUNT (a hosted plugin's bank): a patch saved when the count could not reach it lacks nothing.
+		if (!seen[i] && d.params[i].gateFloor < 0) {
 			r.note(Kind::KeyMissing, where, d.params[i].key);
 		}
 	}

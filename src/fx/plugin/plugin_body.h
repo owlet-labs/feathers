@@ -30,7 +30,7 @@
 //     u32  format length, then the format ("clap")
 //     u32  plugin id length, then the id
 //     u32  path length, then the path the plugin was opened from (display only: never opened)
-//     u32  binding count (0..16), then per binding: u32 parameter id, u32 name length + name, f64 min, f64 max, u8 flags (1 stepped, 2 modulatable)
+//     u32  binding count (0..240), then per binding: u32 parameter id, u32 name length + name, f64 min, f64 max, u8 flags (1 stepped, 2 modulatable, 4 resting)
 //     u32  export count (0..16), then per export: u32 output id, u32 name length + name, u8 flags (1 bipolar, 2 stereo; others passed over)      (version 3)
 //     u32  blob length, then the plugin's own state (opaque to us)
 //
@@ -48,7 +48,7 @@ inline constexpr size_t kMaxBodyBytes = size_t { 32 } << 20;
 /// A STRING FIELD (format, id, path, a parameter's name) BEYOND THIS IS NOT A PLUGIN'S NAME.
 inline constexpr size_t kMaxNameBytes = 4096;
 /// HOW MANY OF THE PLUGIN'S PARAMETERS THE DEVICE'S CONTROLS CAN BE BOUND TO.
-inline constexpr size_t kBankSize = 16;
+inline constexpr size_t kBankSize = 240;
 
 /// ONE BOUND PARAMETER, as the body carries it: the plugin's own id and the declaration it had when it was bound (its name, range and
 /// whether it is stepped), so a card can name the control and the mapping is known even while the plugin is missing.
@@ -60,6 +60,9 @@ struct Binding {
 	bool stepped = false;
 	/// The plugin allows a host to modulate it (CLAP's `IS_MODULATABLE`), as it declared when this was bound.
 	bool modulatable = false;
+	/// **GIVEN ITS CONTROL BY THE HOST AND TAKEN BY NOBODY**: the control mirrors the plugin and drives nothing, and the plugin's own state is the truth for
+	/// it. A hand, a route or a host pin takes it, for good.
+	bool resting = false;
 
 	friend bool operator==(const Binding&, const Binding&) = default;
 };
@@ -129,7 +132,7 @@ inline void putDouble(std::vector<uint8_t>& out, double d) {
 		detail::putBytes(*out, reinterpret_cast<const uint8_t*>(g.name.data()), g.name.size());
 		detail::putDouble(*out, g.min);
 		detail::putDouble(*out, g.max);
-		out->push_back(static_cast<uint8_t>((g.stepped ? 1 : 0) | (g.modulatable ? 2 : 0)));
+		out->push_back(static_cast<uint8_t>((g.stepped ? 1 : 0) | (g.modulatable ? 2 : 0) | (g.resting ? 4 : 0)));
 	}
 	detail::putU32(*out, static_cast<uint32_t>(b.exports.size()));
 	for (const ExportBinding& e : b.exports) {
@@ -214,6 +217,7 @@ inline void putDouble(std::vector<uint8_t>& out, double d) {
 		const uint8_t flags = data[at++];
 		g.stepped = (flags & 1) != 0;
 		g.modulatable = (flags & 2) != 0;
+		g.resting = (flags & 4) != 0;
 		b.bindings.push_back(std::move(g));
 	}
 	if (data[0] >= kBodyVersion) {

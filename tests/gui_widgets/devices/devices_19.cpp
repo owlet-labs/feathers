@@ -164,6 +164,8 @@ struct CardServices {
 	uint32_t standing = 0;
 	/// A bit per bank control a route stands on.
 	uint32_t routed = 0;
+	/// Every bank control has a host pin on it (the masks above name the first 32 alone).
+	bool allStand = false;
 	void give(void* storage) {
 		feathers::device::LeafServices s;
 		s.host = this;
@@ -171,8 +173,9 @@ struct CardServices {
 		s.controlUse = [](void* host, feathers::DeviceInstanceId, size_t control) {
 			const auto* self = static_cast<CardServices*>(host);
 			const size_t bit = control - pl::kFirstBank;
-			return (((self->standing >> bit) & 1u) != 0u ? feathers::device::kControlHostPinned : 0u)
-			       | (((self->routed >> bit) & 1u) != 0u ? feathers::device::kControlRouted : 0u);
+			const bool pinned = self->allStand || (bit < 32u && ((self->standing >> bit) & 1u) != 0u);
+			return (pinned ? feathers::device::kControlHostPinned : 0u)
+			       | (bit < 32u && ((self->routed >> bit) & 1u) != 0u ? feathers::device::kControlRouted : 0u);
 		};
 		pl::kAudioOps.setHost(storage, s);
 	}
@@ -505,11 +508,11 @@ TEST_CASE("a Plugin card with a full bank says so under the status line and alou
 		return;
 	}
 	void* storage = r.inst->storage;
-	// SIXTEEN PARAMETERS BOUND AND EACH PINNED, none of them the probe's Mode.
+	// EVERY CONTROL BOUND AND EACH PINNED, none of them to the probe's Mode.
 	pl::Body body;
 	body.format = pl::kFormatClap;
 	body.id = probe::kPluginId;
-	for (uint32_t k = 0; k < 16; ++k) {
+	for (uint32_t k = 0; k < pl::kBankSize; ++k) {
 		pl::Binding b;
 		b.id = k == 0 ? probe::kGainParamId : 100u + k;
 		b.name = "p" + std::to_string(k);
@@ -518,7 +521,8 @@ TEST_CASE("a Plugin card with a full bank says so under the status line and alou
 	std::vector<uint8_t> bytes;
 	REQUIRE(pl::encodeBody(body, &bytes));
 	REQUIRE(pl::kBodyOps.loadState(storage, bytes.data(), bytes.size()));
-	CardServices services { r.d.get(), 0xFFFFu };
+	CardServices services { r.d.get(), 0u };
+	services.allStand = true;
 	services.give(storage);
 	struct Heard final : ui::Notifier {
 		std::vector<std::string> said;
@@ -531,7 +535,7 @@ TEST_CASE("a Plugin card with a full bank says so under the status line and alou
 	CHECK(card.noticeShown().empty());
 	CHECK_FALSE(card.listForTest().controlFor(1)->exposeToHost(nullptr));
 	(void)card.updateContent();
-	const std::string full = "16 plugin parameters in use: remove a route or a host pin to use another";
+	const std::string full = "240 plugin parameters in use: remove a route or a host pin to use another";
 	CHECK(card.noticeShown() == full);
 	CHECK(std::count(heard.said.begin(), heard.said.end(), full) == 1);
 	CHECK(card.pinnedTop() == 28.0f + 4.0f * 11.0f + 6.0f);

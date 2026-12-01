@@ -3253,6 +3253,15 @@ bool stereoLiveRelaxed(const Slot& s, size_t control) noexcept {
 
 } // namespace
 
+bool RackEngine::anyStereoAt(size_t slot) const noexcept {
+	const Slot& s = slotAtLane(slot);
+	uint64_t any = 0;
+	for (const uint64_t& word : s.stereoLive.words) {
+		any |= std::atomic_ref<uint64_t>(const_cast<uint64_t&>(word)).load(std::memory_order_relaxed);
+	}
+	return any != 0;
+}
+
 float RackEngine::resolvedFieldRForTest(size_t slot, size_t control) const {
 	float right = 0.0f;
 	// THE RIGHT EAR OF A MONO CONTROL IS ITS LEFT.

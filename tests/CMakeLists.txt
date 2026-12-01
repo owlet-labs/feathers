@@ -2456,7 +2456,7 @@ target_compile_definitions(test_rack_clap PRIVATE "FEATHERS_CLAP_PROBE_PATH=\"$<
 target_compile_definitions(test_clap_render PRIVATE "FEATHERS_CLAP_PROBE_PATH=\"$<TARGET_FILE:clap_probe>\"")
 target_link_libraries(test_clap_guest PRIVATE feathers-ui feathers-gui-bridge feathers-synth feathers-rack feathers-fx feathers-hosting feathers-warnings)
 target_include_directories(test_clap_guest PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
-target_compile_definitions(test_clap_guest PRIVATE "FEATHERS_CLAP_PROBE_PATH=\"$<TARGET_FILE:clap_probe>\"" "FEATHERS_CLAP_OTHER_PATH=\"$<TARGET_FILE:clap_probe_other>\"" "FEATHERS_CLAP_PAIR_PATH=\"$<TARGET_FILE:clap_probe_pair>\"" "FEATHERS_CLAP_ABORT_PATH=\"$<TARGET_FILE:clap_probe_abort>\"" "FEATHERS_SCAN_CHILD_PATH=\"$<TARGET_FILE:scan_child>\"")
+target_compile_definitions(test_clap_guest PRIVATE "FEATHERS_CLAP_PROBE_PATH=\"$<TARGET_FILE:clap_probe>\"" "FEATHERS_CLAP_OTHER_PATH=\"$<TARGET_FILE:clap_probe_other>\"" "FEATHERS_CLAP_PAIR_PATH=\"$<TARGET_FILE:clap_probe_pair>\"" "FEATHERS_CLAP_ABORT_PATH=\"$<TARGET_FILE:clap_probe_abort>\"" "FEATHERS_SCAN_CHILD_PATH=\"$<TARGET_FILE:scan_child>\"" "FEATHERS_BANK_PATCH_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures/plugin_bank\"")
 # THE GUEST DEMO'S TWO BUILDS (examples/guest-demo): the opt-in cases' own guest, and the same plugin without it.
 if(TARGET guest_demo)
 	add_dependencies(test_clap_guest guest_demo guest_demo_bare)

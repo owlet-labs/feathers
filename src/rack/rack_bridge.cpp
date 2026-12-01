@@ -988,15 +988,17 @@ void RackBridge::publish(const RackEngine& engine) noexcept {
 		// **BOUNDED BY THE ROW'S WIDTH** — a device using two controls costs two stores, not thirty-two.
 		const size_t present = std::min(engine.fieldsPresentAt(lane), controlStride_);
 		device::ControlMask live {};
-		for (size_t c = 0; c < present; ++c) {
-			const float modulated = engine.modulatedFieldAt(lane, c);
-			storeFloat(m_.modulated[lane * controlStride_ + c], modulated);
+		// THE ROW IN ONE READ: a device of hundreds of controls (a hosted plugin's) is published every block, and a call a control cost more than its copy.
+		std::array<float, device::kMaxDeviceFields> row;
+		const size_t read = std::min(present, row.size());
+		engine.modulatedRowAt(lane, row.data(), read);
+		const bool ears = engine.anyStereoAt(lane);
+		for (size_t c = 0; c < read; ++c) {
+			storeFloat(m_.modulated[lane * controlStride_ + c], row[c]);
 			// THE RIGHT EAR (backlog KU): the engine's while a stereo route reaches the control, the left otherwise.
-			float right = 0.0f;
-			if (engine.modulatedFieldRAt(lane, c, right)) {
+			float right = row[c];
+			if (ears && engine.modulatedFieldRAt(lane, c, right)) {
 				live.set(c);
-			} else {
-				right = modulated;
 			}
 			storeFloat(m_.modulatedR[lane * controlStride_ + c], right);
 		}

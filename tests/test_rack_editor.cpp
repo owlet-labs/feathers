@@ -1419,7 +1419,9 @@ TEST_CASE("in the rack, arming a source lights every destination knob on an open
 		if (converged == nullptr && ui::hasCustomCard(d) && ui::hasExpandedView(d)) {
 			converged = &d;
 		}
-		if (!ui::hasExpandedView(d) && (generic == nullptr || d.params.size() > generic->params.size())) {
+		// NOT ONE THAT GATES ITS OWN ROUTES (a hosted plugin's bank takes none for a control bound to nothing): its dark knobs are the rule working.
+		const bool admits = d.audio == nullptr || d.audio->routeRefusal == nullptr;
+		if (!ui::hasExpandedView(d) && admits && (generic == nullptr || d.params.size() > generic->params.size())) {
 			generic = &d;
 		}
 	}

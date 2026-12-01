@@ -1,0 +1,125 @@
+{
+	"format": "feathers.rack",
+	"major": 1,
+	"chains": [
+		[
+			{
+				"tag": "plugin",
+				"id": 1,
+				"schema": 1,
+				"view": 0,
+				"values": {
+					"bound": 2,
+					"a01": 0.6666667,
+					"a02": 0.6,
+					"a03": 0,
+					"a04": 0,
+					"a05": 0,
+					"a06": 0,
+					"a07": 0,
+					"a08": 0,
+					"a09": 0,
+					"a10": 0,
+					"a11": 0,
+					"a12": 0,
+					"a13": 0,
+					"a14": 0,
+					"a15": 0,
+					"a16": 0,
+					"modmask": 3,
+					"enabled": "On"
+				},
+				"body": {
+					"$bin": "AgQAAABjbGFwEwAAAHRlc3QuZmVhdGhlcnMucHJvYmUhAAAAL3BsdWdpbnMvZmVhdGhlcnNfY2xhcF9wcm9iZS5jbGFwAgAAAAgAAAAEAAAATW9kZQAAAAAAAAAAAAAAAAAACEABBwAAAAQAAABHYWluAAAAAAAAAAAAAAAAAAAAQAIIAAAARlBSQgAAAAA=",
+					"size": 143
+				}
+			},
+			{
+				"tag": "TRMP",
+				"id": 2,
+				"schema": 1,
+				"view": 0,
+				"values": {},
+				"body": null
+			}
+		]
+	],
+	"routes": [
+		{
+			"src": {
+				"device": 2,
+				"out": "ramp"
+			},
+			"dst": {
+				"device": 1,
+				"control": "a02"
+			},
+			"amount": 0.25
+		}
+	],
+	"macros": [
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0
+	],
+	"bipolar": [
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0
+	],
+	"macroTypes": [
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0
+	],
+	"macroNames": [
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		""
+	],
+	"canvas": {
+		"extent": 0,
+		"collapsed": false
+	},
+	"hostSlots": {
+		"capacity": 256,
+		"clock": 1,
+		"slots": [
+			{
+				"n": 0,
+				"state": "pinned",
+				"path": [
+					1
+				],
+				"tag": "plugin",
+				"key": "a01",
+				"label": "Feathers Test Probe: Mode",
+				"recent": 1,
+				"level": 0,
+				"rank": 0,
+				"chainOrder": 0,
+				"beforeAnchor": "recent"
+			}
+		]
+	}
+}

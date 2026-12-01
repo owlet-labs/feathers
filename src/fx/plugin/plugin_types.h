@@ -66,18 +66,28 @@ void setEnvOverrideAllowed(bool allowed) noexcept;
 inline constexpr const char* kFormatClap = "clap";
 
 
-// THE BANK: `kBankSize` (16) controls the user binds to the plugin's own parameters, plus one control, `bound`, that says how many are bound.
-// Control `k` of the bank is parameter `1 + k` of this device (`kFirstBank`). Each is 0..1 and drives its bound parameter linearly over the
-// parameter's own range (a stepped parameter rounds). WHICH PARAMETER A CONTROL DRIVES is not in the row: it is the device's body, so the
-// row holds only what each control is set to. `bound` is a MIRROR of the body's binding count (written by the device's `service` beat, never by a hand),
-// hidden everywhere; a bank control past it is hidden too, because a control bound to nothing changes no sound (the honesty rule).
+// THE BANK: `kBankSize` controls, each standing for one of the plugin's parameters, plus one control, `bound`, that says how many are bound. Control `k`
+// of the bank is parameter `1 + k` of this device (`kFirstBank`). Each is 0..1 and drives its bound parameter linearly over the parameter's own range
+// (a stepped parameter rounds). WHICH PARAMETER A CONTROL DRIVES is not in the row: it is the device's body, so the row holds only what each control is set
+// to. EVERY PARAMETER IS GIVEN A CONTROL as the plugin arrives, in its own order, while there are controls; such a control RESTS (it mirrors the plugin and
+// drives nothing) until a hand, a route or a host pin takes it. `bound` is a MIRROR of the body's binding count (written by the device's `service` beat,
+// never by a hand), hidden everywhere; a bank control past it is hidden too, because a control bound to nothing changes no sound (the honesty rule).
 
 inline constexpr size_t kBoundControl = 0;
 inline constexpr size_t kFirstBank = 1;
-/// The control after the bank: a MIRROR, a bit per bank control that is bound to a parameter the plugin lets a host modulate (hidden like `bound`).
+/// THE MASKS after the bank: MIRRORS, a bit per bank control that is bound to a parameter a route may reach (hidden like `bound`). The first,
+/// `modmask`, holds controls 0..15, as saved patches know it; each of the rest holds the next 24, which a field's number holds exactly.
+inline constexpr size_t kFirstMaskBits = 16;
+inline constexpr size_t kMaskBits = 24;
+inline constexpr size_t kMaskControls = 1 + (kBankSize - kFirstMaskBits + kMaskBits - 1) / kMaskBits;
 inline constexpr size_t kModMaskControl = kFirstBank + kBankSize;
+/// Which mask bank control `k`'s bit is in (0: `modmask`), and where in it.
+[[nodiscard]] constexpr size_t maskOf(size_t k) { return k < kFirstMaskBits ? 0 : 1 + (k - kFirstMaskBits) / kMaskBits; }
+[[nodiscard]] constexpr unsigned maskBitOf(size_t k) { return static_cast<unsigned>(k < kFirstMaskBits ? k : (k - kFirstMaskBits) % kMaskBits); }
 /// The last control: the device's ENABLE (a bypass: off, the signal passes dry and the plugin is not run), declared as every audio device's is, so the lane's head draws its switch.
-inline constexpr size_t kEnableControl = kModMaskControl + 1;
+inline constexpr size_t kEnableControl = kModMaskControl + kMaskControls;
+/// The controls on a compact face.
+inline constexpr size_t kFaceControls = 16;
 
 // THE EXPORT BANK (the draft mod-outputs extension, `guest/mod_outputs.h`): `kExportCount` (16) sources the device publishes, `e01`..`e16`, each bound in the body
 // to one of the plugin's declared modulation outputs by that output's stable id, prefilled in the plugin's own order. Each export has two hidden MIRRORS in the
@@ -94,14 +104,40 @@ inline constexpr size_t kFirstStereoControl = kFirstExportControl + 2 * kExportC
 inline constexpr size_t kParamCount = kFirstStereoControl + kExportCount;
 
 namespace detail {
-inline constexpr const char* kKeys[] = { "bound", "a01", "a02", "a03", "a04", "a05", "a06", "a07", "a08",
-	                                     "a09", "a10", "a11", "a12", "a13", "a14", "a15", "a16", "modmask", "enabled" };
-inline constexpr const char* kNames[] = { "Plugin Bound", "Plugin A01", "Plugin A02", "Plugin A03", "Plugin A04",
-	                                      "Plugin A05", "Plugin A06", "Plugin A07", "Plugin A08", "Plugin A09",
-	                                      "Plugin A10", "Plugin A11", "Plugin A12", "Plugin A13", "Plugin A14",
-	                                      "Plugin A15", "Plugin A16", "Plugin Modulatable", "Plugin Enabled" };
-inline constexpr const char* kShortNames[] = { nullptr, "A01", "A02", "A03", "A04", "A05", "A06", "A07", "A08",
-	                                           "A09", "A10", "A11", "A12", "A13", "A14", "A15", "A16", nullptr, nullptr };
+/// A key or a name made of words and a number, held here so that a descriptor may point at it.
+struct Word {
+	char text[24] {};
+};
+/// `lead`, then `n` in at least `width` digits, then nothing.
+[[nodiscard]] constexpr Word numbered(const char* lead, size_t n, size_t width) {
+	Word w {};
+	size_t at = 0;
+	for (; lead[at] != 0; ++at) {
+		w.text[at] = lead[at];
+	}
+	size_t digits = 1;
+	for (size_t rest = n; rest >= 10; rest /= 10) {
+		++digits;
+	}
+	digits = digits < width ? width : digits;
+	for (size_t i = digits; i-- > 0; n /= 10) {
+		w.text[at + i] = static_cast<char>('0' + n % 10);
+	}
+	return w;
+}
+template <size_t N>
+[[nodiscard]] constexpr std::array<Word, N> numberedRun(const char* lead, size_t first, size_t width) {
+	std::array<Word, N> run {};
+	for (size_t i = 0; i < N; ++i) {
+		run[i] = numbered(lead, first + i, width);
+	}
+	return run;
+}
+inline constexpr std::array<Word, kBankSize> kRowKeys = numberedRun<kBankSize>("a", 1, 2);
+inline constexpr std::array<Word, kBankSize> kRowNames = numberedRun<kBankSize>("Plugin A", 1, 2);
+inline constexpr std::array<Word, kBankSize> kRowShortNames = numberedRun<kBankSize>("A", 1, 2);
+inline constexpr std::array<Word, kMaskControls - 1> kMaskKeys = numberedRun<kMaskControls - 1>("modmask", 2, 1);
+inline constexpr std::array<Word, kMaskControls - 1> kMaskNames = numberedRun<kMaskControls - 1>("Plugin Modulatable ", 2, 1);
 inline constexpr const char* kOffOnNames[] = { "Off", "On" };
 inline constexpr const char* kExportStereoKeys[] = { "e01_st", "e02_st", "e03_st", "e04_st", "e05_st", "e06_st", "e07_st", "e08_st",
 	                                                 "e09_st", "e10_st", "e11_st", "e12_st", "e13_st", "e14_st", "e15_st", "e16_st" };
@@ -131,26 +167,31 @@ inline constexpr const char* kExportBiNames[] = { "Plugin E01 Bipolar", "Plugin 
 
 constexpr std::array<device::ParamDesc, kParamCount> makeParams() {
 	std::array<device::ParamDesc, kParamCount> p {};
-	// BOUND: a stepped count, not modulatable, no host slot, and hidden by a gate that is never open (a control whose gate is itself, with an empty mask).
-	p[0] = device::ParamDesc { .key = kKeys[0], .name = kNames[0], .min = 0.0, .max = static_cast<double>(kBankSize), .def = 0.0,
-		                       .stepped = true, .unit = device::Unit::Number, .names = {}, .modulatable = false,
-		                       .tooltip = "How many of the controls are bound to a parameter of the plugin (kept by the device)",
-		                       .gateControl = 0, .gateMask = 0, .hostSlot = false, .derived = true };
-	for (size_t k = 0; k < kBankSize; ++k) {
-		// RELEVANT WHILE `bound` > k: bits k+1 .. 16 of the gate's value mask.
-		const uint32_t mask = static_cast<uint32_t>(((uint64_t { 1 } << (kBankSize + 1)) - 1) & ~((uint64_t { 1 } << (k + 1)) - 1));
-		p[k + 1] = device::ParamDesc { .key = kKeys[k + 1], .name = kNames[k + 1], .min = 0.0, .max = 1.0, .def = 0.0,
-			                           .stepped = false, .unit = device::Unit::Number, .names = {}, .modulatable = true,
-			                           .tooltip = "A parameter of the hosted plugin, bound by touching it in the plugin's own window",
-			                           .gateControl = 0, .gateMask = mask, .shortName = kShortNames[k + 1] };
-	}
-	p[kBankSize + 1] = device::ParamDesc { .key = kKeys[kBankSize + 1], .name = kNames[kBankSize + 1], .min = 0.0, .max = 65535.0, .def = 0.0,
+	// BOUND: a stepped count, not modulatable, no host slot, and hidden by a gate that is never open (above a count it never passes).
+	constexpr int32_t kNever = static_cast<int32_t>(kBankSize);
+	p[kBoundControl] = device::ParamDesc { .key = "bound", .name = "Plugin Bound", .min = 0.0, .max = static_cast<double>(kBankSize), .def = 0.0,
 		                                   .stepped = true, .unit = device::Unit::Number, .names = {}, .modulatable = false,
-		                                   .tooltip = "Which bound controls the plugin lets a host modulate (kept by the device)",
-		                                   .gateControl = 0, .gateMask = 0, .hostSlot = false, .derived = true };
-	p[kEnableControl] = device::ParamDesc { .key = kKeys[kEnableControl], .name = kNames[kEnableControl], .min = 0.0, .max = 1.0, .def = 1.0,
-		                                   .stepped = true, .unit = device::Unit::Choice, .names = kOffOnNames, .modulatable = true,
-		                                   .tooltip = "Whether the hosted plugin runs (off: the signal passes dry and the plugin is not run)" };
+		                                   .tooltip = "How many of the controls are bound to a parameter of the plugin (kept by the device)",
+		                                   .gateControl = kBoundControl, .gateMask = 0, .hostSlot = false, .derived = true, .gateFloor = kNever };
+	for (size_t k = 0; k < kBankSize; ++k) {
+		// RELEVANT WHILE `bound` IS ABOVE `k`.
+		p[kFirstBank + k] = device::ParamDesc { .key = kRowKeys[k].text, .name = kRowNames[k].text, .min = 0.0, .max = 1.0, .def = 0.0,
+			                                    .stepped = false, .unit = device::Unit::Number, .names = {}, .modulatable = true,
+			                                    .tooltip = "A parameter of the hosted plugin",
+			                                    .gateControl = kBoundControl, .gateMask = 0, .shortName = kRowShortNames[k].text,
+			                                    .gateFloor = static_cast<int32_t>(k) };
+	}
+	for (size_t m = 0; m < kMaskControls; ++m) {
+		p[kModMaskControl + m] = device::ParamDesc { .key = m == 0 ? "modmask" : kMaskKeys[m - 1].text,
+			                                         .name = m == 0 ? "Plugin Modulatable" : kMaskNames[m - 1].text, .min = 0.0,
+			                                         .max = static_cast<double>((1u << (m == 0 ? kFirstMaskBits : kMaskBits)) - 1u), .def = 0.0,
+			                                         .stepped = true, .unit = device::Unit::Number, .names = {}, .modulatable = false,
+			                                         .tooltip = "Which bound controls the plugin lets a host modulate (kept by the device)",
+			                                         .gateControl = kBoundControl, .gateMask = 0, .hostSlot = false, .derived = true, .gateFloor = kNever };
+	}
+	p[kEnableControl] = device::ParamDesc { .key = "enabled", .name = "Plugin Enabled", .min = 0.0, .max = 1.0, .def = 1.0,
+		                                    .stepped = true, .unit = device::Unit::Choice, .names = kOffOnNames, .modulatable = true,
+		                                    .tooltip = "Whether the hosted plugin runs (off: the signal passes dry and the plugin is not run)" };
 	for (size_t k = 0; k < kExportCount; ++k) {
 		p[exportOnControl(k)] = device::ParamDesc { .key = kExportOnKeys[k], .name = kExportOnNames[k], .min = 0.0, .max = 1.0, .def = 0.0,
 			                                        .stepped = true, .unit = device::Unit::Number, .names = {}, .modulatable = false,
@@ -178,10 +219,10 @@ constexpr std::array<device::SourceDesc, kExportCount> makeOutputs() {
 	return o;
 }
 
-constexpr std::array<uint8_t, kBankSize> makeFace() {
-	std::array<uint8_t, kBankSize> f {};
-	for (size_t k = 0; k < kBankSize; ++k) {
-		f[k] = static_cast<uint8_t>(k + 1);
+constexpr std::array<uint8_t, kFaceControls> makeFace() {
+	std::array<uint8_t, kFaceControls> f {};
+	for (size_t k = 0; k < kFaceControls; ++k) {
+		f[k] = static_cast<uint8_t>(kFirstBank + k);
 	}
 	return f;
 }
@@ -189,7 +230,7 @@ constexpr std::array<uint8_t, kBankSize> makeFace() {
 
 inline constexpr std::array<device::ParamDesc, kParamCount> kParamDescs = detail::makeParams();
 inline constexpr std::array<device::SourceDesc, kExportCount> kExportOutputs = detail::makeOutputs();
-inline constexpr std::array<uint8_t, kBankSize> kFaceOrder = detail::makeFace();
+inline constexpr std::array<uint8_t, kFaceControls> kFaceOrder = detail::makeFace();
 
 inline constexpr const char* kTags[] = { "utility", "fx" };
 
@@ -228,8 +269,9 @@ struct Status {
 [[nodiscard]] Status statusForTest(const void* storage);
 
 /// **BINDING IS IMPLICIT** (message thread, on the instance's storage as the host files it). The card lists every parameter of the plugin; the user never manages
-/// the bank. A parameter takes a bank control only when something is to stand on it (a route, a host pin) — `acquireControl` — and one control per parameter. With no
-/// unused control left, one that nothing stands on is given to the new parameter; with all sixteen in use nothing is bound and the face says so.
+/// the bank. Parameters are given bank controls as the plugin arrives, one each, and those rest (see THE BANK). A parameter past the bank's size takes one
+/// when something is to stand on it (a hand, a route, a host pin) — `acquireControl`: one nothing stands on, a resting one first; with every control in
+/// use nothing is bound and the face says so.
 
 /// ONE PARAMETER AS THE CARD LISTS IT: the plugin's automatable ones it does not hide, in its order.
 struct ParamRow {
@@ -248,9 +290,10 @@ struct ParamRow {
 [[nodiscard]] const ParamRow* paramRow(const void* storage, size_t index);
 /// A count that moves whenever the list was read again (another plugin, a rescan).
 [[nodiscard]] uint32_t listGeneration(const void* storage);
-/// The bank control that drives parameter `id`, or -1.
+/// The bank control that drives parameter `id`, or -1: a resting one drives nothing yet and is not answered.
 [[nodiscard]] int controlOf(const void* storage, uint32_t id);
-/// THE CONTROL FOR PARAMETER `id`, taken now if it has none: -1 when all sixteen are in use (the face then says so) or the plugin has no such parameter.
+/// THE CONTROL FOR PARAMETER `id`, taken now if it has none or its own rests: -1 when every control is in use (the face then says so) or the plugin has no
+/// such parameter.
 int acquireControl(void* storage, uint32_t id);
 /// THE PARAMETER'S VALUE in the plugin's units (a write still on its way to the plugin is answered as written), and the plugin's words for a value.
 [[nodiscard]] double paramValueOf(void* storage, uint32_t id);
@@ -325,7 +368,7 @@ struct FaceInfo {
 	/// The parameter last touched, in the plugin's editor or in the list (-1: none yet), and a count that moves with every touch.
 	int64_t lastTouched = -1;
 	uint32_t touches = 0;
-	/// How many times a control was asked for with all sixteen in use, and how many times Escape was pressed in the editor's frame.
+	/// How many times a control was asked for with every one in use, and how many times Escape was pressed in the editor's frame.
 	uint32_t refusals = 0;
 	uint32_t escapes = 0;
 };
@@ -334,7 +377,8 @@ struct FaceInfo {
 inline constexpr const char* kUnreadDeclarationMessage = "this version can't read its declaration";
 
 /// WHAT THE FACE SAYS WHEN A TOUCH FINDS NO CONTROL TO GIVE.
-inline constexpr const char* kBankFullMessage = "16 plugin parameters in use: remove a route or a host pin to use another";
+inline constexpr const char* kBankFullMessage = "240 plugin parameters in use: remove a route or a host pin to use another";
+static_assert(kBankSize == 240, "the message says the bank's size");
 [[nodiscard]] FaceInfo faceInfo(const void* storage);
 void setEditorGlowColor(void* storage, uint32_t rgb);
 /// **PUBLISH WHAT THE PLUGIN'S OWN EDITOR READS, NOW** (the draft param-mod-display extension, `guest/param_mod_display.h`; message thread): the bindings, the

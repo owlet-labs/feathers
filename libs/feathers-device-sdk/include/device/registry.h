@@ -563,6 +563,7 @@ struct LeafServices {
 	/// **THE NAMES THE DAW SHOULD SEE ON THIS DEVICE'S HOST SLOTS** — the leaf's counterpart of a container's `HostSlotLink::captions`: `captions` names some of its controls
 	/// (a hosted plugin names a bound control after the parameter it drives), replacing any it gave before; an empty span takes them all back and the declared captions return.
 	/// A slot on a named control is relabelled at once, so the host hears the change. MESSAGE THREAD. APPENDED.
+	/// BANK-INTERNAL: the hosted Plugin device's alone, and not part of the contract a device outside this tree builds on.
 	void (*setSlotCaptions)(void* host, DeviceInstanceId self, std::span<const HostSlotCaption> captions) = nullptr;
 	/// **WHAT STANDS ON ONE OF THIS DEVICE'S CONTROLS**, a bit set of `kControlRouted`, `kControlHostPinned` and `kControlHostAutomated`: a device that hands its
 	/// controls out (a hosted plugin's bank) asks before it takes one back. MESSAGE THREAD. APPENDED.
@@ -853,6 +854,7 @@ struct AudioOps {
 	/// `ParamDesc::modulatable` is static but whose meaning is not (the hosted Plugin's bank: bound to a plugin parameter that may or may not be
 	/// modulatable, or to none). Returns a static string the host may show; null for every control a device does not restrict. NULL IS THE
 	/// DECLARATION of a device that admits every route its descriptor does. APPENDED.
+	/// BANK-INTERNAL: the hosted Plugin device's alone, and not part of the contract a device outside this tree builds on.
 	const char* (*routeRefusal)(const float* fields, size_t fieldsPresent, size_t control) = nullptr;
 	/// **A TIMER THE DEVICE REGISTERED THROUGH `LeafServices::registerTimer` FIRED**, MESSAGE THREAD. APPENDED.
 	void (*onTimer)(void* storage, uint32_t timerId) = nullptr;
@@ -862,6 +864,7 @@ struct AudioOps {
 	/// `routeRefusal`, for a control whose `ParamDesc::hostSlot` is static but whose meaning is not (a hosted plugin's bank control bound to no parameter: a slot on it would
 	/// declare a parameter the DAW can move and nothing hears). Asked when a slot is offered (a touch, a pin); returns a static string the host may show. NULL admits
 	/// every control the descriptor does. APPENDED.
+	/// BANK-INTERNAL: the hosted Plugin device's alone, and not part of the contract a device outside this tree builds on.
 	const char* (*slotRefusal)(const float* fields, size_t fieldsPresent, size_t control) = nullptr;
 };
 

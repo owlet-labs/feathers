@@ -85,6 +85,32 @@
 
 /// Which controls hear their right ear, under a name Xlib's macro of the same spelling leaves alone.
 using EarControls = feathers::device::ControlMask;
+#include "test_heap.h"
+
+namespace {
+/// THIS THREAD'S ALLOCATIONS WHILE A CASE COUNTS THEM: what a block run from it takes from the heap.
+thread_local bool gCountAllocations = false;
+thread_local size_t gAllocations = 0;
+void* countedAlloc(std::size_t n) {
+	gAllocations += gCountAllocations ? 1u : 0u;
+	void* p = feathers::test::heapAlloc(n);
+	if (p == nullptr) {
+		throw std::bad_alloc();
+	}
+	return p;
+}
+} // namespace
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+void* operator new(std::size_t n) { return countedAlloc(n); }
+void* operator new[](std::size_t n) { return countedAlloc(n); }
+void operator delete(void* p) noexcept { feathers::test::heapFree(p); }
+void operator delete[](void* p) noexcept { feathers::test::heapFree(p); }
+void operator delete(void* p, std::size_t) noexcept { feathers::test::heapFree(p); }
+void operator delete[](void* p, std::size_t) noexcept { feathers::test::heapFree(p); }
+#include "nothrow_new_forwarding.h"
+#pragma GCC diagnostic pop
 
 #if defined(__linux__)
 #include <chrono>
@@ -812,7 +838,13 @@ TEST_CASE("a parameter move by the plugin itself becomes our base, and is not ec
 	fx::plugin::Binding bound;
 	REQUIRE(fx::plugin::bindingOf(storageIn(chain, lane), 0, &bound));
 	CHECK(bound.id == probe::kGainParamId);
-	CHECK(bridge->fieldAt(id, kBound) == 1.0f);
+	CHECK_FALSE(bound.resting);
+	// THE OTHER PARAMETER IS GIVEN THE NEXT CONTROL, resting.
+	CHECK(bridge->fieldAt(id, kBound) == 2.0f);
+	fx::plugin::Binding other;
+	REQUIRE(fx::plugin::bindingOf(storageIn(chain, lane), 1, &other));
+	CHECK(other.id == probe::kModeParamId);
+	CHECK(other.resting);
 	CHECK(bridge->fieldAt(id, kBank0) == doctest::Approx(0.25f));
 	runBlock(chain);
 
@@ -839,7 +871,100 @@ TEST_CASE("a parameter move by the plugin itself becomes our base, and is not ec
 	CHECK(rep.events[0].value == doctest::Approx(1.0));
 }
 
-TEST_CASE("a parameter takes a bank control only when one is asked for and one parameter never takes two") {
+
+// A MEASUREMENT, NOT A CHECK: run with FEATHERS_BENCH set. One hosted plugin of some 240 listed parameters: the time of a 512-frame block (eight pieces) with
+// its bank controls idle and with each routed from a source that moves every piece, the time of one message-thread beat, and the bytes of its saved body.
+TEST_CASE("bench: a hosted plugin's block and beat with bank controls idle and routed") {
+	if (std::getenv("FEATHERS_BENCH") == nullptr) {
+		return;
+	}
+	hosting::Module module;
+	std::string error;
+	REQUIRE_MESSAGE(module.open(kProbePath, error), error);
+	const auto say = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_extra_params"));
+	REQUIRE(say != nullptr);
+	say(298);
+	struct Run {
+		size_t taken;
+		bool routed;
+	};
+	for (const Run run : { Run { 0, false }, Run { 16, false }, Run { 16, true }, Run { 240, false }, Run { 240, true } }) {
+		if (run.taken > fx::plugin::kBankSize) {
+			continue;
+		}
+		setGuestPath(kProbePath);
+		rack::InnerChain chain { rack::kRackAxes };
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		const size_t lane = seatPlugin(chain);
+		const DeviceInstanceId id = idIn(chain, lane);
+		const DeviceInstanceId ramp = chain.bridge()->addDevice(kRampDesc.traits.tag);
+		REQUIRE(ramp != kNoInstance);
+		chain.bridge()->drain();
+		void* storage = storageIn(chain, lane);
+		service(chain, lane);
+		size_t taken = 0;
+		size_t routed = 0;
+		for (uint32_t i = 0; taken < run.taken && i < 298; ++i) {
+			if (i % 10 == 3 || i % 10 == 5) {
+				continue;
+			}
+			const int k = fx::plugin::acquireControl(storage, probe::kExtraParamId + i);
+			REQUIRE(k >= 0);
+			++taken;
+			if (run.routed) {
+				const backplane::Destination dst = backplane::Destination::control(id, fx::plugin::kFirstBank + static_cast<size_t>(k));
+				chain.bridge()->setRouteAmount(backplane::Source::output(ramp, 0), dst, 0.3f);
+				routed += chain.bridge()->routeAmount(backplane::Source::output(ramp, 0), dst) != 0.0f ? 1u : 0u;
+			}
+		}
+		for (int i = 0; i < 20; ++i) {
+			service(chain, lane);
+			chain.bridge()->drain();
+			runBlock(chain, 512);
+		}
+		std::vector<float> in;
+		std::vector<float> out;
+		double block = 1e18;
+		for (int round = 0; round < 7; ++round) {
+			const auto from = std::chrono::steady_clock::now();
+			runOnAudioThread(chain, 600, 512, in, out);
+			block = std::min(block, std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - from).count() / 600.0);
+		}
+		// THE SPLIT, from this thread: the engine's pieces alone, and the publish of the editor's mirror alone.
+		double engineOnly = 1e18;
+		double publishOnly = 1e18;
+		std::vector<float> a(64, 0.1f);
+		std::vector<float> c(64, 0.1f);
+		for (int round = 0; round < 7; ++round) {
+			auto from = std::chrono::steady_clock::now();
+			for (int i = 0; i < 4800; ++i) {
+				chain.engine().processStereo(a.data(), c.data(), 64, backplane::unknownBlock());
+			}
+			engineOnly = std::min(engineOnly, std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - from).count() / 600.0);
+			from = std::chrono::steady_clock::now();
+			for (int i = 0; i < 600; ++i) {
+				chain.bridge()->publish(chain.engine());
+			}
+			publishOnly = std::min(publishOnly, std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - from).count() / 600.0);
+		}
+		MESSAGE("  of which, taken " << taken << " routed " << routed << ": eight engine pieces " << engineOnly << " ns, publish " << publishOnly << " ns");
+		double beat = 1e18;
+		for (int round = 0; round < 7; ++round) {
+			const auto from = std::chrono::steady_clock::now();
+			for (int i = 0; i < 50; ++i) {
+				service(chain, lane);
+			}
+			beat = std::min(beat, std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - from).count() / 50.0);
+		}
+		std::vector<uint8_t> body;
+		const device::ByteSink sink { &body, [](void* to, const uint8_t* data, size_t n) { static_cast<std::vector<uint8_t>*>(to)->assign(data, data + n); } };
+		(void)fx::plugin::kBodyOps.saveState(storage, sink);
+		MESSAGE("bank " << fx::plugin::kBankSize << " taken " << taken << " routed " << routed << ": block " << block << " ns, beat " << beat << " ns, body " << body.size() << " bytes");
+	}
+	say(0);
+}
+TEST_CASE("every parameter is given a control as the plugin arrives and the control rests until it is asked for and one parameter never takes two") {
 	setGuestPath(kProbePath);
 	rack::InnerChain chain { rack::kRackAxes };
 	chain.prepare(kRate, 4096);
@@ -853,33 +978,43 @@ TEST_CASE("a parameter takes a bank control only when one is asked for and one p
 		service(chain, lane);
 		chain.bridge()->drain();
 	};
-	// A TOUCH IN THE PLUGIN IS THE LAST TOUCHED, and binds nothing.
+	// A TOUCH IN THE PLUGIN IS THE LAST TOUCHED, and takes nothing.
 	CHECK(fx::plugin::faceInfo(storage).lastTouched == -1);
 	emitGesture(plugin, probe::kModeParamId, true);
 	emitGesture(plugin, probe::kModeParamId, false);
 	beat();
 	CHECK(fx::plugin::faceInfo(storage).lastTouched == probe::kModeParamId);
 	CHECK(fx::plugin::faceInfo(storage).touches == 1u);
-	CHECK(fx::plugin::statusForTest(storage).boundCount == 0);
-	// THIS PLUGIN BEGINS GESTURES: a value it moves by itself afterwards is not a hand.
-	emitValue(plugin, probe::kGainParamId, 1.5);
-	beat();
-	CHECK(fx::plugin::faceInfo(storage).lastTouched == probe::kModeParamId);
-	// ASKED FOR: the stepped Mode takes control 0, as the plugin declares it.
-	CHECK(fx::plugin::controlOf(storage, probe::kModeParamId) == -1);
-	REQUIRE(fx::plugin::acquireControl(storage, probe::kModeParamId) == 0);
-	chain.bridge()->drain();
+	// BOTH HAVE A CONTROL, in the plugin's order, as it declares them; both rest, and a resting control is answered as none.
+	CHECK(fx::plugin::statusForTest(storage).boundCount == 2);
+	CHECK(chain.bridge()->fieldAt(id, kBound) == 2.0f);
 	fx::plugin::Binding got;
 	REQUIRE(fx::plugin::bindingOf(storage, 0, &got));
+	CHECK(got.id == probe::kGainParamId);
+	CHECK(got.resting);
+	REQUIRE(fx::plugin::bindingOf(storage, 1, &got));
 	CHECK(got.id == probe::kModeParamId);
+	CHECK(got.resting);
 	CHECK(got.name == "Mode");
 	CHECK(got.stepped);
 	CHECK(got.min == probe::kModeMin);
 	CHECK(got.max == probe::kModeMax);
-	CHECK(chain.bridge()->fieldAt(id, kBound) == 1.0f);
+	// THIS PLUGIN BEGINS GESTURES: a value it moves by itself afterwards is not a hand.
+	emitValue(plugin, probe::kGainParamId, 1.5);
+	beat();
+	CHECK(fx::plugin::faceInfo(storage).lastTouched == probe::kModeParamId);
+	// ASKED FOR: the stepped Mode's own control is taken.
+	CHECK(fx::plugin::controlOf(storage, probe::kModeParamId) == -1);
+	REQUIRE(fx::plugin::acquireControl(storage, probe::kModeParamId) == 1);
+	chain.bridge()->drain();
+	CHECK(fx::plugin::controlOf(storage, probe::kModeParamId) == 1);
+	REQUIRE(fx::plugin::bindingOf(storage, 1, &got));
+	CHECK_FALSE(got.resting);
+	REQUIRE(fx::plugin::bindingOf(storage, 0, &got));
+	CHECK(got.resting);
 	// ONE PARAMETER, ONE CONTROL.
-	CHECK(fx::plugin::acquireControl(storage, probe::kModeParamId) == 0);
-	CHECK(fx::plugin::acquireControl(storage, probe::kGainParamId) == 1);
+	CHECK(fx::plugin::acquireControl(storage, probe::kModeParamId) == 1);
+	CHECK(fx::plugin::acquireControl(storage, probe::kGainParamId) == 0);
 	CHECK(fx::plugin::statusForTest(storage).boundCount == 2);
 	// A PARAMETER THE PLUGIN DOES NOT HAVE takes none, and is not called a full bank.
 	CHECK(fx::plugin::acquireControl(storage, 999u) == -1);
@@ -958,7 +1093,7 @@ TEST_CASE("the bindings survive save and load, and the control's base reaches th
 	CHECK(got.max == probe::kModeMax);
 	CHECK_FALSE(fx::plugin::bindingOf(storage, 1, &got));
 	service(fresh, lane);
-	CHECK(fresh.bridge()->fieldAt(idIn(fresh, lane), kBound) == 1.0f);
+	CHECK(fresh.bridge()->fieldAt(idIn(fresh, lane), kBound) == 2.0f); // the other parameter is given the next
 	// OUR ROW WINS: the first block hands the new plugin the Mode the control says, 2, at time 0.
 	runBlock(fresh);
 	const probe::Report rep = reportOf(rawIn(fresh, lane));
@@ -2680,7 +2815,7 @@ TEST_CASE("a click in the plugin's editor is the touched parameter and the frame
 	runBlock(rig.chain);
 	service(rig.chain, rig.lane);
 	CHECK(fx::plugin::faceInfo(rig.storage).lastTouched == probe::kModeParamId);
-	CHECK(fx::plugin::statusForTest(rig.storage).boundCount == 0);
+	CHECK(fx::plugin::controlOf(rig.storage, probe::kModeParamId) == -1); // a click takes no control
 	CHECK(reportOf(rig.plugin).guiClicks == 1);
 
 	// AN ASSIGN RUNS: the margin is the glow's colour.
@@ -4042,7 +4177,7 @@ TEST_CASE("a late latency reaches the chain through the restart road and loses n
 	runBlock(rig.chain, 512);
 	const auto reported = [&] { return fx::plugin::kAudioOps.latencySamples(rig.storage, nullptr, 0, kRate); };
 	CHECK(reported() == 0);
-	REQUIRE(bridge->fieldAt(rig.id, kBound) == 1.0f);
+	REQUIRE(bridge->fieldAt(rig.id, kBound) == 2.0f);
 
 	// THE PLUGIN SAYS 240, AFTER ITS FIRST BLOCK: a restart is asked for, and what the chain was told does not move mid-flight.
 	probeExt(rig.plugin).setLatency(rig.plugin, 240);
@@ -4056,7 +4191,7 @@ TEST_CASE("a late latency reaches the chain through the restart road and loses n
 	// NOTHING THE USER MADE IS LOST: the same plugin instance with its state, the control still bound, the route still standing and still reaching it.
 	CHECK(rawIn(rig.chain, rig.lane) == rig.plugin);
 	CHECK(reportOf(rig.plugin).counter == 77);
-	CHECK(bridge->fieldAt(rig.id, kBound) == 1.0f);
+	CHECK(bridge->fieldAt(rig.id, kBound) == 2.0f);
 	CHECK(bridge->routeAmount(rig.source(), rig.control(0)) == 0.5f);
 	const uint32_t modsBefore = reportOf(rig.plugin).modEvents;
 	runBlock(rig.chain, 512);
@@ -5509,7 +5644,7 @@ void loadFullBank(SlotRig& rig) {
 	fx::plugin::Body body;
 	body.format = fx::plugin::kFormatClap;
 	body.id = probe::kPluginId;
-	for (uint32_t k = 0; k < 16; ++k) {
+	for (uint32_t k = 0; k < fx::plugin::kBankSize; ++k) {
 		fx::plugin::Binding b;
 		b.id = k == 0 ? probe::kGainParamId : 1000u + k;
 		b.name = "p" + std::to_string(k);
@@ -5524,6 +5659,250 @@ void loadFullBank(SlotRig& rig) {
 
 } // namespace
 
+
+// A RESTING CONTROL (a parameter given its control by the host and taken by nobody) is a mirror: it drives nothing, and the plugin's own state is its truth.
+TEST_CASE("a resting control drives nothing and follows the plugin and a patch's resting control takes what the plugin holds rather than its row") {
+	setGuestPath(kProbePath);
+	std::vector<uint8_t> body;
+	{
+		rack::InnerChain chain { rack::kRackAxes };
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		const size_t lane = seatPlugin(chain);
+		const DeviceInstanceId id = idIn(chain, lane);
+		const clap_plugin* plugin = rawIn(chain, lane);
+		const auto beat = [&] {
+			runBlock(chain);
+			service(chain, lane);
+			chain.bridge()->drain();
+		};
+		beat();
+		CHECK(chain.bridge()->fieldAt(id, kBank0) == doctest::Approx(0.25f)); // the gain's 0.5 of 0 .. 2
+		emitValue(plugin, probe::kGainParamId, 1.5);
+		beat();
+		beat();
+		CHECK(chain.bridge()->fieldAt(id, kBank0) == doctest::Approx(0.75f));
+		// A ROW WRITTEN UNDER IT SAYS NOTHING TO THE PLUGIN, and is not what the patch means by it.
+		chain.bridge()->setField(id, kBank0, 0.1f);
+		beat();
+		beat();
+		const probe::Report rep = reportOf(plugin);
+		CHECK(rep.valueEvents == 0);
+		CHECK(rep.modEvents == 0);
+		CHECK(rep.gain == 1.5);
+		CHECK(chain.bridge()->fieldAt(id, kBank0) == 0.1f);
+		body = saveChain(chain);
+	}
+	rack::InnerChain fresh { rack::kRackAxes };
+	fresh.prepare(kRate, 4096);
+	fresh.adopt(kPluginCatalogue);
+	REQUIRE(fresh.loadState(body.data(), body.size()));
+	const size_t lane = firstLane(fresh);
+	const DeviceInstanceId id = idIn(fresh, lane);
+	runBlock(fresh); // before any beat
+	fx::plugin::Binding got;
+	REQUIRE(fx::plugin::bindingOf(storageIn(fresh, lane), 0, &got));
+	CHECK(got.resting);
+	service(fresh, lane);
+	fresh.bridge()->drain();
+	runBlock(fresh);
+	// THE NEW PLUGIN HOLDS WHAT ITS OWN STATE GAVE IT (the probe's state keeps no gain, so its default): the patch's row, 0.1, was never sent over it.
+	const probe::Report rep = reportOf(rawIn(fresh, lane));
+	CHECK(rep.valueEvents == 0);
+	CHECK(rep.gain == probe::kGainDefault);
+	CHECK(fresh.bridge()->fieldAt(id, kBank0) == doctest::Approx(0.25f));
+}
+
+// WRITTEN BY AN EARLIER BUILD OF THE HOST, whose bank had sixteen controls given only on asking (read here, never regenerated): Mode on control 0 set to 2 and
+// pinned to a host slot, the gain on control 1 set to 1.2 with a source routed onto it at 0.25.
+TEST_CASE("a rack an earlier build saved with a bank of sixteen loads with its values route and pin and its other parameters are given the next controls") {
+	hosting::Module module;
+	std::string error;
+	REQUIRE_MESSAGE(module.open(kProbePath, error), error);
+	const auto say = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_extra_params"));
+	REQUIRE(say != nullptr);
+	say(1); // a parameter the file has no control for
+	std::ifstream file(std::string(FEATHERS_BANK_PATCH_DIR) + "/bank16_public.rack", std::ios::binary);
+	std::string text { std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>() };
+	REQUIRE_FALSE(text.empty());
+	// THE EARLIER BUILD'S FILE, then this build's own save of what it loaded.
+	for (const int round : { 1, 2 }) {
+		CAPTURE(round);
+		setGuestPath(kProbePath);
+		rack::RackPatch patch;
+		rack::LoadReport report;
+		REQUIRE(rack::parseRackText(text, &patch, &report));
+		rack::RackEngine engine(rack::kRackAxes, kPluginCatalogue);
+		engine.prepare(kRate, 4096);
+		rack::RackBridge top(engine, nullptr, rack::RackBridge::HostSlots::OwnPool);
+		const rack::LoadReport loaded = top.loadPatch(patch);
+		for (size_t kind = 0; kind < rack::LoadReport::kKinds; ++kind) {
+			CAPTURE(kind);
+			CHECK(loaded.countOf(static_cast<rack::LoadReport::Kind>(kind)) == 0u);
+		}
+		const DeviceInstanceId id = top.deviceAtPosition(0);
+		const DeviceInstanceId ramp = top.deviceAtPosition(1);
+		REQUIRE(ramp != kNoInstance);
+		std::vector<float> l(64, 0.1f);
+		std::vector<float> r(64, 0.1f);
+		void* storage = nullptr;
+		for (int i = 0; i < 12; ++i) {
+			top.drain();
+			engine.processStereo(l.data(), r.data(), 64, backplane::unknownBlock());
+			top.publish(engine);
+			const size_t at = engine.slotOf(id);
+			storage = engine.slotAtLane(at).storage.get();
+			engine.slotAtLane(at).desc.load()->audio->service(storage);
+			(void)top.serviceHostSlots();
+		}
+		top.drain();
+		fx::plugin::Binding got;
+		REQUIRE(fx::plugin::statusForTest(storage).boundCount == 3);
+		REQUIRE(fx::plugin::bindingOf(storage, 0, &got));
+		CHECK(got.id == probe::kModeParamId);
+		CHECK_FALSE(got.resting);
+		REQUIRE(fx::plugin::bindingOf(storage, 1, &got));
+		CHECK(got.id == probe::kGainParamId);
+		CHECK_FALSE(got.resting);
+		REQUIRE(fx::plugin::bindingOf(storage, 2, &got));
+		CHECK(got.id == probe::kExtraParamId);
+		CHECK(got.resting);
+		CHECK(top.fieldAt(id, kBank0) == doctest::Approx(2.0f / 3.0f));
+		CHECK(top.fieldAt(id, kBank0 + 1) == 0.6f);
+		CHECK(top.fieldAt(id, kBank0 + 2) == 0.25f); // the plugin's own
+		CHECK(top.routeAmount(backplane::Source::output(ramp, 0), backplane::Destination::control(id, kBank0 + 1)) == 0.25f);
+		const device::HostSlotStatus pin = top.hostSlotOf(id, kBank0);
+		CHECK(pin.state == device::HostSlotStatus::State::Pinned);
+		CHECK(pin.slot == 0u);
+		const probe::Report rep = reportOf(static_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(storage))->raw());
+		CHECK(rep.mode == 2.0);
+		CHECK(rep.gain == doctest::Approx(1.2));
+		text.clear();
+		REQUIRE(rack::rackToText(top.patch(), &text, true));
+	}
+	say(0);
+}
+
+TEST_CASE("a route and a host pin made on a resting control take it from where the plugin holds the parameter") {
+	setGuestPath(kProbePath);
+	SlotRig rig(false);
+	void* storage = rig.storage();
+	rig.settle();
+	fx::plugin::Binding got;
+	REQUIRE(fx::plugin::bindingOf(storage, 0, &got));
+	REQUIRE(got.resting);
+	const DeviceInstanceId ramp = rig.top->addDevice(kRampDesc.traits.tag);
+	REQUIRE(ramp != kNoInstance);
+	rig.settle();
+	const uint32_t modsBefore = reportOf(rig.plugin()).modEvents;
+	const uint32_t valuesBefore = reportOf(rig.plugin()).valueEvents;
+	CHECK(modsBefore == 0);
+	// THE ROUTE, made on the resting control as a list of destinations offers it.
+	const backplane::Destination gain = backplane::Destination::control(rig.dev, kBank0);
+	rig.top->setRouteAmount(backplane::Source::output(ramp, 0), gain, 0.3f);
+	rig.settle();
+	rig.settle();
+	CHECK(rig.top->routeAmount(backplane::Source::output(ramp, 0), gain) == 0.3f);
+	CHECK(fx::plugin::controlOf(storage, probe::kGainParamId) == 0);
+	REQUIRE(fx::plugin::bindingOf(storage, 0, &got));
+	CHECK_FALSE(got.resting);
+	CHECK(reportOf(rig.plugin()).modEvents > 0);
+	CHECK(reportOf(rig.plugin()).valueEvents == valuesBefore); // taken from where the plugin holds it: no value is sent
+	CHECK(reportOf(rig.plugin()).gain == probe::kGainDefault);
+	// AND A HOST PIN on the other.
+	std::string displaced;
+	REQUIRE(rig.top->exposeToHost(rig.dev, kBank0 + 1, &displaced));
+	rig.settle();
+	CHECK(fx::plugin::controlOf(storage, probe::kModeParamId) == 1);
+	REQUIRE(fx::plugin::bindingOf(storage, 1, &got));
+	CHECK_FALSE(got.resting);
+}
+
+TEST_CASE("a plugin of two thousand parameters lists them all with a control for the first of each and gives one to a parameter past them on a hand or a route or a pin") {
+	hosting::Module module;
+	std::string error;
+	REQUIRE_MESSAGE(module.open(kProbePath, error), error);
+	const auto say = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_extra_params"));
+	REQUIRE(say != nullptr);
+	say(2000);
+	setGuestPath(kProbePath);
+	{
+		SlotRig rig(false);
+		void* storage = rig.storage();
+		rig.settle();
+		// THE LIST, by the probe's contract: its two and every further one but each tenth hidden or not automatable.
+		std::vector<uint32_t> listed { probe::kGainParamId, probe::kModeParamId };
+		for (uint32_t i = 0; i < 2000; ++i) {
+			if (i % 10 != 3 && i % 10 != 5) {
+				listed.push_back(probe::kExtraParamId + i);
+			}
+		}
+		REQUIRE(fx::plugin::paramCount(storage) == listed.size());
+		for (const size_t at : { size_t { 0 }, size_t { 700 }, listed.size() - 1 }) {
+			CHECK(fx::plugin::paramRow(storage, at)->id == listed[at]);
+		}
+		CHECK(fx::plugin::statusForTest(storage).boundCount == fx::plugin::kBankSize);
+		CHECK(rig.top->fieldAt(rig.dev, kBound) == static_cast<float>(fx::plugin::kBankSize));
+		fx::plugin::Binding got;
+		for (const size_t k : { size_t { 0 }, size_t { 16 }, size_t { 100 }, fx::plugin::kBankSize - 1 }) {
+			CAPTURE(k);
+			REQUIRE(fx::plugin::bindingOf(storage, k, &got));
+			CHECK(got.id == listed[k]);
+			CHECK(got.resting);
+		}
+		// A HAND on one far past them takes the last resting control.
+		const uint32_t hand = listed[listed.size() - 1];
+		const uint32_t routed = listed[listed.size() - 2];
+		const uint32_t pinned = listed[listed.size() - 3];
+		CHECK(fx::plugin::controlOf(storage, hand) == -1);
+		const int last = static_cast<int>(fx::plugin::kBankSize) - 1;
+		REQUIRE(fx::plugin::acquireControl(storage, hand) == last);
+		rig.settle();
+		// A ROUTE on another, onto a control past the first mask's sixteen, stands and reaches the plugin.
+		REQUIRE(fx::plugin::acquireControl(storage, routed) == last - 1);
+		rig.settle();
+		const DeviceInstanceId ramp = rig.top->addDevice(kRampDesc.traits.tag);
+		REQUIRE(ramp != kNoInstance);
+		const backplane::Destination dst = backplane::Destination::control(rig.dev, kBank0 + static_cast<size_t>(last - 1));
+		rig.top->setRouteAmount(backplane::Source::output(ramp, 0), dst, 0.4f);
+		const uint32_t modsBefore = reportOf(rig.plugin()).modEvents;
+		rig.settle();
+		rig.settle();
+		CHECK(rig.top->routeAmount(backplane::Source::output(ramp, 0), dst) == 0.4f);
+		CHECK(reportOf(rig.plugin()).modEvents > modsBefore);
+		// A PIN on a third.
+		REQUIRE(fx::plugin::acquireControl(storage, pinned) == last - 2);
+		rig.settle();
+		std::string displaced;
+		REQUIRE(rig.top->exposeToHost(rig.dev, kBank0 + static_cast<size_t>(last - 2), &displaced));
+		rig.settle();
+		CHECK(rig.top->hostSlotOf(rig.dev, kBank0 + static_cast<size_t>(last - 2)).state == device::HostSlotStatus::State::Pinned);
+		// A BLOCK ALLOCATES NOTHING, with the bank full and rows taken, routed and pinned, the first after a row is taken included.
+		REQUIRE(fx::plugin::acquireControl(storage, listed[listed.size() - 4]) == last - 3);
+		rampLog().reserve(rampLog().size() + 4096); // the test's own source keeps what it said
+		gAllocations = 0;
+		gCountAllocations = true;
+		for (int i = 0; i < 20; ++i) {
+			std::fill(rig.l.begin(), rig.l.end(), 0.1f);
+			std::fill(rig.r.begin(), rig.r.end(), 0.1f);
+			rig.engine.processStereo(rig.l.data(), rig.r.data(), 64, backplane::unknownBlock()); // the audio thread's work, alone
+		}
+		const size_t inBlocks = gAllocations;
+		{
+			const std::vector<int> proof(64, 1); // the count is a real one
+			CHECK(proof.size() == 64);
+		}
+		gCountAllocations = false;
+		CHECK(inBlocks == 0);
+		CHECK(gAllocations > inBlocks);
+		// A CONTROL PAST THE BOUND ONES takes neither; one within them takes both.
+		CHECK(rig.top->recordForTest().slotRefusalOf(rig.dev, kBank0 + 100) == nullptr);
+		REQUIRE(fx::plugin::bindingOf(storage, 100, &got));
+		CHECK(got.resting); // asking changes nothing
+		CHECK(fx::plugin::faceInfo(storage).refusals == 0u);
+	}
+	say(0);
+}
 TEST_CASE("a full bank gives a further parameter a control nothing stands on and passes over a route and a host pin") {
 	ScanOnly scanOnly;
 	Desk desk;
@@ -5553,10 +5932,10 @@ TEST_CASE("a full bank gives a further parameter a control nothing stands on and
 	CHECK(got.id == probe::kGainParamId);
 	REQUIRE(fx::plugin::bindingOf(rig.storage(), 1, &got));
 	CHECK(got.id == 1001u);
-	CHECK(fx::plugin::statusForTest(rig.storage()).boundCount == 16);
+	CHECK(fx::plugin::statusForTest(rig.storage()).boundCount == fx::plugin::kBankSize);
 }
 
-TEST_CASE("with all sixteen controls in use a further parameter is refused and the face says so until one is freed") {
+TEST_CASE("with every control in use a further parameter is refused and the face says so until one is freed") {
 	ScanOnly scanOnly;
 	Desk desk;
 	placeProbe(kProbePath, desk.search() / "found.clap");
@@ -5566,13 +5945,14 @@ TEST_CASE("with all sixteen controls in use a further parameter is refused and t
 	SlotRig rig(false);
 	loadFullBank(rig);
 	std::string displaced;
-	for (size_t k = 0; k < 16; ++k) {
+	for (size_t k = 0; k < fx::plugin::kBankSize; ++k) {
+		CAPTURE(k);
 		REQUIRE(rig.top->exposeToHost(rig.dev, kBank0 + k, &displaced));
 	}
 	const auto face = [&] { return fx::plugin::faceInfo(rig.storage()); };
 	CHECK(fx::plugin::acquireControl(rig.storage(), probe::kModeParamId) == -1);
 	CHECK(face().refusals == 1u);
-	CHECK(face().status == "16 plugin parameters in use: remove a route or a host pin to use another");
+	CHECK(face().status == "240 plugin parameters in use: remove a route or a host pin to use another");
 	CHECK(fx::plugin::controlOf(rig.storage(), probe::kModeParamId) == -1);
 	// A PARAMETER THAT HAS ITS CONTROL IS NOT REFUSED, and the message goes.
 	CHECK(fx::plugin::acquireControl(rig.storage(), probe::kGainParamId) == 0);

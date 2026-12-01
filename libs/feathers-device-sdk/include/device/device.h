@@ -841,6 +841,11 @@ struct ParamDesc {
 	/// on its value, which it rewrites from its own state whenever that moves. Every sweep that edits controls and expects them to stay as set skips it, and no card or window offers it; it is still stored. Changes no stored
 	/// key. Appended LAST for `shortName`'s reason.
 	bool derived = false;
+
+	/// **…OR RELEVANT WHILE THE GATE CONTROL'S VALUE IS ABOVE THIS**: a gate that is a count, which a mask of 32 values cannot name (a hosted plugin's bank,
+	/// row k while more than k rows are bound). A patch that holds no value for such a control is not told of a new one. -1: `gateMask` decides. LAST, as
+	/// every new field is.
+	int32_t gateFloor = -1;
 };
 
 /// HOW CLOSE TO AN `offAtEnd` END A VALUE MAY SIT AND STILL BE OFF, in the control's own units — a ten-thousandth
@@ -862,6 +867,9 @@ inline constexpr double kOffEndSlack = 1.0e-4;
 		return true;
 	}
 	const long long v = std::llround(gateValue);
+	if (p.gateFloor >= 0) {
+		return v > p.gateFloor;
+	}
 	if (v < 0 || v >= 32) {
 		// OUT OF THE MASK'S REACH IS RELEVANT, NOT HIDDEN. A control that vanished because its gate
 		// held an unexpected value would be a control the player cannot get back.

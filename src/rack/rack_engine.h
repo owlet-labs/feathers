@@ -1402,6 +1402,8 @@ public:
 	/// **THE EDITOR'S RIGHT EAR** (backlog KU): true, with the right ear's resolved value, while a stereo route
 	/// reaches this control; false otherwise (draw the mono ring). Read relaxed, a frame late at worst as the left is.
 	bool modulatedFieldRAt(size_t slot, size_t control, float& right) const;
+	/// Whether a stereo route reaches ANY control of this slot: where none does, every right ear is its left.
+	[[nodiscard]] bool anyStereoAt(size_t slot) const noexcept;
 	/// **WHAT THIS ENGINE READS AROUND ONE ROUTE** (backlog PU) — the source's collapsed reading through the cell an
 	/// input from it would point at, every OTHER input into the control summed in the order `resolveEar` sums them,
 	/// the host's modulation and the span. False for a device this engine does not run, a control that is no

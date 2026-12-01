@@ -1514,17 +1514,17 @@ TEST_CASE("Esc leaves assign mode by the road a keystroke actually travels") {
 	// A HANDLER'S CALLBACK IS NOT A ROAD. That is the whole distinction this case exists for, and it
 	// is the same shape as the render rules in CLAUDE.md from the other end: invoking the callback
 	// answers "does the handler work", and the question was "does the key arrive".
-	ModFixture f;
+	ModFixture f(true);
 	ui::ModState* mod = f.gui.modForTest();
 	REQUIRE(mod != nullptr);
 
-	const visage::Point arrow = f.armPoint(backplane::Source::core(0));
+	const visage::Point arrow = f.armPoint(f.macro(0));
 	const visage::KeyEvent escape { visage::KeyCode::Escape, 0, true };
 
 	SUBCASE("armed by a real click, Esc through the real routing, disarmed") {
-		f.arm(backplane::Source::core(0));
+		f.arm(f.macro(0));
 		REQUIRE(mod->armed());
-		REQUIRE(mod->source() == backplane::Source::core(0));
+		REQUIRE(mod->source() == f.macro(0));
 
 		// WHERE THE FOCUS IS AFTER THE ARMING CLICK — the press that put the editor in this mode is
 		// the press that decides where a key goes next, so it is that press and no other that is
@@ -1538,7 +1538,7 @@ TEST_CASE("Esc leaves assign mode by the road a keystroke actually travels") {
 
 		// AND THE FOCUSED SOURCE SURVIVES IT — leaving the mode is not forgetting which source the
 		// hand was pointing.
-		CHECK(mod->source() == backplane::Source::core(0));
+		CHECK(mod->source() == f.macro(0));
 	}
 
 	SUBCASE("and it routes nothing") {
@@ -1551,14 +1551,14 @@ TEST_CASE("Esc leaves assign mode by the road a keystroke actually travels") {
 		// did to them: an exit that CLEARED the routes would pass a vacuous version of this. With a
 		// route already in it the comparison has both directions to fail in.
 		f.bridge.beginRouteGesture();
-		const backplane::Source seedSource = backplane::Source::core(1);
+		const backplane::Source seedSource = f.macro(1);
 		const backplane::Destination seedDest = backplane::Destination::core(3);
 		f.bridge.setRouteAmount(seedSource, seedDest, 0.5f);
 		f.bridge.endRouteGesture();
 		const std::vector<backplane::Route> before = routeListOf(f.bridge);
 		REQUIRE(f.bridge.routeAmount(seedSource, seedDest) == doctest::Approx(0.5f));
 
-		f.arm(backplane::Source::core(0));
+		f.arm(f.macro(0));
 		REQUIRE(mod->armed());
 		visage::Frame* focused = keyboardFocusAfterPress(f.root, arrow);
 		REQUIRE(focused != nullptr);
@@ -1573,7 +1573,7 @@ TEST_CASE("Esc leaves assign mode by the road a keystroke actually travels") {
 		// about every destination it could have reached and not only about the one a guess would name.
 		size_t fromArmed = 0;
 		f.bridge.forEachRoute([&](const backplane::Route& r) {
-			if (r.source == backplane::Source::core(0)) {
+			if (r.source == f.macro(0)) {
 				++fromArmed;
 			}
 		});
@@ -1585,8 +1585,8 @@ TEST_CASE("Esc leaves assign mode by the road a keystroke actually travels") {
 		// the key must travel the whole chain and be consumed by nobody. Swallowing it here would
 		// take it from the host for the editor's whole life, by a road that did not exist when the
 		// overlay's own case first guarded against exactly that.
-		f.arm(backplane::Source::core(0));
-		f.arm(backplane::Source::core(0)); // the same arrow again disarms
+		f.arm(f.macro(0));
+		f.arm(f.macro(0)); // the same arrow again disarms
 		REQUIRE_FALSE(mod->armed());
 
 		visage::Frame* focused = keyboardFocusAfterPress(f.root, arrow);

@@ -837,7 +837,7 @@ TEST_CASE("the strip scrolls rather than leaving its last card off the end") {
 }
 
 TEST_CASE("arming a card lights every destination and nothing else") {
-	ModFixture f;
+	ModFixture f(true);
 	std::vector<ui::Knob*> all;
 	collectKnobs(f.root, &all);
 	REQUIRE(all.size() >= 11);
@@ -869,7 +869,7 @@ TEST_CASE("arming a card lights every destination and nothing else") {
 		CHECK_FALSE(knob->mappable());
 	}
 
-	f.arm(macroSourceAt(0));
+	f.arm(f.macro(0));
 
 	size_t lit = 0;
 	size_t dimLit = 0;
@@ -1090,8 +1090,8 @@ TEST_CASE("arming a card lights every destination and nothing else") {
 TEST_CASE("holding Alt edits the parameter underneath without disarming") {
 	// Bitwig's own behaviour, and the mock's: mapping is sticky, so without a bypass every value edit
 	// during a mapping session would cost two extra clicks somewhere else.
-	ModFixture f;
-	f.arm(macroSourceAt(0));
+	ModFixture f(true);
+	f.arm(f.macro(0));
 	ui::Knob* path = f.knobFor(ParamId::Path);
 	REQUIRE(path != nullptr);
 
@@ -1145,7 +1145,7 @@ TEST_CASE("holding Alt edits the parameter underneath without disarming") {
 }
 
 TEST_CASE("the route list enumerates the focused macro, and only that one") {
-	ModFixture f;
+	ModFixture f(true);
 	auto* list = findInTree<ui::RouteList>(f.root);
 	REQUIRE(list != nullptr);
 
@@ -1155,13 +1155,13 @@ TEST_CASE("the route list enumerates the focused macro, and only that one") {
 	CHECK(list->preferredHeight() > 0.0f);
 
 	// Route Path from macro 0 and Level from macro 2, through the real knobs.
-	f.arm(macroSourceAt(0));
+	f.arm(f.macro(0));
 	ui::Knob* path = f.knobFor(ParamId::Path);
 	REQUIRE(path != nullptr);
 	const visage::Point pathCentre = f.faceCentre(path);
 	dragThroughRoot(f.root, pathCentre, { pathCentre.x, pathCentre.y - 35.0f });
 
-	f.arm(macroSourceAt(2));
+	f.arm(f.macro(2));
 	ui::Knob* level = f.knobFor(ParamId::VoiceLevel);
 	REQUIRE(level != nullptr);
 	const visage::Point levelCentre = f.faceCentre(level);
@@ -1176,7 +1176,7 @@ TEST_CASE("the route list enumerates the focused macro, and only that one") {
 	CHECK(kModDestinations[shown.front().index] == ParamId::VoiceLevel);
 
 	SUBCASE("and switching focus switches what it enumerates") {
-		f.arm(macroSourceAt(0));
+		f.arm(f.macro(0));
 		const std::vector<backplane::Destination> back = list->rows();
 		REQUIRE(back.size() == 1);
 		CHECK(kModDestinations[back.front().index] == ParamId::Path);
@@ -1184,7 +1184,7 @@ TEST_CASE("the route list enumerates the focused macro, and only that one") {
 
 	SUBCASE("the × takes a routing away, and undo brings it back") {
 		const backplane::Destination destination = shown.front();
-		const float before = f.bridge.routeAmount(macroSourceAt(2), destination);
+		const float before = f.bridge.routeAmount(f.macro(2), destination);
 		REQUIRE(before != 0.0f);
 
 		const visage::Bounds row = list->rowBounds(0);
@@ -1195,11 +1195,11 @@ TEST_CASE("the route list enumerates the focused macro, and only that one") {
 		REQUIRE(list->hitAt(cross - list->positionInWindow()).part == ui::RouteList::Part::Remove);
 		dragThroughRoot(f.root, cross, cross);
 
-		CHECK(f.bridge.routeAmount(macroSourceAt(2), destination) == 0.0f);
+		CHECK(f.bridge.routeAmount(f.macro(2), destination) == 0.0f);
 		CHECK(list->rows().empty());
 		REQUIRE(f.gui.history()->canUndo());
 		f.gui.history()->undo();
-		CHECK(f.bridge.routeAmount(macroSourceAt(2), destination) == doctest::Approx(before));
+		CHECK(f.bridge.routeAmount(f.macro(2), destination) == doctest::Approx(before));
 		CHECK(list->rows().size() == 1);
 	}
 
@@ -1210,10 +1210,10 @@ TEST_CASE("the route list enumerates the focused macro, and only that one") {
 		const visage::Point at = list->positionInWindow()
 		                         + visage::Point { row.x() + row.width() * 0.5f,
 			                                       row.y() + row.height() * 0.5f };
-		const float before = f.bridge.routeAmount(macroSourceAt(2), destination);
+		const float before = f.bridge.routeAmount(f.macro(2), destination);
 		dragThroughRoot(f.root, at, { at.x, at.y - 40.0f });
 
-		CHECK(f.bridge.routeAmount(macroSourceAt(2), destination)
+		CHECK(f.bridge.routeAmount(f.macro(2), destination)
 		      == doctest::Approx(before + 40.0f / ui::RouteList::kDragRange).epsilon(0.02));
 		CHECK(f.bridge.value(static_cast<clap_id>(ParamId::VoiceLevel)) == valueBefore);
 	}
@@ -1222,10 +1222,10 @@ TEST_CASE("the route list enumerates the focused macro, and only that one") {
 TEST_CASE("transfer chips: the chip opens a menu of every curve, applies nothing until a pick, and never covers the amount") {
 	// The reverted attempt drew its glyph over the amount and
 	// took its drag; this holds the geometry, the press, the menu and the pick apart, each by value.
-	ModFixture f;
+	ModFixture f(true);
 	auto* list = findInTree<ui::RouteList>(f.root);
 	REQUIRE(list != nullptr);
-	f.arm(macroSourceAt(2));
+	f.arm(f.macro(2));
 	ui::Knob* level = f.knobFor(ParamId::VoiceLevel);
 	REQUIRE(level != nullptr);
 	const visage::Point levelCentre = f.faceCentre(level);
@@ -1233,7 +1233,7 @@ TEST_CASE("transfer chips: the chip opens a menu of every curve, applies nothing
 	const std::vector<backplane::Destination> shown = list->rows();
 	REQUIRE(shown.size() == 1);
 	const backplane::Destination dest = shown.front();
-	const backplane::Source source = macroSourceAt(2);
+	const backplane::Source source = f.macro(2);
 	const float amountBefore = f.bridge.routeAmount(source, dest);
 	REQUIRE(amountBefore != 0.0f);
 	REQUIRE(f.bridge.routeTransfer(source, dest) == backplane::Transfer::Lin);
@@ -1310,17 +1310,17 @@ TEST_CASE("transfer chips: the chip opens a menu of every curve, applies nothing
 }
 
 TEST_CASE("PY: a vertical drag on a φ chip sets its periods, a step a pixel, with a readout while it moves, one undo step; a click still opens the menu") {
-	ModFixture f;
+	ModFixture f(true);
 	auto* list = findInTree<ui::RouteList>(f.root);
 	REQUIRE(list != nullptr);
-	f.arm(macroSourceAt(2));
+	f.arm(f.macro(2));
 	ui::Knob* level = f.knobFor(ParamId::VoiceLevel);
 	REQUIRE(level != nullptr);
 	const visage::Point levelCentre = f.faceCentre(level);
 	dragThroughRoot(f.root, levelCentre, { levelCentre.x, levelCentre.y - 20.0f });
 	REQUIRE(list->rows().size() == 1);
 	const backplane::Destination dest = list->rows().front();
-	const backplane::Source source = macroSourceAt(2);
+	const backplane::Source source = f.macro(2);
 	const ui::RouteList::Row r { kNoInstance, dest };
 
 	// THE φ ROW OF THE MENU IS THE PICK: the default periods, one undo step.
@@ -1414,17 +1414,17 @@ TEST_CASE("PY: a vertical drag on a φ chip sets its periods, a step a pixel, wi
 }
 
 TEST_CASE("PY: the chip draws the curve the engine evaluates — every kind, at several coefficients, and it redraws as a drag moves the coefficient") {
-	ModFixture f;
+	ModFixture f(true);
 	auto* list = findInTree<ui::RouteList>(f.root);
 	REQUIRE(list != nullptr);
-	f.arm(macroSourceAt(2));
+	f.arm(f.macro(2));
 	ui::Knob* level = f.knobFor(ParamId::VoiceLevel);
 	REQUIRE(level != nullptr);
 	const visage::Point levelCentre = f.faceCentre(level);
 	dragThroughRoot(f.root, levelCentre, { levelCentre.x, levelCentre.y - 20.0f });
 	REQUIRE(list->rows().size() == 1);
 	const backplane::Destination dest = list->rows().front();
-	const backplane::Source source = macroSourceAt(2);
+	const backplane::Source source = f.macro(2);
 	REQUIRE_FALSE(feathers::sourceIsBipolarNow(f.bridge, source)); // so the chip plots 0..1
 	const visage::Bounds chip = list->chipBounds(0);
 	const float half = chip.height() * 0.5f - 1.0f;
@@ -3464,7 +3464,7 @@ TEST_CASE("arming a weight arrow lights the destinations it may reach, and only 
 	// THE UI-TRUTH CASE the legality seam was written for. maySourceRouteTo refuses a weight source the
 	// three destinations the puck is made of, and `mappable` is both the glow and the gate — so an
 	// armed weight arrow must leave Path, Pos X and Pos Y dark while lighting the rest.
-	ModFixture f;
+	ModFixture f(true);
 	auto* grid = findInTree<ui::SourceGrid>(f.root);
 	REQUIRE(grid != nullptr);
 
@@ -3500,7 +3500,7 @@ TEST_CASE("arming a weight arrow lights the destinations it may reach, and only 
 
 	// AND THE CONTROL, which is what stops this passing on an arm that never happened: a macro armed
 	// the same way DOES light Path.
-	f.arm(macroSourceAt(0));
+	f.arm(f.macro(0));
 	CHECK(path->mappable());
 	// AND NOT EVERY DESTINATION LIT — the puck stayed dark — so the count above is not vacuous. This
 	// compared against the old destination TABLE's size; the knobs on the surface are the population
@@ -3736,7 +3736,7 @@ TEST_CASE("a source with several routes keeps every row reachable") {
 	//
 	// The claim is REACHABILITY rather than fit: a rail shorter than its contents is allowed, and a
 	// row a hand cannot get to is not.
-	ModFixture f;
+	ModFixture f(true);
 	auto* engineRail = findInTree<ui::EngineRail>(f.root);
 	auto* routes = findInTree<ui::RouteList>(f.root);
 	REQUIRE(engineRail != nullptr);
@@ -3767,7 +3767,7 @@ TEST_CASE("a source with several routes keeps every row reachable") {
 	// live device is offered, not every modulatable one), and a device the record does not hold.
 	std::vector<backplane::Route> full;
 	size_t reachable = 0;
-	const backplane::Source macro = macroSourceAt(0);
+	const backplane::Source macro = f.macro(0);
 	const auto offer = [&](backplane::Destination d) {
 		full.push_back({ macro, d, 0.5f });
 		// A SOUND'S IDENTITY (backlog PQ) is reached by a Relative macro only, but the RECORD keeps such a route
@@ -3809,7 +3809,7 @@ TEST_CASE("a source with several routes keeps every row reachable") {
 	// which is a second thing that has to be true; this reads the value the claim is about.
 	CHECK(f.bridge.routeAmount(macro, backplane::Destination::control(unheld, 0)) == 0.0f);
 
-	f.arm(macroSourceAt(0));
+	f.arm(f.macro(0));
 	REQUIRE(reachable > 40); // tall enough to overflow the rail, or the case asks nothing
 	REQUIRE(routes->rows().size() == reachable);
 	engineRail->resized();
@@ -3865,7 +3865,7 @@ struct RouteRowsFixture : ModFixture {
 	/// Three routes from macro 0, and the Engine rail laid out for them by an explicit resize — a known starting state
 	/// for the cases about what happens AFTER, so their red is about their own step.
 	void threeRoutesLaidOut() {
-		arm(macroSourceAt(0));
+		arm(backplane::Source::core(0));
 		route(ParamId::Path, 35.0f);
 		route(ParamId::VoiceLevel, 20.0f);
 		route(ParamId::FineTune, 20.0f);
@@ -3906,7 +3906,7 @@ struct RouteRowsFixture : ModFixture {
 TEST_CASE("the route list grows a row for each route made, with no resize, and the last row answers its ×") {
 	RouteRowsFixture f;
 	// ONE ROUTE FIRST — laid out, ticked, and right, which is the state the broken list was stuck in.
-	f.arm(macroSourceAt(0));
+	f.arm(f.macro(0));
 	f.route(ParamId::Path, 35.0f);
 	f.gui.tickForTest();
 	f.holdsEveryRow(1);
@@ -3923,9 +3923,9 @@ TEST_CASE("the route list grows a row for each route made, with no resize, and t
 	f.engineRail->setScroll(f.engineRail->maxScroll());
 	const visage::Point cross = f.crossOf(2);
 	REQUIRE(cross.y < f.engineRail->positionInWindow().y + f.engineRail->height());
-	REQUIRE(f.bridge.routeAmount(macroSourceAt(0), before[2].destination) != 0.0f);
+	REQUIRE(f.bridge.routeAmount(f.macro(0), before[2].destination) != 0.0f);
 	dragThroughRoot(f.root, cross, cross);
-	CHECK(f.bridge.routeAmount(macroSourceAt(0), before[2].destination) == 0.0f);
+	CHECK(f.bridge.routeAmount(f.macro(0), before[2].destination) == 0.0f);
 	f.gui.tickForTest();
 	f.holdsEveryRow(2);
 }
@@ -3944,14 +3944,14 @@ TEST_CASE("the route list shrinks when a route is removed, and the Engine rail's
 
 TEST_CASE("the route list is re-laid for the armed source's own count when the arm moves between sources") {
 	RouteRowsFixture f;
-	f.arm(macroSourceAt(2));
+	f.arm(f.macro(2));
 	f.route(ParamId::PosX, 20.0f);
 	f.threeRoutesLaidOut();
 	f.holdsEveryRow(3);
-	f.arm(macroSourceAt(2));
+	f.arm(f.macro(2));
 	f.gui.tickForTest();
 	f.holdsEveryRow(1);
-	f.arm(macroSourceAt(0));
+	f.arm(f.macro(0));
 	f.gui.tickForTest();
 	f.holdsEveryRow(3);
 }

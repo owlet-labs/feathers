@@ -10532,10 +10532,10 @@ TEST_CASE("fine adjust is one rule on every drag: Shift mid-drag re-anchors, and
 }
 
 TEST_CASE("fine adjust is one rule on every drag: Shift mid-drag re-anchors, and the travel after it is worth kFineAdjust — a route's amount") {
-	ModFixture f;
+	ModFixture f(true);
 	ui::ModState* mod = f.gui.modForTest();
 	REQUIRE(mod != nullptr);
-	f.arm(backplane::Source::core(0));
+	f.arm(f.macro(0));
 	REQUIRE(mod->armed());
 	ui::Knob* path = f.knobFor(ParamId::Path);
 	REQUIRE(path != nullptr);
@@ -10544,7 +10544,7 @@ TEST_CASE("fine adjust is one rule on every drag: Shift mid-drag re-anchors, and
 	const backplane::Destination dest = backplane::Destination::core(static_cast<size_t>(destination));
 	const visage::Point face = f.faceCentre(path);
 	dragThroughRoot(f.root, face, { face.x, face.y - 35.0f });
-	const auto amountNow = [&] { return f.bridge.routeAmount(backplane::Source::core(0), dest); };
+	const auto amountNow = [&] { return f.bridge.routeAmount(f.macro(0), dest); };
 	const float made = amountNow();
 	REQUIRE(made > 0.0f);
 	auto* list = findInTree<ui::RouteList>(f.root);

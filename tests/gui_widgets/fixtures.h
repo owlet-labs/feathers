@@ -566,6 +566,8 @@ TerrainWindow windowAt(double travelYCentre, double travelYSpan, double travelXS
 
 struct ExploreFixture {
 	ParamBridge bridge;
+	/// THE CASES HERE POINT A BUILT-IN MACRO AT A SOUND'S POLAR CORNERS as 'a source' (the stage has no strip): the legacy placeholder stays routable on this fixture.
+	[[maybe_unused]] const bool macroRoutes = (bridge.setBuiltInMacroRoutesAllowed(true), true);
 	/// THE SAME BRIDGE AS THE DEVICE SEAM. Cards and panels are converging onto `backplane::DeviceHost`
 	/// so the rack can build them; `BridgeDeviceHost` is what keeps Feathers handing them the parameter
 	/// road underneath, and a fixture needs one for the same reason `Gui::Impl` does.
@@ -923,6 +925,9 @@ struct ModFixture {
 		                      backplane::Destination::core(static_cast<size_t>(modDestinationIndexOf(ParamId::VoiceLevel))),
 		                      0.0f);
 		(void)bridge.takeStateDirty(); // the removal is the fixture's, not a hand's
+		// THE LEGACY FORM (not adopted) KEEPS THE BUILT-IN MACROS ROUTABLE: the cases written against `Source::core(n)` as 'a macro' that have not moved to the bound
+		// Macros 8's outputs (`f.macro(n)`, on the adopted form) are the ones that still need it. The adopted form is the product's: no route from a built-in macro.
+		bridge.setBuiltInMacroRoutesAllowed(!adoptMacros);
 		if (adoptMacros) {
 			REQUIRE(bridge.adoptBuiltInMacros());
 			bridge.setRelativeMacrosOffered(true); // as the plugin sets it: the synth's card offers Relative
@@ -954,6 +959,8 @@ struct ModFixture {
 		const size_t slot = bound != kNoInstance ? bridge.rackSlotOf(bound) : kNoPosition;
 		return slot != kNoPosition ? const_cast<ui::MacrosCard*>(dynamic_cast<const ui::MacrosCard*>(panel->cardFrameForTest(slot))) : nullptr;
 	}
+	/// MACRO n AS A SOURCE: the bound Macros 8's output n (the built-in macros no longer take routes). Needs the adopted form.
+	[[nodiscard]] backplane::Source macro(size_t n) const { return backplane::Source::output(bridge.boundMacrosDevice(), n); }
 	[[nodiscard]] ui::MacroSlot* macroSlot(size_t n) const {
 		ui::MacrosCard* card = macrosCard();
 		return card != nullptr && n < card->slotCount() ? &card->slot(n) : nullptr;

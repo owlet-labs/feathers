@@ -684,7 +684,7 @@ TEST_CASE("GG placement: every dropdown in the editor hangs off the box it was o
 	namespace lfo = feathers::mod::lfo;
 
 	SUBCASE("a modulator card's choice box, at the top of the strip and scrolled to its end") {
-		FilterFixture f;
+		FilterFixture f(true);
 		const size_t slot = f.bridge.addRackDevice(lfo::kTraits.tag);
 		REQUIRE(slot < kMaxRackSlots);
 		f.bridge.refresh();
@@ -707,7 +707,7 @@ TEST_CASE("GG placement: every dropdown in the editor hangs off the box it was o
 	}
 
 	SUBCASE("the strip's (+) and a card's slot menu") {
-		FilterFixture f;
+		FilterFixture f(true);
 		f.panel->showAddMenu();
 		checkHangsOff(ui::lastMenuPlacementForTest(), inTop(*f.panel, f.panel->addBounds()));
 		const size_t slot = f.bridge.addRackDevice(lfo::kTraits.tag);
@@ -720,7 +720,7 @@ TEST_CASE("GG placement: every dropdown in the editor hangs off the box it was o
 	}
 
 	SUBCASE("the fx lane's (+) and a card's slot menu, with the chain full and scrolled to its end") {
-		FilterFixture f;
+		FilterFixture f(true);
 		const auto headOf = [&](size_t slot) {
 			const ui::FxCard* card = f.lane->cardAt(slot);
 			REQUIRE(card != nullptr);
@@ -742,7 +742,7 @@ TEST_CASE("GG placement: every dropdown in the editor hangs off the box it was o
 	}
 
 	SUBCASE("the filter card's Type and Slope") {
-		FilterFixture f;
+		FilterFixture f(true);
 		f.card->showTypeMenu();
 		checkHangsOff(ui::lastMenuPlacementForTest(), inTop(*f.card, f.card->typeMenuBounds()));
 		f.card->showSlopeMenu();
@@ -750,7 +750,7 @@ TEST_CASE("GG placement: every dropdown in the editor hangs off the box it was o
 	}
 
 	SUBCASE("a generic card's Choice box — the delay's Mode, in the lane") {
-		FilterFixture f;
+		FilterFixture f(true);
 		namespace dly = feathers::fx::delay;
 		const size_t slot = f.bridge.addFxDevice(dly::kTraits.tag);
 		REQUIRE(slot < feathers::kMaxFxSlots);
@@ -771,7 +771,7 @@ TEST_CASE("GG placement: every dropdown in the editor hangs off the box it was o
 	}
 
 	SUBCASE("the Engine rail's engine and the preset browser's name") {
-		FilterFixture f;
+		FilterFixture f(true);
 		ui::EngineRail* rail = findInTree<ui::EngineRail>(f.root);
 		REQUIRE(rail != nullptr);
 		ui::ValueBox* engineBox = rail->engineBoxForTest();
@@ -802,7 +802,7 @@ TEST_CASE("GG placement: every dropdown in the editor hangs off the box it was o
 		REQUIRE(knob != nullptr);
 		ui::ModState* mod = f.gui.modForTest();
 		REQUIRE(mod != nullptr);
-		mod->focus(backplane::Source::core(1));
+		mod->focus(f.macro(1));
 		mod->arm(true);
 		knob->control()->beginAmountGesture();
 		knob->control()->setAmount(0.4f);
@@ -815,7 +815,7 @@ TEST_CASE("GG placement: every dropdown in the editor hangs off the box it was o
 
 	SUBCASE("the drawn filter's band-type menu, which opens at the point pressed") {
 		namespace dr = feathers::fx::drawn;
-		FilterFixture f;
+		FilterFixture f(true);
 		ui::WidgetRegistry registry;
 		const size_t slot = f.bridge.addFxDevice(dr::kTraits.tag);
 		REQUIRE(slot < feathers::kMaxFxSlots);
@@ -2697,13 +2697,13 @@ TEST_CASE("EQ's crosshair reads the note, Hz and the curve's gain at the pointer
 	CHECK(text.find("EQ +6.0 dB") != std::string::npos);
 }
 TEST_CASE("a routed knob's right-click lists its routes, a break, then its host rows") {
-	FilterFixture f;
+	FilterFixture f(true);
 	emptyPool(f.bridge);
 	ui::ModState* mod = f.gui.modForTest();
 	REQUIRE(mod != nullptr);
 	ui::Knob* knob = filterKnob(*f.card, "filter_cutoff_wide");
 	REQUIRE(knob != nullptr);
-	const backplane::Source source = backplane::Source::core(1);
+	const backplane::Source source = f.macro(1);
 	routeInto(*mod, *knob, source, 0.4f);
 	REQUIRE(ui::inboundSources(*knob->control()).size() == 1);
 
@@ -2730,7 +2730,7 @@ TEST_CASE("a routed knob's right-click lists its routes, a break, then its host 
 TEST_CASE("a route pick from a popup left open across the card's destruction writes nothing") {
 	// THE ROUTE HALF OF THE DESTRUCTION CASE ABOVE, which covers only a host pick: the route pick holds the
 	// control by a raw pointer, and only the knob's token stands between it and a freed `DeviceControl`.
-	FilterFixture f;
+	FilterFixture f(true);
 	emptyPool(f.bridge);
 	ui::ModState* mod = f.gui.modForTest();
 	REQUIRE(mod != nullptr);
@@ -2744,7 +2744,7 @@ TEST_CASE("a route pick from a popup left open across the card's destruction wri
 	card->setModulation(mod, nullptr); // as the lane wires every card it builds (`FxLane::setModulation`)
 	ui::Knob* knob = filterKnob(*card, "filter_cutoff_wide");
 	REQUIRE(knob != nullptr);
-	const backplane::Source source = backplane::Source::core(1);
+	const backplane::Source source = f.macro(1);
 	routeInto(*mod, *knob, source, 0.4f);
 	std::optional<visage::PopupMenu> menu = knob->contextMenu();
 	REQUIRE(menu.has_value());
@@ -2753,7 +2753,7 @@ TEST_CASE("a route pick from a popup left open across the card's destruction wri
 	REQUIRE(rows[0].label == mod->sourceName(source) + "   +40%");
 
 	// SOMETHING ELSE FOCUSED AND NOTHING ARMED, so a pick that got through would show.
-	const backplane::Source other = backplane::Source::core(2);
+	const backplane::Source other = f.macro(2);
 	mod->focus(other);
 	REQUIRE_FALSE(mod->armed());
 

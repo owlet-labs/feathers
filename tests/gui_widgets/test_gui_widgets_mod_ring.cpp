@@ -207,8 +207,8 @@ TEST_CASE("arming a source lights the filter card's knobs, and a drag on one wri
 	// tenant's own declarations), and the card's knobs have to have been handed the panel's state
 	// (FilterCard::setModulation). This card was written while neither was true, so its knobs were the
 	// only ones in the editor never told — and an untold knob is silently exactly as it was.
-	FilterFixture f;
-	f.arm(macroSourceAt(0));
+	FilterFixture f(true);
+	f.arm(f.macro(0));
 
 	// DRAWN FIRST, AND LEFT SWITCHED OUT — the state a fresh instance opens in, and the state the card
 	// greys itself in (the greying is applied in draw). So everything below happens to a GREY card, on
@@ -259,7 +259,7 @@ TEST_CASE("arming a source lights the filter card's knobs, and a drag on one wri
 	const backplane::Destination destination = control->destination();
 	REQUIRE(destination.isDevice());
 	REQUIRE(destination.device == f.bridge.fxDeviceAt(0));
-	const float amount = f.bridge.routeAmount(macroSourceAt(0), destination);
+	const float amount = f.bridge.routeAmount(f.macro(0), destination);
 	// The seed plus half the drag range, the same arithmetic the tray's knobs answer to: the press
 	// creates the mock's 0.4 and 35 of 70 pixels adds another half.
 	CHECK(amount == doctest::Approx(ui::Knob::kRouteSeedAmount + 0.5f).epsilon(0.02));
@@ -446,6 +446,7 @@ TEST_CASE("a host modulating a macro shows on the macro AND on what the macro fe
 	ParamSet params;
 	QuietGuiHost host;
 	ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // this case is about the built-in macro PARAMETER and what it feeds: it deliberately probes the placeholder source
 	/// THE SAME BRIDGE AS THE DEVICE SEAM. Cards and panels are converging onto `backplane::DeviceHost`
 	/// so the rack can build them; `BridgeDeviceHost` is what keeps Feathers handing them the parameter
 	/// road underneath, and a fixture needs one for the same reason `Gui::Impl` does.
@@ -1203,7 +1204,7 @@ TEST_CASE("holding Alt over an armed knob puts its glow out, because the press w
 	// is ever told Alt went down — while every mouse event it delivers carries the server's modifier
 	// state. So the hand moving over the knob is what tells the editor, and that is the road this
 	// case drives: move events with the bit set and cleared, and the predicate the halo reads.
-	ModFixture f;
+	ModFixture f(true);
 	ui::Knob* path = f.knobFor(ParamId::Path);
 	REQUIRE(path != nullptr);
 	ui::ModState* mod = f.gui.modForTest();
@@ -1212,7 +1213,7 @@ TEST_CASE("holding Alt over an armed knob puts its glow out, because the press w
 	// witness a redraw has.
 	REQUIRE(mod->watches(path));
 
-	f.arm(macroSourceAt(0));
+	f.arm(f.macro(0));
 	REQUIRE(path->mappable());
 	REQUIRE(path->haloLit());
 	REQUIRE_FALSE(mod->bypassed());
@@ -1366,12 +1367,12 @@ TEST_CASE("on a platform that cannot report its modifiers, the tick's poll leave
 	// frame cleared the bypass that the knob's own mouse events had just set: the glow stayed lit under a held Option
 	// while the press (which reads its own event) still bypassed. The poll now runs only where the platform says it
 	// can answer (`Window::hasModifierState`); the probe's negative answer stands in for one that cannot.
-	ModFixture f;
+	ModFixture f(true);
 	ui::Knob* path = f.knobFor(ParamId::Path);
 	REQUIRE(path != nullptr);
 	ui::ModState* mod = f.gui.modForTest();
 	REQUIRE(mod != nullptr);
-	f.arm(macroSourceAt(0));
+	f.arm(f.macro(0));
 	REQUIRE(path->haloLit());
 
 	f.gui.setModifierProbeForTest(&cannotReportProbe);
@@ -1423,9 +1424,9 @@ TEST_CASE("Feathers' own routing rule is asked THROUGH the host: a weight may no
 	// IT WAS PINNED AT `params.h` LEVEL OVER THE WHOLE PAIR SPACE AND NEVER THROUGH THE HOST, so a host
 	// answering `permitAll` would have lit a weight's ring on a puck control and offered a drag the write
 	// road then refuses — the honesty rule's failure case, and invisible to every existing case.
-	ModFixture f;
+	ModFixture f(true);
 	const backplane::Source weight = backplane::Source::core(feathers::kFirstWeightSource);
-	const backplane::Source macro = macroSourceAt(0);
+	const backplane::Source macro = f.macro(0);
 	REQUIRE(feathers::isWeightSource(weight.index));
 	REQUIRE_FALSE(feathers::isWeightSource(macro.index));
 

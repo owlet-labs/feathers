@@ -34,7 +34,7 @@ TEST_CASE("IK: with a source armed, a pill routes it — the face to the AMOUNT,
 	ShaperFixture f;
 	REQUIRE(f.panel != nullptr);
 	f.panel->setModulation(&mod, &history);
-	const backplane::Source source = ui::macroSourceAt(0);
+	const backplane::Source source = backplane::Source::core(0);
 	ui::FaderPill& sub = *f.panel->pillsForTest()[0];
 	ui::FaderPill& deadzone = *f.panel->pillsForTest()[5];
 	const auto routeTo = [&](shp::Param p) {
@@ -2097,7 +2097,7 @@ TEST_CASE("a popup left open across the card's destruction writes nothing") {
 	// the card can be rebuilt under it (a nested chain's editor is rebuilt on a tick). A pick after that
 	// must reach no freed card. Under plain ctest a freed read may not fault; the ASan build of this
 	// binary is where this case earns its keep.
-	ModFixture f;
+	ModFixture f(true);
 	const MacrosSeat seat = seatMacros(f);
 	const ui::MacroMenuHooks held = seat.card->slot(1).menuHooks();
 	const ui::MacroSlot::Naming naming = seat.card->slot(1).naming();

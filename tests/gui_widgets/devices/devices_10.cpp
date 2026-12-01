@@ -36,11 +36,11 @@
 TEST_CASE("MATH card: its knobs take routes") {
 	// ARMED THROUGH THE EDITOR'S OWN `ModState` and driven by each knob's own press-and-drag — the road a
 	// hand takes. A, B and Amount are MATH's modulatable controls.
-	ModFixture f;
+	ModFixture f(true);
 	ui::ModState* mod = f.gui.modForTest();
 	REQUIRE(mod != nullptr);
 	const MathSeat seat = seatMath(f);
-	const backplane::Source m1 = backplane::Source::core(0);
+	const backplane::Source m1 = f.macro(0);
 	mod->focus(m1);
 	mod->arm(true);
 	REQUIRE(mod->armed());
@@ -301,7 +301,7 @@ TEST_CASE("a generic modulator card in the rail takes routes: M1 armed, a drag o
 	// of the card the STRIP built, armed through the editor's own `ModState`, and driven by the knob's own
 	// press-and-drag. (MATH's knobs: "MATH card: its knobs take routes".)
 	namespace trk = feathers::mod::tracker;
-	ModFixture f;
+	ModFixture f(true);
 	ui::ModState* mod = f.gui.modForTest();
 	REQUIRE(mod != nullptr);
 
@@ -331,7 +331,7 @@ TEST_CASE("a generic modulator card in the rail takes routes: M1 armed, a drag o
 	};
 	const Seat tracker = seat(trk::kTraits.tag);
 
-	const backplane::Source m1 = backplane::Source::core(0);
+	const backplane::Source m1 = f.macro(0);
 	mod->focus(m1);
 	mod->arm(true);
 	REQUIRE(mod->armed());

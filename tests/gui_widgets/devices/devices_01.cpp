@@ -501,8 +501,8 @@ TEST_CASE("undoing a route repaints the surfaces that draw one") {
 	// notify()` returns how many frames it told and `ModState::touched()` hands that on; the tally is
 	// the accumulation of those returns, so it cannot rise for a call that reached an empty list. A
 	// counter standing beside the call could.
-	ModFixture f;
-	f.arm(backplane::Source::core(0));
+	ModFixture f(true);
+	f.arm(f.macro(0));
 	ui::Knob* path = f.knobFor(ParamId::Path);
 	REQUIRE(path != nullptr);
 	const int destination = modDestinationIndexOf(ParamId::Path);
@@ -518,7 +518,7 @@ TEST_CASE("undoing a route repaints the surfaces that draw one") {
 	const size_t beforeDrag = mod->framesToldForTest();
 	const visage::Point centre = f.faceCentre(path);
 	dragThroughRoot(f.root, centre, { centre.x, centre.y - 35.0f });
-	const float amount = f.bridge.routeAmount(backplane::Source::core(0), dest);
+	const float amount = f.bridge.routeAmount(f.macro(0), dest);
 	REQUIRE(amount > 0.0f);
 	REQUIRE(mod->framesToldForTest() > beforeDrag);
 
@@ -537,7 +537,7 @@ TEST_CASE("undoing a route repaints the surfaces that draw one") {
 		f.gui.history()->undo();
 		// THE VALUE FIRST — it was already right, and a case that only checked the tally could pass
 		// on an undo that announced a change it had not made.
-		CHECK(f.bridge.routeAmount(backplane::Source::core(0), dest) == 0.0f);
+		CHECK(f.bridge.routeAmount(f.macro(0), dest) == 0.0f);
 		CHECK(mod->framesToldForTest() > told);
 	}
 
@@ -545,7 +545,7 @@ TEST_CASE("undoing a route repaints the surfaces that draw one") {
 		f.gui.history()->undo();
 		const size_t told = mod->framesToldForTest();
 		f.gui.history()->redo();
-		CHECK(f.bridge.routeAmount(backplane::Source::core(0), dest) == doctest::Approx(amount));
+		CHECK(f.bridge.routeAmount(f.macro(0), dest) == doctest::Approx(amount));
 		CHECK(mod->framesToldForTest() > told);
 	}
 }
@@ -563,8 +563,8 @@ TEST_CASE("every road that writes an amount announces it, including the fx lane'
 	//
 	// FOUND WHILE CHECKING WHETHER THE CONVENTION EXISTED, before making `RouteEdit` join it. It did
 	// not, so the fix was two lines rather than one.
-	FilterFixture f;
-	f.arm(backplane::Source::core(0));
+	FilterFixture f(true);
+	f.arm(f.macro(0));
 	ui::Knob* cutoff = f.card->knobsForTest().front().get();
 	REQUIRE(cutoff != nullptr);
 	REQUIRE(cutoff->mappable());
@@ -585,7 +585,7 @@ TEST_CASE("every road that writes an amount announces it, including the fx lane'
 	auto* control = dynamic_cast<ui::DeviceControl*>(cutoff->control());
 	REQUIRE(control != nullptr);
 	REQUIRE(control->isDestination());
-	REQUIRE(f.bridge.routeAmount(backplane::Source::core(0), control->destination()) > 0.0f);
+	REQUIRE(f.bridge.routeAmount(f.macro(0), control->destination()) > 0.0f);
 
 	// AND IT ANNOUNCED IT. Without this the fx lane's amounts move and the surfaces that list them
 	// do not.
@@ -1150,7 +1150,7 @@ TEST_CASE("a control refuses a source that cannot reach it, on every surface tha
 	namespace dh = feathers::mod::dahdsr;
 	namespace ms = feathers::mod::mseg;
 
-	FilterFixture f;
+	FilterFixture f(true);
 	ui::ModState mod;
 	ui::EditHistory history;
 
@@ -1188,7 +1188,7 @@ TEST_CASE("a control refuses a source that cannot reach it, on every surface tha
 		CHECK_FALSE(refused.routable);
 
 		// AND A MACRO, WHICH CAN REACH IT.
-		const device::ModDisplay allowed = displayWith(cutoff, backplane::Source::core(0));
+		const device::ModDisplay allowed = displayWith(cutoff, f.macro(0));
 		CHECK(allowed.isDestination);
 		CHECK(allowed.armed);
 		CHECK(allowed.routable);
@@ -1646,6 +1646,7 @@ TEST_CASE("every implementation of setAmount announces it, and the tree names th
 	// returned, so the tally cannot rise for a call that reached an empty list; and the amount is
 	// read back so a road that announced without writing cannot pass either.
 	ModFixture f(true);
+	f.bridge.setBuiltInMacroRoutesAllowed(true); // arms a built-in macro to find every control kind that can take an amount: the placeholder is the probe here
 	namespace ms = feathers::mod::mseg;
 	namespace hrm = feathers::fx::harm;
 	REQUIRE(f.bridge.addRackDevice(ms::kTraits.tag) < kMaxRackSlots);
@@ -1802,10 +1803,10 @@ TEST_CASE("the route list's own edits announce themselves, and so does a double-
 	// DRIVEN AS GESTURES, not by calling the functions: `commitAmount` and `remove` are private and
 	// the only way in is a press on a row, which is also the only way to prove the row is where the
 	// case thinks it is.
-	ModFixture f;
+	ModFixture f(true);
 	ui::ModState* mod = f.gui.modForTest();
 	REQUIRE(mod != nullptr);
-	f.arm(backplane::Source::core(0));
+	f.arm(f.macro(0));
 	REQUIRE(mod->armed());
 
 	// A ROUTE TO EDIT, made the way a hand makes one.
@@ -1816,7 +1817,7 @@ TEST_CASE("the route list's own edits announce themselves, and so does a double-
 	const backplane::Destination dest = backplane::Destination::core(static_cast<size_t>(destination));
 	const visage::Point face = f.faceCentre(path);
 	dragThroughRoot(f.root, face, { face.x, face.y - 35.0f });
-	const float made = f.bridge.routeAmount(backplane::Source::core(0), dest);
+	const float made = f.bridge.routeAmount(f.macro(0), dest);
 	REQUIRE(made > 0.0f);
 
 	auto* list = findInTree<ui::RouteList>(f.root);
@@ -1859,7 +1860,7 @@ TEST_CASE("the route list's own edits announce themselves, and so does a double-
 		const size_t told = mod->framesToldForTest();
 		dragThroughRoot(f.root, on, { on.x, on.y - 20.0f });
 		// THE VALUE MOVED — the drag is a real edit, not a press that missed.
-		CHECK(f.bridge.routeAmount(backplane::Source::core(0), dest) != doctest::Approx(made));
+		CHECK(f.bridge.routeAmount(f.macro(0), dest) != doctest::Approx(made));
 		// AND IT WAS ANNOUNCED.
 		CHECK(mod->framesToldForTest() > told);
 	}
@@ -1871,7 +1872,7 @@ TEST_CASE("the route list's own edits announce themselves, and so does a double-
 
 		const size_t told = mod->framesToldForTest();
 		dragThroughRoot(f.root, on, on);
-		CHECK(f.bridge.routeAmount(backplane::Source::core(0), dest) == 0.0f);
+		CHECK(f.bridge.routeAmount(f.macro(0), dest) == 0.0f);
 		CHECK(mod->framesToldForTest() > told);
 	}
 
@@ -1882,7 +1883,7 @@ TEST_CASE("the route list's own edits announce themselves, and so does a double-
 		const size_t told = mod->framesToldForTest();
 		const visage::Point local { path->width() * 0.5f, path->faceDiameter() * 0.5f };
 		path->processMouseDown(doubleClickAt(local.x, local.y));
-		CHECK(f.bridge.routeAmount(backplane::Source::core(0), dest) == 0.0f);
+		CHECK(f.bridge.routeAmount(f.macro(0), dest) == 0.0f);
 		CHECK(mod->framesToldForTest() > told);
 	}
 }
@@ -2459,7 +2460,7 @@ TEST_CASE("an amount gesture is one undo step on EVERY control kind, not just th
 	// CONSTRUCTED THE WAY THE RACK'S CASE CONSTRUCTS ITS CONTROL, deliberately: the claim is about the
 	// CONTROL's gesture pair, not about any widget's drag, and a road driven through a knob would be
 	// asserting the knob as well.
-	ModFixture f;
+	ModFixture f(true);
 	feathers::ui::ModState mod;
 	feathers::ui::EditHistory history;
 	namespace ms = feathers::mod::mseg;
@@ -2471,7 +2472,7 @@ TEST_CASE("an amount gesture is one undo step on EVERY control kind, not just th
 
 	// A MACRO IS THE SOURCE, because it may reach both chains — a rack source reaching its own
 	// device's control is a different question and not this one.
-	const backplane::Source source = backplane::Source::core(0);
+	const backplane::Source source = f.macro(0);
 	mod.focus(source);
 	mod.arm(true);
 	REQUIRE(mod.armed());

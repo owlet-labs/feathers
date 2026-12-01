@@ -774,7 +774,7 @@ TEST_CASE("Pattern's MIDI grip writes into the platform's cache: ~/Library/Cache
 #endif
 }
 TEST_CASE("KW: the window header's enable chip is a modulation destination — armed, a press routes the armed source into it (and again unroutes), and the chip shows the MODULATED switch") {
-	ModFixture f;
+	ModFixture f(true);
 	auto* lane = findInTree<ui::FxLane>(f.root);
 	auto* overlay = f.gui.expandedForTest();
 	REQUIRE(lane != nullptr);
@@ -808,15 +808,15 @@ TEST_CASE("KW: the window header's enable chip is a modulation destination — a
 	REQUIRE(f.deviceHost.fieldAt(device, enable) == 1.0f);
 
 	// ARMED: the press routes macro 0 into the enable at full amount, and the switch's own value stays where it was.
-	f.arm(backplane::Source::core(0));
+	f.arm(f.macro(0));
 	(void)chrome->syncEnable();
 	CHECK(chrome->enableMarksForTest().glow);
 	press();
-	CHECK(f.bridge.routeAmount(backplane::Source::core(0), dest) == 1.0f);
+	CHECK(f.bridge.routeAmount(f.macro(0), dest) == 1.0f);
 	CHECK(f.deviceHost.fieldAt(device, enable) == 1.0f);
 	// AND AGAIN: unrouted.
 	press();
-	CHECK(f.bridge.routeAmount(backplane::Source::core(0), dest) == 0.0f);
+	CHECK(f.bridge.routeAmount(f.macro(0), dest) == 0.0f);
 
 	// THE CHIP SAYS WHAT THE DEVICE IS: the hand's switch on, the modulated reading off, and the chip shows off.
 	feathers::FxChain movedFx = f.bridge.fxChain();

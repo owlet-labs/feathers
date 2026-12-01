@@ -1516,10 +1516,10 @@ TEST_CASE("hardening: the pattern lane's, the terrain's and the EQ graph's polls
 	}
 }
 TEST_CASE("hardening: the route list builds its rows once per hit test, and the geometry is the one the per-row calls gave") {
-	ModFixture f;
+	ModFixture f(true);
 	ui::ModState* mod = f.gui.modForTest();
 	REQUIRE(mod != nullptr);
-	f.arm(backplane::Source::core(0));
+	f.arm(f.macro(0));
 	REQUIRE(mod->armed());
 	// TWO ROUTES, from the one armed source.
 	for (const ParamId p : { ParamId::Path, ParamId::FineTune }) {
@@ -1529,7 +1529,7 @@ TEST_CASE("hardening: the route list builds its rows once per hit test, and the 
 		REQUIRE(destination >= 0);
 		const visage::Point face = f.faceCentre(knob);
 		dragThroughRoot(f.root, face, { face.x, face.y - 35.0f });
-		REQUIRE(f.bridge.routeAmount(backplane::Source::core(0), backplane::Destination::core(static_cast<size_t>(destination))) > 0.0f);
+		REQUIRE(f.bridge.routeAmount(f.macro(0), backplane::Destination::core(static_cast<size_t>(destination))) > 0.0f);
 	}
 	auto* list = findInTree<ui::RouteList>(f.root);
 	REQUIRE(list != nullptr);

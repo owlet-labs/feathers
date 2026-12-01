@@ -514,7 +514,7 @@ TEST_CASE("an fx control says it is modulated even when its source is not the fo
 
 	// Arm a source and put a route on this control through the control's own road, which is what a
 	// hand does — not a direct write to the table, which would prove the table and not the control.
-	const backplane::Source armed = backplane::Source::core(0); // a macro
+	const backplane::Source armed = f.macro(0); // a macro
 	mod.focus(armed);
 	mod.arm(true);
 	knob.setAmount(1.0f);
@@ -524,7 +524,7 @@ TEST_CASE("an fx control says it is modulated even when its source is not the fo
 	CHECK(knob.display().routedElsewhere == false);
 
 	SUBCASE("and the moment the focus moves, the control still says something is on it") {
-		mod.focus(backplane::Source::core(1)); // a different macro — one press on another card is all it takes
+		mod.focus(f.macro(1)); // a different macro — one press on another card is all it takes
 		mod.arm(false);
 
 		// The bar is correctly gone: nothing is routed here from the NEWLY focused source.
@@ -551,7 +551,7 @@ TEST_CASE("an fx control says it is modulated even when its source is not the fo
 		REQUIRE(otherControl < hrm::kDescriptor.params.size());
 
 		ui::FxControl other { f.bridge, f.device, hrm::kDescriptor, otherControl, &mod };
-		mod.focus(backplane::Source::core(1));
+		mod.focus(f.macro(1));
 		mod.arm(false);
 		CHECK(other.display().routedElsewhere == false);
 		CHECK(knob.display().routedElsewhere == true);
@@ -581,7 +581,7 @@ TEST_CASE("a seam control over Feathers' host says it is modulated even when its
 	CHECK(knob.display().routedElsewhere == false);
 
 	// A ROUTE THROUGH THE CONTROL'S OWN ROAD, from the armed macro.
-	const backplane::Source armed = backplane::Source::core(0);
+	const backplane::Source armed = f.macro(0);
 	mod.focus(armed);
 	mod.arm(true);
 	knob.setAmount(1.0f);
@@ -589,7 +589,7 @@ TEST_CASE("a seam control over Feathers' host says it is modulated even when its
 	CHECK(knob.display().routedElsewhere == false); // the amount speaks for the focused source's route
 
 	// FOCUS ELSEWHERE: the route is still on the control, and the control must say so.
-	mod.focus(backplane::Source::core(1));
+	mod.focus(f.macro(1));
 	mod.arm(false);
 	CHECK(knob.display().amount == doctest::Approx(0.0f));
 	CHECK(knob.display().routedElsewhere == true);
@@ -1557,7 +1557,7 @@ TEST_CASE("removing a device from the lane takes its routings with it") {
 	// it now holds" is true before the rebuild as well as after, and cardAt() answers null past the
 	// count whether or not anything moved. Both halves of the claim were satisfied by doing nothing.
 	// A probe aimed where the right and wrong answers agree is not a probe.
-	FilterFixture f;
+	FilterFixture f(true);
 	auto* lane = f.lane;
 	REQUIRE(lane != nullptr);
 
@@ -1568,7 +1568,7 @@ TEST_CASE("removing a device from the lane takes its routings with it") {
 	REQUIRE(dynamic_cast<ui::HarmCard*>(lane->cardAt(1)) != nullptr);
 	REQUIRE(dynamic_cast<ui::FilterCard*>(lane->cardAt(2)) != nullptr);
 
-	const backplane::Source kSource = backplane::Source::core(0); // Macro 1
+	const backplane::Source kSource = f.macro(0); // Macro 1
 	constexpr size_t kControl = static_cast<size_t>(fx::filter::Param::Cutoff);
 	constexpr float kAmount = 0.375f;
 
@@ -1650,14 +1650,14 @@ TEST_CASE("removing a device from the lane takes its routings with it") {
 TEST_CASE("moving a device in the lane moves its routings with it") {
 	// THE ORDER OF AN AUDIO CHAIN IS ITS SOUND, which is why reorder exists — and a move shifts
 	// everything between the two ends, so it carries exactly the same routing hazard a remove does.
-	FilterFixture f;
+	FilterFixture f(true);
 	auto* lane = f.lane;
 	REQUIRE(lane != nullptr);
 	REQUIRE(f.bridge.addFxDevice(fx::harm::kTraits.tag) == 1);
 	lane->resized();
 	REQUIRE(lane->deviceCount() == 2);
 
-	const backplane::Source kSource = backplane::Source::core(0);
+	const backplane::Source kSource = f.macro(0);
 	constexpr size_t kControl = static_cast<size_t>(fx::harm::Param::Width);
 	constexpr float kAmount = -0.25f;
 

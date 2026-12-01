@@ -1513,7 +1513,7 @@ float restatedHzToX(const visage::Bounds& plot, double hz) {
 
 TEST_CASE("OWLTT's crossover handles are full modulation targets: halo, route on press, amount stroke, live dot") {
 	namespace owl = feathers::fx::owltt;
-	FilterFixture f;
+	FilterFixture f(true);
 	const size_t slot = f.bridge.addFxDevice(owl::kTraits.tag);
 	REQUIRE(slot < feathers::kMaxFxSlots);
 	f.lane->resized();
@@ -1526,7 +1526,7 @@ TEST_CASE("OWLTT's crossover handles are full modulation targets: halo, route on
 	ui::ModState* mod = f.gui.modForTest();
 	REQUIRE(mod != nullptr);
 
-	const backplane::Source macro = backplane::Source::core(0);
+	const backplane::Source macro = f.macro(0);
 	const DeviceInstanceId id = f.bridge.fxDeviceAt(slot);
 	const size_t lowIndex = static_cast<size_t>(owl::Param::LowCrossover);
 	const backplane::Destination lowX = backplane::Destination::control(id, lowIndex);
@@ -1668,7 +1668,7 @@ TEST_CASE("OWLTT's crossover handles are full modulation targets: halo, route on
 }
 TEST_CASE("the Drawn puck is a full modulation target on both axes: route on press, a stroke per axis, a dot per axis") {
 	namespace dr = feathers::fx::drawn;
-	FilterFixture f;
+	FilterFixture f(true);
 	const size_t slot = f.bridge.addFxDevice(dr::kTraits.tag);
 	REQUIRE(slot < feathers::kMaxFxSlots);
 	f.lane->resized();
@@ -1679,7 +1679,7 @@ TEST_CASE("the Drawn puck is a full modulation target on both axes: route on pre
 	ui::ModState* mod = f.gui.modForTest();
 	REQUIRE(mod != nullptr);
 
-	const backplane::Source macro = backplane::Source::core(0);
+	const backplane::Source macro = f.macro(0);
 	const DeviceInstanceId id = f.bridge.fxDeviceAt(slot);
 	const size_t xIndex = static_cast<size_t>(dr::Param::MorphX);
 	const size_t yIndex = static_cast<size_t>(dr::Param::MorphY);

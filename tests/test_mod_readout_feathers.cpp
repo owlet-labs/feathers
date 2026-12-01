@@ -45,6 +45,7 @@ TEST_CASE("PU in Feathers: a Pattern's Scale in the strip, a macro at on, reads 
 	Synth synth { params };
 	synth.activate(48000.0, 4096);
 	ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 	BridgeDeviceHost host { bridge };
 	const size_t slot = bridge.addRackDevice(pat::kTraits.tag);
 	REQUIRE(slot < kMaxRackSlots);
@@ -90,6 +91,7 @@ TEST_CASE("PU in Feathers: a CORE parameter's readout is ParamSet's own resolve 
 	Synth synth { params };
 	synth.activate(48000.0, 4096);
 	ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 	ui::ModState mod;
 	ui::EditHistory history;
 	std::vector<float> l(256), r(256);
@@ -153,6 +155,7 @@ TEST_CASE("bipolar-macro-core: a BIPOLAR macro into a core parameter — the rea
 	Synth synth { params };
 	synth.activate(48000.0, 4096);
 	ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 	ui::ModState mod;
 	ui::EditHistory history;
 	std::vector<float> l(256), r(256);

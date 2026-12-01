@@ -456,7 +456,7 @@ TEST_CASE("OWLTT's graph handles light for the armed source and draw the routed 
 	// a macro at a band Level and see nothing change, before or after. `lookOf` and `reachOf` are what
 	// the drawing reads now, and they are what this case reads — a colour is not observable headlessly,
 	// the answer that chooses it is.
-	FilterFixture f;
+	FilterFixture f(true);
 	REQUIRE(f.bridge.addFxDevice(fx::owltt::kTraits.tag) == 1);
 	f.lane->resized();
 	auto* card = dynamic_cast<ui::OwlttCard*>(f.lane->cardAt(1));
@@ -478,7 +478,7 @@ TEST_CASE("OWLTT's graph handles light for the armed source and draw the routed 
 		const visage::Point c = graph->ringCentre(band, h);
 		return visage::Bounds { c.x - 4.0f, plan.axes[0].strokeLo, 8.0f, plan.axes[0].strokeHi - plan.axes[0].strokeLo };
 	};
-	const backplane::Source macro = backplane::Source::core(0);
+	const backplane::Source macro = f.macro(0);
 	const DeviceInstanceId owltt = f.bridge.fxDeviceAt(1);
 	const backplane::Destination lowLevel =
 	    backplane::Destination::control(owltt, static_cast<size_t>(fx::owltt::Param::LowLevel));

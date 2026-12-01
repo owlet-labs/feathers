@@ -3288,6 +3288,7 @@ TEST_CASE("the routings ride the bridge like every other thing that is not a par
 	const backplane::Source macro2 = backplane::Source::core(2);
 	const backplane::Destination param1 = backplane::Destination::core(1);
 	ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 	// A FRESH BRIDGE ROUTES EXACTLY ONE THING — the default patch's envelope into Level (backlog EF) —
 	// and nothing between host ends, which is what this case is about.
 	CHECK(routesOn(bridge) == TestRoutes { defaultEnvelopeRoute() });
@@ -3647,6 +3648,7 @@ TEST_CASE("a route the rules refuse is dropped and SAID, rather than dropped in 
 	const backplane::Source weightEnd = backplane::Source::core(weightSource);
 	const backplane::Destination puckEnd = backplane::Destination::core(puckDestination);
 	ParamBridge gate;
+	gate.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 	REQUIRE_FALSE(gate.mayRoute(weightEnd, puckEnd));
 
 	// One refused route and one ordinary one, so the case can tell "dropped the bad one" from
@@ -4787,6 +4789,7 @@ TEST_CASE("a weight source cannot be pointed at the puck") {
 	// old, so it feeds back at block rate rather than recursing — and it is foreclosed
 	// anyway. A future reader wondering whether this can be lifted should know the answer is taste.
 	feathers::ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 
 	const int path = feathers::modDestinationIndexOf(ParamId::Path);
 	const int posX = feathers::modDestinationIndexOf(ParamId::PosX);
@@ -4857,6 +4860,7 @@ TEST_CASE("the bridge's gate refuses a route whose SOURCE names a device nothing
 	// answering null for an unheld id is the record's own behaviour, not the stub's, and that is the fact
 	// this pins. Both halves, because the destination half's only bridge-level pin sat in a widget case.
 	feathers::ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 	constexpr auto kUnheld = static_cast<feathers::DeviceInstanceId>(9999);
 	REQUIRE(bridge.descriptorOf(kUnheld) == nullptr); // the premise, asked of the record
 	const feathers::DeviceInstanceId envelope = bridge.rackDeviceAt(0);
@@ -5709,6 +5713,7 @@ TEST_CASE("adding a device to the lane stamps its tag, a fresh serial, and its D
 		// 4b. The authority is the record's, reached through a bridge holding this chain, and the
 		// destination is the device's own control index rather than a column derived from its slot.
 		feathers::ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 		bridge.restoreFxChain(chain);
 		const feathers::DeviceInstanceId added = bridge.fxDeviceAt(0);
 		REQUIRE(added != feathers::kNoInstance);
@@ -5756,6 +5761,7 @@ TEST_CASE("add before: a new device lands at the anchor's CURRENT position, and 
 	namespace flt = feathers::fx::filter;
 	namespace hrm = feathers::fx::harm;
 	ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 	// A FRESH BRIDGE IS NOT AN EMPTY CHAIN — it ships with its default filter — so every position
 	// below is relative to what was there.
 	const size_t base = bridge.fxChain().count;
@@ -6000,6 +6006,7 @@ TEST_CASE("HARM may be seated now that it declares a way to render, and it rende
 		// second fx device" is no longer a way this can fail — what is left, and what the case still
 		// says, is that the device's controls are reachable and its architecture switches are not.
 		feathers::ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 		bridge.restoreFxChain(chain);
 		const feathers::DeviceInstanceId seated = bridge.fxDeviceAt(0);
 		REQUIRE(seated != feathers::kNoInstance);
@@ -6124,6 +6131,7 @@ TEST_CASE("a removed device's own routings are dropped rather than landing on it
 	// down onto its neighbour instead of dropped.
 	namespace flt = feathers::fx::filter;
 	ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 	const size_t base = bridge.fxChain().count; // a fresh bridge ships with its default filter
 	REQUIRE(bridge.addFxDevice(flt::kTraits.tag) == base);
 	REQUIRE(bridge.addFxDevice(flt::kTraits.tag) == base + 1);
@@ -6207,6 +6215,7 @@ TEST_CASE("a mutation in one chain leaves the other chain's routings exactly whe
 	namespace flt = feathers::fx::filter;
 	namespace dsr = feathers::mod::dahdsr;
 	ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 	const size_t base = bridge.fxChain().count;
 	REQUIRE(bridge.addFxDevice(flt::kTraits.tag) == base);
 	const size_t env = bridge.addRackDevice(dsr::kTraits.tag);
@@ -6377,6 +6386,7 @@ TEST_CASE("the LOAD road: a reordered, routed chain saved and loaded through the
 	namespace hrm = feathers::fx::harm;
 	namespace msg = feathers::mod::mseg;
 	ParamBridge saved;
+	saved.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 	REQUIRE(saved.addFxDevice(hrm::kTraits.tag) == 1);
 	const size_t msegSlot = saved.addRackDevice(msg::kTraits.tag);
 	REQUIRE(msegSlot < feathers::kMaxRackSlots);
@@ -6520,6 +6530,7 @@ TEST_CASE("a removed rack device comes back on undo carrying the same routes, in
 	// so this drives the bridge, which is where that road is.
 	namespace dsr = feathers::mod::dahdsr;
 	ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 	const size_t slot = bridge.addRackDevice(dsr::kTraits.tag);
 	REQUIRE(slot < feathers::kMaxRackSlots);
 	const feathers::DeviceInstanceId id = bridge.rackDeviceAt(slot);
@@ -6579,6 +6590,7 @@ TEST_CASE("a device added after a removal arrives unrouted — the ABA hazard th
 	// drop that walked only the destination half would show.
 	namespace dsr = feathers::mod::dahdsr;
 	ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 	const size_t slot = bridge.addRackDevice(dsr::kTraits.tag);
 	REQUIRE(slot < feathers::kMaxRackSlots);
 	const feathers::DeviceInstanceId doomed = bridge.rackDeviceAt(slot);
@@ -7427,6 +7439,7 @@ TEST_CASE("every control every device declares modulatable is routable, and the 
 		// while porting: `patch.route.size()` came back 0 for the filter. That trap did not exist while
 		// the destination was a coordinate, which is the shape of most of this port.
 		feathers::ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 		holdChains(bridge, chain, rack);
 		const feathers::DeviceInstanceId seated =
 		    feathers::maySitInModRack(desc) ? bridge.rackDeviceAt(0) : bridge.fxDeviceAt(0);
@@ -8053,6 +8066,7 @@ TEST_CASE("a file's route amount is clamped to the declared reach, the same as a
 	// AND THE TWO DOORS AGREE, said as a comparison rather than as two numbers that happen to match:
 	// a build that moved one bound and not the other would draw rings the loader cannot reproduce.
 	feathers::ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 	bridge.setRouteAmount(macro0, atFine, 1.0e6f);
 	CHECK(bridge.routeAmount(macro0, atFine) == doctest::Approx(amountIn(routes, macro0, atFine)));
 }
@@ -8802,6 +8816,7 @@ TEST_CASE("MEASURED: what the per-paint route reads cost, at ten routes and near
 	//
 	// NO BOUND IS ASSERTED: load on this host swings, so the case asserts correctness and reports time.
 	feathers::ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 	const feathers::backplane::Source macro = feathers::backplane::Source::core(0);
 
 	// EVERY ROUTE THROUGH THE HAND'S OWN ROAD, so what is measured is what a patch really holds.
@@ -9247,6 +9262,7 @@ feathers::backplane::Transfer transferIn(const TestRoutes& routes, feathers::bac
 TEST_CASE("transfer chips: a route's curve is saved BY LABEL, comes back from the text, and a Lin patch writes what it always wrote") {
 	using feathers::backplane::Transfer;
 	ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 	const feathers::backplane::Source macro0 = feathers::backplane::Source::core(0);
 	const int fineAt = feathers::modDestinationIndexOf(feathers::ParamId::FineTune);
 	REQUIRE(fineAt >= 0);
@@ -9323,6 +9339,7 @@ TEST_CASE("PY: a route's φ curve saves as \"phi\" with its periods keyed beside
 	using feathers::backplane::Transfer;
 	namespace dv = feathers::device;
 	ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 	const feathers::backplane::Source macro0 = feathers::backplane::Source::core(0);
 	const int fineAt = feathers::modDestinationIndexOf(feathers::ParamId::FineTune);
 	REQUIRE(fineAt >= 0);
@@ -9393,6 +9410,7 @@ TEST_CASE("unbounded devices step 7: sixty-four devices and a route to the last 
 	namespace flt = feathers::fx::filter;
 	namespace bp = feathers::backplane;
 	ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 	constexpr size_t kDevices = 64;
 	while (bridge.fxChain().count < kDevices) {
 		REQUIRE(bridge.addFxDevice(flt::kTraits.tag) != feathers::kNoPosition);
@@ -9825,6 +9843,7 @@ backplane::Destination coreOf(ParamId id) { return backplane::Destination::core(
 TEST_CASE("S2: adoptBuiltInMacros puts one bound Macros 8 at the strip's head, carries polarity, type and names, and moves every route from a built-in macro to the same output, amount and curve kept") {
 	namespace m8 = mod::macros8;
 	ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // a case about the table, not about the macros: it routes from a built-in macro as a plain source
 	const ParamId gamma = soundParam(0, SoundField::Gamma);
 	const ParamId destinationA = static_cast<ParamId>(0x31); // two core destinations a macro routes to (the S0 fixtures use the same)
 	const ParamId destinationB = static_cast<ParamId>(0x32);
@@ -9891,6 +9910,8 @@ TEST_CASE("S2: adoptBuiltInMacros puts one bound Macros 8 at the strip's head, c
 TEST_CASE("S2: with the built-in macro routes switched off a new route from a core macro is refused, taking one away is not, and a route already in a patch stays") {
 	ParamBridge bridge;
 	const backplane::Destination dest = coreOf(static_cast<ParamId>(0x31));
+	CHECK_FALSE(bridge.builtInMacroRoutesAllowed()); // the default: the columns are gone, the macros are the bound Macros 8's outputs
+	bridge.setBuiltInMacroRoutesAllowed(true);       // (a patch from before holds routes from them; this makes one as such a patch's loader does)
 	bridge.setRouteAmount(backplane::Source::core(0), dest, 0.5f);
 	REQUIRE(bridge.routeAmount(backplane::Source::core(0), dest) == 0.5f);
 	bridge.setBuiltInMacroRoutesAllowed(false);

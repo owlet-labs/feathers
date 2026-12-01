@@ -358,7 +358,7 @@ TEST_CASE("the fx lane's Backspace takes the card under the hand - even when the
 	// **THE SURVIVOR'S ROUTES ARE THE GHOST, AND THEY ARE READ AS A VALUE.** A device that is never
 	// removed never has `clearDeviceSlotRoutes` run on its lane, so it goes on modulating. "The chain
 	// got shorter" is true on the broken build too — something always went, and it was the wrong thing.
-	ModFixture f;
+	ModFixture f(true);
 	auto* lane = findInTree<ui::FxLane>(f.root);
 	REQUIRE(lane != nullptr);
 	REQUIRE(f.bridge.addFxDevice(fx::harm::kTraits.tag) == 1);
@@ -368,7 +368,7 @@ TEST_CASE("the fx lane's Backspace takes the card under the hand - even when the
 
 	// THE ROUTE INTO THE DEVICE THE HAND WILL PRESS, addressed by its ID — the only identity that
 	// survives a removal above it.
-	const backplane::Source kSource = backplane::Source::core(0); // Macro 1
+	const backplane::Source kSource = f.macro(0); // Macro 1
 	constexpr size_t kControl = static_cast<size_t>(fx::filter::Param::Cutoff);
 	const DeviceInstanceId pressed = f.bridge.fxDeviceAt(2);
 	REQUIRE(pressed != kNoInstance);

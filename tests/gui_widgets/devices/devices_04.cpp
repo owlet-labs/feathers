@@ -2477,7 +2477,7 @@ TEST_CASE("§7: inside a chain on the canvas, the chain's own arm lights its inn
 	// surprise.
 	namespace cmp = feathers::composite;
 	feathers::rack::registerChainExpandedView();
-	ModFixture f;
+	ModFixture f(true);
 	auto* lane = findInTree<ui::FxLane>(f.root);
 	REQUIRE(lane != nullptr);
 	const size_t slot = f.bridge.addFxDevice(cmp::kTraits.tag);
@@ -2573,14 +2573,14 @@ TEST_CASE("§7: inside a chain on the canvas, the chain's own arm lights its inn
 	// spelled as this rack reads them, named by the host outside and marked as from outside.
 	{
 		const std::vector<backplane::Source> listed = view->modForTest().sources();
-		const backplane::Source outerMacro = macroSourceAt(0).asOuter();
+		const backplane::Source outerMacro = f.macro(0).asOuter();
 		CHECK(std::find(listed.begin(), listed.end(), outerMacro) != listed.end());
-		CHECK(view->modForTest().sourceName(outerMacro).find(f.gui.modForTest()->sourceName(macroSourceAt(0))) != std::string::npos);
-		CHECK(view->modForTest().sourceName(outerMacro) != f.gui.modForTest()->sourceName(macroSourceAt(0)));
+		CHECK(view->modForTest().sourceName(outerMacro).find(f.gui.modForTest()->sourceName(f.macro(0))) != std::string::npos);
+		CHECK(view->modForTest().sourceName(outerMacro) != f.gui.modForTest()->sourceName(f.macro(0)));
 	}
 	// ARMED THROUGH THE STATE, not by a click on the strip's arrow: the chain window is 88 px wider since the Engine rail
 	// (backlog OC) and now stands over that arrow in this fixture; the claim here is what an armed OUTER source reaches.
-	f.gui.modForTest()->focus(macroSourceAt(0));
+	f.gui.modForTest()->focus(f.macro(0));
 	f.gui.modForTest()->arm(true);
 	REQUIRE(f.gui.modForTest()->armed());
 	CHECK(litOf(card, &destinations) == destinations);
@@ -2599,13 +2599,13 @@ TEST_CASE("§7: inside a chain on the canvas, the chain's own arm lights its inn
 		REQUIRE(target != nullptr);
 		REQUIRE(target->haloLit());
 		const auto* dc = dynamic_cast<const ui::DeviceControl*>(target->control());
-		const backplane::Source outerMacro = macroSourceAt(0).asOuter();
+		const backplane::Source outerMacro = f.macro(0).asOuter();
 		CHECK(innerBridge->routeAmount(outerMacro, dc->destination()) == 0.0f);
 		const visage::Point centre = f.faceCentre(target);
 		dragThroughRoot(f.root, centre, centre - visage::Point { 0.0f, 60.0f });
 		CHECK(innerBridge->routeAmount(outerMacro, dc->destination()) != 0.0f);
 		// NOT an outer route: Feathers' own table holds nothing for this pair.
-		CHECK(f.bridge.routeAmount(macroSourceAt(0), dc->destination()) == 0.0f);
+		CHECK(f.bridge.routeAmount(f.macro(0), dc->destination()) == 0.0f);
 
 		// **AND THE OUTER ROUTE LIST SEES IT** (rack roadmap §7, hygiene's other half): the Engine rail's
 		// "routes" for the armed macro lists the route inside the chain, named through the chain, and
@@ -2617,8 +2617,8 @@ TEST_CASE("§7: inside a chain on the canvas, the chain's own arm lights its inn
 		REQUIRE(shown.size() == 1);
 		CHECK(shown.front().chain == id);
 		CHECK(shown.front().destination == dc->destination());
-		CHECK(f.bridge.innerRoutesFrom(macroSourceAt(0)).size() == 1);
-		CHECK(f.bridge.innerRouteAmount(macroSourceAt(0), id, dc->destination()) != 0.0f);
+		CHECK(f.bridge.innerRoutesFrom(f.macro(0)).size() == 1);
+		CHECK(f.bridge.innerRouteAmount(f.macro(0), id, dc->destination()) != 0.0f);
 		const std::string named = f.bridge.innerDestinationName(id, dc->destination());
 		CHECK(named.rfind("Chain", 0) == 0);
 		CHECK(named.find(fx::harm::kDescriptor.params[dc->destination().index].name) != std::string::npos);
@@ -2672,7 +2672,7 @@ TEST_CASE("§7: inside a chain on the canvas, the chain's own arm lights its inn
 	// DISARMED OUTSIDE, THE INNER CARDS GO DARK AGAIN.
 	(void)f.gui.modForTest()->arm(false);
 	CHECK(litOf(card, &destinations) == 0);
-	f.gui.modForTest()->focus(macroSourceAt(0)); // (through the state: the wider chain window stands over the strip's arrow, see above)
+	f.gui.modForTest()->focus(f.macro(0)); // (through the state: the wider chain window stands over the strip's arrow, see above)
 	f.gui.modForTest()->arm(true);
 
 	// **BUT THE CHAIN'S OWN MACRO ROW LIGHTS FOR IT** — the macros are destinations.
@@ -2699,7 +2699,7 @@ TEST_CASE("§7: inside a chain on the canvas, the chain's own arm lights its inn
 		REQUIRE(dc != nullptr);
 		CHECK(dc->destination().device == id);
 		CHECK(dc->destination().index == static_cast<size_t>(feathers::composite::Param::Macro1));
-		CHECK(f.bridge.routeAmount(macroSourceAt(0), dc->destination()) == 0.0f);
+		CHECK(f.bridge.routeAmount(f.macro(0), dc->destination()) == 0.0f);
 		// (THE ROW IS NOT DRAWN since the macros moved into the lane, so no drag reaches it; a route to this parameter is proven by value in test_rack_lane.)
 	}
 	// AND DISARMED, THE ROW GOES DARK — while the inner arm still lights the inner cards and not the row.

@@ -1029,8 +1029,8 @@ public:
 	/// route from core source n < `kMacroCount` as the same route from the device's output n (amount and curve kept), and resets `macroModes_` to the defaults
 	/// (the device holds them now). False when the strip has no room: the macros stay what they were (core sources, `macroModes_`).
 	bool adoptBuiltInMacros();
-	/// WHETHER A NEW ROUTE MAY NAME A BUILT-IN MACRO (core source 0..`kMacroCount`-1) AS ITS SOURCE. True by default until the macros' route sources move to the bound Macros 8 everywhere (S3 step 3).
-	/// Their removal turns it off — the four stay as dead placeholders in the source table (the weights' and the stack index's numbers must not move), and a route
+	/// WHETHER A NEW ROUTE MAY NAME A BUILT-IN MACRO (core source 0..`kMacroCount`-1) AS ITS SOURCE. False by default (the header columns are gone): the bound Macros 8's outputs are the macros.
+	/// A case that deliberately probes the dead placeholders turns it on — the four stay as dead placeholders in the source table (the weights' and the stack index's numbers must not move), and a route
 	/// already in a patch is not touched by this, only the making of one.
 	[[nodiscard]] bool builtInMacroRoutesAllowed() const noexcept { return builtInMacroRoutes_.load(std::memory_order_relaxed); }
 	void setBuiltInMacroRoutesAllowed(bool allowed) noexcept { builtInMacroRoutes_.store(allowed, std::memory_order_relaxed); }
@@ -1832,7 +1832,7 @@ private:
 	SoundHues hues_ {};
 	MacroModes macroModes_ {};
 	std::atomic<bool> relativeMacrosOffered_ { false };
-	std::atomic<bool> builtInMacroRoutes_ { true };
+	std::atomic<bool> builtInMacroRoutes_ { false };
 	/// THE TERRAIN'S LIKES (backlog ON): patch state beside the parameters, main thread only, read by nothing on the audio thread.
 	TerrainLikes terrainLikes_ {};
 	PresetIdentity presetIdentity_ {};

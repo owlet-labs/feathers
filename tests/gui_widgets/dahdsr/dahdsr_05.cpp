@@ -153,7 +153,7 @@ TEST_CASE("undoing a remove puts the device back with the routings that came out
 	// included, so an undo puts back the device the routes were saved against. An undo that
 	// re-ISSUED would put a new device back, write routes that name the old one, and look entirely
 	// correct — until the ids are compared, which is what this case does.
-	FilterFixture f;
+	FilterFixture f(true);
 	auto* lane = f.lane;
 	REQUIRE(lane != nullptr);
 	REQUIRE(f.gui.history() != nullptr);
@@ -162,7 +162,7 @@ TEST_CASE("undoing a remove puts the device back with the routings that came out
 	REQUIRE(f.bridge.addFxDevice(fx::filter::kTraits.tag) == 2);
 	lane->resized();
 
-	const backplane::Source kSource = backplane::Source::core(0);
+	const backplane::Source kSource = f.macro(0);
 	constexpr size_t kControl = static_cast<size_t>(fx::harm::Param::Level);
 	constexpr float kAmount = 0.625f;
 
@@ -280,7 +280,7 @@ TEST_CASE("add before: the slot menu offers it, the pick lands before THAT card,
 	// whose menu was opened. Three things by value: the verb is on the menu
 	// and enabled; the device lands at the anchor's position with the anchor one later, its routing
 	// intact; and the insert is ONE undo step that removes exactly the newcomer.
-	FilterFixture f;
+	FilterFixture f(true);
 	auto* lane = f.lane;
 	REQUIRE(lane != nullptr);
 	REQUIRE(f.gui.history() != nullptr);
@@ -290,7 +290,7 @@ TEST_CASE("add before: the slot menu offers it, the pick lands before THAT card,
 	const feathers::DeviceInstanceId harm = feathers::instanceOfFxSlot(f.bridge.fxChain(), 1);
 	REQUIRE(harm == f.bridge.fxDeviceAt(1));
 
-	const backplane::Source kSource = backplane::Source::core(0);
+	const backplane::Source kSource = f.macro(0);
 	constexpr size_t kControl = static_cast<size_t>(fx::harm::Param::Width);
 	const backplane::Destination dest = backplane::Destination::control(harm, kControl);
 	REQUIRE(f.bridge.mayRoute(kSource, dest));
@@ -594,7 +594,7 @@ TEST_CASE("undoing a reorder is the reorder backwards, and the routings follow b
 	// exactly two slots a swap is symmetric, so `move(1,0)` twice lands where `move(1,0)` then
 	// `move(0,1)` does. A two-element permutation cannot tell a reversal from a repetition — the same
 	// shape as a fixture whose neighbours are identical being unable to see a swap between them.
-	FilterFixture f;
+	FilterFixture f(true);
 	auto* lane = f.lane;
 	REQUIRE(lane != nullptr);
 	REQUIRE(f.bridge.addFxDevice(fx::harm::kTraits.tag) == 1);
@@ -602,7 +602,7 @@ TEST_CASE("undoing a reorder is the reorder backwards, and the routings follow b
 	lane->resized();
 	REQUIRE(lane->deviceCount() == 3);
 
-	const backplane::Source kSource = backplane::Source::core(0);
+	const backplane::Source kSource = f.macro(0);
 	// BY ORDINAL 0, so every device really carries one whichever kind it is — see the whole-table case
 	// for what routing by a fixed control index cost there.
 	// THROUGH THE DEVICE NOW AT `slot`, fetched fresh from whichever slot it sits in — so every
@@ -723,7 +723,7 @@ TEST_CASE("removing a rack device takes the routings OUT of it as well as INTO i
 	// and so does the clear that replaced it. What did not was the UNDO's capture, which held only the
 	// destination side and was complete for the lane it was written for. A helper is only as general
 	// as the first thing that used it.
-	ModFixture f;
+	ModFixture f(true);
 	auto* panel = f.panel;
 	REQUIRE(panel != nullptr);
 	REQUIRE(f.gui.history() != nullptr);
@@ -739,7 +739,7 @@ TEST_CASE("removing a rack device takes the routings OUT of it as well as INTO i
 	const auto destOf = [&f](size_t slot) { return firstDestinationOf(f.bridge, f.bridge.rackDeviceAt(slot)); };
 	constexpr float kInto = 0.4f;
 	constexpr float kOutOf = -0.3f;
-	const backplane::Source kMacro = backplane::Source::core(0);
+	const backplane::Source kMacro = f.macro(0);
 	// A PARAMETER DESTINATION, so the out-of route points somewhere that does NOT move when the rack
 	// does — otherwise both ends would shift together and the case could not tell a source remap from
 	// a destination one.

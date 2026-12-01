@@ -102,14 +102,14 @@ TEST_CASE("NU: the step sequencer's Reset pad and S&H's Trig pad carry the norma
 	CHECK(f.deviceHost.fieldAt(snhId, clock) == static_cast<float>(snh::Clock::Note));
 }
 TEST_CASE("NT: STEPSEQ card — each page has its own Randomise and Trig pad: a press randomises that page's lane, a pad fires that lane's Trig with no undo step, and a route into a hidden lane's Trig shows when its page opens") {
-	ModFixture f;
+	ModFixture f(true);
 	const StepSeqSeat seat = seatStepSeq(f);
 	ui::StepSeqCard& card = *seat.card;
 	ui::EditHistory* history = f.bridge.editHistory();
 	REQUIRE(history != nullptr);
 
 	// A ROUTE INTO THE SLEW PAGE'S TRIG WHILE THE VALUE PAGE IS SHOWN.
-	const backplane::Source macro = backplane::Source::core(0);
+	const backplane::Source macro = f.macro(0);
 	f.bridge.setRouteAmount(macro, backplane::Destination::control(seat.device, ssq::at(ssq::Param::RandSlew)), 1.0f);
 	f.bridge.refresh();
 
@@ -2184,7 +2184,7 @@ TEST_CASE("NO item 2: a chain's level, mute and solo are destinations through it
 	// every frame does — `frame_watchers.h`'s ordering rule, which ASan's `-UNDEBUG` build asserts.
 	ui::ModState mod;
 	ui::EditHistory history;
-	ModFixture f;
+	ModFixture f(true);
 	RackOnLane r(f);
 	// THE HOLDER'S GATE, as the plugin hands it (`ParamBridge::outerGateOver`): the mirror writes through it, and the
 	// plugin's service beat writes the mirror a new gate owes.
@@ -2196,7 +2196,7 @@ TEST_CASE("NO item 2: a chain's level, mute and solo are destinations through it
 	lane->resized();
 	auto* card = dynamic_cast<ui::ParallelRackCard*>(lane->cardAt(r.slot));
 	REQUIRE(card != nullptr);
-	const backplane::Source source = backplane::Source::core(0);
+	const backplane::Source source = f.macro(0);
 	mod.focus(source);
 	mod.arm(true);
 	card->setModulation(&mod, &history);
@@ -2450,7 +2450,7 @@ TEST_CASE("an armed source and a press on a dropdown ASSIGNS: the Arp's Time Bas
 	// Time Base is a modulation destination: the box glowed when armed, but a click to assign only opened the
 	// context menu. Read by value: the route's amount, and the popups open.
 	namespace ap = feathers::mod::arp;
-	ModFixture f;
+	ModFixture f(true);
 	const size_t slot = f.bridge.addRackDevice(ap::kTraits.tag);
 	REQUIRE(slot < kMaxRackSlots);
 	f.bridge.refresh();
@@ -2460,7 +2460,7 @@ TEST_CASE("an armed source and a press on a dropdown ASSIGNS: the Arp's Time Bas
 	ui::ValueBox& box = card->timeBase();
 	REQUIRE(box.choiceMenuAvailable());
 	const backplane::Destination dest = card->control(ap::at(ap::Param::TimeBase)).destination();
-	const backplane::Source source = backplane::Source::core(0); // a macro: it may reach the strip
+	const backplane::Source source = f.macro(0); // a macro: it may reach the strip
 	ui::ModState* mod = f.gui.modForTest();
 	REQUIRE(mod != nullptr);
 
@@ -2487,8 +2487,8 @@ TEST_CASE("an armed source and a press on a dropdown ASSIGNS: the Arp's Time Bas
 TEST_CASE("every dropdown that glows for an armed source takes the assign — on every modulator card and every fx card") {
 	// THE GLOW AND THE PRESS AGREE (`ValueBox::lit`, `mappable`): a list that glows under an armed macro, pressed, makes
 	// the route and opens no menu. Every device the strip or the fx lane offers, every box on its card that opens a list.
-	ModFixture f;
-	const backplane::Source source = backplane::Source::core(0);
+	ModFixture f(true);
+	const backplane::Source source = f.macro(0);
 	ui::ModState* mod = f.gui.modForTest();
 	REQUIRE(mod != nullptr);
 	ui::FxLane* lane = f.gui.fxLaneForTest();

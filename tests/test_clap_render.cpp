@@ -2736,7 +2736,8 @@ TEST_CASE("BX GUARD: deleting a device above another leaves the survivor's routi
 	// control by its own index, which is what a route is made of since kill-lanes step 2.
 	const size_t control = keeperDesc->controlOfNthModulatableBesideEnable(0);
 	REQUIRE(control < keeperDesc->params.size());
-	const feathers::backplane::Source macro = feathers::backplane::Source::core(0);
+	// A SOURCE THE STRIP HOLDS (the built-in macros take no new routes): the default envelope's output.
+	const feathers::backplane::Source macro = feathers::backplane::Source::output(feathers::kDefaultRackInstance, 0);
 	const feathers::backplane::Destination keeperControl =
 	    feathers::backplane::Destination::control(keeperId, control);
 	bridge.setRouteAmount(macro, keeperControl, 0.5f);

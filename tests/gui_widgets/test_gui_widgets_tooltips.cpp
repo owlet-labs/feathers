@@ -3648,7 +3648,7 @@ TEST_CASE("Pattern's Go and Humanize take a route as they glow: armed, a press-d
 	namespace pt = mod::arp::pat;
 	rack::registerChainExpandedView();
 	const device::Descriptor& desc = pt::kDescriptor;
-	ModFixture f;
+	ModFixture f(true);
 	ui::WidgetRegistry registry;
 	const Placed placed = place(f, desc);
 	REQUIRE(placed.device != kNoInstance);
@@ -3681,7 +3681,7 @@ TEST_CASE("Pattern's Go and Humanize take a route as they glow: armed, a press-d
 	ui::ZoneSelect* humanize = find.template operator()<ui::ZoneSelect>("humanize");
 	REQUIRE(go != nullptr);
 	REQUIRE(humanize != nullptr);
-	const backplane::Source source = backplane::Source::core(0);
+	const backplane::Source source = f.macro(0);
 	const backplane::Destination goDest = dynamic_cast<const ui::DeviceControl&>(go->control()).destination();
 	const backplane::Destination huDest = dynamic_cast<const ui::DeviceControl&>(humanize->control()).destination();
 	CHECK_FALSE(go->modLookFor(go->control()).armedGlow); // nothing armed
@@ -3729,7 +3729,7 @@ TEST_CASE("QK: a MACROS card's macro knob glows exactly when the bridge may rout
 	// THE GLOW-HONESTY RULE ON THE ONE FACE THAT WEARS A VIEW (`BipolarMacro`) over its `DeviceControl`: the knob's glow is
 	// asked of the face (`modLookFor`), the answer of the bridge (`mayRoute`) — two independent roads, by value, for a source
 	// that may reach it (Macro 1) and one that may not (the card's OWN output, a self-loop).
-	ModFixture f;
+	ModFixture f(true);
 	const Placed placed = place(f, descriptorByTag(feathers::mod::macros::kTraits.tag));
 	auto* card = dynamic_cast<ui::MacrosCard*>(placed.card);
 	REQUIRE(card != nullptr);
@@ -3737,7 +3737,7 @@ TEST_CASE("QK: a MACROS card's macro knob glows exactly when the bridge may rout
 	REQUIRE(mod != nullptr);
 	size_t mayCount = 0;
 	size_t refusedCount = 0;
-	for (const backplane::Source source : { backplane::Source::core(0), backplane::Source::output(placed.device, 0) }) {
+	for (const backplane::Source source : { f.macro(0), backplane::Source::output(placed.device, 0) }) {
 		mod->focus(source);
 		mod->arm(true);
 		f.gui.tickForTest();
@@ -3760,7 +3760,7 @@ TEST_CASE("QK: a MACROS card's macro knob glows exactly when the bridge may rout
 TEST_CASE("Pattern's puck and markers take a route as they glow: armed, on the puck a horizontal drag routes Place X only and a vertical one Place Y only; off it, or with Alt, the puck moves; a marker's handle routes by vertical travel; double-clicks unroute") {
 	namespace pt = mod::arp::pat;
 	rack::registerChainExpandedView();
-	ModFixture f;
+	ModFixture f(true);
 	ui::WidgetRegistry registry;
 	const Placed placed = place(f, pt::kDescriptor);
 	REQUIRE(placed.device != kNoInstance);
@@ -3778,7 +3778,7 @@ TEST_CASE("Pattern's puck and markers take a route as they glow: armed, on the p
 	ui::PatternLane* lane = findInTree<ui::PatternLane>(view.get());
 	REQUIRE(terrain != nullptr);
 	REQUIRE(lane != nullptr);
-	const backplane::Source source = backplane::Source::core(0);
+	const backplane::Source source = f.macro(0);
 	const auto destOf = [](const ui::DeviceControl& c) { return c.destination(); };
 	mod->focus(source);
 	mod->arm(true);

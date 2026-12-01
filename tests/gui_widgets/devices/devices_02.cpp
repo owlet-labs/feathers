@@ -230,12 +230,12 @@ TEST_CASE("taking a route back is an undo step, by all three of the roads that d
 	//
 	// THE THREE ARE ONE CONTRACT SAID THREE WAYS and they are three separate implementations, which
 	// is the reason all three are asked. The list's drag and its double-click do not share a line.
-	ModFixture f;
+	ModFixture f(true);
 	ui::ModState* mod = f.gui.modForTest();
 	REQUIRE(mod != nullptr);
 	REQUIRE(f.gui.history() != nullptr);
 	ui::EditHistory& history = *f.gui.history();
-	f.arm(backplane::Source::core(0));
+	f.arm(f.macro(0));
 	REQUIRE(mod->armed());
 
 	ui::Knob* path = f.knobFor(ParamId::Path);
@@ -249,7 +249,7 @@ TEST_CASE("taking a route back is an undo step, by all three of the roads that d
 	const auto makeRoute = [&] {
 		const visage::Point face = f.faceCentre(path);
 		dragThroughRoot(f.root, face, { face.x, face.y - 35.0f });
-		const float amount = f.bridge.routeAmount(backplane::Source::core(0), dest);
+		const float amount = f.bridge.routeAmount(f.macro(0), dest);
 		REQUIRE(amount > 0.0f);
 		return amount;
 	};
@@ -295,10 +295,10 @@ TEST_CASE("taking a route back is an undo step, by all three of the roads that d
 		// back to nothing means GONE, and that is the road carrying the record.
 		const float toZero = made * ui::RouteList::kDragRange;
 		dragThroughRoot(f.root, inWindow, { inWindow.x, inWindow.y + toZero });
-		CHECK(f.bridge.routeAmount(backplane::Source::core(0), dest) == 0.0f);
+		CHECK(f.bridge.routeAmount(f.macro(0), dest) == 0.0f);
 		CHECK(history.length() == steps + 1);
 		history.undo();
-		CHECK(f.bridge.routeAmount(backplane::Source::core(0), dest) == doctest::Approx(made));
+		CHECK(f.bridge.routeAmount(f.macro(0), dest) == doctest::Approx(made));
 	}
 
 	SUBCASE("double-clicked to nothing in the list") {
@@ -315,10 +315,10 @@ TEST_CASE("taking a route back is an undo step, by all three of the roads that d
 		list->processMouseDown(doubleClickAt(on.x, on.y));
 		list->processMouseUp(at(on.x, on.y));
 		CHECK_FALSE(list->amountField().editing());
-		CHECK(f.bridge.routeAmount(backplane::Source::core(0), dest) == 0.0f);
+		CHECK(f.bridge.routeAmount(f.macro(0), dest) == 0.0f);
 		CHECK(history.length() == steps + 1);
 		history.undo();
-		CHECK(f.bridge.routeAmount(backplane::Source::core(0), dest) == doctest::Approx(made));
+		CHECK(f.bridge.routeAmount(f.macro(0), dest) == doctest::Approx(made));
 	}
 
 	SUBCASE("typed to nothing in the list") {
@@ -343,10 +343,10 @@ TEST_CASE("taking a route back is an undo step, by all three of the roads that d
 		field.processTextInput("0");
 		field.processKeyPress(visage::KeyEvent { visage::KeyCode::Return, 0, true });
 		CHECK_FALSE(field.isVisible());
-		CHECK(f.bridge.routeAmount(backplane::Source::core(0), dest) == 0.0f);
+		CHECK(f.bridge.routeAmount(f.macro(0), dest) == 0.0f);
 		CHECK(history.length() == steps + 1);
 		history.undo();
-		CHECK(f.bridge.routeAmount(backplane::Source::core(0), dest) == doctest::Approx(made));
+		CHECK(f.bridge.routeAmount(f.macro(0), dest) == doctest::Approx(made));
 	}
 
 	SUBCASE("double-clicked on the control itself") {
@@ -354,22 +354,22 @@ TEST_CASE("taking a route back is an undo step, by all three of the roads that d
 		const size_t steps = history.length();
 		path->processMouseDown(
 		    doubleClickAt(path->width() * 0.5f, path->faceDiameter() * 0.5f));
-		CHECK(f.bridge.routeAmount(backplane::Source::core(0), dest) == 0.0f);
+		CHECK(f.bridge.routeAmount(f.macro(0), dest) == 0.0f);
 		CHECK(history.length() == steps + 1);
 		history.undo();
-		CHECK(f.bridge.routeAmount(backplane::Source::core(0), dest) == doctest::Approx(made));
+		CHECK(f.bridge.routeAmount(f.macro(0), dest) == doctest::Approx(made));
 	}
 }
 TEST_CASE("a route's amount is typed in the list: a triple-click opens it on the amount from before the double-click's zero, Enter sets it as one undo step") {
 	// Backlog LS (double click resets, triple click types): the double-click on a
 	// row's amount ZEROES it (as it did before route-typein) and the triple-click opens a field on the amount
 	// from before that zero, read as a percent; Escape puts it back and leaves no step.
-	ModFixture f;
+	ModFixture f(true);
 	ui::ModState* mod = f.gui.modForTest();
 	REQUIRE(mod != nullptr);
 	REQUIRE(f.gui.history() != nullptr);
 	ui::EditHistory& history = *f.gui.history();
-	const backplane::Source source = backplane::Source::core(0);
+	const backplane::Source source = f.macro(0);
 	f.arm(source);
 	REQUIRE(mod->armed());
 

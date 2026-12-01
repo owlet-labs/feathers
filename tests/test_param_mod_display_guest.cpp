@@ -108,7 +108,7 @@ bool fakeDrag(void*, uint32_t id, uint32_t phase, double travel) {
 }
 std::vector<uint32_t> gDraws;
 void fakeDraws(void*, uint32_t id) { gDraws.push_back(id); }
-optin_host_param_mod_display gTable { sizeof(optin_host_param_mod_display), &gCtxTag, fakeGeneration, fakeGet, fakeGetMany, fakeColors, fakeClick, fakeDrag, fakeDraws };
+optin_host_param_mod_display gTable { sizeof(optin_host_param_mod_display), &gCtxTag, fakeGeneration, fakeGet, fakeGetMany, fakeColors, fakeClick, fakeDrag, fakeDraws, nullptr, nullptr, nullptr };
 uint32_t gOfferedSize = sizeof(optin_host_param_mod_display);
 /// What the fake host hands out, and under which numbers.
 optin_host_param_mod_display* gOffered = &gTable;

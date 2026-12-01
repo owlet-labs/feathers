@@ -203,6 +203,15 @@ struct ModRingGeometry {
 };
 [[nodiscard]] ModRingGeometry modRingGeometry(float diameter);
 
+/// **THE ANGLES THE RING AND THE DOT ARE DRAWN AT**, in visage's screen radians (0 at three o'clock, clockwise), the numbers
+/// `drawModulationRing` and `drawModulationDot` stroke with: the arc from `lo` to `hi` along the 0..1 sweep, and the dot at `at`.
+struct ModRingAngles {
+	float from = 0.0f;
+	float to = 0.0f;
+};
+[[nodiscard]] ModRingAngles modRingAngles(float lo, float hi);
+[[nodiscard]] float modDotAngle(float at);
+
 /// **THE MODULATED-VALUE DOT** — where the value is right now after modulation, at `at` along the sweep, in BOTH
 /// states (assigning and running). Drawn LAST, with a dark keyline round it, so it reads over any arc or the face.
 /// `colour` is the dot's body; `core` (0: none) a bright centre drawn over it, how a stereo control's per-ear dots

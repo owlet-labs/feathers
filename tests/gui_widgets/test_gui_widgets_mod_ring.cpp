@@ -24,6 +24,7 @@
 #include "fixtures.h"
 #include "../param_routes.h"
 
+#include <numbers>
 #include <visage/windowing.h>
 
 namespace {
@@ -1591,6 +1592,48 @@ TEST_CASE("the amount arc sits clear of the face arc, and the dot rides it and i
 		// AND IT STAYS INSIDE THE KNOB'S OWN WIDGET BOX: its 45-degree offset plus its radius fits the face's half.
 		CHECK(g.hostMarkCentre * 0.70710678f + g.hostMarkRadius <= diameter * 0.5f);
 	}
+}
+
+TEST_CASE("the ring and the dot are drawn at the angles of their values on the knob's 270-degree sweep") {
+	// THE SWEEP, STATED BY HAND: 270 degrees with the gap at the bottom and its middle straight up, in screen radians (zero at
+	// three o'clock, clockwise): a value v sits at -pi/2 - 3pi/4 + v * 3pi/2. The reach and the dot come from the knob itself.
+	const auto angleOf = [](double v) { return -0.5 * std::numbers::pi - 0.75 * std::numbers::pi + v * 1.5 * std::numbers::pi; };
+	struct Row {
+		const char* what;
+		double base;
+		float amount;
+		bool bipolar;
+		double modulated;
+		double lo;
+		double hi;
+	};
+	const Row rows[] = {
+		{ "base 80%, amount -60%", 0.8, -0.6f, false, 0.5, 0.2, 0.8 },
+		{ "base 50%, bipolar +-30%", 0.5, 0.3f, true, 0.65, 0.2, 0.8 },
+		{ "base 20%, amount +30%", 0.2, 0.3f, false, 0.4, 0.2, 0.5 },
+		{ "base 0, amount +100%: the whole sweep", 0.0, 1.0f, false, 1.0, 0.0, 1.0 },
+	};
+	for (const Row& row : rows) {
+		CAPTURE(row.what);
+		FakeModulatable control;
+		control.shown.isDestination = true;
+		control.shown.bipolar = row.bipolar;
+		control.shown.base = row.base;
+		control.shown.amount = row.amount;
+		control.shown.modulated = row.modulated;
+		ui::Knob knob(control, "Fake", nullptr);
+		const ui::Knob::ModRing ring = knob.modRingForTest();
+		REQUIRE(ring.drawn);
+		REQUIRE(ring.hasMark);
+		const ui::ModRingAngles angles = ui::modRingAngles(ring.lo, ring.hi);
+		CHECK(angles.from == doctest::Approx(angleOf(row.lo)).epsilon(1e-5));
+		CHECK(angles.to == doctest::Approx(angleOf(row.hi)).epsilon(1e-5));
+		CHECK(ui::modDotAngle(ring.mark) == doctest::Approx(angleOf(row.modulated)).epsilon(1e-5));
+	}
+	// THE ENDS AND THE MIDDLE, absolutely: seven o'clock, straight up, five o'clock.
+	CHECK(ui::modDotAngle(0.0f) == doctest::Approx(-1.25 * std::numbers::pi).epsilon(1e-6));
+	CHECK(ui::modDotAngle(0.5f) == doctest::Approx(-0.5 * std::numbers::pi).epsilon(1e-6));
+	CHECK(ui::modDotAngle(1.0f) == doctest::Approx(0.25 * std::numbers::pi).epsilon(1e-6));
 }
 
 TEST_CASE("the amount arc is the reach and the dot is the modulated value, in BOTH assign and normal state") {

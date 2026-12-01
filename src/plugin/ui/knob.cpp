@@ -804,11 +804,18 @@ ModRingGeometry modRingGeometry(float diameter) {
 	return g;
 }
 
+ModRingAngles modRingAngles(float lo, float hi) {
+	return ModRingAngles { kArcUp - kHalfSweep + 2.0f * kHalfSweep * lo, kArcUp - kHalfSweep + 2.0f * kHalfSweep * hi };
+}
+
+float modDotAngle(float at) { return kArcUp - kHalfSweep + 2.0f * kHalfSweep * std::clamp(at, 0.0f, 1.0f); }
+
 void drawModulationRing(visage::Canvas& canvas, float centreX, float centreY, float diameter, float lo,
                         float hi, float glow) {
 	const ModRingGeometry g = modRingGeometry(diameter);
-	const float from = kArcUp - kHalfSweep + 2.0f * kHalfSweep * lo;
-	const float to = kArcUp - kHalfSweep + 2.0f * kHalfSweep * hi;
+	const ModRingAngles angles = modRingAngles(lo, hi);
+	const float from = angles.from;
+	const float to = angles.to;
 	// visage strokes an arc INWARD from its box, so a stroke whose outer edge is `outer` has that box radius.
 	const auto stroke = [&](float outer, float width, uint32_t colour) {
 		canvas.setColor(colour);
@@ -823,7 +830,7 @@ void drawModulationRing(visage::Canvas& canvas, float centreX, float centreY, fl
 void drawModulationDot(visage::Canvas& canvas, float centreX, float centreY, float diameter, float at,
                        uint32_t colour, uint32_t core) {
 	const ModRingGeometry g = modRingGeometry(diameter);
-	const float angle = kArcUp - kHalfSweep + 2.0f * kHalfSweep * std::clamp(at, 0.0f, 1.0f);
+	const float angle = modDotAngle(at);
 	const float x = centreX + std::cos(angle) * g.arcCentre;
 	const float y = centreY + std::sin(angle) * g.arcCentre;
 	const float r = g.dotRadius;

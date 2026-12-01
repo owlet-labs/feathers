@@ -1540,6 +1540,10 @@ int main(int argc, char** argv) {
 
 	ShotGuiHost host;
 	ParamBridge bridge;
+	// THE SYNTH AS THE PLUGIN BUILDS IT: the bound Macros 8 at the strip's head (the macros' card), Relative offered. Its outputs are 'Macro 1..8' below.
+	(void)bridge.adoptBuiltInMacros();
+	bridge.setRelativeMacrosOffered(true);
+	const backplane::Source macro1Source = backplane::Source::output(bridge.boundMacrosDevice(), 0);
 	ParamSet params;
 	for (const MacroSeed& seed : macroSeeds) {
 		if (seed.value >= 0.0) {
@@ -1773,7 +1777,7 @@ int main(int argc, char** argv) {
 				std::printf("no control named \"%s\" on %s — refusing rather than routing nothing\n", name.c_str(), tag);
 				return 1;
 			}
-			bridge.setRouteAmount(backplane::Source::core(0), backplane::Destination::control(bridge.fxDeviceAt(slot), at),
+			bridge.setRouteAmount(macro1Source, backplane::Destination::control(bridge.fxDeviceAt(slot), at),
 			                      static_cast<float>(amount));
 			std::printf("routed:   Macro 1 -> %-20s %+g\n", name.c_str(), amount);
 		}
@@ -2076,7 +2080,7 @@ int main(int argc, char** argv) {
 			std::printf("no mod state on this editor\n");
 			return 2;
 		}
-		mod->focus(backplane::Source::core(0));
+		mod->focus(macro1Source);
 		(void)mod->arm(true);
 		pump(400);
 		std::printf("armed:    Macro 1\n");
@@ -2104,7 +2108,7 @@ int main(int argc, char** argv) {
 		// THE BRIDGE'S OWN VERBS — the ones the chip's pick and a ring drag take — then Macro 1 focused and
 		// armed through the editor's state, so the route list shows its rows. REFUSED rather than shot if
 		// any write is not taken: a picture of three Lin rows would look like a picture of the feature.
-		const backplane::Source macro1 = backplane::Source::core(0);
+		const backplane::Source macro1 = macro1Source;
 		if (routeCurvesBipolar) {
 			bridge.setMacroBipolar(0, true);
 		}
@@ -2455,7 +2459,7 @@ int main(int argc, char** argv) {
 		}
 	}
 	if (radiusRouteBase >= 0.0) {
-		const backplane::Source macro1 = backplane::Source::core(0);
+		const backplane::Source macro1 = macro1Source;
 		const backplane::Destination d = backplane::Destination::core(travelDestinationIndex(0, TravelAxis::Radius));
 		bridge.setSoundOrbit(0, { radiusRouteBase, 0.0 });
 		bridge.setMacroBipolar(0, radiusRouteBipolar);

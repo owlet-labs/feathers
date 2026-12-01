@@ -344,6 +344,21 @@ public:
 	/// other view ignores it, which is the default.
 	virtual void setPresentedOn(SurfaceLayers* host) { (void)host; }
 
+	//--------------------------------------//
+	// A content that is not an ordinary one //
+	//--------------------------------------//
+
+	/// A CONTENT OF ONE SIZE ONLY (its minimum and maximum are one): its panel offers no fold, no maximize and no resize.
+	[[nodiscard]] virtual bool fixedSize() const { return false; }
+	/// False for a panel Esc is not to close: it is not put on the Esc stack.
+	[[nodiscard]] virtual bool closesOnEscape() const { return true; }
+	/// A CONTENT WITH A WINDOW OF ITS OWN TO GO TO (a docked plugin editor): the head's mark closes the panel, and `dismissed` takes it there.
+	[[nodiscard]] virtual bool detachesByClosing() const { return false; }
+	/// The content has nothing left to show: the layer closes its panel at the next beat.
+	[[nodiscard]] virtual bool wantsClose() const { return false; }
+	/// THE PANEL IS CLOSING, by its ✕ (`byHand`) or by any other road, before anything of it is taken apart.
+	virtual void dismissed(bool byHand) { (void)byHand; }
+
 	/// **THE MINIMUM IS READ LIVE, BUT LIVE IS NOT AUTOMATIC: SOMETHING HAS TO ASK.**
 	///
 	/// `ExpandedOverlay::panelSizeOf` calls `minimumSize()` on every layout pass, so a content whose

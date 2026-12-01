@@ -47,6 +47,8 @@ struct PluginWindowHead {
 	std::weak_ptr<PluginWindowMenu> openMenu;
 	/// The device's instance colour, which the window's outline and title bar wear as its card does (0: none).
 	uint32_t tint = 0;
+	/// The chain the device is in: with its id, which device a docked panel is about.
+	DeviceNest nest {};
 };
 
 /// The maker `fx::plugin::openEditor` is given, or an empty one where this platform has no such window (the device then keeps its plain frame).
@@ -64,6 +66,12 @@ void showPluginWindows(uint64_t owner);
 void hidePluginWindows(const visage::ApplicationWindow* editor);
 void showPluginWindows(const visage::ApplicationWindow* editor);
 
+/// **THE EDITOR'S BEAT FOR THE WINDOWS ABOVE IT** (`plugin_dock.h`): where the platform can move a plugin's view, their heads offer to be docked, and one that
+/// asked is taken into `overlay` as a panel, sending out whichever was docked there (one at a time). MESSAGE THREAD, outside any window's dispatch.
+void dockPluginWindows(const visage::ApplicationWindow* editor, ExpandedOverlay& overlay);
+/// The same by the editor's native window.
+void dockPluginWindows(uint64_t editor, ExpandedOverlay& overlay);
+
 /// A window closed from inside its own event dispatch (its menu removed the device) is kept until this frees it, outside any dispatch.
 void releaseRetiredPluginWindows();
 
@@ -72,6 +80,9 @@ struct PluginWindowFacts {
 	ExpandedPanel* panel = nullptr;
 	int headWidth = 0;
 	int windowWidth = 0;
+	/// The docked panel's id in the layer that holds it (0: not docked), and the native window the plugin's view stands in now when that is an editor's.
+	uint64_t dockedPanel = 0;
+	uint64_t standsIn = 0;
 };
 [[nodiscard]] PluginWindowFacts pluginWindowFacts(const hosting::PluginFrame* frame);
 

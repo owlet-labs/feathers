@@ -650,15 +650,17 @@ ExpandedOverlay::PanelId ExpandedOverlay::show(std::unique_ptr<ExpandedView> con
 	slot->key = key;
 	// THE PANEL'S CHROME, WIRED TO THIS SLOT. Every callback captures the slot pointer, which is stable
 	// for the slot's life (a `unique_ptr` in the vector, moved by pointer and never by value).
+	const bool fixed = content->fixedSize();
+	using Action = std::function<void()>;
 	slot->panel = std::make_unique<ExpandedPanel>(
 	    [this, raw] { dismissBy(*raw, Dismissal::CloseButton); }, [this, raw] { beginPanelDrag(*raw); },
 	    [this, raw](visage::Point delta) { dragPanelBy(*raw, delta); },
-	    [this, raw] { beginPanelResize(*raw); },
-	    [this, raw](visage::Point delta) { resizePanelBy(*raw, delta); }, [this, raw] { raise(*raw); },
-	    [this, raw] { setFolded(*raw, !raw->folded); },
-	    [this, raw] { setMaximized(*raw, !raw->maximized); });
+	    fixed ? Action() : Action([this, raw] { beginPanelResize(*raw); }),
+	    fixed ? std::function<void(visage::Point)>() : [this, raw](visage::Point delta) { resizePanelBy(*raw, delta); }, [this, raw] { raise(*raw); },
+	    fixed ? Action() : Action([this, raw] { setFolded(*raw, !raw->folded); }),
+	    fixed ? Action() : Action([this, raw] { setMaximized(*raw, !raw->maximized); }));
 	slot->panel->wire();
-	if (canDetach()) {
+	if (canDetach() || content->detachesByClosing()) {
 		slot->panel->setDetachAction([raw] { raw->asked = raw->shell == nullptr; });
 	}
 	slot->panel->onPressedInside = [this, id = raw->id] {
@@ -689,12 +691,12 @@ ExpandedOverlay::PanelId ExpandedOverlay::show(std::unique_ptr<ExpandedView> con
 		slot->sized = it->second;
 	}
 	// AND WHETHER IT WAS LEFT FOLDED — it reopens as the strip it was (backlog EE).
-	if (const auto it = rememberedFold_.find(key); it != rememberedFold_.end() && it->second) {
+	if (const auto it = rememberedFold_.find(key); !fixed && it != rememberedFold_.end() && it->second) {
 		slot->folded = true;
 		slot->panel->setFolded(true);
 	}
 	// AND WHETHER IT WAS LEFT MAXIMIZED (backlog OV); a fold wins, the two exclude each other.
-	if (const auto it = rememberedMaximized_.find(key); it != rememberedMaximized_.end() && it->second && !slot->folded) {
+	if (const auto it = rememberedMaximized_.find(key); !fixed && it != rememberedMaximized_.end() && it->second && !slot->folded) {
 		slot->maximized = true;
 		slot->panel->setMaximized(true);
 	}
@@ -714,7 +716,7 @@ ExpandedOverlay::PanelId ExpandedOverlay::show(std::unique_ptr<ExpandedView> con
 	addChild(slot->panel.get()); // last child: on top
 	// ON THE ESC STACK FROM NOW UNTIL IT CLOSES (backlog NN), by its id: Esc finds it again rather than
 	// holding the slot, and finds nothing — so the stack moves on — if it has already gone.
-	if (EscapeStack* stack = escapeStack(); stack != nullptr) {
+	if (EscapeStack* stack = escapeStack(); stack != nullptr && slot->content->closesOnEscape()) {
 		const PanelId id = raw->id;
 		slot->escape = stack->push([this, id] {
 			Slot* open = slotOf(id);
@@ -1080,7 +1082,19 @@ bool ExpandedOverlay::updateContent() {
 			held->window->window()->processPluginFdEvents();
 		}
 	}
-	// AND WHAT WAS ASKED, now that no window's events are being delivered.
+	// AND WHAT WAS ASKED, now that no window's events are being delivered. A content that leaves by closing is closed first, by id.
+	std::vector<PanelId> leaving;
+	for (const Slot* slot : every()) {
+		if (slot->content->wantsClose() || (slot->asked.value_or(false) && slot->content->detachesByClosing())) {
+			leaving.push_back(slot->id);
+		}
+	}
+	for (const PanelId id : leaving) {
+		if (Slot* slot = slotOf(id); slot != nullptr) {
+			dismissBy(*slot, Dismissal::Programmatic);
+			told = true;
+		}
+	}
 	for (Slot* slot : every()) {
 		if (const std::optional<bool> asked = std::exchange(slot->asked, std::nullopt); asked.has_value()) {
 			if (*asked && slot->shell == nullptr) {
@@ -1115,6 +1129,7 @@ void ExpandedOverlay::dismissBy(Slot& slot, Dismissal how) {
 	if (taken == nullptr) {
 		return;
 	}
+	taken->content->dismissed(how == Dismissal::CloseButton);
 	if (taken->shell != nullptr) {
 		// ITS WINDOW GOES OUT OF SIGHT AT ONCE and is freed on a later beat: this may be running inside that window's own dispatch.
 		if (int x = 0, y = 0; !taken->shell->putAway && window_kind::position(taken->shell->native, &x, &y)) {
@@ -1161,8 +1176,10 @@ void ExpandedOverlay::dismissBy(Slot& slot, Dismissal how) {
 	if (taken->placed.has_value()) {
 		remembered_[taken->key] = *taken->placed;
 	}
-	rememberedFold_[taken->key] = taken->folded;
-	rememberedMaximized_[taken->key] = taken->maximized;
+	if (!taken->content->fixedSize()) { // the device's own panel keeps what it was left as
+		rememberedFold_[taken->key] = taken->folded;
+		rememberedMaximized_[taken->key] = taken->maximized;
+	}
 	taken->panel->removeChild(taken->content.get());
 	taken->panel->setVisible(false);
 	if (taken->panel->parent() == this) {

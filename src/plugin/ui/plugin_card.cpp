@@ -511,7 +511,7 @@ void PluginCard::toggleEditor() {
 	}
 	else {
 		// IN OUR DETACHED KIND OF WINDOW, its head standing for this device; where the platform has none, in the plain frame.
-		PluginWindowHead head { &host_, &pl::kDescriptor, device_, face_.name, windowMenu(), instanceTintFor(device_, nest()) };
+		PluginWindowHead head { &host_, &pl::kDescriptor, device_, face_.name, windowMenu(), instanceTintFor(device_, nest()), nest() };
 		(void)pl::openEditor(s, nativeWindowAbove(*this), static_cast<double>(dpiScale()), pluginWindowMaker(std::move(head)));
 	}
 	updateContent();

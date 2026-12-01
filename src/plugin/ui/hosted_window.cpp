@@ -18,11 +18,13 @@
 
 #include "plugin/ui/theme.h"
 #include "plugin/ui/menu_anchor.h"
+#include "plugin/ui/plugin_dock.h"
 #include "plugin/ui/window_kind.h"
 
 #include <visage_app/application_window.h>
 #include <visage_windowing/windowing.h>
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -116,12 +118,13 @@ std::vector<PluginWindowFrame*>& standing() {
 	return *frames;
 }
 
-class PluginWindowFrame final : public hosting::PluginFrame {
+class PluginWindowFrame final : public hosting::PluginFrame, public DockablePlugin {
 public:
 	PluginWindowFrame(const PluginWindowHead& head, uint64_t transientFor, uint32_t width, uint32_t height, double scale)
-	    : owner_(transientFor), host_(head.host), device_(head.device), editorScale_(scale > 0.0 ? static_cast<float>(scale) : 1.0f), scale_(editorScale_),
-	      width_(width), height_(height), shell_(std::make_unique<Shell>()) {
+	    : owner_(transientFor), head_(head), host_(head.host), device_(head.device), editorScale_(scale > 0.0 ? static_cast<float>(scale) : 1.0f),
+	      scale_(editorScale_), width_(width), height_(height), shell_(std::make_unique<Shell>()) {
 		standing().push_back(this);
+		link_->plugin = this;
 		shell_->source = std::make_unique<HeadSource>(head, [this] { inDispatch_ = true; });
 		shell_->panel = std::make_unique<ExpandedPanel>(
 		    [this] {
@@ -168,9 +171,12 @@ public:
 
 	~PluginWindowFrame() override {
 		std::erase(standing(), this);
+		link_->plugin = nullptr; // a docked panel closes at its layer's next beat
 		// THE CHILD FIRST (the plugin has let go of it), then the window. visage's objects are freed at once, except from inside this window's own dispatch (a verb of
 		// the head's menu taking the device out, a beat that ran while the window delivered its events): those are taken apart and freed on a later beat.
-		window_kind::destroyChild(content_);
+		if (window_kind::exists(content_)) { // docked, it went with an editor window the host destroyed
+			window_kind::destroyChild(content_);
+		}
 		if (shell_->window != nullptr) {
 			shell_->window->onWindowContentsResized().clear();
 		}
@@ -198,7 +204,12 @@ public:
 		height_ = height;
 		scale_ = window_kind::drawScaleFor(native_, editorScale_, owner_);
 		window_kind::resize(*shell_->window, fullWidth(), fullHeight());
-		window_kind::placeChild(content_, padPx(), titlePx(), contentW(), contentH());
+		if (standsIn_ == 0) {
+			window_kind::placeChild(content_, padPx(), titlePx(), contentW(), contentH());
+		}
+		else if (window_kind::exists(content_)) { // docked: where it stands, at its new size
+			window_kind::placeChild(content_, atX_, atY_, contentW(), contentH());
+		}
 		layOut(); // at once, from the size asked for: the window's own notice of it comes later, or not before the next draw
 	}
 	void setScale(double scale) override {
@@ -210,7 +221,9 @@ public:
 	void show() override {
 		shown_ = true;
 		putAway_ = false;
-		window_kind::raise(native_);
+		if (!docked_) {
+			window_kind::raise(native_);
+		}
 	}
 	void hide() override {
 		shown_ = false;
@@ -222,8 +235,13 @@ public:
 			shell_->source->offer(menu);
 		}
 	}
-	/// THE EDITOR GOES OUT OF SIGHT: so does this, remembering where it stood.
+	/// THE EDITOR GOES OUT OF SIGHT: so does this, remembering where it stood. Docked, the view comes home first: the editor's window may be destroyed.
 	void putAway() {
+		if (docked_) {
+			away_ = true;
+			comeHome();
+			return;
+		}
 		if (shown_ && !putAway_) {
 			putAway_ = window_kind::position(native_, &keptX_, &keptY_);
 			window_kind::hide(native_);
@@ -231,7 +249,8 @@ public:
 	}
 	/// AND COMES BACK: above whatever window now holds the editor, where it stood.
 	void bringBack() {
-		if (putAway_) {
+		away_ = false; // a docked view is stood again by its panel's next beat
+		if (putAway_ && !docked_) {
 			putAway_ = false;
 			window_kind::setTransient(native_, owner_);
 			window_kind::raise(native_);
@@ -257,17 +276,20 @@ public:
 			menuShown_ = menu;
 			shell_->panel->redraw(); // the "..." goes and comes with whoever answers it
 		}
-		// THE PLUGIN'S WINDOW STANDS ABOVE EVERYTHING WE DRAW, so it steps aside while the head's menu is open.
-		if (const bool menu = menuOpenFor(*shell_->panel); menu != asideForMenu_) {
-			asideForMenu_ = menu;
-			window_kind::setChildShown(content_, !menu);
-			shell_->panel->redraw();
-		}
-		window_kind::handKeyboardBack(native_, content_);
-		// ANOTHER SCREEN: the window took a scale of its own, or is to be drawn at another; it is sized and laid out again.
-		if (const float drawn = window_kind::scaleOf(*shell_->window), want = window_kind::drawScaleFor(native_, editorScale_, owner_);
-		    want != scale_ || (drawn > 0.0f && drawn != want)) {
-			setContentSize(width_, height_);
+		// DOCKED, THE PANEL LOOKS AFTER THE VIEW and this window is out of sight.
+		if (!docked_) {
+			// THE PLUGIN'S WINDOW STANDS ABOVE EVERYTHING WE DRAW, so it steps aside while the head's menu is open.
+			if (const bool menu = menuOpenFor(*shell_->panel); menu != asideForMenu_) {
+				asideForMenu_ = menu;
+				window_kind::setChildShown(content_, !menu);
+				shell_->panel->redraw();
+			}
+			window_kind::handKeyboardBack(native_, content_);
+			// ANOTHER SCREEN: the window took a scale of its own, or is to be drawn at another; it is sized and laid out again.
+			if (const float drawn = window_kind::scaleOf(*shell_->window), want = window_kind::drawScaleFor(native_, editorScale_, owner_);
+			    want != scale_ || (drawn > 0.0f && drawn != want)) {
+				setContentSize(width_, height_);
+			}
 		}
 		// LAST: what it delivers may close this frame, so only the shell is touched afterwards. Never inside itself.
 		if (Shell* shell = shell_.get(); shell->window->window() != nullptr && !shell->delivering) {
@@ -283,10 +305,114 @@ public:
 	[[nodiscard]] PluginWindowFacts facts() const {
 		window_kind::Facts f;
 		(void)window_kind::facts(native_, &f);
-		return { shell_->panel.get(), static_cast<int>(std::lround(shell_->panel->width() * scale_)), f.width };
+		return { shell_->panel.get(), static_cast<int>(std::lround(shell_->panel->width() * scale_)), f.width, docked_ ? panel_ : 0u, standsIn_ };
+	}
+
+	//--------//
+	// Docked //
+	//--------//
+
+	/// THE HEAD OFFERS TO GO IN: its mark, pointing back, as a detached panel of ours has it.
+	void offerDock() {
+		if (!offered_) {
+			offered_ = true;
+			shell_->panel->setDetachAction([this] { asked_ = true; });
+			shell_->panel->setDetached(true);
+		}
+	}
+	[[nodiscard]] bool takeDockAsked() { return std::exchange(asked_, false); }
+	[[nodiscard]] bool dockedIn(const ExpandedOverlay& overlay) const { return docked_ && overlay_ == &overlay; }
+	[[nodiscard]] uint64_t dockedPanel() const { return panel_; }
+	[[nodiscard]] const std::shared_ptr<DockLink>& link() const { return link_; }
+	/// Whether `editor` is the window above which this opened, or the one it was last docked in.
+	[[nodiscard]] bool follows(uint64_t editor) const { return owner_ == editor || (docked_ && link_->editor == editor); }
+	void dock(ExpandedOverlay& overlay, uint64_t editor) {
+		if (!putAway_) {
+			(void)window_kind::position(native_, &keptX_, &keptY_);
+		}
+		window_kind::hide(native_);
+		docked_ = true;
+		away_ = false;
+		overlay_ = &overlay;
+		link_->editor = editor;
+		panel_ = overlay.show(std::make_unique<PluginDockView>(link_));
+	}
+
+	const PluginWindowHead& head() const override { return head_; }
+	void viewSize(int* width, int* height) const override {
+		*width = contentW();
+		*height = contentH();
+	}
+	bool glowing(uint32_t* rgb) const override {
+		*rgb = shell_->glow->rgb;
+		return shell_->glow->on;
+	}
+	bool away() const override { return away_; }
+	bool standIn(uint64_t editor, int x, int y, bool shown) override {
+		if (!window_kind::exists(content_)) {
+			return false;
+		}
+		bool moved = false;
+		if (standsIn_ != editor) {
+			window_kind::setChildShown(content_, false);
+			if (!window_kind::moveChild(content_, editor, x, y)) {
+				return false;
+			}
+			standsIn_ = editor;
+			moved = true;
+		}
+		if (moved || x != atX_ || y != atY_) {
+			atX_ = x;
+			atY_ = y;
+			window_kind::placeChild(content_, x, y, contentW(), contentH());
+		}
+		if (moved || shown != standShown_) {
+			standShown_ = shown;
+			window_kind::setChildShown(content_, shown);
+		}
+		if (shown) {
+			window_kind::handKeyboardBack(content_, content_);
+		}
+		return true;
+	}
+	void undock(bool byHand) override {
+		comeHome();
+		const bool wasAway = away_;
+		docked_ = false;
+		away_ = false;
+		overlay_ = nullptr;
+		panel_ = 0;
+		if (byHand) {
+			if (callbacks_.closeRequested != nullptr) {
+				callbacks_.closeRequested(callbacks_.ctx);
+			}
+		}
+		else if (shown_ && !wasAway) {
+			window_kind::setTransient(native_, owner_);
+			window_kind::raise(native_);
+			window_kind::moveTo(native_, keptX_, keptY_);
+		}
+		else if (shown_) {
+			putAway_ = true; // it comes out when the editor is back
+		}
 	}
 
 private:
+	/// The view back in this window, under its head.
+	void comeHome() {
+		if (standsIn_ == 0) {
+			return;
+		}
+		standsIn_ = 0;
+		asideForMenu_ = false;
+		if (window_kind::exists(content_)) {
+			window_kind::setChildShown(content_, false);
+			if (window_kind::moveChild(content_, native_, padPx(), titlePx())) {
+				window_kind::setChildShown(content_, true);
+			}
+		}
+	}
+
 	[[nodiscard]] int padPx() const { return static_cast<int>(std::lround(ExpandedOverlay::kPanelPad * scale_)); }
 	[[nodiscard]] int titlePx() const { return static_cast<int>(std::lround(ExpandedOverlay::kTitleHeight * scale_)); }
 	/// The plugin's editor in the window's pixels (its own size is in points where the platform speaks them).
@@ -310,6 +436,20 @@ private:
 	}
 
 	uint64_t owner_ = 0;
+	PluginWindowHead head_;
+	std::shared_ptr<DockLink> link_ = std::make_shared<DockLink>();
+	/// Docking: whether the head offers it and was pressed; docked, in which layer's panel; the editor window the view stands in now (0: in this one) and
+	/// where; and whether the editor is out of sight.
+	bool offered_ = false;
+	bool asked_ = false;
+	bool docked_ = false;
+	bool away_ = false;
+	bool standShown_ = false;
+	ExpandedOverlay* overlay_ = nullptr; ///< compared, never followed
+	uint64_t panel_ = 0;
+	uint64_t standsIn_ = 0;
+	int atX_ = 0;
+	int atY_ = 0;
 	/// Whose window this is: what an offer of a menu is matched by.
 	const backplane::DeviceHost* host_ = nullptr;
 	DeviceInstanceId device_ = kNoInstance;
@@ -365,7 +505,7 @@ void offerPluginWindowMenu(const backplane::DeviceHost* host, DeviceInstanceId d
 
 void hidePluginWindows(uint64_t owner) {
 	for (PluginWindowFrame* frame : standing()) {
-		if (owner != 0 && frame->owner() == owner) {
+		if (owner != 0 && frame->follows(owner)) {
 			frame->putAway();
 		}
 	}
@@ -373,8 +513,35 @@ void hidePluginWindows(uint64_t owner) {
 
 void showPluginWindows(uint64_t owner) {
 	for (PluginWindowFrame* frame : standing()) {
-		if (owner != 0 && frame->owner() == owner) {
+		if (owner != 0 && frame->follows(owner)) {
 			frame->bringBack();
+		}
+	}
+}
+
+void dockPluginWindows(uint64_t editor, ExpandedOverlay& overlay) {
+	if (editor == 0 || !window_kind::canMoveChild()) {
+		return;
+	}
+	std::vector<uint64_t> ours = overlay.detachedWindowIds(); // a card in a panel that left the editor opens above that panel
+	ours.push_back(editor);
+	for (PluginWindowFrame* frame : standing()) {
+		if (frame->dockedIn(overlay)) {
+			frame->link()->editor = editor; // an editor that made its window again
+			continue;
+		}
+		if (std::find(ours.begin(), ours.end(), frame->owner()) == ours.end()) {
+			continue;
+		}
+		frame->offerDock();
+		if (frame->takeDockAsked()) {
+			// ONE AT A TIME. Closing a panel and showing one destroy no frame, so the list stands.
+			for (const PluginWindowFrame* other : standing()) {
+				if (other->dockedIn(overlay)) {
+					overlay.dismiss(other->dockedPanel());
+				}
+			}
+			frame->dock(overlay, editor);
 		}
 	}
 }
@@ -391,7 +558,7 @@ std::vector<uint64_t> pluginWindowIds(const visage::ApplicationWindow* editor) {
 	const uint64_t owner = ownerIdOf(editor);
 	std::vector<uint64_t> ids;
 	for (const PluginWindowFrame* frame : standing()) {
-		if (owner != 0 && frame->owner() == owner && frame->windowId() != 0) {
+		if (owner != 0 && frame->follows(owner) && frame->windowId() != 0) {
 			ids.push_back(frame->windowId());
 		}
 	}
@@ -401,6 +568,8 @@ std::vector<uint64_t> pluginWindowIds(const visage::ApplicationWindow* editor) {
 void hidePluginWindows(const visage::ApplicationWindow* editor) { hidePluginWindows(ownerIdOf(editor)); }
 
 void showPluginWindows(const visage::ApplicationWindow* editor) { showPluginWindows(ownerIdOf(editor)); }
+
+void dockPluginWindows(const visage::ApplicationWindow* editor, ExpandedOverlay& overlay) { dockPluginWindows(ownerIdOf(editor), overlay); }
 
 PluginWindowFacts pluginWindowFacts(const hosting::PluginFrame* frame) {
 	const auto* ours = dynamic_cast<const PluginWindowFrame*>(frame);

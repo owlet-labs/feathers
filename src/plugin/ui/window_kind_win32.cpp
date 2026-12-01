@@ -214,6 +214,12 @@ void destroyChild(uint64_t child) {
 	}
 }
 
+bool exists(uint64_t window) { return window != 0 && IsWindow(hwndOf(window)) != 0; }
+
+// A PLUGIN'S VIEW IS NOT MOVED INTO THE EDITOR HERE YET: no window offers to be docked.
+bool canMoveChild() noexcept { return false; }
+bool moveChild(uint64_t, uint64_t, int, int) { return false; }
+
 uint64_t topLevel(uint64_t window) { return idOf(rootOf(window)); }
 
 bool viewable(uint64_t window) { return window != 0 && IsWindowVisible(hwndOf(window)) != 0; }

@@ -81,6 +81,12 @@ void setTransient(uint64_t window, uint64_t transientFor);
 [[nodiscard]] uint64_t makeChild(uint64_t window, int x, int y, int width, int height);
 void placeChild(uint64_t child, int x, int y, int width, int height);
 void destroyChild(uint64_t child);
+/// Whether the window is still there (a host that destroys a window takes everything in it).
+[[nodiscard]] bool exists(uint64_t window);
+/// **A CHILD MOVED INTO ANOTHER WINDOW** at (x, y), with whatever sits in it, which is told nothing: a plugin's view into the editor, and home again. False
+/// where this platform cannot, or either window is gone.
+[[nodiscard]] bool canMoveChild() noexcept;
+[[nodiscard]] bool moveChild(uint64_t child, uint64_t parent, int x, int y);
 
 /// The top-level window that holds `window` (0: none), whether a window is on screen, and whether `window` is `ancestor` or inside it.
 [[nodiscard]] uint64_t topLevel(uint64_t window);

@@ -205,6 +205,13 @@ void destroyChild(uint64_t child) {
 	}
 }
 
+// A CHILD OF OURS IS THERE UNTIL `destroyChild`: we hold it.
+bool exists(uint64_t window) { return window != 0; }
+
+// A PLUGIN'S VIEW IS NOT MOVED INTO THE EDITOR HERE YET: no window offers to be docked.
+bool canMoveChild() noexcept { return false; }
+bool moveChild(uint64_t, uint64_t, int, int) { return false; }
+
 uint64_t topLevel(uint64_t window) { return windowOf(window) != nil ? window : 0; }
 
 bool viewable(uint64_t window) { return windowOf(window).isVisible && !viewOf(window).isHiddenOrHasHiddenAncestor; }

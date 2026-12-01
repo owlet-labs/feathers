@@ -133,6 +133,9 @@ int main() {
 
 	ProbeGuiHost host;
 	ParamBridge bridge;
+	// THE SYNTH AS THE PLUGIN BUILDS IT: its macros are the bound Macros 8's outputs (the built-in sources 0..3 are placeholders that offer no route).
+	(void)bridge.adoptBuiltInMacros();
+	bridge.setRelativeMacrosOffered(true);
 	ParamSet params;
 	bridge.publish(params);
 	bridge.refresh();
@@ -258,9 +261,12 @@ int main() {
 	// ARMED, AND SHOWN TO BE: `mappable()` with no modifier is the gate a plain press takes, and a
 	// run where it reads false has armed nothing and would report "Alt bypassed" for a knob that had
 	// nothing to bypass. The first source the gate accepts is the one used.
+	const auto sourceAt = [&bridge](size_t s) {
+		return s < kMacroCount ? backplane::Source::output(bridge.boundMacrosDevice(), s) : backplane::Source::core(s);
+	};
 	size_t source = kMacroCount + kWeightSourceCount;
 	for (size_t s = 0; s < kMacroCount + kWeightSourceCount; ++s) {
-		mod->focus(backplane::Source::core(s));
+		mod->focus(sourceAt(s));
 		mod->arm(true);
 		pump(100);
 		if (knob->mappable()) {
@@ -425,7 +431,7 @@ int main() {
 		}
 	};
 	// THE ROUTE UNDER TEST, BY ENDPOINT (kill-lanes step 2): the macro, into the parameter.
-	const backplane::Source src = backplane::Source::core(source);
+	const backplane::Source src = sourceAt(source);
 	const backplane::Destination into = backplane::Destination::core(static_cast<size_t>(dest));
 
 	// ALT HELD: the value road.

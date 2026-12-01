@@ -520,6 +520,7 @@ TEST_CASE("an envelope may reach the puck, which a weight source may not") {
 	// A weight and a macro are the host's own sources, so they are named as core ends; the envelope is
 	// named by the DEVICE the bridge's default rack holds, which is what a route stores.
 	feathers::ParamBridge gate;
+	gate.setBuiltInMacroRoutesAllowed(true); // this case probes the placeholder sources (core 0..3), which a bridge not adopted still offers
 	const feathers::DeviceInstanceId envelope = gate.rackDeviceAt(0);
 	REQUIRE(envelope != feathers::kNoInstance);
 	CHECK(gate.mayRoute(feathers::backplane::Source::output(envelope, 0), destination));
@@ -745,6 +746,7 @@ TEST_CASE("a control the device does not declare modulatable is not a destinatio
 
 	SUBCASE("no source may route to a control the device does not declare modulatable, nor past its controls") {
 		feathers::ParamBridge bridge;
+		bridge.setBuiltInMacroRoutesAllowed(true); // this case probes the placeholder sources (core 0..3), which a bridge not adopted still offers
 		const feathers::DeviceInstanceId envelope = bridge.rackDeviceAt(0);
 		REQUIRE(envelope != feathers::kNoInstance);
 		// THE SAME DEVICE THE COORDINATE HALF ASKS ABOUT, by its tag rather than by pointer — a descriptor
@@ -2480,6 +2482,7 @@ TEST_CASE("an add keeps every route, the engine keeps them too, and a knob does 
 	// re-seated every device would unroute the chain on a knob-free add. Asserted as VALUES — the amount in
 	// the bridge and in the engine's own store — not as "something is still routed".
 	feathers::ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // this case probes the placeholder sources (core 0..3), which a bridge not adopted still offers
 	feathers::ParamSet params;
 	feathers::Synth synth { params };
 	synth.activate(48000.0, 4096);
@@ -2549,6 +2552,7 @@ TEST_CASE("a restore that drops a device drops its routes everywhere — the bri
 	// holding a route into a device that is gone. The verbs that remove through the rules republish via
 	// their own `restoreRoutes`; a bare `restoreFxChain` — a load, an undo — has only this.
 	feathers::ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // this case probes the placeholder sources (core 0..3), which a bridge not adopted still offers
 	feathers::ParamSet params;
 	feathers::Synth synth { params };
 	synth.activate(48000.0, 4096);
@@ -2597,6 +2601,7 @@ TEST_CASE("a route to a device that ARRIVES this block is resolved on that block
 	// row the editor reads, which is a block behind by design: the claim is about the sound this block.
 	namespace hrm = feathers::fx::harm;
 	feathers::ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // this case probes the placeholder sources (core 0..3), which a bridge not adopted still offers
 	feathers::ParamSet params;
 	feathers::Synth synth { params };
 	synth.activate(48000.0, 4096);
@@ -2721,6 +2726,7 @@ TEST_CASE("routes are published to the engine only when the editor has changed t
 	// pair at 0.37 % of a core. The fix was decided before the edge store existed: pointer-swap the
 	// routes on the audio thread when the running one is marked dirty.
 	feathers::ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // this case probes the placeholder sources (core 0..3), which a bridge not adopted still offers
 	feathers::ParamSet params;
 	feathers::Synth synth { params };
 	synth.activate(48000.0, 4096);
@@ -2771,6 +2777,7 @@ TEST_CASE("a ParamSet reset does not strand the engine with routes the editor st
 	// Written because the function has no callers rather than in spite of it: the next caller is who
 	// this is for, and by then the symptom is a long way from the cause.
 	feathers::ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // this case probes the placeholder sources (core 0..3), which a bridge not adopted still offers
 	feathers::ParamSet params;
 	feathers::Synth synth { params };
 	synth.activate(48000.0, 4096);
@@ -2857,6 +2864,7 @@ TEST_CASE("routes a hand makes in any order reach the engine, and the editor rea
 	// address — so they are written as `Source::core` / `Destination::core` and the SCRAMBLED ORDER the
 	// case is about is still an order over the destination index the writer keeps major.
 	feathers::ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // this case probes the placeholder sources (core 0..3), which a bridge not adopted still offers
 	feathers::ParamSet params;
 	feathers::Synth synth { params };
 	synth.activate(48000.0, 4096);
@@ -2936,6 +2944,7 @@ TEST_CASE("backlog OJ: 600 routes through a wired bridge all reach the engine by
 	// what made the difference, not a store that happened to be big enough.
 	namespace bp = feathers::backplane;
 	feathers::ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // this case probes the placeholder sources (core 0..3), which a bridge not adopted still offers
 	feathers::ParamSet params;
 	feathers::Synth synth { params };
 	feathers::wireRouteGrowth(bridge, params, synth);
@@ -3424,6 +3433,7 @@ TEST_CASE("unbounded devices step 7: sixty-four devices in the lane, a modulator
 	Synth synth { params };
 	synth.activate(48000.0, 4096);
 	feathers::ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // this case probes the placeholder sources (core 0..3), which a bridge not adopted still offers
 	namespace flt = feathers::fx::filter;
 	namespace bp = feathers::backplane;
 
@@ -4024,6 +4034,7 @@ TEST_CASE("F2/OI: Spectral's filter 2 amounts and Centers' set are modulation de
 	// stride are destinations: each declared modulatable, and a core source may route to it on a live Spectral instance.
 	namespace spx = feathers::fx::spectral;
 	feathers::ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // this case probes the placeholder sources (core 0..3), which a bridge not adopted still offers
 	const size_t slot = bridge.addFxDevice(spx::kTraits.tag);
 	REQUIRE(slot < feathers::kMaxFxSlots);
 	const feathers::DeviceInstanceId id = bridge.fxDeviceAt(slot);

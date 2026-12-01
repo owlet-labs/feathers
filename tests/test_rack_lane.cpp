@@ -2341,6 +2341,7 @@ std::vector<float> macroRampIntoCutoff(bool bound) {
 	ParamSet params;
 	Synth synth { params };
 	ParamBridge bridge;
+	bridge.setBuiltInMacroRoutesAllowed(true); // the unbound arm is the built-in header macro 1, the placeholder a bridge not adopted still offers
 	synth.activate(kRate, 4096);
 	params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
 	synth.setCatalogue(hostCatalogue());

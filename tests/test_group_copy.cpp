@@ -1059,6 +1059,7 @@ TEST_CASE("PN: in Feathers' modulator strip, Duplicate places the copy after the
 	// copied) still holds on the fx lane; the strip's site says otherwise (`fragmentCopiesOutbound`).
 	// KNOWN-BAD: `StripSite::fragmentCopiesOutbound` answering false, and the copy's routes out read 0.
 	StripRig rig;
+	rig.bridge.setBuiltInMacroRoutesAllowed(true); // the inbound route below is from the placeholder macro (core 0), which a bridge not adopted still offers
 	const DeviceInstanceId a = rig.addStrip(mod::lfo::kTraits.tag);
 	const DeviceInstanceId b = rig.addStrip(mod::lfo::kTraits.tag);
 	const DeviceInstanceId filter = rig.addFx(fx::filter::kTraits.tag);

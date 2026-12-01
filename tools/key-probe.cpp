@@ -123,6 +123,9 @@ int main() {
 
 	ProbeGuiHost host;
 	ParamBridge bridge;
+	// THE SYNTH AS THE PLUGIN BUILDS IT: the bound Macros 8 at the strip's head, whose card carries the macro slots the probe renames.
+	(void)bridge.adoptBuiltInMacros();
+	bridge.setRelativeMacrosOffered(true);
 	ParamSet params;
 	bridge.publish(params);
 	bridge.refresh();

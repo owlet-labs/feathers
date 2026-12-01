@@ -7707,6 +7707,275 @@ TEST_CASE("a panel's detach mark says what it does after a rested pointer, in th
 	CHECK(rest(v.panel()) == "Put this panel back inside the editor");
 }
 
+
+namespace {
+
+/// A hosted plugin's window above the rack's editor, for one of its devices, the plugin's view painted one colour as a plugin paints its own.
+struct HostedDock {
+	static constexpr uint32_t kPaint = 0x3355AAu;
+	PanelVenue& v;
+	std::unique_ptr<hosting::PluginFrame> frame;
+	int closes = 0;
+	explicit HostedDock(PanelVenue& venue, ::Window above = 0) : v(venue) {
+		const DeviceInstanceId device = v.bridge.addDevice(fx::filter::kTraits.tag);
+		REQUIRE(device != kNoInstance);
+		v.bridge.drain();
+		v.gui.tick();
+		frame = ui::pluginWindowMaker({ nullptr, nullptr, device, "Hosted", {} })(above != 0 ? above : v.editor, "Hosted", 160, 100, v.overlay().dpiScale());
+		REQUIRE(frame != nullptr);
+		hosting::PluginFrame::Callbacks cb;
+		cb.ctx = this;
+		cb.closeRequested = [](void* c) { ++static_cast<HostedDock*>(c)->closes; };
+		frame->setCallbacks(cb);
+		XSetWindowBackground(v.host, content(), kPaint);
+		XClearWindow(v.host, content());
+		XSync(v.host, False);
+		frame->show();
+		beat();
+	}
+	[[nodiscard]] ::Window content() const { return static_cast<::Window>(frame->contentWindow()); }
+	[[nodiscard]] ::Window own() const { return static_cast<::Window>(frame->windowId()); }
+	[[nodiscard]] ::Window parent() const {
+		::Window root = 0;
+		::Window up = 0;
+		::Window* kids = nullptr;
+		unsigned count = 0;
+		XSync(v.host, False);
+		REQUIRE(XQueryTree(v.host, content(), &root, &up, &kids, &count) != 0);
+		if (kids != nullptr) {
+			XFree(kids);
+		}
+		return up;
+	}
+	[[nodiscard]] XWindowAttributes view() const {
+		XWindowAttributes a {};
+		XSync(v.host, False);
+		REQUIRE(XGetWindowAttributes(v.host, content(), &a) != 0);
+		return a;
+	}
+	[[nodiscard]] bool mapped() const { return view().map_state != IsUnmapped; }
+	[[nodiscard]] ui::PluginWindowFacts facts() const { return ui::pluginWindowFacts(frame.get()); }
+	[[nodiscard]] ui::ExpandedPanel& docked() const { return *v.overlay().panelForTest(facts().dockedPanel); }
+	static void press(ui::ExpandedPanel& panel, const visage::Bounds& at) {
+		REQUIRE(at.width() > 0.0f);
+		visage::MouseEvent e {};
+		e.event_frame = &panel;
+		e.position = { at.x() + at.width() * 0.5f, at.y() + at.height() * 0.5f };
+		panel.processMouseDown(e);
+	}
+	void beat(int times = 3) const {
+		for (int i = 0; i < times; ++i) {
+			v.gui.tick();
+			v.gui.processEvents(); // the editor draws, as its host has it do
+			if (frame != nullptr) {
+				frame->pump();
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+	}
+	/// Pressed on the window's own head, and seen standing in the editor.
+	void dock() {
+		press(*facts().panel, facts().panel->detachBounds());
+		beat();
+		REQUIRE(facts().dockedPanel != 0);
+		REQUIRE(parent() == v.editor);
+	}
+};
+
+/// A panel as wide and as tall as the editor lets one be.
+struct CoveringView final : ui::ExpandedView {
+	visage::Point minimumSize() const override { return { 4000.0f, 4000.0f }; }
+	std::string title() const override { return "Covering"; }
+};
+
+} // namespace
+
+TEST_CASE("a plugin's window docks in the editor from its head's mark with the plugin's view standing in the panel and goes out again from the panel's mark") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	PanelVenue v;
+	v.overlay().dismiss(v.id);
+	HostedDock h(v);
+	// OUT, AS IT OPENS, its head offering the way in.
+	REQUIRE(h.facts().panel->detachBounds().width() > 0.0f);
+	CHECK(h.facts().panel->detached());
+	CHECK(h.parent() == h.own());
+	CHECK(v.facts(h.own()).mapped);
+	CHECK(h.facts().dockedPanel == 0);
+	HostedDock::press(*h.facts().panel, h.facts().panel->detachBounds());
+	CHECK(h.facts().dockedPanel == 0); // never inside the press
+	h.beat();
+	REQUIRE(h.facts().dockedPanel != 0);
+	CHECK(v.overlay().panelCount() == 1);
+	CHECK(h.parent() == v.editor);
+	CHECK(h.facts().standsIn == v.editor);
+	CHECK_FALSE(v.facts(h.own()).mapped);
+	CHECK(h.mapped());
+	const float scale = v.overlay().dpiScale();
+	const visage::Frame* content = v.overlay().contentForTest(h.facts().dockedPanel);
+	REQUIRE(content != nullptr);
+	CHECK(content->width() == std::ceil(160.0f / scale) + 8.0f);
+	CHECK(content->height() == std::ceil(100.0f / scale) + 8.0f + ui::ExpandedOverlay::kPanelPad); // as every panel gives its content
+	const visage::Point at = content->positionInWindow();
+	const int x = static_cast<int>(std::lround((at.x + 4.0f) * scale));
+	const int y = static_cast<int>(std::lround((at.y + 4.0f) * scale));
+	CHECK(h.view().x == x);
+	CHECK(h.view().y == y);
+	CHECK(h.view().width == 160);
+	CHECK(h.view().height == 100);
+	uint32_t seen = 0;
+	REQUIRE(ui::window_kind::pixelAt(v.editor, x + 80, y + 50, &seen));
+	CHECK(seen == HostedDock::kPaint);
+	// THE ASSIGN GLOW is the ring round the view, drawn by the panel while the view stands in it.
+	const int ring = static_cast<int>(std::lround(2.0f * scale));
+	h.frame->setGlow(true, 0xE040A0u);
+	h.beat(20);
+	REQUIRE(ui::window_kind::pixelAt(v.editor, x - ring, y + 50, &seen));
+	CHECK(seen == 0xE040A0u);
+	h.frame->setGlow(false, 0xE040A0u);
+	h.beat(20);
+	REQUIRE(ui::window_kind::pixelAt(v.editor, x - ring, y + 50, &seen));
+	CHECK(seen != 0xE040A0u);
+	// A PANEL OF OURS WITH ONE SIZE: no fold, no maximize, and the mark pointing out.
+	CHECK_FALSE(h.docked().detached());
+	CHECK(h.docked().foldBounds().width() == 0.0f);
+	CHECK(h.docked().maximizeBounds().width() == 0.0f);
+	// A NEW SIZE from the plugin: where it stands, and the panel with it.
+	h.frame->setContentSize(200, 120);
+	h.beat();
+	CHECK(h.view().width == 200);
+	CHECK(h.view().height == 120);
+	{
+		const visage::Point now = v.overlay().contentForTest(h.facts().dockedPanel)->positionInWindow();
+		CHECK(h.view().x == static_cast<int>(std::lround((now.x + 4.0f) * scale)));
+		CHECK(h.view().y == static_cast<int>(std::lround((now.y + 4.0f) * scale)));
+	}
+	CHECK(v.overlay().contentForTest(h.facts().dockedPanel)->width() == std::ceil(200.0f / scale) + 8.0f);
+	// AND OUT AGAIN, from the panel's mark.
+	HostedDock::press(h.docked(), h.docked().detachBounds());
+	h.beat();
+	CHECK(h.facts().dockedPanel == 0);
+	CHECK(v.overlay().panelCount() == 0);
+	CHECK(h.parent() == h.own());
+	CHECK(v.facts(h.own()).mapped);
+	CHECK(h.mapped());
+	CHECK(h.view().x == h.frame->contentRect().x);
+	CHECK(h.view().y == h.frame->contentRect().y);
+	CHECK(h.closes == 0);
+}
+
+TEST_CASE("a docked plugin is out of sight under a menu and under a panel above it and Esc leaves it and one is docked at a time") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	PanelVenue v;
+	v.overlay().dismiss(v.id);
+	HostedDock h(v);
+	v.pressArm(); // a mode open before the panel: Esc is for it, whatever opened later
+	REQUIRE(v.armed());
+	h.dock();
+	h.beat();
+	REQUIRE(h.mapped());
+	CHECK(v.gui.editorForTest()->escapeStack().closeTop());
+	h.beat();
+	CHECK_FALSE(v.armed());
+	CHECK(h.facts().dockedPanel != 0);
+	CHECK(h.closes == 0);
+	visage::PopupMenu popup;
+	popup.addOption(1, "A verb");
+	(void)ui::showMenuAt(std::move(popup), h.docked(), h.docked().closeBounds());
+	REQUIRE(ui::menuOpenFor(h.docked()));
+	h.beat(1);
+	CHECK_FALSE(h.mapped());
+	(void)ui::showMenuAt(visage::PopupMenu(), h.docked(), h.docked().closeBounds()); // the same box again closes it
+	for (int i = 0; i < 100 && ui::menuOpenFor(h.docked()); ++i) {
+		h.beat(1);
+	}
+	REQUIRE_FALSE(ui::menuOpenFor(h.docked()));
+	h.beat();
+	CHECK(h.mapped());
+	const auto above = v.overlay().show(std::make_unique<CoveringView>());
+	h.beat();
+	CHECK_FALSE(h.mapped());
+	CHECK(h.parent() == v.editor);
+	v.overlay().dismiss(above);
+	h.beat();
+	CHECK(h.mapped());
+	// A SECOND ONE COMING IN SENDS THE FIRST OUT.
+	HostedDock other(v);
+	other.dock();
+	h.beat();
+	other.beat();
+	CHECK(h.facts().dockedPanel == 0);
+	CHECK(h.parent() == h.own());
+	CHECK(v.facts(h.own()).mapped);
+	CHECK(h.mapped());
+	CHECK(other.facts().dockedPanel != 0);
+	CHECK(other.mapped());
+	CHECK(v.overlay().panelCount() == 1);
+}
+
+TEST_CASE("a plugin's window opened above a panel that left the editor docks in the editor and goes home with the editor after that panel is closed") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	PanelVenue v;
+	const ::Window away = v.leave(); // a card in that window opens its plugin above it
+	HostedDock h(v, away);
+	h.dock();
+	v.overlay().dismiss(v.id);
+	h.beat();
+	REQUIRE(h.mapped());
+	v.gui.hideHostedWindows();
+	CHECK(h.parent() == h.own());
+	CHECK_FALSE(v.facts(h.own()).mapped);
+	v.gui.showHostedWindows();
+	h.beat();
+	CHECK(h.parent() == v.editor);
+	CHECK(h.mapped());
+}
+
+TEST_CASE("a docked plugin goes home while the editor is hidden or destroyed and stands in it again and its panel's close asks for the editor to close") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	PanelVenue v;
+	v.overlay().dismiss(v.id);
+	HostedDock h(v);
+	h.dock();
+	v.gui.hideHostedWindows();
+	CHECK(h.parent() == h.own());
+	CHECK_FALSE(v.facts(h.own()).mapped);
+	h.beat();
+	CHECK(h.parent() == h.own()); // it stays there while the editor is away
+	CHECK_FALSE(v.facts(h.own()).mapped);
+	v.gui.showHostedWindows();
+	h.beat();
+	CHECK(h.parent() == v.editor);
+	CHECK(h.mapped());
+	CHECK_FALSE(v.facts(h.own()).mapped);
+	HostedDock::press(h.docked(), h.docked().closeBounds());
+	h.beat();
+	CHECK(h.closes == 1);
+	CHECK(h.facts().dockedPanel == 0);
+	CHECK(h.parent() == h.own());
+	CHECK_FALSE(v.facts(h.own()).mapped);
+	// THE PLUGIN'S WINDOW GOING WHILE DOCKED takes its panel with it.
+	HostedDock gone(v);
+	gone.dock();
+	REQUIRE(v.overlay().panelCount() == 1);
+	gone.frame.reset();
+	gone.beat();
+	CHECK(v.overlay().panelCount() == 0);
+	ui::releaseRetiredPluginWindows();
+	// AND DESTROYED, as a host destroys an editor: the view is home before the editor's window leaves.
+	HostedDock last(v);
+	last.dock();
+	v.gui.destroy();
+	CHECK(last.parent() == last.own());
+	CHECK_FALSE(v.facts(last.own()).mapped);
+}
 // A WINDOW OF OUR OWN IS DRAWN AT THE EDITOR'S ZOOM, as wide and as tall as its window, opened at a zoom and after the zoom changes with it open.
 TEST_CASE("a detached panel and a plugin's window are drawn at the editor's zoom across the whole window, opened at it and after it changes") {
 	if (!rack::RackGui::isAvailable()) {

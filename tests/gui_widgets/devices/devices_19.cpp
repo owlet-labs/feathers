@@ -855,6 +855,89 @@ TEST_CASE("the Plugin card paints its menu mark in both flows clear of the other
 	}
 }
 
+TEST_CASE("a real plugin's editor goes into an editor's panel and out again without being made again and its panel goes when the plugin's editor closes") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		return;
+	}
+	PluginCardRig r(FEATHERS_CLAP_PROBE_PATH, false);
+	if (!r) {
+		return;
+	}
+	void* storage = r.inst->storage;
+	// THE EDITOR, stood in for by a window of our kind with the expanded layer in it.
+	ui::ExpandedOverlay overlay;
+	visage::ApplicationWindow mine;
+	mine.addChild(&overlay);
+	const uint64_t owner = ui::window_kind::show(mine, 700, 500, 0);
+	REQUIRE(owner != 0);
+	ui::window_kind::applyScale(mine, 1.0f, 700, 500);
+	overlay.setBounds(0.0f, 0.0f, 700.0f, 500.0f);
+	ui::window_kind::raise(owner);
+	REQUIRE(pl::openEditor(storage, owner, 1.0, ui::pluginWindowMaker({ &r.d->f.deviceHost, &pl::kDescriptor, r.d->device, "Probe", {} })));
+	const hosting::PluginFrame* frame = pl::frameForTest(storage);
+	const uint64_t own = frame->windowId();
+	const uint64_t view = frame->contentWindow();
+	const uint64_t guest = probeOf(storage).guiWindow(rawPlugin(storage));
+	REQUIRE(guest != 0);
+	const auto beat = [&] {
+		for (int i = 0; i < 20; ++i) {
+			ui::dockPluginWindows(owner, overlay);
+			(void)overlay.updateContent();
+			if (mine.window() != nullptr) {
+				mine.window()->processPluginFdEvents();
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+	};
+	const auto press = [](ui::ExpandedPanel& panel) {
+		const visage::Bounds at = panel.detachBounds();
+		REQUIRE(at.width() > 0.0f);
+		visage::MouseEvent e {};
+		e.event_frame = &panel;
+		e.position = { at.x() + at.width() * 0.5f, at.y() + at.height() * 0.5f };
+		panel.processMouseDown(e);
+	};
+	beat();
+	for (const int round : { 1, 2 }) {
+		CAPTURE(round);
+		press(*ui::pluginWindowFacts(frame).panel);
+		beat();
+		const uint64_t panel = ui::pluginWindowFacts(frame).dockedPanel;
+		REQUIRE(panel != 0);
+		CHECK(ui::window_kind::within(guest, view));
+		CHECK(ui::window_kind::within(view, owner));
+		// THE PLUGIN'S OWN PIXELS, in the editor's window where the panel stands them.
+		const visage::Point at = overlay.contentForTest(panel)->positionInWindow();
+		uint32_t seen = 0;
+		REQUIRE(ui::window_kind::pixelAt(owner, static_cast<int>(at.x) + 4 + probe::kGuiWidth / 2, static_cast<int>(at.y) + 4 + probe::kGuiHeight / 2, &seen));
+		CHECK(seen == probe::kGuiColor);
+		press(*overlay.panelForTest(panel));
+		beat();
+		CHECK(ui::pluginWindowFacts(frame).dockedPanel == 0);
+		CHECK(ui::window_kind::within(view, own));
+		CHECK_FALSE(ui::window_kind::within(view, owner));
+	}
+	probe::Report report;
+	probeOf(storage).report(rawPlugin(storage), &report);
+	CHECK(report.guiCreates == 1);
+	CHECK(report.guiDestroys == 0);
+	CHECK(report.guiParent == view); // the parent it was given, which only moved
+	CHECK(probeOf(storage).guiWindow(rawPlugin(storage)) == guest);
+	CHECK(probeOf(storage).guiOrderViolations() == 0);
+	// CLOSED WHILE DOCKED: the plugin's editor first, its window with it, and the panel at the next beat.
+	press(*ui::pluginWindowFacts(frame).panel);
+	beat();
+	REQUIRE(overlay.panelCount() == 1);
+	pl::closeEditor(storage);
+	beat();
+	CHECK(overlay.panelCount() == 0);
+	CHECK_FALSE(ui::window_kind::exists(view));
+	probeOf(storage).report(rawPlugin(storage), &report);
+	CHECK(report.guiDestroys == 1);
+	CHECK(probeOf(storage).guiOrderViolations() == 0);
+	ui::releaseRetiredPluginWindows();
+}
+
 TEST_CASE("the windows an editor opened are put away with it and come back where they stood with the plugin's editor open throughout") {
 	if (std::getenv("DISPLAY") == nullptr) {
 		return;

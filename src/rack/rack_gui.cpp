@@ -579,6 +579,7 @@ void RackGui::tick() {
 		own.insert(own.end(), panels.begin(), panels.end());
 		escapeGrab_.sync(editor_->escapeStack().holdsMode(), window_.app(), own,
 		                 [this] { return editor_ != nullptr && editor_->escapeStack().closeTop(); });
+		ui::dockPluginWindows(window_.app(), editor_->overlay()); // a hosted plugin's window that asked to come in
 	}
 }
 

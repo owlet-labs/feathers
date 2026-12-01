@@ -246,6 +246,64 @@ void destroyChild(uint64_t child) {
 
 namespace {
 
+/// A REQUEST ON A WINDOW THAT MAY HAVE GONE: its refusal is counted rather than left to the process's handler, which ends the process.
+class Refusals {
+public:
+	Refusals() {
+		XSync(display(), False);
+		count() = 0;
+		before() = XSetErrorHandler(&Refusals::handle);
+	}
+	~Refusals() { XSetErrorHandler(before()); }
+	Refusals(const Refusals&) = delete;
+	Refusals& operator=(const Refusals&) = delete;
+	[[nodiscard]] bool none() const {
+		XSync(display(), False);
+		return count() == 0;
+	}
+
+private:
+	static int& count() {
+		static int n = 0;
+		return n;
+	}
+	static XErrorHandler& before() {
+		static XErrorHandler h = nullptr;
+		return h;
+	}
+	static int handle(::Display* d, XErrorEvent* error) {
+		if (d == display()) {
+			++count();
+			return 0;
+		}
+		return before() != nullptr ? before()(d, error) : 0;
+	}
+};
+
+} // namespace
+
+bool exists(uint64_t window) {
+	if (display() == nullptr || window == 0) {
+		return false;
+	}
+	const Refusals refusals;
+	XWindowAttributes a {};
+	return XGetWindowAttributes(display(), static_cast<::Window>(window), &a) != 0 && refusals.none();
+}
+
+bool canMoveChild() noexcept { return available(); }
+
+bool moveChild(uint64_t child, uint64_t parent, int x, int y) {
+	if (display() == nullptr || child == 0 || parent == 0) {
+		return false;
+	}
+	const Refusals refusals;
+	XReparentWindow(display(), static_cast<::Window>(child), static_cast<::Window>(parent), x, y);
+	return refusals.none();
+}
+
+namespace {
+
 bool isWithin(::Window w, ::Window ancestor) {
 	while (w != 0 && w != PointerRoot) {
 		if (w == ancestor) {
@@ -396,6 +454,9 @@ uint64_t makeChild(uint64_t, int, int, int, int) { return 0; }
 void placeChild(uint64_t, int, int, int, int) {}
 void setChildShown(uint64_t, bool) {}
 void destroyChild(uint64_t) {}
+bool exists(uint64_t) { return false; }
+bool canMoveChild() noexcept { return false; }
+bool moveChild(uint64_t, uint64_t, int, int) { return false; }
 bool pixelAt(uint64_t, int, int, uint32_t*) { return false; }
 bool facts(uint64_t, Facts*) { return false; }
 

@@ -2585,6 +2585,9 @@ void Gui::processEvents() noexcept {
 		own.insert(own.end(), panels.begin(), panels.end());
 	}
 	impl_->escapeGrab.sync(impl_->surfaces != nullptr && impl_->surfaces->escapeStack().holdsMode(), impl_->window.app(), own, [this] { return impl_->escapeTop(); });
+	if (impl_->surfaces != nullptr) {
+		ui::dockPluginWindows(impl_->window.app(), impl_->surfaces->overlay()); // a hosted plugin's window that asked to come in
+	}
 	impl_->window.app()->window()->processPluginFdEvents();
 	// AND THE POPOUT'S OWN CONNECTION, WHICH THE LINE ABOVE CANNOT REACH.
 	//

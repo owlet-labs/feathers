@@ -557,26 +557,26 @@ constexpr std::uint64_t keyHash(const char* key) {
 /// bare "non-constant condition" and no note. Sorting hashes is O(n log n) integer work; `sameKey` runs
 /// only inside a run of equal hashes, so a collision cannot hide a duplicate or invent one.
 constexpr bool keysDistinct(const std::vector<const char*>& keys) {
-	std::vector<std::pair<std::uint64_t, const char*>> hashed;
-	hashed.reserve(keys.size());
-	for (const char* k : keys) {
-		hashed.emplace_back(keyHash(k), k);
+	// A HASH TABLE OF TWICE THE KEYS, probed linearly: a few steps a key, where the sort cost a hundred a comparison and a device with three
+	// hundred keys (the hosted plugin's bank) outgrew the step budget of a constant evaluation on one compiler or another. A slot is
+	// compared as a string only when its hash is equal, so a collision can neither hide a duplicate nor invent one.
+	size_t cap = 16;
+	while (cap < keys.size() * 2) {
+		cap *= 2;
 	}
-	std::sort(hashed.begin(), hashed.end(),
-	          [](const auto& a, const auto& b) { return a.first < b.first; });
-	for (size_t run = 0; run < hashed.size();) {
-		size_t end = run + 1;
-		while (end < hashed.size() && hashed[end].first == hashed[run].first) {
-			++end;
-		}
-		for (size_t i = run; i < end; ++i) {
-			for (size_t j = i + 1; j < end; ++j) {
-				if (sameKey(hashed[i].second, hashed[j].second)) {
-					return false;
-				}
+	std::vector<const char*> slot(cap, nullptr);
+	std::vector<std::uint64_t> slotHash(cap, 0);
+	for (const char* k : keys) {
+		const std::uint64_t h = keyHash(k);
+		size_t at = static_cast<size_t>(h) & (cap - 1);
+		while (slot[at] != nullptr) {
+			if (slotHash[at] == h && sameKey(slot[at], k)) {
+				return false;
 			}
+			at = (at + 1) & (cap - 1);
 		}
-		run = end;
+		slot[at] = k;
+		slotHash[at] = h;
 	}
 	return true;
 }

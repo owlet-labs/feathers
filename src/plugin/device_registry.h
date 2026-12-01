@@ -330,13 +330,20 @@ constexpr bool choiceAliasesSound(const device::Descriptor& d) {
 	return true;
 }
 
-constexpr bool everyDeviceKeyed() {
-	for (const device::Descriptor& d : kDevices) {
-		if (!deviceKeysValid(d)) {
-			return false;
-		}
-	}
-	return true;
+/// ONE CONSTANT EVALUATION PER DEVICE, not one over all of them: a compiler caps the steps of an evaluation (Apple's clang at a million by
+/// default, MSVC at a hundred thousand), and the devices' keys together, the Plugin device's bank among them, outgrow that. Each
+/// instantiation below is its own `static_assert`, so each device has the whole budget.
+template <size_t I>
+struct DeviceKeyed {
+	static_assert(deviceKeysValid(kDevices[I]),
+	              "a device control, output or extra state has no valid key, or two share one — every ParamDesc "
+	              "and SourceDesc starts with its key (`[a-z0-9_.]`, unique in the device, a MEANING: never reuse "
+	              "one); see ParamDesc::key. test_state_ledger names which");
+	static constexpr bool value = true;
+};
+template <size_t... I>
+constexpr bool everyDeviceKeyed(std::index_sequence<I...>) {
+	return (DeviceKeyed<I>::value && ...);
 }
 constexpr bool noRetiredKeyReused() {
 	for (const device::Descriptor& d : kDevices) {
@@ -354,10 +361,7 @@ constexpr bool everyChoiceAliasSound() {
 	}
 	return true;
 }
-static_assert(everyDeviceKeyed(),
-              "a device control, output or extra state has no valid key, or two share one — every ParamDesc "
-              "and SourceDesc starts with its key (`[a-z0-9_.]`, unique in the device, a MEANING: never reuse "
-              "one); see ParamDesc::key. test_state_ledger names which");
+static_assert(everyDeviceKeyed(std::make_index_sequence<kDeviceCount>()));
 static_assert(noRetiredKeyReused(), "a key on a device's `retiredKeys` list names something again — never reuse a key");
 static_assert(everyChoiceAliasSound(),
               "a ChoiceAlias maps FROM a label the control still has, or TO one it does not have");

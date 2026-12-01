@@ -3541,7 +3541,7 @@ TEST_CASE("the preference off: a scanned plugin is not loaded, and the device sa
 namespace {
 
 constexpr const char* kOtherId = "test.feathers.probe.other";   // probe.cpp's second build
-constexpr const char* kSecondId = "test.feathers.probe.second"; // the pair file's second plugin
+[[maybe_unused]] constexpr const char* kSecondId = "test.feathers.probe.second"; // the pair file's second plugin
 constexpr const char* kDeadScanReason = "the process ended while this file was being scanned (it most likely crashed)";
 
 /// WHAT A SCAN THAT DIED LEAVES: the sentinel naming the file it was reading, by path and mtime.

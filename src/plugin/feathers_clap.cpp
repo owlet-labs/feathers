@@ -929,7 +929,7 @@ protected:
 		      // SINCE 56 THE BLOCK CARRIES NO MACROS: each one's polarity, type and name are the bound Macros 8's (fields and output labels of the chains block), so
 		      // the block is its tag and a count of zero. A patch that still carries them (a count above zero) or has no block at all is from before the move: its
 		      // macros are migrated onto a bound Macros 8 once the chains are in (`adoptBuiltInMacros`), after this commit — the chains block commits first.
-		      [this](const clap_ostream* out) { return saveMacroModesMoved(out); },
+		      [](const clap_ostream* out) { return saveMacroModesMoved(out); },
 		      [this](const clap_istream* in, Commit* commit, bool* present) {
 			      MacroModes modes;
 			      size_t written = 0;

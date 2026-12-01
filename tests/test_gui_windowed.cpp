@@ -6799,12 +6799,7 @@ void runLaneLive(LaneContainer kind, bool nested) {
 	checkDimming(true, "enabled again, before the lane");
 	ui::ModLaneColumn* lane = laneColumn();
 	REQUIRE(lane != nullptr);
-	REQUIRE_FALSE(lane->built());
-	// THE REAL PRESS ON "+ Modulator": builds the lane under the chains. A card is alive across it.
-	const visage::Bounds button = lane->buttonBounds();
-	const visage::Point o = lane->positionInWindow();
-	pressAtWindow(top, { o.x + button.x() + button.width() * 0.5f, o.y + button.y() + button.height() * 0.5f }, false);
-	tick();
+	// STAGE B: A CONTAINER'S LANE IS BUILT FROM THE START (it holds the one bound Macros 8), so there is no "+ Modulator" press to make one: the card is alive under it from the first tick.
 	REQUIRE(lane->built());
 	checkDimming(true, "enabled holder, lane built");
 	checkDimming(false, "disabled holder, lane built");
@@ -6827,19 +6822,19 @@ void runLaneLive(LaneContainer kind, bool nested) {
 
 } // namespace
 
-TEST_CASE("lane under a live card: a Rack directly in the synth's fx lane, after the real + Modulator press, dims its chain device's card right for an enabled and a disabled holder") {
+TEST_CASE("lane under a live card: a Rack directly in the synth's fx lane, with its lane (built from the start), dims its chain device's card right for an enabled and a disabled holder") {
 	runLaneLive(LaneContainer::Rack, false);
 }
 
-TEST_CASE("lane under a live card: a Chain directly in the synth's fx lane, after the real + Modulator press, dims its device's card right for an enabled and a disabled holder") {
+TEST_CASE("lane under a live card: a Chain directly in the synth's fx lane, with its lane (built from the start), dims its device's card right for an enabled and a disabled holder") {
 	runLaneLive(LaneContainer::Chain, false);
 }
 
-TEST_CASE("lane under a live card: a Rack nested in a Rack chain, after the real + Modulator press, dims its chain device's card right for an enabled and a disabled holder") {
+TEST_CASE("lane under a live card: a Rack nested in a Rack chain, with its lane (built from the start), dims its chain device's card right for an enabled and a disabled holder") {
 	runLaneLive(LaneContainer::Rack, true);
 }
 
-TEST_CASE("lane under a live card: a Chain nested in a Rack chain, after the real + Modulator press, dims its device's card right for an enabled and a disabled holder") {
+TEST_CASE("lane under a live card: a Chain nested in a Rack chain, with its lane (built from the start), dims its device's card right for an enabled and a disabled holder") {
 	runLaneLive(LaneContainer::Chain, true);
 }
 

@@ -1539,14 +1539,15 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 	}
 	}
 
-	// THE HOSTED PLUGIN: its card is a knob per BOUND bank control plus an assign tag for the next free one, so the sixteen bank controls are all reached (by a knob or by arming the tag); its enable is the head's
-	// square; the two controls it keeps for itself (`bound`, `modmask`) are `ParamDesc::derived` mirrors that the loop below skips by their declaration.
+	// THE HOSTED PLUGIN: its card lists every parameter of the plugin with a knob that works the bank control standing for it, taking one where it has none or
+	// its own rests, so every bank control is reached; its enable is the head's square; the controls it keeps for itself (`bound`, the masks) are
+	// `ParamDesc::derived` mirrors that the loop below skips by their declaration.
 	{
 		Entry e { "plugin", {}, {}, false };
-		for (size_t k = 0; k < 16; ++k) {
-			e.reached.insert(1 + k);
+		for (size_t k = 0; k < feathers::fx::plugin::kBankSize; ++k) {
+			e.reached.insert(feathers::fx::plugin::kFirstBank + k);
 		}
-		e.knownGaps[18] = "Enabled - the bypass, drawn as the shared head's enable square rather than a knob";
+		e.knownGaps[feathers::fx::plugin::kEnableControl] = "Enabled - the bypass, drawn as the shared head's enable square rather than a knob";
 		table.push_back(e);
 	}
 	size_t visited = 0;

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 //
+// ALPHA: the opt-in extensions this demo adopts (see `uptake.h`) are drafts that may change without notice. Do not ship a plugin against them yet.
+//
 // The CLAP plugin: a tremolo with a tone filter and drive.
 
 #include "demo.h"

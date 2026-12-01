@@ -8,6 +8,11 @@
  */
 
 /*
+ * ALPHA. This extension is a draft: it may change without notice, and a plugin built against an earlier draft gets no fallback. Do not ship a plugin
+ * against it yet.
+ */
+
+/*
  * PARAM MOD DISPLAY, THE PLUGIN'S SIDE: the calls a plugin makes to draw a host's modulation on its own widgets and to take part
  * in the host's assign, in plain C with no dependency beyond the C standard library and its sibling `param_mod_display.h` (the
  * extension's declaration). It draws nothing; `param_mod_display_draw.h` has optional colour and geometry helpers.

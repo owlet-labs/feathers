@@ -6,6 +6,11 @@
  * root) so that devices of any licence, open or closed, may build against it. Feathers itself,
  * which vendors this SDK, is GPL-3.0-or-later.
  */
+
+/*
+ * ALPHA. This extension is a draft: it may change without notice, and a plugin built against an earlier draft gets no fallback. Do not ship a plugin
+ * against it yet.
+ */
 /*
  * LEVEL 3'S EVENTS, about a DECLARED control (`declaration.h`), parameter or not. THE HOST TELLS THE PLUGIN its base value and
  * what modulation adds to it, left and right. THE PLUGIN TELLS THE HOST what its own editor did to it: a hand taking it, the

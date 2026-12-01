@@ -8,6 +8,11 @@
  */
 
 /*
+ * ALPHA. This extension is a draft: it may change without notice, and a plugin built against an earlier draft gets no fallback. Do not ship a plugin
+ * against it yet.
+ */
+
+/*
  * PARAM MOD DISPLAY, DRAWING HELPERS, OPTIONAL: for a plugin that wants its marks to look like the host's own knobs. The host's colours with
  * fallbacks, a dial's geometry and the assign glow's strength. Nothing here talks to a host but the colour read; a widget with a look of its own
  * needs none of it (`param_mod_display_guest.h` has everything that does).

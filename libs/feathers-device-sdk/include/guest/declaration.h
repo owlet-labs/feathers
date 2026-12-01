@@ -6,6 +6,11 @@
  * root) so that devices of any licence, open or closed, may build against it. Feathers itself,
  * which vendors this SDK, is GPL-3.0-or-later.
  */
+
+/*
+ * ALPHA. This extension is a draft: it may change without notice, and a plugin built against an earlier draft gets no fallback. Do not ship a plugin
+ * against it yet.
+ */
 /*
  * LEVEL 3, SELF-DESCRIPTION: a plugin declares its controls and modulation sources in a host's terms, so that a host can treat it
  * as a device of its own instead of a list of parameters: every control a destination by a key of the plugin's choosing, saved by

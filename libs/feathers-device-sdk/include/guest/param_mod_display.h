@@ -8,6 +8,11 @@
  */
 
 /*
+ * ALPHA. This extension is a draft: it may change without notice, and a plugin built against an earlier draft gets no fallback. Do not ship a plugin
+ * against it yet.
+ */
+
+/*
  * THE OPT-IN, AND HOW A LEVEL IS ADDED (this rule holds for every header of the family):
  *   1. A level's headers are under guest/: its tables in plain C and, where it has them, helpers and events of its own (level 1:
  *      `param_mod_display.h`, `_guest.h`, `_draw.h`; level 2: `mod_outputs.h`; level 3: `declaration.h`, `control_events.h`). Plain

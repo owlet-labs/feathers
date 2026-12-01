@@ -8,6 +8,11 @@
  */
 
 /*
+ * ALPHA. This extension is a draft: it may change without notice, and a plugin built against an earlier draft gets no fallback. Do not ship a plugin
+ * against it yet.
+ */
+
+/*
  * THE OPT-IN FAMILY'S SHARED PLAIN TYPES (see the rule at the top of `param_mod_display.h`): what more than one level uses, so
  * no level's header has to include another's. Plain C, no calls.
  */

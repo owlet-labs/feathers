@@ -10669,7 +10669,7 @@ TEST_CASE("synth macros, old state: a default patch with untouched macros loads 
 // order said, and each manifest holds the lane as that build read it back and its renders (eight blocks and 200 later, a held C4). From kStateVersion 55 a Poly
 // device after a bus device runs after it, so such a lane is MIGRATED ON LOAD: the Poly devices move ahead of the first bus device and the patch sounds as it did.
 // Each case loads one through `state.load` of the real plugin and asserts the lane's order by value against the order the migration is to leave, the renders
-// within 1e-5 x their peak, then saves, loads that into a fresh plugin and asserts the same (the new save is a 55: nothing moves a second time).
+// within 1e-5 x their peak, then saves, loads that into a fresh plugin and asserts the same (the new save is the current version: nothing moves a second time).
 
 #include "fixtures/old_states/lane_order_facts.inc"
 
@@ -10711,6 +10711,9 @@ void verifyLaneOrderBlob(const char* name, const std::vector<size_t>& newOrder) 
 		settle(host);
 		const std::vector<lo::LaneDevice> lane = lo::readLane(host.plugin());
 		REQUIRE(lane.size() == before.size());
+		// A 54 STREAM NEEDS BOTH MIGRATIONS (they act on different chains: the fx lane's order and the strip's macros, so their order does not matter): the lane above was re-ordered,
+		// and the synth's macros now stand on a bound Macros 8 at the strip's head.
+		CHECK(sm::boundMacrosIn(sm::chainsOf(host.plugin())) != nullptr);
 		for (size_t at = 0; at < lane.size(); ++at) {
 			CAPTURE(at);
 			const lo::LaneDevice& want = before[newOrder[at]];
@@ -10720,7 +10723,7 @@ void verifyLaneOrderBlob(const char* name, const std::vector<size_t>& newOrder) 
 			CHECK(lane[at].value == doctest::Approx(want.value).epsilon(1e-5));
 		}
 		bytes = sm::saveBytes(host.plugin());
-		CHECK(bytes[0] == 55);
+		CHECK(bytes[0] == feathers::kStateVersion);
 		const sm::Renders renders = sm::render(host);
 		oldstate::verifyRender(manifest.first, renders.first);
 		oldstate::verifyRender(manifest.late, renders.late);

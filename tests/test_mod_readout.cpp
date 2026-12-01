@@ -1006,8 +1006,8 @@ TEST_CASE("depth box sweep, sources: a chain's macro, a sibling modulator and th
 }
 
 // A MODULATOR IN THE RACK'S LANE as the source of a route into a device in one of its chains: the box shows on that device's card with the control's own
-// text, read from the lane device's present output. It stood out of the depth-box sweep because standing a lane device up under a live chain card used
-// to crash (the lane's gate dropped the holder's enable question); with the lane gate forwarding it, it is a row of the sweep.
+// text, read from the lane device's present output. It is the lane source kind of the sources sweep above. It was kept out of that sweep while standing a lane device
+// up under a live chain card crashed (the lane's gate dropped the holder's enable question); with the lane gate forwarding it, it is a row of the sweep.
 TEST_CASE("depth box sweep, sources: a lane modulator's route into a chain device shows the box on the device's card") {
 	namespace pr = rack::parallel;
 	double clock = 1000.0;
@@ -1048,8 +1048,7 @@ TEST_CASE("depth box sweep, sources: a lane modulator's route into a chain devic
 	ui::DeviceControl dc(chain, filter, filt::kDescriptor, cutoff, &rig.mod, &rig.history);
 	const std::optional<ui::ModReadout> want = dc.routeReadout(source);
 	REQUIRE(want.has_value());
-	CHECK(card->modReadoutLayer().shown());
-	CHECK(card->modReadoutLayer().valueLine() == want->text);
+	CHECK(shownLine(*card) == want->text);
 	ui::LiveAmount::end(chain.routeIdentity(), source, dest);
 	ui::LiveAmount::setClockForTest(nullptr);
 }

@@ -926,7 +926,7 @@ protected:
 		      // reads as every macro unipolar, which is what it was; `restore` rather than `set`, so
 		      // opening a patch does not report it as modified. The engine hears it at the next
 		      // `publishEditorLanes`, like every other thing the bridge holds.
-		      // SINCE 55 THE BLOCK CARRIES NO MACROS: each one's polarity, type and name are the bound Macros 8's (fields and output labels of the chains block), so
+		      // SINCE 56 THE BLOCK CARRIES NO MACROS: each one's polarity, type and name are the bound Macros 8's (fields and output labels of the chains block), so
 		      // the block is its tag and a count of zero. A patch that still carries them (a count above zero) or has no block at all is from before the move: its
 		      // macros are migrated onto a bound Macros 8 once the chains are in (`adoptBuiltInMacros`), after this commit — the chains block commits first.
 		      [this](const clap_ostream* out) { return saveMacroModesMoved(out); },
@@ -936,7 +936,9 @@ protected:
 			      if (!loadMacroModes(in, &modes, present, &written)) {
 				      return false;
 			      }
-			      const bool beforeTheMove = !*present || written > 0;
+			      // A STREAM OLDER THAN `kStateVersionBoundMacros` IS FROM BEFORE THE MOVE, whatever its block says (a 55 build still wrote the macros); one at or after it is not, even
+			      // when the hand deleted the bound device — its block is empty by design and nothing is adopted again.
+			      const bool beforeTheMove = loadVersion_ < kStateVersionBoundMacros || !*present || written > 0;
 			      *commit = [this, modes = *present ? modes : MacroModes {}, beforeTheMove] {
 				      bridge_.restoreMacroModes(modes);
 				      if (beforeTheMove) {

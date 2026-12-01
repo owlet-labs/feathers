@@ -8276,6 +8276,8 @@ TEST_CASE("a plugin window opened from a rack's panel loses its menu with the pa
 	feathers::hosting::setHostingEnabled(false);
 }
 #endif
+
+
 //------------------------------------------------------------------------------------------------//
 // STAGE B IN THE STANDALONE PLUGINS: THE CHAIN AND THE NOTE RACK START WITH A LANE HOLDING THE BOUND MACROS 8  //
 //------------------------------------------------------------------------------------------------//

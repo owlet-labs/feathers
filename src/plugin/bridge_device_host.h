@@ -28,7 +28,10 @@
 #include "fx/owltt/owltt_types.h"
 #include "mod/modulator.h"
 #include "plugin/gui_bridge.h"
+#include "plugin/ui/relative_macro.h"
 #include "plugin/params.h"
+
+#include <memory>
 #include "plugin/ui/expanded_views.h"
 #include "rack/nesting.h"
 
@@ -544,6 +547,24 @@ public:
 	}
 	std::string userNameOf(DeviceInstanceId device) const override { return bridge_.userNameOf(device); }
 	bool setUserName(DeviceInstanceId device, std::string_view name) override { return bridge_.setUserName(device, name); }
+	/// THE RELATIVE ROAD: Feathers' bridge offers it when it says so; one gesture object serves the one hand (built on the first turn).
+	[[nodiscard]] bool relativeMacrosOffered() const override { return bridge_.relativeMacrosOffered(); }
+	void relativeMacroBegin(backplane::Source source) override {
+		if (relativeGesture_ == nullptr) {
+			relativeGesture_ = std::make_unique<ui::RelativeMacroGesture>(bridge_, *this);
+		}
+		relativeGesture_->begin(source);
+	}
+	void relativeMacroTurn(double delta) override {
+		if (relativeGesture_ != nullptr) {
+			relativeGesture_->turn(delta);
+		}
+	}
+	void relativeMacroEnd(ui::EditHistory* history) override {
+		if (relativeGesture_ != nullptr) {
+			relativeGesture_->end(history);
+		}
+	}
 
 	/// FEATHERS' OWN RULE ABOUT ITS OWN AXES — a weight source may not reach a puck destination. The
 	/// device half is the backplane's and is not repeated here, which is the entire content of the
@@ -574,6 +595,7 @@ private:
 	}
 
 	ParamBridge& bridge_;
+	std::unique_ptr<ui::RelativeMacroGesture> relativeGesture_; // after the bridge: it dies first
 };
 
 } // namespace feathers

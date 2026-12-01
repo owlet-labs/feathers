@@ -70,6 +70,10 @@
 // into every card's type, which is the template infection `axes.h` already refused for the route
 // table — and here it would be worse, because a card is a `visage::Frame` in a heterogeneous tree.
 
+namespace feathers::ui {
+class EditHistory; // the relative road's undo step is recorded into the editor's history (named here, never included: this layer has no UI)
+}
+
 namespace feathers::backplane {
 
 /// WHATEVER IS HOSTING A DEVICE — its values, its routes, and the shape of its modulation space.
@@ -755,6 +759,13 @@ public:
 		(void)device;
 		return {};
 	}
+	/// **THE RELATIVE ROAD OF A MACROS DEVICE'S OUTPUT** (synth Macros 8 plan): whether this host lets a card's menu list the Relative (encoder) type, and the three calls of one
+	/// endless-encoder gesture on output `source` — begin, turn by `delta` macro units, end (one undo step into `history`). Feathers' host edits every base the macro is routed to;
+	/// the rack has no such road and says no. A card asks the HOST, so it includes no bridge.
+	[[nodiscard]] virtual bool relativeMacrosOffered() const { return false; }
+	virtual void relativeMacroBegin(Source source) { (void)source; }
+	virtual void relativeMacroTurn(double delta) { (void)delta; }
+	virtual void relativeMacroEnd(ui::EditHistory* history) { (void)history; }
 	/// Name it (clamped; empty clears). True when the name changed, so a caller owing a rescan owes it once. Naming changes no sound.
 	virtual bool setUserName(DeviceInstanceId device, std::string_view name) {
 		(void)device;

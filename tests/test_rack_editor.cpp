@@ -85,6 +85,7 @@
 #include "visage_app/application_editor.h" // the MACROS card's windowless camera
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numbers>
 #include <cstdlib>
@@ -7838,7 +7839,7 @@ namespace {
 
 /// THE PLOT CLASSES THAT STILL SAY NOTHING WHEN A HANDLE MOVES, each by the part of its type name: a named gap, not a verdict. A class leaves this list
 /// when its gesture end calls `announceControl` (`value_announce.h`).
-const char* const kPlotsStillSilent[] = {};
+constexpr std::array<const char*, 0> kPlotsStillSilent {};
 
 } // namespace
 

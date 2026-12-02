@@ -8,7 +8,8 @@ add_compile_options(${FEATHERS_FP_EXACT})
 # win_compat/ and force-included, so no test file carries a Windows branch for them. See posix_compat.h.
 # _CRT_NONSTDC_NO_WARNINGS: the UCRT declares getpid under its POSIX name and deprecates that name (C4996).
 if(WIN32)
-	add_compile_options(/FI${CMAKE_CURRENT_SOURCE_DIR}/win_compat/posix_compat.h)
+	# C++ ONLY: the shim includes standard-library headers, which a C file (the guest header compiled as C99) cannot take.
+	add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/FI${CMAKE_CURRENT_SOURCE_DIR}/win_compat/posix_compat.h>)
 	add_compile_definitions(_CRT_NONSTDC_NO_WARNINGS)
 	include_directories(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/win_compat/include)
 	add_library(feathers-test-win-compat STATIC win_compat/win_compat.cpp)

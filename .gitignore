@@ -1,6 +1,8 @@
 build*/
 worktrees/
 .cache/
+# The shared compiler cache (scripts/env.sh): one directory in the main checkout, used by every worktree.
+/.ccache/
 compile_commands.json
 build-asan/
 build-tsan/

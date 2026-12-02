@@ -15,7 +15,7 @@ if [ ! -f "$_feathers_local" ]; then
 fi
 # shellcheck source=/dev/null
 [ -f "$_feathers_local" ] && . "$_feathers_local"
-unset _feathers_root _feathers_local _feathers_common
+# (_feathers_root and _feathers_common stay set until the ccache block below has used them, and are unset there.)
 if [ -n "${FEATHERS_TOOLCHAIN_DIR:-}" ]; then
 	export PATH="$FEATHERS_TOOLCHAIN_DIR/cmake/bin:$FEATHERS_TOOLCHAIN_DIR/ninja-build/bin:$PATH"
 fi
@@ -29,13 +29,32 @@ fi
 # ccache lives in ~/.local/bin (no root on this host; a static release binary). The top-level
 # CMakeLists.txt finds it on PATH and fronts the compiler with it -- a launcher, not a flag.
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac
-# CROSS-WORKTREE HITS NEED THIS. ccache hashes the absolute paths of the source and of every header
-# it pulls in, so an object built under one worktree is a MISS under another -- MEASURED 2026-09-02:
-# the same tree rebuilt in place hit 474/475, a second worktree hit 4/475. With a base dir the paths
-# are made relative before hashing (and the compiler is invoked with them), and the second worktree
-# hit 469/475. Worktrees must sit at the same depth for the relative paths to agree; every one under
-# ~/.config/superpowers/worktrees/feathers/ does.
-export CCACHE_BASEDIR="$HOME"
+# CROSS-WORKTREE HITS NEED THIS. ccache hashes the absolute paths of the source and of every header it pulls in, so an object built under one
+# worktree is a MISS under another. A base dir makes the paths relative before hashing; the base dir is THIS TREE'S OWN ROOT (not $HOME, which
+# made the relative form depend on the build directory's depth below it, and so on where each worktree sits): an in-tree path then comes out the
+# same in every tree, and the shared fetched sources, which sit outside every tree, stay absolute and equal.
+# NOHASHDIR: the working directory is not part of the hash either (it only matters for debug info, but a -g build in another directory should hit).
+if [ -z "${_feathers_common:-}" ]; then
+	_feathers_common="$(git -C "$_feathers_root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+fi
+if [ -n "${_feathers_common:-}" ]; then
+	_feathers_main="$(dirname "$_feathers_common")"
+else
+	_feathers_main="$_feathers_root"
+fi
+# THE CACHE LIVES IN THE MAIN CHECKOUT, one absolute path for it and every worktree, so its ccache.conf is writable from here (~/.config is
+# read-only in the sandbox) and the dev container, which mounts the repository at the same path, sees the same cache.
+# It is ignored by git (`/.ccache/`), so `git clean -fdx` in the main checkout DELETES it (as it deletes every build directory); plain
+# `git clean -fd` keeps it. On a fresh clone the directory does not exist yet: ccache creates it on first use, empty, in the main checkout
+# (never a second one in a worktree: the path is always the main checkout's), and the size cap below governs it from its first compile.
+# FETCHED DEPENDENCIES: a worktree points FETCHCONTENT_SOURCE_DIR_* at the main checkout's build/_deps by absolute path, which lies outside the
+# worktree and so stays absolute in the hash; the main checkout sees the same files inside its own root, and hashes them relative. Until the main
+# checkout is configured with those same absolute directories too (or the shared dependencies move outside every tree), the fetched-dependency
+# translation units hit across worktrees but not between main and a worktree; everything in the tree itself hits everywhere.
+export CCACHE_DIR="$_feathers_main/.ccache"
+export CCACHE_BASEDIR="$_feathers_root"
+export CCACHE_NOHASHDIR=1
+unset _feathers_root _feathers_local _feathers_common _feathers_main
 # And hash the COMPILER'S CONTENT rather than its mtime: ccache keys the two modes differently, so a
 # cache written under one is unreachable under the other. The Docker dev container hashes content
 # (its g++-14 is a different file from the host's at the same version), and MEASURED from inside with

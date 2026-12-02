@@ -94,7 +94,13 @@ static inline const optin_host_param_mod_display* optin_param_mod_display_from_c
 	}
 	const optin_host_param_mod_display* ext = optin_pmd_complete_((const optin_host_param_mod_display*)get(host, OPTIN_EXT_PARAM_MOD_DISPLAY));
 	/* An older host knows the table under the number before: the same one, with fewer entries. */
-	return ext != NULL ? ext : optin_pmd_complete_((const optin_host_param_mod_display*)get(host, OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE));
+	if (ext == NULL) {
+		ext = optin_pmd_complete_((const optin_host_param_mod_display*)get(host, OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE));
+	}
+	if (ext == NULL) {
+		ext = optin_pmd_complete_((const optin_host_param_mod_display*)get(host, OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE_THAT));
+	}
+	return ext;
 }
 
 /* ---------------------------------------------------------------------------------------------------------------------- */
@@ -169,39 +175,6 @@ static inline bool optin_pmd_draws_from_base(const optin_host_param_mod_display*
 static inline bool optin_pmd_assign_drag(const optin_host_param_mod_display* ext, uint32_t param_id, uint32_t phase, double travel) {
 	return ext != NULL && ext->size >= offsetof(optin_host_param_mod_display, assign_drag) + sizeof(ext->assign_drag) && ext->assign_drag != NULL
 	       && ext->assign_drag(ext->ctx, param_id, phase, travel);
-}
-
-/* ---------------------------------------------------------------------------------------------------------------------- */
-/* A DECLARED CONTROL, BY KEY (a parameter or not)                                                                        */
-/* ---------------------------------------------------------------------------------------------------------------------- */
-
-/* THE CONTROL `key` INTO `out`, left whole as `optin_pmd_read` leaves it. True only when the host answered: false without the extension, with a host
- * that has no such entry, and for a key it knows no control by. */
-static inline bool optin_pmd_read_control(const optin_host_param_mod_display* ext, const char* key, optin_param_mod_display* out) {
-	memset(out, 0, sizeof(*out));
-	out->size = (uint32_t)sizeof(*out);
-	out->host_control = -1;
-	if (ext == NULL || ext->size < offsetof(optin_host_param_mod_display, get_control) + sizeof(ext->get_control) || ext->get_control == NULL) {
-		return false;
-	}
-	if (!ext->get_control(ext->ctx, key, out)) {
-		memset(out, 0, sizeof(*out));
-		out->size = (uint32_t)sizeof(*out);
-		out->host_control = -1;
-		return false;
-	}
-	return true;
-}
-
-/* `optin_pmd_assign_click` and `optin_pmd_assign_drag` on the control `key`. */
-static inline bool optin_pmd_assign_click_control(const optin_host_param_mod_display* ext, const char* key) {
-	return ext != NULL && ext->size >= offsetof(optin_host_param_mod_display, assign_click_control) + sizeof(ext->assign_click_control)
-	       && ext->assign_click_control != NULL && ext->assign_click_control(ext->ctx, key);
-}
-
-static inline bool optin_pmd_assign_drag_control(const optin_host_param_mod_display* ext, const char* key, uint32_t phase, double travel) {
-	return ext != NULL && ext->size >= offsetof(optin_host_param_mod_display, assign_drag_control) + sizeof(ext->assign_drag_control)
-	       && ext->assign_drag_control != NULL && ext->assign_drag_control(ext->ctx, key, phase, travel);
 }
 
 #ifdef __cplusplus

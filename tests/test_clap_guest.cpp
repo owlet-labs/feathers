@@ -1675,7 +1675,7 @@ TEST_CASE("param-mod-display: the reach the plugin reads is each route's amount 
 	CHECK(many.modRead[0].flags == gain.flags);
 	CHECK(many.modRead[0].reachLo == gain.reachLo);
 	CHECK(many.modRead[0].reachHiNorm == gain.reachHiNorm);
-	CHECK(many.modRead[0].hostControl == 0);
+	CHECK(many.modRead[0].hostControl == -1); // reserved: the host's own numbering is not given
 	CHECK(many.modRead[1].flags == 0u);
 	CHECK(many.modRead[1].hostControl == -1);
 	CHECK(many.modRead[0].size == sizeof(optin_param_mod_display));
@@ -1754,7 +1754,7 @@ TEST_CASE("param-mod-display: while an assign is held every parameter says assig
 	rig.chain.bridge()->setRouteAmount(rig.source(), rig.control(0), 0.25f);
 	fx::plugin::publishModDisplay(rig.storage);
 	CHECK(modReadOf(rig.plugin, probe::kGainParamId).flags == (kMapped | kModulated | kAssigning));
-	CHECK(modReadOf(rig.plugin, probe::kGainParamId).hostControl == 0);
+	CHECK(modReadOf(rig.plugin, probe::kGainParamId).hostControl == -1);
 
 	// LET GO: back to the quiet flags.
 	assign.reset();

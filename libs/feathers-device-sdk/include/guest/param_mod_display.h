@@ -18,7 +18,7 @@
 /*
  * THE OPT-IN, AND HOW A LEVEL IS ADDED (this rule holds for every header of the family):
  *   1. A level's headers are under guest/: its tables in plain C and, where it has them, helpers and events of its own (level 1:
- *      `param_mod_display.h`, `_guest.h`, `_draw.h`; level 2: `mod_outputs.h`; level 3: `declaration.h`, `control_events.h`). Plain
+ *      `param_mod_display.h`, `_guest.h`, `_draw.h`; level 2: `mod_outputs.h`; level 3: `declaration.h`, `declared_display.h`, `control_events.h`). Plain
  *      types more than one level uses live in `opt_in.h`, the only header a level may include that is not its own.
  *   2. Each of its ids is "com.owletrecords.opt-in.<name>.draft/<n>", found through the format's own query (CLAP: get_extension).
  *   3. Its names begin `optin_` or `OPTIN_`; every struct and table begins with `uint32_t size`.
@@ -53,10 +53,7 @@
  *
  * WITHOUT IT: while the extension is absent or `get` answers false, a plugin draws nothing beyond what it draws today.
  *
- * A CONTROL THAT IS NO PARAMETER (one a plugin declares by key, level 3) has the same record, asked for and pointed at by its key
- * (`get_control`, `assign_click_control`, `assign_drag_control`). Its values are the control's units; it never has a `base` (the
- * plugin's own value is it), and its `live_offset` stands alone. Without level 3, or on a host without those entries, they answer
- * false.
+ * THIS LEVEL IS BY PARAMETER ID ONLY. A control a plugin declares by key (level 3) is asked for in `declared_display.h`, with this same record.
  *
  * Only plain data crosses: no string, no pointer the host keeps, no pointer the plugin must free.
  */
@@ -74,13 +71,16 @@ extern "C" {
 #endif
 
 /* The CLAP binding: the id a plugin passes to `clap_host.get_extension`. */
-#define OPTIN_EXT_PARAM_MOD_DISPLAY "com.owletrecords.opt-in.param-mod-display.draft/4"
-/* THE NUMBER BEFORE, the same table without `draws_from_base`: a host answers both, and a plugin that finds no 4 asks for this. What 4 changed: a host
- * sends values over a hand only to a plugin that has said it draws from the base, where under 3 reading the record said so. */
-#define OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE "com.owletrecords.opt-in.param-mod-display.draft/3"
+#define OPTIN_EXT_PARAM_MOD_DISPLAY "com.owletrecords.opt-in.param-mod-display.draft/5"
+/* THE NUMBERS BEFORE, answered with the same table: a plugin that finds no 5 asks for these in turn. What 5 changed: the table ends at `draws_from_base` (the
+ * entries for a control declared by key moved to `declared_display.h`), and `host_control` is reserved. A plugin built against 4 reads this table by its
+ * `size`, so it finds no entry for a declared control and no label, and draws as before otherwise. What 4 changed: a host sends values over a hand only
+ * to a plugin that has said it draws from the base, where under 3 reading the record said so (a 3 table has no `draws_from_base`). */
+#define OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE "com.owletrecords.opt-in.param-mod-display.draft/4"
+#define OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE_THAT "com.owletrecords.opt-in.param-mod-display.draft/3"
 
 /* WHAT IS TRUE OF ONE PARAMETER (`optin_param_mod_display.flags`). */
-/* A host control drives this parameter (`host_control` says which). */
+/* A host control drives this parameter. */
 #define OPTIN_PARAM_MOD_DISPLAY_MAPPED (1u << 0)
 /* The host's modulation can move it: `reach_lo` .. `reach_hi` is not 0 .. 0. */
 #define OPTIN_PARAM_MOD_DISPLAY_MODULATED (1u << 1)
@@ -110,7 +110,8 @@ typedef struct optin_param_mod_display {
 	/* The same reach as signed fractions of the parameter's declared range (see VALUES). */
 	double reach_lo_norm;
 	double reach_hi_norm;
-	/* The host control that drives it, 0-based in the host's own numbering, or -1. For a label the plugin may draw ("A01"). */
+	/* RESERVED: a host gives -1, and a plugin ignores it. (It once named the host's own control; how a host numbers or labels its controls is not
+	 * the plugin's to show.) */
 	int32_t host_control;
 	/* Which of `base` and `live_offset` are set. */
 	uint32_t value_flags;
@@ -197,13 +198,6 @@ typedef struct optin_host_param_mod_display {
 	 * for each such parameter, and it stands for the instance's life. A parameter no record gives a base takes no harm from it.
 	 * [thread-safe] */
 	void (*draws_from_base)(void* ctx, uint32_t param_id);
-
-	/* `get`, `assign_click` and `assign_drag` FOR THE DECLARED CONTROL `key` (terminated), a parameter or not. `get_control` answers
-	 * false too for a key the host knows no control by.
-	 * [thread-safe] */
-	bool (*get_control)(void* ctx, const char* key, optin_param_mod_display* out);
-	bool (*assign_click_control)(void* ctx, const char* key);
-	bool (*assign_drag_control)(void* ctx, const char* key, uint32_t phase, double travel);
 } optin_host_param_mod_display;
 
 /* WHERE A DRAG STANDS (`assign_drag`'s `phase`). */

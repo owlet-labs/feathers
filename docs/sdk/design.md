@@ -210,9 +210,10 @@ a revision that changes meaning takes a new draft number, and the host stops ans
 
 | level | extension | id | header |
 |---|---|---|---|
-| 1 | param-mod-display | `com.owletrecords.opt-in.param-mod-display.draft/4` (and `draft/3`) | `param_mod_display.h`, `param_mod_display_guest.h`, `param_mod_display_draw.h` |
+| 1 | param-mod-display | `com.owletrecords.opt-in.param-mod-display.draft/5` (the host also answers `draft/4` and `draft/3` with the same table) | `param_mod_display.h`, `param_mod_display_guest.h`, `param_mod_display_draw.h` |
 | 2 | mod-outputs | `com.owletrecords.opt-in.mod-outputs.draft/2`, host side `mod-outputs-host.draft/2` | `mod_outputs.h` |
 | 3 | declaration | `com.owletrecords.opt-in.declaration.draft/2`, host side `declaration-host.draft/1` | `declaration.h` |
+| 3 | declared-display | `com.owletrecords.opt-in.declared-display.draft/1` | `declared_display.h` |
 | 3 | control events | event space `com.owletrecords.opt-in.control-events.draft/1` | `control_events.h` |
 
 `opt_in.h` holds the plain types the levels share. A plugin that adopts none of them is hosted as a plain CLAP plugin, with every parameter reachable.

@@ -380,7 +380,14 @@ struct ClapHostExtensions {
 		if (std::strcmp(id, OPTIN_EXT_DECLARATION_HOST) == 0) {
 			return &guestOf(h)->declarationHostTable_;
 		}
-		if (std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY) == 0 || std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE) == 0) {
+		if (std::strcmp(id, OPTIN_EXT_DECLARED_DISPLAY) == 0) {
+			const HostRoads& r = guestOf(h)->roads_;
+			return r.modDisplayGetControl != nullptr && r.modDisplayAssignClickControl != nullptr && r.modDisplayAssignDragControl != nullptr
+			           ? &guestOf(h)->declaredDisplayTable_
+			           : nullptr;
+		}
+		if (std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY) == 0 || std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE) == 0
+		    || std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE_THAT) == 0) {
 			const HostRoads& r = guestOf(h)->roads_;
 			return r.modDisplayGeneration != nullptr && r.modDisplayGet != nullptr && r.modDisplayGetMany != nullptr && r.modDisplayColors != nullptr
 			               && r.modDisplayAssignClick != nullptr
@@ -450,9 +457,9 @@ std::unique_ptr<ClapGuest> ClapGuest::open(const std::string& path, const std::s
 		                                                OPTIN_DECLARATION_HOST_STEREO | (roads.takesControlEdits ? OPTIN_DECLARATION_HOST_EDITS : 0u) };
 	g->modDisplayTable_ = optin_host_param_mod_display { sizeof(optin_host_param_mod_display), &g->host_, ClapHostExtensions::modGeneration,
 		                                                 ClapHostExtensions::modGet, ClapHostExtensions::modGetMany, ClapHostExtensions::modColors,
-		                                                 ClapHostExtensions::modAssignClick, ClapHostExtensions::modAssignDrag, ClapHostExtensions::modDrawsFromBase,
-		                                                 ClapHostExtensions::modGetControl, ClapHostExtensions::modAssignClickControl,
-		                                                 ClapHostExtensions::modAssignDragControl };
+		                                                 ClapHostExtensions::modAssignClick, ClapHostExtensions::modAssignDrag, ClapHostExtensions::modDrawsFromBase };
+	g->declaredDisplayTable_ = optin_host_declared_display { sizeof(optin_host_declared_display), &g->host_, ClapHostExtensions::modGetControl,
+		                                                   ClapHostExtensions::modAssignClickControl, ClapHostExtensions::modAssignDragControl };
 
 	std::string why;
 	if (!g->module_.open(path, why)) {

@@ -18,6 +18,7 @@
 /* THE GUEST HEADER COMPILED AS C (C99, no C++), as a plugin written in C, or a binding generator, would compile it: every helper
  * called once, and the answers handed back for the C++ case to check. */
 
+#include "guest/declared_display.h"
 #include "guest/param_mod_display_draw.h"
 
 #include <string.h>

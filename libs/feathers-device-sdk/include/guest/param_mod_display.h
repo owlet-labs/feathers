@@ -107,7 +107,9 @@ typedef struct optin_param_mod_display {
 	/* The same reach as signed fractions of the parameter's declared range (see VALUES). */
 	double reach_lo_norm;
 	double reach_hi_norm;
-	/* The host control that drives it, 0-based in the host's own numbering, or -1. For a label the plugin may draw ("A01"). */
+	/* The host control that drives it, 0-based in the host's own numbering, or -1. For a label the plugin may draw ("A01"). A host may give
+	 * every parameter a control of its own, and a control nothing has taken yet mirrors the parameter and drives nothing: such a parameter
+	 * is not MAPPED and has -1 here until a hand, a route or a pin takes its control, so a plugin shows a label only where this is 0 or more. */
 	int32_t host_control;
 	/* Which of `base` and `live_offset` are set. */
 	uint32_t value_flags;

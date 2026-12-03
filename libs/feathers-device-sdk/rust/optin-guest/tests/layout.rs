@@ -24,11 +24,18 @@ fn strip_comments(text: &str) -> String {
     let mut rest = text;
     while let Some(start) = rest.find("/*") {
         out.push_str(&rest[..start]);
-        let end = rest[start + 2..].find("*/").expect("an unterminated comment") + start + 2;
+        let end = rest[start + 2..]
+            .find("*/")
+            .expect("an unterminated comment")
+            + start
+            + 2;
         rest = &rest[end + 2..];
     }
     out.push_str(rest);
-    out.lines().map(|l| l.split("//").next().unwrap()).collect::<Vec<_>>().join("\n")
+    out.lines()
+        .map(|l| l.split("//").next().unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[derive(Debug, Clone)]
@@ -58,14 +65,26 @@ fn structs(headers: &[&str]) -> HashMap<String, Laid> {
             let open = rest.find('{').unwrap();
             let close = rest.find('}').unwrap();
             let body = &rest[open + 1..close];
-            let name = rest[close + 1..].split(';').next().unwrap().trim().to_string();
+            let name = rest[close + 1..]
+                .split(';')
+                .next()
+                .unwrap()
+                .trim()
+                .to_string();
             let mut offset = 0usize;
             let mut align = 1usize;
             let mut fields = Vec::new();
             for decl in body.split(';').map(str::trim).filter(|d| !d.is_empty()) {
                 let (field, (size, al)) = if decl.contains("(*") {
                     // a function pointer: the name sits in `(*name)`
-                    let name = decl.split("(*").nth(1).unwrap().split(')').next().unwrap().trim();
+                    let name = decl
+                        .split("(*")
+                        .nth(1)
+                        .unwrap()
+                        .split(')')
+                        .next()
+                        .unwrap()
+                        .trim();
                     (name.to_string(), (size_of::<usize>(), size_of::<usize>()))
                 } else {
                     let words: Vec<&str> = decl.split_whitespace().collect();
@@ -77,21 +96,39 @@ fn structs(headers: &[&str]) -> HashMap<String, Laid> {
                     } else {
                         scalar(&ty).or_else(|| found.get(&ty).map(|s| (s.size, s.align)))
                     };
-                    (field, measured.unwrap_or_else(|| panic!("a type the layout test does not know: {ty}")))
+                    (
+                        field,
+                        measured.unwrap_or_else(|| {
+                            panic!("a type the layout test does not know: {ty}")
+                        }),
+                    )
                 };
                 offset = offset.next_multiple_of(al);
                 fields.push((field, offset));
                 offset += size;
                 align = align.max(al);
             }
-            found.insert(name, Laid { size: offset.next_multiple_of(align), align, fields });
+            found.insert(
+                name,
+                Laid {
+                    size: offset.next_multiple_of(align),
+                    align,
+                    fields,
+                },
+            );
             rest = &rest[close..];
         }
     }
     found
 }
 
-fn check(laid: &Laid, rust_size: usize, rust_align: usize, rust_fields: &[(&str, usize)], what: &str) {
+fn check(
+    laid: &Laid,
+    rust_size: usize,
+    rust_align: usize,
+    rust_fields: &[(&str, usize)],
+    what: &str,
+) {
     assert_eq!(laid.size, rust_size, "{what}: size");
     assert_eq!(laid.align, rust_align, "{what}: alignment");
     let c: Vec<&str> = laid.fields.iter().map(|(n, _)| n.as_str()).collect();
@@ -105,7 +142,18 @@ fn check(laid: &Laid, rust_size: usize, rust_align: usize, rust_fields: &[(&str,
 #[test]
 fn every_struct_has_the_headers_layout() {
     let all = structs(&["opt_in.h", "param_mod_display.h"]);
-    check(&all["optin_rgb8"], size_of::<Rgb8>(), align_of::<Rgb8>(), &[("red", offset_of!(Rgb8, red)), ("green", offset_of!(Rgb8, green)), ("blue", offset_of!(Rgb8, blue)), ("reserved", offset_of!(Rgb8, reserved))], "rgb8");
+    check(
+        &all["optin_rgb8"],
+        size_of::<Rgb8>(),
+        align_of::<Rgb8>(),
+        &[
+            ("red", offset_of!(Rgb8, red)),
+            ("green", offset_of!(Rgb8, green)),
+            ("blue", offset_of!(Rgb8, blue)),
+            ("reserved", offset_of!(Rgb8, reserved)),
+        ],
+        "rgb8",
+    );
     check(
         &all["optin_param_mod_display"],
         size_of::<Record>(),
@@ -178,33 +226,74 @@ fn defines(headers: &[&str]) -> HashMap<String, String> {
 
 fn bit(value: &str) -> u32 {
     // "(1u << 3)"
-    let n: u32 = value.trim_matches(|c| c == '(' || c == ')').split("<<").nth(1).unwrap().trim().parse().unwrap();
+    let n: u32 = value
+        .trim_matches(|c| c == '(' || c == ')')
+        .split("<<")
+        .nth(1)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
     1 << n
 }
 
 #[test]
 fn flags_glow_and_ids_are_the_headers() {
     let d = defines(&["param_mod_display.h", "param_mod_display_draw.h"]);
-    assert_eq!(optin_guest::FLAG_MAPPED, bit(&d["OPTIN_PARAM_MOD_DISPLAY_MAPPED"]));
-    assert_eq!(optin_guest::FLAG_MODULATED, bit(&d["OPTIN_PARAM_MOD_DISPLAY_MODULATED"]));
-    assert_eq!(optin_guest::FLAG_ASSIGNING, bit(&d["OPTIN_PARAM_MOD_DISPLAY_ASSIGNING"]));
-    assert_eq!(optin_guest::FLAG_ASSIGNABLE, bit(&d["OPTIN_PARAM_MOD_DISPLAY_ASSIGNABLE"]));
-    assert_eq!(optin_guest::FLAG_STEREO, bit(&d["OPTIN_PARAM_MOD_DISPLAY_STEREO"]));
-    assert_eq!(optin_guest::VALUE_HAS_BASE, bit(&d["OPTIN_PARAM_MOD_DISPLAY_HAS_BASE"]));
-    assert_eq!(optin_guest::VALUE_HAS_LIVE_OFFSET, bit(&d["OPTIN_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET"]));
-    let glow: f32 = d["OPTIN_PMD_GLOW_BOUND"].trim_end_matches('f').parse().unwrap();
+    assert_eq!(
+        optin_guest::FLAG_MAPPED,
+        bit(&d["OPTIN_PARAM_MOD_DISPLAY_MAPPED"])
+    );
+    assert_eq!(
+        optin_guest::FLAG_MODULATED,
+        bit(&d["OPTIN_PARAM_MOD_DISPLAY_MODULATED"])
+    );
+    assert_eq!(
+        optin_guest::FLAG_ASSIGNING,
+        bit(&d["OPTIN_PARAM_MOD_DISPLAY_ASSIGNING"])
+    );
+    assert_eq!(
+        optin_guest::FLAG_ASSIGNABLE,
+        bit(&d["OPTIN_PARAM_MOD_DISPLAY_ASSIGNABLE"])
+    );
+    assert_eq!(
+        optin_guest::FLAG_STEREO,
+        bit(&d["OPTIN_PARAM_MOD_DISPLAY_STEREO"])
+    );
+    assert_eq!(
+        optin_guest::VALUE_HAS_BASE,
+        bit(&d["OPTIN_PARAM_MOD_DISPLAY_HAS_BASE"])
+    );
+    assert_eq!(
+        optin_guest::VALUE_HAS_LIVE_OFFSET,
+        bit(&d["OPTIN_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET"])
+    );
+    let glow: f32 = d["OPTIN_PMD_GLOW_BOUND"]
+        .trim_end_matches('f')
+        .parse()
+        .unwrap();
     assert_eq!(optin_guest::GLOW_BOUND, glow);
     let quoted = |name: &str| d[name].trim_matches('"').to_string();
-    assert_eq!(optin_guest::EXT_ID.to_str().unwrap(), quoted("OPTIN_EXT_PARAM_MOD_DISPLAY"));
-    assert_eq!(optin_guest::EXT_ID_BEFORE.to_str().unwrap(), quoted("OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE"));
-    assert_eq!(optin_guest::EXT_ID_BEFORE_THAT.to_str().unwrap(), quoted("OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE_THAT"));
+    assert_eq!(
+        optin_guest::EXT_ID.to_str().unwrap(),
+        quoted("OPTIN_EXT_PARAM_MOD_DISPLAY")
+    );
+    assert_eq!(
+        optin_guest::EXT_ID_BEFORE.to_str().unwrap(),
+        quoted("OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE")
+    );
+    assert_eq!(
+        optin_guest::EXT_ID_BEFORE_THAT.to_str().unwrap(),
+        quoted("OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE_THAT")
+    );
 }
 
 #[test]
 fn the_fallback_colours_are_the_headers() {
     let d = defines(&["param_mod_display_draw.h"]);
     let rgb = |name: &str| {
-        let v = u32::from_str_radix(d[name].trim_end_matches('u').trim_start_matches("0x"), 16).unwrap();
+        let v = u32::from_str_radix(d[name].trim_end_matches('u').trim_start_matches("0x"), 16)
+            .unwrap();
         optin_guest::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
     };
     let c = optin_guest::HostColors::default();

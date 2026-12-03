@@ -17,7 +17,12 @@ fn compiler() -> String {
     }
     candidates.extend(["cc", "gcc", "clang"].map(String::from));
     for c in &candidates {
-        if Command::new(c).arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
+        if Command::new(c)
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+        {
             return c.clone();
         }
     }
@@ -25,7 +30,10 @@ fn compiler() -> String {
 }
 
 #[test]
-#[cfg_attr(target_env = "msvc", ignore = "the compiler is driven with gcc-style flags; layout.rs checks the same facts from the header text")]
+#[cfg_attr(
+    target_env = "msvc",
+    ignore = "the compiler is driven with gcc-style flags; layout.rs checks the same facts from the header text"
+)]
 fn a_c_compiler_lays_the_structs_out_as_rust_does() {
     let include = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../include");
     // (struct, [fields]); each prints "struct.field offset" and "struct size".
@@ -34,31 +42,76 @@ fn a_c_compiler_lays_the_structs_out_as_rust_does() {
         (
             "optin_param_mod_display",
             "record",
-            &["size", "flags", "reach_lo", "reach_hi", "reach_lo_norm", "reach_hi_norm", "host_control", "value_flags", "base", "live_offset", "offset_left", "offset_right"],
+            &[
+                "size",
+                "flags",
+                "reach_lo",
+                "reach_hi",
+                "reach_lo_norm",
+                "reach_hi_norm",
+                "host_control",
+                "value_flags",
+                "base",
+                "live_offset",
+                "offset_left",
+                "offset_right",
+            ],
         ),
-        ("optin_param_mod_display_colors", "colors", &["size", "mapped", "modulated", "armed", "left", "right"]),
+        (
+            "optin_param_mod_display_colors",
+            "colors",
+            &["size", "mapped", "modulated", "armed", "left", "right"],
+        ),
         (
             "optin_host_param_mod_display",
             "table",
-            &["size", "ctx", "generation", "get", "get_many", "get_colors", "assign_click", "assign_drag", "draws_from_base"],
+            &[
+                "size",
+                "ctx",
+                "generation",
+                "get",
+                "get_many",
+                "get_colors",
+                "assign_click",
+                "assign_drag",
+                "draws_from_base",
+            ],
         ),
     ];
     let mut src = String::from("#include <stddef.h>\n#include <stdio.h>\n#include \"guest/param_mod_display.h\"\nint main(void) {\n");
     for (ty, tag, fields) in table {
         src.push_str(&format!("printf(\"{tag} size %zu\\n\", sizeof({ty}));\n"));
         for f in *fields {
-            src.push_str(&format!("printf(\"{tag}.{f} %zu\\n\", offsetof({ty}, {f}));\n"));
+            src.push_str(&format!(
+                "printf(\"{tag}.{f} %zu\\n\", offsetof({ty}, {f}));\n"
+            ));
         }
     }
     src.push_str("return 0;\n}\n");
     let dir = std::env::temp_dir().join(format!("optin_guest_layout_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let c = dir.join("layout.c");
-    let exe = dir.join(if cfg!(windows) { "layout.exe" } else { "layout" });
+    let exe = dir.join(if cfg!(windows) {
+        "layout.exe"
+    } else {
+        "layout"
+    });
     std::fs::write(&c, src).unwrap();
     let cc = compiler();
-    let built = Command::new(&cc).arg("-std=c99").arg("-I").arg(&include).arg(&c).arg("-o").arg(&exe).output().expect("run the C compiler");
-    assert!(built.status.success(), "{cc} failed: {}", String::from_utf8_lossy(&built.stderr));
+    let built = Command::new(&cc)
+        .arg("-std=c99")
+        .arg("-I")
+        .arg(&include)
+        .arg(&c)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .expect("run the C compiler");
+    assert!(
+        built.status.success(),
+        "{cc} failed: {}",
+        String::from_utf8_lossy(&built.stderr)
+    );
     let out = Command::new(&exe).output().expect("run the layout program");
     assert!(out.status.success());
     let mut c_says: HashMap<String, usize> = HashMap::new();
@@ -76,9 +129,36 @@ fn a_c_compiler_lays_the_structs_out_as_rust_does() {
         };
     }
     fields!("rgb8", Rgb8, red, green, blue, reserved);
-    fields!("record", Record, size, flags, reach_lo, reach_hi, reach_lo_norm, reach_hi_norm, host_control, value_flags, base, live_offset, offset_left, offset_right);
+    fields!(
+        "record",
+        Record,
+        size,
+        flags,
+        reach_lo,
+        reach_hi,
+        reach_lo_norm,
+        reach_hi_norm,
+        host_control,
+        value_flags,
+        base,
+        live_offset,
+        offset_left,
+        offset_right
+    );
     fields!("colors", Colors, size, mapped, modulated, armed, left, right);
-    fields!("table", Table, size, ctx, generation, get, get_many, get_colors, assign_click, assign_drag, draws_from_base);
+    fields!(
+        "table",
+        Table,
+        size,
+        ctx,
+        generation,
+        get,
+        get_many,
+        get_colors,
+        assign_click,
+        assign_drag,
+        draws_from_base
+    );
     assert_eq!(c_says.len(), rust.len(), "the same number of facts");
     for (k, v) in &c_says {
         assert_eq!(rust.get(k), Some(v), "{k}");

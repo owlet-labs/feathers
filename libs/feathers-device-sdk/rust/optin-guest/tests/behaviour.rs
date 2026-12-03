@@ -123,7 +123,8 @@ fn reset() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn with(t: &Table) -> HostDisplay {
-    unsafe { HostDisplay::from_table(t as *const Table as *const c_void) }.expect("a complete table")
+    unsafe { HostDisplay::from_table(t as *const Table as *const c_void) }
+        .expect("a complete table")
 }
 
 #[test]
@@ -138,11 +139,36 @@ fn reads_a_record_the_generation_and_the_hosts_colours() {
         h.record.base = 0.3;
         h.colors = Some(Colors {
             size: size_of::<Colors>() as u32,
-            mapped: Rgb8 { red: 1, green: 2, blue: 3, reserved: 0 },
-            modulated: Rgb8 { red: 4, green: 5, blue: 6, reserved: 0 },
-            armed: Rgb8 { red: 7, green: 8, blue: 9, reserved: 0 },
-            left: Rgb8 { red: 10, green: 11, blue: 12, reserved: 0 },
-            right: Rgb8 { red: 13, green: 14, blue: 15, reserved: 0 },
+            mapped: Rgb8 {
+                red: 1,
+                green: 2,
+                blue: 3,
+                reserved: 0,
+            },
+            modulated: Rgb8 {
+                red: 4,
+                green: 5,
+                blue: 6,
+                reserved: 0,
+            },
+            armed: Rgb8 {
+                red: 7,
+                green: 8,
+                blue: 9,
+                reserved: 0,
+            },
+            left: Rgb8 {
+                red: 10,
+                green: 11,
+                blue: 12,
+                reserved: 0,
+            },
+            right: Rgb8 {
+                red: 13,
+                green: 14,
+                blue: 15,
+                reserved: 0,
+            },
         });
     }
     let t = table();
@@ -150,11 +176,17 @@ fn reads_a_record_the_generation_and_the_hosts_colours() {
     assert_eq!(host.generation(), 41);
     let d = host.read(7);
     assert!(d.mapped() && d.modulated() && !d.assigning());
-    assert_eq!((d.reach_lo_norm, d.reach_hi_norm, d.base), (-0.25, 0.5, 0.3));
+    assert_eq!(
+        (d.reach_lo_norm, d.reach_hi_norm, d.base),
+        (-0.25, 0.5, 0.3)
+    );
     assert_eq!(d.value_flags, VALUE_HAS_BASE);
     let (c, host_colors) = host.colors();
     assert!(host_colors);
-    assert_eq!((c.mapped, c.armed, c.right), (Rgb(1, 2, 3), Rgb(7, 8, 9), Rgb(13, 14, 15)));
+    assert_eq!(
+        (c.mapped, c.armed, c.right),
+        (Rgb(1, 2, 3), Rgb(7, 8, 9), Rgb(13, 14, 15))
+    );
 }
 
 #[test]
@@ -201,7 +233,10 @@ fn a_click_is_taken_only_while_assigning_and_a_drag_goes_through_its_phases() {
     assert!(host.assign_drag(7, DragPhase::Move, 0.25));
     assert!(host.assign_drag(7, DragPhase::End, 0.0));
     let drags = HOST.lock().unwrap().drags.clone();
-    assert_eq!(drags[drags.len() - 3..], [(7, 0, 0.0), (7, 1, 0.25), (7, 2, 0.0)]);
+    assert_eq!(
+        drags[drags.len() - 3..],
+        [(7, 0, 0.0), (7, 1, 0.25), (7, 2, 0.0)]
+    );
     assert!(host.draws_from_base(7));
     assert_eq!(HOST.lock().unwrap().draws, vec![7]);
 }
@@ -211,14 +246,20 @@ fn a_shorter_table_keeps_what_it_has_and_never_calls_past_its_size() {
     let _g = reset();
     HOST.lock().unwrap().assigning = true;
     // The table as it stood before the drag entry (size, ctx, five calls), then one that holds only part of an entry.
-    for size in [offset_of!(Table, assign_drag), offset_of!(Table, assign_drag) + size_of::<usize>() - 1] {
+    for size in [
+        offset_of!(Table, assign_drag),
+        offset_of!(Table, assign_drag) + size_of::<usize>() - 1,
+    ] {
         let mut t = table();
         t.size = size as u32;
         let host = with(&t);
         assert_eq!(host.generation(), 41);
         assert!(host.assign_click(7));
         assert!(!host.assign_drag(7, DragPhase::Move, 0.25));
-        assert!(HOST.lock().unwrap().drags.is_empty(), "what lies past the host's size is never called");
+        assert!(
+            HOST.lock().unwrap().drags.is_empty(),
+            "what lies past the host's size is never called"
+        );
         assert!(!host.draws_from_base(7));
         assert!(HOST.lock().unwrap().draws.is_empty());
     }
@@ -251,9 +292,13 @@ fn a_longer_table_answers_the_same() {
         table: Table,
         later: [usize; 3],
     }
-    let mut longer = Longer { table: table(), later: [1, 2, 3] };
+    let mut longer = Longer {
+        table: table(),
+        later: [1, 2, 3],
+    };
     longer.table.size = size_of::<Longer>() as u32;
-    let host = unsafe { HostDisplay::from_table(&longer as *const Longer as *const c_void) }.expect("a longer table");
+    let host = unsafe { HostDisplay::from_table(&longer as *const Longer as *const c_void) }
+        .expect("a longer table");
     assert_eq!(host.generation(), 41);
     assert!(host.assign_click(7));
     assert!(host.assign_drag(7, DragPhase::Move, 0.25));
@@ -268,28 +313,45 @@ fn the_newest_number_is_asked_for_first_and_older_ones_in_turn() {
     let found = unsafe {
         HostDisplay::find(|id: &CStr| {
             asked.push(id.to_str().unwrap().to_string());
-            if id == EXT_ID_BEFORE { &t as *const Table as *const c_void } else { core::ptr::null() }
+            if id == EXT_ID_BEFORE {
+                &t as *const Table as *const c_void
+            } else {
+                core::ptr::null()
+            }
         })
     };
     assert!(found.is_some());
-    assert_eq!(asked, [EXT_ID.to_str().unwrap(), EXT_ID_BEFORE.to_str().unwrap()]);
+    assert_eq!(
+        asked,
+        [EXT_ID.to_str().unwrap(), EXT_ID_BEFORE.to_str().unwrap()]
+    );
     let none = unsafe { HostDisplay::find(|_| core::ptr::null()) };
     assert!(none.is_none());
 }
 
 #[test]
 fn glow_follows_the_flags() {
-    let d = |flags| ParamDisplay { flags, ..Default::default() };
+    let d = |flags| ParamDisplay {
+        flags,
+        ..Default::default()
+    };
     assert_eq!(d(FLAG_MAPPED).glow(), 0.0); // not assigning
     assert_eq!(d(FLAG_ASSIGNING).glow(), 0.0); // assigning, not bound and not the pick
     assert_eq!(d(FLAG_ASSIGNING | FLAG_ASSIGNABLE).glow(), 1.0);
-    assert_eq!(d(FLAG_ASSIGNING | FLAG_ASSIGNABLE | FLAG_MAPPED).glow(), 1.0);
+    assert_eq!(
+        d(FLAG_ASSIGNING | FLAG_ASSIGNABLE | FLAG_MAPPED).glow(),
+        1.0
+    );
     assert_eq!(d(FLAG_ASSIGNING | FLAG_MAPPED).glow(), GLOW_BOUND);
 }
 
 #[test]
 fn the_reach_is_the_base_plus_each_normalised_end_clamped() {
-    let d = |lo, hi| ParamDisplay { reach_lo_norm: lo, reach_hi_norm: hi, ..Default::default() };
+    let d = |lo, hi| ParamDisplay {
+        reach_lo_norm: lo,
+        reach_hi_norm: hi,
+        ..Default::default()
+    };
     assert_eq!(d(0.0, 0.0).reach_span(0.5), None);
     assert_eq!(d(-0.25, 0.5).reach_span(0.5), Some((0.25, 1.0))); // 0.5 + 0.5 clamps to 1
     assert_eq!(d(-0.75, 0.25).reach_span(0.5), Some((0.0, 0.75)));

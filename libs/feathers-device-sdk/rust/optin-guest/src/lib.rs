@@ -76,7 +76,8 @@ pub mod raw {
         pub ctx: *mut c_void,
         pub generation: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
         pub get: Option<unsafe extern "C" fn(*mut c_void, u32, *mut Record) -> bool>,
-        pub get_many: Option<unsafe extern "C" fn(*mut c_void, *const u32, u32, *mut Record) -> bool>,
+        pub get_many:
+            Option<unsafe extern "C" fn(*mut c_void, *const u32, u32, *mut Record) -> bool>,
         pub get_colors: Option<unsafe extern "C" fn(*mut c_void, *mut Colors) -> bool>,
         pub assign_click: Option<unsafe extern "C" fn(*mut c_void, u32) -> bool>,
         pub assign_drag: Option<unsafe extern "C" fn(*mut c_void, u32, u32, f64) -> bool>,
@@ -244,7 +245,9 @@ impl HostDisplay {
         {
             return None;
         }
-        Some(HostDisplay { table: table as *const Table })
+        Some(HostDisplay {
+            table: table as *const Table,
+        })
     }
 
     fn table(&self) -> &Table {
@@ -266,7 +269,11 @@ impl HostDisplay {
     /// Parameter `param_id`, or the quiet record when the host has nothing to say.
     pub fn read(&self, param_id: u32) -> ParamDisplay {
         let t = self.table();
-        let mut raw = RawRecord { size: size_of::<RawRecord>() as u32, host_control: -1, ..Default::default() };
+        let mut raw = RawRecord {
+            size: size_of::<RawRecord>() as u32,
+            host_control: -1,
+            ..Default::default()
+        };
         if unsafe { (t.get.unwrap())(t.ctx, param_id, &mut raw) } {
             ParamDisplay::from_raw(&raw)
         } else {
@@ -287,8 +294,14 @@ impl HostDisplay {
         let mut at = 0;
         while at < n {
             let take = (n - at).min(CHUNK);
-            let mut raws = [RawRecord { size: size_of::<RawRecord>() as u32, host_control: -1, ..Default::default() }; CHUNK];
-            if unsafe { (t.get_many.unwrap())(t.ctx, ids[at..].as_ptr(), take as u32, raws.as_mut_ptr()) } {
+            let mut raws = [RawRecord {
+                size: size_of::<RawRecord>() as u32,
+                host_control: -1,
+                ..Default::default()
+            }; CHUNK];
+            if unsafe {
+                (t.get_many.unwrap())(t.ctx, ids[at..].as_ptr(), take as u32, raws.as_mut_ptr())
+            } {
                 for i in 0..take {
                     out[at + i] = ParamDisplay::from_raw(&raws[i]);
                 }
@@ -304,7 +317,14 @@ impl HostDisplay {
     pub fn colors(&self) -> (HostColors, bool) {
         let fallback = HostColors::default();
         let t = self.table();
-        let rgb8 = |c: Rgb| -> Rgb8 { Rgb8 { red: c.0, green: c.1, blue: c.2, reserved: 0 } };
+        let rgb8 = |c: Rgb| -> Rgb8 {
+            Rgb8 {
+                red: c.0,
+                green: c.1,
+                blue: c.2,
+                reserved: 0,
+            }
+        };
         let mut raw = RawColors {
             size: size_of::<RawColors>() as u32,
             mapped: rgb8(fallback.mapped),
@@ -319,7 +339,13 @@ impl HostDisplay {
         }
         let rgb = |c: Rgb8| Rgb(c.red, c.green, c.blue);
         (
-            HostColors { mapped: rgb(raw.mapped), modulated: rgb(raw.modulated), armed: rgb(raw.armed), left: rgb(raw.left), right: rgb(raw.right) },
+            HostColors {
+                mapped: rgb(raw.mapped),
+                modulated: rgb(raw.modulated),
+                armed: rgb(raw.armed),
+                left: rgb(raw.left),
+                right: rgb(raw.right),
+            },
             true,
         )
     }
@@ -336,9 +362,11 @@ impl HostDisplay {
     pub fn assign_drag(&self, param_id: u32, phase: DragPhase, travel: f64) -> bool {
         let t = self.table();
         match t.assign_drag {
-            Some(f) if self.holds(offset_of!(Table, assign_drag) + size_of::<Option<unsafe extern "C" fn()>>()) => unsafe {
-                f(t.ctx, param_id, phase as u32, travel)
-            },
+            Some(f)
+                if self.holds(
+                    offset_of!(Table, assign_drag) + size_of::<Option<unsafe extern "C" fn()>>(),
+                ) =>
+            unsafe { f(t.ctx, param_id, phase as u32, travel) },
             _ => false,
         }
     }
@@ -348,7 +376,12 @@ impl HostDisplay {
     pub fn draws_from_base(&self, param_id: u32) -> bool {
         let t = self.table();
         match t.draws_from_base {
-            Some(f) if self.holds(offset_of!(Table, draws_from_base) + size_of::<Option<unsafe extern "C" fn()>>()) => {
+            Some(f)
+                if self.holds(
+                    offset_of!(Table, draws_from_base)
+                        + size_of::<Option<unsafe extern "C" fn()>>(),
+                ) =>
+            {
                 unsafe { f(t.ctx, param_id) };
                 true
             }

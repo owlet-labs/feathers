@@ -30,8 +30,12 @@ namespace {
 ClapGuest* guestOf(const clap_host* host) { return static_cast<ClapGuest*>(host->host_data); }
 /// The id this host gives the control events' space (the core space is 0; any other number is ours to choose).
 constexpr uint16_t kControlSpaceId = 1;
+/// Whether the host offers the display extension at all (a test seam: false is a host that does not know it).
+std::atomic<bool> gOfferDisplay { true };
 
 } // namespace
+
+void setOfferOptInDisplayForTest(bool offer) { gOfferDisplay.store(offer, std::memory_order_relaxed); }
 
 // THE EVENT LISTS THE PLUGIN IS HANDED: the parameter values waiting (`queueParamValue`), and a recorder for what it does to its own parameters.
 struct ClapEventLists {
@@ -379,6 +383,9 @@ struct ClapHostExtensions {
 		}
 		if (std::strcmp(id, OPTIN_EXT_DECLARATION_HOST) == 0) {
 			return &guestOf(h)->declarationHostTable_;
+		}
+		if (!gOfferDisplay.load(std::memory_order_relaxed) && (std::strncmp(id, "com.owletrecords.opt-in.param-mod-display", 41) == 0 || std::strcmp(id, OPTIN_EXT_DECLARED_DISPLAY) == 0)) {
+			return nullptr; // a host without the display extension (a test seam)
 		}
 		if (std::strcmp(id, OPTIN_EXT_DECLARED_DISPLAY) == 0) {
 			const HostRoads& r = guestOf(h)->roads_;

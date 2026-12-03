@@ -44,6 +44,9 @@
 
 namespace feathers::hosting {
 
+/// TEST SEAM: false makes every host hand out no display extension (a host that has not the opt-in); true is the default.
+void setOfferOptInDisplayForTest(bool offer);
+
 class ClapGuest final : public HostedPlugin {
 public:
 	~ClapGuest() override;

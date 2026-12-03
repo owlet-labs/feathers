@@ -9628,3 +9628,355 @@ TEST_CASE("level 3: a hand in a declared plugin's editor on a pinned control is 
 }
 
 #endif
+
+//================================================================================================//
+// AN OUTSIDE PLUGIN'S EDITOR, BUILT WITH THE GUEST SIDE OF LEVEL 1, in the Plugin device         //
+//================================================================================================//
+
+namespace {
+
+/// Real plugins named by the environment (a local build: the case stands aside without them), an optional second build of the same plugin made without the
+/// guest side (`baseVariable`), and its CLAP id (`idVariable`). Dial centres are in the editor's own pixels at scale 1.
+struct OutsideGuest {
+	const char* pathVariable;
+	const char* baseVariable;
+	const char* idVariable;
+	/// "bindParam,otherParam,dialX,dialY,width,height": the string ids of two of its parameters, the first one's dial centre, and the editor's size.
+	const char* specVariable;
+	std::string bindParam;
+	std::string otherParam;
+	double dialX = 0.0;
+	double dialY = 0.0;
+	uint32_t width = 0;
+	uint32_t height = 0;
+	/// The spec from the environment, or false without one.
+	bool read() {
+		const char* spec = std::getenv(specVariable);
+		if (spec == nullptr) {
+			return false;
+		}
+		const std::string text = spec;
+		const size_t a = text.find(',');
+		const size_t b = a == std::string::npos ? a : text.find(',', a + 1);
+		if (b == std::string::npos) {
+			return false;
+		}
+		bindParam = text.substr(0, a);
+		otherParam = text.substr(a + 1, b - a - 1);
+		return std::sscanf(text.c_str() + b + 1, "%lf,%lf,%u,%u", &dialX, &dialY, &width, &height) == 4;
+	}
+};
+
+/// A hand on the guest's window: the pointer to (x, y) first (a plugin takes the position from its motion events), then the button.
+struct Hand {
+	Display* display;
+	Window window;
+	void motion(int x, int y, unsigned state) const {
+		XEvent e {};
+		e.xmotion.type = MotionNotify;
+		e.xmotion.display = display;
+		e.xmotion.window = window;
+		e.xmotion.root = DefaultRootWindow(display);
+		e.xmotion.x = x;
+		e.xmotion.y = y;
+		e.xmotion.state = state;
+		e.xmotion.same_screen = 1;
+		XSendEvent(display, window, 0, PointerMotionMask | ButtonMotionMask, &e);
+		XSync(display, 0);
+		std::this_thread::sleep_for(std::chrono::milliseconds(40));
+	}
+	void button(int type, int x, int y) const {
+		XEvent b {};
+		b.xbutton.type = type;
+		b.xbutton.display = display;
+		b.xbutton.window = window;
+		b.xbutton.root = DefaultRootWindow(display);
+		b.xbutton.x = x;
+		b.xbutton.y = y;
+		b.xbutton.button = Button1;
+		b.xbutton.state = type == ButtonRelease ? Button1Mask : 0u;
+		b.xbutton.same_screen = 1;
+		XSendEvent(display, window, 0, type == ButtonPress ? ButtonPressMask : ButtonReleaseMask, &b);
+		XSync(display, 0);
+		std::this_thread::sleep_for(std::chrono::milliseconds(40));
+	}
+	/// A press at (x, y), the pointer up `rise` pixels, the release.
+	void drag(int x, int y, int rise) const {
+		motion(x, y, 0u);
+		button(ButtonPress, x, y);
+		if (rise != 0) {
+			motion(x, y - rise, Button1Mask);
+		}
+		button(ButtonRelease, x, y - rise);
+	}
+};
+
+/// The editor's own pixels now, as the hash of a photograph of the guest's window.
+std::string photographHash(Window guest, const std::string& name) {
+	const std::string file = (std::filesystem::temp_directory_path() / (name + "-" + std::to_string(::getpid()) + ".png")).string();
+	char windowHex[32];
+	std::snprintf(windowHex, sizeof(windowHex), "%lx", static_cast<unsigned long>(guest));
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	REQUIRE(std::system((std::string("import -window 0x") + windowHex + " '" + file + "'").c_str()) == 0);
+	const std::string hash = sha256Of(file);
+	if (const char* keep = std::getenv("FEATHERS_MODDISPLAY_KEEP")) {
+		std::filesystem::copy_file(file, std::filesystem::path(keep) / (name + ".png"), std::filesystem::copy_options::overwrite_existing);
+	}
+	std::remove(file.c_str());
+	return hash;
+}
+
+/// One second of a sine through a plugin opened with no host extensions at all, as the hash of what it wrote (and that it wrote something).
+std::string renderHash(const std::string& path, const std::string& id) {
+	std::string error;
+	std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(path, id, {}, error);
+	REQUIRE_MESSAGE(guest != nullptr, error);
+	REQUIRE(guest->activate(kRate, 512));
+	const std::vector<float> out = runSine(*guest, 0, 48000);
+	float peak = 0.0f;
+	for (const float v : out) {
+		peak = std::max(peak, std::abs(v));
+	}
+	CHECK(peak > 0.01f);
+	const std::string file = (std::filesystem::temp_directory_path() / ("render-" + std::to_string(::getpid()) + ".raw")).string();
+	std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size() * sizeof(float)));
+	const std::string hash = sha256Of(file);
+	std::remove(file.c_str());
+	return hash;
+}
+
+} // namespace
+
+TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the reach and the glow, gives the pick and the drag to the host while assigning, keeps its own hand without an assign, and is the same on a host without the extension") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	int ran = 0;
+	for (const char* letter : { "C", "D" }) {
+		const std::string stem = std::string("FEATHERS_MODDISPLAY_GUEST_") + letter;
+		const std::string pathVariable = stem, baseVariable = stem + "_BASE", idVariable = stem + "_ID", specVariable = stem + "_SPEC";
+		OutsideGuest g {};
+		g.pathVariable = pathVariable.c_str();
+		g.baseVariable = baseVariable.c_str();
+		g.idVariable = idVariable.c_str();
+		g.specVariable = specVariable.c_str();
+		const char* path = std::getenv(g.pathVariable);
+		if (path == nullptr || !g.read()) {
+			MESSAGE("SKIPPED ", g.pathVariable, ": set it to a plugin built with the guest side, and ", g.specVariable, " to its spec");
+			continue;
+		}
+		const uint32_t bindId = frameworkParamHash(g.bindParam.c_str());
+		const uint32_t otherId = frameworkParamHash(g.otherParam.c_str());
+		for (const double scale : { 1.0, 1.75 }) {
+			CAPTURE(g.pathVariable);
+			CAPTURE(scale);
+			++ran;
+			hosting::setOfferOptInDisplayForTest(true);
+			EditorRig rig(path);
+			REQUIRE_MESSAGE(fx::plugin::statusForTest(rig.storage).active, fx::plugin::statusForTest(rig.storage).error);
+			const DeviceInstanceId one = rig.chain.bridge()->addDevice(kConstDesc.traits.tag);
+			REQUIRE(one != kNoInstance);
+			rig.chain.bridge()->drain();
+			std::mutex lock;
+			std::map<uint32_t, optin_param_mod_display> seen;
+			fx::plugin::EditorWatch watch;
+			watch.read = [&](uint32_t id, const optin_param_mod_display& d) {
+				const std::lock_guard<std::mutex> held(lock);
+				seen[id] = d;
+			};
+			fx::plugin::watchEditorForTest(rig.storage, watch);
+			REQUIRE(fx::plugin::openEditor(rig.storage, 0, scale));
+			auto* hosted = const_cast<hosting::HostedPlugin*>(fx::plugin::hostedForTest(rig.storage));
+			if (scale != 1.0 && hosted->guiCanResize()) {
+				uint32_t w = static_cast<uint32_t>(g.width * scale + 0.5);
+				uint32_t h = static_cast<uint32_t>(g.height * scale + 0.5);
+				REQUIRE(hosted->guiSetSize(&w, &h));
+				const_cast<hosting::PluginFrame*>(rig.frame())->setContentSize(w, h);
+			}
+			const Window guest = guestWindowIn(x.display, rig.frame()->contentWindow());
+			REQUIRE(guest != 0);
+			const Hand hand { x.display, guest };
+			const auto beat = [&] {
+				runBlock(rig.chain, 64); // a block, so the plugin's parameter events reach it as a host's would
+				rig.pump();
+				service(rig.chain, rig.lane);
+				rig.chain.bridge()->drain();
+				std::this_thread::sleep_for(std::chrono::milliseconds(5));
+			};
+			// WHAT THE EDITOR READ OF `id` once it satisfies `want`, beats running.
+			const auto waitRead = [&](uint32_t id, const auto& want) {
+				optin_param_mod_display r {};
+				for (int i = 0; i < 400; ++i) {
+					beat();
+					const std::lock_guard<std::mutex> held(lock);
+					if (const auto it = seen.find(id); it != seen.end()) {
+						r = it->second;
+						if (want(r)) {
+							break;
+						}
+					}
+				}
+				return r;
+			};
+			const int px = static_cast<int>(g.dialX * scale);
+			const int py = static_cast<int>(g.dialY * scale);
+			const auto* params = static_cast<const clap_plugin_params*>(rig.plugin->get_extension(rig.plugin, CLAP_EXT_PARAMS));
+			REQUIRE(params != nullptr);
+			const auto value = [&] {
+				double v = 0.0;
+				REQUIRE(params->get_value(rig.plugin, bindId, &v));
+				return v;
+			};
+			constexpr uint32_t kBoth = OPTIN_PARAM_MOD_DISPLAY_ASSIGNING | OPTIN_PARAM_MOD_DISPLAY_ASSIGNABLE;
+			const int self = 0;
+			std::vector<fx::plugin::AssignDrag> got;
+			const auto collect = [&](size_t want) {
+				for (int i = 0; i < 300 && got.size() < want; ++i) {
+					beat();
+					for (const fx::plugin::AssignDrag& d : fx::plugin::takeAssignDrags(rig.storage, &self)) {
+						got.push_back(d);
+					}
+				}
+				return got.size() >= want;
+			};
+
+			// AT REST: a quiet record, and a photograph to compare.
+			optin_param_mod_display r = waitRead(bindId, [](const optin_param_mod_display&) { return true; });
+			CHECK(r.flags == 0u);
+			CHECK(r.host_control == -1);
+			const std::string rest = photographHash(guest, "rest");
+
+			// ASSIGNING: every dial says so, the ones nothing stands on may be picked, and the dial is drawn differently (the glow).
+			std::shared_ptr<void> assign = fx::plugin::holdAssign(rig.storage);
+			r = waitRead(bindId, [](const optin_param_mod_display& v) { return (v.flags & OPTIN_PARAM_MOD_DISPLAY_ASSIGNING) != 0u; });
+			CHECK(r.flags == kBoth);
+			CHECK(waitRead(otherId, [](const optin_param_mod_display& v) { return v.flags != 0u; }).flags == kBoth);
+			const std::string glowing = photographHash(guest, "glow");
+			CHECK(glowing != rest);
+
+			// THE PICK: a press and release on the dial, no travel. The host takes it as the beginning and end of a drag, the parameter takes control 0, and
+			// the plugin moves no value.
+			const double before = value();
+			hand.drag(px, py, 0);
+			REQUIRE(collect(2));
+			CHECK(got[0].phase == OPTIN_PMD_DRAG_BEGIN);
+			CHECK(got[1].phase == OPTIN_PMD_DRAG_END);
+			CHECK(got[0].field == kBank0);
+			fx::plugin::Binding bound;
+			REQUIRE(fx::plugin::bindingOf(rig.storage, 0, &bound));
+			CHECK(bound.id == bindId);
+			CHECK(fx::plugin::faceInfo(rig.storage).lastTouched == static_cast<int64_t>(bindId));
+			CHECK(value() == before);
+			got.clear();
+
+			// THE REACH: a route of a quarter of the range: the editor reads it and draws a ring.
+			rig.chain.bridge()->setRouteAmount(backplane::Source::output(one, 0), backplane::Destination::control(rig.id, kBank0), 0.25f);
+			r = waitRead(bindId, [](const optin_param_mod_display& v) { return (v.flags & OPTIN_PARAM_MOD_DISPLAY_MODULATED) != 0u; });
+			CHECK((r.flags & (OPTIN_PARAM_MOD_DISPLAY_MAPPED | OPTIN_PARAM_MOD_DISPLAY_MODULATED)) == (OPTIN_PARAM_MOD_DISPLAY_MAPPED | OPTIN_PARAM_MOD_DISPLAY_MODULATED));
+			CHECK(r.reach_hi_norm == doctest::Approx(0.25));
+			CHECK(r.reach_hi == doctest::Approx(0.25 * (bound.max - bound.min)));
+			for (int i = 0; i < 40; ++i) {
+				beat();
+			}
+			const double routedValue = value();
+			const std::string ringed = photographHash(guest, "ring");
+			CHECK(ringed != glowing);
+
+			// THE DRAG FOR THE AMOUNT, while assigning: begin, a move of the pointer 60 pixels up, end; the host's, with its travel; no value moves. The
+			// travel is the rise over 600 pixels at the editor's own input scale (the plugin's drag widget's own distance for the full range).
+			hand.drag(px, py, static_cast<int>(60 * scale));
+			REQUIRE(collect(3));
+			CHECK(got[0].phase == OPTIN_PMD_DRAG_BEGIN);
+			CHECK(got[1].phase == OPTIN_PMD_DRAG_MOVE);
+			CHECK(got[2].phase == OPTIN_PMD_DRAG_END);
+			const double rise = 60.0 * scale;
+			const bool unscaled = std::abs(got[1].travel - rise / 600.0) < 2e-3;
+			const bool scaled = std::abs(got[1].travel - rise / (600.0 * scale)) < 2e-3;
+			CHECK((unscaled || scaled));
+			MESSAGE(g.pathVariable, " scale ", scale, " travel ", got[1].travel, " (rise/600 ", rise / 600.0, ", rise/(600 scale) ", rise / (600.0 * scale), ")");
+			// THE PLUGIN MOVED NO VALUE OF ITS OWN: what its parameter stands at is what it stood at with the route made.
+			for (int i = 0; i < 40; ++i) {
+				beat();
+			}
+			MESSAGE(g.pathVariable, " value before the route ", before, ", with it ", routedValue, ", after the host's drag ", value());
+			CHECK(value() == routedValue);
+			got.clear();
+
+			// WITHOUT AN ASSIGN (Alt held takes it away in the card, and the same here): the same drag is the plugin's own. Its value moves, the host hears no drag.
+			assign.reset();
+			r = waitRead(bindId, [](const optin_param_mod_display& v) { return (v.flags & OPTIN_PARAM_MOD_DISPLAY_ASSIGNING) == 0u; });
+			CHECK((r.flags & OPTIN_PARAM_MOD_DISPLAY_ASSIGNING) == 0u);
+			hand.drag(px, py, static_cast<int>(60 * scale));
+			for (int i = 0; i < 200 && value() == before; ++i) {
+				beat();
+			}
+			CHECK(value() != before);
+			CHECK(fx::plugin::takeAssignDrags(rig.storage, &self).empty());
+			fx::plugin::closeEditor(rig.storage);
+			fx::plugin::watchEditorForTest(rig.storage, {});
+		}
+
+		// A HOST WITHOUT THE EXTENSION: the editor reads nothing, the hand is the plugin's own, and the editor draws what a build without the guest side draws;
+		// the audio is bit for bit the other build's.
+		hosting::setOfferOptInDisplayForTest(false);
+		{
+			EditorRig rig(path);
+			REQUIRE_MESSAGE(fx::plugin::statusForTest(rig.storage).active, fx::plugin::statusForTest(rig.storage).error);
+			std::atomic<int> reads { 0 };
+			fx::plugin::EditorWatch watch;
+			watch.read = [&](uint32_t, const optin_param_mod_display&) { ++reads; };
+			fx::plugin::watchEditorForTest(rig.storage, watch);
+			REQUIRE(fx::plugin::openEditor(rig.storage, 0, 1.0));
+			const Window guest = guestWindowIn(x.display, rig.frame()->contentWindow());
+			REQUIRE(guest != 0);
+			std::shared_ptr<void> assign = fx::plugin::holdAssign(rig.storage); // an assign the editor must not be able to see
+			for (int i = 0; i < 60; ++i) {
+				runBlock(rig.chain, 64);
+				rig.pump();
+				service(rig.chain, rig.lane);
+				std::this_thread::sleep_for(std::chrono::milliseconds(5));
+			}
+			CHECK(reads == 0);
+			const std::string plain = photographHash(guest, std::string("plain-") + g.bindParam);
+			const auto* params = static_cast<const clap_plugin_params*>(rig.plugin->get_extension(rig.plugin, CLAP_EXT_PARAMS));
+			REQUIRE(params != nullptr);
+			double before = 0.0;
+			REQUIRE(params->get_value(rig.plugin, bindId, &before));
+			Hand { x.display, guest }.drag(static_cast<int>(g.dialX), static_cast<int>(g.dialY), 60);
+			double after = before;
+			for (int i = 0; i < 200 && after == before; ++i) {
+				runBlock(rig.chain, 64);
+				rig.pump();
+				service(rig.chain, rig.lane);
+				std::this_thread::sleep_for(std::chrono::milliseconds(5));
+				REQUIRE(params->get_value(rig.plugin, bindId, &after));
+			}
+			CHECK(after != before); // the hand is the plugin's even though an assign is held
+			fx::plugin::closeEditor(rig.storage);
+			fx::plugin::watchEditorForTest(rig.storage, {});
+			assign.reset();
+			if (const char* base = std::getenv(g.baseVariable)) {
+				EditorRig other(base);
+				REQUIRE_MESSAGE(fx::plugin::statusForTest(other.storage).active, fx::plugin::statusForTest(other.storage).error);
+				REQUIRE(fx::plugin::openEditor(other.storage, 0, 1.0));
+				const Window w2 = guestWindowIn(x.display, other.frame()->contentWindow());
+				REQUIRE(w2 != 0);
+				for (int i = 0; i < 60; ++i) {
+					runBlock(other.chain, 64);
+					other.pump();
+					service(other.chain, other.lane);
+					std::this_thread::sleep_for(std::chrono::milliseconds(5));
+				}
+				CHECK(photographHash(w2, std::string("base-") + g.bindParam) == plain);
+				fx::plugin::closeEditor(other.storage);
+			}
+			else {
+				MESSAGE("no ", g.baseVariable, ": the editor was not compared with a build without the guest side");
+			}
+		}
+		if (const char* id = std::getenv(g.idVariable); id != nullptr && std::getenv(g.baseVariable) != nullptr) {
+			CHECK(renderHash(path, id) == renderHash(std::getenv(g.baseVariable), id));
+		}
+		hosting::setOfferOptInDisplayForTest(true);
+	}
+	MESSAGE("outside plugin runs: ", ran);
+}

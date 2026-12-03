@@ -216,4 +216,4 @@ a revision that changes meaning takes a new draft number, and the host stops ans
 | 3 | declared-display | `com.owletrecords.opt-in.declared-display.draft/1` | `declared_display.h` |
 | 3 | control events | event space `com.owletrecords.opt-in.control-events.draft/1` | `control_events.h` |
 
-`opt_in.h` holds the plain types the levels share. A plugin that adopts none of them is hosted as a plain CLAP plugin, with every parameter reachable.
+A Rust binding of level 1 (no dependencies, no plugin framework) is in `libs/feathers-device-sdk/rust/optin-guest/`; `cargo test` checks its layout against the header. `opt_in.h` holds the plain types the levels share. A plugin that adopts none of them is hosted as a plain CLAP plugin, with every parameter reachable.

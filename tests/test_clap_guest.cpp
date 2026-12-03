@@ -9629,6 +9629,8 @@ TEST_CASE("level 3: a hand in a declared plugin's editor on a pinned control is 
 
 #endif
 
+#if defined(__linux__) // X11: the editor is driven through the plugin's own window
+
 //================================================================================================//
 // AN OUTSIDE PLUGIN'S EDITOR, BUILT WITH THE GUEST SIDE OF LEVEL 1, in the Plugin device         //
 //================================================================================================//
@@ -9974,9 +9976,12 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 			}
 		}
 		if (const char* id = std::getenv(g.idVariable); id != nullptr && std::getenv(g.baseVariable) != nullptr) {
+			// PLATFORM-NEUTRAL: two renders compared with each other on one machine, not a golden value.
 			CHECK(renderHash(path, id) == renderHash(std::getenv(g.baseVariable), id));
 		}
 		hosting::setOfferOptInDisplayForTest(true);
 	}
 	MESSAGE("outside plugin runs: ", ran);
 }
+
+#endif // __linux__

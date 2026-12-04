@@ -627,6 +627,23 @@ void setVoices(void* storage, size_t voices) {
 	}
 }
 
+void setFanOut(void* storage, bool on) {
+	// THE HOST RUNS A POLY DEVICE AFTER A BUS DEVICE AT ITS PLACE: this chain's engine does the same inside, handed the shares each chunk by the host.
+	stateOf(storage).engine.enableFanOut(on, true);
+}
+
+void setSharedInput(void* storage, bool shared) {
+	stateOf(storage).engine.setSharedInput(shared);
+}
+
+bool fanOutInside(void* storage) {
+	return stateOf(storage).engine.anyFanOut();
+}
+
+void voiceShare(void* storage, size_t voice, float gain) {
+	stateOf(storage).engine.setVoiceShare(voice, gain);
+}
+
 void voiceNote(void* storage, size_t voice, int32_t noteId, int16_t channel, int16_t key, int state) {
 	// THE HOST'S VOICE NOTES, handed to the chain's engine (for the containers it seats) and to its lane's: a Poly modulator in the lane
 	// answers per voice by the note the voice holds. AUDIO THREAD; nothing here allocates.
@@ -683,7 +700,7 @@ bool beginPerVoiceBlock(void* storage) {
 	beginInner(s);
 	// AND WHILE A BYPASS IS STILL FADING, the per-voice road keeps running so the fade has something
 	// to fade (backlog EH, shape 6); `processVoice` blends by `voiceWetNow`.
-	return (s.enabled || s.remaining > 0) && s.engine.anyPerVoice();
+	return (s.enabled || s.remaining > 0) && s.engine.anyVoiceStage();
 }
 
 void processVoice(void* storage, size_t voice, float* left, float* right, int frames, const device::NoteContext& note) {
@@ -700,6 +717,11 @@ void processVoice(void* storage, size_t voice, float* left, float* right, int fr
 		return;
 	}
 	beginInner(s);
+	// A SHARED INPUT HAS NO VOICE STAGE: the voice only hands over its note, for the instances that fan out inside.
+	if (s.engine.sharedInput()) {
+		s.engine.processVoice(voice, left, right, frames, note);
+		return;
+	}
 	// BLENDED BY THE VOICE ROAD'S OWN FADE (backlog EH, shape 6): 1 while enabled, so this is exactly
 	// the inner devices' output; falling to 0 across the bypass ramp, so the inner devices fade out
 	// of each voice over the same 5 ms the bus fades over, rather than leaving in one sample. Read
@@ -1251,6 +1273,9 @@ const device::AudioOps kDeviceAudioOps {
 	.setOuterSources = &setOuterSources,
 	.beginPerVoiceBlock = &beginPerVoiceBlock,
 	.processVoice = &processVoice,
+	.setSharedInput = &setSharedInput,
+	.fanOutInside = &fanOutInside,
+	.voiceShare = &voiceShare,
 	.latencySamples = &latencySamples,
 	.holdsTail = &holdsTail,
 	// THE SIDECHAIN REACHES THE DEVICES INSIDE (design §10.1): the inner engine offsets it per piece as the outer one does.
@@ -1284,6 +1309,7 @@ const device::ContainerOps kDeviceContainerOps {
 	.setHostSlots = &setHostSlots,
 	.service = &service,
 	.setVoices = &setVoices,
+	.setFanOut = &setFanOut,
 	.forEachRouteFrom = &forEachRouteFrom,
 	.routeAmountFrom = &routeAmountFrom,
 	.setRouteFrom = &setRouteFrom,

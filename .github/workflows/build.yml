@@ -410,6 +410,24 @@ jobs:
             build/VST3/feathers-chain.vst3
             build/Standalone-feathers_standalone/feathers-standalone.exe
 
+  # THE RUST BINDING OF OPT-IN LEVEL 1 (libs/feathers-device-sdk/rust/optin-guest): no dependencies, so nothing is fetched. The runners carry rustup and cargo. The layout test reads the
+  # C header's own text; a second one compiles a small C program with the runner's compiler and compares offsets (it is ignored on MSVC, where the first covers the same facts).
+  # A dispatch that asks for one C++ leg (only_leg) does not run it.
+  optin-guest:
+    name: optin-guest (${{ matrix.os }})
+    if: ${{ inputs.only_leg == '' || github.event_name == 'push' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    steps:
+      - name: "Checkout (no submodules; the crate reads only the SDK's own headers)"
+        uses: actions/checkout@v4
+      - name: Test
+        run: cargo test --offline --manifest-path libs/feathers-device-sdk/rust/optin-guest/Cargo.toml
+
   # A v* tag is a release: once every leg is green, publish one asset per platform. Linux and Windows
   # are zipped here from their artifacts; artifact packing drops the executable bit, so the Linux
   # standalone gets it back first. macOS ships the installer zip exactly as its leg built it (ditto keeps

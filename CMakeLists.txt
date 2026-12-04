@@ -1520,9 +1520,9 @@ target_link_libraries(dump_character PRIVATE feathers-character feathers-warning
 target_include_directories(dump_character PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tools)
 
 # THE GUEST DEMO (examples/guest-demo, MIT): a plugin with an editor of its own, built with the opt-in and without it, for the hosting cases and as the
-# example of how little adopting it takes. Linux (X11) so far; not part of the installed plugin set.
+# example of how little adopting it takes. X11, Win32 and Cocoa editors; not part of the installed plugin set.
 option(FEATHERS_BUILD_GUEST_DEMO "Build examples/guest-demo, the opt-in demo plugin" ON)
-if(FEATHERS_BUILD_GUEST_DEMO AND UNIX AND NOT APPLE)
+if(FEATHERS_BUILD_GUEST_DEMO)
 	add_subdirectory(examples/guest-demo)
 endif()
 

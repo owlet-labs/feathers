@@ -290,6 +290,13 @@ device::LeafServices Converger::servicesFor(LeafContext* ctx) {
 			return c->conv->leafUse_(c->conv->leafUseHost_, id, control);
 		};
 	}
+	if (leafUse_ != nullptr && leafUses_ != nullptr) {
+		s.controlUses = [](void* host, DeviceInstanceId id, size_t first, size_t count, uint32_t* out) -> bool {
+			auto* c = static_cast<LeafContext*>(host);
+			c->conv->leafUses_(c->conv->leafUseHost_, id, first, count, out);
+			return true;
+		};
+	}
 	// THE ROUTES' REACH, from the gate this host makes for the id: the host that owns the routes answers.
 	s.routeReach = [](void* host, DeviceInstanceId id, size_t control, float* lo, float* hi) -> bool {
 		auto* c = static_cast<LeafContext*>(host);

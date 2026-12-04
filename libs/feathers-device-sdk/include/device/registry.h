@@ -586,6 +586,10 @@ struct LeafServices {
 	/// lets go, around the `setOwnField`s it makes. A host that has the control as a host parameter brackets it for the DAW, as it does a drag on its own
 	/// knob. Always a pair. No undo step: the device's card records that. MESSAGE THREAD. APPENDED.
 	void (*ownControlGesture)(void* host, DeviceInstanceId self, size_t control, bool begin) = nullptr;
+	/// **WHAT STANDS ON A RUN OF THIS DEVICE'S CONTROLS, IN ONE CALL**: `out[i]` is what `controlUse` answers for control `first + i`, for `i < count`. A device that polls a
+	/// whole bank each beat (a hosted plugin's) asks this once instead of `controlUse` a control, which walks the host's routes and slots each time. False when the host cannot say
+	/// (then ask `controlUse`). MESSAGE THREAD. APPENDED.
+	bool (*controlUses)(void* host, DeviceInstanceId self, size_t first, size_t count, uint32_t* out) = nullptr;
 
 	/// WHETHER THIS TABLE HOLDS ENTRY `member` — inside `size` and non-null. Ask it before every call: `if (services.offers(&LeafServices::requestRestart))`.
 	template <typename F>

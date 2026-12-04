@@ -358,6 +358,8 @@ public:
 	[[nodiscard]] const char* routeRefusalOf(backplane::Destination d) const noexcept { return record_.routeRefusalOf(d); }
 	/// WHAT STANDS ON `control` OF `device` (`LeafServices::controlUse`): a route of this record into it, a host slot pinned or automated on it.
 	[[nodiscard]] uint32_t controlUseOf(DeviceInstanceId device, size_t control) const;
+	/// `controlUseOf` for the run `first` .. `first + count`, into `out`, in one walk of the routes and one of the slots.
+	void controlUsesOf(DeviceInstanceId device, size_t first, size_t count, uint32_t* out) const;
 	[[nodiscard]] const char* routeRefusalOf(backplane::Source s, backplane::Destination d) const noexcept override { return record_.routeRefusalOf(s, d); }
 	/// WHAT A DEVICE CALLS ITSELF AND ITS OUTPUTS AT RUN TIME (`LeafServices::setOutputCaptions`), told to every output-label listener whose name moved.
 	void setOutputCaptions(DeviceInstanceId device, std::span<const device::OutputCaption> captions) {

@@ -498,6 +498,30 @@ device::HostSlotStatus SlotOwner::statusOf(DeviceInstanceId device, size_t contr
 	return statusFor(std::span<const DeviceInstanceId>(&device, 1), desc->params[control].key);
 }
 
+void SlotOwner::usesOf(DeviceInstanceId device, size_t first, size_t count, uint32_t* out) const {
+	const device::Descriptor* desc = record_.holds(device) ? record_.descriptorOf(device) : nullptr;
+	if (desc == nullptr) {
+		return;
+	}
+	for (hostslots::SlotIndex n = 0; n < pool_.capacity(); ++n) {
+		const hostslots::SlotState st = pool_.state(n);
+		if (st != hostslots::SlotState::Pinned && st != hostslots::SlotState::Anchored) {
+			continue;
+		}
+		const hostslots::Target& t = pool_.target(n);
+		if (t.path.size() != 1 || t.path[0] != device) {
+			continue;
+		}
+		// THE CONTROL THIS SLOT IS NAMED BY, among the run, under the rules `statusOf` gives a slot an entry by.
+		for (size_t c = first; c < first + count && c < desc->params.size(); ++c) {
+			if (desc->params[c].key != nullptr && desc->params[c].hostSlot && device::sameKey(desc->params[c].key, t.key.c_str())
+			    && record_.slotRefusalOf(device, c) == nullptr) {
+				out[c - first] |= st == hostslots::SlotState::Pinned ? device::kControlHostPinned : device::kControlHostAutomated;
+			}
+		}
+	}
+}
+
 device::HostSlotStatus SlotOwner::statusFor(std::span<const DeviceInstanceId> path, const char* key) const {
 	using State = device::HostSlotStatus::State;
 	device::HostSlotStatus out;

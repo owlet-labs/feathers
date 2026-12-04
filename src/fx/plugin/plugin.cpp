@@ -1043,7 +1043,14 @@ struct OpsPlugin {
 	}
 
 	/// WHAT STANDS ON CONTROL `k` OUTSIDE THE ROW. A host that cannot say is taken to have a route on it, so no control is ever taken back under it.
-	[[nodiscard]] uint32_t useOf(size_t k) const { return useOfField(kFirstBank + k); }
+	[[nodiscard]] uint32_t useOf(size_t k) const { return usesFresh && k < uses.size() ? uses[k] : useOfField(kFirstBank + k); }
+	/// WHAT STANDS ON THE WHOLE BANK, asked of the host once for a beat (`LeafServices::controlUses`), where a control at a time walks the host's routes and slots for each:
+	/// `useOf` answers from it until the beat ends. A host that has no such entry is asked a control at a time, as before.
+	mutable std::array<uint32_t, kBankSize> uses {};
+	mutable bool usesFresh = false;
+	void fetchUses() const {
+		usesFresh = services.offers(&device::LeafServices::controlUses) && services.controlUses(services.host, services.self, kFirstBank, kBankSize, uses.data());
+	}
 	[[nodiscard]] uint32_t useOfField(size_t field) const {
 		if (!services.offers(&device::LeafServices::controlUse)) {
 			return device::kControlRouted;
@@ -1253,6 +1260,11 @@ struct OpsPlugin {
 			serviceDeclared();
 			return;
 		}
+		fetchUses();
+		const struct UsesEnd {
+			OpsPlugin* self;
+			~UsesEnd() { self->usesFresh = false; }
+		} usesEnd { this };
 		takeTouches();
 		assignRows();
 		takeRouted(); // before the masks and the captions below, which a taken control changes

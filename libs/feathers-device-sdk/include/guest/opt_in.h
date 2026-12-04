@@ -8,8 +8,8 @@
  */
 
 /*
- * ALPHA. This extension is a draft: it may change without notice, and a plugin built against an earlier draft gets no fallback. Do not ship a plugin
- * against it yet.
+ * The colour type (`optin_rgb8`) is part of level 1 and stable; the rest of this file is shared by levels 2 and 3 and is alpha: a draft that may change without notice
+ * and without a fallback for plugins built against an earlier draft.
  *
  * These headers are MIT-licensed. A plugin that talks to Feathers only through CLAP and these headers is covered by the additional permission in
  * LICENSE-EXCEPTION.md at the root of the Feathers repository.

@@ -279,6 +279,10 @@ fn flags_glow_and_ids_are_the_headers() {
         quoted("OPTIN_EXT_PARAM_MOD_DISPLAY")
     );
     assert_eq!(
+        optin_guest::EXT_ID_DRAFT5.to_str().unwrap(),
+        quoted("OPTIN_EXT_PARAM_MOD_DISPLAY_DRAFT5")
+    );
+    assert_eq!(
         optin_guest::EXT_ID_BEFORE.to_str().unwrap(),
         quoted("OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE")
     );

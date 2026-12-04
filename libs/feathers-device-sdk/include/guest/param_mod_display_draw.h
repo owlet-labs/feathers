@@ -8,8 +8,9 @@
  */
 
 /*
- * ALPHA. This extension is a draft: it may change without notice, and a plugin built against an earlier draft gets no fallback. Do not ship a plugin
- * against it yet.
+ * STABLE (v1). Level 1 is stable: the host will keep answering it through the 0.x line and one major version after. Records and the host table are
+ * size-prefixed and append-only: a field may be added at the end, never moved, resized or reinterpreted, and a reader takes no more than the writer wrote.
+ * A change of meaning is a new id, `.v2`, never an edit of this one. Levels 2 and 3 are alpha (see their headers).
  *
  * These headers are MIT-licensed. A plugin that talks to Feathers only through CLAP and these headers is covered by the additional permission in
  * LICENSE-EXCEPTION.md at the root of the Feathers repository.

@@ -10,6 +10,7 @@
 /*
  * ALPHA. This extension is a draft: it may change without notice, and a plugin built against an earlier draft gets no fallback. Do not ship a plugin
  * against it yet.
+ * (Level 1, `param_mod_display.h`, is stable; this level is not.)
  *
  * These headers are MIT-licensed. A plugin that talks to Feathers only through CLAP and these headers is covered by the additional permission in
  * LICENSE-EXCEPTION.md at the root of the Feathers repository.

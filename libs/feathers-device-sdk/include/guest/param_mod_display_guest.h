@@ -8,8 +8,9 @@
  */
 
 /*
- * ALPHA. This extension is a draft: it may change without notice, and a plugin built against an earlier draft gets no fallback. Do not ship a plugin
- * against it yet.
+ * STABLE (v1). Level 1 is stable: the host will keep answering it through the 0.x line and one major version after. Records and the host table are
+ * size-prefixed and append-only: a field may be added at the end, never moved, resized or reinterpreted, and a reader takes no more than the writer wrote.
+ * A change of meaning is a new id, `.v2`, never an edit of this one. Levels 2 and 3 are alpha (see their headers).
  *
  * These headers are MIT-licensed. A plugin that talks to Feathers only through CLAP and these headers is covered by the additional permission in
  * LICENSE-EXCEPTION.md at the root of the Feathers repository.
@@ -93,7 +94,10 @@ static inline const optin_host_param_mod_display* optin_param_mod_display_from_c
 		return NULL;
 	}
 	const optin_host_param_mod_display* ext = optin_pmd_complete_((const optin_host_param_mod_display*)get(host, OPTIN_EXT_PARAM_MOD_DISPLAY));
-	/* An older host knows the table under the number before: the same one, with fewer entries. */
+	/* A host that knows the drafts before v1 knows the table under their ids: the same one, with fewer entries. */
+	if (ext == NULL) {
+		ext = optin_pmd_complete_((const optin_host_param_mod_display*)get(host, OPTIN_EXT_PARAM_MOD_DISPLAY_DRAFT5));
+	}
 	if (ext == NULL) {
 		ext = optin_pmd_complete_((const optin_host_param_mod_display*)get(host, OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE));
 	}

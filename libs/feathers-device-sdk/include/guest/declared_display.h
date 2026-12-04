@@ -10,6 +10,7 @@
 /*
  * ALPHA. This extension is a draft: it may change without notice, and a plugin built against an earlier draft gets no fallback. Do not ship a plugin
  * against it yet.
+ * (Level 1, `param_mod_display.h`, is stable; this level is not.)
  */
 
 /*

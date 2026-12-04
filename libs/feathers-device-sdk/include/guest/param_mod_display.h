@@ -8,8 +8,9 @@
  */
 
 /*
- * ALPHA. This extension is a draft: it may change without notice, and a plugin built against an earlier draft gets no fallback. Do not ship a plugin
- * against it yet.
+ * STABLE (v1). Level 1 is stable: the host will keep answering it through the 0.x line and one major version after. Records and the host table are
+ * size-prefixed and append-only: a field may be added at the end, never moved, resized or reinterpreted, and a reader takes no more than the writer wrote.
+ * A change of meaning is a new id, `.v2`, never an edit of this one. Levels 2 and 3 are alpha (see their headers).
  *
  * These headers are MIT-licensed. A plugin that talks to Feathers only through CLAP and these headers is covered by the additional permission in
  * LICENSE-EXCEPTION.md at the root of the Feathers repository.
@@ -20,7 +21,8 @@
  *   1. A level's headers are under guest/: its tables in plain C and, where it has them, helpers and events of its own (level 1:
  *      `param_mod_display.h`, `_guest.h`, `_draw.h`; level 2: `mod_outputs.h`; level 3: `declaration.h`, `declared_display.h`, `control_events.h`). Plain
  *      types more than one level uses live in `opt_in.h`, the only header a level may include that is not its own.
- *   2. Each of its ids is "com.owletrecords.opt-in.<name>.draft/<n>", found through the format's own query (CLAP: get_extension).
+ *   2. Each of its ids is "com.owletrecords.opt-in.<name>.draft/<n>" while the level is a draft, and "com.owletrecords.opt-in.<name>.v<n>" once it is stable, found
+ *      through the format's own query (CLAP: get_extension).
  *   3. Its names begin `optin_` or `OPTIN_`; every struct and table begins with `uint32_t size`.
  *   4. A table carries its own opaque context, passed back as the first argument of each call: no format type in a signature.
  *   5. A level never requires another: each is useful alone, and a party that knows only some levels ignores the rest.
@@ -34,8 +36,8 @@
  * FORMATS. The table and the record are format-independent: plain data and calls on the table's own context. The id string
  * below is the CLAP binding (the host returns the table from `get_extension`); another format hands over the same table its own way.
  *
- * DRAFT. A revision that changes meaning takes a new number. A reader takes no more than the writer wrote (the `size` fields),
- * and a field past that is absent (zero), never garbage.
+ * A REVISION THAT CHANGES MEANING TAKES A NEW ID (`.v2`), never an edit. A reader takes no more than the writer wrote (the `size` fields),
+ * and a field past that is absent (zero), never garbage. The host table and the record are append-only for that reason.
  *
  * THREADS. Every call is [thread-safe]: a plugin's editor commonly draws and handles input on a thread of its own (an X11
  * event loop), not the host's main thread, so a read must be legal there. The host answers from a snapshot it publishes on its
@@ -71,11 +73,13 @@ extern "C" {
 #endif
 
 /* The CLAP binding: the id a plugin passes to `clap_host.get_extension`. */
-#define OPTIN_EXT_PARAM_MOD_DISPLAY "com.owletrecords.opt-in.param-mod-display.draft/5"
-/* THE NUMBERS BEFORE, answered with the same table: a plugin that finds no 5 asks for these in turn. What 5 changed: the table ends at `draws_from_base` (the
+#define OPTIN_EXT_PARAM_MOD_DISPLAY "com.owletrecords.opt-in.param-mod-display.v1"
+/* THE DRAFTS BEFORE v1, which a host keeps answering with the same table: a plugin built against one finds it by its id, and one that finds no v1 asks for these in
+ * turn. Draft 5 is v1 as frozen; what it changed over 4: the table ends at `draws_from_base` (the
  * entries for a control declared by key moved to `declared_display.h`), and `host_control` is reserved. A plugin built against 4 reads this table by its
  * `size`, so it finds no entry for a declared control and no label, and draws as before otherwise. What 4 changed: a host sends values over a hand only
  * to a plugin that has said it draws from the base, where under 3 reading the record said so (a 3 table has no `draws_from_base`). */
+#define OPTIN_EXT_PARAM_MOD_DISPLAY_DRAFT5 "com.owletrecords.opt-in.param-mod-display.draft/5"
 #define OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE "com.owletrecords.opt-in.param-mod-display.draft/4"
 #define OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE_THAT "com.owletrecords.opt-in.param-mod-display.draft/3"
 
@@ -189,8 +193,8 @@ typedef struct optin_host_param_mod_display {
 	 * share of the parameter's range, up positive (0 on BEGIN). THE AMOUNT IS THE HOST'S, by the rules of its own control: a source that did
 	 * not move the parameter yet begins at 0.4 of its range; the travel adds to that, or to the amount that stood, held within twice the
 	 * range either way; a drag let go within 0.03 of nothing removes the route. True: the drag is the host's, and the plugin moves no value for it (a
-	 * press taken here is not also sent to `assign_click`). False on BEGIN: handle the press as always. THE HOST SUSPENDS THE ASSIGN
-	 * while its own suspend key is held (the assign flags go and this answers false), so a plugin needs no key handling of its own.
+	 * press taken here is not also sent to `assign_click`). False on BEGIN: handle the press as always. WHETHER THE HOST SUSPENDS ITS ASSIGN
+	 * (it does while its own suspend key is held: the assign flags go and this answers false) is the host's behaviour, not part of this contract: a plugin obeys the flags it is given.
 	 * [thread-safe] */
 	bool (*assign_drag)(void* ctx, uint32_t param_id, uint32_t phase, double travel);
 

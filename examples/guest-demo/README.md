@@ -1,7 +1,7 @@
 # Guest demo
 
-**Alpha.** The opt-in extensions this plugin adopts are drafts: they may change without notice, and a plugin built against an earlier draft gets no
-fallback. Do not ship a plugin against them yet.
+**Level 1 (the host's modulation display) is stable (v1); levels 2 and 3 are alpha.** The extensions of levels 2 and 3 this plugin adopts are drafts: they may change without
+notice, and a plugin built against an earlier draft gets no fallback. Do not ship a plugin against them yet.
 
 A small CLAP tremolo with an editor of its own, written as a third party would write it. It shows how little a plugin adds to feel native
 in a host that offers the opt-in extensions (`guest/` headers): all of it is in `uptake.h`. Built with `-DGUEST_DEMO_OPT_IN=0` that file

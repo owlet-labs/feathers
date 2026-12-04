@@ -200,20 +200,25 @@ publish the role names and let the host fill them; the token values need not shi
 | S6 | floor widgets as an MIT `sdk-ui` library (§5) | large | the card-floor probe as a link test |
 | S7 | separate repository + submodule; third-party notices | admin | — |
 
-## 8. The plugin opt-in (alpha)
+## 8. The plugin opt-in (level 1 stable, levels 2 and 3 alpha)
 
 A plugin may adopt extensions that let a host treat it as more than a list of parameters. They are in `libs/feathers-device-sdk/include/guest/` and the
 demo in `examples/guest-demo/` adopts all of them in one file.
 
-**Status: alpha.** Every extension below is a draft. It may change without notice, and a plugin built against an earlier draft gets no fallback:
-a revision that changes meaning takes a new draft number, and the host stops answering the old one. Do not ship a plugin against them yet.
+**Level 1 is stable (v1).** The host keeps answering `param-mod-display.v1` through the 0.x line and one major version after. Its table and records are size-prefixed
+and append-only: a field may be added at the end, never moved, resized or reinterpreted, and a change of meaning takes a new id (`.v2`), never an edit. The host also keeps
+answering the drafts before it (`draft/5`, `draft/4`, `draft/3`) with the same table. Whether the host suspends an assign (it does while its own suspend key is held) is its behaviour,
+not part of the contract: a plugin obeys the flags it is given.
+
+**Levels 2 and 3 are alpha.** Each is a draft that may change without notice, and a plugin built against an earlier draft gets no fallback: a revision that changes meaning takes
+a new draft number, and the host stops answering the old one. Do not ship a plugin against them yet.
 
 | level | extension | id | header |
 |---|---|---|---|
-| 1 | param-mod-display | `com.owletrecords.opt-in.param-mod-display.draft/5` (the host also answers `draft/4` and `draft/3` with the same table) | `param_mod_display.h`, `param_mod_display_guest.h`, `param_mod_display_draw.h` |
-| 2 | mod-outputs | `com.owletrecords.opt-in.mod-outputs.draft/2`, host side `mod-outputs-host.draft/2` | `mod_outputs.h` |
-| 3 | declaration | `com.owletrecords.opt-in.declaration.draft/2`, host side `declaration-host.draft/1` | `declaration.h` |
-| 3 | declared-display | `com.owletrecords.opt-in.declared-display.draft/1` | `declared_display.h` |
-| 3 | control events | event space `com.owletrecords.opt-in.control-events.draft/1` | `control_events.h` |
+| 1 (stable) | param-mod-display | `com.owletrecords.opt-in.param-mod-display.v1` (the host also answers `draft/5`, `draft/4` and `draft/3` with the same table) | `param_mod_display.h`, `param_mod_display_guest.h`, `param_mod_display_draw.h` |
+| 2 (alpha) | mod-outputs | `com.owletrecords.opt-in.mod-outputs.draft/2`, host side `mod-outputs-host.draft/2` | `mod_outputs.h` |
+| 3 (alpha) | declaration | `com.owletrecords.opt-in.declaration.draft/2`, host side `declaration-host.draft/1` | `declaration.h` |
+| 3 (alpha) | declared-display | `com.owletrecords.opt-in.declared-display.draft/1` | `declared_display.h` |
+| 3 (alpha) | control events | event space `com.owletrecords.opt-in.control-events.draft/1` | `control_events.h` |
 
 A Rust binding of level 1 (no dependencies, no plugin framework) is in `libs/feathers-device-sdk/rust/optin-guest/`; `cargo test` checks its layout against the header. `opt_in.h` holds the plain types the levels share. A plugin that adopts none of them is hosted as a plain CLAP plugin, with every parameter reachable.

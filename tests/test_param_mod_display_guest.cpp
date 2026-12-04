@@ -117,7 +117,8 @@ bool gAnswersBefore = true;
 
 const void* fakeGetExtension(const clap_host*, const char* id) {
 	const bool newest = std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY) == 0;
-	const bool before = std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE) == 0 || std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE_THAT) == 0;
+	const bool before = std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY_DRAFT5) == 0 || std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE) == 0
+	                    || std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE_THAT) == 0;
 	if (!(newest && gAnswersNewest) && !(before && gAnswersBefore)) {
 		return nullptr;
 	}
@@ -322,6 +323,9 @@ TEST_CASE("guest roads: the extension is fetched through CLAP's own host struct,
 
 // THE SHAPE THE LEVEL IS MEANT TO KEEP: every entry sits where a plugin built against this header expects it, so a host with a longer table and a plugin
 // with a shorter one (and the reverse) read the same bytes. These offsets are restated by hand, never taken from the header being tested.
+// THESE OFFSETS ARE THE FROZEN v1 LAYOUT. A plugin built against v1 reads the table and the record at exactly these places, for as long as v1 is answered (the 0.x line and
+// one major version after), so an edit to any number below is a break of the contract, not a test to update: a change of meaning takes the id `.v2`, and fields only
+// ever appear at the end.
 TEST_CASE("size prefix: the level 1 table and record keep their places, and a host's longer table answers a plugin built against this one the same") {
 	static_assert(sizeof(void*) != 8 || offsetof(optin_host_param_mod_display, ctx) == 8, "ctx");
 	static_assert(sizeof(void*) != 8 || offsetof(optin_host_param_mod_display, generation) == 16, "generation");

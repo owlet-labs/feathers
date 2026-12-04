@@ -313,7 +313,7 @@ fn the_newest_number_is_asked_for_first_and_older_ones_in_turn() {
     let found = unsafe {
         HostDisplay::find(|id: &CStr| {
             asked.push(id.to_str().unwrap().to_string());
-            if id == EXT_ID_BEFORE {
+            if id == EXT_ID_BEFORE_THAT {
                 &t as *const Table as *const c_void
             } else {
                 core::ptr::null()
@@ -323,7 +323,12 @@ fn the_newest_number_is_asked_for_first_and_older_ones_in_turn() {
     assert!(found.is_some());
     assert_eq!(
         asked,
-        [EXT_ID.to_str().unwrap(), EXT_ID_BEFORE.to_str().unwrap()]
+        [
+            EXT_ID.to_str().unwrap(),
+            EXT_ID_DRAFT5.to_str().unwrap(),
+            EXT_ID_BEFORE.to_str().unwrap(),
+            EXT_ID_BEFORE_THAT.to_str().unwrap()
+        ]
     );
     let none = unsafe { HostDisplay::find(|_| core::ptr::null()) };
     assert!(none.is_none());

@@ -836,6 +836,42 @@ TEST_CASE("NO: a chain put back is the chain that went — its id, devices, leve
 	CHECK(rack.chainIdAt(2) != rack.chainIdAt(1));
 }
 
+TEST_CASE("fan-out: a rack told the host's voices WITHOUT fan-out (the standalone Rack plugin, a container's engine) gives its chains none, and Poly stays unavailable in them") {
+	RackRig rig(hostCatalogue());
+	pr::kContainerOps.setVoices(rig.mem, 8); // a host with voices, that did not enable fan-out
+	rack::RackBridge* chain = rig.rack().chainAt(0)->bridge();
+	REQUIRE(chain != nullptr);
+	CHECK(rig.rack().chainAt(0)->engine().voiceCount() == 0);
+	CHECK(chain->perVoiceUnavailable() == pr::kPolyInsideRack);
+	// A poly filter placed in it runs on the bus, once, and has no voice instances.
+	const DeviceInstanceId filter = chain->addDevice(fx::filter::kTraits.tag);
+	REQUIRE(filter != kNoInstance);
+	rig.settle();
+	rack::RackEngine& engine = rig.rack().chainAt(0)->engine();
+	CHECK(engine.slotAtLane(engine.slotOf(filter)).voices.empty());
+}
+
+TEST_CASE("fan-out: a rack told the host's voices WITH fan-out gives every chain them and the shared input, and Poly is available in its chains") {
+	RackRig rig(hostCatalogue());
+	pr::kContainerOps.setFanOut(rig.mem, true);
+	pr::kContainerOps.setVoices(rig.mem, 8);
+	REQUIRE(rig.rack().addChain() == 1);
+	for (size_t c = 0; c < 2; ++c) {
+		rack::RackBridge* chain = rig.rack().chainAt(c)->bridge();
+		REQUIRE(chain != nullptr);
+		CHECK(rig.rack().chainAt(c)->engine().voiceCount() == 8);
+		CHECK(rig.rack().chainAt(c)->engine().sharedInput()); // a rack's chains are always handed one shared signal
+		CHECK(chain->perVoiceUnavailable() == nullptr);
+	}
+	// A Poly filter placed in a chain has an instance per voice.
+	const DeviceInstanceId filter = rig.rack().chainAt(0)->bridge()->addDevice(fx::filter::kTraits.tag);
+	REQUIRE(filter != kNoInstance);
+	rig.rack().chainAt(0)->bridge()->setField(filter, static_cast<size_t>(fx::filter::kDescriptor.traits.perVoiceControl), 1.0f);
+	rig.settle();
+	rack::RackEngine& engine = rig.rack().chainAt(0)->engine();
+	CHECK(engine.slotAtLane(engine.slotOf(filter)).voices.size() == 8);
+}
+
 TEST_CASE("NO: inside a Rack a device's Poly switch says it is unavailable — the chain's host answers why, a Chain nested in the Rack answers the same, and a Chain in Feathers' lane does not") {
 	RackRig rig(hostCatalogue());
 	rack::RackBridge* chain = rig.rack().chainAt(0)->bridge();

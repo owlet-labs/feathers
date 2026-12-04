@@ -961,9 +961,6 @@ void Rack::applyFan(Branch& branch) {
 }
 
 void Rack::refreshChainGates() {
-	if (outerGate_.setOwnField == nullptr && outerGate_.dirtyHost == nullptr && outerGate_.self == kNoInstance) {
-		return; // no holder has handed a gate yet: the first `setOuterGate` hands the chains theirs
-	}
 	for (auto& branch : chains_) {
 		branch->chain.setOuterGate(chainGate());
 	}

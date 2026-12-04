@@ -4661,3 +4661,117 @@ TEST_CASE("fan-out through a Rack: a Poly shaper in a Rack's chain after a bus f
 	REQUIRE(peak > 0.01f);
 	CHECK(worst < peak * 1e-3f);
 }
+
+namespace {
+
+namespace hrm = feathers::fx::harm;
+
+constexpr int16_t kC4 = 60;
+constexpr int16_t kG4 = 67;
+constexpr size_t kChordFrames = 16384;
+
+/// A HARM (a notch at each note's own fundamental, nothing else) in a container's inner bridge.
+feathers::DeviceInstanceId addHarm(feathers::rack::RackBridge* inner, bool on) {
+	const feathers::DeviceInstanceId id = inner->addDevice(hrm::kTraits.tag);
+	REQUIRE(id != feathers::kNoInstance);
+	inner->setField(id, static_cast<size_t>(hrm::Param::Enabled), on ? 1.0f : 0.0f);
+	inner->setField(id, static_cast<size_t>(hrm::Param::Level), 0.0f);
+	inner->setField(id, static_cast<size_t>(hrm::Param::Width), 0.15f);
+	inner->setField(id, static_cast<size_t>(hrm::Param::Harmonic), static_cast<float>(hrm::kUnisonHarmonic));
+	inner->setField(id, static_cast<size_t>(hrm::Param::Poly), on ? 1.0f : 0.0f);
+	return id;
+}
+
+/// TWO NOTES HELD, the left channel of the last `kChordFrames` samples.
+std::vector<float> playChord(FanRig& rig) {
+	rig.provision();
+	for (int i = 0; i < 6; ++i) {
+		rig.block();
+	}
+	rig.synth.noteOn(0, kC4, 1, 0.8);
+	rig.synth.noteOn(0, kG4, 2, 0.8);
+	std::vector<float> out;
+	for (size_t i = 0; i < 20 + kChordFrames / 64; ++i) {
+		rig.block();
+		if (i >= 20) {
+			out.insert(out.end(), rig.l.begin(), rig.l.end());
+		}
+	}
+	return out;
+}
+
+/// The two notes' fundamentals in `x` relative to the same render with the notch off.
+std::pair<double, double> fundamentals(const std::vector<float>& x, const std::vector<float>& plain) {
+	const feathers::test::Window win(static_cast<int>(kChordFrames));
+	const auto hz = [](int key) { return 440.0 * std::exp2((static_cast<double>(key) - 69.0) / 12.0); };
+	const auto at = [&](const std::vector<float>& v, int key) { return feathers::test::magnitudeAt(v, win, 48000.0, hz(key)); };
+	REQUIRE(at(plain, kC4) > 1e-4);
+	REQUIRE(at(plain, kG4) > 1e-4);
+	return { at(x, kC4) / at(plain, kC4), at(x, kG4) / at(plain, kG4) };
+}
+
+/// A lane of a bus filter, then a container (kind 'C' a Chain, 'R' a Rack) holding one HARM, switched on (Poly) or off.
+std::vector<float> chordThrough(char kind, bool notch, int rackKey = -1) {
+	FanRig rig;
+	const auto bus = rig.add(flt::kTraits.tag);
+	rig.filter(bus, false, 1500.0);
+	const auto id = rig.add(kind == 'C' ? feathers::composite::kTraits.tag : feathers::rack::parallel::kTraits.tag);
+	rig.provision();
+	rig.block();
+	feathers::rack::RackBridge* inner = nullptr;
+	if (kind == 'C') {
+		inner = rig.chainBridge(id);
+	}
+	else {
+		auto* rack = feathers::rack::parallel::rackOf(rig.bridge.fxBodies().surfaceOf(id));
+		REQUIRE(rack != nullptr);
+		while (rack->chainCount() < 1) {
+			REQUIRE(rack->addChain() != SIZE_MAX);
+		}
+		if (rackKey >= 0) {
+			rack->setChainKey(0, rackKey);
+		}
+		rig.provision();
+		rig.block();
+		inner = rack->chainAt(0)->bridge();
+	}
+	REQUIRE(inner != nullptr);
+	addHarm(inner, notch);
+	return playChord(rig);
+}
+
+} // namespace
+
+TEST_CASE("fan-out through a Chain: two notes through a bus filter and then a Chain holding a Poly HARM are shared out by gain, each fundamental left at about half") {
+	const std::vector<float> plain = chordThrough('C', false);
+	const std::vector<float> notched = chordThrough('C', true);
+	const auto [c4, g4] = fundamentals(notched, plain);
+	CAPTURE(c4);
+	CAPTURE(g4);
+	CHECK(c4 > 0.35);
+	CHECK(c4 < 0.65);
+	CHECK(g4 > 0.35);
+	CHECK(g4 < 0.65);
+}
+
+TEST_CASE("fan-out through a Rack: two notes through a bus filter and then a Rack holding a Poly HARM are shared out by gain, each fundamental left at about half") {
+	const std::vector<float> plain = chordThrough('R', false);
+	const std::vector<float> notched = chordThrough('R', true);
+	const auto [c4, g4] = fundamentals(notched, plain);
+	CAPTURE(c4);
+	CAPTURE(g4);
+	CHECK(c4 > 0.35);
+	CHECK(c4 < 0.65);
+	CHECK(g4 > 0.35);
+	CHECK(g4 < 0.65);
+}
+
+TEST_CASE("fan-out through a Rack: a chain keyed to C4 is handed only the note struck on C4, so its Poly HARM notches C4 whole and leaves G4") {
+	const std::vector<float> plain = chordThrough('R', false, kC4);
+	const std::vector<float> notched = chordThrough('R', true, kC4);
+	const auto [c4, g4] = fundamentals(notched, plain);
+	CAPTURE(c4);
+	CAPTURE(g4);
+	CHECK(c4 < 0.25);
+	CHECK(g4 > 0.8);
+}

@@ -350,7 +350,14 @@ inline constexpr uint8_t kStateVersionLaneTimeOrder = 55;
 // each macro's polarity, type and name are now fields and output labels of a strip device in the chains block — and every route from a macro names that device's
 // output. The block's framing is unchanged and a stream of 55 or older is still read (its macros migrated at load), but a 55 build would read a 56 patch's macros
 // as unipolar knobs with their routes dangling, so the byte refuses it instead.
-inline constexpr uint8_t kStateVersion = 56;
+// **57 — A POLY DEVICE INSIDE A CHAIN OR A RACK IN THE LANE RUNS AT ITS PLACE TOO**: a Chain after a bus device (or holding a bus device before its Poly one) fans out
+// inside, and a Rack hands every chain the one shared signal, so a Poly switch on in a Rack's chain (greyed there, run once on the bus) now takes effect. NO BLOCK MOVED.
+// A stream below 57 has its lane migrated on load (`migrateLaneOrder`, `kStateVersionContainerFan`): Poly devices, and Chains holding only Poly devices, ahead of the
+// bus device they used to run before, here and inside every Chain; a Poly switch on inside a Rack's chain switched off. 56 and older are still read.
+inline constexpr uint8_t kStateVersion = 57;
+
+/// **THE FIRST VERSION WHOSE CONTAINERS RUN A POLY DEVICE AT ITS PLACE.** A stream older than this has its lane migrated (`migrateLaneOrder`).
+inline constexpr uint8_t kStateVersionContainerFan = 57;
 
 /// **THE FIRST VERSION WHOSE SYNTH MACROS LIVE ON THE BOUND MACROS 8.** A stream older than this has its built-in macros migrated at load (`ParamBridge::adoptBuiltInMacros`).
 inline constexpr uint8_t kStateVersionBoundMacros = 56;

@@ -258,7 +258,7 @@ TEST_CASE("Chorus: a tap's delay is Delay x (1 + Depth/2 x lfo), for each shape,
 		ch::Settings s = still();
 		s.depth = 1.0f;
 		s.shape = shape;
-		s.seed = 4242;
+		s.seed = 424;
 		s.rateLog2 = 1.0f; // 2 Hz
 		s.offsetDegrees = 90.0f;
 		inst.set(s);
@@ -271,7 +271,7 @@ TEST_CASE("Chorus: a tap's delay is Delay x (1 + Depth/2 x lfo), for each shape,
 		for (int ear = 0; ear < 2; ++ear) {
 			for (int k = 0; k < 2; ++k) {
 				const double ph = phaseEnd + 0.5 * k + (ear == 0 ? -0.5 : 0.5) * 90.0 / 360.0;
-				const double lfo = refLfo(shape, ph, 4242, static_cast<uint32_t>(2 * k + ear));
+				const double lfo = refLfo(shape, ph, 424, static_cast<uint32_t>(2 * k + ear));
 				CHECK(std::fabs(inst.lfo(ear, k) - lfo) < 1.0e-9);
 				CHECK(std::fabs(inst.delay(ear, k) - delaySamples * (1.0 + 0.5 * lfo)) < 2.0e-3);
 			}
@@ -476,7 +476,7 @@ TEST_CASE("Chorus: Width leans the taps across the ears, equal power") {
 }
 
 TEST_CASE("Chorus: with no transport the sweep starts at the Seed's phase and runs at Rate") {
-	for (const uint32_t seed : { 1u, 2u, 31337u }) {
+	for (const uint32_t seed : { 1u, 2u, 337u }) {
 		Instance inst;
 		ch::Settings s;
 		s.seed = seed;

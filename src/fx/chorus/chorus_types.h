@@ -124,7 +124,7 @@ inline constexpr double kHpLog2Max = 10.965784284662087;       // 2 kHz
 inline constexpr double kHpLog2Default = 6.643856189774725;    // 100 Hz
 inline constexpr double kLpLog2Min = 9.965784284662087;        // 1 kHz
 inline constexpr double kLpLog2Max = 14.287712379549449;       // 20 kHz: no filter
-inline constexpr double kSeedMax = 65535.0;
+inline constexpr double kSeedMax = 999.0;
 /// HOW CLOSE TO AN END A FILTER IS AND STILL OFF (the engine bypasses the stage there, the readout says so).
 inline constexpr double kFilterEndSlack = 1.0e-4;
 inline constexpr float kFeedbackMax = 0.5f;
@@ -174,7 +174,9 @@ inline constexpr fx::TenantTraits kTraits {
 	.perVoiceControl = -1,
 	.enableControl = static_cast<int>(Param::Enabled),
 	.tags = kTags,
-	.schema = 1,
+	// SCHEMA 2: the Seed range narrowed from 65535 to 999 (the range other seeds here use, and one a sweep that walks a stepped control can afford). A stored seed
+	// above 999 clamps to it; every seed from 0 to 999 keeps its meaning, so the migration is the identity.
+	.schema = 2,
 };
 
 inline constexpr int16_t kModeControl = static_cast<int16_t>(Param::Mode);

@@ -109,6 +109,8 @@ public:
 		leafUse_ = use;
 		leafUseHost_ = host;
 	}
+	/// **AND A RUN OF THEM AT ONCE** (`LeafServices::controlUses`), from the same host.
+	void setLeafUsesProbe(void (*uses)(const void* host, DeviceInstanceId device, size_t first, size_t count, uint32_t* out)) noexcept { leafUses_ = uses; }
 	/// **EVERY LIVE CONTAINER'S OWN SERVICE, AND NOTHING ELSE** (host slots T11) — what `provision` does for a
 	/// container already running, without building, reaping or forgetting anything: the host's slot visit runs
 	/// it so a nested level pulls its bindings, mirrors the host's writes and adopts, even on a visit that is
@@ -395,6 +397,7 @@ private:
 	}
 	/// See `setLeafUseProbe`.
 	uint32_t (*leafUse_)(const void* host, DeviceInstanceId device, size_t control) = nullptr;
+	void (*leafUses_)(const void* host, DeviceInstanceId device, size_t first, size_t count, uint32_t* out) = nullptr;
 	const void* leafUseHost_ = nullptr;
 	/// See `takeBodyRefusals`.
 	std::vector<BodyRefusal> bodyRefusals_;

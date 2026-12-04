@@ -1581,7 +1581,7 @@ TEST_CASE("param-mod-display in the synth's own fx lane: a route's reach reaches
 	CHECK(gain.reachLoNorm == 0.0);
 	CHECK(gain.reachHiNorm == doctest::Approx(0.25));
 	CHECK(gain.reachHi == doctest::Approx(0.25 * (probe::kGainMax - probe::kGainMin)));
-	CHECK(gain.hostControl == 0);
+	CHECK(gain.hostControl == -1); // reserved: never the host's own numbering
 
 	// THE LFO SWITCHED BIPOLAR (its own control, in the strip): the reach straddles the base, -0.25 .. +0.25.
 	bridge.setDeviceControl(lfo, static_cast<size_t>(feathers::mod::lfo::Param::Bipolar), 1.0f);

@@ -294,6 +294,9 @@ public:
 	/// the record does not hold (no such device, an index past its declarations, a control with no key).
 	/// One walk, no `Target` built: a knob asks this when the pool's generation moves.
 	[[nodiscard]] device::HostSlotStatus statusOf(DeviceInstanceId device, size_t control) const;
+	/// What `statusOf` says of each control of `device` in `first` .. `first + count`, as the bits of `LeafServices::controlUse` (a pinned slot, an automated one), ORed into `out`:
+	/// one walk of the pool instead of one for each control.
+	void usesOf(DeviceInstanceId device, size_t first, size_t count, uint32_t* out) const;
 	/// **"EXPOSE TO HOST"**: `SlotPool::pin` on the control's target. The host hears the slot's new name at
 	/// the next visit (T6a's batching). A slot recycled from a used Recent sets `*displaced` to the label it
 	/// held. True iff the pool changed — false when nothing could be taken, or it was Pinned already.

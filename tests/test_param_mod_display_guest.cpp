@@ -108,7 +108,7 @@ bool fakeDrag(void*, uint32_t id, uint32_t phase, double travel) {
 }
 std::vector<uint32_t> gDraws;
 void fakeDraws(void*, uint32_t id) { gDraws.push_back(id); }
-optin_host_param_mod_display gTable { sizeof(optin_host_param_mod_display), &gCtxTag, fakeGeneration, fakeGet, fakeGetMany, fakeColors, fakeClick, fakeDrag, fakeDraws, nullptr, nullptr, nullptr };
+optin_host_param_mod_display gTable { sizeof(optin_host_param_mod_display), &gCtxTag, fakeGeneration, fakeGet, fakeGetMany, fakeColors, fakeClick, fakeDrag, fakeDraws };
 uint32_t gOfferedSize = sizeof(optin_host_param_mod_display);
 /// What the fake host hands out, and under which numbers.
 optin_host_param_mod_display* gOffered = &gTable;
@@ -117,7 +117,7 @@ bool gAnswersBefore = true;
 
 const void* fakeGetExtension(const clap_host*, const char* id) {
 	const bool newest = std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY) == 0;
-	const bool before = std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE) == 0;
+	const bool before = std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE) == 0 || std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE_THAT) == 0;
 	if (!(newest && gAnswersNewest) && !(before && gAnswersBefore)) {
 		return nullptr;
 	}
@@ -319,6 +319,54 @@ TEST_CASE("guest roads: the extension is fetched through CLAP's own host struct,
 	CHECK_FALSE(optin_pmd_assign_click(none, 7u));
 }
 
+
+// THE SHAPE THE LEVEL IS MEANT TO KEEP: every entry sits where a plugin built against this header expects it, so a host with a longer table and a plugin
+// with a shorter one (and the reverse) read the same bytes. These offsets are restated by hand, never taken from the header being tested.
+TEST_CASE("size prefix: the level 1 table and record keep their places, and a host's longer table answers a plugin built against this one the same") {
+	static_assert(sizeof(void*) != 8 || offsetof(optin_host_param_mod_display, ctx) == 8, "ctx");
+	static_assert(sizeof(void*) != 8 || offsetof(optin_host_param_mod_display, generation) == 16, "generation");
+	static_assert(sizeof(void*) != 8 || offsetof(optin_host_param_mod_display, get) == 24, "get");
+	static_assert(sizeof(void*) != 8 || offsetof(optin_host_param_mod_display, get_many) == 32, "get_many");
+	static_assert(sizeof(void*) != 8 || offsetof(optin_host_param_mod_display, get_colors) == 40, "get_colors");
+	static_assert(sizeof(void*) != 8 || offsetof(optin_host_param_mod_display, assign_click) == 48, "assign_click");
+	static_assert(sizeof(void*) != 8 || offsetof(optin_host_param_mod_display, assign_drag) == 56, "assign_drag");
+	static_assert(sizeof(void*) != 8 || offsetof(optin_host_param_mod_display, draws_from_base) == 64, "draws_from_base");
+	static_assert(sizeof(void*) != 8 || sizeof(optin_host_param_mod_display) == 72, "the table ends at draws_from_base");
+	static_assert(offsetof(optin_param_mod_display, host_control) == 40, "host_control keeps its bytes");
+	// A LONGER TABLE: this one, then entries a later header would add, with a size that says so.
+	struct Longer {
+		optin_host_param_mod_display table;
+		void* later[3];
+	};
+	static Longer longer {};
+	longer.table = gTable;
+	longer.later[0] = longer.later[1] = longer.later[2] = reinterpret_cast<void*>(0x1);
+	longer.table.size = static_cast<uint32_t>(sizeof(Longer));
+	optin_host_param_mod_display* const before = gOffered;
+	gOffered = &longer.table;
+	clap_host host = makeHost();
+	const optin_host_param_mod_display* ext = optin_param_mod_display_from_clap(&host);
+	REQUIRE(ext == &longer.table);
+	CHECK(optin_pmd_generation(ext) == 41u);
+	gFake.record = {};
+	gFake.record.flags = OPTIN_PARAM_MOD_DISPLAY_MAPPED;
+	gFake.record.reach_lo = -0.25;
+	gFake.record.reach_hi = 0.5;
+	optin_param_mod_display d;
+	REQUIRE(optin_pmd_read(ext, 7u, &d));
+	CHECK(d.flags == OPTIN_PARAM_MOD_DISPLAY_MAPPED);
+	CHECK(d.reach_lo == -0.25);
+	CHECK(d.reach_hi == 0.5);
+	optin_param_mod_display_colors c;
+	CHECK(optin_pmd_colors(ext, &c));
+	gFake.assigning = true;
+	CHECK(optin_pmd_assign_click(ext, 7u));
+	gDrags = 0;
+	CHECK(optin_pmd_assign_drag(ext, 7u, OPTIN_PMD_DRAG_MOVE, 0.25));
+	CHECK(gDrags == 1);
+	CHECK(optin_pmd_draws_from_base(ext, 7u));
+	gOffered = before;
+}
 TEST_CASE("guest roads: a host whose table ends before the drag entry keeps its whole display and its click for this newer header and takes no drag") {
 	clap_host host = makeHost();
 	// THE TABLE AS IT STOOD BEFORE THE ENTRY WAS ADDED: the size, the context and five calls.

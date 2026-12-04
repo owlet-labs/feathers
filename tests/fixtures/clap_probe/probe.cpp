@@ -19,6 +19,7 @@
 
 #include "guest/control_events.h"
 #include "guest/declaration.h"
+#include "guest/declared_display.h"
 
 #include <algorithm>
 #include <cmath>
@@ -853,6 +854,11 @@ const optin_host_param_mod_display* modDisplayOf(const Probe& s) {
 	const auto* ext = static_cast<const optin_host_param_mod_display*>(s.host->get_extension(s.host, OPTIN_EXT_PARAM_MOD_DISPLAY));
 	return ext != nullptr && ext->size >= sizeof(optin_host_param_mod_display) ? ext : nullptr;
 }
+// the declared-display table (a control declared by key), found the same way
+const optin_host_declared_display* declaredDisplayOf(const Probe& s) {
+	const auto* ext = static_cast<const optin_host_declared_display*>(s.host->get_extension(s.host, OPTIN_EXT_DECLARED_DISPLAY));
+	return ext != nullptr && ext->size >= sizeof(optin_host_declared_display) ? ext : nullptr;
+}
 bool queryModDisplay(const clap_plugin* p, clap_id id) {
 	Probe& s = self(p);
 	probe::ModRead& r = s.report.modRead[id == probe::kModeParamId ? 1 : 0];
@@ -954,7 +960,7 @@ bool drawsFromBase(const clap_plugin* p, clap_id id) {
 void dropSwing(const clap_plugin* p);
 void stereoSwing(const clap_plugin* p, bool pair);
 bool queryControlDisplay(const clap_plugin* p, const char* key, probe::ModRead* out) {
-	const optin_host_param_mod_display* ext = modDisplayOf(self(p));
+	const optin_host_declared_display* ext = declaredDisplayOf(self(p));
 	*out = probe::ModRead {};
 	if (ext == nullptr || ext->get_control == nullptr) {
 		return false;
@@ -978,11 +984,11 @@ bool queryControlDisplay(const clap_plugin* p, const char* key, probe::ModRead* 
 	return out->answered;
 }
 int assignClickControl(const clap_plugin* p, const char* key) {
-	const optin_host_param_mod_display* ext = modDisplayOf(self(p));
+	const optin_host_declared_display* ext = declaredDisplayOf(self(p));
 	return ext == nullptr || ext->assign_click_control == nullptr ? -1 : ext->assign_click_control(ext->ctx, key) ? 1 : 0;
 }
 int assignDragControl(const clap_plugin* p, const char* key, uint32_t phase, double travel) {
-	const optin_host_param_mod_display* ext = modDisplayOf(self(p));
+	const optin_host_declared_display* ext = declaredDisplayOf(self(p));
 	return ext == nullptr || ext->assign_drag_control == nullptr ? -1 : ext->assign_drag_control(ext->ctx, key, phase, travel) ? 1 : 0;
 }
 int assignDrag(const clap_plugin* p, clap_id id, uint32_t phase, double travel) {

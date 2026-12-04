@@ -20,6 +20,7 @@
 #include "hosting/hosted_plugin.h"
 
 #include "guest/control_events.h"
+#include "guest/declared_display.h"
 #include "hosting/module.h"
 
 #include <clap/clap.h>
@@ -42,6 +43,9 @@
 // No parameters, no GUI; its state (the `state` extension) is saved and loaded as opaque bytes on the main thread.
 
 namespace feathers::hosting {
+
+/// TEST SEAM: false makes every host hand out no display extension (a host that has not the opt-in); true is the default.
+void setOfferOptInDisplayForTest(bool offer);
 
 class ClapGuest final : public HostedPlugin {
 public:
@@ -189,6 +193,8 @@ private:
 	friend struct ClapHostExtensions;
 	/// THE PARAM-MOD-DISPLAY TABLE THIS GUEST HANDS ITS PLUGIN (its context is `host_`), made at `open`.
 	optin_host_param_mod_display modDisplayTable_ {};
+	/// THE DECLARED-DISPLAY TABLE (a control declared by key), made at `open`.
+	optin_host_declared_display declaredDisplayTable_ {};
 	/// THE PLUGIN'S DECLARATION TABLE as found at `open` (null: it declares nothing), for the audio thread's read of its sources.
 	const optin_plugin_declaration* declaration_ = nullptr;
 	/// WHAT THIS HOST HONOURS OF A PLUGIN'S DECLARATION, made at `open`.

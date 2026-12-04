@@ -13,6 +13,7 @@
 
 #include "guest/control_events.h"
 #include "guest/declaration.h"
+#include "guest/declared_display.h"
 #include "guest/mod_outputs.h"
 #include "guest/param_mod_display_draw.h"
 
@@ -27,7 +28,7 @@ namespace demo {
 
 class Uptake {
 public:
-	Uptake(const clap_host& host, Shared& shared) : display_(optin_param_mod_display_from_clap(&host)), shared_(shared) {
+	Uptake(const clap_host& host, Shared& shared) : display_(optin_param_mod_display_from_clap(&host)), declared_(optin_declared_display_from_clap(&host)), shared_(shared) {
 		outputs_ = { sizeof(optin_plugin_mod_outputs), this, &Uptake::count, &Uptake::info, &Uptake::values };
 		declaration_ = { sizeof(optin_plugin_declaration), this, &Uptake::controls, &Uptake::control, &Uptake::choice, &Uptake::count,
 			             &Uptake::source, &Uptake::values, &Uptake::none, &Uptake::retired };
@@ -139,7 +140,7 @@ public:
 	}
 	[[nodiscard]] bool takeClick(const Control& c) const {
 		const char* key = kParams[c.param].key;
-		return isParam(c.param) ? optin_pmd_assign_click(display_, idOf(key)) : optin_pmd_assign_click_control(display_, key);
+		return isParam(c.param) ? optin_pmd_assign_click(display_, idOf(key)) : optin_declared_assign_click(declared_, key);
 	}
 
 	/// Moves when the host's generation does, or (the live values never move it) when a value we draw from it does.
@@ -301,15 +302,16 @@ private:
 	[[nodiscard]] optin_param_mod_display read(size_t param) const {
 		optin_param_mod_display d {};
 		const char* key = kParams[param].key;
-		(void)(isParam(param) ? optin_pmd_read(display_, idOf(key), &d) : optin_pmd_read_control(display_, key, &d));
+		(void)(isParam(param) ? optin_pmd_read(display_, idOf(key), &d) : optin_declared_read(declared_, key, &d));
 		return d;
 	}
 	[[nodiscard]] bool assignDrag(size_t param, uint32_t phase, double travel) const {
 		const char* key = kParams[param].key;
-		return isParam(param) ? optin_pmd_assign_drag(display_, idOf(key), phase, travel) : optin_pmd_assign_drag_control(display_, key, phase, travel);
+		return isParam(param) ? optin_pmd_assign_drag(display_, idOf(key), phase, travel) : optin_declared_assign_drag(declared_, key, phase, travel);
 	}
 
 	const optin_host_param_mod_display* display_;
+	const optin_host_declared_display* declared_;
 	Shared& shared_;
 	uint16_t space_ = UINT16_MAX;
 	bool edits_ = false;

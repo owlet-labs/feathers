@@ -405,6 +405,7 @@ Developer ID to sign with.
 
 Feathers is licensed under the GNU General Public License, version 3 or later
 (SPDX: `GPL-3.0-or-later`). See [`LICENSE`](LICENSE) for the full text.
+Plugins loaded through CLAP or the opt-in headers: see [`LICENSE-EXCEPTION.md`](LICENSE-EXCEPTION.md).
 
 Everything under `src/`, `tests/` and `tools/` is © Owlet Records, GPL-3.0-or-later, with one
 exception: `src/fx/filter/cytomic_svf.h` is MIT by its author's carve-out (see `THIRD-PARTY-NOTICES.md`).

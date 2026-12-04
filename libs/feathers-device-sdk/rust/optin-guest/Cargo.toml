@@ -1,0 +1,11 @@
+[package]
+name = "optin-guest"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.77"
+license = "MIT"
+description = "Level 1 of the Feathers opt-in (param mod display) for a plugin written in Rust: read how a host modulates a parameter, and offer it the user's pick."
+publish = false
+
+# No dependencies: the crate takes a host-extension pointer and parameter ids, so it serves any Rust CLAP plugin.
+[dependencies]

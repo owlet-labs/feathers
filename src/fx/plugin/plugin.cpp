@@ -1487,7 +1487,7 @@ struct OpsPlugin {
 				out->reach_hi = e.hi;
 				out->reach_lo_norm = e.loNorm;
 				out->reach_hi_norm = e.hiNorm;
-				out->host_control = e.control;
+				out->host_control = -1; // reserved: a plugin does not show the host's own numbering
 				if (e.stereo && e.control >= 0) {
 					out->offset_left = static_cast<double>(shownOffset[static_cast<size_t>(e.control)].load(std::memory_order_relaxed));
 					out->offset_right = static_cast<double>(shownOffsetR[static_cast<size_t>(e.control)].load(std::memory_order_relaxed));

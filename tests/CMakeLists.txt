@@ -444,6 +444,12 @@ target_link_libraries(test_basic_shapes PRIVATE feathers-synth feathers-warnings
 target_include_directories(test_basic_shapes PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)
 add_test(NAME basic-shapes COMMAND test_basic_shapes)
 
+# THE FM ENGINE'S VOICE: sidebands at the Bessel amplitudes, AM and ring lines, Sub and Noise levels, the 70 kHz scale, the ramp, the ears.
+add_executable(test_fm_voice test_fm_voice.cpp)
+target_link_libraries(test_fm_voice PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(test_fm_voice PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME fm-voice COMMAND test_fm_voice)
+
 # THE ADDITIVE ENGINE'S BANK BUILD: the blended spectrum, the
 # Shape blend, the renormalisations, the per-sound Smoothness knob, and every other engine's Character unchanged.
 add_executable(test_additive_engine test_additive_engine.cpp)

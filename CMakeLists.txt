@@ -294,6 +294,7 @@ add_library(feathers-dsp STATIC
 	src/dsp/character_bank.cpp
 	src/dsp/constellation.cpp
 	src/dsp/flagship.cpp
+	src/dsp/fm_voice.cpp
 	src/dsp/halfband.cpp
 	src/dsp/linear_crossover.cpp
 	src/dsp/ks_picture.cpp

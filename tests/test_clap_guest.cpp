@@ -3288,7 +3288,6 @@ TEST_CASE("param-mod-display end to end: a real guest's editor reads our reach a
 				CHECK(got.id == bindId);
 				span = got.max - got.min;
 			}
-			const int32_t control = declared ? static_cast<int32_t>(target) : 0;
 			CHECK(fx::plugin::faceInfo(rig.storage).lastTouched == touched);
 			CHECK(logHas(log, "click id=" + std::to_string(bindId) + " taken=true"));
 			assign.reset();
@@ -3301,7 +3300,7 @@ TEST_CASE("param-mod-display end to end: a real guest's editor reads our reach a
 			CHECK(r.flags == (OPTIN_PARAM_MOD_DISPLAY_MAPPED | OPTIN_PARAM_MOD_DISPLAY_MODULATED));
 			CHECK(r.lo == 0.0);
 			CHECK(r.hi == doctest::Approx(0.25 * span));
-			CHECK(r.control == control);
+			CHECK(r.control == -1); // reserved: a plugin is never given the host's own numbering
 			shoot("route");
 
 			// ASSIGNING AGAIN: the routed dial says so beside its mapping, and is no pick.

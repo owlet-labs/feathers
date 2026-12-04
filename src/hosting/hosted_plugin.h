@@ -149,6 +149,13 @@ public:
 	[[nodiscard]] virtual bool paramInfo(uint32_t id, ParamInfo* out) = 0;
 	/// ITS CURRENT VALUE, in its own units.
 	[[nodiscard]] virtual bool paramValue(uint32_t id, double* out) = 0;
+	/// THE CURRENT VALUES OF A RUN OF PARAMETERS: `ok[i]` says whether `ids[i]` gave one, in `out[i]`. What `paramValue` answers for each, from one lookup of the
+	/// plugin's parameter extension where an implementation can spare the rest. MESSAGE THREAD.
+	virtual void paramValues(const uint32_t* ids, size_t count, double* out, uint8_t* ok) {
+		for (size_t i = 0; i < count; ++i) {
+			ok[i] = paramValue(ids[i], &out[i]) ? 1u : 0u;
+		}
+	}
 
 	/// SET PARAMETER `id` TO `value` (its own units) at the start of the next `processStereo`. AUDIO THREAD, no allocation: a fixed number
 	/// of values wait (a second value for the same id replaces the first; one past the capacity is dropped).

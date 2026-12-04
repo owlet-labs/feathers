@@ -1024,6 +1024,35 @@ TEST_CASE("every parameter is given a control as the plugin arrives and the cont
 	CHECK(fx::plugin::faceInfo(storage).lastTouched == probe::kGainParamId);
 }
 
+TEST_CASE("a resting control shows the value just written to its parameter before the plugin has applied it, and the plugin's own once it has") {
+	setGuestPath(kProbePath);
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.prepare(kRate, 4096);
+	chain.adopt(kPluginCatalogue);
+	const size_t lane = seatPlugin(chain);
+	const DeviceInstanceId id = idIn(chain, lane);
+	void* storage = storageIn(chain, lane);
+	service(chain, lane);
+	chain.bridge()->drain();
+	fx::plugin::Binding gain;
+	REQUIRE(fx::plugin::bindingOf(storage, 0, &gain));
+	REQUIRE(gain.id == probe::kGainParamId);
+	REQUIRE(gain.resting);
+	const double written = gain.min + 0.75 * (gain.max - gain.min);
+	const float resting = chain.bridge()->fieldAt(id, fx::plugin::kFirstBank + 0);
+	REQUIRE(resting != static_cast<float>(0.75)); // the plugin's own value is somewhere else, so the write can be told from it
+	// WRITTEN, NOT YET APPLIED (no block has run): the row shows what was written, restated here from the range.
+	fx::plugin::setParamValue(storage, probe::kGainParamId, written);
+	service(chain, lane);
+	chain.bridge()->drain();
+	CHECK(chain.bridge()->fieldAt(id, fx::plugin::kFirstBank + 0) == doctest::Approx(0.75).epsilon(1e-6));
+	// APPLIED: the plugin holds it, and the row still does.
+	runBlock(chain);
+	service(chain, lane);
+	chain.bridge()->drain();
+	CHECK(chain.bridge()->fieldAt(id, fx::plugin::kFirstBank + 0) == doctest::Approx(0.75).epsilon(1e-6));
+}
+
 TEST_CASE("the list is the plugin's automatable parameters it does not hide in its own order and a parameter nothing stands on is set directly") {
 	setGuestPath(kProbePath);
 	rack::InnerChain chain { rack::kRackAxes };

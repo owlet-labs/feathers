@@ -72,6 +72,7 @@ public:
 	[[nodiscard]] bool loadState(const uint8_t* data, size_t bytes) override;
 	[[nodiscard]] bool paramInfo(uint32_t id, ParamInfo* out) override;
 	[[nodiscard]] bool paramValue(uint32_t id, double* out) override;
+	void paramValues(const uint32_t* ids, size_t count, double* out, uint8_t* ok) override;
 	[[nodiscard]] GuiKind guiKind() override;
 	[[nodiscard]] bool guiOpen(uint64_t parent, double scale, uint32_t* width, uint32_t* height) override;
 	[[nodiscard]] bool guiOpenFloating(uint64_t transientFor, double scale) override;

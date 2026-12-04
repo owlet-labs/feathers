@@ -216,9 +216,22 @@ void destroyChild(uint64_t child) {
 
 bool exists(uint64_t window) { return window != 0 && IsWindow(hwndOf(window)) != 0; }
 
-// A PLUGIN'S VIEW IS NOT MOVED INTO THE EDITOR HERE YET: no window offers to be docked.
-bool canMoveChild() noexcept { return false; }
-bool moveChild(uint64_t, uint64_t, int, int) { return false; }
+// A PLUGIN'S VIEW MOVES INTO THE EDITOR'S WINDOW AND HOME AGAIN: a child window takes another parent, and what the plugin put inside it goes along, told
+// nothing. Both are windows of this thread (the host's message thread makes and moves them), which `SetParent` needs. Behind the same switch as the kind.
+bool canMoveChild() noexcept { return available(); }
+
+bool moveChild(uint64_t child, uint64_t parent, int x, int y) {
+	if (!exists(child) || !exists(parent) || child == parent || within(parent, child)) {
+		return false;
+	}
+	const HWND c = hwndOf(child);
+	SetLastError(0);
+	if (SetParent(c, hwndOf(parent)) == nullptr && GetLastError() != 0) {
+		return false;
+	}
+	SetWindowPos(c, HWND_TOP, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+	return true;
+}
 
 uint64_t topLevel(uint64_t window) { return idOf(rootOf(window)); }
 

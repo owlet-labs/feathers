@@ -2317,6 +2317,21 @@ if(WIN32 AND TARGET visage)
 	set_tests_properties(win32-embed PROPERTIES TIMEOUT 300)
 endif()
 
+# A HOSTED PLUGIN'S VIEW MOVED BETWEEN WINDOWS (window_kind::moveChild), where the platform's own windows can be made without a display of ours: the docking's
+# one platform seam, read from the window system's answers. Windows and macOS only (the X11 road is under test_rack_clap).
+if(WIN32 AND TARGET visage)
+	add_executable(test_window_kind_move test_window_kind_move_win32.cpp)
+	target_link_libraries(test_window_kind_move PRIVATE feathers-ui feathers-warnings user32)
+	target_include_directories(test_window_kind_move PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+	add_test(NAME window-kind-move COMMAND test_window_kind_move)
+elseif(APPLE AND TARGET visage)
+	add_executable(test_window_kind_move test_window_kind_move_cocoa.mm)
+	target_link_libraries(test_window_kind_move PRIVATE feathers-ui feathers-warnings)
+	target_compile_options(test_window_kind_move PRIVATE -fobjc-arc)
+	target_include_directories(test_window_kind_move PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+	add_test(NAME window-kind-move COMMAND test_window_kind_move)
+endif()
+
 # THE LINEAR-PHASE CROSSOVER ENGINE (src/dsp/linear_crossover.*): the shared FIR split OWLTT's Linear mode and the Rack's
 # Bands Linear slope are built on.
 add_executable(test_linear_crossover test_linear_crossover.cpp)

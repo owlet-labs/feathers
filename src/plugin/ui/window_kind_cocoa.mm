@@ -208,9 +208,23 @@ void destroyChild(uint64_t child) {
 // A CHILD OF OURS IS THERE UNTIL `destroyChild`: we hold it.
 bool exists(uint64_t window) { return window != 0; }
 
-// A PLUGIN'S VIEW IS NOT MOVED INTO THE EDITOR HERE YET: no window offers to be docked.
-bool canMoveChild() noexcept { return false; }
-bool moveChild(uint64_t, uint64_t, int, int) { return false; }
+// A PLUGIN'S VIEW MOVES INTO THE EDITOR'S VIEW AND HOME AGAIN: the view we made for it becomes a subview of another, and what the plugin put inside it goes
+// along, told nothing. We hold it throughout (`makeChild`), so leaving its first superview frees nothing. Its size stays what it was; behind the same switch.
+bool canMoveChild() noexcept { return available(); }
+
+bool moveChild(uint64_t child, uint64_t parent, int x, int y) {
+	NSView* view = viewOf(child);
+	NSView* to = viewOf(parent);
+	if (view == nil || to == nil || view == to || [to isDescendantOf:view]) {
+		return false;
+	}
+	const NSSize size = view.frame.size;
+	const CGFloat s = scaleOf(to.window);
+	[view removeFromSuperview];
+	[to addSubview:view];
+	view.frame = inside(to, x, y, static_cast<int>(std::lround(size.width * s)), static_cast<int>(std::lround(size.height * s)));
+	return true;
+}
 
 uint64_t topLevel(uint64_t window) { return windowOf(window) != nil ? window : 0; }
 

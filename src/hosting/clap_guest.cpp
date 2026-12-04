@@ -393,8 +393,9 @@ struct ClapHostExtensions {
 			           ? &guestOf(h)->declaredDisplayTable_
 			           : nullptr;
 		}
-		if (std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY) == 0 || std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE) == 0
-		    || std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE_THAT) == 0) {
+		// v1, and the drafts before it (5, 4, 3), all with the one table.
+		if (std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY) == 0 || std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY_DRAFT5) == 0
+		    || std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE) == 0 || std::strcmp(id, OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE_THAT) == 0) {
 			const HostRoads& r = guestOf(h)->roads_;
 			return r.modDisplayGeneration != nullptr && r.modDisplayGet != nullptr && r.modDisplayGetMany != nullptr && r.modDisplayColors != nullptr
 			               && r.modDisplayAssignClick != nullptr

@@ -7452,8 +7452,10 @@ TEST_CASE("param-mod-display: reading a base sends nothing over a hand until the
 	REQUIRE(modProbe(rig.plugin).drawsFromBase(rig.plugin, probe::kGainParamId));
 	(void)hand(1.0);
 	CHECK(rig.said().gain == doctest::Approx(1.0 + offset).epsilon(1e-5));
-	// BOTH NUMBERS OF THE EXTENSION name the one table.
+	// EVERY NUMBER OF THE EXTENSION name the one table: v1 (what a guest of today asks for) and the drafts 5, 4 and 3 before it, which a guest built against one is still served by.
 	CHECK(reportOf(rig.plugin).numberBeforeSame);
+	CHECK(reportOf(rig.plugin).numberDraft5Same);
+	CHECK(reportOf(rig.plugin).numberDraft3Same);
 	emitGesture(rig.plugin, probe::kGainParamId, false);
 }
 

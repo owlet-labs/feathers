@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //
-// ALPHA: this follows a draft extension (see `include/guest/param_mod_display.h`). It may change without notice, and a plugin built against an earlier
-// draft gets no fallback. Do not ship a plugin against it yet.
+// LEVEL 1 IS STABLE (v1, see `include/guest/param_mod_display.h`): the host keeps answering it through the 0.x line and one major version after, and its table and
+// record only ever grow at the end. (Levels 2 and 3 of the opt-in are alpha; this crate has nothing of them.)
 //
 // LEVEL 1 OF THE OPT-IN, FOR A PLUGIN WRITTEN IN RUST. The C header is the contract; this file mirrors its table and record (`raw`), reads them only inside
 // their own `size`, and gives a safe API over them. It depends on nothing and knows no plugin framework: the caller supplies the host's
@@ -10,8 +10,9 @@
 use core::ffi::{c_void, CStr};
 use core::mem::{offset_of, size_of};
 
-/// The id a plugin passes to the host's `get_extension`, newest first; a plugin asks for each in turn and takes the first the host answers.
-pub const EXT_ID: &CStr = c"com.owletrecords.opt-in.param-mod-display.draft/5";
+/// The id a plugin passes to the host's `get_extension`, newest first; a plugin asks for each in turn and takes the first the host answers: v1, then the drafts before it.
+pub const EXT_ID: &CStr = c"com.owletrecords.opt-in.param-mod-display.v1";
+pub const EXT_ID_DRAFT5: &CStr = c"com.owletrecords.opt-in.param-mod-display.draft/5";
 pub const EXT_ID_BEFORE: &CStr = c"com.owletrecords.opt-in.param-mod-display.draft/4";
 pub const EXT_ID_BEFORE_THAT: &CStr = c"com.owletrecords.opt-in.param-mod-display.draft/3";
 
@@ -211,13 +212,13 @@ unsafe impl Send for HostDisplay {}
 unsafe impl Sync for HostDisplay {}
 
 impl HostDisplay {
-    /// The table the host offers, asking for each draft number in turn. `get_extension` is the host's own (CLAP: `clap_host.get_extension`, called with the host's
+    /// The table the host offers, asking for v1 and then each draft before it in turn. `get_extension` is the host's own (CLAP: `clap_host.get_extension`, called with the host's
     /// pointer): it returns the host's table for an id, or null.
     ///
     /// # Safety
     /// What `get_extension` returns must be null or a table the host keeps valid, with its `size` set, for as long as the returned value is used.
     pub unsafe fn find(mut get_extension: impl FnMut(&CStr) -> *const c_void) -> Option<Self> {
-        for id in [EXT_ID, EXT_ID_BEFORE, EXT_ID_BEFORE_THAT] {
+        for id in [EXT_ID, EXT_ID_DRAFT5, EXT_ID_BEFORE, EXT_ID_BEFORE_THAT] {
             if let Some(found) = unsafe { Self::from_table(get_extension(id)) } {
                 return Some(found);
             }

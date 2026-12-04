@@ -127,7 +127,7 @@ std::string text(const std::vector<Node>& nodes, int depth = 0) {
 	std::string out;
 	for (const Node& n : nodes) {
 		char buffer[160];
-		std::snprintf(buffer, sizeof(buffer), "%*s%c on %d poly %d value %.4f\n", depth * 2, "", n.kind, n.on ? 1 : 0, n.poly ? 1 : 0, n.value);
+		std::snprintf(buffer, sizeof(buffer), "%*s%c on %d poly %d value %.1f\n", depth * 2, "", n.kind, n.on ? 1 : 0, n.poly ? 1 : 0, n.value);
 		out += buffer;
 		out += text(n.kids, depth + 1);
 	}

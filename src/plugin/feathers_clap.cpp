@@ -892,7 +892,7 @@ protected:
 			      }
 			      // A LANE SAVED BEFORE CHAIN ORDER WAS TIME ORDER plays as it sounded: its Poly devices stand ahead of its bus devices.
 			      else if (loadVersion_ < kStateVersionContainerFan) {
-				      loadLaneMigration_ = migrateLaneOrder(*patch, hostCatalogue(), static_cast<uint32_t>(kLaneChain));
+				      loadLaneMigration_ = migrateLaneOrder(*patch, hostCatalogue(), static_cast<uint32_t>(kLaneChain), loadVersion_ < kStateVersionLaneTimeOrder);
 			      }
 			      // ONE SIDE ONLY — THE BRIDGE — and what makes that correct: every restore PUBLISHES the
 			      // bridge's record, and `publishEditorLanes` has the synth adopt the published chains

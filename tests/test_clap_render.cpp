@@ -10824,39 +10824,39 @@ void verifyContainerBlob(const char* name, const std::string& oldKinds, const st
 
 TEST_CASE("container order, old state: a Chain holding a bus filter and then a Poly shaper is reordered inside, and plays as the old build played it") {
 	using namespace co;
-	verifyContainerBlob("container_chain_inner_bus_then_poly", "FC", { F(false, false, 900.0), C({ F(true, false, 900.0), S(true, 0.8) }) },
-	                    "FC", { F(false, false, 900.0), C({ S(true, 0.8), F(true, false, 900.0) }) }, true);
+	verifyContainerBlob("container_chain_inner_bus_then_poly", "FC", { F(false, false, 1000.0), C({ F(true, false, 900.0), S(true, 0.8) }) },
+	                    "FC", { F(false, false, 1000.0), C({ S(true, 0.8), F(true, false, 900.0) }) }, true);
 }
 
 TEST_CASE("container order, old state: a Chain of only a Poly shaper after a bus filter moves ahead of it, as a Poly device does") {
 	using namespace co;
-	verifyContainerBlob("container_pure_poly_chain_after_bus", "FFC", { F(false, false, 900.0), F(true, false, 900.0), C({ S(true, 0.8) }) },
-	                    "FCF", { F(false, false, 900.0), C({ S(true, 0.8) }), F(true, false, 900.0) }, true);
+	verifyContainerBlob("container_pure_poly_chain_after_bus", "FFC", { F(false, false, 1000.0), F(true, false, 900.0), C({ S(true, 0.8) }) },
+	                    "FCF", { F(false, false, 1000.0), C({ S(true, 0.8) }), F(true, false, 900.0) }, true);
 }
 
-TEST_CASE("container order, old state: a Chain with no Poly device is a bus device, so a Poly shaper after it moves ahead of it") {
+TEST_CASE("container order, old state: a Chain with no Poly device is a bus device, and a Poly shaper after it, which already ran at its place, is left there") {
 	using namespace co;
-	verifyContainerBlob("container_bus_chain_before_poly", "FCS", { F(false, false, 900.0), C({ F(true, false, 900.0) }), S(true, 0.8) },
-	                    "FSC", { F(false, false, 900.0), S(true, 0.8), C({ F(true, false, 900.0) }) }, true);
+	verifyContainerBlob("container_bus_chain_before_poly", "FCS", { F(false, false, 1000.0), C({ F(true, false, 900.0) }), S(true, 0.8) },
+	                    "FCS", { F(false, false, 1000.0), C({ F(true, false, 900.0) }), S(true, 0.8) }, true);
 }
 
 TEST_CASE("container order, old state: a Poly switch on inside a Rack's chain, which ran on the bus, is switched off so the patch keeps its sound") {
 	using namespace co;
-	verifyContainerBlob("container_rack_poly_on", "FFR", { F(false, false, 900.0), F(true, false, 900.0), R({ S(true, 0.8) }) },
-	                    "FFR", { F(false, false, 900.0), F(true, false, 900.0), R({ S(false, 0.8) }) }, true);
+	verifyContainerBlob("container_rack_poly_on", "FFR", { F(false, false, 1000.0), F(true, false, 900.0), R({ S(true, 0.8) }) },
+	                    "FFR", { F(false, false, 1000.0), F(true, false, 900.0), R({ S(false, 0.8) }) }, true);
 }
 
 TEST_CASE("container order, old state: a Chain holding both a bus filter and a Poly shaper, after a bus filter, is reordered inside and its sound is NOT preserved") {
 	using namespace co;
 	// ITS INSIDE IS MIGRATED, BUT THE CHAIN CANNOT BE MOVED WHOLE: the Poly shaper used to run before the lane's bus filter and now runs after it. Reported, not exact.
-	verifyContainerBlob("container_mixed_chain_after_bus", "FFC", { F(false, false, 900.0), F(true, false, 900.0), C({ F(true, false, 1500.0), S(true, 0.8) }) },
-	                    "FFC", { F(false, false, 900.0), F(true, false, 900.0), C({ S(true, 0.8), F(true, false, 1500.0) }) }, false);
+	verifyContainerBlob("container_mixed_chain_after_bus", "FFC", { F(false, false, 1000.0), F(true, false, 900.0), C({ F(true, false, 1500.0), S(true, 0.8) }) },
+	                    "FFC", { F(false, false, 1000.0), F(true, false, 900.0), C({ S(true, 0.8), F(true, false, 1500.0) }) }, false);
 }
 
 TEST_CASE("container order, old state: a Chain whose Poly shaper is already first is left as it was") {
 	using namespace co;
-	verifyContainerBlob("container_chain_poly_first", "FC", { F(false, false, 900.0), C({ S(true, 0.8), F(true, false, 900.0) }) },
-	                    "FC", { F(false, false, 900.0), C({ S(true, 0.8), F(true, false, 900.0) }) }, true);
+	verifyContainerBlob("container_chain_poly_first", "FC", { F(false, false, 1000.0), C({ S(true, 0.8), F(true, false, 900.0) }) },
+	                    "FC", { F(false, false, 1000.0), C({ S(true, 0.8), F(true, false, 900.0) }) }, true);
 }
 
 #ifdef FEATHERS_OLD_STATE_GEN

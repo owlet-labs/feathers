@@ -155,10 +155,17 @@ size_t clearPoly(rack::RackPatch* patch, const device::Catalogue& catalogue) {
 			continue;
 		}
 		if (d->audio != nullptr && polyOn(*d, dev)) {
-			const char* key = d->params[static_cast<size_t>(d->traits.perVoiceControl)].key;
+			const device::ParamDesc& poly = d->params[static_cast<size_t>(d->traits.perVoiceControl)];
 			for (rack::RackPatch::Value& v : dev.values) {
-				if (v.key == key && v.kind == rack::RackPatch::Value::Kind::Number) {
+				if (v.key != poly.key) {
+					continue;
+				}
+				if (v.kind == rack::RackPatch::Value::Kind::Number) {
 					v.number = 0.0f;
+					++cleared;
+				}
+				else if (v.kind == rack::RackPatch::Value::Kind::Label && !poly.names.empty()) {
+					v.text = poly.names[0]; // a switch is a Choice, stored by its label: the first is Off
 					++cleared;
 				}
 			}
@@ -170,6 +177,7 @@ size_t clearPoly(rack::RackPatch* patch, const device::Catalogue& catalogue) {
 struct Seen {
 	Kind kind = Kind::NotAudio;
 	bool hasPoly = false; ///< for a container: something inside is Poly
+	bool chain = false;   ///< a Chain whose audio devices are all Poly (counted as Poly)
 };
 
 /// WHAT KIND OF DEVICE THIS IS FOR THE ORDER, migrating a container's inside on the way (its body rewritten in place).
@@ -220,7 +228,7 @@ Seen kindOf(rack::RackPatch::Device& dev, const device::Catalogue& catalogue, La
 		if (barrier || (poly > 0 && bus > 0)) {
 			return { Kind::Container, poly > 0 }; // Poly and bus devices in one Chain: it cannot be moved whole
 		}
-		return poly > 0 ? Seen { Kind::Poly, true } : Seen { Kind::Bus, false };
+		return poly > 0 ? Seen { Kind::Poly, true, true } : Seen { Kind::Bus, false, false };
 	}
 	if (d->container != nullptr || d->audio->beginPerVoiceBlock != nullptr) {
 		return { Kind::Container, false };
@@ -242,7 +250,7 @@ Seen kindOf(rack::RackPatch::Device& dev, const device::Catalogue& catalogue, La
 
 } // namespace
 
-LaneMigration migrateLaneOrder(rack::RackPatch& patch, const device::Catalogue& catalogue, uint32_t laneChain) {
+LaneMigration migrateLaneOrder(rack::RackPatch& patch, const device::Catalogue& catalogue, uint32_t laneChain, bool movePlainPoly) {
 	LaneMigration report;
 	std::vector<size_t> at; // the lane's devices, as places in `patch.device`
 	for (size_t i = 0; i < patch.device.size(); ++i) {
@@ -269,7 +277,7 @@ LaneMigration migrateLaneOrder(rack::RackPatch& patch, const device::Catalogue& 
 			}
 			break;
 		}
-		if (seen[k].kind == Kind::Poly) {
+		if (seen[k].kind == Kind::Poly && (movePlainPoly || seen[k].chain)) {
 			movers.push_back(k);
 		}
 	}

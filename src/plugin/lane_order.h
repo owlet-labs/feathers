@@ -52,6 +52,10 @@ struct LaneMigration {
 /// know, stops the scan. A Poly device a route switches on is not seen.
 ///
 /// Message thread, on the patch just parsed (nothing live); container bodies are rewritten in place.
-LaneMigration migrateLaneOrder(rack::RackPatch& patch, const device::Catalogue& catalogue, uint32_t laneChain);
+///
+/// `movePlainPoly`: false for a stream of 55 or 56, whose lane already ran a plain Poly device at its place (only Chains, and what is inside them, moved
+/// with 57); true for an older one, whose Poly devices all ran in the voices first. Inside a Chain it is always true: a Chain's own engine ran its
+/// Poly devices first until 57.
+LaneMigration migrateLaneOrder(rack::RackPatch& patch, const device::Catalogue& catalogue, uint32_t laneChain, bool movePlainPoly = true);
 
 } // namespace feathers

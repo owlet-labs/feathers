@@ -4570,6 +4570,11 @@ TEST_CASE("lane order migration: Chains - a Chain of only Poly devices moves as 
 	std::strncpy(stranger.tag.data(), "zzzz", stranger.tag.size() - 1);
 	m = run({ laneFilter(10, true, false), stranger, laneFilter(11, true, true) }, &patch);
 	CHECK(m.moved == 0);
+	// A LANE OF 55 OR 56 ALREADY RAN A PLAIN POLY DEVICE AT ITS PLACE: only a Chain of Poly devices moves (`movePlainPoly` false)
+	patch.device = { laneFilter(10, true, false), laneFilter(11, true, true), chainOf(20, { laneFilter(1, true, true) }) };
+	m = feathers::migrateLaneOrder(patch, feathers::hostCatalogue(), lane, false);
+	CHECK(laneIds(patch) == std::vector<uint32_t> { 20, 10, 11 });
+	CHECK(m.moved == 1);
 }
 
 TEST_CASE("backlog DN: the master meter's readings cross the bridge as published — at rest they read silence, no peak and no clip; a non-finite reading is dropped rather than crossed") {

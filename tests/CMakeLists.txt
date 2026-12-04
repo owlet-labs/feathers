@@ -659,6 +659,7 @@ if(TARGET visage)
 		devices/devices_18.cpp
 		devices/devices_19.cpp
 		devices/devices_20.cpp
+		devices/devices_21.cpp
 	)
 	# THE DAHDSR SUITE IN 12 PIECES, as the devices suite above (dahdsr_common.h holds the shared helpers and includes).
 	set(_feathers_widget_pieces_dahdsr
@@ -2110,6 +2111,7 @@ if(FEATHERS_SANITIZE)
 		devices/devices_18.cpp
 		devices/devices_19.cpp
 		devices/devices_20.cpp
+		devices/devices_21.cpp
 	)
 	# THE DAHDSR SUITE IN 12 PIECES, as the devices suite above (dahdsr_common.h holds the shared helpers and includes).
 	set(_feathers_widget_pieces_dahdsr
@@ -2394,6 +2396,14 @@ add_executable(test_fx_balance test_fx_balance.cpp)
 target_link_libraries(test_fx_balance PRIVATE feathers-fx feathers-warnings)
 target_include_directories(test_fx_balance PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)
 add_test(NAME fx-balance COMMAND test_fx_balance)
+
+# CHORUS — the tap delay by impulse (Delay x (1 + Depth/2 x lfo) for each shape, ear and tap), Ensemble's golden-ratio spacing, Wide's wet summing to zero in mono,
+# Mono safe's law and its bit-identical off, the feedback ratio, the synced sweep (ran there against dropped there), the Seed's start phase and Drift against a restated hash,
+# save/load, the exact-zero tail, block-size independence, the stereo right ear, and no allocation.
+add_executable(test_fx_chorus test_fx_chorus.cpp)
+target_link_libraries(test_fx_chorus PRIVATE feathers-fx feathers-warnings)
+target_include_directories(test_fx_chorus PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)
+add_test(NAME fx-chorus COMMAND test_fx_chorus)
 
 # A CLAP PLUGIN HOSTED AS A RACK DEVICE (src/hosting, src/fx/plugin), against an in-tree probe plugin built here as a real
 # .clap module (tests/fixtures/clap_probe): a stereo gain whose declaration (probe_ext.h) is where every expected value

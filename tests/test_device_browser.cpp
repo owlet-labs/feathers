@@ -229,6 +229,8 @@ TEST_CASE("every registered device files under the category it was assigned") {
 		// THE PHASER/FLANGER (2026-10-03): the category the approved plan names. Its name is a working title
 		// (`phaser_types.h`'s `kDeviceName`), read from there.
 		{ fx::phaser::kDeviceName, device::Category::ModulationFx },
+		// THE CHORUS: Chorus, Ensemble and Wide share the phaser's family.
+		{ "Chorus", device::Category::ModulationFx },
 		// THE STEREO TOOL (backlog KU, 2026-10-04): a modulator — the design names it one, beside Math.
 		{ "Stereo Tool", device::Category::Modulators },
 		{ "Twin Field", device::Category::Modulators },

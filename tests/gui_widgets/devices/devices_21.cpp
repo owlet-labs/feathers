@@ -1,0 +1,220 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the terms of the GNU
+ * General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * Feathers is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with Feathers. If not, see
+ * <https://www.gnu.org/licenses/>.
+ */
+
+
+// PIECE 21 of the devices suite: the chorus's card, window and plot.
+
+#include "devices/devices_common.h"
+
+#include "plugin/ui/chorus_card.h"
+#include "plugin/ui/chorus_expanded.h"
+
+namespace {
+
+namespace chr = feathers::fx::chorus;
+
+/// THE DEVICE'S PUBLISHED READINGS: the sweep's base phase, the output's correlation, whether anything sounded.
+std::array<float, chr::kReadingCount> chorusReadings(float phase, float correlation, bool heard) {
+	std::array<float, chr::kReadingCount> v {};
+	v[static_cast<size_t>(chr::Reading::BasePhase)] = phase;
+	v[static_cast<size_t>(chr::Reading::Correlation)] = correlation;
+	v[static_cast<size_t>(chr::Reading::Heard)] = heard ? 1.0f : 0.0f;
+	return v;
+}
+
+bool contains(const std::vector<chr::Param>& list, chr::Param p) {
+	return std::find(list.begin(), list.end(), p) != list.end();
+}
+
+} // namespace
+
+TEST_CASE("CHORUS: the window offers every control the card offers, and the controls the card leaves out") {
+	DynCardFixture<ui::ChorusCard> d(chr::kTraits.tag);
+	ui::WidgetRegistry registry;
+	auto view = ui::makeExpandedView(d.f.deviceHost, &d.f.bridge, registry, d.device, chr::kDescriptor);
+	auto* panel = dynamic_cast<ui::ChorusExpanded*>(view.get());
+	REQUIRE(panel != nullptr);
+	const std::vector<chr::Param> card = d.card->addressedParamsForTest();
+	const std::vector<chr::Param> window = panel->addressedParamsForTest();
+	for (const chr::Param p : card) {
+		if (p != chr::Param::Enabled) {
+			CHECK_MESSAGE(contains(window, p), "the window lacks card control ", static_cast<int>(p));
+		}
+	}
+	// THE WINDOW'S OWN: Shape and Seed, the ears' Offset, Feedback, and the wet's HP and LP.
+	for (const chr::Param p : { chr::Param::Shape, chr::Param::Seed, chr::Param::Offset, chr::Param::Feedback, chr::Param::Hp, chr::Param::Lp }) {
+		CHECK(contains(window, p));
+		CHECK_FALSE(contains(card, p));
+	}
+	// EVERY CONTROL THE DESCRIPTOR DECLARES IS REACHABLE from the two surfaces together (the head's chip holds Enabled).
+	for (size_t i = 0; i < chr::kParamCount; ++i) {
+		const bool reachable = contains(window, static_cast<chr::Param>(i)) || static_cast<chr::Param>(i) == chr::Param::Enabled;
+		CHECK_MESSAGE(reachable, "unreachable control ", i);
+	}
+}
+
+TEST_CASE("CHORUS: a control the mode or the sync does not read is drawn disabled, and enabled again when it is read") {
+	DynCardFixture<ui::ChorusCard> d(chr::kTraits.tag);
+	ui::WidgetRegistry registry;
+	auto view = ui::makeExpandedView(d.f.deviceHost, &d.f.bridge, registry, d.device, chr::kDescriptor);
+	auto* panel = dynamic_cast<ui::ChorusExpanded*>(view.get());
+	REQUIRE(panel != nullptr);
+	panel->setBounds(0.0f, 0.0f, panel->minimumSize().x, panel->minimumSize().y);
+	(void)d.card->updateContent();
+	(void)panel->updateContent();
+	const auto knob = [&](chr::Param p) { return dynamic_cast<ui::Knob*>(panel->face().widgetFor(p)); };
+	// THE DEFAULTS: Chorus mode, Free sync, Sine.
+	CHECK_FALSE(panel->face().voicesControl().enabled());
+	CHECK(knob(chr::Param::Rate)->enabled());
+	CHECK(knob(chr::Param::Width)->enabled());
+	CHECK(knob(chr::Param::Offset)->enabled());
+	CHECK(panel->face().monoSafePill().active());
+	CHECK_FALSE(dynamic_cast<ui::ValueBox*>(panel->face().widgetFor(chr::Param::Seed))->enabled());
+	// ENSEMBLE reads Voices.
+	d.set(static_cast<size_t>(chr::Param::Mode), 1.0f);
+	CHECK(d.card->updateContent());
+	CHECK(panel->updateContent());
+	CHECK(panel->face().voicesControl().enabled());
+	CHECK(d.card->face().voicesControl().enabled());
+	// WIDE reads neither Width, Offset nor Mono safe (its wet is one signal, summing to nothing in mono).
+	d.set(static_cast<size_t>(chr::Param::Mode), 2.0f);
+	CHECK(panel->updateContent());
+	CHECK_FALSE(panel->face().voicesControl().enabled());
+	CHECK_FALSE(knob(chr::Param::Width)->enabled());
+	CHECK_FALSE(knob(chr::Param::Offset)->enabled());
+	CHECK_FALSE(panel->face().monoSafePill().active());
+	// A TEMPO DIVISION replaces Rate; DRIFT reads the Seed.
+	d.set(static_cast<size_t>(chr::Param::Mode), 0.0f);
+	d.set(static_cast<size_t>(chr::Param::Sync), 4.0f);
+	d.set(static_cast<size_t>(chr::Param::Shape), 2.0f);
+	CHECK(panel->updateContent());
+	CHECK_FALSE(knob(chr::Param::Rate)->enabled());
+	CHECK(dynamic_cast<ui::ValueBox*>(panel->face().widgetFor(chr::Param::Seed))->enabled());
+	CHECK(knob(chr::Param::Width)->enabled());
+}
+
+TEST_CASE("CHORUS: the plot draws the engine's tap delays, and a mono fold that is flat where the device's wet sums to nothing") {
+	DynCardFixture<ui::ChorusCard> d(chr::kTraits.tag);
+	d.set(static_cast<size_t>(chr::Param::Depth), 0.8f);
+	d.set(static_cast<size_t>(chr::Param::Delay), -6.0f);
+	d.publish(chorusReadings(0.3f, 0.5f, true));
+	REQUIRE(d.card->updateContent());
+	ui::ChorusPlot& plot = d.card->face().plot();
+	const double sr = d.f.deviceHost.sampleRate() > 0.0 ? d.f.deviceHost.sampleRate() : 48000.0;
+	const double delayMs = std::exp2(-6.0) * 1000.0;
+	const double base = std::floor(plot.drawnPhaseForTest());
+	CHECK(plot.drawnPhaseForTest() == doctest::Approx(0.3).epsilon(1.0e-6));
+	for (const int ear : { 0, 1 }) {
+		for (const int tap : { 0, 1 }) {
+			for (const size_t i : { size_t { 0 }, size_t { 17 }, size_t { 60 }, plot.trajectoryPoints() - 1 }) {
+				const double u = 2.0 * static_cast<double>(i) / static_cast<double>(plot.trajectoryPoints() - 1);
+				const double ph = base + u + 0.5 * tap + (ear == 0 ? -0.5 : 0.5) * 90.0 / 360.0;
+				// RESTATED: Delay x (1 + Depth/2 x sine), held to what a read can take (6 samples to 8180).
+				const double want = std::clamp(delayMs * (1.0 + 0.5 * 0.8 * std::sin(6.283185307179586 * ph)), 6.0 / sr * 1000.0, 8180.0 / sr * 1000.0);
+				CHECK(plot.trajectoryMsForTest(ear, tap, i) == doctest::Approx(want).epsilon(2.0e-4));
+			}
+		}
+	}
+	// NOT VACUOUS: the sweep spans a real range, and the fold has a real dip at the default mix.
+	double lo = 1.0e9;
+	double hi = 0.0;
+	for (size_t i = 0; i < plot.trajectoryPoints(); ++i) {
+		lo = std::min(lo, plot.trajectoryMsForTest(0, 0, i));
+		hi = std::max(hi, plot.trajectoryMsForTest(0, 0, i));
+	}
+	CHECK(hi - lo > 3.0);
+	double deepest = 0.0;
+	for (size_t i = 0; i < plot.foldPoints(); ++i) {
+		deepest = std::min(deepest, plot.foldDbForTest(i));
+	}
+	CHECK(deepest < -6.0);
+	// WIDE: the wet sums to nothing, so the fold is exactly 0 dB at every plotted frequency. Mix 0 is the dry: 0 dB too.
+	d.set(static_cast<size_t>(chr::Param::Mode), 2.0f);
+	REQUIRE(d.card->updateContent());
+	for (size_t i = 0; i < plot.foldPoints(); ++i) {
+		CHECK(plot.foldDbForTest(i) == doctest::Approx(0.0).epsilon(1.0e-9).scale(1.0));
+	}
+	d.set(static_cast<size_t>(chr::Param::Mode), 0.0f);
+	d.set(static_cast<size_t>(chr::Param::Mix), 0.0f);
+	REQUIRE(d.card->updateContent());
+	for (size_t i = 0; i < plot.foldPoints(); ++i) {
+		CHECK(std::fabs(plot.foldDbForTest(i)) < 1.0e-9);
+	}
+	// AND IT DOES NOTHING AT REST: no input moved, so no recompute.
+	const int before = plot.recomputesForTest();
+	(void)d.card->updateContent();
+	(void)d.card->updateContent();
+	CHECK(plot.recomputesForTest() == before);
+}
+
+TEST_CASE("CHORUS: the circle drags Delay and the square drags Depth, relative to the press, and a press alone writes nothing") {
+	DynCardFixture<ui::ChorusCard> d(chr::kTraits.tag);
+	d.publish(chorusReadings(0.0f, 0.0f, false));
+	(void)d.card->updateContent();
+	ui::ChorusPlot& plot = d.card->face().plot();
+	const auto stored = [&](chr::Param p) { return d.f.deviceHost.fieldAt(d.device, static_cast<size_t>(p)); };
+	const float delay0 = stored(chr::Param::Delay);
+	const float depth0 = stored(chr::Param::Depth);
+
+	// A PRESS ON THE CIRCLE WRITES NOTHING.
+	const float cx = plot.delayHandleX();
+	const float cy = plot.delayHandleY();
+	plot.onMouseDown().callback(at(cx, cy));
+	CHECK(stored(chr::Param::Delay) == delay0);
+	// DRAGGING UP 15 px: the new delay is the axis's own map of 15 px more, restated.
+	plot.onMouseDrag().callback(at(cx, cy - 15.0f));
+	const double ms0 = std::exp2(static_cast<double>(delay0)) * 1000.0;
+	const double want = std::log2(plot.yToMs(plot.msToY(ms0) - 15.0f) / 1000.0);
+	CHECK(static_cast<double>(stored(chr::Param::Delay)) == doctest::Approx(want).epsilon(1.0e-5));
+	plot.onMouseUp().callback(at(cx, cy - 15.0f));
+	CHECK(stored(chr::Param::Depth) == depth0);
+	(void)d.card->updateContent();
+	// THE HANDLE FOLLOWS the new delay.
+	CHECK(plot.delayHandleY() == doctest::Approx(plot.msToY(std::exp2(static_cast<double>(stored(chr::Param::Delay))) * 1000.0)).epsilon(1.0e-4));
+
+	// THE SQUARE: Depth, from the band's top edge.
+	const float delay1 = stored(chr::Param::Delay);
+	const float sx = plot.depthHandleX();
+	const float sy = plot.depthHandleY();
+	const double ms1 = std::exp2(static_cast<double>(delay1)) * 1000.0;
+	const double top0 = ms1 * (1.0 + 0.5 * static_cast<double>(depth0));
+	plot.onMouseDown().callback(at(sx, sy));
+	CHECK(stored(chr::Param::Depth) == depth0);
+	plot.onMouseDrag().callback(at(sx, sy - 8.0f));
+	const double topWant = plot.yToMs(plot.msToY(top0) - 8.0f);
+	CHECK(static_cast<double>(stored(chr::Param::Depth)) == doctest::Approx(std::clamp(2.0 * (topWant / ms1 - 1.0), 0.0, 1.0)).epsilon(1.0e-5));
+	plot.onMouseUp().callback(at(sx, sy - 8.0f));
+	CHECK(stored(chr::Param::Depth) > depth0);
+	CHECK(stored(chr::Param::Delay) == delay1);
+}
+
+TEST_CASE("CHORUS: the correlation and the base phase published by the device reach the picture") {
+	DynCardFixture<ui::ChorusCard> d(chr::kTraits.tag);
+	d.publish(chorusReadings(0.25f, 0.84f, true));
+	REQUIRE(d.card->updateContent());
+	ui::ChorusPlot& plot = d.card->face().plot();
+	CHECK(plot.drawnCorrelationForTest() == doctest::Approx(0.84f));
+	CHECK(plot.drawnHeardForTest());
+	CHECK(plot.cursorX() > plot.tapsTop());
+	const float x1 = plot.cursorX();
+	d.publish(chorusReadings(0.5f, 0.2f, true));
+	REQUIRE(d.card->updateContent());
+	CHECK(plot.cursorX() > x1);
+	d.publish(chorusReadings(0.5f, 0.0f, false));
+	REQUIRE(d.card->updateContent());
+	CHECK_FALSE(plot.drawnHeardForTest());
+}

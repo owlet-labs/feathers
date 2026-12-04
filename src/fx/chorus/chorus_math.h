@@ -125,6 +125,13 @@ struct Pan {
 	return wet - a * (wetMid - dryMid);
 }
 
+/// **A TAP'S READ, in samples**: the centre delay swept by half of Depth either way, `lfo` in -1..1, held inside what a sinc read can take. The engine and the
+/// picture both ask this, so the plot's trajectories are the engine's delays.
+[[nodiscard]] inline float sweptDelay(double delaySamples, double depth, double lfo) noexcept {
+	return std::clamp(static_cast<float>(delaySamples * (1.0 + depth * 0.5 * lfo)), static_cast<float>(kMinReadSamples),
+	                  static_cast<float>(kMaxReadSamples));
+}
+
 /// THE RIGHT EAR'S AND THE LEFT'S LFO OFFSET, in cycles: L -offset/2, R +offset/2, so a mono value puts them `offset` apart.
 [[nodiscard]] constexpr double earPhaseOffset(int ear, double offsetDegrees) noexcept {
 	return (ear == 0 ? -0.5 : 0.5) * offsetDegrees / 360.0;

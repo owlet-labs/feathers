@@ -15,6 +15,8 @@ feathers_register_device(
 	DESCRIPTOR fx::chorus::kDescriptor
 	CODEC_INCLUDE device_codecs/chorus.h
 	CODEC_REG feathers::codecs::kChorusCodec
+	CARD_INCLUDE plugin/ui/cards/chorus.h
+	CARD_REG feathers::ui::cards::kChorusCard
 	INCLUDES fx/chorus/chorus_types.h
 	TARGET feathers-fx
 	SOURCES src/fx/chorus/chorus_types.cpp

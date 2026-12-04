@@ -49,6 +49,8 @@
 #include "plugin/ui/comp_expanded.h"
 #include "fx/comp/comp_types.h"
 #include "fx/delay/delay_types.h"
+#include "plugin/ui/chorus_expanded.h"
+#include "fx/chorus/chorus_types.h"
 #include "plugin/ui/resonate_expanded.h"
 #include "fx/resonate/resonate_types.h"
 #include "plugin/ui/smooth_expanded.h"
@@ -179,6 +181,12 @@ const Entry* entryFor(const device::Descriptor& desc) {
 		  [](backplane::DeviceHost& h, ParamBridge*, WidgetRegistry& r, DeviceInstanceId s, Notifier* n)
 		      -> std::unique_ptr<ExpandedView> {
 			  return std::make_unique<DelayExpanded>(h, r, s, n);
+		  } },
+		// THE CHORUS'S WINDOW: the card's picture large, every control (`chorus_expanded.h`).
+		{ fx::chorus::kTraits.tag,
+		  [](backplane::DeviceHost& h, ParamBridge*, WidgetRegistry& r, DeviceInstanceId s, Notifier* n)
+		      -> std::unique_ptr<ExpandedView> {
+			  return std::make_unique<ChorusExpanded>(h, r, s, n);
 		  } },
 		// RESONATE'S PANEL: the card's face turned on its side — EXCITE, the string large, TONE and OUT.
 		{ fx::resonate::kTraits.tag,

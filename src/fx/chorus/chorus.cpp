@@ -58,11 +58,13 @@ class Chorus {
 public:
 	void prepare(double sampleRate) noexcept {
 		sampleRate_ = sampleRate > 1.0 ? sampleRate : 48000.0;
+		corrCoef_ = static_cast<float>(1.0 - std::exp(-1.0 / (sampleRate_ * 0.3)));
 		reset();
 	}
 
 	/// AS IF JUST SWITCHED ON: lines and filters empty, the phase back at the seed's, the smoothing and the lock forgotten.
 	void reset() noexcept {
+		sumLR_ = sumLL_ = sumRR_ = 0.0f;
 		clearAll();
 		lock_.release();
 		started_ = false;
@@ -98,6 +100,7 @@ public:
 	}
 
 	void setTransportClock(const device::TransportClock& clock) noexcept { clock_ = clock; }
+	void setReadingsSink(device::ReadingsSink sink) noexcept { sink_ = sink; }
 
 	void process(float* left, float* right, int frames) noexcept {
 		if (!left_.enabled && act_ <= 0.0f && primed_) {
@@ -122,9 +125,31 @@ public:
 				tickPos_ = 0;
 			}
 		}
+		publishReadings();
 	}
 
 	[[nodiscard]] bool holdsTail() const noexcept { return !flushed_ && (left_.enabled || act_ > 0.0f); }
+
+	/// THE OUTPUT'S CORRELATION, kept by three one-pole sums (about 300 ms), so the readout needs no buffer and no allocation.
+	void track(float l, float r) noexcept {
+		const float c = corrCoef_;
+		sumLR_ += (l * r - sumLR_) * c;
+		sumLL_ += (l * l - sumLL_) * c;
+		sumRR_ += (r * r - sumRR_) * c;
+	}
+
+	void publishReadings() noexcept {
+		if (sink_.publish == nullptr) {
+			return;
+		}
+		float values[kReadingCount] {};
+		const float power = std::sqrt(sumLL_ * sumRR_);
+		const bool heard = power > 1.0e-12f;
+		values[static_cast<size_t>(Reading::BasePhase)] = static_cast<float>(lastBasePhase_);
+		values[static_cast<size_t>(Reading::Correlation)] = heard ? std::clamp(sumLR_ / power, -1.0f, 1.0f) : 0.0f;
+		values[static_cast<size_t>(Reading::Heard)] = heard ? 1.0f : 0.0f;
+		sink_.publish(sink_.context, values, kReadingCount);
+	}
 
 	// TEST SEAMS (chorus_types.h).
 	[[nodiscard]] double basePhase() const noexcept { return lastBasePhase_; }
@@ -269,8 +294,7 @@ private:
 				const double offset = earPhaseOffset(e, es.offsetDegrees);
 				const auto delayAt = [&](double base) {
 					const double lfo = lfoValue(s.shape, base + static_cast<double>(k) * step + offset, s.seed, salt);
-					return std::clamp(static_cast<float>(delaySamples * (1.0 + static_cast<double>(depth_[e]) * 0.5 * lfo)),
-					                  static_cast<float>(kMinReadSamples), static_cast<float>(kMaxReadSamples));
+					return sweptDelay(delaySamples, static_cast<double>(depth_[e]), lfo);
 				};
 				dStart_[e][k] = retap ? delayAt(phase0) : dEnd_[e][k];
 				dEnd_[e][k] = delayAt(phaseEnd);
@@ -310,6 +334,7 @@ private:
 			line_[1].write(0.0f);
 			outL = inL + mixNow * w;
 			outR = inR - mixNow * w;
+			track(outL, outR);
 			noteQuiet(feedL, 0.0f);
 			return;
 		}
@@ -340,6 +365,7 @@ private:
 		}
 		outL = (1.0f - mixNow) * inL + mixNow * wetL;
 		outR = (1.0f - mixNow) * inR + mixNow * wetR;
+		track(outL, outR);
 		noteQuiet(feedL, feedR);
 	}
 
@@ -414,6 +440,11 @@ private:
 	Pan pans_[kMaxTaps] {};
 	float norm_ = 1.0f;
 
+	device::ReadingsSink sink_ {};
+	float sumLR_ = 0.0f;
+	float sumLL_ = 0.0f;
+	float sumRR_ = 0.0f;
+	float corrCoef_ = 0.0f;
 	int quiet_ = 0;
 	bool flushed_ = true;
 };
@@ -444,6 +475,7 @@ const device::AudioOps kAudioOps {
     .setFields = [](void* storage, const float* fields, size_t fieldsPresent) { asOps(storage).setFields(fields, fieldsPresent); },
     .setTransportClock = [](void* storage, const device::TransportClock& clock) { asOps(storage).setTransportClock(clock); },
     .processStereo = [](void* storage, float* left, float* right, int frames) { asOps(storage).process(left, right, frames); },
+    .setReadingsSink = [](void* storage, device::ReadingsSink sink) { asOps(storage).setReadingsSink(sink); },
     .setFieldsR =
         [](void* storage, const float* fieldsR, size_t fieldsPresent, const device::ControlMask& live) {
 	        asOps(storage).setFieldsR(fieldsR, fieldsPresent, live);

@@ -169,8 +169,8 @@ inline constexpr const char* kTags[] = { "chorus", "ensemble", "modulation", "fx
 inline constexpr fx::TenantTraits kTraits {
 	.tag = "CHOR",
 	.name = kDeviceName,
-	.hasCard = false,
-	.hasExpanded = false,
+	.hasCard = true,
+	.hasExpanded = true,
 	.perVoiceControl = -1,
 	.enableControl = static_cast<int>(Param::Enabled),
 	.tags = kTags,
@@ -273,6 +273,12 @@ static_assert(Settings {}.lpLog2 == detail::defOf(Param::Lp));
 static_assert(Settings {}.mix == detail::defOf(Param::Mix));
 static_assert(Settings {}.monoSafe == detail::defOf(Param::MonoSafe));
 static_assert(static_cast<float>(Settings {}.seed) == detail::defOf(Param::Seed));
+
+/// WHAT THE DEVICE PUBLISHES, IN THIS ORDER, once per process call: the sweep's base phase (cycles, 0..1, at the last tick's start), the correlation of the
+/// two output channels over about 300 ms (-1..1: the mono fold's health, 1 is mono-compatible and 0 and below is a fold that thins out), and whether anything has
+/// sounded in that window (0 or 1; a silent correlation is not a reading).
+enum class Reading : size_t { BasePhase, Correlation, Heard, kCount };
+inline constexpr size_t kReadingCount = static_cast<size_t>(Reading::kCount);
 
 extern const device::AudioOps kAudioOps;
 /// Delay prints in milliseconds all the way down, Lp's top as "open", Rate with the decimals a slow sweep needs.

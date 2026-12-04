@@ -773,6 +773,10 @@ add_library(feathers-ui STATIC
 	src/plugin/ui/spectrum_source.cpp
 	src/plugin/ui/spectral_source.cpp
 	src/plugin/ui/spectral_expanded.cpp
+	src/plugin/ui/chorus_card.cpp
+	src/plugin/ui/chorus_expanded.cpp
+	src/plugin/ui/chorus_face.cpp
+	src/plugin/ui/chorus_plot.cpp
 	src/plugin/ui/resonate_card.cpp
 	src/plugin/ui/resonate_expanded.cpp
 	src/plugin/ui/resonate_face.cpp

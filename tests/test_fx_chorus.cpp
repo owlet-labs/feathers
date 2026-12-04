@@ -20,6 +20,7 @@
 #include "doctest.h"
 #include "test_heap.h"
 
+#include "fx/chorus/chorus_response.h"
 #include "fx/chorus/chorus_types.h"
 
 #include <algorithm>
@@ -87,6 +88,12 @@ public:
 		REQUIRE(ch::kAudioOps.stateBytes <= storage_.size());
 		ch::kAudioOps.construct(storage_.data());
 		ch::kAudioOps.prepare(storage_.data(), kRate, 4096);
+		ch::kAudioOps.setReadingsSink(storage_.data(), dev::ReadingsSink { this, [](void* c, const float* v, size_t n) {
+			                                                                   auto* self = static_cast<Instance*>(c);
+			                                                                   for (size_t i = 0; i < n && i < self->readings_.size(); ++i) {
+				                                                                   self->readings_[i] = v[i];
+			                                                                   }
+		                                                                   } });
 	}
 	~Instance() { ch::kAudioOps.destruct(storage_.data()); }
 	Instance(const Instance&) = delete;
@@ -113,9 +120,11 @@ public:
 	[[nodiscard]] float delay(int ear, int tap) const { return ch::tapDelayForTest(storage_.data(), ear, tap); }
 	[[nodiscard]] int taps() const { return ch::tapCountForTest(storage_.data()); }
 	[[nodiscard]] bool flushed() const { return ch::flushedForTest(storage_.data()); }
+	[[nodiscard]] float reading(ch::Reading r) const { return readings_[static_cast<size_t>(r)]; }
 
 private:
 	alignas(std::max_align_t) std::array<std::byte, 90000> storage_ {};
+	std::array<float, 8> readings_ {};
 };
 
 /// THE SETTINGS MOST CASES START FROM: a still chorus (Depth 0) at 10 ms, all wet, no tone, taps on their own ears.
@@ -856,4 +865,121 @@ TEST_CASE("Chorus: nothing allocates after prepare, in any mode, with every cont
 	}
 	gCounting = false;
 	CHECK(gAllocations.load() == 0);
+}
+
+namespace {
+
+/// THE MEASURED MONO FOLD at `hz`: the DFT of (L + R) / 2 of the device's response to a mono impulse, in dB.
+double measuredFoldDb(const ch::Settings& s, double hz) {
+	Instance inst;
+	inst.set(s);
+	std::vector<float> l(8192, 0.0f);
+	std::vector<float> r(8192, 0.0f);
+	l[0] = r[0] = 1.0f;
+	inst.process(l.data(), r.data(), 8192);
+	double re = 0.0;
+	double im = 0.0;
+	for (size_t n = 0; n < l.size(); ++n) {
+		const double m = 0.5 * (static_cast<double>(l[n]) + static_cast<double>(r[n]));
+		re += m * std::cos(kTwoPi * hz * static_cast<double>(n) / kRate);
+		im -= m * std::sin(kTwoPi * hz * static_cast<double>(n) / kRate);
+	}
+	return 20.0 * std::log10(std::max(std::sqrt(re * re + im * im), 1.0e-6));
+}
+
+} // namespace
+
+TEST_CASE("Chorus: the mono fold the picture draws is the one the engine has, in every mode") {
+	std::vector<ch::Settings> variants;
+	ch::Settings a;
+	a.depth = 0.0f;
+	a.hpLog2 = static_cast<float>(ch::kHpLog2Min);
+	variants.push_back(a);
+	ch::Settings b = a;
+	b.monoSafeOn = true;
+	b.monoSafe = 0.6f;
+	b.mix = 0.7f;
+	variants.push_back(b);
+	ch::Settings c = a;
+	c.mode = ch::Mode::Ensemble;
+	c.voices = 2;
+	c.width = 1.0f;
+	c.hpLog2 = 8.2288186904958804f; // 300 Hz
+	c.lpLog2 = 12.5507467853832f;   // 6 kHz
+	c.offsetDegrees = 0.0f;
+	variants.push_back(c);
+	ch::Settings w = a;
+	w.mode = ch::Mode::Wide;
+	w.mix = 1.0f;
+	variants.push_back(w);
+	for (const ch::Settings& s : variants) {
+		const ch::TapDelays d = ch::tapDelaysAt(s, 0.0, kRate);
+		for (const double hz : { 300.0, 800.0, 1700.0, 3100.0, 4900.0 }) {
+			const double model = ch::monoFoldDb(s, d, hz, kRate);
+			CHECK_MESSAGE(std::fabs(measuredFoldDb(s, hz) - model) < 0.15, "mode ", static_cast<int>(s.mode), " hz ", hz, " model ", model);
+		}
+	}
+	// NOT VACUOUS: a plain chorus has a real notch to draw (the mono sum of two delays at 50% mix), and Mono safe fills it in.
+	const ch::TapDelays d = ch::tapDelaysAt(a, 0.0, kRate);
+	double deepest = 0.0;
+	double deepestSafe = 0.0;
+	ch::Settings safe = a;
+	safe.monoSafeOn = true;
+	safe.monoSafe = 1.0f;
+	for (double hz = 200.0; hz < 6000.0; hz += 7.0) {
+		deepest = std::min(deepest, ch::monoFoldDb(a, d, hz, kRate));
+		deepestSafe = std::min(deepestSafe, ch::monoFoldDb(safe, d, hz, kRate));
+	}
+	CHECK(deepest < -6.0);
+	CHECK(deepestSafe > -1.0e-6);
+}
+
+TEST_CASE("Chorus: the readings are the base phase, the output's correlation, and whether anything sounded") {
+	// A MONO SIGNAL THROUGH A CHORUS WITH BOTH EARS ALIKE has identical channels: correlation 1.
+	{
+		Instance inst;
+		ch::Settings s = still();
+		s.offsetDegrees = 0.0f;
+		s.mix = 0.5f;
+		inst.set(s);
+		const std::vector<float> n = noiseOf(24000, 111);
+		std::vector<float> l = n;
+		std::vector<float> r = n;
+		inst.process(l.data(), r.data(), 24000);
+		CHECK(inst.reading(ch::Reading::Heard) == 1.0f);
+		CHECK(inst.reading(ch::Reading::Correlation) > 0.999f);
+		CHECK(std::fabs(static_cast<double>(inst.reading(ch::Reading::BasePhase)) - inst.phase()) < 1.0e-6);
+	}
+	// TWO UNRELATED NOISES: near 0.
+	{
+		Instance inst;
+		inst.set(still());
+		std::vector<float> l = noiseOf(48000, 112);
+		std::vector<float> r = noiseOf(48000, 113);
+		inst.process(l.data(), r.data(), 48000);
+		CHECK(std::fabs(inst.reading(ch::Reading::Correlation)) < 0.1f);
+	}
+	// WIDE ON A MONO SIGNAL pushes the channels apart: the correlation falls below 1, and Mono safe's fold is not in it.
+	{
+		Instance inst;
+		ch::Settings s;
+		s.mode = ch::Mode::Wide;
+		s.mix = 1.0f;
+		inst.set(s);
+		const std::vector<float> n = noiseOf(24000, 114);
+		std::vector<float> l = n;
+		std::vector<float> r = n;
+		inst.process(l.data(), r.data(), 24000);
+		CHECK(inst.reading(ch::Reading::Correlation) < 0.99f);
+	}
+	// SILENCE IS NOT A READING.
+	{
+		Instance inst;
+		inst.set(still());
+		std::vector<float> l(4096, 0.0f);
+		std::vector<float> r(4096, 0.0f);
+		inst.process(l.data(), r.data(), 4096);
+		CHECK(inst.reading(ch::Reading::Heard) == 0.0f);
+		CHECK(inst.reading(ch::Reading::Correlation) == 0.0f);
+	}
 }

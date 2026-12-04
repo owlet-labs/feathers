@@ -3288,7 +3288,6 @@ TEST_CASE("param-mod-display end to end: a real guest's editor reads our reach a
 				CHECK(got.id == bindId);
 				span = got.max - got.min;
 			}
-			const int32_t control = declared ? static_cast<int32_t>(target) : 0;
 			CHECK(fx::plugin::faceInfo(rig.storage).lastTouched == touched);
 			CHECK(logHas(log, "click id=" + std::to_string(bindId) + " taken=true"));
 			assign.reset();
@@ -3301,7 +3300,7 @@ TEST_CASE("param-mod-display end to end: a real guest's editor reads our reach a
 			CHECK(r.flags == (OPTIN_PARAM_MOD_DISPLAY_MAPPED | OPTIN_PARAM_MOD_DISPLAY_MODULATED));
 			CHECK(r.lo == 0.0);
 			CHECK(r.hi == doctest::Approx(0.25 * span));
-			CHECK(r.control == control);
+			CHECK(r.control == -1); // reserved: the host's own numbering is not given
 			shoot("route");
 
 			// ASSIGNING AGAIN: the routed dial says so beside its mapping, and is no pick.
@@ -3590,6 +3589,7 @@ TEST_CASE("param-mod-display end to end: the demo's editor works its Shape which
 	REQUIRE_DISPLAY(x);
 	// SHAPE'S CHOICE in the editor's logical units runs 346 .. 518 across and 218 .. 246 down, its fourth cell (Saw) at the right.
 	constexpr int kSawX = 497;
+	constexpr int kTriX = 409; // its second cell, 389 .. 432
 	constexpr int kShapeY = 232;
 	for (const bool declared : { true, false }) {
 		CAPTURE(declared);
@@ -3707,6 +3707,10 @@ TEST_CASE("param-mod-display end to end: the demo's editor works its Shape which
 			REQUIRE(until([&] { return tally.dirty > 0; }));
 			CHECK(tally.dirty == 1);
 			CHECK(demoState(rig.plugin)[5] == 3.0);
+			// A CLICK ON A CELL BETWEEN THE ENDS: the cell's own value, which the end cell (clamped) would not tell from a wrong divisor.
+			press(kTriX);
+			REQUIRE(until([&] { return tally.dirty > 1; }));
+			CHECK(demoState(rig.plugin)[5] == 1.0);
 		}
 		fx::plugin::closeEditor(rig.storage);
 		fx::plugin::watchEditorForTest(rig.storage, {});

@@ -40,6 +40,7 @@
 #include "hostslots/slot_bus.h"
 #include "hostslots/slot_pool.h"
 #include "fx/filter/filter_types.h"
+#include "fx/shaper/shaper_types.h"
 #include "fx/harm/harm_types.h"
 #include "fx/owltt/owltt.h"
 #include "fx/sklitter/sklitter.h"
@@ -4439,4 +4440,338 @@ TEST_CASE("a device at the bottom of a nest is beaten exactly once a visit, one 
 		(void)top.serviceHostSlots();
 		CHECK(gBeats == 1); // and on the next visit, with nothing changed
 	}
+}
+
+//------------------------------------------------------------------------------------------------//
+// FAN-OUT THROUGH CONTAINERS — a Poly device inside a Chain or a Rack in Feathers' lane runs at its place    //
+// over the shared signal, exactly as it does in the lane itself.                                        //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+namespace flt = feathers::fx::filter;
+namespace shp = feathers::fx::shaper;
+
+struct FanRig {
+	feathers::ParamSet params;
+	feathers::Synth synth { params };
+	feathers::ParamBridge bridge;
+	std::vector<float> l = std::vector<float>(64, 0.0f);
+	std::vector<float> r = std::vector<float>(64, 0.0f);
+
+	FanRig() {
+		synth.activate(48000.0, 4096);
+		params.setBase(static_cast<clap_id>(feathers::ParamId::VoiceLevel), 1.0);
+		synth.setCatalogue(feathers::hostCatalogue());
+		synth.setOuterGateMaker(&feathers::rack::ChainRecord::gateOver, &bridge.chainRecord());
+		// THE SYNTH'S OWN DEFAULT FILTER IS OUT OF THE WAY: switched off, it is absent from the plan.
+		for (size_t at = 0; at < feathers::kMaxFxSlots; ++at) {
+			if (const feathers::DeviceInstanceId id = bridge.fxDeviceAt(at); id != feathers::kNoInstance) {
+				bridge.setDeviceControl(id, static_cast<size_t>(flt::Param::Enabled), 0.0f);
+			}
+		}
+	}
+	void provision() {
+		feathers::publishEditorLanes(bridge, params, synth);
+		(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+	}
+	void block() { synth.render(l.data(), r.data(), 64); }
+	const feathers::rack::RackEngine& lane() const { return synth.laneForTest().engineForTest(); }
+	/// A device on the lane, at the end of it.
+	feathers::DeviceInstanceId add(const char* tag) {
+		const size_t slot = bridge.addFxDevice(tag);
+		REQUIRE(slot < feathers::kMaxFxSlots);
+		bridge.refresh();
+		const feathers::DeviceInstanceId id = bridge.fxDeviceAt(slot);
+		REQUIRE(id != feathers::kNoInstance);
+		return id;
+	}
+	void filter(feathers::DeviceInstanceId id, bool poly, double hz) {
+		bridge.setDeviceControl(id, static_cast<size_t>(flt::Param::Enabled), 1.0f);
+		bridge.setDeviceControl(id, static_cast<size_t>(flt::Param::Cutoff), static_cast<float>(std::log2(hz)));
+		bridge.setDeviceControl(id, static_cast<size_t>(flt::Param::Poly), poly ? 1.0f : 0.0f);
+	}
+	void shaperPoly(feathers::DeviceInstanceId id) {
+		bridge.setDeviceControl(id, static_cast<size_t>(shp::Param::Poly), 1.0f);
+		bridge.setDeviceControl(id, static_cast<size_t>(shp::Param::Drive), 0.8f);
+	}
+	/// A filter in a container's inner bridge.
+	static feathers::DeviceInstanceId addInner(feathers::rack::RackBridge* inner, const char* tag, bool poly, double hz) {
+		const feathers::DeviceInstanceId id = inner->addDevice(tag);
+		REQUIRE(id != feathers::kNoInstance);
+		inner->setField(id, static_cast<size_t>(flt::Param::Cutoff), static_cast<float>(std::log2(hz)));
+		inner->setField(id, static_cast<size_t>(flt::Param::Poly), poly ? 1.0f : 0.0f);
+		return id;
+	}
+	/// A Poly shaper in a container's inner bridge: a shaper does not commute with a filter, so its place is in the sound.
+	static feathers::DeviceInstanceId addInnerShaper(feathers::rack::RackBridge* inner) {
+		const feathers::DeviceInstanceId id = inner->addDevice(shp::kTraits.tag);
+		REQUIRE(id != feathers::kNoInstance);
+		inner->setField(id, static_cast<size_t>(shp::Param::Poly), 1.0f);
+		inner->setField(id, static_cast<size_t>(shp::Param::Drive), 0.8f);
+		return id;
+	}
+	/// One held note, and the left channel of the last blocks.
+	std::vector<float> play() {
+		provision();
+		for (int i = 0; i < 6; ++i) {
+			block();
+		}
+		synth.noteOn(0, 60, 1, 0.8);
+		std::vector<float> out;
+		for (int i = 0; i < 40; ++i) {
+			block();
+			if (i >= 20) {
+				out.insert(out.end(), l.begin(), l.end());
+			}
+		}
+		return out;
+	}
+	feathers::rack::RackBridge* chainBridge(feathers::DeviceInstanceId chain) {
+		return feathers::rack::bridgeOf(bridge.fxBodies().surfaceOf(chain));
+	}
+};
+
+float worstDifference(const std::vector<float>& a, const std::vector<float>& b, float* peak) {
+	REQUIRE(a.size() == b.size());
+	float worst = 0.0f;
+	*peak = 0.0f;
+	for (size_t i = 0; i < a.size(); ++i) {
+		worst = std::max(worst, std::abs(a[i] - b[i]));
+		*peak = std::max(*peak, std::abs(a[i]));
+	}
+	return worst;
+}
+
+/// THE REFERENCE: a bus filter then a Poly filter in the lane itself.
+std::vector<float> laneReference() {
+	FanRig rig;
+	const auto bus = rig.add(flt::kTraits.tag);
+	rig.filter(bus, false, 1500.0);
+	const auto poly = rig.add(shp::kTraits.tag);
+	rig.shaperPoly(poly);
+	return rig.play();
+}
+
+/// THE OTHER ORDER: the Poly shaper first, then the bus filter — what a Poly device after a bus device used to sound like.
+std::vector<float> laneShaperFirst() {
+	FanRig rig;
+	const auto poly = rig.add(shp::kTraits.tag);
+	rig.shaperPoly(poly);
+	const auto bus = rig.add(flt::kTraits.tag);
+	rig.filter(bus, false, 1500.0);
+	return rig.play();
+}
+
+} // namespace
+
+TEST_CASE("fan-out through a Chain: a Poly shaper inside a Chain after a bus filter sounds as the same two in the lane, and the Chain is a fan-out in the plan") {
+	const std::vector<float> reference = laneReference();
+	FanRig rig;
+	const auto bus = rig.add(flt::kTraits.tag);
+	rig.filter(bus, false, 1500.0);
+	const auto chain = rig.add(feathers::composite::kTraits.tag);
+	rig.provision();
+	rig.block();
+	feathers::rack::RackBridge* inner = rig.chainBridge(chain);
+	REQUIRE(inner != nullptr);
+	FanRig::addInnerShaper(inner);
+	const std::vector<float> out = rig.play();
+	float peak = 0.0f;
+	const float worst = worstDifference(reference, out, &peak);
+	REQUIRE(peak > 0.01f);
+	CHECK(worst < peak * 1e-3f);
+	// NOT VACUOUS: the other order sounds different, so the comparison above can tell a fan-out from a voice stage.
+	float otherPeak = 0.0f;
+	CHECK(worstDifference(reference, laneShaperFirst(), &otherPeak) > 1e-2f * otherPeak);
+	const auto& lane = rig.lane();
+	CHECK(lane.roleOfLane(lane.slotOf(chain)) == feathers::rack::Role::FanOut);
+	feathers::rack::RackEngine* innerEngine = feathers::rack::engineOf(rig.bridge.fxBodies().surfaceOf(chain));
+	REQUIRE(innerEngine != nullptr);
+	CHECK(innerEngine->planSummary().fanOut == 1); // inside it the Poly filter is a fan-out over the one signal it was handed
+	CHECK(innerEngine->planSummary().perVoice == 0);
+}
+
+TEST_CASE("fan-out through a Chain: a Chain at a voice-fed place keeps its voice stage, and an inner Poly shaper after an inner bus filter fans out inside it") {
+	const std::vector<float> reference = laneReference();
+	FanRig rig;
+	const auto chain = rig.add(feathers::composite::kTraits.tag);
+	rig.provision();
+	rig.block();
+	feathers::rack::RackBridge* inner = rig.chainBridge(chain);
+	REQUIRE(inner != nullptr);
+	FanRig::addInner(inner, flt::kTraits.tag, false, 1500.0);
+	FanRig::addInnerShaper(inner);
+	const std::vector<float> out = rig.play();
+	float peak = 0.0f;
+	const float worst = worstDifference(reference, out, &peak);
+	REQUIRE(peak > 0.01f);
+	CHECK(worst < peak * 1e-3f);
+	feathers::rack::RackEngine* innerEngine = feathers::rack::engineOf(rig.bridge.fxBodies().surfaceOf(chain));
+	REQUIRE(innerEngine != nullptr);
+	CHECK(innerEngine->planSummary().fanOut == 1);
+	CHECK(innerEngine->planSummary().shared == 1);
+	const bool voiceStageInside = innerEngine->anyVoiceStage(); // none: the two devices were a bus device and a fan-out
+	CHECK_FALSE(voiceStageInside);
+}
+
+TEST_CASE("fan-out through a Chain: a Chain inside a Chain after a bus filter fans out two levels down") {
+	const std::vector<float> reference = laneReference();
+	FanRig rig;
+	const auto bus = rig.add(flt::kTraits.tag);
+	rig.filter(bus, false, 1500.0);
+	const auto outer = rig.add(feathers::composite::kTraits.tag);
+	rig.provision();
+	rig.block();
+	feathers::rack::RackBridge* outerInner = rig.chainBridge(outer);
+	REQUIRE(outerInner != nullptr);
+	const feathers::DeviceInstanceId nested = outerInner->addDevice(feathers::composite::kTraits.tag);
+	REQUIRE(nested != feathers::kNoInstance);
+	rig.provision();
+	rig.block();
+	feathers::rack::RackBridge* nestedBridge = feathers::rack::bridgeOf(outerInner->containerSurfaceOf(nested));
+	REQUIRE(nestedBridge != nullptr);
+	FanRig::addInnerShaper(nestedBridge);
+	const std::vector<float> out = rig.play();
+	float peak = 0.0f;
+	const float worst = worstDifference(reference, out, &peak);
+	REQUIRE(peak > 0.01f);
+	CHECK(worst < peak * 1e-3f);
+}
+
+TEST_CASE("fan-out through a Rack: a Poly shaper in a Rack's chain after a bus filter sounds as the same two in the lane") {
+	const std::vector<float> reference = laneReference();
+	FanRig rig;
+	const auto bus = rig.add(flt::kTraits.tag);
+	rig.filter(bus, false, 1500.0);
+	const auto rackId = rig.add(feathers::rack::parallel::kTraits.tag);
+	rig.provision();
+	rig.block();
+	auto* rack = feathers::rack::parallel::rackOf(rig.bridge.fxBodies().surfaceOf(rackId));
+	REQUIRE(rack != nullptr);
+	while (rack->chainCount() < 1) {
+		REQUIRE(rack->addChain() != SIZE_MAX);
+	}
+	rig.provision();
+	rig.block();
+	FanRig::addInnerShaper(rack->chainAt(0)->bridge());
+	const std::vector<float> out = rig.play();
+	float peak = 0.0f;
+	const float worst = worstDifference(reference, out, &peak);
+	REQUIRE(peak > 0.01f);
+	CHECK(worst < peak * 1e-3f);
+}
+
+namespace {
+
+namespace hrm = feathers::fx::harm;
+
+constexpr int16_t kC4 = 60;
+constexpr int16_t kG4 = 67;
+constexpr size_t kChordFrames = 16384;
+
+/// A HARM (a notch at each note's own fundamental, nothing else) in a container's inner bridge.
+feathers::DeviceInstanceId addHarm(feathers::rack::RackBridge* inner, bool on) {
+	const feathers::DeviceInstanceId id = inner->addDevice(hrm::kTraits.tag);
+	REQUIRE(id != feathers::kNoInstance);
+	inner->setField(id, static_cast<size_t>(hrm::Param::Enabled), on ? 1.0f : 0.0f);
+	inner->setField(id, static_cast<size_t>(hrm::Param::Level), 0.0f);
+	inner->setField(id, static_cast<size_t>(hrm::Param::Width), 0.15f);
+	inner->setField(id, static_cast<size_t>(hrm::Param::Harmonic), static_cast<float>(hrm::kUnisonHarmonic));
+	inner->setField(id, static_cast<size_t>(hrm::Param::Poly), on ? 1.0f : 0.0f);
+	return id;
+}
+
+/// TWO NOTES HELD, the left channel of the last `kChordFrames` samples.
+std::vector<float> playChord(FanRig& rig) {
+	rig.provision();
+	for (int i = 0; i < 6; ++i) {
+		rig.block();
+	}
+	rig.synth.noteOn(0, kC4, 1, 0.8);
+	rig.synth.noteOn(0, kG4, 2, 0.8);
+	std::vector<float> out;
+	for (size_t i = 0; i < 20 + kChordFrames / 64; ++i) {
+		rig.block();
+		if (i >= 20) {
+			out.insert(out.end(), rig.l.begin(), rig.l.end());
+		}
+	}
+	return out;
+}
+
+/// The two notes' fundamentals in `x` relative to the same render with the notch off.
+std::pair<double, double> fundamentals(const std::vector<float>& x, const std::vector<float>& plain) {
+	const feathers::test::Window win(static_cast<int>(kChordFrames));
+	const auto hz = [](int key) { return 440.0 * std::exp2((static_cast<double>(key) - 69.0) / 12.0); };
+	const auto at = [&](const std::vector<float>& v, int key) { return feathers::test::magnitudeAt(v, win, 48000.0, hz(key)); };
+	REQUIRE(at(plain, kC4) > 1e-4);
+	REQUIRE(at(plain, kG4) > 1e-4);
+	return { at(x, kC4) / at(plain, kC4), at(x, kG4) / at(plain, kG4) };
+}
+
+/// A lane of a bus filter, then a container (kind 'C' a Chain, 'R' a Rack) holding one HARM, switched on (Poly) or off.
+std::vector<float> chordThrough(char kind, bool notch, int rackKey = -1) {
+	FanRig rig;
+	const auto bus = rig.add(flt::kTraits.tag);
+	rig.filter(bus, false, 1500.0);
+	const auto id = rig.add(kind == 'C' ? feathers::composite::kTraits.tag : feathers::rack::parallel::kTraits.tag);
+	rig.provision();
+	rig.block();
+	feathers::rack::RackBridge* inner = nullptr;
+	if (kind == 'C') {
+		inner = rig.chainBridge(id);
+	}
+	else {
+		auto* rack = feathers::rack::parallel::rackOf(rig.bridge.fxBodies().surfaceOf(id));
+		REQUIRE(rack != nullptr);
+		while (rack->chainCount() < 1) {
+			REQUIRE(rack->addChain() != SIZE_MAX);
+		}
+		if (rackKey >= 0) {
+			rack->setChainKey(0, rackKey);
+		}
+		rig.provision();
+		rig.block();
+		inner = rack->chainAt(0)->bridge();
+	}
+	REQUIRE(inner != nullptr);
+	addHarm(inner, notch);
+	return playChord(rig);
+}
+
+} // namespace
+
+TEST_CASE("fan-out through a Chain: two notes through a bus filter and then a Chain holding a Poly HARM are shared out by gain, each fundamental left at about half") {
+	const std::vector<float> plain = chordThrough('C', false);
+	const std::vector<float> notched = chordThrough('C', true);
+	const auto [c4, g4] = fundamentals(notched, plain);
+	CAPTURE(c4);
+	CAPTURE(g4);
+	CHECK(c4 > 0.35);
+	CHECK(c4 < 0.65);
+	CHECK(g4 > 0.35);
+	CHECK(g4 < 0.65);
+}
+
+TEST_CASE("fan-out through a Rack: two notes through a bus filter and then a Rack holding a Poly HARM are shared out by gain, each fundamental left at about half") {
+	const std::vector<float> plain = chordThrough('R', false);
+	const std::vector<float> notched = chordThrough('R', true);
+	const auto [c4, g4] = fundamentals(notched, plain);
+	CAPTURE(c4);
+	CAPTURE(g4);
+	CHECK(c4 > 0.35);
+	CHECK(c4 < 0.65);
+	CHECK(g4 > 0.35);
+	CHECK(g4 < 0.65);
+}
+
+TEST_CASE("fan-out through a Rack: a chain keyed to C4 is handed only the note struck on C4, so its Poly HARM notches C4 whole and leaves G4") {
+	const std::vector<float> plain = chordThrough('R', false, kC4);
+	const std::vector<float> notched = chordThrough('R', true, kC4);
+	const auto [c4, g4] = fundamentals(notched, plain);
+	CAPTURE(c4);
+	CAPTURE(g4);
+	CHECK(c4 < 0.25);
+	CHECK(g4 > 0.8);
 }

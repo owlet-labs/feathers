@@ -158,6 +158,8 @@ struct Options {
 	int rack = 0;       ///< `--rack N`: a five-chain Rack at the head of the lane, 1 Parallel, 2..4 Bands 5 LR4 Before/Both/After
 	int chain = 0;      ///< `--chain M`: Chain devices at the head of the lane holding filter(1) waypoint(2) spectral(4)
 	int chainPoly = 0;  ///< `--chain-poly 1`: the inner devices run per voice
+	int rackChains = 5; ///< `--rack-chains N`: the Rack of `--rack 1` has N chains
+	int rackPoly = -1;  ///< `--rack-poly 0|1`: each of its chains holds one filter, Poly off | on (-1: none)
 	int fan = 0;        ///< `--fan N`: two lane filters: 1 bus then Poly (a fan-out), 2 Poly then bus (the voice stage first), 3 both bus, 4 Poly alone, 5 bus alone
 	int chainLane = 0;  ///< `--chain-lane 1|2`: a DAHDSR in each Chain's lane (Poly on | off) routed into the Chain's filter Cutoff
 	int chains = 1;     ///< `--chains K`: how many such Chains (series)
@@ -292,6 +294,12 @@ Options parse(int argc, char** argv) {
 		}
 		else if (std::strcmp(argv[i], "--fan") == 0) {
 			o.fan = value;
+		}
+		else if (std::strcmp(argv[i], "--rack-chains") == 0) {
+			o.rackChains = value;
+		}
+		else if (std::strcmp(argv[i], "--rack-poly") == 0) {
+			o.rackPoly = value;
 		}
 		else if (std::strcmp(argv[i], "--chain-lane") == 0) {
 			o.chainLane = value;
@@ -725,11 +733,18 @@ int main(int argc, char** argv) {
 			std::fprintf(stderr, "bench_render: --rack found no running Rack to add chains to\n");
 			return 2;
 		}
-		while (rack->chainCount() < 5) {
+		while (rack->chainCount() < static_cast<size_t>(o.rackChains)) {
 			if (rack->addChain() == SIZE_MAX) {
 				std::fprintf(stderr, "bench_render: --rack could not add a chain\n");
 				return 2;
 			}
+		}
+		if (o.rackPoly >= 0) {
+			for (size_t c = 0; c < rack->chainCount(); ++c) {
+				const auto id = rack->chainAt(c)->bridge()->addDevice(feathers::fx::filter::kTraits.tag);
+				rack->chainAt(c)->bridge()->setField(id, static_cast<size_t>(feathers::fx::filter::Param::Poly), static_cast<float>(o.rackPoly));
+			}
+			handOff(bridge, params, synth);
 		}
 	}
 #endif

@@ -145,7 +145,7 @@ ChorusFace::Changes ChorusFace::refresh() {
 //--------//
 
 float ChorusFace::cardHeight() {
-	return kCardPlotHeight + kRowGap + kSegmentHeight + kRowGap + kCardKnobHeight + kRowGap + std::max(ValueBox::kHeight, kPillHeight);
+	return kCardPlotHeight + kRowGap + 2.0f * kSegmentHeight + kRowGap + kRowGap + kCardKnobHeight + kRowGap + std::max(ValueBox::kHeight, kPillHeight);
 }
 
 void ChorusFace::placeKnobs(const std::vector<Knob*>& knobs, float left, float y, float width, float height, bool visible) {
@@ -162,10 +162,10 @@ float ChorusFace::layOutCard(float left, float top, float width, bool visible) {
 	plot_->setBounds(left, y, width, kCardPlotHeight);
 	plot_->setVisible(visible);
 	y += kCardPlotHeight + kRowGap;
-	const float modeW = std::floor(width * 0.58f);
-	mode_->setBounds(left, y, modeW, kSegmentHeight);
+	mode_->setBounds(left, y, width, kSegmentHeight);
 	mode_->setVisible(visible);
-	voices_->setBounds(left + modeW + kCellGap, y, std::max(0.0f, width - modeW - kCellGap), kSegmentHeight);
+	y += kSegmentHeight + kRowGap;
+	voices_->setBounds(left, y, width, kSegmentHeight);
 	voices_->setVisible(visible);
 	y += kSegmentHeight + kRowGap;
 	std::vector<Knob*> row;

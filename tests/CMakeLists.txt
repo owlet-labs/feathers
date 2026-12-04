@@ -659,6 +659,7 @@ if(TARGET visage)
 		devices/devices_18.cpp
 		devices/devices_19.cpp
 		devices/devices_20.cpp
+		devices/devices_21.cpp
 	)
 	# THE DAHDSR SUITE IN 12 PIECES, as the devices suite above (dahdsr_common.h holds the shared helpers and includes).
 	set(_feathers_widget_pieces_dahdsr
@@ -2110,6 +2111,7 @@ if(FEATHERS_SANITIZE)
 		devices/devices_18.cpp
 		devices/devices_19.cpp
 		devices/devices_20.cpp
+		devices/devices_21.cpp
 	)
 	# THE DAHDSR SUITE IN 12 PIECES, as the devices suite above (dahdsr_common.h holds the shared helpers and includes).
 	set(_feathers_widget_pieces_dahdsr

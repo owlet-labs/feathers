@@ -33,7 +33,7 @@ namespace {
 
 constexpr float kHandleReach = 9.0f;
 constexpr float kFineFactor = 0.1f;
-constexpr size_t kFoldPoints = 128;
+constexpr size_t kFoldPoints = 256;
 
 } // namespace
 

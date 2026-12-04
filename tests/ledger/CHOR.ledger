@@ -1,0 +1,20 @@
+# Schema ledger for CHOR (backlog JF, split per device by NY.1). Checked by tests/test_state_ledger.cpp, whose banner says what each
+# difference means: a new line is pasted, a harmless change is refreshed (FEATHERS_LEDGER_WRITE=1), a MEANING change is a new key or a schema bump.
+device CHOR - schema=1
+param CHOR chorus_enabled unit=choice choice=Off|On
+param CHOR chorus_mode unit=choice choice=Chorus|Ensemble|Wide
+param CHOR chorus_voices unit=choice choice=2|3|4|5|6
+param CHOR chorus_delay unit=log_seconds min=-9.380821783940931 max=-5.058893689053569 stepped=0
+param CHOR chorus_depth unit=percent min=0 max=1 stepped=0
+param CHOR chorus_rate unit=log_hertz min=-4.321928094887363 max=3 stepped=0
+param CHOR chorus_sync unit=choice choice=Free|1/64|1/64.|1/64T|1/32|1/32.|1/32T|1/16|1/16.|1/16T|1/8|1/8.|1/8T|1/4|1/4.|1/4T|1/2|1/2.|1/2T|1 bar|1 bar.|1 barT|2 bar|2 bar.|2 barT|4 bar|4 bar.|4 barT
+param CHOR chorus_shape unit=choice choice=Sine|Triangle|Drift
+param CHOR chorus_seed unit=number min=0 max=65535 stepped=1
+param CHOR chorus_width unit=percent min=0 max=1 stepped=0
+param CHOR chorus_offset unit=number min=-180 max=180 stepped=0
+param CHOR chorus_feedback unit=percent min=-0.5 max=0.5 stepped=0
+param CHOR chorus_hp unit=log_hertz min=4.321928094887362 max=10.965784284662087 stepped=0
+param CHOR chorus_lp unit=log_hertz min=9.965784284662087 max=14.287712379549449 stepped=0
+param CHOR chorus_mix unit=percent min=0 max=1 stepped=0
+param CHOR chorus_monosafe_on unit=choice choice=Off|On
+param CHOR chorus_monosafe unit=percent min=0 max=1 stepped=0

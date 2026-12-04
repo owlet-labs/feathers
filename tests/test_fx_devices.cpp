@@ -40,6 +40,7 @@
 #include "fx/eq/eq_types.h"
 #include "fx/featherverb/featherverb_types.h"
 #include "fx/balance/balance_types.h"
+#include "fx/chorus/chorus_types.h"
 #include "fx/clip/clip_types.h"
 #include "fx/drawn/drawn_types.h"
 #include "fx/spectral/spectral_types.h"
@@ -392,6 +393,11 @@ int framesFor(const device::Descriptor& desc, int base) {
 	// Colour and Knee were never caught by this because each also moves something per-sample.
 	if (device::sameTag(desc.traits.tag, fx::shaper::kTraits.tag)) {
 		return std::max(base, 8192);
+	}
+	// **THE CHORUS'S WET ARRIVES AFTER ITS DELAY, WHICH IS MORE THAN A 512-FRAME PROBE**: at its default 12 ms the first tap is 576 frames out at 48 kHz and 1,152 at
+	// 96 kHz, and the sweep reaches 45 ms. A short probe hears the dry scaled by Mix and nothing else, and reports the sample rate as unread.
+	if (device::sameTag(desc.traits.tag, fx::chorus::kTraits.tag)) {
+		return std::max(base, 16384);
 	}
 	// **FEATHERVERB'S PREDELAY LANDS AT 0.6 UNDER `variedRowFor`**: 30 ms, 1440 frames at 48 kHz and 2880 at
 	// 96 kHz, before anything but the dry comes out. 512 frames of it is a wire at both rates. 4096 holds the

@@ -83,6 +83,9 @@ struct PluginWindowFacts {
 	/// The docked panel's id in the layer that holds it (0: not docked), and the native window the plugin's view stands in now when that is an editor's.
 	uint64_t dockedPanel = 0;
 	uint64_t standsIn = 0;
+	/// A popped-out window folded to its head, and the native window's height (native pixels).
+	bool folded = false;
+	int windowHeight = 0;
 };
 [[nodiscard]] PluginWindowFacts pluginWindowFacts(const hosting::PluginFrame* frame);
 

@@ -350,6 +350,9 @@ public:
 
 	/// A CONTENT OF ONE SIZE ONLY (its minimum and maximum are one): its panel offers no fold, no maximize and no resize.
 	[[nodiscard]] virtual bool fixedSize() const { return false; }
+	/// Whether the panel offers the fold (the chevron, and a double-click on the head). A fixed-size content has none by default; one that keeps its one size
+	/// and still has something to put away (a docked plugin's view) says so.
+	[[nodiscard]] virtual bool foldable() const { return !fixedSize(); }
 	/// False for a panel Esc is not to close: it is not put on the Esc stack.
 	[[nodiscard]] virtual bool closesOnEscape() const { return true; }
 	/// A CONTENT WITH A WINDOW OF ITS OWN TO GO TO (a docked plugin editor): the head's mark closes the panel, and `dismissed` takes it there.

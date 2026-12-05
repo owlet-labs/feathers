@@ -69,6 +69,8 @@ public:
 	bool hasDeviceMenu() const override;
 	void openDeviceMenu(const SlotMenuOrigin& origin) override;
 	[[nodiscard]] bool fixedSize() const override { return true; }
+	/// FOLDS TO ITS HEAD with the plugin's view put away (the view stands in the editor only while its panel's content is visible: `covered`); it keeps running.
+	[[nodiscard]] bool foldable() const override { return true; }
 	[[nodiscard]] bool closesOnEscape() const override { return false; }
 	[[nodiscard]] bool detachesByClosing() const override { return true; }
 	[[nodiscard]] bool wantsClose() const override { return link_->plugin == nullptr; }

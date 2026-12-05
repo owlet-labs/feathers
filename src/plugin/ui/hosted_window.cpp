@@ -73,9 +73,10 @@ class Glow final : public visage::Frame {
 public:
 	Glow() { setIgnoresMouseEvents(true, false); }
 	bool on = false;
+	bool folded = false; ///< the window is its head alone: no margin to light
 	uint32_t rgb = 0;
 	void draw(visage::Canvas& canvas) override {
-		if (!on) {
+		if (!on || folded) {
 			return;
 		}
 		const float pad = ExpandedOverlay::kPanelPad;
@@ -142,9 +143,13 @@ public:
 			    if (dragging_ && window_kind::pointer(&x, &y)) {
 				    window_kind::moveTo(native_, fromX_ + x - grabX_, fromY_ + y - grabY_);
 			    }
-		    });
+		    },
+		    nullptr, nullptr, nullptr,
+		    // THE FOLD, AS EVERY PANEL OF OURS HAS IT: a double-click on the head. Asked from inside this window's own event dispatch, so it is done on the next beat (`pump`).
+		    [this] { foldAsked_ = !foldAsked_; });
 		ExpandedPanel& panel = *shell_->panel;
 		panel.wire();
+		panel.setDetached(true); // a window of its own offers no chevron: its fold is the head's double-click
 		panel.setTitle(head.name);
 		panel.setTint(head.tint);
 		panel.setEnableSource(shell_->source.get());
@@ -270,6 +275,10 @@ public:
 	bool glow() const override { return shell_->glow->on; }
 	int fd() const override { return shell_->window->window() != nullptr ? shell_->window->window()->posixFd() : -1; }
 	void pump() override {
+		if (foldAsked_) {
+			foldAsked_ = false;
+			setFolded(!folded_);
+		}
 		(void)shell_->panel->syncEnable();
 		(void)shell_->panel->syncSide();
 		if (const bool menu = shell_->source->hasDeviceMenu(); menu != menuShown_) {
@@ -281,7 +290,7 @@ public:
 			// THE PLUGIN'S WINDOW STANDS ABOVE EVERYTHING WE DRAW, so it steps aside while the head's menu is open.
 			if (const bool menu = menuOpenFor(*shell_->panel); menu != asideForMenu_) {
 				asideForMenu_ = menu;
-				window_kind::setChildShown(content_, !menu);
+				window_kind::setChildShown(content_, !menu && !folded_);
 				shell_->panel->redraw();
 			}
 			window_kind::handKeyboardBack(native_, content_);
@@ -305,7 +314,7 @@ public:
 	[[nodiscard]] PluginWindowFacts facts() const {
 		window_kind::Facts f;
 		(void)window_kind::facts(native_, &f);
-		return { shell_->panel.get(), static_cast<int>(std::lround(shell_->panel->width() * scale_)), f.width, docked_ ? panel_ : 0u, standsIn_ };
+		return { shell_->panel.get(), static_cast<int>(std::lround(shell_->panel->width() * scale_)), f.width, docked_ ? panel_ : 0u, standsIn_, folded_, f.height };
 	}
 
 	//--------//
@@ -327,6 +336,7 @@ public:
 	/// Whether `editor` is the window above which this opened, or the one it was last docked in.
 	[[nodiscard]] bool follows(uint64_t editor) const { return owner_ == editor || (docked_ && link_->editor == editor); }
 	void dock(ExpandedOverlay& overlay, uint64_t editor) {
+		setFolded(false); // the panel it goes into folds on its own account, and the view stands in it at its size
 		if (!putAway_) {
 			(void)window_kind::position(native_, &keptX_, &keptY_);
 		}
@@ -397,6 +407,22 @@ public:
 		}
 	}
 
+	void setFolded(bool folded) {
+		if (folded == folded_) {
+			return;
+		}
+		folded_ = folded;
+		shell_->panel->setFolded(folded);
+		shell_->glow->folded = folded;
+		if (docked_ || standsIn_ != 0) {
+			return; // the panel it is docked in is its head now
+		}
+		window_kind::setChildShown(content_, !folded && !asideForMenu_);
+		window_kind::resize(*shell_->window, fullWidth(), fullHeight());
+		layOut();
+	}
+	[[nodiscard]] bool folded() const { return folded_; }
+
 private:
 	/// The view back in this window, under its head.
 	void comeHome() {
@@ -408,7 +434,7 @@ private:
 		if (window_kind::exists(content_)) {
 			window_kind::setChildShown(content_, false);
 			if (window_kind::moveChild(content_, native_, padPx(), titlePx())) {
-				window_kind::setChildShown(content_, true);
+				window_kind::setChildShown(content_, !folded_);
 			}
 		}
 	}
@@ -419,7 +445,8 @@ private:
 	[[nodiscard]] int contentW() const { return static_cast<int>(std::lround(width_ * window_kind::pixelsPerPluginUnit(native_))); }
 	[[nodiscard]] int contentH() const { return static_cast<int>(std::lround(height_ * window_kind::pixelsPerPluginUnit(native_))); }
 	[[nodiscard]] int fullWidth() const { return contentW() + 2 * padPx(); }
-	[[nodiscard]] int fullHeight() const { return contentH() + titlePx() + padPx(); }
+	/// A folded window is its head alone.
+	[[nodiscard]] int fullHeight() const { return folded_ ? titlePx() : contentH() + titlePx() + padPx(); }
 	/// THE HEAD AND THE GLOW OVER THE WHOLE WINDOW, from the size the window is to be: logical units at the editor's scale, set every time (a scale change moves
 	/// nothing logical).
 	void layOut() {
@@ -457,6 +484,10 @@ private:
 	bool asideForMenu_ = false;
 	bool shown_ = false;
 	bool putAway_ = false;
+	/// FOLDED: the head alone, the plugin's view hidden (not destroyed: the plugin runs on, and its size is what `width_` and `height_` still say). Asked by the head's
+	/// double-click, done on the next beat. The window's place is not touched either way; it opens again at the size it had.
+	bool folded_ = false;
+	bool foldAsked_ = false;
 	int keptX_ = 0;
 	int keptY_ = 0;
 	/// The editor's scale, and the scale this window is drawn at (`window_kind::drawScaleFor`: on another screen they may differ).

@@ -9991,7 +9991,7 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 	int ran = 0;
 	for (const char* letter : { "C", "D" }) {
 		const std::string stem = std::string("FEATHERS_MODDISPLAY_GUEST_") + letter;
-		const std::string pathVariable = stem, baseVariable = stem + "_BASE", idVariable = stem + "_ID", specVariable = stem + "_SPEC";
+		const std::string pathVariable = stem, baseVariable = stem + "_BASE", idVariable = stem + "_ID", specVariable = stem + "_SPEC", valueVariable = stem + "_VALUE";
 		OutsideGuest g {};
 		g.pathVariable = pathVariable.c_str();
 		g.baseVariable = baseVariable.c_str();
@@ -10118,6 +10118,17 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 			CHECK((r.flags & (OPTIN_PARAM_MOD_DISPLAY_MAPPED | OPTIN_PARAM_MOD_DISPLAY_MODULATED)) == (OPTIN_PARAM_MOD_DISPLAY_MAPPED | OPTIN_PARAM_MOD_DISPLAY_MODULATED));
 			CHECK(r.reach_hi_norm == doctest::Approx(0.25));
 			CHECK(r.reach_hi == doctest::Approx(0.25 * (bound.max - bound.min)));
+			if (std::getenv(valueVariable.c_str()) != nullptr) {
+				// A PLUGIN THAT LETS A HOST AUTOMATE AND NOT MODULATE is modulated through its value: the record then carries the base and the live offset, which the editor's mark is
+				// drawn from. (The environment names a build of the plugin made that way.)
+				r = waitRead(bindId, [](const optin_param_mod_display& v) {
+					return (v.value_flags & OPTIN_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET) != 0u && v.live_offset != 0.0;
+				});
+				CHECK(r.value_flags == (OPTIN_PARAM_MOD_DISPLAY_HAS_BASE | OPTIN_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET));
+				CHECK(r.live_offset > 0.0);
+				CHECK(r.live_offset <= r.reach_hi + 1e-9);
+				MESSAGE(g.pathVariable, " live offset ", r.live_offset, " of reach ", r.reach_hi, ", base ", r.base);
+			}
 			for (int i = 0; i < 40; ++i) {
 				beat();
 			}

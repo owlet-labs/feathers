@@ -30,6 +30,7 @@
 #include "fx/automod/automod.h"
 #include "fx/owltt/owltt.h"
 #include "fx/owltt/owltt_types.h"
+#include "fx/chorus/chorus_types.h"
 #include "fx/filter/filter_types.h"
 #include "fx/filter/multimode_filter.h"
 #include "mod/dahdsr/dahdsr_types.h"
@@ -823,9 +824,17 @@ TEST_CASE("EVERY device with a POLY switch: flipping it away and back does not r
 		CAPTURE(who);
 		const auto poly = static_cast<size_t>(desc->traits.perVoiceControl);
 		++swept;
+		// **A TAIL THAT ARRIVES AFTER THE WINDOW IS NOT SEEN IN IT**: the chorus's first echo is its delay out (about a thousand frames at this row), so it is observed over
+		// four thousand. AND ITS FREE SWEEP IS A CLOCK THAT A RESET DELIBERATELY DOES NOT RESTART (`chorus.cpp`), so Depth is 0 here: the burst moves the clock and the
+		// reference run does not, which is the sweep's phase and not a tail. `test_fx_chorus` holds the phase.
+		const bool isChorus = device::sameTag(desc->traits.tag, fx::chorus::kTraits.tag);
+		const int observeFrames = isChorus ? 4096 : kBurstFrames;
 		const auto chainAt = [&](float polyValue) {
 			DeviceRow row = variedRowFor(*desc);
 			row.field[poly] = polyValue;
+			if (isChorus) {
+				row.field[static_cast<size_t>(fx::chorus::Param::Depth)] = 0.0f;
+			}
 			return chainWith(row);
 		};
 		const FxChain onBus = chainAt(0.0f);
@@ -836,8 +845,8 @@ TEST_CASE("EVERY device with a POLY switch: flipping it away and back does not r
 			lane.prepare(kSampleRate, 2, 4096);
 			lane.provision(onBus);
 			syncGuarded(lane, onBus);
-			std::vector<float> l(kBurstFrames, 0.0f);
-			std::vector<float> r(kBurstFrames, 0.0f);
+			std::vector<float> l(static_cast<size_t>(observeFrames), 0.0f);
+			std::vector<float> r(static_cast<size_t>(observeFrames), 0.0f);
 			if (withBurst) {
 				std::copy(burst.begin(), burst.end(), l.begin());
 				std::copy(burst.begin(), burst.end(), r.begin());
@@ -851,7 +860,7 @@ TEST_CASE("EVERY device with a POLY switch: flipping it away and back does not r
 			}
 			std::fill(l.begin(), l.end(), 0.0f);
 			std::fill(r.begin(), r.end(), 0.0f);
-			lane.processBus(l.data(), r.data(), kBurstFrames);
+			lane.processBus(l.data(), r.data(), observeFrames);
 			lane.finish();
 			return l;
 		};
@@ -861,12 +870,12 @@ TEST_CASE("EVERY device with a POLY switch: flipping it away and back does not r
 
 		// NON-VACUITY: the burst must leave a tail, or "no tail replayed" says nothing.
 		bool rings = false;
-		for (int i = 0; i < kBurstFrames; ++i) {
+		for (int i = 0; i < observeFrames; ++i) {
 			rings = rings || noFlip[static_cast<size_t>(i)] != reference[static_cast<size_t>(i)];
 		}
 		REQUIRE_MESSAGE(rings, "the burst leaves no tail on ", who);
 		float worst = 0.0f;
-		for (int i = 0; i < kBurstFrames; ++i) {
+		for (int i = 0; i < observeFrames; ++i) {
 			worst = std::max(worst, std::fabs(afterFlip[static_cast<size_t>(i)]
 			                                  - reference[static_cast<size_t>(i)]));
 		}

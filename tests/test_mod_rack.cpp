@@ -73,6 +73,7 @@
 #include "plugin/params.h"
 #include "plugin/editor_lanes.h"
 #include "mod/stereo/stereo_types.h"
+#include "fx/chorus/chorus_types.h"
 #include "mod/follower/follower_types.h"
 #include "plugin/synth.h"
 #include "param_routes.h"
@@ -4014,7 +4015,7 @@ TEST_CASE("NA (b): under Poly a destination with no voice reads the newest note'
 	CHECK(differFromC >= 2); // it follows G4, not C4
 }
 
-TEST_CASE("NA (b): the per-voice publish road reaches exactly the dual devices with a Poly switch: NOISE and the Follower") {
+TEST_CASE("NA (b): the per-voice publish road reaches exactly the dual devices with a Poly switch: NOISE, the Follower and the Chorus") {
 	// `RackEngine::publishesFromVoices` changes how a device with an audio road AND a mod road publishes under Poly.
 	// SKLITTER is the other dual device and declares no Poly switch, so its Perform outputs take the bus road they
 	// always took; a device that joins this list is a device whose outputs moved roads, and should be looked at.
@@ -4026,7 +4027,9 @@ TEST_CASE("NA (b): the per-voice publish road reaches exactly the dual devices w
 	}
 	// THE FOLLOWER (backlog MY, the Tap folded in as Mode = Audio by OP) JOINED IT ON PURPOSE: under Poly each voice instance follows its voice, so its
 	// outputs belong on this road (test_mod_follower "Follower in Audio: under Poly each voice's follower ...").
-	CHECK(dualPoly == std::vector<std::string> { nz::kTraits.tag, feathers::mod::follower::kTraits.tag });
+	// THE CHORUS JOINED IT ON PURPOSE: it publishes its sweep as two per-voice outputs, and under Poly each note's instance runs its own sweep (its phase carries the note's step), so
+	// the outputs belong on this road, read from the voice instance holding the note.
+	CHECK(dualPoly == std::vector<std::string> { nz::kTraits.tag, feathers::mod::follower::kTraits.tag, feathers::fx::chorus::kTraits.tag });
 }
 
 TEST_CASE("F2/OI: Spectral's filter 2 amounts and Centers' set are modulation destinations a source may reach, and its row fits the field cap") {

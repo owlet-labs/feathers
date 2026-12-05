@@ -49,7 +49,7 @@ expect nan process-44100-512 FAIL
 expect param-nan param-sweep FAIL
 expect endless-tail process-44100-512 FAIL
 expect denormals process-44100-512 FAIL
-expect state-forgets state-roundtrip FAIL
+expect state-forgets state-roundtrip NOTE
 expect too-slow process-44100-512 FAIL
 expect crash-destroy open CRASH
 

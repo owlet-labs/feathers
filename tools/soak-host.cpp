@@ -297,7 +297,10 @@ Meter runBlocks(HostedPlugin& p, double rate, int block, double seconds, Signal 
 						++m.nonFinite;
 					}
 					else {
-						if (x != 0.0f && std::fpclassify(x) == FP_SUBNORMAL) {
+						// By the bits, not by comparison: under the DAZ this thread runs with, `x != 0.0f` and fpclassify read a subnormal as zero, and the storm would be invisible to the tool that is meant to see it.
+						uint32_t bits;
+						std::memcpy(&bits, &x, sizeof bits);
+						if ((bits & 0x7f800000u) == 0u && (bits & 0x007fffffu) != 0u) {
 							++m.denormals;
 						}
 						m.peak = std::max(m.peak, static_cast<double>(std::fabs(x)));

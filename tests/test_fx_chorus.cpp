@@ -121,6 +121,13 @@ public:
 	[[nodiscard]] int taps() const { return ch::tapCountForTest(storage_.data()); }
 	[[nodiscard]] bool flushed() const { return ch::flushedForTest(storage_.data()); }
 	[[nodiscard]] float reading(ch::Reading r) const { return readings_[static_cast<size_t>(r)]; }
+	void note(float semitones, bool gate) {
+		dev::NoteContext n;
+		n.pitchSemitones = semitones;
+		n.gate = gate;
+		ch::kAudioOps.setNoteContext(storage_.data(), n);
+	}
+	[[nodiscard]] float output(size_t o) const { return ch::kModOps.outputAt(storage_.data(), o); }
 
 private:
 	alignas(std::max_align_t) std::array<std::byte, 90000> storage_ {};
@@ -614,11 +621,17 @@ TEST_CASE("Chorus: equal seeds are equal to the bit, a reload reproduces the swe
 	CHECK(sameBits(a.l, b.l));
 	CHECK(sameBits(a.r, b.r));
 
-	// THE SAME INSTANCE, RESET, PLAYS IT AGAIN.
-	first.reset();
-	first.set(s);
-	const Stereo again = run(first, in);
-	CHECK(sameBits(a.l, again.l));
+	// A POLY INSTANCE, RESET, PLAYS IT AGAIN (its sweep starts from its derived phase at the note); the bus's does not restart (the case below).
+	ch::Settings polySettings = s;
+	polySettings.poly = true;
+	Instance note;
+	note.set(polySettings);
+	note.note(60.0f, true);
+	const Stereo polyFirst = run(note, in);
+	note.reset();
+	note.set(polySettings);
+	note.note(60.0f, true);
+	CHECK(sameBits(polyFirst.l, run(note, in).l));
 
 	ch::Settings other = s;
 	other.seed = 778;
@@ -982,4 +995,151 @@ TEST_CASE("Chorus: the readings are the base phase, the output's correlation, an
 		CHECK(inst.reading(ch::Reading::Heard) == 0.0f);
 		CHECK(inst.reading(ch::Reading::Correlation) == 0.0f);
 	}
+}
+
+TEST_CASE("Chorus Poly: a note's sweep is the base phase plus its key times the golden ratio's reciprocal, and with Poly off the note is ignored") {
+	for (const int key : { 36, 60, 61, 64, 67, 96 }) {
+		Instance inst;
+		ch::Settings s = still();
+		s.poly = true;
+		s.depth = 1.0f;
+		s.offsetDegrees = 0.0f;
+		inst.set(s);
+		inst.note(static_cast<float>(key), true);
+		std::vector<float> l(32, 0.0f);
+		std::vector<float> r(32, 0.0f);
+		inst.process(l.data(), r.data(), 32);
+		const double x = static_cast<double>(key) * 0.6180339887498949;
+		const double step = x - std::floor(x);
+		const double phaseEnd = inst.phase() + std::exp2(static_cast<double>(s.rateLog2)) / kRate * 16.0;
+		for (int tap = 0; tap < 2; ++tap) {
+			CHECK_MESSAGE(std::fabs(inst.lfo(0, tap) - std::sin(kTwoPi * (phaseEnd + step + 0.5 * tap))) < 1.0e-9, "key ", key, " tap ", tap);
+		}
+	}
+	// POLY OFF: the held note changes nothing, to the bit.
+	const Stereo in { noiseOf(2048, 121), noiseOf(2048, 122) };
+	ch::Settings off = ch::Settings {};
+	off.depth = 0.9f;
+	Instance noted;
+	noted.set(off);
+	noted.note(64.0f, true);
+	Instance plain;
+	plain.set(off);
+	const Stereo a = run(noted, in);
+	const Stereo b = run(plain, in);
+	CHECK(sameBits(a.l, b.l));
+	// NOT VACUOUS: with Poly on the same note moves the sound.
+	ch::Settings on = off;
+	on.poly = true;
+	Instance poly;
+	poly.set(on);
+	poly.note(64.0f, true);
+	CHECK_FALSE(sameBits(run(poly, in).l, b.l));
+}
+
+TEST_CASE("Chorus Poly: Drift is hashed from the key, equal keys are equal to the bit, different keys differ, and a released note keeps its phase") {
+	ch::Settings s;
+	s.poly = true;
+	s.shape = ch::Shape::Drift;
+	s.seed = 77;
+	s.depth = 0.9f;
+	s.rateLog2 = 2.0f;
+	const Stereo in { noiseOf(4096, 131), noiseOf(4096, 132) };
+	const auto render = [&](float key) {
+		Instance inst;
+		inst.set(s);
+		inst.note(key, true);
+		return run(inst, in);
+	};
+	const Stereo a = render(60.0f);
+	const Stereo a2 = render(60.0f);
+	const Stereo b = render(64.0f);
+	CHECK(sameBits(a.l, a2.l));
+	CHECK_FALSE(sameBits(a.l, b.l));
+	// THE DRIFT VALUE, restated: the hash's salt is 2 tap + ear + 16 (key + 1).
+	Instance inst;
+	inst.set(s);
+	inst.note(64.0f, true);
+	std::vector<float> l(32, 0.0f);
+	std::vector<float> r(32, 0.0f);
+	inst.process(l.data(), r.data(), 32);
+	const double x = 64.0 * 0.6180339887498949;
+	const double phaseEnd = inst.phase() + std::exp2(2.0) / kRate * 16.0 + (x - std::floor(x)) + (-0.5 * 90.0 / 360.0);
+	CHECK(std::fabs(inst.lfo(0, 0) - refLfo(ch::Shape::Drift, phaseEnd, 77, 16u * 65u)) < 1.0e-9);
+	// A RELEASED NOTE KEEPS ITS PHASE: a gate-off context with another pitch does not move it.
+	Instance held;
+	held.set(s);
+	held.note(60.0f, true);
+	held.note(72.0f, false);
+	Instance steady;
+	steady.set(s);
+	steady.note(60.0f, true);
+	CHECK(sameBits(run(held, in).l, run(steady, in).l));
+}
+
+TEST_CASE("Chorus: the sweep outputs are tap 1's value per ear, and both are declared per voice") {
+	for (const ch::Mode mode : { ch::Mode::Chorus, ch::Mode::Wide }) {
+		Instance inst;
+		ch::Settings s = still();
+		s.mode = mode;
+		s.depth = 1.0f;
+		s.poly = true;
+		inst.set(s);
+		inst.note(62.0f, true);
+		std::vector<float> l(48, 0.0f);
+		std::vector<float> r(48, 0.0f);
+		inst.process(l.data(), r.data(), 48);
+		CHECK(std::fabs(static_cast<double>(inst.output(0)) - inst.lfo(0, 0)) < 1.0e-6);
+		CHECK(std::fabs(static_cast<double>(inst.output(1)) - inst.lfo(mode == ch::Mode::Wide ? 0 : 1, 0)) < 1.0e-6);
+		if (mode == ch::Mode::Chorus) {
+			// NOT VACUOUS: the ears' sweeps are 90 degrees apart, so the two outputs differ.
+			CHECK(std::fabs(inst.output(0) - inst.output(1)) > 0.05f);
+		}
+	}
+	for (const auto& o : ch::kOutputs) {
+		CHECK(o.perVoice);
+		CHECK(o.bipolar);
+	}
+}
+
+TEST_CASE("Chorus: a free sweep on the bus is not restarted by a note, a flushed silence or a reset: its phase is the start plus the elapsed ticks") {
+	ch::Settings s;
+	s.seed = 5;
+	s.rateLog2 = 1.0f; // 2 Hz
+	s.depth = 0.7f;
+	Instance inst;
+	inst.set(s);
+	const auto run = [&](size_t n, bool sound) {
+		std::vector<float> l = sound ? noiseOf(n, 141) : std::vector<float>(n, 0.0f);
+		std::vector<float> r = l;
+		inst.process(l.data(), r.data(), static_cast<int>(n));
+	};
+	const double start = refUnit(refHash(5, 0x53544152ull, 0));
+	const double perTick = 2.0 / kRate * 16.0;
+	// A NOTE, THEN SILENCE LONG ENOUGH TO CLEAR THE LINES AND FLUSH (a line is 8192 samples), THEN A RESET, THEN A NEW NOTE.
+	run(1000, true);
+	run(30000, false);
+	REQUIRE(inst.flushed());
+	const double before = inst.phase();
+	inst.reset();
+	run(500, true);
+	// TICKS BEGUN: 1000 + 30000 samples is 1938 ticks (the last one partial), and 500 more after the reset is 32; the last began at index 1969.
+	const double expected = start + 1969.0 * perTick;
+	CHECK(std::fabs(inst.phase() - (expected - std::floor(expected))) < 1.0e-9 + 1.0e-9 * 1969.0);
+	// NOT THE START: after 1969 ticks at 2 Hz the sweep is well away from where the seed begins it.
+	CHECK(std::fabs(inst.phase() - start) > 0.05);
+	CHECK(std::fabs(inst.phase() - before) < 0.1);
+	// A POLY INSTANCE RESTARTS AT ITS DERIVED PHASE: reset then one tick reads the start phase.
+	ch::Settings poly = s;
+	poly.poly = true;
+	Instance voice;
+	voice.set(poly);
+	voice.note(60.0f, true);
+	std::vector<float> l(2000, 0.1f);
+	std::vector<float> r(2000, 0.1f);
+	voice.process(l.data(), r.data(), 2000);
+	voice.reset();
+	voice.set(poly);
+	voice.process(l.data(), r.data(), 16);
+	CHECK(std::fabs(voice.phase() - start) < 1.0e-12);
 }

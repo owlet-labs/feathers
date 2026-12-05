@@ -38,6 +38,7 @@
 #include "mod/dahdsr/dahdsr_types.h"
 #include "mod/lfo/lfo_types.h"
 #include "mod/mseg/mseg_types.h"
+#include "fx/chorus/chorus_types.h"
 #include "fx/phaser/phaser.h"
 #include "fx/spectral/spectral.h"
 #include "fx/spectral/spectral_types.h"
@@ -10561,4 +10562,51 @@ TEST_CASE("a rack pad's note (the reserved pad id) that reaches the synth's own 
 	const std::vector<int32_t> host = run(9);
 	REQUIRE(host.size() == 1); // not blind: the same road ends an ordinary note
 	CHECK(host[0] == 9);
+}
+
+TEST_CASE("CHORUS Poly: each held note runs its own chorus at its own derived phase; a chord is the sum of its notes' single renders, and the bus chorus is not that") {
+	namespace chr = feathers::fx::chorus;
+	constexpr uint32_t kFrames = 16384;
+	constexpr int16_t kKeyG4 = 67;
+	const auto play = [&](bool poly, std::vector<Event> script) {
+		Rig rig;
+		rig.setFilter(feathers::fx::filter::Param::Enabled, 0.0);
+		REQUIRE(feathers::addFxDevice(&rig.chain, chr::kTraits.tag) == 1);
+		chr::Settings s;
+		// BOTH EARS ALIKE, so the rig's mono check (left equals right) holds.
+		s.offsetDegrees = 0.0f;
+		s.poly = poly;
+		s.mix = 1.0f;
+		s.width = 0.0f;
+		s.depth = 0.9f;
+		s.rateLog2 = 1.0f;
+		rig.chain.device[1].row = feathers::toDeviceRow(chr::kTraits.tag, feathers::identityOf(rig.chain.device[1].row), chr::rowOf(s));
+		rig.publishChain();
+		return rig.play(std::move(script), kFrames, 256);
+	};
+	const std::vector<float> c4 = play(true, { noteOn(0, kKeyC4, 1) });
+	const std::vector<float> g4 = play(true, { noteOn(0, kKeyG4, 2) });
+	const std::vector<float> chord = play(true, { noteOn(0, kKeyC4, 1), noteOn(0, kKeyG4, 2) });
+	REQUIRE(c4.size() == chord.size());
+	const float peak = peakOf(chord, 4096, kFrames);
+	REQUIRE(peak > 0.01f);
+	// EVERY NOTE ITS OWN CHORUS: the chord is the two single-note renders added, whatever the sweeps do.
+	float worst = 0.0f;
+	float spread = 0.0f;
+	for (size_t i = 4096; i < chord.size(); ++i) {
+		worst = std::max(worst, std::abs(chord[i] - (c4[i] + g4[i])));
+		spread = std::max(spread, std::abs(c4[i]));
+	}
+	CHECK(spread > 0.01f);
+	CHECK(worst < peak * 2.0e-3f);
+	// THE BUS CHORUS SWEEPS EVERY NOTE ALIKE, so its single-note render is not the Poly one (the note's own phase is the difference).
+	const std::vector<float> busC4 = play(false, { noteOn(0, kKeyC4, 1) });
+	float apart = 0.0f;
+	for (size_t i = 4096; i < busC4.size(); ++i) {
+		apart = std::max(apart, std::abs(busC4[i] - c4[i]));
+	}
+	CHECK(apart > peak * 0.05f);
+	// DETERMINISTIC: the same script twice is the same bits.
+	const std::vector<float> again = play(true, { noteOn(0, kKeyC4, 1), noteOn(0, kKeyG4, 2) });
+	CHECK(again == chord);
 }

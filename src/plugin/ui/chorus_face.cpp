@@ -18,6 +18,7 @@
 #include "plugin/ui/chorus_face.h"
 
 #include <algorithm>
+#include <string>
 
 namespace feathers::ui {
 
@@ -49,6 +50,8 @@ ChorusFace::ChorusFace(Surface surface, backplane::DeviceHost& host, DeviceInsta
 	parent.addChild(sync_.get());
 	monoSafe_ = std::make_unique<FaderPill>(control(P::MonoSafe), control(P::MonoSafeOn), "Mono safe");
 	parent.addChild(monoSafe_.get());
+	poly_ = std::make_unique<SwitchChip>(control(P::Poly), "Poly");
+	parent.addChild(poly_.get());
 	if (window) {
 		shape_ = std::make_unique<SegmentedControl>(control(P::Shape), registry, ch::kShapeNames, notifier);
 		parent.addChild(shape_.get());
@@ -122,6 +125,17 @@ void ChorusFace::applyGates() {
 	if (seed_ != nullptr) {
 		seed_->setEnabled(isLive(P::Seed));
 	}
+	// A GREYED CONTROL SAYS WHY: its tooltip is the declared one and the reason its gate is closed, restored when it opens.
+	const auto say = [&](P p, const char* reason) {
+		const char* declared = ch::kParamDescs[static_cast<size_t>(p)].tooltip;
+		control(p).setTooltipOverride(isLive(p) ? std::string {} : std::string(declared != nullptr ? declared : "") + " Greyed: " + reason);
+	};
+	say(P::Voices, "only Ensemble has a choice of taps, the other modes have two.");
+	say(P::Rate, "a tempo division sets the rate (Sync).");
+	for (const P p : { P::Width, P::Offset, P::MonoSafe, P::MonoSafeOn }) {
+		say(p, "Wide is one wet signal that sums to nothing in mono, so there is nothing for this to act on.");
+	}
+	say(P::Seed, "only the Drift shape reads the Seed.");
 }
 
 ChorusFace::Changes ChorusFace::refresh() {
@@ -175,10 +189,13 @@ float ChorusFace::layOutCard(float left, float top, float width, bool visible) {
 	placeKnobs(row, left, y, width, kCardKnobHeight, visible);
 	y += kCardKnobHeight + kRowGap;
 	const float rowH = std::max(ValueBox::kHeight, kPillHeight);
-	const float syncW = std::floor(width * 0.36f);
+	const float syncW = std::floor(width * 0.30f);
 	sync_->setBounds(left, y + (rowH - ValueBox::kHeight) * 0.5f, syncW, ValueBox::kHeight);
 	sync_->setVisible(visible);
-	monoSafe_->setBounds(left + syncW + kCellGap, y + (rowH - kPillHeight) * 0.5f, std::max(0.0f, width - syncW - kCellGap), kPillHeight);
+	poly_->setBounds(left + syncW + kCellGap, y + (rowH - SwitchChip::kHeight) * 0.5f, kPolyWidth, SwitchChip::kHeight);
+	poly_->setVisible(visible);
+	const float pillLeft = left + syncW + kCellGap + kPolyWidth + kCellGap;
+	monoSafe_->setBounds(pillLeft, y + (rowH - kPillHeight) * 0.5f, std::max(0.0f, left + width - pillLeft), kPillHeight);
 	monoSafe_->setVisible(visible);
 	return y + rowH;
 }
@@ -216,7 +233,9 @@ void ChorusFace::layOutWindow(visage::Bounds area) {
 	sync_->setVisible(true);
 	seed_->setBounds(left + syncW + kCellGap, y + (rowH - ValueBox::kHeight) * 0.5f, syncW, ValueBox::kHeight);
 	seed_->setVisible(true);
-	const float pillLeft = left + 2.0f * (syncW + kCellGap);
+	poly_->setBounds(left + 2.0f * (syncW + kCellGap), y + (rowH - SwitchChip::kHeight) * 0.5f, kPolyWidth, SwitchChip::kHeight);
+	poly_->setVisible(true);
+	const float pillLeft = left + 2.0f * (syncW + kCellGap) + kPolyWidth + kCellGap;
 	monoSafe_->setBounds(pillLeft, y + (rowH - kPillHeight) * 0.5f, std::max(0.0f, left + width - pillLeft), kPillHeight);
 	monoSafe_->setVisible(true);
 }
@@ -226,7 +245,7 @@ void ChorusFace::layOutWindow(visage::Bounds area) {
 //-----------//
 
 std::vector<P> ChorusFace::addressedParams() const {
-	std::vector<P> out { P::Mode, P::Voices, P::Sync, P::MonoSafe, P::MonoSafeOn, P::Delay, P::Depth };
+	std::vector<P> out { P::Mode, P::Voices, P::Sync, P::MonoSafe, P::MonoSafeOn, P::Poly, P::Delay, P::Depth };
 	for (const KnobSlot& k : knobs_) {
 		if (std::find(out.begin(), out.end(), k.param) == out.end()) {
 			out.push_back(k.param);
@@ -251,6 +270,8 @@ visage::Frame* ChorusFace::widgetFor(P p) const {
 		return sync_.get();
 	case P::Seed:
 		return seed_.get();
+	case P::Poly:
+		return poly_.get();
 	case P::MonoSafe:
 	case P::MonoSafeOn:
 		return monoSafe_.get();

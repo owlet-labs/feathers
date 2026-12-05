@@ -59,20 +59,28 @@ public:
 	void prepare(double sampleRate) noexcept {
 		sampleRate_ = sampleRate > 1.0 ? sampleRate : 48000.0;
 		corrCoef_ = static_cast<float>(1.0 - std::exp(-1.0 / (sampleRate_ * 0.3)));
+		// A FRESH INSTANCE (or a new rate) starts its sweep where the seed says; `reset` does not.
+		started_ = false;
+		phase_ = startPhaseOf(left_.seed);
 		reset();
 	}
 
-	/// AS IF JUST SWITCHED ON: lines and filters empty, the phase back at the seed's, the smoothing and the lock forgotten.
+	/// **AS IF JUST SWITCHED ON, EXCEPT FOR THE SWEEP'S PHASE, ON THE BUS.** The lines and filters are emptied and the smoothing and the lock forgotten, but a free-running
+	/// sweep is a CLOCK and not a memory: a host that resets the plugin (a transport start, a stop, a jump) must not restart it, or the sweep's start is heard at every one.
+	/// So the bus keeps its phase. A POLY NOTE'S INSTANCE does restart, at the seed's phase and its note's own step: the instance exists for that note, and its sweep
+	/// starting from a derived phase at note-on is the derivation (a shared clock across notes would need the host's, which a stopped transport does not give).
 	void reset() noexcept {
 		sumLR_ = sumLL_ = sumRR_ = 0.0f;
 		clearAll();
 		lock_.release();
-		started_ = false;
 		primed_ = false;
 		tickPos_ = 0;
 		tapsNow_ = 0;
-		phase_ = startPhaseOf(left_.seed);
 		act_ = 0.0f;
+		if (left_.poly) {
+			started_ = false;
+			phase_ = startPhaseOf(left_.seed);
+		}
 	}
 
 	void setFields(const float* fields, size_t fieldsPresent) noexcept {
@@ -100,6 +108,16 @@ public:
 	}
 
 	void setTransportClock(const device::TransportClock& clock) noexcept { clock_ = clock; }
+	void setNoteContext(const device::NoteContext& note) noexcept {
+		// LATCHED ONLY WHILE A KEY IS HELD, so a releasing voice keeps its note's phase through its tail.
+		if (note.gate && std::isfinite(note.pitchSemitones)) {
+			noteKey_ = std::clamp(static_cast<int>(std::lround(note.pitchSemitones)), 0, 255);
+		}
+	}
+	/// WHAT OUTPUT `o` IS PUTTING OUT: tap 1's sweep value, per ear (Wide has the one wet, so both read the left).
+	[[nodiscard]] float output(size_t o) const noexcept {
+		return static_cast<float>(lfoEnd_[o == 1 && earsNow_ > 1 ? 1 : 0][0]);
+	}
 	void setReadingsSink(device::ReadingsSink sink) noexcept { sink_ = sink; }
 
 	void process(float* left, float* right, int frames) noexcept {
@@ -285,21 +303,24 @@ private:
 		const double phase0 = tickPhase(offsetSamples, cps, inc);
 		lastBasePhase_ = phase0;
 		const double phaseEnd = phase0 + inc * static_cast<double>(kControlTick);
+		// UNDER POLY the note's own step is added to every tap's phase, and to the Drift hash's salt: derived from the key, so the same note sounds the same on every load.
+		const double shift = s.poly && noteKey_ >= 0 ? notePhaseOf(noteKey_) : 0.0;
+		const uint32_t saltAdd = s.poly && noteKey_ >= 0 ? noteSaltOf(noteKey_) : 0u;
 		const bool retap = prime || taps != tapsNow_ || ears != earsNow_;
 		for (int e = 0; e < ears; ++e) {
 			const Settings& es = earSettings(e);
 			const double delaySamples = std::exp2(static_cast<double>(delayLog2_[e])) * sampleRate_;
 			for (int k = 0; k < taps; ++k) {
-				const auto salt = static_cast<uint32_t>(2 * k + e);
+				const auto salt = static_cast<uint32_t>(2 * k + e) + saltAdd;
 				const double offset = earPhaseOffset(e, es.offsetDegrees);
 				const auto delayAt = [&](double base) {
-					const double lfo = lfoValue(s.shape, base + static_cast<double>(k) * step + offset, s.seed, salt);
+					const double lfo = lfoValue(s.shape, base + shift + static_cast<double>(k) * step + offset, s.seed, salt);
 					return sweptDelay(delaySamples, static_cast<double>(depth_[e]), lfo);
 				};
 				dStart_[e][k] = retap ? delayAt(phase0) : dEnd_[e][k];
 				dEnd_[e][k] = delayAt(phaseEnd);
 				dStep_[e][k] = (dEnd_[e][k] - dStart_[e][k]) * (1.0f / static_cast<float>(kControlTick));
-				lfoEnd_[e][k] = lfoValue(s.shape, phaseEnd + static_cast<double>(k) * step + offset, s.seed, salt);
+				lfoEnd_[e][k] = lfoValue(s.shape, phaseEnd + shift + static_cast<double>(k) * step + offset, s.seed, salt);
 			}
 		}
 		tapsNow_ = taps;
@@ -431,6 +452,7 @@ private:
 	float aStart_ = 0.0f;
 	float aEnd_ = 0.0f;
 
+	int noteKey_ = -1;
 	int tapsNow_ = 0;
 	int earsNow_ = 0;
 	float dStart_[2][kMaxTaps] {};
@@ -473,6 +495,7 @@ const device::AudioOps kAudioOps {
     .prepare = [](void* storage, double sampleRate, int) { asOps(storage).prepare(sampleRate); },
     .reset = [](void* storage) { asOps(storage).reset(); },
     .setFields = [](void* storage, const float* fields, size_t fieldsPresent) { asOps(storage).setFields(fields, fieldsPresent); },
+    .setNoteContext = [](void* storage, const device::NoteContext& note) { asOps(storage).setNoteContext(note); },
     .setTransportClock = [](void* storage, const device::TransportClock& clock) { asOps(storage).setTransportClock(clock); },
     .processStereo = [](void* storage, float* left, float* right, int frames) { asOps(storage).process(left, right, frames); },
     .setReadingsSink = [](void* storage, device::ReadingsSink sink) { asOps(storage).setReadingsSink(sink); },
@@ -481,6 +504,23 @@ const device::AudioOps kAudioOps {
 	        asOps(storage).setFieldsR(fieldsR, fieldsPresent, live);
         },
     .holdsTail = [](const void* storage) { return asOps(storage).holdsTail(); },
+};
+
+/// **THE SWEEP AS MODULATION OUTPUTS.** The device's audio table is its engine, so the entries that duplicate it describe the same object; the sweep values are
+/// written by the audio road's own control ticks, and this table's tick has nothing to advance (the engine runs on its own 16-sample tick, from its own samples).
+const device::ModOps kModOps {
+    .stateBytes = sizeof(Chorus),
+    .stateAlign = alignof(Chorus),
+    .construct = [](void* storage) { kAudioOps.construct(storage); },
+    .destruct = [](void* storage) { kAudioOps.destruct(storage); },
+    .prepare = [](void* storage, double sampleRate) { kAudioOps.prepare(storage, sampleRate, device::kDefaultMaxFrames); },
+    .reset = [](void* storage) { kAudioOps.reset(storage); },
+    .setFields = [](void* storage, const float* fields, size_t fieldsPresent) { kAudioOps.setFields(storage, fields, fieldsPresent); },
+    .blockSamples = static_cast<size_t>(device::kTickWindow),
+    .tick = [](void*, const device::ModTickContext&) {},
+    .outputAt = [](const void* storage, size_t output) { return asOps(storage).output(output); },
+    // NO PLAYHEAD: the picture draws the sweep from the row and the published phase.
+    .playhead = nullptr,
 };
 
 } // namespace feathers::fx::chorus

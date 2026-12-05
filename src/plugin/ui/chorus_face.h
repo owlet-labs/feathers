@@ -24,6 +24,7 @@
 #include "plugin/ui/device_control.h"
 #include "plugin/ui/fader_pill.h"
 #include "plugin/ui/knob.h"
+#include "plugin/ui/switch_chip.h"
 #include "plugin/ui/value_box.h"
 #include "plugin/ui/widget_registry.h"
 
@@ -55,6 +56,7 @@ public:
 	static constexpr float kCellGap = 4.0f;
 	static constexpr float kSegmentHeight = 18.0f;
 	static constexpr float kPillHeight = 20.0f;
+	static constexpr float kPolyWidth = 52.0f;
 	static constexpr float kCardKnobDiameter = 28.0f;
 	static constexpr float kCardKnobHeight = Knob::columnHeight(kCardKnobDiameter);
 	static constexpr float kWindowKnobDiameter = 38.0f;
@@ -89,6 +91,7 @@ public:
 	[[nodiscard]] SegmentedControl& voicesControl() const { return *voices_; }
 	[[nodiscard]] FaderPill& monoSafePill() const { return *monoSafe_; }
 	[[nodiscard]] ValueBox& syncBox() const { return *sync_; }
+	[[nodiscard]] SwitchChip& polyChip() const { return *poly_; }
 
 private:
 	void addKnob(fx::chorus::Param p, const char* caption, float diameter, Notifier* notifier, visage::Frame& parent);
@@ -111,6 +114,7 @@ private:
 	std::unique_ptr<ValueBox> sync_;
 	std::unique_ptr<ValueBox> seed_;
 	std::unique_ptr<FaderPill> monoSafe_;
+	std::unique_ptr<SwitchChip> poly_;
 	struct KnobSlot {
 		fx::chorus::Param param;
 		std::unique_ptr<Knob> knob;

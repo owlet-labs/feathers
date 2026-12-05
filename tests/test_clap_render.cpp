@@ -80,6 +80,7 @@
 #include "hosting/hosting_prefs.h"
 #include "hosting/module.h"
 #include "fx/delay/delay_types.h"
+#include "fx/chorus/chorus_types.h"
 #include "fx/featherverb/featherverb_types.h"
 #include "fx/resonate/resonate_types.h"
 #include "fx/resonate/resonate_lanes.h"
@@ -1032,6 +1033,65 @@ TEST_CASE("a reverb's tail keeps the plugin awake: SLEEP is never promised while
 	// And the tail did ring on past the voice: the plugin stayed awake for it (a second or more of blocks).
 	CHECK(blocks > 48000 / static_cast<int>(kFrames));
 	CHECK(slept); // it does sleep in the end: a decaying reverb reaches exact silence
+}
+
+TEST_CASE("a chorus's feedback tail keeps the plugin awake past the last voice, then reaches exact silence: SLEEP is never promised while it sounds") {
+	// The reverb case's road for the chorus: its lines hold what was written to them, and with Feedback 0.5 the repeats ring on after the note's voice is gone.
+	// SLEEP waits for an exactly silent block, which the device reaches (it clears its lines once everything in them has been below the floor for a whole line).
+	// Bus first, then Poly: a Poly chorus ends with its voice slot, so only the silence half is held of it.
+	for (const bool poly : { false, true }) {
+		CAPTURE(poly);
+		HostedPlugin host;
+		const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(
+		    host.plugin()->get_extension(host.plugin(), CLAP_EXT_FEATHERS_TEST_CHAIN));
+		REQUIRE(chain != nullptr);
+		const uint32_t slot = chain->add_device(host.plugin(), feathers::fx::chorus::kTraits.tag);
+		REQUIRE(slot != UINT32_MAX);
+		REQUIRE(chain->set_control(host.plugin(), slot, "Chorus Mix", 1.0));
+		REQUIRE(chain->set_control(host.plugin(), slot, "Chorus Feedback", 0.5));
+		REQUIRE(chain->set_control(host.plugin(), slot, "Chorus Poly", poly ? 1.0 : 0.0));
+		const clap_plugin* p = host.plugin();
+		p->stop_processing(p);
+		p->deactivate(p);
+		REQUIRE(p->activate(p, 48000.0, 1, 4096));
+		REQUIRE(p->start_processing(p));
+
+		constexpr uint32_t kFrames = 256;
+		EventList events;
+		events.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+		host.run(kFrames, events);
+		events.clear();
+		for (int b = 0; b < 20; ++b) {
+			host.run(kFrames, events);
+		}
+		events.pushNote(CLAP_EVENT_NOTE_OFF, 0, 60, 1, 0.0);
+		host.run(kFrames, events);
+		events.clear();
+
+		int blocks = 0;
+		int soundingAfterSleep = 0;
+		bool slept = false;
+		float peakWhenSlept = 0.0f;
+		while (blocks < 30 * 48000 / static_cast<int>(kFrames)) {
+			const clap_process_status status = host.run(kFrames, events);
+			++blocks;
+			if (status == CLAP_PROCESS_SLEEP) {
+				slept = true;
+				host.run(kFrames, events);
+				peakWhenSlept = peakOf(host.left(), kFrames);
+				soundingAfterSleep += peakWhenSlept > 0.0f ? 1 : 0;
+				break;
+			}
+		}
+		CAPTURE(blocks);
+		CAPTURE(peakWhenSlept);
+		CHECK(soundingAfterSleep == 0);
+		CHECK(slept);
+		if (!poly) {
+			// THE BUS LINE KEPT THE PLUGIN AWAKE past the voice: the repeats ring for about a quarter of a second, and the line is cleared a line's length after.
+			CHECK(blocks > 48000 / 10 / static_cast<int>(kFrames));
+		}
+	}
 }
 
 TEST_CASE("a Linear crossover's FIR tail keeps the plugin awake, then reaches exact silence: SLEEP is never promised while it sounds") {
@@ -10956,4 +11016,68 @@ TEST_CASE("synth macros, new patch: a save without the bound Macros 8 loads with
 	const StripMacros added = stripMacrosIn(sm::chainsOf(other.plugin()));
 	CHECK(added.total == 1);
 	CHECK(added.bound == 0);
+}
+
+TEST_CASE("a chorus's free sweep is not restarted by a note after idle, the plugin waking from sleep, or the host's reset: its phase is the elapsed audio's") {
+	// THE ROADS A HOST TAKES WHILE NOTES ARE PLAYED: a new note after the voices went idle and the plugin slept, and the host's `reset()` (a transport start or stop). The bus
+	// chorus's sweep is a clock, so each block moves its published phase by exactly one block of its rate and no road restarts it from the seed's phase.
+	HostedPlugin host;
+	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(
+	    host.plugin()->get_extension(host.plugin(), CLAP_EXT_FEATHERS_TEST_CHAIN));
+	REQUIRE(chain != nullptr);
+	const uint32_t slot = chain->add_device(host.plugin(), feathers::fx::chorus::kTraits.tag);
+	REQUIRE(slot != UINT32_MAX);
+	REQUIRE(chain->set_control(host.plugin(), slot, "Chorus Mix", 1.0));
+	REQUIRE(chain->set_control(host.plugin(), slot, "Chorus Rate", 0.0)); // 1 Hz
+	const clap_plugin* p = host.plugin();
+	p->stop_processing(p);
+	p->deactivate(p);
+	REQUIRE(p->activate(p, 48000.0, 1, 4096));
+	REQUIRE(p->start_processing(p));
+	constexpr uint32_t kFrames = 256;
+	constexpr double kBlockCycles = static_cast<double>(kFrames) / 48000.0; // one block at 1 Hz
+	const auto phase = [&] {
+		float v = -1.0f;
+		REQUIRE(chain->device_reading(p, slot, static_cast<uint32_t>(feathers::fx::chorus::Reading::BasePhase), &v));
+		return static_cast<double>(v);
+	};
+	const auto apart = [](double a, double b) {
+		const double d = std::fabs(a - b);
+		return std::min(d, 1.0 - d);
+	};
+	EventList events;
+	events.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+	host.run(kFrames, events);
+	events.clear();
+	for (int b = 0; b < 40; ++b) {
+		host.run(kFrames, events);
+	}
+	const double held = phase();
+	events.pushNote(CLAP_EVENT_NOTE_OFF, 0, 60, 1, 0.0);
+	host.run(kFrames, events);
+	events.clear();
+	// UNTIL THE PLUGIN SLEEPS: the chorus's line is flushed by then (a quarter of a second of silence after the voice).
+	int blocks = 1;
+	while (blocks < 3000 && host.run(kFrames, events) != CLAP_PROCESS_SLEEP) {
+		++blocks;
+	}
+	REQUIRE(blocks < 3000);
+	++blocks;
+	const double slept = phase();
+	CHECK(apart(slept, held + static_cast<double>(blocks) * kBlockCycles) < 2.0e-4);
+	// THE HOST STOPS CALLING while the plugin sleeps; a new note wakes it, and the sweep carries on from where it was: one block on.
+	events.pushNote(CLAP_EVENT_NOTE_ON, 0, 62, 2, 1.0);
+	host.run(kFrames, events);
+	events.clear();
+	const double woke = phase();
+	CHECK(apart(woke, slept + kBlockCycles) < 2.0e-4);
+	// THE HOST'S RESET: the lines go, the sweep does not restart.
+	p->reset(p);
+	host.run(kFrames, events);
+	CHECK(apart(phase(), woke + kBlockCycles) < 2.0e-4);
+	host.run(kFrames, events);
+	CHECK(apart(phase(), woke + 2.0 * kBlockCycles) < 2.0e-4);
+	// NOT VACUOUS: the sweep has moved a real distance since the first reading, and is not where the seed starts it.
+	CHECK(apart(phase(), held) > 0.1);
+	CHECK(apart(phase(), feathers::fx::chorus::startPhaseOf(1)) > 0.02);
 }

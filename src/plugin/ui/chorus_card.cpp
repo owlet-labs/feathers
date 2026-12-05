@@ -53,7 +53,8 @@ bool ChorusCard::headEnabled() const { return face_->control(ch::Param::Enabled)
 
 void ChorusCard::setModulation(ModState* mod, EditHistory* history) { face_->setModulation(mod, history); }
 
-float ChorusCard::openHeightAt(float) const { return kBodyTop + ChorusFace::cardHeight() + kPad; }
+// THE OUTPUTS STRIP (the two sweeps) takes its rows under the face.
+float ChorusCard::openHeightAt(float cardWidth) const { return kBodyTop + ChorusFace::cardHeight() + kPad + outputStripHeightAt(cardWidth); }
 
 float ChorusCard::laneHeightAt(float cardWidth) const { return folded() ? foldedHeight() : openHeightAt(cardWidth); }
 

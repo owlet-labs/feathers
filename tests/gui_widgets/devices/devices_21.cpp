@@ -218,3 +218,28 @@ TEST_CASE("CHORUS: the correlation and the base phase published by the device re
 	REQUIRE(d.card->updateContent());
 	CHECK_FALSE(plot.drawnHeardForTest());
 }
+
+TEST_CASE("CHORUS: a greyed control's tooltip says why it is greyed, and the declared one comes back when it opens") {
+	DynCardFixture<ui::ChorusCard> d(chr::kTraits.tag);
+	(void)d.card->updateContent();
+	const auto tip = [&](chr::Param p) { return std::string(ui::tooltipOf(&d.card->face().control(p))); };
+	const auto declared = [](chr::Param p) { return std::string(chr::kParamDescs[static_cast<size_t>(p)].tooltip); };
+	// CHORUS MODE: Voices is greyed (only Ensemble has a choice of taps).
+	CHECK(tip(chr::Param::Voices).find("Greyed: only Ensemble") != std::string::npos);
+	CHECK(tip(chr::Param::Voices).find(declared(chr::Param::Voices)) == 0);
+	CHECK(tip(chr::Param::Width) == declared(chr::Param::Width));
+	d.set(static_cast<size_t>(chr::Param::Mode), 1.0f);
+	(void)d.card->updateContent();
+	CHECK(tip(chr::Param::Voices) == declared(chr::Param::Voices));
+	// WIDE: Width, Offset and both Mono safe controls say it is one wet signal.
+	d.set(static_cast<size_t>(chr::Param::Mode), 2.0f);
+	(void)d.card->updateContent();
+	for (const chr::Param p : { chr::Param::Width, chr::Param::Offset, chr::Param::MonoSafe, chr::Param::MonoSafeOn }) {
+		CHECK_MESSAGE(tip(p).find("Greyed: Wide is one wet signal") != std::string::npos, "control ", static_cast<int>(p));
+	}
+	// A TEMPO DIVISION greys Rate.
+	d.set(static_cast<size_t>(chr::Param::Mode), 0.0f);
+	d.set(static_cast<size_t>(chr::Param::Sync), 3.0f);
+	(void)d.card->updateContent();
+	CHECK(tip(chr::Param::Rate).find("Greyed: a tempo division") != std::string::npos);
+}

@@ -18,3 +18,6 @@ param CHOR chorus_lp unit=log_hertz min=9.965784284662087 max=14.287712379549449
 param CHOR chorus_mix unit=percent min=0 max=1 stepped=0
 param CHOR chorus_monosafe_on unit=choice choice=Off|On
 param CHOR chorus_monosafe unit=percent min=0 max=1 stepped=0
+param CHOR chorus_poly unit=choice choice=Off|On
+out CHOR chorus_sweep_l bipolar=1
+out CHOR chorus_sweep_r bipolar=1

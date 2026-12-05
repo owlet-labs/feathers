@@ -5716,6 +5716,62 @@ TEST_CASE("a resting control drives nothing and follows the plugin and a patch's
 	CHECK(fresh.bridge()->fieldAt(id, kBank0) == doctest::Approx(0.25f));
 }
 
+// A PLUGIN THAT TAKES A LOADED STATE ON ITS NEXT FLUSH OR BLOCK, and asks its host for the flush (the specification lets it: a plugin whose state is applied on its audio thread does):
+// the probe in state mode 2 holds the gain its state gave it, unapplied, until the exchange.
+TEST_CASE("a patch loaded while no block runs shows the values its plugin took from the state once the service beat has flushed it, never the defaults it held before") {
+	hosting::Module module;
+	std::string error;
+	REQUIRE_MESSAGE(module.open(kProbePath, error), error);
+	const auto stateMode = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_state_mode"));
+	REQUIRE(stateMode != nullptr);
+	struct Reset {
+		void (*mode)(uint32_t);
+		~Reset() { mode(0); }
+	} reset { stateMode };
+	stateMode(2);
+	setGuestPath(kProbePath);
+	std::vector<uint8_t> body;
+	{
+		rack::InnerChain chain { rack::kRackAxes };
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		const size_t lane = seatPlugin(chain);
+		const DeviceInstanceId id = idIn(chain, lane);
+		const clap_plugin* plugin = rawIn(chain, lane);
+		const auto beat = [&] {
+			runBlock(chain);
+			service(chain, lane);
+			chain.bridge()->drain();
+		};
+		beat();
+		emitValue(plugin, probe::kGainParamId, 1.5);
+		beat();
+		beat();
+		CHECK(chain.bridge()->fieldAt(id, kBank0) == doctest::Approx(0.75f));
+		body = saveChain(chain);
+	}
+	rack::InnerChain fresh { rack::kRackAxes };
+	fresh.prepare(kRate, 4096);
+	fresh.adopt(kPluginCatalogue);
+	REQUIRE(fresh.loadState(body.data(), body.size()));
+	const size_t lane = firstLane(fresh);
+	const DeviceInstanceId id = idIn(fresh, lane);
+	const clap_plugin* plugin = rawIn(fresh, lane);
+	// NO BLOCK RUNS (the engine is stopped): the plugin still holds its default, and has asked to be flushed.
+	CHECK(reportOf(plugin).gain == probe::kGainDefault);
+	// THE SERVICE BEAT ANSWERS THE ASK once the audio has not (kFlushAfter), by the plugin's own exchange.
+	std::this_thread::sleep_for(std::chrono::milliseconds(250));
+	service(fresh, lane);
+	fresh.bridge()->drain();
+	service(fresh, lane);
+	fresh.bridge()->drain();
+	const probe::Report rep = reportOf(plugin);
+	CHECK(rep.flushes >= 1u);
+	CHECK(rep.gain == 1.5);
+	CHECK(rep.valueEvents == 0);
+	CHECK(fresh.bridge()->fieldAt(id, kBank0) == doctest::Approx(0.75f));
+}
+
 // WRITTEN BY AN EARLIER BUILD OF THE HOST, whose bank had sixteen controls given only on asking (read here, never regenerated): Mode on control 0 set to 2 and
 // pinned to a host slot, the gain on control 1 set to 1.2 with a source routed onto it at 0.25.
 TEST_CASE("a rack an earlier build saved with a bank of sixteen loads with its values route and pin and its other parameters are given the next controls") {

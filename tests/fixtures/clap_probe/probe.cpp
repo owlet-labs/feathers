@@ -78,6 +78,9 @@ struct Probe {
 	double gain = probe::kGainDefault;
 	char gainName[CLAP_NAME_SIZE] = "Gain"; ///< what the plugin calls its gain parameter (a test renames it)
 	double mode = probe::kModeDefault;
+	/// A GAIN A LOADED STATE HELD THAT THE PLUGIN HAS NOT YET APPLIED (state mode 2): it takes it on its next flush or block, as a plugin whose state is applied on its audio thread does.
+	bool stateGainWaiting = false;
+	double stateGain = 0.0;
 	clap_id gainId = probe::kGainParamId;
 	double gainMin = probe::kGainMin;
 	double gainMax = probe::kGainMax;
@@ -294,6 +297,8 @@ const clap_plugin_audio_ports kAudioPorts { portCount, portInfo };
 /// FURTHER PARAMETERS AFTER THE TWO, for a list of thousands (`feathers_probe_extra_params`): ids `kExtraParamId` + i; every tenth hidden (i % 10 == 3) or not
 /// automatable (i % 10 == 5), the rest automatable and modulatable.
 std::atomic<uint32_t> gExtraParams { 0 };
+/// WHAT THE PLUGIN'S STATE HOLDS (`feathers_probe_state_mode`): 0 the counter only; 1 the counter and the gain, the gain taken at once on load; 2 the same, the gain taken on the next flush or block, and a flush asked for on load.
+std::atomic<uint32_t> gStateMode { 0 };
 /// WHETHER process WRITES ITS OUTPUT (default yes): off, it returns CONTINUE having touched nothing, as an instrument with no note or a quiet effect may.
 std::atomic<uint32_t> gWriteOutput { 1 };
 uint32_t paramCount(const clap_plugin*) { return 2 + gExtraParams.load(); }
@@ -352,6 +357,10 @@ bool paramText(const clap_plugin*, clap_id, double value, char* out, uint32_t si
 bool paramFromText(const clap_plugin*, clap_id, const char*, double*) { return false; }
 void queuePending(Probe& s, uint16_t type, clap_id id, double value);
 void takeEvents(Probe& s, const clap_input_events* events) {
+	if (s.stateGainWaiting) {
+		s.gain = s.stateGain;
+		s.stateGainWaiting = false;
+	}
 	if (events == nullptr) {
 		return;
 	}
@@ -476,7 +485,15 @@ bool stateSave(const clap_plugin* p, const clap_ostream* stream) {
 	}
 	++s.report.stateSaves;
 	s.report.stateSaveThread = probe::thisThread();
-	return stream->write(stream, bytes, sizeof(bytes)) == static_cast<int64_t>(sizeof(bytes));
+	if (stream->write(stream, bytes, sizeof(bytes)) != static_cast<int64_t>(sizeof(bytes))) {
+		return false;
+	}
+	if (gStateMode.load() == 0) {
+		return true;
+	}
+	uint8_t gainBytes[sizeof(double)];
+	std::memcpy(gainBytes, &s.gain, sizeof(double));
+	return stream->write(stream, gainBytes, sizeof(gainBytes)) == static_cast<int64_t>(sizeof(gainBytes));
 }
 bool stateLoad(const clap_plugin* p, const clap_istream* stream) {
 	Probe& s = self(p);
@@ -496,6 +513,22 @@ bool stateLoad(const clap_plugin* p, const clap_istream* stream) {
 	s.report.counter = counter;
 	++s.report.stateLoads;
 	s.report.stateLoadThread = probe::thisThread();
+	uint8_t gainBytes[sizeof(double)];
+	if (gStateMode.load() != 0 && stream->read(stream, gainBytes, sizeof(gainBytes)) == static_cast<int64_t>(sizeof(gainBytes))) {
+		double held = 0.0;
+		std::memcpy(&held, gainBytes, sizeof(double));
+		if (gStateMode.load() == 1) {
+			s.gain = held;
+		}
+		else {
+			s.stateGain = held;
+			s.stateGainWaiting = true;
+			const auto* params = static_cast<const clap_host_params*>(s.host->get_extension(s.host, CLAP_EXT_PARAMS));
+			if (params != nullptr) {
+				params->request_flush(s.host);
+			}
+		}
+	}
 	return true;
 }
 const clap_plugin_state kState { stateSave, stateLoad };
@@ -1332,6 +1365,7 @@ CLAP_EXPORT void feathers_probe_ask_every_block(uint32_t on) {
 	}
 }
 CLAP_EXPORT void feathers_probe_extra_params(uint32_t n) { gExtraParams.store(n); }
+CLAP_EXPORT void feathers_probe_state_mode(uint32_t mode) { gStateMode.store(mode); }
 /// 0: the probe's process leaves its output alone (the host's buffer is all it has).
 CLAP_EXPORT void feathers_probe_write_output(uint32_t on) { gWriteOutput.store(on); }
 CLAP_EXPORT void feathers_probe_declare(uint32_t variant) { gDeclare.store(variant); }

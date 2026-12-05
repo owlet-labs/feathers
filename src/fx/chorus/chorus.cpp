@@ -121,30 +121,21 @@ public:
 	void setReadingsSink(device::ReadingsSink sink) noexcept { sink_ = sink; }
 
 	void process(float* left, float* right, int frames) noexcept {
-		if (!left_.enabled && act_ <= 0.0f && primed_) {
-			// A DISABLED DEVICE IS A WIRE: the lines go empty once, and the buffers are left as they came.
-			if (!flushed_) {
-				clearAll();
-			}
-			return;
-		}
-		int pos = 0;
-		while (pos < frames) {
-			if (tickPos_ == 0) {
-				beginTick(pos);
-			}
-			const int run = std::min(frames - pos, kControlTick - tickPos_);
-			for (int j = 0; j < run; ++j) {
-				sample(left[pos + j], right[pos + j], tickPos_ + j + 1);
-			}
-			tickPos_ += run;
-			pos += run;
-			if (tickPos_ == kControlTick) {
-				tickPos_ = 0;
-			}
-		}
-		publishReadings();
+		run(frames, [&](int pos, int tp) { sample(left[pos], right[pos], tp); });
 	}
+
+	/// **THE MONO ROAD, FOR A VOICE RENDERED IN ONE CHANNEL** (a host skips a device that has none): the voice is run as the same signal in both ears and the two ears'
+	/// outputs are averaged, so a per-note chorus sounds in a mono chunk (its width, which needs two channels, is not there; the host renders the voice in stereo when a
+	/// stereo route reaches the device).
+	void processMono(float* mono, int frames) noexcept {
+		run(frames, [&](int pos, int tp) {
+			float a = mono[pos];
+			float b = a;
+			sample(a, b, tp);
+			mono[pos] = 0.5f * (a + b);
+		});
+	}
+
 
 	[[nodiscard]] bool holdsTail() const noexcept { return !flushed_ && (left_.enabled || act_ > 0.0f); }
 
@@ -178,6 +169,33 @@ public:
 	[[nodiscard]] bool flushed() const noexcept { return flushed_; }
 
 private:
+	/// THE CONTROL-TICK WALK, shared by both roads: `io(pos, tp)` renders sample `pos` of the call, the `tp`th of its tick.
+	template <typename Io> void run(int frames, Io&& io) noexcept {
+		if (!left_.enabled && act_ <= 0.0f && primed_) {
+			// A DISABLED DEVICE IS A WIRE: the lines go empty once, and the buffers are left as they came.
+			if (!flushed_) {
+				clearAll();
+			}
+			return;
+		}
+		int pos = 0;
+		while (pos < frames) {
+			if (tickPos_ == 0) {
+				beginTick(pos);
+			}
+			const int count = std::min(frames - pos, kControlTick - tickPos_);
+			for (int j = 0; j < count; ++j) {
+				io(pos + j, tickPos_ + j + 1);
+			}
+			tickPos_ += count;
+			pos += count;
+			if (tickPos_ == kControlTick) {
+				tickPos_ = 0;
+			}
+		}
+		publishReadings();
+	}
+
 	/// THE EAR'S OWN ROW: the left ear reads the stored row, the right the right-ear row while a stereo route is live.
 	[[nodiscard]] const Settings& earSettings(int ear) const noexcept { return ear == 1 && stereoLive_ ? right_ : left_; }
 
@@ -498,6 +516,7 @@ const device::AudioOps kAudioOps {
     .setNoteContext = [](void* storage, const device::NoteContext& note) { asOps(storage).setNoteContext(note); },
     .setTransportClock = [](void* storage, const device::TransportClock& clock) { asOps(storage).setTransportClock(clock); },
     .processStereo = [](void* storage, float* left, float* right, int frames) { asOps(storage).process(left, right, frames); },
+    .processMono = [](void* storage, float* mono, int frames) { asOps(storage).processMono(mono, frames); },
     .setReadingsSink = [](void* storage, device::ReadingsSink sink) { asOps(storage).setReadingsSink(sink); },
     .setFieldsR =
         [](void* storage, const float* fieldsR, size_t fieldsPresent, const device::ControlMask& live) {

@@ -10606,7 +10606,75 @@ TEST_CASE("CHORUS Poly: each held note runs its own chorus at its own derived ph
 		apart = std::max(apart, std::abs(busC4[i] - c4[i]));
 	}
 	CHECK(apart > peak * 0.05f);
+	// THE POLY CHORUS REALLY RUNS IN THE VOICES (a mono voice chunk takes the device's mono road; a device without one is skipped): the same chord with Mix 0 is the dry.
+	const auto dryChord = [&] {
+		Rig rig;
+		rig.setFilter(feathers::fx::filter::Param::Enabled, 0.0);
+		REQUIRE(feathers::addFxDevice(&rig.chain, chr::kTraits.tag) == 1);
+		chr::Settings s;
+		s.poly = true;
+		s.mix = 0.0f;
+		rig.chain.device[1].row = feathers::toDeviceRow(chr::kTraits.tag, feathers::identityOf(rig.chain.device[1].row), chr::rowOf(s));
+		rig.publishChain();
+		return rig.play({ noteOn(0, kKeyC4, 1), noteOn(0, kKeyG4, 2) }, kFrames, 256);
+	}();
+	float chorused = 0.0f;
+	for (size_t i = 4096; i < chord.size(); ++i) {
+		chorused = std::max(chorused, std::abs(chord[i] - dryChord[i]));
+	}
+	CHECK(chorused > peak * 0.1f);
 	// DETERMINISTIC: the same script twice is the same bits.
 	const std::vector<float> again = play(true, { noteOn(0, kKeyC4, 1), noteOn(0, kKeyG4, 2) });
 	CHECK(again == chord);
+}
+
+TEST_CASE("CHORUS sweep outputs: under Poly each held note reads its own instance's sweep and a global destination reads the newest note's; on the bus every note reads the one") {
+	namespace chr = feathers::fx::chorus;
+	constexpr int16_t kKeyG4 = 67;
+	for (const bool poly : { true, false }) {
+		CAPTURE(poly);
+		Rig rig;
+		rig.setFilter(feathers::fx::filter::Param::Enabled, 0.0);
+		REQUIRE(feathers::addFxDevice(&rig.chain, chr::kTraits.tag) == 1);
+		chr::Settings s;
+		s.poly = poly;
+		s.rateLog2 = 2.0f; // 4 Hz, so the sweep moves within the case
+		s.offsetDegrees = 0.0f; // both ears alike: the rig holds that left equals right
+		rig.chain.device[1].row = feathers::toDeviceRow(chr::kTraits.tag, feathers::identityOf(rig.chain.device[1].row), chr::rowOf(s));
+		rig.publishChain();
+		auto& lane = rig.synth.laneForTest();
+		rig.play({ noteOn(0, kKeyC4, 1) }, 4096, 256);
+		rig.play({ noteOn(0, kKeyG4, 2) }, 4096, 256);
+		const feathers::DeviceInstanceId id = lane.deviceOfStatePosition(feathers::kLaneChain, 1);
+		const auto published = [&](chr::Out o) { return lane.publishedOutputOf(id, static_cast<size_t>(o)); };
+		const auto forNote = [&](chr::Out o, int32_t note, int16_t key) { return lane.outputForNoteOf(id, static_cast<size_t>(o), note, 0, key); };
+		int apart = 0;
+		int moved = 0;
+		float last = 2.0f;
+		constexpr int kSteps = 60;
+		for (int k = 0; k < kSteps; ++k) {
+			rig.play({}, 1024, 256);
+			const float c = forNote(chr::Out::SweepL, 1, kKeyC4);
+			const float g = forNote(chr::Out::SweepL, 2, kKeyG4);
+			CHECK(std::abs(c) <= 1.0f);
+			CHECK(std::abs(g) <= 1.0f);
+			if (poly) {
+				// A GLOBAL DESTINATION READS THE NEWEST NOTE'S, the rule every per-voice source follows.
+				CHECK(published(chr::Out::SweepL) == g);
+				apart += std::abs(c - g) > 0.05f ? 1 : 0;
+			}
+			else {
+				// THE BUS: ONE SWEEP, THE SAME NUMBER FOR EVERY NOTE.
+				CHECK(c == g);
+				CHECK(published(chr::Out::SweepL) == g);
+			}
+			moved += g != last ? 1 : 0;
+			last = g;
+		}
+		// NOT VACUOUS: the sweep moves, and under Poly the two notes' sweeps are a derived step apart at most steps.
+		CHECK(moved > kSteps / 2);
+		if (poly) {
+			CHECK(apart > kSteps / 2);
+		}
+	}
 }

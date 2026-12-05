@@ -113,6 +113,7 @@ public:
 	}
 	void clock(const dev::TransportClock& c) { ch::kAudioOps.setTransportClock(storage_.data(), c); }
 	void process(float* l, float* r, int frames) { ch::kAudioOps.processStereo(storage_.data(), l, r, frames); }
+	void processMono(float* m, int frames) { ch::kAudioOps.processMono(storage_.data(), m, frames); }
 	void reset() { ch::kAudioOps.reset(storage_.data()); }
 	[[nodiscard]] bool holdsTail() const { return ch::kAudioOps.holdsTail(storage_.data()); }
 	[[nodiscard]] double phase() const { return ch::basePhaseForTest(storage_.data()); }
@@ -1142,4 +1143,41 @@ TEST_CASE("Chorus: a free sweep on the bus is not restarted by a note, a flushed
 	voice.set(poly);
 	voice.process(l.data(), r.data(), 16);
 	CHECK(std::fabs(voice.phase() - start) < 1.0e-12);
+}
+
+TEST_CASE("Chorus: the mono road is the stereo road run on the same signal in both ears, averaged; Wide's wet is not in it") {
+	for (const ch::Mode mode : { ch::Mode::Chorus, ch::Mode::Ensemble, ch::Mode::Wide }) {
+		ch::Settings s;
+		s.mode = mode;
+		s.voices = 3;
+		s.depth = 0.8f;
+		s.mix = 0.7f;
+		s.feedback = 0.2f;
+		s.monoSafeOn = mode != ch::Mode::Wide;
+		s.monoSafe = 0.4f;
+		const std::vector<float> x = noiseOf(6000, 151);
+		Instance stereo;
+		stereo.set(s);
+		std::vector<float> l = x;
+		std::vector<float> r = x;
+		stereo.process(l.data(), r.data(), static_cast<int>(x.size()));
+		Instance mono;
+		mono.set(s);
+		std::vector<float> m = x;
+		mono.processMono(m.data(), static_cast<int>(x.size()));
+		double worst = 0.0;
+		double moved = 0.0;
+		for (size_t i = 0; i < x.size(); ++i) {
+			worst = std::max(worst, static_cast<double>(std::fabs(m[i] - 0.5f * (l[i] + r[i]))));
+			moved = std::max(moved, static_cast<double>(std::fabs(m[i] - x[i])));
+		}
+		CHECK_MESSAGE(worst == 0.0, "mode ", static_cast<int>(mode));
+		if (mode == ch::Mode::Wide) {
+			// ITS WET SUMS TO ZERO: the mono fold is the dry.
+			CHECK(moved < 1.0e-6);
+		}
+		else {
+			CHECK(moved > 0.05);
+		}
+	}
 }

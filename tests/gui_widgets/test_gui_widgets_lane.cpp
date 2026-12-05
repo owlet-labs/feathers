@@ -987,7 +987,10 @@ TEST_CASE("arming a card lights every destination and nothing else") {
 		                                     // and live there only while some sound vocodes.
 		                                     "Additive Vocode Bands", "Additive Vocode Attack", "Additive Vocode Release",
 		                                     // OE2: Sibilance, the Vocode section's knob, greyed until some sound vocodes.
-		                                     "Additive Vocode Sibilance" };
+		                                     "Additive Vocode Sibilance",
+		                                     // THE FM STAGE'S ROUTING (2026-12): a cell the engine zeroes is greyed, and in the default FM patch slot C is Noise,
+		                                     // which has no phase for D to modulate (the stage's greyed-cell case pins every combination).
+		                                     "FM D to C FM" };
 	// AND EVERY SOUND'S IDENTITY (backlog PQ): edit-only destinations, reached by a Relative macro through the tray's
 	// Gamma box and never by a knob that lights for an ordinary source — A32's rule that nothing modulates identity.
 	for (size_t slot = 0; slot < feathers::kMaxSounds; ++slot) {

@@ -455,6 +455,13 @@ add_executable(bench_fm_voice bench_fm_voice.cpp)
 target_link_libraries(bench_fm_voice PRIVATE feathers-dsp feathers-warnings)
 target_include_directories(bench_fm_voice PRIVATE ${CMAKE_SOURCE_DIR}/src)
 
+# FM SOURCE: one FM slot's oscillator as a device, bit for bit the voice's slot.
+add_executable(test_fm_source test_fm_source.cpp)
+target_link_libraries(test_fm_source PRIVATE feathers-fx feathers-warnings)
+target_include_directories(test_fm_source PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)
+target_compile_options(test_fm_source PRIVATE ${FEATHERS_FP_EXACT})
+add_test(NAME fm-source COMMAND test_fm_source)
+
 # THE FM ENGINE THROUGH THE SYNTH: pitch, routing, the engine switch, the budget, the noise's derivation, exact silence after a release.
 add_executable(test_fm_engine test_fm_engine.cpp)
 target_link_libraries(test_fm_engine PRIVATE feathers-synth feathers-warnings)

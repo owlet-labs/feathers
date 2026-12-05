@@ -1,0 +1,256 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the
+ * terms of the GNU General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with this program.
+ * If not, see <https://www.gnu.org/licenses/>.
+ *
+ * --- Additional terms under GNU GPL version 3 section 7 ---
+ * This file requires preservation of the above copyright notice and author attribution
+ * in all copies or substantial portions of this file.
+ */
+
+// FM SOURCE: the device plays one slot of the FM voice. Every case restates the expected samples with a reference `fmx::Voice` driven from the row's values (written out here, not
+// read from the device), and asserts them by value: bit for bit, whatever the host's block cuts.
+
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "doctest.h"
+
+#include "dsp/fm_voice.h"
+#include "fx/fmsource/fm_source_types.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <new>
+#include <vector>
+
+namespace {
+
+namespace fs = feathers::fx::fmsource;
+namespace fmx = feathers::fmx;
+
+constexpr double kRate = 48000.0;
+constexpr int kTotal = 4096;
+
+/// A DEVICE INSTANCE, built through its AudioOps as the rack builds one.
+struct Instance {
+	void* storage = nullptr;
+	Instance() {
+		const feathers::device::AudioOps& ops = fs::kAudioOps;
+		storage = ::operator new(ops.stateBytes, std::align_val_t(ops.stateAlign));
+		ops.construct(storage);
+		ops.prepare(storage, kRate, 256);
+	}
+	~Instance() {
+		fs::kAudioOps.destruct(storage);
+		::operator delete(storage, std::align_val_t(fs::kAudioOps.stateAlign));
+	}
+	Instance(const Instance&) = delete;
+	Instance& operator=(const Instance&) = delete;
+	void setRow(const fs::Settings& s) {
+		const fs::Row row = fs::rowOf(s);
+		fs::kAudioOps.setFields(storage, row.data(), row.size());
+	}
+	void note(float pitch, size_t voice = 0) {
+		fs::kAudioOps.setVoice(storage, voice);
+		fs::kAudioOps.reset(storage);
+		feathers::device::NoteContext n;
+		n.pitchSemitones = pitch;
+		fs::kAudioOps.setNoteContext(storage, n);
+	}
+	/// `frames` samples added onto `inL`/`inR` (silence by default), in calls of `cut`.
+	void render(std::vector<float>& left, std::vector<float>& right, int cut) {
+		const int frames = static_cast<int>(left.size());
+		for (int at = 0; at < frames; at += cut) {
+			const int n = std::min(cut, frames - at);
+			fs::kAudioOps.processStereo(storage, left.data() + at, right.data() + at, n);
+		}
+	}
+};
+
+double hzOf(float pitch) { return 440.0 * std::exp2((static_cast<double>(pitch) - 69.0) / 12.0); }
+
+/// THE REFERENCE: the voice with slot A as the row says and the other three Off, rendered whole.
+std::vector<float> reference(const fs::Settings& s, float pitch, size_t voice) {
+	fmx::Controls c;
+	for (fmx::SlotControls& slot : c.slot) {
+		slot.kind = fmx::Kind::Off;
+		slot.level = 0.0f;
+	}
+	fmx::SlotControls& a = c.slot[0];
+	a.kind = s.kind == 1 ? fmx::Kind::Noise : s.kind == 2 ? fmx::Kind::Sub : fmx::Kind::Basic;
+	a.shapes = { s.sine, s.triangle, s.saw, s.square };
+	a.coarseSemitones = s.coarse;
+	a.fineCents = s.fine;
+	a.level = s.level;
+	a.phaseTurns = s.phase;
+	a.color = s.color;
+	a.octave = -s.octave;
+	c.master = 1.0f;
+	c.width = 0.0f;
+	fmx::Voice v;
+	v.setSampleRate(kRate);
+	v.reset();
+	v.setControls(c);
+	v.noteOn(hzOf(pitch), fs::noiseSeedFor(voice, pitch));
+	std::vector<float> out(kTotal);
+	for (int at = 0; at < kTotal; at += fmx::kMaxHost) {
+		v.renderMono(out.data() + at, fmx::kMaxHost);
+	}
+	return out;
+}
+
+fs::Settings basicMix() {
+	fs::Settings s;
+	s.sine = 0.5f;
+	s.saw = 0.7f;
+	s.coarse = 7.0f;
+	s.fine = 13.0f;
+	s.level = 0.6f;
+	s.phase = 0.25f;
+	return s;
+}
+
+} // namespace
+
+TEST_CASE("fm source: each kind adds exactly the voice's slot, bit for bit, however the host cuts its blocks") {
+	const std::array<fs::Settings, 3> kinds = [] {
+		std::array<fs::Settings, 3> k;
+		k[0] = basicMix();
+		k[1].kind = 1;
+		k[1].color = 0.4f;
+		k[1].level = 0.8f;
+		k[2].kind = 2;
+		k[2].octave = 2;
+		k[2].level = 0.9f;
+		return k;
+	}();
+	for (const fs::Settings& s : kinds) {
+		const std::vector<float> want = reference(s, 57.0f, 3);
+		REQUIRE(std::any_of(want.begin(), want.end(), [](float v) { return v != 0.0f; }));
+		for (const int cut : { 1, 3, 4, 7, 64, 100, 4096 }) {
+			CAPTURE(s.kind);
+			CAPTURE(cut);
+			Instance d;
+			d.setRow(s);
+			d.note(57.0f, 3);
+			std::vector<float> left(kTotal, 0.0f), right(kTotal, 0.0f);
+			d.render(left, right, cut);
+			{
+				const auto m = std::mismatch(left.begin(), left.end(), want.begin());
+				const long at = m.first == left.end() ? -1 : static_cast<long>(m.first - left.begin());
+				CAPTURE(at);
+				CAPTURE(at < 0 ? 0.0f : left[static_cast<size_t>(at)]);
+				CAPTURE(at < 0 ? 0.0f : want[static_cast<size_t>(at)]);
+				CHECK(at < 0);
+			}
+			CHECK(std::memcmp(left.data(), want.data(), want.size() * sizeof(float)) == 0);
+			// BOTH EARS ALIKE.
+			CHECK(std::memcmp(right.data(), want.data(), want.size() * sizeof(float)) == 0);
+		}
+	}
+}
+
+TEST_CASE("fm source: it ADDS to what passes, and switched off leaves the buffer as it found it") {
+	const fs::Settings s = basicMix();
+	const std::vector<float> want = reference(s, 64.0f, 0);
+	Instance d;
+	d.setRow(s);
+	d.note(64.0f);
+	std::vector<float> left(kTotal, 0.25f), right(kTotal, -0.5f);
+	d.render(left, right, 64);
+	for (int i = 0; i < kTotal; ++i) {
+		CAPTURE(i);
+		CAPTURE(want[static_cast<size_t>(i)]);
+		const float expectLeft = 0.25f + want[static_cast<size_t>(i)];
+		REQUIRE(left[static_cast<size_t>(i)] == expectLeft);
+		REQUIRE(right[static_cast<size_t>(i)] == -0.5f + want[static_cast<size_t>(i)]);
+	}
+	fs::Settings off = s;
+	off.enabled = false;
+	Instance e;
+	e.setRow(off);
+	e.note(64.0f);
+	std::vector<float> l2(kTotal, 0.125f), r2(kTotal, 0.125f);
+	e.render(l2, r2, 64);
+	CHECK(std::all_of(l2.begin(), l2.end(), [](float v) { return v == 0.125f; }));
+	CHECK(std::all_of(r2.begin(), r2.end(), [](float v) { return v == 0.125f; }));
+}
+
+TEST_CASE("fm source: the mono road is the left ear, and a new note starts from its own phase") {
+	const fs::Settings s = basicMix();
+	Instance stereo;
+	stereo.setRow(s);
+	stereo.note(60.0f);
+	std::vector<float> l(kTotal, 0.0f), r(kTotal, 0.0f);
+	stereo.render(l, r, 64);
+	Instance mono;
+	mono.setRow(s);
+	mono.note(60.0f);
+	std::vector<float> m(kTotal, 0.0f);
+	for (int at = 0; at < kTotal; at += 64) {
+		fs::kAudioOps.processMono(mono.storage, m.data() + at, 64);
+	}
+	CHECK(std::memcmp(l.data(), m.data(), m.size() * sizeof(float)) == 0);
+	// A SECOND NOTE ON THE SAME INSTANCE (a reset) plays the first note's samples again.
+	stereo.note(60.0f);
+	std::vector<float> l2(kTotal, 0.0f), r2(kTotal, 0.0f);
+	stereo.render(l2, r2, 100);
+	CHECK(std::memcmp(l.data(), l2.data(), l.size() * sizeof(float)) == 0);
+}
+
+TEST_CASE("fm source: the row decodes to the descriptor's defaults, round-trips, and clamps what is out of range") {
+	const fs::Settings defaults = fs::stateOf(fs::Row {}, 0);
+	CHECK(defaults == fs::Settings {});
+	for (size_t i = 0; i < fs::kParamDescs[0].min + std::size(fs::kParamDescs); ++i) {
+		const fs::Row row = fs::rowOf(fs::Settings {});
+		CHECK(row[i] == doctest::Approx(static_cast<float>(fs::kParamDescs[i].def)));
+	}
+	const fs::Settings s = basicMix();
+	CHECK(fs::stateOf(fs::rowOf(s), fs::rowOf(s).size()) == s);
+	fs::Row wild = fs::rowOf(s);
+	wild[static_cast<size_t>(fs::Param::Level)] = 9.0f;
+	wild[static_cast<size_t>(fs::Param::Coarse)] = -1000.0f;
+	wild[static_cast<size_t>(fs::Param::Kind)] = 7.0f;
+	wild[static_cast<size_t>(fs::Param::Fine)] = std::nanf("");
+	const fs::Settings clamped = fs::stateOf(wild, wild.size());
+	CHECK(clamped.level == 1.0f);
+	CHECK(clamped.coarse == -48.0f);
+	CHECK(clamped.kind == 2);
+	CHECK(clamped.fine == 0.0f);
+}
+
+TEST_CASE("fm source: at Level 0 nothing is added, and the output reaches exact zero soon after the level's ramp") {
+	const fs::Settings s = basicMix();
+	Instance d;
+	d.setRow(s);
+	d.note(60.0f);
+	std::vector<float> l(2048, 0.0f), r(2048, 0.0f);
+	d.render(l, r, 256);
+	fs::Settings quiet = s;
+	quiet.level = 0.0f;
+	d.setRow(quiet);
+	std::vector<float> l2(65536, 0.0f), r2(65536, 0.0f);
+	d.render(l2, r2, 256);
+	int last = -1;
+	for (int i = 0; i < 65536; ++i) {
+		if (l2[static_cast<size_t>(i)] != 0.0f) {
+			last = i;
+		}
+	}
+	CAPTURE(last);
+	CHECK(last < 512);
+}

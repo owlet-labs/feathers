@@ -154,6 +154,8 @@ void Voice::reset() {
 	decL_.reset();
 	decR_.reset();
 	rightStale_ = true;
+	silentHost_ = 0;
+	decimatorsCleared_ = false;
 	from_ = to_ = liveOf(target_);
 	rampDone_ = kRampHost;
 }
@@ -173,6 +175,8 @@ void Voice::noteOn(double hz, uint32_t seed) {
 	decL_.reset();
 	decR_.reset();
 	rightStale_ = true;
+	silentHost_ = 0;
+	decimatorsCleared_ = false;
 	from_ = to_ = liveOf(target_);
 	rampDone_ = kRampHost;
 }
@@ -415,6 +419,22 @@ void Voice::render(float* left, float* right, int n, bool stereo) {
 			phase_[si] = phEnd;
 		}
 	}
+	// NOTHING IN THE MIX: the decimators ring out, and then the output is exactly zero (no decimation, state cleared once).
+	const bool anyUsed = used[0] || used[1] || used[2] || used[3];
+	silentHost_ = anyUsed ? 0 : std::min(silentHost_ + n, 2 * kSilentTail);
+	if (silentHost_ > kSilentTail) {
+		if (!decimatorsCleared_) {
+			decL_.reset();
+			decR_.reset();
+			decimatorsCleared_ = true;
+		}
+		std::fill_n(left, n, 0.0f);
+		if (stereo) {
+			std::fill_n(right, n, 0.0f);
+		}
+		return;
+	}
+	decimatorsCleared_ = false;
 	decL_.decimate(mixL.data(), left, n);
 	if (stereo) {
 		decR_.decimate(wide ? mixR.data() : mixL.data(), right, n);

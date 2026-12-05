@@ -34,6 +34,7 @@
 #include "fx/pitch/pitch_types.h"
 #include "fx/harm/harm.h"
 #include "fx/harm/harm_types.h"
+#include "fx/fmsource/fm_source_types.h"
 #include "fx/noise/noise_types.h"
 #include "fx/phaser/phaser_types.h"
 #include "fx/eroder/eroder_types.h"
@@ -1850,6 +1851,31 @@ TEST_CASE("EVERY audio device: the tail reaches exact silence, or is named as on
 			CHECK_MESSAGE(linearLast < silentBlocks / 2, "the Linear crossover is still sounding halfway through the silence on ", who);
 			const bool linearHolds = lin.ops->holdsTail != nullptr && lin.ops->holdsTail(lin.mem);
 			CHECK_FALSE(linearHolds);
+		}
+		if (device::sameTag(desc->traits.tag, fx::fmsource::kTraits.tag)) {
+			// **AN FM SOURCE GENERATES: WITH LEVEL UP IT SOUNDS FOR EVER, BY DESIGN, AND SAYS SO**, as Noise does. At Level 0 nothing is added and the
+			// silence is exact once the level's ramp has been heard going down.
+			CHECK_MESSAGE(lastNonZeroBlock == silentBlocks - 1, "an FM Source at Level > 0 fell silent");
+			CHECK(holdsAtEnd);
+			DeviceRow quietRow = row;
+			quietRow.field[static_cast<size_t>(fx::fmsource::Param::Level)] = 0.0f;
+			dev.fields(quietRow);
+			int quietLast = -1;
+			for (int b = 0; b < 40; ++b) {
+				std::fill(l.begin(), l.end(), 0.0f);
+				std::fill(r.begin(), r.end(), 0.0f);
+				dev.process(l.data(), r.data(), kFrames);
+				for (int i = 0; i < kFrames; ++i) {
+					if (l[i] != 0.0f || r[i] != 0.0f) {
+						quietLast = b;
+						break;
+					}
+				}
+			}
+			CAPTURE(quietLast);
+			CHECK(quietLast < 20); // the level's ramp, and then nothing, to the bit
+			CHECK_FALSE(dev.ops->holdsTail(dev.mem));
+			continue;
 		}
 		if (device::sameTag(desc->traits.tag, fx::noise::kTraits.tag)) {
 			// **NOISE GENERATES: WITH LEVEL UP IT SOUNDS FOR EVER, BY DESIGN, AND SAYS SO** (backlog MZ). The rule's third

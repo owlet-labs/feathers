@@ -42,6 +42,8 @@ inline constexpr int kMaxHost = Halfband4x::kMaxBlock;
 inline constexpr int kMaxInner = kMaxHost * kOversample;
 /// HOW LONG A CONTROL CHANGE TAKES TO ARRIVE, in host samples.
 inline constexpr int kRampHost = 32;
+/// HOST SAMPLES OF SILENCE AFTER WHICH THE DECIMATORS' RING-OUT IS CUT TO EXACT ZERO (the allpass tails are far below audibility long before).
+inline constexpr int kSilentTail = 256;
 /// The highest instantaneous frequency FM may drive a slot to, Hz: the single-modulator rule's cap.
 inline constexpr double kFmTopCapHz = 70000.0;
 
@@ -167,6 +169,10 @@ private:
 	std::array<bool, kSlots> lastLive_ {};
 	/// The right ear's decimator has not run since the left's last mono call: it adopts the left's history, so a width turned up mid-note is click-free.
 	bool rightStale_ = true;
+	/// HOST SAMPLES SINCE A SLOT LAST WAS IN THE MIX (nothing used, so the mixes are zero): once the decimators' tail has rung out (`kSilentTail`) the output is exact zero and they are
+	/// cleared, so a voice with nothing to say is exactly silent ("done" is decided by the output) and costs no decimation.
+	int silentHost_ = 0;
+	bool decimatorsCleared_ = false;
 };
 
 } // namespace feathers::fmx

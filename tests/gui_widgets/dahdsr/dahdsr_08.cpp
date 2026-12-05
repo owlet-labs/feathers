@@ -1611,6 +1611,8 @@ TEST_CASE("explore: on every engine a control only another engine could wake is 
 		{ OscType::BasicShapes, "LLLL----LL-LL-L----" }, // Q/Sy/Fb/P on its Operators page (backlog KV)
 		{ OscType::Additive,    "L--L-----L-LL--LL--" },
 		{ OscType::Pluck,       "---L-----L-LL----LL" },
+		// FM (2026-12): no terrain and no Explore surround: its stage is its own four panels (FmStage), so none of this table's controls is drawn.
+		{ OscType::Fm,          "-----------LL------" }, // the polar pair only, as Stair: the (hidden) Explore stage still holds them
 	};
 	REQUIRE(std::size(kTable) == static_cast<size_t>(OscType::kCount));
 	// PER-SOUND controls grey when the selected sound is parked (its switch is on this face); the engine-wide

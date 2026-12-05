@@ -125,8 +125,10 @@ private:
 	Live to_ {};
 	std::array<Live, kMaxHost> live_ {}; // the controls at each host sample of a call while a ramp runs (built only then)
 	int rampDone_ = kRampHost; ///< host samples of the ramp already rendered
-	double phA_ = 0.0, phB_ = 0.0, phS_ = 0.0;
-	uint32_t rng_ = 1u;
+	/// THE PHASES ARE FIXED POINT (2^64 per cycle): adding is exact and associative, so an idle slot can skip any number of samples in one add and be where it would have been however the calls were cut.
+	uint64_t phA_ = 0, phB_ = 0, phS_ = 0;
+	/// THE NOISE IS A FUNCTION OF THE SEED AND THE SAMPLE COUNT (not a running generator): an idle noise slot only counts.
+	uint64_t noiseSeed_ = 1, noiseCount_ = 0;
 	float noiseState_ = 0.0f;
 	Halfband4x decL_ {};
 	Halfband4x decR_ {};

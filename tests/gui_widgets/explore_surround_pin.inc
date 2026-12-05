@@ -164,3 +164,8 @@
 "Pluck s2 374x539 knob 'Theta' = travel live11 [214 316.5 74 63]",
 "Pluck s2 374x539 knob 'Width' = Pluck Width live11 [0 103.5 74 75]",
 // DRUM (2026-11-05, drum proposal §6), appended: a new engine's surround, taken by FEATHERS_LJ_PIN_WRITE=1; every line above unchanged.
+// FM (2026-12): the Explore stage is hidden on this engine (its stage is FmStage), but holds the polar pair like any engine without flanks; taken by FEATHERS_LJ_PIN_WRITE=1.
+"FM s0 866x534 knob 'Radius' = travel live11 [626 404 74 63]",
+"FM s0 866x534 knob 'Theta' = travel live11 [626 471 74 63]",
+"FM s2 374x539 knob 'Radius' = travel live11 [214 249.5 74 63]",
+"FM s2 374x539 knob 'Theta' = travel live11 [214 316.5 74 63]",

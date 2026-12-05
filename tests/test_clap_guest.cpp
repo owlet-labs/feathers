@@ -31,6 +31,7 @@
 #include "hosting/hosting_prefs.h"
 #include "hosting/module.h"
 #include "hosting/plugin_directory.h"
+#include "hosting/silence_gate.h"
 #include "plugin/editor_lanes.h"
 #include "plugin/gui_bridge.h"
 #include "plugin/synth.h"
@@ -5749,6 +5750,225 @@ TEST_CASE("a resting control drives nothing and follows the plugin and a patch's
 	CHECK(fresh.bridge()->fieldAt(id, kBank0) == doctest::Approx(0.25f));
 }
 
+// A PLUGIN THAT TAKES A LOADED STATE ON ITS NEXT FLUSH OR BLOCK, and asks its host for the flush (the specification lets it: a plugin whose state is applied on its audio thread does):
+// the probe in state mode 2 holds the gain its state gave it, unapplied, until the exchange.
+TEST_CASE("a patch loaded while no block runs shows the values its plugin took from the state once the service beat has flushed it, never the defaults it held before") {
+	hosting::Module module;
+	std::string error;
+	REQUIRE_MESSAGE(module.open(kProbePath, error), error);
+	const auto stateMode = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_state_mode"));
+	REQUIRE(stateMode != nullptr);
+	struct Reset {
+		void (*mode)(uint32_t);
+		~Reset() { mode(0); }
+	} reset { stateMode };
+	stateMode(2);
+	setGuestPath(kProbePath);
+	std::vector<uint8_t> body;
+	{
+		rack::InnerChain chain { rack::kRackAxes };
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		const size_t lane = seatPlugin(chain);
+		const DeviceInstanceId id = idIn(chain, lane);
+		const clap_plugin* plugin = rawIn(chain, lane);
+		const auto beat = [&] {
+			runBlock(chain);
+			service(chain, lane);
+			chain.bridge()->drain();
+		};
+		beat();
+		emitValue(plugin, probe::kGainParamId, 1.5);
+		beat();
+		beat();
+		CHECK(chain.bridge()->fieldAt(id, kBank0) == doctest::Approx(0.75f));
+		body = saveChain(chain);
+	}
+	rack::InnerChain fresh { rack::kRackAxes };
+	fresh.prepare(kRate, 4096);
+	fresh.adopt(kPluginCatalogue);
+	REQUIRE(fresh.loadState(body.data(), body.size()));
+	const size_t lane = firstLane(fresh);
+	const DeviceInstanceId id = idIn(fresh, lane);
+	const clap_plugin* plugin = rawIn(fresh, lane);
+	// NO BLOCK RUNS (the engine is stopped): the plugin still holds its default, and has asked to be flushed.
+	CHECK(reportOf(plugin).gain == probe::kGainDefault);
+	// THE SERVICE BEAT ANSWERS THE ASK once the audio has not (kFlushAfter), by the plugin's own exchange.
+	std::this_thread::sleep_for(std::chrono::milliseconds(250));
+	service(fresh, lane);
+	fresh.bridge()->drain();
+	service(fresh, lane);
+	fresh.bridge()->drain();
+	const probe::Report rep = reportOf(plugin);
+	CHECK(rep.flushes >= 1u);
+	CHECK(rep.gain == 1.5);
+	CHECK(rep.valueEvents == 0);
+	CHECK(fresh.bridge()->fieldAt(id, kBank0) == doctest::Approx(0.75f));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// THE SILENCE GATE OF A HOSTED PLUGIN (hosting/silence_gate.h): a third-party plugin that rings on at a floor nobody hears is written as exact zeros once its input has been
+// silent for its reported tail, no event has gone to it, and its output has stayed below -130 dBFS for a second more; the host's own rule (exact silence decides) is untouched.
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+namespace {
+
+constexpr int kGateFrames = 512;
+/// THE PLUGIN IS RUN IN PIECES of the tick window, and the gate decides after each: the hold is 750 pieces of 64 samples, the piece that completes it is the first written as zeros.
+constexpr int kPiece = device::kTickWindow;
+constexpr int kHoldPieces = static_cast<int>(kRate) / kPiece;
+
+struct GateRig {
+	rack::InnerChain chain { rack::kRackAxes };
+	size_t lane = 0;
+	DeviceInstanceId id = kNoInstance;
+	const clap_plugin* plugin = nullptr;
+	void* storage = nullptr;
+	std::vector<float> out;
+
+	GateRig() {
+		setGuestPath(kProbePath);
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		lane = seatPlugin(chain);
+		id = idIn(chain, lane);
+		plugin = rawIn(chain, lane);
+		storage = storageIn(chain, lane);
+	}
+	/// `blocks` blocks through the chain on the audio thread's stand-in, a sine of `amplitude` in (0: exact silence in); the samples are kept in `out`.
+	void run(int blocks, double amplitude = 0.0) {
+		std::vector<float> in;
+		out.clear();
+		runOnAudioThread(chain, blocks, kGateFrames, in, out, amplitude);
+	}
+};
+
+/// THE FIRST SAMPLE FROM WHICH EVERY LATER SAMPLE IS EXACT ZERO (the size when the last one is not).
+size_t firstZeroFrom(const std::vector<float>& out) {
+	size_t first = out.size();
+	while (first > 0 && out[first - 1] == 0.0f) {
+		--first;
+	}
+	return first;
+}
+
+} // namespace
+
+TEST_CASE("a hosted plugin ringing at a floor below the threshold is written as exact zeros once a second has passed, and is still being run") {
+	GateRig rig;
+	probeExt(rig.plugin).ring(rig.plugin, 1.0e-8, 1.0, 0); // a constant floor, as a dither or a denormal-sized recirculation leaves
+	rig.run(300);
+	const size_t first = firstZeroFrom(rig.out);
+	CAPTURE(first);
+	CHECK(first == static_cast<size_t>((kHoldPieces - 1) * kPiece));
+	for (size_t i = 0; i < first; ++i) {
+		CHECK(rig.out[i] == 1.0e-8f); // the floor itself, passed whole until the gate closes
+	}
+	CHECK_FALSE(fx::plugin::kAudioOps.holdsTail(rig.storage));
+	// THE PLUGIN KEEPS RUNNING BEHIND THE CLOSED GATE: every piece reached it.
+	CHECK(reportOf(rig.plugin).process == static_cast<uint32_t>(300 * kGateFrames / kPiece));
+}
+
+TEST_CASE("the gate waits for the plugin's reported tail and then the hold: it closes after tail plus hold, not at the longer of the two") {
+	GateRig rig;
+	probeExt(rig.plugin).setTail(rig.plugin, 96000, true); // two seconds
+	probeExt(rig.plugin).ring(rig.plugin, 1.0e-8, 1.0, 0);
+	rig.run(1, 0.8); // the input sounds in block 0
+	CHECK(*std::max_element(rig.out.begin(), rig.out.end()) > 0.1f);
+	rig.run(400);
+	const size_t first = firstZeroFrom(rig.out);
+	CAPTURE(first);
+	// The tail (96000 samples of silence) is spent in piece 1499, which ends on it; the hold is counted from that piece, 750 pieces, the last of which is the first zero.
+	CHECK(first == static_cast<size_t>((96000 / kPiece - 1 + kHoldPieces - 1) * kPiece));
+	CHECK(rig.out[first - 1] == 1.0e-8f);
+}
+
+TEST_CASE("a decaying tail keeps the gate open until it has crossed the threshold and then for the hold") {
+	GateRig rig;
+	probeExt(rig.plugin).ring(rig.plugin, 1.0e-3, 0.97, 0); // 3 % less every piece
+	rig.run(300);
+	// 1e-3 * 0.97^k first falls below 3.16e-7 at piece 265 (0.97^264 = 3.22e-4, 0.97^265 = 3.12e-4), and the hold counts from that piece.
+	constexpr int kCross = 265;
+	CHECK(rig.out[kCross * kPiece - 1] >= hosting::kSilenceGateThreshold);
+	CHECK(rig.out[kCross * kPiece] < hosting::kSilenceGateThreshold);
+	CHECK(rig.out[kCross * kPiece] > 0.0f);
+	const size_t first = firstZeroFrom(rig.out);
+	CAPTURE(first);
+	CHECK(first == static_cast<size_t>((kCross + kHoldPieces - 1) * kPiece));
+	CHECK(rig.out[first - 1] > 0.0f); // still the plugin's own, however small
+}
+
+TEST_CASE("a plugin that sustains above the threshold by design keeps the gate open for ever, and one that reports an infinite tail does too") {
+	{
+		GateRig rig;
+		probeExt(rig.plugin).ring(rig.plugin, 1.0e-3, 1.0, 0);
+		rig.run(600);
+		for (const float p : rig.out) {
+			CHECK(p >= 0.99e-3f);
+		}
+	}
+	{
+		GateRig rig;
+		probeExt(rig.plugin).setTail(rig.plugin, 0xFFFFFFFFu, true);
+		probeExt(rig.plugin).ring(rig.plugin, 1.0e-8, 1.0, 0);
+		rig.run(600);
+		for (const float p : rig.out) {
+			CHECK(p == 1.0e-8f);
+		}
+	}
+}
+
+TEST_CASE("a plugin that wakes by itself behind a closed gate is heard from its first sample: that block is passed whole") {
+	GateRig rig;
+	probeExt(rig.plugin).ring(rig.plugin, 1.0e-8, 1.0, 0); // a floor: the gate closes at 47936
+	rig.run(200);
+	REQUIRE(firstZeroFrom(rig.out) == static_cast<size_t>((kHoldPieces - 1) * kPiece));
+	// THE PLUGIN WAKES BY ITSELF, on no input and no event: its output rises to 1e-3 at the start of the next block.
+	probeExt(rig.plugin).ring(rig.plugin, 1.0e-3, 1.0, 0);
+	rig.run(20);
+	for (const float s : rig.out) {
+		CHECK(s == 1.0e-3f); // the onset is not chopped, first sample included, and the gate stays open
+	}
+}
+
+TEST_CASE("input opens a closed gate and the block that carries it is passed whole, then the gate closes again after the hold") {
+	GateRig rig;
+	probeExt(rig.plugin).ring(rig.plugin, 1.0e-8, 1.0, 0);
+	rig.run(200);
+	REQUIRE(rig.out.back() == 0.0f);
+	rig.run(1, 0.8);
+	for (int i = 0; i < kGateFrames; ++i) {
+		const double t = static_cast<double>(i) / kRate;
+		CHECK(rig.out[static_cast<size_t>(i)] == doctest::Approx(0.4 * std::sin(2.0 * std::numbers::pi * 440.0 * t) + 1.0e-8).epsilon(1.0e-5));
+	}
+	rig.run(200);
+	CHECK(rig.out[0] == 1.0e-8f);
+	CHECK(firstZeroFrom(rig.out) == static_cast<size_t>((kHoldPieces - 1) * kPiece));
+	// AN INPUT FAR BELOW THE THRESHOLD IS STILL AN INPUT: the plugin's output stays under it, and the gate stays open for as long as the input is not exactly silent.
+	rig.run(200);
+	REQUIRE(rig.out.back() == 0.0f);
+	rig.run(200, 1.0e-9);
+	CHECK(*std::min_element(rig.out.begin(), rig.out.end()) > 0.0f);
+	CHECK(*std::max_element(rig.out.begin(), rig.out.end()) < hosting::kSilenceGateThreshold);
+
+}
+
+TEST_CASE("an event sent to the plugin opens a closed gate for its block") {
+	GateRig rig;
+	probeExt(rig.plugin).ring(rig.plugin, 1.0e-8, 1.0, 0);
+	REQUIRE(fx::plugin::acquireControl(rig.storage, probe::kGainParamId) == 0);
+	rig.run(200);
+	REQUIRE(rig.out.back() == 0.0f);
+	const uint32_t before = reportOf(rig.plugin).valueEvents;
+	service(rig.chain, rig.lane);
+	rig.chain.bridge()->setField(rig.id, kBank0, 0.9f);
+	rig.chain.bridge()->drain();
+	rig.run(1);
+	CHECK(reportOf(rig.plugin).valueEvents > before); // the value reached the plugin in that block
+	CHECK(rig.out[0] == 1.0e-8f);                     // and the first piece was passed, not silenced
+	rig.run(3);
+	CHECK(rig.out.front() == 1.0e-8f);                // and the hold starts over
+}
+
 // WRITTEN BY AN EARLIER BUILD OF THE HOST, whose bank had sixteen controls given only on asking (read here, never regenerated): Mode on control 0 set to 2 and
 // pinned to a host slot, the gain on control 1 set to 1.2 with a source routed onto it at 0.25.
 TEST_CASE("a rack an earlier build saved with a bank of sixteen loads with its values route and pin and its other parameters are given the next controls") {
@@ -9721,7 +9941,8 @@ struct OutsideGuest {
 	const char* pathVariable;
 	const char* baseVariable;
 	const char* idVariable;
-	/// "bindParam,otherParam,dialX,dialY,width,height": the string ids of two of its parameters, the first one's dial centre, and the editor's size.
+	/// "bindParam,otherParam,dialX,dialY,width,height[,control]": the string ids of two of its parameters, the first one's dial centre, the editor's size, and which
+	/// of the bank's controls the first one is (0 if left out).
 	const char* specVariable;
 	std::string bindParam;
 	std::string otherParam;
@@ -9729,6 +9950,8 @@ struct OutsideGuest {
 	double dialY = 0.0;
 	uint32_t width = 0;
 	uint32_t height = 0;
+	/// Which of the bank's controls the first parameter is (its place among the plugin's parameters; 0 when the spec does not say).
+	size_t control = 0;
 	/// The spec from the environment, or false without one.
 	bool read() {
 		const char* spec = std::getenv(specVariable);
@@ -9743,7 +9966,14 @@ struct OutsideGuest {
 		}
 		bindParam = text.substr(0, a);
 		otherParam = text.substr(a + 1, b - a - 1);
-		return std::sscanf(text.c_str() + b + 1, "%lf,%lf,%u,%u", &dialX, &dialY, &width, &height) == 4;
+		int used = 0;
+		if (std::sscanf(text.c_str() + b + 1, "%lf,%lf,%u,%u%n", &dialX, &dialY, &width, &height, &used) != 4) {
+			return false;
+		}
+		if (const size_t at = b + 1 + static_cast<size_t>(used); at < text.size() && text[at] == ',') {
+			control = static_cast<size_t>(std::strtoul(text.c_str() + at + 1, nullptr, 10)); // an optional seventh number
+		}
+		return true;
 	}
 };
 
@@ -9833,7 +10063,7 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 	int ran = 0;
 	for (const char* letter : { "C", "D" }) {
 		const std::string stem = std::string("FEATHERS_MODDISPLAY_GUEST_") + letter;
-		const std::string pathVariable = stem, baseVariable = stem + "_BASE", idVariable = stem + "_ID", specVariable = stem + "_SPEC";
+		const std::string pathVariable = stem, baseVariable = stem + "_BASE", idVariable = stem + "_ID", specVariable = stem + "_SPEC", valueVariable = stem + "_VALUE";
 		OutsideGuest g {};
 		g.pathVariable = pathVariable.c_str();
 		g.baseVariable = baseVariable.c_str();
@@ -9923,6 +10153,9 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 			optin_param_mod_display r = waitRead(bindId, [](const optin_param_mod_display&) { return true; });
 			CHECK(r.flags == 0u);
 			CHECK(r.host_control == -1);
+			for (int i = 0; i < 80; ++i) {
+				beat(); // the editor's first paint comes after it opens: a photograph before it is black, and "the glow differs from rest" would pass on that alone
+			}
 			const std::string rest = photographHash(guest, "rest");
 
 			// ASSIGNING: every dial says so, the ones nothing stands on may be picked, and the dial is drawn differently (the glow).
@@ -9930,6 +10163,9 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 			r = waitRead(bindId, [](const optin_param_mod_display& v) { return (v.flags & OPTIN_PARAM_MOD_DISPLAY_ASSIGNING) != 0u; });
 			CHECK(r.flags == kBoth);
 			CHECK(waitRead(otherId, [](const optin_param_mod_display& v) { return v.flags != 0u; }).flags == kBoth);
+			for (int i = 0; i < 40; ++i) {
+				beat();
+			}
 			const std::string glowing = photographHash(guest, "glow");
 			CHECK(glowing != rest);
 
@@ -9940,20 +10176,31 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 			REQUIRE(collect(2));
 			CHECK(got[0].phase == OPTIN_PMD_DRAG_BEGIN);
 			CHECK(got[1].phase == OPTIN_PMD_DRAG_END);
-			CHECK(got[0].field == kBank0);
+			CHECK(got[0].field == kBank0 + g.control);
 			fx::plugin::Binding bound;
-			REQUIRE(fx::plugin::bindingOf(rig.storage, 0, &bound));
+			REQUIRE(fx::plugin::bindingOf(rig.storage, g.control, &bound));
 			CHECK(bound.id == bindId);
 			CHECK(fx::plugin::faceInfo(rig.storage).lastTouched == static_cast<int64_t>(bindId));
 			CHECK(value() == before);
 			got.clear();
 
 			// THE REACH: a route of a quarter of the range: the editor reads it and draws a ring.
-			rig.chain.bridge()->setRouteAmount(backplane::Source::output(one, 0), backplane::Destination::control(rig.id, kBank0), 0.25f);
+			rig.chain.bridge()->setRouteAmount(backplane::Source::output(one, 0), backplane::Destination::control(rig.id, kBank0 + g.control), 0.25f);
 			r = waitRead(bindId, [](const optin_param_mod_display& v) { return (v.flags & OPTIN_PARAM_MOD_DISPLAY_MODULATED) != 0u; });
 			CHECK((r.flags & (OPTIN_PARAM_MOD_DISPLAY_MAPPED | OPTIN_PARAM_MOD_DISPLAY_MODULATED)) == (OPTIN_PARAM_MOD_DISPLAY_MAPPED | OPTIN_PARAM_MOD_DISPLAY_MODULATED));
 			CHECK(r.reach_hi_norm == doctest::Approx(0.25));
 			CHECK(r.reach_hi == doctest::Approx(0.25 * (bound.max - bound.min)));
+			if (std::getenv(valueVariable.c_str()) != nullptr) {
+				// A PLUGIN THAT LETS A HOST AUTOMATE AND NOT MODULATE is modulated through its value: the record then carries the base and the live offset, which the editor's mark is
+				// drawn from. (The environment names a build of the plugin made that way.)
+				r = waitRead(bindId, [](const optin_param_mod_display& v) {
+					return (v.value_flags & OPTIN_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET) != 0u && v.live_offset != 0.0;
+				});
+				CHECK(r.value_flags == (OPTIN_PARAM_MOD_DISPLAY_HAS_BASE | OPTIN_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET));
+				CHECK(r.live_offset > 0.0);
+				CHECK(r.live_offset <= r.reach_hi + 1e-9);
+				MESSAGE(g.pathVariable, " live offset ", r.live_offset, " of reach ", r.reach_hi, ", base ", r.base);
+			}
 			for (int i = 0; i < 40; ++i) {
 				beat();
 			}

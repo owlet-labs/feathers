@@ -977,6 +977,50 @@ TEST_CASE("a hosted plugin's flush request wakes a sleeping Feathers once and it
 	everyBlock(0);
 	::unsetenv(feathers::fx::plugin::kPathVariable);
 }
+
+TEST_CASE("a rack holding a hosted plugin that rings at a floor of -160 dBFS is promised SLEEP only over exact silence, and is promised it once the silence gate has closed") {
+	feathers::hosting::setHostingEnabled(true);
+	feathers::fx::plugin::setEnvOverrideAllowed(true);
+	::setenv(feathers::fx::plugin::kPathVariable, FEATHERS_CLAP_PROBE_PATH, 1);
+	HostedPlugin host;
+	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_FEATHERS_TEST_CHAIN));
+	REQUIRE(chain != nullptr);
+	REQUIRE(chain->add_device(host.plugin(), feathers::fx::plugin::kTraits.tag) != UINT32_MAX);
+	const clap_plugin* p = host.plugin();
+	p->stop_processing(p);
+	p->deactivate(p);
+	REQUIRE(p->activate(p, 48000.0, 1, 4096));
+	REQUIRE(p->start_processing(p));
+	feathers::hosting::Module probe;
+	std::string error;
+	REQUIRE_MESSAGE(probe.open(FEATHERS_CLAP_PROBE_PATH, error), error);
+	const auto ring = reinterpret_cast<void (*)(double, double, uint32_t)>(probe.symbol("feathers_probe_ring_last"));
+	REQUIRE(ring != nullptr);
+	ring(1.0e-8, 1.0, 0); // a constant floor, as a dither leaves: never exactly silent by itself
+
+	// THE PROMISE, EVERY BLOCK: a block that returns SLEEP is silent, and so is every block after it. Never before the plugin's output has been below the threshold for a second.
+	constexpr uint32_t kFrames = 256;
+	EventList events;
+	int firstSleep = -1;
+	int soundingAfterSleep = 0;
+	for (int b = 0; b < 3 * 48000 / static_cast<int>(kFrames); ++b) {
+		const clap_process_status status = host.run(kFrames, events);
+		if (status == CLAP_PROCESS_SLEEP) {
+			firstSleep = firstSleep < 0 ? b : firstSleep;
+		}
+		if (firstSleep >= 0 && peakOf(host.left(), kFrames) > 0.0f) {
+			++soundingAfterSleep;
+		}
+		if (status == CLAP_PROCESS_SLEEP) {
+			CHECK(peakOf(host.left(), kFrames) == 0.0f);
+		}
+	}
+	CAPTURE(firstSleep);
+	CHECK(firstSleep >= 48000 / static_cast<int>(kFrames) - 1); // not before the hold
+	CHECK(firstSleep <= 48000 / static_cast<int>(kFrames) + 4);  // and then it does sleep
+	CHECK(soundingAfterSleep == 0);
+	::unsetenv(feathers::fx::plugin::kPathVariable);
+}
 #endif
 
 TEST_CASE("a reverb's tail keeps the plugin awake: SLEEP is never promised while the output is still sounding") {

@@ -324,6 +324,9 @@ struct Extension {
 	int (*assignDragControl)(const clap_plugin* plugin, const char* key, uint32_t phase, double travel);
 	/// The SWING output becomes a stereo pair, or one value again, and the plugin says its list changed.
 	void (*stereoSwing)(const clap_plugin* plugin, bool pair);
+	/// THE PLUGIN ADDS `level` TO EVERY OUTPUT SAMPLE ON ITS OWN after `afterBlocks` blocks, whatever its input, multiplying it by `decayPerBlock` after each block (1 holds it, 0
+	/// ends it): a floor, a decaying tail, a self-oscillation, a wake-up. Level 0 is nothing.
+	void (*ring)(const clap_plugin* plugin, double level, double decayPerBlock, uint32_t afterBlocks);
 };
 
 } // namespace feathers::test::probe

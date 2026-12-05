@@ -2431,6 +2431,14 @@ add_test(NAME fx-chorus COMMAND test_fx_chorus)
 # A CLAP PLUGIN HOSTED AS A RACK DEVICE (src/hosting, src/fx/plugin), against an in-tree probe plugin built here as a real
 # .clap module (tests/fixtures/clap_probe): a stereo gain whose declaration (probe_ext.h) is where every expected value
 # comes from, and whose test extension reports the calls and threads it saw.
+# THE SOAK BATTERY'S OWN TEST PLUGINS (tests/fixtures/soak_bad): ten plugins in one file, one per way of going wrong; tests/soak-host-check.sh asserts the tool's verdict on each.
+if(FEATHERS_BUILD_TOOLS AND NOT WIN32)
+	add_library(soak_bad MODULE fixtures/soak_bad/soak_bad.cpp)
+	set_target_properties(soak_bad PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME "feathers_soak_bad")
+	target_link_libraries(soak_bad PRIVATE feathers-clap-sdk feathers-warnings)
+	add_test(NAME soak-host COMMAND bash ${CMAKE_SOURCE_DIR}/tests/soak-host-check.sh $<TARGET_FILE:soak-host> $<TARGET_FILE:soak_bad>)
+	set_tests_properties(soak-host PROPERTIES TIMEOUT 600)
+endif()
 add_library(clap_probe MODULE fixtures/clap_probe/probe.cpp)
 set_target_properties(clap_probe PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME "feathers_clap_probe")
 target_link_libraries(clap_probe PRIVATE feathers-clap-sdk)

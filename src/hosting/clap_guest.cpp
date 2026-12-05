@@ -683,6 +683,7 @@ bool ClapGuest::processStereo(float* left, float* right, int frames) {
 	p.audio_outputs_count = static_cast<uint32_t>(outBuffers_.size());
 	p.in_events = &inEvents;
 	p.out_events = &outEvents;
+	eventsLastBlock_ = static_cast<uint32_t>(inCount_ + modCount_ + controlCount_);
 	inProcess_.store(true, std::memory_order_release);
 	const clap_process_status status = plugin_->process(plugin_, &p);
 	inProcess_.store(false, std::memory_order_release);

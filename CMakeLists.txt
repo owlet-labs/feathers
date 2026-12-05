@@ -1376,6 +1376,19 @@ endif()
 #
 # The option is declared above the macOS venue block: CMake treats a second option() of the same name
 # as a no-op, but we don't repeat it here.
+# THE HOST SOAK BATTERY (tools/soak-host.cpp): every plugin of a file or folder through our own hosting code, one child process each, with a timeout. Runs on Linux and macOS; the GUI
+# checks need an X connection (Linux): run it under scripts/venue-xvfb.sh. Under -DFEATHERS_SANITIZE=address it is the ASan tool: the child's AddressSanitizer summary becomes the CRASH reason.
+if(FEATHERS_BUILD_TOOLS AND NOT WIN32)
+	add_executable(soak-host tools/soak-host.cpp)
+	target_link_libraries(soak-host PRIVATE feathers-hosting feathers-warnings)
+	if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+		find_package(X11 REQUIRED)
+		target_include_directories(soak-host PRIVATE ${X11_INCLUDE_DIR})
+		target_link_libraries(soak-host PRIVATE ${X11_LIBRARIES})
+		target_compile_definitions(soak-host PRIVATE FEATHERS_SOAK_X11)
+	endif()
+endif()
+
 if(FEATHERS_BUILD_TOOLS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	find_package(X11 REQUIRED)
 	# The atlas control links visage rather than dlopening the plugin — it drives a Canvas directly,

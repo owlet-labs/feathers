@@ -6882,3 +6882,65 @@ TEST_CASE("fm engine: its stage takes Explore's place while the engine is FM, an
 	CHECK(ground->isVisible());
 	CHECK(!fm->isVisible());
 }
+
+#if defined(__linux__)
+TEST_CASE("fm engine: the Explore surface on the FM engine, photographed (FEATHERS_FM_PHOTO=<dir>; unset, the case only checks that the stage is up and fills the surface)") {
+	const char* keep = std::getenv("FEATHERS_FM_PHOTO");
+	EditorFixture f;
+	Display* display = XOpenDisplay(nullptr);
+	REQUIRE(display != nullptr);
+	const int screen = DefaultScreen(display);
+	uint32_t w0 = 0, h0 = 0;
+	REQUIRE(f.gui.getSize(&w0, &h0));
+	::Window parent = XCreateSimpleWindow(display, RootWindow(display, screen), 0, 0, w0, h0, 0, BlackPixel(display, screen), BlackPixel(display, screen));
+	XFlush(display);
+	clap_window window {};
+	window.api = CLAP_WINDOW_API_X11;
+	window.x11 = parent;
+	REQUIRE(f.gui.setParent(&window));
+	XMapWindow(display, parent);
+	XRaiseWindow(display, parent);
+	XFlush(display);
+	const auto pumpFrames = [&](int frames) {
+		for (int slice = 0; slice < frames; ++slice) {
+			f.gui.processEvents();
+			::usleep(4000);
+		}
+	};
+	showSurfaceByHeader(f.gui, ui::StageMode::Surface::Explore);
+	ui::StageRail* rail = f.gui.stageRailForTest();
+	REQUIRE(rail != nullptr);
+	if (rail->collapsed()) {
+		pressStageToggle(*rail);
+	}
+	ParamSet params;
+	params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(static_cast<int>(OscType::Fm)));
+	f.bridge.publish(params);
+	f.bridge.refresh();
+	pumpFrames(30);
+	ui::FmStage* fm = f.gui.fmForTest();
+	REQUIRE(fm != nullptr);
+	CHECK(fm->isVisible());
+	CHECK(fm->width() > 0.0f);
+	if (keep != nullptr) {
+		REQUIRE(capturePpm(parent, std::string(keep) + "/fm_default.ppm").valid());
+	}
+	// B drives A by FM: a square B at a twelfth, index 1.2 cycles, A a saw-and-sine mix.
+	params.setBase(static_cast<clap_id>(ParamId::FmASaw), 0.6);
+	params.setBase(static_cast<clap_id>(ParamId::FmBSine), 0.0);
+	params.setBase(static_cast<clap_id>(ParamId::FmBSquare), 1.0);
+	params.setBase(static_cast<clap_id>(ParamId::FmBCoarse), 19.0);
+	params.setBase(static_cast<clap_id>(ParamId::FmFromB), 1.2);
+	params.setBase(static_cast<clap_id>(ParamId::FmBLevel), 0.35);
+	f.bridge.publish(params);
+	f.bridge.refresh();
+	(void)f.gui.tickForTest();
+	f.root->redrawAll(); // a changed value repaints through the watchers on a tick; a photograph must not be of the frame before it
+	pumpFrames(60);
+	if (keep != nullptr) {
+		REQUIRE(capturePpm(parent, std::string(keep) + "/fm_b_to_a.ppm").valid());
+	}
+	XDestroyWindow(display, parent);
+	XCloseDisplay(display);
+}
+#endif // defined(__linux__)

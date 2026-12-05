@@ -76,6 +76,11 @@ public:
 	static constexpr float kPad = 14.0f;
 	static constexpr float kGap = 12.0f;
 	static constexpr float kFace = 38.0f;
+	static constexpr float kCompactFace = 26.0f;
+	static constexpr float kCompactPad = 8.0f;
+	static constexpr float kCompactTitle = 18.0f;
+	/// What the stage rail's collapse corner takes of the stage's top right.
+	static constexpr float kCornerKeepOut = 26.0f;
 
 private:
 	struct Panel {
@@ -83,7 +88,7 @@ private:
 		visage::Bounds bounds; ///< set by resized
 	};
 	Knob* addKnob(ParamId id, const char* label);
-	void layoutKnobRow(const visage::Bounds& panel, float top, std::vector<visage::Frame*> cells);
+	void layoutKnobRow(const visage::Bounds& panel, float top, std::vector<visage::Frame*> cells, float pad);
 
 	ParamBridge& bridge_;
 	WidgetRegistry& registry_;
@@ -92,6 +97,8 @@ private:
 	std::unique_ptr<SegmentedControl> subOctave_;
 	std::array<std::unique_ptr<FmWavePicture>, 2> pictures_;
 	std::vector<ParamId> params_;
+	bool compact_ = false;
+	size_t panelCount_ = 4;
 	std::array<Panel, 4> panels_ { { { "Osc A", {} }, { "Osc B", {} }, { "Noise and Sub", {} }, { "Routing and mix", {} } } };
 	std::array<Knob*, 8> a_ {};
 	std::array<Knob*, 8> b_ {};

@@ -76,8 +76,8 @@ TEST_CASE("fm stage: every parameter of the engine is on it once, and nothing el
 	}
 }
 
-TEST_CASE("fm stage: the controls sit inside the stage and clear of one another, at the explore stage's size and the perform stage's") {
-	for (const auto& [w, h] : { std::pair { 866.0f, 534.0f }, std::pair { 1072.0f, 560.0f } }) {
+TEST_CASE("fm stage: the controls sit inside the stage and clear of one another, at the explore stage's size, the perform stage's and the editor's own narrow slot (375 px, stacked)") {
+	for (const auto& [w, h] : { std::pair { 866.0f, 534.0f }, std::pair { 1072.0f, 560.0f }, std::pair { 375.0f, 538.0f } }) {
 		CAPTURE(w);
 		FmFixture f(w, h);
 		const auto boxes = f.stage.controlBoundsForTest();

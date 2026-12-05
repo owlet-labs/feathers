@@ -129,39 +129,79 @@ void FmStage::setModulation(ModState* state, EditHistory* history) {
 	}
 }
 
-void FmStage::layoutKnobRow(const visage::Bounds& panel, float top, std::vector<visage::Frame*> cells) {
-	const float inner = panel.width() - 2.0f * kPad;
+void FmStage::layoutKnobRow(const visage::Bounds& panel, float top, std::vector<visage::Frame*> cells, float pad) {
+	const float inner = panel.width() - 2.0f * pad;
 	const float each = inner / 4.0f;
 	for (size_t i = 0; i < cells.size(); ++i) {
 		visage::Frame* cell = cells[i];
 		if (cell == nullptr) {
 			continue;
 		}
-		cell->setBounds(panel.x() + kPad + static_cast<float>(i) * each, top, each, Knob::columnHeight(kFace));
+		cell->setBounds(panel.x() + pad + static_cast<float>(i) * each, top, each, Knob::columnHeight(knobs_.empty() ? kFace : knobs_.front()->faceDiameter()));
 	}
 }
 
 void FmStage::resized() {
 	const float w = width();
 	const float h = height();
+	// TWO LAYOUTS, by the room the editor gives the stage: four panels in a grid where it is wide, and where it is narrow (the editor's own Explore slot is about 375 px) three panels stacked
+	// in one column, Noise, Sub and Routing sharing one, with smaller faces and the wave pictures in the panels' title strips.
+	compact_ = w < 700.0f;
+	const float face = compact_ ? kCompactFace : kFace;
+	for (std::unique_ptr<Knob>& knob : knobs_) {
+		knob->setFaceDiameter(face);
+	}
+	const float rowHeight = Knob::columnHeight(face);
+	if (compact_) {
+		panelCount_ = 3;
+		panels_[2].title = "Mix and routing";
+		const float pad = kCompactPad;
+		const float pw = w - 2.0f * pad;
+		const float gap = 6.0f;
+		const float oscHeight = kCompactTitle + 2.0f * rowHeight + 6.0f;
+		const float mixHeight = std::max(h - 2.0f * pad - 2.0f * gap - 2.0f * oscHeight, kCompactTitle + 3.0f * rowHeight + 40.0f);
+		panels_[0].bounds = { pad, pad, pw, oscHeight };
+		panels_[1].bounds = { pad, pad + oscHeight + gap, pw, oscHeight };
+		panels_[2].bounds = { pad, pad + 2.0f * (oscHeight + gap), pw, mixHeight };
+		for (size_t osc = 0; osc < 2; ++osc) {
+			const visage::Bounds& p = panels_[osc].bounds;
+			// the stage rail's collapse corner sits at the stage's top right: the picture stops short of it
+			pictures_[osc]->setBounds(p.x() + 70.0f, p.y() + 3.0f, p.width() - 70.0f - kCompactPad - kCornerKeepOut, kCompactTitle - 6.0f);
+			const float top = p.y() + kCompactTitle;
+			const auto& k = osc == 0 ? a_ : b_;
+			layoutKnobRow(p, top, { k[0], k[1], k[2], k[3] }, kCompactPad);
+			layoutKnobRow(p, top + rowHeight, { k[4], k[5], k[6], k[7] }, kCompactPad);
+		}
+		const visage::Bounds& p = panels_[2].bounds;
+		float top = p.y() + kCompactTitle;
+		layoutKnobRow(p, top, { noiseSub_[0], noiseSub_[1], noiseSub_[2], routing_[3] }, kCompactPad);
+		top += rowHeight;
+		// THE SUB'S OCTAVE across the panel, named by the draw under it.
+		subOctave_->setBounds(p.x() + kCompactPad, top + 2.0f, p.width() - 2.0f * kCompactPad, 22.0f);
+		top += 36.0f;
+		layoutKnobRow(p, top, { routing_[0], routing_[1], routing_[2], routing_[6] }, kCompactPad);
+		layoutKnobRow(p, top + rowHeight, { routing_[4], routing_[5], nullptr, nullptr }, kCompactPad);
+		return;
+	}
+	panelCount_ = 4;
+	panels_[2].title = "Noise and Sub";
 	const float pw = (w - 2.0f * kPad - kGap) * 0.5f;
 	const float ph = (h - 2.0f * kPad - kGap) * 0.5f;
 	for (size_t i = 0; i < 4; ++i) {
 		panels_[i].bounds = { kPad + static_cast<float>(i % 2) * (pw + kGap), kPad + static_cast<float>(i / 2) * (ph + kGap), pw, ph };
 	}
-	const float rowHeight = Knob::columnHeight(kFace);
 	for (size_t osc = 0; osc < 2; ++osc) {
 		const visage::Bounds& p = panels_[osc].bounds;
 		pictures_[osc]->setBounds(p.x() + kPad, p.y() + kTitleHeight, p.width() - 2.0f * kPad, kPictureHeight);
 		const float top = p.y() + kTitleHeight + kPictureHeight + 8.0f;
 		const auto& k = osc == 0 ? a_ : b_;
-		layoutKnobRow(p, top, { k[0], k[1], k[2], k[3] });
-		layoutKnobRow(p, top + rowHeight + 4.0f, { k[4], k[5], k[6], k[7] });
+		layoutKnobRow(p, top, { k[0], k[1], k[2], k[3] }, kPad);
+		layoutKnobRow(p, top + rowHeight + 4.0f, { k[4], k[5], k[6], k[7] }, kPad);
 	}
 	{
 		const visage::Bounds& p = panels_[2].bounds;
 		const float top = p.y() + kTitleHeight + 8.0f;
-		layoutKnobRow(p, top, { noiseSub_[0], noiseSub_[1], noiseSub_[2], nullptr });
+		layoutKnobRow(p, top, { noiseSub_[0], noiseSub_[1], noiseSub_[2], nullptr }, kPad);
 		// THE SUB'S OCTAVE, a segmented control two cells wide (its three names do not fit one), under the knobs and named by the panel's draw.
 		const float each = (p.width() - 2.0f * kPad) / 4.0f;
 		subOctave_->setBounds(p.x() + kPad, top + rowHeight + 18.0f, 2.0f * each, 26.0f);
@@ -169,8 +209,8 @@ void FmStage::resized() {
 	{
 		const visage::Bounds& p = panels_[3].bounds;
 		const float top = p.y() + kTitleHeight + 8.0f;
-		layoutKnobRow(p, top, { routing_[0], routing_[1], routing_[2], routing_[3] });
-		layoutKnobRow(p, top + rowHeight + 4.0f, { routing_[4], routing_[5], routing_[6], nullptr });
+		layoutKnobRow(p, top, { routing_[0], routing_[1], routing_[2], routing_[3] }, kPad);
+		layoutKnobRow(p, top + rowHeight + 4.0f, { routing_[4], routing_[5], routing_[6], nullptr }, kPad);
 	}
 }
 
@@ -201,7 +241,8 @@ std::vector<visage::Bounds> FmStage::controlBoundsForTest() const {
 void FmStage::draw(visage::Canvas& canvas) {
 	// THE SUB OCTAVE'S NAME, on the line under its control, as a knob's caption sits under its face.
 	const visage::Bounds octave = subOctave_->bounds();
-	for (const Panel& panel : panels_) {
+	for (size_t i = 0; i < panelCount_; ++i) {
+		const Panel& panel = panels_[i];
 		canvas.setColor(kSurface);
 		canvas.roundedRectangle(panel.bounds.x(), panel.bounds.y(), panel.bounds.width(), panel.bounds.height(), kCornerRadius);
 		canvas.setColor(kLine);

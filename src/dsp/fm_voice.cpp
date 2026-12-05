@@ -50,6 +50,18 @@ double cornerHz(float color) { return 100.0 * std::pow(200.0, static_cast<double
 
 } // namespace
 
+double snapSemitones(double semitones) {
+	// The whole-number ratios k and 1/k: above the note the nearest k in semitones is one of the two integers around 2^(x/12); below it, around its reciprocal.
+	const double mag = std::fabs(semitones);
+	const double ratio = std::exp2(mag / 12.0);
+	const double lo = std::max(1.0, std::floor(ratio));
+	const double hi = lo + 1.0;
+	const double sLo = 12.0 * std::log2(lo);
+	const double sHi = 12.0 * std::log2(hi);
+	const double best = (mag - sLo) <= (sHi - mag) ? sLo : sHi;
+	return semitones < 0.0 ? -best : best;
+}
+
 void Voice::setSampleRate(double hostRate) {
 	hostRate_ = hostRate > 0.0 ? hostRate : 48000.0;
 	innerRate_ = hostRate_ * kOversample;
@@ -59,34 +71,86 @@ void Voice::setSampleRate(double hostRate) {
 
 Voice::Live Voice::liveOf(const Controls& c) const {
 	Live l;
-	l.wA = normaliseShapes(c.a.shapes);
-	l.wB = normaliseShapes(c.b.shapes);
-	l.levelA = c.a.level;
-	l.levelB = c.b.level;
-	l.levelN = c.noiseLevel;
-	l.levelS = c.subLevel;
-	l.fmB = c.fmFromB;
-	l.fmN = c.fmFromNoise;
-	l.fmS = c.fmFromSub;
-	l.am = c.amFromB;
-	l.ring = c.ringFromB;
+	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
+		const SlotControls& sc = c.slot[i];
+		SlotLive& s = l.s[i];
+		s.kind = sc.kind;
+		s.level = sc.kind == Kind::Off ? 0.0f : sc.level;
+		s.w = normaliseShapes(sc.shapes);
+		if (sc.kind == Kind::Basic) {
+			const double coarse = c.snap ? snapSemitones(static_cast<double>(sc.coarseSemitones)) : static_cast<double>(sc.coarseSemitones);
+			s.ratio = static_cast<float>(std::exp2((coarse + static_cast<double>(sc.fineCents) / 100.0) / 12.0));
+		}
+		else if (sc.kind == Kind::Sub) {
+			s.ratio = static_cast<float>(std::exp2(static_cast<double>(std::clamp(sc.octave, -2, 0))));
+		}
+		const double corner = std::min(cornerHz(sc.color), 0.45 * innerRate_);
+		s.noiseCoef = static_cast<float>(1.0 - std::exp(-kTwoPi * corner / innerRate_));
+		// A one-pole of white noise has variance coef / (2 - coef) of the white's: restore it, then set the level every colour shares.
+		s.noiseGain = static_cast<float>(std::sqrt((2.0 - static_cast<double>(s.noiseCoef)) / static_cast<double>(s.noiseCoef)) * 0.6);
+	}
+	// A ROUTE FROM AN OFF SLOT IS NOTHING (it has no signal), and FM into a Noise slot is nothing (it has no phase): both are zero here, so the render and the idle test read the truth.
+	for (int to = 0; to < kSlots - 1; ++to) {
+		for (int from = to + 1; from < kSlots; ++from) {
+			Route r = c.route[static_cast<size_t>(routeIndex(to, from))];
+			if (c.slot[static_cast<size_t>(from)].kind == Kind::Off || c.slot[static_cast<size_t>(to)].kind == Kind::Off) {
+				r = {};
+			}
+			else if (c.slot[static_cast<size_t>(to)].kind == Kind::Noise) {
+				r.fm = 0.0f;
+			}
+			l.route[static_cast<size_t>(routeIndex(to, from))] = r;
+		}
+	}
+	for (size_t r = 0; r < static_cast<size_t>(kRoutes); ++r) {
+		l.fmMask = static_cast<uint8_t>(l.fmMask | (l.route[r].fm != 0.0f ? 1u << r : 0u));
+		l.arMask = static_cast<uint8_t>(l.arMask | (l.route[r].am != 0.0f || l.route[r].ring != 0.0f ? 1u << r : 0u));
+	}
+	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
+		l.levelMask = static_cast<uint8_t>(l.levelMask | (l.s[i].level != 0.0f ? 1u << i : 0u));
+	}
 	l.master = c.master;
 	l.width = c.width;
-	l.ratioA = static_cast<float>(std::exp2((static_cast<double>(c.a.coarseSemitones) + static_cast<double>(c.a.fineCents) / 100.0) / 12.0));
-	l.ratioB = static_cast<float>(std::exp2((static_cast<double>(c.b.coarseSemitones) + static_cast<double>(c.b.fineCents) / 100.0) / 12.0));
-	l.subRatio = static_cast<float>(std::exp2(static_cast<double>(std::clamp(c.subOctave, -2, 0))));
-	const double corner = std::min(cornerHz(c.noiseColor), 0.45 * innerRate_);
-	l.noiseCoef = static_cast<float>(1.0 - std::exp(-kTwoPi * corner / innerRate_));
-	// A one-pole of white noise has variance coef / (2 - coef) of the white's: restore it, then set the level every colour shares.
-	l.noiseGain = static_cast<float>(std::sqrt((2.0 - static_cast<double>(l.noiseCoef)) / static_cast<double>(l.noiseCoef)) * 0.6);
+	l.wide = c.width != 0.0f;
 	return l;
 }
 
+namespace {
+
+/// THE CONTROLS PART WAY FROM `a` TO `b` (t 0..1). A kind is not blended: the slot is the target's unless that is Off, when it is the source's for as long as the level fades out.
+template <class Live>
+Live blendLive(const Live& a, const Live& b, float t) {
+	Live o = b;
+	for (size_t i = 0; i < a.s.size(); ++i) {
+		auto& s = o.s[i];
+		const auto& x = a.s[i];
+		const auto& y = b.s[i];
+		s.kind = y.kind != Kind::Off ? y.kind : x.kind;
+		s.w = { mixf(x.w.sine, y.w.sine, t), mixf(x.w.triangle, y.w.triangle, t), mixf(x.w.saw, y.w.saw, t), mixf(x.w.square, y.w.square, t) };
+		s.level = mixf(x.level, y.level, t);
+		s.ratio = mixf(x.ratio, y.ratio, t);
+		s.noiseCoef = mixf(x.noiseCoef, y.noiseCoef, t);
+		s.noiseGain = mixf(x.noiseGain, y.noiseGain, t);
+	}
+	for (size_t r = 0; r < a.route.size(); ++r) {
+		o.route[r] = { mixf(a.route[r].fm, b.route[r].fm, t), mixf(a.route[r].am, b.route[r].am, t), mixf(a.route[r].ring, b.route[r].ring, t) };
+	}
+	o.master = mixf(a.master, b.master, t);
+	o.width = mixf(a.width, b.width, t);
+	o.fmMask = static_cast<uint8_t>(a.fmMask | b.fmMask);
+	o.arMask = static_cast<uint8_t>(a.arMask | b.arMask);
+	o.levelMask = static_cast<uint8_t>(a.levelMask | b.levelMask);
+	o.wide = a.wide || b.wide;
+	return o;
+}
+
+} // namespace
+
 void Voice::reset() {
-	phA_ = phB_ = phS_ = 0;
-	noiseSeed_ = 1;
-	noiseCount_ = 0;
-	noiseState_ = 0.0f;
+	phase_.fill(0);
+	noiseSeed_.fill(1);
+	noiseCount_.fill(0);
+	noiseState_.fill(0.0f);
 	decL_.reset();
 	decR_.reset();
 	rightStale_ = true;
@@ -96,16 +160,16 @@ void Voice::reset() {
 
 void Voice::noteOn(double hz, uint32_t seed) {
 	noteHz_ = hz;
-	phA_ = fixedStep(static_cast<double>(target_.a.phaseTurns));
-	phB_ = fixedStep(static_cast<double>(target_.b.phaseTurns));
-	phS_ = 0;
-	uint32_t z = seed * 2654435761u + 0x9E3779B9u;
-	z ^= z >> 15;
-	z *= 2246822519u;
-	z ^= z >> 13;
-	noiseSeed_ = (static_cast<uint64_t>(z) << 32) | static_cast<uint64_t>(z * 2654435761u);
-	noiseCount_ = 0;
-	noiseState_ = 0.0f;
+	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
+		phase_[i] = fixedStep(static_cast<double>(target_.slot[i].phaseTurns));
+		uint32_t z = (seed + static_cast<uint32_t>(i) * 0x85EBCA6Bu) * 2654435761u + 0x9E3779B9u;
+		z ^= z >> 15;
+		z *= 2246822519u;
+		z ^= z >> 13;
+		noiseSeed_[i] = (static_cast<uint64_t>(z) << 32) | static_cast<uint64_t>(z * 2654435761u);
+		noiseCount_[i] = 0;
+		noiseState_[i] = 0.0f;
+	}
 	decL_.reset();
 	decR_.reset();
 	rightStale_ = true;
@@ -115,28 +179,10 @@ void Voice::noteOn(double hz, uint32_t seed) {
 
 void Voice::setControls(const Controls& c) {
 	// FROM WHERE THE RAMP NOW STANDS, so a second change in mid-ramp does not jump.
-	const float t = static_cast<float>(rampDone_) / static_cast<float>(kRampHost);
 	const Live next = liveOf(c);
 	Live now = to_;
 	if (rampDone_ < kRampHost) {
-		now.wA = { mixf(from_.wA.sine, to_.wA.sine, t), mixf(from_.wA.triangle, to_.wA.triangle, t), mixf(from_.wA.saw, to_.wA.saw, t), mixf(from_.wA.square, to_.wA.square, t) };
-		now.wB = { mixf(from_.wB.sine, to_.wB.sine, t), mixf(from_.wB.triangle, to_.wB.triangle, t), mixf(from_.wB.saw, to_.wB.saw, t), mixf(from_.wB.square, to_.wB.square, t) };
-		now.levelA = mixf(from_.levelA, to_.levelA, t);
-		now.levelB = mixf(from_.levelB, to_.levelB, t);
-		now.levelN = mixf(from_.levelN, to_.levelN, t);
-		now.levelS = mixf(from_.levelS, to_.levelS, t);
-		now.fmB = mixf(from_.fmB, to_.fmB, t);
-		now.fmN = mixf(from_.fmN, to_.fmN, t);
-		now.fmS = mixf(from_.fmS, to_.fmS, t);
-		now.am = mixf(from_.am, to_.am, t);
-		now.ring = mixf(from_.ring, to_.ring, t);
-		now.master = mixf(from_.master, to_.master, t);
-		now.width = mixf(from_.width, to_.width, t);
-		now.ratioA = mixf(from_.ratioA, to_.ratioA, t);
-		now.ratioB = mixf(from_.ratioB, to_.ratioB, t);
-		now.subRatio = mixf(from_.subRatio, to_.subRatio, t);
-		now.noiseCoef = mixf(from_.noiseCoef, to_.noiseCoef, t);
-		now.noiseGain = mixf(from_.noiseGain, to_.noiseGain, t);
+		now = blendLive(from_, to_, static_cast<float>(rampDone_) / static_cast<float>(kRampHost));
 	}
 	from_ = now;
 	to_ = next;
@@ -171,166 +217,207 @@ void Voice::render(float* left, float* right, int n, bool stereo) {
 	if (!steady) {
 		for (int i = 0; i < n; ++i) {
 			const int step = rampDone_ + i + 1;
-			if (step >= kRampHost) {
-				live[static_cast<size_t>(i)] = to_;
-				continue;
-			}
-			const float t = static_cast<float>(step) / static_cast<float>(kRampHost);
-			Live& l = live[static_cast<size_t>(i)];
-			l = to_;
-			l.wA = { mixf(from_.wA.sine, to_.wA.sine, t), mixf(from_.wA.triangle, to_.wA.triangle, t), mixf(from_.wA.saw, to_.wA.saw, t), mixf(from_.wA.square, to_.wA.square, t) };
-			l.wB = { mixf(from_.wB.sine, to_.wB.sine, t), mixf(from_.wB.triangle, to_.wB.triangle, t), mixf(from_.wB.saw, to_.wB.saw, t), mixf(from_.wB.square, to_.wB.square, t) };
-			l.levelA = mixf(from_.levelA, to_.levelA, t);
-			l.levelB = mixf(from_.levelB, to_.levelB, t);
-			l.levelN = mixf(from_.levelN, to_.levelN, t);
-			l.levelS = mixf(from_.levelS, to_.levelS, t);
-			l.fmB = mixf(from_.fmB, to_.fmB, t);
-			l.fmN = mixf(from_.fmN, to_.fmN, t);
-			l.fmS = mixf(from_.fmS, to_.fmS, t);
-			l.am = mixf(from_.am, to_.am, t);
-			l.ring = mixf(from_.ring, to_.ring, t);
-			l.master = mixf(from_.master, to_.master, t);
-			l.width = mixf(from_.width, to_.width, t);
-			l.ratioA = mixf(from_.ratioA, to_.ratioA, t);
-			l.ratioB = mixf(from_.ratioB, to_.ratioB, t);
-			l.subRatio = mixf(from_.subRatio, to_.subRatio, t);
-			l.noiseCoef = mixf(from_.noiseCoef, to_.noiseCoef, t);
-			l.noiseGain = mixf(from_.noiseGain, to_.noiseGain, t);
+			live[static_cast<size_t>(i)] = step >= kRampHost ? to_ : blendLive(from_, to_, static_cast<float>(step) / static_cast<float>(kRampHost));
 		}
 	}
 	const auto at = [&](int host) -> const Live& { return steady ? to_ : live[static_cast<size_t>(host)]; };
 	rampDone_ = std::min(kRampHost, rampDone_ + n);
 
-	// WHICH SLOTS DO ANYTHING THIS CALL: one that is out of the mix and reaches nothing is not rendered (its phase, or the noise stream, goes on by the same steps, so what a call
-	// sounds like never depends on which slots stood idle before it). A slot counts as live if either end of a ramp makes it so.
-	const auto live2 = [&](auto&& pick) { return pick(to_) || (!steady && pick(from_)); };
-	const bool useB = live2([](const Live& l) { return l.levelB != 0.0f || l.fmB != 0.0f || l.am != 0.0f || l.ring != 0.0f; });
-	const bool useN = live2([](const Live& l) { return l.levelN != 0.0f || l.fmN != 0.0f; });
-	const bool useS = live2([](const Live& l) { return l.levelS != 0.0f || l.fmS != 0.0f; });
-	const bool useMod = live2([](const Live& l) { return l.fmB != 0.0f || l.fmN != 0.0f || l.fmS != 0.0f; });
-	const bool useAmRing = live2([](const Live& l) { return l.am != 0.0f || l.ring != 0.0f; });
-
-	// A's MIP, ONCE FOR THE CALL, for the highest frequency FM can drive it to; the indices are scaled so that stays under the cap.
-	const double fA = noteHz_ * static_cast<double>(std::max(from_.ratioA, to_.ratioA));
-	const double fB = noteHz_ * static_cast<double>(std::max(from_.ratioB, to_.ratioB));
-	const double fS = noteHz_ * static_cast<double>(std::max(from_.subRatio, to_.subRatio));
-	const bool noiseFm = std::max(from_.fmN, to_.fmN) != 0.0f;
-	const double fN = noiseFm ? std::min(cornerHz(target_.noiseColor), 0.45 * innerRate_) : 0.0; // a power per call, so only where noise reaches A
-	const double deviation = kTwoPi * (static_cast<double>(std::max(from_.fmB, to_.fmB)) * fB + static_cast<double>(std::max(from_.fmN, to_.fmN)) * fN
-	                                   + static_cast<double>(std::max(from_.fmS, to_.fmS)) * fS);
-	float scale = 1.0f;
-	if (deviation > 0.0) {
-		scale = static_cast<float>(std::clamp((kFmTopCapHz - fA) / deviation, 0.0, 1.0));
+	// WHAT EACH SLOT IS THIS CALL: the target's kind, or while it fades out to Off the kind it was.
+	std::array<Kind, kSlots> kind {};
+	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
+		kind[i] = to_.s[i].kind != Kind::Off ? to_.s[i].kind : (steady ? Kind::Off : from_.s[i].kind);
 	}
-	const double topA = std::min(fA + deviation * static_cast<double>(scale), kFmTopCapHz);
-	const int mipA = shapesMipFor(topA, hostRate_);
-	const int mipB = useB ? shapesMipFor(fB, hostRate_) : 0;
-	lastMip_ = mipA;
-	lastFmScale_ = scale;
+	// EITHER END OF A RAMP counts: a thing is live if the controls it ramps from or to make it so (the masks of a mid-ramp `from_` already hold both of its ends).
+	const uint8_t fmMask = static_cast<uint8_t>(to_.fmMask | (steady ? 0 : from_.fmMask));
+	const uint8_t arMask = static_cast<uint8_t>(to_.arMask | (steady ? 0 : from_.arMask));
+	const uint8_t levelMask = static_cast<uint8_t>(to_.levelMask | (steady ? 0 : from_.levelMask));
+	const bool anyWidth = to_.wide || (!steady && from_.wide);
+	const auto hasFm = [&](int to, int from) { return ((fmMask >> routeIndex(to, from)) & 1u) != 0; };
+	const auto hasAmRing = [&](int to, int from) { return ((arMask >> routeIndex(to, from)) & 1u) != 0; };
+	// WHICH SLOTS DO ANYTHING: one that is out of the mix and reaches nothing is not rendered (its phase, or its noise stream, goes on by the same steps, so what a call sounds like
+	// never depends on which slots stood idle before it). Off moves nothing and costs nothing. A modulator is used when a used slot takes from it.
+	std::array<bool, kSlots> used {};
+	std::array<bool, kSlots> source {}; // some used slot takes from it: its signal is kept for them
+	for (int i = 0; i < kSlots; ++i) {
+		const size_t si = static_cast<size_t>(i);
+		if (kind[si] == Kind::Off) {
+			continue;
+		}
+		bool u = ((levelMask >> i) & 1u) != 0;
+		for (int to = 0; to < i; ++to) {
+			if (used[static_cast<size_t>(to)] && (hasFm(to, i) || hasAmRing(to, i))) {
+				u = true;
+				source[si] = true;
+			}
+		}
+		used[si] = u;
+	}
+	// THE TWO EARS DIFFER only where Width is up and an FM reaches (directly, or through a slot that differs): those are rendered twice.
+	const bool wide = stereo && anyWidth;
+	std::array<bool, kSlots> dep {};
+	if (wide) {
+		for (int i = kSlots - 2; i >= 0; --i) {
+			const size_t si = static_cast<size_t>(i);
+			for (int from = i + 1; from < kSlots; ++from) {
+				const size_t sf = static_cast<size_t>(from);
+				if (used[si] && used[sf] && (hasFm(i, from) || (dep[sf] && hasAmRing(i, from)))) {
+					dep[si] = true;
+				}
+			}
+		}
+	}
 
-	alignas(16) std::array<float, kMaxInner> bBuf, nBuf, sBuf, mBuf, aBufL, aBufR, mixL, mixR;
+	// EACH RECEIVING SLOT'S MIP, ONCE FOR THE CALL, for the highest frequency FM can drive it to; the indices are scaled so that stays under the cap.
+	std::array<double, kSlots> freqHz {}; // the most each slot's own frequency can be, Hz (a noise slot: its corner, a power, so only where FM takes from it)
+	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
+		if (!used[i]) {
+			continue;
+		}
+		if (kind[i] == Kind::Noise) {
+			freqHz[i] = source[i] ? std::min(cornerHz(target_.slot[i].color), 0.45 * innerRate_) : 0.0;
+		}
+		else {
+			freqHz[i] = noteHz_ * static_cast<double>(std::max(from_.s[i].ratio, to_.s[i].ratio));
+		}
+	}
+	std::array<float, kSlots> scale { 1.0f, 1.0f, 1.0f, 1.0f };
+	std::array<int, kSlots> mip {};
+	for (int to = 0; to < kSlots; ++to) {
+		const size_t st = static_cast<size_t>(to);
+		lastLive_[st] = used[st];
+		if (!used[st]) {
+			continue;
+		}
+		double deviation = 0.0;
+		for (int from = to + 1; from < kSlots; ++from) {
+			if (hasFm(to, from) && used[static_cast<size_t>(from)]) {
+				const Route& a = from_.route[static_cast<size_t>(routeIndex(to, from))];
+				const Route& b = to_.route[static_cast<size_t>(routeIndex(to, from))];
+				deviation += kTwoPi * static_cast<double>(std::max(a.fm, b.fm)) * freqHz[static_cast<size_t>(from)];
+			}
+		}
+		double top = freqHz[st];
+		if (deviation > 0.0) {
+			scale[st] = static_cast<float>(std::clamp((kFmTopCapHz - freqHz[st]) / deviation, 0.0, 1.0));
+			top = std::min(freqHz[st] + deviation * static_cast<double>(scale[st]), kFmTopCapHz);
+		}
+		mip[st] = kind[st] == Kind::Basic ? shapesMipFor(top, hostRate_) : 0;
+		lastMip_[st] = mip[st];
+		lastFmScale_[st] = scale[st];
+	}
+
+	alignas(16) std::array<std::array<std::array<float, kMaxInner>, 2>, kSlots> buf; // [slot][ear]
+	alignas(16) std::array<float, kMaxInner> mixL, mixR;
 	const double innerHz = 1.0 / innerRate_;
-	// SUB, NOISE AND B, each into its own buffer (the order is fixed: no slot takes from a later one).
-	if (useS) {
-		for (int h = 0; h < n; ++h) {
-			const uint64_t inc = fixedStep(noteHz_ * static_cast<double>(at(h).subRatio) * innerHz);
-			for (int k = 0; k < kOversample; ++k) {
-				phS_ += inc;
-				sBuf[static_cast<size_t>(4 * h + k)] = fm::evalCarrier(phaseOf(phS_));
+	std::fill_n(mixL.data(), inner, 0.0f);
+	if (wide) {
+		std::fill_n(mixR.data(), inner, 0.0f);
+	}
+
+
+	// THE SLOTS, D BACK TO A: a slot takes only from later ones, so what it takes is already rendered.
+	for (int i = kSlots - 1; i >= 0; --i) {
+		const size_t si = static_cast<size_t>(i);
+		if (kind[si] == Kind::Off) {
+			continue;
+		}
+		if (!used[si]) {
+			// Idle: the same amount of time passes, in one step where the controls are steady.
+			if (kind[si] == Kind::Noise) {
+				noiseCount_[si] += static_cast<uint64_t>(inner);
+			}
+			else if (steady) {
+				phase_[si] += static_cast<uint64_t>(4 * n) * fixedStep(noteHz_ * static_cast<double>(to_.s[si].ratio) * innerHz); // the same sum, exactly
+			}
+			else {
+				for (int h = 0; h < n; ++h) {
+					phase_[si] += 4 * fixedStep(noteHz_ * static_cast<double>(at(h).s[si].ratio) * innerHz);
+				}
+			}
+			continue;
+		}
+		std::array<bool, kSlots> fmFrom {}, arFrom {};
+		bool anyFm = false, anyAr = false;
+		for (int from = i + 1; from < kSlots; ++from) {
+			const size_t sf = static_cast<size_t>(from);
+			fmFrom[sf] = hasFm(i, from) && used[sf];
+			arFrom[sf] = hasAmRing(i, from) && used[sf];
+			anyFm = anyFm || fmFrom[sf];
+			anyAr = anyAr || arFrom[sf];
+		}
+		const int ears = dep[si] ? 2 : 1;
+		const uint64_t phStart = phase_[si];
+		uint64_t phEnd = phStart;
+		for (int ear = 0; ear < ears; ++ear) {
+			float* out = buf[si][static_cast<size_t>(ear)].data();
+			const auto src = [&](int from) -> const float* { return buf[static_cast<size_t>(from)][ear == 1 && dep[static_cast<size_t>(from)] ? 1 : 0].data(); };
+			uint64_t ph = phStart;
+			float* const mixTo = ear == 0 ? mixL.data() : mixR.data();
+			const bool alsoRight = ear == 0 && wide && !dep[si]; // a slot the ears agree on goes into both
+			const bool store = source[si];
+			const uint64_t incSteady = kind[si] == Kind::Noise || !steady ? 0 : fixedStep(noteHz_ * static_cast<double>(to_.s[si].ratio) * innerHz);
+			for (int h = 0; h < n; ++h) {
+				const Live& l = at(h);
+				const SlotLive& sl = l.s[si];
+				const float polarity = ear == 1 ? 1.0f - 2.0f * l.width : 1.0f;
+				const uint64_t inc = kind[si] == Kind::Noise ? 0 : steady ? incSteady : fixedStep(noteHz_ * static_cast<double>(sl.ratio) * innerHz);
+				const float gain = sl.level * l.master;
+				for (int k = 0; k < kOversample; ++k) {
+					const size_t j = static_cast<size_t>(4 * h + k);
+					float a;
+					if (kind[si] == Kind::Noise) {
+						// The noise is one stream for both ears (it is a function of the seed and the count).
+						noiseState_[si] += sl.noiseCoef * (noiseAt(noiseSeed_[si], noiseCount_[si] + j) - noiseState_[si]);
+						a = std::clamp(noiseState_[si] * sl.noiseGain, -1.0f, 1.0f);
+					}
+					else {
+						ph += inc;
+						double p = phaseOf(ph);
+						if (anyFm) {
+							float m = 0.0f;
+							for (int from = i + 1; from < kSlots; ++from) {
+								if (fmFrom[static_cast<size_t>(from)]) {
+									m += l.route[static_cast<size_t>(routeIndex(i, from))].fm * src(from)[j];
+								}
+							}
+							p += static_cast<double>(polarity * scale[si] * m);
+						}
+						a = kind[si] == Kind::Sub ? fm::evalCarrier(p) : evalShapes(sl.w, mip[si], p);
+					}
+					if (anyAr) {
+						for (int from = i + 1; from < kSlots; ++from) {
+							if (arFrom[static_cast<size_t>(from)]) {
+								const Route& r = l.route[static_cast<size_t>(routeIndex(i, from))];
+								const float s = src(from)[j];
+								a *= 1.0f + r.am * s;
+								a += r.ring * (a * s - a);
+							}
+						}
+					}
+					if (store) {
+						out[j] = a;
+					}
+					mixTo[j] += gain * a;
+					if (alsoRight) {
+						mixR[j] += gain * a;
+					}
+				}
+			}
+			if (ear == 0) {
+				phEnd = ph;
 			}
 		}
-	}
-	else {
-		if (steady) {
-			phS_ += static_cast<uint64_t>(4 * n) * fixedStep(noteHz_ * static_cast<double>(to_.subRatio) * innerHz); // one step for the whole call: the same sum, exactly
+		if (kind[si] == Kind::Noise) {
+			noiseCount_[si] += static_cast<uint64_t>(inner); // the noise state ran on for the left ear alone: one stream
 		}
 		else {
-			for (int h = 0; h < n; ++h) {
-				phS_ += 4 * fixedStep(noteHz_ * static_cast<double>(at(h).subRatio) * innerHz);
-			}
+			phase_[si] = phEnd;
 		}
 	}
-	if (useN) {
-		for (int h = 0; h < n; ++h) {
-			const Live& l = at(h);
-			for (int k = 0; k < kOversample; ++k) {
-				noiseState_ += l.noiseCoef * (noiseAt(noiseSeed_, noiseCount_++) - noiseState_);
-				nBuf[static_cast<size_t>(4 * h + k)] = std::clamp(noiseState_ * l.noiseGain, -1.0f, 1.0f);
-			}
-		}
-	}
-	else {
-		noiseCount_ += static_cast<uint64_t>(inner); // the count goes on, so a slot switched on later hears the same noise whichever calls came before
-	}
-	if (useB) {
-		for (int h = 0; h < n; ++h) {
-			const Live& l = at(h);
-			const uint64_t inc = fixedStep(noteHz_ * static_cast<double>(l.ratioB) * innerHz);
-			for (int k = 0; k < kOversample; ++k) {
-				phB_ += inc;
-				bBuf[static_cast<size_t>(4 * h + k)] = evalShapes(l.wB, mipB, phaseOf(phB_));
-			}
-		}
-	}
-	else {
-		if (steady) {
-			phB_ += static_cast<uint64_t>(4 * n) * fixedStep(noteHz_ * static_cast<double>(to_.ratioB) * innerHz);
-		}
-		else {
-			for (int h = 0; h < n; ++h) {
-				phB_ += 4 * fixedStep(noteHz_ * static_cast<double>(at(h).ratioB) * innerHz);
-			}
-		}
-	}
-	if (useMod) {
-		for (int h = 0; h < n; ++h) {
-			const Live& l = at(h);
-			for (int k = 0; k < kOversample; ++k) {
-				const size_t j = static_cast<size_t>(4 * h + k);
-				mBuf[j] = scale * ((useB ? l.fmB * bBuf[j] : 0.0f) + (useN ? l.fmN * nBuf[j] : 0.0f) + (useS ? l.fmS * sBuf[j] : 0.0f));
-			}
-		}
-	}
-	// A, FOR THE LEFT EAR (or both when the ears agree), then the right with the modulator's polarity turned by Width. `polarity` is 1 for the left.
-	const uint64_t phStart = phA_;
-	const auto renderA = [&](float* aBuf, float* mix, bool rightEar) {
-		uint64_t ph = phStart;
-		for (int h = 0; h < n; ++h) {
-			const Live& l = at(h);
-			const uint64_t inc = fixedStep(noteHz_ * static_cast<double>(l.ratioA) * innerHz);
-			const float polarity = rightEar ? 1.0f - 2.0f * l.width : 1.0f;
-			for (int k = 0; k < kOversample; ++k) {
-				const size_t j = static_cast<size_t>(4 * h + k);
-				ph += inc;
-				float a = useMod ? evalShapes(l.wA, mipA, phaseOf(ph) + static_cast<double>(polarity * mBuf[j])) : evalShapes(l.wA, mipA, phaseOf(ph));
-				if (useAmRing) {
-					a *= 1.0f + l.am * bBuf[j];
-					a += l.ring * (a * bBuf[j] - a);
-				}
-				aBuf[j] = a;
-				float m = l.levelA * a;
-				if (useB) {
-					m += l.levelB * bBuf[j];
-				}
-				if (useN) {
-					m += l.levelN * nBuf[j];
-				}
-				if (useS) {
-					m += l.levelS * sBuf[j];
-				}
-				mix[j] = l.master * m;
-			}
-		}
-		return ph;
-	};
-	const uint64_t phEnd = renderA(aBufL.data(), mixL.data(), false);
-	if (stereo) {
-		(void)renderA(aBufR.data(), mixR.data(), true);
-	}
-	phA_ = phEnd;
 	decL_.decimate(mixL.data(), left, n);
 	if (stereo) {
-		decR_.decimate(mixR.data(), right, n);
+		decR_.decimate(wide ? mixR.data() : mixL.data(), right, n);
 	}
 }
 

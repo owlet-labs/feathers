@@ -67,43 +67,43 @@ int main() {
 	}
 	{
 		fmx::Controls c;
-		c.a.shapes = { 0.25f, 0.25f, 0.25f, 0.25f };
+		c.slot[0].shapes = { 0.25f, 0.25f, 0.25f, 0.25f };
 		cases.push_back({ "A all four shapes", c });
 	}
 	{
 		fmx::Controls c;
-		c.b.level = 0.5f;
+		c.slot[1].level = 0.5f;
 		cases.push_back({ "A + B in the mix", c });
 	}
 	{
 		fmx::Controls c;
-		c.b.coarseSemitones = 7.0f;
-		c.fmFromB = 0.6f;
+		c.slot[1].coarseSemitones = 7.0f;
+		c.route[0].fm = 0.6f;
 		cases.push_back({ "A saw-less, FM from B (typical)", c });
 	}
 	{
 		fmx::Controls c;
-		c.noiseLevel = 0.3f;
+		c.slot[2].level = 0.3f;
 		cases.push_back({ "A + noise in the mix", c });
 	}
 	{
 		fmx::Controls c;
-		c.subLevel = 0.3f;
+		c.slot[3].level = 0.3f;
 		cases.push_back({ "A + sub in the mix", c });
 	}
 	{
 		fmx::Controls c;
-		c.a.shapes = { 1.0f, 1.0f, 1.0f, 1.0f };
-		c.b.shapes = { 1.0f, 1.0f, 1.0f, 1.0f };
-		c.b.level = 0.5f;
-		c.b.coarseSemitones = 7.0f;
-		c.noiseLevel = 0.1f;
-		c.subLevel = 0.3f;
-		c.fmFromB = 0.6f;
-		c.fmFromNoise = 0.1f;
-		c.fmFromSub = 0.2f;
-		c.amFromB = 0.3f;
-		c.ringFromB = 0.3f;
+		c.slot[0].shapes = { 1.0f, 1.0f, 1.0f, 1.0f };
+		c.slot[1].shapes = { 1.0f, 1.0f, 1.0f, 1.0f };
+		c.slot[1].level = 0.5f;
+		c.slot[1].coarseSemitones = 7.0f;
+		c.slot[2].level = 0.1f;
+		c.slot[3].level = 0.3f;
+		c.route[0].fm = 0.6f;
+		c.route[1].fm = 0.1f;
+		c.route[2].fm = 0.2f;
+		c.route[0].am = 0.3f;
+		c.route[0].ring = 0.3f;
 		cases.push_back({ "everything on", c });
 	}
 	std::vector<std::vector<double>> runs(cases.size());

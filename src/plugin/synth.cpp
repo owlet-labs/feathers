@@ -2067,33 +2067,66 @@ void Synth::pluckStrings(Voice& voice) {
 
 fmx::Controls Synth::fmControlsFor(const std::array<double, kFmParamCount>& base, const std::array<bool, kFmParamCount>& varies, int slot) const {
 	const auto at = [&](ParamId id) {
-		const size_t i = static_cast<size_t>(static_cast<uint32_t>(id) - static_cast<uint32_t>(ParamId::FmASine));
+		const uint32_t v = static_cast<uint32_t>(id);
+		const size_t i = v >= 0x0300u ? kFmLegacyParamCount + 1 + (v - 0x0300u) : v == 0x00FFu ? kFmLegacyParamCount : static_cast<size_t>(v - static_cast<uint32_t>(ParamId::FmASine));
 		return varies[i] ? params_.resolved(id, slot) : base[i];
 	};
-	const auto osc = [&](ParamId first) {
-		const auto next = [&](uint32_t by) { return static_cast<ParamId>(static_cast<uint32_t>(first) + by); };
-		fmx::OscControls o;
-		o.shapes = { static_cast<float>(at(next(0))), static_cast<float>(at(next(1))), static_cast<float>(at(next(2))), static_cast<float>(at(next(3))) };
-		o.coarseSemitones = static_cast<float>(at(next(4)));
-		o.fineCents = static_cast<float>(at(next(5)));
-		o.level = static_cast<float>(at(next(6)));
-		o.phaseTurns = static_cast<float>(at(next(7)));
-		return o;
+	const auto f = [&](ParamId id) { return static_cast<float>(at(id)); };
+	const auto kindOf = [&](ParamId id) {
+		const size_t k = steppedIndex(at(id), kFmSlotKindNames.size());
+		return k == 0 ? fmx::Kind::Off : k == 1 ? fmx::Kind::Basic : k == 2 ? fmx::Kind::Noise : fmx::Kind::Sub;
 	};
+	const auto octave = [&](ParamId id) { return -static_cast<int>(steppedIndex(at(id), kFmSubOctaveNames.size())); };
 	fmx::Controls c;
-	c.a = osc(ParamId::FmASine);
-	c.b = osc(ParamId::FmBSine);
-	c.noiseColor = static_cast<float>(at(ParamId::FmNoiseColor));
-	c.noiseLevel = static_cast<float>(at(ParamId::FmNoiseLevel));
-	c.subOctave = -static_cast<int>(steppedIndex(at(ParamId::FmSubOctave), kFmSubOctaveNames.size()));
-	c.subLevel = static_cast<float>(at(ParamId::FmSubLevel));
-	c.fmFromB = static_cast<float>(at(ParamId::FmFromB));
-	c.amFromB = static_cast<float>(at(ParamId::FmAmFromB));
-	c.ringFromB = static_cast<float>(at(ParamId::FmRingFromB));
-	c.fmFromNoise = static_cast<float>(at(ParamId::FmFromNoise));
-	c.fmFromSub = static_cast<float>(at(ParamId::FmFromSub));
-	c.master = static_cast<float>(at(ParamId::FmMaster));
-	c.width = static_cast<float>(at(ParamId::FmWidth));
+	// THE SLOTS: each takes its kind and the one superset of controls. The first two slots' shape rows are where the engine always had them; C's and D's colour, level and octave are
+	// the rows that were the noise's and the sub's (the keys name a position).
+	fmx::SlotControls& a = c.slot[0];
+	a.kind = kindOf(ParamId::FmAKind);
+	a.shapes = { f(ParamId::FmASine), f(ParamId::FmATriangle), f(ParamId::FmASaw), f(ParamId::FmASquare) };
+	a.coarseSemitones = f(ParamId::FmACoarse);
+	a.fineCents = f(ParamId::FmAFine);
+	a.level = f(ParamId::FmALevel);
+	a.phaseTurns = f(ParamId::FmAPhase);
+	a.color = f(ParamId::FmAColor);
+	a.octave = octave(ParamId::FmAOctave);
+	fmx::SlotControls& b = c.slot[1];
+	b.kind = kindOf(ParamId::FmBKind);
+	b.shapes = { f(ParamId::FmBSine), f(ParamId::FmBTriangle), f(ParamId::FmBSaw), f(ParamId::FmBSquare) };
+	b.coarseSemitones = f(ParamId::FmBCoarse);
+	b.fineCents = f(ParamId::FmBFine);
+	b.level = f(ParamId::FmBLevel);
+	b.phaseTurns = f(ParamId::FmBPhase);
+	b.color = f(ParamId::FmBColor);
+	b.octave = octave(ParamId::FmBOctave);
+	fmx::SlotControls& cc = c.slot[2];
+	cc.kind = kindOf(ParamId::FmCKind);
+	cc.shapes = { f(ParamId::FmCSine), f(ParamId::FmCTriangle), f(ParamId::FmCSaw), f(ParamId::FmCSquare) };
+	cc.coarseSemitones = f(ParamId::FmCCoarse);
+	cc.fineCents = f(ParamId::FmCFine);
+	cc.level = f(ParamId::FmNoiseLevel);
+	cc.phaseTurns = f(ParamId::FmCPhase);
+	cc.color = f(ParamId::FmNoiseColor);
+	cc.octave = octave(ParamId::FmCOctave);
+	fmx::SlotControls& d = c.slot[3];
+	d.kind = kindOf(ParamId::FmDKind);
+	d.shapes = { f(ParamId::FmDSine), f(ParamId::FmDTriangle), f(ParamId::FmDSaw), f(ParamId::FmDSquare) };
+	d.coarseSemitones = f(ParamId::FmDCoarse);
+	d.fineCents = f(ParamId::FmDFine);
+	d.level = f(ParamId::FmSubLevel);
+	d.phaseTurns = f(ParamId::FmDPhase);
+	d.color = f(ParamId::FmDColor);
+	d.octave = octave(ParamId::FmSubOctave);
+	// THE ROUTING, receiver first: A from B, C, D; B from C, D; C from D.
+	const auto route = [&](int to, int from, ParamId fm, ParamId am, ParamId ring) { c.route[static_cast<size_t>(fmx::routeIndex(to, from))] = { f(fm), f(am), f(ring) }; };
+	route(0, 1, ParamId::FmFromB, ParamId::FmAmFromB, ParamId::FmRingFromB);
+	route(0, 2, ParamId::FmFromNoise, ParamId::FmAFromCAM, ParamId::FmAFromCRing);
+	route(0, 3, ParamId::FmFromSub, ParamId::FmAFromDAM, ParamId::FmAFromDRing);
+	route(1, 2, ParamId::FmBFromCFM, ParamId::FmBFromCAM, ParamId::FmBFromCRing);
+	route(1, 3, ParamId::FmBFromDFM, ParamId::FmBFromDAM, ParamId::FmBFromDRing);
+	route(2, 3, ParamId::FmCFromDFM, ParamId::FmCFromDAM, ParamId::FmCFromDRing);
+	c.master = f(ParamId::FmMaster);
+	c.width = f(ParamId::FmWidth);
+	c.snap = at(ParamId::FmSnapRatios) >= 0.5;
 	return c;
 }
 
@@ -4504,7 +4537,7 @@ void Synth::render(float* left, float* right, int n) {
 			std::array<double, kFmParamCount> base {};
 			std::array<bool, kFmParamCount> varies {};
 			for (size_t i = 0; i < kFmParamCount; ++i) {
-				const auto id = static_cast<ParamId>(static_cast<uint32_t>(ParamId::FmASine) + static_cast<uint32_t>(i));
+				const ParamId id = fmParamId(i);
 				base[i] = params_.resolved(id);
 				varies[i] = params_.variesPerVoice(id);
 			}

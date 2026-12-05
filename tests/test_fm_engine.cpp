@@ -257,13 +257,13 @@ TEST_CASE("fm engine: a per-voice source reaches the routing for its own voice: 
 	rig.synth.noteOn(0, 60, 1, 1.0);
 	(void)rig.play(48000, 64); // the envelope has long reached its sustain of 1
 	rig.synth.noteOn(0, 64, 2, 1.0);
-	(void)rig.play(128, 64); // the second note'\''s envelope is just beginning its half-second attack
+	(void)rig.play(128, 64); // the second note's envelope is just beginning its half-second attack
 	const int heldSlot = rig.synth.slotOfKeyForTest(60);
 	const int freshSlot = rig.synth.slotOfKeyForTest(64);
 	REQUIRE(heldSlot >= 0);
 	REQUIRE(freshSlot >= 0);
-	const double held = rig.synth.voiceStackOscForTest(heldSlot, 0).fmControlsForTest().fmFromB;
-	const double fresh = rig.synth.voiceStackOscForTest(freshSlot, 0).fmControlsForTest().fmFromB;
+	const double held = rig.synth.voiceStackOscForTest(heldSlot, 0).fmControlsForTest().route[0].fm;
+	const double fresh = rig.synth.voiceStackOscForTest(freshSlot, 0).fmControlsForTest().route[0].fm;
 	CAPTURE(held);
 	CAPTURE(fresh);
 	// FULL TRAVEL: an envelope at 1 on an amount of 1 takes the control to the top of its range (4 cycles), where it is held.
@@ -271,4 +271,62 @@ TEST_CASE("fm engine: a per-voice source reaches the routing for its own voice: 
 	CHECK(fresh < 0.5 * held);
 	// AND EACH VOICE HAS ITS OWN SEED, derived from its key.
 	CHECK(rig.synth.voiceStackOscForTest(heldSlot, 0).fmSeedForTest() != rig.synth.voiceStackOscForTest(freshSlot, 0).fmSeedForTest());
+}
+
+TEST_CASE("fm engine: every control of the four slots and the routing reaches the voice, each as the slot and the cell it names") {
+	SynthRig rig(OscType::Fm);
+	// A DISTINCT VALUE ON EVERY ONE (the values are real in each control's own range), then a note, and the controls the voice holds are read back.
+	const std::array<std::pair<ParamId, double>, 22> kinds { { { ParamId::FmAKind, 3.0 }, { ParamId::FmBKind, 0.0 }, { ParamId::FmCKind, 1.0 }, { ParamId::FmDKind, 2.0 },
+	                                                          { ParamId::FmCSine, 0.1 }, { ParamId::FmCTriangle, 0.2 }, { ParamId::FmCSaw, 0.3 }, { ParamId::FmCSquare, 0.4 },
+	                                                          { ParamId::FmCCoarse, 5.0 }, { ParamId::FmCFine, 11.0 }, { ParamId::FmCPhase, 0.25 }, { ParamId::FmNoiseLevel, 0.61 },
+	                                                          { ParamId::FmNoiseColor, 0.33 }, { ParamId::FmDColor, 0.44 }, { ParamId::FmDCoarse, -7.0 }, { ParamId::FmDFine, -9.0 },
+	                                                          { ParamId::FmSubLevel, 0.52 }, { ParamId::FmAColor, 0.15 }, { ParamId::FmBColor, 0.25 }, { ParamId::FmAOctave, 2.0 },
+	                                                          { ParamId::FmBOctave, 1.0 }, { ParamId::FmSubOctave, 1.0 } } };
+	for (const auto& [id, v] : kinds) {
+		rig.set(id, v);
+	}
+	const std::array<std::pair<ParamId, double>, 18> cells { { { ParamId::FmFromB, 0.11 }, { ParamId::FmAmFromB, 0.12 }, { ParamId::FmRingFromB, 0.13 }, { ParamId::FmFromNoise, 0.14 },
+	                                                         { ParamId::FmAFromCAM, 0.15 }, { ParamId::FmAFromCRing, 0.16 }, { ParamId::FmFromSub, 0.17 }, { ParamId::FmAFromDAM, 0.18 },
+	                                                         { ParamId::FmAFromDRing, 0.19 }, { ParamId::FmBFromCFM, 0.21 }, { ParamId::FmBFromCAM, 0.22 }, { ParamId::FmBFromCRing, 0.23 },
+	                                                         { ParamId::FmBFromDFM, 0.24 }, { ParamId::FmBFromDAM, 0.25 }, { ParamId::FmBFromDRing, 0.26 }, { ParamId::FmCFromDFM, 0.27 },
+	                                                         { ParamId::FmCFromDAM, 0.28 }, { ParamId::FmCFromDRing, 0.29 } } };
+	for (const auto& [id, v] : cells) {
+		rig.set(id, v);
+	}
+	rig.set(ParamId::FmSnapRatios, 1.0);
+	rig.synth.noteOn(0, 60, 1, 1.0);
+	(void)rig.play(256, 64);
+	const int slot = rig.synth.slotOfKeyForTest(60);
+	REQUIRE(slot >= 0);
+	const feathers::fmx::Controls& c = rig.synth.voiceStackOscForTest(slot, 0).fmControlsForTest();
+	using feathers::fmx::Kind;
+	CHECK(c.slot[0].kind == Kind::Sub);
+	CHECK(c.slot[1].kind == Kind::Off);
+	CHECK(c.slot[2].kind == Kind::Basic);
+	CHECK(c.slot[3].kind == Kind::Noise);
+	CHECK(c.slot[2].shapes.sine == doctest::Approx(0.1).epsilon(1.0e-5));
+	CHECK(c.slot[2].shapes.square == doctest::Approx(0.4).epsilon(1.0e-5));
+	CHECK(c.slot[2].coarseSemitones == doctest::Approx(5.0).epsilon(1.0e-5));
+	CHECK(c.slot[2].fineCents == doctest::Approx(11.0).epsilon(1.0e-5));
+	CHECK(std::abs(c.slot[2].phaseTurns - 0.25f) < 1.0e-5f);
+	CHECK(std::abs(c.slot[2].level - 0.61f) < 1.0e-5f);
+	CHECK(std::abs(c.slot[2].color - 0.33f) < 1.0e-5f);
+	CHECK(std::abs(c.slot[3].color - 0.44f) < 1.0e-5f);
+	CHECK(c.slot[3].coarseSemitones == doctest::Approx(-7.0).epsilon(1.0e-5));
+	CHECK(c.slot[3].fineCents == doctest::Approx(-9.0).epsilon(1.0e-5));
+	CHECK(std::abs(c.slot[3].level - 0.52f) < 1.0e-5f);
+	CHECK(std::abs(c.slot[0].color - 0.15f) < 1.0e-5f);
+	CHECK(std::abs(c.slot[1].color - 0.25f) < 1.0e-5f);
+	CHECK(c.slot[0].octave == -2);
+	CHECK(c.slot[1].octave == -1);
+	CHECK(c.slot[3].octave == -1);
+	// THE CELLS, receiver first: A from B, C, D; B from C, D; C from D; each FM, AM, ring.
+	const std::array<std::array<float, 3>, 6> want { { { 0.11f, 0.12f, 0.13f }, { 0.14f, 0.15f, 0.16f }, { 0.17f, 0.18f, 0.19f }, { 0.21f, 0.22f, 0.23f }, { 0.24f, 0.25f, 0.26f }, { 0.27f, 0.28f, 0.29f } } };
+	for (size_t r = 0; r < 6; ++r) {
+		CAPTURE(r);
+		CHECK(std::abs(c.route[r].fm - want[r][0]) < 1.0e-5f);
+		CHECK(std::abs(c.route[r].am - want[r][1]) < 1.0e-5f);
+		CHECK(std::abs(c.route[r].ring - want[r][2]) < 1.0e-5f);
+	}
+	CHECK(c.snap);
 }

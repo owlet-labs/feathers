@@ -1765,6 +1765,14 @@ target_link_libraries(test_param_mod_display_guest PRIVATE feathers-clap-sdk)
 target_include_directories(test_param_mod_display_guest PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/libs/feathers-device-sdk/include)
 add_test(NAME param-mod-display-guest COMMAND test_param_mod_display_guest)
 
+# THE LEVEL 1 GUIDE'S CODE IS CODE: its C++ blocks are lines of libs/feathers-device-sdk/example/optin_level1_uptake.cpp, compiled into this binary and called; its Rust blocks are
+# lines of the crate's examples/uptake.rs (built by cargo test); the case compares the guide with both and fails on drift.
+add_executable(test_opt_in_guide test_opt_in_guide.cpp ${CMAKE_SOURCE_DIR}/libs/feathers-device-sdk/example/optin_level1_uptake.cpp)
+target_link_libraries(test_opt_in_guide PRIVATE feathers-warnings)
+target_include_directories(test_opt_in_guide PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/libs/feathers-device-sdk/include)
+target_compile_definitions(test_opt_in_guide PRIVATE "FEATHERS_REPO_ROOT=\"${CMAKE_SOURCE_DIR}\"")
+add_test(NAME opt-in-guide COMMAND test_opt_in_guide)
+
 # WHERE A CONTAINER'S BODY WAITS between the record read and the device's construction. Header-only,
 # so it links nothing but the warnings interface.
 add_executable(test_container_bodies test_container_bodies.cpp)

@@ -25,51 +25,78 @@ The id you ask the host for is
 
 ## The C++ path
 
-The SDK is header-only and MIT. Include the guest helper and the draw helper:
+The SDK is header-only and MIT. Find the host's table once, then read it each frame:
 
+<!-- snippet: cpp-find -->
 ```cpp
 #include "guest/param_mod_display_guest.h"
 #include "guest/param_mod_display_draw.h"
 
-// at plugin init, with the host the plugin was given
-const optin_host_param_mod_display* ext = optin_param_mod_display_from_clap(host); // null: nothing to do
-
-// each frame, for one dial whose position is the parameter's normalised value
-optin_param_mod_display d;
-optin_pmd_read(ext, paramId, &d);                       // always leaves d whole
-float lo, hi;
-if (optin_pmd_reach_span(baseNorm, &d, &lo, &hi)) {     // dial positions 0..1, lo <= hi
-    float from, to;
-    optin_pmd_arc(lo, hi, &from, &to);                  // radians, for a rotary
-    // draw the ring from `from` to `to` in the host's colour (below)
+// At plugin init, with the host the plugin was given. Null means the host offers nothing: draw as you always have.
+const optin_host_param_mod_display* findHostDisplay(const clap_host* host) {
+	return optin_param_mod_display_from_clap(host);
 }
-const float glow = optin_pmd_glow(d.flags);             // 0..1: strongest where a click would bind
-optin_param_mod_display_colors colours{};
-(void)optin_pmd_colors(ext, &colours);                  // falls back to the SDK's own colours
+```
+
+<!-- snippet: cpp-frame -->
+```cpp
+struct Ring {
+	float from; // radians, for a rotary
+	float to;
+};
+
+// Each frame, for one dial whose position is the parameter's normalised value (baseNorm). False: the host's modulation reaches nowhere.
+bool readRing(const optin_host_param_mod_display* ext, uint32_t paramId, float baseNorm, float* glow, Ring* ring) {
+	optin_param_mod_display d;
+	optin_pmd_read(ext, paramId, &d); // always leaves d whole
+	*glow = optin_pmd_glow(d.flags);  // 0..1, strongest where a click would bind
+	float lo, hi;
+	if (!optin_pmd_reach_span(baseNorm, &d, &lo, &hi)) { // dial positions 0..1, lo <= hi
+		return false;
+	}
+	optin_pmd_arc(lo, hi, &ring->from, &ring->to);
+	return true;
+}
+
+// The host's colours for the ring, the glow and the mapped mark, or the SDK's own when there is no host.
+optin_param_mod_display_colors hostColours(const optin_host_param_mod_display* ext) {
+	optin_param_mod_display_colors colours {};
+	(void)optin_pmd_colors(ext, &colours);
+	return colours;
+}
 ```
 
 `optin_pmd_read_many` reads every dial from one snapshot. `optin_pmd_reach_span_mapped` does the same for a dial that draws in its own mapping (a dB scale over a linear gain, say): you give it a function from a value to a dial position. `optin_pmd_track_span` is the straight-slider equivalent. The draw helpers compute geometry and give you numbers; they draw nothing, so they fit any toolkit.
 
 ## The Rust path
 
-The `optin-guest` crate (`libs/feathers-device-sdk/rust/optin-guest`) has no dependencies and no framework:
+The `optin-guest` crate (`libs/feathers-device-sdk/rust/optin-guest`) has no dependencies and no framework. `find` asks for the stable id first and then for the drafts before it, so a plugin works against a host that still answers only an earlier one.
 
+<!-- snippet: rust-find -->
 ```rust
 use optin_guest::{DragPhase, HostDisplay};
 
-// at init: `host_get_extension` is the host's own, called with the host pointer
-let display = unsafe { HostDisplay::find(|id| host_get_extension(id)) }; // Option<HostDisplay>
-
-// each frame
-if let Some(display) = display {
-    let d = display.read(param_id);                 // a quiet record if the host has nothing to say
-    if let Some((lo, hi)) = d.reach_span(base_norm) { /* draw the ring */ }
-    let glow = d.glow();                            // 0..1
-    let (colours, from_host) = display.colors();
+// At init. `host_get_extension` is the host's own, called with the host pointer: it returns the host's table for an id, or null.
+// None means the host offers nothing: draw as you always have.
+fn find_host_display(host_get_extension: impl FnMut(&CStr) -> *const c_void) -> Option<HostDisplay> {
+    unsafe { HostDisplay::find(host_get_extension) }
 }
 ```
 
-`find` asks for the stable id first and then for the drafts before it, so a plugin works against a host that still answers only an earlier one.
+<!-- snippet: rust-frame -->
+```rust
+// Each frame, for one dial whose position is the parameter's normalised value (base_norm): the glow (0..1, strongest where a click would bind) and the
+// reach ring, if the host's modulation reaches anywhere, as dial positions 0..1 with lo <= hi.
+fn read_ring(display: &HostDisplay, param_id: u32, base_norm: f32) -> (f32, Option<(f32, f32)>) {
+    let d = display.read(param_id); // a quiet record if the host has nothing to say
+    (d.glow(), d.reach_span(base_norm))
+}
+
+// The host's colours for the marks; false in the second place when they are the SDK's own.
+fn host_colours(display: &HostDisplay) -> (optin_guest::HostColors, bool) {
+    display.colors()
+}
+```
 
 ## What your editor must do with the hand
 
@@ -79,9 +106,49 @@ if let Some(display) = display {
 - **The base rule**: if your control is drawn from the `base` in the record rather than from the value you last set, say so once per parameter with `draws_from_base`. The host may then keep sending base + offset as values while the user's hand is on the control, taking the gesture values you output as the new base. So while a hand is on it, do not move your control from a value event you receive, and output only what the hand sets, never a value you were sent. A plugin that has not said so is sent nothing over its hand. `base` and `live_offset` are absent when the host modulates through CLAP `param_mod` (use your own value then).
 - **Threads**: every call may be made from your editor's own thread; none allocates, blocks for long or calls back. Never call from the audio thread.
 
+In code, the three calls look like this:
+
+<!-- snippet: cpp-hand -->
+```cpp
+// A press on a control. True: the click is the host's, so start no value edit and send no gesture.
+bool pressOnControl(const optin_host_param_mod_display* ext, uint32_t paramId) {
+	return optin_pmd_assign_click(ext, paramId);
+}
+
+// A drag, if the user may set how much the host's source moves the parameter: OPTIN_PMD_DRAG_BEGIN on the press, _MOVE as the pointer goes, _END on release.
+// travel is how far the whole drag has come as a share of the parameter's range, up positive (0 on BEGIN). True on BEGIN: the drag is the host's.
+bool dragOnControl(const optin_host_param_mod_display* ext, uint32_t paramId, uint32_t phase, double travel) {
+	return optin_pmd_assign_drag(ext, paramId, phase, travel);
+}
+
+// Once per parameter whose control you draw from the record's base.
+void controlDrawnFromBase(const optin_host_param_mod_display* ext, uint32_t paramId) {
+	(void)optin_pmd_draws_from_base(ext, paramId);
+}
+```
+
+<!-- snippet: rust-hand -->
+```rust
+// A press on a control. True: the click is the host's, so start no value edit and send no gesture.
+fn press_on_control(display: &HostDisplay, param_id: u32) -> bool {
+    display.assign_click(param_id)
+}
+
+// A drag, if the user may set how much the host's source moves the parameter: Begin on the press, Move as the pointer goes, End on release.
+// travel is how far the whole drag has come as a share of the parameter's range, up positive (0 on Begin). True on Begin: the drag is the host's.
+fn drag_on_control(display: &HostDisplay, param_id: u32, phase: DragPhase, travel: f64) -> bool {
+    display.assign_drag(param_id, phase, travel)
+}
+
+// Once per parameter whose control you draw from the record's base.
+fn control_drawn_from_base(display: &HostDisplay, param_id: u32) {
+    display.draws_from_base(param_id);
+}
+```
+
 ## Testing without Feathers
 
-- The `optin-guest` crate's tests (`cargo test --manifest-path libs/feathers-device-sdk/rust/optin-guest/Cargo.toml`) run its behaviour against a fake host and check the layout of every struct against the C header text and, where a C compiler is present, against what it compiles. Copy the fake host from `tests/behaviour.rs` to test your own plugin's drawing and click paths.
+- The `optin-guest` crate's tests (`cargo test --manifest-path libs/feathers-device-sdk/rust/optin-guest/Cargo.toml`) run its behaviour against a fake host and check the layout of every struct against the C header text and, where a C compiler is present, against what it compiles. Copy the fake host from `tests/behaviour.rs` to test your own plugin's drawing and click paths. Every code block in this guide is a verbatim excerpt of a file the repository builds (`libs/feathers-device-sdk/example/optin_level1_uptake.cpp`, `libs/feathers-device-sdk/rust/optin-guest/examples/uptake.rs`) and a test fails if they drift apart.
 - The repository's probe plugin (`tests/fixtures/clap_probe`) is a minimal CLAP plugin that asks a host for this extension and reports what it was given, including the clicks it sent and whether they were taken; read it for the exact call order a plugin makes.
 - A plugin that finds no extension must look and behave exactly as it did before you added level 1: build that case first.
 

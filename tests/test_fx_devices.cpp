@@ -588,7 +588,13 @@ TEST_CASE("EVERY audio device: reset means AS IF JUST SWITCHED ON, not merely wi
 		const std::vector<float> probe = probeSignal(frames, 0.25f, 0x51ed1234u);
 		// LOUD AND DIFFERENT, so whatever the device remembers is worth remembering.
 		const std::vector<float> history = probeSignal(frames, 0.9f, 0xbeef0007u);
-		const DeviceRow row = enabledRowFor(*desc);
+		DeviceRow row = enabledRowFor(*desc);
+		// **THE CHORUS'S FREE SWEEP IS A CLOCK THAT A RESET DELIBERATELY DOES NOT RESTART** (`chorus.cpp`: a host that resets the plugin at a transport start must not restart the
+		// sweep), so this sweep, which would read the phase as history, takes Depth to 0 for the Chorus: the lines, filters and smoothing are still compared to a fresh
+		// device. `test_fx_chorus` holds the phase itself (the bus keeps it through a reset, a Poly note's instance restarts it).
+		if (device::sameTag(desc->traits.tag, fx::chorus::kTraits.tag)) {
+			row.field[static_cast<size_t>(fx::chorus::Param::Depth)] = 0.0f;
+		}
 
 		const DeviceRow elsewhere = variedRowFor(*desc);
 

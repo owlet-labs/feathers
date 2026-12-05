@@ -59,20 +59,28 @@ public:
 	void prepare(double sampleRate) noexcept {
 		sampleRate_ = sampleRate > 1.0 ? sampleRate : 48000.0;
 		corrCoef_ = static_cast<float>(1.0 - std::exp(-1.0 / (sampleRate_ * 0.3)));
+		// A FRESH INSTANCE (or a new rate) starts its sweep where the seed says; `reset` does not.
+		started_ = false;
+		phase_ = startPhaseOf(left_.seed);
 		reset();
 	}
 
-	/// AS IF JUST SWITCHED ON: lines and filters empty, the phase back at the seed's, the smoothing and the lock forgotten.
+	/// **AS IF JUST SWITCHED ON, EXCEPT FOR THE SWEEP'S PHASE, ON THE BUS.** The lines and filters are emptied and the smoothing and the lock forgotten, but a free-running
+	/// sweep is a CLOCK and not a memory: a host that resets the plugin (a transport start, a stop, a jump) must not restart it, or the sweep's start is heard at every one.
+	/// So the bus keeps its phase. A POLY NOTE'S INSTANCE does restart, at the seed's phase and its note's own step: the instance exists for that note, and its sweep
+	/// starting from a derived phase at note-on is the derivation (a shared clock across notes would need the host's, which a stopped transport does not give).
 	void reset() noexcept {
 		sumLR_ = sumLL_ = sumRR_ = 0.0f;
 		clearAll();
 		lock_.release();
-		started_ = false;
 		primed_ = false;
 		tickPos_ = 0;
 		tapsNow_ = 0;
-		phase_ = startPhaseOf(left_.seed);
 		act_ = 0.0f;
+		if (left_.poly) {
+			started_ = false;
+			phase_ = startPhaseOf(left_.seed);
+		}
 	}
 
 	void setFields(const float* fields, size_t fieldsPresent) noexcept {

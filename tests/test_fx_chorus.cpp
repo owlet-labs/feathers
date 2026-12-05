@@ -621,11 +621,17 @@ TEST_CASE("Chorus: equal seeds are equal to the bit, a reload reproduces the swe
 	CHECK(sameBits(a.l, b.l));
 	CHECK(sameBits(a.r, b.r));
 
-	// THE SAME INSTANCE, RESET, PLAYS IT AGAIN.
-	first.reset();
-	first.set(s);
-	const Stereo again = run(first, in);
-	CHECK(sameBits(a.l, again.l));
+	// A POLY INSTANCE, RESET, PLAYS IT AGAIN (its sweep starts from its derived phase at the note); the bus's does not restart (the case below).
+	ch::Settings polySettings = s;
+	polySettings.poly = true;
+	Instance note;
+	note.set(polySettings);
+	note.note(60.0f, true);
+	const Stereo polyFirst = run(note, in);
+	note.reset();
+	note.set(polySettings);
+	note.note(60.0f, true);
+	CHECK(sameBits(polyFirst.l, run(note, in).l));
 
 	ch::Settings other = s;
 	other.seed = 778;
@@ -1094,4 +1100,46 @@ TEST_CASE("Chorus: the sweep outputs are tap 1's value per ear, and both are dec
 		CHECK(o.perVoice);
 		CHECK(o.bipolar);
 	}
+}
+
+TEST_CASE("Chorus: a free sweep on the bus is not restarted by a note, a flushed silence or a reset: its phase is the start plus the elapsed ticks") {
+	ch::Settings s;
+	s.seed = 5;
+	s.rateLog2 = 1.0f; // 2 Hz
+	s.depth = 0.7f;
+	Instance inst;
+	inst.set(s);
+	const auto run = [&](size_t n, bool sound) {
+		std::vector<float> l = sound ? noiseOf(n, 141) : std::vector<float>(n, 0.0f);
+		std::vector<float> r = l;
+		inst.process(l.data(), r.data(), static_cast<int>(n));
+	};
+	const double start = refUnit(refHash(5, 0x53544152ull, 0));
+	const double perTick = 2.0 / kRate * 16.0;
+	// A NOTE, THEN SILENCE LONG ENOUGH TO CLEAR THE LINES AND FLUSH (a line is 8192 samples), THEN A RESET, THEN A NEW NOTE.
+	run(1000, true);
+	run(30000, false);
+	REQUIRE(inst.flushed());
+	const double before = inst.phase();
+	inst.reset();
+	run(500, true);
+	// TICKS BEGUN: 1000 + 30000 samples is 1938 ticks (the last one partial), and 500 more after the reset is 32; the last began at index 1969.
+	const double expected = start + 1969.0 * perTick;
+	CHECK(std::fabs(inst.phase() - (expected - std::floor(expected))) < 1.0e-9 + 1.0e-9 * 1969.0);
+	// NOT THE START: after 1969 ticks at 2 Hz the sweep is well away from where the seed begins it.
+	CHECK(std::fabs(inst.phase() - start) > 0.05);
+	CHECK(std::fabs(inst.phase() - before) < 0.1);
+	// A POLY INSTANCE RESTARTS AT ITS DERIVED PHASE: reset then one tick reads the start phase.
+	ch::Settings poly = s;
+	poly.poly = true;
+	Instance voice;
+	voice.set(poly);
+	voice.note(60.0f, true);
+	std::vector<float> l(2000, 0.1f);
+	std::vector<float> r(2000, 0.1f);
+	voice.process(l.data(), r.data(), 2000);
+	voice.reset();
+	voice.set(poly);
+	voice.process(l.data(), r.data(), 16);
+	CHECK(std::fabs(voice.phase() - start) < 1.0e-12);
 }

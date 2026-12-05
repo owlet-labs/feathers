@@ -7965,9 +7965,9 @@ TEST_CASE("a plugin's window docks in the editor from its head's mark with the p
 	h.beat(20);
 	REQUIRE(ui::window_kind::pixelAt(v.editor, x - ring, y + 50, &seen));
 	CHECK(seen != 0xE040A0u);
-	// A PANEL OF OURS WITH ONE SIZE: no fold, no maximize, and the mark pointing out.
+	// A PANEL OF OURS WITH ONE SIZE: it folds (to its head, the view put away), has no maximize, and the mark pointing out.
 	CHECK_FALSE(h.docked().detached());
-	CHECK(h.docked().foldBounds().width() == 0.0f);
+	CHECK(h.docked().foldBounds().width() > 0.0f);
 	CHECK(h.docked().maximizeBounds().width() == 0.0f);
 	// A NEW SIZE from the plugin: where it stands, and the panel with it.
 	h.frame->setContentSize(200, 120);

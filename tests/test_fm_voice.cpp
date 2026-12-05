@@ -297,3 +297,81 @@ TEST_CASE("FM voice: a stereo render after mono ones continues both ears from th
 		CHECK(l[static_cast<size_t>(i)] == want[static_cast<size_t>(128 + i)]);
 	}
 }
+
+TEST_CASE("FM voice: a slot that stood idle and is switched on mid-note sounds the same whatever the call sizes") {
+	// B, noise and sub are not rendered while they are out of the mix and reach nothing; their phase, and the noise stream's steps, go on all the same, so the sound after
+	// they are switched on cannot depend on how the calls before were cut.
+	fmx::Controls off;
+	fmx::Controls on = off;
+	on.b.level = 0.5f;
+	on.b.coarseSemitones = 7.0f;
+	on.noiseLevel = 0.4f;
+	on.subLevel = 0.4f;
+	on.fmFromB = 0.4f;
+	const auto run = [&](const std::vector<int>& sizes, int switchAfterCalls) {
+		fmx::Voice v = makeVoice(off);
+		std::vector<float> out;
+		int call = 0;
+		for (const int n : sizes) {
+			if (call == switchAfterCalls) {
+				v.setControls(on);
+			}
+			std::vector<float> part(static_cast<size_t>(n));
+			v.renderMono(part.data(), n);
+			out.insert(out.end(), part.begin(), part.end());
+			++call;
+		}
+		return out;
+	};
+	// 96 samples idle, then the switch, then 160 more: cut two ways with the switch at the same sample (96).
+	const auto whole = run({ 32, 32, 32, 32, 32, 32, 32, 32 }, 3);
+	const auto cut = run({ 8, 24, 16, 16, 32, 4, 28, 32, 32, 32, 32 }, 5); // the 6th call starts at sample 96
+	REQUIRE(whole.size() == cut.size());
+	CHECK(std::equal(whole.begin(), whole.end(), cut.begin()));
+	// AND IT IS NOT SILENT AFTER: the slots do sound (the equality is not vacuous).
+	double energy = 0.0;
+	for (size_t i = 160; i < whole.size(); ++i) {
+		energy += static_cast<double>(whole[i]) * static_cast<double>(whole[i]);
+	}
+	CHECK(energy > 1.0);
+}
+
+TEST_CASE("FM voice: slots that stood idle then switched on sound as if they had been running all along") {
+	// THE REFERENCE RUNS EVERY SLOT FROM THE START at a level of 1e-30 (so none is skipped and none is audible); the voice under test has them out of the mix. From the switch on
+	// (and the 32 samples of its ramp, and the noise one-pole's few samples of memory) the two must agree: the idle slots' phases and the noise stream stood where they would.
+	fmx::Controls idle;
+	fmx::Controls running = idle;
+	running.b.level = 1.0e-30f;
+	running.noiseLevel = 1.0e-30f;
+	running.subLevel = 1.0e-30f;
+	running.b.coarseSemitones = 7.0f;
+	fmx::Controls on = idle;
+	on.b.level = 0.5f;
+	on.b.coarseSemitones = 7.0f;
+	on.noiseLevel = 0.4f;
+	on.subLevel = 0.4f;
+	const auto run = [&](const fmx::Controls& before) {
+		fmx::Voice v = makeVoice(before);
+		std::vector<float> out(96 + 192);
+		for (int at = 0; at < 96; at += 32) {
+			v.renderMono(out.data() + at, 32);
+		}
+		v.setControls(on);
+		for (int at = 96; at < 96 + 192; at += 32) {
+			v.renderMono(out.data() + at, 32);
+		}
+		return out;
+	};
+	// B's coarse is set on the idle voice at the switch too, so the idle voice's B must have gone on at the note's pitch ratio of the controls it had (1:1); the reference had 3:2 from
+	// the start, so give both the same 3:2 before the switch.
+	idle.b.coarseSemitones = 7.0f;
+	const auto a = run(idle);
+	const auto b = run(running);
+	double energy = 0.0;
+	for (size_t i = 96 + 64; i < a.size(); ++i) {
+		CAPTURE(i);
+		CHECK(std::abs(a[i] - b[i]) < 1.0e-4f);
+		energy += static_cast<double>(a[i]) * static_cast<double>(a[i]);
+	}
+	CHECK(energy > 1.0);
+}

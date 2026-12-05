@@ -450,6 +450,11 @@ target_link_libraries(test_fm_voice PRIVATE feathers-dsp feathers-warnings)
 target_include_directories(test_fm_voice PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME fm-voice COMMAND test_fm_voice)
 
+# THE FM VOICE'S COST per slot (run by hand on a quiet host; prints a median per configuration).
+add_executable(bench_fm_voice bench_fm_voice.cpp)
+target_link_libraries(bench_fm_voice PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(bench_fm_voice PRIVATE ${CMAKE_SOURCE_DIR}/src)
+
 # THE FM ENGINE THROUGH THE SYNTH: pitch, routing, the engine switch, the budget, the noise's derivation, exact silence after a release.
 add_executable(test_fm_engine test_fm_engine.cpp)
 target_link_libraries(test_fm_engine PRIVATE feathers-synth feathers-warnings)

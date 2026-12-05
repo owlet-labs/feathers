@@ -123,6 +123,7 @@ private:
 	Controls target_ {};
 	Live from_ {};
 	Live to_ {};
+	std::array<Live, kMaxHost> live_ {}; // the controls at each host sample of a call while a ramp runs (built only then)
 	int rampDone_ = kRampHost; ///< host samples of the ramp already rendered
 	double phA_ = 0.0, phB_ = 0.0, phS_ = 0.0;
 	uint32_t rng_ = 1u;

@@ -454,15 +454,17 @@ TEST_CASE("Engine rail: the engine menu offers Resonate and choosing it sets Osc
 	bridge.refresh();
 
 	// The fourth engine is a real choice now, the menu's last entry, and it is written as one edit.
-	REQUIRE(feathers::kOscTypeNames.size() == 7);
+	REQUIRE(feathers::kOscTypeNames.size() == 8);
 	CHECK(std::string(feathers::kOscTypeNames[4]) == "Basic Shapes");
 	CHECK(std::string(feathers::kOscTypeNames[5]) == "Additive");
 	CHECK(std::string(feathers::kOscTypeNames[6]) == "Pluck");
-	// The φ engines wear the prefix on the selector; Basic Shapes, Additive and Pluck do not.
+	CHECK(std::string(feathers::kOscTypeNames[7]) == "FM");
+	// The φ engines wear the prefix on the selector; Basic Shapes, Additive, Pluck and FM do not.
 	CHECK(EngineRail::engineDisplayName(2) == "PhiForge");
 	CHECK(EngineRail::engineDisplayName(4) == "Basic Shapes");
 	CHECK(EngineRail::engineDisplayName(5) == "Additive");
 	CHECK(EngineRail::engineDisplayName(6) == "Pluck");
+	CHECK(EngineRail::engineDisplayName(7) == "FM");
 	CHECK(std::string(feathers::kOscTypeNames[3]) == "Resonate");
 	rail.selectEngine(3);
 	const std::vector<UiParamEvent> posted = drain(bridge);

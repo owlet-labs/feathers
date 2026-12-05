@@ -977,6 +977,89 @@ constexpr ParamDesc kParams[] = {
     {ParamId::Macro7, "Macro 7", "Macros", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}},
     {ParamId::Macro8, "Macro 8", "Macros", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}},
 
+    // THE FM ENGINE'S CONTROLS (2026-12), after the macros for the same reason theirs are: no host index before them moves.
+    {ParamId::FmASine, "FM A Sine", "FM Osc A", 0.0, 1.0, 1.0, kContinuous, ParamUnit::Percent, {}, false,
+     "How much sine is in oscillator A's mix. The four shape knobs are proportions: each is its share of their total.",
+     "fm.a.sine"},
+    {ParamId::FmATriangle, "FM A Triangle", "FM Osc A", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}, false,
+     "How much triangle is in oscillator A's mix: odd harmonics falling off steeply, soft and hollow.",
+     "fm.a.triangle"},
+    {ParamId::FmASaw, "FM A Saw", "FM Osc A", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}, false,
+     "How much saw is in oscillator A's mix: every harmonic, bright and buzzy.",
+     "fm.a.saw"},
+    {ParamId::FmASquare, "FM A Square", "FM Osc A", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}, false,
+     "How much square is in oscillator A's mix: odd harmonics, hollow and reedy.",
+     "fm.a.square"},
+    {ParamId::FmACoarse, "FM A Coarse", "FM Osc A", -kCoarseMaxSemitones, kCoarseMaxSemitones, 0.0, kContinuous, ParamUnit::Semitones, {}, false,
+     "Oscillator A's pitch against the note, in semitones. Set it to a whole ratio (12, 19 or 24 semitones are 2:1, 3:1 and 4:1) for harmonic FM, off a ratio for bell-like inharmonic tones.",
+     "fm.a.coarse"},
+    {ParamId::FmAFine, "FM A Fine", "FM Osc A", -100.0, 100.0, 0.0, kContinuous, ParamUnit::Cents, {}, false,
+     "A fine offset of oscillator A's pitch in cents, for detune and slow beating against the other oscillator.",
+     "fm.a.fine"},
+    {ParamId::FmALevel, "FM A Level", "FM Osc A", 0.0, 1.0, 1.0, kContinuous, ParamUnit::Gain, {}, false,
+     "How loud oscillator A is in the mix. FM, AM and ring modulation from B change what A plays; this sets how much of A is heard.",
+     "fm.a.level"},
+    {ParamId::FmAPhase, "FM A Start Phase", "FM Osc A", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}, false,
+     "Where in its cycle oscillator A starts at each note. Read when a note begins.",
+     "fm.a.phase"},
+    {ParamId::FmBSine, "FM B Sine", "FM Osc B", 0.0, 1.0, 1.0, kContinuous, ParamUnit::Percent, {}, false,
+     "How much sine is in oscillator B's mix. The four shape knobs are proportions: each is its share of their total.",
+     "fm.b.sine"},
+    {ParamId::FmBTriangle, "FM B Triangle", "FM Osc B", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}, false,
+     "How much triangle is in oscillator B's mix: odd harmonics falling off steeply, soft and hollow.",
+     "fm.b.triangle"},
+    {ParamId::FmBSaw, "FM B Saw", "FM Osc B", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}, false,
+     "How much saw is in oscillator B's mix: every harmonic, bright and buzzy.",
+     "fm.b.saw"},
+    {ParamId::FmBSquare, "FM B Square", "FM Osc B", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}, false,
+     "How much square is in oscillator B's mix: odd harmonics, hollow and reedy.",
+     "fm.b.square"},
+    {ParamId::FmBCoarse, "FM B Coarse", "FM Osc B", -kCoarseMaxSemitones, kCoarseMaxSemitones, 0.0, kContinuous, ParamUnit::Semitones, {}, false,
+     "Oscillator B's pitch against the note, in semitones. Set it to a whole ratio (12, 19 or 24 semitones are 2:1, 3:1 and 4:1) for harmonic FM, off a ratio for bell-like inharmonic tones.",
+     "fm.b.coarse"},
+    {ParamId::FmBFine, "FM B Fine", "FM Osc B", -100.0, 100.0, 0.0, kContinuous, ParamUnit::Cents, {}, false,
+     "A fine offset of oscillator B's pitch in cents, for detune and slow beating against the other oscillator.",
+     "fm.b.fine"},
+    {ParamId::FmBLevel, "FM B Level", "FM Osc B", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Gain, {}, false,
+     "How loud oscillator B is in the mix. Its level is only what you hear of it: as a modulator it is set by the routing amounts, so it can modulate A while silent in the mix.",
+     "fm.b.level"},
+    {ParamId::FmBPhase, "FM B Start Phase", "FM Osc B", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}, false,
+     "Where in its cycle oscillator B starts at each note. Read when a note begins.",
+     "fm.b.phase"},
+    {ParamId::FmNoiseColor, "FM Noise Color", "FM Noise", 0.0, 1.0, 0.9, kContinuous, ParamUnit::Percent, {}, false,
+     "The noise's colour: low is dark rumble, high is bright hiss. It is white noise through a one-pole low-pass whose corner runs from 100 Hz to 20 kHz.",
+     "fm.noise.color"},
+    {ParamId::FmNoiseLevel, "FM Noise Level", "FM Noise", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Gain, {}, false,
+     "How loud the noise is in the mix. Its FM into A is set apart, by Noise FM.",
+     "fm.noise.level"},
+    {ParamId::FmSubOctave, "FM Sub Octave", "FM Sub", 0.0, 2.0, 1.0, kStepped, ParamUnit::Choice, kFmSubOctaveNames, false,
+     "Where the sub sine sits against the note: at it, an octave below, or two below.",
+     "fm.sub.octave"},
+    {ParamId::FmSubLevel, "FM Sub Level", "FM Sub", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Gain, {}, false,
+     "How loud the sub sine is in the mix. Its FM into A is set apart, by Sub FM.",
+     "fm.sub.level"},
+    {ParamId::FmFromB, "FM B to A", "FM Routing", 0.0, 4.0, 0.0, kContinuous, ParamUnit::Number, {}, false,
+     "Frequency modulation of A by B, as a phase offset in cycles at full modulator level. 0 is none; at a whole ratio the result stays harmonic. The index is scaled down by itself where A would be driven past 70 kHz.",
+     "fm.route.b_fm"},
+    {ParamId::FmAmFromB, "AM B to A", "FM Routing", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}, false,
+     "Amplitude modulation of A by B: at 1 A is scaled by one plus B, so B adds sum and difference lines beside A.",
+     "fm.route.b_am"},
+    {ParamId::FmRingFromB, "Ring B to A", "FM Routing", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}, false,
+     "Ring modulation of A by B: at 1 A is multiplied by B, so A itself disappears and only the sum and difference lines remain.",
+     "fm.route.b_ring"},
+    {ParamId::FmFromNoise, "FM Noise to A", "FM Routing", 0.0, 2.0, 0.0, kContinuous, ParamUnit::Number, {}, false,
+     "Frequency modulation of A by the noise, in cycles at full noise: a rough, breathy instability that grows with the amount.",
+     "fm.route.noise_fm"},
+    {ParamId::FmFromSub, "FM Sub to A", "FM Routing", 0.0, 2.0, 0.0, kContinuous, ParamUnit::Number, {}, false,
+     "Frequency modulation of A by the sub sine, in cycles at full level: slow, heavy movement an octave or two below A.",
+     "fm.route.sub_fm"},
+    {ParamId::FmMaster, "FM Master", "FM Output", 0.0, 1.0, 1.0, kContinuous, ParamUnit::Gain, {}, false,
+     "The engine's overall level, after the oscillators, noise and sub are mixed.",
+     "fm.master"},
+    {ParamId::FmWidth, "FM Width", "FM Output", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}, false,
+     "Stereo from the modulators' polarity: at 0 both ears get the same sound; at 1 the right ear's modulation is turned over, so the two ears sit on opposite sides of the sound.",
+     "fm.width"},
+
     // THE FX LANE'S FIRST TENANT HAS LEFT THIS TABLE. Its eleven rows sat here until the filter was
     // swallowed; a docked device's controls are its own state now, carried in its chain row and
     // reached by the route table rather than by a clap id. See ParamId for what that costs.
@@ -2431,7 +2514,11 @@ bool ParamSet::save(const clap_ostream* stream) const {
 		if (!writeU32(stream, static_cast<uint32_t>(kParams[i].id))) {
 			return false;
 		}
-		if (!writeDouble(stream, base_[i].load(std::memory_order_relaxed))) {
+		double stored = base_[i].load(std::memory_order_relaxed);
+		if (kParams[i].id == ParamId::OscType && std::llround(stored) == static_cast<long long>(OscType::Fm)) {
+			stored = kStoredOscTypeFm; // see kStoredOscTypeFm: the file never holds the retired Drum's 7 for it
+		}
+		if (!writeDouble(stream, stored)) {
 			return false;
 		}
 	}
@@ -2501,6 +2588,9 @@ bool ParamSet::read(const clap_istream* stream, Staged* staged, ReadFailure* why
 		if (kParams[static_cast<size_t>(index)].id == ParamId::OscType && std::llround(value) == std::llround(kRetiredOscTypeDrum)) {
 			staged->retiredEngine = true;
 			continue; // the staged value is already the default
+		}
+		if (kParams[static_cast<size_t>(index)].id == ParamId::OscType && std::llround(value) == std::llround(kStoredOscTypeFm)) {
+			value = static_cast<double>(OscType::Fm);
 		}
 		double sanitized = 0.0;
 		if (sanitizeValue(kParams[static_cast<size_t>(index)], value, &sanitized)) {

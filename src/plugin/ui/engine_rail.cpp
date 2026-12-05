@@ -323,7 +323,7 @@ std::string EngineRail::engineDisplayName(int index) {
 	// partial bank, Pluck a Karplus-Strong string), so they keep the bare name.
 	const char* name = kOscTypeNames[static_cast<size_t>(index)];
 	const bool bare = index == static_cast<int>(OscType::BasicShapes) || index == static_cast<int>(OscType::Additive)
-	                  || index == static_cast<int>(OscType::Pluck);
+	                  || index == static_cast<int>(OscType::Pluck) || index == static_cast<int>(OscType::Fm);
 	return bare ? std::string(name) : std::string("Phi") + name;
 }
 

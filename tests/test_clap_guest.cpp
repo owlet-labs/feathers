@@ -9869,7 +9869,8 @@ struct OutsideGuest {
 	const char* pathVariable;
 	const char* baseVariable;
 	const char* idVariable;
-	/// "bindParam,otherParam,dialX,dialY,width,height": the string ids of two of its parameters, the first one's dial centre, and the editor's size.
+	/// "bindParam,otherParam,dialX,dialY,width,height[,control]": the string ids of two of its parameters, the first one's dial centre, the editor's size, and which
+	/// of the bank's controls the first one is (0 if left out).
 	const char* specVariable;
 	std::string bindParam;
 	std::string otherParam;
@@ -9877,6 +9878,8 @@ struct OutsideGuest {
 	double dialY = 0.0;
 	uint32_t width = 0;
 	uint32_t height = 0;
+	/// Which of the bank's controls the first parameter is (its place among the plugin's parameters; 0 when the spec does not say).
+	size_t control = 0;
 	/// The spec from the environment, or false without one.
 	bool read() {
 		const char* spec = std::getenv(specVariable);
@@ -9891,7 +9894,14 @@ struct OutsideGuest {
 		}
 		bindParam = text.substr(0, a);
 		otherParam = text.substr(a + 1, b - a - 1);
-		return std::sscanf(text.c_str() + b + 1, "%lf,%lf,%u,%u", &dialX, &dialY, &width, &height) == 4;
+		int used = 0;
+		if (std::sscanf(text.c_str() + b + 1, "%lf,%lf,%u,%u%n", &dialX, &dialY, &width, &height, &used) != 4) {
+			return false;
+		}
+		if (const size_t at = b + 1 + static_cast<size_t>(used); at < text.size() && text[at] == ',') {
+			control = static_cast<size_t>(std::strtoul(text.c_str() + at + 1, nullptr, 10)); // an optional seventh number
+		}
+		return true;
 	}
 };
 
@@ -10071,6 +10081,9 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 			optin_param_mod_display r = waitRead(bindId, [](const optin_param_mod_display&) { return true; });
 			CHECK(r.flags == 0u);
 			CHECK(r.host_control == -1);
+			for (int i = 0; i < 80; ++i) {
+				beat(); // the editor's first paint comes after it opens: a photograph before it is black, and "the glow differs from rest" would pass on that alone
+			}
 			const std::string rest = photographHash(guest, "rest");
 
 			// ASSIGNING: every dial says so, the ones nothing stands on may be picked, and the dial is drawn differently (the glow).
@@ -10078,6 +10091,9 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 			r = waitRead(bindId, [](const optin_param_mod_display& v) { return (v.flags & OPTIN_PARAM_MOD_DISPLAY_ASSIGNING) != 0u; });
 			CHECK(r.flags == kBoth);
 			CHECK(waitRead(otherId, [](const optin_param_mod_display& v) { return v.flags != 0u; }).flags == kBoth);
+			for (int i = 0; i < 40; ++i) {
+				beat();
+			}
 			const std::string glowing = photographHash(guest, "glow");
 			CHECK(glowing != rest);
 
@@ -10088,16 +10104,16 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 			REQUIRE(collect(2));
 			CHECK(got[0].phase == OPTIN_PMD_DRAG_BEGIN);
 			CHECK(got[1].phase == OPTIN_PMD_DRAG_END);
-			CHECK(got[0].field == kBank0);
+			CHECK(got[0].field == kBank0 + g.control);
 			fx::plugin::Binding bound;
-			REQUIRE(fx::plugin::bindingOf(rig.storage, 0, &bound));
+			REQUIRE(fx::plugin::bindingOf(rig.storage, g.control, &bound));
 			CHECK(bound.id == bindId);
 			CHECK(fx::plugin::faceInfo(rig.storage).lastTouched == static_cast<int64_t>(bindId));
 			CHECK(value() == before);
 			got.clear();
 
 			// THE REACH: a route of a quarter of the range: the editor reads it and draws a ring.
-			rig.chain.bridge()->setRouteAmount(backplane::Source::output(one, 0), backplane::Destination::control(rig.id, kBank0), 0.25f);
+			rig.chain.bridge()->setRouteAmount(backplane::Source::output(one, 0), backplane::Destination::control(rig.id, kBank0 + g.control), 0.25f);
 			r = waitRead(bindId, [](const optin_param_mod_display& v) { return (v.flags & OPTIN_PARAM_MOD_DISPLAY_MODULATED) != 0u; });
 			CHECK((r.flags & (OPTIN_PARAM_MOD_DISPLAY_MAPPED | OPTIN_PARAM_MOD_DISPLAY_MODULATED)) == (OPTIN_PARAM_MOD_DISPLAY_MAPPED | OPTIN_PARAM_MOD_DISPLAY_MODULATED));
 			CHECK(r.reach_hi_norm == doctest::Approx(0.25));

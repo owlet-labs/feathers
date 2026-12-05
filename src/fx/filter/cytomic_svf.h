@@ -39,6 +39,15 @@
  *     compiled as ours under -Wall -Werror (it was a SYSTEM include) and -Wsign-compare stops it.
  */
 
+/*
+ * WHICH TEXT APPLIES TO THIS FILE (added by Feathers; the two notices above are the original's and are unchanged).
+ * This one file is used under the MIT carve-out in the second notice above, not under the GPL-3 text of the first:
+ * that GPL-3 text describes the sst-filters library the file was taken from, whose other files are not in this
+ * repository. Copyright in the filter belongs to its author and to the sst-filters contributors named in the first
+ * notice; Feathers' own changes, listed in the paragraph above, are Owlet Records'. THIRD-PARTY-NOTICES.md
+ * (section "Cytomic SVF") says the same and gives the MIT terms.
+ */
+
 #ifndef FEATHERS_FX_FILTER_CYTOMIC_SVF_H
 #define FEATHERS_FX_FILTER_CYTOMIC_SVF_H
 

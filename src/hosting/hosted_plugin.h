@@ -260,6 +260,9 @@ public:
 	/// produce output and BOTH BUFFERS ARE EXACTLY AS THEY ARRIVED, so a caller that ignores the answer passes the
 	/// signal dry. No allocation.
 	virtual bool processStereo(float* left, float* right, int frames) = 0;
+	/// HOW MANY EVENTS (values, modulation offsets, control events) THE LAST `processStereo` HANDED THE PLUGIN: a block that carried any is not silence the gate may close on
+	/// (`silence_gate.h`). AUDIO THREAD.
+	[[nodiscard]] virtual uint32_t eventsInLastBlock() const noexcept { return 0; }
 	/// **EXCHANGE PARAMETER EVENTS WITHOUT PROCESSING** (CLAP's `params.flush`), for a plugin nobody is processing: what waits for it goes in, and what it did comes out through
 	/// `takeEvents`. The calling thread acts as the audio thread for the call, so the caller guarantees that no `processStereo` runs at the same time. No allocation.
 	virtual void flushParams() = 0;

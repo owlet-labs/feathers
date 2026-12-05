@@ -78,6 +78,10 @@ struct Probe {
 	double gain = probe::kGainDefault;
 	char gainName[CLAP_NAME_SIZE] = "Gain"; ///< what the plugin calls its gain parameter (a test renames it)
 	double mode = probe::kModeDefault;
+	/// A LEVEL THE PLUGIN ADDS TO ITS OUTPUT ON ITS OWN, whatever its input (a floor, a decaying tail, a self-oscillation, a late wake-up): `ring` after `ringWait` blocks, times `ringDecay` each block.
+	double ring = 0.0;
+	double ringDecay = 1.0;
+	uint32_t ringWait = 0;
 	clap_id gainId = probe::kGainParamId;
 	double gainMin = probe::kGainMin;
 	double gainMax = probe::kGainMax;
@@ -807,6 +811,11 @@ void reuseGain(const clap_plugin* p, clap_id id, const char* name, double min, d
 	}
 }
 void setEcho(const clap_plugin* p, double quantum) { self(p).echoQuantum = quantum; }
+void setRing(const clap_plugin* p, double level, double decayPerBlock, uint32_t afterBlocks) {
+	self(p).ring = level;
+	self(p).ringDecay = decayPerBlock;
+	self(p).ringWait = afterBlocks;
+}
 
 // --- the test extension ---
 void reportOut(const clap_plugin* p, probe::Report* out) {
@@ -1000,7 +1009,7 @@ int assignDrag(const clap_plugin* p, clap_id id, uint32_t phase, double travel) 
 	}
 	return ext->assign_drag(ext->ctx, id, phase, travel) ? 1 : 0;
 }
-const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture, askCallbackInProcess, markDirtyNow, registerTimer, registerFd, guiWindowId, guiRequestResize, guiViolations, guiDestroyedTotal, setLatency, changeLatency, setTail, renameGain, touchFromGui, askProcessEveryBlock, queryModDisplay, assignClick, dropSwing, queryModDisplayMany, reuseGain, setEcho, assignDrag, drawsFromBase, controlEdit, queryControlDisplay, assignClickControl, assignDragControl, stereoSwing };
+const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture, askCallbackInProcess, markDirtyNow, registerTimer, registerFd, guiWindowId, guiRequestResize, guiViolations, guiDestroyedTotal, setLatency, changeLatency, setTail, renameGain, touchFromGui, askProcessEveryBlock, queryModDisplay, assignClick, dropSwing, queryModDisplayMany, reuseGain, setEcho, assignDrag, drawsFromBase, controlEdit, queryControlDisplay, assignClickControl, assignDragControl, stereoSwing, setRing };
 
 // --- the plugin ---
 bool init(const clap_plugin* p) {
@@ -1084,6 +1093,19 @@ clap_process_status process(const clap_plugin* p, const clap_process* in) {
 		for (uint32_t i = 0; i < in->frames_count; ++i) {
 			dst[i] = src[i] * g;
 		}
+	}
+	if (s.ringWait > 0) {
+		--s.ringWait;
+	}
+	else if (s.ring != 0.0) {
+		const float level = static_cast<float>(s.ring);
+		for (uint32_t ch = 0; ch < 2; ++ch) {
+			float* dst = in->audio_outputs[0].data32[ch];
+			for (uint32_t i = 0; i < in->frames_count; ++i) {
+				dst[i] += level;
+			}
+		}
+		s.ring *= s.ringDecay;
 	}
 	if (s.report.logged < probe::kMaxLoggedCalls) {
 		s.report.frames[s.report.logged] = in->frames_count;
@@ -1319,6 +1341,11 @@ extern "C" {
 CLAP_EXPORT uint32_t feathers_probe_entry_inits() { return gEntryInits.load(); }
 CLAP_EXPORT uint32_t feathers_probe_plugins_created() { return gCreated.load(); }
 // THE LAST PLUGIN CREATED, DRIVEN FROM OUTSIDE ITS HOST: a touch in its window (`touchFromGui`), the ask-in-every-block switch, and how many events still wait.
+CLAP_EXPORT void feathers_probe_ring_last(double level, double decayPerBlock, uint32_t afterBlocks) {
+	if (gLast != nullptr) {
+		setRing(gLast, level, decayPerBlock, afterBlocks);
+	}
+}
 CLAP_EXPORT void feathers_probe_touch_last(uint32_t id) {
 	if (gLast != nullptr) {
 		touchFromGui(gLast, id);

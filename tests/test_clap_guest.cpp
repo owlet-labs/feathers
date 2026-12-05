@@ -31,6 +31,7 @@
 #include "hosting/hosting_prefs.h"
 #include "hosting/module.h"
 #include "hosting/plugin_directory.h"
+#include "hosting/silence_gate.h"
 #include "plugin/editor_lanes.h"
 #include "plugin/gui_bridge.h"
 #include "plugin/synth.h"
@@ -5718,6 +5719,170 @@ TEST_CASE("a resting control drives nothing and follows the plugin and a patch's
 	CHECK(rep.valueEvents == 0);
 	CHECK(rep.gain == probe::kGainDefault);
 	CHECK(fresh.bridge()->fieldAt(id, kBank0) == doctest::Approx(0.25f));
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// THE SILENCE GATE OF A HOSTED PLUGIN (hosting/silence_gate.h): a third-party plugin that rings on at a floor nobody hears is written as exact zeros once its input has been
+// silent for its reported tail, no event has gone to it, and its output has stayed below -130 dBFS for a second more; the host's own rule (exact silence decides) is untouched.
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+namespace {
+
+constexpr int kGateFrames = 512;
+/// THE PLUGIN IS RUN IN PIECES of the tick window, and the gate decides after each: the hold is 750 pieces of 64 samples, the piece that completes it is the first written as zeros.
+constexpr int kPiece = device::kTickWindow;
+constexpr int kHoldPieces = static_cast<int>(kRate) / kPiece;
+
+struct GateRig {
+	rack::InnerChain chain { rack::kRackAxes };
+	size_t lane = 0;
+	DeviceInstanceId id = kNoInstance;
+	const clap_plugin* plugin = nullptr;
+	void* storage = nullptr;
+	std::vector<float> out;
+
+	GateRig() {
+		setGuestPath(kProbePath);
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		lane = seatPlugin(chain);
+		id = idIn(chain, lane);
+		plugin = rawIn(chain, lane);
+		storage = storageIn(chain, lane);
+	}
+	/// `blocks` blocks through the chain on the audio thread's stand-in, a sine of `amplitude` in (0: exact silence in); the samples are kept in `out`.
+	void run(int blocks, double amplitude = 0.0) {
+		std::vector<float> in;
+		out.clear();
+		runOnAudioThread(chain, blocks, kGateFrames, in, out, amplitude);
+	}
+};
+
+/// THE FIRST SAMPLE FROM WHICH EVERY LATER SAMPLE IS EXACT ZERO (the size when the last one is not).
+size_t firstZeroFrom(const std::vector<float>& out) {
+	size_t first = out.size();
+	while (first > 0 && out[first - 1] == 0.0f) {
+		--first;
+	}
+	return first;
+}
+
+} // namespace
+
+TEST_CASE("a hosted plugin ringing at a floor below the threshold is written as exact zeros once a second has passed, and is still being run") {
+	GateRig rig;
+	probeExt(rig.plugin).ring(rig.plugin, 1.0e-8, 1.0, 0); // a constant floor, as a dither or a denormal-sized recirculation leaves
+	rig.run(300);
+	const size_t first = firstZeroFrom(rig.out);
+	CAPTURE(first);
+	CHECK(first == static_cast<size_t>((kHoldPieces - 1) * kPiece));
+	for (size_t i = 0; i < first; ++i) {
+		CHECK(rig.out[i] == 1.0e-8f); // the floor itself, passed whole until the gate closes
+	}
+	CHECK_FALSE(fx::plugin::kAudioOps.holdsTail(rig.storage));
+	// THE PLUGIN KEEPS RUNNING BEHIND THE CLOSED GATE: every piece reached it.
+	CHECK(reportOf(rig.plugin).process == static_cast<uint32_t>(300 * kGateFrames / kPiece));
+}
+
+TEST_CASE("the gate waits for the plugin's reported tail and then the hold: it closes after tail plus hold, not at the longer of the two") {
+	GateRig rig;
+	probeExt(rig.plugin).setTail(rig.plugin, 96000, true); // two seconds
+	probeExt(rig.plugin).ring(rig.plugin, 1.0e-8, 1.0, 0);
+	rig.run(1, 0.8); // the input sounds in block 0
+	CHECK(*std::max_element(rig.out.begin(), rig.out.end()) > 0.1f);
+	rig.run(400);
+	const size_t first = firstZeroFrom(rig.out);
+	CAPTURE(first);
+	// The tail (96000 samples of silence) is spent in piece 1499, which ends on it; the hold is counted from that piece, 750 pieces, the last of which is the first zero.
+	CHECK(first == static_cast<size_t>((96000 / kPiece - 1 + kHoldPieces - 1) * kPiece));
+	CHECK(rig.out[first - 1] == 1.0e-8f);
+}
+
+TEST_CASE("a decaying tail keeps the gate open until it has crossed the threshold and then for the hold") {
+	GateRig rig;
+	probeExt(rig.plugin).ring(rig.plugin, 1.0e-3, 0.97, 0); // 3 % less every piece
+	rig.run(300);
+	// 1e-3 * 0.97^k first falls below 3.16e-7 at piece 265 (0.97^264 = 3.22e-4, 0.97^265 = 3.12e-4), and the hold counts from that piece.
+	constexpr int kCross = 265;
+	CHECK(rig.out[kCross * kPiece - 1] >= hosting::kSilenceGateThreshold);
+	CHECK(rig.out[kCross * kPiece] < hosting::kSilenceGateThreshold);
+	CHECK(rig.out[kCross * kPiece] > 0.0f);
+	const size_t first = firstZeroFrom(rig.out);
+	CAPTURE(first);
+	CHECK(first == static_cast<size_t>((kCross + kHoldPieces - 1) * kPiece));
+	CHECK(rig.out[first - 1] > 0.0f); // still the plugin's own, however small
+}
+
+TEST_CASE("a plugin that sustains above the threshold by design keeps the gate open for ever, and one that reports an infinite tail does too") {
+	{
+		GateRig rig;
+		probeExt(rig.plugin).ring(rig.plugin, 1.0e-3, 1.0, 0);
+		rig.run(600);
+		for (const float p : rig.out) {
+			CHECK(p >= 0.99e-3f);
+		}
+	}
+	{
+		GateRig rig;
+		probeExt(rig.plugin).setTail(rig.plugin, 0xFFFFFFFFu, true);
+		probeExt(rig.plugin).ring(rig.plugin, 1.0e-8, 1.0, 0);
+		rig.run(600);
+		for (const float p : rig.out) {
+			CHECK(p == 1.0e-8f);
+		}
+	}
+}
+
+TEST_CASE("a plugin that wakes by itself behind a closed gate is heard from its first sample: that block is passed whole") {
+	GateRig rig;
+	probeExt(rig.plugin).ring(rig.plugin, 1.0e-8, 1.0, 0); // a floor: the gate closes at 47936
+	rig.run(200);
+	REQUIRE(firstZeroFrom(rig.out) == static_cast<size_t>((kHoldPieces - 1) * kPiece));
+	// THE PLUGIN WAKES BY ITSELF, on no input and no event: its output rises to 1e-3 at the start of the next block.
+	probeExt(rig.plugin).ring(rig.plugin, 1.0e-3, 1.0, 0);
+	rig.run(20);
+	for (const float s : rig.out) {
+		CHECK(s == 1.0e-3f); // the onset is not chopped, first sample included, and the gate stays open
+	}
+}
+
+TEST_CASE("input opens a closed gate and the block that carries it is passed whole, then the gate closes again after the hold") {
+	GateRig rig;
+	probeExt(rig.plugin).ring(rig.plugin, 1.0e-8, 1.0, 0);
+	rig.run(200);
+	REQUIRE(rig.out.back() == 0.0f);
+	rig.run(1, 0.8);
+	for (int i = 0; i < kGateFrames; ++i) {
+		const double t = static_cast<double>(i) / kRate;
+		CHECK(rig.out[static_cast<size_t>(i)] == doctest::Approx(0.4 * std::sin(2.0 * std::numbers::pi * 440.0 * t) + 1.0e-8).epsilon(1.0e-5));
+	}
+	rig.run(200);
+	CHECK(rig.out[0] == 1.0e-8f);
+	CHECK(firstZeroFrom(rig.out) == static_cast<size_t>((kHoldPieces - 1) * kPiece));
+	// AN INPUT FAR BELOW THE THRESHOLD IS STILL AN INPUT: the plugin's output stays under it, and the gate stays open for as long as the input is not exactly silent.
+	rig.run(200);
+	REQUIRE(rig.out.back() == 0.0f);
+	rig.run(200, 1.0e-9);
+	CHECK(*std::min_element(rig.out.begin(), rig.out.end()) > 0.0f);
+	CHECK(*std::max_element(rig.out.begin(), rig.out.end()) < hosting::kSilenceGateThreshold);
+
+}
+
+TEST_CASE("an event sent to the plugin opens a closed gate for its block") {
+	GateRig rig;
+	probeExt(rig.plugin).ring(rig.plugin, 1.0e-8, 1.0, 0);
+	REQUIRE(fx::plugin::acquireControl(rig.storage, probe::kGainParamId) == 0);
+	rig.run(200);
+	REQUIRE(rig.out.back() == 0.0f);
+	const uint32_t before = reportOf(rig.plugin).valueEvents;
+	service(rig.chain, rig.lane);
+	rig.chain.bridge()->setField(rig.id, kBank0, 0.9f);
+	rig.chain.bridge()->drain();
+	rig.run(1);
+	CHECK(reportOf(rig.plugin).valueEvents > before); // the value reached the plugin in that block
+	CHECK(rig.out[0] == 1.0e-8f);                     // and the first piece was passed, not silenced
+	rig.run(3);
+	CHECK(rig.out.front() == 1.0e-8f);                // and the hold starts over
 }
 
 // WRITTEN BY AN EARLIER BUILD OF THE HOST, whose bank had sixteen controls given only on asking (read here, never regenerated): Mode on control 0 set to 2 and

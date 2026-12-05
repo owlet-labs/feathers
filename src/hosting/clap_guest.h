@@ -60,6 +60,7 @@ public:
 	bool activate(double sampleRate, int maxFrames) override;
 	void deactivate() override;
 	bool processStereo(float* left, float* right, int frames) override;
+	[[nodiscard]] uint32_t eventsInLastBlock() const noexcept override { return eventsLastBlock_; }
 	void flushParams() override;
 	[[nodiscard]] std::vector<ParamInfo> params() override;
 	[[nodiscard]] bool valueText(uint32_t id, double value, std::string* out) override;
@@ -160,6 +161,7 @@ private:
 	/// THE PARAMETER VALUES WAITING FOR THE NEXT BLOCK, and what the plugin did to its parameters in the last one: fixed arrays, so the audio thread allocates nothing.
 	static constexpr size_t kEventCapacity = 64;
 	std::array<clap_event_param_value, kEventCapacity> inEvents_ {};
+	uint32_t eventsLastBlock_ = 0; ///< what the last `processStereo` handed the plugin
 	size_t inCount_ = 0;
 	std::array<clap_event_param_mod, kEventCapacity> modEvents_ {};
 	size_t modCount_ = 0;

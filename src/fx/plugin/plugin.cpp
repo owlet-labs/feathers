@@ -19,6 +19,7 @@
 
 #include "fx/plugin/declared_device.h"
 #include "fx/plugin/plugin_body.h"
+#include "hosting/silence_gate.h"
 
 #include <algorithm>
 #include <set>
@@ -306,6 +307,8 @@ struct OpsPlugin {
 	std::vector<device::HostSlotCaption> sentCaptions;
 	/// SAMPLES SINCE THE INPUT LAST CARRIED SOUND (saturating), kept by the audio thread for `holdsTail`. Starts "long ago": a device that has heard nothing holds nothing.
 	uint64_t samplesSinceInput = kNeverHeard;
+	/// WHETHER THE PLUGIN'S OUTPUT IS WRITTEN AS EXACT ZEROS this block (`hosting/silence_gate.h`): audio thread only, beside `samplesSinceInput`.
+	hosting::SilenceGate gate;
 	static constexpr uint64_t kNeverHeard = 1ull << 40;
 	// --- THE PLUGIN'S OWN EDITOR (message thread only). ---
 	/// The window the editor sits in, ours; null while no editor is open.
@@ -712,6 +715,7 @@ struct OpsPlugin {
 			return;
 		}
 		active = true;
+		gate.configure(rate);
 		sayAll.store(true, std::memory_order_release);
 		// THE PLUGIN'S OWN LATENCY, asked now that it is active (the only moment it may change), for the chain to compensate.
 		latency.store(hosted->latencySamples(), std::memory_order_release);
@@ -2146,7 +2150,31 @@ struct OpsPlugin {
 			heard = left[i] != 0.0f || right[i] != 0.0f;
 		}
 		samplesSinceInput = heard ? 0 : std::min(kNeverHeard, samplesSinceInput + static_cast<uint64_t>(frames));
-		(void)hosted->processStereo(left, right, frames);
+		if (hosted->processStereo(left, right, frames)) {
+			// THE SILENCE GATE, decided after the plugin has run the block (so a block that opens it is passed whole, onset and all): a third-party plugin that rings on below
+			// -130 dBFS, after its own tail and a second more, is written as exact zeros, which is what lets a rack that holds it sleep. The plugin keeps running.
+			float peak = 0.0f;
+			bool notANumber = false;
+			for (int i = 0; i < frames; ++i) {
+				const float a = std::fabs(left[i]);
+				const float b = std::fabs(right[i]);
+				peak = std::max(peak, std::max(a, b));
+				notANumber |= (a != a) | (b != b);
+			}
+			if (notANumber) {
+				peak = std::numeric_limits<float>::infinity();
+			}
+			const uint32_t events = hosted->eventsInLastBlock();
+			uint32_t tail = 0;
+			bool tailKnown = false;
+			if (!heard && events == 0 && peak < hosting::kSilenceGateThreshold) {
+				tailKnown = hosted->tailSamples(&tail);
+			}
+			if (gate.closes(heard, events != 0, peak, samplesSinceInput, tailKnown, tail, frames)) {
+				std::fill(left, left + frames, 0.0f);
+				std::fill(right, right + frames, 0.0f);
+			}
+		}
 		takeExports();
 		takeGuestEvents();
 	}
@@ -3037,6 +3065,7 @@ const device::AudioOps kAudioOps {
 		        s.wakeAsked.store(false, std::memory_order_release); // this block answers whatever the plugin asked to be processed for
 		        if (s.resetOwed.exchange(false, std::memory_order_acq_rel)) {
 			        s.hosted->resetPlugin();
+			        s.gate.reset();
 		        }
 		        s.processBlock(left, right, frames);
 		        s.guestBusy.store(false, std::memory_order_release);

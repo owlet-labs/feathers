@@ -294,6 +294,8 @@ const clap_plugin_audio_ports kAudioPorts { portCount, portInfo };
 /// FURTHER PARAMETERS AFTER THE TWO, for a list of thousands (`feathers_probe_extra_params`): ids `kExtraParamId` + i; every tenth hidden (i % 10 == 3) or not
 /// automatable (i % 10 == 5), the rest automatable and modulatable.
 std::atomic<uint32_t> gExtraParams { 0 };
+/// WHETHER process WRITES ITS OUTPUT (default yes): off, it returns CONTINUE having touched nothing, as an instrument with no note or a quiet effect may.
+std::atomic<uint32_t> gWriteOutput { 1 };
 uint32_t paramCount(const clap_plugin*) { return 2 + gExtraParams.load(); }
 bool paramInfo(const clap_plugin* p, uint32_t index, clap_param_info* info) {
 	if (index >= paramCount(p)) {
@@ -1078,7 +1080,7 @@ clap_process_status process(const clap_plugin* p, const clap_process* in) {
 		s.host->request_process(s.host);
 	}
 	const float g = static_cast<float>(s.gain + s.gainMod);
-	for (uint32_t ch = 0; ch < 2; ++ch) {
+	for (uint32_t ch = 0; ch < 2 && gWriteOutput.load() != 0; ++ch) {
 		const float* src = in->audio_inputs[0].data32[ch];
 		float* dst = in->audio_outputs[0].data32[ch];
 		for (uint32_t i = 0; i < in->frames_count; ++i) {
@@ -1330,6 +1332,8 @@ CLAP_EXPORT void feathers_probe_ask_every_block(uint32_t on) {
 	}
 }
 CLAP_EXPORT void feathers_probe_extra_params(uint32_t n) { gExtraParams.store(n); }
+/// 0: the probe's process leaves its output alone (the host's buffer is all it has).
+CLAP_EXPORT void feathers_probe_write_output(uint32_t on) { gWriteOutput.store(on); }
 CLAP_EXPORT void feathers_probe_declare(uint32_t variant) { gDeclare.store(variant); }
 /// The size the next instance's mod-outputs table says it is (0: the header's own), as a plugin built with another header's would.
 CLAP_EXPORT void feathers_probe_mod_table_size(uint32_t bytes) { gModTableSize.store(bytes); }

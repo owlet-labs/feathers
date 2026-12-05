@@ -10063,3 +10063,32 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 }
 
 #endif // __linux__
+
+TEST_CASE("a plugin that writes nothing gives silence, not the last block it wrote") {
+	// THE HOST OWNS THE OUTPUT BUFFER'S CONTENTS: the probe writes the first block and then stops writing (as an instrument with no note, or an effect that went quiet, may),
+	// and the host must answer zeros for the blocks it did not write, not replay the first.
+	hosting::Module module;
+	std::string error;
+	REQUIRE_MESSAGE(module.open(kProbePath, error), error);
+	const auto write = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_write_output"));
+	REQUIRE(write != nullptr);
+	std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(kProbePath, {}, {}, error);
+	REQUIRE_MESSAGE(guest != nullptr, error);
+	REQUIRE(guest->activate(kRate, 256));
+	std::array<float, 64> l {};
+	std::array<float, 64> r {};
+	l.fill(0.5f);
+	r.fill(-0.25f);
+	REQUIRE(guest->processStereo(l.data(), r.data(), static_cast<int>(l.size())));
+	CHECK(l[10] != 0.0f); // the first block was written
+	write(0);
+	l.fill(0.5f);
+	r.fill(-0.25f);
+	REQUIRE(guest->processStereo(l.data(), r.data(), static_cast<int>(l.size())));
+	for (size_t i = 0; i < l.size(); ++i) {
+		CAPTURE(i);
+		CHECK(l[i] == 0.0f);
+		CHECK(r[i] == 0.0f);
+	}
+	write(1); // and the probe is a probe again for whatever runs after
+}

@@ -50,11 +50,11 @@ TEST_CASE("window kind on macOS: a plugin's view moves into another view at a pl
 
 	const uint64_t view = makeChild(idOf(home), 10, 20, 50, 60);
 	REQUIRE(view != 0);
-	REQUIRE(viewOf(view).superview == home);
+	REQUIRE((viewOf(view).superview == home));
 
 	SUBCASE("it stands in the editor's view at (7, 9) from the top, as big as it was") {
 		REQUIRE(moveChild(view, idOf(editor), 7, 9));
-		CHECK(viewOf(view).superview == editor);
+		CHECK((viewOf(view).superview == editor));
 		const NSRect f = viewOf(view).frame;
 		CHECK(f.size.width == 50);
 		CHECK(f.size.height == 60);
@@ -66,7 +66,7 @@ TEST_CASE("window kind on macOS: a plugin's view moves into another view at a pl
 	SUBCASE("home again, where it is asked to stand") {
 		REQUIRE(moveChild(view, idOf(editor), 7, 9));
 		REQUIRE(moveChild(view, idOf(home), 11, 13));
-		CHECK(viewOf(view).superview == home);
+		CHECK((viewOf(view).superview == home));
 		CHECK(viewOf(view).frame.origin.x == 11);
 		CHECK(viewOf(view).frame.origin.y == 300 - (13 + 60));
 	}
@@ -75,7 +75,7 @@ TEST_CASE("window kind on macOS: a plugin's view moves into another view at a pl
 		[viewOf(view) addSubview:inner];
 		REQUIRE(moveChild(view, idOf(editor), 0, 0));
 		CHECK([inner isDescendantOf:editor]);
-		CHECK(inner.superview == viewOf(view));
+		CHECK((inner.superview == viewOf(view)));
 	}
 	SUBCASE("it is not moved into itself or into what it holds, and nothing is moved from or to nothing") {
 		NSView* inner = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 20, 20)];
@@ -84,7 +84,7 @@ TEST_CASE("window kind on macOS: a plugin's view moves into another view at a pl
 		CHECK_FALSE(moveChild(view, idOf(inner), 0, 0));
 		CHECK_FALSE(moveChild(view, 0, 0, 0));
 		CHECK_FALSE(moveChild(0, idOf(home), 0, 0));
-		CHECK(viewOf(view).superview == home);
+		CHECK((viewOf(view).superview == home));
 	}
 	destroyChild(view);
 }

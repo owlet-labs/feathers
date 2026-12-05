@@ -230,13 +230,13 @@ const clap_plugin_audio_ports kPortsExt {
 // ---- the editor ------------------------------------------------------------------------------------------------------------
 
 const clap_plugin_gui kGuiExt {
-	[](const clap_plugin*, const char* api, bool floating) -> bool { return !floating && std::strcmp(api, CLAP_WINDOW_API_X11) == 0; },
+	[](const clap_plugin*, const char* api, bool floating) -> bool { return Editor::supports(api, floating); },
 	[](const clap_plugin*, const char** api, bool* floating) -> bool {
-		*api = CLAP_WINDOW_API_X11;
+		*api = Editor::kApi;
 		*floating = false;
 		return true;
 	},
-	[](const clap_plugin*, const char* api, bool floating) -> bool { return !floating && std::strcmp(api, CLAP_WINDOW_API_X11) == 0; },
+	[](const clap_plugin*, const char* api, bool floating) -> bool { return Editor::supports(api, floating); },
 	[](const clap_plugin* plugin) { self(plugin).editor.reset(); },
 	[](const clap_plugin* plugin, double scale) -> bool {
 		self(plugin).scale = scale > 0.0 ? scale : 1.0;
@@ -253,7 +253,7 @@ const clap_plugin_gui kGuiExt {
 	[](const clap_plugin*, uint32_t, uint32_t) -> bool { return false; },
 	[](const clap_plugin* plugin, const clap_window* parent) -> bool {
 		Plugin& s = self(plugin);
-		s.editor = Editor::open(s.shared, *s.host, static_cast<uint64_t>(parent->x11), s.scale);
+		s.editor = Editor::open(s.shared, *s.host, Editor::parentOf(*parent), s.scale);
 		return s.editor != nullptr;
 	},
 	[](const clap_plugin*, const clap_window*) -> bool { return false; },

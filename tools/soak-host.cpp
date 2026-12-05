@@ -42,6 +42,7 @@
 
 #include "hosting/hosted_plugin.h"
 #include "hosting/plugin_directory.h"
+#include "hosting/silence_gate.h"
 #include "plugin/denormal_guard.h"
 
 #include <algorithm>
@@ -241,10 +242,12 @@ struct Meter {
 	double meanBlockRatio = 0.0;
 	uint64_t blocks = 0;
 	uint64_t quietBlocks = 0; // blocks whose whole output stayed under -80 dB
+	double gateClosedAt = -1.0; // seconds into the run at which the silence gate (hosting/silence_gate.h) first writes zeros for it; -1: it never did
 };
 
 /// BLOCKS OF `signal` THROUGH THE PLUGIN ON A THREAD OF ITS OWN (the audio thread), measured. The caller's thread waits.
-Meter runBlocks(HostedPlugin& p, double rate, int block, double seconds, Signal signal, uint32_t* seed, bool* anyBlock = nullptr) {
+/// `gateTail` (when not null: the plugin's reported tail, or none) runs the host's own silence gate beside the blocks, as the device that holds a plugin does, and says when it closes.
+Meter runBlocks(HostedPlugin& p, double rate, int block, double seconds, Signal signal, uint32_t* seed, bool* anyBlock = nullptr, const std::optional<uint32_t>* gateTail = nullptr) {
 	Meter m;
 	std::thread audio([&] {
 		// THE AUDIO THREAD AS FEATHERS RUNS A HOSTED PLUGIN: flush-to-zero and denormals-are-zero, as the plugin's own process() sets them for every block it runs. `--no-ftz` takes
@@ -253,6 +256,9 @@ Meter runBlocks(HostedPlugin& p, double rate, int block, double seconds, Signal 
 		if (std::getenv("SOAK_NO_FTZ") == nullptr) {
 			guard.emplace();
 		}
+		feathers::hosting::SilenceGate gate;
+		gate.configure(rate);
+		uint64_t samplesSinceInput = 0;
 		std::vector<float> l(static_cast<size_t>(block)), r(static_cast<size_t>(block));
 		const int total = std::max(1, static_cast<int>(std::lround(seconds * rate / block)));
 		for (int b = 0; b < total; ++b) {
@@ -300,6 +306,13 @@ Meter runBlocks(HostedPlugin& p, double rate, int block, double seconds, Signal 
 			}
 			if (blockPeak < 1.0e-4) {
 				++m.quietBlocks;
+			}
+			if (gateTail != nullptr) {
+				samplesSinceInput += static_cast<uint64_t>(block);
+				const bool closed = gate.closes(signal != Signal::Silence, p.eventsInLastBlock() != 0, static_cast<float>(blockPeak), samplesSinceInput, gateTail->has_value(), gateTail->value_or(0u), block);
+				if (closed && m.gateClosedAt < 0.0) {
+					m.gateClosedAt = static_cast<double>(b + 1) * block / rate;
+				}
 			}
 		}
 		if (anyBlock != nullptr) {
@@ -435,12 +448,13 @@ Result checkProcess(Env& env, double rate, int block) {
 	const Meter impulse = runBlocks(*plugin, rate, block, 0.1, Signal::Impulse, &seed);
 	plugin->setTransport(stopped);
 	// THE TAIL: silence until it ends, or a cap (the plugin's own tail, else 3 s; never more than 8).
-	double capSeconds = 3.0;
+	double capSeconds = 10.0; // no reported tail: long enough to see a slow reverb fall below the silence gate's threshold and stay there for its hold
 	const bool infiniteTail = hasTail && tail == HostedPlugin::kTailInfinite;
 	if (hasTail && !infiniteTail) {
-		capSeconds = std::min(8.0, static_cast<double>(tail) / rate + 1.0);
+		capSeconds = std::min(40.0, std::max(25.0, static_cast<double>(tail) / rate + 1.5)); // the gate's hold (1 s) comes after the plugin's own tail
 	}
-	const Meter during = runBlocks(*plugin, rate, block, capSeconds, Signal::Silence, &seed);
+	const std::optional<uint32_t> gateTail = hasTail ? std::optional<uint32_t>(tail) : std::nullopt;
+	const Meter during = runBlocks(*plugin, rate, block, capSeconds, Signal::Silence, &seed, nullptr, &gateTail);
 	const Meter last = runBlocks(*plugin, rate, block, std::max(0.1, 4.0 * block / rate), Signal::Silence, &seed);
 	plugin->resetPlugin();
 	const Meter afterReset = runBlocks(*plugin, rate, block, 0.1, Signal::Silence, &seed);
@@ -492,7 +506,8 @@ Result checkProcess(Env& env, double rate, int block) {
 		return fail("the tail does not end: peak " + fmt("%.3g", last.peak) + " after " + fmt("%.1f", capSeconds) + " s of silence");
 	}
 	else if (last.peak > 0.0) {
-		tailNote = "tail ended below -80 dB but never reaches exact silence (peak " + fmt("%.3g", last.peak) + "): a rack holding it awake stays awake; ";
+		const std::string sleeps = during.gateClosedAt >= 0.0 ? "the silence gate (-130 dBFS for 1 s after the tail) closes it after " + fmt("%.1f", during.gateClosedAt) + " s: a rack holding it sleeps" : "the silence gate (-130 dBFS for 1 s after the tail) has not closed it within " + fmt("%.0f", capSeconds) + " s: a rack holding it stays awake until it does";
+		tailNote = "tail ended below -80 dB but never reaches exact silence (peak " + fmt("%.3g", last.peak) + "): " + sleeps + "; ";
 	}
 	else {
 		notes += "tail ended; ";

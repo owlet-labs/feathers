@@ -126,7 +126,7 @@ public:
 		if (GetClassInfoW(module, kClassName, &cls) == 0) {
 			cls.lpfnWndProc = windowProc;
 			cls.hInstance = module;
-			cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+			cls.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
 			cls.lpszClassName = kClassName;
 			RegisterClassW(&cls);
 		}

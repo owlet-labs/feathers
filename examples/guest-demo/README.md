@@ -7,5 +7,5 @@ A small CLAP tremolo with an editor of its own, written as a third party would w
 in a host that offers the opt-in extensions (`guest/` headers): all of it is in `uptake.h`. Built with `-DGUEST_DEMO_OPT_IN=0` that file
 is left out and it is a plain CLAP plugin.
 
-It includes the CLAP headers, the standard library, its windowing system (X11 for now) and the opt-in headers, and nothing else.
+It includes the CLAP headers, the standard library, its windowing system (X11 on Linux, Win32 on Windows, Cocoa on macOS) and the opt-in headers, and nothing else. What the editor draws and what a hand does are in `editor_view.h`, independent of the platform; each `editor_*` file brings only a window, a canvas, the pointer events and a timer, and `uptake.h` does not know which one it is on.
 SPDX-License-Identifier: MIT.

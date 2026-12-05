@@ -444,6 +444,24 @@ target_link_libraries(test_basic_shapes PRIVATE feathers-synth feathers-warnings
 target_include_directories(test_basic_shapes PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)
 add_test(NAME basic-shapes COMMAND test_basic_shapes)
 
+# THE FM ENGINE'S VOICE: sidebands at the Bessel amplitudes, AM and ring lines, Sub and Noise levels, the 70 kHz scale, the ramp, the ears.
+add_executable(test_fm_voice test_fm_voice.cpp)
+target_link_libraries(test_fm_voice PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(test_fm_voice PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME fm-voice COMMAND test_fm_voice)
+
+# THE FM VOICE'S COST per slot (run by hand on a quiet host; prints a median per configuration).
+add_executable(bench_fm_voice bench_fm_voice.cpp)
+target_link_libraries(bench_fm_voice PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(bench_fm_voice PRIVATE ${CMAKE_SOURCE_DIR}/src)
+
+# THE FM ENGINE THROUGH THE SYNTH: pitch, routing, the engine switch, the budget, the noise's derivation, exact silence after a release.
+add_executable(test_fm_engine test_fm_engine.cpp)
+target_link_libraries(test_fm_engine PRIVATE feathers-synth feathers-warnings)
+target_include_directories(test_fm_engine PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)
+target_compile_options(test_fm_engine PRIVATE ${FEATHERS_FP_EXACT})
+add_test(NAME fm-engine COMMAND test_fm_engine)
+
 # THE ADDITIVE ENGINE'S BANK BUILD: the blended spectrum, the
 # Shape blend, the renormalisations, the per-sound Smoothness knob, and every other engine's Character unchanged.
 add_executable(test_additive_engine test_additive_engine.cpp)
@@ -637,6 +655,7 @@ if(TARGET visage)
 	set(_feathers_widget_shards_undo 1)
 	# rackviews — the Rack's Tabs and Pads views (src/plugin/ui/rack_views.h) over a fake model.
 	set(_feathers_widget_shards_rackviews 1)
+	set(_feathers_widget_shards_fm 1)
 	# THE DEVICES SUITE IN 18 PIECES, each its cases in their original order (devices_common.h holds the shared helpers and includes).
 	set(_feathers_widget_pieces_devices
 		devices/devices_01.cpp
@@ -676,7 +695,7 @@ if(TARGET visage)
 		dahdsr/dahdsr_11.cpp
 		dahdsr/dahdsr_12.cpp
 	)
-	foreach(_suite controls explore lane dahdsr devices mod_ring nest presets tooltips undo rackviews)
+	foreach(_suite controls explore lane dahdsr devices mod_ring nest presets tooltips undo rackviews fm)
 		string(REPLACE "_" "-" _suite_name "${_suite}")
 		# A SUITE IS ONE FILE, or the PIECES it was split into (a case edit then recompiles one piece, and the pieces build in parallel):
 		# `_feathers_widget_pieces_<suite>` lists them, relative to gui_widgets/. The binary, its case names and its shards are the same either way.
@@ -2132,7 +2151,7 @@ if(FEATHERS_SANITIZE)
 		dahdsr/dahdsr_11.cpp
 		dahdsr/dahdsr_12.cpp
 	)
-	foreach(_suite controls explore lane dahdsr devices mod_ring nest presets tooltips undo rackviews)
+	foreach(_suite controls explore lane dahdsr devices mod_ring nest presets tooltips undo rackviews fm)
 			string(REPLACE "_" "-" _suite_name "${_suite}")
 			add_test(NAME sanitize-gui-widgets-${_suite_name} COMMAND ${CMAKE_SOURCE_DIR}/scripts/venue-xvfb.sh run --
 				${_feathers_each} $<TARGET_FILE:test_gui_widgets_${_suite}>)

@@ -487,6 +487,37 @@ enum class ParamId : uint32_t {
 	Macro7 = 0x00E2,
 	Macro8 = 0x00E3,
 
+	/// **THE FM ENGINE'S CONTROLS** (2026-12), engine-wide, at 0x00E4..0x00FE: two oscillators (shape mix, coarse, fine, level, start phase), noise and sub, the
+	/// routing into A, the master and the stereo width. Every continuous one is a modulation destination; Sub Octave is stepped and is not, by the rule above. Live
+	/// only on the FM engine.
+	FmASine = 0x00E4,
+	FmATriangle = 0x00E5,
+	FmASaw = 0x00E6,
+	FmASquare = 0x00E7,
+	FmACoarse = 0x00E8,
+	FmAFine = 0x00E9,
+	FmALevel = 0x00EA,
+	FmAPhase = 0x00EB,
+	FmBSine = 0x00EC,
+	FmBTriangle = 0x00ED,
+	FmBSaw = 0x00EE,
+	FmBSquare = 0x00EF,
+	FmBCoarse = 0x00F0,
+	FmBFine = 0x00F1,
+	FmBLevel = 0x00F2,
+	FmBPhase = 0x00F3,
+	FmNoiseColor = 0x00F4,
+	FmNoiseLevel = 0x00F5,
+	FmSubOctave = 0x00F6,
+	FmSubLevel = 0x00F7,
+	FmFromB = 0x00F8,
+	FmAmFromB = 0x00F9,
+	FmRingFromB = 0x00FA,
+	FmFromNoise = 0x00FB,
+	FmFromSub = 0x00FC,
+	FmMaster = 0x00FD,
+	FmWidth = 0x00FE,
+
 	// THE FX LANE'S TENANTS, one 0x10 block per device at stride 0x0300 + n·0x10 — a block per
 	// addressable unit, the same rule the sound slots and the modulator cards follow.
 	//
@@ -558,7 +589,7 @@ enum class ParamId : uint32_t {
 /// pluck's tone the Additive spectrum at the same place and the string's material five fields beside it
 /// (OscEngine::String; dsp/ks_string.h). A working name.
 ///
-enum class OscType : uint8_t { Morph, Stair, V5, Resonate, BasicShapes, Additive, Pluck, kCount };
+enum class OscType : uint8_t { Morph, Stair, V5, Resonate, BasicShapes, Additive, Pluck, Fm, kCount };
 /// A stepped param value as an index into a list of `count` entries.
 ///
 /// Rounds and then clamps, in that order and both unconditionally. setBase already rounds and clamps
@@ -571,8 +602,13 @@ enum class OscType : uint8_t { Morph, Stair, V5, Resonate, BasicShapes, Additive
 /// three copies of this arithmetic before it was hoisted.
 size_t steppedIndex(double value, size_t count);
 
-inline constexpr std::array<const char* const, 7> kOscTypeNames{"Morph", "Stair", "Forge", "Resonate", "Basic Shapes",
-                                                                "Additive", "Pluck"};
+inline constexpr std::array<const char* const, 8> kOscTypeNames{"Morph", "Stair", "Forge", "Resonate", "Basic Shapes",
+                                                                "Additive", "Pluck", "FM"};
+/// THE FM ENGINE'S STORED VALUE. In the editor and in a host's parameter the engines are an index into the names above, so FM is 7; a saved patch holds 8 for it,
+/// because 7 was the Drum engine's and is never reused (it is read as the default engine). `ParamSet::write` and `read` are the only places the two meet.
+inline constexpr double kStoredOscTypeFm = 8.0;
+/// THE FM ENGINE'S SUB OCTAVE choices, in order: the value is the index.
+inline constexpr std::array<const char* const, 3> kFmSubOctaveNames{"Unison", "-1 oct", "-2 oct"};
 /// THE RETIRED DRUM ENGINE'S STORED VALUE: a patch saved while the synth had a Drum engine holds this in `OscType`. It is read as
 /// the default engine (`ParamSet::read`), never as an index into the names above. Never reused for another engine.
 inline constexpr double kRetiredOscTypeDrum = 7.0;
@@ -1959,8 +1995,13 @@ static_assert(kOscillatorBudget >= kMaxVoices, "a stack of one must never be lim
 /// **HOW MANY NOTES A STACK OF `stack` MAY SOUND** under Voice Count `voiceCount` — the guard, and the one
 /// function both the engine (which hands it to the voice manager) and the Engine rail (which shows it on the
 /// Voice Count stepper) ask, so the number drawn and the number enforced cannot disagree.
-constexpr int stackVoiceLimit(int voiceCount, int stack) {
-	const int perStack = kOscillatorBudget / (stack < 1 ? 1 : stack);
+/// **THE FM ENGINE'S BUDGET** (2026-12): its oscillator is dearer than V5's (about 1.3 to 1.6 times Basic Shapes with FM, measured), so the guard allows B = 32 on it.
+inline constexpr int kFmOscillatorBudget = 32;
+static_assert(kFmOscillatorBudget >= kMaxVoices, "a stack of one must never be limited by the guard");
+constexpr int oscillatorBudgetFor(OscType engine) { return engine == OscType::Fm ? kFmOscillatorBudget : kOscillatorBudget; }
+
+constexpr int stackVoiceLimit(int voiceCount, int stack, int budget = kOscillatorBudget) {
+	const int perStack = budget / (stack < 1 ? 1 : stack);
 	const int cap = perStack < 1 ? 1 : perStack;
 	return voiceCount < cap ? voiceCount : cap;
 }
@@ -2320,7 +2361,9 @@ inline constexpr auto kCoreModDestinations = std::to_array<ParamId>(
      ParamId::KsDecay, ParamId::KsDecayTrack, ParamId::KsRelease, ParamId::KsHardness, ParamId::KsPickup,
      ParamId::KsWidth,
      // AND VELOCITY'S DEPTH ON HARDNESS (2026-10-31), continuous, appended.
-     ParamId::KsVelocity});
+     ParamId::KsVelocity,
+     // THE FM ENGINE (2026-12), appended: every continuous control (Sub Octave is stepped).
+     ParamId::FmASine, ParamId::FmATriangle, ParamId::FmASaw, ParamId::FmASquare, ParamId::FmACoarse, ParamId::FmAFine, ParamId::FmALevel, ParamId::FmAPhase, ParamId::FmBSine, ParamId::FmBTriangle, ParamId::FmBSaw, ParamId::FmBSquare, ParamId::FmBCoarse, ParamId::FmBFine, ParamId::FmBLevel, ParamId::FmBPhase, ParamId::FmNoiseColor, ParamId::FmNoiseLevel, ParamId::FmSubLevel, ParamId::FmFromB, ParamId::FmAmFromB, ParamId::FmRingFromB, ParamId::FmFromNoise, ParamId::FmFromSub, ParamId::FmMaster, ParamId::FmWidth});
 
 /// HOW MANY DESTINATIONS A TENANT'S DECLARATIONS CONTRIBUTE — its own `modulatable` flags, counted.
 constexpr size_t modDestinationsIn(std::span<const fx::ParamDesc> descs) {
@@ -2876,7 +2919,8 @@ constexpr bool maySourceRouteToIgnoringDevice(backplane::Source source, backplan
 // AND OE, 2026-10-26: the engine vocoder's analysis, Resolution .. Key Track (+6).
 // AND OE2, 2026-10-27: Spacing, Widths, Stereo, Sibilance (+4).
 // AND THE KARPLUS-STRONG ENGINE, 2026-10-31: eight engine-wide controls (+8) and five field scalers per sound (19 -> 24).
-inline constexpr size_t kParamCount = 49 + 4 + 1 + 1 + 3 + 6 + 4 + 8 + 6 * 3 + kMaxSounds * 24 + kHostMacroCount
+inline constexpr size_t kFmParamCount = 27;
+inline constexpr size_t kParamCount = 49 + 4 + 1 + 1 + 3 + 6 + 4 + 8 + 6 * 3 + kMaxSounds * 24 + kHostMacroCount + kFmParamCount
                                       + kMaxSounds * kSpectralControlCount;
 
 /// Every declared param, in table order. Host param indices are positions in this span.
@@ -3354,7 +3398,7 @@ public:
 	int stackCount() const;
 
 	/// Voice Count as the guard allows it under the current stack — what the voice manager is handed.
-	int voiceLimit() const { return stackVoiceLimit(voiceCount(), stackCount()); }
+	int voiceLimit() const { return stackVoiceLimit(voiceCount(), stackCount(), oscillatorBudgetFor(oscType())); }
 
 	/// The Stack Index's two mode choices, by the table's stepped rule (step 3).
 	StackShape stackShape() const;

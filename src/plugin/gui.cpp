@@ -35,6 +35,7 @@
 #include "plugin/ui/os_clipboard.h"
 #include "plugin/ui/edit_history.h"
 #include "plugin/ui/explore_stage.h"
+#include "plugin/ui/fm_stage.h"
 #include "plugin/ui/filter_card.h"
 #include "plugin/ui/owltt_expanded.h"
 #include "plugin/ui/expanded_canvas.h"
@@ -574,6 +575,8 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 	/// The warped ground, kept in front of the stage in the app's child list so it paints underneath it.
 	std::unique_ptr<TerrainGround> ground;
 	std::unique_ptr<ExploreStage> explore;
+	/// THE FM ENGINE'S STAGE, in Explore's place and rectangle while the engine is FM (it has no terrain): `showSurface` picks which of the two is up.
+	std::unique_ptr<FmStage> fm;
 	std::unique_ptr<WaveDisplay> wave;
 	/// THE MASTER METER, at the tray's far right (backlog DN). A readout on the tick, like the tray.
 	std::unique_ptr<MasterMeter> meter;
@@ -1103,6 +1106,9 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 			if (explore != nullptr) {
 				explore->setBounds(stage);
 			}
+			if (fm != nullptr) {
+				fm->setBounds(stage);
+			}
 			// THE SAME RECTANGLE, so the two frames share coordinates and the ground needs no geometry of
 			// its own — everything it paints is drawn in the stage's numbers.
 			if (ground != nullptr) {
@@ -1406,6 +1412,9 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 		if (explore != nullptr && explore->isVisible()) {
 			explore->update();
 		}
+		if (fm != nullptr && fm->isVisible()) {
+			fm->update();
+		}
 		// THE SPECTRUM PANEL IS ADDITIVE'S ALONE (design R9): leaving the engine closes it, by its host's road — the content
 		// never closes itself. And the tab's caret follows whether it is open, whichever road closed it.
 		if (spectrumPanel != nullptr
@@ -1484,14 +1493,18 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 	void showSurface() {
 		const bool exploring = mode.exploring();
 		const bool open = !stageCollapsed();
+		const bool fmUp = fmEngineNow();
 		if (perform != nullptr) {
 			perform->setVisible(open && !exploring);
 		}
 		if (explore != nullptr) {
-			explore->setVisible(open && exploring);
+			explore->setVisible(open && exploring && !fmUp);
+		}
+		if (fm != nullptr) {
+			fm->setVisible(open && exploring && fmUp);
 		}
 		if (ground != nullptr) {
-			ground->setVisible(open && exploring);
+			ground->setVisible(open && exploring && !fmUp);
 		}
 		if (stageRail != nullptr) {
 			stageRail->setRailLabel(exploring ? StageRail::kExploreLabel : StageRail::kPerformLabel);
@@ -1504,9 +1517,14 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 	/// Whether the surfaces' visibility is not what `showSurface` would make it.
 	bool surfaceStale() const {
 		const bool open = !stageCollapsed();
+		const bool fmUp = fmEngineNow();
 		return (perform != nullptr && perform->isVisible() != (open && !mode.exploring()))
-		       || (explore != nullptr && explore->isVisible() != (open && mode.exploring()));
+		       || (explore != nullptr && explore->isVisible() != (open && mode.exploring() && !fmUp))
+		       || (fm != nullptr && fm->isVisible() != (open && mode.exploring() && fmUp));
 	}
+
+	/// Whether the engine is FM, whose stage is its own four panels rather than the terrain.
+	bool fmEngineNow() const { return oscTypeFromValue(bridge.value(static_cast<clap_id>(ParamId::OscType))) == OscType::Fm; }
 
 	//----------------------------------------------//
 	// Preset capture / restore, to an in-memory buffer
@@ -1982,6 +2000,11 @@ bool Gui::create(const char* api, bool isFloating) noexcept {
 	// runs and this one is not — putting it up there dereferenced a null unique_ptr and took every
 	// case that builds an editor with it. The wiring has to follow the ownership, not the topic.
 	impl_->explore->setModulation(&impl_->mod, &impl_->history);
+	// THE FM ENGINE'S STAGE, a sibling in Explore's rectangle, hidden until the engine is FM (showSurface). After Explore and before the stage's collapse
+	// corner, so the corner paints over it as it does over Explore.
+	impl_->fm = std::make_unique<FmStage>(impl_->bridge, impl_->registry, notify.get());
+	app->addChild(impl_->fm.get());
+	impl_->fm->setModulation(&impl_->mod, &impl_->history);
 	// THE SPECTRUM TAB ASKS THIS EDITOR FOR THE PANEL — Explore holds none (Impl::toggleSpectrumPanel).
 	impl_->explore->onSpectrumTab = [this] { impl_->toggleSpectrumPanel(); };
 	// THE STAGE'S COLLAPSE (backlog NF), AFTER BOTH SURFACES so its corner paints over them and takes the press.
@@ -2652,6 +2675,10 @@ ui::FxLane* Gui::fxLaneForTest() noexcept {
 
 ui::StageRail* Gui::stageRailForTest() noexcept {
 	return impl_ == nullptr ? nullptr : impl_->stageRail.get();
+}
+
+ui::FmStage* Gui::fmForTest() noexcept {
+	return impl_ == nullptr ? nullptr : impl_->fm.get();
 }
 
 ui::ExploreStage* Gui::exploreForTest() noexcept {

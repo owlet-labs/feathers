@@ -278,6 +278,7 @@ Character characterFromParamsAtSide(Read&& read, OscType type, const AuditionTun
 	           : type == OscType::BasicShapes ? OscEngine::Shapes
 	           : type == OscType::Additive    ? OscEngine::Partials
 	           : type == OscType::Pluck       ? OscEngine::String
+	           : type == OscType::Fm          ? OscEngine::Fm
 	                                          : OscEngine::Morph;
 	c.flagship = type == OscType::V5;
 	if (type == OscType::BasicShapes) {

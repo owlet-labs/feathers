@@ -354,7 +354,8 @@ TEST_CASE("the param table is what it was") {
 		// AND THE KIT STANCE REDESIGN (2026-11-14): the Walk and Kit Gamma, Zone, Offset gone (-5), each pad's Lock, Offset X/Y and
 		// Terrain Pitch added and its second layer's copies of every control a hit reads in a third block at 0x0800 + slot*0x40.
 		// AND 2026-11-30: Macro 5..8 appended at the end (0x00E0..0x00E3, 0..1, default 0), the bound Macros 8's second half; no existing id or range moved.
-		constexpr uint64_t kRecordedIds =  0x90d3ce76fe7f17d4ull;
+		// AND 2026-12 (the FM engine): twenty-seven rows appended after the macros, 0x00E4..0x00FE; no existing id or range moved.
+		constexpr uint64_t kRecordedIds =  0xb880232f534adc2dull;
 		CHECK(paramIdFingerprint() == kRecordedIds);
 	}
 
@@ -485,7 +486,7 @@ TEST_CASE("the param table is what it was") {
 		// And each pad's Bend 0..1 default 1 (the whole Bend range).
 		// And the layer: Kind 0..5 default Off, Level -60..6 dB default 0, Delay 0..10 ms default 0, High Pass log2 20 Hz..2048 Hz
 		// default 20 Hz, Lock 0..1 default 1, Offset X and Y -1..1 default 0.
-		constexpr uint64_t kRecordedRanges =  0x347b297c87904ea5ull; // (+ Macro 5..8 at the end, 2026-11-30; before: the synth's Drum engine retired: every drum pad and kit-trim row left the table; no other id or range moved)
+		constexpr uint64_t kRecordedRanges =  0x9fbca7f8bf8a7716ull; //(+ the FM engine's twenty-seven rows after them, 2026-12) // (+ Macro 5..8 at the end, 2026-11-30; before: the synth's Drum engine retired: every drum pad and kit-trim row left the table; no other id or range moved)
 		CHECK(paramRangeFingerprint() == kRecordedRanges);
 	}
 }
@@ -1275,8 +1276,8 @@ TEST_CASE("the destination list is the host's own then the lane's tenants, and i
 			CHECK(desc->max == 1.0);
 			CHECK(desc->def == 0.0);
 			CHECK((desc->flags & CLAP_PARAM_IS_AUTOMATABLE) != 0);
-			// THE LAST FOUR ROWS OF THE TABLE, so no earlier host index moved.
-			CHECK(&table[table.size() - (feathers::kHostMacroCount - i)] == desc);
+			// THE FOUR ROWS BEFORE THE FM ENGINE'S (which are appended after them), so no earlier host index moved.
+			CHECK(&table[table.size() - feathers::kFmParamCount - (feathers::kHostMacroCount - i)] == desc);
 		}
 		// NO OTHER ROW WEARS ONE OF THESE IDS (the table's distinctness is checked below; this names the four).
 		size_t seen = 0;
@@ -2807,5 +2808,67 @@ TEST_CASE("a saved route names its parameter destination by ParamId, not by tabl
 		size_t placed = SIZE_MAX;
 		CHECK_FALSE(d::placeFeathersDestination(nullptr, kindParam, retired, &placed));
 		CHECK(placed == SIZE_MAX);
+	}
+}
+
+TEST_CASE("the FM engine is index 7 in the editor and a host, and 8 in a saved patch (7 is the retired Drum engine's, never reused)") {
+	const auto osc = static_cast<clap_id>(ParamId::OscType);
+	const auto storedOscType = [&](const std::vector<uint8_t>& bytes) {
+		// version byte, a u32 count, then entries of a u32 id and a double: read by hand, so the file's own number is asserted.
+		uint32_t count = 0;
+		std::memcpy(&count, bytes.data() + 1, 4);
+		for (uint32_t i = 0; i < count; ++i) {
+			const size_t at = 5 + static_cast<size_t>(i) * 12;
+			uint32_t id = 0;
+			double value = 0.0;
+			std::memcpy(&id, bytes.data() + at, 4);
+			std::memcpy(&value, bytes.data() + at + 4, 8);
+			if (id == osc) {
+				return value;
+			}
+		}
+		return -1.0;
+	};
+	CHECK(static_cast<size_t>(feathers::OscType::Fm) == 7);
+	CHECK(std::string(feathers::kOscTypeNames[7]) == "FM");
+	CHECK(feathers::kStoredOscTypeFm == 8.0);
+
+	ParamSet saved;
+	saved.setBase(osc, 7.0);
+	MemoryStream stream;
+	clap_ostream out = stream.out();
+	REQUIRE(saved.save(&out));
+	CHECK(storedOscType(stream.bytes) == 8.0);
+	ParamSet loaded;
+	clap_istream in = stream.in();
+	REQUIRE(loaded.load(&in));
+	CHECK(loaded.base(osc) == 7.0);
+	CHECK(feathers::oscTypeFromValue(loaded.base(osc)) == feathers::OscType::Fm);
+
+	// A PATCH THAT NAMES THE RETIRED DRUM ENGINE (7 in a file) still plays the default engine, never FM.
+	MemoryStream drum;
+	drum.bytes = makeState({ { osc, 7.0 } });
+	ParamSet old;
+	old.setBase(osc, 4.0);
+	clap_istream oldIn = drum.in();
+	REQUIRE(old.load(&oldIn));
+	CHECK(old.base(osc) == static_cast<double>(feathers::OscType::V5));
+
+	// AND A HAND-MADE 8 IS FM.
+	MemoryStream eight;
+	eight.bytes = makeState({ { osc, 8.0 } });
+	ParamSet fm;
+	clap_istream eightIn = eight.in();
+	REQUIRE(fm.load(&eightIn));
+	CHECK(fm.base(osc) == 7.0);
+
+	// OTHER ENGINES ARE STORED AS THEY ARE.
+	for (const double engine : { 0.0, 2.0, 6.0 }) {
+		ParamSet other;
+		other.setBase(osc, engine);
+		MemoryStream s;
+		clap_ostream o = s.out();
+		REQUIRE(other.save(&o));
+		CHECK(storedOscType(s.bytes) == engine);
 	}
 }

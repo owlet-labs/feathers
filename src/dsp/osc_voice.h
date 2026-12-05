@@ -22,6 +22,7 @@
 #pragma once
 
 #include "dsp/character_bank.h"
+#include "dsp/fm_voice.h"
 #include "dsp/halfband.h"
 #include "dsp/ks_string.h"
 #include "dsp/modifiers.h"
@@ -366,6 +367,17 @@ public:
 	}
 
 	void setSampleRate(double hostSampleRate);
+
+	// ---- THE FM ENGINE'S VOICE ------------------------------------------------------------------------------------------
+	/// The engine's controls for every block from the next, and the seed this note's noise is derived from (the synth derives it from the key, the channel
+	/// and the stack part, never from anything incidental). Ignored by every other engine.
+	void setFmControls(const fmx::Controls& c, uint32_t seed) {
+		fm_->controls = c;
+		fm_->seed = seed;
+	}
+	/// TEST ONLY: the controls and the seed the voice was last handed (the per-voice road's reading as a value).
+	[[nodiscard]] const fmx::Controls& fmControlsForTest() const { return fm_->controls; }
+	[[nodiscard]] uint32_t fmSeedForTest() const { return fm_->seed; }
 
 	// ---- THE KARPLUS-STRONG STRING --------------------------------------------------------------------------------------
 	/// The synth's pluck builder, shared by every voice (null: plucks are noise alone).
@@ -806,6 +818,23 @@ private:
 	/// One control block of the string: the pitch, the laws from the String side's material, the pickups, a pending
 	/// pluck. `side` is the String side being played (the fresh one, or the stale one fading out).
 	void controlString(const PreparedCharacter& side);
+	/// THE FM ROAD, the string road's three cases for an FM side: PURE renders the voice's four slots alone at host rate; MIXED adds them, weighted by the
+	/// fade's complement, after the 4x path (where an FM side evaluates to 0) has rendered the other side.
+	enum class FmRoad : uint8_t { None, Pure, Mixed };
+	FmRoad fmRoad() const {
+		const bool freshF = fresh_->engine == OscEngine::Fm;
+		if (fadeLeft_ <= 0) {
+			return freshF ? FmRoad::Pure : FmRoad::None;
+		}
+		const bool staleF = stale_->engine == OscEngine::Fm;
+		return freshF && staleF ? FmRoad::Pure : (freshF || staleF) ? FmRoad::Mixed : FmRoad::None;
+	}
+	/// One control block of the FM voice: the pitch, the controls when they moved, and a pending note-on.
+	void controlFm();
+	void renderFmPure(int chunk, bool stereoRender);
+	void addFmMixed(int chunk, int fadeLeft0, bool stereoRender);
+	/// The FM voice's control block, in host samples (a multiple of four).
+	static constexpr int kFmControlBlock = 16;
 	void renderStringPure(int chunk, bool stereoRender);
 	void addStringMixed(int chunk, int fadeLeft0, bool stereoRender);
 	/// The string's control block, in host samples: pitch and laws move at most this often.
@@ -1311,6 +1340,17 @@ private:
 		float mixWeight[Halfband4x::kMaxBlock] {};
 	};
 	std::unique_ptr<StringRoadState> ks_ = std::make_unique<StringRoadState>();
+	struct FmRoadState {
+		fmx::Voice voice;
+		fmx::Controls controls {};
+		fmx::Controls applied {};
+		bool appliedSet{false};
+		uint32_t seed{1};
+		bool notePending{true};
+		int controlLeft{0};
+		float mixWeight[Halfband4x::kMaxBlock] {};
+	};
+	std::unique_ptr<FmRoadState> fm_ = std::make_unique<FmRoadState>();
 };
 
 } // namespace feathers

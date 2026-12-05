@@ -80,6 +80,7 @@
 #include "hosting/hosting_prefs.h"
 #include "hosting/module.h"
 #include "fx/delay/delay_types.h"
+#include "fx/chorus/chorus_types.h"
 #include "fx/featherverb/featherverb_types.h"
 #include "fx/resonate/resonate_types.h"
 #include "fx/resonate/resonate_lanes.h"
@@ -1032,6 +1033,65 @@ TEST_CASE("a reverb's tail keeps the plugin awake: SLEEP is never promised while
 	// And the tail did ring on past the voice: the plugin stayed awake for it (a second or more of blocks).
 	CHECK(blocks > 48000 / static_cast<int>(kFrames));
 	CHECK(slept); // it does sleep in the end: a decaying reverb reaches exact silence
+}
+
+TEST_CASE("a chorus's feedback tail keeps the plugin awake past the last voice, then reaches exact silence: SLEEP is never promised while it sounds") {
+	// The reverb case's road for the chorus: its lines hold what was written to them, and with Feedback 0.5 the repeats ring on after the note's voice is gone.
+	// SLEEP waits for an exactly silent block, which the device reaches (it clears its lines once everything in them has been below the floor for a whole line).
+	// Bus first, then Poly: a Poly chorus ends with its voice slot, so only the silence half is held of it.
+	for (const bool poly : { false, true }) {
+		CAPTURE(poly);
+		HostedPlugin host;
+		const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(
+		    host.plugin()->get_extension(host.plugin(), CLAP_EXT_FEATHERS_TEST_CHAIN));
+		REQUIRE(chain != nullptr);
+		const uint32_t slot = chain->add_device(host.plugin(), feathers::fx::chorus::kTraits.tag);
+		REQUIRE(slot != UINT32_MAX);
+		REQUIRE(chain->set_control(host.plugin(), slot, "Chorus Mix", 1.0));
+		REQUIRE(chain->set_control(host.plugin(), slot, "Chorus Feedback", 0.5));
+		REQUIRE(chain->set_control(host.plugin(), slot, "Chorus Poly", poly ? 1.0 : 0.0));
+		const clap_plugin* p = host.plugin();
+		p->stop_processing(p);
+		p->deactivate(p);
+		REQUIRE(p->activate(p, 48000.0, 1, 4096));
+		REQUIRE(p->start_processing(p));
+
+		constexpr uint32_t kFrames = 256;
+		EventList events;
+		events.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+		host.run(kFrames, events);
+		events.clear();
+		for (int b = 0; b < 20; ++b) {
+			host.run(kFrames, events);
+		}
+		events.pushNote(CLAP_EVENT_NOTE_OFF, 0, 60, 1, 0.0);
+		host.run(kFrames, events);
+		events.clear();
+
+		int blocks = 0;
+		int soundingAfterSleep = 0;
+		bool slept = false;
+		float peakWhenSlept = 0.0f;
+		while (blocks < 30 * 48000 / static_cast<int>(kFrames)) {
+			const clap_process_status status = host.run(kFrames, events);
+			++blocks;
+			if (status == CLAP_PROCESS_SLEEP) {
+				slept = true;
+				host.run(kFrames, events);
+				peakWhenSlept = peakOf(host.left(), kFrames);
+				soundingAfterSleep += peakWhenSlept > 0.0f ? 1 : 0;
+				break;
+			}
+		}
+		CAPTURE(blocks);
+		CAPTURE(peakWhenSlept);
+		CHECK(soundingAfterSleep == 0);
+		CHECK(slept);
+		if (!poly) {
+			// THE BUS LINE KEPT THE PLUGIN AWAKE past the voice: the repeats ring for about a quarter of a second, and the line is cleared a line's length after.
+			CHECK(blocks > 48000 / 10 / static_cast<int>(kFrames));
+		}
+	}
 }
 
 TEST_CASE("a Linear crossover's FIR tail keeps the plugin awake, then reaches exact silence: SLEEP is never promised while it sounds") {

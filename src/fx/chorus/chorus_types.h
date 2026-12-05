@@ -151,7 +151,7 @@ struct Settings {
 	float lpLog2 = static_cast<float>(kLpLog2Max);
 	float mix = 0.5f;
 	bool monoSafeOn = false;
-	float monoSafe = 1.0f;
+	float monoSafe = 0.5f;
 	bool poly = false;
 
 	friend bool operator==(const Settings&, const Settings&) = default;
@@ -252,7 +252,7 @@ inline constexpr device::ParamDesc kParamDescs[] = {
      .names = kOffOnNames, .modulatable = true,
      .tooltip = "Whether Mono safe is in force. Off, the wet is left exactly as it is",
      .gateControl = kModeControl, .gateMask = kNotWide, .shortName = "Mono safe"},
-    {.key = "chorus_monosafe", .name = "Chorus Mono Safe", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = false, .unit = device::Unit::Percent,
+    {.key = "chorus_monosafe", .name = "Chorus Mono Safe", .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = device::Unit::Percent,
      .names = {}, .modulatable = true, .offsetsMayLeaveRange = false,
      .tooltip = "Trades the wet's centre for the dry's, so the notches a chorus cuts when the mix is folded to mono fill in: at 100% the mono fold is the dry alone, "
                 "and the wet's stereo difference, which is where the width is, is left as it was. Wide already sums to the dry in mono",

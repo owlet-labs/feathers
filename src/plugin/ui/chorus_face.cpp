@@ -18,6 +18,7 @@
 #include "plugin/ui/chorus_face.h"
 
 #include <algorithm>
+#include <string>
 
 namespace feathers::ui {
 
@@ -124,6 +125,17 @@ void ChorusFace::applyGates() {
 	if (seed_ != nullptr) {
 		seed_->setEnabled(isLive(P::Seed));
 	}
+	// A GREYED CONTROL SAYS WHY: its tooltip is the declared one and the reason its gate is closed, restored when it opens.
+	const auto say = [&](P p, const char* reason) {
+		const char* declared = ch::kParamDescs[static_cast<size_t>(p)].tooltip;
+		control(p).setTooltipOverride(isLive(p) ? std::string {} : std::string(declared != nullptr ? declared : "") + " Greyed: " + reason);
+	};
+	say(P::Voices, "only Ensemble has a choice of taps, the other modes have two.");
+	say(P::Rate, "a tempo division sets the rate (Sync).");
+	for (const P p : { P::Width, P::Offset, P::MonoSafe, P::MonoSafeOn }) {
+		say(p, "Wide is one wet signal that sums to nothing in mono, so there is nothing for this to act on.");
+	}
+	say(P::Seed, "only the Drift shape reads the Seed.");
 }
 
 ChorusFace::Changes ChorusFace::refresh() {

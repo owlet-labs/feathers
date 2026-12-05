@@ -959,6 +959,10 @@ add_test(NAME fx-phaser COMMAND test_fx_phaser)
 add_executable(bench_phaser bench_phaser.cpp)
 target_link_libraries(bench_phaser PRIVATE feathers-fx feathers-warnings)
 
+# THE CHORUS BENCHMARK — NOT A TEST (no add_test), bench_phaser's posture: ns per sample for the bus device in each mode and for Poly at 1, 8 and 16 notes, rows alternated.
+add_executable(bench_chorus bench_chorus.cpp)
+target_link_libraries(bench_chorus PRIVATE feathers-fx feathers-warnings)
+
 add_executable(test_fx_featherverb test_fx_featherverb.cpp)
 target_link_libraries(test_fx_featherverb PRIVATE feathers-fx feathers-warnings)
 target_include_directories(test_fx_featherverb PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)

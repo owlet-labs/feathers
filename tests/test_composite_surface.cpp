@@ -306,7 +306,7 @@ TEST_CASE("the opt-in guest headers include only the standard library and CLAP a
 				const bool clap = named.rfind("clap/", 0) == 0;
 				const bool guest = named.rfind("guest/", 0) == 0 && std::filesystem::exists(sdk / "include" / named);
 				const bool standard = line[open] == '<' && named.find('/') == std::string::npos && (named.find(".h") == std::string::npos || named == "stdint.h" || named == "stdbool.h" || named == "stddef.h" || named == "string.h");
-				const bool window = isDemo && (named.rfind("X11/", 0) == 0 || named == "poll.h");
+				const bool window = isDemo && (named.rfind("X11/", 0) == 0 || named == "poll.h" || named == "windows.h" || named == "windowsx.h");
 				const bool own = isDemo && line[open] == '"' && std::filesystem::exists(entry.path().parent_path() / named);
 				const bool allowed = clap || guest || standard || window || own;
 				CHECK(allowed);

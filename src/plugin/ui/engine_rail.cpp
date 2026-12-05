@@ -232,7 +232,7 @@ void EngineRail::refreshEnablement() {
 	// on a Weave side), so it greys there — the honesty rule, read from the engine's own skip.
 	// AND PLUCK READS NONE EITHER: its string has no cycle to read at an offset (the String road never reads the phase).
 	const OscType engine = oscTypeFromValue(bridge_.value(static_cast<clap_id>(ParamId::OscType)));
-	const bool phaseReads = engine != OscType::Resonate && engine != OscType::Pluck;
+	const bool phaseReads = engine != OscType::Resonate && engine != OscType::Pluck && engine != OscType::Fm;
 	phase_->setEnabled(phaseReads);
 	// PHASE WIDTH MIRRORS WHAT THE ROUTES ADD (Synth's `phaseSpreadLive_`): with nothing routed into Phase there is
 	// nothing to mirror, and it changes nothing.
@@ -350,7 +350,9 @@ void EngineRail::applyEngineVisibility() {
 	// PLUCK DRAWS NEITHER OSC MODE NOR PHASE NOR PHASE WIDTH (KS design §3): a string has no phase for a mode to reset or an
 	// offset to move, so only an engine switch could wake them (hidden, not greyed).
 	const OscType engineNow = oscTypeFromValue(bridge_.value(static_cast<clap_id>(ParamId::OscType)));
-	const bool pluck = engineNow == OscType::Pluck;
+	// AND FM DRAWS NONE OF THEM EITHER: its oscillators have a start phase each (on the FM stage) and no read offset, and a note-on always starts them at it, so
+	// the mode would change nothing (hidden, not greyed).
+	const bool pluck = engineNow == OscType::Pluck || engineNow == OscType::Fm;
 	show(phaseWidth_.get(), page_ == Page::Pitch && !pluck);
 	show(phase_.get(), page_ == Page::Pitch && !pluck);
 	// OSC MODE IS DRAWN ON ADDITIVE AGAIN (backlog LY: phase drift in detune): the bank now starts each

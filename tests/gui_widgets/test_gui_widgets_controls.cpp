@@ -10642,3 +10642,26 @@ TEST_CASE("the FEATHERS wordmark draws in one colour: no letter in the accent, a
 	CHECK_MESSAGE(bestInkGap <= 16, "no glyph of the wordmark reached the ink colour");
 	CHECK_MESSAGE(accentPixels == 0, "a letter of the wordmark is drawn in the accent");
 }
+
+TEST_CASE("fm: the Engine rail does not draw Phase, Phase Width or Osc Mode there (nothing the FM engine reads), and draws them again on V5") {
+	ParamBridge bridge;
+	feathers::BridgeDeviceHost deviceHost { bridge };
+	WidgetRegistry registry;
+	EngineRail engineRail(bridge, registry);
+	engineRail.setBounds(0.0f, 0.0f, EngineRail::kWidth, 700.0f);
+	bridge.refresh();
+	ParamSet params;
+	for (const OscType engine : { OscType::V5, OscType::Fm, OscType::V5 }) {
+		CAPTURE(static_cast<int>(engine));
+		const bool fm = engine == OscType::Fm;
+		params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(engine));
+		bridge.publish(params);
+		bridge.refresh();
+		engineRail.refreshEnablement();
+		CHECK(engineRail.phaseWidthForTest()->isVisible() == !fm);
+		CHECK(engineRail.oscModeForTest()->isVisible() == !fm);
+		CHECK(engineRail.phaseForTest()->isVisible() == !fm);
+		// AND ITS NAME IS BARE, NOT A PHI TABLE'S.
+		CHECK(EngineRail::engineDisplayName(static_cast<int>(engine)) == (fm ? "FM" : "PhiForge"));
+	}
+}

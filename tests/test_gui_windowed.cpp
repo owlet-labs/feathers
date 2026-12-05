@@ -61,6 +61,7 @@
 #include "plugin/ui/knob_tray.h"
 #include "plugin/ui/perform_stage.h"
 #include "plugin/ui/explore_stage.h"
+#include "plugin/ui/fm_stage.h"
 #include "plugin/ui/stage_rail.h"
 #include "plugin/ui/engine_rail.h"
 #include "plugin/ui/value_box.h"
@@ -6839,3 +6840,45 @@ TEST_CASE("lane under a live card: a Chain nested in a Rack chain, with its lane
 }
 
 #endif // defined(__linux__): ReopenRig and keyFromFocusUp are Linux-only
+
+TEST_CASE("fm engine: its stage takes Explore's place while the engine is FM, and gives it back") {
+	EditorFixture f;
+	showSurfaceByHeader(f.gui, ui::StageMode::Surface::Explore);
+	ui::StageRail* rail = f.gui.stageRailForTest();
+	ui::ExploreStage* explore = f.gui.exploreForTest();
+	ui::FmStage* fm = f.gui.fmForTest();
+	REQUIRE(rail != nullptr);
+	REQUIRE(explore != nullptr);
+	REQUIRE(fm != nullptr);
+	if (rail->collapsed()) {
+		pressStageToggle(*rail);
+	}
+	const visage::Frame* ground = terrainGroundOf(*f.root);
+	REQUIRE(ground != nullptr);
+	(void)f.gui.tickForTest();
+	CHECK(explore->isVisible());
+	CHECK(ground->isVisible());
+	CHECK(!fm->isVisible());
+
+	ParamSet params;
+	params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(static_cast<int>(OscType::Fm)));
+	f.bridge.publish(params);
+	f.bridge.refresh();
+	(void)f.gui.tickForTest();
+	CHECK(fm->isVisible());
+	CHECK(!explore->isVisible());
+	CHECK(!ground->isVisible()); // the terrain has nothing to paint under it
+	// IN EXPLORE'S RECTANGLE.
+	CHECK(fm->x() == doctest::Approx(explore->x()));
+	CHECK(fm->y() == doctest::Approx(explore->y()));
+	CHECK(fm->width() == doctest::Approx(explore->width()));
+	CHECK(fm->height() == doctest::Approx(explore->height()));
+
+	params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(static_cast<int>(OscType::V5)));
+	f.bridge.publish(params);
+	f.bridge.refresh();
+	(void)f.gui.tickForTest();
+	CHECK(explore->isVisible());
+	CHECK(ground->isVisible());
+	CHECK(!fm->isVisible());
+}

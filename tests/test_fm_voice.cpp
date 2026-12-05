@@ -275,3 +275,25 @@ TEST_CASE("FM voice: the ears agree at Width 0, and at Width 1/2 the right ear h
 	const auto want = renderMono(n, kTotal);
 	CHECK(std::equal(r.begin(), r.end(), want.begin()));
 }
+
+TEST_CASE("FM voice: a stereo render after mono ones continues both ears from the same history (no click when Width is turned up mid-note)") {
+	fmx::Controls c;
+	c.a.shapes = { 0.0f, 0.0f, 1.0f, 0.0f }; // a saw: plenty for a decimator to remember
+	fmx::Voice v = makeVoice(c);
+	std::vector<float> mono(128), l(128), r(128);
+	for (int at = 0; at < 128; at += 32) {
+		v.renderMono(mono.data() + at, 32);
+	}
+	v.renderStereo(l.data(), r.data(), 32);
+	// The ears agree from the first sample (Width is 0), and the left carries on from the mono stream as an uninterrupted voice does.
+	fmx::Voice whole = makeVoice(c);
+	std::vector<float> want(160);
+	for (int at = 0; at < 160; at += 32) {
+		whole.renderMono(want.data() + at, 32);
+	}
+	for (int i = 0; i < 32; ++i) {
+		CAPTURE(i);
+		CHECK(r[static_cast<size_t>(i)] == l[static_cast<size_t>(i)]);
+		CHECK(l[static_cast<size_t>(i)] == want[static_cast<size_t>(128 + i)]);
+	}
+}

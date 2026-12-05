@@ -262,6 +262,44 @@ param core fm.route.noise_fm unit=number min=0 max=2 stepped=0
 param core fm.route.sub_fm unit=number min=0 max=2 stepped=0
 param core fm.master unit=gain min=0 max=1 stepped=0
 param core fm.width unit=percent min=0 max=1 stepped=0
+param core fm.snap_ratios unit=choice choice=Off|On
+param core fm.a.kind unit=choice choice=Off|Basic Shapes|Noise|Sub
+param core fm.b.kind unit=choice choice=Off|Basic Shapes|Noise|Sub
+param core fm.c.kind unit=choice choice=Off|Basic Shapes|Noise|Sub
+param core fm.d.kind unit=choice choice=Off|Basic Shapes|Noise|Sub
+param core fm.a.color unit=percent min=0 max=1 stepped=0
+param core fm.a.octave unit=choice choice=Unison|-1 oct|-2 oct
+param core fm.b.color unit=percent min=0 max=1 stepped=0
+param core fm.b.octave unit=choice choice=Unison|-1 oct|-2 oct
+param core fm.c.sine unit=percent min=0 max=1 stepped=0
+param core fm.c.triangle unit=percent min=0 max=1 stepped=0
+param core fm.c.saw unit=percent min=0 max=1 stepped=0
+param core fm.c.square unit=percent min=0 max=1 stepped=0
+param core fm.c.coarse unit=semitones min=-48 max=48 stepped=0
+param core fm.c.fine unit=cents min=-100 max=100 stepped=0
+param core fm.c.phase unit=percent min=0 max=1 stepped=0
+param core fm.c.octave unit=choice choice=Unison|-1 oct|-2 oct
+param core fm.d.sine unit=percent min=0 max=1 stepped=0
+param core fm.d.triangle unit=percent min=0 max=1 stepped=0
+param core fm.d.saw unit=percent min=0 max=1 stepped=0
+param core fm.d.square unit=percent min=0 max=1 stepped=0
+param core fm.d.coarse unit=semitones min=-48 max=48 stepped=0
+param core fm.d.fine unit=cents min=-100 max=100 stepped=0
+param core fm.d.phase unit=percent min=0 max=1 stepped=0
+param core fm.d.color unit=percent min=0 max=1 stepped=0
+param core fm.route.a.c_am unit=percent min=0 max=1 stepped=0
+param core fm.route.a.c_ring unit=percent min=0 max=1 stepped=0
+param core fm.route.a.d_am unit=percent min=0 max=1 stepped=0
+param core fm.route.a.d_ring unit=percent min=0 max=1 stepped=0
+param core fm.route.b.c_fm unit=number min=0 max=4 stepped=0
+param core fm.route.b.c_am unit=percent min=0 max=1 stepped=0
+param core fm.route.b.c_ring unit=percent min=0 max=1 stepped=0
+param core fm.route.b.d_fm unit=number min=0 max=4 stepped=0
+param core fm.route.b.d_am unit=percent min=0 max=1 stepped=0
+param core fm.route.b.d_ring unit=percent min=0 max=1 stepped=0
+param core fm.route.c.d_fm unit=number min=0 max=4 stepped=0
+param core fm.route.c.d_am unit=percent min=0 max=1 stepped=0
+param core fm.route.c.d_ring unit=percent min=0 max=1 stepped=0
 extra core spectral_on floats=1
 extra core a.spectral.curve.on floats=1
 extra core a.spectral.curve.gain floats=64

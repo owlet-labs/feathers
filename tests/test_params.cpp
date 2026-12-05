@@ -354,8 +354,9 @@ TEST_CASE("the param table is what it was") {
 		// AND THE KIT STANCE REDESIGN (2026-11-14): the Walk and Kit Gamma, Zone, Offset gone (-5), each pad's Lock, Offset X/Y and
 		// Terrain Pitch added and its second layer's copies of every control a hit reads in a third block at 0x0800 + slot*0x40.
 		// AND 2026-11-30: Macro 5..8 appended at the end (0x00E0..0x00E3, 0..1, default 0), the bound Macros 8's second half; no existing id or range moved.
+		// AND 2026-12 (the FM engine's four general slots): thirty-eight more after them (Snap Ratios at 0x00FF, 37 at 0x0300..0x0324); no existing id or range moved.
 		// AND 2026-12 (the FM engine): twenty-seven rows appended after the macros, 0x00E4..0x00FE; no existing id or range moved.
-		constexpr uint64_t kRecordedIds =  0xb880232f534adc2dull;
+		constexpr uint64_t kRecordedIds =  0x372585389c1e54aaull;
 		CHECK(paramIdFingerprint() == kRecordedIds);
 	}
 
@@ -486,7 +487,7 @@ TEST_CASE("the param table is what it was") {
 		// And each pad's Bend 0..1 default 1 (the whole Bend range).
 		// And the layer: Kind 0..5 default Off, Level -60..6 dB default 0, Delay 0..10 ms default 0, High Pass log2 20 Hz..2048 Hz
 		// default 20 Hz, Lock 0..1 default 1, Offset X and Y -1..1 default 0.
-		constexpr uint64_t kRecordedRanges =  0x9fbca7f8bf8a7716ull; //(+ the FM engine's twenty-seven rows after them, 2026-12) // (+ Macro 5..8 at the end, 2026-11-30; before: the synth's Drum engine retired: every drum pad and kit-trim row left the table; no other id or range moved)
+		constexpr uint64_t kRecordedRanges =  0x46b17b219c71dd3dull; //(+ the FM engine's twenty-seven rows after them, 2026-12) // (+ Macro 5..8 at the end, 2026-11-30; before: the synth's Drum engine retired: every drum pad and kit-trim row left the table; no other id or range moved)
 		CHECK(paramRangeFingerprint() == kRecordedRanges);
 	}
 }
@@ -2870,5 +2871,70 @@ TEST_CASE("the FM engine is index 7 in the editor and a host, and 8 in a saved p
 		clap_ostream o = s.out();
 		REQUIRE(other.save(&o));
 		CHECK(storedOscType(s.bytes) == engine);
+	}
+}
+
+TEST_CASE("the FM engine's four general slots: kinds by label with the defaults the sound had, a superset per slot, the routing cells, snap off, ids and keys as declared") {
+	using feathers::ParamId;
+	// THE KINDS: Off, Basic Shapes, Noise, Sub, stored by label; A and B Basic Shapes, C Noise, D Sub, as the engine sounded before slots had kinds.
+	const std::array<std::pair<ParamId, size_t>, 4> kinds { { { ParamId::FmAKind, 1 }, { ParamId::FmBKind, 1 }, { ParamId::FmCKind, 2 }, { ParamId::FmDKind, 3 } } };
+	for (const auto& [id, def] : kinds) {
+		const ParamDesc* d = feathers::findParam(static_cast<clap_id>(id));
+		REQUIRE(d != nullptr);
+		CHECK(d->unit == feathers::ParamUnit::Choice);
+		CHECK(d->min == 0.0);
+		CHECK(d->max == 3.0);
+		CHECK(d->def == static_cast<double>(def));
+		REQUIRE(d->names.size() == 4);
+		CHECK(std::string(d->names[0]) == "Off");
+		CHECK(std::string(d->names[1]) == "Basic Shapes");
+		CHECK(std::string(d->names[2]) == "Noise");
+		CHECK(std::string(d->names[3]) == "Sub");
+		CHECK(d->key != nullptr);
+	}
+	// SNAP RATIOS: a switch, off.
+	const ParamDesc* snap = feathers::findParam(static_cast<clap_id>(ParamId::FmSnapRatios));
+	REQUIRE(snap != nullptr);
+	CHECK(std::string(snap->key) == "fm.snap_ratios");
+	CHECK(snap->def == 0.0);
+	CHECK(snap->max == 1.0);
+	// THE ENGINE'S INDEX: sixty-five parameters, every id distinct and declared, the first twenty-seven the original block.
+	std::set<uint32_t> seen;
+	for (size_t i = 0; i < feathers::kFmParamCount; ++i) {
+		const ParamId id = feathers::fmParamId(i);
+		CAPTURE(i);
+		CHECK(feathers::findParam(static_cast<clap_id>(id)) != nullptr);
+		CHECK(seen.insert(static_cast<uint32_t>(id)).second);
+	}
+	CHECK(static_cast<uint32_t>(feathers::fmParamId(0)) == 0x00E4u);
+	CHECK(static_cast<uint32_t>(feathers::fmParamId(26)) == 0x00FEu);
+	CHECK(static_cast<uint32_t>(feathers::fmParamId(27)) == 0x00FFu);
+	CHECK(static_cast<uint32_t>(feathers::fmParamId(28)) == 0x0300u);
+	CHECK(static_cast<uint32_t>(feathers::fmParamId(64)) == 0x0324u);
+	// THE ROUTING: eighteen amounts into the earlier slots, from later ones only: A from B, C, D; B from C, D; C from D, three modes each; each FM up to four cycles, AM and ring up to one.
+	size_t routes = 0;
+	for (const ParamDesc& d : feathers::paramDescs()) {
+		const std::string key = d.key != nullptr ? d.key : "";
+		if (key.rfind("fm.route.", 0) != 0) {
+			continue;
+		}
+		++routes;
+		CAPTURE(key);
+		const bool fm = key.size() >= 3 && key.compare(key.size() - 3, 3, "_fm") == 0;
+		if (key == "fm.route.noise_fm" || key == "fm.route.sub_fm") {
+			CHECK(d.max == 2.0);
+		}
+		else {
+			CHECK(d.max == (fm ? 4.0 : 1.0));
+		}
+		CHECK(d.def == 0.0);
+	}
+	CHECK(routes == 18);
+	// EVERY CONTINUOUS ONE OF THE NEW SLOT CONTROLS IS A MODULATION DESTINATION, and the stepped ones (kinds, octaves, snap) are not.
+	for (const ParamId id : { ParamId::FmCSine, ParamId::FmDCoarse, ParamId::FmAFromCAM, ParamId::FmCFromDRing, ParamId::FmDColor }) {
+		CHECK(feathers::modDestinationIndexOf(id) >= 0);
+	}
+	for (const ParamId id : { ParamId::FmAKind, ParamId::FmCOctave, ParamId::FmSnapRatios, ParamId::FmSubOctave }) {
+		CHECK(feathers::modDestinationIndexOf(id) < 0);
 	}
 }

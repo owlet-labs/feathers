@@ -4503,8 +4503,8 @@ void Synth::render(float* left, float* right, int n) {
 		if (params_.oscType() == OscType::Fm) {
 			std::array<double, kFmParamCount> base {};
 			std::array<bool, kFmParamCount> varies {};
-			for (size_t i = 0; i < kFmParamCount; ++i) {
-				const auto id = static_cast<ParamId>(static_cast<uint32_t>(ParamId::FmASine) + static_cast<uint32_t>(i));
+			for (size_t i = 0; i < kFmLegacyParamCount; ++i) { // the slots' other controls are read once the voice uses them
+				const ParamId id = fmParamId(i);
 				base[i] = params_.resolved(id);
 				varies[i] = params_.variesPerVoice(id);
 			}

@@ -58,8 +58,9 @@ constexpr double kPi = std::numbers::pi;
 TEST_CASE("fm stage: every parameter of the engine is on it once, and nothing else") {
 	FmFixture f;
 	std::set<uint32_t> want;
-	for (uint32_t i = 0; i < feathers::kFmParamCount; ++i) {
-		want.insert(static_cast<uint32_t>(ParamId::FmASine) + i);
+	// THE STAGE SHOWS THE ORIGINAL 27 until the slot cards come (the slots' other controls are declared but not yet on screen).
+	for (size_t i = 0; i < feathers::kFmLegacyParamCount; ++i) {
+		want.insert(static_cast<uint32_t>(feathers::fmParamId(i)));
 	}
 	REQUIRE(want.size() == 27);
 	std::set<uint32_t> got;

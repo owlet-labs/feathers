@@ -450,6 +450,13 @@ target_link_libraries(test_fm_voice PRIVATE feathers-dsp feathers-warnings)
 target_include_directories(test_fm_voice PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME fm-voice COMMAND test_fm_voice)
 
+# THE FM ENGINE THROUGH THE SYNTH: pitch, routing, the engine switch, the budget, the noise's derivation, exact silence after a release.
+add_executable(test_fm_engine test_fm_engine.cpp)
+target_link_libraries(test_fm_engine PRIVATE feathers-synth feathers-warnings)
+target_include_directories(test_fm_engine PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)
+target_compile_options(test_fm_engine PRIVATE ${FEATHERS_FP_EXACT})
+add_test(NAME fm-engine COMMAND test_fm_engine)
+
 # THE ADDITIVE ENGINE'S BANK BUILD: the blended spectrum, the
 # Shape blend, the renormalisations, the per-sound Smoothness knob, and every other engine's Character unchanged.
 add_executable(test_additive_engine test_additive_engine.cpp)

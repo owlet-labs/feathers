@@ -88,6 +88,8 @@ void OscVoice::setSampleRate(double hostSampleRate) {
 	}
 	ks_->hz = -1.0;
 	ks_->lawsSet = false;
+	fm_->voice.setSampleRate(hostSampleRate);
+	fm_->appliedSet = false;
 }
 
 void OscVoice::setFrequency(double hz) {
@@ -196,6 +198,9 @@ void OscVoice::reset() {
 	ks_->hz = -1.0;
 	ks_->pickL = -1.0;
 	ks_->pickR = -1.0;
+	// THE FM VOICE'S NOTE-ON comes at its first control block, when the note's pitch is known.
+	fm_->notePending = true;
+	fm_->controlLeft = 0;
 }
 
 void OscVoice::invalidateVoxBakes() {
@@ -2094,7 +2099,13 @@ void OscVoice::addPartialsMixed(int chunk, int fadeLeft0, int readIndex0, bool s
 }
 
 void OscVoice::generateChunk(int chunk, bool stereo) {
-	// THE STRING ROAD FIRST (KS design §8 S4). AN ENGINE SWITCH PLUCKS NOTHING (by design, K12): a
+	// THE FM ROAD BEFORE THE REST, on the same terms as the string's: nothing else renders when it is the only side.
+	const FmRoad froad = fmRoad();
+	if (froad == FmRoad::Pure) {
+		renderFmPure(chunk, stereo);
+		return;
+	}
+	// THE STRING ROAD (KS design §8 S4). AN ENGINE SWITCH PLUCKS NOTHING (by design, K12): a
 	// held note switched into Pluck crossfades into its silent string, and the next note plucks.
 	const StringRoad sroad = stringRoad();
 	if (sroad == StringRoad::Pure) {
@@ -2143,6 +2154,94 @@ void OscVoice::generateChunk(int chunk, bool stereo) {
 	}
 	if (sroad == StringRoad::Mixed) {
 		addStringMixed(chunk, fadeLeft0, stereo);
+	}
+	if (froad == FmRoad::Mixed) {
+		addFmMixed(chunk, fadeLeft0, stereo);
+	}
+}
+
+void OscVoice::controlFm() {
+	FmRoadState& f = *fm_;
+	f.voice.setFrequency(frequencyHz_);
+	if (!f.appliedSet || !(f.controls == f.applied)) {
+		f.voice.setControls(f.controls);
+		f.applied = f.controls;
+		f.appliedSet = true;
+	}
+	if (f.notePending) {
+		f.notePending = false;
+		f.voice.noteOn(frequencyHz_, f.seed);
+	}
+}
+
+[[gnu::noinline]] void OscVoice::renderFmPure(int chunk, bool stereoRender) {
+	settlePartialsOwed();
+	// Nothing feeds the 4x decimators on this road (renderStringPure's reason).
+	decimatorsIdle_ = true;
+	FmRoadState& f = *fm_;
+	int s = 0;
+	while (s < chunk) {
+		if (f.controlLeft <= 0) {
+			// THE PITCH MOVES AT CONTROL RATE, the block's glide taken at its start: the same pitch at every host block size.
+			if (gliding_) {
+				advanceGlideBy(kFmControlBlock);
+			}
+			advancePhaseBy(frequencyHz_ / hostSampleRate_, kFmControlBlock);
+			controlFm();
+			f.controlLeft = kFmControlBlock;
+		}
+		const int span = std::min(f.controlLeft, chunk - s);
+		if (stereoRender) {
+			f.voice.renderStereo(carry_ + s, carryR_ + s, span);
+		}
+		else {
+			f.voice.renderMono(carry_ + s, span);
+		}
+		if (fadeLeft_ > 0) {
+			fadeLeft_ = std::max(0, fadeLeft_ - 4 * span);
+		}
+		readIndex_ += span;
+		f.controlLeft -= span;
+		s += span;
+	}
+}
+
+[[gnu::noinline]] void OscVoice::addFmMixed(int chunk, int fadeLeft0, bool stereoRender) {
+	FmRoadState& f = *fm_;
+	const bool freshF = fresh_->engine == OscEngine::Fm;
+	alignas(16) float l[Halfband4x::kMaxBlock] {};
+	alignas(16) float r[Halfband4x::kMaxBlock] {};
+	int s = 0;
+	while (s < chunk) {
+		// The 4x loop that just ran owns the glide and the fade, so this block only reads them.
+		if (f.controlLeft <= 0) {
+			controlFm();
+			f.controlLeft = kFmControlBlock;
+		}
+		const int span = std::min(f.controlLeft, chunk - s);
+		if (stereoRender) {
+			f.voice.renderStereo(l + s, r + s, span);
+		}
+		else {
+			f.voice.renderMono(l + s, span);
+		}
+		f.controlLeft -= span;
+		s += span;
+	}
+	// addStringMixed's weights, from the one t: the 4x side read 0 for the FM side, so it takes t when it is the fresh one and 1 - t when the stale one.
+	const double total = static_cast<double>(fadeTotal_);
+	for (int h = 0; h < chunk; ++h) {
+		double sum = 0.0;
+		for (int j = 4 * h; j < 4 * h + 4; ++j) {
+			sum += j < fadeLeft0 ? static_cast<double>(fadeTotal_ - fadeLeft0 + j + 1) / total : 1.0;
+		}
+		const double t = 0.25 * sum;
+		const auto weight = static_cast<float>(freshF ? t : 1.0 - t);
+		f.mixWeight[h] = weight;
+		carry_[h] += weight * l[h];
+		if (stereoRender) {
+			carryR_[h] += weight * r[h];
+		}
 	}
 }
 

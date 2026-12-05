@@ -172,7 +172,7 @@ float PreparedCharacter::eval(const float* grid, double phase01) const {
 	}
 	// A Weave side reads the synth's string and a Partials side sums its partials (the voice's own road, plan Task 9):
 	// neither is a table, and the voice never asks. Silence if anything does.
-	if (engine == OscEngine::Weave || engine == OscEngine::Partials || engine == OscEngine::String) {
+	if (engine == OscEngine::Weave || engine == OscEngine::Partials || engine == OscEngine::String || engine == OscEngine::Fm) {
 		return 0.0f;
 	}
 	// A Shapes side reads its ladders at a mip only the voice knows; the voice calls evalShapesAt and never
@@ -191,7 +191,7 @@ const float* PreparedCharacter::gridFor(int stairMip) const {
 	}
 	// Neither the string, the shape ladders nor the partials is a grid the bank can hand out.
 	if (engine == OscEngine::Weave || engine == OscEngine::Shapes || engine == OscEngine::Partials
-	    || engine == OscEngine::String) {
+	    || engine == OscEngine::String || engine == OscEngine::Fm) {
 		return nullptr;
 	}
 	if (engine == OscEngine::Morph) {
@@ -794,6 +794,13 @@ void CharacterBank::buildOne(const Character& c, PreparedCharacter& next, Partia
 		// string's material beside it. A voice reads both at note-on and the material on every block.
 		buildPartialsFor(c, next.partials, scratch);
 		next.string = buildStringFieldsFor(c);
+		next.flagship.operated = false;
+		next.vox = {};
+		next.recipe = {};
+	}
+	else if (c.engine == OscEngine::Fm) {
+		// NOTHING TO BUILD: each voice renders its own slots (dsp/fm_voice.h) from the engine's controls. The build still happens, so a switch
+		// INTO FM flips the bank and the voices fade from the old table rather than stepping.
 		next.flagship.operated = false;
 		next.vox = {};
 		next.recipe = {};

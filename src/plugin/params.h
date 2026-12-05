@@ -1995,8 +1995,13 @@ static_assert(kOscillatorBudget >= kMaxVoices, "a stack of one must never be lim
 /// **HOW MANY NOTES A STACK OF `stack` MAY SOUND** under Voice Count `voiceCount` — the guard, and the one
 /// function both the engine (which hands it to the voice manager) and the Engine rail (which shows it on the
 /// Voice Count stepper) ask, so the number drawn and the number enforced cannot disagree.
-constexpr int stackVoiceLimit(int voiceCount, int stack) {
-	const int perStack = kOscillatorBudget / (stack < 1 ? 1 : stack);
+/// **THE FM ENGINE'S BUDGET** (2026-12): its oscillator is dearer than V5's (about 1.3 to 1.6 times Basic Shapes with FM, measured), so the guard allows B = 32 on it.
+inline constexpr int kFmOscillatorBudget = 32;
+static_assert(kFmOscillatorBudget >= kMaxVoices, "a stack of one must never be limited by the guard");
+constexpr int oscillatorBudgetFor(OscType engine) { return engine == OscType::Fm ? kFmOscillatorBudget : kOscillatorBudget; }
+
+constexpr int stackVoiceLimit(int voiceCount, int stack, int budget = kOscillatorBudget) {
+	const int perStack = budget / (stack < 1 ? 1 : stack);
 	const int cap = perStack < 1 ? 1 : perStack;
 	return voiceCount < cap ? voiceCount : cap;
 }
@@ -3393,7 +3398,7 @@ public:
 	int stackCount() const;
 
 	/// Voice Count as the guard allows it under the current stack — what the voice manager is handed.
-	int voiceLimit() const { return stackVoiceLimit(voiceCount(), stackCount()); }
+	int voiceLimit() const { return stackVoiceLimit(voiceCount(), stackCount(), oscillatorBudgetFor(oscType())); }
 
 	/// The Stack Index's two mode choices, by the table's stepped rule (step 3).
 	StackShape stackShape() const;

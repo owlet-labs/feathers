@@ -57,6 +57,8 @@ struct OscControls {
 	float fineCents = 0.0f;
 	float level = 1.0f;
 	float phaseTurns = 0.0f; ///< where the cycle starts at a note-on
+
+	friend bool operator==(const OscControls&, const OscControls&) = default;
 };
 
 struct Controls {
@@ -78,6 +80,8 @@ struct Controls {
 	float master = 1.0f;
 	/// STEREO FM POLARITY, 0..1: the right ear's modulator polarity is 1 - 2 width (the left's is +1), so at 0 the ears agree and at 1 they are opposed.
 	float width = 0.0f;
+
+	friend bool operator==(const Controls&, const Controls&) = default;
 };
 
 class Voice {
@@ -127,6 +131,8 @@ private:
 	Halfband4x decR_ {};
 	int lastMip_ = 0;
 	float lastFmScale_ = 1.0f;
+	/// The right ear's decimator has not run since the left's last mono call: it adopts the left's history, so a width turned up mid-note is click-free.
+	bool rightStale_ = true;
 };
 
 } // namespace feathers::fmx

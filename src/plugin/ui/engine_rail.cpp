@@ -253,7 +253,7 @@ void EngineRail::refreshEnablement() {
 	const int stack = static_cast<int>(
 	    std::clamp(std::lround(bridge_.value(static_cast<clap_id>(ParamId::StackCount))), 1L,
 	               static_cast<long>(kMaxStack)));
-	voiceCount_->setCeiling(static_cast<double>(stackVoiceLimit(kMaxVoices, stack)));
+	voiceCount_->setCeiling(static_cast<double>(stackVoiceLimit(kMaxVoices, stack, oscillatorBudgetFor(engine))));
 	// A FAN OF ONE PART IS NO FAN: with Stack at 1 the engine seats one oscillator at fan position 0, where the
 	// detune multiplies nothing (`Synth::partTargetFor`), so the knob changes no sound and greys.
 	stackDetune_->setEnabled(stack > 1);

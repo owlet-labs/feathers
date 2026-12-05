@@ -67,7 +67,8 @@ namespace feathers {
 /// plucked string (dsp/ks_string.h). The bank builds the PLUCK'S TONE as Additive's spectrum at the same place
 /// (PreparedCharacter::partials, by buildPartialsFor, the one reading of it) and the string's MATERIAL beside it
 /// (PreparedCharacter::string). No grid and no morph table.
-enum class OscEngine : uint8_t { Morph, Stair, Weave, Shapes, Partials, String };
+/// THE FM ENGINE is `Fm` (2026-12): each voice renders its own four slots (`dsp/fm_voice.h`); the bank builds nothing for it.
+enum class OscEngine : uint8_t { Morph, Stair, Weave, Shapes, Partials, String, Fm };
 
 /// One sound of the constellation, as the character layer sees it.
 ///

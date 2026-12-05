@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <type_traits>
 
 namespace feathers::fmx {
 
@@ -81,6 +82,7 @@ void Voice::reset() {
 	noiseState_ = 0.0f;
 	decL_.reset();
 	decR_.reset();
+	rightStale_ = true;
 	from_ = to_ = liveOf(target_);
 	rampDone_ = kRampHost;
 }
@@ -98,6 +100,7 @@ void Voice::noteOn(double hz, uint32_t seed) {
 	noiseState_ = 0.0f;
 	decL_.reset();
 	decR_.reset();
+	rightStale_ = true;
 	from_ = to_ = liveOf(target_);
 	rampDone_ = kRampHost;
 }
@@ -133,9 +136,19 @@ void Voice::setControls(const Controls& c) {
 	rampDone_ = 0;
 }
 
-void Voice::renderMono(float* out, int n) { render(out, nullptr, n, false); }
+void Voice::renderMono(float* out, int n) {
+	rightStale_ = true;
+	render(out, nullptr, n, false);
+}
 
-void Voice::renderStereo(float* left, float* right, int n) { render(left, right, n, true); }
+void Voice::renderStereo(float* left, float* right, int n) {
+	if (rightStale_) {
+		static_assert(std::is_trivially_copyable_v<Halfband4x>, "the right ear adopts the left's decimator by copying its state");
+		decR_ = decL_;
+		rightStale_ = false;
+	}
+	render(left, right, n, true);
+}
 
 void Voice::render(float* left, float* right, int n, bool stereo) {
 	n = std::clamp(n - n % 4, 0, kMaxHost);

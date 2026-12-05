@@ -2065,6 +2065,48 @@ void Synth::pluckStrings(Voice& voice) {
 	}
 }
 
+fmx::Controls Synth::fmControlsFor(const std::array<double, kFmParamCount>& base, const std::array<bool, kFmParamCount>& varies, int slot) const {
+	const auto at = [&](ParamId id) {
+		const size_t i = static_cast<size_t>(static_cast<uint32_t>(id) - static_cast<uint32_t>(ParamId::FmASine));
+		return varies[i] ? params_.resolved(id, slot) : base[i];
+	};
+	const auto osc = [&](ParamId first) {
+		const auto next = [&](uint32_t by) { return static_cast<ParamId>(static_cast<uint32_t>(first) + by); };
+		fmx::OscControls o;
+		o.shapes = { static_cast<float>(at(next(0))), static_cast<float>(at(next(1))), static_cast<float>(at(next(2))), static_cast<float>(at(next(3))) };
+		o.coarseSemitones = static_cast<float>(at(next(4)));
+		o.fineCents = static_cast<float>(at(next(5)));
+		o.level = static_cast<float>(at(next(6)));
+		o.phaseTurns = static_cast<float>(at(next(7)));
+		return o;
+	};
+	fmx::Controls c;
+	c.a = osc(ParamId::FmASine);
+	c.b = osc(ParamId::FmBSine);
+	c.noiseColor = static_cast<float>(at(ParamId::FmNoiseColor));
+	c.noiseLevel = static_cast<float>(at(ParamId::FmNoiseLevel));
+	c.subOctave = -static_cast<int>(steppedIndex(at(ParamId::FmSubOctave), kFmSubOctaveNames.size()));
+	c.subLevel = static_cast<float>(at(ParamId::FmSubLevel));
+	c.fmFromB = static_cast<float>(at(ParamId::FmFromB));
+	c.amFromB = static_cast<float>(at(ParamId::FmAmFromB));
+	c.ringFromB = static_cast<float>(at(ParamId::FmRingFromB));
+	c.fmFromNoise = static_cast<float>(at(ParamId::FmFromNoise));
+	c.fmFromSub = static_cast<float>(at(ParamId::FmFromSub));
+	c.master = static_cast<float>(at(ParamId::FmMaster));
+	c.width = static_cast<float>(at(ParamId::FmWidth));
+	return c;
+}
+
+uint32_t Synth::fmSeedFor(const Voice& voice, int part) const {
+	// DERIVED, NEVER INCIDENTAL: the note's key, its channel and its stack part name the noise stream, so a note plays the same noise on every pass.
+	uint64_t z = (static_cast<uint64_t>(static_cast<uint16_t>(voice.key)) << 40) ^ (static_cast<uint64_t>(static_cast<uint8_t>(voice.channel)) << 32)
+	             ^ (static_cast<uint64_t>(part) << 56) ^ 0x46D5A1B3C9E7F281ull;
+	z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+	z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+	z ^= z >> 31;
+	return static_cast<uint32_t>(z);
+}
+
 ks::StringControls Synth::stringControls() const {
 	ks::StringControls c;
 	c.decaySeconds = std::exp2(params_.resolved(ParamId::KsDecay));
@@ -4453,6 +4495,29 @@ void Synth::render(float* left, float* right, int n) {
 					}
 					partOsc(v, part).setStringControls(controls);
 					++stringControlSets_;
+				}
+			}
+		}
+		// THE FM ENGINE'S CONTROLS for this chunk, for every sounding voice and its live parts, each resolved for its own voice where a per-voice source
+		// reaches it (the others are read once). The same rule as the string's: only what renders this chunk reads them.
+		if (params_.oscType() == OscType::Fm) {
+			std::array<double, kFmParamCount> base {};
+			std::array<bool, kFmParamCount> varies {};
+			for (size_t i = 0; i < kFmParamCount; ++i) {
+				const auto id = static_cast<ParamId>(static_cast<uint32_t>(ParamId::FmASine) + static_cast<uint32_t>(i));
+				base[i] = params_.resolved(id);
+				varies[i] = params_.variesPerVoice(id);
+			}
+			for (Voice& v : voices_) {
+				if (!v.isSounding()) {
+					continue;
+				}
+				const fmx::Controls controls = fmControlsFor(base, varies, v.slot);
+				for (int part = 0; part < kMaxStack; ++part) {
+					if (part != 0 && !v.parts[static_cast<size_t>(part)].live) {
+						continue;
+					}
+					partOsc(v, part).setFmControls(controls, fmSeedFor(v, part));
 				}
 			}
 		}

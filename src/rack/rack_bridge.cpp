@@ -87,6 +87,9 @@ RackBridge::RackBridge(RackEngine& engine, backplane::InstanceCounter* shared, H
 	    this);
 	converger_.setLeafUseProbe(
 	    [](const void* host, DeviceInstanceId device, size_t control) { return static_cast<const RackBridge*>(host)->controlUseOf(device, control); }, this);
+	converger_.setLeafUsesProbe([](const void* host, DeviceInstanceId device, size_t first, size_t count, uint32_t* out) {
+		static_cast<const RackBridge*>(host)->controlUsesOf(device, first, count, out);
+	});
 	// **THE OUTERMOST RACK OWNS THE HOST SLOTS** (T10), and the engine reads their values from its bus for
 	// this bridge's whole life — handed before any block runs, as Feathers hands its lane the bridge's.
 	if (slots == HostSlots::OwnPool) {
@@ -1174,6 +1177,20 @@ uint32_t RackBridge::controlUseOf(DeviceInstanceId device, size_t control) const
 		use |= device::kControlHostAutomated;
 	}
 	return use;
+}
+
+void RackBridge::controlUsesOf(DeviceInstanceId device, size_t first, size_t count, uint32_t* out) const {
+	std::fill(out, out + count, 0u);
+	// ONE WALK OF THE ROUTES for the whole run, where `controlUseOf` walks them a control.
+	record_.graph().forEachRoute([&](const backplane::Route& r) {
+		if (r.destination.device == device && r.destination.index >= first && r.destination.index - first < count) {
+			out[r.destination.index - first] |= device::kControlRouted;
+		}
+	});
+	// AND ONE WALK OF THE SLOTS: only a pinned or automated one stands on a control, and the pool names it by path and key.
+	if (slots_ != nullptr) {
+		slots_->usesOf(device, first, count, out);
+	}
 }
 
 size_t& RackBridge::beatCountForTest_() noexcept {

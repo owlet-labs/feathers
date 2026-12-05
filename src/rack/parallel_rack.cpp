@@ -265,7 +265,7 @@ void Rack::prepareBranch(Branch& branch) {
 
 std::unique_ptr<Rack::Branch> Rack::makeBranch(uint16_t id) {
 	auto branch = std::make_unique<Branch>(id, &ids_);
-	branch->chain.setVoices(0); // see `setVoices`
+	applyFan(*branch); // no voices, or the host's (see `setVoices`)
 	branch->chain.setOuterGate(chainGate());
 	branch->chain.setHostSlots(linkFor(*branch));
 	branch->chain.setLeafHost(leafHost_); // before anything is built in it
@@ -317,7 +317,8 @@ void Rack::reap() {
 
 device::OuterGate Rack::baseGate() const {
 	device::OuterGate gate = outerGate_;
-	gate.perVoiceUnavailable = kPolyInsideRack;
+	// POLY IS AVAILABLE IN A CHAIN WHEN THE HOST FANS OUT AND HAS VOICES; otherwise no voice reaches a rack's chains.
+	gate.perVoiceUnavailable = fanOut_ && voices_ > 0 ? nullptr : kPolyInsideRack;
 	gate.setOwnField = nullptr; // the rack's own controls are the rack's to mirror, not its chains'
 	gate.controlGesture = nullptr;
 	return gate;
@@ -952,6 +953,59 @@ void Rack::reset() {
 	}
 }
 
+void Rack::applyFan(Branch& branch) {
+	// A RACK'S CHAINS ARE HANDED ONE SHARED SIGNAL (the voices are summed at the rack's input, as at any bus device): with the host's fan-out on, a Poly
+	// device in a chain runs at its place over it, one instance per sounding note. Without, no voice reaches a chain, as it always was.
+	branch.chain.enableFanOut(fanOut_, true);
+	branch.chain.setVoices(fanOut_ ? voices_ : 0);
+}
+
+void Rack::refreshChainGates() {
+	for (auto& branch : chains_) {
+		branch->chain.setOuterGate(chainGate());
+	}
+}
+
+void Rack::setFanOut(bool on) {
+	fanOut_ = on;
+	for (auto& branch : chains_) {
+		applyFan(*branch);
+	}
+	refreshChainGates();
+}
+
+bool Rack::fanOutInside() const noexcept {
+	const Lineup* live = live_.load(std::memory_order_relaxed);
+	if (!fanOut_ || live == nullptr) {
+		return false;
+	}
+	for (const Branch* b : live->branches) {
+		if (b->chain.engine().anyFanOut()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void Rack::voiceShare(size_t voice, float gain) noexcept {
+	const Lineup* live = live_.load(std::memory_order_relaxed);
+	if (live == nullptr) {
+		return;
+	}
+	for (Branch* b : live->branches) {
+		// A KEYED CHAIN HEARS ONLY THE VOICES BOUND TO ITS KEY (told at the voice's note-on): its shares are those voices', renormalised inside it.
+		const int key = b->key.load(std::memory_order_relaxed);
+		const bool bound = key == kAnyKey || (voice < voiceKey_.size() && voiceKey_[voice] == key);
+		b->chain.engine().setVoiceShare(voice, bound ? gain : 0.0f);
+	}
+}
+
+void Rack::voiceNote(size_t voice, int16_t key, int state) noexcept {
+	if (voice < voiceKey_.size()) {
+		voiceKey_[voice] = state == 0 ? int16_t { -1 } : key;
+	}
+}
+
 void Rack::setVoices(size_t voices) {
 	// **THE HOST'S VOICES DO NOT PASS THROUGH A RACK** (backlog NO, option A — stop-and-ask, 2026-10-18). A chain
 	// passes them through (rack roadmap §8) because its per-voice road can carry its one answer back in the voice:
@@ -961,7 +1015,16 @@ void Rack::setVoices(size_t voices) {
 	// chains are told NO voices: a Poly device inside a rack runs once, on the bus, as it would with Poly off — the
 	// "default trivial handling" (DU). Making it exact needs the host to hand a device each voice's post-gain;
 	// backlog NO records that as open.
+	//
+	// **SINCE CHAIN ORDER BECAME TIME ORDER** (`RackEngine::enableFanOut`) a host that enables it hands the rack the voices' notes and gains
+	// (`processVoice`, `voiceShare`), and a Poly device in a chain runs at its place over the rack's one input, a fan-out. A host that does not
+	// still tells the chains NO voices, as above.
 	voices_ = voices;
+	voiceKey_.assign(voices, int16_t { -1 });
+	for (auto& branch : chains_) {
+		applyFan(*branch);
+	}
+	refreshChainGates();
 }
 
 void Rack::setOuterGate(const device::OuterGate& gate) {
@@ -1777,9 +1840,16 @@ bool Rack::beginPerVoiceBlock() {
 	return false;
 }
 
-void Rack::processVoice(size_t, float*, float*, int, const device::NoteContext&) {
-	// NEVER ASKED FOR: `beginPerVoiceBlock` answers no. Declared only because a host takes its begin (the rack's
-	// drain point) from a device that has both.
+void Rack::processVoice(size_t voice, float* left, float* right, int frames, const device::NoteContext& note) {
+	// THE VOICE'S NOTE, for the instances that fan out inside each chain: there is no voice stage in a rack (`beginPerVoiceBlock` answers no),
+	// and a chain handed one shared signal runs nothing here but its containers' note hand-over.
+	const Lineup* live = live_.load(std::memory_order_relaxed);
+	if (!fanOut_ || live == nullptr) {
+		return;
+	}
+	for (Branch* b : live->branches) {
+		b->chain.processVoice(voice, left, right, frames, note);
+	}
 }
 
 void Rack::roleInput(size_t role, int n) noexcept {
@@ -3697,6 +3767,8 @@ const device::AudioOps kAudioOps {
 	.beginPerVoiceBlock = [](void* storage) { return rackAt(storage).beginPerVoiceBlock(); },
 	.processVoice = [](void* storage, size_t voice, float* left, float* right, int frames,
 	                   const device::NoteContext& note) { rackAt(storage).processVoice(voice, left, right, frames, note); },
+	.fanOutInside = [](void* storage) { return rackAt(storage).fanOutInside(); },
+	.voiceShare = [](void* storage, size_t voice, float gain) { rackAt(storage).voiceShare(voice, gain); },
 	.latencySamples = [](const void* storage, const float*, size_t, double sampleRate) {
 		return rackAt(storage).latencySamples(sampleRate);
 	},
@@ -3738,6 +3810,7 @@ const device::ContainerOps kContainerOps {
 	.setHostSlots = [](void* storage, const device::HostSlotLink& link) { rackAt(storage).setHostSlots(link); },
 	.service = [](void* storage) { return rackAt(storage).service(); },
 	.setVoices = [](void* storage, size_t voices) { rackAt(storage).setVoices(voices); },
+	.setFanOut = [](void* storage, bool on) { rackAt(storage).setFanOut(on); },
 	.forEachRouteFrom =
 	    [](const void* storage, device::Source outer, void* ctx, void (*fn)(void* ctx, device::Destination inner, float amount)) {
 		    const Rack& rack = rackAt(storage);
@@ -3825,6 +3898,9 @@ const device::ContainerOps kContainerOps {
 	.serviceMirror = [](void* storage) { return rackAt(storage).serviceMirror(); },
 	.adoptOwnFields = [](void* storage, const float* fields, size_t present) {
 		return rackAt(storage).adoptOwnFields(fields, present);
+	},
+	.voiceNote = [](void* storage, size_t voice, int32_t, int16_t, int16_t key, int state) {
+		rackAt(storage).voiceNote(voice, key, state);
 	},
 	.setLeafHost = [](void* storage, const device::LeafServices& above) { return rackAt(storage).setLeafHost(above); },
 };

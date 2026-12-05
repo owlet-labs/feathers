@@ -586,6 +586,10 @@ struct LeafServices {
 	/// lets go, around the `setOwnField`s it makes. A host that has the control as a host parameter brackets it for the DAW, as it does a drag on its own
 	/// knob. Always a pair. No undo step: the device's card records that. MESSAGE THREAD. APPENDED.
 	void (*ownControlGesture)(void* host, DeviceInstanceId self, size_t control, bool begin) = nullptr;
+	/// **WHAT STANDS ON A RUN OF THIS DEVICE'S CONTROLS, IN ONE CALL**: `out[i]` is what `controlUse` answers for control `first + i`, for `i < count`. A device that polls a
+	/// whole bank each beat (a hosted plugin's) asks this once instead of `controlUse` a control, which walks the host's routes and slots each time. False when the host cannot say
+	/// (then ask `controlUse`). MESSAGE THREAD. APPENDED.
+	bool (*controlUses)(void* host, DeviceInstanceId self, size_t first, size_t count, uint32_t* out) = nullptr;
 
 	/// WHETHER THIS TABLE HOLDS ENTRY `member` — inside `size` and non-null. Ask it before every call: `if (services.offers(&LeafServices::requestRestart))`.
 	template <typename F>
@@ -751,6 +755,18 @@ struct AudioOps {
 	/// at -26.9 dB on the left and 0 dB on the right at the seventh partial of C4.
 	void (*processVoice)(void* storage, size_t voice, float* left, float* right, int frames,
 	                     const NoteContext& note) = nullptr;
+	/// **WHETHER THE SIGNAL THIS CONTAINER IS HANDED IS ALREADY ONE SHARED SIGNAL** — the host's lane (or an outer container) has a bus device
+	/// before it, or is itself fanning out, so no voice's own audio reaches here. Called every block BEFORE `beginPerVoiceBlock`. While true, every
+	/// Poly device inside runs at its place in the bus stage, one instance per sounding note over the shared signal (`RackEngine::enableFanOut`), and
+	/// the container has no voice stage of its own. A container with no use for it leaves it null.
+	void (*setSharedInput)(void* storage, bool shared) = nullptr;
+	/// **WHETHER A DEVICE INSIDE FANS OUT THIS BLOCK**, asked after `beginPerVoiceBlock`: when it does, the host hands the container each voice's note
+	/// (`processVoice`) and each voice's gain (`voiceShare`) so the instances can be told apart and weighted. `beginPerVoiceBlock`'s answer means a
+	/// device inside runs in the VOICE stage. Null: never.
+	bool (*fanOutInside)(void* storage) = nullptr;
+	/// **A VOICE'S GAIN AT THE END OF THE CHUNK**, for the container's fan-out weights (`RackEngine::setVoiceShare`). Handed for every voice every chunk the
+	/// container fans out in, zero for a voice not sounding, before its bus stage. AUDIO THREAD; allocates nothing.
+	void (*voiceShare)(void* storage, size_t voice, float gain) = nullptr;
 	/// **WHICH CONTROLS THIS DEVICE READS PER SAMPLE WHEN THEY ARE MODULATED** — indices into `params`
 	/// (backlog FK). Only these are resolved per sample, and only
 	/// while a routed source into them is moving; every other control is handed once per tick through
@@ -1369,6 +1385,9 @@ struct ContainerOps {
 	/// (`OuterSources::perVoice`) is indexed by the same voice. It is a pass-through model
 	/// — the chain is not Poly; its devices are, each for itself, exactly as in the host's own lane.
 	void (*setVoices)(void* storage, size_t voices) = nullptr;
+	/// **THE HOST RUNS A POLY DEVICE AFTER A BUS DEVICE AT ITS PLACE** (`RackEngine::enableFanOut`): told before `setVoices`, so the inner engine sizes its
+	/// fan-out room with its voices. Message thread. Null for a container whose inside does not take voices.
+	void (*setFanOut)(void* storage, bool on) = nullptr;
 
 	/// Every inner route reading `outer`: `fn(ctx, innerDestination, amount)`.
 	void (*forEachRouteFrom)(const void* storage, Source outer, void* ctx,

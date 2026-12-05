@@ -891,8 +891,8 @@ protected:
 				      *patch = rack::RackPatch {};
 			      }
 			      // A LANE SAVED BEFORE CHAIN ORDER WAS TIME ORDER plays as it sounded: its Poly devices stand ahead of its bus devices.
-			      else if (loadVersion_ < kStateVersionLaneTimeOrder) {
-				      loadLaneMoved_ = migrateLaneOrder(*patch, hostCatalogue(), kLaneChain);
+			      else if (loadVersion_ < kStateVersionContainerFan) {
+				      loadLaneMigration_ = migrateLaneOrder(*patch, hostCatalogue(), static_cast<uint32_t>(kLaneChain), loadVersion_ < kStateVersionLaneTimeOrder);
 			      }
 			      // ONE SIDE ONLY — THE BRIDGE — and what makes that correct: every restore PUBLISHES the
 			      // bridge's record, and `publishEditorLanes` has the synth adopt the published chains
@@ -1163,7 +1163,7 @@ protected:
 		chainsParseReport_ = {};
 		chainsRestoreReport_ = {};
 		loadVersion_ = version; // the chains block reads it (`migrateLaneOrder`)
-		loadLaneMoved_ = 0;
+		loadLaneMigration_ = {};
 		std::array<Commit, kStateBlockOrder.size()> commits;
 		const auto blocks = stateBlocks();
 		for (size_t i = 0; i < blocks.size(); ++i) {
@@ -1201,8 +1201,15 @@ protected:
 		if (in.at != bytes.size()) {
 			line += " unread=" + std::to_string(bytes.size() - in.at);
 		}
-		if (loadLaneMoved_ > 0) {
-			line += " lane-order-migrated=" + std::to_string(loadLaneMoved_) + " (Poly devices moved ahead of the bus devices they used to run before)";
+		if (loadLaneMigration_.moved > 0) {
+			line += " lane-order-migrated=" + std::to_string(loadLaneMigration_.moved) + " (Poly devices moved ahead of the bus devices they used to run before)";
+		}
+		if (loadLaneMigration_.cleared > 0) {
+			line += " rack-poly-switched-off=" + std::to_string(loadLaneMigration_.cleared) + " (Poly was on inside a Rack, where it ran on the bus)";
+		}
+		if (loadLaneMigration_.unpreserved > 0) {
+			line += " chain-order-changed=" + std::to_string(loadLaneMigration_.unpreserved)
+			        + " (a Chain holding Poly and bus devices after a bus device now runs at its place; not exactly preservable)";
 		}
 		rack::LoadReport report = chainsParseReport_;
 		report.merge(chainsRestoreReport_);
@@ -3487,7 +3494,7 @@ private:
 	rack::LoadReport chainsParseReport_ {};
 	/// THE VERSION OF THE STREAM BEING LOADED, for the chains block (`migrateLaneOrder`), and how many lane devices it moved. Main thread, inside `loadWalk`.
 	uint8_t loadVersion_ = kStateVersion;
-	size_t loadLaneMoved_ = 0;
+	LaneMigration loadLaneMigration_;
 	rack::LoadReport chainsRestoreReport_ {};
 	/// **THE HOST'S RENAME SUBSCRIPTION, DECLARED AFTER `bridge_` SO IT IS DESTROYED BEFORE IT** — the
 	/// callback captures `this`, and members die in reverse order. (The token would be safe the other

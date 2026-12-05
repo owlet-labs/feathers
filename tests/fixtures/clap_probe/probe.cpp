@@ -870,6 +870,8 @@ bool queryModDisplay(const clap_plugin* p, clap_id id) {
 	}
 	r.extension = true;
 	s.report.numberBeforeSame = s.host->get_extension(s.host, OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE) == ext;
+	s.report.numberDraft5Same = s.host->get_extension(s.host, OPTIN_EXT_PARAM_MOD_DISPLAY_DRAFT5) == ext;
+	s.report.numberDraft3Same = s.host->get_extension(s.host, OPTIN_EXT_PARAM_MOD_DISPLAY_BEFORE_THAT) == ext;
 	s.report.modGeneration = ext->generation(ext->ctx);
 	optin_param_mod_display d {};
 	d.size = sizeof(d);

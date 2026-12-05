@@ -3288,7 +3288,6 @@ TEST_CASE("param-mod-display end to end: a real guest's editor reads our reach a
 				CHECK(got.id == bindId);
 				span = got.max - got.min;
 			}
-			const int32_t control = declared ? static_cast<int32_t>(target) : 0;
 			CHECK(fx::plugin::faceInfo(rig.storage).lastTouched == touched);
 			CHECK(logHas(log, "click id=" + std::to_string(bindId) + " taken=true"));
 			assign.reset();
@@ -3301,7 +3300,7 @@ TEST_CASE("param-mod-display end to end: a real guest's editor reads our reach a
 			CHECK(r.flags == (OPTIN_PARAM_MOD_DISPLAY_MAPPED | OPTIN_PARAM_MOD_DISPLAY_MODULATED));
 			CHECK(r.lo == 0.0);
 			CHECK(r.hi == doctest::Approx(0.25 * span));
-			CHECK(r.control == control);
+			CHECK(r.control == -1); // reserved: a plugin is never given the host's own numbering
 			shoot("route");
 
 			// ASSIGNING AGAIN: the routed dial says so beside its mapping, and is no pick.
@@ -5890,6 +5889,49 @@ TEST_CASE("a route and a host pin made on a resting control take it from where t
 	CHECK_FALSE(got.resting);
 }
 
+
+TEST_CASE("what stands on a run of the bank's controls, asked in one call, is what each control's own question answers") {
+	hosting::Module module;
+	std::string error;
+	REQUIRE_MESSAGE(module.open(kProbePath, error), error);
+	const auto say = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_extra_params"));
+	REQUIRE(say != nullptr);
+	say(298); // a bank of 240 bound controls, all resting
+	setGuestPath(kProbePath);
+	SlotRig rig(false);
+	rig.settle();
+	const DeviceInstanceId ramp = rig.top->addDevice(kRampDesc.traits.tag);
+	REQUIRE(ramp != kNoInstance);
+	rig.settle();
+	// ROUTES ON THREE CONTROLS AND PINS ON THREE MORE, spread over the bank, one of them routed AND pinned.
+	for (const size_t k : { size_t { 0 }, size_t { 3 }, size_t { 100 } }) {
+		rig.top->setRouteAmount(backplane::Source::output(ramp, 0), backplane::Destination::control(rig.dev, fx::plugin::kFirstBank + k), 0.3f);
+	}
+	rig.settle();
+	for (const size_t k : { size_t { 1 }, size_t { 3 }, size_t { 7 }, size_t { 239 } }) {
+		std::string displaced;
+		CHECK(rig.top->exposeToHost(rig.dev, fx::plugin::kFirstBank + k, &displaced));
+	}
+	rig.settle();
+	std::vector<uint32_t> bulk(fx::plugin::kBankSize, 0xFFFFFFFFu);
+	rig.top->controlUsesOf(rig.dev, fx::plugin::kFirstBank, fx::plugin::kBankSize, bulk.data());
+	size_t standing = 0;
+	for (size_t k = 0; k < fx::plugin::kBankSize; ++k) {
+		CAPTURE(k);
+		CHECK(bulk[k] == rig.top->controlUseOf(rig.dev, fx::plugin::kFirstBank + k));
+		standing += bulk[k] != 0u ? 1u : 0u;
+	}
+	CHECK(standing == 6); // 0, 1, 3 (both), 7, 100, 239
+	CHECK((bulk[3] & device::kControlRouted) != 0u);
+	CHECK((bulk[3] & device::kControlHostPinned) != 0u);
+	CHECK(bulk[2] == 0u);
+	// A RUN THAT DOES NOT START AT THE FIRST: the same answers, shifted.
+	std::vector<uint32_t> part(20, 0xFFFFFFFFu);
+	rig.top->controlUsesOf(rig.dev, fx::plugin::kFirstBank + 5, part.size(), part.data());
+	for (size_t i = 0; i < part.size(); ++i) {
+		CHECK(part[i] == bulk[5 + i]);
+	}
+}
 TEST_CASE("a plugin of two thousand parameters lists them all with a control for the first of each and gives one to a parameter past them on a hand or a route or a pin") {
 	hosting::Module module;
 	std::string error;
@@ -7452,8 +7494,10 @@ TEST_CASE("param-mod-display: reading a base sends nothing over a hand until the
 	REQUIRE(modProbe(rig.plugin).drawsFromBase(rig.plugin, probe::kGainParamId));
 	(void)hand(1.0);
 	CHECK(rig.said().gain == doctest::Approx(1.0 + offset).epsilon(1e-5));
-	// BOTH NUMBERS OF THE EXTENSION name the one table.
+	// EVERY NUMBER OF THE EXTENSION name the one table: v1 (what a guest of today asks for) and the drafts 5, 4 and 3 before it, which a guest built against one is still served by.
 	CHECK(reportOf(rig.plugin).numberBeforeSame);
+	CHECK(reportOf(rig.plugin).numberDraft5Same);
+	CHECK(reportOf(rig.plugin).numberDraft3Same);
 	emitGesture(rig.plugin, probe::kGainParamId, false);
 }
 

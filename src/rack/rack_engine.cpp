@@ -882,6 +882,9 @@ RackEngine::Provision RackEngine::provision(const char* tag, bool withVoices) co
 	// told its voice count here, on the message thread, before anything inside is provisioned, so an
 	// inner device that declares Poly gets one instance per OUTER voice.
 	if (desc->container != nullptr && desc->container->setVoices != nullptr) {
+		if (fanOutEnabled_ && desc->container->setFanOut != nullptr) {
+			desc->container->setFanOut(p.storage.get(), true); // before its voices: the inner engine sizes its fan-out room with them
+		}
 		desc->container->setVoices(p.storage.get(), voices_);
 	}
 	// THE ROWS TOO — the two vectors an adopt used to resize on the drain.
@@ -3669,6 +3672,7 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 	blockContext_ = block;
 	anyPerVoice_ = false;
 	anyFanOut_ = false;
+	anyVoiceStage_ = false;
 	perVoiceLatency_ = 0;
 	anyPerVoiceStereo_ = false;
 	// THE WRITES WHOSE TURN HAS COME (backlog LW step 3), before anything below reads a row.
@@ -3725,7 +3729,7 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 	uint32_t upstream = voiceShare_; // the bus's: every voice reaches it the per-voice road late (last piece's; fixed below)
 	uint32_t voiceUp = 0;            // the voices'
 	uint32_t latest = 0;
-	SegmentClassifier classify; // the lane as segments (`segment_plan.h`): where each audio device stands, in path order
+	SegmentClassifier classify(fanOutEnabled_ && sharedInput_); // the lane as segments (`segment_plan.h`): where each audio device stands, in path order
 	bool moved = false;
 	bool voiceLate = false;
 	const auto arrive = [&](size_t i, bool inVoice, bool hasSite, uint32_t pre, uint32_t own, uint32_t post) {
@@ -3762,6 +3766,7 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 		if (d == nullptr || slot.storage == nullptr || d->audio == nullptr) {
 			slot.polyThisBlock = false;
 			slot.fanThisBlock = false;
+			slot.takesVoices = false;
 			continue;
 		}
 		const device::AudioOps& ops = *d->audio;
@@ -3794,12 +3799,24 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 				ops.setTransportClock(slot.storage.get(),
 				                      maxArrival_ > 0 && a > 0 ? clockAt(busClock_ >= a ? busClock_ - a : 0) : block.clock);
 			}
-			const bool inside = ops.beginPerVoiceBlock(slot.storage.get());
-			slot.role = classify.next(inside ? Item::Legacy : Item::Bus); // a container plans its own inside
+			// A CONTAINER AFTER A BUS DEVICE (or in a shared input) is handed one shared signal: its Poly devices fan out inside it, at their
+			// places, and it has no voice stage. Told before its begin, which resolves its rows.
+			const bool shared = fanOutEnabled_ && classify.sharedSeen();
+			if (ops.setSharedInput != nullptr) {
+				ops.setSharedInput(slot.storage.get(), shared);
+			}
+			const bool inside = ops.beginPerVoiceBlock(slot.storage.get()); // a device inside runs in the voice stage
+			const bool fanIn = fanOutEnabled_ && ops.fanOutInside != nullptr && ops.fanOutInside(slot.storage.get());
+			// ITS PLACE IN THE PLAN: after a bus device a container with Poly inside is a fan-out; at a voice-fed place one with a voice stage
+			// keeps it (Legacy); any other is a bus device, which collapses the voices.
+			slot.role = classify.next(shared ? (inside || fanIn ? Item::Poly : Item::Bus) : (inside ? Item::Legacy : Item::Bus));
 			slot.fanThisBlock = false;
+			slot.takesVoices = inside || fanIn;
 			slot.polyThisBlock = inside;
 			slot.polyLastBlock = inside;
-			anyPerVoice_ = anyPerVoice_ || inside;
+			anyPerVoice_ = anyPerVoice_ || inside || fanIn;
+			anyVoiceStage_ = anyVoiceStage_ || inside;
+			anyFanOut_ = anyFanOut_ || fanIn;
 			continue;
 		}
 
@@ -3811,7 +3828,12 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 		const uint32_t latency = latencyOf(slot, *d, sampleRate_);
 		const bool latentOk = latency == 0
 		                      || (d->traits.latentPerVoice && perVoiceLatency_ + static_cast<uint64_t>(latency) <= latentPerVoiceCap_);
-		const bool poly = !slot.voices.empty() && polyInRow(*d, slot.resolved) && latentOk;
+		const bool legacyPlace = latency > 0 || site != nullptr || upstream > 0 || outerArrival_ > 0;
+		bool poly = !slot.voices.empty() && polyInRow(*d, slot.resolved) && latentOk;
+		// A SHARED-INPUT ENGINE HAS NO VOICE STAGE: a device that would keep the voice stage runs on the bus, Poly read as off.
+		if (poly && fanOutEnabled_ && sharedInput_ && legacyPlace) {
+			poly = false;
+		}
 		// WHERE IT STANDS IN THE LANE. A latent device, or one with a chain site, keeps the voice stage wherever it stands
 		// (`Item::Legacy`); every other Poly device after a bus device is a fan-out when the host enabled it.
 		// A SWITCHED-OFF BUS DEVICE IS ABSENT (it hands the dry on): it does not make what follows it "after a bus device".
@@ -3822,10 +3844,12 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 			slot.role = Role::Shared;
 		}
 		else {
-			slot.role = classify.next(!poly ? Item::Bus : (latency > 0 || site != nullptr || upstream > 0 ? Item::Legacy : Item::Poly));
+			slot.role = classify.next(!poly ? Item::Bus : (legacyPlace ? Item::Legacy : Item::Poly));
 		}
 		slot.fanThisBlock = fanOutEnabled_ && poly && slot.role == Role::FanOut;
+		slot.takesVoices = poly;
 		anyFanOut_ = anyFanOut_ || slot.fanThisBlock;
+		anyVoiceStage_ = anyVoiceStage_ || (poly && !slot.fanThisBlock);
 		if (i < arrival_->capacity()) {
 			arrive(i, poly && !slot.fanThisBlock, site != nullptr, sitePre, latency, sitePost);
 		}
@@ -4152,7 +4176,7 @@ void RackEngine::processVoice(size_t voice, float* left, float* right, int frame
 				continue;
 			}
 			Slot& slot = slots_[i];
-			if (!slot.polyThisBlock || slot.fanThisBlock) { // a fan-out runs at its place in the bus pass, over the shared signal
+			if (!slot.takesVoices || slot.fanThisBlock) { // a fan-out runs at its place in the bus pass, over the shared signal
 				continue;
 			}
 			const device::Descriptor* d = slot.live_desc();
@@ -4479,6 +4503,9 @@ void RackEngine::processBus(float* left, float* right, int frames) {
 	if (left != nullptr && right != nullptr && frames > 0) {
 		const OrderSnapshot& order = orderSnapshot_[blockFront_];
 		fillBusNotes(order); // the collapsed note, and each Tracker's pitch for the devices after it
+		if (anyFanOut_) {
+			forwardShares(); // a container that fans out inside weights its instances by the voices' gains
+		}
 		fanPlanned_ = false;
 		fanRunOpen_ = false;
 		for (const ChainOrder& path : order.chain) {
@@ -4663,8 +4690,25 @@ void RackEngine::commitFan() noexcept {
 		fanPrev_ = fanTarget_; // no allocation: same size
 		fanRestPrev_ = fanRestTarget_;
 	}
-	std::fill(fanShare_.begin(), fanShare_.end(), 0.0f);
+	if (!fanPersist_) {
+		std::fill(fanShare_.begin(), fanShare_.end(), 0.0f); // the host sets them again each chunk; a container's holder does, whole, each chunk
+	}
 	fanPlanned_ = false;
+}
+
+void RackEngine::forwardShares() noexcept {
+	for (Slot& slot : slots_) {
+		if (!slot.takesVoices || !slot.voices.empty()) {
+			continue; // not a container
+		}
+		const device::Descriptor* d = slot.live_desc();
+		if (d == nullptr || d->audio == nullptr || d->audio->voiceShare == nullptr || slot.storage == nullptr) {
+			continue;
+		}
+		for (size_t v = 0; v < fanShare_.size(); ++v) {
+			d->audio->voiceShare(slot.storage.get(), v, fanShare_[v]);
+		}
+	}
 }
 
 const float* RackEngine::fieldsFor(const device::Descriptor& d, const std::vector<float>& row) noexcept {

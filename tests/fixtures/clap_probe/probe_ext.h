@@ -252,6 +252,9 @@ struct Report {
 	uint32_t declarationHostFlags = 0;
 	/// Whether the host answers the display extension's number before with the same table (asked with each single read).
 	bool numberBeforeSame = false;
+	/// The same for the drafts 5 and 3 (asked beside it): every number of level 1 names the one table.
+	bool numberDraft5Same = false;
+	bool numberDraft3Same = false;
 	/// The host's colours for the two ears, as read.
 	uint8_t leftRgb[3] = {};
 	uint8_t rightRgb[3] = {};

@@ -144,6 +144,12 @@ public:
 	void reset() noexcept;
 	/// `ContainerOps::setVoices` — the pass-through model: the holder's voices are the chain's.
 	void setVoices(size_t voices);
+	/// **A POLY DEVICE AFTER A BUS DEVICE RUNS AT ITS PLACE** (`RackEngine::enableFanOut`), here over the shared signal a rack hands every chain: told before
+	/// `setVoices`. `sharedInput`: this chain is always handed one shared signal (a Rack's chains), so every Poly device in it fans out. Message thread.
+	void enableFanOut(bool on, bool sharedInput) noexcept {
+		engine_.enableFanOut(on, true);
+		engine_.setSharedInput(on && sharedInput);
+	}
 	/// `ContainerOps::setOuterGate`. Remembered when it arrives before `adopt` built the bridge.
 	void setOuterGate(const device::OuterGate& gate);
 	/// `ContainerOps::setHostSlots` (host slots T11) — the holder's link, with this chain's `lane` stamped on

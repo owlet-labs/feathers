@@ -61,6 +61,10 @@ struct PlanSummary {
 /// Streams a chain's audio devices in chain order. No allocation, no state beyond four integers.
 class SegmentClassifier {
 public:
+	/// `sharedInput`: the signal entering the chain is already one shared signal (a container handed one), so every Poly device in it is after a bus device.
+	explicit SegmentClassifier(bool sharedInput = false) noexcept : sharedSeen_(sharedInput) {}
+	/// Whether a bus device (or a shared input) stands before the next device.
+	[[nodiscard]] bool sharedSeen() const noexcept { return sharedSeen_; }
 	/// The role of the next device, and the summary updated.
 	Role next(Item item) noexcept {
 		Role role = Role::Shared;

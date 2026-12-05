@@ -78,7 +78,7 @@
 // **PER VOICE: THE HOST'S VOICES DO NOT PASS THROUGH A RACK** (option A, stop-and-ask #2). A Chain passes them
 // through (rack roadmap §8) because one answer per voice fits back in the voice; a rack needs one per CHAIN, and the
 // synth applies each voice's level after the per-voice stage, so the chains' per-voice sums cannot be formed outside
-// it. A Poly device inside a rack runs once on the bus, as with Poly off. See `Rack::setVoices`.
+// it. A Poly device inside a rack runs once on the bus, as with Poly off, unless the host fans out (`Rack::setFanOut`). See `Rack::setVoices`.
 
 namespace feathers::rack::parallel {
 
@@ -835,6 +835,13 @@ public:
 	void prepare(double sampleRate, int maxFrames);
 	void reset();
 	void setVoices(size_t voices);
+	/// **FAN-OUT** (`RackEngine::enableFanOut`): the host runs a Poly device after a bus device at its place. A rack's chains are then handed the voices'
+	/// notes and gains (`processVoice`, `voiceShare`, `voiceNote` for a keyed chain's binding), and a Poly device in a chain runs at its place over the
+	/// rack's one input, one instance per sounding note. Message thread, before `setVoices`.
+	void setFanOut(bool on);
+	[[nodiscard]] bool fanOutInside() const noexcept;
+	void voiceShare(size_t voice, float gain) noexcept;
+	void voiceNote(size_t voice, int16_t key, int state) noexcept;
 	void setOuterGate(const device::OuterGate& gate);
 	void setHostSlots(const device::HostSlotLink& link);
 	/// THE HOST'S LEAF ROADS, to every chain's devices and the lane's (`ContainerOps::setLeafHost`).
@@ -950,6 +957,12 @@ private:
 	struct Lineup;
 
 	std::unique_ptr<Branch> makeBranch(uint16_t id);
+	/// What a chain is told about the host's voices and fan-out (`setFanOut`, `setVoices`).
+	void applyFan(Branch& branch);
+	void refreshChainGates();
+	bool fanOut_ = false;
+	/// The key each voice was struck with (-1: none), for a keyed chain's share: set at the voice's note-on (`voiceNote`), AUDIO THREAD.
+	std::vector<int16_t> voiceKey_;
 	void prepareBranch(Branch& branch);
 	/// `loadState` and `applyState`: the body read whole, then the chains replaced; `provision` adopts the lineup now.
 	bool readBody(const uint8_t* data, size_t bytes, bool provision);

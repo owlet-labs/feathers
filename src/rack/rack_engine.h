@@ -408,6 +408,9 @@ struct Slot {
 	/// (`enableFanOut`). It does not run in the voice stage; the bus pass runs one instance per sounding note over the
 	/// one shared signal, and a rest instance (`storage`) when no note sounds.
 	bool fanThisBlock = false;
+	/// WHETHER THE HOST'S VOICE PASS CALLS THIS SLOT: a per-voice device, or a container with a voice stage or a fan-out inside (it is told
+	/// each voice's note, and its voice stage runs).
+	bool takesVoices = false;
 
 	/// **THE COURTESY OUTPUT METER** (backlog MK): the loudest sample this device put out, held and falling — see
 	/// `RackEngine::outputPeakAt`. `outputChunkPeak` gathers one chunk (the bus pass and every voice's), and the end of
@@ -1319,7 +1322,24 @@ public:
 	/// note's share of the voices' gain (the shares sum to 1) and summed where the run of such devices ends. With no note
 	/// sounding, the device's bus instance runs alone ("rest"). One note is exactly the mono chain. MESSAGE THREAD, before
 	/// `setVoices` and `prepare`; off by default, so a container's engine and the standalone rack keep their arrangement.
-	void enableFanOut(bool on) noexcept { fanOutEnabled_ = on; }
+	/// `persistShares`: this engine is a container's, handed the shares again every chunk by its holder, so a bus pass in several pieces
+	/// sees them in each and does not clear them (the top host's engine clears them after each bus pass).
+	void enableFanOut(bool on, bool persistShares = false) noexcept {
+		fanOutEnabled_ = on;
+		fanPersist_ = persistShares;
+	}
+	/// **THE SIGNAL THIS ENGINE IS HANDED IS ALREADY ONE SHARED SIGNAL** (`AudioOps::setSharedInput`): every Poly device in it fans out, and it
+	/// has no voice stage. Set by the holder each block before `beginBlock`.
+	void setSharedInput(bool shared) noexcept { sharedInput_ = shared; }
+	[[nodiscard]] bool sharedInput() const noexcept { return sharedInput_; }
+	/// A device runs in this engine's VOICE stage this block (a per-voice device that is not a fan-out, or a container with one).
+	[[nodiscard]] bool anyVoiceStage() const noexcept { return anyVoiceStage_; }
+	/// A SHARED-INPUT ENGINE'S NOTE FOR A VOICE: its voice stage is empty, so the holder's voice pass only hands over the note.
+	void recordFanNote(size_t voice, const device::NoteContext& note) noexcept {
+		if (voice < fanNote_.size()) {
+			fanNote_[voice] = note;
+		}
+	}
 	/// A fan-out device ran this block (it takes the voice pass's notes and `setVoiceShare`).
 	[[nodiscard]] bool anyFanOut() const noexcept { return anyFanOut_; }
 	/// THE HOST SAYS HOW LOUD A VOICE ENDED THE CHUNK in the sum (its applied gain), before `processBus`. Zero (the default each
@@ -2206,7 +2226,11 @@ private:
 	PlanSummary planSummary_ {};
 	// FAN-OUT STATE (`enableFanOut`) — all sized on the message thread (`sizeFan`), none grown on the audio thread.
 	bool fanOutEnabled_ = false;
-	bool anyFanOut_ = false;
+	bool fanPersist_ = false;
+	bool sharedInput_ = false;
+	bool anyFanOut_ = false;       ///< a device (or a container's inside) fans out this block: the host reports notes and shares
+	bool anyVoiceStage_ = false;   ///< something runs in the voice stage this block
+	void forwardShares() noexcept;
 	static constexpr size_t kFanCap = 256;      ///< frames a fan-out run holds per voice; a longer call runs the rest instance alone
 	size_t fanCap_ = 0;
 	std::vector<float> fanShare_;               ///< per voice: the gain it ended this chunk with (`setVoiceShare`), cleared by the bus pass

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //
-// ALPHA: every extension used here is a draft; it may change without notice, and a plugin built against an earlier draft gets no fallback.
-// Do not ship a plugin against them yet.
+// LEVEL 1 (the host's modulation display) is stable (v1). Levels 2 and 3 (outputs, declaration, control events) are alpha drafts: they may change without notice, and a plugin
+// built against an earlier draft gets no fallback. Do not ship a plugin against levels 2 and 3 yet.
 //
 // EVERYTHING THE PLUGIN ADDS TO ADOPT LEVELS 1 TO 3 of the opt-in family: the host's modulation drawn on our controls, its assign click, our own
 // modulation outputs, and our declaration of both. Left out (GUEST_DEMO_OPT_IN=0), the plugin is a plain CLAP plugin.

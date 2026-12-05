@@ -478,7 +478,7 @@ bool InnerChain::beginPerVoiceBlock() {
 	beginInner();
 	// AND WHILE A BYPASS IS STILL FADING, the per-voice road keeps running so the fade has something
 	// to fade (trap T6); `processVoice` blends by `voiceWetNow_`.
-	return (enabled_ || remaining_ > 0) && engine_.anyPerVoice();
+	return (enabled_ || remaining_ > 0) && engine_.anyVoiceStage();
 }
 
 void InnerChain::processVoice(size_t voice, float* left, float* right, int frames, const device::NoteContext& note) {
@@ -491,6 +491,11 @@ void InnerChain::processVoice(size_t voice, float* left, float* right, int frame
 		return;
 	}
 	beginInner();
+	// A SHARED INPUT HAS NO VOICE STAGE: the voice only hands over its note, for the instances that fan out inside.
+	if (engine_.sharedInput()) {
+		engine_.processVoice(voice, left, right, frames, note);
+		return;
+	}
 	// Read once per call — the bus stage advances it after the voices have run this block.
 	const float wet = voiceWetNow_;
 	int done = 0;

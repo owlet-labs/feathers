@@ -10775,8 +10775,93 @@ TEST_CASE("lane order, old state: the same lane in the OLD order, built by this 
 	CHECK(worst > 1e-2 * peak);
 }
 
+//------------------------------------------------------------------------------------------------//
+// CONTAINERS IN THE FX LANE: PATCHES WRITTEN WHEN A POLY DEVICE INSIDE A CHAIN OR A RACK RAN IN THE VOICES (tests/fixtures/old_states/container_*)  //
+//------------------------------------------------------------------------------------------------//
+//
+// The blobs are what the plugin's own `state.save` wrote (kStateVersion 56). From 57 a Poly device inside a Chain runs at its place (after a bus device before the
+// Chain, or after a bus device inside it), and one inside a Rack's chain runs at all, so a lane saved before is MIGRATED ON LOAD: a Poly device, and a Chain holding
+// only Poly devices, goes ahead of the bus device it used to run before, inside every Chain too, and a Poly switch on in a Rack's chain is switched off (it ran on the
+// bus). Each case loads one through `state.load` of the real plugin, asserts the tree the lane must leave by value (the tree the old binary read the blob as is in
+// the manifest), the renders within 1e-5 x their peak where the migration preserves the sound exactly, then saves, loads that into a fresh plugin and asserts the same.
+
+#include "fixtures/old_states/container_order_facts.inc"
+
+namespace {
+
+void verifyContainerBlob(const char* name, const std::string& oldKinds, const std::vector<co::Node>& oldLane, const std::string& newKinds,
+                         const std::vector<co::Node>& newLane, bool exactSound) {
+	const std::string base = std::string(FEATHERS_OLD_STATE_FIXTURES) + "/" + name;
+	const sm::Manifest manifest = sm::readManifest(base + ".manifest");
+	REQUIRE(manifest.first.size() == 64);
+	REQUIRE(manifest.late.size() == 64);
+	std::vector<uint8_t> bytes = oldstate::readBytes(base + ".state");
+	REQUIRE_FALSE(bytes.empty());
+	REQUIRE(bytes[0] == 56); // written before a Poly device inside a container ran at its place
+	// THE OLD BINARY'S OWN READING OF THE BLOB, which is the order the old build played it in.
+	std::string recorded;
+	for (const std::string& fact : manifest.facts) {
+		recorded += fact + "\n";
+	}
+	CHECK(recorded == "kinds " + oldKinds + "\n" + co::text(oldLane));
+	for (int generation = 0; generation < 2; ++generation) {
+		CAPTURE(generation); // 0: the blob as it was written; 1: what this build saved of it, loaded again
+		HostedPlugin host;
+		REQUIRE(sm::loadBytes(host.plugin(), bytes));
+		settle(host);
+		CHECK(co::text(co::readLane(host.plugin(), newKinds)) == co::text(newLane));
+		bytes = sm::saveBytes(host.plugin());
+		CHECK(bytes[0] == 57);
+		if (exactSound) {
+			const sm::Renders renders = sm::render(host);
+			oldstate::verifyRender(manifest.first, renders.first);
+			oldstate::verifyRender(manifest.late, renders.late);
+		}
+	}
+}
+
+} // namespace
+
+TEST_CASE("container order, old state: a Chain holding a bus filter and then a Poly shaper is reordered inside, and plays as the old build played it") {
+	using namespace co;
+	verifyContainerBlob("container_chain_inner_bus_then_poly", "FC", { F(false, false, 1000.0), C({ F(true, false, 900.0), S(true, 0.8) }) },
+	                    "FC", { F(false, false, 1000.0), C({ S(true, 0.8), F(true, false, 900.0) }) }, true);
+}
+
+TEST_CASE("container order, old state: a Chain of only a Poly shaper after a bus filter moves ahead of it, as a Poly device does") {
+	using namespace co;
+	verifyContainerBlob("container_pure_poly_chain_after_bus", "FFC", { F(false, false, 1000.0), F(true, false, 900.0), C({ S(true, 0.8) }) },
+	                    "FCF", { F(false, false, 1000.0), C({ S(true, 0.8) }), F(true, false, 900.0) }, true);
+}
+
+TEST_CASE("container order, old state: a Chain with no Poly device is a bus device, and a Poly shaper after it, which already ran at its place, is left there") {
+	using namespace co;
+	verifyContainerBlob("container_bus_chain_before_poly", "FCS", { F(false, false, 1000.0), C({ F(true, false, 900.0) }), S(true, 0.8) },
+	                    "FCS", { F(false, false, 1000.0), C({ F(true, false, 900.0) }), S(true, 0.8) }, true);
+}
+
+TEST_CASE("container order, old state: a Poly switch on inside a Rack's chain, which ran on the bus, is switched off so the patch keeps its sound") {
+	using namespace co;
+	verifyContainerBlob("container_rack_poly_on", "FFR", { F(false, false, 1000.0), F(true, false, 900.0), R({ S(true, 0.8) }) },
+	                    "FFR", { F(false, false, 1000.0), F(true, false, 900.0), R({ S(false, 0.8) }) }, true);
+}
+
+TEST_CASE("container order, old state: a Chain holding both a bus filter and a Poly shaper, after a bus filter, is reordered inside and its sound is NOT preserved") {
+	using namespace co;
+	// ITS INSIDE IS MIGRATED, BUT THE CHAIN CANNOT BE MOVED WHOLE: the Poly shaper used to run before the lane's bus filter and now runs after it. Reported, not exact.
+	verifyContainerBlob("container_mixed_chain_after_bus", "FFC", { F(false, false, 1000.0), F(true, false, 900.0), C({ F(true, false, 1500.0), S(true, 0.8) }) },
+	                    "FFC", { F(false, false, 1000.0), F(true, false, 900.0), C({ S(true, 0.8), F(true, false, 1500.0) }) }, false);
+}
+
+TEST_CASE("container order, old state: a Chain whose Poly shaper is already first is left as it was") {
+	using namespace co;
+	verifyContainerBlob("container_chain_poly_first", "FC", { F(false, false, 1000.0), C({ S(true, 0.8), F(true, false, 900.0) }) },
+	                    "FC", { F(false, false, 1000.0), C({ S(true, 0.8), F(true, false, 900.0) }) }, true);
+}
+
 #ifdef FEATHERS_OLD_STATE_GEN
 #include "fixtures/old_states/generate_synth_macros.inc"
+#include "fixtures/old_states/generate_container_order.inc"
 #endif
 
 

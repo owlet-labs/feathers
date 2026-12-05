@@ -1030,11 +1030,31 @@ struct OpsPlugin {
 		if (hosted == nullptr || !services.offers(&device::LeafServices::setOwnField)) {
 			return;
 		}
+		// THE RESTING CONTROLS' VALUES IN ONE CALL, the plugin's parameter extension looked up once and not once a control. While a write of ours is not yet applied
+		// each is asked alone, as `paramValue` answers it: what is shown is what was written.
+		if (written.load(std::memory_order_acquire) == writes.load(std::memory_order_relaxed)) {
+			unapplied.clear();
+		}
+		const bool together = unapplied.empty();
+		std::array<uint32_t, kBankSize> ids;
+		std::array<double, kBankSize> values;
+		std::array<uint8_t, kBankSize> got;
+		size_t run = 0;
+		for (size_t k = 0; together && k < boundCount; ++k) {
+			if (resting[k] && !dead[k]) {
+				ids[run++] = table[k].id;
+			}
+		}
+		if (together) {
+			hosted->paramValues(ids.data(), run, values.data(), got.data());
+		}
+		size_t at = 0;
 		for (size_t k = 0; k < boundCount; ++k) {
 			if (!resting[k] || dead[k]) {
 				continue;
 			}
-			const double now = paramValue(table[k].id);
+			const double now = together && got[at] != 0u ? values[at] : paramValue(table[k].id); // one the plugin gave none for is asked as before: its default
+			++at;
 			if (now != restSeen[k]) {
 				restSeen[k] = now;
 				services.setOwnField(services.host, services.self, kFirstBank + k, normalOf(now, table[k].min, table[k].max));

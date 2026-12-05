@@ -876,6 +876,14 @@ bool ClapGuest::paramValue(uint32_t id, double* out) {
 	return ext != nullptr && ext->get_value != nullptr && ext->get_value(plugin_, id, out);
 }
 
+void ClapGuest::paramValues(const uint32_t* ids, size_t count, double* out, uint8_t* ok) {
+	const auto* ext = plugin_ != nullptr ? static_cast<const clap_plugin_params*>(plugin_->get_extension(plugin_, CLAP_EXT_PARAMS)) : nullptr;
+	const bool can = ext != nullptr && ext->get_value != nullptr;
+	for (size_t i = 0; i < count; ++i) {
+		ok[i] = can && ext->get_value(plugin_, ids[i], &out[i]) ? 1u : 0u;
+	}
+}
+
 void ClapGuest::queueParamValue(uint32_t id, double value) {
 	for (size_t i = 0; i < inCount_; ++i) {
 		if (inEvents_[i].param_id == id) {

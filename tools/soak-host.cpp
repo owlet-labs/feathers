@@ -240,6 +240,7 @@ struct Meter {
 	double worstBlockRatio = 0.0; // block time over block duration
 	double meanBlockRatio = 0.0;
 	uint64_t blocks = 0;
+	uint64_t quietBlocks = 0; // blocks whose whole output stayed under -80 dB
 };
 
 /// BLOCKS OF `signal` THROUGH THE PLUGIN ON A THREAD OF ITS OWN (the audio thread), measured. The caller's thread waits.
@@ -279,8 +280,12 @@ Meter runBlocks(HostedPlugin& p, double rate, int block, double seconds, Signal 
 				++m.refused;
 				continue;
 			}
+			double blockPeak = 0.0;
 			for (int i = 0; i < block; ++i) {
 				for (const float x : { l[static_cast<size_t>(i)], r[static_cast<size_t>(i)] }) {
+					if (std::isfinite(x)) {
+						blockPeak = std::max(blockPeak, static_cast<double>(std::fabs(x)));
+					}
 					++m.samples;
 					if (!std::isfinite(x)) {
 						++m.nonFinite;
@@ -292,6 +297,9 @@ Meter runBlocks(HostedPlugin& p, double rate, int block, double seconds, Signal 
 						m.peak = std::max(m.peak, static_cast<double>(std::fabs(x)));
 					}
 				}
+			}
+			if (blockPeak < 1.0e-4) {
+				++m.quietBlocks;
 			}
 		}
 		if (anyBlock != nullptr) {
@@ -410,7 +418,9 @@ Result checkProcess(Env& env, double rate, int block) {
 	transport.songBeats = 0.0;
 	transport.songSeconds = 0.0;
 	transport.playing = true;
-	plugin->setTransport(transport);
+	HostTransport stopped = transport;
+	stopped.playing = false; // a generator that runs on the song clock is silent while the song is stopped: the silence and the tail are judged with it stopped
+	plugin->setTransport(stopped);
 	uint32_t seed = 0x1234567u;
 	std::string notes;
 	const uint32_t latency = plugin->latencySamples();
@@ -419,8 +429,10 @@ Result checkProcess(Env& env, double rate, int block) {
 	// SILENCE IN: what a plugin does by itself.
 	const Meter silent = runBlocks(*plugin, rate, block, 0.3, Signal::Silence, &seed);
 	env.pump(5);
+	plugin->setTransport(transport); // playing, for the signal
 	const Meter noise = runBlocks(*plugin, rate, block, 0.4, Signal::Noise, &seed);
 	const Meter impulse = runBlocks(*plugin, rate, block, 0.1, Signal::Impulse, &seed);
+	plugin->setTransport(stopped);
 	// THE TAIL: silence until it ends, or a cap (the plugin's own tail, else 3 s; never more than 8).
 	double capSeconds = 3.0;
 	const bool infiniteTail = hasTail && tail == HostedPlugin::kTailInfinite;
@@ -468,6 +480,9 @@ Result checkProcess(Env& env, double rate, int block) {
 	}
 	else if (infiniteTail) {
 		notes += "tail declared infinite; ";
+	}
+	else if (last.peak > 1.0e-4 && during.quietBlocks > 0) {
+		notes += "output comes and goes on silent input (a clocked or random source); ";
 	}
 	else if (last.peak > 1.0e-4) {
 		return fail("the tail does not end: peak " + fmt("%.3g", last.peak) + " after " + fmt("%.1f", capSeconds) + " s of silence");

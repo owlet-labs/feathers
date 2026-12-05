@@ -659,6 +659,15 @@ bool ClapGuest::processStereo(float* left, float* right, int frames) {
 	}
 	outPtrs_[0] = outL_.data();
 	outPtrs_[1] = port0Out_ == 1 ? nullptr : outR_.data();
+	// THE OUTPUT STARTS AS SILENCE, every block: a plugin that has nothing to say (an instrument with no note, an effect that went quiet and returns without writing) leaves
+	// its buffers alone, and a host that hands back what it finds there replays the last block it heard, for ever. The scratch ports too: nobody reads them, but a plugin that
+	// sums into its output starts from zero.
+	const size_t bytes = sizeof(float) * static_cast<size_t>(frames);
+	std::memset(outL_.data(), 0, bytes);
+	std::memset(outR_.data(), 0, bytes);
+	for (std::vector<float>& scratch : discard_) {
+		std::memset(scratch.data(), 0, bytes);
+	}
 	// THE TRANSPORT, every block (a plugin must never read one nobody wrote): what the host has, with the flags saying which parts it has.
 	buildTransport();
 	const clap_input_events inEvents { this, ClapEventLists::inSize, ClapEventLists::inAt };

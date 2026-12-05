@@ -109,6 +109,8 @@
 #include "plugin/ui/phaser_card.h"
 #include "plugin/ui/phaser_expanded.h"
 #include "plugin/ui/clip_card.h"
+#include "plugin/ui/chorus_card.h"
+#include "plugin/ui/chorus_expanded.h"
 #include "plugin/ui/resonate_card.h"
 #include "plugin/ui/resonate_expanded.h"
 #include "plugin/ui/chain_card.h"

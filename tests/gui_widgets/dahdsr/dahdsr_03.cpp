@@ -1496,6 +1496,33 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 		CHECK(e.reached.size() == static_cast<size_t>(rs::Param::kCount));
 		table.push_back(std::move(e));
 	}
+	// CHORUS: its OWN card (`ChorusCard`) and window (`ChorusExpanded`), both over one `ChorusFace`. BUILT DIRECTLY, the panel through `makeExpandedView` so this
+	// also asserts the entry table's arm. The card reaches Mode, Voices, Sync, Mono safe (amount and power), Delay, Depth, Rate, Width and Mix, and the head's Enabled;
+	// the window reaches every control but Enabled, adding Shape, Seed, Offset, Feedback, HP and LP.
+	{
+		namespace chr = feathers::fx::chorus;
+		ui::WidgetRegistry chorusRegistry;
+		ui::ChorusCard chorusCard { f.deviceHost, chorusRegistry, kNoInstance, nullptr };
+		auto chorusView = ui::makeExpandedView(f.deviceHost, &f.bridge, chorusRegistry, kNoInstance, chr::kDescriptor);
+		REQUIRE(chorusView != nullptr);
+		auto* chorusPanel = dynamic_cast<ui::ChorusExpanded*>(chorusView.get());
+		REQUIRE(chorusPanel != nullptr);
+		Entry e { chr::kTraits.tag, {}, {}, false };
+		std::set<size_t> card;
+		for (const chr::Param p : chorusCard.addressedParamsForTest()) {
+			card.insert(static_cast<size_t>(p));
+			e.reached.insert(static_cast<size_t>(p));
+		}
+		CHECK(card.size() == 11);
+		std::set<size_t> panel;
+		for (const chr::Param p : chorusPanel->addressedParamsForTest()) {
+			panel.insert(static_cast<size_t>(p));
+			e.reached.insert(static_cast<size_t>(p));
+		}
+		CHECK(panel.size() == static_cast<size_t>(chr::Param::kCount) - 1);
+		CHECK(e.reached.size() == static_cast<size_t>(chr::Param::kCount));
+		table.push_back(std::move(e));
+	}
 	// THE DRUM: its OWN card (`DrumDeviceCard`) and window (`DrumDeviceExpanded`), asked what each OFFERS through `ui::ControlFace`,
 	// which every widget that writes a device control declares (value boxes, pills, segmented controls, the picture's handles, the
 	// terrain pad, the pitch readout). Built directly, over no instance: what a widget declares does not depend on a row. The head's

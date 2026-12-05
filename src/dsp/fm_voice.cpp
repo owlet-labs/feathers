@@ -29,15 +29,21 @@ namespace {
 
 constexpr double kTwoPi = 6.283185307179586;
 
-inline double wrap1(double p) { return p - std::floor(p); }
+constexpr double kTwoTo64 = 18446744073709551616.0;
+/// A PHASE STEP, cycles per sample (any size: only the fraction of a cycle counts), as a fixed-point step.
+inline uint64_t fixedStep(double cyclesPerSample) { return static_cast<uint64_t>((cyclesPerSample - std::floor(cyclesPerSample)) * kTwoTo64); }
+/// A fixed-point phase as cycles, 0 up to 1.
+inline double phaseOf(uint64_t p) { return static_cast<double>(p) * (1.0 / kTwoTo64); }
 
 inline float mixf(float a, float b, float t) { return a + (b - a) * t; }
 
-float noiseDraw(uint32_t& s) {
-	s ^= s << 13;
-	s ^= s >> 17;
-	s ^= s << 5;
-	return static_cast<float>(static_cast<int32_t>(s)) * (1.0f / 2147483648.0f);
+/// THE WHITE NOISE at sample `k` of the stream `seed` names: a mixing function of the pair (splitmix64's finaliser), uniform in -1..1.
+inline float noiseAt(uint64_t seed, uint64_t k) {
+	uint64_t x = seed + k * 0x9E3779B97F4A7C15ull;
+	x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+	x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+	x ^= x >> 31;
+	return static_cast<float>(static_cast<int32_t>(x >> 32)) * (1.0f / 2147483648.0f);
 }
 
 double cornerHz(float color) { return 100.0 * std::pow(200.0, static_cast<double>(std::clamp(color, 0.0f, 1.0f))); }
@@ -77,8 +83,9 @@ Voice::Live Voice::liveOf(const Controls& c) const {
 }
 
 void Voice::reset() {
-	phA_ = phB_ = phS_ = 0.0;
-	rng_ = 1u;
+	phA_ = phB_ = phS_ = 0;
+	noiseSeed_ = 1;
+	noiseCount_ = 0;
 	noiseState_ = 0.0f;
 	decL_.reset();
 	decR_.reset();
@@ -89,14 +96,15 @@ void Voice::reset() {
 
 void Voice::noteOn(double hz, uint32_t seed) {
 	noteHz_ = hz;
-	phA_ = wrap1(static_cast<double>(target_.a.phaseTurns));
-	phB_ = wrap1(static_cast<double>(target_.b.phaseTurns));
-	phS_ = 0.0;
+	phA_ = fixedStep(static_cast<double>(target_.a.phaseTurns));
+	phB_ = fixedStep(static_cast<double>(target_.b.phaseTurns));
+	phS_ = 0;
 	uint32_t z = seed * 2654435761u + 0x9E3779B9u;
 	z ^= z >> 15;
 	z *= 2246822519u;
 	z ^= z >> 13;
-	rng_ = z != 0u ? z : 1u;
+	noiseSeed_ = (static_cast<uint64_t>(z) << 32) | static_cast<uint64_t>(z * 2654435761u);
+	noiseCount_ = 0;
 	noiseState_ = 0.0f;
 	decL_.reset();
 	decR_.reset();
@@ -206,7 +214,8 @@ void Voice::render(float* left, float* right, int n, bool stereo) {
 	const double fA = noteHz_ * static_cast<double>(std::max(from_.ratioA, to_.ratioA));
 	const double fB = noteHz_ * static_cast<double>(std::max(from_.ratioB, to_.ratioB));
 	const double fS = noteHz_ * static_cast<double>(std::max(from_.subRatio, to_.subRatio));
-	const double fN = std::min(cornerHz(target_.noiseColor), 0.45 * innerRate_);
+	const bool noiseFm = std::max(from_.fmN, to_.fmN) != 0.0f;
+	const double fN = noiseFm ? std::min(cornerHz(target_.noiseColor), 0.45 * innerRate_) : 0.0; // a power per call, so only where noise reaches A
 	const double deviation = kTwoPi * (static_cast<double>(std::max(from_.fmB, to_.fmB)) * fB + static_cast<double>(std::max(from_.fmN, to_.fmN)) * fN
 	                                   + static_cast<double>(std::max(from_.fmS, to_.fmS)) * fS);
 	float scale = 1.0f;
@@ -215,60 +224,62 @@ void Voice::render(float* left, float* right, int n, bool stereo) {
 	}
 	const double topA = std::min(fA + deviation * static_cast<double>(scale), kFmTopCapHz);
 	const int mipA = shapesMipFor(topA, hostRate_);
-	const int mipB = shapesMipFor(fB, hostRate_);
+	const int mipB = useB ? shapesMipFor(fB, hostRate_) : 0;
 	lastMip_ = mipA;
 	lastFmScale_ = scale;
 
 	alignas(16) std::array<float, kMaxInner> bBuf, nBuf, sBuf, mBuf, aBufL, aBufR, mixL, mixR;
 	const double innerHz = 1.0 / innerRate_;
-	const auto advance = [](double& ph, double inc) {
-		ph += inc;
-		if (ph >= 1.0) {
-			ph -= std::floor(ph);
-		}
-	};
 	// SUB, NOISE AND B, each into its own buffer (the order is fixed: no slot takes from a later one).
 	if (useS) {
 		for (int h = 0; h < n; ++h) {
-			const double inc = noteHz_ * static_cast<double>(at(h).subRatio) * innerHz;
+			const uint64_t inc = fixedStep(noteHz_ * static_cast<double>(at(h).subRatio) * innerHz);
 			for (int k = 0; k < kOversample; ++k) {
-				advance(phS_, inc);
-				sBuf[static_cast<size_t>(4 * h + k)] = fm::evalCarrier(phS_);
+				phS_ += inc;
+				sBuf[static_cast<size_t>(4 * h + k)] = fm::evalCarrier(phaseOf(phS_));
 			}
 		}
 	}
 	else {
-		for (int h = 0; h < n; ++h) {
-			phS_ = wrap1(phS_ + 4.0 * noteHz_ * static_cast<double>(at(h).subRatio) * innerHz);
+		if (steady) {
+			phS_ += static_cast<uint64_t>(4 * n) * fixedStep(noteHz_ * static_cast<double>(to_.subRatio) * innerHz); // one step for the whole call: the same sum, exactly
+		}
+		else {
+			for (int h = 0; h < n; ++h) {
+				phS_ += 4 * fixedStep(noteHz_ * static_cast<double>(at(h).subRatio) * innerHz);
+			}
 		}
 	}
 	if (useN) {
 		for (int h = 0; h < n; ++h) {
 			const Live& l = at(h);
 			for (int k = 0; k < kOversample; ++k) {
-				noiseState_ += l.noiseCoef * (noiseDraw(rng_) - noiseState_);
+				noiseState_ += l.noiseCoef * (noiseAt(noiseSeed_, noiseCount_++) - noiseState_);
 				nBuf[static_cast<size_t>(4 * h + k)] = std::clamp(noiseState_ * l.noiseGain, -1.0f, 1.0f);
 			}
 		}
 	}
 	else {
-		for (int i = 0; i < inner; ++i) {
-			(void)noiseDraw(rng_); // the stream goes on, so a slot switched on later hears the same noise whichever calls came before
-		}
+		noiseCount_ += static_cast<uint64_t>(inner); // the count goes on, so a slot switched on later hears the same noise whichever calls came before
 	}
 	if (useB) {
 		for (int h = 0; h < n; ++h) {
 			const Live& l = at(h);
-			const double inc = noteHz_ * static_cast<double>(l.ratioB) * innerHz;
+			const uint64_t inc = fixedStep(noteHz_ * static_cast<double>(l.ratioB) * innerHz);
 			for (int k = 0; k < kOversample; ++k) {
-				advance(phB_, inc);
-				bBuf[static_cast<size_t>(4 * h + k)] = evalShapes(l.wB, mipB, phB_);
+				phB_ += inc;
+				bBuf[static_cast<size_t>(4 * h + k)] = evalShapes(l.wB, mipB, phaseOf(phB_));
 			}
 		}
 	}
 	else {
-		for (int h = 0; h < n; ++h) {
-			phB_ = wrap1(phB_ + 4.0 * noteHz_ * static_cast<double>(at(h).ratioB) * innerHz);
+		if (steady) {
+			phB_ += static_cast<uint64_t>(4 * n) * fixedStep(noteHz_ * static_cast<double>(to_.ratioB) * innerHz);
+		}
+		else {
+			for (int h = 0; h < n; ++h) {
+				phB_ += 4 * fixedStep(noteHz_ * static_cast<double>(at(h).ratioB) * innerHz);
+			}
 		}
 	}
 	if (useMod) {
@@ -281,17 +292,17 @@ void Voice::render(float* left, float* right, int n, bool stereo) {
 		}
 	}
 	// A, FOR THE LEFT EAR (or both when the ears agree), then the right with the modulator's polarity turned by Width. `polarity` is 1 for the left.
-	const double phStart = phA_;
+	const uint64_t phStart = phA_;
 	const auto renderA = [&](float* aBuf, float* mix, bool rightEar) {
-		double ph = phStart;
+		uint64_t ph = phStart;
 		for (int h = 0; h < n; ++h) {
 			const Live& l = at(h);
-			const double inc = noteHz_ * static_cast<double>(l.ratioA) * innerHz;
+			const uint64_t inc = fixedStep(noteHz_ * static_cast<double>(l.ratioA) * innerHz);
 			const float polarity = rightEar ? 1.0f - 2.0f * l.width : 1.0f;
 			for (int k = 0; k < kOversample; ++k) {
 				const size_t j = static_cast<size_t>(4 * h + k);
-				advance(ph, inc);
-				float a = useMod ? evalShapes(l.wA, mipA, ph + static_cast<double>(polarity * mBuf[j])) : evalShapes(l.wA, mipA, ph);
+				ph += inc;
+				float a = useMod ? evalShapes(l.wA, mipA, phaseOf(ph) + static_cast<double>(polarity * mBuf[j])) : evalShapes(l.wA, mipA, phaseOf(ph));
 				if (useAmRing) {
 					a *= 1.0f + l.am * bBuf[j];
 					a += l.ring * (a * bBuf[j] - a);
@@ -312,7 +323,7 @@ void Voice::render(float* left, float* right, int n, bool stereo) {
 		}
 		return ph;
 	};
-	const double phEnd = renderA(aBufL.data(), mixL.data(), false);
+	const uint64_t phEnd = renderA(aBufL.data(), mixL.data(), false);
 	if (stereo) {
 		(void)renderA(aBufR.data(), mixR.data(), true);
 	}

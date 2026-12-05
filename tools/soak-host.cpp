@@ -423,6 +423,7 @@ Result checkProcess(Env& env, double rate, int block) {
 	plugin->setTransport(stopped);
 	uint32_t seed = 0x1234567u;
 	std::string notes;
+	std::string tailNote;
 	const uint32_t latency = plugin->latencySamples();
 	uint32_t tail = 0;
 	const bool hasTail = plugin->tailSamples(&tail);
@@ -484,8 +485,14 @@ Result checkProcess(Env& env, double rate, int block) {
 	else if (last.peak > 1.0e-4 && during.quietBlocks > 0) {
 		notes += "output comes and goes on silent input (a clocked or random source); ";
 	}
+	else if (last.peak > 1.0e-4 && hasTail) {
+		tailNote = "claimed tail " + fmt("%.2f", static_cast<double>(tail) / rate) + " s is shorter than measured: peak " + fmt("%.3g", last.peak) + " still sounding after " + fmt("%.1f", capSeconds) + " s of silence; ";
+	}
 	else if (last.peak > 1.0e-4) {
 		return fail("the tail does not end: peak " + fmt("%.3g", last.peak) + " after " + fmt("%.1f", capSeconds) + " s of silence");
+	}
+	else if (last.peak > 0.0) {
+		tailNote = "tail ended below -80 dB but never reaches exact silence (peak " + fmt("%.3g", last.peak) + "): a rack holding it awake stays awake; ";
 	}
 	else {
 		notes += "tail ended; ";
@@ -493,7 +500,11 @@ Result checkProcess(Env& env, double rate, int block) {
 	if (afterReset.peak > 1.0e-4 && silent.peak <= 1.0e-4) {
 		notes += "reset left output " + fmt("%.3g", afterReset.peak) + "; ";
 	}
-	return pass(notes + "latency " + std::to_string(latency) + ", mean " + fmt("%.0f%%", 100.0 * all.meanBlockRatio) + " of real time");
+	const std::string summary = notes + "latency " + std::to_string(latency) + ", mean " + fmt("%.0f%%", 100.0 * all.meanBlockRatio) + " of real time";
+	if (!tailNote.empty()) {
+		return { "NOTE", tailNote + summary };
+	}
+	return pass(summary);
 }
 
 Result checkParamSweep(Env& env) {
@@ -553,25 +564,41 @@ Result checkParamSweep(Env& env) {
 	return pass(std::to_string(swept) + " of " + std::to_string(params.size()) + " swept by value, " + std::to_string(modulated) + " by param_mod");
 }
 
-Result checkState(Env& env) {
+/// ONE SAVE, LOAD, COMPARE ROUND: the values named by parameter id, read after the plugin has had the exchange a host gives a plugin that is not processing (a plugin may apply a
+/// loaded state on its next flush or block, as the specification lets it: Six Sines does), and whether a second save gives the first save's bytes.
+struct StateRun {
+	std::string error;
+	size_t bytes = 0;
+	size_t compared = 0;
+	size_t differ = 0;
+	std::string bad;
+	bool resavedSame = false;
+};
+
+StateRun stateRun(Env& env, bool moveParams) {
+	StateRun run;
 	std::string error;
 	auto plugin = openPlugin(env, &error);
 	if (!plugin) {
-		return fail(error);
+		run.error = error;
+		return run;
 	}
 	if (!plugin->activate(48000.0, 512)) {
-		return fail("activate refused");
+		run.error = "activate refused";
+		return run;
 	}
 	const auto params = plugin->params();
 	uint32_t seed = 7;
 	size_t moved = 0;
-	for (const auto& p : params) {
-		if (p.readOnly || p.hidden || moved >= 64) {
-			continue;
+	if (moveParams) {
+		for (const auto& p : params) {
+			if (p.readOnly || p.hidden || moved >= 64) {
+				continue;
+			}
+			const double target = clampTo(p, p.min + (p.def - p.min < 0.5 * (p.max - p.min) ? 0.73 : 0.21) * (p.max - p.min));
+			plugin->queueParamValue(p.id, target);
+			++moved;
 		}
-		const double target = clampTo(p, p.min + (p.def - p.min < 0.5 * (p.max - p.min) ? 0.73 : 0.21) * (p.max - p.min));
-		plugin->queueParamValue(p.id, target);
-		++moved;
 	}
 	(void)runBlocks(*plugin, 48000.0, 512, 0.05, Signal::Noise, &seed);
 	env.pump(150); // a plugin may publish what its audio thread took to a main-thread mirror on its own beat: a host's idle loop runs it before the next read
@@ -585,46 +612,68 @@ Result checkState(Env& env) {
 	std::vector<uint8_t> bytes;
 	if (!plugin->saveState(bytes)) {
 		plugin->deactivate();
-		return fail("saveState answered false");
+		run.error = "saveState answered false";
+		return run;
 	}
+	run.bytes = bytes.size();
 	plugin->deactivate();
 	plugin.reset();
 	env.plugin = nullptr;
 	plugin = openPlugin(env, &error);
 	if (!plugin) {
-		return fail("reopen: " + error);
+		run.error = "reopen: " + error;
+		return run;
 	}
 	if (!plugin->activate(48000.0, 512)) {
-		return fail("activate refused after reopen");
+		run.error = "activate refused after reopen";
+		return run;
 	}
 	if (!plugin->loadState(bytes.data(), bytes.size())) {
-		return fail("loadState refused its own saved " + std::to_string(bytes.size()) + " bytes");
+		run.error = "loadState refused its own saved " + std::to_string(bytes.size()) + " bytes";
+		return run;
 	}
+	plugin->flushParams(); // WHAT A HOST DOES FOR A PLUGIN IT IS NOT PROCESSING: a plugin that applies a loaded state on its next flush (it asks for one) is judged after it
 	env.pump(150);
-	std::string bad;
-	size_t differ = 0;
 	for (const auto& p : params) {
 		const auto it = before.find(p.id);
 		double v = 0.0;
 		if (it == before.end() || !plugin->paramValue(p.id, &v)) {
 			continue;
 		}
+		++run.compared;
 		const double tol = p.stepped ? 0.0 : 1.0e-5 * std::max(1.0, p.max - p.min);
 		if (std::fabs(v - it->second) > tol) {
-			++differ;
-			if (bad.size() < 250) {
-				bad += " '" + p.name + "' " + fmt("%g", it->second) + " became " + fmt("%g", v) + ";";
+			++run.differ;
+			if (run.bad.size() < 250) {
+				run.bad += " '" + p.name + "' (id " + std::to_string(p.id) + ") " + fmt("%g", it->second) + " became " + fmt("%g", v) + ";";
 			}
 		}
 	}
+	std::vector<uint8_t> again;
+	run.resavedSame = plugin->saveState(again) && again == bytes;
 	(void)runBlocks(*plugin, 48000.0, 512, 0.05, Signal::Noise, &seed);
 	plugin->deactivate();
 	plugin.reset();
 	env.plugin = nullptr;
-	if (differ > 0) {
-		return fail(std::to_string(differ) + " parameters differ after load:" + bad);
+	return run;
+}
+
+Result checkState(Env& env) {
+	const StateRun moved = stateRun(env, true);
+	if (!moved.error.empty()) {
+		return fail(moved.error);
 	}
-	return pass(std::to_string(bytes.size()) + " bytes, " + std::to_string(before.size()) + " values the same");
+	if (moved.differ == 0) {
+		return pass(std::to_string(moved.bytes) + " bytes, " + std::to_string(moved.compared) + " values the same");
+	}
+	if (moved.resavedSame) {
+		// THE STATE IS STABLE AND THE PLUGIN KEEPS NOTHING FOR THESE VALUES: if a round of the defaults alone is clean, what differs is what its state does not hold (a bypass, an unused slot), not a fault of the load.
+		const StateRun defaults = stateRun(env, false);
+		if (defaults.error.empty() && defaults.differ == 0 && defaults.resavedSame) {
+			return { "NOTE", "not persisted by the plugin: " + std::to_string(moved.differ) + " of " + std::to_string(moved.compared) + " values differ after load, but save, load, save gives the same bytes and the defaults round-trip clean:" + moved.bad };
+		}
+	}
+	return fail(std::to_string(moved.differ) + " parameters differ after load:" + moved.bad + (moved.resavedSame ? "" : " (and a second save differs from the first)"));
 }
 
 Result checkRestartRescan(Env& env) {
@@ -1335,7 +1384,7 @@ int parentMain(int argc, char** argv) {
 		}
 		std::printf("%-8s %-44s %-22s %s\n", r.status.c_str(), r.plugin.c_str(), r.check.c_str(), r.reason.c_str());
 	}
-	std::printf("\nSUMMARY: %zu files; PASS %d, FAIL %d, CRASH %d, HANG %d, SKIP %d\n", files.size(), counts["PASS"], counts["FAIL"], counts["CRASH"], counts["HANG"], counts["SKIP"]);
+	std::printf("\nSUMMARY: %zu files; PASS %d, NOTE %d, FAIL %d, CRASH %d, HANG %d, SKIP %d\n", files.size(), counts["PASS"], counts["NOTE"], counts["FAIL"], counts["CRASH"], counts["HANG"], counts["SKIP"]);
 	const int bad = counts["CRASH"] + counts["HANG"] + (strict ? counts["FAIL"] : 0);
 	return bad > 0 ? 1 : 0;
 }

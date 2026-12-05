@@ -5396,6 +5396,11 @@ TEST_CASE("create() positions every child before anything can draw") {
 	int counted = 0;
 	int atOrigin = 0;
 	const auto walk = [&](visage::Frame* frame, auto&& self) -> void {
+		// A HIDDEN FRAME CANNOT PAINT, so it cannot paint at the origin: the FM stage keeps the controls a card does not show (the other tab's slot, a kind's
+		// other controls) hidden and unplaced until a tab or a kind shows them, and showing goes through its layout, which places them.
+		if (!frame->isVisible()) {
+			return;
+		}
 		if (frame != root) {
 			++counted;
 			const visage::Point at = frame->positionInWindow();

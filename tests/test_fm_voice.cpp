@@ -97,7 +97,7 @@ constexpr int kTotal = kSkip + kWindow;
 
 TEST_CASE("FM voice: with every routing at zero, A alone is a plain sine at the note, at its level") {
 	fmx::Controls c;
-	c.a.level = 0.5f;
+	c.slot[0].level = 0.5f;
 	fmx::Voice v = makeVoice(c);
 	const auto x = renderMono(v, kTotal);
 	CHECK(std::abs((amplitudeAt(x, kSkip, kWindow, 480.0)) - (0.5)) < 0.01);
@@ -110,10 +110,10 @@ TEST_CASE("FM voice: with every routing at zero, A alone is a plain sine at the 
 
 TEST_CASE("FM voice: FM from B puts the sidebands at the Bessel amplitudes") {
 	fmx::Controls c;
-	c.b.coarseSemitones = kThird; // B at 3 f
-	c.b.level = 0.0f;
+	c.slot[1].coarseSemitones = kThird; // B at 3 f
+	c.slot[1].level = 0.0f;
 	const float index = 0.3f; // cycles
-	c.fmFromB = index;
+	c.route[0].fm = index;
 	fmx::Voice v = makeVoice(c);
 	const auto x = renderMono(v, kTotal);
 	const double beta = 2.0 * kPi * static_cast<double>(index);
@@ -126,9 +126,9 @@ TEST_CASE("FM voice: FM from B puts the sidebands at the Bessel amplitudes") {
 
 TEST_CASE("FM voice: AM from B gives A and the two sum and difference lines at amount / 2") {
 	fmx::Controls c;
-	c.b.coarseSemitones = kThird;
-	c.b.level = 0.0f;
-	c.amFromB = 0.5f;
+	c.slot[1].coarseSemitones = kThird;
+	c.slot[1].level = 0.0f;
+	c.route[0].am = 0.5f;
 	fmx::Voice v = makeVoice(c);
 	const auto x = renderMono(v, kTotal);
 	CHECK(std::abs((amplitudeAt(x, kSkip, kWindow, 480.0)) - (1.0)) < 0.01);
@@ -138,9 +138,9 @@ TEST_CASE("FM voice: AM from B gives A and the two sum and difference lines at a
 
 TEST_CASE("FM voice: ring modulation by B removes A and leaves the sum and difference lines at 1 / 2") {
 	fmx::Controls c;
-	c.b.coarseSemitones = kThird;
-	c.b.level = 0.0f;
-	c.ringFromB = 1.0f;
+	c.slot[1].coarseSemitones = kThird;
+	c.slot[1].level = 0.0f;
+	c.route[0].ring = 1.0f;
 	fmx::Voice v = makeVoice(c);
 	const auto x = renderMono(v, kTotal);
 	CHECK(amplitudeAt(x, kSkip, kWindow, 480.0) < 2.0e-3);
@@ -150,9 +150,9 @@ TEST_CASE("FM voice: ring modulation by B removes A and leaves the sum and diffe
 
 TEST_CASE("FM voice: Sub is a sine an octave below, at its level") {
 	fmx::Controls c;
-	c.a.level = 0.0f;
-	c.subLevel = 0.8f;
-	c.subOctave = -1;
+	c.slot[0].level = 0.0f;
+	c.slot[3].level = 0.8f;
+	c.slot[3].octave = -1;
 	fmx::Voice v = makeVoice(c);
 	const auto x = renderMono(v, kTotal);
 	CHECK(std::abs((amplitudeAt(x, kSkip, kWindow, 240.0)) - (0.8)) < 0.01);
@@ -161,9 +161,9 @@ TEST_CASE("FM voice: Sub is a sine an octave below, at its level") {
 
 TEST_CASE("FM voice: Noise at its lowest colour has the level the design gives it, and a seed names the stream") {
 	fmx::Controls c;
-	c.a.level = 0.0f;
-	c.noiseLevel = 1.0f;
-	c.noiseColor = 0.0f;
+	c.slot[0].level = 0.0f;
+	c.slot[2].level = 1.0f;
+	c.slot[2].color = 0.0f;
 	fmx::Voice v = makeVoice(c, 480.0, 11);
 	const auto x = renderMono(v, 24000);
 	// Uniform white has sigma 1 / sqrt 3; the one-pole's own loss is put back, then 0.6 is the level every colour shares.
@@ -178,31 +178,31 @@ TEST_CASE("FM voice: Noise at its lowest colour has the level the design gives i
 
 TEST_CASE("FM voice: the indices are scaled so that FM never drives A past 70 kHz, and not at all when it need not") {
 	fmx::Controls c;
-	c.b.coarseSemitones = kThird;
-	c.fmFromB = 0.2f;
+	c.slot[1].coarseSemitones = kThird;
+	c.route[0].fm = 0.2f;
 	fmx::Voice quiet = makeVoice(c, 480.0);
 	std::array<float, 32> block {};
 	quiet.renderMono(block.data(), 32);
-	CHECK(quiet.fmScaleForTest() == 1.0f);
-	c.fmFromB = 20.0f;
+	CHECK(quiet.fmScaleForTest(0) == 1.0f);
+	c.route[0].fm = 20.0f;
 	fmx::Voice loud = makeVoice(c, 480.0);
 	loud.renderMono(block.data(), 32);
 	// f_A + 2 pi I f_B at 70 kHz: restated.
 	const double fA = 480.0, fB = 1440.0;
 	const double expected = (70000.0 - fA) / (2.0 * kPi * 20.0 * fB);
-	CHECK(std::abs((static_cast<double>(loud.fmScaleForTest())) - (expected)) < 1.0e-5);
-	CHECK(loud.mipForTest() >= 0);
+	CHECK(std::abs((static_cast<double>(loud.fmScaleForTest(0))) - (expected)) < 1.0e-5);
+	CHECK(loud.mipForTest(0) >= 0);
 	// A HIGHER NOTE CALLS FOR A POORER MIP, never a richer.
 	fmx::Voice high = makeVoice(c, 4800.0);
 	high.renderMono(block.data(), 32);
-	CHECK(high.mipForTest() >= loud.mipForTest());
+	CHECK(high.mipForTest(0) >= loud.mipForTest(0));
 }
 
 TEST_CASE("FM voice: a control change arrives over 32 host samples whatever the call sizes") {
 	fmx::Controls c;
-	c.a.level = 1.0f;
+	c.slot[0].level = 1.0f;
 	fmx::Controls next = c;
-	next.a.level = 0.5f;
+	next.slot[0].level = 0.5f;
 	const auto run = [&](const std::vector<int>& sizes) {
 		fmx::Voice v = makeVoice(c);
 		std::vector<float> out;
@@ -245,9 +245,9 @@ TEST_CASE("FM voice: a control change arrives over 32 host samples whatever the 
 
 TEST_CASE("FM voice: the ears agree at Width 0, and at Width 1/2 the right ear has no FM") {
 	fmx::Controls c;
-	c.b.coarseSemitones = kThird;
-	c.b.level = 0.0f;
-	c.fmFromB = 0.3f;
+	c.slot[1].coarseSemitones = kThird;
+	c.slot[1].level = 0.0f;
+	c.route[0].fm = 0.3f;
 	fmx::Voice v = makeVoice(c);
 	std::vector<float> l(kTotal), r(kTotal);
 	for (int at = 0; at < kTotal; at += 32) {
@@ -270,7 +270,7 @@ TEST_CASE("FM voice: the ears agree at Width 0, and at Width 1/2 the right ear h
 	}
 	fmx::Controls negated = c;
 	negated.width = 0.0f;
-	negated.fmFromB = -0.3f;
+	negated.route[0].fm = -0.3f;
 	fmx::Voice n = makeVoice(negated);
 	const auto want = renderMono(n, kTotal);
 	CHECK(std::equal(r.begin(), r.end(), want.begin()));
@@ -278,7 +278,7 @@ TEST_CASE("FM voice: the ears agree at Width 0, and at Width 1/2 the right ear h
 
 TEST_CASE("FM voice: a stereo render after mono ones continues both ears from the same history (no click when Width is turned up mid-note)") {
 	fmx::Controls c;
-	c.a.shapes = { 0.0f, 0.0f, 1.0f, 0.0f }; // a saw: plenty for a decimator to remember
+	c.slot[0].shapes = { 0.0f, 0.0f, 1.0f, 0.0f }; // a saw: plenty for a decimator to remember
 	fmx::Voice v = makeVoice(c);
 	std::vector<float> mono(128), l(128), r(128);
 	for (int at = 0; at < 128; at += 32) {
@@ -303,11 +303,11 @@ TEST_CASE("FM voice: a slot that stood idle and is switched on mid-note sounds t
 	// they are switched on cannot depend on how the calls before were cut.
 	fmx::Controls off;
 	fmx::Controls on = off;
-	on.b.level = 0.5f;
-	on.b.coarseSemitones = 7.0f;
-	on.noiseLevel = 0.4f;
-	on.subLevel = 0.4f;
-	on.fmFromB = 0.4f;
+	on.slot[1].level = 0.5f;
+	on.slot[1].coarseSemitones = 7.0f;
+	on.slot[2].level = 0.4f;
+	on.slot[3].level = 0.4f;
+	on.route[0].fm = 0.4f;
 	const auto run = [&](const std::vector<int>& sizes, int switchAfterCalls) {
 		fmx::Voice v = makeVoice(off);
 		std::vector<float> out;
@@ -341,15 +341,15 @@ TEST_CASE("FM voice: slots that stood idle then switched on sound as if they had
 	// (and the 32 samples of its ramp, and the noise one-pole's few samples of memory) the two must agree: the idle slots' phases and the noise stream stood where they would.
 	fmx::Controls idle;
 	fmx::Controls running = idle;
-	running.b.level = 1.0e-30f;
-	running.noiseLevel = 1.0e-30f;
-	running.subLevel = 1.0e-30f;
-	running.b.coarseSemitones = 7.0f;
+	running.slot[1].level = 1.0e-30f;
+	running.slot[2].level = 1.0e-30f;
+	running.slot[3].level = 1.0e-30f;
+	running.slot[1].coarseSemitones = 7.0f;
 	fmx::Controls on = idle;
-	on.b.level = 0.5f;
-	on.b.coarseSemitones = 7.0f;
-	on.noiseLevel = 0.4f;
-	on.subLevel = 0.4f;
+	on.slot[1].level = 0.5f;
+	on.slot[1].coarseSemitones = 7.0f;
+	on.slot[2].level = 0.4f;
+	on.slot[3].level = 0.4f;
 	const auto run = [&](const fmx::Controls& before) {
 		fmx::Voice v = makeVoice(before);
 		std::vector<float> out(96 + 192);
@@ -364,7 +364,7 @@ TEST_CASE("FM voice: slots that stood idle then switched on sound as if they had
 	};
 	// B's coarse is set on the idle voice at the switch too, so the idle voice's B must have gone on at the note's pitch ratio of the controls it had (1:1); the reference had 3:2 from
 	// the start, so give both the same 3:2 before the switch.
-	idle.b.coarseSemitones = 7.0f;
+	idle.slot[1].coarseSemitones = 7.0f;
 	const auto a = run(idle);
 	const auto b = run(running);
 	double energy = 0.0;
@@ -374,4 +374,219 @@ TEST_CASE("FM voice: slots that stood idle then switched on sound as if they had
 		energy += static_cast<double>(a[i]) * static_cast<double>(a[i]);
 	}
 	CHECK(energy > 1.0);
+}
+
+TEST_CASE("FM voice: an Off slot is nothing: its routes, its level and its phase do not touch the sound, and it is not rendered") {
+	fmx::Controls base;
+	base.slot[1].coarseSemitones = kThird;
+	base.slot[1].level = 0.0f;
+	fmx::Controls routed = base;
+	routed.route[0].fm = 0.3f;
+	routed.route[0].am = 0.4f;
+	routed.slot[1].kind = fmx::Kind::Off;
+	routed.slot[1].level = 1.0f;
+	fmx::Controls plain = base;
+	plain.slot[1].kind = fmx::Kind::Off;
+	fmx::Voice a = makeVoice(routed);
+	fmx::Voice b = makeVoice(plain);
+	const auto x = renderMono(a, 640);
+	const auto y = renderMono(b, 640);
+	CHECK(std::equal(x.begin(), x.end(), y.begin()));
+	CHECK(!a.renderedForTest(1));
+	// NOT VACUOUS: the same routes with B on change the sound, and render it.
+	fmx::Controls on = routed;
+	on.slot[1].kind = fmx::Kind::Basic;
+	fmx::Voice c = makeVoice(on);
+	const auto z = renderMono(c, 640);
+	CHECK(c.renderedForTest(1));
+	CHECK(!std::equal(x.begin(), x.end(), z.begin()));
+}
+
+TEST_CASE("FM voice: a chain, C modulating B and B modulating A, puts the lines at the products of two Bessel functions") {
+	// A sine at f, B at 3f, C at 5f (all three sines at phase 0). A = sin(phiA + b1 sin(thetaB)), thetaB = phiB + b2 sin(phiC), so the line at f + m 3f + n 5f has amplitude |J_m(b1) J_n(m b2)|.
+	fmx::Controls c;
+	c.slot[1].coarseSemitones = kThird;
+	c.slot[1].level = 0.0f;
+	c.slot[2].kind = fmx::Kind::Basic;
+	c.slot[2].shapes = { 1.0f, 0.0f, 0.0f, 0.0f };
+	c.slot[2].coarseSemitones = static_cast<float>(12.0 * std::log2(5.0));
+	c.slot[2].level = 0.0f;
+	c.route[0].fm = 0.15f; // A from B
+	c.route[3].fm = 0.05f; // B from C
+	fmx::Voice v = makeVoice(c);
+	const auto x = renderMono(v, kTotal);
+	// THE EXPECTED LINES BY AN INDEPENDENT RESTATEMENT: the chain synthesised directly in double precision, A = sin(2 pi f t + 2 pi 0.15 sin(2 pi 3f t + 2 pi 0.05 sin(2 pi 5f t))), and
+	// projected on the same frequencies.
+	std::vector<float> want(static_cast<size_t>(kTotal));
+	for (int i = 0; i < kTotal; ++i) {
+		const double t = static_cast<double>(i) / kRate;
+		const double thetaB = 2.0 * kPi * 1440.0 * t + 2.0 * kPi * 0.05 * std::sin(2.0 * kPi * 2400.0 * t);
+		want[static_cast<size_t>(i)] = static_cast<float>(std::sin(2.0 * kPi * 480.0 * t + 2.0 * kPi * 0.15 * std::sin(thetaB)));
+	}
+	for (const double hz : { 1920.0, 4320.0, 3360.0, 960.0 }) {
+		CAPTURE(hz);
+		const double expected = amplitudeAt(want, kSkip, kWindow, hz);
+		CHECK(expected > 0.03); // a line worth checking
+		CHECK(std::abs(amplitudeAt(x, kSkip, kWindow, hz) - expected) < 0.01);
+	}
+	// NOT VACUOUS: with C's route off, the line at 4320 is gone.
+	fmx::Controls without = c;
+	without.route[3].fm = 0.0f;
+	fmx::Voice w = makeVoice(without);
+	const auto y = renderMono(w, kTotal);
+	CHECK(amplitudeAt(y, kSkip, kWindow, 4320.0) < 0.005);
+	CHECK(!w.renderedForTest(2));
+	CHECK(v.renderedForTest(2));
+}
+
+TEST_CASE("FM voice: a Sub slot is a sine the octave below, and a Noise slot is noise, whichever place it holds") {
+	fmx::Controls c;
+	c.slot[0].level = 0.0f;
+	c.slot[1].kind = fmx::Kind::Sub;
+	c.slot[1].octave = -1;
+	c.slot[1].level = 0.5f;
+	fmx::Voice v = makeVoice(c);
+	const auto x = renderMono(v, kTotal);
+	CHECK(std::abs(amplitudeAt(x, kSkip, kWindow, 240.0) - 0.5) < 0.01);
+	CHECK(amplitudeAt(x, kSkip, kWindow, 480.0) < 1.0e-3);
+	fmx::Controls n;
+	n.slot[0].level = 0.0f;
+	n.slot[3].kind = fmx::Kind::Noise;
+	n.slot[3].color = 0.9f;
+	n.slot[3].level = 0.5f;
+	fmx::Voice nv = makeVoice(n);
+	const auto y = renderMono(nv, kTotal);
+	CHECK(rms(y, kSkip, kWindow) > 0.05);
+}
+
+TEST_CASE("FM voice: Snap Ratios rounds a Basic slot's coarse to the nearest whole harmonic ratio, and only when it is on") {
+	CHECK(std::abs(fmx::snapSemitones(0.4)) < 1.0e-12);
+	CHECK(std::abs(fmx::snapSemitones(7.0) - 12.0) < 1.0e-9);                      // 2:1 is nearer than 1:1 (7 against 5 semitones away)
+	CHECK(std::abs(fmx::snapSemitones(19.0) - 12.0 * std::log2(3.0)) < 1.0e-9);     // 3:1
+	CHECK(std::abs(fmx::snapSemitones(-19.0) + 12.0 * std::log2(3.0)) < 1.0e-9);    // 1:3
+	CHECK(std::abs(fmx::snapSemitones(15.0) - 12.0) < 1.0e-9);                     // between 2:1 (12) and 3:1 (19.02): nearer 2:1
+	CHECK(std::abs(fmx::snapSemitones(16.5) - 12.0 * std::log2(3.0)) < 1.0e-9);     // and here nearer 3:1
+	CHECK(std::abs(fmx::snapSemitones(-12.0) + 12.0) < 1.0e-9);
+	fmx::Controls c;
+	c.slot[1].coarseSemitones = 7.0f;
+	c.slot[1].fineCents = 0.0f;
+	fmx::Voice off = makeVoice(c);
+	CHECK(std::abs(static_cast<double>(off.ratioForTest(1)) - std::exp2(7.0 / 12.0)) < 1.0e-6);
+	c.snap = true;
+	fmx::Voice on = makeVoice(c);
+	CHECK(std::abs(static_cast<double>(on.ratioForTest(1)) - 2.0) < 1.0e-6);
+	// FINE DETUNE rides on the snapped ratio.
+	c.slot[1].fineCents = 50.0f;
+	fmx::Voice det = makeVoice(c);
+	CHECK(std::abs(static_cast<double>(det.ratioForTest(1)) - 2.0 * std::exp2(0.5 / 12.0)) < 1.0e-6);
+}
+
+TEST_CASE("FM voice: Width opposes the ears only where FM reaches, through any slot, and the mono call is the left ear") {
+	// B (level 0.5) takes FM from C: A is untouched. With Width up, B's ears differ; with A alone modulated by an unmixed B, A's ears differ; with Width 0 they are identical.
+	const auto stereo = [&](const fmx::Controls& c) {
+		fmx::Voice v = makeVoice(c);
+		std::vector<float> l(256), r(256);
+		for (int at = 0; at < 256; at += 32) {
+			v.renderStereo(l.data() + at, r.data() + at, 32);
+		}
+		return std::pair { l, r };
+	};
+	fmx::Controls c;
+	c.slot[0].level = 0.0f;
+	c.slot[1].level = 0.5f;
+	c.slot[2].kind = fmx::Kind::Basic;
+	c.slot[2].shapes = { 1.0f, 0.0f, 0.0f, 0.0f };
+	c.slot[2].coarseSemitones = 12.0f;
+	c.slot[2].level = 0.0f;
+	c.route[3].fm = 0.5f; // B from C
+	c.width = 1.0f;
+	const auto [l, r] = stereo(c);
+	CHECK(!std::equal(l.begin(), l.end(), r.begin()));
+	c.width = 0.0f;
+	const auto [l0, r0] = stereo(c);
+	CHECK(std::equal(l0.begin(), l0.end(), r0.begin()));
+	// THE CHAIN: C into B into A (B and C silent in the mix): A's ears differ through B, though no FM reaches A from a slot that itself differs by polarity alone... it does, B is the ear-dependent one.
+	fmx::Controls chain;
+	chain.slot[1].coarseSemitones = kThird;
+	chain.slot[1].level = 0.0f;
+	chain.slot[2].kind = fmx::Kind::Basic;
+	chain.slot[2].shapes = { 1.0f, 0.0f, 0.0f, 0.0f };
+	chain.slot[2].coarseSemitones = 12.0f;
+	chain.slot[2].level = 0.0f;
+	chain.route[0].am = 0.5f; // A from B: AM only (no polarity), the ears differ only because B does
+	chain.route[3].fm = 0.5f; // B from C
+	chain.width = 1.0f;
+	const auto [cl, cr] = stereo(chain);
+	CHECK(!std::equal(cl.begin(), cl.end(), cr.begin()));
+	// THE MONO CALL is the left ear, bit for bit.
+	fmx::Voice m = makeVoice(chain);
+	std::vector<float> mono(256);
+	for (int at = 0; at < 256; at += 32) {
+		m.renderMono(mono.data() + at, 32);
+	}
+	CHECK(std::equal(mono.begin(), mono.end(), cl.begin()));
+}
+
+TEST_CASE("FM voice: a slot of any kind that stood idle and is switched on later sounds the same whatever the call sizes, and as if it had run all along") {
+	// SLOT C AS A BASIC SHAPE, and D as a Noise: the idle road for the new places.
+	fmx::Controls off;
+	off.slot[2].kind = fmx::Kind::Basic;
+	off.slot[2].shapes = { 1.0f, 0.0f, 0.0f, 0.0f };
+	off.slot[2].coarseSemitones = 7.0f;
+	off.slot[2].level = 0.0f;
+	off.slot[3].kind = fmx::Kind::Noise;
+	fmx::Controls running = off;
+	running.slot[2].level = 1.0e-30f;
+	running.slot[3].level = 1.0e-30f;
+	fmx::Controls on = off;
+	on.slot[2].level = 0.5f;
+	on.slot[3].level = 0.4f;
+	on.route[1].fm = 0.2f; // A from C
+	const auto run = [&](const fmx::Controls& before, const std::vector<int>& sizes, int switchAfterCalls) {
+		fmx::Voice v = makeVoice(before);
+		std::vector<float> out;
+		int call = 0;
+		for (const int n : sizes) {
+			if (call == switchAfterCalls) {
+				v.setControls(on);
+			}
+			std::vector<float> part(static_cast<size_t>(n));
+			v.renderMono(part.data(), n);
+			out.insert(out.end(), part.begin(), part.end());
+			++call;
+		}
+		return out;
+	};
+	const auto whole = run(off, { 32, 32, 32, 32, 32, 32, 32, 32 }, 3);
+	const auto cut = run(off, { 8, 24, 16, 16, 32, 4, 28, 32, 32, 32, 32 }, 5);
+	REQUIRE(whole.size() == cut.size());
+	CHECK(std::equal(whole.begin(), whole.end(), cut.begin()));
+	const auto all = run(running, { 32, 32, 32, 32, 32, 32, 32, 32 }, 3);
+	double energy = 0.0;
+	for (size_t i = 96 + 64; i < whole.size(); ++i) {
+		CAPTURE(i);
+		CHECK(std::abs(whole[i] - all[i]) < 1.0e-4f);
+		energy += static_cast<double>(whole[i]) * static_cast<double>(whole[i]);
+	}
+	CHECK(energy > 1.0);
+}
+
+TEST_CASE("FM voice: Master scales the whole mix, a slot's level scales its own share, in the stereo call too") {
+	fmx::Controls c;
+	c.slot[0].level = 0.8f;
+	c.slot[1].kind = fmx::Kind::Sub;
+	c.slot[1].octave = -1;
+	c.slot[1].level = 0.5f;
+	c.master = 0.5f;
+	fmx::Voice v = makeVoice(c);
+	const auto x = renderMono(v, kTotal);
+	CHECK(std::abs(amplitudeAt(x, kSkip, kWindow, 480.0) - 0.4) < 0.01);
+	CHECK(std::abs(amplitudeAt(x, kSkip, kWindow, 240.0) - 0.25) < 0.01);
+	fmx::Voice s = makeVoice(c);
+	std::vector<float> l(kTotal), r(kTotal);
+	for (int at = 0; at < kTotal; at += 32) {
+		s.renderStereo(l.data() + at, r.data() + at, std::min(32, kTotal - at));
+	}
+	CHECK(std::abs(amplitudeAt(l, kSkip, kWindow, 480.0) - 0.4) < 0.01);
+	CHECK(std::abs(amplitudeAt(r, kSkip, kWindow, 240.0) - 0.25) < 0.01);
 }

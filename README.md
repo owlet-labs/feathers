@@ -126,6 +126,7 @@ Racks nest inside racks and chains to any depth.
 - **Basic Shapes**: Classic oscillator shapes.
 - **Additive**: Additive synthesis, with a spectrum panel of partial operators and a vocoder.
 - **Pluck**: Plucked-string engine.
+- **FM**: Frequency-modulation engine: two oscillators (each a mix of sine, triangle, saw and square), noise and a sub sine, with FM, AM and ring modulation between them, on a stage of four panels instead of a terrain.
 
 #### Filter & EQ
 

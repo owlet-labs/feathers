@@ -225,8 +225,14 @@ Options parse(int argc, char** argv) {
 			else if (std::strcmp(argv[i + 1], "pluck") == 0) {
 				o.additive = 2; // the Karplus-Strong engine (KS design §5)
 			}
+			else if (std::strcmp(argv[i + 1], "fm") == 0) {
+				o.additive = 4; // the FM engine, a typical patch (A saw+sine, B sine, Sub, FM from B)
+			}
+			else if (std::strcmp(argv[i + 1], "fmfull") == 0) {
+				o.additive = 5; // the FM engine, everything on: all four shapes in both oscillators, noise, sub, FM from all three, AM and ring
+			}
 			else if (std::strcmp(argv[i + 1], "v5") != 0) {
-				std::fprintf(stderr, "bench_render: --engine takes v5, additive or pluck, not '%s'\n", argv[i + 1]);
+				std::fprintf(stderr, "bench_render: --engine takes v5, additive, pluck, fm or fmfull, not '%s'\n", argv[i + 1]);
 				std::exit(2);
 			}
 		}
@@ -777,8 +783,35 @@ int main(int argc, char** argv) {
 	// THE ENGINE (`--engine`, additive plan Task 10): V5 is the default patch's, so `v5` sets what was already there.
 	params.setBase(static_cast<clap_id>(feathers::ParamId::OscType),
 	               static_cast<double>(o.additive == 2 ? feathers::OscType::Pluck
+	                                   : o.additive >= 4 ? feathers::OscType::Fm
 	                                   : o.additive != 0 ? feathers::OscType::Additive
 	                                                     : feathers::OscType::V5));
+	if (o.additive >= 4) {
+		const auto set = [&params](feathers::ParamId id, double value) { params.setBase(static_cast<clap_id>(id), value); };
+		if (o.additive == 4) {
+			set(feathers::ParamId::FmASaw, 1.0);
+			set(feathers::ParamId::FmBLevel, 0.0);
+			set(feathers::ParamId::FmBCoarse, 12.0 * std::log2(1.5));
+			set(feathers::ParamId::FmSubLevel, 0.3);
+			set(feathers::ParamId::FmFromB, 0.6);
+		}
+		else {
+			for (const feathers::ParamId first : { feathers::ParamId::FmASine, feathers::ParamId::FmBSine }) {
+				for (uint32_t i = 0; i < 4; ++i) {
+					set(static_cast<feathers::ParamId>(static_cast<uint32_t>(first) + i), 1.0);
+				}
+			}
+			set(feathers::ParamId::FmBLevel, 0.5);
+			set(feathers::ParamId::FmBCoarse, 12.0 * std::log2(1.5));
+			set(feathers::ParamId::FmNoiseLevel, 0.1);
+			set(feathers::ParamId::FmSubLevel, 0.3);
+			set(feathers::ParamId::FmFromB, 0.6);
+			set(feathers::ParamId::FmFromNoise, 0.1);
+			set(feathers::ParamId::FmFromSub, 0.2);
+			set(feathers::ParamId::FmAmFromB, 0.3);
+			set(feathers::ParamId::FmRingFromB, 0.3);
+		}
+	}
 	// ON PLUCK THE STRINGS RING (Decay at its top): a held note's string otherwise decays to exact silence and goes idle within
 	// seconds, and 4000 blocks of idle strings would price nothing (KS design §5). The ringing string is the cost to measure.
 	if (o.additive == 2) {
@@ -1067,7 +1100,7 @@ int main(int argc, char** argv) {
 	            "engine,drawer,note,max_us,burst_mean_us,burst_max_us,after_mean_us,sounds_placed,step,retrigger,plot,ftz,release,verb,spectral,rack\n");
 	std::printf("%s,%d,%zu,%zu,%zu,%zu,%d,%d,%d,%d,%.2f,%.2f,%.2f,%.2f,%.3f,%.4f,%s,%d,%d,%.2f,%.2f,%.2f,%.2f,%d,%d,%d,%d,%d,%d,%d,%d,%d\n", o.variant,
 	            o.routes, wanted.size(), placed, stripHeld, laneHeld, o.voices, o.stack, o.move, o.blocks, mean, percentile(sorted, 0.50),
-	            percentile(sorted, 0.90), percentile(sorted, 0.99), 100.0 * mean / blockUs, checksum, o.additive == 3 ? "drum" : o.additive == 2 ? "pluck" : o.additive != 0 ? "additive" : "v5",
+	            percentile(sorted, 0.90), percentile(sorted, 0.99), 100.0 * mean / blockUs, checksum, o.additive == 5 ? "fmfull" : o.additive == 4 ? "fm" : o.additive == 3 ? "drum" : o.additive == 2 ? "pluck" : o.additive != 0 ? "additive" : "v5",
 	            o.drawer, o.note, sorted.empty() ? 0.0 : sorted.back(), burstMean, burstMax, afterMean, soundsPlaced, o.step, o.retrigger, o.plot,
 	            o.ftz, o.release, o.verb, o.spectral, o.rack);
 #if defined(__GLIBC__)

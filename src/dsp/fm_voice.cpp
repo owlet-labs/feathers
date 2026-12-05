@@ -48,9 +48,6 @@ inline float noiseAt(uint64_t seed, uint64_t k) {
 
 double cornerHz(float color) { return 100.0 * std::pow(200.0, static_cast<double>(std::clamp(color, 0.0f, 1.0f))); }
 
-/// The route cells that end in slot `to`, as (from, cell) pairs, the later slots only.
-constexpr bool anyOf(const Route& r) { return r.fm != 0.0f || r.am != 0.0f || r.ring != 0.0f; }
-
 } // namespace
 
 double snapSemitones(double semitones) {

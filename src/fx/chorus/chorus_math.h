@@ -132,6 +132,16 @@ struct Pan {
 	                  static_cast<float>(kMaxReadSamples));
 }
 
+/// **A NOTE'S OWN STEP UNDER POLY**: the key times the golden ratio's reciprocal, as a fraction of a cycle, so neighbouring notes are far apart and no two keys share one.
+[[nodiscard]] inline double notePhaseOf(int key) noexcept {
+	const double x = static_cast<double>(key) * kGoldenCycle;
+	return x - std::floor(x);
+}
+/// And its salt for the Drift hash: a step of 16 clears the 12 per-tap, per-ear salts.
+[[nodiscard]] constexpr uint32_t noteSaltOf(int key) noexcept {
+	return 16u * (static_cast<uint32_t>(key) + 1u);
+}
+
 /// THE RIGHT EAR'S AND THE LEFT'S LFO OFFSET, in cycles: L -offset/2, R +offset/2, so a mono value puts them `offset` apart.
 [[nodiscard]] constexpr double earPhaseOffset(int ear, double offsetDegrees) noexcept {
 	return (ear == 0 ? -0.5 : 0.5) * offsetDegrees / 360.0;

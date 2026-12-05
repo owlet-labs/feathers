@@ -19,6 +19,7 @@
 
 #include "device/device.h"
 #include "device/registry.h"
+#include "device/tick_window.h"
 #include "fx/chorus/chorus_math.h"
 #include "fx/fx_tenant.h"
 #include "fx/wet_highpass.h"
@@ -82,6 +83,8 @@ enum class Param : int {
 	Mix,
 	MonoSafeOn,
 	MonoSafe,
+	/// ONE INSTANCE PER SOUNDING NOTE, its sweep phase offset by the note's own (architecture, not a setting: not modulatable).
+	Poly,
 	kCount,
 };
 inline constexpr size_t kParamCount = static_cast<size_t>(Param::kCount);
@@ -149,6 +152,7 @@ struct Settings {
 	float mix = 0.5f;
 	bool monoSafeOn = false;
 	float monoSafe = 1.0f;
+	bool poly = false;
 
 	friend bool operator==(const Settings&, const Settings&) = default;
 };
@@ -171,7 +175,7 @@ inline constexpr fx::TenantTraits kTraits {
 	.name = kDeviceName,
 	.hasCard = true,
 	.hasExpanded = true,
-	.perVoiceControl = -1,
+	.perVoiceControl = static_cast<int>(Param::Poly),
 	.enableControl = static_cast<int>(Param::Enabled),
 	.tags = kTags,
 	// SCHEMA 2: the Seed range narrowed from 65535 to 999 (the range other seeds here use, and one a sweep that walks a stepped control can afford). A stored seed
@@ -253,7 +257,12 @@ inline constexpr device::ParamDesc kParamDescs[] = {
      .tooltip = "Trades the wet's centre for the dry's, so the notches a chorus cuts when the mix is folded to mono fill in: at 100% the mono fold is the dry alone, "
                 "and the wet's stereo difference, which is where the width is, is left as it was. Wide already sums to the dry in mono",
      .gateControl = kModeControl, .gateMask = kNotWide, .shortName = "Mono safe"},
+    {.key = "chorus_poly", .name = "Chorus Poly", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = device::Unit::Choice, .names = kOffOnNames,
+     .tooltip = "Off, one chorus runs on the whole signal. On, every sounding note gets its own, its sweep started a golden-ratio step from the others' by the note, so a chord is a stack of "
+                "independently moving voices and not one sweep on the sum. Costs one chorus per note",
+     .shortName = "Poly"},
 };
+
 static_assert(std::size(kParamDescs) == kParamCount);
 
 /// EVERY DEFAULT PINNED TO THE DESCRIPTOR.
@@ -283,6 +292,14 @@ inline constexpr size_t kReadingCount = static_cast<size_t>(Reading::kCount);
 extern const device::AudioOps kAudioOps;
 /// Delay prints in milliseconds all the way down, Lp's top as "open", Rate with the decimals a slow sweep needs.
 extern const device::TextOps kTextOps;
+/// THE SWEEP AS MODULATION: tap 1's bipolar LFO value per ear, by index into `kOutputs`. **PER VOICE** under Poly: each note's instance publishes its own (the note's phase is in it).
+enum class Out : size_t { SweepL, SweepR, kCount };
+inline constexpr device::SourceDesc kOutputs[] = {
+	{ .key = "chorus_sweep_l", .name = "Sweep L", .bipolar = true, .perVoice = true },
+	{ .key = "chorus_sweep_r", .name = "Sweep R", .bipolar = true, .perVoice = true },
+};
+static_assert(std::size(kOutputs) == static_cast<size_t>(Out::kCount));
+extern const device::ModOps kModOps;
 
 /// TEST ONLY — what the engine is running, as of the last control tick: the LFO's base phase (cycles, wrapped) at the tick's start, an ear's tap's LFO value
 /// and delay in samples at the tick's END (where the delay ramp arrives), how many taps an ear has, the smoothed mono-safe amount, and whether the lines
@@ -297,8 +314,9 @@ extern const device::TextOps kTextOps;
 inline constexpr device::Descriptor kDescriptor {
 	.traits = kTraits,
 	.params = kParamDescs,
-	.outputs = {},
+	.outputs = kOutputs,
 	.audio = &kAudioOps,
+	.mod = &kModOps,
 	.text = &kTextOps,
 	.category = device::Category::ModulationFx,
 };

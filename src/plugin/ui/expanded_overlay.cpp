@@ -657,7 +657,7 @@ ExpandedOverlay::PanelId ExpandedOverlay::show(std::unique_ptr<ExpandedView> con
 	    [this, raw](visage::Point delta) { dragPanelBy(*raw, delta); },
 	    fixed ? Action() : Action([this, raw] { beginPanelResize(*raw); }),
 	    fixed ? std::function<void(visage::Point)>() : [this, raw](visage::Point delta) { resizePanelBy(*raw, delta); }, [this, raw] { raise(*raw); },
-	    fixed ? Action() : Action([this, raw] { setFolded(*raw, !raw->folded); }),
+	    content->foldable() ? Action([this, raw] { setFolded(*raw, !raw->folded); }) : Action(),
 	    fixed ? Action() : Action([this, raw] { setMaximized(*raw, !raw->maximized); }));
 	slot->panel->wire();
 	if (canDetach() || content->detachesByClosing()) {
@@ -691,7 +691,7 @@ ExpandedOverlay::PanelId ExpandedOverlay::show(std::unique_ptr<ExpandedView> con
 		slot->sized = it->second;
 	}
 	// AND WHETHER IT WAS LEFT FOLDED — it reopens as the strip it was (backlog EE).
-	if (const auto it = rememberedFold_.find(key); !fixed && it != rememberedFold_.end() && it->second) {
+	if (const auto it = rememberedFold_.find(key); slot->content->foldable() && it != rememberedFold_.end() && it->second) {
 		slot->folded = true;
 		slot->panel->setFolded(true);
 	}
@@ -1179,6 +1179,9 @@ void ExpandedOverlay::dismissBy(Slot& slot, Dismissal how) {
 	if (!taken->content->fixedSize()) { // the device's own panel keeps what it was left as
 		rememberedFold_[taken->key] = taken->folded;
 		rememberedMaximized_[taken->key] = taken->maximized;
+	}
+	else if (taken->content->foldable()) { // a fixed size that still folds keeps the fold alone
+		rememberedFold_[taken->key] = taken->folded;
 	}
 	taken->panel->removeChild(taken->content.get());
 	taken->panel->setVisible(false);

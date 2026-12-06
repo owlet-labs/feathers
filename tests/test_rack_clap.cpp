@@ -7965,9 +7965,9 @@ TEST_CASE("a plugin's window docks in the editor from its head's mark with the p
 	h.beat(20);
 	REQUIRE(ui::window_kind::pixelAt(v.editor, x - ring, y + 50, &seen));
 	CHECK(seen != 0xE040A0u);
-	// A PANEL OF OURS WITH ONE SIZE: no fold, no maximize, and the mark pointing out.
+	// A PANEL OF OURS WITH ONE SIZE: it folds (to its head, the view put away), has no maximize, and the mark pointing out.
 	CHECK_FALSE(h.docked().detached());
-	CHECK(h.docked().foldBounds().width() == 0.0f);
+	CHECK(h.docked().foldBounds().width() > 0.0f);
 	CHECK(h.docked().maximizeBounds().width() == 0.0f);
 	// A NEW SIZE from the plugin: where it stands, and the panel with it.
 	h.frame->setContentSize(200, 120);
@@ -7991,6 +7991,148 @@ TEST_CASE("a plugin's window docks in the editor from its head's mark with the p
 	CHECK(h.view().x == h.frame->contentRect().x);
 	CHECK(h.view().y == h.frame->contentRect().y);
 	CHECK(h.closes == 0);
+}
+
+namespace {
+
+/// A double-click on the bare part of a head: where the title is and no mark of the head is.
+void doubleClickHead(ui::ExpandedPanel& panel) {
+	const visage::Bounds t = panel.titleBounds();
+	for (float x = t.x() + 2.0f; x < t.right() - 2.0f; x += 2.0f) {
+		const visage::Point p { x, t.y() + t.height() * 0.5f };
+		if (panel.closeBounds().contains(p) || panel.menuBounds().contains(p) || panel.enableBounds().contains(p) || panel.detachBounds().contains(p) || panel.foldBounds().contains(p)
+		    || panel.maximizeBounds().contains(p)) {
+			continue;
+		}
+		visage::MouseEvent e {};
+		e.event_frame = &panel;
+		e.position = p;
+		e.repeat_click_count = 2;
+		panel.processMouseDown(e);
+		return;
+	}
+	FAIL("a head with no bare part to double-click");
+}
+
+} // namespace
+
+TEST_CASE("a plugin's window folds to its head on a double-click on it and opens again at its size, the plugin running throughout") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	PanelVenue v;
+	v.overlay().dismiss(v.id);
+	HostedDock h(v);
+	const float scale = v.overlay().dpiScale();
+	const int title = static_cast<int>(std::lround(ui::ExpandedOverlay::kTitleHeight * scale));
+	const int pad = static_cast<int>(std::lround(ui::ExpandedOverlay::kPanelPad * scale));
+	REQUIRE_FALSE(h.facts().folded);
+	const int openHeight = h.facts().windowHeight;
+	const int openWidth = h.facts().windowWidth;
+	CHECK(openHeight == 100 + title + pad);
+	int x0 = 0;
+	int y0 = 0;
+	REQUIRE(ui::window_kind::position(h.own(), &x0, &y0));
+	CHECK(h.mapped());
+
+	// THE GESTURE: never inside the press, on the next beat after it.
+	doubleClickHead(*h.facts().panel);
+	CHECK_FALSE(h.facts().folded);
+	h.beat();
+	CHECK(h.facts().folded);
+	CHECK(h.facts().windowHeight == title); // the head alone
+	CHECK(h.facts().windowWidth == openWidth);
+	CHECK_FALSE(h.mapped()); // the plugin's view is put away ...
+	CHECK(ui::window_kind::exists(h.frame->contentWindow())); // ... not destroyed: it runs on
+	int x1 = 0;
+	int y1 = 0;
+	REQUIRE(ui::window_kind::position(h.own(), &x1, &y1));
+	CHECK(x1 == x0);
+	CHECK(y1 == y0);
+	CHECK(v.facts(h.own()).mapped); // the head is there
+
+	// A PLUGIN THAT RESIZES ITS EDITOR WHILE FOLDED, and the editor's scale changing, move nothing visible; both are in force when it opens.
+	h.frame->setContentSize(200, 120);
+	h.beat();
+	CHECK(h.facts().folded);
+	CHECK(h.facts().windowHeight == title);
+	CHECK_FALSE(h.mapped());
+	// IT SURVIVES THE EDITOR'S HIDING AND SHOWING.
+	h.frame->hide();
+	h.frame->show();
+	h.beat();
+	CHECK(h.facts().folded);
+	CHECK(h.facts().windowHeight == title);
+	CHECK_FALSE(h.mapped());
+	// THE HEAD'S OTHER MARKS WORK: its close asks to close the window.
+	CHECK(h.closes == 0);
+	HostedDock::press(*h.facts().panel, h.facts().panel->closeBounds());
+	CHECK(h.closes == 1);
+
+	// AGAIN: it opens at the size the plugin last asked for, in the place it was left.
+	doubleClickHead(*h.facts().panel);
+	h.beat();
+	CHECK_FALSE(h.facts().folded);
+	CHECK(h.facts().windowHeight == 120 + title + pad);
+	CHECK(h.facts().windowWidth == 200 + 2 * pad);
+	CHECK(h.mapped());
+	CHECK(h.view().width == 200);
+	CHECK(h.view().height == 120);
+	int x2 = 0;
+	int y2 = 0;
+	REQUIRE(ui::window_kind::position(h.own(), &x2, &y2));
+	CHECK(x2 == x0);
+	CHECK(y2 == y0);
+}
+
+TEST_CASE("a docked plugin folds to its head from the panel's chevron and a double-click, its view put away and the plugin running, and stands again when it opens") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	PanelVenue v;
+	v.overlay().dismiss(v.id);
+	HostedDock h(v);
+	h.dock();
+	ui::ExpandedPanel& panel = h.docked();
+	CHECK(panel.foldBounds().width() > 0.0f); // the panel offers the fold: a fixed view is no reason to refuse it
+	CHECK(panel.maximizeBounds().width() == 0.0f); // nor a size to give
+	CHECK(h.mapped());
+	const visage::Frame* content = v.overlay().contentForTest(h.facts().dockedPanel);
+	REQUIRE(content != nullptr);
+	const float tall = panel.height();
+
+	doubleClickHead(panel);
+	h.beat();
+	CHECK(v.overlay().folded(h.facts().dockedPanel));
+	CHECK(panel.height() < tall);
+	CHECK_FALSE(h.mapped());
+	CHECK(ui::window_kind::exists(h.frame->contentWindow()));
+	CHECK(h.facts().dockedPanel != 0); // still docked
+
+	// THE CHEVRON OPENS IT: the view stands where it did.
+	HostedDock::press(panel, panel.foldBounds());
+	h.beat();
+	CHECK_FALSE(v.overlay().folded(h.facts().dockedPanel));
+	CHECK(panel.height() == tall);
+	CHECK(h.mapped());
+	CHECK(h.view().width == 160);
+	CHECK(h.view().height == 100);
+	CHECK(h.parent() == v.editor);
+
+	// FOLDED, THEN OPENED AND OUT AGAIN: the window it goes out to is whole, with its view in it.
+	doubleClickHead(panel);
+	h.beat();
+	REQUIRE(v.overlay().folded(h.facts().dockedPanel));
+	CHECK(h.docked().detachBounds().width() == 0.0f); // a strip has no mark for the way out
+	doubleClickHead(h.docked());
+	h.beat();
+	REQUIRE_FALSE(v.overlay().folded(h.facts().dockedPanel));
+	HostedDock::press(h.docked(), h.docked().detachBounds());
+	h.beat();
+	CHECK(h.facts().dockedPanel == 0);
+	CHECK_FALSE(h.facts().folded);
+	CHECK(h.mapped());
+	CHECK(h.parent() == h.own());
 }
 
 TEST_CASE("a docked plugin is out of sight under a menu and under a panel above it and Esc leaves it and one is docked at a time") {

@@ -10154,8 +10154,11 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 			// A SLIDER THAT SHOWS ONLY PART OF THE PARAMETER'S RANGE (a safe mode) says its travel in the parameter's own range: the environment gives that part.
 			const char* spanText = std::getenv((stem + "_SPAN").c_str());
 			const double span = spanText != nullptr ? std::atof(spanText) : 1.0;
-			const bool unscaled = std::abs(got[1].travel - span * rise / 600.0) < 2e-3 * span;
-			const bool scaled = std::abs(got[1].travel - span * rise / (600.0 * scale)) < 2e-3 * span;
+			// A plugin whose own dial drag is not 600 pixels for the full range says its distance (logical pixels) here: its host drag must move as far as its value drag.
+			const char* pixelsText = std::getenv((stem + "_PIXELS").c_str());
+			const double pixels = pixelsText != nullptr ? std::atof(pixelsText) : 600.0;
+			const bool unscaled = std::abs(got[1].travel - span * rise / pixels) < 2e-3 * span;
+			const bool scaled = std::abs(got[1].travel - span * rise / (pixels * scale)) < 2e-3 * span;
 			CHECK((unscaled || scaled));
 			MESSAGE(g.pathVariable, " scale ", scale, " travel ", got[1].travel, " (rise/600 ", rise / 600.0, ", rise/(600 scale) ", rise / (600.0 * scale), ")");
 			got.clear();

@@ -30,6 +30,7 @@
 #include "plugin/ui/widget_registry.h"
 
 #include <array>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <string>
@@ -50,13 +51,24 @@ public:
 	void draw(visage::Canvas& canvas) override;
 	/// REPAINT IF THE MIX MOVED since the last call; whether it did.
 	bool refresh();
+	/// **THE PICTURE IS THE CONTROL**: four handles stand on the plot, one in each quarter of its width (Sine, Triangle, Saw, Square), each as high as its proportion; a press in a quarter takes that quarter's handle
+	/// to the pointer's height and a drag moves it, as one gesture on the source's own control (so it undoes, modulates and shows in the device's window as any control does).
+	[[nodiscard]] static int handleAt(float x, float width) noexcept;
+	[[nodiscard]] static double valueAt(float y, float height) noexcept;
+	/// WHERE A HANDLE STANDS, in the picture's own pixels.
+	[[nodiscard]] visage::Point handlePosition(int handle) const;
+	[[nodiscard]] int heldForTest() const noexcept { return held_; }
 
 	[[nodiscard]] std::vector<float> samplesForTest(int count) const;
 
 private:
 	[[nodiscard]] ShapesMix mix() const;
+	void grab(visage::Point at);
+	void drag(visage::Point at);
+	void release();
 	std::array<device::Modulatable*, 4> shapes_;
 	ShapesMix drawn_ {};
+	int held_ = -1;
 };
 
 class FmTabs : public visage::Frame {
@@ -174,7 +186,7 @@ private:
 	std::array<DeviceInstanceId, 4> source_ {};
 	uint64_t builtStructure_ = ~0ull;
 	size_t rebuilds_ = 0;
-	std::vector<std::string> labels_;
+	std::deque<std::string> labels_; ///< a deque: a knob holds a pointer to its label, which a vector would move
 	std::vector<std::unique_ptr<DeviceControl>> devControls_;
 	std::vector<ModState*> knobOwn_;    ///< the state a knob is routed by when it is not the editor's (a lane's), per knob
 	std::vector<ModState*> controlOwn_; ///< the same, per control
@@ -183,6 +195,7 @@ private:
 	std::vector<std::unique_ptr<ValueBox>> boxes_;
 	std::vector<std::unique_ptr<SwitchChip>> chips_;
 	std::array<std::unique_ptr<FmWavePicture>, 4> pictures_;
+	std::array<std::array<std::string, 4>, 4> pictureKeys_ {}; ///< the keys of the four shape controls a picture's handles write
 	std::array<std::unique_ptr<FmTabs>, 2> tabs_;
 	std::unique_ptr<FmTabs> viewTabs_;
 	int view_ = 0;

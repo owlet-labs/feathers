@@ -129,6 +129,33 @@ inline float lerpAt(const float* row, int len, double wrapped) {
 
 /// THE ONE DECODE: the normalised blend at `phase01` (any range — wrapped here), read from mip `mip`.
 /// Zero-weight shapes are not read. warmShapeTables must have run (it has, wherever a bank exists).
+/// THE SAME READ FOR A PHASE ALREADY IN [0, 1) (what a fixed-point phase gives, which is below one by a rounding at most): no wrap, so no floor (a libm call on the baseline instruction set, and measurable at
+/// the voice's rate). A phase of exactly one is the wrap's zero. Bit for bit evalShapes for such a phase.
+inline float evalShapesUnit(const ShapesWeights& w, int mip, double phase) {
+	using namespace shapes_detail;
+	const double wrapped = phase >= 1.0 ? 0.0 : phase;
+	float out = 0.0f;
+	if (w.sine != 0.0f) {
+		out += w.sine * lerpAt(gSine, kShapesTableSize, wrapped);
+	}
+	if (w.triangle == 0.0f && w.saw == 0.0f && w.square == 0.0f) {
+		return out;
+	}
+	const int m = mip < 0 ? 0 : (mip >= kShapesMipCount ? kShapesMipCount - 1 : mip);
+	const int at = shapesMipOffset(m);
+	const int len = shapesMipLength(m);
+	if (w.triangle != 0.0f) {
+		out += w.triangle * lerpAt(gLadders[0] + at, len, wrapped);
+	}
+	if (w.saw != 0.0f) {
+		out += w.saw * lerpAt(gLadders[1] + at, len, wrapped);
+	}
+	if (w.square != 0.0f) {
+		out += w.square * lerpAt(gLadders[2] + at, len, wrapped);
+	}
+	return out;
+}
+
 inline float evalShapes(const ShapesWeights& w, int mip, double phase01) {
 	using namespace shapes_detail;
 	const double wrapped = phase01 - std::floor(phase01);

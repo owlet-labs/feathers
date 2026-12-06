@@ -2545,3 +2545,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	add_test(NAME clap-guest-display COMMAND ${CMAKE_SOURCE_DIR}/scripts/venue-xvfb.sh run -- $<TARGET_FILE:test_clap_guest>)
 	set_tests_properties(clap-guest-display PROPERTIES LABELS "headless-incompatible")
 endif()
+
+# THE FM RACK'S PRICE PIECE BY PIECE — NOT A TEST (no add_test), bench_render's posture: microseconds per 256-frame block of one voice, the engine's voice alone, behind GroupedVoice and through the holder.
+add_executable(bench_fm_rack bench_fm_rack.cpp)
+target_link_libraries(bench_fm_rack PRIVATE feathers-fx-sklitter feathers-fx feathers-rack feathers-warnings)
+target_compile_options(bench_fm_rack PRIVATE ${FEATHERS_FP_EXACT})

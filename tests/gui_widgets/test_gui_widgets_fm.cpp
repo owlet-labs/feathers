@@ -164,6 +164,11 @@ TEST_CASE("fm stage: every control of the engine is on it once, and nothing else
 		CHECK(got.insert(k).second); // once
 	}
 	CHECK(got == want);
+	// THE LABELS READ AS DECLARED (a knob holds a pointer to its label: a label that moved would read as garbage).
+	CHECK(std::string(f.stage.knobForTest(routeKey(0, 0))->label()) == "B>A FM");
+	CHECK(std::string(f.stage.knobForTest(routeKey(5, 2))->label()) == "D>C Ring");
+	CHECK(std::string(f.stage.knobForTest(key(3, fs::Param::Coarse))->label()) == "Coarse");
+	CHECK(std::string(f.stage.knobForTest(key(1, fs::Param::Phase))->label()) == "Phase");
 	// And each names a control the devices declare, with a tooltip (the honesty and tooltip rules).
 	for (const device::ParamDesc& d : fs::kParamDescs) {
 		CHECK(d.tooltip != nullptr);
@@ -499,5 +504,121 @@ TEST_CASE("fm stage: the lanes view is where a device is added after a source: e
 		f.stage.selectViewForTest(0);
 		CHECK(!f.stage.columnForTest(2)->isVisible());
 		CHECK(f.stage.visibleKeysForTest().size() > 20);
+	}
+}
+
+TEST_CASE("fm stage: the four shape handles stand on the plot at their proportions, a press in a quarter takes that quarter's handle to the pointer, and no shape knob is drawn beside the plot") {
+	FmFixture f;
+	f.stage.update();
+	FmWavePicture* picture = const_cast<FmWavePicture*>(f.stage.pictureForTest(0));
+	REQUIRE(picture != nullptr);
+	REQUIRE(picture->isVisible());
+	const float w = picture->width();
+	const float h = picture->height();
+	REQUIRE(w > 100.0f);
+	REQUIRE(h >= 30.0f);
+	// NO KNOB LIST: of the cell's controls only coarse, fine, level and phase are knobs; the shapes are the plot's.
+	const std::vector<std::string> shown = f.stage.visibleKeysForTest();
+	for (const fs::Param p : { fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square }) {
+		CHECK(std::find(shown.begin(), shown.end(), key(0, p)) != shown.end()); // a handle
+		Knob* knob = f.stage.knobForTest(key(0, p));
+		REQUIRE(knob != nullptr);
+		CHECK(!knob->isVisible()); // and not a knob
+	}
+	// WHERE THE HANDLES STAND: the sine at the top of the first quarter (its proportion is 1), the others on the floor, one per quarter.
+	const auto field = [&](fs::Param p) { return f.head.lane(0)->fieldAt(f.head.source(0), static_cast<size_t>(p)); };
+	for (int i = 0; i < 4; ++i) {
+		CHECK(feathers::ui::FmWavePicture::handleAt(w * (0.25f * static_cast<float>(i) + 0.1f), w) == i);
+		CHECK(std::abs(picture->handlePosition(i).x - w * (0.25f * static_cast<float>(i) + 0.125f)) < 1.0e-3f);
+	}
+	CHECK(picture->handlePosition(0).y < picture->handlePosition(2).y); // the sine's is higher than the saw's
+	// A PRESS IN THE THIRD QUARTER takes the saw's handle to the pointer's height; the others do not move.
+	const float x = w * 0.6f;
+	const float y = h * 0.5f;
+	const double want = feathers::ui::FmWavePicture::valueAt(y, h);
+	CHECK(want > 0.3);
+	CHECK(want < 0.7);
+	picture->processMouseDown(at(x, y));
+	CHECK(picture->heldForTest() == 2);
+	CHECK(field(fs::Param::Saw) == doctest::Approx(want).epsilon(1.0e-4));
+	CHECK(field(fs::Param::Sine) == 1.0f);
+	CHECK(field(fs::Param::Triangle) == 0.0f);
+	CHECK(field(fs::Param::Square) == 0.0f);
+	CHECK(std::abs(picture->handlePosition(2).y - y) < 1.0e-3f);
+	// A DRAG MOVES IT, past the top or the floor it is held at 1 or 0, and a drag that begins in one quarter stays on that quarter's handle.
+	picture->processMouseDrag(at(w * 0.1f, -40.0f));
+	CHECK(field(fs::Param::Saw) == 1.0f);
+	CHECK(field(fs::Param::Sine) == 1.0f);
+	picture->processMouseDrag(at(w * 0.9f, h + 40.0f));
+	CHECK(field(fs::Param::Saw) == 0.0f);
+	picture->processMouseUp(at(w * 0.9f, h + 40.0f));
+	CHECK(picture->heldForTest() == -1);
+	// THE WAVE FOLLOWS: with the saw alone the picture is a saw (its first harmonic is the sine's, a half amplitude).
+	f.head.setSource(0, fs::Param::Sine, 0.0);
+	f.head.setSource(0, fs::Param::Saw, 1.0);
+	const std::vector<float> saw = picture->samplesForTest(400);
+	CHECK(saw[50] > 0.2f); // rising through the first quarter of the first cycle
+}
+
+TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several states (FEATHERS_FM_CAPTURE_DIR names where; unset, nothing is written)") {
+	const char* dir = std::getenv("FEATHERS_FM_CAPTURE_DIR");
+	if (dir == nullptr) {
+		return;
+	}
+	struct Shot {
+		const char* name;
+		int w, h;
+		std::array<int, 2> tab;
+		std::array<int, 4> kind; // A..D: 0 Off, 1 Basic, 2 Noise, 3 Sub
+		int view;
+	};
+	const std::array<Shot, 5> shots { {
+	    { "fm_stage", 866, 534, { 0, 0 }, { 1, 1, 2, 3 }, 0 },
+	    { "fm_stage_cd", 866, 534, { 1, 1 }, { 1, 1, 2, 3 }, 0 },
+	    { "fm_stage_narrow", 375, 538, { 0, 0 }, { 1, 1, 2, 3 }, 0 },
+	    { "fm_stage_lanes", 866, 534, { 0, 0 }, { 1, 1, 2, 3 }, 1 },
+	    { "fm_stage_off", 866, 534, { 0, 0 }, { 1, 0, 2, 3 }, 0 },
+	} };
+	for (const Shot& s : shots) {
+		visage::ApplicationEditor editor;
+		editor.setBounds(0.0f, 0.0f, static_cast<float>(s.w), static_cast<float>(s.h));
+		editor.setWindowless(s.w, s.h);
+		if (!visage::Renderer::instance().supported()) {
+			MESSAGE("SKIP no renderer");
+			return;
+		}
+		editor.onDraw() = [&editor](visage::Canvas& canvas) {
+			canvas.setColor(ui::kVoid);
+			canvas.fill(0.0f, 0.0f, editor.width(), editor.height());
+		};
+		ParamBridge bridge;
+		Head head(bridge);
+		WidgetRegistry registry;
+		NotifyTray tray;
+		ModState mod;
+		EditHistory history;
+		FmStage stage(bridge, registry, &tray);
+		stage.setModulation(&mod, &history);
+		editor.addChild(&stage);
+		stage.setBounds(0.0f, 0.0f, static_cast<float>(s.w), static_cast<float>(s.h));
+		head.setSource(0, fs::Param::Saw, 0.6);
+		head.setSource(1, fs::Param::Sine, 0.0);
+		head.setSource(1, fs::Param::Square, 1.0);
+		head.setRack(fr::routeParam(0, 0), 1.2);
+		for (size_t i = 0; i < 4; ++i) {
+			head.setKind(i, s.kind[i]);
+		}
+		stage.update();
+		stage.selectTabForTest(0, s.tab[0]);
+		stage.selectTabForTest(1, s.tab[1]);
+		stage.selectViewForTest(s.view);
+		for (int i = 0; i < 6; ++i) {
+			editor.redrawAll();
+			editor.drawWindow();
+		}
+		const visage::Screenshot& shot = editor.takeScreenshot();
+		REQUIRE(shot.width() == s.w);
+		shot.save(std::string(dir) + "/" + s.name + ".png");
+		editor.removeChild(&stage);
 	}
 }

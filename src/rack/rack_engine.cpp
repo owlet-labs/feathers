@@ -1010,7 +1010,7 @@ std::unique_ptr<std::byte[], AlignedFree> RackEngine::buildInstance(const device
 void RackEngine::buildVoicesInto(Provision& p, const device::Descriptor& d, size_t width) const {
 	// **ONE PER VOICE, for an audio device that declares a per-voice road, in a rack that has voices.** A rack with
 	// no voices builds none, and its Poly devices run on the bus.
-	if (d.audio == nullptr || d.traits.perVoiceControl < 0 || voices_ == 0) {
+	if (d.audio == nullptr || (d.traits.perVoiceControl < 0 && !d.traits.source) || voices_ == 0) {
 		return;
 	}
 	p.voices.reserve(voices_);
@@ -1176,7 +1176,13 @@ size_t RackEngine::adoptDevice(size_t at, Provision&& p, DeviceInstanceId wanted
 
 	// THE RECORD'S ID WHEN THERE IS ONE — see the declaration.
 	const DeviceInstanceId id = wanted != kNoInstance ? wanted : ids_.issue();
-	if (!graph().restore(*desc, id, lane) || !graph().insert(0, at, id)) {
+	const bool restored = graph().restore(*desc, id, lane);
+	if (!restored || !graph().insert(0, at, id)) {
+		// THE NODE THE GRAPH TOOK BUT WOULD NOT SEAT (a second source device, an audio device ahead of the source) GOES BACK OUT, or its lane would be
+		// held by a device nobody has.
+		if (restored) {
+			(void)graph().remove(id);
+		}
 		// UNWOUND WITHOUT A FREE: the provision goes back to the caller, exactly as it came.
 		slot.desc.store(nullptr, std::memory_order_seq_cst);
 		p.storage = std::move(slot.storage);
@@ -3834,7 +3840,9 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 		const bool latentOk = latency == 0
 		                      || (d->traits.latentPerVoice && perVoiceLatency_ + static_cast<uint64_t>(latency) <= latentPerVoiceCap_);
 		const bool legacyPlace = latency > 0 || site != nullptr || upstream > 0 || outerArrival_ > 0;
-		bool poly = !slot.voices.empty() && polyInRow(*d, slot.resolved) && latentOk;
+		// A SOURCE DEVICE IS PER VOICE WHENEVER THE HOST HAS VOICES, whatever a Poly switch says: it makes the voice's sound, and has no input.
+		const bool isSource = d->traits.source;
+		bool poly = !slot.voices.empty() && (isSource || polyInRow(*d, slot.resolved)) && latentOk;
 		// A SHARED-INPUT ENGINE HAS NO VOICE STAGE: a device that would keep the voice stage runs on the bus, Poly read as off.
 		if (poly && fanOutEnabled_ && sharedInput_ && legacyPlace) {
 			poly = false;
@@ -3849,7 +3857,7 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 			slot.role = Role::Shared;
 		}
 		else {
-			slot.role = classify.next(!poly ? Item::Bus : (legacyPlace ? Item::Legacy : Item::Poly));
+			slot.role = classify.next(!poly ? Item::Bus : isSource ? Item::Source : (legacyPlace ? Item::Legacy : Item::Poly));
 		}
 		slot.fanThisBlock = fanOutEnabled_ && poly && slot.role == Role::FanOut;
 		slot.takesVoices = poly;
@@ -5126,7 +5134,7 @@ bool RackEngine::requestCapacity(size_t slots) {
 	axes.deviceSlots = want;
 	// THE EDGES CARRY OVER AT THE ROOM THEY HAVE GROWN TO (backlog OJ) — `assignGrown` refuses a graph with fewer.
 	nextGraph_ = std::make_unique<backplane::Graph>(axes, graph().chainCount(),
-	                                                std::max(edgeCapacityFor(axes), graph().edgeCapacity()), ids_);
+	                                                std::max(edgeCapacityFor(axes), graph().edgeCapacity()), ids_, graph().rootChain());
 	growthState_.store(kGrowthPending, std::memory_order_release);
 	return true;
 }

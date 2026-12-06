@@ -1332,6 +1332,8 @@ public:
 	/// has no voice stage. Set by the holder each block before `beginBlock`.
 	void setSharedInput(bool shared) noexcept { sharedInput_ = shared; }
 	[[nodiscard]] bool sharedInput() const noexcept { return sharedInput_; }
+	/// **WHY THE LAST ADD OR MOVE OF A SOURCE DEVICE (or of an audio device beside one) WAS REFUSED**: a named reason from the graph, or null.
+	[[nodiscard]] const char* refusalReason() const noexcept { return graph().lastRefusal(); }
 	/// A device runs in this engine's VOICE stage this block (a per-voice device that is not a fan-out, or a container with one).
 	[[nodiscard]] bool anyVoiceStage() const noexcept { return anyVoiceStage_; }
 	/// A SHARED-INPUT ENGINE'S NOTE FOR A VOICE: its voice stage is empty, so the holder's voice pass only hands over the note.

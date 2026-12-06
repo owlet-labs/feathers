@@ -314,7 +314,12 @@ public:
 	/// still the surface's coordinate space until step 5, so growing it would renumber every coordinate
 	/// in the tree to make room for a node no coordinate names. The allocator never hands it out
 	/// (`lowestFreeLane` stops at the device slots) and no chain holds it.
-	Graph(const Axes& axes, size_t chains, size_t edgeCapacity, InstanceCounter& ids)
+	///
+	/// **`rootChain`: THE ONE CHAIN THAT PRECEDES EVERY OTHER CHAIN'S AUDIO (default none).** Its audio tail precedes the audio head of every
+	/// other chain in `order()`, so a route from a later chain's audio device into the root's is a cycle `route()` refuses, and a modulator that
+	/// holds no audio (the strip) stays ordered by its routes as ever. It holds only source devices (`Traits::source`), and a source device
+	/// is held by no other chain. With none, `order()` is what it always was.
+	Graph(const Axes& axes, size_t chains, size_t edgeCapacity, InstanceCounter& ids, size_t rootChain = kNoChain)
 	    : axes_(axes), ids_(&ids), nodes_(axes.deviceSlots + 1),
 	      descAtLane_(axes.deviceSlots + 1, nullptr), chains_(chains), edges_(edgeCapacity),
 	      order_(axes.deviceSlots + 1), rankAtLane_(axes.deviceSlots + 1, kNoLane),
@@ -326,6 +331,7 @@ public:
 		for (ChainPath& chain : chains_) {
 			chain.ids.assign(axes.deviceSlots, kNoInstance);
 		}
+		rootChain_ = rootChain < chains ? rootChain : kNoChain;
 	}
 
 	Graph(const Graph&) = delete;
@@ -375,10 +381,37 @@ public:
 		}
 		std::copy_n(from.edges_.begin(), from.edgeCount_, edges_.begin());
 		edgeCount_ = from.edgeCount_;
+		rootChain_ = from.rootChain_;
 		return recompute();
 	}
 	size_t nodeCount() const noexcept { return nodeCount_; }
 	size_t chainCount() const noexcept { return chains_.size(); }
+	/// THE ROOT CHAIN, or `kNoChain` (see the constructor).
+	size_t rootChain() const noexcept { return rootChain_; }
+	/// **NAME THE ROOT CHAIN, OR NONE** (`kNoChain`). Refused (false, nothing changed) for a chain this graph does not have, and for one whose
+	/// precedence the routes already laid forbid (a route from a device that would now follow the root's into it) or whose members the
+	/// root's rules refuse (a non-source device in it, a source device elsewhere). MESSAGE THREAD; no allocation.
+	bool setRootChain(size_t chain) {
+		if (chain != kNoChain && chain >= chains_.size()) {
+			return false;
+		}
+		const size_t before = rootChain_;
+		rootChain_ = chain;
+		if (!sourcesPlacedOk() || !recompute()) {
+			rootChain_ = before;
+			recompute();
+			return false;
+		}
+		return true;
+	}
+	/// **WHY THE LAST `insert` OR `move` WAS REFUSED for a source device's place**, a named reason, or null (the refusal was something else,
+	/// or none has happened). Overwritten by each call that can refuse for it.
+	const char* lastRefusal() const noexcept { return refusal_; }
+	static constexpr const char* kRefuseSecondSource = "a graph holds at most one source device";
+	static constexpr const char* kRefuseSourceNotFirst = "a source device stands ahead of every audio device in its chain";
+	static constexpr const char* kRefuseAudioBeforeSource = "an audio device cannot stand before the source device in its chain";
+	static constexpr const char* kRefuseSourceOutsideRoot = "a source device belongs in the root chain";
+	static constexpr const char* kRefuseNotSourceInRoot = "the root chain holds only a source device";
 	size_t edgeCapacity() const noexcept { return edges_.size(); }
 
 	/// **ROOM FOR ONE MORE EDGE — ALLOCATES** (backlog OJ: no route is refused for room). A full edge store grows
@@ -676,6 +709,9 @@ public:
 		if (position > path.count) {
 			position = path.count;
 		}
+		if (!sourcePlacementOk(chain, position, lane)) {
+			return false;
+		}
 		for (size_t i = path.count; i > position; --i) {
 			path.ids[i] = path.ids[i - 1];
 		}
@@ -748,6 +784,12 @@ public:
 			return 0;
 		}
 		rotate(path, from, to);
+		// A SOURCE DEVICE STAYS FIRST, AND NOTHING AUDIO PASSES IT.
+		if (!sourceFirstIn(path)) {
+			refusal_ = kRefuseAudioBeforeSource;
+			rotate(path, to, from);
+			return std::nullopt;
+		}
 		// **THE EXPLICIT EDGES ARE CHECKED BEFORE ANYTHING IS DELETED, and the order of these two
 		// steps is the whole of what makes this non-lossy.** A first draft cleared first and refused
 		// after, which on an audio cycle would have rolled the order back and left the routes gone —
@@ -1250,6 +1292,82 @@ private:
 		return cleared;
 	}
 
+	bool isSourceLane(size_t lane) const noexcept {
+		return lane < nodes_.size() && nodes_[lane].live() && nodes_[lane].desc != nullptr && nodes_[lane].desc->traits.source;
+	}
+	bool carriesAudioLane(size_t lane) const noexcept {
+		return lane < nodes_.size() && nodes_[lane].live() && nodes_[lane].desc != nullptr && nodes_[lane].desc->audio != nullptr;
+	}
+	/// Whether, in this chain, no audio device stands before a source device (a chain with none is fine).
+	bool sourceFirstIn(const ChainPath& path) const noexcept {
+		bool audioSeen = false;
+		for (size_t i = 0; i < path.count; ++i) {
+			const size_t lane = laneOf(path.ids[i]);
+			if (isSourceLane(lane)) {
+				if (audioSeen) {
+					return false;
+				}
+			}
+			else if (carriesAudioLane(lane)) {
+				audioSeen = true;
+			}
+		}
+		return true;
+	}
+	/// **MAY THE NODE AT `lane` STAND AT `position` OF `chain`?** The source rules, asked before the chain is touched: at most one source device in the
+	/// graph, ahead of every audio device of its chain, and in the root chain when there is one; the root chain holds nothing else.
+	bool sourcePlacementOk(size_t chain, size_t position, size_t lane) {
+		refusal_ = nullptr;
+		const bool source = isSourceLane(lane);
+		if (source) {
+			for (size_t other = 0; other < nodes_.size(); ++other) {
+				if (other != lane && isSourceLane(other) && nodes_[other].chain != kNoChain) {
+					refusal_ = kRefuseSecondSource;
+					return false;
+				}
+			}
+			if (rootChain_ != kNoChain && chain != rootChain_) {
+				refusal_ = kRefuseSourceOutsideRoot;
+				return false;
+			}
+			const ChainPath& path = chains_[chain];
+			for (size_t i = 0; i < position && i < path.count; ++i) {
+				if (carriesAudioLane(laneOf(path.ids[i]))) {
+					refusal_ = kRefuseSourceNotFirst;
+					return false;
+				}
+			}
+			return true;
+		}
+		if (chain == rootChain_) {
+			refusal_ = kRefuseNotSourceInRoot;
+			return false;
+		}
+		if (carriesAudioLane(lane)) {
+			const ChainPath& path = chains_[chain];
+			for (size_t i = position; i < path.count; ++i) {
+				if (isSourceLane(laneOf(path.ids[i]))) {
+					refusal_ = kRefuseAudioBeforeSource;
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+	/// Whether every source device held stands where `rootChain_` says (`setRootChain`).
+	bool sourcesPlacedOk() const noexcept {
+		for (size_t c = 0; c < chains_.size(); ++c) {
+			for (size_t i = 0; i < chains_[c].count; ++i) {
+				const size_t lane = laneOf(chains_[c].ids[i]);
+				const bool source = isSourceLane(lane);
+				if (rootChain_ != kNoChain && ((c == rootChain_) != source)) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
 	static void rotate(ChainPath& path, size_t from, size_t to) {
 		const DeviceInstanceId moving = path.ids[from];
 		if (from < to) {
@@ -1355,6 +1473,33 @@ private:
 					}
 					f(audioInstant(coreLane_), audioInstant(lane));
 					break; // the HEAD only; the chain's own adjacency carries the rest
+				}
+			}
+		}
+		// **AND THE ROOT CHAIN'S AUDIO PRECEDES EVERY OTHER CHAIN'S AUDIO.** Its last audio carrier precedes the first audio carrier of each other
+		// chain, so `order()` runs it first and a route from a later chain's audio device into it closes a cycle (`routeWouldCycle`). A root with no
+		// audio member orders nothing; a chain with no audio member (the strip) is ordered by its routes only, as before. Structure, so it is laid
+		// without routes too.
+		if (rootChain_ < chains_.size()) {
+			size_t tail = kNoLane;
+			for (size_t i = 0; i < chains_[rootChain_].count; ++i) {
+				const size_t lane = laneOf(chains_[rootChain_].ids[i]);
+				if (lane != kNoLane && carries(*nodes_[lane].desc, EdgeKind::Audio)) {
+					tail = lane;
+				}
+			}
+			if (tail != kNoLane) {
+				for (size_t c = 0; c < chains_.size(); ++c) {
+					if (c == rootChain_) {
+						continue;
+					}
+					for (size_t i = 0; i < chains_[c].count; ++i) {
+						const size_t lane = laneOf(chains_[c].ids[i]);
+						if (lane != kNoLane && carries(*nodes_[lane].desc, EdgeKind::Audio)) {
+							f(audioInstant(tail), audioInstant(lane));
+							break;
+						}
+					}
 				}
 			}
 		}
@@ -1708,6 +1853,9 @@ private:
 	/// A constant of the shape rather than a `constexpr`, because it is the axes' number plus one and
 	/// the axes are a constructor argument. See the constructor for why it is not IN the device slots.
 	size_t coreLane_ = 0;
+	/// The root chain (`kNoChain`: none) and the last source-placement refusal (`lastRefusal`).
+	size_t rootChain_ = kNoChain;
+	const char* refusal_ = nullptr;
 	/// SCRATCH FOR `reaches`, so a reachability question costs no allocation and does not disturb the
 	/// order it is asked about. `mutable` because the question is `const`; message thread only.
 	mutable std::vector<uint8_t> seen_;

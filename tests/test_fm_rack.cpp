@@ -1,0 +1,261 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the
+ * terms of the GNU General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with this program.
+ * If not, see <https://www.gnu.org/licenses/>.
+ *
+ * --- Additional terms under GNU GPL version 3 section 7 ---
+ * This file requires preservation of the above copyright notice and author attribution
+ * in all copies or substantial portions of this file.
+ */
+
+// FM RACK: the holder of four slot chains. Every case restates the expected samples with a reference `fmx::Voice` (one slot of it per FM Source, written out here from the row's values) and asserts them by
+// value, bit for bit: the host's voices run through the lanes on the holder's one instance, a lane's sum is added to the voice, and the four lanes are saved in one body.
+
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "doctest.h"
+
+#include "dsp/fm_voice.h"
+#include "fx/fmrack/fm_rack_types.h"
+#include "fx/fmsource/fm_source_types.h"
+#include "rack/inner_chain.h"
+#include "rack/rack_bridge.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <new>
+#include <vector>
+
+namespace {
+
+namespace fr = feathers::fx::fmrack;
+namespace fs = feathers::fx::fmsource;
+namespace fmx = feathers::fmx;
+using feathers::DeviceInstanceId;
+using feathers::kNoInstance;
+
+constexpr double kRate = 48000.0;
+constexpr int kTotal = 1024;
+
+const feathers::device::Descriptor* findFmSource(void*, const char* tag) {
+	return feathers::device::sameTag(tag, fs::kTraits.tag) ? &fs::kDescriptor : nullptr;
+}
+const feathers::device::Catalogue kCatalogue { nullptr, &findFmSource };
+
+/// THE HOLDER, built through its ops as the rack builds one, with its voices told and its chains adopting the catalogue.
+struct Holder {
+	void* storage = nullptr;
+	explicit Holder(size_t voices = 4) {
+		const feathers::device::AudioOps& ops = fr::kAudioOps;
+		storage = ::operator new(ops.stateBytes, std::align_val_t(ops.stateAlign));
+		ops.construct(storage);
+		fr::kContainerOps.adopt(storage, kCatalogue);
+		fr::kContainerOps.setVoices(storage, voices);
+		ops.prepare(storage, kRate, 256);
+		setMaster(1.0f, true);
+	}
+	~Holder() {
+		fr::kAudioOps.destruct(storage);
+		::operator delete(storage, std::align_val_t(fr::kAudioOps.stateAlign));
+	}
+	Holder(const Holder&) = delete;
+	Holder& operator=(const Holder&) = delete;
+	void setMaster(float master, bool enabled) {
+		const fr::Row row = fr::rowOf(fr::Settings { enabled, master });
+		fr::kAudioOps.setFields(storage, row.data(), row.size());
+	}
+	/// AN FM SOURCE IN LANE `lane`, with `s` as its row.
+	DeviceInstanceId seat(size_t lane, const fs::Settings& s) {
+		feathers::rack::RackBridge* b = fr::laneOf(storage, lane)->bridge();
+		REQUIRE(b != nullptr);
+		const DeviceInstanceId id = b->addDevice(fs::kTraits.tag);
+		REQUIRE(id != kNoInstance);
+		const fs::Row row = fs::rowOf(s);
+		for (size_t i = 0; i < row.size(); ++i) {
+			b->setField(id, i, row[i]);
+		}
+		b->drain();
+		return id;
+	}
+	/// ONE VOICE'S BLOCKS: its note-on first (the host's per-voice reset), then `total` samples in calls of `cut`.
+	std::vector<float> play(size_t voice, float pitch, int total, int cut, bool startNote = true, std::vector<float>* right = nullptr) {
+		if (startNote) {
+			fr::kAudioOps.resetVoice(storage, voice);
+		}
+		std::vector<float> l(static_cast<size_t>(total), 0.0f), r(static_cast<size_t>(total), 0.0f);
+		feathers::device::NoteContext note;
+		note.pitchSemitones = pitch;
+		note.gate = true;
+		for (int at = 0; at < total; at += cut) {
+			const int n = std::min(cut, total - at);
+			fr::kAudioOps.beginPerVoiceBlock(storage);
+			fr::kAudioOps.processVoice(storage, voice, l.data() + at, r.data() + at, n, note);
+		}
+		if (right != nullptr) {
+			*right = r;
+		}
+		return l;
+	}
+};
+
+double hzOf(float pitch) { return 440.0 * std::exp2((static_cast<double>(pitch) - 69.0) / 12.0); }
+
+/// THE REFERENCE FOR ONE SLOT: the voice with slot A as the row says, the others Off.
+std::vector<float> reference(const fs::Settings& s, float pitch, size_t voice) {
+	fmx::Controls c;
+	for (fmx::SlotControls& slot : c.slot) {
+		slot.kind = fmx::Kind::Off;
+		slot.level = 0.0f;
+	}
+	fmx::SlotControls& a = c.slot[0];
+	a.kind = s.kind == 1 ? fmx::Kind::Noise : s.kind == 2 ? fmx::Kind::Sub : fmx::Kind::Basic;
+	a.shapes = { s.sine, s.triangle, s.saw, s.square };
+	a.coarseSemitones = s.coarse;
+	a.fineCents = s.fine;
+	a.level = s.level;
+	a.phaseTurns = s.phase;
+	a.color = s.color;
+	a.octave = -s.octave;
+	c.master = 1.0f;
+	c.width = 0.0f;
+	fmx::Voice v;
+	v.setSampleRate(kRate);
+	v.reset();
+	v.setControls(c);
+	v.noteOn(hzOf(pitch), fs::noiseSeedFor(voice, pitch));
+	std::vector<float> out(kTotal);
+	for (int at = 0; at < kTotal; at += fmx::kMaxHost) {
+		v.renderMono(out.data() + at, fmx::kMaxHost);
+	}
+	return out;
+}
+
+fs::Settings sawMix() {
+	fs::Settings s;
+	s.sine = 0.4f;
+	s.saw = 0.8f;
+	s.coarse = 7.0f;
+	s.level = 0.7f;
+	return s;
+}
+
+fs::Settings sub() {
+	fs::Settings s;
+	s.kind = 2;
+	s.octave = 1;
+	s.level = 0.9f;
+	return s;
+}
+
+bool same(const std::vector<float>& a, const std::vector<float>& b) { return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0; }
+
+} // namespace
+
+TEST_CASE("fm rack: a device in lane A sounds per voice, as the voice's slot bit for bit, at any block cut") {
+	const std::vector<float> want = reference(sawMix(), 57.0f, 0);
+	for (const int cut : { 1, 7, 64, 100, 256, 1024 }) {
+		CAPTURE(cut);
+		Holder h;
+		h.seat(0, sawMix());
+		std::vector<float> right;
+		const std::vector<float> got = h.play(0, 57.0f, kTotal, cut, true, &right);
+		CHECK(same(got, want));
+		CHECK(same(right, want));
+	}
+}
+
+TEST_CASE("fm rack: the lanes sum, each at its own place, and Master scales the sum") {
+	const std::vector<float> a = reference(sawMix(), 60.0f, 2);
+	const std::vector<float> d = reference(sub(), 60.0f, 2);
+	REQUIRE(*std::max_element(a.begin(), a.end()) > 0.05f);
+	Holder h;
+	h.seat(0, sawMix());
+	h.seat(3, sub());
+	const std::vector<float> got = h.play(2, 60.0f, kTotal, 64);
+	for (int i = 0; i < kTotal; ++i) {
+		const auto k = static_cast<size_t>(i);
+		REQUIRE(got[k] == a[k] + d[k]);
+	}
+	Holder half;
+	half.setMaster(0.5f, true);
+	half.seat(0, sawMix());
+	half.seat(3, sub());
+	const std::vector<float> halved = half.play(2, 60.0f, kTotal, 64);
+	for (int i = 0; i < kTotal; ++i) {
+		const auto k = static_cast<size_t>(i);
+		REQUIRE(halved[k] == 0.5f * a[k] + 0.5f * d[k]);
+	}
+}
+
+TEST_CASE("fm rack: empty lanes cost and add nothing; a disabled holder adds nothing; voices are independent and a new note starts from its own phase") {
+	Holder none;
+	CHECK(!fr::kAudioOps.beginPerVoiceBlock(none.storage));
+	const std::vector<float> silent = none.play(0, 60.0f, 256, 64);
+	CHECK(std::all_of(silent.begin(), silent.end(), [](float v) { return v == 0.0f; }));
+	Holder off;
+	off.seat(0, sawMix());
+	off.setMaster(1.0f, false);
+	const std::vector<float> muted = off.play(0, 60.0f, 256, 64);
+	CHECK(std::all_of(muted.begin(), muted.end(), [](float v) { return v == 0.0f; }));
+	// TWO VOICES AT TWO PITCHES, interleaved block by block, each its own reference.
+	Holder h;
+	h.seat(0, sawMix());
+	const std::vector<float> w0 = reference(sawMix(), 50.0f, 0);
+	const std::vector<float> w1 = reference(sawMix(), 62.0f, 1);
+	fr::kAudioOps.resetVoice(h.storage, 0);
+	fr::kAudioOps.resetVoice(h.storage, 1);
+	std::vector<float> g0(kTotal, 0.0f), g1(kTotal, 0.0f), r0(kTotal, 0.0f), r1(kTotal, 0.0f);
+	feathers::device::NoteContext n0;
+	n0.pitchSemitones = 50.0f;
+	n0.gate = true;
+	feathers::device::NoteContext n1 = n0;
+	n1.pitchSemitones = 62.0f;
+	for (int at = 0; at < kTotal; at += 64) {
+		fr::kAudioOps.beginPerVoiceBlock(h.storage);
+		fr::kAudioOps.processVoice(h.storage, 0, g0.data() + at, r0.data() + at, 64, n0);
+		fr::kAudioOps.processVoice(h.storage, 1, g1.data() + at, r1.data() + at, 64, n1);
+	}
+	CHECK(same(g0, w0));
+	CHECK(same(g1, w1));
+	// A SECOND NOTE ON VOICE 0 (the host's reset) plays the first note's samples again.
+	CHECK(same(h.play(0, 50.0f, kTotal, 64), w0));
+}
+
+TEST_CASE("fm rack: the four lanes' device ids are one counter's, and the body of four lanes round-trips into a fresh holder that plays the same") {
+	Holder h;
+	const DeviceInstanceId a = h.seat(0, sawMix());
+	const DeviceInstanceId b = h.seat(1, sub());
+	const DeviceInstanceId d = h.seat(3, sawMix());
+	CHECK(a != b);
+	CHECK(b != d);
+	CHECK(a != d);
+	std::vector<uint8_t> body;
+	feathers::device::ByteSink sink { &body, [](void* ctx, const uint8_t* data, size_t bytes) { static_cast<std::vector<uint8_t>*>(ctx)->insert(static_cast<std::vector<uint8_t>*>(ctx)->end(), data, data + bytes); } };
+	REQUIRE(fr::kContainerOps.saveState(h.storage, sink));
+	REQUIRE(!body.empty());
+	Holder fresh;
+	REQUIRE(fr::kContainerOps.loadState(fresh.storage, body.data(), body.size()));
+	for (size_t lane = 0; lane < 4; ++lane) {
+		fr::laneOf(fresh.storage, lane)->bridge()->drain();
+	}
+	CHECK(same(fresh.play(1, 55.0f, kTotal, 64), h.play(1, 55.0f, kTotal, 64)));
+	// A BODY CUT SHORT IS REFUSED, and leaves the holder as it was.
+	Holder other;
+	CHECK(!fr::kContainerOps.loadState(other.storage, body.data(), body.size() / 2));
+	const std::vector<float> still = other.play(0, 55.0f, 256, 64);
+	CHECK(std::all_of(still.begin(), still.end(), [](float v) { return v == 0.0f; }));
+}

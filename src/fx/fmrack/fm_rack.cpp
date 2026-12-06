@@ -1,0 +1,304 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the
+ * terms of the GNU General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with this program.
+ * If not, see <https://www.gnu.org/licenses/>.
+ *
+ * --- Additional terms under GNU GPL version 3 section 7 ---
+ * This file requires preservation of the above copyright notice and author attribution
+ * in all copies or substantial portions of this file.
+ */
+
+#include "fx/fmrack/fm_rack_types.h"
+
+#include "backplane/axes.h"
+#include "backplane/graph.h"
+#include "rack/inner_chain.h"
+#include "rack/inner_chain_bundle.h"
+#include "rack/rack_axes.h"
+#include "rack/rack_bridge.h"
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <new>
+#include <vector>
+
+namespace feathers::fx::fmrack {
+
+namespace {
+
+[[nodiscard]] float fieldOr(const Row& row, size_t fieldsPresent, Param p) {
+	const size_t i = static_cast<size_t>(p);
+	const float v = i < fieldsPresent ? row[i] : static_cast<float>(kParamDescs[i].def);
+	return std::isfinite(v) ? v : static_cast<float>(kParamDescs[i].def);
+}
+
+} // namespace
+
+Settings stateOf(const Row& row, size_t fieldsPresent) {
+	Settings s;
+	s.enabled = fieldOr(row, fieldsPresent, Param::Enabled) >= 0.5f;
+	const auto& d = kParamDescs[static_cast<size_t>(Param::Master)];
+	s.master = std::clamp(fieldOr(row, fieldsPresent, Param::Master), static_cast<float>(d.min), static_cast<float>(d.max));
+	return s;
+}
+
+Row rowOf(const Settings& s) {
+	Row row {};
+	row[static_cast<size_t>(Param::Enabled)] = s.enabled ? 1.0f : 0.0f;
+	row[static_cast<size_t>(Param::Master)] = s.master;
+	return row;
+}
+
+namespace {
+
+/// **WHICH LANE IS WHICH IN THE SAVED BODY** — stable ids, never positions (`rack::BundleLane`).
+constexpr uint16_t kLaneIds[kLaneCount] = { 0, 1, 2, 3 };
+constexpr const char* kLaneNames[kLaneCount] = { "a", "b", "c", "d" };
+
+class FmRack {
+public:
+	FmRack() : ids_(std::make_unique<backplane::InstanceCounter>()) {
+		// **ONE COUNTER FOR THE FOUR** (gap G3): the route verbs carry a device id and no lane, so an id must name one device across the lanes.
+		for (size_t i = 0; i < kLaneCount; ++i) {
+			lane_[i] = std::make_unique<rack::InnerChain>(rack::kRackAxes, ids_.get());
+			lane_[i]->engine().setCostLane(kLaneNames[i]);
+		}
+	}
+
+	[[nodiscard]] rack::InnerChain* lane(size_t i) noexcept { return i < kLaneCount ? lane_[i].get() : nullptr; }
+	[[nodiscard]] const rack::InnerChain* lane(size_t i) const noexcept { return i < kLaneCount ? lane_[i].get() : nullptr; }
+
+	template <class Fn>
+	void forEachLane(Fn&& fn) {
+		for (auto& c : lane_) {
+			if (c != nullptr) {
+				fn(*c);
+			}
+		}
+	}
+
+	[[nodiscard]] std::array<rack::BundleLane, kLaneCount> bundle() {
+		std::array<rack::BundleLane, kLaneCount> out;
+		for (size_t i = 0; i < kLaneCount; ++i) {
+			out[i] = rack::BundleLane { kLaneIds[i], lane_[i].get() };
+		}
+		return out;
+	}
+
+	[[nodiscard]] rack::InnerChain* laneHolding(DeviceInstanceId id) {
+		for (auto& c : lane_) {
+			if (c != nullptr && c->bridge() != nullptr && c->bridge()->descriptorOf(id) != nullptr) {
+				return c.get();
+			}
+		}
+		return nullptr;
+	}
+
+	void prepare(double sampleRate, int maxFrames) {
+		maxFrames_ = std::max(maxFrames, 1);
+		scratchL_.assign(static_cast<size_t>(maxFrames_), 0.0f);
+		scratchR_.assign(static_cast<size_t>(maxFrames_), 0.0f);
+		forEachLane([&](rack::InnerChain& c) { c.prepare(sampleRate, maxFrames); });
+	}
+
+	/// ONE LANE THROUGH A BUFFER PAIR, in pieces the scratch holds, the lane's own sum added at `master`.
+	template <class Run>
+	void addLane(float* left, float* right, int frames, Run&& run) {
+		int done = 0;
+		while (done < frames) {
+			const int n = std::min(frames - done, maxFrames_);
+			std::fill_n(scratchL_.data(), n, 0.0f);
+			std::fill_n(scratchR_.data(), n, 0.0f);
+			run(scratchL_.data(), right != nullptr ? scratchR_.data() : nullptr, n, done);
+			for (int i = 0; i < n; ++i) {
+				left[done + i] += state.master * scratchL_[static_cast<size_t>(i)];
+				if (right != nullptr) {
+					right[done + i] += state.master * scratchR_[static_cast<size_t>(i)];
+				}
+			}
+			done += n;
+		}
+	}
+
+	Settings state {};
+	std::array<bool, kLaneCount> perVoice {};
+
+private:
+	std::unique_ptr<backplane::InstanceCounter> ids_;
+	std::array<std::unique_ptr<rack::InnerChain>, kLaneCount> lane_ {};
+	int maxFrames_ = device::kDefaultMaxFrames;
+	std::vector<float> scratchL_;
+	std::vector<float> scratchR_;
+};
+
+FmRack& at(void* storage) { return *static_cast<FmRack*>(storage); }
+const FmRack& at(const void* storage) { return *static_cast<const FmRack*>(storage); }
+
+} // namespace
+
+rack::InnerChain* laneOf(void* storage, size_t lane) noexcept { return storage != nullptr ? at(storage).lane(lane) : nullptr; }
+
+const device::AudioOps kAudioOps {
+    .stateBytes = sizeof(FmRack),
+    .stateAlign = alignof(FmRack),
+    .construct = [](void* storage) { new (storage) FmRack(); },
+    .destruct = [](void* storage) { at(storage).~FmRack(); },
+    .prepare = [](void* storage, double sampleRate, int maxFrames) { at(storage).prepare(sampleRate, maxFrames); },
+    .reset = [](void* storage) { at(storage).forEachLane([](rack::InnerChain& c) { c.reset(); }); },
+    .setFields =
+        [](void* storage, const float* fields, size_t fieldsPresent) {
+	        Row row {};
+	        const size_t take = std::min(fieldsPresent, row.size());
+	        for (size_t i = 0; i < take; ++i) {
+		        row[i] = fields[i];
+	        }
+	        at(storage).state = stateOf(row, take);
+        },
+    // THE NOTE REACHES EVERY LANE (a keytracking device inside needs the pitch), as the holders before it forward it.
+    .setNoteContext = [](void* storage, const device::NoteContext& note) { at(storage).forEachLane([&](rack::InnerChain& c) { c.setNoteContext(note); }); },
+    .setTransportClock = [](void* storage, const device::TransportClock& clock) { at(storage).forEachLane([&](rack::InnerChain& c) { c.setTransportClock(clock); }); },
+    // THE BUS STAGE: each lane's own bus pass (its modulators tick here, and its non-per-voice devices run), the sum added to the bus.
+    .processStereo =
+        [](void* storage, float* left, float* right, int frames) {
+	        FmRack& h = at(storage);
+	        if (!h.state.enabled) {
+		        return;
+	        }
+	        h.forEachLane([&](rack::InnerChain& c) {
+		        h.addLane(left, right, frames, [&](float* l, float* r, int n, int) { c.process(l, r != nullptr ? r : l, n); });
+	        });
+        },
+    // THE HOST'S PER-VOICE STAGE: each lane that has devices running per voice takes the voice's channels (the pass-through model, `rack::InnerChain::processVoice`), and its sum is added to the voice.
+    .beginPerVoiceBlock =
+        [](void* storage) {
+	        FmRack& h = at(storage);
+	        bool any = false;
+	        for (size_t i = 0; i < kLaneCount; ++i) {
+		        h.perVoice[i] = h.state.enabled && h.lane(i) != nullptr && h.lane(i)->beginPerVoiceBlock();
+		        any = any || h.perVoice[i];
+	        }
+	        return any;
+        },
+    .processVoice =
+        [](void* storage, size_t voice, float* left, float* right, int frames, const device::NoteContext& note) {
+	        FmRack& h = at(storage);
+	        for (size_t i = 0; i < kLaneCount; ++i) {
+		        if (!h.perVoice[i]) {
+			        continue;
+		        }
+		        rack::InnerChain& c = *h.lane(i);
+		        h.addLane(left, right, frames, [&](float* l, float* r, int n, int) { c.processVoice(voice, l, r, n, note); });
+	        }
+        },
+    .windowedControls = {},
+    .setFieldWindows = nullptr,
+    // THE NOTE-ON, forwarded to the devices inside that run per voice.
+    .resetVoice =
+        [](void* storage, size_t voice) { at(storage).forEachLane([&](rack::InnerChain& c) { c.engine().resetVoice(voice); }); },
+    // IT GENERATES, SO IT HOLDS SOUND WHILE ANY LANE DOES.
+    .holdsTail =
+        [](const void* storage) {
+	        const FmRack& h = at(storage);
+	        bool any = false;
+	        for (size_t i = 0; i < kLaneCount; ++i) {
+		        any = any || (h.lane(i) != nullptr && h.lane(i)->holdsTail());
+	        }
+	        return h.state.enabled && any;
+        },
+};
+
+//--------------------------------------------------------------------------------------------------//
+// `device::ContainerOps` — ONE-LINE FORWARDS to the four lanes, as every holder of inner chains writes them. //
+//--------------------------------------------------------------------------------------------------//
+
+const device::ContainerOps kContainerOps {
+    .adopt = [](void* storage, const device::Catalogue& catalogue) { at(storage).forEachLane([&](rack::InnerChain& c) { c.adopt(catalogue); }); },
+    // THE FOUR LANES IN ONE BODY — gap G2's framing, by stable lane id.
+    .saveState =
+        [](const void* storage, const device::ByteSink& sink) {
+	        const auto lanes = const_cast<FmRack&>(at(storage)).bundle();
+	        return rack::writeChainBundle(lanes, sink);
+        },
+    .loadState =
+        [](void* storage, const uint8_t* data, size_t bytes) {
+	        const auto lanes = at(storage).bundle();
+	        return rack::readChainBundle(lanes, data, bytes);
+        },
+    .maxBodyBytes = rack::bundleMaxBytes(kLaneCount),
+    .setOuterGate = [](void* storage, const device::OuterGate& gate) { at(storage).forEachLane([&](rack::InnerChain& c) { c.setOuterGate(gate); }); },
+    .setHostSlots =
+        [](void* storage, const device::HostSlotLink& link) {
+	        uint8_t lane = 0;
+	        at(storage).forEachLane([&](rack::InnerChain& c) {
+		        device::HostSlotLink stamped = link;
+		        stamped.lane = lane++;
+		        c.setHostSlots(stamped);
+	        });
+        },
+    // THE FOUR `RouteDrop`S MERGED INTO ONE (gap G7): counts add, the first pair is the first lane's that dropped anything.
+    .service =
+        [](void* storage) {
+	        device::RouteDrop merged {};
+	        at(storage).forEachLane([&](rack::InnerChain& c) {
+		        const device::RouteDrop one = c.service();
+		        if (one.count == 0) {
+			        return;
+		        }
+		        if (merged.count == 0) {
+			        merged.firstSource = one.firstSource;
+			        merged.firstDestination = one.firstDestination;
+		        }
+		        merged.count += one.count;
+	        });
+	        return merged;
+        },
+    .setVoices = [](void* storage, size_t voices) { at(storage).forEachLane([&](rack::InnerChain& c) { c.setVoices(voices); }); },
+    .forEachRouteFrom =
+        [](const void* storage, device::Source outer, void* ctx, void (*fn)(void* ctx, device::Destination inner, float amount)) {
+	        const_cast<FmRack&>(at(storage)).forEachLane([&](rack::InnerChain& c) { c.forEachRouteFrom(outer, ctx, fn); });
+        },
+    .routeAmountFrom =
+        [](const void* storage, device::Source outer, device::Destination inner) {
+	        const auto* c = const_cast<FmRack&>(at(storage)).laneHolding(inner.device);
+	        return c != nullptr ? c->routeAmountFrom(outer, inner) : 0.0f;
+        },
+    .setRouteFrom =
+        [](void* storage, device::Source outer, device::Destination inner, float amount) {
+	        auto* c = at(storage).laneHolding(inner.device);
+	        return c != nullptr && c->setRouteFrom(outer, inner, amount);
+        },
+    .routeTransferFrom =
+        [](const void* storage, device::Source outer, device::Destination inner) {
+	        const auto* c = const_cast<FmRack&>(at(storage)).laneHolding(inner.device);
+	        return c != nullptr ? c->routeTransferFrom(outer, inner) : device::Transfer::Lin;
+        },
+    .setRouteTransferFrom =
+        [](void* storage, device::Source outer, device::Destination inner, device::Transfer t) {
+	        auto* c = at(storage).laneHolding(inner.device);
+	        return c != nullptr && c->setRouteTransferFrom(outer, inner, t);
+        },
+    .nameDestination =
+        [](const void* storage, device::Destination inner, char* out, size_t capacity) {
+	        const auto* c = const_cast<FmRack&>(at(storage)).laneHolding(inner.device);
+	        return c != nullptr ? c->nameDestination(inner, out, capacity) : size_t { 0 };
+        },
+    .applyState =
+        [](void* storage, const uint8_t* data, size_t bytes) {
+	        const auto lanes = at(storage).bundle();
+	        return rack::applyChainBundle(lanes, data, bytes);
+        },
+};
+
+} // namespace feathers::fx::fmrack

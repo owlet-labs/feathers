@@ -375,14 +375,16 @@ TEST_CASE("exactly four devices in the tree hold others, and this case is the re
 	//   COMP (`comp`) — the SIXTH (backlog QG, 2026-11-07): the Compander's encode/decode lane BETWEEN its two halves,
 	//                        the Delay's lazy-lane component (`rack::LazyLane`), run only in Compander mode.
 	//
-	// A SEVENTH would be the next design event, and this is still what notices it.
+	//   FM RACK (`fmrack`) — the SEVENTH (the FM engine as a rack): four slot chains, A to D, run per voice on one instance (the Chain's pass-through model), their sums added to the voice.
+	//
+	// AN EIGHTH would be the next design event, and this is still what notices it.
 	std::vector<std::string_view> holders;
 	for (const device::Descriptor& d : kDevices) {
 		if (d.container != nullptr) {
 			holders.emplace_back(d.traits.tag);
 		}
 	}
-	REQUIRE(holders.size() == 6);
+	REQUIRE(holders.size() == 7);
 	CHECK(std::find(holders.begin(), holders.end(), std::string_view(fx::comp::kTraits.tag)) != holders.end());
 	CHECK(std::find(holders.begin(), holders.end(), std::string_view(fx::delay::kTraits.tag)) != holders.end());
 	CHECK(std::find(holders.begin(), holders.end(), std::string_view(rack::parallel::kTraits.tag)) != holders.end());
@@ -391,6 +393,7 @@ TEST_CASE("exactly four devices in the tree hold others, and this case is the re
 	      != holders.end());
 	CHECK(std::find(holders.begin(), holders.end(), std::string_view(fx::sklitter::kTraits.tag))
 	      != holders.end());
+	CHECK(std::find(holders.begin(), holders.end(), std::string_view(fx::fmrack::kTraits.tag)) != holders.end());
 
 	// EVERY HOLDER ALSO RENDERS — it holds AND is an audio device. A `kind` enum could not have said
 	// both, which is the reason `Descriptor` has four independent pointers rather than one field.

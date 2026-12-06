@@ -462,6 +462,13 @@ target_include_directories(test_fm_source PRIVATE ${CMAKE_SOURCE_DIR}/libs/docte
 target_compile_options(test_fm_source PRIVATE ${FEATHERS_FP_EXACT})
 add_test(NAME fm-source COMMAND test_fm_source)
 
+# FM RACK: the holder of four slot chains, per voice, bit for bit the voice's slots.
+add_executable(test_fm_rack test_fm_rack.cpp)
+target_link_libraries(test_fm_rack PRIVATE feathers-fx-sklitter feathers-fx feathers-rack feathers-warnings)
+target_include_directories(test_fm_rack PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)
+target_compile_options(test_fm_rack PRIVATE ${FEATHERS_FP_EXACT})
+add_test(NAME fm-rack COMMAND test_fm_rack)
+
 # THE FM ENGINE THROUGH THE SYNTH: pitch, routing, the engine switch, the budget, the noise's derivation, exact silence after a release.
 add_executable(test_fm_engine test_fm_engine.cpp)
 target_link_libraries(test_fm_engine PRIVATE feathers-synth feathers-warnings)

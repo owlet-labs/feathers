@@ -105,7 +105,7 @@ std::vector<const device::Descriptor*> audioDevices() {
 /// through one comes out as it went in, whatever its row says, so the sweeps below that compare a probe's journey (a reset, a rate, a
 /// partition, a note's pitch, a control's reach) are blind on it. Each skips them and asserts the set, so a second generator joining is
 /// a decision made here; the same claims, asked WITH NOTES, are held in `test_drum_device.cpp`.
-constexpr std::string_view kNoteGenerators[] = { "Drum" };
+constexpr std::string_view kNoteGenerators[] = { "Drum", "FM Rack" };
 
 bool isNoteGenerator(const device::Descriptor& d) {
 	for (const std::string_view name : kNoteGenerators) {
@@ -634,7 +634,7 @@ TEST_CASE("EVERY audio device: reset means AS IF JUST SWITCHED ON, not merely wi
 		CAPTURE(worst);
 		CHECK_MESSAGE(resetDiffs == 0, "reset did not restore the just-switched-on state on ", who);
 	}
-	CHECK(generators == std::vector<std::string> { "Drum" });
+	CHECK(generators == std::vector<std::string> { "Drum", "FM Rack" });
 }
 
 TEST_CASE("EVERY audio device: the same samples in a different partition are the same samples out") {
@@ -805,7 +805,7 @@ TEST_CASE("EVERY audio device: the same samples in a different partition are the
 	const std::vector<std::string> expected { "OWLTT" };
 	CHECK(dependent == expected);
 	CHECK(unseenPartition == std::vector<std::string> {});
-	CHECK(generators == std::vector<std::string> { "Drum" });
+	CHECK(generators == std::vector<std::string> { "Drum", "FM Rack" });
 }
 
 TEST_CASE("EVERY audio device: a hot signal through extreme settings stays a finite signal") {
@@ -1136,7 +1136,7 @@ TEST_CASE("EVERY audio device: the sample rate reaches the DSP, and prepare is w
 	// sidechain gain, the enable), none a number of seconds or hertz; its ramps are a fixed TIME, which `travelling` covers.
 	const std::vector<std::string> expected { "Drawn", "Bus Utility", "Chain", "Clipper", "Rack", "Sidechain Inject" };
 	CHECK(rateFree == expected);
-	CHECK(generators == std::vector<std::string> { "Drum" });
+	CHECK(generators == std::vector<std::string> { "Drum", "FM Rack" });
 }
 
 TEST_CASE("OWLTT renders a block longer than its own stack buffer, instead of writing past it") {
@@ -1450,7 +1450,8 @@ TEST_CASE("EVERY device with a NOTE road: fields and notes may arrive in either 
 	CHECK(swept >= 3);
 	std::sort(throughMembers.begin(), throughMembers.end());
 	CHECK(throughMembers == reachesOnlyThroughMembers);
-	CHECK(readsTickOnly == std::vector<std::string> { "Drum" });
+	// THE FM RACK IS LISTED WITH THE GENERATORS (an empty one adds nothing to a probe, so the probe sweeps are blind on it); its note does reach its lanes, which test_fm_rack holds.
+	CHECK(readsTickOnly == std::vector<std::string> { "Drum", "FM Rack" });
 }
 
 TEST_CASE("EVERY device with a MONO road: it is the stereo road's left channel, sample for sample") {

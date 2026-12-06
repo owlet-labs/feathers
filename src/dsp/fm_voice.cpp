@@ -156,6 +156,11 @@ void Voice::reset() {
 	rightStale_ = true;
 	silentHost_ = 0;
 	decimatorsCleared_ = false;
+	slotSilentHost_.fill(0);
+	for (size_t i = 0; i < decSlotL_.size(); ++i) {
+		decSlotL_[i].reset();
+		decSlotR_[i].reset();
+	}
 	from_ = to_ = liveOf(target_);
 	rampDone_ = kRampHost;
 }
@@ -177,6 +182,11 @@ void Voice::noteOn(double hz, uint32_t seed) {
 	rightStale_ = true;
 	silentHost_ = 0;
 	decimatorsCleared_ = false;
+	slotSilentHost_.fill(0);
+	for (size_t i = 0; i < decSlotL_.size(); ++i) {
+		decSlotL_[i].reset();
+		decSlotR_[i].reset();
+	}
 	from_ = to_ = liveOf(target_);
 	rampDone_ = kRampHost;
 }
@@ -199,6 +209,27 @@ void Voice::renderMono(float* out, int n) {
 	render(out, nullptr, n, false);
 }
 
+void Voice::renderSplitMono(float* mix, float* const slotOut[kSlots], int n) {
+	rightStale_ = true;
+	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
+		splitOutL_[i] = slotOut[i];
+		splitOutR_[i] = nullptr;
+	}
+	render(mix, nullptr, n, false, true);
+}
+
+void Voice::renderSplitStereo(float* left, float* right, float* const slotLeft[kSlots], float* const slotRight[kSlots], int n) {
+	if (rightStale_) {
+		decR_ = decL_;
+		rightStale_ = false;
+	}
+	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
+		splitOutL_[i] = slotLeft[i];
+		splitOutR_[i] = slotRight[i];
+	}
+	render(left, right, n, true, true);
+}
+
 void Voice::renderStereo(float* left, float* right, int n) {
 	if (rightStale_) {
 		static_assert(std::is_trivially_copyable_v<Halfband4x>, "the right ear adopts the left's decimator by copying its state");
@@ -208,7 +239,8 @@ void Voice::renderStereo(float* left, float* right, int n) {
 	render(left, right, n, true);
 }
 
-void Voice::render(float* left, float* right, int n, bool stereo) {
+void Voice::render(float* left, float* right, int n, bool stereo, bool split) {
+	const uint8_t splitMask = split ? splitMask_ : static_cast<uint8_t>(0);
 	n = std::clamp(n - n % 4, 0, kMaxHost);
 	if (n == 0) {
 		return;
@@ -318,6 +350,14 @@ void Voice::render(float* left, float* right, int n, bool stereo) {
 	if (wide) {
 		std::fill_n(mixR.data(), inner, 0.0f);
 	}
+	// THE SLOTS KEPT APART get a mix of their own each (zeroed here, filled by the slot's render, decimated below).
+	alignas(16) std::array<std::array<float, kMaxInner>, kSlots> slotMixL, slotMixR;
+	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
+		if (((splitMask >> i) & 1u) != 0) {
+			std::fill_n(slotMixL[i].data(), inner, 0.0f);
+			std::fill_n(slotMixR[i].data(), inner, 0.0f);
+		}
+	}
 
 
 	// THE SLOTS, D BACK TO A: a slot takes only from later ones, so what it takes is already rendered.
@@ -357,7 +397,9 @@ void Voice::render(float* left, float* right, int n, bool stereo) {
 			float* out = buf[si][static_cast<size_t>(ear)].data();
 			const auto src = [&](int from) -> const float* { return buf[static_cast<size_t>(from)][ear == 1 && dep[static_cast<size_t>(from)] ? 1 : 0].data(); };
 			uint64_t ph = phStart;
-			float* const mixTo = ear == 0 ? mixL.data() : mixR.data();
+			const bool apart = ((splitMask >> i) & 1u) != 0;
+			float* const mixTo = apart ? (ear == 0 ? slotMixL[si].data() : slotMixR[si].data()) : (ear == 0 ? mixL.data() : mixR.data());
+			float* const mixAlso = apart ? slotMixR[si].data() : mixR.data();
 			const bool alsoRight = ear == 0 && wide && !dep[si]; // a slot the ears agree on goes into both
 			const bool store = source[si];
 			const uint64_t incSteady = kind[si] == Kind::Noise || !steady ? 0 : fixedStep(noteHz_ * static_cast<double>(to_.s[si].ratio) * innerHz);
@@ -404,7 +446,7 @@ void Voice::render(float* left, float* right, int n, bool stereo) {
 					}
 					mixTo[j] += gain * a;
 					if (alsoRight) {
-						mixR[j] += gain * a;
+						mixAlso[j] += gain * a;
 					}
 				}
 			}
@@ -420,7 +462,38 @@ void Voice::render(float* left, float* right, int n, bool stereo) {
 		}
 	}
 	// NOTHING IN THE MIX: the decimators ring out, and then the output is exactly zero (no decimation, state cleared once).
-	const bool anyUsed = used[0] || used[1] || used[2] || used[3];
+	// THE SLOTS KEPT APART, each through a decimator of its own (a slot out of the mix rings out its tail, then is exactly zero).
+	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
+		if (((splitMask >> i) & 1u) == 0) {
+			continue;
+		}
+		slotSilentHost_[i] = used[i] ? 0 : std::min(slotSilentHost_[i] + n, 2 * kSilentTail);
+		const bool cut = slotSilentHost_[i] > kSilentTail;
+		if (cut) {
+			decSlotL_[i].reset();
+			decSlotR_[i].reset();
+		}
+		if (splitOutL_[i] != nullptr) {
+			if (cut) {
+				std::fill_n(splitOutL_[i], n, 0.0f);
+			}
+			else {
+				decSlotL_[i].decimate(slotMixL[i].data(), splitOutL_[i], n);
+			}
+		}
+		if (stereo && splitOutR_[i] != nullptr) {
+			if (cut) {
+				std::fill_n(splitOutR_[i], n, 0.0f);
+			}
+			else {
+				decSlotR_[i].decimate(wide ? slotMixR[i].data() : slotMixL[i].data(), splitOutR_[i], n);
+			}
+		}
+	}
+	bool anyUsed = false;
+	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
+		anyUsed = anyUsed || (used[i] && ((splitMask >> i) & 1u) == 0);
+	}
 	silentHost_ = anyUsed ? 0 : std::min(silentHost_ + n, 2 * kSilentTail);
 	if (silentHost_ > kSilentTail) {
 		if (!decimatorsCleared_) {

@@ -162,6 +162,7 @@ public:
 
 	/// **ONE OUTER VOICE'S FM, RENDERED JOINTLY**: the four slots as one `fmx::Voice`, so a slot can take FM, AM and ring from a later one, added to the voice. A lane's source device is its slot's row and adds nothing itself.
 	void renderJoint(size_t voice, float* left, float* right, int frames, const device::NoteContext& note) {
+		splitLane_.fill(false);
 		if (voice >= joint_.size()) {
 			return;
 		}
@@ -180,7 +181,14 @@ public:
 		}
 		fmsource::GroupedVoice& gv = joint_[voice];
 		if (!any && !gv.started()) {
+			splitLane_.fill(false);
 			return;
+		}
+		// A LANE WITH DEVICES AFTER ITS SOURCE has its slot decimated apart, so those devices process that slot alone before it is summed; a lane with only a source stays in the mix (one decimator).
+		uint8_t split = 0;
+		for (size_t i = 0; i < kLaneCount; ++i) {
+			splitLane_[i] = c.slot[i].kind != fmx::Kind::Off && postDeviceCount(i) > 0;
+			split = static_cast<uint8_t>(split | (splitLane_[i] ? (1u << i) : 0u));
 		}
 		for (size_t p = 0; p < kPairCount; ++p) {
 			c.route[static_cast<size_t>(fmx::routeIndex(static_cast<int>(kPairs[p].to), static_cast<int>(kPairs[p].from)))] = { state.route[p][0], state.route[p][1], state.route[p][2] };
@@ -197,7 +205,68 @@ public:
 			gv.setControls(c);
 			gv.setFrequency(hz);
 		}
-		gv.renderAdd(left, right, frames, right != nullptr && state.width > 0.0f);
+		gv.setSplit(split);
+		const bool stereo = right != nullptr && state.width > 0.0f;
+		if (split == 0) {
+			gv.renderAdd(left, right, frames, stereo);
+			return;
+		}
+		int done = 0;
+		while (done < frames) {
+			const int n = std::min(frames - done, maxFrames_);
+			std::array<float*, kLaneCount> sl {}, sr {};
+			for (size_t i = 0; i < kLaneCount; ++i) {
+				if (splitLane_[i]) {
+					std::fill_n(slotL_[i].data(), n, 0.0f);
+					std::fill_n(slotR_[i].data(), n, 0.0f);
+					sl[i] = slotL_[i].data();
+					sr[i] = right != nullptr ? slotR_[i].data() : nullptr;
+				}
+			}
+			gv.renderSplitAdd(left + done, right != nullptr ? right + done : nullptr, sl.data(), sr.data(), n, stereo);
+			// EACH SLOT APART THROUGH ITS LANE'S DEVICES, then into the voice (its level and the master are already in the slot's signal).
+			for (size_t i = 0; i < kLaneCount; ++i) {
+				if (!splitLane_[i]) {
+					continue;
+				}
+				if (perVoice[i]) {
+					lane(i)->processVoice(voice, sl[i], sr[i], n, note);
+				}
+				for (int k = 0; k < n; ++k) {
+					left[done + k] += sl[i][k];
+					if (right != nullptr) {
+						right[done + k] += sr[i][k];
+					}
+				}
+			}
+			done += n;
+		}
+	}
+
+	/// HOW MANY DEVICES A LANE HOLDS BESIDE ITS SOURCE (the first FM Source in it).
+	[[nodiscard]] size_t postDeviceCount(size_t laneIndex) const {
+		const rack::InnerChain* c = lane(laneIndex);
+		if (c == nullptr) {
+			return 0;
+		}
+		const rack::RackEngine& engine = c->engine();
+		const size_t length = engine.chainLength();
+		bool source = false;
+		size_t others = 0;
+		for (size_t position = 0; position < length; ++position) {
+			const size_t at = engine.deviceAtPosition(position);
+			if (at == rack::RackEngine::kNoSlot) {
+				continue;
+			}
+			const device::Descriptor* d = engine.slotAtLane(at).desc.load(std::memory_order_acquire);
+			if (!source && d != nullptr && device::sameTag(d->traits.tag, fmsource::kTraits.tag)) {
+				source = true;
+			}
+			else {
+				++others;
+			}
+		}
+		return source ? others : 0;
 	}
 
 	void prepare(double sampleRate, int maxFrames) {
@@ -205,6 +274,10 @@ public:
 		maxFrames_ = std::max(maxFrames, 1);
 		scratchL_.assign(static_cast<size_t>(maxFrames_), 0.0f);
 		scratchR_.assign(static_cast<size_t>(maxFrames_), 0.0f);
+		for (size_t i = 0; i < kLaneCount; ++i) {
+			slotL_[i].assign(static_cast<size_t>(maxFrames_), 0.0f);
+			slotR_[i].assign(static_cast<size_t>(maxFrames_), 0.0f);
+		}
 		forEachLane([&](rack::InnerChain& c) { c.prepare(sampleRate, maxFrames); });
 	}
 
@@ -229,6 +302,8 @@ public:
 
 	Settings state {};
 	std::array<bool, kLaneCount> perVoice {};
+	/// WHICH LANES' SLOTS THE LAST `renderJoint` KEPT APART (their devices ran on the slot's own signal).
+	std::array<bool, kLaneCount> splitLane_ {};
 
 private:
 	std::unique_ptr<backplane::InstanceCounter> ids_;
@@ -236,6 +311,8 @@ private:
 	int maxFrames_ = device::kDefaultMaxFrames;
 	double rate_ = 48000.0;
 	std::vector<fmsource::GroupedVoice> joint_;
+	std::array<std::vector<float>, kLaneCount> slotL_;
+	std::array<std::vector<float>, kLaneCount> slotR_;
 	std::vector<uint8_t> startPending_;
 	std::vector<float> scratchL_;
 	std::vector<float> scratchR_;
@@ -297,7 +374,7 @@ const device::AudioOps kAudioOps {
 		        h.renderJoint(voice, left, right, frames, note);
 	        }
 	        for (size_t i = 0; i < kLaneCount; ++i) {
-		        if (!h.perVoice[i]) {
+		        if (!h.perVoice[i] || h.splitLane_[i]) {
 			        continue;
 		        }
 		        rack::InnerChain& c = *h.lane(i);

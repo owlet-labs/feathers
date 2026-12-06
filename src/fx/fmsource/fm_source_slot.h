@@ -69,11 +69,71 @@ public:
 		voice_.setControls(controls);
 		voice_.noteOn(hz, seed);
 		aheadLeft_ = 0;
+		splitAheadLeft_ = 0;
 		started_ = true;
 	}
 	[[nodiscard]] bool started() const noexcept { return started_; }
 	void setControls(const fmx::Controls& controls) { voice_.setControls(controls); }
 	void setFrequency(double hz) { voice_.setFrequency(hz); }
+	/// THE SLOTS IN `mask` KEPT APART (see `fmx::Voice::setSplit`).
+	void setSplit(uint8_t mask) { voice_.setSplit(mask); }
+
+	/// `frames` samples ADDED, with the slots in the split mask as signals of their own: the mix onto `mixLeft`/`mixRight`, slot i onto `slotLeft[i]`/`slotRight[i]` (a null buffer is skipped; the right ones get the left
+	/// signal where the voice is not stereo). Rendered ahead by groups of four exactly as `renderAdd`.
+	void renderSplitAdd(float* mixLeft, float* mixRight, float* const slotLeft[fmx::kSlots], float* const slotRight[fmx::kSlots], int frames, bool stereo) {
+		std::array<float*, kChannels> dst {};
+		dst[0] = mixLeft;
+		dst[1] = mixRight;
+		for (size_t i = 0; i < static_cast<size_t>(fmx::kSlots); ++i) {
+			dst[2 + i] = slotLeft[i];
+			dst[6 + i] = slotRight[i];
+		}
+		const auto put = [&](size_t ch, int at, const std::array<std::array<float, 4>, kChannels>* a, const std::array<std::array<float, fmx::kMaxHost>, kChannels>* s, int k) {
+			if (dst[ch] == nullptr) {
+				return;
+			}
+			// A RIGHT CHANNEL OF A MONO CALL IS THE LEFT'S SIGNAL.
+			const size_t from = !stereo && (ch == 1 || ch >= 6) ? (ch == 1 ? 0 : ch - 4) : ch;
+			dst[ch][at] += a != nullptr ? (*a)[from][static_cast<size_t>(k)] : (*s)[from][static_cast<size_t>(k)];
+		};
+		int i = 0;
+		while (splitAheadLeft_ > 0 && i < frames) {
+			const int k = 4 - splitAheadLeft_;
+			for (size_t ch = 0; ch < kChannels; ++ch) {
+				put(ch, i, &splitAhead_, nullptr, k);
+			}
+			++i;
+			--splitAheadLeft_;
+		}
+		int whole = (frames - i) & ~3;
+		while (whole > 0) {
+			const int n = std::min(whole, fmx::kMaxHost);
+			renderSplit(splitScratch_, n, stereo);
+			for (int k = 0; k < n; ++k) {
+				for (size_t ch = 0; ch < kChannels; ++ch) {
+					put(ch, i + k, nullptr, &splitScratch_, k);
+				}
+			}
+			i += n;
+			whole -= n;
+		}
+		const int rest = frames - i;
+		if (rest > 0) {
+			std::array<std::array<float, fmx::kMaxHost>, kChannels> four {};
+			renderSplit(four, 4, stereo);
+			for (size_t ch = 0; ch < kChannels; ++ch) {
+				for (size_t k = 0; k < 4; ++k) {
+					splitAhead_[ch][k] = four[ch][k];
+				}
+			}
+			for (int k = 0; k < rest; ++k) {
+				for (size_t ch = 0; ch < kChannels; ++ch) {
+					put(ch, i + k, &splitAhead_, nullptr, k);
+				}
+			}
+			splitAheadLeft_ = 4 - rest;
+		}
+	}
 
 	/// `frames` samples ADDED onto `left` (and `right`: the same signal, or its own where `stereo`, the voice's two ears).
 	void renderAdd(float* left, float* right, int frames, bool stereo) {
@@ -118,6 +178,21 @@ public:
 	}
 
 private:
+	/// 0 = mix left, 1 = mix right, 2..5 = slot left, 6..9 = slot right.
+	static constexpr size_t kChannels = 10;
+	void renderSplit(std::array<std::array<float, fmx::kMaxHost>, kChannels>& out, int n, bool stereo) {
+		std::array<float*, fmx::kSlots> sl {}, sr {};
+		for (size_t i = 0; i < static_cast<size_t>(fmx::kSlots); ++i) {
+			sl[i] = out[2 + i].data();
+			sr[i] = out[6 + i].data();
+		}
+		if (stereo) {
+			voice_.renderSplitStereo(out[0].data(), out[1].data(), sl.data(), sr.data(), n);
+		}
+		else {
+			voice_.renderSplitMono(out[0].data(), sl.data(), n);
+		}
+	}
 	void renderInto(float* left, float* right, int n, bool stereo) {
 		if (stereo) {
 			voice_.renderStereo(left, right, n);
@@ -134,6 +209,9 @@ private:
 	bool started_ = false;
 	std::array<float, fmx::kMaxHost> scratchL_ {};
 	std::array<float, fmx::kMaxHost> scratchR_ {};
+	std::array<std::array<float, fmx::kMaxHost>, kChannels> splitScratch_ {};
+	std::array<std::array<float, 4>, kChannels> splitAhead_ {};
+	int splitAheadLeft_ = 0;
 };
 
 } // namespace feathers::fx::fmsource

@@ -618,3 +618,81 @@ TEST_CASE("FM voice: with nothing in the mix the output reaches exact zero after
 	const auto back = renderMono(v, 2048);
 	CHECK(*std::max_element(back.begin(), back.end()) > 0.1f);
 }
+
+TEST_CASE("FM voice: a slot kept apart comes out as a signal of its own (the lone slot's, bit for bit), the rest are the mix, and together they are the whole mix") {
+	fmx::Controls c;
+	c.slot[0].level = 0.7f; // A: a sine in the mix
+	c.slot[1].kind = fmx::Kind::Basic;
+	c.slot[1].shapes = { 0.0f, 0.0f, 1.0f, 0.0f };
+	c.slot[1].coarseSemitones = 12.0f;
+	c.slot[1].level = 0.5f; // B: a saw an octave up
+	c.route[0].fm = 0.4f;   // B modulates A
+	fmx::Voice split = makeVoice(c);
+	split.setSplit(0b0010);
+	std::vector<float> mix(kTotal), apart(kTotal);
+	for (int at = 0; at < kTotal; at += 32) {
+		std::array<float*, 4> out { nullptr, apart.data() + at, nullptr, nullptr };
+		split.renderSplitMono(mix.data() + at, out.data(), 32);
+	}
+	// THE WHOLE MIX, unsplit: the same two slots through one decimator. The decimator is linear, so the pieces add up to it.
+	fmx::Voice whole = makeVoice(c);
+	const auto all = renderMono(whole, kTotal);
+	for (int i = 0; i < kTotal; ++i) {
+		REQUIRE(std::abs(mix[static_cast<size_t>(i)] + apart[static_cast<size_t>(i)] - all[static_cast<size_t>(i)]) < 2.0e-6f);
+	}
+	// THE SLOT APART IS B ALONE (B takes from nothing): the voice with B only in the mix, bit for bit.
+	fmx::Controls only = c;
+	only.slot[0].level = 0.0f;
+	only.route[0].fm = 0.0f;
+	fmx::Voice lone = makeVoice(only);
+	const auto loneB = renderMono(lone, kTotal);
+	CHECK(std::memcmp(apart.data(), loneB.data(), loneB.size() * sizeof(float)) == 0);
+	// AND THE MIX IS A, MODULATED BY B, WITH B OUT OF IT: non-vacuous, A is not a plain sine.
+	REQUIRE(*std::max_element(mix.begin(), mix.end()) > 0.1f);
+	// A SLOT APART THAT FALLS SILENT is exactly zero after the tail, and its own buffer says so.
+	c.slot[1].level = 0.0f;
+	c.route[0].fm = 0.0f;
+	split.setControls(c);
+	std::vector<float> m2(kTotal), a2(kTotal);
+	for (int at = 0; at < kTotal; at += 32) {
+		std::array<float*, 4> out { nullptr, a2.data() + at, nullptr, nullptr };
+		split.renderSplitMono(m2.data() + at, out.data(), 32);
+	}
+	for (int i = fmx::kRampHost + fmx::kSilentTail + 64; i < kTotal; ++i) {
+		REQUIRE(a2[static_cast<size_t>(i)] == 0.0f);
+	}
+}
+
+TEST_CASE("FM voice: slots kept apart in the stereo call are each ear's own, with Width turning the modulation over on the right") {
+	fmx::Controls c;
+	c.slot[0].level = 0.7f;
+	c.slot[1].kind = fmx::Kind::Basic;
+	c.slot[1].coarseSemitones = 12.0f;
+	c.slot[1].level = 0.5f;
+	c.route[0].fm = 0.5f;
+	c.width = 0.6f;
+	fmx::Voice split = makeVoice(c);
+	split.setSplit(0b0001); // A apart: it is the receiver, so its two ears differ
+	std::vector<float> mixL(kTotal), mixR(kTotal), aL(kTotal), aR(kTotal);
+	for (int at = 0; at < kTotal; at += 32) {
+		std::array<float*, 4> l { aL.data() + at, nullptr, nullptr, nullptr };
+		std::array<float*, 4> r { aR.data() + at, nullptr, nullptr, nullptr };
+		split.renderSplitStereo(mixL.data() + at, mixR.data() + at, l.data(), r.data(), 32);
+	}
+	fmx::Voice whole = makeVoice(c);
+	std::vector<float> wl(kTotal), wr(kTotal);
+	for (int at = 0; at < kTotal; at += 32) {
+		whole.renderStereo(wl.data() + at, wr.data() + at, 32);
+	}
+	for (int i = 0; i < kTotal; ++i) {
+		const auto k = static_cast<size_t>(i);
+		REQUIRE(std::abs(mixL[k] + aL[k] - wl[k]) < 2.0e-6f);
+		REQUIRE(std::abs(mixR[k] + aR[k] - wr[k]) < 2.0e-6f);
+	}
+	// THE EARS DIFFER (non-vacuous).
+	double diff = 0.0;
+	for (int i = 0; i < kTotal; ++i) {
+		diff = std::max(diff, static_cast<double>(std::abs(aL[static_cast<size_t>(i)] - aR[static_cast<size_t>(i)])));
+	}
+	CHECK(diff > 0.01);
+}

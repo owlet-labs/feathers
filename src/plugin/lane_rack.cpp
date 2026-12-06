@@ -24,21 +24,12 @@
 #include "device/latency.h"
 
 #include "backplane/block_context.h"
-#include "fx/fmrack/fm_rack_types.h"
 #include "plugin/device_registry.h"
 
 #include <algorithm>
 #include <span>
 
 namespace feathers {
-
-namespace fmrack = feathers::fx::fmrack;
-
-bool maySitInRoot(const device::Descriptor& desc) {
-	// **THE ONE SEAM THAT NAMES A DEVICE, AND IT IS TEMPORARY**: the root takes an oscillator-type source, which the SDK's descriptor will say by a trait (the engine side of this change adds it). Until the trait is merged this asks for the
-	// only source there is, the FM Rack; the stage that seats it as THE root replaces this line with the trait test and nothing else in the root road names a device.
-	return device::sameTag(desc.traits.tag, fmrack::kTraits.tag);
-}
 
 bool LaneRack::fits(const device::Descriptor& desc, size_t chain) {
 	if (chain == kRootChain) {

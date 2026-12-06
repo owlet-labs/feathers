@@ -61,7 +61,11 @@ inline constexpr size_t kLaneChain = 1;
 /// provisioned by the converger the same way) and is addressed by nothing a hand uses: every user verb is the strip's or the lane's, and the structural verbs refuse this chain. Empty, the rack is exactly what it was without it.
 inline constexpr size_t kRootChain = 2;
 /// **MAY THIS DEVICE SIT IN THE ROOT CHAIN?** An oscillator-type source — see the definition (lane_rack.cpp) for the one temporary line that decides it.
-bool maySitInRoot(const device::Descriptor& desc);
+inline bool maySitInRoot(const device::Descriptor& desc) noexcept {
+	// **THE ONE SEAM THAT NAMES A DEVICE, AND IT IS TEMPORARY**: the root takes an oscillator-type source, which the SDK's descriptor says by a trait (`Traits::source`). Until the FM Rack carries it, this asks for the only source there is by its tag; the stage
+	// that seats it as THE root replaces this line with the trait test. INLINE, in this header, so every target that compiles the bridge has it (the tools builds do not compile lane_rack.cpp).
+	return device::sameTag(desc.traits.tag, "fmrack");
+}
 /// HOW MANY CHAINS THE RECORD, ITS PUBLISHED STATE AND THE SYNTH'S STATE ARE BUILT WITH — one place, so the three cannot drift.
 inline constexpr size_t kFeathersChainCount = 3;
 

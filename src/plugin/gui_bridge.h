@@ -1149,10 +1149,10 @@ public:
 	/// the menu. An anchor that has left the chain appends.
 	size_t insertFxDeviceBefore(DeviceInstanceId anchor, const char* tag) noexcept;
 
-	/// **THE FM ENGINE'S HEAD DEVICE** (message thread). With the engine on FM, the first device of the fx lane is an FM Rack, which IS the engine: made here when the lane has none at its head (a fresh patch, a
-	/// loaded one that lacks it, or one a road past the verbs removed), with the default body of four sources, and switched on. With the engine on anything else it is switched OFF, not removed, so the
-	/// sources and routes the hand made are still there when FM returns. Returns whether the record changed. Only the head is managed: an FM Rack elsewhere in the lane is a device like any other.
-	bool provisionFmHead(bool fmEngine);
+	/// **THE ENGINE'S ROOT DEVICE, FOR THE FM ENGINE** (message thread). With the engine on FM, the root chain holds an FM Rack, which IS the engine: made here when the root is empty (a fresh patch, or a loaded one that lacks it), with the
+	/// default body of four sources, and switched on. With the engine on anything else it is switched OFF, not removed, so the sources and routes the hand made are still there when FM returns. Returns whether the record changed. Each
+	/// engine that becomes a root device will name its own seat the same way; the root's mechanics (`seatRoot`) are engine-neutral.
+	bool provisionRoot(bool fmEngine);
 	/// **THE ROOT CHAIN'S SEAT** (message thread). `seatRoot(tag, body)` puts the oscillator-type source `tag` names in the root chain — replacing what was there, or keeping it when it is the same kind (its settings stand) — filing `body` under it when one is
 	/// given, and returns its id, or `kNoInstance` when `tag` is not a source the root takes (`maySitInRoot`). `clearRoot()` empties it. These are the only roads in: the structural verbs (remove, move, insert) refuse the root chain, so no
 	/// hand-driven surface can reach it. Both return what changed through the record's ordinary publish.
@@ -1162,8 +1162,13 @@ public:
 	[[nodiscard]] DeviceInstanceId rootDevice() const noexcept;
 	/// WHETHER `id` is the root chain's device.
 	[[nodiscard]] bool isRootDevice(DeviceInstanceId id) const noexcept { return id != kNoInstance && id == rootDevice(); }
-	/// WHETHER `id` is the FM head while the engine is FM: the lane's first device, an FM Rack. The structural verbs refuse to remove it or move it, and refuse a device placed ahead of it.
-	[[nodiscard]] bool isFmHead(DeviceInstanceId id) const noexcept;
+	/// THE ROOT DEVICE'S CONTROLS, for its host (`BridgeDeviceHost` answers by id and lands here for the root): the base field, the field as modulation left it (published once a block by the editor's readings, `publishModulatedRoot`),
+	/// and how many fields the row has.
+	[[nodiscard]] float rootFieldAt(size_t control) const noexcept;
+	[[nodiscard]] float rootModulatedFieldAt(size_t control) const noexcept;
+	[[nodiscard]] size_t rootFieldsPresent() const noexcept;
+	/// AUDIO THREAD OR MAIN: the root's modulated row (`Synth::modulatedRoot`), once a block.
+	void publishModulatedRoot(const DeviceRow& row) noexcept;
 
 	/// REMOVE THE DEVICE AT POSITION `slot`, CLOSING THE GAP BEHIND IT. False if there is nothing there.
 	///
@@ -1952,7 +1957,7 @@ private:
 	/// and the audio thread takes what it publishes whole (`publishedChains()`), so there is no ordering
 	/// to defend. `FxChain` and `ModRack` are views of it now.
 	rack::ChainRecord chains_ { feathersAxes(), kFeathersChainCapacities, hostCatalogue(), ids_,
-		                        &detail::maySourceRouteToIgnoringDevice };
+		                        &detail::maySourceRouteToIgnoringDevice, kRootChain };
 	/// THE HOST SLOTS (`slotPool()`, `slotBus()`, ...) over the record above, which it names and so must
 	/// follow. Empty until something maps a control: defaults are T8's.
 	rack::SlotOwner slots_ { chains_ };
@@ -2165,6 +2170,8 @@ private:
 	};
 
 	backplane::ChunkedPool<FxTelemetry> fxTelemetry_ { kMaxFxSlots };
+	/// THE ROOT DEVICE'S OWN TELEMETRY CELL (its modulated row): the lane's are by position and the root has none.
+	FxTelemetry rootTelemetry_;
 	backplane::ChunkedPool<RackTelemetry> rackTelemetry_ { kMaxRackSlots };
 
 	/// **SECONDS PER BEAT, OR ZERO FOR "NO TEMPO"** — one number for the whole rack, published with the

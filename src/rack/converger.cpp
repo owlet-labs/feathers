@@ -634,8 +634,9 @@ void Converger::dropPending() noexcept {
 
 bool Converger::wantsVoices(const device::Descriptor& desc, const DeviceState& row, const ChainState& state,
                             size_t voices) noexcept {
-	// A SOURCE DEVICE (the root chain's oscillator type) IS PER VOICE WHENEVER THE HOST HAS VOICES, whatever a Poly switch says (it has none): the engine runs it ahead of the lane, once per voice.
-	if (voices > 0 && desc.audio != nullptr && desc.traits.source) {
+	// A SOURCE DEVICE (the root chain's oscillator type) IS PER VOICE WHENEVER THE HOST HAS VOICES, whatever a Poly switch says (it has none): the engine runs it ahead of the lane, once per voice. A TWO-STAGE source (a container
+	// that runs this engine's two stages inside itself on ONE instance, `beginPerVoiceBlock`) keeps its voices inside, so it is given no instance per voice.
+	if (voices > 0 && desc.audio != nullptr && desc.traits.source && desc.audio->beginPerVoiceBlock == nullptr) {
 		return true;
 	}
 	if (voices == 0 || desc.audio == nullptr || desc.traits.perVoiceControl < 0) {
@@ -1187,7 +1188,8 @@ void Converger::converge(const ChainState& want, uint32_t published) {
 			if (arrived == nullptr) {
 				continue;
 			}
-			const size_t slot = engine_.adoptDevice(engine_.chainLength(), std::move(arrived->provision), row.instanceId);
+			// A SOURCE ARRIVES FIRST: the engine's graph holds it ahead of every audio device and refuses it anywhere else, so it is not appended behind the lane's.
+			const size_t slot = engine_.adoptDevice(desc->traits.source ? 0 : engine_.chainLength(), std::move(arrived->provision), row.instanceId);
 			if (slot < live_.size()) {
 				live_[slot] = Identity { desc, row.tag, row.instanceId, 0 };
 			}

@@ -40,6 +40,10 @@ bool LaneRack::fits(const device::Descriptor& desc, size_t chain) {
 	// engine needed: it ticks the modulators and walks the notes of every chain., so the lane is the standalone rack's chain
 	// (`Converger::fitsAnywhere`), and a Tracker in it governs the bus devices after it.
 	// A CONTAINER THAT CARRIES NOTES (a Rack, backlog RN) is an fx-lane device still, never a strip one.
+	// A SOURCE SITS IN THE ROOT AND NOWHERE ELSE: neither the lane nor the strip takes one.
+	if (desc.traits.source) {
+		return false;
+	}
 	return chain == kLaneChain ? maySitInLane(desc)
 	                           : (desc.mod != nullptr || (desc.notes != nullptr && desc.container == nullptr));
 }

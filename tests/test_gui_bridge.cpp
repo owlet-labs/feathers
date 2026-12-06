@@ -7368,6 +7368,9 @@ TEST_CASE("every device this build ships carries its whole row through a save an
 	// seat it, write a distinct value into EVERY declared field, save the block, load it, and compare
 	// the whole row — tag, serial, lane, fieldsPresent and every field.
 	for (const feathers::device::Descriptor& desc : feathers::kDevices) {
+		if (desc.traits.source) {
+			continue; // a source sits in the root chain, not the lane this sweep builds (test_root_chain holds it)
+		}
 		// AS A STRING, because a `const char*` capture prints as a pointer-shaped `1` and a sweep
 		// whose failure does not say WHICH device is a sweep you have to re-run by hand to read.
 		const std::string deviceName(desc.traits.name);
@@ -7466,6 +7469,9 @@ TEST_CASE("every control every device declares modulatable is routable, and the 
 	// gap between a control index and an ordinal this build contains — and the control index is what
 	// goes in the file while the ordinal is what addresses the matrix.
 	for (const feathers::device::Descriptor& desc : feathers::kDevices) {
+		if (desc.traits.source) {
+			continue; // a source sits in the root chain, not the lane this sweep builds (test_root_chain holds it)
+		}
 		// AS A STRING, because a `const char*` capture prints as a pointer-shaped `1` and a sweep
 		// whose failure does not say WHICH device is a sweep you have to re-run by hand to read.
 		const std::string deviceName(desc.traits.name);
@@ -7576,6 +7582,9 @@ TEST_CASE("every output every device declares is a source, and the slack past it
 	// reading did — so it is the half most worth asking of every device rather than of the two that
 	// happened to have outputs when it was written.
 	for (const feathers::device::Descriptor& desc : feathers::kDevices) {
+		if (desc.traits.source) {
+			continue; // a source sits in the root chain, not the lane this sweep builds (test_root_chain holds it)
+		}
 		// AS A STRING, because a `const char*` capture prints as a pointer-shaped `1` and a sweep
 		// whose failure does not say WHICH device is a sweep you have to re-run by hand to read.
 		const std::string deviceName(desc.traits.name);
@@ -7681,6 +7690,9 @@ TEST_CASE("a hand's value is coerced by the control's own declaration, for every
 	// independent restatement: the declaration is the device's, the coercion is the bridge's, and
 	// the case is that the second honours the first.
 	for (const feathers::device::Descriptor& desc : feathers::kDevices) {
+		if (desc.traits.source) {
+			continue; // a source sits in the root chain, not the lane this sweep builds (test_root_chain holds it)
+		}
 		if (!feathers::maySitInAudioChain(desc)) {
 			continue; // the rack has no generic control road; see the note in the next case
 		}

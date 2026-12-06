@@ -62,9 +62,9 @@ inline constexpr size_t kLaneChain = 1;
 inline constexpr size_t kRootChain = 2;
 /// **MAY THIS DEVICE SIT IN THE ROOT CHAIN?** An oscillator-type source — see the definition (lane_rack.cpp) for the one temporary line that decides it.
 inline bool maySitInRoot(const device::Descriptor& desc) noexcept {
-	// **THE ONE SEAM THAT NAMES A DEVICE, AND IT IS TEMPORARY**: the root takes an oscillator-type source, which the SDK's descriptor says by a trait (`Traits::source`). Until the FM Rack carries it, this asks for the only source there is by its tag; the stage
-	// that seats it as THE root replaces this line with the trait test. INLINE, in this header, so every target that compiles the bridge has it (the tools builds do not compile lane_rack.cpp).
-	return device::sameTag(desc.traits.tag, "fmrack");
+	// THE ROOT TAKES AN OSCILLATOR-TYPE SOURCE — what the descriptor says by its trait, and nothing in this road names a device. (The graph refuses the same two ways: a non-source in the root, a source outside it.)
+	// INLINE, in this header, so every target that compiles the bridge has it (the tools builds do not compile lane_rack.cpp).
+	return desc.traits.source;
 }
 /// HOW MANY CHAINS THE RECORD, ITS PUBLISHED STATE AND THE SYNTH'S STATE ARE BUILT WITH — one place, so the three cannot drift.
 inline constexpr size_t kFeathersChainCount = 3;

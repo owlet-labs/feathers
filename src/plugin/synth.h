@@ -840,6 +840,8 @@ public:
 	///
 	/// Costs nothing to produce, for exactly the reason stated at `modulatedRack()`.
 	const FxChain& modulatedFxChain() const noexcept { return modulatedFx_; }
+	/// THE ROOT DEVICE'S ROW AS MODULATION LEFT IT (an empty row when there is no root), for the editor — the root is in no view of the lane.
+	const DeviceRow& modulatedRoot() const noexcept { return modulatedRoot_; }
 
 	/// **THE RIGHT EAR OF ONE FX POSITION'S CONTROLS** (backlog KU): fills `out[c]` for every control a stereo route
 	/// reaches and returns which ones. An empty mask — a mono position — writes nothing.
@@ -1917,6 +1919,7 @@ private:
 	/// And the lane's, on the same terms — see modulatedFxChain(). `applyParams` has to build it to
 	/// drive the runner, so this is a kept copy rather than extra work.
 	FxChain modulatedFx_ {};
+	DeviceRow modulatedRoot_ {};
 
 	/// **A GROWTH IN FLIGHT** — see `requestChainCapacity`. Built and owned by the main thread; the drain only
 	/// swaps contents with it. One at a time: Idle, then Pending (built, waiting for a drain), then Taken

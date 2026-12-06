@@ -14,9 +14,9 @@
  * You should have received a copy of the GNU General Public License along with this program.
  * If not, see <https://www.gnu.org/licenses/>.
  */
-// THE FM ENGINE'S STAGE, over the FM Rack at the head of the fx lane: every control of the engine (a lane's FM Source and the rack's own) is on it once and nothing else is, a card shows its slot's kind and the
+// THE FM ENGINE'S STAGE, over the FM Rack in the root chain: every control of the engine (a lane's FM Source and the rack's own) is on it once and nothing else is, a card shows its slot's kind and the
 // controls that kind has, the controls fit and do not overlap at the sizes the editor gives the stage, the wave pictures are the shapes the controls mix (by value), a drag on a knob writes the device's field, and
-// the stage follows the record (a lane that loses or gains its source rebuilds it). The head is made by the bridge (`provisionFmHead`) and its body is loaded into a running holder, as the plugin's
+// the stage follows the record (a lane that loses or gains its source rebuilds it). The root is made by the bridge (`provisionRoot`) and its body is loaded into a running holder, as the plugin's
 // provisioning does, so the stage reads what it reads in the editor.
 
 #include "fixtures.h"
@@ -47,8 +47,8 @@ struct Head {
 	DeviceInstanceId id = kNoInstance;
 
 	explicit Head(ParamBridge& b) : bridge(b) {
-		(void)bridge.provisionFmHead(true); // made if the record has none
-		id = bridge.chainRecord().deviceAt(feathers::kLaneChain, 0);
+		(void)bridge.provisionRoot(true); // made if the record has none
+		id = bridge.rootDevice();
 		REQUIRE(id != kNoInstance);
 		const device::AudioOps& ops = fr::kAudioOps;
 		storage = ::operator new(ops.stateBytes, std::align_val_t(ops.stateAlign));
@@ -401,18 +401,19 @@ TEST_CASE("fm stage: a lane's cell follows the record: no source says so, and a 
 	CHECK(f.head.lane(0)->fieldAt(second, static_cast<size_t>(fs::Param::Level)) == doctest::Approx(0.25));
 }
 
-TEST_CASE("fm head: the bridge makes it first in the lane with the default body, keeps it while the engine is FM, and switches it off, never removes it, when the engine leaves") {
+TEST_CASE("fm root: the bridge seats it in the root chain with the default body, keeps it while the engine is FM, and switches it off, never removes it, when the engine leaves; the lane is untouched") {
 	ParamBridge bridge;
 	const size_t before = bridge.chainRecord().length(feathers::kLaneChain);
-	CHECK(!bridge.provisionFmHead(false)); // nothing to switch off, and nothing is made for another engine
-	CHECK(bridge.chainRecord().length(feathers::kLaneChain) == before);
-	CHECK(bridge.provisionFmHead(true));
-	REQUIRE(bridge.chainRecord().length(feathers::kLaneChain) == before + 1);
-	const DeviceInstanceId head = bridge.chainRecord().deviceAt(feathers::kLaneChain, 0);
+	CHECK(!bridge.provisionRoot(false)); // nothing to switch off, and nothing is made for another engine
+	CHECK(bridge.rootDevice() == kNoInstance);
+	CHECK(bridge.provisionRoot(true));
+	CHECK(bridge.chainRecord().length(feathers::kLaneChain) == before); // the lane is the user's alone
+	REQUIRE(bridge.chainRecord().length(feathers::kRootChain) == 1);
+	const DeviceInstanceId head = bridge.rootDevice();
 	CHECK(device::sameTag(bridge.chainRecord().rowOf(head).tag.data(), fr::kTraits.tag));
 	CHECK(bridge.fxBodies().has(head));
-	CHECK(!bridge.provisionFmHead(true)); // idempotent
-	CHECK(bridge.chainRecord().length(feathers::kLaneChain) == before + 1);
+	CHECK(!bridge.provisionRoot(true)); // idempotent
+	CHECK(bridge.chainRecord().length(feathers::kRootChain) == 1);
 	feathers::BridgeDeviceHost host(bridge);
 	const size_t enabled = static_cast<size_t>(fr::Param::Enabled);
 	CHECK(host.fieldAt(head, enabled) == 1.0f);
@@ -428,39 +429,42 @@ TEST_CASE("fm head: the bridge makes it first in the lane with the default body,
 			CHECK(running.lane(lane)->fieldAt(source, static_cast<size_t>(fs::Param::Enabled)) == 1.0f);
 		}
 	}
-	CHECK(bridge.provisionFmHead(false));
+	CHECK(bridge.provisionRoot(false));
 	CHECK(host.fieldAt(head, enabled) == 0.0f);
-	CHECK(bridge.chainRecord().deviceAt(feathers::kLaneChain, 0) == head); // switched off, not removed
-	CHECK(bridge.provisionFmHead(true));
+	CHECK(bridge.rootDevice() == head); // switched off, not removed
+	CHECK(bridge.provisionRoot(true));
 	CHECK(host.fieldAt(head, enabled) == 1.0f);
-	CHECK(bridge.chainRecord().deviceAt(feathers::kLaneChain, 0) == head);
+	CHECK(bridge.rootDevice() == head);
 }
 
-TEST_CASE("fm head: while the engine is FM it is pinned first in the lane: it cannot be removed or moved, nothing goes ahead of it; on another engine it is an ordinary device") {
+TEST_CASE("fm root: it is in the root chain, not the lane: no lane verb reaches it, the lane takes no FM Rack, and the host answers its controls by id") {
 	ParamBridge bridge;
-	ParamSet params;
-	params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(feathers::OscType::Fm));
-	bridge.publish(params);
-	bridge.refresh();
-	REQUIRE(bridge.provisionFmHead(true));
-	const DeviceInstanceId head = bridge.chainRecord().deviceAt(feathers::kLaneChain, 0);
-	CHECK(bridge.isFmHead(head));
-	REQUIRE(bridge.addFxDevice("clip") != feathers::kNoPosition); // a device at the end of the lane
+	REQUIRE(bridge.provisionRoot(true));
+	const DeviceInstanceId head = bridge.rootDevice();
+	CHECK(bridge.isRootDevice(head));
+	CHECK(bridge.fxSlotOf(head) == feathers::kNoPosition); // a lane position names the user's devices only
 	const size_t length = bridge.chainRecord().length(feathers::kLaneChain);
-	CHECK(!bridge.removeFxDevice(0));
-	CHECK(!bridge.moveFxDevice(0, 1));
-	CHECK(!bridge.moveFxDevice(1, 0)); // nothing takes its place
-	CHECK(bridge.insertFxDeviceBefore(head, "clip") == feathers::kNoPosition);
-	CHECK(bridge.chainRecord().length(feathers::kLaneChain) == length);
-	CHECK(bridge.chainRecord().deviceAt(feathers::kLaneChain, 0) == head);
-	// A DEVICE AFTER IT IS THE USER'S, and the post-source devices of a lane are in the head's own lanes (not here).
-	CHECK(bridge.removeFxDevice(1));
-	// ANOTHER ENGINE: the head is an ordinary device.
-	params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(feathers::OscType::Additive));
-	bridge.publish(params);
-	bridge.refresh();
-	CHECK(!bridge.isFmHead(head));
-	CHECK(bridge.removeFxDevice(0));
+	while (bridge.removeFxDevice(0)) {
+	}
+	CHECK(bridge.rootDevice() == head);
+	CHECK(bridge.addFxDevice(fr::kTraits.tag) == feathers::kNoPosition); // a source sits in the root and nowhere else
+	CHECK(bridge.addFxDevice("clip") == 0);
+	CHECK(bridge.rootDevice() == head);
+	(void)length;
+	// THE HOST ANSWERS THE ROOT'S CONTROLS BY ITS ID: a write lands, and the base reads back.
+	feathers::BridgeDeviceHost host(bridge);
+	const size_t master = static_cast<size_t>(fr::Param::Master);
+	host.setField(head, master, 0.25f);
+	CHECK(host.fieldAt(head, master) == doctest::Approx(0.25f));
+	CHECK(host.fieldsPresentAt(head) == bridge.rootFieldsPresent());
+	CHECK(host.fieldsPresentAt(head) > master);
+	// AND ITS MODULATED READING, before anything publishes one, is the base (unmodulated is not silent); once the editor's readings publish the row, it is that row's.
+	CHECK(host.modulatedFieldAt(head, master) == doctest::Approx(0.25f));
+	feathers::DeviceRow published;
+	published.fieldsPresent = host.fieldsPresentAt(head);
+	published.field[master] = 0.5f;
+	bridge.publishModulatedRoot(published);
+	CHECK(host.modulatedFieldAt(head, master) == doctest::Approx(0.5f));
 }
 
 TEST_CASE("fm stage: the lanes view is where a device is added after a source: each shown lane is a column of its cards, and an add lands after the source, in that lane alone") {

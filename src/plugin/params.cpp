@@ -977,7 +977,7 @@ constexpr ParamDesc kParams[] = {
     {ParamId::Macro7, "Macro 7", "Macros", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}},
     {ParamId::Macro8, "Macro 8", "Macros", 0.0, 1.0, 0.0, kContinuous, ParamUnit::Percent, {}},
 
-    // THE FM ENGINE'S HOST CONTROLS ARE GONE (2026-12-06): the engine is the FM Rack at the head of the fx lane and its sources' own controls (see kCoreRetiredKeys).
+    // THE FM ENGINE'S HOST CONTROLS ARE GONE (2026-12-06): the engine is the FM Rack in the root chain and its sources' own controls (see kCoreRetiredKeys).
 
 
     // THE FX LANE'S FIRST TENANT HAS LEFT THIS TABLE. Its eleven rows sat here until the filter was

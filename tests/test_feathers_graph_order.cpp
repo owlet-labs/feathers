@@ -271,7 +271,8 @@ std::vector<const char*> modulatorTags() {
 std::vector<const char*> audioTags() {
 	std::vector<const char*> out;
 	for (const device::Descriptor& d : kDevices) {
-		if (d.audio != nullptr) {
+		// A SOURCE SITS IN THE ROOT CHAIN AND NOT IN THE LANE these sweeps build: its own cases are test_root_chain's.
+		if (d.audio != nullptr && !d.traits.source) {
 			out.push_back(d.traits.tag);
 		}
 	}

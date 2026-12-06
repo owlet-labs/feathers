@@ -31,7 +31,7 @@
 // `--vowel 1` stands in vowel country, where every note bakes a vowel (voice stacking step 4 shares that bake).
 // `--stand P` routes the Stack Index into Pos X at P per mille, so each part hears its own stand (step 4).
 // `--fresh 1` deals every note Random Fresh stands; `--width 1` turns on terrain stereo with two wide sounds (step 4c).
-// `--engine fm` and `fmfull` build the FM engine as it is since S4: the FM Rack at the head of the lane (made as the plugin's beat makes it) with a typical patch (A saw+sine,
+// `--engine fm` and `fmfull` build the FM engine as it is since S4: the FM Rack in the root chain (made as the plugin's beat makes it) with a typical patch (A saw+sine,
 // B a sine modulator at a fifth, D a sub at 0.3, FM 0.6 from B into A) or everything on (all four shapes in A and B, noise, sub, FM from B, C and D, AM and ring from B), so the price is the rack's.
 // `--engine v5|additive` sets Osc Type (v5, the default, leaves every older invocation unchanged); `--drawer 1` sets
 // a representative drawer through its real params (Filter LP resonant, Comb, Tilt, Odd/Even on, priced with the
@@ -697,7 +697,7 @@ int main(int argc, char** argv) {
 #ifndef BENCH_OLD_API
 	// THE FM ENGINE'S SOUND IS THE FM RACK AT THE HEAD OF THE LANE (S4): made here as the plugin's beat makes it, then given the patch the old `--engine fm` and `fmfull` set through the params.
 	if (o.additive >= 4) {
-		(void)bridge.provisionFmHead(true);
+		(void)bridge.provisionRoot(true);
 	}
 #endif
 	handOff(bridge, params, synth);
@@ -705,7 +705,7 @@ int main(int argc, char** argv) {
 	if (o.additive >= 4) {
 		namespace fr = feathers::fx::fmrack;
 		namespace fsrc = feathers::fx::fmsource;
-		const feathers::DeviceInstanceId head = bridge.fxDeviceAt(0);
+		const feathers::DeviceInstanceId head = bridge.rootDevice();
 		void* surface = bridge.fxBodies().surfaceOf(head);
 		if (surface == nullptr) {
 			std::fprintf(stderr, "bench_render: the FM head was not built\n");

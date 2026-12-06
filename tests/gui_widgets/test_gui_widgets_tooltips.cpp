@@ -794,6 +794,9 @@ TEST_CASE("a hovered control shows its declared tooltip after the delay, on six 
 		CAPTURE(std::string(want.tag));
 		ModFixture f;
 		const device::Descriptor& desc = descriptorByTag(want.tag);
+		if (desc.traits.source) {
+			continue; // a source sits in the root chain, not the lane this sweep places devices in
+		}
 		const Placed placed = place(f, desc);
 		REQUIRE(placed.card != nullptr);
 		visage::Frame* leaf = nullptr;
@@ -1326,6 +1329,9 @@ TEST_CASE("the parts a card draws itself answer with their controls' tooltips") 
 		CAPTURE(std::string(want.tag));
 		ModFixture f;
 		const device::Descriptor& desc = descriptorByTag(want.tag);
+		if (desc.traits.source) {
+			continue; // a source sits in the root chain, not the lane this sweep places devices in
+		}
 		const Placed placed = place(f, desc);
 		REQUIRE(placed.card != nullptr);
 		std::map<std::string, visage::Point> said;
@@ -1381,6 +1387,7 @@ TEST_CASE("every hoverable control on every card shows its tooltip, and a press 
 	// reassigned after it, fails here by name; a new device is enrolled by being registered.
 	SweepTally tally;
 	size_t devices = 0;
+	size_t sources = 0; // devices that sit in the root chain, which this lane sweep does not place
 	// **DEVICES WITH NO CARD IN THIS BUILD, BY NAME — and today there are none.** Every registered device
 	// gets a card in one lane or the other; a tag added here is a stated exemption, and a device missing
 	// a card while not listed fails rather than being skipped.
@@ -1389,6 +1396,10 @@ TEST_CASE("every hoverable control on every card shows its tooltip, and a press 
 		const std::string tag = desc.traits.tag;
 		CAPTURE(tag);
 		ModFixture f;
+		if (desc.traits.source) {
+			++sources;
+			continue; // a source sits in the root chain, not the lane this sweep places devices in
+		}
 		const Placed placed = place(f, desc);
 		if (placed.card == nullptr) {
 			CHECK_MESSAGE(kNoCard.count(tag) == 1, "a registered device the editor built no card for");
@@ -1402,7 +1413,7 @@ TEST_CASE("every hoverable control on every card shows its tooltip, and a press 
 		// (EXCEPT A DEVICE WHOSE EVERY CONTROL IS HIDDEN UNTIL IT IS BOUND TO SOMETHING: the hosted Plugin's bank, by the honesty rule.)
 		CHECK((tally.sources > before || tag == "plugin"));
 	}
-	CHECK(devices == kDeviceCount - kNoCard.size());
+	CHECK(devices + sources == kDeviceCount - kNoCard.size());
 	MESSAGE("cards: " << devices << " devices, " << tally.sources << " hovered, " << tally.pressed << " pressed, " << tally.allowed << " allow-listed, " << tally.named << " named in full");
 	CHECK(tally.sources > 100);
 	CHECK(tally.pressed > 50);
@@ -1420,6 +1431,9 @@ TEST_CASE("every hoverable control on every expanded view shows its tooltip, and
 		}
 		ModFixture f;
 		ui::WidgetRegistry registry;
+		if (desc.traits.source) {
+			continue; // a source sits in the root chain, not the lane this sweep places devices in
+		}
 		const Placed placed = place(f, desc);
 		if (placed.device == kNoInstance) {
 			continue;
@@ -1605,6 +1619,9 @@ TEST_CASE("a device's window offers every control its card offers") {
 		}
 		ModFixture f;
 		ui::WidgetRegistry registry;
+		if (desc.traits.source) {
+			continue; // a source sits in the root chain, not the lane this sweep places devices in
+		}
 		const Placed placed = place(f, desc);
 		REQUIRE(placed.device != kNoInstance);
 		REQUIRE(placed.card != nullptr);
@@ -1845,6 +1862,9 @@ TEST_CASE("no caption on any device card or window is elided at its default size
 		}
 		ModFixture f;
 		ui::WidgetRegistry registry;
+		if (desc.traits.source) {
+			continue; // a source sits in the root chain, not the lane this sweep places devices in
+		}
 		const Placed placed = place(f, desc);
 		REQUIRE(placed.device != kNoInstance);
 		REQUIRE(placed.card != nullptr);
@@ -1937,6 +1957,9 @@ TEST_CASE("type-in: every knob and value box on every device opens its field on 
 		}
 		ModFixture f;
 		ui::WidgetRegistry registry;
+		if (desc.traits.source) {
+			continue; // a source sits in the root chain, not the lane this sweep places devices in
+		}
 		const Placed placed = place(f, desc);
 		REQUIRE(placed.device != kNoInstance);
 		REQUIRE(placed.card != nullptr);
@@ -2822,6 +2845,9 @@ TEST_CASE("backlog MK: every audio device's card carries its output meter in the
 		const std::string tag = desc.traits.tag;
 		CAPTURE(tag);
 		ModFixture f;
+		if (desc.traits.source) {
+			continue; // a source sits in the root chain, not the lane this sweep places devices in
+		}
 		const Placed placed = place(f, desc);
 		REQUIRE(placed.card != nullptr);
 		auto* lane = findInTree<ui::FxLane>(f.root);
@@ -3091,6 +3117,9 @@ TEST_CASE("full name: every shortened or cut label on every card in a HORIZONTAL
 		const std::string tag = desc.traits.tag;
 		CAPTURE(tag);
 		ModFixture f;
+		if (desc.traits.source) {
+			continue; // a source sits in the root chain, not the lane this sweep places devices in
+		}
 		const Placed placed = place(f, desc);
 		if (placed.card == nullptr) {
 			continue;
@@ -3290,6 +3319,9 @@ TEST_CASE("an amount-only h fader (FaderPill) resets to its default on a double-
 		CAPTURE(tag);
 		ModFixture f;
 		ui::WidgetRegistry registry;
+		if (desc.traits.source) {
+			continue; // a source sits in the root chain, not the lane this sweep places devices in
+		}
 		const Placed placed = place(f, desc);
 		if (placed.card != nullptr) {
 			(void)placed.card->update();
@@ -3415,6 +3447,9 @@ TEST_CASE("every modulatable face glows for an armed source and shows a routed m
 		const bool assertHere = kAllStates.count(tag) > 0; // every state walked, and Go-by-name bookkeeping
 		ModFixture f;
 		ui::WidgetRegistry registry;
+		if (desc.traits.source) {
+			continue; // a source sits in the root chain, not the lane this sweep places devices in
+		}
 		const Placed placed = place(f, desc);
 		REQUIRE(placed.device != kNoInstance);
 		REQUIRE(placed.card != nullptr);
@@ -4031,6 +4066,9 @@ TEST_CASE("a gate's relayout is a resize's: every card and window, every gate va
 		}
 		ModFixture f;
 		ui::WidgetRegistry registry;
+		if (desc.traits.source) {
+			continue; // a source sits in the root chain, not the lane this sweep places devices in
+		}
 		const Placed placed = place(f, desc);
 		REQUIRE(placed.device != kNoInstance);
 		REQUIRE(placed.card != nullptr);
@@ -4151,6 +4189,9 @@ TEST_CASE("a card takes the wheel only when it is focused: every device's card, 
 	for (const device::Descriptor& desc : kDevices) {
 		const std::string tag = desc.traits.tag;
 		ModFixture f;
+		if (desc.traits.source) {
+			continue; // a source sits in the root chain, not the lane this sweep places devices in
+		}
 		const Placed placed = place(f, desc);
 		if (placed.device == kNoInstance || placed.card == nullptr) {
 			continue;

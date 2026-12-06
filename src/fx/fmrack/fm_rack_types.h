@@ -107,6 +107,8 @@ inline constexpr device::Traits kTraits {
 	.perVoiceControl = -1,
 	.enableControl = static_cast<int>(Param::Enabled),
 	.tags = kTags,
+	// AN OSCILLATOR-TYPE SOURCE: it sits in the root chain and nowhere else, and runs first, per voice.
+	.source = true,
 	// ITS OWN CHAINS ARE ITS LANES: no pre or post chain, no furniture.
 	.siteLanes = device::Traits::SiteLanes::None,
 };

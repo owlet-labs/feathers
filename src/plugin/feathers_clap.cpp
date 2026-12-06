@@ -1576,7 +1576,7 @@ protected:
 		try {
 			const bool fm = params_.oscType() == OscType::Fm;
 			if (fm || fmWas_) {
-				(void)bridge_.provisionFmHead(fm);
+				(void)bridge_.provisionRoot(fm);
 			}
 			fmWas_ = fm;
 		}

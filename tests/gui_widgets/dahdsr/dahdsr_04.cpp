@@ -1378,7 +1378,8 @@ TEST_CASE("the fx lane's (+) offers what the DEVICES say can render audio, and e
 		const bool stripOffers = d.outputCount() > 0 && feathers::belongsInModulationRack(d);
 		CAPTURE(std::string(d.traits.name));
 		// A DEVICE NO ADD MENU OFFERS (the hosted Plugin) is in the registry and not in the offer.
-		CHECK(isOffered == (!feathers::device::unlistedInAddMenus(d) && (d.audio != nullptr || stripOffers)));
+		// A SOURCE SITS IN THE ROOT CHAIN and is offered by no menu.
+		CHECK(isOffered == (!feathers::device::unlistedInAddMenus(d) && !d.traits.source && (d.audio != nullptr || stripOffers)));
 		audio += isOffered && d.audio != nullptr ? 1 : 0;
 		modulators += isOffered && d.audio == nullptr ? 1 : 0;
 	}

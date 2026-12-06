@@ -343,10 +343,10 @@ void FmStage::tearDown() {
 /// WHAT THE STAGE IS BUILT FROM: the head's identity and running instance, and each lane's first source and its host. Zero for no head.
 uint64_t FmStage::structure() const {
 	const rack::ChainRecord& record = bridge_.chainRecord();
-	if (record.length(kLaneChain) == 0) {
+	const DeviceInstanceId head = bridge_.rootDevice();
+	if (head == kNoInstance) {
 		return 0;
 	}
-	const DeviceInstanceId head = record.deviceAt(kLaneChain, 0);
 	const rack::DeviceState& row = record.rowOf(head);
 	if (!row.live() || !device::sameTag(row.tag.data(), fmrack::kTraits.tag)) {
 		return 0;
@@ -378,13 +378,12 @@ uint64_t FmStage::structure() const {
 }
 
 void FmStage::build() {
-	const rack::ChainRecord& record = bridge_.chainRecord();
 	builtStructure_ = structure();
 	++rebuilds_;
 	if (builtStructure_ == 0) {
 		return;
 	}
-	head_ = record.deviceAt(kLaneChain, 0);
+	head_ = bridge_.rootDevice();
 	surface_ = bridge_.fxBodies().surfaceOf(head_);
 	seated_ = true;
 	for (int s = 0; s < 4; ++s) {

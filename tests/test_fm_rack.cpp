@@ -38,6 +38,7 @@
 #include <cstdint>
 #include <cstring>
 #include <new>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -75,7 +76,13 @@ struct Holder {
 	Holder(const Holder&) = delete;
 	Holder& operator=(const Holder&) = delete;
 	void setMaster(float master, bool enabled) {
-		const fr::Row row = fr::rowOf(fr::Settings { enabled, master });
+		fr::Settings s;
+		s.enabled = enabled;
+		s.master = master;
+		set(s);
+	}
+	void set(const fr::Settings& s) {
+		const fr::Row row = fr::rowOf(s);
 		fr::kAudioOps.setFields(storage, row.data(), row.size());
 	}
 	/// AN FM SOURCE IN LANE `lane`, with `s` as its row.
@@ -144,6 +151,58 @@ std::vector<float> reference(const fs::Settings& s, float pitch, size_t voice) {
 	return out;
 }
 
+/// THE FOUR SLOTS AS ONE VOICE, the oracle for the joint render: `slots[i]` is lane i's row (none = Off), the routes, master, width and snap as the holder is told them.
+struct Joint {
+	std::array<const fs::Settings*, 4> slot {};
+	fr::Settings holder {};
+};
+
+std::pair<std::vector<float>, std::vector<float>> referenceJoint(const Joint& j, float pitch, size_t voice) {
+	fmx::Controls c;
+	for (size_t i = 0; i < 4; ++i) {
+		fmx::SlotControls& slot = c.slot[i];
+		slot.kind = fmx::Kind::Off;
+		slot.level = 0.0f;
+		if (j.slot[i] != nullptr) {
+			const fs::Settings& s = *j.slot[i];
+			slot.kind = s.kind == 1 ? fmx::Kind::Noise : s.kind == 2 ? fmx::Kind::Sub : fmx::Kind::Basic;
+			slot.shapes = { s.sine, s.triangle, s.saw, s.square };
+			slot.coarseSemitones = s.coarse;
+			slot.fineCents = s.fine;
+			slot.level = s.level;
+			slot.phaseTurns = s.phase;
+			slot.color = s.color;
+			slot.octave = -s.octave;
+		}
+	}
+	// THE ROUTES, restated: pair p is (receiver, source); the voice's order is A<-B, A<-C, A<-D, B<-C, B<-D, C<-D.
+	const int cell[6] = { 0, 1, 2, 3, 4, 5 };
+	for (size_t p = 0; p < 6; ++p) {
+		c.route[static_cast<size_t>(cell[p])] = { j.holder.route[p][0], j.holder.route[p][1], j.holder.route[p][2] };
+	}
+	c.master = j.holder.master;
+	c.width = j.holder.width;
+	c.snap = j.holder.snap;
+	fmx::Voice v;
+	v.setSampleRate(kRate);
+	v.reset();
+	v.setControls(c);
+	v.noteOn(hzOf(pitch), fs::noiseSeedFor(voice, pitch));
+	std::vector<float> l(kTotal), r(kTotal);
+	for (int at = 0; at < kTotal; at += fmx::kMaxHost) {
+		if (j.holder.width > 0.0f) {
+			v.renderStereo(l.data() + at, r.data() + at, fmx::kMaxHost);
+		}
+		else {
+			v.renderMono(l.data() + at, fmx::kMaxHost);
+		}
+	}
+	if (j.holder.width <= 0.0f) {
+		r = l;
+	}
+	return { l, r };
+}
+
 fs::Settings sawMix() {
 	fs::Settings s;
 	s.sine = 0.4f;
@@ -178,27 +237,123 @@ TEST_CASE("fm rack: a device in lane A sounds per voice, as the voice's slot bit
 	}
 }
 
-TEST_CASE("fm rack: the lanes sum, each at its own place, and Master scales the sum") {
-	const std::vector<float> a = reference(sawMix(), 60.0f, 2);
-	const std::vector<float> d = reference(sub(), 60.0f, 2);
-	REQUIRE(*std::max_element(a.begin(), a.end()) > 0.05f);
+TEST_CASE("fm rack: the lanes are one voice: two slots with no routes sound as the voice's two slots, and Master scales the whole") {
+	const fs::Settings a = sawMix();
+	const fs::Settings d = sub();
+	for (const float master : { 1.0f, 0.5f }) {
+		CAPTURE(master);
+		Joint j;
+		j.slot = { &a, nullptr, nullptr, &d };
+		j.holder.master = master;
+		const auto want = referenceJoint(j, 60.0f, 2).first;
+		REQUIRE(*std::max_element(want.begin(), want.end()) > 0.05f);
+		Holder h;
+		h.setMaster(master, true);
+		h.seat(0, a);
+		h.seat(3, d);
+		CHECK(same(h.play(2, 60.0f, kTotal, 64), want));
+	}
+}
+
+TEST_CASE("fm rack: a route from a later lane reaches an earlier one, as the voice's FM, AM and ring, at any block cut, bit for bit") {
+	const fs::Settings carrier = sawMix();
+	fs::Settings modulator;
+	modulator.coarse = 12.0f; // an octave up: whole-ratio FM
+	modulator.level = 0.0f;   // silent in the mix, heard only through the route
+	const fs::Settings noise = [] {
+		fs::Settings s;
+		s.kind = 1;
+		s.level = 0.0f;
+		s.color = 0.7f;
+		return s;
+	}();
+	struct Case {
+		const char* what;
+		size_t pair;
+		size_t kind;
+		float amount;
+		const fs::Settings* from;
+	};
+	// pair 0 = A from B; 1 = A from C; 3 = B from C ... the routes' own order.
+	const std::array<Case, 4> cases { { { "FM from B into A", 0, 0, 0.6f, &modulator },
+	                                    { "AM from B into A", 0, 1, 0.8f, &modulator },
+	                                    { "ring from B into A", 0, 2, 1.0f, &modulator },
+	                                    { "FM from a noise slot C into A", 1, 0, 0.3f, &noise } } };
+	for (const Case& c : cases) {
+		CAPTURE(c.what);
+		Joint j;
+		const size_t from = fr::kPairs[c.pair].from;
+		j.slot[0] = &carrier;
+		j.slot[from] = c.from;
+		j.holder.route[c.pair][c.kind] = c.amount;
+		const auto want = referenceJoint(j, 57.0f, 1);
+		// NON-VACUOUS: the routed render is not the same slots with the route at zero.
+		Joint plain = j;
+		plain.holder.route[c.pair][c.kind] = 0.0f;
+		CHECK(!same(want.first, referenceJoint(plain, 57.0f, 1).first));
+		for (const int cut : { 1, 7, 64, 100, 1024 }) {
+			CAPTURE(cut);
+			Holder h;
+			h.set(j.holder);
+			h.seat(0, carrier);
+			h.seat(from, *c.from);
+			CHECK(same(h.play(1, 57.0f, kTotal, cut), want.first));
+		}
+	}
+}
+
+TEST_CASE("fm rack: a chain of routes (D into C into B into A), Width, Snap and a lane with no device, all as the voice") {
+	fs::Settings a = sawMix();
+	fs::Settings b;
+	b.coarse = 12.0f;
+	b.level = 0.5f;
+	fs::Settings c;
+	c.coarse = 7.0f;
+	c.fine = 9.0f;
+	c.level = 0.0f;
+	fs::Settings d;
+	d.coarse = 19.0f;
+	d.level = 0.0f;
+	Joint j;
+	j.slot = { &a, &b, &c, &d };
+	j.holder.route[0][0] = 0.5f; // A from B, FM
+	j.holder.route[3][0] = 0.4f; // B from C, FM
+	j.holder.route[5][0] = 0.3f; // C from D, FM
+	j.holder.route[1][1] = 0.5f; // A from C, AM
+	j.holder.snap = true;
+	j.holder.master = 0.8f;
+	const auto mono = referenceJoint(j, 55.0f, 0);
 	Holder h;
-	h.seat(0, sawMix());
-	h.seat(3, sub());
-	const std::vector<float> got = h.play(2, 60.0f, kTotal, 64);
-	for (int i = 0; i < kTotal; ++i) {
-		const auto k = static_cast<size_t>(i);
-		REQUIRE(got[k] == a[k] + d[k]);
-	}
-	Holder half;
-	half.setMaster(0.5f, true);
-	half.seat(0, sawMix());
-	half.seat(3, sub());
-	const std::vector<float> halved = half.play(2, 60.0f, kTotal, 64);
-	for (int i = 0; i < kTotal; ++i) {
-		const auto k = static_cast<size_t>(i);
-		REQUIRE(halved[k] == 0.5f * a[k] + 0.5f * d[k]);
-	}
+	h.set(j.holder);
+	h.seat(0, a);
+	h.seat(1, b);
+	h.seat(2, c);
+	h.seat(3, d);
+	CHECK(same(h.play(0, 55.0f, kTotal, 100), mono.first));
+	// WIDTH: the right ear's modulation turned over, so the ears differ, and each is the voice's.
+	j.holder.width = 0.8f;
+	const auto wide = referenceJoint(j, 55.0f, 0);
+	REQUIRE(!same(wide.first, wide.second));
+	Holder hw;
+	hw.set(j.holder);
+	hw.seat(0, a);
+	hw.seat(1, b);
+	hw.seat(2, c);
+	hw.seat(3, d);
+	std::vector<float> right;
+	const std::vector<float> left = hw.play(0, 55.0f, kTotal, 64, true, &right);
+	CHECK(same(left, wide.first));
+	CHECK(same(right, wide.second));
+	// A LANE WITH NO DEVICE IS OFF: a route from it reaches nothing.
+	Joint missing = j;
+	missing.holder.width = 0.0f;
+	missing.slot[1] = nullptr;
+	Holder hm;
+	hm.set(missing.holder);
+	hm.seat(0, a);
+	hm.seat(2, c);
+	hm.seat(3, d);
+	CHECK(same(hm.play(0, 55.0f, kTotal, 64), referenceJoint(missing, 55.0f, 0).first));
 }
 
 TEST_CASE("fm rack: empty lanes cost and add nothing; a disabled holder adds nothing; voices are independent and a new note starts from its own phase") {
@@ -258,4 +413,186 @@ TEST_CASE("fm rack: the four lanes' device ids are one counter's, and the body o
 	CHECK(!fr::kContainerOps.loadState(other.storage, body.data(), body.size() / 2));
 	const std::vector<float> still = other.play(0, 55.0f, 256, 64);
 	CHECK(std::all_of(still.begin(), still.end(), [](float v) { return v == 0.0f; }));
+}
+
+namespace {
+
+/// A POLY GAIN, the simplest device to run after a source: y = x * gain, per voice (control 0 is its Poly switch).
+struct Gain {
+	float gain = 1.0f;
+};
+Gain& gainAt(void* s) { return *static_cast<Gain*>(s); }
+constexpr std::array<feathers::device::ParamDesc, 2> kGainParams { {
+    { "poly", "Poly", 0.0, 1.0, 1.0, true, feathers::device::Unit::Number, {}, /*modulatable=*/true },
+    { "gain", "Gain", 0.0, 8.0, 1.0, false, feathers::device::Unit::Number, {} },
+} };
+constexpr feathers::device::AudioOps kGainOps {
+	.stateBytes = sizeof(Gain),
+	.stateAlign = alignof(Gain),
+	.construct = [](void* s) { new (s) Gain {}; },
+	.destruct = [](void* s) { gainAt(s).~Gain(); },
+	.prepare = [](void*, double, int) {},
+	.reset = [](void*) {},
+	.setSlot = nullptr,
+	.setFields = [](void* s, const float* f, size_t n) { gainAt(s).gain = n > 1 ? f[1] : 1.0f; },
+	.processStereo =
+	    [](void* s, float* l, float* r, int frames) {
+		    for (int i = 0; i < frames; ++i) {
+			    l[i] *= gainAt(s).gain;
+			    r[i] *= gainAt(s).gain;
+		    }
+	    },
+};
+const feathers::device::Descriptor kGainDesc {
+	.traits = { .tag = "gainP", .name = "Gain P", .hasCard = false, .hasExpanded = false, .perVoiceControl = 0 },
+	.params = kGainParams,
+	.outputs = {},
+	.audio = &kGainOps,
+};
+const feathers::device::Descriptor* findBoth(void*, const char* tag) {
+	if (feathers::device::sameTag(tag, fs::kTraits.tag)) {
+		return &fs::kDescriptor;
+	}
+	return feathers::device::sameTag(tag, kGainDesc.traits.tag) ? &kGainDesc : nullptr;
+}
+const feathers::device::Catalogue kBoth { nullptr, &findBoth };
+
+/// A HOLDER WHOSE LANES CAN HOLD A GAIN TOO.
+struct HolderWithGain : Holder {
+	explicit HolderWithGain(size_t voices = 4) : Holder(voices) { fr::kContainerOps.adopt(storage, kBoth); }
+	DeviceInstanceId gain(size_t lane, float g) {
+		feathers::rack::RackBridge* b = fr::laneOf(storage, lane)->bridge();
+		const DeviceInstanceId id = b->addDevice(kGainDesc.traits.tag);
+		REQUIRE(id != kNoInstance);
+		b->setField(id, 0, 1.0f);
+		b->setField(id, 1, g);
+		b->drain();
+		return id;
+	}
+};
+
+} // namespace
+
+TEST_CASE("fm rack: a device after a source processes THAT SLOT alone, before it is summed; at unity it is transparent, and the result does not depend on the block cut") {
+	const fs::Settings a = sawMix();
+	fs::Settings b;
+	b.coarse = 12.0f;
+	b.level = 0.5f;
+	Joint j;
+	j.slot = { &a, &b, nullptr, nullptr };
+	j.holder.route[0][0] = 0.5f; // A from B, FM
+	// THE ORACLE: the voice with A kept apart (so its own decimator), then the gain on that slot alone and the sum.
+	const auto oracle = [&](float g) {
+		fmx::Controls c;
+		fmx::SlotControls& sa = c.slot[0];
+		sa.kind = fmx::Kind::Basic;
+		sa.shapes = { a.sine, a.triangle, a.saw, a.square };
+		sa.coarseSemitones = a.coarse;
+		sa.level = a.level;
+		fmx::SlotControls& sb = c.slot[1];
+		sb.kind = fmx::Kind::Basic;
+		sb.shapes = { b.sine, b.triangle, b.saw, b.square };
+		sb.coarseSemitones = b.coarse;
+		sb.level = b.level;
+		c.route[0].fm = 0.5f;
+		c.slot[2].kind = fmx::Kind::Off;
+		c.slot[3].kind = fmx::Kind::Off;
+		c.slot[2].level = 0.0f;
+		c.slot[3].level = 0.0f;
+		fmx::Voice v;
+		v.setSampleRate(kRate);
+		v.reset();
+		v.setControls(c);
+		v.noteOn(hzOf(57.0f), fs::noiseSeedFor(0, 57.0f));
+		v.setSplit(0b0001);
+		std::vector<float> out(kTotal), mix(kTotal), slotA(kTotal);
+		for (int at = 0; at < kTotal; at += fmx::kMaxHost) {
+			std::array<float*, 4> o { slotA.data() + at, nullptr, nullptr, nullptr };
+			v.renderSplitMono(mix.data() + at, o.data(), fmx::kMaxHost);
+		}
+		for (int i = 0; i < kTotal; ++i) {
+			out[static_cast<size_t>(i)] = mix[static_cast<size_t>(i)] + g * slotA[static_cast<size_t>(i)];
+		}
+		return out;
+	};
+	const auto close = [](const std::vector<float>& x, const std::vector<float>& y, float tol) {
+		for (size_t i = 0; i < x.size(); ++i) {
+			if (std::abs(x[i] - y[i]) > tol) {
+				return false;
+			}
+		}
+		return true;
+	};
+	for (const float g : { 0.5f, 1.0f, 2.0f }) {
+		CAPTURE(g);
+		const auto want = oracle(g);
+		std::vector<float> first;
+		for (const int cut : { 1, 7, 64, 100, 1024 }) {
+			CAPTURE(cut);
+			HolderWithGain h;
+			h.set(j.holder);
+			h.seat(0, a);
+			h.seat(1, b);
+			h.gain(0, g);
+			const std::vector<float> got = h.play(0, 57.0f, kTotal, cut);
+			CHECK(close(got, want, 2.0e-6f));
+			if (first.empty()) {
+				first = got;
+			}
+			else {
+				CHECK(same(got, first)); // the same samples whatever the cut
+			}
+		}
+	}
+	// AT UNITY IT IS THE UNSPLIT VOICE (the decimator is linear), within rounding.
+	const auto unsplit = referenceJoint(j, 57.0f, 0).first;
+	CHECK(close(oracle(1.0f), unsplit, 2.0e-6f));
+	// AND THE GAIN IS NOT VACUOUS: half is not unity.
+	CHECK(!close(oracle(0.5f), oracle(1.0f), 1.0e-3f));
+}
+
+TEST_CASE("fm rack: slots kept apart under Width are each ear's own, and a source that falls silent leaves the holder exactly silent after the tail") {
+	const fs::Settings a = sawMix();
+	fs::Settings b;
+	b.coarse = 12.0f;
+	b.level = 0.5f;
+	Joint j;
+	j.slot = { &a, &b, nullptr, nullptr };
+	j.holder.route[0][0] = 0.5f;
+	j.holder.width = 0.7f;
+	const auto unsplit = referenceJoint(j, 57.0f, 0);
+	HolderWithGain h;
+	h.set(j.holder);
+	h.seat(0, a);
+	h.seat(1, b);
+	h.gain(0, 1.0f);
+	std::vector<float> right;
+	const std::vector<float> left = h.play(0, 57.0f, kTotal, 64, true, &right);
+	for (int i = 0; i < kTotal; ++i) {
+		const auto k = static_cast<size_t>(i);
+		REQUIRE(std::abs(left[k] - unsplit.first[k]) < 2.0e-6f);
+		REQUIRE(std::abs(right[k] - unsplit.second[k]) < 2.0e-6f);
+	}
+	// SILENCE: both sources at Level 0 (the rows change, the voice's ramp and the tails run out), then every sample is exactly zero.
+	fs::Settings quietA = a;
+	quietA.level = 0.0f;
+	fs::Settings quietB = b;
+	quietB.level = 0.0f;
+	HolderWithGain q;
+	q.set(j.holder);
+	const DeviceInstanceId ia = q.seat(0, a);
+	const DeviceInstanceId ib = q.seat(1, b);
+	q.gain(0, 1.0f);
+	(void)q.play(0, 57.0f, 512, 64);
+	for (const auto& [lane, id, row] : { std::tuple<size_t, DeviceInstanceId, fs::Row> { 0, ia, fs::rowOf(quietA) }, std::tuple<size_t, DeviceInstanceId, fs::Row> { 1, ib, fs::rowOf(quietB) } }) {
+		feathers::rack::RackBridge* bridge = fr::laneOf(q.storage, lane)->bridge();
+		for (size_t i = 0; i < row.size(); ++i) {
+			bridge->setField(id, i, row[i]);
+		}
+		bridge->drain();
+	}
+	const std::vector<float> tail = q.play(0, 57.0f, 2048, 64, false);
+	for (int i = 1024; i < 2048; ++i) {
+		REQUIRE(tail[static_cast<size_t>(i)] == 0.0f);
+	}
 }

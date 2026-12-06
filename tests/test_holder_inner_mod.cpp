@@ -26,6 +26,7 @@
 #include "fx/comp/comp_types.h"
 #include "fx/delay/delay_lanes.h"
 #include "fx/delay/delay_types.h"
+#include "fx/fmrack/fm_rack_types.h"
 #include "fx/resonate/resonate_lanes.h"
 #include "fx/resonate/resonate_types.h"
 #include "fx/sklitter/sklitter.h"
@@ -102,6 +103,12 @@ const std::vector<HolderRow>& holders() {
 		{ &fx::comp::kDescriptor, { { "COMPANDER", [](void* s) { return fx::comp::ensureCompanderLane(s); } } } },
 		// THE RACK (backlog NO): N chains; a fresh one holds one, which is the row.
 		{ &rack::parallel::kDescriptor, { { "CHAIN 1", [](void* s) { return rack::parallel::rackOf(s)->chainAt(0); } } } },
+		// THE FM RACK: four slot chains on one counter, A to D.
+		{ &fx::fmrack::kDescriptor,
+		  { { "SLOT A", [](void* s) { return fx::fmrack::laneOf(s, 0); } },
+		    { "SLOT B", [](void* s) { return fx::fmrack::laneOf(s, 1); } },
+		    { "SLOT C", [](void* s) { return fx::fmrack::laneOf(s, 2); } },
+		    { "SLOT D", [](void* s) { return fx::fmrack::laneOf(s, 3); } } } },
 	};
 	return rows;
 }

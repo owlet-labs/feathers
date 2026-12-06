@@ -19,19 +19,21 @@
  * in all copies or substantial portions of this file.
  */
 
-#include "dsp/fm_voice.h"
+#include "dsp/basic_shapes.h"
+#include "fx/fmsource/fm_source_slot.h"
 #include "fx/fmsource/fm_source_types.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <new>
 
 // FM SOURCE'S RENDER PATH — one slot of the FM voice, added to the buffer.
 //
 // **THE VOICE'S OWN KERNELS, ONE SLOT OF THEM.** The device holds an `fmx::Voice` with its slot A set from the row and the other three Off, so what it adds is what the
-// engine's slot adds (the oversampled render and its decimation included), to the bit. The voice renders in groups of four host samples: a call of any other length renders
-// up to three samples ahead and keeps them for the next call, so the result is a function of the samples rendered and never of how the host cut its blocks.
+// engine's slot adds (the oversampled render and its decimation included), to the bit. See `GroupedVoice` for why the result never depends on how the host cut its blocks.
+//
+// **INSIDE AN FM RACK THE HOLDER RENDERS, AND THE DEVICE IS ITS SLOT'S ROW** (`setSlaved`): the four slots are one voice there, so the routes between them can reach each other, and the device
+// adds nothing of its own.
 
 namespace feathers::fx::fmsource {
 
@@ -39,95 +41,41 @@ namespace {
 
 struct OpsFmSource {
 	Settings state {};
-	fmx::Voice voice;
+	GroupedVoice voice;
 	double sampleRate = 48000.0;
 	double noteHz = 261.6255653005986;
 	float notePitch = 60.0f;
 	size_t voiceSlot = 0;
 	/// A NOTE IS OWED (a reset, or the first sound): it starts when its pitch arrives (`setNoteContext`), or at the first sample if none comes.
 	bool startPending = true;
-	bool started = false;
-	/// UP TO THREE SAMPLES RENDERED AHEAD, to complete a group of four.
-	std::array<float, 4> ahead {};
-	int aheadLeft = 0;
-	std::array<float, fmx::kMaxHost> scratch {};
+	/// THE HOLDER RENDERS THIS SLOT (an FM Rack's lane): the device is its row and adds nothing.
+	bool slaved = false;
 
 	[[nodiscard]] fmx::Controls controlsOf() const {
 		fmx::Controls c;
 		for (fmx::SlotControls& s : c.slot) {
-			s.kind = fmx::Kind::Off;
-			s.level = 0.0f;
+			s = offSlot();
 		}
-		fmx::SlotControls& a = c.slot[0];
-		a.kind = state.kind == static_cast<int>(Kind::Noise) ? fmx::Kind::Noise : state.kind == static_cast<int>(Kind::Sub) ? fmx::Kind::Sub : fmx::Kind::Basic;
-		a.shapes = { state.sine, state.triangle, state.saw, state.square };
-		a.coarseSemitones = state.coarse;
-		a.fineCents = state.fine;
-		a.level = state.level;
-		a.phaseTurns = state.phase;
-		a.color = state.color;
-		a.octave = -state.octave;
+		c.slot[0] = slotControlsOf(state);
 		c.master = 1.0f;
 		c.width = 0.0f;
 		c.snap = false;
 		return c;
 	}
 
-	void applyControls() { voice.setControls(controlsOf()); }
-
 	void begin() {
-		voice.setSampleRate(sampleRate);
-		voice.reset();
-		applyControls();
-		voice.noteOn(noteHz, noiseSeedFor(voiceSlot, notePitch));
-		aheadLeft = 0;
-		started = true;
+		voice.begin(controlsOf(), sampleRate, noteHz, noiseSeedFor(voiceSlot, notePitch));
 		startPending = false;
 	}
 
 	void process(float* left, float* right, int frames) {
-		if (!state.enabled) {
+		if (!state.enabled || slaved) {
 			return;
 		}
-		if (startPending || !started) {
+		if (startPending || !voice.started()) {
 			begin();
 		}
-		int i = 0;
-		const auto put = [&](int at, float v) {
-			left[at] += v;
-			if (right != nullptr) {
-				right[at] += v;
-			}
-		};
-		// WHAT WAS RENDERED AHEAD GOES FIRST.
-		while (aheadLeft > 0 && i < frames) {
-			put(i++, ahead[static_cast<size_t>(4 - aheadLeft)]);
-			--aheadLeft;
-		}
-		// WHOLE GROUPS, in chunks the voice takes.
-		int whole = (frames - i) & ~3;
-		while (whole > 0) {
-			const int n = std::min(whole, fmx::kMaxHost);
-			voice.renderMono(scratch.data(), n);
-			for (int k = 0; k < n; ++k) {
-				put(i + k, scratch[static_cast<size_t>(k)]);
-			}
-			i += n;
-			whole -= n;
-		}
-		// AND THE REMAINDER from one more group, the rest kept.
-		const int rest = frames - i;
-		if (rest > 0) {
-			voice.renderMono(ahead.data(), 4);
-			for (int k = 0; k < rest; ++k) {
-				put(i + k, ahead[static_cast<size_t>(k)]);
-			}
-			// the unspent tail moves to the front of the three it can hold
-			aheadLeft = 4 - rest;
-			for (int k = 0; k < aheadLeft; ++k) {
-				ahead[static_cast<size_t>(4 - aheadLeft + k)] = ahead[static_cast<size_t>(rest + k)];
-			}
-		}
+		voice.renderAdd(left, right, frames, false);
 	}
 };
 
@@ -135,6 +83,10 @@ OpsFmSource& asOps(void* storage) { return *static_cast<OpsFmSource*>(storage); 
 const OpsFmSource& asOps(const void* storage) { return *static_cast<const OpsFmSource*>(storage); }
 
 } // namespace
+
+const Settings& settingsOf(const void* storage) noexcept { return asOps(storage).state; }
+
+void setSlaved(void* storage, bool slaved) noexcept { asOps(storage).slaved = slaved; }
 
 const device::AudioOps kAudioOps {
     .stateBytes = sizeof(OpsFmSource),
@@ -144,17 +96,12 @@ const device::AudioOps kAudioOps {
     .prepare =
         [](void* storage, double sampleRate, int) {
 	        OpsFmSource& ops = asOps(storage);
+	        warmShapeTables(); // built once here on the message thread, never lazily on the audio thread
 	        ops.sampleRate = std::max(sampleRate, 1.0);
-	        ops.voice.setSampleRate(ops.sampleRate);
 	        ops.startPending = true;
         },
     // AS IF JUST SWITCHED ON: a per-voice instance is reset at every note, so the oscillator starts with it.
-    .reset =
-        [](void* storage) {
-	        OpsFmSource& ops = asOps(storage);
-	        ops.startPending = true;
-	        ops.aheadLeft = 0;
-        },
+    .reset = [](void* storage) { asOps(storage).startPending = true; },
     .setFields =
         [](void* storage, const float* fields, size_t fieldsPresent) {
 	        Row row {};
@@ -164,7 +111,9 @@ const device::AudioOps kAudioOps {
 	        }
 	        OpsFmSource& ops = asOps(storage);
 	        ops.state = stateOf(row, take);
-	        ops.applyControls();
+	        if (ops.voice.started()) {
+		        ops.voice.setControls(ops.controlsOf());
+	        }
         },
     // THE NOTE'S PITCH: a new note starts here, a held one follows it (glide and bend are folded in).
     .setNoteContext =
@@ -172,6 +121,9 @@ const device::AudioOps kAudioOps {
 	        OpsFmSource& ops = asOps(storage);
 	        ops.notePitch = note.pitchSemitones;
 	        ops.noteHz = 440.0 * std::exp2((static_cast<double>(note.pitchSemitones) - 69.0) / 12.0);
+	        if (ops.slaved) {
+		        return;
+	        }
 	        if (ops.startPending) {
 		        ops.begin();
 	        }

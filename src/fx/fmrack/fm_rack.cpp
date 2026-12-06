@@ -21,6 +21,9 @@
 
 #include "fx/fmrack/fm_rack_types.h"
 
+#include "dsp/basic_shapes.h"
+#include "fx/fmsource/fm_source_slot.h"
+
 #include "backplane/axes.h"
 #include "backplane/graph.h"
 #include "rack/inner_chain.h"
@@ -44,13 +47,24 @@ namespace {
 	return std::isfinite(v) ? v : static_cast<float>(kParamDescs[i].def);
 }
 
+[[nodiscard]] float rangedOr(const Row& row, size_t fieldsPresent, Param p) {
+	const auto& d = kParamDescs[static_cast<size_t>(p)];
+	return std::clamp(fieldOr(row, fieldsPresent, p), static_cast<float>(d.min), static_cast<float>(d.max));
+}
+
 } // namespace
 
 Settings stateOf(const Row& row, size_t fieldsPresent) {
 	Settings s;
 	s.enabled = fieldOr(row, fieldsPresent, Param::Enabled) >= 0.5f;
-	const auto& d = kParamDescs[static_cast<size_t>(Param::Master)];
-	s.master = std::clamp(fieldOr(row, fieldsPresent, Param::Master), static_cast<float>(d.min), static_cast<float>(d.max));
+	s.master = rangedOr(row, fieldsPresent, Param::Master);
+	s.width = rangedOr(row, fieldsPresent, Param::Width);
+	s.snap = fieldOr(row, fieldsPresent, Param::Snap) >= 0.5f;
+	for (size_t p = 0; p < kPairCount; ++p) {
+		for (size_t k = 0; k < kKindsOfRoute; ++k) {
+			s.route[p][k] = rangedOr(row, fieldsPresent, routeParam(p, k));
+		}
+	}
 	return s;
 }
 
@@ -58,6 +72,13 @@ Row rowOf(const Settings& s) {
 	Row row {};
 	row[static_cast<size_t>(Param::Enabled)] = s.enabled ? 1.0f : 0.0f;
 	row[static_cast<size_t>(Param::Master)] = s.master;
+	row[static_cast<size_t>(Param::Width)] = s.width;
+	row[static_cast<size_t>(Param::Snap)] = s.snap ? 1.0f : 0.0f;
+	for (size_t p = 0; p < kPairCount; ++p) {
+		for (size_t k = 0; k < kKindsOfRoute; ++k) {
+			row[static_cast<size_t>(routeParam(p, k))] = s.route[p][k];
+		}
+	}
 	return row;
 }
 
@@ -106,10 +127,159 @@ public:
 		return nullptr;
 	}
 
+	/// THE FM VOICES, one per outer voice (the message thread sizes them when the host tells the holder its voice count).
+	void setVoices(size_t voices) {
+		joint_.resize(voices);
+		startPending_.assign(voices, 1);
+		forEachLane([&](rack::InnerChain& c) { c.setVoices(voices); });
+	}
+	void noteOn(size_t voice) {
+		if (voice < startPending_.size()) {
+			startPending_[voice] = 1;
+		}
+	}
+
+	/// **THE FIRST FM SOURCE OF A LANE, ITS INSTANCE FOR `voice`** — the row the slot is made from, as the engine last resolved it for that voice. Null for a lane with none (that slot is Off).
+	[[nodiscard]] void* sourceInstance(size_t laneIndex, size_t voice) {
+		rack::InnerChain* c = lane(laneIndex);
+		if (c == nullptr) {
+			return nullptr;
+		}
+		const rack::RackEngine& engine = c->engine();
+		const size_t length = engine.chainLength();
+		for (size_t position = 0; position < length; ++position) {
+			const size_t at = engine.deviceAtPosition(position);
+			if (at == rack::RackEngine::kNoSlot) {
+				continue;
+			}
+			const rack::Slot& slot = engine.slotAtLane(at);
+			const device::Descriptor* d = slot.desc.load(std::memory_order_acquire);
+			if (d != nullptr && device::sameTag(d->traits.tag, fmsource::kTraits.tag) && voice < slot.voices.size()) {
+				return slot.voices[voice].get();
+			}
+		}
+		return nullptr;
+	}
+
+	/// **ONE OUTER VOICE'S FM, RENDERED JOINTLY**: the four slots as one `fmx::Voice`, so a slot can take FM, AM and ring from a later one, added to the voice. A lane's source device is its slot's row and adds nothing itself.
+	void renderJoint(size_t voice, float* left, float* right, int frames, const device::NoteContext& note) {
+		splitLane_.fill(false);
+		if (voice >= joint_.size()) {
+			return;
+		}
+		fmx::Controls c;
+		bool any = false;
+		for (size_t i = 0; i < kLaneCount; ++i) {
+			c.slot[i] = fmsource::offSlot();
+			if (void* instance = sourceInstance(i, voice); instance != nullptr) {
+				fmsource::setSlaved(instance, true);
+				const fmsource::Settings& s = fmsource::settingsOf(instance);
+				if (s.enabled) {
+					c.slot[i] = fmsource::slotControlsOf(s);
+					any = true;
+				}
+			}
+		}
+		fmsource::GroupedVoice& gv = joint_[voice];
+		if (!any && !gv.started()) {
+			splitLane_.fill(false);
+			return;
+		}
+		// A LANE WITH DEVICES AFTER ITS SOURCE has its slot decimated apart, so those devices process that slot alone before it is summed; a lane with only a source stays in the mix (one decimator).
+		uint8_t split = 0;
+		for (size_t i = 0; i < kLaneCount; ++i) {
+			splitLane_[i] = c.slot[i].kind != fmx::Kind::Off && postDeviceCount(i) > 0;
+			split = static_cast<uint8_t>(split | (splitLane_[i] ? (1u << i) : 0u));
+		}
+		for (size_t p = 0; p < kPairCount; ++p) {
+			c.route[static_cast<size_t>(fmx::routeIndex(static_cast<int>(kPairs[p].to), static_cast<int>(kPairs[p].from)))] = { state.route[p][0], state.route[p][1], state.route[p][2] };
+		}
+		c.master = state.master;
+		c.width = state.width;
+		c.snap = state.snap;
+		const double hz = 440.0 * std::exp2((static_cast<double>(note.pitchSemitones) - 69.0) / 12.0);
+		if (startPending_[voice] != 0 || !gv.started()) {
+			gv.begin(c, rate_, hz, fmsource::noiseSeedFor(voice, note.pitchSemitones));
+			startPending_[voice] = 0;
+		}
+		else {
+			gv.setControls(c);
+			gv.setFrequency(hz);
+		}
+		gv.setSplit(split);
+		const bool stereo = right != nullptr && state.width > 0.0f;
+		if (split == 0) {
+			gv.renderAdd(left, right, frames, stereo);
+			return;
+		}
+		int done = 0;
+		while (done < frames) {
+			const int n = std::min(frames - done, maxFrames_);
+			std::array<float*, kLaneCount> sl {}, sr {};
+			for (size_t i = 0; i < kLaneCount; ++i) {
+				if (splitLane_[i]) {
+					std::fill_n(slotL_[i].data(), n, 0.0f);
+					std::fill_n(slotR_[i].data(), n, 0.0f);
+					sl[i] = slotL_[i].data();
+					sr[i] = right != nullptr ? slotR_[i].data() : nullptr;
+				}
+			}
+			gv.renderSplitAdd(left + done, right != nullptr ? right + done : nullptr, sl.data(), sr.data(), n, stereo);
+			// EACH SLOT APART THROUGH ITS LANE'S DEVICES, then into the voice (its level and the master are already in the slot's signal).
+			for (size_t i = 0; i < kLaneCount; ++i) {
+				if (!splitLane_[i]) {
+					continue;
+				}
+				if (perVoice[i]) {
+					lane(i)->processVoice(voice, sl[i], sr[i], n, note);
+				}
+				for (int k = 0; k < n; ++k) {
+					left[done + k] += sl[i][k];
+					if (right != nullptr) {
+						right[done + k] += sr[i][k];
+					}
+				}
+			}
+			done += n;
+		}
+	}
+
+	/// HOW MANY DEVICES A LANE HOLDS BESIDE ITS SOURCE (the first FM Source in it).
+	[[nodiscard]] size_t postDeviceCount(size_t laneIndex) const {
+		const rack::InnerChain* c = lane(laneIndex);
+		if (c == nullptr) {
+			return 0;
+		}
+		const rack::RackEngine& engine = c->engine();
+		const size_t length = engine.chainLength();
+		bool source = false;
+		size_t others = 0;
+		for (size_t position = 0; position < length; ++position) {
+			const size_t at = engine.deviceAtPosition(position);
+			if (at == rack::RackEngine::kNoSlot) {
+				continue;
+			}
+			const device::Descriptor* d = engine.slotAtLane(at).desc.load(std::memory_order_acquire);
+			if (!source && d != nullptr && device::sameTag(d->traits.tag, fmsource::kTraits.tag)) {
+				source = true;
+			}
+			else {
+				++others;
+			}
+		}
+		return source ? others : 0;
+	}
+
 	void prepare(double sampleRate, int maxFrames) {
+		warmShapeTables(); // the shape tables are built once, here on the message thread, never lazily on the audio thread
+		rate_ = sampleRate;
 		maxFrames_ = std::max(maxFrames, 1);
 		scratchL_.assign(static_cast<size_t>(maxFrames_), 0.0f);
 		scratchR_.assign(static_cast<size_t>(maxFrames_), 0.0f);
+		for (size_t i = 0; i < kLaneCount; ++i) {
+			slotL_[i].assign(static_cast<size_t>(maxFrames_), 0.0f);
+			slotR_[i].assign(static_cast<size_t>(maxFrames_), 0.0f);
+		}
 		forEachLane([&](rack::InnerChain& c) { c.prepare(sampleRate, maxFrames); });
 	}
 
@@ -134,11 +304,18 @@ public:
 
 	Settings state {};
 	std::array<bool, kLaneCount> perVoice {};
+	/// WHICH LANES' SLOTS THE LAST `renderJoint` KEPT APART (their devices ran on the slot's own signal).
+	std::array<bool, kLaneCount> splitLane_ {};
 
 private:
 	std::unique_ptr<backplane::InstanceCounter> ids_;
 	std::array<std::unique_ptr<rack::InnerChain>, kLaneCount> lane_ {};
 	int maxFrames_ = device::kDefaultMaxFrames;
+	double rate_ = 48000.0;
+	std::vector<fmsource::GroupedVoice> joint_;
+	std::array<std::vector<float>, kLaneCount> slotL_;
+	std::array<std::vector<float>, kLaneCount> slotR_;
+	std::vector<uint8_t> startPending_;
 	std::vector<float> scratchL_;
 	std::vector<float> scratchR_;
 };
@@ -194,8 +371,12 @@ const device::AudioOps kAudioOps {
     .processVoice =
         [](void* storage, size_t voice, float* left, float* right, int frames, const device::NoteContext& note) {
 	        FmRack& h = at(storage);
+	        // THE FOUR SLOTS AS ONE VOICE, then each lane's own per-voice devices (their sources add nothing: the voice has them).
+	        if (h.state.enabled) {
+		        h.renderJoint(voice, left, right, frames, note);
+	        }
 	        for (size_t i = 0; i < kLaneCount; ++i) {
-		        if (!h.perVoice[i]) {
+		        if (!h.perVoice[i] || h.splitLane_[i]) {
 			        continue;
 		        }
 		        rack::InnerChain& c = *h.lane(i);
@@ -206,7 +387,10 @@ const device::AudioOps kAudioOps {
     .setFieldWindows = nullptr,
     // THE NOTE-ON, forwarded to the devices inside that run per voice.
     .resetVoice =
-        [](void* storage, size_t voice) { at(storage).forEachLane([&](rack::InnerChain& c) { c.engine().resetVoice(voice); }); },
+        [](void* storage, size_t voice) {
+	        at(storage).noteOn(voice);
+	        at(storage).forEachLane([&](rack::InnerChain& c) { c.engine().resetVoice(voice); });
+        },
     // IT GENERATES, SO IT HOLDS SOUND WHILE ANY LANE DOES.
     .holdsTail =
         [](const void* storage) {
@@ -264,7 +448,7 @@ const device::ContainerOps kContainerOps {
 	        });
 	        return merged;
         },
-    .setVoices = [](void* storage, size_t voices) { at(storage).forEachLane([&](rack::InnerChain& c) { c.setVoices(voices); }); },
+    .setVoices = [](void* storage, size_t voices) { at(storage).setVoices(voices); },
     .forEachRouteFrom =
         [](const void* storage, device::Source outer, void* ctx, void (*fn)(void* ctx, device::Destination inner, float amount)) {
 	        const_cast<FmRack&>(at(storage)).forEachLane([&](rack::InnerChain& c) { c.forEachRouteFrom(outer, ctx, fn); });
@@ -298,6 +482,20 @@ const device::ContainerOps kContainerOps {
         [](void* storage, const uint8_t* data, size_t bytes) {
 	        const auto lanes = at(storage).bundle();
 	        return rack::applyChainBundle(lanes, data, bytes);
+        },
+    // THE HOST'S LEAF ROADS (timers, descriptors, callbacks), to every lane; a timer or descriptor the outer host fires is offered to each until one takes it.
+    .setLeafHost =
+        [](void* storage, const device::LeafServices& above) {
+	        at(storage).forEachLane([&](rack::InnerChain& c) { c.setLeafHost(above); });
+	        return device::LeafEvents { storage,
+		                                [](void* ctx, uint32_t timerId) {
+		                                    bool taken = false;
+		                                    at(ctx).forEachLane([&](rack::InnerChain& c) { taken = taken || c.onOuterTimer(timerId); });
+		                                },
+		                                [](void* ctx, int fd, uint32_t flags) {
+		                                    bool taken = false;
+		                                    at(ctx).forEachLane([&](rack::InnerChain& c) { taken = taken || c.onOuterFd(fd, flags); });
+		                                } };
         },
 };
 

@@ -3,3 +3,23 @@
 device fmrack - schema=1
 param fmrack fmrack_enabled unit=choice choice=Off|On
 param fmrack fmrack_master unit=percent min=0 max=1 stepped=0
+param fmrack fmrack_width unit=percent min=0 max=1 stepped=0
+param fmrack fmrack_snap unit=choice choice=Off|On
+param fmrack fmrack_route_ab_fm unit=number min=0 max=4 stepped=0
+param fmrack fmrack_route_ab_am unit=percent min=0 max=1 stepped=0
+param fmrack fmrack_route_ab_ring unit=percent min=0 max=1 stepped=0
+param fmrack fmrack_route_ac_fm unit=number min=0 max=4 stepped=0
+param fmrack fmrack_route_ac_am unit=percent min=0 max=1 stepped=0
+param fmrack fmrack_route_ac_ring unit=percent min=0 max=1 stepped=0
+param fmrack fmrack_route_ad_fm unit=number min=0 max=4 stepped=0
+param fmrack fmrack_route_ad_am unit=percent min=0 max=1 stepped=0
+param fmrack fmrack_route_ad_ring unit=percent min=0 max=1 stepped=0
+param fmrack fmrack_route_bc_fm unit=number min=0 max=4 stepped=0
+param fmrack fmrack_route_bc_am unit=percent min=0 max=1 stepped=0
+param fmrack fmrack_route_bc_ring unit=percent min=0 max=1 stepped=0
+param fmrack fmrack_route_bd_fm unit=number min=0 max=4 stepped=0
+param fmrack fmrack_route_bd_am unit=percent min=0 max=1 stepped=0
+param fmrack fmrack_route_bd_ring unit=percent min=0 max=1 stepped=0
+param fmrack fmrack_route_cd_fm unit=number min=0 max=4 stepped=0
+param fmrack fmrack_route_cd_am unit=percent min=0 max=1 stepped=0
+param fmrack fmrack_route_cd_ring unit=percent min=0 max=1 stepped=0

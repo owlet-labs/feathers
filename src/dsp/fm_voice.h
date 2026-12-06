@@ -127,6 +127,12 @@ public:
 	[[nodiscard]] float ratioForTest(int slot) const { return to_.s[static_cast<size_t>(slot)].ratio; }
 	[[nodiscard]] bool renderedForTest(int slot) const { return lastLive_[static_cast<size_t>(slot)]; }
 
+	/// **SLOTS DECIMATED APART**: those in `mask` (bit i = slot i) are kept out of the mix and come out as signals of their own (level and master applied), so a chain of devices can process one slot before it is summed.
+	/// Their buffers are given per call (`n` host samples each; a slot not rendered, or silent, is written as zeros); the rest of the slots are the mix, as `renderMono`/`renderStereo` give it.
+	void setSplit(uint8_t mask) noexcept { splitMask_ = mask; }
+	void renderSplitMono(float* mix, float* const slotOut[kSlots], int n);
+	void renderSplitStereo(float* left, float* right, float* const slotLeft[kSlots], float* const slotRight[kSlots], int n);
+
 private:
 	struct SlotLive {
 		Kind kind = Kind::Off;
@@ -146,7 +152,13 @@ private:
 		bool wide = false;
 	};
 	[[nodiscard]] Live liveOf(const Controls& c) const;
-	void render(float* left, float* right, int n, bool stereo);
+	void render(float* left, float* right, int n, bool stereo, bool split = false);
+	uint8_t splitMask_ = 0;
+	std::array<float*, kSlots> splitOutL_ {};
+	std::array<float*, kSlots> splitOutR_ {};
+	std::array<Halfband4x, kSlots> decSlotL_ {};
+	std::array<Halfband4x, kSlots> decSlotR_ {};
+	std::array<int, kSlots> slotSilentHost_ {};
 
 	double hostRate_ = 48000.0;
 	double innerRate_ = 192000.0;

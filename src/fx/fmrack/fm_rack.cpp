@@ -327,6 +327,40 @@ const FmRack& at(const void* storage) { return *static_cast<const FmRack*>(stora
 
 rack::InnerChain* laneOf(void* storage, size_t lane) noexcept { return storage != nullptr ? at(storage).lane(lane) : nullptr; }
 
+std::vector<uint8_t> defaultBody(const device::Catalogue& catalogue) {
+	std::vector<uint8_t> body;
+	const device::AudioOps& ops = kAudioOps;
+	void* storage = ::operator new(ops.stateBytes, std::align_val_t(ops.stateAlign));
+	ops.construct(storage);
+	kContainerOps.adopt(storage, catalogue);
+	bool ok = true;
+	for (size_t lane = 0; lane < kLaneCount && ok; ++lane) {
+		rack::RackBridge* bridge = laneOf(storage, lane) != nullptr ? laneOf(storage, lane)->bridge() : nullptr;
+		const DeviceInstanceId id = bridge != nullptr ? bridge->addDevice(fmsource::kTraits.tag) : kNoInstance;
+		if (id == kNoInstance) {
+			ok = false;
+			break;
+		}
+		fmsource::Settings s;
+		s.kind = lane == 2 ? 1 : lane == 3 ? 2 : 0;
+		s.level = lane == 0 ? 1.0f : 0.0f;
+		const fmsource::Row row = fmsource::rowOf(s);
+		for (size_t i = 0; i < row.size(); ++i) {
+			bridge->setField(id, i, row[i]);
+		}
+		bridge->drain();
+	}
+	if (ok) {
+		kContainerOps.saveState(storage, device::ByteSink { &body, [](void* ctx, const uint8_t* data, size_t bytes) {
+			                                                    auto& out = *static_cast<std::vector<uint8_t>*>(ctx);
+			                                                    out.insert(out.end(), data, data + bytes);
+		                                                    } });
+	}
+	ops.destruct(storage);
+	::operator delete(storage, std::align_val_t(ops.stateAlign));
+	return body;
+}
+
 const device::AudioOps kAudioOps {
     .stateBytes = sizeof(FmRack),
     .stateAlign = alignof(FmRack),

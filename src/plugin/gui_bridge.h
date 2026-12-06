@@ -1149,6 +1149,13 @@ public:
 	/// the menu. An anchor that has left the chain appends.
 	size_t insertFxDeviceBefore(DeviceInstanceId anchor, const char* tag) noexcept;
 
+	/// **THE FM ENGINE'S HEAD DEVICE** (message thread). With the engine on FM, the first device of the fx lane is an FM Rack, which IS the engine: made here when the lane has none at its head (a fresh patch, a
+	/// loaded one that lacks it, or one a road past the verbs removed), with the default body of four sources, and switched on. With the engine on anything else it is switched OFF, not removed, so the
+	/// sources and routes the hand made are still there when FM returns. Returns whether the record changed. Only the head is managed: an FM Rack elsewhere in the lane is a device like any other.
+	bool provisionFmHead(bool fmEngine);
+	/// WHETHER `id` is the FM head while the engine is FM: the lane's first device, an FM Rack. The structural verbs refuse to remove it or move it, and refuse a device placed ahead of it.
+	[[nodiscard]] bool isFmHead(DeviceInstanceId id) const noexcept;
+
 	/// REMOVE THE DEVICE AT POSITION `slot`, CLOSING THE GAP BEHIND IT. False if there is nothing there.
 	///
 	/// **ITS ROUTES GO WITH IT, AND NOTHING ELSE MOVES** — the record removes the node and every edge

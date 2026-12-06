@@ -18,13 +18,19 @@
 #include "plugin/ui/fm_stage.h"
 
 #include "dsp/basic_shapes.h"
-#include "plugin/ui/param_knob.h"
+#include "fx/fmrack/fm_rack_types.h"
+#include "fx/fmsource/fm_source_types.h"
+#include "rack/inner_chain.h"
+#include "rack/rack_bridge.h"
 #include "plugin/ui/theme.h"
 
 #include <algorithm>
 #include <cmath>
 
 namespace feathers::ui {
+
+namespace fmrack = feathers::fx::fmrack;
+namespace fmsource = feathers::fx::fmsource;
 
 namespace {
 
@@ -45,22 +51,28 @@ void drawPanel(visage::Canvas& canvas, float w, float h, uint32_t fill) {
 	canvas.fill(kBorder, kBorder, w - 2.0f * kBorder, h - 2.0f * kBorder);
 }
 
-const ParamDesc* descFor(ParamId id) { return findParam(static_cast<clap_id>(id)); }
-
 } // namespace
 
 // ---- THE WAVE PICTURE ------------------------------------------------------------------------------------------------
 
-FmWavePicture::FmWavePicture(ParamBridge& bridge, WidgetRegistry& registry, ParamId firstShape) : bridge_(bridge), first_(firstShape) {
+FmWavePicture::FmWavePicture(std::array<device::Modulatable*, 4> shapes) : shapes_(shapes) {
 	warmShapeTables();
-	for (uint32_t i = 0; i < 4; ++i) {
-		watches_.push_back(registry.watchToken(static_cast<clap_id>(static_cast<uint32_t>(first_) + i), this));
-	}
+	drawn_ = mix();
 }
 
 ShapesMix FmWavePicture::mix() const {
-	const auto at = [&](uint32_t i) { return static_cast<float>(bridge_.value(static_cast<clap_id>(static_cast<uint32_t>(first_) + i))); };
+	const auto at = [&](size_t i) { return shapes_[i] != nullptr ? static_cast<float>(shapes_[i]->value()) : 0.0f; };
 	return { at(0), at(1), at(2), at(3) };
+}
+
+bool FmWavePicture::refresh() {
+	const ShapesMix now = mix();
+	if (now.sine == drawn_.sine && now.triangle == drawn_.triangle && now.saw == drawn_.saw && now.square == drawn_.square) {
+		return false;
+	}
+	drawn_ = now;
+	redraw();
+	return true;
 }
 
 std::vector<float> FmWavePicture::samplesForTest(int count) const {
@@ -143,42 +155,9 @@ void FmTabs::draw(visage::Canvas& canvas) {
 
 namespace {
 
-/// A SLOT'S PARAMETERS, as the engine names them: the four shapes, coarse, fine, level, start phase and colour (in the stage's order), the octave and the kind.
-struct SlotIds {
-	ParamId kind;
-	std::array<ParamId, 9> knob;
-	ParamId octave;
-};
-
-constexpr ParamId plus(ParamId id, uint32_t by) { return static_cast<ParamId>(static_cast<uint32_t>(id) + by); }
-
-SlotIds idsOf(int slot) {
-	switch (slot) {
-	case 0:
-		return { ParamId::FmAKind, { plus(ParamId::FmASine, 0), plus(ParamId::FmASine, 1), plus(ParamId::FmASine, 2), plus(ParamId::FmASine, 3), plus(ParamId::FmASine, 4), plus(ParamId::FmASine, 5), plus(ParamId::FmASine, 6), plus(ParamId::FmASine, 7), ParamId::FmAColor }, ParamId::FmAOctave };
-	case 1:
-		return { ParamId::FmBKind, { plus(ParamId::FmBSine, 0), plus(ParamId::FmBSine, 1), plus(ParamId::FmBSine, 2), plus(ParamId::FmBSine, 3), plus(ParamId::FmBSine, 4), plus(ParamId::FmBSine, 5), plus(ParamId::FmBSine, 6), plus(ParamId::FmBSine, 7), ParamId::FmBColor }, ParamId::FmBOctave };
-	case 2:
-		return { ParamId::FmCKind, { ParamId::FmCSine, ParamId::FmCTriangle, ParamId::FmCSaw, ParamId::FmCSquare, ParamId::FmCCoarse, ParamId::FmCFine, ParamId::FmNoiseLevel, ParamId::FmCPhase, ParamId::FmNoiseColor }, ParamId::FmCOctave };
-	default:
-		return { ParamId::FmDKind, { ParamId::FmDSine, ParamId::FmDTriangle, ParamId::FmDSaw, ParamId::FmDSquare, ParamId::FmDCoarse, ParamId::FmDFine, ParamId::FmSubLevel, ParamId::FmDPhase, ParamId::FmDColor }, ParamId::FmSubOctave };
-	}
-}
-
-/// THE SIX ROUTES, receiver and source slot and the FM, AM and ring amounts of each, in the order the matrix draws them.
-struct RouteIds {
-	int to;
-	int from;
-	std::array<ParamId, 3> id;
-};
-const std::array<RouteIds, 6> kRoutes { {
-    { 0, 1, { ParamId::FmFromB, ParamId::FmAmFromB, ParamId::FmRingFromB } },
-    { 0, 2, { ParamId::FmFromNoise, ParamId::FmAFromCAM, ParamId::FmAFromCRing } },
-    { 0, 3, { ParamId::FmFromSub, ParamId::FmAFromDAM, ParamId::FmAFromDRing } },
-    { 1, 2, { ParamId::FmBFromCFM, ParamId::FmBFromCAM, ParamId::FmBFromCRing } },
-    { 1, 3, { ParamId::FmBFromDFM, ParamId::FmBFromDAM, ParamId::FmBFromDRing } },
-    { 2, 3, { ParamId::FmCFromDFM, ParamId::FmCFromDAM, ParamId::FmCFromDRing } },
-} };
+constexpr std::array<fmsource::Param, 9> kSlotKnobParams { fmsource::Param::Sine, fmsource::Param::Triangle, fmsource::Param::Saw, fmsource::Param::Square, fmsource::Param::Coarse,
+	                                                         fmsource::Param::Fine, fmsource::Param::Level, fmsource::Param::Phase, fmsource::Param::Color };
+constexpr const char* kKnobLabels[9] = { "Sine", "Triangle", "Saw", "Square", "Coarse", "Fine", "Level", "Phase", "Color" };
 
 constexpr char kSlotLetter[4] = { 'A', 'B', 'C', 'D' };
 constexpr int kOff = 0;
@@ -186,71 +165,40 @@ constexpr int kBasic = 1;
 constexpr int kNoise = 2;
 constexpr int kSub = 3;
 
+size_t indexOf(fmsource::Param p) { return static_cast<size_t>(p); }
+size_t indexOf(fmrack::Param p) { return static_cast<size_t>(p); }
+
 } // namespace
 
-Knob* FmStage::addKnob(ParamId id, const std::string& label) {
+DeviceControl& FmStage::bind(backplane::DeviceHost& host, DeviceInstanceId device, const device::Descriptor& desc, size_t index) {
+	devControls_.push_back(std::make_unique<DeviceControl>(host, device, desc, index, mod_, history_));
+	return *devControls_.back();
+}
+
+Knob* FmStage::addKnob(DeviceControl& control, const std::string& key, const std::string& label) {
 	labels_.push_back(label);
-	auto knob = paramKnob(bridge_, registry_, descFor(id), labels_.back().c_str(), notifier_);
+	auto knob = std::make_unique<Knob>(control, labels_.back().c_str(), notifier_);
 	knob->setFaceDiameter(kFace);
+	knob->setModulation(mod_, history_);
 	Knob* raw = knob.get();
 	addChild(raw);
 	knobs_.push_back(std::move(knob));
-	params_.push_back(id);
+	keys_.push_back(key);
 	frames_.push_back(raw);
 	return raw;
 }
 
-SegmentedControl* FmStage::addSegmented(ParamId id, std::span<const char* const> names) {
-	auto seg = std::make_unique<SegmentedControl>(bridge_, registry_, *descFor(id), names, notifier_);
+SegmentedControl* FmStage::addSegmented(DeviceControl& control, const std::string& key, std::span<const char* const> names) {
+	auto seg = std::make_unique<SegmentedControl>(control, registry_, names, notifier_);
 	SegmentedControl* raw = seg.get();
 	addChild(raw);
 	segments_.push_back(std::move(seg));
-	params_.push_back(id);
+	keys_.push_back(key);
 	frames_.push_back(raw);
 	return raw;
 }
 
-FmStage::FmStage(ParamBridge& bridge, WidgetRegistry& registry, Notifier* notifier) : bridge_(bridge), registry_(registry), notifier_(notifier) {
-	static constexpr const char* kKnobLabels[9] = { "Sine", "Triangle", "Saw", "Square", "Coarse", "Fine", "Level", "Phase", "Color" };
-	for (int s = 0; s < 4; ++s) {
-		const SlotIds ids = idsOf(s);
-		Slot& slot = slot_[static_cast<size_t>(s)];
-		slot.kindId = ids.kind;
-		controls_.push_back(std::make_unique<ParamControl>(bridge, descFor(ids.kind)));
-		boxes_.push_back(std::make_unique<ValueBox>(*controls_.back(), ""));
-		slot.kind = boxes_.back().get();
-		slot.kind->setCompact(true);
-		slot.kind->onValueChanged([this] { update(); });
-		watches_.push_back(registry.watchToken(static_cast<clap_id>(ids.kind), slot.kind));
-		addChild(slot.kind);
-		params_.push_back(ids.kind);
-		frames_.push_back(slot.kind);
-		for (size_t i = 0; i < kSlotKnobs; ++i) {
-			slot.knob[i] = addKnob(ids.knob[i], kKnobLabels[i]);
-		}
-		slot.octave = addSegmented(ids.octave, std::span<const char* const>(kFmSubOctaveNames));
-		pictures_[static_cast<size_t>(s)] = std::make_unique<FmWavePicture>(bridge, registry, ids.knob[0]);
-		addChild(pictures_[static_cast<size_t>(s)].get());
-	}
-	static constexpr const char* kAmount[3] = { "FM", "AM", "Ring" };
-	for (const RouteIds& route : kRoutes) {
-		for (int which = 0; which < 3; ++which) {
-			const std::string label = std::string(1, kSlotLetter[route.from]) + ">" + kSlotLetter[route.to] + " " + kAmount[which];
-			Cell cell;
-			cell.knob = addKnob(route.id[static_cast<size_t>(which)], label);
-			cell.to = route.to;
-			cell.from = route.from;
-			cell.which = which;
-			cell.fullLabel = labels_.back().c_str();
-			// THE NARROW STAGE'S SEVEN COLUMNS cannot say "Ring": ring modulation is "RM" there
-			labels_.push_back(std::string(1, kSlotLetter[route.from]) + ">" + kSlotLetter[route.to] + " " + (which == 2 ? "RM" : kAmount[which]));
-			cell.shortLabel = labels_.back().c_str();
-			cells_.push_back(cell);
-		}
-	}
-	master_ = addKnob(ParamId::FmMaster, "Master");
-	width_ = addKnob(ParamId::FmWidth, "Width");
-	snap_ = addSegmented(ParamId::FmSnapRatios, std::span<const char* const>(kFmSnapNames));
+FmStage::FmStage(ParamBridge& bridge, WidgetRegistry& registry, Notifier* notifier) : bridge_(bridge), registry_(registry), notifier_(notifier), headHost_(bridge) {
 	tabs_[0] = std::make_unique<FmTabs>("A", "C");
 	tabs_[1] = std::make_unique<FmTabs>("B", "D");
 	for (int card = 0; card < 2; ++card) {
@@ -260,18 +208,198 @@ FmStage::FmStage(ParamBridge& bridge, WidgetRegistry& registry, Notifier* notifi
 			layoutAll();
 		});
 	}
+	viewTabs_ = std::make_unique<FmTabs>("Sound", "Lanes");
+	addChild(viewTabs_.get());
+	viewTabs_->onChange([this](int view) { setView(view); });
+	build();
 }
 
-FmStage::~FmStage() = default;
+FmStage::~FmStage() { tearDown(); }
+
+void FmStage::setView(int view) {
+	view_ = std::clamp(view, 0, 1);
+	viewTabs_->setSelected(view_);
+	layoutAll();
+}
+
+void FmStage::selectViewForTest(int view) { setView(view); }
 
 void FmStage::setModulation(ModState* state, EditHistory* history) {
+	mod_ = state;
+	history_ = history;
+	for (ModState& lane : laneMod_) {
+		lane.setParent(state);
+	}
 	for (std::unique_ptr<Knob>& knob : knobs_) {
 		knob->setModulation(state, history);
 	}
+	for (std::unique_ptr<DeviceControl>& control : devControls_) {
+		control->setModulation(state, history);
+	}
+}
+
+void FmStage::tearDown() {
+	for (std::unique_ptr<ChainColumn>& column : columns_) {
+		if (column != nullptr) {
+			removeChild(column.get());
+			column.reset();
+		}
+	}
+	for (visage::Frame* frame : frames_) {
+		removeChild(frame);
+	}
+	for (std::unique_ptr<FmWavePicture>& picture : pictures_) {
+		if (picture != nullptr) {
+			removeChild(picture.get());
+			picture.reset();
+		}
+	}
+	// THE FRAMES FIRST, the controls they borrow after them
+	knobs_.clear();
+	segments_.clear();
+	boxes_.clear();
+	chips_.clear();
+	devControls_.clear();
+	frames_.clear();
+	keys_.clear();
+	labels_.clear();
+	cells_.clear();
+	slot_ = {};
+	master_ = nullptr;
+	width_ = nullptr;
+	snap_ = nullptr;
+	laneHost_ = {};
+	source_ = {};
+	seated_ = false;
+	head_ = kNoInstance;
+	surface_ = nullptr;
+}
+
+/// WHAT THE STAGE IS BUILT FROM: the head's identity and running instance, and each lane's first source and its host. Zero for no head.
+uint64_t FmStage::structure() const {
+	const rack::ChainRecord& record = bridge_.chainRecord();
+	if (record.length(kLaneChain) == 0) {
+		return 0;
+	}
+	const DeviceInstanceId head = record.deviceAt(kLaneChain, 0);
+	const rack::DeviceState& row = record.rowOf(head);
+	if (!row.live() || !device::sameTag(row.tag.data(), fmrack::kTraits.tag)) {
+		return 0;
+	}
+	void* surface = bridge_.fxBodies().surfaceOf(head);
+	if (surface == nullptr) {
+		return 0;
+	}
+	uint64_t h = 1469598103934665603ull;
+	const auto mixIn = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+	mixIn(head);
+	mixIn(reinterpret_cast<uintptr_t>(surface));
+	for (size_t lane = 0; lane < fmrack::kLaneCount; ++lane) {
+		rack::InnerChain* chain = fmrack::laneOf(surface, lane);
+		rack::RackBridge* host = chain != nullptr ? chain->bridge() : nullptr;
+		mixIn(reinterpret_cast<uintptr_t>(host));
+		if (host == nullptr) {
+			continue;
+		}
+		for (size_t position = 0; position < host->chainLength(); ++position) {
+			const DeviceInstanceId id = host->deviceAtPosition(position);
+			if (id != kNoInstance && device::sameTag(host->heldTagOf(id).data(), fmsource::kTraits.tag)) {
+				mixIn(id);
+				break;
+			}
+		}
+	}
+	return h;
+}
+
+void FmStage::build() {
+	const rack::ChainRecord& record = bridge_.chainRecord();
+	builtStructure_ = structure();
+	++rebuilds_;
+	if (builtStructure_ == 0) {
+		return;
+	}
+	head_ = record.deviceAt(kLaneChain, 0);
+	surface_ = bridge_.fxBodies().surfaceOf(head_);
+	seated_ = true;
+	for (int s = 0; s < 4; ++s) {
+		const size_t lane = static_cast<size_t>(s);
+		rack::InnerChain* chain = fmrack::laneOf(surface_, lane);
+		rack::RackBridge* host = chain != nullptr ? chain->bridge() : nullptr;
+		laneHost_[lane] = host;
+		if (host == nullptr) {
+			continue;
+		}
+		for (size_t position = 0; position < host->chainLength(); ++position) {
+			const DeviceInstanceId id = host->deviceAtPosition(position);
+			if (id != kNoInstance && device::sameTag(host->heldTagOf(id).data(), fmsource::kTraits.tag)) {
+				source_[lane] = id;
+				break;
+			}
+		}
+		if (source_[lane] == kNoInstance) {
+			continue;
+		}
+		Slot& slot = slot_[lane];
+		slot.present = true;
+		const std::string prefix = std::string(1, static_cast<char>('a' + s)) + ".";
+		const device::Descriptor& desc = fmsource::kDescriptor;
+		const auto control = [&](fmsource::Param p) -> DeviceControl& { return bind(*host, source_[lane], desc, indexOf(p)); };
+		const auto keyOf = [&](fmsource::Param p) { return prefix + desc.params[indexOf(p)].key; };
+		DeviceControl& kind = control(fmsource::Param::Kind);
+		slot.kindControl = &kind;
+		boxes_.push_back(std::make_unique<ValueBox>(kind, ""));
+		slot.kind = boxes_.back().get();
+		slot.kind->setCompact(true);
+		slot.kind->onValueChanged([this] { update(); });
+		addChild(slot.kind);
+		keys_.push_back(keyOf(fmsource::Param::Kind));
+		frames_.push_back(slot.kind);
+		DeviceControl& enabled = control(fmsource::Param::Enabled);
+		slot.enabledControl = &enabled;
+		chips_.push_back(std::make_unique<SwitchChip>(enabled, "On"));
+		slot.enabled = chips_.back().get();
+		addChild(slot.enabled);
+		keys_.push_back(keyOf(fmsource::Param::Enabled));
+		frames_.push_back(slot.enabled);
+		for (size_t i = 0; i < kSlotKnobs; ++i) {
+			slot.knob[i] = addKnob(control(kSlotKnobParams[i]), keyOf(kSlotKnobParams[i]), kKnobLabels[i]);
+		}
+		slot.octave = addSegmented(control(fmsource::Param::Octave), keyOf(fmsource::Param::Octave), std::span<const char* const>(fmsource::kOctaveNames));
+		pictures_[lane] = std::make_unique<FmWavePicture>(std::array<device::Modulatable*, 4> { &control(fmsource::Param::Sine), &control(fmsource::Param::Triangle), &control(fmsource::Param::Saw), &control(fmsource::Param::Square) });
+		addChild(pictures_[lane].get());
+	}
+	static constexpr const char* kAmount[3] = { "FM", "AM", "Ring" };
+	const device::Descriptor& rackDesc = fmrack::kDescriptor;
+	for (size_t pair = 0; pair < fmrack::kPairCount; ++pair) {
+		const int to = static_cast<int>(fmrack::kPairs[pair].to);
+		const int from = static_cast<int>(fmrack::kPairs[pair].from);
+		for (int which = 0; which < 3; ++which) {
+			const fmrack::Param p = fmrack::routeParam(pair, static_cast<size_t>(which));
+			const std::string label = std::string(1, kSlotLetter[from]) + ">" + kSlotLetter[to] + " " + kAmount[which];
+			Cell cell;
+			cell.knob = addKnob(bind(headHost_, head_, rackDesc, indexOf(p)), rackDesc.params[indexOf(p)].key, label);
+			cell.to = to;
+			cell.from = from;
+			cell.which = which;
+			cell.fullLabel = labels_.back().c_str();
+			// THE NARROW STAGE'S SEVEN COLUMNS cannot say "Ring": ring modulation is "RM" there
+			labels_.push_back(std::string(1, kSlotLetter[from]) + ">" + kSlotLetter[to] + " " + (which == 2 ? "RM" : kAmount[which]));
+			cell.shortLabel = labels_.back().c_str();
+			cells_.push_back(cell);
+		}
+	}
+	master_ = addKnob(bind(headHost_, head_, rackDesc, indexOf(fmrack::Param::Master)), rackDesc.params[indexOf(fmrack::Param::Master)].key, "Master");
+	width_ = addKnob(bind(headHost_, head_, rackDesc, indexOf(fmrack::Param::Width)), rackDesc.params[indexOf(fmrack::Param::Width)].key, "Width");
+	snap_ = addSegmented(bind(headHost_, head_, rackDesc, indexOf(fmrack::Param::Snap)), rackDesc.params[indexOf(fmrack::Param::Snap)].key, std::span<const char* const>(fmrack::kOffOnNames));
 }
 
 int FmStage::kindOf(int slot) const {
-	return std::clamp(static_cast<int>(std::lround(bridge_.value(static_cast<clap_id>(slot_[static_cast<size_t>(slot)].kindId)))), 0, 3);
+	const Slot& s = slot_[static_cast<size_t>(slot)];
+	if (!s.present || s.enabledControl->value() < 0.5) {
+		return kOff;
+	}
+	return 1 + std::clamp(static_cast<int>(std::lround(s.kindControl->value())), 0, 2);
 }
 
 uint32_t FmStage::signature() const {
@@ -281,10 +409,22 @@ uint32_t FmStage::signature() const {
 	}
 	out |= static_cast<uint32_t>(tab_[0]) << 8;
 	out |= static_cast<uint32_t>(tab_[1]) << 9;
+	out |= static_cast<uint32_t>(seated_) << 10;
+	out |= static_cast<uint32_t>(view_) << 11;
 	return out;
 }
 
 void FmStage::update() {
+	if (structure() != builtStructure_) {
+		tearDown();
+		build();
+		laidSignature_ = ~0u;
+	}
+	for (std::unique_ptr<FmWavePicture>& picture : pictures_) {
+		if (picture != nullptr) {
+			(void)picture->refresh();
+		}
+	}
 	if (signature() != laidSignature_) {
 		layoutAll();
 	}
@@ -316,7 +456,14 @@ void FmStage::layoutAll() {
 		frame->setVisible(false);
 	}
 	for (std::unique_ptr<FmWavePicture>& picture : pictures_) {
-		picture->setVisible(false);
+		if (picture != nullptr) {
+			picture->setVisible(false);
+		}
+	}
+	for (std::unique_ptr<ChainColumn>& column : columns_) {
+		if (column != nullptr) {
+			column->setVisible(false);
+		}
 	}
 	captions_.clear();
 	const float w = width();
@@ -344,13 +491,64 @@ void FmStage::layoutAll() {
 		cardBounds_[1] = { kPad + cardWidth + kGap, kPad, cardWidth, cardHeight };
 		matrixBounds_ = { kPad, kPad + cardHeight + kGap, w - 2.0f * kPad, matrixHeight };
 	}
+	if (view_ == 1 && seated_) {
+		// THE LANES VIEW: the matrix panel shrinks to the bar that holds the view switch, and the two cards take the room it leaves.
+		const float bar = 30.0f;
+		const float gap = compact_ ? 6.0f : kGap;
+		const float top = cardBounds_[0].y();
+		matrixBounds_ = { matrixBounds_.x(), matrixBounds_.bottom() - bar, matrixBounds_.width(), bar };
+		const float room = matrixBounds_.y() - gap - top;
+		if (compact_) {
+			const float each = std::floor((room - gap) * 0.5f);
+			cardBounds_[0] = { cardBounds_[0].x(), top, cardBounds_[0].width(), each };
+			cardBounds_[1] = { cardBounds_[1].x(), top + each + gap, cardBounds_[1].width(), each };
+		}
+		else {
+			cardBounds_[0] = { cardBounds_[0].x(), top, cardBounds_[0].width(), room };
+			cardBounds_[1] = { cardBounds_[1].x(), top, cardBounds_[1].width(), room };
+		}
+	}
 	tabs_[0]->setSelected(tab_[0]);
 	tabs_[1]->setSelected(tab_[1]);
-	layoutCard(0, cardBounds_[0]);
-	layoutCard(1, cardBounds_[1]);
-	layoutMatrix(matrixBounds_);
+	tabs_[0]->setVisible(seated_);
+	tabs_[1]->setVisible(seated_);
+	viewTabs_->setVisible(seated_);
+	if (seated_) {
+		const float inner = compact_ ? kCompactPad : kPad;
+		const float barY = view_ == 1 ? matrixBounds_.y() + 4.0f : matrixBounds_.y() + (compact_ ? 1.0f : 4.0f);
+		viewTabs_->setBounds(matrixBounds_.right() - inner - 130.0f, barY, 130.0f, 20.0f);
+		viewTabs_->setSelected(view_);
+		if (view_ == 1) {
+			layoutLanes();
+		}
+		else {
+			layoutCard(0, cardBounds_[0]);
+			layoutCard(1, cardBounds_[1]);
+			layoutMatrix(matrixBounds_);
+		}
+	}
 	laidSignature_ = signature();
 	redraw();
+}
+
+void FmStage::layoutLanes() {
+	const float inner = compact_ ? kCompactPad : 10.0f;
+	for (int card = 0; card < 2; ++card) {
+		const visage::Bounds& p = cardBounds_[static_cast<size_t>(card)];
+		const int s = shownSlotForTest(card);
+		const float top = p.y() + (compact_ ? 4.0f : 6.0f);
+		place(tabs_[static_cast<size_t>(card)].get(), p.x() + inner, top, kTabsWidth, kHeaderHeight);
+		captions_.push_back({ { p.x() + inner + kTabsWidth + 8.0f, top, 160.0f, kHeaderHeight }, std::string("Lane ") + kSlotLetter[s] + ": the source, then what it goes through" });
+		std::unique_ptr<ChainColumn>& column = columns_[static_cast<size_t>(s)];
+		if (column == nullptr && laneHost_[static_cast<size_t>(s)] != nullptr && mod_ != nullptr && history_ != nullptr) {
+			column = std::make_unique<ChainColumn>(*laneHost_[static_cast<size_t>(s)], registry_, laneMod_[static_cast<size_t>(s)], *history_, notifier_);
+			column->setHorizontal(true);
+			addChild(column.get());
+		}
+		if (column != nullptr) {
+			place(column.get(), p.x() + 2.0f, top + kHeaderHeight + 4.0f, p.width() - 4.0f, p.bottom() - (top + kHeaderHeight + 6.0f));
+		}
+	}
 }
 
 void FmStage::layoutCard(int card, const visage::Bounds& p) {
@@ -362,14 +560,23 @@ void FmStage::layoutCard(int card, const visage::Bounds& p) {
 	const float inner = compact_ ? kCompactPad : 10.0f;
 	const float top = p.y() + (compact_ ? 4.0f : 6.0f);
 	place(tabs_[static_cast<size_t>(card)].get(), p.x() + inner, top, kTabsWidth, kHeaderHeight);
+	const float x0 = p.x() + inner;
+	if (!slot.present) {
+		// A LANE WITH NO FM SOURCE has nothing to edit: say where one goes (the lane's own chain, in the rack's window).
+		captions_.push_back({ { x0 + kTabsWidth + 8.0f, top, p.width() - 2.0f * inner - kTabsWidth - 8.0f, kHeaderHeight }, std::string("Lane ") + kSlotLetter[s] + " has no FM Source" });
+		return;
+	}
 	float right = p.right() - inner;
 	if (p.y() < kCornerKeepOut && p.right() > width() - kCornerKeepOut - 4.0f) {
 		right -= kCornerKeepOut; // the stage rail's collapse corner
 	}
-	const float kindX = p.x() + inner + kTabsWidth + 8.0f;
+	// THE SOURCE'S ON SWITCH, then its kind: a lane's source that is off collapses the cell to this header.
+	const float chipX = p.x() + inner + kTabsWidth + 8.0f;
+	const float chipWidth = 44.0f;
+	place(slot.enabled, chipX, top, chipWidth, kHeaderHeight);
+	const float kindX = chipX + chipWidth + 6.0f;
 	const float kindWidth = compact_ ? std::min(110.0f, right - kindX) : right - kindX;
 	place(slot.kind, kindX, top, kindWidth, kHeaderHeight);
-	const float x0 = p.x() + inner;
 	const float each = std::floor((p.width() - 2.0f * inner) / 4.0f);
 	float y = top + kHeaderHeight + (compact_ ? 4.0f : 8.0f);
 	const auto cell = [&](Knob* knob, int column, float rowY) { place(knob, x0 + static_cast<float>(column) * each, rowY, each, rowHeight); };
@@ -435,6 +642,9 @@ void FmStage::layoutMatrix(const visage::Bounds& m) {
 		const int kf = kinds[static_cast<size_t>(cell.from)];
 		cell.knob->setEnabled(kt != kOff && kf != kOff && !(cell.which == 0 && kt == kNoise));
 	}
+	if (master_ == nullptr) {
+		return;
+	}
 	visage::Point p = at(18);
 	place(master_, p.x, p.y, each, rowHeight);
 	p = at(19);
@@ -446,20 +656,20 @@ void FmStage::layoutMatrix(const visage::Bounds& m) {
 	captions_.push_back({ { p.x + 2.0f, segY, each - 4.0f, segHeight }, "Snap" });
 }
 
-Knob* FmStage::knobForTest(ParamId id) const {
-	for (size_t i = 0; i < params_.size(); ++i) {
-		if (params_[i] == id) {
+Knob* FmStage::knobForTest(const std::string& key) const {
+	for (size_t i = 0; i < keys_.size(); ++i) {
+		if (keys_[i] == key) {
 			return dynamic_cast<Knob*>(frames_[i]);
 		}
 	}
 	return nullptr;
 }
 
-std::vector<ParamId> FmStage::visibleParamsForTest() const {
-	std::vector<ParamId> out;
-	for (size_t i = 0; i < params_.size(); ++i) {
+std::vector<std::string> FmStage::visibleKeysForTest() const {
+	std::vector<std::string> out;
+	for (size_t i = 0; i < keys_.size(); ++i) {
 		if (frames_[i]->isVisible()) {
-			out.push_back(params_[i]);
+			out.push_back(keys_[i]);
 		}
 	}
 	return out;
@@ -467,7 +677,7 @@ std::vector<ParamId> FmStage::visibleParamsForTest() const {
 
 std::vector<visage::Bounds> FmStage::visibleBoundsForTest() const {
 	std::vector<visage::Bounds> out;
-	for (size_t i = 0; i < params_.size(); ++i) {
+	for (size_t i = 0; i < keys_.size(); ++i) {
 		if (frames_[i]->isVisible()) {
 			out.push_back(frames_[i]->bounds());
 		}

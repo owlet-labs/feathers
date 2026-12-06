@@ -11125,3 +11125,126 @@ TEST_CASE("a chorus's free sweep is not restarted by a note after idle, the plug
 	CHECK(apart(phase(), held) > 0.1);
 	CHECK(apart(phase(), feathers::fx::chorus::startPhaseOf(1)) > 0.02);
 }
+
+
+//------------------------------------------------------------------------------------------------//
+// THE FM ENGINE IS A RACK (S4): the FM engine's sound is the FM Rack at the head of the fx lane //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+/// THE LINE AT `hz` in `count` samples from `from`: the amplitude of the best sine of that frequency (whole cycles in the window make it exact).
+double fmLineAt(const std::vector<float>& x, size_t from, size_t count, double hz) {
+	double c = 0.0;
+	double s = 0.0;
+	for (size_t i = 0; i < count; ++i) {
+		const double t = static_cast<double>(from + i) / kSampleRate;
+		c += static_cast<double>(x[from + i]) * std::cos(2.0 * 3.14159265358979323846 * hz * t);
+		s += static_cast<double>(x[from + i]) * std::sin(2.0 * 3.14159265358979323846 * hz * t);
+	}
+	return 2.0 * std::sqrt(c * c + s * s) / static_cast<double>(count);
+}
+
+/// A PLUGIN ON THE FM ENGINE WITH ITS HEAD BUILT, as a host with the editor open leaves it: the engine written, then the main-thread visit and the editor's beat that make and build the head.
+void fmEngineOn(HostedPlugin& host, EventList& events, uint32_t frames) {
+	events.pushParam(0, static_cast<clap_id>(feathers::ParamId::OscType), static_cast<double>(feathers::OscType::Fm));
+	host.run(frames, events);
+	events.clear();
+	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_FEATHERS_TEST_CHAIN));
+	REQUIRE(chain != nullptr);
+	mainThreadVisit(host.plugin());
+	REQUIRE(chain->provision(host.plugin()));
+	host.run(frames, events); // the head's instances are adopted by the audio thread at this block
+}
+
+} // namespace
+
+TEST_CASE("fm engine: the FM Rack at the head of the lane IS the engine: a note plays a sine at the note's frequency through it, and the oscillator's own road adds nothing") {
+	HostedPlugin host;
+	EventList events;
+	constexpr uint32_t kFrames = 256;
+	fmEngineOn(host, events, kFrames);
+	events.pushNote(CLAP_EVENT_NOTE_ON, 0, 69, 1, 1.0);
+	host.run(kFrames, events);
+	events.clear();
+	std::vector<float> x;
+	for (int block = 0; block < 90; ++block) {
+		host.run(kFrames, events);
+		CHECK(allFinite(host.left(), kFrames));
+		x.insert(x.end(), host.left().begin(), host.left().begin() + kFrames);
+	}
+	const size_t from = 12 * kFrames; // past the attack; 4800 samples are 44 whole cycles of 440 Hz
+	const double fundamental = fmLineAt(x, from, 4800, 440.0);
+	CAPTURE(fundamental);
+	CHECK(fundamental > 0.05);
+	// A SINE: nothing at 2f or 3f, nor at the octave below (the sub is at level zero).
+	CHECK(fmLineAt(x, from, 4800, 880.0) < 0.002 * fundamental);
+	CHECK(fmLineAt(x, from, 4800, 1320.0) < 0.002 * fundamental);
+	CHECK(fmLineAt(x, from, 4800, 220.0) < 0.002 * fundamental);
+	// WITHOUT THE HEAD THE ENGINE IS SILENT: the same plugin, engine FM, the head never built (no main-thread visit, no beat).
+	HostedPlugin bare;
+	EventList bareEvents;
+	bareEvents.pushParam(0, static_cast<clap_id>(feathers::ParamId::OscType), static_cast<double>(feathers::OscType::Fm));
+	bareEvents.pushNote(CLAP_EVENT_NOTE_ON, 0, 69, 1, 1.0);
+	bare.run(kFrames, bareEvents);
+	bareEvents.clear();
+	float bared = 0.0f;
+	for (int block = 0; block < 20; ++block) {
+		bare.run(kFrames, bareEvents);
+		bared = std::max(bared, peakOf(bare.left(), kFrames));
+	}
+	CHECK(bared == 0.0f);
+}
+
+TEST_CASE("fm engine: after the release the plugin sleeps over exact silence, and the next engine plays without the head") {
+	HostedPlugin host;
+	EventList events;
+	constexpr uint32_t kFrames = 256;
+	fmEngineOn(host, events, kFrames);
+	events.pushNote(CLAP_EVENT_NOTE_ON, 0, 69, 1, 1.0);
+	host.run(kFrames, events);
+	events.clear();
+	for (int block = 0; block < 12; ++block) {
+		host.run(kFrames, events);
+	}
+	events.pushNote(CLAP_EVENT_NOTE_OFF, 0, 69, 1, 0.0);
+	host.run(kFrames, events);
+	events.clear();
+	clap_process_status status = CLAP_PROCESS_CONTINUE;
+	int blocks = 0;
+	while (status != CLAP_PROCESS_SLEEP && blocks < 4 * 48000 / static_cast<int>(kFrames)) {
+		status = host.run(kFrames, events);
+		++blocks;
+	}
+	CHECK(status == CLAP_PROCESS_SLEEP);
+	CHECK(peakOf(host.left(), kFrames) == 0.0f);
+	CHECK(peakOf(host.right(), kFrames) == 0.0f);
+	// THE ENGINE LEAVES FM: the head is switched off (not removed), so a note on Basic Shapes is the engine's alone.
+	const auto played = [&](bool throughFmFirst) {
+		HostedPlugin h;
+		EventList e;
+		if (throughFmFirst) {
+			fmEngineOn(h, e, kFrames);
+		}
+		e.pushParam(0, static_cast<clap_id>(feathers::ParamId::OscType), static_cast<double>(feathers::OscType::BasicShapes));
+		h.run(kFrames, e);
+		e.clear();
+		const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(h.plugin()->get_extension(h.plugin(), CLAP_EXT_FEATHERS_TEST_CHAIN));
+		mainThreadVisit(h.plugin());
+		REQUIRE(chain->provision(h.plugin()));
+		h.run(kFrames, e);
+		e.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+		std::vector<float> out;
+		for (int block = 0; block < 16; ++block) {
+			h.run(kFrames, e);
+			e.clear();
+			out.insert(out.end(), h.left().begin(), h.left().begin() + kFrames);
+		}
+		return out;
+	};
+	const std::vector<float> fresh = played(false);
+	const std::vector<float> after = played(true);
+	REQUIRE(fresh.size() == after.size());
+	CHECK(peakOf(fresh, static_cast<uint32_t>(fresh.size())) > 0.05f);
+	CHECK(std::equal(fresh.begin(), fresh.end(), after.begin()));
+}

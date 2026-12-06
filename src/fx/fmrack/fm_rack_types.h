@@ -28,6 +28,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace feathers::rack {
 class InnerChain;
@@ -193,5 +194,10 @@ inline constexpr device::Descriptor kDescriptor {
 
 /// THE CHAIN OF LANE `lane` (0 = A .. 3 = D) in an instance's storage, for the editor and the tests; null for a lane that does not exist.
 [[nodiscard]] rack::InnerChain* laneOf(void* storage, size_t lane) noexcept;
+
+/// **THE BODY OF A NEW FM RACK: FOUR LANES, EACH HOLDING ONE FM SOURCE** — what the old FM engine's defaults sounded as: lane A a sine at full level, B a basic source and C noise and D a sub oscillator, each at
+/// level zero. Built through the holder's own ops against `catalogue` (which must know FM Source), so it is a body the holder loads like any saved one. MESSAGE THREAD (it allocates); empty if the catalogue
+/// cannot build a source.
+[[nodiscard]] std::vector<uint8_t> defaultBody(const device::Catalogue& catalogue);
 
 } // namespace feathers::fx::fmrack

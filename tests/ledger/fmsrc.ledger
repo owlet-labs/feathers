@@ -1,0 +1,16 @@
+# Schema ledger for fmsrc (backlog JF, split per device by NY.1). Checked by tests/test_state_ledger.cpp, whose banner says what each
+# difference means: a new line is pasted, a harmless change is refreshed (FEATHERS_LEDGER_WRITE=1), a MEANING change is a new key or a schema bump.
+device fmsrc - schema=1
+param fmsrc fmsrc_enabled unit=choice choice=Off|On
+param fmsrc fmsrc_kind unit=choice choice=Basic Shapes|Noise|Sub
+param fmsrc fmsrc_sine unit=percent min=0 max=1 stepped=0
+param fmsrc fmsrc_triangle unit=percent min=0 max=1 stepped=0
+param fmsrc fmsrc_saw unit=percent min=0 max=1 stepped=0
+param fmsrc fmsrc_square unit=percent min=0 max=1 stepped=0
+param fmsrc fmsrc_coarse unit=number min=-48 max=48 stepped=0
+param fmsrc fmsrc_fine unit=number min=-100 max=100 stepped=0
+param fmsrc fmsrc_level unit=percent min=0 max=1 stepped=0
+param fmsrc fmsrc_phase unit=percent min=0 max=1 stepped=0
+param fmsrc fmsrc_color unit=percent min=0 max=1 stepped=0
+param fmsrc fmsrc_octave unit=choice choice=Unison|-1 oct|-2 oct
+param fmsrc fmsrc_poly unit=choice choice=Off|On

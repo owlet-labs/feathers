@@ -256,6 +256,10 @@ TEST_CASE("every registered device files under the category it was assigned") {
 		{ "Wide Center", device::Category::Dynamics },
 		// THE HOSTED PLUGIN: a utility on the signal, in no add menu (it does nothing until a plugin file is named).
 		{ "Plugin", device::Category::Utility },
+		// ONE FM SLOT'S OSCILLATOR, the first device of an FM slot's chain.
+		{ "FM Source", device::Category::Oscillators },
+		// THE HOLDER OF AN FM ENGINE'S FOUR SLOT CHAINS.
+		{ "FM Rack", device::Category::Oscillators },
 	};
 	size_t matched = 0;
 	for (const device::Descriptor& d : kDevices) {
@@ -325,7 +329,7 @@ TEST_CASE("groupByCategory files every offered device exactly once, headings in 
 	CHECK(namesOf(device::Category::Modulators)
 	      == std::vector<std::string> { "DAHDSR", "Follower", "LFO", "Macro 1", "Macros", "Macros 8", "Math", "MSEG", "Note Expressions", "Random Trigger", "Sample & Hold", "Step Seq", "Stereo Tool", "Tracker", "Twin Field" });
 	CHECK(namesOf(device::Category::Notes) == std::vector<std::string> { "Arp", "Pattern" });
-	CHECK(namesOf(device::Category::Oscillators) == std::vector<std::string> { "Drum", "Harm" });
+	CHECK(namesOf(device::Category::Oscillators) == std::vector<std::string> { "Drum", "FM Rack", "FM Source", "Harm" });
 	CHECK(namesOf(device::Category::Utility) == std::vector<std::string> { "Bus Utility", "Noise", "Sidechain Inject" });
 	CHECK(namesOf(device::Category::FilterEq) == std::vector<std::string> { "Drawn", "EQ", "Filter", "Resonate", "Spectral", "Waypoint" });
 }

@@ -590,3 +590,31 @@ TEST_CASE("FM voice: Master scales the whole mix, a slot's level scales its own 
 	CHECK(std::abs(amplitudeAt(l, kSkip, kWindow, 480.0) - 0.4) < 0.01);
 	CHECK(std::abs(amplitudeAt(r, kSkip, kWindow, 240.0) - 0.25) < 0.01);
 }
+
+TEST_CASE("FM voice: with nothing in the mix the output reaches exact zero after the decimators' tail, in both calls, and the sound comes back when a slot does") {
+	fmx::Controls c;
+	c.slot[0].level = 0.8f;
+	fmx::Voice v = makeVoice(c);
+	const auto sounding = renderMono(v, 2048);
+	REQUIRE(*std::max_element(sounding.begin(), sounding.end()) > 0.1f);
+	c.slot[0].level = 0.0f;
+	v.setControls(c);
+	const int kLong = fmx::kSilentTail + 512;
+	const auto quiet = renderMono(v, kLong);
+	// EXACTLY ZERO from the end of the tail (the level's ramp, then the decimators' ring-out, then nothing), whatever came before.
+	for (int i = fmx::kRampHost + fmx::kSilentTail + 32; i < kLong; ++i) {
+		REQUIRE(quiet[static_cast<size_t>(i)] == 0.0f);
+	}
+	// THE STEREO CALL TOO.
+	std::vector<float> l(64, 1.0f), r(64, 1.0f);
+	for (int at = 0; at < 64; at += 32) {
+		v.renderStereo(l.data() + at, r.data() + at, 32);
+	}
+	CHECK(std::all_of(l.begin(), l.end(), [](float x) { return x == 0.0f; }));
+	CHECK(std::all_of(r.begin(), r.end(), [](float x) { return x == 0.0f; }));
+	// AND A SLOT BACK IN THE MIX SOUNDS AGAIN.
+	c.slot[0].level = 0.8f;
+	v.setControls(c);
+	const auto back = renderMono(v, 2048);
+	CHECK(*std::max_element(back.begin(), back.end()) > 0.1f);
+}

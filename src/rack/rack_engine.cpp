@@ -3449,6 +3449,11 @@ void RackEngine::resetVoice(size_t voice) noexcept {
 	// the note before.
 	for (Slot& slot : slots_) {
 		const device::Descriptor* d = slot.live_desc();
+		// A TWO-STAGE DEVICE (no voice instances) is told, and forwards it to the devices inside.
+		if (d != nullptr && d->audio != nullptr && d->audio->resetVoice != nullptr && slot.voices.empty() && slot.storage != nullptr) {
+			d->audio->resetVoice(slot.storage.get(), voice);
+			continue;
+		}
 		if (d == nullptr || d->audio == nullptr || d->audio->reset == nullptr
 		    || voice >= slot.voices.size()) {
 			continue;

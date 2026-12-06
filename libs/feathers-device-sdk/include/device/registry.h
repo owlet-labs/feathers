@@ -781,6 +781,11 @@ struct AudioOps {
 	/// (Feathers); the standalone rack resolves per host block and hands no runs (backlog FK).
 	void (*setFieldWindows)(void* storage, const float* const* runs, size_t count, int frames) = nullptr;
 
+	/// **A NOTE STARTS ON OUTER VOICE `voice`, TOLD TO A TWO-STAGE DEVICE** (appended; null for none): a device that holds devices and runs the host's voices through them on its ONE instance has
+	/// no voice instances for the host to reset, so this is how the note-on reaches the inner per-voice devices ("as if just switched on", as `reset` says for an instance). Called with the
+	/// host's per-voice reset, before the voice's first block.
+	void (*resetVoice)(void* storage, size_t voice) = nullptr;
+
 	/// **HOW MANY SAMPLES LATE THIS DEVICE'S OUTPUT IS, OR NULL FOR NONE** — backlog JM. Null IS the
 	/// declaration of zero, as everywhere in this struct, so
 	/// every device written before this is unchanged.

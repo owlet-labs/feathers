@@ -34,6 +34,7 @@
 #include "fx/pitch/pitch_types.h"
 #include "fx/harm/harm.h"
 #include "fx/harm/harm_types.h"
+#include "fx/fmsource/fm_source_types.h"
 #include "fx/noise/noise_types.h"
 #include "fx/phaser/phaser_types.h"
 #include "fx/eroder/eroder_types.h"
@@ -105,7 +106,7 @@ std::vector<const device::Descriptor*> audioDevices() {
 /// through one comes out as it went in, whatever its row says, so the sweeps below that compare a probe's journey (a reset, a rate, a
 /// partition, a note's pitch, a control's reach) are blind on it. Each skips them and asserts the set, so a second generator joining is
 /// a decision made here; the same claims, asked WITH NOTES, are held in `test_drum_device.cpp`.
-constexpr std::string_view kNoteGenerators[] = { "Drum" };
+constexpr std::string_view kNoteGenerators[] = { "Drum", "FM Rack" };
 
 bool isNoteGenerator(const device::Descriptor& d) {
 	for (const std::string_view name : kNoteGenerators) {
@@ -645,7 +646,7 @@ TEST_CASE("EVERY audio device: reset means AS IF JUST SWITCHED ON, not merely wi
 		CAPTURE(worst);
 		CHECK_MESSAGE(resetDiffs == 0, "reset did not restore the just-switched-on state on ", who);
 	}
-	CHECK(generators == std::vector<std::string> { "Drum" });
+	CHECK(generators == std::vector<std::string> { "Drum", "FM Rack" });
 }
 
 TEST_CASE("EVERY audio device: the same samples in a different partition are the same samples out") {
@@ -816,7 +817,7 @@ TEST_CASE("EVERY audio device: the same samples in a different partition are the
 	const std::vector<std::string> expected { "OWLTT" };
 	CHECK(dependent == expected);
 	CHECK(unseenPartition == std::vector<std::string> {});
-	CHECK(generators == std::vector<std::string> { "Drum" });
+	CHECK(generators == std::vector<std::string> { "Drum", "FM Rack" });
 }
 
 TEST_CASE("EVERY audio device: a hot signal through extreme settings stays a finite signal") {
@@ -1147,7 +1148,7 @@ TEST_CASE("EVERY audio device: the sample rate reaches the DSP, and prepare is w
 	// sidechain gain, the enable), none a number of seconds or hertz; its ramps are a fixed TIME, which `travelling` covers.
 	const std::vector<std::string> expected { "Drawn", "Bus Utility", "Chain", "Clipper", "Rack", "Sidechain Inject" };
 	CHECK(rateFree == expected);
-	CHECK(generators == std::vector<std::string> { "Drum" });
+	CHECK(generators == std::vector<std::string> { "Drum", "FM Rack" });
 }
 
 TEST_CASE("OWLTT renders a block longer than its own stack buffer, instead of writing past it") {
@@ -1461,7 +1462,8 @@ TEST_CASE("EVERY device with a NOTE road: fields and notes may arrive in either 
 	CHECK(swept >= 3);
 	std::sort(throughMembers.begin(), throughMembers.end());
 	CHECK(throughMembers == reachesOnlyThroughMembers);
-	CHECK(readsTickOnly == std::vector<std::string> { "Drum" });
+	// THE FM RACK IS LISTED WITH THE GENERATORS (an empty one adds nothing to a probe, so the probe sweeps are blind on it); its note does reach its lanes, which test_fm_rack holds.
+	CHECK(readsTickOnly == std::vector<std::string> { "Drum", "FM Rack" });
 }
 
 TEST_CASE("EVERY device with a MONO road: it is the stereo road's left channel, sample for sample") {
@@ -1862,6 +1864,31 @@ TEST_CASE("EVERY audio device: the tail reaches exact silence, or is named as on
 			CHECK_MESSAGE(linearLast < silentBlocks / 2, "the Linear crossover is still sounding halfway through the silence on ", who);
 			const bool linearHolds = lin.ops->holdsTail != nullptr && lin.ops->holdsTail(lin.mem);
 			CHECK_FALSE(linearHolds);
+		}
+		if (device::sameTag(desc->traits.tag, fx::fmsource::kTraits.tag)) {
+			// **AN FM SOURCE GENERATES: WITH LEVEL UP IT SOUNDS FOR EVER, BY DESIGN, AND SAYS SO**, as Noise does. At Level 0 nothing is added and the
+			// silence is exact once the level's ramp has been heard going down.
+			CHECK_MESSAGE(lastNonZeroBlock == silentBlocks - 1, "an FM Source at Level > 0 fell silent");
+			CHECK(holdsAtEnd);
+			DeviceRow quietRow = row;
+			quietRow.field[static_cast<size_t>(fx::fmsource::Param::Level)] = 0.0f;
+			dev.fields(quietRow);
+			int quietLast = -1;
+			for (int b = 0; b < 40; ++b) {
+				std::fill(l.begin(), l.end(), 0.0f);
+				std::fill(r.begin(), r.end(), 0.0f);
+				dev.process(l.data(), r.data(), kFrames);
+				for (int i = 0; i < kFrames; ++i) {
+					if (l[i] != 0.0f || r[i] != 0.0f) {
+						quietLast = b;
+						break;
+					}
+				}
+			}
+			CAPTURE(quietLast);
+			CHECK(quietLast < 20); // the level's ramp, and then nothing, to the bit
+			CHECK_FALSE(dev.ops->holdsTail(dev.mem));
+			continue;
 		}
 		if (device::sameTag(desc->traits.tag, fx::noise::kTraits.tag)) {
 			// **NOISE GENERATES: WITH LEVEL UP IT SOUNDS FOR EVER, BY DESIGN, AND SAYS SO** (backlog MZ). The rule's third

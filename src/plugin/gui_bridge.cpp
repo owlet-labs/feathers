@@ -25,6 +25,7 @@
 #include "device/format_value.h"
 #include "plugin/device_registry.h"
 #include "plugin/gui_bridge.h"
+#include "fx/fmrack/fm_rack_types.h"
 #include "mod/macro1/macro1_types.h"
 #include "mod/macros8/macros8_types.h"
 #include "rack/container_local_routes.h"
@@ -36,6 +37,8 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+
+namespace fr = feathers::fx::fmrack;
 
 namespace feathers {
 
@@ -1949,7 +1952,52 @@ size_t ParamBridge::addFxDevice(const char* tag) noexcept {
 	return slot;
 }
 
+bool ParamBridge::isFmHead(DeviceInstanceId id) const noexcept {
+	if (id == kNoInstance || chains_.length(kLaneChain) == 0 || chains_.deviceAt(kLaneChain, 0) != id) {
+		return false;
+	}
+	if (oscTypeFromValue(value(static_cast<clap_id>(ParamId::OscType))) != OscType::Fm) {
+		return false;
+	}
+	const rack::DeviceState& row = chains_.rowOf(id);
+	return row.live() && device::sameTag(row.tag.data(), fr::kTraits.tag);
+}
+
+bool ParamBridge::provisionFmHead(bool fmEngine) {
+	const size_t enabled = static_cast<size_t>(fr::Param::Enabled);
+	DeviceInstanceId head = chains_.length(kLaneChain) > 0 ? chains_.deviceAt(kLaneChain, 0) : kNoInstance;
+	// (asked of the row, not of `isFmHead`: that one also asks the engine, and this is what is done ABOUT the engine)
+	const bool held = head != kNoInstance && chains_.rowOf(head).live() && device::sameTag(chains_.rowOf(head).tag.data(), fr::kTraits.tag);
+	bool changed = false;
+	if (!held) {
+		if (!fmEngine) {
+			return false;
+		}
+		head = chains_.insert(kLaneChain, 0, fr::kTraits.tag);
+		if (head == kNoInstance) {
+			return false;
+		}
+		const std::vector<uint8_t> body = fr::defaultBody(hostCatalogue());
+		(void)fxBodies_.store(head, body.data(), body.size());
+		changed = true;
+	}
+	const float want = fmEngine ? 1.0f : 0.0f;
+	if (!chains_.storesField(head, enabled, want)) {
+		changed = chains_.setField(head, enabled, want) || changed;
+	}
+	if (changed) {
+		publishRoutes();
+		publishChains();
+		stateDirty_.store(true, std::memory_order_relaxed);
+		repaintDirty_.store(true, std::memory_order_relaxed);
+	}
+	return changed;
+}
+
 size_t ParamBridge::insertFxDeviceBefore(DeviceInstanceId anchor, const char* tag) noexcept {
+	if (isFmHead(anchor)) {
+		return kNoPosition; // nothing goes ahead of the FM head
+	}
 	FxChain chain = fxChain();
 	// **THE ANCHOR GOES STRAIGHT THROUGH — kill-lanes step 3c.** It was `chains_.laneOf(anchor)` while the
 	// record had lanes, and for one step a crossing made here: the record answered where the anchor STOOD
@@ -1977,7 +2025,7 @@ size_t ParamBridge::insertFxDeviceBefore(DeviceInstanceId anchor, const char* ta
 
 bool ParamBridge::removeDevice(size_t chain, size_t slot) noexcept {
 	const DeviceInstanceId device = chains_.deviceAt(chain, slot);
-	if (device == kNoInstance || !chains_.remove(device)) {
+	if (device == kNoInstance || (chain == kLaneChain && isFmHead(device)) || !chains_.remove(device)) {
 		return false;
 	}
 	// ITS HOST SLOTS ARE FREED, anchored ones too (design §6), and
@@ -1994,6 +2042,10 @@ bool ParamBridge::removeDevice(size_t chain, size_t slot) noexcept {
 }
 
 bool ParamBridge::moveDevice(size_t chain, size_t from, size_t to) noexcept {
+	// THE FM HEAD STAYS FIRST: it cannot move, and nothing moves to the place before it.
+	if (chain == kLaneChain && (isFmHead(chains_.deviceAt(chain, from)) || (to == 0 && isFmHead(chains_.deviceAt(chain, 0))))) {
+		return false;
+	}
 	if (from >= chains_.length(chain) || to >= chains_.length(chain) || !chains_.move(chain, from, to)) {
 		return false;
 	}
@@ -2005,7 +2057,7 @@ bool ParamBridge::moveDevice(size_t chain, size_t from, size_t to) noexcept {
 
 bool ParamBridge::insertDevice(size_t chain, size_t slot, const DeviceRow& row,
                                std::span<const backplane::Route> routes) noexcept {
-	if (slot > chains_.length(chain)) {
+	if (slot > chains_.length(chain) || (chain == kLaneChain && slot == 0 && chains_.length(chain) > 0 && isFmHead(chains_.deviceAt(chain, 0)))) {
 		return false;
 	}
 	rack::DeviceState state = deviceStateOf(row);

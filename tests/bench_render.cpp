@@ -801,32 +801,7 @@ int main(int argc, char** argv) {
 	                                   : o.additive >= 4 ? feathers::OscType::Fm
 	                                   : o.additive != 0 ? feathers::OscType::Additive
 	                                                     : feathers::OscType::V5));
-	if (o.additive >= 4) {
-		const auto set = [&params](feathers::ParamId id, double value) { params.setBase(static_cast<clap_id>(id), value); };
-		if (o.additive == 4) {
-			set(feathers::ParamId::FmASaw, 1.0);
-			set(feathers::ParamId::FmBLevel, 0.0);
-			set(feathers::ParamId::FmBCoarse, 12.0 * std::log2(1.5));
-			set(feathers::ParamId::FmSubLevel, 0.3);
-			set(feathers::ParamId::FmFromB, 0.6);
-		}
-		else {
-			for (const feathers::ParamId first : { feathers::ParamId::FmASine, feathers::ParamId::FmBSine }) {
-				for (uint32_t i = 0; i < 4; ++i) {
-					set(static_cast<feathers::ParamId>(static_cast<uint32_t>(first) + i), 1.0);
-				}
-			}
-			set(feathers::ParamId::FmBLevel, 0.5);
-			set(feathers::ParamId::FmBCoarse, 12.0 * std::log2(1.5));
-			set(feathers::ParamId::FmNoiseLevel, 0.1);
-			set(feathers::ParamId::FmSubLevel, 0.3);
-			set(feathers::ParamId::FmFromB, 0.6);
-			set(feathers::ParamId::FmFromNoise, 0.1);
-			set(feathers::ParamId::FmFromSub, 0.2);
-			set(feathers::ParamId::FmAmFromB, 0.3);
-			set(feathers::ParamId::FmRingFromB, 0.3);
-		}
-	}
+	// THE FM ENGINE'S SOUND IS A RACK AT THE HEAD OF THE FX LANE (S4), built by the plugin's main-thread beat and not by this bare synth: `--engine` 4 and 5 time the engine's own road, which renders nothing now.
 	// ON PLUCK THE STRINGS RING (Decay at its top): a held note's string otherwise decays to exact silence and goes idle within
 	// seconds, and 4000 blocks of idle strings would price nothing (KS design §5). The ringing string is the cost to measure.
 	if (o.additive == 2) {

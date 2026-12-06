@@ -14,55 +14,51 @@
  * You should have received a copy of the GNU General Public License along with this program.
  * If not, see <https://www.gnu.org/licenses/>.
  */
-
 #pragma once
 
+#include "backplane/device_host.h"
 #include "dsp/basic_shapes.h"
+#include "plugin/bridge_device_host.h"
 #include "plugin/gui_bridge.h"
-#include "plugin/params.h"
+#include "plugin/ui/chain_column.h"
 #include "plugin/ui/controls.h"
+#include "plugin/ui/device_control.h"
 #include "plugin/ui/knob.h"
-#include "plugin/ui/param_control.h"
+#include "plugin/ui/mod_state.h"
+#include "plugin/ui/switch_chip.h"
 #include "plugin/ui/value_box.h"
 #include "plugin/ui/widget_registry.h"
 
 #include <array>
-#include <deque>
 #include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 #include <visage/ui.h>
 
-// THE FM ENGINE'S STAGE: two slot CARDS side by side (stacked where the stage is narrow), a routing matrix and the master controls below. The engine has four general
-// slots, A to D, each an Off, a Basic Shapes oscillator, a Noise or a Sub; a card shows one slot at a time, the left card A or C, the right B or D, chosen by its
-// tab. Only the controls that belong to the slot's kind are shown (their values are kept when it changes kind). Below: the eighteen routing amounts (a slot is
-// modulated by any later one, by FM, AM and ring), then Master, Width and Snap Ratios.
-//
-// EVERY CONTROL HERE IS A REAL PARAMETER THE ENGINE READS (the honesty rule), and every parameter the engine has is on the stage once: `paramsForTest` lists them
-// and the stage's case compares that list with the table's; `visibleParamsForTest` is what a state of the tabs and kinds shows, and across the states it is all of
-// them. A routing cell the engine zeroes (a slot that is Off, or FM into Noise) is greyed and refuses the hand. It is shown in place of Explore's stage while the
-// engine is FM, and owns the same rectangle.
+namespace feathers::rack {
+class RackBridge;
+}
 
 namespace feathers::ui {
 
-/// ONE OSCILLATOR'S WAVE, as its four shape knobs mix it: two cycles from the band-limited ladders (the rest of the engine's own tables), the way the voice reads them.
+/// THE WAVE OF A BASIC SHAPES SLOT: the mix of its four shape proportions, drawn as one cycle. It reads the four controls of the lane's FM Source (sine, triangle, saw, square) and is repainted by `refresh()`
+/// when the mix has moved.
 class FmWavePicture : public visage::Frame {
 public:
-	FmWavePicture(ParamBridge& bridge, WidgetRegistry& registry, ParamId firstShape);
+	explicit FmWavePicture(std::array<device::Modulatable*, 4> shapes);
 	void draw(visage::Canvas& canvas) override;
+	/// REPAINT IF THE MIX MOVED since the last call; whether it did.
+	bool refresh();
 
-	/// TEST ONLY: the picture's samples as it would draw them, `count` points over two cycles.
 	[[nodiscard]] std::vector<float> samplesForTest(int count) const;
 
 private:
 	[[nodiscard]] ShapesMix mix() const;
-	ParamBridge& bridge_;
-	ParamId first_;
-	std::vector<Watch> watches_;
+	std::array<device::Modulatable*, 4> shapes_;
+	ShapesMix drawn_ {};
 };
 
-/// TWO TABS, a card's choice of which of its two slots it shows ("A" or "C"; "B" or "D"). Not a parameter: which slot a card looks at is the editor's.
 class FmTabs : public visage::Frame {
 public:
 	FmTabs(const char* first, const char* second);
@@ -78,6 +74,10 @@ private:
 	std::function<void(int)> changed_;
 };
 
+/// **THE FM ENGINE'S STAGE, OVER THE FM RACK AT THE HEAD OF THE FX LANE.** Its controls are not host parameters: each slot's are the controls of the FM Source in the rack's lane (`fmsrc_*`), and the routes,
+/// master, width and snap are the rack's own (`fmrack_*`), all reached as ordinary keyed device controls through the hosts (the bridge's for the head, the lane's own for a source), so they modulate, undo,
+/// and expose to the host as any device control does. The stage is REBUILT from the record when its structure moves (the head's identity, a lane's first source) — `update()` compares a signature each tick —
+/// and shows nothing until the head exists (it is made on the plugin's next main-thread beat). A lane with no source shows a caption saying where to add one.
 class FmStage : public visage::Frame {
 public:
 	FmStage(ParamBridge& bridge, WidgetRegistry& registry, Notifier* notifier = nullptr);
@@ -86,43 +86,52 @@ public:
 	void draw(visage::Canvas& canvas) override;
 	void resized() override;
 
-	/// Hand the panel's state to every knob, as the footer's row does.
 	void setModulation(ModState* state, EditHistory* history);
-	/// Once a frame from the editor's tick: lays the cards out again when a slot's kind or a tab has changed (the waves repaint through their watches).
 	void update();
 
-	/// TEST ONLY: every parameter a control on this stage is bound to, in the order they were made (all of them, shown or not).
-	[[nodiscard]] const std::vector<ParamId>& paramsForTest() const noexcept { return params_; }
-	/// TEST ONLY: the parameters whose controls are shown right now, and their rectangles in the stage's own coordinates, in the same order.
-	[[nodiscard]] std::vector<ParamId> visibleParamsForTest() const;
+	/// WHETHER THE HEAD (and so the stage's controls) is there.
+	[[nodiscard]] bool seatedForTest() const noexcept { return seated_; }
+	/// THE KEY OF EACH CONTROL ON THE STAGE, in build order: "<lane letter>.<source key>" for a lane's source, the rack's own key otherwise.
+	[[nodiscard]] const std::vector<std::string>& keysForTest() const noexcept { return keys_; }
+	[[nodiscard]] std::vector<std::string> visibleKeysForTest() const;
 	[[nodiscard]] std::vector<visage::Bounds> visibleBoundsForTest() const;
-	[[nodiscard]] Knob* knobForTest(ParamId id) const;
-	/// TEST ONLY: the picture of slot `slot` (0 = A .. 3 = D).
-	[[nodiscard]] const FmWavePicture& pictureForTest(int slot) const { return *pictures_[static_cast<size_t>(slot)]; }
-	/// TEST ONLY: which tab a card shows (0: A or B, 1: C or D), and which slot that is.
+	[[nodiscard]] Knob* knobForTest(const std::string& key) const;
+	[[nodiscard]] const FmWavePicture* pictureForTest(int slot) const { return pictures_[static_cast<size_t>(slot)].get(); }
 	void selectTabForTest(int card, int tab);
 	[[nodiscard]] int shownSlotForTest(int card) const noexcept { return card + 2 * tab_[static_cast<size_t>(card)]; }
 	[[nodiscard]] bool compactForTest() const noexcept { return compact_; }
-	/// TEST ONLY: whether a routing cell is live (the engine reads it), as the stage drew it: `to` the receiving slot, `from` the later source, `which` 0 FM, 1 AM, 2 ring.
 	[[nodiscard]] bool routeLiveForTest(int to, int from, int which) const;
 	[[nodiscard]] const FmTabs& tabsForTest(int card) const { return *tabs_[static_cast<size_t>(card)]; }
+	/// THE STAGE'S TWO VIEWS: 0 the sound (the cards and the routing), 1 the lanes (each shown slot's chain: its source and the devices after it, a column of cards with a (+)).
+	[[nodiscard]] int viewForTest() const noexcept { return view_; }
+	void selectViewForTest(int view);
+	/// LANE `slot`'S COLUMN OF DEVICES, or null while it is not built (the sound view is up, or no modulation state was given).
+	[[nodiscard]] ChainColumn* columnForTest(int slot) const noexcept { return columns_[static_cast<size_t>(slot)].get(); }
+	[[nodiscard]] const FmTabs& viewTabsForTest() const { return *viewTabs_; }
+	/// THE SLOT'S KIND AS THE STAGE READS IT: 0 off (disabled, or no source), 1 basic shapes, 2 noise, 3 sub.
+	[[nodiscard]] int kindForTest(int slot) const { return kindOf(slot); }
+	/// HOW MANY TIMES THE STAGE WAS REBUILT from the record.
+	[[nodiscard]] size_t rebuildsForTest() const noexcept { return rebuilds_; }
+	/// A LANE'S FIRST FM SOURCE (the device the lane's cell edits), or none.
+	[[nodiscard]] DeviceInstanceId sourceForTest(int slot) const noexcept { return source_[static_cast<size_t>(slot)]; }
 
 	static constexpr float kPad = 14.0f;
 	static constexpr float kGap = 12.0f;
 	static constexpr float kFace = 38.0f;
 	static constexpr float kCompactFace = 26.0f;
 	static constexpr float kCompactPad = 8.0f;
-	/// What the stage rail's collapse corner takes of the stage's top right.
 	static constexpr float kCornerKeepOut = 26.0f;
 
 private:
-	/// The nine knobs of a slot's superset, in order: the four shapes, coarse, fine, level, start phase, colour.
 	static constexpr size_t kSlotKnobs = 9;
 	struct Slot {
-		ParamId kindId {};
+		bool present = false;
 		std::array<Knob*, kSlotKnobs> knob {};
 		SegmentedControl* octave = nullptr;
 		ValueBox* kind = nullptr;
+		SwitchChip* enabled = nullptr;
+		device::Modulatable* kindControl = nullptr;
+		device::Modulatable* enabledControl = nullptr;
 	};
 	struct Cell {
 		Knob* knob = nullptr;
@@ -137,28 +146,51 @@ private:
 		std::string text;
 	};
 
-	Knob* addKnob(ParamId id, const std::string& label);
-	SegmentedControl* addSegmented(ParamId id, std::span<const char* const> names);
+	DeviceControl& bind(backplane::DeviceHost& host, DeviceInstanceId device, const device::Descriptor& desc, size_t index, ModState* own = nullptr);
+	Knob* addKnob(DeviceControl& control, const std::string& key, const std::string& label, ModState* own = nullptr);
+	SegmentedControl* addSegmented(DeviceControl& control, const std::string& key, std::span<const char* const> names);
 	[[nodiscard]] int kindOf(int slot) const;
+	[[nodiscard]] uint64_t structure() const;
+	void tearDown();
+	void build();
 	[[nodiscard]] uint32_t signature() const;
 	void layoutAll();
 	void layoutCard(int card, const visage::Bounds& panel);
 	void layoutMatrix(const visage::Bounds& panel);
+	void layoutLanes();
+	void setView(int view);
 	void place(visage::Frame* frame, float x, float y, float w, float h);
 
 	ParamBridge& bridge_;
 	WidgetRegistry& registry_;
 	Notifier* notifier_;
-	std::deque<std::string> labels_;
+	BridgeDeviceHost headHost_;
+	ModState* mod_ = nullptr;
+	EditHistory* history_ = nullptr;
+	bool seated_ = false;
+	DeviceInstanceId head_ = kNoInstance;
+	void* surface_ = nullptr;
+	std::array<rack::RackBridge*, 4> laneHost_ {};
+	std::array<DeviceInstanceId, 4> source_ {};
+	uint64_t builtStructure_ = ~0ull;
+	size_t rebuilds_ = 0;
+	std::vector<std::string> labels_;
+	std::vector<std::unique_ptr<DeviceControl>> devControls_;
+	std::vector<ModState*> knobOwn_;    ///< the state a knob is routed by when it is not the editor's (a lane's), per knob
+	std::vector<ModState*> controlOwn_; ///< the same, per control
 	std::vector<std::unique_ptr<Knob>> knobs_;
 	std::vector<std::unique_ptr<SegmentedControl>> segments_;
-	std::vector<std::unique_ptr<ParamControl>> controls_;
 	std::vector<std::unique_ptr<ValueBox>> boxes_;
-	std::vector<Watch> watches_;
+	std::vector<std::unique_ptr<SwitchChip>> chips_;
 	std::array<std::unique_ptr<FmWavePicture>, 4> pictures_;
 	std::array<std::unique_ptr<FmTabs>, 2> tabs_;
-	std::vector<ParamId> params_;
-	std::vector<visage::Frame*> frames_; ///< one per entry of `params_`
+	std::unique_ptr<FmTabs> viewTabs_;
+	int view_ = 0;
+	/// A MODULATION STATE PER LANE (its columns' cards, and the lane's source controls on the sound view, route inside the lane's own host): a lone node, not parented to the editor's.
+	std::array<ModState, 4> laneMod_;
+	std::array<std::unique_ptr<ChainColumn>, 4> columns_;
+	std::vector<std::string> keys_;
+	std::vector<visage::Frame*> frames_; ///< one per entry of `keys_`
 	std::array<Slot, 4> slot_ {};
 	std::vector<Cell> cells_;
 	Knob* master_ = nullptr;

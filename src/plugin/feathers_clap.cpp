@@ -1572,6 +1572,17 @@ protected:
 	/// it is: the editor's beat, or the host's own `on_main_thread` (below), which is the only visit a host with no editor open makes.
 	/// Allocates and frees, so MESSAGE THREAD only.
 	void provisionLane() noexcept {
+		// THE FM ENGINE'S HEAD DEVICE (S4), BEFORE THE BUILD SO THE SAME VISIT BUILDS IT: made while the engine is FM, switched off on leaving it. On the beat, not in an editor, so a host that never opens the window gets it too.
+		try {
+			const bool fm = params_.oscType() == OscType::Fm;
+			if (fm || fmWas_) {
+				(void)bridge_.provisionFmHead(fm);
+			}
+			fmWas_ = fm;
+		}
+		catch (...) {
+			// Out of memory on the main thread: the head is made at the next visit.
+		}
 		readingsHops_.grow(bridge_.chainState().capacity()); // a hop for every position the lane can reach
 		synth_.provisionDevices(bridge_.chainState(), bridge_.publishedChains().sequence(), &bridge_.fxBodies());
 		bridge_.noteRefusedRoutes(synth_.takeOuterDrops()); // what a chain dropped inside, said by the tray
@@ -3424,6 +3435,8 @@ private:
 	BridgeControlLookup slotLookup_ { bridge_ };
 	/// The slots as CLAP sees them (`hostslots/slot_host.h`), over the bridge's pool. After `bridge_`.
 	hostslots::SlotHost slotHost_ { bridge_.slotPool(), slotLookup_ };
+	/// WHETHER THE ENGINE WAS FM at the last visit: leaving it is what switches the FM head off.
+	bool fmWas_ = false;
 	/// What the pool's renames owe the host, folded into the next `rescanParams` (`serviceSlots`).
 	clap_param_rescan_flags slotRescanOwed_ = 0;
 	/// Every `paramsInfo` call, counted for the test seam's `param_info_builds`. Main thread, as `paramsInfo` is.

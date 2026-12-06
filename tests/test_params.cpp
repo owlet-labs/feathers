@@ -356,7 +356,7 @@ TEST_CASE("the param table is what it was") {
 		// AND 2026-11-30: Macro 5..8 appended at the end (0x00E0..0x00E3, 0..1, default 0), the bound Macros 8's second half; no existing id or range moved.
 		// AND 2026-12 (the FM engine's four general slots): thirty-eight more after them (Snap Ratios at 0x00FF, 37 at 0x0300..0x0324); no existing id or range moved.
 		// AND 2026-12 (the FM engine): twenty-seven rows appended after the macros, 0x00E4..0x00FE; no existing id or range moved.
-		constexpr uint64_t kRecordedIds =  0x372585389c1e54aaull;
+		constexpr uint64_t kRecordedIds =  0x90d3ce76fe7f17d4ull; // (2026-12-06: the FM engine's host rows left the table; this is the value before they came, ids and names)
 		CHECK(paramIdFingerprint() == kRecordedIds);
 	}
 
@@ -487,7 +487,7 @@ TEST_CASE("the param table is what it was") {
 		// And each pad's Bend 0..1 default 1 (the whole Bend range).
 		// And the layer: Kind 0..5 default Off, Level -60..6 dB default 0, Delay 0..10 ms default 0, High Pass log2 20 Hz..2048 Hz
 		// default 20 Hz, Lock 0..1 default 1, Offset X and Y -1..1 default 0.
-		constexpr uint64_t kRecordedRanges =  0x46b17b219c71dd3dull; //(+ the FM engine's twenty-seven rows after them, 2026-12) // (+ Macro 5..8 at the end, 2026-11-30; before: the synth's Drum engine retired: every drum pad and kit-trim row left the table; no other id or range moved)
+		constexpr uint64_t kRecordedRanges =  0xd93dba8b17f4d971ull; // (2026-12-06: the FM engine's host rows left the table; the engine choice's range keeps its FM entry) // (+ Macro 5..8 at the end, 2026-11-30; before: the synth's Drum engine retired: every drum pad and kit-trim row left the table; no other id or range moved)
 		CHECK(paramRangeFingerprint() == kRecordedRanges);
 	}
 }
@@ -1277,8 +1277,8 @@ TEST_CASE("the destination list is the host's own then the lane's tenants, and i
 			CHECK(desc->max == 1.0);
 			CHECK(desc->def == 0.0);
 			CHECK((desc->flags & CLAP_PARAM_IS_AUTOMATABLE) != 0);
-			// THE FOUR ROWS BEFORE THE FM ENGINE'S (which are appended after them), so no earlier host index moved.
-			CHECK(&table[table.size() - feathers::kFmParamCount - (feathers::kHostMacroCount - i)] == desc);
+			// THE FOUR ROWS BEFORE THE ONES THAT FOLLOW THEM, so no earlier host index moved.
+			CHECK(&table[table.size() - (feathers::kHostMacroCount - i)] == desc);
 		}
 		// NO OTHER ROW WEARS ONE OF THESE IDS (the table's distinctness is checked below; this names the four).
 		size_t seen = 0;
@@ -2874,67 +2874,25 @@ TEST_CASE("the FM engine is index 7 in the editor and a host, and 8 in a saved p
 	}
 }
 
-TEST_CASE("the FM engine's four general slots: kinds by label with the defaults the sound had, a superset per slot, the routing cells, snap off, ids and keys as declared") {
-	using feathers::ParamId;
-	// THE KINDS: Off, Basic Shapes, Noise, Sub, stored by label; A and B Basic Shapes, C Noise, D Sub, as the engine sounded before slots had kinds.
-	const std::array<std::pair<ParamId, size_t>, 4> kinds { { { ParamId::FmAKind, 1 }, { ParamId::FmBKind, 1 }, { ParamId::FmCKind, 2 }, { ParamId::FmDKind, 3 } } };
-	for (const auto& [id, def] : kinds) {
-		const ParamDesc* d = feathers::findParam(static_cast<clap_id>(id));
-		REQUIRE(d != nullptr);
-		CHECK(d->unit == feathers::ParamUnit::Choice);
-		CHECK(d->min == 0.0);
-		CHECK(d->max == 3.0);
-		CHECK(d->def == static_cast<double>(def));
-		REQUIRE(d->names.size() == 4);
-		CHECK(std::string(d->names[0]) == "Off");
-		CHECK(std::string(d->names[1]) == "Basic Shapes");
-		CHECK(std::string(d->names[2]) == "Noise");
-		CHECK(std::string(d->names[3]) == "Sub");
-		CHECK(d->key != nullptr);
+TEST_CASE("the FM engine's host controls are retired: sixty-five keys named in the core's retired list, none declared, none reusable") {
+	// THE ENGINE IS AN FM RACK AT THE HEAD OF THE FX LANE (S4): its slots' controls are the sources' own (`fmsrc_*`) and the routes the rack's (`fmrack_*`). The host parameters they were are gone, their keys retired with the date.
+	std::set<std::string> retired;
+	for (const feathers::device::RetiredKey& r : feathers::kCoreRetiredKeys) {
+		const std::string key = r.key;
+		if (key.rfind("fm.", 0) == 0) {
+			CHECK(std::string(r.date) == "2026-12-06");
+			retired.insert(key);
+		}
 	}
-	// SNAP RATIOS: a switch, off.
-	const ParamDesc* snap = feathers::findParam(static_cast<clap_id>(ParamId::FmSnapRatios));
-	REQUIRE(snap != nullptr);
-	CHECK(std::string(snap->key) == "fm.snap_ratios");
-	CHECK(snap->def == 0.0);
-	CHECK(snap->max == 1.0);
-	// THE ENGINE'S INDEX: sixty-five parameters, every id distinct and declared, the first twenty-seven the original block.
-	std::set<uint32_t> seen;
-	for (size_t i = 0; i < feathers::kFmParamCount; ++i) {
-		const ParamId id = feathers::fmParamId(i);
-		CAPTURE(i);
-		CHECK(feathers::findParam(static_cast<clap_id>(id)) != nullptr);
-		CHECK(seen.insert(static_cast<uint32_t>(id)).second);
-	}
-	CHECK(static_cast<uint32_t>(feathers::fmParamId(0)) == 0x00E4u);
-	CHECK(static_cast<uint32_t>(feathers::fmParamId(26)) == 0x00FEu);
-	CHECK(static_cast<uint32_t>(feathers::fmParamId(27)) == 0x00FFu);
-	CHECK(static_cast<uint32_t>(feathers::fmParamId(28)) == 0x0300u);
-	CHECK(static_cast<uint32_t>(feathers::fmParamId(64)) == 0x0324u);
-	// THE ROUTING: eighteen amounts into the earlier slots, from later ones only: A from B, C, D; B from C, D; C from D, three modes each; each FM up to four cycles, AM and ring up to one.
-	size_t routes = 0;
+	CHECK(retired.size() == 65);
 	for (const ParamDesc& d : feathers::paramDescs()) {
 		const std::string key = d.key != nullptr ? d.key : "";
-		if (key.rfind("fm.route.", 0) != 0) {
-			continue;
-		}
-		++routes;
-		CAPTURE(key);
-		const bool fm = key.size() >= 3 && key.compare(key.size() - 3, 3, "_fm") == 0;
-		if (key == "fm.route.noise_fm" || key == "fm.route.sub_fm") {
-			CHECK(d.max == 2.0);
-		}
-		else {
-			CHECK(d.max == (fm ? 4.0 : 1.0));
-		}
-		CHECK(d.def == 0.0);
+		CHECK(retired.count(key) == 0);
+		CHECK(key.rfind("fm.", 0) != 0);
 	}
-	CHECK(routes == 18);
-	// EVERY CONTINUOUS ONE OF THE NEW SLOT CONTROLS IS A MODULATION DESTINATION, and the stepped ones (kinds, octaves, snap) are not.
-	for (const ParamId id : { ParamId::FmCSine, ParamId::FmDCoarse, ParamId::FmAFromCAM, ParamId::FmCFromDRing, ParamId::FmDColor }) {
-		CHECK(feathers::modDestinationIndexOf(id) >= 0);
-	}
-	for (const ParamId id : { ParamId::FmAKind, ParamId::FmCOctave, ParamId::FmSnapRatios, ParamId::FmSubOctave }) {
-		CHECK(feathers::modDestinationIndexOf(id) < 0);
+	// THE IDS ARE NOT REUSED: nothing in the table wears one of the engine's old ids (0x00E4..0x00FF, and the cells at 0x0300..0x0324 that no tenant block covers).
+	for (const ParamDesc& d : feathers::paramDescs()) {
+		const auto id = static_cast<uint32_t>(d.id);
+		CHECK(!(id >= 0x00E4u && id <= 0x00FFu));
 	}
 }

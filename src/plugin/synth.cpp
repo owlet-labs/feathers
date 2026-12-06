@@ -20,6 +20,7 @@
  */
 
 #include "device/latency.h"
+#include "fx/fmsource/fm_source_slot.h"
 #include "plugin/device_registry.h"
 #include "mod/arp/pattern_device.h" // the soak's Pattern readings (`soakReadingForTest`) only
 #include "plugin/feathers_test_chain.h"
@@ -2063,81 +2064,6 @@ void Synth::pluckStrings(Voice& voice) {
 		osc.pluckString(z, velocity);
 		osc.releaseString(false);
 	}
-}
-
-fmx::Controls Synth::fmControlsFor(const std::array<double, kFmParamCount>& base, const std::array<bool, kFmParamCount>& varies, int slot) const {
-	const auto at = [&](ParamId id) {
-		const uint32_t v = static_cast<uint32_t>(id);
-		const size_t i = v >= 0x0300u ? kFmLegacyParamCount + 1 + (v - 0x0300u) : v == 0x00FFu ? kFmLegacyParamCount : static_cast<size_t>(v - static_cast<uint32_t>(ParamId::FmASine));
-		return varies[i] ? params_.resolved(id, slot) : base[i];
-	};
-	const auto f = [&](ParamId id) { return static_cast<float>(at(id)); };
-	const auto kindOf = [&](ParamId id) {
-		const size_t k = steppedIndex(at(id), kFmSlotKindNames.size());
-		return k == 0 ? fmx::Kind::Off : k == 1 ? fmx::Kind::Basic : k == 2 ? fmx::Kind::Noise : fmx::Kind::Sub;
-	};
-	const auto octave = [&](ParamId id) { return -static_cast<int>(steppedIndex(at(id), kFmSubOctaveNames.size())); };
-	fmx::Controls c;
-	// THE SLOTS: each takes its kind and the one superset of controls. The first two slots' shape rows are where the engine always had them; C's and D's colour, level and octave are
-	// the rows that were the noise's and the sub's (the keys name a position).
-	fmx::SlotControls& a = c.slot[0];
-	a.kind = kindOf(ParamId::FmAKind);
-	a.shapes = { f(ParamId::FmASine), f(ParamId::FmATriangle), f(ParamId::FmASaw), f(ParamId::FmASquare) };
-	a.coarseSemitones = f(ParamId::FmACoarse);
-	a.fineCents = f(ParamId::FmAFine);
-	a.level = f(ParamId::FmALevel);
-	a.phaseTurns = f(ParamId::FmAPhase);
-	a.color = f(ParamId::FmAColor);
-	a.octave = octave(ParamId::FmAOctave);
-	fmx::SlotControls& b = c.slot[1];
-	b.kind = kindOf(ParamId::FmBKind);
-	b.shapes = { f(ParamId::FmBSine), f(ParamId::FmBTriangle), f(ParamId::FmBSaw), f(ParamId::FmBSquare) };
-	b.coarseSemitones = f(ParamId::FmBCoarse);
-	b.fineCents = f(ParamId::FmBFine);
-	b.level = f(ParamId::FmBLevel);
-	b.phaseTurns = f(ParamId::FmBPhase);
-	b.color = f(ParamId::FmBColor);
-	b.octave = octave(ParamId::FmBOctave);
-	fmx::SlotControls& cc = c.slot[2];
-	cc.kind = kindOf(ParamId::FmCKind);
-	cc.shapes = { f(ParamId::FmCSine), f(ParamId::FmCTriangle), f(ParamId::FmCSaw), f(ParamId::FmCSquare) };
-	cc.coarseSemitones = f(ParamId::FmCCoarse);
-	cc.fineCents = f(ParamId::FmCFine);
-	cc.level = f(ParamId::FmNoiseLevel);
-	cc.phaseTurns = f(ParamId::FmCPhase);
-	cc.color = f(ParamId::FmNoiseColor);
-	cc.octave = octave(ParamId::FmCOctave);
-	fmx::SlotControls& d = c.slot[3];
-	d.kind = kindOf(ParamId::FmDKind);
-	d.shapes = { f(ParamId::FmDSine), f(ParamId::FmDTriangle), f(ParamId::FmDSaw), f(ParamId::FmDSquare) };
-	d.coarseSemitones = f(ParamId::FmDCoarse);
-	d.fineCents = f(ParamId::FmDFine);
-	d.level = f(ParamId::FmSubLevel);
-	d.phaseTurns = f(ParamId::FmDPhase);
-	d.color = f(ParamId::FmDColor);
-	d.octave = octave(ParamId::FmSubOctave);
-	// THE ROUTING, receiver first: A from B, C, D; B from C, D; C from D.
-	const auto route = [&](int to, int from, ParamId fm, ParamId am, ParamId ring) { c.route[static_cast<size_t>(fmx::routeIndex(to, from))] = { f(fm), f(am), f(ring) }; };
-	route(0, 1, ParamId::FmFromB, ParamId::FmAmFromB, ParamId::FmRingFromB);
-	route(0, 2, ParamId::FmFromNoise, ParamId::FmAFromCAM, ParamId::FmAFromCRing);
-	route(0, 3, ParamId::FmFromSub, ParamId::FmAFromDAM, ParamId::FmAFromDRing);
-	route(1, 2, ParamId::FmBFromCFM, ParamId::FmBFromCAM, ParamId::FmBFromCRing);
-	route(1, 3, ParamId::FmBFromDFM, ParamId::FmBFromDAM, ParamId::FmBFromDRing);
-	route(2, 3, ParamId::FmCFromDFM, ParamId::FmCFromDAM, ParamId::FmCFromDRing);
-	c.master = f(ParamId::FmMaster);
-	c.width = f(ParamId::FmWidth);
-	c.snap = at(ParamId::FmSnapRatios) >= 0.5;
-	return c;
-}
-
-uint32_t Synth::fmSeedFor(const Voice& voice, int part) const {
-	// DERIVED, NEVER INCIDENTAL: the note's key, its channel and its stack part name the noise stream, so a note plays the same noise on every pass.
-	uint64_t z = (static_cast<uint64_t>(static_cast<uint16_t>(voice.key)) << 40) ^ (static_cast<uint64_t>(static_cast<uint8_t>(voice.channel)) << 32)
-	             ^ (static_cast<uint64_t>(part) << 56) ^ 0x46D5A1B3C9E7F281ull;
-	z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-	z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-	z ^= z >> 31;
-	return static_cast<uint32_t>(z);
 }
 
 ks::StringControls Synth::stringControls() const {
@@ -4531,26 +4457,23 @@ void Synth::render(float* left, float* right, int n) {
 				}
 			}
 		}
-		// THE FM ENGINE'S CONTROLS for this chunk, for every sounding voice and its live parts, each resolved for its own voice where a per-voice source
-		// reaches it (the others are read once). The same rule as the string's: only what renders this chunk reads them.
+		// THE FM ENGINE'S OWN ROAD IS SILENT (S4): the sound of the FM engine is the FM Rack at the head of the fx lane (`ParamBridge::provisionFmHead`), which adds it per voice through the lane. The
+		// oscillator still starts and ends notes (envelopes, glide and the note context are the voice's), and renders nothing: every slot Off, master 0.
 		if (params_.oscType() == OscType::Fm) {
-			std::array<double, kFmParamCount> base {};
-			std::array<bool, kFmParamCount> varies {};
-			for (size_t i = 0; i < kFmParamCount; ++i) {
-				const ParamId id = fmParamId(i);
-				base[i] = params_.resolved(id);
-				varies[i] = params_.variesPerVoice(id);
+			fmx::Controls silent;
+			for (fmx::SlotControls& slot : silent.slot) {
+				slot = fx::fmsource::offSlot();
 			}
+			silent.master = 0.0f;
 			for (Voice& v : voices_) {
 				if (!v.isSounding()) {
 					continue;
 				}
-				const fmx::Controls controls = fmControlsFor(base, varies, v.slot);
 				for (int part = 0; part < kMaxStack; ++part) {
 					if (part != 0 && !v.parts[static_cast<size_t>(part)].live) {
 						continue;
 					}
-					partOsc(v, part).setFmControls(controls, fmSeedFor(v, part));
+					partOsc(v, part).setFmControls(silent, 0);
 				}
 			}
 		}

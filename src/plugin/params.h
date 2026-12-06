@@ -487,74 +487,8 @@ enum class ParamId : uint32_t {
 	Macro7 = 0x00E2,
 	Macro8 = 0x00E3,
 
-	/// **THE FM ENGINE'S CONTROLS** (2026-12), engine-wide, at 0x00E4..0x00FE: two oscillators (shape mix, coarse, fine, level, start phase), noise and sub, the
-	/// routing into A, the master and the stereo width. Every continuous one is a modulation destination; Sub Octave is stepped and is not, by the rule above. Live
-	/// only on the FM engine.
-	FmASine = 0x00E4,
-	FmATriangle = 0x00E5,
-	FmASaw = 0x00E6,
-	FmASquare = 0x00E7,
-	FmACoarse = 0x00E8,
-	FmAFine = 0x00E9,
-	FmALevel = 0x00EA,
-	FmAPhase = 0x00EB,
-	FmBSine = 0x00EC,
-	FmBTriangle = 0x00ED,
-	FmBSaw = 0x00EE,
-	FmBSquare = 0x00EF,
-	FmBCoarse = 0x00F0,
-	FmBFine = 0x00F1,
-	FmBLevel = 0x00F2,
-	FmBPhase = 0x00F3,
-	FmNoiseColor = 0x00F4,
-	FmNoiseLevel = 0x00F5,
-	FmSubOctave = 0x00F6,
-	FmSubLevel = 0x00F7,
-	FmFromB = 0x00F8,
-	FmAmFromB = 0x00F9,
-	FmRingFromB = 0x00FA,
-	FmFromNoise = 0x00FB,
-	FmFromSub = 0x00FC,
-	FmMaster = 0x00FD,
-	FmWidth = 0x00FE,
-	FmSnapRatios = 0x00FF,
-	FmAKind = 0x0300,
-	FmBKind = 0x0301,
-	FmCKind = 0x0302,
-	FmDKind = 0x0303,
-	FmAColor = 0x0304,
-	FmAOctave = 0x0305,
-	FmBColor = 0x0306,
-	FmBOctave = 0x0307,
-	FmCSine = 0x0308,
-	FmCTriangle = 0x0309,
-	FmCSaw = 0x030A,
-	FmCSquare = 0x030B,
-	FmCCoarse = 0x030C,
-	FmCFine = 0x030D,
-	FmCPhase = 0x030E,
-	FmCOctave = 0x030F,
-	FmDSine = 0x0310,
-	FmDTriangle = 0x0311,
-	FmDSaw = 0x0312,
-	FmDSquare = 0x0313,
-	FmDCoarse = 0x0314,
-	FmDFine = 0x0315,
-	FmDPhase = 0x0316,
-	FmDColor = 0x0317,
-	FmAFromCAM = 0x0318,
-	FmAFromCRing = 0x0319,
-	FmAFromDAM = 0x031A,
-	FmAFromDRing = 0x031B,
-	FmBFromCFM = 0x031C,
-	FmBFromCAM = 0x031D,
-	FmBFromCRing = 0x031E,
-	FmBFromDFM = 0x031F,
-	FmBFromDAM = 0x0320,
-	FmBFromDRing = 0x0321,
-	FmCFromDFM = 0x0322,
-	FmCFromDAM = 0x0323,
-	FmCFromDRing = 0x0324,
+	// THE FM ENGINE'S HOST CONTROLS (0x00E4..0x00FF and 0x0300..0x0324, 2026-12) ARE GONE: the engine is an FM Rack at the head of the fx lane, and its sources' own controls carry the sound.
+	// Their ids are never reused (the ledger's retired core keys name them).
 
 	// THE FX LANE'S TENANTS, one 0x10 block per device at stride 0x0300 + n·0x10 — a block per
 	// addressable unit, the same rule the sound slots and the modulator cards follow.
@@ -645,12 +579,6 @@ inline constexpr std::array<const char* const, 8> kOscTypeNames{"Morph", "Stair"
 /// THE FM ENGINE'S STORED VALUE. In the editor and in a host's parameter the engines are an index into the names above, so FM is 7; a saved patch holds 8 for it,
 /// because 7 was the Drum engine's and is never reused (it is read as the default engine). `ParamSet::write` and `read` are the only places the two meet.
 inline constexpr double kStoredOscTypeFm = 8.0;
-/// THE FM ENGINE'S SUB OCTAVE choices, in order: the value is the index.
-inline constexpr std::array<const char* const, 3> kFmSubOctaveNames{"Unison", "-1 oct", "-2 oct"};
-/// WHAT AN FM SLOT IS, in the order stored by label: Off costs nothing and reads nothing.
-inline constexpr std::array<const char* const, 4> kFmSlotKindNames{"Off", "Basic Shapes", "Noise", "Sub"};
-/// THE SNAP SWITCH.
-inline constexpr std::array<const char* const, 2> kFmSnapNames{"Off", "On"};
 /// THE RETIRED DRUM ENGINE'S STORED VALUE: a patch saved while the synth had a Drum engine holds this in `OscType`. It is read as
 /// the default engine (`ParamSet::read`), never as an index into the names above. Never reused for another engine.
 inline constexpr double kRetiredOscTypeDrum = 7.0;
@@ -1557,6 +1485,71 @@ inline constexpr device::RetiredKey kCoreRetiredKeys[] = {
 	{ "h.drum.l2.dx", "2026-11-17", "the synth's Drum engine is retired: the Drum device (and the Feathers Drum plugin) are the drum now, and a patch that named this control keeps no value for it" },
 	{ "h.drum.l2.dy", "2026-11-17", "the synth's Drum engine is retired: the Drum device (and the Feathers Drum plugin) are the drum now, and a patch that named this control keeps no value for it" },
 	{ "h.drum.l2.pitch_mode", "2026-11-17", "the synth's Drum engine is retired: the Drum device (and the Feathers Drum plugin) are the drum now, and a patch that named this control keeps no value for it" },
+	{ "fm.a.sine", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.a.triangle", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.a.saw", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.a.square", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.a.coarse", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.a.fine", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.a.level", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.a.phase", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.b.sine", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.b.triangle", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.b.saw", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.b.square", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.b.coarse", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.b.fine", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.b.level", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.b.phase", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.noise.color", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.noise.level", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.sub.octave", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.sub.level", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.route.b_fm", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.route.b_am", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.route.b_ring", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.route.noise_fm", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.route.sub_fm", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.master", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.width", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.snap_ratios", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.a.kind", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.b.kind", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.c.kind", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.d.kind", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.a.color", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.a.octave", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.b.color", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.b.octave", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.c.sine", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.c.triangle", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.c.saw", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.c.square", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.c.coarse", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.c.fine", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.c.phase", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.c.octave", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.d.sine", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.d.triangle", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.d.saw", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.d.square", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.d.coarse", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.d.fine", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.d.phase", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.d.color", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.route.a.c_am", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.route.a.c_ring", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.route.a.d_am", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.route.a.d_ring", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.route.b.c_fm", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.route.b.c_am", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.route.b.c_ring", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.route.b.d_fm", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.route.b.d_am", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.route.b.d_ring", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.route.c.d_fm", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.route.c.d_am", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
+	{ "fm.route.c.d_ring", "2026-12-06", "the FM engine's host controls are gone: the engine is an FM Rack at the head of the fx lane, and its sources' own controls (fmsrc_*, fmrack_*) carry the sound; a patch that named this control keeps no value for it" },
 };
 /// A-PH's three ways with the phases, in `partials::PhaseMode`'s order (test_params pins it).
 inline constexpr std::array<const char* const, 3> kAdditivePhaseNames{"Natural", "Headroom", "Sub priority"};
@@ -2404,8 +2397,7 @@ inline constexpr auto kCoreModDestinations = std::to_array<ParamId>(
      ParamId::KsWidth,
      // AND VELOCITY'S DEPTH ON HARDNESS (2026-10-31), continuous, appended.
      ParamId::KsVelocity,
-     // THE FM ENGINE (2026-12), appended: every continuous control (Sub Octave is stepped).
-     ParamId::FmASine, ParamId::FmATriangle, ParamId::FmASaw, ParamId::FmASquare, ParamId::FmACoarse, ParamId::FmAFine, ParamId::FmALevel, ParamId::FmAPhase, ParamId::FmBSine, ParamId::FmBTriangle, ParamId::FmBSaw, ParamId::FmBSquare, ParamId::FmBCoarse, ParamId::FmBFine, ParamId::FmBLevel, ParamId::FmBPhase, ParamId::FmNoiseColor, ParamId::FmNoiseLevel, ParamId::FmSubLevel, ParamId::FmFromB, ParamId::FmAmFromB, ParamId::FmRingFromB, ParamId::FmFromNoise, ParamId::FmFromSub, ParamId::FmMaster, ParamId::FmWidth, ParamId::FmAColor, ParamId::FmBColor, ParamId::FmCSine, ParamId::FmCTriangle, ParamId::FmCSaw, ParamId::FmCSquare, ParamId::FmCCoarse, ParamId::FmCFine, ParamId::FmCPhase, ParamId::FmDSine, ParamId::FmDTriangle, ParamId::FmDSaw, ParamId::FmDSquare, ParamId::FmDCoarse, ParamId::FmDFine, ParamId::FmDPhase, ParamId::FmDColor, ParamId::FmAFromCAM, ParamId::FmAFromCRing, ParamId::FmAFromDAM, ParamId::FmAFromDRing, ParamId::FmBFromCFM, ParamId::FmBFromCAM, ParamId::FmBFromCRing, ParamId::FmBFromDFM, ParamId::FmBFromDAM, ParamId::FmBFromDRing, ParamId::FmCFromDFM, ParamId::FmCFromDAM, ParamId::FmCFromDRing});
+     });
 
 /// HOW MANY DESTINATIONS A TENANT'S DECLARATIONS CONTRIBUTE — its own `modulatable` flags, counted.
 constexpr size_t modDestinationsIn(std::span<const fx::ParamDesc> descs) {
@@ -2961,14 +2953,7 @@ constexpr bool maySourceRouteToIgnoringDevice(backplane::Source source, backplan
 // AND OE, 2026-10-26: the engine vocoder's analysis, Resolution .. Key Track (+6).
 // AND OE2, 2026-10-27: Spacing, Widths, Stereo, Sibilance (+4).
 // AND THE KARPLUS-STRONG ENGINE, 2026-10-31: eight engine-wide controls (+8) and five field scalers per sound (19 -> 24).
-/// THE FM ENGINE'S PARAMETERS, in the order the engine indexes them: the first 27 are the original block (0x00E4..0x00FE), then Snap Ratios (0x00FF), then the slot kinds, the rest of each
-/// slot's superset and the routing cells at 0x0300... (`fmParamId`).
-inline constexpr size_t kFmParamCount = 65;
-inline constexpr size_t kFmLegacyParamCount = 27;
-constexpr ParamId fmParamId(size_t index) {
-	return static_cast<ParamId>(index < kFmLegacyParamCount ? 0x00E4u + static_cast<uint32_t>(index) : index == kFmLegacyParamCount ? 0x00FFu : 0x0300u + static_cast<uint32_t>(index - kFmLegacyParamCount - 1));
-}
-inline constexpr size_t kParamCount = 49 + 4 + 1 + 1 + 3 + 6 + 4 + 8 + 6 * 3 + kMaxSounds * 24 + kHostMacroCount + kFmParamCount
+inline constexpr size_t kParamCount = 49 + 4 + 1 + 1 + 3 + 6 + 4 + 8 + 6 * 3 + kMaxSounds * 24 + kHostMacroCount
                                       + kMaxSounds * kSpectralControlCount;
 
 /// Every declared param, in table order. Host param indices are positions in this span.

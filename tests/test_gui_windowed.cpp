@@ -6925,13 +6925,7 @@ TEST_CASE("fm engine: the Explore surface on the FM engine, photographed (FEATHE
 	if (keep != nullptr) {
 		REQUIRE(capturePpm(parent, std::string(keep) + "/fm_default.ppm").valid());
 	}
-	// B drives A by FM: a square B at a twelfth, index 1.2 cycles, A a saw-and-sine mix.
-	params.setBase(static_cast<clap_id>(ParamId::FmASaw), 0.6);
-	params.setBase(static_cast<clap_id>(ParamId::FmBSine), 0.0);
-	params.setBase(static_cast<clap_id>(ParamId::FmBSquare), 1.0);
-	params.setBase(static_cast<clap_id>(ParamId::FmBCoarse), 19.0);
-	params.setBase(static_cast<clap_id>(ParamId::FmFromB), 1.2);
-	params.setBase(static_cast<clap_id>(ParamId::FmBLevel), 0.35);
+	// (THE STAGE'S CONTROLS ARE THE FM RACK'S NOW, not host parameters: the photograph is of the stage as the editor draws it before the head runs.)
 	f.bridge.publish(params);
 	f.bridge.refresh();
 	(void)f.gui.tickForTest();

@@ -1274,11 +1274,6 @@ private:
 	void pluckStrings(Voice& voice);
 	/// The engine-wide string controls, as the params resolve now.
 	ks::StringControls stringControls() const;
-	/// THE FM ENGINE'S CONTROLS for one voice: the engine-wide `base` values, and for the controls a per-voice source reaches (`varies`) that voice's own.
-	fmx::Controls fmControlsFor(const std::array<double, kFmParamCount>& base, const std::array<bool, kFmParamCount>& varies, int slot) const;
-	/// The seed of the FM noise stream a voice's part draws: its key, channel and part, nothing incidental.
-	uint32_t fmSeedFor(const Voice& voice, int part) const;
-
 	/// Push the voice manager's settings that come from params, when they have changed.
 	///
 	/// Called from the note entry points as well as from render(), and it has to be: setPlaymode

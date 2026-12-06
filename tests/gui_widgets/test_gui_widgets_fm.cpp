@@ -469,6 +469,7 @@ TEST_CASE("fm stage: the lanes view is where a device is added after a source: e
 		CHECK(f.stage.columnForTest(0) == nullptr); // the sound view builds none
 		f.stage.selectViewForTest(1);
 		CHECK(f.stage.viewForTest() == 1);
+		CHECK(mod.childCountForTest() == 0u); // the editor's state stays a lone node: a lane's own state is not parented to it
 		// THE SOUND'S CONTROLS ARE NOT SHOWN, the shown lanes' columns are; the others are not built.
 		CHECK(f.stage.visibleKeysForTest().empty());
 		ChainColumn* a = f.stage.columnForTest(0);

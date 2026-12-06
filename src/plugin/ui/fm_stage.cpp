@@ -170,16 +170,18 @@ size_t indexOf(fmrack::Param p) { return static_cast<size_t>(p); }
 
 } // namespace
 
-DeviceControl& FmStage::bind(backplane::DeviceHost& host, DeviceInstanceId device, const device::Descriptor& desc, size_t index) {
-	devControls_.push_back(std::make_unique<DeviceControl>(host, device, desc, index, mod_, history_));
+DeviceControl& FmStage::bind(backplane::DeviceHost& host, DeviceInstanceId device, const device::Descriptor& desc, size_t index, ModState* own) {
+	devControls_.push_back(std::make_unique<DeviceControl>(host, device, desc, index, own != nullptr ? own : mod_, history_));
+	controlOwn_.push_back(own);
 	return *devControls_.back();
 }
 
-Knob* FmStage::addKnob(DeviceControl& control, const std::string& key, const std::string& label) {
+Knob* FmStage::addKnob(DeviceControl& control, const std::string& key, const std::string& label, ModState* own) {
 	labels_.push_back(label);
 	auto knob = std::make_unique<Knob>(control, labels_.back().c_str(), notifier_);
 	knob->setFaceDiameter(kFace);
-	knob->setModulation(mod_, history_);
+	knob->setModulation(own != nullptr ? own : mod_, history_);
+	knobOwn_.push_back(own);
 	Knob* raw = knob.get();
 	addChild(raw);
 	knobs_.push_back(std::move(knob));
@@ -227,14 +229,12 @@ void FmStage::selectViewForTest(int view) { setView(view); }
 void FmStage::setModulation(ModState* state, EditHistory* history) {
 	mod_ = state;
 	history_ = history;
-	for (ModState& lane : laneMod_) {
-		lane.setParent(state);
+	// A LANE'S OWN CONTROLS ARE ROUTED INSIDE ITS HOST by the lane's own state (a lone node: the editor's armed source is spelled for the lane the stage sits in, which the lane's host does not hold); the head's are the editor's.
+	for (size_t i = 0; i < knobs_.size(); ++i) {
+		knobs_[i]->setModulation(knobOwn_[i] != nullptr ? knobOwn_[i] : state, history);
 	}
-	for (std::unique_ptr<Knob>& knob : knobs_) {
-		knob->setModulation(state, history);
-	}
-	for (std::unique_ptr<DeviceControl>& control : devControls_) {
-		control->setModulation(state, history);
+	for (size_t i = 0; i < devControls_.size(); ++i) {
+		devControls_[i]->setModulation(controlOwn_[i] != nullptr ? controlOwn_[i] : state, history);
 	}
 }
 
@@ -260,6 +260,8 @@ void FmStage::tearDown() {
 	boxes_.clear();
 	chips_.clear();
 	devControls_.clear();
+	knobOwn_.clear();
+	controlOwn_.clear();
 	frames_.clear();
 	keys_.clear();
 	labels_.clear();
@@ -344,7 +346,7 @@ void FmStage::build() {
 		slot.present = true;
 		const std::string prefix = std::string(1, static_cast<char>('a' + s)) + ".";
 		const device::Descriptor& desc = fmsource::kDescriptor;
-		const auto control = [&](fmsource::Param p) -> DeviceControl& { return bind(*host, source_[lane], desc, indexOf(p)); };
+		const auto control = [&](fmsource::Param p) -> DeviceControl& { return bind(*host, source_[lane], desc, indexOf(p), &laneMod_[lane]); };
 		const auto keyOf = [&](fmsource::Param p) { return prefix + desc.params[indexOf(p)].key; };
 		DeviceControl& kind = control(fmsource::Param::Kind);
 		slot.kindControl = &kind;
@@ -363,7 +365,7 @@ void FmStage::build() {
 		keys_.push_back(keyOf(fmsource::Param::Enabled));
 		frames_.push_back(slot.enabled);
 		for (size_t i = 0; i < kSlotKnobs; ++i) {
-			slot.knob[i] = addKnob(control(kSlotKnobParams[i]), keyOf(kSlotKnobParams[i]), kKnobLabels[i]);
+			slot.knob[i] = addKnob(control(kSlotKnobParams[i]), keyOf(kSlotKnobParams[i]), kKnobLabels[i], &laneMod_[lane]);
 		}
 		slot.octave = addSegmented(control(fmsource::Param::Octave), keyOf(fmsource::Param::Octave), std::span<const char* const>(fmsource::kOctaveNames));
 		pictures_[lane] = std::make_unique<FmWavePicture>(std::array<device::Modulatable*, 4> { &control(fmsource::Param::Sine), &control(fmsource::Param::Triangle), &control(fmsource::Param::Saw), &control(fmsource::Param::Square) });

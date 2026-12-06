@@ -146,8 +146,8 @@ private:
 		std::string text;
 	};
 
-	DeviceControl& bind(backplane::DeviceHost& host, DeviceInstanceId device, const device::Descriptor& desc, size_t index);
-	Knob* addKnob(DeviceControl& control, const std::string& key, const std::string& label);
+	DeviceControl& bind(backplane::DeviceHost& host, DeviceInstanceId device, const device::Descriptor& desc, size_t index, ModState* own = nullptr);
+	Knob* addKnob(DeviceControl& control, const std::string& key, const std::string& label, ModState* own = nullptr);
 	SegmentedControl* addSegmented(DeviceControl& control, const std::string& key, std::span<const char* const> names);
 	[[nodiscard]] int kindOf(int slot) const;
 	[[nodiscard]] uint64_t structure() const;
@@ -176,6 +176,8 @@ private:
 	size_t rebuilds_ = 0;
 	std::vector<std::string> labels_;
 	std::vector<std::unique_ptr<DeviceControl>> devControls_;
+	std::vector<ModState*> knobOwn_;    ///< the state a knob is routed by when it is not the editor's (a lane's), per knob
+	std::vector<ModState*> controlOwn_; ///< the same, per control
 	std::vector<std::unique_ptr<Knob>> knobs_;
 	std::vector<std::unique_ptr<SegmentedControl>> segments_;
 	std::vector<std::unique_ptr<ValueBox>> boxes_;
@@ -184,7 +186,7 @@ private:
 	std::array<std::unique_ptr<FmTabs>, 2> tabs_;
 	std::unique_ptr<FmTabs> viewTabs_;
 	int view_ = 0;
-	/// A MODULATION STATE PER LANE (its columns' cards route inside the lane's own host), following the editor's.
+	/// A MODULATION STATE PER LANE (its columns' cards, and the lane's source controls on the sound view, route inside the lane's own host): a lone node, not parented to the editor's.
 	std::array<ModState, 4> laneMod_;
 	std::array<std::unique_ptr<ChainColumn>, 4> columns_;
 	std::vector<std::string> keys_;

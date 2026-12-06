@@ -31,6 +31,8 @@
 // `--vowel 1` stands in vowel country, where every note bakes a vowel (voice stacking step 4 shares that bake).
 // `--stand P` routes the Stack Index into Pos X at P per mille, so each part hears its own stand (step 4).
 // `--fresh 1` deals every note Random Fresh stands; `--width 1` turns on terrain stereo with two wide sounds (step 4c).
+// `--engine fm` and `fmfull` build the FM engine as it is since S4: the FM Rack at the head of the lane (made as the plugin's beat makes it) with a typical patch (A saw+sine,
+// B a sine modulator at a fifth, D a sub at 0.3, FM 0.6 from B into A) or everything on (all four shapes in A and B, noise, sub, FM from B, C and D, AM and ring from B), so the price is the rack's.
 // `--engine v5|additive` sets Osc Type (v5, the default, leaves every older invocation unchanged); `--drawer 1` sets
 // a representative drawer through its real params (Filter LP resonant, Comb, Tilt, Odd/Even on, priced with the
 // synth's per-chunk assembly: the additive plan's Task 10); `--drawer 2` also moves its cutoff every block (host
@@ -81,6 +83,8 @@
 // medians, and never trust one run on this host.
 
 #include "fx/busutil/busutil_types.h"
+#include "fx/fmrack/fm_rack_types.h"
+#include "fx/fmsource/fm_source_types.h"
 #include "plugin/device_registry.h"
 #include "plugin/editor_lanes.h"
 #include "plugin/gui_bridge.h"
@@ -107,6 +111,7 @@
 #include "mod/lfo/lfo_types.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -689,8 +694,60 @@ int main(int argc, char** argv) {
 			}
 		}
 	}
+#ifndef BENCH_OLD_API
+	// THE FM ENGINE'S SOUND IS THE FM RACK AT THE HEAD OF THE LANE (S4): made here as the plugin's beat makes it, then given the patch the old `--engine fm` and `fmfull` set through the params.
+	if (o.additive >= 4) {
+		(void)bridge.provisionFmHead(true);
+	}
+#endif
 	handOff(bridge, params, synth);
 #ifndef BENCH_OLD_API
+	if (o.additive >= 4) {
+		namespace fr = feathers::fx::fmrack;
+		namespace fsrc = feathers::fx::fmsource;
+		const feathers::DeviceInstanceId head = bridge.fxDeviceAt(0);
+		void* surface = bridge.fxBodies().surfaceOf(head);
+		if (surface == nullptr) {
+			std::fprintf(stderr, "bench_render: the FM head was not built\n");
+			std::exit(2);
+		}
+		const bool full = o.additive == 5;
+		std::array<fsrc::Settings, 4> lane {};
+		lane[0].sine = 1.0f;
+		lane[0].saw = 1.0f;
+		lane[1].sine = 1.0f;
+		lane[1].coarse = static_cast<float>(12.0 * std::log2(1.5));
+		lane[1].level = full ? 0.5f : 0.0f;
+		lane[2].kind = static_cast<int>(fsrc::Kind::Noise);
+		lane[2].level = full ? 0.1f : 0.0f;
+		lane[2].enabled = full;
+		lane[3].kind = static_cast<int>(fsrc::Kind::Sub);
+		lane[3].level = 0.3f;
+		if (full) {
+			for (const size_t i : { size_t { 0 }, size_t { 1 } }) {
+				lane[i].triangle = 1.0f;
+				lane[i].square = 1.0f;
+			}
+		}
+		for (size_t i = 0; i < fr::kLaneCount; ++i) {
+			feathers::rack::RackBridge* inner = fr::laneOf(surface, i)->bridge();
+			const feathers::DeviceInstanceId source = inner->deviceAtPosition(0);
+			const fsrc::Row row = fsrc::rowOf(lane[i]);
+			for (size_t f = 0; f < row.size(); ++f) {
+				inner->setField(source, f, row[f]);
+			}
+			inner->drain();
+		}
+		const auto route = [&](size_t pair, size_t kind, double v) { bridge.setDeviceControl(head, static_cast<size_t>(fr::routeParam(pair, kind)), static_cast<float>(v)); };
+		route(0, 0, 0.6);
+		if (full) {
+			route(1, 0, 0.1);
+			route(2, 0, 0.2);
+			route(0, 1, 0.3);
+			route(0, 2, 0.3);
+		}
+		handOff(bridge, params, synth);
+	}
 	if (o.chain != 0) {
 		for (int k = 0; k < o.chains; ++k) {
 			const feathers::DeviceInstanceId cid = bridge.fxDeviceAt(static_cast<size_t>(k));
@@ -801,7 +858,7 @@ int main(int argc, char** argv) {
 	                                   : o.additive >= 4 ? feathers::OscType::Fm
 	                                   : o.additive != 0 ? feathers::OscType::Additive
 	                                                     : feathers::OscType::V5));
-	// THE FM ENGINE'S SOUND IS A RACK AT THE HEAD OF THE FX LANE (S4), built by the plugin's main-thread beat and not by this bare synth: `--engine` 4 and 5 time the engine's own road, which renders nothing now.
+	// (THE FM ENGINE'S PATCH IS THE HEAD RACK'S, set up above where the lane is built.)
 	// ON PLUCK THE STRINGS RING (Decay at its top): a held note's string otherwise decays to exact silence and goes idle within
 	// seconds, and 4000 blocks of idle strings would price nothing (KS design §5). The ringing string is the cost to measure.
 	if (o.additive == 2) {

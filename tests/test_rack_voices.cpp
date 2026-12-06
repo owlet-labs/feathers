@@ -31,6 +31,7 @@
 #include "rack_endpoints.h"
 
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <new>
@@ -224,7 +225,72 @@ const device::Descriptor kPolyHand {
 	.state = &kHandState,
 };
 
+//------------------------------------------------------------------------------------------------//
+// A TEST-ONLY SOURCE DEVICE — a fixed sine at the note's pitch, no input.                          //
+//------------------------------------------------------------------------------------------------//
+
+struct Sine {
+	double phase = 0.0;
+	double rate = 48000.0;
+	float pitch = -1.0f;
+	bool gate = false;
+	int processed = 0;
+	int resets = 0;
+};
+
+Sine& sineAt(void* s) { return *static_cast<Sine*>(s); }
+
+constexpr device::AudioOps kSineOps {
+	.stateBytes = sizeof(Sine),
+	.stateAlign = alignof(Sine),
+	.construct = [](void* s) { new (s) Sine {}; },
+	.destruct = [](void* s) { static_cast<Sine*>(s)->~Sine(); },
+	.prepare = [](void* s, double rate, int) { sineAt(s).rate = rate; },
+	.reset = [](void* s) {
+		sineAt(s).phase = 0.0;
+		++sineAt(s).resets;
+	},
+	.setSlot = nullptr,
+	.setFields = [](void*, const float*, size_t) {},
+	.setNoteContext = [](void* s, const device::NoteContext& note) {
+		sineAt(s).pitch = note.pitchSemitones;
+		sineAt(s).gate = note.gate;
+	},
+	.processStereo = [](void* s, float* l, float* r, int frames) {
+		// THE INPUT IS OVERWRITTEN: a source has none.
+		Sine& v = sineAt(s);
+		const double hz = 440.0 * std::exp2((static_cast<double>(v.pitch) - 69.0) / 12.0);
+		for (int i = 0; i < frames; ++i) {
+			const auto x = static_cast<float>(std::sin(v.phase));
+			l[i] = x;
+			r[i] = x;
+			v.phase += 2.0 * 3.14159265358979323846 * hz / v.rate;
+		}
+		++v.processed;
+	},
+	.processMono = [](void* s, float* mono, int frames) {
+		Sine& v = sineAt(s);
+		const double hz = 440.0 * std::exp2((static_cast<double>(v.pitch) - 69.0) / 12.0);
+		for (int i = 0; i < frames; ++i) {
+			mono[i] = static_cast<float>(std::sin(v.phase));
+			v.phase += 2.0 * 3.14159265358979323846 * hz / v.rate;
+		}
+		++v.processed;
+	},
+};
+
+/// A SOURCE: no Poly switch, one instance per voice whenever the host has voices.
+const device::Descriptor kSine {
+	.traits = { .tag = "tsin", .name = "Test sine", .hasCard = false, .hasExpanded = false, .source = true },
+	.params = {},
+	.outputs = {},
+	.audio = &kSineOps,
+};
+
 const device::Descriptor* findProbe(void*, const char* tag) {
+	if (device::sameTag(tag, kSine.traits.tag)) {
+		return &kSine;
+	}
 	if (device::sameTag(tag, kPoly.traits.tag)) {
 		return &kPoly;
 	}
@@ -1076,4 +1142,151 @@ TEST_CASE("fan-out is off where the host did not enable it: the Poly device stil
 	runOneVoice(e, 3.0f, bus);
 	CHECK(bus == doctest::Approx(7.0f)); // (3 * 2) + 1, as before
 	CHECK_FALSE(e.anyFanOut());
+}
+
+//------------------------------------------------------------------------------------------------//
+// A SOURCE DEVICE — the root of a voice: first, per voice, with the note, never a bus device.        //
+//------------------------------------------------------------------------------------------------//
+
+TEST_CASE("a source device runs first in every voice with that voice's note, and the devices after it hear its output by value") {
+	// The sine restated here: sample i of a note at pitch 60 is sin(2 pi f i / rate), f = 440 * 2^((60 - 69) / 12). The probe after it is y = 2x + 1 on the bus.
+	RackEngine e { rack::kRackAxes, kProbes };
+	e.setVoices(2);
+	e.prepare(48000.0, 4096);
+	const size_t src = e.addDevice("tsin");
+	const size_t b = e.addDevice("prbB");
+	REQUIRE(b != RackEngine::kNoSlot);
+	e.setField(b, 1, 2.0f);
+	e.setField(b, 2, 1.0f);
+	std::array<float, kFrames> v0 {};
+	std::array<float, kFrames> v1 {};
+	v0.fill(5.0f); // what a voice arrives with: a source throws it away
+	v1.fill(5.0f);
+	std::array<float, kFrames> l {};
+	std::array<float, kFrames> r {};
+	e.beginBlock(kFrames, kBlock);
+	e.processVoice(0, v0.data(), nullptr, kFrames, noteAt(60.0f));
+	e.processVoice(1, v1.data(), nullptr, kFrames, noteAt(67.0f));
+	for (int k = 0; k < kFrames; ++k) {
+		l[static_cast<size_t>(k)] = v0[static_cast<size_t>(k)] + v1[static_cast<size_t>(k)]; // the host's sum of its voices
+		r[static_cast<size_t>(k)] = l[static_cast<size_t>(k)];
+	}
+	e.processBus(l.data(), r.data(), kFrames);
+	e.endBlock();
+	const double hz60 = 440.0 * std::exp2((60.0 - 69.0) / 12.0);
+	const double hz67 = 440.0 * std::exp2((67.0 - 69.0) / 12.0);
+	for (int k = 0; k < kFrames; ++k) {
+		const double want0 = std::sin(2.0 * 3.14159265358979323846 * hz60 * k / 48000.0);
+		const double want1 = std::sin(2.0 * 3.14159265358979323846 * hz67 * k / 48000.0);
+		CHECK(v0[static_cast<size_t>(k)] == doctest::Approx(want0).epsilon(1e-5).scale(1.0));
+		CHECK(v1[static_cast<size_t>(k)] == doctest::Approx(want1).epsilon(1e-5).scale(1.0));
+		CHECK(l[static_cast<size_t>(k)] == doctest::Approx(2.0 * (want0 + want1) + 1.0).epsilon(1e-4).scale(1.0));
+	}
+	const auto sineOf = [&](size_t voice) -> Sine& { return sineAt(e.slotAtLane(src).voices.at(voice).get()); };
+	CHECK(sineOf(0).pitch == 60.0f);
+	CHECK(sineOf(1).pitch == 67.0f);
+	CHECK(sineOf(0).processed == 1);
+	CHECK(sineOf(1).processed == 1);
+	CHECK(sineAt(e.slotAtLane(src).storage.get()).processed == 0); // the bus instance never runs: it has no input to give it
+}
+
+TEST_CASE("a source device is never a bus device and never a fan-out, and what follows it is not 'after a bus device'") {
+	SegmentClassifier c;
+	CHECK(c.next(Item::Source) == Role::PerVoice);
+	CHECK(c.next(Item::Poly) == Role::PerVoice); // a Poly device after a source is still in the voice
+	CHECK(c.next(Item::Bus) == Role::Shared);
+	CHECK(c.next(Item::Poly) == Role::FanOut);
+	CHECK(c.summary().source == 1);
+	CHECK(c.summary().perVoice == 1);
+	CHECK(c.summary().fanOut == 1);
+	// EVEN WITH A BUS DEVICE AHEAD OF IT IN THE ORDER IT IS GIVEN (the record's order), a source is per voice and the Poly after it is a fan-out
+	SegmentClassifier d;
+	CHECK(d.next(Item::Bus) == Role::Shared);
+	CHECK(d.next(Item::Source) == Role::PerVoice);
+	CHECK(d.next(Item::Poly) == Role::FanOut);
+}
+
+TEST_CASE("a source device in the engine's plan is per voice beside a bus device, and with no source the engine renders exactly what it did") {
+	// THE ENGINE'S ROLE FOR EACH: the source per voice, the bus device shared.
+	RackEngine e { rack::kRackAxes, kProbes };
+	e.setVoices(1);
+	e.prepare(48000.0, 4096);
+	const size_t src = e.addDevice("tsin");
+	const size_t b = e.addDevice("prbB");
+	e.setField(b, 2, 1.0f);
+	std::array<float, kFrames> v {};
+	std::array<float, kFrames> l {};
+	std::array<float, kFrames> r {};
+	e.beginBlock(kFrames, kBlock);
+	e.processVoice(0, v.data(), nullptr, kFrames, noteAt(60.0f));
+	l = v;
+	r = v;
+	e.processBus(l.data(), r.data(), kFrames);
+	e.endBlock();
+	CHECK(e.roleOfLane(src) == Role::PerVoice);
+	CHECK(e.roleOfLane(b) == Role::Shared);
+	CHECK(e.planSummary().source == 1);
+
+	// WITH NO SOURCE: the same two probes with the source added and removed again render the bits of a rack that never had one.
+	const auto render = [&](bool hadSource) {
+		RackEngine r2 { rack::kRackAxes, kProbes };
+		r2.setVoices(1);
+		r2.prepare(48000.0, 4096);
+		size_t s = RackEngine::kNoSlot;
+		if (hadSource) {
+			s = r2.addDevice("tsin");
+		}
+		const size_t p = r2.addDevice("prbV");
+		const size_t q = r2.addDevice("prbB");
+		r2.setField(p, 0, 1.0f);
+		r2.setField(p, 1, 2.0f);
+		r2.setField(q, 2, 3.0f);
+		if (hadSource) {
+			REQUIRE(r2.removeDeviceAtLane(s));
+		}
+		std::array<float, kFrames> vv {};
+		std::array<float, kFrames> ll {};
+		std::array<float, kFrames> rr {};
+		vv.fill(0.5f);
+		r2.beginBlock(kFrames, kBlock);
+		r2.processVoice(0, vv.data(), nullptr, kFrames, noteAt(60.0f));
+		ll = vv;
+		rr = vv;
+		r2.processBus(ll.data(), rr.data(), kFrames);
+		r2.endBlock();
+		return ll;
+	};
+	const auto plain = render(false);
+	const auto again = render(true);
+	CHECK(std::memcmp(plain.data(), again.data(), sizeof(float) * kFrames) == 0);
+	CHECK(plain[0] == doctest::Approx(0.5f * 2.0f + 3.0f));
+}
+
+TEST_CASE("a second source device is refused with its reason, and a source device behind an audio device, and an audio device before the source") {
+	RackEngine e { rack::kRackAxes, kProbes };
+	e.setVoices(1);
+	e.prepare(48000.0, 4096);
+	const size_t src = e.addDevice("tsin");
+	REQUIRE(src != RackEngine::kNoSlot);
+	// A SECOND SOURCE
+	CHECK(e.addDevice("tsin") == RackEngine::kNoSlot);
+	CHECK(std::string(e.refusalReason()) == "a graph holds at most one source device");
+	// AN AUDIO DEVICE BEFORE THE SOURCE
+	CHECK(e.addDeviceAt(0, "prbB") == RackEngine::kNoSlot);
+	CHECK(std::string(e.refusalReason()) == "an audio device cannot stand before the source device in its chain");
+	// AFTER IT IS FINE
+	const size_t b = e.addDevice("prbB");
+	REQUIRE(b != RackEngine::kNoSlot);
+	// AND A REORDER THAT PUTS THE AUDIO DEVICE AHEAD OF THE SOURCE IS REFUSED
+	CHECK_FALSE(e.moveDevice(e.positionOfLane(b), 0).has_value());
+	CHECK(std::string(e.refusalReason()) == "an audio device cannot stand before the source device in its chain");
+	// A SOURCE BEHIND AN AUDIO DEVICE (a rack that has none yet, then an audio device, then the source)
+	RackEngine f { rack::kRackAxes, kProbes };
+	f.setVoices(1);
+	f.prepare(48000.0, 4096);
+	REQUIRE(f.addDevice("prbB") != RackEngine::kNoSlot);
+	CHECK(f.addDevice("tsin") == RackEngine::kNoSlot);
+	CHECK(std::string(f.refusalReason()) == "a source device stands ahead of every audio device in its chain");
+	// AND AT THE HEAD IT IS ACCEPTED
+	CHECK(f.addDeviceAt(0, "tsin") != RackEngine::kNoSlot);
 }

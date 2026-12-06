@@ -1215,6 +1215,13 @@ struct Traits {
 	/// a future latent device with a Poly switch is not admitted by accident.
 	bool latentPerVoice = false;
 
+	/// **A SOURCE DEVICE** — an oscillator-type device that makes the sound a voice carries: it has no audio input (what its `processStereo` is
+	/// handed is overwritten), it runs once per voice with that voice's note context whether or not a Poly switch says so, and it stands first
+	/// in its chain. A graph holds at most one, ahead of every audio device (`backplane::Graph::insert`); the segment plan never counts it as
+	/// a bus device (`rack::Item::Source`). It must declare a per-voice road (`perVoiceControl`) or none: its voice instances are built whenever
+	/// the host has voices. Default off: no existing device is one.
+	bool source = false;
+
 	/// **THE CHAIN FURNITURE'S TWO ROLES** (backlog NR):
 	/// the control that is this device's dry/wet Mix (0 the input, 1 the wet), and the one that is its wet Gain
 	/// (`Unit::Fader`, unity at `composite::kFaderUnity`). Indices into `params`, for `enableControl`'s reasons.

@@ -31,6 +31,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <memory>
+#include <string>
 #include <cstdlib>
 #include <new>
 #include <thread>
@@ -121,6 +123,10 @@ constexpr device::Traits kFollowerTraits { .tag = "TFOL", .name = "Fake follower
 constexpr device::Descriptor kFollower { .traits = kFollowerTraits, .params = kParams,
 	                                     .outputs = kOneOutput, .audio = &kFakeAudio,
 	                                     .mod = &kFakeFollowerMod };
+
+/// **A SOURCE DEVICE** (`Traits::source`): audio only, no input of its own; the root chain's one member.
+constexpr device::Traits kSourceTraits { .tag = "TSRC", .name = "Fake source", .hasCard = false, .hasExpanded = false, .source = true };
+constexpr device::Descriptor kSource { .traits = kSourceTraits, .params = kParams, .outputs = {}, .audio = &kFakeAudio };
 
 std::vector<DeviceInstanceId> idsOf(std::span<const Step> order) {
 	std::vector<DeviceInstanceId> out;
@@ -1644,4 +1650,144 @@ TEST_CASE("backlog OJ: a route list grows past any capacity under a concurrent s
 	// x1.5 FROM 16: ceil(log1.5(3000 / 16)) + 1 = 14 growths at most.
 	CHECK(list.growthsForTest() <= 14);
 	CHECK(stage.capacity() >= 3000);
+}
+
+//------------------------------------------------------------------------------------//
+// THE ROOT CHAIN — one chain that precedes every other chain's audio, and holds a source //
+//------------------------------------------------------------------------------------//
+
+TEST_CASE("root chain: its source is ordered before the other chains' audio devices, and with no root the chain index decides as it always did") {
+	const auto build = [](size_t root, DeviceInstanceId* strip, DeviceInstanceId* lane, DeviceInstanceId* src, Graph** out, InstanceCounter& ids) {
+		auto* g = new Graph(kAxes, 3, 8, ids, root);
+		*strip = g->add(kMod);
+		*lane = g->add(kFx);
+		*src = g->add(kSource);
+		REQUIRE(g->insert(0, 0, *strip));
+		REQUIRE(g->insert(1, 0, *lane));
+		REQUIRE(g->insert(2, 0, *src));
+		*out = g;
+	};
+	DeviceInstanceId strip = 0, lane = 0, src = 0;
+	Graph* raw = nullptr;
+	InstanceCounter ids;
+	// NO ROOT: the chain index orders the fx lane (chain 1) before the source's chain (chain 2).
+	build(kNoChain, &strip, &lane, &src, &raw, ids);
+	std::unique_ptr<Graph> none(raw);
+	CHECK(none->rootChain() == kNoChain);
+	CHECK(none->rankOf(lane) < none->rankOf(src));
+	// THE ROOT NAMED AT CONSTRUCTION: the source goes first.
+	InstanceCounter ids2;
+	build(2, &strip, &lane, &src, &raw, ids2);
+	std::unique_ptr<Graph> rooted(raw);
+	CHECK(rooted->rootChain() == 2);
+	CHECK(rooted->rankOf(src) < rooted->rankOf(lane));
+	// AND BY THE SETTER, onto a graph that was built without one
+	CHECK(none->setRootChain(2));
+	CHECK(none->rankOf(src) < none->rankOf(lane));
+	CHECK(none->setRootChain(kNoChain));
+	CHECK(none->rankOf(lane) < none->rankOf(src));
+	CHECK_FALSE(none->setRootChain(3)); // no such chain
+	CHECK(none->rootChain() == kNoChain);
+}
+
+TEST_CASE("root chain: a strip modulator may drive the source and ticks first; a lane device whose output follows its audio may not, one that does not may") {
+	InstanceCounter ids;
+	Graph g(kAxes, 3, 8, ids, 2);
+	const DeviceInstanceId strip = g.add(kMod);
+	const DeviceInstanceId lane = g.add(kFollower); // its mod road reads its own audio, which stands after the source's
+	const DeviceInstanceId free = g.add(kBoth);     // audio AND a modulator output computed without it, in the modulators' pass
+	const DeviceInstanceId src = g.add(kSource);
+	REQUIRE(g.insert(0, 0, strip));
+	REQUIRE(g.insert(1, 0, lane));
+	REQUIRE(g.insert(1, 1, free));
+	REQUIRE(g.insert(2, 0, src));
+	// strip -> source: legal, and the strip modulator ticks before the source's controls are read
+	REQUIRE(route(g, strip, 0, src, 0, 0.5f));
+	CHECK(routeAmount(g, strip, 0, src, 0) == 0.5f);
+	CHECK(g.rankOf(strip) < g.rankOf(src));
+	// lane follower -> source: its output is computed from audio the source precedes, so the route would close a cycle: refused, nothing written
+	CHECK_FALSE(route(g, lane, 0, src, 1, 0.5f));
+	CHECK(routeAmount(g, lane, 0, src, 1) == 0.0f);
+	// A LANE DEVICE WHOSE MODULATOR OUTPUT NEEDS NO AUDIO IS COMPUTED IN THE MODULATORS' PASS, BEFORE THE SOURCE'S AUDIO: legal, as ever
+	CHECK(route(g, free, 0, src, 1, 0.25f));
+	CHECK(g.rankOf(src) < g.rankOf(lane));
+	// AND NAMING THE ROOT AFTER A FORBIDDEN ROUTE EXISTS IS REFUSED, with the graph as it was
+	InstanceCounter ids2;
+	Graph h(kAxes, 3, 8, ids2);
+	const DeviceInstanceId hl = h.add(kFollower);
+	const DeviceInstanceId hs = h.add(kSource);
+	REQUIRE(h.insert(1, 0, hl));
+	REQUIRE(h.insert(2, 0, hs));
+	REQUIRE(route(h, hl, 0, hs, 0, 0.5f)); // legal while chain 1 precedes chain 2
+	CHECK_FALSE(h.setRootChain(2));
+	CHECK(h.rootChain() == kNoChain);
+	CHECK(routeAmount(h, hl, 0, hs, 0) == 0.5f);
+}
+
+TEST_CASE("source devices: one only, ahead of every audio device in its chain, and in the root chain alone; the root holds nothing else") {
+	InstanceCounter ids;
+	Graph g(kAxes, 3, 8, ids, 2);
+	const DeviceInstanceId s1 = g.add(kSource);
+	const DeviceInstanceId s2 = g.add(kSource);
+	const DeviceInstanceId fx = g.add(kFx);
+	REQUIRE(g.insert(2, 0, s1));
+	// A SECOND SOURCE, anywhere
+	CHECK_FALSE(g.insert(2, 1, s2));
+	CHECK(std::string(g.lastRefusal()) == Graph::kRefuseSecondSource);
+	CHECK_FALSE(g.insert(1, 0, s2));
+	CHECK(std::string(g.lastRefusal()) == Graph::kRefuseSecondSource);
+	// THE ROOT CHAIN HOLDS ONLY THE SOURCE
+	CHECK_FALSE(g.insert(2, 1, fx));
+	CHECK(std::string(g.lastRefusal()) == Graph::kRefuseNotSourceInRoot);
+	REQUIRE(g.insert(1, 0, fx));
+
+	// WITHOUT A ROOT: a source goes in any chain, but ahead of every audio device in it
+	InstanceCounter ids2;
+	Graph h(kAxes, 2, 8, ids2);
+	const DeviceInstanceId hs = h.add(kSource);
+	const DeviceInstanceId hf = h.add(kFx);
+	const DeviceInstanceId hm = h.add(kFx);
+	REQUIRE(h.insert(1, 0, hf));
+	CHECK_FALSE(h.insert(1, 1, hs)); // behind an audio device
+	CHECK(std::string(h.lastRefusal()) == Graph::kRefuseSourceNotFirst);
+	CHECK(h.insert(1, 0, hs)); // at the head it is accepted
+	CHECK(h.chainOf(hs) == 1);
+	CHECK_FALSE(h.insert(1, 0, hm)); // an audio device cannot go before it
+	CHECK(std::string(h.lastRefusal()) == Graph::kRefuseAudioBeforeSource);
+	// A REORDER THAT PUTS AUDIO AHEAD OF THE SOURCE IS REFUSED, and leaves the order as it was
+	REQUIRE(h.chain(1).size() == 2);
+	CHECK_FALSE(h.move(1, 1, 0).has_value());
+	CHECK(std::string(h.lastRefusal()) == Graph::kRefuseAudioBeforeSource);
+	CHECK(h.chain(1)[0] == hs);
+	// A SOURCE IN A NON-ROOT CHAIN OF A GRAPH THAT HAS A ROOT
+	InstanceCounter ids3;
+	Graph r(kAxes, 3, 8, ids3, 2);
+	const DeviceInstanceId rs = r.add(kSource);
+	CHECK_FALSE(r.insert(1, 0, rs));
+	CHECK(std::string(r.lastRefusal()) == Graph::kRefuseSourceOutsideRoot);
+}
+
+TEST_CASE("root chain: naming it, ordering with it and refusing placements allocate nothing") {
+	InstanceCounter ids;
+	Graph g(kAxes, 3, 8, ids);
+	const DeviceInstanceId strip = g.add(kMod);
+	const DeviceInstanceId lane = g.add(kFx);
+	const DeviceInstanceId src = g.add(kSource);
+	const DeviceInstanceId other = g.add(kSource);
+	REQUIRE(g.insert(0, 0, strip));
+	REQUIRE(g.insert(1, 0, lane));
+	allocs.armed = true;
+	allocs.allocations = 0;
+	const bool inserted = g.insert(2, 0, src);
+	const bool named = g.setRootChain(2);
+	const bool refusedSecond = g.insert(2, 0, other);
+	const bool routed = route(g, strip, 0, src, 0, 0.5f);
+	const bool unnamed = g.setRootChain(kNoChain);
+	allocs.armed = false;
+	CHECK(inserted);
+	CHECK(named);
+	CHECK_FALSE(refusedSecond);
+	CHECK(routed);
+	CHECK(unnamed);
+	CHECK(allocs.allocations == 0);
 }

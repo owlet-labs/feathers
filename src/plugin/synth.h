@@ -1890,9 +1890,9 @@ private:
 	FxChain fxChain_ {};
 	/// `adoptChains`' own: the snapshot it lands a publish in, the sequence it last took, and the two
 	/// views it builds before handing them on. Sized with this object, never on the audio thread.
-	rack::ChainState chainState_ { kMaxDeviceSlots, 2 };
+	rack::ChainState chainState_ { kMaxDeviceSlots, kFeathersChainCount };
 	/// WHERE A SNAPSHOT LANDS BEFORE IT IS KNOWN TO BE WHOLE — `PublishedChainState::adopt`.
-	rack::ChainState chainStaging_ { kMaxDeviceSlots, 2 };
+	rack::ChainState chainStaging_ { kMaxDeviceSlots, kFeathersChainCount };
 	uint32_t chainsSequence_ = 0;
 	/// `chainsSequence_` for the message thread (`chainsAdopted`): the last chains publish this synth adopted.
 	std::atomic<uint32_t> chainsAdoptedMirror_ { 0 };

@@ -63,10 +63,10 @@ bool allFinite(std::span<const float> v) noexcept {
 
 ChainRecord::ChainRecord(const backplane::Axes& axes, std::span<const ChainCapacity> capacities,
                          const device::Catalogue& catalogue, backplane::InstanceCounter& ids,
-                         backplane::CorePolicy core)
+                         backplane::CorePolicy core, size_t rootChain)
     : catalogue_(catalogue), capacities_(validCapacities(capacities, axes.deviceSlots)), ids_(&ids),
       core_(core != nullptr ? core : &backplane::permitAll),
-      graph_(axes, capacities_.size(), backplane::Graph::edgeCapacityFor(axes), ids),
+      graph_(axes, capacities_.size(), backplane::Graph::edgeCapacityFor(axes), ids, rootChain),
       state_(axes.deviceSlots, capacities_.size()) {
 	carried_.reserve(axes.deviceSlots);
 	// **A HOST WITH CORE DESTINATIONS HAS A NODE THAT OWNS THEM (kill-lanes step 4a).** Feathers' voice

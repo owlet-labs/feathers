@@ -1994,6 +1994,54 @@ bool ParamBridge::provisionFmHead(bool fmEngine) {
 	return changed;
 }
 
+DeviceInstanceId ParamBridge::rootDevice() const noexcept {
+	return chains_.length(kRootChain) > 0 ? chains_.deviceAt(kRootChain, 0) : kNoInstance;
+}
+
+DeviceInstanceId ParamBridge::seatRoot(const char* tag, std::span<const uint8_t> body) {
+	const device::Descriptor* desc = tag != nullptr ? hostCatalogue()(tag) : nullptr;
+	if (desc == nullptr || !maySitInRoot(*desc)) {
+		return kNoInstance;
+	}
+	DeviceInstanceId held = rootDevice();
+	bool changed = false;
+	if (held != kNoInstance && !device::sameTag(chains_.rowOf(held).tag.data(), tag)) {
+		changed = clearRoot();
+		held = kNoInstance;
+	}
+	if (held == kNoInstance) {
+		held = chains_.insert(kRootChain, 0, tag);
+		if (held == kNoInstance) {
+			return kNoInstance;
+		}
+		changed = true;
+	}
+	if (!body.empty()) {
+		(void)fxBodies_.store(held, body.data(), body.size());
+		changed = true;
+	}
+	if (changed) {
+		publishRoutes();
+		publishChains();
+		stateDirty_.store(true, std::memory_order_relaxed);
+		repaintDirty_.store(true, std::memory_order_relaxed);
+	}
+	return held;
+}
+
+bool ParamBridge::clearRoot() {
+	const DeviceInstanceId held = rootDevice();
+	if (held == kNoInstance || !chains_.remove(held)) {
+		return false;
+	}
+	slots_.pool().freeUnder(std::span<const DeviceInstanceId>(&held, 1));
+	publishRoutes();
+	publishChains();
+	stateDirty_.store(true, std::memory_order_relaxed);
+	repaintDirty_.store(true, std::memory_order_relaxed);
+	return true;
+}
+
 size_t ParamBridge::insertFxDeviceBefore(DeviceInstanceId anchor, const char* tag) noexcept {
 	if (isFmHead(anchor)) {
 		return kNoPosition; // nothing goes ahead of the FM head
@@ -2024,6 +2072,9 @@ size_t ParamBridge::insertFxDeviceBefore(DeviceInstanceId anchor, const char* ta
 // device's edges with it, its move deletes what the new order makes backwards, and nothing else moves.
 
 bool ParamBridge::removeDevice(size_t chain, size_t slot) noexcept {
+	if (chain == kRootChain) {
+		return false; // the root is the engine's: `clearRoot`
+	}
 	const DeviceInstanceId device = chains_.deviceAt(chain, slot);
 	if (device == kNoInstance || (chain == kLaneChain && isFmHead(device)) || !chains_.remove(device)) {
 		return false;
@@ -2042,6 +2093,9 @@ bool ParamBridge::removeDevice(size_t chain, size_t slot) noexcept {
 }
 
 bool ParamBridge::moveDevice(size_t chain, size_t from, size_t to) noexcept {
+	if (chain == kRootChain) {
+		return false;
+	}
 	// THE FM HEAD STAYS FIRST: it cannot move, and nothing moves to the place before it.
 	if (chain == kLaneChain && (isFmHead(chains_.deviceAt(chain, from)) || (to == 0 && isFmHead(chains_.deviceAt(chain, 0))))) {
 		return false;
@@ -2057,7 +2111,7 @@ bool ParamBridge::moveDevice(size_t chain, size_t from, size_t to) noexcept {
 
 bool ParamBridge::insertDevice(size_t chain, size_t slot, const DeviceRow& row,
                                std::span<const backplane::Route> routes) noexcept {
-	if (slot > chains_.length(chain) || (chain == kLaneChain && slot == 0 && chains_.length(chain) > 0 && isFmHead(chains_.deviceAt(chain, 0)))) {
+	if (chain == kRootChain || slot > chains_.length(chain) || (chain == kLaneChain && slot == 0 && chains_.length(chain) > 0 && isFmHead(chains_.deviceAt(chain, 0)))) {
 		return false;
 	}
 	rack::DeviceState state = deviceStateOf(row);

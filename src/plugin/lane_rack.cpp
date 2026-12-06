@@ -24,6 +24,7 @@
 #include "device/latency.h"
 
 #include "backplane/block_context.h"
+#include "fx/fmrack/fm_rack_types.h"
 #include "plugin/device_registry.h"
 
 #include <algorithm>
@@ -31,7 +32,18 @@
 
 namespace feathers {
 
+namespace fmrack = feathers::fx::fmrack;
+
+bool maySitInRoot(const device::Descriptor& desc) {
+	// **THE ONE SEAM THAT NAMES A DEVICE, AND IT IS TEMPORARY**: the root takes an oscillator-type source, which the SDK's descriptor will say by a trait (the engine side of this change adds it). Until the trait is merged this asks for the
+	// only source there is, the FM Rack; the stage that seats it as THE root replaces this line with the trait test and nothing else in the root road names a device.
+	return device::sameTag(desc.traits.tag, fmrack::kTraits.tag);
+}
+
 bool LaneRack::fits(const device::Descriptor& desc, size_t chain) {
+	if (chain == kRootChain) {
+		return maySitInRoot(desc); // the root takes a source and nothing else (the lane and strip below refuse it by their own rules)
+	}
 	// **THE FX LANE RUNS EVERY KIND; THE STRIP RUNS MODULATORS AND NOTE DEVICES.** The lane once kept to audio
 	// devices — `FxRunner`'s half of the split it and `ModRunner` each kept — and that split was never what the
 	// engine needed: it ticks the modulators and walks the notes of every chain., so the lane is the standalone rack's chain

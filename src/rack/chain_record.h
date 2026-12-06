@@ -91,10 +91,12 @@ public:
 	/// must sum to no more than `axes.deviceSlots` (a record whose do not is built with no chains, and
 	/// refuses everything). `ids` is the top-level host's one counter (`graph.h`, D1) and must outlive
 	/// this. `core` is the host's rules about its own axes (`routing.h`) — REQUIRED, and `permitAll` for
-	/// a host with none, never a null meaning "permit".
+	/// a host with none, never a null meaning "permit". `rootChain` is the chain that holds the engine's source device, if the host has one (`Graph::setRootChain`): the graph then orders it ahead of every audio node and refuses a non-source
+	/// device in it and a source device outside it. None by default, and `order()` is then what it always was.
 	ChainRecord(const backplane::Axes& axes, std::span<const ChainCapacity> capacities,
 	            const device::Catalogue& catalogue,
-	            backplane::InstanceCounter& ids, backplane::CorePolicy core);
+	            backplane::InstanceCounter& ids, backplane::CorePolicy core,
+	            size_t rootChain = backplane::Graph::kNoChain);
 
 	ChainRecord(const ChainRecord&) = delete;
 	ChainRecord& operator=(const ChainRecord&) = delete;

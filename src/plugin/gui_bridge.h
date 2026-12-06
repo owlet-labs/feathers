@@ -1153,6 +1153,15 @@ public:
 	/// loaded one that lacks it, or one a road past the verbs removed), with the default body of four sources, and switched on. With the engine on anything else it is switched OFF, not removed, so the
 	/// sources and routes the hand made are still there when FM returns. Returns whether the record changed. Only the head is managed: an FM Rack elsewhere in the lane is a device like any other.
 	bool provisionFmHead(bool fmEngine);
+	/// **THE ROOT CHAIN'S SEAT** (message thread). `seatRoot(tag, body)` puts the oscillator-type source `tag` names in the root chain — replacing what was there, or keeping it when it is the same kind (its settings stand) — filing `body` under it when one is
+	/// given, and returns its id, or `kNoInstance` when `tag` is not a source the root takes (`maySitInRoot`). `clearRoot()` empties it. These are the only roads in: the structural verbs (remove, move, insert) refuse the root chain, so no
+	/// hand-driven surface can reach it. Both return what changed through the record's ordinary publish.
+	DeviceInstanceId seatRoot(const char* tag, std::span<const uint8_t> body = {});
+	bool clearRoot();
+	/// THE DEVICE IN THE ROOT CHAIN, or none.
+	[[nodiscard]] DeviceInstanceId rootDevice() const noexcept;
+	/// WHETHER `id` is the root chain's device.
+	[[nodiscard]] bool isRootDevice(DeviceInstanceId id) const noexcept { return id != kNoInstance && id == rootDevice(); }
 	/// WHETHER `id` is the FM head while the engine is FM: the lane's first device, an FM Rack. The structural verbs refuse to remove it or move it, and refuse a device placed ahead of it.
 	[[nodiscard]] bool isFmHead(DeviceInstanceId id) const noexcept;
 
@@ -1948,7 +1957,7 @@ private:
 	/// follow. Empty until something maps a control: defaults are T8's.
 	rack::SlotOwner slots_ { chains_ };
 	/// WHAT THE AUDIO THREAD TAKES — the record's state, published after every change. See `publishedChains`.
-	rack::PublishedChains publishedChains_ { kMaxDeviceSlots, 2 };
+	rack::PublishedChains publishedChains_ { kMaxDeviceSlots, kFeathersChainCount };
 	/// See `landHeldControls`. Message thread.
 	rack::HeldFalls heldFalls_;
 	uint32_t chainsAdopted_ = 0;

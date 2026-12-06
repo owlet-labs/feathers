@@ -634,6 +634,10 @@ void Converger::dropPending() noexcept {
 
 bool Converger::wantsVoices(const device::Descriptor& desc, const DeviceState& row, const ChainState& state,
                             size_t voices) noexcept {
+	// A SOURCE DEVICE (the root chain's oscillator type) IS PER VOICE WHENEVER THE HOST HAS VOICES, whatever a Poly switch says (it has none): the engine runs it ahead of the lane, once per voice.
+	if (voices > 0 && desc.audio != nullptr && desc.traits.source) {
+		return true;
+	}
 	if (voices == 0 || desc.audio == nullptr || desc.traits.perVoiceControl < 0) {
 		return false;
 	}

@@ -466,9 +466,10 @@ TEST_CASE("fm head: while the engine is FM it is pinned first in the lane: it ca
 TEST_CASE("fm stage: the lanes view is where a device is added after a source: each shown lane is a column of its cards, and an add lands after the source, in that lane alone") {
 	for (const auto& [w, h] : { std::pair { 866.0f, 534.0f }, std::pair { 375.0f, 538.0f } }) {
 		CAPTURE(w);
-		FmFixture f(w, h);
+		// THE EDITOR'S STATE IS DECLARED ABOVE THE STAGE that watches it (the editor's own order: the state outlives its widgets).
 		ModState mod;
 		EditHistory history;
+		FmFixture f(w, h);
 		f.stage.setModulation(&mod, &history);
 		CHECK(f.stage.viewForTest() == 0);
 		CHECK(f.stage.columnForTest(0) == nullptr); // the sound view builds none

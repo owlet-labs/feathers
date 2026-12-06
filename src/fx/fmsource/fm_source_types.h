@@ -174,6 +174,10 @@ static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 
 extern const device::AudioOps kAudioOps;
 
+/// A DEVICE INSTANCE'S ROW AS IT STANDS (the values it was last handed), for a holder that renders the slot itself; and the switch that tells the instance the holder does (it then adds nothing).
+[[nodiscard]] const Settings& settingsOf(const void* storage) noexcept;
+void setSlaved(void* storage, bool slaved) noexcept;
+
 inline constexpr device::Descriptor kDescriptor {
 	.traits = kTraits,
 	.params = kParamDescs,

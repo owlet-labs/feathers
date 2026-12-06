@@ -20,6 +20,7 @@
  */
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "dsp/basic_shapes.h"
 #include "mod/macros8/macros8_types.h"
 #include "rack/parallel_rack.h"
 #include "rack/rack_device.h"
@@ -491,6 +492,9 @@ TEST_CASE("backlog NS: Poly off costs a per-voice device NO voice instances anyw
 	// measured on this run's lanes: Poly off in a lane WITH voices against the same device in a lane with NONE (the
 	// drop — equal, to the byte), and the cost of the switch going on against the eager road's surplus (equal, but for
 	// the one post that carries the instances to the drain).
+	// THE PROCESS-WIDE ONE-TIME TABLES ARE NOBODY'S DEVICE: the shape tables (a megabyte, built once on the message thread, by the first device that prepares for them, FM Source) are built before any device is measured,
+	// so the first one measured is not charged for what every later one shares.
+	warmShapeTables();
 	int swept = 0;
 	size_t postBytes = 0;
 	for (const device::Descriptor* desc : audioDevices()) {

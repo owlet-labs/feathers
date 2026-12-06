@@ -4444,7 +4444,8 @@ TEST_CASE("EVERY audio device in the lane: the plugin renders the same samples a
 	// THE HOSTED PLUGIN IS UNSEEN BY CONSTRUCTION: this rig loads no plugin, so the device is the exact dry wire it is with nothing to host (a wire is chunk-invariant at any block size, the
 	// reason the "default row" paragraph above gives for pushing controls off their defaults). A loaded plugin's block-size behaviour is the PLUGIN's, held per plugin by `test_clap_guest`
 	// (the probe through the device at several block sizes); this list stays an assertion so a second blind device, or the plugin leaving it, both go red.
-	CHECK(unseen == std::vector<std::string> { "SKLITTER", "Plugin" });
+	// THE FM RACK RENDERS NOTHING UNDER THIS PROBE: its sound is its lanes' sources, and a rack with none is a wire (its per-voice and joint render are held by test_fm_rack).
+	CHECK(unseen == std::vector<std::string> { "SKLITTER", "Plugin", "FM Rack" });
 }
 
 TEST_CASE("past the spares a steal is a CUT, not a lost note — and not a lost voice either") {

@@ -19,6 +19,7 @@
  * in all copies or substantial portions of this file.
  */
 
+#include "dsp/basic_shapes.h"
 #include "fx/fmsource/fm_source_slot.h"
 #include "fx/fmsource/fm_source_types.h"
 
@@ -95,6 +96,7 @@ const device::AudioOps kAudioOps {
     .prepare =
         [](void* storage, double sampleRate, int) {
 	        OpsFmSource& ops = asOps(storage);
+	        warmShapeTables(); // built once here on the message thread, never lazily on the audio thread
 	        ops.sampleRate = std::max(sampleRate, 1.0);
 	        ops.startPending = true;
         },

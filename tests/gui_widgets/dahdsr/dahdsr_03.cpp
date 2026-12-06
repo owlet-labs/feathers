@@ -1023,6 +1023,24 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 		f.lane->resized();
 	}
 
+	// FM SOURCE AND FM RACK, ON THE GENERIC GRID (neither has a card of its own yet): every control the grid draws, and the enable the head draws; the gated ones are drawn when their gate is.
+	for (const device::Descriptor* generic : { &feathers::fx::fmsource::kDescriptor, &feathers::fx::fmrack::kDescriptor }) {
+		const size_t slot = f.bridge.addFxDevice(generic->traits.tag);
+		REQUIRE(slot < feathers::kMaxFxSlots);
+		f.lane->resized();
+		ui::GenericCard grid { f.deviceHost, f.bridge.fxDeviceAt(slot), *generic, nullptr };
+		Entry e { generic->traits.tag, {}, {}, false };
+		for (const size_t index : grid.paramIndicesForTest()) {
+			e.reached.insert(index);
+		}
+		if (generic->traits.enableControl >= 0) {
+			e.reached.insert(static_cast<size_t>(generic->traits.enableControl));
+		}
+		table.push_back(std::move(e));
+		REQUIRE(f.bridge.removeFxDevice(slot));
+		f.lane->resized();
+	}
+
 	// THE DISPERSER, REACHED BY ITS OWN CARD THROUGH THE LANE — COMP's pattern: the `dynamic_cast` fails if
 	// the factory entry is lost. Freq and Offset are both listed: Key Track reveals whichever is hidden.
 	{

@@ -21,6 +21,7 @@
 
 #include "fx/fmrack/fm_rack_types.h"
 
+#include "dsp/basic_shapes.h"
 #include "fx/fmsource/fm_source_slot.h"
 
 #include "backplane/axes.h"
@@ -270,6 +271,7 @@ public:
 	}
 
 	void prepare(double sampleRate, int maxFrames) {
+		warmShapeTables(); // the shape tables are built once, here on the message thread, never lazily on the audio thread
 		rate_ = sampleRate;
 		maxFrames_ = std::max(maxFrames, 1);
 		scratchL_.assign(static_cast<size_t>(maxFrames_), 0.0f);
@@ -480,6 +482,20 @@ const device::ContainerOps kContainerOps {
         [](void* storage, const uint8_t* data, size_t bytes) {
 	        const auto lanes = at(storage).bundle();
 	        return rack::applyChainBundle(lanes, data, bytes);
+        },
+    // THE HOST'S LEAF ROADS (timers, descriptors, callbacks), to every lane; a timer or descriptor the outer host fires is offered to each until one takes it.
+    .setLeafHost =
+        [](void* storage, const device::LeafServices& above) {
+	        at(storage).forEachLane([&](rack::InnerChain& c) { c.setLeafHost(above); });
+	        return device::LeafEvents { storage,
+		                                [](void* ctx, uint32_t timerId) {
+		                                    bool taken = false;
+		                                    at(ctx).forEachLane([&](rack::InnerChain& c) { taken = taken || c.onOuterTimer(timerId); });
+		                                },
+		                                [](void* ctx, int fd, uint32_t flags) {
+		                                    bool taken = false;
+		                                    at(ctx).forEachLane([&](rack::InnerChain& c) { taken = taken || c.onOuterFd(fd, flags); });
+		                                } };
         },
 };
 

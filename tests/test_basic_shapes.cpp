@@ -1036,3 +1036,28 @@ TEST_CASE("backlog MA: the bare rig's reference render SOUNDS, so a difference t
 	CAPTURE(peakOf(out));
 	REQUIRE(peakOf(out) > 0.05f);
 }
+
+TEST_CASE("basic shapes: the read for a phase already in [0, 1) is the wrapping read to the bit, at every mip, for every mix, at the ends too") {
+	using namespace feathers;
+	warmShapeTables();
+	const std::array<ShapesMix, 5> mixes { { { 1.0f, 0.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f, 0.0f }, { 0.3f, 0.0f, 0.9f, 0.0f }, { 0.0f, 0.0f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } } };
+	for (const ShapesMix& mix : mixes) {
+		const ShapesWeights w = normaliseShapes(mix);
+		for (int mip = 0; mip < kShapesMipCount; ++mip) {
+			for (int i = 0; i <= 4096; ++i) {
+				const double phase = i == 4096 ? 1.0 : static_cast<double>(i) / 4096.0 + 1.0e-7 * static_cast<double>(i % 7);
+				const float a = evalShapes(w, mip, phase);
+				const float b = evalShapesUnit(w, mip, phase);
+				CAPTURE(mip);
+				CAPTURE(phase);
+				REQUIRE(std::memcmp(&a, &b, sizeof(float)) == 0);
+			}
+		}
+	}
+	// A phase just below one, as a 64-bit fixed-point phase rounds to it
+	const double nearOne = std::nextafter(1.0, 0.0);
+	const ShapesWeights saw = normaliseShapes({ 0.0f, 0.0f, 1.0f, 0.0f });
+	const float p = evalShapes(saw, 3, nearOne);
+	const float q = evalShapesUnit(saw, 3, nearOne);
+	CHECK(std::memcmp(&p, &q, sizeof(float)) == 0);
+}

@@ -429,7 +429,7 @@ void Voice::render(float* left, float* right, int n, bool stereo, bool split) {
 							}
 							p += static_cast<double>(polarity * scale[si] * m);
 						}
-						a = kind[si] == Kind::Sub ? fm::evalCarrier(p) : evalShapes(sl.w, mip[si], p);
+						a = kind[si] == Kind::Sub ? fm::evalCarrier(p) : anyFm ? evalShapes(sl.w, mip[si], p) : evalShapesUnit(sl.w, mip[si], p);
 					}
 					if (anyAr) {
 						for (int from = i + 1; from < kSlots; ++from) {

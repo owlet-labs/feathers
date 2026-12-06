@@ -57,6 +57,13 @@ namespace feathers {
 
 inline constexpr size_t kStripChain = 0;
 inline constexpr size_t kLaneChain = 1;
+/// **THE ROOT CHAIN — THE ENGINE'S OWN, engine-neutral.** One device, an oscillator-type source (`maySitInRoot`), that the engine runs FIRST, per voice, ahead of the fx lane. It is a chain of the record like the other two (saved, published,
+/// provisioned by the converger the same way) and is addressed by nothing a hand uses: every user verb is the strip's or the lane's, and the structural verbs refuse this chain. Empty, the rack is exactly what it was without it.
+inline constexpr size_t kRootChain = 2;
+/// **MAY THIS DEVICE SIT IN THE ROOT CHAIN?** An oscillator-type source — see the definition (lane_rack.cpp) for the one temporary line that decides it.
+bool maySitInRoot(const device::Descriptor& desc);
+/// HOW MANY CHAINS THE RECORD, ITS PUBLISHED STATE AND THE SYNTH'S STATE ARE BUILT WITH — one place, so the three cannot drift.
+inline constexpr size_t kFeathersChainCount = 3;
 
 /// **HOW MANY DEVICES EACH CHAIN HOLDS, in chain order** — what a Feathers `rack::ChainRecord` is built
 /// with. It was a pair of BANDS (the strip at slots 8..11, the fx lane at 0..7), and the address half of
@@ -65,7 +72,9 @@ inline constexpr size_t kLaneChain = 1;
 inline constexpr rack::ChainCapacity kFeathersChainCapacities[] = {
 	kMaxRackSlots, // chain 0, the strip
 	kMaxFxSlots,   // chain 1, the fx lane
+	kMaxRootSlots, // chain 2, the root: one oscillator-type device
 };
+static_assert(sizeof(kFeathersChainCapacities) / sizeof(kFeathersChainCapacities[0]) == kFeathersChainCount, "one capacity per chain");
 
 /// ONE ROW AS A DEVICE OF THE STATE — tag, identity, fields. WHERE it stands is the state's own
 /// (chain, position), not a field of the row.

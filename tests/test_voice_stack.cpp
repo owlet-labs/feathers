@@ -1955,7 +1955,7 @@ TEST_CASE("unbounded devices step 3: the synth's chains grow at the drain, keep 
 	const ModRack strip = rig.synth->modRackForTest();
 	REQUIRE(strip.count >= 1); // the default patch's envelope, so the strip has something to carry
 	// NOTHING PUBLISHED, so the drain has only the growth to take and the chains handed in stay the ones run.
-	const rack::PublishedChainState published(kMaxDeviceSlots, 2);
+	const rack::PublishedChainState published(kMaxDeviceSlots, kFeathersChainCount);
 
 	REQUIRE(rig.synth->requestChainCapacity(64, 40, kMaxDeviceSlots));
 	CHECK(rig.synth->chainGrowthPendingForTest());

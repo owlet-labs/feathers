@@ -413,8 +413,8 @@ private:
 	/// THE ROAD FROM THE STATE TO THE ENGINE — declared after the engine it holds a reference to.
 	rack::Converger converger_;
 	/// THE STATE EACH HALF LAST BUILT — one per thread, so neither side ever reads the other's.
-	rack::ChainState provisionState_ { kMaxDeviceSlots, 2 };
-	rack::ChainState syncState_ { kMaxDeviceSlots, 2 };
+	rack::ChainState provisionState_ { kMaxDeviceSlots, kFeathersChainCount };
+	rack::ChainState syncState_ { kMaxDeviceSlots, kFeathersChainCount };
 	/// THE STATE THE LAST `converge` TOOK — not owned: it is the caller's (the synth's snapshot) or this
 	/// object's own `syncState_`, and both outlive the block. Read by `slotOfStatePosition`.
 	const rack::ChainState* converged_ = nullptr;

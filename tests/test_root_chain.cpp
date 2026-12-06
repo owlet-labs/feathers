@@ -1,0 +1,185 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the
+ * terms of the GNU General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with this program.
+ * If not, see <https://www.gnu.org/licenses/>.
+ */// THE ROOT CHAIN (chain 2) THROUGH THE RECORD, THE SAVE AND THE CONVERGER: the engine's own chain holds one oscillator-type source and is addressed by nothing a hand uses. Empty, the saved document and the lane
+// are what they were without it. Not a DSP test: the engine's run-first order is the engine suite's.
+
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "doctest.h"
+
+#include "backplane/container_bodies.h"
+#include "fx/fmrack/fm_rack_types.h"
+#include "plugin/audition.h"
+#include "plugin/device_registry.h"
+#include "plugin/feathers_chains.h"
+#include "plugin/gui_bridge.h"
+#include "plugin/lane_rack.h"
+#include "rack/rack_state.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+using namespace feathers;
+
+namespace {
+
+namespace fr = feathers::fx::fmrack;
+
+struct MemoryStream {
+	std::vector<uint8_t> bytes;
+	size_t readPos { 0 };
+	static int64_t CLAP_ABI writeFn(const clap_ostream* stream, const void* buffer, uint64_t size) {
+		auto* self = static_cast<MemoryStream*>(stream->ctx);
+		const auto* src = static_cast<const uint8_t*>(buffer);
+		self->bytes.insert(self->bytes.end(), src, src + size);
+		return static_cast<int64_t>(size);
+	}
+	static int64_t CLAP_ABI readFn(const clap_istream* stream, void* buffer, uint64_t size) {
+		auto* self = static_cast<MemoryStream*>(stream->ctx);
+		const size_t n = std::min<size_t>(size, self->bytes.size() - self->readPos);
+		std::memcpy(buffer, self->bytes.data() + self->readPos, n);
+		self->readPos += n;
+		return static_cast<int64_t>(n);
+	}
+	clap_ostream out() { return clap_ostream { this, writeFn }; }
+	clap_istream in() {
+		readPos = 0;
+		return clap_istream { this, readFn };
+	}
+};
+
+size_t chainsOf(const rack::RackPatch& patch) {
+	size_t chains = 0;
+	for (const rack::RackPatch::Device& d : patch.device) {
+		chains = std::max<size_t>(chains, d.chain + 1);
+	}
+	return chains;
+}
+
+} // namespace
+
+TEST_CASE("root chain: the record has three chains, and an empty root leaves the saved lane exactly two chains of the user's devices") {
+	ParamBridge bridge;
+	CHECK(bridge.chainRecord().chainCount() == kFeathersChainCount);
+	CHECK(bridge.rootDevice() == kNoInstance);
+	REQUIRE(bridge.addFxDevice("clip") != kNoPosition);
+	const rack::RackPatch saved = bridge.chainsPatch(false);
+	CHECK(chainsOf(saved) == 2); // the root contributes nothing to a document while it is empty
+	for (const rack::RackPatch::Device& d : saved.device) {
+		CHECK(d.chain < 2);
+	}
+}
+
+TEST_CASE("root chain: seatRoot takes a source and nothing else, keeps the same kind, replaces another, and no hand-driven verb reaches the chain") {
+	ParamBridge bridge;
+	CHECK(bridge.seatRoot("clip") == kNoInstance); // an audio device is not a source
+	CHECK(bridge.seatRoot(nullptr) == kNoInstance);
+	CHECK(bridge.chainRecord().length(kRootChain) == 0);
+	const size_t lane0 = bridge.fxDeviceCount();
+	const std::vector<uint8_t> body = fr::defaultBody(hostCatalogue());
+	const DeviceInstanceId root = bridge.seatRoot(fr::kTraits.tag, body);
+	REQUIRE(root != kNoInstance);
+	CHECK(bridge.rootDevice() == root);
+	CHECK(bridge.isRootDevice(root));
+	CHECK(bridge.chainRecord().chainOf(root) == kRootChain);
+	CHECK(bridge.fxBodies().has(root));
+	// THE SAME KIND AGAIN KEEPS THE DEVICE (its settings stand), and the lane never sees it.
+	CHECK(bridge.seatRoot(fr::kTraits.tag) == root);
+	CHECK(bridge.fxDeviceCount() == lane0); // the lane's count and positions never include it
+	CHECK(bridge.fxSlotOf(root) == kNoPosition);
+	// THE STRUCTURAL VERBS ARE THE LANE'S AND THE STRIP'S (the generic ones are private): emptying both leaves the root where it stands.
+	while (bridge.removeFxDevice(0)) {
+	}
+	while (bridge.removeRackDevice(0)) {
+	}
+	CHECK(bridge.fxDeviceCount() == 0);
+	CHECK(bridge.rootDevice() == root);
+	CHECK(bridge.chainRecord().length(kRootChain) == 1);
+	// AND THE LANE IS THE USER'S: its first add lands at position 0, ahead of nothing the root could be.
+	CHECK(bridge.addFxDevice("clip") == 0);
+	CHECK(bridge.chainRecord().chainOf(root) == kRootChain);
+	CHECK(bridge.clearRoot());
+	CHECK(bridge.rootDevice() == kNoInstance);
+	CHECK(!bridge.clearRoot());
+	CHECK(bridge.fxDeviceCount() == 1);
+}
+
+TEST_CASE("root chain: a save with a root carries it as chain 2 under its id with its body, and a fresh bridge loads it back; a lane-only save loads with an empty root") {
+	ParamBridge writer;
+	REQUIRE(writer.addFxDevice("clip") != kNoPosition);
+	const std::vector<uint8_t> body = fr::defaultBody(hostCatalogue());
+	const DeviceInstanceId root = writer.seatRoot(fr::kTraits.tag, body);
+	REQUIRE(root != kNoInstance);
+	MemoryStream stream;
+	clap_ostream out = stream.out();
+	REQUIRE(saveChainsBlock(&out, writer.chainsPatch()));
+	{
+		ParamBridge reader;
+		clap_istream in = stream.in();
+		rack::RackPatch patch;
+		bool present = false;
+		REQUIRE(loadChainsBlock(&in, &patch, &present));
+		REQUIRE(present);
+		CHECK(chainsOf(patch) == 3);
+		(void)reader.restoreChains(patch);
+		CHECK(reader.rootDevice() == root);
+		CHECK(reader.chainRecord().chainOf(root) == kRootChain);
+		CHECK(device::sameTag(reader.chainRecord().rowOf(root).tag.data(), fr::kTraits.tag));
+		const std::span<const uint8_t> got = reader.fxBodies().bodyFor(root);
+		REQUIRE(got.size() == body.size());
+		CHECK(std::memcmp(got.data(), body.data(), body.size()) == 0);
+		CHECK(reader.fxDeviceCount() == writer.fxDeviceCount());
+	}
+	// A PATCH WITH NO ROOT (every patch saved before it) LOADS INTO A BRIDGE THAT HAD ONE, EMPTYING IT.
+	ParamBridge plain;
+	REQUIRE(plain.addFxDevice("clip") != kNoPosition);
+	const rack::RackPatch lane = plain.chainsPatch(false);
+	CHECK(chainsOf(lane) == 2);
+	ParamBridge had;
+	REQUIRE(had.seatRoot(fr::kTraits.tag) != kNoInstance);
+	(void)had.restoreChains(lane);
+	CHECK(had.rootDevice() == kNoInstance);
+	CHECK(had.fxDeviceCount() == plain.fxDeviceCount());
+}
+
+TEST_CASE("root chain: the converger provisions and adopts the root's device in chain 2, and the lane's devices are untouched by it") {
+	ParamBridge bridge;
+	REQUIRE(bridge.addFxDevice("clip") != kNoPosition);
+	const DeviceInstanceId root = bridge.seatRoot(fr::kTraits.tag, fr::defaultBody(hostCatalogue()));
+	REQUIRE(root != kNoInstance);
+	// THE POLICY THE CONVERGER SEATS BY: the root takes a source and the lane and strip do not take the root's kind by this rule.
+	const device::Descriptor* clipDesc = hostCatalogue()("clip");
+	const device::Descriptor* rootDesc = hostCatalogue()(fr::kTraits.tag);
+	REQUIRE(clipDesc != nullptr);
+	REQUIRE(rootDesc != nullptr);
+	CHECK(LaneRack::fits(*rootDesc, kRootChain));
+	CHECK(!LaneRack::fits(*clipDesc, kRootChain));
+	CHECK(LaneRack::fits(*clipDesc, kLaneChain));
+	LaneRack lane;
+	lane.prepare(48000.0, 0, 4096);
+	const rack::ChainState& state = bridge.chainState();
+	REQUIRE(state.chainCount() == kFeathersChainCount);
+	(void)lane.provision(state, 1, &bridge.fxBodies());
+	lane.sync(state, 1, device::NoteContext {}, device::TransportClock::unknown());
+	lane.finish();
+	CHECK(lane.deviceOfStatePosition(kRootChain, 0) == root);
+	CHECK(lane.storageOfForTest(root) != nullptr);
+	const DeviceInstanceId clip = lane.deviceOfStatePosition(kLaneChain, 0);
+	CHECK(clip != kNoInstance);
+	CHECK(clip != root);
+	CHECK(lane.storageOfForTest(clip) != nullptr);
+}

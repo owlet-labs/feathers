@@ -476,6 +476,12 @@ target_include_directories(test_fm_engine PRIVATE ${CMAKE_SOURCE_DIR}/libs/docte
 target_compile_options(test_fm_engine PRIVATE ${FEATHERS_FP_EXACT})
 add_test(NAME fm-engine COMMAND test_fm_engine)
 
+# THE ROOT CHAIN (chain 2) through the record, the save and the converger: empty it changes nothing; seated it is the engine's, saved, loaded and provisioned, and no hand-driven verb reaches it.
+add_executable(test_root_chain test_root_chain.cpp)
+target_link_libraries(test_root_chain PRIVATE feathers-gui-bridge feathers-synth feathers-rack feathers-warnings)
+target_include_directories(test_root_chain PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME root-chain COMMAND test_root_chain)
+
 # THE ADDITIVE ENGINE'S BANK BUILD: the blended spectrum, the
 # Shape blend, the renormalisations, the per-sound Smoothness knob, and every other engine's Character unchanged.
 add_executable(test_additive_engine test_additive_engine.cpp)

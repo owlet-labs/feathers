@@ -2261,9 +2261,12 @@ inline constexpr size_t kMaxFxSlots = 8;
 /// **HOW MANY DEVICES THE MODULATOR STRIP STARTS WITH ROOM FOR** — a starting size, as `kMaxFxSlots` is.
 inline constexpr size_t kMaxRackSlots = 4;
 
-/// BOTH CHAINS' STARTING SIZES — the engine's pool when it is built, and nothing more: a device is named by
+/// **THE ROOT CHAIN'S ROOM: ONE DEVICE** — the engine's oscillator-type source (`kRootChain`).
+inline constexpr size_t kMaxRootSlots = 1;
+
+/// ALL THREE CHAINS' STARTING SIZES — the engine's pool when it is built, and nothing more: a device is named by
 /// the id it wears, not by where in the pool it sits (kill-lanes §2.4b), and the pool grows.
-inline constexpr size_t kMaxDeviceSlots = kMaxFxSlots + kMaxRackSlots;
+inline constexpr size_t kMaxDeviceSlots = kMaxFxSlots + kMaxRackSlots + kMaxRootSlots;
 
 /// **"NO POSITION" — A REFUSED ADD, A DEVICE NOT FOUND, NO FOCUS — SPELLED AS ITSELF** (unbounded devices
 /// step 1). It was spelled as the chain's capacity (`kMaxFxSlots`, `kMaxRackSlots`, `kMaxRackEnvelopes`),

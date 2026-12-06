@@ -26,6 +26,8 @@
 #include "plugin/feathers_chains.h"
 #include "plugin/gui_bridge.h"
 #include "plugin/lane_rack.h"
+#include "rack/chain_record.h"
+#include "rack/converger.h"
 #include "rack/rack_state.h"
 
 #include <algorithm>
@@ -182,4 +184,28 @@ TEST_CASE("root chain: the converger provisions and adopts the root's device in 
 	CHECK(clip != kNoInstance);
 	CHECK(clip != root);
 	CHECK(lane.storageOfForTest(clip) != nullptr);
+}
+
+TEST_CASE("root chain: a record built with its root chain named refuses a non-source device there and runs as before without one") {
+	backplane::InstanceCounter withIds;
+	backplane::InstanceCounter withoutIds;
+	rack::ChainRecord with { feathersAxes(), kFeathersChainCapacities, hostCatalogue(), withIds, &backplane::permitAll, kRootChain };
+	rack::ChainRecord without { feathersAxes(), kFeathersChainCapacities, hostCatalogue(), withoutIds, &backplane::permitAll };
+	REQUIRE(with.chainCount() == kFeathersChainCount);
+	// THE FM RACK IS NOT YET A SOURCE (its trait is set where it is seated as the root), so a graph that knows its root refuses it there; one that does not, takes it.
+	CHECK(with.insert(kRootChain, 0, fr::kTraits.tag) == kNoInstance);
+	CHECK(without.insert(kRootChain, 0, fr::kTraits.tag) != kNoInstance);
+	CHECK(with.insert(kLaneChain, 0, "clip") != kNoInstance);
+}
+
+TEST_CASE("root chain: a source device is per voice whenever the host has voices, and only then") {
+	device::Descriptor source = fr::kDescriptor;
+	source.traits.source = true;
+	device::Descriptor plain = fr::kDescriptor;
+	plain.traits.source = false;
+	const rack::DeviceState row;
+	const rack::ChainState state(kMaxDeviceSlots, kFeathersChainCount);
+	CHECK(rack::Converger::wantsVoices(source, row, state, 8));
+	CHECK(!rack::Converger::wantsVoices(source, row, state, 0));
+	CHECK(!rack::Converger::wantsVoices(plain, row, state, 8)); // the same descriptor without the trait is not
 }

@@ -10216,6 +10216,126 @@ std::string renderHash(const std::string& path, const std::string& id) {
 
 } // namespace
 
+TEST_CASE("param-mod-display end to end: an outside plugin's routed dial follows a moving source while assigning, and an amount dragged the way the card applies it is read back") {
+	// THE QUESTION: while the host is assigning, does a plugin's editor still get the route's live offset each block, and the new reach after the amount has been dragged?
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	int ran = 0;
+	for (const char* letter : { "C", "D" }) {
+		const std::string stem = std::string("FEATHERS_MODDISPLAY_GUEST_") + letter;
+		const std::string pathVariable = stem, baseVariable = stem + "_BASE", idVariable = stem + "_ID", specVariable = stem + "_SPEC", valueVariable = stem + "_VALUE";
+		OutsideGuest g {};
+		g.pathVariable = pathVariable.c_str();
+		g.baseVariable = baseVariable.c_str();
+		g.idVariable = idVariable.c_str();
+		g.specVariable = specVariable.c_str();
+		const char* path = std::getenv(g.pathVariable);
+		if (path == nullptr || !g.read()) {
+			MESSAGE("SKIPPED ", g.pathVariable, ": set it to a plugin built with the guest side, and ", g.specVariable, " to its spec");
+			continue;
+		}
+		++ran;
+		CAPTURE(g.pathVariable);
+		const uint32_t bindId = frameworkParamHash(g.bindParam.c_str());
+		hosting::setOfferOptInDisplayForTest(true);
+		rampLog().clear();
+		EditorRig rig(path);
+		REQUIRE_MESSAGE(fx::plugin::statusForTest(rig.storage).active, fx::plugin::statusForTest(rig.storage).error);
+		const DeviceInstanceId source = rig.chain.bridge()->addDevice(kRampDesc.traits.tag);
+		REQUIRE(source != kNoInstance);
+		rig.chain.bridge()->drain();
+		std::mutex lock;
+		optin_param_mod_display last {};
+		fx::plugin::EditorWatch watch;
+		watch.read = [&](uint32_t id, const optin_param_mod_display& d) {
+			if (id == bindId) {
+				const std::lock_guard<std::mutex> held(lock);
+				last = d;
+			}
+		};
+		fx::plugin::watchEditorForTest(rig.storage, watch);
+		REQUIRE(fx::plugin::openEditor(rig.storage, 0, 1.0));
+		const Window guest = guestWindowIn(x.display, rig.frame()->contentWindow());
+		REQUIRE(guest != 0);
+		const Hand hand { x.display, guest };
+		const auto beat = [&] {
+			runBlock(rig.chain, 64);
+			rig.pump();
+			service(rig.chain, rig.lane);
+			rig.chain.bridge()->drain();
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		};
+		const auto read = [&] {
+			const std::lock_guard<std::mutex> held(lock);
+			return last;
+		};
+		const int px = static_cast<int>(g.dialX);
+		const int py = static_cast<int>(g.dialY);
+		for (int i = 0; i < 80; ++i) {
+			beat();
+		}
+		std::shared_ptr<void> assign = fx::plugin::holdAssign(rig.storage);
+		const int self = 0;
+		std::vector<fx::plugin::AssignDrag> got;
+		const auto collect = [&](size_t want) {
+			for (int i = 0; i < 300 && got.size() < want; ++i) {
+				beat();
+				for (const fx::plugin::AssignDrag& d : fx::plugin::takeAssignDrags(rig.storage, &self)) {
+					got.push_back(d);
+				}
+			}
+			return got.size() >= want;
+		};
+		hand.drag(px, py, 0); // the pick
+		REQUIRE(collect(2));
+		const auto field = static_cast<uint32_t>(got[0].field); // the control the host bound it to
+		got.clear();
+		const backplane::Source from = backplane::Source::output(source, 0);
+		const backplane::Destination onto = backplane::Destination::control(rig.id, field);
+		rig.chain.bridge()->setRouteAmount(from, onto, 0.25f);
+		for (int i = 0; i < 60; ++i) {
+			beat();
+		}
+		// WHILE ASSIGNING THE OFFSET FOLLOWS THE SOURCE: the ramp's seven steps reach the record, block after block.
+		std::set<int64_t> offsets;
+		std::set<std::string> photographs;
+		for (int i = 0; i < 28; ++i) {
+			beat();
+			const optin_param_mod_display r = read();
+			CHECK((r.flags & OPTIN_PARAM_MOD_DISPLAY_ASSIGNING) != 0u);
+			CHECK((r.flags & OPTIN_PARAM_MOD_DISPLAY_MODULATED) != 0u);
+			offsets.insert(std::llround(r.live_offset * 1e6));
+			if (i % 2 == 0) {
+				photographs.insert(photographHash(guest, "moving"));
+			}
+		}
+		MESSAGE(g.pathVariable, ": distinct live offsets while assigning ", offsets.size(), ", distinct photographs ", photographs.size());
+		if (std::getenv(valueVariable.c_str()) != nullptr) {
+			CHECK(offsets.size() >= 4); // a ramp of seven steps
+			CHECK(photographs.size() >= 3); // and the dial is drawn at each
+		}
+		// THE AMOUNT DRAGGED, as the card applies it (PluginCard::takeGuestDrags): the anchor is the amount it stood at, the pointer's travel is added.
+		const double reachBefore = read().reach_hi_norm;
+		hand.drag(px, py, 60);
+		REQUIRE(collect(3));
+		CHECK(got[1].phase == OPTIN_PMD_DRAG_MOVE);
+		const float amount = std::clamp(0.25f + static_cast<float>(got[1].travel), -device::kMaxAmount, device::kMaxAmount);
+		rig.chain.bridge()->setRouteAmount(from, onto, amount);
+		optin_param_mod_display r = read();
+		for (int i = 0; i < 400 && std::abs(r.reach_hi_norm - reachBefore) < 1e-6; ++i) {
+			beat();
+			r = read();
+		}
+		MESSAGE(g.pathVariable, ": travel ", got[1].travel, ", reach ", reachBefore, " -> ", r.reach_hi_norm, " (amount ", amount, ")");
+		CHECK(r.reach_hi_norm == doctest::Approx(static_cast<double>(amount)).epsilon(1e-3));
+		got.clear();
+		assign.reset();
+		fx::plugin::closeEditor(rig.storage);
+		fx::plugin::watchEditorForTest(rig.storage, {});
+	}
+	MESSAGE("outside plugin runs: ", ran);
+}
+
 TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the reach and the glow, gives the pick and the drag to the host while assigning, keeps its own hand without an assign, and is the same on a host without the extension") {
 	XClient x;
 	REQUIRE_DISPLAY(x);

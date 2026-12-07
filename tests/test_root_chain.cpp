@@ -21,6 +21,10 @@
 
 #include "backplane/container_bodies.h"
 #include "fx/clip/clip_types.h"
+#include "fx/eq/eq_types.h"
+#include "fx/fmsource/fm_source_types.h"
+#include "plugin/editor_lanes.h"
+#include "plugin/synth.h"
 #include "fx/fmrack/fm_rack_types.h"
 #include "plugin/audition.h"
 #include "plugin/device_registry.h"
@@ -286,7 +290,128 @@ struct RealRack {
 	}
 };
 
+/// THE VOICE'S OWN GAIN, as the host applies it to the voice's buffer and then reports it: a 2 ms-style attack up from zero, a level, then a release down to zero.
+float hostGainAt(int sample, int total) {
+	const int edge = 480;
+	if (sample < edge) {
+		return static_cast<float>(sample + 1) / static_cast<float>(edge);
+	}
+	if (sample >= total - edge) {
+		return static_cast<float>(total - sample) / static_cast<float>(edge);
+	}
+	return 0.8f;
+}
+
+/// ONE VOICE THROUGH THE FM RACK AS THE HOST RUNS A CHUNK, in pieces of `cut`: the begin, the voice's stage, the host's gain on the voice's buffer and its report (`voiceApplied`), then the bus stage. The left channel of the whole run.
+std::vector<float> hostRun(RealRack& rack, int total, int cut) {
+	fr::kAudioOps.resetVoice(rack.storage, 0);
+	device::NoteContext note;
+	note.pitchSemitones = 57.0f;
+	note.gate = true;
+	std::vector<float> out;
+	for (int at = 0; at < total; at += cut) {
+		const int n = std::min(cut, total - at);
+		std::vector<float> l(static_cast<size_t>(n), 0.0f), r(static_cast<size_t>(n), 0.0f), g(static_cast<size_t>(n));
+		fr::kAudioOps.beginPerVoiceBlock(rack.storage);
+		fr::kAudioOps.processVoice(rack.storage, 0, l.data(), r.data(), n, note);
+		for (int k = 0; k < n; ++k) {
+			g[static_cast<size_t>(k)] = hostGainAt(at + k, total);
+			l[static_cast<size_t>(k)] *= g[static_cast<size_t>(k)];
+			r[static_cast<size_t>(k)] *= g[static_cast<size_t>(k)];
+		}
+		fr::kAudioOps.voiceApplied(rack.storage, 0, g.data(), n);
+		fr::kAudioOps.processStereo(rack.storage, l.data(), r.data(), n);
+		out.insert(out.end(), l.begin(), l.end());
+	}
+	return out;
+}
+
 } // namespace
+
+TEST_CASE("fm rack, real devices: a flat EQ in an oscillator's chain (a bus device) leaves the voice as it was, edges and level included, at any chunk size") {
+	namespace eq = feathers::fx::eq;
+	REQUIRE(eq::kTraits.perVoiceControl < 0); // no per-voice road: it runs on the slot's bus
+	const int total = 8192;
+	for (const int cut : { 1, 7, 32, 64, 256 }) {
+		CAPTURE(cut);
+		RealRack plain;
+		const std::vector<float> want = hostRun(plain, total, cut);
+		RealRack flat;
+		flat.add(eq::kTraits.tag, static_cast<size_t>(eq::Param::Enabled), 1.0f);
+		const std::vector<float> got = hostRun(flat, total, cut);
+		REQUIRE(got.size() == want.size());
+		float peak = 0.0f;
+		float worst = 0.0f;
+		for (size_t i = 0; i < want.size(); ++i) {
+			peak = std::max(peak, std::abs(want[i]));
+			worst = std::max(worst, std::abs(got[i] - want[i]));
+		}
+		CAPTURE(peak);
+		CAPTURE(worst);
+		REQUIRE(peak > 0.05f); // it sounds
+		CHECK(worst < 1.0e-3f * peak);
+	}
+}
+
+namespace {
+
+/// THE WHOLE ROAD, as the plugin runs it: a bridge with the FM root, the synth provisioned from it, a note held then released, rendered in blocks of `block`; with a flat EQ in oscillator A's chain, or without.
+std::vector<float> throughTheSynth(bool withEq, int block, int held, int released) {
+	ParamSet params;
+	Synth synth { params };
+	synth.activate(48000.0, 4096);
+	params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm));
+	params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);
+	params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
+	ParamBridge bridge;
+	REQUIRE(bridge.provisionRoot(true));
+	(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+	(void)publishEditorLanes(bridge, params, synth);
+	void* surface = bridge.fxBodies().surfaceOf(bridge.rootDevice());
+	REQUIRE(surface != nullptr);
+	if (withEq) {
+		rack::RackBridge* lane = fr::laneOf(surface, 0)->bridge();
+		const DeviceInstanceId id = lane->addDevice(fx::eq::kTraits.tag);
+		REQUIRE(id != kNoInstance);
+		lane->setField(id, static_cast<size_t>(fx::eq::Param::Enabled), 1.0f);
+		lane->drain();
+	}
+	std::vector<float> out;
+	std::vector<float> l(static_cast<size_t>(block)), r(static_cast<size_t>(block));
+	const auto render = [&](int frames) {
+		for (int at = 0; at < frames; at += block) {
+			const int n = std::min(block, frames - at);
+			synth.render(l.data(), r.data(), n);
+			out.insert(out.end(), l.begin(), l.begin() + n);
+		}
+	};
+	synth.noteOn(0, 57, 1, 1.0);
+	render(held);
+	synth.noteOff(0, 57, 1, 1.0);
+	render(released);
+	return out;
+}
+
+} // namespace
+
+TEST_CASE("fm rack, real devices, through the synth: a flat EQ in an oscillator's chain leaves a note's attack, sustain and release as they were, at any host block size") {
+	for (const int block : { 1, 7, 32, 64, 256, 4096 }) {
+		CAPTURE(block);
+		const std::vector<float> want = throughTheSynth(false, block, 6144, 6144);
+		const std::vector<float> got = throughTheSynth(true, block, 6144, 6144);
+		REQUIRE(got.size() == want.size());
+		float peak = 0.0f;
+		float worst = 0.0f;
+		for (size_t i = 0; i < want.size(); ++i) {
+			peak = std::max(peak, std::abs(want[i]));
+			worst = std::max(worst, std::abs(got[i] - want[i]));
+		}
+		CAPTURE(peak);
+		CAPTURE(worst);
+		REQUIRE(peak > 0.02f); // it sounds
+		CHECK(worst < 2.0e-3f * peak);
+	}
+}
 
 TEST_CASE("fm rack, real devices: a device in an oscillator's chain changes that oscillator's sound, whether or not it has a Poly road") {
 	namespace clip = feathers::fx::clip;

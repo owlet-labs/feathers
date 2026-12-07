@@ -163,6 +163,7 @@ public:
 
 	/// **ONE OUTER VOICE'S FM, RENDERED JOINTLY**: the four slots as one `fmx::Voice`, so a slot can take FM, AM and ring from a later one, added to the voice. A lane's source device is its slot's row and adds nothing itself.
 	void renderJoint(size_t voice, float* left, float* right, int frames, const device::NoteContext& note) {
+		flushPending(nullptr, 0); // a voice whose gain was never reported is heard at unity, not lost
 		splitLane_.fill(false);
 		if (voice >= joint_.size()) {
 			return;
@@ -234,11 +235,14 @@ public:
 					lane(i)->processVoice(voice, sl[i], sr[i], n, note);
 				}
 				// A LANE WITH BUS DEVICES (no Poly road, or Poly off) takes the slot's signal, after its per-voice devices, into the slot's own bus: all voices' slot sum, which the bus stage runs through those devices.
-				if (slotBus_[i] && static_cast<size_t>(done + n) <= busL_[i].size()) {
+				// ... HELD, NOT SUMMED YET: the host applies the voice's own gain (its level, its attack and release edge, its steal fade) after this call and reports it (`voiceApplied`), and the slot's signal joins the bus at that gain, as the rest of the voice does.
+				if (slotBus_[i] && static_cast<size_t>(done + n) <= pendL_[i].size()) {
 					for (int k = 0; k < n; ++k) {
-						busL_[i][static_cast<size_t>(done + k)] += sl[i][k];
-						busR_[i][static_cast<size_t>(done + k)] += sr[i] != nullptr ? sr[i][k] : sl[i][k];
+						pendL_[i][static_cast<size_t>(done + k)] = sl[i][k];
+						pendR_[i][static_cast<size_t>(done + k)] = sr[i] != nullptr ? sr[i][k] : sl[i][k];
 					}
+					pendFrames_[i] = done + n;
+					pendVoice_ = voice;
 					continue;
 				}
 				for (int k = 0; k < n; ++k) {
@@ -279,8 +283,26 @@ public:
 		return source ? bus : 0;
 	}
 
+	/// **THE HELD SLOT SIGNALS JOIN THE BUS** at the gain the host heard the voice at (per sample; null = unity). The slot's own level and the master are already in the signal.
+	void flushPending(const float* gains, int frames) {
+		for (size_t i = 0; i < kLaneCount; ++i) {
+			const int held = pendFrames_[i];
+			if (held <= 0) {
+				continue;
+			}
+			const int n = gains != nullptr ? std::min(held, frames) : held;
+			for (int k = 0; k < n; ++k) {
+				const float g = gains != nullptr ? gains[k] : 1.0f;
+				busL_[i][static_cast<size_t>(k)] += pendL_[i][static_cast<size_t>(k)] * g;
+				busR_[i][static_cast<size_t>(k)] += pendR_[i][static_cast<size_t>(k)] * g;
+			}
+			pendFrames_[i] = 0;
+		}
+	}
+
 	/// THE BLOCK'S SLOT BUSES: which lanes run devices on their slot's own sum (a slot that is Off has none to run, but its devices still tick and ring), and the sums cleared.
 	void beginSlotBuses() {
+		pendFrames_.fill(0);
 		for (size_t i = 0; i < kLaneCount; ++i) {
 			slotBus_[i] = state.enabled && busDeviceCount(i) > 0 && busL_[i].size() == busR_[i].size() && !busL_[i].empty();
 			if (slotBus_[i]) {
@@ -327,6 +349,8 @@ public:
 			slotR_[i].assign(static_cast<size_t>(maxFrames_), 0.0f);
 			busL_[i].assign(static_cast<size_t>(maxFrames_), 0.0f);
 			busR_[i].assign(static_cast<size_t>(maxFrames_), 0.0f);
+			pendL_[i].assign(static_cast<size_t>(maxFrames_), 0.0f);
+			pendR_[i].assign(static_cast<size_t>(maxFrames_), 0.0f);
 		}
 		forEachLane([&](rack::InnerChain& c) { c.prepare(sampleRate, maxFrames); });
 	}
@@ -353,6 +377,7 @@ public:
 	/// **THE BUS STAGE**: each lane's own bus pass (its modulators tick, its non-per-voice devices run) over silence, or — for a lane whose slot has bus devices — over the slot's own sum of the voices, added as it comes
 	/// (the slot's level and the master are already in it).
 	void busStage(float* left, float* right, int frames) {
+		flushPending(nullptr, 0);
 		for (size_t i = 0; i < kLaneCount; ++i) {
 			rack::InnerChain* c = lane(i);
 			if (c == nullptr) {
@@ -380,6 +405,8 @@ public:
 		}
 	}
 
+	[[nodiscard]] size_t pendVoice() const noexcept { return pendVoice_; }
+
 	Settings state {};
 	std::array<bool, kLaneCount> perVoice {};
 	/// WHICH LANES' SLOTS THE LAST `renderJoint` KEPT APART (their devices ran on the slot's own signal).
@@ -396,6 +423,11 @@ private:
 	/// EACH SLOT'S SUM OVER THE VOICES, for the lane's bus devices (see `beginSlotBuses`).
 	std::array<std::vector<float>, kLaneCount> busL_;
 	std::array<std::vector<float>, kLaneCount> busR_;
+	/// THE VOICE BEING RENDERED'S SLOT SIGNALS HELD FOR THE BUS until the host reports the gain it heard the voice at.
+	std::array<std::vector<float>, kLaneCount> pendL_;
+	std::array<std::vector<float>, kLaneCount> pendR_;
+	std::array<int, kLaneCount> pendFrames_ {};
+	size_t pendVoice_ = 0;
 	std::array<bool, kLaneCount> slotBus_ {};
 	std::vector<uint8_t> startPending_;
 	std::vector<float> scratchL_;
@@ -496,6 +528,14 @@ const device::AudioOps kAudioOps {
 		        }
 		        rack::InnerChain& c = *h.lane(i);
 		        h.addLane(left, right, frames, [&](float* l, float* r, int n, int) { c.processVoice(voice, l, r, n, note); });
+	        }
+        },
+    // THE GAIN THE HOST HEARD THE VOICE AT: the slot signals held for the bus join it at that gain.
+    .voiceApplied =
+        [](void* storage, size_t voice, const float* gains, int frames) {
+	        FmRack& h = at(storage);
+	        if (voice == h.pendVoice()) {
+		        h.flushPending(gains, frames);
 	        }
         },
     .windowedControls = {},

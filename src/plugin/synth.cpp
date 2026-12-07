@@ -4004,6 +4004,7 @@ void Synth::renderChunk(float* mix, int n) {
 
 		// THE PER-VOICE ROAD'S GAIN DELAY (`gainDelay_`): null at 0, and the loop below is today's to the bit.
 		float* ring = gainDelay_ == 0 ? nullptr : gainRing_.data() + static_cast<size_t>(v.slot) * gainRingCap_;
+		std::array<float, kRenderChunk> applied {};
 		for (int i = 0; i < n; i++) {
 			switch (v.stage) {
 			case Voice::Stage::Attack:
@@ -4033,11 +4034,16 @@ void Synth::renderChunk(float* mix, int n) {
 			}
 			if (ring == nullptr) {
 				mix[i] += scratch_[i] * v.level * (windowed ? gainRun[static_cast<size_t>(i)] : gain);
+				applied[static_cast<size_t>(i)] = v.level * (windowed ? gainRun[static_cast<size_t>(i)] : gain);
 			}
 			else {
-				mix[i] += scratch_[i] * delayedGain(v, ring, v.level * (windowed ? gainRun[static_cast<size_t>(i)] : gain));
+				const float amp = delayedGain(v, ring, v.level * (windowed ? gainRun[static_cast<size_t>(i)] : gain));
+				mix[i] += scratch_[i] * amp;
+				applied[static_cast<size_t>(i)] = amp;
 			}
 		}
+		// THE GAIN THE VOICE WAS HEARD AT, handed to a source that kept part of its signal for the bus (the FM Rack's slot buses), so that part is heard at the voice's level and edges as the rest of the voice is.
+		lane_.applyVoiceGain(static_cast<size_t>(v.slot), applied.data(), n);
 
 		// WHAT THIS VOICE ENDED THE CHUNK AT in the sum, for a fan-out device's note shares (`RackEngine::enableFanOut`).
 		if (lane_.anyFanOut()) {
@@ -4166,6 +4172,7 @@ void Synth::renderChunkStereo(float* left, float* right, int n, bool earsLive) {
 		float* outL = left;
 		float* outR = right;
 		float* ring = gainDelay_ == 0 ? nullptr : gainRing_.data() + static_cast<size_t>(v.slot) * gainRingCap_;
+		std::array<float, kRenderChunk> applied {};
 		for (int i = 0; i < n; i++) {
 			switch (v.stage) {
 			case Voice::Stage::Attack:
@@ -4197,7 +4204,9 @@ void Synth::renderChunkStereo(float* left, float* right, int n, bool earsLive) {
 			const float amp = ring == nullptr ? now : delayedGain(v, ring, now);
 			outL[i] += scratch_[i] * amp;
 			outR[i] += scratchR_[i] * amp;
+			applied[static_cast<size_t>(i)] = amp;
 		}
+		lane_.applyVoiceGain(static_cast<size_t>(v.slot), applied.data(), n);
 
 		if (lane_.anyFanOut()) {
 			lane_.setVoiceShare(static_cast<size_t>(v.slot), v.level * (windowed ? gainRun[static_cast<size_t>(n - 1)] : gain));

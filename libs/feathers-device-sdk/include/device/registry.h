@@ -767,6 +767,11 @@ struct AudioOps {
 	/// **A VOICE'S GAIN AT THE END OF THE CHUNK**, for the container's fan-out weights (`RackEngine::setVoiceShare`). Handed for every voice every chunk the
 	/// container fans out in, zero for a voice not sounding, before its bus stage. AUDIO THREAD; allocates nothing.
 	void (*voiceShare)(void* storage, size_t voice, float gain) = nullptr;
+	/// **THE GAIN A VOICE WAS HEARD AT, PER SAMPLE**, handed to a source device right after the host applied it to the voice's buffer (the voice's level, its attack and
+	/// release edge, its steal fade). For a source that keeps part of its voice signal OUT of the voice buffer (the FM Rack's slot buses, which run devices on a slot's sum over the voices),
+	/// so the kept part is heard at the voice's level and edges as the rest of the voice is. Called once per voice per chunk after `processVoice`, with the same `frames`. Null: the source
+	/// leaves nothing out of the voice buffer. AUDIO THREAD; allocates nothing.
+	void (*voiceApplied)(void* storage, size_t voice, const float* gains, int frames) = nullptr;
 	/// **WHICH CONTROLS THIS DEVICE READS PER SAMPLE WHEN THEY ARE MODULATED** — indices into `params`
 	/// (backlog FK). Only these are resolved per sample, and only
 	/// while a routed source into them is moving; every other control is handed once per tick through

@@ -286,7 +286,68 @@ struct RealRack {
 	}
 };
 
+/// THE VOICE'S OWN GAIN, as the host applies it to the voice's buffer and then reports it: a 2 ms-style attack up from zero, a level, then a release down to zero.
+float hostGainAt(int sample, int total) {
+	const int edge = 480;
+	if (sample < edge) {
+		return static_cast<float>(sample + 1) / static_cast<float>(edge);
+	}
+	if (sample >= total - edge) {
+		return static_cast<float>(total - sample) / static_cast<float>(edge);
+	}
+	return 0.8f;
+}
+
+/// ONE VOICE THROUGH THE FM RACK AS THE HOST RUNS A CHUNK, in pieces of `cut`: the begin, the voice's stage, the host's gain on the voice's buffer and its report (`voiceApplied`), then the bus stage. The left channel of the whole run.
+std::vector<float> hostRun(RealRack& rack, int total, int cut) {
+	fr::kAudioOps.resetVoice(rack.storage, 0);
+	device::NoteContext note;
+	note.pitchSemitones = 57.0f;
+	note.gate = true;
+	std::vector<float> out;
+	for (int at = 0; at < total; at += cut) {
+		const int n = std::min(cut, total - at);
+		std::vector<float> l(static_cast<size_t>(n), 0.0f), r(static_cast<size_t>(n), 0.0f), g(static_cast<size_t>(n));
+		fr::kAudioOps.beginPerVoiceBlock(rack.storage);
+		fr::kAudioOps.processVoice(rack.storage, 0, l.data(), r.data(), n, note);
+		for (int k = 0; k < n; ++k) {
+			g[static_cast<size_t>(k)] = hostGainAt(at + k, total);
+			l[static_cast<size_t>(k)] *= g[static_cast<size_t>(k)];
+			r[static_cast<size_t>(k)] *= g[static_cast<size_t>(k)];
+		}
+		fr::kAudioOps.voiceApplied(rack.storage, 0, g.data(), n);
+		fr::kAudioOps.processStereo(rack.storage, l.data(), r.data(), n);
+		out.insert(out.end(), l.begin(), l.end());
+	}
+	return out;
+}
+
 } // namespace
+
+TEST_CASE("fm rack, real devices: a flat EQ in an oscillator's chain (a bus device) leaves the voice as it was, edges and level included, at any chunk size") {
+	namespace eq = feathers::fx::eq;
+	REQUIRE(eq::kTraits.perVoiceControl < 0); // no per-voice road: it runs on the slot's bus
+	const int total = 8192;
+	for (const int cut : { 1, 7, 32, 64, 256 }) {
+		CAPTURE(cut);
+		RealRack plain;
+		const std::vector<float> want = hostRun(plain, total, cut);
+		RealRack flat;
+		flat.add(eq::kTraits.tag, static_cast<size_t>(eq::Param::Enabled), 1.0f);
+		const std::vector<float> got = hostRun(flat, total, cut);
+		REQUIRE(got.size() == want.size());
+		float peak = 0.0f;
+		float worst = 0.0f;
+		for (size_t i = 0; i < want.size(); ++i) {
+			peak = std::max(peak, std::abs(want[i]));
+			worst = std::max(worst, std::abs(got[i] - want[i]));
+		}
+		CAPTURE(peak);
+		CAPTURE(worst);
+		REQUIRE(peak > 0.05f); // it sounds
+		CHECK(worst < 1.0e-3f * peak);
+	}
+}
 
 TEST_CASE("fm rack, real devices: a device in an oscillator's chain changes that oscillator's sound, whether or not it has a Poly road") {
 	namespace clip = feathers::fx::clip;

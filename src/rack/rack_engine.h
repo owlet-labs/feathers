@@ -1248,6 +1248,8 @@ public:
 	/// rather than handed a null channel. AUDIO THREAD, between `beginBlock` and `endBlock`.
 	void processVoice(size_t voice, float* left, float* right, int frames,
 	                  const device::NoteContext& note);
+	/// THE GAIN THE HOST HEARD VOICE `voice` AT, per sample, handed to every source that kept some of its signal for the bus (`AudioOps::voiceApplied`). AUDIO THREAD, after `processVoice`.
+	void applyVoiceGain(size_t voice, const float* gains, int frames);
 
 	/// THE BUS PASS: every device NOT running per voice, on the summed signal, in chain order, with the
 	/// clock `beginBlock` was handed. AUDIO THREAD, between `beginBlock` and `endBlock`.

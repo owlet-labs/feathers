@@ -342,6 +342,8 @@ public:
 	                  const device::NoteContext& note) {
 		engine_.processVoice(voice, left, right, frames, note);
 	}
+	/// The gain the voice was heard at, per sample — `RackEngine::applyVoiceGain`.
+	void applyVoiceGain(size_t voice, const float* gains, int frames) { engine_.applyVoiceGain(voice, gains, frames); }
 	/// The sidechain for the next `processBus` — `RackEngine::setSidechain`.
 	void setSidechain(const float* left, const float* right, bool sounding) noexcept { engine_.setSidechain(left, right, sounding); }
 	void processBus(float* left, float* right, int frames) { engine_.processBus(left, right, frames); }

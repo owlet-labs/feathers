@@ -4214,6 +4214,29 @@ void RackEngine::processVoice(size_t voice, float* left, float* right, int frame
 	}
 }
 
+void RackEngine::applyVoiceGain(size_t voice, const float* gains, int frames) {
+	if (gains == nullptr || frames <= 0 || !anyVoiceStage_) {
+		return;
+	}
+	const OrderSnapshot& order = orderSnapshot_[blockFront_];
+	for (const ChainOrder& path : order.chain) {
+		for (size_t step = 0; step < path.count; ++step) {
+			const size_t i = path.at(step);
+			if (i >= slots_.size()) {
+				continue;
+			}
+			Slot& slot = slots_[i];
+			if (!slot.takesVoices || slot.fanThisBlock || !slot.voices.empty() || slot.storage == nullptr) {
+				continue;
+			}
+			const device::Descriptor* d = slot.live_desc();
+			if (d != nullptr && d->audio != nullptr && d->audio->voiceApplied != nullptr) {
+				d->audio->voiceApplied(slot.storage.get(), voice, gains, frames);
+			}
+		}
+	}
+}
+
 void RackEngine::runVoiceInstance(Slot& slot, size_t i, const device::Descriptor& d, size_t voice, float* left, float* right,
                                   int frames, const device::NoteContext& handed) {
 	(void)i;

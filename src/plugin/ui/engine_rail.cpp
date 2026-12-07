@@ -26,6 +26,10 @@
 #include "plugin/ui/param_edit.h"
 #include "plugin/ui/theme.h"
 #include "plugin/ui/value_box.h"
+#include "plugin/device_registry.h"
+#include "device/device_groups.h"
+#include "plugin/feathers_chains.h"
+#include "plugin/ui/menu_anchor.h"
 
 #include <algorithm>
 #include <cmath>
@@ -54,6 +58,91 @@ const ParamDesc& descOf(ParamId id) {
 }
 
 } // namespace
+
+EngineAdd::EngineAdd(ParamBridge& bridge, ParamControl& control) : bridge_(bridge), control_(control) {
+	onMouseDown() = [this](const visage::MouseEvent&) { showMenu(); };
+}
+
+std::string EngineAdd::readout() const {
+	return kOscTypeNames[steppedIndex(control_.value(), kOscTypeNames.size())];
+}
+
+std::vector<const device::Descriptor*> EngineAdd::sourceDevices() {
+	std::vector<const device::Descriptor*> out;
+	for (const device::Descriptor& d : kDevices) {
+		if (maySitInRoot(d) && !device::unlistedInAddMenus(d)) {
+			out.push_back(&d);
+		}
+	}
+	return out;
+}
+
+visage::PopupMenu EngineAdd::menu() {
+	const size_t now = steppedIndex(control_.value(), kOscTypeNames.size());
+	const size_t fm = static_cast<size_t>(OscType::Fm);
+	visage::PopupMenu menu;
+	const std::vector<const device::Descriptor*> devices = sourceDevices();
+	for (size_t i = 0; i < devices.size(); ++i) {
+		// THE ONE SOURCE DEVICE TODAY IS THE FM ENGINE'S: its row is current while that engine sounds.
+		addChoiceRow(menu, kDeviceBase + static_cast<int>(i), devices[i]->traits.name, now == fm);
+	}
+	menu.addBreak();
+	for (size_t i = 0; i < kOscTypeNames.size(); ++i) {
+		if (i != fm) {
+			addChoiceRow(menu, static_cast<int>(i), kOscTypeNames[i], now == i);
+		}
+	}
+	menu.onSelection() = [this](int id) { pick(id); };
+	return menu;
+}
+
+void EngineAdd::pick(int id) {
+	if (id < 0) {
+		return;
+	}
+	const size_t fm = static_cast<size_t>(OscType::Fm);
+	size_t index = static_cast<size_t>(id);
+	if (id >= kDeviceBase) {
+		// ONLY THE FM RACK IS A SOURCE DEVICE TODAY (an engine that becomes one names its own index here).
+		index = fm;
+	}
+	else if (index >= kOscTypeNames.size() || index == fm) {
+		return;
+	}
+	control_.beginGesture();
+	control_.setValue(control_.desc().min + static_cast<double>(index));
+	control_.endGesture();
+	// THE ROOT FOLLOWS NOW, as the editor's beat would a visit later (idempotent).
+	(void)bridge_.provisionRoot(index == fm);
+	redraw();
+}
+
+void EngineAdd::showMenu() {
+	showMenuAt(menu(), *this, { 0.0f, 0.0f, width(), height() });
+}
+
+visage::Bounds EngineAdd::plusBounds() const {
+	const float side = std::min(height(), 12.0f);
+	return { width() - side - 2.0f, (height() - side) * 0.5f, side, side };
+}
+
+visage::Bounds EngineAdd::nameBounds() const {
+	return { 5.0f, 0.0f, std::max(0.0f, plusBounds().x() - 5.0f - 3.0f), height() };
+}
+
+void EngineAdd::draw(visage::Canvas& canvas) {
+	canvas.setColor(kSurface);
+	canvas.roundedRectangle(0.0f, 0.0f, width(), height(), 4.0f);
+	const visage::Bounds name = nameBounds();
+	canvas.setColor(kInk);
+	canvas.text(readout(), font(kKnobReadoutSize), visage::Font::kLeft, name.x(), name.y(), name.width(), name.height());
+	// THE (+): two bars in the accent colour.
+	const visage::Bounds p = plusBounds();
+	const float cx = p.x() + p.width() * 0.5f, cy = p.y() + p.height() * 0.5f, arm = p.width() * 0.4f;
+	canvas.setColor(kAccent);
+	canvas.fill(cx - arm, cy - 0.75f, arm * 2.0f, 1.5f);
+	canvas.fill(cx - 0.75f, cy - arm, 1.5f, arm * 2.0f);
+}
 
 EngineRail::EngineRail(ParamBridge& bridge, WidgetRegistry& registry, Notifier* notifier)
     : Rail("ENGINE", Rail::Side::Left), bridge_(bridge), host_(bridge), notifier_(notifier) {
@@ -110,7 +199,7 @@ EngineRail::EngineRail(ParamBridge& bridge, WidgetRegistry& registry, Notifier* 
 		knob->setLabelPlacement(Knob::LabelPlacement::Right);
 	}
 	engineControl_ = std::make_unique<ParamControl>(bridge, &descOf(ParamId::OscType));
-	engineBox_ = std::make_unique<ValueBox>(*engineControl_, "");
+	engineBox_ = std::make_unique<EngineAdd>(bridge, *engineControl_);
 	stackIndexWatches_.push_back(registry.watchToken(static_cast<clap_id>(ParamId::OscType), engineBox_.get()));
 	phaseWidthControl_ = std::make_unique<ParamControl>(bridge, &descOf(ParamId::OscPhaseWidth));
 	phaseWidth_ = std::make_unique<ValueBox>(*phaseWidthControl_, "P.Width");

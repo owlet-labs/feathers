@@ -774,9 +774,9 @@ TEST_CASE("GG placement: every dropdown in the editor hangs off the box it was o
 		FilterFixture f(true);
 		ui::EngineRail* rail = findInTree<ui::EngineRail>(f.root);
 		REQUIRE(rail != nullptr);
-		ui::ValueBox* engineBox = rail->engineBoxForTest();
+		ui::EngineAdd* engineBox = rail->engineBoxForTest();
 		REQUIRE(engineBox != nullptr);
-		REQUIRE(engineBox->showChoiceMenu());
+		engineBox->showMenu();
 		checkHangsOff(ui::lastMenuPlacementForTest(), inTop(*engineBox, { 0.0f, 0.0f, engineBox->width(), engineBox->height() }));
 		ui::PresetBrowser* browser = f.gui.presetBrowserForTest();
 		REQUIRE(browser != nullptr);

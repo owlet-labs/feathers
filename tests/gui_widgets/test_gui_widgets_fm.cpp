@@ -263,7 +263,7 @@ TEST_CASE("fm stage: the controls shown sit inside the stage and clear of one an
 	}
 }
 
-TEST_CASE("fm stage: the chain view's frame: the chain tabs down the left, the oscillator and its chain beside them, the routing below; at 375 px the tabs stay and the cell, the chain and the routing stack") {
+TEST_CASE("fm stage: the chain view's frame: the chain tabs down the left, the oscillator and its chain inline beside them in one row, the routing below, at every width") {
 	for (const auto& [w, h] : { std::pair { 866.0f, 534.0f }, std::pair { 375.0f, 538.0f } }) {
 		CAPTURE(w);
 		ModState mod;
@@ -290,18 +290,12 @@ TEST_CASE("fm stage: the chain view's frame: the chain tabs down the left, the o
 		CHECK(chain.height() > 0.0f);
 		CHECK(chain.right() <= w);
 		CHECK(routing.right() <= w);
-		if (w < 700.0f) {
-			// STACKED beside the tabs: the cell, then the chain, then (under all of it) the routing; the tabs span cell and chain.
-			CHECK(cell.bottom() <= chain.y());
-			CHECK(cell.x() == doctest::Approx(chain.x()));
-			CHECK(cell.width() == doctest::Approx(chain.width()));
-			CHECK(bar.bottom() >= chain.bottom() - 0.5f);
-		}
-		else {
-			// SIDE BY SIDE: the cell, then its chain to the right of it.
-			CHECK(cell.right() <= chain.x());
-			CHECK(cell.y() == doctest::Approx(chain.y()));
-		}
+		// INLINE AT EVERY WIDTH, as a rack's h-flow: the cell, then its chain to the right of it, in ONE row (same top, same height); the narrow slot narrows the cell, it does not stack.
+		CHECK(cell.right() <= chain.x());
+		CHECK(cell.y() == doctest::Approx(chain.y()));
+		CHECK(cell.height() == doctest::Approx(chain.height()));
+		CHECK(chain.width() >= 190.0f); // room for a card beside the cell, even at 375 px
+		CHECK(chain.height() >= 300.0f); // about a lane's card height (336): the routing block is what the rest goes to
 		// NO CONTROL IS HIDDEN BY THE NARROW SLOT: the same keys are on show at 375 px as wide.
 		const std::vector<std::string> keys = f.stage.visibleKeysForTest();
 		const std::set<std::string> shown(keys.begin(), keys.end());
@@ -535,6 +529,11 @@ TEST_CASE("fm stage: the oscillator's chain is where a device is added after a s
 		CHECK(lane->positionOf(source) == 0);
 		CHECK(lane->positionOf(added) == 1);
 		CHECK(f.head.lane(1)->chainLength() == 1);
+		// THE CARD IS A LANE'S CARD: as tall as the lane grants (kCardUnitHeight, or the room if less), not a fraction of it.
+		a->setBounds(a->x(), a->y(), a->width(), a->height()); // (laid out as it stands)
+		const float room = std::min(feathers::ui::kCardUnitHeight, f.stage.chainBoundsForTest().height());
+		CHECK(a->cardBoundsForTest(added).height() >= room - 24.0f);
+		CHECK(a->cardBoundsForTest(added).height() <= feathers::ui::kCardUnitHeight + 0.5f);
 		// ANOTHER TAB SHOWS C'S: its column is built and shown, A's is put away.
 		f.stage.selectSlotForTest(2);
 		CHECK(f.stage.columnForTest(2) != nullptr);

@@ -233,6 +233,14 @@ public:
 				if (perVoice[i]) {
 					lane(i)->processVoice(voice, sl[i], sr[i], n, note);
 				}
+				// A LANE WITH BUS DEVICES (no Poly road, or Poly off) takes the slot's signal, after its per-voice devices, into the slot's own bus: all voices' slot sum, which the bus stage runs through those devices.
+				if (slotBus_[i] && static_cast<size_t>(done + n) <= busL_[i].size()) {
+					for (int k = 0; k < n; ++k) {
+						busL_[i][static_cast<size_t>(done + k)] += sl[i][k];
+						busR_[i][static_cast<size_t>(done + k)] += sr[i] != nullptr ? sr[i][k] : sl[i][k];
+					}
+					continue;
+				}
 				for (int k = 0; k < n; ++k) {
 					left[done + k] += sl[i][k];
 					if (right != nullptr) {
@@ -241,6 +249,44 @@ public:
 				}
 			}
 			done += n;
+		}
+	}
+
+	/// HOW MANY OF A LANE'S DEVICES BESIDE ITS SOURCE RUN ON THE BUS THIS BLOCK (not per voice): a device with no Poly road, or Poly off. Valid after the lane's `beginPerVoiceBlock`.
+	[[nodiscard]] size_t busDeviceCount(size_t laneIndex) const {
+		const rack::InnerChain* c = lane(laneIndex);
+		if (c == nullptr) {
+			return 0;
+		}
+		const rack::RackEngine& engine = c->engine();
+		const size_t length = engine.chainLength();
+		bool source = false;
+		size_t bus = 0;
+		for (size_t position = 0; position < length; ++position) {
+			const size_t at = engine.deviceAtPosition(position);
+			if (at == rack::RackEngine::kNoSlot) {
+				continue;
+			}
+			const rack::Slot& slot = engine.slotAtLane(at);
+			const device::Descriptor* d = slot.desc.load(std::memory_order_acquire);
+			if (!source && d != nullptr && device::sameTag(d->traits.tag, fmsource::kTraits.tag)) {
+				source = true;
+			}
+			else if (d != nullptr && !slot.polyThisBlock) {
+				++bus;
+			}
+		}
+		return source ? bus : 0;
+	}
+
+	/// THE BLOCK'S SLOT BUSES: which lanes run devices on their slot's own sum (a slot that is Off has none to run, but its devices still tick and ring), and the sums cleared.
+	void beginSlotBuses() {
+		for (size_t i = 0; i < kLaneCount; ++i) {
+			slotBus_[i] = state.enabled && busDeviceCount(i) > 0 && busL_[i].size() == busR_[i].size() && !busL_[i].empty();
+			if (slotBus_[i]) {
+				std::fill(busL_[i].begin(), busL_[i].end(), 0.0f);
+				std::fill(busR_[i].begin(), busR_[i].end(), 0.0f);
+			}
 		}
 	}
 
@@ -279,6 +325,8 @@ public:
 		for (size_t i = 0; i < kLaneCount; ++i) {
 			slotL_[i].assign(static_cast<size_t>(maxFrames_), 0.0f);
 			slotR_[i].assign(static_cast<size_t>(maxFrames_), 0.0f);
+			busL_[i].assign(static_cast<size_t>(maxFrames_), 0.0f);
+			busR_[i].assign(static_cast<size_t>(maxFrames_), 0.0f);
 		}
 		forEachLane([&](rack::InnerChain& c) { c.prepare(sampleRate, maxFrames); });
 	}
@@ -302,6 +350,36 @@ public:
 		}
 	}
 
+	/// **THE BUS STAGE**: each lane's own bus pass (its modulators tick, its non-per-voice devices run) over silence, or — for a lane whose slot has bus devices — over the slot's own sum of the voices, added as it comes
+	/// (the slot's level and the master are already in it).
+	void busStage(float* left, float* right, int frames) {
+		for (size_t i = 0; i < kLaneCount; ++i) {
+			rack::InnerChain* c = lane(i);
+			if (c == nullptr) {
+				continue;
+			}
+			if (!slotBus_[i] || static_cast<size_t>(frames) > busL_[i].size()) {
+				addLane(left, right, frames, [&](float* l, float* r, int n, int) { c->process(l, r != nullptr ? r : l, n); });
+				continue;
+			}
+			int done = 0;
+			while (done < frames) {
+				const int n = std::min(frames - done, maxFrames_);
+				std::copy_n(busL_[i].data() + done, n, scratchL_.data());
+				std::copy_n(busR_[i].data() + done, n, scratchR_.data());
+				c->process(scratchL_.data(), scratchR_.data(), n);
+				for (int k = 0; k < n; ++k) {
+					left[done + k] += scratchL_[static_cast<size_t>(k)];
+					if (right != nullptr) {
+						right[done + k] += scratchR_[static_cast<size_t>(k)];
+					}
+				}
+				done += n;
+			}
+			slotBus_[i] = false; // consumed: a block with no begin runs the plain road
+		}
+	}
+
 	Settings state {};
 	std::array<bool, kLaneCount> perVoice {};
 	/// WHICH LANES' SLOTS THE LAST `renderJoint` KEPT APART (their devices ran on the slot's own signal).
@@ -315,6 +393,10 @@ private:
 	std::vector<fmsource::GroupedVoice> joint_;
 	std::array<std::vector<float>, kLaneCount> slotL_;
 	std::array<std::vector<float>, kLaneCount> slotR_;
+	/// EACH SLOT'S SUM OVER THE VOICES, for the lane's bus devices (see `beginSlotBuses`).
+	std::array<std::vector<float>, kLaneCount> busL_;
+	std::array<std::vector<float>, kLaneCount> busR_;
+	std::array<bool, kLaneCount> slotBus_ {};
 	std::vector<uint8_t> startPending_;
 	std::vector<float> scratchL_;
 	std::vector<float> scratchR_;
@@ -387,9 +469,7 @@ const device::AudioOps kAudioOps {
 	        if (!h.state.enabled) {
 		        return;
 	        }
-	        h.forEachLane([&](rack::InnerChain& c) {
-		        h.addLane(left, right, frames, [&](float* l, float* r, int n, int) { c.process(l, r != nullptr ? r : l, n); });
-	        });
+	        h.busStage(left, right, frames);
         },
     // THE HOST'S PER-VOICE STAGE: each lane that has devices running per voice takes the voice's channels (the pass-through model, `rack::InnerChain::processVoice`), and its sum is added to the voice.
     .beginPerVoiceBlock =
@@ -400,6 +480,7 @@ const device::AudioOps kAudioOps {
 		        h.perVoice[i] = h.state.enabled && h.lane(i) != nullptr && h.lane(i)->beginPerVoiceBlock();
 		        any = any || h.perVoice[i];
 	        }
+	        h.beginSlotBuses();
 	        return any;
         },
     .processVoice =

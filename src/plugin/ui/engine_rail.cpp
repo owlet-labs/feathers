@@ -61,6 +61,8 @@ const ParamDesc& descOf(ParamId id) {
 
 EngineAdd::EngineAdd(ParamBridge& bridge, ParamControl& control) : bridge_(bridge), control_(control) {
 	onMouseDown() = [this](const visage::MouseEvent&) { showMenu(); };
+	// LAST, after every `=` above — see `installTooltipHover`.
+	installTooltipHover(*this, *this);
 }
 
 std::string EngineAdd::readout() const {

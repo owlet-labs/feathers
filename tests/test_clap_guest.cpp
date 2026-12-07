@@ -4396,6 +4396,27 @@ TEST_CASE("a scan lists a plugin file's descriptors without ever creating the pl
 	CHECK(d.scanner->asked.size() == before + 1);
 }
 
+/// A STAND-IN FOR THE MAIN THREAD while the case's own thread watches a scan whose reader is held (a gated scanner): a plugin's file is opened only in `service()`, so
+/// something must serve, and it must not be the thread that is waiting on the gate.
+struct MainThreadStandIn {
+	std::atomic<bool> stop { false };
+	std::thread thread;
+	explicit MainThreadStandIn(hosting::PluginDirectory& directory)
+	    : thread([this, &directory] {
+		      while (!stop.load()) {
+			      if (!directory.service()) {
+				      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			      }
+		      }
+	      }) {}
+	~MainThreadStandIn() {
+		stop.store(true);
+		thread.join();
+	}
+	MainThreadStandIn(const MainThreadStandIn&) = delete;
+	MainThreadStandIn& operator=(const MainThreadStandIn&) = delete;
+};
+
 #if defined(__linux__)
 TEST_CASE("a scan opens a plugin file on the main thread, never on its own thread, one file per visit") {
 	// THE RULE: the scan thread walks and decides; a plugin's `dlopen` + `clap_entry.init` (here with Xlib asked for threads and a connection opened) run in `service()`, the main thread's visit.
@@ -5191,6 +5212,7 @@ TEST_CASE("the locations page's status line is the scan's progress while it runs
 	CHECK(screen.pollScanStatus()); // first asked
 	CHECK_FALSE(screen.pollScanStatus());
 	Gate gate;
+	MainThreadStandIn mainThread(*d.directory);
 	d.scanner->onAsk = [&](const std::string& path) {
 		if (path == b) {
 			gate.holdHere();
@@ -5213,6 +5235,7 @@ TEST_CASE("a scan asked for while one runs follows it: a file added meanwhile is
 	const std::string a = placeProbe(kProbePath, desk.search() / "a.clap");
 	Directory d(desk, { desk.search() });
 	Gate gate;
+	MainThreadStandIn mainThread(*d.directory);
 	d.scanner->onAsk = [&](const std::string& path) {
 		if (path == a) {
 			gate.holdHere();

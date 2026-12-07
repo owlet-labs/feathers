@@ -4396,6 +4396,88 @@ TEST_CASE("a scan lists a plugin file's descriptors without ever creating the pl
 	CHECK(d.scanner->asked.size() == before + 1);
 }
 
+/// A STAND-IN FOR THE MAIN THREAD while the case's own thread watches a scan whose reader is held (a gated scanner): a plugin's file is opened only in `service()`, so
+/// something must serve, and it must not be the thread that is waiting on the gate.
+struct MainThreadStandIn {
+	std::atomic<bool> stop { false };
+	std::thread thread;
+	explicit MainThreadStandIn(hosting::PluginDirectory& directory)
+	    : thread([this, &directory] {
+		      while (!stop.load()) {
+			      if (!directory.service()) {
+				      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			      }
+		      }
+	      }) {}
+	~MainThreadStandIn() {
+		stop.store(true);
+		thread.join();
+	}
+	MainThreadStandIn(const MainThreadStandIn&) = delete;
+	MainThreadStandIn& operator=(const MainThreadStandIn&) = delete;
+};
+
+#if defined(__linux__)
+TEST_CASE("a scan opens a plugin file on the main thread, never on its own thread, one file per visit") {
+	// THE RULE: the scan thread walks and decides; a plugin's `dlopen` + `clap_entry.init` (here with Xlib asked for threads and a connection opened) run in `service()`, the main thread's visit.
+	// A pack of third-party plugins deadlocked the editor's open when their first read ran on the scan thread while the main thread was bringing up the window.
+	Desk desk;
+	const int kFiles = std::getenv("FEATHERS_SCAN_BEAT_FILES") != nullptr ? std::atoi(std::getenv("FEATHERS_SCAN_BEAT_FILES")) : 3; // a number of files to time the beats of, by hand
+	std::vector<std::string> files;
+	for (int i = 0; i < kFiles; ++i) {
+		files.push_back(placeProbe(FEATHERS_CLAP_THREAD_PATH, desk.search() / ("thread" + std::to_string(i) + ".clap")));
+	}
+	const auto inits = [&] { // every copy is an image of its own
+		uint32_t n = 0;
+		for (const std::string& f : files) {
+			n += probeCounter(f, "feathers_probe_entry_inits");
+		}
+		return n;
+	};
+	hosting::setHostingEnabled(true);
+	hosting::PluginDirectory directory(desk.paths({ desk.search() }), hosting::makeInProcessScanner());
+	directory.load();
+	const uint32_t start = inits();
+	directory.scanInBackground();
+	// NOTHING RUNS WHILE NO MAIN THREAD VISITS: the scan thread has decided and is waiting; no plugin code ran.
+	std::this_thread::sleep_for(std::chrono::milliseconds(300));
+	CHECK(inits() == start);
+	CHECK(directory.scanProgress().running);
+	// ONE FILE PER VISIT, on this thread.
+	size_t served = 0;
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	double longest = 0;
+	double total = 0;
+	while (served < static_cast<size_t>(kFiles) && std::chrono::steady_clock::now() < deadline) {
+		const auto beat = std::chrono::steady_clock::now();
+		if (directory.service()) {
+			const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - beat).count();
+			longest = std::max(longest, ms);
+			total += ms;
+			++served;
+			CHECK(inits() <= start + served); // at most one more file read per visit
+		}
+		else {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	}
+	CHECK(served == static_cast<size_t>(kFiles));
+	MESSAGE(kFiles, " files: ", total, " ms of main-thread time in all, the longest beat ", longest, " ms");
+	directory.waitForScan();
+	CHECK(directory.scanFinished());
+	CHECK(directory.everything().size() >= 1);
+	CHECK(inits() == start + kFiles);
+	for (const std::string& f : files) {
+		hosting::Module module;
+		std::string error;
+		REQUIRE_MESSAGE(module.open(f, error), error);
+		const auto thread = reinterpret_cast<uint64_t (*)()>(module.symbol("feathers_probe_entry_thread"));
+		REQUIRE(thread != nullptr);
+		CHECK(thread() == static_cast<uint64_t>(::pthread_self())); // the init ran on THIS thread
+	}
+}
+#endif
+
 TEST_CASE("the cache is used for an unchanged file and dropped when its mtime changes") {
 	Desk desk;
 	const std::string file = placeProbe(kProbePath, desk.search() / "cached.clap");
@@ -5130,6 +5212,7 @@ TEST_CASE("the locations page's status line is the scan's progress while it runs
 	CHECK(screen.pollScanStatus()); // first asked
 	CHECK_FALSE(screen.pollScanStatus());
 	Gate gate;
+	MainThreadStandIn mainThread(*d.directory);
 	d.scanner->onAsk = [&](const std::string& path) {
 		if (path == b) {
 			gate.holdHere();
@@ -5152,6 +5235,7 @@ TEST_CASE("a scan asked for while one runs follows it: a file added meanwhile is
 	const std::string a = placeProbe(kProbePath, desk.search() / "a.clap");
 	Directory d(desk, { desk.search() });
 	Gate gate;
+	MainThreadStandIn mainThread(*d.directory);
 	d.scanner->onAsk = [&](const std::string& path) {
 		if (path == a) {
 			gate.holdHere();

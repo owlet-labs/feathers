@@ -18,6 +18,7 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -96,7 +97,19 @@ public:
 	/// blocklisted file is not opened. Writes the cache.
 	void scan(bool force = false);
 	/// THE SAME ON A THREAD OF ITS OWN, at most one at a time: one asked for while another runs follows it (a folder added or a file cleared meanwhile is not missed).
+	///
+	/// **A PLUGIN'S CODE NEVER RUNS ON THAT THREAD.** The thread walks the folders, stats the files and decides from the cache and the blocklist which ones must be opened;
+	/// each opening (`dlopen`, `clap_entry.init`, the factory read, `deinit`) is handed to the MAIN thread, which runs it in `service()`: where a host expects a plugin's entry to be
+	/// called, and never beside our own use of Xlib or the loader. (A pack of third-party plugins deadlocked the editor's open when their first read ran on the scan thread while the
+	/// main thread was bringing up the window.) The thread waits for each hand-off; the main thread never waits for the thread.
 	void scanInBackground(bool force = false);
+	/// **THE MAIN THREAD'S VISIT**: reads AT MOST ONE file the scan thread has handed over (so a folder of new plugins costs the editor one file's opening per beat, never the folder's),
+	/// and returns whether it read one. Cheap when nothing waits: one atomic load. Called from the editor's beat and from the host's `on_main_thread`; a case calls it as the main thread.
+	///
+	/// THE SENTINEL AND THE BLOCKLIST now guard the main thread: a file whose init hangs or crashes still takes the process down once, and is skipped at the next start. The cure for that
+	/// (a child process that opens the files) is parked, not done: `FileScanner` is its seam.
+	bool service();
+	/// WAIT FOR THE SCAN TO END, serving its hand-offs on the calling thread meanwhile (so the caller is the main thread of this call: a case, a tool), then join it.
 	void waitForScan();
 	[[nodiscard]] bool scanning() const noexcept { return scanning_.load(); }
 	/// **HOW FAR A SCAN HAS GOT**, for a status line while a first scan of many files runs: files looked at so far (read, cached or blocklisted) of the files it found. `running` is true from the moment a scan
@@ -182,6 +195,21 @@ private:
 	std::atomic<size_t> scanTotal_ { 0 };
 	std::atomic<size_t> filesRead_ { 0 };
 	std::thread worker_;
+	/// THE HAND-OFF to the main thread: the file the scan thread wants read, and where its answer goes. One at a time (the thread waits for each).
+	struct Handoff {
+		const std::string* path = nullptr;
+		std::vector<PluginInfo>* out = nullptr;
+		std::string* error = nullptr;
+		bool taken = false;
+		bool done = false;
+	};
+	/// READ ONE FILE: on the calling thread, or, from the scan thread, by the main thread's `service()`.
+	void readFile(const std::string& path, std::vector<PluginInfo>* out, std::string* error);
+	std::mutex handoffMutex_;
+	std::condition_variable handoffCv_;
+	Handoff handoff_;
+	std::atomic<bool> handoffWaiting_ { false };
+	bool stopping_ = false;
 };
 
 /// THE PROCESS'S DIRECTORY, made on first use with the platform's paths and the in-process scanner and loaded from the cache (no plugin file is opened).

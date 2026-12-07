@@ -554,6 +554,7 @@ protected:
 	/// write NEWLY anchored is saved with the project (`serviceSlotRoads` marks it).
 	void onMainThread() noexcept override {
 		sayTransportOnce();
+		serveHostedPluginScan();
 		serviceSlots();
 		// **A HOST WRITE THAT NEEDS INSTANCES BUILT GETS THEM HERE** (backlog TY): a Poly switch the host flips on a slot wants its voice
 		// instances, which only the message thread may allocate. With the editor closed no beat ran `provisionAndDrain`, so the lane would run
@@ -1566,7 +1567,21 @@ protected:
 	/// macOS, the fd pump's dispatch on X11, the UI thread's WM_TIMER on win32), which is the thread
 	/// this work assumes: provisioning ALLOCATES and the drain FREES, neither of which the audio
 	/// thread may do. See GuiHost::guiTick; reproduced on Linux in test_clap_render.
-	void guiTick() noexcept override { provisionAndDrain(); }
+	void guiTick() noexcept override {
+		provisionAndDrain();
+		serveHostedPluginScan();
+	}
+
+	/// **THE PLUGIN SCAN'S ONE FILE PER BEAT.** A hosted plugin's file is opened (`dlopen`, `clap_entry.init`) only here, on the main thread, never on the scan's own thread: the scan walks
+	/// and decides, and hands each file that must be opened to this visit (`PluginDirectory::service`: at most one file). One atomic load when nothing waits.
+	static void serveHostedPluginScan() noexcept {
+		try {
+			(void)hosting::pluginDirectory().service();
+		}
+		catch (...) {
+			// a file that could not be read says so in the scan's own record
+		}
+	}
 
 	/// **BUILD WHAT THE RECORD NOW WANTS, AND FREE WHAT THE AUDIO THREAD DROPPED** — the once-per-main-thread-visit work, on whichever visit
 	/// it is: the editor's beat, or the host's own `on_main_thread` (below), which is the only visit a host with no editor open makes.

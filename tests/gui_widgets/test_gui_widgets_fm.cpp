@@ -113,7 +113,7 @@ constexpr char kLetter[4] = { 'a', 'b', 'c', 'd' };
 std::string key(int slot, fs::Param p) { return std::string(1, kLetter[slot]) + "." + fs::kParamDescs[static_cast<size_t>(p)].key; }
 std::string routeKey(size_t pair, size_t kind) { return fr::kParamDescs[static_cast<size_t>(fr::routeParam(pair, kind))].key; }
 
-constexpr std::array<fs::Param, 8> kBasicKnobs { fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::Coarse, fs::Param::Fine, fs::Param::Level, fs::Param::Phase };
+constexpr std::array<fs::Param, 10> kBasicKnobs { fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::Coarse, fs::Param::Fine, fs::Param::Level, fs::Param::Phase, fs::Param::PitchOct, fs::Param::PitchSemi };
 
 /// THE CONTROLS A SLOT SHOWS BY ITS KIND, restated from what the engine reads: the on switch and the kind always; Basic Shapes the four shapes, coarse, fine, level and start phase; Noise the colour and the level; Sub the
 /// octave and the level; Off nothing else.
@@ -156,11 +156,11 @@ TEST_CASE("fm stage: every control of the engine is on it once, and nothing else
 	std::set<std::string> want = routesAndMaster();
 	for (int s = 0; s < 4; ++s) {
 		for (const fs::Param p : { fs::Param::Enabled, fs::Param::Kind, fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::Coarse, fs::Param::Fine, fs::Param::Level, fs::Param::Phase,
-		                          fs::Param::Color, fs::Param::Octave }) {
+		                          fs::Param::Color, fs::Param::Octave, fs::Param::PitchOct, fs::Param::PitchSemi }) {
 			want.insert(key(s, p));
 		}
 	}
-	REQUIRE(want.size() == 69);
+	REQUIRE(want.size() == 77);
 	std::set<std::string> got;
 	for (const std::string& k : f.stage.keysForTest()) {
 		CHECK(got.insert(k).second); // once
@@ -169,7 +169,7 @@ TEST_CASE("fm stage: every control of the engine is on it once, and nothing else
 	// THE LABELS READ AS DECLARED (a knob holds a pointer to its label: a label that moved would read as garbage).
 	CHECK(std::string(f.stage.knobForTest(routeKey(0, 0))->label()) == "B>A FM");
 	CHECK(std::string(f.stage.knobForTest(routeKey(5, 2))->label()) == "D>C Ring");
-	CHECK(std::string(f.stage.knobForTest(key(3, fs::Param::Coarse))->label()) == "Coarse");
+	CHECK(f.stage.knobForTest(key(3, fs::Param::Coarse)) == nullptr); // Coarse and Fine are value boxes, with Oct and Semi
 	CHECK(std::string(f.stage.knobForTest(key(1, fs::Param::Phase))->label()) == "Phase");
 	// And each names a control the devices declare, with a tooltip (the honesty and tooltip rules).
 	for (const device::ParamDesc& d : fs::kParamDescs) {
@@ -194,7 +194,7 @@ TEST_CASE("fm stage: before the head is running the stage holds nothing, and it 
 	Head head(bridge); // made and running
 	stage.update();
 	CHECK(stage.seatedForTest());
-	CHECK(stage.keysForTest().size() == 69);
+	CHECK(stage.keysForTest().size() == 77);
 	const size_t builds = stage.rebuildsForTest();
 	stage.update(); // nothing moved: nothing is rebuilt
 	stage.update();
@@ -227,7 +227,7 @@ TEST_CASE("fm stage: the oscillator in front shows its kind's controls and nothi
 			}
 		}
 	}
-	CHECK(everShown.size() == 69);
+	CHECK(everShown.size() == 77);
 }
 
 TEST_CASE("fm stage: the controls shown sit inside the stage and clear of one another, at the explore stage's size, the perform stage's and the editor's own narrow slot (375 px, stacked), in every kind") {
@@ -380,6 +380,51 @@ TEST_CASE("fm stage: a wave picture draws the series of the shapes its source's 
 	CHECK(std::equal(sine.begin(), sine.end(), still.begin()));
 }
 
+TEST_CASE("fm stage: the four pitch boxes: Oct and Semi snap to whole numbers by drag, Coarse and Fine are continuous, every one is a modulation target, and they sit in one row where the cell is wide") {
+	FmFixture f;
+	f.kind(0, 1);
+	f.stage.update();
+	const auto field = [&](fs::Param p) { return f.head.lane(0)->fieldAt(f.head.source(0), static_cast<size_t>(p)); };
+	feathers::ui::ValueBox* boxes[4] = { nullptr, nullptr, nullptr, nullptr };
+	const fs::Param params[4] = { fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine };
+	const char* names[4] = { "Oct", "Semi", "Coarse", "Fine" };
+	for (int i = 0; i < 4; ++i) {
+		boxes[i] = dynamic_cast<feathers::ui::ValueBox*>(f.stage.frameForTest(key(0, params[i])));
+		REQUIRE(boxes[i] != nullptr);
+		CHECK(boxes[i]->isVisible());
+		CHECK(boxes[i]->label() == names[i]);
+	}
+	// ONE ROW at 866 px: the same y and height, left to right in order, none overlapping.
+	for (int i = 1; i < 4; ++i) {
+		CHECK(boxes[i]->y() == doctest::Approx(boxes[0]->y()));
+		CHECK(boxes[i]->height() == doctest::Approx(boxes[0]->height()));
+		CHECK(boxes[i]->x() >= boxes[i - 1]->bounds().right());
+	}
+	// A DRAG UP on each: the whole-number boxes land on whole numbers, the continuous ones need not.
+	for (int i = 0; i < 4; ++i) {
+		feathers::ui::ValueBox& box = *boxes[i];
+		const float x = box.width() * 0.5f;
+		box.processMouseDown(at(x, 10.0f));
+		box.processMouseDrag(at(x, 10.0f - feathers::ui::ValueBox::kDragRange * 0.3f));
+		box.processMouseUp(at(x, 10.0f - feathers::ui::ValueBox::kDragRange * 0.3f));
+		const double v = field(params[i]);
+		CAPTURE(names[i]);
+		CHECK(v > 0.0);
+		if (i < 2) {
+			CHECK(v == doctest::Approx(std::round(v)).epsilon(1.0e-9));
+		}
+	}
+	// EVERY ONE IS A MODULATION TARGET: with a source armed in the lane, each box would take the route.
+	f.stage.laneModForTest(0).focus(feathers::ui::macroSourceAt(0));
+	f.stage.laneModForTest(0).arm(true);
+	for (int i = 0; i < 4; ++i) {
+		CAPTURE(names[i]);
+		CHECK(boxes[i]->control().display().isDestination);
+		CHECK(boxes[i]->mappable(false));
+	}
+	f.stage.laneModForTest(0).arm(false);
+}
+
 TEST_CASE("fm stage: dragging a knob writes the device's field across the knob's travel") {
 	FmFixture f;
 	Knob* knob = f.stage.knobForTest(routeKey(0, 0));
@@ -418,7 +463,7 @@ TEST_CASE("fm stage: a lane's cell follows the record: no source says so, and a 
 	for (const std::string& k : f.stage.keysForTest()) {
 		CHECK(k.rfind("a.", 0) != 0);
 	}
-	CHECK(f.stage.keysForTest().size() == 69 - 12);
+	CHECK(f.stage.keysForTest().size() == 77 - 14);
 	CHECK(!f.stage.routeLiveForTest(0, 1, 1));
 	// A SOURCE ADDED: the cell is back, on the new device, and a write lands on it.
 	const DeviceInstanceId second = f.head.lane(0)->addDevice(fs::kTraits.tag);
@@ -427,7 +472,7 @@ TEST_CASE("fm stage: a lane's cell follows the record: no source says so, and a 
 	f.stage.update();
 	CHECK(f.stage.rebuildsForTest() == builds + 2);
 	CHECK(f.stage.sourceForTest(0) == second);
-	CHECK(f.stage.keysForTest().size() == 69);
+	CHECK(f.stage.keysForTest().size() == 77);
 	f.head.setSource(0, fs::Param::Level, 0.25);
 	CHECK(f.head.lane(0)->fieldAt(second, static_cast<size_t>(fs::Param::Level)) == doctest::Approx(0.25));
 }

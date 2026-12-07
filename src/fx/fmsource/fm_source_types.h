@@ -59,6 +59,9 @@ enum class Param : int {
 	Octave,
 	/// THE ARCHITECTURE SWITCH: one per voice, or one on the bus (`Traits::perVoiceControl`).
 	Poly,
+	/// BASIC SHAPES ONLY: WHOLE OCTAVES AND WHOLE SEMITONES against the note, beside Coarse and Fine (appended: a key names a control, its place in this list is not stored). The oscillator's pitch is 12 * octaves + semitones + Coarse + Fine / 100 semitones, once, in the one voice kernel.
+	PitchOct,
+	PitchSemi,
 	kCount,
 };
 
@@ -70,6 +73,8 @@ inline constexpr const char* kOffOnNames[] = { "Off", "On" };
 /// THE RANGES, NAMED ONCE (the same numbers as the FM engine's slot controls).
 inline constexpr double kCoarseMaxSemitones = 48.0;
 inline constexpr double kFineMaxCents = 100.0;
+inline constexpr double kPitchOctMax = 4.0;
+inline constexpr double kPitchSemiMax = 12.0;
 
 inline constexpr uint32_t kBit(int v) {
 	return 1u << static_cast<uint32_t>(v);
@@ -94,6 +99,9 @@ struct Settings {
 	/// An index into `kOctaveNames`: 0 unison, 1 an octave below.
 	int octave = 1;
 	bool poly = true;
+	/// WHOLE OCTAVES AND SEMITONES (Basic Shapes), added to Coarse and Fine in the voice.
+	int pitchOct = 0;
+	int pitchSemi = 0;
 
 	friend bool operator==(const Settings&, const Settings&) = default;
 };
@@ -169,6 +177,14 @@ inline constexpr device::ParamDesc kParamDescs[] = {
     {.key = "fmsrc_poly", .name = "FM Source Poly", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true,
      .unit = device::Unit::Choice, .names = kOffOnNames,
      .tooltip = "On: one per voice, following each note's pitch and starting with it. Off: one on the mix, at the held note's pitch"},
+    {.key = "fmsrc_pitch_oct", .name = "FM Source Octave Shift", .min = -kPitchOctMax, .max = kPitchOctMax, .def = 0.0, .stepped = true,
+     .unit = device::Unit::Number, .names = {}, .modulatable = true,
+     .tooltip = "The oscillator's pitch against the note in whole octaves. It adds to the semitones, Coarse and Fine: 12 semitones per octave.",
+     .gateControl = kKindControl, .gateMask = kBasicOnly, .centred = true},
+    {.key = "fmsrc_pitch_semi", .name = "FM Source Semitones", .min = -kPitchSemiMax, .max = kPitchSemiMax, .def = 0.0, .stepped = true,
+     .unit = device::Unit::Number, .names = {}, .modulatable = true,
+     .tooltip = "The oscillator's pitch against the note in whole semitones. It adds to the octaves, Coarse and Fine; whole ratios (12, 19 or 24 semitones are 2:1, 3:1 and 4:1) keep FM harmonic.",
+     .gateControl = kKindControl, .gateMask = kBasicOnly, .centred = true},
 };
 static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 

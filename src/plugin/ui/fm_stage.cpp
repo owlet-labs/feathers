@@ -169,6 +169,9 @@ constexpr std::array<fmsource::Param, 9> kSlotKnobParams { fmsource::Param::Sine
 	                                                         fmsource::Param::Fine, fmsource::Param::Level, fmsource::Param::Phase, fmsource::Param::Color };
 constexpr const char* kKnobLabels[9] = { "Sine", "Triangle", "Saw", "Square", "Coarse", "Fine", "Level", "Phase", "Color" };
 
+/// A PITCH BOX: its name above its number.
+constexpr float kPitchBoxHeight = 34.0f;
+
 constexpr char kSlotLetter[4] = { 'A', 'B', 'C', 'D' };
 constexpr int kOff = 0;
 constexpr int kBasic = 1;
@@ -393,7 +396,20 @@ void FmStage::build() {
 		keys_.push_back(keyOf(fmsource::Param::Enabled));
 		frames_.push_back(slot.enabled);
 		for (size_t i = 0; i < kSlotKnobs; ++i) {
+			if (kSlotKnobParams[i] == fmsource::Param::Coarse || kSlotKnobParams[i] == fmsource::Param::Fine) {
+				continue; // value boxes below
+			}
 			slot.knob[i] = addKnob(control(kSlotKnobParams[i]), keyOf(kSlotKnobParams[i]), kKnobLabels[i], &laneMod_[lane]);
+		}
+		// THE FOUR PITCH BOXES, Serum's: octaves and semitones (whole numbers, they snap), then Coarse and Fine (continuous). Each is a value box over its own parameter: drag, wheel, type, and a modulation target with its ring.
+		constexpr std::array<fmsource::Param, 4> kPitch { fmsource::Param::PitchOct, fmsource::Param::PitchSemi, fmsource::Param::Coarse, fmsource::Param::Fine };
+		constexpr const char* kPitchLabels[4] = { "Oct", "Semi", "Coarse", "Fine" };
+		for (size_t i = 0; i < kPitch.size(); ++i) {
+			boxes_.push_back(std::make_unique<ValueBox>(control(kPitch[i]), kPitchLabels[i]));
+			slot.pitch[i] = boxes_.back().get();
+			addChild(slot.pitch[i]);
+			keys_.push_back(keyOf(kPitch[i]));
+			frames_.push_back(slot.pitch[i]);
 		}
 		slot.octave = addSegmented(control(fmsource::Param::Octave), keyOf(fmsource::Param::Octave), std::span<const char* const>(fmsource::kOctaveNames));
 		for (size_t shape = 0; shape < 4; ++shape) {
@@ -569,14 +585,21 @@ void FmStage::layoutCell(int s, const visage::Bounds& p) {
 	if (kind == kBasic) {
 		// THE CELL: the wave with its four shape handles on the plot, over the knobs (coarse, fine, level, start phase). No knob list.
 		FmWavePicture& picture = *pictures_[static_cast<size_t>(s)];
-		const float knobRows = std::ceil(4.0f / columns);
-		const float knobsHeight = knobRows * rowHeight;
-		const float knobY = compact_ ? y + kCompactPictureHeight + 6.0f : p.bottom() - knobsHeight - 8.0f;
-		const float pictureHeight = compact_ ? kCompactPictureHeight : std::max(30.0f, knobY - y - 6.0f);
+		// THE PITCH BOXES IN ONE ROW OF FOUR where the cell is wide, two rows of two where it is narrow (four boxes with their names and numbers do not fit 112 px; nothing is hidden), above the level and phase knobs.
+		const int boxColumns = compact_ ? 2 : 4;
+		const int boxRows = compact_ ? 2 : 1;
+		const float boxGap = 4.0f;
+		const float boxesHeight = static_cast<float>(boxRows) * kPitchBoxHeight + static_cast<float>(boxRows - 1) * boxGap;
+		const float boxEach = std::floor(inside / static_cast<float>(boxColumns));
+		const float knobY = p.bottom() - rowHeight - (compact_ ? 4.0f : 8.0f);
+		const float boxesY = knobY - 6.0f - boxesHeight;
+		const float pictureHeight = compact_ ? kCompactPictureHeight : std::max(30.0f, boxesY - y - 6.0f);
 		place(&picture, x0, y, inside, pictureHeight);
 		for (int i = 0; i < 4; ++i) {
-			cell(slot.knob[static_cast<size_t>(4 + i)], i, knobY);
+			place(slot.pitch[static_cast<size_t>(i)], x0 + static_cast<float>(i % boxColumns) * boxEach, boxesY + static_cast<float>(i / boxColumns) * (kPitchBoxHeight + boxGap), boxEach - 4.0f, kPitchBoxHeight);
 		}
+		cell(slot.knob[6], 0, knobY); // level
+		cell(slot.knob[7], 1, knobY); // phase
 	}
 	else if (kind == kNoise) {
 		cell(slot.knob[8], 0, y); // colour
@@ -650,6 +673,15 @@ Knob* FmStage::knobForTest(const std::string& key) const {
 	for (size_t i = 0; i < keys_.size(); ++i) {
 		if (keys_[i] == key) {
 			return dynamic_cast<Knob*>(frames_[i]);
+		}
+	}
+	return nullptr;
+}
+
+visage::Frame* FmStage::frameForTest(const std::string& key) const {
+	for (size_t i = 0; i < keys_.size(); ++i) {
+		if (keys_[i] == key) {
+			return frames_[i];
 		}
 	}
 	return nullptr;

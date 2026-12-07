@@ -96,6 +96,10 @@ public:
 	[[nodiscard]] std::vector<std::string> visibleKeysForTest() const;
 	[[nodiscard]] std::vector<visage::Bounds> visibleBoundsForTest() const;
 	[[nodiscard]] Knob* knobForTest(const std::string& key) const;
+	/// THE FRAME THAT STANDS FOR A KEY (a knob, a box, a chip), or null.
+	[[nodiscard]] visage::Frame* frameForTest(const std::string& key) const;
+	/// A LANE'S OWN MODULATION STATE (its controls are routed by it, not by the editor's).
+	[[nodiscard]] ModState& laneModForTest(int slot) noexcept { return laneMod_[static_cast<size_t>(slot)]; }
 	[[nodiscard]] const FmWavePicture* pictureForTest(int slot) const { return pictures_[static_cast<size_t>(slot)].get(); }
 	/// THE OSCILLATOR IN FRONT (0..3, A..D): the chain tabs' choice, editor state.
 	void selectSlotForTest(int slot) { selectSlot(slot); }
@@ -129,6 +133,7 @@ private:
 		bool present = false;
 		std::array<Knob*, kSlotKnobs> knob {};
 		SegmentedControl* octave = nullptr;
+		std::array<ValueBox*, 4> pitch {}; ///< Oct, Semi, Coarse, Fine: value boxes over the oscillator's pitch controls
 		ValueBox* kind = nullptr;
 		SwitchChip* enabled = nullptr;
 		device::Modulatable* kindControl = nullptr;

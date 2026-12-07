@@ -63,6 +63,8 @@ Settings stateOf(const Row& row, size_t fieldsPresent) {
 	s.color = rangedOr(row, fieldsPresent, Param::Color);
 	s.octave = choiceOr(row, fieldsPresent, Param::Octave);
 	s.poly = fieldOr(row, fieldsPresent, Param::Poly) >= 0.5f;
+	s.pitchOct = choiceOr(row, fieldsPresent, Param::PitchOct);
+	s.pitchSemi = choiceOr(row, fieldsPresent, Param::PitchSemi);
 	return s;
 }
 
@@ -81,6 +83,8 @@ Row rowOf(const Settings& s) {
 	row[static_cast<size_t>(Param::Color)] = s.color;
 	row[static_cast<size_t>(Param::Octave)] = static_cast<float>(s.octave);
 	row[static_cast<size_t>(Param::Poly)] = s.poly ? 1.0f : 0.0f;
+	row[static_cast<size_t>(Param::PitchOct)] = static_cast<float>(s.pitchOct);
+	row[static_cast<size_t>(Param::PitchSemi)] = static_cast<float>(s.pitchSemi);
 	return row;
 }
 

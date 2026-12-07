@@ -41,7 +41,8 @@ namespace feathers::fx::fmsource {
 	fmx::SlotControls a;
 	a.kind = voiceKindOf(s.kind);
 	a.shapes = { s.sine, s.triangle, s.saw, s.square };
-	a.coarseSemitones = s.coarse;
+	// OCTAVES, SEMITONES AND COARSE ADD, once, here: the voice reads one offset (Fine is its own cents). A stack's detune and a unison spread are applied to the NOTE's frequency before this, so nothing here is applied twice.
+	a.coarseSemitones = s.coarse + static_cast<float>(12 * s.pitchOct + s.pitchSemi);
 	a.fineCents = s.fine;
 	a.level = s.level;
 	a.phaseTurns = s.phase;

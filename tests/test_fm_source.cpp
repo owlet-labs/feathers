@@ -93,7 +93,7 @@ std::vector<float> reference(const fs::Settings& s, float pitch, size_t voice) {
 	fmx::SlotControls& a = c.slot[0];
 	a.kind = s.kind == 1 ? fmx::Kind::Noise : s.kind == 2 ? fmx::Kind::Sub : fmx::Kind::Basic;
 	a.shapes = { s.sine, s.triangle, s.saw, s.square };
-	a.coarseSemitones = s.coarse;
+	a.coarseSemitones = static_cast<float>(12 * s.pitchOct + s.pitchSemi) + s.coarse; // restated: octaves, semitones and Coarse add
 	a.fineCents = s.fine;
 	a.level = s.level;
 	a.phaseTurns = s.phase;
@@ -119,6 +119,8 @@ fs::Settings basicMix() {
 	s.saw = 0.7f;
 	s.coarse = 7.0f;
 	s.fine = 13.0f;
+	s.pitchOct = 1;
+	s.pitchSemi = -5;
 	s.level = 0.6f;
 	s.phase = 0.25f;
 	return s;
@@ -210,6 +212,60 @@ TEST_CASE("fm source: the mono road is the left ear, and a new note starts from 
 	std::vector<float> l2(kTotal, 0.0f), r2(kTotal, 0.0f);
 	stereo.render(l2, r2, 100);
 	CHECK(std::memcmp(l.data(), l2.data(), l.size() * sizeof(float)) == 0);
+}
+
+TEST_CASE("fm source: octaves, semitones, Coarse and Fine add: the pitch heard is the note times 2^((12 oct + semi + coarse + fine/100) / 12), and each new control alone moves it by its own amount") {
+	// A SINE, measured by its zero crossings (first to last, interpolated): the frequency, independent of the voice kernel's own arithmetic.
+	const auto heard = [](int oct, int semi, float coarse, float fine) {
+		fs::Settings s;
+		s.pitchOct = oct;
+		s.pitchSemi = semi;
+		s.coarse = coarse;
+		s.fine = fine;
+		Instance inst;
+		inst.setRow(s);
+		inst.note(57.0f); // 220 Hz
+		const int total = 24000; // a long window: the lowest case (55 Hz) still has many cycles
+		std::vector<float> l(static_cast<size_t>(total), 0.0f), r(static_cast<size_t>(total), 0.0f);
+		inst.render(l, r, 256);
+		double first = -1.0;
+		double last = -1.0;
+		int count = 0;
+		for (int i = 600; i + 1 < total; ++i) {
+			if (l[static_cast<size_t>(i)] < 0.0f && l[static_cast<size_t>(i + 1)] >= 0.0f) {
+				const double at = i + static_cast<double>(-l[static_cast<size_t>(i)]) / static_cast<double>(l[static_cast<size_t>(i + 1)] - l[static_cast<size_t>(i)]);
+				if (count++ == 0) {
+					first = at;
+				}
+				last = at;
+			}
+		}
+		REQUIRE(count > 6);
+		return static_cast<double>(count - 1) / (last - first) * kRate;
+	};
+	const double base = heard(0, 0, 0.0f, 0.0f);
+	CHECK(base == doctest::Approx(220.0).epsilon(0.01));
+	struct Case { int oct; int semi; float coarse; float fine; };
+	for (const Case c : { Case { 1, 0, 0.0f, 0.0f }, Case { 0, 7, 0.0f, 0.0f }, Case { -2, 0, 0.0f, 0.0f }, Case { 0, -12, 0.0f, 0.0f }, Case { 1, 7, 0.5f, 50.0f }, Case { 2, -5, 3.0f, -20.0f } }) {
+		const double semitones = 12.0 * c.oct + c.semi + c.coarse + c.fine / 100.0;
+		CAPTURE(c.oct);
+		CAPTURE(c.semi);
+		CAPTURE(c.coarse);
+		CAPTURE(c.fine);
+		CHECK(heard(c.oct, c.semi, c.coarse, c.fine) == doctest::Approx(220.0 * std::exp2(semitones / 12.0)).epsilon(0.01));
+	}
+	// THE RANGE: the new controls are whole numbers, appended at the table's end, and each is a modulation destination.
+	const auto& oct = fs::kParamDescs[static_cast<size_t>(fs::Param::PitchOct)];
+	const auto& semi = fs::kParamDescs[static_cast<size_t>(fs::Param::PitchSemi)];
+	CHECK(oct.stepped);
+	CHECK(semi.stepped);
+	CHECK(oct.modulatable);
+	CHECK(semi.modulatable);
+	CHECK(oct.min == -4.0);
+	CHECK(oct.max == 4.0);
+	CHECK(semi.min == -12.0);
+	CHECK(semi.max == 12.0);
+	CHECK(static_cast<size_t>(fs::Param::PitchSemi) + 1 == static_cast<size_t>(fs::Param::kCount));
 }
 
 TEST_CASE("fm source: the row decodes to the descriptor's defaults, round-trips, and clamps what is out of range") {

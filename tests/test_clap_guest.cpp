@@ -4719,7 +4719,7 @@ TEST_CASE("a sentinel left by a scan that died blocklists its file at the next s
 	const int64_t mtime = static_cast<int64_t>(std::filesystem::last_write_time(crashed).time_since_epoch().count());
 	const hosting::DirectoryPaths paths = desk.paths({ desk.search() });
 	std::filesystem::create_directories(paths.sentinelFile.parent_path());
-	std::ofstream(paths.sentinelFile) << crashed << '\t' << mtime << '\n';
+	std::ofstream(paths.sentinelFile) << crashed << '\t' << mtime << "\t2\n"; // the format of a sentinel written while the plugin's code runs (generation 2)
 	Directory d(desk, { desk.search() });
 	REQUIRE(d.directory->blocked().size() == 1);
 	CHECK(d.directory->blocked()[0].path == crashed);
@@ -4727,6 +4727,81 @@ TEST_CASE("a sentinel left by a scan that died blocklists its file at the next s
 	CHECK_FALSE(std::filesystem::exists(paths.sentinelFile));
 	d.directory->scan();
 	CHECK(d.scanner->askedAbout(crashed) == 0); // never opened again until it changes
+}
+
+TEST_CASE("an older build's sentinel and crash entries are retried once; a user's own block stays; a scan waiting for the main thread leaves no sentinel") {
+	constexpr const char* kDeadScanReason = "the process ended while this file was being scanned (it most likely crashed)";
+	// THE OLD BUILD WROTE THE SENTINEL BEFORE THE HAND-OFF, so a host that ended while the scan waited named a file nothing had opened; four such files were blocklisted on one machine.
+	Desk desk;
+	const char* names[] = { "hd.clap", "gated.clap", "lincoln.clap", "nap.clap" };
+	std::vector<std::string> four;
+	for (const char* n : names) {
+		four.push_back(placeProbe(kProbePath, desk.search() / n));
+	}
+	const std::string mine = placeProbe(kProbePath, desk.search() / "mine.clap");
+	const std::string fresh = placeProbe(kProbePath, desk.search() / "fresh.clap");
+	const auto mtimeOf = [](const std::string& f) { return static_cast<int64_t>(std::filesystem::last_write_time(f).time_since_epoch().count()); };
+	const hosting::DirectoryPaths paths = desk.paths({ desk.search() });
+	std::filesystem::create_directories(paths.blocklistFile.parent_path());
+	std::filesystem::create_directories(paths.sentinelFile.parent_path());
+	{
+		std::ofstream out(paths.blocklistFile);
+		for (const std::string& f : four) {
+			out << "block\t" << f << '\t' << mtimeOf(f) << '\t' << kDeadScanReason << '\n'; // no generation: an older build's
+		}
+		out << "block\t" << mine << '\t' << mtimeOf(mine) << "\tthe user said so\n"; // a user's own block, also without one
+		out << "block\t" << fresh << '\t' << mtimeOf(fresh) << '\t' << kDeadScanReason << "\t2\n"; // a true crash of this build
+	}
+	std::ofstream(paths.sentinelFile) << four[0] << '\t' << mtimeOf(four[0]) << '\n'; // an older build's sentinel
+	{
+		Directory d(desk, { desk.search() });
+		const std::vector<hosting::BlockedFile> blocked = d.directory->blocked();
+		REQUIRE(blocked.size() == 2);
+		CHECK(d.directory->blockedReasonFor(mine) == "the user said so");
+		CHECK(d.directory->blockedReasonFor(fresh) == kDeadScanReason);
+		for (const std::string& f : four) {
+			CHECK(d.directory->blockedReasonFor(f).empty());
+		}
+		CHECK_FALSE(std::filesystem::exists(paths.sentinelFile)); // consumed, and it blocklisted nothing
+		d.directory->scan();
+		for (const std::string& f : four) {
+			CHECK(d.scanner->askedAbout(f) == 1); // retried
+		}
+		CHECK(d.scanner->askedAbout(mine) == 0);
+		CHECK(d.scanner->askedAbout(fresh) == 0);
+	}
+#if defined(__linux__)
+	// A SCAN THAT ONLY WAITS FOR THE MAIN THREAD NAMES NOTHING: the sentinel exists from the open to the end of it, on the thread that opens.
+	std::filesystem::remove(paths.blocklistFile);
+	std::filesystem::remove(paths.cacheFile);
+	hosting::setHostingEnabled(true);
+	Directory d(desk, { desk.search() });
+	std::atomic<int> seen { 0 };
+	std::atomic<int> named { 0 };
+	d.scanner->onAsk = [&](const std::string& path) {
+		++seen;
+		std::ifstream in(paths.sentinelFile);
+		std::string line;
+		std::getline(in, line);
+		if (line.rfind(path + "\t", 0) == 0) {
+			++named;
+		}
+	};
+	d.directory->scanInBackground();
+	std::this_thread::sleep_for(std::chrono::milliseconds(300));
+	CHECK_FALSE(std::filesystem::exists(paths.sentinelFile)); // waiting: no plugin code has run, and nothing is named
+	CHECK(seen.load() == 0);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	while (d.directory->scanProgress().running && std::chrono::steady_clock::now() < deadline) {
+		if (!d.directory->service()) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	}
+	d.directory->waitForScan();
+	CHECK(seen.load() == 6);
+	CHECK(named.load() == 6); // each open ran inside the sentinel
+	CHECK_FALSE(std::filesystem::exists(paths.sentinelFile)); // and it is gone once the open ends
+#endif
 }
 
 TEST_CASE("a clean scan leaves no sentinel behind, so the next start blocklists nothing and still lists the plugin") {
@@ -4927,7 +5002,7 @@ constexpr const char* kDeadScanReason = "the process ended while this file was b
 /// WHAT A SCAN THAT DIED LEAVES: the sentinel naming the file it was reading, by path and mtime.
 void leaveSentinel(const Desk& desk, const std::string& file) {
 	std::ofstream(desk.root / "cache" / "plugin-scan.sentinel", std::ios::trunc)
-	    << file << '\t' << static_cast<int64_t>(std::filesystem::last_write_time(file).time_since_epoch().count()) << '\n';
+	    << file << '\t' << static_cast<int64_t>(std::filesystem::last_write_time(file).time_since_epoch().count()) << "\t2\n";
 }
 
 std::set<std::string> idsFrom(const hosting::PluginDirectory& directory, const std::string& path) {

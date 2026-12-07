@@ -204,6 +204,7 @@ private:
 		bool done = false;
 	};
 	/// READ ONE FILE: on the calling thread, or, from the scan thread, by the main thread's `service()`.
+	void openGuarded(const std::string& path, std::vector<PluginInfo>* out, std::string* error); ///< the scanner reads one file, inside the sentinel
 	void readFile(const std::string& path, std::vector<PluginInfo>* out, std::string* error);
 	std::mutex handoffMutex_;
 	std::condition_variable handoffCv_;

@@ -615,7 +615,7 @@ TEST_CASE("the Plugin card of a blocklisted plugin says it is blocked, why, and 
 	const fs::path root = fs::temp_directory_path() / ("feathers-blocked-card-" + std::to_string(::getpid()));
 	fs::create_directories(root);
 	const std::string reason = "the process ended while this file was being scanned (it most likely crashed)";
-	std::ofstream(root / "blocklist.txt") << "block\t/plugins/broken.clap\t0\t" << reason << '\n';
+	std::ofstream(root / "blocklist.txt") << "block\t/plugins/broken.clap\t0\t" << reason << "\t2\n"; // a crash of this build: the entry carries its generation
 	feathers::hosting::DirectoryPaths paths;
 	paths.blocklistFile = root / "blocklist.txt";
 	feathers::hosting::PluginDirectory directory(paths, feathers::hosting::makeInProcessScanner());

@@ -42,6 +42,10 @@ namespace fs = std::filesystem;
 
 namespace {
 
+/// THE REASON A SENTINEL LEFT BEHIND GIVES, and the generation of the sentinel and blocklist format that makes it honest (see `openGuarded`).
+constexpr const char* kCrashReason = "the process ended while this file was being scanned (it most likely crashed)";
+constexpr const char* kScanGeneration = "2";
+
 /// TRUE ON THE SCAN THREAD ONLY: its reads are handed to the main thread (`PluginDirectory::readFile`).
 thread_local bool tOnScanThread = false;
 
@@ -327,6 +331,11 @@ void PluginDirectory::load() {
 		while (std::getline(in, line)) {
 			const std::vector<std::string> f = split(line, '\t');
 			if (f.size() >= 4 && f[0] == "block") {
+				// A CRASH ENTRY WITHOUT A GENERATION IS FROM A BUILD WHOSE SENTINEL WAS NOT YET HONEST (it was written before the file was opened, so a host that ended while the scan waited
+				// named a file nothing had opened): it is dropped, and the file is read again. A user's own block carries another reason and stays.
+				if (f.size() < 5 && f[3] == kCrashReason) {
+					continue;
+				}
 				blocked_.push_back({ f[1], std::strtoll(f[2].c_str(), nullptr, 10), f[3] });
 			}
 		}
@@ -340,9 +349,8 @@ void PluginDirectory::load() {
 			std::getline(in, line);
 			const std::vector<std::string> f = split(line, '\t');
 			in.close();
-			if (f.size() >= 2) {
-				blockLocked(f[0], std::strtoll(f[1].c_str(), nullptr, 10),
-				            "the process ended while this file was being scanned (it most likely crashed)");
+			if (f.size() >= 3 && f[2] == kScanGeneration) { // an older build's sentinel names a file that may never have been opened
+				blockLocked(f[0], std::strtoll(f[1].c_str(), nullptr, 10), kCrashReason);
 			}
 			fs::remove(paths_.sentinelFile, ec);
 		}
@@ -406,7 +414,7 @@ void PluginDirectory::saveBlocklist() const {
 	fs::create_directories(paths_.blocklistFile.parent_path(), ec);
 	std::ofstream out(paths_.blocklistFile, std::ios::trunc);
 	for (const BlockedFile& b : blocked_) {
-		out << "block\t" << clean(b.path) << '\t' << b.mtime << '\t' << clean(b.reason) << '\n';
+		out << "block\t" << clean(b.path) << '\t' << b.mtime << '\t' << clean(b.reason) << '\t' << kScanGeneration << '\n';
 	}
 }
 
@@ -550,12 +558,6 @@ void PluginDirectory::scan(bool force) {
 				continue;
 			}
 		}
-		// THE SENTINEL AROUND THE OPEN: written before, removed after, so a file that ends the process is the one left named.
-		if (!paths_.sentinelFile.empty()) {
-			std::error_code mk;
-			fs::create_directories(paths_.sentinelFile.parent_path(), mk);
-			std::ofstream(paths_.sentinelFile, std::ios::trunc) << clean(path) << '\t' << mtime << '\n';
-		}
 		FileEntry e;
 		e.path = path;
 		e.size = size;
@@ -564,10 +566,6 @@ void PluginDirectory::scan(bool force) {
 		std::string error;
 		std::vector<PluginInfo> found;
 		readFile(path, &found, &error);
-		if (!paths_.sentinelFile.empty()) {
-			std::error_code rm;
-			fs::remove(paths_.sentinelFile, rm);
-		}
 		e.error = error;
 		for (PluginInfo& p : found) {
 			if (isOurOwn(p.id, path)) {
@@ -639,9 +637,24 @@ void PluginDirectory::waitForScan() {
 	}
 }
 
+void PluginDirectory::openGuarded(const std::string& path, std::vector<PluginInfo>* out, std::string* error) {
+	// THE SENTINEL EXISTS ONLY WHILE A PLUGIN'S CODE RUNS (here, on the thread that opens): written before the open, removed after, so a file that ends the process is the one left
+	// named, and a scan that merely waits for the main thread names nothing.
+	if (!paths_.sentinelFile.empty()) {
+		std::error_code mk;
+		fs::create_directories(paths_.sentinelFile.parent_path(), mk);
+		std::ofstream(paths_.sentinelFile, std::ios::trunc) << clean(path) << '\t' << mtimeOf(pathOfUtf8(resolveModuleFile(path))) << '\t' << kScanGeneration << '\n';
+	}
+	(void)scanner_->scan(path, out, error);
+	if (!paths_.sentinelFile.empty()) {
+		std::error_code rm;
+		fs::remove(paths_.sentinelFile, rm);
+	}
+}
+
 void PluginDirectory::readFile(const std::string& path, std::vector<PluginInfo>* out, std::string* error) {
 	if (!tOnScanThread) {
-		(void)scanner_->scan(path, out, error); // a case's or a tool's own thread: it is the caller's to choose
+		openGuarded(path, out, error); // a case's or a tool's own thread: it is the caller's to choose
 		return;
 	}
 	std::unique_lock lock(handoffMutex_);
@@ -675,7 +688,7 @@ bool PluginDirectory::service() {
 		handoff_.taken = true;
 		h = handoff_;
 	}
-	(void)scanner_->scan(*h.path, h.out, h.error); // the plugin's code: on THIS thread, the caller's, which is the main thread
+	openGuarded(*h.path, h.out, h.error); // the plugin's code: on THIS thread, the caller's, which is the main thread
 	{
 		const std::lock_guard lock(handoffMutex_);
 		handoff_.done = true;

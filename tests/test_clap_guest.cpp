@@ -4719,7 +4719,7 @@ TEST_CASE("a sentinel left by a scan that died blocklists its file at the next s
 	const int64_t mtime = static_cast<int64_t>(std::filesystem::last_write_time(crashed).time_since_epoch().count());
 	const hosting::DirectoryPaths paths = desk.paths({ desk.search() });
 	std::filesystem::create_directories(paths.sentinelFile.parent_path());
-	std::ofstream(paths.sentinelFile) << crashed << '\t' << mtime << '\n';
+	std::ofstream(paths.sentinelFile) << crashed << '\t' << mtime << "\t2\n"; // the format of a sentinel written while the plugin's code runs (generation 2)
 	Directory d(desk, { desk.search() });
 	REQUIRE(d.directory->blocked().size() == 1);
 	CHECK(d.directory->blocked()[0].path == crashed);
@@ -4727,6 +4727,81 @@ TEST_CASE("a sentinel left by a scan that died blocklists its file at the next s
 	CHECK_FALSE(std::filesystem::exists(paths.sentinelFile));
 	d.directory->scan();
 	CHECK(d.scanner->askedAbout(crashed) == 0); // never opened again until it changes
+}
+
+TEST_CASE("an older build's sentinel and crash entries are retried once; a user's own block stays; a scan waiting for the main thread leaves no sentinel") {
+	constexpr const char* kDeadScanReason = "the process ended while this file was being scanned (it most likely crashed)";
+	// THE OLD BUILD WROTE THE SENTINEL BEFORE THE HAND-OFF, so a host that ended while the scan waited named a file nothing had opened; four such files were blocklisted on one machine.
+	Desk desk;
+	const char* names[] = { "hd.clap", "gated.clap", "lincoln.clap", "nap.clap" };
+	std::vector<std::string> four;
+	for (const char* n : names) {
+		four.push_back(placeProbe(kProbePath, desk.search() / n));
+	}
+	const std::string mine = placeProbe(kProbePath, desk.search() / "mine.clap");
+	const std::string fresh = placeProbe(kProbePath, desk.search() / "fresh.clap");
+	const auto mtimeOf = [](const std::string& f) { return static_cast<int64_t>(std::filesystem::last_write_time(f).time_since_epoch().count()); };
+	const hosting::DirectoryPaths paths = desk.paths({ desk.search() });
+	std::filesystem::create_directories(paths.blocklistFile.parent_path());
+	std::filesystem::create_directories(paths.sentinelFile.parent_path());
+	{
+		std::ofstream out(paths.blocklistFile);
+		for (const std::string& f : four) {
+			out << "block\t" << f << '\t' << mtimeOf(f) << '\t' << kDeadScanReason << '\n'; // no generation: an older build's
+		}
+		out << "block\t" << mine << '\t' << mtimeOf(mine) << "\tthe user said so\n"; // a user's own block, also without one
+		out << "block\t" << fresh << '\t' << mtimeOf(fresh) << '\t' << kDeadScanReason << "\t2\n"; // a true crash of this build
+	}
+	std::ofstream(paths.sentinelFile) << four[0] << '\t' << mtimeOf(four[0]) << '\n'; // an older build's sentinel
+	{
+		Directory d(desk, { desk.search() });
+		const std::vector<hosting::BlockedFile> blocked = d.directory->blocked();
+		REQUIRE(blocked.size() == 2);
+		CHECK(d.directory->blockedReasonFor(mine) == "the user said so");
+		CHECK(d.directory->blockedReasonFor(fresh) == kDeadScanReason);
+		for (const std::string& f : four) {
+			CHECK(d.directory->blockedReasonFor(f).empty());
+		}
+		CHECK_FALSE(std::filesystem::exists(paths.sentinelFile)); // consumed, and it blocklisted nothing
+		d.directory->scan();
+		for (const std::string& f : four) {
+			CHECK(d.scanner->askedAbout(f) == 1); // retried
+		}
+		CHECK(d.scanner->askedAbout(mine) == 0);
+		CHECK(d.scanner->askedAbout(fresh) == 0);
+	}
+#if defined(__linux__)
+	// A SCAN THAT ONLY WAITS FOR THE MAIN THREAD NAMES NOTHING: the sentinel exists from the open to the end of it, on the thread that opens.
+	std::filesystem::remove(paths.blocklistFile);
+	std::filesystem::remove(paths.cacheFile);
+	hosting::setHostingEnabled(true);
+	Directory d(desk, { desk.search() });
+	std::atomic<int> seen { 0 };
+	std::atomic<int> named { 0 };
+	d.scanner->onAsk = [&](const std::string& path) {
+		++seen;
+		std::ifstream in(paths.sentinelFile);
+		std::string line;
+		std::getline(in, line);
+		if (line.rfind(path + "\t", 0) == 0) {
+			++named;
+		}
+	};
+	d.directory->scanInBackground();
+	std::this_thread::sleep_for(std::chrono::milliseconds(300));
+	CHECK_FALSE(std::filesystem::exists(paths.sentinelFile)); // waiting: no plugin code has run, and nothing is named
+	CHECK(seen.load() == 0);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	while (d.directory->scanProgress().running && std::chrono::steady_clock::now() < deadline) {
+		if (!d.directory->service()) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	}
+	d.directory->waitForScan();
+	CHECK(seen.load() == 6);
+	CHECK(named.load() == 6); // each open ran inside the sentinel
+	CHECK_FALSE(std::filesystem::exists(paths.sentinelFile)); // and it is gone once the open ends
+#endif
 }
 
 TEST_CASE("a clean scan leaves no sentinel behind, so the next start blocklists nothing and still lists the plugin") {
@@ -4927,7 +5002,7 @@ constexpr const char* kDeadScanReason = "the process ended while this file was b
 /// WHAT A SCAN THAT DIED LEAVES: the sentinel naming the file it was reading, by path and mtime.
 void leaveSentinel(const Desk& desk, const std::string& file) {
 	std::ofstream(desk.root / "cache" / "plugin-scan.sentinel", std::ios::trunc)
-	    << file << '\t' << static_cast<int64_t>(std::filesystem::last_write_time(file).time_since_epoch().count()) << '\n';
+	    << file << '\t' << static_cast<int64_t>(std::filesystem::last_write_time(file).time_since_epoch().count()) << "\t2\n";
 }
 
 std::set<std::string> idsFrom(const hosting::PluginDirectory& directory, const std::string& path) {
@@ -10140,6 +10215,126 @@ std::string renderHash(const std::string& path, const std::string& id) {
 }
 
 } // namespace
+
+TEST_CASE("param-mod-display end to end: an outside plugin's routed dial follows a moving source while assigning, and an amount dragged the way the card applies it is read back") {
+	// THE QUESTION: while the host is assigning, does a plugin's editor still get the route's live offset each block, and the new reach after the amount has been dragged?
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	int ran = 0;
+	for (const char* letter : { "C", "D" }) {
+		const std::string stem = std::string("FEATHERS_MODDISPLAY_GUEST_") + letter;
+		const std::string pathVariable = stem, baseVariable = stem + "_BASE", idVariable = stem + "_ID", specVariable = stem + "_SPEC", valueVariable = stem + "_VALUE";
+		OutsideGuest g {};
+		g.pathVariable = pathVariable.c_str();
+		g.baseVariable = baseVariable.c_str();
+		g.idVariable = idVariable.c_str();
+		g.specVariable = specVariable.c_str();
+		const char* path = std::getenv(g.pathVariable);
+		if (path == nullptr || !g.read()) {
+			MESSAGE("SKIPPED ", g.pathVariable, ": set it to a plugin built with the guest side, and ", g.specVariable, " to its spec");
+			continue;
+		}
+		++ran;
+		CAPTURE(g.pathVariable);
+		const uint32_t bindId = frameworkParamHash(g.bindParam.c_str());
+		hosting::setOfferOptInDisplayForTest(true);
+		rampLog().clear();
+		EditorRig rig(path);
+		REQUIRE_MESSAGE(fx::plugin::statusForTest(rig.storage).active, fx::plugin::statusForTest(rig.storage).error);
+		const DeviceInstanceId source = rig.chain.bridge()->addDevice(kRampDesc.traits.tag);
+		REQUIRE(source != kNoInstance);
+		rig.chain.bridge()->drain();
+		std::mutex lock;
+		optin_param_mod_display last {};
+		fx::plugin::EditorWatch watch;
+		watch.read = [&](uint32_t id, const optin_param_mod_display& d) {
+			if (id == bindId) {
+				const std::lock_guard<std::mutex> held(lock);
+				last = d;
+			}
+		};
+		fx::plugin::watchEditorForTest(rig.storage, watch);
+		REQUIRE(fx::plugin::openEditor(rig.storage, 0, 1.0));
+		const Window guest = guestWindowIn(x.display, rig.frame()->contentWindow());
+		REQUIRE(guest != 0);
+		const Hand hand { x.display, guest };
+		const auto beat = [&] {
+			runBlock(rig.chain, 64);
+			rig.pump();
+			service(rig.chain, rig.lane);
+			rig.chain.bridge()->drain();
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		};
+		const auto read = [&] {
+			const std::lock_guard<std::mutex> held(lock);
+			return last;
+		};
+		const int px = static_cast<int>(g.dialX);
+		const int py = static_cast<int>(g.dialY);
+		for (int i = 0; i < 80; ++i) {
+			beat();
+		}
+		std::shared_ptr<void> assign = fx::plugin::holdAssign(rig.storage);
+		const int self = 0;
+		std::vector<fx::plugin::AssignDrag> got;
+		const auto collect = [&](size_t want) {
+			for (int i = 0; i < 300 && got.size() < want; ++i) {
+				beat();
+				for (const fx::plugin::AssignDrag& d : fx::plugin::takeAssignDrags(rig.storage, &self)) {
+					got.push_back(d);
+				}
+			}
+			return got.size() >= want;
+		};
+		hand.drag(px, py, 0); // the pick
+		REQUIRE(collect(2));
+		const auto field = static_cast<uint32_t>(got[0].field); // the control the host bound it to
+		got.clear();
+		const backplane::Source from = backplane::Source::output(source, 0);
+		const backplane::Destination onto = backplane::Destination::control(rig.id, field);
+		rig.chain.bridge()->setRouteAmount(from, onto, 0.25f);
+		for (int i = 0; i < 60; ++i) {
+			beat();
+		}
+		// WHILE ASSIGNING THE OFFSET FOLLOWS THE SOURCE: the ramp's seven steps reach the record, block after block.
+		std::set<int64_t> offsets;
+		std::set<std::string> photographs;
+		for (int i = 0; i < 28; ++i) {
+			beat();
+			const optin_param_mod_display r = read();
+			CHECK((r.flags & OPTIN_PARAM_MOD_DISPLAY_ASSIGNING) != 0u);
+			CHECK((r.flags & OPTIN_PARAM_MOD_DISPLAY_MODULATED) != 0u);
+			offsets.insert(std::llround(r.live_offset * 1e6));
+			if (i % 2 == 0) {
+				photographs.insert(photographHash(guest, "moving"));
+			}
+		}
+		MESSAGE(g.pathVariable, ": distinct live offsets while assigning ", offsets.size(), ", distinct photographs ", photographs.size());
+		if (std::getenv(valueVariable.c_str()) != nullptr) {
+			CHECK(offsets.size() >= 4); // a ramp of seven steps
+			CHECK(photographs.size() >= 3); // and the dial is drawn at each
+		}
+		// THE AMOUNT DRAGGED, as the card applies it (PluginCard::takeGuestDrags): the anchor is the amount it stood at, the pointer's travel is added.
+		const double reachBefore = read().reach_hi_norm;
+		hand.drag(px, py, 60);
+		REQUIRE(collect(3));
+		CHECK(got[1].phase == OPTIN_PMD_DRAG_MOVE);
+		const float amount = std::clamp(0.25f + static_cast<float>(got[1].travel), -device::kMaxAmount, device::kMaxAmount);
+		rig.chain.bridge()->setRouteAmount(from, onto, amount);
+		optin_param_mod_display r = read();
+		for (int i = 0; i < 400 && std::abs(r.reach_hi_norm - reachBefore) < 1e-6; ++i) {
+			beat();
+			r = read();
+		}
+		MESSAGE(g.pathVariable, ": travel ", got[1].travel, ", reach ", reachBefore, " -> ", r.reach_hi_norm, " (amount ", amount, ")");
+		CHECK(r.reach_hi_norm == doctest::Approx(static_cast<double>(amount)).epsilon(1e-3));
+		got.clear();
+		assign.reset();
+		fx::plugin::closeEditor(rig.storage);
+		fx::plugin::watchEditorForTest(rig.storage, {});
+	}
+	MESSAGE("outside plugin runs: ", ran);
+}
 
 TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the reach and the glow, gives the pick and the drag to the host while assigning, keeps its own hand without an assign, and is the same on a host without the extension") {
 	XClient x;

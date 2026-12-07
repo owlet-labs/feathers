@@ -71,20 +71,8 @@ private:
 	int held_ = -1;
 };
 
-class FmTabs : public visage::Frame {
-public:
-	FmTabs(const char* first, const char* second);
-	void draw(visage::Canvas& canvas) override;
-	void setSelected(int index);
-	[[nodiscard]] int selected() const noexcept { return selected_; }
-	[[nodiscard]] int tabAt(visage::Point position) const;
-	void onChange(std::function<void(int)> callback) { changed_ = std::move(callback); }
-
-private:
-	std::array<const char*, 2> names_;
-	int selected_ = 0;
-	std::function<void(int)> changed_;
-};
+class FmSlotsModel;
+class RackTabBar;
 
 /// **THE FM ENGINE'S STAGE, OVER THE FM RACK AT THE HEAD OF THE FX LANE.** Its controls are not host parameters: each slot's are the controls of the FM Source in the rack's lane (`fmsrc_*`), and the routes,
 /// master, width and snap are the rack's own (`fmrack_*`), all reached as ordinary keyed device controls through the hosts (the bridge's for the head, the lane's own for a source), so they modulate, undo,
@@ -109,17 +97,18 @@ public:
 	[[nodiscard]] std::vector<visage::Bounds> visibleBoundsForTest() const;
 	[[nodiscard]] Knob* knobForTest(const std::string& key) const;
 	[[nodiscard]] const FmWavePicture* pictureForTest(int slot) const { return pictures_[static_cast<size_t>(slot)].get(); }
-	void selectTabForTest(int card, int tab);
-	[[nodiscard]] int shownSlotForTest(int card) const noexcept { return card + 2 * tab_[static_cast<size_t>(card)]; }
+	/// THE OSCILLATOR IN FRONT (0..3, A..D): the chain tabs' choice, editor state.
+	void selectSlotForTest(int slot) { selectSlot(slot); }
+	[[nodiscard]] int selectedSlotForTest() const noexcept { return selected_; }
+	/// THE CHAIN TABS, the rack's own bar (a column down the left of the stage), and the rectangles of the oscillator's cell, of its chain and of the routing block.
+	[[nodiscard]] RackTabBar& tabBarForTest() const noexcept { return *bar_; }
+	[[nodiscard]] visage::Bounds cellBoundsForTest() const noexcept { return cellBounds_; }
+	[[nodiscard]] visage::Bounds chainBoundsForTest() const noexcept { return chainBounds_; }
+	[[nodiscard]] visage::Bounds routingBoundsForTest() const noexcept { return matrixBounds_; }
 	[[nodiscard]] bool compactForTest() const noexcept { return compact_; }
 	[[nodiscard]] bool routeLiveForTest(int to, int from, int which) const;
-	[[nodiscard]] const FmTabs& tabsForTest(int card) const { return *tabs_[static_cast<size_t>(card)]; }
-	/// THE STAGE'S TWO VIEWS: 0 the sound (the cards and the routing), 1 the lanes (each shown slot's chain: its source and the devices after it, a column of cards with a (+)).
-	[[nodiscard]] int viewForTest() const noexcept { return view_; }
-	void selectViewForTest(int view);
-	/// LANE `slot`'S COLUMN OF DEVICES, or null while it is not built (the sound view is up, or no modulation state was given).
+	/// OSCILLATOR `slot`'S CHAIN, the devices after its source as a row of cards with a (+) (the source's own card is the cell, held back), or null while it is not built (it is built when the slot is first in front, with a modulation state).
 	[[nodiscard]] ChainColumn* columnForTest(int slot) const noexcept { return columns_[static_cast<size_t>(slot)].get(); }
-	[[nodiscard]] const FmTabs& viewTabsForTest() const { return *viewTabs_; }
 	/// THE SLOT'S KIND AS THE STAGE READS IT: 0 off (disabled, or no source), 1 basic shapes, 2 noise, 3 sub.
 	[[nodiscard]] int kindForTest(int slot) const { return kindOf(slot); }
 	/// HOW MANY TIMES THE STAGE WAS REBUILT from the record.
@@ -167,10 +156,10 @@ private:
 	void build();
 	[[nodiscard]] uint32_t signature() const;
 	void layoutAll();
-	void layoutCard(int card, const visage::Bounds& panel);
+	void layoutCell(int slot, const visage::Bounds& panel);
 	void layoutMatrix(const visage::Bounds& panel);
-	void layoutLanes();
-	void setView(int view);
+	void layoutChain();
+	void selectSlot(int slot);
 	void place(visage::Frame* frame, float x, float y, float w, float h);
 
 	ParamBridge& bridge_;
@@ -196,9 +185,9 @@ private:
 	std::vector<std::unique_ptr<SwitchChip>> chips_;
 	std::array<std::unique_ptr<FmWavePicture>, 4> pictures_;
 	std::array<std::array<std::string, 4>, 4> pictureKeys_ {}; ///< the keys of the four shape controls a picture's handles write
-	std::array<std::unique_ptr<FmTabs>, 2> tabs_;
-	std::unique_ptr<FmTabs> viewTabs_;
-	int view_ = 0;
+	std::unique_ptr<FmSlotsModel> model_; ///< before the bar, which reads it
+	std::unique_ptr<RackTabBar> bar_;
+	int selected_ = 0;
 	/// A MODULATION STATE PER LANE (its columns' cards, and the lane's source controls on the sound view, route inside the lane's own host): a lone node, not parented to the editor's.
 	std::array<ModState, 4> laneMod_;
 	std::array<std::unique_ptr<ChainColumn>, 4> columns_;
@@ -209,10 +198,10 @@ private:
 	Knob* master_ = nullptr;
 	Knob* width_ = nullptr;
 	SegmentedControl* snap_ = nullptr;
-	std::array<int, 2> tab_ { 0, 0 };
 	uint32_t laidSignature_ = ~0u;
 	bool compact_ = false;
-	std::array<visage::Bounds, 2> cardBounds_ {};
+	visage::Bounds cellBounds_ {};
+	visage::Bounds chainBounds_ {};
 	visage::Bounds matrixBounds_ {};
 	std::vector<Caption> captions_;
 };

@@ -28,6 +28,8 @@
 #include "rack/inner_chain.h"
 #include "rack/rack_bridge.h"
 
+#include "plugin/ui/rack_views.h"
+
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -199,43 +201,29 @@ TEST_CASE("fm stage: before the head is running the stage holds nothing, and it 
 	CHECK(stage.rebuildsForTest() == builds);
 }
 
-TEST_CASE("fm stage: a card shows its slot's kind, the controls that kind has and nothing else; the matrix and master controls always; every control shows in some state") {
+TEST_CASE("fm stage: the oscillator in front shows its kind's controls and nothing else of any lane; the routing and master controls always; every control shows in some state") {
 	std::set<std::string> everShown;
 	for (const auto& [w, h] : { std::pair { 866.0f, 534.0f }, std::pair { 375.0f, 538.0f } }) {
 		CAPTURE(w);
 		FmFixture f(w, h);
-		for (int tabLeft = 0; tabLeft < 2; ++tabLeft) {
-			for (int tabRight = 0; tabRight < 2; ++tabRight) {
-				f.stage.selectTabForTest(0, tabLeft);
-				f.stage.selectTabForTest(1, tabRight);
-				const int left = f.stage.shownSlotForTest(0);
-				const int right = f.stage.shownSlotForTest(1);
-				CHECK(left == (tabLeft == 0 ? 0 : 2));
-				CHECK(right == (tabRight == 0 ? 1 : 3));
-				for (int kl = 0; kl < 4; ++kl) {
-					for (int kr = 0; kr < 4; ++kr) {
-						f.kind(left, kl);
-						f.kind(right, kr);
-						f.stage.update();
-						std::set<std::string> want = routesAndMaster();
-						for (const std::string& k : shownBy(left, kl)) {
-							want.insert(k);
-						}
-						for (const std::string& k : shownBy(right, kr)) {
-							want.insert(k);
-						}
-						std::set<std::string> got;
-						for (const std::string& k : f.stage.visibleKeysForTest()) {
-							CHECK(got.insert(k).second);
-						}
-						CAPTURE(tabLeft);
-						CAPTURE(tabRight);
-						CAPTURE(kl);
-						CAPTURE(kr);
-						CHECK(got == want);
-						everShown.insert(got.begin(), got.end());
-					}
+		for (int front = 0; front < 4; ++front) {
+			f.stage.selectSlotForTest(front);
+			CHECK(f.stage.selectedSlotForTest() == front);
+			for (int kind = 0; kind < 4; ++kind) {
+				f.kind(front, kind);
+				f.stage.update();
+				std::set<std::string> want = routesAndMaster();
+				for (const std::string& k : shownBy(front, kind)) {
+					want.insert(k);
 				}
+				std::set<std::string> got;
+				for (const std::string& k : f.stage.visibleKeysForTest()) {
+					CHECK(got.insert(k).second);
+				}
+				CAPTURE(front);
+				CAPTURE(kind);
+				CHECK(got == want);
+				everShown.insert(got.begin(), got.end());
 			}
 		}
 	}
@@ -247,9 +235,8 @@ TEST_CASE("fm stage: the controls shown sit inside the stage and clear of one an
 		CAPTURE(w);
 		FmFixture f(w, h);
 		CHECK(f.stage.compactForTest() == (w < 700.0f));
-		for (int tabLeft = 0; tabLeft < 2; ++tabLeft) {
-			f.stage.selectTabForTest(0, tabLeft);
-			f.stage.selectTabForTest(1, tabLeft);
+		for (int front = 0; front < 4; ++front) {
+			f.stage.selectSlotForTest(front);
 			for (int kind = 0; kind < 4; ++kind) {
 				for (int s = 0; s < 4; ++s) {
 					f.kind(s, kind);
@@ -273,6 +260,56 @@ TEST_CASE("fm stage: the controls shown sit inside the stage and clear of one an
 				}
 			}
 		}
+	}
+}
+
+TEST_CASE("fm stage: the chain view's frame: the chain tabs down the left, the oscillator and its chain beside them, the routing below; at 375 px the tabs stay and the cell, the chain and the routing stack") {
+	for (const auto& [w, h] : { std::pair { 866.0f, 534.0f }, std::pair { 375.0f, 538.0f } }) {
+		CAPTURE(w);
+		ModState mod;
+		EditHistory history;
+		FmFixture f(w, h);
+		f.stage.setModulation(&mod, &history);
+		f.stage.selectSlotForTest(1);
+		const visage::Bounds bar = f.stage.tabBarForTest().bounds();
+		const visage::Bounds cell = f.stage.cellBoundsForTest();
+		const visage::Bounds chain = f.stage.chainBoundsForTest();
+		const visage::Bounds routing = f.stage.routingBoundsForTest();
+		// THE BAR IS A COLUMN of the rack's own width, at the left edge, tall as the chain view above the routing, and it holds four tabs.
+		CHECK(f.stage.tabBarForTest().isVisible());
+		CHECK(bar.width() == doctest::Approx(feathers::ui::RackTabBar::kThickness));
+		CHECK(bar.height() > bar.width());
+		CHECK(f.stage.tabBarForTest().tabsForTest().size() == 4);
+		CHECK(bar.right() <= cell.x());
+		CHECK(bar.right() <= chain.x());
+		CHECK(bar.bottom() <= routing.y());
+		CHECK(cell.bottom() <= routing.y());
+		CHECK(chain.bottom() <= routing.y());
+		CHECK(cell.width() > 0.0f);
+		CHECK(chain.width() > 0.0f);
+		CHECK(chain.height() > 0.0f);
+		CHECK(chain.right() <= w);
+		CHECK(routing.right() <= w);
+		if (w < 700.0f) {
+			// STACKED beside the tabs: the cell, then the chain, then (under all of it) the routing; the tabs span cell and chain.
+			CHECK(cell.bottom() <= chain.y());
+			CHECK(cell.x() == doctest::Approx(chain.x()));
+			CHECK(cell.width() == doctest::Approx(chain.width()));
+			CHECK(bar.bottom() >= chain.bottom() - 0.5f);
+		}
+		else {
+			// SIDE BY SIDE: the cell, then its chain to the right of it.
+			CHECK(cell.right() <= chain.x());
+			CHECK(cell.y() == doctest::Approx(chain.y()));
+		}
+		// NO CONTROL IS HIDDEN BY THE NARROW SLOT: the same keys are on show at 375 px as wide.
+		const std::vector<std::string> keys = f.stage.visibleKeysForTest();
+		const std::set<std::string> shown(keys.begin(), keys.end());
+		std::set<std::string> want = routesAndMaster();
+		for (const std::string& k : shownBy(1, f.stage.kindForTest(1))) {
+			want.insert(k);
+		}
+		CHECK(shown == want);
 	}
 }
 
@@ -302,23 +339,23 @@ TEST_CASE("fm stage: a routing cell the engine zeroes is greyed: a slot that is 
 	}
 }
 
-TEST_CASE("fm stage: a tab changes which slot a card shows, by a click, and the other card is untouched") {
+TEST_CASE("fm stage: a press on a chain tab brings that oscillator in front: its controls show, the others' do not") {
 	FmFixture f;
-	CHECK(f.stage.shownSlotForTest(0) == 0);
-	CHECK(f.stage.shownSlotForTest(1) == 1);
-	const visage::Bounds b = f.stage.tabsForTest(0).bounds();
-	REQUIRE(b.width() > 0.0f);
-	auto& tabs = const_cast<feathers::ui::FmTabs&>(f.stage.tabsForTest(0));
-	tabs.processMouseDown(at(b.width() * 0.75f, b.height() * 0.5f));
-	CHECK(f.stage.shownSlotForTest(0) == 2);
-	CHECK(f.stage.shownSlotForTest(1) == 1);
-	CHECK(tabs.selected() == 1);
+	CHECK(f.stage.selectedSlotForTest() == 0);
+	feathers::ui::RackTabBar& bar = f.stage.tabBarForTest();
+	CHECK(bar.raised(0));
+	bar.pressForTest(bar.tabCentre(2));
+	CHECK(f.stage.selectedSlotForTest() == 2);
+	CHECK(bar.raised(2));
+	CHECK(!bar.raised(0));
 	// C is Noise by default: its colour shows, A's shapes do not.
 	const std::vector<std::string> shown = f.stage.visibleKeysForTest();
 	CHECK(std::find(shown.begin(), shown.end(), key(2, fs::Param::Color)) != shown.end());
 	CHECK(std::find(shown.begin(), shown.end(), key(0, fs::Param::Sine)) == shown.end());
-	tabs.processMouseDown(at(b.width() * 0.25f, b.height() * 0.5f));
-	CHECK(f.stage.shownSlotForTest(0) == 0);
+	bar.pressForTest(bar.tabCentre(0));
+	CHECK(f.stage.selectedSlotForTest() == 0);
+	const std::vector<std::string> back = f.stage.visibleKeysForTest();
+	CHECK(std::find(back.begin(), back.end(), key(0, fs::Param::Sine)) != back.end());
 }
 
 TEST_CASE("fm stage: a wave picture draws the series of the shapes its source's controls mix") {
@@ -467,7 +504,7 @@ TEST_CASE("fm root: it is in the root chain, not the lane: no lane verb reaches 
 	CHECK(host.modulatedFieldAt(head, master) == doctest::Approx(0.5f));
 }
 
-TEST_CASE("fm stage: the lanes view is where a device is added after a source: each shown lane is a column of its cards, and an add lands after the source, in that lane alone") {
+TEST_CASE("fm stage: the oscillator's chain is where a device is added after a source: the one in front is a row of its cards, and an add lands after the source, in that lane alone") {
 	for (const auto& [w, h] : { std::pair { 866.0f, 534.0f }, std::pair { 375.0f, 538.0f } }) {
 		CAPTURE(w);
 		// THE EDITOR'S STATE IS DECLARED ABOVE THE STAGE that watches it (the editor's own order: the state outlives its widgets).
@@ -475,22 +512,19 @@ TEST_CASE("fm stage: the lanes view is where a device is added after a source: e
 		EditHistory history;
 		FmFixture f(w, h);
 		f.stage.setModulation(&mod, &history);
-		CHECK(f.stage.viewForTest() == 0);
-		CHECK(f.stage.columnForTest(0) == nullptr); // the sound view builds none
-		f.stage.selectViewForTest(1);
-		CHECK(f.stage.viewForTest() == 1);
+		f.stage.selectSlotForTest(0); // (re-laid with the state given)
 		CHECK(mod.childCountForTest() == 0u); // the editor's state stays a lone node: a lane's own state is not parented to it
-		// THE SOUND'S CONTROLS ARE NOT SHOWN, the shown lanes' columns are; the others are not built.
-		CHECK(f.stage.visibleKeysForTest().empty());
 		ChainColumn* a = f.stage.columnForTest(0);
-		ChainColumn* b = f.stage.columnForTest(1);
 		REQUIRE(a != nullptr);
-		REQUIRE(b != nullptr);
 		CHECK(a->isVisible());
-		CHECK(f.stage.columnForTest(2) == nullptr);
+		CHECK(f.stage.columnForTest(1) == nullptr); // only the one in front is built
 		CHECK(a->deviceCount() == 1);
+		CHECK(a->hiddenLead() == 1); // the source's card is the cell
 		CHECK(a->bounds().width() > 0.0f);
 		CHECK(a->bounds().height() > 0.0f);
+		// THE COLUMN STANDS IN THE CHAIN'S RECTANGLE.
+		CHECK(a->x() >= f.stage.chainBoundsForTest().x());
+		CHECK(a->bounds().right() <= f.stage.chainBoundsForTest().right() + 0.5f);
 		// AN ADD IN LANE A: after the source, in A alone.
 		const DeviceInstanceId source = f.head.source(0);
 		const DeviceInstanceId added = a->addDevice("clip");
@@ -501,14 +535,14 @@ TEST_CASE("fm stage: the lanes view is where a device is added after a source: e
 		CHECK(lane->positionOf(source) == 0);
 		CHECK(lane->positionOf(added) == 1);
 		CHECK(f.head.lane(1)->chainLength() == 1);
-		// THE OTHER TAB SHOWS C'S, and the sound view puts the controls back.
-		f.stage.selectTabForTest(0, 1);
+		// ANOTHER TAB SHOWS C'S: its column is built and shown, A's is put away.
+		f.stage.selectSlotForTest(2);
 		CHECK(f.stage.columnForTest(2) != nullptr);
 		CHECK(f.stage.columnForTest(2)->isVisible());
 		CHECK(!f.stage.columnForTest(0)->isVisible());
-		f.stage.selectViewForTest(0);
+		f.stage.selectSlotForTest(0);
+		CHECK(f.stage.columnForTest(0)->isVisible());
 		CHECK(!f.stage.columnForTest(2)->isVisible());
-		CHECK(f.stage.visibleKeysForTest().size() > 20);
 	}
 }
 
@@ -573,16 +607,15 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 	struct Shot {
 		const char* name;
 		int w, h;
-		std::array<int, 2> tab;
+		int front;           // the oscillator in front, 0..3
 		std::array<int, 4> kind; // A..D: 0 Off, 1 Basic, 2 Noise, 3 Sub
-		int view;
 	};
 	const std::array<Shot, 5> shots { {
-	    { "fm_stage", 866, 534, { 0, 0 }, { 1, 1, 2, 3 }, 0 },
-	    { "fm_stage_cd", 866, 534, { 1, 1 }, { 1, 1, 2, 3 }, 0 },
-	    { "fm_stage_narrow", 375, 538, { 0, 0 }, { 1, 1, 2, 3 }, 0 },
-	    { "fm_stage_lanes", 866, 534, { 0, 0 }, { 1, 1, 2, 3 }, 1 },
-	    { "fm_stage_off", 866, 534, { 0, 0 }, { 1, 0, 2, 3 }, 0 },
+	    { "fm_stage", 866, 534, 0, { 1, 1, 2, 3 } },
+	    { "fm_stage_c", 866, 534, 2, { 1, 1, 2, 3 } },
+	    { "fm_stage_narrow", 375, 538, 0, { 1, 1, 2, 3 } },
+	    { "fm_stage_narrow_d", 375, 538, 3, { 1, 1, 2, 3 } },
+	    { "fm_stage_off", 866, 534, 0, { 1, 0, 2, 3 } },
 	} };
 	for (const Shot& s : shots) {
 		visage::ApplicationEditor editor;
@@ -614,9 +647,7 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 			head.setKind(i, s.kind[i]);
 		}
 		stage.update();
-		stage.selectTabForTest(0, s.tab[0]);
-		stage.selectTabForTest(1, s.tab[1]);
-		stage.selectViewForTest(s.view);
+		stage.selectSlotForTest(s.front);
 		for (int i = 0; i < 6; ++i) {
 			editor.redrawAll();
 			editor.drawWindow();

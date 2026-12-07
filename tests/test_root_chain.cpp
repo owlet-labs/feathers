@@ -20,6 +20,7 @@
 #include "doctest.h"
 
 #include "backplane/container_bodies.h"
+#include "fx/clip/clip_types.h"
 #include "fx/fmrack/fm_rack_types.h"
 #include "plugin/audition.h"
 #include "plugin/device_registry.h"
@@ -28,11 +29,15 @@
 #include "plugin/lane_rack.h"
 #include "rack/chain_record.h"
 #include "rack/converger.h"
+#include "rack/inner_chain.h"
+#include "rack/rack_bridge.h"
 #include "rack/rack_state.h"
 
 #include <algorithm>
 #include <cstdint>
+#include <cmath>
 #include <cstring>
+#include <new>
 #include <vector>
 
 using namespace feathers;
@@ -221,4 +226,79 @@ TEST_CASE("root chain: a source device is per voice whenever the host has voices
 	// THE FM RACK ITSELF IS TWO-STAGE (its voices run inside it, on one instance): a source of that kind is given no instance per voice.
 	CHECK(fr::kDescriptor.traits.source);
 	CHECK(!rack::Converger::wantsVoices(fr::kDescriptor, row, state, 8));
+}
+namespace {
+
+/// THE FM RACK AS THE HOST RUNS IT, with the registry's own devices: built through its ops, its four sources loaded from the default body, one voice's blocks through the per-voice stage and then the bus stage, as a block runs.
+struct RealRack {
+	void* storage = nullptr;
+	RealRack() {
+		const device::AudioOps& ops = fr::kAudioOps;
+		storage = ::operator new(ops.stateBytes, std::align_val_t(ops.stateAlign));
+		ops.construct(storage);
+		fr::kContainerOps.adopt(storage, hostCatalogue());
+		fr::kContainerOps.setVoices(storage, 4);
+		ops.prepare(storage, 48000.0, 256);
+		const std::vector<uint8_t> body = fr::defaultBody(hostCatalogue());
+		REQUIRE(fr::kContainerOps.loadState(storage, body.data(), body.size()));
+		fr::Settings s;
+		s.enabled = true;
+		const fr::Row row = fr::rowOf(s);
+		ops.setFields(storage, row.data(), row.size());
+		fr::laneOf(storage, 0)->bridge()->drain();
+	}
+	~RealRack() {
+		fr::kAudioOps.destruct(storage);
+		::operator delete(storage, std::align_val_t(fr::kAudioOps.stateAlign));
+	}
+	RealRack(const RealRack&) = delete;
+	RealRack& operator=(const RealRack&) = delete;
+	/// A REAL DEVICE FROM THE REGISTRY in lane A after its source, one control set.
+	DeviceInstanceId add(const char* tag, size_t control, float value) {
+		rack::RackBridge* b = fr::laneOf(storage, 0)->bridge();
+		const DeviceInstanceId id = b->addDevice(tag);
+		REQUIRE(id != kNoInstance);
+		b->setField(id, control, value);
+		b->drain();
+		return id;
+	}
+	/// THE BLOCK, as the plugin runs it: the begin, the voice's stage, then the bus stage over the voices' sum. The RMS of the last half.
+	double rms(int total = 4096, int cut = 256) {
+		fr::kAudioOps.resetVoice(storage, 0);
+		device::NoteContext note;
+		note.pitchSemitones = 57.0f;
+		note.gate = true;
+		double sum = 0.0;
+		int counted = 0;
+		for (int at = 0; at < total; at += cut) {
+			std::vector<float> l(static_cast<size_t>(cut), 0.0f), r(static_cast<size_t>(cut), 0.0f);
+			fr::kAudioOps.beginPerVoiceBlock(storage);
+			fr::kAudioOps.processVoice(storage, 0, l.data(), r.data(), cut, note);
+			fr::kAudioOps.processStereo(storage, l.data(), r.data(), cut);
+			if (at >= total / 2) {
+				for (float v : l) {
+					sum += static_cast<double>(v) * v;
+					++counted;
+				}
+			}
+		}
+		return std::sqrt(sum / counted);
+	}
+};
+
+} // namespace
+
+TEST_CASE("fm rack, real devices: a device in an oscillator's chain changes that oscillator's sound, whether or not it has a Poly road") {
+	namespace clip = feathers::fx::clip;
+	const double plain = RealRack().rms();
+	REQUIRE(plain > 0.05); // the oscillator sounds
+	// THE CLIPPER HAS NO PER-VOICE ROAD (Traits::perVoiceControl = -1): it runs on the oscillator's own bus. Its output trim is -24 dB, so the oscillator comes out at 10^(-24/20) of itself (the clipper is near-linear at this level).
+	REQUIRE(clip::kTraits.perVoiceControl < 0);
+	RealRack rack;
+	rack.add(clip::kTraits.tag, static_cast<size_t>(clip::Param::Output), -24.0f);
+	const double trimmed = rack.rms();
+	const double want = plain * std::pow(10.0, -24.0 / 20.0);
+	CHECK(trimmed == doctest::Approx(want).epsilon(0.25));
+	// AND THE DIFFERENCE IS NOT VACUOUS: the trimmed sound is nowhere near the plain one.
+	CHECK(trimmed < 0.2 * plain);
 }

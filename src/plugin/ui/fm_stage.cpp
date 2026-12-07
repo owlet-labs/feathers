@@ -39,6 +39,8 @@ namespace {
 constexpr uint32_t kScopeGround = 0xff030509;
 constexpr float kCornerRadius = 6.0f;
 constexpr float kTitleHeight = 22.0f;
+constexpr float kCompactCellWidth = 128.0f; ///< the narrow slot's cell: the wave over two columns of knobs, so the chain keeps a card's width beside it
+constexpr float kCompactPictureHeight = 70.0f;
 constexpr float kHeaderHeight = 22.0f;
 
 } // namespace
@@ -473,9 +475,9 @@ void FmStage::place(visage::Frame* frame, float x, float y, float w, float h) {
 void FmStage::resized() { layoutAll(); }
 
 void FmStage::layoutAll() {
-	// ONE CHAIN VIEW, as a rack's h-flow chain view: the chain tabs (A..D, the rack's own bar) down the left, the oscillator in front beside them (its cell, then the devices after its source as a row of cards), and the routing
-	// and master block BELOW. Where the editor's slot is narrow (about 375 px) the tabs stay and the oscillator's cell, its chain and the routing STACK under one another in the room beside them; smaller faces, and the
-	// matrix in rows of seven. Nothing is hidden: what does not fit the chain's width scrolls in the chain.
+	// ONE CHAIN VIEW, as a rack's h-flow chain view, at every width: the chain tabs (A..D, the rack's own bar) down the left, and in ONE ROW beside them the oscillator in front (its cell) and its chain (the devices after
+	// its source, a row of cards as tall as a lane's); the routing and master block BELOW. Where the editor's slot is narrow (about 375 px) the tabs stay and the cell narrows (the wave over two columns of knobs) so the
+	// chain keeps a card's width beside it; what does not fit the chain's width scrolls in the chain. Nothing is hidden.
 	for (visage::Frame* frame : frames_) {
 		frame->setVisible(false);
 	}
@@ -506,16 +508,9 @@ void FmStage::layoutAll() {
 	const float bodyHeight = std::max(matrixBounds_.y() - gap - pad, 0.0f);
 	const float bodyX = pad + barWidth + 4.0f;
 	const float bodyWidth = std::max(w - pad - bodyX, 0.0f);
-	if (compact_) {
-		const float cellHeight = std::min(4.0f + kHeaderHeight + 4.0f + 2.0f * rowHeight + 6.0f, bodyHeight);
-		cellBounds_ = { bodyX, pad, bodyWidth, cellHeight };
-		chainBounds_ = { bodyX, pad + cellHeight + gap, bodyWidth, std::max(bodyHeight - cellHeight - gap, 0.0f) };
-	}
-	else {
-		const float cellWidth = std::min(420.0f, std::max(300.0f, bodyWidth * 0.4f));
-		cellBounds_ = { bodyX, pad, cellWidth, bodyHeight };
-		chainBounds_ = { bodyX + cellWidth + gap, pad, std::max(bodyWidth - cellWidth - gap, 0.0f), bodyHeight };
-	}
+	const float cellWidth = std::min(compact_ ? kCompactCellWidth : std::min(420.0f, std::max(300.0f, bodyWidth * 0.4f)), bodyWidth);
+	cellBounds_ = { bodyX, pad, cellWidth, bodyHeight };
+	chainBounds_ = { bodyX + cellWidth + gap, pad, std::max(bodyWidth - cellWidth - gap, 0.0f), bodyHeight };
 	bar_->setVisible(seated_);
 	bar_->setBounds(pad, pad, barWidth, bodyHeight);
 	bar_->refresh();
@@ -538,6 +533,7 @@ void FmStage::layoutChain() {
 	}
 	if (column != nullptr) {
 		column->setHiddenLead(slot_[s].present ? 1 : 0); // the source's card is the cell
+		column->setCardCross(kCardUnitHeight);           // a lane's card height, whatever the room
 		place(column.get(), chainBounds_.x() + 2.0f, chainBounds_.y() + 2.0f, std::max(chainBounds_.width() - 4.0f, 0.0f), std::max(chainBounds_.height() - 4.0f, 0.0f));
 	}
 }
@@ -550,9 +546,10 @@ void FmStage::layoutCell(int s, const visage::Bounds& p) {
 	const float inner = compact_ ? kCompactPad : 10.0f;
 	const float top = p.y() + (compact_ ? 4.0f : 6.0f);
 	const float x0 = p.x() + inner;
+	const float inside = p.width() - 2.0f * inner;
 	if (!slot.present) {
 		// A LANE WITH NO FM SOURCE has nothing to edit: say where one goes (the lane's own chain, in the rack's window).
-		captions_.push_back({ { x0, top, p.width() - 2.0f * inner, kHeaderHeight }, std::string("Lane ") + kSlotLetter[s] + " has no FM Source" });
+		captions_.push_back({ { x0, top, inside, kHeaderHeight }, std::string("Lane ") + kSlotLetter[s] + " has no FM Source" });
 		return;
 	}
 	float right = p.right() - inner;
@@ -560,21 +557,23 @@ void FmStage::layoutCell(int s, const visage::Bounds& p) {
 		right -= kCornerKeepOut; // the stage rail's collapse corner
 	}
 	// THE SOURCE'S ON SWITCH, then its kind: a lane's source that is off collapses the cell to this header.
-	const float chipX = x0;
-	const float chipWidth = 44.0f;
-	place(slot.enabled, chipX, top, chipWidth, kHeaderHeight);
-	const float kindX = chipX + chipWidth + 6.0f;
-	const float kindWidth = compact_ ? std::min(110.0f, right - kindX) : right - kindX;
-	place(slot.kind, kindX, top, kindWidth, kHeaderHeight);
-	const float each = std::floor((p.width() - 2.0f * inner) / 4.0f);
+	const float chipWidth = compact_ ? 38.0f : 44.0f;
+	place(slot.enabled, x0, top, chipWidth, kHeaderHeight);
+	const float kindX = x0 + chipWidth + (compact_ ? 4.0f : 6.0f);
+	place(slot.kind, kindX, top, std::max(right - kindX, 20.0f), kHeaderHeight);
+	// THE KNOBS IN COLUMNS: four across where the cell is wide, two where it is narrow.
+	const float columns = compact_ ? 2.0f : 4.0f;
+	const float each = std::floor(inside / columns);
 	float y = top + kHeaderHeight + (compact_ ? 4.0f : 8.0f);
-	const auto cell = [&](Knob* knob, int column, float rowY) { place(knob, x0 + static_cast<float>(column) * each, rowY, each, rowHeight); };
+	const auto cell = [&](Knob* knob, int index, float rowY) { place(knob, x0 + static_cast<float>(index % static_cast<int>(columns)) * each, rowY + static_cast<float>(index / static_cast<int>(columns)) * rowHeight, each, rowHeight); };
 	if (kind == kBasic) {
-		// THE CELL: the wave with its four shape handles on the plot, over one row of four (coarse, fine, level, start phase). No knob list.
+		// THE CELL: the wave with its four shape handles on the plot, over the knobs (coarse, fine, level, start phase). No knob list.
 		FmWavePicture& picture = *pictures_[static_cast<size_t>(s)];
-		const float knobY = p.bottom() - rowHeight - (compact_ ? 6.0f : 8.0f);
-		const float pictureHeight = std::max(30.0f, knobY - y - 6.0f);
-		place(&picture, x0, y, p.width() - 2.0f * inner, pictureHeight);
+		const float knobRows = std::ceil(4.0f / columns);
+		const float knobsHeight = knobRows * rowHeight;
+		const float knobY = compact_ ? y + kCompactPictureHeight + 6.0f : p.bottom() - knobsHeight - 8.0f;
+		const float pictureHeight = compact_ ? kCompactPictureHeight : std::max(30.0f, knobY - y - 6.0f);
+		place(&picture, x0, y, inside, pictureHeight);
 		for (int i = 0; i < 4; ++i) {
 			cell(slot.knob[static_cast<size_t>(4 + i)], i, knobY);
 		}
@@ -586,9 +585,16 @@ void FmStage::layoutCell(int s, const visage::Bounds& p) {
 	else if (kind == kSub) {
 		cell(slot.knob[6], 0, y); // level
 		const float segHeight = 22.0f;
-		const float segY = y + (face - segHeight) * 0.5f;
-		place(slot.octave, x0 + each, segY, 3.0f * each - 4.0f, segHeight);
-		captions_.push_back({ { x0 + each, segY, 3.0f * each - 4.0f, segHeight }, "Octave" });
+		if (compact_) {
+			const float segY = y + rowHeight + 4.0f;
+			place(slot.octave, x0, segY, inside, segHeight);
+			captions_.push_back({ { x0, segY, inside, segHeight }, "Octave" });
+		}
+		else {
+			const float segY = y + (face - segHeight) * 0.5f;
+			place(slot.octave, x0 + each, segY, 3.0f * each - 4.0f, segHeight);
+			captions_.push_back({ { x0 + each, segY, 3.0f * each - 4.0f, segHeight }, "Octave" });
+		}
 	}
 }
 

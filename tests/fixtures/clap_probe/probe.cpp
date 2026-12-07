@@ -31,6 +31,7 @@
 #include <cstdlib>
 
 #if defined(__linux__)
+#include <pthread.h>
 #include <X11/Xlib.h> // after the CLAP headers: its macros (None, Status, Bool) collide with names above them
 #endif
 
@@ -1356,8 +1357,20 @@ const clap_plugin_factory kFactory { factoryCount, factoryDescriptor, factoryCre
 
 // HOW OFTEN THE MODULE'S ENTRY WAS INITIALISED in this process (read through `feathers_probe_entry_inits`): a scan that reuses its cache does not move it.
 std::atomic<uint32_t> gEntryInits { 0 };
+#ifdef FEATHERS_PROBE_THREAD_IN_ENTRY
+// THE THREAD THAT RAN THE ENTRY'S INIT (read through `feathers_probe_entry_thread`): a plugin's code runs only on the main thread, whichever thread decided to open the file.
+std::atomic<uint64_t> gEntryThread { 0 };
+#endif
 bool entryInit(const char*) {
 	++gEntryInits;
+#ifdef FEATHERS_PROBE_THREAD_IN_ENTRY
+	gEntryThread.store(static_cast<uint64_t>(::pthread_self()));
+	// WHAT A PLUGIN BUILT ON A WINDOW LIBRARY MAY DO AT INIT: ask Xlib for threads and open a connection (the probe's own, closed again). Where there is no display it does nothing.
+	(void)XInitThreads();
+	if (Display* display = XOpenDisplay(nullptr); display != nullptr) {
+		XCloseDisplay(display);
+	}
+#endif
 #ifdef FEATHERS_PROBE_ABORT_IN_ENTRY
 	std::abort(); // the crashing plugin of the sentinel cases: the process ends here
 #endif
@@ -1374,6 +1387,9 @@ CLAP_EXPORT const clap_plugin_entry clap_entry = { CLAP_VERSION_INIT, entryInit,
 
 extern "C" {
 CLAP_EXPORT uint32_t feathers_probe_entry_inits() { return gEntryInits.load(); }
+#ifdef FEATHERS_PROBE_THREAD_IN_ENTRY
+CLAP_EXPORT uint64_t feathers_probe_entry_thread() { return gEntryThread.load(); }
+#endif
 CLAP_EXPORT uint32_t feathers_probe_plugins_created() { return gCreated.load(); }
 // THE LAST PLUGIN CREATED, DRIVEN FROM OUTSIDE ITS HOST: a touch in its window (`touchFromGui`), the ask-in-every-block switch, and how many events still wait.
 CLAP_EXPORT void feathers_probe_ring_last(double level, double decayPerBlock, uint32_t afterBlocks) {

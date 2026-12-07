@@ -42,6 +42,9 @@ namespace fs = std::filesystem;
 
 namespace {
 
+/// TRUE ON THE SCAN THREAD ONLY: its reads are handed to the main thread (`PluginDirectory::readFile`).
+thread_local bool tOnScanThread = false;
+
 std::atomic<bool> gHostingEnabled { kBuildDefault }; // the build's default until an editor applies the user's preference: the scan runs in-process
 std::atomic<PluginDirectory*> gTestDirectory { nullptr };
 
@@ -272,7 +275,17 @@ DirectoryPaths defaultPaths() {
 PluginDirectory::PluginDirectory(DirectoryPaths paths, std::unique_ptr<FileScanner> scanner)
     : paths_(std::move(paths)), scanner_(std::move(scanner)) {}
 
-PluginDirectory::~PluginDirectory() { waitForScan(); }
+PluginDirectory::~PluginDirectory() {
+	// NO PLUGIN CODE RUNS FROM A DESTRUCTOR: the scan thread is told to stop and its pending hand-off is refused.
+	{
+		const std::lock_guard lock(handoffMutex_);
+		stopping_ = true;
+	}
+	handoffCv_.notify_all();
+	if (worker_.joinable()) {
+		worker_.join();
+	}
+}
 
 void PluginDirectory::load() {
 	std::lock_guard lock(mutex_);
@@ -550,7 +563,7 @@ void PluginDirectory::scan(bool force) {
 		++filesRead_;
 		std::string error;
 		std::vector<PluginInfo> found;
-		(void)scanner_->scan(path, &found, &error);
+		readFile(path, &found, &error);
 		if (!paths_.sentinelFile.empty()) {
 			std::error_code rm;
 			fs::remove(paths_.sentinelFile, rm);
@@ -595,6 +608,7 @@ void PluginDirectory::scanInBackground(bool force) {
 		worker_.join();
 	}
 	worker_ = std::thread([this, force] {
+		tOnScanThread = true;
 		bool forced = force;
 		for (;;) {
 			scan(forced);
@@ -613,9 +627,62 @@ void PluginDirectory::scanInBackground(bool force) {
 }
 
 void PluginDirectory::waitForScan() {
+	// The caller serves the hand-offs, then joins.
+	while (worker_.joinable() && scanning_.load()) {
+		if (!service()) {
+			std::unique_lock lock(handoffMutex_);
+			handoffCv_.wait_for(lock, std::chrono::milliseconds(2), [this] { return handoff_.path != nullptr && !handoff_.taken; });
+		}
+	}
 	if (worker_.joinable()) {
 		worker_.join();
 	}
+}
+
+void PluginDirectory::readFile(const std::string& path, std::vector<PluginInfo>* out, std::string* error) {
+	if (!tOnScanThread) {
+		(void)scanner_->scan(path, out, error); // a case's or a tool's own thread: it is the caller's to choose
+		return;
+	}
+	std::unique_lock lock(handoffMutex_);
+	if (stopping_) {
+		*error = "not read: the host is shutting down";
+		return;
+	}
+	handoff_ = Handoff { &path, out, error, false, false };
+	handoffWaiting_.store(true);
+	handoffCv_.notify_all();
+	handoffCv_.wait(lock, [this] { return handoff_.done || stopping_; });
+	if (!handoff_.done) {
+		handoffWaiting_.store(false);
+		handoff_ = Handoff {};
+		*error = "not read: the host is shutting down";
+		return;
+	}
+	handoff_ = Handoff {};
+}
+
+bool PluginDirectory::service() {
+	if (!handoffWaiting_.load()) {
+		return false;
+	}
+	Handoff h;
+	{
+		const std::lock_guard lock(handoffMutex_);
+		if (handoff_.path == nullptr || handoff_.taken || handoff_.done) {
+			return false;
+		}
+		handoff_.taken = true;
+		h = handoff_;
+	}
+	(void)scanner_->scan(*h.path, h.out, h.error); // the plugin's code: on THIS thread, the caller's, which is the main thread
+	{
+		const std::lock_guard lock(handoffMutex_);
+		handoff_.done = true;
+		handoffWaiting_.store(false);
+	}
+	handoffCv_.notify_all();
+	return true;
 }
 
 bool PluginDirectory::unblock(const std::string& path) {

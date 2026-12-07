@@ -22,6 +22,7 @@
 #include "fx/fmsource/fm_source_types.h"
 #include "rack/inner_chain.h"
 #include "rack/rack_bridge.h"
+#include "plugin/ui/rack_views.h"
 #include "plugin/ui/theme.h"
 
 #include <algorithm>
@@ -39,16 +40,6 @@ constexpr uint32_t kScopeGround = 0xff030509;
 constexpr float kCornerRadius = 6.0f;
 constexpr float kTitleHeight = 22.0f;
 constexpr float kHeaderHeight = 22.0f;
-constexpr float kTabsWidth = 56.0f;
-constexpr float kBorder = 1.0f;
-
-/// THE SEGMENTED CONTROL'S OWN PANEL (a line, then the fill inside it), so the tabs sit in the same family.
-void drawPanel(visage::Canvas& canvas, float w, float h, uint32_t fill) {
-	canvas.setColor(kLine);
-	canvas.fill(0.0f, 0.0f, w, h);
-	canvas.setColor(fill);
-	canvas.fill(kBorder, kBorder, w - 2.0f * kBorder, h - 2.0f * kBorder);
-}
 
 } // namespace
 
@@ -168,52 +159,6 @@ void FmWavePicture::draw(visage::Canvas& canvas) {
 	}
 }
 
-// ---- THE TABS --------------------------------------------------------------------------------------------------------
-
-FmTabs::FmTabs(const char* first, const char* second) : names_ { first, second } {
-	onMouseDown() = [this](const visage::MouseEvent& e) {
-		const int tab = tabAt(e.position);
-		if (tab < 0 || tab == selected_) {
-			return;
-		}
-		setSelected(tab);
-		if (changed_) {
-			changed_(tab);
-		}
-	};
-}
-
-int FmTabs::tabAt(visage::Point position) const {
-	if (position.x < 0.0f || position.x >= width() || position.y < 0.0f || position.y >= height()) {
-		return -1;
-	}
-	return position.x < width() * 0.5f ? 0 : 1;
-}
-
-void FmTabs::setSelected(int index) {
-	selected_ = std::clamp(index, 0, 1);
-	redraw();
-}
-
-void FmTabs::draw(visage::Canvas& canvas) {
-	const float w = width();
-	const float h = height();
-	drawPanel(canvas, w, h, kVoid);
-	const float each = w * 0.5f;
-	const visage::Font& face = font(kControlSize);
-	for (int i = 0; i < 2; ++i) {
-		const float x = static_cast<float>(i) * each;
-		const bool on = i == selected_;
-		if (on) {
-			canvas.setColor(kSurfaceRaised);
-			canvas.fill(x + kBorder, kBorder, each - 2.0f * kBorder, h - 2.0f * kBorder);
-		}
-		canvas.setColor(on ? kInk : kMuted);
-		const float textWidth = trackedWidth(face, names_[static_cast<size_t>(i)], kControlTracking);
-		drawTracked(canvas, names_[static_cast<size_t>(i)], face, kControlTracking, x + (each - textWidth) * 0.5f, 0.0f, h);
-	}
-}
-
 // ---- THE STAGE -------------------------------------------------------------------------------------------------------
 
 namespace {
@@ -263,31 +208,50 @@ SegmentedControl* FmStage::addSegmented(DeviceControl& control, const std::strin
 	return raw;
 }
 
+/// THE FOUR OSCILLATORS AS A RACK'S CHAINS, for the rack's own tab bar: each exists (a lane with no source is still a lane), is named by its letter, and is viewed by the stage. Nothing here is played or paged:
+/// the engine plays all four.
+class FmSlotsModel final : public RackViewModel {
+public:
+	FmSlotsModel(const int& selected, std::function<void(int)> view) : selected_(selected), view_(std::move(view)) {}
+	RackViewKind view() const override { return RackViewKind::Tabs; }
+	RackRoutingKind routing() const override { return RackRoutingKind::Parallel; }
+	size_t chainSlots() const override { return 4; }
+	RackChainView chain(size_t slot) const override { return { true, std::string(1, static_cast<char>('A' + slot)), kChainAnyKey, 0 }; }
+	size_t viewedChain() const override { return static_cast<size_t>(selected_); }
+	void viewChain(size_t slot) override { view_(static_cast<int>(slot)); }
+	size_t playingChain() const override { return 0; }
+	void setPlayingChain(size_t) override {}
+	device::Modulatable* playingControl() override { return nullptr; }
+	int page() const override { return 0; }
+	void setPage(int) override {}
+	bool expanded(size_t) const override { return false; }
+	void setExpanded(size_t, bool) override {}
+	bool macrosOpen() const override { return false; }
+	void setMacrosOpen(bool) override {}
+	RackKeyMask takeStruck() override { return {}; }
+	device::Modulatable* kitLevel() override { return nullptr; }
+
+private:
+	const int& selected_;
+	std::function<void(int)> view_;
+};
+
 FmStage::FmStage(ParamBridge& bridge, WidgetRegistry& registry, Notifier* notifier) : bridge_(bridge), registry_(registry), notifier_(notifier), headHost_(bridge) {
-	tabs_[0] = std::make_unique<FmTabs>("A", "C");
-	tabs_[1] = std::make_unique<FmTabs>("B", "D");
-	for (int card = 0; card < 2; ++card) {
-		addChild(tabs_[static_cast<size_t>(card)].get());
-		tabs_[static_cast<size_t>(card)]->onChange([this, card](int tab) {
-			tab_[static_cast<size_t>(card)] = tab;
-			layoutAll();
-		});
-	}
-	viewTabs_ = std::make_unique<FmTabs>("Sound", "Lanes");
-	addChild(viewTabs_.get());
-	viewTabs_->onChange([this](int view) { setView(view); });
+	model_ = std::make_unique<FmSlotsModel>(selected_, [this](int slot) { selectSlot(slot); });
+	bar_ = std::make_unique<RackTabBar>(*model_, RackFlow::LeftRight);
+	addChild(bar_.get());
 	build();
 }
 
-FmStage::~FmStage() { tearDown(); }
-
-void FmStage::setView(int view) {
-	view_ = std::clamp(view, 0, 1);
-	viewTabs_->setSelected(view_);
-	layoutAll();
+FmStage::~FmStage() {
+	tearDown();
+	removeChild(bar_.get());
 }
 
-void FmStage::selectViewForTest(int view) { setView(view); }
+void FmStage::selectSlot(int slot) {
+	selected_ = std::clamp(slot, 0, 3);
+	layoutAll();
+}
 
 void FmStage::setModulation(ModState* state, EditHistory* history) {
 	mod_ = state;
@@ -474,10 +438,8 @@ uint32_t FmStage::signature() const {
 	for (int s = 0; s < 4; ++s) {
 		out |= static_cast<uint32_t>(kindOf(s)) << (2 * s);
 	}
-	out |= static_cast<uint32_t>(tab_[0]) << 8;
-	out |= static_cast<uint32_t>(tab_[1]) << 9;
+	out |= static_cast<uint32_t>(selected_) << 8;
 	out |= static_cast<uint32_t>(seated_) << 10;
-	out |= static_cast<uint32_t>(view_) << 11;
 	return out;
 }
 
@@ -497,12 +459,6 @@ void FmStage::update() {
 	}
 }
 
-void FmStage::selectTabForTest(int card, int tab) {
-	tab_[static_cast<size_t>(card)] = tab;
-	tabs_[static_cast<size_t>(card)]->setSelected(tab);
-	layoutAll();
-}
-
 bool FmStage::routeLiveForTest(int to, int from, int which) const {
 	const int kt = kindOf(to);
 	const int kf = kindOf(from);
@@ -517,8 +473,9 @@ void FmStage::place(visage::Frame* frame, float x, float y, float w, float h) {
 void FmStage::resized() { layoutAll(); }
 
 void FmStage::layoutAll() {
-	// TWO LAYOUTS, by the room the editor gives the stage: two cards side by side with the matrix below where it is wide, and where it is narrow (the editor's own
-	// Explore slot is about 375 px) the cards stacked, smaller faces, the wave in the card's header row and the matrix in rows of seven.
+	// ONE CHAIN VIEW, as a rack's h-flow chain view: the chain tabs (A..D, the rack's own bar) down the left, the oscillator in front beside them (its cell, then the devices after its source as a row of cards), and the routing
+	// and master block BELOW. Where the editor's slot is narrow (about 375 px) the tabs stay and the oscillator's cell, its chain and the routing STACK under one another in the room beside them; smaller faces, and the
+	// matrix in rows of seven. Nothing is hidden: what does not fit the chain's width scrolls in the chain.
 	for (visage::Frame* frame : frames_) {
 		frame->setVisible(false);
 	}
@@ -541,96 +498,61 @@ void FmStage::layoutAll() {
 		knob->setFaceDiameter(face);
 	}
 	const float rowHeight = Knob::columnHeight(face);
+	const float pad = compact_ ? kCompactPad : kPad;
+	const float gap = compact_ ? 6.0f : kGap;
+	const float barWidth = RackTabBar::kThickness;
+	const float matrixHeight = compact_ ? 18.0f + 3.0f * rowHeight + 6.0f : kTitleHeight + 8.0f + 2.0f * rowHeight + 4.0f + 10.0f;
+	matrixBounds_ = { pad, h - pad - matrixHeight, w - 2.0f * pad, matrixHeight };
+	const float bodyHeight = std::max(matrixBounds_.y() - gap - pad, 0.0f);
+	const float bodyX = pad + barWidth + 4.0f;
+	const float bodyWidth = std::max(w - pad - bodyX, 0.0f);
 	if (compact_) {
-		const float pad = kCompactPad;
-		const float gap = 6.0f;
-		const float cardHeight = 4.0f + kHeaderHeight + 4.0f + 2.0f * rowHeight + 6.0f;
-		const float matrixHeight = std::max(h - 2.0f * pad - 2.0f * gap - 2.0f * cardHeight, 18.0f + 3.0f * rowHeight + 6.0f);
-		cardBounds_[0] = { pad, pad, w - 2.0f * pad, cardHeight };
-		cardBounds_[1] = { pad, pad + cardHeight + gap, w - 2.0f * pad, cardHeight };
-		matrixBounds_ = { pad, pad + 2.0f * (cardHeight + gap), w - 2.0f * pad, matrixHeight };
+		const float cellHeight = std::min(4.0f + kHeaderHeight + 4.0f + 2.0f * rowHeight + 6.0f, bodyHeight);
+		cellBounds_ = { bodyX, pad, bodyWidth, cellHeight };
+		chainBounds_ = { bodyX, pad + cellHeight + gap, bodyWidth, std::max(bodyHeight - cellHeight - gap, 0.0f) };
 	}
 	else {
-		const float cardWidth = (w - 2.0f * kPad - kGap) * 0.5f;
-		const float matrixHeight = kTitleHeight + 8.0f + 2.0f * rowHeight + 4.0f + 10.0f;
-		const float cardHeight = h - 2.0f * kPad - kGap - matrixHeight;
-		cardBounds_[0] = { kPad, kPad, cardWidth, cardHeight };
-		cardBounds_[1] = { kPad + cardWidth + kGap, kPad, cardWidth, cardHeight };
-		matrixBounds_ = { kPad, kPad + cardHeight + kGap, w - 2.0f * kPad, matrixHeight };
+		const float cellWidth = std::min(420.0f, std::max(300.0f, bodyWidth * 0.4f));
+		cellBounds_ = { bodyX, pad, cellWidth, bodyHeight };
+		chainBounds_ = { bodyX + cellWidth + gap, pad, std::max(bodyWidth - cellWidth - gap, 0.0f), bodyHeight };
 	}
-	if (view_ == 1 && seated_) {
-		// THE LANES VIEW: the matrix panel shrinks to the bar that holds the view switch, and the two cards take the room it leaves.
-		const float bar = 30.0f;
-		const float gap = compact_ ? 6.0f : kGap;
-		const float top = cardBounds_[0].y();
-		matrixBounds_ = { matrixBounds_.x(), matrixBounds_.bottom() - bar, matrixBounds_.width(), bar };
-		const float room = matrixBounds_.y() - gap - top;
-		if (compact_) {
-			const float each = std::floor((room - gap) * 0.5f);
-			cardBounds_[0] = { cardBounds_[0].x(), top, cardBounds_[0].width(), each };
-			cardBounds_[1] = { cardBounds_[1].x(), top + each + gap, cardBounds_[1].width(), each };
-		}
-		else {
-			cardBounds_[0] = { cardBounds_[0].x(), top, cardBounds_[0].width(), room };
-			cardBounds_[1] = { cardBounds_[1].x(), top, cardBounds_[1].width(), room };
-		}
-	}
-	tabs_[0]->setSelected(tab_[0]);
-	tabs_[1]->setSelected(tab_[1]);
-	tabs_[0]->setVisible(seated_);
-	tabs_[1]->setVisible(seated_);
-	viewTabs_->setVisible(seated_);
+	bar_->setVisible(seated_);
+	bar_->setBounds(pad, pad, barWidth, bodyHeight);
+	bar_->refresh();
 	if (seated_) {
-		const float inner = compact_ ? kCompactPad : kPad;
-		const float barY = view_ == 1 ? matrixBounds_.y() + 4.0f : matrixBounds_.y() + (compact_ ? 1.0f : 4.0f);
-		viewTabs_->setBounds(matrixBounds_.right() - inner - 130.0f, barY, 130.0f, 20.0f);
-		viewTabs_->setSelected(view_);
-		if (view_ == 1) {
-			layoutLanes();
-		}
-		else {
-			layoutCard(0, cardBounds_[0]);
-			layoutCard(1, cardBounds_[1]);
-			layoutMatrix(matrixBounds_);
-		}
+		layoutCell(selected_, cellBounds_);
+		layoutChain();
+		layoutMatrix(matrixBounds_);
 	}
 	laidSignature_ = signature();
 	redraw();
 }
 
-void FmStage::layoutLanes() {
-	const float inner = compact_ ? kCompactPad : 10.0f;
-	for (int card = 0; card < 2; ++card) {
-		const visage::Bounds& p = cardBounds_[static_cast<size_t>(card)];
-		const int s = shownSlotForTest(card);
-		const float top = p.y() + (compact_ ? 4.0f : 6.0f);
-		place(tabs_[static_cast<size_t>(card)].get(), p.x() + inner, top, kTabsWidth, kHeaderHeight);
-		captions_.push_back({ { p.x() + inner + kTabsWidth + 8.0f, top, 160.0f, kHeaderHeight }, std::string("Lane ") + kSlotLetter[s] + ": the source, then what it goes through" });
-		std::unique_ptr<ChainColumn>& column = columns_[static_cast<size_t>(s)];
-		if (column == nullptr && laneHost_[static_cast<size_t>(s)] != nullptr && mod_ != nullptr && history_ != nullptr) {
-			column = std::make_unique<ChainColumn>(*laneHost_[static_cast<size_t>(s)], registry_, laneMod_[static_cast<size_t>(s)], *history_, notifier_);
-			column->setHorizontal(true);
-			addChild(column.get());
-		}
-		if (column != nullptr) {
-			place(column.get(), p.x() + 2.0f, top + kHeaderHeight + 4.0f, p.width() - 4.0f, p.bottom() - (top + kHeaderHeight + 6.0f));
-		}
+void FmStage::layoutChain() {
+	const size_t s = static_cast<size_t>(selected_);
+	std::unique_ptr<ChainColumn>& column = columns_[s];
+	if (column == nullptr && laneHost_[s] != nullptr && mod_ != nullptr && history_ != nullptr) {
+		column = std::make_unique<ChainColumn>(*laneHost_[s], registry_, laneMod_[s], *history_, notifier_);
+		column->setHorizontal(true);
+		addChild(column.get());
+	}
+	if (column != nullptr) {
+		column->setHiddenLead(slot_[s].present ? 1 : 0); // the source's card is the cell
+		place(column.get(), chainBounds_.x() + 2.0f, chainBounds_.y() + 2.0f, std::max(chainBounds_.width() - 4.0f, 0.0f), std::max(chainBounds_.height() - 4.0f, 0.0f));
 	}
 }
 
-void FmStage::layoutCard(int card, const visage::Bounds& p) {
-	const int s = shownSlotForTest(card);
+void FmStage::layoutCell(int s, const visage::Bounds& p) {
 	Slot& slot = slot_[static_cast<size_t>(s)];
 	const int kind = kindOf(s);
 	const float face = compact_ ? kCompactFace : kFace;
 	const float rowHeight = Knob::columnHeight(face);
 	const float inner = compact_ ? kCompactPad : 10.0f;
 	const float top = p.y() + (compact_ ? 4.0f : 6.0f);
-	place(tabs_[static_cast<size_t>(card)].get(), p.x() + inner, top, kTabsWidth, kHeaderHeight);
 	const float x0 = p.x() + inner;
 	if (!slot.present) {
 		// A LANE WITH NO FM SOURCE has nothing to edit: say where one goes (the lane's own chain, in the rack's window).
-		captions_.push_back({ { x0 + kTabsWidth + 8.0f, top, p.width() - 2.0f * inner - kTabsWidth - 8.0f, kHeaderHeight }, std::string("Lane ") + kSlotLetter[s] + " has no FM Source" });
+		captions_.push_back({ { x0, top, p.width() - 2.0f * inner, kHeaderHeight }, std::string("Lane ") + kSlotLetter[s] + " has no FM Source" });
 		return;
 	}
 	float right = p.right() - inner;
@@ -638,7 +560,7 @@ void FmStage::layoutCard(int card, const visage::Bounds& p) {
 		right -= kCornerKeepOut; // the stage rail's collapse corner
 	}
 	// THE SOURCE'S ON SWITCH, then its kind: a lane's source that is off collapses the cell to this header.
-	const float chipX = p.x() + inner + kTabsWidth + 8.0f;
+	const float chipX = x0;
 	const float chipWidth = 44.0f;
 	place(slot.enabled, chipX, top, chipWidth, kHeaderHeight);
 	const float kindX = chipX + chipWidth + 6.0f;
@@ -765,8 +687,8 @@ void FmStage::draw(visage::Canvas& canvas) {
 		canvas.setColor(kLine);
 		canvas.roundedRectangleBorder(b.x(), b.y(), b.width(), b.height(), kCornerRadius, 1.0f);
 	};
-	panel(cardBounds_[0]);
-	panel(cardBounds_[1]);
+	panel(cellBounds_);
+	panel(chainBounds_);
 	panel(matrixBounds_);
 	const visage::Font& face = font(kKnobLabelSize);
 	canvas.setColor(kMuted);

@@ -385,7 +385,8 @@ constexpr bool maySitInModRack(const device::Descriptor& desc) { return desc.out
 /// the bus devices after it in path order (`RackEngine::fillBusNotes`). `maySitInAudioChain` stays the
 /// narrower question — whether a device renders audio — for the readers that ask exactly that.
 constexpr bool maySitInLane(const device::Descriptor& desc) {
-	return desc.audio != nullptr || desc.mod != nullptr || desc.notes != nullptr;
+	// A SOURCE DEVICE (an oscillator type) sits in the root chain and is never offered to, or taken by, the lane.
+	return !desc.traits.source && (desc.audio != nullptr || desc.mod != nullptr || desc.notes != nullptr);
 }
 
 /// **WHAT THE MODULATOR STRIP OFFERS BY DEFAULT — a TAG, not a capability.**

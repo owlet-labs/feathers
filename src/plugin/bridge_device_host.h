@@ -91,6 +91,9 @@ public:
 		if (const size_t rack = bridge_.rackSlotOf(device); rack != kNoPosition) {
 			return bridge_.rackFieldAt(rack, control);
 		}
+		if (bridge_.isRootDevice(device)) {
+			return bridge_.rootFieldAt(control);
+		}
 		return bridge_.fxFieldAt(bridge_.fxSlotOf(device), control);
 	}
 
@@ -104,6 +107,9 @@ public:
 		if (const size_t rack = bridge_.rackSlotOf(device); rack != kNoPosition) {
 			return bridge_.rackModulatedFieldAt(rack, control);
 		}
+		if (bridge_.isRootDevice(device)) {
+			return bridge_.rootModulatedFieldAt(control);
+		}
 		return bridge_.fxModulatedFieldAt(bridge_.fxSlotOf(device), control);
 	}
 
@@ -111,6 +117,9 @@ public:
 	bool modulatedFieldRAt(DeviceInstanceId device, size_t control, float& right) const override {
 		if (const size_t rack = bridge_.rackSlotOf(device); rack != kNoPosition) {
 			return bridge_.rackModulatedFieldRAt(rack, control, right);
+		}
+		if (bridge_.isRootDevice(device)) {
+			return false; // the root publishes no right ear
 		}
 		return bridge_.fxModulatedFieldRAt(bridge_.fxSlotOf(device), control, right);
 	}
@@ -166,6 +175,9 @@ public:
 	size_t fieldsPresentAt(DeviceInstanceId device) const override {
 		if (const size_t rack = bridge_.rackSlotOf(device); rack != kNoPosition) {
 			return bridge_.rackFieldsPresentAt(rack);
+		}
+		if (bridge_.isRootDevice(device)) {
+			return bridge_.rootFieldsPresent();
 		}
 		return bridge_.fxFieldsPresentAt(bridge_.fxSlotOf(device));
 	}

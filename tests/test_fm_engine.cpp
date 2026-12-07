@@ -14,7 +14,7 @@
  * You should have received a copy of the GNU General Public License along with this program.
  * If not, see <https://www.gnu.org/licenses/>.
  */
-// THE FM ENGINE THROUGH THE SYNTH, AFTER S4: the oscillator's own road is silent (the sound is the FM Rack at the head of the fx lane, held by test_fm_rack and, through the plugin, by test_clap_render), the engine
+// THE FM ENGINE THROUGH THE SYNTH, AFTER S4: the oscillator's own road is silent (the sound is the FM Rack in the root chain, held by test_fm_rack and, through the plugin, by test_clap_render), the engine
 // switch fades the old engine out without a click, and the budget. The voice's own DSP is asserted by value in test_fm_voice.cpp.
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN

@@ -180,7 +180,8 @@ const device::NoteContext kNote { 60.0f, true };
 std::vector<const device::Descriptor*> audioDevices() {
 	std::vector<const device::Descriptor*> out;
 	for (const device::Descriptor& d : kDevices) {
-		if (d.audio != nullptr) {
+		// A SOURCE SITS IN THE ROOT CHAIN, not the lane this sweep builds (test_root_chain holds it).
+		if (d.audio != nullptr && !d.traits.source) {
 			out.push_back(&d);
 		}
 	}

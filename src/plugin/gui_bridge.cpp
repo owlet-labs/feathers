@@ -1952,38 +1952,58 @@ size_t ParamBridge::addFxDevice(const char* tag) noexcept {
 	return slot;
 }
 
-bool ParamBridge::isFmHead(DeviceInstanceId id) const noexcept {
-	if (id == kNoInstance || chains_.length(kLaneChain) == 0 || chains_.deviceAt(kLaneChain, 0) != id) {
-		return false;
-	}
-	if (oscTypeFromValue(value(static_cast<clap_id>(ParamId::OscType))) != OscType::Fm) {
-		return false;
-	}
-	const rack::DeviceState& row = chains_.rowOf(id);
-	return row.live() && device::sameTag(row.tag.data(), fr::kTraits.tag);
+float ParamBridge::rootFieldAt(size_t control) const noexcept {
+	return fieldIn(chains_, kRootChain, 0, control);
 }
 
-bool ParamBridge::provisionFmHead(bool fmEngine) {
+size_t ParamBridge::rootFieldsPresent() const noexcept {
+	return presentIn(chains_, kRootChain, 0);
+}
+
+float ParamBridge::rootModulatedFieldAt(size_t control) const noexcept {
+	if (control >= kMaxDeviceFields) {
+		return 0.0f;
+	}
+	// PAST THE PUBLISHED WIDTH IS THE RAW FIELD, not zero — the rule `fxModulatedFieldAt` follows: unmodulated is not silent.
+	if (control >= rootTelemetry_.modulatedFieldsPresent.load(std::memory_order_relaxed)) {
+		return rootFieldAt(control);
+	}
+	return rootTelemetry_.modulated[control].load(std::memory_order_relaxed);
+}
+
+void ParamBridge::publishModulatedRoot(const DeviceRow& row) noexcept {
+	const size_t present = std::min({ row.fieldsPresent, kMaxDeviceFields, row.field.size() });
+	for (size_t f = 0; f < present; ++f) {
+		rootTelemetry_.modulated[f].store(row.field[f], std::memory_order_relaxed);
+	}
+	const size_t previous = std::min(rootTelemetry_.modulatedFieldsPresent.load(std::memory_order_relaxed), kMaxDeviceFields);
+	for (size_t f = present; f < previous; ++f) {
+		rootTelemetry_.modulated[f].store(0.0f, std::memory_order_relaxed);
+	}
+	// THE WIDTH AFTER THE FIELDS, as the lane's loop does.
+	rootTelemetry_.modulatedFieldsPresent.store(present, std::memory_order_relaxed);
+}
+
+bool ParamBridge::provisionRoot(bool fmEngine) {
 	const size_t enabled = static_cast<size_t>(fr::Param::Enabled);
-	DeviceInstanceId head = chains_.length(kLaneChain) > 0 ? chains_.deviceAt(kLaneChain, 0) : kNoInstance;
-	// (asked of the row, not of `isFmHead`: that one also asks the engine, and this is what is done ABOUT the engine)
-	const bool held = head != kNoInstance && chains_.rowOf(head).live() && device::sameTag(chains_.rowOf(head).tag.data(), fr::kTraits.tag);
+	DeviceInstanceId root = rootDevice();
 	bool changed = false;
-	if (!held) {
+	if (root == kNoInstance) {
 		if (!fmEngine) {
+			return false; // nothing to switch off, and nothing is made for another engine
+		}
+		root = seatRoot(fr::kTraits.tag, fr::defaultBody(hostCatalogue()));
+		if (root == kNoInstance) {
 			return false;
 		}
-		head = chains_.insert(kLaneChain, 0, fr::kTraits.tag);
-		if (head == kNoInstance) {
-			return false;
-		}
-		const std::vector<uint8_t> body = fr::defaultBody(hostCatalogue());
-		(void)fxBodies_.store(head, body.data(), body.size());
 		changed = true;
 	}
-	const float want = fmEngine ? 1.0f : 0.0f;
-	if (!chains_.storesField(head, enabled, want)) {
-		changed = chains_.setField(head, enabled, want) || changed;
+	// ONLY THE FM RACK'S OWN SWITCH IS WRITTEN HERE: a root of another kind is that engine's to manage (each engine will name its own).
+	if (device::sameTag(chains_.rowOf(root).tag.data(), fr::kTraits.tag)) {
+		const float want = fmEngine ? 1.0f : 0.0f;
+		if (!chains_.storesField(root, enabled, want)) {
+			changed = chains_.setField(root, enabled, want) || changed;
+		}
 	}
 	if (changed) {
 		publishRoutes();
@@ -2043,9 +2063,6 @@ bool ParamBridge::clearRoot() {
 }
 
 size_t ParamBridge::insertFxDeviceBefore(DeviceInstanceId anchor, const char* tag) noexcept {
-	if (isFmHead(anchor)) {
-		return kNoPosition; // nothing goes ahead of the FM head
-	}
 	FxChain chain = fxChain();
 	// **THE ANCHOR GOES STRAIGHT THROUGH — kill-lanes step 3c.** It was `chains_.laneOf(anchor)` while the
 	// record had lanes, and for one step a crossing made here: the record answered where the anchor STOOD
@@ -2076,7 +2093,7 @@ bool ParamBridge::removeDevice(size_t chain, size_t slot) noexcept {
 		return false; // the root is the engine's: `clearRoot`
 	}
 	const DeviceInstanceId device = chains_.deviceAt(chain, slot);
-	if (device == kNoInstance || (chain == kLaneChain && isFmHead(device)) || !chains_.remove(device)) {
+	if (device == kNoInstance || !chains_.remove(device)) {
 		return false;
 	}
 	// ITS HOST SLOTS ARE FREED, anchored ones too (design §6), and
@@ -2096,10 +2113,6 @@ bool ParamBridge::moveDevice(size_t chain, size_t from, size_t to) noexcept {
 	if (chain == kRootChain) {
 		return false;
 	}
-	// THE FM HEAD STAYS FIRST: it cannot move, and nothing moves to the place before it.
-	if (chain == kLaneChain && (isFmHead(chains_.deviceAt(chain, from)) || (to == 0 && isFmHead(chains_.deviceAt(chain, 0))))) {
-		return false;
-	}
 	if (from >= chains_.length(chain) || to >= chains_.length(chain) || !chains_.move(chain, from, to)) {
 		return false;
 	}
@@ -2111,7 +2124,7 @@ bool ParamBridge::moveDevice(size_t chain, size_t from, size_t to) noexcept {
 
 bool ParamBridge::insertDevice(size_t chain, size_t slot, const DeviceRow& row,
                                std::span<const backplane::Route> routes) noexcept {
-	if (chain == kRootChain || slot > chains_.length(chain) || (chain == kLaneChain && slot == 0 && chains_.length(chain) > 0 && isFmHead(chains_.deviceAt(chain, 0)))) {
+	if (chain == kRootChain || slot > chains_.length(chain)) {
 		return false;
 	}
 	rack::DeviceState state = deviceStateOf(row);

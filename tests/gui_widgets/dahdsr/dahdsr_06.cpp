@@ -976,6 +976,9 @@ TEST_CASE("the enable square is declared by the device, not assumed by the lane"
 			if (at == feathers::device::kNoControl) {
 				continue;
 			}
+			if (d.traits.source) {
+				continue; // a source sits in the root chain, not the lane this sweep adds to
+			}
 			if (feathers::maySitInAudioChain(d)) {
 				feathers::FxChain chain {};
 				const size_t slot = feathers::addFxDevice(&chain, d.traits.tag);

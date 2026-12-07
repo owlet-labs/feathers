@@ -2521,6 +2521,22 @@ void Synth::applyParamsRoad(bool converge) {
 			row.field[c] = engine.modulatedFieldAt(slot, c);
 		}
 	}
+	// **AND THE ROOT'S ROW, THE SAME WAY**: it is in no view of the lane, so its modulated reading has a cell of its own (`modulatedRoot()`): the base row from the state, the controls it declares read back from the engine.
+	{
+		const DeviceInstanceId root = lane_.deviceOfStatePosition(kRootChain, 0);
+		const device::Descriptor* desc = root != kNoInstance ? lane_.descriptorOfForTest(root) : nullptr;
+		const size_t slot = lane_.slotOfStatePosition(kRootChain, 0);
+		if (desc == nullptr || slot == kNoEngineSlot) {
+			modulatedRoot_ = DeviceRow {};
+		}
+		else {
+			modulatedRoot_ = rowOfDeviceState(chainState_.at(kRootChain, 0));
+			const size_t controls = std::min(modulatedRoot_.fieldsPresent, desc->params.size());
+			for (size_t c = 0; c < controls; ++c) {
+				modulatedRoot_.field[c] = engine.modulatedFieldAt(slot, c);
+			}
+		}
+	}
 }
 
 void Synth::syncVoiceManagerSettings() {
@@ -4457,7 +4473,7 @@ void Synth::render(float* left, float* right, int n) {
 				}
 			}
 		}
-		// THE FM ENGINE'S OWN ROAD IS SILENT (S4): the sound of the FM engine is the FM Rack at the head of the fx lane (`ParamBridge::provisionFmHead`), which adds it per voice through the lane. The
+		// THE FM ENGINE'S OWN ROAD IS SILENT (S4): the sound of the FM engine is the FM Rack in the root chain (`ParamBridge::provisionRoot`), which adds it per voice through the lane. The
 		// oscillator still starts and ends notes (envelopes, glide and the note context are the voice's), and renders nothing: every slot Off, master 0.
 		if (params_.oscType() == OscType::Fm) {
 			fmx::Controls silent;

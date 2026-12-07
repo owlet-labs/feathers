@@ -128,6 +128,8 @@ inline void publishEngineReadings(ParamBridge& bridge, const Synth& synth) {
 	                        synth.rackClock(), synth.fxDrivePeaks(), synth.fxPlayheads());
 	// AND EVERY FX CARD'S COURTESY OUTPUT METER (backlog MK), beside the drive peaks.
 	bridge.publishFxOutputPeaks(synth.fxOutputPeaks());
+	// AND THE ROOT DEVICE'S MODULATED ROW (it is in no view of the lane), for its controls' rings.
+	bridge.publishModulatedRoot(synth.modulatedRoot());
 	// AND THE RIGHT EAR (backlog KU) — only the mask and the stereo-live values; a mono control publishes nothing new.
 	// Bounded as `publishModulated` bounds its own loops: the chain's positions, the rack's slots.
 	for (size_t position = 0; position < synth.modulatedFxChain().device.size(); ++position) {

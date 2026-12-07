@@ -61,7 +61,11 @@ inline constexpr size_t kLaneChain = 1;
 /// provisioned by the converger the same way) and is addressed by nothing a hand uses: every user verb is the strip's or the lane's, and the structural verbs refuse this chain. Empty, the rack is exactly what it was without it.
 inline constexpr size_t kRootChain = 2;
 /// **MAY THIS DEVICE SIT IN THE ROOT CHAIN?** An oscillator-type source — see the definition (lane_rack.cpp) for the one temporary line that decides it.
-bool maySitInRoot(const device::Descriptor& desc);
+inline bool maySitInRoot(const device::Descriptor& desc) noexcept {
+	// THE ROOT TAKES AN OSCILLATOR-TYPE SOURCE — what the descriptor says by its trait, and nothing in this road names a device. (The graph refuses the same two ways: a non-source in the root, a source outside it.)
+	// INLINE, in this header, so every target that compiles the bridge has it (the tools builds do not compile lane_rack.cpp).
+	return desc.traits.source;
+}
 /// HOW MANY CHAINS THE RECORD, ITS PUBLISHED STATE AND THE SYNTH'S STATE ARE BUILT WITH — one place, so the three cannot drift.
 inline constexpr size_t kFeathersChainCount = 3;
 

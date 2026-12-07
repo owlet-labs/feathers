@@ -171,6 +171,10 @@ TEST_CASE("root chain: the converger provisions and adopts the root's device in 
 	CHECK(LaneRack::fits(*rootDesc, kRootChain));
 	CHECK(!LaneRack::fits(*clipDesc, kRootChain));
 	CHECK(LaneRack::fits(*clipDesc, kLaneChain));
+	CHECK(!LaneRack::fits(*rootDesc, kLaneChain)); // a source is the root's alone
+	CHECK(!LaneRack::fits(*rootDesc, kStripChain));
+	CHECK(!maySitInLane(*rootDesc)); // and the lane's menus never offer it
+	CHECK(maySitInLane(*clipDesc));
 	LaneRack lane;
 	lane.prepare(48000.0, 0, 4096);
 	const rack::ChainState& state = bridge.chainState();
@@ -186,26 +190,35 @@ TEST_CASE("root chain: the converger provisions and adopts the root's device in 
 	CHECK(lane.storageOfForTest(clip) != nullptr);
 }
 
-TEST_CASE("root chain: a record built with its root chain named refuses a non-source device there and runs as before without one") {
+TEST_CASE("root chain: a record built with its root chain named takes a source there and refuses a non-source, and a source outside it") {
 	backplane::InstanceCounter withIds;
 	backplane::InstanceCounter withoutIds;
 	rack::ChainRecord with { feathersAxes(), kFeathersChainCapacities, hostCatalogue(), withIds, &backplane::permitAll, kRootChain };
 	rack::ChainRecord without { feathersAxes(), kFeathersChainCapacities, hostCatalogue(), withoutIds, &backplane::permitAll };
 	REQUIRE(with.chainCount() == kFeathersChainCount);
-	// THE FM RACK IS NOT YET A SOURCE (its trait is set where it is seated as the root), so a graph that knows its root refuses it there; one that does not, takes it.
-	CHECK(with.insert(kRootChain, 0, fr::kTraits.tag) == kNoInstance);
-	CHECK(without.insert(kRootChain, 0, fr::kTraits.tag) != kNoInstance);
+	// THE FM RACK IS A SOURCE: a graph that knows its root takes it there and refuses it in the lane, and refuses a non-source in the root; one that does not know a root takes either anywhere.
+	CHECK(with.insert(kRootChain, 0, "clip") == kNoInstance);
+	CHECK(with.insert(kLaneChain, 0, fr::kTraits.tag) == kNoInstance);
+	CHECK(with.insert(kRootChain, 0, fr::kTraits.tag) != kNoInstance);
 	CHECK(with.insert(kLaneChain, 0, "clip") != kNoInstance);
+	CHECK(without.insert(kLaneChain, 0, fr::kTraits.tag) != kNoInstance);
+	CHECK(without.insert(kRootChain, 0, "clip") != kNoInstance);
 }
 
 TEST_CASE("root chain: a source device is per voice whenever the host has voices, and only then") {
+	// A SINGLE-STAGE SOURCE: the FM Rack's descriptor with its two-stage hook taken off.
+	device::AudioOps oneStage = *fr::kDescriptor.audio;
+	oneStage.beginPerVoiceBlock = nullptr;
 	device::Descriptor source = fr::kDescriptor;
-	source.traits.source = true;
-	device::Descriptor plain = fr::kDescriptor;
+	source.audio = &oneStage;
+	device::Descriptor plain = source;
 	plain.traits.source = false;
 	const rack::DeviceState row;
 	const rack::ChainState state(kMaxDeviceSlots, kFeathersChainCount);
 	CHECK(rack::Converger::wantsVoices(source, row, state, 8));
 	CHECK(!rack::Converger::wantsVoices(source, row, state, 0));
 	CHECK(!rack::Converger::wantsVoices(plain, row, state, 8)); // the same descriptor without the trait is not
+	// THE FM RACK ITSELF IS TWO-STAGE (its voices run inside it, on one instance): a source of that kind is given no instance per voice.
+	CHECK(fr::kDescriptor.traits.source);
+	CHECK(!rack::Converger::wantsVoices(fr::kDescriptor, row, state, 8));
 }

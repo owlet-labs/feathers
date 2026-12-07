@@ -1023,8 +1023,8 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 		f.lane->resized();
 	}
 
-	// FM SOURCE AND FM RACK, ON THE GENERIC GRID (neither has a card of its own yet): every control the grid draws, and the enable the head draws; the gated ones are drawn when their gate is.
-	for (const device::Descriptor* generic : { &feathers::fx::fmsource::kDescriptor, &feathers::fx::fmrack::kDescriptor }) {
+	// FM SOURCE, ON THE GENERIC GRID (it has no card of its own yet): every control the grid draws, and the enable the head draws; the gated ones are drawn when their gate is. (The FM Rack is the engine's root device and sits in no lane; its controls are the FM stage's.)
+	for (const device::Descriptor* generic : { &feathers::fx::fmsource::kDescriptor }) {
 		const size_t slot = f.bridge.addFxDevice(generic->traits.tag);
 		REQUIRE(slot < feathers::kMaxFxSlots);
 		f.lane->resized();
@@ -1598,6 +1598,11 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 	size_t visited = 0;
 	size_t controlsChecked = 0;
 	for (const feathers::device::Descriptor& desc : feathers::kDevices) {
+		// A SOURCE (the FM Rack) SITS IN THE ROOT CHAIN AND HAS NO CARD OR LANE SURFACE: its controls are the FM stage's, held by test_gui_widgets_fm (every key of the rack's on the stage).
+		if (desc.traits.source) {
+			++visited;
+			continue;
+		}
 		// **THE WHOLE TAG, NOT FOUR BYTES OF IT.** `device::kTagBytes` went from four to eight on
 		// 2026-09-14, and this truncated "SCATTER" (now "SKLITTER") to "SCAT" -- so the lookup missed and the REQUIRE
 		// below reported a device with no entry when the entry was right there. `traits.tag` is a

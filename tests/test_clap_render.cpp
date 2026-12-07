@@ -11248,3 +11248,33 @@ TEST_CASE("fm engine: after the release the plugin sleeps over exact silence, an
 	CHECK(peakOf(fresh, static_cast<uint32_t>(fresh.size())) > 0.05f);
 	CHECK(std::equal(fresh.begin(), fresh.end(), after.begin()));
 }
+
+TEST_CASE("fm engine: the root runs ahead of the lane: a wet-only delay in the lane holds the FM sound back for its delay time, and without it the sound is there at once") {
+	constexpr uint32_t kFrames = 256;
+	const auto firstHalfSecond = [&](bool withDelay) {
+		HostedPlugin host;
+		EventList events;
+		if (withDelay) {
+			const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(
+			    host.plugin()->get_extension(host.plugin(), CLAP_EXT_FEATHERS_TEST_CHAIN));
+			REQUIRE(chain != nullptr);
+			const uint32_t slot = chain->add_device(host.plugin(), feathers::fx::delay::kTraits.tag);
+			REQUIRE(slot != UINT32_MAX);
+			REQUIRE(chain->set_control(host.plugin(), slot, "Delay Mix", 1.0));  // wet only: until the first repeat the output is silent
+			REQUIRE(chain->set_control(host.plugin(), slot, "Delay Sync", 2.0)); // 1 s
+			REQUIRE(chain->set_control(host.plugin(), slot, "Delay Feedback", 0.0));
+		}
+		fmEngineOn(host, events, kFrames);
+		events.pushNote(CLAP_EVENT_NOTE_ON, 0, 69, 1, 1.0);
+		float peak = 0.0f;
+		for (int block = 0; block < 90; ++block) { // 0.48 s
+			host.run(kFrames, events);
+			events.clear();
+			peak = std::max(peak, peakOf(host.left(), kFrames));
+		}
+		return peak;
+	};
+	CHECK(firstHalfSecond(false) > 0.05f);
+	// THE FM SOUND REACHES THE DELAY, so the delay's wet-only output has nothing to say yet. Were the root run after the lane, its dry sound would be heard at once.
+	CHECK(firstHalfSecond(true) < 0.001f);
+}

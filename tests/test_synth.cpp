@@ -4446,7 +4446,7 @@ TEST_CASE("EVERY audio device in the lane: the plugin renders the same samples a
 	// reason the "default row" paragraph above gives for pushing controls off their defaults). A loaded plugin's block-size behaviour is the PLUGIN's, held per plugin by `test_clap_guest`
 	// (the probe through the device at several block sizes); this list stays an assertion so a second blind device, or the plugin leaving it, both go red.
 	// THE FM RACK RENDERS NOTHING UNDER THIS PROBE: its sound is its lanes' sources, and a rack with none is a wire (its per-voice and joint render are held by test_fm_rack).
-	CHECK(unseen == std::vector<std::string> { "SKLITTER", "Plugin", "FM Rack" });
+	CHECK(unseen == std::vector<std::string> { "SKLITTER", "Plugin", "FM" });
 }
 
 TEST_CASE("past the spares a steal is a CUT, not a lost note — and not a lost voice either") {

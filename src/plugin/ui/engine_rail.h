@@ -56,38 +56,6 @@
 
 namespace feathers::ui {
 
-/// **THE ENGINE CHOICE AS A (+) ON THE ROOT CHAIN** — what the Engine dropdown was, said as the thing it does: it puts an oscillator-type
-/// source in the root chain. Its face is the engine now sounding and a plus; its press offers the SOURCE DEVICES (every device whose trait
-/// says it may sit in the root: the FM Rack today), a break, then one row per LEGACY engine, which are not devices yet. Every row writes
-/// `OscType` exactly as the dropdown did (one bracketed edit), so the stored truth, the host's automation and the saved patch are
-/// untouched; the device row for FM also seats the root device now (`ParamBridge::provisionRoot`), and a legacy row switches it off, which is
-/// what the editor's beat does a visit later anyway (idempotent). Each engine that becomes a device moves from the second group to the first.
-class EngineAdd : public visage::Frame, public TooltipSource {
-public:
-	/// Source-device rows are numbered from here; the legacy rows are the `OscType` index itself (0..6, FM's 7 is the device row).
-	static constexpr int kDeviceBase = 100;
-	EngineAdd(ParamBridge& bridge, ParamControl& control);
-	const char* tooltipAt(visage::Point) const override { return tooltipOf(&control_); }
-	void offeredControls(std::vector<Offered>& out) const override { out.push_back({ &control_, Road::Face }); }
-	/// The engine now sounding, by its name.
-	[[nodiscard]] std::string readout() const;
-	/// The source devices the menu offers, in the catalogue's order.
-	[[nodiscard]] static std::vector<const device::Descriptor*> sourceDevices();
-	/// THE MENU a press opens, built and not shown; its `onSelection` is the pick.
-	[[nodiscard]] visage::PopupMenu menu();
-	void showMenu();
-	/// The (+) mark's rectangle, on the box's right.
-	[[nodiscard]] visage::Bounds plusBounds() const;
-	/// The name's room: the box left of the plus.
-	[[nodiscard]] visage::Bounds nameBounds() const;
-	void draw(visage::Canvas& canvas) override;
-
-private:
-	void pick(int id);
-	ParamBridge& bridge_;
-	ParamControl& control_;
-};
-
 class EngineRail : public Rail, public TooltipHost {
 public:
 	EngineRail(ParamBridge& bridge, WidgetRegistry& registry, Notifier* notifier = nullptr);
@@ -122,7 +90,7 @@ public:
 	/// that is named for it holds it now. A `ValueBox` over `ParamId::OscType`, whose press opens the descriptor's choice
 	/// list (every engine visible before one is applied). `selectEngine` is what a pick does, named so a case can exercise
 	/// the effect without a popup; `engineDisplayName` is what the collapsed rail's label wears.
-	[[nodiscard]] EngineAdd* engineBoxForTest() const noexcept { return engineBox_.get(); }
+	[[nodiscard]] ValueBox* engineBoxForTest() const noexcept { return engineBox_.get(); }
 	/// **THE ENGINE CHOICE'S CAPTION**, "ENGINE" in the knobs' caption type, left of the box on its row. The room it is
 	/// drawn in (from the last layout) and the width it needs, so a case can check it is whole and overlaps nothing.
 	[[nodiscard]] visage::Bounds engineCaptionBounds() const;
@@ -275,7 +243,7 @@ private:
 	std::unique_ptr<Knob> phase_;
 	/// Phase Width (Q10): it mirrors Phase's MODULATION, so it greys while no route reaches Phase — and on Resonate.
 	std::unique_ptr<ParamControl> engineControl_;
-	std::unique_ptr<EngineAdd> engineBox_;
+	std::unique_ptr<ValueBox> engineBox_;
 	std::unique_ptr<ParamControl> phaseWidthControl_;
 	std::unique_ptr<ValueBox> phaseWidth_;
 	bool phaseRouted() const;

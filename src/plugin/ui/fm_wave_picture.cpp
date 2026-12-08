@@ -1,0 +1,151 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the
+ * terms of the GNU General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with this program.
+ * If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "plugin/ui/fm_wave_picture.h"
+
+#include "plugin/ui/theme.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace feathers::ui {
+
+namespace {
+/// THE SCOPE'S GROUND (the wave display's own), so the pictures read as the same family.
+constexpr uint32_t kScopeGround = 0xff030509;
+constexpr float kCornerRadius = 6.0f;
+} // namespace
+
+// ---- THE WAVE PICTURE ------------------------------------------------------------------------------------------------
+
+namespace {
+constexpr float kHandleRadius = 5.0f;
+constexpr float kHandleMargin = 8.0f;
+constexpr const char* kHandleNames[4] = { "S", "T", "W", "Q" };
+} // namespace
+
+FmWavePicture::FmWavePicture(std::array<device::Modulatable*, 4> shapes) : shapes_(shapes) {
+	warmShapeTables();
+	drawn_ = mix();
+	onMouseDown() = [this](const visage::MouseEvent& e) { grab(e.position); };
+	onMouseDrag() = [this](const visage::MouseEvent& e) { drag(e.position); };
+	onMouseUp() = [this](const visage::MouseEvent&) { release(); };
+	// LAST, after every `=` handler (it chains the ones already set): the hover reaches the card's tooltip layer.
+	installTooltipHover(*this, *this);
+}
+
+int FmWavePicture::handleAt(float x, float width) noexcept {
+	return width <= 0.0f ? 0 : std::clamp(static_cast<int>(x / (width * 0.25f)), 0, 3);
+}
+
+double FmWavePicture::valueAt(float y, float height) noexcept {
+	const float span = std::max(height - 2.0f * kHandleMargin, 1.0f);
+	return std::clamp(1.0 - static_cast<double>((y - kHandleMargin) / span), 0.0, 1.0);
+}
+
+visage::Point FmWavePicture::handlePosition(int handle) const {
+	const float span = std::max(height() - 2.0f * kHandleMargin, 1.0f);
+	const double v = shapes_[static_cast<size_t>(handle)] != nullptr ? std::clamp(shapes_[static_cast<size_t>(handle)]->value(), 0.0, 1.0) : 0.0;
+	return { width() * (0.25f * static_cast<float>(handle) + 0.125f), kHandleMargin + span * static_cast<float>(1.0 - v) };
+}
+
+void FmWavePicture::grab(visage::Point at) {
+	held_ = handleAt(at.x, width());
+	if (shapes_[static_cast<size_t>(held_)] != nullptr) {
+		shapes_[static_cast<size_t>(held_)]->beginGesture();
+	}
+	drag(at);
+}
+
+void FmWavePicture::drag(visage::Point at) {
+	if (held_ < 0 || shapes_[static_cast<size_t>(held_)] == nullptr) {
+		return;
+	}
+	shapes_[static_cast<size_t>(held_)]->setValue(valueAt(at.y, height()));
+	(void)refresh();
+	redraw();
+}
+
+void FmWavePicture::release() {
+	if (held_ >= 0 && shapes_[static_cast<size_t>(held_)] != nullptr) {
+		shapes_[static_cast<size_t>(held_)]->endGesture();
+	}
+	held_ = -1;
+	redraw();
+}
+
+ShapesMix FmWavePicture::mix() const {
+	const auto at = [&](size_t i) { return shapes_[i] != nullptr ? static_cast<float>(shapes_[i]->value()) : 0.0f; };
+	return { at(0), at(1), at(2), at(3) };
+}
+
+bool FmWavePicture::refresh() {
+	const ShapesMix now = mix();
+	if (now.sine == drawn_.sine && now.triangle == drawn_.triangle && now.saw == drawn_.saw && now.square == drawn_.square) {
+		return false;
+	}
+	drawn_ = now;
+	redraw();
+	return true;
+}
+
+std::vector<float> FmWavePicture::samplesForTest(int count) const {
+	const ShapesWeights weights = normaliseShapes(mix());
+	// THE RICHEST LADDER THE PICTURE CAN SHOW: its points are the only resolution, so the mip is the rule's for a fundamental of one over the points per cycle.
+	const int mip = shapesMipFor(1.0, static_cast<double>(count) * 0.25);
+	std::vector<float> out(static_cast<size_t>(count));
+	for (int i = 0; i < count; ++i) {
+		out[static_cast<size_t>(i)] = evalShapes(weights, mip, 2.0 * static_cast<double>(i) / static_cast<double>(count));
+	}
+	return out;
+}
+
+void FmWavePicture::draw(visage::Canvas& canvas) {
+	const float w = width();
+	const float h = height();
+	canvas.setColor(kScopeGround);
+	canvas.roundedRectangle(0.0f, 0.0f, w, h, kCornerRadius);
+	canvas.setColor(kLine);
+	canvas.roundedRectangleBorder(0.0f, 0.0f, w, h, kCornerRadius, 1.0f);
+	canvas.setColor(withAlpha(kMuted, 0.15f));
+	canvas.fill(0.0f, h * 0.5f, w, 1.0f);
+	const int points = std::max(2, static_cast<int>(w));
+	const std::vector<float> y = samplesForTest(points);
+	canvas.setColor(kAccent);
+	const float amplitude = h * 0.5f - 4.0f;
+	for (int i = 1; i < points; ++i) {
+		canvas.segment(static_cast<float>(i - 1), h * 0.5f - amplitude * y[static_cast<size_t>(i - 1)], static_cast<float>(i),
+		               h * 0.5f - amplitude * y[static_cast<size_t>(i)], 1.5f, true);
+	}
+	// THE HANDLES: a stem from the floor of each quarter to its handle, a dot, and the shape's initial; the quarters' edges are hairlines.
+	const visage::Font& face = font(kKnobLabelSize);
+	for (int i = 0; i < 4; ++i) {
+		const visage::Point p = handlePosition(i);
+		if (i > 0) {
+			canvas.setColor(withAlpha(kMuted, 0.18f));
+			canvas.fill(w * 0.25f * static_cast<float>(i), 4.0f, 1.0f, h - 8.0f);
+		}
+		const bool held = held_ == i;
+		canvas.setColor(withAlpha(kAccent, held ? 0.9f : 0.45f));
+		canvas.fill(p.x - 0.5f, p.y, 1.0f, h - 4.0f - p.y);
+		canvas.circle(p.x - kHandleRadius, p.y - kHandleRadius, 2.0f * kHandleRadius);
+		canvas.setColor(withAlpha(kMuted, 0.9f));
+		drawTracked(canvas, kHandleNames[i], face, kKnobLabelTracking, w * (0.25f * static_cast<float>(i)) + 4.0f, 2.0f, 12.0f);
+	}
+}
+
+} // namespace feathers::ui

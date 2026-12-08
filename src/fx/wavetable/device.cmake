@@ -18,7 +18,8 @@ feathers_register_device(
 	INCLUDES fx/wavetable/wavetable_types.h
 	TARGET feathers-fx
 	SOURCES src/fx/wavetable/wavetable_types.cpp
-		src/fx/wavetable/wavetable.cpp)
+		src/fx/wavetable/wavetable.cpp
+		src/fx/wavetable/wavetable_user.cpp)
 
 # **WAVETABLE** — one FM slot's sound-maker reading one of sixteen built-in tables (64 frames each), with a Position along the frames: the Oscillator's sibling, native to a lane in the same way.
 # Its card is the generic one for now.

@@ -36,10 +36,10 @@ namespace feathers::fx::wavetable {
 }
 
 /// ONE SLOT'S CONTROLS FROM A ROW: the Oscillator's pitch and level, read as a table slot of the chosen built-in at the Position. A table not built yet reads as null (silence).
-[[nodiscard]] inline fmx::SlotControls slotControlsOf(const Settings& s) {
+[[nodiscard]] inline fmx::SlotControls slotControlsOf(const Settings& s, const TableSet* imported) {
 	fmx::SlotControls a = fmsource::slotControlsOf(oscillatorSettingsOf(s));
 	a.kind = fmx::Kind::Table;
-	a.table = ::feathers::wavetable::builtinSet(s.table);
+	a.table = s.table == kImportedTable ? imported : ::feathers::wavetable::builtinSet(s.table);
 	a.tableSerial = a.table != nullptr ? a.table->buildSerial() : 0;
 	a.position = s.position;
 	return a;

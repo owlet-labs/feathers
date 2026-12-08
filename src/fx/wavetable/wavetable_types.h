@@ -61,6 +61,12 @@ enum class Param : int {
 };
 
 inline constexpr const char* kOffOnNames[] = { "Off", "On" };
+/// THE TABLE CHOICE: the sixteen built-ins, then the table the user imported (stored by label, so the built-ins keep their places and a patch names its table).
+inline constexpr int kImportedTable = ::feathers::wavetable::kBuiltinCount;
+inline constexpr const char* kTableNames[kImportedTable + 1] = {
+	"Shapes", "Harmonic Build-up", "Spectral Tilt", "Odd-Even", "Pulse Width", "Sync Sweep", "FM Index", "FM Ratio",
+	"Formant Sweep", "Vowels", "Comb", "Fold", "Clip", "Partial Pairs", "Random Spectra", "Sub to Air", "Imported",
+};
 inline constexpr double kCoarseMaxSemitones = 48.0;
 inline constexpr double kFineMaxCents = 100.0;
 inline constexpr double kPitchOctMax = 4.0;
@@ -121,9 +127,9 @@ inline constexpr device::ParamDesc kParamDescs[] = {
     {.key = "wt_fine", .name = "Wavetable Fine", .min = -kFineMaxCents, .max = kFineMaxCents, .def = 0.0, .stepped = false,
      .unit = device::Unit::Number, .names = {}, .modulatable = true,
      .tooltip = "A fine offset of the wavetable's pitch in cents, for detune and slow beating.", .centred = true},
-    {.key = "wt_table", .name = "Wavetable Table", .min = 0.0, .max = ::feathers::wavetable::kBuiltinCount - 1, .def = 0.0, .stepped = true,
-     .unit = device::Unit::Choice, .names = ::feathers::wavetable::kBuiltinNames,
-     .tooltip = "Which table the wavetable reads: sixteen built in, each of 64 frames. Changing it under a held note jumps to the new table."},
+    {.key = "wt_table", .name = "Wavetable Table", .min = 0.0, .max = kImportedTable, .def = 0.0, .stepped = true,
+     .unit = device::Unit::Choice, .names = kTableNames,
+     .tooltip = "Which table the wavetable reads: sixteen built in, each of 64 frames, or the table imported from a WAV file (silent until one is imported). Changing it under a held note jumps to the new table."},
     {.key = "wt_position", .name = "Wavetable Position", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
      .unit = device::Unit::Percent, .names = {}, .modulatable = true,
      .tooltip = "Where along the table's frames the wavetable reads: 0 is the first frame, 1 the last, and between them two neighbouring frames are crossfaded. Heard per voice."},
@@ -158,6 +164,8 @@ inline constexpr device::ParamDesc kParamDescs[] = {
 static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 
 extern const device::AudioOps kAudioOps;
+/// THE IMPORTED TABLE'S BODY (see wavetable_user.h): nothing when there is none.
+extern const device::BodyOps kBodyOps;
 
 /// A DEVICE INSTANCE'S STATE, for a holder that renders the slot itself; and the switch that tells the instance the holder does (it then adds nothing).
 [[nodiscard]] const Settings& settingsOf(const void* storage) noexcept;
@@ -168,6 +176,7 @@ inline constexpr device::Descriptor kDescriptor {
 	.params = kParamDescs,
 	.outputs = {},
 	.audio = &kAudioOps,
+	.body = &kBodyOps,
 	.category = device::Category::Oscillators,
 };
 

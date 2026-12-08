@@ -25,6 +25,7 @@
 #include "fx/fmrack/native_oscillator.h"
 #include "fx/fmsource/fm_source_slot.h"
 #include "fx/wavetable/wavetable_slot.h"
+#include "fx/wavetable/wavetable_user.h"
 
 #include "backplane/axes.h"
 #include "backplane/graph.h"
@@ -308,6 +309,10 @@ public:
 			const auto slave = [table](void* storage) { table ? wavetable::setSlaved(storage, true) : fmsource::setSlaved(storage, true); };
 			if (slot.storage != nullptr) {
 				slave(slot.storage.get());
+				// THE DRAIN IS WHERE A TABLE THE EDITOR IMPORTED IS TAKEN INTO USE: before any voice of this block renders, never inside one.
+				if (table) {
+					wavetable::adoptPending(slot.storage.get());
+				}
 			}
 			for (const auto& voice : slot.voices) {
 				slave(voice.get());
@@ -336,7 +341,8 @@ public:
 			if (!s.enabled) {
 				return false;
 			}
-			c.slot[laneIndex] = wavetable::slotControlsOf(s);
+			const rack::Slot& held = lane(laneIndex)->engine().slotAtLane(at);
+			c.slot[laneIndex] = wavetable::slotControlsOf(s, held.storage != nullptr ? wavetable::adoptedTable(held.storage.get()) : nullptr);
 			fmsource::addWarpRoutes(c, laneIndex, wavetable::oscillatorSettingsOf(s));
 			return true;
 		}

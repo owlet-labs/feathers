@@ -461,6 +461,13 @@ target_include_directories(test_wavetable_device PRIVATE ${CMAKE_SOURCE_DIR}/lib
 target_compile_options(test_wavetable_device PRIVATE ${FEATHERS_FP_EXACT})
 add_test(NAME wavetable-device COMMAND test_wavetable_device)
 
+add_executable(test_wavetable_import test_wavetable_import.cpp)
+target_link_libraries(test_wavetable_import PRIVATE feathers-fx-sklitter feathers-fx feathers-rack feathers-warnings)
+target_include_directories(test_wavetable_import PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)
+target_compile_definitions(test_wavetable_import PRIVATE FEATHERS_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_options(test_wavetable_import PRIVATE ${FEATHERS_FP_EXACT})
+add_test(NAME wavetable-import COMMAND test_wavetable_import)
+
 # THE FM VOICE'S COST per slot (run by hand on a quiet host; prints a median per configuration).
 add_executable(bench_fm_voice bench_fm_voice.cpp)
 target_link_libraries(bench_fm_voice PRIVATE feathers-dsp feathers-warnings)

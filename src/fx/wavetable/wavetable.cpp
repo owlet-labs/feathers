@@ -15,7 +15,7 @@
  * If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include "fx/wavetable/wavetable_slot.h"
+#include "fx/wavetable/wavetable_ops.h"
 
 #include <algorithm>
 #include <cmath>
@@ -30,46 +30,23 @@ namespace feathers::fx::wavetable {
 
 namespace {
 
-struct OpsWavetable {
-	Settings state {};
-	fmsource::GroupedVoice voice;
-	double sampleRate = 48000.0;
-	double noteHz = 261.6255653005986;
-	float notePitch = 60.0f;
-	size_t voiceSlot = 0;
-	bool startPending = true;
-	bool slaved = false;
+OpsWavetable& asOps(void* storage) { return opsOf(storage); }
+const OpsWavetable& asOps(const void* storage) { return opsOf(storage); }
 
-	[[nodiscard]] fmx::Controls controlsOf() const {
-		fmx::Controls c;
-		for (fmx::SlotControls& s : c.slot) {
-			s = fmsource::offSlot();
-		}
-		c.slot[0] = slotControlsOf(state);
-		c.master = 1.0f;
-		c.width = 0.0f;
-		c.snap = false;
-		return c;
+void begin(OpsWavetable& ops) {
+	ops.voice.begin(ops.controlsOf(), ops.sampleRate, ops.noteHz, fmsource::noiseSeedFor(ops.voiceSlot, ops.notePitch));
+	ops.startPending = false;
+}
+
+void process(OpsWavetable& ops, float* left, float* right, int frames) {
+	if (!ops.state.enabled || ops.slaved) {
+		return;
 	}
-
-	void begin() {
-		voice.begin(controlsOf(), sampleRate, noteHz, fmsource::noiseSeedFor(voiceSlot, notePitch));
-		startPending = false;
+	if (ops.startPending || !ops.voice.started()) {
+		begin(ops);
 	}
-
-	void process(float* left, float* right, int frames) {
-		if (!state.enabled || slaved) {
-			return;
-		}
-		if (startPending || !voice.started()) {
-			begin();
-		}
-		voice.renderAdd(left, right, frames, false);
-	}
-};
-
-OpsWavetable& asOps(void* storage) { return *static_cast<OpsWavetable*>(storage); }
-const OpsWavetable& asOps(const void* storage) { return *static_cast<const OpsWavetable*>(storage); }
+	ops.voice.renderAdd(left, right, frames, false);
+}
 
 } // namespace
 
@@ -113,14 +90,14 @@ const device::AudioOps kAudioOps {
 		        return;
 	        }
 	        if (ops.startPending) {
-		        ops.begin();
+		        begin(ops);
 	        }
 	        else {
 		        ops.voice.setFrequency(ops.noteHz);
 	        }
         },
-    .processStereo = [](void* storage, float* left, float* right, int frames) { asOps(storage).process(left, right, frames); },
-    .processMono = [](void* storage, float* mono, int frames) { asOps(storage).process(mono, nullptr, frames); },
+    .processStereo = [](void* storage, float* left, float* right, int frames) { process(asOps(storage), left, right, frames); },
+    .processMono = [](void* storage, float* mono, int frames) { process(asOps(storage), mono, nullptr, frames); },
     .windowedControls = {},
     .setFieldWindows = nullptr,
     .holdsTail =

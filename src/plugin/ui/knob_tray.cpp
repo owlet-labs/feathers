@@ -110,6 +110,7 @@ KnobTray::KnobTray(ParamBridge& bridge, WidgetRegistry& registry, Notifier* noti
 			}
 			addChild(gamma_.get());
 			cells_.push_back(gamma_.get());
+			characterCells_.push_back(gamma_.get());
 			continue;
 		}
 		auto knob = paramKnob(bridge, registry, desc, slot.label, notifier);
@@ -122,6 +123,9 @@ KnobTray::KnobTray(ParamBridge& bridge, WidgetRegistry& registry, Notifier* noti
 		}
 		addChild(knob.get());
 		cells_.push_back(knob.get());
+		if (slot.id != ParamId::VoiceLevel && slot.id != ParamId::Level) {
+			characterCells_.push_back(knob.get());
+		}
 		knobs_.push_back(std::move(knob));
 	}
 	// The engine decides the master scale's enablement from the first frame, not from the first
@@ -149,6 +153,14 @@ void KnobTray::update() {
 	// (Synth's stereo predicate).
 	const OscType osc = oscTypeFromValue(bridge_.value(static_cast<clap_id>(ParamId::OscType)));
 	masterWidth_->setEnabled(osc == OscType::V5 || osc == OscType::Additive || osc == OscType::BasicShapes);
+}
+
+void KnobTray::setCharacterShown(bool shown) {
+	characterShown_ = shown;
+	for (visage::Frame* cell : characterCells_) {
+		cell->setVisible(shown);
+	}
+	redraw(); // Gamma's caption is the row's own drawing
 }
 
 void KnobTray::setModulation(ModState* state, EditHistory* history) {
@@ -219,7 +231,7 @@ void KnobTray::draw(visage::Canvas& canvas) {
 	// AT `Knob`'s OWN ARITHMETIC — `kDiameter + kGap`, the same place `Knob::draw` puts a caption —
 	// rather than a number that happens to land nearby, so the ten names sit on one line by
 	// construction.
-	if (gamma_ != nullptr && gammaCell_.width() > 0.0f) {
+	if (gamma_ != nullptr && characterShown_ && gammaCell_.width() > 0.0f) {
 		const visage::Font& face = font(kKnobLabelSize);
 		canvas.setColor(kMuted);
 		const std::string caption = upper("Gamma");

@@ -1048,10 +1048,21 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 			// canvas underneath does not get a readout about a knob drawn over it. Wide enough for a long
 			// reading and no wider; the box inside sizes itself to the text.
 			constexpr float kNotifyRoom = 420.0f;
-			// WITH NO SCOPE THE KNOB ROW REACHES THIS CORNER, so the readout sits just above the footer rather than over a knob's value.
-			const float foot = wave != nullptr && !wave->isVisible() ? trayTop : h - canvasExtent();
-			notify->setBounds(NotifyTray::kInsetX, foot - NotifyTray::kInsetY - NotifyTray::kHeight,
-			                  std::min(kNotifyRoom, w - 2.0f * NotifyTray::kInsetX), NotifyTray::kHeight);
+			float x = NotifyTray::kInsetX;
+			float y = h - canvasExtent() - NotifyTray::kInsetY - NotifyTray::kHeight;
+			// THAT CORNER IS FREE under the scope, and where the knobs that stood there are gone. With no scope and a whole row of knobs it is not, so the readout
+			// takes the canvas's head strip, past its name, which holds nothing else; with no canvas it sits just above the footer.
+			if (wave != nullptr && !wave->isVisible() && tray != nullptr && tray->characterShown()) {
+				constexpr float kPastCanvasName = 150.0f;
+				if (canvasExtent() > 0.0f) {
+					x = kPastCanvasName;
+					y = h - canvasExtent() + (Rail::kCollapsedWidth - NotifyTray::kHeight) * 0.5f;
+				}
+				else {
+					y = trayTop - NotifyTray::kInsetY - NotifyTray::kHeight;
+				}
+			}
+			notify->setBounds(x, y, std::min(kNotifyRoom, w - x - NotifyTray::kInsetX), NotifyTray::kHeight);
 		}
 		// THE SETTINGS SCREEN covers the whole editor (its scrim), open or not, so a scale step taken from
 		// it re-lays it with everything else.
@@ -1512,9 +1523,16 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 		if (stageRail != nullptr) {
 			stageRail->setRailLabel(exploring ? StageRail::kExploreLabel : StageRail::kPerformLabel);
 		}
-		if (wave != nullptr && wave->isVisible() != scopeWanted()) {
+		const bool scopeMoved = wave != nullptr && wave->isVisible() != scopeWanted();
+		const bool rowMoved = tray != nullptr && tray->characterShown() != characterWanted();
+		if (scopeMoved) {
 			wave->setVisible(scopeWanted());
-			layout(); // the footer's row moves into, or back out of, the scope's room
+		}
+		if (rowMoved) {
+			tray->setCharacterShown(characterWanted());
+		}
+		if (scopeMoved || rowMoved) {
+			layout(); // the row moves into, or back out of, the scope's room, and the readout finds the free corner
 		}
 		if (window.app() != nullptr) {
 			window.app()->redrawAll();
@@ -1526,6 +1544,7 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 		const bool open = !stageCollapsed();
 		const bool fmUp = fmEngineNow();
 		return (wave != nullptr && wave->isVisible() != scopeWanted())
+		       || (tray != nullptr && tray->characterShown() != characterWanted())
 		       || (perform != nullptr && perform->isVisible() != (open && !mode.exploring()))
 		       || (explore != nullptr && explore->isVisible() != (open && mode.exploring() && !fmUp))
 		       || (fm != nullptr && fm->isVisible() != (open && mode.exploring() && fmUp));
@@ -1533,6 +1552,10 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 
 	/// Whether the footer shows its wave scope: only under an engine whose cycle it draws.
 	bool scopeWanted() const { return WaveDisplay::drawsWhatPlays(oscTypeFromValue(bridge.value(static_cast<clap_id>(ParamId::OscType)))); }
+
+	/// Whether the footer shows the knobs that act through the terrain's character. FM builds nothing from it, so on FM's own page (Explore) they are gone; Perform
+	/// keeps its row.
+	bool characterWanted() const { return !(fmEngineNow() && mode.exploring()); }
 
 	/// Whether the engine is FM, whose stage is its own four panels rather than the terrain.
 	bool fmEngineNow() const { return oscTypeFromValue(bridge.value(static_cast<clap_id>(ParamId::OscType))) == OscType::Fm; }

@@ -974,6 +974,9 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 #include "plugin/ui/knob_tray.h"
 #include "plugin/ui/notify_tray.h"
 #include "plugin/ui/param_edit.h"
+#include "plugin/ui/header_bar.h"
+#include "plugin/ui/rail.h"
+#include "plugin/ui/stage_rail.h"
 #include "plugin/ui/wave_display.h"
 
 #include <complex>
@@ -1036,13 +1039,28 @@ struct FooterRig {
 	void pick(OscType engine) {
 		(void)writeParamAsEdit(bridge, static_cast<clap_id>(ParamId::OscType), static_cast<double>(engine), "Engine");
 	}
-	void check(bool shown) {
+	void page(feathers::ui::StageMode::Surface surface) {
+		auto* header = firstOf<feathers::ui::HeaderBar>(gui.root());
+		REQUIRE(header != nullptr);
+		header->showSurfaceForTest(surface);
+		(void)gui.tickForTest();
+	}
+	/// `shown`: the scope. `fullRow`: the knob row has all its controls.
+	void check(bool shown, bool fullRow = true) {
 		CHECK(wave->isVisible() == shown);
 		const float left = shown ? feathers::ui::KnobTray::kPadX + feathers::ui::WaveDisplay::kWidth : 0.0f;
 		CHECK(tray->x() == doctest::Approx(left));
-		// The readout's foot: inset from the instrument's foot beside the scope, and from the footer's top without it.
-		const float foot = shown ? tray->y() + tray->height() : tray->y();
-		CHECK(notify->y() + notify->height() == doctest::Approx(foot - feathers::ui::NotifyTray::kInsetY));
+		// The readout stands in the footer's lower left where that is free (under the scope, or where the knobs are gone), and past the canvas's name where it is not.
+		const float foot = tray->y() + tray->height();
+		if (shown || !fullRow) {
+			CHECK(notify->x() == doctest::Approx(feathers::ui::NotifyTray::kInsetX));
+			CHECK(notify->y() + notify->height() == doctest::Approx(foot - feathers::ui::NotifyTray::kInsetY));
+		}
+		else {
+			CHECK(notify->x() == doctest::Approx(150.0f));
+			CHECK(notify->y() >= foot);
+			CHECK(notify->y() + notify->height() <= foot + feathers::ui::Rail::kCollapsedWidth);
+		}
 	}
 };
 
@@ -1286,4 +1304,60 @@ TEST_CASE("fm add: Harm added to a lane arrives with Poly on; an EQ arrives as i
 	REQUIRE(outside != kNoInstance);
 	f.head.lane(3)->drain();
 	CHECK(polyOf(f.head.lane(3), outside) == 0.0f);
+}
+
+TEST_CASE("footer: on FM's page only Voice Level and Level are drawn, where they were; Perform and every other engine keep the whole row, and a switch re-decides") {
+	using Surface = feathers::ui::StageMode::Surface;
+	FooterRig rig;
+	// THE ROW IN ITS ORDER: Path, Pos X, Pos Y, Relief, Gamma, Weather, Width, then the two that stay.
+	const auto cells = rig.tray->children();
+	REQUIRE(cells.size() == 9);
+	for (const auto& [at, name] : { std::pair<size_t, const char*> { 7, "Voice Level" }, std::pair<size_t, const char*> { 8, "Level" } }) {
+		auto* knob = dynamic_cast<feathers::ui::Knob*>(cells[at]);
+		REQUIRE(knob != nullptr);
+		CHECK(std::string(knob->label()) == name);
+	}
+	const auto drawn = [&] {
+		std::vector<bool> out;
+		for (const visage::Frame* cell : cells) {
+			out.push_back(cell->isVisible());
+		}
+		return out;
+	};
+	const std::vector<bool> whole(9, true);
+	const std::vector<bool> cut { false, false, false, false, false, false, false, true, true };
+	rig.page(Surface::Explore);
+	CHECK(drawn() == whole);
+	rig.page(Surface::Perform);
+	rig.pick(OscType::Fm);
+	(void)rig.gui.tickForTest();
+	CHECK(drawn() == whole);
+	const float voiceX = cells[7]->x(), levelX = cells[8]->x(); // FM's whole row, as Perform has it
+	rig.page(Surface::Explore);
+	CHECK(drawn() == cut);
+	CHECK(cells[7]->x() == voiceX);
+	CHECK(cells[8]->x() == levelX);
+	rig.check(false, false);
+	rig.page(Surface::Perform);
+	CHECK(drawn() == whole);
+	rig.check(false, true);
+	rig.page(Surface::Explore);
+	CHECK(drawn() == cut);
+	rig.check(false, false);
+	for (const auto& [engine, scope] : kScopeShown) {
+		CAPTURE(static_cast<int>(engine));
+		rig.pick(engine);
+		(void)rig.gui.tickForTest();
+		CHECK(drawn() == (engine == OscType::Fm ? cut : whole));
+		rig.check(scope, engine != OscType::Fm);
+	}
+	// WITH THE STAGE CLOSED the page is still Explore's and no stage frame moves with the engine; from Additive the scope does not move either. The row has to notice for itself.
+	rig.pick(OscType::Additive);
+	(void)rig.gui.tickForTest();
+	rig.gui.stageRailForTest()->setCollapsed(true);
+	(void)rig.gui.tickForTest();
+	CHECK(drawn() == whole);
+	rig.pick(OscType::Fm);
+	(void)rig.gui.tickForTest();
+	CHECK(drawn() == cut);
 }

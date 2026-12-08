@@ -22,16 +22,21 @@
 #include "doctest.h"
 
 #include "dsp/fm_voice.h"
+#include "platform_pin.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace {
 
 using namespace feathers;
+
+/// THE ROUTED PATCH'S DIGEST (`the call, pinned`), measured on the code before the call was staged.
+constexpr uint64_t kRoutedDigest = 17655712029288686723ull;
 
 constexpr double kRate = 48000.0;
 constexpr double kPi = 3.14159265358979323846;
@@ -695,4 +700,113 @@ TEST_CASE("FM voice: slots kept apart in the stereo call are each ear's own, wit
 		diff = std::max(diff, static_cast<double>(std::abs(aL[static_cast<size_t>(i)] - aR[static_cast<size_t>(i)])));
 	}
 	CHECK(diff > 0.01);
+}
+//------------------------------------------------------------------------------------------------//
+// THE CALL, PINNED: a four-slot routed patch, both ears with Width up, a slot split apart, a ramp, and a silent tail.        //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+fmx::Controls routedPatch(bool levelsUp) {
+	fmx::Controls c;
+	c.slot[0].kind = fmx::Kind::Basic;
+	c.slot[0].shapes = { 0.0f, 0.0f, 1.0f, 0.0f }; // A: a saw
+	c.slot[0].level = levelsUp ? 1.0f : 0.0f;
+	c.slot[1].kind = fmx::Kind::Basic;
+	c.slot[1].coarseSemitones = static_cast<float>(12.0 * std::log2(1.5));
+	c.slot[1].level = levelsUp ? 0.3f : 0.0f;
+	c.slot[2].kind = fmx::Kind::Basic;
+	c.slot[2].shapes = { 0.0f, 1.0f, 0.0f, 0.0f }; // C: a triangle, out of the mix
+	c.slot[2].coarseSemitones = static_cast<float>(12.0 * std::log2(1.25));
+	c.slot[3].kind = fmx::Kind::Basic;
+	c.slot[3].coarseSemitones = 12.0f;
+	c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.6f;
+	c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].am = 0.2f;
+	c.route[static_cast<size_t>(fmx::routeIndex(1, 2))].fm = 0.4f;
+	c.route[static_cast<size_t>(fmx::routeIndex(1, 2))].ring = 0.3f;
+	c.route[static_cast<size_t>(fmx::routeIndex(2, 3))].fm = 0.3f;
+	c.width = 0.6f;
+	c.master = 0.8f;
+	return c;
+}
+
+struct Rendered {
+	std::vector<float> left, right;
+};
+
+/// 4096 host samples in calls of the given sizes (each a multiple of four, at most 32), cycled; slot B kept apart (the split road); the levels drop to zero at 1024, so what follows is a ramp (up to 1024 host samples) and then a silent tail.
+Rendered renderRouted(const std::vector<int>& cuts) {
+	constexpr int kTotal = 4096;
+	fmx::Voice v = makeVoice(routedPatch(true), 220.0);
+	v.setSplit(0b0010);
+	Rendered out;
+	out.left.assign(kTotal, 0.0f);
+	out.right.assign(kTotal, 0.0f);
+	std::vector<float> apartL(kTotal, 0.0f), apartR(kTotal, 0.0f);
+	int at = 0;
+	size_t which = 0;
+	while (at < kTotal) {
+		const int n = std::min(cuts[which++ % cuts.size()], kTotal - at);
+		if (at == 1024) {
+			v.setControls(routedPatch(false));
+		}
+		std::array<float*, 4> sl { nullptr, apartL.data() + at, nullptr, nullptr };
+		std::array<float*, 4> sr { nullptr, apartR.data() + at, nullptr, nullptr };
+		v.renderSplitStereo(out.left.data() + at, out.right.data() + at, sl.data(), sr.data(), n);
+		at += n;
+	}
+	// THE SPLIT SLOT'S OWN SIGNAL RIDES AT THE END OF EACH EAR, so that one digest holds all three outputs.
+	out.left.insert(out.left.end(), apartL.begin(), apartL.end());
+	out.right.insert(out.right.end(), apartR.begin(), apartR.end());
+	return out;
+}
+
+uint64_t digestOf(const Rendered& r) {
+	uint64_t h = 1469598103934665603ull; // FNV-1a over the bits
+	for (const std::vector<float>* ch : { &r.left, &r.right }) {
+		for (const float s : *ch) {
+			uint32_t bits = 0;
+			std::memcpy(&bits, &s, sizeof bits);
+			for (int b = 0; b < 4; ++b) {
+				h = (h ^ ((bits >> (8 * b)) & 0xffu)) * 1099511628211ull;
+			}
+		}
+	}
+	return h;
+}
+
+} // namespace
+
+TEST_CASE("the call, pinned: a four-slot routed patch with Width, a split slot, a ramp and a silent tail renders the same bits whatever the call cuts, and exact zero at the end") {
+	// EVERY CUT PATTERN SUMS TO 32, so the control change lands at the same sample in each (a change is taken at a call's start).
+	const Rendered base = renderRouted({ 32 });
+	const Rendered small = renderRouted({ 4 });
+	const Rendered mixed = renderRouted({ 16, 8, 4, 4 });
+	// A VALUE ASSERTION FIRST: it sounds, the ears differ (Width), the split slot has its own signal, and the tail is exact zero (the decimators' ring-out is cut).
+	float peakL = 0.0f, peakR = 0.0f, apartPeak = 0.0f, earGap = 0.0f;
+	for (int i = 0; i < 1024; ++i) {
+		peakL = std::max(peakL, std::abs(base.left[static_cast<size_t>(i)]));
+		peakR = std::max(peakR, std::abs(base.right[static_cast<size_t>(i)]));
+		earGap = std::max(earGap, std::abs(base.left[static_cast<size_t>(i)] - base.right[static_cast<size_t>(i)]));
+		apartPeak = std::max(apartPeak, std::abs(base.left[static_cast<size_t>(4096 + i)]));
+	}
+	CHECK(peakL > 0.1f);
+	CHECK(peakR > 0.1f);
+	CHECK(earGap > 0.01f);
+	CHECK(apartPeak > 0.05f);
+	for (int i = 1024 + 1024 + 700; i < 4096; ++i) { // the ramp ends by 2048 and the decimators' tail is cut a few hundred samples later
+		REQUIRE(base.left[static_cast<size_t>(i)] == 0.0f);
+		REQUIRE(base.right[static_cast<size_t>(i)] == 0.0f);
+		REQUIRE(base.left[static_cast<size_t>(4096 + i)] == 0.0f);
+	}
+	// THEN THE CUTS, bit for bit.
+	CHECK(base.left == small.left);
+	CHECK(base.right == small.right);
+	CHECK(base.left == mixed.left);
+	CHECK(base.right == mixed.right);
+#if FEATHERS_PINNED_PLATFORM
+	// AND THE DIGEST TODAY'S CODE GIVES (taken before the call was split into stages): the whole output, both ears and the split slot, as bits.
+	MESSAGE("routed patch digest " << digestOf(base));
+	CHECK(digestOf(base) == kRoutedDigest);
+#endif
 }

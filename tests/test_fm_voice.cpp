@@ -810,3 +810,55 @@ TEST_CASE("the call, pinned: a four-slot routed patch with Width, a split slot, 
 	CHECK(digestOf(base) == kRoutedDigest);
 #endif
 }
+
+TEST_CASE("the call in stages: slots D..C then B..A, and any other split of the order, are one pass to the bit, with a ramp running, Width up and a slot apart") {
+	// A RAMP IS RUNNING (the levels change at the first call), so what is per call (the ramp's step, the phases) must advance once for the call and not once per stage.
+	const auto run = [](const std::vector<std::pair<int, int>>& stages) {
+		fmx::Voice v = makeVoice(routedPatch(true), 220.0);
+		v.setSplit(0b0010);
+		constexpr int kTotal = 1024;
+		Rendered out;
+		out.left.assign(kTotal, 0.0f);
+		out.right.assign(kTotal, 0.0f);
+		std::vector<float> apartL(kTotal, 0.0f), apartR(kTotal, 0.0f);
+		for (int at = 0; at < kTotal; at += 32) {
+			if (at == 128) {
+				fmx::Controls c = routedPatch(true);
+				c.slot[0].level = 0.4f;
+				c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 1.1f;
+				v.setControls(c); // the ramp (up to 1024 host samples) is running from here
+			}
+			std::array<float*, 4> sl { nullptr, apartL.data() + at, nullptr, nullptr };
+			std::array<float*, 4> sr { nullptr, apartR.data() + at, nullptr, nullptr };
+			if (stages.empty()) {
+				v.renderSplitStereo(out.left.data() + at, out.right.data() + at, sl.data(), sr.data(), 32);
+				continue;
+			}
+			// THE SAME CALL AS renderSplitStereo MAKES IT, in stages: the split buffers are what that entry point installs.
+			v.renderSplitStereo(nullptr, nullptr, sl.data(), sr.data(), 0); // installs the split outputs; a call of no samples renders nothing
+			REQUIRE(v.beginCall(out.left.data() + at, out.right.data() + at, 32, true, true));
+			for (const auto& [hi, lo] : stages) {
+				v.renderSlots(hi, lo);
+			}
+			v.endCall();
+		}
+		out.left.insert(out.left.end(), apartL.begin(), apartL.end());
+		out.right.insert(out.right.end(), apartR.begin(), apartR.end());
+		return out;
+	};
+	const Rendered whole = run({});
+	float peak = 0.0f;
+	for (const float x : whole.left) {
+		peak = std::max(peak, std::abs(x));
+	}
+	REQUIRE(peak > 0.1f);
+	const Rendered halves = run({ { 3, 2 }, { 1, 0 } });
+	CHECK(whole.left == halves.left);
+	CHECK(whole.right == halves.right);
+	const Rendered singles = run({ { 3, 3 }, { 2, 2 }, { 1, 1 }, { 0, 0 } });
+	CHECK(whole.left == singles.left);
+	CHECK(whole.right == singles.right);
+	// A STAGE RANGE THAT SKIPS A SLOT IS NOT ONE PASS (non-vacuous: leaving B out changes the output), so the equalities above say something.
+	const Rendered missing = run({ { 3, 2 }, { 0, 0 } });
+	CHECK(whole.left != missing.left);
+}

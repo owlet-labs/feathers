@@ -148,6 +148,14 @@ public:
 	void renderSplitMono(float* mix, float* const slotOut[kSlots], int n);
 	void renderSplitStereo(float* left, float* right, float* const slotLeft[kSlots], float* const slotRight[kSlots], int n);
 
+	/// **ONE CALL IN STAGES.** `renderMono`/`renderStereo`/`renderSplit*` are `beginCall`, `renderSlots(kSlots - 1, 0)` and `endCall`. A caller that must do something between slots (run a lane's devices on a
+	/// slot that a later slot takes from) renders the slots in stages: `beginCall` once (the ramp, the masks, the mips: what is per call), `renderSlots(hi, lo)` as often as it likes over ranges that
+	/// together go from the highest slot down to 0, each slot once and in that order, then `endCall` once (the decimation and the silent tail). The result is the call's, to the bit, however the slots were staged.
+	/// `beginCall` returns false for a call of fewer than four host samples (nothing then is rendered, and the other two do nothing). `n` is cut to a multiple of four, at most `kMaxHost`.
+	bool beginCall(float* left, float* right, int n, bool stereo, bool split);
+	void renderSlots(int hi, int lo);
+	void endCall();
+
 private:
 	struct SlotLive {
 		Kind kind = Kind::Off;
@@ -168,6 +176,30 @@ private:
 	};
 	[[nodiscard]] Live liveOf(const Controls& c) const;
 	void render(float* left, float* right, int n, bool stereo, bool split = false);
+	/// WHAT ONE CALL KEEPS BETWEEN ITS STAGES: its size and masks, what each slot is this call, and the buffers the slots render into (members, so a call in stages and the voice itself allocate nothing).
+	struct CallState {
+		bool active = false;
+		bool stereo = false;
+		bool wide = false;
+		bool steady = true;
+		int n = 0;
+		int inner = 0;
+		uint8_t splitMask = 0;
+		uint8_t fmMask = 0;
+		uint8_t arMask = 0;
+		float* left = nullptr;
+		float* right = nullptr;
+		std::array<Kind, kSlots> kind {};
+		std::array<bool, kSlots> used {};
+		std::array<bool, kSlots> source {};
+		std::array<bool, kSlots> dep {};
+		std::array<float, kSlots> scale { 1.0f, 1.0f, 1.0f, 1.0f };
+		std::array<int, kSlots> mip {};
+		alignas(16) std::array<std::array<std::array<float, kMaxInner>, 2>, kSlots> buf {}; // [slot][ear]
+		alignas(16) std::array<float, kMaxInner> mixL {}, mixR {};
+		alignas(16) std::array<std::array<float, kMaxInner>, kSlots> slotMixL {}, slotMixR {};
+	};
+	CallState call_;
 	uint8_t splitMask_ = 0;
 	std::array<float, kSlots> slotPeak_ {};
 	std::array<float*, kSlots> splitOutL_ {};

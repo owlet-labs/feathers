@@ -247,10 +247,19 @@ void Voice::renderStereo(float* left, float* right, int n) {
 }
 
 void Voice::render(float* left, float* right, int n, bool stereo, bool split) {
+	if (!beginCall(left, right, n, stereo, split)) {
+		return;
+	}
+	renderSlots(kSlots - 1, 0);
+	endCall();
+}
+
+bool Voice::beginCall(float* left, float* right, int n, bool stereo, bool split) {
+	call_.active = false;
 	const uint8_t splitMask = split ? splitMask_ : static_cast<uint8_t>(0);
 	n = std::clamp(n - n % 4, 0, kMaxHost);
 	if (n == 0) {
-		return;
+		return false;
 	}
 	const int inner = n * kOversample;
 	// THE CONTROLS AT EACH HOST SAMPLE: a ramp is in host samples from the change, so the result does not depend on how calls were chopped. With no ramp running (the usual
@@ -359,15 +368,15 @@ void Voice::render(float* left, float* right, int n, bool stereo, bool split) {
 		lastFmScale_[st] = scale[st];
 	}
 
-	alignas(16) std::array<std::array<std::array<float, kMaxInner>, 2>, kSlots> buf; // [slot][ear]
-	alignas(16) std::array<float, kMaxInner> mixL, mixR;
-	const double innerHz = 1.0 / innerRate_;
+	std::array<float, kMaxInner>& mixL = call_.mixL;
+	std::array<float, kMaxInner>& mixR = call_.mixR;
 	std::fill_n(mixL.data(), inner, 0.0f);
 	if (wide) {
 		std::fill_n(mixR.data(), inner, 0.0f);
 	}
 	// THE SLOTS KEPT APART get a mix of their own each (zeroed here, filled by the slot's render, decimated below).
-	alignas(16) std::array<std::array<float, kMaxInner>, kSlots> slotMixL, slotMixR;
+	std::array<std::array<float, kMaxInner>, kSlots>& slotMixL = call_.slotMixL;
+	std::array<std::array<float, kMaxInner>, kSlots>& slotMixR = call_.slotMixR;
 	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
 		if (((splitMask >> i) & 1u) != 0) {
 			std::fill_n(slotMixL[i].data(), inner, 0.0f);
@@ -376,8 +385,56 @@ void Voice::render(float* left, float* right, int n, bool stereo, bool split) {
 	}
 
 
+	// WHAT THE SLOTS' RENDERS AND THE END OF THE CALL READ, kept for them (`renderSlots`, `endCall`).
+	call_.left = left;
+	call_.right = right;
+	call_.n = n;
+	call_.inner = inner;
+	call_.stereo = stereo;
+	call_.wide = wide;
+	call_.steady = steady;
+	call_.splitMask = splitMask;
+	call_.kind = kind;
+	call_.fmMask = fmMask;
+	call_.arMask = arMask;
+	call_.used = used;
+	call_.source = source;
+	call_.dep = dep;
+	call_.scale = scale;
+	call_.mip = mip;
+	call_.active = true;
+	return true;
+}
+
+void Voice::renderSlots(int hi, int lo) {
+	if (!call_.active) {
+		return;
+	}
+	const int n = call_.n;
+	const int inner = call_.inner;
+	const bool steady = call_.steady;
+	const bool wide = call_.wide;
+	const uint8_t splitMask = call_.splitMask;
+	const std::array<Kind, kSlots>& kind = call_.kind;
+	const std::array<bool, kSlots>& used = call_.used;
+	const std::array<bool, kSlots>& source = call_.source;
+	const std::array<bool, kSlots>& dep = call_.dep;
+	const std::array<float, kSlots>& scale = call_.scale;
+	const std::array<int, kSlots>& mip = call_.mip;
+	const uint8_t fmMask = call_.fmMask;
+	const uint8_t arMask = call_.arMask;
+	const auto hasFm = [&](int to, int from) { return ((fmMask >> routeIndex(to, from)) & 1u) != 0; };
+	const auto hasAmRing = [&](int to, int from) { return ((arMask >> routeIndex(to, from)) & 1u) != 0; };
+	std::array<Live, kMaxHost>& live = live_;
+	const auto at = [&](int host) -> const Live& { return steady ? to_ : live[static_cast<size_t>(host)]; };
+	auto& buf = call_.buf;
+	auto& mixL = call_.mixL;
+	auto& mixR = call_.mixR;
+	auto& slotMixL = call_.slotMixL;
+	auto& slotMixR = call_.slotMixR;
+	const double innerHz = 1.0 / innerRate_;
 	// THE SLOTS, D BACK TO A: a slot takes only from later ones, so what it takes is already rendered.
-	for (int i = kSlots - 1; i >= 0; --i) {
+	for (int i = hi; i >= lo; --i) {
 		const size_t si = static_cast<size_t>(i);
 		if (kind[si] == Kind::Off) {
 			continue;
@@ -480,6 +537,24 @@ void Voice::render(float* left, float* right, int n, bool stereo, bool split) {
 			phase_[si] = phEnd;
 		}
 	}
+}
+
+void Voice::endCall() {
+	if (!call_.active) {
+		return;
+	}
+	call_.active = false;
+	const int n = call_.n;
+	const bool stereo = call_.stereo;
+	const bool wide = call_.wide;
+	const uint8_t splitMask = call_.splitMask;
+	const std::array<bool, kSlots>& used = call_.used;
+	float* const left = call_.left;
+	float* const right = call_.right;
+	auto& mixL = call_.mixL;
+	auto& mixR = call_.mixR;
+	auto& slotMixL = call_.slotMixL;
+	auto& slotMixR = call_.slotMixR;
 	// NOTHING IN THE MIX: the decimators ring out, and then the output is exactly zero (no decimation, state cleared once).
 	// THE SLOTS KEPT APART, each through a decimator of its own (a slot out of the mix rings out its tail, then is exactly zero).
 	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {

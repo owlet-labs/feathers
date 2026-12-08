@@ -10679,3 +10679,83 @@ TEST_CASE("CHORUS sweep outputs: under Poly each held note reads its own instanc
 		}
 	}
 }
+
+TEST_CASE("CHORUS Poly in a stereo voice chunk: Wide's wet is the same in opposite polarity per ear, a Poly Chorus has a left and a right, and a patch without one stays on its road") {
+	namespace chr = feathers::fx::chorus;
+	constexpr uint32_t kFrames = 16384;
+	constexpr int16_t kKeyG4 = 67;
+	struct Out {
+		std::vector<float> l;
+		std::vector<float> r;
+		bool stereoChunk = false;
+		uint32_t fanOut = 0;
+	};
+	const auto play = [&](bool withChorus, bool poly, chr::Mode mode, float mix, bool filterOn) {
+		Rig rig;
+		rig.expectMono = false; // the width is the point
+		rig.setFilter(feathers::fx::filter::Param::Enabled, filterOn ? 1.0 : 0.0);
+		if (filterOn) {
+			rig.setFilter(feathers::fx::filter::Param::Cutoff, std::log2(1500.0));
+		}
+		if (withChorus) {
+			REQUIRE(feathers::addFxDevice(&rig.chain, chr::kTraits.tag) == 1);
+			chr::Settings s;
+			s.poly = poly;
+			s.mode = mode;
+			s.mix = mix;
+			s.depth = 0.6f;
+			rig.chain.device[1].row = feathers::toDeviceRow(chr::kTraits.tag, feathers::identityOf(rig.chain.device[1].row), chr::rowOf(s));
+			rig.publishChain();
+		}
+		Out out;
+		out.l = rig.play({ noteOn(0, kKeyC4, 1), noteOn(0, kKeyG4, 2) }, kFrames, 256);
+		out.r = rig.lastRight;
+		out.stereoChunk = rig.synth.lastChunkStereoForTest();
+		out.fanOut = rig.synth.laneForTest().engineForTest().planSummary().fanOut;
+		return out;
+	};
+	const auto peakOver = [&](const std::vector<float>& a, const std::vector<float>& b, size_t from) {
+		float p = 0.0f;
+		for (size_t i = from; i < a.size(); ++i) {
+			p = std::max(p, std::abs(a[i] - b[i]));
+		}
+		return p;
+	};
+
+	// A PLAIN MONO PATCH IS MONO, AND STAYS ON THE MONO ROAD with a bus chorus in it.
+	const Out plain = play(false, false, chr::Mode::Chorus, 0.5f, false);
+	CHECK_FALSE(plain.stereoChunk);
+	CHECK(plain.l == plain.r);
+	CHECK_FALSE(play(true, false, chr::Mode::Chorus, 0.5f, false).stereoChunk);
+
+	// POLY WIDE: the dry is the plain patch's (Mix 0, mono), the wet is what Mix 1 adds, and it is one signal with opposite signs in the ears.
+	const Out dry = play(true, true, chr::Mode::Wide, 0.0f, false);
+	const Out wide = play(true, true, chr::Mode::Wide, 1.0f, false);
+	CHECK(wide.stereoChunk);
+	CHECK(dry.l == dry.r);
+	float worstSum = 0.0f;
+	float wetL = 0.0f;
+	float wetR = 0.0f;
+	for (size_t i = 4096; i < kFrames; ++i) {
+		const float l = wide.l[i] - dry.l[i];
+		const float r = wide.r[i] - dry.r[i];
+		worstSum = std::max(worstSum, std::abs(l + r));
+		wetL = std::max(wetL, std::abs(l));
+		wetR = std::max(wetR, std::abs(r));
+	}
+	CHECK(worstSum < 1.0e-6f);
+	// NOT VACUOUS: there is a wet, in each ear.
+	CHECK(wetL > 0.01f);
+	CHECK(wetR > 0.01f);
+
+	// POLY CHORUS: the ears differ (Offset 90 degrees), and with Mix 0 they do not.
+	const Out chorus = play(true, true, chr::Mode::Chorus, 1.0f, false);
+	CHECK(chorus.stereoChunk);
+	CHECK(peakOver(chorus.l, chorus.r, 4096) > 0.01f);
+	CHECK(peakOver(dry.l, dry.r, 4096) == 0.0f);
+
+	// A POLY CHORUS AFTER A BUS DEVICE IS A FAN-OUT, which asks nothing of the voice chunk: the road is the mono one.
+	const Out fan = play(true, true, chr::Mode::Chorus, 1.0f, true);
+	CHECK(fan.fanOut == 1u);
+	CHECK_FALSE(fan.stereoChunk);
+}

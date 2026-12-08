@@ -3896,6 +3896,9 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 		// **A STEREO-LIVE CONTROL IN A VOICE NEEDS A RIGHT CHANNEL TO PUT IT IN** (backlog KU): the host's chunk choice
 		// reads this, or a mono chunk hands `processMono` a voice whose right ear has nowhere to go.
 		anyPerVoiceStereo_ = anyPerVoiceStereo_ || slot.stereoLive.any();
+		// **AND A DEVICE WHOSE OUTPUT IS STEREO BY NATURE** (`Traits::perVoiceStereoOut`, a chorus): its voices render in stereo while it is Poly in the voice stage, whatever else is in the patch.
+		// A fan-out runs over the shared stereo signal and asks nothing of the voice chunk. A patch with no such device keeps the road it had.
+		anyPerVoiceStereo_ = anyPerVoiceStereo_ || (d->traits.perVoiceStereoOut && !slot.fanThisBlock);
 		// THE SETTINGS AND THE CLOCK ONCE PER BLOCK FOR EVERY VOICE — one row, because the row is the
 		// slot's. The note is per voice and per chunk, so it waits for `processVoice`. A voice with no
 		// note this block is simply never processed, and holds settings it will be given again.

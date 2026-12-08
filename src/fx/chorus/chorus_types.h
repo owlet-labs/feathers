@@ -188,6 +188,9 @@ inline constexpr fx::TenantTraits kTraits {
 	// SCHEMA 2: the Seed range narrowed from 65535 to 999 (the range other seeds here use, and one a sweep that walks a stepped control can afford). A stored seed
 	// above 999 clamps to it; every seed from 0 to 999 keeps its meaning, so the migration is the identity.
 	.schema = 2,
+	// ITS OUTPUTS ARE THE AUDIO ROAD'S (the sweep values come from its process calls), so it does not sit in the modulator strip, and under Poly a voice is stereo for it.
+	.outputsFromAudio = true,
+	.perVoiceStereoOut = true,
 };
 
 inline constexpr int16_t kModeControl = static_cast<int16_t>(Param::Mode);

@@ -61,7 +61,7 @@ public:
 	static constexpr float kCardKnobHeight = Knob::columnHeight(kCardKnobDiameter);
 	static constexpr float kWindowKnobDiameter = 38.0f;
 	static constexpr float kWindowKnobHeight = Knob::columnHeight(kWindowKnobDiameter);
-	static constexpr float kCardPlotHeight = 142.0f;
+	static constexpr float kCardPlotHeight = 126.0f;
 	static constexpr float kWindowPlotMinHeight = 200.0f;
 
 	/// THE CARD'S COLUMN, from `top` down, `width` wide from `left`. Returns the bottom of what it placed.

@@ -562,12 +562,48 @@ TEST_CASE("fm source: the grouped voice reports the slope bound of the sender it
 		wideA.process(a, up[static_cast<size_t>(4 * k)], up[static_cast<size_t>(4 * k + 1)]);
 		wideB.process(b, up[static_cast<size_t>(4 * k + 2)], up[static_cast<size_t>(4 * k + 3)]);
 	}
-	// The last call was group 32..63 (the call of 64 is two of 32): its largest step, from the sample before it.
+	// The last call was samples 32..63, the second window: the bound in force is the FIRST window's largest step (from silence), whole.
 	float worst = 0.0f;
-	for (size_t j = 4 * 32; j < up.size(); ++j) {
-		worst = std::max(worst, std::abs(up[j] - up[j - 1]));
+	for (size_t j = 0; j < 4 * 32; ++j) {
+		worst = std::max(worst, std::abs(up[j] - (j == 0 ? 0.0f : up[j - 1])));
 	}
 	CHECK(g.externalSlopeForTest(1) == worst);
 	CHECK(worst > 0.01f);
 	CHECK(g.deviationForTest(0) == doctest::Approx(static_cast<double>(0.3f) * static_cast<double>(worst) * 192000.0).epsilon(1e-9));
+}
+
+TEST_CASE("fm source: a sender whose slope grows across the 70 kHz threshold sounds the same bit for bit whatever the host cuts, because the slope bound is the voice's own window's") {
+	// A 12 kHz sender whose amplitude ramps 0 to 1 over the run, at index 2: its deviation passes 70 kHz about halfway, so the index scale and the mip both change mid-run.
+	const fmx::Controls c = senderPatch(2.0f);
+	const auto run = [&](int cut, float* firstScale, float* lastScale) {
+		fs::GroupedVoice g;
+		g.begin(c, kRate, 480.0, 7);
+		std::vector<float> out(kExtTotal, 0.0f);
+		long next = 0;
+		for (int at = 0; at < kExtTotal; at += cut) {
+			const int n = std::min(cut, kExtTotal - at);
+			g.renderStagedAdd(out.data() + at, nullptr, n, false, 2, [&](int, int count, float* host) {
+				for (int k = 0; k < count; ++k, ++next) {
+					host[k] = senderAt(next, 12000.0, static_cast<float>(next) / static_cast<float>(kExtTotal));
+				}
+			});
+			if (at == 256 && firstScale != nullptr) {
+				*firstScale = g.fmScaleForTest(0);
+			}
+		}
+		*lastScale = g.fmScaleForTest(0);
+		return out;
+	};
+	float early = 0.0f, late = 0.0f, ignore = 0.0f;
+	const std::vector<float> want = run(256, &early, &late);
+	// THE THRESHOLD IS CROSSED: the scale was 1 early and is well under 1 at the end (so the cases below compare a run where the bound mattered).
+	CHECK(early == 1.0f);
+	CHECK(late < 0.8f);
+	for (const int cut : { 1, 7, 100, 4 }) {
+		CAPTURE(cut);
+		float l = 0.0f;
+		CHECK(run(cut, nullptr, &l) == want);
+		CHECK(l == late);
+	}
+	(void)ignore;
 }

@@ -278,21 +278,26 @@ private:
 	/// ONE GROUP OF A STAGED CALL: the slots from the top down, a slot from outside asked of `produce` and upsampled when the call reaches it.
 	template <class Produce>
 	void renderStaged(float* left, float* right, int n, bool stereo, uint8_t senders, Produce& produce) {
-		if (!voice_.beginCall(left, right, n, stereo, false)) {
-			return;
-		}
-		for (int slot = fmx::kSlots - 1; slot >= 0; --slot) {
-			const size_t si = static_cast<size_t>(slot);
-			if (((senders >> slot) & 1u) != 0) {
-				produce(slot, n, host_[si].data());
-				up_[si].process(host_[si].data(), ext4_[si].data(), n);
-				voice_.setExternal(slot, ext4_[si].data());
+		// CUT AT THE VOICE'S WINDOWS of the slope bound, so the bound in force never depends on how the calls came.
+		for (int done = 0; done < n;) {
+			const int m = std::min(n - done, voice_.hostRoomInWindow());
+			if (!voice_.beginCall(left + done, right != nullptr ? right + done : nullptr, m, stereo, false)) {
+				return;
 			}
-			else {
-				voice_.renderSlots(slot, slot);
+			for (int slot = fmx::kSlots - 1; slot >= 0; --slot) {
+				const size_t si = static_cast<size_t>(slot);
+				if (((senders >> slot) & 1u) != 0) {
+					produce(slot, m, host_[si].data());
+					up_[si].process(host_[si].data(), ext4_[si].data(), m);
+					voice_.setExternal(slot, ext4_[si].data());
+				}
+				else {
+					voice_.renderSlots(slot, slot);
+				}
 			}
+			voice_.endCall();
+			done += m;
 		}
-		voice_.endCall();
 	}
 
 	fmx::Voice voice_;

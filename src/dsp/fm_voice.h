@@ -163,14 +163,20 @@ public:
 	/// GIVE IT A KIND OTHER THAN Off (Basic at Level 0 will do): the routes from an Off slot are dropped when the controls are taken.
 	void setExternalSenders(uint8_t mask) noexcept { extMask_ = mask; }
 	/// Between `beginCall` and the `renderSlots` that reach a receiver of `slot`: its signal for this call, `4 n` samples (`n` as `beginCall` cut it), one channel for both ears. The pointer is read until `endCall`.
-	/// The slope bound is measured here: deviation = FM index x the most the signal moves in one inner step x the inner rate, which stands in for the sender's frequency in the receivers' mip and 70 kHz scale.
+	/// THE SLOPE BOUND stands in for the sender's frequency in the receivers' mip and 70 kHz scale: deviation = FM index x the most the signal moves in one inner step x the inner rate.
+	/// It must not depend on how the host cut its blocks, so it is measured over WINDOWS of `kExtWindow` host samples counted from the voice's own start (a call never straddles one: `beginCall`
+	/// cuts it at the edge, and `hostRoomInWindow` says how many samples are left), and the bound in force for a window is the LARGEST STEP OF THE WINDOW BEFORE IT, whole. So it lags the signal by
+	/// one window (32 host samples, 0.67 ms at 48 kHz) and is zero for the first window of a note; in return every call inside a window, however short, uses the same bound.
 	void setExternal(int slot, const float* m4x);
+	static constexpr int kExtWindow = 32;
+	[[nodiscard]] int hostRoomInWindow() const noexcept { return kExtWindow - windowPos_; }
 	/// TEST ONLY: the most the external signal of `slot` moved in one inner step this call, and the deviation (Hz) the last call took for the receiver `slot`'s mip and scale.
 	[[nodiscard]] float externalSlopeForTest(int slot) const { return call_.extSlope[static_cast<size_t>(slot)]; }
 	[[nodiscard]] double deviationForTest(int slot) const { return lastDeviation_[static_cast<size_t>(slot)]; }
 
 private:
 	void refreshReceiver(int to);
+	void resetExternal();
 	struct SlotLive {
 		Kind kind = Kind::Off;
 		ShapesWeights w {};
@@ -222,6 +228,9 @@ private:
 	uint8_t splitMask_ = 0;
 	uint8_t extMask_ = 0;
 	std::array<float, kSlots> extLast_ {}; // the last inner sample of each external signal, so the slope is measured across calls
+	std::array<float, kSlots> extWindowMax_ {}; // the largest step so far in the window under way
+	std::array<float, kSlots> extBound_ {};     // the largest step of the window before: the bound in force
+	int windowPos_ = 0;                         // host samples into the window
 	std::array<double, kSlots> lastDeviation_ {};
 	std::array<float, kSlots> slotPeak_ {};
 	std::array<float*, kSlots> splitOutL_ {};

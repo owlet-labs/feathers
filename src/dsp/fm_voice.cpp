@@ -157,7 +157,7 @@ void Voice::reset() {
 	silentHost_ = 0;
 	decimatorsCleared_ = false;
 	slotSilentHost_.fill(0);
-	extLast_.fill(0.0f);
+	resetExternal();
 	for (size_t i = 0; i < decSlotL_.size(); ++i) {
 		decSlotL_[i].reset();
 		decSlotR_[i].reset();
@@ -185,7 +185,7 @@ void Voice::noteOn(double hz, uint32_t seed) {
 	silentHost_ = 0;
 	decimatorsCleared_ = false;
 	slotSilentHost_.fill(0);
-	extLast_.fill(0.0f);
+	resetExternal();
 	for (size_t i = 0; i < decSlotL_.size(); ++i) {
 		decSlotL_[i].reset();
 		decSlotR_[i].reset();
@@ -216,6 +216,13 @@ void Voice::setControls(const Controls& c) {
 void Voice::renderMono(float* out, int n) {
 	rightStale_ = true;
 	render(out, nullptr, n, false);
+}
+
+void Voice::resetExternal() {
+	extLast_.fill(0.0f);
+	extWindowMax_.fill(0.0f);
+	extBound_.fill(0.0f);
+	windowPos_ = 0;
 }
 
 void Voice::setSplitOutputs(float* const slotLeft[kSlots], float* const slotRight[kSlots]) {
@@ -269,6 +276,9 @@ bool Voice::beginCall(float* left, float* right, int n, bool stereo, bool split)
 	}
 	const uint8_t splitMask = split ? splitMask_ : static_cast<uint8_t>(0);
 	n = std::clamp(n - n % 4, 0, kMaxHost);
+	if (extMask_ != 0) {
+		n = std::min(n, kExtWindow - windowPos_); // a call never straddles a window of the slope bound (see `setExternal`)
+	}
 	if (n == 0) {
 		return false;
 	}
@@ -434,13 +444,14 @@ void Voice::setExternal(int slot, const float* m4x) {
 	call_.extPtr[s] = m4x;
 	// THE SLOPE BOUND, once over the call's whole 4x buffer (the sample before it is the last of the call before): the most the signal moves in one inner step.
 	float prev = extLast_[s];
-	float worst = 0.0f;
+	float worst = extWindowMax_[s];
 	for (int j = 0; j < call_.inner; ++j) {
 		worst = std::max(worst, std::fabs(m4x[j] - prev));
 		prev = m4x[j];
 	}
 	extLast_[s] = prev;
-	call_.extSlope[s] = worst;
+	extWindowMax_[s] = worst;
+	call_.extSlope[s] = extBound_[s]; // the bound in force is the last window's, whole: the same for every call inside this window
 }
 
 void Voice::refreshReceiver(int to) {
@@ -627,6 +638,13 @@ void Voice::endCall() {
 	}
 	call_.active = false;
 	const int n = call_.n;
+	// THE WINDOW OF THE SLOPE BOUND moves with the voice's own sample count: when one is complete its largest step becomes the bound for the next.
+	windowPos_ += n;
+	if (windowPos_ >= kExtWindow) {
+		windowPos_ = 0;
+		extBound_ = extWindowMax_;
+		extWindowMax_.fill(0.0f);
+	}
 	const bool stereo = call_.stereo;
 	const bool wide = call_.wide;
 	const uint8_t splitMask = call_.splitMask;

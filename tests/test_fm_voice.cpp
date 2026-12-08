@@ -997,7 +997,10 @@ TEST_CASE("an external modulator: the slope bound is index x the most the signal
 		ramp[j] = static_cast<float>(j + 1) / 1024.0f; // the first step from the voice's silence is 2^-10 too
 	}
 	const ExtRun r = renderExt(extPatch(kExtIndex), ramp, kHost, { 32 });
-	for (size_t k = 0; k < 8; ++k) {
+	// THE BOUND IN FORCE IS THE WINDOW BEFORE'S (32 host samples = one call here): nothing in the first window of a note, the ramp's step after.
+	CHECK(r.slope[0] == 0.0f);
+	CHECK(r.deviation[0] == 0.0);
+	for (size_t k = 1; k < 8; ++k) {
 		CHECK(r.slope[k] == doctest::Approx(1.0 / 1024.0).epsilon(1e-6));
 		CHECK(r.deviation[k] == doctest::Approx(index * (1.0 / 1024.0) * kInnerRate).epsilon(1e-5));
 		CHECK(r.scale[k] == 1.0f); // 56 Hz of deviation: far under the cap

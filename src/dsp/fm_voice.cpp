@@ -77,7 +77,7 @@ Voice::Live Voice::liveOf(const Controls& c) const {
 		s.kind = sc.kind;
 		s.level = sc.kind == Kind::Off ? 0.0f : sc.level;
 		s.w = normaliseShapes(sc.shapes);
-		if (sc.kind == Kind::Basic) {
+		if (sc.kind == Kind::Basic || sc.kind == Kind::Table) {
 			const double coarse = c.snap ? snapSemitones(static_cast<double>(sc.coarseSemitones)) : static_cast<double>(sc.coarseSemitones);
 			s.ratio = static_cast<float>(std::exp2((coarse + static_cast<double>(sc.fineCents) / 100.0) / 12.0));
 		}
@@ -87,6 +87,7 @@ Voice::Live Voice::liveOf(const Controls& c) const {
 		const double corner = std::min(cornerHz(sc.color), 0.45 * innerRate_);
 		s.noiseCoef = static_cast<float>(1.0 - std::exp(-kTwoPi * corner / innerRate_));
 		// A one-pole of white noise has variance coef / (2 - coef) of the white's: restore it, then set the level every colour shares.
+		s.position = std::clamp(sc.position, 0.0f, 1.0f);
 		s.noiseGain = static_cast<float>(std::sqrt((2.0 - static_cast<double>(s.noiseCoef)) / static_cast<double>(s.noiseCoef)) * 0.6);
 	}
 	// A ROUTE FROM AN OFF SLOT IS NOTHING (it has no signal), and FM into a Noise slot is nothing (it has no phase): both are zero here, so the render and the idle test read the truth.
@@ -131,6 +132,7 @@ Live blendLive(const Live& a, const Live& b, float t) {
 		s.ratio = mixf(x.ratio, y.ratio, t);
 		s.noiseCoef = mixf(x.noiseCoef, y.noiseCoef, t);
 		s.noiseGain = mixf(x.noiseGain, y.noiseGain, t);
+		s.position = mixf(x.position, y.position, t);
 	}
 	for (size_t r = 0; r < a.route.size(); ++r) {
 		o.route[r] = { mixf(a.route[r].fm, b.route[r].fm, t), mixf(a.route[r].am, b.route[r].am, t), mixf(a.route[r].ring, b.route[r].ring, t) };
@@ -299,7 +301,7 @@ bool Voice::beginCall(float* left, float* right, int n, bool stereo, bool split)
 		for (int host = 0; host < n; ++host) {
 			const Live& l = at(host);
 			trace_->push_back(probe_ == Probe::RouteFm ? l.route[i].fm : probe_ == Probe::RouteAm ? l.route[i].am : probe_ == Probe::RouteRing ? l.route[i].ring
-			                  : probe_ == Probe::Master ? l.master : probe_ == Probe::Width ? l.width : probe_ == Probe::Level ? l.s[i].level : probe_ == Probe::Ratio ? l.s[i].ratio : l.s[i].w.saw);
+			                  : probe_ == Probe::Master ? l.master : probe_ == Probe::Width ? l.width : probe_ == Probe::Level ? l.s[i].level : probe_ == Probe::Ratio ? l.s[i].ratio : probe_ == Probe::Position ? l.s[i].position : l.s[i].w.saw);
 		}
 	}
 	rampDone_ = std::min(rampLength_, rampDone_ + n);
@@ -389,7 +391,7 @@ bool Voice::beginCall(float* left, float* right, int n, bool stereo, bool split)
 			scale[st] = static_cast<float>(std::clamp((kFmTopCapHz - freqHz[st]) / deviation, 0.0, 1.0));
 			top = std::min(freqHz[st] + deviation * static_cast<double>(scale[st]), kFmTopCapHz);
 		}
-		mip[st] = kind[st] == Kind::Basic ? shapesMipFor(top, hostRate_) : 0;
+		mip[st] = kind[st] == Kind::Basic || kind[st] == Kind::Table ? shapesMipFor(top, hostRate_) : 0;
 		lastMip_[st] = mip[st];
 		lastFmScale_[st] = scale[st];
 	}
@@ -475,7 +477,7 @@ void Voice::refreshReceiver(int to) {
 		top = std::min(f + deviation * static_cast<double>(sc), kFmTopCapHz);
 	}
 	call_.scale[st] = sc;
-	call_.mip[st] = call_.kind[st] == Kind::Basic ? shapesMipFor(top, hostRate_) : 0;
+	call_.mip[st] = call_.kind[st] == Kind::Basic || call_.kind[st] == Kind::Table ? shapesMipFor(top, hostRate_) : 0;
 	lastMip_[st] = call_.mip[st];
 	lastFmScale_[st] = sc;
 }
@@ -569,6 +571,14 @@ void Voice::renderSlots(int hi, int lo) {
 			float* const mixAlso = apart ? slotMixR[si].data() : mixR.data();
 			const bool alsoRight = ear == 0 && wide && !dep[si]; // a slot the ears agree on goes into both
 			const bool store = source[si];
+			// A TABLE SLOT'S FRAMES, once a call: the set the controls hold (null reads as silence), the mip the call chose, and the row length that mip has.
+			const bool isTable = kind[si] == Kind::Table;
+			const TableSet* const tab = isTable ? target_.slot[si].table : nullptr;
+			const int tabFrames = tab != nullptr ? tab->frames() : 0;
+			const int tabLen = TableSet::mipLength(mip[si]);
+			const float* rowA = nullptr;
+			const float* rowB = nullptr;
+			float tabW = 0.0f;
 			const uint64_t incSteady = kind[si] == Kind::Noise || !steady ? 0 : fixedStep(noteHz_ * static_cast<double>(to_.s[si].ratio) * innerHz);
 			for (int h = 0; h < n; ++h) {
 				const Live& l = at(h);
@@ -577,6 +587,18 @@ void Voice::renderSlots(int hi, int lo) {
 				const uint64_t inc = kind[si] == Kind::Noise ? 0 : steady ? incSteady : fixedStep(noteHz_ * static_cast<double>(sl.ratio) * innerHz);
 				const float gain = sl.level * l.master;
 				float heard = 0.0f;
+				if (tabFrames > 0) {
+					// THE FRAME PAIR AND ITS WEIGHT at this host sample's Position; one frame has no pair and ignores Position.
+					int fa = 0;
+					tabW = 0.0f;
+					if (tabFrames > 1) {
+						const double at01 = static_cast<double>(sl.position) * static_cast<double>(tabFrames - 1);
+						fa = std::min(static_cast<int>(at01), tabFrames - 2);
+						tabW = static_cast<float>(at01 - static_cast<double>(fa));
+					}
+					rowA = tab->row(fa, mip[si]);
+					rowB = tabW != 0.0f ? tab->row(fa + 1, mip[si]) : rowA;
+				}
 				for (int k = 0; k < kOversample; ++k) {
 					const size_t j = static_cast<size_t>(4 * h + k);
 					float a;
@@ -597,7 +619,19 @@ void Voice::renderSlots(int hi, int lo) {
 							}
 							p += static_cast<double>(polarity * scale[si] * m);
 						}
-						a = kind[si] == Kind::Sub ? fm::evalCarrier(p) : anyFm ? evalShapes(sl.w, mip[si], p) : evalShapesUnit(sl.w, mip[si], p);
+						if (isTable) {
+							if (tabFrames > 0) {
+								const double wrapped = anyFm ? p - std::floor(p) : p;
+								const float x = shapes_detail::lerpAt(rowA, tabLen, wrapped);
+								a = tabW != 0.0f ? x * (1.0f - tabW) + shapes_detail::lerpAt(rowB, tabLen, wrapped) * tabW : x;
+							}
+							else {
+								a = 0.0f;
+							}
+						}
+						else {
+							a = kind[si] == Kind::Sub ? fm::evalCarrier(p) : anyFm ? evalShapes(sl.w, mip[si], p) : evalShapesUnit(sl.w, mip[si], p);
+						}
 					}
 					if (anyAr) {
 						for (int from = i + 1; from < kSlots; ++from) {

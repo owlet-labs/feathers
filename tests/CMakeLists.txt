@@ -450,6 +450,11 @@ target_link_libraries(test_fm_voice PRIVATE feathers-dsp feathers-warnings)
 target_include_directories(test_fm_voice PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME fm-voice COMMAND test_fm_voice)
 
+add_executable(test_wavetable test_wavetable.cpp)
+target_link_libraries(test_wavetable PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(test_wavetable PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME wavetable COMMAND test_wavetable)
+
 # THE FM VOICE'S COST per slot (run by hand on a quiet host; prints a median per configuration).
 add_executable(bench_fm_voice bench_fm_voice.cpp)
 target_link_libraries(bench_fm_voice PRIVATE feathers-dsp feathers-warnings)

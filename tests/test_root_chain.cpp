@@ -21,6 +21,7 @@
 
 #include "backplane/container_bodies.h"
 #include "fx/clip/clip_types.h"
+#include "fx/delay/delay_types.h"
 #include "fx/eq/eq_types.h"
 #include "fx/fmsource/fm_source_types.h"
 #include "plugin/editor_lanes.h"
@@ -368,6 +369,8 @@ struct Road {
 	bool fourSlots = false; // all four oscillators sound, with routes between them, and Width up
 	std::vector<int> notes { 57 };
 	int eqLanes = 0; // bit i: a flat EQ after oscillator i's source
+	bool allOff = false; // every oscillator switched off (its Enabled)
+	const char* deviceTag = nullptr; // the device put after the source in the chosen lanes (null: the EQ)
 	bool strip = false; // Voice Level is left to the strip's envelope, as the plugin's default patch has it (the bridge routes it)
 	int block = 256;
 	int held = 40960;
@@ -425,14 +428,27 @@ Heard throughTheSynth(const Road& road) {
 		route(3, 0, 0.2); // B from C, FM
 		bridge.setDeviceControl(head, static_cast<size_t>(fr::Param::Width), 0.7f);
 	}
+	if (road.allOff) {
+		for (size_t i = 0; i < 4; ++i) {
+			rack::RackBridge* inner = fr::laneOf(surface, i)->bridge();
+			fsrc::Settings off;
+			off.enabled = false;
+						const fsrc::Row row = fsrc::rowOf(off);
+			const DeviceInstanceId source = inner->deviceAtPosition(0);
+			for (size_t f = 0; f < row.size(); ++f) {
+				inner->setField(source, f, row[f]);
+			}
+			inner->drain();
+		}
+	}
 	for (size_t i = 0; i < 4; ++i) {
 		if ((road.eqLanes & (1 << i)) == 0) {
 			continue;
 		}
 		rack::RackBridge* lane = fr::laneOf(surface, i)->bridge();
-		const DeviceInstanceId id = lane->addDevice(fx::eq::kTraits.tag);
+		const DeviceInstanceId id = lane->addDevice(road.deviceTag != nullptr ? road.deviceTag : fx::eq::kTraits.tag);
 		REQUIRE(id != kNoInstance);
-		lane->setField(id, static_cast<size_t>(fx::eq::Param::Enabled), 1.0f);
+		lane->setField(id, 0, 1.0f); // every device's first control is its Enabled
 		lane->drain();
 	}
 	Heard out;
@@ -529,6 +545,53 @@ TEST_CASE("fm rack, real devices, through the synth: a flat EQ in an oscillator'
 		CAPTURE(worst);
 		REQUIRE(peak > 0.02f); // it sounds
 		CHECK(worst < 2.0e-3f * peak);
+	}
+}
+
+TEST_CASE("fm rack, real devices, through the synth: every oscillator off is EXACT silence through any device in the chain, in the note's release and for two seconds after") {
+	struct Dev {
+		const char* name;
+		const char* tag;
+	};
+	for (const Dev dev : { Dev { "flat EQ", fx::eq::kTraits.tag }, Dev { "clipper", fx::clip::kTraits.tag }, Dev { "delay", fx::delay::kTraits.tag } }) {
+		for (const int block : { 1, 7, 32, 256 }) {
+			const std::string what = dev.name;
+			CAPTURE(what);
+			CAPTURE(block);
+			Road road;
+			road.strip = true;
+			road.allOff = true;
+			road.eqLanes = 1;
+			road.deviceTag = dev.tag;
+			road.block = block;
+			{
+				Road bare = road;
+				bare.eqLanes = 0;
+				bare.released = 4096;
+				const Heard none = throughTheSynth(bare);
+				float peakNone = 0.0f;
+				for (const float v : none.left) {
+					peakNone = std::max(peakNone, std::abs(v));
+				}
+				CAPTURE(peakNone);
+				CHECK(peakNone == 0.0f); // with no device at all, all off is silence (the control)
+			}
+			road.held = 8192;
+			road.released = 4096 + 96000;
+			const Heard got = throughTheSynth(road);
+			float worst = 0.0f;
+			size_t at = 0;
+			for (size_t i = 0; i < got.left.size(); ++i) {
+				const float v = std::max(std::abs(got.left[i]), std::abs(got.right[i]));
+				if (v > worst) {
+					worst = v;
+					at = i;
+				}
+			}
+			CAPTURE(worst);
+			CAPTURE(at);
+			CHECK(worst == 0.0f);
+		}
 	}
 }
 

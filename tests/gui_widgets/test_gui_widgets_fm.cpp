@@ -272,7 +272,7 @@ TEST_CASE("fm stage: the card's controls sit inside it and clear of one another,
 					}
 				}
 				REQUIRE(frames.size() >= 2);
-				const float open = std::max(feathers::ui::FmSourceCard::openHeight(kind), feathers::ui::FmSourceCard::warpColumnHeight());
+				const float open = card->laneHeightAt(0.0f);
 				const std::vector<visage::Frame*> list(frames.begin(), frames.end());
 				for (size_t i = 0; i < list.size(); ++i) {
 					const visage::Bounds b = list[i]->bounds();
@@ -403,7 +403,7 @@ TEST_CASE("fm stage: a warp's box offers each type with the lanes it can hear, o
 	CHECK(field(0, fs::Param::Warp1In) == fs::kWarpSourceLaneA + 2);
 	CHECK(box->readout() == "RM from C");
 	box->pick(1 * feathers::ui::FmWarpBox::kStride + fs::kWarpSourceNormal);
-	CHECK(box->readout() == "PM from B (normal)");
+	CHECK(box->readout() == "PM from next");
 	box->pick(0);
 	f.head.lane(0)->drain();
 	CHECK(field(0, fs::Param::Warp1Type) == 0);
@@ -492,7 +492,7 @@ TEST_CASE("fm stage: a wave picture draws the series of the shapes its source's 
 	CHECK(std::equal(sine.begin(), sine.end(), still.begin()));
 }
 
-TEST_CASE("fm stage: the four pitch boxes of the card: Oct and Semi snap to whole numbers by drag, Coarse and Fine are continuous, every one is a modulation target, and they sit two by two in the card") {
+TEST_CASE("fm stage: the four pitch boxes of the card: Oct and Semi snap to whole numbers by drag, Coarse and Fine are continuous, every one is a modulation target, and they stand in one row in an FM lane's card") {
 	FmFixture f;
 	f.kind(0, 1);
 	feathers::ui::FmSourceCard* card = f.card(0);
@@ -506,12 +506,15 @@ TEST_CASE("fm stage: the four pitch boxes of the card: Oct and Semi snap to whol
 		CHECK(boxes[i]->isVisible());
 		CHECK(boxes[i]->label() == names[i]);
 	}
-	// TWO ROWS OF TWO at a card's width: Oct and Semi side by side, Coarse and Fine under them, none overlapping.
-	CHECK(boxes[1]->y() == doctest::Approx(boxes[0]->y()));
-	CHECK(boxes[1]->x() >= boxes[0]->bounds().right());
-	CHECK(boxes[3]->y() == doctest::Approx(boxes[2]->y()));
-	CHECK(boxes[3]->x() >= boxes[2]->bounds().right());
-	CHECK(boxes[2]->y() >= boxes[0]->bounds().bottom());
+	// ONE ROW OF FOUR, in order, none overlapping, each wide enough to read, across the card and under both columns.
+	for (int i = 1; i < 4; ++i) {
+		CHECK(boxes[i]->y() == doctest::Approx(boxes[0]->y()));
+		CHECK(boxes[i]->x() >= boxes[i - 1]->bounds().right());
+	}
+	CHECK(boxes[0]->width() >= feathers::ui::FmSourceCard::kMinPitchBox);
+	CHECK(boxes[3]->bounds().right() > card->warpBoxForTest(0)->x());
+	CHECK(boxes[0]->y() >= card->warpAmountForTest(1)->bounds().bottom());
+	CHECK(boxes[0]->bounds().bottom() <= card->height());
 	// A DRAG UP on each: the whole-number boxes land on whole numbers, the continuous ones need not.
 	for (int i = 0; i < 4; ++i) {
 		feathers::ui::ValueBox& box = *boxes[i];
@@ -659,6 +662,24 @@ TEST_CASE("fm stage: the Oscillator card's content starts at the top of the card
 		REQUIRE(top != nullptr);
 		CHECK(top->y() == doctest::Approx(feathers::ui::FmSourceCard::kTopPad));
 	}
+}
+
+TEST_CASE("fm stage: the editor's tick alone refreshes the lane's cards: a picked warp makes its Amount live, and a changed kind re-lays the card") {
+	FmFixture f;
+	f.kind(1, 1);
+	feathers::ui::FmSourceCard* card = f.card(0); // built and laid out once; from here only the stage's own tick
+	REQUIRE(!card->warpAmountForTest(0)->enabled());
+	card->warpBoxForTest(0)->pick(1 * feathers::ui::FmWarpBox::kStride + fs::kWarpSourceNormal);
+	f.head.lane(0)->drain();
+	f.stage.update();
+	CHECK(card->warpAmountForTest(0)->enabled());
+	f.head.setSource(0, fs::Param::Kind, 1); // Noise
+	f.head.lane(0)->drain();
+	f.stage.update();
+	CHECK(card->widgetForTest(fs::Param::Color)->isVisible());
+	CHECK(!card->widgetForTest(fs::Param::Level)->bounds().overlaps(card->widgetForTest(fs::Param::Color)->bounds()));
+	CHECK(!card->widgetForTest(fs::Param::Sine)->isVisible());
+	CHECK(!card->warpAmountForTest(0)->enabled()); // PM into a Noise is heard by nothing
 }
 
 TEST_CASE("fm root: the bridge seats it in the root chain with the default body, keeps it while the engine is FM, and switches it off, never removes it, when the engine leaves; the lane is untouched") {

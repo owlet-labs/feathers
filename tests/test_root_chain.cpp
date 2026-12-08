@@ -21,6 +21,7 @@
 
 #include "backplane/container_bodies.h"
 #include "fx/clip/clip_types.h"
+#include "fx/delay/delay_types.h"
 #include "fx/eq/eq_types.h"
 #include "fx/fmsource/fm_source_types.h"
 #include "plugin/editor_lanes.h"
@@ -38,6 +39,10 @@
 #include "rack/rack_state.h"
 
 #include <algorithm>
+#include <array>
+#include <complex>
+#include <functional>
+#include <string>
 #include <cstdint>
 #include <cmath>
 #include <cstring>
@@ -355,41 +360,166 @@ TEST_CASE("fm rack, real devices: a flat EQ in an oscillator's chain (a bus devi
 
 namespace {
 
-/// THE WHOLE ROAD, as the plugin runs it: a bridge with the FM root, the synth provisioned from it, a note held then released, rendered in blocks of `block`; with a flat EQ in oscillator A's chain, or without.
-std::vector<float> throughTheSynth(bool withEq, int block, int held, int released) {
+/// A CONFIGURATION OF THE WHOLE ROAD: the sample rate, a stack, the four oscillators sounding with routes and Width, a chord, and where the flat EQ goes.
+struct Road {
+	double rate = 48000.0;
+	int stack = 1;
+	double detuneCents = 0.0;
+	double spread = 0.0;
+	bool fourSlots = false; // all four oscillators sound, with routes between them, and Width up
+	std::vector<int> notes { 57 };
+	int eqLanes = 0; // bit i: a flat EQ after oscillator i's source
+	bool allOff = false; // every oscillator switched off (its Enabled)
+	const char* deviceTag = nullptr; // the device put after the source in the chosen lanes (null: the EQ)
+	bool strip = false; // Voice Level is left to the strip's envelope, as the plugin's default patch has it (the bridge routes it)
+	int block = 256;
+	int held = 40960;
+	int released = 4096;
+};
+
+struct Heard {
+	std::vector<float> left, right;
+};
+
+Heard throughTheSynth(const Road& road) {
+	namespace fsrc = feathers::fx::fmsource;
 	ParamSet params;
 	Synth synth { params };
-	synth.activate(48000.0, 4096);
+	synth.activate(road.rate, 4096);
 	params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm));
 	params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);
-	params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
+	if (!road.strip) {
+		params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
+	}
+	params.setBase(static_cast<clap_id>(ParamId::VoiceCount), 16.0);
+	params.setBase(static_cast<clap_id>(ParamId::StackCount), static_cast<double>(road.stack));
+	params.setBase(static_cast<clap_id>(ParamId::StackDetune), road.detuneCents);
+	params.setBase(static_cast<clap_id>(ParamId::StackSpread), road.spread);
 	ParamBridge bridge;
 	REQUIRE(bridge.provisionRoot(true));
 	(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
 	(void)publishEditorLanes(bridge, params, synth);
-	void* surface = bridge.fxBodies().surfaceOf(bridge.rootDevice());
+	const DeviceInstanceId head = bridge.rootDevice();
+	void* surface = bridge.fxBodies().surfaceOf(head);
 	REQUIRE(surface != nullptr);
-	if (withEq) {
-		rack::RackBridge* lane = fr::laneOf(surface, 0)->bridge();
-		const DeviceInstanceId id = lane->addDevice(fx::eq::kTraits.tag);
+	if (road.fourSlots) {
+		std::array<fsrc::Settings, 4> lane {};
+		lane[0].saw = 1.0f;
+		lane[0].level = 0.6f;
+		lane[1].coarse = 12.0f;
+		lane[1].level = 0.4f;
+		lane[2].kind = static_cast<int>(fsrc::Kind::Noise);
+		lane[2].level = 0.1f;
+		lane[3].kind = static_cast<int>(fsrc::Kind::Sub);
+		lane[3].level = 0.3f;
+		for (size_t i = 0; i < 4; ++i) {
+			rack::RackBridge* inner = fr::laneOf(surface, i)->bridge();
+			const DeviceInstanceId source = inner->deviceAtPosition(0);
+			const fsrc::Row row = fsrc::rowOf(lane[i]);
+			for (size_t f = 0; f < row.size(); ++f) {
+				inner->setField(source, f, row[f]);
+			}
+			inner->drain();
+		}
+		const auto route = [&](size_t pair, size_t kind, double v) { bridge.setDeviceControl(head, static_cast<size_t>(fr::routeParam(pair, kind)), static_cast<float>(v)); };
+		route(0, 0, 0.6); // A from B, FM
+		route(1, 1, 0.3); // A from C, AM
+		route(2, 2, 0.3); // A from D, ring
+		route(3, 0, 0.2); // B from C, FM
+		bridge.setDeviceControl(head, static_cast<size_t>(fr::Param::Width), 0.7f);
+	}
+	if (road.allOff) {
+		for (size_t i = 0; i < 4; ++i) {
+			rack::RackBridge* inner = fr::laneOf(surface, i)->bridge();
+			fsrc::Settings off;
+			off.enabled = false;
+						const fsrc::Row row = fsrc::rowOf(off);
+			const DeviceInstanceId source = inner->deviceAtPosition(0);
+			for (size_t f = 0; f < row.size(); ++f) {
+				inner->setField(source, f, row[f]);
+			}
+			inner->drain();
+		}
+	}
+	for (size_t i = 0; i < 4; ++i) {
+		if ((road.eqLanes & (1 << i)) == 0) {
+			continue;
+		}
+		rack::RackBridge* lane = fr::laneOf(surface, i)->bridge();
+		const DeviceInstanceId id = lane->addDevice(road.deviceTag != nullptr ? road.deviceTag : fx::eq::kTraits.tag);
 		REQUIRE(id != kNoInstance);
-		lane->setField(id, static_cast<size_t>(fx::eq::Param::Enabled), 1.0f);
+		lane->setField(id, 0, 1.0f); // every device's first control is its Enabled
 		lane->drain();
 	}
-	std::vector<float> out;
-	std::vector<float> l(static_cast<size_t>(block)), r(static_cast<size_t>(block));
+	Heard out;
+	std::vector<float> l(static_cast<size_t>(road.block)), r(static_cast<size_t>(road.block));
 	const auto render = [&](int frames) {
-		for (int at = 0; at < frames; at += block) {
-			const int n = std::min(block, frames - at);
+		for (int at = 0; at < frames; at += road.block) {
+			const int n = std::min(road.block, frames - at);
 			synth.render(l.data(), r.data(), n);
-			out.insert(out.end(), l.begin(), l.begin() + n);
+			out.left.insert(out.left.end(), l.begin(), l.begin() + n);
+			out.right.insert(out.right.end(), r.begin(), r.begin() + n);
 		}
 	};
-	synth.noteOn(0, 57, 1, 1.0);
-	render(held);
-	synth.noteOff(0, 57, 1, 1.0);
-	render(released);
+	for (const int key : road.notes) {
+		synth.noteOn(0, static_cast<int16_t>(key), key, 1.0);
+	}
+	render(road.held);
+	for (const int key : road.notes) {
+		synth.noteOff(0, static_cast<int16_t>(key), key, 1.0);
+	}
+	render(road.released);
 	return out;
+}
+
+/// THE MAGNITUDE SPECTRUM (dB) of 16384 samples from `from`, Hann-windowed, by a plain radix-2 FFT.
+std::vector<double> spectrumDb(const std::vector<float>& x, size_t from) {
+	constexpr size_t N = 16384;
+	std::vector<std::complex<double>> a(N);
+	for (size_t i = 0; i < N; ++i) {
+		const double w = 0.5 - 0.5 * std::cos(2.0 * 3.14159265358979323846 * static_cast<double>(i) / static_cast<double>(N));
+		a[i] = static_cast<double>(x[from + i]) * w;
+	}
+	for (size_t i = 1, j = 0; i < N; ++i) {
+		size_t bit = N >> 1;
+		for (; (j & bit) != 0; bit >>= 1) {
+			j ^= bit;
+		}
+		j ^= bit;
+		if (i < j) {
+			std::swap(a[i], a[j]);
+		}
+	}
+	for (size_t len = 2; len <= N; len <<= 1) {
+		const double ang = -2.0 * 3.14159265358979323846 / static_cast<double>(len);
+		const std::complex<double> wl(std::cos(ang), std::sin(ang));
+		for (size_t i = 0; i < N; i += len) {
+			std::complex<double> w(1.0, 0.0);
+			for (size_t k = 0; k < len / 2; ++k) {
+				const std::complex<double> u = a[i + k], v = a[i + k + len / 2] * w;
+				a[i + k] = u + v;
+				a[i + k + len / 2] = u - v;
+				w *= wl;
+			}
+		}
+	}
+	std::vector<double> db(N / 2);
+	for (size_t i = 0; i < db.size(); ++i) {
+		db[i] = 20.0 * std::log10(std::abs(a[i]) + 1.0e-12);
+	}
+	return db;
+}
+
+/// THE LARGEST DISAGREEMENT IN dB between two spectra, over the bins within `floorDb` of the first's loudest (below that, the bins are noise floor).
+double worstSpectralDifferenceDb(const std::vector<double>& want, const std::vector<double>& got, double floorDb) {
+	const double top = *std::max_element(want.begin(), want.end());
+	double worst = 0.0;
+	for (size_t i = 0; i < want.size(); ++i) {
+		if (want[i] >= top - floorDb) {
+			worst = std::max(worst, std::abs(got[i] - want[i]));
+		}
+	}
+	return worst;
 }
 
 } // namespace
@@ -397,19 +527,146 @@ std::vector<float> throughTheSynth(bool withEq, int block, int held, int release
 TEST_CASE("fm rack, real devices, through the synth: a flat EQ in an oscillator's chain leaves a note's attack, sustain and release as they were, at any host block size") {
 	for (const int block : { 1, 7, 32, 64, 256, 4096 }) {
 		CAPTURE(block);
-		const std::vector<float> want = throughTheSynth(false, block, 6144, 6144);
-		const std::vector<float> got = throughTheSynth(true, block, 6144, 6144);
-		REQUIRE(got.size() == want.size());
+		Road road;
+		road.block = block;
+		road.held = 6144;
+		road.released = 6144;
+		const Heard want = throughTheSynth(road);
+		road.eqLanes = 1;
+		const Heard got = throughTheSynth(road);
+		REQUIRE(got.left.size() == want.left.size());
 		float peak = 0.0f;
 		float worst = 0.0f;
-		for (size_t i = 0; i < want.size(); ++i) {
-			peak = std::max(peak, std::abs(want[i]));
-			worst = std::max(worst, std::abs(got[i] - want[i]));
+		for (size_t i = 0; i < want.left.size(); ++i) {
+			peak = std::max(peak, std::abs(want.left[i]));
+			worst = std::max(worst, std::abs(got.left[i] - want.left[i]));
 		}
 		CAPTURE(peak);
 		CAPTURE(worst);
 		REQUIRE(peak > 0.02f); // it sounds
 		CHECK(worst < 2.0e-3f * peak);
+	}
+}
+
+TEST_CASE("fm rack, real devices, through the synth: every oscillator off is EXACT silence through any device in the chain, in the note's release and for two seconds after") {
+	struct Dev {
+		const char* name;
+		const char* tag;
+	};
+	for (const Dev dev : { Dev { "flat EQ", fx::eq::kTraits.tag }, Dev { "clipper", fx::clip::kTraits.tag }, Dev { "delay", fx::delay::kTraits.tag } }) {
+		for (const int block : { 1, 7, 32, 256 }) {
+			const std::string what = dev.name;
+			CAPTURE(what);
+			CAPTURE(block);
+			Road road;
+			road.strip = true;
+			road.allOff = true;
+			road.eqLanes = 1;
+			road.deviceTag = dev.tag;
+			road.block = block;
+			{
+				Road bare = road;
+				bare.eqLanes = 0;
+				bare.released = 4096;
+				const Heard none = throughTheSynth(bare);
+				float peakNone = 0.0f;
+				for (const float v : none.left) {
+					peakNone = std::max(peakNone, std::abs(v));
+				}
+				CAPTURE(peakNone);
+				CHECK(peakNone == 0.0f); // with no device at all, all off is silence (the control)
+			}
+			road.held = 8192;
+			road.released = 4096 + 96000;
+			const Heard got = throughTheSynth(road);
+			float worst = 0.0f;
+			size_t at = 0;
+			for (size_t i = 0; i < got.left.size(); ++i) {
+				const float v = std::max(std::abs(got.left[i]), std::abs(got.right[i]));
+				if (v > worst) {
+					worst = v;
+					at = i;
+				}
+			}
+			CAPTURE(worst);
+			CAPTURE(at);
+			CHECK(worst == 0.0f);
+		}
+	}
+}
+
+TEST_CASE("fm rack, real devices, through the synth: with Voice Level carried by the strip's envelope (the default patch), a flat EQ leaves the note's whole shape as it was") {
+	for (const int block : { 32, 256 }) {
+		CAPTURE(block);
+		Road road;
+		road.strip = true;
+		road.block = block;
+		road.held = 24576;
+		road.released = 24576;
+		const Heard want = throughTheSynth(road);
+		road.eqLanes = 1;
+		const Heard got = throughTheSynth(road);
+		REQUIRE(got.left.size() == want.left.size());
+		float peak = 0.0f;
+		float worst = 0.0f;
+		for (size_t i = 0; i < want.left.size(); ++i) {
+			peak = std::max(peak, std::abs(want.left[i]));
+			worst = std::max(worst, std::abs(got.left[i] - want.left[i]));
+		}
+		CAPTURE(peak);
+		CAPTURE(worst);
+		REQUIRE(peak > 0.02f); // it sounds
+		CHECK(worst < 2.0e-3f * peak);
+	}
+}
+
+TEST_CASE("fm rack, real devices, through the synth: a flat EQ changes no spectrum, in real configurations (rates, a stack with detune and spread, four slots routed under Width, a chord)") {
+	struct Case {
+		const char* what;
+		Road road;
+	};
+	std::vector<Case> cases;
+	const auto add = [&](const char* what, const std::function<void(Road&)>& set) {
+		Road r;
+		set(r);
+		cases.push_back({ what, r });
+	};
+	add("48 kHz, one note", [](Road&) {});
+	add("44.1 kHz", [](Road& r) { r.rate = 44100.0; });
+	add("96 kHz", [](Road& r) { r.rate = 96000.0; });
+	add("stack of 4, detune 25 cents, spread", [](Road& r) { r.stack = 4; r.detuneCents = 25.0; r.spread = 1.0; });
+	add("four slots with routes under Width", [](Road& r) { r.fourSlots = true; });
+	add("a chord of three", [](Road& r) { r.notes = { 48, 55, 64 }; });
+	add("everything at 44.1 kHz, the EQ in every lane", [](Road& r) {
+		r.rate = 44100.0;
+		r.stack = 4;
+		r.detuneCents = 25.0;
+		r.spread = 1.0;
+		r.fourSlots = true;
+		r.notes = { 48, 55, 64 };
+		r.eqLanes = 15;
+	});
+	for (Case& c : cases) {
+		const std::string what = c.what;
+		CAPTURE(what);
+		const int eq = c.road.eqLanes != 0 ? c.road.eqLanes : 1;
+		c.road.eqLanes = 0;
+		const Heard want = throughTheSynth(c.road);
+		c.road.eqLanes = eq;
+		const Heard got = throughTheSynth(c.road);
+		REQUIRE(got.left.size() == want.left.size());
+		const size_t from = 16384; // inside the sustain, clear of the attack and of a latent device's lead-in
+		float peak = 0.0f;
+		for (const float v : want.left) {
+			peak = std::max(peak, std::abs(v));
+		}
+		REQUIRE(peak > 0.02f);
+		const double dbL = worstSpectralDifferenceDb(spectrumDb(want.left, from), spectrumDb(got.left, from), 60.0);
+		const double dbR = worstSpectralDifferenceDb(spectrumDb(want.right, from), spectrumDb(got.right, from), 60.0);
+		CAPTURE(dbL);
+		CAPTURE(dbR);
+		CHECK(dbL < 0.05);
+		CHECK(dbR < 0.05);
 	}
 }
 

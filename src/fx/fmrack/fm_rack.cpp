@@ -140,7 +140,7 @@ public:
 	}
 
 	/// **THE FIRST FM SOURCE OF A LANE, ITS INSTANCE FOR `voice`** — the row the slot is made from, as the engine last resolved it for that voice. Null for a lane with none (that slot is Off).
-	[[nodiscard]] void* sourceInstance(size_t laneIndex, size_t voice) {
+	[[nodiscard]] void* sourceInstance(size_t laneIndex, size_t voice, bool* engineOn = nullptr) {
 		rack::InnerChain* c = lane(laneIndex);
 		if (c == nullptr) {
 			return nullptr;
@@ -155,6 +155,12 @@ public:
 			const rack::Slot& slot = engine.slotAtLane(at);
 			const device::Descriptor* d = slot.desc.load(std::memory_order_acquire);
 			if (d != nullptr && device::sameTag(d->traits.tag, fmsource::kTraits.tag) && voice < slot.voices.size()) {
+				// THE ENGINE SWITCHES AN ENABLE-GATED DEVICE ITSELF (a crossfade on its slot) and hands the device its row with the enable read ON, so the row says nothing of it: the switch as the block resolved it is read here, or an
+				// oscillator that is switched off goes on sounding in the joint voice.
+				if (engineOn != nullptr) {
+					const auto e = static_cast<size_t>(d->traits.enableControl);
+					*engineOn = d->traits.enableControl < 0 || e >= slot.resolved.size() || device::enableOn(slot.resolved[e]);
+				}
 				return slot.voices[voice].get();
 			}
 		}
@@ -172,10 +178,11 @@ public:
 		bool any = false;
 		for (size_t i = 0; i < kLaneCount; ++i) {
 			c.slot[i] = fmsource::offSlot();
-			if (void* instance = sourceInstance(i, voice); instance != nullptr) {
+			bool on = true;
+			if (void* instance = sourceInstance(i, voice, &on); instance != nullptr) {
 				fmsource::setSlaved(instance, true);
 				const fmsource::Settings& s = fmsource::settingsOf(instance);
-				if (s.enabled) {
+				if (s.enabled && on) {
 					c.slot[i] = fmsource::slotControlsOf(s);
 					any = true;
 				}

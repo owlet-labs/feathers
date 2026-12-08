@@ -370,6 +370,7 @@ struct Road {
 	std::vector<int> notes { 57 };
 	int eqLanes = 0; // bit i: a flat EQ after oscillator i's source
 	bool allOff = false; // every oscillator switched off (its Enabled)
+	const std::vector<float>* eqRow = nullptr; // the EQ's whole row (null: its defaults, flat)
 	const char* deviceTag = nullptr; // the device put after the source in the chosen lanes (null: the EQ)
 	bool strip = false; // Voice Level is left to the strip's envelope, as the plugin's default patch has it (the bridge routes it)
 	int block = 256;
@@ -449,6 +450,11 @@ Heard throughTheSynth(const Road& road) {
 		const DeviceInstanceId id = lane->addDevice(road.deviceTag != nullptr ? road.deviceTag : fx::eq::kTraits.tag);
 		REQUIRE(id != kNoInstance);
 		lane->setField(id, 0, 1.0f); // every device's first control is its Enabled
+		if (road.eqRow != nullptr) {
+			for (size_t f = 0; f < road.eqRow->size(); ++f) {
+				lane->setField(id, f, (*road.eqRow)[f]);
+			}
+		}
 		lane->drain();
 	}
 	Heard out;
@@ -667,6 +673,84 @@ TEST_CASE("fm rack, real devices, through the synth: a flat EQ changes no spectr
 		CAPTURE(dbR);
 		CHECK(dbL < 0.05);
 		CHECK(dbR < 0.05);
+	}
+}
+
+namespace {
+
+/// A STRONG, NON-FLAT EQ: a +12 dB bell at 1 kHz (Q 2) and a high cut at 2 kHz (24 dB/oct).
+std::vector<float> strongEqRow() {
+	namespace eq = feathers::fx::eq;
+	eq::Settings s;
+	s.bands[3].type = eq::BandType::Bell;
+	s.bands[3].on = true;
+	s.bands[3].freqLog2 = static_cast<float>(std::log2(1000.0));
+	s.bands[3].gainDb = 12.0f;
+	s.bands[3].qLog2 = 1.0f;
+	s.bands[7].type = eq::BandType::HighCut;
+	s.bands[7].on = true;
+	s.bands[7].freqLog2 = static_cast<float>(std::log2(2000.0));
+	const eq::Row row = eq::rowOf(s);
+	return std::vector<float>(row.begin(), row.end());
+}
+
+/// THE EQ ALONE, AS ITS OWN DEVICE RUNS ON A WHOLE BUFFER: one continuous run of the device's own processStereo (the independent reference).
+void eqOffline(const std::vector<float>& row, double rate, std::vector<float>& left, std::vector<float>& right) {
+	const device::AudioOps& ops = *feathers::fx::eq::kDescriptor.audio;
+	std::vector<std::byte> raw(ops.stateBytes + ops.stateAlign);
+	void* storage = reinterpret_cast<void*>((reinterpret_cast<uintptr_t>(raw.data()) + ops.stateAlign - 1) & ~(static_cast<uintptr_t>(ops.stateAlign) - 1));
+	ops.construct(storage);
+	ops.prepare(storage, rate, 4096);
+	ops.setFields(storage, row.data(), row.size());
+	for (size_t at = 0; at < left.size(); at += 4096) {
+		ops.processStereo(storage, left.data() + at, right.data() + at, static_cast<int>(std::min<size_t>(4096, left.size() - at)));
+	}
+	ops.destruct(storage);
+}
+
+}
+
+TEST_CASE("fm rack, real devices, through the synth: a strong EQ (+12 dB at 1 kHz, high cut at 2 kHz) in an oscillator's chain gives what the same EQ gives that oscillator run offline in one piece, at any host block size, for a note and a chord") {
+	const std::vector<float> row = strongEqRow();
+	struct Case {
+		const char* what;
+		std::vector<int> notes;
+		bool strip;
+		int stack = 1;
+	};
+	for (const Case& c : { Case { "one note", { 57 }, false }, Case { "one note, strip envelope", { 57 }, true }, Case { "a chord", { 48, 55, 64 }, false }, Case { "a chord, each note a stack of four with detune and spread", { 48, 55, 64 }, true, 4 } }) {
+		for (const int block : { 1, 7, 32, 64, 256, 1024, 4096 }) {
+			CAPTURE(c.what);
+			CAPTURE(block);
+			Road road;
+			road.notes = c.notes;
+			road.strip = c.strip;
+			road.stack = c.stack;
+			road.detuneCents = c.stack > 1 ? 25.0 : 0.0;
+			road.spread = c.stack > 1 ? 1.0 : 0.0;
+			road.block = block;
+			road.held = 24576;
+			road.released = 0;
+			Heard want = throughTheSynth(road); // no effect: the oscillator as it sounds
+			eqOffline(row, road.rate, want.left, want.right);
+			road.eqLanes = 1;
+			road.eqRow = &row;
+			const Heard got = throughTheSynth(road);
+			REQUIRE(got.left.size() == want.left.size());
+			const size_t from = 16384; // clear of the attack and of the EQ's settling
+			float peak = 0.0f;
+			double worstSample = 0.0;
+			for (size_t i = from; i < want.left.size(); ++i) {
+				peak = std::max(peak, std::abs(want.left[i]));
+				worstSample = std::max(worstSample, static_cast<double>(std::abs(got.left[i] - want.left[i])));
+			}
+			REQUIRE(peak > 0.02f);
+			CAPTURE(peak);
+			CHECK(worstSample < 1.0e-3 * peak);
+			const double dbL = worstSpectralDifferenceDb(spectrumDb(want.left, 8192), spectrumDb(got.left, 8192), 60.0);
+			CAPTURE(dbL);
+			CHECK(dbL < 0.1);
+		}
 	}
 }
 

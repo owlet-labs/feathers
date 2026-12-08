@@ -184,32 +184,17 @@ public:
 		}
 	}
 
-	/// **THE FIRST OSCILLATOR OF A LANE, ITS INSTANCE FOR `voice`** — the row the slot is made from, as the engine last resolved it for that voice. Null for a lane with none (that slot is Off).
-	[[nodiscard]] void* sourceInstance(size_t laneIndex, size_t voice, bool* engineOn = nullptr) {
-		rack::InnerChain* c = lane(laneIndex);
-		if (c == nullptr) {
-			return nullptr;
+	/// **THE ROW OF A LANE'S FIRST OSCILLATOR AS THE LANE'S ENGINE RESOLVED IT** — knob, modulation and switch together, which the device instance's own copy does not carry. One value for every note: a holder renders the
+	/// voice itself, and nobody writes a lane modulator's per-voice values. False for a lane with no oscillator (that slot is Off).
+	[[nodiscard]] bool sourceSettings(size_t laneIndex, fmsource::Settings* out) const {
+		const size_t at = sourceSlot(laneIndex);
+		if (at == rack::RackEngine::kNoSlot) {
+			return false;
 		}
-		const rack::RackEngine& engine = c->engine();
-		const size_t length = engine.chainLength();
-		for (size_t position = 0; position < length; ++position) {
-			const size_t at = engine.deviceAtPosition(position);
-			if (at == rack::RackEngine::kNoSlot) {
-				continue;
-			}
-			const rack::Slot& slot = engine.slotAtLane(at);
-			const device::Descriptor* d = slot.desc.load(std::memory_order_acquire);
-			if (d != nullptr && device::sameTag(d->traits.tag, fmsource::kTraits.tag) && voice < slot.voices.size()) {
-				// THE ENGINE SWITCHES AN ENABLE-GATED DEVICE ITSELF (a crossfade on its slot) and hands the device its row with the enable read ON, so the row says nothing of it: the switch as the block resolved it is read here, or an
-				// oscillator that is switched off goes on sounding in the joint voice.
-				if (engineOn != nullptr) {
-					const auto e = static_cast<size_t>(d->traits.enableControl);
-					*engineOn = d->traits.enableControl < 0 || e >= slot.resolved.size() || device::enableOn(slot.resolved[e]);
-				}
-				return slot.voices[voice].get();
-			}
-		}
-		return nullptr;
+		fmsource::Row row {};
+		lane(laneIndex)->engine().modulatedRowAt(at, row.data(), row.size());
+		*out = fmsource::stateOf(row, row.size());
+		return true;
 	}
 
 	/// **ONE OUTER VOICE'S FM, RENDERED JOINTLY**: the four slots as one `fmx::Voice`, so a slot can take FM, AM and ring from a later one, added to the voice. A lane's source device is its slot's row and adds nothing itself.
@@ -223,13 +208,9 @@ public:
 		bool any = false;
 		for (size_t i = 0; i < kLaneCount; ++i) {
 			c.slot[i] = fmsource::offSlot();
-			bool on = true;
-			if (void* instance = sourceInstance(i, voice, &on); instance != nullptr) {
-				const fmsource::Settings& s = fmsource::settingsOf(instance);
-				if (s.enabled && on) {
-					c.slot[i] = fmsource::slotControlsOf(s);
-					any = true;
-				}
+			if (fmsource::Settings s; sourceSettings(i, &s) && s.enabled) {
+				c.slot[i] = fmsource::slotControlsOf(s);
+				any = true;
 			}
 		}
 		fmsource::GroupedVoice& gv = joint_[voice];
@@ -473,6 +454,11 @@ public:
 	}
 
 	[[nodiscard]] size_t pendVoice() const noexcept { return pendVoice_; }
+	void traceVoice(size_t voice, fmx::Probe what, int index, std::vector<float>* out) {
+		if (voice < joint_.size()) {
+			joint_[voice].traceForTest(what, index, out);
+		}
+	}
 
 	Settings state {};
 	std::array<bool, kLaneCount> perVoice {};
@@ -510,6 +496,10 @@ const FmRack& at(const void* storage) { return *static_cast<const FmRack*>(stora
 } // namespace
 
 rack::InnerChain* laneOf(void* storage, size_t lane) noexcept { return storage != nullptr ? at(storage).lane(lane) : nullptr; }
+
+void traceForTest(void* storage, size_t voice, fmx::Probe what, int index, std::vector<float>* out) {
+	at(storage).traceVoice(voice, what, index, out);
+}
 
 std::vector<uint8_t> defaultBody(const device::Catalogue& catalogue) {
 	std::vector<uint8_t> body;

@@ -24,6 +24,7 @@
 #include "fx/delay/delay_types.h"
 #include "fx/eq/eq_types.h"
 #include "fx/filter/filter_types.h"
+#include "dsp/fm_voice.h"
 #include "fx/fmsource/fm_source_types.h"
 #include "plugin/editor_lanes.h"
 #include "plugin/synth.h"
@@ -912,4 +913,153 @@ TEST_CASE("fm rack, real devices, through the synth: lane A holding only a devic
 	}
 	CHECK(peak > 0.05f);
 	CHECK(std::abs(crossings / (43200.0 / 48000.0) - 220.0) < 1.5);
+}
+
+namespace {
+
+/// WHAT DRIVES A VALUE IN THE ZIPPER CASES: the knob moved once before each host block, or an LFO routed onto it (the strip's, or the oscillator's lane's own).
+enum class Driver { Knob, StripLfo, LaneLfo };
+
+/// THE VALUE THE JOINT VOICE APPLIED AT EVERY HOST SAMPLE while `driver` moved it: `head`: a control of the FM device, else one of lane A's oscillator. The knob goes `from` to `from + 8 * delta`, one `delta` a block, then rests.
+std::vector<float> appliedWhile(Driver driver, bool head, size_t control, feathers::fmx::Probe what, int block, float from, float delta, float amount) {
+	namespace fsrc = feathers::fx::fmsource;
+	ParamSet params;
+	Synth synth { params };
+	synth.activate(48000.0, 4096);
+	params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm));
+	params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);
+	params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
+	ParamBridge bridge;
+	REQUIRE(bridge.provisionRoot(true));
+	const DeviceInstanceId root = bridge.rootDevice();
+	const auto sync = [&] {
+		(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+		(void)publishEditorLanes(bridge, params, synth);
+	};
+	sync();
+	void* surface = bridge.fxBodies().surfaceOf(root);
+	rack::RackBridge* lane = fr::laneOf(surface, 0)->bridge();
+	const DeviceInstanceId source = lane->deviceAtPosition(0);
+	{
+		rack::RackBridge* b = fr::laneOf(surface, 1)->bridge(); // a modulator in B, so A's route from it is live
+		REQUIRE(b->addDevice(fsrc::kTraits.tag) != kNoInstance);
+		b->drain();
+	}
+	const auto set = [&](float v) {
+		if (head) {
+			bridge.setDeviceControl(root, control, v);
+		}
+		else {
+			lane->setField(source, control, v);
+			lane->drain();
+		}
+	};
+	set(from);
+	if (driver == Driver::StripLfo) {
+		const DeviceInstanceId lfo = bridge.rackDeviceAt(bridge.addRackDevice("LFO"));
+		bridge.setRouteAmount(feathers::backplane::Source::output(lfo, 0), feathers::backplane::Destination::control(root, control), amount);
+	}
+	if (driver == Driver::LaneLfo) {
+		const DeviceInstanceId lfo = lane->addDevice("LFO");
+		REQUIRE(lfo != kNoInstance);
+		lane->drain();
+		lane->setRouteAmount(feathers::backplane::Source::output(lfo, 0), feathers::backplane::Destination::control(source, control), amount);
+		lane->drain();
+	}
+	sync();
+	std::vector<float> l(static_cast<size_t>(block)), r(static_cast<size_t>(block)), out;
+	const auto run = [&] {
+		(void)publishEditorLanes(bridge, params, synth);
+		synth.render(l.data(), r.data(), block);
+	};
+	synth.noteOn(0, 57, 57, 1.0);
+	for (int settle = 0; settle * block < 4096; ++settle) {
+		run();
+	}
+	fr::traceForTest(surface, 0, what, 0, &out);
+	if (driver == Driver::Knob) {
+		for (int step = 1; step <= 8; ++step) {
+			set(from + delta * static_cast<float>(step));
+			run();
+		}
+		for (int rest = 0; rest * block < 4096; ++rest) {
+			run();
+		}
+	}
+	else {
+		for (int i = 0; i * block < 48000; ++i) {
+			run();
+		}
+	}
+	fr::traceForTest(surface, 0, what, 0, nullptr);
+	return out;
+}
+
+float largestStep(const std::vector<float>& x, size_t from, size_t to) {
+	float out = 0.0f;
+	for (size_t i = std::max<size_t>(from, 1); i < std::min(to, x.size()); ++i) {
+		out = std::max(out, std::abs(x[i] - x[i - 1]));
+	}
+	return out;
+}
+
+int longestHold(const std::vector<float>& x, size_t from, size_t to) {
+	int out = 0, hold = 0;
+	for (size_t i = std::max<size_t>(from, 1); i < std::min(to, x.size()); ++i) {
+		hold = x[i] == x[i - 1] ? hold + 1 : 0;
+		out = std::max(out, hold);
+	}
+	return out;
+}
+
+} // namespace
+
+TEST_CASE("fm zipper: a knob moved once a host block is applied as one ramp across the block, with no step and no flat, for a route amount, master, width, an oscillator's level, pitch and shape mix") {
+	namespace fsrc = feathers::fx::fmsource;
+	using feathers::fmx::Probe;
+	struct Case {
+		const char* what;
+		bool head;
+		size_t control;
+		Probe probe;
+		float from, delta;
+		float applied; // how much the applied value moves for a delta of the knob
+	};
+	const std::vector<Case> cases {
+		{ "route B>A FM", true, static_cast<size_t>(fr::routeParam(0, 0)), Probe::RouteFm, 0.2f, 0.1f, 0.1f },
+		{ "master", true, static_cast<size_t>(fr::Param::Master), Probe::Master, 1.0f, -0.1f, 0.1f },
+		{ "width", true, static_cast<size_t>(fr::Param::Width), Probe::Width, 0.1f, 0.1f, 0.1f },
+		{ "oscillator level", false, static_cast<size_t>(fsrc::Param::Level), Probe::Level, 1.0f, -0.1f, 0.1f },
+		{ "oscillator coarse", false, static_cast<size_t>(fsrc::Param::Coarse), Probe::Ratio, 0.0f, 1.0f, 0.1f }, // (the largest semitone's ratio step is under 0.1)
+		{ "oscillator saw", false, static_cast<size_t>(fsrc::Param::Saw), Probe::Saw, 0.0f, 0.1f, 0.1f },
+	};
+	for (const Case& c : cases) {
+		for (const int block : { 256, 1024 }) {
+			CAPTURE(std::string(c.what));
+			CAPTURE(block);
+			const std::vector<float> x = appliedWhile(Driver::Knob, c.head, c.control, c.probe, block, c.from, c.delta, 0.0f);
+			const auto n = static_cast<size_t>(block);
+			REQUIRE(x.size() >= 9 * n);
+			REQUIRE(std::abs(x[9 * n - 1] - x[0]) > 0.05f); // it moved
+			// From the third move on (the first one ramps from rest): never more than twice the block-long ramp's own step, and never standing still.
+			CHECK(largestStep(x, 0, x.size()) < 2.5f * c.applied / 32.0f * (32.0f / static_cast<float>(block)) + 1.0e-6f);
+			CHECK(longestHold(x, 2 * n, 8 * n) < 8);
+		}
+	}
+}
+
+TEST_CASE("fm zipper: an LFO onto a route amount (the strip's) or onto an oscillator's level or pitch (its lane's) moves the applied value, continuously, at any host block size") {
+	namespace fsrc = feathers::fx::fmsource;
+	using feathers::fmx::Probe;
+	for (const int block : { 64, 256, 1024 }) {
+		CAPTURE(block);
+		const std::vector<float> route = appliedWhile(Driver::StripLfo, true, static_cast<size_t>(fr::routeParam(0, 0)), Probe::RouteFm, block, 2.0f, 0.0f, 0.25f);
+		const std::vector<float> level = appliedWhile(Driver::LaneLfo, false, static_cast<size_t>(fsrc::Param::Level), Probe::Level, block, 0.5f, 0.0f, 0.4f);
+		const std::vector<float> pitch = appliedWhile(Driver::LaneLfo, false, static_cast<size_t>(fsrc::Param::Coarse), Probe::Ratio, block, 0.0f, 0.0f, 0.1f);
+		for (const std::vector<float>* x : { &route, &level, &pitch }) {
+			const auto [lo, hi] = std::minmax_element(x->begin(), x->end());
+			CHECK(*hi - *lo > 0.2f);                                  // the LFO is heard
+			CHECK(largestStep(*x, 0, x->size()) < (*hi - *lo) / 100.0f); // and no sample jumps
+		}
+	}
 }

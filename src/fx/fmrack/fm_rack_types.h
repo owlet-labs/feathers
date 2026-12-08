@@ -30,6 +30,10 @@
 #include <cstdint>
 #include <vector>
 
+namespace feathers::fmx {
+enum class Probe : uint8_t;
+}
+
 namespace feathers::rack {
 class InnerChain;
 }
@@ -201,5 +205,8 @@ inline constexpr device::Descriptor kDescriptor {
 /// level zero. Built through the holder's own ops against `catalogue` (which must know FM Source), so it is a body the holder loads like any saved one. MESSAGE THREAD (it allocates); empty if the catalogue
 /// cannot build a source.
 [[nodiscard]] std::vector<uint8_t> defaultBody(const device::Catalogue& catalogue);
+
+/// TEST ONLY: record outer voice `voice`'s joint render's applied value of `what` at every host sample into `out` (null stops). See `fmx::Voice::traceForTest`.
+void traceForTest(void* storage, size_t voice, fmx::Probe what, int index, std::vector<float>* out);
 
 } // namespace feathers::fx::fmrack

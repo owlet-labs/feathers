@@ -308,5 +308,5 @@ TEST_CASE("fm source: at Level 0 nothing is added, and the output reaches exact 
 		}
 	}
 	CAPTURE(last);
-	CHECK(last < 512);
+	CHECK(last < feathers::fmx::kRampMaxHost + 512); // the ramp (the longest, after a rest) and the decimator's tail
 }

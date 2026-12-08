@@ -599,10 +599,10 @@ TEST_CASE("FM voice: with nothing in the mix the output reaches exact zero after
 	REQUIRE(*std::max_element(sounding.begin(), sounding.end()) > 0.1f);
 	c.slot[0].level = 0.0f;
 	v.setControls(c);
-	const int kLong = fmx::kSilentTail + 512;
+	const int kLong = fmx::kRampMaxHost + fmx::kSilentTail + 512;
 	const auto quiet = renderMono(v, kLong);
 	// EXACTLY ZERO from the end of the tail (the level's ramp, then the decimators' ring-out, then nothing), whatever came before.
-	for (int i = fmx::kRampHost + fmx::kSilentTail + 32; i < kLong; ++i) {
+	for (int i = fmx::kRampMaxHost + fmx::kSilentTail + 32; i < kLong; ++i) {
 		REQUIRE(quiet[static_cast<size_t>(i)] == 0.0f);
 	}
 	// THE STEREO CALL TOO.
@@ -658,7 +658,7 @@ TEST_CASE("FM voice: a slot kept apart comes out as a signal of its own (the lon
 		std::array<float*, 4> out { nullptr, a2.data() + at, nullptr, nullptr };
 		split.renderSplitMono(m2.data() + at, out.data(), 32);
 	}
-	for (int i = fmx::kRampHost + fmx::kSilentTail + 64; i < kTotal; ++i) {
+	for (int i = fmx::kRampMaxHost + fmx::kSilentTail + 64; i < kTotal; ++i) {
 		REQUIRE(a2[static_cast<size_t>(i)] == 0.0f);
 	}
 }

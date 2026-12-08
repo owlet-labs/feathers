@@ -74,6 +74,7 @@ public:
 		started_ = true;
 	}
 	[[nodiscard]] bool started() const noexcept { return started_; }
+	void traceForTest(fmx::Probe what, int index, std::vector<float>* out) { voice_.traceForTest(what, index, out); }
 	void setControls(const fmx::Controls& controls) { voice_.setControls(controls); }
 	void setFrequency(double hz) { voice_.setFrequency(hz); }
 	/// THE SLOTS IN `mask` KEPT APART (see `fmx::Voice::setSplit`).

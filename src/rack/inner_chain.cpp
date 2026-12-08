@@ -603,6 +603,9 @@ void InnerChain::process(float* left, float* right, int frames) {
 		engine_.processBus(l, r, static_cast<int>(n));
 		tickPhase_ = (tickPhase_ + static_cast<int>(n)) % device::kTickWindow;
 		engine_.tickModulators(tickPhase_ == 0 ? device::kTickWindow : 0, block);
+		if (tickPhase_ == 0) {
+			engine_.writePerVoiceOutputs(); // after the tick, for the voices whose notes the holder has told: nothing without any
+		}
 		endBegun();
 
 		for (size_t i = 0; i < n; ++i) {

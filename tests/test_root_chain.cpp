@@ -1235,11 +1235,10 @@ float widestGap(const std::vector<float>& a, const std::vector<float>& b) {
 
 } // namespace
 
-// KNOWN GAP (should_fail): the FM holder gives its lanes no voice notes (no `ContainerOps::voiceNote`), and `InnerChain` never writes a Poly modulator's per-voice cells
-// after its tick, so a Poly modulator inside a holder's lane is read at the lane's one value by every voice. Remove `should_fail` with the fix.
-TEST_CASE("fm lane: a Poly envelope INSIDE an oscillator's lane, routed to its Level, gives two notes struck apart their OWN values" * doctest::should_fail()) {
+// THE HOLDER TELLS ITS LANES THE NOTES AND THE VOICES THAT HOLD THEM, so a Poly modulator inside a lane answers each voice by its own note.
+TEST_CASE("fm lane: a Poly envelope INSIDE an oscillator's lane, routed to its Level, gives two notes struck apart their OWN values") {
 	// THE STRIP'S ENVELOPE DOES (the case above): voice 0 is 60 blocks (a third of a second, a third of the way up the one-second attack) ahead of voice 1.
-	// The same device placed in the lane must give the same two different values; one value for both is the gap.
+	// The same device placed in the lane must give the same two different values.
 	const LaneEnvelopeTrace t = laneEnvelopeOnOscillatorLevel(true, 60);
 	REQUIRE(!t.first.empty());
 	CAPTURE(*std::max_element(t.first.begin(), t.first.end()));
@@ -1497,4 +1496,167 @@ TEST_CASE("fm: a strip LFO set Poly, the first note struck in the first block af
 	const LfoPhases p = stripLfoIntoOscillatorLevel(feathers::mod::lfo::Mode::Gate, false, false);
 	CHECK(p.apart > 0.05f);
 	CHECK(p.shifted < 0.01f);
+}
+
+namespace {
+
+/// ONE MODULATOR OF KIND `tag` INSIDE LANE A, routed into its oscillator's Level (0.5) at 0.4; `set` writes its controls. `go` plays it and traces the Level voices apply.
+struct LaneModRig {
+	ParamSet params;
+	Synth synth { params };
+	ParamBridge bridge;
+	void* surface = nullptr;
+	std::vector<float> l = std::vector<float>(256), r = std::vector<float>(256);
+
+	template <class Set>
+	LaneModRig(const char* tag, Set&& set) {
+		namespace fsrc = feathers::fx::fmsource;
+		synth.activate(48000.0, 4096);
+		params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm));
+		params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);
+		params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
+		params.setBase(static_cast<clap_id>(ParamId::VoiceCount), 8.0);
+		synth.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge);
+		REQUIRE(bridge.provisionRoot(true));
+		sync();
+		surface = bridge.fxBodies().surfaceOf(bridge.rootDevice());
+		rack::RackBridge* lane = fr::laneOf(surface, 0)->bridge();
+		const DeviceInstanceId source = lane->deviceAtPosition(0);
+		const auto level = static_cast<size_t>(fsrc::Param::Level);
+		lane->setField(source, level, 0.5f);
+		lane->drain();
+		const DeviceInstanceId made = lane->addDevice(tag);
+		REQUIRE(made != kNoInstance);
+		set(*lane, made);
+		lane->drain();
+		lane->setRouteAmount(feathers::backplane::Source::output(made, 0), feathers::backplane::Destination::control(source, level), 0.4f);
+		lane->drain();
+		sync();
+		run(4);
+	}
+	void sync() {
+		(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+		(void)publishEditorLanes(bridge, params, synth);
+	}
+	void run(int blocks) {
+		for (int i = 0; i < blocks; ++i) {
+			(void)publishEditorLanes(bridge, params, synth);
+			synth.render(l.data(), r.data(), 256);
+		}
+	}
+	void trace(size_t voice, std::vector<float>* out) { fr::traceForTest(surface, voice, feathers::fmx::Probe::Level, 0, out); }
+};
+
+/// Two notes 60 blocks apart, each traced from its own first sample.
+std::array<std::vector<float>, 2> laneLfoOfTwoNotes(bool poly) {
+	namespace lfo = feathers::mod::lfo;
+	LaneModRig rig(lfo::kTraits.tag, [&](rack::RackBridge& lane, DeviceInstanceId wave) {
+		lane.setField(wave, static_cast<size_t>(lfo::Param::Poly), poly ? 1.0f : 0.0f);
+		lane.setField(wave, static_cast<size_t>(lfo::Param::Mode), static_cast<float>(lfo::Mode::Gate));
+	});
+	std::array<std::vector<float>, 2> out;
+	rig.trace(0, &out[0]);
+	rig.synth.noteOn(0, 57, 57, 1.0);
+	rig.run(60);
+	rig.trace(1, &out[1]);
+	rig.synth.noteOn(0, 64, 64, 1.0);
+	rig.run(60);
+	rig.trace(0, nullptr);
+	rig.trace(1, nullptr);
+	REQUIRE(out[1].size() > 8000);
+	REQUIRE(out[0].size() >= out[1].size() + 60 * 256);
+	return out;
+}
+
+} // namespace
+
+TEST_CASE("fm lane: a Poly LFO inside the lane starts its wave at each note's own on, and the first note's runs on") {
+	const auto v = laneLfoOfTwoNotes(true);
+	float ownStart = 0.0f; // the second note's wave against the first's, each from its own on
+	float apart = 0.0f;    // and the two voices at the same moment
+	for (size_t i = 0; i < v[1].size(); ++i) {
+		ownStart = std::max(ownStart, std::abs(v[1][i] - v[0][i]));
+		apart = std::max(apart, std::abs(v[1][i] - v[0][i + 60 * 256]));
+	}
+	CHECK(ownStart < 0.02f);
+	CHECK(apart > 0.05f);
+}
+
+TEST_CASE("fm lane: with Poly off the lane's LFO is one wave, restarted by a note struck under a held one") {
+	const auto v = laneLfoOfTwoNotes(false);
+	float restarted = 0.0f;
+	float together = 0.0f; // and both voices read the one wave
+	for (size_t i = 256; i < v[1].size(); ++i) { // a shared wave restarts at the lane's next tick, not on the note's own sample
+		restarted = std::max(restarted, std::abs(v[1][i] - v[0][i]));
+		together = std::max(together, std::abs(v[1][i] - v[0][i + 60 * 256]));
+	}
+	CHECK(restarted < 0.02f);
+	CHECK(together < 0.02f);
+}
+
+TEST_CASE("fm lane: a voice taken by a new note does not start from the lane envelope's value for the note before") {
+	namespace env = feathers::mod::dahdsr;
+	LaneModRig rig(env::kTraits.tag, [&](rack::RackBridge& lane, DeviceInstanceId id) {
+		lane.setField(id, static_cast<size_t>(env::Param::Attack), 0.0f); // one second
+		lane.setField(id, static_cast<size_t>(env::Param::Release), 3.0f); // eight: the lane's envelope is still high when the voice goes idle
+		lane.setField(id, static_cast<size_t>(env::Param::Poly), 1.0f);
+	});
+	std::vector<float> held, next;
+	rig.trace(0, &held);
+	rig.synth.noteOn(0, 57, 57, 1.0);
+	rig.run(250); // past the attack: the envelope stands high
+	rig.synth.noteOff(0, 57, 57, 0.0);
+	rig.run(400); // two seconds: the amp envelope is through its own release and the voice is idle
+	const size_t before = held.size();
+	rig.run(4);
+	REQUIRE(held.size() == before); // idle: nothing rendered it
+	rig.trace(0, &next);
+	rig.synth.noteOn(0, 64, 64, 1.0);
+	rig.run(4);
+	rig.trace(0, nullptr);
+	REQUIRE(!held.empty());
+	CHECK(held.back() > 0.7f); // the voice went idle with the lane's envelope high: what the next note must not start from
+	REQUIRE(!next.empty()); // the same slot took the new note
+	CHECK(*std::max_element(next.begin(), next.end()) < 0.6f); // from its first sample: its own envelope, at the foot of a one-second attack
+}
+
+namespace {
+
+/// A mono Gate LFO in a bare engine, run as a holder's lane runs it: a retrigger arrives, a block is begun with no frames, then the tick. Returns how far the tick's value is from a fresh start's.
+float restartMissedBy(bool holds) {
+	namespace lfo = feathers::mod::lfo;
+	rack::RackEngine engine { rack::kRackAxes, hostCatalogue() };
+	engine.prepare(48000.0, 4096);
+	if (holds) {
+		engine.holdRetriggerForTick();
+	}
+	const size_t wave = engine.addDevice(lfo::kTraits.tag);
+	REQUIRE(wave != rack::RackEngine::kNoSlot);
+	engine.setField(wave, static_cast<size_t>(lfo::Param::Mode), static_cast<float>(lfo::Mode::Gate));
+	const float* cell = engine.sourceCell(test::outputOf(engine, wave, 0));
+	REQUIRE(cell != nullptr);
+	engine.setGate(true);
+	engine.tickModulators(device::kTickWindow, backplane::unknownBlock());
+	const float start = *cell;
+	for (int i = 0; i < 200; ++i) {
+		engine.tickModulators(device::kTickWindow, backplane::unknownBlock());
+	}
+	REQUIRE(std::abs(*cell - start) > 0.1f);
+	engine.retrigger();
+	engine.beginBlock(0, backplane::unknownBlock());
+	engine.endBlock();
+	engine.tickModulators(device::kTickWindow, backplane::unknownBlock());
+	return std::abs(*cell - start);
+}
+
+} // namespace
+
+TEST_CASE("a lane engine told to hold the note latch restarts its LFO although a frameless block was begun before the tick") {
+	CHECK(restartMissedBy(true) < 0.01f);
+}
+
+// KNOWN GAP (should_fail): only the FM holder asks for it. The lanes of the other holders (Sklitter, Resonate, Delay, Comp, the pre and post chains) lose a note struck under a held one the same way,
+// and are told no voice notes. Remove `should_fail` when a holder's lane holds the latch by itself.
+TEST_CASE("a lane engine that was not told to hold the note latch restarts its LFO all the same" * doctest::should_fail()) {
+	CHECK(restartMissedBy(false) < 0.01f);
 }

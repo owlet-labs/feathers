@@ -1705,7 +1705,9 @@ void RackEngine::advanceModulators(int frames, const backplane::BlockContext& bl
 		}
 		}
 	}
-	retrigger_ = false;
+	if (frames > 0 || !retriggerWaits_) {
+		retrigger_ = false;
+	}
 	// AND THE SOURCES READ LATE ONE TICK ON, now that this tick's values are out (backlog LW step 4).
 	tickModRings(frames);
 }
@@ -4257,16 +4259,17 @@ const float* RackEngine::voiceRow(size_t slot, size_t voice, size_t* count) {
 	if (!held.anyPerVoiceInput || held.resolvedVoice.size() != held.resolved.size()) {
 		return held.resolved.data();
 	}
-	// PER VOICE ONLY WHERE THE HOST OUTSIDE WRITES THE VOICES' VALUES (an outer source). A modulator in this chain has none written for it when a holder renders the voice, so it is heard at the chain's one value.
+	// PER VOICE WHERE A SOURCE HAS A VALUE FOR EACH VOICE: the host's outside, or a modulator of this chain (a holder tells this engine its voices' notes, and the cells are written).
+	// **ONE ROW PER SLOT, SHARED BY EVERY VOICE**: it holds this voice's values only until the next call for the slot, so a caller copies what it needs before it asks for another voice.
 	for (size_t control = 0; control < held.resolved.size(); ++control) {
-		bool outer = false;
+		bool varies = false;
 		if (control < held.inputs.size()) {
 			const InputRange range = held.inputs[control];
-			for (size_t i = range.first; !outer && i < static_cast<size_t>(range.first) + range.count && i < inputs_.size(); ++i) {
-				outer = inputs_[i].fromOuter && inputs_[i].perVoice != nullptr;
+			for (size_t i = range.first; !varies && i < static_cast<size_t>(range.first) + range.count && i < inputs_.size(); ++i) {
+				varies = inputs_[i].perVoice != nullptr;
 			}
 		}
-		held.resolvedVoice[control] = outer ? resolveControl(held, *d, control, voice) : held.resolved[control];
+		held.resolvedVoice[control] = varies ? resolveControl(held, *d, control, voice) : held.resolved[control];
 	}
 	return held.resolvedVoice.data();
 }
@@ -5050,7 +5053,7 @@ bool RackEngine::drivePeakAt(size_t slot, float& peak) const {
 	peak = d->audio->drivePeak(s.storage.get());
 	return true;
 }
-void RackEngine::setVoiceNote(size_t voice, int32_t noteId, int16_t channel, int16_t key) noexcept {
+bool RackEngine::setVoiceNote(size_t voice, int32_t noteId, int16_t channel, int16_t key) noexcept {
 	if (voice < voiceNotes_.size()) {
 		// THE HOST SAYS THIS EVERY TICK; a serial is stamped only when the voice takes a note it was not holding.
 		const VoiceNote& was = voiceNotes_[voice];
@@ -5058,7 +5061,9 @@ void RackEngine::setVoiceNote(size_t voice, int32_t noteId, int16_t channel, int
 		const bool wasFrozen = was.frozen && !fresh;
 		voiceNotes_[voice] = VoiceNote { noteId, channel, key, true, wasFrozen, fresh ? ++voiceNoteSerial_ : was.serial };
 		forwardVoiceNote(voice, noteId, channel, key, wasFrozen ? 2 : 1);
+		return fresh;
 	}
+	return false;
 }
 
 void RackEngine::freezeVoice(size_t voice) noexcept {
@@ -5074,6 +5079,26 @@ void RackEngine::forwardVoiceNote(size_t voice, int32_t noteId, int16_t channel,
 		const device::Descriptor* d = slot.live_desc();
 		if (d != nullptr && d->container != nullptr && d->container->voiceNote != nullptr && slot.storage != nullptr) {
 			d->container->voiceNote(slot.storage.get(), voice, noteId, channel, key, state);
+		}
+	}
+}
+
+void RackEngine::startVoiceOutputs(size_t voice) noexcept {
+	if (voice >= voices_ || voice >= voiceNotes_.size() || !voiceNotes_[voice].live) {
+		return;
+	}
+	const VoiceNote& n = voiceNotes_[voice];
+	for (size_t i = 0; i < slots_.size(); ++i) {
+		Slot& slot = slots_[i];
+		const device::Descriptor* d = slot.live_desc();
+		if (d == nullptr || d->mod == nullptr || slot.storage == nullptr) {
+			continue;
+		}
+		for (size_t output = 0; output < d->outputs.size(); ++output) {
+			if (d->outputs[output].perVoice) {
+				startOutputForVoice(slot.id, output, voice, outputForNoteAt(i, output, n.noteId, n.channel, n.key));
+				writeOutputPairForVoice(slot.id, output, voice, n.noteId, n.channel, n.key, true);
+			}
 		}
 	}
 }

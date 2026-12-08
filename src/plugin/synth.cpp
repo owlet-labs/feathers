@@ -2116,6 +2116,8 @@ void Synth::startVoiceSources(const Voice& voice) {
 			                              voice.key, true);
 		}
 	});
+	// AND THE HOLDERS HEAR WHICH NOTE THE VOICE TOOK NOW, not at the next tick: a modulator inside a holder's lane starts the voice from its own value too.
+	lane_.setVoiceNote(static_cast<size_t>(voice.slot), laneNoteIdOf(voice), voice.channel, voice.key);
 }
 
 bool Synth::tickEnvelopes() {

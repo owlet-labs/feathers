@@ -10136,6 +10136,34 @@ struct OutsideGuest {
 	}
 };
 
+/// A SAVED STATE INTO THE GUEST, when the variable names a file of it (the bytes the plugin's own state save wrote): for a plugin whose editor shows other dials
+/// in another state, such as one whose page changes with a choice. Unset, nothing happens.
+void loadGuestStateIfGiven(EditorRig& rig, const std::string& stateVariable, const std::string& path) {
+	const char* file = std::getenv(stateVariable.c_str());
+	if (file == nullptr) {
+		return;
+	}
+	std::ifstream in(file, std::ios::binary);
+	REQUIRE_MESSAGE(in.good(), "cannot read ", file);
+	fx::plugin::Body body;
+	body.format = fx::plugin::kFormatClap;
+	body.path = path;
+	// THE PLUGIN THAT IS RUNNING: a body that names another plugin drops this one (and its editor) and opens that one instead.
+	if (const hosting::ClapGuest* running = guestIn(rig.chain, rig.lane)) {
+		body.id = running->pluginId();
+	}
+	body.blob.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+	REQUIRE_FALSE(body.blob.empty());
+	std::vector<uint8_t> bytes;
+	REQUIRE(fx::plugin::encodeBody(body, &bytes));
+	REQUIRE(fx::plugin::kBodyOps.loadState(rig.storage, bytes.data(), bytes.size()));
+	runBlock(rig.chain, 64);
+	service(rig.chain, rig.lane);
+	rig.chain.bridge()->drain();
+	REQUIRE_MESSAGE(fx::plugin::statusForTest(rig.storage).active, fx::plugin::statusForTest(rig.storage).error);
+	CHECK_FALSE(fx::plugin::statusForTest(rig.storage).stateRefused);
+}
+
 /// A hand on the guest's window: the pointer to (x, y) first (a plugin takes the position from its motion events), then the button.
 struct Hand {
 	Display* display;
@@ -10193,7 +10221,8 @@ std::string photographHash(Window guest, const std::string& name) {
 	char windowHex[32];
 	std::snprintf(windowHex, sizeof(windowHex), "%lx", static_cast<unsigned long>(guest));
 	std::this_thread::sleep_for(std::chrono::milliseconds(200));
-	REQUIRE(std::system((std::string("import -window 0x") + windowHex + " '" + file + "'").c_str()) == 0);
+	// BOUNDED: `import` on a window that is gone prints an error and then waits for ever, so a photograph of a closed editor must fail, not hang.
+	REQUIRE(std::system((std::string("timeout 20 import -window 0x") + windowHex + " '" + file + "'").c_str()) == 0);
 	const std::string hash = sha256Of(file);
 	if (const char* keep = std::getenv("FEATHERS_MODDISPLAY_KEEP")) {
 		std::filesystem::copy_file(file, std::filesystem::path(keep) / (name + ".png"), std::filesystem::copy_options::overwrite_existing);
@@ -10248,6 +10277,7 @@ TEST_CASE("param-mod-display end to end: an outside plugin's routed dial follows
 		rampLog().clear();
 		EditorRig rig(path);
 		REQUIRE_MESSAGE(fx::plugin::statusForTest(rig.storage).active, fx::plugin::statusForTest(rig.storage).error);
+		loadGuestStateIfGiven(rig, stem + "_STATE", path);
 		const DeviceInstanceId source = rig.chain.bridge()->addDevice(kRampDesc.traits.tag);
 		REQUIRE(source != kNoInstance);
 		rig.chain.bridge()->drain();
@@ -10369,6 +10399,7 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 			hosting::setOfferOptInDisplayForTest(true);
 			EditorRig rig(path);
 			REQUIRE_MESSAGE(fx::plugin::statusForTest(rig.storage).active, fx::plugin::statusForTest(rig.storage).error);
+			loadGuestStateIfGiven(rig, stem + "_STATE", path);
 			const DeviceInstanceId one = rig.chain.bridge()->addDevice(kConstDesc.traits.tag);
 			REQUIRE(one != kNoInstance);
 			rig.chain.bridge()->drain();
@@ -10559,6 +10590,7 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 		{
 			EditorRig rig(path);
 			REQUIRE_MESSAGE(fx::plugin::statusForTest(rig.storage).active, fx::plugin::statusForTest(rig.storage).error);
+			loadGuestStateIfGiven(rig, stem + "_STATE", path);
 			std::atomic<int> reads { 0 };
 			fx::plugin::EditorWatch watch;
 			watch.read = [&](uint32_t, const optin_param_mod_display&) { ++reads; };
@@ -10595,6 +10627,7 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 			if (const char* base = std::getenv(g.baseVariable)) {
 				EditorRig other(base);
 				REQUIRE_MESSAGE(fx::plugin::statusForTest(other.storage).active, fx::plugin::statusForTest(other.storage).error);
+				loadGuestStateIfGiven(other, stem + "_STATE", base); // the same state in the build without the guest side, so the two are compared in the same page
 				REQUIRE(fx::plugin::openEditor(other.storage, 0, 1.0));
 				const Window w2 = guestWindowIn(x.display, other.frame()->contentWindow());
 				REQUIRE(w2 != 0);

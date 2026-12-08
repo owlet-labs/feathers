@@ -19,6 +19,7 @@
 
 #include "dsp/basic_shapes.h"
 #include "dsp/halfband.h"
+#include "dsp/wavetable.h"
 
 #include <array>
 #include <cstdint>
@@ -54,7 +55,8 @@ inline constexpr double kFmTopCapHz = 70000.0;
 inline constexpr int kSlots = 4;
 inline constexpr int kRoutes = 6;
 
-enum class Kind : uint8_t { Off, Basic, Noise, Sub };
+/// Table is a wavetable read: the slot holds a `TableSet` it does not own (the owner outlives every render that can see it) and a Position, 0..1, along its frames.
+enum class Kind : uint8_t { Off, Basic, Noise, Sub, Table };
 
 /// ONE SLOT'S CONTROLS: the superset every kind draws from (a kind uses its own and ignores the rest).
 struct SlotControls {
@@ -66,6 +68,8 @@ struct SlotControls {
 	float phaseTurns = 0.0f; ///< where the cycle starts at a note-on
 	float color = 0.9f;      ///< Noise: 0..1, which sets the one-pole's corner from 100 Hz to 20 kHz
 	int octave = -1;         ///< Sub: octaves from the note, 0, -1 or -2
+	const TableSet* table = nullptr; ///< Table: the frames to read (null: the slot is silent, its phase still moves)
+	float position = 0.0f;           ///< Table: 0..1 along the frames; with one frame it does nothing
 
 	friend bool operator==(const SlotControls&, const SlotControls&) = default;
 };
@@ -109,7 +113,7 @@ struct Controls {
 double snapSemitones(double semitones);
 
 /// TEST ONLY: which applied value `Voice::traceForTest` records (`index` is a route cell for the three routes, a slot for the last three).
-enum class Probe : uint8_t { RouteFm, RouteAm, RouteRing, Master, Width, Level, Ratio, Saw };
+enum class Probe : uint8_t { RouteFm, RouteAm, RouteRing, Master, Width, Level, Ratio, Saw, Position };
 
 class Voice {
 public:
@@ -190,6 +194,7 @@ private:
 		float ratio = 1.0f; ///< the slot's own pitch against the note
 		float noiseCoef = 1.0f; ///< the one-pole's coefficient at the inner rate
 		float noiseGain = 1.0f;
+		float position = 0.0f; ///< Table: 0..1, ramped with the other controls
 	};
 	struct Live {
 		std::array<SlotLive, kSlots> s {};

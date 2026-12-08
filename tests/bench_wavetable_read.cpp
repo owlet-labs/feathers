@@ -30,6 +30,7 @@
 #include "dsp/basic_shapes.h"
 #include "dsp/fm_voice.h"
 #include "dsp/halfband.h"
+#include "dsp/wavetable.h"
 
 #include <algorithm>
 #include <array>
@@ -38,6 +39,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <memory>
 #include <random>
 #include <vector>
 
@@ -62,7 +64,7 @@ double load() {
 //--------------------------------------------------------------------------------------------------//
 
 constexpr int kMips = 11;
-constexpr int mipLength(int m) { return m <= 2 ? 2048 : std::max(64, 2048 >> (m - 2)); }
+constexpr int mipLength(int m) { return m <= 1 ? 4096 : std::max(64, 2048 >> (m - 2)); }
 constexpr int mipHarmonics(int m) { return 1024 >> m; }
 
 struct Table {
@@ -227,6 +229,40 @@ struct Real {
 	}
 };
 
+/// THE REAL TABLE SLOT: `fmx::Kind::Table` over a built `TableSet` of `frames` noise frames, Position 0.5 (the crossfade path; one frame has no pair), optionally with the same PM route as Real.
+struct RealTable {
+	std::shared_ptr<const TableSet> set;
+	fmx::Voice v;
+	std::array<float, kCall> out {};
+	RealTable(int frames, bool pm, double hz) {
+		std::vector<float> src(static_cast<size_t>(frames) * TableSet::kSourceLength);
+		uint32_t s = 12345u;
+		for (float& x : src) {
+			s = s * 1664525u + 1013904223u;
+			x = static_cast<float>(static_cast<double>(s >> 8) / 16777216.0 - 0.5);
+		}
+		set = TableSet::build(src.data(), frames);
+		fmx::Controls c;
+		c.slot[0].kind = fmx::Kind::Table;
+		c.slot[0].table = set.get();
+		c.slot[0].position = 0.5f;
+		if (pm) {
+			c.slot[1].coarseSemitones = 12.0f;
+			c.route[0].fm = 0.6f;
+		}
+		v.setSampleRate(48000.0);
+		v.setControls(c);
+		v.noteOn(hz, 7);
+		for (int i = 0; i < 200; ++i) {
+			v.renderMono(out.data(), kCall);
+		}
+	}
+	void block() {
+		v.renderMono(out.data(), kCall);
+		gSink = gSink + out[0];
+	}
+};
+
 template <typename F> double timeIt(F&& f, int blocks) {
 	for (int i = 0; i < 100; ++i) {
 		f();
@@ -255,7 +291,7 @@ void costs() {
 	struct Cell {
 		std::vector<double> ns;
 	};
-	Cell cells[3][2][5];
+	Cell cells[3][2][7];
 	double loadLo = 1e9;
 	double loadHi = 0.0;
 	for (int round = 0; round < kRounds; ++round) {
@@ -267,6 +303,8 @@ void costs() {
 				Real r1(false, pm != 0, pitches[pi]);
 				Real r3(true, pm != 0, pitches[pi]);
 				const int mip = std::clamp(r1.v.mipForTest(0), 0, kMips - 1);
+				RealTable rt64(64, pm != 0, pitches[pi]);
+				RealTable rt1(1, pm != 0, pitches[pi]);
 				Model cal;
 				cal.table = &one;
 				cal.mip = mip;
@@ -277,14 +315,16 @@ void costs() {
 				Model her = lin;
 				her.read = Read::Hermite;
 				// ROTATE THE ORDER each round, so no row always runs first.
-				for (int k = 0; k < 5; ++k) {
-					const int row = (k + round) % 5;
+				for (int k = 0; k < 7; ++k) {
+					const int row = (k + round) % 7;
 					double ns = 0.0;
 					switch (row) {
 					case 0: ns = timeIt([&] { r1.block(); }, kBlocks); break;
 					case 1: ns = timeIt([&] { r3.block(); }, kBlocks); break;
 					case 2: ns = timeIt([&] { cal.block(); }, kBlocks); break;
 					case 3: ns = timeIt([&] { lin.block(); }, kBlocks); break;
+					case 5: ns = timeIt([&] { rt64.block(); }, kBlocks); break;
+					case 6: ns = timeIt([&] { rt1.block(); }, kBlocks); break;
 					default: ns = timeIt([&] { her.block(); }, kBlocks); break;
 					}
 					cells[pi][pm][row].ns.push_back(ns);
@@ -297,13 +337,15 @@ void costs() {
 	}
 	std::printf("A. COST: ns per host sample, one voice mono, decimator included, call %d host samples, median of %d rounds, load %.2f..%.2f\n", kCall, kRounds, loadLo, loadHi);
 	std::printf("%-8s %-4s %10s %10s | %10s %10s %10s | %9s %9s %9s %9s\n", "pitch", "PM", "realSaw", "real3", "modelCal1", "table64", "table64H", "cal/real", "tab/saw", "tab/real3", "herm/lin");
+	std::printf("   REAL Table slot (fmx::Kind::Table, Position 0.5): rT64 and rT1 are ns per host sample, rT64/saw and rT1/saw against the real Basic saw, rT64/model against the model row\n");
 	for (size_t pi = 0; pi < 3; ++pi) {
 		for (int pm = 0; pm < 2; ++pm) {
-			double m[5];
-			for (int k = 0; k < 5; ++k) {
+			double m[7];
+			for (int k = 0; k < 7; ++k) {
 				m[k] = median(cells[pi][pm][k].ns);
 			}
 			std::printf("%-8.0f %-4s %10.1f %10.1f | %10.1f %10.1f %10.1f | %9.2f %9.2f %9.2f %9.2f\n", pitches[pi], pm != 0 ? "yes" : "no", m[0], m[1], m[2], m[3], m[4], m[2] / m[0], m[3] / m[0], m[3] / m[1], m[4] / m[3]);
+			std::printf("   rT64 %8.1f  rT1 %8.1f  rT64/saw %5.2f  rT1/saw %5.2f  rT64/model %5.2f\n", m[5], m[6], m[5] / m[0], m[6] / m[0], m[5] / m[3]);
 		}
 	}
 }

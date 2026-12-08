@@ -134,8 +134,6 @@ struct FmFixture {
 
 constexpr double kPi = std::numbers::pi;
 
-std::string routeKey(size_t pair, size_t kind) { return fr::kParamDescs[static_cast<size_t>(fr::routeParam(pair, kind))].key; }
-
 /// THE OSCILLATOR'S CONTROLS THE CARD SHOWS BY THE SOURCE'S KIND (0 Basic Shapes, 1 Noise, 2 Sub), restated from what the engine reads: the kind always; Basic Shapes the four shapes (the picture), Oct, Semi, Coarse, Fine, Level and
 /// Phase; Noise the colour and the level; Sub the octave and the level. The on switch is the card head's.
 std::set<fs::Param> cardShows(int kind) {
@@ -153,19 +151,17 @@ std::set<fs::Param> cardShows(int kind) {
 		out.insert(fs::Param::Octave);
 		out.insert(fs::Param::Level);
 	}
+	for (const fs::Param p : { fs::Param::Warp1Type, fs::Param::Warp1Amount, fs::Param::Warp1In, fs::Param::Warp2Type, fs::Param::Warp2Amount, fs::Param::Warp2In }) {
+		out.insert(p); // in an FM lane, in every kind
+	}
 	return out;
 }
 
-constexpr std::array<fs::Param, 13> kCardParams { fs::Param::Kind, fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine,
+constexpr std::array<fs::Param, 19> kCardParams { fs::Param::Warp1Type, fs::Param::Warp1Amount, fs::Param::Warp1In, fs::Param::Warp2Type, fs::Param::Warp2Amount, fs::Param::Warp2In, fs::Param::Kind, fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine,
 	                                               fs::Param::Level, fs::Param::Phase, fs::Param::Color, fs::Param::Octave };
 
-std::set<std::string> routesAndMaster() {
+std::set<std::string> mixKeys() {
 	std::set<std::string> out;
-	for (size_t pair = 0; pair < fr::kPairCount; ++pair) {
-		for (size_t kind = 0; kind < 3; ++kind) {
-			out.insert(routeKey(pair, kind));
-		}
-	}
 	for (const fr::Param p : { fr::Param::Master, fr::Param::Width, fr::Param::Snap }) {
 		out.insert(fr::kParamDescs[static_cast<size_t>(p)].key);
 	}
@@ -174,19 +170,18 @@ std::set<std::string> routesAndMaster() {
 
 } // namespace
 
-TEST_CASE("fm stage: the stage holds the routing and master controls once each, and the oscillators' controls are their cards'") {
+TEST_CASE("fm stage: the stage holds the three mix controls once each, and the oscillators' controls, their warps included, are their cards'") {
 	FmFixture f;
 	REQUIRE(f.stage.seatedForTest());
-	const std::set<std::string> want = routesAndMaster();
-	REQUIRE(want.size() == 21);
+	const std::set<std::string> want = mixKeys();
+	REQUIRE(want.size() == 3);
 	std::set<std::string> got;
 	for (const std::string& k : f.stage.keysForTest()) {
 		CHECK(got.insert(k).second); // once
 	}
 	CHECK(got == want);
 	// THE LABELS READ AS DECLARED (a knob holds a pointer to its label: a label that moved would read as garbage).
-	CHECK(std::string(f.stage.knobForTest(routeKey(0, 0))->label()) == "B>A FM");
-	CHECK(std::string(f.stage.knobForTest(routeKey(5, 2))->label()) == "D>C Ring");
+	CHECK(std::string(f.stage.knobForTest(fr::kParamDescs[static_cast<size_t>(fr::Param::Master)].key)->label()) == "Master");
 	// EVERY CONTROL OF AN OSCILLATOR IS ON ITS CARD (but the Poly switch, the furniture's): the card addresses all of them, with the on switch the head's.
 	f.stage.selectSlotForTest(0);
 	const auto addressed = f.card(0)->addressedParamsForTest();
@@ -194,7 +189,7 @@ TEST_CASE("fm stage: the stage holds the routing and master controls once each, 
 	for (size_t i = 0; i < static_cast<size_t>(fs::Param::kCount); ++i) {
 		const auto p = static_cast<fs::Param>(i);
 		CAPTURE(fs::kParamDescs[i].key);
-		CHECK((on.count(p) == 1) == (p != fs::Param::Poly));
+		CHECK((on.count(p) == 1) == (p != fs::Param::Poly && p != fs::Param::Warp1Var && p != fs::Param::Warp2Var)); // no warp type reads a variation yet: nothing shows it
 	}
 	// And each names a control the devices declare, with a tooltip (the honesty and tooltip rules).
 	for (const device::ParamDesc& d : fs::kParamDescs) {
@@ -219,7 +214,7 @@ TEST_CASE("fm stage: before the head is running the stage holds nothing, and it 
 	Head head(bridge); // made and running
 	stage.update();
 	CHECK(stage.seatedForTest());
-	CHECK(stage.keysForTest().size() == 21);
+	CHECK(stage.keysForTest().size() == 3);
 	const size_t builds = stage.rebuildsForTest();
 	stage.update(); // nothing moved: nothing is rebuilt
 	stage.update();
@@ -253,7 +248,7 @@ TEST_CASE("fm stage: the oscillator in front is an ordinary card that shows its 
 				for (const std::string& k : f.stage.visibleKeysForTest()) {
 					stageKeys.insert(k);
 				}
-				CHECK(stageKeys == routesAndMaster());
+				CHECK(stageKeys == mixKeys());
 			}
 		}
 	}
@@ -277,7 +272,7 @@ TEST_CASE("fm stage: the card's controls sit inside it and clear of one another,
 					}
 				}
 				REQUIRE(frames.size() >= 2);
-				const float open = feathers::ui::FmSourceCard::openHeight(kind);
+				const float open = std::max(feathers::ui::FmSourceCard::openHeight(kind), feathers::ui::FmSourceCard::warpColumnHeight());
 				const std::vector<visage::Frame*> list(frames.begin(), frames.end());
 				for (size_t i = 0; i < list.size(); ++i) {
 					const visage::Bounds b = list[i]->bounds();
@@ -329,7 +324,7 @@ TEST_CASE("fm stage: the chain view's frame: the chain tabs down the left, the o
 		CHECK(card->bounds().right() <= column->bounds().right() + 1.0f);
 		// NO CONTROL IS HIDDEN BY THE NARROW SLOT: the same stage keys and the same card controls are on show at 375 px as wide.
 		const std::vector<std::string> keys = f.stage.visibleKeysForTest();
-		CHECK(std::set<std::string>(keys.begin(), keys.end()) == routesAndMaster());
+		CHECK(std::set<std::string>(keys.begin(), keys.end()) == mixKeys());
 		std::set<fs::Param> got;
 		for (const fs::Param p : kCardParams) {
 			if (card->widgetForTest(p)->isVisible()) {
@@ -340,32 +335,113 @@ TEST_CASE("fm stage: the chain view's frame: the chain tabs down the left, the o
 	}
 }
 
-TEST_CASE("fm stage: a routing cell the engine zeroes is greyed: a slot that is Off at either end, and FM into a Noise slot") {
+TEST_CASE("fm stage: a warp's amount is greyed exactly where the engine hears nothing: Off, no lane to hear, an empty lane, and PM into a Noise") {
 	FmFixture f;
-	// EVERY COMBINATION OF FOUR KINDS: the cell's state is restated from the engine's rule.
-	for (int code = 0; code < 256; ++code) {
-		std::array<int, 4> kind {};
-		for (int s = 0; s < 4; ++s) {
-			kind[static_cast<size_t>(s)] = (code >> (2 * s)) & 3;
-			f.kind(s, kind[static_cast<size_t>(s)]);
-		}
-		f.stage.update();
-		for (size_t pair = 0; pair < fr::kPairCount; ++pair) {
-			const int to = static_cast<int>(fr::kPairs[pair].to);
-			const int from = static_cast<int>(fr::kPairs[pair].from);
-			for (int which = 0; which < 3; ++which) {
-				const bool live = kind[static_cast<size_t>(to)] != 0 && kind[static_cast<size_t>(from)] != 0 && !(which == 0 && kind[static_cast<size_t>(to)] == 2);
-				Knob* knob = f.stage.knobForTest(routeKey(pair, static_cast<size_t>(which)));
-				REQUIRE(knob != nullptr);
-				CAPTURE(code);
-				CAPTURE(which);
-				CHECK(knob->enabled() == live);
-				CHECK(f.stage.routeLiveForTest(to, from, which) == live);
+	const auto set = [&](size_t lane, size_t warp, int type, int input) {
+		const size_t at = static_cast<size_t>(fs::Param::Warp1Type) + 4 * warp;
+		f.head.setSource(lane, static_cast<fs::Param>(at), type);
+		f.head.setSource(lane, static_cast<fs::Param>(at + 2), input);
+	};
+	for (int receiver = 0; receiver < 4; ++receiver) {
+		for (int kind = 1; kind <= 3; ++kind) {
+			for (const bool nextThere : { true, false }) {
+				for (int k = 0; k < 4; ++k) {
+					f.kind(k, k == receiver ? kind : 1);
+				}
+				if (receiver < 3 && !nextThere) {
+					f.kind(receiver + 1, 0);
+				}
+				for (int type = 0; type < fs::kWarpTypeCount; ++type) {
+					set(static_cast<size_t>(receiver), 0, type, fs::kWarpSourceNormal);
+					set(static_cast<size_t>(receiver), 1, type, fs::kWarpSourceNone);
+					f.stage.update();
+					feathers::ui::FmSourceCard* card = f.card(receiver);
+					const bool live = type != 0 && receiver < 3 && nextThere && !(kind == 2 && type == 1);
+					CAPTURE(receiver);
+					CAPTURE(kind);
+					CAPTURE(nextThere);
+					CAPTURE(type);
+					CHECK(card->warpAmountLiveForTest(0) == live);
+					CHECK(card->warpAmountForTest(0)->enabled() == live);
+					CHECK(!card->warpAmountLiveForTest(1)); // no input
+				}
 			}
 		}
 	}
 }
 
+TEST_CASE("fm stage: a warp's box offers each type with the lanes it can hear, one pick writes the type and the input, and a Noise is offered no PM") {
+	FmFixture f;
+	const auto field = [&](size_t lane, fs::Param p) { return static_cast<int>(std::lround(f.head.lane(lane)->fieldAt(f.head.source(lane), static_cast<size_t>(p)))); };
+	const auto names = [](const visage::PopupMenu& menu) {
+		std::vector<std::string> out;
+		for (const visage::PopupMenu& row : menu.options()) {
+			out.push_back(row.name().toUtf8());
+		}
+		return out;
+	};
+	const auto holds = [](const std::vector<std::string>& rows, const std::string& what) {
+		return std::any_of(rows.begin(), rows.end(), [&](const std::string& r) { return r.find(what) != std::string::npos; });
+	};
+	for (int k = 0; k < 4; ++k) {
+		f.kind(k, 1);
+	}
+	f.stage.update();
+	feathers::ui::FmWarpBox* box = f.card(0)->warpBoxForTest(0);
+	CHECK(box->readout() == "Off");
+	CHECK(box->live());
+	const visage::PopupMenu menu = box->menu();
+	REQUIRE(menu.options().size() == 4); // Off and the three types
+	const std::vector<std::string> pm = names(menu.options()[1]);
+	CHECK(pm.size() == 5); // Normal (B), B, C, D, None
+	CHECK(holds(pm, "Normal (lane B)"));
+	CHECK(holds(pm, "Lane D"));
+	CHECK(!holds(pm, "Lane A"));
+	box->pick(3 * feathers::ui::FmWarpBox::kStride + fs::kWarpSourceLaneA + 2); // RM from C
+	f.head.lane(0)->drain();
+	CHECK(field(0, fs::Param::Warp1Type) == 3);
+	CHECK(field(0, fs::Param::Warp1In) == fs::kWarpSourceLaneA + 2);
+	CHECK(box->readout() == "RM from C");
+	box->pick(1 * feathers::ui::FmWarpBox::kStride + fs::kWarpSourceNormal);
+	CHECK(box->readout() == "PM from B (normal)");
+	box->pick(0);
+	f.head.lane(0)->drain();
+	CHECK(field(0, fs::Param::Warp1Type) == 0);
+	CHECK(field(0, fs::Param::Warp1In) == fs::kWarpSourceNormal); // Off keeps the input
+	// LANE C HEARS ONLY D; LANE D NOBODY.
+	feathers::ui::FmWarpBox* c = f.card(2)->warpBoxForTest(0);
+	CHECK(names(c->menu().options()[2]).size() == 3); // Normal (D), D, None
+	CHECK(!f.card(3)->warpBoxForTest(0)->live());
+	// A NOISE HAS NO PHASE: PM is not offered.
+	f.kind(0, 2);
+	f.stage.update();
+	const visage::PopupMenu noisy = f.card(0)->warpBoxForTest(0)->menu();
+	CHECK(noisy.options().size() == 3);
+	CHECK(!holds(names(noisy), "PM"));
+}
+
+TEST_CASE("fm stage: a source of the strip armed in the editor routes onto a warp's amount on the card, by the same drag as anywhere") {
+	FmFixture f;
+	fr::kContainerOps.setOuterGate(f.head.storage, ParamBridge::outerGateOver(&f.bridge, f.head.id));
+	f.kind(1, 1);
+	f.head.setSource(0, fs::Param::Warp1Type, 1);
+	f.stage.update();
+	const DeviceInstanceId lfo = f.bridge.rackDeviceAt(f.bridge.addRackDevice("LFO"));
+	REQUIRE(lfo != kNoInstance);
+	const device::Source source = device::Source::output(lfo, 0);
+	f.mod.focus(source);
+	f.mod.arm(true);
+	Knob* amount = f.card(0)->warpAmountForTest(0);
+	const visage::Bounds b = amount->bounds();
+	amount->processMouseDown(at(b.width() * 0.5f, Knob::kDiameter * 0.5f));
+	amount->processMouseDrag(at(b.width() * 0.5f, Knob::kDiameter * 0.5f - Knob::kDragRange * 0.25f));
+	amount->processMouseUp(at(b.width() * 0.5f, Knob::kDiameter * 0.5f - Knob::kDragRange * 0.25f));
+	f.head.lane(0)->drain();
+	const auto control = device::Destination::control(f.head.source(0), static_cast<size_t>(fs::Param::Warp1Amount));
+	CHECK(f.head.lane(0)->routeAmount(source.asOuter(), control) > 0.1f);
+	CHECK(f.head.lane(0)->fieldAt(f.head.source(0), static_cast<size_t>(fs::Param::Warp1Amount)) == 0.0f); // the drag routed, it did not set
+	f.mod.arm(false);
+}
 
 TEST_CASE("fm stage: a press on a chain tab brings that oscillator in front: its card shows, the others' do not") {
 	FmFixture f;
@@ -463,16 +539,16 @@ TEST_CASE("fm stage: the four pitch boxes of the card: Oct and Semi snap to whol
 
 TEST_CASE("fm stage: dragging a knob writes the device's field across the knob's travel") {
 	FmFixture f;
-	Knob* knob = f.stage.knobForTest(routeKey(0, 0));
+	const char* key = fr::kParamDescs[static_cast<size_t>(fr::Param::Master)].key;
+	Knob* knob = f.stage.knobForTest(key);
 	REQUIRE(knob != nullptr);
-	const device::ParamDesc& desc = fr::kParamDescs[static_cast<size_t>(fr::routeParam(0, 0))];
 	const visage::Bounds b = knob->bounds();
 	const float cx = b.width() * 0.5f;
 	const float cy = Knob::kDiameter * 0.5f;
 	knob->processMouseDown(at(cx, cy));
-	knob->processMouseDrag(at(cx, cy - Knob::kDragRange * 0.5f));
-	knob->processMouseUp(at(cx, cy - Knob::kDragRange * 0.5f));
-	CHECK(std::abs(f.head.rack(fr::routeParam(0, 0)) - (desc.min + (desc.max - desc.min) * 0.5)) < 1.0e-6);
+	knob->processMouseDrag(at(cx, cy + Knob::kDragRange * 0.5f));
+	knob->processMouseUp(at(cx, cy + Knob::kDragRange * 0.5f));
+	CHECK(std::abs(f.head.rack(fr::Param::Master) - 0.5) < 1.0e-6);
 	// A LANE'S SOURCE TOO: its level, on its card, through the lane's own host.
 	Knob* level = dynamic_cast<Knob*>(f.card(0)->widgetForTest(fs::Param::Level));
 	REQUIRE(level != nullptr);
@@ -489,15 +565,14 @@ TEST_CASE("fm stage: a lane's chain follows the record: no source says so, and a
 	REQUIRE(first != kNoInstance);
 	CHECK(f.stage.sourceForTest(0) == first);
 	const size_t builds = f.stage.rebuildsForTest();
-	// THE LANE LOSES ITS SOURCE: the stage says so, its routes are greyed, and the chain has no source card.
+	// THE LANE LOSES ITS SOURCE: the stage says so, and the chain has no source card.
 	f.head.lane(0)->removeDevice(first);
 	f.head.lane(0)->drain();
 	f.stage.update();
 	CHECK(f.stage.rebuildsForTest() == builds + 1);
 	CHECK(f.stage.sourceForTest(0) == kNoInstance);
 	CHECK(f.stage.kindForTest(0) == 0);
-	CHECK(f.stage.keysForTest().size() == 21);
-	CHECK(!f.stage.routeLiveForTest(0, 1, 1));
+	CHECK(f.stage.keysForTest().size() == 3);
 	// A SOURCE ADDED: its card is back in the chain, on the new device, and a write lands on it.
 	const DeviceInstanceId second = f.head.lane(0)->addDevice(fs::kTraits.tag);
 	REQUIRE(second != kNoInstance);
@@ -505,7 +580,7 @@ TEST_CASE("fm stage: a lane's chain follows the record: no source says so, and a
 	f.stage.update();
 	CHECK(f.stage.rebuildsForTest() == builds + 2);
 	CHECK(f.stage.sourceForTest(0) == second);
-	CHECK(f.stage.keysForTest().size() == 21);
+	CHECK(f.stage.keysForTest().size() == 3);
 	f.head.setSource(0, fs::Param::Level, 0.25);
 	CHECK(f.head.lane(0)->fieldAt(second, static_cast<size_t>(fs::Param::Level)) == doctest::Approx(0.25));
 }
@@ -658,7 +733,7 @@ TEST_CASE("fm stage: the oscillator's chain is where a device is added after a s
 		CAPTURE(w);
 		FmFixture f(w, h);
 		f.stage.selectSlotForTest(0);
-		CHECK(f.mod.childCountForTest() == 0u); // the editor's state stays a lone node: a lane's own state is not parented to it
+		CHECK(f.mod.childCountForTest() == 4u); // each lane's state follows the editor's, as a rack chain's does
 		ChainColumn* a = f.stage.columnForTest(0);
 		REQUIRE(a != nullptr);
 		CHECK(a->isVisible());
@@ -788,7 +863,8 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 		head.setSource(0, fs::Param::Saw, 0.6);
 		head.setSource(1, fs::Param::Sine, 0.0);
 		head.setSource(1, fs::Param::Square, 1.0);
-		head.setRack(fr::routeParam(0, 0), 1.2);
+		head.setSource(0, fs::Param::Warp1Type, 1);
+		head.setSource(0, fs::Param::Warp1Amount, 0.3);
 		for (size_t i = 0; i < 4; ++i) {
 			head.setKind(i, s.kind[i]);
 		}

@@ -226,6 +226,16 @@ public:
 	/// that renders audio or holds a chain). Narrows `addable()` AND `addDevice`, so no road offers or makes what the lane could not run. Empty
 	/// admits every device the chain's catalogue knows.
 	void setAdmit(std::function<bool(const device::Descriptor&)> admit) { admit_ = std::move(admit); }
+	/// **WHAT A HOST SAYS TO EACH CARD THIS COLUMN BUILDS** (a card that reads where it stands): run on every card it holds now and on each one built later.
+	void setCardHook(std::function<void(FxCard&)> hook) {
+		cardHook_ = std::move(hook);
+		for (CardEntry& entry : cards_) {
+			if (cardHook_ && entry.card != nullptr) {
+				cardHook_(*entry.card);
+			}
+		}
+		resized();
+	}
 
 	/// Whether adding this device would put a CHAIN inside this one — i.e. whether the nesting bound
 	/// has anything to say about it. A filter is not a container and is never refused for depth.
@@ -527,6 +537,7 @@ private:
 	/// THE EAR ON OUTPUT RELABELS (`RackBridge::subscribeOutputLabel`) — see the constructor.
 	device::Subscription labelSubscription_;
 	std::function<bool(const device::Descriptor&)> admit_;
+	std::function<void(FxCard&)> cardHook_;
 	/// See `setCoreSourceNamer`.
 	std::function<std::string(size_t)> coreNamer_;
 	std::vector<CardEntry> cards_;

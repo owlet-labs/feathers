@@ -26,6 +26,7 @@
 #include "doctest.h"
 
 #include "dsp/fm_voice.h"
+#include "fx/fmsource/fm_source_slot.h"
 #include "fx/fmsource/fm_source_types.h"
 
 #include <algorithm>
@@ -35,6 +36,7 @@
 #include <cstdint>
 #include <cstring>
 #include <new>
+#include <string>
 #include <vector>
 
 namespace {
@@ -265,7 +267,7 @@ TEST_CASE("fm source: octaves, semitones, Coarse and Fine add: the pitch heard i
 	CHECK(oct.max == 4.0);
 	CHECK(semi.min == -12.0);
 	CHECK(semi.max == 12.0);
-	CHECK(static_cast<size_t>(fs::Param::PitchSemi) + 1 == static_cast<size_t>(fs::Param::kCount));
+	CHECK(static_cast<size_t>(fs::Param::PitchSemi) + 1 == static_cast<size_t>(fs::Param::Warp1Type));
 }
 
 TEST_CASE("fm source: the row decodes to the descriptor's defaults, round-trips, and clamps what is out of range") {
@@ -309,4 +311,78 @@ TEST_CASE("fm source: at Level 0 nothing is added, and the output reaches exact 
 	}
 	CAPTURE(last);
 	CHECK(last < feathers::fmx::kRampMaxHost + 512); // the ramp (the longest, after a rest) and the decimator's tail
+}
+
+TEST_CASE("fm source: warp slots become the voice's routes: PM, AM and RM from a LATER oscillator fill the cell the old knobs filled, to the bit; two warps on one cell add; a source at or before the receiver does nothing") {
+	const auto cell = [](const fmx::Controls& c, int to, int from) -> const fmx::Route& { return c.route[static_cast<size_t>(fmx::routeIndex(to, from))]; };
+	// THE TYPE TABLE: Off, then the three routes, each with its own full scale, named once.
+	REQUIRE(fs::kWarpTypeCount == 4);
+	CHECK(std::string(fs::kWarpTypes[1].name) == "PM");
+	CHECK(fs::kWarpTypes[1].fullScale == 4.0f);
+	CHECK(fs::kWarpTypes[2].fullScale == 1.0f);
+	CHECK(fs::kWarpTypes[3].fullScale == 1.0f);
+	// DEFAULTS: no warps, input Normal, and every descriptor is where the row says.
+	const fs::Settings defaults = fs::stateOf(fs::Row {}, 0);
+	for (const fs::Warp& w : defaults.warp) {
+		CHECK(w.type == 0);
+		CHECK(w.amount == 0.0f);
+		CHECK(w.in == fs::kWarpSourceNormal);
+		CHECK(w.var == 0.0f);
+	}
+	for (size_t w = 0; w < fs::kWarpSlots; ++w) {
+		const size_t at = static_cast<size_t>(fs::Param::Warp1Type) + 4 * w;
+		CHECK(fs::kParamDescs[at].stepped);
+		CHECK(!fs::kParamDescs[at].modulatable);
+		CHECK(!fs::kParamDescs[at + 1].stepped);
+		CHECK(fs::kParamDescs[at + 1].modulatable);
+		CHECK(fs::kParamDescs[at + 2].stepped);
+		CHECK(!fs::kParamDescs[at + 2].modulatable);
+	}
+	// A ROW ROUND-TRIPS.
+	fs::Settings s;
+	const int laneB = fs::kWarpSourceLaneA + 1, laneC = fs::kWarpSourceLaneA + 2, laneD = fs::kWarpSourceLaneA + 3;
+	s.warp[0] = { 1, 0.15f, laneC };
+	s.warp[1] = { 3, 0.5f, laneD };
+	CHECK(fs::stateOf(fs::rowOf(s), fs::rowOf(s).size()) == s);
+	// A: PM from C at amount 0.15 (index 0.6 cycles, to the bit as 0.6f), RM from D at 0.5.
+	fmx::Controls c;
+	fs::addWarpRoutes(c, 0, s);
+	CHECK(cell(c, 0, 2).fm == 0.6f);
+	CHECK(cell(c, 0, 3).ring == 0.5f);
+	CHECK(cell(c, 0, 1) == fmx::Route {});
+	// B takes C and D too, but this row's sources (C, D) are LATER than B: it fills B's cells.
+	fmx::Controls cb;
+	fs::addWarpRoutes(cb, 1, s);
+	CHECK(cell(cb, 1, 2).fm == 0.6f);
+	CHECK(cell(cb, 1, 3).ring == 0.5f);
+	// A SOURCE AT OR BEFORE THE RECEIVER DOES NOTHING: C listening to C, D listening to anything, and C listening to B.
+	fmx::Controls cc;
+	fs::addWarpRoutes(cc, 2, s);
+	CHECK(cell(cc, 2, 3).ring == 0.5f);
+	for (int i = 0; i < fmx::kRoutes; ++i) {
+		CHECK(cc.route[static_cast<size_t>(i)].fm == 0.0f);
+	}
+	fmx::Controls cd;
+	fs::addWarpRoutes(cd, 3, s);
+	for (const fmx::Route& r : cd.route) {
+		CHECK(r == fmx::Route {});
+	}
+	// TWO WARPS ON ONE CELL ADD (PM from B twice: 0.25 + 0.25 of 4 cycles = 2).
+	fs::Settings twice;
+	twice.warp[0] = { 1, 0.25f, laneB };
+	twice.warp[1] = { 1, 0.25f, fs::kWarpSourceNormal }; // Normal from A is B: the same cell
+	fmx::Controls ct;
+	fs::addWarpRoutes(ct, 0, twice);
+	CHECK(cell(ct, 0, 1).fm == 2.0f);
+	// OFF IS NOTHING, however much amount it holds.
+	fs::Settings off;
+	off.warp[0] = { 0, 1.0f, laneB };
+	// NORMAL IS THE NEXT LANE, NONE IS NOTHING, AND D HAS NO NORMAL.
+	for (int lane = 0; lane < 4; ++lane) {
+		CHECK(fs::warpSourceLane({ 1, 1.0f, fs::kWarpSourceNormal }, static_cast<size_t>(lane)) == (lane < 3 ? lane + 1 : -1));
+		CHECK(fs::warpSourceLane({ 1, 1.0f, fs::kWarpSourceNone }, static_cast<size_t>(lane)) == -1);
+	}
+	fmx::Controls co;
+	fs::addWarpRoutes(co, 0, off);
+	CHECK(cell(co, 0, 1) == fmx::Route {});
 }

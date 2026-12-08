@@ -458,11 +458,20 @@ Heard throughTheSynth(const Road& road) {
 			}
 			inner->drain();
 		}
-		const auto route = [&](size_t pair, size_t kind, double v) { bridge.setDeviceControl(head, static_cast<size_t>(fr::routeParam(pair, kind)), static_cast<float>(v)); };
-		route(0, 0, 0.6); // A from B, FM
-		route(1, 1, 0.3); // A from C, AM
-		route(2, 2, 0.3); // A from D, ring
-		route(3, 0, 0.2); // B from C, FM
+		// THE WARPS: A hears B (PM) and C (AM); B hears C (PM) and D (RM).
+		const auto warp = [&](size_t at, size_t slot, int type, float amount, int from) {
+			rack::RackBridge* inner = fr::laneOf(surface, at)->bridge();
+			const DeviceInstanceId source = inner->deviceAtPosition(0);
+			const size_t first = static_cast<size_t>(fsrc::Param::Warp1Type) + 4 * slot;
+			inner->setField(source, first, static_cast<float>(type));
+			inner->setField(source, first + 1, amount);
+			inner->setField(source, first + 2, static_cast<float>(fsrc::kWarpSourceLaneA + from));
+			inner->drain();
+		};
+		warp(0, 0, 1, 0.15f, 1);
+		warp(0, 1, 2, 0.3f, 2);
+		warp(1, 0, 1, 0.05f, 2);
+		warp(1, 1, 3, 0.3f, 3);
 		bridge.setDeviceControl(head, static_cast<size_t>(fr::Param::Width), 0.7f);
 	}
 	if (road.allOff) {
@@ -956,6 +965,10 @@ std::vector<float> appliedWhile(Driver driver, bool head, size_t control, feathe
 			lane->drain();
 		}
 	};
+	if (!head && control == static_cast<size_t>(fsrc::Param::Warp1Amount)) {
+		lane->setField(source, static_cast<size_t>(fsrc::Param::Warp1Type), 1.0f); // PM, from the next lane
+		lane->drain();
+	}
 	set(from);
 	if (driver == Driver::StripLfo) {
 		const DeviceInstanceId lfo = bridge.rackDeviceAt(bridge.addRackDevice("LFO"));
@@ -1034,7 +1047,7 @@ TEST_CASE("fm zipper: a knob moved once a host block is applied as one ramp acro
 		float applied; // how much the applied value moves for a delta of the knob
 	};
 	const std::vector<Case> cases {
-		{ "route B>A FM", true, static_cast<size_t>(fr::routeParam(0, 0)), Probe::RouteFm, 0.2f, 0.1f, 0.1f },
+		{ "warp 1 amount (PM from B)", false, static_cast<size_t>(fsrc::Param::Warp1Amount), Probe::RouteFm, 0.05f, 0.025f, 0.1f },
 		{ "master", true, static_cast<size_t>(fr::Param::Master), Probe::Master, 1.0f, -0.1f, 0.1f },
 		{ "width", true, static_cast<size_t>(fr::Param::Width), Probe::Width, 0.1f, 0.1f, 0.1f },
 		{ "oscillator level", false, static_cast<size_t>(fsrc::Param::Level), Probe::Level, 1.0f, -0.1f, 0.1f },
@@ -1056,16 +1069,17 @@ TEST_CASE("fm zipper: a knob moved once a host block is applied as one ramp acro
 	}
 }
 
-TEST_CASE("fm zipper: an LFO onto a route amount (the strip's) or onto an oscillator's level or pitch (its lane's own, or the strip's) moves the applied value, continuously, at any host block size") {
+TEST_CASE("fm zipper: an LFO onto a warp amount or master (the strip's) or onto an oscillator's level or pitch (its lane's own, or the strip's) moves the applied value, continuously, at any host block size") {
 	namespace fsrc = feathers::fx::fmsource;
 	using feathers::fmx::Probe;
 	for (const int block : { 64, 256, 1024 }) {
 		CAPTURE(block);
-		const std::vector<float> route = appliedWhile(Driver::StripLfo, true, static_cast<size_t>(fr::routeParam(0, 0)), Probe::RouteFm, block, 2.0f, 0.0f, 0.25f);
+		const std::vector<float> route = appliedWhile(Driver::StripIntoLane, false, static_cast<size_t>(fsrc::Param::Warp1Amount), Probe::RouteFm, block, 0.5f, 0.0f, 0.25f);
+		const std::vector<float> master = appliedWhile(Driver::StripLfo, true, static_cast<size_t>(fr::Param::Master), Probe::Master, block, 0.5f, 0.0f, 0.4f);
 		const std::vector<float> level = appliedWhile(Driver::LaneLfo, false, static_cast<size_t>(fsrc::Param::Level), Probe::Level, block, 0.5f, 0.0f, 0.4f);
 		const std::vector<float> pitch = appliedWhile(Driver::LaneLfo, false, static_cast<size_t>(fsrc::Param::Coarse), Probe::Ratio, block, 0.0f, 0.0f, 0.1f);
 		const std::vector<float> outer = appliedWhile(Driver::StripIntoLane, false, static_cast<size_t>(fsrc::Param::Level), Probe::Level, block, 0.5f, 0.0f, 0.4f);
-		for (const std::vector<float>* x : { &route, &level, &pitch, &outer }) {
+		for (const std::vector<float>* x : { &route, &master, &level, &pitch, &outer }) {
 			const auto [lo, hi] = std::minmax_element(x->begin(), x->end());
 			CHECK(*hi - *lo > 0.2f);                                  // the LFO is heard
 			CHECK(largestStep(*x, 0, x->size()) < (*hi - *lo) / 100.0f); // and no sample jumps
@@ -1073,8 +1087,10 @@ TEST_CASE("fm zipper: an LFO onto a route amount (the strip's) or onto an oscill
 	}
 }
 
-TEST_CASE("fm: a per-note source of the strip (its envelope) into an oscillator's control arrives per voice: two notes started apart each hear their own value") {
+TEST_CASE("fm: a per-note source of the strip (its envelope) into an oscillator's control arrives per voice: two notes started apart each hear their own value, for its level and for a warp's amount") {
 	namespace fsrc = feathers::fx::fmsource;
+	for (const bool warp : { false, true }) {
+	CAPTURE(warp);
 	ParamSet params;
 	Synth synth { params };
 	synth.activate(48000.0, 4096);
@@ -1094,8 +1110,14 @@ TEST_CASE("fm: a per-note source of the strip (its envelope) into an oscillator'
 	void* surface = bridge.fxBodies().surfaceOf(root);
 	rack::RackBridge* lane = fr::laneOf(surface, 0)->bridge();
 	const DeviceInstanceId source = lane->deviceAtPosition(0);
-	const auto level = static_cast<size_t>(fsrc::Param::Level);
+	const auto level = static_cast<size_t>(warp ? fsrc::Param::Warp1Amount : fsrc::Param::Level);
 	lane->setField(source, level, 0.5f);
+	if (warp) {
+		lane->setField(source, static_cast<size_t>(fsrc::Param::Warp1Type), 1.0f);
+		rack::RackBridge* b = fr::laneOf(surface, 1)->bridge();
+		REQUIRE(b->addDevice(fsrc::kTraits.tag) != kNoInstance);
+		b->drain();
+	}
 	lane->drain();
 	// THE STRIP'S OWN ENVELOPE (per note by nature), its attack one second, so a note started later stands lower on it.
 	const DeviceInstanceId envelope = feathers::kDefaultRackInstance;
@@ -1115,11 +1137,12 @@ TEST_CASE("fm: a per-note source of the strip (its envelope) into an oscillator'
 	run(60); // about a third of a second into the first note's attack
 	synth.noteOn(0, 64, 64, 1.0);
 	run(2);
-	fr::traceForTest(surface, 0, feathers::fmx::Probe::Level, 0, &first);
-	fr::traceForTest(surface, 1, feathers::fmx::Probe::Level, 0, &second);
+	const auto probe = warp ? feathers::fmx::Probe::RouteFm : feathers::fmx::Probe::Level;
+	fr::traceForTest(surface, 0, probe, 0, &first);
+	fr::traceForTest(surface, 1, probe, 0, &second);
 	run(100);
-	fr::traceForTest(surface, 0, feathers::fmx::Probe::Level, 0, nullptr);
-	fr::traceForTest(surface, 1, feathers::fmx::Probe::Level, 0, nullptr);
+	fr::traceForTest(surface, 0, probe, 0, nullptr);
+	fr::traceForTest(surface, 1, probe, 0, nullptr);
 	REQUIRE(!first.empty());
 	REQUIRE(first.size() == second.size());
 	float apart = 0.0f;
@@ -1129,4 +1152,5 @@ TEST_CASE("fm: a per-note source of the strip (its envelope) into an oscillator'
 	CAPTURE(*std::min_element(first.begin(), first.end()));
 	CAPTURE(*std::max_element(first.begin(), first.end()));
 	CHECK(apart > 0.1f);
+	}
 }

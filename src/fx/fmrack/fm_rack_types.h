@@ -46,7 +46,7 @@ class InnerChain;
 //
 // **NOT A RACK** (`rack::parallel`), which runs once on the bus and so cannot hold an oscillator per voice. The four lanes are saved in one body under stable lane ids (`rack::writeChainBundle`).
 //
-// **THE AUDIO ROUTES BETWEEN LANES** (FM, AM, ring from a later lane into an earlier one) live inside this holder: the eighteen amounts are the holder's own keyed controls (`fmrack_route_<to><from>_<fm|am|ring>`), and the four slots are rendered as ONE
+// **THE AUDIO ROUTES BETWEEN LANES** (FM, AM, ring from a later lane into an earlier one) live inside this holder: each oscillator's warp slots (`fmsrc_warp*`: PM, AM, RM from a later oscillator) make the routes, and the four slots are rendered as ONE
 // voice per outer voice (`fmx::Voice`), so a slot's modulator is a tap on a later slot at the voice's oversampled rate, reaching the receiving slot's phase, amplitude or product. A lane's FM Source device is its slot's row (the
 // holder reads it, per voice, as the engine last resolved it) and adds nothing of its own; devices after it in the lane still run, on what the lane holds (nothing yet: the per-slot outputs are the next step).
 //
@@ -56,10 +56,6 @@ class InnerChain;
 namespace feathers::fx::fmrack {
 
 inline constexpr size_t kLaneCount = 4;
-/// THE ROUTES: a lane takes from any LATER one (A from B, C, D; B from C, D; C from D), each as FM, AM and ring — eighteen amounts, in the order of the pairs below.
-inline constexpr size_t kPairCount = 6;
-inline constexpr size_t kKindsOfRoute = 3;
-
 enum class Param : int {
 	Enabled,
 	/// THE OUTPUT LEVEL over the four lanes' sum (linear gain).
@@ -68,18 +64,9 @@ enum class Param : int {
 	Width,
 	/// ROUND EVERY BASIC SHAPES LANE'S PITCH TO THE NEAREST WHOLE HARMONIC RATIO, after the lane's own pitch controls.
 	Snap,
-	/// THE EIGHTEEN ROUTE AMOUNTS: pair 0 = A takes from B, 1 = A from C, 2 = A from D, 3 = B from C, 4 = B from D, 5 = C from D; each FM, AM, ring.
-	RoutesFirst,
-	kCount = RoutesFirst + kPairCount * kKindsOfRoute,
+	kCount,
 };
 
-/// WHICH LANES A PAIR NAMES: the receiver and the later lane it takes from.
-struct Pair {
-	size_t to;
-	size_t from;
-};
-inline constexpr std::array<Pair, kPairCount> kPairs { { { 0, 1 }, { 0, 2 }, { 0, 3 }, { 1, 2 }, { 1, 3 }, { 2, 3 } } };
-[[nodiscard]] constexpr Param routeParam(size_t pair, size_t kind) { return static_cast<Param>(static_cast<size_t>(Param::RoutesFirst) + pair * kKindsOfRoute + kind); }
 inline constexpr const char* kOffOnNames[] = { "Off", "On" };
 /// THE FM INDEX'S TOP, in cycles of phase at full level (the voice scales it down where the receiving slot would be driven past 70 kHz).
 inline constexpr double kFmIndexMax = 4.0;
@@ -89,8 +76,6 @@ struct Settings {
 	float master = 1.0f;
 	float width = 0.0f;
 	bool snap = false;
-	/// [pair][0 FM, 1 AM, 2 ring]
-	std::array<std::array<float, kKindsOfRoute>, kPairCount> route {};
 
 	friend bool operator==(const Settings&, const Settings&) = default;
 };
@@ -102,6 +87,28 @@ Row rowOf(const Settings& settings);
 
 inline constexpr const char* kTags[] = { "generator", "fm", "container" };
 
+/// THE EIGHTEEN ROUTE KNOBS, ABSORBED by the oscillators' warp slots (`fmsrc_warp*`): a route is now a warp (PM, AM or RM from a later oscillator) on the receiving oscillator.
+inline constexpr device::RetiredKey kRetiredKeys[] = {
+	{ "fmrack_route_ab_fm", "2026-12-08", "absorbed by the oscillators' warp slots (fmsrc_warp1_*, fmsrc_warp2_*)" },
+	{ "fmrack_route_ab_am", "2026-12-08", "absorbed by the oscillators' warp slots (fmsrc_warp1_*, fmsrc_warp2_*)" },
+	{ "fmrack_route_ab_ring", "2026-12-08", "absorbed by the oscillators' warp slots (fmsrc_warp1_*, fmsrc_warp2_*)" },
+	{ "fmrack_route_ac_fm", "2026-12-08", "absorbed by the oscillators' warp slots (fmsrc_warp1_*, fmsrc_warp2_*)" },
+	{ "fmrack_route_ac_am", "2026-12-08", "absorbed by the oscillators' warp slots (fmsrc_warp1_*, fmsrc_warp2_*)" },
+	{ "fmrack_route_ac_ring", "2026-12-08", "absorbed by the oscillators' warp slots (fmsrc_warp1_*, fmsrc_warp2_*)" },
+	{ "fmrack_route_ad_fm", "2026-12-08", "absorbed by the oscillators' warp slots (fmsrc_warp1_*, fmsrc_warp2_*)" },
+	{ "fmrack_route_ad_am", "2026-12-08", "absorbed by the oscillators' warp slots (fmsrc_warp1_*, fmsrc_warp2_*)" },
+	{ "fmrack_route_ad_ring", "2026-12-08", "absorbed by the oscillators' warp slots (fmsrc_warp1_*, fmsrc_warp2_*)" },
+	{ "fmrack_route_bc_fm", "2026-12-08", "absorbed by the oscillators' warp slots (fmsrc_warp1_*, fmsrc_warp2_*)" },
+	{ "fmrack_route_bc_am", "2026-12-08", "absorbed by the oscillators' warp slots (fmsrc_warp1_*, fmsrc_warp2_*)" },
+	{ "fmrack_route_bc_ring", "2026-12-08", "absorbed by the oscillators' warp slots (fmsrc_warp1_*, fmsrc_warp2_*)" },
+	{ "fmrack_route_bd_fm", "2026-12-08", "absorbed by the oscillators' warp slots (fmsrc_warp1_*, fmsrc_warp2_*)" },
+	{ "fmrack_route_bd_am", "2026-12-08", "absorbed by the oscillators' warp slots (fmsrc_warp1_*, fmsrc_warp2_*)" },
+	{ "fmrack_route_bd_ring", "2026-12-08", "absorbed by the oscillators' warp slots (fmsrc_warp1_*, fmsrc_warp2_*)" },
+	{ "fmrack_route_cd_fm", "2026-12-08", "absorbed by the oscillators' warp slots (fmsrc_warp1_*, fmsrc_warp2_*)" },
+	{ "fmrack_route_cd_am", "2026-12-08", "absorbed by the oscillators' warp slots (fmsrc_warp1_*, fmsrc_warp2_*)" },
+	{ "fmrack_route_cd_ring", "2026-12-08", "absorbed by the oscillators' warp slots (fmsrc_warp1_*, fmsrc_warp2_*)" },
+};
+
 inline constexpr device::Traits kTraits {
 	.tag = "fmrack",
 	.name = "FM",
@@ -112,6 +119,7 @@ inline constexpr device::Traits kTraits {
 	.enableControl = static_cast<int>(Param::Enabled),
 	.tags = kTags,
 	// AN OSCILLATOR-TYPE SOURCE: it sits in the root chain and nowhere else, and runs first, per voice.
+	.retiredKeys = kRetiredKeys,
 	.source = true,
 	// ITS OWN CHAINS ARE ITS LANES: no pre or post chain, no furniture.
 	.siteLanes = device::Traits::SiteLanes::None,
@@ -129,60 +137,6 @@ inline constexpr device::ParamDesc kParamDescs[] = {
     {.key = "fmrack_snap", .name = "FM Snap Ratios", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true,
      .unit = device::Unit::Choice, .names = kOffOnNames,
      .tooltip = "Rounds the pitch of every Basic Shapes slot to the nearest whole harmonic ratio (octave, twelfth, two octaves, ...) after its own pitch controls, so FM stays harmonic."},
-    {.key = "fmrack_route_ab_fm", .name = "FM B to A FM", .min = 0.0, .max = kFmIndexMax, .def = 0.0, .stepped = false,
-     .unit = device::Unit::Number, .names = {}, .modulatable = true,
-     .tooltip = "Frequency modulation of slot A by slot B, as a phase offset in cycles at full level. Not available where slot A is Noise (it has no phase). The index is scaled down where A would be driven past 70 kHz."},
-    {.key = "fmrack_route_ab_am", .name = "FM B to A AM", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
-     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
-     .tooltip = "Amplitude modulation of slot A by slot B: at 1, A is scaled by one plus B."},
-    {.key = "fmrack_route_ab_ring", .name = "FM B to A Ring", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
-     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
-     .tooltip = "Ring modulation of slot A by slot B: at 1, A is multiplied by B."},
-    {.key = "fmrack_route_ac_fm", .name = "FM C to A FM", .min = 0.0, .max = kFmIndexMax, .def = 0.0, .stepped = false,
-     .unit = device::Unit::Number, .names = {}, .modulatable = true,
-     .tooltip = "Frequency modulation of slot A by slot C, as a phase offset in cycles at full level. Not available where slot A is Noise (it has no phase). The index is scaled down where A would be driven past 70 kHz."},
-    {.key = "fmrack_route_ac_am", .name = "FM C to A AM", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
-     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
-     .tooltip = "Amplitude modulation of slot A by slot C: at 1, A is scaled by one plus C."},
-    {.key = "fmrack_route_ac_ring", .name = "FM C to A Ring", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
-     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
-     .tooltip = "Ring modulation of slot A by slot C: at 1, A is multiplied by C."},
-    {.key = "fmrack_route_ad_fm", .name = "FM D to A FM", .min = 0.0, .max = kFmIndexMax, .def = 0.0, .stepped = false,
-     .unit = device::Unit::Number, .names = {}, .modulatable = true,
-     .tooltip = "Frequency modulation of slot A by slot D, as a phase offset in cycles at full level. Not available where slot A is Noise (it has no phase). The index is scaled down where A would be driven past 70 kHz."},
-    {.key = "fmrack_route_ad_am", .name = "FM D to A AM", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
-     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
-     .tooltip = "Amplitude modulation of slot A by slot D: at 1, A is scaled by one plus D."},
-    {.key = "fmrack_route_ad_ring", .name = "FM D to A Ring", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
-     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
-     .tooltip = "Ring modulation of slot A by slot D: at 1, A is multiplied by D."},
-    {.key = "fmrack_route_bc_fm", .name = "FM C to B FM", .min = 0.0, .max = kFmIndexMax, .def = 0.0, .stepped = false,
-     .unit = device::Unit::Number, .names = {}, .modulatable = true,
-     .tooltip = "Frequency modulation of slot B by slot C, as a phase offset in cycles at full level. Not available where slot B is Noise (it has no phase). The index is scaled down where B would be driven past 70 kHz."},
-    {.key = "fmrack_route_bc_am", .name = "FM C to B AM", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
-     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
-     .tooltip = "Amplitude modulation of slot B by slot C: at 1, B is scaled by one plus C."},
-    {.key = "fmrack_route_bc_ring", .name = "FM C to B Ring", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
-     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
-     .tooltip = "Ring modulation of slot B by slot C: at 1, B is multiplied by C."},
-    {.key = "fmrack_route_bd_fm", .name = "FM D to B FM", .min = 0.0, .max = kFmIndexMax, .def = 0.0, .stepped = false,
-     .unit = device::Unit::Number, .names = {}, .modulatable = true,
-     .tooltip = "Frequency modulation of slot B by slot D, as a phase offset in cycles at full level. Not available where slot B is Noise (it has no phase). The index is scaled down where B would be driven past 70 kHz."},
-    {.key = "fmrack_route_bd_am", .name = "FM D to B AM", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
-     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
-     .tooltip = "Amplitude modulation of slot B by slot D: at 1, B is scaled by one plus D."},
-    {.key = "fmrack_route_bd_ring", .name = "FM D to B Ring", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
-     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
-     .tooltip = "Ring modulation of slot B by slot D: at 1, B is multiplied by D."},
-    {.key = "fmrack_route_cd_fm", .name = "FM D to C FM", .min = 0.0, .max = kFmIndexMax, .def = 0.0, .stepped = false,
-     .unit = device::Unit::Number, .names = {}, .modulatable = true,
-     .tooltip = "Frequency modulation of slot C by slot D, as a phase offset in cycles at full level. Not available where slot C is Noise (it has no phase). The index is scaled down where C would be driven past 70 kHz."},
-    {.key = "fmrack_route_cd_am", .name = "FM D to C AM", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
-     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
-     .tooltip = "Amplitude modulation of slot C by slot D: at 1, C is scaled by one plus D."},
-    {.key = "fmrack_route_cd_ring", .name = "FM D to C Ring", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
-     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
-     .tooltip = "Ring modulation of slot C by slot D: at 1, C is multiplied by D."},
 };
 static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 

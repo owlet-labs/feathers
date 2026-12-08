@@ -51,6 +51,19 @@ namespace feathers::fx::fmsource {
 	return a;
 }
 
+/// **THE ROUTES OF THE FOUR OSCILLATORS FROM THEIR WARP SLOTS**: oscillator `lane`'s warps add their amounts (times the type's full scale) into the cell of the route from each warp's source. The one place warps become `fmx::Route`s, so the voice, its bit-exact tests and its cost are those of the routes the rack had as knobs.
+inline void addWarpRoutes(fmx::Controls& c, size_t lane, const Settings& s) {
+	for (const Warp& w : s.warp) {
+		if (!warpActive(w, lane)) {
+			continue;
+		}
+		fmx::Route& r = c.route[static_cast<size_t>(fmx::routeIndex(static_cast<int>(lane), warpSourceLane(w, lane)))];
+		const WarpType& t = kWarpTypes[w.type];
+		const float v = w.amount * t.fullScale;
+		(t.route == WarpRoute::Pm ? r.fm : t.route == WarpRoute::Am ? r.am : r.ring) += v;
+	}
+}
+
 /// A SLOT THAT IS NOT THERE: Off, at nothing.
 [[nodiscard]] inline fmx::SlotControls offSlot() {
 	fmx::SlotControls a;

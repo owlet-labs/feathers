@@ -54,6 +54,12 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 	color_ = makeKnob(fsrc::Param::Color, "Color");
 	octave_ = std::make_unique<SegmentedControl>(control(fsrc::Param::Octave), registry, std::span<const char* const>(fsrc::kOctaveNames), notifier_);
 	addChild(octave_.get());
+	for (size_t w = 0; w < fsrc::kWarpSlots; ++w) {
+		const auto at = static_cast<size_t>(fsrc::Param::Warp1Type) + 4 * w;
+		warpBox_[w] = std::make_unique<FmWarpBox>(control(static_cast<fsrc::Param>(at)), control(static_cast<fsrc::Param>(at + 2)), notifier_);
+		addChild(warpBox_[w].get());
+		warpAmount_[w] = makeKnob(static_cast<fsrc::Param>(at + 1), "Amount");
+	}
 
 	// THE HEAD'S OCCUPANTS — `BalanceCard`'s, word for word.
 	onMouseDown() = [this](const visage::MouseEvent& e) {
@@ -88,7 +94,7 @@ int FmSourceCard::kindNow() const {
 void FmSourceCard::setModulation(ModState* mod, EditHistory* history) {
 	mod_ = mod;
 	history_ = history;
-	for (std::unique_ptr<Knob>* knob : { &level_, &phase_, &color_ }) {
+	for (std::unique_ptr<Knob>* knob : { &level_, &phase_, &color_, &warpAmount_[0], &warpAmount_[1] }) {
 		(*knob)->setModulation(mod, history);
 	}
 	for (size_t i = 0; i < static_cast<size_t>(fsrc::Param::kCount); ++i) {
@@ -105,13 +111,63 @@ float FmSourceCard::openHeight(int kind) {
 	}
 }
 
-float FmSourceCard::laneHeightAt(float) const { return folded() ? foldedHeight() : openHeight(kindNow()); }
+float FmSourceCard::laneHeightAt(float) const {
+	if (folded()) {
+		return foldedHeight();
+	}
+	return lane_ >= 0 ? std::max(openHeight(kindNow()), warpColumnHeight()) : openHeight(kindNow());
+}
 
 float FmSourceCard::laneExtent(float cross) const {
 	if (folded()) {
 		return kCardHeadHeight;
 	}
-	return FxCard::laneExtent(cross);
+	return FxCard::laneExtent(cross) + (lane_ >= 0 && laneAxis() == LaneAxis::Horizontal ? kWarpWidth : 0.0f);
+}
+
+void FmSourceCard::setPlace(int lane, unsigned heard) {
+	if (lane == lane_ && heard == heard_) {
+		return;
+	}
+	lane_ = lane;
+	heard_ = heard;
+	layOut();
+	redraw();
+}
+
+uint32_t FmSourceCard::warpSignature() const {
+	uint32_t out = static_cast<uint32_t>(kindNow()) + 1u;
+	for (size_t w = 0; w < fsrc::kWarpSlots; ++w) {
+		const auto at = static_cast<size_t>(fsrc::Param::Warp1Type) + 4 * w;
+		out = out * 31u + static_cast<uint32_t>(std::lround(host_.fieldAt(device_, at)));
+		out = out * 31u + static_cast<uint32_t>(std::lround(host_.fieldAt(device_, at + 2)));
+	}
+	return out;
+}
+
+void FmSourceCard::layOutWarps(bool open) {
+	const bool shown = open && lane_ >= 0;
+	const int kind = kindNow();
+	const float x = bodyLeft() + std::max(0.0f, bodyWidth() - kWarpWidth);
+	const float width = std::max(0.0f, std::min(kWarpWidth, bodyWidth()) - kPad);
+	float y = bodyTopEdge() + kTopPad;
+	laidWarps_ = warpSignature();
+	for (size_t w = 0; w < fsrc::kWarpSlots; ++w) {
+		const auto at = static_cast<size_t>(fsrc::Param::Warp1Type) + 4 * w;
+		const int type = std::clamp(static_cast<int>(std::lround(host_.fieldAt(device_, at))), 0, fsrc::kWarpTypeCount - 1);
+		const int input = static_cast<int>(std::lround(host_.fieldAt(device_, at + 2)));
+		warpBox_[w]->setPlace(lane_, kind != 1);
+		warpBox_[w]->setBounds(x, y, width, kKindHeight);
+		warpBox_[w]->setVisible(shown);
+		y += kKindHeight + 4.0f;
+		// AN AMOUNT IS LIVE ONLY WHERE THE ENGINE HEARS IT: a type, a later lane that holds an oscillator, and not PM into a Noise (which has no phase).
+		const int from = lane_ >= 0 ? fsrc::warpSourceLane({ type, 0.0f, input, 0.0f }, static_cast<size_t>(lane_)) : -1;
+		amountLive_[w] = type != 0 && from >= 0 && (heard_ & (1u << from)) != 0u && !(kind == 1 && fsrc::kWarpTypes[type].route == fsrc::WarpRoute::Pm);
+		warpAmount_[w]->setBounds(x, y, width, kCellHeight);
+		warpAmount_[w]->setVisible(shown);
+		warpAmount_[w]->setEnabled(amountLive_[w]);
+		y += kCellHeight + kRowGap;
+	}
 }
 
 void FmSourceCard::resized() { layOut(); }
@@ -122,7 +178,8 @@ void FmSourceCard::layOut() {
 	const int kind = kindNow();
 	laidOutKind_ = kind;
 	const float left = bodyLeft() + kPad;
-	const float width = std::max(0.0f, bodyWidth() - 2.0f * kPad);
+	const float width = std::max(0.0f, bodyWidth() - 2.0f * kPad - (lane_ >= 0 ? kWarpWidth - kPad : 0.0f));
+	layOutWarps(open);
 	// UNDER A HEAD ONLY WHERE THERE IS ONE: in a row of cards the head is down the side, and the content starts at the top.
 	float y = bodyTopEdge() + kTopPad;
 	// `setBounds` unconditionally (CLAUDE.md's DPI rule).
@@ -166,7 +223,7 @@ void FmSourceCard::layOut() {
 
 bool FmSourceCard::updateContent() {
 	bool changed = false;
-	if (kindNow() != laidOutKind_) {
+	if (kindNow() != laidOutKind_ || warpSignature() != laidWarps_) {
 		layOut();
 		changed = true;
 	}
@@ -185,7 +242,7 @@ void FmSourceCard::drawContent(visage::Canvas&) {}
 
 std::vector<fsrc::Param> FmSourceCard::addressedParamsForTest() const {
 	return { fsrc::Param::Enabled, fsrc::Param::Kind, fsrc::Param::Sine, fsrc::Param::Triangle, fsrc::Param::Saw, fsrc::Param::Square, fsrc::Param::PitchOct, fsrc::Param::PitchSemi,
-		     fsrc::Param::Coarse, fsrc::Param::Fine, fsrc::Param::Level, fsrc::Param::Phase, fsrc::Param::Color, fsrc::Param::Octave };
+		     fsrc::Param::Coarse, fsrc::Param::Fine, fsrc::Param::Level, fsrc::Param::Phase, fsrc::Param::Color, fsrc::Param::Octave, fsrc::Param::Warp1Type, fsrc::Param::Warp1Amount, fsrc::Param::Warp1In, fsrc::Param::Warp2Type, fsrc::Param::Warp2Amount, fsrc::Param::Warp2In };
 }
 
 visage::Frame* FmSourceCard::widgetForTest(fsrc::Param p) const {
@@ -204,6 +261,12 @@ visage::Frame* FmSourceCard::widgetForTest(fsrc::Param p) const {
 	case fsrc::Param::Phase: return phase_.get();
 	case fsrc::Param::Color: return color_.get();
 	case fsrc::Param::Octave: return octave_.get();
+	case fsrc::Param::Warp1Type:
+	case fsrc::Param::Warp1In: return warpBox_[0].get();
+	case fsrc::Param::Warp1Amount: return warpAmount_[0].get();
+	case fsrc::Param::Warp2Type:
+	case fsrc::Param::Warp2In: return warpBox_[1].get();
+	case fsrc::Param::Warp2Amount: return warpAmount_[1].get();
 	default: return nullptr;
 	}
 }

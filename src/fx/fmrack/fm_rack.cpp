@@ -60,11 +60,6 @@ Settings stateOf(const Row& row, size_t fieldsPresent) {
 	s.master = rangedOr(row, fieldsPresent, Param::Master);
 	s.width = rangedOr(row, fieldsPresent, Param::Width);
 	s.snap = fieldOr(row, fieldsPresent, Param::Snap) >= 0.5f;
-	for (size_t p = 0; p < kPairCount; ++p) {
-		for (size_t k = 0; k < kKindsOfRoute; ++k) {
-			s.route[p][k] = rangedOr(row, fieldsPresent, routeParam(p, k));
-		}
-	}
 	return s;
 }
 
@@ -74,11 +69,6 @@ Row rowOf(const Settings& s) {
 	row[static_cast<size_t>(Param::Master)] = s.master;
 	row[static_cast<size_t>(Param::Width)] = s.width;
 	row[static_cast<size_t>(Param::Snap)] = s.snap ? 1.0f : 0.0f;
-	for (size_t p = 0; p < kPairCount; ++p) {
-		for (size_t k = 0; k < kKindsOfRoute; ++k) {
-			row[static_cast<size_t>(routeParam(p, k))] = s.route[p][k];
-		}
-	}
 	return row;
 }
 
@@ -216,6 +206,7 @@ public:
 			c.slot[i] = fmsource::offSlot();
 			if (fmsource::Settings s; sourceSettings(i, voice, &s) && s.enabled) {
 				c.slot[i] = fmsource::slotControlsOf(s);
+				fmsource::addWarpRoutes(c, i, s);
 				any = true;
 			}
 		}
@@ -229,9 +220,6 @@ public:
 		for (size_t i = 0; i < kLaneCount; ++i) {
 			splitLane_[i] = c.slot[i].kind != fmx::Kind::Off && postDeviceCount(i) > 0;
 			split = static_cast<uint8_t>(split | (splitLane_[i] ? (1u << i) : 0u));
-		}
-		for (size_t p = 0; p < kPairCount; ++p) {
-			c.route[static_cast<size_t>(fmx::routeIndex(static_cast<int>(kPairs[p].to), static_cast<int>(kPairs[p].from)))] = { state.route[p][0], state.route[p][1], state.route[p][2] };
 		}
 		c.master = state.master;
 		c.width = state.width;

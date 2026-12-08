@@ -21,6 +21,8 @@
 
 #pragma once
 
+#include "fx/fmsource/fm_warp.h"
+
 #include "device/device.h"
 #include "device/registry.h"
 
@@ -62,6 +64,15 @@ enum class Param : int {
 	/// BASIC SHAPES ONLY: WHOLE OCTAVES AND WHOLE SEMITONES against the note, beside Coarse and Fine (appended: a key names a control, its place in this list is not stored). The oscillator's pitch is 12 * octaves + semitones + Coarse + Fine / 100 semitones, once, in the one voice kernel.
 	PitchOct,
 	PitchSemi,
+	/// THE TWO WARP SLOTS (see fm_warp.h): type, amount, input, variation each. Appended; the type and input are stepped and not modulatable (they are structure), the amount is. No type reads the variation yet.
+	Warp1Type,
+	Warp1Amount,
+	Warp1In,
+	Warp1Var,
+	Warp2Type,
+	Warp2Amount,
+	Warp2In,
+	Warp2Var,
 	kCount,
 };
 
@@ -102,6 +113,7 @@ struct Settings {
 	/// WHOLE OCTAVES AND SEMITONES (Basic Shapes), added to Coarse and Fine in the voice.
 	int pitchOct = 0;
 	int pitchSemi = 0;
+	std::array<Warp, kWarpSlots> warp {};
 
 	friend bool operator==(const Settings&, const Settings&) = default;
 };
@@ -185,6 +197,30 @@ inline constexpr device::ParamDesc kParamDescs[] = {
      .unit = device::Unit::Number, .names = {}, .modulatable = true,
      .tooltip = "The oscillator's pitch against the note in whole semitones. It adds to the octaves, Coarse and Fine; whole ratios (12, 19 or 24 semitones are 2:1, 3:1 and 4:1) keep FM harmonic.",
      .gateControl = kKindControl, .gateMask = kBasicOnly, .centred = true},
+    {.key = "fmsrc_warp1_type", .name = "Oscillator Warp 1 Type", .min = 0.0, .max = kWarpTypeCount - 1, .def = 0.0, .stepped = true,
+     .unit = device::Unit::Choice, .names = kWarpTypeNames,
+     .tooltip = "What warp 1 does to this oscillator: Off, PM (the heard lane moves its phase), AM or RM (the heard lane scales or multiplies it)."},
+    {.key = "fmsrc_warp1_amount", .name = "Oscillator Warp 1 Amount", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
+     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
+     .tooltip = "How much warp 1 applies; full is the type's top (PM: four cycles of phase at the modulator's full level)."},
+    {.key = "fmsrc_warp1_in", .name = "Oscillator Warp 1 Input", .min = 0.0, .max = kWarpSourceCount - 1, .def = 0.0, .stepped = true,
+     .unit = device::Unit::Choice, .names = kWarpSourceNames,
+     .tooltip = "Which lane warp 1 listens to. Normal is the next lane; an oscillator hears only a later one (A hears B, C, D; B hears C, D; C hears D)."},
+    {.key = "fmsrc_warp1_var", .name = "Oscillator Warp 1 Variation", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
+     .unit = device::Unit::Percent, .names = {},
+     .tooltip = "A second shape for warp types that have one."},
+    {.key = "fmsrc_warp2_type", .name = "Oscillator Warp 2 Type", .min = 0.0, .max = kWarpTypeCount - 1, .def = 0.0, .stepped = true,
+     .unit = device::Unit::Choice, .names = kWarpTypeNames,
+     .tooltip = "What warp 2 does to this oscillator: Off, PM (the heard lane moves its phase), AM or RM (the heard lane scales or multiplies it)."},
+    {.key = "fmsrc_warp2_amount", .name = "Oscillator Warp 2 Amount", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
+     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
+     .tooltip = "How much warp 2 applies; full is the type's top (PM: four cycles of phase at the modulator's full level)."},
+    {.key = "fmsrc_warp2_in", .name = "Oscillator Warp 2 Input", .min = 0.0, .max = kWarpSourceCount - 1, .def = 0.0, .stepped = true,
+     .unit = device::Unit::Choice, .names = kWarpSourceNames,
+     .tooltip = "Which lane warp 2 listens to. Normal is the next lane; an oscillator hears only a later one (A hears B, C, D; B hears C, D; C hears D)."},
+    {.key = "fmsrc_warp2_var", .name = "Oscillator Warp 2 Variation", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
+     .unit = device::Unit::Percent, .names = {},
+     .tooltip = "A second shape for warp types that have one."},
 };
 static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 

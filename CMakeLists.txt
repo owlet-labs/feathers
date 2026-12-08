@@ -618,6 +618,7 @@ add_library(feathers-ui STATIC
 	src/plugin/ui/fm_stage.cpp
 	src/plugin/ui/fm_wave_picture.cpp
 	src/plugin/ui/fm_source_card.cpp
+	src/plugin/ui/fm_warp_box.cpp
 	src/plugin/ui/spectrum_panel.cpp
 	src/plugin/ui/spectrum_plot.cpp
 	src/plugin/ui/feature_norm.cpp

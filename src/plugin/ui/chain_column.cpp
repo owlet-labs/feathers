@@ -450,6 +450,9 @@ void ChainColumn::syncCards() {
 			// folded. Order matters by one line: `setHeadMarks` reads `card->folded()`.
 			card->setFolded(bridge_.deviceFolded(i));
 			wireCard(*card, i);
+			if (cardHook_) {
+				cardHook_(*card);
+			}
 			addChild(card.get());
 		}
 		// RECORDED EVEN WITH NO CARD (a device with neither a descriptor nor a tag), so it is not

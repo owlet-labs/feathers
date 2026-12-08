@@ -3127,6 +3127,14 @@ std::vector<std::string> honestyExpected() {
 	// Mix 1 outputs the sidechain times Gain, to the bit" (Gain +6 dB read as `gainLinForTest` and as the output's value) and
 	// "Inject at Mix 50% is the two signals' average, and Gain scales only the sidechain's half".
 	expected.push_back("Sidechain Inject :: Inject Gain");
+	// **AN OSCILLATOR'S WARPS ARE ROUTES FROM ANOTHER FM LANE, AND THIS SWEEP RUNS THE DEVICE ALONE**: only the FM holder renders them, so type, amount and input are silent here by construction. Their claim is asserted by value in
+	// `test_fm_source` ("warp slots become the voice's routes"), `test_fm_rack` (a warp equals the voice's route to the bit) and `test_root_chain`'s zipper and per-voice cases. The VARIATION is stored for a warp type that will read it: none does yet,
+	// and no surface offers it.
+	for (const char* warp : { "1", "2" }) {
+		for (const char* what : { "Type", "Amount", "Input", "Variation" }) {
+			expected.push_back(std::string("Oscillator :: Oscillator Warp ") + warp + " " + what);
+		}
+	}
 	// **COMP'S STEREO MODE, OWLTT'S STEREO MODE (backlog LQ) AND OWLTT'S FOUR WIDTHS (backlog LR) WERE LISTED HERE,
 	// FOR ONE REASON: THE PROBE WAS MONO**, so M/S encoded to Side = 0 and read exactly what L/R does, and a width had
 	// no Side to scale. The probe is stereo now (see `probeRight`) and all six are heard — measured by deleting their

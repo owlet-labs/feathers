@@ -81,7 +81,6 @@ public:
 	[[nodiscard]] visage::Bounds chainBoundsForTest() const noexcept { return chainBounds_; }
 	[[nodiscard]] visage::Bounds routingBoundsForTest() const noexcept { return matrixBounds_; }
 	[[nodiscard]] bool compactForTest() const noexcept { return compact_; }
-	[[nodiscard]] bool routeLiveForTest(int to, int from, int which) const;
 	/// OSCILLATOR `slot`'S CHAIN, the devices after its source as a row of cards with a (+) (the source's own card is the cell, held back), or null while it is not built (it is built when the slot is first in front, with a modulation state).
 	[[nodiscard]] ChainColumn* columnForTest(int slot) const noexcept { return columns_[static_cast<size_t>(slot)].get(); }
 	/// THE SLOT'S KIND AS THE STAGE READS IT: 0 off (disabled, or no source), 1 basic shapes, 2 noise, 3 sub.
@@ -105,14 +104,6 @@ private:
 		device::Modulatable* kindControl = nullptr;
 		device::Modulatable* enabledControl = nullptr;
 	};
-	struct Cell {
-		Knob* knob = nullptr;
-		int to = 0;
-		int from = 0;
-		int which = 0;
-		const char* fullLabel = "";
-		const char* shortLabel = "";
-	};
 	struct Caption {
 		visage::Bounds under;
 		std::string text;
@@ -129,6 +120,9 @@ private:
 	void layoutAll();
 	void layoutMatrix(const visage::Bounds& panel);
 	void layoutChain();
+	void tellCards(size_t slot);
+	/// THE FOUR LANES' STATES FOLLOW THE EDITOR'S while the stage is seated.
+	void followLanes();
 	void selectSlot(int slot);
 	void place(visage::Frame* frame, float x, float y, float w, float h);
 
@@ -160,7 +154,6 @@ private:
 	std::vector<std::string> keys_;
 	std::vector<visage::Frame*> frames_; ///< one per entry of `keys_`
 	std::array<Slot, 4> slot_ {};
-	std::vector<Cell> cells_;
 	Knob* master_ = nullptr;
 	Knob* width_ = nullptr;
 	SegmentedControl* snap_ = nullptr;

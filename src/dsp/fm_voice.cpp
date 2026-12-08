@@ -162,7 +162,8 @@ void Voice::reset() {
 		decSlotR_[i].reset();
 	}
 	from_ = to_ = liveOf(target_);
-	rampDone_ = kRampHost;
+	rampDone_ = rampLength_ = kRampHost;
+	sinceChange_ = 0;
 }
 
 void Voice::noteOn(double hz, uint32_t seed) {
@@ -188,20 +189,26 @@ void Voice::noteOn(double hz, uint32_t seed) {
 		decSlotR_[i].reset();
 	}
 	from_ = to_ = liveOf(target_);
-	rampDone_ = kRampHost;
+	rampDone_ = rampLength_ = kRampHost;
+	sinceChange_ = 0;
 }
 
 void Voice::setControls(const Controls& c) {
+	if (c == target_) {
+		return;
+	}
 	// FROM WHERE THE RAMP NOW STANDS, so a second change in mid-ramp does not jump.
 	const Live next = liveOf(c);
 	Live now = to_;
-	if (rampDone_ < kRampHost) {
-		now = blendLive(from_, to_, static_cast<float>(rampDone_) / static_cast<float>(kRampHost));
+	if (rampDone_ < rampLength_) {
+		now = blendLive(from_, to_, static_cast<float>(rampDone_) / static_cast<float>(rampLength_));
 	}
 	from_ = now;
 	to_ = next;
 	target_ = c;
 	rampDone_ = 0;
+	rampLength_ = std::clamp(sinceChange_, kRampHost, kRampMaxHost);
+	sinceChange_ = 0;
 }
 
 void Voice::renderMono(float* out, int n) {
@@ -248,16 +255,25 @@ void Voice::render(float* left, float* right, int n, bool stereo, bool split) {
 	const int inner = n * kOversample;
 	// THE CONTROLS AT EACH HOST SAMPLE: a ramp is in host samples from the change, so the result does not depend on how calls were chopped. With no ramp running (the usual
 	// call) every sample reads the one `to_`, and nothing is built.
-	const bool steady = rampDone_ >= kRampHost;
+	const bool steady = rampDone_ >= rampLength_;
 	std::array<Live, kMaxHost>& live = live_; // a member: a stack array of them would be constructed on every call, steady or not
 	if (!steady) {
 		for (int i = 0; i < n; ++i) {
 			const int step = rampDone_ + i + 1;
-			live[static_cast<size_t>(i)] = step >= kRampHost ? to_ : blendLive(from_, to_, static_cast<float>(step) / static_cast<float>(kRampHost));
+			live[static_cast<size_t>(i)] = step >= rampLength_ ? to_ : blendLive(from_, to_, static_cast<float>(step) / static_cast<float>(rampLength_));
 		}
 	}
 	const auto at = [&](int host) -> const Live& { return steady ? to_ : live[static_cast<size_t>(host)]; };
-	rampDone_ = std::min(kRampHost, rampDone_ + n);
+	if (trace_ != nullptr) { // test only (null in the plugin): the applied value, sample by sample
+		const auto i = static_cast<size_t>(probeIndex_);
+		for (int host = 0; host < n; ++host) {
+			const Live& l = at(host);
+			trace_->push_back(probe_ == Probe::RouteFm ? l.route[i].fm : probe_ == Probe::RouteAm ? l.route[i].am : probe_ == Probe::RouteRing ? l.route[i].ring
+			                  : probe_ == Probe::Master ? l.master : probe_ == Probe::Width ? l.width : probe_ == Probe::Level ? l.s[i].level : probe_ == Probe::Ratio ? l.s[i].ratio : l.s[i].w.saw);
+		}
+	}
+	rampDone_ = std::min(rampLength_, rampDone_ + n);
+	sinceChange_ = std::min(kRampMaxHost, sinceChange_ + n);
 
 	// WHAT EACH SLOT IS THIS CALL: the target's kind, or while it fades out to Off the kind it was.
 	std::array<Kind, kSlots> kind {};

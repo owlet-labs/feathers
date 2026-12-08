@@ -188,7 +188,8 @@ int main(int argc, char** argv) {
 		fr::kContainerOps.adopt(storage, catalogue);
 		fr::kContainerOps.setVoices(storage, voices);
 		ops.prepare(storage, kRate, 256);
-		const std::array<fs::Settings, 4> lane = patch();
+		std::array<fs::Settings, 4> lane = patch();
+		lane[0].warp[0] = { 1, 0.15f, fs::kWarpSourceLaneA + 1 }; // PM from B at 0.6 cycles
 		for (size_t i = 0; i < 4; ++i) {
 			feathers::rack::RackBridge* b = fr::laneOf(storage, i)->bridge();
 			const DeviceInstanceId id = b->addDevice(fs::kTraits.tag);
@@ -199,7 +200,6 @@ int main(int argc, char** argv) {
 			b->drain();
 		}
 		fr::Settings s;
-		s.route[0][0] = 0.6f;
 		const fr::Row row = fr::rowOf(s);
 		ops.setFields(storage, row.data(), row.size());
 		feathers::device::NoteContext note;

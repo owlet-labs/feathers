@@ -17,6 +17,7 @@
 
 #include "plugin/ui/fm_stage.h"
 
+#include "plugin/ui/fm_source_card.h"
 #include "dsp/basic_shapes.h"
 #include "fx/fmrack/fm_rack_types.h"
 #include "fx/fmsource/fm_source_types.h"
@@ -44,9 +45,7 @@ constexpr float kTitleHeight = 22.0f;
 
 namespace {
 
-constexpr char kSlotLetter[4] = { 'A', 'B', 'C', 'D' };
 constexpr int kOff = 0;
-constexpr int kNoise = 2;
 
 size_t indexOf(fmsource::Param p) { return static_cast<size_t>(p); }
 size_t indexOf(fmrack::Param p) { return static_cast<size_t>(p); }
@@ -131,12 +130,20 @@ void FmStage::selectSlot(int slot) {
 void FmStage::setModulation(ModState* state, EditHistory* history) {
 	mod_ = state;
 	history_ = history;
-	// A LANE'S OWN CONTROLS ARE ROUTED INSIDE ITS HOST by the lane's own state (a lone node: the editor's armed source is spelled for the lane the stage sits in, which the lane's host does not hold); the head's are the editor's.
+	// A LANE'S OWN STATE FOLLOWS THE EDITOR'S, as a rack chain's does: a source armed outside (an LFO or envelope of the strip) is an outer source in here, so a drag on a lane card's control routes it; the head's controls are the editor's.
+	// (Only while the stage is seated: an editor with no FM in it keeps its one lone state.)
+	followLanes();
 	for (size_t i = 0; i < knobs_.size(); ++i) {
 		knobs_[i]->setModulation(knobOwn_[i] != nullptr ? knobOwn_[i] : state, history);
 	}
 	for (size_t i = 0; i < devControls_.size(); ++i) {
 		devControls_[i]->setModulation(controlOwn_[i] != nullptr ? controlOwn_[i] : state, history);
+	}
+}
+
+void FmStage::followLanes() {
+	for (ModState& lane : laneMod_) {
+		lane.setParent(seated_ ? mod_ : nullptr);
 	}
 }
 
@@ -159,7 +166,6 @@ void FmStage::tearDown() {
 	frames_.clear();
 	keys_.clear();
 	labels_.clear();
-	cells_.clear();
 	slot_ = {};
 	master_ = nullptr;
 	width_ = nullptr;
@@ -167,6 +173,7 @@ void FmStage::tearDown() {
 	laneHost_ = {};
 	source_ = {};
 	seated_ = false;
+	followLanes();
 	head_ = kNoInstance;
 	surface_ = nullptr;
 }
@@ -217,6 +224,7 @@ void FmStage::build() {
 	head_ = bridge_.rootDevice();
 	surface_ = bridge_.fxBodies().surfaceOf(head_);
 	seated_ = true;
+	followLanes();
 	for (int s = 0; s < 4; ++s) {
 		const size_t lane = static_cast<size_t>(s);
 		rack::InnerChain* chain = fmrack::laneOf(surface_, lane);
@@ -242,26 +250,7 @@ void FmStage::build() {
 		slot.kindControl = &bind(*host, source_[lane], desc, indexOf(fmsource::Param::Kind), &laneMod_[lane]);
 		slot.enabledControl = &bind(*host, source_[lane], desc, indexOf(fmsource::Param::Enabled), &laneMod_[lane]);
 	}
-	static constexpr const char* kAmount[3] = { "FM", "AM", "Ring" };
 	const device::Descriptor& rackDesc = fmrack::kDescriptor;
-	for (size_t pair = 0; pair < fmrack::kPairCount; ++pair) {
-		const int to = static_cast<int>(fmrack::kPairs[pair].to);
-		const int from = static_cast<int>(fmrack::kPairs[pair].from);
-		for (int which = 0; which < 3; ++which) {
-			const fmrack::Param p = fmrack::routeParam(pair, static_cast<size_t>(which));
-			const std::string label = std::string(1, kSlotLetter[from]) + ">" + kSlotLetter[to] + " " + kAmount[which];
-			Cell cell;
-			cell.knob = addKnob(bind(headHost_, head_, rackDesc, indexOf(p)), rackDesc.params[indexOf(p)].key, label);
-			cell.to = to;
-			cell.from = from;
-			cell.which = which;
-			cell.fullLabel = labels_.back().c_str();
-			// THE NARROW STAGE'S SEVEN COLUMNS cannot say "Ring": ring modulation is "RM" there
-			labels_.push_back(std::string(1, kSlotLetter[from]) + ">" + kSlotLetter[to] + " " + (which == 2 ? "RM" : kAmount[which]));
-			cell.shortLabel = labels_.back().c_str();
-			cells_.push_back(cell);
-		}
-	}
 	master_ = addKnob(bind(headHost_, head_, rackDesc, indexOf(fmrack::Param::Master)), rackDesc.params[indexOf(fmrack::Param::Master)].key, "Master");
 	width_ = addKnob(bind(headHost_, head_, rackDesc, indexOf(fmrack::Param::Width)), rackDesc.params[indexOf(fmrack::Param::Width)].key, "Width");
 	snap_ = addSegmented(bind(headHost_, head_, rackDesc, indexOf(fmrack::Param::Snap)), rackDesc.params[indexOf(fmrack::Param::Snap)].key, std::span<const char* const>(fmrack::kOffOnNames));
@@ -292,14 +281,27 @@ void FmStage::update() {
 		laidSignature_ = ~0u;
 	}
 	if (signature() != laidSignature_) {
+		for (size_t s = 0; s < columns_.size(); ++s) {
+			tellCards(s);
+		}
 		layoutAll();
 	}
 }
 
-bool FmStage::routeLiveForTest(int to, int from, int which) const {
-	const int kt = kindOf(to);
-	const int kf = kindOf(from);
-	return kt != kOff && kf != kOff && !(which == 0 && kt == kNoise);
+/// EACH OSCILLATOR CARD IS TOLD WHERE IT STANDS: its lane, and which lanes hold an oscillator that sounds (a warp from an empty one hears nothing).
+void FmStage::tellCards(size_t slot) {
+	if (columns_[slot] == nullptr) {
+		return;
+	}
+	unsigned heard = 0;
+	for (int s = 0; s < 4; ++s) {
+		heard |= kindOf(s) != kOff ? 1u << s : 0u;
+	}
+	columns_[slot]->setCardHook([lane = static_cast<int>(slot), heard](FxCard& card) {
+		if (auto* oscillator = dynamic_cast<FmSourceCard*>(&card)) {
+			oscillator->setPlace(lane, heard);
+		}
+	});
 }
 
 void FmStage::place(visage::Frame* frame, float x, float y, float w, float h) {
@@ -332,7 +334,7 @@ void FmStage::layoutAll() {
 	const float pad = compact_ ? kCompactPad : kPad;
 	const float gap = compact_ ? 6.0f : kGap;
 	const float barWidth = RackTabBar::kThickness;
-	const float matrixHeight = compact_ ? 18.0f + 3.0f * rowHeight + 6.0f : kTitleHeight + 8.0f + 2.0f * rowHeight + 4.0f + 10.0f;
+	const float matrixHeight = (compact_ ? 18.0f : kTitleHeight + 8.0f) + rowHeight + 8.0f; // Master, Width, Snap: one row
 	matrixBounds_ = { pad, h - pad - matrixHeight, w - 2.0f * pad, matrixHeight };
 	const float bodyHeight = std::max(matrixBounds_.y() - gap - pad, 0.0f);
 	const float bodyX = pad + barWidth + 4.0f;
@@ -369,6 +371,7 @@ void FmStage::layoutChain() {
 			return true;
 		});
 		addChild(column.get());
+		tellCards(s);
 	}
 	if (column != nullptr) {
 		column->setCardCross(kCardUnitHeight);           // a lane's card height, whatever the room
@@ -377,51 +380,22 @@ void FmStage::layoutChain() {
 }
 
 void FmStage::layoutMatrix(const visage::Bounds& m) {
-	const float face = compact_ ? kCompactFace : kFace;
-	const float rowHeight = Knob::columnHeight(face);
-	std::array<int, 4> kinds {};
-	for (int s = 0; s < 4; ++s) {
-		kinds[static_cast<size_t>(s)] = kindOf(s);
-	}
-	const float inner = compact_ ? kCompactPad : kPad;
-	const float columns = compact_ ? 7.0f : 12.0f;
-	// WHOLE PIXELS, so neighbouring cells meet exactly rather than overlapping by a rounding error
-	const float each = std::floor((m.width() - 2.0f * inner) / columns);
-	const float top = m.y() + (compact_ ? 18.0f : kTitleHeight + 8.0f);
-	// WHERE THE n'th CELL SITS: wide, the routes of A in the first row and the other three pairs in the second (nine columns), the master controls in the first row's last three;
-	// narrow, all twenty-one in rows of seven.
-	const auto at = [&](size_t n) -> visage::Point {
-		if (compact_) {
-			return { m.x() + inner + static_cast<float>(n % 7) * each, top + static_cast<float>(n / 7) * rowHeight };
-		}
-		if (n >= 18) {
-			return { m.x() + inner + static_cast<float>(9 + (n - 18)) * each, top };
-		}
-		const size_t pair = n / 3;
-		const size_t col = (pair % 3) * 3 + n % 3;
-		return { m.x() + inner + static_cast<float>(col) * each, top + (pair < 3 ? 0.0f : rowHeight + 4.0f) };
-	};
-	for (size_t n = 0; n < cells_.size(); ++n) {
-		const Cell& cell = cells_[n];
-		cell.knob->setLabel(compact_ ? cell.shortLabel : cell.fullLabel);
-		const visage::Point p = at(n);
-		place(cell.knob, p.x, p.y, each, rowHeight);
-		const int kt = kinds[static_cast<size_t>(cell.to)];
-		const int kf = kinds[static_cast<size_t>(cell.from)];
-		cell.knob->setEnabled(kt != kOff && kf != kOff && !(cell.which == 0 && kt == kNoise));
-	}
 	if (master_ == nullptr) {
 		return;
 	}
-	visage::Point p = at(18);
-	place(master_, p.x, p.y, each, rowHeight);
-	p = at(19);
-	place(width_, p.x, p.y, each, rowHeight);
-	p = at(20);
+	const float face = compact_ ? kCompactFace : kFace;
+	const float rowHeight = Knob::columnHeight(face);
+	const float inner = compact_ ? kCompactPad : kPad;
+	// WHOLE PIXELS, so neighbouring cells meet exactly rather than overlapping by a rounding error
+	const float each = std::floor(std::min((m.width() - 2.0f * inner) / 3.0f, 3.0f * face));
+	const float top = m.y() + (compact_ ? 18.0f : kTitleHeight + 8.0f);
+	place(master_, m.x() + inner, top, each, rowHeight);
+	place(width_, m.x() + inner + each, top, each, rowHeight);
+	const float x = m.x() + inner + 2.0f * each;
 	const float segHeight = 22.0f;
-	const float segY = p.y + (face - segHeight) * 0.5f;
-	place(snap_, p.x + 2.0f, segY, each - 4.0f, segHeight);
-	captions_.push_back({ { p.x + 2.0f, segY, each - 4.0f, segHeight }, "Snap" });
+	const float segY = top + (face - segHeight) * 0.5f;
+	place(snap_, x + 2.0f, segY, each - 4.0f, segHeight);
+	captions_.push_back({ { x + 2.0f, segY, each - 4.0f, segHeight }, "Snap" });
 }
 
 Knob* FmStage::knobForTest(const std::string& key) const {
@@ -473,7 +447,7 @@ void FmStage::draw(visage::Canvas& canvas) {
 	panel(matrixBounds_);
 	const visage::Font& face = font(kKnobLabelSize);
 	canvas.setColor(kMuted);
-	drawTracked(canvas, upper("Routing and mix"), face, kKnobLabelTracking, matrixBounds_.x() + (compact_ ? kCompactPad : kPad), matrixBounds_.y() + (compact_ ? 3.0f : 6.0f),
+	drawTracked(canvas, upper("Mix"), face, kKnobLabelTracking, matrixBounds_.x() + (compact_ ? kCompactPad : kPad), matrixBounds_.y() + (compact_ ? 3.0f : 6.0f),
 	            Knob::kLabelHeight);
 	// A SEGMENTED CONTROL'S NAME, on the line under it, as a knob's caption sits under its face.
 	for (const Caption& caption : captions_) {

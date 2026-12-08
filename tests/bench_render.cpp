@@ -723,6 +723,13 @@ int main(int argc, char** argv) {
 		lane[2].enabled = full;
 		lane[3].kind = static_cast<int>(fsrc::Kind::Sub);
 		lane[3].level = 0.3f;
+		// THE ROUTES, as warps (two slots per oscillator): A takes PM from B; the full patch adds PM from C into A, AM from C and RM from D into B.
+		lane[0].warp[0] = { 1, 0.15f, 3 };
+		if (full) {
+			lane[0].warp[1] = { 1, 0.025f, 4 };
+			lane[1].warp[0] = { 2, 0.3f, 4 };
+			lane[1].warp[1] = { 3, 0.3f, 5 };
+		}
 		if (full) {
 			for (const size_t i : { size_t { 0 }, size_t { 1 } }) {
 				lane[i].triangle = 1.0f;
@@ -737,14 +744,6 @@ int main(int argc, char** argv) {
 				inner->setField(source, f, row[f]);
 			}
 			inner->drain();
-		}
-		const auto route = [&](size_t pair, size_t kind, double v) { bridge.setDeviceControl(head, static_cast<size_t>(fr::routeParam(pair, kind)), static_cast<float>(v)); };
-		route(0, 0, 0.6);
-		if (full) {
-			route(1, 0, 0.1);
-			route(2, 0, 0.2);
-			route(0, 1, 0.3);
-			route(0, 2, 0.3);
 		}
 		handOff(bridge, params, synth);
 	}

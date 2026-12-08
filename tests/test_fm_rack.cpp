@@ -155,7 +155,32 @@ std::vector<float> reference(const fs::Settings& s, float pitch, size_t voice) {
 struct Joint {
 	std::array<const fs::Settings*, 4> slot {};
 	fr::Settings holder {};
+	/// THE ROUTES AS THE VOICE TAKES THEM, restated here as the oracle's own table: [pair][0 PM (the voice's FM index), 1 AM, 2 ring]; pair p is (receiver, source) = (kPairTo[p], kPairFrom[p]). The holder is told them as WARPS (`routed`).
+	std::array<std::array<float, 3>, 6> route {};
 };
+inline constexpr size_t kPairTo[6] = { 0, 0, 0, 1, 1, 2 };
+inline constexpr size_t kPairFrom[6] = { 1, 2, 3, 2, 3, 3 };
+
+/// LANE `lane`'s ROW WITH THE JOINT'S ROUTES INTO IT AS WARP SLOTS (a type per kind of route, the source's letter, the amount as a fraction of the type's full scale): what a user sets instead of a route.
+fs::Settings routed(const Joint& j, size_t lane) {
+	fs::Settings s = *j.slot[lane];
+	size_t n = 0;
+	for (size_t p = 0; p < 6; ++p) {
+		if (kPairTo[p] != lane) {
+			continue;
+		}
+		for (int k = 0; k < 3; ++k) {
+			if (j.route[p][static_cast<size_t>(k)] == 0.0f) {
+				continue;
+			}
+			REQUIRE(n < fs::kWarpSlots);
+			const int type = k + 1; // PM, AM, RM
+			s.warp[n] = { type, j.route[p][static_cast<size_t>(k)] / fs::kWarpTypes[type].fullScale, fs::kWarpSourceLaneA + static_cast<int>(kPairFrom[p]) };
+			++n;
+		}
+	}
+	return s;
+}
 
 std::pair<std::vector<float>, std::vector<float>> referenceJoint(const Joint& j, float pitch, size_t voice) {
 	fmx::Controls c;
@@ -178,7 +203,7 @@ std::pair<std::vector<float>, std::vector<float>> referenceJoint(const Joint& j,
 	// THE ROUTES, restated: pair p is (receiver, source); the voice's order is A<-B, A<-C, A<-D, B<-C, B<-D, C<-D.
 	const int cell[6] = { 0, 1, 2, 3, 4, 5 };
 	for (size_t p = 0; p < 6; ++p) {
-		c.route[static_cast<size_t>(cell[p])] = { j.holder.route[p][0], j.holder.route[p][1], j.holder.route[p][2] };
+		c.route[static_cast<size_t>(cell[p])] = { j.route[p][0], j.route[p][1], j.route[p][2] };
 	}
 	c.master = j.holder.master;
 	c.width = j.holder.width;
@@ -282,21 +307,21 @@ TEST_CASE("fm rack: a route from a later lane reaches an earlier one, as the voi
 	for (const Case& c : cases) {
 		CAPTURE(c.what);
 		Joint j;
-		const size_t from = fr::kPairs[c.pair].from;
+		const size_t from = kPairFrom[c.pair];
 		j.slot[0] = &carrier;
 		j.slot[from] = c.from;
-		j.holder.route[c.pair][c.kind] = c.amount;
+		j.route[c.pair][c.kind] = c.amount;
 		const auto want = referenceJoint(j, 57.0f, 1);
 		// NON-VACUOUS: the routed render is not the same slots with the route at zero.
 		Joint plain = j;
-		plain.holder.route[c.pair][c.kind] = 0.0f;
+		plain.route[c.pair][c.kind] = 0.0f;
 		CHECK(!same(want.first, referenceJoint(plain, 57.0f, 1).first));
 		for (const int cut : { 1, 7, 64, 100, 1024 }) {
 			CAPTURE(cut);
 			Holder h;
 			h.set(j.holder);
-			h.seat(0, carrier);
-			h.seat(from, *c.from);
+			h.seat(0, routed(j, 0));
+			h.seat(from, routed(j, from));
 			CHECK(same(h.play(1, 57.0f, kTotal, cut), want.first));
 		}
 	}
@@ -316,19 +341,19 @@ TEST_CASE("fm rack: a chain of routes (D into C into B into A), Width, Snap and 
 	d.level = 0.0f;
 	Joint j;
 	j.slot = { &a, &b, &c, &d };
-	j.holder.route[0][0] = 0.5f; // A from B, FM
-	j.holder.route[3][0] = 0.4f; // B from C, FM
-	j.holder.route[5][0] = 0.3f; // C from D, FM
-	j.holder.route[1][1] = 0.5f; // A from C, AM
+	j.route[0][0] = 0.5f; // A from B, FM
+	j.route[3][0] = 0.4f; // B from C, FM
+	j.route[5][0] = 0.3f; // C from D, FM
+	j.route[1][1] = 0.5f; // A from C, AM
 	j.holder.snap = true;
 	j.holder.master = 0.8f;
 	const auto mono = referenceJoint(j, 55.0f, 0);
 	Holder h;
 	h.set(j.holder);
-	h.seat(0, a);
-	h.seat(1, b);
-	h.seat(2, c);
-	h.seat(3, d);
+	h.seat(0, routed(j, 0));
+	h.seat(1, routed(j, 1));
+	h.seat(2, routed(j, 2));
+	h.seat(3, routed(j, 3));
 	CHECK(same(h.play(0, 55.0f, kTotal, 100), mono.first));
 	// WIDTH: the right ear's modulation turned over, so the ears differ, and each is the voice's.
 	j.holder.width = 0.8f;
@@ -336,10 +361,10 @@ TEST_CASE("fm rack: a chain of routes (D into C into B into A), Width, Snap and 
 	REQUIRE(!same(wide.first, wide.second));
 	Holder hw;
 	hw.set(j.holder);
-	hw.seat(0, a);
-	hw.seat(1, b);
-	hw.seat(2, c);
-	hw.seat(3, d);
+	hw.seat(0, routed(j, 0));
+	hw.seat(1, routed(j, 1));
+	hw.seat(2, routed(j, 2));
+	hw.seat(3, routed(j, 3));
 	std::vector<float> right;
 	const std::vector<float> left = hw.play(0, 55.0f, kTotal, 64, true, &right);
 	CHECK(same(left, wide.first));
@@ -350,9 +375,9 @@ TEST_CASE("fm rack: a chain of routes (D into C into B into A), Width, Snap and 
 	missing.slot[1] = nullptr;
 	Holder hm;
 	hm.set(missing.holder);
-	hm.seat(0, a);
-	hm.seat(2, c);
-	hm.seat(3, d);
+	hm.seat(0, routed(missing, 0));
+	hm.seat(2, routed(missing, 2));
+	hm.seat(3, routed(missing, 3));
 	CHECK(same(hm.play(0, 55.0f, kTotal, 64), referenceJoint(missing, 55.0f, 0).first));
 }
 
@@ -480,7 +505,7 @@ TEST_CASE("fm rack: a device after a source processes THAT SLOT alone, before it
 	b.level = 0.5f;
 	Joint j;
 	j.slot = { &a, &b, nullptr, nullptr };
-	j.holder.route[0][0] = 0.5f; // A from B, FM
+	j.route[0][0] = 0.5f; // A from B, FM
 	// THE ORACLE: the voice with A kept apart (so its own decimator), then the gain on that slot alone and the sum.
 	const auto oracle = [&](float g) {
 		fmx::Controls c;
@@ -531,8 +556,8 @@ TEST_CASE("fm rack: a device after a source processes THAT SLOT alone, before it
 			CAPTURE(cut);
 			HolderWithGain h;
 			h.set(j.holder);
-			h.seat(0, a);
-			h.seat(1, b);
+			h.seat(0, routed(j, 0));
+			h.seat(1, routed(j, 1));
 			h.gain(0, g);
 			const std::vector<float> got = h.play(0, 57.0f, kTotal, cut);
 			CHECK(close(got, want, 2.0e-6f));
@@ -558,13 +583,13 @@ TEST_CASE("fm rack: slots kept apart under Width are each ear's own, and a sourc
 	b.level = 0.5f;
 	Joint j;
 	j.slot = { &a, &b, nullptr, nullptr };
-	j.holder.route[0][0] = 0.5f;
+	j.route[0][0] = 0.5f;
 	j.holder.width = 0.7f;
 	const auto unsplit = referenceJoint(j, 57.0f, 0);
 	HolderWithGain h;
 	h.set(j.holder);
-	h.seat(0, a);
-	h.seat(1, b);
+	h.seat(0, routed(j, 0));
+	h.seat(1, routed(j, 1));
 	h.gain(0, 1.0f);
 	std::vector<float> right;
 	const std::vector<float> left = h.play(0, 57.0f, kTotal, 64, true, &right);
@@ -580,8 +605,8 @@ TEST_CASE("fm rack: slots kept apart under Width are each ear's own, and a sourc
 	quietB.level = 0.0f;
 	HolderWithGain q;
 	q.set(j.holder);
-	const DeviceInstanceId ia = q.seat(0, a);
-	const DeviceInstanceId ib = q.seat(1, b);
+	const DeviceInstanceId ia = q.seat(0, routed(j, 0));
+	const DeviceInstanceId ib = q.seat(1, routed(j, 1));
 	q.gain(0, 1.0f);
 	(void)q.play(0, 57.0f, 512, 64);
 	for (const auto& [lane, id, row] : { std::tuple<size_t, DeviceInstanceId, fs::Row> { 0, ia, fs::rowOf(quietA) }, std::tuple<size_t, DeviceInstanceId, fs::Row> { 1, ib, fs::rowOf(quietB) } }) {

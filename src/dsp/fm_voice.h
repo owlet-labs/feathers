@@ -22,6 +22,7 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
 
 // THE FM ENGINE'S VOICE: four general slots, A to D, each a kind (Off, Basic Shapes, Noise or Sub) with a place in the mix, and routing between them: a slot may be modulated by any
 // LATER slot (A by B, C and D; B by C and D; C by D) in three ways, FM (a phase offset in cycles, the amount an index), AM and ring modulation.
@@ -31,7 +32,8 @@
 // to, the indices scaled so that stays under 70 kHz); a Sub is a sine; Noise is white from a seed and a count, one-poled down by Color. A slot that is Off, or out of the mix and reaching nothing,
 // is not rendered; its phase, or its noise count, still moves by the same amount, exactly, so a slot switched on later is where it would have been (Off moves nothing and costs nothing).
 //
-// A CONTROL CHANGE IS RAMPED over the next kRampHost host samples, whatever the call sizes, so a result is a function of the samples rendered and not of how the host chopped them. THE EARS: Width
+// A CONTROL CHANGE IS RAMPED over as many host samples as passed since the change before it (between kRampHost and kRampMaxHost), so a value updated once a host block, or once a control tick, moves in one line from each update to
+// the next with no flat and no step. Whatever the call sizes, so a result is a function of the samples rendered and not of how the host chopped them. THE EARS: Width
 // turns the polarity of every FM modulator on the right; the slots that no FM reaches (and nothing downstream of one that differs) are rendered once and shared.
 
 namespace feathers::fmx {
@@ -40,8 +42,9 @@ inline constexpr int kOversample = 4;
 /// The most host samples one render call takes (Halfband4x's own chunk), and a multiple of its group of four.
 inline constexpr int kMaxHost = Halfband4x::kMaxBlock;
 inline constexpr int kMaxInner = kMaxHost * kOversample;
-/// HOW LONG A CONTROL CHANGE TAKES TO ARRIVE, in host samples.
+/// THE SHORTEST AND THE LONGEST A CONTROL CHANGE TAKES TO ARRIVE, in host samples (a change after a long rest takes the longest).
 inline constexpr int kRampHost = 32;
+inline constexpr int kRampMaxHost = 1024;
 /// HOST SAMPLES OF SILENCE AFTER WHICH THE DECIMATORS' RING-OUT IS CUT TO EXACT ZERO (the allpass tails are far below audibility long before).
 inline constexpr int kSilentTail = 256;
 /// The highest instantaneous frequency FM may drive a slot to, Hz: the single-modulator rule's cap.
@@ -104,15 +107,24 @@ struct Controls {
 /// THE NEAREST WHOLE HARMONIC RATIO, in semitones: 12 log2(k) for the whole numbers k, and the same below 0 (the ratios 1/k), nearest in semitones.
 double snapSemitones(double semitones);
 
+/// TEST ONLY: which applied value `Voice::traceForTest` records (`index` is a route cell for the three routes, a slot for the last three).
+enum class Probe : uint8_t { RouteFm, RouteAm, RouteRing, Master, Width, Level, Ratio, Saw };
+
 class Voice {
 public:
+	/// TEST ONLY: from here on, the value of `what` AS APPLIED at each host sample rendered is appended to `out` (null stops).
+	void traceForTest(Probe what, int index, std::vector<float>* out) {
+		probe_ = what;
+		probeIndex_ = index;
+		trace_ = out;
+	}
 	void setSampleRate(double hostRate);
 	/// Back to silence: phases to their start, the noise to its seed, the decimators cleared, the controls taken as they stand.
 	void reset();
 	/// A NOTE STARTS at `hz`: phases to each slot's own start (`phaseTurns`), each noise slot's stream to one derived from `seed` and its place, the controls taken whole (no ramp).
 	void noteOn(double hz, uint32_t seed);
 	void setFrequency(double hz) { noteHz_ = hz; }
-	/// THE CONTROLS TO REACH, ramped in over the next kRampHost host samples.
+	/// THE CONTROLS TO REACH, ramped in (see above). The same controls again change nothing: a ramp under way goes on.
 	void setControls(const Controls& c);
 
 	/// `n` host samples (a multiple of 4, at most kMaxHost) of the mono signal. THE RIGHT EAR IS NOT RENDERED here.
@@ -164,10 +176,15 @@ private:
 	double innerRate_ = 192000.0;
 	double noteHz_ = 440.0;
 	Controls target_ {};
+	std::vector<float>* trace_ = nullptr;
+	Probe probe_ = Probe::RouteFm;
+	int probeIndex_ = 0;
 	Live from_ {};
 	Live to_ {};
 	std::array<Live, kMaxHost> live_ {}; // the controls at each host sample of a call while a ramp runs (built only then)
 	int rampDone_ = kRampHost; ///< host samples of the ramp already rendered
+	int rampLength_ = kRampHost;
+	int sinceChange_ = 0; ///< host samples rendered since the last change was taken (held at kRampMaxHost)
 	/// THE PHASES ARE FIXED POINT (2^64 per cycle): adding is exact and associative, so an idle slot can skip any number of samples in one add and be where it would have been however the calls were cut.
 	std::array<uint64_t, kSlots> phase_ {};
 	/// THE NOISE IS A FUNCTION OF A SEED AND THE SAMPLE COUNT (not a running generator): an idle noise slot only counts.

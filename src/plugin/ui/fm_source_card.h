@@ -21,6 +21,7 @@
 #include "fx/fmsource/fm_source_types.h"
 #include "plugin/ui/controls.h"
 #include "plugin/ui/device_control.h"
+#include "plugin/ui/fm_warp_box.h"
 #include "plugin/ui/fm_wave_picture.h"
 #include "plugin/ui/fx_card.h"
 #include "plugin/ui/knob.h"
@@ -41,6 +42,8 @@
 //   [Oct] [Semi]              pitch: two rows of two at a card's width
 //   [Coarse] [Fine]
 //   (Level) (Phase)
+//
+// IN AN FM LANE (`setPlace`) a second column holds the two WARP SLOTS: each a box that picks the type and the lane heard ("PM from B"), and its Amount. Outside an FM lane there is nothing to hear, and the column is not there.
 
 namespace feathers::ui {
 
@@ -65,6 +68,7 @@ public:
 	DeviceInstanceId device() const override { return device_; }
 
 	static constexpr float kPad = 10.0f;
+	static constexpr float kTopPad = 6.0f;
 	static constexpr float kRowGap = 8.0f;
 	static constexpr float kKindHeight = 22.0f;
 	static constexpr float kPictureHeight = 74.0f;
@@ -77,6 +81,16 @@ public:
 	/// THE OPEN HEIGHT FOR A KIND (0 Basic Shapes, 1 Noise, 2 Sub): the head, the kind box, then what that kind shows.
 	[[nodiscard]] static float openHeight(int kind);
 	[[nodiscard]] static constexpr float foldedHeight() { return kSlotHeadHeight; }
+	static constexpr float kWarpWidth = 136.0f; // with the card's own column this still fits the narrow slot's chain (375 px)
+	/// HOW TALL THE WARP COLUMN IS: two slots, each a box and an Amount.
+	[[nodiscard]] static float warpColumnHeight() { return kSlotHeadHeight + kTopPad + static_cast<float>(fx::fmsource::kWarpSlots) * (kKindHeight + 4.0f + kCellHeight + kRowGap); }
+
+	/// **WHERE THE OSCILLATOR STANDS**: its FM lane (0..3), or -1 for none; `heard`: bit i set when lane i holds an oscillator that can be heard.
+	void setPlace(int lane, unsigned heard);
+	[[nodiscard]] int laneForTest() const noexcept { return lane_; }
+	[[nodiscard]] FmWarpBox* warpBoxForTest(size_t slot) const { return warpBox_[slot].get(); }
+	[[nodiscard]] Knob* warpAmountForTest(size_t slot) const { return warpAmount_[slot].get(); }
+	[[nodiscard]] bool warpAmountLiveForTest(size_t slot) const { return amountLive_[slot]; }
 
 	//-- test seams ---------------------------------------------------------------------------------//
 	[[nodiscard]] std::vector<fx::fmsource::Param> addressedParamsForTest() const;
@@ -89,6 +103,8 @@ private:
 	[[nodiscard]] DeviceControl& control(fx::fmsource::Param p) const;
 	[[nodiscard]] int kindNow() const;
 	void layOut();
+	void layOutWarps(bool open);
+	[[nodiscard]] uint32_t warpSignature() const;
 
 	backplane::DeviceHost& host_;
 	DeviceInstanceId device_ = kNoInstance;
@@ -104,6 +120,12 @@ private:
 	std::unique_ptr<Knob> phase_;
 	std::unique_ptr<Knob> color_;
 	std::unique_ptr<SegmentedControl> octave_;
+	std::array<std::unique_ptr<FmWarpBox>, fx::fmsource::kWarpSlots> warpBox_;
+	std::array<std::unique_ptr<Knob>, fx::fmsource::kWarpSlots> warpAmount_;
+	std::array<bool, fx::fmsource::kWarpSlots> amountLive_ {};
+	int lane_ = -1;
+	unsigned heard_ = 0;
+	uint32_t laidWarps_ = 0;
 	ModState* mod_ = nullptr;
 	EditHistory* history_ = nullptr;
 };

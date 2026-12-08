@@ -60,11 +60,6 @@ Settings stateOf(const Row& row, size_t fieldsPresent) {
 	s.master = rangedOr(row, fieldsPresent, Param::Master);
 	s.width = rangedOr(row, fieldsPresent, Param::Width);
 	s.snap = fieldOr(row, fieldsPresent, Param::Snap) >= 0.5f;
-	for (size_t p = 0; p < kPairCount; ++p) {
-		for (size_t k = 0; k < kKindsOfRoute; ++k) {
-			s.route[p][k] = rangedOr(row, fieldsPresent, routeParam(p, k));
-		}
-	}
 	return s;
 }
 
@@ -74,11 +69,6 @@ Row rowOf(const Settings& s) {
 	row[static_cast<size_t>(Param::Master)] = s.master;
 	row[static_cast<size_t>(Param::Width)] = s.width;
 	row[static_cast<size_t>(Param::Snap)] = s.snap ? 1.0f : 0.0f;
-	for (size_t p = 0; p < kPairCount; ++p) {
-		for (size_t k = 0; k < kKindsOfRoute; ++k) {
-			row[static_cast<size_t>(routeParam(p, k))] = s.route[p][k];
-		}
-	}
 	return row;
 }
 
@@ -184,32 +174,23 @@ public:
 		}
 	}
 
-	/// **THE FIRST OSCILLATOR OF A LANE, ITS INSTANCE FOR `voice`** — the row the slot is made from, as the engine last resolved it for that voice. Null for a lane with none (that slot is Off).
-	[[nodiscard]] void* sourceInstance(size_t laneIndex, size_t voice, bool* engineOn = nullptr) {
-		rack::InnerChain* c = lane(laneIndex);
-		if (c == nullptr) {
-			return nullptr;
+	/// **THE ROW OF A LANE'S FIRST OSCILLATOR FOR `voice`, AS THE LANE'S ENGINE RESOLVES IT** — knob, modulation and switch together, which the device instance's own copy does not carry. A source of the strip is heard per voice; a
+	/// modulator inside the lane at the lane's one value (`RackEngine::voiceRow`). False for a lane with no oscillator (that slot is Off).
+	[[nodiscard]] bool sourceSettings(size_t laneIndex, size_t voice, fmsource::Settings* out) {
+		const size_t at = sourceSlot(laneIndex);
+		if (at == rack::RackEngine::kNoSlot) {
+			return false;
 		}
-		const rack::RackEngine& engine = c->engine();
-		const size_t length = engine.chainLength();
-		for (size_t position = 0; position < length; ++position) {
-			const size_t at = engine.deviceAtPosition(position);
-			if (at == rack::RackEngine::kNoSlot) {
-				continue;
-			}
-			const rack::Slot& slot = engine.slotAtLane(at);
-			const device::Descriptor* d = slot.desc.load(std::memory_order_acquire);
-			if (d != nullptr && device::sameTag(d->traits.tag, fmsource::kTraits.tag) && voice < slot.voices.size()) {
-				// THE ENGINE SWITCHES AN ENABLE-GATED DEVICE ITSELF (a crossfade on its slot) and hands the device its row with the enable read ON, so the row says nothing of it: the switch as the block resolved it is read here, or an
-				// oscillator that is switched off goes on sounding in the joint voice.
-				if (engineOn != nullptr) {
-					const auto e = static_cast<size_t>(d->traits.enableControl);
-					*engineOn = d->traits.enableControl < 0 || e >= slot.resolved.size() || device::enableOn(slot.resolved[e]);
-				}
-				return slot.voices[voice].get();
-			}
+		size_t count = 0;
+		const float* resolved = lane(laneIndex)->engine().voiceRow(at, voice, &count);
+		if (resolved == nullptr) {
+			return false;
 		}
-		return nullptr;
+		fmsource::Row row {};
+		count = std::min(count, row.size());
+		std::copy_n(resolved, count, row.begin());
+		*out = fmsource::stateOf(row, count);
+		return true;
 	}
 
 	/// **ONE OUTER VOICE'S FM, RENDERED JOINTLY**: the four slots as one `fmx::Voice`, so a slot can take FM, AM and ring from a later one, added to the voice. A lane's source device is its slot's row and adds nothing itself.
@@ -223,13 +204,10 @@ public:
 		bool any = false;
 		for (size_t i = 0; i < kLaneCount; ++i) {
 			c.slot[i] = fmsource::offSlot();
-			bool on = true;
-			if (void* instance = sourceInstance(i, voice, &on); instance != nullptr) {
-				const fmsource::Settings& s = fmsource::settingsOf(instance);
-				if (s.enabled && on) {
-					c.slot[i] = fmsource::slotControlsOf(s);
-					any = true;
-				}
+			if (fmsource::Settings s; sourceSettings(i, voice, &s) && s.enabled) {
+				c.slot[i] = fmsource::slotControlsOf(s);
+				fmsource::addWarpRoutes(c, i, s);
+				any = true;
 			}
 		}
 		fmsource::GroupedVoice& gv = joint_[voice];
@@ -242,9 +220,6 @@ public:
 		for (size_t i = 0; i < kLaneCount; ++i) {
 			splitLane_[i] = c.slot[i].kind != fmx::Kind::Off && postDeviceCount(i) > 0;
 			split = static_cast<uint8_t>(split | (splitLane_[i] ? (1u << i) : 0u));
-		}
-		for (size_t p = 0; p < kPairCount; ++p) {
-			c.route[static_cast<size_t>(fmx::routeIndex(static_cast<int>(kPairs[p].to), static_cast<int>(kPairs[p].from)))] = { state.route[p][0], state.route[p][1], state.route[p][2] };
 		}
 		c.master = state.master;
 		c.width = state.width;
@@ -473,6 +448,11 @@ public:
 	}
 
 	[[nodiscard]] size_t pendVoice() const noexcept { return pendVoice_; }
+	void traceVoice(size_t voice, fmx::Probe what, int index, std::vector<float>* out) {
+		if (voice < joint_.size()) {
+			joint_[voice].traceForTest(what, index, out);
+		}
+	}
 
 	Settings state {};
 	std::array<bool, kLaneCount> perVoice {};
@@ -510,6 +490,10 @@ const FmRack& at(const void* storage) { return *static_cast<const FmRack*>(stora
 } // namespace
 
 rack::InnerChain* laneOf(void* storage, size_t lane) noexcept { return storage != nullptr ? at(storage).lane(lane) : nullptr; }
+
+void traceForTest(void* storage, size_t voice, fmx::Probe what, int index, std::vector<float>* out) {
+	at(storage).traceVoice(voice, what, index, out);
+}
 
 std::vector<uint8_t> defaultBody(const device::Catalogue& catalogue) {
 	std::vector<uint8_t> body;
@@ -573,6 +557,8 @@ const device::AudioOps kAudioOps {
 	        }
 	        h.busStage(left, right, frames);
         },
+    // THE HOST'S SOURCES, INTO EVERY LANE: without them a lane takes a route from outside and never hears it.
+    .setOuterSources = [](void* storage, const device::OuterSources& outer) { at(storage).forEachLane([&](rack::InnerChain& c) { c.setOuterSources(outer); }); },
     // THE HOST'S PER-VOICE STAGE: each lane that has devices running per voice takes the voice's channels (the pass-through model, `rack::InnerChain::processVoice`), and its sum is added to the voice.
     .beginPerVoiceBlock =
         [](void* storage) {

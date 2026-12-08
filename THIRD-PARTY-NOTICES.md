@@ -19,6 +19,8 @@ Re-check this file whenever a submodule or fetched dependency moves.
 | clap-wrapper (+ {fmt}, PreSonus header) | MIT (+ MIT with a binary exception; public domain) | VST3, standalone | Keep the notice |
 | VST3 SDK v3.8.0_build_66 | MIT | VST3 | Keep the notice. The VST trademark and logo fall under Steinberg's separate usage guidelines |
 | RtAudio 6.0.1, RtMidi 6.0.0 | MIT-style | standalone | Keep the notice |
+| WIL (Windows Implementation Libraries) v1.0.240803.1 | MIT | Windows standalone only | Keep the notice |
+| DroidSansMono | Apache-2.0 | Not on Linux (the linker drops it); macOS and Windows not yet checked, so the notice is kept | Keep the copyright line and the Apache text |
 | visage (owlet-labs fork), and two shaders copied from its examples | MIT | all | Keep the notice |
 | stb_image, stb_image_resize2, stb_rect_pack | MIT or public domain | all | None under the public-domain choice. The MIT text is included anyway |
 | sst-voicemanager, sst-cpputils | MIT | all | Keep the notice |
@@ -34,8 +36,7 @@ Re-check this file whenever a submodule or fetched dependency moves.
 | Twemoji Mozilla font | CC BY 4.0 (graphics); Apache-2.0 (build code) | Linux | **Attribution, a link to the licence, and a statement that it is unmodified** |
 | libstdc++, libgcc (static on Linux) | GPL-3 with the GCC Runtime Library Exception | Linux | None |
 
-**Not listed because they do not ship:** doctest (tests only), DroidSansMono (the linker drops it
-on Linux; recheck on macOS and Windows), visage's IcoMoon icons (not referenced), and visage's
+**Not listed because they do not ship:** doctest (tests only), visage's IcoMoon icons (not referenced), and visage's
 shader compiler with the glslang and SPIRV-Cross libraries it fetches (a build tool; its output, the
 compiled shaders, is not a derivative of it). The build tools and the tests are not distributed.
 
@@ -307,6 +308,38 @@ CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+
+## WIL (MIT; Windows standalone only)
+
+Microsoft's Windows Implementation Libraries, header-only, v1.0.240803.1. clap-wrapper fetches them for its
+Windows standalone (`guarantee_wil` in `libs/clap-wrapper/cmake/base_sdks.cmake`, GitHub `microsoft/wil`, tag
+`v1.0.240803.1`), and `windows_standalone.{h,cpp}` include `wil/com.h` and `wil/resource.h`. They are in
+`feathers-standalone.exe` on Windows and in no plugin (CLAP, VST3) and on no other platform. Source: the
+`LICENSE` file at that tag.
+
+```text
+MIT License
+
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE
+```
 
 ## visage (MIT) — the UI framework, and two shaders copied from its examples
 
@@ -1120,6 +1153,17 @@ For example, other rights such as publicity, privacy, or moral rights may limit 
 ```
 
 
+## DroidSansMono (Apache-2.0) — macOS and Windows builds, if they keep it
+
+`libs/visage/visage_graphics/fonts/DroidSansMono.ttf` is visage's monospace font. On Linux the linker drops it
+(no symbol in the built plugin); it has not been checked on macOS or Windows, so its notice is kept. Its own
+name table (`name` IDs 0, 13 and 14, the copy bundled at the visage pin) says:
+
+> Digitized data copyright © 2007, Google Corporation.
+> Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0)
+
+The licence text is the Apache License below, which is `libs/visage/visage_graphics/fonts/LICENSE`.
+
 ## GCC runtime (libstdc++, libgcc), statically linked on Linux
 
 GPL-3 with the GCC Runtime Library Exception, which permits distributing the compiled result under
@@ -1127,7 +1171,7 @@ any terms. No notice is required.
 
 ## Apache License, Version 2.0 (full text)
 
-Applies to the Khronos headers and the twemoji-colr build code above. Source:
+Applies to the Khronos headers, the twemoji-colr build code and DroidSansMono above. Source:
 `libs/visage/visage_graphics/fonts/LICENSE`.
 
 ```text

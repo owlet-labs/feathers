@@ -10216,13 +10216,19 @@ struct Hand {
 };
 
 /// The editor's own pixels now, as the hash of a photograph of the guest's window.
-std::string photographHash(Window guest, const std::string& name) {
+/// `mask` ("x,y,w,h" in physical pixels, empty for none) is painted over before the hash: for a plugin with a LIVE display (a spectrum that moves on its own), whose two windows differ by that display and nothing else.
+std::string photographHash(Window guest, const std::string& name, const std::string& mask = "") {
 	const std::string file = (std::filesystem::temp_directory_path() / (name + "-" + std::to_string(::getpid()) + ".png")).string();
 	char windowHex[32];
 	std::snprintf(windowHex, sizeof(windowHex), "%lx", static_cast<unsigned long>(guest));
 	std::this_thread::sleep_for(std::chrono::milliseconds(200));
 	// BOUNDED: `import` on a window that is gone prints an error and then waits for ever, so a photograph of a closed editor must fail, not hang.
 	REQUIRE(std::system((std::string("timeout 20 import -window 0x") + windowHex + " '" + file + "'").c_str()) == 0);
+	if (!mask.empty()) {
+		int mx = 0, my = 0, mw = 0, mh = 0;
+		REQUIRE(std::sscanf(mask.c_str(), "%d,%d,%d,%d", &mx, &my, &mw, &mh) == 4);
+		REQUIRE(std::system(("convert '" + file + "' -strip -fill black -draw 'rectangle " + std::to_string(mx) + "," + std::to_string(my) + " " + std::to_string(mx + mw) + "," + std::to_string(my + mh) + "' '" + file + "'").c_str()) == 0);
+	}
 	const std::string hash = sha256Of(file);
 	if (const char* keep = std::getenv("FEATHERS_MODDISPLAY_KEEP")) {
 		std::filesystem::copy_file(file, std::filesystem::path(keep) / (name + ".png"), std::filesystem::copy_options::overwrite_existing);
@@ -10659,7 +10665,14 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 				std::this_thread::sleep_for(std::chrono::milliseconds(5));
 			}
 			CHECK(reads == 0);
-			const std::string plain = photographHash(guest, std::string("plain-") + g.bindParam);
+			// A LIVE DISPLAY (a spectrum that moves on its own) differs between two windows whatever the build: `<stem>_MASK` ("x,y,w,h", logical pixels) says where, and both photographs are masked.
+			std::string mask;
+			if (const char* m = std::getenv((stem + "_MASK").c_str())) {
+				int mx = 0, my = 0, mw = 0, mh = 0;
+				REQUIRE(std::sscanf(m, "%d,%d,%d,%d", &mx, &my, &mw, &mh) == 4);
+				mask = std::to_string(static_cast<int>(mx)) + "," + std::to_string(static_cast<int>(my)) + "," + std::to_string(static_cast<int>(mw)) + "," + std::to_string(static_cast<int>(mh));
+			}
+			const std::string plain = photographHash(guest, std::string("plain-") + g.bindParam, mask);
 			const auto* params = static_cast<const clap_plugin_params*>(rig.plugin->get_extension(rig.plugin, CLAP_EXT_PARAMS));
 			REQUIRE(params != nullptr);
 			double before = 0.0;
@@ -10690,7 +10703,7 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 					service(other.chain, other.lane);
 					std::this_thread::sleep_for(std::chrono::milliseconds(5));
 				}
-				CHECK(photographHash(w2, std::string("base-") + g.bindParam) == plain);
+				CHECK(photographHash(w2, std::string("base-") + g.bindParam, mask) == plain);
 				fx::plugin::closeEditor(other.storage);
 			}
 			else {

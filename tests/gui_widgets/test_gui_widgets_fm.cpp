@@ -1539,6 +1539,11 @@ TEST_CASE("fm window: an EQ's and a Harm's card in an FM lane carry the expand m
 	REQUIRE(bank != kNoInstance);
 	beat();
 	REQUIRE(overlay->panelCount() == 0);
+	// AND NO PRE / POST CHIP on a lane's card, the Oscillator's and a card built with the column included.
+	a->syncCards();
+	for (feathers::ui::FxCard* card : a->cardsForTest()) {
+		CHECK(card->siteBounds().width() == 0.0f);
+	}
 	for (const DeviceInstanceId id : { equaliser, bank }) {
 		CAPTURE(id);
 		pressMark(a, id);

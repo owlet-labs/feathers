@@ -228,7 +228,15 @@ public:
 	void setAdmit(std::function<bool(const device::Descriptor&)> admit) { admit_ = std::move(admit); }
 	/// THIS COLUMN IS AN FM RACK'S LANE: its add menu leads with the oscillators made for FM, and a sound-maker added here arrives with Poly on, because only a
 	/// device that runs per note can be routed from.
-	void setFmLane(bool fm) { fmLane_ = fm; }
+	/// Its cards offer no Pre / Post chip (see `bindCard`'s note); said before or after they are built.
+	void setFmLane(bool fm) {
+		fmLane_ = fm;
+		for (CardEntry& entry : cards_) {
+			if (fm && entry.card != nullptr) {
+				entry.card->onSite = nullptr;
+			}
+		}
+	}
 	/// **WHAT A HOST SAYS TO EACH CARD THIS COLUMN BUILDS** (a card that reads where it stands): run on every card it holds now and on each one built later.
 	void setCardHook(std::function<void(FxCard&)> hook) {
 		cardHook_ = std::move(hook);

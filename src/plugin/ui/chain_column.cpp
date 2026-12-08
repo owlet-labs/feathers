@@ -680,7 +680,10 @@ void ChainColumn::wireCard(FxCard& card, DeviceInstanceId device) {
 	card.setExpandPresenter(surfaces_->outerLayers() != nullptr); // this column's own answer, whatever a sibling column over the chain presents
 	card.onExpand = [this, device] { expandDevice(device); };
 	// AND THE SITE CHIP (backlog NR), bound the same way for the same reason.
-	card.onSite = [this, device] { expandSite(device); };
+	// NOT IN AN FM LANE: a Pre or Post chain there is not heard for a device that runs per note, nor behind the Oscillator, so no chip is offered.
+	if (!fmLane_) {
+		card.onSite = [this, device] { expandSite(device); };
+	}
 	// AND A PRESS ON THE HEAD RAISES THIS DEVICE'S OPEN PANEL — the fx lane's verb, in this chain's
 	// nest, through the layers the panel was presented on.
 	card.onHeadPressed = [this, device] { (void)surfaces_->focusPanelFor(device, nest_); };

@@ -15,10 +15,12 @@ feathers_register_device(
 	DESCRIPTOR fx::fmsource::kDescriptor
 	CODEC_INCLUDE device_codecs/fmsource.h
 	CODEC_REG feathers::codecs::kFmsourceCodec
+	CARD_INCLUDE plugin/ui/cards/fmsource.h
+	CARD_REG feathers::ui::cards::kFmSourceCard
 	INCLUDES fx/fmsource/fm_source_types.h
 	TARGET feathers-fx
 	SOURCES src/fx/fmsource/fm_source_types.cpp
 		src/fx/fmsource/fm_source.cpp)
 
 # **FM SOURCE** — one FM slot's oscillator (Basic Shapes, Noise or Sub) as a device, added to what passes: the first device of an FM slot's chain.
-# NO CARD FACTORY ENTRY: the generic card draws its twelve controls, gated by Kind.
+# ITS CARD: the wave as a picture with four handles, four pitch value boxes, Level and Phase (plugin/ui/fm_source_card.*).

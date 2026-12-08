@@ -120,7 +120,7 @@ inline constexpr const char* kTags[] = { "generator", "fm", "oscillator" };
 inline constexpr device::Traits kTraits {
 	.tag = "fmsrc",
 	.name = "FM Source",
-	.hasCard = false,
+	.hasCard = true,
 	.hasExpanded = false,
 	.perVoiceControl = static_cast<int>(Param::Poly),
 	.enableControl = static_cast<int>(Param::Enabled),

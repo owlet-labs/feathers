@@ -35,148 +35,18 @@ namespace fmsource = feathers::fx::fmsource;
 
 namespace {
 
-/// THE SCOPE'S GROUND (the wave display's own), so the pictures read as the same family.
-constexpr uint32_t kScopeGround = 0xff030509;
 constexpr float kCornerRadius = 6.0f;
 constexpr float kTitleHeight = 22.0f;
-constexpr float kCompactCellWidth = 128.0f; ///< the narrow slot's cell: the wave over two columns of knobs, so the chain keeps a card's width beside it
-constexpr float kCompactPictureHeight = 70.0f;
-constexpr float kHeaderHeight = 22.0f;
 
 } // namespace
-
-// ---- THE WAVE PICTURE ------------------------------------------------------------------------------------------------
-
-namespace {
-constexpr float kHandleRadius = 5.0f;
-constexpr float kHandleMargin = 8.0f;
-constexpr const char* kHandleNames[4] = { "S", "T", "W", "Q" };
-} // namespace
-
-FmWavePicture::FmWavePicture(std::array<device::Modulatable*, 4> shapes) : shapes_(shapes) {
-	warmShapeTables();
-	drawn_ = mix();
-	onMouseDown() = [this](const visage::MouseEvent& e) { grab(e.position); };
-	onMouseDrag() = [this](const visage::MouseEvent& e) { drag(e.position); };
-	onMouseUp() = [this](const visage::MouseEvent&) { release(); };
-}
-
-int FmWavePicture::handleAt(float x, float width) noexcept {
-	return width <= 0.0f ? 0 : std::clamp(static_cast<int>(x / (width * 0.25f)), 0, 3);
-}
-
-double FmWavePicture::valueAt(float y, float height) noexcept {
-	const float span = std::max(height - 2.0f * kHandleMargin, 1.0f);
-	return std::clamp(1.0 - static_cast<double>((y - kHandleMargin) / span), 0.0, 1.0);
-}
-
-visage::Point FmWavePicture::handlePosition(int handle) const {
-	const float span = std::max(height() - 2.0f * kHandleMargin, 1.0f);
-	const double v = shapes_[static_cast<size_t>(handle)] != nullptr ? std::clamp(shapes_[static_cast<size_t>(handle)]->value(), 0.0, 1.0) : 0.0;
-	return { width() * (0.25f * static_cast<float>(handle) + 0.125f), kHandleMargin + span * static_cast<float>(1.0 - v) };
-}
-
-void FmWavePicture::grab(visage::Point at) {
-	held_ = handleAt(at.x, width());
-	if (shapes_[static_cast<size_t>(held_)] != nullptr) {
-		shapes_[static_cast<size_t>(held_)]->beginGesture();
-	}
-	drag(at);
-}
-
-void FmWavePicture::drag(visage::Point at) {
-	if (held_ < 0 || shapes_[static_cast<size_t>(held_)] == nullptr) {
-		return;
-	}
-	shapes_[static_cast<size_t>(held_)]->setValue(valueAt(at.y, height()));
-	(void)refresh();
-	redraw();
-}
-
-void FmWavePicture::release() {
-	if (held_ >= 0 && shapes_[static_cast<size_t>(held_)] != nullptr) {
-		shapes_[static_cast<size_t>(held_)]->endGesture();
-	}
-	held_ = -1;
-	redraw();
-}
-
-ShapesMix FmWavePicture::mix() const {
-	const auto at = [&](size_t i) { return shapes_[i] != nullptr ? static_cast<float>(shapes_[i]->value()) : 0.0f; };
-	return { at(0), at(1), at(2), at(3) };
-}
-
-bool FmWavePicture::refresh() {
-	const ShapesMix now = mix();
-	if (now.sine == drawn_.sine && now.triangle == drawn_.triangle && now.saw == drawn_.saw && now.square == drawn_.square) {
-		return false;
-	}
-	drawn_ = now;
-	redraw();
-	return true;
-}
-
-std::vector<float> FmWavePicture::samplesForTest(int count) const {
-	const ShapesWeights weights = normaliseShapes(mix());
-	// THE RICHEST LADDER THE PICTURE CAN SHOW: its points are the only resolution, so the mip is the rule's for a fundamental of one over the points per cycle.
-	const int mip = shapesMipFor(1.0, static_cast<double>(count) * 0.25);
-	std::vector<float> out(static_cast<size_t>(count));
-	for (int i = 0; i < count; ++i) {
-		out[static_cast<size_t>(i)] = evalShapes(weights, mip, 2.0 * static_cast<double>(i) / static_cast<double>(count));
-	}
-	return out;
-}
-
-void FmWavePicture::draw(visage::Canvas& canvas) {
-	const float w = width();
-	const float h = height();
-	canvas.setColor(kScopeGround);
-	canvas.roundedRectangle(0.0f, 0.0f, w, h, kCornerRadius);
-	canvas.setColor(kLine);
-	canvas.roundedRectangleBorder(0.0f, 0.0f, w, h, kCornerRadius, 1.0f);
-	canvas.setColor(withAlpha(kMuted, 0.15f));
-	canvas.fill(0.0f, h * 0.5f, w, 1.0f);
-	const int points = std::max(2, static_cast<int>(w));
-	const std::vector<float> y = samplesForTest(points);
-	canvas.setColor(kAccent);
-	const float amplitude = h * 0.5f - 4.0f;
-	for (int i = 1; i < points; ++i) {
-		canvas.segment(static_cast<float>(i - 1), h * 0.5f - amplitude * y[static_cast<size_t>(i - 1)], static_cast<float>(i),
-		               h * 0.5f - amplitude * y[static_cast<size_t>(i)], 1.5f, true);
-	}
-	// THE HANDLES: a stem from the floor of each quarter to its handle, a dot, and the shape's initial; the quarters' edges are hairlines.
-	const visage::Font& face = font(kKnobLabelSize);
-	for (int i = 0; i < 4; ++i) {
-		const visage::Point p = handlePosition(i);
-		if (i > 0) {
-			canvas.setColor(withAlpha(kMuted, 0.18f));
-			canvas.fill(w * 0.25f * static_cast<float>(i), 4.0f, 1.0f, h - 8.0f);
-		}
-		const bool held = held_ == i;
-		canvas.setColor(withAlpha(kAccent, held ? 0.9f : 0.45f));
-		canvas.fill(p.x - 0.5f, p.y, 1.0f, h - 4.0f - p.y);
-		canvas.circle(p.x - kHandleRadius, p.y - kHandleRadius, 2.0f * kHandleRadius);
-		canvas.setColor(withAlpha(kMuted, 0.9f));
-		drawTracked(canvas, kHandleNames[i], face, kKnobLabelTracking, w * (0.25f * static_cast<float>(i)) + 4.0f, 2.0f, 12.0f);
-	}
-}
 
 // ---- THE STAGE -------------------------------------------------------------------------------------------------------
 
 namespace {
 
-constexpr std::array<fmsource::Param, 9> kSlotKnobParams { fmsource::Param::Sine, fmsource::Param::Triangle, fmsource::Param::Saw, fmsource::Param::Square, fmsource::Param::Coarse,
-	                                                         fmsource::Param::Fine, fmsource::Param::Level, fmsource::Param::Phase, fmsource::Param::Color };
-constexpr const char* kKnobLabels[9] = { "Sine", "Triangle", "Saw", "Square", "Coarse", "Fine", "Level", "Phase", "Color" };
-
-/// A PITCH BOX: its name above its number.
-constexpr float kPitchBoxHeight = 34.0f;
-
 constexpr char kSlotLetter[4] = { 'A', 'B', 'C', 'D' };
 constexpr int kOff = 0;
-constexpr int kBasic = 1;
 constexpr int kNoise = 2;
-constexpr int kSub = 3;
 
 size_t indexOf(fmsource::Param p) { return static_cast<size_t>(p); }
 size_t indexOf(fmrack::Param p) { return static_cast<size_t>(p); }
@@ -280,17 +150,9 @@ void FmStage::tearDown() {
 	for (visage::Frame* frame : frames_) {
 		removeChild(frame);
 	}
-	for (std::unique_ptr<FmWavePicture>& picture : pictures_) {
-		if (picture != nullptr) {
-			removeChild(picture.get());
-			picture.reset();
-		}
-	}
 	// THE FRAMES FIRST, the controls they borrow after them
 	knobs_.clear();
 	segments_.clear();
-	boxes_.clear();
-	chips_.clear();
 	devControls_.clear();
 	knobOwn_.clear();
 	controlOwn_.clear();
@@ -375,48 +237,10 @@ void FmStage::build() {
 		}
 		Slot& slot = slot_[lane];
 		slot.present = true;
-		const std::string prefix = std::string(1, static_cast<char>('a' + s)) + ".";
+		// THE OSCILLATOR'S OWN CONTROLS ARE ITS CARD'S (a normal card in the chain beside the tabs): the stage keeps only the two it reads, the source's kind and its on switch, to grey a route the engine zeroes.
 		const device::Descriptor& desc = fmsource::kDescriptor;
-		const auto control = [&](fmsource::Param p) -> DeviceControl& { return bind(*host, source_[lane], desc, indexOf(p), &laneMod_[lane]); };
-		const auto keyOf = [&](fmsource::Param p) { return prefix + desc.params[indexOf(p)].key; };
-		DeviceControl& kind = control(fmsource::Param::Kind);
-		slot.kindControl = &kind;
-		boxes_.push_back(std::make_unique<ValueBox>(kind, ""));
-		slot.kind = boxes_.back().get();
-		slot.kind->setCompact(true);
-		slot.kind->onValueChanged([this] { update(); });
-		addChild(slot.kind);
-		keys_.push_back(keyOf(fmsource::Param::Kind));
-		frames_.push_back(slot.kind);
-		DeviceControl& enabled = control(fmsource::Param::Enabled);
-		slot.enabledControl = &enabled;
-		chips_.push_back(std::make_unique<SwitchChip>(enabled, "On"));
-		slot.enabled = chips_.back().get();
-		addChild(slot.enabled);
-		keys_.push_back(keyOf(fmsource::Param::Enabled));
-		frames_.push_back(slot.enabled);
-		for (size_t i = 0; i < kSlotKnobs; ++i) {
-			if (kSlotKnobParams[i] == fmsource::Param::Coarse || kSlotKnobParams[i] == fmsource::Param::Fine) {
-				continue; // value boxes below
-			}
-			slot.knob[i] = addKnob(control(kSlotKnobParams[i]), keyOf(kSlotKnobParams[i]), kKnobLabels[i], &laneMod_[lane]);
-		}
-		// THE FOUR PITCH BOXES, Serum's: octaves and semitones (whole numbers, they snap), then Coarse and Fine (continuous). Each is a value box over its own parameter: drag, wheel, type, and a modulation target with its ring.
-		constexpr std::array<fmsource::Param, 4> kPitch { fmsource::Param::PitchOct, fmsource::Param::PitchSemi, fmsource::Param::Coarse, fmsource::Param::Fine };
-		constexpr const char* kPitchLabels[4] = { "Oct", "Semi", "Coarse", "Fine" };
-		for (size_t i = 0; i < kPitch.size(); ++i) {
-			boxes_.push_back(std::make_unique<ValueBox>(control(kPitch[i]), kPitchLabels[i]));
-			slot.pitch[i] = boxes_.back().get();
-			addChild(slot.pitch[i]);
-			keys_.push_back(keyOf(kPitch[i]));
-			frames_.push_back(slot.pitch[i]);
-		}
-		slot.octave = addSegmented(control(fmsource::Param::Octave), keyOf(fmsource::Param::Octave), std::span<const char* const>(fmsource::kOctaveNames));
-		for (size_t shape = 0; shape < 4; ++shape) {
-			pictureKeys_[lane][shape] = keyOf(static_cast<fmsource::Param>(static_cast<size_t>(fmsource::Param::Sine) + shape));
-		}
-		pictures_[lane] = std::make_unique<FmWavePicture>(std::array<device::Modulatable*, 4> { &control(fmsource::Param::Sine), &control(fmsource::Param::Triangle), &control(fmsource::Param::Saw), &control(fmsource::Param::Square) });
-		addChild(pictures_[lane].get());
+		slot.kindControl = &bind(*host, source_[lane], desc, indexOf(fmsource::Param::Kind), &laneMod_[lane]);
+		slot.enabledControl = &bind(*host, source_[lane], desc, indexOf(fmsource::Param::Enabled), &laneMod_[lane]);
 	}
 	static constexpr const char* kAmount[3] = { "FM", "AM", "Ring" };
 	const device::Descriptor& rackDesc = fmrack::kDescriptor;
@@ -467,11 +291,6 @@ void FmStage::update() {
 		build();
 		laidSignature_ = ~0u;
 	}
-	for (std::unique_ptr<FmWavePicture>& picture : pictures_) {
-		if (picture != nullptr) {
-			(void)picture->refresh();
-		}
-	}
 	if (signature() != laidSignature_) {
 		layoutAll();
 	}
@@ -491,16 +310,10 @@ void FmStage::place(visage::Frame* frame, float x, float y, float w, float h) {
 void FmStage::resized() { layoutAll(); }
 
 void FmStage::layoutAll() {
-	// ONE CHAIN VIEW, as a rack's h-flow chain view, at every width: the chain tabs (A..D, the rack's own bar) down the left, and in ONE ROW beside them the oscillator in front (its cell) and its chain (the devices after
-	// its source, a row of cards as tall as a lane's); the routing and master block BELOW. Where the editor's slot is narrow (about 375 px) the tabs stay and the cell narrows (the wave over two columns of knobs) so the
-	// chain keeps a card's width beside it; what does not fit the chain's width scrolls in the chain. Nothing is hidden.
+	// ONE CHAIN VIEW, as a rack's h-flow chain view, at every width: the chain tabs (A..D, the rack's own bar) down the left, and beside them the oscillator in front as its chain: the source's own CARD first, then the devices after it, a
+	// row of cards as tall as a lane's (what does not fit the width scrolls in the chain); the routing and master block BELOW. Nothing is hidden.
 	for (visage::Frame* frame : frames_) {
 		frame->setVisible(false);
-	}
-	for (std::unique_ptr<FmWavePicture>& picture : pictures_) {
-		if (picture != nullptr) {
-			picture->setVisible(false);
-		}
 	}
 	for (std::unique_ptr<ChainColumn>& column : columns_) {
 		if (column != nullptr) {
@@ -524,14 +337,11 @@ void FmStage::layoutAll() {
 	const float bodyHeight = std::max(matrixBounds_.y() - gap - pad, 0.0f);
 	const float bodyX = pad + barWidth + 4.0f;
 	const float bodyWidth = std::max(w - pad - bodyX, 0.0f);
-	const float cellWidth = std::min(compact_ ? kCompactCellWidth : std::min(420.0f, std::max(300.0f, bodyWidth * 0.4f)), bodyWidth);
-	cellBounds_ = { bodyX, pad, cellWidth, bodyHeight };
-	chainBounds_ = { bodyX + cellWidth + gap, pad, std::max(bodyWidth - cellWidth - gap, 0.0f), bodyHeight };
+	chainBounds_ = { bodyX, pad, bodyWidth, bodyHeight };
 	bar_->setVisible(seated_);
 	bar_->setBounds(pad, pad, barWidth, bodyHeight);
 	bar_->refresh();
 	if (seated_) {
-		layoutCell(selected_, cellBounds_);
 		layoutChain();
 		layoutMatrix(matrixBounds_);
 	}
@@ -548,76 +358,8 @@ void FmStage::layoutChain() {
 		addChild(column.get());
 	}
 	if (column != nullptr) {
-		column->setHiddenLead(slot_[s].present ? 1 : 0); // the source's card is the cell
 		column->setCardCross(kCardUnitHeight);           // a lane's card height, whatever the room
 		place(column.get(), chainBounds_.x() + 2.0f, chainBounds_.y() + 2.0f, std::max(chainBounds_.width() - 4.0f, 0.0f), std::max(chainBounds_.height() - 4.0f, 0.0f));
-	}
-}
-
-void FmStage::layoutCell(int s, const visage::Bounds& p) {
-	Slot& slot = slot_[static_cast<size_t>(s)];
-	const int kind = kindOf(s);
-	const float face = compact_ ? kCompactFace : kFace;
-	const float rowHeight = Knob::columnHeight(face);
-	const float inner = compact_ ? kCompactPad : 10.0f;
-	const float top = p.y() + (compact_ ? 4.0f : 6.0f);
-	const float x0 = p.x() + inner;
-	const float inside = p.width() - 2.0f * inner;
-	if (!slot.present) {
-		// A LANE WITH NO FM SOURCE has nothing to edit: say where one goes (the lane's own chain, in the rack's window).
-		captions_.push_back({ { x0, top, inside, kHeaderHeight }, std::string("Lane ") + kSlotLetter[s] + " has no FM Source" });
-		return;
-	}
-	float right = p.right() - inner;
-	if (p.y() < kCornerKeepOut && p.right() > width() - kCornerKeepOut - 4.0f) {
-		right -= kCornerKeepOut; // the stage rail's collapse corner
-	}
-	// THE SOURCE'S ON SWITCH, then its kind: a lane's source that is off collapses the cell to this header.
-	const float chipWidth = compact_ ? 38.0f : 44.0f;
-	place(slot.enabled, x0, top, chipWidth, kHeaderHeight);
-	const float kindX = x0 + chipWidth + (compact_ ? 4.0f : 6.0f);
-	place(slot.kind, kindX, top, std::max(right - kindX, 20.0f), kHeaderHeight);
-	// THE KNOBS IN COLUMNS: four across where the cell is wide, two where it is narrow.
-	const float columns = compact_ ? 2.0f : 4.0f;
-	const float each = std::floor(inside / columns);
-	float y = top + kHeaderHeight + (compact_ ? 4.0f : 8.0f);
-	const auto cell = [&](Knob* knob, int index, float rowY) { place(knob, x0 + static_cast<float>(index % static_cast<int>(columns)) * each, rowY + static_cast<float>(index / static_cast<int>(columns)) * rowHeight, each, rowHeight); };
-	if (kind == kBasic) {
-		// THE CELL: the wave with its four shape handles on the plot, over the knobs (coarse, fine, level, start phase). No knob list.
-		FmWavePicture& picture = *pictures_[static_cast<size_t>(s)];
-		// THE PITCH BOXES IN ONE ROW OF FOUR where the cell is wide, two rows of two where it is narrow (four boxes with their names and numbers do not fit 112 px; nothing is hidden), above the level and phase knobs.
-		const int boxColumns = compact_ ? 2 : 4;
-		const int boxRows = compact_ ? 2 : 1;
-		const float boxGap = 4.0f;
-		const float boxesHeight = static_cast<float>(boxRows) * kPitchBoxHeight + static_cast<float>(boxRows - 1) * boxGap;
-		const float boxEach = std::floor(inside / static_cast<float>(boxColumns));
-		const float knobY = p.bottom() - rowHeight - (compact_ ? 4.0f : 8.0f);
-		const float boxesY = knobY - 6.0f - boxesHeight;
-		const float pictureHeight = compact_ ? kCompactPictureHeight : std::max(30.0f, boxesY - y - 6.0f);
-		place(&picture, x0, y, inside, pictureHeight);
-		for (int i = 0; i < 4; ++i) {
-			place(slot.pitch[static_cast<size_t>(i)], x0 + static_cast<float>(i % boxColumns) * boxEach, boxesY + static_cast<float>(i / boxColumns) * (kPitchBoxHeight + boxGap), boxEach - 4.0f, kPitchBoxHeight);
-		}
-		cell(slot.knob[6], 0, knobY); // level
-		cell(slot.knob[7], 1, knobY); // phase
-	}
-	else if (kind == kNoise) {
-		cell(slot.knob[8], 0, y); // colour
-		cell(slot.knob[6], 1, y); // level
-	}
-	else if (kind == kSub) {
-		cell(slot.knob[6], 0, y); // level
-		const float segHeight = 22.0f;
-		if (compact_) {
-			const float segY = y + rowHeight + 4.0f;
-			place(slot.octave, x0, segY, inside, segHeight);
-			captions_.push_back({ { x0, segY, inside, segHeight }, "Octave" });
-		}
-		else {
-			const float segY = y + (face - segHeight) * 0.5f;
-			place(slot.octave, x0 + each, segY, 3.0f * each - 4.0f, segHeight);
-			captions_.push_back({ { x0 + each, segY, 3.0f * each - 4.0f, segHeight }, "Octave" });
-		}
 	}
 }
 
@@ -694,12 +436,6 @@ std::vector<std::string> FmStage::visibleKeysForTest() const {
 			out.push_back(keys_[i]);
 		}
 	}
-	// A PICTURE'S HANDLES are its four shape controls, on the stage while the picture is.
-	for (size_t lane = 0; lane < pictures_.size(); ++lane) {
-		if (pictures_[lane] != nullptr && pictures_[lane]->isVisible()) {
-			out.insert(out.end(), pictureKeys_[lane].begin(), pictureKeys_[lane].end());
-		}
-	}
 	return out;
 }
 
@@ -708,11 +444,6 @@ std::vector<visage::Bounds> FmStage::visibleBoundsForTest() const {
 	for (size_t i = 0; i < keys_.size(); ++i) {
 		if (frames_[i]->isVisible()) {
 			out.push_back(frames_[i]->bounds());
-		}
-	}
-	for (const std::unique_ptr<FmWavePicture>& picture : pictures_) {
-		if (picture != nullptr && picture->isVisible()) {
-			out.push_back(picture->bounds());
 		}
 	}
 	return out;
@@ -725,7 +456,6 @@ void FmStage::draw(visage::Canvas& canvas) {
 		canvas.setColor(kLine);
 		canvas.roundedRectangleBorder(b.x(), b.y(), b.width(), b.height(), kCornerRadius, 1.0f);
 	};
-	panel(cellBounds_);
 	panel(chainBounds_);
 	panel(matrixBounds_);
 	const visage::Font& face = font(kKnobLabelSize);

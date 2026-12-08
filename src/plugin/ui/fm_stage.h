@@ -23,6 +23,7 @@
 #include "plugin/ui/chain_column.h"
 #include "plugin/ui/controls.h"
 #include "plugin/ui/device_control.h"
+#include "plugin/ui/fm_wave_picture.h"
 #include "plugin/ui/knob.h"
 #include "plugin/ui/mod_state.h"
 #include "plugin/ui/switch_chip.h"
@@ -42,34 +43,6 @@ class RackBridge;
 }
 
 namespace feathers::ui {
-
-/// THE WAVE OF A BASIC SHAPES SLOT: the mix of its four shape proportions, drawn as one cycle. It reads the four controls of the lane's FM Source (sine, triangle, saw, square) and is repainted by `refresh()`
-/// when the mix has moved.
-class FmWavePicture : public visage::Frame {
-public:
-	explicit FmWavePicture(std::array<device::Modulatable*, 4> shapes);
-	void draw(visage::Canvas& canvas) override;
-	/// REPAINT IF THE MIX MOVED since the last call; whether it did.
-	bool refresh();
-	/// **THE PICTURE IS THE CONTROL**: four handles stand on the plot, one in each quarter of its width (Sine, Triangle, Saw, Square), each as high as its proportion; a press in a quarter takes that quarter's handle
-	/// to the pointer's height and a drag moves it, as one gesture on the source's own control (so it undoes, modulates and shows in the device's window as any control does).
-	[[nodiscard]] static int handleAt(float x, float width) noexcept;
-	[[nodiscard]] static double valueAt(float y, float height) noexcept;
-	/// WHERE A HANDLE STANDS, in the picture's own pixels.
-	[[nodiscard]] visage::Point handlePosition(int handle) const;
-	[[nodiscard]] int heldForTest() const noexcept { return held_; }
-
-	[[nodiscard]] std::vector<float> samplesForTest(int count) const;
-
-private:
-	[[nodiscard]] ShapesMix mix() const;
-	void grab(visage::Point at);
-	void drag(visage::Point at);
-	void release();
-	std::array<device::Modulatable*, 4> shapes_;
-	ShapesMix drawn_ {};
-	int held_ = -1;
-};
 
 class FmSlotsModel;
 class RackTabBar;
@@ -100,13 +73,11 @@ public:
 	[[nodiscard]] visage::Frame* frameForTest(const std::string& key) const;
 	/// A LANE'S OWN MODULATION STATE (its controls are routed by it, not by the editor's).
 	[[nodiscard]] ModState& laneModForTest(int slot) noexcept { return laneMod_[static_cast<size_t>(slot)]; }
-	[[nodiscard]] const FmWavePicture* pictureForTest(int slot) const { return pictures_[static_cast<size_t>(slot)].get(); }
 	/// THE OSCILLATOR IN FRONT (0..3, A..D): the chain tabs' choice, editor state.
 	void selectSlotForTest(int slot) { selectSlot(slot); }
 	[[nodiscard]] int selectedSlotForTest() const noexcept { return selected_; }
 	/// THE CHAIN TABS, the rack's own bar (a column down the left of the stage), and the rectangles of the oscillator's cell, of its chain and of the routing block.
 	[[nodiscard]] RackTabBar& tabBarForTest() const noexcept { return *bar_; }
-	[[nodiscard]] visage::Bounds cellBoundsForTest() const noexcept { return cellBounds_; }
 	[[nodiscard]] visage::Bounds chainBoundsForTest() const noexcept { return chainBounds_; }
 	[[nodiscard]] visage::Bounds routingBoundsForTest() const noexcept { return matrixBounds_; }
 	[[nodiscard]] bool compactForTest() const noexcept { return compact_; }
@@ -128,14 +99,9 @@ public:
 	static constexpr float kCornerKeepOut = 26.0f;
 
 private:
-	static constexpr size_t kSlotKnobs = 9;
 	struct Slot {
 		bool present = false;
-		std::array<Knob*, kSlotKnobs> knob {};
-		SegmentedControl* octave = nullptr;
 		std::array<ValueBox*, 4> pitch {}; ///< Oct, Semi, Coarse, Fine: value boxes over the oscillator's pitch controls
-		ValueBox* kind = nullptr;
-		SwitchChip* enabled = nullptr;
 		device::Modulatable* kindControl = nullptr;
 		device::Modulatable* enabledControl = nullptr;
 	};
@@ -161,7 +127,6 @@ private:
 	void build();
 	[[nodiscard]] uint32_t signature() const;
 	void layoutAll();
-	void layoutCell(int slot, const visage::Bounds& panel);
 	void layoutMatrix(const visage::Bounds& panel);
 	void layoutChain();
 	void selectSlot(int slot);
@@ -186,10 +151,6 @@ private:
 	std::vector<ModState*> controlOwn_; ///< the same, per control
 	std::vector<std::unique_ptr<Knob>> knobs_;
 	std::vector<std::unique_ptr<SegmentedControl>> segments_;
-	std::vector<std::unique_ptr<ValueBox>> boxes_;
-	std::vector<std::unique_ptr<SwitchChip>> chips_;
-	std::array<std::unique_ptr<FmWavePicture>, 4> pictures_;
-	std::array<std::array<std::string, 4>, 4> pictureKeys_ {}; ///< the keys of the four shape controls a picture's handles write
 	std::unique_ptr<FmSlotsModel> model_; ///< before the bar, which reads it
 	std::unique_ptr<RackTabBar> bar_;
 	int selected_ = 0;
@@ -205,7 +166,6 @@ private:
 	SegmentedControl* snap_ = nullptr;
 	uint32_t laidSignature_ = ~0u;
 	bool compact_ = false;
-	visage::Bounds cellBounds_ {};
 	visage::Bounds chainBounds_ {};
 	visage::Bounds matrixBounds_ {};
 	std::vector<Caption> captions_;

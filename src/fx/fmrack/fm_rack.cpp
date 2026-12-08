@@ -189,59 +189,63 @@ public:
 		return false;
 	}
 
-	/// **WHAT A LANE CAN SEND** (see `CanSend`), from its devices as the engine holds them: the walk is the drain's, once a block, and the answer is cached for the audio road and the editor alike.
-	[[nodiscard]] CanSend classifyLane(size_t laneIndex) const {
+	/// **WHAT A LANE CAN SEND** (see `CanSend`), from its devices as the engine holds them: the walk is the drain's, once a block, and the answer is cached for the audio road and the editor alike. The sound-maker
+	/// is the Oscillator if the lane has one, else the first generator; effects after it never change the verdict, only the note. `generatorSlot` is the engine slot of that generator (for the tap), or `kNoSlot`.
+	[[nodiscard]] CanSend classifyLane(size_t laneIndex, size_t* generatorSlot) const {
+		*generatorSlot = rack::RackEngine::kNoSlot;
 		const rack::InnerChain* c = lane(laneIndex);
 		if (c == nullptr) {
 			return { SendPath::Refused, SendRefusal::NoGenerator };
 		}
 		const rack::RackEngine& engine = c->engine();
 		const size_t length = engine.chainLength();
-		size_t oscPosition = length; // none
-		for (size_t position = 0; position < length && oscPosition == length; ++position) {
-			const size_t at = engine.deviceAtPosition(position);
-			const device::Descriptor* d = at != rack::RackEngine::kNoSlot ? engine.slotAtLane(at).desc.load(std::memory_order_acquire) : nullptr;
-			if (d != nullptr && device::sameTag(d->traits.tag, fmsource::kTraits.tag)) {
-				oscPosition = position;
-			}
-		}
-		const bool osc = oscPosition != length;
-		size_t after = 0;
-		bool bus = false, latent = false, generator = false;
+		size_t oscPosition = length, genPosition = length, genSlot = rack::RackEngine::kNoSlot; // none
 		for (size_t position = 0; position < length; ++position) {
 			const size_t at = engine.deviceAtPosition(position);
-			if (at == rack::RackEngine::kNoSlot || (osc && position <= oscPosition)) {
-				continue; // a device before the Oscillator is handed silence and sends nothing
-			}
-			const rack::Slot& slot = engine.slotAtLane(at);
-			const device::Descriptor* d = slot.desc.load(std::memory_order_acquire);
+			const device::Descriptor* d = at != rack::RackEngine::kNoSlot ? engine.slotAtLane(at).desc.load(std::memory_order_acquire) : nullptr;
 			if (d == nullptr) {
 				continue;
 			}
-			++after;
-			bus = bus || !slot.polyThisBlock;
-			latent = latent || d->traits.latentPerVoice;
-			generator = generator || hasTag(d, "generator");
+			if (oscPosition == length && device::sameTag(d->traits.tag, fmsource::kTraits.tag)) {
+				oscPosition = position;
+			}
+			else if (genPosition == length && hasTag(d, "generator")) {
+				genPosition = position;
+				genSlot = at;
+			}
 		}
-		if (osc && after == 0) {
-			return { SendPath::Native, SendRefusal::None };
-		}
-		if (!osc && !generator) {
+		const size_t maker = oscPosition != length ? oscPosition : genPosition;
+		if (maker == length) {
 			return { SendPath::Refused, SendRefusal::NoGenerator };
 		}
-		if (latent) { // first: an engine that does not admit a latent device per voice runs it on the bus, which would read as the other reason
-			return { SendPath::Refused, SendRefusal::Latent };
+		size_t after = 0;
+		for (size_t position = maker + 1; position < length; ++position) {
+			const size_t at = engine.deviceAtPosition(position);
+			if (at != rack::RackEngine::kNoSlot && engine.slotAtLane(at).desc.load(std::memory_order_acquire) != nullptr) {
+				++after;
+			}
 		}
-		if (bus) {
-			// AN OSCILLATOR'S LANE KEEPS THE KERNEL'S OWN HAND-OFF (the sound it had before a lane could send after its devices): the lane's devices still run on its audio, the modulation is taken before them.
-			return osc ? CanSend { SendPath::Native, SendRefusal::None, SendNote::BeforeDevices } : CanSend { SendPath::Refused, SendRefusal::BusDevice };
+		const SendNote note = after > 0 ? SendNote::BeforeDevices : SendNote::None;
+		if (oscPosition != length) {
+			return { SendPath::Native, SendRefusal::None, note, maker }; // the Oscillator's own output, ahead of everything in its lane
 		}
-		return { SendPath::Post, SendRefusal::None };
+		const device::Descriptor* d = engine.slotAtLane(genSlot).desc.load(std::memory_order_acquire);
+		if (d->traits.latentPerVoice) { // first: an engine that does not admit a latent device per voice runs it on the bus, which would read as the other reason
+			return { SendPath::Refused, SendRefusal::Latent, SendNote::None, maker };
+		}
+		if (!engine.slotAtLane(genSlot).polyThisBlock) {
+			return { SendPath::Refused, SendRefusal::BusDevice, SendNote::None, maker };
+		}
+		*generatorSlot = genSlot;
+		return { SendPath::Post, SendRefusal::None, note, maker };
 	}
 	/// AT THE DRAIN (`beginPerVoiceBlock`, after the lanes have drained): every lane's class, as one word each that the editor reads.
 	void refreshSendClasses() {
 		for (size_t i = 0; i < kLaneCount; ++i) {
-			const CanSend k = classifyLane(i);
+			size_t generator = rack::RackEngine::kNoSlot;
+			const CanSend k = classifyLane(i, &generator);
+			generatorSlot_[i] = generator;
+			senderPosition_[i].store(static_cast<uint8_t>(std::min<size_t>(k.sender, 255)), std::memory_order_relaxed);
 			sendClass_[i].store(static_cast<uint8_t>(static_cast<unsigned>(k.path) | (static_cast<unsigned>(k.reason) << 4) | (static_cast<unsigned>(k.note) << 6)), std::memory_order_relaxed);
 		}
 	}
@@ -250,7 +254,7 @@ public:
 			return { SendPath::Refused, SendRefusal::NoGenerator };
 		}
 		const unsigned w = sendClass_[laneIndex].load(std::memory_order_relaxed);
-		return { static_cast<SendPath>(w & 0xFu), static_cast<SendRefusal>((w >> 4) & 0x3u), static_cast<SendNote>(w >> 6) };
+		return { static_cast<SendPath>(w & 0xFu), static_cast<SendRefusal>((w >> 4) & 0x3u), static_cast<SendNote>(w >> 6), senderPosition_[laneIndex].load(std::memory_order_relaxed) };
 	}
 
 	/// WHERE A LANE'S ENGINE KEEPS ITS FIRST OSCILLATOR, or `kNoSlot`: the slot's signal joins the lane's chain right after it.
@@ -418,24 +422,17 @@ public:
 			else {
 				// THE POST LANES' DEVICES RUN INSIDE THE CALL, between the slots: a lane's finished signal modulates the slots before it, and is the lane's output all the same.
 				gv.renderSplitStagedAdd(left + done, right != nullptr ? right + done : nullptr, sl.data(), sr.data(), n, stereo, right != nullptr, senders, [&](int slot, int m, float* l, float* r) {
+					// THE LANE RUNS WHOLE (its effects shape what is heard), and its modulator is the generator's own signal taken right after it, before any device behind it.
 					const size_t si = static_cast<size_t>(slot);
+					std::fill_n(tapBuf_.data(), m, 0.0f);
 					if (perVoice[si] && lane(si) != nullptr) {
-						const size_t oscillator = sourceSlot(si);
-						if (oscillator != rack::RackEngine::kNoSlot) {
-							std::copy_n(l, m, feedL_.data());
-							std::fill_n(l, m, 0.0f);
-							if (r != nullptr) {
-								std::copy_n(r, m, feedR_.data());
-								std::fill_n(r, m, 0.0f);
-							}
-							lane(si)->engine().setInjection(oscillator, feedL_.data(), r != nullptr ? feedR_.data() : nullptr);
-						}
+						rack::RackEngine& engine = lane(si)->engine();
+						engine.setVoiceTap(generatorSlot_[si], tapBuf_.data());
 						lane(si)->processVoice(voice, l, r, m, note);
-						if (oscillator != rack::RackEngine::kNoSlot) {
-							lane(si)->engine().setInjection(rack::RackEngine::kNoSlot, nullptr, nullptr);
-						}
+						engine.setVoiceTap(rack::RackEngine::kNoSlot, nullptr);
 					}
 					tapped_[si] += m;
+					return static_cast<const float*>(tapBuf_.data());
 				});
 			}
 			// EACH SLOT APART THROUGH ITS LANE'S DEVICES, then into the voice (its level and the master are already in the slot's signal).
@@ -566,6 +563,7 @@ public:
 		maxFrames_ = std::max(maxFrames, 1);
 		scratchL_.assign(static_cast<size_t>(maxFrames_), 0.0f);
 		scratchR_.assign(static_cast<size_t>(maxFrames_), 0.0f);
+		tapBuf_.assign(static_cast<size_t>(std::max(maxFrames_, fmx::kMaxHost)), 0.0f);
 		feedL_.assign(static_cast<size_t>(std::max(maxFrames_, fmx::kMaxHost)), 0.0f);
 		feedR_.assign(static_cast<size_t>(std::max(maxFrames_, fmx::kMaxHost)), 0.0f);
 		for (size_t i = 0; i < kLaneCount; ++i) {
@@ -666,6 +664,9 @@ private:
 	std::array<bool, kLaneCount> slotBus_ {};
 	std::vector<uint8_t> startPending_;
 	std::array<std::atomic<uint8_t>, kLaneCount> sendClass_ {}; ///< `CanSend` of each lane, packed (path, reason << 4), refreshed at the drain
+	std::array<std::atomic<uint8_t>, kLaneCount> senderPosition_ {}; ///< the lane position of each lane's sound-maker
+	std::array<size_t, kLaneCount> generatorSlot_ {};               ///< the engine slot of a post lane's generator (the tap follows it)
+	std::vector<float> tapBuf_;                                     ///< the generator's signal for the call being rendered
 	std::array<long, kLaneCount> tapped_ {};                    ///< host samples each lane's post tap has delivered
 	std::vector<float> scratchL_;
 	std::vector<float> scratchR_;

@@ -4189,11 +4189,17 @@ void RackEngine::processVoice(size_t voice, float* left, float* right, int frame
 	const OrderSnapshot& order = orderSnapshot_[blockFront_];
 	bool joined = injectL_ == nullptr;
 	bool joinDue = false;
+	bool tapped = tapL_ == nullptr;
+	bool tapDue = false;
 	for (const ChainOrder& path : order.chain) {
 		for (size_t step = 0; step < path.count; ++step) {
 			const size_t i = path.at(step);
 			if (i >= slots_.size()) {
 				continue;
+			}
+			if (tapDue) { // the device the tap follows has run
+				std::copy_n(left, frames, tapL_);
+				tapDue = false;
 			}
 			if (joinDue) {
 				inject(left, right, frames);
@@ -4201,6 +4207,9 @@ void RackEngine::processVoice(size_t voice, float* left, float* right, int frame
 			}
 			if (!joined && i == injectAfter_) {
 				joined = joinDue = true;
+			}
+			if (!tapped && i == tapAfter_) {
+				tapped = tapDue = true;
 			}
 			Slot& slot = slots_[i];
 			if (!slot.takesVoices || slot.fanThisBlock) { // a fan-out runs at its place in the bus pass, over the shared signal
@@ -4225,6 +4234,12 @@ void RackEngine::processVoice(size_t voice, float* left, float* right, int frame
 			}
 			runVoiceInstance(slot, i, *d, voice, left, right, frames, handed);
 		}
+	}
+	if (tapDue) {
+		std::copy_n(left, frames, tapL_);
+	}
+	if (tapL_ != nullptr) {
+		tapL_ += frames;
 	}
 	if (joinDue || !joined) {
 		inject(left, right, frames);

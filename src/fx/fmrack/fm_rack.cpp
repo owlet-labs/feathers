@@ -230,13 +230,15 @@ public:
 			return { SendPath::Native, SendRefusal::None, note, maker }; // the Oscillator's own output, ahead of everything in its lane
 		}
 		const device::Descriptor* d = engine.slotAtLane(genSlot).desc.load(std::memory_order_acquire);
+		if (engine.slotAtLane(genSlot).polyThisBlock) {
+			*generatorSlot = genSlot; // a per-voice generator is the lane's sound-maker for its effects too (`makerSlot`)
+		}
 		if (d->traits.latentPerVoice) { // first: an engine that does not admit a latent device per voice runs it on the bus, which would read as the other reason
 			return { SendPath::Refused, SendRefusal::Latent, SendNote::None, maker };
 		}
 		if (!engine.slotAtLane(genSlot).polyThisBlock) {
 			return { SendPath::Refused, SendRefusal::BusDevice, SendNote::None, maker };
 		}
-		*generatorSlot = genSlot;
 		return { SendPath::Post, SendRefusal::None, note, maker };
 	}
 	/// AT THE DRAIN (`beginPerVoiceBlock`, after the lanes have drained): every lane's class, as one word each that the editor reads.
@@ -274,6 +276,12 @@ public:
 			}
 		}
 		return rack::RackEngine::kNoSlot;
+	}
+
+	/// WHERE A LANE'S SOUND-MAKER IS, for the effects behind it: its first Oscillator, else its per-voice generator (found at the drain), else `kNoSlot` (a generator that runs on the bus is just a bus device).
+	[[nodiscard]] size_t makerSlot(size_t laneIndex) const {
+		const size_t oscillator = sourceSlot(laneIndex);
+		return oscillator != rack::RackEngine::kNoSlot ? oscillator : generatorSlot_[laneIndex];
 	}
 
 	/// **EVERY OSCILLATOR IN A LANE IS THE HOLDER'S TO RENDER, SO NONE ADDS ANYTHING ITSELF**: the first is its slot's row; another (only a loaded state can put one there) is silent.
@@ -345,6 +353,16 @@ public:
 			if (fmsource::Settings s; sourceSettings(i, voice, &s) && s.enabled) {
 				c.slot[i] = fmsource::slotControlsOf(s);
 				fmsource::addWarpRoutes(c, i, s);
+				any = true;
+			}
+		}
+		// A PER-VOICE GENERATOR'S LANE WITH DEVICES BEHIND IT takes the road an Oscillator's lane takes: a slot of its own that adds nothing (the generator makes the sound), so the lane's voices are kept apart and, behind them,
+		// the lane's bus devices are fed their sum.
+		for (size_t i = 0; i < kLaneCount; ++i) {
+			if (c.slot[i].kind == fmx::Kind::Off && generatorSlot_[i] != rack::RackEngine::kNoSlot && postDeviceCount(i) > 0) {
+				c.slot[i] = fmx::SlotControls {};
+				c.slot[i].kind = fmx::Kind::Basic;
+				c.slot[i].level = 0.0f;
 				any = true;
 			}
 		}
@@ -483,6 +501,7 @@ public:
 		}
 		const rack::RackEngine& engine = c->engine();
 		const size_t length = engine.chainLength();
+		const size_t maker = makerSlot(laneIndex);
 		bool source = false;
 		size_t bus = 0;
 		for (size_t position = 0; position < length; ++position) {
@@ -492,10 +511,10 @@ public:
 			}
 			const rack::Slot& slot = engine.slotAtLane(at);
 			const device::Descriptor* d = slot.desc.load(std::memory_order_acquire);
-			if (!source && d != nullptr && device::sameTag(d->traits.tag, fmsource::kTraits.tag)) {
+			if (!source && at == maker) {
 				source = true;
 			}
-			else if (source && d != nullptr && !slot.polyThisBlock) { // after the oscillator: one before it is handed silence on the plain road
+			else if (source && d != nullptr && !slot.polyThisBlock) { // after the sound-maker: one before it is handed silence on the plain road
 				++bus;
 			}
 		}
@@ -539,6 +558,7 @@ public:
 		}
 		const rack::RackEngine& engine = c->engine();
 		const size_t length = engine.chainLength();
+		const size_t maker = makerSlot(laneIndex);
 		bool source = false;
 		size_t others = 0;
 		for (size_t position = 0; position < length; ++position) {
@@ -547,7 +567,7 @@ public:
 				continue;
 			}
 			const device::Descriptor* d = engine.slotAtLane(at).desc.load(std::memory_order_acquire);
-			if (!source && d != nullptr && device::sameTag(d->traits.tag, fmsource::kTraits.tag)) {
+			if (!source && d != nullptr && at == maker) {
 				source = true;
 			}
 			else if (source) {
@@ -615,7 +635,7 @@ public:
 				// THE SLOT'S SUM ENTERS AT THE OSCILLATOR'S PLACE, as each voice's does.
 				std::fill_n(scratchL_.data(), n, 0.0f);
 				std::fill_n(scratchR_.data(), n, 0.0f);
-				c->engine().setInjection(sourceSlot(i), busL_[i].data() + done, busR_[i].data() + done);
+				c->engine().setInjection(makerSlot(i), busL_[i].data() + done, busR_[i].data() + done);
 				c->process(scratchL_.data(), scratchR_.data(), n);
 				c->engine().setInjection(rack::RackEngine::kNoSlot, nullptr, nullptr);
 				for (int k = 0; k < n; ++k) {

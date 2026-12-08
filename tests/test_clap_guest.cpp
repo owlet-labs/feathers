@@ -10627,6 +10627,7 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 			if (const char* base = std::getenv(g.baseVariable)) {
 				EditorRig other(base);
 				REQUIRE_MESSAGE(fx::plugin::statusForTest(other.storage).active, fx::plugin::statusForTest(other.storage).error);
+				loadGuestStateIfGiven(other, stem + "_STATE", base); // the same state in the build without the guest side, so the two are compared in the same page
 				REQUIRE(fx::plugin::openEditor(other.storage, 0, 1.0));
 				const Window w2 = guestWindowIn(x.display, other.frame()->contentWindow());
 				REQUIRE(w2 != 0);

@@ -142,12 +142,14 @@ static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 
 extern const device::AudioOps kAudioOps;
 extern const device::ContainerOps kContainerOps;
+extern const device::NoteOps kNoteOps;
 
 inline constexpr device::Descriptor kDescriptor {
 	.traits = kTraits,
 	.params = kParamDescs,
 	.outputs = {},
 	.audio = &kAudioOps,
+	.notes = &kNoteOps,
 	.container = &kContainerOps,
 	.category = device::Category::Oscillators,
 };

@@ -959,6 +959,8 @@ public:
 	/// many blocks pass before a tick. The gate is still the wrapper's to drive — this says a note
 	/// ARRIVED, not that anything is held.
 	void retrigger();
+	/// **FOR A HOST THAT BEGINS ITS BLOCKS WITH NO FRAMES AND TICKS AFTERWARDS** (a holder's lane): the latch waits for a pass that has frames. Without this a block begun between the note and the tick spends it on nothing.
+	void holdRetriggerForTick() noexcept { retriggerWaits_ = true; }
 
 	/// **THE SLOT AT A LANE. A LANE, NOT A POSITION — AND THE NAME SAYS SO.**
 	///
@@ -1219,7 +1221,8 @@ public:
 	/// control be resolved FOR A NOTE (`device::ModTickContext::perNote`): a per-voice source routed into a Poly
 	/// envelope's Trig fires that note's envelope alone. AUDIO THREAD, before `tickModulators`; allocates nothing. A
 	/// voice past `voiceCount()` is ignored.
-	void setVoiceNote(size_t voice, int32_t noteId, int16_t channel, int16_t key) noexcept;
+	/// Returns whether the voice took a note it was not already holding.
+	bool setVoiceNote(size_t voice, int32_t noteId, int16_t channel, int16_t key) noexcept;
 	void clearVoiceNote(size_t voice) noexcept;
 	/// **A VOICE THE HOST HAS STOLEN AND IS FADING** (`ContainerOps::voiceNote` state 2): told to the containers this engine
 	/// seats only — its own per-voice cells are the host's to write or leave. AUDIO THREAD.
@@ -1228,6 +1231,9 @@ public:
 	/// is not frozen: what a host that owns no voices of its own (a Chain's lane) does after its tick, as the Synth does for its
 	/// strip. A voice with no note contributes nothing and is skipped, as the Synth skips it. AUDIO THREAD.
 	void writePerVoiceOutputs() noexcept;
+	/// **A VOICE HAS JUST TAKEN A NOTE** (`setVoiceNote` answered true): its cells are set flat to what each modulator says for that note now, so its first piece does not read the note before's. The Synth's
+	/// `startVoiceSources`, for a holder's lane. AUDIO THREAD.
+	void startVoiceOutputs(size_t voice) noexcept;
 
 	/// **WHICH INNER CHAIN THIS ENGINE IS, FOR THE SPIKE RECORDER'S PATHS (backlog SR)**: the name its holder gives it
 	/// ("post", "grain", "pre", "chain") and, for a container's numbered chains, which one (`-1`: none). A device it runs
@@ -1654,6 +1660,12 @@ public:
 	/// a device that ran per voice is the loudest of its voices (the sum is heard after the voices, where no single
 	/// device stands). False — `peak` untouched — for a slot holding no audio device, or one that has not run yet.
 	bool outputPeakAt(size_t slot, float& peak) const;
+	/// **FOR A HOLDER THAT RENDERS A DEVICE'S SOUND ITSELF** (the device in the chain adds nothing): the peak its meter gathers this chunk. AUDIO THREAD, before the chunk's bus pass.
+	void noteOutputPeak(size_t slot, float peak) noexcept {
+		if (slot < slots_.size()) {
+			slots_[slot].outputChunkPeak = std::max(slots_[slot].outputChunkPeak, peak);
+		}
+	}
 	/// THE METER'S BALLISTICS: a new peak holds this long, then falls at `kOutputMeterFallDbPerSecond` (PROVISIONAL).
 	static constexpr double kOutputMeterHoldSeconds = 0.5;
 	static constexpr double kOutputMeterFallDbPerSecond = 24.0;
@@ -2423,6 +2435,7 @@ private:
 	bool notesInA_ = true;
 	bool gate_ = false;
 	bool retrigger_ = false;
+	bool retriggerWaits_ = false;
 	/// See `layoutRevision()`.
 	uint32_t layoutRevision_ = 0;
 };

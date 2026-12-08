@@ -425,6 +425,7 @@ void Voice::render(float* left, float* right, int n, bool stereo, bool split) {
 				const float polarity = ear == 1 ? 1.0f - 2.0f * l.width : 1.0f;
 				const uint64_t inc = kind[si] == Kind::Noise ? 0 : steady ? incSteady : fixedStep(noteHz_ * static_cast<double>(sl.ratio) * innerHz);
 				const float gain = sl.level * l.master;
+				float heard = 0.0f;
 				for (int k = 0; k < kOversample; ++k) {
 					const size_t j = static_cast<size_t>(4 * h + k);
 					float a;
@@ -464,7 +465,9 @@ void Voice::render(float* left, float* right, int n, bool stereo, bool split) {
 					if (alsoRight) {
 						mixAlso[j] += gain * a;
 					}
+					heard = a;
 				}
+				slotPeak_[si] = std::max(slotPeak_[si], std::fabs(gain * heard));
 			}
 			if (ear == 0) {
 				phEnd = ph;

@@ -129,6 +129,53 @@ public:
 		}
 	}
 
+	/// SET ONCE THE LANES EXIST: their note latch waits for their tick (see `RackEngine::holdRetriggerForTick`).
+	void prepareLanes() {
+		forEachLane([](rack::InnerChain& c) { c.engine().holdRetriggerForTick(); });
+	}
+
+	/// **THE NOTES, HEARD BY EVERY LANE**: a lane's modulators keep a shape for each note and restart on a new one, as the strip's do. They only listen: the events go on unchanged.
+	void hearNotes(const device::NoteEvent* in, size_t count) {
+		bool struck = false;
+		for (size_t i = 0; i < count; ++i) {
+			struck = struck || (in[i].kind == device::NoteEvent::Kind::On && in[i].velocity > 0.0);
+		}
+		forEachLane([&](rack::InnerChain& c) {
+			if (!c.engine().holdsNoteDevice()) {
+				return;
+			}
+			(void)c.engine().processNotesNow(in, count, nullptr, 0);
+			if (struck) {
+				c.engine().retrigger(); // the gate comes with the note context, which cannot say that a second note struck under a held one
+			}
+		});
+	}
+	[[nodiscard]] bool anyLaneHears() const {
+		for (size_t i = 0; i < kLaneCount; ++i) {
+			if (lane(i) != nullptr && lane(i)->engine().holdsNoteDevice()) {
+				return true;
+			}
+		}
+		return false;
+	}
+	/// **WHICH NOTE A VOICE HOLDS**, told to every lane, and a new note's modulator values set at once (`state`: 0 none, 1 playing, 2 stolen and fading).
+	void voiceNote(size_t voice, int32_t noteId, int16_t channel, int16_t key, int state) {
+		forEachLane([&](rack::InnerChain& c) {
+			rack::RackEngine& engine = c.engine();
+			if (state == 0) {
+				engine.clearVoiceNote(voice);
+				return;
+			}
+			const bool fresh = engine.setVoiceNote(voice, noteId, channel, key);
+			if (state == 2) {
+				engine.freezeVoice(voice);
+			}
+			else if (fresh) {
+				engine.startVoiceOutputs(voice);
+			}
+		});
+	}
+
 	/// WHERE A LANE'S ENGINE KEEPS ITS FIRST OSCILLATOR, or `kNoSlot`: the slot's signal joins the lane's chain right after it.
 	[[nodiscard]] size_t sourceSlot(size_t laneIndex) const {
 		const rack::InnerChain* c = lane(laneIndex);
@@ -193,6 +240,16 @@ public:
 		return true;
 	}
 
+	/// **EACH OSCILLATOR'S METER**: the device adds nothing itself, so its lane's engine is told what this voice's slot reached.
+	void meterSources(fmsource::GroupedVoice& gv) {
+		for (size_t i = 0; i < kLaneCount; ++i) {
+			const float peak = gv.takeSlotPeak(static_cast<int>(i));
+			if (const size_t at = sourceSlot(i); at != rack::RackEngine::kNoSlot) {
+				lane(i)->engine().noteOutputPeak(at, peak);
+			}
+		}
+	}
+
 	/// **ONE OUTER VOICE'S FM, RENDERED JOINTLY**: the four slots as one `fmx::Voice`, so a slot can take FM, AM and ring from a later one, added to the voice. A lane's source device is its slot's row and adds nothing itself.
 	void renderJoint(size_t voice, float* left, float* right, int frames, const device::NoteContext& note) {
 		flushPending(nullptr, 0); // a voice whose gain was never reported is heard at unity, not lost
@@ -237,6 +294,7 @@ public:
 		const bool stereo = right != nullptr && state.width > 0.0f;
 		if (split == 0) {
 			gv.renderAdd(left, right, frames, stereo);
+			meterSources(gv);
 			return;
 		}
 		int done = 0;
@@ -289,6 +347,7 @@ public:
 			}
 			done += n;
 		}
+		meterSources(gv);
 	}
 
 	/// HOW MANY OF A LANE'S DEVICES AFTER ITS SOURCE RUN ON THE BUS THIS BLOCK (not per voice): a device with no Poly road, or Poly off. Valid after the lane's `beginPerVoiceBlock`.
@@ -616,11 +675,39 @@ const device::AudioOps kAudioOps {
 };
 
 //--------------------------------------------------------------------------------------------------//
+// THE NOTE ROAD. The storage is the audio road's, so construct and destruct here never build it.      //
+//--------------------------------------------------------------------------------------------------//
+
+const device::NoteOps kNoteOps {
+    .stateBytes = sizeof(FmRack),
+    .stateAlign = alignof(FmRack),
+    .construct = [](void* storage) { new (storage) FmRack(); },
+    .destruct = [](void* storage) { at(storage).~FmRack(); },
+    .prepare = [](void*, double) {},
+    .setFields = [](void*, const float*, size_t) {},
+    .processNotes =
+        [](void* storage, const device::NoteEvent* in, size_t inCount, device::NoteEvent* out, size_t outCapacity, size_t* outCount) {
+	        at(storage).hearNotes(in, inCount);
+	        const size_t n = std::min(inCount, outCapacity);
+	        std::copy_n(in, n, out);
+	        if (outCount != nullptr) {
+		        *outCount = n;
+	        }
+        },
+    .listensOnly = true,
+    .active = [](const void* storage) { return at(storage).anyLaneHears(); },
+};
+
+//--------------------------------------------------------------------------------------------------//
 // `device::ContainerOps` — ONE-LINE FORWARDS to the four lanes, as every holder of inner chains writes them. //
 //--------------------------------------------------------------------------------------------------//
 
 const device::ContainerOps kContainerOps {
-    .adopt = [](void* storage, const device::Catalogue& catalogue) { at(storage).forEachLane([&](rack::InnerChain& c) { c.adopt(catalogue); }); },
+    .adopt =
+        [](void* storage, const device::Catalogue& catalogue) {
+	        at(storage).forEachLane([&](rack::InnerChain& c) { c.adopt(catalogue); });
+	        at(storage).prepareLanes();
+        },
     // THE FOUR LANES IN ONE BODY — gap G2's framing, by stable lane id.
     .saveState =
         [](const void* storage, const device::ByteSink& sink) {
@@ -695,6 +782,7 @@ const device::ContainerOps kContainerOps {
 	        const auto lanes = at(storage).bundle();
 	        return rack::applyChainBundle(lanes, data, bytes);
         },
+    .voiceNote = [](void* storage, size_t voice, int32_t noteId, int16_t channel, int16_t key, int state) { at(storage).voiceNote(voice, noteId, channel, key, state); },
     // THE HOST'S LEAF ROADS (timers, descriptors, callbacks), to every lane; a timer or descriptor the outer host fires is offered to each until one takes it.
     .setLeafHost =
         [](void* storage, const device::LeafServices& above) {

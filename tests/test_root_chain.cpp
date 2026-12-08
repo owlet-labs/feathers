@@ -25,6 +25,7 @@
 #include "fx/eq/eq_types.h"
 #include "fx/filter/filter_types.h"
 #include "dsp/fm_voice.h"
+#include "mod/dahdsr/dahdsr_types.h"
 #include "fx/fmsource/fm_source_types.h"
 #include "plugin/editor_lanes.h"
 #include "plugin/synth.h"
@@ -918,7 +919,7 @@ TEST_CASE("fm rack, real devices, through the synth: lane A holding only a devic
 namespace {
 
 /// WHAT DRIVES A VALUE IN THE ZIPPER CASES: the knob moved once before each host block, or an LFO routed onto it (the strip's, or the oscillator's lane's own).
-enum class Driver { Knob, StripLfo, LaneLfo };
+enum class Driver { Knob, StripLfo, LaneLfo, StripIntoLane };
 
 /// THE VALUE THE JOINT VOICE APPLIED AT EVERY HOST SAMPLE while `driver` moved it: `head`: a control of the FM device, else one of lane A's oscillator. The knob goes `from` to `from + 8 * delta`, one `delta` a block, then rests.
 std::vector<float> appliedWhile(Driver driver, bool head, size_t control, feathers::fmx::Probe what, int block, float from, float delta, float amount) {
@@ -930,6 +931,7 @@ std::vector<float> appliedWhile(Driver driver, bool head, size_t control, feathe
 	params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);
 	params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
 	ParamBridge bridge;
+	synth.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge); // as the plugin does: a lane may take a source from outside
 	REQUIRE(bridge.provisionRoot(true));
 	const DeviceInstanceId root = bridge.rootDevice();
 	const auto sync = [&] {
@@ -964,6 +966,12 @@ std::vector<float> appliedWhile(Driver driver, bool head, size_t control, feathe
 		REQUIRE(lfo != kNoInstance);
 		lane->drain();
 		lane->setRouteAmount(feathers::backplane::Source::output(lfo, 0), feathers::backplane::Destination::control(source, control), amount);
+		lane->drain();
+	}
+	if (driver == Driver::StripIntoLane) {
+		const DeviceInstanceId lfo = bridge.rackDeviceAt(bridge.addRackDevice("LFO"));
+		sync();
+		REQUIRE(bridge.setInnerRouteAmount(feathers::backplane::Source::output(lfo, 0), root, feathers::backplane::Destination::control(source, control), amount));
 		lane->drain();
 	}
 	sync();
@@ -1048,7 +1056,7 @@ TEST_CASE("fm zipper: a knob moved once a host block is applied as one ramp acro
 	}
 }
 
-TEST_CASE("fm zipper: an LFO onto a route amount (the strip's) or onto an oscillator's level or pitch (its lane's) moves the applied value, continuously, at any host block size") {
+TEST_CASE("fm zipper: an LFO onto a route amount (the strip's) or onto an oscillator's level or pitch (its lane's own, or the strip's) moves the applied value, continuously, at any host block size") {
 	namespace fsrc = feathers::fx::fmsource;
 	using feathers::fmx::Probe;
 	for (const int block : { 64, 256, 1024 }) {
@@ -1056,10 +1064,69 @@ TEST_CASE("fm zipper: an LFO onto a route amount (the strip's) or onto an oscill
 		const std::vector<float> route = appliedWhile(Driver::StripLfo, true, static_cast<size_t>(fr::routeParam(0, 0)), Probe::RouteFm, block, 2.0f, 0.0f, 0.25f);
 		const std::vector<float> level = appliedWhile(Driver::LaneLfo, false, static_cast<size_t>(fsrc::Param::Level), Probe::Level, block, 0.5f, 0.0f, 0.4f);
 		const std::vector<float> pitch = appliedWhile(Driver::LaneLfo, false, static_cast<size_t>(fsrc::Param::Coarse), Probe::Ratio, block, 0.0f, 0.0f, 0.1f);
-		for (const std::vector<float>* x : { &route, &level, &pitch }) {
+		const std::vector<float> outer = appliedWhile(Driver::StripIntoLane, false, static_cast<size_t>(fsrc::Param::Level), Probe::Level, block, 0.5f, 0.0f, 0.4f);
+		for (const std::vector<float>* x : { &route, &level, &pitch, &outer }) {
 			const auto [lo, hi] = std::minmax_element(x->begin(), x->end());
 			CHECK(*hi - *lo > 0.2f);                                  // the LFO is heard
 			CHECK(largestStep(*x, 0, x->size()) < (*hi - *lo) / 100.0f); // and no sample jumps
 		}
 	}
+}
+
+TEST_CASE("fm: a per-note source of the strip (its envelope) into an oscillator's control arrives per voice: two notes started apart each hear their own value") {
+	namespace fsrc = feathers::fx::fmsource;
+	ParamSet params;
+	Synth synth { params };
+	synth.activate(48000.0, 4096);
+	params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm));
+	params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);
+	params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
+	params.setBase(static_cast<clap_id>(ParamId::VoiceCount), 8.0);
+	ParamBridge bridge;
+	synth.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge);
+	REQUIRE(bridge.provisionRoot(true));
+	const DeviceInstanceId root = bridge.rootDevice();
+	const auto sync = [&] {
+		(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+		(void)publishEditorLanes(bridge, params, synth);
+	};
+	sync();
+	void* surface = bridge.fxBodies().surfaceOf(root);
+	rack::RackBridge* lane = fr::laneOf(surface, 0)->bridge();
+	const DeviceInstanceId source = lane->deviceAtPosition(0);
+	const auto level = static_cast<size_t>(fsrc::Param::Level);
+	lane->setField(source, level, 0.5f);
+	lane->drain();
+	// THE STRIP'S OWN ENVELOPE (per note by nature), its attack one second, so a note started later stands lower on it.
+	const DeviceInstanceId envelope = feathers::kDefaultRackInstance;
+	bridge.setDeviceControl(envelope, static_cast<size_t>(feathers::mod::dahdsr::Param::Attack), 0.0f); // log2 seconds
+	sync();
+	REQUIRE(bridge.setInnerRouteAmount(feathers::backplane::Source::output(envelope, 0), root, feathers::backplane::Destination::control(source, level), 0.4f));
+	lane->drain();
+	sync();
+	std::vector<float> l(256), r(256), first, second;
+	const auto run = [&](int blocks) {
+		for (int i = 0; i < blocks; ++i) {
+			(void)publishEditorLanes(bridge, params, synth);
+			synth.render(l.data(), r.data(), 256);
+		}
+	};
+	synth.noteOn(0, 57, 57, 1.0);
+	run(60); // about a third of a second into the first note's attack
+	synth.noteOn(0, 64, 64, 1.0);
+	run(2);
+	fr::traceForTest(surface, 0, feathers::fmx::Probe::Level, 0, &first);
+	fr::traceForTest(surface, 1, feathers::fmx::Probe::Level, 0, &second);
+	run(100);
+	fr::traceForTest(surface, 0, feathers::fmx::Probe::Level, 0, nullptr);
+	fr::traceForTest(surface, 1, feathers::fmx::Probe::Level, 0, nullptr);
+	REQUIRE(!first.empty());
+	REQUIRE(first.size() == second.size());
+	float apart = 0.0f;
+	for (size_t i = 0; i < first.size(); ++i) {
+		apart = std::max(apart, std::abs(first[i] - second[i]));
+	}
+	CAPTURE(*std::min_element(first.begin(), first.end()));
+	CAPTURE(*std::max_element(first.begin(), first.end()));
+	CHECK(apart > 0.1f);
 }

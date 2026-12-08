@@ -184,16 +184,22 @@ public:
 		}
 	}
 
-	/// **THE ROW OF A LANE'S FIRST OSCILLATOR AS THE LANE'S ENGINE RESOLVED IT** — knob, modulation and switch together, which the device instance's own copy does not carry. One value for every note: a holder renders the
-	/// voice itself, and nobody writes a lane modulator's per-voice values. False for a lane with no oscillator (that slot is Off).
-	[[nodiscard]] bool sourceSettings(size_t laneIndex, fmsource::Settings* out) const {
+	/// **THE ROW OF A LANE'S FIRST OSCILLATOR FOR `voice`, AS THE LANE'S ENGINE RESOLVES IT** — knob, modulation and switch together, which the device instance's own copy does not carry. A source of the strip is heard per voice; a
+	/// modulator inside the lane at the lane's one value (`RackEngine::voiceRow`). False for a lane with no oscillator (that slot is Off).
+	[[nodiscard]] bool sourceSettings(size_t laneIndex, size_t voice, fmsource::Settings* out) {
 		const size_t at = sourceSlot(laneIndex);
 		if (at == rack::RackEngine::kNoSlot) {
 			return false;
 		}
+		size_t count = 0;
+		const float* resolved = lane(laneIndex)->engine().voiceRow(at, voice, &count);
+		if (resolved == nullptr) {
+			return false;
+		}
 		fmsource::Row row {};
-		lane(laneIndex)->engine().modulatedRowAt(at, row.data(), row.size());
-		*out = fmsource::stateOf(row, row.size());
+		count = std::min(count, row.size());
+		std::copy_n(resolved, count, row.begin());
+		*out = fmsource::stateOf(row, count);
 		return true;
 	}
 
@@ -208,7 +214,7 @@ public:
 		bool any = false;
 		for (size_t i = 0; i < kLaneCount; ++i) {
 			c.slot[i] = fmsource::offSlot();
-			if (fmsource::Settings s; sourceSettings(i, &s) && s.enabled) {
+			if (fmsource::Settings s; sourceSettings(i, voice, &s) && s.enabled) {
 				c.slot[i] = fmsource::slotControlsOf(s);
 				any = true;
 			}
@@ -563,6 +569,8 @@ const device::AudioOps kAudioOps {
 	        }
 	        h.busStage(left, right, frames);
         },
+    // THE HOST'S SOURCES, INTO EVERY LANE: without them a lane takes a route from outside and never hears it.
+    .setOuterSources = [](void* storage, const device::OuterSources& outer) { at(storage).forEachLane([&](rack::InnerChain& c) { c.setOuterSources(outer); }); },
     // THE HOST'S PER-VOICE STAGE: each lane that has devices running per voice takes the voice's channels (the pass-through model, `rack::InnerChain::processVoice`), and its sum is added to the voice.
     .beginPerVoiceBlock =
         [](void* storage) {

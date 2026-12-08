@@ -4241,6 +4241,33 @@ void RackEngine::inject(float* left, float* right, int frames) noexcept {
 	}
 }
 
+const float* RackEngine::voiceRow(size_t slot, size_t voice, size_t* count) {
+	if (slot >= slots_.size()) {
+		return nullptr;
+	}
+	Slot& held = slots_[slot];
+	const device::Descriptor* d = held.live_desc();
+	if (d == nullptr || held.resolved.empty()) {
+		return nullptr;
+	}
+	*count = held.resolved.size();
+	if (!held.anyPerVoiceInput || held.resolvedVoice.size() != held.resolved.size()) {
+		return held.resolved.data();
+	}
+	// PER VOICE ONLY WHERE THE HOST OUTSIDE WRITES THE VOICES' VALUES (an outer source). A modulator in this chain has none written for it when a holder renders the voice, so it is heard at the chain's one value.
+	for (size_t control = 0; control < held.resolved.size(); ++control) {
+		bool outer = false;
+		if (control < held.inputs.size()) {
+			const InputRange range = held.inputs[control];
+			for (size_t i = range.first; !outer && i < static_cast<size_t>(range.first) + range.count && i < inputs_.size(); ++i) {
+				outer = inputs_[i].fromOuter && inputs_[i].perVoice != nullptr;
+			}
+		}
+		held.resolvedVoice[control] = outer ? resolveControl(held, *d, control, voice) : held.resolved[control];
+	}
+	return held.resolvedVoice.data();
+}
+
 void RackEngine::applyVoiceGain(size_t voice, const float* gains, int frames) {
 	if (gains == nullptr || frames <= 0 || !anyVoiceStage_) {
 		return;

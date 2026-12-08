@@ -1264,6 +1264,9 @@ public:
 		injectR_ = right != nullptr ? right : left;
 	}
 
+	/// **THE ROW SLOT `slot` HAS FOR VOICE `voice` AS THE BLOCK RESOLVED IT**, modulation included (`count` fields), or null: for a holder that renders a device's voice itself. AUDIO THREAD, between `beginBlock` and `endBlock`.
+	[[nodiscard]] const float* voiceRow(size_t slot, size_t voice, size_t* count);
+
 	/// THE BLOCK ENDS. Anything the drain parked while it ran becomes reapable. AUDIO THREAD.
 	void endBlock() noexcept;
 

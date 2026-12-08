@@ -298,6 +298,17 @@ FmLaneSend FmStage::sendOf(int lane) const {
 	out.state = State::Sends;
 	// THE ENGINE'S VERDICT, as its last block found the lane. Before its first block it answers "nothing there" of every lane, which the record above already denies.
 	const fmrack::CanSend verdict = surface_ != nullptr ? fmrack::canSend(surface_, l) : fmrack::CanSend {};
+	if (verdict.note == fmrack::SendNote::BeforeDevices && !after.empty()) {
+		// THE OSCILLATOR'S OWN HAND-OFF, ahead of everything after it: a generator among those is not what is sent.
+		out.post = false;
+		if (!oscillatorSounds) {
+			out.state = State::OscillatorOff;
+			return out;
+		}
+		out.before = true;
+		out.device = after.front().second->traits.name;
+		return out;
+	}
 	const bool bus = verdict.reason == fmrack::SendRefusal::BusDevice;
 	if (!bus && verdict.reason != fmrack::SendRefusal::Latent) {
 		return out;

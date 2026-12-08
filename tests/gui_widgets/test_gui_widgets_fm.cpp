@@ -1194,3 +1194,96 @@ TEST_CASE("fm default: every lane holds one Oscillator, a sine, A at full level 
 	up.slot[1].level = 0.5f;
 	CHECK(rendered(up) == std::array<bool, 4> { true, true, false, false });
 }
+
+// ---- ADDING TO AN FM LANE ---------------------------------------------------------------------------------------------------------------------------
+
+#include "fx/eq/eq_types.h"
+#include "fx/filter/filter_types.h"
+#include "fx/harm/harm_types.h"
+#include "plugin/ui/device_menu.h"
+
+namespace {
+
+/// The rows filed under `heading` in a column's add menu; absent heading, no rows.
+std::vector<std::string> underHeading(feathers::ui::ChainColumn& column, const std::string& heading) {
+	visage::PopupMenu menu = column.addMenuForTest();
+	std::vector<std::string> rows;
+	for (const visage::PopupMenu& entry : menu.options()) {
+		if (entry.name().toUtf8() == heading) {
+			for (const visage::PopupMenu& row : entry.options()) {
+				rows.push_back(row.name().toUtf8());
+			}
+		}
+	}
+	return rows;
+}
+
+float polyOf(feathers::rack::RackBridge* lane, DeviceInstanceId id) { return lane->fieldAt(id, static_cast<size_t>(feathers::fx::harm::kTraits.perVoiceControl)); }
+
+} // namespace
+
+TEST_CASE("fm add menu: a lane with room for an oscillator leads with FM Oscillators, holding the Oscillator, which is not listed again below; Harm stays under Oscillators") {
+	FmFixture f;
+	f.stage.selectSlotForTest(1);
+	f.stage.update();
+	feathers::ui::ChainColumn* column = f.stage.columnForTest(1);
+	REQUIRE(column != nullptr);
+	const std::string oscillator = fs::kTraits.name, harm = feathers::fx::harm::kTraits.name;
+	const auto holds = [](const std::vector<std::string>& rows, const std::string& name) { return std::count(rows.begin(), rows.end(), name); };
+	// THE LANE HOLDS ITS OSCILLATOR: none is offered, so there is no such heading.
+	CHECK(underHeading(*column, "FM Oscillators").empty());
+	f.head.lane(1)->removeDevice(f.head.source(1));
+	f.head.lane(1)->drain();
+	f.stage.update();
+	visage::PopupMenu menu = column->addMenuForTest();
+	REQUIRE(!menu.options().empty());
+	CHECK(menu.options().front().name().toUtf8() == "FM Oscillators");
+	CHECK(underHeading(*column, "FM Oscillators") == std::vector<std::string> { oscillator });
+	CHECK(holds(underHeading(*column, "Oscillators"), oscillator) == 0);
+	CHECK(holds(underHeading(*column, "Oscillators"), harm) == 1);
+}
+
+TEST_CASE("fm add: Harm added to a lane arrives with Poly on; an EQ arrives as it always does, and Harm added outside an FM lane arrives with Poly off") {
+	namespace harm = feathers::fx::harm;
+	namespace eq = feathers::fx::eq;
+	REQUIRE(harm::kTraits.perVoiceControl >= 0);
+	FmFixture f;
+	f.stage.selectSlotForTest(1);
+	f.stage.update();
+	feathers::ui::ChainColumn* column = f.stage.columnForTest(1);
+	REQUIRE(column != nullptr);
+	feathers::rack::RackBridge* b = f.head.lane(1);
+	const DeviceInstanceId made = column->addDevice(harm::kTraits.tag);
+	REQUIRE(made != kNoInstance);
+	b->drain();
+	CHECK(polyOf(b, made) == 1.0f);
+
+	// AN EFFECT IS LEFT AS IT COMES: every field of a lane's new EQ is the field of one added with no FM lane in sight.
+	const DeviceInstanceId inLane = column->addDevice(eq::kTraits.tag);
+	REQUIRE(inLane != kNoInstance);
+	b->drain();
+	const DeviceInstanceId plain = f.head.lane(2)->addDevice(eq::kTraits.tag);
+	REQUIRE(plain != kNoInstance);
+	f.head.lane(2)->drain();
+	const device::Descriptor* described = b->descriptorFor(eq::kTraits.tag);
+	REQUIRE(described != nullptr);
+	for (size_t i = 0; i < described->params.size(); ++i) {
+		CAPTURE(i);
+		CHECK(b->fieldAt(inLane, i) == f.head.lane(2)->fieldAt(plain, i));
+	}
+
+	// AN EFFECT THAT HAS A POLY SWITCH keeps it off: only a sound-maker is switched on the way in.
+	namespace filter = feathers::fx::filter;
+	REQUIRE(filter::kTraits.perVoiceControl >= 0);
+	const DeviceInstanceId filtered = column->addDevice(filter::kTraits.tag);
+	REQUIRE(filtered != kNoInstance);
+	b->drain();
+	CHECK(b->fieldAt(filtered, static_cast<size_t>(filter::kTraits.perVoiceControl)) == 0.0f);
+
+	// THE SAME COLUMN CLASS OVER A CHAIN THAT IS NOT AN FM LANE.
+	feathers::ui::ChainColumn other(*f.head.lane(3), f.registry, f.mod, f.history, &f.tray);
+	const DeviceInstanceId outside = other.addDevice(harm::kTraits.tag);
+	REQUIRE(outside != kNoInstance);
+	f.head.lane(3)->drain();
+	CHECK(polyOf(f.head.lane(3), outside) == 0.0f);
+}

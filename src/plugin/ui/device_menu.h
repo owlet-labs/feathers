@@ -95,11 +95,22 @@ inline void applyPluginAction(const PluginPick& pick) {
 	}
 }
 
+/// WHETHER A DEVICE SAYS `tag` OF ITSELF (`Traits::tags`).
+[[nodiscard]] inline bool declaresTag(const device::Descriptor& d, const char* tag) {
+	return std::any_of(d.traits.tags.begin(), d.traits.tags.end(), [tag](const char* t) { return std::strcmp(t, tag) == 0; });
+}
+
+/// A HEADING OF ONE SITE'S OWN, ahead of the categories: the devices declaring `tag` are filed under `heading` and not again below.
+struct MenuLead {
+	const char* tag;
+	const char* heading;
+};
+
 /// THE CATEGORY ORDER IS FIXED: no call site promotes a category, so a heading sits in the same place relative to the others wherever the
 /// menu is opened (a category the site does not offer is absent, never a reason to move another).
 template <typename Enabled>
 void addCategorisedDevices(visage::PopupMenu& menu, const std::vector<const device::Descriptor*>& offered,
-                           Enabled&& enabled, const PluginOffer* plugins = nullptr) {
+                           Enabled&& enabled, const PluginOffer* plugins = nullptr, const MenuLead* lead = nullptr) {
 	const std::vector<device::CategoryGroup> groups = device::groupByCategory(offered);
 	const auto row = [&](visage::PopupMenu& into, size_t i) {
 		into.addOption(static_cast<int>(i), offered[i]->traits.name).enable(enabled(i));
@@ -121,7 +132,20 @@ void addCategorisedDevices(visage::PopupMenu& menu, const std::vector<const devi
 		}
 		menu.addSubMenu(thirdPartySection(offered.size(), *plugins));
 	};
-	if (groups.size() == 1) {
+	bool led = false;
+	if (lead != nullptr) {
+		visage::PopupMenu sub(lead->heading);
+		for (size_t i = 0; i < offered.size(); ++i) {
+			if (declaresTag(*offered[i], lead->tag)) {
+				row(sub, i);
+				led = true;
+			}
+		}
+		if (led) {
+			menu.addSubMenu(std::move(sub));
+		}
+	}
+	if (groups.size() == 1 && !led) {
 		for (const size_t i : groups.front().members) {
 			row(menu, i);
 		}
@@ -131,11 +155,17 @@ void addCategorisedDevices(visage::PopupMenu& menu, const std::vector<const devi
 	}
 	for (const device::CategoryGroup& g : groups) {
 		visage::PopupMenu sub(device::categoryName(g.category));
+		size_t rows = 0;
 		for (const size_t i : g.members) {
-			row(sub, i);
+			if (!(led && declaresTag(*offered[i], lead->tag))) {
+				row(sub, i);
+				++rows;
+			}
 		}
 		shortcuts(sub, g.category);
-		menu.addSubMenu(std::move(sub));
+		if (rows > 0) {
+			menu.addSubMenu(std::move(sub));
+		}
 	}
 	pluginsMenu();
 }

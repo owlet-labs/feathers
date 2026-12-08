@@ -910,6 +910,10 @@ DeviceInstanceId ChainColumn::addDevice(const char* tag, DeviceInstanceId before
 		}
 		return kNoInstance;
 	}
+	// A NEW SOUND-MAKER IN AN FM LANE STARTS PER NOTE (`setFmLane`). A device arriving with a body keeps what the body says.
+	if (fmLane_ && body == nullptr && wanted != nullptr && wanted->traits.perVoiceControl >= 0 && declaresTag(*wanted, "generator")) {
+		bridge_.setField(added, static_cast<size_t>(wanted->traits.perVoiceControl), 1.0f);
+	}
 	// LAID OUT, NOT JUST REDRAWN: `syncCards` is what BUILDS the new card, gives it a size and a place.
 	// `redraw()` alone marks this frame stale and it duly repaints around a card that does not exist.
 	syncCards();
@@ -978,9 +982,10 @@ visage::PopupMenu ChainColumn::addMenuForTest(DeviceInstanceId before, bool afte
 	// listing and disabling is the right shape.
 	const bool deepest = nestingFull();
 	const PluginOffer plugins = currentPluginOffer();
+	static constexpr MenuLead kFmLead { "fm_native", "FM Oscillators" };
 	addCategorisedDevices(menu, offered, [&](size_t i) {
 		return !atCapacity && !(wouldNest(*offered[i]) && deepest);
-	}, &plugins);
+	}, &plugins, fmLane_ ? &kFmLead : nullptr);
 	// **THE ANCHOR IS THE CARD'S DEVICE, CAPTURED NOW** (backlog CR) — its identity, not the position the
 	// menu was drawn at. A card that moves between this open and the pick is still the card the hand meant.
 	menu.onSelection() = [this, offered, plugins, before, after](int id) {

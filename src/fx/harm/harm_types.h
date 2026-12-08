@@ -560,7 +560,7 @@ static_assert(partialsAgree(), "the four partials' descriptors differ in more th
 
 
 /// WHAT THIS DEVICE IS, for a browser to group it by. See device::Traits::tags.
-inline constexpr const char* kTags[] = { "pitch", "fx" };
+inline constexpr const char* kTags[] = { "pitch", "fx", "generator" };
 
 inline constexpr device::Traits kTraits {
     .tag = "HARM",

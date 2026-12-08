@@ -10136,6 +10136,30 @@ struct OutsideGuest {
 	}
 };
 
+/// A SAVED STATE INTO THE GUEST, when the variable names a file of it (the bytes the plugin's own state save wrote): for a plugin whose editor shows other dials
+/// in another state, such as one whose page changes with a choice. Unset, nothing happens.
+void loadGuestStateIfGiven(EditorRig& rig, const std::string& stateVariable, const std::string& path) {
+	const char* file = std::getenv(stateVariable.c_str());
+	if (file == nullptr) {
+		return;
+	}
+	std::ifstream in(file, std::ios::binary);
+	REQUIRE_MESSAGE(in.good(), "cannot read ", file);
+	fx::plugin::Body body;
+	body.format = fx::plugin::kFormatClap;
+	body.path = path;
+	body.blob.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+	REQUIRE_FALSE(body.blob.empty());
+	std::vector<uint8_t> bytes;
+	REQUIRE(fx::plugin::encodeBody(body, &bytes));
+	REQUIRE(fx::plugin::kBodyOps.loadState(rig.storage, bytes.data(), bytes.size()));
+	runBlock(rig.chain, 64);
+	service(rig.chain, rig.lane);
+	rig.chain.bridge()->drain();
+	REQUIRE_MESSAGE(fx::plugin::statusForTest(rig.storage).active, fx::plugin::statusForTest(rig.storage).error);
+	CHECK_FALSE(fx::plugin::statusForTest(rig.storage).stateRefused);
+}
+
 /// A hand on the guest's window: the pointer to (x, y) first (a plugin takes the position from its motion events), then the button.
 struct Hand {
 	Display* display;
@@ -10248,6 +10272,7 @@ TEST_CASE("param-mod-display end to end: an outside plugin's routed dial follows
 		rampLog().clear();
 		EditorRig rig(path);
 		REQUIRE_MESSAGE(fx::plugin::statusForTest(rig.storage).active, fx::plugin::statusForTest(rig.storage).error);
+		loadGuestStateIfGiven(rig, stem + "_STATE", path);
 		const DeviceInstanceId source = rig.chain.bridge()->addDevice(kRampDesc.traits.tag);
 		REQUIRE(source != kNoInstance);
 		rig.chain.bridge()->drain();
@@ -10369,6 +10394,7 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 			hosting::setOfferOptInDisplayForTest(true);
 			EditorRig rig(path);
 			REQUIRE_MESSAGE(fx::plugin::statusForTest(rig.storage).active, fx::plugin::statusForTest(rig.storage).error);
+			loadGuestStateIfGiven(rig, stem + "_STATE", path);
 			const DeviceInstanceId one = rig.chain.bridge()->addDevice(kConstDesc.traits.tag);
 			REQUIRE(one != kNoInstance);
 			rig.chain.bridge()->drain();
@@ -10559,6 +10585,7 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 		{
 			EditorRig rig(path);
 			REQUIRE_MESSAGE(fx::plugin::statusForTest(rig.storage).active, fx::plugin::statusForTest(rig.storage).error);
+			loadGuestStateIfGiven(rig, stem + "_STATE", path);
 			std::atomic<int> reads { 0 };
 			fx::plugin::EditorWatch watch;
 			watch.read = [&](uint32_t, const optin_param_mod_display&) { ++reads; };

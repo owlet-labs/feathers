@@ -70,6 +70,7 @@ struct SlotControls {
 	int octave = -1;         ///< Sub: octaves from the note, 0, -1 or -2
 	const TableSet* table = nullptr; ///< Table: the frames to read (null: the slot is silent, its phase still moves)
 	float position = 0.0f;           ///< Table: 0..1 along the frames; with one frame it does nothing
+	uint64_t tableSerial = 0;         ///< Table: the set's build serial, so a different set at a reused address is a different control
 
 	friend bool operator==(const SlotControls&, const SlotControls&) = default;
 };

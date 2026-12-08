@@ -297,6 +297,7 @@ add_library(feathers-dsp STATIC
 	src/dsp/fm_voice.cpp
 	src/dsp/halfband.cpp
 	src/dsp/wavetable.cpp
+	src/dsp/wavetable_builtin.cpp
 	src/dsp/linear_crossover.cpp
 	src/dsp/ks_picture.cpp
 	src/dsp/drum_picture.cpp

@@ -99,11 +99,11 @@ static_assert(std::size(kRetrigNames) == static_cast<size_t>(Retrig::kCount));
 inline constexpr const char* kVoiceNames[] = { "2", "3", "4", "5", "6" };
 static_assert(std::size(kVoiceNames) == kMaxTaps - 1);
 
-/// SYNC: "Free" (the Rate knob), then every tempo division, built from the division table as the Phaser's list is.
+/// SYNC: "Hz" (the Rate knob), then every tempo division, built from the division table as the Phaser's list is.
 inline constexpr size_t kSyncChoiceCount = 1 + device::kDivisionCount;
 constexpr std::array<const char*, kSyncChoiceCount> makeSyncNames() {
 	std::array<const char*, kSyncChoiceCount> out {};
-	out[0] = "Free";
+	out[0] = "Hz";
 	for (size_t i = 0; i < device::kDivisionCount; ++i) {
 		out[1 + i] = device::kDivisionNames[i];
 	}
@@ -111,10 +111,12 @@ constexpr std::array<const char*, kSyncChoiceCount> makeSyncNames() {
 }
 inline constexpr auto kSyncNames = makeSyncNames();
 static_assert(kSyncChoiceCount <= 32, "a gate mask is 32 bits");
+/// A SAVED PATCH SAYS "Free": the first entry was renamed (it reads "Hz" now, since it means use the Rate knob), and a Choice is stored by its label.
+inline constexpr device::ChoiceAlias kSyncAliases[] = { { "Free", "Hz" } };
 [[nodiscard]] constexpr bool isSynced(uint32_t sync) noexcept {
 	return sync != 0 && sync < kSyncChoiceCount;
 }
-/// The division a synced choice names, in beats; 0 for Free.
+/// The division a synced choice names, in beats; 0 for Hz (the Rate knob).
 [[nodiscard]] constexpr double syncDivisionBeats(uint32_t sync) noexcept {
 	return isSynced(sync) ? device::kDivisionBeats[sync - 1] : 0.0;
 }
@@ -220,9 +222,9 @@ inline constexpr device::ParamDesc kParamDescs[] = {
      .gateControl = kSyncControl, .gateMask = 0b1u, .shortName = "Rate"},
     {.key = "chorus_sync", .name = "Chorus Sync", .min = 0.0, .max = static_cast<double>(kSyncChoiceCount - 1), .def = 0.0, .stepped = true,
      .unit = device::Unit::Choice, .names = kSyncNames,
-     .tooltip = "Free runs the sweep at Rate. A tempo division locks one cycle to that many beats of the song, so the sweep is where the song says it is "
+     .tooltip = "Hz runs the sweep at Rate. A tempo division locks one cycle to that many beats of the song, so the sweep is where the song says it is "
                 "wherever the playhead is dropped",
-     .shortName = "Sync"},
+     .shortName = "Sync", .choiceAliases = kSyncAliases},
     {.key = "chorus_shape", .name = "Chorus Shape", .min = 0.0, .max = 2.0, .def = 0.0, .stepped = true, .unit = device::Unit::Choice,
      .names = kShapeNames,
      .tooltip = "The sweep's shape. Sine and Triangle are steady. Drift wanders: a new random target every cycle, smoothly joined, "

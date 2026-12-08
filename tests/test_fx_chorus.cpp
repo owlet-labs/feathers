@@ -1359,3 +1359,16 @@ TEST_CASE("Chorus Retrig: the default is Free, and a row stores it by its label"
 		CHECK(std::string(ch::kRetrigNames[i]) == labels[i]);
 	}
 }
+
+TEST_CASE("Chorus Sync: the first entry reads Hz, a saved Free still means it, and the key and the divisions keep their places") {
+	const dev::ParamDesc& p = ch::kParamDescs[static_cast<size_t>(ch::Param::Sync)];
+	CHECK(std::string(p.key) == "chorus_sync");
+	REQUIRE(p.names.size() == 1 + dev::kDivisionCount);
+	CHECK(std::string(p.names[0]) == "Hz");
+	CHECK(std::string(p.names[1]) == dev::kDivisionNames[0]);
+	REQUIRE(p.choiceAliases.size() == 1u);
+	CHECK(std::string(p.choiceAliases[0].from) == "Free");
+	CHECK(std::string(p.choiceAliases[0].to) == "Hz");
+	CHECK(p.def == 0.0);
+	CHECK(std::string(p.tooltip).find("Hz runs the sweep at Rate") == 0);
+}

@@ -75,8 +75,8 @@ enum class Param : int {
 	Position,    ///< -1..1, the manual sweep point — THE external-modulation target
 	LfoOn,       ///< the LFO's power
 	LfoDepth,    ///< the LFO's amount
-	Sync,        ///< Free, or a tempo division
-	RateHz,      ///< the LFO's free rate, log2(Hz) (Sync = Free)
+	Sync,        ///< Hz (the Rate knob), or a tempo division
+	RateHz,      ///< the LFO's rate, log2(Hz) (Sync = Hz)
 	Stereo,      ///< L/R LFO phase offset, degrees
 	EnvOn,       ///< the envelope follower's power
 	EnvAmount,   ///< -1..1, the follower's amount
@@ -142,12 +142,12 @@ inline constexpr int kMaxStages = 12;
 inline constexpr size_t kDefaultStagesIndex = 2;
 static_assert(kStageCounts[kDefaultStagesIndex] == 6);
 
-/// SYNC: "Free" (the Rate knob), then every tempo division. Built from `device::kDivisionNames` as the
+/// SYNC: "Hz" (the Rate knob), then every tempo division. Built from `device::kDivisionNames` as the
 /// delay's and automod's lists are, so it cannot drift from the table it shadows.
 inline constexpr size_t kSyncChoiceCount = 1 + device::kDivisionCount;
 constexpr std::array<const char*, kSyncChoiceCount> makeSyncNames() {
 	std::array<const char*, kSyncChoiceCount> out {};
-	out[0] = "Free";
+	out[0] = "Hz";
 	for (size_t i = 0; i < device::kDivisionCount; ++i) {
 		out[1 + i] = device::kDivisionNames[i];
 	}
@@ -155,6 +155,8 @@ constexpr std::array<const char*, kSyncChoiceCount> makeSyncNames() {
 }
 inline constexpr auto kSyncNames = makeSyncNames();
 inline constexpr size_t kSyncFree = 0;
+/// A SAVED PATCH SAYS "Free": the first entry was renamed (it reads "Hz" now, since it means use the Rate knob), and a Choice is stored by its label.
+inline constexpr device::ChoiceAlias kSyncAliases[] = { { "Free", "Hz" } };
 /// RATE IS GATED ON SYNC, and a gate mask is 32 bits wide (`ParamDesc::gateMask`).
 static_assert(kSyncChoiceCount <= 32);
 
@@ -555,7 +557,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
      .names = kSyncNames,
      .modulatable = false,
      .offsetsMayLeaveRange = false,
-     .tooltip = "Free runs the LFO at Rate; a division locks one cycle to that length of the song",
+     .tooltip = "Hz runs the LFO at Rate; a division locks one cycle to that length of the song",
      .zones = 0,
      .modSpan = 0.0,
      .zoneNames = {},
@@ -563,7 +565,8 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
      .gateControl = static_cast<int16_t>(Param::LfoOn),
      .gateMask = kWhenOn,
      .centred = false,
-     .shortName = "Sync"},
+     .shortName = "Sync",
+     .choiceAliases = kSyncAliases},
     // GATED ON SYNC, NOT ON THE MODE: Sync is an ordinary Choice, so Rate keeps its own cell and is hidden
     // whenever a division is chosen. **A CONTROL HAS ONE GATE, and Rate's is Sync** — so Rate is ALSO dead while
     // the LFO is off, and `PhaserExpanded` (the one surface that shows Rate) disables it then too, as the card

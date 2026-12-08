@@ -13,7 +13,7 @@ param PHFL phaser_mix unit=percent min=0 max=1 stepped=0
 param PHFL phaser_position unit=percent min=-1 max=1 stepped=0
 param PHFL phaser_lfo_on unit=choice choice=Off|On
 param PHFL phaser_lfo_depth unit=percent min=0 max=1 stepped=0
-param PHFL phaser_sync unit=choice choice=Free|1/64|1/64.|1/64T|1/32|1/32.|1/32T|1/16|1/16.|1/16T|1/8|1/8.|1/8T|1/4|1/4.|1/4T|1/2|1/2.|1/2T|1 bar|1 bar.|1 barT|2 bar|2 bar.|2 barT|4 bar|4 bar.|4 barT
+param PHFL phaser_sync unit=choice choice=Hz|1/64|1/64.|1/64T|1/32|1/32.|1/32T|1/16|1/16.|1/16T|1/8|1/8.|1/8T|1/4|1/4.|1/4T|1/2|1/2.|1/2T|1 bar|1 bar.|1 barT|2 bar|2 bar.|2 barT|4 bar|4 bar.|4 barT
 param PHFL phaser_rate_hz unit=log_hertz min=-6.643856189774724 max=4.321928094887363 stepped=0
 param PHFL phaser_stereo unit=number min=0 max=180 stepped=0
 param PHFL phaser_env_on unit=choice choice=Off|On

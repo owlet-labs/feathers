@@ -286,6 +286,13 @@ void FmStage::update() {
 		}
 		layoutAll();
 	}
+	// THE CHAIN IN FRONT IS TICKED AS EVERY CHAIN SURFACE TICKS ITS OWN (`FxLaneRail::update`): the record's changes get their cards, a held card scrolls the column, and each card reads its device again — what a pick, a modulator
+	// or the host changed is on the card, not only in the engine.
+	if (ChainColumn* column = columns_[static_cast<size_t>(selected_)].get(); column != nullptr && column->isVisible()) {
+		column->syncCards();
+		(void)column->tickDrag();
+		(void)column->updateCards();
+	}
 }
 
 /// EACH OSCILLATOR CARD IS TOLD WHERE IT STANDS: its lane, and which lanes hold an oscillator that sounds (a warp from an empty one hears nothing).

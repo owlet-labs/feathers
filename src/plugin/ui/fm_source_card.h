@@ -74,6 +74,8 @@ public:
 	static constexpr float kPictureHeight = 74.0f;
 	static constexpr float kBoxHeight = 34.0f;
 	static constexpr float kBoxGap = 4.0f;
+	/// THE NARROWEST A PITCH BOX SHOWS ITS CAPTION AND VALUE IN: below it the four stand two by two.
+	static constexpr float kMinPitchBox = 46.0f;
 	static constexpr float kKnobDiameter = Knob::kEngineRailDiameter;
 	static constexpr float kCellHeight = Knob::columnHeight(kKnobDiameter);
 	static constexpr float kSwitchHeight = 22.0f;

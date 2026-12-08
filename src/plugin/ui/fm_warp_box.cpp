@@ -20,6 +20,7 @@
 #include "fx/fmsource/fm_warp.h"
 #include "plugin/ui/menu_anchor.h"
 #include "plugin/ui/theme.h"
+#include "plugin/ui/value_box.h"
 
 #include <algorithm>
 #include <cmath>
@@ -65,7 +66,8 @@ std::string FmWarpBox::readout() const {
 	if (from < 0) {
 		return name + ", no input";
 	}
-	return name + " from " + letter(from) + (input == fsrc::kWarpSourceNormal ? " (normal)" : "");
+	// SHORT ENOUGH FOR THE BOX: Normal says "next" rather than the letter and a note (the menu's row names both).
+	return name + " from " + (input == fsrc::kWarpSourceNormal ? std::string("next") : letter(from));
 }
 
 visage::PopupMenu FmWarpBox::menu() {
@@ -116,10 +118,19 @@ void FmWarpBox::pick(int id) {
 }
 
 void FmWarpBox::draw(visage::Canvas& canvas) {
+	// A MENU BOX'S FACE, as the compact `ValueBox` over it draws one: the surface, the value, and the caret (two strokes) at the right that says a list opens.
 	canvas.setColor(kSurface);
 	canvas.roundedRectangle(0.0f, 0.0f, width(), height(), 4.0f);
+	const float caretX = width() - ValueBox::kCompactPadX - ValueBox::kCaretWidth;
 	canvas.setColor(live() ? kInk : withAlpha(kMuted, 0.5f));
-	canvas.text(readout(), font(kKnobReadoutSize), visage::Font::kCenter, 4.0f, 0.0f, std::max(width() - 8.0f, 0.0f), height());
+	canvas.text(readout(), font(kKnobReadoutSize), visage::Font::kCenter, ValueBox::kCompactPadX, 0.0f, std::max(caretX - ValueBox::kCaretGap - ValueBox::kCompactPadX, 0.0f), height());
+	if (live()) {
+		const float top = height() * 0.5f - ValueBox::kCaretHeight * 0.5f;
+		const float middle = caretX + ValueBox::kCaretWidth * 0.5f;
+		canvas.setColor(kMuted);
+		canvas.segment(caretX, top, middle, top + ValueBox::kCaretHeight, 1.0f, true);
+		canvas.segment(middle, top + ValueBox::kCaretHeight, caretX + ValueBox::kCaretWidth, top, 1.0f, true);
+	}
 }
 
 } // namespace feathers::ui

@@ -115,7 +115,11 @@ float FmSourceCard::laneHeightAt(float) const {
 	if (folded()) {
 		return foldedHeight();
 	}
-	return lane_ >= 0 ? std::max(openHeight(kindNow()), warpColumnHeight()) : openHeight(kindNow());
+	if (lane_ < 0) {
+		return openHeight(kindNow());
+	}
+	// In a lane: the warp column, and under it the pitch row of a Basic Shapes.
+	return std::max(openHeight(kindNow()), warpColumnHeight() + (kindNow() == 0 ? kBoxHeight + kPad : 0.0f));
 }
 
 float FmSourceCard::laneExtent(float cross) const {
@@ -201,13 +205,27 @@ void FmSourceCard::layOut() {
 	if (basic) {
 		picture_->setBounds(left, y, width, kPictureHeight);
 		y += kPictureHeight + kRowGap;
-		const float each = std::floor((width - kBoxGap) / 2.0f);
-		for (size_t i = 0; i < pitch_.size(); ++i) {
-			pitch_[i]->setBounds(left + static_cast<float>(i % 2) * (each + kBoxGap), y + static_cast<float>(i / 2) * (kBoxHeight + kBoxGap), each, kBoxHeight);
+		// THE PITCH IS ONE ROW OF FOUR (Oct, Semi, Coarse, Fine) wherever a box of it can show its value; in an FM lane the row spans the card, under both columns. A narrower card (no warp column) makes it two rows of two.
+		const float rowWidth = lane_ >= 0 ? std::max(0.0f, bodyWidth() - 2.0f * kPad) : width;
+		const float quarter = std::floor((rowWidth - 3.0f * kBoxGap) / 4.0f);
+		const bool oneRow = quarter >= kMinPitchBox;
+		if (oneRow) {
+			place(*level_, 0, y, true);
+			place(*phase_, 1, y, true);
+			const float row = std::max(y + kCellHeight + kRowGap, lane_ >= 0 ? warpColumnHeight() - kSlotHeadHeight + bodyTopEdge() : 0.0f);
+			for (size_t i = 0; i < pitch_.size(); ++i) {
+				pitch_[i]->setBounds(left + static_cast<float>(i) * (quarter + kBoxGap), row, quarter, kBoxHeight);
+			}
 		}
-		y += 2.0f * kBoxHeight + kBoxGap + kRowGap;
-		place(*level_, 0, y, true);
-		place(*phase_, 1, y, true);
+		else {
+			const float each = std::floor((width - kBoxGap) / 2.0f);
+			for (size_t i = 0; i < pitch_.size(); ++i) {
+				pitch_[i]->setBounds(left + static_cast<float>(i % 2) * (each + kBoxGap), y + static_cast<float>(i / 2) * (kBoxHeight + kBoxGap), each, kBoxHeight);
+			}
+			y += 2.0f * kBoxHeight + kBoxGap + kRowGap;
+			place(*level_, 0, y, true);
+			place(*phase_, 1, y, true);
+		}
 	}
 	else if (kind == 1) {
 		place(*color_, 0, y, true);

@@ -11278,3 +11278,62 @@ TEST_CASE("fm engine: the root runs ahead of the lane: a wet-only delay in the l
 	// THE FM SOUND REACHES THE DELAY, so the delay's wet-only output has nothing to say yet. Were the root run after the lane, its dry sound would be heard at once.
 	CHECK(firstHalfSecond(true) < 0.001f);
 }
+
+TEST_CASE("a chorus's Retrigger restarts the bus sweep at each note-on the plugin is given, and Free never does") {
+	// THE REAL ROAD: the host's note events reach the lane engine, which derives the retrigger edge the mod road's tick carries; the bus chorus restarts at the seed's phase on it.
+	// The reading right after a note-on block is within a block of the start phase; in Free it is wherever the free run stands.
+	const double start = feathers::fx::chorus::startPhaseOf(1);
+	for (const bool retrigger : { true, false }) {
+		CAPTURE(retrigger);
+		HostedPlugin host;
+		const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(
+		    host.plugin()->get_extension(host.plugin(), CLAP_EXT_FEATHERS_TEST_CHAIN));
+		REQUIRE(chain != nullptr);
+		const uint32_t slot = chain->add_device(host.plugin(), feathers::fx::chorus::kTraits.tag);
+		REQUIRE(slot != UINT32_MAX);
+		REQUIRE(chain->set_control(host.plugin(), slot, "Chorus Mix", 1.0));
+		REQUIRE(chain->set_control(host.plugin(), slot, "Chorus Rate", 0.0)); // 1 Hz
+		REQUIRE(chain->set_control(host.plugin(), slot, "Chorus Retrig", retrigger ? 1.0 : 0.0));
+		const clap_plugin* p = host.plugin();
+		p->stop_processing(p);
+		p->deactivate(p);
+		REQUIRE(p->activate(p, 48000.0, 1, 4096));
+		REQUIRE(p->start_processing(p));
+		constexpr uint32_t kFrames = 256;
+		const auto phase = [&] {
+			float v = -1.0f;
+			REQUIRE(chain->device_reading(p, slot, static_cast<uint32_t>(feathers::fx::chorus::Reading::BasePhase), &v));
+			return static_cast<double>(v);
+		};
+		const auto apart = [](double a, double b) {
+			const double d = std::fabs(a - b);
+			return std::min(d, 1.0 - d);
+		};
+		EventList events;
+		int nearStart = 0;
+		for (int note = 0; note < 4; ++note) {
+			events.clear();
+			events.pushNote(CLAP_EVENT_NOTE_ON, 0, 60 + note, note + 1, 1.0);
+			host.run(kFrames, events);
+			events.clear();
+			// ONE BLOCK AT 1 HZ IS 0.0053 OF A CYCLE: a restarted sweep is within that of its start.
+			nearStart += apart(phase(), start) < 0.01 ? 1 : 0;
+			for (int b = 0; b < 150; ++b) {
+				host.run(kFrames, events);
+			}
+			events.pushNote(CLAP_EVENT_NOTE_OFF, 0, 60 + note, note + 1, 0.0);
+			host.run(kFrames, events);
+			events.clear();
+			for (int b = 0; b < 100; ++b) {
+				host.run(kFrames, events);
+			}
+		}
+		if (retrigger) {
+			CHECK(nearStart == 4);
+		}
+		else {
+			// FREE: the notes are 0.9 s apart on a 1 Hz sweep, so at most one of four can land near the start by chance.
+			CHECK(nearStart <= 1);
+		}
+	}
+}

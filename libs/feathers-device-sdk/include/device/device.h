@@ -1252,6 +1252,11 @@ struct Traits {
 	/// **ITS OUTPUTS ARE MADE BY ITS AUDIO PROCESSING, NOT BY ITS TICK** (a hosted plugin's exports: the values come from the plugin's process calls). Such a
 	/// device publishes nothing where only its mod road runs, so it does not sit in the modulator strip (`maySitInModRack`). APPENDED.
 	bool outputsFromAudio = false;
+
+	/// **A PER-VOICE DEVICE WHOSE OUTPUT IS STEREO BY NATURE** (a chorus: each note's chorus makes a left and a right from a mono voice). While such a device is Poly in the voice stage
+	/// this block, the host renders its voices in stereo whatever else is in the patch, because a mono voice chunk has no right channel for it to put its width in. A device that
+	/// is mono in and mono out, or whose stereo comes only from a stereo-live control (`ParamDesc::stereo`), leaves this false and changes nothing. APPENDED.
+	bool perVoiceStereoOut = false;
 };
 
 /// WHICH CONTROL SWITCHES A DEVICE, or `kNoControl` — asked of the declaration, never assumed.

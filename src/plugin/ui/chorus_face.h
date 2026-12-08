@@ -61,7 +61,7 @@ public:
 	static constexpr float kCardKnobHeight = Knob::columnHeight(kCardKnobDiameter);
 	static constexpr float kWindowKnobDiameter = 38.0f;
 	static constexpr float kWindowKnobHeight = Knob::columnHeight(kWindowKnobDiameter);
-	static constexpr float kCardPlotHeight = 142.0f;
+	static constexpr float kCardPlotHeight = 126.0f;
 	static constexpr float kWindowPlotMinHeight = 200.0f;
 
 	/// THE CARD'S COLUMN, from `top` down, `width` wide from `left`. Returns the bottom of what it placed.
@@ -82,6 +82,10 @@ public:
 
 	/// IS `p` LIVE RIGHT NOW: its gate against the gate control's stored value.
 	[[nodiscard]] bool isLive(fx::chorus::Param p) const;
+	[[nodiscard]] fx::chorus::Retrig currentRetrig() const;
+	/// RATE IS READ UNLESS A TEMPO DIVISION REPLACES IT OR THE SWEEP IS HELD (Retrig Off); SYNC UNLESS IT IS HELD.
+	[[nodiscard]] bool rateLive() const;
+	[[nodiscard]] bool syncLive() const;
 
 	//-- test seams ---------------------------------------------------------------------------------//
 	[[nodiscard]] std::vector<fx::chorus::Param> addressedParams() const;
@@ -91,6 +95,7 @@ public:
 	[[nodiscard]] SegmentedControl& voicesControl() const { return *voices_; }
 	[[nodiscard]] FaderPill& monoSafePill() const { return *monoSafe_; }
 	[[nodiscard]] ValueBox& syncBox() const { return *sync_; }
+	[[nodiscard]] ValueBox& retrigBox() const { return *retrig_; }
 	[[nodiscard]] SwitchChip& polyChip() const { return *poly_; }
 
 private:
@@ -112,6 +117,7 @@ private:
 	std::unique_ptr<SegmentedControl> voices_;
 	std::unique_ptr<SegmentedControl> shape_;
 	std::unique_ptr<ValueBox> sync_;
+	std::unique_ptr<ValueBox> retrig_;
 	std::unique_ptr<ValueBox> seed_;
 	std::unique_ptr<FaderPill> monoSafe_;
 	std::unique_ptr<SwitchChip> poly_;
@@ -124,6 +130,7 @@ private:
 	int drawnMode_ = -1;
 	int drawnSync_ = -1;
 	int drawnShape_ = -1;
+	int drawnRetrig_ = -1;
 };
 
 } // namespace feathers::ui

@@ -65,6 +65,7 @@ Settings stateOf(const Row& row, size_t fieldsPresent) {
 	s.monoSafeOn = fieldOr(row, fieldsPresent, Param::MonoSafeOn) >= 0.5f;
 	s.monoSafe = rangedOr(row, fieldsPresent, Param::MonoSafe);
 	s.poly = fieldOr(row, fieldsPresent, Param::Poly) >= 0.5f;
+	s.retrig = static_cast<Retrig>(choiceOr(row, fieldsPresent, Param::Retrig));
 	return s;
 }
 
@@ -88,6 +89,7 @@ Row rowOf(const Settings& s) {
 	row[static_cast<size_t>(Param::MonoSafeOn)] = s.monoSafeOn ? 1.0f : 0.0f;
 	row[static_cast<size_t>(Param::MonoSafe)] = s.monoSafe;
 	row[static_cast<size_t>(Param::Poly)] = s.poly ? 1.0f : 0.0f;
+	row[static_cast<size_t>(Param::Retrig)] = static_cast<float>(s.retrig);
 	return row;
 }
 

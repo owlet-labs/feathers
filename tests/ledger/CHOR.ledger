@@ -7,7 +7,7 @@ param CHOR chorus_voices unit=choice choice=2|3|4|5|6
 param CHOR chorus_delay unit=log_seconds min=-9.380821783940931 max=-5.058893689053569 stepped=0
 param CHOR chorus_depth unit=percent min=0 max=1 stepped=0
 param CHOR chorus_rate unit=log_hertz min=-4.321928094887363 max=3 stepped=0
-param CHOR chorus_sync unit=choice choice=Free|1/64|1/64.|1/64T|1/32|1/32.|1/32T|1/16|1/16.|1/16T|1/8|1/8.|1/8T|1/4|1/4.|1/4T|1/2|1/2.|1/2T|1 bar|1 bar.|1 barT|2 bar|2 bar.|2 barT|4 bar|4 bar.|4 barT
+param CHOR chorus_sync unit=choice choice=Hz|1/64|1/64.|1/64T|1/32|1/32.|1/32T|1/16|1/16.|1/16T|1/8|1/8.|1/8T|1/4|1/4.|1/4T|1/2|1/2.|1/2T|1 bar|1 bar.|1 barT|2 bar|2 bar.|2 barT|4 bar|4 bar.|4 barT
 param CHOR chorus_shape unit=choice choice=Sine|Triangle|Drift
 param CHOR chorus_seed unit=number min=0 max=999 stepped=1
 param CHOR chorus_width unit=percent min=0 max=1 stepped=0
@@ -19,5 +19,6 @@ param CHOR chorus_mix unit=percent min=0 max=1 stepped=0
 param CHOR chorus_monosafe_on unit=choice choice=Off|On
 param CHOR chorus_monosafe unit=percent min=0 max=1 stepped=0
 param CHOR chorus_poly unit=choice choice=Off|On
+param CHOR chorus_retrig unit=choice choice=Free|Retrigger|Once|Off
 out CHOR chorus_sweep_l bipolar=1
 out CHOR chorus_sweep_r bipolar=1

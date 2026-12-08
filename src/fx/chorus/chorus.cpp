@@ -80,6 +80,7 @@ public:
 		if (left_.poly) {
 			started_ = false;
 			phase_ = startPhaseOf(left_.seed);
+			onceLeft_ = left_.retrig == Retrig::Once ? 1.0 : 0.0; // a Poly note's one cycle starts with its instance
 		}
 	}
 
@@ -108,6 +109,12 @@ public:
 	}
 
 	void setTransportClock(const device::TransportClock& clock) noexcept { clock_ = clock; }
+	/// THE MOD ROAD'S TICK, which carries the note-on edge the engine derives from the note events (every note-on, not only the first of a phrase).
+	void noteTick(const device::ModTickContext& ctx) noexcept {
+		if (ctx.retrigger) {
+			pendingRetrig_ = true;
+		}
+	}
 	void setNoteContext(const device::NoteContext& note) noexcept {
 		// LATCHED ONLY WHILE A KEY IS HELD, so a releasing voice keeps its note's phase through its tail.
 		if (note.gate && std::isfinite(note.pitchSemitones)) {
@@ -210,17 +217,38 @@ private:
 	}
 
 	/// WHERE THE SWEEP STANDS AT THIS TICK'S START, in cycles in [0, 1), and the cycles a sample advances it by.
-	double tickPhase(int offsetSamples, double cyclesPerSecond, double inc) noexcept {
+	double tickPhase(int offsetSamples, double cyclesPerSecond, double inc, double& advance) noexcept {
+		advance = inc * static_cast<double>(kControlTick);
+		const Retrig retrig = left_.retrig;
+		if (retrig == Retrig::Off) {
+			// HELD STILL AT THE CYCLE'S START: Sine's first tap sits on Delay itself, so a hand or a modulator moves the delay and nothing else does.
+			lock_.release();
+			phase_ = 0.0;
+			advance = 0.0;
+			return 0.0;
+		}
+		if (retrig == Retrig::Once) {
+			// ONE CYCLE FROM A NOTE, THEN HELD where it ends: the cycles left run down by what each tick advances.
+			lock_.release();
+			const double now = phase_;
+			advance = onceLeft_ > 0.0 && advance > 0.0 ? std::min(advance, onceLeft_) : 0.0;
+			onceLeft_ = advance > 0.0 ? std::max(onceLeft_ - advance, 0.0) : onceLeft_;
+			const double ahead = phase_ + advance;
+			phase_ = std::isfinite(ahead) ? ahead - std::floor(ahead) : 0.0;
+			return now;
+		}
 		const double tickSeconds = static_cast<double>(kControlTick) / sampleRate_;
 		const double offsetSeconds = static_cast<double>(offsetSamples) / sampleRate_;
 		bool locked = false;
 		double turns = 0.0;
-		if (clock_.playing && isSynced(left_.sync) && clock_.haveTempo() && clock_.havePositionBeats()) {
+		// THE SONG LOCKS THE SWEEP IN FREE ONLY: a note-restarted sweep is its own clock.
+		const bool follows = retrig == Retrig::Free;
+		if (follows && clock_.playing && isSynced(left_.sync) && clock_.haveTempo() && clock_.havePositionBeats()) {
 			const double spb = clock_.secondsPerBeat;
 			turns = lock_.follow(clock_.songPositionBeats + offsetSeconds / spb, syncDivisionBeats(left_.sync), tickSeconds / spb, kBeatsRoad);
 			locked = true;
 		}
-		else if (clock_.playing && clock_.havePositionSeconds() && cyclesPerSecond > 0.0 && std::isfinite(cyclesPerSecond)) {
+		else if (follows && clock_.playing && clock_.havePositionSeconds() && cyclesPerSecond > 0.0 && std::isfinite(cyclesPerSecond)) {
 			turns = lock_.follow(clock_.songPositionSeconds + offsetSeconds, 1.0 / cyclesPerSecond, tickSeconds, kSecondsRoad);
 			locked = true;
 		}
@@ -318,13 +346,25 @@ private:
 		const double cps = isSynced(s.sync) ? 1.0 / (syncDivisionBeats(s.sync) * (clock_.haveTempo() ? clock_.secondsPerBeat : 1.0))
 		                                    : std::exp2(static_cast<double>(s.rateLog2));
 		const double inc = std::isfinite(cps) ? cps / sampleRate_ : 0.0;
-		const double phase0 = tickPhase(offsetSamples, cps, inc);
+		// A NOTE-ON THE MOD ROAD SAW (`noteTick`): a bus sweep in Retrigger or Once restarts at the seed's phase; a Poly note's instance restarts in `reset`.
+		bool restarted = false;
+		if (pendingRetrig_) {
+			pendingRetrig_ = false;
+			if (!s.poly && (s.retrig == Retrig::Retrigger || s.retrig == Retrig::Once)) {
+				phase_ = startPhaseOf(s.seed);
+				lock_.release();
+				onceLeft_ = s.retrig == Retrig::Once ? 1.0 : 0.0;
+				restarted = true;
+			}
+		}
+		double advance = 0.0;
+		const double phase0 = tickPhase(offsetSamples, cps, inc, advance);
 		lastBasePhase_ = phase0;
-		const double phaseEnd = phase0 + inc * static_cast<double>(kControlTick);
+		const double phaseEnd = phase0 + advance;
 		// UNDER POLY the note's own step is added to every tap's phase, and to the Drift hash's salt: derived from the key, so the same note sounds the same on every load.
 		const double shift = s.poly && noteKey_ >= 0 ? notePhaseOf(noteKey_) : 0.0;
 		const uint32_t saltAdd = s.poly && noteKey_ >= 0 ? noteSaltOf(noteKey_) : 0u;
-		const bool retap = prime || taps != tapsNow_ || ears != earsNow_;
+		const bool retap = prime || restarted || taps != tapsNow_ || ears != earsNow_;
 		for (int e = 0; e < ears; ++e) {
 			const Settings& es = earSettings(e);
 			const double delaySamples = std::exp2(static_cast<double>(delayLog2_[e])) * sampleRate_;
@@ -471,6 +511,8 @@ private:
 	float aEnd_ = 0.0f;
 
 	int noteKey_ = -1;
+	bool pendingRetrig_ = false;
+	double onceLeft_ = 0.0;
 	int tapsNow_ = 0;
 	int earsNow_ = 0;
 	float dStart_[2][kMaxTaps] {};
@@ -526,7 +568,7 @@ const device::AudioOps kAudioOps {
 };
 
 /// **THE SWEEP AS MODULATION OUTPUTS.** The device's audio table is its engine, so the entries that duplicate it describe the same object; the sweep values are
-/// written by the audio road's own control ticks, and this table's tick has nothing to advance (the engine runs on its own 16-sample tick, from its own samples).
+/// written by the audio road's own control ticks; this table's tick only takes the note-on edge (`noteTick`), since the engine runs on its own 16-sample tick, from its own samples.
 const device::ModOps kModOps {
     .stateBytes = sizeof(Chorus),
     .stateAlign = alignof(Chorus),
@@ -536,7 +578,7 @@ const device::ModOps kModOps {
     .reset = [](void* storage) { kAudioOps.reset(storage); },
     .setFields = [](void* storage, const float* fields, size_t fieldsPresent) { kAudioOps.setFields(storage, fields, fieldsPresent); },
     .blockSamples = static_cast<size_t>(device::kTickWindow),
-    .tick = [](void*, const device::ModTickContext&) {},
+    .tick = [](void* storage, const device::ModTickContext& ctx) { asOps(storage).noteTick(ctx); },
     .outputAt = [](const void* storage, size_t output) { return asOps(storage).output(output); },
     // NO PLAYHEAD: the picture draws the sweep from the row and the published phase.
     .playhead = nullptr,

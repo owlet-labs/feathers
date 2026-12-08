@@ -310,7 +310,7 @@ bool PhaserExpanded::applyGates() {
 	const bool lfoOn = dhost_.fieldAt(device_, static_cast<size_t>(ph::Param::LfoOn)) >= 0.5f;
 	for (const auto& [p, box] : boxes_) {
 		bool on = gateOpen(p);
-		// RATE: its descriptor gate (Sync = Free) AND the LFO's power, which its one gate cannot also say.
+		// RATE: its descriptor gate (Sync = Hz) AND the LFO's power, which its one gate cannot also say.
 		if (p == ph::Param::RateHz) {
 			on = on && lfoOn;
 		}

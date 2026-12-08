@@ -243,3 +243,41 @@ TEST_CASE("CHORUS: a greyed control's tooltip says why it is greyed, and the dec
 	(void)d.card->updateContent();
 	CHECK(tip(chr::Param::Rate).find("Greyed: a tempo division") != std::string::npos);
 }
+
+TEST_CASE("CHORUS: Retrig is a value box on the card and the window, and Off greys Rate and Sync and says why") {
+	DynCardFixture<ui::ChorusCard> d(chr::kTraits.tag);
+	ui::WidgetRegistry registry;
+	auto view = ui::makeExpandedView(d.f.deviceHost, &d.f.bridge, registry, d.device, chr::kDescriptor);
+	auto* panel = dynamic_cast<ui::ChorusExpanded*>(view.get());
+	REQUIRE(panel != nullptr);
+	panel->setBounds(0.0f, 0.0f, panel->minimumSize().x, panel->minimumSize().y);
+	CHECK(contains(d.card->addressedParamsForTest(), chr::Param::Retrig));
+	CHECK(contains(panel->addressedParamsForTest(), chr::Param::Retrig));
+	CHECK(dynamic_cast<ui::ValueBox*>(d.card->widgetForTest(chr::Param::Retrig)) != nullptr);
+	CHECK(dynamic_cast<ui::ValueBox*>(panel->face().widgetFor(chr::Param::Retrig)) != nullptr);
+	(void)d.card->updateContent();
+	(void)panel->updateContent();
+	const auto knob = [&](chr::Param p) { return dynamic_cast<ui::Knob*>(panel->face().widgetFor(p)); };
+	const auto tip = [&](chr::Param p) { return std::string(ui::tooltipOf(&d.card->face().control(p))); };
+	// FREE, RETRIGGER AND ONCE RUN THE SWEEP: Rate and Sync are live.
+	for (const float mode : { 0.0f, 1.0f, 2.0f }) {
+		d.set(static_cast<size_t>(chr::Param::Retrig), mode);
+		(void)d.card->updateContent();
+		(void)panel->updateContent();
+		CHECK(knob(chr::Param::Rate)->enabled());
+		CHECK(panel->face().syncBox().enabled());
+	}
+	// OFF HOLDS IT STILL: neither has anything to act on, and the tooltips say so.
+	d.set(static_cast<size_t>(chr::Param::Retrig), 3.0f);
+	(void)d.card->updateContent();
+	(void)panel->updateContent();
+	CHECK_FALSE(knob(chr::Param::Rate)->enabled());
+	CHECK_FALSE(panel->face().syncBox().enabled());
+	CHECK_FALSE(d.card->face().syncBox().enabled());
+	CHECK(tip(chr::Param::Rate).find("Greyed: Retrig is Off") != std::string::npos);
+	CHECK(tip(chr::Param::Sync).find("Greyed: Retrig is Off") != std::string::npos);
+	// BACK TO FREE: the declared words return.
+	d.set(static_cast<size_t>(chr::Param::Retrig), 0.0f);
+	(void)d.card->updateContent();
+	CHECK(tip(chr::Param::Rate) == std::string(chr::kParamDescs[static_cast<size_t>(chr::Param::Rate)].tooltip));
+}

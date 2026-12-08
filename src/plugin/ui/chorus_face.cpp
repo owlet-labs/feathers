@@ -48,6 +48,8 @@ ChorusFace::ChorusFace(Surface surface, backplane::DeviceHost& host, DeviceInsta
 	parent.addChild(voices_.get());
 	sync_ = std::make_unique<ValueBox>(control(P::Sync), "Sync");
 	parent.addChild(sync_.get());
+	retrig_ = std::make_unique<ValueBox>(control(P::Retrig), "Retrig");
+	parent.addChild(retrig_.get());
 	monoSafe_ = std::make_unique<FaderPill>(control(P::MonoSafe), control(P::MonoSafeOn), "Mono safe");
 	parent.addChild(monoSafe_.get());
 	poly_ = std::make_unique<SwitchChip>(control(P::Poly), "Poly");
@@ -105,6 +107,14 @@ void ChorusFace::setModulation(ModState* mod, EditHistory* history) {
 	}
 }
 
+ch::Retrig ChorusFace::currentRetrig() const {
+	return static_cast<ch::Retrig>(std::clamp(static_cast<int>(std::lround(host_.fieldAt(device_, static_cast<size_t>(P::Retrig)))), 0, static_cast<int>(ch::Retrig::kCount) - 1));
+}
+
+bool ChorusFace::rateLive() const { return isLive(P::Rate) && currentRetrig() != ch::Retrig::Off; }
+
+bool ChorusFace::syncLive() const { return currentRetrig() != ch::Retrig::Off; }
+
 bool ChorusFace::isLive(P p) const {
 	const device::ParamDesc& d = ch::kParamDescs[static_cast<size_t>(p)];
 	return d.gateControl < 0 || device::relevantFor(d, host_.fieldAt(device_, static_cast<size_t>(d.gateControl)));
@@ -112,8 +122,9 @@ bool ChorusFace::isLive(P p) const {
 
 void ChorusFace::applyGates() {
 	voices_->setEnabled(isLive(P::Voices));
+	sync_->setEnabled(syncLive());
 	if (Knob* k = knobFor(P::Rate)) {
-		k->setEnabled(isLive(P::Rate));
+		k->setEnabled(rateLive());
 	}
 	if (Knob* k = knobFor(P::Width)) {
 		k->setEnabled(isLive(P::Width));
@@ -131,7 +142,15 @@ void ChorusFace::applyGates() {
 		control(p).setTooltipOverride(isLive(p) ? std::string {} : std::string(declared != nullptr ? declared : "") + " Greyed: " + reason);
 	};
 	say(P::Voices, "only Ensemble has a choice of taps, the other modes have two.");
-	say(P::Rate, "a tempo division sets the rate (Sync).");
+	// RATE AND SYNC: the sweep runs in Free, Retrigger and Once; Off holds it still. A tempo division replaces Rate.
+	const auto sayHeld = [&](P p, const char* heldReason, const char* otherReason) {
+		const bool held = currentRetrig() == ch::Retrig::Off;
+		const bool live = p == P::Rate ? rateLive() : syncLive();
+		const char* declared = ch::kParamDescs[static_cast<size_t>(p)].tooltip;
+		control(p).setTooltipOverride(live ? std::string {} : std::string(declared != nullptr ? declared : "") + " Greyed: " + (held ? heldReason : otherReason));
+	};
+	sayHeld(P::Rate, "Retrig is Off, so the sweep is held still.", "a tempo division sets the rate (Sync).");
+	sayHeld(P::Sync, "Retrig is Off, so the sweep is held still.", "");
 	for (const P p : { P::Width, P::Offset, P::MonoSafe, P::MonoSafeOn }) {
 		say(p, "Wide is one wet signal that sums to nothing in mono, so there is nothing for this to act on.");
 	}
@@ -143,13 +162,15 @@ ChorusFace::Changes ChorusFace::refresh() {
 	const int mode = static_cast<int>(std::lround(host_.fieldAt(device_, static_cast<size_t>(P::Mode))));
 	const int sync = static_cast<int>(std::lround(host_.fieldAt(device_, static_cast<size_t>(P::Sync))));
 	const int shape = static_cast<int>(std::lround(host_.fieldAt(device_, static_cast<size_t>(P::Shape))));
-	if (mode != drawnMode_ || (sync == 0) != (drawnSync_ == 0) || shape != drawnShape_) {
+	const int retrig = static_cast<int>(std::lround(host_.fieldAt(device_, static_cast<size_t>(P::Retrig))));
+	if (mode != drawnMode_ || (sync == 0) != (drawnSync_ == 0) || shape != drawnShape_ || retrig != drawnRetrig_) {
 		applyGates();
 		c.gates = true;
 	}
 	drawnMode_ = mode;
 	drawnSync_ = sync;
 	drawnShape_ = shape;
+	drawnRetrig_ = retrig;
 	c.picture = plot_->update();
 	return c;
 }
@@ -159,7 +180,7 @@ ChorusFace::Changes ChorusFace::refresh() {
 //--------//
 
 float ChorusFace::cardHeight() {
-	return kCardPlotHeight + kRowGap + 2.0f * kSegmentHeight + kRowGap + kRowGap + kCardKnobHeight + kRowGap + std::max(ValueBox::kHeight, kPillHeight);
+	return kCardPlotHeight + kRowGap + 2.0f * kSegmentHeight + kRowGap + kRowGap + kCardKnobHeight + kRowGap + 2.0f * std::max(ValueBox::kHeight, kPillHeight) + kRowGap;
 }
 
 void ChorusFace::placeKnobs(const std::vector<Knob*>& knobs, float left, float y, float width, float height, bool visible) {
@@ -189,12 +210,15 @@ float ChorusFace::layOutCard(float left, float top, float width, bool visible) {
 	placeKnobs(row, left, y, width, kCardKnobHeight, visible);
 	y += kCardKnobHeight + kRowGap;
 	const float rowH = std::max(ValueBox::kHeight, kPillHeight);
-	const float syncW = std::floor(width * 0.30f);
-	sync_->setBounds(left, y + (rowH - ValueBox::kHeight) * 0.5f, syncW, ValueBox::kHeight);
+	const float half = std::floor((width - kCellGap) * 0.5f);
+	sync_->setBounds(left, y + (rowH - ValueBox::kHeight) * 0.5f, half, ValueBox::kHeight);
 	sync_->setVisible(visible);
-	poly_->setBounds(left + syncW + kCellGap, y + (rowH - SwitchChip::kHeight) * 0.5f, kPolyWidth, SwitchChip::kHeight);
+	retrig_->setBounds(left + half + kCellGap, y + (rowH - ValueBox::kHeight) * 0.5f, std::max(0.0f, width - half - kCellGap), ValueBox::kHeight);
+	retrig_->setVisible(visible);
+	y += rowH + kRowGap;
+	poly_->setBounds(left, y + (rowH - SwitchChip::kHeight) * 0.5f, kPolyWidth, SwitchChip::kHeight);
 	poly_->setVisible(visible);
-	const float pillLeft = left + syncW + kCellGap + kPolyWidth + kCellGap;
+	const float pillLeft = left + kPolyWidth + kCellGap;
 	monoSafe_->setBounds(pillLeft, y + (rowH - kPillHeight) * 0.5f, std::max(0.0f, left + width - pillLeft), kPillHeight);
 	monoSafe_->setVisible(visible);
 	return y + rowH;
@@ -228,14 +252,16 @@ void ChorusFace::layOutWindow(visage::Bounds area) {
 	}
 	placeKnobs(row, left, y, width, kWindowKnobHeight, true);
 	y += kWindowKnobHeight + kRowGap;
-	const float syncW = std::floor(width * 0.2f);
-	sync_->setBounds(left, y + (rowH - ValueBox::kHeight) * 0.5f, syncW, ValueBox::kHeight);
+	const float boxW = std::floor(width * 0.17f);
+	sync_->setBounds(left, y + (rowH - ValueBox::kHeight) * 0.5f, boxW, ValueBox::kHeight);
 	sync_->setVisible(true);
-	seed_->setBounds(left + syncW + kCellGap, y + (rowH - ValueBox::kHeight) * 0.5f, syncW, ValueBox::kHeight);
+	retrig_->setBounds(left + boxW + kCellGap, y + (rowH - ValueBox::kHeight) * 0.5f, boxW, ValueBox::kHeight);
+	retrig_->setVisible(true);
+	seed_->setBounds(left + 2.0f * (boxW + kCellGap), y + (rowH - ValueBox::kHeight) * 0.5f, boxW, ValueBox::kHeight);
 	seed_->setVisible(true);
-	poly_->setBounds(left + 2.0f * (syncW + kCellGap), y + (rowH - SwitchChip::kHeight) * 0.5f, kPolyWidth, SwitchChip::kHeight);
+	poly_->setBounds(left + 3.0f * (boxW + kCellGap), y + (rowH - SwitchChip::kHeight) * 0.5f, kPolyWidth, SwitchChip::kHeight);
 	poly_->setVisible(true);
-	const float pillLeft = left + 2.0f * (syncW + kCellGap) + kPolyWidth + kCellGap;
+	const float pillLeft = left + 3.0f * (boxW + kCellGap) + kPolyWidth + kCellGap;
 	monoSafe_->setBounds(pillLeft, y + (rowH - kPillHeight) * 0.5f, std::max(0.0f, left + width - pillLeft), kPillHeight);
 	monoSafe_->setVisible(true);
 }
@@ -245,7 +271,7 @@ void ChorusFace::layOutWindow(visage::Bounds area) {
 //-----------//
 
 std::vector<P> ChorusFace::addressedParams() const {
-	std::vector<P> out { P::Mode, P::Voices, P::Sync, P::MonoSafe, P::MonoSafeOn, P::Poly, P::Delay, P::Depth };
+	std::vector<P> out { P::Mode, P::Voices, P::Sync, P::Retrig, P::MonoSafe, P::MonoSafeOn, P::Poly, P::Delay, P::Depth };
 	for (const KnobSlot& k : knobs_) {
 		if (std::find(out.begin(), out.end(), k.param) == out.end()) {
 			out.push_back(k.param);
@@ -268,6 +294,8 @@ visage::Frame* ChorusFace::widgetFor(P p) const {
 		return shape_.get();
 	case P::Sync:
 		return sync_.get();
+	case P::Retrig:
+		return retrig_.get();
 	case P::Seed:
 		return seed_.get();
 	case P::Poly:

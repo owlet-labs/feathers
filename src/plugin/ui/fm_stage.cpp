@@ -142,6 +142,15 @@ void FmStage::setModulation(ModState* state, EditHistory* history) {
 	}
 }
 
+void FmStage::setPresentedOn(SurfaceLayers* host) {
+	presenter_ = host;
+	for (std::unique_ptr<ChainColumn>& column : columns_) {
+		if (column != nullptr) {
+			column->setPresentedOn(host);
+		}
+	}
+}
+
 void FmStage::followLanes() {
 	for (ModState& lane : laneMod_) {
 		lane.setParent(seated_ ? mod_ : nullptr);
@@ -362,8 +371,13 @@ void FmStage::update() {
 	}
 	// THE CHAIN IN FRONT IS TICKED AS EVERY CHAIN SURFACE TICKS ITS OWN (`FxLaneRail::update`): the record's changes get their cards, a held card scrolls the column, and each card reads its device again — what a pick, a modulator
 	// or the host changed is on the card, not only in the engine.
+	// EVERY BUILT CHAIN IS SYNCED, in front or not: a window opened from one stays up while another is in front, and closes with its device.
+	for (const std::unique_ptr<ChainColumn>& built : columns_) {
+		if (built != nullptr) {
+			built->syncCards();
+		}
+	}
 	if (ChainColumn* column = columns_[static_cast<size_t>(selected_)].get(); column != nullptr && column->isVisible()) {
-		column->syncCards();
 		(void)column->tickDrag();
 		(void)column->updateCards();
 	}
@@ -435,6 +449,11 @@ void FmStage::layoutChain() {
 		column = std::make_unique<ChainColumn>(*laneHost_[s], registry_, laneMod_[s], *history_, notifier_);
 		column->setHorizontal(true);
 		column->setFmLane(true);
+		// A LANE IS A CHAIN HELD BY THE RACK, and four of them are: each its own window key (the lanes' device ids repeat), all one deep.
+		DeviceNest nest = DeviceNest::under(DeviceNest {}, head_);
+		nest.path = DeviceNest::under(nest, static_cast<uint32_t>(s) + 1).path;
+		column->setNest(nest);
+		column->setPresentedOn(presenter_);
 		// ONE OSCILLATOR A LANE (the engine renders one): a lane that holds one offers and accepts no other, by the (+) or by a drop.
 		column->setAdmit([host = laneHost_[s]](const device::Descriptor& d) {
 			if (!device::sameTag(d.traits.tag, fmsource::kTraits.tag)) {

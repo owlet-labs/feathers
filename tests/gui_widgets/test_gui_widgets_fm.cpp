@@ -1478,3 +1478,106 @@ TEST_CASE("fm send: a device with no Poly switch after B's Oscillator leaves the
 	CHECK(!live);
 	CHECK(text == "lane B has nothing that makes sound");
 }
+
+#include "plugin/ui/expanded_overlay.h"
+#include "rack/chain_expanded.cpp"
+
+TEST_CASE("fm window: an EQ's and a Harm's card in an FM lane carry the expand mark, a press on it opens that device's window and a second closes it, and each lane's windows are its own") {
+	namespace eq = feathers::fx::eq;
+	namespace harm = feathers::fx::harm;
+	feathers::rack::registerChainExpandedView();
+	// THE ENGINE'S BODY OUTLIVES THE EDITOR that reads it, so both are built here in that order.
+	QuietGuiHost host;
+	ParamBridge bridge;
+	bridge.refresh();
+	(void)writeParamAsEdit(bridge, static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm), "Engine");
+	Head head(bridge, false);
+	Gui gui { host, bridge };
+	REQUIRE(Gui::isAvailable());
+	REQUIRE(gui.create(CLAP_WINDOW_API_X11, false));
+	REQUIRE(gui.setSize(Gui::kLogicalWidth, Gui::kLogicalHeight));
+	const auto beat = [&] {
+		for (size_t i = 0; i < fr::kLaneCount; ++i) {
+			head.lane(i)->drain();
+		}
+		(void)gui.tickForTest();
+	};
+	auto* header = firstOf<feathers::ui::HeaderBar>(gui.root());
+	REQUIRE(header != nullptr);
+	header->showSurfaceForTest(feathers::ui::StageMode::Surface::Explore);
+	beat();
+	feathers::ui::FmStage* stage = gui.fmForTest();
+	REQUIRE(stage != nullptr);
+	REQUIRE(stage->seatedForTest());
+	REQUIRE(stage->isVisible()); // the editor's tick updates a shown stage alone
+	feathers::ui::ExpandedOverlay* overlay = gui.expandedForTest();
+	REQUIRE(overlay != nullptr);
+
+	const auto lane = [&](int slot) {
+		stage->selectSlotForTest(slot);
+		beat();
+		feathers::ui::ChainColumn* column = stage->columnForTest(slot);
+		REQUIRE(column != nullptr);
+		return column;
+	};
+	// A PRESS WHERE THE MARK IS DRAWN, on the card the editor really shows there.
+	const auto pressMark = [&](feathers::ui::ChainColumn* column, DeviceInstanceId id) {
+		column->syncCards();
+		feathers::ui::FxCard* card = column->cardOf(id);
+		REQUIRE(card != nullptr);
+		const visage::Bounds mark = card->expandBounds();
+		REQUIRE(mark.width() > 0.0f);
+		visage::MouseEvent e {};
+		e.position = { mark.x() + mark.width() * 0.5f, mark.y() + mark.height() * 0.5f };
+		e.button_id = visage::kMouseButtonLeft;
+		e.button_state = visage::kMouseButtonLeft;
+		e.repeat_click_count = 1;
+		card->onMouseDown().callback(e);
+		card->onMouseUp().callback(e);
+		beat();
+	};
+
+	feathers::ui::ChainColumn* a = lane(0);
+	const DeviceInstanceId equaliser = a->addDevice(eq::kTraits.tag);
+	const DeviceInstanceId bank = a->addDevice(harm::kTraits.tag);
+	REQUIRE(equaliser != kNoInstance);
+	REQUIRE(bank != kNoInstance);
+	beat();
+	REQUIRE(overlay->panelCount() == 0);
+	for (const DeviceInstanceId id : { equaliser, bank }) {
+		CAPTURE(id);
+		pressMark(a, id);
+		REQUIRE(overlay->panelCount() == 1);
+		REQUIRE(overlay->contentForTest() != nullptr); // the device's own window, not the plain grid
+		CHECK(overlay->contentForTest()->watchedDevice() == id);
+		CHECK(overlay->contentForTest()->nest() == a->nest());
+		CHECK_FALSE(a->nest().top());
+		CHECK(a->nest().depth == 1);
+		beat();
+		CHECK(overlay->panelCount() == 1); // the editor's sweep of gone devices leaves a lane's window be
+		pressMark(a, id);
+		CHECK(overlay->panelCount() == 0);
+	}
+
+	// TWO LANES NUMBER THEIR DEVICES ALIKE: opening B's EQ leaves A's window up.
+	pressMark(a, equaliser);
+	feathers::ui::ChainColumn* b = lane(1);
+	CHECK(b->nest() != a->nest());
+	const DeviceInstanceId inB = b->addDevice(eq::kTraits.tag);
+	REQUIRE(inB != kNoInstance);
+	beat();
+	pressMark(b, inB);
+	CHECK(overlay->panelCount() == 2);
+
+	// A DEVICE REMOVED TAKES ITS WINDOW, its lane's neighbour keeps its own; the rack's body going takes the rest.
+	CHECK(stage->selectedSlotForTest() == 1);
+	head.lane(0)->removeDevice(equaliser); // from the lane behind, by the chain's own road (an undo's)
+	beat();
+	CHECK(overlay->panelCount() == 1);
+	CHECK(overlay->contentForTest()->watchedDevice() == inB);
+	bridge.fxBodies().detach(head.id); // as leaving the engine does: the stage's lanes go, and what they opened with them
+	REQUIRE(bridge.fxBodies().surfaceOf(head.id) == nullptr);
+	beat();
+	CHECK_FALSE(stage->seatedForTest());
+	CHECK(overlay->panelCount() == 0);
+}

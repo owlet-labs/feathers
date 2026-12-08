@@ -10148,6 +10148,10 @@ void loadGuestStateIfGiven(EditorRig& rig, const std::string& stateVariable, con
 	fx::plugin::Body body;
 	body.format = fx::plugin::kFormatClap;
 	body.path = path;
+	// THE PLUGIN THAT IS RUNNING: a body that names another plugin drops this one (and its editor) and opens that one instead.
+	if (const hosting::ClapGuest* running = guestIn(rig.chain, rig.lane)) {
+		body.id = running->pluginId();
+	}
 	body.blob.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 	REQUIRE_FALSE(body.blob.empty());
 	std::vector<uint8_t> bytes;
@@ -10217,7 +10221,8 @@ std::string photographHash(Window guest, const std::string& name) {
 	char windowHex[32];
 	std::snprintf(windowHex, sizeof(windowHex), "%lx", static_cast<unsigned long>(guest));
 	std::this_thread::sleep_for(std::chrono::milliseconds(200));
-	REQUIRE(std::system((std::string("import -window 0x") + windowHex + " '" + file + "'").c_str()) == 0);
+	// BOUNDED: `import` on a window that is gone prints an error and then waits for ever, so a photograph of a closed editor must fail, not hang.
+	REQUIRE(std::system((std::string("timeout 20 import -window 0x") + windowHex + " '" + file + "'").c_str()) == 0);
 	const std::string hash = sha256Of(file);
 	if (const char* keep = std::getenv("FEATHERS_MODDISPLAY_KEEP")) {
 		std::filesystem::copy_file(file, std::filesystem::path(keep) / (name + ".png"), std::filesystem::copy_options::overwrite_existing);

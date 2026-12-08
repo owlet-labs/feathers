@@ -50,7 +50,7 @@ struct Head {
 	void* storage = nullptr;
 	DeviceInstanceId id = kNoInstance;
 
-	/// `four`: an oscillator added to each of B, C (noise) and D (sub), silent, for the cases about the four slots together.
+	/// `four`: C's oscillator made noise and D's a sub, as the cases about the four kinds together want them; off, the lanes are the default patch's.
 	explicit Head(ParamBridge& b, bool four = true) : bridge(b) {
 		(void)bridge.provisionRoot(true); // made if the record has none
 		id = bridge.rootDevice();
@@ -64,8 +64,6 @@ struct Head {
 		REQUIRE(fr::kContainerOps.loadState(storage, body.data(), body.size()));
 		bridge.fxBodies().attach(id, storage);
 		for (size_t i = 1; four && i < fr::kLaneCount; ++i) {
-			REQUIRE(lane(i)->addDevice(fs::kTraits.tag) != kNoInstance);
-			lane(i)->drain();
 			setSource(i, fs::Param::Level, 0.0);
 			setSource(i, fs::Param::Kind, i == 2 ? 1.0 : i == 3 ? 2.0 : 0.0);
 			lane(i)->drain();
@@ -698,18 +696,6 @@ TEST_CASE("fm root: the bridge seats it in the root chain with the default body,
 	feathers::BridgeDeviceHost host(bridge);
 	const size_t enabled = static_cast<size_t>(fr::Param::Enabled);
 	CHECK(host.fieldAt(head, enabled) == 1.0f);
-	// THE DEFAULT BODY: four lanes, one source each; A sounds at full level, the others are at level zero, B basic, C noise and D sub.
-	{
-		Head running(bridge);
-		for (size_t lane = 0; lane < 4; ++lane) {
-			const DeviceInstanceId source = running.source(lane);
-			REQUIRE(source != kNoInstance);
-			CHECK(running.lane(lane)->chainLength() == 1);
-			CHECK(running.lane(lane)->fieldAt(source, static_cast<size_t>(fs::Param::Level)) == (lane == 0 ? 1.0f : 0.0f));
-			CHECK(running.lane(lane)->fieldAt(source, static_cast<size_t>(fs::Param::Kind)) == (lane == 2 ? 1.0f : lane == 3 ? 2.0f : 0.0f));
-			CHECK(running.lane(lane)->fieldAt(source, static_cast<size_t>(fs::Param::Enabled)) == 1.0f);
-		}
-	}
 	CHECK(bridge.provisionRoot(false));
 	CHECK(host.fieldAt(head, enabled) == 0.0f);
 	CHECK(bridge.rootDevice() == head); // switched off, not removed
@@ -1160,4 +1146,51 @@ TEST_CASE("footer: at the default patch the engines the scope is shown for play 
 			CHECK(best < 0.8);
 		}
 	}
+}
+
+// ---- THE DEFAULT PATCH ------------------------------------------------------------------------------------------------------------------------------
+
+#include "fx/fmsource/fm_source_slot.h"
+
+TEST_CASE("fm default: every lane holds one Oscillator, a sine, A at full level and B to D at Level 0, and the kernel renders A alone") {
+	ParamBridge bridge;
+	Head head(bridge, false);
+	fmx::Controls controls;
+	for (size_t lane = 0; lane < fr::kLaneCount; ++lane) {
+		CAPTURE(lane);
+		REQUIRE(head.lane(lane)->chainLength() == 1);
+		const DeviceInstanceId source = head.source(lane);
+		REQUIRE(source != kNoInstance);
+		fs::Row row {};
+		for (size_t f = 0; f < row.size(); ++f) {
+			row[f] = head.lane(lane)->fieldAt(source, f);
+		}
+		const auto at = [&](fs::Param p) { return row[static_cast<size_t>(p)]; };
+		CHECK(at(fs::Param::Enabled) == 1.0f);
+		CHECK(at(fs::Param::Kind) == 0.0f); // Basic Shapes
+		CHECK(at(fs::Param::Sine) == 1.0f);
+		CHECK(at(fs::Param::Triangle) == 0.0f);
+		CHECK(at(fs::Param::Saw) == 0.0f);
+		CHECK(at(fs::Param::Square) == 0.0f);
+		CHECK(at(fs::Param::Level) == (lane == 0 ? 1.0f : 0.0f));
+		for (size_t w = 0; w < 4; ++w) {
+			CHECK(row[static_cast<size_t>(fs::Param::Warp1Type) + 4 * w] == 0.0f); // nothing routed
+		}
+		controls.slot[lane] = fs::slotControlsOf(fs::stateOf(row, row.size()));
+	}
+	// WHAT THAT COSTS: a slot out of the mix that reaches nothing is not rendered, so a default note pays for one oscillator.
+	const auto rendered = [](const fmx::Controls& c) {
+		auto voice = std::make_unique<fmx::Voice>();
+		voice->setSampleRate(48000.0);
+		voice->setControls(c);
+		voice->noteOn(220.0, 1u);
+		std::array<float, 64> out {};
+		voice->renderMono(out.data(), static_cast<int>(out.size()));
+		return std::array<bool, 4> { voice->renderedForTest(0), voice->renderedForTest(1), voice->renderedForTest(2), voice->renderedForTest(3) };
+	};
+	CHECK(rendered(controls) == std::array<bool, 4> { true, false, false, false });
+	// NOT VACUOUS: B turned up is rendered.
+	fmx::Controls up = controls;
+	up.slot[1].level = 0.5f;
+	CHECK(rendered(up) == std::array<bool, 4> { true, true, false, false });
 }

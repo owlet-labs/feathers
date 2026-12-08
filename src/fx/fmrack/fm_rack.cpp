@@ -561,8 +561,9 @@ std::vector<uint8_t> defaultBody(const device::Catalogue& catalogue) {
 	ops.construct(storage);
 	kContainerOps.adopt(storage, catalogue);
 	bool ok = true;
-	// ONE OSCILLATOR, IN LANE A: the init patch sounds, and every lane is an ordinary lane from there (B to D start empty).
-	for (size_t lane = 0; lane < 1 && ok; ++lane) {
+	// AN OSCILLATOR IN EVERY LANE, a sine in each: A is up, so the init patch sounds; B to D are at Level 0, there to be routed from (a slot that is out of the mix and reaches
+	// nothing is not rendered). Every lane is an ordinary lane from there.
+	for (size_t lane = 0; lane < kLaneCount && ok; ++lane) {
 		rack::RackBridge* bridge = laneOf(storage, lane) != nullptr ? laneOf(storage, lane)->bridge() : nullptr;
 		const DeviceInstanceId id = bridge != nullptr ? bridge->addDevice(fmsource::kTraits.tag) : kNoInstance;
 		if (id == kNoInstance) {
@@ -570,7 +571,7 @@ std::vector<uint8_t> defaultBody(const device::Catalogue& catalogue) {
 			break;
 		}
 		fmsource::Settings s;
-		s.level = 1.0f;
+		s.level = lane == 0 ? 1.0f : 0.0f;
 		const fmsource::Row row = fmsource::rowOf(s);
 		for (size_t i = 0; i < row.size(); ++i) {
 			bridge->setField(id, i, row[i]);

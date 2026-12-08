@@ -19,6 +19,7 @@
 
 #include "device/modulatable.h"
 #include "dsp/basic_shapes.h"
+#include "dsp/fm_phase_warps.h"
 #include "plugin/ui/mod_handle.h"
 #include "plugin/ui/notify_tray.h"
 #include "plugin/ui/tooltip.h"
@@ -44,6 +45,8 @@ public:
 		}
 	}
 	void draw(visage::Canvas& canvas) override;
+	/// THE PHASE WARPS THE CYCLE IS DRAWN THROUGH, in slot order, at their set amounts; the next `refresh` repaints if they moved.
+	void setWarps(const std::array<fmwarp::Prepared, 2>& warps) noexcept { warps_ = warps; }
 	/// REPAINT IF THE MIX OR ANY HANDLE'S MODULATION MOVED since the last call; whether it did.
 	bool refresh();
 	/// **THE PICTURE IS THE CONTROL**: four handles stand on the plot, one in each quarter of its width (Sine, Triangle, Saw, Square), each as high as its proportion; a press in a quarter takes that quarter's handle
@@ -74,6 +77,8 @@ private:
 	std::array<float, 24> drawnMods_ {};
 	int routing_ = -1;
 	ShapesMix drawn_ {};
+	std::array<fmwarp::Prepared, 2> warps_ {};
+	std::array<fmwarp::Prepared, 2> drawnWarps_ {};
 	Notifier* notifier_ = nullptr;
 	int held_ = -1;
 };

@@ -21,6 +21,8 @@
 
 #pragma once
 
+#include "dsp/fm_phase_warps.h"
+
 #include <array>
 #include <cstddef>
 #include <iterator>
@@ -33,8 +35,8 @@ namespace feathers::fx::fmsource {
 
 inline constexpr size_t kWarpSlots = 2;
 
-/// HOW A TYPE REACHES THE VOICE: which cell of the route (`fmx::Route`) its amount fills, or none (a type that only bends its own phase).
-enum class WarpRoute : int { None, Pm, Am, Ring };
+/// HOW A TYPE REACHES THE VOICE: which cell of the route (`fmx::Route`) its amount fills, PHASE (it bends the oscillator's own read, `dsp/fm_phase_warps.h`), or none (Off).
+enum class WarpRoute : int { None, Pm, Am, Ring, Phase };
 
 struct WarpType {
 	const char* name;
@@ -43,6 +45,8 @@ struct WarpType {
 	/// WHAT AMOUNT 1 MEANS: the route's value at the top of the knob (PM: an index of this many cycles of phase).
 	float fullScale;
 	const char* tooltip;
+	/// A `WarpRoute::Phase` type's function.
+	fmwarp::PhaseWarp phase = fmwarp::PhaseWarp::None;
 };
 
 inline constexpr WarpType kWarpTypes[] = {
@@ -50,6 +54,13 @@ inline constexpr WarpType kWarpTypes[] = {
     {"PM", true, WarpRoute::Pm, 4.0f, "Phase modulation: the chosen oscillator moves this one's phase. At full, the modulator at full level moves it four cycles."},
     {"AM", true, WarpRoute::Am, 1.0f, "Amplitude modulation: the chosen oscillator's signal scales this one's level."},
     {"RM", true, WarpRoute::Ring, 1.0f, "Ring modulation: this oscillator is multiplied by the chosen oscillator's signal."},
+    {"Bend", false, WarpRoute::Phase, 1.0f, "Bends both halves of the cycle toward its middle, the same on each side. At full the read moves up to 8 times faster.", fmwarp::PhaseWarp::Bend},
+    {"Asym", false, WarpRoute::Phase, 1.0f, "Bends the whole cycle to one side. At full the read moves up to 8 times faster.", fmwarp::PhaseWarp::Asym},
+    {"Pulse width", false, WarpRoute::Phase, 1.0f, "Squeezes the cycle into the start of the period and holds for the rest. At full it takes one eighth of the period.", fmwarp::PhaseWarp::PulseWidth},
+    {"Sync window", false, WarpRoute::Phase, 1.0f, "Reads the cycle 1 to 8 times a period, restarting each period, faded out over the last eighth before the restart.", fmwarp::PhaseWarp::SyncWindow},
+    {"Mirror", false, WarpRoute::Phase, 1.0f, "Reads the cycle forward and then back. The amount places the turn; 50% is the middle. It mirrors at every amount.", fmwarp::PhaseWarp::Mirror},
+    {"Filter", false, WarpRoute::Phase, 1.0f, "A resonance at 1 to 8 times the note: the cycle read that many times a period, decaying to each restart.", fmwarp::PhaseWarp::Filter},
+    {"Clip", false, WarpRoute::Phase, 1.0f, "Drives the read up to 4 times about the middle of the cycle and holds the ends flat.", fmwarp::PhaseWarp::Clip},
 };
 inline constexpr int kWarpTypeCount = static_cast<int>(std::size(kWarpTypes));
 
@@ -85,9 +96,12 @@ struct Warp {
 	return from > static_cast<int>(lane) && from < kWarpLanes ? from : -1;
 }
 
-/// WHETHER A WARP IS HEARD BY THE OSCILLATOR IN `lane`.
+/// THE PHASE WARP A SLOT ASKS FOR, or None (Off, or a route). It needs no source and is the same in every lane.
+[[nodiscard]] constexpr fmwarp::PhaseWarp phaseWarpOf(const Warp& w) { return w.type > 0 && w.type < kWarpTypeCount ? kWarpTypes[w.type].phase : fmwarp::PhaseWarp::None; }
+
+/// WHETHER A ROUTED WARP IS HEARD BY THE OSCILLATOR IN `lane` (a phase warp is no route).
 [[nodiscard]] constexpr bool warpActive(const Warp& w, size_t lane) {
-	return w.type > 0 && w.type < kWarpTypeCount && kWarpTypes[w.type].route != WarpRoute::None && warpSourceLane(w, lane) >= 0;
+	return w.type > 0 && w.type < kWarpTypeCount && kWarpTypes[w.type].route != WarpRoute::None && kWarpTypes[w.type].route != WarpRoute::Phase && warpSourceLane(w, lane) >= 0;
 }
 
 } // namespace feathers::fx::fmsource

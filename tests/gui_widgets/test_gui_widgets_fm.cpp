@@ -354,14 +354,15 @@ TEST_CASE("fm stage: a warp's amount is greyed exactly where the engine hears no
 					set(static_cast<size_t>(receiver), 1, type, fs::kWarpSourceNone);
 					f.stage.update();
 					feathers::ui::FmSourceCard* card = f.card(receiver);
-					const bool live = type != 0 && receiver < 3 && nextThere && !(kind == 2 && type == 1);
+					const bool bends = fs::kWarpTypes[type].route == fs::WarpRoute::Phase;
+					const bool live = bends ? kind != 2 : type != 0 && receiver < 3 && nextThere && !(kind == 2 && type == 1);
 					CAPTURE(receiver);
 					CAPTURE(kind);
 					CAPTURE(nextThere);
 					CAPTURE(type);
 					CHECK(card->warpAmountLiveForTest(0) == live);
 					CHECK(card->warpAmountForTest(0)->enabled() == live);
-					CHECK(!card->warpAmountLiveForTest(1)); // no input
+					CHECK(card->warpAmountLiveForTest(1) == (bends && kind != 2)); // no input: only a warp that needs none is heard
 				}
 			}
 		}
@@ -389,7 +390,9 @@ TEST_CASE("fm stage: a warp's box offers each type with the lanes it can hear, o
 	CHECK(box->readout() == "Off");
 	CHECK(box->live());
 	const visage::PopupMenu menu = box->menu();
-	REQUIRE(menu.options().size() == 4); // Off and the three types
+	REQUIRE(menu.options().size() == static_cast<size_t>(fs::kWarpTypeCount)); // Off, the three routes and the phase warps
+	CHECK(std::string(fs::kWarpTypes[4].name) == "Bend");
+	CHECK(menu.options()[4].options().empty()); // a phase warp is one pick: no source under it
 	const std::vector<std::string> pm = names(menu.options()[1]);
 	CHECK(pm.size() == 5); // Normal (B), B, C, D, None
 	CHECK(holds(pm, "Normal (lane B)"));
@@ -406,15 +409,24 @@ TEST_CASE("fm stage: a warp's box offers each type with the lanes it can hear, o
 	f.head.lane(0)->drain();
 	CHECK(field(0, fs::Param::Warp1Type) == 0);
 	CHECK(field(0, fs::Param::Warp1In) == fs::kWarpSourceNormal); // Off keeps the input
-	// LANE C HEARS ONLY D; LANE D NOBODY.
+	// A PHASE WARP leaves the input as it was and names none.
+	box->pick(1 * feathers::ui::FmWarpBox::kStride + fs::kWarpSourceLaneA + 3);
+	box->pick(4 * feathers::ui::FmWarpBox::kStride + fs::kWarpSourceLaneA + 3);
+	f.head.lane(0)->drain();
+	CHECK(field(0, fs::Param::Warp1Type) == 4);
+	CHECK(field(0, fs::Param::Warp1In) == fs::kWarpSourceLaneA + 3);
+	CHECK(box->readout() == "Bend");
+	// LANE C HEARS ONLY D; LANE D NOBODY, and is offered the phase warps alone.
 	feathers::ui::FmWarpBox* c = f.card(2)->warpBoxForTest(0);
 	CHECK(names(c->menu().options()[2]).size() == 3); // Normal (D), D, None
-	CHECK(!f.card(3)->warpBoxForTest(0)->live());
+	CHECK(f.card(3)->warpBoxForTest(0)->live());
+	CHECK(f.card(3)->warpBoxForTest(0)->menu().options().size() == static_cast<size_t>(fs::kWarpTypeCount) - 3);
 	// A NOISE HAS NO PHASE: PM is not offered.
 	f.kind(0, 2);
 	f.stage.update();
 	const visage::PopupMenu noisy = f.card(0)->warpBoxForTest(0)->menu();
-	CHECK(noisy.options().size() == 3);
+	CHECK(noisy.options().size() == 3); // Off, AM, RM
+	CHECK(!holds(names(noisy), "Bend"));
 	CHECK(!holds(names(noisy), "PM"));
 }
 
@@ -1580,4 +1592,109 @@ TEST_CASE("fm window: an EQ's and a Harm's card in an FM lane carry the expand m
 	beat();
 	CHECK_FALSE(stage->seatedForTest());
 	CHECK(overlay->panelCount() == 0);
+}
+
+TEST_CASE("fm warp: each phase warp maps the cycle as its definition says, amount 0 is the read left alone to the bit for all but Mirror, and no slope exceeds its stated bound") {
+	namespace fw = feathers::fmwarp;
+	using W = fw::PhaseWarp;
+	const W all[] = { W::Bend, W::Asym, W::PulseWidth, W::SyncWindow, W::Mirror, W::Filter, W::Clip };
+	const auto rational = [](double p, double g) { return p / (p + (1.0 - p) * g); };
+	// RESTATED, from the definitions and not from the header: the phase read and the gain at amount a.
+	const auto expected = [&](W w, double a, double p) -> std::pair<double, double> {
+		const double ratio = 1.0 + 7.0 * a, in = std::min(1.0, 8.0 * a);
+		switch (w) {
+		case W::Bend: {
+			const double x = 2.0 * p - 1.0;
+			return { 0.5 + (x < 0.0 ? -0.5 : 0.5) * rational(std::abs(x), std::pow(2.0, 3.0 * a)), 1.0 };
+		}
+		case W::Asym: return { rational(p, std::pow(2.0, 3.0 * a)), 1.0 };
+		case W::PulseWidth: return { std::min(1.0, p / (1.0 - 0.875 * a)), 1.0 };
+		case W::SyncWindow: return { std::fmod(p * ratio, 1.0), 1.0 - in * (1.0 - std::min(1.0, 8.0 * (1.0 - p))) };
+		case W::Filter: return { std::fmod(p * ratio, 1.0), 1.0 - in * p };
+		case W::Mirror: {
+			const double q = rational(p, std::pow(2.0, 3.0 * (a - 0.5)));
+			return { q < 0.5 ? 2.0 * q : 2.0 - 2.0 * q, 1.0 };
+		}
+		case W::Clip: return { std::min(1.0, std::max(0.0, 0.5 + (p - 0.5) * (1.0 + 3.0 * a))), 1.0 };
+		default: return { p, 1.0 };
+		}
+	};
+	// two phases are the same read when they differ by whole cycles
+	const auto apart = [](double a, double b) { return std::abs(a - b - std::round(a - b)); };
+	for (const W w : all) {
+		CAPTURE(static_cast<int>(w));
+		for (const float amount : { 0.05f, 0.3f, 0.5f, 0.8f, 1.0f }) {
+			CAPTURE(amount);
+			const fw::Prepared prepared = fw::prepare(w, amount, 0.0f);
+			const double bound = fw::speedUp(w, amount, 0.0f);
+			double worst = 0.0, off = 0.0, steepest = 0.0, last = 0.0;
+			constexpr int N = 20000;
+			for (int i = 0; i < N; ++i) {
+				const double p = static_cast<double>(i) / N;
+				const fw::Warped got = fw::apply(prepared, p);
+				REQUIRE((got.phase >= 0.0 && got.phase < 1.0));
+				const auto [phase, gain] = expected(w, static_cast<double>(amount), p);
+				worst = std::max(worst, apart(got.phase, phase));
+				off = std::max(off, std::abs(static_cast<double>(got.gain) - gain));
+				// a sync's restart is a jump of the read, not a slope
+				const bool restarts = (w == W::SyncWindow || w == W::Filter) && got.phase < last;
+				if (i > 0 && !restarts) {
+					steepest = std::max(steepest, apart(got.phase, last) * N);
+				}
+				last = got.phase;
+			}
+			CHECK(worst < 1.0e-9);
+			CHECK(off < 1.0e-6);
+			CHECK(steepest <= bound * (1.0 + 1.0e-6));
+			CHECK(steepest >= bound * 0.9); // and the bound is not idle
+		}
+		if (w != W::Mirror) {
+			const fw::Prepared none = fw::prepare(w, 0.0f, 0.0f);
+			for (const double p : { 0.0, 0.1234567, 0.5, 0.875, 0.9999999 }) {
+				const fw::Warped got = fw::apply(none, p);
+				CHECK(got.phase == p);
+				CHECK(got.gain == 1.0f);
+			}
+			CHECK(fw::speedUp(w, 0.0f, 0.0f) == 1.0);
+		}
+	}
+	CHECK(fw::apply(fw::prepare(W::Mirror, 0.0f, 0.0f), 0.9).phase != 0.9);
+	// THE TABLE NAMES THEM: every phase warp has one row, which needs no source and is no route.
+	for (const W w : all) {
+		int rows = 0;
+		for (int t = 0; t < fs::kWarpTypeCount; ++t) {
+			if (fs::kWarpTypes[t].phase == w) {
+				++rows;
+				CHECK(!fs::kWarpTypes[t].needsSource);
+				CHECK(fs::phaseWarpOf({ t, 1.0f, fs::kWarpSourceNormal, 0.0f }) == w);
+				CHECK(!fs::warpActive({ t, 1.0f, fs::kWarpSourceNormal, 0.0f }, 0));
+			}
+		}
+		CHECK(rows == 1);
+	}
+}
+
+TEST_CASE("fm warp: the card's wave picture is drawn through the lane's phase warps, slot 1 then slot 2") {
+	FmFixture f;
+	constexpr int kPoints = 400;
+	const std::vector<float> plain = f.card(0)->pictureForTest()->samplesForTest(kPoints);
+	REQUIRE(std::string(fs::kWarpTypes[6].name) == "Pulse width");
+	REQUIRE(std::string(fs::kWarpTypes[5].name) == "Asym");
+	f.head.setSource(0, fs::Param::Warp1Type, 6.0);
+	f.head.setSource(0, fs::Param::Warp1Amount, 0.5);
+	f.head.setSource(0, static_cast<fs::Param>(static_cast<size_t>(fs::Param::Warp1Type) + 4), 5.0);
+	f.head.setSource(0, static_cast<fs::Param>(static_cast<size_t>(fs::Param::Warp1Type) + 5), 0.5);
+	f.head.lane(0)->drain();
+	f.stage.update();
+	const std::vector<float> warped = f.card(0)->pictureForTest()->samplesForTest(kPoints);
+	// THE DEFAULT SOURCE IS A SINE: the read is squeezed (slot 1), then bent (slot 2).
+	for (const int i : { 7, 31, 63, 99, 150, 260 }) {
+		CAPTURE(i);
+		const double p = std::fmod(2.0 * i / kPoints, 1.0);
+		const double squeezed = std::min(1.0, p / (1.0 - 0.875 * 0.5));
+		const double q = squeezed < 1.0 ? squeezed : 0.0;
+		const double bent = q / (q + (1.0 - q) * std::pow(2.0, 1.5));
+		CHECK(std::abs(warped[static_cast<size_t>(i)] - std::sin(2.0 * kPi * bent)) < 0.01);
+	}
+	CHECK(warped != plain);
 }

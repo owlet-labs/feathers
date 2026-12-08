@@ -125,6 +125,8 @@ private:
 	void layOut();
 	void layOutWarps(bool open);
 	[[nodiscard]] uint32_t warpSignature() const;
+	/// The phase warps the picture draws its cycle through, slot 1 then slot 2.
+	[[nodiscard]] std::array<fmwarp::Prepared, 2> pictureWarps() const;
 
 	backplane::DeviceHost& host_;
 	DeviceInstanceId device_ = kNoInstance;

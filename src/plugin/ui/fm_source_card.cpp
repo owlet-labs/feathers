@@ -172,6 +172,16 @@ void FmSourceCard::setPlace(int lane, const FmLaneSends& sends) {
 	redraw();
 }
 
+std::array<fmwarp::Prepared, fsrc::kWarpSlots> FmSourceCard::pictureWarps() const {
+	std::array<fmwarp::Prepared, fsrc::kWarpSlots> out {};
+	for (size_t w = 0; lane_ >= 0 && w < fsrc::kWarpSlots; ++w) { // outside an FM lane there are no warps
+		const auto at = static_cast<size_t>(fsrc::Param::Warp1Type) + 4 * w;
+		const int type = std::clamp(static_cast<int>(std::lround(host_.fieldAt(device_, at))), 0, fsrc::kWarpTypeCount - 1);
+		out[w] = fmwarp::prepare(fsrc::kWarpTypes[type].phase, host_.fieldAt(device_, at + 1), host_.fieldAt(device_, at + 3));
+	}
+	return out;
+}
+
 uint32_t FmSourceCard::warpSignature() const {
 	uint32_t out = static_cast<uint32_t>(kindNow()) + 1u;
 	for (size_t w = 0; w < fsrc::kWarpSlots; ++w) {
@@ -200,7 +210,12 @@ void FmSourceCard::layOutWarps(bool open) {
 		// AN AMOUNT IS LIVE ONLY WHERE THE ENGINE HEARS IT: a type, a later lane that can send, and not PM into a Noise (which has no phase).
 		const int from = lane_ >= 0 ? fsrc::warpSourceLane({ type, 0.0f, input, 0.0f }, static_cast<size_t>(lane_)) : -1;
 		const FmLaneSend* send = type != 0 && from >= 0 ? &sends_[static_cast<size_t>(from)] : nullptr;
-		amountLive_[w] = send != nullptr && send->state == FmLaneSend::State::Sends && !(kind == 1 && fsrc::kWarpTypes[type].route == fsrc::WarpRoute::Pm);
+		const bool bends = fsrc::kWarpTypes[type].route == fsrc::WarpRoute::Phase;
+		if (bends) {
+			send = nullptr; // a phase warp hears no lane
+		}
+		amountLive_[w] = bends ? lane_ >= 0 && kind != 1
+		                       : send != nullptr && send->state == FmLaneSend::State::Sends && !(kind == 1 && fsrc::kWarpTypes[type].route == fsrc::WarpRoute::Pm);
 		// WHAT ITS TOOLTIP ADDS. First, because a short tooltip stops at the first full stop.
 		amountSays_[w].clear();
 		if (send != nullptr && send->state != FmLaneSend::State::Sends) {
@@ -287,6 +302,7 @@ bool FmSourceCard::updateContent() {
 		layOut();
 		changed = true;
 	}
+	picture_->setWarps(pictureWarps());
 	if (picture_->refresh()) {
 		changed = true;
 	}

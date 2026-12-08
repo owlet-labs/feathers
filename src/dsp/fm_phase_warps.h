@@ -1,0 +1,128 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the
+ * terms of the GNU General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with this program.
+ * If not, see <https://www.gnu.org/licenses/>.
+ *
+ * --- Additional terms under GNU GPL version 3 section 7 ---
+ * This file requires preservation of the above copyright notice and author attribution
+ * in all copies or substantial portions of this file.
+ */
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+// **THE PHASE WARPS OF AN OSCILLATOR**: each bends the READ PHASE of one cycle (and, for the two windowed ones, scales what is read). Pure functions of (type, amount, variation, phase): no state, no table, nothing built lazily.
+// `prepare` does the work that depends on the amount alone; `apply` is the per-sample half. AMOUNT 0 IS THE IDENTITY TO THE BIT for every type but Mirror, which is a mirror at every amount (the amount places its turn).
+// `speedUp` is a BOUND on the slope of the phase map: how many times faster than the plain ramp the read can move, for the table's mip choice. Two warps in series multiply.
+
+namespace feathers::fmwarp {
+
+enum class PhaseWarp : uint8_t { None, Bend, Asym, PulseWidth, SyncWindow, Mirror, Filter, Clip };
+
+struct Warped {
+	double phase; ///< in [0, 1)
+	float gain;   ///< what the value read there is multiplied by
+};
+
+struct Prepared {
+	PhaseWarp type = PhaseWarp::None;
+	double k = 1.0;      ///< the type's own constant (bend: g; ratio; squeeze; drive)
+	double window = 0.0; ///< how much of its window a windowed type has faded in, 0..1
+	friend bool operator==(const Prepared&, const Prepared&) = default;
+};
+
+/// A rational bend of 0..1 with its ends fixed: monotonic, steepest slope max(g, 1/g).
+[[nodiscard]] inline double rationalBend(double p, double g) noexcept { return p / (p + (1.0 - p) * g); }
+
+[[nodiscard]] inline Prepared prepare(PhaseWarp type, float amount, [[maybe_unused]] float var) noexcept {
+	const double a = std::clamp(static_cast<double>(amount), 0.0, 1.0);
+	Prepared out;
+	if (type == PhaseWarp::None || (a == 0.0 && type != PhaseWarp::Mirror)) {
+		return out;
+	}
+	out.type = type;
+	switch (type) {
+	case PhaseWarp::Bend:
+	case PhaseWarp::Asym: out.k = std::exp2(3.0 * a); break;                // g 1..8
+	case PhaseWarp::PulseWidth: out.k = 1.0 / (1.0 - 0.875 * a); break;     // the cycle in 1 .. 1/8 of the period
+	case PhaseWarp::SyncWindow:
+	case PhaseWarp::Filter:
+		out.k = 1.0 + 7.0 * a;                                             // read ratio 1..8
+		out.window = std::min(1.0, 8.0 * a);                               // the window comes in over the first eighth of the knob, so 0 is plain
+		break;
+	case PhaseWarp::Mirror: out.k = std::exp2(3.0 * (a - 0.5)); break;      // where the turn is
+	case PhaseWarp::Clip: out.k = 1.0 + 3.0 * a; break;                     // drive 1..4 about the middle of the cycle
+	case PhaseWarp::None: break;
+	}
+	return out;
+}
+
+/// A read at 1 is a read at 0: the cycle's end held there.
+[[nodiscard]] inline double wrappedEnd(double q) noexcept { return q < 1.0 ? q : 0.0; }
+
+template <PhaseWarp W>
+[[nodiscard]] inline Warped apply(const Prepared& w, double p) noexcept {
+	if constexpr (W == PhaseWarp::Bend) {
+		const double x = 2.0 * p - 1.0;
+		const double y = rationalBend(std::abs(x), w.k);
+		return { wrappedEnd(0.5 + 0.5 * std::copysign(y, x)), 1.0f };
+	}
+	else if constexpr (W == PhaseWarp::Asym) {
+		return { wrappedEnd(rationalBend(p, w.k)), 1.0f };
+	}
+	else if constexpr (W == PhaseWarp::PulseWidth) {
+		return { wrappedEnd(p * w.k), 1.0f };
+	}
+	else if constexpr (W == PhaseWarp::SyncWindow || W == PhaseWarp::Filter) {
+		const double q = p * w.k;
+		// SYNC WINDOW: the last eighth of the cycle tapers to the reset. FILTER: the whole cycle decays to it, a resonance at the ratio.
+		const double shape = W == PhaseWarp::SyncWindow ? std::min(1.0, (1.0 - p) * 8.0) : 1.0 - p;
+		return { q - std::floor(q), static_cast<float>(1.0 - w.window * (1.0 - shape)) };
+	}
+	else if constexpr (W == PhaseWarp::Mirror) {
+		return { wrappedEnd(1.0 - std::abs(1.0 - 2.0 * rationalBend(p, w.k))), 1.0f };
+	}
+	else if constexpr (W == PhaseWarp::Clip) {
+		return { wrappedEnd(std::clamp(0.5 + (p - 0.5) * w.k, 0.0, 1.0)), 1.0f };
+	}
+	else {
+		return { p, 1.0f };
+	}
+}
+
+[[nodiscard]] inline Warped apply(const Prepared& w, double p) noexcept {
+	switch (w.type) {
+	case PhaseWarp::Bend: return apply<PhaseWarp::Bend>(w, p);
+	case PhaseWarp::Asym: return apply<PhaseWarp::Asym>(w, p);
+	case PhaseWarp::PulseWidth: return apply<PhaseWarp::PulseWidth>(w, p);
+	case PhaseWarp::SyncWindow: return apply<PhaseWarp::SyncWindow>(w, p);
+	case PhaseWarp::Mirror: return apply<PhaseWarp::Mirror>(w, p);
+	case PhaseWarp::Filter: return apply<PhaseWarp::Filter>(w, p);
+	case PhaseWarp::Clip: return apply<PhaseWarp::Clip>(w, p);
+	case PhaseWarp::None: break;
+	}
+	return { p, 1.0f };
+}
+
+[[nodiscard]] inline double speedUp(PhaseWarp type, float amount, float var) noexcept {
+	const Prepared w = prepare(type, amount, var);
+	if (w.type == PhaseWarp::Mirror) {
+		return 2.0 * std::max(w.k, 1.0 / w.k);
+	}
+	return w.k; // every other type's steepest slope is its own constant (1 where it is the identity)
+}
+
+} // namespace feathers::fmwarp

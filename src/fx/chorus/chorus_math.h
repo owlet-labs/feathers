@@ -45,6 +45,8 @@ inline constexpr float kSilenceFloor = 1.0e-7f;
 
 enum class Mode : int { Chorus, Ensemble, Wide, kCount };
 enum class Shape : int { Sine, Triangle, Drift, kCount };
+/// WHAT RESTARTS THE SWEEP, the LFO device's mode list: Free runs on (locked to the song while it plays), Retrigger restarts it at a note, Once runs one cycle from a note and holds, Off holds it still.
+enum class Retrig : int { Free, Retrigger, Once, Off, kCount };
 
 [[nodiscard]] constexpr int tapCountFor(Mode mode, int voicesChoice) noexcept {
 	return mode == Mode::Ensemble ? std::clamp(voicesChoice, 0, kMaxTaps - 2) + 2 : 2;

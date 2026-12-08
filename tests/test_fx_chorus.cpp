@@ -119,6 +119,7 @@ public:
 	[[nodiscard]] double phase() const { return ch::basePhaseForTest(storage_.data()); }
 	[[nodiscard]] double lfo(int ear, int tap) const { return ch::tapLfoForTest(storage_.data(), ear, tap); }
 	[[nodiscard]] float delay(int ear, int tap) const { return ch::tapDelayForTest(storage_.data(), ear, tap); }
+	[[nodiscard]] double tapDelayForTestValue(int ear, int tap) const { return static_cast<double>(ch::tapDelayForTest(storage_.data(), ear, tap)); }
 	[[nodiscard]] int taps() const { return ch::tapCountForTest(storage_.data()); }
 	[[nodiscard]] bool flushed() const { return ch::flushedForTest(storage_.data()); }
 	[[nodiscard]] float reading(ch::Reading r) const { return readings_[static_cast<size_t>(r)]; }
@@ -129,6 +130,11 @@ public:
 		ch::kAudioOps.setNoteContext(storage_.data(), n);
 	}
 	[[nodiscard]] float output(size_t o) const { return ch::kModOps.outputAt(storage_.data(), o); }
+	void noteOn() {
+		dev::ModTickContext ctx;
+		ctx.retrigger = true;
+		ch::kModOps.tick(storage_.data(), ctx);
+	}
 
 private:
 	alignas(std::max_align_t) std::array<std::byte, 90000> storage_ {};
@@ -1179,5 +1185,177 @@ TEST_CASE("Chorus: the mono road is the stereo road run on the same signal in bo
 		else {
 			CHECK(moved > 0.05);
 		}
+	}
+}
+
+namespace {
+
+/// Process `ticks` whole control ticks of silence-in-noise (16 samples each).
+void ticks(Instance& inst, int n) {
+	std::vector<float> l = noiseOf(static_cast<size_t>(n) * 16, 161);
+	std::vector<float> r = l;
+	inst.process(l.data(), r.data(), n * 16);
+}
+
+constexpr double kPerTick2Hz = 2.0 / kRate * 16.0;
+
+} // namespace
+
+TEST_CASE("Chorus Retrig: Retrigger restarts a bus sweep at the seed's phase at each note-on and runs free between; Free ignores the note-on") {
+	ch::Settings s;
+	s.seed = 5;
+	s.rateLog2 = 1.0f; // 2 Hz
+	s.retrig = ch::Retrig::Retrigger;
+	const double start = refUnit(refHash(5, 0x53544152ull, 0));
+	Instance inst;
+	inst.set(s);
+	ticks(inst, 40);
+	CHECK(std::fabs(inst.phase() - std::fmod(start + 39.0 * kPerTick2Hz, 1.0)) < 1.0e-9);
+	// NO NOTE-ON, NO RESTART.
+	ticks(inst, 20);
+	CHECK(std::fabs(inst.phase() - std::fmod(start + 59.0 * kPerTick2Hz, 1.0)) < 1.0e-9);
+	// A NOTE-ON: the next tick reads the seed's phase, and the sweep runs on from there.
+	inst.noteOn();
+	ticks(inst, 1);
+	CHECK(std::fabs(inst.phase() - start) < 1.0e-12);
+	ticks(inst, 10);
+	CHECK(std::fabs(inst.phase() - std::fmod(start + 10.0 * kPerTick2Hz, 1.0)) < 1.0e-9);
+	// AND AGAIN: every note-on restarts it.
+	inst.noteOn();
+	ticks(inst, 1);
+	CHECK(std::fabs(inst.phase() - start) < 1.0e-12);
+
+	// FREE IGNORES THE EDGE: the same signal with and without it is the same bits, and the phase is the free run's.
+	ch::Settings free = s;
+	free.retrig = ch::Retrig::Free;
+	Instance withEdge;
+	withEdge.set(free);
+	Instance without;
+	without.set(free);
+	ticks(withEdge, 30);
+	ticks(without, 30);
+	withEdge.noteOn();
+	ticks(withEdge, 30);
+	ticks(without, 30);
+	CHECK(withEdge.phase() == without.phase());
+	CHECK(std::fabs(withEdge.phase() - std::fmod(start + 59.0 * kPerTick2Hz, 1.0)) < 1.0e-9);
+}
+
+TEST_CASE("Chorus Retrig: Once runs one cycle from a note-on and holds where it ends; before the first note it holds at the seed's phase") {
+	ch::Settings s;
+	s.seed = 5;
+	s.rateLog2 = 1.0f; // 2 Hz: 1500 ticks a cycle
+	s.retrig = ch::Retrig::Once;
+	const double start = refUnit(refHash(5, 0x53544152ull, 0));
+	Instance inst;
+	inst.set(s);
+	ticks(inst, 50);
+	CHECK(std::fabs(inst.phase() - start) < 1.0e-12); // no note yet: held
+	inst.noteOn();
+	ticks(inst, 1);
+	ticks(inst, 799);
+	CHECK(std::fabs(inst.phase() - std::fmod(start + 799.0 * kPerTick2Hz, 1.0)) < 1.0e-9); // running
+	ticks(inst, 900); // past the cycle's end
+	const double held = inst.phase();
+	CHECK(std::fabs(held - start) < 1.0e-9); // one whole cycle on: where it began
+	ticks(inst, 500);
+	CHECK(inst.phase() == held); // and held
+	inst.noteOn();
+	ticks(inst, 1);
+	ticks(inst, 100);
+	CHECK(std::fabs(inst.phase() - std::fmod(start + 100.0 * kPerTick2Hz, 1.0)) < 1.0e-9); // the next note runs it again
+}
+
+TEST_CASE("Chorus Retrig: Off holds the sweep at the cycle's start, so a Sine's first tap (ears alike) sits on Delay and follows it") {
+	ch::Settings s = still();
+	s.depth = 1.0f;
+	s.retrig = ch::Retrig::Off;
+	s.offsetDegrees = 0.0f; // the ears alike, so a Sine's first tap has no phase offset
+	s.rateLog2 = 1.0f;
+	Instance inst;
+	inst.set(s);
+	ticks(inst, 200);
+	CHECK(inst.phase() == 0.0);
+	const double delaySamples = std::exp2(static_cast<double>(kTenMs)) * kRate;
+	CHECK(std::fabs(inst.tapDelayForTestValue(0, 0) - delaySamples) < 1.0e-2);
+	// A NOTE-ON MOVES NOTHING IN OFF.
+	inst.noteOn();
+	ticks(inst, 10);
+	CHECK(inst.phase() == 0.0);
+	// DELAY BY HAND: the first tap follows the knob.
+	ch::Settings moved = s;
+	moved.delayLog2 = kTenMs + 1.0f;
+	inst.set(moved);
+	ticks(inst, 3000);
+	CHECK(std::fabs(inst.tapDelayForTestValue(0, 0) - 2.0 * delaySamples) < 1.0e-2);
+}
+
+TEST_CASE("Chorus Retrig: the song locks the sweep in Free only") {
+	ch::Settings s;
+	s.seed = 5;
+	s.sync = 13; // a division; the position decides the phase in Free
+	const double start = refUnit(refHash(5, 0x53544152ull, 0));
+	dev::TransportClock c;
+	c.secondsPerBeat = 0.25;
+	c.playing = true;
+	c.songPositionBeats = 33.3;
+	c.songPositionSeconds = 33.3 * 0.25;
+	for (const ch::Retrig mode : { ch::Retrig::Free, ch::Retrig::Retrigger }) {
+		s.retrig = mode;
+		Instance inst;
+		inst.set(s);
+		inst.clock(c);
+		ticks(inst, 20);
+		const double beats = dev::kDivisionBeats[s.sync - 1];
+		const double cps = 1.0 / (beats * 0.25);
+		const double perTick = cps / kRate * 16.0;
+		const double fromSong = std::fmod((33.3 + 19.0 * 16.0 / kRate / 0.25) / beats, 1.0);
+		const double fromStart = std::fmod(start + 19.0 * perTick, 1.0);
+		const double got = inst.phase();
+		if (mode == ch::Retrig::Free) {
+			CHECK(std::fabs(got - fromSong) < 1.0e-6);
+		}
+		else {
+			CHECK(std::fabs(got - fromStart) < 1.0e-9);
+		}
+		// NOT VACUOUS: the two derivations are apart.
+		CHECK(std::fabs(fromSong - fromStart) > 0.01);
+	}
+}
+
+TEST_CASE("Chorus Retrig: under Poly a note's instance restarts at its derived phase, and Once runs one cycle from it") {
+	ch::Settings s;
+	s.seed = 5;
+	s.poly = true;
+	s.rateLog2 = 1.0f;
+	s.retrig = ch::Retrig::Once;
+	const double start = refUnit(refHash(5, 0x53544152ull, 0));
+	Instance voice;
+	voice.set(s);
+	voice.note(60.0f, true);
+	ticks(voice, 2000);
+	voice.reset();
+	voice.set(s);
+	ticks(voice, 1);
+	CHECK(std::fabs(voice.phase() - start) < 1.0e-12);
+	ticks(voice, 99);
+	CHECK(std::fabs(voice.phase() - std::fmod(start + 99.0 * kPerTick2Hz, 1.0)) < 1.0e-9);
+	ticks(voice, 1700);
+	const double held = voice.phase();
+	CHECK(std::fabs(held - start) < 1.0e-9);
+	ticks(voice, 300);
+	CHECK(voice.phase() == held);
+	// THE BUS'S EDGE IS NOT A POLY NOTE'S: a note-on handed to the instance moves nothing here.
+	voice.noteOn();
+	ticks(voice, 5);
+	CHECK(voice.phase() == held);
+}
+
+TEST_CASE("Chorus Retrig: the default is Free, and a row stores it by its label") {
+	CHECK(ch::Settings {}.retrig == ch::Retrig::Free);
+	CHECK(ch::kParamDescs[static_cast<size_t>(ch::Param::Retrig)].def == 0.0);
+	const std::string labels[] = { "Free", "Retrigger", "Once", "Off" };
+	for (size_t i = 0; i < 4; ++i) {
+		CHECK(std::string(ch::kRetrigNames[i]) == labels[i]);
 	}
 }

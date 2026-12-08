@@ -1531,7 +1531,7 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 			card.insert(static_cast<size_t>(p));
 			e.reached.insert(static_cast<size_t>(p));
 		}
-		CHECK(card.size() == 12);
+		CHECK(card.size() == 13);
 		std::set<size_t> panel;
 		for (const chr::Param p : chorusPanel->addressedParamsForTest()) {
 			panel.insert(static_cast<size_t>(p));

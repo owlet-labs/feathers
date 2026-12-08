@@ -85,6 +85,8 @@ enum class Param : int {
 	MonoSafe,
 	/// ONE INSTANCE PER SOUNDING NOTE, its sweep phase offset by the note's own (architecture, not a setting: not modulatable).
 	Poly,
+	/// What restarts the sweep: Free, Retrigger, Once, Off (`Retrig`). Appended.
+	Retrig,
 	kCount,
 };
 inline constexpr size_t kParamCount = static_cast<size_t>(Param::kCount);
@@ -92,6 +94,8 @@ inline constexpr size_t kParamCount = static_cast<size_t>(Param::kCount);
 inline constexpr const char* kOffOnNames[] = { "Off", "On" };
 inline constexpr const char* kModeNames[] = { "Chorus", "Ensemble", "Wide" };
 inline constexpr const char* kShapeNames[] = { "Sine", "Triangle", "Drift" };
+inline constexpr const char* kRetrigNames[] = { "Free", "Retrigger", "Once", "Off" };
+static_assert(std::size(kRetrigNames) == static_cast<size_t>(Retrig::kCount));
 inline constexpr const char* kVoiceNames[] = { "2", "3", "4", "5", "6" };
 static_assert(std::size(kVoiceNames) == kMaxTaps - 1);
 
@@ -153,6 +157,7 @@ struct Settings {
 	bool monoSafeOn = false;
 	float monoSafe = 0.5f;
 	bool poly = false;
+	Retrig retrig = Retrig::Free;
 
 	friend bool operator==(const Settings&, const Settings&) = default;
 };
@@ -261,6 +266,10 @@ inline constexpr device::ParamDesc kParamDescs[] = {
      .tooltip = "Off, one chorus runs on the whole signal. On, every sounding note gets its own, its sweep started a golden-ratio step from the others' by the note, so a chord is a stack of "
                 "independently moving voices and not one sweep on the sum. Costs one chorus per note",
      .shortName = "Poly"},
+    {.key = "chorus_retrig", .name = "Chorus Retrig", .min = 0.0, .max = 3.0, .def = 0.0, .stepped = true, .unit = device::Unit::Choice, .names = kRetrigNames,
+     .tooltip = "What restarts the sweep. Free runs on, locked to the song while it plays. Retrigger restarts it at each note. Once runs one cycle from a note and holds. "
+                "Off holds it still, so Delay is the delay and a modulator can move it by hand. Under Poly each note's own chorus restarts at that note",
+     .shortName = "Retrig"},
 };
 
 static_assert(std::size(kParamDescs) == kParamCount);

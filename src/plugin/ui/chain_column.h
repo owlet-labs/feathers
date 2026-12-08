@@ -226,6 +226,9 @@ public:
 	/// that renders audio or holds a chain). Narrows `addable()` AND `addDevice`, so no road offers or makes what the lane could not run. Empty
 	/// admits every device the chain's catalogue knows.
 	void setAdmit(std::function<bool(const device::Descriptor&)> admit) { admit_ = std::move(admit); }
+	/// THIS COLUMN IS AN FM RACK'S LANE: its add menu leads with the oscillators made for FM, and a sound-maker added here arrives with Poly on, because only a
+	/// device that runs per note can be routed from.
+	void setFmLane(bool fm) { fmLane_ = fm; }
 	/// **WHAT A HOST SAYS TO EACH CARD THIS COLUMN BUILDS** (a card that reads where it stands): run on every card it holds now and on each one built later.
 	void setCardHook(std::function<void(FxCard&)> hook) {
 		cardHook_ = std::move(hook);
@@ -537,6 +540,7 @@ private:
 	/// THE EAR ON OUTPUT RELABELS (`RackBridge::subscribeOutputLabel`) — see the constructor.
 	device::Subscription labelSubscription_;
 	std::function<bool(const device::Descriptor&)> admit_;
+	bool fmLane_ = false;
 	std::function<void(FxCard&)> cardHook_;
 	/// See `setCoreSourceNamer`.
 	std::function<std::string(size_t)> coreNamer_;

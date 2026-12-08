@@ -18,6 +18,7 @@
 #include "plugin/ui/fm_stage.h"
 
 #include "plugin/ui/fm_source_card.h"
+#include "plugin/ui/device_menu.h"
 #include "dsp/basic_shapes.h"
 #include "fx/fmrack/fm_rack_types.h"
 #include "fx/fmsource/fm_source_types.h"
@@ -264,6 +265,64 @@ int FmStage::kindOf(int slot) const {
 	return 1 + std::clamp(static_cast<int>(std::lround(s.kindControl->value())), 0, 2);
 }
 
+FmLaneSend FmStage::sendOf(int lane) const {
+	using State = FmLaneSend::State;
+	const auto l = static_cast<size_t>(lane);
+	FmLaneSend out;
+	rack::RackBridge* host = laneHost_[l];
+	if (host == nullptr) {
+		return out;
+	}
+	out.oscillator = source_[l] != kNoInstance;
+	// WHAT STANDS AFTER THE OSCILLATOR (every device, in a lane with none): one before it is handed silence and sends nothing.
+	std::vector<std::pair<DeviceInstanceId, const device::Descriptor*>> after;
+	bool past = !out.oscillator, generator = false;
+	for (size_t position = 0; position < host->chainLength(); ++position) {
+		const DeviceInstanceId id = host->deviceAtPosition(position);
+		if (id == kNoInstance) {
+			continue;
+		}
+		const device::Descriptor* d = host->descriptorOf(id);
+		if (past && d != nullptr) {
+			after.emplace_back(id, d);
+			generator = generator || declaresTag(*d, "generator");
+		}
+		past = past || id == source_[l];
+	}
+	out.post = !after.empty();
+	const bool oscillatorSounds = out.oscillator && kindOf(lane) != kOff;
+	if (!oscillatorSounds && !generator) {
+		out.state = out.oscillator ? State::OscillatorOff : State::NothingThere;
+		return out;
+	}
+	out.state = State::Sends;
+	// THE ENGINE'S VERDICT, as its last block found the lane. Before its first block it answers "nothing there" of every lane, which the record above already denies.
+	const fmrack::CanSend verdict = surface_ != nullptr ? fmrack::canSend(surface_, l) : fmrack::CanSend {};
+	const bool bus = verdict.reason == fmrack::SendRefusal::BusDevice;
+	if (!bus && verdict.reason != fmrack::SendRefusal::Latent) {
+		return out;
+	}
+	for (const auto& [id, d] : after) {
+		const int poly = d->traits.perVoiceControl;
+		const bool culprit = bus ? poly < 0 || host->fieldAt(id, static_cast<size_t>(poly)) < 0.5f : d->traits.latentPerVoice;
+		if (culprit) {
+			out.state = bus ? State::BusDevice : State::Latent;
+			out.hasPoly = poly >= 0;
+			out.device = d->traits.name;
+			break;
+		}
+	}
+	return out; // no such device any more: the verdict is of the block before the change
+}
+
+FmLaneSends FmStage::sendsNow() const {
+	FmLaneSends out;
+	for (int s = 0; s < 4; ++s) {
+		out[static_cast<size_t>(s)] = sendOf(s);
+	}
+	return out;
+}
+
 uint32_t FmStage::signature() const {
 	uint32_t out = 0;
 	for (int s = 0; s < 4; ++s) {
@@ -280,10 +339,14 @@ void FmStage::update() {
 		build();
 		laidSignature_ = ~0u;
 	}
-	if (signature() != laidSignature_) {
+	const bool moved = signature() != laidSignature_;
+	if (const FmLaneSends sends = sendsNow(); moved || sends != told_) {
+		told_ = sends;
 		for (size_t s = 0; s < columns_.size(); ++s) {
 			tellCards(s);
 		}
+	}
+	if (moved) {
 		layoutAll();
 	}
 	// THE CHAIN IN FRONT IS TICKED AS EVERY CHAIN SURFACE TICKS ITS OWN (`FxLaneRail::update`): the record's changes get their cards, a held card scrolls the column, and each card reads its device again — what a pick, a modulator
@@ -295,18 +358,14 @@ void FmStage::update() {
 	}
 }
 
-/// EACH OSCILLATOR CARD IS TOLD WHERE IT STANDS: its lane, and which lanes hold an oscillator that sounds (a warp from an empty one hears nothing).
+/// EACH OSCILLATOR CARD IS TOLD WHERE IT STANDS: its lane, and what each lane can send (a warp from one that cannot is heard by nothing).
 void FmStage::tellCards(size_t slot) {
 	if (columns_[slot] == nullptr) {
 		return;
 	}
-	unsigned heard = 0;
-	for (int s = 0; s < 4; ++s) {
-		heard |= kindOf(s) != kOff ? 1u << s : 0u;
-	}
-	columns_[slot]->setCardHook([lane = static_cast<int>(slot), heard](FxCard& card) {
+	columns_[slot]->setCardHook([lane = static_cast<int>(slot), sends = sendsNow()](FxCard& card) {
 		if (auto* oscillator = dynamic_cast<FmSourceCard*>(&card)) {
-			oscillator->setPlace(lane, heard);
+			oscillator->setPlace(lane, sends);
 		}
 	});
 }
@@ -364,6 +423,7 @@ void FmStage::layoutChain() {
 	if (column == nullptr && laneHost_[s] != nullptr && mod_ != nullptr && history_ != nullptr) {
 		column = std::make_unique<ChainColumn>(*laneHost_[s], registry_, laneMod_[s], *history_, notifier_);
 		column->setHorizontal(true);
+		column->setFmLane(true);
 		// ONE OSCILLATOR A LANE (the engine renders one): a lane that holds one offers and accepts no other, by the (+) or by a drop.
 		column->setAdmit([host = laneHost_[s]](const device::Descriptor& d) {
 			if (!device::sameTag(d.traits.tag, fmsource::kTraits.tag)) {

@@ -1008,7 +1008,9 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 		// The footer, left to right: the wave scope, then the knob row in what is left. The mock's
 		// `footer{padding:12px 20px 16px; gap:20px}` and `.knobs{flex:1}` — the tray's own kPadX IS
 		// that gap, so the row starts one padding after the scope ends and needs no extra inset.
+		// WHERE THE SCOPE IS NOT SHOWN (an engine it cannot draw, `showSurface`) the knob row takes its room.
 		const float waveRight = KnobTray::kPadX + WaveDisplay::kWidth;
+		const bool scope = wave != nullptr && wave->isVisible();
 		if (wave != nullptr) {
 			wave->setBounds(KnobTray::kPadX, trayTop + (KnobTray::kHeight - WaveDisplay::kHeight) * 0.5f,
 			                WaveDisplay::kWidth, WaveDisplay::kHeight);
@@ -1017,7 +1019,7 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 			// Starting after the scope is also what stops the notify readout covering the Path knob's
 			// value: the readout belongs over the scope's empty lower left, which is where the mock puts
 			// it, and it could not go there while a knob was underneath.
-			const float trayLeft = wave != nullptr ? waveRight : 0.0f;
+			const float trayLeft = scope ? waveRight : 0.0f;
 			// THE MASTER METER TAKES THE FAR RIGHT (backlog DN), the tray's height, one tray padding in
 			// from the edge; the knob row shares the rest. The tray's own kPadX is the gap between them.
 			const float meterW = meter != nullptr ? MasterMeter::kWidth + KnobTray::kPadX : 0.0f;
@@ -1046,9 +1048,21 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 			// canvas underneath does not get a readout about a knob drawn over it. Wide enough for a long
 			// reading and no wider; the box inside sizes itself to the text.
 			constexpr float kNotifyRoom = 420.0f;
-			notify->setBounds(NotifyTray::kInsetX,
-			                  h - canvasExtent() - NotifyTray::kInsetY - NotifyTray::kHeight,
-			                  std::min(kNotifyRoom, w - 2.0f * NotifyTray::kInsetX), NotifyTray::kHeight);
+			float x = NotifyTray::kInsetX;
+			float y = h - canvasExtent() - NotifyTray::kInsetY - NotifyTray::kHeight;
+			// THAT CORNER IS FREE under the scope, and where the knobs that stood there are gone. With no scope and a whole row of knobs it is not, so the readout
+			// takes the canvas's head strip, past its name, which holds nothing else; with no canvas it sits just above the footer.
+			if (wave != nullptr && !wave->isVisible() && tray != nullptr && tray->characterShown()) {
+				constexpr float kPastCanvasName = 150.0f;
+				if (canvasExtent() > 0.0f) {
+					x = kPastCanvasName;
+					y = h - canvasExtent() + (Rail::kCollapsedWidth - NotifyTray::kHeight) * 0.5f;
+				}
+				else {
+					y = trayTop - NotifyTray::kInsetY - NotifyTray::kHeight;
+				}
+			}
+			notify->setBounds(x, y, std::min(kNotifyRoom, w - x - NotifyTray::kInsetX), NotifyTray::kHeight);
 		}
 		// THE SETTINGS SCREEN covers the whole editor (its scrim), open or not, so a scale step taken from
 		// it re-lays it with everything else.
@@ -1509,6 +1523,17 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 		if (stageRail != nullptr) {
 			stageRail->setRailLabel(exploring ? StageRail::kExploreLabel : StageRail::kPerformLabel);
 		}
+		const bool scopeMoved = wave != nullptr && wave->isVisible() != scopeWanted();
+		const bool rowMoved = tray != nullptr && tray->characterShown() != characterWanted();
+		if (scopeMoved) {
+			wave->setVisible(scopeWanted());
+		}
+		if (rowMoved) {
+			tray->setCharacterShown(characterWanted());
+		}
+		if (scopeMoved || rowMoved) {
+			layout(); // the row moves into, or back out of, the scope's room, and the readout finds the free corner
+		}
 		if (window.app() != nullptr) {
 			window.app()->redrawAll();
 		}
@@ -1518,10 +1543,19 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 	bool surfaceStale() const {
 		const bool open = !stageCollapsed();
 		const bool fmUp = fmEngineNow();
-		return (perform != nullptr && perform->isVisible() != (open && !mode.exploring()))
+		return (wave != nullptr && wave->isVisible() != scopeWanted())
+		       || (tray != nullptr && tray->characterShown() != characterWanted())
+		       || (perform != nullptr && perform->isVisible() != (open && !mode.exploring()))
 		       || (explore != nullptr && explore->isVisible() != (open && mode.exploring() && !fmUp))
 		       || (fm != nullptr && fm->isVisible() != (open && mode.exploring() && fmUp));
 	}
+
+	/// Whether the footer shows its wave scope: only under an engine whose cycle it draws.
+	bool scopeWanted() const { return WaveDisplay::drawsWhatPlays(oscTypeFromValue(bridge.value(static_cast<clap_id>(ParamId::OscType)))); }
+
+	/// Whether the footer shows the knobs that act through the terrain's character. FM builds nothing from it, so on FM's own page (Explore) they are gone; Perform
+	/// keeps its row.
+	bool characterWanted() const { return !(fmEngineNow() && mode.exploring()); }
 
 	/// Whether the engine is FM, whose stage is its own four panels rather than the terrain.
 	bool fmEngineNow() const { return oscTypeFromValue(bridge.value(static_cast<clap_id>(ParamId::OscType))) == OscType::Fm; }
@@ -2038,6 +2072,7 @@ bool Gui::create(const char* api, bool isFloating) noexcept {
 	// nothing is, which is the point of putting the notify line over it.
 	wave->setIgnoresMouseEvents(true, false);
 	app->addChild(wave.get());
+	wave->setVisible(impl_->scopeWanted());
 	// The scope draws the character the engine is building, and a preview changes which sounds are in
 	// it — so it repaints for the same reason the circle does.
 	impl_->watches_.push_back(impl_->previewWatchers.watch(wave.get()));

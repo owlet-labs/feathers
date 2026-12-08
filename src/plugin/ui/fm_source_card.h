@@ -30,6 +30,7 @@
 
 #include <array>
 #include <memory>
+#include <string>
 #include <vector>
 
 // THE FM SOURCE'S CARD — an oscillator as an ordinary card in a chain. The wave is the picture and the control (four handles: Sine, Triangle, Saw, Square), the pitch is four value boxes (Oct, Semi, Coarse,
@@ -46,6 +47,24 @@
 // IN AN FM LANE (`setPlace`) a second column holds the two WARP SLOTS: each a box that picks the type and the lane heard ("PM from B"), and its Amount. Outside an FM lane there is nothing to hear, and the column is not there.
 
 namespace feathers::ui {
+
+/// WHETHER A LANE'S SOUND CAN BE ROUTED INTO AN EARLIER LANE'S OSCILLATOR, and where not, why: what a warp's Amount greys by and says.
+struct FmLaneSend {
+	enum class State : uint8_t {
+		Sends,
+		NothingThere,  ///< no oscillator and no device that makes sound
+		OscillatorOff, ///< its Oscillator is switched off and nothing else makes sound
+		BusDevice,     ///< `device` does not run per note
+		Latent,        ///< `device` delays the signal
+	};
+	State state = State::NothingThere;
+	bool post = false;       ///< what is sent is the lane's output after its devices, not the Oscillator itself
+	bool oscillator = false; ///< the lane has an Oscillator (whose Level then scales a post send)
+	bool hasPoly = false;    ///< `device` has a Poly switch to turn on
+	std::string device;
+	friend bool operator==(const FmLaneSend&, const FmLaneSend&) = default;
+};
+using FmLaneSends = std::array<FmLaneSend, 4>;
 
 class FmSourceCard final : public FxCard {
 public:
@@ -87,8 +106,8 @@ public:
 	/// HOW TALL THE WARP COLUMN IS: two slots, each a box and an Amount.
 	[[nodiscard]] static float warpColumnHeight() { return kSlotHeadHeight + kTopPad + static_cast<float>(fx::fmsource::kWarpSlots) * (kKindHeight + 4.0f + kCellHeight + kRowGap); }
 
-	/// **WHERE THE OSCILLATOR STANDS**: its FM lane (0..3), or -1 for none; `heard`: bit i set when lane i holds an oscillator that can be heard.
-	void setPlace(int lane, unsigned heard);
+	/// **WHERE THE OSCILLATOR STANDS**: its FM lane (0..3), or -1 for none; `sends`: what each lane can send to the ones before it.
+	void setPlace(int lane, const FmLaneSends& sends);
 	[[nodiscard]] int laneForTest() const noexcept { return lane_; }
 	[[nodiscard]] FmWarpBox* warpBoxForTest(size_t slot) const { return warpBox_[slot].get(); }
 	[[nodiscard]] Knob* warpAmountForTest(size_t slot) const { return warpAmount_[slot].get(); }
@@ -126,7 +145,9 @@ private:
 	std::array<std::unique_ptr<Knob>, fx::fmsource::kWarpSlots> warpAmount_;
 	std::array<bool, fx::fmsource::kWarpSlots> amountLive_ {};
 	int lane_ = -1;
-	unsigned heard_ = 0;
+	FmLaneSends sends_ {};
+	/// The two Amounts' tooltips as their place has them (`WarpAmountControl`).
+	std::array<std::string, fx::fmsource::kWarpSlots> amountSays_ {};
 	uint32_t laidWarps_ = 0;
 	ModState* mod_ = nullptr;
 	EditHistory* history_ = nullptr;

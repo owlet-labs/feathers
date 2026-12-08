@@ -83,6 +83,11 @@ public:
 	/// two answers, so neither has to be inferred from the other.
 	size_t cellCount() const noexcept { return cells_.size(); }
 
+	/// WHETHER THE CONTROLS THAT ACT ONLY THROUGH THE TERRAIN'S CHARACTER ARE DRAWN: every cell but Voice Level and Level. An engine that builds nothing from the
+	/// character takes them off the row (hidden, not greyed); the two that stay keep their places.
+	void setCharacterShown(bool shown);
+	[[nodiscard]] bool characterShown() const noexcept { return characterShown_; }
+
 	/// The mock's footer padding, `12px 20px 16px`, around the knob column.
 	static constexpr float kPadX = 20.0f;
 	static constexpr float kPadTop = 12.0f;
@@ -106,6 +111,9 @@ private:
 	visage::Bounds gammaCell_;
 	/// EVERY CELL IN ROW ORDER, knobs and the coordinate box alike — the layout walks this.
 	std::vector<visage::Frame*> cells_;
+	/// Those of them `setCharacterShown` takes away.
+	std::vector<visage::Frame*> characterCells_;
+	bool characterShown_ = true;
 	/// The one knob whose enablement is a function of the patch rather than of the build — the
 	/// master scale. Null never: the ctor sets it while building the row.
 	Knob* masterWidth_ = nullptr;

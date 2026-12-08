@@ -387,6 +387,21 @@ bool WaveDisplay::refresh() {
 	return true;
 }
 
+bool WaveDisplay::drawsWhatPlays(OscType engine) noexcept {
+	switch (engine) {
+	case OscType::Morph:
+	case OscType::Stair:
+	case OscType::V5:
+	case OscType::Resonate:
+	case OscType::BasicShapes: return true;
+	case OscType::Additive:
+	case OscType::Pluck:
+	case OscType::Fm:
+	case OscType::kCount: break;
+	}
+	return false;
+}
+
 int WaveDisplay::partialsDrawnAt(size_t points) {
 	return static_cast<int>(std::min<size_t>(static_cast<size_t>(partials::kMaxPartials), points / 4));
 }

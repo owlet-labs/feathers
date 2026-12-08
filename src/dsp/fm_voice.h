@@ -145,10 +145,44 @@ public:
 	void setSplit(uint8_t mask) noexcept { splitMask_ = mask; }
 	/// **WHAT `slot` HAS ADDED AT ITS LOUDEST** since the last call (level and master applied, read once per host sample, before decimation), for a meter. 0 for a slot that adds nothing.
 	[[nodiscard]] float takeSlotPeak(int slot) noexcept { return std::exchange(slotPeak_[static_cast<size_t>(slot)], 0.0f); }
+	/// WHERE THE SLOTS KEPT APART GO, for a call in stages (`renderSplit*` set them themselves). `slotRight` may be null (mono).
+	void setSplitOutputs(float* const slotLeft[kSlots], float* const slotRight[kSlots]);
 	void renderSplitMono(float* mix, float* const slotOut[kSlots], int n);
 	void renderSplitStereo(float* left, float* right, float* const slotLeft[kSlots], float* const slotRight[kSlots], int n);
 
+	/// **ONE CALL IN STAGES.** `renderMono`/`renderStereo`/`renderSplit*` are `beginCall`, `renderSlots(kSlots - 1, 0)` and `endCall`. A caller that must do something between slots (run a lane's devices on a
+	/// slot that a later slot takes from) renders the slots in stages: `beginCall` once (the ramp, the masks, the mips: what is per call), `renderSlots(hi, lo)` as often as it likes over ranges that
+	/// together go from the highest slot down to 0, each slot once and in that order, then `endCall` once (the decimation and the silent tail). The result is the call's, to the bit, however the slots were staged.
+	/// `beginCall` returns false for a call of fewer than four host samples (nothing then is rendered, and the other two do nothing). `n` is cut to a multiple of four, at most `kMaxHost`.
+	bool beginCall(float* left, float* right, int n, bool stereo, bool split);
+	void renderSlots(int hi, int lo);
+	void endCall();
+
+	/// **A MODULATOR FROM OUTSIDE.** Slots in `mask` take their signal from the caller, not from the kernel: the caller's finished output of that slot (a lane's devices after it), at the inner rate.
+	/// Such a slot is used when a used slot takes from it, is never rendered here, and is read before any buffer of the kernel's own. Set it between calls, not during one.
+	/// GIVE IT A KIND OTHER THAN Off (Basic at Level 0 will do): the routes from an Off slot are dropped when the controls are taken.
+	void setExternalSenders(uint8_t mask) noexcept { extMask_ = mask; }
+	/// Between `beginCall` and the `renderSlots` that reach a receiver of `slot`: its signal for this call, `4 n` samples (`n` as `beginCall` cut it), one channel for both ears. The pointer is read until `endCall`.
+	/// THE SLOPE BOUND stands in for the sender's frequency in the receivers' mip and 70 kHz scale: deviation = FM index x the most the signal moves in one inner step x the inner rate.
+	/// It must not depend on how the host cut its blocks, so it is measured over WINDOWS of `kExtWindow` host samples counted from the voice's own start (a call never straddles one: `beginCall`
+	/// cuts it at the edge, and `hostRoomInWindow` says how many samples are left), and the bound in force for a window is the LARGEST STEP OF THE WINDOW BEFORE IT, whole. So it lags the signal by
+	/// one window (32 host samples, 0.67 ms at 48 kHz) and is zero for the first window of a note; in return every call inside a window, however short, uses the same bound.
+	void setExternal(int slot, const float* m4x);
+	static constexpr int kExtWindow = 32;
+	[[nodiscard]] int hostRoomInWindow() const noexcept { return kExtWindow - windowPos_; }
+	/// TEST ONLY: the most the external signal of `slot` moved in one inner step this call, and the deviation (Hz) the last call took for the receiver `slot`'s mip and scale.
+	[[nodiscard]] float externalSlopeForTest(int slot) const { return call_.extSlope[static_cast<size_t>(slot)]; }
+	[[nodiscard]] double deviationForTest(int slot) const { return lastDeviation_[static_cast<size_t>(slot)]; }
+
+	/// **A SLOT KEPT APART, TAKEN WHILE THE CALL RUNS**: after `renderSlots` has rendered `slot` (in the split mask), its decimated signal is written to its split output now, so a caller can run devices on it before the slots
+	/// below are rendered (a slot from outside that is also kept apart: the caller's devices make its modulator). `endCall` does the same for every slot not taken. A slot in `setExternalSenders` is rendered
+	/// by the kernel only if it is also kept apart.
+	void finishSlot(int slot);
+
 private:
+	void decimateApart(size_t slot);
+	void refreshReceiver(int to);
+	void resetExternal();
 	struct SlotLive {
 		Kind kind = Kind::Off;
 		ShapesWeights w {};
@@ -168,7 +202,43 @@ private:
 	};
 	[[nodiscard]] Live liveOf(const Controls& c) const;
 	void render(float* left, float* right, int n, bool stereo, bool split = false);
+	/// WHAT ONE CALL KEEPS BETWEEN ITS STAGES: its size and masks, what each slot is this call, and the buffers the slots render into (members, so a call in stages and the voice itself allocate nothing).
+	struct CallState {
+		bool active = false;
+		bool stereo = false;
+		bool wide = false;
+		bool steady = true;
+		int n = 0;
+		int inner = 0;
+		uint8_t splitMask = 0;
+		uint8_t fmMask = 0;
+		uint8_t arMask = 0;
+		float* left = nullptr;
+		float* right = nullptr;
+		std::array<Kind, kSlots> kind {};
+		std::array<bool, kSlots> used {};
+		std::array<bool, kSlots> source {};
+		std::array<bool, kSlots> dep {};
+		std::array<float, kSlots> scale { 1.0f, 1.0f, 1.0f, 1.0f };
+		std::array<int, kSlots> mip {};
+		uint8_t extMask = 0;
+		uint8_t apartDone = 0; // the slots kept apart whose signal `finishSlot` has already decimated
+		std::array<double, kSlots> freqHz {};
+		std::array<double, kSlots> devBase {}; // the deviation from the slots rendered here, Hz
+		std::array<const float*, kSlots> extPtr {};
+		std::array<float, kSlots> extSlope {};
+		alignas(16) std::array<std::array<std::array<float, kMaxInner>, 2>, kSlots> buf {}; // [slot][ear]
+		alignas(16) std::array<float, kMaxInner> mixL {}, mixR {};
+		alignas(16) std::array<std::array<float, kMaxInner>, kSlots> slotMixL {}, slotMixR {};
+	};
+	CallState call_;
 	uint8_t splitMask_ = 0;
+	uint8_t extMask_ = 0;
+	std::array<float, kSlots> extLast_ {}; // the last inner sample of each external signal, so the slope is measured across calls
+	std::array<float, kSlots> extWindowMax_ {}; // the largest step so far in the window under way
+	std::array<float, kSlots> extBound_ {};     // the largest step of the window before: the bound in force
+	int windowPos_ = 0;                         // host samples into the window
+	std::array<double, kSlots> lastDeviation_ {};
 	std::array<float, kSlots> slotPeak_ {};
 	std::array<float*, kSlots> splitOutL_ {};
 	std::array<float*, kSlots> splitOutR_ {};

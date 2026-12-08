@@ -162,6 +162,26 @@ inline constexpr device::Descriptor kDescriptor {
 /// cannot build a source.
 [[nodiscard]] std::vector<uint8_t> defaultBody(const device::Catalogue& catalogue);
 
+/// **CAN A LANE SEND ITS SOUND TO AN EARLIER LANE** (as FM, AM or ring, the routes a Warp slot makes), and by which road. NATIVE: the lane's own Oscillator and nothing after it, the kernel's own hand-off at four times the
+/// rate. POST: the signal after the lane's devices (an Oscillator with devices after it, or a generator device in its place), handed over at the host rate and upsampled by the receiver, which costs a delay of about
+/// 25 inner samples. REFUSED: the routes from the lane are inert (the receiver hears no modulation from it), for a `SendRefusal` reason.
+enum class SendPath : uint8_t { Native, Post, Refused };
+enum class SendRefusal : uint8_t {
+	None,
+	BusDevice,   ///< a device after the Oscillator (or any device of a generator lane) that does not run per voice: no Poly switch, or Poly off
+	Latent,      ///< a device of the lane that declares a latency per voice
+	NoGenerator, ///< the lane has no Oscillator and no device that makes sound of its own
+};
+struct CanSend {
+	SendPath path = SendPath::Refused;
+	SendRefusal reason = SendRefusal::NoGenerator;
+	friend bool operator==(const CanSend&, const CanSend&) = default;
+};
+/// WHAT LANE `lane` CAN SEND, as the last block's drain found its devices (a lane's Poly switches are read there); a lane that does not exist is Refused for NoGenerator. Safe to call from any thread: it reads a cached word.
+[[nodiscard]] CanSend canSend(const void* storage, size_t lane) noexcept;
+/// TEST ONLY: how many host samples lane `lane`'s post tap has delivered since the holder was built (0 for a lane that sends natively or not at all).
+[[nodiscard]] long postTapForTest(const void* storage, size_t lane) noexcept;
+
 /// TEST ONLY: record outer voice `voice`'s joint render's applied value of `what` at every host sample into `out` (null stops). See `fmx::Voice::traceForTest`.
 void traceForTest(void* storage, size_t voice, fmx::Probe what, int index, std::vector<float>* out);
 

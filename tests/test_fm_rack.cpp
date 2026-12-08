@@ -621,3 +621,282 @@ TEST_CASE("fm rack: slots kept apart under Width are each ear's own, and a sourc
 		REQUIRE(tail[static_cast<size_t>(i)] == 0.0f);
 	}
 }
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// A LANE SENDS TO THE LANES BEFORE IT: native (the kernel's own Oscillator and nothing after it), post (its signal after its devices, at the host rate), or refused.
+#include "dsp/halfband.h"
+
+namespace {
+
+/// A GENERATOR, the simplest sound-making device: it adds a constant to what comes in, per voice. Its tags say what it is.
+struct Gen {
+	float level = 0.5f;
+};
+Gen& genAt(void* s) { return *static_cast<Gen*>(s); }
+constexpr std::array<feathers::device::ParamDesc, 2> kGenParams { {
+    { "poly", "Poly", 0.0, 1.0, 1.0, true, feathers::device::Unit::Number, {}, /*modulatable=*/true },
+    { "level", "Level", -1.0, 1.0, 0.5, false, feathers::device::Unit::Number, {} },
+} };
+constexpr feathers::device::AudioOps kGenOps {
+	.stateBytes = sizeof(Gen),
+	.stateAlign = alignof(Gen),
+	.construct = [](void* s) { new (s) Gen {}; },
+	.destruct = [](void* s) { genAt(s).~Gen(); },
+	.prepare = [](void*, double, int) {},
+	.reset = [](void*) {},
+	.setSlot = nullptr,
+	.setFields = [](void* s, const float* f, size_t n) { genAt(s).level = n > 1 ? f[1] : 0.0f; },
+	.processStereo =
+	    [](void* s, float* l, float* r, int frames) {
+		    for (int i = 0; i < frames; ++i) {
+			    l[i] += genAt(s).level;
+			    r[i] += genAt(s).level;
+		    }
+	    },
+};
+constexpr const char* kGenTags[] = { "generator" };
+const feathers::device::Descriptor kGenDesc {
+	.traits = { .tag = "genP", .name = "Gen P", .hasCard = false, .hasExpanded = false, .perVoiceControl = 0, .tags = kGenTags },
+	.params = kGenParams,
+	.outputs = {},
+	.audio = &kGenOps,
+};
+/// THE GAIN, declaring a latency per voice.
+const feathers::device::Descriptor kLatentDesc {
+	.traits = { .tag = "latentP", .name = "Latent P", .hasCard = false, .hasExpanded = false, .perVoiceControl = 0, .latentPerVoice = true },
+	.params = kGainParams,
+	.outputs = {},
+	.audio = &kGainOps,
+};
+const feathers::device::Descriptor* findAll(void*, const char* tag) {
+	if (feathers::device::sameTag(tag, fs::kTraits.tag)) {
+		return &fs::kDescriptor;
+	}
+	if (feathers::device::sameTag(tag, kGainDesc.traits.tag)) {
+		return &kGainDesc;
+	}
+	if (feathers::device::sameTag(tag, kGenDesc.traits.tag)) {
+		return &kGenDesc;
+	}
+	return feathers::device::sameTag(tag, kLatentDesc.traits.tag) ? &kLatentDesc : nullptr;
+}
+const feathers::device::Catalogue kAll { nullptr, &findAll };
+
+struct SendHolder : HolderWithGain {
+	explicit SendHolder(size_t voices = 4) : HolderWithGain(voices) { fr::kContainerOps.adopt(storage, kAll); }
+	DeviceInstanceId generator(size_t lane, float level) {
+		feathers::rack::RackBridge* b = fr::laneOf(storage, lane)->bridge();
+		const DeviceInstanceId id = b->addDevice(kGenDesc.traits.tag);
+		REQUIRE(id != kNoInstance);
+		b->setField(id, 0, 1.0f);
+		b->setField(id, 1, level);
+		b->drain();
+		return id;
+	}
+	/// A GAIN WITH ITS POLY SWITCH AS GIVEN (off: it runs on the bus), or the latent kind.
+	DeviceInstanceId gainWith(size_t lane, float g, bool poly, bool latent = false) {
+		feathers::rack::RackBridge* b = fr::laneOf(storage, lane)->bridge();
+		const DeviceInstanceId id = b->addDevice(latent ? kLatentDesc.traits.tag : kGainDesc.traits.tag);
+		REQUIRE(id != kNoInstance);
+		b->setField(id, 0, poly ? 1.0f : 0.0f);
+		b->setField(id, 1, g);
+		b->drain();
+		return id;
+	}
+	fr::CanSend sendOf(size_t lane) const { return fr::canSend(storage, lane); }
+};
+
+constexpr int kSend = 2048;
+constexpr float kIndex = 0.3f;
+
+/// A takes FM from B at kIndex (a warp slot), A a sine at full level, nothing else.
+fs::Settings receiverA(float phase = 0.0f, float index = kIndex) {
+	fs::Settings a;
+	a.level = 1.0f;
+	a.phase = phase;
+	if (index != 0.0f) {
+		a.warp[0] = { 1, index / fs::kWarpTypes[1].fullScale, fs::kWarpSourceLaneA + 1 };
+	}
+	return a;
+}
+
+bool close(const std::vector<float>& x, const std::vector<float>& y, float tol, size_t from = 0) {
+	for (size_t i = from; i < x.size(); ++i) {
+		if (!(std::abs(x[i] - y[i]) <= tol)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+double rmsOf(const std::vector<float>& x, size_t from) {
+	double e = 0.0;
+	for (size_t i = from; i < x.size(); ++i) {
+		e += static_cast<double>(x[i]) * static_cast<double>(x[i]);
+	}
+	return std::sqrt(e / static_cast<double>(x.size() - from));
+}
+
+} // namespace
+
+TEST_CASE("fm rack: a generator in lane B is a post sender: its constant c moves A by I c cycles, as the lane's signal restated, and the tap is counted") {
+	const float c = 0.5f;
+	SendHolder h;
+	h.seat(0, receiverA());
+	h.generator(1, c);
+	std::vector<float> got = h.play(0, 57.0f, kSend, 64);
+	for (float& v : got) {
+		v -= c; // the generator's own signal is lane B's output, and is added to the voice as any lane's is
+	}
+	CHECK(h.sendOf(1) == fr::CanSend { fr::SendPath::Post, fr::SendRefusal::None });
+	CHECK(h.sendOf(0) == fr::CanSend { fr::SendPath::Native, fr::SendRefusal::None });
+	CHECK(fr::postTapForTest(h.storage, 1) >= kSend);
+	CHECK(fr::postTapForTest(h.storage, 1) <= kSend + 3); // ceil4 run-ahead, no more
+	CHECK(fr::postTapForTest(h.storage, 0) == 0);
+	// THE EXPECTED: A with the offset as its start phase (the upsampler has settled; the generator's constant reaches A at once, its filter's ringing is gone by sample 512).
+	SendHolder base;
+	base.seat(0, receiverA(kIndex * c, 0.0f));
+	const std::vector<float> want = base.play(0, 57.0f, kSend, 64);
+	CHECK(close(got, want, 2.0e-5f, 1024));
+	// THE TAP IS AFTER THE LANE'S DEVICES: a quarter from the generator through a gain of 2 sends 0.5.
+	SendHolder viaGain;
+	viaGain.seat(0, receiverA());
+	viaGain.generator(1, 0.25f);
+	viaGain.gain(1, 2.0f);
+	std::vector<float> got2 = viaGain.play(0, 57.0f, kSend, 64);
+	for (float& v : got2) {
+		v -= c; // 0.25 x 2
+	}
+	CHECK(close(got2, want, 2.0e-5f, 1024));
+	// NON-VACUOUS: the offset moves A (I c = 0.15 cycles).
+	SendHolder none;
+	none.seat(0, receiverA(0.0f, 0.0f));
+	CHECK(!close(got, none.play(0, 57.0f, kSend, 64), 0.1f, 512));
+}
+
+TEST_CASE("fm rack: a bare Oscillator in B is native, bit for bit the voice's own hand-off, with no tap; a unity device after it makes it a post sender, within the delay the post road costs") {
+	const fs::Settings a = receiverA();
+	fs::Settings b;
+	b.coarse = 12.0f;
+	b.level = 1.0f;
+	// NATIVE: today's joint pass, to the bit (the oracle is the voice itself).
+	Joint j;
+	j.slot = { &a, &b, nullptr, nullptr };
+	j.route[0][0] = kIndex;
+	SendHolder native;
+	native.set(j.holder);
+	native.seat(0, routed(j, 0));
+	native.seat(1, routed(j, 1));
+	const std::vector<float> nat = native.play(0, 57.0f, kSend, 64);
+	CHECK(native.sendOf(1) == fr::CanSend { fr::SendPath::Native, fr::SendRefusal::None });
+	CHECK(fr::postTapForTest(native.storage, 1) == 0);
+	CHECK(same(std::vector<float>(nat.begin(), nat.begin() + kTotal), referenceJoint(j, 57.0f, 0).first));
+	// POST: a unity per-voice gain after B's Oscillator.
+	SendHolder post;
+	post.set(j.holder);
+	post.seat(0, routed(j, 0));
+	post.seat(1, routed(j, 1));
+	post.gain(1, 1.0f);
+	const std::vector<float> got = post.play(0, 57.0f, kSend, 64);
+	CHECK(post.sendOf(1) == fr::CanSend { fr::SendPath::Post, fr::SendRefusal::None });
+	CHECK(fr::postTapForTest(post.storage, 1) >= kSend);
+	// WHAT THE ROAD COSTS: B's modulation arrives about 130 us late (25 to 26 inner samples: the lane's decimator and the receiver's upsampler). A is a sine at 220 Hz taking B (440 Hz, amplitude 1) at index I,
+	// so the phase error is I 2 pi f_B d at its largest, and the output differs from native by A's rms times the sine of that, over root two... restated here as an rms.
+	std::vector<float> diff(got.size());
+	for (size_t i = 0; i < got.size(); ++i) {
+		diff[i] = got[i] - nat[i];
+	}
+	const double measured = rmsOf(diff, 512);
+	// restated: A (a sine at 220 Hz, index I) taking B (a sine at 440 Hz) as it was `delay` earlier, against taking it on time; the rms of the difference over the same samples.
+	const auto predicted = [&](double delay) {
+		double e = 0.0;
+		for (size_t i = 512; i < got.size(); ++i) {
+			const double t = static_cast<double>(i) / kRate;
+			const double w = 2.0 * 3.14159265358979323846;
+			const double d = std::sin(w * 220.0 * t + w * kIndex * std::sin(w * 440.0 * t)) - std::sin(w * 220.0 * t + w * kIndex * std::sin(w * 440.0 * (t - delay)));
+			e += d * d;
+		}
+		return std::sqrt(e / static_cast<double>(got.size() - 512));
+	};
+	MESSAGE("post vs native rms residual " << measured << ", restated for 130 us: " << predicted(130e-6));
+	CHECK(measured == doctest::Approx(predicted(130e-6)).epsilon(0.05));
+	CHECK(predicted(0.0) == 0.0);
+	CHECK(measured > 0.2); // it is the delay's difference, not nothing
+}
+
+TEST_CASE("fm rack: a lane that cannot send is refused for its reason, and its routes are inert: A hears nothing from it, never stale data") {
+	SendHolder none;
+	none.seat(0, receiverA(0.0f, 0.0f));
+	const std::vector<float> plain = none.play(0, 57.0f, kSend, 64);
+	fs::Settings b;
+	b.coarse = 12.0f;
+	b.level = 0.0f;
+	const struct {
+		const char* name;
+		fr::SendRefusal reason;
+		int kind; // 0 bus gain after an Oscillator, 1 latent gain after an Oscillator, 2 a gain and no source, 3 an empty lane
+	} cases[] = { { "bus", fr::SendRefusal::BusDevice, 0 }, { "latent", fr::SendRefusal::Latent, 1 }, { "no generator", fr::SendRefusal::NoGenerator, 2 }, { "empty", fr::SendRefusal::NoGenerator, 3 } };
+	for (const auto& k : cases) {
+		CAPTURE(k.name);
+		SendHolder h;
+		h.seat(0, receiverA());
+		if (k.kind <= 1) {
+			h.seat(1, b);
+			h.gainWith(1, 1.0f, k.kind == 1, k.kind == 1);
+		}
+		else if (k.kind == 2) {
+			h.gainWith(1, 1.0f, true);
+		}
+		const std::vector<float> got = h.play(0, 57.0f, kSend, 64);
+		CHECK(h.sendOf(1) == fr::CanSend { fr::SendPath::Refused, k.reason });
+		CHECK(fr::postTapForTest(h.storage, 1) == 0);
+		CHECK(same(got, plain)); // the route is inert: A is the plain sine, to the bit
+	}
+	// NON-VACUOUS: the same route from a lane that can send moves A.
+	SendHolder live;
+	live.seat(0, receiverA());
+	live.seat(1, [] { fs::Settings s; s.coarse = 12.0f; s.level = 1.0f; return s; }());
+	CHECK(!close(live.play(0, 57.0f, kSend, 64), plain, 0.05f, 512));
+}
+
+TEST_CASE("fm rack: a post sender sounds the same bit for bit whatever the host cuts, and two notes each get their own sender signal") {
+	fs::Settings b;
+	b.coarse = 12.0f;
+	b.level = 1.0f;
+	const auto make = [&](SendHolder& h) {
+		h.seat(0, receiverA(0.0f, 0.6f));
+		h.seat(1, b);
+		h.gain(1, 1.0f);
+	};
+	SendHolder first;
+	make(first);
+	const std::vector<float> want = first.play(0, 57.0f, kSend, 256);
+	for (const int cut : { 1, 7, 64, 100 }) {
+		CAPTURE(cut);
+		SendHolder h;
+		make(h);
+		CHECK(same(h.play(0, 57.0f, kSend, cut), want));
+	}
+	// TWO NOTES: voice 0 at 57 and voice 1 at 64, played block by block together, are each what they are alone.
+	SendHolder together;
+	make(together);
+	together.setMaster(1.0f, true);
+	std::vector<float> l0(kSend, 0.0f), l1(kSend, 0.0f), r(kSend, 0.0f);
+	feathers::device::NoteContext n0, n1;
+	n0.pitchSemitones = 57.0f;
+	n0.gate = true;
+	n1.pitchSemitones = 64.0f;
+	n1.gate = true;
+	fr::kAudioOps.resetVoice(together.storage, 0);
+	fr::kAudioOps.resetVoice(together.storage, 1);
+	for (int at = 0; at < kSend; at += 32) {
+		fr::kAudioOps.beginPerVoiceBlock(together.storage);
+		fr::kAudioOps.processVoice(together.storage, 0, l0.data() + at, r.data() + at, 32, n0);
+		fr::kAudioOps.processVoice(together.storage, 1, l1.data() + at, r.data() + at, 32, n1);
+	}
+	SendHolder solo0, solo1;
+	make(solo0);
+	make(solo1);
+	CHECK(same(l0, solo0.play(0, 57.0f, kSend, 32)));
+	CHECK(same(l1, solo1.play(1, 64.0f, kSend, 32)));
+	CHECK(!same(l0, l1));
+}

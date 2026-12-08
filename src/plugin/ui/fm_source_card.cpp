@@ -75,10 +75,43 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 	};
 }
 
+namespace {
+
+/// A WARP'S AMOUNT, whose tooltip says what its place adds: why it is greyed, or what the modulation is.
+class WarpAmountControl final : public DeviceControl {
+public:
+	WarpAmountControl(backplane::DeviceHost& host, DeviceInstanceId device, size_t control, ModState* mod, EditHistory* history, const std::string& says)
+	    : DeviceControl(host, device, fsrc::kDescriptor, control, mod, history), says_(says) {}
+	[[nodiscard]] const char* tooltipOverride() const override { return says_.empty() ? nullptr : says_.c_str(); }
+
+private:
+	const std::string& says_;
+};
+
+/// WHY LANE `from` CANNOT BE A SOURCE, as something to do about it.
+std::string refusalOf(const FmLaneSend& send, int from) {
+	const std::string lane = std::string("lane ") + static_cast<char>('A' + from);
+	switch (send.state) {
+	case FmLaneSend::State::NothingThere: return lane + " has nothing that makes sound";
+	case FmLaneSend::State::OscillatorOff: return "turn the Oscillator in " + lane + " on to use it as a source";
+	case FmLaneSend::State::BusDevice:
+		return send.hasPoly ? "turn Poly on for " + send.device + " in " + lane + " to use it as a source"
+		                    : "remove " + send.device + " from " + lane + " to use it as a source: it cannot run per note";
+	case FmLaneSend::State::Latent: return "remove " + send.device + " from " + lane + " to use it as a source: it delays the signal";
+	case FmLaneSend::State::Sends: break;
+	}
+	return {};
+}
+
+} // namespace
+
 DeviceControl& FmSourceCard::control(fsrc::Param p) const {
 	const size_t i = static_cast<size_t>(p);
 	if (controls_[i] == nullptr) {
-		controls_[i] = std::make_unique<DeviceControl>(host_, device_, fsrc::kDescriptor, i, mod_, history_);
+		const bool first = p == fsrc::Param::Warp1Amount;
+		controls_[i] = first || p == fsrc::Param::Warp2Amount
+		                   ? std::make_unique<WarpAmountControl>(host_, device_, i, mod_, history_, amountSays_[first ? 0 : 1])
+		                   : std::make_unique<DeviceControl>(host_, device_, fsrc::kDescriptor, i, mod_, history_);
 	}
 	return *controls_[i];
 }
@@ -129,12 +162,12 @@ float FmSourceCard::laneExtent(float cross) const {
 	return FxCard::laneExtent(cross) + (lane_ >= 0 && laneAxis() == LaneAxis::Horizontal ? kWarpWidth : 0.0f);
 }
 
-void FmSourceCard::setPlace(int lane, unsigned heard) {
-	if (lane == lane_ && heard == heard_) {
+void FmSourceCard::setPlace(int lane, const FmLaneSends& sends) {
+	if (lane == lane_ && sends == sends_) {
 		return;
 	}
 	lane_ = lane;
-	heard_ = heard;
+	sends_ = sends;
 	layOut();
 	redraw();
 }
@@ -164,9 +197,20 @@ void FmSourceCard::layOutWarps(bool open) {
 		warpBox_[w]->setBounds(x, y, width, kKindHeight);
 		warpBox_[w]->setVisible(shown);
 		y += kKindHeight + 4.0f;
-		// AN AMOUNT IS LIVE ONLY WHERE THE ENGINE HEARS IT: a type, a later lane that holds an oscillator, and not PM into a Noise (which has no phase).
+		// AN AMOUNT IS LIVE ONLY WHERE THE ENGINE HEARS IT: a type, a later lane that can send, and not PM into a Noise (which has no phase).
 		const int from = lane_ >= 0 ? fsrc::warpSourceLane({ type, 0.0f, input, 0.0f }, static_cast<size_t>(lane_)) : -1;
-		amountLive_[w] = type != 0 && from >= 0 && (heard_ & (1u << from)) != 0u && !(kind == 1 && fsrc::kWarpTypes[type].route == fsrc::WarpRoute::Pm);
+		const FmLaneSend* send = type != 0 && from >= 0 ? &sends_[static_cast<size_t>(from)] : nullptr;
+		amountLive_[w] = send != nullptr && send->state == FmLaneSend::State::Sends && !(kind == 1 && fsrc::kWarpTypes[type].route == fsrc::WarpRoute::Pm);
+		// WHAT ITS TOOLTIP ADDS. First, because a short tooltip stops at the first full stop.
+		amountSays_[w].clear();
+		if (send != nullptr && send->state != FmLaneSend::State::Sends) {
+			amountSays_[w] = refusalOf(*send, from);
+		}
+		else if (send != nullptr && send->post) {
+			const char letter = static_cast<char>('A' + from);
+			amountSays_[w] = std::string("Modulates with lane ") + letter + "'s output, slightly later" + (send->oscillator ? " and scaled by its Oscillator's Level" : "") + ". "
+			                 + fsrc::kDescriptor.params[at + 1].tooltip;
+		}
 		warpAmount_[w]->setBounds(x, y, width, kCellHeight);
 		warpAmount_[w]->setVisible(shown);
 		warpAmount_[w]->setEnabled(amountLive_[w]);

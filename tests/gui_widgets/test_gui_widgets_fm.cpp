@@ -50,7 +50,7 @@ struct Head {
 	void* storage = nullptr;
 	DeviceInstanceId id = kNoInstance;
 
-	/// `four`: an oscillator added to each of B, C (noise) and D (sub), silent, for the cases about the four slots together.
+	/// `four`: C's oscillator made noise and D's a sub, as the cases about the four kinds together want them; off, the lanes are the default patch's.
 	explicit Head(ParamBridge& b, bool four = true) : bridge(b) {
 		(void)bridge.provisionRoot(true); // made if the record has none
 		id = bridge.rootDevice();
@@ -64,8 +64,6 @@ struct Head {
 		REQUIRE(fr::kContainerOps.loadState(storage, body.data(), body.size()));
 		bridge.fxBodies().attach(id, storage);
 		for (size_t i = 1; four && i < fr::kLaneCount; ++i) {
-			REQUIRE(lane(i)->addDevice(fs::kTraits.tag) != kNoInstance);
-			lane(i)->drain();
 			setSource(i, fs::Param::Level, 0.0);
 			setSource(i, fs::Param::Kind, i == 2 ? 1.0 : i == 3 ? 2.0 : 0.0);
 			lane(i)->drain();
@@ -698,18 +696,6 @@ TEST_CASE("fm root: the bridge seats it in the root chain with the default body,
 	feathers::BridgeDeviceHost host(bridge);
 	const size_t enabled = static_cast<size_t>(fr::Param::Enabled);
 	CHECK(host.fieldAt(head, enabled) == 1.0f);
-	// THE DEFAULT BODY: four lanes, one source each; A sounds at full level, the others are at level zero, B basic, C noise and D sub.
-	{
-		Head running(bridge);
-		for (size_t lane = 0; lane < 4; ++lane) {
-			const DeviceInstanceId source = running.source(lane);
-			REQUIRE(source != kNoInstance);
-			CHECK(running.lane(lane)->chainLength() == 1);
-			CHECK(running.lane(lane)->fieldAt(source, static_cast<size_t>(fs::Param::Level)) == (lane == 0 ? 1.0f : 0.0f));
-			CHECK(running.lane(lane)->fieldAt(source, static_cast<size_t>(fs::Param::Kind)) == (lane == 2 ? 1.0f : lane == 3 ? 2.0f : 0.0f));
-			CHECK(running.lane(lane)->fieldAt(source, static_cast<size_t>(fs::Param::Enabled)) == 1.0f);
-		}
-	}
 	CHECK(bridge.provisionRoot(false));
 	CHECK(host.fieldAt(head, enabled) == 0.0f);
 	CHECK(bridge.rootDevice() == head); // switched off, not removed
@@ -981,4 +967,496 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 		shot.save(std::string(dir) + "/" + s.name + ".png");
 		editor.removeChild(&stage);
 	}
+}
+// ---- THE FOOTER'S WAVE SCOPE: drawn only under an engine whose cycle it shows ------------------------------------------------------------------------
+
+#include "plugin/synth.h"
+#include "plugin/ui/knob_tray.h"
+#include "plugin/ui/notify_tray.h"
+#include "plugin/ui/param_edit.h"
+#include "plugin/ui/header_bar.h"
+#include "plugin/ui/rail.h"
+#include "plugin/ui/stage_rail.h"
+#include "plugin/ui/wave_display.h"
+
+#include <complex>
+
+namespace {
+
+using feathers::OscType;
+
+/// Which engines the scope may be drawn for, said here apart from the code that decides it; the render case below holds the list to the sound.
+constexpr std::pair<OscType, bool> kScopeShown[] = { { OscType::Morph, true },        { OscType::Stair, true },     { OscType::V5, true },
+	                                                 { OscType::Resonate, true },     { OscType::BasicShapes, true }, { OscType::Additive, false },
+	                                                 { OscType::Pluck, false },       { OscType::Fm, false } };
+static_assert(std::size(kScopeShown) == static_cast<size_t>(OscType::kCount));
+
+template <class T>
+T* firstOf(visage::Frame* frame) {
+	for (visage::Frame* child : frame->children()) {
+		if (T* hit = dynamic_cast<T*>(child)) {
+			return hit;
+		}
+		if (T* below = firstOf<T>(child)) {
+			return below;
+		}
+	}
+	return nullptr;
+}
+
+struct FooterRig {
+	QuietGuiHost host;
+	ParamBridge bridge;
+	Gui gui { host, bridge };
+	feathers::ui::WaveDisplay* wave = nullptr;
+	feathers::ui::KnobTray* tray = nullptr;
+	feathers::ui::NotifyTray* notify = nullptr;
+
+	explicit FooterRig(OscType atOpen = OscType::V5) {
+		bridge.refresh();
+		pick(atOpen);
+		REQUIRE(Gui::isAvailable());
+		REQUIRE(gui.create(CLAP_WINDOW_API_X11, false));
+		REQUIRE(gui.setSize(Gui::kLogicalWidth, Gui::kLogicalHeight));
+		wave = firstOf<feathers::ui::WaveDisplay>(gui.root());
+		tray = firstOf<feathers::ui::KnobTray>(gui.root());
+		// The readout is the editor's own child; the preset toast is the same class, added after it.
+		for (visage::Frame* child : gui.root()->children()) {
+			for (visage::Frame* inner : child->children()) {
+				if (notify == nullptr) {
+					notify = dynamic_cast<feathers::ui::NotifyTray*>(inner);
+				}
+			}
+			if (notify == nullptr) {
+				notify = dynamic_cast<feathers::ui::NotifyTray*>(child);
+			}
+		}
+		REQUIRE(wave != nullptr);
+		REQUIRE(tray != nullptr);
+		REQUIRE(notify != nullptr);
+		REQUIRE(notify != gui.presetToastForTest());
+	}
+	void pick(OscType engine) {
+		(void)writeParamAsEdit(bridge, static_cast<clap_id>(ParamId::OscType), static_cast<double>(engine), "Engine");
+	}
+	void page(feathers::ui::StageMode::Surface surface) {
+		auto* header = firstOf<feathers::ui::HeaderBar>(gui.root());
+		REQUIRE(header != nullptr);
+		header->showSurfaceForTest(surface);
+		(void)gui.tickForTest();
+	}
+	/// `shown`: the scope. `fullRow`: the knob row has all its controls.
+	void check(bool shown, bool fullRow = true) {
+		CHECK(wave->isVisible() == shown);
+		const float left = shown ? feathers::ui::KnobTray::kPadX + feathers::ui::WaveDisplay::kWidth : 0.0f;
+		CHECK(tray->x() == doctest::Approx(left));
+		// The readout stands in the footer's lower left where that is free (under the scope, or where the knobs are gone), and past the canvas's name where it is not.
+		const float foot = tray->y() + tray->height();
+		if (shown || !fullRow) {
+			CHECK(notify->x() == doctest::Approx(feathers::ui::NotifyTray::kInsetX));
+			CHECK(notify->y() + notify->height() == doctest::Approx(foot - feathers::ui::NotifyTray::kInsetY));
+		}
+		else {
+			CHECK(notify->x() == doctest::Approx(150.0f));
+			CHECK(notify->y() >= foot);
+			CHECK(notify->y() + notify->height() <= foot + feathers::ui::Rail::kCollapsedWidth);
+		}
+	}
+};
+
+} // namespace
+
+TEST_CASE("footer: the wave scope is shown under the engines it draws and gone under the rest, and a switch of engine re-decides") {
+	FooterRig rig;
+	const float right = rig.tray->x() + rig.tray->width();
+	rig.check(true);
+	rig.pick(OscType::Fm);
+	(void)rig.gui.tickForTest();
+	rig.check(false);
+	CHECK(rig.tray->x() + rig.tray->width() == doctest::Approx(right)); // the row grew into the room, its far end where it was
+	rig.pick(OscType::V5);
+	(void)rig.gui.tickForTest();
+	rig.check(true);
+	for (const auto& [engine, shown] : kScopeShown) {
+		CAPTURE(static_cast<int>(engine));
+		rig.pick(engine);
+		(void)rig.gui.tickForTest();
+		rig.check(shown);
+	}
+}
+
+TEST_CASE("footer: an editor opened on an engine the scope cannot draw opens without it") {
+	for (const OscType engine : { OscType::Fm, OscType::Additive, OscType::Pluck }) {
+		CAPTURE(static_cast<int>(engine));
+		FooterRig rig { engine };
+		rig.check(false);
+	}
+}
+
+TEST_CASE("footer: at the default patch the engines the scope is shown for play the cycle it draws, and the hidden ones do not") {
+	constexpr double rate = 48000.0;
+	constexpr int key = 48; // C3, the pitch the picture is drawn at
+	constexpr int harmonics = 40;
+	const double f0 = 440.0 * std::pow(2.0, (key - 69) / 12.0);
+	for (const auto& [engine, shown] : kScopeShown) {
+		if (engine == OscType::Fm) {
+			continue; // the FM voice sounds through the FM Rack, and the scope has no branch for it
+		}
+		CAPTURE(static_cast<int>(engine));
+		feathers::ParamSet params;
+		params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(engine));
+		ParamBridge bridge;
+		feathers::ui::WidgetRegistry registry;
+		feathers::ui::WaveDisplay wave { bridge, registry };
+		wave.setBounds(0.0f, 0.0f, feathers::ui::WaveDisplay::kWidth, feathers::ui::WaveDisplay::kHeight);
+		bridge.publish(params);
+		bridge.refresh();
+		wave.refresh();
+		const std::span<const float> curve = wave.curve();
+		REQUIRE(curve.size() > 1);
+
+		auto synth = std::make_unique<feathers::Synth>(params);
+		synth->activate(rate, 4096);
+		params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);
+		params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0); // a bare Synth has no bridge to route the strip envelope
+		synth->noteOn(0, key, 1, 1.0);
+		const size_t from = static_cast<size_t>(0.25 * rate), length = static_cast<size_t>(0.25 * rate);
+		std::vector<float> out, left(256), right(256);
+		while (out.size() < from + length) {
+			synth->render(left.data(), right.data(), 256);
+			for (size_t i = 0; i < left.size(); ++i) {
+				out.push_back(0.5f * (left[i] + right[i]));
+			}
+		}
+
+		// THE HARMONICS OF BOTH, then the best correlation over every start of the drawn cycle: 1 is the same waveform at any level.
+		std::complex<double> played[harmonics + 1] {}, drawn[harmonics + 1] {};
+		const size_t cycle = curve.size() - 1;
+		for (int h = 1; h <= harmonics; ++h) {
+			for (size_t i = 0; i < cycle; ++i) {
+				drawn[h] += static_cast<double>(curve[i]) * std::polar(1.0, -2.0 * std::numbers::pi * h * static_cast<double>(i) / static_cast<double>(cycle));
+			}
+			for (size_t i = 0; i < length; ++i) {
+				const double window = 0.5 - 0.5 * std::cos(2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(length));
+				played[h] += window * out[from + i] * std::polar(1.0, -2.0 * std::numbers::pi * h * f0 * static_cast<double>(i) / rate);
+			}
+		}
+		double pp = 0.0, dd = 0.0;
+		for (int h = 1; h <= harmonics; ++h) {
+			pp += std::norm(played[h]);
+			dd += std::norm(drawn[h]);
+		}
+		REQUIRE(pp > 0.0);
+		REQUIRE(dd > 0.0);
+		double best = -1.0;
+		for (int start = 0; start < 4096; ++start) {
+			double dot = 0.0;
+			for (int h = 1; h <= harmonics; ++h) {
+				dot += std::real(played[h] * std::conj(drawn[h]) * std::polar(1.0, 2.0 * std::numbers::pi * h * start / 4096.0));
+			}
+			best = std::max(best, dot / std::sqrt(pp * dd));
+		}
+		CAPTURE(best);
+		if (shown) {
+			CHECK(best > 0.98);
+		}
+		else {
+			CHECK(best < 0.8);
+		}
+	}
+}
+
+// ---- THE DEFAULT PATCH ------------------------------------------------------------------------------------------------------------------------------
+
+#include "fx/fmsource/fm_source_slot.h"
+
+TEST_CASE("fm default: every lane holds one Oscillator, a sine, A at full level and B to D at Level 0, and the kernel renders A alone") {
+	ParamBridge bridge;
+	Head head(bridge, false);
+	fmx::Controls controls;
+	for (size_t lane = 0; lane < fr::kLaneCount; ++lane) {
+		CAPTURE(lane);
+		REQUIRE(head.lane(lane)->chainLength() == 1);
+		const DeviceInstanceId source = head.source(lane);
+		REQUIRE(source != kNoInstance);
+		fs::Row row {};
+		for (size_t f = 0; f < row.size(); ++f) {
+			row[f] = head.lane(lane)->fieldAt(source, f);
+		}
+		const auto at = [&](fs::Param p) { return row[static_cast<size_t>(p)]; };
+		CHECK(at(fs::Param::Enabled) == 1.0f);
+		CHECK(at(fs::Param::Kind) == 0.0f); // Basic Shapes
+		CHECK(at(fs::Param::Sine) == 1.0f);
+		CHECK(at(fs::Param::Triangle) == 0.0f);
+		CHECK(at(fs::Param::Saw) == 0.0f);
+		CHECK(at(fs::Param::Square) == 0.0f);
+		CHECK(at(fs::Param::Level) == (lane == 0 ? 1.0f : 0.0f));
+		for (size_t w = 0; w < 4; ++w) {
+			CHECK(row[static_cast<size_t>(fs::Param::Warp1Type) + 4 * w] == 0.0f); // nothing routed
+		}
+		controls.slot[lane] = fs::slotControlsOf(fs::stateOf(row, row.size()));
+	}
+	// WHAT THAT COSTS: a slot out of the mix that reaches nothing is not rendered, so a default note pays for one oscillator.
+	const auto rendered = [](const fmx::Controls& c) {
+		auto voice = std::make_unique<fmx::Voice>();
+		voice->setSampleRate(48000.0);
+		voice->setControls(c);
+		voice->noteOn(220.0, 1u);
+		std::array<float, 64> out {};
+		voice->renderMono(out.data(), static_cast<int>(out.size()));
+		return std::array<bool, 4> { voice->renderedForTest(0), voice->renderedForTest(1), voice->renderedForTest(2), voice->renderedForTest(3) };
+	};
+	CHECK(rendered(controls) == std::array<bool, 4> { true, false, false, false });
+	// NOT VACUOUS: B turned up is rendered.
+	fmx::Controls up = controls;
+	up.slot[1].level = 0.5f;
+	CHECK(rendered(up) == std::array<bool, 4> { true, true, false, false });
+}
+
+// ---- ADDING TO AN FM LANE ---------------------------------------------------------------------------------------------------------------------------
+
+#include "fx/eq/eq_types.h"
+#include "fx/filter/filter_types.h"
+#include "fx/harm/harm_types.h"
+#include "plugin/ui/device_menu.h"
+
+namespace {
+
+/// The rows filed under `heading` in a column's add menu; absent heading, no rows.
+std::vector<std::string> underHeading(feathers::ui::ChainColumn& column, const std::string& heading) {
+	visage::PopupMenu menu = column.addMenuForTest();
+	std::vector<std::string> rows;
+	for (const visage::PopupMenu& entry : menu.options()) {
+		if (entry.name().toUtf8() == heading) {
+			for (const visage::PopupMenu& row : entry.options()) {
+				rows.push_back(row.name().toUtf8());
+			}
+		}
+	}
+	return rows;
+}
+
+float polyOf(feathers::rack::RackBridge* lane, DeviceInstanceId id) { return lane->fieldAt(id, static_cast<size_t>(feathers::fx::harm::kTraits.perVoiceControl)); }
+
+} // namespace
+
+TEST_CASE("fm add menu: a lane with room for an oscillator leads with FM Oscillators, holding the Oscillator, which is not listed again below; Harm stays under Oscillators") {
+	FmFixture f;
+	f.stage.selectSlotForTest(1);
+	f.stage.update();
+	feathers::ui::ChainColumn* column = f.stage.columnForTest(1);
+	REQUIRE(column != nullptr);
+	const std::string oscillator = fs::kTraits.name, harm = feathers::fx::harm::kTraits.name;
+	const auto holds = [](const std::vector<std::string>& rows, const std::string& name) { return std::count(rows.begin(), rows.end(), name); };
+	// THE LANE HOLDS ITS OSCILLATOR: none is offered, so there is no such heading.
+	CHECK(underHeading(*column, "FM Oscillators").empty());
+	f.head.lane(1)->removeDevice(f.head.source(1));
+	f.head.lane(1)->drain();
+	f.stage.update();
+	visage::PopupMenu menu = column->addMenuForTest();
+	REQUIRE(!menu.options().empty());
+	CHECK(menu.options().front().name().toUtf8() == "FM Oscillators");
+	CHECK(underHeading(*column, "FM Oscillators") == std::vector<std::string> { oscillator });
+	CHECK(holds(underHeading(*column, "Oscillators"), oscillator) == 0);
+	CHECK(holds(underHeading(*column, "Oscillators"), harm) == 1);
+}
+
+TEST_CASE("fm add: Harm added to a lane arrives with Poly on; an EQ arrives as it always does, and Harm added outside an FM lane arrives with Poly off") {
+	namespace harm = feathers::fx::harm;
+	namespace eq = feathers::fx::eq;
+	REQUIRE(harm::kTraits.perVoiceControl >= 0);
+	FmFixture f;
+	f.stage.selectSlotForTest(1);
+	f.stage.update();
+	feathers::ui::ChainColumn* column = f.stage.columnForTest(1);
+	REQUIRE(column != nullptr);
+	feathers::rack::RackBridge* b = f.head.lane(1);
+	const DeviceInstanceId made = column->addDevice(harm::kTraits.tag);
+	REQUIRE(made != kNoInstance);
+	b->drain();
+	CHECK(polyOf(b, made) == 1.0f);
+
+	// AN EFFECT IS LEFT AS IT COMES: every field of a lane's new EQ is the field of one added with no FM lane in sight.
+	const DeviceInstanceId inLane = column->addDevice(eq::kTraits.tag);
+	REQUIRE(inLane != kNoInstance);
+	b->drain();
+	const DeviceInstanceId plain = f.head.lane(2)->addDevice(eq::kTraits.tag);
+	REQUIRE(plain != kNoInstance);
+	f.head.lane(2)->drain();
+	const device::Descriptor* described = b->descriptorFor(eq::kTraits.tag);
+	REQUIRE(described != nullptr);
+	for (size_t i = 0; i < described->params.size(); ++i) {
+		CAPTURE(i);
+		CHECK(b->fieldAt(inLane, i) == f.head.lane(2)->fieldAt(plain, i));
+	}
+
+	// AN EFFECT THAT HAS A POLY SWITCH keeps it off: only a sound-maker is switched on the way in.
+	namespace filter = feathers::fx::filter;
+	REQUIRE(filter::kTraits.perVoiceControl >= 0);
+	const DeviceInstanceId filtered = column->addDevice(filter::kTraits.tag);
+	REQUIRE(filtered != kNoInstance);
+	b->drain();
+	CHECK(b->fieldAt(filtered, static_cast<size_t>(filter::kTraits.perVoiceControl)) == 0.0f);
+
+	// THE SAME COLUMN CLASS OVER A CHAIN THAT IS NOT AN FM LANE.
+	feathers::ui::ChainColumn other(*f.head.lane(3), f.registry, f.mod, f.history, &f.tray);
+	const DeviceInstanceId outside = other.addDevice(harm::kTraits.tag);
+	REQUIRE(outside != kNoInstance);
+	f.head.lane(3)->drain();
+	CHECK(polyOf(f.head.lane(3), outside) == 0.0f);
+}
+
+TEST_CASE("footer: on FM's page only Voice Level and Level are drawn, where they were; Perform and every other engine keep the whole row, and a switch re-decides") {
+	using Surface = feathers::ui::StageMode::Surface;
+	FooterRig rig;
+	// THE ROW IN ITS ORDER: Path, Pos X, Pos Y, Relief, Gamma, Weather, Width, then the two that stay.
+	const auto cells = rig.tray->children();
+	REQUIRE(cells.size() == 9);
+	for (const auto& [at, name] : { std::pair<size_t, const char*> { 7, "Voice Level" }, std::pair<size_t, const char*> { 8, "Level" } }) {
+		auto* knob = dynamic_cast<feathers::ui::Knob*>(cells[at]);
+		REQUIRE(knob != nullptr);
+		CHECK(std::string(knob->label()) == name);
+	}
+	const auto drawn = [&] {
+		std::vector<bool> out;
+		for (const visage::Frame* cell : cells) {
+			out.push_back(cell->isVisible());
+		}
+		return out;
+	};
+	const std::vector<bool> whole(9, true);
+	const std::vector<bool> cut { false, false, false, false, false, false, false, true, true };
+	rig.page(Surface::Explore);
+	CHECK(drawn() == whole);
+	rig.page(Surface::Perform);
+	rig.pick(OscType::Fm);
+	(void)rig.gui.tickForTest();
+	CHECK(drawn() == whole);
+	const float voiceX = cells[7]->x(), levelX = cells[8]->x(); // FM's whole row, as Perform has it
+	rig.page(Surface::Explore);
+	CHECK(drawn() == cut);
+	CHECK(cells[7]->x() == voiceX);
+	CHECK(cells[8]->x() == levelX);
+	rig.check(false, false);
+	rig.page(Surface::Perform);
+	CHECK(drawn() == whole);
+	rig.check(false, true);
+	rig.page(Surface::Explore);
+	CHECK(drawn() == cut);
+	rig.check(false, false);
+	for (const auto& [engine, scope] : kScopeShown) {
+		CAPTURE(static_cast<int>(engine));
+		rig.pick(engine);
+		(void)rig.gui.tickForTest();
+		CHECK(drawn() == (engine == OscType::Fm ? cut : whole));
+		rig.check(scope, engine != OscType::Fm);
+	}
+	// WITH THE STAGE CLOSED the page is still Explore's and no stage frame moves with the engine; from Additive the scope does not move either. The row has to notice for itself.
+	rig.pick(OscType::Additive);
+	(void)rig.gui.tickForTest();
+	rig.gui.stageRailForTest()->setCollapsed(true);
+	(void)rig.gui.tickForTest();
+	CHECK(drawn() == whole);
+	rig.pick(OscType::Fm);
+	(void)rig.gui.tickForTest();
+	CHECK(drawn() == cut);
+}
+
+// ---- WHICH LANES CAN BE A SOURCE ---------------------------------------------------------------------------------------------------------------------
+
+#include "fx/drum/drum_types.h"
+#include "plugin/ui/tooltip.h"
+
+namespace {
+
+/// A STAGE OVER A HOLDER THAT RUNS: the engine's verdict on a lane is of its last block.
+struct SendRig {
+	FmFixture f;
+	SendRig() {
+		fr::kContainerOps.setVoices(f.head.storage, 4);
+		fr::kAudioOps.prepare(f.head.storage, 48000.0, 256);
+		f.head.setSource(0, fs::Param::Warp1Type, 1.0); // PM
+		f.head.setSource(0, static_cast<fs::Param>(static_cast<size_t>(fs::Param::Warp1Type) + 2), static_cast<double>(fs::kWarpSourceLaneA + 1)); // from B
+		f.head.lane(0)->drain();
+	}
+	void block() {
+		for (size_t i = 0; i < fr::kLaneCount; ++i) {
+			f.head.lane(i)->drain();
+		}
+		fr::kAudioOps.beginPerVoiceBlock(f.head.storage);
+		f.stage.update();
+	}
+	/// Add to lane B by the lane's own (+).
+	DeviceInstanceId addToB(const char* tag) {
+		f.stage.selectSlotForTest(1);
+		f.stage.update();
+		feathers::ui::ChainColumn* column = f.stage.columnForTest(1);
+		REQUIRE(column != nullptr);
+		const DeviceInstanceId id = column->addDevice(tag);
+		REQUIRE(id != kNoInstance);
+		return id;
+	}
+	/// A's first warp as the card shows it now: whether its Amount takes a hand, and what hovering it says.
+	std::pair<bool, std::string> amount() {
+		block();
+		feathers::ui::FmSourceCard* card = f.card(0);
+		const feathers::ui::Knob* knob = card->warpAmountForTest(0);
+		CHECK(knob->enabled() == card->warpAmountLiveForTest(0));
+		return { knob->enabled(), feathers::ui::hoverText(*knob, { 1.0f, 1.0f }) };
+	}
+};
+
+bool says(const std::string& text, const char* what) { return text.find(what) != std::string::npos; }
+
+} // namespace
+
+TEST_CASE("fm send: Harm in lane B makes it a source for A's PM; with Harm's Poly off the Amount is greyed and says to turn it on; with B emptied it says B makes no sound") {
+	namespace harm = feathers::fx::harm;
+	SendRig rig;
+	// B'S OWN OSCILLATOR, nothing after it: heard, and nothing to add to the Amount's own words.
+	auto [live, text] = rig.amount();
+	CHECK(live);
+	CHECK(!says(text, "lane B"));
+	const DeviceInstanceId added = rig.addToB(harm::kTraits.tag);
+	std::tie(live, text) = rig.amount();
+	CHECK(live);
+	CHECK(says(text, "Modulates with lane B's output, slightly later and scaled by its Oscillator's Level"));
+	rig.f.head.lane(1)->setField(added, static_cast<size_t>(harm::kTraits.perVoiceControl), 0.0f);
+	std::tie(live, text) = rig.amount();
+	CHECK(!live);
+	CHECK(text == "turn Poly on for " + std::string(harm::kTraits.name) + " in lane B to use it as a source");
+	rig.f.head.lane(1)->setField(added, static_cast<size_t>(harm::kTraits.perVoiceControl), 1.0f);
+	CHECK(rig.amount().first);
+	// HARM ALONE, no Oscillator: still a source, and no Level to speak of.
+	rig.f.head.lane(1)->removeDevice(rig.f.head.source(1));
+	std::tie(live, text) = rig.amount();
+	CHECK(live);
+	CHECK(says(text, "Modulates with lane B's output, slightly later."));
+	CHECK(!says(text, "Level"));
+	rig.f.head.lane(1)->removeDevice(added);
+	std::tie(live, text) = rig.amount();
+	CHECK(!live);
+	CHECK(text == "lane B has nothing that makes sound");
+}
+
+TEST_CASE("fm send: a device with no Poly switch after B's Oscillator says to remove it; an Oscillator switched off says to turn it on; an effect alone makes no sound to send") {
+	namespace drum = feathers::fx::drumdevice;
+	namespace eq = feathers::fx::eq;
+	SendRig rig;
+	REQUIRE(drum::kTraits.perVoiceControl < 0);
+	const DeviceInstanceId added = rig.addToB(drum::kTraits.tag);
+	auto [live, text] = rig.amount();
+	CHECK(!live);
+	CHECK(text == "remove " + std::string(drum::kTraits.name) + " from lane B to use it as a source: it cannot run per note");
+	rig.f.head.lane(1)->removeDevice(added);
+	CHECK(rig.amount().first);
+	rig.f.head.setSource(1, fs::Param::Enabled, 0.0);
+	std::tie(live, text) = rig.amount();
+	CHECK(!live);
+	CHECK(text == "turn the Oscillator in lane B on to use it as a source");
+	rig.f.head.lane(1)->removeDevice(rig.f.head.source(1));
+	(void)rig.addToB(eq::kTraits.tag);
+	std::tie(live, text) = rig.amount();
+	CHECK(!live);
+	CHECK(text == "lane B has nothing that makes sound");
 }

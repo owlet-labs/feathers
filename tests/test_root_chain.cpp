@@ -451,10 +451,6 @@ Heard throughTheSynth(const Road& road) {
 		lane[3].level = 0.3f;
 		for (size_t i = 0; i < 4; ++i) {
 			rack::RackBridge* inner = fr::laneOf(surface, i)->bridge();
-			if (inner->chainLength() == 0) { // the default patch seats an oscillator in A alone
-				REQUIRE(inner->addDevice(fsrc::kTraits.tag) != kNoInstance);
-				inner->drain();
-			}
 			const DeviceInstanceId source = inner->deviceAtPosition(0);
 			const fsrc::Row row = fsrc::rowOf(lane[i]);
 			for (size_t f = 0; f < row.size(); ++f) {
@@ -481,10 +477,6 @@ Heard throughTheSynth(const Road& road) {
 	if (road.allOff) {
 		for (size_t i = 0; i < 4; ++i) {
 			rack::RackBridge* inner = fr::laneOf(surface, i)->bridge();
-			if (inner->chainLength() == 0) { // the default patch seats an oscillator in A alone
-				REQUIRE(inner->addDevice(fsrc::kTraits.tag) != kNoInstance);
-				inner->drain();
-			}
 			fsrc::Settings off;
 			off.enabled = false;
 						const fsrc::Row row = fsrc::rowOf(off);
@@ -875,12 +867,11 @@ TEST_CASE("fm rack, real devices: a lane with no oscillator is exact silence, re
 	const std::vector<float> dry = RealRack().samples();
 	const auto silent = [](const std::vector<float>& x) { return std::all_of(x.begin(), x.end(), [](float v) { return v == 0.0f; }); };
 	REQUIRE(!silent(dry));
-	// THE DEFAULT PATCH: one oscillator, in A; B to D are empty lanes.
+	// THE DEFAULT PATCH: one oscillator in every lane.
 	{
 		RealRack fresh;
-		CHECK(fresh.laneA()->chainLength() == 1);
-		for (size_t i = 1; i < fr::kLaneCount; ++i) {
-			CHECK(fr::laneOf(fresh.storage, i)->bridge()->chainLength() == 0);
+		for (size_t i = 0; i < fr::kLaneCount; ++i) {
+			CHECK(fr::laneOf(fresh.storage, i)->bridge()->chainLength() == 1);
 		}
 	}
 	RealRack rack;
@@ -1682,7 +1673,7 @@ TEST_CASE("fm: each Oscillator card's meter reads what its own oscillator adds w
 	const DeviceInstanceId first = a->deviceAtPosition(0);
 	a->setField(first, level, 0.5f);
 	a->drain();
-	const DeviceInstanceId second = b->addDevice(fsrc::kTraits.tag);
+	const DeviceInstanceId second = b->deviceAtPosition(0);
 	REQUIRE(second != kNoInstance);
 	b->setField(second, level, 0.25f);
 	b->drain();

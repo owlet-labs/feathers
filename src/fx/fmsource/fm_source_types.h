@@ -127,7 +127,7 @@ Row rowOf(const Settings& settings);
 /// THE SEED OF A NOTE'S NOISE STREAM: the voice and the note's pitch name it (never anything incidental), so a note plays the same noise on every pass.
 [[nodiscard]] uint32_t noiseSeedFor(size_t voice, float pitchSemitones);
 
-inline constexpr const char* kTags[] = { "generator", "fm", "oscillator" };
+inline constexpr const char* kTags[] = { "generator", "fm", "oscillator", "fm_native" };
 
 inline constexpr device::Traits kTraits {
 	.tag = "fmsrc",

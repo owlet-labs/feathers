@@ -60,6 +60,11 @@ class WaveDisplay : public visage::Frame {
 public:
 	WaveDisplay(ParamBridge& bridge, WidgetRegistry& registry);
 
+	/// WHETHER THE CYCLE THIS DRAWS IS THE ONE `engine` PLAYS. Where it is not, the footer does not show the picture at all:
+	/// Additive (the partials' magnitudes are drawn, under stand-in phases, so the waveform is another one), Pluck (a decaying string,
+	/// which no one cycle is) and FM (there is no branch for it). A new engine answers false until its picture is checked against a render.
+	[[nodiscard]] static bool drawsWhatPlays(OscType engine) noexcept;
+
 	void draw(visage::Canvas& canvas) override;
 
 	/// The mock's `#wave{width:300px;height:74px}`.

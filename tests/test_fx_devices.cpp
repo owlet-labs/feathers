@@ -1868,7 +1868,7 @@ TEST_CASE("EVERY audio device: the tail reaches exact silence, or is named as on
 		if (device::sameTag(desc->traits.tag, fx::fmsource::kTraits.tag)) {
 			// **AN FM SOURCE GENERATES: WITH LEVEL UP IT SOUNDS FOR EVER, BY DESIGN, AND SAYS SO**, as Noise does. At Level 0 nothing is added and the
 			// silence is exact once the level's ramp has been heard going down.
-			CHECK_MESSAGE(lastNonZeroBlock == silentBlocks - 1, "an FM Source at Level > 0 fell silent");
+			CHECK_MESSAGE(lastNonZeroBlock == silentBlocks - 1, "an Oscillator at Level > 0 fell silent");
 			CHECK(holdsAtEnd);
 			DeviceRow quietRow = row;
 			quietRow.field[static_cast<size_t>(fx::fmsource::Param::Level)] = 0.0f;

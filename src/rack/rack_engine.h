@@ -1255,6 +1255,15 @@ public:
 	/// clock `beginBlock` was handed. AUDIO THREAD, between `beginBlock` and `endBlock`.
 	void processBus(float* left, float* right, int frames);
 
+	/// **ONE SIGNAL THAT JOINS THE CHAIN PARTWAY** (a generator its holder renders): added right after the device at engine slot `after` in each following pass (`processVoice` or `processBus`), whether or not that device runs in that
+	/// pass, so the devices before it are handed what they were and the devices after it hear it. A pass that never reaches the slot adds it at its end. The pointers advance by each pass's frames (a caller may cut one buffer into several
+	/// passes). Null `left` clears it. AUDIO THREAD; the pointers live until cleared.
+	void setInjection(size_t after, const float* left, const float* right) noexcept {
+		injectAfter_ = after;
+		injectL_ = left;
+		injectR_ = right != nullptr ? right : left;
+	}
+
 	/// THE BLOCK ENDS. Anything the drain parked while it ran becomes reapable. AUDIO THREAD.
 	void endBlock() noexcept;
 
@@ -2250,6 +2259,11 @@ private:
 	bool fanPlanned_ = false;                   ///< this bus pass planned its weights
 	bool fanRestStart_ = false;                 ///< the rest instance starts being heard this chunk: its state is from before
 	bool fanRunOpen_ = false;
+	/// The signal `setInjection` holds, and the slot it joins after.
+	size_t injectAfter_ = 0;
+	const float* injectL_ = nullptr;
+	const float* injectR_ = nullptr;
+	void inject(float* left, float* right, int frames) noexcept;
 	bool fanRestAlone_ = false;                 ///< no note sounds or ramps: the run is the bus devices' own road
 	uint32_t perVoiceLatency_ = 0;
 	const float* sideL_ = nullptr;

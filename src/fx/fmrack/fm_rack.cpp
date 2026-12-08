@@ -139,7 +139,52 @@ public:
 		}
 	}
 
-	/// **THE FIRST FM SOURCE OF A LANE, ITS INSTANCE FOR `voice`** — the row the slot is made from, as the engine last resolved it for that voice. Null for a lane with none (that slot is Off).
+	/// WHERE A LANE'S ENGINE KEEPS ITS FIRST OSCILLATOR, or `kNoSlot`: the slot's signal joins the lane's chain right after it.
+	[[nodiscard]] size_t sourceSlot(size_t laneIndex) const {
+		const rack::InnerChain* c = lane(laneIndex);
+		if (c == nullptr) {
+			return rack::RackEngine::kNoSlot;
+		}
+		const rack::RackEngine& engine = c->engine();
+		for (size_t position = 0; position < engine.chainLength(); ++position) {
+			const size_t at = engine.deviceAtPosition(position);
+			if (at != rack::RackEngine::kNoSlot) {
+				const device::Descriptor* d = engine.slotAtLane(at).desc.load(std::memory_order_acquire);
+				if (d != nullptr && device::sameTag(d->traits.tag, fmsource::kTraits.tag)) {
+					return at;
+				}
+			}
+		}
+		return rack::RackEngine::kNoSlot;
+	}
+
+	/// **EVERY OSCILLATOR IN A LANE IS THE HOLDER'S TO RENDER, SO NONE ADDS ANYTHING ITSELF**: the first is its slot's row; another (only a loaded state can put one there) is silent.
+	void slaveSources(size_t laneIndex) {
+		rack::InnerChain* c = lane(laneIndex);
+		if (c == nullptr) {
+			return;
+		}
+		const rack::RackEngine& engine = c->engine();
+		for (size_t position = 0; position < engine.chainLength(); ++position) {
+			const size_t at = engine.deviceAtPosition(position);
+			if (at == rack::RackEngine::kNoSlot) {
+				continue;
+			}
+			const rack::Slot& slot = engine.slotAtLane(at);
+			const device::Descriptor* d = slot.desc.load(std::memory_order_acquire);
+			if (d == nullptr || !device::sameTag(d->traits.tag, fmsource::kTraits.tag)) {
+				continue;
+			}
+			if (slot.storage != nullptr) {
+				fmsource::setSlaved(slot.storage.get(), true);
+			}
+			for (const auto& voice : slot.voices) {
+				fmsource::setSlaved(voice.get(), true);
+			}
+		}
+	}
+
+	/// **THE FIRST OSCILLATOR OF A LANE, ITS INSTANCE FOR `voice`** — the row the slot is made from, as the engine last resolved it for that voice. Null for a lane with none (that slot is Off).
 	[[nodiscard]] void* sourceInstance(size_t laneIndex, size_t voice, bool* engineOn = nullptr) {
 		rack::InnerChain* c = lane(laneIndex);
 		if (c == nullptr) {
@@ -180,7 +225,6 @@ public:
 			c.slot[i] = fmsource::offSlot();
 			bool on = true;
 			if (void* instance = sourceInstance(i, voice, &on); instance != nullptr) {
-				fmsource::setSlaved(instance, true);
 				const fmsource::Settings& s = fmsource::settingsOf(instance);
 				if (s.enabled && on) {
 					c.slot[i] = fmsource::slotControlsOf(s);
@@ -238,8 +282,17 @@ public:
 				if (!splitLane_[i]) {
 					continue;
 				}
+				// THE SLOT'S SIGNAL ENTERS THE LANE'S CHAIN AT THE OSCILLATOR'S OWN PLACE: the devices before it are handed silence.
 				if (perVoice[i]) {
+					std::copy_n(sl[i], n, feedL_.data());
+					std::fill_n(sl[i], n, 0.0f);
+					if (sr[i] != nullptr) {
+						std::copy_n(sr[i], n, feedR_.data());
+						std::fill_n(sr[i], n, 0.0f);
+					}
+					lane(i)->engine().setInjection(sourceSlot(i), feedL_.data(), sr[i] != nullptr ? feedR_.data() : nullptr);
 					lane(i)->processVoice(voice, sl[i], sr[i], n, note);
+					lane(i)->engine().setInjection(rack::RackEngine::kNoSlot, nullptr, nullptr);
 				}
 				// A LANE WITH BUS DEVICES (no Poly road, or Poly off) takes the slot's signal, after its per-voice devices, into the slot's own bus: all voices' slot sum, which the bus stage runs through those devices.
 				// ... HELD, NOT SUMMED YET: the host applies the voice's own gain (its level, its attack and release edge, its steal fade) after this call and reports it (`voiceApplied`), and the slot's signal joins the bus at that gain, as the rest of the voice does.
@@ -263,7 +316,7 @@ public:
 		}
 	}
 
-	/// HOW MANY OF A LANE'S DEVICES BESIDE ITS SOURCE RUN ON THE BUS THIS BLOCK (not per voice): a device with no Poly road, or Poly off. Valid after the lane's `beginPerVoiceBlock`.
+	/// HOW MANY OF A LANE'S DEVICES AFTER ITS SOURCE RUN ON THE BUS THIS BLOCK (not per voice): a device with no Poly road, or Poly off. Valid after the lane's `beginPerVoiceBlock`.
 	[[nodiscard]] size_t busDeviceCount(size_t laneIndex) const {
 		const rack::InnerChain* c = lane(laneIndex);
 		if (c == nullptr) {
@@ -283,7 +336,7 @@ public:
 			if (!source && d != nullptr && device::sameTag(d->traits.tag, fmsource::kTraits.tag)) {
 				source = true;
 			}
-			else if (d != nullptr && !slot.polyThisBlock) {
+			else if (source && d != nullptr && !slot.polyThisBlock) { // after the oscillator: one before it is handed silence on the plain road
 				++bus;
 			}
 		}
@@ -319,7 +372,7 @@ public:
 		}
 	}
 
-	/// HOW MANY DEVICES A LANE HOLDS BESIDE ITS SOURCE (the first FM Source in it).
+	/// HOW MANY DEVICES A LANE HOLDS AFTER ITS SOURCE (the first oscillator in it).
 	[[nodiscard]] size_t postDeviceCount(size_t laneIndex) const {
 		const rack::InnerChain* c = lane(laneIndex);
 		if (c == nullptr) {
@@ -338,7 +391,7 @@ public:
 			if (!source && d != nullptr && device::sameTag(d->traits.tag, fmsource::kTraits.tag)) {
 				source = true;
 			}
-			else {
+			else if (source) {
 				++others;
 			}
 		}
@@ -351,6 +404,8 @@ public:
 		maxFrames_ = std::max(maxFrames, 1);
 		scratchL_.assign(static_cast<size_t>(maxFrames_), 0.0f);
 		scratchR_.assign(static_cast<size_t>(maxFrames_), 0.0f);
+		feedL_.assign(static_cast<size_t>(maxFrames_), 0.0f);
+		feedR_.assign(static_cast<size_t>(maxFrames_), 0.0f);
 		for (size_t i = 0; i < kLaneCount; ++i) {
 			slotL_[i].assign(static_cast<size_t>(maxFrames_), 0.0f);
 			slotR_[i].assign(static_cast<size_t>(maxFrames_), 0.0f);
@@ -397,9 +452,12 @@ public:
 			int done = 0;
 			while (done < frames) {
 				const int n = std::min(frames - done, maxFrames_);
-				std::copy_n(busL_[i].data() + done, n, scratchL_.data());
-				std::copy_n(busR_[i].data() + done, n, scratchR_.data());
+				// THE SLOT'S SUM ENTERS AT THE OSCILLATOR'S PLACE, as each voice's does.
+				std::fill_n(scratchL_.data(), n, 0.0f);
+				std::fill_n(scratchR_.data(), n, 0.0f);
+				c->engine().setInjection(sourceSlot(i), busL_[i].data() + done, busR_[i].data() + done);
 				c->process(scratchL_.data(), scratchR_.data(), n);
+				c->engine().setInjection(rack::RackEngine::kNoSlot, nullptr, nullptr);
 				for (int k = 0; k < n; ++k) {
 					left[done + k] += scratchL_[static_cast<size_t>(k)];
 					if (right != nullptr) {
@@ -441,6 +499,9 @@ private:
 	std::vector<uint8_t> startPending_;
 	std::vector<float> scratchL_;
 	std::vector<float> scratchR_;
+	/// A SLOT'S SIGNAL ON ITS WAY INTO ITS LANE'S CHAIN at the oscillator's place (`RackEngine::setInjection`).
+	std::vector<float> feedL_;
+	std::vector<float> feedR_;
 };
 
 FmRack& at(void* storage) { return *static_cast<FmRack*>(storage); }
@@ -457,7 +518,8 @@ std::vector<uint8_t> defaultBody(const device::Catalogue& catalogue) {
 	ops.construct(storage);
 	kContainerOps.adopt(storage, catalogue);
 	bool ok = true;
-	for (size_t lane = 0; lane < kLaneCount && ok; ++lane) {
+	// ONE OSCILLATOR, IN LANE A: the init patch sounds, and every lane is an ordinary lane from there (B to D start empty).
+	for (size_t lane = 0; lane < 1 && ok; ++lane) {
 		rack::RackBridge* bridge = laneOf(storage, lane) != nullptr ? laneOf(storage, lane)->bridge() : nullptr;
 		const DeviceInstanceId id = bridge != nullptr ? bridge->addDevice(fmsource::kTraits.tag) : kNoInstance;
 		if (id == kNoInstance) {
@@ -465,8 +527,7 @@ std::vector<uint8_t> defaultBody(const device::Catalogue& catalogue) {
 			break;
 		}
 		fmsource::Settings s;
-		s.kind = lane == 2 ? 1 : lane == 3 ? 2 : 0;
-		s.level = lane == 0 ? 1.0f : 0.0f;
+		s.level = 1.0f;
 		const fmsource::Row row = fmsource::rowOf(s);
 		for (size_t i = 0; i < row.size(); ++i) {
 			bridge->setField(id, i, row[i]);
@@ -519,6 +580,7 @@ const device::AudioOps kAudioOps {
 	        bool any = false;
 	        for (size_t i = 0; i < kLaneCount; ++i) {
 		        h.perVoice[i] = h.state.enabled && h.lane(i) != nullptr && h.lane(i)->beginPerVoiceBlock();
+		        h.slaveSources(i); // after the lane's drain, so a device adopted this block is slaved before it can render
 		        any = any || h.perVoice[i];
 	        }
 	        h.beginSlotBuses();

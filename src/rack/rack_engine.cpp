@@ -4182,11 +4182,20 @@ void RackEngine::processVoice(size_t voice, float* left, float* right, int frame
 	// IN CHAIN ORDER, through the order `beginBlock` acquired — among the per-voice devices, which is
 	// the order the lane has always run them in.
 	const OrderSnapshot& order = orderSnapshot_[blockFront_];
+	bool joined = injectL_ == nullptr;
+	bool joinDue = false;
 	for (const ChainOrder& path : order.chain) {
 		for (size_t step = 0; step < path.count; ++step) {
 			const size_t i = path.at(step);
 			if (i >= slots_.size()) {
 				continue;
+			}
+			if (joinDue) {
+				inject(left, right, frames);
+				joinDue = false;
+			}
+			if (!joined && i == injectAfter_) {
+				joined = joinDue = true;
 			}
 			Slot& slot = slots_[i];
 			if (!slot.takesVoices || slot.fanThisBlock) { // a fan-out runs at its place in the bus pass, over the shared signal
@@ -4210,6 +4219,24 @@ void RackEngine::processVoice(size_t voice, float* left, float* right, int frame
 				continue;
 			}
 			runVoiceInstance(slot, i, *d, voice, left, right, frames, handed);
+		}
+	}
+	if (joinDue || !joined) {
+		inject(left, right, frames);
+	}
+	if (injectL_ != nullptr) {
+		injectL_ += frames;
+		injectR_ += frames;
+	}
+}
+
+void RackEngine::inject(float* left, float* right, int frames) noexcept {
+	for (int k = 0; k < frames; ++k) {
+		left[k] += injectL_[k];
+	}
+	if (right != nullptr) {
+		for (int k = 0; k < frames; ++k) {
+			right[k] += injectR_[k];
 		}
 	}
 }
@@ -4544,11 +4571,26 @@ void RackEngine::processBus(float* left, float* right, int frames) {
 		}
 		fanPlanned_ = false;
 		fanRunOpen_ = false;
+		bool joined = injectL_ == nullptr;
+		bool joinDue = false;
+		const auto join = [&] {
+			if (fanRunOpen_) {
+				closeFanRun(left, right, frames); // the notes' copies were taken before the signal joined
+			}
+			inject(left, right, frames);
+			joinDue = false;
+		};
 		for (const ChainOrder& path : order.chain) {
 			for (size_t step = 0; step < path.count; ++step) {
 				const size_t i = path.at(step);
 				if (i >= slots_.size()) {
 					continue;
+				}
+				if (joinDue) {
+					join();
+				}
+				if (!joined && i == injectAfter_) {
+					joined = joinDue = true;
 				}
 				Slot& slot = slots_[i];
 				// ONE LOAD, HELD — see `beginBlock`.
@@ -4573,6 +4615,13 @@ void RackEngine::processBus(float* left, float* right, int frames) {
 			if (fanRunOpen_) {
 				closeFanRun(left, right, frames); // a chain's end collapses them too
 			}
+		}
+		if (joinDue || !joined) {
+			join();
+		}
+		if (injectL_ != nullptr) {
+			injectL_ += frames;
+			injectR_ += frames;
 		}
 		if (anyFanOut_ || fanPlanned_) {
 			commitFan();

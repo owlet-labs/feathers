@@ -26,6 +26,10 @@
 #include "fx/filter/filter_types.h"
 #include "dsp/fm_voice.h"
 #include "mod/dahdsr/dahdsr_types.h"
+#include "mod/follower/follower_types.h"
+#include "rack/rack_axes.h"
+#include "rack/rack_engine.h"
+#include "rack_endpoints.h"
 #include "fx/fmsource/fm_source_types.h"
 #include "plugin/editor_lanes.h"
 #include "plugin/synth.h"
@@ -1129,4 +1133,182 @@ TEST_CASE("fm: a per-note source of the strip (its envelope) into an oscillator'
 	CAPTURE(*std::min_element(first.begin(), first.end()));
 	CAPTURE(*std::max_element(first.begin(), first.end()));
 	CHECK(apart > 0.1f);
+}
+
+//------------------------------------------------------------------------------------------------//
+// PER-VOICE CELLS INSIDE A HOLDER'S LANE — a Poly modulator in the lane, a Poly destination in it.   //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+/// THE FM HOLDER AS THE DEFAULT PATCH SEATS IT, with lane A's oscillator at Level 0.5, and a Poly DAHDSR (attack one second) INSIDE LANE A routed into the oscillator's Level
+/// at 0.4. Two notes struck `apartBlocks` blocks apart; returns each voice's Level as the joint render applied it, per sample, for `voices` (0 then 1).
+struct LaneEnvelopeTrace {
+	std::vector<float> first;
+	std::vector<float> second;
+};
+
+LaneEnvelopeTrace laneEnvelopeOnOscillatorLevel(bool poly, int apartBlocks) {
+	namespace fsrc = feathers::fx::fmsource;
+	ParamSet params;
+	Synth synth { params };
+	synth.activate(48000.0, 4096);
+	params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm));
+	params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);
+	params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
+	params.setBase(static_cast<clap_id>(ParamId::VoiceCount), 8.0);
+	ParamBridge bridge;
+	synth.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge);
+	REQUIRE(bridge.provisionRoot(true));
+	const DeviceInstanceId root = bridge.rootDevice();
+	const auto sync = [&] {
+		(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+		(void)publishEditorLanes(bridge, params, synth);
+	};
+	sync();
+	void* surface = bridge.fxBodies().surfaceOf(root);
+	rack::RackBridge* lane = fr::laneOf(surface, 0)->bridge();
+	const DeviceInstanceId source = lane->deviceAtPosition(0);
+	const auto level = static_cast<size_t>(fsrc::Param::Level);
+	lane->setField(source, level, 0.5f);
+	lane->drain();
+	const DeviceInstanceId envelope = lane->addDevice(feathers::mod::dahdsr::kTraits.tag);
+	REQUIRE(envelope != kNoInstance);
+	lane->setField(envelope, static_cast<size_t>(feathers::mod::dahdsr::Param::Attack), 0.0f); // log2 seconds: one second
+	lane->setField(envelope, static_cast<size_t>(feathers::mod::dahdsr::Param::Poly), poly ? 1.0f : 0.0f);
+	lane->drain();
+	lane->setRouteAmount(feathers::backplane::Source::output(envelope, 0), feathers::backplane::Destination::control(source, level), 0.4f);
+	lane->drain();
+	sync();
+	std::vector<float> l(256), r(256);
+	LaneEnvelopeTrace out;
+	const auto run = [&](int blocks) {
+		for (int i = 0; i < blocks; ++i) {
+			(void)publishEditorLanes(bridge, params, synth);
+			synth.render(l.data(), r.data(), 256);
+		}
+	};
+	synth.noteOn(0, 57, 57, 1.0);
+	run(apartBlocks);
+	synth.noteOn(0, 64, 64, 1.0);
+	run(2);
+	fr::traceForTest(surface, 0, feathers::fmx::Probe::Level, 0, &out.first);
+	fr::traceForTest(surface, 1, feathers::fmx::Probe::Level, 0, &out.second);
+	run(100);
+	fr::traceForTest(surface, 0, feathers::fmx::Probe::Level, 0, nullptr);
+	fr::traceForTest(surface, 1, feathers::fmx::Probe::Level, 0, nullptr);
+	return out;
+}
+
+float widestGap(const std::vector<float>& a, const std::vector<float>& b) {
+	REQUIRE(a.size() == b.size());
+	float gap = 0.0f;
+	for (size_t i = 0; i < a.size(); ++i) {
+		gap = std::max(gap, std::abs(a[i] - b[i]));
+	}
+	return gap;
+}
+
+} // namespace
+
+TEST_CASE("fm lane: a Poly envelope INSIDE an oscillator's lane, routed to its Level, gives two notes struck apart their OWN values") {
+	// THE STRIP'S ENVELOPE DOES (the case above): voice 0 is 60 blocks (a third of a second, a third of the way up the one-second attack) ahead of voice 1.
+	// The same device placed in the lane must give the same two different values; one value for both is the gap.
+	const LaneEnvelopeTrace t = laneEnvelopeOnOscillatorLevel(true, 60);
+	REQUIRE(!t.first.empty());
+	CAPTURE(*std::max_element(t.first.begin(), t.first.end()));
+	CAPTURE(*std::max_element(t.second.begin(), t.second.end()));
+	CHECK(widestGap(t.first, t.second) > 0.1f);
+}
+
+TEST_CASE("fm lane: the same envelope with Poly off is one value for both notes, so the case above is not vacuous") {
+	const LaneEnvelopeTrace t = laneEnvelopeOnOscillatorLevel(false, 60);
+	REQUIRE(!t.first.empty());
+	CHECK(widestGap(t.first, t.second) < 0.02f);
+}
+
+namespace {
+
+/// A POLY FOLLOWER (Audio) AHEAD OF A POLY FILTER IN ONE ENGINE, the follower's output routed to the filter's cutoff: voice 0 carries a 3 kHz sine at 0.8, voice 1 at 0.3, so
+/// each voice's follower answers its own level and a per-voice cutoff differs between the two. Returns each voice's gain through the filter at the end (rms out / rms in).
+/// `tellNotes`: whether the host says which note each voice holds (`setVoiceNote`, then `writePerVoiceOutputs` after each tick), as the synth's lane and a Chain do, and an FM holder does not.
+struct VoiceGains {
+	double first = 0.0;
+	double second = 0.0;
+};
+
+VoiceGains followerIntoFilter(bool tellNotes) {
+	namespace ff = feathers::mod::follower;
+	namespace flt = feathers::fx::filter;
+	rack::RackEngine engine { rack::kRackAxes, hostCatalogue() };
+	engine.setVoices(2);
+	engine.prepare(48000.0, 4096);
+	const size_t tap = engine.addDevice(ff::kTraits.tag);
+	const size_t filter = engine.addDevice(flt::kTraits.tag);
+	REQUIRE(filter != rack::RackEngine::kNoSlot);
+	engine.setField(tap, static_cast<size_t>(ff::Param::Poly), 1.0f);
+	engine.setField(tap, static_cast<size_t>(ff::Param::Mode), static_cast<float>(ff::Mode::Audio));
+	engine.setField(tap, static_cast<size_t>(ff::Param::Detector), static_cast<float>(ff::Detector::Peak));
+	engine.setField(tap, static_cast<size_t>(ff::Param::Attack), static_cast<float>(ff::kAttackLog2Min));
+	engine.setField(tap, static_cast<size_t>(ff::Param::Release), static_cast<float>(ff::kReleaseLog2Min));
+	engine.setField(filter, static_cast<size_t>(flt::Param::Poly), 1.0f);
+	engine.setField(filter, static_cast<size_t>(flt::Param::Cutoff), static_cast<float>(std::log2(1000.0)));
+	engine.setRouteAmount(test::outputOf(engine, tap, 0), test::controlOf(engine, filter, static_cast<size_t>(flt::Param::Cutoff)), 1.0f);
+	if (tellNotes) {
+		engine.setVoiceNote(0, 11, 0, 60);
+		engine.setVoiceNote(1, 12, 0, 67);
+	}
+	constexpr size_t kBlock = 64;
+	std::array<std::array<float, kBlock>, 2> l {};
+	std::array<std::array<float, kBlock>, 2> r {};
+	std::array<double, 2> in {};
+	std::array<double, 2> out {};
+	const std::array<float, 2> amplitude { 0.8f, 0.3f };
+	device::NoteContext note;
+	size_t at = 0;
+	std::array<float, kBlock> bl {};
+	std::array<float, kBlock> br {};
+	for (int b = 0; b < 400; ++b) {
+		engine.beginBlock(static_cast<int>(kBlock), backplane::unknownBlock());
+		for (size_t v = 0; v < 2; ++v) {
+			for (size_t k = 0; k < kBlock; ++k) {
+				const auto x = static_cast<float>(amplitude[v] * std::sin(2.0 * 3.14159265358979323846 * 3000.0 * static_cast<double>(at + k) / 48000.0));
+				l[v][k] = x;
+				r[v][k] = x;
+			}
+			if (b >= 300) {
+				for (size_t k = 0; k < kBlock; ++k) {
+					in[v] += static_cast<double>(l[v][k]) * l[v][k];
+				}
+			}
+			engine.processVoice(v, l[v].data(), r[v].data(), static_cast<int>(kBlock), note);
+			if (b >= 300) {
+				for (size_t k = 0; k < kBlock; ++k) {
+					out[v] += static_cast<double>(l[v][k]) * l[v][k];
+				}
+			}
+		}
+		bl.fill(0.0f);
+		br.fill(0.0f);
+		engine.processBus(bl.data(), br.data(), static_cast<int>(kBlock));
+		engine.endBlock();
+		engine.tickModulators(static_cast<int>(kBlock), backplane::unknownBlock());
+		engine.writePerVoiceOutputs(); // after the tick, as the Synth does for its strip and a Chain does for its lane
+		at += kBlock;
+	}
+	return { std::sqrt(out[0] / in[0]), std::sqrt(out[1] / in[1]) };
+}
+
+} // namespace
+
+TEST_CASE("per-voice cells: told which note each voice holds, an engine gives a Poly filter a cutoff of ITS OWN voice's follower; not told, the two voices read one value") {
+	// A 3 kHz sine through a 1 kHz low-pass: the louder voice's follower opens the cutoff further, so its gain is higher.
+	const VoiceGains told = followerIntoFilter(true);
+	CAPTURE(told.first);
+	CAPTURE(told.second);
+	CHECK(told.first > told.second + 0.02);
+	const VoiceGains silent = followerIntoFilter(false);
+	CAPTURE(silent.first);
+	CAPTURE(silent.second);
+	CHECK(std::abs(silent.first - silent.second) < 1e-4);
 }

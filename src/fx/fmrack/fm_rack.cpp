@@ -233,7 +233,8 @@ public:
 			return { SendPath::Refused, SendRefusal::Latent };
 		}
 		if (bus) {
-			return { SendPath::Refused, SendRefusal::BusDevice };
+			// AN OSCILLATOR'S LANE KEEPS THE KERNEL'S OWN HAND-OFF (the sound it had before a lane could send after its devices): the lane's devices still run on its audio, the modulation is taken before them.
+			return osc ? CanSend { SendPath::Native, SendRefusal::None, SendNote::BeforeDevices } : CanSend { SendPath::Refused, SendRefusal::BusDevice };
 		}
 		return { SendPath::Post, SendRefusal::None };
 	}
@@ -241,7 +242,7 @@ public:
 	void refreshSendClasses() {
 		for (size_t i = 0; i < kLaneCount; ++i) {
 			const CanSend k = classifyLane(i);
-			sendClass_[i].store(static_cast<uint8_t>(static_cast<unsigned>(k.path) | (static_cast<unsigned>(k.reason) << 4)), std::memory_order_relaxed);
+			sendClass_[i].store(static_cast<uint8_t>(static_cast<unsigned>(k.path) | (static_cast<unsigned>(k.reason) << 4) | (static_cast<unsigned>(k.note) << 6)), std::memory_order_relaxed);
 		}
 	}
 	[[nodiscard]] CanSend sendClass(size_t laneIndex) const noexcept {
@@ -249,7 +250,7 @@ public:
 			return { SendPath::Refused, SendRefusal::NoGenerator };
 		}
 		const unsigned w = sendClass_[laneIndex].load(std::memory_order_relaxed);
-		return { static_cast<SendPath>(w & 0xFu), static_cast<SendRefusal>(w >> 4) };
+		return { static_cast<SendPath>(w & 0xFu), static_cast<SendRefusal>((w >> 4) & 0x3u), static_cast<SendNote>(w >> 6) };
 	}
 
 	/// WHERE A LANE'S ENGINE KEEPS ITS FIRST OSCILLATOR, or `kNoSlot`: the slot's signal joins the lane's chain right after it.

@@ -206,6 +206,9 @@ void FmSourceCard::layOutWarps(bool open) {
 		if (send != nullptr && send->state != FmLaneSend::State::Sends) {
 			amountSays_[w] = refusalOf(*send, from);
 		}
+		else if (send != nullptr && send->before) {
+			amountSays_[w] = "Modulation is taken before " + send->device + ". " + fsrc::kDescriptor.params[at + 1].tooltip;
+		}
 		else if (send != nullptr && send->post) {
 			const char letter = static_cast<char>('A' + from);
 			amountSays_[w] = std::string("Modulates with lane ") + letter + "'s output, slightly later" + (send->oscillator ? " and scaled by its Oscillator's Level" : "") + ". "

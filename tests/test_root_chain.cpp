@@ -1712,3 +1712,27 @@ TEST_CASE("fm: each Oscillator card's meter reads what its own oscillator adds w
 	CHECK(meter(a, first) < 0.01f);
 	CHECK(meter(b, second) < 0.01f);
 }
+
+TEST_CASE("fm rack, real devices, through the synth: a flat EQ after oscillators that send (four slots routed, a chord) is a null against no EQ, sample by sample") {
+	for (const int lanes : { 15, 14 }) {
+		CAPTURE(lanes);
+		Road road;
+		road.fourSlots = true;
+		road.notes = { 48, 55, 64 };
+		road.rate = 44100.0;
+		const Heard want = throughTheSynth(road);
+		road.eqLanes = lanes;
+		const Heard got = throughTheSynth(road);
+		REQUIRE(got.left.size() == want.left.size());
+		float peak = 0.0f;
+		float worst = 0.0f;
+		for (size_t i = 16384; i < want.left.size(); ++i) {
+			peak = std::max(peak, std::abs(want.left[i]));
+			worst = std::max({ worst, std::abs(got.left[i] - want.left[i]), std::abs(got.right[i] - want.right[i]) });
+		}
+		CAPTURE(peak);
+		CAPTURE(worst);
+		REQUIRE(peak > 0.02f);
+		CHECK(worst < 2.0e-3f * peak);
+	}
+}

@@ -61,6 +61,7 @@ struct FmLaneSend {
 	bool post = false;       ///< what is sent is the lane's output after its devices, not the Oscillator itself
 	bool oscillator = false; ///< the lane has an Oscillator (whose Level then scales a post send)
 	bool hasPoly = false;    ///< `device` has a Poly switch to turn on
+	bool before = false;     ///< sends, but what is sent is the Oscillator itself, taken ahead of `device`
 	std::string device;
 	friend bool operator==(const FmLaneSend&, const FmLaneSend&) = default;
 };

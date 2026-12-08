@@ -1410,7 +1410,7 @@ bool says(const std::string& text, const char* what) { return text.find(what) !=
 
 } // namespace
 
-TEST_CASE("fm send: Harm in lane B makes it a source for A's PM; with Harm's Poly off the Amount is greyed and says to turn it on; with B emptied it says B makes no sound") {
+TEST_CASE("fm send: Harm in lane B makes it a source for A's PM; with Harm's Poly off the modulation is taken before it, and with no Oscillator the Amount greys and says to turn Poly on") {
 	namespace harm = feathers::fx::harm;
 	SendRig rig;
 	// B'S OWN OSCILLATOR, nothing after it: heard, and nothing to add to the Amount's own words.
@@ -1423,8 +1423,9 @@ TEST_CASE("fm send: Harm in lane B makes it a source for A's PM; with Harm's Pol
 	CHECK(says(text, "Modulates with lane B's output, slightly later and scaled by its Oscillator's Level"));
 	rig.f.head.lane(1)->setField(added, static_cast<size_t>(harm::kTraits.perVoiceControl), 0.0f);
 	std::tie(live, text) = rig.amount();
-	CHECK(!live);
-	CHECK(text == "turn Poly on for " + std::string(harm::kTraits.name) + " in lane B to use it as a source");
+	CHECK(live);
+	CHECK(says(text, ("Modulation is taken before " + std::string(harm::kTraits.name) + ".").c_str()));
+	CHECK(!says(text, "slightly later"));
 	rig.f.head.lane(1)->setField(added, static_cast<size_t>(harm::kTraits.perVoiceControl), 1.0f);
 	CHECK(rig.amount().first);
 	// HARM ALONE, no Oscillator: still a source, and no Level to speak of.
@@ -1433,28 +1434,45 @@ TEST_CASE("fm send: Harm in lane B makes it a source for A's PM; with Harm's Pol
 	CHECK(live);
 	CHECK(says(text, "Modulates with lane B's output, slightly later."));
 	CHECK(!says(text, "Level"));
+	rig.f.head.lane(1)->setField(added, static_cast<size_t>(harm::kTraits.perVoiceControl), 0.0f);
+	std::tie(live, text) = rig.amount();
+	CHECK(!live);
+	CHECK(text == "turn Poly on for " + std::string(harm::kTraits.name) + " in lane B to use it as a source");
 	rig.f.head.lane(1)->removeDevice(added);
 	std::tie(live, text) = rig.amount();
 	CHECK(!live);
 	CHECK(text == "lane B has nothing that makes sound");
 }
 
-TEST_CASE("fm send: a device with no Poly switch after B's Oscillator says to remove it; an Oscillator switched off says to turn it on; an effect alone makes no sound to send") {
+TEST_CASE("fm send: a device with no Poly switch after B's Oscillator leaves the Amount live, saying the modulation is taken before it; an Oscillator switched off says to turn it on; that device alone says to remove it; an effect alone makes no sound to send") {
 	namespace drum = feathers::fx::drumdevice;
 	namespace eq = feathers::fx::eq;
 	SendRig rig;
 	REQUIRE(drum::kTraits.perVoiceControl < 0);
-	const DeviceInstanceId added = rig.addToB(drum::kTraits.tag);
+	REQUIRE(eq::kTraits.perVoiceControl < 0);
+	const DeviceInstanceId equaliser = rig.addToB(eq::kTraits.tag);
 	auto [live, text] = rig.amount();
-	CHECK(!live);
-	CHECK(text == "remove " + std::string(drum::kTraits.name) + " from lane B to use it as a source: it cannot run per note");
-	rig.f.head.lane(1)->removeDevice(added);
-	CHECK(rig.amount().first);
+	CHECK(live);
+	CHECK(says(text, ("Modulation is taken before " + std::string(eq::kTraits.name) + ".").c_str()));
+	CHECK(!says(text, "slightly later"));
+	CHECK(!says(text, "Poly"));
+	// THE ONE NAMED IS THE FIRST AFTER THE OSCILLATOR: what is sent is taken ahead of it.
+	const DeviceInstanceId drums = rig.addToB(drum::kTraits.tag);
+	CHECK(says(rig.amount().second, ("before " + std::string(eq::kTraits.name) + ".").c_str()));
+	rig.f.head.lane(1)->removeDevice(equaliser);
+	std::tie(live, text) = rig.amount();
+	CHECK(live);
+	CHECK(says(text, ("before " + std::string(drum::kTraits.name) + ".").c_str()));
+	// SWITCHED OFF, the Oscillator has nothing to hand over, whatever follows it.
 	rig.f.head.setSource(1, fs::Param::Enabled, 0.0);
 	std::tie(live, text) = rig.amount();
 	CHECK(!live);
 	CHECK(text == "turn the Oscillator in lane B on to use it as a source");
 	rig.f.head.lane(1)->removeDevice(rig.f.head.source(1));
+	std::tie(live, text) = rig.amount();
+	CHECK(!live);
+	CHECK(text == "remove " + std::string(drum::kTraits.name) + " from lane B to use it as a source: it cannot run per note");
+	rig.f.head.lane(1)->removeDevice(drums);
 	(void)rig.addToB(eq::kTraits.tag);
 	std::tie(live, text) = rig.amount();
 	CHECK(!live);

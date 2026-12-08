@@ -282,57 +282,47 @@ FmLaneSend FmStage::sendOf(int lane) const {
 	if (host == nullptr) {
 		return out;
 	}
-	out.oscillator = source_[l] != kNoInstance;
-	// WHAT STANDS AFTER THE OSCILLATOR (every device, in a lane with none): one before it is handed silence and sends nothing.
-	std::vector<std::pair<DeviceInstanceId, const device::Descriptor*>> after;
-	bool past = !out.oscillator, generator = false;
+	// THE SOUND-MAKER: the lane's Oscillator if it has one, else its first generator. Its output is what is sent, and the effects after it shape only what is heard.
+	const bool oscillator = source_[l] != kNoInstance;
+	DeviceInstanceId maker = source_[l];
+	const device::Descriptor* made = oscillator ? &fmsource::kDescriptor : nullptr;
+	bool past = false, effects = false;
 	for (size_t position = 0; position < host->chainLength(); ++position) {
 		const DeviceInstanceId id = host->deviceAtPosition(position);
-		if (id == kNoInstance) {
+		const device::Descriptor* d = id != kNoInstance ? host->descriptorOf(id) : nullptr;
+		if (d == nullptr) {
 			continue;
 		}
-		const device::Descriptor* d = host->descriptorOf(id);
-		if (past && d != nullptr) {
-			after.emplace_back(id, d);
-			generator = generator || declaresTag(*d, "generator");
+		if (past) {
+			effects = effects || (d->audio != nullptr && !d->traits.source);
 		}
-		past = past || id == source_[l];
+		else if (id == maker || (!oscillator && declaresTag(*d, "generator"))) {
+			maker = id;
+			made = d;
+			past = true;
+		}
 	}
-	out.post = !after.empty();
-	const bool oscillatorSounds = out.oscillator && kindOf(lane) != kOff;
-	if (!oscillatorSounds && !generator) {
-		out.state = out.oscillator ? State::OscillatorOff : State::NothingThere;
+	if (made == nullptr) {
+		return out;
+	}
+	if (oscillator && kindOf(lane) == kOff) {
+		out.state = State::OscillatorOff;
 		return out;
 	}
 	out.state = State::Sends;
+	out.device = made->traits.name;
+	out.before = effects;
 	// THE ENGINE'S VERDICT, as its last block found the lane. Before its first block it answers "nothing there" of every lane, which the record above already denies.
 	const fmrack::CanSend verdict = surface_ != nullptr ? fmrack::canSend(surface_, l) : fmrack::CanSend {};
-	if (verdict.note == fmrack::SendNote::BeforeDevices && !after.empty()) {
-		// THE OSCILLATOR'S OWN HAND-OFF, ahead of everything after it: a generator among those is not what is sent.
-		out.post = false;
-		if (!oscillatorSounds) {
-			out.state = State::OscillatorOff;
-			return out;
-		}
-		out.before = true;
-		out.device = after.front().second->traits.name;
-		return out;
+	if (!oscillator && verdict.reason == fmrack::SendRefusal::BusDevice) {
+		const int poly = made->traits.perVoiceControl;
+		out.state = State::NotPerNote;
+		out.hasPoly = poly >= 0 && host->fieldAt(maker, static_cast<size_t>(poly)) < 0.5f;
 	}
-	const bool bus = verdict.reason == fmrack::SendRefusal::BusDevice;
-	if (!bus && verdict.reason != fmrack::SendRefusal::Latent) {
-		return out;
+	else if (!oscillator && verdict.reason == fmrack::SendRefusal::Latent) {
+		out.state = State::Latent;
 	}
-	for (const auto& [id, d] : after) {
-		const int poly = d->traits.perVoiceControl;
-		const bool culprit = bus ? poly < 0 || host->fieldAt(id, static_cast<size_t>(poly)) < 0.5f : d->traits.latentPerVoice;
-		if (culprit) {
-			out.state = bus ? State::BusDevice : State::Latent;
-			out.hasPoly = poly >= 0;
-			out.device = d->traits.name;
-			break;
-		}
-	}
-	return out; // no such device any more: the verdict is of the block before the change
+	return out;
 }
 
 FmLaneSends FmStage::sendsNow() const {

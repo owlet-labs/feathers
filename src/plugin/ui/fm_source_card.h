@@ -54,15 +54,13 @@ struct FmLaneSend {
 		Sends,
 		NothingThere,  ///< no oscillator and no device that makes sound
 		OscillatorOff, ///< its Oscillator is switched off and nothing else makes sound
-		BusDevice,     ///< `device` does not run per note
-		Latent,        ///< `device` delays the signal
+		NotPerNote,    ///< `device`, which makes the sound, does not run per note
+		Latent,        ///< `device`, which makes the sound, delays it
 	};
 	State state = State::NothingThere;
-	bool post = false;       ///< what is sent is the lane's output after its devices, not the Oscillator itself
-	bool oscillator = false; ///< the lane has an Oscillator (whose Level then scales a post send)
-	bool hasPoly = false;    ///< `device` has a Poly switch to turn on
-	bool before = false;     ///< sends, but what is sent is the Oscillator itself, taken ahead of `device`
-	std::string device;
+	bool hasPoly = false; ///< `device` has a Poly switch that is off
+	bool before = false;  ///< sends, and effects follow `device`: the modulation is taken ahead of them
+	std::string device;   ///< what makes the lane's sound
 	friend bool operator==(const FmLaneSend&, const FmLaneSend&) = default;
 };
 using FmLaneSends = std::array<FmLaneSend, 4>;

@@ -355,6 +355,19 @@ void FmStage::layoutChain() {
 	if (column == nullptr && laneHost_[s] != nullptr && mod_ != nullptr && history_ != nullptr) {
 		column = std::make_unique<ChainColumn>(*laneHost_[s], registry_, laneMod_[s], *history_, notifier_);
 		column->setHorizontal(true);
+		// ONE OSCILLATOR A LANE (the engine renders one): a lane that holds one offers and accepts no other, by the (+) or by a drop.
+		column->setAdmit([host = laneHost_[s]](const device::Descriptor& d) {
+			if (!device::sameTag(d.traits.tag, fmsource::kTraits.tag)) {
+				return true;
+			}
+			for (size_t position = 0; position < host->chainLength(); ++position) {
+				const DeviceInstanceId id = host->deviceAtPosition(position);
+				if (id != kNoInstance && device::sameTag(host->heldTagOf(id).data(), fmsource::kTraits.tag)) {
+					return false;
+				}
+			}
+			return true;
+		});
 		addChild(column.get());
 	}
 	if (column != nullptr) {

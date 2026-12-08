@@ -23,6 +23,7 @@
 #include "fx/clip/clip_types.h"
 #include "fx/delay/delay_types.h"
 #include "fx/eq/eq_types.h"
+#include "fx/filter/filter_types.h"
 #include "fx/fmsource/fm_source_types.h"
 #include "plugin/editor_lanes.h"
 #include "plugin/synth.h"
@@ -271,6 +272,30 @@ struct RealRack {
 		b->drain();
 		return id;
 	}
+	/// THE LEFT CHANNEL OF ONE NOTE, as the plugin runs it.
+	std::vector<float> samples(int total = 4096, int cut = 256) {
+		fr::kAudioOps.resetVoice(storage, 0);
+		device::NoteContext note;
+		note.pitchSemitones = 57.0f;
+		note.gate = true;
+		std::vector<float> out;
+		for (int at = 0; at < total; at += cut) {
+			std::vector<float> l(static_cast<size_t>(cut), 0.0f), r(static_cast<size_t>(cut), 0.0f);
+			fr::kAudioOps.beginPerVoiceBlock(storage);
+			fr::kAudioOps.processVoice(storage, 0, l.data(), r.data(), cut, note);
+			fr::kAudioOps.processStereo(storage, l.data(), r.data(), cut);
+			out.insert(out.end(), l.begin(), l.end());
+		}
+		return out;
+	}
+	[[nodiscard]] rack::RackBridge* laneA() const { return fr::laneOf(storage, 0)->bridge(); }
+	/// A DEVICE AT THE HEAD OF LANE A, before whatever is there.
+	DeviceInstanceId addFirst(const char* tag, size_t control, float value) {
+		const DeviceInstanceId id = add(tag, control, value);
+		REQUIRE(laneA()->moveDeviceTo(id, 0));
+		laneA()->drain();
+		return id;
+	}
 	/// THE BLOCK, as the plugin runs it: the begin, the voice's stage, then the bus stage over the voices' sum. The RMS of the last half.
 	double rms(int total = 4096, int cut = 256) {
 		fr::kAudioOps.resetVoice(storage, 0);
@@ -371,6 +396,8 @@ struct Road {
 	int eqLanes = 0; // bit i: a flat EQ after oscillator i's source
 	bool allOff = false; // every oscillator switched off (its Enabled)
 	const std::vector<float>* eqRow = nullptr; // the EQ's whole row (null: its defaults, flat)
+	bool noOscillator = false; // lane A's oscillator removed (before any device is added)
+	bool oscillatorInFxLane = false; // an Oscillator in the main FX lane
 	const char* deviceTag = nullptr; // the device put after the source in the chosen lanes (null: the EQ)
 	bool strip = false; // Voice Level is left to the strip's envelope, as the plugin's default patch has it (the bridge routes it)
 	int block = 256;
@@ -398,6 +425,9 @@ Heard throughTheSynth(const Road& road) {
 	params.setBase(static_cast<clap_id>(ParamId::StackSpread), road.spread);
 	ParamBridge bridge;
 	REQUIRE(bridge.provisionRoot(true));
+	if (road.oscillatorInFxLane) {
+		(void)bridge.addFxDevice(fx::fmsource::kTraits.tag);
+	}
 	(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
 	(void)publishEditorLanes(bridge, params, synth);
 	const DeviceInstanceId head = bridge.rootDevice();
@@ -415,6 +445,10 @@ Heard throughTheSynth(const Road& road) {
 		lane[3].level = 0.3f;
 		for (size_t i = 0; i < 4; ++i) {
 			rack::RackBridge* inner = fr::laneOf(surface, i)->bridge();
+			if (inner->chainLength() == 0) { // the default patch seats an oscillator in A alone
+				REQUIRE(inner->addDevice(fsrc::kTraits.tag) != kNoInstance);
+				inner->drain();
+			}
 			const DeviceInstanceId source = inner->deviceAtPosition(0);
 			const fsrc::Row row = fsrc::rowOf(lane[i]);
 			for (size_t f = 0; f < row.size(); ++f) {
@@ -432,6 +466,10 @@ Heard throughTheSynth(const Road& road) {
 	if (road.allOff) {
 		for (size_t i = 0; i < 4; ++i) {
 			rack::RackBridge* inner = fr::laneOf(surface, i)->bridge();
+			if (inner->chainLength() == 0) { // the default patch seats an oscillator in A alone
+				REQUIRE(inner->addDevice(fsrc::kTraits.tag) != kNoInstance);
+				inner->drain();
+			}
 			fsrc::Settings off;
 			off.enabled = false;
 						const fsrc::Row row = fsrc::rowOf(off);
@@ -441,6 +479,11 @@ Heard throughTheSynth(const Road& road) {
 			}
 			inner->drain();
 		}
+	}
+	if (road.noOscillator) {
+		rack::RackBridge* lane = fr::laneOf(surface, 0)->bridge();
+		lane->removeDevice(lane->deviceAtPosition(0));
+		lane->drain();
 	}
 	for (size_t i = 0; i < 4; ++i) {
 		if ((road.eqLanes & (1 << i)) == 0) {
@@ -767,4 +810,106 @@ TEST_CASE("fm rack, real devices: a device in an oscillator's chain changes that
 	CHECK(trimmed == doctest::Approx(want).epsilon(0.25));
 	// AND THE DIFFERENCE IS NOT VACUOUS: the trimmed sound is nowhere near the plain one.
 	CHECK(trimmed < 0.2 * plain);
+}
+
+TEST_CASE("fm rack, real devices: the oscillator enters its lane's chain at its own place: a device before it is handed silence and one after it processes it, on the bus road and per voice") {
+	namespace clip = feathers::fx::clip;
+	namespace filt = feathers::fx::filter;
+	const std::vector<float> dry = RealRack().samples();
+	const auto trim = static_cast<size_t>(clip::Param::Output);
+	const auto poly = static_cast<size_t>(filt::Param::Poly);
+	const auto cutoff = static_cast<size_t>(filt::Param::Cutoff);
+	const float low = static_cast<float>(filt::kParamDescs[cutoff].min);
+	SUBCASE("a bus device") {
+		RealRack after;
+		after.add(clip::kTraits.tag, trim, -24.0f);
+		CHECK(after.samples() != dry);
+		RealRack before;
+		before.addFirst(clip::kTraits.tag, trim, -24.0f);
+		CHECK(before.samples() == dry);
+	}
+	SUBCASE("a per-voice device") {
+		RealRack after;
+		const DeviceInstanceId id = after.add(filt::kTraits.tag, cutoff, low);
+		after.laneA()->setField(id, poly, 1.0f);
+		after.laneA()->drain();
+		CHECK(after.samples() != dry);
+		RealRack before;
+		const DeviceInstanceId first = before.addFirst(filt::kTraits.tag, cutoff, low);
+		before.laneA()->setField(first, poly, 1.0f);
+		before.laneA()->drain();
+		CHECK(before.samples() == dry);
+	}
+	SUBCASE("one before and one after: the one before changes nothing") {
+		RealRack both;
+		both.add(clip::kTraits.tag, trim, -6.0f);
+		const std::vector<float> only = both.samples();
+		RealRack with;
+		with.add(clip::kTraits.tag, trim, -6.0f);
+		with.addFirst(clip::kTraits.tag, trim, -24.0f);
+		const DeviceInstanceId voiceFx = with.addFirst(filt::kTraits.tag, cutoff, low);
+		with.laneA()->setField(voiceFx, poly, 1.0f);
+		with.laneA()->drain();
+		CHECK(with.samples() == only);
+		CHECK(only != dry);
+	}
+}
+
+TEST_CASE("fm rack, real devices: a lane with no oscillator is exact silence, removing it silences the lane, adding one back sounds it, and a second one (only a loaded state can hold it) is silent") {
+	namespace clip = feathers::fx::clip;
+	const std::vector<float> dry = RealRack().samples();
+	const auto silent = [](const std::vector<float>& x) { return std::all_of(x.begin(), x.end(), [](float v) { return v == 0.0f; }); };
+	REQUIRE(!silent(dry));
+	// THE DEFAULT PATCH: one oscillator, in A; B to D are empty lanes.
+	{
+		RealRack fresh;
+		CHECK(fresh.laneA()->chainLength() == 1);
+		for (size_t i = 1; i < fr::kLaneCount; ++i) {
+			CHECK(fr::laneOf(fresh.storage, i)->bridge()->chainLength() == 0);
+		}
+	}
+	RealRack rack;
+	rack.add(clip::kTraits.tag, static_cast<size_t>(clip::Param::Output), 0.0f);
+	const DeviceInstanceId source = rack.laneA()->deviceAtPosition(0);
+	rack.laneA()->removeDevice(source);
+	rack.laneA()->drain();
+	CHECK(silent(rack.samples()));
+	RealRack empty;
+	empty.laneA()->removeDevice(empty.laneA()->deviceAtPosition(0));
+	empty.laneA()->drain();
+	CHECK(silent(empty.samples()));
+	REQUIRE(empty.laneA()->addDevice(feathers::fx::fmsource::kTraits.tag) != kNoInstance);
+	empty.laneA()->drain();
+	CHECK(empty.samples() == dry);
+	RealRack two;
+	REQUIRE(two.laneA()->addDevice(feathers::fx::fmsource::kTraits.tag) != kNoInstance);
+	two.laneA()->drain();
+	CHECK(two.samples() == dry);
+}
+
+TEST_CASE("fm rack, real devices, through the synth: lane A holding only a device, with no oscillator, is exact silence; an Oscillator in the main FX lane plays the note at its pitch") {
+	Road road;
+	road.noOscillator = true;
+	road.eqLanes = 1;
+	road.deviceTag = feathers::fx::clip::kTraits.tag;
+	road.held = 8192;
+	const Heard none = throughTheSynth(road);
+	for (size_t i = 0; i < none.left.size(); ++i) {
+		REQUIRE(none.left[i] == 0.0f);
+		REQUIRE(none.right[i] == 0.0f);
+	}
+	Road fxLane;
+	fxLane.noOscillator = true;
+	fxLane.oscillatorInFxLane = true;
+	fxLane.held = 49152;
+	const Heard heard = throughTheSynth(fxLane);
+	// A3 (key 57) is 220 Hz: rising zero crossings over a second of the sustain.
+	int crossings = 0;
+	float peak = 0.0f;
+	for (size_t i = 4800; i < 4800 + 48000 - 4800; ++i) {
+		crossings += heard.left[i - 1] < 0.0f && heard.left[i] >= 0.0f ? 1 : 0;
+		peak = std::max(peak, std::abs(heard.left[i]));
+	}
+	CHECK(peak > 0.05f);
+	CHECK(std::abs(crossings / (43200.0 / 48000.0) - 220.0) < 1.5);
 }

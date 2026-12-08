@@ -44,13 +44,14 @@ namespace fs = feathers::fx::fmsource;
 using feathers::ParamId;
 using feathers::ui::FmStage;
 
-/// THE HEAD, BUILT AND RUNNING: the bridge makes it, its body (four sources) loads into a holder, and the holder is filed under the head's id as provisioning files it.
+/// THE HEAD, BUILT AND RUNNING: the bridge makes it, its body (one oscillator, in A) loads into a holder, and the holder is filed under the head's id as provisioning files it.
 struct Head {
 	ParamBridge& bridge;
 	void* storage = nullptr;
 	DeviceInstanceId id = kNoInstance;
 
-	explicit Head(ParamBridge& b) : bridge(b) {
+	/// `four`: an oscillator added to each of B, C (noise) and D (sub), silent, for the cases about the four slots together.
+	explicit Head(ParamBridge& b, bool four = true) : bridge(b) {
 		(void)bridge.provisionRoot(true); // made if the record has none
 		id = bridge.rootDevice();
 		REQUIRE(id != kNoInstance);
@@ -62,6 +63,13 @@ struct Head {
 		const std::span<const uint8_t> body = bridge.fxBodies().bodyFor(id);
 		REQUIRE(fr::kContainerOps.loadState(storage, body.data(), body.size()));
 		bridge.fxBodies().attach(id, storage);
+		for (size_t i = 1; four && i < fr::kLaneCount; ++i) {
+			REQUIRE(lane(i)->addDevice(fs::kTraits.tag) != kNoInstance);
+			lane(i)->drain();
+			setSource(i, fs::Param::Level, 0.0);
+			setSource(i, fs::Param::Kind, i == 2 ? 1.0 : i == 3 ? 2.0 : 0.0);
+			lane(i)->drain();
+		}
 	}
 	~Head() {
 		bridge.fxBodies().detach(id);
@@ -500,6 +508,69 @@ TEST_CASE("fm stage: a lane's chain follows the record: no source says so, and a
 	CHECK(f.stage.keysForTest().size() == 21);
 	f.head.setSource(0, fs::Param::Level, 0.25);
 	CHECK(f.head.lane(0)->fieldAt(second, static_cast<size_t>(fs::Param::Level)) == doctest::Approx(0.25));
+}
+
+TEST_CASE("fm stage: the Oscillator card has the standard head (name, on switch, slot menu), and the head's remove deletes it from the lane") {
+	FmFixture f;
+	const DeviceInstanceId source = f.head.source(0);
+	feathers::ui::FmSourceCard* card = f.card(0);
+	feathers::ui::ChainColumn* column = f.stage.columnForTest(0);
+	CHECK(card->titleForTest() == fs::kTraits.name);
+	// THE ON SWITCH IN THE HEAD writes the source's Enabled.
+	const visage::Bounds sw = card->enableBounds();
+	REQUIRE(sw.width() > 0.0f);
+	card->processMouseDown(at(sw.x() + sw.width() * 0.5f, sw.y() + sw.height() * 0.5f));
+	f.head.lane(0)->drain();
+	CHECK(f.head.lane(0)->fieldAt(source, static_cast<size_t>(fs::Param::Enabled)) == 0.0f);
+	// THE THREE DOTS: bound by the column, and a press on them asks for the menu.
+	REQUIRE(card->hasSlotMenu());
+	int asked = 0;
+	const std::function<void()> bound = card->onSlotMenu;
+	card->onSlotMenu = [&asked] { ++asked; };
+	const visage::Bounds dots = card->slotMenuBoundsForTest();
+	card->processMouseDown(at(dots.x() + dots.width() * 0.5f, dots.y() + dots.height() * 0.5f));
+	CHECK(asked == 1);
+	card->onSlotMenu = bound;
+	// THAT MENU OFFERS REMOVE, and it removes the device from the lane.
+	bool offered = false;
+	for (const auto& option : column->slotOptionsFor(source)) {
+		offered = offered || (option.verb == feathers::ui::ChainColumn::SlotVerb::Remove && option.enabled);
+	}
+	REQUIRE(offered);
+	REQUIRE(column->slotChoiceForTest(source, feathers::ui::ChainColumn::SlotVerb::Remove));
+	f.head.lane(0)->drain();
+	f.stage.update();
+	CHECK(f.head.lane(0)->chainLength() == 0);
+	CHECK(f.stage.sourceForTest(0) == kNoInstance);
+}
+
+TEST_CASE("fm stage: a lane holding an oscillator offers and takes no second one; empty, it offers one and an Oscillator added sounds as the lane's") {
+	FmFixture f;
+	f.stage.selectSlotForTest(0);
+	feathers::ui::ChainColumn* a = f.stage.columnForTest(0);
+	REQUIRE(a != nullptr);
+	const auto offers = [&] {
+		bool out = false;
+		for (const device::Descriptor* d : a->addable()) {
+			out = out || device::sameTag(d->traits.tag, fs::kTraits.tag);
+		}
+		return out;
+	};
+	CHECK_FALSE(offers());
+	CHECK(a->addDevice(fs::kTraits.tag) == kNoInstance);
+	CHECK(f.head.lane(0)->chainLength() == 1);
+	CHECK(a->addDevice("clip") != kNoInstance); // an effect is still offered and taken
+	REQUIRE(a->removeDevice(f.head.source(0)));
+	f.head.lane(0)->drain();
+	f.stage.update();
+	a = f.stage.columnForTest(0);
+	REQUIRE(a != nullptr);
+	CHECK(offers());
+	const DeviceInstanceId back = a->addDevice(fs::kTraits.tag);
+	REQUIRE(back != kNoInstance);
+	f.head.lane(0)->drain();
+	f.stage.update();
+	CHECK(f.stage.sourceForTest(0) == back);
 }
 
 TEST_CASE("fm root: the bridge seats it in the root chain with the default body, keeps it while the engine is FM, and switches it off, never removes it, when the engine leaves; the lane is untouched") {

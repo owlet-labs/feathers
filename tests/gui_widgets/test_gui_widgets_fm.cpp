@@ -1361,3 +1361,102 @@ TEST_CASE("footer: on FM's page only Voice Level and Level are drawn, where they
 	(void)rig.gui.tickForTest();
 	CHECK(drawn() == cut);
 }
+
+// ---- WHICH LANES CAN BE A SOURCE ---------------------------------------------------------------------------------------------------------------------
+
+#include "fx/drum/drum_types.h"
+#include "plugin/ui/tooltip.h"
+
+namespace {
+
+/// A STAGE OVER A HOLDER THAT RUNS: the engine's verdict on a lane is of its last block.
+struct SendRig {
+	FmFixture f;
+	SendRig() {
+		fr::kContainerOps.setVoices(f.head.storage, 4);
+		fr::kAudioOps.prepare(f.head.storage, 48000.0, 256);
+		f.head.setSource(0, fs::Param::Warp1Type, 1.0); // PM
+		f.head.setSource(0, static_cast<fs::Param>(static_cast<size_t>(fs::Param::Warp1Type) + 2), static_cast<double>(fs::kWarpSourceLaneA + 1)); // from B
+		f.head.lane(0)->drain();
+	}
+	void block() {
+		for (size_t i = 0; i < fr::kLaneCount; ++i) {
+			f.head.lane(i)->drain();
+		}
+		fr::kAudioOps.beginPerVoiceBlock(f.head.storage);
+		f.stage.update();
+	}
+	/// Add to lane B by the lane's own (+).
+	DeviceInstanceId addToB(const char* tag) {
+		f.stage.selectSlotForTest(1);
+		f.stage.update();
+		feathers::ui::ChainColumn* column = f.stage.columnForTest(1);
+		REQUIRE(column != nullptr);
+		const DeviceInstanceId id = column->addDevice(tag);
+		REQUIRE(id != kNoInstance);
+		return id;
+	}
+	/// A's first warp as the card shows it now: whether its Amount takes a hand, and what hovering it says.
+	std::pair<bool, std::string> amount() {
+		block();
+		feathers::ui::FmSourceCard* card = f.card(0);
+		const feathers::ui::Knob* knob = card->warpAmountForTest(0);
+		CHECK(knob->enabled() == card->warpAmountLiveForTest(0));
+		return { knob->enabled(), feathers::ui::hoverText(*knob, { 1.0f, 1.0f }) };
+	}
+};
+
+bool says(const std::string& text, const char* what) { return text.find(what) != std::string::npos; }
+
+} // namespace
+
+TEST_CASE("fm send: Harm in lane B makes it a source for A's PM; with Harm's Poly off the Amount is greyed and says to turn it on; with B emptied it says B makes no sound") {
+	namespace harm = feathers::fx::harm;
+	SendRig rig;
+	// B'S OWN OSCILLATOR, nothing after it: heard, and nothing to add to the Amount's own words.
+	auto [live, text] = rig.amount();
+	CHECK(live);
+	CHECK(!says(text, "lane B"));
+	const DeviceInstanceId added = rig.addToB(harm::kTraits.tag);
+	std::tie(live, text) = rig.amount();
+	CHECK(live);
+	CHECK(says(text, "Modulates with lane B's output, slightly later and scaled by its Oscillator's Level"));
+	rig.f.head.lane(1)->setField(added, static_cast<size_t>(harm::kTraits.perVoiceControl), 0.0f);
+	std::tie(live, text) = rig.amount();
+	CHECK(!live);
+	CHECK(text == "turn Poly on for " + std::string(harm::kTraits.name) + " in lane B to use it as a source");
+	rig.f.head.lane(1)->setField(added, static_cast<size_t>(harm::kTraits.perVoiceControl), 1.0f);
+	CHECK(rig.amount().first);
+	// HARM ALONE, no Oscillator: still a source, and no Level to speak of.
+	rig.f.head.lane(1)->removeDevice(rig.f.head.source(1));
+	std::tie(live, text) = rig.amount();
+	CHECK(live);
+	CHECK(says(text, "Modulates with lane B's output, slightly later."));
+	CHECK(!says(text, "Level"));
+	rig.f.head.lane(1)->removeDevice(added);
+	std::tie(live, text) = rig.amount();
+	CHECK(!live);
+	CHECK(text == "lane B has nothing that makes sound");
+}
+
+TEST_CASE("fm send: a device with no Poly switch after B's Oscillator says to remove it; an Oscillator switched off says to turn it on; an effect alone makes no sound to send") {
+	namespace drum = feathers::fx::drumdevice;
+	namespace eq = feathers::fx::eq;
+	SendRig rig;
+	REQUIRE(drum::kTraits.perVoiceControl < 0);
+	const DeviceInstanceId added = rig.addToB(drum::kTraits.tag);
+	auto [live, text] = rig.amount();
+	CHECK(!live);
+	CHECK(text == "remove " + std::string(drum::kTraits.name) + " from lane B to use it as a source: it cannot run per note");
+	rig.f.head.lane(1)->removeDevice(added);
+	CHECK(rig.amount().first);
+	rig.f.head.setSource(1, fs::Param::Enabled, 0.0);
+	std::tie(live, text) = rig.amount();
+	CHECK(!live);
+	CHECK(text == "turn the Oscillator in lane B on to use it as a source");
+	rig.f.head.lane(1)->removeDevice(rig.f.head.source(1));
+	(void)rig.addToB(eq::kTraits.tag);
+	std::tie(live, text) = rig.amount();
+	CHECK(!live);
+	CHECK(text == "lane B has nothing that makes sound");
+}

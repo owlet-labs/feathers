@@ -23,6 +23,7 @@
 #include "plugin/ui/chain_column.h"
 #include "plugin/ui/controls.h"
 #include "plugin/ui/device_control.h"
+#include "plugin/ui/fm_source_card.h"
 #include "plugin/ui/fm_wave_picture.h"
 #include "plugin/ui/knob.h"
 #include "plugin/ui/mod_state.h"
@@ -121,6 +122,9 @@ private:
 	void layoutMatrix(const visage::Bounds& panel);
 	void layoutChain();
 	void tellCards(size_t slot);
+	/// What lane `lane` can send to the lanes before it: the engine's answer (`fmrack::canSend`) with the device it is about.
+	[[nodiscard]] FmLaneSend sendOf(int lane) const;
+	[[nodiscard]] FmLaneSends sendsNow() const;
 	/// THE FOUR LANES' STATES FOLLOW THE EDITOR'S while the stage is seated.
 	void followLanes();
 	void selectSlot(int slot);
@@ -158,6 +162,7 @@ private:
 	Knob* width_ = nullptr;
 	SegmentedControl* snap_ = nullptr;
 	uint32_t laidSignature_ = ~0u;
+	FmLaneSends told_ {}; ///< what the cards were last told
 	bool compact_ = false;
 	visage::Bounds chainBounds_ {};
 	visage::Bounds matrixBounds_ {};

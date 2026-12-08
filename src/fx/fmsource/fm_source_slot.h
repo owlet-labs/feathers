@@ -133,8 +133,8 @@ public:
 
 	/// **THE SAME WITH SLOTS' DEVICES RUN BETWEEN THE SLOTS, and a slot's finished signal taken as a modulator.** The slots in `senders` (a subset of the split mask) are rendered kept apart, then
 	/// `process(slot, n, left, right)` is called to run the caller's devices on that slot's own signal in place (`right` null where `wantRight` is false), `n` a multiple of four (the call is cut at the voice's windows),
-	/// and the LEFT channel it leaves is the slot's modulator: upsampled to the voice's 4x and read by every slot that takes from it. What `process` leaves is also what the slot's output is, the same samples,
-	/// so the caller adds nothing twice. The devices run ahead like the voice does (groups of four); `wantRight` says the caller has a right buffer, whose signal is the left's where the voice is mono.
+	/// and returns the slot's modulator: `n` host samples (null: the LEFT channel it leaves), upsampled to the voice's 4x and read by every slot that takes from it. What `process` leaves in `left`/`right` is the slot's
+	/// output, the same samples that go to the mix, so the caller adds nothing twice; the modulator may be an earlier point of the same chain (a source's own signal, ahead of the effects after it). The devices run ahead like the voice does (groups of four); `wantRight` says the caller has a right buffer, whose signal is the left's where the voice is mono.
 	template <class Process>
 	void renderSplitStagedAdd(float* mixLeft, float* mixRight, float* const slotLeft[fmx::kSlots], float* const slotRight[fmx::kSlots], int frames, bool stereo, bool wantRight, uint8_t senders, Process&& process) {
 		voice_.setExternalSenders(senders);
@@ -316,8 +316,8 @@ private:
 				if (wantRight && !stereo) {
 					std::copy_n(l, m, r); // a mono voice's right is its left, until the devices make them differ
 				}
-				process(slot, m, l, r);
-				up_[si].process(l, ext4_[si].data(), m);
+				const float* const modulator = process(slot, m, l, r);
+				up_[si].process(modulator != nullptr ? modulator : l, ext4_[si].data(), m);
 				voice_.setExternal(slot, ext4_[si].data());
 			}
 			voice_.endCall();

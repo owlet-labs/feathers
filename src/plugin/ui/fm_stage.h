@@ -61,6 +61,8 @@ public:
 	void resized() override;
 
 	void setModulation(ModState* state, EditHistory* history);
+	/// WHERE A LANE CARD'S WINDOW OPENS (the editor's layers). Without it the lanes' cards offer none.
+	void setPresentedOn(SurfaceLayers* host);
 	void update();
 
 	/// WHETHER THE HEAD (and so the stage's controls) is there.
@@ -136,6 +138,7 @@ private:
 	BridgeDeviceHost headHost_;
 	ModState* mod_ = nullptr;
 	EditHistory* history_ = nullptr;
+	SurfaceLayers* presenter_ = nullptr;
 	bool seated_ = false;
 	DeviceInstanceId head_ = kNoInstance;
 	void* surface_ = nullptr;

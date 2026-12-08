@@ -94,10 +94,10 @@ std::string refusalOf(const FmLaneSend& send, int from) {
 	switch (send.state) {
 	case FmLaneSend::State::NothingThere: return lane + " has nothing that makes sound";
 	case FmLaneSend::State::OscillatorOff: return "turn the Oscillator in " + lane + " on to use it as a source";
-	case FmLaneSend::State::BusDevice:
+	case FmLaneSend::State::NotPerNote:
 		return send.hasPoly ? "turn Poly on for " + send.device + " in " + lane + " to use it as a source"
-		                    : "remove " + send.device + " from " + lane + " to use it as a source: it cannot run per note";
-	case FmLaneSend::State::Latent: return "remove " + send.device + " from " + lane + " to use it as a source: it delays the signal";
+		                    : send.device + " in " + lane + " cannot send: it does not run per note";
+	case FmLaneSend::State::Latent: return send.device + " in " + lane + " cannot send: it delays its sound";
 	case FmLaneSend::State::Sends: break;
 	}
 	return {};
@@ -207,12 +207,7 @@ void FmSourceCard::layOutWarps(bool open) {
 			amountSays_[w] = refusalOf(*send, from);
 		}
 		else if (send != nullptr && send->before) {
-			amountSays_[w] = "Modulation is taken before " + send->device + ". " + fsrc::kDescriptor.params[at + 1].tooltip;
-		}
-		else if (send != nullptr && send->post) {
-			const char letter = static_cast<char>('A' + from);
-			amountSays_[w] = std::string("Modulates with lane ") + letter + "'s output, slightly later" + (send->oscillator ? " and scaled by its Oscillator's Level" : "") + ". "
-			                 + fsrc::kDescriptor.params[at + 1].tooltip;
+			amountSays_[w] = "Modulation is taken from " + send->device + ", before the lane's effects. " + fsrc::kDescriptor.params[at + 1].tooltip;
 		}
 		warpAmount_[w]->setBounds(x, y, width, kCellHeight);
 		warpAmount_[w]->setVisible(shown);

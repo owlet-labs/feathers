@@ -27,6 +27,10 @@
 
 #include "dsp/fm_voice.h"
 #include "fx/fmrack/fm_rack_types.h"
+#include "fx/eq/eq_types.h"
+#include "fx/filter/filter_types.h"
+#include "fx/delay/delay_types.h"
+#include "fx/harm/harm_types.h"
 #include "fx/fmsource/fm_source_types.h"
 #include "rack/inner_chain.h"
 #include "rack/rack_bridge.h"
@@ -37,6 +41,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <new>
 #include <tuple>
 #include <vector>
@@ -660,6 +665,13 @@ const feathers::device::Descriptor kGenDesc {
 	.outputs = {},
 	.audio = &kGenOps,
 };
+/// A GENERATOR that declares a latency per voice.
+const feathers::device::Descriptor kLatentGenDesc {
+	.traits = { .tag = "latentGenP", .name = "Latent Gen P", .hasCard = false, .hasExpanded = false, .perVoiceControl = 0, .tags = kGenTags, .latentPerVoice = true },
+	.params = kGenParams,
+	.outputs = {},
+	.audio = &kGenOps,
+};
 /// THE GAIN, declaring a latency per voice.
 const feathers::device::Descriptor kLatentDesc {
 	.traits = { .tag = "latentP", .name = "Latent P", .hasCard = false, .hasExpanded = false, .perVoiceControl = 0, .latentPerVoice = true },
@@ -677,7 +689,22 @@ const feathers::device::Descriptor* findAll(void*, const char* tag) {
 	if (feathers::device::sameTag(tag, kGenDesc.traits.tag)) {
 		return &kGenDesc;
 	}
-	return feathers::device::sameTag(tag, kLatentDesc.traits.tag) ? &kLatentDesc : nullptr;
+	if (feathers::device::sameTag(tag, kLatentGenDesc.traits.tag)) {
+		return &kLatentGenDesc;
+	}
+	if (feathers::device::sameTag(tag, kLatentDesc.traits.tag)) {
+		return &kLatentDesc;
+	}
+	if (feathers::device::sameTag(tag, feathers::fx::harm::kDescriptor.traits.tag)) {
+		return &feathers::fx::harm::kDescriptor;
+	}
+	if (feathers::device::sameTag(tag, feathers::fx::eq::kDescriptor.traits.tag)) {
+		return &feathers::fx::eq::kDescriptor;
+	}
+	if (feathers::device::sameTag(tag, feathers::fx::filter::kDescriptor.traits.tag)) {
+		return &feathers::fx::filter::kDescriptor;
+	}
+	return feathers::device::sameTag(tag, feathers::fx::delay::kDescriptor.traits.tag) ? &feathers::fx::delay::kDescriptor : nullptr;
 }
 const feathers::device::Catalogue kAll { nullptr, &findAll };
 
@@ -689,6 +716,31 @@ struct SendHolder : HolderWithGain {
 		REQUIRE(id != kNoInstance);
 		b->setField(id, 0, 1.0f);
 		b->setField(id, 1, level);
+		b->drain();
+		return id;
+	}
+	/// A GENERATOR WITH ITS POLY SWITCH AS GIVEN, or the latent kind.
+	DeviceInstanceId generatorWith(size_t lane, float level, bool poly, bool latent = false) {
+		feathers::rack::RackBridge* b = fr::laneOf(storage, lane)->bridge();
+		const DeviceInstanceId id = b->addDevice(latent ? kLatentGenDesc.traits.tag : kGenDesc.traits.tag);
+		REQUIRE(id != kNoInstance);
+		b->setField(id, 0, poly ? 1.0f : 0.0f);
+		b->setField(id, 1, level);
+		b->drain();
+		return id;
+	}
+	/// A REAL DEVICE BY TAG (all its fields at their defaults), and Harm with its Poly switch as given.
+	DeviceInstanceId real(size_t lane, const char* tag) {
+		feathers::rack::RackBridge* b = fr::laneOf(storage, lane)->bridge();
+		const DeviceInstanceId id = b->addDevice(tag);
+		REQUIRE(id != kNoInstance);
+		b->drain();
+		return id;
+	}
+	DeviceInstanceId harm(size_t lane, bool poly) {
+		const DeviceInstanceId id = real(lane, feathers::fx::harm::kTraits.tag);
+		feathers::rack::RackBridge* b = fr::laneOf(storage, lane)->bridge();
+		b->setField(id, static_cast<size_t>(feathers::fx::harm::Param::Poly), poly ? 1.0f : 0.0f);
 		b->drain();
 		return id;
 	}
@@ -728,14 +780,6 @@ bool close(const std::vector<float>& x, const std::vector<float>& y, float tol, 
 	return true;
 }
 
-double rmsOf(const std::vector<float>& x, size_t from) {
-	double e = 0.0;
-	for (size_t i = from; i < x.size(); ++i) {
-		e += static_cast<double>(x[i]) * static_cast<double>(x[i]);
-	}
-	return std::sqrt(e / static_cast<double>(x.size() - from));
-}
-
 } // namespace
 
 TEST_CASE("fm rack: a generator in lane B is a post sender: its constant c moves A by I c cycles, as the lane's signal restated, and the tap is counted") {
@@ -747,7 +791,7 @@ TEST_CASE("fm rack: a generator in lane B is a post sender: its constant c moves
 	for (float& v : got) {
 		v -= c; // the generator's own signal is lane B's output, and is added to the voice as any lane's is
 	}
-	CHECK(h.sendOf(1) == fr::CanSend { fr::SendPath::Post, fr::SendRefusal::None });
+	CHECK(h.sendOf(1) == fr::CanSend { fr::SendPath::Post, fr::SendRefusal::None, fr::SendNote::None });
 	CHECK(h.sendOf(0) == fr::CanSend { fr::SendPath::Native, fr::SendRefusal::None });
 	CHECK(fr::postTapForTest(h.storage, 1) >= kSend);
 	CHECK(fr::postTapForTest(h.storage, 1) <= kSend + 3); // ceil4 run-ahead, no more
@@ -757,70 +801,23 @@ TEST_CASE("fm rack: a generator in lane B is a post sender: its constant c moves
 	base.seat(0, receiverA(kIndex * c, 0.0f));
 	const std::vector<float> want = base.play(0, 57.0f, kSend, 64);
 	CHECK(close(got, want, 2.0e-5f, 1024));
-	// THE TAP IS AFTER THE LANE'S DEVICES: a quarter from the generator through a gain of 2 sends 0.5.
+	// THE TAP IS RIGHT AFTER THE GENERATOR, BEFORE THE EFFECTS BEHIND IT: a quarter from the generator through a gain of 2 sends 0.25 (the lane's heard sound is 0.5).
 	SendHolder viaGain;
 	viaGain.seat(0, receiverA());
 	viaGain.generator(1, 0.25f);
 	viaGain.gain(1, 2.0f);
 	std::vector<float> got2 = viaGain.play(0, 57.0f, kSend, 64);
 	for (float& v : got2) {
-		v -= c; // 0.25 x 2
+		v -= 0.5f; // 0.25 x 2
 	}
-	CHECK(close(got2, want, 2.0e-5f, 1024));
+	SendHolder base2;
+	base2.seat(0, receiverA(kIndex * 0.25f, 0.0f));
+	CHECK(close(got2, base2.play(0, 57.0f, kSend, 64), 2.0e-5f, 1024));
+	CHECK(viaGain.sendOf(1) == fr::CanSend { fr::SendPath::Post, fr::SendRefusal::None, fr::SendNote::BeforeDevices });
 	// NON-VACUOUS: the offset moves A (I c = 0.15 cycles).
 	SendHolder none;
 	none.seat(0, receiverA(0.0f, 0.0f));
 	CHECK(!close(got, none.play(0, 57.0f, kSend, 64), 0.1f, 512));
-}
-
-TEST_CASE("fm rack: a bare Oscillator in B is native, bit for bit the voice's own hand-off, with no tap; a unity device after it makes it a post sender, within the delay the post road costs") {
-	const fs::Settings a = receiverA();
-	fs::Settings b;
-	b.coarse = 12.0f;
-	b.level = 1.0f;
-	// NATIVE: today's joint pass, to the bit (the oracle is the voice itself).
-	Joint j;
-	j.slot = { &a, &b, nullptr, nullptr };
-	j.route[0][0] = kIndex;
-	SendHolder native;
-	native.set(j.holder);
-	native.seat(0, routed(j, 0));
-	native.seat(1, routed(j, 1));
-	const std::vector<float> nat = native.play(0, 57.0f, kSend, 64);
-	CHECK(native.sendOf(1) == fr::CanSend { fr::SendPath::Native, fr::SendRefusal::None });
-	CHECK(fr::postTapForTest(native.storage, 1) == 0);
-	CHECK(same(std::vector<float>(nat.begin(), nat.begin() + kTotal), referenceJoint(j, 57.0f, 0).first));
-	// POST: a unity per-voice gain after B's Oscillator.
-	SendHolder post;
-	post.set(j.holder);
-	post.seat(0, routed(j, 0));
-	post.seat(1, routed(j, 1));
-	post.gain(1, 1.0f);
-	const std::vector<float> got = post.play(0, 57.0f, kSend, 64);
-	CHECK(post.sendOf(1) == fr::CanSend { fr::SendPath::Post, fr::SendRefusal::None });
-	CHECK(fr::postTapForTest(post.storage, 1) >= kSend);
-	// WHAT THE ROAD COSTS: B's modulation arrives about 130 us late (25 to 26 inner samples: the lane's decimator and the receiver's upsampler). A is a sine at 220 Hz taking B (440 Hz, amplitude 1) at index I,
-	// so the phase error is I 2 pi f_B d at its largest, and the output differs from native by A's rms times the sine of that, over root two... restated here as an rms.
-	std::vector<float> diff(got.size());
-	for (size_t i = 0; i < got.size(); ++i) {
-		diff[i] = got[i] - nat[i];
-	}
-	const double measured = rmsOf(diff, 512);
-	// restated: A (a sine at 220 Hz, index I) taking B (a sine at 440 Hz) as it was `delay` earlier, against taking it on time; the rms of the difference over the same samples.
-	const auto predicted = [&](double delay) {
-		double e = 0.0;
-		for (size_t i = 512; i < got.size(); ++i) {
-			const double t = static_cast<double>(i) / kRate;
-			const double w = 2.0 * 3.14159265358979323846;
-			const double d = std::sin(w * 220.0 * t + w * kIndex * std::sin(w * 440.0 * t)) - std::sin(w * 220.0 * t + w * kIndex * std::sin(w * 440.0 * (t - delay)));
-			e += d * d;
-		}
-		return std::sqrt(e / static_cast<double>(got.size() - 512));
-	};
-	MESSAGE("post vs native rms residual " << measured << ", restated for 130 us: " << predicted(130e-6));
-	CHECK(measured == doctest::Approx(predicted(130e-6)).epsilon(0.05));
-	CHECK(predicted(0.0) == 0.0);
-	CHECK(measured > 0.2); // it is the delay's difference, not nothing
 }
 
 TEST_CASE("fm rack: a lane that cannot send is refused for its reason, and its routes are inert: A hears nothing from it, never stale data") {
@@ -833,25 +830,27 @@ TEST_CASE("fm rack: a lane that cannot send is refused for its reason, and its r
 	const struct {
 		const char* name;
 		fr::SendRefusal reason;
-		int kind; // 0 a generator (silent) and a bus gain, 1 latent gain after an Oscillator, 2 a gain and no source, 3 an empty lane
-	} cases[] = { { "bus", fr::SendRefusal::BusDevice, 0 }, { "latent", fr::SendRefusal::Latent, 1 }, { "no generator", fr::SendRefusal::NoGenerator, 2 }, { "empty", fr::SendRefusal::NoGenerator, 3 } };
+		int kind; // 0 a silent generator with Poly off, 1 a silent generator that declares a latency, 2 a gain and no sound-maker, 3 an empty lane, 4 Harm with Poly off (its default)
+	} cases[] = { { "poly off", fr::SendRefusal::BusDevice, 0 }, { "latent", fr::SendRefusal::Latent, 1 }, { "no sound-maker", fr::SendRefusal::NoGenerator, 2 }, { "empty", fr::SendRefusal::NoGenerator, 3 }, { "harm, poly off", fr::SendRefusal::BusDevice, 4 } };
 	for (const auto& k : cases) {
 		CAPTURE(k.name);
 		SendHolder h;
 		h.seat(0, receiverA());
 		if (k.kind == 0) {
-			h.generator(1, 0.0f);
-			h.gainWith(1, 1.0f, false);
+			h.generatorWith(1, 0.0f, false);
 		}
 		else if (k.kind == 1) {
-			h.seat(1, b);
-			h.gainWith(1, 1.0f, true, true);
+			h.generatorWith(1, 0.0f, true, true);
 		}
 		else if (k.kind == 2) {
 			h.gainWith(1, 1.0f, true);
 		}
+		else if (k.kind == 4) {
+			h.harm(1, false);
+			h.gain(1, 0.0f); // and heard as nothing
+		}
 		const std::vector<float> got = h.play(0, 57.0f, kSend, 64);
-		CHECK(h.sendOf(1) == fr::CanSend { fr::SendPath::Refused, k.reason });
+		CHECK(h.sendOf(1) == fr::CanSend { fr::SendPath::Refused, k.reason, fr::SendNote::None });
 		CHECK(fr::postTapForTest(h.storage, 1) == 0);
 		CHECK(same(got, plain)); // the route is inert: A is the plain sine, to the bit
 	}
@@ -861,7 +860,6 @@ TEST_CASE("fm rack: a lane that cannot send is refused for its reason, and its r
 	live.seat(1, [] { fs::Settings s; s.coarse = 12.0f; s.level = 1.0f; return s; }());
 	CHECK(!close(live.play(0, 57.0f, kSend, 64), plain, 0.05f, 512));
 }
-
 TEST_CASE("fm rack: a post sender sounds the same bit for bit whatever the host cuts, and two notes each get their own sender signal") {
 	fs::Settings b;
 	b.coarse = 12.0f;
@@ -905,69 +903,163 @@ TEST_CASE("fm rack: a post sender sounds the same bit for bit whatever the host 
 	CHECK(!same(l0, l1));
 }
 
-TEST_CASE("fm rack: what each lane can send, by value: bare native; an Oscillator with a bus device native before its devices; with a per-voice device post; latent refused; a generator with a bus device refused") {
+TEST_CASE("fm rack: what each lane can send, by value, and where its sound-maker is") {
 	const auto b = [] { fs::Settings s; s.coarse = 12.0f; s.level = 0.0f; return s; }();
 	using fr::SendNote;
 	using fr::SendPath;
 	using fr::SendRefusal;
+	const auto verdict = [&](const std::function<void(SendHolder&)>& build) {
+		SendHolder h;
+		h.seat(0, receiverA());
+		build(h);
+		h.play(0, 57.0f, 64, 64);
+		return h.sendOf(1);
+	};
+	CHECK(verdict([&](SendHolder& h) { h.seat(1, b); }) == fr::CanSend { SendPath::Native, SendRefusal::None, SendNote::None });
+	CHECK(verdict([&](SendHolder& h) { h.seat(1, b); h.gainWith(1, 1.0f, false); }) == fr::CanSend { SendPath::Native, SendRefusal::None, SendNote::BeforeDevices });
+	CHECK(verdict([&](SendHolder& h) { h.seat(1, b); h.gainWith(1, 1.0f, true); }) == fr::CanSend { SendPath::Native, SendRefusal::None, SendNote::BeforeDevices });
+	CHECK(verdict([&](SendHolder& h) { h.seat(1, b); h.gainWith(1, 1.0f, true, true); }) == fr::CanSend { SendPath::Native, SendRefusal::None, SendNote::BeforeDevices }); // a latent EFFECT after the Oscillator does not refuse
+	CHECK(verdict([&](SendHolder& h) { h.generator(1, 0.5f); }) == fr::CanSend { SendPath::Post, SendRefusal::None, SendNote::None });
+	CHECK(verdict([&](SendHolder& h) { h.generator(1, 0.5f); h.gainWith(1, 1.0f, false); }) == fr::CanSend { SendPath::Post, SendRefusal::None, SendNote::BeforeDevices }); // a bus effect after a generator does not refuse
+	CHECK(verdict([&](SendHolder& h) { h.generatorWith(1, 0.5f, true, true); }) == fr::CanSend { SendPath::Refused, SendRefusal::Latent, SendNote::None });
+	CHECK(verdict([&](SendHolder& h) { h.generatorWith(1, 0.5f, false); }) == fr::CanSend { SendPath::Refused, SendRefusal::BusDevice, SendNote::None });
+	// WHERE THE SOUND-MAKER IS: the Oscillator if there is one (a generator before it is handed silence), else the first generator.
 	{
 		SendHolder h;
 		h.seat(0, receiverA());
+		h.generator(1, 0.5f);
 		h.seat(1, b);
 		h.play(0, 57.0f, 64, 64);
 		CHECK(h.sendOf(1) == fr::CanSend { SendPath::Native, SendRefusal::None, SendNote::None });
+		CHECK(h.sendOf(1).sender == 1);
 	}
 	{
 		SendHolder h;
 		h.seat(0, receiverA());
-		h.seat(1, b);
-		h.gainWith(1, 1.0f, false);
+		h.gain(1, 1.0f);
+		h.generator(1, 0.5f);
+		h.generator(1, 0.25f);
 		h.play(0, 57.0f, 64, 64);
-		CHECK(h.sendOf(1) == fr::CanSend { SendPath::Native, SendRefusal::None, SendNote::BeforeDevices });
-	}
-	{
-		SendHolder h;
-		h.seat(0, receiverA());
-		h.seat(1, b);
-		h.gainWith(1, 1.0f, true);
-		h.play(0, 57.0f, 64, 64);
-		CHECK(h.sendOf(1) == fr::CanSend { SendPath::Post, SendRefusal::None, SendNote::None });
-	}
-	{
-		SendHolder h;
-		h.seat(0, receiverA());
-		h.seat(1, b);
-		h.gainWith(1, 1.0f, true, true);
-		h.play(0, 57.0f, 64, 64);
-		CHECK(h.sendOf(1) == fr::CanSend { SendPath::Refused, SendRefusal::Latent, SendNote::None });
-	}
-	{
-		SendHolder h;
-		h.seat(0, receiverA());
-		h.generator(1, 0.0f);
-		h.gainWith(1, 1.0f, false);
-		h.play(0, 57.0f, 64, 64);
-		CHECK(h.sendOf(1) == fr::CanSend { SendPath::Refused, SendRefusal::BusDevice, SendNote::None });
+		CHECK(h.sendOf(1).path == SendPath::Post);
+		CHECK(h.sendOf(1).sender == 1);
 	}
 }
 
-TEST_CASE("fm rack: an Oscillator, a per-voice device and a bus device in the sender: native before its devices, and the receiver hears exactly what it hears with the sender's devices removed") {
-	const auto b = [] { fs::Settings s; s.coarse = 12.0f; s.level = 0.0f; return s; }();
-	SendHolder bare;
-	bare.seat(0, receiverA());
-	bare.seat(1, b);
-	const std::vector<float> want = bare.play(0, 57.0f, kSend, 64);
-	SendHolder mixed;
-	mixed.seat(0, receiverA());
-	mixed.seat(1, b);
-	mixed.gainWith(1, 1.0f, true);  // per voice
-	mixed.gainWith(1, 1.0f, false); // on the bus
-	const std::vector<float> got = mixed.play(0, 57.0f, kSend, 64);
-	CHECK(mixed.sendOf(1) == fr::CanSend { fr::SendPath::Native, fr::SendRefusal::None, fr::SendNote::BeforeDevices });
-	CHECK(fr::postTapForTest(mixed.storage, 1) == 0);
-	CHECK(same(got, want));
-	// NON-VACUOUS: the route is live (without it A is a plain sine).
+TEST_CASE("fm rack: effects after a generator do not change what it sends: EQ, filter, delay, or none, with the lane muted from the mix, A's sound is the same to the bit") {
+	const auto play = [&](const char* effect) {
+		SendHolder h;
+		h.seat(0, receiverA());
+		h.harm(1, true);
+		if (effect != nullptr) {
+			h.real(1, effect);
+		}
+		h.gain(1, 0.0f); // the lane's own sound is out of the mix; only A is heard, modulated
+		std::vector<float> out = h.play(0, 57.0f, kSend, 64);
+		CHECK(h.sendOf(1).path == fr::SendPath::Post);
+		CHECK(h.sendOf(1).note == fr::SendNote::BeforeDevices); // the muting gain is a device behind it, with or without the effect
+		return out;
+	};
+	const std::vector<float> want = play(nullptr);
+	// ... AND IT IS MODULATED: against the same A with no route.
 	SendHolder none;
 	none.seat(0, receiverA(0.0f, 0.0f));
-	CHECK(!close(got, none.play(0, 57.0f, kSend, 64), 0.05f, 512));
+	CHECK(!close(want, none.play(0, 57.0f, kSend, 64), 0.05f, 512));
+	for (const char* effect : { feathers::fx::eq::kTraits.tag, feathers::fx::filter::kTraits.tag, feathers::fx::delay::kTraits.tag }) {
+		CAPTURE(effect);
+		CHECK(same(play(effect), want));
+	}
+}
+
+TEST_CASE("fm rack: a gain to zero after a generator silences the lane in the mix while A is still modulated by it") {
+	const auto lane = [&](float gainAfter) {
+		SendHolder h;
+		h.seat(0, receiverA());
+		h.generator(1, 0.5f);
+		h.gain(1, gainAfter);
+		return h.play(0, 57.0f, kSend, 64);
+	};
+	const std::vector<float> muted = lane(0.0f);
+	SendHolder none;
+	none.seat(0, receiverA(0.0f, 0.0f));
+	const std::vector<float> plain = none.play(0, 57.0f, kSend, 64);
+	CHECK(!close(muted, plain, 0.05f, 512)); // A is moved by the generator's 0.5 (a quarter-turn)
+	// the mix has nothing of the lane in it: it is A with the offset, the same as a generator with no effect with its 0.5 taken off
+	SendHolder bare;
+	bare.seat(0, receiverA());
+	bare.generator(1, 0.5f);
+	std::vector<float> open = bare.play(0, 57.0f, kSend, 64);
+	for (float& v : open) {
+		v -= 0.5f;
+	}
+	CHECK(close(muted, open, 2.0e-6f, 0));
+	// NON-VACUOUS: unmuted, the lane is in the mix.
+	const std::vector<float> loud = lane(1.0f);
+	CHECK(std::abs(loud[kSend - 1] - muted[kSend - 1] - 0.5f) < 1.0e-5f);
+}
+
+TEST_CASE("fm rack: an Oscillator with effects behind it is native and sends its own sound before them: a per-voice device and a bus device change nothing for the receiver, and its Level does not scale the modulation") {
+	const auto play = [&](float level, bool devices) {
+		fs::Settings b;
+		b.coarse = 12.0f;
+		b.level = level;
+		SendHolder h;
+		h.seat(0, receiverA());
+		h.seat(1, b);
+		if (devices) {
+			h.gainWith(1, 1.0f, true);  // per voice
+			h.gainWith(1, 1.0f, false); // on the bus
+		}
+		h.gain(1, 0.0f); // the lane is out of the mix (per voice, behind the others)
+		std::vector<float> out = h.play(0, 57.0f, kSend, 64);
+		CHECK(h.sendOf(1) == fr::CanSend { fr::SendPath::Native, fr::SendRefusal::None, fr::SendNote::BeforeDevices });
+		CHECK(fr::postTapForTest(h.storage, 1) == 0);
+		return out;
+	};
+	const std::vector<float> want = play(1.0f, false);
+	CHECK(same(play(1.0f, true), want));
+	CHECK(same(play(0.2f, true), want)); // the Level scales what is heard, not what modulates
+	CHECK(same(play(0.0f, true), want));
+	SendHolder none;
+	none.seat(0, receiverA(0.0f, 0.0f));
+	CHECK(!close(want, none.play(0, 57.0f, kSend, 64), 0.05f, 512));
+}
+
+TEST_CASE("fm rack: two sound-makers in one lane: the Oscillator if there is one, else the first generator") {
+	const std::vector<float> noDevice = [&] {
+		SendHolder h;
+		h.seat(0, receiverA());
+		fs::Settings b;
+		b.coarse = 12.0f;
+		b.level = 0.0f;
+		h.seat(1, b);
+		h.gain(1, 0.0f);
+		return h.play(0, 57.0f, kSend, 64);
+	}();
+	// AN OSCILLATOR AND A GENERATOR AFTER IT: the Oscillator modulates, the generator's 0.5 does not.
+	{
+		SendHolder h;
+		h.seat(0, receiverA());
+		fs::Settings b;
+		b.coarse = 12.0f;
+		b.level = 0.0f;
+		h.seat(1, b);
+		h.generator(1, 0.5f);
+		h.gain(1, 0.0f);
+		CHECK(same(h.play(0, 57.0f, kSend, 64), noDevice));
+		CHECK(h.sendOf(1).path == fr::SendPath::Native);
+	}
+	// TWO GENERATORS: the first one's 0.5 modulates, the second's 0.25 does not add to it.
+	const auto twoGenerators = [&](float first, float second) {
+		SendHolder h;
+		h.seat(0, receiverA());
+		h.generator(1, first);
+		h.generator(1, second);
+		h.gain(1, 0.0f);
+		std::vector<float> out = h.play(0, 57.0f, kSend, 64);
+		CHECK(h.sendOf(1).path == fr::SendPath::Post);
+		return out;
+	};
+	const std::vector<float> want = twoGenerators(0.5f, 0.0f);
+	CHECK(same(twoGenerators(0.5f, 0.25f), want));
+	CHECK(!close(twoGenerators(0.25f, 0.5f), want, 0.02f, 1024)); // and it is the first that counts
 }

@@ -24,6 +24,7 @@
 #include "fx/delay/delay_types.h"
 #include "fx/eq/eq_types.h"
 #include "fx/filter/filter_types.h"
+#include "fx/harm/harm_types.h"
 #include "dsp/fm_voice.h"
 #include "mod/dahdsr/dahdsr_types.h"
 #include "mod/follower/follower_types.h"
@@ -405,6 +406,11 @@ struct Road {
 	bool noOscillator = false; // lane A's oscillator removed (before any device is added)
 	bool oscillatorInFxLane = false; // an Oscillator in the main FX lane
 	const char* deviceTag = nullptr; // the device put after the source in the chosen lanes (null: the EQ)
+	int harmLane = -1; // a Harm in this lane (after the Oscillator, which is removed unless keepOscillator), before the lane's other devices
+	bool harmPoly = true;
+	bool keepOscillator = false;
+	bool noise0 = false; // lane A's Oscillator is a Noise kind
+	std::vector<std::pair<size_t, float>> deviceFields; // fields of the device put after the source, besides its Enabled and the EQ row
 	bool strip = false; // Voice Level is left to the strip's envelope, as the plugin's default patch has it (the bridge routes it)
 	int block = 256;
 	int held = 40960;
@@ -492,6 +498,29 @@ Heard throughTheSynth(const Road& road) {
 		lane->removeDevice(lane->deviceAtPosition(0));
 		lane->drain();
 	}
+	if (road.noise0) {
+		rack::RackBridge* inner = fr::laneOf(surface, 0)->bridge();
+		fsrc::Settings noise;
+		noise.kind = static_cast<int>(fsrc::Kind::Noise);
+		noise.level = 0.6f;
+		const fsrc::Row row = fsrc::rowOf(noise);
+		const DeviceInstanceId source = inner->deviceAtPosition(0);
+		for (size_t f = 0; f < row.size(); ++f) {
+			inner->setField(source, f, row[f]);
+		}
+		inner->drain();
+	}
+	if (road.harmLane >= 0) {
+		rack::RackBridge* lane = fr::laneOf(surface, static_cast<size_t>(road.harmLane))->bridge();
+		if (!road.keepOscillator) {
+			lane->removeDevice(lane->deviceAtPosition(0));
+			lane->drain();
+		}
+		const DeviceInstanceId id = lane->addDevice(fx::harm::kTraits.tag);
+		REQUIRE(id != kNoInstance);
+		lane->setField(id, static_cast<size_t>(fx::harm::Param::Poly), road.harmPoly ? 1.0f : 0.0f);
+		lane->drain();
+	}
 	for (size_t i = 0; i < 4; ++i) {
 		if ((road.eqLanes & (1 << i)) == 0) {
 			continue;
@@ -500,6 +529,9 @@ Heard throughTheSynth(const Road& road) {
 		const DeviceInstanceId id = lane->addDevice(road.deviceTag != nullptr ? road.deviceTag : fx::eq::kTraits.tag);
 		REQUIRE(id != kNoInstance);
 		lane->setField(id, 0, 1.0f); // every device's first control is its Enabled
+		for (const auto& [field, value] : road.deviceFields) {
+			lane->setField(id, field, value);
+		}
 		if (road.eqRow != nullptr) {
 			for (size_t f = 0; f < road.eqRow->size(); ++f) {
 				lane->setField(id, f, (*road.eqRow)[f]);
@@ -1735,4 +1767,96 @@ TEST_CASE("fm rack, real devices, through the synth: a flat EQ after oscillators
 		REQUIRE(peak > 0.02f);
 		CHECK(worst < 2.0e-3f * peak);
 	}
+}
+
+namespace {
+
+/// A BELL OF -12 DB AT 220 HZ (Q 1): the note at 220 Hz comes out a quarter as loud.
+std::vector<float> dipRow() {
+	namespace eq = feathers::fx::eq;
+	eq::Settings s;
+	s.bands[3].type = eq::BandType::Bell;
+	s.bands[3].on = true;
+	s.bands[3].freqLog2 = static_cast<float>(std::log2(220.0));
+	s.bands[3].gainDb = -12.0f;
+	s.bands[3].qLog2 = 0.0f;
+	const eq::Row row = eq::rowOf(s);
+	return std::vector<float>(row.begin(), row.end());
+}
+
+} // namespace
+
+TEST_CASE("fm rack, real devices, through the synth: an EQ after a generator that is heard in the mix (Harm, or a Noise Oscillator for control) gives what the same EQ gives that lane run offline, and a per-voice filter after Harm filters it") {
+	const std::vector<float> row = dipRow();
+	struct Sub {
+		const char* what;
+		bool harm;
+		bool poly;
+	};
+	for (const Sub& sub : { Sub { "(a) Harm, Poly on, EQ on the bus", true, true }, Sub { "(b) Harm, Poly off, EQ", true, false }, Sub { "(c) Noise Oscillator, EQ (control)", false, true } }) {
+		CAPTURE(std::string(sub.what));
+		Road road;
+		road.held = 24576;
+		road.released = 0;
+		road.block = 256;
+		if (sub.harm) {
+			road.harmLane = 0;
+			road.harmPoly = sub.poly;
+		}
+		else {
+			road.noise0 = true;
+		}
+		Heard want = throughTheSynth(road); // no effect
+		eqOffline(row, road.rate, want.left, want.right);
+		road.eqLanes = 1;
+		road.eqRow = &row;
+		const Heard got = throughTheSynth(road);
+		REQUIRE(got.left.size() == want.left.size());
+		float peak = 0.0f;
+		double worst = 0.0;
+		for (size_t i = 16384; i < want.left.size(); ++i) {
+			peak = std::max(peak, std::abs(want.left[i]));
+			worst = std::max(worst, static_cast<double>(std::abs(got.left[i] - want.left[i])));
+		}
+		CAPTURE(peak);
+		CAPTURE(worst);
+		REQUIRE(peak > 0.02f); // the lane sounds
+		const double db = worstSpectralDifferenceDb(spectrumDb(want.left, 8192), spectrumDb(got.left, 8192), 60.0);
+		CAPTURE(db);
+		CHECK(db < 0.5);
+		CHECK(worst < 2.0e-2 * peak);
+		// NON-VACUOUS: the EQ dips the note's fundamental by 12 dB, so the lane is a good deal quieter with it than without.
+		Road bare = road;
+		bare.eqLanes = 0;
+		const Heard none = throughTheSynth(bare);
+		const auto rmsFrom = [](const std::vector<float>& x) {
+			double e = 0.0;
+			for (size_t i = 16384; i < x.size(); ++i) {
+				e += static_cast<double>(x[i]) * static_cast<double>(x[i]);
+			}
+			return std::sqrt(e / static_cast<double>(x.size() - 16384));
+		};
+		CHECK(rmsFrom(got.left) < (sub.harm ? 0.5 : 0.99) * rmsFrom(none.left)); // a noise is wide: the dip takes a sliver of it
+	}
+	// (d) HARM, POLY ON, THEN A FILTER WITH POLY ON, cutoff at its lowest: per voice, it takes the sound down.
+	namespace filt = feathers::fx::filter;
+	Road road;
+	road.held = 24576;
+	road.released = 0;
+	road.harmLane = 0;
+	road.harmPoly = true;
+	const Heard open = throughTheSynth(road);
+	road.eqLanes = 1;
+	road.deviceTag = filt::kTraits.tag;
+	road.deviceFields = { { static_cast<size_t>(filt::Param::Poly), 1.0f }, { static_cast<size_t>(filt::Param::Cutoff), static_cast<float>(filt::kParamDescs[static_cast<size_t>(filt::Param::Cutoff)].min) } };
+	const Heard filtered = throughTheSynth(road);
+	double openRms = 0.0, filteredRms = 0.0;
+	for (size_t i = 16384; i < open.left.size(); ++i) {
+		openRms += static_cast<double>(open.left[i]) * static_cast<double>(open.left[i]);
+		filteredRms += static_cast<double>(filtered.left[i]) * static_cast<double>(filtered.left[i]);
+	}
+	CAPTURE(openRms);
+	CAPTURE(filteredRms);
+	REQUIRE(openRms > 1.0e-3);
+	CHECK(filteredRms < 0.2 * openRms);
 }

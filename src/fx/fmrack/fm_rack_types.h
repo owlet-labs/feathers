@@ -162,31 +162,32 @@ inline constexpr device::Descriptor kDescriptor {
 /// cannot build a source.
 [[nodiscard]] std::vector<uint8_t> defaultBody(const device::Catalogue& catalogue);
 
-/// **CAN A LANE SEND ITS SOUND TO AN EARLIER LANE** (as FM, AM or ring, the routes a Warp slot makes), and by which road. NATIVE: the lane's own Oscillator and nothing after it, the kernel's own hand-off at four times the
-/// rate. An Oscillator with a device after it that does not run per voice (a bus device) is also NATIVE, with the note `BeforeDevices`: the modulation is taken from the Oscillator, before the lane's devices; the lane's own
-/// audio still runs through them as always. POST: the signal after the lane's devices when every device after the Oscillator runs per voice (or a generator device in its place), handed over at the host rate and
-/// upsampled by the receiver, which costs a delay of about 25 inner samples. REFUSED: the routes from the lane are inert (the receiver hears no modulation from it), for a `SendRefusal` reason.
+/// **CAN A LANE SEND ITS SOUND TO AN EARLIER LANE** (as FM, AM or ring, the routes a Warp slot makes), and by which road. A lane's modulation is its SOUND-MAKER's own output, taken before every effect in the lane;
+/// the effects shape only what is heard. The sound-maker is the lane's Oscillator if it has one, else its first device tagged as a generator. NATIVE: the Oscillator's oversampled output, the kernel's own hand-off
+/// at four times the rate, whatever follows it. POST: a generator's output at the host rate, taken right after it and before any later device, upsampled by the receiver (a delay of about 25 inner samples);
+/// the generator must run per voice. REFUSED: the routes from the lane are inert (the receiver hears no modulation from it), for a `SendRefusal` reason.
 enum class SendPath : uint8_t { Native, Post, Refused };
 enum class SendRefusal : uint8_t {
 	None,
-	BusDevice,   ///< a device of a generator lane (no Oscillator) that does not run per voice: no Poly switch, or Poly off
-	Latent,      ///< a device of the lane that declares a latency per voice
+	BusDevice,   ///< the lane's generator does not run per voice: its Poly is off, it has no Poly switch, or it is a container
+	Latent,      ///< the lane's generator declares a latency per voice
 	NoGenerator, ///< the lane has no Oscillator and no device that makes sound of its own
 };
 /// What the editor may say beside a verdict that is not a refusal.
 enum class SendNote : uint8_t {
 	None,
-	BeforeDevices, ///< native, but a bus device follows the Oscillator: the modulation is taken before the lane's devices
+	BeforeDevices, ///< a device follows the sound-maker: the modulation is taken before the lane's devices
 };
 struct CanSend {
 	SendPath path = SendPath::Refused;
 	SendRefusal reason = SendRefusal::NoGenerator;
 	SendNote note = SendNote::None;
-	friend bool operator==(const CanSend&, const CanSend&) = default;
+	size_t sender = 0; ///< the lane position (0 = first) of the sound-maker, where there is one; not part of the comparison
+	friend bool operator==(const CanSend& a, const CanSend& b) { return a.path == b.path && a.reason == b.reason && a.note == b.note; }
 };
 /// WHAT LANE `lane` CAN SEND, as the last block's drain found its devices (a lane's Poly switches are read there); a lane that does not exist is Refused for NoGenerator. Safe to call from any thread: it reads a cached word.
 [[nodiscard]] CanSend canSend(const void* storage, size_t lane) noexcept;
-/// TEST ONLY: how many host samples lane `lane`'s post tap has delivered since the holder was built (0 for a lane that sends natively or not at all).
+/// TEST ONLY: how many host samples lane `lane`'s generator tap has delivered since the holder was built (0 for a lane that sends natively or not at all).
 [[nodiscard]] long postTapForTest(const void* storage, size_t lane) noexcept;
 
 /// TEST ONLY: record outer voice `voice`'s joint render's applied value of `what` at every host sample into `out` (null stops). See `fmx::Voice::traceForTest`.

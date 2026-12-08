@@ -1410,71 +1410,174 @@ bool says(const std::string& text, const char* what) { return text.find(what) !=
 
 } // namespace
 
-TEST_CASE("fm send: Harm in lane B makes it a source for A's PM; with Harm's Poly off the modulation is taken before it, and with no Oscillator the Amount greys and says to turn Poly on") {
+TEST_CASE("fm send: effects after what makes lane B's sound leave A's Amount live, saying the modulation is taken from it before them; an Oscillator switched off says to turn it on; an effect alone makes no sound to send") {
+	namespace eq = feathers::fx::eq;
+	namespace filter = feathers::fx::filter;
 	namespace harm = feathers::fx::harm;
 	SendRig rig;
-	// B'S OWN OSCILLATOR, nothing after it: heard, and nothing to add to the Amount's own words.
+	const std::string fromOscillator = "Modulation is taken from " + std::string(fs::kTraits.name) + ", before the lane's effects.";
+	// B'S OSCILLATOR ALONE: heard, and nothing to add to the Amount's own words.
 	auto [live, text] = rig.amount();
 	CHECK(live);
 	CHECK(!says(text, "lane B"));
-	const DeviceInstanceId added = rig.addToB(harm::kTraits.tag);
-	std::tie(live, text) = rig.amount();
-	CHECK(live);
-	CHECK(says(text, "Modulates with lane B's output, slightly later and scaled by its Oscillator's Level"));
-	rig.f.head.lane(1)->setField(added, static_cast<size_t>(harm::kTraits.perVoiceControl), 0.0f);
-	std::tie(live, text) = rig.amount();
-	CHECK(live);
-	CHECK(says(text, ("Modulation is taken before " + std::string(harm::kTraits.name) + ".").c_str()));
-	CHECK(!says(text, "slightly later"));
-	rig.f.head.lane(1)->setField(added, static_cast<size_t>(harm::kTraits.perVoiceControl), 1.0f);
-	CHECK(rig.amount().first);
-	// HARM ALONE, no Oscillator: still a source, and no Level to speak of.
-	rig.f.head.lane(1)->removeDevice(rig.f.head.source(1));
-	std::tie(live, text) = rig.amount();
-	CHECK(live);
-	CHECK(says(text, "Modulates with lane B's output, slightly later."));
-	CHECK(!says(text, "Level"));
-	rig.f.head.lane(1)->setField(added, static_cast<size_t>(harm::kTraits.perVoiceControl), 0.0f);
-	std::tie(live, text) = rig.amount();
-	CHECK(!live);
-	CHECK(text == "turn Poly on for " + std::string(harm::kTraits.name) + " in lane B to use it as a source");
-	rig.f.head.lane(1)->removeDevice(added);
-	std::tie(live, text) = rig.amount();
-	CHECK(!live);
-	CHECK(text == "lane B has nothing that makes sound");
-}
-
-TEST_CASE("fm send: a device with no Poly switch after B's Oscillator leaves the Amount live, saying the modulation is taken before it; an Oscillator switched off says to turn it on; that device alone says to remove it; an effect alone makes no sound to send") {
-	namespace drum = feathers::fx::drumdevice;
-	namespace eq = feathers::fx::eq;
-	SendRig rig;
-	REQUIRE(drum::kTraits.perVoiceControl < 0);
-	REQUIRE(eq::kTraits.perVoiceControl < 0);
+	CHECK(!says(text, "Modulation is taken"));
 	const DeviceInstanceId equaliser = rig.addToB(eq::kTraits.tag);
-	auto [live, text] = rig.amount();
-	CHECK(live);
-	CHECK(says(text, ("Modulation is taken before " + std::string(eq::kTraits.name) + ".").c_str()));
-	CHECK(!says(text, "slightly later"));
-	CHECK(!says(text, "Poly"));
-	// THE ONE NAMED IS THE FIRST AFTER THE OSCILLATOR: what is sent is taken ahead of it.
-	const DeviceInstanceId drums = rig.addToB(drum::kTraits.tag);
-	CHECK(says(rig.amount().second, ("before " + std::string(eq::kTraits.name) + ".").c_str()));
-	rig.f.head.lane(1)->removeDevice(equaliser);
 	std::tie(live, text) = rig.amount();
 	CHECK(live);
-	CHECK(says(text, ("before " + std::string(drum::kTraits.name) + ".").c_str()));
+	CHECK(says(text, fromOscillator.c_str()));
+	// A FILTER WITH ITS POLY OFF, AND A HARM, are effects behind the Oscillator like any other: the same words.
+	(void)rig.addToB(filter::kTraits.tag);
+	const DeviceInstanceId bank = rig.addToB(harm::kTraits.tag);
+	rig.f.head.lane(1)->setField(bank, static_cast<size_t>(harm::kTraits.perVoiceControl), 0.0f);
+	std::tie(live, text) = rig.amount();
+	CHECK(live);
+	CHECK(says(text, fromOscillator.c_str()));
+	CHECK(!says(text, "Poly"));
+	CHECK(!says(text, "Level"));
+	CHECK(!says(text, "later"));
+	(void)equaliser;
 	// SWITCHED OFF, the Oscillator has nothing to hand over, whatever follows it.
 	rig.f.head.setSource(1, fs::Param::Enabled, 0.0);
 	std::tie(live, text) = rig.amount();
 	CHECK(!live);
 	CHECK(text == "turn the Oscillator in lane B on to use it as a source");
 	rig.f.head.lane(1)->removeDevice(rig.f.head.source(1));
-	std::tie(live, text) = rig.amount();
-	CHECK(!live);
-	CHECK(text == "remove " + std::string(drum::kTraits.name) + " from lane B to use it as a source: it cannot run per note");
-	rig.f.head.lane(1)->removeDevice(drums);
-	(void)rig.addToB(eq::kTraits.tag);
+	rig.f.head.lane(1)->removeDevice(bank);
 	std::tie(live, text) = rig.amount();
 	CHECK(!live);
 	CHECK(text == "lane B has nothing that makes sound");
+}
+
+TEST_CASE("fm send: a generator in lane B is named as the sender; with its Poly off the Amount greys and says to turn it on, and one with no Poly switch is said not to send") {
+	namespace drum = feathers::fx::drumdevice;
+	namespace eq = feathers::fx::eq;
+	namespace harm = feathers::fx::harm;
+	SendRig rig;
+	rig.f.head.lane(1)->removeDevice(rig.f.head.source(1));
+	const DeviceInstanceId bank = rig.addToB(harm::kTraits.tag);
+	auto [live, text] = rig.amount();
+	CHECK(live);
+	CHECK(!says(text, "Modulation is taken"));
+	(void)rig.addToB(eq::kTraits.tag);
+	std::tie(live, text) = rig.amount();
+	CHECK(live);
+	CHECK(says(text, ("Modulation is taken from " + std::string(harm::kTraits.name) + ", before the lane's effects.").c_str()));
+	rig.f.head.lane(1)->setField(bank, static_cast<size_t>(harm::kTraits.perVoiceControl), 0.0f);
+	std::tie(live, text) = rig.amount();
+	CHECK(!live);
+	CHECK(text == "turn Poly on for " + std::string(harm::kTraits.name) + " in lane B to use it as a source");
+	rig.f.head.lane(1)->removeDevice(bank);
+	REQUIRE(drum::kTraits.perVoiceControl < 0);
+	(void)rig.addToB(drum::kTraits.tag);
+	std::tie(live, text) = rig.amount();
+	CHECK(!live);
+	CHECK(text == std::string(drum::kTraits.name) + " in lane B cannot send: it does not run per note");
+}
+
+#include "plugin/ui/expanded_overlay.h"
+#include "rack/chain_expanded.cpp"
+
+TEST_CASE("fm window: an EQ's and a Harm's card in an FM lane carry the expand mark, a press on it opens that device's window and a second closes it, and each lane's windows are its own") {
+	namespace eq = feathers::fx::eq;
+	namespace harm = feathers::fx::harm;
+	feathers::rack::registerChainExpandedView();
+	// THE ENGINE'S BODY OUTLIVES THE EDITOR that reads it, so both are built here in that order.
+	QuietGuiHost host;
+	ParamBridge bridge;
+	bridge.refresh();
+	(void)writeParamAsEdit(bridge, static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm), "Engine");
+	Head head(bridge, false);
+	Gui gui { host, bridge };
+	REQUIRE(Gui::isAvailable());
+	REQUIRE(gui.create(CLAP_WINDOW_API_X11, false));
+	REQUIRE(gui.setSize(Gui::kLogicalWidth, Gui::kLogicalHeight));
+	const auto beat = [&] {
+		for (size_t i = 0; i < fr::kLaneCount; ++i) {
+			head.lane(i)->drain();
+		}
+		(void)gui.tickForTest();
+	};
+	auto* header = firstOf<feathers::ui::HeaderBar>(gui.root());
+	REQUIRE(header != nullptr);
+	header->showSurfaceForTest(feathers::ui::StageMode::Surface::Explore);
+	beat();
+	feathers::ui::FmStage* stage = gui.fmForTest();
+	REQUIRE(stage != nullptr);
+	REQUIRE(stage->seatedForTest());
+	REQUIRE(stage->isVisible()); // the editor's tick updates a shown stage alone
+	feathers::ui::ExpandedOverlay* overlay = gui.expandedForTest();
+	REQUIRE(overlay != nullptr);
+
+	const auto lane = [&](int slot) {
+		stage->selectSlotForTest(slot);
+		beat();
+		feathers::ui::ChainColumn* column = stage->columnForTest(slot);
+		REQUIRE(column != nullptr);
+		return column;
+	};
+	// A PRESS WHERE THE MARK IS DRAWN, on the card the editor really shows there.
+	const auto pressMark = [&](feathers::ui::ChainColumn* column, DeviceInstanceId id) {
+		column->syncCards();
+		feathers::ui::FxCard* card = column->cardOf(id);
+		REQUIRE(card != nullptr);
+		const visage::Bounds mark = card->expandBounds();
+		REQUIRE(mark.width() > 0.0f);
+		visage::MouseEvent e {};
+		e.position = { mark.x() + mark.width() * 0.5f, mark.y() + mark.height() * 0.5f };
+		e.button_id = visage::kMouseButtonLeft;
+		e.button_state = visage::kMouseButtonLeft;
+		e.repeat_click_count = 1;
+		card->onMouseDown().callback(e);
+		card->onMouseUp().callback(e);
+		beat();
+	};
+
+	feathers::ui::ChainColumn* a = lane(0);
+	const DeviceInstanceId equaliser = a->addDevice(eq::kTraits.tag);
+	const DeviceInstanceId bank = a->addDevice(harm::kTraits.tag);
+	REQUIRE(equaliser != kNoInstance);
+	REQUIRE(bank != kNoInstance);
+	beat();
+	REQUIRE(overlay->panelCount() == 0);
+	// AND NO PRE / POST CHIP on a lane's card, the Oscillator's and a card built with the column included.
+	a->syncCards();
+	for (feathers::ui::FxCard* card : a->cardsForTest()) {
+		CHECK(card->siteBounds().width() == 0.0f);
+	}
+	for (const DeviceInstanceId id : { equaliser, bank }) {
+		CAPTURE(id);
+		pressMark(a, id);
+		REQUIRE(overlay->panelCount() == 1);
+		REQUIRE(overlay->contentForTest() != nullptr); // the device's own window, not the plain grid
+		CHECK(overlay->contentForTest()->watchedDevice() == id);
+		CHECK(overlay->contentForTest()->nest() == a->nest());
+		CHECK_FALSE(a->nest().top());
+		CHECK(a->nest().depth == 1);
+		beat();
+		CHECK(overlay->panelCount() == 1); // the editor's sweep of gone devices leaves a lane's window be
+		pressMark(a, id);
+		CHECK(overlay->panelCount() == 0);
+	}
+
+	// TWO LANES NUMBER THEIR DEVICES ALIKE: opening B's EQ leaves A's window up.
+	pressMark(a, equaliser);
+	feathers::ui::ChainColumn* b = lane(1);
+	CHECK(b->nest() != a->nest());
+	const DeviceInstanceId inB = b->addDevice(eq::kTraits.tag);
+	REQUIRE(inB != kNoInstance);
+	beat();
+	pressMark(b, inB);
+	CHECK(overlay->panelCount() == 2);
+
+	// A DEVICE REMOVED TAKES ITS WINDOW, its lane's neighbour keeps its own; the rack's body going takes the rest.
+	CHECK(stage->selectedSlotForTest() == 1);
+	head.lane(0)->removeDevice(equaliser); // from the lane behind, by the chain's own road (an undo's)
+	beat();
+	CHECK(overlay->panelCount() == 1);
+	CHECK(overlay->contentForTest()->watchedDevice() == inB);
+	bridge.fxBodies().detach(head.id); // as leaving the engine does: the stage's lanes go, and what they opened with them
+	REQUIRE(bridge.fxBodies().surfaceOf(head.id) == nullptr);
+	beat();
+	CHECK_FALSE(stage->seatedForTest());
+	CHECK(overlay->panelCount() == 0);
 }

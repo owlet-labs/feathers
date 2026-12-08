@@ -1270,6 +1270,13 @@ public:
 		injectR_ = right != nullptr ? right : left;
 	}
 
+	/// **ONE VOICE'S SIGNAL AFTER A DEVICE, HANDED OVER**: `processVoice` copies the voice's left channel into `left` as the device at engine slot `after` has run (before any device after it), for a holder that takes a source's
+	/// signal ahead of the effects behind it. The pointer advances by each pass's frames, as the injection's does. Null `left` clears it. AUDIO THREAD; the buffer lives until cleared and holds the frames of every pass.
+	void setVoiceTap(size_t after, float* left) noexcept {
+		tapAfter_ = after;
+		tapL_ = left;
+	}
+
 	/// **THE ROW SLOT `slot` HAS FOR VOICE `voice` AS THE BLOCK RESOLVED IT**, modulation included (`count` fields), or null: for a holder that renders a device's voice itself. AUDIO THREAD, between `beginBlock` and `endBlock`.
 	[[nodiscard]] const float* voiceRow(size_t slot, size_t voice, size_t* count);
 
@@ -2279,6 +2286,9 @@ private:
 	const float* injectL_ = nullptr;
 	const float* injectR_ = nullptr;
 	void inject(float* left, float* right, int frames) noexcept;
+	/// The buffer `setVoiceTap` holds, and the slot it is taken after.
+	size_t tapAfter_ = 0;
+	float* tapL_ = nullptr;
 	bool fanRestAlone_ = false;                 ///< no note sounds or ramps: the run is the bus devices' own road
 	uint32_t perVoiceLatency_ = 0;
 	const float* sideL_ = nullptr;

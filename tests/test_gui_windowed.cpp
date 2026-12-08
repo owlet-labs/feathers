@@ -3637,38 +3637,6 @@ void checkMenuSurvivesAndPicks(ReopenRig& rig, ui::ValueBox& box, const char* wh
 	CHECK(box.control().value() == doctest::Approx(box.control().desc().min + static_cast<double>(want)));
 	CHECK(box.control().value() != before);
 }
-
-/// THE ENGINE (+), the same road: a real press opens the menu and it survives the beats; a real click on its FIRST row (the FM source
-/// device, above the break) writes the FM engine, and nothing but that edit and the root device it seats.
-void checkEngineAddSurvivesAndPicks(ReopenRig& rig, ui::EngineAdd& box) {
-	const visage::Point c = box.positionInWindow() + visage::Point(box.width() / 2, box.height() / 2);
-	const double scale = rig.f.root->dpiScale();
-	const visage::IPoint at { static_cast<int>(c.x * scale), static_cast<int>(c.y * scale) };
-	EditorPointer p = rig.pointer();
-	p.send(MotionNotify, at.x, at.y, 0, 0);
-	p.send(ButtonPress, at.x, at.y, Button1, 0);
-	pumpEditor(rig.f.gui, 3);
-	p.send(ButtonRelease, at.x, at.y, Button1, Button1Mask);
-	for (int i = 0; i < 10; ++i) {
-		(void)rig.f.gui.tickForTest();
-		pumpEditor(rig.f.gui, 3);
-	}
-	visage::PopupMenuFrame* popup = findIn<visage::PopupMenuFrame>(rig.f.root->topParentFrame());
-	REQUIRE(popup != nullptr);
-	CHECK(popup->isVisible());
-	CHECK(ui::lastMenuPlacementForTest().shown);
-	const ui::MenuPlacement placed = ui::lastMenuPlacementForTest();
-	const visage::Point rowAt { placed.list.x() + placed.list.width() * 0.5f, placed.list.y() + 12.0f };
-	const visage::IPoint pick { static_cast<int>(rowAt.x * scale), static_cast<int>(rowAt.y * scale) };
-	REQUIRE(box.readout() != "FM");
-	p.send(MotionNotify, pick.x, pick.y, 0, 0);
-	pumpEditor(rig.f.gui, 3);
-	p.send(ButtonPress, pick.x, pick.y, Button1, 0);
-	pumpEditor(rig.f.gui, 3);
-	p.send(ButtonRelease, pick.x, pick.y, Button1, Button1Mask);
-	pumpEditor(rig.f.gui, 10);
-	CHECK(box.readout() == "FM");
-}
 } // namespace
 
 TEST_CASE("a dropdown opened by a real press and release stays open through the editor's beats and takes a click: "
@@ -3680,13 +3648,15 @@ TEST_CASE("a dropdown opened by a real press and release stays open through the 
 	ui::EngineRail* rail = findIn<ui::EngineRail>(rig.f.root);
 	REQUIRE(rail != nullptr);
 	SUBCASE("the Engine box") {
-		checkEngineAddSurvivesAndPicks(rig, *rail->engineBoxForTest());
+		checkMenuSurvivesAndPicks(rig, *rail->engineBoxForTest(), "engine");
 	}
 	SUBCASE("another choice box") {
 		ui::ValueBox* other = nullptr;
 		for (ui::ValueBox* b : boxes) {
-			other = b;
-			break;
+			if (b != rail->engineBoxForTest()) {
+				other = b;
+				break;
+			}
 		}
 		REQUIRE(other != nullptr);
 		checkMenuSurvivesAndPicks(rig, *other, "other");

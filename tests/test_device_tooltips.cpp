@@ -147,3 +147,21 @@ TEST_CASE("no device's user-facing text uses another company's product name for 
 	CHECK(sawOwlpass);
 	CHECK(strings > 500);
 }
+
+TEST_CASE("the FM engine is called FM wherever a user reads it: no device's name, control name, short name or tooltip says FM Rack") {
+	size_t fm = 0;
+	for (const auto& d : feathers::kDevices) {
+		const std::string name = d.traits.name;
+		CAPTURE(name);
+		CHECK(name.find("FM Rack") == std::string::npos);
+		fm += name == "FM" ? 1 : 0;
+		for (const auto& desc : d.params) {
+			for (const char* text : { desc.name, desc.tooltip, desc.shortName }) {
+				const std::string shown = text != nullptr ? text : "";
+				CAPTURE(shown);
+				CHECK(shown.find("FM Rack") == std::string::npos);
+			}
+		}
+	}
+	CHECK(fm == 1);
+}

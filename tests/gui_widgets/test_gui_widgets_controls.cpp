@@ -117,7 +117,7 @@ TEST_CASE("a drag off either end of a row stays inside the parameter's range") {
 	}
 }
 
-TEST_CASE("the Engine rail's engine (+) offers the source devices and the legacy engines, writes OscType as the dropdown did, and the header has no engine selector") {
+TEST_CASE("QH: the Engine rail's engine dropdown sets OscType, and the header no longer has an engine selector") {
 	ParamBridge bridge;
 	feathers::BridgeDeviceHost deviceHost { bridge };
 	WidgetRegistry registry;
@@ -127,27 +127,18 @@ TEST_CASE("the Engine rail's engine (+) offers the source devices and the legacy
 	rail.setBounds(0.0f, 0.0f, EngineRail::kWidth, 700.0f);
 	bridge.refresh();
 
-	EngineAdd* box = rail.engineBoxForTest();
+	// IT IS THE RAIL'S FIRST CONTROL, over OscType, and its press opens the descriptor's list: all eight engines are on the
+	// face of the menu before one is applied.
+	ValueBox* box = rail.engineBoxForTest();
 	REQUIRE(box != nullptr);
 	CHECK(box->isVisible());
+	CHECK(box->choiceMenuAvailable());
 	CHECK(box->y() < 40.0f);
-	CHECK(box->readout() == feathers::kOscTypeNames[static_cast<size_t>(std::lround(bridge.value(static_cast<clap_id>(ParamId::OscType))))]);
+	CHECK(box->readout() == feathers::kOscTypeNames[static_cast<size_t>(std::lround(bridge.value(
+	                            static_cast<clap_id>(ParamId::OscType))))]);
 
-	// THE MENU: the source devices (the FM Rack) first, a break, then the seven legacy engines; FM is not among them (its row is the device).
-	const auto devices = EngineAdd::sourceDevices();
-	REQUIRE(devices.size() == 1);
-	CHECK(std::string(devices[0]->traits.tag) == feathers::fx::fmrack::kTraits.tag);
-	visage::PopupMenu menu = box->menu();
-	REQUIRE(menu.options().size() == devices.size() + 1 + 7);
-	CHECK(menu.options()[devices.size()].isBreak());
-	for (size_t i = devices.size() + 1; i < menu.options().size(); ++i) {
-		const std::string label = menu.options()[i].name().toUtf8();
-		INFO(label);
-		CHECK(label.find("FM") == std::string::npos);
-		CHECK(label.find(feathers::kOscTypeNames[menu.options()[i].id()]) != std::string::npos);
-	}
-
-	// A LEGACY PICK writes ONE bracketed edit of OscType (the dropdown's three events) and leaves the root empty.
+	// A PICK FROM THAT MENU, through the menu's own selection callback, writes ONE bracketed edit of OscType.
+	visage::PopupMenu menu = box->choiceMenu();
 	menu.onSelection().callback(3);
 	const std::vector<UiParamEvent> posted = drain(bridge);
 	REQUIRE(posted.size() == 3);
@@ -156,21 +147,6 @@ TEST_CASE("the Engine rail's engine (+) offers the source devices and the legacy
 	CHECK(posted[1].id == static_cast<clap_id>(ParamId::OscType));
 	CHECK(posted[1].value == doctest::Approx(3.0));
 	CHECK(posted[2].kind == UiParamEvent::Kind::GestureEnd);
-	CHECK(bridge.rootDevice() == feathers::kNoInstance);
-
-	// THE FM DEVICE ROW writes OscType = FM's index, and seats the root device in the same press.
-	menu.onSelection().callback(EngineAdd::kDeviceBase);
-	const std::vector<UiParamEvent> fm = drain(bridge);
-	REQUIRE(fm.size() == 3);
-	CHECK(fm[1].id == static_cast<clap_id>(ParamId::OscType));
-	CHECK(fm[1].value == doctest::Approx(static_cast<double>(feathers::OscType::Fm)));
-	CHECK(bridge.rootDevice() != feathers::kNoInstance);
-
-	// A ROW THAT IS NONE OF THEM (a cancel, an unknown id, the FM index as a legacy row) writes nothing.
-	menu.onSelection().callback(-1);
-	menu.onSelection().callback(static_cast<int>(feathers::OscType::Fm));
-	menu.onSelection().callback(50);
-	CHECK(drain(bridge).empty());
 
 	CHECK(rail.labelForTest() == "ENGINE");
 
@@ -183,7 +159,8 @@ TEST_CASE("the Engine rail's engine (+) offers the source devices and the legacy
 	CHECK_FALSE(bridge.hasPendingWork());
 }
 
-TEST_CASE("the Engine rail's engine (+) holds every engine's name whole beside its plus, and its ENGINE caption overlaps nothing") {
+TEST_CASE("the Engine rail's engine dropdown centres its name in its box and wears a whole ENGINE caption that overlaps "
+          "nothing") {
 	ParamBridge bridge;
 	feathers::BridgeDeviceHost deviceHost { bridge };
 	WidgetRegistry registry;
@@ -191,20 +168,24 @@ TEST_CASE("the Engine rail's engine (+) holds every engine's name whole beside i
 	EngineRail rail(bridge, registry, &tray);
 	rail.setBounds(0.0f, 0.0f, EngineRail::kWidth, 700.0f);
 	bridge.refresh();
-	EngineAdd* box = rail.engineBoxForTest();
+	ValueBox* box = rail.engineBoxForTest();
 	REQUIRE(box != nullptr);
 
-	const visage::Bounds plus = box->plusBounds();
-	CHECK(plus.x() >= 0.0f);
-	CHECK(plus.right() <= box->width());
-	CHECK(plus.y() >= 0.0f);
-	CHECK(plus.bottom() <= box->height());
-	CHECK(box->nameBounds().right() <= plus.x());
-	for (const char* name : feathers::kOscTypeNames) {
-		INFO(name);
-		CHECK(ui::textWidth(name, ui::font(ui::kKnobReadoutSize)) <= box->nameBounds().width());
-	}
+	// THE NAME'S ROW IS THE ONE `draw` USES, and its middle is the box's middle: a caption-less stacked box has no caption
+	// row to sit under. Restated: a 14 px row in a box of the box's height, centred, is centred at half that height.
+	const ValueBox::ValueRow row = box->valueRow();
+	CHECK(row.height == doctest::Approx(ValueBox::kValueHeight));
+	CHECK(std::abs((row.top + row.height * 0.5f) - box->height() * 0.5f) <= 1.0f);
+	// ...and the row lies inside the box, which the old one (the caption row's 12 px down, 14 tall in a 24 px box) did not.
+	CHECK(row.top >= 0.0f);
+	CHECK(row.top + row.height <= box->height());
+	// THE CARET IS ON THAT ROW TOO, and the name gives up its room: the two never share pixels.
+	const visage::Bounds caret = box->caretBounds();
+	REQUIRE(caret.width() > 0.0f);
+	CHECK(std::abs((caret.y() + caret.height() * 0.5f) - box->height() * 0.5f) <= 1.0f);
+	CHECK(box->readoutBox().x + box->readoutBox().width <= caret.x());
 
+	// THE CAPTION: whole in the room it has, inside the rail, and touching nothing the rail holds.
 	const visage::Bounds caption = rail.engineCaptionBounds();
 	CHECK(std::string(EngineRail::kEngineCaption) == "ENGINE");
 	CHECK(rail.engineCaptionTextWidth() > 0.0f);
@@ -213,9 +194,15 @@ TEST_CASE("the Engine rail's engine (+) holds every engine's name whole beside i
 	CHECK(caption.y() >= 0.0f);
 	CHECK(caption.right() <= rail.width());
 	CHECK_FALSE(caption.overlaps(rail.toggleBounds()));
+	// It names the box: on the box's row, just left of it, nothing between.
 	CHECK(std::abs((caption.y() + caption.height() * 0.5f) - (box->y() + box->height() * 0.5f)) <= 1.0f);
 	CHECK(caption.right() <= box->x());
 	CHECK(box->x() - caption.right() <= 8.0f);
+	// AND THE BOX IT NARROWED STILL HOLDS EVERY ENGINE'S NAME whole, beside its caret.
+	for (const char* name : feathers::kOscTypeNames) {
+		INFO(name);
+		CHECK(ui::textWidth(name, ui::font(ui::kKnobReadoutSize)) <= box->readoutBox().width);
+	}
 	int checked = 0;
 	for (visage::Frame* child : rail.children()) {
 		if (!child->isVisible() || child->width() <= 0.0f || child->height() <= 0.0f) {

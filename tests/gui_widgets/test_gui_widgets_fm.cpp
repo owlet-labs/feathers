@@ -841,6 +841,67 @@ TEST_CASE("fm stage: the four shape handles stand on the plot at their proportio
 }
 
 
+TEST_CASE("fm stage: with a source armed a drag in a wave picture's quarter sets that shape's amount, not its value, and no other shape's") {
+	FmFixture f;
+	fr::kContainerOps.setOuterGate(f.head.storage, ParamBridge::outerGateOver(&f.bridge, f.head.id));
+	f.stage.update();
+	const DeviceInstanceId lfo = f.bridge.rackDeviceAt(f.bridge.addRackDevice("LFO"));
+	REQUIRE(lfo != kNoInstance);
+	const device::Source source = device::Source::output(lfo, 0);
+	feathers::ui::FmWavePicture* picture = f.card(0)->pictureForTest();
+	CHECK_FALSE(picture->modPlanForTest(2).halo);
+	f.mod.focus(source);
+	f.mod.arm(true);
+	(void)f.card(0);
+	CHECK(picture->modPlanForTest(2).halo);
+	const float x = picture->width() * 0.625f; // the third quarter: Saw
+	picture->processMouseDown(at(x, 40.0f));
+	picture->processMouseDrag(at(x, 40.0f - Knob::kRouteDragRange * 0.25f));
+	picture->processMouseUp(at(x, 40.0f - Knob::kRouteDragRange * 0.25f));
+	f.head.lane(0)->drain();
+	const auto amountOf = [&](fs::Param p) { return f.head.lane(0)->routeAmount(source.asOuter(), device::Destination::control(f.head.source(0), static_cast<size_t>(p))); };
+	CHECK(std::abs(amountOf(fs::Param::Saw) - 0.65f) < 1.0e-4f); // the knob's seed, 0.4, and a quarter of its travel up
+	for (const fs::Param other : { fs::Param::Sine, fs::Param::Triangle, fs::Param::Square }) {
+		CHECK(amountOf(other) == 0.0f);
+	}
+	CHECK(f.head.lane(0)->fieldAt(f.head.source(0), static_cast<size_t>(fs::Param::Saw)) == 0.0f);
+	f.mod.arm(false);
+	// AND UNARMED THE SAME DRAG SETS THE VALUE AGAIN.
+	picture->processMouseDown(at(x, 8.0f));
+	picture->processMouseUp(at(x, 8.0f));
+	CHECK(f.head.lane(0)->fieldAt(f.head.source(0), static_cast<size_t>(fs::Param::Saw)) == 1.0f);
+	CHECK(std::abs(amountOf(fs::Param::Saw) - 0.65f) < 1.0e-4f);
+}
+
+TEST_CASE("fm stage: a modulated shape handle stays at its value, its dot stands at the modulated level, and its stroke runs from one to the other") {
+	FmFixture f;
+	f.head.setSource(0, fs::Param::Saw, 0.2);
+	rack::InnerChain* lane = fr::laneOf(f.head.storage, 0);
+	lane->prepare(48000.0, 512);
+	const auto saw = device::Destination::control(f.head.source(0), static_cast<size_t>(fs::Param::Saw));
+	lane->bridge()->setRouteAmount(device::Source::core(0), saw, 0.5f);
+	lane->engine().setMacro(0, 1.0f);
+	std::vector<float> l(512), r(512);
+	feathers::ui::FmWavePicture* picture = f.card(0)->pictureForTest();
+	for (int i = 0; i < 4; ++i) {
+		lane->process(l.data(), r.data(), 512);
+	}
+	CHECK(picture->refresh()); // the modulation alone asks for a repaint
+	CHECK_FALSE(picture->refresh());
+	const float span = picture->height() - 16.0f; // the plot's margin, 8 above and below
+	const auto y = [&](double v) { return 8.0f + span * static_cast<float>(1.0 - v); };
+	const feathers::ui::ModHandlePlan plan = picture->modPlanForTest(2);
+	REQUIRE(plan.axes.size() == 1);
+	const feathers::ui::ModAxisPlan& a = plan.axes.front();
+	REQUIRE(a.hasDot);
+	CHECK(std::abs(a.dot - y(0.7)) < 0.05f);
+	CHECK(std::abs(picture->handlePosition(2).y - y(0.2)) < 0.05f);
+	REQUIRE(a.hasStroke);
+	CHECK(std::abs(a.strokeLo - y(0.7)) < 0.05f);
+	CHECK(std::abs(a.strokeHi - y(0.2)) < 0.05f);
+	CHECK_FALSE(picture->modPlanForTest(0).axes.front().hasDot);
+}
+
 TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several states (FEATHERS_FM_CAPTURE_DIR names where; unset, nothing is written)") {
 	const char* dir = std::getenv("FEATHERS_FM_CAPTURE_DIR");
 	if (dir == nullptr) {
@@ -851,8 +912,11 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 		int w, h;
 		int front;           // the oscillator in front, 0..3
 		std::array<int, 4> kind; // A..D: 0 Off, 1 Basic, 2 Noise, 3 Sub
+		int mod = 0;             // 1: two shapes of A modulated; 2: and a source armed
 	};
-	const std::array<Shot, 5> shots { {
+	const std::array<Shot, 7> shots { {
+	    { "fm_stage_mod", 866, 534, 0, { 1, 1, 2, 3 }, 1 },
+	    { "fm_stage_armed", 866, 534, 0, { 1, 1, 2, 3 }, 2 },
 	    { "fm_stage", 866, 534, 0, { 1, 1, 2, 3 } },
 	    { "fm_stage_c", 866, 534, 2, { 1, 1, 2, 3 } },
 	    { "fm_stage_narrow", 375, 538, 0, { 1, 1, 2, 3 } },
@@ -891,6 +955,23 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 		}
 		stage.update();
 		stage.selectSlotForTest(s.front);
+		if (s.mod > 0) {
+			rack::InnerChain* lane = fr::laneOf(head.storage, 0);
+			lane->prepare(48000.0, 512);
+			const auto shape = [&](fs::Param p) { return device::Destination::control(head.source(0), static_cast<size_t>(p)); };
+			lane->bridge()->setRouteAmount(device::Source::core(0), shape(fs::Param::Saw), -0.4f);
+			lane->bridge()->setRouteAmount(device::Source::core(0), shape(fs::Param::Triangle), 0.5f);
+			lane->engine().setMacro(0, 0.8f);
+			std::vector<float> l(512), r(512);
+			for (int i = 0; i < 4; ++i) {
+				lane->process(l.data(), r.data(), 512);
+			}
+			if (s.mod == 2) {
+				stage.laneModForTest(0).focus(ui::macroSourceAt(0));
+				stage.laneModForTest(0).arm(true);
+			}
+			stage.update();
+		}
 		for (int i = 0; i < 6; ++i) {
 			editor.redrawAll();
 			editor.drawWindow();

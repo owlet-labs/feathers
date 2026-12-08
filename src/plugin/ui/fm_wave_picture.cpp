@@ -41,9 +41,30 @@ constexpr const char* kHandleNames[4] = { "S", "T", "W", "Q" };
 FmWavePicture::FmWavePicture(std::array<device::Modulatable*, 4> shapes, Notifier* notifier) : shapes_(shapes), notifier_(notifier) {
 	warmShapeTables();
 	drawn_ = mix();
-	onMouseDown() = [this](const visage::MouseEvent& e) { grab(e.position); };
-	onMouseDrag() = [this](const visage::MouseEvent& e) { drag(e.position); };
-	onMouseUp() = [this](const visage::MouseEvent&) { release(); };
+	for (size_t i = 0; i < mods_.size(); ++i) {
+		if (shapes_[i] != nullptr) {
+			mods_[i] = ModHandle({ ModHandleAxis { shapes_[i], false, [this](double v) { return yOf(v); } } });
+		}
+	}
+	onMouseDown() = [this](const visage::MouseEvent& e) { down(e); };
+	onMouseDrag() = [this](const visage::MouseEvent& e) {
+		if (routing_ < 0) {
+			drag(e.position);
+			return;
+		}
+		mods_[static_cast<size_t>(routing_)].dragRoute(e);
+		sayAmount(*shapes_[static_cast<size_t>(routing_)]);
+		redraw();
+	};
+	onMouseUp() = [this](const visage::MouseEvent&) {
+		if (routing_ < 0) {
+			release();
+			return;
+		}
+		(void)mods_[static_cast<size_t>(routing_)].endRoute();
+		routing_ = -1;
+		redraw();
+	};
 	// LAST, after every `=` handler (it chains the ones already set): the hover reaches the card's tooltip layer.
 	installTooltipHover(*this, *this);
 }
@@ -57,10 +78,41 @@ double FmWavePicture::valueAt(float y, float height) noexcept {
 	return std::clamp(1.0 - static_cast<double>((y - kHandleMargin) / span), 0.0, 1.0);
 }
 
-visage::Point FmWavePicture::handlePosition(int handle) const {
+float FmWavePicture::yOf(double value) const {
 	const float span = std::max(height() - 2.0f * kHandleMargin, 1.0f);
-	const double v = shapes_[static_cast<size_t>(handle)] != nullptr ? std::clamp(shapes_[static_cast<size_t>(handle)]->value(), 0.0, 1.0) : 0.0;
-	return { width() * (0.25f * static_cast<float>(handle) + 0.125f), kHandleMargin + span * static_cast<float>(1.0 - v) };
+	return kHandleMargin + span * static_cast<float>(1.0 - std::clamp(value, 0.0, 1.0));
+}
+
+visage::Point FmWavePicture::handlePosition(int handle) const {
+	const double v = shapes_[static_cast<size_t>(handle)] != nullptr ? shapes_[static_cast<size_t>(handle)]->value() : 0.0;
+	return { width() * (0.25f * static_cast<float>(handle) + 0.125f), yOf(v) };
+}
+
+void FmWavePicture::sayAmount(const device::Modulatable& shape) const {
+	if (notifier_ != nullptr) {
+		const long percent = std::lround(shape.display().amount * 100.0f);
+		notifier_->say(std::string(shape.desc().name) + " amount " + (percent >= 0 ? "+" : "") + std::to_string(percent) + '%');
+	}
+}
+
+void FmWavePicture::down(const visage::MouseEvent& e) {
+	const int handle = handleAt(e.position.x, width());
+	ModHandle& mod = mods_[static_cast<size_t>(handle)];
+	// A SECONDARY PRESS ASKS ABOUT THE HANDLE'S SOURCES AND SETS NOTHING.
+	if (e.shouldTriggerPopup()) {
+		(void)mod.showMenu(*this);
+		return;
+	}
+	const visage::Point p = handlePosition(handle);
+	const size_t axis = mod.routeAxisFor(e.isAltDown(), e.position, p.x, p.y);
+	if (axis == ModHandle::npos) {
+		grab(e.position);
+		return;
+	}
+	routing_ = handle;
+	mod.beginRoute(axis, e);
+	sayAmount(*shapes_[static_cast<size_t>(handle)]);
+	redraw();
 }
 
 void FmWavePicture::grab(visage::Point at) {
@@ -98,11 +150,31 @@ ShapesMix FmWavePicture::mix() const {
 	return { at(0), at(1), at(2), at(3) };
 }
 
+std::array<float, 24> FmWavePicture::modSignature() const {
+	std::array<float, 24> out {};
+	for (size_t i = 0; i < mods_.size(); ++i) {
+		const ModHandlePlan plan = mods_[i].plan();
+		if (plan.axes.empty()) {
+			continue;
+		}
+		const ModAxisPlan& a = plan.axes.front();
+		out[i * 6 + 0] = a.halo ? a.glow : 0.0f;
+		out[i * 6 + 1] = a.hasStroke ? a.strokeLo : -1.0f;
+		out[i * 6 + 2] = a.hasStroke ? a.strokeHi : -1.0f;
+		out[i * 6 + 3] = a.hasDot ? a.dot : -1.0f;
+		out[i * 6 + 4] = a.hasDotR ? a.dotR : -1.0f;
+		out[i * 6 + 5] = a.stereo ? 1.0f : 0.0f;
+	}
+	return out;
+}
+
 bool FmWavePicture::refresh() {
 	const ShapesMix now = mix();
-	if (now.sine == drawn_.sine && now.triangle == drawn_.triangle && now.saw == drawn_.saw && now.square == drawn_.square) {
+	const std::array<float, 24> mods = modSignature();
+	if (now.sine == drawn_.sine && now.triangle == drawn_.triangle && now.saw == drawn_.saw && now.square == drawn_.square && mods == drawnMods_) {
 		return false;
 	}
+	drawnMods_ = mods;
 	drawn_ = now;
 	redraw();
 	return true;
@@ -144,10 +216,13 @@ void FmWavePicture::draw(visage::Canvas& canvas) {
 			canvas.setColor(withAlpha(kMuted, 0.18f));
 			canvas.fill(w * 0.25f * static_cast<float>(i), 4.0f, 1.0f, h - 8.0f);
 		}
-		const bool held = held_ == i;
+		const bool held = held_ == i || routing_ == i;
 		canvas.setColor(withAlpha(kAccent, held ? 0.9f : 0.45f));
 		canvas.fill(p.x - 0.5f, p.y, 1.0f, h - 4.0f - p.y);
+		mods_[static_cast<size_t>(i)].drawUnder(canvas, p.x, p.y, kHandleRadius); // the halo and the amount, under the handle
+		canvas.setColor(withAlpha(kAccent, held ? 0.9f : 0.45f));
 		canvas.circle(p.x - kHandleRadius, p.y - kHandleRadius, 2.0f * kHandleRadius);
+		mods_[static_cast<size_t>(i)].drawOver(canvas, p.x, p.y, kHandleRadius); // and the modulated level's dot over it
 		canvas.setColor(withAlpha(kMuted, 0.9f));
 		drawTracked(canvas, kHandleNames[i], face, kKnobLabelTracking, w * (0.25f * static_cast<float>(i)) + 4.0f, 2.0f, 12.0f);
 	}

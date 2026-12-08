@@ -982,3 +982,182 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 		editor.removeChild(&stage);
 	}
 }
+// ---- THE FOOTER'S WAVE SCOPE: drawn only under an engine whose cycle it shows ------------------------------------------------------------------------
+
+#include "plugin/synth.h"
+#include "plugin/ui/knob_tray.h"
+#include "plugin/ui/notify_tray.h"
+#include "plugin/ui/param_edit.h"
+#include "plugin/ui/wave_display.h"
+
+#include <complex>
+
+namespace {
+
+using feathers::OscType;
+
+/// Which engines the scope may be drawn for, said here apart from the code that decides it; the render case below holds the list to the sound.
+constexpr std::pair<OscType, bool> kScopeShown[] = { { OscType::Morph, true },        { OscType::Stair, true },     { OscType::V5, true },
+	                                                 { OscType::Resonate, true },     { OscType::BasicShapes, true }, { OscType::Additive, false },
+	                                                 { OscType::Pluck, false },       { OscType::Fm, false } };
+static_assert(std::size(kScopeShown) == static_cast<size_t>(OscType::kCount));
+
+template <class T>
+T* firstOf(visage::Frame* frame) {
+	for (visage::Frame* child : frame->children()) {
+		if (T* hit = dynamic_cast<T*>(child)) {
+			return hit;
+		}
+		if (T* below = firstOf<T>(child)) {
+			return below;
+		}
+	}
+	return nullptr;
+}
+
+struct FooterRig {
+	QuietGuiHost host;
+	ParamBridge bridge;
+	Gui gui { host, bridge };
+	feathers::ui::WaveDisplay* wave = nullptr;
+	feathers::ui::KnobTray* tray = nullptr;
+	feathers::ui::NotifyTray* notify = nullptr;
+
+	explicit FooterRig(OscType atOpen = OscType::V5) {
+		bridge.refresh();
+		pick(atOpen);
+		REQUIRE(Gui::isAvailable());
+		REQUIRE(gui.create(CLAP_WINDOW_API_X11, false));
+		REQUIRE(gui.setSize(Gui::kLogicalWidth, Gui::kLogicalHeight));
+		wave = firstOf<feathers::ui::WaveDisplay>(gui.root());
+		tray = firstOf<feathers::ui::KnobTray>(gui.root());
+		// The readout is the editor's own child; the preset toast is the same class, added after it.
+		for (visage::Frame* child : gui.root()->children()) {
+			for (visage::Frame* inner : child->children()) {
+				if (notify == nullptr) {
+					notify = dynamic_cast<feathers::ui::NotifyTray*>(inner);
+				}
+			}
+			if (notify == nullptr) {
+				notify = dynamic_cast<feathers::ui::NotifyTray*>(child);
+			}
+		}
+		REQUIRE(wave != nullptr);
+		REQUIRE(tray != nullptr);
+		REQUIRE(notify != nullptr);
+		REQUIRE(notify != gui.presetToastForTest());
+	}
+	void pick(OscType engine) {
+		(void)writeParamAsEdit(bridge, static_cast<clap_id>(ParamId::OscType), static_cast<double>(engine), "Engine");
+	}
+	void check(bool shown) {
+		CHECK(wave->isVisible() == shown);
+		const float left = shown ? feathers::ui::KnobTray::kPadX + feathers::ui::WaveDisplay::kWidth : 0.0f;
+		CHECK(tray->x() == doctest::Approx(left));
+		// The readout's foot: inset from the instrument's foot beside the scope, and from the footer's top without it.
+		const float foot = shown ? tray->y() + tray->height() : tray->y();
+		CHECK(notify->y() + notify->height() == doctest::Approx(foot - feathers::ui::NotifyTray::kInsetY));
+	}
+};
+
+} // namespace
+
+TEST_CASE("footer: the wave scope is shown under the engines it draws and gone under the rest, and a switch of engine re-decides") {
+	FooterRig rig;
+	const float right = rig.tray->x() + rig.tray->width();
+	rig.check(true);
+	rig.pick(OscType::Fm);
+	(void)rig.gui.tickForTest();
+	rig.check(false);
+	CHECK(rig.tray->x() + rig.tray->width() == doctest::Approx(right)); // the row grew into the room, its far end where it was
+	rig.pick(OscType::V5);
+	(void)rig.gui.tickForTest();
+	rig.check(true);
+	for (const auto& [engine, shown] : kScopeShown) {
+		CAPTURE(static_cast<int>(engine));
+		rig.pick(engine);
+		(void)rig.gui.tickForTest();
+		rig.check(shown);
+	}
+}
+
+TEST_CASE("footer: an editor opened on an engine the scope cannot draw opens without it") {
+	for (const OscType engine : { OscType::Fm, OscType::Additive, OscType::Pluck }) {
+		CAPTURE(static_cast<int>(engine));
+		FooterRig rig { engine };
+		rig.check(false);
+	}
+}
+
+TEST_CASE("footer: at the default patch the engines the scope is shown for play the cycle it draws, and the hidden ones do not") {
+	constexpr double rate = 48000.0;
+	constexpr int key = 48; // C3, the pitch the picture is drawn at
+	constexpr int harmonics = 40;
+	const double f0 = 440.0 * std::pow(2.0, (key - 69) / 12.0);
+	for (const auto& [engine, shown] : kScopeShown) {
+		if (engine == OscType::Fm) {
+			continue; // the FM voice sounds through the FM Rack, and the scope has no branch for it
+		}
+		CAPTURE(static_cast<int>(engine));
+		feathers::ParamSet params;
+		params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(engine));
+		ParamBridge bridge;
+		feathers::ui::WidgetRegistry registry;
+		feathers::ui::WaveDisplay wave { bridge, registry };
+		wave.setBounds(0.0f, 0.0f, feathers::ui::WaveDisplay::kWidth, feathers::ui::WaveDisplay::kHeight);
+		bridge.publish(params);
+		bridge.refresh();
+		wave.refresh();
+		const std::span<const float> curve = wave.curve();
+		REQUIRE(curve.size() > 1);
+
+		auto synth = std::make_unique<feathers::Synth>(params);
+		synth->activate(rate, 4096);
+		params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);
+		params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0); // a bare Synth has no bridge to route the strip envelope
+		synth->noteOn(0, key, 1, 1.0);
+		const size_t from = static_cast<size_t>(0.25 * rate), length = static_cast<size_t>(0.25 * rate);
+		std::vector<float> out, left(256), right(256);
+		while (out.size() < from + length) {
+			synth->render(left.data(), right.data(), 256);
+			for (size_t i = 0; i < left.size(); ++i) {
+				out.push_back(0.5f * (left[i] + right[i]));
+			}
+		}
+
+		// THE HARMONICS OF BOTH, then the best correlation over every start of the drawn cycle: 1 is the same waveform at any level.
+		std::complex<double> played[harmonics + 1] {}, drawn[harmonics + 1] {};
+		const size_t cycle = curve.size() - 1;
+		for (int h = 1; h <= harmonics; ++h) {
+			for (size_t i = 0; i < cycle; ++i) {
+				drawn[h] += static_cast<double>(curve[i]) * std::polar(1.0, -2.0 * std::numbers::pi * h * static_cast<double>(i) / static_cast<double>(cycle));
+			}
+			for (size_t i = 0; i < length; ++i) {
+				const double window = 0.5 - 0.5 * std::cos(2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(length));
+				played[h] += window * out[from + i] * std::polar(1.0, -2.0 * std::numbers::pi * h * f0 * static_cast<double>(i) / rate);
+			}
+		}
+		double pp = 0.0, dd = 0.0;
+		for (int h = 1; h <= harmonics; ++h) {
+			pp += std::norm(played[h]);
+			dd += std::norm(drawn[h]);
+		}
+		REQUIRE(pp > 0.0);
+		REQUIRE(dd > 0.0);
+		double best = -1.0;
+		for (int start = 0; start < 4096; ++start) {
+			double dot = 0.0;
+			for (int h = 1; h <= harmonics; ++h) {
+				dot += std::real(played[h] * std::conj(drawn[h]) * std::polar(1.0, 2.0 * std::numbers::pi * h * start / 4096.0));
+			}
+			best = std::max(best, dot / std::sqrt(pp * dd));
+		}
+		CAPTURE(best);
+		if (shown) {
+			CHECK(best > 0.98);
+		}
+		else {
+			CHECK(best < 0.8);
+		}
+	}
+}

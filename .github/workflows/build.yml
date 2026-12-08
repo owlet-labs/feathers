@@ -366,6 +366,14 @@ jobs:
             rm -rf "$probe"
             ditto "build/$b" "$stage/$b"
           done
+          # THE EXAMPLE PLUGINS (MIT), beside the bundles and NOT installed by install.command: a demo has no place in a
+          # user's plugin list unless they put it there. Ad-hoc state as built, like the bundles above.
+          mkdir -p "$stage/Example-plugins"
+          for b in guest_demo.clap guest_demo_bare.clap; do
+            test -d "build/examples/$b" || { echo "build/examples/$b is missing"; exit 1; }
+            ditto "build/examples/$b" "$stage/Example-plugins/$b"
+          done
+          cp build/examples/guest-demo-NOTICE.txt "$stage/Example-plugins/NOTICE.txt"
           cp scripts/macos/install.command scripts/macos/README.txt "$stage/"
           chmod +x "$stage/install.command"
           ditto -c -k --keepParent "$stage" "build/installer/$name.zip"
@@ -384,6 +392,21 @@ jobs:
       # not Developer-ID signed and not notarised: Gatekeeper will still quarantine them on download,
       # and a user has to clear it by hand (xattr -dr com.apple.quarantine, or the installer zip's
       # install.command) until we have a Developer ID.
+      # THE EXAMPLE PLUGINS beside the plugins (examples/guest-demo, MIT): the opt-in demo and the same plugin without the
+      # opt-in, with the MIT notice they ship under. Staged into one folder whose name differs from build/examples by more
+      # than case (macOS and Windows file systems fold it). Built by the main build above (FEATHERS_BUILD_GUEST_DEMO is ON).
+      - name: Stage the example plugins
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/Example-plugins
+          for b in guest_demo.clap guest_demo_bare.clap; do
+            test -e "build/examples/$b" || { echo "build/examples/$b is missing"; exit 1; }
+            cp -R "build/examples/$b" build/Example-plugins/
+          done
+          cp build/examples/guest-demo-NOTICE.txt build/Example-plugins/NOTICE.txt
+          echo "== what the artifact will carry from Example-plugins =="; ls -la build/Example-plugins
+
       - name: Upload plugin artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -399,6 +422,7 @@ jobs:
           path: |
             build/feathers.clap
             build/THIRD-PARTY-NOTICES.md
+            build/Example-plugins
             build/feathers.vst3
             build/feathers-chain.clap
             build/feathers-chain.vst3

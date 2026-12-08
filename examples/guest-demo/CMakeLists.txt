@@ -14,7 +14,16 @@ endif()
 find_package(Threads REQUIRED)
 function(add_guest_demo target opt_in plugin_id)
 	add_library(${target} MODULE plugin.cpp ${GUEST_DEMO_EDITOR})
-	set_target_properties(${target} PROPERTIES PREFIX "" SUFFIX ".clap" CXX_VISIBILITY_PRESET hidden)
+	set_target_properties(${target} PROPERTIES PREFIX "" SUFFIX ".clap" CXX_VISIBILITY_PRESET hidden
+		LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/examples)
+	if(APPLE)
+		# A .clap bundle (Contents/MacOS/<name> and an Info.plist), as feathers.clap is; the architectures are the project's
+		# (universal2 on CI). The bundle's name is the target's.
+		set_target_properties(${target} PROPERTIES BUNDLE TRUE BUNDLE_EXTENSION clap
+			MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in
+			MACOSX_BUNDLE_GUI_IDENTIFIER "${plugin_id}" MACOSX_BUNDLE_BUNDLE_NAME "${target}")
+	endif()
+	configure_file(${CMAKE_CURRENT_SOURCE_DIR}/NOTICE.txt ${CMAKE_BINARY_DIR}/examples/guest-demo-NOTICE.txt COPYONLY)
 	target_compile_features(${target} PRIVATE cxx_std_20)
 	target_compile_definitions(${target} PRIVATE GUEST_DEMO_OPT_IN=${opt_in} GUEST_DEMO_ID="${plugin_id}")
 	target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

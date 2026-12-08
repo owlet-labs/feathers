@@ -431,6 +431,7 @@ bool Voice::beginCall(float* left, float* right, int n, bool stereo, bool split)
 	call_.freqHz = freqHz;
 	call_.extMask = extMask_;
 	call_.extPtr.fill(nullptr);
+	call_.apartDone = 0;
 	call_.extSlope.fill(0.0f);
 	call_.active = true;
 	return true;
@@ -514,7 +515,7 @@ void Voice::renderSlots(int hi, int lo) {
 		if (kind[si] == Kind::Off) {
 			continue;
 		}
-		if (((extMask >> i) & 1u) != 0) {
+		if (((extMask >> i) & 1u) != 0 && ((splitMask >> i) & 1u) == 0) {
 			continue; // its signal is the caller's: nothing of it is rendered here (it is used all the same when a used slot takes from it)
 		}
 		// A RECEIVER OF A SIGNAL FROM OUTSIDE takes its mip and its index scale from that signal's measured slope, now that it is there.
@@ -632,6 +633,48 @@ void Voice::renderSlots(int hi, int lo) {
 	}
 }
 
+void Voice::decimateApart(size_t i) {
+	const uint8_t splitMask = call_.splitMask;
+	if (((splitMask >> i) & 1u) == 0 || ((call_.apartDone >> i) & 1u) != 0) {
+		return;
+	}
+	call_.apartDone = static_cast<uint8_t>(call_.apartDone | (1u << i));
+	const int n = call_.n;
+	const bool stereo = call_.stereo;
+	const bool wide = call_.wide;
+	const bool used = call_.used[i];
+	auto& slotMixL = call_.slotMixL;
+	auto& slotMixR = call_.slotMixR;
+	slotSilentHost_[i] = used ? 0 : std::min(slotSilentHost_[i] + n, 2 * kSilentTail);
+	const bool cut = slotSilentHost_[i] > kSilentTail;
+	if (cut) {
+		decSlotL_[i].reset();
+		decSlotR_[i].reset();
+	}
+	if (splitOutL_[i] != nullptr) {
+		if (cut) {
+			std::fill_n(splitOutL_[i], n, 0.0f);
+		}
+		else {
+			decSlotL_[i].decimate(slotMixL[i].data(), splitOutL_[i], n);
+		}
+	}
+	if (stereo && splitOutR_[i] != nullptr) {
+		if (cut) {
+			std::fill_n(splitOutR_[i], n, 0.0f);
+		}
+		else {
+			decSlotR_[i].decimate(wide ? slotMixR[i].data() : slotMixL[i].data(), splitOutR_[i], n);
+		}
+	}
+}
+
+void Voice::finishSlot(int slot) {
+	if (call_.active && slot >= 0 && slot < kSlots) {
+		decimateApart(static_cast<size_t>(slot));
+	}
+}
+
 void Voice::endCall() {
 	if (!call_.active) {
 		return;
@@ -653,36 +696,9 @@ void Voice::endCall() {
 	float* const right = call_.right;
 	auto& mixL = call_.mixL;
 	auto& mixR = call_.mixR;
-	auto& slotMixL = call_.slotMixL;
-	auto& slotMixR = call_.slotMixR;
-	// NOTHING IN THE MIX: the decimators ring out, and then the output is exactly zero (no decimation, state cleared once).
-	// THE SLOTS KEPT APART, each through a decimator of its own (a slot out of the mix rings out its tail, then is exactly zero).
+	// THE SLOTS KEPT APART, each through a decimator of its own (a slot out of the mix rings out its tail, then is exactly zero); one already taken by `finishSlot` is done.
 	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
-		if (((splitMask >> i) & 1u) == 0) {
-			continue;
-		}
-		slotSilentHost_[i] = used[i] ? 0 : std::min(slotSilentHost_[i] + n, 2 * kSilentTail);
-		const bool cut = slotSilentHost_[i] > kSilentTail;
-		if (cut) {
-			decSlotL_[i].reset();
-			decSlotR_[i].reset();
-		}
-		if (splitOutL_[i] != nullptr) {
-			if (cut) {
-				std::fill_n(splitOutL_[i], n, 0.0f);
-			}
-			else {
-				decSlotL_[i].decimate(slotMixL[i].data(), splitOutL_[i], n);
-			}
-		}
-		if (stereo && splitOutR_[i] != nullptr) {
-			if (cut) {
-				std::fill_n(splitOutR_[i], n, 0.0f);
-			}
-			else {
-				decSlotR_[i].decimate(wide ? slotMixR[i].data() : slotMixL[i].data(), splitOutR_[i], n);
-			}
-		}
+		decimateApart(i);
 	}
 	bool anyUsed = false;
 	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {

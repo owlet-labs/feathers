@@ -174,7 +174,13 @@ public:
 	[[nodiscard]] float externalSlopeForTest(int slot) const { return call_.extSlope[static_cast<size_t>(slot)]; }
 	[[nodiscard]] double deviationForTest(int slot) const { return lastDeviation_[static_cast<size_t>(slot)]; }
 
+	/// **A SLOT KEPT APART, TAKEN WHILE THE CALL RUNS**: after `renderSlots` has rendered `slot` (in the split mask), its decimated signal is written to its split output now, so a caller can run devices on it before the slots
+	/// below are rendered (a slot from outside that is also kept apart: the caller's devices make its modulator). `endCall` does the same for every slot not taken. A slot in `setExternalSenders` is rendered
+	/// by the kernel only if it is also kept apart.
+	void finishSlot(int slot);
+
 private:
+	void decimateApart(size_t slot);
 	void refreshReceiver(int to);
 	void resetExternal();
 	struct SlotLive {
@@ -216,6 +222,7 @@ private:
 		std::array<float, kSlots> scale { 1.0f, 1.0f, 1.0f, 1.0f };
 		std::array<int, kSlots> mip {};
 		uint8_t extMask = 0;
+		uint8_t apartDone = 0; // the slots kept apart whose signal `finishSlot` has already decimated
 		std::array<double, kSlots> freqHz {};
 		std::array<double, kSlots> devBase {}; // the deviation from the slots rendered here, Hz
 		std::array<const float*, kSlots> extPtr {};

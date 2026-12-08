@@ -128,6 +128,21 @@ public:
 	/// `frames` samples ADDED, with the slots in the split mask as signals of their own: the mix onto `mixLeft`/`mixRight`, slot i onto `slotLeft[i]`/`slotRight[i]` (a null buffer is skipped; the right ones get the left
 	/// signal where the voice is not stereo). Rendered ahead by groups of four exactly as `renderAdd`.
 	void renderSplitAdd(float* mixLeft, float* mixRight, float* const slotLeft[fmx::kSlots], float* const slotRight[fmx::kSlots], int frames, bool stereo) {
+		splitGrouped(mixLeft, mixRight, slotLeft, slotRight, frames, stereo, false, [&](auto& out, int n) { renderSplit(out, n, stereo); });
+	}
+
+	/// **THE SAME WITH SLOTS' DEVICES RUN BETWEEN THE SLOTS, and a slot's finished signal taken as a modulator.** The slots in `senders` (a subset of the split mask) are rendered kept apart, then
+	/// `process(slot, n, left, right)` is called to run the caller's devices on that slot's own signal in place (`right` null where `wantRight` is false), `n` a multiple of four (the call is cut at the voice's windows),
+	/// and the LEFT channel it leaves is the slot's modulator: upsampled to the voice's 4x and read by every slot that takes from it. What `process` leaves is also what the slot's output is, the same samples,
+	/// so the caller adds nothing twice. The devices run ahead like the voice does (groups of four); `wantRight` says the caller has a right buffer, whose signal is the left's where the voice is mono.
+	template <class Process>
+	void renderSplitStagedAdd(float* mixLeft, float* mixRight, float* const slotLeft[fmx::kSlots], float* const slotRight[fmx::kSlots], int frames, bool stereo, bool wantRight, uint8_t senders, Process&& process) {
+		voice_.setExternalSenders(senders);
+		splitGrouped(mixLeft, mixRight, slotLeft, slotRight, frames, stereo, wantRight, [&](auto& out, int n) { renderSplitStaged(out, n, stereo, wantRight, senders, process); });
+	}
+
+	template <class Render>
+	void splitGrouped(float* mixLeft, float* mixRight, float* const slotLeft[fmx::kSlots], float* const slotRight[fmx::kSlots], int frames, bool stereo, bool ownRight, Render&& renderSplitGroup) {
 		std::array<float*, kChannels> dst {};
 		dst[0] = mixLeft;
 		dst[1] = mixRight;
@@ -140,7 +155,7 @@ public:
 				return;
 			}
 			// A RIGHT CHANNEL OF A MONO CALL IS THE LEFT'S SIGNAL.
-			const size_t from = !stereo && (ch == 1 || ch >= 6) ? (ch == 1 ? 0 : ch - 4) : ch;
+			const size_t from = !stereo && !ownRight && (ch == 1 || ch >= 6) ? (ch == 1 ? 0 : ch - 4) : ch;
 			dst[ch][at] += a != nullptr ? (*a)[from][static_cast<size_t>(k)] : (*s)[from][static_cast<size_t>(k)];
 		};
 		int i = 0;
@@ -155,7 +170,7 @@ public:
 		int whole = (frames - i) & ~3;
 		while (whole > 0) {
 			const int n = std::min(whole, fmx::kMaxHost);
-			renderSplit(splitScratch_, n, stereo);
+			renderSplitGroup(splitScratch_, n);
 			for (int k = 0; k < n; ++k) {
 				for (size_t ch = 0; ch < kChannels; ++ch) {
 					put(ch, i + k, nullptr, &splitScratch_, k);
@@ -167,7 +182,7 @@ public:
 		const int rest = frames - i;
 		if (rest > 0) {
 			std::array<std::array<float, fmx::kMaxHost>, kChannels> four {};
-			renderSplit(four, 4, stereo);
+			renderSplitGroup(four, 4);
 			for (size_t ch = 0; ch < kChannels; ++ch) {
 				for (size_t k = 0; k < 4; ++k) {
 					splitAhead_[ch][k] = four[ch][k];
@@ -272,6 +287,50 @@ private:
 		}
 		else {
 			voice_.renderMono(left, n);
+		}
+	}
+
+	/// ONE GROUP OF A STAGED, SPLIT CALL: the voice's windows cut it, each slot from the top down; a sender is finished (decimated) as soon as it is rendered, run through `process`, upsampled and handed on.
+	template <class Process>
+	void renderSplitStaged(std::array<std::array<float, fmx::kMaxHost>, kChannels>& out, int n, bool stereo, bool wantRight, uint8_t senders, Process& process) {
+		for (int done = 0; done < n;) {
+			const int m = std::min(n - done, voice_.hostRoomInWindow());
+			std::array<float*, fmx::kSlots> sl {}, sr {};
+			for (size_t i = 0; i < static_cast<size_t>(fmx::kSlots); ++i) {
+				sl[i] = out[2 + i].data() + done;
+				sr[i] = stereo ? out[6 + i].data() + done : nullptr;
+			}
+			voice_.setSplitOutputs(sl.data(), sr.data());
+			if (!voice_.beginCall(out[0].data() + done, stereo ? out[1].data() + done : nullptr, m, stereo, true)) {
+				return;
+			}
+			for (int slot = fmx::kSlots - 1; slot >= 0; --slot) {
+				const size_t si = static_cast<size_t>(slot);
+				voice_.renderSlots(slot, slot);
+				if (((senders >> slot) & 1u) == 0) {
+					continue;
+				}
+				voice_.finishSlot(slot);
+				float* const l = out[2 + si].data() + done;
+				float* const r = wantRight ? out[6 + si].data() + done : nullptr;
+				if (wantRight && !stereo) {
+					std::copy_n(l, m, r); // a mono voice's right is its left, until the devices make them differ
+				}
+				process(slot, m, l, r);
+				up_[si].process(l, ext4_[si].data(), m);
+				voice_.setExternal(slot, ext4_[si].data());
+			}
+			voice_.endCall();
+			if (wantRight && !stereo) {
+				// the mix's and the slots' right ears, where the voice rendered one ear: the left's signal
+				std::copy_n(out[0].data() + done, m, out[1].data() + done);
+				for (size_t i = 0; i < static_cast<size_t>(fmx::kSlots); ++i) {
+					if (((senders >> i) & 1u) == 0) {
+						std::copy_n(out[2 + i].data() + done, m, out[6 + i].data() + done);
+					}
+				}
+			}
+			done += m;
 		}
 	}
 

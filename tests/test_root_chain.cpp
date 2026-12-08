@@ -1322,7 +1322,9 @@ struct LfoPhases {
 	float shifted = 0.0f; ///< and between the first note's and the second's `kApartBlocks` blocks later on its own clock
 };
 
-LfoPhases stripLfoIntoOscillatorLevel(feathers::mod::lfo::Mode mode) {
+/// A strip (or fx lane) LFO set Poly, into the FM lane's oscillator Level; two notes `kApartBlocks` blocks apart. `warm`: a few blocks run between adding the LFO and the first
+/// note, as in any session where the device is placed before the key is struck.
+LfoPhases stripLfoIntoOscillatorLevel(feathers::mod::lfo::Mode mode, bool inFxLane, bool warm) {
 	namespace fsrc = feathers::fx::fmsource;
 	namespace lfo = feathers::mod::lfo;
 	ParamSet params;
@@ -1340,6 +1342,11 @@ LfoPhases stripLfoIntoOscillatorLevel(feathers::mod::lfo::Mode mode) {
 		(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
 		(void)publishEditorLanes(bridge, params, synth);
 	};
+	const size_t at = inFxLane ? bridge.addFxDevice(lfo::kTraits.tag) : bridge.addRackDevice(lfo::kTraits.tag);
+	REQUIRE(at < (inFxLane ? feathers::kMaxFxSlots : feathers::kMaxRackSlots));
+	const DeviceInstanceId wave = inFxLane ? bridge.fxDeviceAt(at) : bridge.rackDeviceAt(at);
+	bridge.setDeviceControl(wave, static_cast<size_t>(lfo::Param::Poly), 1.0f);
+	bridge.setDeviceControl(wave, static_cast<size_t>(lfo::Param::Mode), static_cast<float>(mode));
 	sync();
 	void* surface = bridge.fxBodies().surfaceOf(root);
 	rack::RackBridge* lane = fr::laneOf(surface, 0)->bridge();
@@ -1347,12 +1354,6 @@ LfoPhases stripLfoIntoOscillatorLevel(feathers::mod::lfo::Mode mode) {
 	const auto level = static_cast<size_t>(fsrc::Param::Level);
 	lane->setField(source, level, 0.5f);
 	lane->drain();
-	const size_t at = bridge.addRackDevice(lfo::kTraits.tag);
-	REQUIRE(at < feathers::kMaxRackSlots);
-	const DeviceInstanceId wave = bridge.rackDeviceAt(at);
-	bridge.setDeviceControl(wave, static_cast<size_t>(lfo::Param::Poly), 1.0f);
-	bridge.setDeviceControl(wave, static_cast<size_t>(lfo::Param::Mode), static_cast<float>(mode));
-	sync();
 	REQUIRE(bridge.setInnerRouteAmount(feathers::backplane::Source::output(wave, 0), root, feathers::backplane::Destination::control(source, level), 0.4f));
 	lane->drain();
 	sync();
@@ -1364,6 +1365,9 @@ LfoPhases stripLfoIntoOscillatorLevel(feathers::mod::lfo::Mode mode) {
 		}
 	};
 	constexpr int kApartBlocks = 60;
+	if (warm) {
+		run(4);
+	}
 	synth.noteOn(0, 57, 57, 1.0);
 	run(kApartBlocks);
 	synth.noteOn(0, 64, 64, 1.0);
@@ -1386,22 +1390,87 @@ LfoPhases stripLfoIntoOscillatorLevel(feathers::mod::lfo::Mode mode) {
 	return { apart, shifted };
 }
 
+/// THE SOURCE'S OWN PER-VOICE CELLS, with no holder: an LFO in the synth, Poly, two notes 60 blocks apart. Returns the cells of the two voices that sound.
+std::array<float, 2> lfoCellsOfTwoNotes(feathers::mod::lfo::Mode mode, bool inFxLane) {
+	namespace lfo = feathers::mod::lfo;
+	ParamSet params;
+	Synth synth { params };
+	synth.activate(48000.0, 4096);
+	params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
+	ParamBridge bridge;
+	const size_t at = inFxLane ? bridge.addFxDevice(lfo::kTraits.tag) : bridge.addRackDevice(lfo::kTraits.tag);
+	const DeviceInstanceId wave = inFxLane ? bridge.fxDeviceAt(at) : bridge.rackDeviceAt(at);
+	bridge.setDeviceControl(wave, static_cast<size_t>(lfo::Param::Poly), 1.0f);
+	bridge.setDeviceControl(wave, static_cast<size_t>(lfo::Param::Mode), static_cast<float>(mode));
+	(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+	(void)publishEditorLanes(bridge, params, synth);
+	std::vector<float> l(256), r(256);
+	const auto run = [&](int blocks) {
+		for (int i = 0; i < blocks; ++i) {
+			(void)publishEditorLanes(bridge, params, synth);
+			synth.render(l.data(), r.data(), 256);
+		}
+	};
+	run(4);
+	synth.noteOn(0, 57, 57, 1.0);
+	run(60);
+	synth.noteOn(0, 64, 64, 1.0);
+	run(2);
+	const float* cells = synth.laneForTest().engineForTest().outputCellForVoiceOf(wave, 0);
+	REQUIRE(cells != nullptr);
+	std::array<float, 2> out {};
+	size_t found = 0;
+	for (size_t v = 0; v < kVoiceSlots && found < 2; ++v) {
+		if (cells[v] != 0.0f) {
+			out[found++] = cells[v];
+		}
+	}
+	REQUIRE(found == 2);
+	return out;
+}
+
 } // namespace
 
-// KNOWN GAP (should_fail): the strip LFO's per-voice cells hold each note's own wave (voice 1 starts at the wave's start while voice 0 is well along), yet the lane's per-voice
-// read of an LFO input returns the collapsed value for every voice, where a DAHDSR input is read per voice. Not yet isolated to a line.
-TEST_CASE("fm: a strip LFO set Poly in Gate mode, into an oscillator's Level, gives two notes struck a known time apart the SAME wave that far apart in phase" * doctest::should_fail()) {
-	const LfoPhases p = stripLfoIntoOscillatorLevel(feathers::mod::lfo::Mode::Gate);
+TEST_CASE("an LFO set Poly, in the strip or the fx lane, in Gate or LFO Retrig, holds each of two notes struck apart at its OWN phase in its per-voice cell (no holder)") {
+	namespace lfo = feathers::mod::lfo;
+	for (const bool fxLane : { false, true }) {
+		for (const lfo::Mode mode : { lfo::Mode::Gate, lfo::Mode::LfoRetrig }) {
+			CAPTURE(fxLane);
+			CAPTURE(static_cast<int>(mode));
+			const auto cells = lfoCellsOfTwoNotes(mode, fxLane);
+			CAPTURE(cells[0]);
+			CAPTURE(cells[1]);
+			CHECK(std::abs(cells[0] - cells[1]) > 0.1f); // the first note is 60 blocks along its wave, the second has just started
+		}
+	}
+}
+
+TEST_CASE("fm: a strip LFO set Poly in Gate mode, into an oscillator's Level, gives two notes struck a known time apart the SAME wave that far apart in phase") {
+	const LfoPhases p = stripLfoIntoOscillatorLevel(feathers::mod::lfo::Mode::Gate, false, true);
 	CAPTURE(p.apart);
 	CAPTURE(p.shifted);
 	CHECK(p.apart > 0.05f);   // the two notes are not on one value
 	CHECK(p.shifted < 0.01f); // and each is the wave started at its own note-on
 }
 
-TEST_CASE("fm: a strip LFO set Poly in LFO Retrig mode, into an oscillator's Level, gives two notes struck a known time apart the SAME wave that far apart in phase" * doctest::should_fail()) {
-	const LfoPhases p = stripLfoIntoOscillatorLevel(feathers::mod::lfo::Mode::LfoRetrig);
+TEST_CASE("fm: a strip LFO set Poly in LFO Retrig mode, into an oscillator's Level, gives two notes struck a known time apart the SAME wave that far apart in phase") {
+	const LfoPhases p = stripLfoIntoOscillatorLevel(feathers::mod::lfo::Mode::LfoRetrig, false, true);
 	CAPTURE(p.apart);
 	CAPTURE(p.shifted);
+	CHECK(p.apart > 0.05f);
+	CHECK(p.shifted < 0.01f);
+}
+
+TEST_CASE("fm: the same strip LFO in the fx lane gives the same per-note waves") {
+	const LfoPhases p = stripLfoIntoOscillatorLevel(feathers::mod::lfo::Mode::Gate, true, true);
+	CHECK(p.apart > 0.05f);
+	CHECK(p.shifted < 0.01f);
+}
+
+// KNOWN GAP (should_fail): a modulator placed and a note struck with no block run between them — the first note is read at the SHARED shape (the per-note table never heard its On), so the
+// two notes read one value. What happens in a session when a device is added while a key is held (`PerNoteTable`'s documented fallback), here reached by a note struck in the first block.
+TEST_CASE("fm: a strip LFO set Poly, the first note struck in the first block after it was added, still gives that note its own wave" * doctest::should_fail()) {
+	const LfoPhases p = stripLfoIntoOscillatorLevel(feathers::mod::lfo::Mode::Gate, false, false);
 	CHECK(p.apart > 0.05f);
 	CHECK(p.shifted < 0.01f);
 }

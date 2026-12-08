@@ -626,7 +626,7 @@ void Voice::renderSlots(int hi, int lo) {
 				const uint64_t inc = kind[si] == Kind::Noise ? 0 : steady ? incSteady : fixedStep(noteHz_ * static_cast<double>(sl.ratio) * innerHz);
 				const float gain = sl.level * l.master;
 				float heard = 0.0f;
-				if (warpOn && (h == 0 || !steady)) {
+				if (warpOn && (h == 0 || !steady)) [[unlikely]] {
 					wp0 = fmwarp::prepare(sl.warpType[0], sl.warpAmount[0], sl.warpVar[0]);
 					wp1 = fmwarp::prepare(sl.warpType[1], sl.warpAmount[1], sl.warpVar[1]);
 				}
@@ -654,7 +654,7 @@ void Voice::renderSlots(int hi, int lo) {
 						ph += inc;
 						double p = phaseOf(ph);
 						float warpGain = 1.0f;
-						if (warpOn) {
+						if (warpOn) [[unlikely]] {
 							// THE WARPS BEND THE READ PHASE, the first then the second; the routed phase modulation is added to what they made.
 							const fmwarp::Warped w1 = fmwarp::apply(wp0, p);
 							const fmwarp::Warped w2 = fmwarp::apply(wp1, w1.phase);
@@ -683,7 +683,7 @@ void Voice::renderSlots(int hi, int lo) {
 						else {
 							a = kind[si] == Kind::Sub ? fm::evalCarrier(p) : anyFm ? evalShapes(sl.w, mip[si], p) : evalShapesUnit(sl.w, mip[si], p);
 						}
-						if (warpOn) {
+						if (warpOn) [[unlikely]] {
 							a *= warpGain;
 						}
 					}

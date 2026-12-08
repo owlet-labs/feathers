@@ -862,3 +862,181 @@ TEST_CASE("the call in stages: slots D..C then B..A, and any other split of the 
 	const Rendered missing = run({ { 3, 2 }, { 0, 0 } });
 	CHECK(whole.left != missing.left);
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// A MODULATOR FROM OUTSIDE: slot B is not rendered in the kernel and its signal (4x) is the caller's.
+namespace {
+
+constexpr double kInnerRate = 4.0 * kRate;
+constexpr float kExtIndex = 0.3f;
+
+/// A takes FM from B at `index` cycles; B is the caller's (not rendered here), C and D are Off. A is a plain sine at the note.
+fmx::Controls extPatch(float index, float phaseTurns = 0.0f) {
+	fmx::Controls c;
+	c.slot[0].phaseTurns = phaseTurns;
+	for (size_t i = 1; i < 4; ++i) {
+		c.slot[i].kind = i == 1 ? fmx::Kind::Basic : fmx::Kind::Off; // B is the caller's, but not Off: the routes from an Off slot are dropped
+		c.slot[i].level = 0.0f;
+	}
+	c.route[0].fm = index;
+	return c;
+}
+
+struct ExtRun {
+	std::vector<float> out;
+	std::array<float, 8> slope {};   // the slope bound of the signal of B at each call (first eight)
+	std::array<double, 8> deviation {};
+	std::array<float, 8> scale {};
+	size_t calls = 0;
+};
+
+/// The voice with B from outside: `sig` is B at 4x (one value per inner sample), the calls are cut as `cuts` says (each a multiple of four host samples, repeating).
+ExtRun renderExt(const fmx::Controls& c, const std::vector<float>& sig, int hostTotal, const std::vector<int>& cuts, bool useExt = true) {
+	fmx::Voice v = makeVoice(c, 480.0);
+	v.setExternalSenders(useExt ? static_cast<uint8_t>(2) : static_cast<uint8_t>(0));
+	ExtRun r;
+	r.out.assign(static_cast<size_t>(hostTotal), 0.0f);
+	size_t ci = 0;
+	for (int at = 0; at < hostTotal;) {
+		const int n = std::min(cuts[ci++ % cuts.size()], hostTotal - at);
+		REQUIRE(v.beginCall(r.out.data() + at, nullptr, n, false, false));
+		if (useExt) {
+			v.setExternal(1, sig.data() + 4 * at);
+		}
+		v.renderSlots(fmx::kSlots - 1, 0);
+		v.endCall();
+		if (r.calls < r.slope.size()) {
+			r.slope[r.calls] = v.externalSlopeForTest(1);
+			r.deviation[r.calls] = v.deviationForTest(0);
+			r.scale[r.calls] = v.fmScaleForTest(0);
+		}
+		++r.calls;
+		at += n;
+	}
+	return r;
+}
+
+} // namespace
+
+TEST_CASE("an external modulator: a constant c from outside is a phase offset of I c cycles, sample by sample after it settles, and the same in phase as a start phase of I c") {
+	const float c = 0.5f;
+	constexpr int kHost = kTotal + 96; // the projection window ends at kTotal
+	const std::vector<float> sig(static_cast<size_t>(4 * kHost), c);
+	const ExtRun with = renderExt(extPatch(kExtIndex), sig, kHost, { 32 });
+	const ExtRun plain = renderExt(extPatch(0.0f), sig, kHost, { 32 }, false);
+	// THE EXPECTED, RESTATED: the plain voice's own sine is sin(2 pi f (t - d)) for the filter delay d of the decimator, so with a phase offset of I c cycles each sample is that sine's value
+	// at (f (t - d) + I c). We find f (t - d) from the plain output (its phase by projection onto 480 Hz over whole cycles), then restate the expectation per sample.
+	const auto phaseOf = [&](const std::vector<float>& x) {
+		double sc = 0.0, ss = 0.0;
+		for (int i = kSkip; i < kSkip + kWindow; ++i) {
+			const double t = static_cast<double>(i) / kRate;
+			sc += static_cast<double>(x[static_cast<size_t>(i)]) * std::cos(2.0 * kPi * 480.0 * t);
+			ss += static_cast<double>(x[static_cast<size_t>(i)]) * std::sin(2.0 * kPi * 480.0 * t);
+		}
+		return std::atan2(sc, ss); // x = A sin(w t + phi): ss ~ A cos(phi), sc ~ A sin(phi)
+	};
+	const double phi0 = phaseOf(plain.out);
+	const double phi1 = phaseOf(with.out);
+	double delta = phi1 - phi0;
+	delta -= 2.0 * kPi * std::round(delta / (2.0 * kPi));
+	CAPTURE(delta);
+	CHECK(std::abs(delta - 2.0 * kPi * static_cast<double>(kExtIndex) * static_cast<double>(c)) < 0.01);
+	// PER SAMPLE: the plain voice's sine, moved on by I c cycles.
+	const double amp = 0.0 + rms(plain.out, kSkip, kWindow) * std::sqrt(2.0);
+	double worst = 0.0;
+	for (int i = kSkip; i < kHost; ++i) {
+		const double t = static_cast<double>(i) / kRate;
+		const double want = amp * std::sin(2.0 * kPi * 480.0 * t + phi0 + 2.0 * kPi * static_cast<double>(kExtIndex) * static_cast<double>(c));
+		worst = std::max(worst, std::abs(static_cast<double>(with.out[static_cast<size_t>(i)]) - want));
+	}
+	CHECK(worst < 2e-3);
+	// And against the kernel's own start phase (the same offset by another road).
+	const ExtRun offset = renderExt(extPatch(0.0f, kExtIndex * c), sig, kHost, { 32 }, false);
+	double apart = 0.0;
+	for (int i = kSkip; i < kHost; ++i) {
+		apart = std::max(apart, static_cast<double>(std::abs(with.out[static_cast<size_t>(i)] - offset.out[static_cast<size_t>(i)])));
+	}
+	CHECK(apart < 2e-5);
+	// NON-VACUOUS: without the offset the output is a different signal.
+	double moved = 0.0;
+	for (int i = kSkip; i < kHost; ++i) {
+		moved = std::max(moved, static_cast<double>(std::abs(with.out[static_cast<size_t>(i)] - plain.out[static_cast<size_t>(i)])));
+	}
+	CHECK(moved > 0.3);
+}
+
+TEST_CASE("an external modulator: a slot taken from outside counts as used, so the receiver is rendered, and a signal that has not arrived reads as silence") {
+	constexpr int kHost = 512;
+	std::vector<float> out(kHost);
+	fmx::Voice v = makeVoice(extPatch(kExtIndex), 480.0);
+	v.setExternalSenders(2);
+	for (int at = 0; at < kHost; at += 32) {
+		REQUIRE(v.beginCall(out.data() + at, nullptr, 32, false, false));
+		v.renderSlots(3, 0); // no setExternal: silence
+		v.endCall();
+		CHECK(v.renderedForTest(0));
+		CHECK(v.renderedForTest(1)); // B is used: a used slot takes from it
+		CHECK_FALSE(v.renderedForTest(2));
+	}
+	CHECK(rms(out, 256, 256) > 0.5); // the plain sine
+	// With no route from B, B is not used, whatever stands there.
+	fmx::Voice w = makeVoice(extPatch(0.0f), 480.0);
+	w.setExternalSenders(2);
+	REQUIRE(w.beginCall(out.data(), nullptr, 32, false, false));
+	w.renderSlots(3, 0);
+	w.endCall();
+	CHECK_FALSE(w.renderedForTest(1));
+}
+
+TEST_CASE("an external modulator: the slope bound is index x the most the signal moves per inner step x the inner rate, measured once per call, and it sets the 70 kHz scale") {
+	constexpr int kHost = 256;
+	const double index = static_cast<double>(kExtIndex);
+	// A RAMP of 2^-10 per inner sample: every step is exactly that.
+	std::vector<float> ramp(static_cast<size_t>(4 * kHost));
+	for (size_t j = 0; j < ramp.size(); ++j) {
+		ramp[j] = static_cast<float>(j + 1) / 1024.0f; // the first step from the voice's silence is 2^-10 too
+	}
+	const ExtRun r = renderExt(extPatch(kExtIndex), ramp, kHost, { 32 });
+	for (size_t k = 0; k < 8; ++k) {
+		CHECK(r.slope[k] == doctest::Approx(1.0 / 1024.0).epsilon(1e-6));
+		CHECK(r.deviation[k] == doctest::Approx(index * (1.0 / 1024.0) * kInnerRate).epsilon(1e-5));
+		CHECK(r.scale[k] == 1.0f); // 56 Hz of deviation: far under the cap
+	}
+	// A SINE of 3 kHz at 0.5: the largest step is 2 A sin(pi f / inner rate), which a call of 128 inner samples (two periods) reaches to within cos(pi f / inner rate).
+	std::vector<float> sine(static_cast<size_t>(4 * kHost));
+	for (size_t j = 0; j < sine.size(); ++j) {
+		sine[j] = 0.5f * static_cast<float>(std::sin(2.0 * kPi * 3000.0 * static_cast<double>(j) / kInnerRate));
+	}
+	const ExtRun s = renderExt(extPatch(kExtIndex), sine, kHost, { 32 });
+	const double bound = 2.0 * 0.5 * std::sin(kPi * 3000.0 / kInnerRate);
+	for (size_t k = 1; k < 8; ++k) {
+		CHECK(s.slope[k] <= bound * 1.0001);
+		CHECK(s.slope[k] >= bound * 0.995);
+		CHECK(s.deviation[k] == doctest::Approx(index * static_cast<double>(s.slope[k]) * kInnerRate).epsilon(1e-6));
+	}
+	// A STEP OF 1 EVERY SAMPLE (a square at the inner Nyquist) at index 0.5 deviates 0.5 x 1 x 192000 = 96000 Hz: the cap scales the index to (70000 - 480) / 96000.
+	std::vector<float> square(static_cast<size_t>(4 * kHost));
+	for (size_t j = 0; j < square.size(); ++j) {
+		square[j] = (j % 2 == 0) ? 0.5f : -0.5f;
+	}
+	const ExtRun q = renderExt(extPatch(0.5f), square, kHost, { 32 });
+	for (size_t k = 1; k < 8; ++k) {
+		CHECK(q.slope[k] == 1.0f);
+		CHECK(q.deviation[k] == doctest::Approx(0.5 * 1.0 * kInnerRate).epsilon(1e-9));
+		CHECK(q.scale[k] == doctest::Approx(static_cast<float>((70000.0 - 480.0) / 96000.0)).epsilon(1e-5));
+	}
+}
+
+TEST_CASE("an external modulator: the result is the same whatever the call cuts, with a sine from outside") {
+	constexpr int kHost = 2048;
+	std::vector<float> sig(static_cast<size_t>(4 * kHost));
+	for (size_t j = 0; j < sig.size(); ++j) {
+		sig[j] = 0.4f * static_cast<float>(std::sin(2.0 * kPi * 150.0 * static_cast<double>(j) / kInnerRate));
+	}
+	const ExtRun whole = renderExt(extPatch(0.05f), sig, kHost, { 32 });
+	for (const std::vector<int>& cuts : { std::vector<int> { 4 }, std::vector<int> { 16, 8, 4, 4 }, std::vector<int> { 12, 20 } }) {
+		const ExtRun cut = renderExt(extPatch(0.05f), sig, kHost, cuts);
+		CHECK(cut.out == whole.out);
+	}
+	CHECK(rms(whole.out, 512, 512) > 0.5);
+}

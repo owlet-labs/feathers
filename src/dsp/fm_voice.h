@@ -145,6 +145,8 @@ public:
 	void setSplit(uint8_t mask) noexcept { splitMask_ = mask; }
 	/// **WHAT `slot` HAS ADDED AT ITS LOUDEST** since the last call (level and master applied, read once per host sample, before decimation), for a meter. 0 for a slot that adds nothing.
 	[[nodiscard]] float takeSlotPeak(int slot) noexcept { return std::exchange(slotPeak_[static_cast<size_t>(slot)], 0.0f); }
+	/// WHERE THE SLOTS KEPT APART GO, for a call in stages (`renderSplit*` set them themselves). `slotRight` may be null (mono).
+	void setSplitOutputs(float* const slotLeft[kSlots], float* const slotRight[kSlots]);
 	void renderSplitMono(float* mix, float* const slotOut[kSlots], int n);
 	void renderSplitStereo(float* left, float* right, float* const slotLeft[kSlots], float* const slotRight[kSlots], int n);
 
@@ -156,7 +158,19 @@ public:
 	void renderSlots(int hi, int lo);
 	void endCall();
 
+	/// **A MODULATOR FROM OUTSIDE.** Slots in `mask` take their signal from the caller, not from the kernel: the caller's finished output of that slot (a lane's devices after it), at the inner rate.
+	/// Such a slot is used when a used slot takes from it, is never rendered here, and is read before any buffer of the kernel's own. Set it between calls, not during one.
+	/// GIVE IT A KIND OTHER THAN Off (Basic at Level 0 will do): the routes from an Off slot are dropped when the controls are taken.
+	void setExternalSenders(uint8_t mask) noexcept { extMask_ = mask; }
+	/// Between `beginCall` and the `renderSlots` that reach a receiver of `slot`: its signal for this call, `4 n` samples (`n` as `beginCall` cut it), one channel for both ears. The pointer is read until `endCall`.
+	/// The slope bound is measured here: deviation = FM index x the most the signal moves in one inner step x the inner rate, which stands in for the sender's frequency in the receivers' mip and 70 kHz scale.
+	void setExternal(int slot, const float* m4x);
+	/// TEST ONLY: the most the external signal of `slot` moved in one inner step this call, and the deviation (Hz) the last call took for the receiver `slot`'s mip and scale.
+	[[nodiscard]] float externalSlopeForTest(int slot) const { return call_.extSlope[static_cast<size_t>(slot)]; }
+	[[nodiscard]] double deviationForTest(int slot) const { return lastDeviation_[static_cast<size_t>(slot)]; }
+
 private:
+	void refreshReceiver(int to);
 	struct SlotLive {
 		Kind kind = Kind::Off;
 		ShapesWeights w {};
@@ -195,12 +209,20 @@ private:
 		std::array<bool, kSlots> dep {};
 		std::array<float, kSlots> scale { 1.0f, 1.0f, 1.0f, 1.0f };
 		std::array<int, kSlots> mip {};
+		uint8_t extMask = 0;
+		std::array<double, kSlots> freqHz {};
+		std::array<double, kSlots> devBase {}; // the deviation from the slots rendered here, Hz
+		std::array<const float*, kSlots> extPtr {};
+		std::array<float, kSlots> extSlope {};
 		alignas(16) std::array<std::array<std::array<float, kMaxInner>, 2>, kSlots> buf {}; // [slot][ear]
 		alignas(16) std::array<float, kMaxInner> mixL {}, mixR {};
 		alignas(16) std::array<std::array<float, kMaxInner>, kSlots> slotMixL {}, slotMixR {};
 	};
 	CallState call_;
 	uint8_t splitMask_ = 0;
+	uint8_t extMask_ = 0;
+	std::array<float, kSlots> extLast_ {}; // the last inner sample of each external signal, so the slope is measured across calls
+	std::array<double, kSlots> lastDeviation_ {};
 	std::array<float, kSlots> slotPeak_ {};
 	std::array<float*, kSlots> splitOutL_ {};
 	std::array<float*, kSlots> splitOutR_ {};

@@ -157,6 +157,7 @@ void Voice::reset() {
 	silentHost_ = 0;
 	decimatorsCleared_ = false;
 	slotSilentHost_.fill(0);
+	extLast_.fill(0.0f);
 	for (size_t i = 0; i < decSlotL_.size(); ++i) {
 		decSlotL_[i].reset();
 		decSlotR_[i].reset();
@@ -184,6 +185,7 @@ void Voice::noteOn(double hz, uint32_t seed) {
 	silentHost_ = 0;
 	decimatorsCleared_ = false;
 	slotSilentHost_.fill(0);
+	extLast_.fill(0.0f);
 	for (size_t i = 0; i < decSlotL_.size(); ++i) {
 		decSlotL_[i].reset();
 		decSlotR_[i].reset();
@@ -216,12 +218,16 @@ void Voice::renderMono(float* out, int n) {
 	render(out, nullptr, n, false);
 }
 
+void Voice::setSplitOutputs(float* const slotLeft[kSlots], float* const slotRight[kSlots]) {
+	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
+		splitOutL_[i] = slotLeft != nullptr ? slotLeft[i] : nullptr;
+		splitOutR_[i] = slotRight != nullptr ? slotRight[i] : nullptr;
+	}
+}
+
 void Voice::renderSplitMono(float* mix, float* const slotOut[kSlots], int n) {
 	rightStale_ = true;
-	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
-		splitOutL_[i] = slotOut[i];
-		splitOutR_[i] = nullptr;
-	}
+	setSplitOutputs(slotOut, nullptr);
 	render(mix, nullptr, n, false, true);
 }
 
@@ -230,10 +236,7 @@ void Voice::renderSplitStereo(float* left, float* right, float* const slotLeft[k
 		decR_ = decL_;
 		rightStale_ = false;
 	}
-	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
-		splitOutL_[i] = slotLeft[i];
-		splitOutR_[i] = slotRight[i];
-	}
+	setSplitOutputs(slotLeft, slotRight);
 	render(left, right, n, true, true);
 }
 
@@ -256,6 +259,14 @@ void Voice::render(float* left, float* right, int n, bool stereo, bool split) {
 
 bool Voice::beginCall(float* left, float* right, int n, bool stereo, bool split) {
 	call_.active = false;
+	// The right ear's history is the left's until a stereo call has run (the same step the entry points above take; a second time it does nothing).
+	if (stereo && rightStale_) {
+		decR_ = decL_;
+		rightStale_ = false;
+	}
+	else if (!stereo) {
+		rightStale_ = true;
+	}
 	const uint8_t splitMask = split ? splitMask_ : static_cast<uint8_t>(0);
 	n = std::clamp(n - n % 4, 0, kMaxHost);
 	if (n == 0) {
@@ -352,12 +363,17 @@ bool Voice::beginCall(float* left, float* right, int n, bool stereo, bool split)
 		}
 		double deviation = 0.0;
 		for (int from = to + 1; from < kSlots; ++from) {
+			if (((extMask_ >> from) & 1u) != 0) {
+				continue; // taken from outside: its share of the deviation is added once its signal is there
+			}
 			if (hasFm(to, from) && used[static_cast<size_t>(from)]) {
 				const Route& a = from_.route[static_cast<size_t>(routeIndex(to, from))];
 				const Route& b = to_.route[static_cast<size_t>(routeIndex(to, from))];
 				deviation += kTwoPi * static_cast<double>(std::max(a.fm, b.fm)) * freqHz[static_cast<size_t>(from)];
 			}
 		}
+		call_.devBase[st] = deviation;
+		lastDeviation_[st] = deviation;
 		double top = freqHz[st];
 		if (deviation > 0.0) {
 			scale[st] = static_cast<float>(std::clamp((kFmTopCapHz - freqHz[st]) / deviation, 0.0, 1.0));
@@ -402,8 +418,54 @@ bool Voice::beginCall(float* left, float* right, int n, bool stereo, bool split)
 	call_.dep = dep;
 	call_.scale = scale;
 	call_.mip = mip;
+	call_.freqHz = freqHz;
+	call_.extMask = extMask_;
+	call_.extPtr.fill(nullptr);
+	call_.extSlope.fill(0.0f);
 	call_.active = true;
 	return true;
+}
+
+void Voice::setExternal(int slot, const float* m4x) {
+	if (!call_.active || slot < 0 || slot >= kSlots) {
+		return;
+	}
+	const size_t s = static_cast<size_t>(slot);
+	call_.extPtr[s] = m4x;
+	// THE SLOPE BOUND, once over the call's whole 4x buffer (the sample before it is the last of the call before): the most the signal moves in one inner step.
+	float prev = extLast_[s];
+	float worst = 0.0f;
+	for (int j = 0; j < call_.inner; ++j) {
+		worst = std::max(worst, std::fabs(m4x[j] - prev));
+		prev = m4x[j];
+	}
+	extLast_[s] = prev;
+	call_.extSlope[s] = worst;
+}
+
+void Voice::refreshReceiver(int to) {
+	const size_t st = static_cast<size_t>(to);
+	double deviation = call_.devBase[st];
+	for (int from = to + 1; from < kSlots; ++from) {
+		if (((call_.extMask >> from) & 1u) != 0 && ((call_.fmMask >> routeIndex(to, from)) & 1u) != 0) {
+			const Route& a = from_.route[static_cast<size_t>(routeIndex(to, from))];
+			const Route& b = to_.route[static_cast<size_t>(routeIndex(to, from))];
+			// index (cycles per unit) x the most the signal moves per inner step x the inner rate: the most Hz the signal can push the receiver's frequency by.
+			deviation += static_cast<double>(std::max(a.fm, b.fm)) * static_cast<double>(call_.extSlope[static_cast<size_t>(from)]) * innerRate_;
+		}
+	}
+	lastDeviation_[st] = deviation;
+	const double f = call_.freqHz[st];
+	double top = f;
+	float sc = 1.0f;
+	if (deviation > 0.0) {
+		sc = static_cast<float>(std::clamp((kFmTopCapHz - f) / deviation, 0.0, 1.0));
+		top = std::min(f + deviation * static_cast<double>(sc), kFmTopCapHz);
+	}
+	call_.scale[st] = sc;
+	call_.mip[st] = call_.kind[st] == Kind::Basic ? shapesMipFor(top, hostRate_) : 0;
+	lastMip_[st] = call_.mip[st];
+	lastFmScale_[st] = sc;
 }
 
 void Voice::renderSlots(int hi, int lo) {
@@ -421,6 +483,8 @@ void Voice::renderSlots(int hi, int lo) {
 	const std::array<bool, kSlots>& dep = call_.dep;
 	const std::array<float, kSlots>& scale = call_.scale;
 	const std::array<int, kSlots>& mip = call_.mip;
+	const uint8_t extMask = call_.extMask;
+	static constexpr std::array<float, kMaxInner> kSilence {}; // what a signal from outside reads as before it has arrived
 	const uint8_t fmMask = call_.fmMask;
 	const uint8_t arMask = call_.arMask;
 	const auto hasFm = [&](int to, int from) { return ((fmMask >> routeIndex(to, from)) & 1u) != 0; };
@@ -438,6 +502,18 @@ void Voice::renderSlots(int hi, int lo) {
 		const size_t si = static_cast<size_t>(i);
 		if (kind[si] == Kind::Off) {
 			continue;
+		}
+		if (((extMask >> i) & 1u) != 0) {
+			continue; // its signal is the caller's: nothing of it is rendered here (it is used all the same when a used slot takes from it)
+		}
+		// A RECEIVER OF A SIGNAL FROM OUTSIDE takes its mip and its index scale from that signal's measured slope, now that it is there.
+		if (used[si] && extMask != 0) {
+			for (int from = i + 1; from < kSlots; ++from) {
+				if (((extMask >> from) & 1u) != 0 && hasFm(i, from)) {
+					refreshReceiver(i);
+					break;
+				}
+			}
 		}
 		if (!used[si]) {
 			// Idle: the same amount of time passes, in one step where the controls are steady.
@@ -468,7 +544,13 @@ void Voice::renderSlots(int hi, int lo) {
 		uint64_t phEnd = phStart;
 		for (int ear = 0; ear < ears; ++ear) {
 			float* out = buf[si][static_cast<size_t>(ear)].data();
-			const auto src = [&](int from) -> const float* { return buf[static_cast<size_t>(from)][ear == 1 && dep[static_cast<size_t>(from)] ? 1 : 0].data(); };
+			// A SIGNAL FROM OUTSIDE IS READ BEFORE THE SLOT'S OWN BUFFER: one channel for both ears (the receiver's Width polarity does the rest), silence while it has not arrived.
+			const auto src = [&](int from) -> const float* {
+				if (((extMask >> from) & 1u) != 0) {
+					return call_.extPtr[static_cast<size_t>(from)] != nullptr ? call_.extPtr[static_cast<size_t>(from)] : kSilence.data();
+				}
+				return buf[static_cast<size_t>(from)][ear == 1 && dep[static_cast<size_t>(from)] ? 1 : 0].data();
+			};
 			uint64_t ph = phStart;
 			const bool apart = ((splitMask >> i) & 1u) != 0;
 			float* const mixTo = apart ? (ear == 0 ? slotMixL[si].data() : slotMixR[si].data()) : (ear == 0 ? mixL.data() : mixR.data());
@@ -586,7 +668,7 @@ void Voice::endCall() {
 	}
 	bool anyUsed = false;
 	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
-		anyUsed = anyUsed || (used[i] && ((splitMask >> i) & 1u) == 0);
+		anyUsed = anyUsed || (used[i] && ((splitMask >> i) & 1u) == 0 && ((call_.extMask >> i) & 1u) == 0);
 	}
 	silentHost_ = anyUsed ? 0 : std::min(silentHost_ + n, 2 * kSilentTail);
 	if (silentHost_ > kSilentTail) {

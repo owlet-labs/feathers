@@ -26,6 +26,7 @@
 #include "doctest.h"
 
 #include "dsp/fm_voice.h"
+#include "dsp/halfband.h"
 #include "fx/fmsource/fm_source_slot.h"
 #include "fx/fmsource/fm_source_types.h"
 
@@ -385,4 +386,188 @@ TEST_CASE("fm source: warp slots become the voice's routes: PM, AM and RM from a
 	fmx::Controls co;
 	fs::addWarpRoutes(co, 0, off);
 	CHECK(cell(co, 0, 1) == fmx::Route {});
+}
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// A SENDER FROM OUTSIDE THE KERNEL, through the grouped voice: its host-rate signal is upsampled by the receiver and run ahead by up to three samples.
+namespace {
+
+constexpr int kExtTotal = 2048;
+
+/// A takes FM from B at `index`; B is the caller's, C and D Off.
+fmx::Controls senderPatch(float index, float phaseTurns = 0.0f) {
+	fmx::Controls c;
+	c.slot[0].phaseTurns = phaseTurns;
+	for (size_t i = 1; i < 4; ++i) {
+		c.slot[i].kind = i == 1 ? fmx::Kind::Basic : fmx::Kind::Off; // B is the caller's, but not Off: the routes from an Off slot are dropped
+		c.slot[i].level = 0.0f;
+	}
+	c.route[0].fm = index;
+	return c;
+}
+
+/// The sender's host-rate signal at host sample `k`: a sine of `hz`, `amp`.
+float senderAt(long k, double hz, float amp) {
+	return amp * static_cast<float>(std::sin(2.0 * 3.14159265358979323846 * hz * static_cast<double>(k) / kRate));
+}
+
+/// THE GROUPED VOICE with B from outside, host cuts of `cut`; `produce` is asked in groups, and counts what it was asked for.
+std::vector<float> renderStaged(const fmx::Controls& c, int cut, double senderHz, float amp, long* asked = nullptr) {
+	fs::GroupedVoice g;
+	g.begin(c, kRate, 480.0, 7);
+	std::vector<float> out(kExtTotal, 0.0f);
+	long next = 0;
+	for (int at = 0; at < kExtTotal; at += cut) {
+		const int n = std::min(cut, kExtTotal - at);
+		g.renderStagedAdd(out.data() + at, nullptr, n, false, 2, [&](int slot, int count, float* host) {
+			CHECK(slot == 1);
+			CHECK(count % 4 == 0);
+			for (int k = 0; k < count; ++k) {
+				host[k] = senderAt(next++, senderHz, amp);
+			}
+		});
+	}
+	if (asked != nullptr) {
+		*asked = next;
+	}
+	return out;
+}
+
+/// THE RESTATEMENT, by another road: the whole host signal through the three interpolators of the receiver (written out here), then the kernel called in whole groups of 32.
+std::vector<float> restated(const fmx::Controls& c, double senderHz, float amp) {
+	std::vector<float> host(kExtTotal), up(4 * kExtTotal);
+	for (int k = 0; k < kExtTotal; ++k) {
+		host[static_cast<size_t>(k)] = senderAt(k, senderHz, amp);
+	}
+	feathers::HalfbandInterpolator2x<feathers::kHalfbandStage2Coefs> steep(feathers::kHalfbandStage2);
+	feathers::HalfbandInterpolator2x<feathers::kHalfbandStage1Coefs> wideA(feathers::kHalfbandStage1), wideB(feathers::kHalfbandStage1);
+	for (int k = 0; k < kExtTotal; ++k) {
+		float a = 0.0f, b = 0.0f;
+		steep.process(host[static_cast<size_t>(k)], a, b);
+		wideA.process(a, up[static_cast<size_t>(4 * k)], up[static_cast<size_t>(4 * k + 1)]);
+		wideB.process(b, up[static_cast<size_t>(4 * k + 2)], up[static_cast<size_t>(4 * k + 3)]);
+	}
+	fmx::Voice v;
+	v.setSampleRate(kRate);
+	v.reset();
+	v.setControls(c);
+	v.noteOn(480.0, 7);
+	v.setExternalSenders(2);
+	std::vector<float> out(kExtTotal, 0.0f);
+	for (int at = 0; at < kExtTotal; at += 32) {
+		REQUIRE(v.beginCall(out.data() + at, nullptr, 32, false, false));
+		v.setExternal(1, up.data() + 4 * at);
+		v.renderSlots(fmx::kSlots - 1, 0);
+		v.endCall();
+	}
+	return out;
+}
+
+} // namespace
+
+TEST_CASE("fm source: a sender from outside is upsampled by the receiver, ahead by up to three samples, and the result is the restated chain's, bit for bit, whatever the host cuts") {
+	const fmx::Controls c = senderPatch(0.05f);
+	const std::vector<float> want = restated(c, 150.0, 0.4f);
+	REQUIRE(std::any_of(want.begin() + 512, want.end(), [](float v) { return std::abs(v) > 0.5f; }));
+	for (const int cut : { 1, 7, 4, 100, 256 }) {
+		CAPTURE(cut);
+		long asked = 0;
+		const std::vector<float> got = renderStaged(c, cut, 150.0, 0.4f, &asked);
+		CHECK(got == want);
+		// RUN AHEAD: the sender was asked for the host's samples rounded up to a group of four, never more, never fewer.
+		CHECK(asked == ((static_cast<long>(kExtTotal) + 3) / 4) * 4);
+	}
+	// A cut that is not a multiple of four leaves the last group short: the sender is asked of up to three samples more than were heard.
+	long asked = 0;
+	std::vector<float> out(10, 0.0f);
+	fs::GroupedVoice g;
+	g.begin(c, kRate, 480.0, 7);
+	g.renderStagedAdd(out.data(), nullptr, 10, false, 2, [&](int, int count, float*) { asked += count; });
+	CHECK(asked == 12);
+	// NON-VACUOUS: a hold in place of the upsampler is a different signal (the restated chain moves the output).
+	fmx::Controls plain = c;
+	plain.route[0].fm = 0.0f;
+	CHECK(restated(plain, 150.0, 0.4f) != want);
+}
+
+TEST_CASE("fm source: with no sender from outside, the staged call is the plain one, bit for bit") {
+	fmx::Controls c = senderPatch(0.0f);
+	c.slot[1].kind = fmx::Kind::Basic;
+	c.slot[1].coarseSemitones = static_cast<float>(12.0 * std::log2(3.0));
+	c.route[0].fm = 0.4f;
+	for (const int cut : { 1, 7, 64 }) {
+		fs::GroupedVoice a, b;
+		a.begin(c, kRate, 480.0, 7);
+		b.begin(c, kRate, 480.0, 7);
+		std::vector<float> x(kExtTotal, 0.0f), y(kExtTotal, 0.0f);
+		for (int at = 0; at < kExtTotal; at += cut) {
+			const int n = std::min(cut, kExtTotal - at);
+			a.renderAdd(x.data() + at, nullptr, n, false);
+			b.renderStagedAdd(y.data() + at, nullptr, n, false, 0, [&](int, int, float*) { FAIL("no sender"); });
+		}
+		CHECK(x == y);
+		CHECK(std::any_of(x.begin() + 512, x.end(), [](float v) { return std::abs(v) > 0.3f; }));
+	}
+}
+
+TEST_CASE("fm source: a constant from outside is a phase offset of I c cycles once the upsampler has settled") {
+	const float index = 0.3f, level = 0.5f;
+	const fmx::Controls c = senderPatch(index);
+	fs::GroupedVoice g;
+	g.begin(c, kRate, 480.0, 7);
+	std::vector<float> got(kExtTotal, 0.0f);
+	g.renderStagedAdd(got.data(), nullptr, kExtTotal, false, 2, [&](int, int count, float* host) { std::fill_n(host, count, level); });
+	// The same voice with the offset as its start phase.
+	fs::GroupedVoice h;
+	h.begin(senderPatch(0.0f, index * level), kRate, 480.0, 7);
+	std::vector<float> want(kExtTotal, 0.0f);
+	h.renderAdd(want.data(), nullptr, kExtTotal, false);
+	double worst = 0.0;
+	for (int i = 1024; i < kExtTotal; ++i) {
+		worst = std::max(worst, static_cast<double>(std::abs(got[static_cast<size_t>(i)] - want[static_cast<size_t>(i)])));
+	}
+	CHECK(worst < 2e-5);
+	// NON-VACUOUS: no offset is a different signal.
+	fs::GroupedVoice z;
+	z.begin(senderPatch(0.0f), kRate, 480.0, 7);
+	std::vector<float> none(kExtTotal, 0.0f);
+	z.renderAdd(none.data(), nullptr, kExtTotal, false);
+	double moved = 0.0;
+	for (int i = 1024; i < kExtTotal; ++i) {
+		moved = std::max(moved, static_cast<double>(std::abs(got[static_cast<size_t>(i)] - none[static_cast<size_t>(i)])));
+	}
+	CHECK(moved > 0.3);
+}
+
+TEST_CASE("fm source: the grouped voice reports the slope bound of the sender it was given") {
+	const fmx::Controls c = senderPatch(0.3f);
+	fs::GroupedVoice g;
+	g.begin(c, kRate, 480.0, 7);
+	std::vector<float> out(64, 0.0f);
+	// A square at the host's Nyquist is not what comes out of the upsampler, so the value asserted is restated by the same chain: the largest step of the upsampled signal over the last group.
+	std::vector<float> host(64);
+	for (int k = 0; k < 64; ++k) {
+		host[static_cast<size_t>(k)] = (k % 2 == 0) ? 0.25f : -0.25f;
+	}
+	int at = 0;
+	g.renderStagedAdd(out.data(), nullptr, 64, false, 2, [&](int, int count, float* h) {
+		std::copy_n(host.begin() + at, count, h);
+		at += count;
+	});
+	feathers::HalfbandInterpolator2x<feathers::kHalfbandStage2Coefs> steep(feathers::kHalfbandStage2);
+	feathers::HalfbandInterpolator2x<feathers::kHalfbandStage1Coefs> wideA(feathers::kHalfbandStage1), wideB(feathers::kHalfbandStage1);
+	std::vector<float> up(4 * 64);
+	for (int k = 0; k < 64; ++k) {
+		float a = 0.0f, b = 0.0f;
+		steep.process(host[static_cast<size_t>(k)], a, b);
+		wideA.process(a, up[static_cast<size_t>(4 * k)], up[static_cast<size_t>(4 * k + 1)]);
+		wideB.process(b, up[static_cast<size_t>(4 * k + 2)], up[static_cast<size_t>(4 * k + 3)]);
+	}
+	// The last call was group 32..63 (the call of 64 is two of 32): its largest step, from the sample before it.
+	float worst = 0.0f;
+	for (size_t j = 4 * 32; j < up.size(); ++j) {
+		worst = std::max(worst, std::abs(up[j] - up[j - 1]));
+	}
+	CHECK(g.externalSlopeForTest(1) == worst);
+	CHECK(worst > 0.01f);
+	CHECK(g.deviationForTest(0) == doctest::Approx(static_cast<double>(0.3f) * static_cast<double>(worst) * 192000.0).epsilon(1e-9));
 }

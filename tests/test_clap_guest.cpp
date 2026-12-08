@@ -10169,6 +10169,13 @@ struct Hand {
 		XSync(display, 0);
 		std::this_thread::sleep_for(std::chrono::milliseconds(40));
 	}
+	/// A press at (x, y), the pointer `along` pixels to the right, the release.
+	void dragAlong(int x, int y, int along) const {
+		motion(x, y, 0u);
+		button(ButtonPress, x, y);
+		motion(x + along, y, Button1Mask);
+		button(ButtonRelease, x + along, y);
+	}
 	/// A press at (x, y), the pointer up `rise` pixels, the release.
 	void drag(int x, int y, int rise) const {
 		motion(x, y, 0u);
@@ -10495,10 +10502,35 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 			CHECK(got[1].phase == OPTIN_PMD_DRAG_MOVE);
 			CHECK(got[2].phase == OPTIN_PMD_DRAG_END);
 			const double rise = 60.0 * scale;
-			const bool unscaled = std::abs(got[1].travel - rise / 600.0) < 2e-3;
-			const bool scaled = std::abs(got[1].travel - rise / (600.0 * scale)) < 2e-3;
+			// A SLIDER THAT SHOWS ONLY PART OF THE PARAMETER'S RANGE (a safe mode) says its travel in the parameter's own range: the environment gives that part.
+			const char* spanText = std::getenv((stem + "_SPAN").c_str());
+			const double span = spanText != nullptr ? std::atof(spanText) : 1.0;
+			// A plugin whose own dial drag is not 600 pixels for the full range says its distance (logical pixels) here: its host drag must move as far as its value drag.
+			const char* pixelsText = std::getenv((stem + "_PIXELS").c_str());
+			const double pixels = pixelsText != nullptr ? std::atof(pixelsText) : 600.0;
+			const bool unscaled = std::abs(got[1].travel - span * rise / pixels) < 2e-3 * span;
+			const bool scaled = std::abs(got[1].travel - span * rise / (pixels * scale)) < 2e-3 * span;
 			CHECK((unscaled || scaled));
 			MESSAGE(g.pathVariable, " scale ", scale, " travel ", got[1].travel, " (rise/600 ", rise / 600.0, ", rise/(600 scale) ", rise / (600.0 * scale), ")");
+			got.clear();
+			// A DRAG ALONG A HORIZONTAL SLIDER is the plugin's own gesture for it: the environment gives the slider's logical width and how far to go (as "dx,width"), and the
+			// travel is that part of the slider's length, in the parameter's own range.
+			if (const char* along = std::getenv((stem + "_HDRAG").c_str())) {
+				double dx = 0.0, width = 0.0;
+				REQUIRE(std::sscanf(along, "%lf,%lf", &dx, &width) == 2);
+				std::this_thread::sleep_for(std::chrono::milliseconds(800)); // not a double click of the pick before it
+				hand.dragAlong(px, py, static_cast<int>(dx * scale));
+				(void)collect(3);
+				for (const fx::plugin::AssignDrag& d : got) {
+					MESSAGE(g.pathVariable, " along: phase ", static_cast<int>(d.phase), " travel ", d.travel);
+				}
+				REQUIRE(got.size() >= 3);
+				CHECK(got[1].phase == OPTIN_PMD_DRAG_MOVE);
+				const double expect = span * dx / width;
+				MESSAGE(g.pathVariable, " along ", dx, " of ", width, ": travel ", got[1].travel, ", expected ", expect);
+				CHECK(std::abs(got[1].travel - expect) < 0.04 * std::abs(expect) + 1e-3);
+				got.clear();
+			}
 			// THE PLUGIN MOVED NO VALUE OF ITS OWN: what its parameter stands at is what it stood at with the route made.
 			for (int i = 0; i < 40; ++i) {
 				beat();

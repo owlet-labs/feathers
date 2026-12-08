@@ -92,6 +92,7 @@ public:
 	void setFrequency(double hz) { voice_.setFrequency(hz); }
 	/// THE SLOTS IN `mask` KEPT APART (see `fmx::Voice::setSplit`).
 	void setSplit(uint8_t mask) { voice_.setSplit(mask); }
+	[[nodiscard]] float takeSlotPeak(int slot) noexcept { return voice_.takeSlotPeak(slot); }
 
 	/// `frames` samples ADDED, with the slots in the split mask as signals of their own: the mix onto `mixLeft`/`mixRight`, slot i onto `slotLeft[i]`/`slotRight[i]` (a null buffer is skipped; the right ones get the left
 	/// signal where the voice is not stereo). Rendered ahead by groups of four exactly as `renderAdd`.

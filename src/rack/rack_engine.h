@@ -1660,6 +1660,12 @@ public:
 	/// a device that ran per voice is the loudest of its voices (the sum is heard after the voices, where no single
 	/// device stands). False — `peak` untouched — for a slot holding no audio device, or one that has not run yet.
 	bool outputPeakAt(size_t slot, float& peak) const;
+	/// **FOR A HOLDER THAT RENDERS A DEVICE'S SOUND ITSELF** (the device in the chain adds nothing): the peak its meter gathers this chunk. AUDIO THREAD, before the chunk's bus pass.
+	void noteOutputPeak(size_t slot, float peak) noexcept {
+		if (slot < slots_.size()) {
+			slots_[slot].outputChunkPeak = std::max(slots_[slot].outputChunkPeak, peak);
+		}
+	}
 	/// THE METER'S BALLISTICS: a new peak holds this long, then falls at `kOutputMeterFallDbPerSecond` (PROVISIONAL).
 	static constexpr double kOutputMeterHoldSeconds = 0.5;
 	static constexpr double kOutputMeterFallDbPerSecond = 24.0;

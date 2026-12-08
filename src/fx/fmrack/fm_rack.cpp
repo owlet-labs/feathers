@@ -240,6 +240,16 @@ public:
 		return true;
 	}
 
+	/// **EACH OSCILLATOR'S METER**: the device adds nothing itself, so its lane's engine is told what this voice's slot reached.
+	void meterSources(fmsource::GroupedVoice& gv) {
+		for (size_t i = 0; i < kLaneCount; ++i) {
+			const float peak = gv.takeSlotPeak(static_cast<int>(i));
+			if (const size_t at = sourceSlot(i); at != rack::RackEngine::kNoSlot) {
+				lane(i)->engine().noteOutputPeak(at, peak);
+			}
+		}
+	}
+
 	/// **ONE OUTER VOICE'S FM, RENDERED JOINTLY**: the four slots as one `fmx::Voice`, so a slot can take FM, AM and ring from a later one, added to the voice. A lane's source device is its slot's row and adds nothing itself.
 	void renderJoint(size_t voice, float* left, float* right, int frames, const device::NoteContext& note) {
 		flushPending(nullptr, 0); // a voice whose gain was never reported is heard at unity, not lost
@@ -284,6 +294,7 @@ public:
 		const bool stereo = right != nullptr && state.width > 0.0f;
 		if (split == 0) {
 			gv.renderAdd(left, right, frames, stereo);
+			meterSources(gv);
 			return;
 		}
 		int done = 0;
@@ -336,6 +347,7 @@ public:
 			}
 			done += n;
 		}
+		meterSources(gv);
 	}
 
 	/// HOW MANY OF A LANE'S DEVICES AFTER ITS SOURCE RUN ON THE BUS THIS BLOCK (not per voice): a device with no Poly road, or Poly off. Valid after the lane's `beginPerVoiceBlock`.

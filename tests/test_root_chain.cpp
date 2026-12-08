@@ -1660,3 +1660,64 @@ TEST_CASE("a lane engine told to hold the note latch restarts its LFO although a
 TEST_CASE("a lane engine that was not told to hold the note latch restarts its LFO all the same" * doctest::should_fail()) {
 	CHECK(restartMissedBy(false) < 0.01f);
 }
+
+TEST_CASE("fm: each Oscillator card's meter reads what its own oscillator adds while the rack plays, with or without a device after it, and falls when the note is over") {
+	namespace fsrc = feathers::fx::fmsource;
+	ParamSet params;
+	Synth synth { params };
+	synth.activate(48000.0, 4096);
+	params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm));
+	ParamBridge bridge;
+	synth.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge);
+	REQUIRE(bridge.provisionRoot(true));
+	const auto sync = [&] {
+		(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+		(void)publishEditorLanes(bridge, params, synth);
+	};
+	sync();
+	void* surface = bridge.fxBodies().surfaceOf(bridge.rootDevice());
+	const auto level = static_cast<size_t>(fsrc::Param::Level);
+	rack::RackBridge* a = fr::laneOf(surface, 0)->bridge();
+	rack::RackBridge* b = fr::laneOf(surface, 1)->bridge();
+	const DeviceInstanceId first = a->deviceAtPosition(0);
+	a->setField(first, level, 0.5f);
+	a->drain();
+	const DeviceInstanceId second = b->addDevice(fsrc::kTraits.tag);
+	REQUIRE(second != kNoInstance);
+	b->setField(second, level, 0.25f);
+	b->drain();
+	sync();
+	std::vector<float> l(256), r(256);
+	const auto run = [&](int blocks) {
+		for (int i = 0; i < blocks; ++i) {
+			(void)publishEditorLanes(bridge, params, synth);
+			synth.render(l.data(), r.data(), 256);
+		}
+	};
+	const auto meter = [](rack::RackBridge* lane, DeviceInstanceId id) {
+		float peak = -1.0f;
+		REQUIRE(lane->outputPeakAt(id, peak));
+		return peak;
+	};
+	synth.noteOn(0, 57, 57, 1.0);
+	run(60);
+	// WITH NOTHING AFTER EITHER OSCILLATOR the four are one mix.
+	CHECK(std::abs(meter(a, first) - 0.5f) < 0.02f);
+	CHECK(std::abs(meter(b, second) - 0.25f) < 0.01f);
+	// B GAINS A DEVICE AFTER ITS OSCILLATOR, so its slot is rendered apart.
+	REQUIRE(b->addDevice(feathers::fx::filter::kTraits.tag) != kNoInstance);
+	b->drain();
+	sync();
+	a->setField(first, level, 0.75f);
+	a->drain();
+	b->setField(second, level, 0.4f);
+	b->drain();
+	sync();
+	run(200);
+	CHECK(std::abs(meter(a, first) - 0.75f) < 0.03f);
+	CHECK(std::abs(meter(b, second) - 0.4f) < 0.016f);
+	synth.noteOff(0, 57, 57, 0.0);
+	run(1200); // past the release, the meter's hold and its fall
+	CHECK(meter(a, first) < 0.01f);
+	CHECK(meter(b, second) < 0.01f);
+}

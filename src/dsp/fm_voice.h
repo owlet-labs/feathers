@@ -22,6 +22,7 @@
 
 #include <array>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 // THE FM ENGINE'S VOICE: four general slots, A to D, each a kind (Off, Basic Shapes, Noise or Sub) with a place in the mix, and routing between them: a slot may be modulated by any
@@ -142,6 +143,8 @@ public:
 	/// **SLOTS DECIMATED APART**: those in `mask` (bit i = slot i) are kept out of the mix and come out as signals of their own (level and master applied), so a chain of devices can process one slot before it is summed.
 	/// Their buffers are given per call (`n` host samples each; a slot not rendered, or silent, is written as zeros); the rest of the slots are the mix, as `renderMono`/`renderStereo` give it.
 	void setSplit(uint8_t mask) noexcept { splitMask_ = mask; }
+	/// **WHAT `slot` HAS ADDED AT ITS LOUDEST** since the last call (level and master applied, read once per host sample, before decimation), for a meter. 0 for a slot that adds nothing.
+	[[nodiscard]] float takeSlotPeak(int slot) noexcept { return std::exchange(slotPeak_[static_cast<size_t>(slot)], 0.0f); }
 	void renderSplitMono(float* mix, float* const slotOut[kSlots], int n);
 	void renderSplitStereo(float* left, float* right, float* const slotLeft[kSlots], float* const slotRight[kSlots], int n);
 
@@ -166,6 +169,7 @@ private:
 	[[nodiscard]] Live liveOf(const Controls& c) const;
 	void render(float* left, float* right, int n, bool stereo, bool split = false);
 	uint8_t splitMask_ = 0;
+	std::array<float, kSlots> slotPeak_ {};
 	std::array<float*, kSlots> splitOutL_ {};
 	std::array<float*, kSlots> splitOutR_ {};
 	std::array<Halfband4x, kSlots> decSlotL_ {};

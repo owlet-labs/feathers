@@ -455,6 +455,11 @@ add_executable(bench_fm_voice bench_fm_voice.cpp)
 target_link_libraries(bench_fm_voice PRIVATE feathers-dsp feathers-warnings)
 target_include_directories(bench_fm_voice PRIVATE ${CMAKE_SOURCE_DIR}/src)
 
+# THE WAVETABLE READ'S COST AND MIP ERROR, measured before the kind exists (run by hand on a quiet host).
+add_executable(bench_wavetable_read bench_wavetable_read.cpp)
+target_link_libraries(bench_wavetable_read PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(bench_wavetable_read PRIVATE ${CMAKE_SOURCE_DIR}/src)
+
 # FM SOURCE: one FM slot's oscillator as a device, bit for bit the voice's slot.
 add_executable(test_fm_source test_fm_source.cpp)
 target_link_libraries(test_fm_source PRIVATE feathers-fx feathers-warnings)
@@ -468,6 +473,12 @@ target_link_libraries(test_fm_rack PRIVATE feathers-fx-sklitter feathers-fx feat
 target_include_directories(test_fm_rack PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)
 target_compile_options(test_fm_rack PRIVATE ${FEATHERS_FP_EXACT})
 add_test(NAME fm-rack COMMAND test_fm_rack)
+
+# A DEVICE WITH A BODY INSIDE AN FM LANE: the body in the holder's bundle, the cap, and a body the device refuses.
+add_executable(test_body_in_fm_lane test_body_in_fm_lane.cpp)
+target_link_libraries(test_body_in_fm_lane PRIVATE feathers-fx-sklitter feathers-fx feathers-rack feathers-warnings)
+target_include_directories(test_body_in_fm_lane PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)
+add_test(NAME body-in-fm-lane COMMAND test_body_in_fm_lane)
 
 # THE FM ENGINE THROUGH THE SYNTH: pitch, routing, the engine switch, the budget, the noise's derivation, exact silence after a release.
 add_executable(test_fm_engine test_fm_engine.cpp)

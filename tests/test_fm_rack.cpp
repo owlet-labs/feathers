@@ -833,15 +833,19 @@ TEST_CASE("fm rack: a lane that cannot send is refused for its reason, and its r
 	const struct {
 		const char* name;
 		fr::SendRefusal reason;
-		int kind; // 0 bus gain after an Oscillator, 1 latent gain after an Oscillator, 2 a gain and no source, 3 an empty lane
+		int kind; // 0 a generator (silent) and a bus gain, 1 latent gain after an Oscillator, 2 a gain and no source, 3 an empty lane
 	} cases[] = { { "bus", fr::SendRefusal::BusDevice, 0 }, { "latent", fr::SendRefusal::Latent, 1 }, { "no generator", fr::SendRefusal::NoGenerator, 2 }, { "empty", fr::SendRefusal::NoGenerator, 3 } };
 	for (const auto& k : cases) {
 		CAPTURE(k.name);
 		SendHolder h;
 		h.seat(0, receiverA());
-		if (k.kind <= 1) {
+		if (k.kind == 0) {
+			h.generator(1, 0.0f);
+			h.gainWith(1, 1.0f, false);
+		}
+		else if (k.kind == 1) {
 			h.seat(1, b);
-			h.gainWith(1, 1.0f, k.kind == 1, k.kind == 1);
+			h.gainWith(1, 1.0f, true, true);
 		}
 		else if (k.kind == 2) {
 			h.gainWith(1, 1.0f, true);
@@ -899,4 +903,71 @@ TEST_CASE("fm rack: a post sender sounds the same bit for bit whatever the host 
 	CHECK(same(l0, solo0.play(0, 57.0f, kSend, 32)));
 	CHECK(same(l1, solo1.play(1, 64.0f, kSend, 32)));
 	CHECK(!same(l0, l1));
+}
+
+TEST_CASE("fm rack: what each lane can send, by value: bare native; an Oscillator with a bus device native before its devices; with a per-voice device post; latent refused; a generator with a bus device refused") {
+	const auto b = [] { fs::Settings s; s.coarse = 12.0f; s.level = 0.0f; return s; }();
+	using fr::SendNote;
+	using fr::SendPath;
+	using fr::SendRefusal;
+	{
+		SendHolder h;
+		h.seat(0, receiverA());
+		h.seat(1, b);
+		h.play(0, 57.0f, 64, 64);
+		CHECK(h.sendOf(1) == fr::CanSend { SendPath::Native, SendRefusal::None, SendNote::None });
+	}
+	{
+		SendHolder h;
+		h.seat(0, receiverA());
+		h.seat(1, b);
+		h.gainWith(1, 1.0f, false);
+		h.play(0, 57.0f, 64, 64);
+		CHECK(h.sendOf(1) == fr::CanSend { SendPath::Native, SendRefusal::None, SendNote::BeforeDevices });
+	}
+	{
+		SendHolder h;
+		h.seat(0, receiverA());
+		h.seat(1, b);
+		h.gainWith(1, 1.0f, true);
+		h.play(0, 57.0f, 64, 64);
+		CHECK(h.sendOf(1) == fr::CanSend { SendPath::Post, SendRefusal::None, SendNote::None });
+	}
+	{
+		SendHolder h;
+		h.seat(0, receiverA());
+		h.seat(1, b);
+		h.gainWith(1, 1.0f, true, true);
+		h.play(0, 57.0f, 64, 64);
+		CHECK(h.sendOf(1) == fr::CanSend { SendPath::Refused, SendRefusal::Latent, SendNote::None });
+	}
+	{
+		SendHolder h;
+		h.seat(0, receiverA());
+		h.generator(1, 0.0f);
+		h.gainWith(1, 1.0f, false);
+		h.play(0, 57.0f, 64, 64);
+		CHECK(h.sendOf(1) == fr::CanSend { SendPath::Refused, SendRefusal::BusDevice, SendNote::None });
+	}
+}
+
+TEST_CASE("fm rack: an Oscillator, a per-voice device and a bus device in the sender: native before its devices, and the receiver hears exactly what it hears with the sender's devices removed") {
+	const auto b = [] { fs::Settings s; s.coarse = 12.0f; s.level = 0.0f; return s; }();
+	SendHolder bare;
+	bare.seat(0, receiverA());
+	bare.seat(1, b);
+	const std::vector<float> want = bare.play(0, 57.0f, kSend, 64);
+	SendHolder mixed;
+	mixed.seat(0, receiverA());
+	mixed.seat(1, b);
+	mixed.gainWith(1, 1.0f, true);  // per voice
+	mixed.gainWith(1, 1.0f, false); // on the bus
+	const std::vector<float> got = mixed.play(0, 57.0f, kSend, 64);
+	CHECK(mixed.sendOf(1) == fr::CanSend { fr::SendPath::Native, fr::SendRefusal::None, fr::SendNote::BeforeDevices });
+	CHECK(fr::postTapForTest(mixed.storage, 1) == 0);
+	CHECK(same(got, want));
+	// NON-VACUOUS: the route is live (without it A is a plain sine).
+	SendHolder none;
+	none.seat(0, receiverA(0.0f, 0.0f));
+	CHECK(!close(got, none.play(0, 57.0f, kSend, 64), 0.05f, 512));
 }

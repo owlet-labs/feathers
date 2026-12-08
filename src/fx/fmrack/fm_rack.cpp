@@ -408,7 +408,9 @@ public:
 				}
 				done += n;
 			}
-			slotBus_[i] = false; // consumed: a block with no begin runs the plain road
+			// CONSUMED, AND STILL ARMED: the host arms the buses once a block (`beginSlotBuses`) and runs its voice and bus stages once a CHUNK of it, so what was read is cleared for the next chunk's voices to sum into.
+			std::fill_n(busL_[i].data(), frames, 0.0f);
+			std::fill_n(busR_[i].data(), frames, 0.0f);
 		}
 	}
 

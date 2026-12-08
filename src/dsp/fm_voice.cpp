@@ -619,6 +619,8 @@ void Voice::renderSlots(int hi, int lo) {
 			const float* rowB = nullptr;
 			float tabW = 0.0f;
 			const uint64_t incSteady = kind[si] == Kind::Noise || !steady ? 0 : fixedStep(noteHz_ * static_cast<double>(to_.s[si].ratio) * innerHz);
+			const auto runSlot = [&](auto warpTag) __attribute__((always_inline)) {
+			constexpr bool kWarp = decltype(warpTag)::value;
 			for (int h = 0; h < n; ++h) {
 				const Live& l = at(h);
 				const SlotLive& sl = l.s[si];
@@ -626,9 +628,11 @@ void Voice::renderSlots(int hi, int lo) {
 				const uint64_t inc = kind[si] == Kind::Noise ? 0 : steady ? incSteady : fixedStep(noteHz_ * static_cast<double>(sl.ratio) * innerHz);
 				const float gain = sl.level * l.master;
 				float heard = 0.0f;
-				if (warpOn && (h == 0 || !steady)) [[unlikely]] {
-					wp0 = fmwarp::prepare(sl.warpType[0], sl.warpAmount[0], sl.warpVar[0]);
-					wp1 = fmwarp::prepare(sl.warpType[1], sl.warpAmount[1], sl.warpVar[1]);
+				if constexpr (kWarp) {
+					if (h == 0 || !steady) {
+						wp0 = fmwarp::prepare(sl.warpType[0], sl.warpAmount[0], sl.warpVar[0]);
+						wp1 = fmwarp::prepare(sl.warpType[1], sl.warpAmount[1], sl.warpVar[1]);
+					}
 				}
 				if (tabFrames > 0) {
 					// THE FRAME PAIR AND ITS WEIGHT at this host sample's Position; one frame has no pair and ignores Position.
@@ -653,8 +657,8 @@ void Voice::renderSlots(int hi, int lo) {
 					else {
 						ph += inc;
 						double p = phaseOf(ph);
-						float warpGain = 1.0f;
-						if (warpOn) [[unlikely]] {
+						[[maybe_unused]] float warpGain = 1.0f;
+						if constexpr (kWarp) {
 							// THE WARPS BEND THE READ PHASE, the first then the second; the routed phase modulation is added to what they made.
 							const fmwarp::Warped w1 = fmwarp::apply(wp0, p);
 							const fmwarp::Warped w2 = fmwarp::apply(wp1, w1.phase);
@@ -683,7 +687,7 @@ void Voice::renderSlots(int hi, int lo) {
 						else {
 							a = kind[si] == Kind::Sub ? fm::evalCarrier(p) : anyFm ? evalShapes(sl.w, mip[si], p) : evalShapesUnit(sl.w, mip[si], p);
 						}
-						if (warpOn) [[unlikely]] {
+						if constexpr (kWarp) {
 							a *= warpGain;
 						}
 					}
@@ -707,6 +711,14 @@ void Voice::renderSlots(int hi, int lo) {
 					heard = a;
 				}
 				slotPeak_[si] = std::max(slotPeak_[si], std::fabs(gain * heard));
+			}
+			};
+			// ONE INSTANTIATION OF THE SLOT LOOP PER CASE: the one with no phase warp has none of its code, so it is the loop the voice had before the warps (a slot with warps takes the other).
+			if (warpOn) {
+				runSlot(std::true_type {});
+			}
+			else {
+				runSlot(std::false_type {});
 			}
 			if (ear == 0) {
 				phEnd = ph;

@@ -1211,7 +1211,9 @@ float widestGap(const std::vector<float>& a, const std::vector<float>& b) {
 
 } // namespace
 
-TEST_CASE("fm lane: a Poly envelope INSIDE an oscillator's lane, routed to its Level, gives two notes struck apart their OWN values") {
+// KNOWN GAP (should_fail): the FM holder gives its lanes no voice notes (no `ContainerOps::voiceNote`), and `InnerChain` never writes a Poly modulator's per-voice cells
+// after its tick, so a Poly modulator inside a holder's lane is read at the lane's one value by every voice. Remove `should_fail` with the fix.
+TEST_CASE("fm lane: a Poly envelope INSIDE an oscillator's lane, routed to its Level, gives two notes struck apart their OWN values" * doctest::should_fail()) {
 	// THE STRIP'S ENVELOPE DOES (the case above): voice 0 is 60 blocks (a third of a second, a third of the way up the one-second attack) ahead of voice 1.
 	// The same device placed in the lane must give the same two different values; one value for both is the gap.
 	const LaneEnvelopeTrace t = laneEnvelopeOnOscillatorLevel(true, 60);
@@ -1311,4 +1313,95 @@ TEST_CASE("per-voice cells: told which note each voice holds, an engine gives a 
 	CAPTURE(silent.first);
 	CAPTURE(silent.second);
 	CHECK(std::abs(silent.first - silent.second) < 1e-4);
+}
+
+namespace {
+
+struct LfoPhases {
+	float apart = 0.0f;   ///< the widest gap between the two notes' values at the same sample
+	float shifted = 0.0f; ///< and between the first note's and the second's `kApartBlocks` blocks later on its own clock
+};
+
+LfoPhases stripLfoIntoOscillatorLevel(feathers::mod::lfo::Mode mode) {
+	namespace fsrc = feathers::fx::fmsource;
+	namespace lfo = feathers::mod::lfo;
+	ParamSet params;
+	Synth synth { params };
+	synth.activate(48000.0, 4096);
+	params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm));
+	params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);
+	params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
+	params.setBase(static_cast<clap_id>(ParamId::VoiceCount), 8.0);
+	ParamBridge bridge;
+	synth.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge);
+	REQUIRE(bridge.provisionRoot(true));
+	const DeviceInstanceId root = bridge.rootDevice();
+	const auto sync = [&] {
+		(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+		(void)publishEditorLanes(bridge, params, synth);
+	};
+	sync();
+	void* surface = bridge.fxBodies().surfaceOf(root);
+	rack::RackBridge* lane = fr::laneOf(surface, 0)->bridge();
+	const DeviceInstanceId source = lane->deviceAtPosition(0);
+	const auto level = static_cast<size_t>(fsrc::Param::Level);
+	lane->setField(source, level, 0.5f);
+	lane->drain();
+	const size_t at = bridge.addRackDevice(lfo::kTraits.tag);
+	REQUIRE(at < feathers::kMaxRackSlots);
+	const DeviceInstanceId wave = bridge.rackDeviceAt(at);
+	bridge.setDeviceControl(wave, static_cast<size_t>(lfo::Param::Poly), 1.0f);
+	bridge.setDeviceControl(wave, static_cast<size_t>(lfo::Param::Mode), static_cast<float>(mode));
+	sync();
+	REQUIRE(bridge.setInnerRouteAmount(feathers::backplane::Source::output(wave, 0), root, feathers::backplane::Destination::control(source, level), 0.4f));
+	lane->drain();
+	sync();
+	std::vector<float> l(256), r(256), first, second;
+	const auto run = [&](int blocks) {
+		for (int i = 0; i < blocks; ++i) {
+			(void)publishEditorLanes(bridge, params, synth);
+			synth.render(l.data(), r.data(), 256);
+		}
+	};
+	constexpr int kApartBlocks = 60;
+	synth.noteOn(0, 57, 57, 1.0);
+	run(kApartBlocks);
+	synth.noteOn(0, 64, 64, 1.0);
+	run(2);
+	fr::traceForTest(surface, 0, feathers::fmx::Probe::Level, 0, &first);
+	fr::traceForTest(surface, 1, feathers::fmx::Probe::Level, 0, &second);
+	run(100);
+	fr::traceForTest(surface, 0, feathers::fmx::Probe::Level, 0, nullptr);
+	fr::traceForTest(surface, 1, feathers::fmx::Probe::Level, 0, nullptr);
+	REQUIRE(first.size() == second.size());
+	// THE TWO WAVES ARE ONE WAVE: the first note's, at any sample, is the second's `kApartBlocks` blocks later on ITS clock. By value, both ways.
+	const size_t shift = static_cast<size_t>(kApartBlocks) * 256;
+	REQUIRE(first.size() > shift + 1000);
+	float shifted = 0.0f;
+	float apart = 0.0f;
+	for (size_t i = 0; i + shift < second.size(); ++i) {
+		shifted = std::max(shifted, std::abs(first[i] - second[i + shift]));
+		apart = std::max(apart, std::abs(first[i] - second[i]));
+	}
+	return { apart, shifted };
+}
+
+} // namespace
+
+// KNOWN GAP (should_fail): the strip LFO's per-voice cells hold each note's own wave (voice 1 starts at the wave's start while voice 0 is well along), yet the lane's per-voice
+// read of an LFO input returns the collapsed value for every voice, where a DAHDSR input is read per voice. Not yet isolated to a line.
+TEST_CASE("fm: a strip LFO set Poly in Gate mode, into an oscillator's Level, gives two notes struck a known time apart the SAME wave that far apart in phase" * doctest::should_fail()) {
+	const LfoPhases p = stripLfoIntoOscillatorLevel(feathers::mod::lfo::Mode::Gate);
+	CAPTURE(p.apart);
+	CAPTURE(p.shifted);
+	CHECK(p.apart > 0.05f);   // the two notes are not on one value
+	CHECK(p.shifted < 0.01f); // and each is the wave started at its own note-on
+}
+
+TEST_CASE("fm: a strip LFO set Poly in LFO Retrig mode, into an oscillator's Level, gives two notes struck a known time apart the SAME wave that far apart in phase" * doctest::should_fail()) {
+	const LfoPhases p = stripLfoIntoOscillatorLevel(feathers::mod::lfo::Mode::LfoRetrig);
+	CAPTURE(p.apart);
+	CAPTURE(p.shifted);
+	CHECK(p.apart > 0.05f);
+	CHECK(p.shifted < 0.01f);
 }

@@ -573,6 +573,19 @@ TEST_CASE("fm stage: a lane holding an oscillator offers and takes no second one
 	CHECK(f.stage.sourceForTest(0) == back);
 }
 
+TEST_CASE("fm stage: the Oscillator card's content starts at the top of the card, under no head that is not there, in every kind") {
+	FmFixture f;
+	for (int kind = 1; kind <= 3; ++kind) {
+		CAPTURE(kind);
+		f.kind(0, kind);
+		feathers::ui::FmSourceCard* card = f.card(0);
+		REQUIRE(card->bodyLeft() > 0.0f); // the head is down the side here
+		visage::Frame* top = card->widgetForTest(fs::Param::Kind);
+		REQUIRE(top != nullptr);
+		CHECK(top->y() == doctest::Approx(feathers::ui::FmSourceCard::kTopPad));
+	}
+}
+
 TEST_CASE("fm root: the bridge seats it in the root chain with the default body, keeps it while the engine is FM, and switches it off, never removes it, when the engine leaves; the lane is untouched") {
 	ParamBridge bridge;
 	const size_t before = bridge.chainRecord().length(feathers::kLaneChain);

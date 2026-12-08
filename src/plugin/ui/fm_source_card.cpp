@@ -123,7 +123,8 @@ void FmSourceCard::layOut() {
 	laidOutKind_ = kind;
 	const float left = bodyLeft() + kPad;
 	const float width = std::max(0.0f, bodyWidth() - 2.0f * kPad);
-	float y = kSlotHeadHeight + 4.0f;
+	// UNDER A HEAD ONLY WHERE THERE IS ONE: in a row of cards the head is down the side, and the content starts at the top.
+	float y = bodyTopEdge() + kTopPad;
 	// `setBounds` unconditionally (CLAUDE.md's DPI rule).
 	kind_->setBounds(left, y, width, kKindHeight);
 	kind_->setVisible(open);

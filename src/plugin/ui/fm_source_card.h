@@ -65,6 +65,7 @@ public:
 	DeviceInstanceId device() const override { return device_; }
 
 	static constexpr float kPad = 10.0f;
+	static constexpr float kTopPad = 6.0f;
 	static constexpr float kRowGap = 8.0f;
 	static constexpr float kKindHeight = 22.0f;
 	static constexpr float kPictureHeight = 74.0f;

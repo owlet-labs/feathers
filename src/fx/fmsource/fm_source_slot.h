@@ -22,10 +22,12 @@
 #pragma once
 
 #include "dsp/fm_voice.h"
+#include "dsp/halfband.h"
 #include "fx/fmsource/fm_source_types.h"
 
 #include <algorithm>
 #include <array>
+#include <type_traits>
 
 // WHAT AN FM SOURCE'S ROW MEANS TO THE FM VOICE, and the voice rendered in groups of four host samples behind any call length — shared by the device (one slot of a voice) and the FM Rack's holder (all four
 // slots of one, with the routes between them), so the two cannot drift apart.
@@ -72,6 +74,32 @@ inline void addWarpRoutes(fmx::Controls& c, size_t lane, const Settings& s) {
 	return a;
 }
 
+/// **THE RECEIVER'S UPSAMPLER for a signal from outside the kernel**: host rate to the voice's 4x, as two halfband interpolators in tree (one steep, then two wide), per sample, any block length, no allocation.
+/// It adds the delay a host-rate hand-off costs (about 25 inner samples); a sender that is a bare oscillator keeps the in-kernel 4x hand-off and never meets it.
+class ExternalUpsampler {
+public:
+	void reset() {
+		steep_.reset();
+		wideA_.reset();
+		wideB_.reset();
+	}
+	/// `n` host samples to `4 n`.
+	void process(const float* in, float* out4, int n) {
+		for (int i = 0; i < n; ++i) {
+			float l2[2];
+			steep_.process(in[i], l2[0], l2[1]);
+			wideA_.process(l2[0], out4[4 * i + 0], out4[4 * i + 1]);
+			wideB_.process(l2[1], out4[4 * i + 2], out4[4 * i + 3]);
+		}
+	}
+
+private:
+	HalfbandInterpolator2x<kHalfbandStage2Coefs> steep_ { kHalfbandStage2 };
+	HalfbandInterpolator2x<kHalfbandStage1Coefs> wideA_ { kHalfbandStage1 };
+	HalfbandInterpolator2x<kHalfbandStage1Coefs> wideB_ { kHalfbandStage1 };
+};
+static_assert(std::is_trivially_copyable_v<ExternalUpsampler>);
+
 /// **AN `fmx::Voice` BEHIND ANY CALL LENGTH.** The voice renders in groups of four host samples (and at most `kMaxHost`): a call of another length renders up to three samples ahead and keeps them for the
 /// next call, so what is heard is a function of the samples rendered and never of how the host cut its blocks.
 class GroupedVoice {
@@ -84,6 +112,9 @@ public:
 		voice_.noteOn(hz, seed);
 		aheadLeft_ = 0;
 		splitAheadLeft_ = 0;
+		for (ExternalUpsampler& u : up_) {
+			u.reset();
+		}
 		started_ = true;
 	}
 	[[nodiscard]] bool started() const noexcept { return started_; }
@@ -97,6 +128,21 @@ public:
 	/// `frames` samples ADDED, with the slots in the split mask as signals of their own: the mix onto `mixLeft`/`mixRight`, slot i onto `slotLeft[i]`/`slotRight[i]` (a null buffer is skipped; the right ones get the left
 	/// signal where the voice is not stereo). Rendered ahead by groups of four exactly as `renderAdd`.
 	void renderSplitAdd(float* mixLeft, float* mixRight, float* const slotLeft[fmx::kSlots], float* const slotRight[fmx::kSlots], int frames, bool stereo) {
+		splitGrouped(mixLeft, mixRight, slotLeft, slotRight, frames, stereo, false, [&](auto& out, int n) { renderSplit(out, n, stereo); });
+	}
+
+	/// **THE SAME WITH SLOTS' DEVICES RUN BETWEEN THE SLOTS, and a slot's finished signal taken as a modulator.** The slots in `senders` (a subset of the split mask) are rendered kept apart, then
+	/// `process(slot, n, left, right)` is called to run the caller's devices on that slot's own signal in place (`right` null where `wantRight` is false), `n` a multiple of four (the call is cut at the voice's windows),
+	/// and the LEFT channel it leaves is the slot's modulator: upsampled to the voice's 4x and read by every slot that takes from it. What `process` leaves is also what the slot's output is, the same samples,
+	/// so the caller adds nothing twice. The devices run ahead like the voice does (groups of four); `wantRight` says the caller has a right buffer, whose signal is the left's where the voice is mono.
+	template <class Process>
+	void renderSplitStagedAdd(float* mixLeft, float* mixRight, float* const slotLeft[fmx::kSlots], float* const slotRight[fmx::kSlots], int frames, bool stereo, bool wantRight, uint8_t senders, Process&& process) {
+		voice_.setExternalSenders(senders);
+		splitGrouped(mixLeft, mixRight, slotLeft, slotRight, frames, stereo, wantRight, [&](auto& out, int n) { renderSplitStaged(out, n, stereo, wantRight, senders, process); });
+	}
+
+	template <class Render>
+	void splitGrouped(float* mixLeft, float* mixRight, float* const slotLeft[fmx::kSlots], float* const slotRight[fmx::kSlots], int frames, bool stereo, bool ownRight, Render&& renderSplitGroup) {
 		std::array<float*, kChannels> dst {};
 		dst[0] = mixLeft;
 		dst[1] = mixRight;
@@ -109,7 +155,7 @@ public:
 				return;
 			}
 			// A RIGHT CHANNEL OF A MONO CALL IS THE LEFT'S SIGNAL.
-			const size_t from = !stereo && (ch == 1 || ch >= 6) ? (ch == 1 ? 0 : ch - 4) : ch;
+			const size_t from = !stereo && !ownRight && (ch == 1 || ch >= 6) ? (ch == 1 ? 0 : ch - 4) : ch;
 			dst[ch][at] += a != nullptr ? (*a)[from][static_cast<size_t>(k)] : (*s)[from][static_cast<size_t>(k)];
 		};
 		int i = 0;
@@ -124,7 +170,7 @@ public:
 		int whole = (frames - i) & ~3;
 		while (whole > 0) {
 			const int n = std::min(whole, fmx::kMaxHost);
-			renderSplit(splitScratch_, n, stereo);
+			renderSplitGroup(splitScratch_, n);
 			for (int k = 0; k < n; ++k) {
 				for (size_t ch = 0; ch < kChannels; ++ch) {
 					put(ch, i + k, nullptr, &splitScratch_, k);
@@ -136,7 +182,7 @@ public:
 		const int rest = frames - i;
 		if (rest > 0) {
 			std::array<std::array<float, fmx::kMaxHost>, kChannels> four {};
-			renderSplit(four, 4, stereo);
+			renderSplitGroup(four, 4);
 			for (size_t ch = 0; ch < kChannels; ++ch) {
 				for (size_t k = 0; k < 4; ++k) {
 					splitAhead_[ch][k] = four[ch][k];
@@ -153,6 +199,33 @@ public:
 
 	/// `frames` samples ADDED onto `left` (and `right`: the same signal, or its own where `stereo`, the voice's two ears).
 	void renderAdd(float* left, float* right, int frames, bool stereo) {
+		addGrouped(left, right, frames, stereo, [&](float* l, float* r, int n) { renderInto(l, r, n, stereo); });
+	}
+
+	/// **THE SAME, WITH SLOTS TAKEN FROM OUTSIDE.** The slots in `senders` (bit i = slot i) are not rendered here: each time the call reaches one, `produce(slot, n, host)` is asked for its next `n` host samples (`n` a multiple of
+	/// four, at most `kMaxHost`; written into `host`), which are upsampled to the voice's 4x and read by the slots that take from it. `produce` is called once per slot per group, in order of falling slot, and the slots
+	/// above are rendered before it runs. THE SENDER RUNS AHEAD like the voice does: up to three samples beyond what the host asked for are asked of `produce` (the voice keeps what it rendered from them).
+	/// With no senders this is `renderAdd`, the same single pass.
+	template <class Produce>
+	void renderStagedAdd(float* left, float* right, int frames, bool stereo, uint8_t senders, Produce&& produce) {
+		if (senders == 0) {
+			voice_.setExternalSenders(0);
+			renderAdd(left, right, frames, stereo);
+			return;
+		}
+		voice_.setExternalSenders(senders);
+		addGrouped(left, right, frames, stereo, [&](float* l, float* r, int n) { renderStaged(l, r, n, stereo, senders, produce); });
+	}
+	/// TEST ONLY: what the voice took as the largest step of the signal from `slot`, and the deviation it gave a receiver (see `fmx::Voice`).
+	[[nodiscard]] float externalSlopeForTest(int slot) const { return voice_.externalSlopeForTest(slot); }
+	[[nodiscard]] double deviationForTest(int slot) const { return voice_.deviationForTest(slot); }
+	[[nodiscard]] float fmScaleForTest(int slot) const { return voice_.fmScaleForTest(slot); }
+	[[nodiscard]] int mipForTest(int slot) const { return voice_.mipForTest(slot); }
+
+private:
+	/// THE GROUPING OF FOUR, shared by the plain and the staged call: `renderGroup(l, r, n)` renders `n` host samples (a multiple of four) into scratch.
+	template <class RenderGroup>
+	void addGrouped(float* left, float* right, int frames, bool stereo, RenderGroup&& renderGroup) {
 		int i = 0;
 		while (aheadLeft_ > 0 && i < frames) {
 			const size_t k = static_cast<size_t>(4 - aheadLeft_);
@@ -166,7 +239,7 @@ public:
 		int whole = (frames - i) & ~3;
 		while (whole > 0) {
 			const int n = std::min(whole, fmx::kMaxHost);
-			renderInto(scratchL_.data(), scratchR_.data(), n, stereo);
+			renderGroup(scratchL_.data(), scratchR_.data(), n);
 			for (int k = 0; k < n; ++k) {
 				left[i + k] += scratchL_[static_cast<size_t>(k)];
 				if (right != nullptr) {
@@ -178,7 +251,7 @@ public:
 		}
 		const int rest = frames - i;
 		if (rest > 0) {
-			renderInto(aheadL_.data(), aheadR_.data(), 4, stereo);
+			renderGroup(aheadL_.data(), aheadR_.data(), 4);
 			for (int k = 0; k < rest; ++k) {
 				left[i + k] += aheadL_[static_cast<size_t>(k)];
 				if (right != nullptr) {
@@ -193,7 +266,6 @@ public:
 		}
 	}
 
-private:
 	/// 0 = mix left, 1 = mix right, 2..5 = slot left, 6..9 = slot right.
 	static constexpr size_t kChannels = 10;
 	void renderSplit(std::array<std::array<float, fmx::kMaxHost>, kChannels>& out, int n, bool stereo) {
@@ -218,7 +290,79 @@ private:
 		}
 	}
 
+	/// ONE GROUP OF A STAGED, SPLIT CALL: the voice's windows cut it, each slot from the top down; a sender is finished (decimated) as soon as it is rendered, run through `process`, upsampled and handed on.
+	template <class Process>
+	void renderSplitStaged(std::array<std::array<float, fmx::kMaxHost>, kChannels>& out, int n, bool stereo, bool wantRight, uint8_t senders, Process& process) {
+		for (int done = 0; done < n;) {
+			const int m = std::min(n - done, voice_.hostRoomInWindow());
+			std::array<float*, fmx::kSlots> sl {}, sr {};
+			for (size_t i = 0; i < static_cast<size_t>(fmx::kSlots); ++i) {
+				sl[i] = out[2 + i].data() + done;
+				sr[i] = stereo ? out[6 + i].data() + done : nullptr;
+			}
+			voice_.setSplitOutputs(sl.data(), sr.data());
+			if (!voice_.beginCall(out[0].data() + done, stereo ? out[1].data() + done : nullptr, m, stereo, true)) {
+				return;
+			}
+			for (int slot = fmx::kSlots - 1; slot >= 0; --slot) {
+				const size_t si = static_cast<size_t>(slot);
+				voice_.renderSlots(slot, slot);
+				if (((senders >> slot) & 1u) == 0) {
+					continue;
+				}
+				voice_.finishSlot(slot);
+				float* const l = out[2 + si].data() + done;
+				float* const r = wantRight ? out[6 + si].data() + done : nullptr;
+				if (wantRight && !stereo) {
+					std::copy_n(l, m, r); // a mono voice's right is its left, until the devices make them differ
+				}
+				process(slot, m, l, r);
+				up_[si].process(l, ext4_[si].data(), m);
+				voice_.setExternal(slot, ext4_[si].data());
+			}
+			voice_.endCall();
+			if (wantRight && !stereo) {
+				// the mix's and the slots' right ears, where the voice rendered one ear: the left's signal
+				std::copy_n(out[0].data() + done, m, out[1].data() + done);
+				for (size_t i = 0; i < static_cast<size_t>(fmx::kSlots); ++i) {
+					if (((senders >> i) & 1u) == 0) {
+						std::copy_n(out[2 + i].data() + done, m, out[6 + i].data() + done);
+					}
+				}
+			}
+			done += m;
+		}
+	}
+
+	/// ONE GROUP OF A STAGED CALL: the slots from the top down, a slot from outside asked of `produce` and upsampled when the call reaches it.
+	template <class Produce>
+	void renderStaged(float* left, float* right, int n, bool stereo, uint8_t senders, Produce& produce) {
+		// CUT AT THE VOICE'S WINDOWS of the slope bound, so the bound in force never depends on how the calls came.
+		for (int done = 0; done < n;) {
+			const int m = std::min(n - done, voice_.hostRoomInWindow());
+			if (!voice_.beginCall(left + done, right != nullptr ? right + done : nullptr, m, stereo, false)) {
+				return;
+			}
+			for (int slot = fmx::kSlots - 1; slot >= 0; --slot) {
+				const size_t si = static_cast<size_t>(slot);
+				if (((senders >> slot) & 1u) != 0) {
+					produce(slot, m, host_[si].data());
+					up_[si].process(host_[si].data(), ext4_[si].data(), m);
+					voice_.setExternal(slot, ext4_[si].data());
+				}
+				else {
+					voice_.renderSlots(slot, slot);
+				}
+			}
+			voice_.endCall();
+			done += m;
+		}
+	}
+
 	fmx::Voice voice_;
+	std::array<ExternalUpsampler, fmx::kSlots> up_ {};
+	std::array<std::array<float, fmx::kMaxHost>, fmx::kSlots> host_ {};
+	alignas(16) std::array<std::array<float, fmx::kMaxInner>, fmx::kSlots> ext4_ {};
 	std::array<float, 4> aheadL_ {};
 	std::array<float, 4> aheadR_ {};
 	int aheadLeft_ = 0;

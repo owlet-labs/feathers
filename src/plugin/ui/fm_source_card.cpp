@@ -37,7 +37,7 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 	kind_ = std::make_unique<ValueBox>(control(fsrc::Param::Kind), "");
 	kind_->setCompact(true);
 	addChild(kind_.get());
-	picture_ = std::make_unique<FmWavePicture>(std::array<device::Modulatable*, 4> { &control(fsrc::Param::Sine), &control(fsrc::Param::Triangle), &control(fsrc::Param::Saw), &control(fsrc::Param::Square) });
+	picture_ = std::make_unique<FmWavePicture>(std::array<device::Modulatable*, 4> { &control(fsrc::Param::Sine), &control(fsrc::Param::Triangle), &control(fsrc::Param::Saw), &control(fsrc::Param::Square) }, notifier_);
 	addChild(picture_.get());
 	for (size_t i = 0; i < kPitch.size(); ++i) {
 		pitch_[i] = std::make_unique<ValueBox>(control(kPitch[i]), kPitchLabels[i]);

@@ -38,7 +38,7 @@ constexpr float kHandleMargin = 8.0f;
 constexpr const char* kHandleNames[4] = { "S", "T", "W", "Q" };
 } // namespace
 
-FmWavePicture::FmWavePicture(std::array<device::Modulatable*, 4> shapes) : shapes_(shapes) {
+FmWavePicture::FmWavePicture(std::array<device::Modulatable*, 4> shapes, Notifier* notifier) : shapes_(shapes), notifier_(notifier) {
 	warmShapeTables();
 	drawn_ = mix();
 	onMouseDown() = [this](const visage::MouseEvent& e) { grab(e.position); };
@@ -75,7 +75,12 @@ void FmWavePicture::drag(visage::Point at) {
 	if (held_ < 0 || shapes_[static_cast<size_t>(held_)] == nullptr) {
 		return;
 	}
-	shapes_[static_cast<size_t>(held_)]->setValue(valueAt(at.y, height()));
+	device::Modulatable& shape = *shapes_[static_cast<size_t>(held_)];
+	shape.setValue(valueAt(at.y, height()));
+	// THE VALUE POPUP, as a knob's drag posts it: the control's name and its own reading.
+	if (notifier_ != nullptr) {
+		notifier_->say(std::string(shape.desc().name) + ' ' + shape.text());
+	}
 	(void)refresh();
 	redraw();
 }

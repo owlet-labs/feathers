@@ -19,6 +19,7 @@
 
 #include "device/modulatable.h"
 #include "dsp/basic_shapes.h"
+#include "plugin/ui/notify_tray.h"
 #include "plugin/ui/tooltip.h"
 
 #include <array>
@@ -31,7 +32,7 @@ namespace feathers::ui {
 /// when the mix has moved.
 class FmWavePicture : public visage::Frame, public TooltipSource {
 public:
-	explicit FmWavePicture(std::array<device::Modulatable*, 4> shapes);
+	explicit FmWavePicture(std::array<device::Modulatable*, 4> shapes, Notifier* notifier = nullptr);
 	/// THE HOVER SAYS WHAT THE HANDLE UNDER THE POINTER IS (its quarter's shape control's declared tooltip), and the picture offers the four controls it drives (the window-superset guard sees them through this).
 	const char* tooltipAt(visage::Point local) const override { return tooltipOf(shapes_[static_cast<size_t>(handleAt(local.x, width()))]); }
 	void offeredControls(std::vector<Offered>& out) const override {
@@ -61,6 +62,7 @@ private:
 	void release();
 	std::array<device::Modulatable*, 4> shapes_;
 	ShapesMix drawn_ {};
+	Notifier* notifier_ = nullptr;
 	int held_ = -1;
 };
 

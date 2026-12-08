@@ -1203,7 +1203,7 @@ TEST_CASE("fm default: every lane holds one Oscillator, a sine, A at full level 
 		CHECK(at(fs::Param::Saw) == 0.0f);
 		CHECK(at(fs::Param::Square) == 0.0f);
 		CHECK(at(fs::Param::Level) == (lane == 0 ? 1.0f : 0.0f));
-		for (size_t w = 0; w < 4; ++w) {
+		for (size_t w = 0; w < fs::kWarpSlots; ++w) {
 			CHECK(row[static_cast<size_t>(fs::Param::Warp1Type) + 4 * w] == 0.0f); // nothing routed
 		}
 		controls.slot[lane] = fs::slotControlsOf(fs::stateOf(row, row.size()));
@@ -1265,6 +1265,8 @@ TEST_CASE("fm add menu: a lane with room for an oscillator leads with FM Oscilla
 	f.head.lane(1)->removeDevice(f.head.source(1));
 	f.head.lane(1)->drain();
 	f.stage.update();
+	column = f.stage.columnForTest(1); // the lane's oscillator gone, the stage is rebuilt and its chains with it
+	REQUIRE(column != nullptr);
 	visage::PopupMenu menu = column->addMenuForTest();
 	REQUIRE(!menu.options().empty());
 	CHECK(menu.options().front().name().toUtf8() == "FM Oscillators");

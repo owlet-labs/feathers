@@ -18,6 +18,7 @@
 #pragma once
 
 #include "dsp/basic_shapes.h"
+#include "dsp/fm_phase_warps.h"
 #include "dsp/halfband.h"
 #include "dsp/wavetable.h"
 
@@ -58,6 +59,15 @@ inline constexpr int kRoutes = 6;
 /// Table is a wavetable read: the slot holds a `TableSet` it does not own (the owner outlives every render that can see it) and a Position, 0..1, along its frames.
 enum class Kind : uint8_t { Off, Basic, Noise, Sub, Table };
 
+/// ONE PHASE WARP of a slot (`dsp/fm_phase_warps.h`): its type and the amount and variation it is ramped with.
+struct PhaseWarpSpec {
+	fmwarp::PhaseWarp type = fmwarp::PhaseWarp::None;
+	float amount = 0.0f;
+	float var = 0.0f;
+
+	friend bool operator==(const PhaseWarpSpec&, const PhaseWarpSpec&) = default;
+};
+
 /// ONE SLOT'S CONTROLS: the superset every kind draws from (a kind uses its own and ignores the rest).
 struct SlotControls {
 	Kind kind = Kind::Off;
@@ -71,6 +81,8 @@ struct SlotControls {
 	const TableSet* table = nullptr; ///< Table: the frames to read (null: the slot is silent, its phase still moves)
 	float position = 0.0f;           ///< Table: 0..1 along the frames; with one frame it does nothing
 	uint64_t tableSerial = 0;         ///< Table: the set's build serial, so a different set at a reused address is a different control
+	/// THE TWO PHASE WARPS (Basic, Table and Sub; Noise ignores them): the first bends the read phase, the second bends what the first made; the routed phase modulation is added after both.
+	std::array<PhaseWarpSpec, 2> warp {};
 
 	friend bool operator==(const SlotControls&, const SlotControls&) = default;
 };
@@ -187,6 +199,8 @@ public:
 private:
 	void decimateApart(size_t slot);
 	void refreshReceiver(int to);
+	/// THE MOST A SLOT'S TWO PHASE WARPS CAN SPEED ITS READ (their `speedUp`s multiplied), over the controls it ramps between; 1 where it has none.
+	[[nodiscard]] double warpSpeed(size_t slot, bool steady) const;
 	void resetExternal();
 	struct SlotLive {
 		Kind kind = Kind::Off;
@@ -196,6 +210,9 @@ private:
 		float noiseCoef = 1.0f; ///< the one-pole's coefficient at the inner rate
 		float noiseGain = 1.0f;
 		float position = 0.0f; ///< Table: 0..1, ramped with the other controls
+		std::array<fmwarp::PhaseWarp, 2> warpType {}; ///< the target's (a type is not blended)
+		std::array<float, 2> warpAmount {};
+		std::array<float, 2> warpVar {};
 	};
 	struct Live {
 		std::array<SlotLive, kSlots> s {};

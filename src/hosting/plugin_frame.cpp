@@ -25,7 +25,9 @@
 #include <X11/keysym.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <thread>
 
 namespace feathers::hosting {
 
@@ -92,10 +94,34 @@ public:
 
 	~FrameX11() override {
 		// THE PLUGIN'S WINDOW IS GONE BEFORE THIS (the owner closes the editor first), and so is nothing of ours referenced after it.
+		// A plugin whose gui.destroy only ASKS its window thread to close (baseview, under nih-plug) returns while its child window of ours still exists and is
+		// still being drawn into: destroying the frame now destroys that child under the thread, which then fails with BadDrawable and can take the process down.
+		// So the frame waits, bounded, until nothing is left inside the content window.
+		waitForChildrenGone();
 		XFreeGC(display_, gc_);
 		XDestroyWindow(display_, frame_);
 		XFlush(display_);
 		XCloseDisplay(display_);
+	}
+
+	/// Until the content window has no child (the plugin has destroyed its own window), at most about two seconds.
+	void waitForChildrenGone() {
+		for (int i = 0; i < 400; ++i) {
+			XSync(display_, False);
+			Window root = 0, parent = 0;
+			Window* children = nullptr;
+			unsigned int n = 0;
+			if (XQueryTree(display_, content_, &root, &parent, &children, &n) == 0) {
+				return;
+			}
+			if (children != nullptr) {
+				XFree(children);
+			}
+			if (n == 0) {
+				return;
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
 	}
 
 	uint64_t contentWindow() const override { return static_cast<uint64_t>(content_); }

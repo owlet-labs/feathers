@@ -10373,6 +10373,59 @@ TEST_CASE("param-mod-display end to end: an outside plugin's routed dial follows
 	MESSAGE("outside plugin runs: ", ran);
 }
 
+namespace {
+std::atomic<int> gProbeXErrors {0};
+int countingXErrorHandler(Display*, XErrorEvent*) {
+	gProbeXErrors.fetch_add(1);
+	return 0;
+}
+} // namespace
+
+/// A PLUGIN WHOSE gui.destroy ONLY ASKS ITS OWN WINDOW THREAD TO CLOSE (baseview under nih-plug) returns while its window, a child of the content window we gave it, still exists. A frame destroyed
+/// at that moment takes the window with it from under the thread, and the thread's next request is an X error (BadDrawable/BadWindow: a Rust plugin panics on it, and the process can die). The
+/// probe is that plugin in its smallest form: a thread on its own connection draws into a child window, is asked to close, and destroys the window a moment later.
+TEST_CASE("closing a plugin's frame waits for a plugin whose gui.destroy only asks its window to close: the plugin's own thread sees no X error") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	gProbeXErrors = 0;
+	const auto previous = XSetErrorHandler(countingXErrorHandler);
+	for (int round = 0; round < 5; ++round) {
+		std::unique_ptr<hosting::PluginFrame> frame = hosting::PluginFrame::create(0, "probe", 200, 120, 1.0);
+		REQUIRE(frame != nullptr);
+		frame->show();
+		const Window parent = static_cast<Window>(frame->contentWindow());
+		std::atomic<bool> ready {false}, close {false};
+		std::thread plugin([&] {
+			Display* dpy = XOpenDisplay(nullptr);
+			REQUIRE(dpy != nullptr);
+			const Window win = XCreateSimpleWindow(dpy, parent, 0, 0, 200, 120, 0, 0, 0x336699);
+			GC gc = XCreateGC(dpy, win, 0, nullptr);
+			XMapWindow(dpy, win);
+			XSync(dpy, 0);
+			ready = true;
+			while (!close) {
+				XFillRectangle(dpy, win, gc, 10, 10, 50, 50);
+				XSync(dpy, 0);
+				std::this_thread::sleep_for(std::chrono::milliseconds(2));
+			}
+			// the plugin's window thread notices the request a moment later and closes its own window
+			std::this_thread::sleep_for(std::chrono::milliseconds(60));
+			XDestroyWindow(dpy, win);
+			XSync(dpy, 0);
+			XCloseDisplay(dpy);
+		});
+		for (int i = 0; i < 500 && !ready; ++i) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		}
+		REQUIRE(ready);
+		close = true; // gui.destroy: asks, and returns
+		frame.reset(); // the host closes its frame at once
+		plugin.join();
+	}
+	XSetErrorHandler(previous);
+	CHECK(gProbeXErrors.load() == 0);
+}
+
 TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the reach and the glow, gives the pick and the drag to the host while assigning, keeps its own hand without an assign, and is the same on a host without the extension") {
 	XClient x;
 	REQUIRE_DISPLAY(x);

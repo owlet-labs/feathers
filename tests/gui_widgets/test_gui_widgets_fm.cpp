@@ -354,14 +354,15 @@ TEST_CASE("fm stage: a warp's amount is greyed exactly where the engine hears no
 					set(static_cast<size_t>(receiver), 1, type, fs::kWarpSourceNone);
 					f.stage.update();
 					feathers::ui::FmSourceCard* card = f.card(receiver);
-					const bool live = type != 0 && receiver < 3 && nextThere && !(kind == 2 && type == 1);
+					const bool bends = fs::kWarpTypes[type].route == fs::WarpRoute::Phase;
+					const bool live = bends ? kind != 2 : type != 0 && receiver < 3 && nextThere && !(kind == 2 && type == 1);
 					CAPTURE(receiver);
 					CAPTURE(kind);
 					CAPTURE(nextThere);
 					CAPTURE(type);
 					CHECK(card->warpAmountLiveForTest(0) == live);
 					CHECK(card->warpAmountForTest(0)->enabled() == live);
-					CHECK(!card->warpAmountLiveForTest(1)); // no input
+					CHECK(card->warpAmountLiveForTest(1) == (bends && kind != 2)); // no input: only a warp that needs none is heard
 				}
 			}
 		}
@@ -389,7 +390,9 @@ TEST_CASE("fm stage: a warp's box offers each type with the lanes it can hear, o
 	CHECK(box->readout() == "Off");
 	CHECK(box->live());
 	const visage::PopupMenu menu = box->menu();
-	REQUIRE(menu.options().size() == 4); // Off and the three types
+	REQUIRE(menu.options().size() == static_cast<size_t>(fs::kWarpTypeCount)); // Off, the three routes and the phase warps
+	CHECK(std::string(fs::kWarpTypes[4].name) == "Bend");
+	CHECK(menu.options()[4].options().empty()); // a phase warp is one pick: no source under it
 	const std::vector<std::string> pm = names(menu.options()[1]);
 	CHECK(pm.size() == 5); // Normal (B), B, C, D, None
 	CHECK(holds(pm, "Normal (lane B)"));
@@ -406,15 +409,24 @@ TEST_CASE("fm stage: a warp's box offers each type with the lanes it can hear, o
 	f.head.lane(0)->drain();
 	CHECK(field(0, fs::Param::Warp1Type) == 0);
 	CHECK(field(0, fs::Param::Warp1In) == fs::kWarpSourceNormal); // Off keeps the input
-	// LANE C HEARS ONLY D; LANE D NOBODY.
+	// A PHASE WARP leaves the input as it was and names none.
+	box->pick(1 * feathers::ui::FmWarpBox::kStride + fs::kWarpSourceLaneA + 3);
+	box->pick(4 * feathers::ui::FmWarpBox::kStride + fs::kWarpSourceLaneA + 3);
+	f.head.lane(0)->drain();
+	CHECK(field(0, fs::Param::Warp1Type) == 4);
+	CHECK(field(0, fs::Param::Warp1In) == fs::kWarpSourceLaneA + 3);
+	CHECK(box->readout() == "Bend");
+	// LANE C HEARS ONLY D; LANE D NOBODY, and is offered the phase warps alone.
 	feathers::ui::FmWarpBox* c = f.card(2)->warpBoxForTest(0);
 	CHECK(names(c->menu().options()[2]).size() == 3); // Normal (D), D, None
-	CHECK(!f.card(3)->warpBoxForTest(0)->live());
+	CHECK(f.card(3)->warpBoxForTest(0)->live());
+	CHECK(f.card(3)->warpBoxForTest(0)->menu().options().size() == static_cast<size_t>(fs::kWarpTypeCount) - 3);
 	// A NOISE HAS NO PHASE: PM is not offered.
 	f.kind(0, 2);
 	f.stage.update();
 	const visage::PopupMenu noisy = f.card(0)->warpBoxForTest(0)->menu();
-	CHECK(noisy.options().size() == 3);
+	CHECK(noisy.options().size() == 3); // Off, AM, RM
+	CHECK(!holds(names(noisy), "Bend"));
 	CHECK(!holds(names(noisy), "PM"));
 }
 
@@ -1410,71 +1422,279 @@ bool says(const std::string& text, const char* what) { return text.find(what) !=
 
 } // namespace
 
-TEST_CASE("fm send: Harm in lane B makes it a source for A's PM; with Harm's Poly off the modulation is taken before it, and with no Oscillator the Amount greys and says to turn Poly on") {
+TEST_CASE("fm send: effects after what makes lane B's sound leave A's Amount live, saying the modulation is taken from it before them; an Oscillator switched off says to turn it on; an effect alone makes no sound to send") {
+	namespace eq = feathers::fx::eq;
+	namespace filter = feathers::fx::filter;
 	namespace harm = feathers::fx::harm;
 	SendRig rig;
-	// B'S OWN OSCILLATOR, nothing after it: heard, and nothing to add to the Amount's own words.
+	const std::string fromOscillator = "Modulation is taken from " + std::string(fs::kTraits.name) + ", before the lane's effects.";
+	// B'S OSCILLATOR ALONE: heard, and nothing to add to the Amount's own words.
 	auto [live, text] = rig.amount();
 	CHECK(live);
 	CHECK(!says(text, "lane B"));
-	const DeviceInstanceId added = rig.addToB(harm::kTraits.tag);
-	std::tie(live, text) = rig.amount();
-	CHECK(live);
-	CHECK(says(text, "Modulates with lane B's output, slightly later and scaled by its Oscillator's Level"));
-	rig.f.head.lane(1)->setField(added, static_cast<size_t>(harm::kTraits.perVoiceControl), 0.0f);
-	std::tie(live, text) = rig.amount();
-	CHECK(live);
-	CHECK(says(text, ("Modulation is taken before " + std::string(harm::kTraits.name) + ".").c_str()));
-	CHECK(!says(text, "slightly later"));
-	rig.f.head.lane(1)->setField(added, static_cast<size_t>(harm::kTraits.perVoiceControl), 1.0f);
-	CHECK(rig.amount().first);
-	// HARM ALONE, no Oscillator: still a source, and no Level to speak of.
-	rig.f.head.lane(1)->removeDevice(rig.f.head.source(1));
-	std::tie(live, text) = rig.amount();
-	CHECK(live);
-	CHECK(says(text, "Modulates with lane B's output, slightly later."));
-	CHECK(!says(text, "Level"));
-	rig.f.head.lane(1)->setField(added, static_cast<size_t>(harm::kTraits.perVoiceControl), 0.0f);
-	std::tie(live, text) = rig.amount();
-	CHECK(!live);
-	CHECK(text == "turn Poly on for " + std::string(harm::kTraits.name) + " in lane B to use it as a source");
-	rig.f.head.lane(1)->removeDevice(added);
-	std::tie(live, text) = rig.amount();
-	CHECK(!live);
-	CHECK(text == "lane B has nothing that makes sound");
-}
-
-TEST_CASE("fm send: a device with no Poly switch after B's Oscillator leaves the Amount live, saying the modulation is taken before it; an Oscillator switched off says to turn it on; that device alone says to remove it; an effect alone makes no sound to send") {
-	namespace drum = feathers::fx::drumdevice;
-	namespace eq = feathers::fx::eq;
-	SendRig rig;
-	REQUIRE(drum::kTraits.perVoiceControl < 0);
-	REQUIRE(eq::kTraits.perVoiceControl < 0);
+	CHECK(!says(text, "Modulation is taken"));
 	const DeviceInstanceId equaliser = rig.addToB(eq::kTraits.tag);
-	auto [live, text] = rig.amount();
-	CHECK(live);
-	CHECK(says(text, ("Modulation is taken before " + std::string(eq::kTraits.name) + ".").c_str()));
-	CHECK(!says(text, "slightly later"));
-	CHECK(!says(text, "Poly"));
-	// THE ONE NAMED IS THE FIRST AFTER THE OSCILLATOR: what is sent is taken ahead of it.
-	const DeviceInstanceId drums = rig.addToB(drum::kTraits.tag);
-	CHECK(says(rig.amount().second, ("before " + std::string(eq::kTraits.name) + ".").c_str()));
-	rig.f.head.lane(1)->removeDevice(equaliser);
 	std::tie(live, text) = rig.amount();
 	CHECK(live);
-	CHECK(says(text, ("before " + std::string(drum::kTraits.name) + ".").c_str()));
+	CHECK(says(text, fromOscillator.c_str()));
+	// A FILTER WITH ITS POLY OFF, AND A HARM, are effects behind the Oscillator like any other: the same words.
+	(void)rig.addToB(filter::kTraits.tag);
+	const DeviceInstanceId bank = rig.addToB(harm::kTraits.tag);
+	rig.f.head.lane(1)->setField(bank, static_cast<size_t>(harm::kTraits.perVoiceControl), 0.0f);
+	std::tie(live, text) = rig.amount();
+	CHECK(live);
+	CHECK(says(text, fromOscillator.c_str()));
+	CHECK(!says(text, "Poly"));
+	CHECK(!says(text, "Level"));
+	CHECK(!says(text, "later"));
+	(void)equaliser;
 	// SWITCHED OFF, the Oscillator has nothing to hand over, whatever follows it.
 	rig.f.head.setSource(1, fs::Param::Enabled, 0.0);
 	std::tie(live, text) = rig.amount();
 	CHECK(!live);
 	CHECK(text == "turn the Oscillator in lane B on to use it as a source");
 	rig.f.head.lane(1)->removeDevice(rig.f.head.source(1));
-	std::tie(live, text) = rig.amount();
-	CHECK(!live);
-	CHECK(text == "remove " + std::string(drum::kTraits.name) + " from lane B to use it as a source: it cannot run per note");
-	rig.f.head.lane(1)->removeDevice(drums);
-	(void)rig.addToB(eq::kTraits.tag);
+	rig.f.head.lane(1)->removeDevice(bank);
 	std::tie(live, text) = rig.amount();
 	CHECK(!live);
 	CHECK(text == "lane B has nothing that makes sound");
+}
+
+TEST_CASE("fm send: a generator in lane B is named as the sender; with its Poly off the Amount greys and says to turn it on, and one with no Poly switch is said not to send") {
+	namespace drum = feathers::fx::drumdevice;
+	namespace eq = feathers::fx::eq;
+	namespace harm = feathers::fx::harm;
+	SendRig rig;
+	rig.f.head.lane(1)->removeDevice(rig.f.head.source(1));
+	const DeviceInstanceId bank = rig.addToB(harm::kTraits.tag);
+	auto [live, text] = rig.amount();
+	CHECK(live);
+	CHECK(!says(text, "Modulation is taken"));
+	(void)rig.addToB(eq::kTraits.tag);
+	std::tie(live, text) = rig.amount();
+	CHECK(live);
+	CHECK(says(text, ("Modulation is taken from " + std::string(harm::kTraits.name) + ", before the lane's effects.").c_str()));
+	rig.f.head.lane(1)->setField(bank, static_cast<size_t>(harm::kTraits.perVoiceControl), 0.0f);
+	std::tie(live, text) = rig.amount();
+	CHECK(!live);
+	CHECK(text == "turn Poly on for " + std::string(harm::kTraits.name) + " in lane B to use it as a source");
+	rig.f.head.lane(1)->removeDevice(bank);
+	REQUIRE(drum::kTraits.perVoiceControl < 0);
+	(void)rig.addToB(drum::kTraits.tag);
+	std::tie(live, text) = rig.amount();
+	CHECK(!live);
+	CHECK(text == std::string(drum::kTraits.name) + " in lane B cannot send: it does not run per note");
+}
+
+#include "plugin/ui/expanded_overlay.h"
+#include "rack/chain_expanded.cpp"
+
+TEST_CASE("fm window: an EQ's and a Harm's card in an FM lane carry the expand mark, a press on it opens that device's window and a second closes it, and each lane's windows are its own") {
+	namespace eq = feathers::fx::eq;
+	namespace harm = feathers::fx::harm;
+	feathers::rack::registerChainExpandedView();
+	// THE ENGINE'S BODY OUTLIVES THE EDITOR that reads it, so both are built here in that order.
+	QuietGuiHost host;
+	ParamBridge bridge;
+	bridge.refresh();
+	(void)writeParamAsEdit(bridge, static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm), "Engine");
+	Head head(bridge, false);
+	Gui gui { host, bridge };
+	REQUIRE(Gui::isAvailable());
+	REQUIRE(gui.create(CLAP_WINDOW_API_X11, false));
+	REQUIRE(gui.setSize(Gui::kLogicalWidth, Gui::kLogicalHeight));
+	const auto beat = [&] {
+		for (size_t i = 0; i < fr::kLaneCount; ++i) {
+			head.lane(i)->drain();
+		}
+		(void)gui.tickForTest();
+	};
+	auto* header = firstOf<feathers::ui::HeaderBar>(gui.root());
+	REQUIRE(header != nullptr);
+	header->showSurfaceForTest(feathers::ui::StageMode::Surface::Explore);
+	beat();
+	feathers::ui::FmStage* stage = gui.fmForTest();
+	REQUIRE(stage != nullptr);
+	REQUIRE(stage->seatedForTest());
+	REQUIRE(stage->isVisible()); // the editor's tick updates a shown stage alone
+	feathers::ui::ExpandedOverlay* overlay = gui.expandedForTest();
+	REQUIRE(overlay != nullptr);
+
+	const auto lane = [&](int slot) {
+		stage->selectSlotForTest(slot);
+		beat();
+		feathers::ui::ChainColumn* column = stage->columnForTest(slot);
+		REQUIRE(column != nullptr);
+		return column;
+	};
+	// A PRESS WHERE THE MARK IS DRAWN, on the card the editor really shows there.
+	const auto pressMark = [&](feathers::ui::ChainColumn* column, DeviceInstanceId id) {
+		column->syncCards();
+		feathers::ui::FxCard* card = column->cardOf(id);
+		REQUIRE(card != nullptr);
+		const visage::Bounds mark = card->expandBounds();
+		REQUIRE(mark.width() > 0.0f);
+		visage::MouseEvent e {};
+		e.position = { mark.x() + mark.width() * 0.5f, mark.y() + mark.height() * 0.5f };
+		e.button_id = visage::kMouseButtonLeft;
+		e.button_state = visage::kMouseButtonLeft;
+		e.repeat_click_count = 1;
+		card->onMouseDown().callback(e);
+		card->onMouseUp().callback(e);
+		beat();
+	};
+
+	feathers::ui::ChainColumn* a = lane(0);
+	const DeviceInstanceId equaliser = a->addDevice(eq::kTraits.tag);
+	const DeviceInstanceId bank = a->addDevice(harm::kTraits.tag);
+	REQUIRE(equaliser != kNoInstance);
+	REQUIRE(bank != kNoInstance);
+	beat();
+	REQUIRE(overlay->panelCount() == 0);
+	// AND NO PRE / POST CHIP on a lane's card, the Oscillator's and a card built with the column included.
+	a->syncCards();
+	for (feathers::ui::FxCard* card : a->cardsForTest()) {
+		CHECK(card->siteBounds().width() == 0.0f);
+	}
+	for (const DeviceInstanceId id : { equaliser, bank }) {
+		CAPTURE(id);
+		pressMark(a, id);
+		REQUIRE(overlay->panelCount() == 1);
+		REQUIRE(overlay->contentForTest() != nullptr); // the device's own window, not the plain grid
+		CHECK(overlay->contentForTest()->watchedDevice() == id);
+		CHECK(overlay->contentForTest()->nest() == a->nest());
+		CHECK_FALSE(a->nest().top());
+		CHECK(a->nest().depth == 1);
+		beat();
+		CHECK(overlay->panelCount() == 1); // the editor's sweep of gone devices leaves a lane's window be
+		pressMark(a, id);
+		CHECK(overlay->panelCount() == 0);
+	}
+
+	// TWO LANES NUMBER THEIR DEVICES ALIKE: opening B's EQ leaves A's window up.
+	pressMark(a, equaliser);
+	feathers::ui::ChainColumn* b = lane(1);
+	CHECK(b->nest() != a->nest());
+	const DeviceInstanceId inB = b->addDevice(eq::kTraits.tag);
+	REQUIRE(inB != kNoInstance);
+	beat();
+	pressMark(b, inB);
+	CHECK(overlay->panelCount() == 2);
+
+	// A DEVICE REMOVED TAKES ITS WINDOW, its lane's neighbour keeps its own; the rack's body going takes the rest.
+	CHECK(stage->selectedSlotForTest() == 1);
+	head.lane(0)->removeDevice(equaliser); // from the lane behind, by the chain's own road (an undo's)
+	beat();
+	CHECK(overlay->panelCount() == 1);
+	CHECK(overlay->contentForTest()->watchedDevice() == inB);
+	bridge.fxBodies().detach(head.id); // as leaving the engine does: the stage's lanes go, and what they opened with them
+	REQUIRE(bridge.fxBodies().surfaceOf(head.id) == nullptr);
+	beat();
+	CHECK_FALSE(stage->seatedForTest());
+	CHECK(overlay->panelCount() == 0);
+}
+
+TEST_CASE("fm warp: each phase warp maps the cycle as its definition says, amount 0 is the read left alone to the bit for all but Mirror, and no slope exceeds its stated bound") {
+	namespace fw = feathers::fmwarp;
+	using W = fw::PhaseWarp;
+	const W all[] = { W::Bend, W::Asym, W::PulseWidth, W::SyncWindow, W::Mirror, W::Filter, W::Clip };
+	const auto rational = [](double p, double g) { return p / (p + (1.0 - p) * g); };
+	// RESTATED, from the definitions and not from the header: the phase read and the gain at amount a.
+	const auto expected = [&](W w, double a, double p) -> std::pair<double, double> {
+		const double ratio = 1.0 + 7.0 * a, in = std::min(1.0, 8.0 * a);
+		switch (w) {
+		case W::Bend: {
+			const double x = 2.0 * p - 1.0;
+			return { 0.5 + (x < 0.0 ? -0.5 : 0.5) * rational(std::abs(x), std::pow(2.0, 3.0 * a)), 1.0 };
+		}
+		case W::Asym: return { rational(p, std::pow(2.0, 3.0 * a)), 1.0 };
+		case W::PulseWidth: return { std::min(1.0, p / (1.0 - 0.875 * a)), 1.0 };
+		case W::SyncWindow: return { std::fmod(p * ratio, 1.0), 1.0 - in * (1.0 - std::min(1.0, 8.0 * (1.0 - p))) };
+		case W::Filter: return { std::fmod(p * ratio, 1.0), 1.0 - in * p };
+		case W::Mirror: {
+			const double q = rational(p, std::pow(2.0, 3.0 * (a - 0.5)));
+			return { q < 0.5 ? 2.0 * q : 2.0 - 2.0 * q, 1.0 };
+		}
+		case W::Clip: return { std::min(1.0, std::max(0.0, 0.5 + (p - 0.5) * (1.0 + 3.0 * a))), 1.0 };
+		default: return { p, 1.0 };
+		}
+	};
+	// two phases are the same read when they differ by whole cycles
+	const auto apart = [](double a, double b) { return std::abs(a - b - std::round(a - b)); };
+	for (const W w : all) {
+		CAPTURE(static_cast<int>(w));
+		for (const float amount : { 0.05f, 0.3f, 0.5f, 0.8f, 1.0f }) {
+			CAPTURE(amount);
+			const fw::Prepared prepared = fw::prepare(w, amount, 0.0f);
+			const double bound = fw::speedUp(w, amount, 0.0f);
+			double worst = 0.0, off = 0.0, steepest = 0.0, last = 0.0;
+			constexpr int N = 20000;
+			for (int i = 0; i < N; ++i) {
+				const double p = static_cast<double>(i) / N;
+				const fw::Warped got = fw::apply(prepared, p);
+				REQUIRE((got.phase >= 0.0 && got.phase < 1.0));
+				const auto [phase, gain] = expected(w, static_cast<double>(amount), p);
+				worst = std::max(worst, apart(got.phase, phase));
+				off = std::max(off, std::abs(static_cast<double>(got.gain) - gain));
+				// a sync's restart is a jump of the read, not a slope
+				const bool restarts = (w == W::SyncWindow || w == W::Filter) && got.phase < last;
+				if (i > 0 && !restarts) {
+					steepest = std::max(steepest, apart(got.phase, last) * N);
+				}
+				last = got.phase;
+			}
+			CHECK(worst < 1.0e-9);
+			CHECK(off < 1.0e-6);
+			CHECK(steepest <= bound * (1.0 + 1.0e-6));
+			CHECK(steepest >= bound * 0.9); // and the bound is not idle
+		}
+		if (w != W::Mirror) {
+			const fw::Prepared none = fw::prepare(w, 0.0f, 0.0f);
+			for (const double p : { 0.0, 0.1234567, 0.5, 0.875, 0.9999999 }) {
+				const fw::Warped got = fw::apply(none, p);
+				CHECK(got.phase == p);
+				CHECK(got.gain == 1.0f);
+			}
+			CHECK(fw::speedUp(w, 0.0f, 0.0f) == 1.0);
+		}
+	}
+	CHECK(fw::apply(fw::prepare(W::Mirror, 0.0f, 0.0f), 0.9).phase != 0.9);
+	// THE TABLE NAMES THEM: every phase warp has one row, which needs no source and is no route.
+	for (const W w : all) {
+		int rows = 0;
+		for (int t = 0; t < fs::kWarpTypeCount; ++t) {
+			if (fs::kWarpTypes[t].phase == w) {
+				++rows;
+				CHECK(!fs::kWarpTypes[t].needsSource);
+				CHECK(fs::phaseWarpOf({ t, 1.0f, fs::kWarpSourceNormal, 0.0f }) == w);
+				CHECK(!fs::warpActive({ t, 1.0f, fs::kWarpSourceNormal, 0.0f }, 0));
+			}
+		}
+		CHECK(rows == 1);
+	}
+}
+
+TEST_CASE("fm warp: the card's wave picture is drawn through the lane's phase warps, slot 1 then slot 2") {
+	FmFixture f;
+	constexpr int kPoints = 400;
+	const std::vector<float> plain = f.card(0)->pictureForTest()->samplesForTest(kPoints);
+	REQUIRE(std::string(fs::kWarpTypes[6].name) == "Pulse width");
+	REQUIRE(std::string(fs::kWarpTypes[5].name) == "Asym");
+	f.head.setSource(0, fs::Param::Warp1Type, 6.0);
+	f.head.setSource(0, fs::Param::Warp1Amount, 0.5);
+	f.head.setSource(0, static_cast<fs::Param>(static_cast<size_t>(fs::Param::Warp1Type) + 4), 5.0);
+	f.head.setSource(0, static_cast<fs::Param>(static_cast<size_t>(fs::Param::Warp1Type) + 5), 0.5);
+	f.head.lane(0)->drain();
+	f.stage.update();
+	const std::vector<float> warped = f.card(0)->pictureForTest()->samplesForTest(kPoints);
+	// THE DEFAULT SOURCE IS A SINE: the read is squeezed (slot 1), then bent (slot 2).
+	for (const int i : { 7, 31, 63, 99, 150, 260 }) {
+		CAPTURE(i);
+		const double p = std::fmod(2.0 * i / kPoints, 1.0);
+		const double squeezed = std::min(1.0, p / (1.0 - 0.875 * 0.5));
+		const double q = squeezed < 1.0 ? squeezed : 0.0;
+		const double bent = q / (q + (1.0 - q) * std::pow(2.0, 1.5));
+		CHECK(std::abs(warped[static_cast<size_t>(i)] - std::sin(2.0 * kPi * bent)) < 0.01);
+	}
+	CHECK(warped != plain);
 }

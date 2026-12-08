@@ -171,11 +171,12 @@ std::array<float, 24> FmWavePicture::modSignature() const {
 bool FmWavePicture::refresh() {
 	const ShapesMix now = mix();
 	const std::array<float, 24> mods = modSignature();
-	if (now.sine == drawn_.sine && now.triangle == drawn_.triangle && now.saw == drawn_.saw && now.square == drawn_.square && mods == drawnMods_) {
+	if (now.sine == drawn_.sine && now.triangle == drawn_.triangle && now.saw == drawn_.saw && now.square == drawn_.square && mods == drawnMods_ && warps_ == drawnWarps_) {
 		return false;
 	}
 	drawnMods_ = mods;
 	drawn_ = now;
+	drawnWarps_ = warps_;
 	redraw();
 	return true;
 }
@@ -186,7 +187,16 @@ std::vector<float> FmWavePicture::samplesForTest(int count) const {
 	const int mip = shapesMipFor(1.0, static_cast<double>(count) * 0.25);
 	std::vector<float> out(static_cast<size_t>(count));
 	for (int i = 0; i < count; ++i) {
-		out[static_cast<size_t>(i)] = evalShapes(weights, mip, 2.0 * static_cast<double>(i) / static_cast<double>(count));
+		double at = 2.0 * static_cast<double>(i) / static_cast<double>(count);
+		float gain = 1.0f;
+		for (const fmwarp::Prepared& warp : warps_) {
+			if (warp.type != fmwarp::PhaseWarp::None) {
+				const fmwarp::Warped w = fmwarp::apply(warp, at - std::floor(at));
+				at = w.phase;
+				gain *= w.gain;
+			}
+		}
+		out[static_cast<size_t>(i)] = gain * evalShapes(weights, mip, at);
 	}
 	return out;
 }

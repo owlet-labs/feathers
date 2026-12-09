@@ -903,6 +903,29 @@ TEST_CASE("fm stage: a modulated shape handle stays at its value, its dot stands
 	CHECK_FALSE(picture->modPlanForTest(0).axes.front().hasDot);
 }
 
+/// A mono 32-bit float WAV at 48 kHz.
+static void writeWavForCapture(const std::string& path, const std::vector<float>& samples) {
+	std::FILE* f = std::fopen(path.c_str(), "wb");
+	REQUIRE(f != nullptr);
+	const auto u32 = [f](uint32_t v) { std::fwrite(&v, 4, 1, f); };
+	const auto u16 = [f](uint16_t v) { std::fwrite(&v, 2, 1, f); };
+	const auto bytes = static_cast<uint32_t>(samples.size() * 4);
+	std::fwrite("RIFF", 1, 4, f);
+	u32(36 + bytes);
+	std::fwrite("WAVEfmt ", 1, 8, f);
+	u32(16);
+	u16(3);
+	u16(1);
+	u32(48000);
+	u32(192000);
+	u16(4);
+	u16(32);
+	std::fwrite("data", 1, 4, f);
+	u32(bytes);
+	std::fwrite(samples.data(), 4, samples.size(), f);
+	std::fclose(f);
+}
+
 TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several states (FEATHERS_FM_CAPTURE_DIR names where; unset, nothing is written)") {
 	const char* dir = std::getenv("FEATHERS_FM_CAPTURE_DIR");
 	if (dir == nullptr) {
@@ -914,11 +937,17 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 		int front;           // the oscillator in front, 0..3
 		std::array<int, 4> kind; // A..D: 0 Off, 1 Basic, 2 Noise, 3 Sub
 		int mod = 0;             // 1: two shapes of A modulated; 2: and a source armed
-		bool table = false;      // A's Oscillator swapped for a Wavetable
+		int table = -1;          // A's Oscillator swapped for a Wavetable on this built-in table (kImportedTable: a table imported from a WAV written here)
+		float position = 0.4f;
 	};
-	const std::array<Shot, 9> shots { {
-	    { "fm_stage_table", 866, 534, 0, { 1, 1, 2, 3 }, 0, true },
-	    { "fm_stage_table_narrow", 375, 538, 0, { 1, 1, 2, 3 }, 0, true },
+	const int imported = feathers::fx::wavetable::kImportedTable;
+	const std::array<Shot, 13> shots { {
+	    { "fm_stage_table", 866, 534, 0, { 1, 1, 2, 3 }, 0, 5 },
+	    { "fm_stage_table_narrow", 375, 538, 0, { 1, 1, 2, 3 }, 0, 5 },
+	    { "fm_stage_table_shapes", 866, 534, 0, { 1, 1, 2, 3 }, 0, 0, 0.55f },
+	    { "fm_stage_table_formant", 866, 534, 0, { 1, 1, 2, 3 }, 0, 8, 0.3f },
+	    { "fm_stage_table_imported", 866, 534, 0, { 1, 1, 2, 3 }, 0, imported, 0.5f },
+	    { "fm_stage_table_mod", 866, 534, 0, { 1, 1, 2, 3 }, 1, 8, 0.3f },
 	    { "fm_stage_mod", 866, 534, 0, { 1, 1, 2, 3 }, 1 },
 	    { "fm_stage_armed", 866, 534, 0, { 1, 1, 2, 3 }, 2 },
 	    { "fm_stage", 866, 534, 0, { 1, 1, 2, 3 } },
@@ -958,20 +987,57 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 			head.setKind(i, s.kind[i]);
 		}
 		stage.update();
-		if (s.table) {
+		DeviceInstanceId tableId = kNoInstance;
+		if (s.table >= 0) {
 			head.lane(0)->removeDevice(head.source(0));
 			head.lane(0)->drain();
 			stage.update();
 			const DeviceInstanceId id = head.lane(0)->addDevice(feathers::fx::wavetable::kTraits.tag);
 			REQUIRE(id != kNoInstance);
-			head.lane(0)->setField(id, static_cast<size_t>(feathers::fx::wavetable::Param::Table), 5.0f); // Sync Sweep
-			head.lane(0)->setField(id, static_cast<size_t>(feathers::fx::wavetable::Param::Position), 0.4f);
+			tableId = id;
+			if (s.table == imported) {
+				// 24 frames: each a sine whose partial count grows with the frame, so the surface has a shape to show.
+				const std::string path = std::filesystem::temp_directory_path().string() + "/fm_capture_table.wav";
+				std::vector<float> frames(24 * 2048);
+				for (size_t f = 0; f < 24; ++f) {
+					for (size_t i = 0; i < 2048; ++i) {
+						const double turn = static_cast<double>(i) / 2048.0;
+						double v = 0.0;
+						for (size_t k = 1; k <= 1 + f / 3; ++k) {
+							v += std::sin(2.0 * kPi * turn * static_cast<double>(k)) / static_cast<double>(k);
+						}
+						frames[f * 2048 + i] = static_cast<float>(0.5 * v);
+					}
+				}
+				writeWavForCapture(path, frames);
+				head.lane(0)->drain();
+				stage.update();
+				auto* card = dynamic_cast<feathers::ui::FmSourceCard*>(stage.columnForTest(0)->cardOf(id));
+				REQUIRE(card != nullptr);
+				REQUIRE(card->importTable(path));
+				std::filesystem::remove(path);
+			}
+			else {
+				head.lane(0)->setField(id, static_cast<size_t>(feathers::fx::wavetable::Param::Table), static_cast<float>(s.table));
+			}
+			head.lane(0)->setField(id, static_cast<size_t>(feathers::fx::wavetable::Param::Position), s.position);
 			head.lane(0)->drain();
 			stage.update();
 		}
 		stage.selectSlotForTest(s.front);
 		stage.update();
-		if (s.mod > 0) {
+		if (s.mod > 0 && tableId != kNoInstance) {
+			rack::InnerChain* lane = fr::laneOf(head.storage, 0);
+			lane->prepare(48000.0, 512);
+			lane->bridge()->setRouteAmount(device::Source::core(0), device::Destination::control(tableId, static_cast<size_t>(feathers::fx::wavetable::Param::Position)), 0.5f);
+			lane->engine().setMacro(0, 0.8f);
+			std::vector<float> l(512), r(512);
+			for (int i = 0; i < 4; ++i) {
+				lane->process(l.data(), r.data(), 512);
+			}
+			stage.update();
+		}
+		else if (s.mod > 0) {
 			rack::InnerChain* lane = fr::laneOf(head.storage, 0);
 			lane->prepare(48000.0, 512);
 			const auto shape = [&](fs::Param p) { return device::Destination::control(head.source(0), static_cast<size_t>(p)); };
@@ -1996,4 +2062,67 @@ TEST_CASE("wavetable import: a WAV of two frames becomes the card's table and it
 	std::filesystem::remove(two);
 	std::filesystem::remove(one);
 	std::filesystem::remove(odd);
+}
+
+TEST_CASE("wavetable card: the picture is a surface of the table: sections back to front, one cycle each, the current one at Position and a bounded count of points") {
+	namespace wt = feathers::fx::wavetable;
+	using feathers::ui::FmTablePicture;
+	// THE BOUNDS: what a repaint costs for any table, restated from the numbers the header gives.
+	static_assert(FmTablePicture::kMaxSlices * FmTablePicture::kMaxPoints <= 4096);
+	CHECK(FmTablePicture::sliceCount(256, 104.0f) == 10); // (104 - 16 - 8) * 0.32 / 2.5 sections fit
+	CHECK(FmTablePicture::sliceCount(256, 4000.0f) == FmTablePicture::kMaxSlices);
+	CHECK(FmTablePicture::sliceCount(3, 104.0f) == 3);
+	CHECK(FmTablePicture::sliceCount(1, 104.0f) == 1);
+	CHECK(FmTablePicture::pointCount(1000.0f) == FmTablePicture::kMaxPoints);
+	CHECK(FmTablePicture::pointCount(10.0f) == 24);
+
+	TableRig rig;
+	const std::string path = std::filesystem::temp_directory_path().string() + "/fm_card_surface.wav";
+	std::vector<float> frames(4096);
+	for (size_t i = 0; i < 2048; ++i) {
+		const double turn = static_cast<double>(i) / 2048.0;
+		frames[i] = static_cast<float>(0.5 * std::sin(2.0 * kPi * turn));
+		frames[2048 + i] = static_cast<float>(0.25 * std::sin(6.0 * kPi * turn));
+	}
+	writeWav(path, frames);
+	REQUIRE(rig.card()->importTable(path));
+	rig.f.head.lane(0)->drain();
+	rig.set(wt::Param::Position, 0.25);
+	FmTablePicture* picture = rig.card()->tablePictureForTest();
+	const std::vector<FmTablePicture::Slice> surface = picture->surface(2, 65);
+	// TWO FRAMES, TWO SECTIONS AND THE CURRENT ONE, deepest first; the current one stands between them.
+	REQUIRE(surface.size() == 3);
+	CHECK(surface[0].kind == FmTablePicture::Kind::Frame);
+	CHECK(surface[0].at == 1.0f);
+	CHECK(surface[1].kind == FmTablePicture::Kind::Current);
+	CHECK(surface[1].at == 0.25f);
+	CHECK(surface[2].kind == FmTablePicture::Kind::Frame);
+	CHECK(surface[2].at == 0.0f);
+	for (const auto& s : surface) {
+		REQUIRE(s.y.size() == 65);
+	}
+	// EACH SECTION IS THE TABLE READ AT ITS POSITION (restated from the two frames written above), one cycle across, the last point at the cycle's end.
+	for (const int i : { 3, 16, 32, 48, 60, 64 }) {
+		CAPTURE(i);
+		const double turn = static_cast<double>(i) / 64.0;
+		const double a = 0.5 * std::sin(2.0 * kPi * turn), b = 0.25 * std::sin(6.0 * kPi * turn);
+		CHECK(std::abs(surface[2].y[static_cast<size_t>(i)] - a) < 2.0e-3);
+		CHECK(std::abs(surface[0].y[static_cast<size_t>(i)] - b) < 2.0e-3);
+		CHECK(std::abs(surface[1].y[static_cast<size_t>(i)] - (0.75 * a + 0.25 * b)) < 2.0e-3);
+	}
+	// A SINGLE-FRAME TABLE is one section and the current one; the bound holds for a long one (the built-in 'Shapes').
+	rig.set(wt::Param::Table, 0.0);
+	picture = rig.card()->tablePictureForTest();
+	const auto big = picture->surface(FmTablePicture::sliceCount(256, 104.0f), FmTablePicture::kMaxPoints);
+	CHECK(big.size() <= static_cast<size_t>(FmTablePicture::kMaxSlices) + 2);
+	size_t current = 0;
+	float lastAt = 2.0f;
+	for (const auto& s : big) {
+		current += s.kind == FmTablePicture::Kind::Current ? 1 : 0;
+		CHECK(s.at <= lastAt); // back to front
+		lastAt = s.at;
+		CHECK(s.y.size() == static_cast<size_t>(FmTablePicture::kMaxPoints));
+	}
+	CHECK(current == 1);
+	std::filesystem::remove(path);
 }

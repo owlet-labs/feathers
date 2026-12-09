@@ -169,12 +169,12 @@ void FmSourceCard::setModulation(ModState* mod, EditHistory* history) {
 	}
 }
 
-float FmSourceCard::openHeight(int kind) {
+float FmSourceCard::openHeight(int kind, float picture) {
 	const float head = kSlotHeadHeight + 4.0f + kKindHeight + kRowGap;
 	switch (kind) {
 	case 1: return head + kCellHeight + kPad; // Noise: Color, Level
 	case 2: return head + kCellHeight + kRowGap + kSwitchHeight + kPad; // Sub: Level and the octave switch
-	default: return head + kPictureHeight + kRowGap + 2.0f * kBoxHeight + kBoxGap + kRowGap + kCellHeight + kPad;
+	default: return head + picture + kRowGap + 2.0f * kBoxHeight + kBoxGap + kRowGap + kCellHeight + kPad;
 	}
 }
 
@@ -183,10 +183,10 @@ float FmSourceCard::laneHeightAt(float) const {
 		return foldedHeight();
 	}
 	if (lane_ < 0) {
-		return openHeight(kindNow());
+		return openHeight(kindNow(), pictureHeight());
 	}
 	// In a lane: the warp column, and under it the pitch row of a Basic Shapes.
-	return std::max(openHeight(kindNow()), warpColumnHeight() + (kindNow() == 0 ? kBoxHeight + kPad : 0.0f));
+	return std::max(openHeight(kindNow(), pictureHeight()), warpColumnHeight() + (kindNow() == 0 ? kBoxHeight + kPad : 0.0f));
 }
 
 float FmSourceCard::laneExtent(float cross) const {
@@ -304,8 +304,8 @@ void FmSourceCard::layOut() {
 		color_->setVisible(false);
 	}
 	if (basic) {
-		picture.setBounds(left, y, width, kPictureHeight);
-		y += kPictureHeight + kRowGap;
+		picture.setBounds(left, y, width, pictureHeight());
+		y += pictureHeight() + kRowGap;
 		// THE PITCH IS ONE ROW OF FOUR (Oct, Semi, Coarse, Fine) wherever a box of it can show its value; in an FM lane the row spans the card, under both columns. A narrower card (no warp column) makes it two rows of two.
 		const float rowWidth = lane_ >= 0 ? std::max(0.0f, bodyWidth() - 2.0f * kPad) : width;
 		const float quarter = std::floor((rowWidth - 3.0f * kBoxGap) / 4.0f);

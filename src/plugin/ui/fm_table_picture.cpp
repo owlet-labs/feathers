@@ -93,13 +93,15 @@ void FmTablePicture::setState(std::string empty, std::string why, bool movable) 
 	}
 }
 
-std::vector<float> FmTablePicture::samplesForTest(int count) const {
+std::vector<float> FmTablePicture::samplesForTest(int count) const { return sectionAt(position_.value(), count, 2.0, false); }
+
+std::vector<float> FmTablePicture::sectionAt(double position, int count, double cycles, bool closed) const {
 	const TableSet* table = shown();
-	if (table == nullptr) {
+	if (table == nullptr || count < 2) {
 		return {};
 	}
 	const TableSet& set = *table;
-	const double at = std::clamp(position_.value(), 0.0, 1.0) * static_cast<double>(set.frames() - 1);
+	const double at = std::clamp(position, 0.0, 1.0) * static_cast<double>(set.frames() - 1);
 	const int first = std::min(static_cast<int>(at), set.frames() - 1);
 	const int second = std::min(first + 1, set.frames() - 1);
 	const float between = static_cast<float>(at - first);
@@ -111,10 +113,14 @@ std::vector<float> FmTablePicture::samplesForTest(int count) const {
 		const float part = static_cast<float>(x - i);
 		return row[i] + (row[i + 1] - row[i]) * part;
 	};
+	const double span = static_cast<double>(closed ? count - 1 : count);
 	std::vector<float> out(static_cast<size_t>(count));
 	for (int i = 0; i < count; ++i) {
-		double phase = 2.0 * static_cast<double>(i) / static_cast<double>(count);
+		double phase = cycles * static_cast<double>(i) / span;
 		phase -= std::floor(phase);
+		if (closed && i == count - 1) {
+			phase = std::nextafter(1.0, 0.0); // the cycle's end, not its start again
+		}
 		float gain = 1.0f;
 		for (const fmwarp::Prepared& warp : warps_) {
 			if (warp.type != fmwarp::PhaseWarp::None) {
@@ -125,6 +131,47 @@ std::vector<float> FmTablePicture::samplesForTest(int count) const {
 		}
 		const float a = read(first, phase);
 		out[static_cast<size_t>(i)] = gain * (a + (read(second, phase) - a) * between);
+	}
+	return out;
+}
+
+int FmTablePicture::sliceCount(int frames, float height) noexcept {
+	const float rise = (height - 2.0f * kMargin - 8.0f) * 0.32f;
+	const int room = std::max(2, static_cast<int>(rise / kSliceStep));
+	return std::clamp(std::min(frames, room), 1, kMaxSlices);
+}
+
+int FmTablePicture::pointCount(float width) noexcept { return std::clamp(static_cast<int>(width / 2.0f), 24, kMaxPoints); }
+
+std::vector<FmTablePicture::Slice> FmTablePicture::surface(int slices, int points) const {
+	const TableSet* table = shown();
+	if (table == nullptr) {
+		return {};
+	}
+	std::vector<Slice> out;
+	const int n = std::clamp(std::min(slices, table->frames()), 1, kMaxSlices);
+	const double here = std::clamp(position_.value(), 0.0, 1.0);
+	// THE MOVED SECTION: where modulation has Position now, when that is a place of its own.
+	double moved = here;
+	if (const ModHandlePlan plan = mod_.plan(); !plan.axes.empty() && plan.axes.front().hasDot) {
+		moved = std::clamp(static_cast<double>(plan.axes.front().dot), 0.0, 1.0);
+	}
+	// BACK TO FRONT: the deepest section first, so a nearer one hides what it stands in front of. The current section stands among them at its own depth.
+	struct Item {
+		Kind kind;
+		double at;
+	};
+	std::vector<Item> items;
+	for (int k = 0; k < n; ++k) {
+		items.push_back({ Kind::Frame, n == 1 ? 0.0 : static_cast<double>(k) / static_cast<double>(n - 1) });
+	}
+	items.push_back({ Kind::Current, here });
+	std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.at > b.at; });
+	if (std::abs(moved - here) > 1.0e-4) {
+		items.push_back({ Kind::Moved, moved }); // last: a ghost over the rest
+	}
+	for (const Item& item : items) {
+		out.push_back({ item.kind, static_cast<float>(item.at), sectionAt(item.at, points, 1.0, true) });
 	}
 	return out;
 }
@@ -201,19 +248,51 @@ void FmTablePicture::draw(visage::Canvas& canvas) {
 	canvas.roundedRectangle(0.0f, 0.0f, w, h, kCornerRadius);
 	canvas.setColor(kLine);
 	canvas.roundedRectangleBorder(0.0f, 0.0f, w, h, kCornerRadius, 1.0f);
-	const float middle = (h - 2.0f * kMargin) * 0.5f;
-	canvas.setColor(withAlpha(kMuted, 0.15f));
-	canvas.fill(0.0f, middle, w, 1.0f);
-	const int points = std::max(2, static_cast<int>(w));
-	const std::vector<float> y = samplesForTest(points);
-	if (y.empty()) {
+	const TableSet* table = shown();
+	if (table == nullptr) {
 		canvas.setColor(kMuted);
 		canvas.text(empty_, font(kKnobReadoutSize), visage::Font::kCenter, 0.0f, 0.0f, w, h - 2.0f * kMargin);
 	}
-	canvas.setColor(kAccent);
-	const float amplitude = std::max(middle - 4.0f, 1.0f);
-	for (size_t i = 1; i < y.size(); ++i) {
-		canvas.segment(static_cast<float>(i - 1), middle - amplitude * y[i - 1], static_cast<float>(i), middle - amplitude * y[i], 1.5f, true);
+	else {
+		// THE SURFACE: each section is one cycle, nearer ones lower and further left, deeper ones higher and further right; each is filled below its curve in the picture's own ground, so it hides what stands behind it.
+		const float avail = h - 2.0f * kMargin - 8.0f;
+		const float amplitude = avail * 0.34f;
+		const float rise = avail * 0.32f;
+		const float shift = std::min(w * 0.16f, 40.0f);
+		const float plotWidth = std::max(w - 2.0f * kMargin - shift, 8.0f);
+		const float bottom = h - kMargin - 8.0f;
+		const int points = pointCount(plotWidth);
+		const float step = plotWidth / static_cast<float>(points - 1);
+		const std::vector<Slice> slices = surface(sliceCount(table->frames(), h), points);
+		for (const Slice& s : slices) {
+			const float depth = s.at;
+			const float floorY = bottom - depth * rise;       // the lowest the section reaches
+			const float baseY = floorY - amplitude;           // its zero line
+			const float left = kMargin + depth * shift;
+			const auto yAt = [&](size_t i) { return baseY - amplitude * std::clamp(s.y[i], -1.0f, 1.0f); };
+			if (s.kind != Kind::Moved) {
+				canvas.setColor(kScopeGround);
+				for (size_t i = 0; i < s.y.size(); ++i) {
+					const float y = yAt(i);
+					canvas.fill(left + step * static_cast<float>(i) - step * 0.5f, y, step + 0.5f, std::max(floorY - y, 0.0f));
+				}
+			}
+			float thickness = 1.0f;
+			if (s.kind == Kind::Current) {
+				canvas.setColor(kAccent);
+				thickness = 2.5f;
+			}
+			else if (s.kind == Kind::Moved) {
+				canvas.setColor(withAlpha(kAccent, 0.8f));
+				thickness = 1.5f;
+			}
+			else {
+				canvas.setColor(withAlpha(kInk, 0.2f + 0.35f * (1.0f - depth)));
+			}
+			for (size_t i = 1; i < s.y.size(); ++i) {
+				canvas.segment(left + step * static_cast<float>(i - 1), yAt(i - 1), left + step * static_cast<float>(i), yAt(i), thickness, true);
+			}
+		}
 	}
 	// WHERE IN THE TABLE: a rail along the foot and the mark on it.
 	canvas.setColor(withAlpha(kMuted, 0.3f));

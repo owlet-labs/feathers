@@ -94,6 +94,7 @@ public:
 	static constexpr float kRowGap = 8.0f;
 	static constexpr float kKindHeight = 22.0f;
 	static constexpr float kPictureHeight = 74.0f;
+	static constexpr float kTableHeight = 104.0f; // the Wavetable's surface needs depth as well as height
 	static constexpr float kBoxHeight = 34.0f;
 	static constexpr float kBoxGap = 4.0f;
 	static constexpr float kPolyWidth = 46.0f;
@@ -104,7 +105,8 @@ public:
 	static constexpr float kSwitchHeight = 22.0f;
 
 	/// THE OPEN HEIGHT FOR A KIND (0 Basic Shapes, 1 Noise, 2 Sub): the head, the kind box, then what that kind shows.
-	[[nodiscard]] static float openHeight(int kind);
+	[[nodiscard]] static float openHeight(int kind, float picture);
+	[[nodiscard]] float pictureHeight() const noexcept { return wavetable_ ? kTableHeight : kPictureHeight; }
 	[[nodiscard]] static constexpr float foldedHeight() { return kSlotHeadHeight; }
 	static constexpr float kWarpWidth = 136.0f; // with the card's own column this still fits the narrow slot's chain (375 px)
 	/// HOW TALL THE WARP COLUMN IS: two slots, each a box and an Amount.

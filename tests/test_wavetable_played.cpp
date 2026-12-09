@@ -178,7 +178,7 @@ TEST_CASE("played fundamental: with a warp that acts, harmonic 1 of the render i
 		}
 		MESSAGE("PLAYED " << hz << " Hz: worst harmonic 1 re the un-removed level (dB):" << line << "; worst overtone change " << worstOvertone);
 		// THE BOUNDS, measured with about 10 dB of margin: the cycle is longer than 256 inner samples at the low pitches (one cycle of lag) and the sampling jitter grows as it shortens (up to eight cycles).
-		const double bound = hz < 300.0 ? -85.0 : hz < 1000.0 ? -65.0 : hz < 3000.0 ? -55.0 : -65.0;
+		const double bound = hz < 300.0 ? -85.0 : hz < 1000.0 ? -85.0 : hz < 3000.0 ? -60.0 : -65.0;
 		CAPTURE(hz);
 		CHECK(worstAll < bound);
 		CHECK(worstOvertone < 1.0e-4);
@@ -208,5 +208,183 @@ TEST_CASE("played fundamental: the render is the same bits whatever the call len
 			}
 			CHECK(whole != render(p, false, 32)); // non-vacuous: the switch changes the render
 		}
+	}
+}
+
+namespace {
+
+/// The power in a band of frequencies (steps of 0.25 Hz) over a long render: what a stack's fan of lines carries.
+double bandPower(const std::vector<float>& x, double lo, double hi) {
+	double pw = 0.0;
+	for (double f = lo; f <= hi; f += 0.25) {
+		const double a = amplitudeAt(x, f);
+		pw += a * a;
+	}
+	return pw;
+}
+
+std::vector<float> renderLong(const Patch& p, bool remove, int total) { return render(p, remove, 32, -1, -1.0f, total); }
+
+} // namespace
+
+TEST_CASE("played fundamental: a stack of three parts, 20 cents wide, has each part's own fundamental taken out (each part plays its own pass)") {
+	wavetable::ensureBuiltins();
+	warmShapeTables();
+	Patch p;
+	p.set = wavetable::builtinSet(0);
+	p.pos = 21.0f / 63.0f;
+	p.hz = 280.0;
+	p.w0 = fmwarp::PhaseWarp::Fold;
+	p.a0 = 0.4f;
+	p.parts = 3;
+	p.detuneCents = 20.0f;
+	const int total = 4 * 48000 / 2; // two seconds: a line's width is under a hertz
+	const std::vector<float> off = renderLong(p, false, total), on = renderLong(p, true, total);
+	double worst = -300.0;
+	for (const int k : { -1, 0, 1 }) {
+		const double f = p.hz * std::pow(2.0, k * 10.0 / 1200.0); // the fan: the lowest part 10 cents below, the highest 10 above
+		const double ratio = dbOf(amplitudeAt(on, f) / amplitudeAt(off, f));
+		MESSAGE("stack part at " << f << " Hz: fundamental " << amplitudeAt(off, f) << " -> " << amplitudeAt(on, f) << " (" << ratio << " dB)");
+		worst = std::max(worst, ratio);
+	}
+	CHECK(worst < -45.0);
+	// THE WHOLE FAN'S BAND: the lines and the leakage between them.
+	const double band = dbOf(std::sqrt(bandPower(on, p.hz * 0.994, p.hz * 1.006) / bandPower(off, p.hz * 0.994, p.hz * 1.006)));
+	MESSAGE("stack: power in the fundamental's band " << band << " dB");
+	CHECK(band < -45.0);
+}
+
+TEST_CASE("played fundamental: per ear: under Width with a modulator routed in, each ear's own fundamental comes out") {
+	wavetable::ensureBuiltins();
+	warmShapeTables();
+	Patch p;
+	p.set = wavetable::builtinSet(0);
+	p.pos = 21.0f / 63.0f;
+	p.hz = 280.0;
+	p.w0 = fmwarp::PhaseWarp::Bend;
+	p.a0 = 0.6f;
+	p.fm = true;
+	p.fmIndex = 0.4f;
+	const auto stereo = [&](bool remove) {
+		fmx::Controls c = controlsOf(p, remove, p.pos);
+		c.width = 0.8f;
+		fmx::Voice v;
+		v.setSampleRate(kRate);
+		v.reset();
+		v.setControls(c);
+		v.noteOn(p.hz, 7);
+		std::vector<float> l(static_cast<size_t>(kTotal)), r(static_cast<size_t>(kTotal));
+		for (int at = 0; at < kTotal; at += 32) {
+			v.renderStereo(l.data() + at, r.data() + at, 32);
+		}
+		return std::make_pair(l, r);
+	};
+	const auto off = stereo(false), on = stereo(true);
+	CHECK(off.first != off.second); // the ears differ: Width and the routed modulator
+	const double left = dbOf(amplitudeAt(on.first, p.hz) / amplitudeAt(off.first, p.hz));
+	const double right = dbOf(amplitudeAt(on.second, p.hz) / amplitudeAt(off.second, p.hz));
+	MESSAGE("per ear: the note's pitch in what is played, left " << left << " dB, right " << right << " dB re un-removed");
+	CHECK(left < -20.0); // the played fundamental under a modulator that is not on the harmonics is not a steady line: what the cycles' average takes off
+	CHECK(right < -30.0);
+}
+
+TEST_CASE("played fundamental: under routed PM the definition is literal: the component exactly at the note's pitch goes, and the sidebands stay") {
+	wavetable::ensureBuiltins();
+	warmShapeTables();
+	Patch p;
+	p.set = wavetable::builtinSet(0);
+	p.pos = 21.0f / 63.0f;
+	p.hz = 280.0;
+	p.w0 = fmwarp::PhaseWarp::Bend;
+	p.a0 = 0.5f;
+	p.fm = true;
+	p.fmIndex = 0.5f;
+	const std::vector<float> off = render(p, false), on = render(p, true);
+	const double line = dbOf(amplitudeAt(on, p.hz) / amplitudeAt(off, p.hz));
+	// the sidebands: the modulator sits at 7 semitones above the note; its lines beside the note's own
+	const double fm = p.hz * std::pow(2.0, 7.0 / 12.0);
+	double sideChange = 0.0;
+	for (const double f : { p.hz + fm, p.hz + 2.0 * fm, std::abs(p.hz - fm), 2.0 * p.hz + fm }) {
+		sideChange = std::max(sideChange, std::abs(amplitudeAt(on, f) - amplitudeAt(off, f)));
+	}
+	MESSAGE("PM: the line at the note's pitch " << line << " dB re un-removed; the largest change at four sidebands " << sideChange << " (the un-removed line is " << amplitudeAt(off, p.hz) << ")");
+	CHECK(amplitudeAt(off, p.hz) > 0.05); // there is a fundamental line to remove
+	CHECK(line < -28.0);       // the line at the note's pitch (the part of it that is steady)
+	CHECK(sideChange < 3.0e-3); // the sidebands beside it are left as they were (a thirtieth of a percent of the line, here)
+}
+
+TEST_CASE("played fundamental: Position moving under a fixed warp, and the switch turned on mid-note") {
+	wavetable::ensureBuiltins();
+	warmShapeTables();
+	Patch p;
+	p.set = wavetable::builtinSet(0);
+	p.pos = 0.2f;
+	p.hz = 280.0;
+	p.w0 = fmwarp::PhaseWarp::Fold;
+	p.a0 = 0.3f;
+	const std::vector<float> off = render(p, false, 32, -1, 0.8f), on = render(p, true, 32, -1, 0.8f);
+	const double moving = dbOf(amplitudeAt(on, p.hz) / amplitudeAt(off, p.hz));
+	MESSAGE("Position 0.2 to 0.8 over 0.2 s under Fold 0.3: the note's pitch " << moving << " dB re un-removed");
+	CHECK(moving < -30.0);
+	// THE SWITCH TURNED ON AT HOST SAMPLE 4800: the seed carries the first cycles, then the played estimate; against the same patch with it on all along.
+	const std::vector<float> steady = render(p, true), toggled = render(p, true, 32, 4800);
+	const std::vector<float> unremoved = render(p, false);
+	double first = 0.0, later = 0.0, level = 0.0;
+	const int cycle = static_cast<int>(kRate / p.hz);
+	for (int i = 4800; i < kTotal; ++i) {
+		const double d = std::abs(toggled[static_cast<size_t>(i)] - steady[static_cast<size_t>(i)]);
+		(i < 4800 + 3 * cycle ? first : later) = std::max(i < 4800 + 3 * cycle ? first : later, d);
+		level = std::max(level, static_cast<double>(std::abs(unremoved[static_cast<size_t>(i)])));
+	}
+	MESSAGE("switch on mid-note: the largest difference from the steady removal in the first three cycles " << first << ", afterwards " << later << " (the signal's peak " << level << ")");
+	CHECK(first < 0.25 * level);
+	CHECK(later < 1.0e-3 * level);
+}
+
+TEST_CASE("played fundamental: a warp Amount moving (an LFO of 5 Hz, a quarter of the knob either way): the fundamental is followed a few cycles late, and what that leaves is pinned") {
+	wavetable::ensureBuiltins();
+	warmShapeTables();
+	const TableSet* shapes = wavetable::builtinSet(0);
+	const int total = 48000;
+	std::vector<std::string> lines;
+	std::array<double, 3> worstAt { -300.0, -300.0, -300.0 };
+	for (const WarpDef& w : kWarps) {
+		std::string line = std::string(w.name) + ":";
+		size_t hi = 0;
+		for (const double hz : { 110.0, 280.0, 1000.0 }) {
+			const auto run = [&](bool remove) {
+				Patch p;
+				p.set = shapes;
+				p.pos = 21.0f / 63.0f;
+				p.hz = hz;
+				p.w0 = w.type;
+				fmx::Voice v;
+				v.setSampleRate(kRate);
+				v.reset();
+				p.a0 = 0.5f;
+				v.setControls(controlsOf(p, remove, p.pos));
+				v.noteOn(hz, 7);
+				std::vector<float> out(static_cast<size_t>(total));
+				for (int at = 0; at < total; at += 32) {
+					p.a0 = 0.5f + 0.25f * static_cast<float>(std::sin(2.0 * kPi * 5.0 * at / kRate));
+					v.setControls(controlsOf(p, remove, p.pos));
+					v.renderMono(out.data() + at, 32);
+				}
+				return out;
+			};
+			const std::vector<float> off = run(false), on = run(true);
+			const double ratio = dbOf(std::sqrt(bandPower(on, hz - 12.0, hz + 12.0) / bandPower(off, hz - 12.0, hz + 12.0)));
+			line += " " + std::to_string(static_cast<int>(std::lround(ratio)));
+			worstAt[hi] = std::max(worstAt[hi], ratio);
+			++hi;
+		}
+		lines.push_back(line);
+	}
+	// THE LEAK, PINNED (measured: -11, -15 and -19 dB at the worst warp, Flip, with 6 dB of margin): a regression in how the estimate follows a moving amount shows here.
+	CHECK(worstAt[0] < -5.0);
+	CHECK(worstAt[1] < -9.0);
+	CHECK(worstAt[2] < -13.0);
+	for (const std::string& l : lines) {
+		MESSAGE("LEAK Amount LFO 5 Hz +-0.25 around 0.5, Shapes saw, band power on/off at 110 / 280 / 1000 Hz (dB): " << l);
 	}
 }

@@ -1016,8 +1016,9 @@ void Voice::renderSlots(int hi, int lo) {
 									rf.ringN[at] = rf.n;
 									rf.head = (rf.head + 1) % kRfRing;
 									rf.count = std::min(rf.count + 1, kRfRing);
-									// HOW MANY CYCLES THE ESTIMATE TAKES: enough for about 256 inner samples, one at a low pitch and up to eight when a cycle is a few dozen samples.
-									const int lag = std::clamp(static_cast<int>(std::ceil(256.0 / rf.n)), 1, std::min(kRfRing, rf.count));
+									// HOW MANY CYCLES THE ESTIMATE TAKES: enough for about 1024 inner samples, one below about 190 Hz, two at 280 Hz and up to eight from about 1.5 kHz up (a longer average is steadier under routed modulation and
+									// where a cycle is a few dozen samples; it follows a moving amount later).
+									const int lag = std::clamp(static_cast<int>(std::ceil(1024.0 / rf.n)), 1, std::min(kRfRing, rf.count));
 									double ta = 0.0, tb = 0.0, tn = 0.0;
 									for (int c = 1; c <= lag; ++c) {
 										const size_t k = static_cast<size_t>((rf.head - c + kRfRing) % kRfRing);

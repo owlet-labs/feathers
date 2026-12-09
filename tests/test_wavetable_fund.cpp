@@ -29,7 +29,11 @@
 #include "dsp/wavetable.h"
 #include "dsp/wavetable_builtin.h"
 
+#include "platform_pin.h"
+
 #include <algorithm>
+#include <cstdint>
+#include <cstring>
 #include <cmath>
 #include <vector>
 
@@ -286,3 +290,36 @@ TEST_CASE("remove fundamental: a frame holding only the first harmonic becomes s
 		CHECK(amplitudeAt(mid, hz) < 1.0e-5);
 	}
 }
+
+#if FEATHERS_PINNED_PLATFORM
+namespace {
+constexpr uint64_t kNoWarpDigest = 15152559683071782841ull; // taken before the played-sample estimator existed: a slot with no acting warp keeps the per-mip method to the bit
+}
+
+TEST_CASE("remove fundamental: a slot with no warp that acts renders the same bits it rendered before the estimator existed (pinned)") {
+	wavetable::ensureBuiltins();
+	warmShapeTables();
+	uint64_t h = 1469598103934665603ull;
+	for (const int t : { 0, 4, 12 }) {
+		for (const double hz : { 480.0, 5000.0 }) {
+			for (const bool moving : { false, true }) {
+				Patch p;
+				p.set = wavetable::builtinSet(t);
+				p.hz = hz;
+				p.remove = true;
+				p.posFrom = 0.2f;
+				p.posTo = moving ? 0.7f : 0.2f;
+				for (const float v : render(p)) {
+					uint32_t b;
+					std::memcpy(&b, &v, 4);
+					for (int i = 0; i < 4; ++i) {
+						h = (h ^ ((b >> (8 * i)) & 0xFFu)) * 1099511628211ull;
+					}
+				}
+			}
+		}
+	}
+	MESSAGE("no-warp remove fundamental digest " << h);
+	CHECK(h == kNoWarpDigest);
+}
+#endif

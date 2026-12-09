@@ -60,6 +60,8 @@
 #include "plugin/ui/delay_expanded.h"
 #include "plugin/ui/eq_card.h"
 #include "plugin/ui/noise_card.h"
+#include "plugin/ui/fm_source_card.h"
+#include "fx/wavetable/wavetable_types.h"
 #include "plugin/ui/eq_expanded.h"
 #include "fx/featherverb/featherverb_types.h"
 #include "fx/resonate/resonate_types.h"

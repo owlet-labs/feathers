@@ -364,7 +364,7 @@ public:
 		return true;
 	}
 
-	/// **WHAT A LANE'S OSCILLATOR STACKS**, as its engine resolved the row this block: the parts a note plays (0 for a lane that renders nothing: no oscillator, switched off, or Poly off), and whether its Spread can be above 0
+	/// **WHAT A LANE'S OSCILLATOR STACKS**, as its engine resolved the row this block: the parts a note plays (0 for a lane that renders nothing: no oscillator, or switched off; a Poly-off one plays one), and whether its Spread can be above 0
 	/// for some voice (the knob is up, or any modulation route reaches it: the route's value is per voice, so the base cannot say). Valid after the lane's drain.
 	struct LaneStack {
 		int parts = 0;
@@ -386,8 +386,11 @@ public:
 			const size_t count = std::min(held.resolved.size(), row.size());
 			std::copy_n(held.resolved.begin(), count, row.begin());
 			const wavetable::Settings s = wavetable::stateOf(row, count);
-			if (!s.enabled || !s.poly) {
-				return {};
+			if (!s.enabled) {
+				return {}; // renders nothing: costs nothing
+			}
+			if (!s.poly) {
+				return { 1, false }; // Poly off plays no stack, but it renders one part per voice, and that costs
 			}
 			return { s.stackCount, s.stackSpread > 0.0f || reaches(static_cast<size_t>(wavetable::Param::StackSpread)) };
 		}
@@ -395,8 +398,11 @@ public:
 		const size_t count = std::min(held.resolved.size(), row.size());
 		std::copy_n(held.resolved.begin(), count, row.begin());
 		const fmsource::Settings s = fmsource::stateOf(row, count);
-		if (!s.enabled || !s.poly) {
+		if (!s.enabled) {
 			return {};
+		}
+		if (!s.poly) {
+			return { 1, false };
 		}
 		return { s.stackCount, s.stackSpread > 0.0f || reaches(static_cast<size_t>(fmsource::Param::StackSpread)) };
 	}

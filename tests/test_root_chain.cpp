@@ -2543,14 +2543,15 @@ int soundingAt(const std::array<int, 4>& counts, const std::array<bool, 4>& poly
 
 } // namespace
 
-TEST_CASE("fm stack: the note limit is the parts budget over the sum of the lanes' Counts, clamped to the Voice Count: 1/1/7/3 sounds 8 of 16, 8/8/8/8 sounds 3, all ones as before; a Poly-off lane costs nothing and plays one part") {
+TEST_CASE("fm stack: the note limit is the parts budget over the sum of the lanes' Counts, clamped to the Voice Count: 1/1/7/3 sounds 8 of 16, 8/8/8/8 sounds 3, all ones as before; a Poly-off lane costs one and plays one part") {
 	int heard = 0;
 	CHECK(soundingAt({ 1, 1, 1, 1 }, { true, true, true, true }, &heard) == 16);
 	CHECK(heard == 16);
 	CHECK(soundingAt({ 1, 1, 7, 3 }, { true, true, true, true }, &heard) == 8); // 96 / 11
 	CHECK(heard == 8);
 	CHECK(soundingAt({ 8, 8, 8, 8 }) == 3); // 96 / 32
-	CHECK(soundingAt({ 8, 8, 8, 8 }, { false, true, true, true }) == 4); // 96 / 24: the Poly-off lane is no stack
+	CHECK(soundingAt({ 8, 8, 8, 8 }, { false, true, true, true }) == 3); // 96 / 25: the Poly-off lane is no stack but it renders a part
+	CHECK(soundingAt({ 1, 1, 1, 1 }, { false, true, true, true }) == 16); // as all ones
 	// THE FM RACK'S OWN ANSWER, by value.
 	CHECK(feathers::fmVoiceLimit(16, 11) == 8);
 	CHECK(feathers::fmVoiceLimit(16, 32) == 3);

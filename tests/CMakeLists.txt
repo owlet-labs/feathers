@@ -902,6 +902,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	# is bound by the dynamic linker (GNU_UNIQUE locale ids, across RTLD_LOCAL) to an outside C++ plugin's shared one: that plugin's first
 	# `ostream << long` crashed the process, 10 of 10, when it was scanned inside one of ours. cmake/plugin-exports.map is the cure and this
 	# is what reds without it. The CLAP modules, the VST3 modules and the example guests are all named; a target that is not built is skipped.
+	# NOT checked, on purpose: the fixtures (clap_probe*, soak_bad, runtime_isolation_probe) export test hooks the suites look up by name.
 	if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
 		foreach(_plugin IN ITEMS feathers_clap feathers-chain-plugin_clap guest_demo guest_demo_bare)
 			if(TARGET ${_plugin})

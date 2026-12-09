@@ -207,6 +207,7 @@ TEST_CASE("edge warps: the band-limited step takes the aliasing down, saw at amo
 	// MEASURED (this kernel, saw at amount 0.25): sync gains 5.9 dB at 220 Hz and 7.0 at 880 and loses 1.5 at 2000; flip gains 9.4, 12.6 and 0.4 (plain flip: -38.5, -32.8, -29.6 dB, the model's -40, -34, -30). At 2000 Hz the saw has about
 	// 20 harmonics, so the residual's own energy is as large as what it removes. The kernel is deterministic, so the margins below sit 0.3 dB under the measurement: tight enough that a residual put on the wrong samples
 	// (sync 5.1 and 5.9 dB) is red.
+	struct Row {
 		const char* name;
 		fmwarp::PhaseWarp kind;
 		double minGain[3]; // the least improvement in dB asserted at 220, 880 and 2000 Hz

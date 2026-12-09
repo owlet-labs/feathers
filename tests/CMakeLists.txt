@@ -459,6 +459,12 @@ add_executable(test_fm_edge_warps test_fm_edge_warps.cpp)
 target_link_libraries(test_fm_edge_warps PRIVATE feathers-dsp feathers-warnings)
 target_include_directories(test_fm_edge_warps PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME fm-edge-warps COMMAND test_fm_edge_warps)
+# REMOVING THE FUNDAMENTAL through the kernel: harmonic 1 at the floor on every mip, the overtones untouched, under warps and FM.
+add_executable(test_wavetable_fund test_wavetable_fund.cpp)
+target_link_libraries(test_wavetable_fund PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(test_wavetable_fund PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+target_compile_options(test_wavetable_fund PRIVATE ${FEATHERS_FP_EXACT})
+add_test(NAME wavetable-fund COMMAND test_wavetable_fund)
 
 add_executable(test_wavetable_device test_wavetable_device.cpp)
 target_link_libraries(test_wavetable_device PRIVATE feathers-fx-sklitter feathers-fx feathers-rack feathers-warnings)
@@ -478,6 +484,11 @@ add_executable(test_wavetable_threads test_wavetable_threads.cpp)
 target_link_libraries(test_wavetable_threads PRIVATE feathers-gui-bridge feathers-synth feathers-rack feathers-warnings)
 target_include_directories(test_wavetable_threads PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME wavetable-threads COMMAND test_wavetable_threads)
+
+# THE COST OF A TABLE SLOT with Remove Fundamental off and on (run by hand, pinned to one core, on a quiet host).
+add_executable(bench_wavetable_fund bench_wavetable_fund.cpp)
+target_link_libraries(bench_wavetable_fund PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(bench_wavetable_fund PRIVATE ${CMAKE_SOURCE_DIR}/src)
 
 # THE FM VOICE'S COST per slot (run by hand on a quiet host; prints a median per configuration).
 add_executable(bench_fm_voice bench_fm_voice.cpp)

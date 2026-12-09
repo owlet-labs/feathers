@@ -42,6 +42,7 @@ namespace feathers::fx::wavetable {
 	a.table = s.table == kImportedTable ? imported : ::feathers::wavetable::builtinSet(s.table);
 	a.tableSerial = a.table != nullptr ? a.table->buildSerial() : 0;
 	a.position = s.position;
+	a.removeFundamental = s.removeFund;
 	return a;
 }
 

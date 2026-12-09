@@ -57,6 +57,8 @@ enum class Param : int {
 	Warp2Amount,
 	Warp2In,
 	Warp2Var,
+	/// TAKES THE FIRST HARMONIC OUT of what the table plays, at every Position, under warps and FM.
+	RemoveFund,
 	kCount,
 };
 
@@ -82,6 +84,7 @@ struct Settings {
 	int table = 0;
 	float position = 0.0f;
 	bool poly = true;
+	bool removeFund = false;
 	std::array<fmsource::Warp, fmsource::kWarpSlots> warp {};
 
 	friend bool operator==(const Settings&, const Settings&) = default;
@@ -160,6 +163,9 @@ inline constexpr device::ParamDesc kParamDescs[] = {
     {.key = "wt_warp2_var", .name = "Wavetable Warp 2 Variation", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
      .unit = device::Unit::Percent, .names = {},
      .tooltip = "A second shape for warp types that have one."},
+    {.key = "wt_remove_fund", .name = "Wavetable Remove Fundamental", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true,
+     .unit = device::Unit::Choice, .names = kOffOnNames, .modulatable = true,
+     .tooltip = "Takes the first harmonic out of what the table plays, at every position, so only the overtones are left. A frame that holds only that harmonic (a sine) becomes silent."},
 };
 static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 

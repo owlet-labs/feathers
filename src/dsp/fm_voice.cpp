@@ -624,10 +624,16 @@ void Voice::renderSlots(int hi, int lo) {
 			const float* rowA = nullptr;
 			const float* rowB = nullptr;
 			float tabW = 0.0f;
+			// REMOVING THE FUNDAMENTAL (Table only): the slot's switch, taken from the target controls once a call; its own instantiation of the loop, so a slot without it runs the loop it always ran.
+			const bool removeFund = isTable && tab != nullptr && target_.slot[si].removeFundamental;
+			float fundA = 0.0f, fundB = 0.0f;
+			const float* const basisC = removeFund ? TableSet::fundamentalBasis(mip[si]) : nullptr;
+			const float* const basisS = removeFund ? basisC + (tabLen + 1) : nullptr;
 			const uint64_t incSteady = kind[si] == Kind::Noise || !steady ? 0 : fixedStep(noteHz_ * static_cast<double>(to_.s[si].ratio) * innerHz);
-			const auto runSlot = [&](auto modeTag) __attribute__((always_inline)) {
+			const auto runSlot = [&](auto modeTag, auto removeTag) __attribute__((always_inline)) {
 			constexpr int kMode = decltype(modeTag)::value; // 0: no phase warp, 1: phase warps, 2: phase warps and an edge warp
 			constexpr bool kWarp = kMode >= 1;
+			constexpr bool kRemove = decltype(removeTag)::value;
 			[[maybe_unused]] constexpr bool kEdge = kMode == 2;
 			// THE EDGE WARP'S STATE: the sample carried from the call before (see `edgePend_`), and the parameters of the edge this host sample.
 			[[maybe_unused]] float edgePend = kEdge && edgeValid_[si][static_cast<size_t>(ear)] ? edgePend_[si][static_cast<size_t>(ear)] : 0.0f;
@@ -667,6 +673,13 @@ void Voice::renderSlots(int hi, int lo) {
 					}
 					rowA = tab->row(fa, mip[si]);
 					rowB = tabW != 0.0f ? tab->row(fa + 1, mip[si]) : rowA;
+					if constexpr (kRemove) {
+						// THE FRAMES' FIRST HARMONICS, crossfaded as the frames are.
+						const float* const ca = tab->fundamental(fa, mip[si]);
+						const float* const cb = tabW != 0.0f ? tab->fundamental(fa + 1, mip[si]) : ca;
+						fundA = ca[0] + (cb[0] - ca[0]) * tabW;
+						fundB = ca[1] + (cb[1] - ca[1]) * tabW;
+					}
 				}
 				for (int k = 0; k < kOversample; ++k) {
 					const size_t j = static_cast<size_t>(4 * h + k);
@@ -781,6 +794,10 @@ void Voice::renderSlots(int hi, int lo) {
 								const double wrapped = anyFm ? p - std::floor(p) : p;
 								const float x = shapes_detail::lerpAt(rowA, tabLen, wrapped);
 								a = tabW != 0.0f ? x * (1.0f - tabW) + shapes_detail::lerpAt(rowB, tabLen, wrapped) * tabW : x;
+								if constexpr (kRemove) {
+									// THE FIRST HARMONIC OUT, at the phase the table was read at, before the warp gain and the level: the cosine and sine rows of the row's own length, read as the row is.
+									a -= fundA * shapes_detail::lerpAt(basisC, tabLen, wrapped) + fundB * shapes_detail::lerpAt(basisS, tabLen, wrapped);
+								}
 							}
 							else {
 								a = 0.0f;
@@ -828,16 +845,25 @@ void Voice::renderSlots(int hi, int lo) {
 			}
 			};
 			// ONE INSTANTIATION OF THE SLOT LOOP PER CASE: the one with no phase warp has none of its code, so it is the loop the voice had before the warps (a slot with warps takes the other).
+			// Removing the fundamental is a second axis of the same choice: the slot's own instantiation, so a slot without it runs the loop it always ran.
+			const auto runMode = [&](auto modeTag) {
+				if (removeFund) {
+					runSlot(modeTag, std::true_type {});
+				}
+				else {
+					runSlot(modeTag, std::false_type {});
+				}
+			};
 			if (edgeOn) {
-				runSlot(std::integral_constant<int, 2> {});
+				runMode(std::integral_constant<int, 2> {});
 			}
 			else {
 				edgeValid_[si][static_cast<size_t>(ear)] = false; // a slot that stops being an edge slot carries nothing
 				if (warpOn) {
-					runSlot(std::integral_constant<int, 1> {});
+					runMode(std::integral_constant<int, 1> {});
 				}
 				else {
-					runSlot(std::integral_constant<int, 0> {});
+					runMode(std::integral_constant<int, 0> {});
 				}
 			}
 			if (ear == 0) {

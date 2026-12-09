@@ -710,3 +710,69 @@ TEST_CASE("import: a duplicate of the device carries the table") {
 	CHECK(std::string(wtd::importedName(copy)) == "dup");
 	CHECK(*wtd::importedSourceForTest(copy) == *wtd::importedSourceForTest(dev));
 }
+
+TEST_CASE("import: a held set outlives a replacing import and a clear, reads what it read, and is the last owner when the owner lets go") {
+	Holder h;
+	h.seat(0, importedSettings(0.3f));
+	void* dev = h.deviceStorage(0);
+	const std::vector<float> a = [] { std::vector<float> v(2048 * 3); const auto s = signal(3, 0.0); for (size_t i = 0; i < v.size(); ++i) { v[i] = static_cast<float>(s[i]); } return v; }();
+	const std::vector<float> b = [] { std::vector<float> v(2048 * 2); const auto s = signal(2, 0.0, 0.6); for (size_t i = 0; i < v.size(); ++i) { v[i] = static_cast<float>(s[(i * 7) % s.size()]); } return v; }();
+	REQUIRE(wtd::importFrames(dev, a.data(), 3, "a").ok);
+	const std::shared_ptr<const feathers::TableSet> held = wtd::importedSetHeld(dev);
+	REQUIRE(held != nullptr);
+	CHECK(held.get() == wtd::importedSet(dev));
+	CHECK(held.use_count() >= 2); // the owner's and ours: a real shared reference, not an alias
+	std::vector<float> before;
+	for (int f = 0; f < held->frames(); ++f) {
+		for (int i = 0; i < 64; ++i) {
+			before.push_back(held->row(f, 3)[i * 16]);
+		}
+	}
+	const long freed0 = wtd::UserSlot::freedForTest();
+	REQUIRE(wtd::importFrames(dev, b.data(), 2, "b").ok); // replaces it: the owner's record of A is freed, A's set is not
+	wtd::clearImported(dev);
+	CHECK(wtd::UserSlot::freedForTest() > freed0); // the owner let go
+	CHECK(held.use_count() == 1);                  // we are the last owner of a set that is still whole
+	CHECK(held->frames() == 3);
+	std::vector<float> after;
+	for (int f = 0; f < held->frames(); ++f) {
+		for (int i = 0; i < 64; ++i) {
+			after.push_back(held->row(f, 3)[i * 16]);
+		}
+	}
+	CHECK(after == before);
+	CHECK(std::any_of(before.begin(), before.end(), [](float v) { return v != 0.0f; }));
+	CHECK(wtd::importedSetHeld(dev) == nullptr); // cleared: nothing to hold now
+}
+
+TEST_CASE("import: with Remove Fundamental on, an imported table through the device plays as the table whose fundamental was zeroed at import, and the device without it does not") {
+	const std::vector<float> a = [] { std::vector<float> v(2048 * 3); const auto s = signal(3, 0.0); for (size_t i = 0; i < v.size(); ++i) { v[i] = static_cast<float>(s[i]); } return v; }();
+	std::vector<float> zeroed = a; // the same frames with their first harmonic taken out here, by an independent sum
+	for (int f = 0; f < 3; ++f) {
+		float* x = zeroed.data() + static_cast<size_t>(f) * 2048;
+		double ca = 0.0, sb = 0.0;
+		for (int i = 0; i < 2048; ++i) {
+			ca += static_cast<double>(x[i]) * std::cos(2.0 * kPi * i / 2048.0);
+			sb += static_cast<double>(x[i]) * std::sin(2.0 * kPi * i / 2048.0);
+		}
+		ca *= 2.0 / 2048.0;
+		sb *= 2.0 / 2048.0;
+		for (int i = 0; i < 2048; ++i) {
+			x[i] = static_cast<float>(static_cast<double>(x[i]) - ca * std::cos(2.0 * kPi * i / 2048.0) - sb * std::sin(2.0 * kPi * i / 2048.0));
+		}
+	}
+	const auto played = [&](const std::vector<float>& frames, bool remove) {
+		Holder h;
+		wtd::Settings s = importedSettings(0.4f);
+		s.removeFund = remove;
+		h.seat(0, s);
+		void* dev = h.deviceStorage(0);
+		REQUIRE(wtd::importFrames(dev, frames.data(), 3, "t").ok);
+		return h.play(0, 69.0f, 4096, 64);
+	};
+	const std::vector<float> on = played(a, true);
+	const std::vector<float> want = played(zeroed, false);
+	const std::vector<float> off = played(a, false);
+	CHECK(maxDiff(on, want, 1024) < 1.0e-5);
+	CHECK(maxDiff(off, want, 1024) > 0.01); // the switch is heard
+}

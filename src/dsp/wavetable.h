@@ -71,12 +71,20 @@ public:
 	/// Frame `frame`'s mip `mip`: mipLength(mip) + 1 floats, the last repeating the first. No range check on the audio thread; callers clamp.
 	[[nodiscard]] const float* row(int frame, int mip) const noexcept { return data_.data() + static_cast<size_t>(frame) * kFrameStride + mipOffset(mip); }
 
+	/// THE FIRST HARMONIC OF A ROW, for removing the fundamental: (a, b) with the row's N points carrying a cos(2 pi i / N) + b sin(2 pi i / N) as their bin 1, measured from the row at build. Two floats a frame a mip.
+	/// Subtracting `a` times the N-point COSINE ROW and `b` times the N-point SINE ROW (`fundamentalBasis`), each read linearly at the phase the table is read at, takes the harmonic out of the linear read exactly: the
+	/// read is linear, so it is the read of the row less its first harmonic, the images the linear read makes of that harmonic (which alias back onto it at a high pitch) included.
+	[[nodiscard]] const float* fundamental(int frame, int mip) const noexcept { return fund_.data() + (static_cast<size_t>(frame) * kMips + static_cast<size_t>(mip)) * 2; }
+	/// The sampled cosine then the sampled sine of mip `mip`'s row length, each mipLength + 1 points with the guard: shared by every set, built once by the first `build` (a message-thread call), read-only after.
+	[[nodiscard]] static const float* fundamentalBasis(int mip) noexcept;
+
 	TableSet(const TableSet&) = delete;
 	TableSet& operator=(const TableSet&) = delete;
 
 private:
 	TableSet() = default;
 	std::vector<float> data_;
+	std::vector<float> fund_; ///< (a, b) per frame per mip: see `fundamental`
 	int frames_ = 0;
 	uint64_t serial_ = 0;
 	float scale_ = 1.0f;

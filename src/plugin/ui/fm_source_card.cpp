@@ -313,6 +313,10 @@ float FmSourceCard::laneExtent(float cross) const {
 	if (folded()) {
 		return kCardHeadHeight;
 	}
+	// OUT OF AN FM LANE (in the rack) the card has no warp column, and the Stack, ratio and pitch rows need a pitch row of four boxes that each show their caption and value: a little wider than the unit, so the card's rows stand one above another within `kCardUnitHeight`.
+	if (lane_ < 0 && laneAxis() == LaneAxis::Horizontal) {
+		return std::max(FxCard::laneExtent(cross), kRackWidth);
+	}
 	return FxCard::laneExtent(cross) + (lane_ >= 0 && laneAxis() == LaneAxis::Horizontal ? kWarpWidth : 0.0f);
 }
 

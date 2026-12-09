@@ -193,7 +193,7 @@ inline constexpr device::ParamDesc kParamDescs[] = {
      .tooltip = "The wavetable's frequency is divided by this, after the numerator multiplies it: 1 over 2 is an octave below, 2 over 3 a fifth below."},
     {.key = "wt_stack_count", .name = "Wavetable Stack", .min = 1.0, .max = static_cast<double>(fmsource::kStackMax), .def = 1.0, .stepped = true,
      .unit = device::Unit::Number, .names = {}, .modulatable = false,
-     .tooltip = "How many detuned copies of the wavetable each note plays. More copies cost more, so fewer notes sound at once as they grow."},
+     .tooltip = "How many detuned copies of the wavetable each note plays. The note limit follows the parts a note plays across all the lanes: 96 divided by their total (four lanes of one part allow 24 notes), so more parts, fewer notes. The Voice Count on the Engine rail shows the ceiling."},
     {.key = "wt_stack_detune", .name = "Wavetable Stack Detune", .min = 0.0, .max = fmsource::kStackDetuneMaxCents, .def = 10.0, .stepped = false,
      .unit = device::Unit::Number, .names = {}, .modulatable = true,
      .tooltip = "How far apart in pitch the stacked copies are, from the lowest to the highest, in cents."},

@@ -71,6 +71,8 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 		addChild(tablePicture_.get());
 		import_ = std::make_unique<FmImportChip>([this] { chooseTable(); });
 		addChild(import_.get());
+		poly_ = std::make_unique<SwitchChip>(controlAt(static_cast<size_t>(wt::Param::Poly)), "Poly");
+		addChild(poly_.get());
 		phase_ = makeKnob(static_cast<size_t>(wt::Param::Position), "Position"); // beside Level, where the Oscillator's Phase stands
 	}
 	else {
@@ -276,12 +278,14 @@ void FmSourceCard::layOut() {
 	// UNDER A HEAD ONLY WHERE THERE IS ONE: in a row of cards the head is down the side, and the content starts at the top.
 	float y = bodyTopEdge() + kTopPad;
 	// `setBounds` unconditionally (CLAUDE.md's DPI rule).
-	const float chip = wavetable_ ? FmImportChip::kWidth + kBoxGap : 0.0f;
+	const float chip = wavetable_ ? FmImportChip::kWidth + kPolyWidth + 2.0f * kBoxGap : 0.0f;
 	kind_->setBounds(left, y, std::max(0.0f, width - chip), kKindHeight);
 	kind_->setVisible(open);
 	if (import_ != nullptr) {
 		import_->setBounds(left + width - FmImportChip::kWidth, y, FmImportChip::kWidth, kKindHeight);
 		import_->setVisible(open);
+		poly_->setBounds(left + width - FmImportChip::kWidth - kBoxGap - kPolyWidth, y, kPolyWidth, kKindHeight);
+		poly_->setVisible(open);
 	}
 	y += kKindHeight + kRowGap;
 	const float cell = width / 2.0f;
@@ -436,6 +440,9 @@ visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
 	}
 	if (wavetable_ && index == static_cast<size_t>(wt::Param::Table)) {
 		return kind_.get();
+	}
+	if (wavetable_ && index == static_cast<size_t>(wt::Param::Poly)) {
+		return poly_.get();
 	}
 	for (size_t w = 0; w < fsrc::kWarpSlots; ++w) {
 		if (index == warpAt_ + 4 * w || index == warpAt_ + 4 * w + 2) {

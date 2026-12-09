@@ -1803,7 +1803,7 @@ struct TableRig {
 
 } // namespace
 
-TEST_CASE("wavetable card: in a lane it has the table's box, picture, Level, Position, the pitch boxes and two warp slots, a frame for every control but Poly and the variations, none over another") {
+TEST_CASE("wavetable card: in a lane it has the table's box, picture, Level, Position, the pitch boxes and two warp slots, a frame for every control but the variations (Poly is a chip beside Import), none over another") {
 	namespace wt = feathers::fx::wavetable;
 	TableRig rig;
 	feathers::ui::FmSourceCard* card = rig.card();
@@ -1811,11 +1811,19 @@ TEST_CASE("wavetable card: in a lane it has the table's box, picture, Level, Pos
 	CHECK(card->pictureForTest() == nullptr);
 	CHECK(card->descriptor() == &wt::kDescriptor);
 	CHECK(card->laneForTest() == 0);
-	std::set<visage::Frame*> frames { card->tablePictureForTest() };
+	// POLY IS A CHIP, AND IT READS THE FIELD BOTH WAYS (a lane's Wavetable that is not per voice cannot send).
+	REQUIRE(card->polyChipForTest() != nullptr);
+	CHECK(card->polyChipForTest()->on());
+	rig.set(wt::Param::Poly, 0.0);
+	CHECK(!rig.card()->polyChipForTest()->on());
+	rig.set(wt::Param::Poly, 1.0);
+	CHECK(rig.card()->polyChipForTest()->on());
+	card = rig.card();
+	std::set<visage::Frame*> frames { card->tablePictureForTest(), card->polyChipForTest() };
 	for (size_t i = 0; i < wt::kDescriptor.params.size(); ++i) {
 		const auto p = static_cast<wt::Param>(i);
 		CAPTURE(wt::kDescriptor.params[i].key);
-		const bool noFrame = p == wt::Param::Enabled || p == wt::Param::Poly || p == wt::Param::Warp1Var || p == wt::Param::Warp2Var;
+		const bool noFrame = p == wt::Param::Enabled || p == wt::Param::Warp1Var || p == wt::Param::Warp2Var;
 		visage::Frame* frame = card->frameOfForTest(i);
 		CHECK((frame == nullptr) == noFrame);
 		if (frame != nullptr) {

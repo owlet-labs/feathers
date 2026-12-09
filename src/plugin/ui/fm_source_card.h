@@ -28,6 +28,7 @@
 #include "plugin/ui/fm_wave_picture.h"
 #include "plugin/ui/fx_card.h"
 #include "plugin/ui/knob.h"
+#include "plugin/ui/switch_chip.h"
 #include "plugin/ui/value_box.h"
 #include "plugin/ui/widget_registry.h"
 
@@ -95,6 +96,7 @@ public:
 	static constexpr float kPictureHeight = 74.0f;
 	static constexpr float kBoxHeight = 34.0f;
 	static constexpr float kBoxGap = 4.0f;
+	static constexpr float kPolyWidth = 46.0f;
 	/// THE NARROWEST A PITCH BOX SHOWS ITS CAPTION AND VALUE IN: below it the four stand two by two.
 	static constexpr float kMinPitchBox = 46.0f;
 	static constexpr float kKnobDiameter = Knob::kEngineRailDiameter;
@@ -125,6 +127,7 @@ public:
 	/// **IMPORT THE WAV AT `path`** into this wavetable (what the dialog's answer does): on success the table is Imported and the patch is dirty; either way the notice says what happened. Whether it took.
 	bool importTable(const std::string& path);
 	[[nodiscard]] FmImportChip* importChipForTest() const { return import_.get(); }
+	[[nodiscard]] SwitchChip* polyChipForTest() const { return poly_.get(); }
 	[[nodiscard]] Knob* positionKnobForTest() const { return wavetable_ ? phase_.get() : nullptr; }
 	/// THE FRAME THAT DRIVES THE DEVICE'S CONTROL `index`, on either card, or null.
 	[[nodiscard]] visage::Frame* frameOfForTest(size_t index) const;
@@ -150,6 +153,8 @@ private:
 	std::unique_ptr<FmWavePicture> picture_;
 	std::unique_ptr<FmTablePicture> tablePicture_;
 	std::unique_ptr<FmImportChip> import_;
+	std::unique_ptr<SwitchChip> poly_; ///< the Wavetable's per-voice switch: a lane's Wavetable can send only when it is on
+
 	FileDialog dialog_; ///< the card's own: gone with it, so an answer never reaches a card that has gone
 	/// Why Position does nothing ("" when it does), its tooltip while greyed.
 	std::string positionSays_;

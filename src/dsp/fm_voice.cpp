@@ -710,6 +710,7 @@ void Voice::renderSlots(int hi, int lo) {
 			constexpr bool kExtra = decltype(extraTag)::value;
 			// THE LEAN LOOPS (0: any slot, 1: a Basic slot, 2: a Table slot, the last two with no routed modulation in or out and no warp): what they cannot meet is not in their code, so the loop almost every slot runs is small enough to keep its state in registers.
 			constexpr int kLean = decltype(leanTag)::value;
+			constexpr bool kEarCapable = kLean == 0; // the loops that can mix a slot's two ears at different levels
 			const bool isNoise = kLean == 0 && kind[si] == Kind::Noise;
 			const bool isSub = kLean == 0 && kind[si] == Kind::Sub;
 			const bool tableK = kLean == 0 ? isTable : kLean == 2;
@@ -735,10 +736,11 @@ void Voice::renderSlots(int hi, int lo) {
 				const SlotLive& sl = l.s[si];
 				const float polarity = ear == 1 ? 1.0f - 2.0f * l.width : 1.0f;
 				const uint64_t inc = kPart ? partInc(sl, l) : isNoise ? 0 : steady ? incSteady : fixedStep(noteHz_ * static_cast<double>(sl.ratio) * innerHz);
-				// THE EARS' GAINS: the right ear's is the left's unless this slot's ears were given different levels (a bool fixed for the call), so the slot with equal levels computes what it always did.
+				// THE EARS' GAINS: the right ear's is the left's unless this slot's ears were given different levels. Only the general loop (`kLean == 0`) can meet that: a slot with ear levels of its own is not given a lean
+				// loop (`runMode`), so the lean loops have one gain and no code for the other.
 				const float gainL = sl.level * l.master;
-				const float gainR = earApart ? l.levelR[si] * l.master : gainL;
-				[[maybe_unused]] const float gain = ear == 1 ? gainR : gainL;
+				const float gainR = kEarCapable && earApart ? l.levelR[si] * l.master : gainL;
+				[[maybe_unused]] const float gain = kEarCapable && ear == 1 ? gainR : gainL;
 				[[maybe_unused]] float heard = 0.0f;
 				if constexpr (kWarp) {
 					if (h == 0 || !steady) {
@@ -960,7 +962,7 @@ void Voice::renderSlots(int hi, int lo) {
 					}
 				}
 				if constexpr (!kPart) {
-					slotPeak_[si] = std::max(slotPeak_[si], std::fabs(std::max(gainL, gainR) * heard));
+					slotPeak_[si] = std::max(slotPeak_[si], std::fabs((kEarCapable ? std::max(gainL, gainR) : gainL) * heard));
 				}
 			}
 			if constexpr (kEdge) {
@@ -979,6 +981,7 @@ void Voice::renderSlots(int hi, int lo) {
 			// step, its own edge state, its output into `partOut`), and sums the passes here: so everything a lone slot does, a part does, and a count of 1 never comes through this lambda.
 			const bool stacked = partsN > 1 && kind[si] != Kind::Noise;
 			const auto runParts = [&](auto modeTag, auto extraTag, auto leanTag) __attribute__((always_inline)) {
+				constexpr bool kEarCapableP = decltype(leanTag)::value == 0;
 				std::array<uint64_t, kMaxParts> pph {};
 				pph[0] = ph;
 				for (int p = 1; p < partsN; ++p) {
@@ -1021,8 +1024,8 @@ void Voice::renderSlots(int hi, int lo) {
 					const Live& l = at(h);
 					const SlotLive& sl = l.s[si];
 					const float gainL = sl.level * l.master;
-					const float gainR = earApart ? l.levelR[si] * l.master : gainL;
-					const float gain = ear == 1 ? gainR : gainL;
+					const float gainR = kEarCapableP && earApart ? l.levelR[si] * l.master : gainL;
+					const float gain = kEarCapableP && ear == 1 ? gainR : gainL;
 					const bool panned = wide && l.part[si].spread != 0.0f; // two different ears
 					float heard = 0.0f;
 					for (int k = 0; k < kOversample; ++k) {
@@ -1048,7 +1051,7 @@ void Voice::renderSlots(int hi, int lo) {
 						}
 						heard = a;
 					}
-					slotPeak_[si] = std::max(slotPeak_[si], std::fabs(std::max(gainL, gainR) * heard));
+					slotPeak_[si] = std::max(slotPeak_[si], std::fabs((kEarCapableP ? std::max(gainL, gainR) : gainL) * heard));
 				}
 				if (ear == 0) {
 					for (int p = 1; p < partsN; ++p) {
@@ -1070,7 +1073,7 @@ void Voice::renderSlots(int hi, int lo) {
 			const auto runMode = [&](auto modeTag) {
 				constexpr bool kPlainMode = decltype(modeTag)::value == 0;
 				// the lean loops (a Basic or a Table slot with no modulation routed in or out, no phase warp) serve a stacked slot's parts as they serve a lone slot; the Table switches are Table's own
-				const int lean = kPlainMode && !anyFm && !anyAr ? (kind[si] == Kind::Basic ? 1 : kind[si] == Kind::Table ? 2 : 0) : 0;
+				const int lean = kPlainMode && !anyFm && !anyAr && !earApart ? (kind[si] == Kind::Basic ? 1 : kind[si] == Kind::Table ? 2 : 0) : 0;
 				const auto go = [&](auto extraTag, auto leanTag) {
 					if (stacked) {
 						callParts(modeTag, extraTag, leanTag);

@@ -72,15 +72,15 @@ void Voice::setSampleRate(double hostRate) {
 double Voice::warpSpeed(size_t slot, bool steady) const {
 	double speed = 1.0;
 	for (size_t w = 0; w < 2; ++w) {
-		const SlotLive& to = to_.s[slot];
-		const SlotLive& from = from_.s[slot];
-		const fmwarp::PhaseWarp type = to.warpType[w] != fmwarp::PhaseWarp::None || steady ? to.warpType[w] : from.warpType[w];
+		const WarpLive& to = to_.warp[slot];
+		const WarpLive& from = from_.warp[slot];
+		const fmwarp::PhaseWarp type = to.type[w] != fmwarp::PhaseWarp::None || steady ? to.type[w] : from.type[w];
 		if (type == fmwarp::PhaseWarp::None) {
 			continue;
 		}
-		double s = fmwarp::speedUp(type, to.warpAmount[w], to.warpVar[w]);
+		double s = fmwarp::speedUp(type, to.amount[w], to.var[w]);
 		if (!steady) {
-			s = std::max(s, fmwarp::speedUp(type, from.warpAmount[w], from.warpVar[w]));
+			s = std::max(s, fmwarp::speedUp(type, from.amount[w], from.var[w]));
 		}
 		speed *= s;
 	}
@@ -107,9 +107,9 @@ Voice::Live Voice::liveOf(const Controls& c) const {
 		// A one-pole of white noise has variance coef / (2 - coef) of the white's: restore it, then set the level every colour shares.
 		s.position = std::clamp(sc.position, 0.0f, 1.0f);
 		for (size_t w = 0; w < 2; ++w) {
-			s.warpType[w] = sc.warp[w].type;
-			s.warpAmount[w] = sc.warp[w].amount;
-			s.warpVar[w] = sc.warp[w].var;
+			l.warp[i].type[w] = sc.warp[w].type;
+			l.warp[i].amount[w] = sc.warp[w].amount;
+			l.warp[i].var[w] = sc.warp[w].var;
 		}
 		s.noiseGain = static_cast<float>(std::sqrt((2.0 - static_cast<double>(s.noiseCoef)) / static_cast<double>(s.noiseCoef)) * 0.6);
 	}
@@ -157,9 +157,9 @@ Live blendLive(const Live& a, const Live& b, float t) {
 		s.noiseGain = mixf(x.noiseGain, y.noiseGain, t);
 		s.position = mixf(x.position, y.position, t);
 		for (size_t w = 0; w < 2; ++w) {
-			s.warpType[w] = y.warpType[w] != fmwarp::PhaseWarp::None ? y.warpType[w] : x.warpType[w]; // one going to None fades its amount out
-			s.warpAmount[w] = mixf(x.warpAmount[w], y.warpAmount[w], t);
-			s.warpVar[w] = mixf(x.warpVar[w], y.warpVar[w], t);
+			o.warp[i].type[w] = b.warp[i].type[w] != fmwarp::PhaseWarp::None ? b.warp[i].type[w] : a.warp[i].type[w]; // one going to None fades its amount out
+			o.warp[i].amount[w] = mixf(a.warp[i].amount[w], b.warp[i].amount[w], t);
+			o.warp[i].var[w] = mixf(a.warp[i].var[w], b.warp[i].var[w], t);
 		}
 	}
 	for (size_t r = 0; r < a.route.size(); ++r) {
@@ -608,8 +608,8 @@ void Voice::renderSlots(int hi, int lo) {
 			const bool store = source[si];
 			// A TABLE SLOT'S FRAMES, once a call: the set the controls hold (null reads as silence), the mip the call chose, and the row length that mip has.
 			// THE PHASE WARPS, once a call: whether this slot has any (either end of a ramp), and the prepared pair, made again per host sample only while a ramp moves the amount.
-			const auto warpsOf = [](const SlotLive& s) { return s.warpType[0] != fmwarp::PhaseWarp::None || s.warpType[1] != fmwarp::PhaseWarp::None; };
-			const bool warpOn = kind[si] != Kind::Noise && (warpsOf(to_.s[si]) || (!steady && warpsOf(from_.s[si])));
+			const auto warpsOf = [](const WarpLive& s) { return s.type[0] != fmwarp::PhaseWarp::None || s.type[1] != fmwarp::PhaseWarp::None; };
+			const bool warpOn = kind[si] != Kind::Noise && (warpsOf(to_.warp[si]) || (!steady && warpsOf(from_.warp[si])));
 			fmwarp::Prepared wp0, wp1;
 			const bool isTable = kind[si] == Kind::Table;
 			const TableSet* const tab = isTable ? target_.slot[si].table : nullptr;
@@ -630,8 +630,8 @@ void Voice::renderSlots(int hi, int lo) {
 				float heard = 0.0f;
 				if constexpr (kWarp) {
 					if (h == 0 || !steady) {
-						wp0 = fmwarp::prepare(sl.warpType[0], sl.warpAmount[0], sl.warpVar[0]);
-						wp1 = fmwarp::prepare(sl.warpType[1], sl.warpAmount[1], sl.warpVar[1]);
+						wp0 = fmwarp::prepare(l.warp[si].type[0], l.warp[si].amount[0], l.warp[si].var[0]);
+						wp1 = fmwarp::prepare(l.warp[si].type[1], l.warp[si].amount[1], l.warp[si].var[1]);
 					}
 				}
 				if (tabFrames > 0) {

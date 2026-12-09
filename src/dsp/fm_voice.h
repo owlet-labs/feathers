@@ -210,9 +210,12 @@ private:
 		float noiseCoef = 1.0f; ///< the one-pole's coefficient at the inner rate
 		float noiseGain = 1.0f;
 		float position = 0.0f; ///< Table: 0..1, ramped with the other controls
-		std::array<fmwarp::PhaseWarp, 2> warpType {}; ///< the target's (a type is not blended)
-		std::array<float, 2> warpAmount {};
-		std::array<float, 2> warpVar {};
+	};
+	/// ONE SLOT'S TWO PHASE WARPS as ramped (kept beside `SlotLive`, not in it, so the slot loop's own record is the size it was): the type is the target's (a type is not blended), the amount and variation are.
+	struct WarpLive {
+		std::array<fmwarp::PhaseWarp, 2> type {};
+		std::array<float, 2> amount {};
+		std::array<float, 2> var {};
 	};
 	struct Live {
 		std::array<SlotLive, kSlots> s {};
@@ -222,6 +225,7 @@ private:
 		/// WHICH THINGS ARE NONZERO, as bit sets (bit r: route cell r has FM, or AM or ring; bit i: slot i is in the mix), so a call reads a few bytes and not the controls.
 		uint8_t fmMask = 0, arMask = 0, levelMask = 0;
 		bool wide = false;
+		std::array<WarpLive, kSlots> warp {}; // last, so every other member keeps its place
 	};
 	[[nodiscard]] Live liveOf(const Controls& c) const;
 	void render(float* left, float* right, int n, bool stereo, bool split = false);

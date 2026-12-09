@@ -398,6 +398,8 @@ struct Road {
 	int stack = 1;
 	double detuneCents = 0.0;
 	double spread = 0.0;
+	float master = 1.0f; // the holder's Master, when fourSlots sets it
+	float width = 0.7f; // the holder's Width, when fourSlots sets it
 	bool fourSlots = false; // all four oscillators sound, with routes between them, and Width up
 	std::vector<int> notes { 57 };
 	int eqLanes = 0; // bit i: a flat EQ after oscillator i's source
@@ -478,7 +480,9 @@ Heard throughTheSynth(const Road& road) {
 		warp(0, 1, 2, 0.3f, 2);
 		warp(1, 0, 1, 0.05f, 2);
 		warp(1, 1, 3, 0.3f, 3);
-		bridge.setDeviceControl(head, static_cast<size_t>(fr::Param::Width), 0.7f);
+		bridge.setDeviceControl(head, static_cast<size_t>(fr::Param::Width), road.width);
+		bridge.setDeviceControl(head, static_cast<size_t>(fr::Param::Master), road.master);
+		(void)publishEditorLanes(bridge, params, synth); // the holder's own controls reach the synth through this publish
 	}
 	if (road.allOff) {
 		for (size_t i = 0; i < 4; ++i) {
@@ -1929,4 +1933,54 @@ TEST_CASE("fm engine: the synth-wide stack (count 4, detune, spread) changes no 
 	CHECK(fm.maxDiff == 0.0);
 	REQUIRE(plain.peakA > 0.02);
 	CHECK(plain.maxDiff > 0.01 * plain.peakA); // the control: the same stack change is audible without FM
+}
+
+TEST_CASE("fm engine: Width at the holder, with PM/AM/RM routes between four slots, renders MONO: L equals R exactly and the left ear is unchanged") {
+	Road base;
+	base.fourSlots = true;
+	base.notes = { 48 };
+	base.held = 24000;
+	base.released = 0;
+	base.width = 0.0f;
+	Road wide = base;
+	wide.width = 1.0f;
+	const Heard narrow = throughTheSynth(base);
+	const Heard full = throughTheSynth(wide);
+	const auto stats = [](const Heard& h, double& lr, double& pl, double& pr, double& rl, double& rr) {
+		double sl = 0.0, sr = 0.0;
+		lr = pl = pr = 0.0;
+		for (size_t i = 0; i < h.left.size(); ++i) {
+			lr = std::max(lr, static_cast<double>(std::abs(h.left[i] - h.right[i])));
+			pl = std::max(pl, static_cast<double>(std::abs(h.left[i])));
+			pr = std::max(pr, static_cast<double>(std::abs(h.right[i])));
+			sl += static_cast<double>(h.left[i]) * h.left[i];
+			sr += static_cast<double>(h.right[i]) * h.right[i];
+		}
+		rl = std::sqrt(sl / static_cast<double>(h.left.size()));
+		rr = std::sqrt(sr / static_cast<double>(h.right.size()));
+	};
+	double lr0, pl0, pr0, rl0, rr0, lr1, pl1, pr1, rl1, rr1;
+	stats(narrow, lr0, pl0, pr0, rl0, rr0);
+	stats(full, lr1, pl1, pr1, rl1, rr1);
+	double leftDiff = 0.0;
+	for (size_t i = 0; i < narrow.left.size(); ++i) {
+		leftDiff = std::max(leftDiff, static_cast<double>(std::abs(narrow.left[i] - full.left[i])));
+	}
+	MESSAGE("Width 0: max|L-R| " << lr0 << ", peak L " << pl0 << " R " << pr0 << ", rms L " << rl0 << " R " << rr0);
+	MESSAGE("Width 1: max|L-R| " << lr1 << ", peak L " << pl1 << " R " << pr1 << ", rms L " << rl1 << " R " << rr1);
+	MESSAGE("max|left(Width 0) - left(Width 1)| " << leftDiff);
+	REQUIRE(pl0 > 0.02);
+	CHECK(lr0 == 0.0); // Width 0 is mono
+	CHECK(lr1 == 0.0); // Width max is still mono through the synth
+	CHECK(leftDiff == 0.0);
+	// Not vacuous: a holder control set the same way does reach the sound (Master 0.5 halves the peak), so Width arrived too.
+	Road quiet = wide;
+	quiet.master = 0.5f;
+	const Heard half = throughTheSynth(quiet);
+	double peakHalf = 0.0;
+	for (const float x : half.left) {
+		peakHalf = std::max(peakHalf, static_cast<double>(std::abs(x)));
+	}
+	MESSAGE("Width 1, Master 0.5: peak L " << peakHalf);
+	CHECK(peakHalf == doctest::Approx(0.5 * pl1).epsilon(0.01));
 }

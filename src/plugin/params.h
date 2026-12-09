@@ -2035,6 +2035,11 @@ inline constexpr int kFmOscillatorBudget = 32;
 static_assert(kFmOscillatorBudget >= kMaxVoices, "a stack of one must never be limited by the guard");
 constexpr int oscillatorBudgetFor(OscType engine) { return engine == OscType::Fm ? kFmOscillatorBudget : kOscillatorBudget; }
 
+/// **THE STACK THAT COSTS NOTES.** Under the FM engine the synth's own oscillators are silent (one joint FM voice per
+/// note sounds at the note's pitch), so the synth-wide stack makes no sound there and must not lower polyphony: the
+/// FM limit is the one for a stack of one. Every other engine counts the stack as set.
+constexpr int stackCostingNotes(OscType engine, int stack) { return engine == OscType::Fm ? 1 : stack; }
+
 constexpr int stackVoiceLimit(int voiceCount, int stack, int budget = kOscillatorBudget) {
 	const int perStack = budget / (stack < 1 ? 1 : stack);
 	const int cap = perStack < 1 ? 1 : perStack;
@@ -3434,7 +3439,7 @@ public:
 	int stackCount() const;
 
 	/// Voice Count as the guard allows it under the current stack — what the voice manager is handed.
-	int voiceLimit() const { return stackVoiceLimit(voiceCount(), stackCount(), oscillatorBudgetFor(oscType())); }
+	int voiceLimit() const { return stackVoiceLimit(voiceCount(), stackCostingNotes(oscType(), stackCount()), oscillatorBudgetFor(oscType())); }
 
 	/// The Stack Index's two mode choices, by the table's stepped rule (step 3).
 	StackShape stackShape() const;

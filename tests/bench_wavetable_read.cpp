@@ -416,19 +416,19 @@ void errors() {
 } // namespace
 /// C. THE PHASE WARPS' COST: a Basic saw at 220 Hz with one warp of each type at amount 0.5 against the same slot with none, ns per host sample (one voice, mono, decimator included), the rows rotated each round.
 void warpCosts() {
-	static const char* kNames[] = { "None", "Bend", "Asym", "PulseWidth", "SyncWindow", "Mirror", "Filter", "Clip" };
+	static const char* kNames[] = { "None", "Bend", "Asym", "PulseWidth", "SyncWindow", "Mirror", "Filter", "Clip", "Sync", "Flip" };
 	constexpr int kRounds = 9;
 	constexpr int kBlocks = 6000;
-	std::vector<double> ns[8];
+	std::vector<double> ns[10];
 	double loadLo = 1e9, loadHi = 0.0;
 	for (int round = 0; round < kRounds; ++round) {
 		loadLo = std::min(loadLo, load());
-		for (int k = 0; k < 8; ++k) {
-			const int t = (k + round) % 8;
+		for (int k = 0; k < 10; ++k) {
+			const int t = (k + round) % 10;
 			fmx::Controls c;
 			c.slot[0].shapes = { 0.0f, 0.0f, 1.0f, 0.0f };
 			c.slot[0].level = 1.0f;
-			c.slot[0].warp[0] = { static_cast<fmwarp::PhaseWarp>(t), 0.5f, 0.0f };
+			c.slot[0].warp[0] = { t < 8 ? static_cast<fmwarp::PhaseWarp>(t) : t == 8 ? fmedge::kSync : fmedge::kFlip, 0.5f, 0.0f };
 			fmx::Voice v;
 			v.setSampleRate(48000.0);
 			v.setControls(c);
@@ -443,7 +443,7 @@ void warpCosts() {
 	}
 	std::printf("\nC. PHASE WARP COST: Basic saw 220 Hz, one warp at amount 0.5, ns per host sample, median of %d rounds, load %.2f..%.2f\n", kRounds, loadLo, loadHi);
 	const double none = median(ns[0]);
-	for (int t = 0; t < 8; ++t) {
+	for (int t = 0; t < 10; ++t) {
 		std::printf("%-12s %8.1f ns  x%.2f\n", kNames[t], median(ns[t]), median(ns[t]) / none);
 	}
 }

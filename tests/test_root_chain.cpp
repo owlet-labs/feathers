@@ -398,6 +398,7 @@ struct Road {
 	int stack = 1;
 	double detuneCents = 0.0;
 	double spread = 0.0;
+	int* sounding = nullptr; // when set, receives the synth's sounding voice count at the end of the held part
 	bool fourSlots = false; // all four oscillators sound, with routes between them, and Width up
 	std::vector<int> notes { 57 };
 	int eqLanes = 0; // bit i: a flat EQ after oscillator i's source
@@ -553,6 +554,9 @@ Heard throughTheSynth(const Road& road) {
 		synth.noteOn(0, static_cast<int16_t>(key), key, 1.0);
 	}
 	render(road.held);
+	if (road.sounding != nullptr) {
+		*road.sounding = synth.soundingVoiceCount();
+	}
 	for (const int key : road.notes) {
 		synth.noteOff(0, static_cast<int16_t>(key), key, 1.0);
 	}
@@ -1859,4 +1863,143 @@ TEST_CASE("fm rack, real devices, through the synth: an EQ after a generator tha
 	CAPTURE(filteredRms);
 	REQUIRE(openRms > 1.0e-3);
 	CHECK(filteredRms < 0.2 * openRms);
+}
+
+namespace {
+
+/// The default engine (no engine set), one held note, through the synth's own oscillators: the control for the stack probe below.
+Heard throughTheDefaultEngine(int stack, double detuneCents, double spread) {
+	ParamSet params;
+	Synth synth { params };
+	synth.activate(48000.0, 4096);
+	params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);
+	params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
+	params.setBase(static_cast<clap_id>(ParamId::VoiceCount), 16.0);
+	params.setBase(static_cast<clap_id>(ParamId::StackCount), static_cast<double>(stack));
+	params.setBase(static_cast<clap_id>(ParamId::StackDetune), detuneCents);
+	params.setBase(static_cast<clap_id>(ParamId::StackSpread), spread);
+	Heard out;
+	std::vector<float> l(256), r(256);
+	synth.noteOn(0, 48, 48, 1.0);
+	for (int at = 0; at < 24000; at += 256) {
+		synth.render(l.data(), r.data(), 256);
+		out.left.insert(out.left.end(), l.begin(), l.end());
+		out.right.insert(out.right.end(), r.begin(), r.end());
+	}
+	return out;
+}
+
+struct Spread {
+	double maxDiff = 0.0, peakA = 0.0, peakB = 0.0, rmsA = 0.0, rmsB = 0.0;
+};
+
+Spread compareHeard(const Heard& a, const Heard& b) {
+	Spread s;
+	REQUIRE(a.left.size() == b.left.size());
+	double sumA = 0.0, sumB = 0.0;
+	size_t n = 0;
+	for (const auto* pair : { &a.left, &a.right }) {
+		const std::vector<float>& x = *pair;
+		const std::vector<float>& y = (pair == &a.left) ? b.left : b.right;
+		for (size_t i = 0; i < x.size(); ++i, ++n) {
+			s.maxDiff = std::max(s.maxDiff, static_cast<double>(std::abs(x[i] - y[i])));
+			s.peakA = std::max(s.peakA, static_cast<double>(std::abs(x[i])));
+			s.peakB = std::max(s.peakB, static_cast<double>(std::abs(y[i])));
+			sumA += static_cast<double>(x[i]) * x[i];
+			sumB += static_cast<double>(y[i]) * y[i];
+		}
+	}
+	s.rmsA = std::sqrt(sumA / static_cast<double>(n));
+	s.rmsB = std::sqrt(sumB / static_cast<double>(n));
+	return s;
+}
+
+} // namespace
+
+TEST_CASE("fm engine: the synth-wide stack (count 4, detune, spread) changes no sample, while it does change the default engine") {
+	Road one;
+	one.notes = { 48 };
+	one.held = 24000;
+	one.released = 0;
+	Road four = one;
+	four.stack = 4;
+	four.detuneCents = 50.0;
+	four.spread = 1.0;
+	const Spread fm = compareHeard(throughTheSynth(one), throughTheSynth(four));
+	const Spread plain = compareHeard(throughTheDefaultEngine(1, 0.0, 0.0), throughTheDefaultEngine(4, 50.0, 1.0));
+	MESSAGE("FM: max|diff| " << fm.maxDiff << ", stack1 peak " << fm.peakA << " rms " << fm.rmsA << ", stack4 peak " << fm.peakB << " rms " << fm.rmsB);
+	MESSAGE("default engine: max|diff| " << plain.maxDiff << ", stack1 peak " << plain.peakA << " rms " << plain.rmsA << ", stack4 peak " << plain.peakB << " rms " << plain.rmsB);
+	REQUIRE(fm.peakA > 0.02); // it sounds
+	CHECK(fm.maxDiff == 0.0);
+	REQUIRE(plain.peakA > 0.02);
+	CHECK(plain.maxDiff > 0.01 * plain.peakA); // the control: the same stack change is audible without FM
+}
+
+TEST_CASE("fm engine: sixteen held notes all sound at a stack of four, as at a stack of one (the stack costs no notes); the default engine at stack four still sounds twelve") {
+	Road one;
+	one.held = 24000;
+	one.released = 0;
+	for (int k = 0; k < 16; ++k) {
+		one.notes.push_back(40 + 2 * k);
+	}
+	Road four = one;
+	four.stack = 4;
+	four.detuneCents = 50.0;
+	four.spread = 1.0;
+	int soundingOne = -1, soundingFour = -1;
+	one.sounding = &soundingOne;
+	four.sounding = &soundingFour;
+	const Heard a = throughTheSynth(one);
+	const Heard b = throughTheSynth(four);
+	// Independent measure: the energy of the last 4096 samples at each note's fundamental (Goertzel), notes 9..16 in particular.
+	const auto energyAt = [](const Heard& h, int key) {
+		const double f = 440.0 * std::pow(2.0, (key - 69) / 12.0);
+		const double w = 2.0 * 3.14159265358979323846 * f / 48000.0;
+		double s1 = 0.0, s2 = 0.0;
+		for (size_t i = h.left.size() - 4096; i < h.left.size(); ++i) {
+			const double s = h.left[i] + 2.0 * std::cos(w) * s1 - s2;
+			s2 = s1;
+			s1 = s;
+		}
+		return (s1 * s1 + s2 * s2 - 2.0 * std::cos(w) * s1 * s2) / (4096.0 * 4096.0);
+	};
+	int heardOne = 0, heardFour = 0;
+	for (int k = 0; k < 16; ++k) {
+		const double eOne = energyAt(a, 40 + 2 * k), eFour = energyAt(b, 40 + 2 * k);
+		heardOne += eOne > 1.0e-6 ? 1 : 0;
+		heardFour += eFour > 1.0e-6 ? 1 : 0;
+		if (k >= 8) {
+			CAPTURE(k);
+			CHECK(eFour > 1.0e-6);
+		}
+	}
+	MESSAGE("FM sounding voices: stack 1 " << soundingOne << ", stack 4 " << soundingFour << "; fundamentals heard: stack 1 " << heardOne << ", stack 4 " << heardFour);
+	CHECK(soundingOne == 16);
+	CHECK(soundingFour == 16);
+	CHECK(heardFour == heardOne);
+	// The default engine keeps its old limit: the budget 48 over a stack of four is twelve notes.
+	ParamSet params;
+	params.setBase(static_cast<clap_id>(ParamId::VoiceCount), 16.0);
+	params.setBase(static_cast<clap_id>(ParamId::StackCount), 4.0);
+	CHECK(params.voiceLimit() == 12);
+	params.setBase(static_cast<clap_id>(ParamId::StackCount), 1.0);
+	CHECK(params.voiceLimit() == 16);
+	params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm));
+	params.setBase(static_cast<clap_id>(ParamId::StackCount), 4.0);
+	CHECK(params.voiceLimit() == 16);
+	params.setBase(static_cast<clap_id>(ParamId::StackCount), 1.0);
+	CHECK(params.voiceLimit() == 16);
+	Synth synth { params };
+	synth.activate(48000.0, 4096);
+	params.setBase(static_cast<clap_id>(ParamId::OscType), 0.0); // the default engine
+	params.setBase(static_cast<clap_id>(ParamId::StackCount), 4.0);
+	std::vector<float> l(256), r(256);
+	for (int k = 0; k < 16; ++k) {
+		synth.noteOn(0, static_cast<int16_t>(40 + k), 40 + k, 1.0);
+	}
+	for (int i = 0; i < 64; ++i) {
+		synth.render(l.data(), r.data(), 256);
+	}
+	MESSAGE("default engine stack 4, 16 notes: sounding " << synth.soundingVoiceCount());
+	CHECK(synth.soundingVoiceCount() == 12);
 }

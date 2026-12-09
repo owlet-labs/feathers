@@ -32,6 +32,8 @@ namespace feathers::fx::wavetable {
 	o.pitchOct = s.pitchOct;
 	o.pitchSemi = s.pitchSemi;
 	o.warp = s.warp;
+	o.ratioNum = s.ratioNum;
+	o.ratioDen = s.ratioDen;
 	return o;
 }
 
@@ -42,6 +44,8 @@ namespace feathers::fx::wavetable {
 	a.table = s.table == kImportedTable ? imported : ::feathers::wavetable::builtinSet(s.table);
 	a.tableSerial = a.table != nullptr ? a.table->buildSerial() : 0;
 	a.position = s.position;
+	a.removeFundamental = s.removeFund;
+	a.frameNormalize = s.frameNorm;
 	return a;
 }
 

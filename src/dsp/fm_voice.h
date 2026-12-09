@@ -18,6 +18,7 @@
 #pragma once
 
 #include "dsp/basic_shapes.h"
+#include "dsp/fm_edge_warps.h"
 #include "dsp/fm_phase_warps.h"
 #include "dsp/halfband.h"
 #include "dsp/wavetable.h"
@@ -81,6 +82,8 @@ struct SlotControls {
 	const TableSet* table = nullptr; ///< Table: the frames to read (null: the slot is silent, its phase still moves)
 	float position = 0.0f;           ///< Table: 0..1 along the frames; with one frame it does nothing
 	uint64_t tableSerial = 0;         ///< Table: the set's build serial, so a different set at a reused address is a different control
+	bool frameNormalize = false;      ///< Table: multiply by the frames' levelling gain (`TableSet::frameGain`), crossfaded with Position as the frames are; after the fundamental is removed, before the warp gain
+	bool removeFundamental = false;   ///< Table: take the first harmonic out of what the table plays, at every Position (read from the target controls at each call, not ramped)
 	/// THE TWO PHASE WARPS (Basic, Table and Sub; Noise ignores them): the first bends the read phase, the second bends what the first made; the routed phase modulation is added after both.
 	std::array<PhaseWarpSpec, 2> warp {};
 
@@ -142,6 +145,8 @@ public:
 	/// A NOTE STARTS at `hz`: phases to each slot's own start (`phaseTurns`), each noise slot's stream to one derived from `seed` and its place, the controls taken whole (no ramp).
 	void noteOn(double hz, uint32_t seed);
 	void setFrequency(double hz) { noteHz_ = hz; }
+	/// TEST ONLY: switch the edge warps' band-limited residual off (the one-sample delay they run with stays), to measure what it buys.
+	void setEdgeStepForTest(bool on) { edgeStep_ = on; }
 	/// THE CONTROLS TO REACH, ramped in (see above). The same controls again change nothing: a ramp under way goes on.
 	void setControls(const Controls& c);
 
@@ -261,6 +266,10 @@ private:
 	CallState call_;
 	uint8_t splitMask_ = 0;
 	uint8_t extMask_ = 0;
+	/// THE EDGE WARPS' ONE CARRIED SAMPLE per slot and ear: they run one inner sample behind, so the residual of an edge that falls on a call's first sample can still reach the sample before it.
+	std::array<std::array<float, 2>, kSlots> edgePend_ {};
+	std::array<std::array<bool, 2>, kSlots> edgeValid_ {};
+	bool edgeStep_ = true;
 	std::array<float, kSlots> extLast_ {}; // the last inner sample of each external signal, so the slope is measured across calls
 	std::array<float, kSlots> extWindowMax_ {}; // the largest step so far in the window under way
 	std::array<float, kSlots> extBound_ {};     // the largest step of the window before: the bound in force

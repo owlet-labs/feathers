@@ -10643,6 +10643,49 @@ TEST_CASE("the FEATHERS wordmark draws in one colour: no letter in the accent, a
 	CHECK_MESSAGE(accentPixels == 0, "a letter of the wordmark is drawn in the accent");
 }
 
+TEST_CASE("fm: the Engine rail draws no Stack, Detune or Spread and no Stack page under FM (the synth-wide stack changes no sample there), its Voice Count ceiling is a stack of one's, and the page returns on V5") {
+	ParamBridge bridge;
+	feathers::BridgeDeviceHost deviceHost { bridge };
+	WidgetRegistry registry;
+	EngineRail engineRail(bridge, registry);
+	engineRail.setBounds(0.0f, 0.0f, EngineRail::kWidth, 700.0f);
+	bridge.refresh();
+	ParamSet params;
+	params.setBase(static_cast<clap_id>(ParamId::StackCount), 8.0);
+	engineRail.showPage(EngineRail::Page::Stack);
+	float priorityY = -1.0f;
+	for (const OscType engine : { OscType::V5, OscType::Fm, OscType::V5 }) {
+		CAPTURE(static_cast<int>(engine));
+		const bool fm = engine == OscType::Fm;
+		params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(engine));
+		bridge.publish(params);
+		bridge.refresh();
+		engineRail.refreshEnablement();
+		CHECK(engineRail.stackCountForTest()->isVisible() == !fm);
+		CHECK(engineRail.stackDetuneForTest()->isVisible() == !fm);
+		CHECK(engineRail.stackSpreadForTest()->isVisible() == !fm);
+		// THE STACK PAGE IS TURNED AWAY FROM UNDER FM (the pitch page stands), and its controls are not drawn.
+		if (fm) {
+			CHECK(engineRail.page() == EngineRail::Page::Pitch);
+			CHECK(!engineRail.stackShapeCellForTest()->isVisible());
+		}
+		// THE ROW CLOSES UP: the rows below move up by the knob row under FM, and come back on V5.
+		if (engine == OscType::V5 && priorityY < 0.0f) {
+			priorityY = engineRail.notePriorityForTest()->y();
+		}
+		if (priorityY >= 0.0f) {
+			CHECK(engineRail.notePriorityForTest()->y() == doctest::Approx(fm ? priorityY - (Knob::columnHeight(Knob::kEngineRailDiameter) + 6.0f) : priorityY));
+		}
+		// VOICE COUNT'S CEILING is the engine's own limit for the stack it actually has: eight parts on V5, one under FM.
+		const auto* count = static_cast<Stepper*>(engineRail.voiceCountForTest());
+		CHECK(count->ceiling() == static_cast<double>(feathers::stackVoiceLimit(feathers::kMaxVoices, fm ? 1 : 8, feathers::oscillatorBudgetFor(engine))));
+		// AND IT IS THE ENGINE'S OWN RULE: with Voice Count at its top, the note limit `Params::voiceLimit` hands the voice manager.
+		params.setBase(static_cast<clap_id>(ParamId::VoiceCount), static_cast<double>(feathers::kMaxVoices));
+		CHECK(count->ceiling() == static_cast<double>(params.voiceLimit()));
+	}
+	CHECK(engineRail.stackCountForTest()->isVisible()); // back on V5
+}
+
 TEST_CASE("fm: the Engine rail does not draw Phase, Phase Width or Osc Mode there (nothing the FM engine reads), and draws them again on V5") {
 	ParamBridge bridge;
 	feathers::BridgeDeviceHost deviceHost { bridge };

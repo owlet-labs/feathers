@@ -109,14 +109,21 @@ TEST_CASE("fm engine: an engine switch mid-note fades the old engine out with no
 	CHECK(peakOf(x, x.size() - 2400) == 0.0f);
 }
 
-TEST_CASE("fm engine: its oscillator budget is 32, so a stack of four sounds eight notes, against V5's twelve") {
+TEST_CASE("fm engine: the stack costs no notes (the limit is the Voice Count), against V5's twelve at a stack of four") {
 	ParamSet params;
 	params.setBase(static_cast<clap_id>(ParamId::StackCount), 4.0);
 	params.setBase(static_cast<clap_id>(ParamId::VoiceCount), 16.0);
 	params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::V5));
 	CHECK(params.voiceLimit() == 12);
 	params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm));
-	CHECK(params.voiceLimit() == 8);
+	CHECK(params.voiceLimit() == 16); // the stack makes no sound under FM, so it costs no notes
+	params.setBase(static_cast<clap_id>(ParamId::StackCount), 1.0);
+	CHECK(params.voiceLimit() == 16);
+	params.setBase(static_cast<clap_id>(ParamId::StackCount), 4.0);
+	params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::BasicShapes));
+	CHECK(params.voiceLimit() == 12); // the default engine keeps its old limit
+	params.setBase(static_cast<clap_id>(ParamId::StackCount), 1.0);
+	CHECK(params.voiceLimit() == 16);
 	CHECK(feathers::stackVoiceLimit(16, 1, feathers::kFmOscillatorBudget) == 16);
 	CHECK(feathers::stackVoiceLimit(16, 8, feathers::kFmOscillatorBudget) == 4);
 }

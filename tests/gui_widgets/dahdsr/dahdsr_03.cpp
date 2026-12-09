@@ -1059,9 +1059,9 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 		if (wtd::kDescriptor.traits.enableControl >= 0) {
 			e.reached.insert(static_cast<size_t>(wtd::kDescriptor.traits.enableControl));
 		}
-		// DECLARED, AND ON NO SURFACE THE CARD DRAWS (named here, pinned both ways; for the card's owner to decide): the per-voice switch, and each warp's Variation (the same gap the Oscillator's
-		// Variation has in the honesty sweep's list).
-		e.knownGaps[static_cast<size_t>(wtd::Param::Poly)] = "the Poly switch: the card draws no per-voice chip";
+		// DECLARED, AND ON NO SURFACE THE CARD DRAWS: each warp's Variation, which no warp type reads yet (fm_warp.h `var`), so a knob for it would change nothing; the Oscillator's has the same gap in the
+		// honesty sweep's list. It gets a surface with the first type that uses it.
+		e.knownGaps[static_cast<size_t>(wtd::Param::FrameNorm)] = "card surface owed";
 		e.knownGaps[static_cast<size_t>(wtd::Param::Warp1Var)] = "Warp 1 Variation: stored for a warp type that will use it, drawn by no surface";
 		e.knownGaps[static_cast<size_t>(wtd::Param::Warp2Var)] = "Warp 2 Variation: stored for a warp type that will use it, drawn by no surface";
 		table.push_back(std::move(e));

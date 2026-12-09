@@ -532,7 +532,15 @@ TEST_CASE("built-in tables: sixteen, 64 frames each, band-limited to 1023 partia
 		const auto set = wt::buildBuiltin(tb);
 		REQUIRE(set != nullptr);
 		CHECK(set->frames() == 64);
-		CHECK_FALSE(set->scaledDown());
+		// THE WHOLE TABLE IS AT THE PEAK OF ITS ROWS AS PLAYED: mip 0, every frame, no sample above 0.9 and the loudest at it (it was the source's peak that sat at 0.9, and the rows overshot it at a sharp edge).
+		double rowPeak = 0.0;
+		for (int f = 0; f < 64; ++f) {
+			for (int n = 0; n < feathers::TableSet::mipLength(0); ++n) {
+				rowPeak = std::max(rowPeak, static_cast<double>(std::fabs(set->row(f, 0)[n])));
+			}
+		}
+		CHECK(rowPeak <= static_cast<double>(wt::kBuiltinPeak) + 1e-6);
+		CHECK(rowPeak == doctest::Approx(wt::kBuiltinPeak).epsilon(1e-5));
 		// NO HARMONIC ABOVE 1023: the source's Nyquist bin and the bins of the 4096-point row above 1024 are empty.
 		for (int f : { 0, 31, 63 }) {
 			const float* row = set->row(f, 0);
@@ -587,8 +595,10 @@ TEST_CASE("built-in tables: the registry builds the sixteen once and hands out t
 #if FEATHERS_PINNED_PLATFORM
 TEST_CASE("built-in tables: the sixteen tables' bits are pinned on the platform that pins bits") {
 	// FNV-1a over the bit patterns of every source frame (the generators' output) and of mips 0 and 5 of every frame (the builder's): a change to either moves it.
-	constexpr uint64_t kPin[16] = { 8332990831128975128ull, 17095294504501164644ull, 13765199582705772269ull, 14132524258309291273ull, 1061882064229382803ull, 732738236615057599ull, 2980377221392252536ull, 2839591156217669347ull,
-	                              4032976011631032303ull, 8460474282437413299ull, 18098803554280002458ull, 7784720145820390643ull, 1044609655088240973ull, 14505376048447360669ull, 11232011083455892878ull, 7607506313021246759ull };
+	// SIX OF THE SIXTEEN PINS MOVED when the whole-table scale began to use the peak of the rows as played (mip 0) and not the peak of the source frames: the old pins held tables a hair off 0.9 (Sub to Air as much
+	// as 8% over). The ten whose rows already peaked at 0.9 to the bit are unchanged.
+	constexpr uint64_t kPin[16] = { 8332990831128975128ull, 17095294504501164644ull, 13765199582705772269ull, 14132524258309291273ull, 1061882064229382803ull, 732738236615057599ull, 6035016354411790982ull, 2839591156217669347ull,
+	                              15306740286158655836ull, 5714339247478034304ull, 18098803554280002458ull, 7784720145820390643ull, 1044609655088240973ull, 8318007497652063652ull, 12237795522519530156ull, 18306420667278219940ull };
 	for (int tb = 0; tb < wt::kBuiltinCount; ++tb) {
 		uint64_t h = 1469598103934665603ull;
 		const auto mix = [&h](float v) {

@@ -455,6 +455,24 @@ target_link_libraries(test_wavetable PRIVATE feathers-dsp feathers-warnings)
 target_include_directories(test_wavetable PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME wavetable COMMAND test_wavetable)
 
+add_executable(test_fm_edge_warps test_fm_edge_warps.cpp)
+target_link_libraries(test_fm_edge_warps PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(test_fm_edge_warps PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME fm-edge-warps COMMAND test_fm_edge_warps)
+# REMOVING THE FUNDAMENTAL through the kernel: harmonic 1 at the floor on every mip, the overtones untouched, under warps and FM.
+add_executable(test_wavetable_fund test_wavetable_fund.cpp)
+target_link_libraries(test_wavetable_fund PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(test_wavetable_fund PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+target_compile_options(test_wavetable_fund PRIVATE ${FEATHERS_FP_EXACT})
+add_test(NAME wavetable-fund COMMAND test_wavetable_fund)
+
+# FRAME NORMALIZE: the frame gains by the rule, the raw tables' peak, the kernel's read with the switch on and off.
+add_executable(test_wavetable_norm test_wavetable_norm.cpp)
+target_link_libraries(test_wavetable_norm PRIVATE feathers-fx-sklitter feathers-fx feathers-rack feathers-warnings)
+target_include_directories(test_wavetable_norm PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+target_compile_options(test_wavetable_norm PRIVATE ${FEATHERS_FP_EXACT})
+add_test(NAME wavetable-norm COMMAND test_wavetable_norm)
+
 add_executable(test_wavetable_device test_wavetable_device.cpp)
 target_link_libraries(test_wavetable_device PRIVATE feathers-fx-sklitter feathers-fx feathers-rack feathers-warnings)
 target_include_directories(test_wavetable_device PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)
@@ -473,6 +491,11 @@ add_executable(test_wavetable_threads test_wavetable_threads.cpp)
 target_link_libraries(test_wavetable_threads PRIVATE feathers-gui-bridge feathers-synth feathers-rack feathers-warnings)
 target_include_directories(test_wavetable_threads PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME wavetable-threads COMMAND test_wavetable_threads)
+
+# THE COST OF A TABLE SLOT with Remove Fundamental off and on (run by hand, pinned to one core, on a quiet host).
+add_executable(bench_wavetable_fund bench_wavetable_fund.cpp)
+target_link_libraries(bench_wavetable_fund PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(bench_wavetable_fund PRIVATE ${CMAKE_SOURCE_DIR}/src)
 
 # THE FM VOICE'S COST per slot (run by hand on a quiet host; prints a median per configuration).
 add_executable(bench_fm_voice bench_fm_voice.cpp)
@@ -2150,9 +2173,12 @@ if(FEATHERS_SANITIZE)
 	# two deliberate probes, now compiled only where a release build is what they describe).
 	# **AND THE PATTERN'S LIKES WARP (2026-10-31)**: a fit on the background worker (device/background.h) captures its device,
 	# and test_pattern_device tears one down mid-fit; a use after free there does not fault either.
+	# **AND THE WAVETABLE'S THREE (2026-12)**: wavetable-import owns an imported table through an exchange between the message thread and the audio thread (a record posted, adopted at the drain, parked, freed later: a
+	# lifetime that a read of freed memory would not fault on); wavetable-device renders it through the FM holder; wavetable-threads replaces operator new to count the audio road's allocations, as fx-eq and
+	# clap-render do (every replaced form goes to malloc and free, so ASan still tracks the memory).
 	# **AND GROUP-COPY**: its rigs destroy a top rack's bridge — the slot pool's owner —
 	# before the engine that holds racks nested several deep with sites; a link left pointing at the freed owner reads it.
-	foreach(_suite rack-engine rack-state rack-editor synth container-bodies container-state rack-nesting rack-voices lane-rack converger chain-record fx-sklitter fx-sklitter-modes fx-sklitter-ring fx-sklitter-engage inner-chain sklitter-chain fx-delay fx-pitch fx-eroder fx-disperser fx-phaser fx-comp fx-clip file-dialog state-json fx-shaper fx-eq takeover pattern-device group-copy drum-device)
+	foreach(_suite rack-engine rack-state rack-editor synth container-bodies container-state rack-nesting rack-voices lane-rack converger chain-record fx-sklitter fx-sklitter-modes fx-sklitter-ring fx-sklitter-engage inner-chain sklitter-chain fx-delay fx-pitch fx-eroder fx-disperser fx-phaser fx-comp fx-clip file-dialog state-json fx-shaper fx-eq takeover pattern-device group-copy drum-device wavetable-import wavetable-device wavetable-threads)
 		string(REPLACE "-" "_" _target "test_${_suite}")
 		add_test(NAME sanitize-${_suite} COMMAND ${_feathers_each} $<TARGET_FILE:${_target}>)
 		# **RUN_CASES_TIMEOUT HERE TOO, AND ITS ABSENCE WAS A HOLE IN THE GATE RATHER THAN A FINDING IN

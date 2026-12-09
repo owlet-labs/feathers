@@ -352,6 +352,11 @@ const TableSet* importedSet(const void* storage) {
 	return d != nullptr ? d->set.get() : nullptr;
 }
 
+std::shared_ptr<const TableSet> importedSetHeld(const void* storage) {
+	const UserSlot::Data* d = opsOf(storage).user.current();
+	return d != nullptr ? d->set : nullptr;
+}
+
 const std::vector<float>* importedSourceForTest(const void* storage) {
 	const UserSlot::Data* d = opsOf(storage).user.current();
 	return d != nullptr && d->set != nullptr ? &d->source : nullptr;

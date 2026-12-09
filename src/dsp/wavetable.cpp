@@ -20,6 +20,7 @@
 #include "pffft/pffft.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <memory>
@@ -51,7 +52,45 @@ struct Fft {
 
 } // namespace
 
-std::shared_ptr<const TableSet> TableSet::build(const float* frames, int frameCount) {
+namespace {
+
+/// THE SAMPLED COSINE AND SINE of every mip's row length, one after the other (each len + 1 points, the last repeating the first), built once.
+struct Basis {
+	std::vector<float> data;
+	std::array<size_t, TableSet::kMips> at {};
+	Basis() {
+		size_t total = 0;
+		for (int m = 0; m < TableSet::kMips; ++m) {
+			at[static_cast<size_t>(m)] = total;
+			total += 2 * static_cast<size_t>(TableSet::mipLength(m) + 1);
+		}
+		data.assign(total, 0.0f);
+		for (int m = 0; m < TableSet::kMips; ++m) {
+			const int len = TableSet::mipLength(m);
+			float* const c = data.data() + at[static_cast<size_t>(m)];
+			float* const s = c + (len + 1);
+			for (int i = 0; i <= len; ++i) {
+				const double ang = 6.283185307179586 * static_cast<double>(i % len) / static_cast<double>(len);
+				c[i] = static_cast<float>(std::cos(ang));
+				s[i] = static_cast<float>(std::sin(ang));
+			}
+		}
+	}
+};
+
+const Basis& basis() {
+	static const Basis b;
+	return b;
+}
+
+} // namespace
+
+const float* TableSet::fundamentalBasis(int mip) noexcept {
+	const Basis& b = basis();
+	return b.data.data() + b.at[static_cast<size_t>(mip < 0 ? 0 : (mip >= kMips ? kMips - 1 : mip))];
+}
+
+std::shared_ptr<const TableSet> TableSet::build(const float* frames, int frameCount, float playedPeak) {
 	if (frames == nullptr || frameCount < 1 || frameCount > kMaxFrames) {
 		return nullptr;
 	}
@@ -107,6 +146,99 @@ std::shared_ptr<const TableSet> TableSet::build(const float* frames, int frameCo
 			float* row = t->data_.data() + static_cast<size_t>(f) * kFrameStride + mipOffset(m);
 			std::copy(g.b, g.b + len, row);
 			row[len] = row[0];
+		}
+	}
+	// THE WHOLE TABLE TO THE PEAK OF ITS ROWS AS PLAYED, when asked: mip 0 is the widest and the one a low note reads, and it is the one that overshoots the source at a sharp edge.
+	if (playedPeak > 0.0f) {
+		double rowPeak = 0.0;
+		for (int f = 0; f < frameCount; ++f) {
+			const float* row = t->data_.data() + static_cast<size_t>(f) * kFrameStride + mipOffset(0);
+			for (int i = 0; i < mipLength(0); ++i) {
+				rowPeak = std::max(rowPeak, static_cast<double>(std::fabs(row[i])));
+			}
+		}
+		if (rowPeak > 0.0) {
+			const float factor = static_cast<float>(static_cast<double>(playedPeak) / rowPeak);
+			for (float& v : t->data_) {
+				v *= factor;
+			}
+			t->scale_ *= factor;
+		}
+	}
+	// THE FRAME GAINS (see `frameGain`), from mip 0 as it now stands.
+	{
+		constexpr double kCeiling = 0.9;
+		const int len0 = mipLength(0);
+		std::vector<double> peak(static_cast<size_t>(frameCount)), rms(static_cast<size_t>(frameCount)), typical;
+		typical.reserve(static_cast<size_t>(frameCount));
+		double loudest = 0.0;
+		for (int f = 0; f < frameCount; ++f) {
+			const float* row = t->data_.data() + static_cast<size_t>(f) * kFrameStride + mipOffset(0);
+			double pk = 0.0, e = 0.0;
+			for (int i = 0; i < len0; ++i) {
+				pk = std::max(pk, static_cast<double>(std::fabs(row[i])));
+				e += static_cast<double>(row[i]) * static_cast<double>(row[i]);
+			}
+			peak[static_cast<size_t>(f)] = pk;
+			rms[static_cast<size_t>(f)] = std::sqrt(e / len0);
+			loudest = std::max(loudest, rms[static_cast<size_t>(f)]);
+		}
+		const double silent = loudest * 0.01; // 40 dB under the table's loudest frame
+		for (int f = 0; f < frameCount; ++f) {
+			const size_t i = static_cast<size_t>(f);
+			if (rms[i] > silent && peak[i] > 0.0) {
+				typical.push_back(rms[i] * kCeiling / peak[i]);
+			}
+		}
+		std::vector<float> gain(static_cast<size_t>(frameCount), 1.0f);
+		if (!typical.empty()) {
+			std::sort(typical.begin(), typical.end());
+			// THE PERCENTILE, interpolated between the two frames it falls between.
+			const double at = kFrameNormPercentile * static_cast<double>(typical.size() - 1);
+			const size_t lo = static_cast<size_t>(at);
+			const size_t hi = std::min(lo + 1, typical.size() - 1);
+			const double target = typical[lo] + (typical[hi] - typical[lo]) * (at - static_cast<double>(lo));
+			for (int f = 0; f < frameCount; ++f) {
+				const size_t i = static_cast<size_t>(f);
+				if (rms[i] > silent && peak[i] > 0.0) {
+					gain[i] = static_cast<float>(std::min(target / rms[i], kCeiling / peak[i]));
+				}
+			}
+			// A frame under the line holds its nearest louder neighbour's gain, and is never boosted.
+			for (int f = 0; f < frameCount; ++f) {
+				const size_t i = static_cast<size_t>(f);
+				if (rms[i] > silent && peak[i] > 0.0) {
+					continue;
+				}
+				for (int d = 1; d < frameCount; ++d) {
+					const int lo = f - d, hi = f + d;
+					const bool loOk = lo >= 0 && rms[static_cast<size_t>(lo)] > silent;
+					const bool hiOk = hi < frameCount && rms[static_cast<size_t>(hi)] > silent;
+					if (loOk || hiOk) {
+						gain[i] = std::min(1.0f, gain[static_cast<size_t>(loOk ? lo : hi)]);
+						break;
+					}
+				}
+			}
+		}
+		t->gain_ = std::move(gain);
+	}
+	// THE FIRST HARMONIC OF EACH ROW (see `fundamental`): the row's bin 1 by a direct sum, against the same sampled cosine and sine the read subtracts it with.
+	t->fund_.assign(static_cast<size_t>(frameCount) * kMips * 2, 0.0f);
+	for (int m = 0; m < kMips; ++m) {
+		const int len = mipLength(m);
+		const float* const c = fundamentalBasis(m);
+		const float* const s = c + (len + 1);
+		for (int f = 0; f < frameCount; ++f) {
+			const float* row = t->data_.data() + static_cast<size_t>(f) * kFrameStride + mipOffset(m);
+			double a = 0.0, b = 0.0;
+			for (int i = 0; i < len; ++i) {
+				a += static_cast<double>(row[i]) * c[static_cast<size_t>(i)];
+				b += static_cast<double>(row[i]) * s[static_cast<size_t>(i)];
+			}
+			float* out = t->fund_.data() + (static_cast<size_t>(f) * kMips + static_cast<size_t>(m)) * 2;
+			out[0] = static_cast<float>(2.0 * a / len);
+			out[1] = static_cast<float>(2.0 * b / len);
 		}
 	}
 	t->serial_ = gSerial.fetch_add(1, std::memory_order_relaxed) + 1;

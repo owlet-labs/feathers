@@ -118,6 +118,7 @@ void operator delete[](void* p, std::size_t) noexcept { feathers::test::heapFree
 #include <thread>
 #include <X11/Xlib.h> // after the headers above: its macros (None, Status, Bool) collide with theirs
 #include <X11/keysym.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -10096,6 +10097,14 @@ namespace {
 
 /// Real plugins named by the environment (a local build: the case stands aside without them), an optional second build of the same plugin made without the
 /// guest side (`baseVariable`), and its CLAP id (`idVariable`). Dial centres are in the editor's own pixels at scale 1.
+/// A PLUGIN'S PARAMETER FROM THE SPEC: a string id is the framework's hash of it (nih-plug), a number is the CLAP id itself (a plugin that numbers its parameters).
+uint32_t outsideParamId(const std::string& text) {
+	if (!text.empty() && text.find_first_not_of("0123456789") == std::string::npos) {
+		return static_cast<uint32_t>(std::strtoul(text.c_str(), nullptr, 10));
+	}
+	return frameworkParamHash(text.c_str());
+}
+
 struct OutsideGuest {
 	const char* pathVariable;
 	const char* baseVariable;
@@ -10165,10 +10174,67 @@ void loadGuestStateIfGiven(EditorRig& rig, const std::string& stateVariable, con
 }
 
 /// A hand on the guest's window: the pointer to (x, y) first (a plugin takes the position from its motion events), then the button.
+/// THE SERVER'S OWN POINTER, for an editor that trusts only that (a JUCE one asks the server which buttons are down and drops a drag the pointer never made): XTest, loaded
+/// only when `FEATHERS_MODDISPLAY_REALMOUSE` is set, so the build needs no library and a venue without it keeps the sent events.
+struct RealPointer {
+	int (*motion)(Display*, int, int, int, unsigned long) = nullptr;
+	int (*button)(Display*, unsigned, int, unsigned long) = nullptr;
+	static const RealPointer& get() {
+		static const RealPointer pointer = [] {
+			RealPointer p;
+			if (std::getenv("FEATHERS_MODDISPLAY_REALMOUSE") != nullptr) {
+				if (void* lib = dlopen("libXtst.so.6", RTLD_NOW)) {
+					p.motion = reinterpret_cast<decltype(p.motion)>(dlsym(lib, "XTestFakeMotionEvent"));
+					p.button = reinterpret_cast<decltype(p.button)>(dlsym(lib, "XTestFakeButtonEvent"));
+				}
+			}
+			return p;
+		}();
+		return pointer;
+	}
+};
+
+/// THE OUTER HOST'S TIMERS FIRE, as its loop would fire them: a plugin that runs its editor off them (a JUCE one) paints and moves values only as they do.
+template <class Rig>
+void fireOuterTimers(Rig& rig) {
+	for (const auto& [timer, period] : std::vector<std::pair<uint32_t, uint32_t>>(rig.outer.timers)) {
+		if (std::find(rig.outer.timersGone.begin(), rig.outer.timersGone.end(), timer) == rig.outer.timersGone.end()) {
+			(void)rig.chain.bridge()->onOuterTimer(timer);
+		}
+	}
+}
+
 struct Hand {
 	Display* display;
 	Window window;
+	/// The pointer at (x, y) of the window, as the server's own, or false when that road is not asked for or not there.
+	bool realMotion(int x, int y) const {
+		const RealPointer& p = RealPointer::get();
+		if (p.motion == nullptr) {
+			return false;
+		}
+		int rx = 0, ry = 0;
+		Window child = 0;
+		XTranslateCoordinates(display, window, DefaultRootWindow(display), 0, 0, &rx, &ry, &child);
+		p.motion(display, -1, rx + x, ry + y, 0);
+		XSync(display, 0);
+		std::this_thread::sleep_for(std::chrono::milliseconds(40));
+		return true;
+	}
+	bool realButton(int type) const {
+		const RealPointer& p = RealPointer::get();
+		if (p.button == nullptr) {
+			return false;
+		}
+		p.button(display, 1, type == ButtonPress ? 1 : 0, 0);
+		XSync(display, 0);
+		std::this_thread::sleep_for(std::chrono::milliseconds(40));
+		return true;
+	}
 	void motion(int x, int y, unsigned state) const {
+		if (realMotion(x, y)) {
+			return;
+		}
 		XEvent e {};
 		e.xmotion.type = MotionNotify;
 		e.xmotion.display = display;
@@ -10183,6 +10249,9 @@ struct Hand {
 		std::this_thread::sleep_for(std::chrono::milliseconds(40));
 	}
 	void button(int type, int x, int y) const {
+		if (realButton(type)) {
+			return;
+		}
 		XEvent b {};
 		b.xbutton.type = type;
 		b.xbutton.display = display;
@@ -10231,14 +10300,15 @@ std::string photographHash(Window guest, const std::string& name, const std::str
 	}
 	const std::string hash = sha256Of(file);
 	if (const char* keep = std::getenv("FEATHERS_MODDISPLAY_KEEP")) {
-		std::filesystem::copy_file(file, std::filesystem::path(keep) / (name + ".png"), std::filesystem::copy_options::overwrite_existing);
+		std::filesystem::copy_file(file, std::filesystem::path(keep) / (name + ".png"), std::filesystem::copy_options::skip_existing); // the first (scale 1) photograph of each name stays: empty the folder between runs
 	}
 	std::remove(file.c_str());
 	return hash;
 }
 
 /// One second of a sine through a plugin opened with no host extensions at all, as the hash of what it wrote (and that it wrote something).
-std::string renderHash(const std::string& path, const std::string& id) {
+/// `expectSound` is false for an instrument, which writes silence until a note comes: its two renders are then equal trivially, and the real audio comparison is made elsewhere.
+std::string renderHash(const std::string& path, const std::string& id, bool expectSound = true) {
 	std::string error;
 	std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(path, id, {}, error);
 	REQUIRE_MESSAGE(guest != nullptr, error);
@@ -10248,7 +10318,9 @@ std::string renderHash(const std::string& path, const std::string& id) {
 	for (const float v : out) {
 		peak = std::max(peak, std::abs(v));
 	}
-	CHECK(peak > 0.01f);
+	if (expectSound) {
+		CHECK(peak > 0.01f);
+	}
 	const std::string file = (std::filesystem::temp_directory_path() / ("render-" + std::to_string(::getpid()) + ".raw")).string();
 	std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size() * sizeof(float)));
 	const std::string hash = sha256Of(file);
@@ -10262,6 +10334,14 @@ TEST_CASE("param-mod-display end to end: an outside plugin's routed dial follows
 	// THE QUESTION: while the host is assigning, does a plugin's editor still get the route's live offset each block, and the new reach after the amount has been dragged?
 	XClient x;
 	REQUIRE_DISPLAY(x);
+	// A host that embeds a JUCE plugin lives with its harmless BadAtom (a window-manager atom the display never had): an editor's own
+	// property query for it is an error reply, which Xlib's default handler would turn into the death of this process.
+	struct ToleratesBadAtom {
+		XErrorHandler before;
+		static int handle(Display*, XErrorEvent* e) { return e->error_code == BadAtom ? 0 : 1; }
+		ToleratesBadAtom() : before(XSetErrorHandler(&ToleratesBadAtom::handle)) {}
+		~ToleratesBadAtom() { XSetErrorHandler(before); }
+	} toleratesBadAtom;
 	int ran = 0;
 	for (const char* letter : { "C", "D" }) {
 		const std::string stem = std::string("FEATHERS_MODDISPLAY_GUEST_") + letter;
@@ -10278,7 +10358,7 @@ TEST_CASE("param-mod-display end to end: an outside plugin's routed dial follows
 		}
 		++ran;
 		CAPTURE(g.pathVariable);
-		const uint32_t bindId = frameworkParamHash(g.bindParam.c_str());
+		const uint32_t bindId = outsideParamId(g.bindParam);
 		hosting::setOfferOptInDisplayForTest(true);
 		rampLog().clear();
 		EditorRig rig(path);
@@ -10435,6 +10515,14 @@ TEST_CASE("closing a plugin's frame waits for a plugin whose gui.destroy only as
 TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the reach and the glow, gives the pick and the drag to the host while assigning, keeps its own hand without an assign, and is the same on a host without the extension") {
 	XClient x;
 	REQUIRE_DISPLAY(x);
+	// A host that embeds a JUCE plugin lives with its harmless BadAtom (a window-manager atom the display never had): an editor's own
+	// property query for it is an error reply, which Xlib's default handler would turn into the death of this process.
+	struct ToleratesBadAtom {
+		XErrorHandler before;
+		static int handle(Display*, XErrorEvent* e) { return e->error_code == BadAtom ? 0 : 1; }
+		ToleratesBadAtom() : before(XSetErrorHandler(&ToleratesBadAtom::handle)) {}
+		~ToleratesBadAtom() { XSetErrorHandler(before); }
+	} toleratesBadAtom;
 	int ran = 0;
 	for (const char* letter : { "C", "D" }) {
 		const std::string stem = std::string("FEATHERS_MODDISPLAY_GUEST_") + letter;
@@ -10449,9 +10537,13 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 			MESSAGE("SKIPPED ", g.pathVariable, ": set it to a plugin built with the guest side, and ", g.specVariable, " to its spec");
 			continue;
 		}
-		const uint32_t bindId = frameworkParamHash(g.bindParam.c_str());
-		const uint32_t otherId = frameworkParamHash(g.otherParam.c_str());
+		const uint32_t bindId = outsideParamId(g.bindParam);
+		const uint32_t otherId = outsideParamId(g.otherParam);
 		for (const double scale : { 1.0, 1.75 }) {
+			// An editor taller than the venue's display cannot be shown at 1.75: `FEATHERS_MODDISPLAY_ONE_SCALE` runs the first pass only.
+			if (scale != 1.0 && std::getenv("FEATHERS_MODDISPLAY_ONE_SCALE") != nullptr) {
+				continue;
+			}
 			CAPTURE(g.pathVariable);
 			CAPTURE(scale);
 			++ran;
@@ -10484,6 +10576,7 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 			const auto beat = [&] {
 				runBlock(rig.chain, 64); // a block, so the plugin's parameter events reach it as a host's would
 				rig.pump();
+				fireOuterTimers(rig);
 				service(rig.chain, rig.lane);
 				rig.chain.bridge()->drain();
 				std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -10525,8 +10618,27 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 				return got.size() >= want;
 			};
 
+			// AN EDITOR THAT SHOWS ITS CONTROL ONLY AFTER A CLICK (a pane picked from a row of tabs) says where, in logical pixels: the click is made once, before anything is read or photographed.
+			if (const char* click = std::getenv((stem + "_PRECLICK").c_str()); click != nullptr) {
+				double cx = 0.0, cy = 0.0;
+				REQUIRE(std::sscanf(click, "%lf,%lf", &cx, &cy) == 2);
+				hand.drag(static_cast<int>(cx * scale), static_cast<int>(cy * scale), 0);
+				for (int i = 0; i < 40; ++i) {
+					beat();
+				}
+			}
+
 			// AT REST: a quiet record, and a photograph to compare.
 			optin_param_mod_display r = waitRead(bindId, [](const optin_param_mod_display&) { return true; });
+			// WHAT THE EDITOR READ, shown only when a check below fails: a dial that was never read is not the parameter the spec names.
+			INFO("the parameters the editor read: ", [&] {
+				const std::lock_guard<std::mutex> held(lock);
+				std::string ids;
+				for (const auto& entry : seen) {
+					ids += std::to_string(entry.first) + " ";
+				}
+				return ids;
+			}());
 			CHECK(r.flags == 0u);
 			CHECK(r.host_control == -1);
 			for (int i = 0; i < 80; ++i) {
@@ -10658,9 +10770,16 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 			const Window guest = guestWindowIn(x.display, rig.frame()->contentWindow());
 			REQUIRE(guest != 0);
 			std::shared_ptr<void> assign = fx::plugin::holdAssign(rig.storage); // an assign the editor must not be able to see
+			// THE PANE the editor shows only after a click (`<stem>_PRECLICK`, logical pixels) is picked here too, in this editor and in the other build's below.
+			double clickX = -1.0, clickY = -1.0;
+			if (const char* click = std::getenv((stem + "_PRECLICK").c_str()); click != nullptr) {
+				REQUIRE(std::sscanf(click, "%lf,%lf", &clickX, &clickY) == 2);
+				Hand { x.display, guest }.drag(static_cast<int>(clickX), static_cast<int>(clickY), 0);
+			}
 			for (int i = 0; i < 60; ++i) {
 				runBlock(rig.chain, 64);
 				rig.pump();
+				fireOuterTimers(rig);
 				service(rig.chain, rig.lane);
 				std::this_thread::sleep_for(std::chrono::milliseconds(5));
 			}
@@ -10682,6 +10801,7 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 			for (int i = 0; i < 200 && after == before; ++i) {
 				runBlock(rig.chain, 64);
 				rig.pump();
+				fireOuterTimers(rig);
 				service(rig.chain, rig.lane);
 				std::this_thread::sleep_for(std::chrono::milliseconds(5));
 				REQUIRE(params->get_value(rig.plugin, bindId, &after));
@@ -10697,9 +10817,13 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 				REQUIRE(fx::plugin::openEditor(other.storage, 0, 1.0));
 				const Window w2 = guestWindowIn(x.display, other.frame()->contentWindow());
 				REQUIRE(w2 != 0);
+				if (clickX >= 0.0) {
+					Hand { x.display, w2 }.drag(static_cast<int>(clickX), static_cast<int>(clickY), 0);
+				}
 				for (int i = 0; i < 60; ++i) {
 					runBlock(other.chain, 64);
 					other.pump();
+					fireOuterTimers(other);
 					service(other.chain, other.lane);
 					std::this_thread::sleep_for(std::chrono::milliseconds(5));
 				}
@@ -10712,7 +10836,8 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 		}
 		if (const char* id = std::getenv(g.idVariable); id != nullptr && std::getenv(g.baseVariable) != nullptr) {
 			// PLATFORM-NEUTRAL: two renders compared with each other on one machine, not a golden value.
-			CHECK(renderHash(path, id) == renderHash(std::getenv(g.baseVariable), id));
+			const bool expectSound = std::getenv((stem + "_SILENT").c_str()) == nullptr;
+			CHECK(renderHash(path, id, expectSound) == renderHash(std::getenv(g.baseVariable), id, expectSound));
 		}
 		hosting::setOfferOptInDisplayForTest(true);
 	}

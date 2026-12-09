@@ -98,6 +98,8 @@ public:
 	static constexpr float kBoxHeight = 34.0f;
 	static constexpr float kBoxGap = 4.0f;
 	static constexpr float kPolyWidth = 46.0f;
+	/// THE WIDTH THE CARD ASKS OF A RACK LANE (no warp column there): the head (24), the card's two pads and four pitch boxes of `kMinPitchBox` with their gaps.
+	static constexpr float kRackWidth = 24.0f + 2.0f * 10.0f + 4.0f * 46.0f + 3.0f * 4.0f;
 	/// THE NARROWEST A PITCH BOX SHOWS ITS CAPTION AND VALUE IN: below it the four stand two by two.
 	static constexpr float kMinPitchBox = 46.0f;
 	static constexpr float kKnobDiameter = Knob::kEngineRailDiameter;

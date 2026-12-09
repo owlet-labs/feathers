@@ -5562,6 +5562,37 @@ TEST_CASE("backlog KR: in the rack, the filter's arrows, its type menu and its p
 	}
 }
 
+TEST_CASE("fm: a capture of the Oscillator and the Wavetable cards in the rack lane (FEATHERS_FM_CAPTURE_DIR names where; unset, nothing is written)") {
+	const char* dir = std::getenv("FEATHERS_FM_CAPTURE_DIR");
+	if (dir == nullptr) {
+		return;
+	}
+	Fixture f;
+	REQUIRE(f.add("fmsrc") != kNoInstance);
+	REQUIRE(f.add("wavetable") != kNoInstance);
+	f.editor.syncCards();
+	const int w = rack::RackEditor::kWidth;
+	const int h = kEditorHeight;
+	visage::ApplicationEditor app;
+	app.setBounds(0, 0, w, h);
+	app.addChild(&f.editor);
+	f.editor.setBounds(0, 0, w, h);
+	f.editor.resized();
+	app.setWindowless(w, h);
+	if (!visage::Renderer::instance().supported()) {
+		MESSAGE("SKIP no renderer");
+		app.removeChild(&f.editor);
+		return;
+	}
+	for (int i = 0; i < 4; ++i) {
+		app.redrawAll();
+		app.drawWindow();
+	}
+	const visage::Screenshot& shot = app.takeScreenshot();
+	shot.save(std::string(dir) + "/rack_fm_cards.png");
+	app.removeChild(&f.editor);
+}
+
 // ---------------------------------------------------------------------------------------------
 // BACKLOG KQ: Smooth Shaper's controls clipped off the bottom of its card in the rack.
 // The rack hands every card `min(kCardUnitHeight, lane)` of height and asks it for a WIDTH; a card that lays

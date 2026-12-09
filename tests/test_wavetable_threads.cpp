@@ -28,6 +28,7 @@
 #include "dsp/wavetable_builtin.h"
 #include "fx/fmrack/fm_rack_types.h"
 #include "fx/wavetable/wavetable_types.h"
+#include "fx/wavetable/wavetable_user.h"
 #include "plugin/editor_lanes.h"
 #include "plugin/gui_bridge.h"
 #include "plugin/synth.h"
@@ -35,6 +36,7 @@
 #include "rack/rack_bridge.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <new>
@@ -236,6 +238,48 @@ TEST_CASE("wavetable threads: (2) a patch holding a Wavetable loads on the messa
 	CHECK(gAudioBuilds.load() == 0); // the load is the message thread's
 	CHECK(gCalls.load() >= 1);       // and it did prepare the Wavetable (ensureBuiltins was reached)
 	rig.render(24);
+	expectAudioRoadClean();
+	CHECK(gAudioAllocs.load() == 0);
+	wavetable::setBuildObserverForTest(nullptr);
+}
+
+TEST_CASE("wavetable threads: (5) an imported table posted while blocks run is adopted at the drain, a swap and a clear after it too: no allocation and no build on the audio road") {
+	REQUIRE(wavetable::builtinSet(0) == nullptr);
+	wavetable::setBuildObserverForTest(&observe);
+	Rig rig;
+	rack::RackBridge* lane = rig.lane(1);
+	lane->removeDevice(lane->deviceAtPosition(0)); // the lane's Oscillator: the Wavetable is its sound-maker
+	lane->drain();
+	const DeviceInstanceId id = rig.addWavetable(1);
+	lane->setField(id, static_cast<size_t>(fx::wavetable::Param::Table), static_cast<float>(fx::wavetable::kImportedTable));
+	lane->drain();
+	rig.publish();
+	rig.synth.noteOn(0, 57, 57, 1.0);
+	rig.render(8); // sounding already, on "Imported" with nothing imported: silence
+	rack::RackEngine& engine = fx::fmrack::laneOf(rig.surface, 1)->engine();
+	const size_t at = engine.deviceAtPosition(0);
+	REQUIRE(at != rack::RackEngine::kNoSlot);
+	void* const dev = engine.slotAtLane(at).storage.get();
+	const auto frames = [](float amount) {
+		std::vector<float> f(static_cast<size_t>(3) * 2048);
+		for (size_t i = 0; i < f.size(); ++i) {
+			f[i] = amount * static_cast<float>(std::sin(2.0 * 3.14159265358979323846 * static_cast<double>(i % 2048) / 2048.0 * static_cast<double>(1 + i / 2048)));
+		}
+		return f;
+	};
+	reset();
+	const std::vector<float> a = frames(0.5f), b = frames(0.3f);
+	REQUIRE(fx::wavetable::importFrames(dev, a.data(), 3, "a").ok); // the message thread's
+	const TableSet* setA = fx::wavetable::importedSetForTest(dev);
+	rig.render(8); // the drain adopts it
+	CHECK(fx::wavetable::adoptedTable(dev) == setA);
+	REQUIRE(fx::wavetable::importFrames(dev, b.data(), 3, "b").ok); // a swap under held notes
+	const TableSet* setB = fx::wavetable::importedSetForTest(dev);
+	rig.render(8);
+	CHECK(fx::wavetable::adoptedTable(dev) == setB);
+	fx::wavetable::clearImported(dev);
+	rig.render(8);
+	CHECK(fx::wavetable::adoptedTable(dev) == nullptr);
 	expectAudioRoadClean();
 	CHECK(gAudioAllocs.load() == 0);
 	wavetable::setBuildObserverForTest(nullptr);

@@ -2277,3 +2277,31 @@ TEST_CASE("fm warp: the card's wave picture shows Hard sync (a read restarting 1
 	CHECK(synced != plain);
 	CHECK(flipped != plain);
 }
+
+TEST_CASE("fm card: the Stack boxes are the editor's road to the keys: a value set through the box's own control is the lane's Count, Detune and Spread, which the oscillator's slot carries as its parts") {
+	FmFixture f;
+	feathers::ui::FmSourceCard* card = f.card(0);
+	const fs::Param keys[3] = { fs::Param::StackCount, fs::Param::StackDetune, fs::Param::StackSpread };
+	const double set[3] = { 4.0, 31.0, 0.6 };
+	for (size_t i = 0; i < 3; ++i) {
+		REQUIRE(card->stackBoxForTest(i) != nullptr);
+		device::Modulatable& control = card->stackBoxForTest(i)->control();
+		control.beginGesture();
+		control.setValue(set[i]);
+		control.endGesture();
+	}
+	f.head.lane(0)->drain();
+	const DeviceInstanceId source = f.head.source(0);
+	fs::Row row {};
+	for (size_t i = 0; i < row.size(); ++i) {
+		row[i] = f.head.lane(0)->fieldAt(source, i);
+	}
+	for (size_t i = 0; i < 3; ++i) {
+		CAPTURE(i);
+		CHECK(std::abs(static_cast<double>(row[static_cast<size_t>(keys[i])]) - set[i]) < 1.0e-5);
+	}
+	const fmx::SlotControls c = fs::slotControlsOf(fs::stateOf(row, row.size()));
+	CHECK(c.parts == 4);
+	CHECK(c.detuneCents == doctest::Approx(31.0f));
+	CHECK(c.spread == doctest::Approx(0.6f));
+}

@@ -54,6 +54,8 @@ Settings stateOf(const Row& row, size_t fieldsPresent) {
 	s.table = choiceOr(row, fieldsPresent, Param::Table);
 	s.position = rangedOr(row, fieldsPresent, Param::Position);
 	s.poly = fieldOr(row, fieldsPresent, Param::Poly) >= 0.5f;
+	s.ratioNum = choiceOr(row, fieldsPresent, Param::RatioNum);
+	s.ratioDen = choiceOr(row, fieldsPresent, Param::RatioDen);
 	for (size_t w = 0; w < fmsource::kWarpSlots; ++w) {
 		const size_t at = static_cast<size_t>(Param::Warp1Type) + 4 * w;
 		s.warp[w].type = choiceOr(row, fieldsPresent, static_cast<Param>(at));
@@ -75,6 +77,8 @@ Row rowOf(const Settings& s) {
 	row[static_cast<size_t>(Param::Table)] = static_cast<float>(s.table);
 	row[static_cast<size_t>(Param::Position)] = s.position;
 	row[static_cast<size_t>(Param::Poly)] = s.poly ? 1.0f : 0.0f;
+	row[static_cast<size_t>(Param::RatioNum)] = static_cast<float>(s.ratioNum);
+	row[static_cast<size_t>(Param::RatioDen)] = static_cast<float>(s.ratioDen);
 	for (size_t w = 0; w < fmsource::kWarpSlots; ++w) {
 		const size_t at = static_cast<size_t>(Param::Warp1Type) + 4 * w;
 		row[at] = static_cast<float>(s.warp[w].type);

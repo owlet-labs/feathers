@@ -32,6 +32,8 @@ namespace feathers::fx::wavetable {
 	o.pitchOct = s.pitchOct;
 	o.pitchSemi = s.pitchSemi;
 	o.warp = s.warp;
+	o.ratioNum = s.ratioNum;
+	o.ratioDen = s.ratioDen;
 	return o;
 }
 

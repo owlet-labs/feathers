@@ -239,7 +239,7 @@ fmx::SlotControls tableSlot(const wtd::Settings& s) {
 	a.table = feathers::wavetable::builtinSet(s.table);
 	a.tableSerial = a.table->buildSerial();
 	a.position = s.position;
-	a.coarseSemitones = s.coarse + static_cast<float>(12 * s.pitchOct + s.pitchSemi);
+	a.coarseSemitones = static_cast<float>(static_cast<double>(s.coarse) + static_cast<double>(12 * s.pitchOct + s.pitchSemi) + (s.ratioNum == s.ratioDen ? 0.0 : 12.0 * std::log2(static_cast<double>(s.ratioNum) / static_cast<double>(s.ratioDen))));
 	a.fineCents = s.fine;
 	a.level = s.level;
 	return a;
@@ -546,4 +546,128 @@ TEST_CASE("wavetable device: switched off it is exact silence") {
 	on.seatWavetable(0, wtd::Settings {});
 	const std::vector<float> sound = on.play(0, 57.0f, kTotal, 64);
 	CHECK(maxDiff(sound, out) > 0.1);
+}
+
+namespace {
+
+/// THE FREQUENCY OF A SIGNAL, from its rising zero crossings (each placed by linear interpolation) over many cycles: (crossings - 1) over the time from the first to the last.
+double heardHz(const std::vector<float>& x, size_t from) {
+	double first = -1.0, last = -1.0;
+	size_t count = 0;
+	for (size_t i = from + 1; i < x.size(); ++i) {
+		if (x[i - 1] < 0.0f && x[i] >= 0.0f) {
+			const double t = static_cast<double>(i - 1) + static_cast<double>(-x[i - 1]) / static_cast<double>(x[i] - x[i - 1]);
+			if (count == 0) {
+				first = t;
+			}
+			last = t;
+			++count;
+		}
+	}
+	return count < 2 ? 0.0 : static_cast<double>(count - 1) * kRate / (last - first);
+}
+
+} // namespace
+
+TEST_CASE("wavetable device: the harmonic ratio multiplies the frequency: 3/2, 2/3 and 31/17 at C3, measured by zero crossings") {
+	const double f0 = hzOf(48.0f);
+	struct Case {
+		int num, den;
+	};
+	for (const Case& c : { Case { 3, 2 }, Case { 2, 3 }, Case { 31, 17 } }) {
+		INFO(c.num, "/", c.den);
+		Holder h;
+		wtd::Settings s; // Shapes, frame 0: a sine
+		s.ratioNum = c.num;
+		s.ratioDen = c.den;
+		h.seatWavetable(0, s);
+		const std::vector<float> x = h.play(0, 48.0f, 48000, 64);
+		const double want = f0 * static_cast<double>(c.num) / static_cast<double>(c.den);
+		const double heard = heardHz(x, 2048);
+		CHECK(std::fabs(heard / want - 1.0) < 1e-5);
+		std::printf("RATIO %d/%d: heard %.5f Hz, wanted %.5f Hz, error %.2e\n", c.num, c.den, heard, want, heard / want - 1.0);
+		// NOT VACUOUS: the note's own frequency is not what is heard.
+		CHECK(std::fabs(heard / f0 - 1.0) > 0.1);
+	}
+}
+
+TEST_CASE("wavetable device: ratio 1/1, and any equal pair, is the plain slot to the bit") {
+	Holder plain;
+	plain.seatWavetable(0, wtd::Settings {});
+	const std::vector<float> base = plain.play(0, 57.0f, kTotal, 64);
+	for (int n : { 1, 5, 32 }) {
+		INFO(n, "/", n);
+		Holder h;
+		wtd::Settings s;
+		s.ratioNum = n;
+		s.ratioDen = n;
+		h.seatWavetable(0, s);
+		const std::vector<float> x = h.play(0, 57.0f, kTotal, 64);
+		CHECK(std::memcmp(x.data(), base.data(), x.size() * sizeof(float)) == 0);
+	}
+}
+
+TEST_CASE("wavetable device: ratio 8/1 on a high note is the kernel at the multiplied frequency, and its mip is the one for it") {
+	const float pitch = 84.0f; // C6, about 1046 Hz; times 8 is about 8.4 kHz
+	Holder h;
+	wtd::Settings s;
+	s.table = 2; // Spectral Tilt: rich in partials
+	s.position = 0.2f;
+	s.ratioNum = 8;
+	s.ratioDen = 1;
+	h.seatWavetable(0, s);
+	const std::vector<float> got = h.play(0, pitch, kTotal, 64);
+	Expect e;
+	e.slot = { tableSlot(s), off(), off(), off() };
+	CHECK(maxDiff(got, kernel(e, pitch)) < 1e-5);
+	// THE MIP is the kernel's for 8 x the note.
+	fmx::Controls c;
+	for (fmx::SlotControls& slot : c.slot) {
+		slot = off();
+	}
+	c.slot[0] = tableSlot(s);
+	fmx::Voice v;
+	v.setSampleRate(kRate);
+	v.setControls(c);
+	v.noteOn(hzOf(pitch), 7);
+	std::vector<float> out(64);
+	v.renderMono(out.data(), 32);
+	CHECK(v.mipForTest(0) == feathers::shapesMipFor(hzOf(pitch) * 8.0, kRate));
+	CHECK(v.mipForTest(0) > feathers::shapesMipFor(hzOf(pitch), kRate)); // the multiplied frequency needs a duller mip than the note
+}
+
+TEST_CASE("wavetable device: a PM sender at ratio 3/1 modulates its receiver as the kernel's slot at 3 x the pitch does") {
+	Holder h;
+	fs::Settings a;
+	a.warp[0] = { 1, 0.3f / fs::kWarpTypes[1].fullScale, fs::kWarpSourceLaneA + 1 };
+	h.seatOscillator(0, a);
+	wtd::Settings b;
+	b.table = 11; // Fold
+	b.position = 0.4f;
+	b.level = 0.0f;
+	b.ratioNum = 3;
+	b.ratioDen = 1;
+	h.seatWavetable(1, b);
+	const std::vector<float> got = h.play(0, 57.0f, kTotal, 64);
+	Expect e;
+	e.slot[0] = fs::slotControlsOf(a);
+	e.slot[1] = tableSlot(b);
+	e.slot[2] = off();
+	e.slot[3] = off();
+	e.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.3f;
+	CHECK(maxDiff(got, kernel(e, 57.0f)) < 1e-5);
+	// AND THE SAME WITH THE RATIO AS SEMITONES: 12 log2 3 in Coarse, as close as a float allows.
+	wtd::Settings semis = b;
+	semis.ratioNum = 1;
+	semis.ratioDen = 1;
+	semis.coarse = static_cast<float>(12.0 * std::log2(3.0));
+	Expect viaCoarse = e;
+	viaCoarse.slot[1] = tableSlot(semis);
+	CHECK(maxDiff(kernel(viaCoarse, 57.0f), kernel(e, 57.0f)) < 2e-3);
+	// NOT VACUOUS: at 1/1 the receiver hears something else.
+	wtd::Settings plain = b;
+	plain.ratioNum = 1;
+	Expect unity = e;
+	unity.slot[1] = tableSlot(plain);
+	CHECK(maxDiff(kernel(unity, 57.0f), kernel(e, 57.0f)) > 0.05);
 }

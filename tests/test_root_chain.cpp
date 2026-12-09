@@ -54,10 +54,41 @@
 #include <cstdint>
 #include <cmath>
 #include <cstring>
+#include <atomic>
+#include <cstdlib>
 #include <new>
 #include <vector>
 
 using namespace feathers;
+
+// THE AUDIO ROAD'S ALLOCATIONS: this binary counts what `operator new` is asked for while the test thread is inside a render call (`gAudio`), so a case can say that a change of Width allocates nothing.
+namespace {
+thread_local bool gAudio = false;
+std::atomic<long> gAudioAllocs { 0 };
+void* countedNew(std::size_t n) {
+	if (gAudio) {
+		gAudioAllocs.fetch_add(1, std::memory_order_relaxed);
+	}
+	void* p = std::malloc(n == 0 ? 1 : n);
+	if (p == nullptr) {
+		throw std::bad_alloc();
+	}
+	return p;
+}
+} // namespace
+void* operator new(std::size_t n) { return countedNew(n); }
+void* operator new[](std::size_t n) { return countedNew(n); }
+void* operator new(std::size_t n, std::align_val_t) { return countedNew(n); }
+void* operator new[](std::size_t n, std::align_val_t) { return countedNew(n); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+void operator delete(void* p, std::align_val_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::align_val_t) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t, std::align_val_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { std::free(p); }
+#include "nothrow_new_forwarding.h"
 
 namespace {
 
@@ -400,6 +431,12 @@ struct Road {
 	double spread = 0.0;
 	float master = 1.0f; // the holder's Master, when fourSlots sets it
 	float width = 0.7f; // the holder's Width, when fourSlots sets it
+	bool pair = false; // two oscillators only: A a sine carrier in the mix, B a sine modulator (level 0) heard by A as PM, C and D off; Width as `width`
+	float pairAmount = 0.2f; // A's PM amount from B (an index of four cycles at 1)
+	float bPhase = 0.0f; // B's start phase in cycles; 0.5 turns the modulator over exactly
+	std::vector<std::pair<int, float>> widthAt; // Width changes at host frames (a multiple of `block`), through the holder's own control
+	std::vector<const char*> outerTags; // devices added to the main FX lane after the holder, each set Poly on where it has the control
+	int countFrom = -1; // from this host frame the renders are counted for audio-thread allocations (`Heard::allocs`), -1 never
 	bool fourSlots = false; // all four oscillators sound, with routes between them, and Width up
 	std::vector<int> notes { 57 };
 	int eqLanes = 0; // bit i: a flat EQ after oscillator i's source
@@ -421,6 +458,8 @@ struct Road {
 
 struct Heard {
 	std::vector<float> left, right;
+	std::vector<char> stereoChunk; // the synth's chunk choice after each render call (the last chunk of the call)
+	long allocs = 0;
 };
 
 Heard throughTheSynth(const Road& road) {
@@ -442,12 +481,19 @@ Heard throughTheSynth(const Road& road) {
 	if (road.oscillatorInFxLane) {
 		(void)bridge.addFxDevice(fx::fmsource::kTraits.tag);
 	}
+	for (const char* tag : road.outerTags) {
+		const size_t at = bridge.addFxDevice(tag);
+		REQUIRE(at != kNoPosition);
+		if (std::string(tag) == fx::filter::kTraits.tag) {
+			bridge.setDeviceControl(bridge.fxDeviceAt(at), static_cast<size_t>(fx::filter::Param::Poly), 1.0f);
+		}
+	}
 	(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
 	(void)publishEditorLanes(bridge, params, synth);
 	const DeviceInstanceId head = bridge.rootDevice();
 	void* surface = bridge.fxBodies().surfaceOf(head);
 	REQUIRE(surface != nullptr);
-	if (road.fourSlots) {
+	if (road.fourSlots || road.pair) {
 		std::array<fsrc::Settings, 4> lane {};
 		lane[0].saw = 1.0f;
 		lane[0].level = 0.6f;
@@ -457,6 +503,15 @@ Heard throughTheSynth(const Road& road) {
 		lane[2].level = 0.1f;
 		lane[3].kind = static_cast<int>(fsrc::Kind::Sub);
 		lane[3].level = 0.3f;
+		if (road.pair) {
+			lane = {};
+			lane[0].level = 1.0f;
+			lane[1].coarse = 12.0f;
+			lane[1].level = 0.0f;
+			lane[1].phase = road.bPhase;
+			lane[2].enabled = false;
+			lane[3].enabled = false;
+		}
 		for (size_t i = 0; i < 4; ++i) {
 			rack::RackBridge* inner = fr::laneOf(surface, i)->bridge();
 			const DeviceInstanceId source = inner->deviceAtPosition(0);
@@ -476,10 +531,15 @@ Heard throughTheSynth(const Road& road) {
 			inner->setField(source, first + 2, static_cast<float>(fsrc::kWarpSourceLaneA + from));
 			inner->drain();
 		};
-		warp(0, 0, 1, 0.15f, 1);
-		warp(0, 1, 2, 0.3f, 2);
-		warp(1, 0, 1, 0.05f, 2);
-		warp(1, 1, 3, 0.3f, 3);
+		if (road.pair) {
+			warp(0, 0, 1, road.pairAmount, 1);
+		}
+		else {
+			warp(0, 0, 1, 0.15f, 1);
+			warp(0, 1, 2, 0.3f, 2);
+			warp(1, 0, 1, 0.05f, 2);
+			warp(1, 1, 3, 0.3f, 3);
+		}
 		bridge.setDeviceControl(head, static_cast<size_t>(fr::Param::Width), road.width);
 		bridge.setDeviceControl(head, static_cast<size_t>(fr::Param::Master), road.master);
 		(void)publishEditorLanes(bridge, params, synth); // the holder's own controls reach the synth through this publish
@@ -548,7 +608,19 @@ Heard throughTheSynth(const Road& road) {
 	const auto render = [&](int frames) {
 		for (int at = 0; at < frames; at += road.block) {
 			const int n = std::min(road.block, frames - at);
+			const int frame = static_cast<int>(out.left.size());
+			for (const auto& [when, w] : road.widthAt) {
+				if (when == frame) {
+					bridge.setDeviceControl(head, static_cast<size_t>(fr::Param::Width), w);
+					(void)publishEditorLanes(bridge, params, synth);
+				}
+			}
+			const long before = gAudioAllocs.load();
+			gAudio = road.countFrom >= 0 && frame >= road.countFrom;
 			synth.render(l.data(), r.data(), n);
+			gAudio = false;
+			out.allocs += gAudioAllocs.load() - before;
+			out.stereoChunk.push_back(synth.lastChunkStereoForTest() ? 1 : 0);
 			out.left.insert(out.left.end(), l.begin(), l.begin() + n);
 			out.right.insert(out.right.end(), r.begin(), r.begin() + n);
 		}
@@ -1935,52 +2007,202 @@ TEST_CASE("fm engine: the synth-wide stack (count 4, detune, spread) changes no 
 	CHECK(plain.maxDiff > 0.01 * plain.peakA); // the control: the same stack change is audible without FM
 }
 
-TEST_CASE("fm engine: Width at the holder, with PM/AM/RM routes between four slots, renders MONO: L equals R exactly and the left ear is unchanged") {
-	Road base;
-	base.fourSlots = true;
-	base.notes = { 48 };
-	base.held = 24000;
-	base.released = 0;
-	base.width = 0.0f;
-	Road wide = base;
-	wide.width = 1.0f;
-	const Heard narrow = throughTheSynth(base);
-	const Heard full = throughTheSynth(wide);
-	const auto stats = [](const Heard& h, double& lr, double& pl, double& pr, double& rl, double& rr) {
-		double sl = 0.0, sr = 0.0;
-		lr = pl = pr = 0.0;
-		for (size_t i = 0; i < h.left.size(); ++i) {
-			lr = std::max(lr, static_cast<double>(std::abs(h.left[i] - h.right[i])));
-			pl = std::max(pl, static_cast<double>(std::abs(h.left[i])));
-			pr = std::max(pr, static_cast<double>(std::abs(h.right[i])));
-			sl += static_cast<double>(h.left[i]) * h.left[i];
-			sr += static_cast<double>(h.right[i]) * h.right[i];
+namespace {
+
+double peakOf(const std::vector<float>& x, size_t from = 0, size_t to = SIZE_MAX) {
+	double p = 0.0;
+	for (size_t i = from; i < x.size() && i < to; ++i) {
+		p = std::max(p, static_cast<double>(std::abs(x[i])));
+	}
+	return p;
+}
+
+/// THE LARGEST DIFFERENCE between two renders over [from, to).
+double maxDiff(const std::vector<float>& a, const std::vector<float>& b, size_t from = 0, size_t to = SIZE_MAX) {
+	double d = 0.0;
+	for (size_t i = from; i < a.size() && i < b.size() && i < to; ++i) {
+		d = std::max(d, static_cast<double>(std::abs(a[i] - b[i])));
+	}
+	return d;
+}
+
+/// THE LARGEST STEP between neighbouring samples over [from, to).
+double maxStep(const std::vector<float>& x, size_t from, size_t to) {
+	double d = 0.0;
+	for (size_t i = std::max<size_t>(from, 1); i < x.size() && i < to; ++i) {
+		d = std::max(d, static_cast<double>(std::abs(x[i] - x[i - 1])));
+	}
+	return d;
+}
+
+[[maybe_unused]] uint64_t fnv(const Heard& h) {
+	uint64_t x = 1469598103934665603ull;
+	for (const std::vector<float>* c : { &h.left, &h.right }) {
+		for (const float f : *c) {
+			uint32_t bits = 0;
+			std::memcpy(&bits, &f, sizeof bits);
+			x = (x ^ bits) * 1099511628211ull;
 		}
-		rl = std::sqrt(sl / static_cast<double>(h.left.size()));
-		rr = std::sqrt(sr / static_cast<double>(h.right.size()));
-	};
-	double lr0, pl0, pr0, rl0, rr0, lr1, pl1, pr1, rl1, rr1;
-	stats(narrow, lr0, pl0, pr0, rl0, rr0);
-	stats(full, lr1, pl1, pr1, rl1, rr1);
-	double leftDiff = 0.0;
-	for (size_t i = 0; i < narrow.left.size(); ++i) {
-		leftDiff = std::max(leftDiff, static_cast<double>(std::abs(narrow.left[i] - full.left[i])));
 	}
-	MESSAGE("Width 0: max|L-R| " << lr0 << ", peak L " << pl0 << " R " << pr0 << ", rms L " << rl0 << " R " << rr0);
-	MESSAGE("Width 1: max|L-R| " << lr1 << ", peak L " << pl1 << " R " << pr1 << ", rms L " << rl1 << " R " << rr1);
-	MESSAGE("max|left(Width 0) - left(Width 1)| " << leftDiff);
-	REQUIRE(pl0 > 0.02);
-	CHECK(lr0 == 0.0); // Width 0 is mono
-	CHECK(lr1 == 0.0); // Width max is still mono through the synth
-	CHECK(leftDiff == 0.0);
-	// Not vacuous: a holder control set the same way does reach the sound (Master 0.5 halves the peak), so Width arrived too.
-	Road quiet = wide;
-	quiet.master = 0.5f;
-	const Heard half = throughTheSynth(quiet);
-	double peakHalf = 0.0;
-	for (const float x : half.left) {
-		peakHalf = std::max(peakHalf, static_cast<double>(std::abs(x)));
+	return x;
+}
+
+size_t countTrue(const std::vector<char>& v, size_t from, size_t to) {
+	size_t n = 0;
+	for (size_t i = from; i < v.size() && i < to; ++i) {
+		n += v[i] != 0 ? 1u : 0u;
 	}
-	MESSAGE("Width 1, Master 0.5: peak L " << peakHalf);
-	CHECK(peakHalf == doctest::Approx(0.5 * pl1).epsilon(0.01));
+	return n;
+}
+
+/// THE PAIR ROAD at 64-sample calls: A a sine carrier with PM from B (an index of 0.8 cycles), a note held.
+Road pairRoad(float width) {
+	Road r;
+	r.pair = true;
+	r.notes = { 57 };
+	r.block = 64;
+	r.held = 8192;
+	r.released = 0;
+	r.width = width;
+	return r;
+}
+
+} // namespace
+
+TEST_CASE("fm width: at Width 0 the voices keep the mono road in every chunk, L equals R exactly, and nothing allocates") {
+	Road road = pairRoad(0.0f);
+	road.countFrom = 1024;
+	const Heard h = throughTheSynth(road);
+	REQUIRE(peakOf(h.left) > 0.05);
+	CHECK(countTrue(h.stereoChunk, 0, h.stereoChunk.size()) == 0u);
+	CHECK(maxDiff(h.left, h.right) == 0.0);
+	CHECK(h.allocs == 0);
+#if defined(__linux__) && defined(__x86_64__)
+	// THE MONO ROAD'S SAMPLES, pinned to what the tree before this change rendered for the same road (the hash was taken with the stereo request switched off, which is that tree's behaviour).
+	CHECK(fnv(h) == 11235304507045790655ull);
+#endif
+}
+
+TEST_CASE("fm width: at Width 1 the right ear's modulator is turned over — by value, against the same road with the modulator turned over by a half-cycle start phase — and the left ear is the Width 0 render") {
+	const Heard w0 = throughTheSynth(pairRoad(0.0f));
+	Road flipped = pairRoad(0.0f);
+	flipped.bPhase = 0.5f; // B's sine turned over: A's PM index reads as negated
+	const Heard turned = throughTheSynth(flipped);
+	const Heard w1 = throughTheSynth(pairRoad(1.0f));
+	const double peak = peakOf(w0.left, 2048);
+	REQUIRE(peak > 0.05);
+	const double leftDiff = maxDiff(w1.left, w0.left);
+	const double rightDiff = maxDiff(w1.right, turned.left);
+	MESSAGE("peak " << peak << "; max|L(W1)-L(W0)| " << leftDiff << "; max|R(W1)-L(W0, B turned over)| " << rightDiff << "; max|R-L| at W1 " << maxDiff(w1.left, w1.right));
+	// A hash taken of the polarity's absolute value would only restate the kernel: the turned-over modulator reaches the carrier by another road (the modulator's own start phase), so equal samples mean the right ear's index really is the negated one.
+	CHECK(leftDiff <= 1.0e-6 * peak);
+	CHECK(rightDiff <= 1.0e-4 * peak); // the sine table read at two phases half a cycle apart: interpolation error only
+	// NOT VACUOUS: the ears differ by much more than that, and so do the two modulator polarities at the left ear.
+	CHECK(maxDiff(w1.left, w1.right, 2048) > 0.2 * peak);
+	CHECK(maxDiff(w0.left, turned.left, 2048) > 0.2 * peak);
+	for (const char c : w1.stereoChunk) {
+		CHECK(c == 1);
+	}
+}
+
+TEST_CASE("fm width: at Width 0.5 the right ear's modulator polarity is zero, so the right ear is the carrier alone, and the mono sum of the ears is the carrier times cos of the modulation, within a stated bound") {
+	const Heard half = throughTheSynth(pairRoad(0.5f));
+	Road bare = pairRoad(0.0f);
+	bare.pairAmount = 0.0f; // no FM at all: the carrier alone
+	const Heard carrier = throughTheSynth(bare);
+	const double peak = peakOf(carrier.left, 2048);
+	REQUIRE(peak > 0.05);
+	MESSAGE("max|R(W0.5) - carrier| " << maxDiff(half.right, carrier.left));
+	CHECK(maxDiff(half.right, carrier.left) <= 1.0e-4 * peak);
+	// THE MONO SUM AT WIDTH 1: (sin(t + x) + sin(t - x)) / 2 = sin(t) cos(x), x = 2 pi I sin(modulator), and 1 - cos(x) <= x^2 / 2. With a small index (amount 0.01: I = 0.04 cycles, x <= 0.2513) the sum is the carrier within 3.2 percent of its peak.
+	Road smallRoad = pairRoad(1.0f);
+	smallRoad.pairAmount = 0.01f;
+	const Heard small = throughTheSynth(smallRoad);
+	Road smallBare = pairRoad(0.0f);
+	smallBare.pairAmount = 0.0f;
+	const Heard smallCarrier = throughTheSynth(smallBare);
+	std::vector<float> mean(small.left.size());
+	for (size_t i = 0; i < mean.size(); ++i) {
+		mean[i] = 0.5f * (small.left[i] + small.right[i]);
+	}
+	const double bound = 0.5 * (2.0 * 3.14159265358979323846 * 0.04) * (2.0 * 3.14159265358979323846 * 0.04) * peak + 1.0e-4 * peak;
+	MESSAGE("mono sum: max|mean - carrier| " << maxDiff(mean, smallCarrier.left, 2048) << " against the bound " << bound);
+	CHECK(maxDiff(mean, smallCarrier.left, 2048) <= bound);
+	CHECK(maxDiff(small.left, small.right, 2048) > 0.0); // NOT VACUOUS: the ears do differ
+}
+
+TEST_CASE("fm width: the chunk is stereo exactly while Width is up and for the hangover after it, in 64-sample calls") {
+	Road road = pairRoad(0.0f);
+	road.widthAt = { { 1024, 0.8f }, { 4096, 0.0f } };
+	const Heard h = throughTheSynth(road);
+	const size_t block = 64;
+	const size_t hang = static_cast<size_t>(feathers::fmx::kRampMaxHost + feathers::fmx::kMaxHost);
+	const size_t calls = (hang + block - 1) / block; // the calls the hangover covers: it runs down by the frames of each
+	CHECK(countTrue(h.stereoChunk, 0, 1024 / block) == 0u); // before: mono
+	CHECK(countTrue(h.stereoChunk, 1024 / block, 4096 / block) == (4096 - 1024) / block); // while up: every call stereo
+	CHECK(countTrue(h.stereoChunk, 4096 / block, 4096 / block + calls) == calls); // the hangover
+	CHECK(countTrue(h.stereoChunk, 4096 / block + calls, h.stereoChunk.size()) == 0u); // then mono again
+}
+
+TEST_CASE("fm width: raised mid-note, the left ear is untouched, the right ear starts equal and arrives at the turned-over render with no step beyond the steady ones; lowered, it returns to the left with no jump when the stereo road ends") {
+	Road up = pairRoad(0.0f);
+	up.widthAt = { { 2048, 1.0f }, { 5120, 0.0f } };
+	up.countFrom = 1024;
+	const Heard h = throughTheSynth(up);
+	const Heard w0 = throughTheSynth(pairRoad(0.0f));
+	Road flipped = pairRoad(0.0f);
+	flipped.bPhase = 0.5f;
+	const Heard turned = throughTheSynth(flipped);
+	const double peak = peakOf(w0.left, 2048);
+	REQUIRE(peak > 0.05);
+	const size_t rampEnd = 2048 + 1024 + 64; // the ramp's longest, plus a call
+	// THE LEFT EAR is Width's own constant: the whole excursion leaves it as it was.
+	CHECK(maxDiff(h.left, w0.left) <= 1.0e-6 * peak);
+	// THE RIGHT EAR: equal to the left until the switch, then arriving at the turned-over carrier.
+	CHECK(maxDiff(h.right, h.left, 0, 2048) == 0.0);
+	CHECK(maxDiff(h.right, turned.left, rampEnd, 5120) <= 1.0e-4 * peak);
+	const double steady = std::max(maxStep(w0.left, 1024, 2048), maxStep(turned.left, 1024, 2048));
+	const double upStep = maxStep(h.right, 2040, rampEnd);
+	MESSAGE("steady max step " << steady << "; switch-up max step " << upStep);
+	CHECK(upStep <= 1.1 * steady);
+	// DOWN: the ears meet inside the hangover, and the chunk's turn to mono (the end of the hangover) steps nothing.
+	const size_t downEnd = 5120 + 1024 + 64;
+	CHECK(maxDiff(h.right, h.left, downEnd, h.right.size()) <= 1.0e-6 * peak);
+	const size_t hangEnd = 5120 + static_cast<size_t>(feathers::fmx::kRampMaxHost + feathers::fmx::kMaxHost);
+	const double downStep = maxStep(h.right, 5100, hangEnd + 256);
+	MESSAGE("switch-down max step " << downStep << "; hangover ends at frame " << hangEnd);
+	CHECK(downStep <= 1.1 * steady);
+	CHECK(h.allocs == 0); // nothing allocated inside a render, across both switches
+}
+
+TEST_CASE("fm width: a device after the holder (a Poly filter) and an EQ inside the lane do not click when the voice turns stereo mid-note and when it turns mono again") {
+	for (const bool outer : { true, false }) {
+		CAPTURE(outer);
+		const auto make = [&](float width) {
+			Road r = pairRoad(width);
+			if (outer) {
+				r.outerTags = { fx::filter::kTraits.tag };
+			}
+			else {
+				r.eqLanes = 1;
+			}
+			return r;
+		};
+		const Heard steadyWide = throughTheSynth(make(0.8f));
+		const Heard steadyMono = throughTheSynth(make(0.0f));
+		Road up = make(0.0f);
+		up.widthAt = { { 2048, 0.8f }, { 5120, 0.0f } };
+		const Heard h = throughTheSynth(up);
+		const double peak = peakOf(steadyMono.left, 2048);
+		REQUIRE(peak > 0.05);
+		const double steady = std::max(maxStep(steadyWide.right, 1024, 8192), maxStep(steadyMono.left, 1024, 8192));
+		const double up1 = maxStep(h.right, 2040, 2048 + 1088);
+		const double upL = maxStep(h.left, 2040, 2048 + 1088);
+		const double down = maxStep(h.right, 5100, 5120 + 1088 + 256);
+		MESSAGE((outer ? "filter after the holder" : "EQ in the lane") << ": steady step " << steady << ", up (right) " << up1 << ", up (left) " << upL << ", down (right) " << down);
+		CHECK(up1 <= 1.1 * steady);
+		CHECK(upL <= 1.1 * steady);
+		CHECK(down <= 1.1 * steady);
+		CHECK(maxDiff(h.left, steadyMono.left) <= 1.0e-4 * peak);
+	}
 }

@@ -3820,6 +3820,9 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 			}
 			const bool inside = ops.beginPerVoiceBlock(slot.storage.get()); // a device inside runs in the voice stage
 			const bool fanIn = fanOutEnabled_ && ops.fanOutInside != nullptr && ops.fanOutInside(slot.storage.get());
+			// A CONTAINER WHOSE VOICES NEED TWO EARS (the FM holder under Width) asks the host's chunk for a right channel; a fan-out runs over the
+			// shared stereo signal and asks nothing of the voice chunk, as a device's static trait does not.
+			anyPerVoiceStereo_ = anyPerVoiceStereo_ || (inside && ops.wantsStereoVoices != nullptr && ops.wantsStereoVoices(slot.storage.get()));
 			// ITS PLACE IN THE PLAN: after a bus device a container with Poly inside is a fan-out; at a voice-fed place one with a voice stage
 			// keeps it (Legacy); any other is a bus device, which collapses the voices.
 			slot.role = classify.next(shared ? (inside || fanIn ? Item::Poly : Item::Bus) : (inside ? Item::Legacy : Item::Bus));
@@ -4287,6 +4290,38 @@ const float* RackEngine::voiceRow(size_t slot, size_t voice, size_t* count) {
 		held.resolvedVoice[control] = varies ? resolveControl(held, *d, control, voice) : held.resolved[control];
 	}
 	return held.resolvedVoice.data();
+}
+
+const float* RackEngine::voiceRowR(size_t slot, size_t voice, size_t* count, device::ControlMask* live) {
+	if (slot >= slots_.size()) {
+		return nullptr;
+	}
+	Slot& held = slots_[slot];
+	const device::Descriptor* d = held.live_desc();
+	if (d == nullptr || held.resolvedR.empty() || !held.stereoLive.any()) {
+		return nullptr;
+	}
+	++rightPasses_;
+	*count = held.resolvedR.size();
+	if (live != nullptr) {
+		*live = held.stereoLive;
+	}
+	if (!held.anyPerVoiceInput || held.resolvedVoiceR.size() != held.resolvedR.size() || held.resolvedVoice.size() != held.resolved.size()) {
+		return held.resolvedR.data();
+	}
+	// THE LEFT ROW'S RULE (`resolveVoiceInto`): a control no stereo route reaches is its left; one that is takes its own per-voice right resolve when a per-voice input reaches it, the collapsed right ear otherwise.
+	for (size_t control = 0; control < held.resolvedR.size() && control < held.base.size(); ++control) {
+		bool varies = false;
+		if (control < held.inputs.size()) {
+			const InputRange range = held.inputs[control];
+			for (size_t i = range.first; !varies && i < static_cast<size_t>(range.first) + range.count && i < inputs_.size(); ++i) {
+				varies = inputs_[i].perVoice != nullptr;
+			}
+		}
+		const float left = varies ? resolveControl(held, *d, control, voice) : held.resolved[control];
+		held.resolvedVoiceR[control] = !held.stereoLive.test(control) ? left : varies ? resolveEar<true>(held, *d, control, voice) : held.resolvedR[control];
+	}
+	return held.resolvedVoiceR.data();
 }
 
 void RackEngine::applyVoiceGain(size_t voice, const float* gains, int frames) {

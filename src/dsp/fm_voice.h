@@ -198,6 +198,7 @@ public:
 
 private:
 	void decimateApart(size_t slot);
+	void adoptLeftHistory();
 	void refreshReceiver(int to);
 	/// THE MOST A SLOT'S TWO PHASE WARPS CAN SPEED ITS READ (their `speedUp`s multiplied), over the controls it ramps between; 1 where it has none.
 	[[nodiscard]] double warpSpeed(size_t slot, bool steady) const;

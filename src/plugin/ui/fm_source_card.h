@@ -130,6 +130,7 @@ public:
 	bool importTable(const std::string& path);
 	[[nodiscard]] FmImportChip* importChipForTest() const { return import_.get(); }
 	[[nodiscard]] SwitchChip* polyChipForTest() const { return poly_.get(); }
+	[[nodiscard]] SwitchChip* removeFundChipForTest() const { return remove_.get(); }
 	void mockForTest();
 	[[nodiscard]] Knob* positionKnobForTest() const { return wavetable_ ? phase_.get() : nullptr; }
 	/// THE FRAME THAT DRIVES THE DEVICE'S CONTROL `index`, on either card, or null.
@@ -173,8 +174,9 @@ private:
 	std::array<std::unique_ptr<ValueBox>, 4> pitch_;
 	std::array<std::unique_ptr<ValueBox>, 2> ratio_; ///< the harmonic ratio, numerator and denominator (none until the device has the keys)
 	std::array<size_t, 2> ratioAt_ { npos, npos };
+	std::unique_ptr<SwitchChip> remove_; ///< the Wavetable's Remove Fundamental switch, on the ratio row
 	static constexpr size_t npos = static_cast<size_t>(-1);
-	[[nodiscard]] float ratioRowHeight() const noexcept { return (ratio_[0] != nullptr || mock_ ? kBoxHeight + kBoxGap : 0.0f) + (mock_ ? kCellHeight + kRowGap : 0.0f); }
+	[[nodiscard]] float ratioRowHeight() const noexcept { return (ratio_[0] != nullptr || remove_ != nullptr || mock_ ? kBoxHeight + kBoxGap : 0.0f) + (mock_ ? kCellHeight + kRowGap : 0.0f); }
 	bool mock_ = false;
 	std::vector<std::unique_ptr<visage::Frame>> mocks_;
 	std::unique_ptr<Knob> level_;

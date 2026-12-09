@@ -1895,12 +1895,19 @@ TEST_CASE("wavetable card: in a lane it has the table's box, picture, Level, Pos
 	CHECK(!rig.card()->polyChipForTest()->on());
 	rig.set(wt::Param::Poly, 1.0);
 	CHECK(rig.card()->polyChipForTest()->on());
+	// REMOVE FUNDAMENTAL IS A CHIP TOO, and reads the field both ways (default off).
+	REQUIRE(rig.card()->removeFundChipForTest() != nullptr);
+	CHECK(!rig.card()->removeFundChipForTest()->on());
+	rig.set(wt::Param::RemoveFund, 1.0);
+	CHECK(rig.card()->removeFundChipForTest()->on());
+	rig.set(wt::Param::RemoveFund, 0.0);
+	CHECK(!rig.card()->removeFundChipForTest()->on());
 	card = rig.card();
-	std::set<visage::Frame*> frames { card->tablePictureForTest(), card->polyChipForTest() };
+	std::set<visage::Frame*> frames { card->tablePictureForTest(), card->polyChipForTest(), card->removeFundChipForTest() };
 	for (size_t i = 0; i < wt::kDescriptor.params.size(); ++i) {
 		const auto p = static_cast<wt::Param>(i);
 		CAPTURE(wt::kDescriptor.params[i].key);
-		const bool noFrame = p == wt::Param::Enabled || p == wt::Param::Warp1Var || p == wt::Param::Warp2Var || p == wt::Param::RemoveFund; // Remove Fundamental: the card's surface is owed
+		const bool noFrame = p == wt::Param::Enabled || p == wt::Param::Warp1Var || p == wt::Param::Warp2Var;
 		visage::Frame* frame = card->frameOfForTest(i);
 		CHECK((frame == nullptr) == noFrame);
 		if (frame != nullptr) {

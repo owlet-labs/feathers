@@ -94,7 +94,9 @@ void FmSourceCard::mockForTest() {
 		make(MockCell::Look::Box, "Num", "1");
 		make(MockCell::Look::Box, "Den", "1");
 	}
-	make(MockCell::Look::Chip, "Remove fund.", "");
+	if (remove_ == nullptr) {
+		make(MockCell::Look::Chip, "Remove fund.", "");
+	}
 	make(MockCell::Look::Chip, "Normalize", "");
 	make(MockCell::Look::Knob, "Stack", "1");
 	make(MockCell::Look::Knob, "Detune", "+0.0 cents");
@@ -146,15 +148,17 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 	}
 	level_ = makeKnob(levelAt_, "Level");
 	if (wavetable_) {
-		tablePicture_ = std::make_unique<FmTablePicture>(controlAt(static_cast<size_t>(wt::Param::Table)), controlAt(static_cast<size_t>(wt::Param::Position)), notifier_, [this]() -> const TableSet* {
+		tablePicture_ = std::make_unique<FmTablePicture>(controlAt(static_cast<size_t>(wt::Param::Table)), controlAt(static_cast<size_t>(wt::Param::Position)), notifier_, [this]() -> std::shared_ptr<const TableSet> {
 			void* storage = tableStorage();
-			return storage != nullptr ? wt::importedSet(storage) : nullptr;
+			return storage != nullptr ? wt::importedSetHeld(storage) : nullptr;
 		});
 		addChild(tablePicture_.get());
 		import_ = std::make_unique<FmImportChip>([this] { chooseTable(); });
 		addChild(import_.get());
 		poly_ = std::make_unique<SwitchChip>(controlAt(static_cast<size_t>(wt::Param::Poly)), "Poly");
 		addChild(poly_.get());
+		remove_ = std::make_unique<SwitchChip>(controlAt(static_cast<size_t>(wt::Param::RemoveFund)), "Remove fund.");
+		addChild(remove_.get());
 		phase_ = makeKnob(static_cast<size_t>(wt::Param::Position), "Position"); // beside Level, where the Oscillator's Phase stands
 	}
 	else {
@@ -386,6 +390,9 @@ void FmSourceCard::layOut() {
 			box->setVisible(open && basic);
 		}
 	}
+	if (remove_ != nullptr) {
+		remove_->setVisible(open && basic);
+	}
 	if (!wavetable_) {
 		octave_->setVisible(open && kind == 2);
 		color_->setVisible(false);
@@ -409,11 +416,15 @@ void FmSourceCard::layOut() {
 					ratio_[i]->setBounds(left + static_cast<float>(i) * (quarter + kBoxGap), row + kBoxHeight + kBoxGap, quarter, kBoxHeight);
 				}
 			}
+			if (remove_ != nullptr) {
+				remove_->setBounds(left + static_cast<float>(ratio_[0] != nullptr ? 2 : 0) * (quarter + kBoxGap), row + kBoxHeight + kBoxGap, quarter, kBoxHeight);
+			}
 			// THE STAND-INS: one row of four cells (Num, Den, then the two chips), and under it the stack's three knobs.
 			if (mock_) {
-				const size_t cells = ratio_[0] != nullptr ? 2 : 4; // Num and Den stand in first when the real boxes are not there, then the two chips
+				const size_t fixed = (ratio_[0] != nullptr ? 2 : 0) + (remove_ != nullptr ? 1 : 0); // cells the real controls take first
+				const size_t cells = mocks_.size() - 3; // the stack's three knobs are the last three stand-ins; the others fill the row
 				size_t at = 0;
-				size_t cell = ratio_[0] != nullptr ? 2 : 0;
+				size_t cell = fixed;
 				for (size_t m = 0; m < mocks_.size(); ++m) {
 					if (m < cells) {
 						const float x = left + static_cast<float>(cell) * (quarter + kBoxGap);
@@ -436,10 +447,16 @@ void FmSourceCard::layOut() {
 				pitch_[i]->setBounds(left + static_cast<float>(i % 2) * (each + kBoxGap), y + static_cast<float>(i / 2) * (kBoxHeight + kBoxGap), each, kBoxHeight);
 			}
 			y += 2.0f * kBoxHeight + kBoxGap + kRowGap;
+			// THE ROW IN THIRDS when the chip stands in it with the ratio (else the ratio takes halves, or the chip the width).
+			const float third = std::floor((width - 2.0f * kBoxGap) / 3.0f);
+			const float cellW = remove_ != nullptr ? (ratio_[0] != nullptr ? third : width) : each;
 			for (size_t i = 0; i < ratio_.size(); ++i) {
 				if (ratio_[i] != nullptr) {
-					ratio_[i]->setBounds(left + static_cast<float>(i) * (each + kBoxGap), y, each, kBoxHeight);
+					ratio_[i]->setBounds(left + static_cast<float>(i) * (cellW + kBoxGap), y, cellW, kBoxHeight);
 				}
+			}
+			if (remove_ != nullptr) {
+				remove_->setBounds(left + (ratio_[0] != nullptr ? 2.0f * (third + kBoxGap) : 0.0f), y, cellW, kBoxHeight);
 			}
 			y += ratioRowHeight();
 			place(*level_, 0, y, true);
@@ -566,6 +583,9 @@ visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
 	}
 	if (wavetable_ && index == static_cast<size_t>(wt::Param::Poly)) {
 		return poly_.get();
+	}
+	if (wavetable_ && index == static_cast<size_t>(wt::Param::RemoveFund)) {
+		return remove_.get();
 	}
 	for (size_t w = 0; w < fsrc::kWarpSlots; ++w) {
 		if (index == warpAt_ + 4 * w || index == warpAt_ + 4 * w + 2) {

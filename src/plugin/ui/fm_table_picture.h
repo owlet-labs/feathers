@@ -29,6 +29,7 @@
 
 #include <array>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 #include <visage/ui.h>
@@ -40,7 +41,7 @@ namespace feathers::ui {
 class FmTablePicture : public visage::Frame, public TooltipSource {
 public:
 	/// `imported`: the device's imported table or null, asked at each draw (null: no such road, as for a built-in).
-	FmTablePicture(device::Modulatable& table, device::Modulatable& position, Notifier* notifier = nullptr, std::function<const TableSet*()> imported = {});
+	FmTablePicture(device::Modulatable& table, device::Modulatable& position, Notifier* notifier = nullptr, std::function<std::shared_ptr<const TableSet>()> imported = {});
 	/// WHAT IS WRITTEN WHERE THERE IS NO TABLE TO DRAW, and what hovering then says; and whether a hand moves Position.
 	void setState(std::string empty, std::string why, bool movable);
 
@@ -96,7 +97,8 @@ private:
 	std::array<fmwarp::Prepared, 2> warps_ {};
 	std::array<fmwarp::Prepared, 2> drawnWarps_ {};
 	std::array<float, 8> drawn_ {};
-	std::function<const TableSet*()> imported_;
+	std::function<std::shared_ptr<const TableSet>()> imported_;
+	mutable std::shared_ptr<const TableSet> keep_; ///< the imported set last shown, held so a draw reads a set a later import cannot free under it (message thread only)
 	std::string empty_;
 	std::string why_;
 	uint64_t drawnSerial_ = 0;

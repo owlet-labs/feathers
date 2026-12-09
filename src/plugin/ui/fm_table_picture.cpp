@@ -37,7 +37,7 @@ constexpr float kMarkRadius = 5.0f;
 constexpr int kPictureMip = 2;
 } // namespace
 
-FmTablePicture::FmTablePicture(device::Modulatable& table, device::Modulatable& position, Notifier* notifier, std::function<const TableSet*()> imported)
+FmTablePicture::FmTablePicture(device::Modulatable& table, device::Modulatable& position, Notifier* notifier, std::function<std::shared_ptr<const TableSet>()> imported)
     : table_(table), position_(position), notifier_(notifier), imported_(std::move(imported)) {
 	wavetable::ensureBuiltins(); // the message thread's to build; the audio thread only reads them
 	mod_ = ModHandle({ ModHandleAxis { &position_, true, [this](double v) { return xOf(v); } } });
@@ -82,7 +82,8 @@ const TableSet* FmTablePicture::shown() const {
 	if (table >= 0 && table < wavetable::kBuiltinCount) {
 		return wavetable::builtinSet(table);
 	}
-	return imported_ ? imported_() : nullptr;
+	keep_ = imported_ ? imported_() : nullptr;
+	return keep_.get();
 }
 
 void FmTablePicture::setState(std::string empty, std::string why, bool movable) {

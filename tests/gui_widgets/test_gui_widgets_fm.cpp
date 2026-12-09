@@ -1203,7 +1203,7 @@ TEST_CASE("fm default: every lane holds one Oscillator, a sine, A at full level 
 		CHECK(at(fs::Param::Saw) == 0.0f);
 		CHECK(at(fs::Param::Square) == 0.0f);
 		CHECK(at(fs::Param::Level) == (lane == 0 ? 1.0f : 0.0f));
-		for (size_t w = 0; w < 4; ++w) {
+		for (size_t w = 0; w < fs::kWarpSlots; ++w) {
 			CHECK(row[static_cast<size_t>(fs::Param::Warp1Type) + 4 * w] == 0.0f); // nothing routed
 		}
 		controls.slot[lane] = fs::slotControlsOf(fs::stateOf(row, row.size()));
@@ -1231,6 +1231,7 @@ TEST_CASE("fm default: every lane holds one Oscillator, a sine, A at full level 
 #include "fx/filter/filter_types.h"
 #include "fx/harm/harm_types.h"
 #include "plugin/ui/device_menu.h"
+#include "fx/wavetable/wavetable_types.h"
 
 namespace {
 
@@ -1252,7 +1253,7 @@ float polyOf(feathers::rack::RackBridge* lane, DeviceInstanceId id) { return lan
 
 } // namespace
 
-TEST_CASE("fm add menu: a lane with room for an oscillator leads with FM Oscillators, holding the Oscillator, which is not listed again below; Harm stays under Oscillators") {
+TEST_CASE("fm add menu: a lane with room for an oscillator leads with FM Oscillators, holding the Oscillator and the Wavetable, which are not listed again below; Harm stays under Oscillators") {
 	FmFixture f;
 	f.stage.selectSlotForTest(1);
 	f.stage.update();
@@ -1265,12 +1266,25 @@ TEST_CASE("fm add menu: a lane with room for an oscillator leads with FM Oscilla
 	f.head.lane(1)->removeDevice(f.head.source(1));
 	f.head.lane(1)->drain();
 	f.stage.update();
+	column = f.stage.columnForTest(1); // the lane's oscillator gone, the stage is rebuilt and its chains with it
+	REQUIRE(column != nullptr);
 	visage::PopupMenu menu = column->addMenuForTest();
 	REQUIRE(!menu.options().empty());
 	CHECK(menu.options().front().name().toUtf8() == "FM Oscillators");
-	CHECK(underHeading(*column, "FM Oscillators") == std::vector<std::string> { oscillator });
+	const std::string table = feathers::fx::wavetable::kTraits.name;
+	CHECK(underHeading(*column, "FM Oscillators") == std::vector<std::string> { oscillator, table });
 	CHECK(holds(underHeading(*column, "Oscillators"), oscillator) == 0);
+	CHECK(holds(underHeading(*column, "Oscillators"), table) == 0);
 	CHECK(holds(underHeading(*column, "Oscillators"), harm) == 1);
+	// A WAVETABLE IS AN OSCILLATOR OF THE LANE: with one in, neither is offered or taken.
+	REQUIRE(column->addDevice(feathers::fx::wavetable::kTraits.tag) != kNoInstance);
+	f.head.lane(1)->drain();
+	f.stage.update();
+	column = f.stage.columnForTest(1);
+	REQUIRE(column != nullptr);
+	CHECK(underHeading(*column, "FM Oscillators").empty());
+	CHECK(column->addDevice(fs::kTraits.tag) == kNoInstance);
+	CHECK(column->addDevice(feathers::fx::wavetable::kTraits.tag) == kNoInstance);
 }
 
 TEST_CASE("fm add: Harm added to a lane arrives with Poly on; an EQ arrives as it always does, and Harm added outside an FM lane arrives with Poly off") {
@@ -1597,7 +1611,7 @@ TEST_CASE("fm window: an EQ's and a Harm's card in an FM lane carry the expand m
 TEST_CASE("fm warp: each phase warp maps the cycle as its definition says, amount 0 is the read left alone to the bit for all but Mirror, and no slope exceeds its stated bound") {
 	namespace fw = feathers::fmwarp;
 	using W = fw::PhaseWarp;
-	const W all[] = { W::Bend, W::Asym, W::PulseWidth, W::SyncWindow, W::Mirror, W::Filter, W::Clip };
+	const W all[] = { W::Bend, W::Asym, W::PulseWidth, W::SyncWindow, W::Mirror, W::Filter, W::Clip, W::Fold, W::Quantize, W::PhaseDist };
 	const auto rational = [](double p, double g) { return p / (p + (1.0 - p) * g); };
 	// RESTATED, from the definitions and not from the header: the phase read and the gain at amount a.
 	const auto expected = [&](W w, double a, double p) -> std::pair<double, double> {
@@ -1616,6 +1630,20 @@ TEST_CASE("fm warp: each phase warp maps the cycle as its definition says, amoun
 			return { q < 0.5 ? 2.0 * q : 2.0 - 2.0 * q, 1.0 };
 		}
 		case W::Clip: return { std::min(1.0, std::max(0.0, 0.5 + (p - 0.5) * (1.0 + 3.0 * a))), 1.0 };
+		case W::Fold: {
+			// a triangle wave of period 4 is the driven value folded between -1 and 1
+			const double x = (2.0 * p - 1.0) * (1.0 + 3.0 * a);
+			const double folded = 2.0 / kPi * std::asin(std::sin(kPi * 0.5 * x));
+			return { 0.5 + 0.5 * folded, 1.0 };
+		}
+		case W::Quantize: {
+			const double steps = std::pow(2.0, 11.0 - 9.0 * a);
+			return { (p * steps - std::fmod(p * steps, 1.0)) / steps, 1.0 };
+		}
+		case W::PhaseDist: {
+			const double knee = 0.5 - 0.45 * a;
+			return { p < knee ? p * (0.5 / knee) : 1.0 - (1.0 - p) * (0.5 / (1.0 - knee)), 1.0 };
+		}
 		default: return { p, 1.0 };
 		}
 	};
@@ -1643,10 +1671,15 @@ TEST_CASE("fm warp: each phase warp maps the cycle as its definition says, amoun
 				}
 				last = got.phase;
 			}
-			CHECK(worst < 1.0e-9);
+			CHECK(worst < (w == W::Fold ? 1.0e-6 : 1.0e-9)); // Fold's restatement goes through asin, blunt at the turns
 			CHECK(off < 1.0e-6);
-			CHECK(steepest <= bound * (1.0 + 1.0e-6));
-			CHECK(steepest >= bound * 0.9); // and the bound is not idle
+			if (w == W::Quantize) {
+				CHECK(bound == 1.0); // a staircase's jumps are no slope
+			}
+			else {
+				CHECK(steepest <= bound * (1.0 + 1.0e-6));
+				CHECK(steepest >= bound * 0.9); // and the bound is not idle
+			}
 		}
 		if (w != W::Mirror) {
 			const fw::Prepared none = fw::prepare(w, 0.0f, 0.0f);
@@ -1697,4 +1730,23 @@ TEST_CASE("fm warp: the card's wave picture is drawn through the lane's phase wa
 		CHECK(std::abs(warped[static_cast<size_t>(i)] - std::sin(2.0 * kPi * bent)) < 0.01);
 	}
 	CHECK(warped != plain);
+}
+
+TEST_CASE("fm send: a Wavetable in lane B is that lane's oscillator: A's Amount is live, effects after it are named as behind it, and switched off it says to turn it on") {
+	namespace eq = feathers::fx::eq;
+	namespace wt = feathers::fx::wavetable;
+	SendRig rig;
+	rig.f.head.lane(1)->removeDevice(rig.f.head.source(1));
+	rig.block();
+	const DeviceInstanceId table = rig.addToB(wt::kTraits.tag);
+	auto [live, text] = rig.amount();
+	CHECK(live);
+	(void)rig.addToB(eq::kTraits.tag);
+	std::tie(live, text) = rig.amount();
+	CHECK(live);
+	CHECK(says(text, ("Modulation is taken from " + std::string(wt::kTraits.name) + ", before the lane's effects.").c_str()));
+	rig.f.head.lane(1)->setField(table, static_cast<size_t>(wt::kTraits.enableControl), 0.0f);
+	std::tie(live, text) = rig.amount();
+	CHECK(!live);
+	CHECK(text == "turn the " + std::string(wt::kTraits.name) + " in lane B on to use it as a source");
 }

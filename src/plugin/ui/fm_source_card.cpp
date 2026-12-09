@@ -93,7 +93,7 @@ std::string refusalOf(const FmLaneSend& send, int from) {
 	const std::string lane = std::string("lane ") + static_cast<char>('A' + from);
 	switch (send.state) {
 	case FmLaneSend::State::NothingThere: return lane + " has nothing that makes sound";
-	case FmLaneSend::State::OscillatorOff: return "turn the Oscillator in " + lane + " on to use it as a source";
+	case FmLaneSend::State::OscillatorOff: return "turn the " + send.device + " in " + lane + " on to use it as a source";
 	case FmLaneSend::State::NotPerNote:
 		return send.hasPoly ? "turn Poly on for " + send.device + " in " + lane + " to use it as a source"
 		                    : send.device + " in " + lane + " cannot send: it does not run per note";

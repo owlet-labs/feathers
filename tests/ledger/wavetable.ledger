@@ -10,11 +10,11 @@ param wavetable wt_fine unit=number min=-100 max=100 stepped=0
 param wavetable wt_table unit=choice choice=Shapes|Harmonic Build-up|Spectral Tilt|Odd-Even|Pulse Width|Sync Sweep|FM Index|FM Ratio|Formant Sweep|Vowels|Comb|Fold|Clip|Partial Pairs|Random Spectra|Sub to Air|Imported
 param wavetable wt_position unit=percent min=0 max=1 stepped=0
 param wavetable wt_poly unit=choice choice=Off|On
-param wavetable wt_warp1_type unit=choice choice=Off|PM|AM|RM
+param wavetable wt_warp1_type unit=choice choice=Off|PM|AM|RM|Bend|Asym|Pulse width|Sync window|Mirror|Filter|Clip|Fold|Quantize|PD
 param wavetable wt_warp1_amount unit=percent min=0 max=1 stepped=0
 param wavetable wt_warp1_in unit=choice choice=Normal|None|Lane A|Lane B|Lane C|Lane D
 param wavetable wt_warp1_var unit=percent min=0 max=1 stepped=0
-param wavetable wt_warp2_type unit=choice choice=Off|PM|AM|RM
+param wavetable wt_warp2_type unit=choice choice=Off|PM|AM|RM|Bend|Asym|Pulse width|Sync window|Mirror|Filter|Clip|Fold|Quantize|PD
 param wavetable wt_warp2_amount unit=percent min=0 max=1 stepped=0
 param wavetable wt_warp2_in unit=choice choice=Normal|None|Lane A|Lane B|Lane C|Lane D
 param wavetable wt_warp2_var unit=percent min=0 max=1 stepped=0

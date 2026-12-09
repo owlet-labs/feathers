@@ -48,6 +48,10 @@ namespace feathers::fx::fmsource {
 	// THE HARMONIC RATIO is a pitch offset too: 12 log2(num / den) semitones, summed in double (1 over 1 adds exactly 0), so the kernel's mip choice, index scale and PM deviation all see the multiplied frequency.
 	a.coarseSemitones = static_cast<float>(static_cast<double>(s.coarse) + static_cast<double>(12 * s.pitchOct + s.pitchSemi) + (s.ratioNum == s.ratioDen ? 0.0 : 12.0 * std::log2(static_cast<double>(s.ratioNum) / static_cast<double>(s.ratioDen))));
 	a.fineCents = s.fine;
+	// THE STACK: the kernel plays the parts (a count of 1 is the slot as it was), a Noise slot plays one.
+	a.parts = s.stackCount;
+	a.detuneCents = s.stackDetune;
+	a.spread = s.stackSpread;
 	a.level = s.level;
 	a.phaseTurns = s.phase;
 	a.color = s.color;

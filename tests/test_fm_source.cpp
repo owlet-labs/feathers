@@ -667,6 +667,39 @@ TEST_CASE("fm source: the harmonic ratio is a pitch offset of 12 log2(num / den)
 }
 
 
+TEST_CASE("fm source: the oscillator's own stack reaches the voice as its parts, detune cents and spread; the default is one part, and a row carries it clamped (old rows read the defaults)") {
+	fs::Settings plain;
+	const fmx::SlotControls base = fs::slotControlsOf(plain);
+	CHECK(base.parts == 1);
+	CHECK(base.spread == 0.0f);
+	fs::Settings s = plain;
+	s.stackCount = 5;
+	s.stackDetune = 23.5f;
+	s.stackSpread = 0.4f;
+	const fmx::SlotControls c = fs::slotControlsOf(s);
+	CHECK(c.parts == 5);
+	CHECK(c.detuneCents == 23.5f);
+	CHECK(c.spread == 0.4f);
+	CHECK(c.coarseSemitones == base.coarseSemitones); // the stack leaves the slot's own pitch alone
+	const fs::Row row = fs::rowOf(s);
+	const fs::Settings back = fs::stateOf(row, row.size());
+	CHECK(back.stackCount == 5);
+	CHECK(back.stackDetune == 23.5f);
+	CHECK(back.stackSpread == 0.4f);
+	fs::Row wild = row;
+	wild[static_cast<size_t>(fs::Param::StackCount)] = 99.0f;
+	wild[static_cast<size_t>(fs::Param::StackDetune)] = 500.0f;
+	wild[static_cast<size_t>(fs::Param::StackSpread)] = -3.0f;
+	const fs::Settings clamped = fs::stateOf(wild, wild.size());
+	CHECK(clamped.stackCount == 8);
+	CHECK(clamped.stackDetune == 50.0f);
+	CHECK(clamped.stackSpread == 0.0f);
+	const fs::Settings old = fs::stateOf(row, static_cast<size_t>(fs::Param::StackCount)); // a row written before the stack existed
+	CHECK(old.stackCount == 1);
+	CHECK(old.stackDetune == 10.0f);
+	CHECK(old.stackSpread == 0.0f);
+}
+
 TEST_CASE("fm source: the Hard sync and Flip rows reach the voice as the edge kinds, and the picture's reading of them is their definition: sync restarts a read 1 + 7a times faster, flip inverts the sign from 1 - a, amount 0 is nothing") {
 	const auto rowOf = [](const char* name) {
 		for (int i = 0; i < fs::kWarpTypeCount; ++i) {

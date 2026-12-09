@@ -76,11 +76,16 @@ void Voice::setSampleRate(double hostRate) {
 	reset();
 }
 
-double Voice::warpSpeed(size_t slot, bool steady) const {
+double Voice::warpSpeed(size_t slot, bool steady, bool right) const {
+	// THE MOST THE SLOT'S WARPS CAN SPEED THE READ, for the amounts of the ear asked (the right ear's own where it has them).
+	WarpLive to = to_.warp[slot];
+	WarpLive from = from_.warp[slot];
+	if (right) {
+		to.amount = to_.earR[slot].amount;
+		from.amount = from_.earR[slot].amount;
+	}
 	double speed = 1.0;
 	for (size_t w = 0; w < 2; ++w) {
-		const WarpLive& to = to_.warp[slot];
-		const WarpLive& from = from_.warp[slot];
 		const fmwarp::PhaseWarp type = to.type[w] != fmwarp::PhaseWarp::None || steady ? to.type[w] : from.type[w];
 		if (type == fmwarp::PhaseWarp::None) {
 			continue;
@@ -120,6 +125,19 @@ Voice::Live Voice::liveOf(const Controls& c) const {
 			l.warp[i].var[w] = sc.warp[w].var;
 		}
 		l.part[i] = { sc.detuneCents, sc.spread };
+		{
+			EarLive& er = l.earR[i];
+			er.w = sc.right.shapesSet ? normaliseShapes(sc.right.shapes) : s.w;
+			er.position = sc.right.position >= 0.0f ? std::clamp(sc.right.position, 0.0f, 1.0f) : s.position;
+			bool warpDiffers = false;
+			for (size_t w = 0; w < 2; ++w) {
+				er.amount[w] = sc.right.warpAmount[w] >= 0.0f ? sc.right.warpAmount[w] : sc.warp[w].amount;
+				warpDiffers = warpDiffers || er.amount[w] != sc.warp[w].amount;
+			}
+			// ONLY WHAT THE KIND READS COUNTS: a Basic slot its shape mix, a Table its position, either and a Sub their warp amounts; a Noise slot none.
+			const bool differs = (sc.kind == Kind::Basic && !(er.w == s.w)) || (sc.kind == Kind::Table && er.position != s.position) || (sc.kind != Kind::Noise && sc.kind != Kind::Off && warpDiffers);
+			l.rrMask = static_cast<uint8_t>(l.rrMask | (differs ? 1u << i : 0u));
+		}
 		l.levelR[i] = sc.kind == Kind::Off ? 0.0f : sc.levelRight >= 0.0f ? sc.levelRight : sc.level;
 		l.earMask = static_cast<uint8_t>(l.earMask | (l.levelR[i] != s.level ? 1u << i : 0u));
 		s.noiseGain = static_cast<float>(std::sqrt((2.0 - static_cast<double>(s.noiseCoef)) / static_cast<double>(s.noiseCoef)) * 0.6);
@@ -183,6 +201,16 @@ Live blendLive(const Live& a, const Live& b, float t) {
 	o.arMask = static_cast<uint8_t>(a.arMask | b.arMask);
 	o.levelMask = static_cast<uint8_t>(a.levelMask | b.levelMask);
 	o.earMask = static_cast<uint8_t>(a.earMask | b.earMask);
+	o.rrMask = static_cast<uint8_t>(a.rrMask | b.rrMask);
+	for (size_t i = 0; i < a.earR.size(); ++i) {
+		const auto& x = a.earR[i];
+		const auto& y = b.earR[i];
+		o.earR[i].w = { mixf(x.w.sine, y.w.sine, t), mixf(x.w.triangle, y.w.triangle, t), mixf(x.w.saw, y.w.saw, t), mixf(x.w.square, y.w.square, t) };
+		o.earR[i].position = mixf(x.position, y.position, t);
+		for (size_t w = 0; w < 2; ++w) {
+			o.earR[i].amount[w] = mixf(x.amount[w], y.amount[w], t);
+		}
+	}
 	for (size_t i = 0; i < a.levelR.size(); ++i) {
 		o.levelR[i] = mixf(a.levelR[i], b.levelR[i], t);
 	}
@@ -408,76 +436,101 @@ bool Voice::beginCall(float* left, float* right, int n, bool stereo, bool split)
 	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
 		anyEarLevel = anyEarLevel || (used[i] && ((earMask >> i) & 1u) != 0);
 	}
-	const bool wide = stereo && (anyWidth || anySpread || anyEarLevel);
+	// A SLOT WITH ITS OWN SHAPE WEIGHTS, POSITION OR WARP AMOUNTS FOR THE RIGHT EAR is rendered once for each ear, as a slot Width reaches is; whatever takes from a slot whose ears differ (FM, AM or ring) differs in its ears too.
+	const uint8_t rrMask = static_cast<uint8_t>(to_.rrMask | (steady ? 0 : from_.rrMask));
+	std::array<bool, kSlots> rr {};
+	bool anyRr = false;
+	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
+		rr[i] = used[i] && ((rrMask >> i) & 1u) != 0;
+		anyRr = anyRr || rr[i];
+	}
+	const bool wide = stereo && (anyWidth || anySpread || anyEarLevel || anyRr);
 	std::array<bool, kSlots> dep {};
-	if (stereo && (anyWidth || anySpread)) {
-		for (int i = kSlots - 2; i >= 0; --i) {
+	if (stereo && (anyWidth || anySpread || anyRr)) {
+		const bool widthRoad = anyWidth || anySpread; // where Width or Spread is up, any FM into a slot is two-eared (the right ear's polarity); otherwise only from a slot whose ears differ
+		for (int i = kSlots - 1; i >= 0; --i) {
 			const size_t si = static_cast<size_t>(i);
+			dep[si] = rr[si];
 			for (int from = i + 1; from < kSlots; ++from) {
 				const size_t sf = static_cast<size_t>(from);
-				if (used[si] && used[sf] && (hasFm(i, from) || (dep[sf] && hasAmRing(i, from)))) {
+				if (used[si] && used[sf] && (dep[sf] ? (hasFm(i, from) || hasAmRing(i, from)) : (widthRoad && hasFm(i, from)))) {
 					dep[si] = true;
 				}
 			}
 		}
 	}
 
-	// EACH RECEIVING SLOT'S MIP, ONCE FOR THE CALL, for the highest frequency FM can drive it to; the indices are scaled so that stays under the cap.
-	std::array<double, kSlots> freqHz {}; // the most each slot's own frequency can be, Hz (a noise slot: its corner, a power, so only where FM takes from it)
-	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
-		if (!used[i]) {
-			continue;
-		}
-		if (kind[i] == Kind::Noise) {
-			freqHz[i] = source[i] ? std::min(cornerHz(target_.slot[i].color), 0.45 * innerRate_) : 0.0;
-		}
-		else {
-			freqHz[i] = noteHz_ * static_cast<double>(std::max(from_.s[i].ratio, to_.s[i].ratio));
-			// A PHASE WARP SPEEDS THE READ: the frequency FM and the mip see is the slot's own times the most the warps can speed the phase map (both slots multiply); one that is not there changes nothing, not even a bit.
-			if (kind[i] != Kind::Noise) {
-				const double speed = warpSpeed(i, steady);
+	// EACH RECEIVING SLOT'S MIP, ONCE FOR THE CALL, for the highest frequency FM can drive it to; the indices are scaled so that stays under the cap. A slot whose ears are rendered apart has a plan for each ear (the right
+	// ear's from its own values), so each ear is the render a slot of that ear's values would make; a call with no such slot has one plan, and the right ear's is a copy.
+	std::array<double, kSlots> freqHz {}, freqHzR {}; // the most each slot's own frequency can be, Hz (a noise slot: its corner, a power, so only where FM takes from it)
+	std::array<float, kSlots> scale { 1.0f, 1.0f, 1.0f, 1.0f }, scaleR { 1.0f, 1.0f, 1.0f, 1.0f };
+	std::array<int, kSlots> mip {}, mipR {};
+	const auto plan = [&](bool right, std::array<double, kSlots>& fz, std::array<float, kSlots>& sc, std::array<int, kSlots>& mp, std::array<double, kSlots>& devBase) {
+		for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
+			if (!used[i]) {
+				continue;
+			}
+			if (kind[i] == Kind::Noise) {
+				fz[i] = source[i] ? std::min(cornerHz(target_.slot[i].color), 0.45 * innerRate_) : 0.0;
+			}
+			else {
+				fz[i] = noteHz_ * static_cast<double>(std::max(from_.s[i].ratio, to_.s[i].ratio));
+				// A PHASE WARP SPEEDS THE READ: the frequency FM and the mip see is the slot's own times the most the warps can speed the phase map (both slots multiply); one that is not there changes nothing, not even a bit.
+				const double speed = warpSpeed(i, steady, right && rr[i]);
 				if (speed != 1.0) {
-					freqHz[i] *= speed;
+					fz[i] *= speed;
 				}
-			}
-			// A STACKED SLOT'S TOP is its highest part: the fan is half its width above the note, so the mip and the index scale are those of that frequency.
-			if (partCount_[i] > 1) {
-				const double width = std::max(std::fabs(static_cast<double>(from_.part[i].detune)), std::fabs(static_cast<double>(to_.part[i].detune)));
-				if (width > 0.0) {
-					freqHz[i] *= std::exp2(0.5 * width / 1200.0);
+				// A STACKED SLOT'S TOP is its highest part: the fan is half its width above the note, so the mip and the index scale are those of that frequency.
+				if (partCount_[i] > 1) {
+					const double width = std::max(std::fabs(static_cast<double>(from_.part[i].detune)), std::fabs(static_cast<double>(to_.part[i].detune)));
+					if (width > 0.0) {
+						fz[i] *= std::exp2(0.5 * width / 1200.0);
+					}
 				}
 			}
 		}
+		for (int to = 0; to < kSlots; ++to) {
+			const size_t st = static_cast<size_t>(to);
+			if (!right) {
+				lastLive_[st] = used[st];
+			}
+			if (!used[st]) {
+				continue;
+			}
+			double deviation = 0.0;
+			for (int from = to + 1; from < kSlots; ++from) {
+				if (((extMask_ >> from) & 1u) != 0) {
+					continue; // taken from outside: its share of the deviation is added once its signal is there
+				}
+				if (hasFm(to, from) && used[static_cast<size_t>(from)]) {
+					const Route& a = from_.route[static_cast<size_t>(routeIndex(to, from))];
+					const Route& b = to_.route[static_cast<size_t>(routeIndex(to, from))];
+					deviation += kTwoPi * static_cast<double>(std::max(a.fm, b.fm)) * fz[static_cast<size_t>(from)];
+				}
+			}
+			devBase[st] = deviation;
+			double top = fz[st];
+			if (deviation > 0.0) {
+				sc[st] = static_cast<float>(std::clamp((kFmTopCapHz - fz[st]) / deviation, 0.0, 1.0));
+				top = std::min(fz[st] + deviation * static_cast<double>(sc[st]), kFmTopCapHz);
+			}
+			mp[st] = kind[st] == Kind::Basic || kind[st] == Kind::Table ? shapesMipFor(top, hostRate_) : 0;
+			if (!right) {
+				lastDeviation_[st] = deviation;
+				lastMip_[st] = mp[st];
+				lastFmScale_[st] = sc[st];
+			}
+		}
+	};
+	plan(false, freqHz, scale, mip, call_.devBase);
+	if (anyRr) {
+		plan(true, freqHzR, scaleR, mipR, call_.devBaseR);
 	}
-	std::array<float, kSlots> scale { 1.0f, 1.0f, 1.0f, 1.0f };
-	std::array<int, kSlots> mip {};
-	for (int to = 0; to < kSlots; ++to) {
-		const size_t st = static_cast<size_t>(to);
-		lastLive_[st] = used[st];
-		if (!used[st]) {
-			continue;
-		}
-		double deviation = 0.0;
-		for (int from = to + 1; from < kSlots; ++from) {
-			if (((extMask_ >> from) & 1u) != 0) {
-				continue; // taken from outside: its share of the deviation is added once its signal is there
-			}
-			if (hasFm(to, from) && used[static_cast<size_t>(from)]) {
-				const Route& a = from_.route[static_cast<size_t>(routeIndex(to, from))];
-				const Route& b = to_.route[static_cast<size_t>(routeIndex(to, from))];
-				deviation += kTwoPi * static_cast<double>(std::max(a.fm, b.fm)) * freqHz[static_cast<size_t>(from)];
-			}
-		}
-		call_.devBase[st] = deviation;
-		lastDeviation_[st] = deviation;
-		double top = freqHz[st];
-		if (deviation > 0.0) {
-			scale[st] = static_cast<float>(std::clamp((kFmTopCapHz - freqHz[st]) / deviation, 0.0, 1.0));
-			top = std::min(freqHz[st] + deviation * static_cast<double>(scale[st]), kFmTopCapHz);
-		}
-		mip[st] = kind[st] == Kind::Basic || kind[st] == Kind::Table ? shapesMipFor(top, hostRate_) : 0;
-		lastMip_[st] = mip[st];
-		lastFmScale_[st] = scale[st];
+	else {
+		freqHzR = freqHz;
+		scaleR = scale;
+		mipR = mip;
+		call_.devBaseR = call_.devBase;
 	}
 
 	std::array<float, kMaxInner>& mixL = call_.mixL;
@@ -510,12 +563,16 @@ bool Voice::beginCall(float* left, float* right, int n, bool stereo, bool split)
 	call_.fmMask = fmMask;
 	call_.arMask = arMask;
 	call_.earMask = earMask;
+	call_.rrMask = rrMask;
 	call_.used = used;
 	call_.source = source;
 	call_.dep = dep;
 	call_.scale = scale;
 	call_.mip = mip;
 	call_.freqHz = freqHz;
+	call_.scaleR = scaleR;
+	call_.mipR = mipR;
+	call_.freqHzR = freqHzR;
 	call_.extMask = extMask_;
 	call_.extPtr.fill(nullptr);
 	call_.apartDone = 0;
@@ -544,27 +601,32 @@ void Voice::setExternal(int slot, const float* m4x) {
 
 void Voice::refreshReceiver(int to) {
 	const size_t st = static_cast<size_t>(to);
-	double deviation = call_.devBase[st];
+	double external = 0.0;
 	for (int from = to + 1; from < kSlots; ++from) {
 		if (((call_.extMask >> from) & 1u) != 0 && ((call_.fmMask >> routeIndex(to, from)) & 1u) != 0) {
 			const Route& a = from_.route[static_cast<size_t>(routeIndex(to, from))];
 			const Route& b = to_.route[static_cast<size_t>(routeIndex(to, from))];
 			// index (cycles per unit) x the most the signal moves per inner step x the inner rate: the most Hz the signal can push the receiver's frequency by.
-			deviation += static_cast<double>(std::max(a.fm, b.fm)) * static_cast<double>(call_.extSlope[static_cast<size_t>(from)]) * innerRate_;
+			external += static_cast<double>(std::max(a.fm, b.fm)) * static_cast<double>(call_.extSlope[static_cast<size_t>(from)]) * innerRate_;
 		}
 	}
-	lastDeviation_[st] = deviation;
-	const double f = call_.freqHz[st];
-	double top = f;
-	float sc = 1.0f;
-	if (deviation > 0.0) {
-		sc = static_cast<float>(std::clamp((kFmTopCapHz - f) / deviation, 0.0, 1.0));
-		top = std::min(f + deviation * static_cast<double>(sc), kFmTopCapHz);
-	}
-	call_.scale[st] = sc;
-	call_.mip[st] = call_.kind[st] == Kind::Basic || call_.kind[st] == Kind::Table ? shapesMipFor(top, hostRate_) : 0;
+	// THE LEFT EAR'S PLAN, then the right's (the same where no slot's ears are rendered apart).
+	const auto replan = [&](double base, double f, float& sc, int& mp) {
+		const double deviation = base + external;
+		double top = f;
+		float s2 = 1.0f;
+		if (deviation > 0.0) {
+			s2 = static_cast<float>(std::clamp((kFmTopCapHz - f) / deviation, 0.0, 1.0));
+			top = std::min(f + deviation * static_cast<double>(s2), kFmTopCapHz);
+		}
+		sc = s2;
+		mp = call_.kind[st] == Kind::Basic || call_.kind[st] == Kind::Table ? shapesMipFor(top, hostRate_) : 0;
+		return deviation;
+	};
+	lastDeviation_[st] = replan(call_.devBase[st], call_.freqHz[st], call_.scale[st], call_.mip[st]);
+	(void)replan(call_.devBaseR[st], call_.freqHzR[st], call_.scaleR[st], call_.mipR[st]);
 	lastMip_[st] = call_.mip[st];
-	lastFmScale_[st] = sc;
+	lastFmScale_[st] = call_.scale[st];
 }
 
 void Voice::renderSlots(int hi, int lo) {
@@ -580,13 +642,12 @@ void Voice::renderSlots(int hi, int lo) {
 	const std::array<bool, kSlots>& used = call_.used;
 	const std::array<bool, kSlots>& source = call_.source;
 	const std::array<bool, kSlots>& dep = call_.dep;
-	const std::array<float, kSlots>& scale = call_.scale;
-	const std::array<int, kSlots>& mip = call_.mip;
 	const uint8_t extMask = call_.extMask;
 	static constexpr std::array<float, kMaxInner> kSilence {}; // what a signal from outside reads as before it has arrived
 	const uint8_t fmMask = call_.fmMask;
 	const uint8_t arMask = call_.arMask;
 	const uint8_t earMask = call_.earMask;
+	const uint8_t rrMask = call_.rrMask;
 	const auto hasFm = [&](int to, int from) { return ((fmMask >> routeIndex(to, from)) & 1u) != 0; };
 	const auto hasAmRing = [&](int to, int from) { return ((arMask >> routeIndex(to, from)) & 1u) != 0; };
 	std::array<Live, kMaxHost>& live = live_;
@@ -655,6 +716,9 @@ void Voice::renderSlots(int hi, int lo) {
 		uint64_t phEnd = phStart;
 		for (int ear = 0; ear < ears; ++ear) {
 			float* out = buf[si][static_cast<size_t>(ear)].data();
+			// THE EAR'S OWN PLAN: the index scale and the mip of the ear being rendered.
+			const std::array<float, kSlots>& scale = ear == 1 ? call_.scaleR : call_.scale;
+			const std::array<int, kSlots>& mip = ear == 1 ? call_.mipR : call_.mip;
 			// A SIGNAL FROM OUTSIDE IS READ BEFORE THE SLOT'S OWN BUFFER: one channel for both ears (the receiver's Width polarity does the rest), silence while it has not arrived.
 			const auto src = [&](int from) -> const float* {
 				if (((extMask >> from) & 1u) != 0) {
@@ -668,13 +732,23 @@ void Voice::renderSlots(int hi, int lo) {
 			float* const mixAlso = apart ? slotMixR[si].data() : mixR.data();
 			const bool alsoRight = ear == 0 && wide && !dep[si]; // a slot the ears agree on goes into both
 			const bool earApart = ((earMask >> i) & 1u) != 0; // this slot's ears have different levels
+			const bool slotRr = used[si] && ((rrMask >> i) & 1u) != 0; // this slot's ears have shape weights, a position or warp amounts of their own
+			const bool rrEar = ear == 1 && slotRr; // and this is the right ear's pass
 			const bool store = source[si];
 			// A TABLE SLOT'S FRAMES, once a call: the set the controls hold (null reads as silence), the mip the call chose, and the row length that mip has.
 			// THE PHASE WARPS, once a call: whether this slot has any (either end of a ramp), and the prepared pair, made again per host sample only while a ramp moves the amount.
 			const auto warpsOf = [](const WarpLive& s) { return (s.type[0] != fmwarp::PhaseWarp::None && !fmedge::isEdge(s.type[0])) || (s.type[1] != fmwarp::PhaseWarp::None && !fmedge::isEdge(s.type[1])); };
 			// AN EDGE WARP (sync, flip) with an amount above 0 at either end of a ramp takes the third instantiation; at 0 it is no warp at all, and the slot is the plain one to the bit.
 			const auto edgesOf = [](const WarpLive& s) { return (fmedge::isEdge(s.type[0]) && s.amount[0] > 0.0f) || (fmedge::isEdge(s.type[1]) && s.amount[1] > 0.0f); };
-			const bool edgeOn = kind[si] != Kind::Noise && (edgesOf(to_.warp[si]) || (!steady && edgesOf(from_.warp[si])));
+			// THE EDGE INSTANTIATION IS CHOSEN FOR THE EAR BEING RENDERED: the right ear's own amounts decide it on the right pass.
+			const auto warpOfEar = [&](const Live& L) {
+				WarpLive w = L.warp[si];
+				if (rrEar) {
+					w.amount = L.earR[si].amount;
+				}
+				return w;
+			};
+			const bool edgeOn = kind[si] != Kind::Noise && (edgesOf(warpOfEar(to_)) || (!steady && edgesOf(warpOfEar(from_))));
 			const bool warpOn = kind[si] != Kind::Noise && (warpsOf(to_.warp[si]) || (!steady && warpsOf(from_.warp[si])));
 			fmwarp::Prepared wp0, wp1;
 			const bool isTable = kind[si] == Kind::Table;
@@ -733,7 +807,20 @@ void Voice::renderSlots(int hi, int lo) {
 			float tabW = 0.0f;
 			for (int h = 0; h < n; ++h) {
 				const Live& l = at(h);
-				const SlotLive& sl = l.s[si];
+				// THE RIGHT EAR'S PASS OF A SLOT WITH ITS OWN SHAPE WEIGHTS, POSITION OR WARP AMOUNTS reads them in place of the left's (the general loop alone can meet that: such a slot is given no lean loop).
+				[[maybe_unused]] SlotLive slRight;
+				[[maybe_unused]] WarpLive warpRight;
+				if constexpr (kEarCapable) {
+					if (rrEar) {
+						slRight = l.s[si];
+						slRight.w = l.earR[si].w;
+						slRight.position = l.earR[si].position;
+						warpRight = l.warp[si];
+						warpRight.amount = l.earR[si].amount;
+					}
+				}
+				const SlotLive& sl = kEarCapable && rrEar ? slRight : l.s[si];
+				[[maybe_unused]] const WarpLive& wl = kEarCapable && rrEar ? warpRight : l.warp[si];
 				const float polarity = ear == 1 ? 1.0f - 2.0f * l.width : 1.0f;
 				const uint64_t inc = kPart ? partInc(sl, l) : isNoise ? 0 : steady ? incSteady : fixedStep(noteHz_ * static_cast<double>(sl.ratio) * innerHz);
 				// THE EARS' GAINS: the right ear's is the left's unless this slot's ears were given different levels. Only the general loop (`kLean == 0`) can meet that: a slot with ear levels of its own is not given a lean
@@ -744,14 +831,14 @@ void Voice::renderSlots(int hi, int lo) {
 				[[maybe_unused]] float heard = 0.0f;
 				if constexpr (kWarp) {
 					if (h == 0 || !steady) {
-						wp0 = fmwarp::prepare(l.warp[si].type[0], l.warp[si].amount[0], l.warp[si].var[0]);
-						wp1 = fmwarp::prepare(l.warp[si].type[1], l.warp[si].amount[1], l.warp[si].var[1]);
+						wp0 = fmwarp::prepare(wl.type[0], wl.amount[0], wl.var[0]);
+						wp1 = fmwarp::prepare(wl.type[1], wl.amount[1], wl.var[1]);
 						if constexpr (kEdge) {
 							edgeKind = fmwarp::PhaseWarp::None;
 							for (size_t w = 0; w < 2; ++w) {
-								if (fmedge::isEdge(l.warp[si].type[w]) && edgeKind == fmwarp::PhaseWarp::None) {
-									edgeKind = l.warp[si].type[w];
-									edgeParam = edgeKind == fmedge::kSync ? fmedge::syncRatio(l.warp[si].amount[w]) : fmedge::flipPoint(l.warp[si].amount[w]);
+								if (fmedge::isEdge(wl.type[w]) && edgeKind == fmwarp::PhaseWarp::None) {
+									edgeKind = wl.type[w];
+									edgeParam = edgeKind == fmedge::kSync ? fmedge::syncRatio(wl.amount[w]) : fmedge::flipPoint(wl.amount[w]);
 								}
 							}
 						}
@@ -1073,7 +1160,7 @@ void Voice::renderSlots(int hi, int lo) {
 			const auto runMode = [&](auto modeTag) {
 				constexpr bool kPlainMode = decltype(modeTag)::value == 0;
 				// the lean loops (a Basic or a Table slot with no modulation routed in or out, no phase warp) serve a stacked slot's parts as they serve a lone slot; the Table switches are Table's own
-				const int lean = kPlainMode && !anyFm && !anyAr && !earApart ? (kind[si] == Kind::Basic ? 1 : kind[si] == Kind::Table ? 2 : 0) : 0;
+				const int lean = kPlainMode && !anyFm && !anyAr && !earApart && !slotRr ? (kind[si] == Kind::Basic ? 1 : kind[si] == Kind::Table ? 2 : 0) : 0;
 				const auto go = [&](auto extraTag, auto leanTag) {
 					if (stacked) {
 						callParts(modeTag, extraTag, leanTag);

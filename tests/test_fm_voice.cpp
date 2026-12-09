@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <vector>
 
 namespace {
@@ -1784,4 +1785,276 @@ TEST_CASE("slot ears: a mono call keeps the left level") {
 	const std::vector<float> got = renderOne(aloneAt(0.8f, 0.3f), 4096);
 	const std::vector<float> want = renderOne(aloneAt(0.8f), 4096);
 	CHECK(got == want);
+}
+
+//------------------------------------------------------------------------------------------------//
+// A SLOT'S EARS WITH SHAPE WEIGHTS, POSITION AND WARP AMOUNTS OF THEIR OWN (`SlotControls::right`).      //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+/// THE VALUES THAT MAKE A SLOT RENDER TWICE: the shape mix (Basic), the position (Table) and the two warp amounts.
+struct EarVals {
+	ShapesMix shapes { 0.5f, 0.0f, 0.5f, 0.0f };
+	float position = 0.3f;
+	std::array<float, 2> amount { 0.0f, 0.0f };
+};
+
+struct EarPatch {
+	fmx::Kind kind = fmx::Kind::Basic;
+	std::array<fmwarp::PhaseWarp, 2> warp { fmwarp::PhaseWarp::None, fmwarp::PhaseWarp::None };
+	int parts = 1;
+	float spread = 0.0f;
+	bool extras = false; // a Table with the first harmonic removed and the frames levelled
+	const TableSet* table = nullptr;
+};
+
+/// THE SLOT with `v` as its own values (the left's, and the right's where it has none); `rightVals`, when given, as the right ear's own.
+fmx::Controls earControls(const EarPatch& p, const EarVals& v, const EarVals* rightVals = nullptr) {
+	fmx::Controls c;
+	fmx::SlotControls& s = c.slot[0];
+	s.kind = p.kind;
+	s.level = 1.0f;
+	s.shapes = v.shapes;
+	s.position = v.position;
+	s.warp[0] = { p.warp[0], v.amount[0], 0.0f };
+	s.warp[1] = { p.warp[1], v.amount[1], 0.0f };
+	s.parts = p.parts;
+	s.detuneCents = p.parts > 1 ? 30.0f : 0.0f;
+	s.spread = p.spread;
+	if (p.table != nullptr) {
+		s.table = p.table;
+		s.tableSerial = p.table->buildSerial();
+		s.removeFundamental = p.extras;
+		s.frameNormalize = p.extras;
+	}
+	if (rightVals != nullptr) {
+		s.right.shapesSet = true;
+		s.right.shapes = rightVals->shapes;
+		s.right.position = rightVals->position;
+		s.right.warpAmount = rightVals->amount;
+	}
+	c.slot[1].level = 0.0f;
+	return c;
+}
+
+std::shared_ptr<const TableSet> noiseTable(uint32_t seed) {
+	std::vector<float> src(static_cast<size_t>(3) * TableSet::kSourceLength);
+	uint32_t z = seed;
+	for (size_t i = 0; i < src.size(); ++i) {
+		z = z * 1664525u + 1013904223u;
+		src[i] = static_cast<float>(0.3 * (static_cast<double>(z >> 8) / 16777216.0 - 0.5) + 0.4 * std::sin(2.0 * kPi * static_cast<double>(i % TableSet::kSourceLength) / static_cast<double>(TableSet::kSourceLength)));
+	}
+	return TableSet::build(src.data(), 3);
+}
+
+/// L OF THE LEFT-VALUES RENDER AND R OF THE RIGHT-VALUES RENDER (each a stereo render of a slot that has those values in both ears): what the two ears of the ear-apart slot must be.
+void checkEarsAgainstTwoRenders(const char* what, const EarPatch& p, const EarVals& left, const EarVals& right, double hz, int total = 6144) {
+	INFO(what);
+	const Ears apart = renderEars(earControls(p, left, &right), total, { 32 }, hz);
+	const Ears wantL = renderEars(earControls(p, left), total, { 32 }, hz);
+	const Ears wantR = renderEars(earControls(p, right), total, { 32 }, hz);
+	const double peak = peakOfVec(wantL.left);
+	REQUIRE(peak > 0.05);
+	const double dl = maxAbsDiff(apart.left, wantL.left);
+	const double dr = maxAbsDiff(apart.right, wantR.right);
+	std::printf("EAR-APART %-34s max|L - left render| %.2e, max|R - right render| %.2e (peak %.3f), ears differ by %.3f\n", what, dl, dr, peak, maxAbsDiff(apart.left, apart.right));
+	CHECK(dl <= 1.0e-6 * peak);
+	CHECK(dr <= 1.0e-6 * peak);
+	// NOT VACUOUS: the two renders are not each other, and the ear-apart slot's ears are not one signal.
+	CHECK(maxAbsDiff(wantL.left, wantR.right) > 0.02 * peak);
+	CHECK(maxAbsDiff(apart.left, apart.right) > 0.02 * peak);
+}
+
+} // namespace
+
+TEST_CASE("ear-apart slot: shape weights, position and warp amounts each give the right ear the render at its own values and the left the render at the left's, for a plain slot, a stack with Spread, hard sync, and a Table with both switches") {
+	const auto table = noiseTable(777u);
+	EarVals a, b;
+	b.shapes = { 0.2f, 0.5f, 0.0f, 0.3f };
+	b.position = 0.8f;
+	b.amount = { 0.7f, 0.0f };
+	a.amount = { 0.2f, 0.0f };
+	{ // THE SHAPE MIX alone, a plain Basic slot
+		EarVals l = a, r = a;
+		r.shapes = b.shapes;
+		checkEarsAgainstTwoRenders("shape mix, plain", EarPatch {}, l, r, 220.0);
+	}
+	{ // THE SHAPE MIX of a stack with Spread (S = 3)
+		EarPatch p;
+		p.parts = 3;
+		p.spread = 0.8f;
+		EarVals r = a;
+		r.shapes = b.shapes;
+		checkEarsAgainstTwoRenders("shape mix, stack of 3 + Spread", p, a, r, 220.0);
+	}
+	{ // A PHASE WARP's AMOUNT (Bend), plain
+		EarPatch p;
+		p.warp = { fmwarp::PhaseWarp::Bend, fmwarp::PhaseWarp::None };
+		checkEarsAgainstTwoRenders("warp amount (bend), plain", p, a, b, 220.0);
+	}
+	{ // HARD SYNC's AMOUNT: the edge state is each ear's own, across many calls
+		EarPatch p;
+		p.warp = { fmedge::kSync, fmwarp::PhaseWarp::None };
+		EarVals l = a, r = a;
+		l.shapes = r.shapes = { 0.0f, 0.0f, 1.0f, 0.0f };
+		l.amount = { 0.2f, 0.0f };
+		r.amount = { 0.65f, 0.0f };
+		checkEarsAgainstTwoRenders("hard sync, plain", p, l, r, 220.0);
+		p.parts = 3;
+		p.spread = 0.6f;
+		checkEarsAgainstTwoRenders("hard sync, stack of 3 + Spread", p, l, r, 220.0);
+	}
+	{ // A SECOND WARP in slot two, one ear off
+		EarPatch p;
+		p.warp = { fmwarp::PhaseWarp::Bend, fmwarp::PhaseWarp::Clip };
+		EarVals l = a, r = a;
+		l.amount = { 0.4f, 0.1f };
+		r.amount = { 0.4f, 0.8f };
+		checkEarsAgainstTwoRenders("second warp amount", p, l, r, 220.0);
+	}
+	{ // A TABLE's POSITION, then with both switches (the first harmonic removed, the frames levelled), plain and stacked
+		EarPatch p;
+		p.kind = fmx::Kind::Table;
+		p.table = table.get();
+		EarVals l = a, r = a;
+		l.position = 0.2f;
+		r.position = 0.85f;
+		checkEarsAgainstTwoRenders("table position", p, l, r, 130.8);
+		p.extras = true;
+		checkEarsAgainstTwoRenders("table position, both switches", p, l, r, 130.8);
+		p.parts = 3;
+		p.spread = 0.7f;
+		checkEarsAgainstTwoRenders("table position, switches, stack + Spread", p, l, r, 130.8);
+	}
+	{ // A TABLE'S WARP AMOUNT with the switches, the position the same in both ears
+		EarPatch p;
+		p.kind = fmx::Kind::Table;
+		p.table = table.get();
+		p.extras = true;
+		p.warp = { fmedge::kSync, fmwarp::PhaseWarp::None };
+		EarVals l = a, r = a;
+		l.amount = { 0.15f, 0.0f };
+		r.amount = { 0.6f, 0.0f };
+		checkEarsAgainstTwoRenders("table, switches, sync amount", p, l, r, 130.8);
+	}
+}
+
+TEST_CASE("ear-apart slot: a receiver takes its modulator from the sender's ear, L from the left sender and R from the right sender, at Width 0") {
+	const auto patch = [](const ShapesMix& senderShapes, const ShapesMix* rightShapes) {
+		fmx::Controls c;
+		c.slot[0].level = 0.8f;
+		c.slot[1].kind = fmx::Kind::Basic;
+		c.slot[1].coarseSemitones = 12.0f;
+		c.slot[1].level = 0.0f;
+		c.slot[1].shapes = senderShapes;
+		if (rightShapes != nullptr) {
+			c.slot[1].right.shapesSet = true;
+			c.slot[1].right.shapes = *rightShapes;
+		}
+		c.route[0].fm = 0.45f;
+		c.width = 0.0f; // Width is not what makes it stereo
+		return c;
+	};
+	const ShapesMix left { 1.0f, 0.0f, 0.0f, 0.0f };
+	const ShapesMix right { 0.0f, 0.0f, 1.0f, 0.0f };
+	const Ears apart = renderEars(patch(left, &right), 4096, { 32 }, 330.0);
+	const Ears wantL = renderEars(patch(left, nullptr), 4096, { 32 }, 330.0);
+	const Ears wantR = renderEars(patch(right, nullptr), 4096, { 32 }, 330.0);
+	const double peak = peakOfVec(wantL.left);
+	REQUIRE(peak > 0.1);
+	std::printf("EAR-APART receiver: max|L - receiver of left sender| %.2e, max|R - receiver of right sender| %.2e, ears differ by %.3f\n", maxAbsDiff(apart.left, wantL.left), maxAbsDiff(apart.right, wantR.right), maxAbsDiff(apart.left, apart.right));
+	CHECK(maxAbsDiff(apart.left, wantL.left) <= 1.0e-6 * peak);
+	CHECK(maxAbsDiff(apart.right, wantR.right) <= 1.0e-6 * peak);
+	CHECK(maxAbsDiff(apart.left, apart.right) > 0.05 * peak); // not vacuous: the receiver's ears differ, with no Width in the patch
+}
+
+TEST_CASE("ear-apart slot: equal right values are today's render to the bit, mono and stereo, and a mono call keeps the left values") {
+	const auto table = noiseTable(31u);
+	for (const bool tab : { false, true }) {
+		EarPatch p;
+		p.warp = { fmedge::kSync, fmwarp::PhaseWarp::Bend };
+		p.parts = 3;
+		p.spread = 0.5f;
+		if (tab) {
+			p.kind = fmx::Kind::Table;
+			p.table = table.get();
+			p.extras = true;
+		}
+		EarVals v;
+		v.amount = { 0.3f, 0.4f };
+		const fmx::Controls plain = earControls(p, v);
+		const fmx::Controls same = earControls(p, v, &v); // the right values set, and equal to the left's
+		const Ears a = renderEars(plain, 4096, { 32 }, 200.0);
+		const Ears b = renderEars(same, 4096, { 32 }, 200.0);
+		CHECK(std::memcmp(a.left.data(), b.left.data(), a.left.size() * sizeof(float)) == 0);
+		CHECK(std::memcmp(a.right.data(), b.right.data(), a.right.size() * sizeof(float)) == 0);
+		EarVals other = v;
+		other.shapes = { 0.0f, 1.0f, 0.0f, 0.0f };
+		other.position = 0.9f;
+		other.amount = { 0.8f, 0.1f };
+		CHECK(renderOne(earControls(p, v, &other), 4096, 200.0) == renderOne(plain, 4096, 200.0)); // a mono call keeps the left values
+	}
+}
+
+TEST_CASE("ear-apart slot: a right-ear value moved mid-note ramps with no step, is the mono render ramping the same way, and leaves the left ear alone; the render is the same whatever the call sizes") {
+	const auto run = [](const std::vector<int>& cuts) {
+		EarPatch p;
+		p.warp = { fmwarp::PhaseWarp::Bend, fmwarp::PhaseWarp::None };
+		EarVals v;
+		v.amount = { 0.3f, 0.0f };
+		fmx::Voice voice = makeVoice(earControls(p, v, &v), 220.0);
+		Ears e;
+		e.left.assign(8192, 0.0f);
+		e.right.assign(8192, 0.0f);
+		int at = 0;
+		for (size_t k = 0; at < 8192; ++k) {
+			if (at == 4096) {
+				EarVals moved = v;
+				moved.shapes = { 0.0f, 0.0f, 1.0f, 0.0f };
+				moved.amount = { 0.9f, 0.0f };
+				voice.setControls(earControls(p, v, &moved));
+			}
+			const int n = std::min({ cuts[k % cuts.size()], 8192 - at, at < 4096 ? 4096 - at : 8192 });
+			voice.renderStereo(e.left.data() + at, e.right.data() + at, n);
+			at += n;
+		}
+		return e;
+	};
+	const Ears whole = run({ 32 });
+	const Ears cut = run({ 4, 28, 12, 20, 8 });
+	CHECK(whole.left == cut.left);
+	CHECK(whole.right == cut.right);
+	// THE RIGHT EAR IS THE MONO RENDER whose own values move the same way, the left the render that never moved.
+	EarPatch p;
+	p.warp = { fmwarp::PhaseWarp::Bend, fmwarp::PhaseWarp::None };
+	EarVals v;
+	v.amount = { 0.3f, 0.0f };
+	EarVals moved = v;
+	moved.shapes = { 0.0f, 0.0f, 1.0f, 0.0f };
+	moved.amount = { 0.9f, 0.0f };
+	fmx::Voice m = makeVoice(earControls(p, v), 220.0);
+	std::vector<float> mono(8192);
+	for (int at = 0; at < 8192; at += 32) {
+		if (at == 4096) {
+			m.setControls(earControls(p, moved));
+		}
+		m.renderMono(mono.data() + at, 32);
+	}
+	CHECK(whole.right == mono);
+	const std::vector<float> still = renderOne(earControls(p, v), 8192, 220.0);
+	CHECK(whole.left == still);
+	double steady = 0.0, ramp = 0.0;
+	for (int i = 1; i < 4096; ++i) {
+		steady = std::max(steady, static_cast<double>(std::abs(whole.right[static_cast<size_t>(i)] - whole.right[static_cast<size_t>(i - 1)])));
+	}
+	for (int i = 4097; i < 6200; ++i) {
+		ramp = std::max(ramp, static_cast<double>(std::abs(whole.right[static_cast<size_t>(i)] - whole.right[static_cast<size_t>(i - 1)])));
+	}
+	double after = 0.0;
+	for (int i = 7200; i < 8192; ++i) {
+		after = std::max(after, static_cast<double>(std::abs(whole.right[static_cast<size_t>(i)] - whole.right[static_cast<size_t>(i - 1)])));
+	}
+	MESSAGE("max step before " << steady << ", during the ramp " << ramp << ", after " << after);
+	CHECK(ramp <= 1.05 * std::max(steady, after)); // the wave the ramp crosses is between the two, and so are its steps
 }

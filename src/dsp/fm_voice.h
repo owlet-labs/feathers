@@ -93,6 +93,18 @@ struct SlotControls {
 	float spread = 0.0f;              ///< Parts: 0..1, how far the parts are panned apart (the synth's own stack law)
 	bool frameNormalize = false;      ///< Table: multiply by the frames' levelling gain (`TableSet::frameGain`), crossfaded with Position as the frames are; after the fundamental is removed, before the warp gain
 	bool removeFundamental = false;   ///< Table: take the first harmonic out of what the table plays, at every Position (read from the target controls at each call, not ramped)
+	/// THE RIGHT EAR'S OWN VALUES of the controls that make a slot render twice, one pass for each ear; every one unset (the defaults) is the same as the left's. `shapes` is the shape mix of a Basic slot, `position` a
+	/// Table's place along its frames, `warpAmount` the two warps' amounts (their types and variation are the slot's, shared). A slot with any of them different from the left's is ear-dependent: its ears differ, and so do
+	/// the ears of whatever takes from it. A mono call keeps the left values.
+	struct RightEar {
+		bool shapesSet = false;
+		ShapesMix shapes {};
+		float position = -1.0f;
+		std::array<float, 2> warpAmount { -1.0f, -1.0f };
+
+		friend bool operator==(const RightEar&, const RightEar&) = default;
+	};
+	RightEar right {};
 	/// THE TWO PHASE WARPS (Basic, Table and Sub; Noise ignores them): the first bends the read phase, the second bends what the first made; the routed phase modulation is added after both.
 	std::array<PhaseWarpSpec, 2> warp {};
 
@@ -219,7 +231,7 @@ private:
 	void adoptLeftHistory();
 	void refreshReceiver(int to);
 	/// THE MOST A SLOT'S TWO PHASE WARPS CAN SPEED ITS READ (their `speedUp`s multiplied), over the controls it ramps between; 1 where it has none.
-	[[nodiscard]] double warpSpeed(size_t slot, bool steady) const;
+	[[nodiscard]] double warpSpeed(size_t slot, bool steady, bool right = false) const;
 	void resetExternal();
 	struct SlotLive {
 		Kind kind = Kind::Off;
@@ -241,6 +253,11 @@ private:
 		float detune = 0.0f;
 		float spread = 0.0f;
 	};
+	struct EarLive {
+		ShapesWeights w {};
+		float position = 0.0f;
+		std::array<float, 2> amount {};
+	};
 	struct Live {
 		std::array<SlotLive, kSlots> s {};
 		std::array<Route, kRoutes> route {};
@@ -251,6 +268,9 @@ private:
 		bool wide = false;
 		std::array<WarpLive, kSlots> warp {}; // last, so every other member keeps its place
 		std::array<PartLive, kSlots> part {};
+		/// THE RIGHT EAR'S OWN SHAPE WEIGHTS, POSITION AND WARP AMOUNTS as ramped (the left's where unset), and which slots have any that differ from the left's (bit i), so a call reads a byte and not the controls.
+		std::array<EarLive, kSlots> earR {};
+		uint8_t rrMask = 0;
 		/// THE RIGHT EAR'S LEVEL of each slot, as ramped (`levelR[i] == s[i].level` for a slot whose ears agree), and which slots' ears have different levels (bit i), so a call reads a byte and not the controls.
 		std::array<float, kSlots> levelR {};
 		uint8_t earMask = 0;
@@ -269,6 +289,7 @@ private:
 		uint8_t fmMask = 0;
 		uint8_t arMask = 0;
 		uint8_t earMask = 0; // the slots whose ears have different levels
+		uint8_t rrMask = 0;  // the slots whose ears are rendered apart (their own shape weights, position or warp amounts)
 		float* left = nullptr;
 		float* right = nullptr;
 		std::array<Kind, kSlots> kind {};
@@ -279,6 +300,11 @@ private:
 		std::array<int, kSlots> mip {};
 		uint8_t extMask = 0;
 		uint8_t apartDone = 0; // the slots kept apart whose signal `finishSlot` has already decimated
+		/// THE RIGHT EAR'S OWN PLAN where a slot's ears are rendered apart: its senders' frequencies, the index scale and the mip it reads, so each ear is the render a slot of that ear's values would make.
+		std::array<double, kSlots> freqHzR {};
+		std::array<double, kSlots> devBaseR {};
+		std::array<float, kSlots> scaleR { 1.0f, 1.0f, 1.0f, 1.0f };
+		std::array<int, kSlots> mipR {};
 		std::array<double, kSlots> freqHz {};
 		std::array<double, kSlots> devBase {}; // the deviation from the slots rendered here, Hz
 		std::array<const float*, kSlots> extPtr {};

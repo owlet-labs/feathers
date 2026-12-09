@@ -28,6 +28,7 @@
 #include "dsp/fm_phase_warps.h"
 #include "dsp/fm_voice.h"
 #include "dsp/wavetable.h"
+#include "dsp/wavetable_first_harmonic.h"
 #include "dsp/wavetable_builtin.h"
 
 #include <algorithm>
@@ -387,4 +388,42 @@ TEST_CASE("played fundamental: a warp Amount moving (an LFO of 5 Hz, a quarter o
 	for (const std::string& l : lines) {
 		MESSAGE("LEAK Amount LFO 5 Hz +-0.25 around 0.5, Shapes saw, band power on/off at 110 / 280 / 1000 Hz (dB): " << l);
 	}
+}
+
+TEST_CASE("played fundamental: the picture function gives the warped cycle's first harmonic, the size of the fundamental the voice plays and removes") {
+	wavetable::ensureBuiltins();
+	warmShapeTables();
+	wavetable::FirstHarmonicScratch scratch;
+	const TableSet* shapes = wavetable::builtinSet(0);
+	const TableSet* clip = wavetable::builtinSet(12);
+	double worst = 0.0;
+	for (const TableSet* set : { shapes, clip }) {
+		const float pos = 0.4f;
+		for (const WarpDef& w : kWarps) {
+			for (const float amount : { 0.3f, 0.6f }) {
+				// the voice's render at 280 Hz without the switch: the amplitude of the component at the note's pitch is what the function must find (the 4x decimation passes 280 Hz untouched)
+				Patch p;
+				p.set = set;
+				p.pos = pos;
+				p.hz = 280.0;
+				p.w0 = w.type;
+				p.a0 = amount;
+				const double played = amplitudeAt(render(p, false), 280.0);
+				const wavetable::FirstHarmonic h = wavetable::firstHarmonicOfCycle(*set, pos, 0, { wavetable::CycleWarp { w.type, amount, 0.0f }, wavetable::CycleWarp {} }, false, scratch);
+				const double got = std::hypot(static_cast<double>(h.a), static_cast<double>(h.b));
+				if (played < 0.05) {
+					continue; // a warp that leaves almost no fundamental: nothing to compare
+				}
+				CAPTURE(std::string(w.name));
+				CAPTURE(amount);
+				worst = std::max(worst, std::abs(got - played) / played);
+				CHECK(std::abs(got - played) < 0.03 * played);
+			}
+		}
+	}
+	MESSAGE("picture function: the worst relative difference from the fundamental the voice plays " << worst);
+	// THE FRAME GAINS: with the levelling on the pair is the gain's multiple
+	const wavetable::FirstHarmonic raw = wavetable::firstHarmonicOfCycle(*shapes, 0.0f, 0, {}, false, scratch), lev = wavetable::firstHarmonicOfCycle(*shapes, 0.0f, 0, {}, true, scratch);
+	CHECK(lev.a == doctest::Approx(raw.a * shapes->frameGain(0)).epsilon(1e-5));
+	CHECK(lev.b == doctest::Approx(raw.b * shapes->frameGain(0)).epsilon(1e-5));
 }

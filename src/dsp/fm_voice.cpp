@@ -689,7 +689,7 @@ void Voice::renderSlots(int hi, int lo) {
 			[[maybe_unused]] const auto partInc = [&](const SlotLive& sl, const Live& l) -> uint64_t {
 				return steady ? partIncSteady[static_cast<size_t>(curPart)] : fixedStep(noteHz_ * static_cast<double>(sl.ratio) * partDetuneRatio(curPart, partsN, l.part[si].detune) * innerHz);
 			};
-			const auto runSlot = [&](auto modeTag, auto extraTag, auto partTag) __attribute__((always_inline)) {
+			const auto runSlot = [&](auto modeTag, auto extraTag, auto partTag, uint64_t ph) __attribute__((always_inline)) -> uint64_t { // the slot's phase goes in and comes out by value, so it can live in a register for the whole loop
 			constexpr bool kPart = decltype(partTag)::value; // one part of a stacked slot: its output goes to `partOut`, not to the mix
 			constexpr int kMode = decltype(modeTag)::value; // 0: no phase warp, 1: phase warps, 2: phase warps and an edge warp
 			constexpr bool kWarp = kMode >= 1;
@@ -943,6 +943,7 @@ void Voice::renderSlots(int hi, int lo) {
 					edgeValid_[si][static_cast<size_t>(ear)] = edgePendValid;
 				}
 			}
+			return ph;
 			};
 			// A STACKED SLOT (count above 1, any kind but Noise, with any warp or table extra) plays each part through the slot loop itself, in its own pass (`runSlot` with the part tag: the part's own phase, its own detuned
 			// step, its own edge state, its output into `partOut`), and sums the passes here: so everything a lone slot does, a part does, and a count of 1 never comes through this lambda.
@@ -957,9 +958,7 @@ void Voice::renderSlots(int hi, int lo) {
 				bool anyPanned = false;
 				for (int p = 0; p < partsN; ++p) {
 					curPart = p;
-					ph = pph[static_cast<size_t>(p)];
-					runSlot(modeTag, extraTag, std::true_type {});
-					pph[static_cast<size_t>(p)] = ph;
+					pph[static_cast<size_t>(p)] = runSlot(modeTag, extraTag, std::true_type {}, pph[static_cast<size_t>(p)]);
 					// THIS PART'S PASS INTO THE SUMS: the plain sum (the modulator's mean), the mix's two ears at the part's pan (the synth's own stack law, `aimStackPans` and `stackPanGains` in plugin/synth.cpp: the pan is sign x 2 x fan x Spread with the sign alternating by distance from the fan's edge, a balance law, unity at the centre and never above it) and the MONO FOLD (the mean of the two).
 					const int fromEdge = std::min(p, partsN - 1 - p);
 					const double sign = (fromEdge & 1) != 0 ? -1.0 : 1.0;
@@ -1038,10 +1037,10 @@ void Voice::renderSlots(int hi, int lo) {
 					}
 				}
 				else if (extra) {
-					runSlot(modeTag, std::true_type {}, std::false_type {});
+					ph = runSlot(modeTag, std::true_type {}, std::false_type {}, ph);
 				}
 				else {
-					runSlot(modeTag, std::false_type {}, std::false_type {});
+					ph = runSlot(modeTag, std::false_type {}, std::false_type {}, ph);
 				}
 			};
 			if (edgeOn) {

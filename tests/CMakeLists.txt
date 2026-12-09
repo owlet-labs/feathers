@@ -468,6 +468,12 @@ target_compile_definitions(test_wavetable_import PRIVATE FEATHERS_TEST_TMP="${CM
 target_compile_options(test_wavetable_import PRIVATE ${FEATHERS_FP_EXACT})
 add_test(NAME wavetable-import COMMAND test_wavetable_import)
 
+# WHICH THREAD BUILDS THE WAVETABLE'S TABLES: through the real synth, counting what the audio road allocates (run it with run-cases.sh --each: the tables are built once per process).
+add_executable(test_wavetable_threads test_wavetable_threads.cpp)
+target_link_libraries(test_wavetable_threads PRIVATE feathers-gui-bridge feathers-synth feathers-rack feathers-warnings)
+target_include_directories(test_wavetable_threads PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME wavetable-threads COMMAND test_wavetable_threads)
+
 # THE FM VOICE'S COST per slot (run by hand on a quiet host; prints a median per configuration).
 add_executable(bench_fm_voice bench_fm_voice.cpp)
 target_link_libraries(bench_fm_voice PRIVATE feathers-dsp feathers-warnings)

@@ -58,6 +58,8 @@ void builtinHarmonics(int table, int frame, Harmonics& out);
 /// thread's read: a pointer to an immutable set that lives until the process ends (null until built, which renders as silence). A set is never replaced, so a pointer a voice holds cannot dangle
 /// and no address is ever reused.
 void ensureBuiltins();
+/// TEST ONLY: `fn(builtNow)` is called at the end of every `ensureBuiltins`, on the calling thread, `builtNow` true for the call that built the sets. Null stops.
+void setBuildObserverForTest(void (*fn)(bool builtNow)) noexcept;
 [[nodiscard]] const TableSet* builtinSet(int table) noexcept;
 
 } // namespace feathers::wavetable

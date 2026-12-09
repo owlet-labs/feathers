@@ -306,15 +306,26 @@ std::shared_ptr<const TableSet> buildBuiltin(int table) {
 	return TableSet::build(src.data(), kBuiltinFrames);
 }
 
+namespace {
+std::atomic<void (*)(bool)> gBuildObserver { nullptr };
+}
+
+void setBuildObserverForTest(void (*fn)(bool builtNow)) noexcept { gBuildObserver.store(fn, std::memory_order_release); }
+
 void ensureBuiltins() {
 	static std::once_flag once;
-	std::call_once(once, [] {
+	bool builtNow = false;
+	std::call_once(once, [&] {
 		Registry& r = registry();
 		for (int i = 0; i < kBuiltinCount; ++i) {
 			r.sets[static_cast<size_t>(i)] = buildBuiltin(i);
 		}
 		r.built.store(true, std::memory_order_release);
+		builtNow = true;
 	});
+	if (void (*observer)(bool) = gBuildObserver.load(std::memory_order_acquire); observer != nullptr) {
+		observer(builtNow);
+	}
 }
 
 const TableSet* builtinSet(int table) noexcept {

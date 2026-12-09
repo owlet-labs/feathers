@@ -190,9 +190,8 @@ TEST_CASE("fm stage: the stage holds the three mix controls once each, and the o
 	for (size_t i = 0; i < static_cast<size_t>(fs::Param::kCount); ++i) {
 		const auto p = static_cast<fs::Param>(i);
 		CAPTURE(fs::kParamDescs[i].key);
-		// no warp type reads a variation yet: nothing shows it; the stack's three controls are owed their card surface
-		const bool owed = p == fs::Param::StackCount || p == fs::Param::StackDetune || p == fs::Param::StackSpread;
-		CHECK((on.count(p) == 1) == (p != fs::Param::Poly && p != fs::Param::Warp1Var && p != fs::Param::Warp2Var && !owed));
+		// no warp type reads a variation yet: nothing shows it
+		CHECK((on.count(p) == 1) == (p != fs::Param::Poly && p != fs::Param::Warp1Var && p != fs::Param::Warp2Var));
 	}
 	// And each names a control the devices declare, with a tooltip (the honesty and tooltip rules).
 	for (const device::ParamDesc& d : fs::kParamDescs) {

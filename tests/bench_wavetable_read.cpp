@@ -533,9 +533,9 @@ void partCosts() {
 		x = static_cast<float>(static_cast<double>(z >> 8) / 16777216.0 - 0.5);
 	}
 	const auto set = TableSet::build(frames.data(), 64);
-	static const char* kNames[] = { "Basic saw", "Basic saw, stereo Spread 0.6", "Table 64 frames", "Table, stereo Spread 0.6" };
+	static const char* kNames[] = { "Basic saw", "Basic saw, stereo Spread 0.6", "Table 64 frames", "Table, stereo Spread 0.6", "Basic saw + Bend 0.5", "Basic saw + hard sync 0.5" };
 	const int counts[] = { 1, 2, 4, 8 };
-	double best[4][4];
+	double best[6][4];
 	for (auto& row : best) {
 		for (double& v : row) {
 			v = 1e30;
@@ -544,7 +544,7 @@ void partCosts() {
 	double loadLo = 1e9, loadHi = 0.0;
 	for (int round = 0; round < kRounds; ++round) {
 		loadLo = std::min(loadLo, load());
-		for (int cfg = 0; cfg < 4; ++cfg) {
+		for (int cfg = 0; cfg < 6; ++cfg) {
 			for (int ci = 0; ci < 4; ++ci) {
 				fmx::Controls c;
 				for (size_t s = 1; s < 4; ++s) {
@@ -555,7 +555,7 @@ void partCosts() {
 				slot.level = 0.5f;
 				slot.parts = counts[ci];
 				slot.detuneCents = 20.0f;
-				if (cfg < 2) {
+				if (cfg < 2 || cfg >= 4) {
 					slot.kind = fmx::Kind::Basic;
 					slot.shapes = { 0.0f, 0.0f, 1.0f, 0.0f };
 				}
@@ -564,6 +564,12 @@ void partCosts() {
 					slot.table = set.get();
 					slot.tableSerial = set->buildSerial();
 					slot.position = 0.5f;
+				}
+				if (cfg == 4) {
+					slot.warp[0] = { fmwarp::PhaseWarp::Bend, 0.5f, 0.0f };
+				}
+				if (cfg == 5) {
+					slot.warp[0] = { fmedge::kSync, 0.5f, 0.0f };
 				}
 				const bool stereo = cfg == 1 || cfg == 3;
 				if (stereo) {
@@ -594,7 +600,7 @@ void partCosts() {
 	}
 	std::printf("\nE. PART COST: one slot of S parts, ns per host sample, least of %d rounds, load %.2f..%.2f\n", kRounds, loadLo, loadHi);
 	std::printf("%-32s %8s %8s %8s %8s | %12s %12s\n", "configuration", "S=1", "S=2", "S=4", "S=8", "per part 1-2", "per part 2-8");
-	for (int cfg = 0; cfg < 4; ++cfg) {
+	for (int cfg = 0; cfg < 6; ++cfg) {
 		std::printf("%-32s %8.1f %8.1f %8.1f %8.1f | %12.1f %12.1f\n", kNames[cfg], best[cfg][0], best[cfg][1], best[cfg][2], best[cfg][3], best[cfg][1] - best[cfg][0], (best[cfg][3] - best[cfg][1]) / 6.0);
 	}
 }

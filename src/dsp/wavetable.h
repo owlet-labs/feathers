@@ -36,6 +36,10 @@ constexpr int mipOffset(int m) {
 }
 } // namespace wavetable_detail
 
+/// WHICH PERCENTILE OF THE FRAMES' (RMS x 0.9 / peak) IS THE TABLE'S LEVELLING TARGET (`TableSet::frameGain`): the loudness a frame reaches when it is brought to the peak ceiling, taken over the table's frames. A low one
+/// (10%) lets most frames reach it, so at most about a tenth of the frames meet the ceiling; the median left half of them capped and the levels far apart. One number, to be tuned by ear.
+inline constexpr double kFrameNormPercentile = 0.10;
+
 // A WAVETABLE, BUILT ONCE AND THEN ONLY READ.
 //
 // A TableSet holds N source frames (each one cycle, kSourceLength samples) as a band-limited mip ladder per frame: the same ladder as the Basic Shapes (mip m keeps the first
@@ -80,7 +84,7 @@ public:
 	/// The sampled cosine then the sampled sine of mip `mip`'s row length, each mipLength + 1 points with the guard: shared by every set, built once by the first `build` (a message-thread call), read-only after.
 	[[nodiscard]] static const float* fundamentalBasis(int mip) noexcept;
 	/// THE FRAME'S LEVELLING GAIN: what the frame's rows are multiplied by to bring its loudness to the table's typical one, within the peak ceiling. From the frame's mip 0 row as played: gain = min(target / rms, 0.9 / peak),
-	/// the target being the median over the table's frames of (rms x 0.9 / peak); a frame more than 40 dB under the table's loudest holds its nearest louder neighbour's gain and is never boosted. Crossfaded with Position as the frames are.
+	/// the target being the `kFrameNormPercentile` over the table's frames of (rms x 0.9 / peak); a frame more than 40 dB under the table's loudest holds its nearest louder neighbour's gain and is never boosted. Crossfaded with Position as the frames are.
 	[[nodiscard]] float frameGain(int frame) const noexcept { return gain_[static_cast<size_t>(frame)]; }
 
 	TableSet(const TableSet&) = delete;

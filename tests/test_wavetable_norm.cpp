@@ -64,9 +64,9 @@ FrameLevel levelOf(const TableSet& set, int frame, int mip = 0) {
 	return l;
 }
 
-/// THE RULE, RESTATED from the raw rows: gain = min(target / rms, 0.9 / peak), the target the median over frames of (rms x 0.9 / peak); a frame under -40 dB of the loudest holds its nearest louder neighbour's gain and is
-/// never boosted.
-std::vector<double> restatedGains(const TableSet& set) {
+/// THE RULE, RESTATED from the raw rows: gain = min(target / rms, 0.9 / peak), the target the `percentile` over frames of (rms x 0.9 / peak); a frame under -40 dB of the loudest holds its nearest louder neighbour's gain
+/// and is never boosted.
+std::vector<double> restatedGains(const TableSet& set, double percentile = kFrameNormPercentile, double* targetOut = nullptr) {
 	const int n = set.frames();
 	std::vector<FrameLevel> lv(static_cast<size_t>(n));
 	double loudest = 0.0;
@@ -86,7 +86,12 @@ std::vector<double> restatedGains(const TableSet& set) {
 		return gain;
 	}
 	std::sort(typical.begin(), typical.end());
-	const double target = typical.size() % 2 == 1 ? typical[typical.size() / 2] : 0.5 * (typical[typical.size() / 2 - 1] + typical[typical.size() / 2]);
+	const double rank = percentile * static_cast<double>(typical.size() - 1);
+	const size_t lowRank = static_cast<size_t>(rank);
+	const double target = typical[lowRank] + (typical[std::min(lowRank + 1, typical.size() - 1)] - typical[lowRank]) * (rank - static_cast<double>(lowRank));
+	if (targetOut != nullptr) {
+		*targetOut = target;
+	}
 	for (int f = 0; f < n; ++f) {
 		if (!quiet(f)) {
 			gain[static_cast<size_t>(f)] = std::min(target / lv[static_cast<size_t>(f)].rms, 0.9 / lv[static_cast<size_t>(f)].peak);
@@ -380,4 +385,38 @@ TEST_CASE("frame normalize with remove fundamental: the fundamental comes out fi
 		CHECK(d < 5.0e-6);
 	}
 	MESSAGE("worst sample difference from the table with its fundamental zeroed and its frames scaled by the whole-frame gains: " << worst);
+}
+
+TEST_CASE("frame normalize: the numbers for the 10th and the 25th percentile of the target, per table, and the Shapes saw frame against a 0.9-peak saw (printed, for choosing)") {
+	wavetable::ensureBuiltins();
+	for (const double pct : { 0.10, 0.25, 0.50 }) {
+		for (int t = 0; t < wavetable::kBuiltinCount; ++t) {
+			const TableSet* set = wavetable::builtinSet(t);
+			double target = 0.0;
+			const std::vector<double> g = restatedGains(*set, pct, &target);
+			double lo = 1e9, hi = 0.0, jump = 0.0, prev = 0.0;
+			int capped = 0;
+			for (int f = 0; f < 64; ++f) {
+				const FrameLevel l = levelOf(*set, f);
+				const double v = l.rms * g[static_cast<size_t>(f)];
+				lo = std::min(lo, v);
+				hi = std::max(hi, v);
+				capped += l.peak * g[static_cast<size_t>(f)] > 0.9 - 1.0e-6 ? 1 : 0;
+				if (f > 0) {
+					jump = std::max(jump, std::abs(dbOf(v / std::max(prev, 1e-9))));
+				}
+				prev = v;
+			}
+			MESSAGE("P" << static_cast<int>(pct * 100.0) << " " << std::string(wavetable::kBuiltinNames[t]) << ": target " << dbOf(target) << " dBFS, levelled spread " << dbOf(hi / lo) << " dB, frames at the cap " << capped << ", max jump " << jump << " dB");
+		}
+		const TableSet* shapes = wavetable::builtinSet(0);
+		int saw = 0;
+		for (int f = 0; f < 64; ++f) {
+			const FrameLevel a = levelOf(*shapes, f), b = levelOf(*shapes, saw);
+			saw = std::abs(a.rms / a.peak - 1.0 / std::sqrt(3.0)) < std::abs(b.rms / b.peak - 1.0 / std::sqrt(3.0)) ? f : saw;
+		}
+		double target = 0.0;
+		const std::vector<double> g = restatedGains(*shapes, pct, &target);
+		MESSAGE("P" << static_cast<int>(pct * 100.0) << " Shapes saw frame " << saw << " (rms/peak " << levelOf(*shapes, saw).rms / levelOf(*shapes, saw).peak << "): " << dbOf(levelOf(*shapes, saw).rms * g[static_cast<size_t>(saw)]) << " dBFS against a 0.9-peak saw's -5.7");
+	}
 }

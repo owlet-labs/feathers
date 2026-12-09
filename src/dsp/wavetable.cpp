@@ -193,8 +193,11 @@ std::shared_ptr<const TableSet> TableSet::build(const float* frames, int frameCo
 		std::vector<float> gain(static_cast<size_t>(frameCount), 1.0f);
 		if (!typical.empty()) {
 			std::sort(typical.begin(), typical.end());
-			const size_t mid = typical.size() / 2;
-			const double target = typical.size() % 2 == 1 ? typical[mid] : 0.5 * (typical[mid - 1] + typical[mid]);
+			// THE PERCENTILE, interpolated between the two frames it falls between.
+			const double at = kFrameNormPercentile * static_cast<double>(typical.size() - 1);
+			const size_t lo = static_cast<size_t>(at);
+			const size_t hi = std::min(lo + 1, typical.size() - 1);
+			const double target = typical[lo] + (typical[hi] - typical[lo]) * (at - static_cast<double>(lo));
 			for (int f = 0; f < frameCount; ++f) {
 				const size_t i = static_cast<size_t>(f);
 				if (rms[i] > silent && peak[i] > 0.0) {

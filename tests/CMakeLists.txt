@@ -878,6 +878,43 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 		-DPLUGIN=$<TARGET_FILE:feathers_clap>
 		-P ${CMAKE_SOURCE_DIR}/cmake/CheckRuntimeDeps.cmake
 	)
+
+	# WHAT A PLUGIN MODULE LEAVES EXPORTED: its entry symbols and nothing else. The static libstdc++ is linked in, and an exported copy of it
+	# is bound by the dynamic linker (GNU_UNIQUE locale ids, across RTLD_LOCAL) to an outside C++ plugin's shared one: that plugin's first
+	# `ostream << long` crashed the process, 10 of 10, when it was scanned inside one of ours. cmake/plugin-exports.map is the cure and this
+	# is what reds without it. The CLAP modules, the VST3 modules and the example guests are all named; a target that is not built is skipped.
+	if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+		foreach(_plugin IN ITEMS feathers_clap feathers-chain-plugin_clap guest_demo guest_demo_bare)
+			if(TARGET ${_plugin})
+				add_test(NAME plugin-exports-${_plugin} COMMAND ${CMAKE_COMMAND}
+					-DPLUGIN=$<TARGET_FILE:${_plugin}> "-DALLOWED=clap_entry"
+					-P ${CMAKE_SOURCE_DIR}/cmake/CheckPluginExports.cmake)
+			endif()
+		endforeach()
+		foreach(_plugin IN ITEMS feathers_vst3 feathers-chain-plugin_vst3)
+			if(TARGET ${_plugin})
+				add_test(NAME plugin-exports-${_plugin} COMMAND ${CMAKE_COMMAND}
+					-DPLUGIN=$<TARGET_FILE:${_plugin}> "-DALLOWED=GetPluginFactory|ModuleEntry|ModuleExit|clap_entry"
+					-P ${CMAKE_SOURCE_DIR}/cmake/CheckPluginExports.cmake)
+			endif()
+		endforeach()
+
+		# AND WHAT THE EXPORTS WERE FOR: an outside C++ plugin on the shared libstdc++ (fixtures/runtime_isolation) loaded into one process with
+		# each Feathers CLAP, in both orders, each in a child of its own; it must print what a locale-aware ostream prints.
+		add_library(runtime_isolation_probe MODULE fixtures/runtime_isolation/probe_guest.cpp)
+		set_target_properties(runtime_isolation_probe PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME "feathers_runtime_isolation_probe")
+		target_link_libraries(runtime_isolation_probe PRIVATE feathers-clap-sdk)
+		# THE SHARED libstdc++, which the project-wide -static-libstdc++ would otherwise replace: no implicit C++ runtime, and the shared one by name.
+		target_link_options(runtime_isolation_probe PRIVATE -nostdlib++)
+		target_link_libraries(runtime_isolation_probe PRIVATE -l:libstdc++.so.6)
+		add_executable(test_runtime_isolation fixtures/runtime_isolation/probe_host.cpp)
+		target_link_libraries(test_runtime_isolation PRIVATE feathers-clap-sdk ${CMAKE_DL_LIBS})
+		foreach(_plugin IN ITEMS feathers_clap feathers-chain-plugin_clap)
+			if(TARGET ${_plugin})
+				add_test(NAME runtime-isolation-${_plugin} COMMAND test_runtime_isolation $<TARGET_FILE:${_plugin}> $<TARGET_FILE:runtime_isolation_probe>)
+			endif()
+		endforeach()
+	endif()
 endif()
 
 # The plugin through its own C API. The entry point is compiled in rather than dlopen()ed — see the

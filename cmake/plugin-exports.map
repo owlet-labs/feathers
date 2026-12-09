@@ -1,0 +1,27 @@
+# Copyright © 2026 Owlet Records
+#
+# This file is part of Feathers.
+#
+# THE ONLY SYMBOLS A PLUGIN MODULE EXPORTS (Linux, GNU ld; see the link option in the root CMakeLists.txt).
+#
+# Everything else is local. A plugin links libstdc++ statically, and the static copy's definitions are exported by default,
+# among them STB_GNU_UNIQUE ones (the locale ids: std::numpunct<char>::id and the rest). The dynamic linker binds a UNIQUE
+# symbol across the whole process whatever RTLD_LOCAL says, so a guest we host (or a host that holds us) that uses the
+# SHARED libstdc++ had its own locale ids bound to OUR copy: two runtimes numbering the facet slots differently, and the
+# first `ostream << long` calls a codecvt where it expects a num_put and faults. Measured with an outside C++ plugin
+# scanned in the process: 10 of 10 crashes before this file, none after.
+#
+# `--exclude-libs` is not enough (it leaves the UNIQUE statics of our own templates, and `ALL` would also hide the VST3
+# factory out of the wrapper's archive); a version script with `local: *` demotes every one of them.
+#
+# What stays: the CLAP entry, and the three entry points of a VST3 module. A new format's entry symbol goes here, and
+# `cmake/CheckPluginExports.cmake` is what fails when one is missing or when anything else is exported.
+{
+	global:
+		clap_entry;
+		GetPluginFactory;
+		ModuleEntry;
+		ModuleExit;
+	local:
+		*;
+};

@@ -674,6 +674,9 @@ TEST_CASE("fm card: the Oscillator's stack is a row of three knobs under the pit
 		CHECK(!card->stackBoxForTest(i)->enabled());
 	}
 	CHECK(!dynamic_cast<feathers::ui::Knob*>(card->widgetForTest(fs::Param::Level))->control()->display().stereo); // Poly off: one voice row, so no ear dots
+	for (const fs::Param p : { fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::Level, fs::Param::Warp1Amount, fs::Param::Warp2Amount }) {
+		CHECK(card->stereoDestinationForTest(static_cast<size_t>(p)) == false); // the shape handles and the warp Amounts follow Level's gate
+	}
 	f.head.setSource(0, fs::Param::Poly, 1.0);
 	f.head.lane(0)->drain();
 	f.stage.update();
@@ -681,6 +684,10 @@ TEST_CASE("fm card: the Oscillator's stack is a row of three knobs under the pit
 	for (size_t i = 0; i < 3; ++i) {
 		CHECK(card->stackBoxForTest(i)->enabled());
 	}
+	for (const fs::Param p : { fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::Level, fs::Param::Warp1Amount, fs::Param::Warp2Amount }) {
+		CHECK(card->stereoDestinationForTest(static_cast<size_t>(p)) == true); // the shape handles and the warp Amounts follow Level's gate
+	}
+
 	REQUIRE(dynamic_cast<feathers::ui::Knob*>(card->widgetForTest(fs::Param::Level)) != nullptr);
 	CHECK(dynamic_cast<feathers::ui::Knob*>(card->widgetForTest(fs::Param::Level))->control()->display().stereo); // Poly on, in a lane: a stereo destination
 	// ONLY A BASIC SHAPES PLAYS ONE.

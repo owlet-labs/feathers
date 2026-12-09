@@ -119,6 +119,8 @@ public:
 	[[nodiscard]] int laneForTest() const noexcept { return lane_; }
 	[[nodiscard]] FmWarpBox* warpBoxForTest(size_t slot) const { return warpBox_[slot].get(); }
 	[[nodiscard]] Knob* warpAmountForTest(size_t slot) const { return warpAmount_[slot].get(); }
+	/// WHETHER THE CONTROL AT THIS DEVICE PARAM INDEX IS NOW A STEREO DESTINATION (the flag and the card's gate together).
+	[[nodiscard]] bool stereoDestinationForTest(size_t index) const { return controlAt(index).display().stereo; }
 	[[nodiscard]] bool warpAmountLiveForTest(size_t slot) const { return amountLive_[slot]; }
 
 	//-- test seams ---------------------------------------------------------------------------------//

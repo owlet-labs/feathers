@@ -10653,6 +10653,7 @@ TEST_CASE("fm: the Engine rail draws no Stack, Detune or Spread and no Stack pag
 	ParamSet params;
 	params.setBase(static_cast<clap_id>(ParamId::StackCount), 8.0);
 	engineRail.showPage(EngineRail::Page::Stack);
+	float priorityY = -1.0f;
 	for (const OscType engine : { OscType::V5, OscType::Fm, OscType::V5 }) {
 		CAPTURE(static_cast<int>(engine));
 		const bool fm = engine == OscType::Fm;
@@ -10667,6 +10668,13 @@ TEST_CASE("fm: the Engine rail draws no Stack, Detune or Spread and no Stack pag
 		if (fm) {
 			CHECK(engineRail.page() == EngineRail::Page::Pitch);
 			CHECK(!engineRail.stackShapeCellForTest()->isVisible());
+		}
+		// THE ROW CLOSES UP: the rows below move up by the knob row under FM, and come back on V5.
+		if (engine == OscType::V5 && priorityY < 0.0f) {
+			priorityY = engineRail.notePriorityForTest()->y();
+		}
+		if (priorityY >= 0.0f) {
+			CHECK(engineRail.notePriorityForTest()->y() == doctest::Approx(fm ? priorityY - (Knob::columnHeight(Knob::kEngineRailDiameter) + 6.0f) : priorityY));
 		}
 		// VOICE COUNT'S CEILING is the engine's own limit for the stack it actually has: eight parts on V5, one under FM.
 		const auto* count = static_cast<Stepper*>(engineRail.voiceCountForTest());

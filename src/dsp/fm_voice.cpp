@@ -198,6 +198,7 @@ void Voice::reset() {
 	decimatorsCleared_ = false;
 	slotSilentHost_.fill(0);
 	edgeValid_ = {};
+	edgeValidP_ = {};
 	resetExternal();
 	for (size_t i = 0; i < decSlotL_.size(); ++i) {
 		decSlotL_[i].reset();
@@ -233,6 +234,7 @@ void Voice::noteOn(double hz, uint32_t seed) {
 	decimatorsCleared_ = false;
 	slotSilentHost_.fill(0);
 	edgeValid_ = {};
+	edgeValidP_ = {};
 	resetExternal();
 	for (size_t i = 0; i < decSlotL_.size(); ++i) {
 		decSlotL_[i].reset();
@@ -673,23 +675,41 @@ void Voice::renderSlots(int hi, int lo) {
 			const float* const basisC = removeFund ? TableSet::fundamentalBasis(mip[si]) : nullptr;
 			const float* const basisS = removeFund ? basisC + (tabLen + 1) : nullptr;
 			const uint64_t incSteady = kind[si] == Kind::Noise || !steady ? 0 : fixedStep(noteHz_ * static_cast<double>(to_.s[si].ratio) * innerHz);
-			const auto runSlot = [&](auto modeTag, auto extraTag) __attribute__((always_inline)) {
+			// THE PARTS OF THIS SLOT: how many, the part now being rendered, the buffer a part renders into, and each part's step while the controls are steady.
+			const int partsN = partCount_[si];
+			[[maybe_unused]] int curPart = 0;
+			[[maybe_unused]] std::array<float, kMaxInner> partOut;
+			[[maybe_unused]] std::array<uint64_t, kMaxParts> partIncSteady {};
+			if (partsN > 1 && steady) {
+				for (int p = 0; p < partsN; ++p) {
+					partIncSteady[static_cast<size_t>(p)] = fixedStep(noteHz_ * static_cast<double>(to_.s[si].ratio) * partDetuneRatio(p, partsN, to_.part[si].detune) * innerHz);
+				}
+			}
+			[[maybe_unused]] const auto partInc = [&](const SlotLive& sl, const Live& l) -> uint64_t {
+				return steady ? partIncSteady[static_cast<size_t>(curPart)] : fixedStep(noteHz_ * static_cast<double>(sl.ratio) * partDetuneRatio(curPart, partsN, l.part[si].detune) * innerHz);
+			};
+			const auto runSlot = [&](auto modeTag, auto extraTag, auto partTag) __attribute__((always_inline)) {
+			constexpr bool kPart = decltype(partTag)::value; // one part of a stacked slot: its output goes to `partOut`, not to the mix
 			constexpr int kMode = decltype(modeTag)::value; // 0: no phase warp, 1: phase warps, 2: phase warps and an edge warp
 			constexpr bool kWarp = kMode >= 1;
 			constexpr bool kExtra = decltype(extraTag)::value;
 			[[maybe_unused]] constexpr bool kEdge = kMode == 2;
 			// THE EDGE WARP'S STATE: the sample carried from the call before (see `edgePend_`), and the parameters of the edge this host sample.
-			[[maybe_unused]] float edgePend = kEdge && edgeValid_[si][static_cast<size_t>(ear)] ? edgePend_[si][static_cast<size_t>(ear)] : 0.0f;
-			[[maybe_unused]] bool edgePendValid = kEdge && edgeValid_[si][static_cast<size_t>(ear)];
+			[[maybe_unused]] float edgePend = 0.0f;
+			[[maybe_unused]] bool edgePendValid = false;
+			if constexpr (kEdge) {
+				edgePendValid = kPart ? edgeValidP_[si][static_cast<size_t>(ear)][static_cast<size_t>(curPart)] : edgeValid_[si][static_cast<size_t>(ear)];
+				edgePend = !edgePendValid ? 0.0f : kPart ? edgePendP_[si][static_cast<size_t>(ear)][static_cast<size_t>(curPart)] : edgePend_[si][static_cast<size_t>(ear)];
+			}
 			[[maybe_unused]] fmwarp::PhaseWarp edgeKind = fmwarp::PhaseWarp::None;
 			[[maybe_unused]] double edgeParam = 1.0;
 			for (int h = 0; h < n; ++h) {
 				const Live& l = at(h);
 				const SlotLive& sl = l.s[si];
 				const float polarity = ear == 1 ? 1.0f - 2.0f * l.width : 1.0f;
-				const uint64_t inc = kind[si] == Kind::Noise ? 0 : steady ? incSteady : fixedStep(noteHz_ * static_cast<double>(sl.ratio) * innerHz);
-				const float gain = sl.level * l.master;
-				float heard = 0.0f;
+				const uint64_t inc = kPart ? partInc(sl, l) : kind[si] == Kind::Noise ? 0 : steady ? incSteady : fixedStep(noteHz_ * static_cast<double>(sl.ratio) * innerHz);
+				[[maybe_unused]] const float gain = sl.level * l.master;
+				[[maybe_unused]] float heard = 0.0f;
 				if constexpr (kWarp) {
 					if (h == 0 || !steady) {
 						wp0 = fmwarp::prepare(l.warp[si].type[0], l.warp[si].amount[0], l.warp[si].var[0]);
@@ -894,142 +914,98 @@ void Voice::renderSlots(int hi, int lo) {
 						edgePendValid = true;
 						a = emit;
 					}
-					if (store) {
-						out[j] = a;
+					if constexpr (kPart) {
+						partOut[j] = a; // a part is summed by the caller, which does the sending, the mix and the peak
 					}
-					mixTo[j] += gain * a;
-					if (alsoRight) {
-						mixAlso[j] += gain * a;
+					else {
+						if (store) {
+							out[j] = a;
+						}
+						mixTo[j] += gain * a;
+						if (alsoRight) {
+							mixAlso[j] += gain * a;
+						}
+						heard = a;
 					}
-					heard = a;
 				}
-				slotPeak_[si] = std::max(slotPeak_[si], std::fabs(gain * heard));
+				if constexpr (!kPart) {
+					slotPeak_[si] = std::max(slotPeak_[si], std::fabs(gain * heard));
+				}
 			}
 			if constexpr (kEdge) {
-				edgePend_[si][static_cast<size_t>(ear)] = edgePend;
-				edgeValid_[si][static_cast<size_t>(ear)] = edgePendValid;
+				if constexpr (kPart) {
+					edgePendP_[si][static_cast<size_t>(ear)][static_cast<size_t>(curPart)] = edgePend;
+					edgeValidP_[si][static_cast<size_t>(ear)][static_cast<size_t>(curPart)] = edgePendValid;
+				}
+				else {
+					edgePend_[si][static_cast<size_t>(ear)] = edgePend;
+					edgeValid_[si][static_cast<size_t>(ear)] = edgePendValid;
+				}
 			}
 			};
-			// A STACKED SLOT (count above 1: Basic, Sub or Table, with no phase warp, edge warp or table extras) plays its parts in this loop and not in `runSlot`: so a count of 1 runs the code it always ran.
-			// THE FALLBACK: a stacked slot WITH a warp or an extra plays ONE part until the parts take warps (the stack's step 4): `stacked` is where that is decided.
-			const int partsN = partCount_[si];
-			const bool stacked = partsN > 1 && kind[si] != Kind::Noise && !warpOn && !edgeOn && !extra;
-			const auto runParts = [&]() __attribute__((always_inline)) {
+			// A STACKED SLOT (count above 1, any kind but Noise, with any warp or table extra) plays each part through the slot loop itself, in its own pass (`runSlot` with the part tag: the part's own phase, its own detuned
+			// step, its own edge state, its output into `partOut`), and sums the passes here: so everything a lone slot does, a part does, and a count of 1 never comes through this lambda.
+			const bool stacked = partsN > 1 && kind[si] != Kind::Noise;
+			const auto runParts = [&](auto modeTag, auto extraTag) {
 				std::array<uint64_t, kMaxParts> pph {};
 				pph[0] = ph;
 				for (int p = 1; p < partsN; ++p) {
 					pph[static_cast<size_t>(p)] = partPhase_[si][static_cast<size_t>(p)];
 				}
-				std::array<uint64_t, kMaxParts> pinc {};
-				// EACH PART'S TWO EAR GAINS (the synth's own stack law, `aimStackPans` and `stackPanGains` in plugin/synth.cpp: the pan is sign x 2 x fan x Spread with the sign alternating by distance from the fan's
-				// edge, a balance law, unity at the centre and never above it) and the MONO FOLD's, the mean of the two: what a mono call hears.
-				std::array<float, kMaxParts> gainL {}, gainR {}, gainFold {};
+				std::array<float, kMaxInner> sumFold {}, sumL {}, sumR {}, sumPlain {};
+				bool anyPanned = false;
+				for (int p = 0; p < partsN; ++p) {
+					curPart = p;
+					ph = pph[static_cast<size_t>(p)];
+					runSlot(modeTag, extraTag, std::true_type {});
+					pph[static_cast<size_t>(p)] = ph;
+					// THIS PART'S PASS INTO THE SUMS: the plain sum (the modulator's mean), the mix's two ears at the part's pan (the synth's own stack law, `aimStackPans` and `stackPanGains` in plugin/synth.cpp: the pan is sign x 2 x fan x Spread with the sign alternating by distance from the fan's edge, a balance law, unity at the centre and never above it) and the MONO FOLD (the mean of the two).
+					const int fromEdge = std::min(p, partsN - 1 - p);
+					const double sign = (fromEdge & 1) != 0 ? -1.0 : 1.0;
+					for (int h = 0; h < n; ++h) {
+						const float spread = at(h).part[si].spread;
+						float gl = 1.0f, gr = 1.0f, gf = 1.0f;
+						if (spread != 0.0f) {
+							const float pan = static_cast<float>(sign * 2.0 * partFan(p, partsN) * static_cast<double>(spread));
+							gl = std::min(1.0f, 1.0f - pan);
+							gr = std::min(1.0f, 1.0f + pan);
+							gf = 0.5f * (gl + gr);
+						}
+						const bool panned = wide && spread != 0.0f;
+						anyPanned = anyPanned || panned;
+						for (int k = 0; k < kOversample; ++k) {
+							const size_t j = static_cast<size_t>(4 * h + k);
+							const float v = partOut[j];
+							sumFold[j] += v * gf;
+							sumPlain[j] += v;
+							if (panned) {
+								sumL[j] += v * gl;
+								sumR[j] += v * gr;
+							}
+						}
+					}
+				}
+				(void)anyPanned;
 				const float partGain = static_cast<float>(1.0 / std::sqrt(static_cast<double>(partsN)));
 				for (int h = 0; h < n; ++h) {
 					const Live& l = at(h);
 					const SlotLive& sl = l.s[si];
-					const float polarity = ear == 1 ? 1.0f - 2.0f * l.width : 1.0f;
 					const float gain = sl.level * l.master;
+					const bool panned = wide && l.part[si].spread != 0.0f; // two different ears
 					float heard = 0.0f;
-					if (!steady || h == 0) {
-						for (int p = 0; p < partsN; ++p) {
-							pinc[static_cast<size_t>(p)] = fixedStep(noteHz_ * static_cast<double>(sl.ratio) * partDetuneRatio(p, partsN, l.part[si].detune) * innerHz);
-						}
-					}
-					const float spread = l.part[si].spread;
-					const bool panned = wide && spread != 0.0f; // two different ears
-					for (int p = 0; p < partsN; ++p) {
-						if (spread == 0.0f) {
-							gainL[static_cast<size_t>(p)] = gainR[static_cast<size_t>(p)] = gainFold[static_cast<size_t>(p)] = 1.0f;
-						}
-						else {
-							const int fromEdge = std::min(p, partsN - 1 - p);
-							const double sign = (fromEdge & 1) != 0 ? -1.0 : 1.0;
-							const float pan = static_cast<float>(sign * 2.0 * partFan(p, partsN) * static_cast<double>(spread));
-							gainL[static_cast<size_t>(p)] = std::min(1.0f, 1.0f - pan);
-							gainR[static_cast<size_t>(p)] = std::min(1.0f, 1.0f + pan);
-							gainFold[static_cast<size_t>(p)] = 0.5f * (gainL[static_cast<size_t>(p)] + gainR[static_cast<size_t>(p)]);
-						}
-					}
-					if (tabFrames > 0) {
-						int fa = 0;
-						tabW = 0.0f;
-						if (tabFrames > 1) {
-							const double at01 = static_cast<double>(sl.position) * static_cast<double>(tabFrames - 1);
-							fa = std::min(static_cast<int>(at01), tabFrames - 2);
-							tabW = static_cast<float>(at01 - static_cast<double>(fa));
-						}
-						rowA = tab->row(fa, mip[si]);
-						rowB = tabW != 0.0f ? tab->row(fa + 1, mip[si]) : rowA;
-					}
 					for (int k = 0; k < kOversample; ++k) {
 						const size_t j = static_cast<size_t>(4 * h + k);
-						double fmOff = 0.0;
-						if (anyFm) {
-							float m = 0.0f;
-							for (int from = i + 1; from < kSlots; ++from) {
-								if (fmFrom[static_cast<size_t>(from)]) {
-									m += l.route[static_cast<size_t>(routeIndex(i, from))].fm * src(from)[j];
-								}
-							}
-							fmOff = static_cast<double>(polarity * scale[si] * m);
-						}
-						float sumFold = 0.0f, sumL = 0.0f, sumR = 0.0f, sumPlain = 0.0f;
-						for (int p = 0; p < partsN; ++p) {
-							pph[static_cast<size_t>(p)] += pinc[static_cast<size_t>(p)];
-							double pp = phaseOf(pph[static_cast<size_t>(p)]);
-							if (anyFm) {
-								pp += fmOff;
-							}
-							float v;
-							if (isTable) {
-								if (tabFrames > 0) {
-									const double wrapped = anyFm ? pp - std::floor(pp) : pp;
-									const float x = shapes_detail::lerpAt(rowA, tabLen, wrapped);
-									v = tabW != 0.0f ? x * (1.0f - tabW) + shapes_detail::lerpAt(rowB, tabLen, wrapped) * tabW : x;
-								}
-								else {
-									v = 0.0f;
-								}
-							}
-							else {
-								v = kind[si] == Kind::Sub ? fm::evalCarrier(pp) : anyFm ? evalShapes(sl.w, mip[si], pp) : evalShapesUnit(sl.w, mip[si], pp);
-							}
-							sumFold += v * gainFold[static_cast<size_t>(p)];
-							sumPlain += v;
-							if (panned) {
-								sumL += v * gainL[static_cast<size_t>(p)];
-								sumR += v * gainR[static_cast<size_t>(p)];
-							}
-						}
-						float a = sumFold * partGain;
+						const float a = sumFold[j] * partGain;
 						// THE MODULATOR is the MEAN of the parts (before level, pan and the mix's 1/sqrt(N)): the sender's whole cluster as one composite signal, the index the same whatever the count.
-						float mean = sumPlain * (1.0f / static_cast<float>(partsN));
-						float aL = sumL * partGain, aR = sumR * partGain;
-						if (anyAr) {
-							for (int from = i + 1; from < kSlots; ++from) {
-								if (arFrom[static_cast<size_t>(from)]) {
-									const Route& r = l.route[static_cast<size_t>(routeIndex(i, from))];
-									const float s = src(from)[j];
-									a *= 1.0f + r.am * s;
-									a += r.ring * (a * s - a);
-									mean *= 1.0f + r.am * s;
-									mean += r.ring * (mean * s - mean);
-									aL *= 1.0f + r.am * s;
-									aL += r.ring * (aL * s - aL);
-									aR *= 1.0f + r.am * s;
-									aR += r.ring * (aR * s - aR);
-								}
-							}
-						}
+						const float mean = sumPlain[j] * (1.0f / static_cast<float>(partsN));
 						if (store) {
 							out[j] = mean;
 						}
 						if (panned) {
 							// two ears: a slot whose ears agree writes both (left here, right to `mixAlso`); a dependent slot's ear 0 is the left, its ear 1 the right
-							mixTo[j] += gain * (dep[si] && ear == 1 ? aR : aL);
+							mixTo[j] += gain * (dep[si] && ear == 1 ? sumR[j] * partGain : sumL[j] * partGain);
 							if (alsoRight) {
-								mixAlso[j] += gain * aR;
+								mixAlso[j] += gain * (sumR[j] * partGain);
 							}
 						}
 						else {
@@ -1052,22 +1028,27 @@ void Voice::renderSlots(int hi, int lo) {
 			// ONE INSTANTIATION OF THE SLOT LOOP PER CASE: the one with no phase warp has none of its code, so it is the loop the voice had before the warps (a slot with warps takes the other).
 			// Removing the fundamental or levelling the frames is a second axis of the same choice: the slot's own instantiation, so a slot with neither runs the loop it always ran.
 			const auto runMode = [&](auto modeTag) {
-				if (extra) {
-					runSlot(modeTag, std::true_type {});
+				if (stacked) {
+					if (extra) {
+						runParts(modeTag, std::true_type {});
+					}
+					else {
+						runParts(modeTag, std::false_type {});
+					}
+				}
+				else if (extra) {
+					runSlot(modeTag, std::true_type {}, std::false_type {});
 				}
 				else {
-					runSlot(modeTag, std::false_type {});
+					runSlot(modeTag, std::false_type {}, std::false_type {});
 				}
 			};
-			if (stacked) {
-				edgeValid_[si][static_cast<size_t>(ear)] = false;
-				runParts();
-			}
-			else if (edgeOn) {
+			if (edgeOn) {
 				runMode(std::integral_constant<int, 2> {});
 			}
 			else {
 				edgeValid_[si][static_cast<size_t>(ear)] = false; // a slot that stops being an edge slot carries nothing
+				edgeValidP_[si][static_cast<size_t>(ear)].fill(false);
 				if (warpOn) {
 					runMode(std::integral_constant<int, 1> {});
 				}

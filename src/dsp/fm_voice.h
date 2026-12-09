@@ -286,6 +286,9 @@ private:
 	/// THE EDGE WARPS' ONE CARRIED SAMPLE per slot and ear: they run one inner sample behind, so the residual of an edge that falls on a call's first sample can still reach the sample before it.
 	std::array<std::array<float, 2>, kSlots> edgePend_ {};
 	std::array<std::array<bool, 2>, kSlots> edgeValid_ {};
+	/// THE SAME PER PART for a stacked slot: each part runs behind by one inner sample on its own (its edges are its own).
+	std::array<std::array<std::array<float, kMaxParts>, 2>, kSlots> edgePendP_ {};
+	std::array<std::array<std::array<bool, kMaxParts>, 2>, kSlots> edgeValidP_ {};
 	bool edgeStep_ = true;
 	std::array<float, kSlots> extLast_ {}; // the last inner sample of each external signal, so the slope is measured across calls
 	std::array<float, kSlots> extWindowMax_ {}; // the largest step so far in the window under way

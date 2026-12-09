@@ -418,3 +418,150 @@ TEST_CASE("stack: with detune the receiver hears the restated mean of the sender
 		CHECK(maxDiff(render(c, 261.6, 4096), restatedReceiver(c, 261.6, 4096, mip, false), 64) < 5e-4);
 	}
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// WARPS AND TABLE EXTRAS PER PART.
+
+#include "dsp/fm_edge_warps.h"
+#include "dsp/fm_phase_warps.h"
+
+#include <complex>
+
+namespace {
+
+void fftInPlace(std::vector<std::complex<double>>& a) {
+	const size_t n = a.size();
+	for (size_t i = 1, j = 0; i < n; ++i) {
+		size_t bit = n >> 1;
+		for (; j & bit; bit >>= 1) {
+			j ^= bit;
+		}
+		j ^= bit;
+		if (i < j) {
+			std::swap(a[i], a[j]);
+		}
+	}
+	for (size_t len = 2; len <= n; len <<= 1) {
+		const double ang = -2.0 * 3.14159265358979323846 / static_cast<double>(len);
+		const std::complex<double> wl(std::cos(ang), std::sin(ang));
+		for (size_t i = 0; i < n; i += len) {
+			std::complex<double> w(1.0, 0.0);
+			for (size_t k = 0; k < len / 2; ++k) {
+				const std::complex<double> u = a[i + k], t = a[i + k + len / 2] * w;
+				a[i + k] = u + t;
+				a[i + k + len / 2] = u - t;
+				w *= wl;
+			}
+		}
+	}
+}
+
+/// THE ALIASED SHARE OF ENERGY in dB (bin-centred fundamental of `bins` whole cycles in 65536, a rectangular window, every non-harmonic bin up to Nyquist over the total): as in the aliasing measure.
+double aliasDbOf(const std::vector<float>& x, long bins) {
+	constexpr size_t kN = 65536, kSkip = 4096;
+	std::vector<std::complex<double>> a(kN);
+	for (size_t i = 0; i < kN; ++i) {
+		a[i] = static_cast<double>(x[kSkip + i]);
+	}
+	fftInPlace(a);
+	std::vector<bool> harmonic(kN / 2, false);
+	for (long k = 1; k * bins < static_cast<long>(kN / 2); ++k) {
+		for (long b = k * bins - 1; b <= k * bins + 1; ++b) {
+			harmonic[static_cast<size_t>(b)] = true;
+		}
+	}
+	double total = 0.0, alias = 0.0;
+	for (size_t b = 1; b < kN / 2; ++b) {
+		const double p = std::norm(a[b]);
+		total += p;
+		alias += harmonic[b] ? 0.0 : p;
+	}
+	return 10.0 * std::log10(alias / total);
+}
+
+fmx::Controls warped(fmwarp::PhaseWarp a, float amountA, fmwarp::PhaseWarp b, float amountB, int parts, float detune) {
+	fmx::Controls c = stackOf(fmx::Kind::Basic, parts, detune);
+	c.slot[0].warp[0] = { a, amountA, 0.0f };
+	c.slot[0].warp[1] = { b, amountB, 0.0f };
+	return c;
+}
+
+} // namespace
+
+TEST_CASE("stack: a stacked slot with warps is the sum of single-part renders of the same warps, phase warps and edge warps alike") {
+	namespace fe = feathers::fmedge;
+	struct Case {
+		const char* name;
+		fmx::Controls c;
+	};
+	const Case cases[] = {
+		{ "bend", warped(fmwarp::PhaseWarp::Bend, 0.6f, fmwarp::PhaseWarp::None, 0.0f, 3, 25.0f) },
+		{ "pulse width + clip", warped(fmwarp::PhaseWarp::PulseWidth, 0.5f, fmwarp::PhaseWarp::Clip, 0.4f, 4, 20.0f) },
+		{ "hard sync", warped(fe::kSync, 0.4f, fmwarp::PhaseWarp::None, 0.0f, 3, 25.0f) },
+		{ "flip", warped(fe::kFlip, 0.6f, fmwarp::PhaseWarp::None, 0.0f, 3, 25.0f) },
+		{ "sync + sync window", warped(fe::kSync, 0.3f, fmwarp::PhaseWarp::SyncWindow, 0.5f, 2, 30.0f) },
+	};
+	for (const Case& k : cases) {
+		INFO(k.name);
+		const double diff = maxDiff(render(k.c, 261.6, 4096), restated(k.c, 261.6, 4096), 64);
+		std::printf("WARPED PARTS %-20s worst difference against the sum of single parts: %.2e\n", k.name, diff);
+		// The restated parts differ from the stack's only by float rounding of the start phase and the pitch, which a warp's steeper read (a sync reads at up to 3.8x) and the edge residual's slope terms enlarge.
+		CHECK(diff < 5e-4);
+	}
+}
+
+TEST_CASE("stack: with warps, the result does not depend on the call cut, a part's edge crossing a call boundary included") {
+	namespace fe = feathers::fmedge;
+	for (fmwarp::PhaseWarp kind : { fe::kSync, fe::kFlip }) {
+		const fmx::Controls c = warped(kind, 0.35f, fmwarp::PhaseWarp::Bend, 0.3f, 3, 40.0f);
+		const std::vector<float> whole = render(c, 313.0, 6000, 32);
+		for (int cut : { 4, 12, 20 }) {
+			CHECK(std::memcmp(whole.data(), render(c, 313.0, 6000, cut).data(), whole.size() * sizeof(float)) == 0);
+		}
+	}
+}
+
+TEST_CASE("stack: the band-limited step on three parts aliases no more than on one (hard sync 0.25 on a saw)") {
+	namespace fe = feathers::fmedge;
+	// Bin-centred pitches 220.5 and 879.6 Hz; parts at the one pitch (detune 0, start phases spread), so the fundamental's harmonics are the only ones.
+	for (long bins : { 301L, 1201L }) {
+		const double hz = static_cast<double>(bins) * kRate / 65536.0;
+		const double one = aliasDbOf(render(warped(fe::kSync, 0.25f, fmwarp::PhaseWarp::None, 0.0f, 1, 0.0f), hz, 4096 + 65536), bins);
+		const double three = aliasDbOf(render(warped(fe::kSync, 0.25f, fmwarp::PhaseWarp::None, 0.0f, 3, 0.0f), hz, 4096 + 65536), bins);
+		std::printf("WARPED PARTS aliasing, hard sync 0.25 at %.1f Hz: one part %.1f dB, three parts %.1f dB\n", hz, one, three);
+		// The sum of three parts at the same pitch has their aliasing added in power (+4.8 dB at most) and the signal's power the same (1/sqrt(3) each): a margin of 5 dB is the sum's own arithmetic.
+		CHECK(three < one + 5.0);
+	}
+}
+
+TEST_CASE("stack: removing the fundamental on a stacked Table leaves each part's first harmonic at the floor") {
+	std::vector<float> src(static_cast<size_t>(3) * TableSet::kSourceLength);
+	uint32_t z = 4321u;
+	for (size_t i = 0; i < src.size(); ++i) {
+		z = z * 1664525u + 1013904223u;
+		// noise at a tenth, and a strong fundamental in every frame
+		src[i] = static_cast<float>(0.1 * (static_cast<double>(z >> 8) / 16777216.0 - 0.5) + 0.4 * std::sin(2.0 * 3.14159265358979323846 * static_cast<double>(i % TableSet::kSourceLength) / static_cast<double>(TableSet::kSourceLength)));
+	}
+	const auto set = TableSet::build(src.data(), 3);
+	const double hz = 301.0 * kRate / 65536.0; // bin-centred: whole cycles in the window
+	fmx::Controls c = stackOf(fmx::Kind::Table, 3, 0.0f, set.get());
+	fmx::Controls plain = c;
+	c.slot[0].removeFundamental = true;
+	const std::vector<float> with = render(c, hz, 4096 + 65536), without = render(plain, hz, 4096 + 65536);
+	const auto line = [&](const std::vector<float>& x) {
+		std::complex<double> s(0.0, 0.0);
+		for (size_t i = 0; i < 65536; ++i) {
+			const double ph = -2.0 * 3.14159265358979323846 * static_cast<double>((301ull * i) % 65536) / 65536.0;
+			s += static_cast<double>(x[4096 + i]) * std::complex<double>(std::cos(ph), std::sin(ph));
+		}
+		return 2.0 * std::abs(s) / 65536.0;
+	};
+	const double kept = line(without), left = line(with);
+	std::printf("WARPED PARTS remove fundamental, three parts at one pitch: first harmonic %.5f -> %.2e (%.0f dB)\n", kept, left, 20.0 * std::log10(left / kept));
+	CHECK(kept > 0.05);
+	CHECK(left < kept * 1e-3); // 60 dB under what it was, a floor of float rounding
+	// AND WITH THE PARTS DETUNED, each part's own is taken: the stack equals the sum of single removed parts.
+	fmx::Controls detuned = c;
+	detuned.slot[0].detuneCents = 30.0f;
+	CHECK(maxDiff(render(detuned, 130.8, 4096), restated(detuned, 130.8, 4096), 64) < 3e-4);
+}

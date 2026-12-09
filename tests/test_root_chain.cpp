@@ -2863,12 +2863,9 @@ TEST_CASE("stereo level: a patch with the stereo route, saved and loaded into a 
 	CHECK(a.stereoChunk == b.stereoChunk);
 }
 
-TEST_CASE("stereo level: the Oscillator's Level takes the same route, once its descriptor says it takes two ears") {
+TEST_CASE("stereo level: the Oscillator's Level takes the same route: L and R are the renders at the two resolved levels") {
 	const device::ParamDesc& p = fx::fmsource::kDescriptor.params[static_cast<size_t>(fx::fmsource::Param::Level)];
-	if (!p.stereo) {
-		MESSAGE("the Oscillator's Level is not declared stereo yet: this case waits for that one flag");
-		return;
-	}
+	REQUIRE(p.stereo);
 	Road road = pairRoad(0.0f);
 	road.bOscLevel = 0.6f;
 	road.splitInB = true;

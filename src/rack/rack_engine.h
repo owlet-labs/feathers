@@ -1280,6 +1280,11 @@ public:
 	/// **THE ROW SLOT `slot` HAS FOR VOICE `voice` AS THE BLOCK RESOLVED IT**, modulation included (`count` fields), or null: for a holder that renders a device's voice itself. AUDIO THREAD, between `beginBlock` and `endBlock`.
 	[[nodiscard]] const float* voiceRow(size_t slot, size_t voice, size_t* count);
 
+	/// **THE RIGHT EAR OF `voiceRow`** (backlog KU): the row as the right ear hears it for `voice` — a control no stereo route reaches holds its left value — or null while no stereo route
+	/// reaches this slot at all (the common case, which does no right-ear work). `live`, when given, marks the controls that have a right ear of their own. Like `voiceRow`, the row is the slot's
+	/// one shared row, held only until the next call for the slot. AUDIO THREAD, between `beginBlock` and the block's end; allocates nothing (the row was sized at provision with the left's).
+	[[nodiscard]] const float* voiceRowR(size_t slot, size_t voice, size_t* count, device::ControlMask* live = nullptr);
+
 	/// THE BLOCK ENDS. Anything the drain parked while it ran becomes reapable. AUDIO THREAD.
 	void endBlock() noexcept;
 

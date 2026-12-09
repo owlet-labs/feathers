@@ -892,6 +892,12 @@ struct AudioOps {
 	/// every control the descriptor does. APPENDED.
 	/// BANK-INTERNAL: the hosted Plugin device's alone, and not part of the contract a device outside this tree builds on.
 	const char* (*slotRefusal)(const float* fields, size_t fieldsPresent, size_t control) = nullptr;
+	/// **WHETHER THE VOICES THIS CONTAINER RUNS NEED A RIGHT CHANNEL THIS BLOCK**, asked at the drain right after `fanOutInside`, AUDIO THREAD, allocates
+	/// nothing. While it answers true the host renders its voice chunks in stereo, so `processVoice` is handed both channels; while every container
+	/// and device says false the chunk keeps the mono road it had, to the bit. A container whose inside makes a pair of ears (a width, a stereo route)
+	/// answers true for as long as its ears differ, and for as long again afterwards as its own ramps need to bring them together, because a chunk that
+	/// turned mono before they met would step the right channel. NULL: the container needs none. APPENDED.
+	bool (*wantsStereoVoices)(void* storage) = nullptr;
 };
 
 /// WHAT A HOST TELLS A MODULATOR AT THE MOMENT IT ADVANCES IT.

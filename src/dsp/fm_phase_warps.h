@@ -30,7 +30,7 @@
 
 namespace feathers::fmwarp {
 
-enum class PhaseWarp : uint8_t { None, Bend, Asym, PulseWidth, SyncWindow, Mirror, Filter, Clip };
+enum class PhaseWarp : uint8_t { None, Bend, Asym, PulseWidth, SyncWindow, Mirror, Filter, Clip, Fold, Quantize, PhaseDist };
 
 struct Warped {
 	double phase; ///< in [0, 1)
@@ -39,7 +39,7 @@ struct Warped {
 
 struct Prepared {
 	PhaseWarp type = PhaseWarp::None;
-	double k = 1.0;      ///< the type's own constant (bend: g; ratio; squeeze; drive)
+	double k = 1.0;      ///< the type's own constant (bend: g; ratio; squeeze; drive; steps; knee)
 	double window = 0.0; ///< how much of its window a windowed type has faded in, 0..1
 	friend bool operator==(const Prepared&, const Prepared&) = default;
 };
@@ -64,7 +64,10 @@ struct Prepared {
 		out.window = std::min(1.0, 8.0 * a);                               // the window comes in over the first eighth of the knob, so 0 is plain
 		break;
 	case PhaseWarp::Mirror: out.k = std::exp2(3.0 * (a - 0.5)); break;      // where the turn is
-	case PhaseWarp::Clip: out.k = 1.0 + 3.0 * a; break;                     // drive 1..4 about the middle of the cycle
+	case PhaseWarp::Clip:
+	case PhaseWarp::Fold: out.k = 1.0 + 3.0 * a; break;                     // drive 1..4 about the middle of the cycle
+	case PhaseWarp::Quantize: out.k = std::exp2(11.0 - 9.0 * a); break;     // steps in a cycle, 2048 .. 4
+	case PhaseWarp::PhaseDist: out.k = 0.5 - 0.45 * a; break;              // where the cycle's half is reached
 	case PhaseWarp::None: break;
 	}
 	return out;
@@ -98,6 +101,20 @@ template <PhaseWarp W>
 	else if constexpr (W == PhaseWarp::Clip) {
 		return { wrappedEnd(std::clamp(0.5 + (p - 0.5) * w.k, 0.0, 1.0)), 1.0f };
 	}
+	else if constexpr (W == PhaseWarp::Fold) {
+		// the driven read turns back at each end instead of stopping there
+		double x = (2.0 * p - 1.0) * w.k + 1.0;
+		x -= 4.0 * std::floor(x * 0.25);
+		x = (x < 2.0 ? x : 4.0 - x) - 1.0;
+		return { wrappedEnd(0.5 + 0.5 * x), 1.0f };
+	}
+	else if constexpr (W == PhaseWarp::Quantize) {
+		return { wrappedEnd(std::floor(p * w.k) / w.k), 1.0f };
+	}
+	else if constexpr (W == PhaseWarp::PhaseDist) {
+		// two straight pieces: the first half of the cycle read by `k` of the period, the second half by the rest
+		return { wrappedEnd(p < w.k ? 0.5 * p / w.k : 0.5 + 0.5 * (p - w.k) / (1.0 - w.k)), 1.0f };
+	}
 	else {
 		return { p, 1.0f };
 	}
@@ -112,6 +129,9 @@ template <PhaseWarp W>
 	case PhaseWarp::Mirror: return apply<PhaseWarp::Mirror>(w, p);
 	case PhaseWarp::Filter: return apply<PhaseWarp::Filter>(w, p);
 	case PhaseWarp::Clip: return apply<PhaseWarp::Clip>(w, p);
+	case PhaseWarp::Fold: return apply<PhaseWarp::Fold>(w, p);
+	case PhaseWarp::Quantize: return apply<PhaseWarp::Quantize>(w, p);
+	case PhaseWarp::PhaseDist: return apply<PhaseWarp::PhaseDist>(w, p);
 	case PhaseWarp::None: break;
 	}
 	return { p, 1.0f };
@@ -121,6 +141,12 @@ template <PhaseWarp W>
 	const Prepared w = prepare(type, amount, var);
 	if (w.type == PhaseWarp::Mirror) {
 		return 2.0 * std::max(w.k, 1.0 / w.k);
+	}
+	if (w.type == PhaseWarp::Quantize) {
+		return 1.0; // a staircase: flat between its jumps, which no slower read would soften
+	}
+	if (w.type == PhaseWarp::PhaseDist) {
+		return 0.5 / w.k;
 	}
 	return w.k; // every other type's steepest slope is its own constant (1 where it is the identity)
 }

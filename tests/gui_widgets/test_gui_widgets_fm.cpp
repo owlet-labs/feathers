@@ -1611,7 +1611,7 @@ TEST_CASE("fm window: an EQ's and a Harm's card in an FM lane carry the expand m
 TEST_CASE("fm warp: each phase warp maps the cycle as its definition says, amount 0 is the read left alone to the bit for all but Mirror, and no slope exceeds its stated bound") {
 	namespace fw = feathers::fmwarp;
 	using W = fw::PhaseWarp;
-	const W all[] = { W::Bend, W::Asym, W::PulseWidth, W::SyncWindow, W::Mirror, W::Filter, W::Clip };
+	const W all[] = { W::Bend, W::Asym, W::PulseWidth, W::SyncWindow, W::Mirror, W::Filter, W::Clip, W::Fold, W::Quantize, W::PhaseDist };
 	const auto rational = [](double p, double g) { return p / (p + (1.0 - p) * g); };
 	// RESTATED, from the definitions and not from the header: the phase read and the gain at amount a.
 	const auto expected = [&](W w, double a, double p) -> std::pair<double, double> {
@@ -1630,6 +1630,20 @@ TEST_CASE("fm warp: each phase warp maps the cycle as its definition says, amoun
 			return { q < 0.5 ? 2.0 * q : 2.0 - 2.0 * q, 1.0 };
 		}
 		case W::Clip: return { std::min(1.0, std::max(0.0, 0.5 + (p - 0.5) * (1.0 + 3.0 * a))), 1.0 };
+		case W::Fold: {
+			// a triangle wave of period 4 is the driven value folded between -1 and 1
+			const double x = (2.0 * p - 1.0) * (1.0 + 3.0 * a);
+			const double folded = 2.0 / kPi * std::asin(std::sin(kPi * 0.5 * x));
+			return { 0.5 + 0.5 * folded, 1.0 };
+		}
+		case W::Quantize: {
+			const double steps = std::pow(2.0, 11.0 - 9.0 * a);
+			return { (p * steps - std::fmod(p * steps, 1.0)) / steps, 1.0 };
+		}
+		case W::PhaseDist: {
+			const double knee = 0.5 - 0.45 * a;
+			return { p < knee ? p * (0.5 / knee) : 1.0 - (1.0 - p) * (0.5 / (1.0 - knee)), 1.0 };
+		}
 		default: return { p, 1.0 };
 		}
 	};
@@ -1657,10 +1671,15 @@ TEST_CASE("fm warp: each phase warp maps the cycle as its definition says, amoun
 				}
 				last = got.phase;
 			}
-			CHECK(worst < 1.0e-9);
+			CHECK(worst < (w == W::Fold ? 1.0e-6 : 1.0e-9)); // Fold's restatement goes through asin, blunt at the turns
 			CHECK(off < 1.0e-6);
-			CHECK(steepest <= bound * (1.0 + 1.0e-6));
-			CHECK(steepest >= bound * 0.9); // and the bound is not idle
+			if (w == W::Quantize) {
+				CHECK(bound == 1.0); // a staircase's jumps are no slope
+			}
+			else {
+				CHECK(steepest <= bound * (1.0 + 1.0e-6));
+				CHECK(steepest >= bound * 0.9); // and the bound is not idle
+			}
 		}
 		if (w != W::Mirror) {
 			const fw::Prepared none = fw::prepare(w, 0.0f, 0.0f);

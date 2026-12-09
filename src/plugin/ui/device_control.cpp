@@ -251,7 +251,7 @@ device::ModDisplay DeviceControl::display() const {
 	out.isDestination = isDestination();
 	out.base = value();
 	// A CAPABILITY OF THE DECLARATION (backlog KU), so it is known before anything is asked of the host.
-	out.stereo = desc().stereo;
+	out.stereo = desc().stereo && stereoAllowed_;
 	if (!out.isDestination) {
 		out.modulated = out.base;
 		out.modulatedR = out.modulated;

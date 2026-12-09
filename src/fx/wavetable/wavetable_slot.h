@@ -43,6 +43,7 @@ namespace feathers::fx::wavetable {
 	a.tableSerial = a.table != nullptr ? a.table->buildSerial() : 0;
 	a.position = s.position;
 	a.removeFundamental = s.removeFund;
+	a.frameNormalize = s.frameNorm;
 	return a;
 }
 

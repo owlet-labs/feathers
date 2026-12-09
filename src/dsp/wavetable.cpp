@@ -90,7 +90,7 @@ const float* TableSet::fundamentalBasis(int mip) noexcept {
 	return b.data.data() + b.at[static_cast<size_t>(mip < 0 ? 0 : (mip >= kMips ? kMips - 1 : mip))];
 }
 
-std::shared_ptr<const TableSet> TableSet::build(const float* frames, int frameCount) {
+std::shared_ptr<const TableSet> TableSet::build(const float* frames, int frameCount, float playedPeak) {
 	if (frames == nullptr || frameCount < 1 || frameCount > kMaxFrames) {
 		return nullptr;
 	}
@@ -147,6 +147,78 @@ std::shared_ptr<const TableSet> TableSet::build(const float* frames, int frameCo
 			std::copy(g.b, g.b + len, row);
 			row[len] = row[0];
 		}
+	}
+	// THE WHOLE TABLE TO THE PEAK OF ITS ROWS AS PLAYED, when asked: mip 0 is the widest and the one a low note reads, and it is the one that overshoots the source at a sharp edge.
+	if (playedPeak > 0.0f) {
+		double rowPeak = 0.0;
+		for (int f = 0; f < frameCount; ++f) {
+			const float* row = t->data_.data() + static_cast<size_t>(f) * kFrameStride + mipOffset(0);
+			for (int i = 0; i < mipLength(0); ++i) {
+				rowPeak = std::max(rowPeak, static_cast<double>(std::fabs(row[i])));
+			}
+		}
+		if (rowPeak > 0.0) {
+			const float factor = static_cast<float>(static_cast<double>(playedPeak) / rowPeak);
+			for (float& v : t->data_) {
+				v *= factor;
+			}
+			t->scale_ *= factor;
+		}
+	}
+	// THE FRAME GAINS (see `frameGain`), from mip 0 as it now stands.
+	{
+		constexpr double kCeiling = 0.9;
+		const int len0 = mipLength(0);
+		std::vector<double> peak(static_cast<size_t>(frameCount)), rms(static_cast<size_t>(frameCount)), typical;
+		typical.reserve(static_cast<size_t>(frameCount));
+		double loudest = 0.0;
+		for (int f = 0; f < frameCount; ++f) {
+			const float* row = t->data_.data() + static_cast<size_t>(f) * kFrameStride + mipOffset(0);
+			double pk = 0.0, e = 0.0;
+			for (int i = 0; i < len0; ++i) {
+				pk = std::max(pk, static_cast<double>(std::fabs(row[i])));
+				e += static_cast<double>(row[i]) * static_cast<double>(row[i]);
+			}
+			peak[static_cast<size_t>(f)] = pk;
+			rms[static_cast<size_t>(f)] = std::sqrt(e / len0);
+			loudest = std::max(loudest, rms[static_cast<size_t>(f)]);
+		}
+		const double silent = loudest * 0.01; // 40 dB under the table's loudest frame
+		for (int f = 0; f < frameCount; ++f) {
+			const size_t i = static_cast<size_t>(f);
+			if (rms[i] > silent && peak[i] > 0.0) {
+				typical.push_back(rms[i] * kCeiling / peak[i]);
+			}
+		}
+		std::vector<float> gain(static_cast<size_t>(frameCount), 1.0f);
+		if (!typical.empty()) {
+			std::sort(typical.begin(), typical.end());
+			const size_t mid = typical.size() / 2;
+			const double target = typical.size() % 2 == 1 ? typical[mid] : 0.5 * (typical[mid - 1] + typical[mid]);
+			for (int f = 0; f < frameCount; ++f) {
+				const size_t i = static_cast<size_t>(f);
+				if (rms[i] > silent && peak[i] > 0.0) {
+					gain[i] = static_cast<float>(std::min(target / rms[i], kCeiling / peak[i]));
+				}
+			}
+			// A frame under the line holds its nearest louder neighbour's gain, and is never boosted.
+			for (int f = 0; f < frameCount; ++f) {
+				const size_t i = static_cast<size_t>(f);
+				if (rms[i] > silent && peak[i] > 0.0) {
+					continue;
+				}
+				for (int d = 1; d < frameCount; ++d) {
+					const int lo = f - d, hi = f + d;
+					const bool loOk = lo >= 0 && rms[static_cast<size_t>(lo)] > silent;
+					const bool hiOk = hi < frameCount && rms[static_cast<size_t>(hi)] > silent;
+					if (loOk || hiOk) {
+						gain[i] = std::min(1.0f, gain[static_cast<size_t>(loOk ? lo : hi)]);
+						break;
+					}
+				}
+			}
+		}
+		t->gain_ = std::move(gain);
 	}
 	// THE FIRST HARMONIC OF EACH ROW (see `fundamental`): the row's bin 1 by a direct sum, against the same sampled cosine and sine the read subtracts it with.
 	t->fund_.assign(static_cast<size_t>(frameCount) * kMips * 2, 0.0f);

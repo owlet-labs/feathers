@@ -462,6 +462,13 @@ target_include_directories(test_wavetable_fund PRIVATE ${CMAKE_SOURCE_DIR}/libs/
 target_compile_options(test_wavetable_fund PRIVATE ${FEATHERS_FP_EXACT})
 add_test(NAME wavetable-fund COMMAND test_wavetable_fund)
 
+# FRAME NORMALIZE: the frame gains by the rule, the raw tables' peak, the kernel's read with the switch on and off.
+add_executable(test_wavetable_norm test_wavetable_norm.cpp)
+target_link_libraries(test_wavetable_norm PRIVATE feathers-fx-sklitter feathers-fx feathers-rack feathers-warnings)
+target_include_directories(test_wavetable_norm PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+target_compile_options(test_wavetable_norm PRIVATE ${FEATHERS_FP_EXACT})
+add_test(NAME wavetable-norm COMMAND test_wavetable_norm)
+
 add_executable(test_wavetable_device test_wavetable_device.cpp)
 target_link_libraries(test_wavetable_device PRIVATE feathers-fx-sklitter feathers-fx feathers-rack feathers-warnings)
 target_include_directories(test_wavetable_device PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)

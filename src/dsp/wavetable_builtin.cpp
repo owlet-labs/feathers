@@ -303,7 +303,7 @@ std::vector<float> builtinSource(int table) {
 
 std::shared_ptr<const TableSet> buildBuiltin(int table) {
 	const std::vector<float> src = builtinSource(table);
-	return TableSet::build(src.data(), kBuiltinFrames);
+	return TableSet::build(src.data(), kBuiltinFrames, kBuiltinPeak); // scaled to the peak of its rows as played
 }
 
 namespace {

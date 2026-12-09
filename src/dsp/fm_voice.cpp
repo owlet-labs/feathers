@@ -635,6 +635,7 @@ void Voice::renderSlots(int hi, int lo) {
 		}
 		const int ears = dep[si] ? 2 : 1;
 		const uint64_t phStart = phase_[si];
+		const std::array<uint64_t, kMaxParts> partStart = partPhase_[si]; // every ear starts its parts from here
 		uint64_t phEnd = phStart;
 		for (int ear = 0; ear < ears; ++ear) {
 			float* out = buf[si][static_cast<size_t>(ear)].data();
@@ -950,7 +951,7 @@ void Voice::renderSlots(int hi, int lo) {
 				std::array<uint64_t, kMaxParts> pph {};
 				pph[0] = ph;
 				for (int p = 1; p < partsN; ++p) {
-					pph[static_cast<size_t>(p)] = partPhase_[si][static_cast<size_t>(p)];
+					pph[static_cast<size_t>(p)] = partStart[static_cast<size_t>(p)];
 				}
 				std::array<float, kMaxInner> sumFold {}, sumL {}, sumR {}, sumPlain {};
 				bool anyPanned = false;

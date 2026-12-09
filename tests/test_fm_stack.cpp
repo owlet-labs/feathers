@@ -565,3 +565,116 @@ TEST_CASE("stack: removing the fundamental on a stacked Table leaves each part's
 	detuned.slot[0].detuneCents = 30.0f;
 	CHECK(maxDiff(render(detuned, 130.8, 4096), restated(detuned, 130.8, 4096), 64) < 3e-4);
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// THE EARS AND THE ROADS.
+
+namespace {
+
+/// THE SAME KERNEL, JOINT AND SPLIT: slot A kept apart (its own output and its own decimator), the mix of the rest; the two added are the joint render (the decimator is linear).
+struct SplitRender {
+	std::vector<float> mixL, mixR, slotL, slotR;
+};
+
+SplitRender renderSplitStereoOf(const fmx::Controls& c, double hz, int host) {
+	fmx::Voice v;
+	v.setSampleRate(kRate);
+	v.setControls(c);
+	v.noteOn(hz, 7);
+	v.setSplit(0b0001);
+	SplitRender s { std::vector<float>(static_cast<size_t>(host)), std::vector<float>(static_cast<size_t>(host)), std::vector<float>(static_cast<size_t>(host)), std::vector<float>(static_cast<size_t>(host)) };
+	for (int at = 0; at < host; at += 32) {
+		float* sl[fmx::kSlots] = { s.slotL.data() + at, nullptr, nullptr, nullptr };
+		float* sr[fmx::kSlots] = { s.slotR.data() + at, nullptr, nullptr, nullptr };
+		v.renderSplitStereo(s.mixL.data() + at, s.mixR.data() + at, sl, sr, std::min(32, host - at));
+	}
+	return s;
+}
+
+double besselJ(int n, double x) {
+	double term = 1.0;
+	for (int k = 1; k <= n; ++k) {
+		term *= (x / 2.0) / k;
+	}
+	double sum = 0.0;
+	for (int k = 0; k < 60; ++k) {
+		sum += term;
+		term *= -(x * x / 4.0) / ((k + 1.0) * (k + 1.0 + n));
+	}
+	return sum;
+}
+
+} // namespace
+
+TEST_CASE("stack: a stacked receiver under Width: left and right are the sum of single-part receivers' ears (a dependent slot is 2 x S passes)") {
+	for (int S : { 2, 4 }) {
+		INFO("S ", S);
+		fmx::Controls c = fmPair(1, 0.0f, S, 20.0f, 0.5f);
+		c.width = 0.7f;
+		const Stereo got = renderStereo(c, 261.6, 4096);
+		std::vector<double> l(4096, 0.0), r(4096, 0.0);
+		for (int p = 0; p < S; ++p) {
+			fmx::Controls one = c;
+			one.slot[0].parts = 1;
+			one.slot[0].detuneCents = 0.0f;
+			const double fan = static_cast<double>(p) / static_cast<double>(S - 1) - 0.5;
+			one.slot[0].coarseSemitones = static_cast<float>(fan * 20.0 / 100.0);
+			one.slot[0].phaseTurns = static_cast<float>(p == 0 ? 0.0 : static_cast<double>(p) * kGolden);
+			const Stereo y = renderStereo(one, 261.6, 4096);
+			for (size_t i = 0; i < 4096; ++i) {
+				l[i] += static_cast<double>(y.left[i]) / std::sqrt(static_cast<double>(S));
+				r[i] += static_cast<double>(y.right[i]) / std::sqrt(static_cast<double>(S));
+			}
+		}
+		double dl = 0.0, dr = 0.0;
+		for (size_t i = 64; i < 4096; ++i) {
+			dl = std::max(dl, std::fabs(static_cast<double>(got.left[i]) - l[i]));
+			dr = std::max(dr, std::fabs(static_cast<double>(got.right[i]) - r[i]));
+		}
+		CHECK(dl < 3e-4);
+		CHECK(dr < 3e-4);
+		CHECK(maxDiff(got.left, got.right, 64) > 0.05); // the ears differ (Width inverts the FM on the right)
+	}
+}
+
+TEST_CASE("stack: a slot kept apart, joint and split, is the same sound (mono and stereo with Spread)") {
+	fmx::Controls c = fmPair(1, 0.0f, 4, 20.0f, 0.4f);
+	c.slot[0].spread = 0.7f;
+	c.slot[0].level = 0.8f;
+	c.slot[1].level = 0.3f; // B in the mix too
+	const Stereo joint = renderStereo(c, 261.6, 4096);
+	const SplitRender split = renderSplitStereoOf(c, 261.6, 4096);
+	double dl = 0.0, dr = 0.0;
+	for (size_t i = 64; i < 4096; ++i) {
+		dl = std::max(dl, std::fabs(static_cast<double>(joint.left[i]) - static_cast<double>(split.mixL[i]) - static_cast<double>(split.slotL[i])));
+		dr = std::max(dr, std::fabs(static_cast<double>(joint.right[i]) - static_cast<double>(split.mixR[i]) - static_cast<double>(split.slotR[i])));
+	}
+	CHECK(dl < 2e-6);
+	CHECK(dr < 2e-6);
+	CHECK(maxDiff(split.slotL, split.slotR, 64) > 0.02); // the apart slot carries the pans
+}
+
+TEST_CASE("stack: a stacked sender's modulation index is the same whatever its count (the mean, on the road the stacked senders take)") {
+	// A sine sender, equal parts (aligned), an octave above the note, modulating a sine receiver by 0.35 cycles: the receiver's line at three times the note is the sum of two sidebands (f + 2f and the mirror of f - 4f), J1 - J2 of 2 pi x 0.35, for one part and for eight.
+	const long bins = 301;
+	const double hz = static_cast<double>(bins) * kRate / 65536.0;
+	const double beta = 2.0 * 3.14159265358979323846 * 0.35;
+	double lines[2] = {};
+	int k = 0;
+	for (int S : { 1, 8 }) {
+		fmx::Controls c = fmPair(S, 0.0f, 1, 0.0f, 0.35f);
+		c.slot[0].phaseTurns = 0.0f;
+		c.slot[1].shapes = { 1.0f, 0.0f, 0.0f, 0.0f };
+		c.slot[1].phaseTurns = 0.0f;
+		const std::vector<float> x = render(c, hz, 4096 + 65536, 32, true);
+		std::complex<double> s(0.0, 0.0);
+		for (size_t i = 0; i < 65536; ++i) {
+			const double ph = -2.0 * 3.14159265358979323846 * static_cast<double>((3ull * static_cast<unsigned long long>(bins) * i) % 65536ull) / 65536.0;
+			s += static_cast<double>(x[4096 + i]) * std::complex<double>(std::cos(ph), std::sin(ph));
+		}
+		lines[k++] = 2.0 * std::abs(s) / 65536.0;
+	}
+	std::printf("STACK index: line at 3 f0 for one part %.5f, eight parts %.5f, J1 - J2 = %.5f\n", lines[0], lines[1], std::fabs(besselJ(1, beta) - besselJ(2, beta)));
+	CHECK(lines[0] == doctest::Approx(std::fabs(besselJ(1, beta) - besselJ(2, beta))).epsilon(0.02));
+	CHECK(lines[1] == doctest::Approx(lines[0]).epsilon(1e-4)); // not x 8, not x sqrt(8)
+}

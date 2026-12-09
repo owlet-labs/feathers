@@ -150,29 +150,16 @@ void operator delete(void* p, std::size_t, std::align_val_t) noexcept { std::fre
 void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { std::free(p); }
 #include "nothrow_new_forwarding.h"
 
-TEST_CASE("wavetable threads: THE INSTRUMENT sees a build on the audio road: calling ensureBuiltins inside it is counted, as 16 tables of about 51 MB") {
-	REQUIRE(wavetable::builtinSet(0) == nullptr); // a process of its own
-	wavetable::setBuildObserverForTest(&observe);
-	reset();
-	gAudio = true;
-	wavetable::ensureBuiltins();
-	gAudio = false;
-	wavetable::setBuildObserverForTest(nullptr);
-	CHECK(gAudioBuilds.load() == 1);
-	CHECK(gAudioBigAllocs.load() >= 1);
-	CHECK(wavetable::builtinSet(0) != nullptr);
-}
-
 TEST_CASE("wavetable threads: (1) a Wavetable added to an FM lane while the synth is processing blocks is built by the message thread before the next block, and the audio road builds nothing") {
-	REQUIRE(wavetable::builtinSet(0) == nullptr);
+	const bool fresh = wavetable::builtinSet(0) == nullptr; // the tables are built once per process: the case that sees the build needs them unbuilt
 	wavetable::setBuildObserverForTest(&observe);
 	Rig rig;
 	rig.synth.noteOn(0, 57, 57, 1.0);
 	rig.render(8); // processing already, no Wavetable yet
-	CHECK(wavetable::builtinSet(0) == nullptr);
+	CHECK((wavetable::builtinSet(0) == nullptr) == fresh);
 	reset();
 	rig.addWavetable(1);
-	CHECK(gMessageBuilds.load() == 1); // built by the add, on this (message) thread
+	CHECK(gMessageBuilds.load() == (fresh ? 1 : 0)); // built by the add, on this (message) thread, when this is the first
 	CHECK(wavetable::builtinSet(0) != nullptr); // before any block has reached it
 	rig.render(24);
 	expectAudioRoadClean();
@@ -181,12 +168,13 @@ TEST_CASE("wavetable threads: (1) a Wavetable added to an FM lane while the synt
 }
 
 TEST_CASE("wavetable threads: (3) a Wavetable already in a lane when the first block after activate runs is built before that block") {
-	REQUIRE(wavetable::builtinSet(0) == nullptr);
+	const bool fresh = wavetable::builtinSet(0) == nullptr; // the tables are built once per process: the case that sees the build needs them unbuilt
 	wavetable::setBuildObserverForTest(&observe);
 	reset();
 	Rig rig;
 	rig.addWavetable(0);
-	CHECK(gMessageBuilds.load() == 1);
+	CHECK(gMessageBuilds.load() == (fresh ? 1 : 0));
+	CHECK(wavetable::builtinSet(0) != nullptr); // before any block
 	rig.synth.noteOn(0, 57, 57, 1.0);
 	rig.render(24); // the first blocks
 	expectAudioRoadClean();
@@ -195,7 +183,6 @@ TEST_CASE("wavetable threads: (3) a Wavetable already in a lane when the first b
 }
 
 TEST_CASE("wavetable threads: (4) a Poly switch flip that makes the lane's per-voice instances late builds nothing and allocates nothing on the audio road") {
-	REQUIRE(wavetable::builtinSet(0) == nullptr);
 	wavetable::setBuildObserverForTest(&observe);
 	Rig rig;
 	const DeviceInstanceId id = rig.addWavetable(1);
@@ -216,7 +203,6 @@ TEST_CASE("wavetable threads: (4) a Poly switch flip that makes the lane's per-v
 }
 
 TEST_CASE("wavetable threads: (2) a patch holding a Wavetable loads on the message thread, and the blocks after it build and allocate nothing") {
-	REQUIRE(wavetable::builtinSet(0) == nullptr);
 	wavetable::setBuildObserverForTest(&observe);
 	std::vector<uint8_t> body;
 	{
@@ -244,7 +230,6 @@ TEST_CASE("wavetable threads: (2) a patch holding a Wavetable loads on the messa
 }
 
 TEST_CASE("wavetable threads: (5) an imported table posted while blocks run is adopted at the drain, a swap and a clear after it too: no allocation and no build on the audio road") {
-	REQUIRE(wavetable::builtinSet(0) == nullptr);
 	wavetable::setBuildObserverForTest(&observe);
 	Rig rig;
 	rack::RackBridge* lane = rig.lane(1);
@@ -283,4 +268,20 @@ TEST_CASE("wavetable threads: (5) an imported table posted while blocks run is a
 	expectAudioRoadClean();
 	CHECK(gAudioAllocs.load() == 0);
 	wavetable::setBuildObserverForTest(nullptr);
+}
+
+TEST_CASE("wavetable threads: THE INSTRUMENT sees a build on the audio road: calling ensureBuiltins inside it is counted, as 16 tables of about 51 MB") {
+	if (wavetable::builtinSet(0) != nullptr) {
+		MESSAGE("the tables were built earlier in this process (a whole-binary run): the control needs a process of its own (run-cases.sh --each)");
+		return;
+	}
+	wavetable::setBuildObserverForTest(&observe);
+	reset();
+	gAudio = true;
+	wavetable::ensureBuiltins();
+	gAudio = false;
+	wavetable::setBuildObserverForTest(nullptr);
+	CHECK(gAudioBuilds.load() == 1);
+	CHECK(gAudioBigAllocs.load() >= 1);
+	CHECK(wavetable::builtinSet(0) != nullptr);
 }

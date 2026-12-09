@@ -316,8 +316,18 @@ TEST_CASE("fm source: at Level 0 nothing is added, and the output reaches exact 
 
 TEST_CASE("fm source: warp slots become the voice's routes: PM, AM and RM from a LATER oscillator fill the cell the old knobs filled, to the bit; two warps on one cell add; a source at or before the receiver does nothing") {
 	const auto cell = [](const fmx::Controls& c, int to, int from) -> const fmx::Route& { return c.route[static_cast<size_t>(fmx::routeIndex(to, from))]; };
-	// THE TYPE TABLE: Off, then the three routes, each with its own full scale, named once.
-	REQUIRE(fs::kWarpTypeCount == 4);
+	// THE TYPE TABLE: Off, then the three routes, each with its own full scale, named once. The table grew past them (the phase warps follow), so what is pinned is the ROUTE types: exactly three, in places 1 to 3.
+	REQUIRE(fs::kWarpTypeCount >= 4);
+	int routeTypes = 0;
+	for (int t = 0; t < fs::kWarpTypeCount; ++t) {
+		const fs::WarpRoute r = fs::kWarpTypes[t].route;
+		routeTypes += (r == fs::WarpRoute::Pm || r == fs::WarpRoute::Am || r == fs::WarpRoute::Ring) ? 1 : 0;
+	}
+	CHECK(routeTypes == 3);
+	CHECK(fs::kWarpTypes[0].route == fs::WarpRoute::None);
+	CHECK(fs::kWarpTypes[1].route == fs::WarpRoute::Pm);
+	CHECK(fs::kWarpTypes[2].route == fs::WarpRoute::Am);
+	CHECK(fs::kWarpTypes[3].route == fs::WarpRoute::Ring);
 	CHECK(std::string(fs::kWarpTypes[1].name) == "PM");
 	CHECK(fs::kWarpTypes[1].fullScale == 4.0f);
 	CHECK(fs::kWarpTypes[2].fullScale == 1.0f);

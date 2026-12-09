@@ -36,6 +36,7 @@
 #include "rack/rack_bridge.h"
 
 #include <atomic>
+#include <malloc.h>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -54,6 +55,19 @@ std::atomic<long> gAudioBuilds { 0 };    // ensureBuiltins calls made inside the
 std::atomic<long> gMessageBuilds { 0 };  // ... that built the tables, outside it
 std::atomic<long> gCalls { 0 };
 
+/// THE HEAP OF ONE MEASURED STRETCH (`gMeasure`): what was asked in all, what is held now, and the most that was held at once (usable sizes, so a free is subtracted exactly as its allocation was added).
+std::atomic<bool> gMeasure { false };
+std::atomic<long> gAskedTotal { 0 };
+std::atomic<long> gHeld { 0 };
+std::atomic<long> gHeldPeak { 0 };
+
+void released(void* p) noexcept {
+	if (p != nullptr && gMeasure.load(std::memory_order_relaxed)) {
+		gHeld.fetch_sub(static_cast<long>(malloc_usable_size(p)), std::memory_order_relaxed);
+	}
+	std::free(p);
+}
+
 void* counted(std::size_t n) {
 	if (gAudio) {
 		gAudioAllocs.fetch_add(1, std::memory_order_relaxed);
@@ -64,6 +78,14 @@ void* counted(std::size_t n) {
 	void* p = std::malloc(n == 0 ? 1 : n);
 	if (p == nullptr) {
 		throw std::bad_alloc();
+	}
+	if (gMeasure.load(std::memory_order_relaxed)) {
+		const long usable = static_cast<long>(malloc_usable_size(p));
+		gAskedTotal.fetch_add(usable, std::memory_order_relaxed);
+		const long held = gHeld.fetch_add(usable, std::memory_order_relaxed) + usable;
+		long peak = gHeldPeak.load(std::memory_order_relaxed);
+		while (held > peak && !gHeldPeak.compare_exchange_weak(peak, held, std::memory_order_relaxed)) {
+		}
 	}
 	return p;
 }
@@ -140,14 +162,14 @@ void* operator new(std::size_t n) { return counted(n); }
 void* operator new[](std::size_t n) { return counted(n); }
 void* operator new(std::size_t n, std::align_val_t) { return counted(n); }
 void* operator new[](std::size_t n, std::align_val_t) { return counted(n); }
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete[](void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
-void operator delete(void* p, std::align_val_t) noexcept { std::free(p); }
-void operator delete[](void* p, std::align_val_t) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t, std::align_val_t) noexcept { std::free(p); }
-void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { std::free(p); }
+void operator delete(void* p) noexcept { released(p); }
+void operator delete[](void* p) noexcept { released(p); }
+void operator delete(void* p, std::size_t) noexcept { released(p); }
+void operator delete[](void* p, std::size_t) noexcept { released(p); }
+void operator delete(void* p, std::align_val_t) noexcept { released(p); }
+void operator delete[](void* p, std::align_val_t) noexcept { released(p); }
+void operator delete(void* p, std::size_t, std::align_val_t) noexcept { released(p); }
+void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { released(p); }
 #include "nothrow_new_forwarding.h"
 
 TEST_CASE("wavetable threads: (1) a Wavetable added to an FM lane while the synth is processing blocks is built by the message thread before the next block, and the audio road builds nothing") {
@@ -284,4 +306,29 @@ TEST_CASE("wavetable threads: THE INSTRUMENT sees a build on the audio road: cal
 	CHECK(gAudioBuilds.load() == 1);
 	CHECK(gAudioBigAllocs.load() >= 1);
 	CHECK(wavetable::builtinSet(0) != nullptr);
+}
+
+TEST_CASE("wavetable threads: THE STANDING COST: the sixteen built-in tables hold the heap their layout says, build once, and the build's own scratch is gone after it") {
+	if (wavetable::builtinSet(0) != nullptr) {
+		MESSAGE("the tables were built earlier in this process (a whole-binary run): the figure needs a process of its own (run-cases.sh --each)");
+		return;
+	}
+	// WHAT THE LAYOUT SAYS: 16 tables x 64 frames x kFrameStride floats, one contiguous allocation each (a vector of exactly that size).
+	const long tableBytes = static_cast<long>(TableSet::kFrameStride) * wavetable::kBuiltinFrames * static_cast<long>(sizeof(float));
+	const long layout = tableBytes * wavetable::kBuiltinCount;
+	gAskedTotal = 0;
+	gHeld = 0;
+	gHeldPeak = 0;
+	gMeasure = true;
+	wavetable::ensureBuiltins();
+	gMeasure = false;
+	const long held = gHeld.load(), peak = gHeldPeak.load(), total = gAskedTotal.load();
+	MESSAGE("layout " << layout << " bytes (" << TableSet::kFrameStride << " floats a frame); held after " << held << "; peak " << peak << "; allocated in all " << total);
+	// HELD AFTER: the tables and nothing else worth a megabyte: within 1% of the layout above it (the sets' own small headers, the registry's pointers).
+	CHECK(held >= layout);
+	CHECK(held <= layout + layout / 100);
+	// THE BUILD'S SCRATCH (source frames, spectra, transform buffers) is allocated and freed along the way: bounded, so a growth in the build is seen. The bound is the measured figure with room.
+	// MEASURED: peak 51.97 MB (about 1 MB above what is held: the scratch of one table at a time), and 67.72 MB asked for in all, so 16.8 MB (about 1.05 MB a table) is allocated and freed on the way.
+	CHECK(peak <= layout + 2L * 1024 * 1024);
+	CHECK(total <= layout + 18L * 1024 * 1024);
 }

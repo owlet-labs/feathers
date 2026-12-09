@@ -484,6 +484,13 @@ target_link_libraries(test_wavetable_rf_model PRIVATE feathers-dsp feathers-warn
 target_include_directories(test_wavetable_rf_model PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME wavetable-rf-model COMMAND test_wavetable_rf_model)
 
+# REMOVE FUNDAMENTAL, the played-sample estimator through the kernel.
+add_executable(test_wavetable_played test_wavetable_played.cpp)
+target_link_libraries(test_wavetable_played PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(test_wavetable_played PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+target_compile_options(test_wavetable_played PRIVATE ${FEATHERS_FP_EXACT})
+add_test(NAME wavetable-played COMMAND test_wavetable_played)
+
 add_executable(test_wavetable_device test_wavetable_device.cpp)
 target_link_libraries(test_wavetable_device PRIVATE feathers-fx-sklitter feathers-fx feathers-rack feathers-warnings)
 target_include_directories(test_wavetable_device PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)

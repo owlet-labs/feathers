@@ -206,6 +206,7 @@ void Voice::reset() {
 	decimatorsCleared_ = false;
 	slotSilentHost_.fill(0);
 	edgeValid_ = {};
+	rf_ = {};
 	edgeValidP_ = {};
 	resetExternal();
 	for (size_t i = 0; i < decSlotL_.size(); ++i) {
@@ -242,6 +243,7 @@ void Voice::noteOn(double hz, uint32_t seed) {
 	decimatorsCleared_ = false;
 	slotSilentHost_.fill(0);
 	edgeValid_ = {};
+	rf_ = {};
 	edgeValidP_ = {};
 	resetExternal();
 	for (size_t i = 0; i < decSlotL_.size(); ++i) {
@@ -685,7 +687,27 @@ void Voice::renderSlots(int hi, int lo) {
 			// harmonic out, then the frame gain, both at the table read); a slot with neither runs the loop it always ran.
 			const bool removeFund = isTable && tab != nullptr && target_.slot[si].removeFundamental;
 			const bool normOn = isTable && tab != nullptr && target_.slot[si].frameNormalize;
+			// THE FUNDAMENTAL OF WHAT IS PLAYED: with a warp that acts (a phase warp with an amount, a Mirror, or an edge warp with an amount, at either end of a ramp) the first harmonic comes out of the slot's own
+			// output, estimated from its played samples (`RfEstimator`); with none it is the per-mip coefficient of the row, exactly as it was.
+			const auto warpActs = [](const WarpLive& wl) {
+				for (size_t w = 0; w < 2; ++w) {
+					const fmwarp::PhaseWarp t = wl.type[w];
+					if (t == fmwarp::PhaseWarp::None) {
+						continue;
+					}
+					if (wl.amount[w] > 0.0f || t == fmwarp::PhaseWarp::Mirror) {
+						return true;
+					}
+				}
+				return false;
+			};
+			const bool rfPlayed = removeFund && (warpActs(to_.warp[si]) || (!steady && warpActs(from_.warp[si])));
 			const bool extra = removeFund || normOn;
+			if (!rfPlayed && isTable) {
+				for (RfEstimator& e : rf_[si][static_cast<size_t>(ear)]) {
+					e.seeded = false; // not in use: seeded again when it is
+				}
+			}
 			float fundAA = 0.0f, fundAB = 0.0f, fundBA = 0.0f, fundBB = 0.0f, weightA = 1.0f, weightB = 0.0f;
 			const float* const basisC = removeFund ? TableSet::fundamentalBasis(mip[si]) : nullptr;
 			const float* const basisS = removeFund ? basisC + (tabLen + 1) : nullptr;
@@ -721,6 +743,14 @@ void Voice::renderSlots(int hi, int lo) {
 			// THE EDGE WARP'S STATE: the sample carried from the call before (see `edgePend_`), and the parameters of the edge this host sample.
 			[[maybe_unused]] float edgePend = 0.0f;
 			[[maybe_unused]] bool edgePendValid = false;
+			// THE ESTIMATOR'S STATE for this pass (a part's own, or the lone slot's): copied in, and back at the end.
+			[[maybe_unused]] RfEstimator rf;
+			[[maybe_unused]] double rfThisP = 0.0, rfEmitP = 0.0;
+			if constexpr (kExtra && kWarp) {
+				if (rfPlayed) {
+					rf = rf_[si][static_cast<size_t>(ear)][static_cast<size_t>(kPart ? curPart : 0)];
+				}
+			}
 			if constexpr (kEdge) {
 				edgePendValid = kPart ? edgeValidP_[si][static_cast<size_t>(ear)][static_cast<size_t>(curPart)] : edgeValid_[si][static_cast<size_t>(ear)];
 				edgePend = !edgePendValid ? 0.0f : kPart ? edgePendP_[si][static_cast<size_t>(ear)][static_cast<size_t>(curPart)] : edgePend_[si][static_cast<size_t>(ear)];
@@ -773,7 +803,7 @@ void Voice::renderSlots(int hi, int lo) {
 						// EACH FRAME'S OWN FIRST HARMONIC AND GAIN, and the weights the two frames are crossfaded with: the gain scales a frame BEFORE the crossfade, so the result is the crossfade of the scaled frames.
 						weightA = 1.0f - tabW;
 						weightB = tabW;
-						if (removeFund) {
+						if (removeFund && !rfPlayed) {
 							const float* const ca = tab->fundamental(fa, mip[si]);
 							const float* const cb = tabW != 0.0f ? tab->fundamental(fa + 1, mip[si]) : ca;
 							fundAA = ca[0];
@@ -784,6 +814,29 @@ void Voice::renderSlots(int hi, int lo) {
 						if (normOn) {
 							weightA *= tab->frameGain(fa);
 							weightB *= tabW != 0.0f ? tab->frameGain(fa + 1) : 0.0f;
+						}
+						if constexpr (kWarp) {
+							if (rfPlayed && (!rf.seeded || rf.key != tab->buildSerial())) {
+								// THE SEED: the first cycles after a note's start, a switch-on or a table change use one 64-point projection of the slot's own read (the warps, the two frames and their weights), until a played cycle can
+								// be summed.
+								const std::array<fmwarp::Prepared, 2> wps { wp0, wp1 };
+								double sa = 0.0, sb = 0.0;
+								for (int q = 0; q < 64; ++q) {
+									const double pq = static_cast<double>(q) / 64.0;
+									const fmwarp::Warped w = fmedge::applyAll(wps, pq);
+									const float xa = lerpInl(rowA, tabLen, w.phase);
+									const float xb = tabW != 0.0f ? lerpInl(rowB, tabLen, w.phase) : 0.0f;
+									const double v = static_cast<double>(xa * weightA + xb * weightB) * static_cast<double>(w.gain);
+									const double qq = pq + 0.25 - std::floor(pq + 0.25);
+									sa += v * static_cast<double>(lerpInl(shapes_detail::gSine, kShapesTableSize, qq));
+									sb += v * static_cast<double>(lerpInl(shapes_detail::gSine, kShapesTableSize, pq));
+								}
+								rf = RfEstimator {};
+								rf.curA = sa / 32.0;
+								rf.curB = sb / 32.0;
+								rf.seeded = true;
+								rf.key = tab->buildSerial();
+							}
 						}
 					}
 				}
@@ -803,6 +856,7 @@ void Voice::renderSlots(int hi, int lo) {
 							const double d = static_cast<double>(inc) * (1.0 / kTwoTo64);
 							const bool wrapped = inc != 0 && ph < inc;
 							const double m = phaseOf(ph);
+							rfThisP = m;
 							double fmOff = 0.0;
 							if (anyFmK) {
 								float fm = 0.0f;
@@ -878,6 +932,7 @@ void Voice::renderSlots(int hi, int lo) {
 						}
 						else {
 						double p = phaseOf(ph);
+						rfThisP = p;
 						[[maybe_unused]] float warpGain = 1.0f;
 						if constexpr (kWarp) {
 							// THE WARPS BEND THE READ PHASE, the first then the second; the routed phase modulation is added to what they made.
@@ -904,7 +959,7 @@ void Voice::renderSlots(int hi, int lo) {
 									// is crossfaded with; the first harmonic is the whole frame's, which the gain was measured on. All before the warp gain and the level.
 									float xa = x;
 									float xb = tabW != 0.0f ? lerpInl(rowB, tabLen, wrapped) : 0.0f;
-									if (removeFund) {
+									if (removeFund && !rfPlayed) {
 										const float c = lerpInl(basisC, tabLen, wrapped);
 										const float sn = lerpInl(basisS, tabLen, wrapped);
 										xa -= fundAA * c + fundAB * sn;
@@ -943,9 +998,53 @@ void Voice::renderSlots(int hi, int lo) {
 					if constexpr (kEdge) {
 						// THE SLOT RUNS ONE INNER SAMPLE BEHIND: this sample is held, the one before it (with the residual of an edge between them) goes out. The first sample after a start goes out as it is.
 						const float emit = edgePendValid ? edgePend + corrPrev : a + corrNow;
+						rfEmitP = edgePendValid ? rf.pendP : rfThisP; // the master phase of the sample that goes out
+						rf.pendP = rfThisP;
 						edgePend = a + corrNow;
 						edgePendValid = true;
 						a = emit;
+					}
+					if constexpr (kExtra && kWarp) {
+						if (rfPlayed && inc != 0) {
+							// THE FUNDAMENTAL OF WHAT IS PLAYED, at this sample's master phase: the cycle's sums (before the subtraction), the cycle closed at the wrap, and the estimate in force taken off.
+							const double pe = kEdge ? rfEmitP : rfThisP;
+							if (rf.haveLast && pe < rf.lastP) {
+								if (rf.started && rf.n > 0.0) {
+									const size_t at = static_cast<size_t>(rf.head);
+									rf.ringA[at] = rf.sa;
+									rf.ringB[at] = rf.sb;
+									rf.ringN[at] = rf.n;
+									rf.head = (rf.head + 1) % kRfRing;
+									rf.count = std::min(rf.count + 1, kRfRing);
+									// HOW MANY CYCLES THE ESTIMATE TAKES: enough for about 256 inner samples, one at a low pitch and up to eight when a cycle is a few dozen samples.
+									const int lag = std::clamp(static_cast<int>(std::ceil(256.0 / rf.n)), 1, std::min(kRfRing, rf.count));
+									double ta = 0.0, tb = 0.0, tn = 0.0;
+									for (int c = 1; c <= lag; ++c) {
+										const size_t k = static_cast<size_t>((rf.head - c + kRfRing) % kRfRing);
+										ta += rf.ringA[k];
+										tb += rf.ringB[k];
+										tn += rf.ringN[k];
+									}
+									rf.curA = 2.0 * ta / tn;
+									rf.curB = 2.0 * tb / tn;
+								}
+								rf.started = true; // the first cycle after a start is a partial one and is not summed
+								rf.sa = 0.0;
+								rf.sb = 0.0;
+								rf.n = 0.0;
+							}
+							rf.lastP = pe;
+							rf.haveLast = true;
+							const double qe = pe + 0.25 - std::floor(pe + 0.25);
+							const float sn = lerpInl(shapes_detail::gSine, kShapesTableSize, pe);
+							const float cs = lerpInl(shapes_detail::gSine, kShapesTableSize, qe);
+							if (rf.started) {
+								rf.sa += static_cast<double>(a * cs);
+								rf.sb += static_cast<double>(a * sn);
+								rf.n += 1.0;
+							}
+							a -= static_cast<float>(rf.curA) * cs + static_cast<float>(rf.curB) * sn;
+						}
 					}
 					if constexpr (kPart) {
 						partOut[j] = a; // a part is summed by the caller, which does the sending, the mix and the peak
@@ -963,6 +1062,11 @@ void Voice::renderSlots(int hi, int lo) {
 				}
 				if constexpr (!kPart) {
 					slotPeak_[si] = std::max(slotPeak_[si], std::fabs((kEarCapable ? std::max(gainL, gainR) : gainL) * heard));
+				}
+			}
+			if constexpr (kExtra && kWarp) {
+				if (rfPlayed) {
+					rf_[si][static_cast<size_t>(ear)][static_cast<size_t>(kPart ? curPart : 0)] = rf;
 				}
 			}
 			if constexpr (kEdge) {

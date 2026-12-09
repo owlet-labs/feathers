@@ -70,8 +70,6 @@ std::vector<float> render(const Patch& p) {
 		a.level = 1.0f;
 		a.removeFundamental = p.remove;
 		if (p.warpAndFm) {
-			a.warp[0] = { fmwarp::PhaseWarp::Bend, 0.4f, 0.0f };
-			a.warp[1] = { fmwarp::PhaseWarp::SyncWindow, 0.6f, 0.0f }; // this one scales what is read (a gain below one), which the subtraction must come before
 			fmx::SlotControls& b = c.slot[1]; // a modulator: a sine at twice the note, not heard, routed into A as FM
 			b.kind = fmx::Kind::Basic;
 			b.shapes = { 1.0f, 0.0f, 0.0f, 0.0f };
@@ -213,7 +211,7 @@ TEST_CASE("remove fundamental: harmonic 1 is at the floor and the overtones are 
 	MESSAGE("still: worst harmonic 1 with the switch on " << worstFloorDb << " dB re its level with it off, worst overtone change " << worstOvertone << "; moving: worst sample difference from the zeroed table " << worstMoving);
 }
 
-TEST_CASE("remove fundamental: under a phase warp and routed FM the render is that of the same patch on a table whose fundamental was zeroed at build") {
+TEST_CASE("remove fundamental: with no warp that acts, under routed FM, the render is that of the same patch on a table whose fundamental was zeroed at build (with a warp, the fundamental of what is played is taken out: test_wavetable_played)") {
 	wavetable::ensureBuiltins();
 	warmShapeTables();
 	const std::vector<float> synth = syntheticSource(4);

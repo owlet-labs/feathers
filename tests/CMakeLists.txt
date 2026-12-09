@@ -515,6 +515,11 @@ add_executable(bench_wavetable_fund bench_wavetable_fund.cpp)
 target_link_libraries(bench_wavetable_fund PRIVATE feathers-dsp feathers-warnings)
 target_include_directories(bench_wavetable_fund PRIVATE ${CMAKE_SOURCE_DIR}/src)
 
+# THE COST OF REMOVE FUNDAMENTAL on a Table slot, with and without a warp (run by hand, pinned to one core).
+add_executable(bench_wavetable_played bench_wavetable_played.cpp)
+target_link_libraries(bench_wavetable_played PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(bench_wavetable_played PRIVATE ${CMAKE_SOURCE_DIR}/src)
+
 # THE FM VOICE'S COST per slot (run by hand on a quiet host; prints a median per configuration).
 add_executable(bench_fm_voice bench_fm_voice.cpp)
 target_link_libraries(bench_fm_voice PRIVATE feathers-dsp feathers-warnings)

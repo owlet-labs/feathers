@@ -449,9 +449,83 @@ void warpCosts() {
 }
 
 
+/// D. THE COST OF ONE SLOT EVALUATION, for the per-slot stack's budget: a voice with k = 1..4 slots all sounding in the mix (no routes, one decimator for the mix), ns per host sample, the least over the rounds; one extra slot
+/// is the slope, and what is left at k = 0 is the call and the decimator. THE REAL LOOP RUN k TIMES OVER (the slots), not a model of parts: a part will differ by sharing its slot's decimator and routes, and cost a
+/// little less than a slot.
+void budgetCosts() {
+	static const char* kNames[] = { "Basic saw", "Basic 3 shapes", "Table 64 frames, Position 0.5", "Basic saw + Bend warp" };
+	constexpr int kRounds = 15;
+	constexpr int kBlocks = 6000;
+	std::vector<float> frames(static_cast<size_t>(64) * TableSet::kSourceLength);
+	uint32_t z = 777u;
+	for (float& x : frames) {
+		z = z * 1664525u + 1013904223u;
+		x = static_cast<float>(static_cast<double>(z >> 8) / 16777216.0 - 0.5);
+	}
+	const auto set = TableSet::build(frames.data(), 64);
+	double best[4][5];
+	for (auto& row : best) {
+		for (double& v : row) {
+			v = 1e30;
+		}
+	}
+	double loadLo = 1e9, loadHi = 0.0;
+	for (int round = 0; round < kRounds; ++round) {
+		loadLo = std::min(loadLo, load());
+		for (int cfg = 0; cfg < 4; ++cfg) {
+			for (int k = 1; k <= 4; ++k) {
+				fmx::Controls c;
+				for (int s = 0; s < 4; ++s) {
+					fmx::SlotControls& slot = c.slot[static_cast<size_t>(s)];
+					slot = fmx::SlotControls {};
+					if (s >= k) {
+						slot.kind = fmx::Kind::Off;
+						continue;
+					}
+					slot.kind = fmx::Kind::Basic;
+					slot.level = 0.3f;
+					slot.coarseSemitones = 3.0f * static_cast<float>(s);
+					if (cfg == 0 || cfg == 3) {
+						slot.shapes = { 0.0f, 0.0f, 1.0f, 0.0f };
+					}
+					else if (cfg == 1) {
+						slot.shapes = { 0.0f, 1.0f, 1.0f, 1.0f };
+					}
+					else {
+						slot.kind = fmx::Kind::Table;
+						slot.table = set.get();
+						slot.tableSerial = set->buildSerial();
+						slot.position = 0.5f;
+					}
+					if (cfg == 3) {
+						slot.warp[0] = { fmwarp::PhaseWarp::Bend, 0.5f, 0.0f };
+					}
+				}
+				fmx::Voice v;
+				v.setSampleRate(48000.0);
+				v.setControls(c);
+				v.noteOn(220.0, 7);
+				std::array<float, kCall> out {};
+				for (int i = 0; i < 200; ++i) {
+					v.renderMono(out.data(), kCall);
+				}
+				best[cfg][k] = std::min(best[cfg][k], timeIt([&] { v.renderMono(out.data(), kCall); gSink = gSink + out[0]; }, kBlocks));
+			}
+		}
+		loadHi = std::max(loadHi, load());
+	}
+	std::printf("\nD. SLOT EVALUATION COST: k slots sounding in one voice's mix, ns per host sample, least of %d rounds, load %.2f..%.2f\n", kRounds, loadLo, loadHi);
+	std::printf("%-30s %8s %8s %8s %8s | %10s %10s\n", "configuration", "k=1", "k=2", "k=3", "k=4", "per slot", "fixed");
+	for (int cfg = 0; cfg < 4; ++cfg) {
+		const double e = (best[cfg][4] - best[cfg][1]) / 3.0;
+		std::printf("%-30s %8.1f %8.1f %8.1f %8.1f | %10.1f %10.1f\n", kNames[cfg], best[cfg][1], best[cfg][2], best[cfg][3], best[cfg][4], e, best[cfg][1] - e);
+	}
+}
+
 int main() {
 	errors();
 	costs();
 	warpCosts();
+	budgetCosts();
 	return 0;
 }

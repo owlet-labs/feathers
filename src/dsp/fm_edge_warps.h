@@ -20,6 +20,7 @@
 #include "dsp/fm_phase_warps.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 // **THE EDGE WARPS: HARD SYNC AND FLIP, WITH A BAND-LIMITED STEP.** Two warps of a slot that act on the MASTER phase (the slot's own un-warped phase, the one that wraps once a cycle) and that make a jump in
@@ -30,12 +31,12 @@
 //   FLIP  the OUTPUT's polarity turns over from the flip point f = 1 - a to the end of the cycle (the read is not moved): two steps a cycle, y to -y at f (a step of -2 y) and, at the wrap, the inverted tail's end
 //         to the start (a step of 2 y(0), nil for a waveform that is odd about its ends). At a = 1 the whole cycle is inverted, with no step; at a = 0 the tail has no length and the output is the plain one.
 //
-// The editor's names for these two are not here (the kinds below stand in for the two rows the warp table does not have yet).
+// The editor's rows for these two are "Hard sync" and "Flip" in fm_warp.h.
 
 namespace feathers::fmedge {
 
-inline constexpr fmwarp::PhaseWarp kSync = static_cast<fmwarp::PhaseWarp>(100);
-inline constexpr fmwarp::PhaseWarp kFlip = static_cast<fmwarp::PhaseWarp>(101);
+inline constexpr fmwarp::PhaseWarp kSync = fmwarp::PhaseWarp::Sync;
+inline constexpr fmwarp::PhaseWarp kFlip = fmwarp::PhaseWarp::Flip;
 
 [[nodiscard]] constexpr bool isEdge(fmwarp::PhaseWarp t) noexcept { return t == kSync || t == kFlip; }
 
@@ -55,5 +56,28 @@ inline constexpr fmwarp::PhaseWarp kFlip = static_cast<fmwarp::PhaseWarp>(101);
 [[nodiscard]] inline float stepAfter(float u) noexcept { const float v = 1.0f - u; return -0.5f * v * v; }
 [[nodiscard]] inline float rampBefore(float u) noexcept { return u * u * u * (1.0f / 6.0f); }
 [[nodiscard]] inline float rampAfter(float u) noexcept { const float v = 1.0f - u; return v * v * v * (1.0f / 6.0f); }
+
+/// **WHAT A PICTURE READS AT PHASE `p` THROUGH A SLOT'S TWO WARPS, in the voice's order**: the edge warp first (it acts on the master phase: sync restarts a faster read, flip turns the sign over from its point), then the phase warps in slot order. Not the voice's band-limited
+/// step, only the shape it makes.
+[[nodiscard]] inline fmwarp::Warped applyAll(const std::array<fmwarp::Prepared, 2>& warps, double p) noexcept {
+	double phase = p;
+	float gain = 1.0f;
+	for (const fmwarp::Prepared& w : warps) {
+		if (w.type == kSync) {
+			phase = frac(w.k * phase);
+		}
+		else if (w.type == kFlip && p >= w.k) {
+			gain = -gain;
+		}
+	}
+	for (const fmwarp::Prepared& w : warps) {
+		if (w.type != fmwarp::PhaseWarp::None && !isEdge(w.type)) {
+			const fmwarp::Warped r = fmwarp::apply(w, phase);
+			phase = r.phase;
+			gain *= r.gain;
+		}
+	}
+	return { phase, gain };
+}
 
 } // namespace feathers::fmedge

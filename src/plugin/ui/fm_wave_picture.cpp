@@ -17,6 +17,7 @@
 
 #include "plugin/ui/fm_wave_picture.h"
 
+#include "dsp/fm_edge_warps.h"
 #include "plugin/ui/theme.h"
 
 #include <algorithm>
@@ -188,14 +189,9 @@ std::vector<float> FmWavePicture::samplesForTest(int count) const {
 	std::vector<float> out(static_cast<size_t>(count));
 	for (int i = 0; i < count; ++i) {
 		double at = 2.0 * static_cast<double>(i) / static_cast<double>(count);
-		float gain = 1.0f;
-		for (const fmwarp::Prepared& warp : warps_) {
-			if (warp.type != fmwarp::PhaseWarp::None) {
-				const fmwarp::Warped w = fmwarp::apply(warp, at - std::floor(at));
-				at = w.phase;
-				gain *= w.gain;
-			}
-		}
+		const fmwarp::Warped warped = fmedge::applyAll(warps_, at - std::floor(at));
+		at = warped.phase;
+		const float gain = warped.gain;
 		out[static_cast<size_t>(i)] = gain * evalShapes(weights, mip, at);
 	}
 	return out;

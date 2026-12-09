@@ -30,7 +30,7 @@
 
 namespace feathers::fmwarp {
 
-enum class PhaseWarp : uint8_t { None, Bend, Asym, PulseWidth, SyncWindow, Mirror, Filter, Clip, Fold, Quantize, PhaseDist };
+enum class PhaseWarp : uint8_t { None, Bend, Asym, PulseWidth, SyncWindow, Mirror, Filter, Clip, Fold, Quantize, PhaseDist, Sync, Flip };
 
 struct Warped {
 	double phase; ///< in [0, 1)
@@ -68,6 +68,8 @@ struct Prepared {
 	case PhaseWarp::Fold: out.k = 1.0 + 3.0 * a; break;                     // drive 1..4 about the middle of the cycle
 	case PhaseWarp::Quantize: out.k = std::exp2(11.0 - 9.0 * a); break;     // steps in a cycle, 2048 .. 4
 	case PhaseWarp::PhaseDist: out.k = 0.5 - 0.45 * a; break;              // where the cycle's half is reached
+	case PhaseWarp::Sync: out.k = 1.0 + 7.0 * a; break;                     // the read runs this many times faster, restarting each cycle (the voice's edge path: see fm_edge_warps.h)
+	case PhaseWarp::Flip: out.k = 1.0 - a; break;                           // where the polarity turns over
 	case PhaseWarp::None: break;
 	}
 	return out;
@@ -132,6 +134,9 @@ template <PhaseWarp W>
 	case PhaseWarp::Fold: return apply<PhaseWarp::Fold>(w, p);
 	case PhaseWarp::Quantize: return apply<PhaseWarp::Quantize>(w, p);
 	case PhaseWarp::PhaseDist: return apply<PhaseWarp::PhaseDist>(w, p);
+	// THE TWO EDGE WARPS ARE NOT PHASE MAPS HERE: the voice does them on the master phase, per sample, with a band-limited step (fm_edge_warps.h; a picture reads them through `fmedge::applyAll`).
+	case PhaseWarp::Sync:
+	case PhaseWarp::Flip: break;
 	case PhaseWarp::None: break;
 	}
 	return { p, 1.0f };

@@ -64,6 +64,8 @@ inline constexpr WarpType kWarpTypes[] = {
     {"Fold", false, WarpRoute::Phase, 1.0f, "Drives the read up to 4 times about the middle of the cycle and folds it back at each end.", fmwarp::PhaseWarp::Fold},
     {"Quantize", false, WarpRoute::Phase, 1.0f, "Reads the cycle in steps: 2048 steps at the bottom of the knob, 4 at the top.", fmwarp::PhaseWarp::Quantize},
     {"PD", false, WarpRoute::Phase, 1.0f, "Phase distortion: reads the first half of the cycle faster and the second slower. At full the first half takes one twentieth of the period.", fmwarp::PhaseWarp::PhaseDist},
+    {"Hard sync", false, WarpRoute::Phase, 1.0f, "Reads the cycle faster, from 1 to 8 times, and starts it again each time the oscillator's own cycle begins, as an oscillator synced to a master does.", fmwarp::PhaseWarp::Sync},
+    {"Flip", false, WarpRoute::Phase, 1.0f, "Turns the sound upside down from a point in the cycle to its end; the point moves from the end (nothing) to the start (the whole cycle) as the knob goes up.", fmwarp::PhaseWarp::Flip},
 };
 inline constexpr int kWarpTypeCount = static_cast<int>(std::size(kWarpTypes));
 

@@ -104,6 +104,8 @@ ImportResult importWavBytes(void* storage, const uint8_t* data, size_t bytes, co
 /// The imported table's name ("" when none), whether there is one, and removing it.
 [[nodiscard]] const char* importedName(const void* storage);
 [[nodiscard]] bool hasImported(const void* storage);
+/// The imported table itself, for a picture of it, or null. Read it at once and keep no pointer: the next import or clear frees it.
+[[nodiscard]] const TableSet* importedSet(const void* storage);
 void clearImported(void* storage);
 /// WHY "Imported" WOULD BE SILENT, for the card: "" when the table is there, else a sentence (nothing imported yet, or the saved table could not be read).
 [[nodiscard]] std::string unavailableReason(const void* storage);

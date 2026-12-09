@@ -19,6 +19,9 @@
 
 #include "plugin/ui/theme.h"
 
+#include "device/utf8_path.h"
+#include "fx/wavetable/wavetable_user.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -61,8 +64,13 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 	};
 	level_ = makeKnob(levelAt_, "Level");
 	if (wavetable_) {
-		tablePicture_ = std::make_unique<FmTablePicture>(controlAt(static_cast<size_t>(wt::Param::Table)), controlAt(static_cast<size_t>(wt::Param::Position)), notifier_);
+		tablePicture_ = std::make_unique<FmTablePicture>(controlAt(static_cast<size_t>(wt::Param::Table)), controlAt(static_cast<size_t>(wt::Param::Position)), notifier_, [this]() -> const TableSet* {
+			void* storage = tableStorage();
+			return storage != nullptr ? wt::importedSet(storage) : nullptr;
+		});
 		addChild(tablePicture_.get());
+		import_ = std::make_unique<FmImportChip>([this] { chooseTable(); });
+		addChild(import_.get());
 		phase_ = makeKnob(static_cast<size_t>(wt::Param::Position), "Position"); // beside Level, where the Oscillator's Phase stands
 	}
 	else {
@@ -97,7 +105,7 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 namespace {
 
 /// A WARP'S AMOUNT, whose tooltip says what its place adds: why it is greyed, or what the modulation is.
-class WarpAmountControl final : public DeviceControl {
+class WarpAmountControl : public DeviceControl {
 public:
 	WarpAmountControl(backplane::DeviceHost& host, DeviceInstanceId device, const device::Descriptor& desc, size_t control, ModState* mod, EditHistory* history, const std::string& says)
 	    : DeviceControl(host, device, desc, control, mod, history), says_(says) {}
@@ -127,9 +135,10 @@ std::string refusalOf(const FmLaneSend& send, int from) {
 DeviceControl& FmSourceCard::controlAt(size_t i) const {
 	if (controls_[i] == nullptr) {
 		const bool first = i == warpAt_ + 1;
-		controls_[i] = first || i == warpAt_ + 5
-		                   ? std::make_unique<WarpAmountControl>(host_, device_, *desc_, i, mod_, history_, amountSays_[first ? 0 : 1])
-		                   : std::make_unique<DeviceControl>(host_, device_, *desc_, i, mod_, history_);
+		// THREE CONTROLS SAY MORE IN THIS PLACE than their declaration: the two warp Amounts, and a wavetable's Position.
+		const std::string* says = first ? &amountSays_[0] : i == warpAt_ + 5 ? &amountSays_[1] : wavetable_ && i == static_cast<size_t>(wt::Param::Position) ? &positionSays_ : nullptr;
+		controls_[i] = says != nullptr ? std::make_unique<WarpAmountControl>(host_, device_, *desc_, i, mod_, history_, *says)
+		                               : std::make_unique<DeviceControl>(host_, device_, *desc_, i, mod_, history_);
 	}
 	return *controls_[i];
 }
@@ -267,8 +276,13 @@ void FmSourceCard::layOut() {
 	// UNDER A HEAD ONLY WHERE THERE IS ONE: in a row of cards the head is down the side, and the content starts at the top.
 	float y = bodyTopEdge() + kTopPad;
 	// `setBounds` unconditionally (CLAUDE.md's DPI rule).
-	kind_->setBounds(left, y, width, kKindHeight);
+	const float chip = wavetable_ ? FmImportChip::kWidth + kBoxGap : 0.0f;
+	kind_->setBounds(left, y, std::max(0.0f, width - chip), kKindHeight);
 	kind_->setVisible(open);
+	if (import_ != nullptr) {
+		import_->setBounds(left + width - FmImportChip::kWidth, y, FmImportChip::kWidth, kKindHeight);
+		import_->setVisible(open);
+	}
 	y += kKindHeight + kRowGap;
 	const float cell = width / 2.0f;
 	const auto place = [&](Knob& knob, int column, float rowY, bool show) {
@@ -329,6 +343,7 @@ bool FmSourceCard::updateContent() {
 		changed = true;
 	}
 	if (wavetable_) {
+		tellTable();
 		tablePicture_->setWarps(pictureWarps());
 		changed = tablePicture_->refresh() || changed;
 	}
@@ -340,6 +355,67 @@ bool FmSourceCard::updateContent() {
 		redraw();
 	}
 	return changed;
+}
+
+void FmSourceCard::tellTable() {
+	const int table = static_cast<int>(std::lround(controlAt(static_cast<size_t>(wt::Param::Table)).value()));
+	void* storage = tableStorage();
+	std::string empty, why;
+	positionSays_.clear();
+	if (table == wt::kImportedTable && (storage == nullptr || !wt::hasImported(storage))) {
+		empty = "No table imported";
+		why = storage != nullptr ? wt::unavailableReason(storage) : std::string("No table has been imported.");
+		positionSays_ = why;
+	}
+	else if (storage != nullptr) {
+		positionSays_ = wt::positionReason(storage, table);
+	}
+	const bool movable = positionSays_.empty();
+	phase_->setEnabled(movable);
+	tablePicture_->setState(std::move(empty), std::move(why), movable);
+	import_->setAvailable(storage != nullptr && FileDialog::available());
+}
+
+bool FmSourceCard::importTable(const std::string& path) {
+	void* storage = tableStorage();
+	if (storage == nullptr) {
+		return false;
+	}
+	const wt::ImportResult result = wt::importFile(storage, path.c_str());
+	if (!result.ok) {
+		if (notifier_ != nullptr) {
+			notifier_->say(result.message);
+		}
+		return false;
+	}
+	host_.bodyEdited(device_);
+	DeviceControl& table = controlAt(static_cast<size_t>(wt::Param::Table));
+	table.beginGesture();
+	table.setValue(static_cast<double>(wt::kImportedTable));
+	table.endGesture();
+	if (notifier_ != nullptr) {
+		const std::string took = std::string("Imported ") + wt::importedName(storage) + ": " + std::to_string(result.frames) + (result.frames == 1 ? " frame" : " frames");
+		notifier_->say(result.message.empty() ? took : took + ". " + result.message);
+	}
+	(void)updateContent();
+	redraw();
+	return true;
+}
+
+void FmSourceCard::chooseTable() {
+	FileDialogOptions o;
+	o.mode = FileDialogOptions::Mode::OpenFile;
+	o.title = "Import wavetable";
+	o.filters = { { "WAV", { "wav" } } };
+	o.parent = nativeWindowOf(this);
+	(void)dialog_.open(o, [this](const FileDialogResult& r) {
+		if (r.chosen()) {
+			(void)importTable(feathers::utf8Of(r.path));
+		}
+		else if (r.status == FileDialogResult::Status::Failed && notifier_ != nullptr) {
+			notifier_->say(r.error);
+		}
+	});
 }
 
 void FmSourceCard::drawHeadExtras(visage::Canvas& canvas) { drawSlotMenu(canvas, kMuted); }

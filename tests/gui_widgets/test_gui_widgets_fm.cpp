@@ -35,6 +35,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <filesystem>
 #include <numbers>
 #include <set>
 
@@ -1897,4 +1899,93 @@ TEST_CASE("wavetable card: the picture is the table's two neighbouring frames at
 	rig.set(wt::Param::Table, static_cast<double>(wt::kImportedTable));
 	CHECK(!rig.card()->tablePictureForTest()->drawable());
 	CHECK(rig.card()->tablePictureForTest()->samplesForTest(kPoints).empty());
+}
+
+#include "fx/wavetable/wavetable_user.h"
+
+namespace {
+
+/// A mono 32-bit float WAV of `samples`, written to `path`.
+void writeWav(const std::string& path, const std::vector<float>& samples) {
+	std::FILE* f = std::fopen(path.c_str(), "wb");
+	REQUIRE(f != nullptr);
+	const auto u32 = [f](uint32_t v) { std::fwrite(&v, 4, 1, f); };
+	const auto u16 = [f](uint16_t v) { std::fwrite(&v, 2, 1, f); };
+	const auto bytes = static_cast<uint32_t>(samples.size() * 4);
+	std::fwrite("RIFF", 1, 4, f);
+	u32(36 + bytes);
+	std::fwrite("WAVEfmt ", 1, 8, f);
+	u32(16);
+	u16(3); // float
+	u16(1);
+	u32(48000);
+	u32(192000);
+	u16(4);
+	u16(32);
+	std::fwrite("data", 1, 4, f);
+	u32(bytes);
+	std::fwrite(samples.data(), 4, samples.size(), f);
+	std::fclose(f);
+}
+
+} // namespace
+
+TEST_CASE("wavetable import: a WAV of two frames becomes the card's table and its picture, one frame greys Position and says why, a bad length is refused in words, and Imported with nothing says there is none") {
+	namespace wt = feathers::fx::wavetable;
+	TableRig rig;
+	const std::string dir = std::filesystem::temp_directory_path().string();
+	const std::string two = dir + "/fm_card_two.wav", one = dir + "/fm_card_one.wav", odd = dir + "/fm_card_odd.wav";
+	// FRAME 0 a sine of half height, frame 1 the third partial: both DC-free and under 1, so the import changes neither.
+	std::vector<float> frames(4096);
+	for (size_t i = 0; i < 2048; ++i) {
+		const double turn = static_cast<double>(i) / 2048.0;
+		frames[i] = static_cast<float>(0.5 * std::sin(2.0 * kPi * turn));
+		frames[2048 + i] = static_cast<float>(0.25 * std::sin(6.0 * kPi * turn));
+	}
+	writeWav(two, frames);
+	writeWav(one, std::vector<float>(frames.begin(), frames.begin() + 2048));
+	writeWav(odd, std::vector<float>(frames.begin(), frames.begin() + 3000));
+
+	// NOTHING IMPORTED: no picture, words in its place, Position greyed with the reason, the drag taking nothing.
+	rig.set(wt::Param::Table, static_cast<double>(wt::kImportedTable));
+	feathers::ui::FmSourceCard* card = rig.card();
+	CHECK(card->tablePictureForTest()->samplesForTest(64).empty());
+	CHECK(card->tablePictureForTest()->emptyTextForTest() == "No table imported");
+	CHECK(!card->positionKnobForTest()->enabled());
+	CHECK(says(feathers::ui::hoverText(*card->positionKnobForTest(), { 1.0f, 1.0f }), "No table has been imported"));
+
+	rig.set(wt::Param::Table, 0.0);
+	REQUIRE(rig.card()->importTable(two));
+	rig.f.head.lane(0)->drain();
+	CHECK(rig.field(wt::Param::Table) == static_cast<float>(wt::kImportedTable));
+	CHECK(says(rig.f.tray.text(), "Imported fm_card_two"));
+	CHECK(says(rig.f.tray.text(), "2 frames"));
+	rig.set(wt::Param::Position, 0.5);
+	card = rig.card();
+	CHECK(card->positionKnobForTest()->enabled());
+	CHECK(card->tablePictureForTest()->emptyTextForTest().empty());
+	const std::vector<float> drawn = card->tablePictureForTest()->samplesForTest(256);
+	REQUIRE(drawn.size() == 256);
+	for (const int i : { 5, 20, 50, 77, 111 }) {
+		CAPTURE(i);
+		const double turn = 2.0 * i / 256.0;
+		CHECK(std::abs(drawn[static_cast<size_t>(i)] - (0.25 * std::sin(2.0 * kPi * turn) + 0.125 * std::sin(6.0 * kPi * turn))) < 2.0e-3);
+	}
+
+	CHECK(!card->importTable(odd));
+	CHECK(says(rig.f.tray.text(), "2048"));
+	CHECK(rig.card()->tablePictureForTest()->samplesForTest(256) == drawn); // a refusal leaves the table as it was
+
+	REQUIRE(card->importTable(one));
+	rig.f.head.lane(0)->drain();
+	card = rig.card();
+	CHECK(!card->positionKnobForTest()->enabled());
+	CHECK(says(feathers::ui::hoverText(*card->positionKnobForTest(), { 1.0f, 1.0f }), "one frame"));
+	CHECK(std::abs(card->tablePictureForTest()->samplesForTest(256)[32] - 0.5 * std::sin(2.0 * kPi * 0.25)) < 2.0e-3);
+	// A BUILT-IN AGAIN moves as before.
+	rig.set(wt::Param::Table, 0.0);
+	CHECK(rig.card()->positionKnobForTest()->enabled());
+	std::filesystem::remove(two);
+	std::filesystem::remove(one);
+	std::filesystem::remove(odd);
 }

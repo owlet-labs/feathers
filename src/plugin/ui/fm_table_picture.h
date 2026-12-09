@@ -22,11 +22,14 @@
 
 #include "device/modulatable.h"
 #include "dsp/fm_phase_warps.h"
+#include "dsp/wavetable.h"
 #include "plugin/ui/mod_handle.h"
 #include "plugin/ui/notify_tray.h"
 #include "plugin/ui/tooltip.h"
 
 #include <array>
+#include <functional>
+#include <string>
 #include <vector>
 #include <visage/ui.h>
 
@@ -36,17 +39,21 @@ namespace feathers::ui {
 /// where in the table that is, and a press or drag across the picture takes the mark (and Position) to the pointer. The mark is a modulation target (`ui::ModHandle`), as the wave picture's handles are.
 class FmTablePicture : public visage::Frame, public TooltipSource {
 public:
-	FmTablePicture(device::Modulatable& table, device::Modulatable& position, Notifier* notifier = nullptr);
+	/// `imported`: the device's imported table or null, asked at each draw (null: no such road, as for a built-in).
+	FmTablePicture(device::Modulatable& table, device::Modulatable& position, Notifier* notifier = nullptr, std::function<const TableSet*()> imported = {});
+	/// WHAT IS WRITTEN WHERE THERE IS NO TABLE TO DRAW, and what hovering then says; and whether a hand moves Position.
+	void setState(std::string empty, std::string why, bool movable);
 
-	const char* tooltipAt(visage::Point) const override { return tooltipOf(&position_); }
+	const char* tooltipAt(visage::Point) const override { return why_.empty() ? tooltipOf(&position_) : why_.c_str(); }
 	void offeredControls(std::vector<Offered>& out) const override { out.push_back({ &position_, Road::Gesture }); }
 	void draw(visage::Canvas& canvas) override;
 	void setWarps(const std::array<fmwarp::Prepared, 2>& warps) noexcept { warps_ = warps; }
 	/// REPAINT IF THE TABLE, THE POSITION, A WARP OR THE MARK'S MODULATION MOVED since the last call; whether it did.
 	bool refresh();
 
-	/// Whether the table chosen is one the picture can draw (a built-in).
-	[[nodiscard]] bool drawable() const;
+	/// Whether there is a table to draw: a built-in, or an imported one.
+	[[nodiscard]] bool drawable() const { return shown() != nullptr; }
+	[[nodiscard]] const std::string& emptyTextForTest() const noexcept { return empty_; }
 	/// Two cycles across `count` points; empty when there is nothing to draw.
 	[[nodiscard]] std::vector<float> samplesForTest(int count) const;
 	[[nodiscard]] static double valueAt(float x, float width) noexcept;
@@ -57,6 +64,7 @@ public:
 	static constexpr float kMargin = 8.0f;
 
 private:
+	[[nodiscard]] const TableSet* shown() const;
 	[[nodiscard]] float xOf(double value) const;
 	[[nodiscard]] std::array<float, 8> signature() const;
 	void down(const visage::MouseEvent& e);
@@ -70,8 +78,32 @@ private:
 	std::array<fmwarp::Prepared, 2> warps_ {};
 	std::array<fmwarp::Prepared, 2> drawnWarps_ {};
 	std::array<float, 8> drawn_ {};
+	std::function<const TableSet*()> imported_;
+	std::string empty_;
+	std::string why_;
+	uint64_t drawnSerial_ = 0;
+	bool movable_ = true;
 	bool held_ = false;
 	bool routing_ = false;
+};
+
+/// THE CARD'S "Import" CHIP: a press asks for a WAV file.
+class FmImportChip : public visage::Frame, public TooltipSource {
+public:
+	explicit FmImportChip(std::function<void()> press);
+	void setAvailable(bool available) {
+		available_ = available;
+		redraw();
+	}
+	[[nodiscard]] bool available() const noexcept { return available_; }
+	const char* tooltipAt(visage::Point) const override;
+	void offeredControls(std::vector<Offered>&) const override {}
+	void draw(visage::Canvas& canvas) override;
+	static constexpr float kWidth = 50.0f;
+
+private:
+	std::function<void()> press_;
+	bool available_ = true;
 };
 
 } // namespace feathers::ui

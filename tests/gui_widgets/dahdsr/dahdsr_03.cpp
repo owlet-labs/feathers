@@ -1061,6 +1061,7 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 		}
 		// DECLARED, AND ON NO SURFACE THE CARD DRAWS (named here, pinned both ways; for the card's owner to decide): the per-voice switch, and each warp's Variation (the same gap the Oscillator's
 		// Variation has in the honesty sweep's list).
+		e.knownGaps[static_cast<size_t>(wtd::Param::RemoveFund)] = "card surface owed";
 		e.knownGaps[static_cast<size_t>(wtd::Param::Poly)] = "the Poly switch: the card draws no per-voice chip";
 		e.knownGaps[static_cast<size_t>(wtd::Param::Warp1Var)] = "Warp 1 Variation: stored for a warp type that will use it, drawn by no surface";
 		e.knownGaps[static_cast<size_t>(wtd::Param::Warp2Var)] = "Warp 2 Variation: stored for a warp type that will use it, drawn by no surface";

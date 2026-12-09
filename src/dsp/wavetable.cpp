@@ -20,6 +20,7 @@
 #include "pffft/pffft.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <memory>
@@ -50,6 +51,44 @@ struct Fft {
 };
 
 } // namespace
+
+namespace {
+
+/// THE SAMPLED COSINE AND SINE of every mip's row length, one after the other (each len + 1 points, the last repeating the first), built once.
+struct Basis {
+	std::vector<float> data;
+	std::array<size_t, TableSet::kMips> at {};
+	Basis() {
+		size_t total = 0;
+		for (int m = 0; m < TableSet::kMips; ++m) {
+			at[static_cast<size_t>(m)] = total;
+			total += 2 * static_cast<size_t>(TableSet::mipLength(m) + 1);
+		}
+		data.assign(total, 0.0f);
+		for (int m = 0; m < TableSet::kMips; ++m) {
+			const int len = TableSet::mipLength(m);
+			float* const c = data.data() + at[static_cast<size_t>(m)];
+			float* const s = c + (len + 1);
+			for (int i = 0; i <= len; ++i) {
+				const double ang = 6.283185307179586 * static_cast<double>(i % len) / static_cast<double>(len);
+				c[i] = static_cast<float>(std::cos(ang));
+				s[i] = static_cast<float>(std::sin(ang));
+			}
+		}
+	}
+};
+
+const Basis& basis() {
+	static const Basis b;
+	return b;
+}
+
+} // namespace
+
+const float* TableSet::fundamentalBasis(int mip) noexcept {
+	const Basis& b = basis();
+	return b.data.data() + b.at[static_cast<size_t>(mip < 0 ? 0 : (mip >= kMips ? kMips - 1 : mip))];
+}
 
 std::shared_ptr<const TableSet> TableSet::build(const float* frames, int frameCount) {
 	if (frames == nullptr || frameCount < 1 || frameCount > kMaxFrames) {
@@ -107,6 +146,24 @@ std::shared_ptr<const TableSet> TableSet::build(const float* frames, int frameCo
 			float* row = t->data_.data() + static_cast<size_t>(f) * kFrameStride + mipOffset(m);
 			std::copy(g.b, g.b + len, row);
 			row[len] = row[0];
+		}
+	}
+	// THE FIRST HARMONIC OF EACH ROW (see `fundamental`): the row's bin 1 by a direct sum, against the same sampled cosine and sine the read subtracts it with.
+	t->fund_.assign(static_cast<size_t>(frameCount) * kMips * 2, 0.0f);
+	for (int m = 0; m < kMips; ++m) {
+		const int len = mipLength(m);
+		const float* const c = fundamentalBasis(m);
+		const float* const s = c + (len + 1);
+		for (int f = 0; f < frameCount; ++f) {
+			const float* row = t->data_.data() + static_cast<size_t>(f) * kFrameStride + mipOffset(m);
+			double a = 0.0, b = 0.0;
+			for (int i = 0; i < len; ++i) {
+				a += static_cast<double>(row[i]) * c[static_cast<size_t>(i)];
+				b += static_cast<double>(row[i]) * s[static_cast<size_t>(i)];
+			}
+			float* out = t->fund_.data() + (static_cast<size_t>(f) * kMips + static_cast<size_t>(m)) * 2;
+			out[0] = static_cast<float>(2.0 * a / len);
+			out[1] = static_cast<float>(2.0 * b / len);
 		}
 	}
 	t->serial_ = gSerial.fetch_add(1, std::memory_order_relaxed) + 1;

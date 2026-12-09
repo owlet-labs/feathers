@@ -255,6 +255,10 @@ void EngineRail::refreshEnablement() {
 	               static_cast<long>(kMaxStack)));
 	// (UNDER FM THE STACK IS NOT THE SYNTH'S: the ceiling is that of a stack of one, the rule `Params::voiceLimit` applies.)
 	voiceCount_->setCeiling(static_cast<double>(stackVoiceLimit(kMaxVoices, stackCostingNotes(engine, stack), oscillatorBudgetFor(engine))));
+	if (stackLive() != laidStackLive_) {
+		layOutInto(true);
+		redraw();
+	}
 	// A PAGE THAT NO LONGER EXISTS IS TURNED AWAY FROM: the Stack page under FM shows the Pitch page.
 	if (!stackLive() && page_ == Page::Stack) {
 		showPage(Page::Pitch);
@@ -364,7 +368,7 @@ void EngineRail::applyEngineVisibility() {
 	// note at the accumulator's phase and follows its Catchup bend, Digi restart and Analog re-lock (OscVoice::controlPartials).
 	show(oscMode_.get(), !pluck);
 	// UNDER FM THE SYNTH-WIDE STACK CHANGES NO SAMPLE (each FM oscillator carries its own stack): its three knobs are not drawn, only an engine switch could wake them (hidden, not greyed).
-	// Their row stays reserved, so switching engine moves no control under the hand.
+	// Their row closes up (see `layOutInto`).
 	for (visage::Frame* frame : { static_cast<visage::Frame*>(stackCount_.get()), static_cast<visage::Frame*>(stackDetune_.get()), static_cast<visage::Frame*>(stackSpread_.get()) }) {
 		show(frame, stackLive());
 	}
@@ -499,7 +503,11 @@ float EngineRail::layOutInto(bool place) {
 		stackDetune_->setBounds(kPad + third, y, third, knobHeight);
 		stackSpread_->setBounds(kPad + 2.0f * third, y, third, knobHeight);
 	}
-	y += knobHeight + kRowGap;
+	// UNDER FM THE ROW CLOSES UP (the stack's three knobs are not drawn there), so the rows below move up; an engine switch re-lays the rail.
+	laidStackLive_ = stackLive();
+	if (laidStackLive_) {
+		y += knobHeight + kRowGap;
+	}
 	segment(notePriority_.get(), static_cast<int>(kNotePriorityNames.size()));
 	// What a note-on does to the running phase, beside the retrig options it modifies (V21d/V24).
 	// ITS ROW IS RESERVED EVEN WHERE IT IS NOT DRAWN (Additive, backlog LY): hidden, it leaves a gap rather than pulling the

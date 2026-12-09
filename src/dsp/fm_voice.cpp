@@ -78,9 +78,10 @@ double Voice::warpSpeed(size_t slot, bool steady) const {
 		if (type == fmwarp::PhaseWarp::None) {
 			continue;
 		}
-		double s = fmwarp::speedUp(type, to.amount[w], to.var[w]);
+		const bool edge = fmedge::isEdge(type);
+		double s = edge ? fmedge::speedUp(type, to.amount[w]) : fmwarp::speedUp(type, to.amount[w], to.var[w]);
 		if (!steady) {
-			s = std::max(s, fmwarp::speedUp(type, from.amount[w], from.var[w]));
+			s = std::max(s, edge ? fmedge::speedUp(type, from.amount[w]) : fmwarp::speedUp(type, from.amount[w], from.var[w]));
 		}
 		speed *= s;
 	}
@@ -187,6 +188,7 @@ void Voice::reset() {
 	silentHost_ = 0;
 	decimatorsCleared_ = false;
 	slotSilentHost_.fill(0);
+	edgeValid_ = {};
 	resetExternal();
 	for (size_t i = 0; i < decSlotL_.size(); ++i) {
 		decSlotL_[i].reset();
@@ -215,6 +217,7 @@ void Voice::noteOn(double hz, uint32_t seed) {
 	silentHost_ = 0;
 	decimatorsCleared_ = false;
 	slotSilentHost_.fill(0);
+	edgeValid_ = {};
 	resetExternal();
 	for (size_t i = 0; i < decSlotL_.size(); ++i) {
 		decSlotL_[i].reset();
@@ -608,7 +611,10 @@ void Voice::renderSlots(int hi, int lo) {
 			const bool store = source[si];
 			// A TABLE SLOT'S FRAMES, once a call: the set the controls hold (null reads as silence), the mip the call chose, and the row length that mip has.
 			// THE PHASE WARPS, once a call: whether this slot has any (either end of a ramp), and the prepared pair, made again per host sample only while a ramp moves the amount.
-			const auto warpsOf = [](const WarpLive& s) { return s.type[0] != fmwarp::PhaseWarp::None || s.type[1] != fmwarp::PhaseWarp::None; };
+			const auto warpsOf = [](const WarpLive& s) { return (s.type[0] != fmwarp::PhaseWarp::None && !fmedge::isEdge(s.type[0])) || (s.type[1] != fmwarp::PhaseWarp::None && !fmedge::isEdge(s.type[1])); };
+			// AN EDGE WARP (sync, flip) with an amount above 0 at either end of a ramp takes the third instantiation; at 0 it is no warp at all, and the slot is the plain one to the bit.
+			const auto edgesOf = [](const WarpLive& s) { return (fmedge::isEdge(s.type[0]) && s.amount[0] > 0.0f) || (fmedge::isEdge(s.type[1]) && s.amount[1] > 0.0f); };
+			const bool edgeOn = kind[si] != Kind::Noise && (edgesOf(to_.warp[si]) || (!steady && edgesOf(from_.warp[si])));
 			const bool warpOn = kind[si] != Kind::Noise && (warpsOf(to_.warp[si]) || (!steady && warpsOf(from_.warp[si])));
 			fmwarp::Prepared wp0, wp1;
 			const bool isTable = kind[si] == Kind::Table;
@@ -619,8 +625,15 @@ void Voice::renderSlots(int hi, int lo) {
 			const float* rowB = nullptr;
 			float tabW = 0.0f;
 			const uint64_t incSteady = kind[si] == Kind::Noise || !steady ? 0 : fixedStep(noteHz_ * static_cast<double>(to_.s[si].ratio) * innerHz);
-			const auto runSlot = [&](auto warpTag) __attribute__((always_inline)) {
-			constexpr bool kWarp = decltype(warpTag)::value;
+			const auto runSlot = [&](auto modeTag) __attribute__((always_inline)) {
+			constexpr int kMode = decltype(modeTag)::value; // 0: no phase warp, 1: phase warps, 2: phase warps and an edge warp
+			constexpr bool kWarp = kMode >= 1;
+			[[maybe_unused]] constexpr bool kEdge = kMode == 2;
+			// THE EDGE WARP'S STATE: the sample carried from the call before (see `edgePend_`), and the parameters of the edge this host sample.
+			[[maybe_unused]] float edgePend = kEdge && edgeValid_[si][static_cast<size_t>(ear)] ? edgePend_[si][static_cast<size_t>(ear)] : 0.0f;
+			[[maybe_unused]] bool edgePendValid = kEdge && edgeValid_[si][static_cast<size_t>(ear)];
+			[[maybe_unused]] fmwarp::PhaseWarp edgeKind = fmwarp::PhaseWarp::None;
+			[[maybe_unused]] double edgeParam = 1.0;
 			for (int h = 0; h < n; ++h) {
 				const Live& l = at(h);
 				const SlotLive& sl = l.s[si];
@@ -632,6 +645,15 @@ void Voice::renderSlots(int hi, int lo) {
 					if (h == 0 || !steady) {
 						wp0 = fmwarp::prepare(l.warp[si].type[0], l.warp[si].amount[0], l.warp[si].var[0]);
 						wp1 = fmwarp::prepare(l.warp[si].type[1], l.warp[si].amount[1], l.warp[si].var[1]);
+						if constexpr (kEdge) {
+							edgeKind = fmwarp::PhaseWarp::None;
+							for (size_t w = 0; w < 2; ++w) {
+								if (fmedge::isEdge(l.warp[si].type[w]) && edgeKind == fmwarp::PhaseWarp::None) {
+									edgeKind = l.warp[si].type[w];
+									edgeParam = edgeKind == fmedge::kSync ? fmedge::syncRatio(l.warp[si].amount[w]) : fmedge::flipPoint(l.warp[si].amount[w]);
+								}
+							}
+						}
 					}
 				}
 				if (tabFrames > 0) {
@@ -649,6 +671,7 @@ void Voice::renderSlots(int hi, int lo) {
 				for (int k = 0; k < kOversample; ++k) {
 					const size_t j = static_cast<size_t>(4 * h + k);
 					float a;
+					[[maybe_unused]] float corrPrev = 0.0f, corrNow = 0.0f;
 					if (kind[si] == Kind::Noise) {
 						// The noise is one stream for both ears (it is a function of the seed and the count).
 						noiseState_[si] += sl.noiseCoef * (noiseAt(noiseSeed_[si], noiseCount_[si] + j) - noiseState_[si]);
@@ -656,6 +679,85 @@ void Voice::renderSlots(int hi, int lo) {
 					}
 					else {
 						ph += inc;
+						if constexpr (kEdge) {
+							// THE EDGE WARP'S SAMPLE. The master phase is the slot's own, un-warped and un-modulated; the edge map reads from it, the phase warps bend what it made, the routed modulation is added after them.
+							const double d = static_cast<double>(inc) * (1.0 / kTwoTo64);
+							const bool wrapped = inc != 0 && ph < inc;
+							const double m = phaseOf(ph);
+							double fmOff = 0.0;
+							if (anyFm) {
+								float fm = 0.0f;
+								for (int from = i + 1; from < kSlots; ++from) {
+									if (fmFrom[static_cast<size_t>(from)]) {
+										fm += l.route[static_cast<size_t>(routeIndex(i, from))].fm * src(from)[j];
+									}
+								}
+								fmOff = static_cast<double>(polarity * scale[si] * fm);
+							}
+							// WHAT THE SLOT READS AT READ PHASE q (the phase warps, the modulation, the table or shape, the warps' gain): the sample, and the values either side of an edge.
+							const auto readAt = [&](double q) -> float {
+								const fmwarp::Warped w1 = fmwarp::apply(wp0, q);
+								const fmwarp::Warped w2 = fmwarp::apply(wp1, w1.phase);
+								double pp = w2.phase;
+								if (anyFm) {
+									pp += fmOff;
+								}
+								float v;
+								if (isTable) {
+									if (tabFrames > 0) {
+										const double wrapped01 = anyFm ? pp - std::floor(pp) : pp;
+										const float x = shapes_detail::lerpAt(rowA, tabLen, wrapped01);
+										v = tabW != 0.0f ? x * (1.0f - tabW) + shapes_detail::lerpAt(rowB, tabLen, wrapped01) * tabW : x;
+									}
+									else {
+										v = 0.0f;
+									}
+								}
+								else {
+									v = kind[si] == Kind::Sub ? fm::evalCarrier(pp) : anyFm ? evalShapes(sl.w, mip[si], pp) : evalShapesUnit(sl.w, mip[si], pp);
+								}
+								return v * (w1.gain * w2.gain);
+							};
+							const bool sync = edgeKind == fmedge::kSync;
+							// FLIP does not move the read: the output's polarity turns over from the flip point to the end of the cycle.
+							const bool flipped = !sync && m >= edgeParam;
+							a = readAt(sync ? fmedge::syncRead(m, edgeParam) : m);
+							if (flipped) {
+								a = -a;
+							}
+							if (edgeStep_ && inc != 0) {
+								// EACH EDGE IS A STEP AND A CORNER: the value jumps, and the slope (value per inner sample, by a central difference over one inner step of the read) changes. The residuals of both go on the two samples round it.
+								const double eps = d * (sync ? edgeParam : 1.0);
+								const auto slopeAt = [&](double q) { return 0.5f * (readAt(fmedge::frac(q + eps)) - readAt(fmedge::frac(q - eps))); };
+								float jump = 0.0f, bend = 0.0f, u = 0.0f;
+								bool edge = false;
+								if (wrapped) {
+									// THE MASTER WRAPPED: u is how far into this sample after the wrap. The jump is what the slot reads: the table is band-limited and continuous, so it is the table at the read's new phase less the table at the phase the read was leaving (a sync restarts the read at 0; a flip's inverted tail meets the plain start).
+									edge = sync || edgeParam > 0.0;
+									u = static_cast<float>(static_cast<double>(ph) / static_cast<double>(inc));
+									if (sync) {
+										jump = readAt(0.0) - readAt(fmedge::frac(edgeParam));
+										bend = slopeAt(0.0) - slopeAt(fmedge::frac(edgeParam));
+									}
+									else {
+										jump = 2.0f * readAt(0.0);
+										bend = 2.0f * slopeAt(0.0);
+									}
+								}
+								else if (!sync && edgeParam > 0.0 && m >= edgeParam && m - d < edgeParam) {
+									// THE FLIP POINT WAS CROSSED: the polarity turns over, y to -y at the read's value y there, and the slope turns over with it.
+									edge = true;
+									u = static_cast<float>((m - edgeParam) / d);
+									jump = -2.0f * readAt(edgeParam);
+									bend = -2.0f * slopeAt(edgeParam);
+								}
+								if (edge) {
+									corrPrev += jump * fmedge::stepBefore(u) + bend * fmedge::rampBefore(u);
+									corrNow += jump * fmedge::stepAfter(u) + bend * fmedge::rampAfter(u);
+								}
+							}
+						}
+						else {
 						double p = phaseOf(ph);
 						[[maybe_unused]] float warpGain = 1.0f;
 						if constexpr (kWarp) {
@@ -690,6 +792,7 @@ void Voice::renderSlots(int hi, int lo) {
 						if constexpr (kWarp) {
 							a *= warpGain;
 						}
+						}
 					}
 					if (anyAr) {
 						for (int from = i + 1; from < kSlots; ++from) {
@@ -700,6 +803,13 @@ void Voice::renderSlots(int hi, int lo) {
 								a += r.ring * (a * s - a);
 							}
 						}
+					}
+					if constexpr (kEdge) {
+						// THE SLOT RUNS ONE INNER SAMPLE BEHIND: this sample is held, the one before it (with the residual of an edge between them) goes out. The first sample after a start goes out as it is.
+						const float emit = edgePendValid ? edgePend + corrPrev : a + corrNow;
+						edgePend = a + corrNow;
+						edgePendValid = true;
+						a = emit;
 					}
 					if (store) {
 						out[j] = a;
@@ -712,13 +822,23 @@ void Voice::renderSlots(int hi, int lo) {
 				}
 				slotPeak_[si] = std::max(slotPeak_[si], std::fabs(gain * heard));
 			}
+			if constexpr (kEdge) {
+				edgePend_[si][static_cast<size_t>(ear)] = edgePend;
+				edgeValid_[si][static_cast<size_t>(ear)] = edgePendValid;
+			}
 			};
 			// ONE INSTANTIATION OF THE SLOT LOOP PER CASE: the one with no phase warp has none of its code, so it is the loop the voice had before the warps (a slot with warps takes the other).
-			if (warpOn) {
-				runSlot(std::true_type {});
+			if (edgeOn) {
+				runSlot(std::integral_constant<int, 2> {});
 			}
 			else {
-				runSlot(std::false_type {});
+				edgeValid_[si][static_cast<size_t>(ear)] = false; // a slot that stops being an edge slot carries nothing
+				if (warpOn) {
+					runSlot(std::integral_constant<int, 1> {});
+				}
+				else {
+					runSlot(std::integral_constant<int, 0> {});
+				}
 			}
 			if (ear == 0) {
 				phEnd = ph;

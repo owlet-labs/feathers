@@ -20,6 +20,7 @@
  */
 #include "plugin/ui/fm_table_picture.h"
 
+#include "dsp/fm_edge_warps.h"
 #include "dsp/wavetable_builtin.h"
 #include "plugin/ui/theme.h"
 
@@ -121,14 +122,9 @@ std::vector<float> FmTablePicture::sectionAt(double position, int count, double 
 		if (closed && i == count - 1) {
 			phase = std::nextafter(1.0, 0.0); // the cycle's end, not its start again
 		}
-		float gain = 1.0f;
-		for (const fmwarp::Prepared& warp : warps_) {
-			if (warp.type != fmwarp::PhaseWarp::None) {
-				const fmwarp::Warped w = fmwarp::apply(warp, phase);
-				phase = w.phase;
-				gain *= w.gain;
-			}
-		}
+		const fmwarp::Warped warped = fmedge::applyAll(warps_, phase);
+		phase = warped.phase;
+		const float gain = warped.gain;
 		const float a = read(first, phase);
 		out[static_cast<size_t>(i)] = gain * (a + (read(second, phase) - a) * between);
 	}

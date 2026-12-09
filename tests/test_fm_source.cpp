@@ -25,6 +25,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include "dsp/fm_edge_warps.h"
 #include "dsp/fm_voice.h"
 #include "dsp/halfband.h"
 #include "fx/fmsource/fm_source_slot.h"
@@ -663,4 +664,51 @@ TEST_CASE("fm source: the harmonic ratio is a pitch offset of 12 log2(num / den)
 	const fs::Settings old = fs::stateOf(row, static_cast<size_t>(fs::Param::RatioNum)); // a row written before the ratio existed
 	CHECK(old.ratioNum == 1);
 	CHECK(old.ratioDen == 1);
+}
+
+
+TEST_CASE("fm source: the Hard sync and Flip rows reach the voice as the edge kinds, and the picture's reading of them is their definition: sync restarts a read 1 + 7a times faster, flip inverts the sign from 1 - a, amount 0 is nothing") {
+	const auto rowOf = [](const char* name) {
+		for (int i = 0; i < fs::kWarpTypeCount; ++i) {
+			if (std::string(fs::kWarpTypes[i].name) == name) {
+				return i;
+			}
+		}
+		return -1;
+	};
+	const int sync = rowOf("Hard sync"), flip = rowOf("Flip");
+	REQUIRE(sync > 0);
+	REQUIRE(flip > 0);
+	CHECK(fs::kWarpTypes[sync].route == fs::WarpRoute::Phase);
+	CHECK(fs::kWarpTypes[flip].route == fs::WarpRoute::Phase);
+	// THE ROWS ARE THE KERNEL'S EDGE KINDS (fm_edge_warps.h), through a row's slot controls.
+	fs::Settings s;
+	s.warp[0] = { sync, 0.5f, 0, 0.0f };
+	s.warp[1] = { flip, 0.25f, 0, 0.0f };
+	const fmx::SlotControls c = fs::slotControlsOf(s);
+	CHECK(c.warp[0].type == feathers::fmedge::kSync);
+	CHECK(c.warp[1].type == feathers::fmedge::kFlip);
+	CHECK(feathers::fmedge::isEdge(c.warp[0].type));
+	CHECK(!feathers::fmedge::isEdge(feathers::fmwarp::PhaseWarp::Bend));
+	// AMOUNT 0 IS NO WARP, to the bit.
+	for (const int row : { sync, flip }) {
+		fs::Settings none;
+		none.warp[0] = { row, 0.0f, 0, 0.0f };
+		CHECK(feathers::fmwarp::prepare(fs::phaseWarpOf(none.warp[0]), 0.0f, 0.0f) == feathers::fmwarp::Prepared {});
+	}
+	// THE PICTURE'S READING, restated: sync at a = 0.5 reads frac(4.5 p); flip at a = 0.25 turns the sign over from 0.75 and does not move the read.
+	const auto syncAt = feathers::fmwarp::prepare(feathers::fmwarp::PhaseWarp::Sync, 0.5f, 0.0f);
+	const auto flipAt = feathers::fmwarp::prepare(feathers::fmwarp::PhaseWarp::Flip, 0.25f, 0.0f);
+	for (const double p : { 0.0, 0.1, 0.3, 0.5, 0.77, 0.999 }) {
+		CAPTURE(p);
+		// (apply is the identity for an edge: the voice does the edge itself, so a double application cannot happen; `applyAll` is the picture's reading.)
+		CHECK(feathers::fmwarp::apply(syncAt, p).phase == p);
+		CHECK(feathers::fmwarp::apply(flipAt, p).gain == 1.0f);
+		const auto a = feathers::fmedge::applyAll({ syncAt, feathers::fmwarp::Prepared {} }, p);
+		CHECK(std::abs(a.phase - (4.5 * p - std::floor(4.5 * p))) < 1.0e-12);
+		CHECK(a.gain == 1.0f);
+		const auto b = feathers::fmedge::applyAll({ flipAt, feathers::fmwarp::Prepared {} }, p);
+		CHECK(b.phase == p);
+		CHECK(b.gain == (p >= 0.75 ? -1.0f : 1.0f));
+	}
 }

@@ -941,7 +941,9 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 		float position = 0.4f;
 	};
 	const int imported = feathers::fx::wavetable::kImportedTable;
-	const std::array<Shot, 13> shots { {
+	const std::array<Shot, 15> shots { {
+	    { "fm_stage_table_mock", 866, 600, 0, { 1, 1, 2, 3 }, 0, 8, 0.3f },
+	    { "fm_stage_table_mock_narrow", 375, 600, 0, { 1, 1, 2, 3 }, 0, 8, 0.3f },
 	    { "fm_stage_table", 866, 534, 0, { 1, 1, 2, 3 }, 0, 5 },
 	    { "fm_stage_table_narrow", 375, 538, 0, { 1, 1, 2, 3 }, 0, 5 },
 	    { "fm_stage_table_shapes", 866, 534, 0, { 1, 1, 2, 3 }, 0, 0, 0.55f },
@@ -1026,6 +1028,15 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 		}
 		stage.selectSlotForTest(s.front);
 		stage.update();
+		if (std::string(s.name).find("_mock") != std::string::npos) {
+			auto* mockCard = dynamic_cast<feathers::ui::FmSourceCard*>(stage.columnForTest(0)->cardOf(tableId));
+			REQUIRE(mockCard != nullptr);
+			mockCard->mockForTest();
+			stage.columnForTest(0)->resized();
+			stage.update();
+			// THE MOCK ONLY: the lane sized the card before the stand-ins existed, so grow it by the stack row's labels.
+			mockCard->setBounds(mockCard->x(), mockCard->y(), mockCard->width(), mockCard->height() + 36.0f);
+		}
 		if (s.mod > 0 && tableId != kNoInstance) {
 			rack::InnerChain* lane = fr::laneOf(head.storage, 0);
 			lane->prepare(48000.0, 512);
@@ -2167,4 +2178,36 @@ TEST_CASE("fm: a capture of the Engine rail under V5 and under FM (FEATHERS_FM_C
 		shot.save(std::string(dir) + (engine == OscType::Fm ? "/rail_fm.png" : "/rail_v5.png"));
 		editor.removeChild(&rail);
 	}
+}
+
+
+TEST_CASE("fm warp: the card's wave picture shows Hard sync (a read restarting 1 + 7a times faster) and Flip (the sign turned over from 1 - a), as the voice's edge warps make them") {
+	FmFixture f;
+	constexpr int kPoints = 400;
+	REQUIRE(std::string(fs::kWarpTypes[14].name) == "Hard sync");
+	REQUIRE(std::string(fs::kWarpTypes[15].name) == "Flip");
+	const std::vector<float> plain = f.card(0)->pictureForTest()->samplesForTest(kPoints);
+	f.head.setSource(0, fs::Param::Warp1Type, 14.0);
+	f.head.setSource(0, fs::Param::Warp1Amount, 0.5);
+	f.head.lane(0)->drain();
+	f.stage.update();
+	const std::vector<float> synced = f.card(0)->pictureForTest()->samplesForTest(kPoints);
+	for (const int i : { 7, 31, 63, 99, 150, 260, 391 }) {
+		CAPTURE(i);
+		const double p = std::fmod(2.0 * i / kPoints, 1.0);
+		const double read = 4.5 * p - std::floor(4.5 * p); // the default source is a sine
+		CHECK(std::abs(synced[static_cast<size_t>(i)] - std::sin(2.0 * kPi * read)) < 0.01);
+	}
+	f.head.setSource(0, fs::Param::Warp1Type, 15.0);
+	f.head.setSource(0, fs::Param::Warp1Amount, 0.25);
+	f.head.lane(0)->drain();
+	f.stage.update();
+	const std::vector<float> flipped = f.card(0)->pictureForTest()->samplesForTest(kPoints);
+	for (const int i : { 7, 31, 63, 99, 150, 260, 391 }) {
+		CAPTURE(i);
+		const double p = std::fmod(2.0 * i / kPoints, 1.0);
+		CHECK(std::abs(flipped[static_cast<size_t>(i)] - (p >= 0.75 ? -1.0 : 1.0) * plain[static_cast<size_t>(i)]) < 1.0e-4);
+	}
+	CHECK(synced != plain);
+	CHECK(flipped != plain);
 }

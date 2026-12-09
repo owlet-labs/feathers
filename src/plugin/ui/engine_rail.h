@@ -190,6 +190,7 @@ private:
 	Watch oscTypeWatch_;
 	/// False under FM: each FM oscillator has its own stack, and the synth-wide one changes no sample there.
 	[[nodiscard]] bool stackLive() const;
+	bool laidStackLive_ = true; ///< whether the last walk gave the stack row its room
 	/// THE STACK PAGE'S PARAMETERS, each watched by the control that shows it (step 3).
 	std::vector<Watch> stackIndexWatches_;
 	/// AND THE MODULATION STATE, because Phase Width greys while no route reaches Phase.

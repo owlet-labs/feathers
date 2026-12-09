@@ -455,6 +455,11 @@ target_link_libraries(test_wavetable PRIVATE feathers-dsp feathers-warnings)
 target_include_directories(test_wavetable PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME wavetable COMMAND test_wavetable)
 
+add_executable(test_fm_edge_warps test_fm_edge_warps.cpp)
+target_link_libraries(test_fm_edge_warps PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(test_fm_edge_warps PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME fm-edge-warps COMMAND test_fm_edge_warps)
+
 add_executable(test_wavetable_device test_wavetable_device.cpp)
 target_link_libraries(test_wavetable_device PRIVATE feathers-fx-sklitter feathers-fx feathers-rack feathers-warnings)
 target_include_directories(test_wavetable_device PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)

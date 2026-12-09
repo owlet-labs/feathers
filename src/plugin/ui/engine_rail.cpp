@@ -66,7 +66,7 @@ EngineRail::EngineRail(ParamBridge& bridge, WidgetRegistry& registry, Notifier* 
 		// AND THE PAGE NAMES in the heading under Voice (step 3), which are the panel's, not a child's.
 		if (!collapsed()) {
 			for (const Page page : { Page::Pitch, Page::Stack }) {
-				if (pageTabBounds(page).contains(e.position)) {
+				if ((page == Page::Pitch || stackLive()) && pageTabBounds(page).contains(e.position)) {
 					showPage(page);
 				}
 			}
@@ -253,7 +253,12 @@ void EngineRail::refreshEnablement() {
 	const int stack = static_cast<int>(
 	    std::clamp(std::lround(bridge_.value(static_cast<clap_id>(ParamId::StackCount))), 1L,
 	               static_cast<long>(kMaxStack)));
-	voiceCount_->setCeiling(static_cast<double>(stackVoiceLimit(kMaxVoices, stack, oscillatorBudgetFor(engine))));
+	// (UNDER FM THE STACK IS NOT THE SYNTH'S: the ceiling is that of a stack of one.)
+	voiceCount_->setCeiling(static_cast<double>(stackVoiceLimit(kMaxVoices, stackLive() ? stack : 1, oscillatorBudgetFor(engine))));
+	// A PAGE THAT NO LONGER EXISTS IS TURNED AWAY FROM: the Stack page under FM shows the Pitch page.
+	if (!stackLive() && page_ == Page::Stack) {
+		showPage(Page::Pitch);
+	}
 	// A FAN OF ONE PART IS NO FAN: with Stack at 1 the engine seats one oscillator at fan position 0, where the
 	// detune multiplies nothing (`Synth::partTargetFor`), so the knob changes no sound and greys.
 	stackDetune_->setEnabled(stack > 1);
@@ -358,14 +363,23 @@ void EngineRail::applyEngineVisibility() {
 	// OSC MODE IS DRAWN ON ADDITIVE AGAIN (backlog LY: phase drift in detune): the bank now starts each
 	// note at the accumulator's phase and follows its Catchup bend, Digi restart and Analog re-lock (OscVoice::controlPartials).
 	show(oscMode_.get(), !pluck);
+	// UNDER FM THE SYNTH-WIDE STACK CHANGES NO SAMPLE (each FM oscillator carries its own stack): its three knobs are not drawn, only an engine switch could wake them (hidden, not greyed).
+	// Their row stays reserved, so switching engine moves no control under the hand.
+	for (visage::Frame* frame : { static_cast<visage::Frame*>(stackCount_.get()), static_cast<visage::Frame*>(stackDetune_.get()), static_cast<visage::Frame*>(stackSpread_.get()) }) {
+		show(frame, stackLive());
+	}
 	show(voiceMode_.get(), true);
 	show(voiceCount_.get(), true);
 	show(notePriority_.get(), true);
 	show(glide_.get(), page_ == Page::Pitch);
 }
 
+bool EngineRail::stackLive() const {
+	return oscTypeFromValue(bridge_.value(static_cast<clap_id>(ParamId::OscType))) != OscType::Fm;
+}
+
 void EngineRail::applyPageVisibility() {
-	const bool pitchPage = page_ == Page::Pitch;
+	const bool pitchPage = page_ == Page::Pitch || !stackLive();
 	for (visage::Frame* frame : { static_cast<visage::Frame*>(transposeOct_.get()),
 	                              static_cast<visage::Frame*>(transposeSemi_.get()), static_cast<visage::Frame*>(glide_.get()),
 	                              static_cast<visage::Frame*>(coarse_.get()), static_cast<visage::Frame*>(fine_.get()),
@@ -738,6 +752,9 @@ void EngineRail::draw(visage::Canvas& canvas) {
 	// muted ink, a click away — so the choice is on the face before it is made.
 	layOutInto(false);
 	for (const Page tab : { Page::Pitch, Page::Stack }) {
+		if (tab == Page::Stack && !stackLive()) {
+			continue; // no stack page under FM
+		}
 		const visage::Bounds at = pageTabBounds(tab);
 		const bool shown = tab == page_;
 		canvas.setColor(shown ? kInk : kMuted);

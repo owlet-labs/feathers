@@ -2126,3 +2126,45 @@ TEST_CASE("wavetable card: the picture is a surface of the table: sections back 
 	CHECK(current == 1);
 	std::filesystem::remove(path);
 }
+
+
+TEST_CASE("fm: a capture of the Engine rail under V5 and under FM (FEATHERS_FM_CAPTURE_DIR names where; unset, nothing is written)") {
+	const char* dir = std::getenv("FEATHERS_FM_CAPTURE_DIR");
+	if (dir == nullptr) {
+		return;
+	}
+	for (const OscType engine : { OscType::V5, OscType::Fm }) {
+		const int w = static_cast<int>(feathers::ui::EngineRail::kWidth), h = 640;
+		visage::ApplicationEditor editor;
+		editor.setBounds(0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h));
+		editor.setWindowless(w, h);
+		if (!visage::Renderer::instance().supported()) {
+			MESSAGE("SKIP no renderer");
+			return;
+		}
+		editor.onDraw() = [&editor](visage::Canvas& canvas) {
+			canvas.setColor(feathers::ui::kVoid);
+			canvas.fill(0.0f, 0.0f, editor.width(), editor.height());
+		};
+		ParamBridge bridge;
+		feathers::BridgeDeviceHost deviceHost { bridge };
+		feathers::ui::WidgetRegistry registry;
+		feathers::ui::EngineRail rail(bridge, registry);
+		editor.addChild(&rail);
+		rail.setBounds(0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h));
+		bridge.refresh();
+		feathers::ParamSet params;
+		params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(engine));
+		params.setBase(static_cast<clap_id>(ParamId::StackCount), 4.0);
+		bridge.publish(params);
+		bridge.refresh();
+		rail.refreshEnablement();
+		for (int i = 0; i < 6; ++i) {
+			editor.redrawAll();
+			editor.drawWindow();
+		}
+		const visage::Screenshot& shot = editor.takeScreenshot();
+		shot.save(std::string(dir) + (engine == OscType::Fm ? "/rail_fm.png" : "/rail_v5.png"));
+		editor.removeChild(&rail);
+	}
+}

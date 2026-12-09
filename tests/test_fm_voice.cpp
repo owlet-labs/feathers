@@ -1528,3 +1528,45 @@ TEST_CASE("part count: the fourteen configurations at a count of 1 hash to what 
 	CHECK(h == 11536111983515085547ull);
 }
 #endif
+
+// THE FM VOICE'S FORCED-INLINE COPIES OF THE TABLE READS (`dsp/fm_voice_reads.h`) AGAINST THE ORIGINALS in `basic_shapes.h`: bit for bit on a grid, so the copies cannot drift.
+#include "dsp/fm_voice_reads.h"
+
+TEST_CASE("the voice's inline table reads equal basic_shapes.h's, bit for bit, over a grid of weights, mips and phases") {
+	warmShapeTables();
+	const float weightSets[][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 }, { 0, 0, 0, 1 }, { 0.2f, 0.5f, 0.7f, 0.3f }, { 0, 0.4f, 0.6f, 0 }, { 0.3f, 0, 0, 0.9f } };
+	size_t compared = 0;
+	for (const auto& ws : weightSets) {
+		const ShapesWeights w = normaliseShapes({ ws[0], ws[1], ws[2], ws[3] });
+		for (int mip = -1; mip <= kShapesMipCount; ++mip) {
+			for (int i = 0; i < 400; ++i) {
+				// phases across [-1.3, 2.3], with the cycle's own corners
+				double p = -1.3 + 3.6 * static_cast<double>(i) / 399.0;
+				if (i == 0) {
+					p = 0.0;
+				}
+				if (i == 1) {
+					p = 1.0;
+				}
+				if (i == 2) {
+					p = std::nextafter(1.0, 0.0);
+				}
+				const double unit = p - std::floor(p); // the unit read takes a phase already in [0, 1] (a fixed-point phase is)
+				const float a = evalShapes(w, mip, p), b = fmx::readInl(w, mip, p);
+				const float c = evalShapesUnit(w, mip, unit), d = fmx::readUnitInl(w, mip, unit);
+				CHECK(std::memcmp(&a, &b, sizeof a) == 0);
+				CHECK(std::memcmp(&c, &d, sizeof c) == 0);
+				++compared;
+			}
+		}
+	}
+	CHECK(compared == 7u * 13u * 400u); // seven weight sets, mips -1 to 11 (the out-of-range ones clamp), 400 phases
+	// the lerp too, over a row and its guard
+	const float* row = shapeTable(Shape::Saw, 3);
+	const int len = shapesMipLength(3);
+	for (int i = 0; i < 1000; ++i) {
+		const double x = static_cast<double>(i) / 999.0;
+		const float a = shapes_detail::lerpAt(row, len, x), b = fmx::lerpInl(row, len, x);
+		CHECK(std::memcmp(&a, &b, sizeof a) == 0);
+	}
+}

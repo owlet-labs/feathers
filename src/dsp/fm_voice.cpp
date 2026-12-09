@@ -18,6 +18,7 @@
 #include "dsp/fm_voice.h"
 
 #include "dsp/fm_carrier.h"
+#include "dsp/fm_voice_reads.h"
 
 #include <algorithm>
 #include <cmath>
@@ -35,43 +36,6 @@ inline uint64_t fixedStep(double cyclesPerSample) { return static_cast<uint64_t>
 /// A fixed-point phase as cycles, 0 up to 1.
 inline double phaseOf(uint64_t p) { return static_cast<double>(p) * (1.0 / kTwoTo64); }
 
-// THE TABLE READS, as `shapes_detail::lerpAt`, `evalShapesUnit` and `evalShapes` (basic_shapes.h) with the same arithmetic, forced inline: this file's slot loops are many and large, and the compiler stops inlining the plain ones into them (a call per sample, about 8 percent of a lone slot).
-[[gnu::always_inline]] inline float lerpInl(const float* row, int len, double wrapped) {
-	const double u = wrapped * static_cast<double>(len);
-	int idx = static_cast<int>(u);
-	if (idx >= len) {
-		idx = len - 1;
-	}
-	const float frac = static_cast<float>(u - static_cast<double>(idx));
-	return row[idx] + (row[idx + 1] - row[idx]) * frac;
-}
-
-[[gnu::always_inline]] inline float readShapes(const ShapesWeights& w, int mip, double wrapped) {
-	using namespace shapes_detail;
-	float out = 0.0f;
-	if (w.sine != 0.0f) {
-		out += w.sine * lerpInl(gSine, kShapesTableSize, wrapped);
-	}
-	if (w.triangle == 0.0f && w.saw == 0.0f && w.square == 0.0f) {
-		return out;
-	}
-	const int m = mip < 0 ? 0 : (mip >= kShapesMipCount ? kShapesMipCount - 1 : mip);
-	const int at = shapesMipOffset(m);
-	const int len = shapesMipLength(m);
-	if (w.triangle != 0.0f) {
-		out += w.triangle * lerpInl(gLadders[0] + at, len, wrapped);
-	}
-	if (w.saw != 0.0f) {
-		out += w.saw * lerpInl(gLadders[1] + at, len, wrapped);
-	}
-	if (w.square != 0.0f) {
-		out += w.square * lerpInl(gLadders[2] + at, len, wrapped);
-	}
-	return out;
-}
-
-[[gnu::always_inline]] inline float readUnitInl(const ShapesWeights& w, int mip, double phase) { return readShapes(w, mip, phase >= 1.0 ? 0.0 : phase); }
-[[gnu::always_inline]] inline float readInl(const ShapesWeights& w, int mip, double phase01) { return readShapes(w, mip, phase01 - std::floor(phase01)); }
 
 /// WHERE PART `part` OF `count` STANDS IN THE FAN, -1/2 .. +1/2 of the detune, evenly spaced, lowest first (the synth's own stack's fan, `fanPosition` in plugin/synth.cpp): the middle part of an odd stack is on the note.
 inline double partFan(int part, int count) { return count <= 1 ? 0.0 : static_cast<double>(part) / static_cast<double>(count - 1) - 0.5; }
@@ -702,9 +666,6 @@ void Voice::renderSlots(int hi, int lo) {
 			const TableSet* const tab = isTable ? target_.slot[si].table : nullptr;
 			const int tabFrames = tab != nullptr ? tab->frames() : 0;
 			const int tabLen = TableSet::mipLength(mip[si]);
-			const float* rowA = nullptr;
-			const float* rowB = nullptr;
-			float tabW = 0.0f;
 			// REMOVING THE FUNDAMENTAL AND LEVELLING THE FRAMES (Table only): the slot's two switches, taken from the target controls once a call. A slot with either runs its own instantiation of the loop (the first
 			// harmonic out, then the frame gain, both at the table read); a slot with neither runs the loop it always ran.
 			const bool removeFund = isTable && tab != nullptr && target_.slot[si].removeFundamental;
@@ -764,6 +725,10 @@ void Voice::renderSlots(int hi, int lo) {
 						}
 					}
 				}
+				// THE TWO FRAMES' ROWS AND THEIR WEIGHT are this host sample's own, so they are locals of the iteration (a variable captured from outside the loop is read from memory every sample).
+				const float* rowA = nullptr;
+				const float* rowB = nullptr;
+				float tabW = 0.0f;
 				if (tabFrames > 0) {
 					// THE FRAME PAIR AND ITS WEIGHT at this host sample's Position; one frame has no pair and ignores Position.
 					int fa = 0;

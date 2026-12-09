@@ -496,7 +496,7 @@ public:
 				}
 			}
 			dep[li] = dep[li] && k[li].parts > 0;
-			sum += k[li].parts * (dep[li] ? 2 : 1);
+			sum += laneSlotCost(k[li].parts, dep[li]);
 		}
 		partsPerNote_.store(std::max(sum, 1), std::memory_order_relaxed);
 		stackWide_ = wide;

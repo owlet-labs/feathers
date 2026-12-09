@@ -3104,14 +3104,12 @@ TEST_CASE("stereo re-render: a patch with a stereo route into Position, saved an
 	CHECK(a.stereoChunk == b.stereoChunk);
 }
 
-TEST_CASE("stereo re-render: the Oscillator's shape controls and warp Amounts take the same route, once its descriptors say they take two ears") {
+TEST_CASE("stereo re-render: the Oscillator's shape controls and warp Amounts take the same route: each ear is the render at its own value, the receiver following") {
 	namespace fsrc = feathers::fx::fmsource;
 	const device::ParamDesc& saw = fsrc::kDescriptor.params[static_cast<size_t>(fsrc::Param::Saw)];
 	const device::ParamDesc& amount = fsrc::kDescriptor.params[static_cast<size_t>(fsrc::Param::Warp1Amount)];
-	if (!saw.stereo || !amount.stereo) {
-		MESSAGE("the Oscillator's shape and warp Amount controls are not declared stereo yet: this case waits for those flags");
-		return;
-	}
+	REQUIRE(saw.stereo);
+	REQUIRE(amount.stereo);
 	{ // THE SAW SHARE
 		const auto [l, r] = earValues(saw, 0.2f, 0.4f);
 		const auto build = [](float sawShare, bool routed, float routeAmount) {

@@ -188,6 +188,10 @@ struct CanSend {
 /// WHAT LANE `lane` CAN SEND, as the last block's drain found its devices (a lane's Poly switches are read there); a lane that does not exist is Refused for NoGenerator. Safe to call from any thread: it reads a cached word.
 [[nodiscard]] CanSend canSend(const void* storage, size_t lane) noexcept;
 /// **THE PARTS ONE NOTE COSTS ACROSS THE LANES**: the sum of every rendering lane's Oscillator Count (at least 1), as the last block's drain found it. The synth's note limit divides its budget by it. Safe from any thread (an atomic word).
+/// **WHAT ONE LANE'S SLOT COSTS A NOTE, IN PARTS**: its parts, twice where its ears are rendered apart (a stereo route reaches a control that makes it render once for each ear, or it takes by FM, AM or ring from a
+/// slot that does). A stereo Level alone is one render at two gains and costs no more. The one place the doubling is written.
+[[nodiscard]] constexpr int laneSlotCost(int parts, bool earsApart) noexcept { return parts * (earsApart ? 2 : 1); }
+
 [[nodiscard]] int partsPerNote(const void* storage) noexcept;
 /// TEST ONLY: how many host samples lane `lane`'s generator tap has delivered since the holder was built (0 for a lane that sends natively or not at all).
 [[nodiscard]] long postTapForTest(const void* storage, size_t lane) noexcept;

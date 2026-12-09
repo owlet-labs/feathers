@@ -522,10 +522,88 @@ void budgetCosts() {
 	}
 }
 
+/// E. THE COST OF A PART, from the real part loop: one slot of S parts in a voice's mix, ns per host sample, the least over the rounds (mono; and in stereo with Spread), against the same slot at one part.
+void partCosts() {
+	constexpr int kRounds = 15;
+	constexpr int kBlocks = 6000;
+	std::vector<float> frames(static_cast<size_t>(64) * TableSet::kSourceLength);
+	uint32_t z = 777u;
+	for (float& x : frames) {
+		z = z * 1664525u + 1013904223u;
+		x = static_cast<float>(static_cast<double>(z >> 8) / 16777216.0 - 0.5);
+	}
+	const auto set = TableSet::build(frames.data(), 64);
+	static const char* kNames[] = { "Basic saw", "Basic saw, stereo Spread 0.6", "Table 64 frames", "Table, stereo Spread 0.6" };
+	const int counts[] = { 1, 2, 4, 8 };
+	double best[4][4];
+	for (auto& row : best) {
+		for (double& v : row) {
+			v = 1e30;
+		}
+	}
+	double loadLo = 1e9, loadHi = 0.0;
+	for (int round = 0; round < kRounds; ++round) {
+		loadLo = std::min(loadLo, load());
+		for (int cfg = 0; cfg < 4; ++cfg) {
+			for (int ci = 0; ci < 4; ++ci) {
+				fmx::Controls c;
+				for (size_t s = 1; s < 4; ++s) {
+					c.slot[s] = fmx::SlotControls {};
+				}
+				fmx::SlotControls& slot = c.slot[0];
+				slot = fmx::SlotControls {};
+				slot.level = 0.5f;
+				slot.parts = counts[ci];
+				slot.detuneCents = 20.0f;
+				if (cfg < 2) {
+					slot.kind = fmx::Kind::Basic;
+					slot.shapes = { 0.0f, 0.0f, 1.0f, 0.0f };
+				}
+				else {
+					slot.kind = fmx::Kind::Table;
+					slot.table = set.get();
+					slot.tableSerial = set->buildSerial();
+					slot.position = 0.5f;
+				}
+				const bool stereo = cfg == 1 || cfg == 3;
+				if (stereo) {
+					slot.spread = 0.6f;
+				}
+				fmx::Voice v;
+				v.setSampleRate(48000.0);
+				v.setControls(c);
+				v.noteOn(220.0, 7);
+				std::array<float, kCall> l {}, r {};
+				for (int i = 0; i < 200; ++i) {
+					v.renderStereo(l.data(), r.data(), kCall);
+				}
+				best[cfg][ci] = std::min(best[cfg][ci], timeIt(
+				                                            [&] {
+					                                            if (stereo) {
+						                                            v.renderStereo(l.data(), r.data(), kCall);
+					                                            }
+					                                            else {
+						                                            v.renderMono(l.data(), kCall);
+					                                            }
+					                                            gSink = gSink + l[0];
+				                                            },
+				                                            kBlocks));
+			}
+		}
+		loadHi = std::max(loadHi, load());
+	}
+	std::printf("\nE. PART COST: one slot of S parts, ns per host sample, least of %d rounds, load %.2f..%.2f\n", kRounds, loadLo, loadHi);
+	std::printf("%-32s %8s %8s %8s %8s | %12s %12s\n", "configuration", "S=1", "S=2", "S=4", "S=8", "per part 1-2", "per part 2-8");
+	for (int cfg = 0; cfg < 4; ++cfg) {
+		std::printf("%-32s %8.1f %8.1f %8.1f %8.1f | %12.1f %12.1f\n", kNames[cfg], best[cfg][0], best[cfg][1], best[cfg][2], best[cfg][3], best[cfg][1] - best[cfg][0], (best[cfg][3] - best[cfg][1]) / 6.0);
+	}
+}
+
 int main() {
 	errors();
 	costs();
 	warpCosts();
 	budgetCosts();
+	partCosts();
 	return 0;
 }

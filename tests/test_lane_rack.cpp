@@ -518,6 +518,14 @@ TEST_CASE("backlog NS: Poly off costs a per-voice device NO voice instances anyw
 			(void)lane.provision(chain);
 			return Counter::bytes;
 		};
+		// **WHAT A DEVICE BUILDS ONCE FOR THE WHOLE PROCESS IS NOT AN INSTANCE'S COST.** The Wavetable's sixteen built-in tables (about 51 MB, built by the first `prepare` and shared by every instance, never
+		// freed) would be charged to whichever instance is measured first, and this case is about the per-instance heap (what Poly off saves, what switching it on costs). So one throwaway instance of every
+		// device is prepared, unmeasured, before it is measured: whatever is process-wide is built by then, and what is left is the instance's own. The standing cost itself is pinned in `test_wavetable_threads`.
+		{
+			LaneRack warm;
+			warm.prepare(kSampleRate, 0, 4096);
+			(void)warm.provision(off);
+		}
 		LaneRack none;
 		none.prepare(kSampleRate, 0, 4096);
 		const size_t alone = heapOf(none, off);

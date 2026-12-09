@@ -59,7 +59,7 @@
 //     from the same gesture, which is a claim about two implementations and not about a rank.
 //
 // **AND ONE CLAIM IS RETIRED RATHER THAN RE-AIMED, WITH THE MEASUREMENT THAT RETIRED IT** — the rank
-// cases. See the tombstone above `Shape`.
+// cases. See the tombstone above `Lineup`.
 //
 // EACH PAIR IS PUT TO A FRESH GRAPH, because a successful `route()` adds a precedence and would
 // change the answer for the pairs after it. The question is about the chain shape, not about the
@@ -230,13 +230,13 @@ size_t checkGateAndRouteAgree(const FxChain& chain, const ModRack& rack, Refusal
 /// the rows carry the instance ids the chain really hands out, not ones written here. (It used to say
 /// "the lanes and instance ids"; a row carries no address since kill-lanes step 3c, and the id is the
 /// whole of what a device is named by.)
-struct Shape {
+struct Lineup {
 	FxChain chain;
 	ModRack rack;
 };
 
-Shape build(std::vector<const char*> rackTags, std::vector<const char*> fxTags) {
-	Shape s;
+Lineup build(std::vector<const char*> rackTags, std::vector<const char*> fxTags) {
+	Lineup s;
 	s.chain.count = 0;
 	s.rack.count = 0;
 	// EACH VERB'S OWN REFUSAL SENTINEL, which is what it actually returns — `kMaxRackSlots` and
@@ -343,7 +343,7 @@ TEST_CASE("FOUND BY THE FIXTURE: Feathers' two chains mint colliding instance id
 	REQUIRE(!mods.empty());
 	REQUIRE(!audio.empty());
 
-	Shape s = build({ mods.front() }, { audio.front() });
+	Lineup s = build({ mods.front() }, { audio.front() });
 	REQUIRE(s.rack.count == 1);
 	REQUIRE(s.chain.count == 1);
 
@@ -393,7 +393,7 @@ TEST_CASE("gate and route agree between a strip modulator and a lane device") {
 	Refusals refusals;
 	for (const char* m : mods) {
 		for (const char* a : audio) {
-			Shape s = build({ m }, { a });
+			Lineup s = build({ m }, { a });
 			offered += checkGateAndRouteAgree(s.chain, s.rack, &refusals);
 		}
 	}
@@ -419,7 +419,7 @@ TEST_CASE("gate and route agree WITHIN the strip — and here the refusals are r
 	Refusals refusals;
 	for (const char* first : mods) {
 		for (const char* second : mods) {
-			Shape s = build({ first, second }, {});
+			Lineup s = build({ first, second }, {});
 			offered += checkGateAndRouteAgree(s.chain, s.rack, &refusals);
 		}
 	}
@@ -448,7 +448,7 @@ TEST_CASE("gate and route agree WITHIN the fx lane") {
 	size_t offered = 0;
 	for (const char* first : audio) {
 		for (const char* second : audio) {
-			Shape s = build({}, { first, second });
+			Lineup s = build({}, { first, second });
 			offered += checkGateAndRouteAgree(s.chain, s.rack);
 		}
 	}
@@ -504,7 +504,7 @@ TEST_CASE("a full strip and a full lane: gate and route agree, pair for pair") {
 		fxTags.push_back(audio[i % audio.size()]);
 	}
 
-	Shape s = build(rackTags, fxTags);
+	Lineup s = build(rackTags, fxTags);
 	REQUIRE(s.rack.count == kMaxRackEnvelopes);
 	REQUIRE(s.chain.count == kMaxFxDevices);
 	Refusals refusals;
@@ -551,7 +551,7 @@ TEST_CASE("Graph::move and moveRackDevice reorder a strip identically, for every
 	size_t pairs = 0;
 	for (size_t from = 0; from < kMaxRackEnvelopes; ++from) {
 		for (size_t to = 0; to < kMaxRackEnvelopes; ++to) {
-			Shape s = build(rackTags, {});
+			Lineup s = build(rackTags, {});
 			REQUIRE(s.rack.count == kMaxRackEnvelopes);
 
 			// THE GRAPH'S ANSWER. Built from the rack BEFORE the move, so both start from one shape.

@@ -34,6 +34,9 @@ namespace feathers::fx::wavetable {
 	o.warp = s.warp;
 	o.ratioNum = s.ratioNum;
 	o.ratioDen = s.ratioDen;
+	o.stackCount = s.stackCount;
+	o.stackDetune = s.stackDetune;
+	o.stackSpread = s.stackSpread;
 	return o;
 }
 

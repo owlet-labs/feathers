@@ -190,7 +190,9 @@ TEST_CASE("fm stage: the stage holds the three mix controls once each, and the o
 	for (size_t i = 0; i < static_cast<size_t>(fs::Param::kCount); ++i) {
 		const auto p = static_cast<fs::Param>(i);
 		CAPTURE(fs::kParamDescs[i].key);
-		CHECK((on.count(p) == 1) == (p != fs::Param::Poly && p != fs::Param::Warp1Var && p != fs::Param::Warp2Var)); // no warp type reads a variation yet: nothing shows it
+		// no warp type reads a variation yet: nothing shows it; the stack's three controls are owed their card surface
+		const bool owed = p == fs::Param::StackCount || p == fs::Param::StackDetune || p == fs::Param::StackSpread;
+		CHECK((on.count(p) == 1) == (p != fs::Param::Poly && p != fs::Param::Warp1Var && p != fs::Param::Warp2Var && !owed));
 	}
 	// And each names a control the devices declare, with a tooltip (the honesty and tooltip rules).
 	for (const device::ParamDesc& d : fs::kParamDescs) {
@@ -1907,7 +1909,8 @@ TEST_CASE("wavetable card: in a lane it has the table's box, picture, Level, Pos
 	for (size_t i = 0; i < wt::kDescriptor.params.size(); ++i) {
 		const auto p = static_cast<wt::Param>(i);
 		CAPTURE(wt::kDescriptor.params[i].key);
-		const bool noFrame = p == wt::Param::Enabled || p == wt::Param::Warp1Var || p == wt::Param::Warp2Var || p == wt::Param::FrameNorm; // Frame Normalize: the card's surface is owed
+		const bool noFrame = p == wt::Param::Enabled || p == wt::Param::Warp1Var || p == wt::Param::Warp2Var || p == wt::Param::FrameNorm
+		                    || p == wt::Param::StackCount || p == wt::Param::StackDetune || p == wt::Param::StackSpread; // Frame Normalize and the stack's three: the card's surface is owed
 		visage::Frame* frame = card->frameOfForTest(i);
 		CHECK((frame == nullptr) == noFrame);
 		if (frame != nullptr) {

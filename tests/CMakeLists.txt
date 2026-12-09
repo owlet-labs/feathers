@@ -450,6 +450,11 @@ target_link_libraries(test_fm_voice PRIVATE feathers-dsp feathers-warnings)
 target_include_directories(test_fm_voice PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME fm-voice COMMAND test_fm_voice)
 
+add_executable(test_fm_stack test_fm_stack.cpp)
+target_link_libraries(test_fm_stack PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(test_fm_stack PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME fm-stack COMMAND test_fm_stack)
+
 add_executable(test_wavetable test_wavetable.cpp)
 target_link_libraries(test_wavetable PRIVATE feathers-dsp feathers-warnings)
 target_include_directories(test_wavetable PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)

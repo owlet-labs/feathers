@@ -1510,16 +1510,12 @@ std::vector<std::vector<float>> pinnedRenders(int parts) {
 
 } // namespace
 
-TEST_CASE("part count: a count of 1 renders what a slot with no count renders, on every road, to the bit") {
+TEST_CASE("part count: a count of 1 sounds in every configuration (the pin is not on silence)") {
 	const auto base = pinnedRenders(1);
 	REQUIRE(base.size() == 17); // fourteen configurations, seventeen buffers
-	// THE KERNEL RENDERS ONE PART WHATEVER THE COUNT SAYS, FOR NOW: a count of 4 is today's sound too (this case is replaced by the part cases when parts are rendered).
-	const auto four = pinnedRenders(4);
-	REQUIRE(four.size() == base.size());
 	for (size_t i = 0; i < base.size(); ++i) {
 		INFO("configuration ", i);
-		CHECK(std::memcmp(base[i].data(), four[i].data(), base[i].size() * sizeof(float)) == 0);
-		CHECK(rms(base[i], 0, static_cast<int>(base[i].size())) > 0.0f); // each one sounds: the pin is not on silence
+		CHECK(rms(base[i], 0, static_cast<int>(base[i].size())) > 0.0f);
 	}
 }
 

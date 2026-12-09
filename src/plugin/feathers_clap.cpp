@@ -513,6 +513,7 @@ protected:
 	void serviceSlots() noexcept {
 		// THE FALLS A QUICK PRESS LEFT WAITING (`rack::HeldFalls`), once the synth has adopted the publish of their rises.
 		bridge_.landHeldControls(synth_.chainsAdopted());
+		bridge_.setFmPartsPerNote(synth_.fmPartsMirror());
 		// FIRST, FREE WHAT STOPPED RESOLVING (plan §1.3's reconcile): a device replaced under its id, or
 		// dropped by a chain rebuild, leaves no removal behind for `freeUnder` to see. Gated on the record's
 		// revision and the pool's generation, so a visit where nothing moved costs two compares.

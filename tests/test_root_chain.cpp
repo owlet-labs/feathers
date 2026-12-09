@@ -455,10 +455,35 @@ struct Road {
 	int block = 256;
 	int held = 40960;
 	int released = 4096;
+	/// THE OSCILLATORS' STACKS: lane i's Oscillator gets these settings when `set` (its other controls at the defaults, a sine at full level).
+	struct StackLane {
+		bool set = false;
+		bool enabled = true;
+		int count = 1;
+		float detune = 10.0f;
+		float spread = 0.0f;
+		bool poly = true;
+		float level = 1.0f;
+	};
+	std::array<StackLane, 4> stackLane {};
+	/// A LANE'S STACK CONTROLS MOVED at a host frame (a multiple of `block`), through the lane's own bridge.
+	struct StackChange {
+		int frame;
+		size_t lane;
+		int count;
+		float detune;
+		float spread;
+	};
+	std::vector<StackChange> stackAt;
+	std::vector<std::pair<int, int>> noteAt; // notes struck at host frames (a multiple of `block`), besides `notes` at frame 0
+	/// THE STRIP'S ENVELOPE ROUTED TO LANE A'S STACK CONTROL: 0 none, 1 Detune, 2 Spread, at `routeAmount`.
+	int routeTo = 0;
+	float routeAmount = 0.0f;
 };
 
 struct Heard {
 	std::vector<float> left, right;
+	std::vector<float> routed; // lane A's Oscillator row as the engine resolved it for voice 0 at the end of the held part (when `routeTo` is set)
 	std::vector<char> stereoChunk; // the synth's chunk choice after each render call (the last chunk of the call)
 	long allocs = 0;
 };
@@ -478,6 +503,9 @@ Heard throughTheSynth(const Road& road) {
 	params.setBase(static_cast<clap_id>(ParamId::StackDetune), road.detuneCents);
 	params.setBase(static_cast<clap_id>(ParamId::StackSpread), road.spread);
 	ParamBridge bridge;
+	if (road.routeTo != 0) {
+		synth.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge);
+	}
 	REQUIRE(bridge.provisionRoot(true));
 	if (road.oscillatorInFxLane) {
 		(void)bridge.addFxDevice(fx::fmsource::kTraits.tag);
@@ -558,6 +586,41 @@ Heard throughTheSynth(const Road& road) {
 			inner->drain();
 		}
 	}
+	for (size_t i = 0; i < 4; ++i) {
+		if (!road.stackLane[i].set) {
+			continue;
+		}
+		const Road::StackLane& k = road.stackLane[i];
+		fsrc::Settings st;
+		st.enabled = k.enabled;
+		st.poly = k.poly;
+		st.level = k.level;
+		st.stackCount = k.count;
+		st.stackDetune = k.detune;
+		st.stackSpread = k.spread;
+		rack::RackBridge* inner = fr::laneOf(surface, i)->bridge();
+		const fsrc::Row row = fsrc::rowOf(st);
+		const DeviceInstanceId source = inner->deviceAtPosition(0);
+		for (size_t f = 0; f < row.size(); ++f) {
+			inner->setField(source, f, row[f]);
+		}
+		inner->drain();
+	}
+	if (road.routeTo != 0) {
+		rack::RackBridge* inner = fr::laneOf(surface, 0)->bridge();
+		const DeviceInstanceId source = inner->deviceAtPosition(0);
+		const auto sync = [&] {
+			(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+			(void)publishEditorLanes(bridge, params, synth);
+		};
+		const DeviceInstanceId envelope = feathers::kDefaultRackInstance;
+		bridge.setDeviceControl(envelope, static_cast<size_t>(feathers::mod::dahdsr::Param::Attack), 0.0f);
+		sync();
+		const size_t control = static_cast<size_t>(road.routeTo == 1 ? fsrc::Param::StackDetune : fsrc::Param::StackSpread);
+		REQUIRE(bridge.setInnerRouteAmount(feathers::backplane::Source::output(envelope, 0), head, feathers::backplane::Destination::control(source, control), road.routeAmount));
+		inner->drain();
+		sync();
+	}
 	if (road.noOscillator) {
 		rack::RackBridge* lane = fr::laneOf(surface, 0)->bridge();
 		lane->removeDevice(lane->deviceAtPosition(0));
@@ -616,6 +679,21 @@ Heard throughTheSynth(const Road& road) {
 					(void)publishEditorLanes(bridge, params, synth);
 				}
 			}
+			for (const Road::StackChange& ch : road.stackAt) {
+				if (ch.frame == frame) {
+					rack::RackBridge* inner = fr::laneOf(surface, ch.lane)->bridge();
+					const DeviceInstanceId source = inner->deviceAtPosition(0);
+					inner->setField(source, static_cast<size_t>(fsrc::Param::StackCount), static_cast<float>(ch.count));
+					inner->setField(source, static_cast<size_t>(fsrc::Param::StackDetune), ch.detune);
+					inner->setField(source, static_cast<size_t>(fsrc::Param::StackSpread), ch.spread);
+					inner->drain();
+				}
+			}
+			for (const auto& [when, key] : road.noteAt) {
+				if (when == frame) {
+					synth.noteOn(0, static_cast<int16_t>(key), key, 1.0);
+				}
+			}
 			const long before = gAudioAllocs.load();
 			gAudio = road.countFrom >= 0 && frame >= road.countFrom;
 			synth.render(l.data(), r.data(), n);
@@ -632,6 +710,15 @@ Heard throughTheSynth(const Road& road) {
 	render(road.held);
 	if (road.sounding != nullptr) {
 		*road.sounding = synth.soundingVoiceCount();
+	}
+	if (road.routeTo != 0) {
+		rack::InnerChain* chain = fr::laneOf(surface, 0);
+		const size_t slot = chain->engine().slotOf(chain->bridge()->deviceAtPosition(0));
+		size_t count = 0;
+		const float* row = chain->engine().voiceRow(slot, 0, &count);
+		if (row != nullptr) {
+			out.routed.assign(row, row + count);
+		}
 	}
 	for (const int key : road.notes) {
 		synth.noteOff(0, static_cast<int16_t>(key), key, 1.0);
@@ -2278,4 +2365,221 @@ TEST_CASE("fm width: a device after the holder (a Poly filter) and an EQ inside 
 		CHECK(down <= 1.1 * steady);
 		CHECK(maxDiff(h.left, steadyMono.left) <= 1.0e-4 * peak);
 	}
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// THE OSCILLATOR'S STACK THROUGH THE FM RACK (S2): the Count, Detune and Spread each lane's Oscillator carries reach the voice, ask for two ears, and cost notes.
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+/// THE ENERGY OF `x` AT `hz`: a Hann-windowed single-bin transform over [from, from + n), as the squared magnitude over n squared. A sine of amplitude A at a bin centre reads A^2 / 16; only ratios are used.
+double toneEnergy(const std::vector<float>& x, size_t from, size_t n, double hz, double rate = 48000.0) {
+	const double w = 2.0 * 3.14159265358979323846 * hz / rate;
+	double re = 0.0, im = 0.0;
+	for (size_t i = 0; i < n; ++i) {
+		const double win = 0.5 - 0.5 * std::cos(2.0 * 3.14159265358979323846 * static_cast<double>(i) / static_cast<double>(n));
+		const double v = static_cast<double>(x[from + i]) * win;
+		re += v * std::cos(w * static_cast<double>(i));
+		im -= v * std::sin(w * static_cast<double>(i));
+	}
+	return (re * re + im * im) / (static_cast<double>(n) * static_cast<double>(n));
+}
+
+double keyHz(int key) { return 440.0 * std::pow(2.0, (key - 69) / 12.0); }
+
+/// THE FREQUENCY OF PART `p` OF `count` at a detune of `cents` (the whole fan's width, parts evenly spaced and centred on the note), restated here from the stack's definition.
+double partHz(double hz, int p, int count, double cents) {
+	const double fan = count <= 1 ? 0.0 : static_cast<double>(p) / static_cast<double>(count - 1) - 0.5;
+	return hz * std::pow(2.0, fan * cents / 1200.0);
+}
+
+constexpr size_t kWin = 65536;
+
+Road oneSine(int count, float detune, float spread, int key = 69, int held = 192000) {
+	Road r;
+	r.notes = { key };
+	r.held = held;
+	r.released = 0;
+	for (size_t i = 0; i < 4; ++i) {
+		r.stackLane[i].set = true;
+		r.stackLane[i].enabled = i == 0;
+	}
+	r.stackLane[0].count = count;
+	r.stackLane[0].detune = detune;
+	r.stackLane[0].spread = spread;
+	return r;
+}
+
+} // namespace
+
+TEST_CASE("fm stack: Count 4 at Detune 50 on the default road puts a quarter of a lone sine's energy at each of the four detuned fundamentals, and none between or beside them") {
+	const Heard one = throughTheSynth(oneSine(1, 50.0f, 0.0f));
+	const Heard four = throughTheSynth(oneSine(4, 50.0f, 0.0f));
+	const size_t from = 96000;
+	const double base = toneEnergy(one.left, from, kWin, 440.0);
+	REQUIRE(base > 1.0e-4); // it sounds
+	for (int p = 0; p < 4; ++p) {
+		CAPTURE(p);
+		const double e = toneEnergy(four.left, from, kWin, partHz(440.0, p, 4, 50.0));
+		CHECK(e / base == doctest::Approx(0.25).epsilon(0.2)); // each part is 1/sqrt(4) in amplitude
+	}
+	CHECK(toneEnergy(four.left, from, kWin, 440.0 + 40.0) < 1.0e-3 * base);
+	CHECK(toneEnergy(one.left, from, kWin, partHz(440.0, 0, 4, 50.0)) < 0.02 * base); // the control: a lone part has nothing at the fan's edge
+	CHECK(maxDiff(one.left, four.left, from) > 0.1 * peakOf(one.left, from)); // and it is a different sound
+}
+
+TEST_CASE("fm stack: the Count is taken at the note's start: changed under a held note it leaves that note as it was, and the next note has it") {
+	Road base = oneSine(1, 50.0f, 0.0f);
+	base.notes = { 69 };
+	const Heard a = throughTheSynth(base);
+	Road moved = base;
+	moved.stackAt = { { 49152, 0, 4, 50.0f, 0.0f } };
+	const Heard b = throughTheSynth(moved);
+	CHECK(maxDiff(a.left, b.left) == 0.0); // the held note: not a sample different
+	Road next = moved;
+	next.noteAt = { { 60416, 76 } };
+	const Heard c = throughTheSynth(next);
+	const size_t from = 120000;
+	const double first = toneEnergy(c.left, from, kWin, 440.0); // the first note, still one part at full level
+	REQUIRE(first > 1.0e-4);
+	for (int p = 0; p < 4; ++p) {
+		CAPTURE(p);
+		CHECK(toneEnergy(c.left, from, kWin, partHz(keyHz(76), p, 4, 50.0)) / first == doctest::Approx(0.25).epsilon(0.25));
+	}
+}
+
+TEST_CASE("fm stack: a route to Detune reaches the voice: the parts stand at the fan the engine resolved for it, restated; and a route to Spread gives the ears the parts' pan law") {
+	// DETUNE: base 0 (all parts on the note), the strip's envelope taking it up.
+	Road d = oneSine(4, 0.0f, 0.0f);
+	d.routeTo = 1;
+	d.routeAmount = 0.6f;
+	const Heard hd = throughTheSynth(d);
+	REQUIRE(hd.routed.size() > static_cast<size_t>(feathers::fx::fmsource::Param::StackDetune));
+	const double cents = static_cast<double>(hd.routed[static_cast<size_t>(feathers::fx::fmsource::Param::StackDetune)]);
+	CAPTURE(cents);
+	REQUIRE(cents > 5.0); // the route moved it off its base of 0
+	Road lone = oneSine(1, 0.0f, 0.0f);
+	const Heard hl = throughTheSynth(lone);
+	const size_t from = 96000;
+	const double base = toneEnergy(hl.left, from, kWin, 440.0);
+	for (int p = 0; p < 4; ++p) {
+		CAPTURE(p);
+		CHECK(toneEnergy(hd.left, from, kWin, partHz(440.0, p, 4, cents)) / base == doctest::Approx(0.25).epsilon(0.3));
+	}
+	// SPREAD: two parts at a fixed detune, base 0, the envelope taking it up; the left ear hears part 0 at the law's gain 1 and part 1 at 1 - s, the right the other way round.
+	Road s = oneSine(2, 50.0f, 0.0f);
+	s.routeTo = 2;
+	s.routeAmount = 0.8f;
+	const Heard hs = throughTheSynth(s);
+	const double spread = static_cast<double>(hs.routed[static_cast<size_t>(feathers::fx::fmsource::Param::StackSpread)]);
+	CAPTURE(spread);
+	REQUIRE(spread > 0.1);
+	REQUIRE(spread < 1.0);
+	const double lo = partHz(440.0, 0, 2, 50.0), hi = partHz(440.0, 1, 2, 50.0);
+	const double lL = toneEnergy(hs.left, from, kWin, lo), lH = toneEnergy(hs.left, from, kWin, hi);
+	const double rL = toneEnergy(hs.right, from, kWin, lo), rH = toneEnergy(hs.right, from, kWin, hi);
+	CHECK(lH / lL == doctest::Approx((1.0 - spread) * (1.0 - spread)).epsilon(0.15));
+	CHECK(rL / rH == doctest::Approx((1.0 - spread) * (1.0 - spread)).epsilon(0.15));
+	CHECK(maxDiff(hs.left, hs.right, from) > 0.01);
+}
+
+TEST_CASE("fm stack: Spread above 0 with a Count above 1 asks for two ears (L differs from R); back at 0 the ears come together after the hangover and the chunks go mono; at Count 1 no chunk is ever stereo") {
+	Road wide = oneSine(3, 20.0f, 0.8f, 57, 24576);
+	const Heard w = throughTheSynth(wide);
+	CHECK(countTrue(w.stereoChunk, 8, w.stereoChunk.size()) == w.stereoChunk.size() - 8);
+	CHECK(maxDiff(w.left, w.right, 8192) > 0.01);
+	Road back = wide;
+	back.stackAt = { { 8192, 0, 3, 20.0f, 0.0f } }; // Count is taken at the note's start, so the same three parts; Spread at 0
+	const Heard b = throughTheSynth(back);
+	size_t lastStereo = 0;
+	for (size_t i = 0; i < b.stereoChunk.size(); ++i) {
+		if (b.stereoChunk[i] != 0) {
+			lastStereo = i;
+		}
+	}
+	CHECK(lastStereo >= 8192 / 256); // the hangover: stereo continued after the change
+	CHECK(lastStereo < b.stereoChunk.size() - 4); // and then it stopped
+	CHECK(maxDiff(b.left, b.right, 12288) == 0.0); // the ears came together, exactly
+	Road lone = oneSine(1, 20.0f, 0.8f, 57, 12288);
+	const Heard l = throughTheSynth(lone);
+	CHECK(countTrue(l.stereoChunk, 0, l.stereoChunk.size()) == 0);
+	CHECK(maxDiff(l.left, l.right) == 0.0);
+}
+
+namespace {
+
+/// SIXTEEN HELD NOTES THROUGH LANES WITH THESE COUNTS: how many sound at the end, and how many of the sixteen fundamentals are heard.
+int soundingAt(const std::array<int, 4>& counts, const std::array<bool, 4>& poly = { true, true, true, true }, int* heard = nullptr) {
+	Road r;
+	r.held = 24000;
+	r.released = 0;
+	for (int k = 0; k < 16; ++k) {
+		r.notes.push_back(40 + 2 * k);
+	}
+	for (size_t i = 0; i < 4; ++i) {
+		r.stackLane[i].set = true;
+		r.stackLane[i].count = counts[i];
+		r.stackLane[i].poly = poly[i];
+		r.stackLane[i].level = 0.25f;
+	}
+	int sounding = -1;
+	r.sounding = &sounding;
+	const Heard h = throughTheSynth(r);
+	if (heard != nullptr) {
+		*heard = 0;
+		std::array<double, 16> e {};
+		double top = 0.0;
+		for (int k = 0; k < 16; ++k) {
+			e[static_cast<size_t>(k)] = toneEnergy(h.left, h.left.size() - 8192, 8192, keyHz(40 + 2 * k));
+			top = std::max(top, e[static_cast<size_t>(k)]);
+		}
+		for (int k = 0; k < 16; ++k) {
+			*heard += e[static_cast<size_t>(k)] > 0.01 * top ? 1 : 0;
+		}
+	}
+	return sounding;
+}
+
+} // namespace
+
+TEST_CASE("fm stack: the note limit is the parts budget over the sum of the lanes' Counts, clamped to the Voice Count: 1/1/7/3 sounds 8 of 16, 8/8/8/8 sounds 3, all ones as before; a Poly-off lane costs nothing and plays one part") {
+	int heard = 0;
+	CHECK(soundingAt({ 1, 1, 1, 1 }, { true, true, true, true }, &heard) == 16);
+	CHECK(heard == 16);
+	CHECK(soundingAt({ 1, 1, 7, 3 }, { true, true, true, true }, &heard) == 8); // 96 / 11
+	CHECK(heard == 8);
+	CHECK(soundingAt({ 8, 8, 8, 8 }) == 3); // 96 / 32
+	CHECK(soundingAt({ 8, 8, 8, 8 }, { false, true, true, true }) == 4); // 96 / 24: the Poly-off lane is no stack
+	// THE FM RACK'S OWN ANSWER, by value.
+	CHECK(feathers::fmVoiceLimit(16, 11) == 8);
+	CHECK(feathers::fmVoiceLimit(16, 32) == 3);
+	CHECK(feathers::fmVoiceLimit(16, 4) == 16);
+	CHECK(feathers::fmVoiceLimit(16, 0) == 16);
+	CHECK(feathers::fmVoiceLimit(5, 4) == 5);
+}
+
+TEST_CASE("fm stack: a Poly-off lane with Count 8 plays one part: one tone at the note, none at the fan's edge") {
+	Road off = oneSine(8, 50.0f, 0.0f);
+	off.stackLane[0].poly = false;
+	const Heard a = throughTheSynth(off);
+	Road on = oneSine(8, 50.0f, 0.0f);
+	const Heard b = throughTheSynth(on);
+	const size_t from = 96000;
+	const double centre = toneEnergy(a.left, from, kWin, 440.0);
+	REQUIRE(centre > 1.0e-4); // it sounds, at the note
+	CHECK(toneEnergy(a.left, from, kWin, partHz(440.0, 0, 8, 50.0)) < 0.02 * centre);
+	CHECK(toneEnergy(b.left, from, kWin, partHz(440.0, 0, 8, 50.0)) > 0.02 * centre); // the control: the same lane with Poly on has the part
+}
+
+TEST_CASE("fm stack: Count 1 with Detune and Spread set is bit-identical to a patch without them, and Count changes allocate nothing on the audio thread") {
+	Road plain = oneSine(1, 10.0f, 0.0f, 57, 16384);
+	Road odd = oneSine(1, 50.0f, 0.9f, 57, 16384);
+	odd.countFrom = 0;
+	odd.stackAt = { { 4096, 0, 1, 33.0f, 0.5f }, { 8192, 0, 5, 20.0f, 0.7f }, { 12288, 0, 2, 5.0f, 0.0f } };
+	const Heard a = throughTheSynth(plain);
+	const Heard b = throughTheSynth(odd);
+	CHECK(maxDiff(a.left, b.left) == 0.0);
+	CHECK(maxDiff(a.right, b.right) == 0.0);
+	CHECK(b.allocs == 0);
 }

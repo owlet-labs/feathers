@@ -254,7 +254,7 @@ void EngineRail::refreshEnablement() {
 	    std::clamp(std::lround(bridge_.value(static_cast<clap_id>(ParamId::StackCount))), 1L,
 	               static_cast<long>(kMaxStack)));
 	// (UNDER FM THE STACK IS NOT THE SYNTH'S: the ceiling is that of a stack of one, the rule `Params::voiceLimit` applies.)
-	voiceCount_->setCeiling(static_cast<double>(stackVoiceLimit(kMaxVoices, stackCostingNotes(engine, stack), oscillatorBudgetFor(engine))));
+	voiceCount_->setCeiling(static_cast<double>(engine == OscType::Fm ? fmVoiceLimit(kMaxVoices, bridge_.fmPartsPerNote()) : stackVoiceLimit(kMaxVoices, stackCostingNotes(engine, stack), oscillatorBudgetFor(engine))));
 	if (stackLive() != laidStackLive_) {
 		layOutInto(true);
 		redraw();

@@ -241,6 +241,9 @@ fmx::SlotControls tableSlot(const wtd::Settings& s) {
 	a.table = feathers::wavetable::builtinSet(s.table);
 	a.tableSerial = a.table->buildSerial();
 	a.position = s.position;
+	a.parts = s.stackCount; // the stack, as the row says it
+	a.detuneCents = s.stackDetune;
+	a.spread = s.stackSpread;
 	a.coarseSemitones = static_cast<float>(static_cast<double>(s.coarse) + static_cast<double>(12 * s.pitchOct + s.pitchSemi) + (s.ratioNum == s.ratioDen ? 0.0 : 12.0 * std::log2(static_cast<double>(s.ratioNum) / static_cast<double>(s.ratioDen))));
 	a.fineCents = s.fine;
 	a.level = s.level;
@@ -672,4 +675,77 @@ TEST_CASE("wavetable device: a PM sender at ratio 3/1 modulates its receiver as 
 	Expect unity = e;
 	unity.slot[1] = tableSlot(plain);
 	CHECK(maxDiff(kernel(unity, 57.0f), kernel(e, 57.0f)) > 0.05);
+}
+
+TEST_CASE("wavetable device: the stack keys reach the slot as its parts, detune and spread, round-trip through a row clamped, and an old row (none of them) reads Count 1, Detune 10, Spread 0") {
+	Holder prepared; // the built-in tables are built when a device is prepared
+	prepared.seatWavetable(0, wtd::Settings {});
+	wtd::Settings plain;
+	const fmx::SlotControls base = tableSlot(plain);
+	CHECK(base.parts == 1);
+	CHECK(base.spread == 0.0f);
+	wtd::Settings s = plain;
+	s.stackCount = 5;
+	s.stackDetune = 23.5f;
+	s.stackSpread = 0.4f;
+	const fmx::SlotControls c = tableSlot(s);
+	CHECK(c.parts == 5);
+	CHECK(c.detuneCents == 23.5f);
+	CHECK(c.spread == 0.4f);
+	CHECK(c.coarseSemitones == base.coarseSemitones);
+	const wtd::Row row = wtd::rowOf(s);
+	const wtd::Settings back = wtd::stateOf(row, row.size());
+	CHECK(back.stackCount == 5);
+	CHECK(back.stackDetune == 23.5f);
+	CHECK(back.stackSpread == 0.4f);
+	wtd::Row wild = row;
+	wild[static_cast<size_t>(wtd::Param::StackCount)] = 99.0f;
+	wild[static_cast<size_t>(wtd::Param::StackDetune)] = 500.0f;
+	wild[static_cast<size_t>(wtd::Param::StackSpread)] = -3.0f;
+	const wtd::Settings clamped = wtd::stateOf(wild, wild.size());
+	CHECK(clamped.stackCount == 8);
+	CHECK(clamped.stackDetune == 50.0f);
+	CHECK(clamped.stackSpread == 0.0f);
+	const wtd::Settings old = wtd::stateOf(row, static_cast<size_t>(wtd::Param::StackCount)); // a row written before the stack existed
+	CHECK(old.stackCount == 1);
+	CHECK(old.stackDetune == 10.0f);
+	CHECK(old.stackSpread == 0.0f);
+	// THE KEYS MIRROR THE OSCILLATOR'S: the same range, default and flags, key for key.
+	for (const auto& [wt, fs] : { std::pair { wtd::Param::StackCount, feathers::fx::fmsource::Param::StackCount }, std::pair { wtd::Param::StackDetune, feathers::fx::fmsource::Param::StackDetune },
+	                              std::pair { wtd::Param::StackSpread, feathers::fx::fmsource::Param::StackSpread } }) {
+		const auto& a = wtd::kParamDescs[static_cast<size_t>(wt)];
+		const auto& b = feathers::fx::fmsource::kParamDescs[static_cast<size_t>(fs)];
+		CAPTURE(a.key);
+		CHECK(a.min == b.min);
+		CHECK(a.max == b.max);
+		CHECK(a.def == b.def);
+		CHECK(a.stepped == b.stepped);
+		CHECK(a.unit == b.unit);
+		CHECK(a.modulatable == b.modulatable);
+	}
+}
+
+TEST_CASE("wavetable device: a lane at Count 4 and Detune 30 is the kernel's four-part table slot, and at Count 1 the Detune and Spread leave the sound as it was, to the bit") {
+	wtd::Settings four;
+	four.stackCount = 4;
+	four.stackDetune = 30.0f;
+	Holder h;
+	h.seatWavetable(0, four);
+	const std::vector<float> got = h.play(0, 57.0f, kTotal, 64);
+	Expect e;
+	e.slot = { tableSlot(four), off(), off(), off() };
+	CHECK(e.slot[0].parts == 4);
+	const std::vector<float> want = kernel(e, 57.0f);
+	CHECK(maxDiff(got, want) < 1e-6);
+	Holder plainHolder;
+	plainHolder.seatWavetable(0, wtd::Settings {});
+	const std::vector<float> plain = plainHolder.play(0, 57.0f, kTotal, 64);
+	CHECK(maxDiff(got, plain) > 0.05); // the control: it is not the plain sound
+	wtd::Settings one;
+	one.stackDetune = 50.0f;
+	one.stackSpread = 0.9f;
+	Holder oneHolder;
+	oneHolder.seatWavetable(0, one);
+	const std::vector<float> withKnobs = oneHolder.play(0, 57.0f, kTotal, 64);
+	CHECK(std::memcmp(withKnobs.data(), plain.data(), plain.size() * sizeof(float)) == 0);
 }

@@ -741,6 +741,10 @@ public:
 	/// **THE FALLS A QUICK PRESS LEFT WAITING, LANDED** once the synth has adopted the chains publish `adopted` that carried
 	/// their rises (`rack::HeldFalls`). MESSAGE THREAD: the plugin's visit, with `Synth::chainsAdopted`.
 	void landHeldControls(uint32_t adopted) noexcept;
+	/// **THE PARTS A NOTE COSTS UNDER THE FM ENGINE** (`fmVoiceLimit`), as the synth last read them from the FM Rack: the plugin's visit hands it over (`Synth::fmPartsMirror`), and the Engine rail reads it for its Voice Count
+	/// ceiling, so the number drawn is the one enforced. Any thread.
+	void setFmPartsPerNote(int parts) noexcept { fmPartsPerNote_.store(parts, std::memory_order_relaxed); }
+	[[nodiscard]] int fmPartsPerNote() const noexcept { return fmPartsPerNote_.load(std::memory_order_relaxed); }
 	/// A MOMENTARY'S RELEASE (`DeviceHost::releaseField`): `setDeviceControl`, held until the synth has the rise.
 	void releaseDeviceControl(DeviceInstanceId device, size_t control, float value) noexcept;
 
@@ -1867,6 +1871,7 @@ private:
 	UiParamQueue queue_;
 	UiNoteRing notes_;
 
+	std::atomic<int> fmPartsPerNote_ { 1 };
 	std::atomic<bool> orientationPinned_ { false };
 	std::atomic<float> orientationRotate_ { 0.0f };
 	std::atomic<double> falloffPower_ { kFalloffPowerA };

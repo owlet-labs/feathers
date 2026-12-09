@@ -387,7 +387,12 @@ bool Voice::beginCall(float* left, float* right, int n, bool stereo, bool split)
 		used[si] = u;
 	}
 	// THE TWO EARS DIFFER only where Width is up and an FM reaches (directly, or through a slot that differs): those are rendered twice.
-	const bool wide = stereo && anyWidth;
+	// A SLOT WITH SPREAD pans its parts apart, so its mix has two different ears, whatever Width says.
+	bool anySpread = false;
+	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
+		anySpread = anySpread || (partCount_[i] > 1 && kind[i] != Kind::Noise && kind[i] != Kind::Off && (to_.part[i].spread != 0.0f || (!steady && from_.part[i].spread != 0.0f)));
+	}
+	const bool wide = stereo && (anyWidth || anySpread);
 	std::array<bool, kSlots> dep {};
 	if (wide) {
 		for (int i = kSlots - 2; i >= 0; --i) {
@@ -916,6 +921,9 @@ void Voice::renderSlots(int hi, int lo) {
 					pph[static_cast<size_t>(p)] = partPhase_[si][static_cast<size_t>(p)];
 				}
 				std::array<uint64_t, kMaxParts> pinc {};
+				// EACH PART'S TWO EAR GAINS (the synth's own stack law, `aimStackPans` and `stackPanGains` in plugin/synth.cpp: the pan is sign x 2 x fan x Spread with the sign alternating by distance from the fan's
+				// edge, a balance law, unity at the centre and never above it) and the MONO FOLD's, the mean of the two: what a mono call hears.
+				std::array<float, kMaxParts> gainL {}, gainR {}, gainFold {};
 				const float partGain = static_cast<float>(1.0 / std::sqrt(static_cast<double>(partsN)));
 				for (int h = 0; h < n; ++h) {
 					const Live& l = at(h);
@@ -923,12 +931,24 @@ void Voice::renderSlots(int hi, int lo) {
 					const float polarity = ear == 1 ? 1.0f - 2.0f * l.width : 1.0f;
 					const float gain = sl.level * l.master;
 					float heard = 0.0f;
-					if (steady && h > 0) {
-						// the increments of a steady call do not change
-					}
-					else {
+					if (!steady || h == 0) {
 						for (int p = 0; p < partsN; ++p) {
 							pinc[static_cast<size_t>(p)] = fixedStep(noteHz_ * static_cast<double>(sl.ratio) * partDetuneRatio(p, partsN, l.part[si].detune) * innerHz);
+						}
+					}
+					const float spread = l.part[si].spread;
+					const bool panned = wide && spread != 0.0f; // two different ears
+					for (int p = 0; p < partsN; ++p) {
+						if (spread == 0.0f) {
+							gainL[static_cast<size_t>(p)] = gainR[static_cast<size_t>(p)] = gainFold[static_cast<size_t>(p)] = 1.0f;
+						}
+						else {
+							const int fromEdge = std::min(p, partsN - 1 - p);
+							const double sign = (fromEdge & 1) != 0 ? -1.0 : 1.0;
+							const float pan = static_cast<float>(sign * 2.0 * partFan(p, partsN) * static_cast<double>(spread));
+							gainL[static_cast<size_t>(p)] = std::min(1.0f, 1.0f - pan);
+							gainR[static_cast<size_t>(p)] = std::min(1.0f, 1.0f + pan);
+							gainFold[static_cast<size_t>(p)] = 0.5f * (gainL[static_cast<size_t>(p)] + gainR[static_cast<size_t>(p)]);
 						}
 					}
 					if (tabFrames > 0) {
@@ -954,7 +974,7 @@ void Voice::renderSlots(int hi, int lo) {
 							}
 							fmOff = static_cast<double>(polarity * scale[si] * m);
 						}
-						float sum = 0.0f;
+						float sumFold = 0.0f, sumL = 0.0f, sumR = 0.0f;
 						for (int p = 0; p < partsN; ++p) {
 							pph[static_cast<size_t>(p)] += pinc[static_cast<size_t>(p)];
 							double pp = phaseOf(pph[static_cast<size_t>(p)]);
@@ -975,9 +995,14 @@ void Voice::renderSlots(int hi, int lo) {
 							else {
 								v = kind[si] == Kind::Sub ? fm::evalCarrier(pp) : anyFm ? evalShapes(sl.w, mip[si], pp) : evalShapesUnit(sl.w, mip[si], pp);
 							}
-							sum += v;
+							sumFold += v * gainFold[static_cast<size_t>(p)];
+							if (panned) {
+								sumL += v * gainL[static_cast<size_t>(p)];
+								sumR += v * gainR[static_cast<size_t>(p)];
+							}
 						}
-						float a = sum * partGain;
+						float a = sumFold * partGain;
+						float aL = sumL * partGain, aR = sumR * partGain;
 						if (anyAr) {
 							for (int from = i + 1; from < kSlots; ++from) {
 								if (arFrom[static_cast<size_t>(from)]) {
@@ -985,15 +1010,28 @@ void Voice::renderSlots(int hi, int lo) {
 									const float s = src(from)[j];
 									a *= 1.0f + r.am * s;
 									a += r.ring * (a * s - a);
+									aL *= 1.0f + r.am * s;
+									aL += r.ring * (aL * s - aL);
+									aR *= 1.0f + r.am * s;
+									aR += r.ring * (aR * s - aR);
 								}
 							}
 						}
 						if (store) {
 							out[j] = a;
 						}
-						mixTo[j] += gain * a;
-						if (alsoRight) {
-							mixAlso[j] += gain * a;
+						if (panned) {
+							// two ears: a slot whose ears agree writes both (left here, right to `mixAlso`); a dependent slot's ear 0 is the left, its ear 1 the right
+							mixTo[j] += gain * (dep[si] && ear == 1 ? aR : aL);
+							if (alsoRight) {
+								mixAlso[j] += gain * aR;
+							}
+						}
+						else {
+							mixTo[j] += gain * a;
+							if (alsoRight) {
+								mixAlso[j] += gain * a;
+							}
 						}
 						heard = a;
 					}

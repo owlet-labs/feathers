@@ -20,6 +20,8 @@
  */
 #include "plugin/ui/fm_table_picture.h"
 
+#include <numbers>
+
 #include "dsp/fm_edge_warps.h"
 #include "dsp/wavetable_builtin.h"
 #include "plugin/ui/theme.h"
@@ -117,19 +119,28 @@ std::vector<float> FmTablePicture::sectionAt(double position, int count, double 
 	};
 	const double span = static_cast<double>(closed ? count - 1 : count);
 	std::vector<float> out(static_cast<size_t>(count));
+	// WITH A WARP THAT ACTS, REMOVE FUNDAMENTAL TAKES OUT THE FIRST HARMONIC OF WHAT IS PLAYED (the warped cycle), at the note's own phase, after the warp: the engine's pure function gives the pair. With none it is the table's own first harmonic, taken
+	// at the read phase as the voice does.
+	const bool warpActs = warps_[0].type != fmwarp::PhaseWarp::None || warps_[1].type != fmwarp::PhaseWarp::None;
+	const bool after = removeFund_ && warpActs;
+	wavetable::FirstHarmonic played;
+	if (after) {
+		played = wavetable::firstHarmonicOfCycle(set, static_cast<float>(std::clamp(position, 0.0, 1.0)), kPictureMip, cycleWarps_, normalize_, scratch_);
+	}
 	for (int i = 0; i < count; ++i) {
 		double phase = cycles * static_cast<double>(i) / span;
 		phase -= std::floor(phase);
 		if (closed && i == count - 1) {
 			phase = std::nextafter(1.0, 0.0); // the cycle's end, not its start again
 		}
+		const double notePhase = phase;
 		const fmwarp::Warped warped = fmedge::applyAll(warps_, phase);
 		phase = warped.phase;
 		const float gain = warped.gain;
 		// THE VOICE'S ORDER: each frame is read at the warped phase, its first harmonic taken out at that same phase, then scaled by its levelling gain, then the two are crossfaded; the warp's gain last.
 		float a = read(first, phase);
 		float b = read(second, phase);
-		if (removeFund_) {
+		if (removeFund_ && !after) {
 			const double x = phase * kLength;
 			const int k = std::min(static_cast<int>(x), kLength - 1);
 			const float part = static_cast<float>(x - k);
@@ -147,7 +158,11 @@ std::vector<float> FmTablePicture::sectionAt(double position, int count, double 
 			weightA *= set.frameGain(first);
 			weightB *= between != 0.0f ? set.frameGain(second) : 0.0f;
 		}
-		out[static_cast<size_t>(i)] = gain * (a * weightA + b * weightB);
+		float y = gain * (a * weightA + b * weightB);
+		if (after) {
+			y -= played.a * static_cast<float>(std::cos(2.0 * std::numbers::pi * notePhase)) + played.b * static_cast<float>(std::sin(2.0 * std::numbers::pi * notePhase));
+		}
+		out[static_cast<size_t>(i)] = y;
 	}
 	return out;
 }

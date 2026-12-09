@@ -2110,7 +2110,7 @@ TEST_CASE("wavetable card: a drag across the picture draws the current section a
 	CHECK(!picture->modulationReaches());
 }
 
-TEST_CASE("wavetable card: the picture draws what the voice outputs: with Remove Fundamental a sine frame is flat under a warp, a frame loses exactly its first harmonic, and Frame Normalize scales it by its gain") {
+TEST_CASE("wavetable card: the picture draws what the voice outputs: with Remove Fundamental after a warp the folded wave loses its own first harmonic (the engine's function), a frame loses exactly its first harmonic with no warp, and Frame Normalize scales it by its gain") {
 	namespace wt = feathers::fx::wavetable;
 	namespace tables = feathers::wavetable;
 	TableRig rig;
@@ -2135,12 +2135,33 @@ TEST_CASE("wavetable card: the picture draws what the voice outputs: with Remove
 		peakBefore = std::max(peakBefore, static_cast<double>(std::abs(v)));
 	}
 	CHECK(peakBefore > 0.3); // not vacuous: the folded sine is drawn
+	// REMOVE FUNDAMENTAL IS AFTER THE WARP: what the voice plays is the FOLDED sine, and the switch takes out the first harmonic of THAT (the engine's own function), at the note's phase. Not flat.
+	const std::vector<float> folded = drawn();
 	rig.set(wt::Param::RemoveFund, 1.0);
-	double peakAfter = 0.0;
-	for (const float v : drawn()) {
-		peakAfter = std::max(peakAfter, static_cast<double>(std::abs(v)));
+	const std::vector<float> after = drawn();
+	std::array<tables::CycleWarp, 2> cycle {};
+	cycle[0] = { feathers::fx::fmsource::kWarpTypes[fold].phase, 0.8f, 0.0f };
+	tables::FirstHarmonicScratch scratch;
+	const tables::FirstHarmonic h = tables::firstHarmonicOfCycle(*tables::builtinSet(1), 0.0f, 2, cycle, false, scratch);
+	REQUIRE(std::abs(h.a) + std::abs(h.b) > 0.05f); // the folded sine still has a first harmonic of its own
+	double wrong = 0.0, peakAfter = 0.0;
+	for (int i = 0; i < kPoints; ++i) {
+		double p = 2.0 * i / kPoints;
+		p -= std::floor(p);
+		const double expect = folded[static_cast<size_t>(i)] - (h.a * std::cos(2.0 * std::numbers::pi * p) + h.b * std::sin(2.0 * std::numbers::pi * p));
+		wrong = std::max(wrong, std::abs(after[static_cast<size_t>(i)] - expect));
+		peakAfter = std::max(peakAfter, static_cast<double>(std::abs(after[static_cast<size_t>(i)])));
 	}
-	CHECK(peakAfter < 1.0e-3);
+	CHECK(wrong < 1.0e-4);
+	CHECK(peakAfter > 0.02); // not flat: the old before-the-warp subtraction drew nothing here
+	// AND ITS FIRST HARMONIC IS GONE, measured on the drawn cycle itself (the first 128 points are one cycle).
+	double ca = 0.0, sb = 0.0;
+	for (int i = 0; i < kPoints / 2; ++i) {
+		ca += after[static_cast<size_t>(i)] * std::cos(2.0 * std::numbers::pi * i / (kPoints / 2));
+		sb += after[static_cast<size_t>(i)] * std::sin(2.0 * std::numbers::pi * i / (kPoints / 2));
+	}
+	CHECK(std::abs(ca * 2.0 / (kPoints / 2)) < 0.02);
+	CHECK(std::abs(sb * 2.0 / (kPoints / 2)) < 0.02);
 	// A FRAME BETWEEN TWO: the crossfade of the two frames each less its own first harmonic, restated from the source rows by a discrete Fourier sum.
 	rig.set(wt::Param::Warp1Type, 0.0);
 	rig.set(wt::Param::Position, 3.25 / 63.0);

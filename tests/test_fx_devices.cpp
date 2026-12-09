@@ -35,6 +35,7 @@
 #include "fx/harm/harm.h"
 #include "fx/harm/harm_types.h"
 #include "fx/fmsource/fm_source_types.h"
+#include "fx/wavetable/wavetable_types.h"
 #include "fx/noise/noise_types.h"
 #include "fx/phaser/phaser_types.h"
 #include "fx/eroder/eroder_types.h"
@@ -1865,13 +1866,14 @@ TEST_CASE("EVERY audio device: the tail reaches exact silence, or is named as on
 			const bool linearHolds = lin.ops->holdsTail != nullptr && lin.ops->holdsTail(lin.mem);
 			CHECK_FALSE(linearHolds);
 		}
-		if (device::sameTag(desc->traits.tag, fx::fmsource::kTraits.tag)) {
-			// **AN FM SOURCE GENERATES: WITH LEVEL UP IT SOUNDS FOR EVER, BY DESIGN, AND SAYS SO**, as Noise does. At Level 0 nothing is added and the
+		if (device::sameTag(desc->traits.tag, fx::fmsource::kTraits.tag) || device::sameTag(desc->traits.tag, fx::wavetable::kTraits.tag)) {
+			// **AN FM SOURCE GENERATES (and the Wavetable, its sibling, in the same way): WITH LEVEL UP IT SOUNDS FOR EVER, BY DESIGN, AND SAYS SO**, as Noise does. At Level 0 nothing is added and the
 			// silence is exact once the level's ramp has been heard going down.
 			CHECK_MESSAGE(lastNonZeroBlock == silentBlocks - 1, "an Oscillator at Level > 0 fell silent");
 			CHECK(holdsAtEnd);
 			DeviceRow quietRow = row;
-			quietRow.field[static_cast<size_t>(fx::fmsource::Param::Level)] = 0.0f;
+			const size_t levelAt = device::sameTag(desc->traits.tag, fx::wavetable::kTraits.tag) ? static_cast<size_t>(fx::wavetable::Param::Level) : static_cast<size_t>(fx::fmsource::Param::Level);
+			quietRow.field[levelAt] = 0.0f;
 			dev.fields(quietRow);
 			int quietLast = -1;
 			for (int b = 0; b < 40; ++b) {
@@ -3133,6 +3135,8 @@ std::vector<std::string> honestyExpected() {
 	for (const char* warp : { "1", "2" }) {
 		for (const char* what : { "Type", "Amount", "Input", "Variation" }) {
 			expected.push_back(std::string("Oscillator :: Oscillator Warp ") + warp + " " + what);
+			// THE WAVETABLE'S ARE THE SAME TWO SLOTS (`test_wavetable_device` holds them by value through the holder).
+			expected.push_back(std::string("Wavetable :: Wavetable Warp ") + warp + " " + what);
 		}
 	}
 	// **COMP'S STEREO MODE, OWLTT'S STEREO MODE (backlog LQ) AND OWLTT'S FOUR WIDTHS (backlog LR) WERE LISTED HERE,

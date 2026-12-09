@@ -10194,6 +10194,16 @@ struct RealPointer {
 	}
 };
 
+/// THE OUTER HOST'S TIMERS FIRE, as its loop would fire them: a plugin that runs its editor off them (a JUCE one) paints and moves values only as they do.
+template <class Rig>
+void fireOuterTimers(Rig& rig) {
+	for (const auto& [timer, period] : std::vector<std::pair<uint32_t, uint32_t>>(rig.outer.timers)) {
+		if (std::find(rig.outer.timersGone.begin(), rig.outer.timersGone.end(), timer) == rig.outer.timersGone.end()) {
+			(void)rig.chain.bridge()->onOuterTimer(timer);
+		}
+	}
+}
+
 struct Hand {
 	Display* display;
 	Window window;
@@ -10290,14 +10300,15 @@ std::string photographHash(Window guest, const std::string& name, const std::str
 	}
 	const std::string hash = sha256Of(file);
 	if (const char* keep = std::getenv("FEATHERS_MODDISPLAY_KEEP")) {
-		std::filesystem::copy_file(file, std::filesystem::path(keep) / (name + ".png"), std::filesystem::copy_options::overwrite_existing);
+		std::filesystem::copy_file(file, std::filesystem::path(keep) / (name + ".png"), std::filesystem::copy_options::skip_existing); // the first (scale 1) photograph of each name stays: empty the folder between runs
 	}
 	std::remove(file.c_str());
 	return hash;
 }
 
 /// One second of a sine through a plugin opened with no host extensions at all, as the hash of what it wrote (and that it wrote something).
-std::string renderHash(const std::string& path, const std::string& id) {
+/// `expectSound` is false for an instrument, which writes silence until a note comes: its two renders are then equal trivially, and the real audio comparison is made elsewhere.
+std::string renderHash(const std::string& path, const std::string& id, bool expectSound = true) {
 	std::string error;
 	std::unique_ptr<hosting::ClapGuest> guest = hosting::ClapGuest::open(path, id, {}, error);
 	REQUIRE_MESSAGE(guest != nullptr, error);
@@ -10307,7 +10318,9 @@ std::string renderHash(const std::string& path, const std::string& id) {
 	for (const float v : out) {
 		peak = std::max(peak, std::abs(v));
 	}
-	CHECK(peak > 0.01f);
+	if (expectSound) {
+		CHECK(peak > 0.01f);
+	}
 	const std::string file = (std::filesystem::temp_directory_path() / ("render-" + std::to_string(::getpid()) + ".raw")).string();
 	std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size() * sizeof(float)));
 	const std::string hash = sha256Of(file);
@@ -10527,6 +10540,10 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 		const uint32_t bindId = outsideParamId(g.bindParam);
 		const uint32_t otherId = outsideParamId(g.otherParam);
 		for (const double scale : { 1.0, 1.75 }) {
+			// An editor taller than the venue's display cannot be shown at 1.75: `FEATHERS_MODDISPLAY_ONE_SCALE` runs the first pass only.
+			if (scale != 1.0 && std::getenv("FEATHERS_MODDISPLAY_ONE_SCALE") != nullptr) {
+				continue;
+			}
 			CAPTURE(g.pathVariable);
 			CAPTURE(scale);
 			++ran;
@@ -10559,12 +10576,7 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 			const auto beat = [&] {
 				runBlock(rig.chain, 64); // a block, so the plugin's parameter events reach it as a host's would
 				rig.pump();
-				// A plugin that runs its editor off the host's timers (a JUCE one) paints only as they fire.
-				for (const auto& [timer, period] : std::vector<std::pair<uint32_t, uint32_t>>(rig.outer.timers)) {
-					if (std::find(rig.outer.timersGone.begin(), rig.outer.timersGone.end(), timer) == rig.outer.timersGone.end()) {
-						(void)rig.chain.bridge()->onOuterTimer(timer);
-					}
-				}
+				fireOuterTimers(rig);
 				service(rig.chain, rig.lane);
 				rig.chain.bridge()->drain();
 				std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -10606,8 +10618,27 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 				return got.size() >= want;
 			};
 
+			// AN EDITOR THAT SHOWS ITS CONTROL ONLY AFTER A CLICK (a pane picked from a row of tabs) says where, in logical pixels: the click is made once, before anything is read or photographed.
+			if (const char* click = std::getenv((stem + "_PRECLICK").c_str()); click != nullptr) {
+				double cx = 0.0, cy = 0.0;
+				REQUIRE(std::sscanf(click, "%lf,%lf", &cx, &cy) == 2);
+				hand.drag(static_cast<int>(cx * scale), static_cast<int>(cy * scale), 0);
+				for (int i = 0; i < 40; ++i) {
+					beat();
+				}
+			}
+
 			// AT REST: a quiet record, and a photograph to compare.
 			optin_param_mod_display r = waitRead(bindId, [](const optin_param_mod_display&) { return true; });
+			// WHAT THE EDITOR READ, shown only when a check below fails: a dial that was never read is not the parameter the spec names.
+			INFO("the parameters the editor read: ", [&] {
+				const std::lock_guard<std::mutex> held(lock);
+				std::string ids;
+				for (const auto& entry : seen) {
+					ids += std::to_string(entry.first) + " ";
+				}
+				return ids;
+			}());
 			CHECK(r.flags == 0u);
 			CHECK(r.host_control == -1);
 			for (int i = 0; i < 80; ++i) {
@@ -10739,9 +10770,16 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 			const Window guest = guestWindowIn(x.display, rig.frame()->contentWindow());
 			REQUIRE(guest != 0);
 			std::shared_ptr<void> assign = fx::plugin::holdAssign(rig.storage); // an assign the editor must not be able to see
+			// THE PANE the editor shows only after a click (`<stem>_PRECLICK`, logical pixels) is picked here too, in this editor and in the other build's below.
+			double clickX = -1.0, clickY = -1.0;
+			if (const char* click = std::getenv((stem + "_PRECLICK").c_str()); click != nullptr) {
+				REQUIRE(std::sscanf(click, "%lf,%lf", &clickX, &clickY) == 2);
+				Hand { x.display, guest }.drag(static_cast<int>(clickX), static_cast<int>(clickY), 0);
+			}
 			for (int i = 0; i < 60; ++i) {
 				runBlock(rig.chain, 64);
 				rig.pump();
+				fireOuterTimers(rig);
 				service(rig.chain, rig.lane);
 				std::this_thread::sleep_for(std::chrono::milliseconds(5));
 			}
@@ -10763,6 +10801,7 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 			for (int i = 0; i < 200 && after == before; ++i) {
 				runBlock(rig.chain, 64);
 				rig.pump();
+				fireOuterTimers(rig);
 				service(rig.chain, rig.lane);
 				std::this_thread::sleep_for(std::chrono::milliseconds(5));
 				REQUIRE(params->get_value(rig.plugin, bindId, &after));
@@ -10778,9 +10817,13 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 				REQUIRE(fx::plugin::openEditor(other.storage, 0, 1.0));
 				const Window w2 = guestWindowIn(x.display, other.frame()->contentWindow());
 				REQUIRE(w2 != 0);
+				if (clickX >= 0.0) {
+					Hand { x.display, w2 }.drag(static_cast<int>(clickX), static_cast<int>(clickY), 0);
+				}
 				for (int i = 0; i < 60; ++i) {
 					runBlock(other.chain, 64);
 					other.pump();
+					fireOuterTimers(other);
 					service(other.chain, other.lane);
 					std::this_thread::sleep_for(std::chrono::milliseconds(5));
 				}
@@ -10793,7 +10836,8 @@ TEST_CASE("param-mod-display end to end: an outside plugin's editor shows the re
 		}
 		if (const char* id = std::getenv(g.idVariable); id != nullptr && std::getenv(g.baseVariable) != nullptr) {
 			// PLATFORM-NEUTRAL: two renders compared with each other on one machine, not a golden value.
-			CHECK(renderHash(path, id) == renderHash(std::getenv(g.baseVariable), id));
+			const bool expectSound = std::getenv((stem + "_SILENT").c_str()) == nullptr;
+			CHECK(renderHash(path, id, expectSound) == renderHash(std::getenv(g.baseVariable), id, expectSound));
 		}
 		hosting::setOfferOptInDisplayForTest(true);
 	}

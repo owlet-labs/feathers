@@ -35,6 +35,44 @@ inline uint64_t fixedStep(double cyclesPerSample) { return static_cast<uint64_t>
 /// A fixed-point phase as cycles, 0 up to 1.
 inline double phaseOf(uint64_t p) { return static_cast<double>(p) * (1.0 / kTwoTo64); }
 
+// THE TABLE READS, as `shapes_detail::lerpAt`, `evalShapesUnit` and `evalShapes` (basic_shapes.h) with the same arithmetic, forced inline: this file's slot loops are many and large, and the compiler stops inlining the plain ones into them (a call per sample, about 8 percent of a lone slot).
+[[gnu::always_inline]] inline float lerpInl(const float* row, int len, double wrapped) {
+	const double u = wrapped * static_cast<double>(len);
+	int idx = static_cast<int>(u);
+	if (idx >= len) {
+		idx = len - 1;
+	}
+	const float frac = static_cast<float>(u - static_cast<double>(idx));
+	return row[idx] + (row[idx + 1] - row[idx]) * frac;
+}
+
+[[gnu::always_inline]] inline float readShapes(const ShapesWeights& w, int mip, double wrapped) {
+	using namespace shapes_detail;
+	float out = 0.0f;
+	if (w.sine != 0.0f) {
+		out += w.sine * lerpInl(gSine, kShapesTableSize, wrapped);
+	}
+	if (w.triangle == 0.0f && w.saw == 0.0f && w.square == 0.0f) {
+		return out;
+	}
+	const int m = mip < 0 ? 0 : (mip >= kShapesMipCount ? kShapesMipCount - 1 : mip);
+	const int at = shapesMipOffset(m);
+	const int len = shapesMipLength(m);
+	if (w.triangle != 0.0f) {
+		out += w.triangle * lerpInl(gLadders[0] + at, len, wrapped);
+	}
+	if (w.saw != 0.0f) {
+		out += w.saw * lerpInl(gLadders[1] + at, len, wrapped);
+	}
+	if (w.square != 0.0f) {
+		out += w.square * lerpInl(gLadders[2] + at, len, wrapped);
+	}
+	return out;
+}
+
+[[gnu::always_inline]] inline float readUnitInl(const ShapesWeights& w, int mip, double phase) { return readShapes(w, mip, phase >= 1.0 ? 0.0 : phase); }
+[[gnu::always_inline]] inline float readInl(const ShapesWeights& w, int mip, double phase01) { return readShapes(w, mip, phase01 - std::floor(phase01)); }
+
 /// WHERE PART `part` OF `count` STANDS IN THE FAN, -1/2 .. +1/2 of the detune, evenly spaced, lowest first (the synth's own stack's fan, `fanPosition` in plugin/synth.cpp): the middle part of an odd stack is on the note.
 inline double partFan(int part, int count) { return count <= 1 ? 0.0 : static_cast<double>(part) / static_cast<double>(count - 1) - 0.5; }
 /// THE FREQUENCY RATIO OF A PART: 2 ^ (fan x detune / 1200), exactly 1 at no detune.
@@ -793,15 +831,15 @@ void Voice::renderSlots(int hi, int lo) {
 								if (isTable) {
 									if (tabFrames > 0) {
 										const double wrapped01 = anyFm ? pp - std::floor(pp) : pp;
-										const float x = shapes_detail::lerpAt(rowA, tabLen, wrapped01);
-										v = tabW != 0.0f ? x * (1.0f - tabW) + shapes_detail::lerpAt(rowB, tabLen, wrapped01) * tabW : x;
+										const float x = lerpInl(rowA, tabLen, wrapped01);
+										v = tabW != 0.0f ? x * (1.0f - tabW) + lerpInl(rowB, tabLen, wrapped01) * tabW : x;
 									}
 									else {
 										v = 0.0f;
 									}
 								}
 								else {
-									v = kind[si] == Kind::Sub ? fm::evalCarrier(pp) : anyFm ? evalShapes(sl.w, mip[si], pp) : evalShapesUnit(sl.w, mip[si], pp);
+									v = kind[si] == Kind::Sub ? fm::evalCarrier(pp) : anyFm ? readInl(sl.w, mip[si], pp) : readUnitInl(sl.w, mip[si], pp);
 								}
 								return v * (w1.gain * w2.gain);
 							};
@@ -866,15 +904,15 @@ void Voice::renderSlots(int hi, int lo) {
 						if (isTable) {
 							if (tabFrames > 0) {
 								const double wrapped = anyFm ? p - std::floor(p) : p;
-								const float x = shapes_detail::lerpAt(rowA, tabLen, wrapped);
+								const float x = lerpInl(rowA, tabLen, wrapped);
 								if constexpr (kExtra) {
 									// EACH FRAME'S READ, its first harmonic out at the phase the table was read at (the cosine and sine rows of the row's own length, read as the row is), THEN ITS GAIN as the weight it
 									// is crossfaded with; the first harmonic is the whole frame's, which the gain was measured on. All before the warp gain and the level.
 									float xa = x;
-									float xb = tabW != 0.0f ? shapes_detail::lerpAt(rowB, tabLen, wrapped) : 0.0f;
+									float xb = tabW != 0.0f ? lerpInl(rowB, tabLen, wrapped) : 0.0f;
 									if (removeFund) {
-										const float c = shapes_detail::lerpAt(basisC, tabLen, wrapped);
-										const float sn = shapes_detail::lerpAt(basisS, tabLen, wrapped);
+										const float c = lerpInl(basisC, tabLen, wrapped);
+										const float sn = lerpInl(basisS, tabLen, wrapped);
 										xa -= fundAA * c + fundAB * sn;
 										if (tabW != 0.0f) {
 											xb -= fundBA * c + fundBB * sn;
@@ -883,7 +921,7 @@ void Voice::renderSlots(int hi, int lo) {
 									a = xa * weightA + xb * weightB;
 								}
 								else {
-									a = tabW != 0.0f ? x * (1.0f - tabW) + shapes_detail::lerpAt(rowB, tabLen, wrapped) * tabW : x;
+									a = tabW != 0.0f ? x * (1.0f - tabW) + lerpInl(rowB, tabLen, wrapped) * tabW : x;
 								}
 							}
 							else {
@@ -891,7 +929,7 @@ void Voice::renderSlots(int hi, int lo) {
 							}
 						}
 						else {
-							a = kind[si] == Kind::Sub ? fm::evalCarrier(p) : anyFm ? evalShapes(sl.w, mip[si], p) : evalShapesUnit(sl.w, mip[si], p);
+							a = kind[si] == Kind::Sub ? fm::evalCarrier(p) : anyFm ? readInl(sl.w, mip[si], p) : readUnitInl(sl.w, mip[si], p);
 						}
 						if constexpr (kWarp) {
 							a *= warpGain;
@@ -948,7 +986,7 @@ void Voice::renderSlots(int hi, int lo) {
 			// A STACKED SLOT (count above 1, any kind but Noise, with any warp or table extra) plays each part through the slot loop itself, in its own pass (`runSlot` with the part tag: the part's own phase, its own detuned
 			// step, its own edge state, its output into `partOut`), and sums the passes here: so everything a lone slot does, a part does, and a count of 1 never comes through this lambda.
 			const bool stacked = partsN > 1 && kind[si] != Kind::Noise;
-			const auto runParts = [&](auto modeTag, auto extraTag) {
+			const auto runParts = [&](auto modeTag, auto extraTag) __attribute__((always_inline)) {
 				std::array<uint64_t, kMaxParts> pph {};
 				pph[0] = ph;
 				for (int p = 1; p < partsN; ++p) {

@@ -2052,6 +2052,60 @@ TEST_CASE("wavetable card: the picture is the table's two neighbouring frames at
 	CHECK(rig.card()->tablePictureForTest()->samplesForTest(kPoints).empty());
 }
 
+TEST_CASE("wavetable card: a drag across the picture draws the current section at the Position that was set, on every repaint, and no ghost of a modulation that is not there") {
+	namespace wt = feathers::fx::wavetable;
+	using feathers::ui::FmTablePicture;
+	TableRig rig;
+	rig.set(wt::Param::Table, 1.0);
+	FmTablePicture* picture = rig.card()->tablePictureForTest();
+	const float w = picture->width(), margin = FmTablePicture::kMargin;
+	const auto at = [&](float fraction) { return margin + (w - 2.0f * margin) * fraction; };
+	const auto event = [&](float x) {
+		visage::MouseEvent e {};
+		e.position = { x, 10.0f };
+		e.button_id = visage::kMouseButtonLeft;
+		e.button_state = visage::kMouseButtonLeft;
+		return e;
+	};
+	// EVERY REPAINT DURING THE GESTURE is checked: the one Current section stands at the value just set, no Moved section exists, and no Frame is drawn where the current one is not.
+	const auto check = [&](float fraction, const char* when) {
+		CAPTURE(fraction);
+		CAPTURE(when);
+		const std::vector<FmTablePicture::Slice> slices = picture->surface(16, 64);
+		int current = 0, moved = 0;
+		for (const FmTablePicture::Slice& s : slices) {
+			if (s.kind == FmTablePicture::Kind::Current) {
+				++current;
+				CHECK(s.at == doctest::Approx(fraction).epsilon(0.002));
+			}
+			moved += s.kind == FmTablePicture::Kind::Moved ? 1 : 0;
+		}
+		CHECK(current == 1);
+		CHECK(moved == 0);
+	};
+	picture->processMouseDown(event(at(0.1f)));
+	check(0.1f, "after the press");
+	for (const float fraction : { 0.2f, 0.35f, 0.5f, 0.65f, 0.8f, 0.95f, 0.6f, 0.3f, 0.05f }) {
+		picture->processMouseDrag(event(at(fraction)));
+		check(fraction, "straight after the step");
+		rig.f.head.lane(0)->drain();
+		rig.f.stage.update();
+		(void)rig.card()->updateContent();
+		check(fraction, "after the lane took it");
+	}
+	picture->processMouseUp(event(at(0.05f)));
+	check(0.05f, "after the release");
+	// THE ENGINE'S NUMBER LAGS A HAND (published once a block): a plan whose dot sits at the last section is the ghost only while a route reaches Position and no hand holds it.
+	feathers::ui::ModHandlePlan plan;
+	plan.axes.push_back({});
+	plan.axes.front().hasDot = true;
+	plan.axes.front().dot = 1.0f;
+	CHECK(FmTablePicture::movedSection(0.4, plan, true, false) == doctest::Approx(1.0));  // a route, no hand: the ghost stands where the engine has it
+	CHECK(FmTablePicture::movedSection(0.4, plan, false, false) == doctest::Approx(0.4)); // no route reaches: the number is stale, no ghost
+	CHECK(FmTablePicture::movedSection(0.4, plan, true, true) == doctest::Approx(0.4));   // the hand has it: no ghost
+	CHECK(!picture->modulationReaches());
+}
+
 #include "fx/wavetable/wavetable_user.h"
 
 namespace {

@@ -67,6 +67,10 @@ public:
 		std::vector<float> y;
 	};
 	[[nodiscard]] std::vector<Slice> surface(int slices, int points) const;
+	/// **WHERE THE GHOST SECTION STANDS** (the Position the voice reads now), or `here` when there is none. Modulation's number is the engine's, published once a block, so it LAGS a hand: while the hand holds Position, or when no route reaches it, that number
+	/// is stale or unset and is not a place of its own — drawing it flashed a section (the user saw the last one) between the steps of a drag.
+	[[nodiscard]] bool modulationReaches() const;
+	[[nodiscard]] static double movedSection(double here, const ModHandlePlan& plan, bool reached, bool held) noexcept;
 	/// How many frame sections a picture of this height draws for a table of `frames` frames: the table's own when it has few, else as many as the depth leaves room for (at least `kSliceStep` apart).
 	[[nodiscard]] static int sliceCount(int frames, float height) noexcept;
 	[[nodiscard]] static int pointCount(float width) noexcept;

@@ -140,6 +140,18 @@ int FmTablePicture::sliceCount(int frames, float height) noexcept {
 
 int FmTablePicture::pointCount(float width) noexcept { return std::clamp(static_cast<int>(width / 2.0f), 24, kMaxPoints); }
 
+double FmTablePicture::movedSection(double here, const ModHandlePlan& plan, bool reached, bool held) noexcept {
+	if (!reached || held || plan.axes.empty() || !plan.axes.front().hasDot) {
+		return here;
+	}
+	return std::clamp(static_cast<double>(plan.axes.front().dot), 0.0, 1.0);
+}
+
+bool FmTablePicture::modulationReaches() const {
+	const device::ModDisplay d = position_.display();
+	return d.amount != 0.0f || d.routedElsewhere;
+}
+
 std::vector<FmTablePicture::Slice> FmTablePicture::surface(int slices, int points) const {
 	const TableSet* table = shown();
 	if (table == nullptr) {
@@ -149,10 +161,7 @@ std::vector<FmTablePicture::Slice> FmTablePicture::surface(int slices, int point
 	const int n = std::clamp(std::min(slices, table->frames()), 1, kMaxSlices);
 	const double here = std::clamp(position_.value(), 0.0, 1.0);
 	// THE MOVED SECTION: where modulation has Position now, when that is a place of its own.
-	double moved = here;
-	if (const ModHandlePlan plan = mod_.plan(); !plan.axes.empty() && plan.axes.front().hasDot) {
-		moved = std::clamp(static_cast<double>(plan.axes.front().dot), 0.0, 1.0);
-	}
+	const double moved = movedSection(here, mod_.plan(), modulationReaches(), held_);
 	// BACK TO FRONT: the deepest section first, so a nearer one hides what it stands in front of. The current section stands among them at its own depth.
 	struct Item {
 		Kind kind;
@@ -177,11 +186,12 @@ std::array<float, 8> FmTablePicture::signature() const {
 	std::array<float, 8> out { static_cast<float>(table_.value()), static_cast<float>(position_.value()) };
 	if (const ModHandlePlan plan = mod_.plan(); !plan.axes.empty()) {
 		const ModAxisPlan& a = plan.axes.front();
+		const bool dots = modulationReaches() && !held_; // the same rule as the ghost section: a stale number is not drawn
 		out[2] = a.halo ? a.glow : 0.0f;
 		out[3] = a.hasStroke ? a.strokeLo : -1.0f;
 		out[4] = a.hasStroke ? a.strokeHi : -1.0f;
-		out[5] = a.hasDot ? a.dot : -1.0f;
-		out[6] = a.hasDotR ? a.dotR : -1.0f;
+		out[5] = a.hasDot && dots ? a.dot : -1.0f;
+		out[6] = a.hasDotR && dots ? a.dotR : -1.0f;
 		out[7] = a.stereo ? 1.0f : 0.0f;
 	}
 	return out;

@@ -23,6 +23,7 @@
 
 #include "fx/fmrack/fm_rack_types.h"
 #include "fx/fmsource/fm_source_types.h"
+#include "fx/wavetable/wavetable_types.h"
 #include "plugin/device_registry.h"
 #include "plugin/ui/chain_column.h"
 #include "plugin/ui/fm_source_card.h"
@@ -911,8 +912,11 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 		int front;           // the oscillator in front, 0..3
 		std::array<int, 4> kind; // A..D: 0 Off, 1 Basic, 2 Noise, 3 Sub
 		int mod = 0;             // 1: two shapes of A modulated; 2: and a source armed
+		bool table = false;      // A's Oscillator swapped for a Wavetable
 	};
-	const std::array<Shot, 7> shots { {
+	const std::array<Shot, 9> shots { {
+	    { "fm_stage_table", 866, 534, 0, { 1, 1, 2, 3 }, 0, true },
+	    { "fm_stage_table_narrow", 375, 538, 0, { 1, 1, 2, 3 }, 0, true },
 	    { "fm_stage_mod", 866, 534, 0, { 1, 1, 2, 3 }, 1 },
 	    { "fm_stage_armed", 866, 534, 0, { 1, 1, 2, 3 }, 2 },
 	    { "fm_stage", 866, 534, 0, { 1, 1, 2, 3 } },
@@ -952,7 +956,19 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 			head.setKind(i, s.kind[i]);
 		}
 		stage.update();
+		if (s.table) {
+			head.lane(0)->removeDevice(head.source(0));
+			head.lane(0)->drain();
+			stage.update();
+			const DeviceInstanceId id = head.lane(0)->addDevice(feathers::fx::wavetable::kTraits.tag);
+			REQUIRE(id != kNoInstance);
+			head.lane(0)->setField(id, static_cast<size_t>(feathers::fx::wavetable::Param::Table), 5.0f); // Sync Sweep
+			head.lane(0)->setField(id, static_cast<size_t>(feathers::fx::wavetable::Param::Position), 0.4f);
+			head.lane(0)->drain();
+			stage.update();
+		}
 		stage.selectSlotForTest(s.front);
+		stage.update();
 		if (s.mod > 0) {
 			rack::InnerChain* lane = fr::laneOf(head.storage, 0);
 			lane->prepare(48000.0, 512);
@@ -1231,7 +1247,6 @@ TEST_CASE("fm default: every lane holds one Oscillator, a sine, A at full level 
 #include "fx/filter/filter_types.h"
 #include "fx/harm/harm_types.h"
 #include "plugin/ui/device_menu.h"
-#include "fx/wavetable/wavetable_types.h"
 
 namespace {
 
@@ -1749,4 +1764,137 @@ TEST_CASE("fm send: a Wavetable in lane B is that lane's oscillator: A's Amount 
 	std::tie(live, text) = rig.amount();
 	CHECK(!live);
 	CHECK(text == "turn the " + std::string(wt::kTraits.name) + " in lane B on to use it as a source");
+}
+
+#include "dsp/wavetable_builtin.h"
+
+namespace {
+
+/// A lane A whose Oscillator is swapped for a Wavetable, with its card.
+struct TableRig {
+	FmFixture f;
+	DeviceInstanceId id = kNoInstance;
+	TableRig() {
+		f.head.lane(0)->removeDevice(f.head.source(0));
+		f.head.lane(0)->drain();
+		f.stage.update();
+		id = f.head.lane(0)->addDevice(feathers::fx::wavetable::kTraits.tag);
+		REQUIRE(id != kNoInstance);
+		f.head.lane(0)->drain();
+		f.stage.update();
+		f.stage.selectSlotForTest(0);
+		f.stage.update();
+	}
+	void set(feathers::fx::wavetable::Param p, double v) {
+		f.head.lane(0)->setField(id, static_cast<size_t>(p), static_cast<float>(v));
+		f.head.lane(0)->drain();
+		f.stage.update();
+	}
+	[[nodiscard]] float field(feathers::fx::wavetable::Param p) const { return f.head.lane(0)->fieldAt(id, static_cast<size_t>(p)); }
+	feathers::ui::FmSourceCard* card() {
+		auto* c = dynamic_cast<feathers::ui::FmSourceCard*>(f.stage.columnForTest(0)->cardOf(id));
+		REQUIRE(c != nullptr);
+		(void)c->updateContent();
+		return c;
+	}
+};
+
+} // namespace
+
+TEST_CASE("wavetable card: in a lane it has the table's box, picture, Level, Position, the pitch boxes and two warp slots, a frame for every control but Poly and the variations, none over another") {
+	namespace wt = feathers::fx::wavetable;
+	TableRig rig;
+	feathers::ui::FmSourceCard* card = rig.card();
+	REQUIRE(card->tablePictureForTest() != nullptr);
+	CHECK(card->pictureForTest() == nullptr);
+	CHECK(card->descriptor() == &wt::kDescriptor);
+	CHECK(card->laneForTest() == 0);
+	std::set<visage::Frame*> frames { card->tablePictureForTest() };
+	for (size_t i = 0; i < wt::kDescriptor.params.size(); ++i) {
+		const auto p = static_cast<wt::Param>(i);
+		CAPTURE(wt::kDescriptor.params[i].key);
+		const bool noFrame = p == wt::Param::Enabled || p == wt::Param::Poly || p == wt::Param::Warp1Var || p == wt::Param::Warp2Var;
+		visage::Frame* frame = card->frameOfForTest(i);
+		CHECK((frame == nullptr) == noFrame);
+		if (frame != nullptr) {
+			CHECK(frame->isVisible());
+			frames.insert(frame);
+		}
+	}
+	for (visage::Frame* a : frames) {
+		CHECK(a->x() >= 0.0f);
+		CHECK(a->y() >= 0.0f);
+		CHECK(a->x() + a->width() <= card->width() + 0.5f);
+		CHECK(a->y() + a->height() <= card->height() + 0.5f);
+		CHECK(a->width() > 10.0f);
+		for (visage::Frame* b : frames) {
+			if (a < b) {
+				const bool apart = a->x() + a->width() <= b->x() + 0.5f || b->x() + b->width() <= a->x() + 0.5f || a->y() + a->height() <= b->y() + 0.5f || b->y() + b->height() <= a->y() + 0.5f;
+				CHECK(apart);
+			}
+		}
+	}
+	// A PHASE WARP AND A ROUTE GREY AS THE OSCILLATOR'S DO.
+	rig.set(wt::Param::Warp1Type, 4.0); // Bend
+	CHECK(rig.card()->warpAmountLiveForTest(0));
+	rig.set(wt::Param::Warp1Type, 1.0); // PM from B, which has its Oscillator
+	CHECK(rig.card()->warpAmountLiveForTest(0));
+}
+
+TEST_CASE("wavetable card: the picture is the table's two neighbouring frames at Position, crossfaded, and a drag across it sets Position") {
+	namespace wt = feathers::fx::wavetable;
+	namespace tables = feathers::wavetable;
+	TableRig rig;
+	rig.set(wt::Param::Table, 1.0); // Harmonic Build-up: its first frames hold a few partials, which any mip of the picture keeps whole
+	rig.set(wt::Param::Position, 3.25 / 63.0);
+	const std::vector<float> source = tables::builtinSource(1);
+	const double position = rig.field(wt::Param::Position);
+	const double at = position * 63.0;
+	const int first = static_cast<int>(at);
+	REQUIRE(first == 3);
+	constexpr int kPoints = 256;
+	const std::vector<float> drawn = rig.card()->tablePictureForTest()->samplesForTest(kPoints);
+	REQUIRE(drawn.size() == static_cast<size_t>(kPoints));
+	double worst = 0.0, plain = 0.0;
+	for (int i = 0; i < kPoints; ++i) {
+		const size_t x = static_cast<size_t>((2 * i * 2048 / kPoints) % 2048);
+		const double a = source[static_cast<size_t>(first) * 2048 + x], b = source[static_cast<size_t>(first + 1) * 2048 + x];
+		worst = std::max(worst, std::abs(drawn[static_cast<size_t>(i)] - (a + (b - a) * (at - first))));
+		plain = std::max(plain, std::abs(drawn[static_cast<size_t>(i)] - a));
+	}
+	CHECK(worst < 1.0e-3);
+	CHECK(plain > 1.0e-2); // and it is not just the first frame
+
+	feathers::ui::FmTablePicture* picture = rig.card()->tablePictureForTest();
+	const float w = picture->width(), margin = feathers::ui::FmTablePicture::kMargin;
+	const auto press = [&](float x) {
+		visage::MouseEvent e {};
+		e.position = { x, 10.0f };
+		e.button_id = visage::kMouseButtonLeft;
+		e.button_state = visage::kMouseButtonLeft;
+		picture->processMouseDown(e);
+		picture->processMouseUp(e);
+		rig.f.head.lane(0)->drain();
+	};
+	press(margin + (w - 2.0f * margin) * 0.75f);
+	CHECK(rig.field(wt::Param::Position) == doctest::Approx(0.75f).epsilon(0.001));
+	CHECK(picture->markX() == doctest::Approx(margin + (w - 2.0f * margin) * 0.75f).epsilon(0.001));
+	press(-20.0f);
+	CHECK(rig.field(wt::Param::Position) == 0.0f);
+	press(w + 20.0f);
+	CHECK(rig.field(wt::Param::Position) == 1.0f);
+	// THROUGH A PHASE WARP: Pulse width at half reads the cycle in 56% of the period and holds the start for the rest.
+	rig.set(wt::Param::Position, 3.25 / 63.0);
+	rig.set(wt::Param::Warp1Type, 6.0);
+	rig.set(wt::Param::Warp1Amount, 0.5);
+	REQUIRE(std::string(feathers::fx::fmsource::kWarpTypes[6].name) == "Pulse width");
+	const std::vector<float> squeezed = rig.card()->tablePictureForTest()->samplesForTest(kPoints);
+	CHECK(squeezed[kPoints * 3 / 8] == doctest::Approx(drawn[0]));
+	CHECK(squeezed[static_cast<size_t>(kPoints * 9 / 64)] == doctest::Approx(drawn[static_cast<size_t>(kPoints / 4)]).epsilon(0.01));
+	CHECK(squeezed != drawn);
+
+	// AN IMPORTED TABLE HAS NO PICTURE YET.
+	rig.set(wt::Param::Table, static_cast<double>(wt::kImportedTable));
+	CHECK(!rig.card()->tablePictureForTest()->drawable());
+	CHECK(rig.card()->tablePictureForTest()->samplesForTest(kPoints).empty());
 }

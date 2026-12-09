@@ -2589,3 +2589,34 @@ TEST_CASE("fm stack: Count 1 with Detune and Spread set is bit-identical to a pa
 	CHECK(maxDiff(a.right, b.right) == 0.0);
 	CHECK(b.allocs == 0);
 }
+
+TEST_CASE("fm stack: raising a lane's Count from 1 to 8 with sixteen notes held lowers the note limit under them: the sounding notes fall to the new limit by the steal's own fade, with no click beyond it and no allocation") {
+	Road r;
+	r.held = 49152;
+	r.released = 0;
+	for (int k = 0; k < 16; ++k) {
+		r.notes.push_back(40 + 2 * k);
+	}
+	for (size_t i = 0; i < 4; ++i) {
+		r.stackLane[i].set = true;
+		r.stackLane[i].level = 0.25f;
+	}
+	r.stackAt = { { 24576, 0, 8, 10.0f, 0.0f } };
+	r.countFrom = 24576;
+	int sounding = -1;
+	r.sounding = &sounding;
+	const Heard h = throughTheSynth(r);
+	CHECK(sounding == 8); // 96 / (8 + 1 + 1 + 1) = 8: the steal took the excess
+	CHECK(h.allocs == 0);
+	// NO CLICK BEYOND THE STEAL'S OWN FADE: the largest step after the change is within a bound of the largest step the steady sixteen made before it (a stolen note is faded, not cut).
+	const double before = maxStep(h.left, 12288, 24576);
+	const double after = maxStep(h.left, 24576, 49152);
+	CAPTURE(before);
+	CAPTURE(after);
+	REQUIRE(before > 0.0);
+	CHECK(after <= 1.5 * before);
+	// AND THE NOTES THAT WENT ARE GONE: the energy at the first (lowest) notes' fundamentals fell, the top ones stayed.
+	const auto e = [&](int key, size_t from) { return toneEnergy(h.left, from, 8192, keyHz(key)); };
+	CHECK(e(40, 40960) < 0.01 * e(40, 16384));
+	CHECK(e(70, 40960) > 0.1 * e(70, 16384));
+}

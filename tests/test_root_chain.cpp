@@ -452,6 +452,8 @@ struct Road {
 	int bWarpType = 0; // lane B's first warp: an index into the warp table (0: none), at `bWarpAmount`
 	float bWarpAmount = 0.5f;
 	float bSaw = 0.0f; // the pair road's lane B Oscillator's saw share (its sine is the rest)
+	bool splitOnA = false; // a Stereo tool in lane A, its Split routed to A's first warp Amount (a PM from B) at `splitAmountA`
+	float splitAmountA = 0.0f;
 	bool splitInB = false; // a Stereo tool in lane B, its Split routed to the Wavetable's Level at `splitAmount`
 	float splitAmount = 0.0f;
 	std::vector<std::pair<int, float>> splitAt; // the route's amount set at host frames (a multiple of `block`); 0 takes the route away
@@ -596,6 +598,17 @@ Heard throughTheSynth(const Road& road) {
 		bridge.setDeviceControl(head, static_cast<size_t>(fr::Param::Width), road.width);
 		bridge.setDeviceControl(head, static_cast<size_t>(fr::Param::Master), road.master);
 		(void)publishEditorLanes(bridge, params, synth); // the holder's own controls reach the synth through this publish
+	}
+	if (road.splitOnA) {
+		rack::RackBridge* laneA = fr::laneOf(surface, 0)->bridge();
+		const DeviceInstanceId sourceA = laneA->deviceAtPosition(0);
+		const DeviceInstanceId toolA = laneA->addDevice(mod::stereo::kTraits.tag);
+		REQUIRE(toolA != kNoInstance);
+		laneA->setField(toolA, static_cast<size_t>(mod::stereo::Param::In), 1.0f);
+		laneA->drain();
+		laneA->setRouteAmount(backplane::Source::output(toolA, static_cast<size_t>(mod::stereo::Output::Split)), backplane::Destination::control(sourceA, static_cast<size_t>(fsrc::Param::Warp1Amount)), road.splitAmountA);
+		laneA->drain();
+		(void)publishEditorLanes(bridge, params, synth);
 	}
 	// LANE B'S OSCILLATOR AS A WAVETABLE, with a Stereo tool whose Split is routed to its Level: the Level then has two ears (one pair of values, +i and -i of the route's share).
 	rack::RackBridge* laneB = nullptr;
@@ -3137,4 +3150,29 @@ TEST_CASE("stereo re-render: the Oscillator's shape controls and warp Amounts ta
 		};
 		checkEarsByValue("oscillator warp amount", build(0.4f, true, 0.3f), build(l, false, 0.0f), build(r, false, 0.0f));
 	}
+}
+
+TEST_CASE("stereo re-render: a stereo route into a PM warp's Amount gives one depth for both ears: L equals R exactly, it costs no more, and it does not ask for a stereo chunk") {
+	namespace fsrc = feathers::fx::fmsource;
+	const device::ParamDesc& amount = fsrc::kDescriptor.params[static_cast<size_t>(fsrc::Param::Warp1Amount)];
+	REQUIRE(amount.stereo);
+	const auto [l, r] = earValues(amount, 0.2f, 0.1f);
+	REQUIRE(l != r); // the route does give the control two values
+	Road routed = pairRoad(0.0f);
+	routed.splitOnA = true;
+	routed.splitAmountA = 0.1f;
+	routed.countFrom = 1024;
+	const Heard h = throughTheSynth(routed);
+	Road left = pairRoad(0.0f);
+	left.pairAmount = l; // the PM at the left value, in both ears
+	const Heard ref = throughTheSynth(left);
+	const Heard plain = throughTheSynth(pairRoad(0.0f));
+	const double peak = peakOf(h.left, 2048);
+	REQUIRE(peak > 0.05);
+	CHECK(maxDiff(h.left, h.right) == 0.0); // the right ear takes the left index
+	CHECK(maxDiff(h.left, ref.left) <= 1.0e-6 * peak);
+	CHECK(maxDiff(h.left, plain.left, 2048) > 0.02 * peak); // not vacuous: the route moves the PM (the left value is not the base)
+	CHECK(countTrue(h.stereoChunk, 0, h.stereoChunk.size()) == 0u); // no stereo chunk asked for what cannot be played
+	CHECK(h.fmParts == plain.fmParts); // and no lane doubled
+	CHECK(h.allocs == 0);
 }

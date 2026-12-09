@@ -207,13 +207,13 @@ TEST_CASE("edge warps: amount 0 is no warp, to the bit, for sync and for flip") 
 
 TEST_CASE("edge warps: the band-limited step takes the aliasing down, saw at amount 0.25 at three pitches") {
 	// MEASURED (this kernel, saw at amount 0.25): sync gains 5.9 dB at 220 Hz and 7.0 at 880 and loses 1.5 at 2000 (the saw there has about 20 harmonics, so the residual's own energy is as large as what it removes); flip gains 0.0 at all three (a
-	// reflection's corner is small, and its wrap step is nil at this amount for a saw, whose table passes through zero at both ends). The margins below sit about 1.5 dB under the measurement.
+	// reflection's corner is small, and its wrap step is nil at this amount for a saw, whose table passes through zero at both ends). The kernel is deterministic, so the margins below sit 0.3 dB under the measurement: tight enough that a residual put on the wrong samples (5.1 and 5.9 dB) is red.
 	struct Row {
 		const char* name;
 		fmwarp::PhaseWarp kind;
 		double minGain[3]; // the least improvement in dB asserted at 220, 880 and 2000 Hz
 	};
-	const Row kinds[] = { { "sync", fe::kSync, { 4.0, 5.0, -3.0 } }, { "flip", fe::kFlip, { -0.5, -0.5, -0.5 } } };
+	const Row kinds[] = { { "sync", fe::kSync, { 5.6, 6.6, -3.0 } }, { "flip", fe::kFlip, { -0.5, -0.5, -0.5 } } };
 	const double pitches[3] = { 220.0, 880.0, 2000.0 };
 	for (const Row& r : kinds) {
 		for (size_t pi = 0; pi < 3; ++pi) {

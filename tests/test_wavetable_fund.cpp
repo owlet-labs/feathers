@@ -159,7 +159,7 @@ TEST_CASE("remove fundamental: harmonic 1 is at the floor and the overtones are 
 	tables.push_back({ "imported-like", imported.get(), TableSet::build(withoutFundamental(synth, 5).data(), 5) });
 	double worstFloorDb = -300.0, worstOvertone = 0.0, worstMoving = 0.0;
 	for (const Table& t : tables) {
-		for (const double hz : { 480.0, 6000.0 }) {
+		for (const double hz : { 480.0, 5000.0, 6000.0 }) {
 			for (const bool moving : { false, true }) {
 				CAPTURE(std::string(t.name));
 				CAPTURE(hz);
@@ -219,7 +219,7 @@ TEST_CASE("remove fundamental: under a phase warp and routed FM the render is th
 	REQUIRE(full != nullptr);
 	REQUIRE(without != nullptr);
 	double worst = 0.0, level = 0.0;
-	for (const double hz : { 480.0, 6000.0 }) {
+	for (const double hz : { 480.0, 5000.0, 6000.0 }) {
 		for (const bool moving : { false, true }) {
 			Patch p;
 			p.hz = hz;
@@ -262,7 +262,7 @@ TEST_CASE("remove fundamental: a frame holding only the first harmonic becomes s
 	}
 	const std::shared_ptr<const TableSet> set = TableSet::build(src.data(), 2);
 	REQUIRE(set != nullptr);
-	for (const double hz : { 480.0, 6000.0 }) {
+	for (const double hz : { 480.0, 5000.0, 6000.0 }) {
 		CAPTURE(hz);
 		Patch p;
 		p.set = set.get();
@@ -278,11 +278,11 @@ TEST_CASE("remove fundamental: a frame holding only the first harmonic becomes s
 		CHECK(peak < 1.0e-5); // near silence: the float floor of the subtraction, not an exact zero
 		p.posFrom = p.posTo = 1.0f;
 		const std::vector<float> second = render(p);
-		CHECK(std::abs(amplitudeAt(second, hz * 2) - 0.4 * set->scale()) < 1.0e-3); // the table is scaled as a whole (its peak was above 1)
+		CHECK(std::abs(amplitudeAt(second, hz * 2) - 0.4 * set->scale()) < 2.5e-3); // the table is scaled as a whole (its peak was above 1); the 64-point mip's linear read passes harmonic 2 at 0.997, which is the rest
 		CHECK(amplitudeAt(second, hz) < 1.0e-5);
 		p.posFrom = p.posTo = 0.5f;
 		const std::vector<float> mid = render(p);
-		CHECK(std::abs(amplitudeAt(mid, hz * 2) - 0.2 * set->scale()) < 1.0e-3); // the overtone crossfades as the frames do
+		CHECK(std::abs(amplitudeAt(mid, hz * 2) - 0.2 * set->scale()) < 2.5e-3); // the overtone crossfades as the frames do
 		CHECK(amplitudeAt(mid, hz) < 1.0e-5);
 	}
 }

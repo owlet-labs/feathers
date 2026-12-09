@@ -297,8 +297,8 @@ private:
 	std::array<std::array<std::array<float, kMaxParts>, 2>, kSlots> edgePendP_ {};
 	std::array<std::array<std::array<bool, kMaxParts>, 2>, kSlots> edgeValidP_ {};
 	/// **THE PLAYED-SAMPLE FUNDAMENTAL ESTIMATOR** (Remove Fundamental on a Table slot with a warp that acts): per slot, ear and part, the running sums of the played sample against the master phase's cosine and sine over
-	/// the cycle in progress, the last few cycles' sums, and the estimate in force (what is subtracted). A cycle's estimate takes `rfLags` cycles back by the pitch (one at a low pitch, up to eight when a cycle is a few
-	/// dozen inner samples); the first cycles use a seed (one 64-point projection of the slot's own read). All doubles, plain memory, reset at a note's start.
+	/// the cycle in progress, the last few cycles' sums, and the estimate in force (what is subtracted). The estimate takes as many cycles back as about 1024 inner samples are (one below about 190 Hz, up to
+	/// eight); the first cycles use a seed (one 64-point projection of the slot's own read). All doubles, plain memory, reset at a note's start.
 	static constexpr int kRfRing = 8;
 	struct RfEstimator {
 		double sa = 0.0, sb = 0.0;             ///< sums over the cycle in progress

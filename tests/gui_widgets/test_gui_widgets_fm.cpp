@@ -684,8 +684,23 @@ TEST_CASE("fm card: the Oscillator's stack is a row of three knobs under the pit
 	for (size_t i = 0; i < 3; ++i) {
 		CHECK(card->stackBoxForTest(i)->enabled());
 	}
-	for (const fs::Param p : { fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::Level, fs::Param::Warp1Amount, fs::Param::Warp2Amount }) {
-		CHECK(card->stereoDestinationForTest(static_cast<size_t>(p)) == true); // the shape handles and the warp Amounts follow Level's gate
+	for (const fs::Param p : { fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::Level }) {
+		CHECK(card->stereoDestinationForTest(static_cast<size_t>(p)) == true); // the shape handles follow Level's gate
+	}
+	// A WARP'S AMOUNT IS TWO-EARED ONLY AS A SHAPING WARP: Off and the routed types (PM, AM, RM) take one depth, Bend and the rest of the phase and edge warps an ear each.
+	for (const size_t slot : { size_t { 0 }, size_t { 1 } }) {
+		const fs::Param type = slot == 0 ? fs::Param::Warp1Type : fs::Param::Warp2Type;
+		const fs::Param amount = slot == 0 ? fs::Param::Warp1Amount : fs::Param::Warp2Amount;
+		for (const int t : { 0, 1, 2, 3, 4, 11, 14, 15 }) {
+			f.head.setSource(0, type, static_cast<double>(t));
+			f.head.lane(0)->drain();
+			f.stage.update();
+			card = f.card(0);
+			CAPTURE(slot);
+			CAPTURE(t);
+			CHECK(card->stereoDestinationForTest(static_cast<size_t>(amount)) == (t >= 4));
+		}
+		f.head.setSource(0, type, 0.0);
 	}
 
 	REQUIRE(dynamic_cast<feathers::ui::Knob*>(card->widgetForTest(fs::Param::Level)) != nullptr);

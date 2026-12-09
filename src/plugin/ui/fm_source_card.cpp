@@ -531,8 +531,12 @@ bool FmSourceCard::updateContent() {
 				controlAt(static_cast<size_t>(p)).setStereoAllowed(ears);
 			}
 		}
-		controlAt(warpAt_ + 1).setStereoAllowed(ears);
-		controlAt(warpAt_ + 5).setStereoAllowed(ears);
+		// A WARP'S AMOUNT HAS TWO EARS ONLY AS A SHAPING WARP (a phase or edge warp, rendered once an ear); a routed type (PM, AM, RM) takes ONE depth for both ears, so the gate also asks the slot's type.
+		for (size_t w = 0; w < fsrc::kWarpSlots; ++w) {
+			const int type = static_cast<int>(controlAt(warpAt_ + 4 * w).value());
+			const bool shaping = type > 0 && type < fsrc::kWarpTypeCount && fsrc::kWarpTypes[type].route == fsrc::WarpRoute::Phase;
+			controlAt(warpAt_ + 4 * w + 1).setStereoAllowed(ears && shaping);
+		}
 	}
 	// THE STACK IS PLAYED ONLY PER NOTE: with Poly off the voice plays one part, so the three knobs grey and say so.
 	if (stack_[0] != nullptr && polyAt_ != npos) {

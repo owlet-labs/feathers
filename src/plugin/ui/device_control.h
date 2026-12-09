@@ -107,6 +107,8 @@ public:
 	/// AND WHERE THE ROW DOES NOT LET IT ACT (`Traits::perVoiceRequires`, backlog OP): the device says why.
 	/// A surface's own tooltip for this control (`Modulatable::tooltipOverride`); empty restores the declared one.
 	void setTooltipOverride(std::string text) { tooltipOverride_ = std::move(text); }
+	/// WHETHER THIS SURFACE LETS A STEREO DESTINATION TAKE TWO VALUES (default yes): a card whose place cannot (a lane that is not per note has one voice row) turns the capability off, so no ear dots or stereo glow are drawn for it.
+	void setStereoAllowed(bool allowed) noexcept { stereoAllowed_ = allowed; }
 	const char* tooltipOverride() const override { return tooltipOverride_.empty() ? nullptr : tooltipOverride_.c_str(); }
 	bool hidden() const override { return host_.perVoiceHidden() && backplane::isPolySwitch(*desc_, control_); }
 	/// THE HOST'S REASON FOR REFUSING THE ARMED SOURCE HERE, while one is armed.
@@ -217,6 +219,7 @@ private:
 	const device::Descriptor* desc_ = nullptr;
 	size_t control_ = 0;
 	std::string tooltipOverride_;
+	bool stereoAllowed_ = true;
 	ModState* mod_ = nullptr;
 	EditHistory* history_ = nullptr;
 	bool trigger_ = false;
@@ -297,7 +300,6 @@ private:
 	float before_ = 0.0f;
 	float after_ = 0.0f;
 };
-
 
 /// ONE FIELD OF A DEVICE'S ROW, BEFORE AND AFTER — the unit a compound step is made of.
 struct DeviceFieldChange {

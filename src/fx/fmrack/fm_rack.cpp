@@ -443,7 +443,8 @@ public:
 			gv.setFrequency(hz);
 		}
 		gv.setSplit(split);
-		const bool stereo = right != nullptr && state.width > 0.0f;
+		// THE KERNEL RENDERS TWO EARS while Width is up and through the hangover after it (the ramp that brings them together), so a Width taken to zero meets at the left ear's value instead of stepping to it.
+		const bool stereo = right != nullptr && (state.width > 0.0f || stereoHangover_ > 0);
 		if (split == 0) {
 			gv.renderAdd(left, right, frames, stereo);
 			meterSources(gv);
@@ -647,6 +648,9 @@ public:
 	/// (the slot's level and the master are already in it).
 	void busStage(float* left, float* right, int frames) {
 		flushPending(nullptr, 0);
+		if (state.width <= 0.0f && stereoHangover_ > 0) {
+			stereoHangover_ = std::max(0, stereoHangover_ - frames); // the hangover runs down only once Width is at rest
+		}
 		for (size_t i = 0; i < kLaneCount; ++i) {
 			rack::InnerChain* c = lane(i);
 			if (c == nullptr) {
@@ -679,6 +683,19 @@ public:
 		}
 	}
 
+	/// **WHETHER THE VOICES NEED A RIGHT CHANNEL THIS BLOCK** (`AudioOps::wantsStereoVoices`): while Width is up, and for as long afterwards as the kernel's ramps need to bring the ears together (a width taken to
+	/// zero is ramped over at most `kRampMaxHost` host samples, plus the group of samples a voice renders ahead). A chunk that went mono before the ears had met would step the right ear to the left's value.
+	[[nodiscard]] bool wantsStereo() noexcept {
+		if (!state.enabled) {
+			return false;
+		}
+		if (state.width > 0.0f) {
+			stereoHangover_ = fmx::kRampMaxHost + fmx::kMaxHost;
+			return true;
+		}
+		return stereoHangover_ > 0;
+	}
+
 	[[nodiscard]] size_t pendVoice() const noexcept { return pendVoice_; }
 	[[nodiscard]] long tapped(size_t laneIndex) const noexcept { return laneIndex < kLaneCount ? tapped_[laneIndex] : 0; }
 	void traceVoice(size_t voice, fmx::Probe what, int index, std::vector<float>* out) {
@@ -698,6 +715,8 @@ private:
 	int maxFrames_ = device::kDefaultMaxFrames;
 	double rate_ = 48000.0;
 	std::vector<fmsource::GroupedVoice> joint_;
+	/// HOST SAMPLES OF STEREO STILL OWED AFTER WIDTH WENT TO ZERO (see `wantsStereo`).
+	int stereoHangover_ = 0;
 	std::array<std::vector<float>, kLaneCount> slotL_;
 	std::array<std::vector<float>, kLaneCount> slotR_;
 	/// EACH SLOT'S SUM OVER THE VOICES, for the lane's bus devices (see `beginSlotBuses`).
@@ -861,6 +880,8 @@ const device::AudioOps kAudioOps {
 	        }
 	        return h.state.enabled && any;
         },
+    // WIDTH NEEDS TWO EARS: the host renders the voices in stereo while it is up (and through the hangover after it).
+    .wantsStereoVoices = [](void* storage) { return at(storage).wantsStereo(); },
 };
 
 //--------------------------------------------------------------------------------------------------//

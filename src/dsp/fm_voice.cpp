@@ -271,21 +271,25 @@ void Voice::renderSplitMono(float* mix, float* const slotOut[kSlots], int n) {
 	render(mix, nullptr, n, false, true);
 }
 
-void Voice::renderSplitStereo(float* left, float* right, float* const slotLeft[kSlots], float* const slotRight[kSlots], int n) {
-	if (rightStale_) {
-		decR_ = decL_;
-		rightStale_ = false;
+/// THE RIGHT EAR'S HISTORY IS THE LEFT'S until a stereo call has run: every right decimator, the voice's and each kept-apart slot's, takes the left one's state, so a call that turns stereo mid-note starts the right ear where the left stands and steps nothing.
+void Voice::adoptLeftHistory() {
+	if (!rightStale_) {
+		return;
 	}
+	static_assert(std::is_trivially_copyable_v<Halfband4x>, "the right ear adopts the left's decimator by copying its state");
+	decR_ = decL_;
+	decSlotR_ = decSlotL_;
+	rightStale_ = false;
+}
+
+void Voice::renderSplitStereo(float* left, float* right, float* const slotLeft[kSlots], float* const slotRight[kSlots], int n) {
+	adoptLeftHistory();
 	setSplitOutputs(slotLeft, slotRight);
 	render(left, right, n, true, true);
 }
 
 void Voice::renderStereo(float* left, float* right, int n) {
-	if (rightStale_) {
-		static_assert(std::is_trivially_copyable_v<Halfband4x>, "the right ear adopts the left's decimator by copying its state");
-		decR_ = decL_;
-		rightStale_ = false;
-	}
+	adoptLeftHistory();
 	render(left, right, n, true);
 }
 
@@ -300,11 +304,10 @@ void Voice::render(float* left, float* right, int n, bool stereo, bool split) {
 bool Voice::beginCall(float* left, float* right, int n, bool stereo, bool split) {
 	call_.active = false;
 	// The right ear's history is the left's until a stereo call has run (the same step the entry points above take; a second time it does nothing).
-	if (stereo && rightStale_) {
-		decR_ = decL_;
-		rightStale_ = false;
+	if (stereo) {
+		adoptLeftHistory();
 	}
-	else if (!stereo) {
+	else {
 		rightStale_ = true;
 	}
 	const uint8_t splitMask = split ? splitMask_ : static_cast<uint8_t>(0);

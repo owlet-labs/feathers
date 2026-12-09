@@ -406,6 +406,54 @@ TEST_CASE("per voice, a per-voice source and a pair add up in each ear") {
 	}
 }
 
+TEST_CASE("the voice's row has a right ear beside the left: each control's own, the left for a control no stereo route reaches, and null while no route reaches the slot") {
+	namespace nx = mod::noteexpr;
+	RackEngine e { kAxes, hostCatalogue() };
+	e.setVoices(2);
+	e.prepare(48000.0, 4096);
+	const size_t tool = addUnitSplit(e);
+	const size_t nxs = e.addDevice(nx::kTraits.tag);
+	const size_t f = e.addDevice(flt::kTraits.tag);
+	const size_t other = e.addDevice(flt::kTraits.tag);
+	const size_t cutoff = static_cast<size_t>(flt::Param::Cutoff);
+	const size_t res = static_cast<size_t>(flt::Param::Resonance);
+	e.setField(f, static_cast<size_t>(flt::Param::Poly), 1.0f);
+	e.setRouteAmount(test::outputOf(e, nxs, 0), test::controlOf(e, f, cutoff), 0.5f);
+	e.setRouteAmount(test::outputOf(e, tool, static_cast<size_t>(st::Output::Split)), test::controlOf(e, f, cutoff), 0.1f);
+	e.writeOutputForVoice(test::idAt(e, nxs), 0, 0, 1.0f);
+	e.writeOutputForVoice(test::idAt(e, nxs), 0, 1, 0.0f);
+	block(e);
+	const device::ParamDesc& p = flt::kDescriptor.params[cutoff];
+	const double base = e.fieldAt(f, cutoff);
+	const double span = device::routeSpanOf(p);
+	for (const auto& [voice, pressure] : { std::pair<size_t, double> { 0, 1.0 }, { 1, 0.0 } }) {
+		CAPTURE(voice);
+		const auto wantL = static_cast<float>(device::withRouteOffset(p, base, 0.5 * pressure * span + 0.1 * 1.0 * span));
+		const auto wantR = static_cast<float>(device::withRouteOffset(p, base, 0.5 * pressure * span + 0.1 * -1.0 * span));
+		size_t count = 0;
+		const float* left = e.voiceRow(f, voice, &count);
+		REQUIRE(left != nullptr);
+		const float leftCutoff = left[cutoff];
+		const float leftRes = left[res];
+		size_t countR = 0;
+		device::ControlMask live;
+		const float* right = e.voiceRowR(f, voice, &countR, &live);
+		REQUIRE(right != nullptr);
+		CHECK(countR == count);
+		CHECK(leftCutoff == wantL);
+		CHECK(right[cutoff] == wantR);
+		CHECK(right[res] == leftRes); // a control no stereo route reaches is its left
+		CHECK(live.test(cutoff));
+		CHECK_FALSE(live.test(res));
+		CHECK(wantL != wantR); // NOT VACUOUS
+	}
+	// A SLOT NO STEREO ROUTE REACHES has no right row, and asking costs no right-ear pass.
+	const auto passes = e.rightPassesForTest();
+	size_t count = 0;
+	CHECK(e.voiceRowR(other, 0, &count) == nullptr);
+	CHECK(e.rightPassesForTest() == passes);
+}
+
 TEST_CASE("the filter is handed both ears: its target carries the right ear for exactly the stereo-live controls") {
 	RackEngine e { kAxes, hostCatalogue() };
 	e.prepare(48000.0, 4096);

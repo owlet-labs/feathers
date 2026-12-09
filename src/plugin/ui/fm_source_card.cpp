@@ -35,7 +35,72 @@ namespace wt = fx::wavetable;
 constexpr std::array<fsrc::Param, 4> kPitch { fsrc::Param::PitchOct, fsrc::Param::PitchSemi, fsrc::Param::Coarse, fsrc::Param::Fine };
 constexpr std::array<wt::Param, 4> kTablePitch { wt::Param::PitchOct, wt::Param::PitchSemi, wt::Param::Coarse, wt::Param::Fine };
 constexpr std::array<const char*, 4> kPitchLabels { "Oct", "Semi", "Coarse", "Fine" };
+
+/// A STAND-IN for a control whose key does not exist yet, drawn as the control will look (a value cell, a chip or a knob), so a layout can be looked at before it is built. Test-only: nothing in the editor makes one.
+constexpr uint32_t kScopeInner = 0xff10080f;
+class MockCell : public visage::Frame {
+public:
+	enum class Look { Box, Chip, Knob };
+	MockCell(Look look, std::string label, std::string value) : look_(look), label_(std::move(label)), value_(std::move(value)) {}
+	void draw(visage::Canvas& canvas) override {
+		const float w = width(), h = height();
+		if (look_ == Look::Knob) {
+			const float d = FmSourceCard::kKnobDiameter;
+			canvas.setColor(withAlpha(kMuted, 0.5f));
+			canvas.circle((w - d) * 0.5f, 0.0f, d);
+			canvas.setColor(kScopeInner);
+			canvas.circle((w - d) * 0.5f + 2.0f, 2.0f, d - 4.0f);
+			canvas.setColor(kAccent);
+			canvas.fill(w * 0.5f - 1.0f, 2.0f, 2.0f, d * 0.35f);
+			canvas.setColor(kMuted);
+			canvas.text(label_, font(kKnobLabelSize), visage::Font::kCenter, 0.0f, d + 2.0f, w, 12.0f);
+			canvas.setColor(kInk);
+			canvas.text(value_, font(kKnobReadoutSize), visage::Font::kCenter, 0.0f, d + 13.0f, w, 12.0f);
+			return;
+		}
+		canvas.setColor(look_ == Look::Chip ? kSurface : withAlpha(kSurface, 0.6f));
+		canvas.roundedRectangle(0.0f, 0.0f, w, h, 4.0f);
+		canvas.setColor(withAlpha(kMuted, 0.4f));
+		canvas.roundedRectangleBorder(0.0f, 0.0f, w, h, 4.0f, 1.0f);
+		if (look_ == Look::Chip) {
+			canvas.setColor(kInk);
+			canvas.text(label_, font(kKnobReadoutSize), visage::Font::kCenter, 0.0f, 0.0f, w, h);
+		}
+		else {
+			canvas.setColor(kMuted);
+			canvas.text(label_, font(kKnobLabelSize), visage::Font::kCenter, 0.0f, 2.0f, w, 10.0f);
+			canvas.setColor(kInk);
+			canvas.text(value_, font(kKnobReadoutSize), visage::Font::kCenter, 0.0f, 12.0f, w, h - 12.0f);
+		}
+	}
+
+private:
+	Look look_;
+	std::string label_, value_;
+};
 } // namespace
+
+/// TEST ONLY: the proposed layout of the Wavetable card with stand-ins for what has no key yet (Num, Den, Remove fundamental, Frame normalize, and the stack row), for a capture.
+void FmSourceCard::mockForTest() {
+	if (mock_) {
+		return;
+	}
+	mock_ = true;
+	const auto make = [&](MockCell::Look look, const char* label, const char* value) {
+		mocks_.push_back(std::make_unique<MockCell>(look, label, value));
+		addChild(mocks_.back().get());
+	};
+	if (ratio_[0] == nullptr) {
+		make(MockCell::Look::Box, "Num", "1");
+		make(MockCell::Look::Box, "Den", "1");
+	}
+	make(MockCell::Look::Chip, "Remove fund.", "");
+	make(MockCell::Look::Chip, "Normalize", "");
+	make(MockCell::Look::Knob, "Stack", "1");
+	make(MockCell::Look::Knob, "Detune", "+0.0 cents");
+	make(MockCell::Look::Knob, "Spread", "0.0 %");
+	layOut();
+}
 
 FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry, DeviceInstanceId id, Notifier* notifier)
     : host_(host), device_(id), notifier_(notifier) {
@@ -342,6 +407,26 @@ void FmSourceCard::layOut() {
 			for (size_t i = 0; i < ratio_.size(); ++i) {
 				if (ratio_[i] != nullptr) {
 					ratio_[i]->setBounds(left + static_cast<float>(i) * (quarter + kBoxGap), row + kBoxHeight + kBoxGap, quarter, kBoxHeight);
+				}
+			}
+			// THE STAND-INS: one row of four cells (Num, Den, then the two chips), and under it the stack's three knobs.
+			if (mock_) {
+				const size_t cells = ratio_[0] != nullptr ? 2 : 4; // Num and Den stand in first when the real boxes are not there, then the two chips
+				size_t at = 0;
+				size_t cell = ratio_[0] != nullptr ? 2 : 0;
+				for (size_t m = 0; m < mocks_.size(); ++m) {
+					if (m < cells) {
+						const float x = left + static_cast<float>(cell) * (quarter + kBoxGap);
+						mocks_[m]->setBounds(x, row + kBoxHeight + kBoxGap, quarter, kBoxHeight);
+						mocks_[m]->setVisible(open);
+						++cell;
+					}
+					else {
+						const float third = rowWidth / 3.0f;
+						mocks_[m]->setBounds(left + static_cast<float>(at) * third, row + 2.0f * (kBoxHeight + kBoxGap), third, kCellHeight);
+						mocks_[m]->setVisible(open);
+						++at;
+					}
 				}
 			}
 		}

@@ -941,7 +941,9 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 		float position = 0.4f;
 	};
 	const int imported = feathers::fx::wavetable::kImportedTable;
-	const std::array<Shot, 13> shots { {
+	const std::array<Shot, 15> shots { {
+	    { "fm_stage_table_mock", 866, 600, 0, { 1, 1, 2, 3 }, 0, 8, 0.3f },
+	    { "fm_stage_table_mock_narrow", 375, 600, 0, { 1, 1, 2, 3 }, 0, 8, 0.3f },
 	    { "fm_stage_table", 866, 534, 0, { 1, 1, 2, 3 }, 0, 5 },
 	    { "fm_stage_table_narrow", 375, 538, 0, { 1, 1, 2, 3 }, 0, 5 },
 	    { "fm_stage_table_shapes", 866, 534, 0, { 1, 1, 2, 3 }, 0, 0, 0.55f },
@@ -1026,6 +1028,15 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 		}
 		stage.selectSlotForTest(s.front);
 		stage.update();
+		if (std::string(s.name).find("_mock") != std::string::npos) {
+			auto* mockCard = dynamic_cast<feathers::ui::FmSourceCard*>(stage.columnForTest(0)->cardOf(tableId));
+			REQUIRE(mockCard != nullptr);
+			mockCard->mockForTest();
+			stage.columnForTest(0)->resized();
+			stage.update();
+			// THE MOCK ONLY: the lane sized the card before the stand-ins existed, so grow it by the stack row's labels.
+			mockCard->setBounds(mockCard->x(), mockCard->y(), mockCard->width(), mockCard->height() + 36.0f);
+		}
 		if (s.mod > 0 && tableId != kNoInstance) {
 			rack::InnerChain* lane = fr::laneOf(head.storage, 0);
 			lane->prepare(48000.0, 512);

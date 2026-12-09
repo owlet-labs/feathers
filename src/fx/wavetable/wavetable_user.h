@@ -106,6 +106,9 @@ ImportResult importWavBytes(void* storage, const uint8_t* data, size_t bytes, co
 [[nodiscard]] bool hasImported(const void* storage);
 /// The imported table itself, for a picture of it, or null. Read it at once and keep no pointer: the next import or clear frees it.
 [[nodiscard]] const TableSet* importedSet(const void* storage);
+/// THE SAME TABLE, HELD: a copy of the owner's reference, for an editor that draws it and cannot know when the next import comes. MESSAGE THREAD. The set stays readable until this pointer is let go, whatever is
+/// imported or cleared meanwhile, and is freed on the message thread when the last holder lets go. The audio road reads the set through the raw pointer `running()` and never touches a reference count.
+[[nodiscard]] std::shared_ptr<const TableSet> importedSetHeld(const void* storage);
 void clearImported(void* storage);
 /// WHY "Imported" WOULD BE SILENT, for the card: "" when the table is there, else a sentence (nothing imported yet, or the saved table could not be read).
 [[nodiscard]] std::string unavailableReason(const void* storage);

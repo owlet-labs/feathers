@@ -710,3 +710,37 @@ TEST_CASE("import: a duplicate of the device carries the table") {
 	CHECK(std::string(wtd::importedName(copy)) == "dup");
 	CHECK(*wtd::importedSourceForTest(copy) == *wtd::importedSourceForTest(dev));
 }
+
+TEST_CASE("import: a held set outlives a replacing import and a clear, reads what it read, and is the last owner when the owner lets go") {
+	Holder h;
+	h.seat(0, importedSettings(0.3f));
+	void* dev = h.deviceStorage(0);
+	const std::vector<float> a = [] { std::vector<float> v(2048 * 3); const auto s = signal(3, 0.0); for (size_t i = 0; i < v.size(); ++i) { v[i] = static_cast<float>(s[i]); } return v; }();
+	const std::vector<float> b = [] { std::vector<float> v(2048 * 2); const auto s = signal(2, 0.0, 0.6); for (size_t i = 0; i < v.size(); ++i) { v[i] = static_cast<float>(s[(i * 7) % s.size()]); } return v; }();
+	REQUIRE(wtd::importFrames(dev, a.data(), 3, "a").ok);
+	const std::shared_ptr<const feathers::TableSet> held = wtd::importedSetHeld(dev);
+	REQUIRE(held != nullptr);
+	CHECK(held.get() == wtd::importedSet(dev));
+	CHECK(held.use_count() >= 2); // the owner's and ours: a real shared reference, not an alias
+	std::vector<float> before;
+	for (int f = 0; f < held->frames(); ++f) {
+		for (int i = 0; i < 64; ++i) {
+			before.push_back(held->row(f, 3)[i * 16]);
+		}
+	}
+	const long freed0 = wtd::UserSlot::freedForTest();
+	REQUIRE(wtd::importFrames(dev, b.data(), 2, "b").ok); // replaces it: the owner's record of A is freed, A's set is not
+	wtd::clearImported(dev);
+	CHECK(wtd::UserSlot::freedForTest() > freed0); // the owner let go
+	CHECK(held.use_count() == 1);                  // we are the last owner of a set that is still whole
+	CHECK(held->frames() == 3);
+	std::vector<float> after;
+	for (int f = 0; f < held->frames(); ++f) {
+		for (int i = 0; i < 64; ++i) {
+			after.push_back(held->row(f, 3)[i * 16]);
+		}
+	}
+	CHECK(after == before);
+	CHECK(std::any_of(before.begin(), before.end(), [](float v) { return v != 0.0f; }));
+	CHECK(wtd::importedSetHeld(dev) == nullptr); // cleared: nothing to hold now
+}

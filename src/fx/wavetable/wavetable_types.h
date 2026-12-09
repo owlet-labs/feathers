@@ -130,7 +130,7 @@ inline constexpr device::ParamDesc kParamDescs[] = {
      .unit = device::Unit::Choice, .names = kOffOnNames, .modulatable = true, .tooltip = "Whether the wavetable sounds"},
     {.key = "wt_level", .name = "Wavetable Level", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = false,
      .unit = device::Unit::Percent, .names = {}, .modulatable = true,
-     .tooltip = "How loud the wavetable is in what it adds (linear gain). At 0 nothing is added."},
+     .tooltip = "How loud the wavetable is in what it adds (linear gain). At 0 nothing is added.", .stereo = true},
     {.key = "wt_pitch_oct", .name = "Wavetable Octave Shift", .min = -kPitchOctMax, .max = kPitchOctMax, .def = 0.0, .stepped = true,
      .unit = device::Unit::Number, .names = {}, .modulatable = true,
      .tooltip = "The wavetable's pitch against the note in whole octaves. It adds to the semitones, Coarse and Fine: 12 semitones per octave.",

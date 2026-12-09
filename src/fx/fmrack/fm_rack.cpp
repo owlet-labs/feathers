@@ -322,6 +322,33 @@ public:
 
 	/// **THE ROW OF A LANE'S FIRST OSCILLATOR FOR `voice`, AS THE LANE'S ENGINE RESOLVES IT** — knob, modulation and switch together, which the device instance's own copy does not carry. A source of the strip is heard per voice; a
 	/// modulator inside the lane at the lane's one value (`RackEngine::voiceRow`). False for a lane with no oscillator (that slot is Off).
+	/// THE RIGHT EAR OF THE LANE OSCILLATOR'S LEVEL for `voice`, when a stereo route reaches it: `levelControl` is the Level's place in the device's row. Nothing is asked of the engine while no stereo route reaches the slot.
+	void rightLevel(size_t laneIndex, size_t at, size_t voice, size_t levelControl, fmx::SlotControls& slot) {
+		size_t countR = 0;
+		device::ControlMask live;
+		const float* right = lane(laneIndex)->engine().voiceRowR(at, voice, &countR, &live);
+		if (right != nullptr && live.test(levelControl) && levelControl < countR) {
+			slot.levelRight = std::clamp(right[levelControl], 0.0f, 1.0f);
+		}
+	}
+
+	/// WHETHER ANY LANE OSCILLATOR'S LEVEL HAS A RIGHT EAR OF ITS OWN this block (a stereo route reaches it), as the lane's engine settled it at its drain.
+	[[nodiscard]] bool levelStereoLive() const {
+		for (size_t i = 0; i < kLaneCount; ++i) {
+			const size_t at = sourceSlot(i);
+			if (at == rack::RackEngine::kNoSlot || lane(i) == nullptr) {
+				continue;
+			}
+			const rack::Slot& held = lane(i)->engine().slotAtLane(at);
+			const device::Descriptor* d = held.desc.load(std::memory_order_acquire);
+			const size_t level = isWavetable(d) ? static_cast<size_t>(wavetable::Param::Level) : static_cast<size_t>(fmsource::Param::Level);
+			if (held.stereoLive.test(level)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	[[nodiscard]] bool sourceControls(size_t laneIndex, size_t voice, fmx::Controls& c) {
 		const size_t at = sourceSlot(laneIndex);
 		if (at == rack::RackEngine::kNoSlot) {
@@ -343,6 +370,7 @@ public:
 			}
 			const rack::Slot& held = lane(laneIndex)->engine().slotAtLane(at);
 			c.slot[laneIndex] = wavetable::slotControlsOf(s, held.storage != nullptr ? wavetable::adoptedTable(held.storage.get()) : nullptr);
+			rightLevel(laneIndex, at, voice, static_cast<size_t>(wavetable::Param::Level), c.slot[laneIndex]);
 			if (!s.poly) {
 				c.slot[laneIndex].parts = 1; // Poly off plays no stack
 			}
@@ -357,6 +385,7 @@ public:
 			return false;
 		}
 		c.slot[laneIndex] = fmsource::slotControlsOf(s);
+		rightLevel(laneIndex, at, voice, static_cast<size_t>(fmsource::Param::Level), c.slot[laneIndex]);
 		if (!s.poly) {
 			c.slot[laneIndex].parts = 1; // Poly off plays no stack
 		}
@@ -506,7 +535,7 @@ public:
 		}
 		gv.setSplit(split);
 		// THE KERNEL RENDERS TWO EARS while Width is up and through the hangover after it (the ramp that brings them together), so a Width taken to zero meets at the left ear's value instead of stepping to it.
-		const bool stereo = right != nullptr && (state.width > 0.0f || stackWide_ || stereoHangover_ > 0);
+		const bool stereo = right != nullptr && (state.width > 0.0f || stackWide_ || stereoNeeded_ || stereoHangover_ > 0);
 		if (split == 0) {
 			gv.renderAdd(left, right, frames, stereo);
 			meterSources(gv);
@@ -710,7 +739,7 @@ public:
 	/// (the slot's level and the master are already in it).
 	void busStage(float* left, float* right, int frames) {
 		flushPending(nullptr, 0);
-		if (state.width <= 0.0f && !stackWide_ && stereoHangover_ > 0) {
+		if (state.width <= 0.0f && !stackWide_ && !stereoNeeded_ && stereoHangover_ > 0) {
 			stereoHangover_ = std::max(0, stereoHangover_ - frames); // the hangover runs down only once Width is at rest
 		}
 		for (size_t i = 0; i < kLaneCount; ++i) {
@@ -749,10 +778,13 @@ public:
 	/// zero is ramped over at most `kRampMaxHost` host samples, plus the group of samples a voice renders ahead). A chunk that went mono before the ears had met would step the right ear to the left's value.
 	[[nodiscard]] bool wantsStereo() noexcept {
 		if (!state.enabled) {
+			stereoNeeded_ = false;
 			return false;
 		}
-		// A STACK SPREAD IS A STEREO SOURCE TOO: a lane with more than one part whose Spread is up (or can be taken up per voice by a route) needs the right channel, and its ramps the same hangover.
-		if (state.width > 0.0f || stackWide_) {
+		// A STACK SPREAD IS A STEREO SOURCE TOO: a lane with more than one part whose Spread is up (or can be taken up per voice by a route) needs the right channel, and its ramps the same hangover. So does a stereo route
+		// into a lane oscillator's Level: its ears are at different levels.
+		stereoNeeded_ = state.width > 0.0f || stackWide_ || levelStereoLive();
+		if (stereoNeeded_) {
 			stereoHangover_ = fmx::kRampMaxHost + fmx::kMaxHost;
 			return true;
 		}
@@ -780,6 +812,8 @@ private:
 	std::vector<fmsource::GroupedVoice> joint_;
 	/// HOST SAMPLES OF STEREO STILL OWED AFTER WIDTH WENT TO ZERO (see `wantsStereo`).
 	int stereoHangover_ = 0;
+	/// WHETHER THE LAST `wantsStereo` FOUND A REASON FOR TWO EARS BESIDE WIDTH AND THE STACK'S SPREAD (a stereo route into a lane oscillator's Level counts).
+	bool stereoNeeded_ = false;
 	/// WHETHER ANY LANE'S STACK MAY BE HEARD IN STEREO this block, and the parts a note costs across the lanes (see `refreshStacks`): written at the drain, read by the voices and by the synth's note limit.
 	bool stackWide_ = false;
 	std::atomic<int> partsPerNote_ { 1 };

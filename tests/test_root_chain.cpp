@@ -25,6 +25,8 @@
 #include "fx/eq/eq_types.h"
 #include "fx/filter/filter_types.h"
 #include "fx/harm/harm_types.h"
+#include "fx/wavetable/wavetable_types.h"
+#include "mod/stereo/stereo_types.h"
 #include "dsp/fm_voice.h"
 #include "mod/dahdsr/dahdsr_types.h"
 #include "mod/follower/follower_types.h"
@@ -51,6 +53,7 @@
 #include <array>
 #include <complex>
 #include <functional>
+#include <memory>
 #include <string>
 #include <cstdint>
 #include <cmath>
@@ -439,6 +442,14 @@ struct Road {
 	std::vector<std::pair<int, float>> widthAt; // Width changes at host frames (a multiple of `block`), through the holder's own control
 	std::vector<const char*> outerTags; // devices added to the main FX lane after the holder, each set Poly on where it has the control
 	int countFrom = -1; // from this host frame the renders are counted for audio-thread allocations (`Heard::allocs`), -1 never
+	bool wtB = false; // lane B's oscillator is a Wavetable (its Level `bLevel`), with the pair road's A hearing it as PM
+	float bLevel = 0.6f; // the Wavetable's Level in lane B
+	float aLevel = 1.0f; // lane A's level (pair road)
+	float bOscLevel = 0.0f; // the pair road's lane B Oscillator's level (silent by default: a modulator)
+	bool splitInB = false; // a Stereo tool in lane B, its Split routed to the Wavetable's Level at `splitAmount`
+	float splitAmount = 0.0f;
+	std::vector<std::pair<int, float>> splitAt; // the route's amount set at host frames (a multiple of `block`); 0 takes the route away
+	bool reload = false; // the road is saved before it plays, and played from a fresh bridge and synth that loaded the save
 	bool fourSlots = false; // all four oscillators sound, with routes between them, and Width up
 	std::vector<int> notes { 57 };
 	int eqLanes = 0; // bit i: a flat EQ after oscillator i's source
@@ -535,9 +546,9 @@ Heard throughTheSynth(const Road& road) {
 		lane[3].level = 0.3f;
 		if (road.pair) {
 			lane = {};
-			lane[0].level = 1.0f;
+			lane[0].level = road.aLevel;
 			lane[1].coarse = 12.0f;
-			lane[1].level = 0.0f;
+			lane[1].level = road.bOscLevel;
 			lane[1].phase = road.bPhase;
 			lane[2].enabled = false;
 			lane[3].enabled = false;
@@ -573,6 +584,39 @@ Heard throughTheSynth(const Road& road) {
 		bridge.setDeviceControl(head, static_cast<size_t>(fr::Param::Width), road.width);
 		bridge.setDeviceControl(head, static_cast<size_t>(fr::Param::Master), road.master);
 		(void)publishEditorLanes(bridge, params, synth); // the holder's own controls reach the synth through this publish
+	}
+	// LANE B'S OSCILLATOR AS A WAVETABLE, with a Stereo tool whose Split is routed to its Level: the Level then has two ears (one pair of values, +i and -i of the route's share).
+	rack::RackBridge* laneB = nullptr;
+	DeviceInstanceId wtId = kNoInstance, splitTool = kNoInstance;
+	if (road.wtB) {
+		laneB = fr::laneOf(surface, 1)->bridge();
+		laneB->removeDevice(laneB->deviceAtPosition(0));
+		laneB->drain();
+		wtId = laneB->addDevice(fx::wavetable::kTraits.tag);
+		REQUIRE(wtId != kNoInstance);
+		laneB->setField(wtId, static_cast<size_t>(fx::wavetable::Param::Level), road.bLevel);
+		laneB->drain();
+		if (road.splitInB) {
+			splitTool = laneB->addDevice(mod::stereo::kTraits.tag);
+			REQUIRE(splitTool != kNoInstance);
+			laneB->setField(splitTool, static_cast<size_t>(mod::stereo::Param::In), 1.0f);
+			laneB->drain();
+			laneB->setRouteAmount(backplane::Source::output(splitTool, static_cast<size_t>(mod::stereo::Output::Split)), backplane::Destination::control(wtId, static_cast<size_t>(fx::wavetable::Param::Level)), road.splitAmount);
+			laneB->drain();
+		}
+		(void)publishEditorLanes(bridge, params, synth);
+	}
+	else if (road.splitInB) {
+		// THE OSCILLATOR'S OWN LEVEL, when its descriptor says it takes two ears: the same tool and route, on lane B's Oscillator.
+		laneB = fr::laneOf(surface, 1)->bridge();
+		wtId = laneB->deviceAtPosition(0);
+		splitTool = laneB->addDevice(mod::stereo::kTraits.tag);
+		REQUIRE(splitTool != kNoInstance);
+		laneB->setField(splitTool, static_cast<size_t>(mod::stereo::Param::In), 1.0f);
+		laneB->drain();
+		laneB->setRouteAmount(backplane::Source::output(splitTool, static_cast<size_t>(mod::stereo::Output::Split)), backplane::Destination::control(wtId, static_cast<size_t>(fsrc::Param::Level)), road.splitAmount);
+		laneB->drain();
+		(void)publishEditorLanes(bridge, params, synth);
 	}
 	if (road.allOff) {
 		for (size_t i = 0; i < 4; ++i) {
@@ -668,6 +712,31 @@ Heard throughTheSynth(const Road& road) {
 		}
 		lane->drain();
 	}
+	// A SAVED ROAD PLAYS FROM WHAT A FRESH BRIDGE AND SYNTH LOAD FROM THE SAVE: the whole chain record, with the holder's body (its lanes' devices, routes and fields).
+	std::unique_ptr<ParamSet> params2;
+	std::unique_ptr<ParamBridge> bridge2;
+	std::unique_ptr<Synth> synth2;
+	if (road.reload) {
+		MemoryStream stream;
+		clap_ostream saved = stream.out();
+		REQUIRE(saveChainsBlock(&saved, bridge.chainsPatch()));
+		params2 = std::make_unique<ParamSet>();
+		synth2 = std::make_unique<Synth>(*params2);
+		synth2->activate(road.rate, 4096);
+		params2->setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm));
+		params2->setBase(static_cast<clap_id>(ParamId::Level), 1.0);
+		params2->setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
+		params2->setBase(static_cast<clap_id>(ParamId::VoiceCount), 16.0);
+		bridge2 = std::make_unique<ParamBridge>();
+		clap_istream in = stream.in();
+		rack::RackPatch patch;
+		bool present = false;
+		REQUIRE(loadChainsBlock(&in, &patch, &present));
+		(void)bridge2->restoreChains(patch);
+		(void)synth2->provisionDevices(bridge2->chainState(), bridge2->publishedChains().sequence(), &bridge2->fxBodies());
+		(void)publishEditorLanes(*bridge2, *params2, *synth2);
+	}
+	Synth& live = synth2 ? *synth2 : synth;
 	Heard out;
 	std::vector<float> l(static_cast<size_t>(road.block)), r(static_cast<size_t>(road.block));
 	const auto render = [&](int frames) {
@@ -677,6 +746,13 @@ Heard throughTheSynth(const Road& road) {
 			for (const auto& [when, w] : road.widthAt) {
 				if (when == frame) {
 					bridge.setDeviceControl(head, static_cast<size_t>(fr::Param::Width), w);
+					(void)publishEditorLanes(bridge, params, synth);
+				}
+			}
+			for (const auto& [when, amount] : road.splitAt) {
+				if (when == frame && laneB != nullptr && splitTool != kNoInstance) {
+					laneB->setRouteAmount(backplane::Source::output(splitTool, static_cast<size_t>(mod::stereo::Output::Split)), backplane::Destination::control(wtId, road.wtB ? static_cast<size_t>(fx::wavetable::Param::Level) : static_cast<size_t>(fsrc::Param::Level)), amount);
+					laneB->drain();
 					(void)publishEditorLanes(bridge, params, synth);
 				}
 			}
@@ -692,25 +768,25 @@ Heard throughTheSynth(const Road& road) {
 			}
 			for (const auto& [when, key] : road.noteAt) {
 				if (when == frame) {
-					synth.noteOn(0, static_cast<int16_t>(key), key, 1.0);
+					live.noteOn(0, static_cast<int16_t>(key), key, 1.0);
 				}
 			}
 			const long before = gAudioAllocs.load();
 			gAudio = road.countFrom >= 0 && frame >= road.countFrom;
-			synth.render(l.data(), r.data(), n);
+			live.render(l.data(), r.data(), n);
 			gAudio = false;
 			out.allocs += gAudioAllocs.load() - before;
-			out.stereoChunk.push_back(synth.lastChunkStereoForTest() ? 1 : 0);
+			out.stereoChunk.push_back(live.lastChunkStereoForTest() ? 1 : 0);
 			out.left.insert(out.left.end(), l.begin(), l.begin() + n);
 			out.right.insert(out.right.end(), r.begin(), r.begin() + n);
 		}
 	};
 	for (const int key : road.notes) {
-		synth.noteOn(0, static_cast<int16_t>(key), key, 1.0);
+		live.noteOn(0, static_cast<int16_t>(key), key, 1.0);
 	}
 	render(road.held);
 	if (road.sounding != nullptr) {
-		*road.sounding = synth.soundingVoiceCount();
+		*road.sounding = live.soundingVoiceCount();
 	}
 	if (road.routeTo != 0) {
 		rack::InnerChain* chain = fr::laneOf(surface, 0);
@@ -722,7 +798,7 @@ Heard throughTheSynth(const Road& road) {
 		}
 	}
 	for (const int key : road.notes) {
-		synth.noteOff(0, static_cast<int16_t>(key), key, 1.0);
+		live.noteOff(0, static_cast<int16_t>(key), key, 1.0);
 	}
 	render(road.released);
 	return out;
@@ -2619,4 +2695,197 @@ TEST_CASE("fm stack: raising a lane's Count from 1 to 8 with sixteen notes held 
 	const auto e = [&](int key, size_t from) { return toneEnergy(h.left, from, 8192, keyHz(key)); };
 	CHECK(e(40, 40960) < 0.01 * e(40, 16384));
 	CHECK(e(70, 40960) > 0.1 * e(70, 16384));
+}
+
+//------------------------------------------------------------------------------------------------//
+// STEREO LEVEL: a stereo route into an FM oscillator's Level gives the two ears their own levels.    //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+/// THE PAIR ROAD with lane B a Wavetable at Level `base` (the modulator of A, and in the mix), a Stereo tool in the lane whose Split is routed to that Level at `amount`.
+Road levelRoad(float amount, float base = 0.6f) {
+	Road r = pairRoad(0.0f);
+	r.wtB = true;
+	r.bLevel = base;
+	r.splitInB = true;
+	r.splitAmount = amount;
+	return r;
+}
+
+/// THE TWO LEVELS THE ROUTE GIVES (the Split's unit pair, +1 left and -1 right), by the device SDK's own landing rule: base plus amount times the source times the control's span.
+std::pair<float, float> earLevels(float base, float amount) {
+	const device::ParamDesc& p = fx::wavetable::kDescriptor.params[static_cast<size_t>(fx::wavetable::Param::Level)];
+	const double span = device::routeSpanOf(p);
+	return { static_cast<float>(device::withRouteOffset(p, static_cast<double>(base), static_cast<double>(amount) * 1.0 * span)),
+	         static_cast<float>(device::withRouteOffset(p, static_cast<double>(base), static_cast<double>(amount) * -1.0 * span)) };
+}
+
+/// THE WAVETABLE B ALONE at level 1, A silent: what lane B puts in the mix per unit of level.
+Heard unitB(int eqLanes = 0) {
+	Road r = levelRoad(0.0f, 1.0f);
+	r.splitInB = false;
+	r.aLevel = 0.0f;
+	r.eqLanes = eqLanes;
+	return throughTheSynth(r);
+}
+
+} // namespace
+
+TEST_CASE("stereo level: a stereo route into the Wavetable's Level gives each ear its own level — L and R are the renders at the two resolved levels, restated — and the chunk is stereo") {
+	const auto [wantL, wantR] = earLevels(0.6f, 0.3f);
+	REQUIRE(wantL > wantR);
+	const Heard h = throughTheSynth(levelRoad(0.3f));
+	Road staticL = levelRoad(0.0f, wantL);
+	staticL.splitInB = false;
+	Road staticR = levelRoad(0.0f, wantR);
+	staticR.splitInB = false;
+	const Heard refL = throughTheSynth(staticL);
+	const Heard refR = throughTheSynth(staticR);
+	const double peak = peakOf(h.left, 2048);
+	REQUIRE(peak > 0.05);
+	MESSAGE("levels " << wantL << " / " << wantR << ": max|L - render(L level)| " << maxDiff(h.left, refL.left) << ", max|R - render(R level)| " << maxDiff(h.right, refR.left) << ", max|L-R| " << maxDiff(h.left, h.right));
+	CHECK(maxDiff(h.left, refL.left) <= 1.0e-6 * peak);
+	CHECK(maxDiff(h.right, refR.left) <= 1.0e-6 * peak);
+	CHECK(maxDiff(h.left, h.right, 2048) > 0.05 * peak); // NOT VACUOUS: the ears differ
+	CHECK(countTrue(h.stereoChunk, 0, h.stereoChunk.size()) == h.stereoChunk.size());
+}
+
+TEST_CASE("stereo level: the receiver of that lane is unchanged — what moves between two routes is the Wavetable's own share of the mix, in each ear") {
+	const auto [l1, r1] = earLevels(0.6f, 0.1f);
+	const auto [l2, r2] = earLevels(0.6f, 0.4f);
+	const Heard a = throughTheSynth(levelRoad(0.1f));
+	const Heard b = throughTheSynth(levelRoad(0.4f));
+	const Heard unit = unitB();
+	const double peak = peakOf(a.left, 2048);
+	REQUIRE(peakOf(unit.left, 2048) > 0.05);
+	double dl = 0.0, dr = 0.0;
+	for (size_t i = 0; i < a.left.size(); ++i) {
+		dl = std::max(dl, static_cast<double>(std::abs((a.left[i] - b.left[i]) - (l1 - l2) * unit.left[i])));
+		dr = std::max(dr, static_cast<double>(std::abs((a.right[i] - b.right[i]) - (r1 - r2) * unit.left[i])));
+	}
+	MESSAGE("receiver: left residual " << dl << ", right residual " << dr << " (peak " << peak << ")");
+	CHECK(dl <= 2.0e-5 * peak);
+	CHECK(dr <= 2.0e-5 * peak);
+}
+
+TEST_CASE("stereo level: with no stereo route the voices keep the mono road in every chunk and nothing allocates; a route at amount 0 is no route") {
+	Road none = levelRoad(0.0f);
+	none.splitInB = false;
+	none.countFrom = 1024;
+	const Heard h = throughTheSynth(none);
+	Road zero = levelRoad(0.0f); // the tool and its route are there at amount 0
+	const Heard z = throughTheSynth(zero);
+	REQUIRE(peakOf(h.left) > 0.05);
+	CHECK(countTrue(h.stereoChunk, 0, h.stereoChunk.size()) == 0u);
+	CHECK(countTrue(z.stereoChunk, 0, z.stereoChunk.size()) == 0u);
+	CHECK(maxDiff(h.left, h.right) == 0.0);
+	CHECK(h.allocs == 0);
+	CHECK(maxDiff(z.left, z.right) == 0.0); // the tool and its zero route leave the mono road, and what they add to the level is a rounding of it (one ulp of the level at most)
+	CHECK(maxDiff(h.left, z.left) <= 1.0e-6 * peakOf(h.left));
+#if FEATHERS_PINNED_PLATFORM
+	// THE MONO ROAD'S SAMPLES for this road, as the kernel rendered them before a slot had a level for each ear (the mono road does not touch the new code).
+	MESSAGE("wavetable pair road, no route: hash " << fnv(h));
+	CHECK(fnv(h) == 17059519525845291403ull);
+#endif
+}
+
+TEST_CASE("stereo level: the route taken away, the stereo road stays for the hangover, the ears meet at the base level, and then the chunk is mono again") {
+	Road road = levelRoad(0.3f);
+	road.splitAt = { { 4096, 0.0f } };
+	const Heard h = throughTheSynth(road);
+	Road base = levelRoad(0.0f);
+	base.splitInB = false;
+	const Heard ref = throughTheSynth(base);
+	const size_t block = 64;
+	const size_t hang = static_cast<size_t>(feathers::fmx::kRampMaxHost + feathers::fmx::kMaxHost);
+	const size_t calls = (hang + block - 1) / block;
+	CHECK(countTrue(h.stereoChunk, 0, 4096 / block) == 4096 / block);
+	CHECK(countTrue(h.stereoChunk, 4096 / block, 4096 / block + calls) == calls);
+	CHECK(countTrue(h.stereoChunk, 4096 / block + calls, h.stereoChunk.size()) == 0u);
+	const double peak = peakOf(h.left, 2048);
+	// AFTER THE RAMP BOTH EARS ARE THE RENDER AT THE BASE LEVEL, exactly as a patch that never had the route.
+	const size_t settled = 4096 + 1024 + 64;
+	CHECK(maxDiff(h.left, ref.left, settled) <= 1.0e-6 * peak);
+	CHECK(maxDiff(h.right, ref.left, settled) <= 1.0e-6 * peak);
+	// AND THE RIGHT EAR NEVER STEPS ON THE WAY: its largest step is the steady one's.
+	const double steady = maxStep(ref.left, 1024, 4096);
+	CHECK(maxStep(h.right, 4090, 4096 + static_cast<size_t>(hang) + 256) <= 1.1 * steady);
+}
+
+TEST_CASE("stereo level: a route that appears mid-note allocates nothing on the audio thread, and the chunk turns stereo on that block") {
+	Road road = levelRoad(0.0f);
+	road.splitAt = { { 4096, 0.3f } };
+	road.countFrom = 1024;
+	const Heard h = throughTheSynth(road);
+	CHECK(h.allocs == 0);
+	CHECK(countTrue(h.stereoChunk, 0, 4096 / 64) == 0u);
+	CHECK(countTrue(h.stereoChunk, 4096 / 64, h.stereoChunk.size()) == h.stereoChunk.size() - 4096 / 64);
+	CHECK(maxDiff(h.left, h.right, 4096 + 2048) > 0.02); // and the ears have parted
+}
+
+TEST_CASE("stereo level: a lane with a device after its source keeps both ears' levels through the device (the chunk is stereo), and sends its FM from the left ear only") {
+	const auto [wantL, wantR] = earLevels(0.6f, 0.3f);
+	Road road = levelRoad(0.3f);
+	road.eqLanes = 2; // a flat EQ after lane B's Wavetable
+	const Heard h = throughTheSynth(road);
+	Road staticL = levelRoad(0.0f, wantL);
+	staticL.splitInB = false;
+	staticL.eqLanes = 2;
+	const Heard refL = throughTheSynth(staticL);
+	const Heard unit = unitB(2);
+	const double peak = peakOf(h.left, 2048);
+	REQUIRE(peak > 0.05);
+	REQUIRE(peakOf(unit.left, 2048) > 0.05);
+	// THE LEFT EAR is the render at the left level. THE RIGHT EAR is that render with B's own share moved to the right level: A hears B through the lane's left ear alone (the staged modulator is one channel), so
+	// A is what it is at the left level in both ears.
+	double dl = 0.0, dr = 0.0;
+	for (size_t i = 0; i < h.left.size(); ++i) {
+		dl = std::max(dl, static_cast<double>(std::abs(h.left[i] - refL.left[i])));
+		dr = std::max(dr, static_cast<double>(std::abs(h.right[i] - (refL.left[i] - (wantL - wantR) * unit.left[i]))));
+	}
+	MESSAGE("staged lane: left residual " << dl << ", right residual " << dr << " (peak " << peak << ")");
+	CHECK(dl <= 1.0e-5 * peak);
+	CHECK(dr <= 1.0e-5 * peak);
+	CHECK(maxDiff(h.left, h.right, 2048) > 0.02 * peak);
+	CHECK(countTrue(h.stereoChunk, 0, h.stereoChunk.size()) == h.stereoChunk.size());
+}
+
+TEST_CASE("stereo level: a patch with the stereo route, saved and loaded into a fresh bridge and synth, plays the same two ears") {
+	Road road = levelRoad(0.3f);
+	Road loaded = road;
+	loaded.reload = true;
+	const Heard a = throughTheSynth(road);
+	const Heard b = throughTheSynth(loaded);
+	REQUIRE(maxDiff(a.left, a.right, 2048) > 0.02);
+	CHECK(maxDiff(a.left, b.left) == 0.0);
+	CHECK(maxDiff(a.right, b.right) == 0.0);
+	CHECK(a.stereoChunk == b.stereoChunk);
+}
+
+TEST_CASE("stereo level: the Oscillator's Level takes the same route, once its descriptor says it takes two ears") {
+	const device::ParamDesc& p = fx::fmsource::kDescriptor.params[static_cast<size_t>(fx::fmsource::Param::Level)];
+	if (!p.stereo) {
+		MESSAGE("the Oscillator's Level is not declared stereo yet: this case waits for that one flag");
+		return;
+	}
+	Road road = pairRoad(0.0f);
+	road.bOscLevel = 0.6f;
+	road.splitInB = true;
+	road.splitAmount = 0.3f;
+	const Heard h = throughTheSynth(road);
+	const double span = device::routeSpanOf(p);
+	const auto wantL = static_cast<float>(device::withRouteOffset(p, 0.6, 0.3 * span));
+	const auto wantR = static_cast<float>(device::withRouteOffset(p, 0.6, -0.3 * span));
+	Road staticL = pairRoad(0.0f);
+	staticL.bOscLevel = wantL;
+	Road staticR = pairRoad(0.0f);
+	staticR.bOscLevel = wantR;
+	const Heard refL = throughTheSynth(staticL);
+	const Heard refR = throughTheSynth(staticR);
+	const double peak = peakOf(h.left, 2048);
+	REQUIRE(peak > 0.05);
+	CHECK(maxDiff(h.left, refL.left) <= 1.0e-6 * peak);
+	CHECK(maxDiff(h.right, refR.left) <= 1.0e-6 * peak);
+	CHECK(maxDiff(h.left, h.right, 2048) > 0.05 * peak);
 }

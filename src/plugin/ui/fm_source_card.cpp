@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string_view>
 
 namespace feathers::ui {
 
@@ -34,7 +35,72 @@ namespace wt = fx::wavetable;
 constexpr std::array<fsrc::Param, 4> kPitch { fsrc::Param::PitchOct, fsrc::Param::PitchSemi, fsrc::Param::Coarse, fsrc::Param::Fine };
 constexpr std::array<wt::Param, 4> kTablePitch { wt::Param::PitchOct, wt::Param::PitchSemi, wt::Param::Coarse, wt::Param::Fine };
 constexpr std::array<const char*, 4> kPitchLabels { "Oct", "Semi", "Coarse", "Fine" };
+
+/// A STAND-IN for a control whose key does not exist yet, drawn as the control will look (a value cell, a chip or a knob), so a layout can be looked at before it is built. Test-only: nothing in the editor makes one.
+constexpr uint32_t kScopeInner = 0xff10080f;
+class MockCell : public visage::Frame {
+public:
+	enum class Look { Box, Chip, Knob };
+	MockCell(Look look, std::string label, std::string value) : look_(look), label_(std::move(label)), value_(std::move(value)) {}
+	void draw(visage::Canvas& canvas) override {
+		const float w = width(), h = height();
+		if (look_ == Look::Knob) {
+			const float d = FmSourceCard::kKnobDiameter;
+			canvas.setColor(withAlpha(kMuted, 0.5f));
+			canvas.circle((w - d) * 0.5f, 0.0f, d);
+			canvas.setColor(kScopeInner);
+			canvas.circle((w - d) * 0.5f + 2.0f, 2.0f, d - 4.0f);
+			canvas.setColor(kAccent);
+			canvas.fill(w * 0.5f - 1.0f, 2.0f, 2.0f, d * 0.35f);
+			canvas.setColor(kMuted);
+			canvas.text(label_, font(kKnobLabelSize), visage::Font::kCenter, 0.0f, d + 2.0f, w, 12.0f);
+			canvas.setColor(kInk);
+			canvas.text(value_, font(kKnobReadoutSize), visage::Font::kCenter, 0.0f, d + 13.0f, w, 12.0f);
+			return;
+		}
+		canvas.setColor(look_ == Look::Chip ? kSurface : withAlpha(kSurface, 0.6f));
+		canvas.roundedRectangle(0.0f, 0.0f, w, h, 4.0f);
+		canvas.setColor(withAlpha(kMuted, 0.4f));
+		canvas.roundedRectangleBorder(0.0f, 0.0f, w, h, 4.0f, 1.0f);
+		if (look_ == Look::Chip) {
+			canvas.setColor(kInk);
+			canvas.text(label_, font(kKnobReadoutSize), visage::Font::kCenter, 0.0f, 0.0f, w, h);
+		}
+		else {
+			canvas.setColor(kMuted);
+			canvas.text(label_, font(kKnobLabelSize), visage::Font::kCenter, 0.0f, 2.0f, w, 10.0f);
+			canvas.setColor(kInk);
+			canvas.text(value_, font(kKnobReadoutSize), visage::Font::kCenter, 0.0f, 12.0f, w, h - 12.0f);
+		}
+	}
+
+private:
+	Look look_;
+	std::string label_, value_;
+};
 } // namespace
+
+/// TEST ONLY: the proposed layout of the Wavetable card with stand-ins for what has no key yet (Num, Den, Remove fundamental, Frame normalize, and the stack row), for a capture.
+void FmSourceCard::mockForTest() {
+	if (mock_) {
+		return;
+	}
+	mock_ = true;
+	const auto make = [&](MockCell::Look look, const char* label, const char* value) {
+		mocks_.push_back(std::make_unique<MockCell>(look, label, value));
+		addChild(mocks_.back().get());
+	};
+	if (ratio_[0] == nullptr) {
+		make(MockCell::Look::Box, "Num", "1");
+		make(MockCell::Look::Box, "Den", "1");
+	}
+	make(MockCell::Look::Chip, "Remove fund.", "");
+	make(MockCell::Look::Chip, "Normalize", "");
+	make(MockCell::Look::Knob, "Stack", "1");
+	make(MockCell::Look::Knob, "Detune", "+0.0 cents");
+	make(MockCell::Look::Knob, "Spread", "0.0 %");
+	layOut();
+}
 
 FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry, DeviceInstanceId id, Notifier* notifier)
     : host_(host), device_(id), notifier_(notifier) {
@@ -62,6 +128,22 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 		addChild(knob.get());
 		return knob;
 	};
+	// THE HARMONIC RATIO, where the device has its keys: two integer boxes under the pitch row.
+	for (size_t i = 0; i < ratioAt_.size(); ++i) {
+		const char* key = wavetable_ ? (i == 0 ? "wt_ratio_num" : "wt_ratio_den") : (i == 0 ? "fmsrc_ratio_num" : "fmsrc_ratio_den");
+		for (size_t p = 0; p < desc_->params.size(); ++p) {
+			if (std::string_view(desc_->params[p].key) == key) {
+				ratioAt_[i] = p;
+			}
+		}
+	}
+	if (ratioAt_[0] != npos && ratioAt_[1] != npos) {
+		static constexpr std::array<const char*, 2> kRatioLabels { "Num", "Den" };
+		for (size_t i = 0; i < ratio_.size(); ++i) {
+			ratio_[i] = std::make_unique<ValueBox>(controlAt(ratioAt_[i]), kRatioLabels[i]);
+			addChild(ratio_[i].get());
+		}
+	}
 	level_ = makeKnob(levelAt_, "Level");
 	if (wavetable_) {
 		tablePicture_ = std::make_unique<FmTablePicture>(controlAt(static_cast<size_t>(wt::Param::Table)), controlAt(static_cast<size_t>(wt::Param::Position)), notifier_, [this]() -> const TableSet* {
@@ -71,6 +153,8 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 		addChild(tablePicture_.get());
 		import_ = std::make_unique<FmImportChip>([this] { chooseTable(); });
 		addChild(import_.get());
+		poly_ = std::make_unique<SwitchChip>(controlAt(static_cast<size_t>(wt::Param::Poly)), "Poly");
+		addChild(poly_.get());
 		phase_ = makeKnob(static_cast<size_t>(wt::Param::Position), "Position"); // beside Level, where the Oscillator's Phase stands
 	}
 	else {
@@ -167,12 +251,12 @@ void FmSourceCard::setModulation(ModState* mod, EditHistory* history) {
 	}
 }
 
-float FmSourceCard::openHeight(int kind) {
+float FmSourceCard::openHeight(int kind, float picture, float ratioRow) {
 	const float head = kSlotHeadHeight + 4.0f + kKindHeight + kRowGap;
 	switch (kind) {
 	case 1: return head + kCellHeight + kPad; // Noise: Color, Level
 	case 2: return head + kCellHeight + kRowGap + kSwitchHeight + kPad; // Sub: Level and the octave switch
-	default: return head + kPictureHeight + kRowGap + 2.0f * kBoxHeight + kBoxGap + kRowGap + kCellHeight + kPad;
+	default: return head + picture + kRowGap + 2.0f * kBoxHeight + kBoxGap + ratioRow + kRowGap + kCellHeight + kPad;
 	}
 }
 
@@ -181,10 +265,10 @@ float FmSourceCard::laneHeightAt(float) const {
 		return foldedHeight();
 	}
 	if (lane_ < 0) {
-		return openHeight(kindNow());
+		return openHeight(kindNow(), pictureHeight(), ratioRowHeight());
 	}
 	// In a lane: the warp column, and under it the pitch row of a Basic Shapes.
-	return std::max(openHeight(kindNow()), warpColumnHeight() + (kindNow() == 0 ? kBoxHeight + kPad : 0.0f));
+	return std::max(openHeight(kindNow(), pictureHeight(), ratioRowHeight()), warpColumnHeight() + (kindNow() == 0 ? kBoxHeight + kPad + ratioRowHeight() : 0.0f));
 }
 
 float FmSourceCard::laneExtent(float cross) const {
@@ -276,12 +360,14 @@ void FmSourceCard::layOut() {
 	// UNDER A HEAD ONLY WHERE THERE IS ONE: in a row of cards the head is down the side, and the content starts at the top.
 	float y = bodyTopEdge() + kTopPad;
 	// `setBounds` unconditionally (CLAUDE.md's DPI rule).
-	const float chip = wavetable_ ? FmImportChip::kWidth + kBoxGap : 0.0f;
+	const float chip = wavetable_ ? FmImportChip::kWidth + kPolyWidth + 2.0f * kBoxGap : 0.0f;
 	kind_->setBounds(left, y, std::max(0.0f, width - chip), kKindHeight);
 	kind_->setVisible(open);
 	if (import_ != nullptr) {
 		import_->setBounds(left + width - FmImportChip::kWidth, y, FmImportChip::kWidth, kKindHeight);
 		import_->setVisible(open);
+		poly_->setBounds(left + width - FmImportChip::kWidth - kBoxGap - kPolyWidth, y, kPolyWidth, kKindHeight);
+		poly_->setVisible(open);
 	}
 	y += kKindHeight + kRowGap;
 	const float cell = width / 2.0f;
@@ -295,13 +381,18 @@ void FmSourceCard::layOut() {
 	for (std::unique_ptr<ValueBox>& box : pitch_) {
 		box->setVisible(open && basic);
 	}
+	for (std::unique_ptr<ValueBox>& box : ratio_) {
+		if (box != nullptr) {
+			box->setVisible(open && basic);
+		}
+	}
 	if (!wavetable_) {
 		octave_->setVisible(open && kind == 2);
 		color_->setVisible(false);
 	}
 	if (basic) {
-		picture.setBounds(left, y, width, kPictureHeight);
-		y += kPictureHeight + kRowGap;
+		picture.setBounds(left, y, width, pictureHeight());
+		y += pictureHeight() + kRowGap;
 		// THE PITCH IS ONE ROW OF FOUR (Oct, Semi, Coarse, Fine) wherever a box of it can show its value; in an FM lane the row spans the card, under both columns. A narrower card (no warp column) makes it two rows of two.
 		const float rowWidth = lane_ >= 0 ? std::max(0.0f, bodyWidth() - 2.0f * kPad) : width;
 		const float quarter = std::floor((rowWidth - 3.0f * kBoxGap) / 4.0f);
@@ -313,6 +404,31 @@ void FmSourceCard::layOut() {
 			for (size_t i = 0; i < pitch_.size(); ++i) {
 				pitch_[i]->setBounds(left + static_cast<float>(i) * (quarter + kBoxGap), row, quarter, kBoxHeight);
 			}
+			for (size_t i = 0; i < ratio_.size(); ++i) {
+				if (ratio_[i] != nullptr) {
+					ratio_[i]->setBounds(left + static_cast<float>(i) * (quarter + kBoxGap), row + kBoxHeight + kBoxGap, quarter, kBoxHeight);
+				}
+			}
+			// THE STAND-INS: one row of four cells (Num, Den, then the two chips), and under it the stack's three knobs.
+			if (mock_) {
+				const size_t cells = ratio_[0] != nullptr ? 2 : 4; // Num and Den stand in first when the real boxes are not there, then the two chips
+				size_t at = 0;
+				size_t cell = ratio_[0] != nullptr ? 2 : 0;
+				for (size_t m = 0; m < mocks_.size(); ++m) {
+					if (m < cells) {
+						const float x = left + static_cast<float>(cell) * (quarter + kBoxGap);
+						mocks_[m]->setBounds(x, row + kBoxHeight + kBoxGap, quarter, kBoxHeight);
+						mocks_[m]->setVisible(open);
+						++cell;
+					}
+					else {
+						const float third = rowWidth / 3.0f;
+						mocks_[m]->setBounds(left + static_cast<float>(at) * third, row + 2.0f * (kBoxHeight + kBoxGap), third, kCellHeight);
+						mocks_[m]->setVisible(open);
+						++at;
+					}
+				}
+			}
 		}
 		else {
 			const float each = std::floor((width - kBoxGap) / 2.0f);
@@ -320,6 +436,12 @@ void FmSourceCard::layOut() {
 				pitch_[i]->setBounds(left + static_cast<float>(i % 2) * (each + kBoxGap), y + static_cast<float>(i / 2) * (kBoxHeight + kBoxGap), each, kBoxHeight);
 			}
 			y += 2.0f * kBoxHeight + kBoxGap + kRowGap;
+			for (size_t i = 0; i < ratio_.size(); ++i) {
+				if (ratio_[i] != nullptr) {
+					ratio_[i]->setBounds(left + static_cast<float>(i) * (each + kBoxGap), y, each, kBoxHeight);
+				}
+			}
+			y += ratioRowHeight();
 			place(*level_, 0, y, true);
 			place(*phase_, 1, y, true);
 		}
@@ -424,7 +546,7 @@ void FmSourceCard::drawContent(visage::Canvas&) {}
 
 std::vector<fsrc::Param> FmSourceCard::addressedParamsForTest() const {
 	return { fsrc::Param::Enabled, fsrc::Param::Kind, fsrc::Param::Sine, fsrc::Param::Triangle, fsrc::Param::Saw, fsrc::Param::Square, fsrc::Param::PitchOct, fsrc::Param::PitchSemi,
-		     fsrc::Param::Coarse, fsrc::Param::Fine, fsrc::Param::Level, fsrc::Param::Phase, fsrc::Param::Color, fsrc::Param::Octave, fsrc::Param::Warp1Type, fsrc::Param::Warp1Amount, fsrc::Param::Warp1In, fsrc::Param::Warp2Type, fsrc::Param::Warp2Amount, fsrc::Param::Warp2In };
+		     fsrc::Param::Coarse, fsrc::Param::Fine, fsrc::Param::Level, fsrc::Param::Phase, fsrc::Param::Color, fsrc::Param::Octave, fsrc::Param::Warp1Type, fsrc::Param::Warp1Amount, fsrc::Param::Warp1In, fsrc::Param::Warp2Type, fsrc::Param::Warp2Amount, fsrc::Param::Warp2In, fsrc::Param::RatioNum, fsrc::Param::RatioDen };
 }
 
 visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
@@ -436,6 +558,14 @@ visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
 	}
 	if (wavetable_ && index == static_cast<size_t>(wt::Param::Table)) {
 		return kind_.get();
+	}
+	for (size_t i = 0; i < ratioAt_.size(); ++i) {
+		if (ratioAt_[i] == index && ratio_[i] != nullptr) {
+			return ratio_[i].get();
+		}
+	}
+	if (wavetable_ && index == static_cast<size_t>(wt::Param::Poly)) {
+		return poly_.get();
 	}
 	for (size_t w = 0; w < fsrc::kWarpSlots; ++w) {
 		if (index == warpAt_ + 4 * w || index == warpAt_ + 4 * w + 2) {

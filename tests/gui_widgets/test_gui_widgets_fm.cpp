@@ -2146,7 +2146,7 @@ TEST_CASE("wavetable card: the picture is a surface of the table: sections back 
 }
 
 
-TEST_CASE("fm: a capture of the Engine rail under V5 and under FM (FEATHERS_FM_CAPTURE_DIR names where; unset, nothing is written)") {
+TEST_CASE("fm: a capture of the Engine rail under V5 and under FM (FEATHERS_FM_CAPTURE_DIR names where, and unset writes nothing)") {
 	const char* dir = std::getenv("FEATHERS_FM_CAPTURE_DIR");
 	if (dir == nullptr) {
 		return;

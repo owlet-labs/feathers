@@ -22,3 +22,6 @@ param wavetable wt_remove_fund unit=choice choice=Off|On
 param wavetable wt_frame_norm unit=choice choice=Off|On
 param wavetable wt_ratio_num unit=number min=1 max=32 stepped=1
 param wavetable wt_ratio_den unit=number min=1 max=32 stepped=1
+param wavetable wt_stack_count unit=number min=1 max=8 stepped=1
+param wavetable wt_stack_detune unit=number min=0 max=50 stepped=0
+param wavetable wt_stack_spread unit=percent min=0 max=1 stepped=0

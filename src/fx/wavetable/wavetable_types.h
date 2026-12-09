@@ -65,6 +65,10 @@ enum class Param : int {
 	/// THE HARMONIC RATIO (as the Oscillator's): the frequency times RatioNum / RatioDen, on top of Octave, Semitones, Coarse and Fine.
 	RatioNum,
 	RatioDen,
+	/// THE STACK (as the Oscillator's): parts per note (taken at the note's start), the fan's width in cents, and the stereo spread.
+	StackCount,
+	StackDetune,
+	StackSpread,
 	kCount,
 };
 
@@ -95,6 +99,9 @@ struct Settings {
 	std::array<fmsource::Warp, fmsource::kWarpSlots> warp {};
 	int ratioNum = 1;
 	int ratioDen = 1;
+	int stackCount = 1;
+	float stackDetune = 10.0f;
+	float stackSpread = 0.0f;
 
 	friend bool operator==(const Settings&, const Settings&) = default;
 };
@@ -184,6 +191,15 @@ inline constexpr device::ParamDesc kParamDescs[] = {
     {.key = "wt_ratio_den", .name = "Wavetable Ratio Denominator", .min = 1.0, .max = fmsource::kRatioMax, .def = 1.0, .stepped = true,
      .unit = device::Unit::Number, .names = {}, .modulatable = false,
      .tooltip = "The wavetable's frequency is divided by this, after the numerator multiplies it: 1 over 2 is an octave below, 2 over 3 a fifth below."},
+    {.key = "wt_stack_count", .name = "Wavetable Stack", .min = 1.0, .max = static_cast<double>(fmsource::kStackMax), .def = 1.0, .stepped = true,
+     .unit = device::Unit::Number, .names = {}, .modulatable = false,
+     .tooltip = "How many detuned copies of the wavetable each note plays. More copies cost more, so fewer notes sound at once as they grow."},
+    {.key = "wt_stack_detune", .name = "Wavetable Stack Detune", .min = 0.0, .max = fmsource::kStackDetuneMaxCents, .def = 10.0, .stepped = false,
+     .unit = device::Unit::Number, .names = {}, .modulatable = true,
+     .tooltip = "How far apart in pitch the stacked copies are, from the lowest to the highest, in cents."},
+    {.key = "wt_stack_spread", .name = "Wavetable Stack Spread", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
+     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
+     .tooltip = "How wide the stacked copies are spread across the stereo field."},
 };
 static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 

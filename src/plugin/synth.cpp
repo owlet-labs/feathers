@@ -20,6 +20,7 @@
  */
 
 #include "device/latency.h"
+#include "fx/fmrack/fm_rack_types.h"
 #include "fx/fmsource/fm_source_slot.h"
 #include "plugin/device_registry.h"
 #include "mod/arp/pattern_device.h" // the soak's Pattern readings (`soakReadingForTest`) only
@@ -2541,10 +2542,30 @@ void Synth::applyParamsRoad(bool converge) {
 	}
 }
 
+int Synth::fmPartsPerNote() const noexcept {
+	// THE FM RACK'S ANSWER (the sum of its lanes' Oscillator Counts, published at its drain), read where the engine keeps it: the root chain's first device. One when there is none.
+	if (params_.oscType() != OscType::Fm) {
+		return 1;
+	}
+	const size_t slot = lane_.slotOfStatePosition(kRootChain, 0);
+	const rack::RackEngine& engine = lane_.engineForTest();
+	if (slot == rack::RackEngine::kNoSlot || slot >= engine.slotCount()) {
+		return 1;
+	}
+	const rack::Slot& held = engine.slotAtLane(slot);
+	const device::Descriptor* d = held.desc.load(std::memory_order_acquire);
+	if (d == nullptr || !device::sameTag(d->traits.tag, fx::fmrack::kTraits.tag) || held.storage == nullptr) {
+		return 1;
+	}
+	return fx::fmrack::partsPerNote(held.storage.get());
+}
+
 void Synth::syncVoiceManagerSettings() {
 	// VOICE COUNT UNDER THE STACK'S GUARD (backlog KE; by design, voices steal sooner): a stack of N sounds at most
 	// ⌊B / N⌋ notes, so a deep stack steals through this very line — the manager's own road, with its fade.
-	const int count = params_.voiceLimit();
+	const int parts = fmPartsPerNote();
+	fmPartsMirror_.store(parts, std::memory_order_relaxed);
+	const int count = params_.voiceLimit(parts);
 	if (count != appliedVoiceCount_) {
 		// Lowering it steals the excess immediately rather than waiting for the next note-on, which
 		// is the manager's own behaviour and the one a player expects from a polyphony knob.

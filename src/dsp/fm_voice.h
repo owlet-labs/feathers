@@ -56,6 +56,9 @@ inline constexpr double kFmTopCapHz = 70000.0;
 
 inline constexpr int kSlots = 4;
 inline constexpr int kRoutes = 6;
+/// THE MOST PARTS A SLOT PLAYS, and the golden-ratio step of their start phases.
+inline constexpr int kMaxParts = 8;
+inline constexpr double kPartPhaseStep = 0.6180339887498949;
 
 /// Table is a wavetable read: the slot holds a `TableSet` it does not own (the owner outlives every render that can see it) and a Position, 0..1, along its frames.
 enum class Kind : uint8_t { Off, Basic, Noise, Sub, Table };
@@ -82,6 +85,9 @@ struct SlotControls {
 	const TableSet* table = nullptr; ///< Table: the frames to read (null: the slot is silent, its phase still moves)
 	float position = 0.0f;           ///< Table: 0..1 along the frames; with one frame it does nothing
 	uint64_t tableSerial = 0;         ///< Table: the set's build serial, so a different set at a reused address is a different control
+	int parts = 1;                    ///< THE PART COUNT: how many detuned copies of the slot play (read at a note's start). The kernel renders one whatever this says, until the parts are built; a count of 1 is the slot as it was
+	float detuneCents = 0.0f;         ///< Parts: the whole fan's width in cents (the lowest part is half of it below the note, the highest half above)
+	float spread = 0.0f;              ///< Parts: 0..1, how far the parts are panned apart (the synth's own stack law)
 	bool frameNormalize = false;      ///< Table: multiply by the frames' levelling gain (`TableSet::frameGain`), crossfaded with Position as the frames are; after the fundamental is removed, before the warp gain
 	bool removeFundamental = false;   ///< Table: take the first harmonic out of what the table plays, at every Position (read from the target controls at each call, not ramped)
 	/// THE TWO PHASE WARPS (Basic, Table and Sub; Noise ignores them): the first bends the read phase, the second bends what the first made; the routed phase modulation is added after both.
@@ -147,6 +153,10 @@ public:
 	void setFrequency(double hz) { noteHz_ = hz; }
 	/// TEST ONLY: switch the edge warps' band-limited residual off (the one-sample delay they run with stays), to measure what it buys.
 	void setEdgeStepForTest(bool on) { edgeStep_ = on; }
+	/// TEST ONLY: start every part of a slot at the same phase (the parts are normally spread), so a stack of equal parts can be told from one part.
+	void setPartsAlignedForTest(bool on) { alignPartsForTest_ = on; }
+	/// TEST ONLY: how many parts slot `slot` plays this note.
+	[[nodiscard]] int partsForTest(int slot) const { return partCount_[static_cast<size_t>(slot)]; }
 	/// THE CONTROLS TO REACH, ramped in (see above). The same controls again change nothing: a ramp under way goes on.
 	void setControls(const Controls& c);
 
@@ -223,6 +233,11 @@ private:
 		std::array<float, 2> amount {};
 		std::array<float, 2> var {};
 	};
+	/// ONE SLOT'S PARTS' CONTROLS as ramped: the detune and the spread (the count is read at a note's start).
+	struct PartLive {
+		float detune = 0.0f;
+		float spread = 0.0f;
+	};
 	struct Live {
 		std::array<SlotLive, kSlots> s {};
 		std::array<Route, kRoutes> route {};
@@ -232,6 +247,7 @@ private:
 		uint8_t fmMask = 0, arMask = 0, levelMask = 0;
 		bool wide = false;
 		std::array<WarpLive, kSlots> warp {}; // last, so every other member keeps its place
+		std::array<PartLive, kSlots> part {};
 	};
 	[[nodiscard]] Live liveOf(const Controls& c) const;
 	void render(float* left, float* right, int n, bool stereo, bool split = false);
@@ -270,6 +286,9 @@ private:
 	/// THE EDGE WARPS' ONE CARRIED SAMPLE per slot and ear: they run one inner sample behind, so the residual of an edge that falls on a call's first sample can still reach the sample before it.
 	std::array<std::array<float, 2>, kSlots> edgePend_ {};
 	std::array<std::array<bool, 2>, kSlots> edgeValid_ {};
+	/// THE SAME PER PART for a stacked slot: each part runs behind by one inner sample on its own (its edges are its own).
+	std::array<std::array<std::array<float, kMaxParts>, 2>, kSlots> edgePendP_ {};
+	std::array<std::array<std::array<bool, kMaxParts>, 2>, kSlots> edgeValidP_ {};
 	bool edgeStep_ = true;
 	std::array<float, kSlots> extLast_ {}; // the last inner sample of each external signal, so the slope is measured across calls
 	std::array<float, kSlots> extWindowMax_ {}; // the largest step so far in the window under way
@@ -298,6 +317,10 @@ private:
 	int sinceChange_ = 0; ///< host samples rendered since the last change was taken (held at kRampMaxHost)
 	/// THE PHASES ARE FIXED POINT (2^64 per cycle): adding is exact and associative, so an idle slot can skip any number of samples in one add and be where it would have been however the calls were cut.
 	std::array<uint64_t, kSlots> phase_ {};
+	/// THE PARTS OF A SLOT: how many (taken at a note's start; 1 for a slot that has none or is Noise), and the phases of parts 1.. (part 0's is `phase_`).
+	std::array<int, kSlots> partCount_ { 1, 1, 1, 1 };
+	std::array<std::array<uint64_t, kMaxParts>, kSlots> partPhase_ {};
+	bool alignPartsForTest_ = false;
 	/// THE NOISE IS A FUNCTION OF A SEED AND THE SAMPLE COUNT (not a running generator): an idle noise slot only counts.
 	std::array<uint64_t, kSlots> noiseSeed_ {};
 	std::array<uint64_t, kSlots> noiseCount_ {};

@@ -131,6 +131,8 @@ public:
 	[[nodiscard]] FmImportChip* importChipForTest() const { return import_.get(); }
 	[[nodiscard]] SwitchChip* polyChipForTest() const { return poly_.get(); }
 	[[nodiscard]] SwitchChip* removeFundChipForTest() const { return remove_.get(); }
+	[[nodiscard]] SwitchChip* normalizeChipForTest() const { return normalize_.get(); }
+	[[nodiscard]] ValueBox* stackBoxForTest(size_t i) const { return stack_[i].get(); }
 	void mockForTest();
 	[[nodiscard]] Knob* positionKnobForTest() const { return wavetable_ ? phase_.get() : nullptr; }
 	/// THE FRAME THAT DRIVES THE DEVICE'S CONTROL `index`, on either card, or null.
@@ -175,8 +177,19 @@ private:
 	std::array<std::unique_ptr<ValueBox>, 2> ratio_; ///< the harmonic ratio, numerator and denominator (none until the device has the keys)
 	std::array<size_t, 2> ratioAt_ { npos, npos };
 	std::unique_ptr<SwitchChip> remove_; ///< the Wavetable's Remove Fundamental switch, on the ratio row
+	std::unique_ptr<SwitchChip> normalize_; ///< the Wavetable's Frame Normalize switch, beside it (none until the device has the key)
+	size_t normAt_ = npos;
+	/// THE OSCILLATOR'S OWN STACK: Count, Detune and Spread, a row of three boxes under the chips (none until the device has the keys).
+	std::array<std::unique_ptr<ValueBox>, 3> stack_;
+	std::array<size_t, 3> stackAt_ { npos, npos, npos };
+	size_t polyAt_ = npos;
+	size_t mockKnobs_ = 0;
 	static constexpr size_t npos = static_cast<size_t>(-1);
-	[[nodiscard]] float ratioRowHeight() const noexcept { return (ratio_[0] != nullptr || remove_ != nullptr || mock_ ? kBoxHeight + kBoxGap : 0.0f) + (mock_ ? kCellHeight + kRowGap : 0.0f); }
+	[[nodiscard]] bool chipRowPresent() const noexcept { return ratio_[0] != nullptr || remove_ != nullptr || normalize_ != nullptr || mocks_.size() > mockKnobs_; }
+	[[nodiscard]] bool stackRowPresent() const noexcept { return stack_[0] != nullptr || mockKnobs_ > 0; }
+	/// THE ROWS UNDER THE PITCH: the chips (the ratio's boxes, Remove fundamental, Frame Normalize) and the stack's three knobs, as the device has them.
+	[[nodiscard]] float ratioRowHeight() const noexcept { return (chipRowPresent() ? kBoxHeight + kBoxGap : 0.0f) + (stackRowPresent() ? kBoxHeight + kBoxGap : 0.0f); }
+
 	bool mock_ = false;
 	std::vector<std::unique_ptr<visage::Frame>> mocks_;
 	std::unique_ptr<Knob> level_;

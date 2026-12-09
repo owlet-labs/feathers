@@ -655,6 +655,8 @@ public:
 	/// The lane was settled before this block's events: `render`'s next converge is skipped once (it ran there).
 	bool laneSettled_ = false;
 	/// THE LAST CHAINS PUBLISH THIS SYNTH ADOPTED, for the message thread (`ParamBridge::landHeldControls`).
+	/// WHAT THE NOTE LIMIT LAST READ as the parts one FM note costs (see `fmPartsPerNote`): for the editor's Voice Count ceiling. Any thread.
+	[[nodiscard]] int fmPartsMirror() const noexcept { return fmPartsMirror_.load(std::memory_order_relaxed); }
 	[[nodiscard]] uint32_t chainsAdopted() const noexcept { return chainsAdoptedMirror_.load(std::memory_order_acquire); }
 
 	/// **GROW THE CHAINS THE AUDIO THREAD KEEPS — MAIN THREAD, AND IT ALLOCATES** (unbounded devices step 3).
@@ -1284,6 +1286,8 @@ private:
 	/// is also why every setting here is pushed only on a real change — calling setPlaymode every
 	/// slice would silence the synth every slice.
 	void syncVoiceManagerSettings();
+	/// THE PARTS ONE NOTE COSTS UNDER THE FM ENGINE (see `fmVoiceLimit`), read from the FM Rack at the head of the root chain; 1 under any other engine.
+	[[nodiscard]] int fmPartsPerNote() const noexcept;
 
 	/// Retarget every sounding voice's pitch, gliding in the modes that glide. Also once per slice:
 	/// transpose, fine tune and bend all move notes that are already down. `onTick`: a routed pitch arriving on the
@@ -1898,6 +1902,7 @@ private:
 	uint32_t chainsSequence_ = 0;
 	/// `chainsSequence_` for the message thread (`chainsAdopted`): the last chains publish this synth adopted.
 	std::atomic<uint32_t> chainsAdoptedMirror_ { 0 };
+	std::atomic<int> fmPartsMirror_ { 1 };
 	/// See `structureRevision()`. Starts at 1, so the first compile of the routes is never skipped as
 	/// "the same structure" against a default of zero.
 	uint32_t structureRevision_ = 1;

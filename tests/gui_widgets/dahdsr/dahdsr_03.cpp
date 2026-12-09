@@ -1061,7 +1061,6 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 		}
 		// DECLARED, AND ON NO SURFACE THE CARD DRAWS: each warp's Variation, which no warp type reads yet (fm_warp.h `var`), so a knob for it would change nothing; the Oscillator's has the same gap in the
 		// honesty sweep's list. It gets a surface with the first type that uses it.
-		e.knownGaps[static_cast<size_t>(wtd::Param::FrameNorm)] = "card surface owed";
 		e.knownGaps[static_cast<size_t>(wtd::Param::Warp1Var)] = "Warp 1 Variation: stored for a warp type that will use it, drawn by no surface";
 		e.knownGaps[static_cast<size_t>(wtd::Param::Warp2Var)] = "Warp 2 Variation: stored for a warp type that will use it, drawn by no surface";
 		table.push_back(std::move(e));
@@ -1492,7 +1491,6 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 		CHECK(verbPanel->followsModeCell(static_cast<size_t>(fv::Param::Size)));
 		// CHARACTER IS UNGATED — a zone knob of its own in every mode, never a box inside Size's cell.
 		CHECK_FALSE(verbPanel->followsModeCell(static_cast<size_t>(fv::Param::Character)));
-
 		Entry e { fv::kTraits.tag, {}, {}, false };
 		for (const size_t index : verbCard.paramIndicesForTest()) {
 			e.reached.insert(index);

@@ -10684,6 +10684,22 @@ TEST_CASE("fm: the Engine rail draws no Stack, Detune or Spread and no Stack pag
 		CHECK(count->ceiling() == static_cast<double>(params.voiceLimit()));
 	}
 	CHECK(engineRail.stackCountForTest()->isVisible()); // back on V5
+	// UNDER FM THE CEILING FOLLOWS THE PARTS THE LANES' OSCILLATORS PLAY (the FM Rack's sum, as the plugin's visit hands it to the bridge): 11 parts sound 8 notes, 32 sound 3, and one part is the Voice Count's own top.
+	params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm));
+	bridge.publish(params);
+	bridge.refresh();
+	engineRail.refreshEnablement();
+	const auto* fmCount = static_cast<Stepper*>(engineRail.voiceCountForTest());
+	for (const int parts : { 11, 32, 1 }) {
+		CAPTURE(parts);
+		bridge.setFmPartsPerNote(parts);
+		engineRail.refreshEnablement();
+		CHECK(fmCount->ceiling() == static_cast<double>(feathers::fmVoiceLimit(feathers::kMaxVoices, parts)));
+		params.setBase(static_cast<clap_id>(ParamId::VoiceCount), static_cast<double>(feathers::kMaxVoices));
+		CHECK(fmCount->ceiling() == static_cast<double>(params.voiceLimit(parts)));
+	}
+	CHECK(feathers::fmVoiceLimit(feathers::kMaxVoices, 11) == 8);
+	CHECK(feathers::fmVoiceLimit(feathers::kMaxVoices, 32) == 3);
 }
 
 TEST_CASE("fm: the Engine rail does not draw Phase, Phase Width or Osc Mode there (nothing the FM engine reads), and draws them again on V5") {

@@ -140,7 +140,7 @@ constexpr double kPi = std::numbers::pi;
 std::set<fs::Param> cardShows(int kind) {
 	std::set<fs::Param> out { fs::Param::Kind };
 	if (kind == 0) {
-		for (const fs::Param p : { fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine, fs::Param::Level, fs::Param::Phase }) {
+		for (const fs::Param p : { fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine, fs::Param::Level, fs::Param::Phase, fs::Param::RatioNum, fs::Param::RatioDen, fs::Param::StackCount, fs::Param::StackDetune, fs::Param::StackSpread }) {
 			out.insert(p);
 		}
 	}
@@ -158,8 +158,8 @@ std::set<fs::Param> cardShows(int kind) {
 	return out;
 }
 
-constexpr std::array<fs::Param, 19> kCardParams { fs::Param::Warp1Type, fs::Param::Warp1Amount, fs::Param::Warp1In, fs::Param::Warp2Type, fs::Param::Warp2Amount, fs::Param::Warp2In, fs::Param::Kind, fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine,
-	                                               fs::Param::Level, fs::Param::Phase, fs::Param::Color, fs::Param::Octave };
+constexpr std::array<fs::Param, 24> kCardParams { fs::Param::Warp1Type, fs::Param::Warp1Amount, fs::Param::Warp1In, fs::Param::Warp2Type, fs::Param::Warp2Amount, fs::Param::Warp2In, fs::Param::Kind, fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine,
+	                                               fs::Param::Level, fs::Param::Phase, fs::Param::Color, fs::Param::Octave, fs::Param::RatioNum, fs::Param::RatioDen, fs::Param::StackCount, fs::Param::StackDetune, fs::Param::StackSpread };
 
 std::set<std::string> mixKeys() {
 	std::set<std::string> out;
@@ -190,7 +190,8 @@ TEST_CASE("fm stage: the stage holds the three mix controls once each, and the o
 	for (size_t i = 0; i < static_cast<size_t>(fs::Param::kCount); ++i) {
 		const auto p = static_cast<fs::Param>(i);
 		CAPTURE(fs::kParamDescs[i].key);
-		CHECK((on.count(p) == 1) == (p != fs::Param::Poly && p != fs::Param::Warp1Var && p != fs::Param::Warp2Var)); // no warp type reads a variation yet: nothing shows it
+		// no warp type reads a variation yet: nothing shows it
+		CHECK((on.count(p) == 1) == (p != fs::Param::Poly && p != fs::Param::Warp1Var && p != fs::Param::Warp2Var));
 	}
 	// And each names a control the devices declare, with a tooltip (the honesty and tooltip rules).
 	for (const device::ParamDesc& d : fs::kParamDescs) {
@@ -635,6 +636,59 @@ TEST_CASE("fm stage: the Oscillator card has the standard head (name, on switch,
 	CHECK(f.stage.sourceForTest(0) == kNoInstance);
 }
 
+TEST_CASE("fm card: the Oscillator's stack is a row of three knobs under the pitch (Stack, Detune, Spread) that read the row's keys, grey with Poly off, and show only for Basic Shapes; Frame Normalize is a chip that reads its field") {
+	FmFixture f;
+	feathers::ui::FmSourceCard* card = f.card(0);
+	for (size_t i = 0; i < 3; ++i) {
+		REQUIRE(card->stackBoxForTest(i) != nullptr);
+	}
+	const fs::Param keys[3] = { fs::Param::StackCount, fs::Param::StackDetune, fs::Param::StackSpread };
+	f.head.setSource(0, fs::Param::StackCount, 4.0);
+	f.head.setSource(0, fs::Param::StackDetune, 23.0);
+	f.head.setSource(0, fs::Param::StackSpread, 0.5);
+	f.head.lane(0)->drain();
+	f.stage.update();
+	card = f.card(0);
+	const double want[3] = { 4.0, 23.0, 0.5 };
+	for (size_t i = 0; i < 3; ++i) {
+		CAPTURE(i);
+		feathers::ui::ValueBox* k = card->stackBoxForTest(i);
+		CHECK(k->isVisible());
+		CHECK(k->enabled());
+		CHECK(std::abs(k->control().value() - want[i]) < 1.0e-6);
+		CHECK(card->frameOfForTest(static_cast<size_t>(keys[i])) == k);
+		CHECK(k->x() >= 0.0f);
+		CHECK(k->x() + k->width() <= card->width() + 0.5f);
+		CHECK(k->y() + k->height() <= card->height() + 0.5f);
+		if (i > 0) {
+			CHECK(k->x() >= card->stackBoxForTest(i - 1)->x() + card->stackBoxForTest(i - 1)->width() - 0.5f); // side by side, none over another
+		}
+		CHECK(k->y() >= card->widgetForTest(fs::Param::Fine)->y() + card->widgetForTest(fs::Param::Fine)->height() - 0.5f); // under the pitch row
+	}
+	// THE STACK IS PLAYED PER NOTE: Poly off greys it, saying why.
+	f.head.setSource(0, fs::Param::Poly, 0.0);
+	f.head.lane(0)->drain();
+	f.stage.update();
+	card = f.card(0);
+	for (size_t i = 0; i < 3; ++i) {
+		CHECK(!card->stackBoxForTest(i)->enabled());
+	}
+	f.head.setSource(0, fs::Param::Poly, 1.0);
+	f.head.lane(0)->drain();
+	f.stage.update();
+	card = f.card(0);
+	for (size_t i = 0; i < 3; ++i) {
+		CHECK(card->stackBoxForTest(i)->enabled());
+	}
+	// ONLY A BASIC SHAPES PLAYS ONE.
+	FmFixture noise;
+	noise.kind(0, 2);
+	card = noise.card(0);
+	for (size_t i = 0; i < 3; ++i) {
+		CHECK(!card->stackBoxForTest(i)->isVisible());
+	}
+}
+
 TEST_CASE("fm stage: a lane holding an oscillator offers and takes no second one; empty, it offers one and an Oscillator added sounds as the lane's") {
 	FmFixture f;
 	f.stage.selectSlotForTest(0);
@@ -840,8 +894,6 @@ TEST_CASE("fm stage: the four shape handles stand on the plot at their proportio
 	const std::vector<float> saw = picture->samplesForTest(400);
 	CHECK(saw[50] > 0.2f); // rising through the first quarter of the first cycle
 }
-
-
 TEST_CASE("fm stage: with a source armed a drag in a wave picture's quarter sets that shape's amount, not its value, and no other shape's") {
 	FmFixture f;
 	fr::kContainerOps.setOuterGate(f.head.storage, ParamBridge::outerGateOver(&f.bridge, f.head.id));
@@ -1902,12 +1954,19 @@ TEST_CASE("wavetable card: in a lane it has the table's box, picture, Level, Pos
 	CHECK(rig.card()->removeFundChipForTest()->on());
 	rig.set(wt::Param::RemoveFund, 0.0);
 	CHECK(!rig.card()->removeFundChipForTest()->on());
+	// FRAME NORMALIZE IS A CHIP TOO: on by default, reading its field both ways.
+	REQUIRE(rig.card()->normalizeChipForTest() != nullptr);
+	CHECK(rig.card()->normalizeChipForTest()->on());
+	rig.set(wt::Param::FrameNorm, 0.0);
+	CHECK(!rig.card()->normalizeChipForTest()->on());
+	rig.set(wt::Param::FrameNorm, 1.0);
+	CHECK(rig.card()->normalizeChipForTest()->on());
 	card = rig.card();
-	std::set<visage::Frame*> frames { card->tablePictureForTest(), card->polyChipForTest(), card->removeFundChipForTest() };
+	std::set<visage::Frame*> frames { card->tablePictureForTest(), card->polyChipForTest(), card->removeFundChipForTest(), card->normalizeChipForTest() };
 	for (size_t i = 0; i < wt::kDescriptor.params.size(); ++i) {
 		const auto p = static_cast<wt::Param>(i);
 		CAPTURE(wt::kDescriptor.params[i].key);
-		const bool noFrame = p == wt::Param::Enabled || p == wt::Param::Warp1Var || p == wt::Param::Warp2Var || p == wt::Param::FrameNorm; // Frame Normalize: the card's surface is owed
+		const bool noFrame = p == wt::Param::Enabled || p == wt::Param::Warp1Var || p == wt::Param::Warp2Var;
 		visage::Frame* frame = card->frameOfForTest(i);
 		CHECK((frame == nullptr) == noFrame);
 		if (frame != nullptr) {
@@ -2217,4 +2276,32 @@ TEST_CASE("fm warp: the card's wave picture shows Hard sync (a read restarting 1
 	}
 	CHECK(synced != plain);
 	CHECK(flipped != plain);
+}
+
+TEST_CASE("fm card: the Stack boxes are the editor's road to the keys: a value set through the box's own control is the lane's Count, Detune and Spread, which the oscillator's slot carries as its parts") {
+	FmFixture f;
+	feathers::ui::FmSourceCard* card = f.card(0);
+	const fs::Param keys[3] = { fs::Param::StackCount, fs::Param::StackDetune, fs::Param::StackSpread };
+	const double set[3] = { 4.0, 31.0, 0.6 };
+	for (size_t i = 0; i < 3; ++i) {
+		REQUIRE(card->stackBoxForTest(i) != nullptr);
+		device::Modulatable& control = card->stackBoxForTest(i)->control();
+		control.beginGesture();
+		control.setValue(set[i]);
+		control.endGesture();
+	}
+	f.head.lane(0)->drain();
+	const DeviceInstanceId source = f.head.source(0);
+	fs::Row row {};
+	for (size_t i = 0; i < row.size(); ++i) {
+		row[i] = f.head.lane(0)->fieldAt(source, i);
+	}
+	for (size_t i = 0; i < 3; ++i) {
+		CAPTURE(i);
+		CHECK(std::abs(static_cast<double>(row[static_cast<size_t>(keys[i])]) - set[i]) < 1.0e-5);
+	}
+	const fmx::SlotControls c = fs::slotControlsOf(fs::stateOf(row, row.size()));
+	CHECK(c.parts == 4);
+	CHECK(c.detuneCents == doctest::Approx(31.0f));
+	CHECK(c.spread == doctest::Approx(0.6f));
 }

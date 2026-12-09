@@ -2040,6 +2040,16 @@ constexpr int oscillatorBudgetFor(OscType engine) { return engine == OscType::Fm
 /// FM limit is the one for a stack of one. Every other engine counts the stack as set.
 constexpr int stackCostingNotes(OscType engine, int stack) { return engine == OscType::Fm ? 1 : stack; }
 
+/// **THE FM ENGINE'S NOTE LIMIT, IN PARTS.** Each lane's Oscillator plays `Count` parts per note, and the notes that may sound are the budget over the sum of the lanes' parts (`partsPerNote`, which the FM Rack
+/// publishes at each drain), at most the Voice Count: four lanes of one part give 24, which Voice Count's own maximum caps, so a patch with no stack is limited as it was.
+inline constexpr int kFmPartBudget = 96;
+constexpr int fmVoiceLimit(int voiceCount, int partsPerNote) {
+	const int perNote = partsPerNote < 1 ? 1 : partsPerNote;
+	const int cap = kFmPartBudget / perNote;
+	const int capped = cap < 1 ? 1 : cap;
+	return voiceCount < capped ? voiceCount : capped;
+}
+
 constexpr int stackVoiceLimit(int voiceCount, int stack, int budget = kOscillatorBudget) {
 	const int perStack = budget / (stack < 1 ? 1 : stack);
 	const int cap = perStack < 1 ? 1 : perStack;
@@ -3439,7 +3449,10 @@ public:
 	int stackCount() const;
 
 	/// Voice Count as the guard allows it under the current stack — what the voice manager is handed.
-	int voiceLimit() const { return stackVoiceLimit(voiceCount(), stackCostingNotes(oscType(), stackCount()), oscillatorBudgetFor(oscType())); }
+	/// THE NOTES THAT MAY SOUND: under FM by the parts the lanes' Oscillators play (`fmVoiceLimit`; `fmParts` is what the FM Rack published), under any other engine by the synth-wide stack.
+	int voiceLimit(int fmParts = 1) const {
+		return oscType() == OscType::Fm ? fmVoiceLimit(voiceCount(), fmParts) : stackVoiceLimit(voiceCount(), stackCostingNotes(oscType(), stackCount()), oscillatorBudgetFor(oscType()));
+	}
 
 	/// The Stack Index's two mode choices, by the table's stepped rule (step 3).
 	StackShape stackShape() const;

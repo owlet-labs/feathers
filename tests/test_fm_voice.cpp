@@ -22,6 +22,7 @@
 #include "doctest.h"
 
 #include "dsp/fm_voice.h"
+#include "dsp/fm_edge_warps.h"
 #include "dsp/fm_phase_warps.h"
 #include "dsp/halfband.h"
 #include "dsp/wavetable.h"
@@ -1332,5 +1333,240 @@ TEST_CASE("phase warps: a Table slot and a Sub slot take them as a sine does, an
 		const std::vector<float> x = renderMono(a, 1024), y = renderMono(b, 1024);
 		CHECK(std::memcmp(x.data(), y.data(), x.size() * sizeof(float)) == 0);
 		CHECK(rms(x, 0, 1024) > 0.05);
+	}
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// THE PART COUNT AT ONE: THE PIN EVERY LATER STEP OF THE PER-SLOT STACK MUST KEEP. A slot carries a part count; the kernel renders one part whatever it says (for now), and a count of 1 is the voice as it was before the
+// field existed. Fourteen configurations are rendered, every output buffer is hashed, and the hash is pinned on the platform that pins bits, from a build that had no such field.
+
+namespace {
+
+uint64_t fnvOf(const std::vector<float>& x, uint64_t h) {
+	for (float v : x) {
+		uint32_t b;
+		std::memcpy(&b, &v, 4);
+		for (int i = 0; i < 4; ++i) {
+			h = (h ^ ((b >> (8 * i)) & 0xFFu)) * 1099511628211ull;
+		}
+	}
+	return h;
+}
+
+std::vector<float> monoOf(fmx::Voice& v, int host) {
+	std::vector<float> out(static_cast<size_t>(host));
+	for (int at = 0; at < host; at += 32) {
+		v.renderMono(out.data() + at, std::min(32, host - at));
+	}
+	return out;
+}
+
+/// THE FOURTEEN CONFIGURATIONS (`parts` set on every slot that is on): returns each one's output, mono, both ears or the slots kept apart, so that every road of the kernel is in the hash.
+std::vector<std::vector<float>> pinnedRenders(int parts) {
+	std::vector<std::vector<float>> all;
+	const auto withParts = [&](fmx::Controls c) {
+		for (fmx::SlotControls& s : c.slot) {
+			s.parts = parts;
+		}
+		return c;
+	};
+	const auto basic = [](const ShapesMix& shapes) {
+		fmx::Controls c;
+		c.slot[0].shapes = shapes;
+		c.slot[0].level = 1.0f;
+		return c;
+	};
+	std::vector<fmx::Controls> mono;
+	mono.push_back(basic({ 1.0f, 0.0f, 0.0f, 0.0f }));                                  // 0 a sine
+	mono.push_back(basic({ 0.0f, 0.0f, 1.0f, 0.0f }));                                  // 1 a saw
+	mono.push_back(basic({ 0.2f, 0.5f, 0.7f, 0.3f }));                                  // 2 the three shapes and a sine
+	{
+		fmx::Controls c = basic({ 0.0f, 0.0f, 1.0f, 0.0f });
+		c.slot[0].coarseSemitones = 7.3f;
+		c.slot[0].fineCents = -12.0f;
+		c.slot[0].phaseTurns = 0.3f;
+		mono.push_back(c);                                                              // 3 a pitch offset and a start phase
+	}
+	{
+		fmx::Controls c;
+		c.slot[0].kind = fmx::Kind::Sub;
+		c.slot[0].octave = -2;
+		c.slot[0].level = 0.8f;
+		mono.push_back(c);                                                              // 4 a sub
+	}
+	{
+		fmx::Controls c;
+		c.slot[0].kind = fmx::Kind::Noise;
+		c.slot[0].level = 0.7f;
+		c.slot[0].color = 0.4f;
+		mono.push_back(c);                                                              // 5 noise
+	}
+	{
+		fmx::Controls c = basic({ 0.0f, 0.0f, 1.0f, 0.0f });
+		c.slot[0].warp[0] = { fmwarp::PhaseWarp::Bend, 0.6f, 0.0f };
+		c.slot[0].warp[1] = { fmwarp::PhaseWarp::Clip, 0.3f, 0.0f };
+		mono.push_back(c);                                                              // 6 two phase warps
+	}
+	{
+		fmx::Controls c = basic({ 0.0f, 0.0f, 1.0f, 0.0f });
+		c.slot[0].warp[0] = { fmedge::kSync, 0.4f, 0.0f };
+		mono.push_back(c);                                                              // 7 a hard sync (the edge instantiation)
+	}
+	{
+		fmx::Controls c = basic({ 1.0f, 0.0f, 0.0f, 0.0f });
+		c.slot[1].coarseSemitones = 12.0f;
+		c.slot[1].level = 0.5f;
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.4f;
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].am = 0.3f;
+		mono.push_back(c);                                                              // 8 FM and AM from B into A
+	}
+	{
+		fmx::Controls c = basic({ 0.0f, 1.0f, 0.0f, 0.0f });
+		c.slot[1].coarseSemitones = 19.0f;
+		c.slot[1].level = 0.4f;
+		c.slot[2].kind = fmx::Kind::Sub;
+		c.slot[2].level = 0.3f;
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].ring = 0.6f;
+		c.route[static_cast<size_t>(fmx::routeIndex(1, 2))].fm = 0.2f;
+		mono.push_back(c);                                                              // 9 ring and a chain of FM through three slots
+	}
+	for (const fmx::Controls& c : mono) {
+		fmx::Voice v = makeVoice(withParts(c), 261.6, 11);
+		all.push_back(monoOf(v, 2048));
+	}
+	{
+		// 10 A TABLE: three frames of noise at Position 0.3, with its levelling and the fundamental taken out.
+		std::vector<float> src(static_cast<size_t>(3) * TableSet::kSourceLength);
+		uint32_t z = 12345u;
+		for (float& x : src) {
+			z = z * 1664525u + 1013904223u;
+			x = static_cast<float>(static_cast<double>(z >> 8) / 16777216.0 - 0.5);
+		}
+		const auto set = TableSet::build(src.data(), 3);
+		fmx::Controls c;
+		c.slot[0].kind = fmx::Kind::Table;
+		c.slot[0].table = set.get();
+		c.slot[0].tableSerial = set->buildSerial();
+		c.slot[0].position = 0.3f;
+		c.slot[0].level = 1.0f;
+		c.slot[0].frameNormalize = true;
+		c.slot[0].removeFundamental = true;
+		fmx::Voice v = makeVoice(withParts(c), 130.8, 3);
+		all.push_back(monoOf(v, 2048));
+	}
+	{
+		// 11 A CHANGE UNDER A RAMP: the controls move half way through, the ramp as long as it was since the last change.
+		fmx::Controls c = basic({ 0.0f, 0.0f, 1.0f, 0.0f });
+		fmx::Voice v = makeVoice(withParts(c), 220.0, 5);
+		std::vector<float> out(2048);
+		for (int at = 0; at < 2048; at += 32) {
+			if (at == 1024) {
+				fmx::Controls d = c;
+				d.slot[0].shapes = { 0.0f, 1.0f, 0.0f, 0.0f };
+				d.slot[0].coarseSemitones = 5.0f;
+				d.slot[0].warp[0] = { fmwarp::PhaseWarp::Asym, 0.5f, 0.0f };
+				v.setControls(withParts(d));
+			}
+			v.renderMono(out.data() + at, 32);
+		}
+		all.push_back(out);
+	}
+	{
+		// 12 BOTH EARS: Width up and an FM into A, so the two ears are rendered apart.
+		fmx::Controls c = basic({ 0.0f, 0.0f, 1.0f, 0.0f });
+		c.slot[1].coarseSemitones = 12.0f;
+		c.slot[1].level = 0.3f;
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.5f;
+		c.width = 0.7f;
+		fmx::Voice v = makeVoice(withParts(c), 330.0, 9);
+		std::vector<float> l(2048), r(2048);
+		for (int at = 0; at < 2048; at += 32) {
+			v.renderStereo(l.data() + at, r.data() + at, 32);
+		}
+		all.push_back(l);
+		all.push_back(r);
+	}
+	{
+		// 13 SLOTS KEPT APART: A and C out on their own, B in the mix.
+		fmx::Controls c = basic({ 0.0f, 0.0f, 1.0f, 0.0f });
+		c.slot[1].level = 0.5f;
+		c.slot[1].coarseSemitones = 7.0f;
+		c.slot[2].shapes = { 0.0f, 1.0f, 0.0f, 0.0f };
+		c.slot[2].coarseSemitones = -12.0f;
+		c.slot[2].level = 0.6f;
+		fmx::Voice v = makeVoice(withParts(c), 196.0, 2);
+		v.setSplit(0b0101);
+		std::vector<float> mix(1024), a(1024), cc(1024), z(1024);
+		for (int at = 0; at < 1024; at += 32) {
+			float* outs[fmx::kSlots] = { a.data() + at, nullptr, cc.data() + at, nullptr };
+			v.renderSplitMono(mix.data() + at, outs, 32);
+		}
+		all.push_back(mix);
+		all.push_back(a);
+		all.push_back(cc);
+	}
+	return all;
+}
+
+} // namespace
+
+TEST_CASE("part count: a count of 1 sounds in every configuration (the pin is not on silence)") {
+	const auto base = pinnedRenders(1);
+	REQUIRE(base.size() == 17); // fourteen configurations, seventeen buffers
+	for (size_t i = 0; i < base.size(); ++i) {
+		INFO("configuration ", i);
+		CHECK(rms(base[i], 0, static_cast<int>(base[i].size())) > 0.0f);
+	}
+}
+
+#if FEATHERS_PINNED_PLATFORM
+TEST_CASE("part count: the fourteen configurations at a count of 1 hash to what the voice made before the field existed") {
+	uint64_t h = 1469598103934665603ull;
+	for (const std::vector<float>& x : pinnedRenders(1)) {
+		h = fnvOf(x, h);
+	}
+	CHECK(h == 11536111983515085547ull);
+}
+#endif
+
+// THE FM VOICE'S FORCED-INLINE COPIES OF THE TABLE READS (`dsp/fm_voice_reads.h`) AGAINST THE ORIGINALS in `basic_shapes.h`: bit for bit on a grid, so the copies cannot drift.
+#include "dsp/fm_voice_reads.h"
+
+TEST_CASE("the voice's inline table reads equal basic_shapes.h's, bit for bit, over a grid of weights, mips and phases") {
+	warmShapeTables();
+	const float weightSets[][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 }, { 0, 0, 0, 1 }, { 0.2f, 0.5f, 0.7f, 0.3f }, { 0, 0.4f, 0.6f, 0 }, { 0.3f, 0, 0, 0.9f } };
+	size_t compared = 0;
+	for (const auto& ws : weightSets) {
+		const ShapesWeights w = normaliseShapes({ ws[0], ws[1], ws[2], ws[3] });
+		for (int mip = -1; mip <= kShapesMipCount; ++mip) {
+			for (int i = 0; i < 400; ++i) {
+				// phases across [-1.3, 2.3], with the cycle's own corners
+				double p = -1.3 + 3.6 * static_cast<double>(i) / 399.0;
+				if (i == 0) {
+					p = 0.0;
+				}
+				if (i == 1) {
+					p = 1.0;
+				}
+				if (i == 2) {
+					p = std::nextafter(1.0, 0.0);
+				}
+				const double unit = p - std::floor(p); // the unit read takes a phase already in [0, 1] (a fixed-point phase is)
+				const float a = evalShapes(w, mip, p), b = fmx::readInl(w, mip, p);
+				const float c = evalShapesUnit(w, mip, unit), d = fmx::readUnitInl(w, mip, unit);
+				CHECK(std::memcmp(&a, &b, sizeof a) == 0);
+				CHECK(std::memcmp(&c, &d, sizeof c) == 0);
+				++compared;
+			}
+		}
+	}
+	CHECK(compared == 7u * 13u * 400u); // seven weight sets, mips -1 to 11 (the out-of-range ones clamp), 400 phases
+	// the lerp too, over a row and its guard
+	const float* row = shapeTable(Shape::Saw, 3);
+	const int len = shapesMipLength(3);
+	for (int i = 0; i < 1000; ++i) {
+		const double x = static_cast<double>(i) / 999.0;
+		const float a = shapes_detail::lerpAt(row, len, x), b = fmx::lerpInl(row, len, x);
+		CHECK(std::memcmp(&a, &b, sizeof a) == 0);
 	}
 }

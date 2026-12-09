@@ -76,6 +76,10 @@ enum class Param : int {
 	/// THE HARMONIC RATIO: the oscillator's frequency times RatioNum / RatioDen, on top of Octave, Semitones, Coarse and Fine (appended). Whole numbers, so 3/2 is a fifth that stays harmonic with the note.
 	RatioNum,
 	RatioDen,
+	/// THE OSCILLATOR'S OWN STACK (appended): how many detuned copies it plays, how wide their fan is, how far apart they sit in the stereo field. The same units and law as the synth-wide stack.
+	StackCount,
+	StackDetune,
+	StackSpread,
 	kCount,
 };
 
@@ -90,6 +94,8 @@ inline constexpr double kFineMaxCents = 100.0;
 inline constexpr double kPitchOctMax = 4.0;
 inline constexpr double kPitchSemiMax = 12.0;
 inline constexpr double kRatioMax = 32.0;
+inline constexpr int kStackMax = 8;                   ///< the most parts an oscillator plays (the kernel's `fmx::kMaxParts`)
+inline constexpr double kStackDetuneMaxCents = 50.0;  ///< the synth-wide Stack Detune's range, so an ear transfers
 
 inline constexpr uint32_t kBit(int v) {
 	return 1u << static_cast<uint32_t>(v);
@@ -120,6 +126,10 @@ struct Settings {
 	/// THE HARMONIC RATIO, num / den (each 1 to `kRatioMax`): the frequency is multiplied by it.
 	int ratioNum = 1;
 	int ratioDen = 1;
+	/// THE STACK: parts (1 to `kStackMax`; taken at the note's start), the whole fan's width in cents, and the stereo spread 0..1.
+	int stackCount = 1;
+	float stackDetune = 10.0f;
+	float stackSpread = 0.0f;
 	std::array<Warp, kWarpSlots> warp {};
 
 	friend bool operator==(const Settings&, const Settings&) = default;
@@ -234,6 +244,15 @@ inline constexpr device::ParamDesc kParamDescs[] = {
     {.key = "fmsrc_ratio_den", .name = "Oscillator Ratio Denominator", .min = 1.0, .max = kRatioMax, .def = 1.0, .stepped = true,
      .unit = device::Unit::Number, .names = {}, .modulatable = false,
      .tooltip = "The oscillator's frequency is divided by this, after the numerator multiplies it: 1 over 2 is an octave below, 2 over 3 a fifth below."},
+    {.key = "fmsrc_stack_count", .name = "Oscillator Stack", .min = 1.0, .max = static_cast<double>(kStackMax), .def = 1.0, .stepped = true,
+     .unit = device::Unit::Number, .names = {}, .modulatable = false,
+     .tooltip = "How many detuned copies of the oscillator each note plays. More copies cost more, so fewer notes sound at once as they grow."},
+    {.key = "fmsrc_stack_detune", .name = "Oscillator Stack Detune", .min = 0.0, .max = kStackDetuneMaxCents, .def = 10.0, .stepped = false,
+     .unit = device::Unit::Number, .names = {}, .modulatable = true,
+     .tooltip = "How far apart in pitch the stacked copies are, from the lowest to the highest, in cents."},
+    {.key = "fmsrc_stack_spread", .name = "Oscillator Stack Spread", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
+     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
+     .tooltip = "How wide the stacked copies are spread across the stereo field."},
 };
 static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 

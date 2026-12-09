@@ -343,6 +343,9 @@ public:
 			}
 			const rack::Slot& held = lane(laneIndex)->engine().slotAtLane(at);
 			c.slot[laneIndex] = wavetable::slotControlsOf(s, held.storage != nullptr ? wavetable::adoptedTable(held.storage.get()) : nullptr);
+			if (!s.poly) {
+				c.slot[laneIndex].parts = 1; // Poly off plays no stack
+			}
 			fmsource::addWarpRoutes(c, laneIndex, wavetable::oscillatorSettingsOf(s));
 			return true;
 		}
@@ -354,9 +357,68 @@ public:
 			return false;
 		}
 		c.slot[laneIndex] = fmsource::slotControlsOf(s);
+		if (!s.poly) {
+			c.slot[laneIndex].parts = 1; // Poly off plays no stack
+		}
 		fmsource::addWarpRoutes(c, laneIndex, s);
 		return true;
 	}
+
+	/// **WHAT A LANE'S OSCILLATOR STACKS**, as its engine resolved the row this block: the parts a note plays (0 for a lane that renders nothing: no oscillator, or switched off; a Poly-off one plays one), and whether its Spread can be above 0
+	/// for some voice (the knob is up, or any modulation route reaches it: the route's value is per voice, so the base cannot say). Valid after the lane's drain.
+	struct LaneStack {
+		int parts = 0;
+		bool spread = false;
+	};
+	[[nodiscard]] LaneStack laneStack(size_t laneIndex) const {
+		const size_t at = sourceSlot(laneIndex);
+		if (at == rack::RackEngine::kNoSlot) {
+			return {};
+		}
+		const rack::Slot& held = lane(laneIndex)->engine().slotAtLane(at);
+		const device::Descriptor* d = held.desc.load(std::memory_order_acquire);
+		if (d == nullptr || held.resolved.empty()) {
+			return {};
+		}
+		const auto reaches = [&held](size_t control) { return control < held.inputs.size() && held.inputs[control].count > 0; };
+		if (isWavetable(d)) {
+			wavetable::Row row {};
+			const size_t count = std::min(held.resolved.size(), row.size());
+			std::copy_n(held.resolved.begin(), count, row.begin());
+			const wavetable::Settings s = wavetable::stateOf(row, count);
+			if (!s.enabled) {
+				return {}; // renders nothing: costs nothing
+			}
+			if (!s.poly) {
+				return { 1, false }; // Poly off plays no stack, but it renders one part per voice, and that costs
+			}
+			return { s.stackCount, s.stackSpread > 0.0f || reaches(static_cast<size_t>(wavetable::Param::StackSpread)) };
+		}
+		fmsource::Row row {};
+		const size_t count = std::min(held.resolved.size(), row.size());
+		std::copy_n(held.resolved.begin(), count, row.begin());
+		const fmsource::Settings s = fmsource::stateOf(row, count);
+		if (!s.enabled) {
+			return {};
+		}
+		if (!s.poly) {
+			return { 1, false };
+		}
+		return { s.stackCount, s.stackSpread > 0.0f || reaches(static_cast<size_t>(fmsource::Param::StackSpread)) };
+	}
+	/// AT THE DRAIN: the parts a note costs across the lanes (the sum of every rendering lane's Count, at least 1), published for the synth's note limit; and whether any lane's stack may be heard in stereo.
+	void refreshStacks() {
+		int sum = 0;
+		bool wide = false;
+		for (size_t i = 0; i < kLaneCount; ++i) {
+			const LaneStack k = laneStack(i);
+			sum += k.parts;
+			wide = wide || (k.parts > 1 && k.spread);
+		}
+		partsPerNote_.store(std::max(sum, 1), std::memory_order_relaxed);
+		stackWide_ = wide;
+	}
+	[[nodiscard]] int partsPerNote() const noexcept { return partsPerNote_.load(std::memory_order_relaxed); }
 
 	/// **EACH OSCILLATOR'S METER**: the device adds nothing itself, so its lane's engine is told what this voice's slot reached.
 	void meterSources(fmsource::GroupedVoice& gv) {
@@ -444,7 +506,7 @@ public:
 		}
 		gv.setSplit(split);
 		// THE KERNEL RENDERS TWO EARS while Width is up and through the hangover after it (the ramp that brings them together), so a Width taken to zero meets at the left ear's value instead of stepping to it.
-		const bool stereo = right != nullptr && (state.width > 0.0f || stereoHangover_ > 0);
+		const bool stereo = right != nullptr && (state.width > 0.0f || stackWide_ || stereoHangover_ > 0);
 		if (split == 0) {
 			gv.renderAdd(left, right, frames, stereo);
 			meterSources(gv);
@@ -648,7 +710,7 @@ public:
 	/// (the slot's level and the master are already in it).
 	void busStage(float* left, float* right, int frames) {
 		flushPending(nullptr, 0);
-		if (state.width <= 0.0f && stereoHangover_ > 0) {
+		if (state.width <= 0.0f && !stackWide_ && stereoHangover_ > 0) {
 			stereoHangover_ = std::max(0, stereoHangover_ - frames); // the hangover runs down only once Width is at rest
 		}
 		for (size_t i = 0; i < kLaneCount; ++i) {
@@ -689,7 +751,8 @@ public:
 		if (!state.enabled) {
 			return false;
 		}
-		if (state.width > 0.0f) {
+		// A STACK SPREAD IS A STEREO SOURCE TOO: a lane with more than one part whose Spread is up (or can be taken up per voice by a route) needs the right channel, and its ramps the same hangover.
+		if (state.width > 0.0f || stackWide_) {
 			stereoHangover_ = fmx::kRampMaxHost + fmx::kMaxHost;
 			return true;
 		}
@@ -717,6 +780,9 @@ private:
 	std::vector<fmsource::GroupedVoice> joint_;
 	/// HOST SAMPLES OF STEREO STILL OWED AFTER WIDTH WENT TO ZERO (see `wantsStereo`).
 	int stereoHangover_ = 0;
+	/// WHETHER ANY LANE'S STACK MAY BE HEARD IN STEREO this block, and the parts a note costs across the lanes (see `refreshStacks`): written at the drain, read by the voices and by the synth's note limit.
+	bool stackWide_ = false;
+	std::atomic<int> partsPerNote_ { 1 };
 	std::array<std::vector<float>, kLaneCount> slotL_;
 	std::array<std::vector<float>, kLaneCount> slotR_;
 	/// EACH SLOT'S SUM OVER THE VOICES, for the lane's bus devices (see `beginSlotBuses`).
@@ -750,6 +816,10 @@ rack::InnerChain* laneOf(void* storage, size_t lane) noexcept { return storage !
 
 CanSend canSend(const void* storage, size_t lane) noexcept {
 	return storage != nullptr ? at(storage).sendClass(lane) : CanSend {};
+}
+
+int partsPerNote(const void* storage) noexcept {
+	return storage != nullptr ? at(storage).partsPerNote() : 1;
 }
 
 long postTapForTest(const void* storage, size_t lane) noexcept {
@@ -836,6 +906,7 @@ const device::AudioOps kAudioOps {
 		        any = any || h.perVoice[i];
 	        }
 	        h.refreshSendClasses();
+	        h.refreshStacks();
 	        h.beginSlotBuses();
 	        return any;
         },

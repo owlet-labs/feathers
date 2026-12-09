@@ -97,10 +97,15 @@ void FmSourceCard::mockForTest() {
 	if (remove_ == nullptr) {
 		make(MockCell::Look::Chip, "Remove fund.", "");
 	}
-	make(MockCell::Look::Chip, "Normalize", "");
-	make(MockCell::Look::Knob, "Stack", "1");
-	make(MockCell::Look::Knob, "Detune", "+0.0 cents");
-	make(MockCell::Look::Knob, "Spread", "0.0 %");
+	if (normalize_ == nullptr) {
+		make(MockCell::Look::Chip, "Normalize", "");
+	}
+	if (stack_[0] == nullptr) {
+		make(MockCell::Look::Knob, "Stack", "1");
+		make(MockCell::Look::Knob, "Detune", "+0.0 cents");
+		make(MockCell::Look::Knob, "Spread", "0.0 %");
+		mockKnobs_ = 3;
+	}
 	layOut();
 }
 
@@ -146,6 +151,31 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 			addChild(ratio_[i].get());
 		}
 	}
+	// THE STACK AND THE FRAME NORMALIZE, where the device has their keys, found by key as the ratio is.
+	const auto indexOfKey = [&](const std::string& key) {
+		for (size_t p = 0; p < desc_->params.size(); ++p) {
+			if (std::string_view(desc_->params[p].key) == key) {
+				return p;
+			}
+		}
+		return npos;
+	};
+	const std::string prefix = wavetable_ ? "wt_" : "fmsrc_";
+	polyAt_ = indexOfKey(prefix + "poly");
+	if (wavetable_) {
+		polyAt_ = static_cast<size_t>(wt::Param::Poly);
+	}
+	static constexpr std::array<const char*, 3> kStackKeys { "stack_count", "stack_detune", "stack_spread" };
+	static constexpr std::array<const char*, 3> kStackLabels { "Stack", "Detune", "Spread" };
+	for (size_t i = 0; i < stackAt_.size(); ++i) {
+		stackAt_[i] = indexOfKey(prefix + kStackKeys[i]);
+	}
+	if (stackAt_[0] != npos && stackAt_[1] != npos && stackAt_[2] != npos) {
+		for (size_t i = 0; i < stack_.size(); ++i) {
+			stack_[i] = std::make_unique<ValueBox>(controlAt(stackAt_[i]), kStackLabels[i]);
+			addChild(stack_[i].get());
+		}
+	}
 	level_ = makeKnob(levelAt_, "Level");
 	if (wavetable_) {
 		tablePicture_ = std::make_unique<FmTablePicture>(controlAt(static_cast<size_t>(wt::Param::Table)), controlAt(static_cast<size_t>(wt::Param::Position)), notifier_, [this]() -> std::shared_ptr<const TableSet> {
@@ -159,6 +189,11 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 		addChild(poly_.get());
 		remove_ = std::make_unique<SwitchChip>(controlAt(static_cast<size_t>(wt::Param::RemoveFund)), "Remove fund.");
 		addChild(remove_.get());
+		normAt_ = indexOfKey("wt_frame_norm");
+		if (normAt_ != npos) {
+			normalize_ = std::make_unique<SwitchChip>(controlAt(normAt_), "Normalize");
+			addChild(normalize_.get());
+		}
 		phase_ = makeKnob(static_cast<size_t>(wt::Param::Position), "Position"); // beside Level, where the Oscillator's Phase stands
 	}
 	else {
@@ -263,7 +298,6 @@ float FmSourceCard::openHeight(int kind, float picture, float ratioRow) {
 	default: return head + picture + kRowGap + 2.0f * kBoxHeight + kBoxGap + ratioRow + kRowGap + kCellHeight + kPad;
 	}
 }
-
 float FmSourceCard::laneHeightAt(float) const {
 	if (folded()) {
 		return foldedHeight();
@@ -393,10 +427,51 @@ void FmSourceCard::layOut() {
 	if (remove_ != nullptr) {
 		remove_->setVisible(open && basic);
 	}
+	if (normalize_ != nullptr) {
+		normalize_->setVisible(open && basic);
+	}
+	for (std::unique_ptr<ValueBox>& k : stack_) {
+		if (k != nullptr) {
+			k->setVisible(open && basic);
+		}
+	}
 	if (!wavetable_) {
 		octave_->setVisible(open && kind == 2);
 		color_->setVisible(false);
 	}
+	// THE CONTROL ROWS UNDER THE PITCH from `rowY`: one row of four cells (the ratio's boxes, Remove fundamental, Frame Normalize, then any stand-ins), and under it the stack's three knobs.
+	const auto placeRows = [&](float rowLeft, float rowY, float full) {
+		const float q = std::floor((full - 3.0f * kBoxGap) / 4.0f);
+		size_t cell = 0;
+		const auto put = [&](visage::Frame& f) {
+			f.setBounds(rowLeft + static_cast<float>(cell) * (q + kBoxGap), rowY, q, kBoxHeight);
+			f.setVisible(open);
+			++cell;
+		};
+		for (std::unique_ptr<ValueBox>& box : ratio_) {
+			if (box != nullptr) {
+				put(*box);
+			}
+		}
+		if (remove_ != nullptr) {
+			put(*remove_);
+		}
+		if (normalize_ != nullptr) {
+			put(*normalize_);
+		}
+		for (size_t m = 0; m + mockKnobs_ < mocks_.size(); ++m) {
+			put(*mocks_[m]);
+		}
+		const float stackY = rowY + (chipRowPresent() ? kBoxHeight + kBoxGap : 0.0f);
+		const float third = std::floor((full - 2.0f * kBoxGap) / 3.0f);
+		for (size_t i = 0; i < 3; ++i) {
+			visage::Frame* f = stack_[i] != nullptr ? static_cast<visage::Frame*>(stack_[i].get()) : mockKnobs_ > 0 ? mocks_[mocks_.size() - mockKnobs_ + i].get() : nullptr;
+			if (f != nullptr) {
+				f->setBounds(rowLeft + static_cast<float>(i) * (third + kBoxGap), stackY, third, kBoxHeight);
+				f->setVisible(open);
+			}
+		}
+	};
 	if (basic) {
 		picture.setBounds(left, y, width, pictureHeight());
 		y += pictureHeight() + kRowGap;
@@ -411,35 +486,7 @@ void FmSourceCard::layOut() {
 			for (size_t i = 0; i < pitch_.size(); ++i) {
 				pitch_[i]->setBounds(left + static_cast<float>(i) * (quarter + kBoxGap), row, quarter, kBoxHeight);
 			}
-			for (size_t i = 0; i < ratio_.size(); ++i) {
-				if (ratio_[i] != nullptr) {
-					ratio_[i]->setBounds(left + static_cast<float>(i) * (quarter + kBoxGap), row + kBoxHeight + kBoxGap, quarter, kBoxHeight);
-				}
-			}
-			if (remove_ != nullptr) {
-				remove_->setBounds(left + static_cast<float>(ratio_[0] != nullptr ? 2 : 0) * (quarter + kBoxGap), row + kBoxHeight + kBoxGap, quarter, kBoxHeight);
-			}
-			// THE STAND-INS: one row of four cells (Num, Den, then the two chips), and under it the stack's three knobs.
-			if (mock_) {
-				const size_t fixed = (ratio_[0] != nullptr ? 2 : 0) + (remove_ != nullptr ? 1 : 0); // cells the real controls take first
-				const size_t cells = mocks_.size() - 3; // the stack's three knobs are the last three stand-ins; the others fill the row
-				size_t at = 0;
-				size_t cell = fixed;
-				for (size_t m = 0; m < mocks_.size(); ++m) {
-					if (m < cells) {
-						const float x = left + static_cast<float>(cell) * (quarter + kBoxGap);
-						mocks_[m]->setBounds(x, row + kBoxHeight + kBoxGap, quarter, kBoxHeight);
-						mocks_[m]->setVisible(open);
-						++cell;
-					}
-					else {
-						const float third = rowWidth / 3.0f;
-						mocks_[m]->setBounds(left + static_cast<float>(at) * third, row + 2.0f * (kBoxHeight + kBoxGap), third, kCellHeight);
-						mocks_[m]->setVisible(open);
-						++at;
-					}
-				}
-			}
+			placeRows(left, row + kBoxHeight + kBoxGap, rowWidth);
 		}
 		else {
 			const float each = std::floor((width - kBoxGap) / 2.0f);
@@ -447,17 +494,7 @@ void FmSourceCard::layOut() {
 				pitch_[i]->setBounds(left + static_cast<float>(i % 2) * (each + kBoxGap), y + static_cast<float>(i / 2) * (kBoxHeight + kBoxGap), each, kBoxHeight);
 			}
 			y += 2.0f * kBoxHeight + kBoxGap + kRowGap;
-			// THE ROW IN THIRDS when the chip stands in it with the ratio (else the ratio takes halves, or the chip the width).
-			const float third = std::floor((width - 2.0f * kBoxGap) / 3.0f);
-			const float cellW = remove_ != nullptr ? (ratio_[0] != nullptr ? third : width) : each;
-			for (size_t i = 0; i < ratio_.size(); ++i) {
-				if (ratio_[i] != nullptr) {
-					ratio_[i]->setBounds(left + static_cast<float>(i) * (cellW + kBoxGap), y, cellW, kBoxHeight);
-				}
-			}
-			if (remove_ != nullptr) {
-				remove_->setBounds(left + (ratio_[0] != nullptr ? 2.0f * (third + kBoxGap) : 0.0f), y, cellW, kBoxHeight);
-			}
+			placeRows(left, y, width);
 			y += ratioRowHeight();
 			place(*level_, 0, y, true);
 			place(*phase_, 1, y, true);
@@ -477,6 +514,14 @@ void FmSourceCard::layOut() {
 
 bool FmSourceCard::updateContent() {
 	bool changed = false;
+	// THE STACK IS PLAYED ONLY PER NOTE: with Poly off the voice plays one part, so the three knobs grey and say so.
+	if (stack_[0] != nullptr && polyAt_ != npos) {
+		const bool perNote = controlAt(polyAt_).value() >= 0.5;
+		for (size_t i = 0; i < stack_.size(); ++i) {
+			stack_[i]->setEnabled(perNote);
+			stack_[i]->setDisabledReason("The stack is played per note: turn Poly on to use it.");
+		}
+	}
 	if (kindNow() != laidOutKind_ || warpSignature() != laidWarps_) {
 		layOut();
 		changed = true;
@@ -563,7 +608,7 @@ void FmSourceCard::drawContent(visage::Canvas&) {}
 
 std::vector<fsrc::Param> FmSourceCard::addressedParamsForTest() const {
 	return { fsrc::Param::Enabled, fsrc::Param::Kind, fsrc::Param::Sine, fsrc::Param::Triangle, fsrc::Param::Saw, fsrc::Param::Square, fsrc::Param::PitchOct, fsrc::Param::PitchSemi,
-		     fsrc::Param::Coarse, fsrc::Param::Fine, fsrc::Param::Level, fsrc::Param::Phase, fsrc::Param::Color, fsrc::Param::Octave, fsrc::Param::Warp1Type, fsrc::Param::Warp1Amount, fsrc::Param::Warp1In, fsrc::Param::Warp2Type, fsrc::Param::Warp2Amount, fsrc::Param::Warp2In, fsrc::Param::RatioNum, fsrc::Param::RatioDen };
+		     fsrc::Param::Coarse, fsrc::Param::Fine, fsrc::Param::Level, fsrc::Param::Phase, fsrc::Param::Color, fsrc::Param::Octave, fsrc::Param::Warp1Type, fsrc::Param::Warp1Amount, fsrc::Param::Warp1In, fsrc::Param::Warp2Type, fsrc::Param::Warp2Amount, fsrc::Param::Warp2In, fsrc::Param::RatioNum, fsrc::Param::RatioDen, fsrc::Param::StackCount, fsrc::Param::StackDetune, fsrc::Param::StackSpread };
 }
 
 visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
@@ -586,6 +631,14 @@ visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
 	}
 	if (wavetable_ && index == static_cast<size_t>(wt::Param::RemoveFund)) {
 		return remove_.get();
+	}
+	for (size_t i = 0; i < stackAt_.size(); ++i) {
+		if (stackAt_[i] == index && stack_[i] != nullptr) {
+			return stack_[i].get();
+		}
+	}
+	if (normAt_ != npos && index == normAt_) {
+		return normalize_.get();
 	}
 	for (size_t w = 0; w < fsrc::kWarpSlots; ++w) {
 		if (index == warpAt_ + 4 * w || index == warpAt_ + 4 * w + 2) {
@@ -616,6 +669,11 @@ visage::Frame* FmSourceCard::widgetForTest(fsrc::Param p) const {
 	case fsrc::Param::Phase: return phase_.get();
 	case fsrc::Param::Color: return color_.get();
 	case fsrc::Param::Octave: return octave_.get();
+	case fsrc::Param::RatioNum: return ratio_[0].get();
+	case fsrc::Param::RatioDen: return ratio_[1].get();
+	case fsrc::Param::StackCount: return stack_[0].get();
+	case fsrc::Param::StackDetune: return stack_[1].get();
+	case fsrc::Param::StackSpread: return stack_[2].get();
 	case fsrc::Param::Warp1Type:
 	case fsrc::Param::Warp1In: return warpBox_[0].get();
 	case fsrc::Param::Warp1Amount: return warpAmount_[0].get();

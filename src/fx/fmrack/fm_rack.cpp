@@ -134,6 +134,10 @@ public:
 		if (voice < startPending_.size()) {
 			startPending_[voice] = 1;
 		}
+		// THE NOTE'S COST, from the counts as the last drain found them: what the note will run, before it has rendered a sample (the synth admits the next note against it).
+		if (voice < voiceCost_.size()) {
+			voiceCost_[voice].store(partsPerNote_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+		}
 	}
 
 	/// SET ONCE THE LANES EXIST: their note latch waits for their tick (see `RackEngine::holdRetriggerForTick`).
@@ -167,6 +171,9 @@ public:
 	}
 	/// **WHICH NOTE A VOICE HOLDS**, told to every lane, and a new note's modulator values set at once (`state`: 0 none, 1 playing, 2 stolen and fading).
 	void voiceNote(size_t voice, int32_t noteId, int16_t channel, int16_t key, int state) {
+		if ((state == 0 || state == 2) && voice < voiceCost_.size()) {
+			voiceCost_[voice].store(0, std::memory_order_relaxed); // a voice that ended or is fading out runs no budgeted note
+		}
 		forEachLane([&](rack::InnerChain& c) {
 			rack::RackEngine& engine = c.engine();
 			if (state == 0) {
@@ -399,6 +406,9 @@ public:
 		int parts = 0;
 		bool spread = false;
 	};
+	/// **THE COST OF ONE LANE'S OSCILLATOR IN ONE VOICE, in evaluations: the one place the cost of a voice is decided** (the sum of it over the lanes is what a note costs, `refreshStacks`; it is recorded per voice at the note's start,
+	/// and the synth admits notes against the live voices' sum). Today it is the parts the lane plays.
+	[[nodiscard]] static int laneCost(const LaneStack& k) noexcept { return k.parts; }
 	[[nodiscard]] LaneStack laneStack(size_t laneIndex) const {
 		const size_t at = sourceSlot(laneIndex);
 		if (at == rack::RackEngine::kNoSlot) {
@@ -441,13 +451,14 @@ public:
 		bool wide = false;
 		for (size_t i = 0; i < kLaneCount; ++i) {
 			const LaneStack k = laneStack(i);
-			sum += k.parts;
+			sum += laneCost(k);
 			wide = wide || (k.parts > 1 && k.spread);
 		}
 		partsPerNote_.store(std::max(sum, 1), std::memory_order_relaxed);
 		stackWide_ = wide;
 	}
 	[[nodiscard]] int partsPerNote() const noexcept { return partsPerNote_.load(std::memory_order_relaxed); }
+	[[nodiscard]] int voiceCost(size_t voice) const noexcept { return voice < voiceCost_.size() ? voiceCost_[voice].load(std::memory_order_relaxed) : 0; }
 
 	/// **EACH OSCILLATOR'S METER**: the device adds nothing itself, so its lane's engine is told what this voice's slot reached.
 	void meterSources(fmsource::GroupedVoice& gv) {
@@ -527,6 +538,9 @@ public:
 		const double hz = 440.0 * std::exp2((static_cast<double>(note.pitchSemitones) - 69.0) / 12.0);
 		if (startPending_[voice] != 0 || !gv.started()) {
 			gv.begin(c, rate_, hz, fmsource::noiseSeedFor(voice, note.pitchSemitones));
+			if (voice < voiceCost_.size()) {
+				voiceCost_[voice].store(partsPerNote_.load(std::memory_order_relaxed), std::memory_order_relaxed); // what the kernel took at this start
+			}
 			startPending_[voice] = 0;
 		}
 		else {
@@ -817,6 +831,9 @@ private:
 	/// WHETHER ANY LANE'S STACK MAY BE HEARD IN STEREO this block, and the parts a note costs across the lanes (see `refreshStacks`): written at the drain, read by the voices and by the synth's note limit.
 	bool stackWide_ = false;
 	std::atomic<int> partsPerNote_ { 1 };
+	/// WHAT EACH LIVE VOICE COSTS (its note's `partsPerNote_` at its start), 0 for a voice that is idle or fading: read by the synth to admit a new note. Fixed size, no allocation.
+	static constexpr size_t kCostVoices = 64;
+	std::array<std::atomic<int>, kCostVoices> voiceCost_ {};
 	std::array<std::vector<float>, kLaneCount> slotL_;
 	std::array<std::vector<float>, kLaneCount> slotR_;
 	/// EACH SLOT'S SUM OVER THE VOICES, for the lane's bus devices (see `beginSlotBuses`).
@@ -850,6 +867,10 @@ rack::InnerChain* laneOf(void* storage, size_t lane) noexcept { return storage !
 
 CanSend canSend(const void* storage, size_t lane) noexcept {
 	return storage != nullptr ? at(storage).sendClass(lane) : CanSend {};
+}
+
+int voiceCost(const void* storage, size_t voice) noexcept {
+	return storage != nullptr ? at(storage).voiceCost(voice) : 0;
 }
 
 int partsPerNote(const void* storage) noexcept {

@@ -189,6 +189,8 @@ struct CanSend {
 [[nodiscard]] CanSend canSend(const void* storage, size_t lane) noexcept;
 /// **THE PARTS ONE NOTE COSTS ACROSS THE LANES**: the sum of every rendering lane's Oscillator Count (at least 1), as the last block's drain found it. The synth's note limit divides its budget by it. Safe from any thread (an atomic word).
 [[nodiscard]] int partsPerNote(const void* storage) noexcept;
+/// WHAT VOICE `voice` COSTS: the evaluations its note runs, taken at its start (0 when it is idle or fading out). The sum over the live voices is what the synth keeps within its budget.
+[[nodiscard]] int voiceCost(const void* storage, size_t voice) noexcept;
 /// TEST ONLY: how many host samples lane `lane`'s generator tap has delivered since the holder was built (0 for a lane that sends natively or not at all).
 [[nodiscard]] long postTapForTest(const void* storage, size_t lane) noexcept;
 

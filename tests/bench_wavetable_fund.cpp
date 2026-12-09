@@ -35,7 +35,7 @@ using namespace feathers;
 
 namespace {
 
-double run(int kind, bool remove, int pairsOf) {
+double run(int kind, bool remove, bool norm, int pairsOf) {
 	fmx::Controls c;
 	for (fmx::SlotControls& s : c.slot) {
 		s.kind = fmx::Kind::Off;
@@ -54,8 +54,10 @@ double run(int kind, bool remove, int pairsOf) {
 		a.position = 0.37f;
 #ifndef BENCH_WITHOUT_SWITCH
 		a.removeFundamental = remove;
+		a.frameNormalize = norm;
 #else
 		(void)remove;
+		(void)norm;
 #endif
 	}
 	fmx::Voice v;
@@ -80,14 +82,16 @@ int main() {
 	wavetable::ensureBuiltins();
 	warmShapeTables();
 	constexpr int kPairs = 24, kBlocks = 6000;
-	double best[3] = { 1e9, 1e9, 1e9 };
+	double best[5] = { 1e9, 1e9, 1e9, 1e9, 1e9 };
 	for (int rep = 0; rep < kPairs; ++rep) {
-		best[0] = std::min(best[0], run(0, false, kBlocks));
-		best[1] = std::min(best[1], run(1, false, kBlocks));
+		best[0] = std::min(best[0], run(0, false, false, kBlocks));
+		best[1] = std::min(best[1], run(1, false, false, kBlocks));
 #ifndef BENCH_WITHOUT_SWITCH
-		best[2] = std::min(best[2], run(1, true, kBlocks));
+		best[2] = std::min(best[2], run(1, true, false, kBlocks));
+		best[3] = std::min(best[3], run(1, false, true, kBlocks));
+		best[4] = std::min(best[4], run(1, true, true, kBlocks));
 #endif
 	}
-	std::printf("ns per host sample (4 inner samples), minimum of %d alternated repeats: Basic slot %.2f; Table slot, switch off %.2f; Table slot, switch on %.2f\n", kPairs, best[0], best[1], best[2]);
+	std::printf("ns per host sample (4 inner samples), minimum of %d alternated repeats: Basic slot %.2f; Table slot, both switches off %.2f; remove fundamental on %.2f; frame normalize on %.2f; both on %.2f\n", kPairs, best[0], best[1], best[2], best[3], best[4]);
 	return 0;
 }

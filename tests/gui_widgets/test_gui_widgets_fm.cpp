@@ -1907,7 +1907,7 @@ TEST_CASE("wavetable card: in a lane it has the table's box, picture, Level, Pos
 	for (size_t i = 0; i < wt::kDescriptor.params.size(); ++i) {
 		const auto p = static_cast<wt::Param>(i);
 		CAPTURE(wt::kDescriptor.params[i].key);
-		const bool noFrame = p == wt::Param::Enabled || p == wt::Param::Warp1Var || p == wt::Param::Warp2Var;
+		const bool noFrame = p == wt::Param::Enabled || p == wt::Param::Warp1Var || p == wt::Param::Warp2Var || p == wt::Param::FrameNorm; // Frame Normalize: the card's surface is owed
 		visage::Frame* frame = card->frameOfForTest(i);
 		CHECK((frame == nullptr) == noFrame);
 		if (frame != nullptr) {

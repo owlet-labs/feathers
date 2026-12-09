@@ -36,6 +36,10 @@ constexpr int mipOffset(int m) {
 }
 } // namespace wavetable_detail
 
+/// WHICH PERCENTILE OF THE FRAMES' (RMS x 0.9 / peak) IS THE TABLE'S LEVELLING TARGET (`TableSet::frameGain`): the loudness a frame reaches when it is brought to the peak ceiling, taken over the table's frames. A low one
+/// (10%) lets most frames reach it, so at most about a tenth of the frames meet the ceiling; the median left half of them capped and the levels far apart. One number, to be tuned by ear.
+inline constexpr double kFrameNormPercentile = 0.10;
+
 // A WAVETABLE, BUILT ONCE AND THEN ONLY READ.
 //
 // A TableSet holds N source frames (each one cycle, kSourceLength samples) as a band-limited mip ladder per frame: the same ladder as the Basic Shapes (mip m keeps the first
@@ -61,7 +65,9 @@ public:
 
 	/// Builds from `frameCount` (1..kMaxFrames) frames of kSourceLength floats each, back to back. Null when the count is out of range or `frames` is null.
 	/// A source whose peak (after the DC is dropped) exceeds 1 is scaled down as a whole, every frame and mip by the one factor, and `scaledDown()` says so.
-	[[nodiscard]] static std::shared_ptr<const TableSet> build(const float* frames, int frameCount);
+	/// With `playedPeak` above 0 the whole table is also scaled so the peak of its rows as PLAYED (mip 0, the widest) is that value, and not the peak of the source frames: the band-limited rows overshoot the source at a sharp
+	/// edge, and the source's peak is not what the voice reads. The built-in tables use it (0.9); an imported table keeps the scale-down-only rule above.
+	[[nodiscard]] static std::shared_ptr<const TableSet> build(const float* frames, int frameCount, float playedPeak = 0.0f);
 
 	[[nodiscard]] int frames() const noexcept { return frames_; }
 	[[nodiscard]] uint64_t buildSerial() const noexcept { return serial_; }
@@ -77,6 +83,9 @@ public:
 	[[nodiscard]] const float* fundamental(int frame, int mip) const noexcept { return fund_.data() + (static_cast<size_t>(frame) * kMips + static_cast<size_t>(mip)) * 2; }
 	/// The sampled cosine then the sampled sine of mip `mip`'s row length, each mipLength + 1 points with the guard: shared by every set, built once by the first `build` (a message-thread call), read-only after.
 	[[nodiscard]] static const float* fundamentalBasis(int mip) noexcept;
+	/// THE FRAME'S LEVELLING GAIN: what the frame's rows are multiplied by to bring its loudness to the table's typical one, within the peak ceiling. From the frame's mip 0 row as played: gain = min(target / rms, 0.9 / peak),
+	/// the target being the `kFrameNormPercentile` over the table's frames of (rms x 0.9 / peak); a frame more than 40 dB under the table's loudest holds its nearest louder neighbour's gain and is never boosted. Crossfaded with Position as the frames are.
+	[[nodiscard]] float frameGain(int frame) const noexcept { return gain_[static_cast<size_t>(frame)]; }
 
 	TableSet(const TableSet&) = delete;
 	TableSet& operator=(const TableSet&) = delete;
@@ -85,6 +94,7 @@ private:
 	TableSet() = default;
 	std::vector<float> data_;
 	std::vector<float> fund_; ///< (a, b) per frame per mip: see `fundamental`
+	std::vector<float> gain_; ///< per frame: see `frameGain`
 	int frames_ = 0;
 	uint64_t serial_ = 0;
 	float scale_ = 1.0f;

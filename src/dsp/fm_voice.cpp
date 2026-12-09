@@ -624,16 +624,19 @@ void Voice::renderSlots(int hi, int lo) {
 			const float* rowA = nullptr;
 			const float* rowB = nullptr;
 			float tabW = 0.0f;
-			// REMOVING THE FUNDAMENTAL (Table only): the slot's switch, taken from the target controls once a call; its own instantiation of the loop, so a slot without it runs the loop it always ran.
+			// REMOVING THE FUNDAMENTAL AND LEVELLING THE FRAMES (Table only): the slot's two switches, taken from the target controls once a call. A slot with either runs its own instantiation of the loop (the first
+			// harmonic out, then the frame gain, both at the table read); a slot with neither runs the loop it always ran.
 			const bool removeFund = isTable && tab != nullptr && target_.slot[si].removeFundamental;
-			float fundA = 0.0f, fundB = 0.0f;
+			const bool normOn = isTable && tab != nullptr && target_.slot[si].frameNormalize;
+			const bool extra = removeFund || normOn;
+			float fundAA = 0.0f, fundAB = 0.0f, fundBA = 0.0f, fundBB = 0.0f, weightA = 1.0f, weightB = 0.0f;
 			const float* const basisC = removeFund ? TableSet::fundamentalBasis(mip[si]) : nullptr;
 			const float* const basisS = removeFund ? basisC + (tabLen + 1) : nullptr;
 			const uint64_t incSteady = kind[si] == Kind::Noise || !steady ? 0 : fixedStep(noteHz_ * static_cast<double>(to_.s[si].ratio) * innerHz);
-			const auto runSlot = [&](auto modeTag, auto removeTag) __attribute__((always_inline)) {
+			const auto runSlot = [&](auto modeTag, auto extraTag) __attribute__((always_inline)) {
 			constexpr int kMode = decltype(modeTag)::value; // 0: no phase warp, 1: phase warps, 2: phase warps and an edge warp
 			constexpr bool kWarp = kMode >= 1;
-			constexpr bool kRemove = decltype(removeTag)::value;
+			constexpr bool kExtra = decltype(extraTag)::value;
 			[[maybe_unused]] constexpr bool kEdge = kMode == 2;
 			// THE EDGE WARP'S STATE: the sample carried from the call before (see `edgePend_`), and the parameters of the edge this host sample.
 			[[maybe_unused]] float edgePend = kEdge && edgeValid_[si][static_cast<size_t>(ear)] ? edgePend_[si][static_cast<size_t>(ear)] : 0.0f;
@@ -673,12 +676,22 @@ void Voice::renderSlots(int hi, int lo) {
 					}
 					rowA = tab->row(fa, mip[si]);
 					rowB = tabW != 0.0f ? tab->row(fa + 1, mip[si]) : rowA;
-					if constexpr (kRemove) {
-						// THE FRAMES' FIRST HARMONICS, crossfaded as the frames are.
-						const float* const ca = tab->fundamental(fa, mip[si]);
-						const float* const cb = tabW != 0.0f ? tab->fundamental(fa + 1, mip[si]) : ca;
-						fundA = ca[0] + (cb[0] - ca[0]) * tabW;
-						fundB = ca[1] + (cb[1] - ca[1]) * tabW;
+					if constexpr (kExtra) {
+						// EACH FRAME'S OWN FIRST HARMONIC AND GAIN, and the weights the two frames are crossfaded with: the gain scales a frame BEFORE the crossfade, so the result is the crossfade of the scaled frames.
+						weightA = 1.0f - tabW;
+						weightB = tabW;
+						if (removeFund) {
+							const float* const ca = tab->fundamental(fa, mip[si]);
+							const float* const cb = tabW != 0.0f ? tab->fundamental(fa + 1, mip[si]) : ca;
+							fundAA = ca[0];
+							fundAB = ca[1];
+							fundBA = cb[0];
+							fundBB = cb[1];
+						}
+						if (normOn) {
+							weightA *= tab->frameGain(fa);
+							weightB *= tabW != 0.0f ? tab->frameGain(fa + 1) : 0.0f;
+						}
 					}
 				}
 				for (int k = 0; k < kOversample; ++k) {
@@ -793,10 +806,23 @@ void Voice::renderSlots(int hi, int lo) {
 							if (tabFrames > 0) {
 								const double wrapped = anyFm ? p - std::floor(p) : p;
 								const float x = shapes_detail::lerpAt(rowA, tabLen, wrapped);
-								a = tabW != 0.0f ? x * (1.0f - tabW) + shapes_detail::lerpAt(rowB, tabLen, wrapped) * tabW : x;
-								if constexpr (kRemove) {
-									// THE FIRST HARMONIC OUT, at the phase the table was read at, before the warp gain and the level: the cosine and sine rows of the row's own length, read as the row is.
-									a -= fundA * shapes_detail::lerpAt(basisC, tabLen, wrapped) + fundB * shapes_detail::lerpAt(basisS, tabLen, wrapped);
+								if constexpr (kExtra) {
+									// EACH FRAME'S READ, its first harmonic out at the phase the table was read at (the cosine and sine rows of the row's own length, read as the row is), THEN ITS GAIN as the weight it
+									// is crossfaded with; the first harmonic is the whole frame's, which the gain was measured on. All before the warp gain and the level.
+									float xa = x;
+									float xb = tabW != 0.0f ? shapes_detail::lerpAt(rowB, tabLen, wrapped) : 0.0f;
+									if (removeFund) {
+										const float c = shapes_detail::lerpAt(basisC, tabLen, wrapped);
+										const float sn = shapes_detail::lerpAt(basisS, tabLen, wrapped);
+										xa -= fundAA * c + fundAB * sn;
+										if (tabW != 0.0f) {
+											xb -= fundBA * c + fundBB * sn;
+										}
+									}
+									a = xa * weightA + xb * weightB;
+								}
+								else {
+									a = tabW != 0.0f ? x * (1.0f - tabW) + shapes_detail::lerpAt(rowB, tabLen, wrapped) * tabW : x;
 								}
 							}
 							else {
@@ -845,9 +871,9 @@ void Voice::renderSlots(int hi, int lo) {
 			}
 			};
 			// ONE INSTANTIATION OF THE SLOT LOOP PER CASE: the one with no phase warp has none of its code, so it is the loop the voice had before the warps (a slot with warps takes the other).
-			// Removing the fundamental is a second axis of the same choice: the slot's own instantiation, so a slot without it runs the loop it always ran.
+			// Removing the fundamental or levelling the frames is a second axis of the same choice: the slot's own instantiation, so a slot with neither runs the loop it always ran.
 			const auto runMode = [&](auto modeTag) {
-				if (removeFund) {
+				if (extra) {
 					runSlot(modeTag, std::true_type {});
 				}
 				else {

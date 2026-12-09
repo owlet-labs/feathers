@@ -167,11 +167,13 @@ struct Holder {
 		REQUIRE(b != nullptr);
 		return b;
 	}
+	/// THESE FIXTURES PIN THE TABLE AS GENERATED (the kernel's raw read is their oracle), so the frame levelling, which the device has on by default, is off here; its own cases are in test_wavetable_norm.
 	DeviceInstanceId seatWavetable(size_t lane, const wtd::Settings& s) {
 		auto* b = bridgeOf(lane);
 		const DeviceInstanceId id = b->addDevice(wtd::kTraits.tag);
 		REQUIRE(id != kNoInstance);
-		const wtd::Row row = wtd::rowOf(s);
+		wtd::Row row = wtd::rowOf(s);
+		row[static_cast<size_t>(wtd::Param::FrameNorm)] = 0.0f;
 		for (size_t i = 0; i < row.size(); ++i) {
 			b->setField(id, i, row[i]);
 		}

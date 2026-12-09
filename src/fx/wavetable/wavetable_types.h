@@ -59,6 +59,8 @@ enum class Param : int {
 	Warp2Var,
 	/// TAKES THE FIRST HARMONIC OUT of what the table plays, at every Position, under warps and FM.
 	RemoveFund,
+	/// LEVELS THE FRAMES: each frame's loudness brought to the table's typical one (within the peak ceiling), crossfaded with Position. On by default.
+	FrameNorm,
 	kCount,
 };
 
@@ -85,6 +87,7 @@ struct Settings {
 	float position = 0.0f;
 	bool poly = true;
 	bool removeFund = false;
+	bool frameNorm = true;
 	std::array<fmsource::Warp, fmsource::kWarpSlots> warp {};
 
 	friend bool operator==(const Settings&, const Settings&) = default;
@@ -166,6 +169,9 @@ inline constexpr device::ParamDesc kParamDescs[] = {
     {.key = "wt_remove_fund", .name = "Wavetable Remove Fundamental", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true,
      .unit = device::Unit::Choice, .names = kOffOnNames, .modulatable = true,
      .tooltip = "Takes the first harmonic out of what the table plays, at every position, so only the overtones are left. A frame that holds only that harmonic (a sine) becomes silent."},
+    {.key = "wt_frame_norm", .name = "Wavetable Frame Normalize", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true,
+     .unit = device::Unit::Choice, .names = kOffOnNames, .modulatable = true,
+     .tooltip = "Brings each frame of the table to the table's typical loudness, so sweeping Position does not swing the level (a frame is never boosted past full scale, and a nearly silent frame stays quiet). Off plays the table as it was made."},
 };
 static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 

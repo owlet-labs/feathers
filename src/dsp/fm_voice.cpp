@@ -726,20 +726,34 @@ void Voice::renderSlots(int hi, int lo) {
 								a = -a;
 							}
 							if (edgeStep_ && inc != 0) {
+								// EACH EDGE IS A STEP AND A CORNER: the value jumps, and the slope (value per inner sample, by a central difference over one inner step of the read) changes. The residuals of both go on the two samples round it.
+								const double eps = d * (sync ? edgeParam : 1.0);
+								const auto slopeAt = [&](double q) { return 0.5f * (readAt(fmedge::frac(q + eps)) - readAt(fmedge::frac(q - eps))); };
+								float jump = 0.0f, bend = 0.0f, u = 0.0f;
+								bool edge = false;
 								if (wrapped) {
-									// THE MASTER WRAPPED: u is how far into this sample after the wrap, the step the read's value before it to its value after (the read starts again at 0).
-									const float u = static_cast<float>(static_cast<double>(ph) / static_cast<double>(inc));
-									// THE JUMP IS WHAT THE SLOT READS: the table is band-limited and continuous, so the step is its value at the read's new phase less its value at the phase the read was leaving. A sync restarts the read at 0; a flip's inverted tail (-the table at its end, which is its start) meets the plain start.
-									const float jump = sync ? readAt(0.0) - readAt(fmedge::frac(edgeParam)) : (edgeParam > 0.0 ? 2.0f * readAt(0.0) : 0.0f);
-									corrPrev += jump * fmedge::stepBefore(u);
-									corrNow += jump * fmedge::stepAfter(u);
+									// THE MASTER WRAPPED: u is how far into this sample after the wrap. The jump is what the slot reads: the table is band-limited and continuous, so it is the table at the read's new phase less the table at the phase the read was leaving (a sync restarts the read at 0; a flip's inverted tail meets the plain start).
+									edge = sync || edgeParam > 0.0;
+									u = static_cast<float>(static_cast<double>(ph) / static_cast<double>(inc));
+									if (sync) {
+										jump = readAt(0.0) - readAt(fmedge::frac(edgeParam));
+										bend = slopeAt(0.0) - slopeAt(fmedge::frac(edgeParam));
+									}
+									else {
+										jump = 2.0f * readAt(0.0);
+										bend = 2.0f * slopeAt(0.0);
+									}
 								}
 								else if (!sync && edgeParam > 0.0 && m >= edgeParam && m - d < edgeParam) {
-									// THE FLIP POINT WAS CROSSED: the polarity turns over, a step from y to -y at the read's value y there.
-									const float u = static_cast<float>((m - edgeParam) / d);
-									const float jump = -2.0f * readAt(edgeParam);
-									corrPrev += jump * fmedge::stepBefore(u);
-									corrNow += jump * fmedge::stepAfter(u);
+									// THE FLIP POINT WAS CROSSED: the polarity turns over, y to -y at the read's value y there, and the slope turns over with it.
+									edge = true;
+									u = static_cast<float>((m - edgeParam) / d);
+									jump = -2.0f * readAt(edgeParam);
+									bend = -2.0f * slopeAt(edgeParam);
+								}
+								if (edge) {
+									corrPrev += jump * fmedge::stepBefore(u) + bend * fmedge::rampBefore(u);
+									corrNow += jump * fmedge::stepAfter(u) + bend * fmedge::rampAfter(u);
 								}
 							}
 						}

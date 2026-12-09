@@ -53,5 +53,7 @@ inline constexpr fmwarp::PhaseWarp kFlip = static_cast<fmwarp::PhaseWarp>(101);
 /// They are the smoothed step of a triangle two samples wide, less the plain one.
 [[nodiscard]] inline float stepBefore(float u) noexcept { return 0.5f * u * u; }
 [[nodiscard]] inline float stepAfter(float u) noexcept { const float v = 1.0f - u; return -0.5f * v * v; }
+[[nodiscard]] inline float rampBefore(float u) noexcept { return u * u * u * (1.0f / 6.0f); }
+[[nodiscard]] inline float rampAfter(float u) noexcept { const float v = 1.0f - u; return v * v * v * (1.0f / 6.0f); }
 
 } // namespace feathers::fmedge

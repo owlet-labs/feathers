@@ -23,6 +23,8 @@
 
 #include "dsp/fm_voice.h"
 #include "dsp/wavetable.h"
+#include "dsp/wavetable_builtin.h"
+#include "platform_pin.h"
 
 #include <algorithm>
 #include <cmath>
@@ -389,3 +391,227 @@ TEST_CASE("table slot: Position ramps as a line, continuous across calls and ide
 	CHECK(trace.front() == doctest::Approx(0.7f).epsilon(1e-6));
 	CHECK(trace.back() == doctest::Approx(0.7f).epsilon(1e-6));
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// THE SIXTEEN BUILT-IN TABLES.
+
+namespace {
+
+namespace wt = feathers::wavetable;
+
+/// A frame's partials as the restatement holds them: sine and cosine amplitudes, index k = 1..1023.
+struct Spec {
+	std::vector<double> s = std::vector<double>(1024, 0.0);
+	std::vector<double> c = std::vector<double>(1024, 0.0);
+};
+
+/// THE FOUR PINNED TABLES, RESTATED FROM THEIR DESCRIPTIONS (not from the generators): frame f of 64, t = f / 63.
+Spec specShapes(int f) {
+	// sine, triangle, saw, square, a linear morph of the four spectra: the triangle's odd partials fall as 8 / (pi k)^2 with alternating sign, the square's odd ones as 4 / (pi k).
+	const double p = f / 63.0 * 3.0;
+	const int a = std::min(static_cast<int>(p), 2);
+	const double t = p - a;
+	const auto shape = [](int which, int k) -> double {
+		const bool odd = k % 2 == 1;
+		switch (which) {
+		case 0: return k == 1 ? 1.0 : 0.0;
+		case 1: return odd ? ((k / 2) % 2 == 0 ? 1.0 : -1.0) * 8.0 / (kPi * kPi * k * k) : 0.0;
+		case 2: return 2.0 / (kPi * k);
+		default: return odd ? 4.0 / (kPi * k) : 0.0;
+		}
+	};
+	Spec out;
+	for (int k = 1; k <= 1023; ++k) {
+		out.s[static_cast<size_t>(k)] = (1.0 - t) * shape(a, k) + t * shape(a + 1, k);
+	}
+	return out;
+}
+Spec specBuildUp(int f) {
+	Spec out;
+	for (int k = 1; k <= f + 1; ++k) {
+		out.s[static_cast<size_t>(k)] = 1.0 / k;
+	}
+	return out;
+}
+Spec specPulse(int f) {
+	// A pulse of width d (in cycles) from phase 0: cosine sin(2 pi k d) / (pi k), sine (1 - cos(2 pi k d)) / (pi k), the DC dropped; d runs 0.5 to 0.02.
+	const double d = 0.5 + (0.02 - 0.5) * f / 63.0;
+	Spec out;
+	for (int k = 1; k <= 1023; ++k) {
+		out.c[static_cast<size_t>(k)] = std::sin(2.0 * kPi * k * d) / (kPi * k);
+		out.s[static_cast<size_t>(k)] = (1.0 - std::cos(2.0 * kPi * k * d)) / (kPi * k);
+	}
+	return out;
+}
+Spec specOddEven(int f) {
+	// 1/k partials up to 256: the odd ones at weight min(1, 2 (1 - t)), the even ones at min(1, 2 t).
+	const double t = f / 63.0;
+	Spec out;
+	for (int k = 1; k <= 256; ++k) {
+		out.s[static_cast<size_t>(k)] = (k % 2 == 1 ? std::min(1.0, 2.0 * (1.0 - t)) : std::min(1.0, 2.0 * t)) / k;
+	}
+	return out;
+}
+
+struct Trig {
+	std::vector<double> sn, cs;
+	explicit Trig(int len) : sn(static_cast<size_t>(len)), cs(static_cast<size_t>(len)) {
+		for (int i = 0; i < len; ++i) {
+			sn[static_cast<size_t>(i)] = std::sin(2.0 * kPi * i / len);
+			cs[static_cast<size_t>(i)] = std::cos(2.0 * kPi * i / len);
+		}
+	}
+};
+
+/// The cycle of `spec` at `len` points (its harmonics summed, by table lookup).
+std::vector<double> cycle(const Spec& spec, int len, const Trig& tr) {
+	std::vector<double> y(static_cast<size_t>(len), 0.0);
+	for (int k = 1; k <= 1023; ++k) {
+		const double a = spec.s[static_cast<size_t>(k)], b = spec.c[static_cast<size_t>(k)];
+		if (a == 0.0 && b == 0.0) {
+			continue;
+		}
+		int at = 0;
+		for (int n = 0; n < len; ++n) {
+			y[static_cast<size_t>(n)] += a * tr.sn[static_cast<size_t>(at)] + b * tr.cs[static_cast<size_t>(at)];
+			at = (at + k) % len;
+		}
+	}
+	return y;
+}
+
+void checkPinned(int table, Spec (*spec)(int), const char* name) {
+	const Trig t2048(kN), t4096(4096);
+	// THE WHOLE TABLE'S PEAK on the 2048-point cycles, from the restatement, and so the one scale: peak 0.9 at its largest sample.
+	double peak = 0.0;
+	for (int f = 0; f < 64; ++f) {
+		for (double v : cycle(spec(f), kN, t2048)) {
+			peak = std::max(peak, std::fabs(v));
+		}
+	}
+	const double scale = static_cast<double>(wt::kBuiltinPeak) / peak;
+	const auto set = wt::buildBuiltin(table);
+	REQUIRE(set != nullptr);
+	CHECK_FALSE(set->scaledDown());
+	double worst = 0.0;
+	for (int f : { 0, 1, 10, 21, 31, 32, 42, 55, 63 }) {
+		const std::vector<double> want = cycle(spec(f), 4096, t4096); // mip 0 holds every partial the source does, at 4096 points
+		const float* row = set->row(f, 0);
+		for (int n = 0; n < 4096; ++n) {
+			worst = std::max(worst, std::fabs(static_cast<double>(row[n]) - scale * want[static_cast<size_t>(n)]));
+		}
+	}
+	INFO(name, ": worst ", worst);
+	CHECK(worst < 3e-4);
+}
+
+} // namespace
+
+TEST_CASE("built-in tables: sixteen, 64 frames each, band-limited to 1023 partials, DC-free, the whole table at one peak") {
+	const Trig t4096(4096);
+	for (int tb = 0; tb < wt::kBuiltinCount; ++tb) {
+		INFO("table ", tb, " ", wt::kBuiltinNames[tb]);
+		const std::vector<float> src = wt::builtinSource(tb);
+		REQUIRE(src.size() == static_cast<size_t>(64) * kN);
+		double peak = 0.0, minFrame = 1e9;
+		for (int f = 0; f < 64; ++f) {
+			double mean = 0.0, fp = 0.0;
+			for (int n = 0; n < kN; ++n) {
+				const double v = static_cast<double>(src[static_cast<size_t>(f) * kN + static_cast<size_t>(n)]);
+				mean += v;
+				fp = std::max(fp, std::fabs(v));
+			}
+			CHECK(std::fabs(mean / kN) < 2e-5); // no DC
+			peak = std::max(peak, fp);
+			minFrame = std::min(minFrame, fp);
+		}
+		CHECK(peak == doctest::Approx(wt::kBuiltinPeak).epsilon(1e-4)); // one peak for the table...
+		if (tb == 1) {
+			CHECK(minFrame < 0.6 * peak); // ...and not one per frame: the build-up's first frame (one sine) is far under its last
+		}
+		const auto set = wt::buildBuiltin(tb);
+		REQUIRE(set != nullptr);
+		CHECK(set->frames() == 64);
+		CHECK_FALSE(set->scaledDown());
+		// NO HARMONIC ABOVE 1023: the source's Nyquist bin and the bins of the 4096-point row above 1024 are empty.
+		for (int f : { 0, 31, 63 }) {
+			const float* row = set->row(f, 0);
+			for (int k : { 1024, 1025, 1100, 1500, 2047 }) {
+				double re = 0.0, im = 0.0;
+				for (int n = 0; n < 4096; ++n) {
+					re += static_cast<double>(row[n]) * t4096.cs[static_cast<size_t>((static_cast<long long>(k) * n) % 4096)];
+					im += static_cast<double>(row[n]) * t4096.sn[static_cast<size_t>((static_cast<long long>(k) * n) % 4096)];
+				}
+				CHECK(std::sqrt(re * re + im * im) / 4096.0 < 2e-5);
+			}
+		}
+	}
+}
+
+TEST_CASE("built-in tables: two builds are equal, bit for bit") {
+	for (int tb = 0; tb < wt::kBuiltinCount; ++tb) {
+		const std::vector<float> a = wt::builtinSource(tb), b = wt::builtinSource(tb);
+		CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
+	}
+	const auto x = wt::buildBuiltin(7), y = wt::buildBuiltin(7);
+	CHECK(x->buildSerial() != y->buildSerial()); // two builds, two serials...
+	bool same = true;
+	for (int f = 0; f < 64; ++f) {
+		for (int m = 0; m < 11; ++m) {
+			same = same && std::memcmp(x->row(f, m), y->row(f, m), sizeof(float) * static_cast<size_t>(feathers::TableSet::mipLength(m))) == 0;
+		}
+	}
+	CHECK(same); // ...and the same rows
+}
+
+TEST_CASE("built-in tables: Shapes, Harmonic Build-up, Pulse Width and Odd-Even hold the spectra their descriptions give, scaled as a whole") {
+	checkPinned(0, specShapes, "Shapes");
+	checkPinned(1, specBuildUp, "Harmonic Build-up");
+	checkPinned(4, specPulse, "Pulse Width");
+	checkPinned(3, specOddEven, "Odd-Even");
+}
+
+TEST_CASE("built-in tables: the registry builds the sixteen once and hands out the same immutable sets") {
+	wt::ensureBuiltins();
+	for (int tb = 0; tb < wt::kBuiltinCount; ++tb) {
+		const feathers::TableSet* a = wt::builtinSet(tb);
+		REQUIRE(a != nullptr);
+		CHECK(a == wt::builtinSet(tb));
+		CHECK(a->frames() == 64);
+	}
+	CHECK(wt::builtinSet(-1) == nullptr);
+	CHECK(wt::builtinSet(wt::kBuiltinCount) == nullptr);
+	CHECK(wt::builtinSet(0)->buildSerial() != wt::builtinSet(1)->buildSerial());
+}
+
+#if FEATHERS_PINNED_PLATFORM
+TEST_CASE("built-in tables: the sixteen tables' bits are pinned on the platform that pins bits") {
+	// FNV-1a over the bit patterns of every source frame (the generators' output) and of mips 0 and 5 of every frame (the builder's): a change to either moves it.
+	constexpr uint64_t kPin[16] = { 8332990831128975128ull, 17095294504501164644ull, 13765199582705772269ull, 14132524258309291273ull, 1061882064229382803ull, 732738236615057599ull, 2980377221392252536ull, 2839591156217669347ull,
+	                              4032976011631032303ull, 8460474282437413299ull, 18098803554280002458ull, 7784720145820390643ull, 1044609655088240973ull, 14505376048447360669ull, 11232011083455892878ull, 7607506313021246759ull };
+	for (int tb = 0; tb < wt::kBuiltinCount; ++tb) {
+		uint64_t h = 1469598103934665603ull;
+		const auto mix = [&h](float v) {
+			uint32_t b;
+			std::memcpy(&b, &v, 4);
+			for (int i = 0; i < 4; ++i) {
+				h = (h ^ ((b >> (8 * i)) & 0xFFu)) * 1099511628211ull;
+			}
+		};
+		const std::vector<float> src = wt::builtinSource(tb);
+		for (float v : src) {
+			mix(v);
+		}
+		const auto set = wt::buildBuiltin(tb);
+		for (int f = 0; f < 64; ++f) {
+			for (int m : { 0, 5 }) {
+				for (int n = 0; n < feathers::TableSet::mipLength(m); ++n) {
+					mix(set->row(f, m)[n]);
+				}
+			}
+		}
+		INFO("table ", tb, " hash ", h);
+		CHECK(h == kPin[tb]);
+	}
+}
+#endif

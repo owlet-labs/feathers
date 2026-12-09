@@ -1,0 +1,183 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the
+ * terms of the GNU General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with this program.
+ * If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#pragma once
+
+#include "dsp/wavetable_builtin.h"
+#include "fx/fmsource/fm_warp.h"
+
+#include "device/device.h"
+#include "device/registry.h"
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+
+// WAVETABLE: one FM slot's sound-maker that reads one of sixteen built-in wavetables, the Oscillator's sibling. Its pitch boxes and its two warp slots are the Oscillator's (the same meanings, the
+// types and sources of `fmsource`), and where the Oscillator has four shape knobs it has a TABLE (which of the sixteen) and a POSITION (0..1 along the table's 64 frames). Playing, it is a lane's
+// native oscillator exactly as the Oscillator is: the FM Rack's holder renders it (`fmx::Kind::Table`), it can send and receive PM, AM and RM, and it is heard per voice.
+
+namespace feathers::fx::wavetable {
+
+enum class Param : int {
+	Enabled,
+	/// HOW LOUD the slot is in what it adds (linear gain).
+	Level,
+	/// THE PITCH against the note: whole octaves, whole semitones, then Coarse (semitones as a real number) and Fine (cents); they add.
+	PitchOct,
+	PitchSemi,
+	Coarse,
+	Fine,
+	/// WHICH TABLE, stored by label; and WHERE ALONG ITS FRAMES.
+	Table,
+	Position,
+	/// THE ARCHITECTURE SWITCH: one per voice, or one on the bus (`Traits::perVoiceControl`).
+	Poly,
+	/// THE TWO WARP SLOTS (as the Oscillator's): type, amount, input, variation.
+	Warp1Type,
+	Warp1Amount,
+	Warp1In,
+	Warp1Var,
+	Warp2Type,
+	Warp2Amount,
+	Warp2In,
+	Warp2Var,
+	kCount,
+};
+
+inline constexpr const char* kOffOnNames[] = { "Off", "On" };
+/// THE TABLE CHOICE: the sixteen built-ins, then the table the user imported (stored by label, so the built-ins keep their places and a patch names its table).
+inline constexpr int kImportedTable = ::feathers::wavetable::kBuiltinCount;
+inline constexpr const char* kTableNames[kImportedTable + 1] = {
+	"Shapes", "Harmonic Build-up", "Spectral Tilt", "Odd-Even", "Pulse Width", "Sync Sweep", "FM Index", "FM Ratio",
+	"Formant Sweep", "Vowels", "Comb", "Fold", "Clip", "Partial Pairs", "Random Spectra", "Sub to Air", "Imported",
+};
+inline constexpr double kCoarseMaxSemitones = 48.0;
+inline constexpr double kFineMaxCents = 100.0;
+inline constexpr double kPitchOctMax = 4.0;
+inline constexpr double kPitchSemiMax = 12.0;
+
+struct Settings {
+	bool enabled = true;
+	float level = 1.0f;
+	int pitchOct = 0;
+	int pitchSemi = 0;
+	float coarse = 0.0f;
+	float fine = 0.0f;
+	int table = 0;
+	float position = 0.0f;
+	bool poly = true;
+	std::array<fmsource::Warp, fmsource::kWarpSlots> warp {};
+
+	friend bool operator==(const Settings&, const Settings&) = default;
+};
+
+using Row = std::array<float, static_cast<size_t>(Param::kCount)>;
+
+Settings stateOf(const Row& row, size_t fieldsPresent);
+Row rowOf(const Settings& settings);
+
+inline constexpr const char* kTags[] = { "generator", "fm", "oscillator", "fm_native" };
+
+inline constexpr device::Traits kTraits {
+	.tag = "wavetable",
+	.name = "Wavetable",
+	.hasCard = true,
+	.hasExpanded = false,
+	.perVoiceControl = static_cast<int>(Param::Poly),
+	.enableControl = static_cast<int>(Param::Enabled),
+	.tags = kTags,
+	// A GENERATOR OFFERS A POST CHAIN AND NO FURNITURE: what it adds can be processed, not mixed.
+	.siteLanes = device::Traits::SiteLanes::PostOnly,
+};
+
+inline constexpr device::ParamDesc kParamDescs[] = {
+    {.key = "wt_enabled", .name = "Wavetable Enabled", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true,
+     .unit = device::Unit::Choice, .names = kOffOnNames, .modulatable = true, .tooltip = "Whether the wavetable sounds"},
+    {.key = "wt_level", .name = "Wavetable Level", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = false,
+     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
+     .tooltip = "How loud the wavetable is in what it adds (linear gain). At 0 nothing is added."},
+    {.key = "wt_pitch_oct", .name = "Wavetable Octave Shift", .min = -kPitchOctMax, .max = kPitchOctMax, .def = 0.0, .stepped = true,
+     .unit = device::Unit::Number, .names = {}, .modulatable = true,
+     .tooltip = "The wavetable's pitch against the note in whole octaves. It adds to the semitones, Coarse and Fine: 12 semitones per octave.",
+     .centred = true},
+    {.key = "wt_pitch_semi", .name = "Wavetable Semitones", .min = -kPitchSemiMax, .max = kPitchSemiMax, .def = 0.0, .stepped = true,
+     .unit = device::Unit::Number, .names = {}, .modulatable = true,
+     .tooltip = "The wavetable's pitch against the note in whole semitones. It adds to the octaves, Coarse and Fine; whole ratios (12, 19 or 24 semitones are 2:1, 3:1 and 4:1) keep FM harmonic.",
+     .centred = true},
+    {.key = "wt_coarse", .name = "Wavetable Coarse", .min = -kCoarseMaxSemitones, .max = kCoarseMaxSemitones, .def = 0.0, .stepped = false,
+     .unit = device::Unit::Number, .names = {}, .modulatable = true,
+     .tooltip = "The wavetable's pitch against the note, in semitones. Whole ratios (12, 19 or 24 semitones are 2:1, 3:1 and 4:1) keep FM harmonic.",
+     .centred = true},
+    {.key = "wt_fine", .name = "Wavetable Fine", .min = -kFineMaxCents, .max = kFineMaxCents, .def = 0.0, .stepped = false,
+     .unit = device::Unit::Number, .names = {}, .modulatable = true,
+     .tooltip = "A fine offset of the wavetable's pitch in cents, for detune and slow beating.", .centred = true},
+    {.key = "wt_table", .name = "Wavetable Table", .min = 0.0, .max = kImportedTable, .def = 0.0, .stepped = true,
+     .unit = device::Unit::Choice, .names = kTableNames,
+     .tooltip = "Which table the wavetable reads: sixteen built in, each of 64 frames, or the table imported from a WAV file (silent until one is imported). Changing it under a held note jumps to the new table."},
+    {.key = "wt_position", .name = "Wavetable Position", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
+     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
+     .tooltip = "Where along the table's frames the wavetable reads: 0 is the first frame, 1 the last, and between them two neighbouring frames are crossfaded. Heard per voice."},
+    {.key = "wt_poly", .name = "Wavetable Poly", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true,
+     .unit = device::Unit::Choice, .names = kOffOnNames,
+     .tooltip = "On: one per voice, following each note's pitch and starting with it. Off: one on the mix, at the held note's pitch"},
+    {.key = "wt_warp1_type", .name = "Wavetable Warp 1 Type", .min = 0.0, .max = fmsource::kWarpTypeCount - 1, .def = 0.0, .stepped = true,
+     .unit = device::Unit::Choice, .names = fmsource::kWarpTypeNames,
+     .tooltip = "What warp 1 does to this wavetable: Off, PM (the heard lane moves its phase), AM or RM (the heard lane scales or multiplies it)."},
+    {.key = "wt_warp1_amount", .name = "Wavetable Warp 1 Amount", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
+     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
+     .tooltip = "How much warp 1 applies; full is the type's top (PM: four cycles of phase at the modulator's full level)."},
+    {.key = "wt_warp1_in", .name = "Wavetable Warp 1 Input", .min = 0.0, .max = fmsource::kWarpSourceCount - 1, .def = 0.0, .stepped = true,
+     .unit = device::Unit::Choice, .names = fmsource::kWarpSourceNames,
+     .tooltip = "Which lane warp 1 listens to. Normal is the next lane; a wavetable hears only a later one (A hears B, C, D; B hears C, D; C hears D)."},
+    {.key = "wt_warp1_var", .name = "Wavetable Warp 1 Variation", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
+     .unit = device::Unit::Percent, .names = {},
+     .tooltip = "A second shape for warp types that have one."},
+    {.key = "wt_warp2_type", .name = "Wavetable Warp 2 Type", .min = 0.0, .max = fmsource::kWarpTypeCount - 1, .def = 0.0, .stepped = true,
+     .unit = device::Unit::Choice, .names = fmsource::kWarpTypeNames,
+     .tooltip = "What warp 2 does to this wavetable: Off, PM (the heard lane moves its phase), AM or RM (the heard lane scales or multiplies it)."},
+    {.key = "wt_warp2_amount", .name = "Wavetable Warp 2 Amount", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
+     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
+     .tooltip = "How much warp 2 applies; full is the type's top (PM: four cycles of phase at the modulator's full level)."},
+    {.key = "wt_warp2_in", .name = "Wavetable Warp 2 Input", .min = 0.0, .max = fmsource::kWarpSourceCount - 1, .def = 0.0, .stepped = true,
+     .unit = device::Unit::Choice, .names = fmsource::kWarpSourceNames,
+     .tooltip = "Which lane warp 2 listens to. Normal is the next lane; a wavetable hears only a later one (A hears B, C, D; B hears C, D; C hears D)."},
+    {.key = "wt_warp2_var", .name = "Wavetable Warp 2 Variation", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
+     .unit = device::Unit::Percent, .names = {},
+     .tooltip = "A second shape for warp types that have one."},
+};
+static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
+
+extern const device::AudioOps kAudioOps;
+/// THE IMPORTED TABLE'S BODY (see wavetable_user.h): nothing when there is none.
+extern const device::BodyOps kBodyOps;
+
+/// A DEVICE INSTANCE'S STATE, for a holder that renders the slot itself; and the switch that tells the instance the holder does (it then adds nothing).
+[[nodiscard]] const Settings& settingsOf(const void* storage) noexcept;
+void setSlaved(void* storage, bool slaved) noexcept;
+
+inline constexpr device::Descriptor kDescriptor {
+	.traits = kTraits,
+	.params = kParamDescs,
+	.outputs = {},
+	.audio = &kAudioOps,
+	.body = &kBodyOps,
+	.category = device::Category::Oscillators,
+};
+
+} // namespace feathers::fx::wavetable

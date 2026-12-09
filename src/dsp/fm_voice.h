@@ -18,6 +18,7 @@
 #pragma once
 
 #include "dsp/basic_shapes.h"
+#include "dsp/fm_phase_warps.h"
 #include "dsp/halfband.h"
 #include "dsp/wavetable.h"
 
@@ -58,6 +59,15 @@ inline constexpr int kRoutes = 6;
 /// Table is a wavetable read: the slot holds a `TableSet` it does not own (the owner outlives every render that can see it) and a Position, 0..1, along its frames.
 enum class Kind : uint8_t { Off, Basic, Noise, Sub, Table };
 
+/// ONE PHASE WARP of a slot (`dsp/fm_phase_warps.h`): its type and the amount and variation it is ramped with.
+struct PhaseWarpSpec {
+	fmwarp::PhaseWarp type = fmwarp::PhaseWarp::None;
+	float amount = 0.0f;
+	float var = 0.0f;
+
+	friend bool operator==(const PhaseWarpSpec&, const PhaseWarpSpec&) = default;
+};
+
 /// ONE SLOT'S CONTROLS: the superset every kind draws from (a kind uses its own and ignores the rest).
 struct SlotControls {
 	Kind kind = Kind::Off;
@@ -70,6 +80,9 @@ struct SlotControls {
 	int octave = -1;         ///< Sub: octaves from the note, 0, -1 or -2
 	const TableSet* table = nullptr; ///< Table: the frames to read (null: the slot is silent, its phase still moves)
 	float position = 0.0f;           ///< Table: 0..1 along the frames; with one frame it does nothing
+	uint64_t tableSerial = 0;         ///< Table: the set's build serial, so a different set at a reused address is a different control
+	/// THE TWO PHASE WARPS (Basic, Table and Sub; Noise ignores them): the first bends the read phase, the second bends what the first made; the routed phase modulation is added after both.
+	std::array<PhaseWarpSpec, 2> warp {};
 
 	friend bool operator==(const SlotControls&, const SlotControls&) = default;
 };
@@ -186,6 +199,8 @@ public:
 private:
 	void decimateApart(size_t slot);
 	void refreshReceiver(int to);
+	/// THE MOST A SLOT'S TWO PHASE WARPS CAN SPEED ITS READ (their `speedUp`s multiplied), over the controls it ramps between; 1 where it has none.
+	[[nodiscard]] double warpSpeed(size_t slot, bool steady) const;
 	void resetExternal();
 	struct SlotLive {
 		Kind kind = Kind::Off;
@@ -196,6 +211,12 @@ private:
 		float noiseGain = 1.0f;
 		float position = 0.0f; ///< Table: 0..1, ramped with the other controls
 	};
+	/// ONE SLOT'S TWO PHASE WARPS as ramped (kept beside `SlotLive`, not in it, so the slot loop's own record is the size it was): the type is the target's (a type is not blended), the amount and variation are.
+	struct WarpLive {
+		std::array<fmwarp::PhaseWarp, 2> type {};
+		std::array<float, 2> amount {};
+		std::array<float, 2> var {};
+	};
 	struct Live {
 		std::array<SlotLive, kSlots> s {};
 		std::array<Route, kRoutes> route {};
@@ -204,6 +225,7 @@ private:
 		/// WHICH THINGS ARE NONZERO, as bit sets (bit r: route cell r has FM, or AM or ring; bit i: slot i is in the mix), so a call reads a few bytes and not the controls.
 		uint8_t fmMask = 0, arMask = 0, levelMask = 0;
 		bool wide = false;
+		std::array<WarpLive, kSlots> warp {}; // last, so every other member keeps its place
 	};
 	[[nodiscard]] Live liveOf(const Controls& c) const;
 	void render(float* left, float* right, int n, bool stereo, bool split = false);

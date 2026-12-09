@@ -58,6 +58,9 @@ std::string FmWarpBox::readout() const {
 		return "Off";
 	}
 	const std::string name = fsrc::kWarpTypes[type].name;
+	if (fsrc::kWarpTypes[type].route == fsrc::WarpRoute::Phase) {
+		return name; // it bends its own read: there is nothing to name a source for
+	}
 	const int input = inputNow();
 	if (input == fsrc::kWarpSourceNone) {
 		return name + ", no input";
@@ -76,8 +79,16 @@ visage::PopupMenu FmWarpBox::menu() {
 	visage::PopupMenu menu;
 	addChoiceRow(menu, 0, fsrc::kWarpTypes[0].name, type == 0);
 	for (int t = 1; t < fsrc::kWarpTypeCount; ++t) {
-		if (!hasPhase_ && fsrc::kWarpTypes[t].route == fsrc::WarpRoute::Pm) {
+		const fsrc::WarpRoute route = fsrc::kWarpTypes[t].route;
+		if (!hasPhase_ && (route == fsrc::WarpRoute::Pm || route == fsrc::WarpRoute::Phase)) {
 			continue; // a Noise oscillator has no phase for it to move
+		}
+		if (route == fsrc::WarpRoute::Phase) {
+			addChoiceRow(menu, t * kStride + input, fsrc::kWarpTypes[t].name, t == type); // one pick, the input left as it was
+			continue;
+		}
+		if (lane_ >= 3) {
+			continue; // no lane after the last one to hear
 		}
 		visage::PopupMenu sub(fsrc::kWarpTypes[t].name);
 		const auto row = [&](int in, const std::string& name) { addChoiceRow(sub, t * kStride + in, name, t == type && in == input); };

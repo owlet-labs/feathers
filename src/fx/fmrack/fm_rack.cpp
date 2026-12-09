@@ -22,7 +22,10 @@
 #include "fx/fmrack/fm_rack_types.h"
 
 #include "dsp/basic_shapes.h"
+#include "fx/fmrack/native_oscillator.h"
 #include "fx/fmsource/fm_source_slot.h"
+#include "fx/wavetable/wavetable_slot.h"
+#include "fx/wavetable/wavetable_user.h"
 
 #include "backplane/axes.h"
 #include "backplane/graph.h"
@@ -206,7 +209,7 @@ public:
 			if (d == nullptr) {
 				continue;
 			}
-			if (oscPosition == length && device::sameTag(d->traits.tag, fmsource::kTraits.tag)) {
+			if (oscPosition == length && isNativeOscillator(d)) {
 				oscPosition = position;
 			}
 			else if (genPosition == length && hasTag(d, "generator")) {
@@ -270,7 +273,7 @@ public:
 			const size_t at = engine.deviceAtPosition(position);
 			if (at != rack::RackEngine::kNoSlot) {
 				const device::Descriptor* d = engine.slotAtLane(at).desc.load(std::memory_order_acquire);
-				if (d != nullptr && device::sameTag(d->traits.tag, fmsource::kTraits.tag)) {
+				if (isNativeOscillator(d)) {
 					return at;
 				}
 			}
@@ -298,21 +301,28 @@ public:
 			}
 			const rack::Slot& slot = engine.slotAtLane(at);
 			const device::Descriptor* d = slot.desc.load(std::memory_order_acquire);
-			if (d == nullptr || !device::sameTag(d->traits.tag, fmsource::kTraits.tag)) {
+			if (!isNativeOscillator(d)) {
 				continue;
 			}
+			// The two native oscillators keep different instance state: the switch is theirs to flip.
+			const bool table = isWavetable(d);
+			const auto slave = [table](void* storage) { table ? wavetable::setSlaved(storage, true) : fmsource::setSlaved(storage, true); };
 			if (slot.storage != nullptr) {
-				fmsource::setSlaved(slot.storage.get(), true);
+				slave(slot.storage.get());
+				// THE DRAIN IS WHERE A TABLE THE EDITOR IMPORTED IS TAKEN INTO USE: before any voice of this block renders, never inside one.
+				if (table) {
+					wavetable::adoptPending(slot.storage.get());
+				}
 			}
 			for (const auto& voice : slot.voices) {
-				fmsource::setSlaved(voice.get(), true);
+				slave(voice.get());
 			}
 		}
 	}
 
 	/// **THE ROW OF A LANE'S FIRST OSCILLATOR FOR `voice`, AS THE LANE'S ENGINE RESOLVES IT** — knob, modulation and switch together, which the device instance's own copy does not carry. A source of the strip is heard per voice; a
 	/// modulator inside the lane at the lane's one value (`RackEngine::voiceRow`). False for a lane with no oscillator (that slot is Off).
-	[[nodiscard]] bool sourceSettings(size_t laneIndex, size_t voice, fmsource::Settings* out) {
+	[[nodiscard]] bool sourceControls(size_t laneIndex, size_t voice, fmx::Controls& c) {
 		const size_t at = sourceSlot(laneIndex);
 		if (at == rack::RackEngine::kNoSlot) {
 			return false;
@@ -322,10 +332,29 @@ public:
 		if (resolved == nullptr) {
 			return false;
 		}
+		const device::Descriptor* d = lane(laneIndex)->engine().slotAtLane(at).desc.load(std::memory_order_acquire);
+		if (isWavetable(d)) {
+			wavetable::Row row {};
+			count = std::min(count, row.size());
+			std::copy_n(resolved, count, row.begin());
+			const wavetable::Settings s = wavetable::stateOf(row, count);
+			if (!s.enabled) {
+				return false;
+			}
+			const rack::Slot& held = lane(laneIndex)->engine().slotAtLane(at);
+			c.slot[laneIndex] = wavetable::slotControlsOf(s, held.storage != nullptr ? wavetable::adoptedTable(held.storage.get()) : nullptr);
+			fmsource::addWarpRoutes(c, laneIndex, wavetable::oscillatorSettingsOf(s));
+			return true;
+		}
 		fmsource::Row row {};
 		count = std::min(count, row.size());
 		std::copy_n(resolved, count, row.begin());
-		*out = fmsource::stateOf(row, count);
+		const fmsource::Settings s = fmsource::stateOf(row, count);
+		if (!s.enabled) {
+			return false;
+		}
+		c.slot[laneIndex] = fmsource::slotControlsOf(s);
+		fmsource::addWarpRoutes(c, laneIndex, s);
 		return true;
 	}
 
@@ -350,9 +379,7 @@ public:
 		bool any = false;
 		for (size_t i = 0; i < kLaneCount; ++i) {
 			c.slot[i] = fmsource::offSlot();
-			if (fmsource::Settings s; sourceSettings(i, voice, &s) && s.enabled) {
-				c.slot[i] = fmsource::slotControlsOf(s);
-				fmsource::addWarpRoutes(c, i, s);
+			if (sourceControls(i, voice, c)) {
 				any = true;
 			}
 		}

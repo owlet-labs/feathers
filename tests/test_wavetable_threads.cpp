@@ -1,0 +1,286 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the
+ * terms of the GNU General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with this program.
+ * If not, see <https://www.gnu.org/licenses/>.
+ */// THE ROOT CHAIN (chain 2) THROUGH THE RECORD, THE SAVE AND THE CONVERGER: the engine's own chain holds one oscillator-type source and is addressed by nothing a hand uses. Empty, the saved document and the lane
+// are what they were without it. Not a DSP test: the engine's run-first order is the engine suite's.
+
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+
+// WHICH THREAD BUILDS THE WAVETABLE'S TABLES: the sixteen built-in tables (about 51 MB) are built by `ensureBuiltins`, which a device's `prepare` calls. This binary replaces `operator new` to count what the audio
+// road allocates, and watches `ensureBuiltins` itself (`setBuildObserverForTest`), through the real synth, for each way a Wavetable can reach an FM lane. Each case is meant to run in a process of its own
+// (`scripts/run-cases.sh --each`): the tables are built once per process, and the case that needs to see the build needs them unbuilt.
+
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "doctest.h"
+
+#include "dsp/wavetable_builtin.h"
+#include "fx/fmrack/fm_rack_types.h"
+#include "fx/wavetable/wavetable_types.h"
+#include "fx/wavetable/wavetable_user.h"
+#include "plugin/editor_lanes.h"
+#include "plugin/gui_bridge.h"
+#include "plugin/synth.h"
+#include "rack/inner_chain.h"
+#include "rack/rack_bridge.h"
+
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <new>
+#include <vector>
+
+using namespace feathers;
+
+namespace {
+
+/// THE AUDIO ROAD: set while the test thread is inside a render call (the test thread is the message thread the rest of the time).
+thread_local bool gAudio = false;
+std::atomic<long> gAudioAllocs { 0 };
+std::atomic<long> gAudioBigAllocs { 0 }; // 1 MB or more
+std::atomic<long> gAudioBuilds { 0 };    // ensureBuiltins calls made inside the audio road
+std::atomic<long> gMessageBuilds { 0 };  // ... that built the tables, outside it
+std::atomic<long> gCalls { 0 };
+
+void* counted(std::size_t n) {
+	if (gAudio) {
+		gAudioAllocs.fetch_add(1, std::memory_order_relaxed);
+		if (n >= (1u << 20)) {
+			gAudioBigAllocs.fetch_add(1, std::memory_order_relaxed);
+		}
+	}
+	void* p = std::malloc(n == 0 ? 1 : n);
+	if (p == nullptr) {
+		throw std::bad_alloc();
+	}
+	return p;
+}
+
+void observe(bool builtNow) {
+	gCalls.fetch_add(1, std::memory_order_relaxed);
+	if (gAudio) {
+		gAudioBuilds.fetch_add(1, std::memory_order_relaxed);
+	}
+	else if (builtNow) {
+		gMessageBuilds.fetch_add(1, std::memory_order_relaxed);
+	}
+}
+
+void reset() {
+	gAudioAllocs = 0;
+	gAudioBigAllocs = 0;
+	gAudioBuilds = 0;
+	gMessageBuilds = 0;
+	gCalls = 0;
+}
+
+struct Rig {
+	ParamSet params;
+	Synth synth { params };
+	ParamBridge bridge;
+	void* surface = nullptr;
+	std::vector<float> l = std::vector<float>(256), r = std::vector<float>(256);
+
+	Rig() {
+		synth.activate(48000.0, 4096);
+		params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm));
+		params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);
+		params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
+		REQUIRE(bridge.provisionRoot(true));
+		(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+		(void)publishEditorLanes(bridge, params, synth);
+		surface = bridge.fxBodies().surfaceOf(bridge.rootDevice());
+		REQUIRE(surface != nullptr);
+	}
+	rack::RackBridge* lane(size_t i) { return fx::fmrack::laneOf(surface, i)->bridge(); }
+	/// BLOCKS THROUGH THE AUDIO ROAD, counted.
+	void render(int blocks) {
+		for (int b = 0; b < blocks; ++b) {
+			gAudio = true;
+			synth.render(l.data(), r.data(), 256);
+			gAudio = false;
+		}
+	}
+	/// THE MESSAGE THREAD'S PART of a change: the lane drains, the editor lanes publish.
+	void publish() {
+		(void)publishEditorLanes(bridge, params, synth);
+	}
+	DeviceInstanceId addWavetable(size_t laneIndex) {
+		rack::RackBridge* b = lane(laneIndex);
+		const DeviceInstanceId id = b->addDevice(fx::wavetable::kTraits.tag);
+		REQUIRE(id != kNoInstance);
+		b->setField(id, 0, 1.0f);
+		b->drain();
+		publish();
+		return id;
+	}
+};
+
+/// THE CASE'S TERMS: nothing the audio road did was a build, and it allocated no big block.
+void expectAudioRoadClean() {
+	CHECK(gAudioBuilds.load() == 0);
+	CHECK(gAudioBigAllocs.load() == 0);
+}
+
+} // namespace
+
+void* operator new(std::size_t n) { return counted(n); }
+void* operator new[](std::size_t n) { return counted(n); }
+void* operator new(std::size_t n, std::align_val_t) { return counted(n); }
+void* operator new[](std::size_t n, std::align_val_t) { return counted(n); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+void operator delete(void* p, std::align_val_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::align_val_t) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t, std::align_val_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { std::free(p); }
+#include "nothrow_new_forwarding.h"
+
+TEST_CASE("wavetable threads: THE INSTRUMENT sees a build on the audio road: calling ensureBuiltins inside it is counted, as 16 tables of about 51 MB") {
+	REQUIRE(wavetable::builtinSet(0) == nullptr); // a process of its own
+	wavetable::setBuildObserverForTest(&observe);
+	reset();
+	gAudio = true;
+	wavetable::ensureBuiltins();
+	gAudio = false;
+	wavetable::setBuildObserverForTest(nullptr);
+	CHECK(gAudioBuilds.load() == 1);
+	CHECK(gAudioBigAllocs.load() >= 1);
+	CHECK(wavetable::builtinSet(0) != nullptr);
+}
+
+TEST_CASE("wavetable threads: (1) a Wavetable added to an FM lane while the synth is processing blocks is built by the message thread before the next block, and the audio road builds nothing") {
+	REQUIRE(wavetable::builtinSet(0) == nullptr);
+	wavetable::setBuildObserverForTest(&observe);
+	Rig rig;
+	rig.synth.noteOn(0, 57, 57, 1.0);
+	rig.render(8); // processing already, no Wavetable yet
+	CHECK(wavetable::builtinSet(0) == nullptr);
+	reset();
+	rig.addWavetable(1);
+	CHECK(gMessageBuilds.load() == 1); // built by the add, on this (message) thread
+	CHECK(wavetable::builtinSet(0) != nullptr); // before any block has reached it
+	rig.render(24);
+	expectAudioRoadClean();
+	CHECK(gAudioAllocs.load() == 0);
+	wavetable::setBuildObserverForTest(nullptr);
+}
+
+TEST_CASE("wavetable threads: (3) a Wavetable already in a lane when the first block after activate runs is built before that block") {
+	REQUIRE(wavetable::builtinSet(0) == nullptr);
+	wavetable::setBuildObserverForTest(&observe);
+	reset();
+	Rig rig;
+	rig.addWavetable(0);
+	CHECK(gMessageBuilds.load() == 1);
+	rig.synth.noteOn(0, 57, 57, 1.0);
+	rig.render(24); // the first blocks
+	expectAudioRoadClean();
+	CHECK(gAudioAllocs.load() == 0);
+	wavetable::setBuildObserverForTest(nullptr);
+}
+
+TEST_CASE("wavetable threads: (4) a Poly switch flip that makes the lane's per-voice instances late builds nothing and allocates nothing on the audio road") {
+	REQUIRE(wavetable::builtinSet(0) == nullptr);
+	wavetable::setBuildObserverForTest(&observe);
+	Rig rig;
+	const DeviceInstanceId id = rig.addWavetable(1);
+	rig.synth.noteOn(0, 57, 57, 1.0);
+	rig.render(8);
+	reset();
+	for (int flip = 0; flip < 3; ++flip) {
+		rig.lane(1)->setField(id, static_cast<size_t>(fx::wavetable::Param::Poly), flip % 2 == 0 ? 0.0f : 1.0f);
+		rig.lane(1)->drain();
+		rig.publish();
+		rig.render(8);
+	}
+	rig.synth.noteOn(0, 64, 64, 1.0);
+	rig.render(8);
+	expectAudioRoadClean();
+	CHECK(gAudioAllocs.load() == 0);
+	wavetable::setBuildObserverForTest(nullptr);
+}
+
+TEST_CASE("wavetable threads: (2) a patch holding a Wavetable loads on the message thread, and the blocks after it build and allocate nothing") {
+	REQUIRE(wavetable::builtinSet(0) == nullptr);
+	wavetable::setBuildObserverForTest(&observe);
+	std::vector<uint8_t> body;
+	{
+		Rig source;
+		source.addWavetable(2);
+		const device::ContainerOps& ops = fx::fmrack::kContainerOps;
+		ops.saveState(source.surface, device::ByteSink { &body, [](void* ctx, const uint8_t* data, size_t bytes) {
+			                                                 auto& out = *static_cast<std::vector<uint8_t>*>(ctx);
+			                                                 out.insert(out.end(), data, data + bytes);
+		                                                 } });
+	}
+	REQUIRE(!body.empty());
+	Rig rig; // a fresh synth: the load is into this one, the tables are already built by the source rig (its add), so the load's prepare finds them
+	rig.synth.noteOn(0, 57, 57, 1.0);
+	rig.render(8);
+	reset();
+	REQUIRE(fx::fmrack::kContainerOps.loadState(rig.surface, body.data(), body.size()));
+	rig.publish();
+	CHECK(gAudioBuilds.load() == 0); // the load is the message thread's
+	CHECK(gCalls.load() >= 1);       // and it did prepare the Wavetable (ensureBuiltins was reached)
+	rig.render(24);
+	expectAudioRoadClean();
+	CHECK(gAudioAllocs.load() == 0);
+	wavetable::setBuildObserverForTest(nullptr);
+}
+
+TEST_CASE("wavetable threads: (5) an imported table posted while blocks run is adopted at the drain, a swap and a clear after it too: no allocation and no build on the audio road") {
+	REQUIRE(wavetable::builtinSet(0) == nullptr);
+	wavetable::setBuildObserverForTest(&observe);
+	Rig rig;
+	rack::RackBridge* lane = rig.lane(1);
+	lane->removeDevice(lane->deviceAtPosition(0)); // the lane's Oscillator: the Wavetable is its sound-maker
+	lane->drain();
+	const DeviceInstanceId id = rig.addWavetable(1);
+	lane->setField(id, static_cast<size_t>(fx::wavetable::Param::Table), static_cast<float>(fx::wavetable::kImportedTable));
+	lane->drain();
+	rig.publish();
+	rig.synth.noteOn(0, 57, 57, 1.0);
+	rig.render(8); // sounding already, on "Imported" with nothing imported: silence
+	rack::RackEngine& engine = fx::fmrack::laneOf(rig.surface, 1)->engine();
+	const size_t at = engine.deviceAtPosition(0);
+	REQUIRE(at != rack::RackEngine::kNoSlot);
+	void* const dev = engine.slotAtLane(at).storage.get();
+	const auto frames = [](float amount) {
+		std::vector<float> f(static_cast<size_t>(3) * 2048);
+		for (size_t i = 0; i < f.size(); ++i) {
+			f[i] = amount * static_cast<float>(std::sin(2.0 * 3.14159265358979323846 * static_cast<double>(i % 2048) / 2048.0 * static_cast<double>(1 + i / 2048)));
+		}
+		return f;
+	};
+	reset();
+	const std::vector<float> a = frames(0.5f), b = frames(0.3f);
+	REQUIRE(fx::wavetable::importFrames(dev, a.data(), 3, "a").ok); // the message thread's
+	const TableSet* setA = fx::wavetable::importedSetForTest(dev);
+	rig.render(8); // the drain adopts it
+	CHECK(fx::wavetable::adoptedTable(dev) == setA);
+	REQUIRE(fx::wavetable::importFrames(dev, b.data(), 3, "b").ok); // a swap under held notes
+	const TableSet* setB = fx::wavetable::importedSetForTest(dev);
+	rig.render(8);
+	CHECK(fx::wavetable::adoptedTable(dev) == setB);
+	fx::wavetable::clearImported(dev);
+	rig.render(8);
+	CHECK(fx::wavetable::adoptedTable(dev) == nullptr);
+	expectAudioRoadClean();
+	CHECK(gAudioAllocs.load() == 0);
+	wavetable::setBuildObserverForTest(nullptr);
+}

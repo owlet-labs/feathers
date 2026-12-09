@@ -22,6 +22,9 @@
 #include "doctest.h"
 
 #include "dsp/fm_voice.h"
+#include "dsp/fm_phase_warps.h"
+#include "dsp/halfband.h"
+#include "dsp/wavetable.h"
 #include "platform_pin.h"
 
 #include <algorithm>
@@ -29,6 +32,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <vector>
 
 namespace {
@@ -1042,4 +1046,291 @@ TEST_CASE("an external modulator: the result is the same whatever the call cuts,
 		CHECK(cut.out == whole.out);
 	}
 	CHECK(rms(whole.out, 512, 512) > 0.5);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// THE PHASE WARPS IN THE VOICE (dsp/fm_phase_warps.h): each case restates the slot's inner samples from the header's own functions (a sine of the warped phase times the gain) at the 4x rate, through the
+// voice's own decimator, and compares the voice with it.
+
+namespace {
+
+namespace wp = feathers::fmwarp;
+using wp::PhaseWarp;
+
+constexpr double kTwoTo64 = 18446744073709551616.0;
+
+/// THE FIXED-POINT PHASE the voice keeps, restated: 2^64 per cycle, the step the fractional cycles per inner sample.
+uint64_t stepOf(double cyclesPerInner) { return static_cast<uint64_t>((cyclesPerInner - std::floor(cyclesPerInner)) * kTwoTo64); }
+
+struct WarpPair {
+	PhaseWarp type[2] = { PhaseWarp::None, PhaseWarp::None };
+	float amount[2] = { 0.0f, 0.0f };
+	float var[2] = { 0.0f, 0.0f };
+};
+
+/// THE SLOT'S OUTPUT RESTATED: `read(p)` is the value the slot reads at warped phase p; the two warps go first-then-second (`swap` reverses them), `fmAdd(j)` is the routed phase modulation added after them.
+std::vector<float> restated(double noteHz, double ratio, const WarpPair& w, int samples, const std::function<float(double)>& read, bool swap = false, const std::function<double(int)>& fmAdd = {}) {
+	const double innerRate = kRate * 4.0;
+	const uint64_t inc = stepOf(noteHz * ratio / innerRate);
+	const wp::Prepared a = wp::prepare(w.type[0], w.amount[0], w.var[0]);
+	const wp::Prepared b = wp::prepare(w.type[1], w.amount[1], w.var[1]);
+	std::vector<float> inner(static_cast<size_t>(samples) * 4);
+	uint64_t ph = 0;
+	for (size_t j = 0; j < inner.size(); ++j) {
+		ph += inc;
+		double p = static_cast<double>(ph) * (1.0 / kTwoTo64);
+		const wp::Warped w1 = wp::apply(swap ? b : a, p);
+		const wp::Warped w2 = wp::apply(swap ? a : b, w1.phase);
+		p = w2.phase;
+		if (fmAdd) {
+			p += fmAdd(static_cast<int>(j));
+		}
+		inner[j] = read(p) * (w1.gain * w2.gain);
+	}
+	feathers::Halfband4x dec;
+	std::vector<float> out(static_cast<size_t>(samples));
+	for (int at = 0; at < samples; at += 32) {
+		const int n = std::min(32, samples - at);
+		dec.decimate(inner.data() + static_cast<size_t>(at) * 4, out.data() + at, n);
+	}
+	return out;
+}
+
+float sineAt(double p) { return static_cast<float>(std::sin(2.0 * kPi * p)); }
+
+fmx::Controls sineSlot(const WarpPair& w) {
+	fmx::Controls c;
+	c.slot[0].level = 1.0f;
+	c.slot[0].warp = { fmx::PhaseWarpSpec { w.type[0], w.amount[0], w.var[0] }, fmx::PhaseWarpSpec { w.type[1], w.amount[1], w.var[1] } };
+	c.slot[1].level = 0.0f;
+	return c;
+}
+
+constexpr PhaseWarp kAllWarps[] = { PhaseWarp::Bend, PhaseWarp::Asym, PhaseWarp::PulseWidth, PhaseWarp::SyncWindow, PhaseWarp::Mirror, PhaseWarp::Filter, PhaseWarp::Clip };
+const char* nameOf(PhaseWarp t) {
+	static const char* n[] = { "None", "Bend", "Asym", "PulseWidth", "SyncWindow", "Mirror", "Filter", "Clip" };
+	return n[static_cast<int>(t)];
+}
+
+double worstDiff(const std::vector<float>& a, const std::vector<float>& b, size_t from = 0) {
+	REQUIRE(a.size() == b.size());
+	double d = 0.0;
+	for (size_t i = from; i < a.size(); ++i) {
+		d = std::max(d, std::fabs(static_cast<double>(a[i]) - static_cast<double>(b[i])));
+	}
+	return d;
+}
+
+} // namespace
+
+TEST_CASE("phase warps: each of the seven types on a sine is the sine of the header's warped phase times its gain, through the voice's decimator") {
+	for (PhaseWarp t : kAllWarps) {
+		for (float amount : { 0.3f, 0.75f }) {
+			INFO(nameOf(t), " amount ", amount);
+			WarpPair w;
+			w.type[0] = t;
+			w.amount[0] = amount;
+			fmx::Voice v = makeVoice(sineSlot(w), 220.0);
+			const std::vector<float> got = renderMono(v, 2048);
+			const std::vector<float> want = restated(220.0, 1.0, w, 2048, sineAt);
+			CHECK(worstDiff(got, want, 64) < 2e-4); // the sine table's own interpolation is under 2e-6; the rest is the decimator's identical filter
+			// NOT VACUOUS: the warped slot is not the plain sine.
+			fmx::Voice plain = makeVoice(sineSlot(WarpPair {}), 220.0);
+			CHECK(worstDiff(got, renderMono(plain, 2048), 64) > 0.02);
+		}
+	}
+}
+
+TEST_CASE("phase warps: the first slot acts on the read phase and the second on what it made; the other order is another sound, and each is its restatement") {
+	WarpPair w;
+	w.type[0] = PhaseWarp::Bend;
+	w.amount[0] = 0.7f;
+	w.type[1] = PhaseWarp::PulseWidth;
+	w.amount[1] = 0.6f;
+	WarpPair swapped = w;
+	std::swap(swapped.type[0], swapped.type[1]);
+	std::swap(swapped.amount[0], swapped.amount[1]);
+	fmx::Voice v = makeVoice(sineSlot(w), 220.0), s = makeVoice(sineSlot(swapped), 220.0);
+	const std::vector<float> got = renderMono(v, 2048), gotSwapped = renderMono(s, 2048);
+	CHECK(worstDiff(got, restated(220.0, 1.0, w, 2048, sineAt), 64) < 2e-4);
+	CHECK(worstDiff(gotSwapped, restated(220.0, 1.0, swapped, 2048, sineAt), 64) < 2e-4);
+	CHECK(worstDiff(got, gotSwapped, 64) > 0.05);
+	// the restatement with the order reversed is the swapped patch (so the restatement itself can tell the orders apart)
+	CHECK(worstDiff(restated(220.0, 1.0, w, 2048, sineAt, true), restated(220.0, 1.0, swapped, 2048, sineAt), 0) < 1e-6);
+}
+
+TEST_CASE("phase warps: the routed phase modulation is added to the warped phase, and the slot's gain multiplies in") {
+	WarpPair w;
+	w.type[0] = PhaseWarp::Filter;
+	w.amount[0] = 0.5f;
+	fmx::Controls c = sineSlot(w);
+	c.slot[1].coarseSemitones = 12.0f; // B a sine an octave up, silent in the mix, modulating A
+	c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.15f;
+	fmx::Voice v = makeVoice(c, 220.0);
+	const std::vector<float> got = renderMono(v, 2048);
+	// B's inner signal restated: a sine at 2 x the note.
+	const uint64_t incB = stepOf(440.0 / (kRate * 4.0));
+	const auto fm = [&](int j) {
+		const uint64_t phB = incB * static_cast<uint64_t>(j + 1);
+		return 0.15 * std::sin(2.0 * kPi * static_cast<double>(phB) * (1.0 / kTwoTo64)) * static_cast<double>(v.fmScaleForTest(0));
+	};
+	CHECK(v.fmScaleForTest(0) == 1.0f);
+	const std::vector<float> want = restated(220.0, 1.0, w, 2048, sineAt, false, fm);
+	CHECK(worstDiff(got, want, 64) < 3e-4);
+	// PM BEFORE THE WARP would be another sound: the warp of (phase + modulation).
+	const std::vector<float> before = [&] {
+		const double innerRate = kRate * 4.0;
+		const uint64_t inc = stepOf(220.0 / innerRate);
+		const wp::Prepared a = wp::prepare(w.type[0], w.amount[0], 0.0f);
+		std::vector<float> inner(2048 * 4);
+		uint64_t ph = 0;
+		for (size_t j = 0; j < inner.size(); ++j) {
+			ph += inc;
+			const double p = static_cast<double>(ph) * (1.0 / kTwoTo64) + fm(static_cast<int>(j));
+			const wp::Warped w1 = wp::apply(a, p - std::floor(p));
+			inner[j] = sineAt(w1.phase) * w1.gain;
+		}
+		feathers::Halfband4x dec;
+		std::vector<float> out(2048);
+		for (int at = 0; at < 2048; at += 32) {
+			dec.decimate(inner.data() + static_cast<size_t>(at) * 4, out.data() + at, 32);
+		}
+		return out;
+	}();
+	CHECK(worstDiff(got, before, 64) > 0.05);
+}
+
+TEST_CASE("phase warps: the mip is the one for the note times both warps' speed-ups, by value") {
+	const double hz = 70.0;
+	struct Row {
+		PhaseWarp a, b;
+		float amountA, amountB;
+	};
+	const Row rows[] = { { PhaseWarp::None, PhaseWarp::None, 0, 0 }, { PhaseWarp::Bend, PhaseWarp::None, 1.0f, 0 }, { PhaseWarp::Bend, PhaseWarp::SyncWindow, 0.8f, 0.9f }, { PhaseWarp::Mirror, PhaseWarp::Filter, 0.2f, 1.0f },
+		                 { PhaseWarp::Clip, PhaseWarp::PulseWidth, 1.0f, 1.0f } };
+	for (const Row& r : rows) {
+		INFO(nameOf(r.a), " + ", nameOf(r.b));
+		fmx::Controls c;
+		c.slot[0].shapes = { 0.0f, 0.0f, 1.0f, 0.0f };
+		c.slot[0].level = 1.0f;
+		c.slot[0].warp = { fmx::PhaseWarpSpec { r.a, r.amountA, 0.0f }, fmx::PhaseWarpSpec { r.b, r.amountB, 0.0f } };
+		fmx::Voice v = makeVoice(c, hz);
+		(void)renderMono(v, 64);
+		const double top = hz * wp::speedUp(r.a, r.amountA, 0.0f) * wp::speedUp(r.b, r.amountB, 0.0f);
+		CHECK(v.mipForTest(0) == feathers::shapesMipFor(top, kRate));
+	}
+	// AND THE SPEED-UP CHANGES THE MIP (the rows above are not all the same mip).
+	fmx::Controls plain;
+	plain.slot[0].shapes = { 0.0f, 0.0f, 1.0f, 0.0f };
+	fmx::Voice vp = makeVoice(plain, hz);
+	(void)renderMono(vp, 64);
+	fmx::Controls fast = plain;
+	fast.slot[0].warp[0] = { PhaseWarp::Bend, 1.0f, 0.0f };
+	fast.slot[0].warp[1] = { PhaseWarp::Filter, 1.0f, 0.0f };
+	fmx::Voice vf = makeVoice(fast, hz);
+	(void)renderMono(vf, 64);
+	CHECK(vf.mipForTest(0) > vp.mipForTest(0));
+}
+
+TEST_CASE("phase warps: amount 0 is None to the bit for every type but Mirror, and None everywhere is the plain slot to the bit") {
+	fmx::Controls plain;
+	plain.slot[0].shapes = { 0.0f, 0.3f, 1.0f, 0.2f };
+	plain.slot[0].level = 1.0f;
+	fmx::Voice vp = makeVoice(plain, 330.0);
+	const std::vector<float> base = renderMono(vp, 1024);
+	for (PhaseWarp t : kAllWarps) {
+		INFO(nameOf(t));
+		fmx::Controls c = plain;
+		c.slot[0].warp[0] = { t, 0.0f, 0.0f };
+		fmx::Voice v = makeVoice(c, 330.0);
+		const std::vector<float> got = renderMono(v, 1024);
+		if (t == PhaseWarp::Mirror) {
+			CHECK(worstDiff(got, base) > 0.05);
+		}
+		else {
+			CHECK(std::memcmp(got.data(), base.data(), got.size() * sizeof(float)) == 0);
+		}
+	}
+	fmx::Controls none = plain;
+	none.slot[0].warp[0] = { PhaseWarp::None, 0.9f, 0.5f }; // an amount under a None type is nothing
+	fmx::Voice vn = makeVoice(none, 330.0);
+	const std::vector<float> got = renderMono(vn, 1024);
+	CHECK(std::memcmp(got.data(), base.data(), got.size() * sizeof(float)) == 0);
+}
+
+TEST_CASE("phase warps: a moving amount gives the same samples for any call cut, and the amount ramps as a line") {
+	std::vector<float> first;
+	for (int cut : { 4, 12, 20, 32 }) {
+		fmx::Controls a;
+		a.slot[0].shapes = { 0.0f, 0.0f, 1.0f, 0.0f };
+		a.slot[0].level = 1.0f;
+		a.slot[0].warp[0] = { PhaseWarp::Bend, 0.1f, 0.0f };
+		a.slot[0].warp[1] = { PhaseWarp::Filter, 0.2f, 0.0f };
+		fmx::Voice v = makeVoice(a, 150.0);
+		fmx::Controls b = a;
+		b.slot[0].warp[0].amount = 0.9f;
+		b.slot[0].warp[1].amount = 0.7f;
+		std::vector<float> out(3840);
+		for (int at = 0; at < 3840; at += cut) {
+			if (at == 1920) {
+				v.setControls(b);
+			}
+			v.renderMono(out.data() + at, std::min(cut, 3840 - at));
+		}
+		if (cut == 4) {
+			first = out;
+		}
+		else {
+			CHECK(std::memcmp(first.data(), out.data(), out.size() * sizeof(float)) == 0);
+		}
+	}
+	// THE MOVE IS HEARD: before and after the change the slots differ.
+	CHECK(worstDiff(std::vector<float>(first.begin(), first.begin() + 512), std::vector<float>(first.begin() + 3000, first.begin() + 3512)) > 0.05);
+}
+
+TEST_CASE("phase warps: a Table slot and a Sub slot take them as a sine does, and Noise ignores them") {
+	WarpPair w;
+	w.type[0] = PhaseWarp::Asym;
+	w.amount[0] = 0.6f;
+	w.type[1] = PhaseWarp::SyncWindow;
+	w.amount[1] = 0.5f;
+	// SUB: a sine an octave below the note.
+	{
+		fmx::Controls c;
+		c.slot[0].kind = fmx::Kind::Sub;
+		c.slot[0].octave = -1;
+		c.slot[0].level = 1.0f;
+		c.slot[0].warp = { fmx::PhaseWarpSpec { w.type[0], w.amount[0], 0.0f }, fmx::PhaseWarpSpec { w.type[1], w.amount[1], 0.0f } };
+		fmx::Voice v = makeVoice(c, 440.0);
+		CHECK(worstDiff(renderMono(v, 2048), restated(440.0, 0.5, w, 2048, sineAt), 64) < 2e-4);
+	}
+	// TABLE: a one-frame table of a sine (its mip-0 row is a sine to float precision).
+	{
+		std::vector<float> src(feathers::TableSet::kSourceLength);
+		for (size_t n = 0; n < src.size(); ++n) {
+			src[n] = static_cast<float>(0.5 * std::sin(2.0 * kPi * static_cast<double>(n) / static_cast<double>(src.size())));
+		}
+		const auto set = feathers::TableSet::build(src.data(), 1);
+		fmx::Controls c;
+		c.slot[0].kind = fmx::Kind::Table;
+		c.slot[0].table = set.get();
+		c.slot[0].tableSerial = set->buildSerial();
+		c.slot[0].level = 1.0f;
+		c.slot[0].warp = { fmx::PhaseWarpSpec { w.type[0], w.amount[0], 0.0f }, fmx::PhaseWarpSpec { w.type[1], w.amount[1], 0.0f } };
+		fmx::Voice v = makeVoice(c, 110.0);
+		const std::vector<float> want = restated(110.0, 1.0, w, 2048, [](double p) { return 0.5f * sineAt(p); });
+		CHECK(worstDiff(renderMono(v, 2048), want, 64) < 3e-4);
+	}
+	// NOISE: the warps are not read.
+	{
+		fmx::Controls plain;
+		plain.slot[0].kind = fmx::Kind::Noise;
+		plain.slot[0].level = 1.0f;
+		fmx::Controls warped = plain;
+		warped.slot[0].warp = { fmx::PhaseWarpSpec { PhaseWarp::Clip, 1.0f, 0.0f }, fmx::PhaseWarpSpec { PhaseWarp::Bend, 1.0f, 0.0f } };
+		fmx::Voice a = makeVoice(plain, 440.0), b = makeVoice(warped, 440.0);
+		const std::vector<float> x = renderMono(a, 1024), y = renderMono(b, 1024);
+		CHECK(std::memcmp(x.data(), y.data(), x.size() * sizeof(float)) == 0);
+		CHECK(rms(x, 0, 1024) > 0.05);
+	}
 }

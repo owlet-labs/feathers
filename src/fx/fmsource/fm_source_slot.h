@@ -50,6 +50,10 @@ namespace feathers::fx::fmsource {
 	a.phaseTurns = s.phase;
 	a.color = s.color;
 	a.octave = -s.octave;
+	// THE PHASE WARPS the row asks for (a routed type is None here: `addWarpRoutes` carries it).
+	for (size_t w = 0; w < kWarpSlots; ++w) {
+		a.warp[w] = { phaseWarpOf(s.warp[w]), s.warp[w].amount, s.warp[w].var };
+	}
 	return a;
 }
 

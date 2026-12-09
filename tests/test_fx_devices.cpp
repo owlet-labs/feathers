@@ -35,6 +35,7 @@
 #include "fx/harm/harm.h"
 #include "fx/harm/harm_types.h"
 #include "fx/fmsource/fm_source_types.h"
+#include "fx/wavetable/wavetable_types.h"
 #include "fx/noise/noise_types.h"
 #include "fx/phaser/phaser_types.h"
 #include "fx/eroder/eroder_types.h"
@@ -1865,13 +1866,14 @@ TEST_CASE("EVERY audio device: the tail reaches exact silence, or is named as on
 			const bool linearHolds = lin.ops->holdsTail != nullptr && lin.ops->holdsTail(lin.mem);
 			CHECK_FALSE(linearHolds);
 		}
-		if (device::sameTag(desc->traits.tag, fx::fmsource::kTraits.tag)) {
-			// **AN FM SOURCE GENERATES: WITH LEVEL UP IT SOUNDS FOR EVER, BY DESIGN, AND SAYS SO**, as Noise does. At Level 0 nothing is added and the
+		if (device::sameTag(desc->traits.tag, fx::fmsource::kTraits.tag) || device::sameTag(desc->traits.tag, fx::wavetable::kTraits.tag)) {
+			// **AN FM SOURCE GENERATES (and the Wavetable, its sibling, in the same way): WITH LEVEL UP IT SOUNDS FOR EVER, BY DESIGN, AND SAYS SO**, as Noise does. At Level 0 nothing is added and the
 			// silence is exact once the level's ramp has been heard going down.
 			CHECK_MESSAGE(lastNonZeroBlock == silentBlocks - 1, "an Oscillator at Level > 0 fell silent");
 			CHECK(holdsAtEnd);
 			DeviceRow quietRow = row;
-			quietRow.field[static_cast<size_t>(fx::fmsource::Param::Level)] = 0.0f;
+			const size_t levelAt = device::sameTag(desc->traits.tag, fx::wavetable::kTraits.tag) ? static_cast<size_t>(fx::wavetable::Param::Level) : static_cast<size_t>(fx::fmsource::Param::Level);
+			quietRow.field[levelAt] = 0.0f;
 			dev.fields(quietRow);
 			int quietLast = -1;
 			for (int b = 0; b < 40; ++b) {
@@ -3131,8 +3133,12 @@ std::vector<std::string> honestyExpected() {
 	// `test_fm_source` ("warp slots become the voice's routes"), `test_fm_rack` (a warp equals the voice's route to the bit) and `test_root_chain`'s zipper and per-voice cases. The VARIATION is stored for a warp type that will read it: none does yet,
 	// and no surface offers it.
 	for (const char* warp : { "1", "2" }) {
-		for (const char* what : { "Type", "Amount", "Input", "Variation" }) {
+		// TYPE AND AMOUNT ARE HEARD ALONE NOW: the warps that shape the slot's own wave (Bend, Asymmetry, Pulse width, Sync, Mirror, Filter, Clip) need no other lane; only the INPUT (which lane) and the
+		// VARIATION (stored for a type that will use it) are silent here.
+		for (const char* what : { "Input", "Variation" }) {
 			expected.push_back(std::string("Oscillator :: Oscillator Warp ") + warp + " " + what);
+			// THE WAVETABLE'S ARE THE SAME TWO SLOTS (`test_wavetable_device` holds them by value through the holder).
+			expected.push_back(std::string("Wavetable :: Wavetable Warp ") + warp + " " + what);
 		}
 	}
 	// **COMP'S STEREO MODE, OWLTT'S STEREO MODE (backlog LQ) AND OWLTT'S FOUR WIDTHS (backlog LR) WERE LISTED HERE,

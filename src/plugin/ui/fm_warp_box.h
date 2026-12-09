@@ -36,7 +36,8 @@ public:
 
 	/// THE OSCILLATOR'S LANE (0..3), and whether it has a phase to modulate (a Noise oscillator has none, so PM is not offered). Lane D hears nobody: the box is dim and opens nothing.
 	void setPlace(int lane, bool hasPhase);
-	[[nodiscard]] bool live() const noexcept { return lane_ >= 0 && lane_ < 3; }
+	/// A box has something to offer: a later lane to hear, or a phase of its own to bend (the last lane's Noise has neither).
+	[[nodiscard]] bool live() const noexcept { return lane_ >= 0 && (lane_ < 3 || hasPhase_); }
 
 	[[nodiscard]] std::string readout() const;
 	[[nodiscard]] visage::PopupMenu menu();

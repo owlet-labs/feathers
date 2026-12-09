@@ -297,6 +297,7 @@ add_library(feathers-dsp STATIC
 	src/dsp/fm_voice.cpp
 	src/dsp/halfband.cpp
 	src/dsp/wavetable.cpp
+	src/dsp/wavetable_builtin.cpp
 	src/dsp/linear_crossover.cpp
 	src/dsp/ks_picture.cpp
 	src/dsp/drum_picture.cpp
@@ -618,6 +619,7 @@ add_library(feathers-ui STATIC
 	src/plugin/ui/explore_stage.cpp
 	src/plugin/ui/fm_stage.cpp
 	src/plugin/ui/fm_wave_picture.cpp
+	src/plugin/ui/fm_table_picture.cpp
 	src/plugin/ui/fm_source_card.cpp
 	src/plugin/ui/fm_warp_box.cpp
 	src/plugin/ui/spectrum_panel.cpp

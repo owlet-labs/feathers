@@ -19,6 +19,9 @@
 
 #include "plugin/ui/theme.h"
 
+#include "device/utf8_path.h"
+#include "fx/wavetable/wavetable_user.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -27,38 +30,62 @@ namespace feathers::ui {
 namespace fsrc = fx::fmsource;
 
 namespace {
+namespace wt = fx::wavetable;
 constexpr std::array<fsrc::Param, 4> kPitch { fsrc::Param::PitchOct, fsrc::Param::PitchSemi, fsrc::Param::Coarse, fsrc::Param::Fine };
+constexpr std::array<wt::Param, 4> kTablePitch { wt::Param::PitchOct, wt::Param::PitchSemi, wt::Param::Coarse, wt::Param::Fine };
 constexpr std::array<const char*, 4> kPitchLabels { "Oct", "Semi", "Coarse", "Fine" };
 } // namespace
 
 FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry, DeviceInstanceId id, Notifier* notifier)
     : host_(host), device_(id), notifier_(notifier) {
-	controls_.resize(static_cast<size_t>(fsrc::Param::kCount));
-	kind_ = std::make_unique<ValueBox>(control(fsrc::Param::Kind), "");
+	const device::Descriptor* held = host.descriptorOf(id);
+	wavetable_ = held != nullptr && device::sameTag(held->traits.tag, wt::kTraits.tag);
+	desc_ = wavetable_ ? &wt::kDescriptor : &fsrc::kDescriptor;
+	enabledAt_ = static_cast<size_t>(desc_->traits.enableControl);
+	levelAt_ = wavetable_ ? static_cast<size_t>(wt::Param::Level) : static_cast<size_t>(fsrc::Param::Level);
+	warpAt_ = wavetable_ ? static_cast<size_t>(wt::Param::Warp1Type) : static_cast<size_t>(fsrc::Param::Warp1Type);
+	for (size_t i = 0; i < pitchAt_.size(); ++i) {
+		pitchAt_[i] = wavetable_ ? static_cast<size_t>(kTablePitch[i]) : static_cast<size_t>(kPitch[i]);
+	}
+	controls_.resize(desc_->params.size());
+	// THE BOX AT THE TOP says what is read: the Oscillator's kind, or the wavetable's table.
+	kind_ = std::make_unique<ValueBox>(controlAt(wavetable_ ? static_cast<size_t>(wt::Param::Table) : static_cast<size_t>(fsrc::Param::Kind)), "");
 	kind_->setCompact(true);
 	addChild(kind_.get());
-	picture_ = std::make_unique<FmWavePicture>(std::array<device::Modulatable*, 4> { &control(fsrc::Param::Sine), &control(fsrc::Param::Triangle), &control(fsrc::Param::Saw), &control(fsrc::Param::Square) }, notifier_);
-	addChild(picture_.get());
-	for (size_t i = 0; i < kPitch.size(); ++i) {
-		pitch_[i] = std::make_unique<ValueBox>(control(kPitch[i]), kPitchLabels[i]);
+	for (size_t i = 0; i < pitchAt_.size(); ++i) {
+		pitch_[i] = std::make_unique<ValueBox>(controlAt(pitchAt_[i]), kPitchLabels[i]);
 		addChild(pitch_[i].get());
 	}
-	const auto makeKnob = [&](fsrc::Param p, const char* caption) {
-		auto knob = std::make_unique<Knob>(control(p), caption, notifier_);
+	const auto makeKnob = [&](size_t at, const char* caption) {
+		auto knob = std::make_unique<Knob>(controlAt(at), caption, notifier_);
 		knob->setFaceDiameter(kKnobDiameter);
 		addChild(knob.get());
 		return knob;
 	};
-	level_ = makeKnob(fsrc::Param::Level, "Level");
-	phase_ = makeKnob(fsrc::Param::Phase, "Phase");
-	color_ = makeKnob(fsrc::Param::Color, "Color");
-	octave_ = std::make_unique<SegmentedControl>(control(fsrc::Param::Octave), registry, std::span<const char* const>(fsrc::kOctaveNames), notifier_);
-	addChild(octave_.get());
+	level_ = makeKnob(levelAt_, "Level");
+	if (wavetable_) {
+		tablePicture_ = std::make_unique<FmTablePicture>(controlAt(static_cast<size_t>(wt::Param::Table)), controlAt(static_cast<size_t>(wt::Param::Position)), notifier_, [this]() -> const TableSet* {
+			void* storage = tableStorage();
+			return storage != nullptr ? wt::importedSet(storage) : nullptr;
+		});
+		addChild(tablePicture_.get());
+		import_ = std::make_unique<FmImportChip>([this] { chooseTable(); });
+		addChild(import_.get());
+		phase_ = makeKnob(static_cast<size_t>(wt::Param::Position), "Position"); // beside Level, where the Oscillator's Phase stands
+	}
+	else {
+		picture_ = std::make_unique<FmWavePicture>(std::array<device::Modulatable*, 4> { &control(fsrc::Param::Sine), &control(fsrc::Param::Triangle), &control(fsrc::Param::Saw), &control(fsrc::Param::Square) }, notifier_);
+		addChild(picture_.get());
+		phase_ = makeKnob(static_cast<size_t>(fsrc::Param::Phase), "Phase");
+		color_ = makeKnob(static_cast<size_t>(fsrc::Param::Color), "Color");
+		octave_ = std::make_unique<SegmentedControl>(control(fsrc::Param::Octave), registry, std::span<const char* const>(fsrc::kOctaveNames), notifier_);
+		addChild(octave_.get());
+	}
 	for (size_t w = 0; w < fsrc::kWarpSlots; ++w) {
-		const auto at = static_cast<size_t>(fsrc::Param::Warp1Type) + 4 * w;
-		warpBox_[w] = std::make_unique<FmWarpBox>(control(static_cast<fsrc::Param>(at)), control(static_cast<fsrc::Param>(at + 2)), notifier_);
+		const size_t at = warpAt_ + 4 * w;
+		warpBox_[w] = std::make_unique<FmWarpBox>(controlAt(at), controlAt(at + 2), notifier_);
 		addChild(warpBox_[w].get());
-		warpAmount_[w] = makeKnob(static_cast<fsrc::Param>(at + 1), "Amount");
+		warpAmount_[w] = makeKnob(at + 1, "Amount");
 	}
 
 	// THE HEAD'S OCCUPANTS — `BalanceCard`'s, word for word.
@@ -69,7 +96,7 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 		}
 		else if (const auto nowOn = enablePressAt(e.position)) {
 			if (notifier_ != nullptr) {
-				notifier_->say(*nowOn ? "Oscillator on" : "Oscillator off");
+				notifier_->say(std::string(desc_->traits.name) + (*nowOn ? " on" : " off"));
 			}
 		}
 	};
@@ -78,10 +105,10 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 namespace {
 
 /// A WARP'S AMOUNT, whose tooltip says what its place adds: why it is greyed, or what the modulation is.
-class WarpAmountControl final : public DeviceControl {
+class WarpAmountControl : public DeviceControl {
 public:
-	WarpAmountControl(backplane::DeviceHost& host, DeviceInstanceId device, size_t control, ModState* mod, EditHistory* history, const std::string& says)
-	    : DeviceControl(host, device, fsrc::kDescriptor, control, mod, history), says_(says) {}
+	WarpAmountControl(backplane::DeviceHost& host, DeviceInstanceId device, const device::Descriptor& desc, size_t control, ModState* mod, EditHistory* history, const std::string& says)
+	    : DeviceControl(host, device, desc, control, mod, history), says_(says) {}
 	[[nodiscard]] const char* tooltipOverride() const override { return says_.empty() ? nullptr : says_.c_str(); }
 
 private:
@@ -93,7 +120,7 @@ std::string refusalOf(const FmLaneSend& send, int from) {
 	const std::string lane = std::string("lane ") + static_cast<char>('A' + from);
 	switch (send.state) {
 	case FmLaneSend::State::NothingThere: return lane + " has nothing that makes sound";
-	case FmLaneSend::State::OscillatorOff: return "turn the Oscillator in " + lane + " on to use it as a source";
+	case FmLaneSend::State::OscillatorOff: return "turn the " + send.device + " in " + lane + " on to use it as a source";
 	case FmLaneSend::State::NotPerNote:
 		return send.hasPoly ? "turn Poly on for " + send.device + " in " + lane + " to use it as a source"
 		                    : send.device + " in " + lane + " cannot send: it does not run per note";
@@ -105,22 +132,25 @@ std::string refusalOf(const FmLaneSend& send, int from) {
 
 } // namespace
 
-DeviceControl& FmSourceCard::control(fsrc::Param p) const {
-	const size_t i = static_cast<size_t>(p);
+DeviceControl& FmSourceCard::controlAt(size_t i) const {
 	if (controls_[i] == nullptr) {
-		const bool first = p == fsrc::Param::Warp1Amount;
-		controls_[i] = first || p == fsrc::Param::Warp2Amount
-		                   ? std::make_unique<WarpAmountControl>(host_, device_, i, mod_, history_, amountSays_[first ? 0 : 1])
-		                   : std::make_unique<DeviceControl>(host_, device_, fsrc::kDescriptor, i, mod_, history_);
+		const bool first = i == warpAt_ + 1;
+		// THREE CONTROLS SAY MORE IN THIS PLACE than their declaration: the two warp Amounts, and a wavetable's Position.
+		const std::string* says = first ? &amountSays_[0] : i == warpAt_ + 5 ? &amountSays_[1] : wavetable_ && i == static_cast<size_t>(wt::Param::Position) ? &positionSays_ : nullptr;
+		controls_[i] = says != nullptr ? std::make_unique<WarpAmountControl>(host_, device_, *desc_, i, mod_, history_, *says)
+		                               : std::make_unique<DeviceControl>(host_, device_, *desc_, i, mod_, history_);
 	}
 	return *controls_[i];
 }
 
-device::Modulatable* FmSourceCard::enableModulatable() { return &control(fsrc::Param::Enabled); }
+device::Modulatable* FmSourceCard::enableModulatable() { return &controlAt(enabledAt_); }
 
-bool FmSourceCard::headEnabled() const { return control(fsrc::Param::Enabled).value() >= 0.5; }
+bool FmSourceCard::headEnabled() const { return controlAt(enabledAt_).value() >= 0.5; }
 
 int FmSourceCard::kindNow() const {
+	if (wavetable_) {
+		return 0; // laid out as a Basic Shapes: a box, a picture, two knobs and the pitch
+	}
 	return std::clamp(static_cast<int>(std::lround(host_.fieldAt(device_, static_cast<size_t>(fsrc::Param::Kind)))), 0, 2);
 }
 
@@ -128,10 +158,12 @@ void FmSourceCard::setModulation(ModState* mod, EditHistory* history) {
 	mod_ = mod;
 	history_ = history;
 	for (std::unique_ptr<Knob>* knob : { &level_, &phase_, &color_, &warpAmount_[0], &warpAmount_[1] }) {
-		(*knob)->setModulation(mod, history);
+		if (*knob != nullptr) {
+			(*knob)->setModulation(mod, history);
+		}
 	}
-	for (size_t i = 0; i < static_cast<size_t>(fsrc::Param::kCount); ++i) {
-		control(static_cast<fsrc::Param>(i)).setModulation(mod, history);
+	for (size_t i = 0; i < desc_->params.size(); ++i) {
+		controlAt(i).setModulation(mod, history);
 	}
 }
 
@@ -172,10 +204,20 @@ void FmSourceCard::setPlace(int lane, const FmLaneSends& sends) {
 	redraw();
 }
 
+std::array<fmwarp::Prepared, fsrc::kWarpSlots> FmSourceCard::pictureWarps() const {
+	std::array<fmwarp::Prepared, fsrc::kWarpSlots> out {};
+	for (size_t w = 0; lane_ >= 0 && w < fsrc::kWarpSlots; ++w) { // outside an FM lane there are no warps
+		const auto at = warpAt_ + 4 * w;
+		const int type = std::clamp(static_cast<int>(std::lround(host_.fieldAt(device_, at))), 0, fsrc::kWarpTypeCount - 1);
+		out[w] = fmwarp::prepare(fsrc::kWarpTypes[type].phase, host_.fieldAt(device_, at + 1), host_.fieldAt(device_, at + 3));
+	}
+	return out;
+}
+
 uint32_t FmSourceCard::warpSignature() const {
 	uint32_t out = static_cast<uint32_t>(kindNow()) + 1u;
 	for (size_t w = 0; w < fsrc::kWarpSlots; ++w) {
-		const auto at = static_cast<size_t>(fsrc::Param::Warp1Type) + 4 * w;
+		const auto at = warpAt_ + 4 * w;
 		out = out * 31u + static_cast<uint32_t>(std::lround(host_.fieldAt(device_, at)));
 		out = out * 31u + static_cast<uint32_t>(std::lround(host_.fieldAt(device_, at + 2)));
 	}
@@ -190,7 +232,7 @@ void FmSourceCard::layOutWarps(bool open) {
 	float y = bodyTopEdge() + kTopPad;
 	laidWarps_ = warpSignature();
 	for (size_t w = 0; w < fsrc::kWarpSlots; ++w) {
-		const auto at = static_cast<size_t>(fsrc::Param::Warp1Type) + 4 * w;
+		const auto at = warpAt_ + 4 * w;
 		const int type = std::clamp(static_cast<int>(std::lround(host_.fieldAt(device_, at))), 0, fsrc::kWarpTypeCount - 1);
 		const int input = static_cast<int>(std::lround(host_.fieldAt(device_, at + 2)));
 		warpBox_[w]->setPlace(lane_, kind != 1);
@@ -200,14 +242,19 @@ void FmSourceCard::layOutWarps(bool open) {
 		// AN AMOUNT IS LIVE ONLY WHERE THE ENGINE HEARS IT: a type, a later lane that can send, and not PM into a Noise (which has no phase).
 		const int from = lane_ >= 0 ? fsrc::warpSourceLane({ type, 0.0f, input, 0.0f }, static_cast<size_t>(lane_)) : -1;
 		const FmLaneSend* send = type != 0 && from >= 0 ? &sends_[static_cast<size_t>(from)] : nullptr;
-		amountLive_[w] = send != nullptr && send->state == FmLaneSend::State::Sends && !(kind == 1 && fsrc::kWarpTypes[type].route == fsrc::WarpRoute::Pm);
+		const bool bends = fsrc::kWarpTypes[type].route == fsrc::WarpRoute::Phase;
+		if (bends) {
+			send = nullptr; // a phase warp hears no lane
+		}
+		amountLive_[w] = bends ? lane_ >= 0 && kind != 1
+		                       : send != nullptr && send->state == FmLaneSend::State::Sends && !(kind == 1 && fsrc::kWarpTypes[type].route == fsrc::WarpRoute::Pm);
 		// WHAT ITS TOOLTIP ADDS. First, because a short tooltip stops at the first full stop.
 		amountSays_[w].clear();
 		if (send != nullptr && send->state != FmLaneSend::State::Sends) {
 			amountSays_[w] = refusalOf(*send, from);
 		}
 		else if (send != nullptr && send->before) {
-			amountSays_[w] = "Modulation is taken from " + send->device + ", before the lane's effects. " + fsrc::kDescriptor.params[at + 1].tooltip;
+			amountSays_[w] = "Modulation is taken from " + send->device + ", before the lane's effects. " + desc_->params[at + 1].tooltip;
 		}
 		warpAmount_[w]->setBounds(x, y, width, kCellHeight);
 		warpAmount_[w]->setVisible(shown);
@@ -229,8 +276,13 @@ void FmSourceCard::layOut() {
 	// UNDER A HEAD ONLY WHERE THERE IS ONE: in a row of cards the head is down the side, and the content starts at the top.
 	float y = bodyTopEdge() + kTopPad;
 	// `setBounds` unconditionally (CLAUDE.md's DPI rule).
-	kind_->setBounds(left, y, width, kKindHeight);
+	const float chip = wavetable_ ? FmImportChip::kWidth + kBoxGap : 0.0f;
+	kind_->setBounds(left, y, std::max(0.0f, width - chip), kKindHeight);
 	kind_->setVisible(open);
+	if (import_ != nullptr) {
+		import_->setBounds(left + width - FmImportChip::kWidth, y, FmImportChip::kWidth, kKindHeight);
+		import_->setVisible(open);
+	}
 	y += kKindHeight + kRowGap;
 	const float cell = width / 2.0f;
 	const auto place = [&](Knob& knob, int column, float rowY, bool show) {
@@ -238,14 +290,17 @@ void FmSourceCard::layOut() {
 		knob.setVisible(open && show);
 	};
 	const bool basic = kind == 0;
-	picture_->setVisible(open && basic);
+	visage::Frame& picture = wavetable_ ? static_cast<visage::Frame&>(*tablePicture_) : *picture_;
+	picture.setVisible(open && basic);
 	for (std::unique_ptr<ValueBox>& box : pitch_) {
 		box->setVisible(open && basic);
 	}
-	octave_->setVisible(open && kind == 2);
-	color_->setVisible(false);
+	if (!wavetable_) {
+		octave_->setVisible(open && kind == 2);
+		color_->setVisible(false);
+	}
 	if (basic) {
-		picture_->setBounds(left, y, width, kPictureHeight);
+		picture.setBounds(left, y, width, kPictureHeight);
 		y += kPictureHeight + kRowGap;
 		// THE PITCH IS ONE ROW OF FOUR (Oct, Semi, Coarse, Fine) wherever a box of it can show its value; in an FM lane the row spans the card, under both columns. A narrower card (no warp column) makes it two rows of two.
 		const float rowWidth = lane_ >= 0 ? std::max(0.0f, bodyWidth() - 2.0f * kPad) : width;
@@ -287,13 +342,80 @@ bool FmSourceCard::updateContent() {
 		layOut();
 		changed = true;
 	}
-	if (picture_->refresh()) {
-		changed = true;
+	if (wavetable_) {
+		tellTable();
+		tablePicture_->setWarps(pictureWarps());
+		changed = tablePicture_->refresh() || changed;
+	}
+	else {
+		picture_->setWarps(pictureWarps());
+		changed = picture_->refresh() || changed;
 	}
 	if (changed) {
 		redraw();
 	}
 	return changed;
+}
+
+void FmSourceCard::tellTable() {
+	const int table = static_cast<int>(std::lround(controlAt(static_cast<size_t>(wt::Param::Table)).value()));
+	void* storage = tableStorage();
+	std::string empty, why;
+	positionSays_.clear();
+	if (table == wt::kImportedTable && (storage == nullptr || !wt::hasImported(storage))) {
+		empty = "No table imported";
+		why = storage != nullptr ? wt::unavailableReason(storage) : std::string("No table has been imported.");
+		positionSays_ = why;
+	}
+	else if (storage != nullptr) {
+		positionSays_ = wt::positionReason(storage, table);
+	}
+	const bool movable = positionSays_.empty();
+	phase_->setEnabled(movable);
+	tablePicture_->setState(std::move(empty), std::move(why), movable);
+	import_->setAvailable(storage != nullptr && FileDialog::available());
+}
+
+bool FmSourceCard::importTable(const std::string& path) {
+	void* storage = tableStorage();
+	if (storage == nullptr) {
+		return false;
+	}
+	const wt::ImportResult result = wt::importFile(storage, path.c_str());
+	if (!result.ok) {
+		if (notifier_ != nullptr) {
+			notifier_->say(result.message);
+		}
+		return false;
+	}
+	host_.bodyEdited(device_);
+	DeviceControl& table = controlAt(static_cast<size_t>(wt::Param::Table));
+	table.beginGesture();
+	table.setValue(static_cast<double>(wt::kImportedTable));
+	table.endGesture();
+	if (notifier_ != nullptr) {
+		const std::string took = std::string("Imported ") + wt::importedName(storage) + ": " + std::to_string(result.frames) + (result.frames == 1 ? " frame" : " frames");
+		notifier_->say(result.message.empty() ? took : took + ". " + result.message);
+	}
+	(void)updateContent();
+	redraw();
+	return true;
+}
+
+void FmSourceCard::chooseTable() {
+	FileDialogOptions o;
+	o.mode = FileDialogOptions::Mode::OpenFile;
+	o.title = "Import wavetable";
+	o.filters = { { "WAV", { "wav" } } };
+	o.parent = nativeWindowOf(this);
+	(void)dialog_.open(o, [this](const FileDialogResult& r) {
+		if (r.chosen()) {
+			(void)importTable(feathers::utf8Of(r.path));
+		}
+		else if (r.status == FileDialogResult::Status::Failed && notifier_ != nullptr) {
+			notifier_->say(r.error);
+		}
+	});
 }
 
 void FmSourceCard::drawHeadExtras(visage::Canvas& canvas) { drawSlotMenu(canvas, kMuted); }
@@ -303,6 +425,29 @@ void FmSourceCard::drawContent(visage::Canvas&) {}
 std::vector<fsrc::Param> FmSourceCard::addressedParamsForTest() const {
 	return { fsrc::Param::Enabled, fsrc::Param::Kind, fsrc::Param::Sine, fsrc::Param::Triangle, fsrc::Param::Saw, fsrc::Param::Square, fsrc::Param::PitchOct, fsrc::Param::PitchSemi,
 		     fsrc::Param::Coarse, fsrc::Param::Fine, fsrc::Param::Level, fsrc::Param::Phase, fsrc::Param::Color, fsrc::Param::Octave, fsrc::Param::Warp1Type, fsrc::Param::Warp1Amount, fsrc::Param::Warp1In, fsrc::Param::Warp2Type, fsrc::Param::Warp2Amount, fsrc::Param::Warp2In };
+}
+
+visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
+	const auto drives = [&](const std::unique_ptr<Knob>& k) { return k != nullptr && index < controls_.size() && k->control() == controls_[index].get(); };
+	for (size_t i = 0; i < pitchAt_.size(); ++i) {
+		if (pitchAt_[i] == index) {
+			return pitch_[i].get();
+		}
+	}
+	if (wavetable_ && index == static_cast<size_t>(wt::Param::Table)) {
+		return kind_.get();
+	}
+	for (size_t w = 0; w < fsrc::kWarpSlots; ++w) {
+		if (index == warpAt_ + 4 * w || index == warpAt_ + 4 * w + 2) {
+			return warpBox_[w].get();
+		}
+	}
+	for (const std::unique_ptr<Knob>* k : { &level_, &phase_, &color_, &warpAmount_[0], &warpAmount_[1] }) {
+		if (drives(*k)) {
+			return k->get();
+		}
+	}
+	return nullptr;
 }
 
 visage::Frame* FmSourceCard::widgetForTest(fsrc::Param p) const {

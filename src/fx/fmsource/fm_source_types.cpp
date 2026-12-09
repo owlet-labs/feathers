@@ -65,6 +65,8 @@ Settings stateOf(const Row& row, size_t fieldsPresent) {
 	s.poly = fieldOr(row, fieldsPresent, Param::Poly) >= 0.5f;
 	s.pitchOct = choiceOr(row, fieldsPresent, Param::PitchOct);
 	s.pitchSemi = choiceOr(row, fieldsPresent, Param::PitchSemi);
+	s.ratioNum = choiceOr(row, fieldsPresent, Param::RatioNum);
+	s.ratioDen = choiceOr(row, fieldsPresent, Param::RatioDen);
 	for (size_t w = 0; w < kWarpSlots; ++w) {
 		const size_t at = static_cast<size_t>(Param::Warp1Type) + 4 * w;
 		s.warp[w].type = choiceOr(row, fieldsPresent, static_cast<Param>(at));
@@ -92,6 +94,8 @@ Row rowOf(const Settings& s) {
 	row[static_cast<size_t>(Param::Poly)] = s.poly ? 1.0f : 0.0f;
 	row[static_cast<size_t>(Param::PitchOct)] = static_cast<float>(s.pitchOct);
 	row[static_cast<size_t>(Param::PitchSemi)] = static_cast<float>(s.pitchSemi);
+	row[static_cast<size_t>(Param::RatioNum)] = static_cast<float>(s.ratioNum);
+	row[static_cast<size_t>(Param::RatioDen)] = static_cast<float>(s.ratioDen);
 	for (size_t w = 0; w < kWarpSlots; ++w) {
 		const size_t at = static_cast<size_t>(Param::Warp1Type) + 4 * w;
 		row[at] = static_cast<float>(s.warp[w].type);

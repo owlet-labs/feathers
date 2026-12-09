@@ -107,6 +107,8 @@ public:
 	[[nodiscard]] visage::Frame* transposeOctForTest() const noexcept { return transposeOct_.get(); }
 	[[nodiscard]] visage::Frame* bendRangeForTest() const noexcept { return bendRange_.get(); }
 	[[nodiscard]] visage::Frame* stackCountForTest() const noexcept { return stackCount_.get(); }
+	[[nodiscard]] visage::Frame* stackDetuneForTest() const noexcept { return stackDetune_.get(); }
+	[[nodiscard]] visage::Frame* stackSpreadForTest() const noexcept { return stackSpread_.get(); }
 
 	//-------------------------//
 	// THE PITCH | STACK PAGES //
@@ -186,6 +188,8 @@ private:
 	Watch stackWatch_;
 	/// AND THE ENGINE, because Phase greys on Resonate.
 	Watch oscTypeWatch_;
+	/// False under FM: each FM oscillator has its own stack, and the synth-wide one changes no sample there.
+	[[nodiscard]] bool stackLive() const;
 	/// THE STACK PAGE'S PARAMETERS, each watched by the control that shows it (step 3).
 	std::vector<Watch> stackIndexWatches_;
 	/// AND THE MODULATION STATE, because Phase Width greys while no route reaches Phase.

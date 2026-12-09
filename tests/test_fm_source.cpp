@@ -617,3 +617,50 @@ TEST_CASE("fm source: a sender whose slope grows across the 70 kHz threshold sou
 	}
 	(void)ignore;
 }
+
+
+TEST_CASE("fm source: the harmonic ratio is a pitch offset of 12 log2(num / den) semitones, summed in double: 1 over 1 adds exactly nothing, 2 over 1 is the octave, 3 over 2 and 2 over 3 are the exact fifth up and down, and a row carries it") {
+	fs::Settings plain;
+	const fmx::SlotControls base = fs::slotControlsOf(plain);
+	fs::Settings s = plain;
+	s.ratioNum = 7;
+	s.ratioDen = 7;
+	CHECK(fs::slotControlsOf(s).coarseSemitones == base.coarseSemitones); // equal numbers add exactly 0, to the bit
+	s.ratioNum = 2;
+	s.ratioDen = 1;
+	fs::Settings octave = plain;
+	octave.pitchSemi = 12;
+	CHECK(fs::slotControlsOf(s).coarseSemitones == fs::slotControlsOf(octave).coarseSemitones);
+	// THE FREQUENCY RATIO THE VOICE FORMS FROM THE OFFSET (exp2(offset / 12), as fm_voice.cpp does): num / den to a part in 1e7 (the offset is stored as a float).
+	for (const auto [n, d] : std::array<std::pair<int, int>, 5> { { { 3, 2 }, { 2, 3 }, { 32, 1 }, { 1, 32 }, { 31, 17 } } }) {
+		CAPTURE(n);
+		CAPTURE(d);
+		s.ratioNum = n;
+		s.ratioDen = d;
+		const double heard = std::exp2(static_cast<double>(fs::slotControlsOf(s).coarseSemitones) / 12.0);
+		CHECK(std::abs(heard / (static_cast<double>(n) / d) - 1.0) < 2.0e-7);
+	}
+	// IT ADDS TO THE OTHER OFFSETS, and fine stays its own cents.
+	s.ratioNum = 3;
+	s.ratioDen = 2;
+	s.pitchOct = 1;
+	s.coarse = 3.0f;
+	s.fine = 10.0f;
+	const fmx::SlotControls c = fs::slotControlsOf(s);
+	CHECK(std::abs(static_cast<double>(c.coarseSemitones) - (12.0 + 3.0 + 12.0 * std::log2(1.5))) < 1.0e-5);
+	CHECK(c.fineCents == 10.0f);
+	// THE ROW: stored by key, restored clamped into 1..32, and absent fields read as 1.
+	const fs::Row row = fs::rowOf(s);
+	const fs::Settings back = fs::stateOf(row, row.size());
+	CHECK(back.ratioNum == 3);
+	CHECK(back.ratioDen == 2);
+	fs::Row wild = row;
+	wild[static_cast<size_t>(fs::Param::RatioNum)] = 99.0f;
+	wild[static_cast<size_t>(fs::Param::RatioDen)] = -4.0f;
+	const fs::Settings clamped = fs::stateOf(wild, wild.size());
+	CHECK(clamped.ratioNum == 32);
+	CHECK(clamped.ratioDen == 1);
+	const fs::Settings old = fs::stateOf(row, static_cast<size_t>(fs::Param::RatioNum)); // a row written before the ratio existed
+	CHECK(old.ratioNum == 1);
+	CHECK(old.ratioDen == 1);
+}

@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <type_traits>
 
 // WHAT AN FM SOURCE'S ROW MEANS TO THE FM VOICE, and the voice rendered in groups of four host samples behind any call length — shared by the device (one slot of a voice) and the FM Rack's holder (all four
@@ -44,7 +45,8 @@ namespace feathers::fx::fmsource {
 	a.kind = voiceKindOf(s.kind);
 	a.shapes = { s.sine, s.triangle, s.saw, s.square };
 	// OCTAVES, SEMITONES AND COARSE ADD, once, here: the voice reads one offset (Fine is its own cents). A stack's detune and a unison spread are applied to the NOTE's frequency before this, so nothing here is applied twice.
-	a.coarseSemitones = s.coarse + static_cast<float>(12 * s.pitchOct + s.pitchSemi);
+	// THE HARMONIC RATIO is a pitch offset too: 12 log2(num / den) semitones, summed in double (1 over 1 adds exactly 0), so the kernel's mip choice, index scale and PM deviation all see the multiplied frequency.
+	a.coarseSemitones = static_cast<float>(static_cast<double>(s.coarse) + static_cast<double>(12 * s.pitchOct + s.pitchSemi) + (s.ratioNum == s.ratioDen ? 0.0 : 12.0 * std::log2(static_cast<double>(s.ratioNum) / static_cast<double>(s.ratioDen))));
 	a.fineCents = s.fine;
 	a.level = s.level;
 	a.phaseTurns = s.phase;

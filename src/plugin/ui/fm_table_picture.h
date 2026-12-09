@@ -56,15 +56,33 @@ public:
 	[[nodiscard]] const std::string& emptyTextForTest() const noexcept { return empty_; }
 	/// Two cycles across `count` points; empty when there is nothing to draw.
 	[[nodiscard]] std::vector<float> samplesForTest(int count) const;
+
+	/// **THE SURFACE**: what the picture draws, back to front. A `Frame` is the table read at Position `at` (its depth), one cycle over `points` points through the lane's warps, exactly as the voice reads it; the
+	/// `Current` section is at Position, the `Moved` one where modulation has it now (only when it is away from Position). Empty when there is nothing to draw.
+	enum class Kind { Frame, Current, Moved };
+	struct Slice {
+		Kind kind = Kind::Frame;
+		float at = 0.0f; ///< the Position it is read at, 0 (front) to 1 (back)
+		std::vector<float> y;
+	};
+	[[nodiscard]] std::vector<Slice> surface(int slices, int points) const;
+	/// How many frame sections a picture of this height draws for a table of `frames` frames: the table's own when it has few, else as many as the depth leaves room for (at least `kSliceStep` apart).
+	[[nodiscard]] static int sliceCount(int frames, float height) noexcept;
+	[[nodiscard]] static int pointCount(float width) noexcept;
 	[[nodiscard]] static double valueAt(float x, float width) noexcept;
 	[[nodiscard]] float markX() const { return xOf(position_.value()); }
 	[[nodiscard]] float markY() const;
 	[[nodiscard]] ModHandlePlan modPlanForTest() const { return mod_.plan(); }
 
 	static constexpr float kMargin = 8.0f;
+	static constexpr float kSliceStep = 2.5f;  ///< the least depth between two drawn sections, in pixels
+	static constexpr int kMaxSlices = 32;      ///< `kMaxSlices` sections of at most `kMaxPoints` points: 4096 points a repaint, whatever the table's 256 frames
+	static constexpr int kMaxPoints = 128;
 
 private:
 	[[nodiscard]] const TableSet* shown() const;
+	/// The table read at Position `at` (0 to 1) through the warps: `count` points over `cycles` cycles, the last point at the cycle's end when `closed` (else one step short of it).
+	[[nodiscard]] std::vector<float> sectionAt(double at, int count, double cycles, bool closed) const;
 	[[nodiscard]] float xOf(double value) const;
 	[[nodiscard]] std::array<float, 8> signature() const;
 	void down(const visage::MouseEvent& e);

@@ -120,6 +120,8 @@ Voice::Live Voice::liveOf(const Controls& c) const {
 			l.warp[i].var[w] = sc.warp[w].var;
 		}
 		l.part[i] = { sc.detuneCents, sc.spread };
+		l.levelR[i] = sc.kind == Kind::Off ? 0.0f : sc.levelRight >= 0.0f ? sc.levelRight : sc.level;
+		l.earMask = static_cast<uint8_t>(l.earMask | (l.levelR[i] != s.level ? 1u << i : 0u));
 		s.noiseGain = static_cast<float>(std::sqrt((2.0 - static_cast<double>(s.noiseCoef)) / static_cast<double>(s.noiseCoef)) * 0.6);
 	}
 	// A ROUTE FROM AN OFF SLOT IS NOTHING (it has no signal), and FM into a Noise slot is nothing (it has no phase): both are zero here, so the render and the idle test read the truth.
@@ -140,7 +142,7 @@ Voice::Live Voice::liveOf(const Controls& c) const {
 		l.arMask = static_cast<uint8_t>(l.arMask | (l.route[r].am != 0.0f || l.route[r].ring != 0.0f ? 1u << r : 0u));
 	}
 	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
-		l.levelMask = static_cast<uint8_t>(l.levelMask | (l.s[i].level != 0.0f ? 1u << i : 0u));
+		l.levelMask = static_cast<uint8_t>(l.levelMask | (l.s[i].level != 0.0f || l.levelR[i] != 0.0f ? 1u << i : 0u));
 	}
 	l.master = c.master;
 	l.width = c.width;
@@ -180,6 +182,10 @@ Live blendLive(const Live& a, const Live& b, float t) {
 	o.fmMask = static_cast<uint8_t>(a.fmMask | b.fmMask);
 	o.arMask = static_cast<uint8_t>(a.arMask | b.arMask);
 	o.levelMask = static_cast<uint8_t>(a.levelMask | b.levelMask);
+	o.earMask = static_cast<uint8_t>(a.earMask | b.earMask);
+	for (size_t i = 0; i < a.levelR.size(); ++i) {
+		o.levelR[i] = mixf(a.levelR[i], b.levelR[i], t);
+	}
 	o.wide = a.wide || b.wide;
 	return o;
 }
@@ -396,9 +402,15 @@ bool Voice::beginCall(float* left, float* right, int n, bool stereo, bool split)
 	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
 		anySpread = anySpread || (partCount_[i] > 1 && kind[i] != Kind::Noise && kind[i] != Kind::Off && (to_.part[i].spread != 0.0f || (!steady && from_.part[i].spread != 0.0f)));
 	}
-	const bool wide = stereo && (anyWidth || anySpread);
+	// A SLOT WHOSE EARS ARE GIVEN DIFFERENT LEVELS has two different ears in the mix too (its signal is the same; only the gains differ), so the mix is two-eared; it makes no receiver dependent, the modulator being taken before the level.
+	const uint8_t earMask = static_cast<uint8_t>(to_.earMask | (steady ? 0 : from_.earMask));
+	bool anyEarLevel = false;
+	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
+		anyEarLevel = anyEarLevel || (used[i] && ((earMask >> i) & 1u) != 0);
+	}
+	const bool wide = stereo && (anyWidth || anySpread || anyEarLevel);
 	std::array<bool, kSlots> dep {};
-	if (wide) {
+	if (stereo && (anyWidth || anySpread)) {
 		for (int i = kSlots - 2; i >= 0; --i) {
 			const size_t si = static_cast<size_t>(i);
 			for (int from = i + 1; from < kSlots; ++from) {
@@ -497,6 +509,7 @@ bool Voice::beginCall(float* left, float* right, int n, bool stereo, bool split)
 	call_.kind = kind;
 	call_.fmMask = fmMask;
 	call_.arMask = arMask;
+	call_.earMask = earMask;
 	call_.used = used;
 	call_.source = source;
 	call_.dep = dep;
@@ -573,6 +586,7 @@ void Voice::renderSlots(int hi, int lo) {
 	static constexpr std::array<float, kMaxInner> kSilence {}; // what a signal from outside reads as before it has arrived
 	const uint8_t fmMask = call_.fmMask;
 	const uint8_t arMask = call_.arMask;
+	const uint8_t earMask = call_.earMask;
 	const auto hasFm = [&](int to, int from) { return ((fmMask >> routeIndex(to, from)) & 1u) != 0; };
 	const auto hasAmRing = [&](int to, int from) { return ((arMask >> routeIndex(to, from)) & 1u) != 0; };
 	std::array<Live, kMaxHost>& live = live_;
@@ -653,6 +667,7 @@ void Voice::renderSlots(int hi, int lo) {
 			float* const mixTo = apart ? (ear == 0 ? slotMixL[si].data() : slotMixR[si].data()) : (ear == 0 ? mixL.data() : mixR.data());
 			float* const mixAlso = apart ? slotMixR[si].data() : mixR.data();
 			const bool alsoRight = ear == 0 && wide && !dep[si]; // a slot the ears agree on goes into both
+			const bool earApart = ((earMask >> i) & 1u) != 0; // this slot's ears have different levels
 			const bool store = source[si];
 			// A TABLE SLOT'S FRAMES, once a call: the set the controls hold (null reads as silence), the mip the call chose, and the row length that mip has.
 			// THE PHASE WARPS, once a call: whether this slot has any (either end of a ramp), and the prepared pair, made again per host sample only while a ramp moves the amount.
@@ -720,7 +735,10 @@ void Voice::renderSlots(int hi, int lo) {
 				const SlotLive& sl = l.s[si];
 				const float polarity = ear == 1 ? 1.0f - 2.0f * l.width : 1.0f;
 				const uint64_t inc = kPart ? partInc(sl, l) : isNoise ? 0 : steady ? incSteady : fixedStep(noteHz_ * static_cast<double>(sl.ratio) * innerHz);
-				[[maybe_unused]] const float gain = sl.level * l.master;
+				// THE EARS' GAINS: the right ear's is the left's unless this slot's ears were given different levels (a bool fixed for the call), so the slot with equal levels computes what it always did.
+				const float gainL = sl.level * l.master;
+				const float gainR = earApart ? l.levelR[si] * l.master : gainL;
+				[[maybe_unused]] const float gain = ear == 1 ? gainR : gainL;
 				[[maybe_unused]] float heard = 0.0f;
 				if constexpr (kWarp) {
 					if (h == 0 || !steady) {
@@ -936,13 +954,13 @@ void Voice::renderSlots(int hi, int lo) {
 						}
 						mixTo[j] += gain * a;
 						if (alsoRight) {
-							mixAlso[j] += gain * a;
+							mixAlso[j] += gainR * a;
 						}
 						heard = a;
 					}
 				}
 				if constexpr (!kPart) {
-					slotPeak_[si] = std::max(slotPeak_[si], std::fabs(gain * heard));
+					slotPeak_[si] = std::max(slotPeak_[si], std::fabs(std::max(gainL, gainR) * heard));
 				}
 			}
 			if constexpr (kEdge) {
@@ -1002,7 +1020,9 @@ void Voice::renderSlots(int hi, int lo) {
 				for (int h = 0; h < n; ++h) {
 					const Live& l = at(h);
 					const SlotLive& sl = l.s[si];
-					const float gain = sl.level * l.master;
+					const float gainL = sl.level * l.master;
+					const float gainR = earApart ? l.levelR[si] * l.master : gainL;
+					const float gain = ear == 1 ? gainR : gainL;
 					const bool panned = wide && l.part[si].spread != 0.0f; // two different ears
 					float heard = 0.0f;
 					for (int k = 0; k < kOversample; ++k) {
@@ -1017,18 +1037,18 @@ void Voice::renderSlots(int hi, int lo) {
 							// two ears: a slot whose ears agree writes both (left here, right to `mixAlso`); a dependent slot's ear 0 is the left, its ear 1 the right
 							mixTo[j] += gain * (dep[si] && ear == 1 ? sumR[j] * partGain : sumL[j] * partGain);
 							if (alsoRight) {
-								mixAlso[j] += gain * (sumR[j] * partGain);
+								mixAlso[j] += gainR * (sumR[j] * partGain);
 							}
 						}
 						else {
 							mixTo[j] += gain * a;
 							if (alsoRight) {
-								mixAlso[j] += gain * a;
+								mixAlso[j] += gainR * a;
 							}
 						}
 						heard = a;
 					}
-					slotPeak_[si] = std::max(slotPeak_[si], std::fabs(gain * heard));
+					slotPeak_[si] = std::max(slotPeak_[si], std::fabs(std::max(gainL, gainR) * heard));
 				}
 				if (ear == 0) {
 					for (int p = 1; p < partsN; ++p) {

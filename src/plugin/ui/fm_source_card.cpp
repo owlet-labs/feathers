@@ -518,6 +518,10 @@ void FmSourceCard::layOut() {
 
 bool FmSourceCard::updateContent() {
 	bool changed = false;
+	// A STEREO LEVEL NEEDS TWO VOICE ROWS: only an oscillator in a lane that plays per note has them.
+	if (polyAt_ != npos) {
+		controlAt(levelAt_).setStereoAllowed(lane_ >= 0 && controlAt(polyAt_).value() >= 0.5);
+	}
 	// THE STACK IS PLAYED ONLY PER NOTE: with Poly off the voice plays one part, so the three knobs grey and say so.
 	if (stack_[0] != nullptr && polyAt_ != npos) {
 		const bool perNote = controlAt(polyAt_).value() >= 0.5;

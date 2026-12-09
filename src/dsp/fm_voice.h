@@ -79,6 +79,9 @@ struct SlotControls {
 	float coarseSemitones = 0.0f; ///< Basic Shapes: whole semitones either side of the note, as a real number
 	float fineCents = 0.0f;
 	float level = 0.0f;
+	/// THE RIGHT EAR'S LEVEL, or negative (the default) for the same as `level`: a slot whose ears are given different levels is mixed into the left ear at `level` and into the right at this, on top of its parts' pans and
+	/// the master. The signal a receiver reads is taken before either, so a receiver hears the same whatever the ears' levels. A call that is mono keeps the left level.
+	float levelRight = -1.0f;
 	float phaseTurns = 0.0f; ///< where the cycle starts at a note-on
 	float color = 0.9f;      ///< Noise: 0..1, which sets the one-pole's corner from 100 Hz to 20 kHz
 	int octave = -1;         ///< Sub: octaves from the note, 0, -1 or -2
@@ -248,6 +251,9 @@ private:
 		bool wide = false;
 		std::array<WarpLive, kSlots> warp {}; // last, so every other member keeps its place
 		std::array<PartLive, kSlots> part {};
+		/// THE RIGHT EAR'S LEVEL of each slot, as ramped (`levelR[i] == s[i].level` for a slot whose ears agree), and which slots' ears have different levels (bit i), so a call reads a byte and not the controls.
+		std::array<float, kSlots> levelR {};
+		uint8_t earMask = 0;
 	};
 	[[nodiscard]] Live liveOf(const Controls& c) const;
 	void render(float* left, float* right, int n, bool stereo, bool split = false);
@@ -262,6 +268,7 @@ private:
 		uint8_t splitMask = 0;
 		uint8_t fmMask = 0;
 		uint8_t arMask = 0;
+		uint8_t earMask = 0; // the slots whose ears have different levels
 		float* left = nullptr;
 		float* right = nullptr;
 		std::array<Kind, kSlots> kind {};

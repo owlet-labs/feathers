@@ -719,23 +719,27 @@ void Voice::renderSlots(int hi, int lo) {
 								return v * (w1.gain * w2.gain);
 							};
 							const bool sync = edgeKind == fmedge::kSync;
-							a = readAt(sync ? fmedge::syncRead(m, edgeParam) : fmedge::flipRead(m, edgeParam));
+							// FLIP does not move the read: the output's polarity turns over from the flip point to the end of the cycle.
+							const bool flipped = !sync && m >= edgeParam;
+							a = readAt(sync ? fmedge::syncRead(m, edgeParam) : m);
+							if (flipped) {
+								a = -a;
+							}
 							if (edgeStep_ && inc != 0) {
 								if (wrapped) {
 									// THE MASTER WRAPPED: u is how far into this sample after the wrap, the step the read's value before it to its value after (the read starts again at 0).
 									const float u = static_cast<float>(static_cast<double>(ph) / static_cast<double>(inc));
-									const double before = sync ? fmedge::frac(edgeParam) : fmedge::frac(2.0 * edgeParam - 1.0);
-									// THE JUMP IS WHAT THE SLOT READS: the table is band-limited and continuous, so the step is its value at the read's new phase less its value at the phase the read was leaving.
-									const float jump = readAt(0.0) - readAt(before);
+									// THE JUMP IS WHAT THE SLOT READS: the table is band-limited and continuous, so the step is its value at the read's new phase less its value at the phase the read was leaving. A sync restarts the read at 0; a flip's inverted tail (-the table at its end, which is its start) meets the plain start.
+									const float jump = sync ? readAt(0.0) - readAt(fmedge::frac(edgeParam)) : (edgeParam > 0.0 ? 2.0f * readAt(0.0) : 0.0f);
 									corrPrev += jump * fmedge::stepBefore(u);
 									corrNow += jump * fmedge::stepAfter(u);
 								}
 								else if (!sync && edgeParam > 0.0 && m >= edgeParam && m - d < edgeParam) {
-									// THE FLIP POINT WAS CROSSED: the read turns round, a corner (the value is continuous), its change of slope the central slope there, twice, reversed.
+									// THE FLIP POINT WAS CROSSED: the polarity turns over, a step from y to -y at the read's value y there.
 									const float u = static_cast<float>((m - edgeParam) / d);
-									const float slope = -(readAt(fmedge::frac(edgeParam + d)) - readAt(fmedge::frac(edgeParam - d)));
-									corrPrev += slope * fmedge::rampBefore(u);
-									corrNow += slope * fmedge::rampAfter(u);
+									const float jump = -2.0f * readAt(edgeParam);
+									corrPrev += jump * fmedge::stepBefore(u);
+									corrNow += jump * fmedge::stepAfter(u);
 								}
 							}
 						}

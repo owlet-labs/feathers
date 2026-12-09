@@ -22,16 +22,15 @@
 #include <algorithm>
 #include <cmath>
 
-// **THE EDGE WARPS: HARD SYNC AND FLIP, WITH A BAND-LIMITED STEP.** Two warps of a slot that act on the MASTER phase (the slot's own un-warped phase, the one that wraps once a cycle) and that make an edge in
-// the signal: the signal jumps (or turns a corner) between one inner sample and the next, and a jump sampled as it is folds back into the audio band. So each edge is found per inner sample, with its fractional
-// position, and a two-point polynomial band-limited step (polyBLEP) or ramp (polyBLAMP) residual is added to the sample before the edge and the one after it.
+// **THE EDGE WARPS: HARD SYNC AND FLIP, WITH A BAND-LIMITED STEP.** Two warps of a slot that act on the MASTER phase (the slot's own un-warped phase, the one that wraps once a cycle) and that make a jump in
+// the signal between one inner sample and the next; a jump sampled as it is folds back into the audio band. So each jump is found per inner sample, with its fractional position, and a two-point polynomial
+// band-limited step (polyBLEP) residual, scaled by the jump, is added to the sample before it and the one after it.
 //
-//   SYNC  the slot reads at 1 + 7 a times its phase increment and is reset when the master wraps: read phase = frac((1 + 7 a) m). Its edge is at the master's wrap, a step of (value after - value before).
-//   FLIP  the read phase REFLECTS at the flip point f = 1 - a: it is m below f and 2 f - m above it (read direction flips). The value is continuous at f but its slope turns, so f is a CORNER (polyBLAMP,
-//         scaled by the change of slope); the master's wrap is a STEP, as the reflected read has not come back to where it started. At a = 0 the flip point is the end of the cycle and the read is the plain one.
+//   SYNC  the slot reads at 1 + 7 a times its phase increment and is reset when the master wraps: read phase = frac((1 + 7 a) m). Its step is at the master's wrap.
+//   FLIP  the OUTPUT's polarity turns over from the flip point f = 1 - a to the end of the cycle (the read is not moved): two steps a cycle, y to -y at f (a step of -2 y) and, at the wrap, the inverted tail's end
+//         to the start (a step of 2 y(0), nil for a waveform that is odd about its ends). At a = 1 the whole cycle is inverted, with no step; at a = 0 the tail has no length and the output is the plain one.
 //
-// The model these were taken from stated no flip definition beyond "the read direction flips at the flip point", so a reflection is what is implemented; the editor's names for these two are not here
-// (the kinds below stand in for the two rows the warp table does not have yet).
+// The editor's names for these two are not here (the kinds below stand in for the two rows the warp table does not have yet).
 
 namespace feathers::fmedge {
 
@@ -44,18 +43,15 @@ inline constexpr fmwarp::PhaseWarp kFlip = static_cast<fmwarp::PhaseWarp>(101);
 [[nodiscard]] inline double syncRatio(float a) noexcept { return 1.0 + 7.0 * clampAmount(a); }
 [[nodiscard]] inline double flipPoint(float a) noexcept { return 1.0 - clampAmount(a); }
 
-/// THE MOST THE READ CAN SPEED UP (for the mip choice): sync reads 1 + 7 a times faster; a reflection moves at the master's speed.
+/// THE MOST THE READ CAN SPEED UP (for the mip choice): sync reads 1 + 7 a times faster; flip does not move the read.
 [[nodiscard]] inline double speedUp(fmwarp::PhaseWarp t, float amount) noexcept { return t == kSync ? syncRatio(amount) : 1.0; }
 
 [[nodiscard]] inline double frac(double x) noexcept { return x - std::floor(x); }
 [[nodiscard]] inline double syncRead(double m, double ratio) noexcept { return frac(ratio * m); }
-[[nodiscard]] inline double flipRead(double m, double point) noexcept { return frac(m < point ? m : 2.0 * point - m); }
 
-/// THE TWO-POINT RESIDUALS, for an edge `u` of a sample (0 <= u < 1) behind the sample after it: a step of height J adds J * stepBefore(u) to the sample before the edge and J * stepAfter(u) to the one after; a
-/// change of slope S (per sample) adds S * rampBefore(u) and S * rampAfter(u). They are the smoothed step and ramp of a triangle two samples wide, less the plain ones.
+/// THE TWO-POINT RESIDUALS, for an edge `u` of a sample (0 <= u < 1) behind the sample after it: a step of height J adds J * stepBefore(u) to the sample before the edge and J * stepAfter(u) to the one after.
+/// They are the smoothed step of a triangle two samples wide, less the plain one.
 [[nodiscard]] inline float stepBefore(float u) noexcept { return 0.5f * u * u; }
 [[nodiscard]] inline float stepAfter(float u) noexcept { const float v = 1.0f - u; return -0.5f * v * v; }
-[[nodiscard]] inline float rampBefore(float u) noexcept { return u * u * u * (1.0f / 6.0f); }
-[[nodiscard]] inline float rampAfter(float u) noexcept { const float v = 1.0f - u; return v * v * v * (1.0f / 6.0f); }
 
 } // namespace feathers::fmedge

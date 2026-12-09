@@ -130,8 +130,9 @@ std::vector<double> idealHarmonics(fmwarp::PhaseWarp kind, float amount, int cou
 	const double param = kind == fe::kSync ? fe::syncRatio(amount) : fe::flipPoint(amount);
 	for (int i = 0; i < kPoints; ++i) {
 		const double m = static_cast<double>(i) / kPoints;
-		const double q = kind == fe::kSync ? fe::syncRead(m, param) : fe::flipRead(m, param);
-		w[static_cast<size_t>(i)] = 2.0 * q - 1.0;
+		const double q = kind == fe::kSync ? fe::syncRead(m, param) : m;
+		const double y = (kind == fe::kFlip && m >= param ? -1.0 : 1.0) * (1.0 - 2.0 * q); // the saw the table holds falls from 1 to -1
+		w[static_cast<size_t>(i)] = y;
 	}
 	std::vector<double> amp(static_cast<size_t>(count) + 1, 0.0);
 	for (int k = 1; k <= count; ++k) {
@@ -158,15 +159,12 @@ double amplitudeAt(const std::vector<float>& x, size_t from, size_t count, doubl
 
 } // namespace
 
-TEST_CASE("edge warps: the residuals are the smoothed step and ramp of a triangle two samples wide, less the plain ones") {
+TEST_CASE("edge warps: the residuals are the smoothed step of a triangle two samples wide, less the plain ones") {
 	for (float u : { 0.0f, 0.1f, 0.5f, 0.9f }) {
 		// the smoothed unit step at the sample before the edge (distance 1 - u) and after (u): S(t) = (t + 1)^2 / 2 below the edge, 1 - (1 - t)^2 / 2 above it
 		const double tb = static_cast<double>(u) - 1.0, ta = static_cast<double>(u);
 		CHECK(fe::stepBefore(u) == doctest::Approx((tb + 1.0) * (tb + 1.0) / 2.0).epsilon(1e-6));
 		CHECK(fe::stepAfter(u) == doctest::Approx(1.0 - (1.0 - ta) * (1.0 - ta) / 2.0 - 1.0).epsilon(1e-6));
-		// the two sum to the step's own area under the correction: the residual of a step integrates to zero over the two samples' worth of kernel
-		CHECK(fe::rampBefore(u) == doctest::Approx(std::pow(tb + 1.0, 3.0) / 6.0).epsilon(1e-6));
-		CHECK(fe::rampAfter(u) == doctest::Approx(std::pow(1.0 - ta, 3.0) / 6.0).epsilon(1e-6));
 	}
 	CHECK(fe::syncRatio(0.0f) == 1.0);
 	CHECK(fe::syncRatio(0.25f) == 2.75);
@@ -206,14 +204,14 @@ TEST_CASE("edge warps: amount 0 is no warp, to the bit, for sync and for flip") 
 }
 
 TEST_CASE("edge warps: the band-limited step takes the aliasing down, saw at amount 0.25 at three pitches") {
-	// MEASURED (this kernel, saw at amount 0.25): sync gains 5.9 dB at 220 Hz and 7.0 at 880 and loses 1.5 at 2000 (the saw there has about 20 harmonics, so the residual's own energy is as large as what it removes); flip gains 0.0 at all three (a
-	// reflection's corner is small, and its wrap step is nil at this amount for a saw, whose table passes through zero at both ends). The kernel is deterministic, so the margins below sit 0.3 dB under the measurement: tight enough that a residual put on the wrong samples (5.1 and 5.9 dB) is red.
-	struct Row {
+	// MEASURED (this kernel, saw at amount 0.25): sync gains 5.9 dB at 220 Hz and 7.0 at 880 and loses 1.5 at 2000; flip gains 9.4, 12.6 and 0.4 (plain flip: -38.5, -32.8, -29.6 dB, the model's -40, -34, -30). At 2000 Hz the saw has about
+	// 20 harmonics, so the residual's own energy is as large as what it removes. The kernel is deterministic, so the margins below sit 0.3 dB under the measurement: tight enough that a residual put on the wrong samples
+	// (sync 5.1 and 5.9 dB) is red.
 		const char* name;
 		fmwarp::PhaseWarp kind;
 		double minGain[3]; // the least improvement in dB asserted at 220, 880 and 2000 Hz
 	};
-	const Row kinds[] = { { "sync", fe::kSync, { 5.6, 6.6, -3.0 } }, { "flip", fe::kFlip, { -0.5, -0.5, -0.5 } } };
+	const Row kinds[] = { { "sync", fe::kSync, { 5.6, 6.6, -3.0 } }, { "flip", fe::kFlip, { 9.1, 12.3, 0.1 } } };
 	const double pitches[3] = { 220.0, 880.0, 2000.0 };
 	for (const Row& r : kinds) {
 		for (size_t pi = 0; pi < 3; ++pi) {

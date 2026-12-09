@@ -673,6 +673,7 @@ TEST_CASE("fm card: the Oscillator's stack is a row of three knobs under the pit
 	for (size_t i = 0; i < 3; ++i) {
 		CHECK(!card->stackBoxForTest(i)->enabled());
 	}
+	CHECK(!dynamic_cast<feathers::ui::Knob*>(card->widgetForTest(fs::Param::Level))->control()->display().stereo); // Poly off: one voice row, so no ear dots
 	f.head.setSource(0, fs::Param::Poly, 1.0);
 	f.head.lane(0)->drain();
 	f.stage.update();
@@ -680,6 +681,8 @@ TEST_CASE("fm card: the Oscillator's stack is a row of three knobs under the pit
 	for (size_t i = 0; i < 3; ++i) {
 		CHECK(card->stackBoxForTest(i)->enabled());
 	}
+	REQUIRE(dynamic_cast<feathers::ui::Knob*>(card->widgetForTest(fs::Param::Level)) != nullptr);
+	CHECK(dynamic_cast<feathers::ui::Knob*>(card->widgetForTest(fs::Param::Level))->control()->display().stereo); // Poly on, in a lane: a stereo destination
 	// ONLY A BASIC SHAPES PLAYS ONE.
 	FmFixture noise;
 	noise.kind(0, 2);

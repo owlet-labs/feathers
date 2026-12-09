@@ -1570,3 +1570,218 @@ TEST_CASE("the voice's inline table reads equal basic_shapes.h's, bit for bit, o
 		CHECK(std::memcmp(&a, &b, sizeof a) == 0);
 	}
 }
+
+//------------------------------------------------------------------------------------------------//
+// A SLOT'S EARS WITH LEVELS OF THEIR OWN (`SlotControls::levelRight`).                                //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+struct Ears {
+	std::vector<float> left, right;
+};
+
+/// A STEREO RENDER of `total` host samples cut as `cuts` says (repeated), from a note's start.
+Ears renderEars(const fmx::Controls& c, int total, const std::vector<int>& cuts = { 32 }, double hz = 440.0) {
+	fmx::Voice v = makeVoice(c, hz);
+	Ears e;
+	e.left.assign(static_cast<size_t>(total), 0.0f);
+	e.right.assign(static_cast<size_t>(total), 0.0f);
+	int at = 0;
+	for (size_t k = 0; at < total; ++k) {
+		const int n = std::min(cuts[k % cuts.size()], total - at);
+		v.renderStereo(e.left.data() + at, e.right.data() + at, n);
+		at += n;
+	}
+	return e;
+}
+
+std::vector<float> renderOne(const fmx::Controls& c, int total, double hz = 440.0) {
+	fmx::Voice v = makeVoice(c, hz);
+	return renderMono(v, total);
+}
+
+fmx::Controls aloneAt(float level, float levelRight = -1.0f) {
+	fmx::Controls c;
+	c.slot[0].level = level;
+	c.slot[0].levelRight = levelRight;
+	c.slot[0].shapes = { 0.6f, 0.0f, 0.4f, 0.0f }; // a sine and a saw, so the signal is not one line
+	return c;
+}
+
+double maxAbsDiff(const std::vector<float>& a, const std::vector<float>& b) {
+	double d = 0.0;
+	for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
+		d = std::max(d, static_cast<double>(std::abs(a[i] - b[i])));
+	}
+	return d;
+}
+
+double peakOfVec(const std::vector<float>& x) {
+	double p = 0.0;
+	for (const float f : x) {
+		p = std::max(p, static_cast<double>(std::abs(f)));
+	}
+	return p;
+}
+
+} // namespace
+
+TEST_CASE("slot ears: a slot with a level for each ear is, in each ear, the render at that level (two mono renders), the left and the right apart") {
+	const Ears e = renderEars(aloneAt(0.8f, 0.3f), 4096);
+	const std::vector<float> wantL = renderOne(aloneAt(0.8f), 4096);
+	const std::vector<float> wantR = renderOne(aloneAt(0.3f), 4096);
+	CHECK(e.left == wantL);
+	CHECK(e.right == wantR);
+	CHECK(peakOfVec(e.left) > 0.5); // not vacuous: the ears are at different levels
+	CHECK(peakOfVec(e.left) > 2.0 * peakOfVec(e.right));
+}
+
+TEST_CASE("slot ears: equal levels are today's render to the bit, whether the right level is unset or set to the left's, in a stereo call that is Width-wide or not") {
+	for (const float width : { 0.0f, 0.6f }) {
+		CAPTURE(width);
+		fmx::Controls plain = aloneAt(0.7f);
+		fmx::Controls same = aloneAt(0.7f, 0.7f);
+		plain.width = same.width = width;
+		plain.slot[1].level = same.slot[1].level = 0.4f; // B in the mix, FM into A, so Width has something to do
+		plain.route[0].fm = same.route[0].fm = 0.3f;
+		const Ears a = renderEars(plain, 4096);
+		const Ears b = renderEars(same, 4096);
+		CHECK(std::memcmp(a.left.data(), b.left.data(), a.left.size() * sizeof(float)) == 0);
+		CHECK(std::memcmp(a.right.data(), b.right.data(), a.right.size() * sizeof(float)) == 0);
+	}
+}
+
+TEST_CASE("slot ears: a stacked slot's parts keep their pans, and the ear levels multiply them: each ear is the level-1 render of the ear times that ear's level") {
+	const auto stacked = [](float level, float levelRight) {
+		fmx::Controls c = aloneAt(level, levelRight);
+		c.slot[0].parts = 3;
+		c.slot[0].detuneCents = 40.0f;
+		c.slot[0].spread = 0.8f;
+		return c;
+	};
+	const Ears unit = renderEars(stacked(1.0f, -1.0f), 4096);
+	const Ears e = renderEars(stacked(0.9f, 0.4f), 4096);
+	REQUIRE(maxAbsDiff(unit.left, unit.right) > 0.05); // the spread makes two different ears
+	double dl = 0.0, dr = 0.0;
+	for (size_t i = 0; i < e.left.size(); ++i) {
+		dl = std::max(dl, static_cast<double>(std::abs(e.left[i] - 0.9f * unit.left[i])));
+		dr = std::max(dr, static_cast<double>(std::abs(e.right[i] - 0.4f * unit.right[i])));
+	}
+	MESSAGE("stack: max|L - 0.9 L1| " << dl << ", max|R - 0.4 R1| " << dr);
+	CHECK(dl <= 2.0e-6);
+	CHECK(dr <= 2.0e-6);
+}
+
+TEST_CASE("slot ears: a receiver is unchanged by its sender's ear levels (the modulator is taken before the level), under Width and with the receiver kept apart") {
+	const auto patch = [](float levelB, float levelBRight) {
+		fmx::Controls c;
+		c.slot[0].level = 0.8f;
+		c.slot[1].kind = fmx::Kind::Basic;
+		c.slot[1].coarseSemitones = 12.0f;
+		c.slot[1].level = levelB;
+		c.slot[1].levelRight = levelBRight;
+		c.route[0].fm = 0.4f;
+		c.width = 0.6f;
+		return c;
+	};
+	const auto run = [](const fmx::Controls& c, std::vector<float>& aL, std::vector<float>& aR, std::vector<float>& mixL, std::vector<float>& mixR) {
+		fmx::Voice v = makeVoice(c);
+		v.setSplit(0b0001); // A, the receiver, apart
+		aL.assign(4096, 0.0f);
+		aR.assign(4096, 0.0f);
+		mixL.assign(4096, 0.0f);
+		mixR.assign(4096, 0.0f);
+		for (int at = 0; at < 4096; at += 32) {
+			std::array<float*, 4> l { aL.data() + at, nullptr, nullptr, nullptr };
+			std::array<float*, 4> r { aR.data() + at, nullptr, nullptr, nullptr };
+			v.renderSplitStereo(mixL.data() + at, mixR.data() + at, l.data(), r.data(), 32);
+		}
+	};
+	std::vector<float> aL0, aR0, mL0, mR0, aL1, aR1, mL1, mR1, aL2, aR2, mL2, mR2;
+	run(patch(0.5f, -1.0f), aL0, aR0, mL0, mR0);
+	run(patch(0.5f, 0.1f), aL1, aR1, mL1, mR1);
+	run(patch(0.2f, -1.0f), aL2, aR2, mL2, mR2); // a different level at both ears
+	CHECK(aL0 == aL1); // the receiver's own two ears, bit for bit
+	CHECK(aR0 == aR1);
+	CHECK(aL0 == aL2); // and by its level at both ears: the modulator is the slot's signal before any level
+	CHECK(aR0 == aR2);
+	CHECK(maxAbsDiff(mL0, mL2) > 0.05); // not vacuous: the mix did move
+	CHECK(mL0 == mL1); // B's left ear is at the same level
+	CHECK(maxAbsDiff(mR0, mR1) > 0.1); // B's right ear is at its own: the mix's right ear moved (not vacuous)
+	REQUIRE(maxAbsDiff(aL0, aR0) > 0.01); // Width made the receiver's ears differ
+}
+
+TEST_CASE("slot ears: a slot kept apart for a lane's devices comes out at each ear's level, in its own two signals") {
+	const auto run = [](const fmx::Controls& c, std::vector<float>& sL, std::vector<float>& sR, std::vector<float>& mixL, std::vector<float>& mixR) {
+		fmx::Voice v = makeVoice(c);
+		v.setSplit(0b0001);
+		sL.assign(4096, 0.0f);
+		sR.assign(4096, 0.0f);
+		mixL.assign(4096, 0.0f);
+		mixR.assign(4096, 0.0f);
+		for (int at = 0; at < 4096; at += 32) {
+			std::array<float*, 4> l { sL.data() + at, nullptr, nullptr, nullptr };
+			std::array<float*, 4> r { sR.data() + at, nullptr, nullptr, nullptr };
+			v.renderSplitStereo(mixL.data() + at, mixR.data() + at, l.data(), r.data(), 32);
+		}
+	};
+	std::vector<float> sL, sR, mL, mR, hL, hR, hmL, hmR, qL, qR, qmL, qmR;
+	run(aloneAt(0.8f, 0.3f), sL, sR, mL, mR);
+	run(aloneAt(0.8f), hL, hR, hmL, hmR); // the left level in both ears
+	run(aloneAt(0.3f), qL, qR, qmL, qmR); // the right level in both ears
+	CHECK(sL == hL);
+	CHECK(sR == qR);
+	CHECK(peakOfVec(sL) > 2.0 * peakOfVec(sR)); // not vacuous
+	CHECK(peakOfVec(mL) == 0.0); // the slot is out of the mix
+	CHECK(peakOfVec(mR) == 0.0);
+}
+
+TEST_CASE("slot ears: levels moved mid-note ramp with no step, and the right ear is the mono render whose level ramps the same way; the render is the same whatever the call sizes") {
+	const auto run = [](const std::vector<int>& cuts) {
+		fmx::Voice v = makeVoice(aloneAt(1.0f, 1.0f), 440.0);
+		Ears e;
+		e.left.assign(8192, 0.0f);
+		e.right.assign(8192, 0.0f);
+		int at = 0;
+		for (size_t k = 0; at < 8192; ++k) {
+			if (at == 4096) {
+				v.setControls(aloneAt(0.9f, 0.2f));
+			}
+			const int n = std::min({ cuts[k % cuts.size()], 8192 - at, at < 4096 ? 4096 - at : 8192 });
+			v.renderStereo(e.left.data() + at, e.right.data() + at, n);
+			at += n;
+		}
+		return e;
+	};
+	const Ears whole = run({ 32 });
+	const Ears cut = run({ 4, 28, 12, 20, 8 });
+	CHECK(whole.left == cut.left);
+	CHECK(whole.right == cut.right);
+	// THE RIGHT EAR IS THE MONO RENDER with its level ramping from 1 to 0.2 at the same moment.
+	fmx::Voice m = makeVoice(aloneAt(1.0f), 440.0);
+	std::vector<float> mono(8192);
+	for (int at = 0; at < 8192; at += 32) {
+		if (at == 4096) {
+			m.setControls(aloneAt(0.2f));
+		}
+		m.renderMono(mono.data() + at, 32);
+	}
+	CHECK(whole.right == mono);
+	// NO STEP: the largest step of the ramp is the steady wave's own, plus the ramp's slope (at most 0.8 over 32 samples at the shortest ramp).
+	double steady = 0.0, ramp = 0.0;
+	for (int i = 1; i < 4096; ++i) {
+		steady = std::max(steady, static_cast<double>(std::abs(whole.right[static_cast<size_t>(i)] - whole.right[static_cast<size_t>(i - 1)])));
+	}
+	for (int i = 4097; i < 6200; ++i) {
+		ramp = std::max(ramp, static_cast<double>(std::abs(whole.right[static_cast<size_t>(i)] - whole.right[static_cast<size_t>(i - 1)])));
+	}
+	MESSAGE("steady max step " << steady << ", ramp max step " << ramp);
+	CHECK(ramp <= steady * 1.01 + 0.8 / 32.0 * 1.2);
+}
+
+TEST_CASE("slot ears: a mono call keeps the left level") {
+	const std::vector<float> got = renderOne(aloneAt(0.8f, 0.3f), 4096);
+	const std::vector<float> want = renderOne(aloneAt(0.8f), 4096);
+	CHECK(got == want);
+}

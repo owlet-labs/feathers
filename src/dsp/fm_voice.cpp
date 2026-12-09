@@ -974,7 +974,7 @@ void Voice::renderSlots(int hi, int lo) {
 							}
 							fmOff = static_cast<double>(polarity * scale[si] * m);
 						}
-						float sumFold = 0.0f, sumL = 0.0f, sumR = 0.0f;
+						float sumFold = 0.0f, sumL = 0.0f, sumR = 0.0f, sumPlain = 0.0f;
 						for (int p = 0; p < partsN; ++p) {
 							pph[static_cast<size_t>(p)] += pinc[static_cast<size_t>(p)];
 							double pp = phaseOf(pph[static_cast<size_t>(p)]);
@@ -996,12 +996,15 @@ void Voice::renderSlots(int hi, int lo) {
 								v = kind[si] == Kind::Sub ? fm::evalCarrier(pp) : anyFm ? evalShapes(sl.w, mip[si], pp) : evalShapesUnit(sl.w, mip[si], pp);
 							}
 							sumFold += v * gainFold[static_cast<size_t>(p)];
+							sumPlain += v;
 							if (panned) {
 								sumL += v * gainL[static_cast<size_t>(p)];
 								sumR += v * gainR[static_cast<size_t>(p)];
 							}
 						}
 						float a = sumFold * partGain;
+						// THE MODULATOR is the MEAN of the parts (before level, pan and the mix's 1/sqrt(N)): the sender's whole cluster as one composite signal, the index the same whatever the count.
+						float mean = sumPlain * (1.0f / static_cast<float>(partsN));
 						float aL = sumL * partGain, aR = sumR * partGain;
 						if (anyAr) {
 							for (int from = i + 1; from < kSlots; ++from) {
@@ -1010,6 +1013,8 @@ void Voice::renderSlots(int hi, int lo) {
 									const float s = src(from)[j];
 									a *= 1.0f + r.am * s;
 									a += r.ring * (a * s - a);
+									mean *= 1.0f + r.am * s;
+									mean += r.ring * (mean * s - mean);
 									aL *= 1.0f + r.am * s;
 									aL += r.ring * (aL * s - aL);
 									aR *= 1.0f + r.am * s;
@@ -1018,7 +1023,7 @@ void Voice::renderSlots(int hi, int lo) {
 							}
 						}
 						if (store) {
-							out[j] = a;
+							out[j] = mean;
 						}
 						if (panned) {
 							// two ears: a slot whose ears agree writes both (left here, right to `mixAlso`); a dependent slot's ear 0 is the left, its ear 1 the right

@@ -306,3 +306,115 @@ TEST_CASE("stack: Spread 0 is the unpanned stack to the bit, in stereo and in mo
 	CHECK(maxDiff(folded, meanOfEars, 64) < 3e-4);
 	CHECK(maxDiff(folded, mono, 64) > 0.01); // the fold is not the unpanned stack
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// THE MEAN OF THE PARTS AS A MODULATOR.
+
+#include "dsp/basic_shapes.h"
+#include "dsp/halfband.h"
+
+namespace {
+
+constexpr double kTwoTo64 = 18446744073709551616.0;
+uint64_t stepOfCycles(double c) { return static_cast<uint64_t>((c - std::floor(c)) * kTwoTo64); }
+
+/// B (a stack of saws, silent in the mix) modulates A (a sine at the note, one part or `receiverParts`) by `index` cycles: the controls.
+fmx::Controls fmPair(int senderParts, float senderDetune, int receiverParts, float receiverDetune, float index) {
+	fmx::Controls c;
+	c.slot[0].shapes = { 1.0f, 0.0f, 0.0f, 0.0f };
+	c.slot[0].level = 1.0f;
+	c.slot[0].parts = receiverParts;
+	c.slot[0].detuneCents = receiverDetune;
+	c.slot[1].shapes = { 0.0f, 0.0f, 1.0f, 0.0f };
+	c.slot[1].kind = fmx::Kind::Basic;
+	c.slot[1].coarseSemitones = 12.0f; // an octave up
+	c.slot[1].level = 0.0f;
+	c.slot[1].parts = senderParts;
+	c.slot[1].detuneCents = senderDetune;
+	c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = index;
+	return c;
+}
+
+/// THE RESTATEMENT of A's output: the sender's parts (fixed-point phases at the fan's detunes and the golden-ratio starts, the table the kernel chose for the top part, read with the library's own function) averaged,
+/// A's parts (sines at their own phases) each moved by index x that mean, summed at 1/sqrt(parts), and run through the voice's own decimator.
+std::vector<float> restatedReceiver(const fmx::Controls& c, double hz, int host, int senderMip, bool aligned) {
+	const int bs = c.slot[1].parts, as = c.slot[0].parts;
+	const double innerRate = kRate * 4.0;
+	const feathers::ShapesWeights saw = feathers::normaliseShapes({ 0.0f, 0.0f, 1.0f, 0.0f });
+	std::vector<uint64_t> bph(static_cast<size_t>(bs)), binc(static_cast<size_t>(bs)), aph(static_cast<size_t>(as)), ainc(static_cast<size_t>(as));
+	const auto fan = [](int p, int n) { return n <= 1 ? 0.0 : static_cast<double>(p) / static_cast<double>(n - 1) - 0.5; };
+	for (int p = 0; p < bs; ++p) {
+		bph[static_cast<size_t>(p)] = stepOfCycles(static_cast<double>(c.slot[1].phaseTurns) + (p == 0 || aligned ? 0.0 : p * kGolden));
+		binc[static_cast<size_t>(p)] = stepOfCycles(hz * std::exp2(1.0) * (c.slot[1].detuneCents == 0.0f ? 1.0 : std::exp2(fan(p, bs) * static_cast<double>(c.slot[1].detuneCents) / 1200.0)) / innerRate);
+	}
+	for (int p = 0; p < as; ++p) {
+		aph[static_cast<size_t>(p)] = stepOfCycles(static_cast<double>(c.slot[0].phaseTurns) + (p == 0 || aligned ? 0.0 : p * kGolden));
+		ainc[static_cast<size_t>(p)] = stepOfCycles(hz * (c.slot[0].detuneCents == 0.0f ? 1.0 : std::exp2(fan(p, as) * static_cast<double>(c.slot[0].detuneCents) / 1200.0)) / innerRate);
+	}
+	const double index = static_cast<double>(c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm);
+	std::vector<float> inner(static_cast<size_t>(host) * 4);
+	for (size_t j = 0; j < inner.size(); ++j) {
+		double mean = 0.0;
+		for (int p = 0; p < bs; ++p) {
+			bph[static_cast<size_t>(p)] += binc[static_cast<size_t>(p)];
+			mean += static_cast<double>(feathers::evalShapesUnit(saw, senderMip, static_cast<double>(bph[static_cast<size_t>(p)]) * (1.0 / kTwoTo64)));
+		}
+		mean /= static_cast<double>(bs);
+		double sum = 0.0;
+		for (int p = 0; p < as; ++p) {
+			aph[static_cast<size_t>(p)] += ainc[static_cast<size_t>(p)];
+			sum += std::sin(2.0 * 3.14159265358979323846 * (static_cast<double>(aph[static_cast<size_t>(p)]) * (1.0 / kTwoTo64) + index * mean));
+		}
+		inner[j] = static_cast<float>(sum / std::sqrt(static_cast<double>(as)));
+	}
+	feathers::Halfband4x dec;
+	std::vector<float> out(static_cast<size_t>(host));
+	for (int at = 0; at < host; at += 32) {
+		dec.decimate(inner.data() + static_cast<size_t>(at) * 4, out.data() + at, std::min(32, host - at));
+	}
+	return out;
+}
+
+int senderMipOf(const fmx::Controls& c, double hz) {
+	fmx::Voice v;
+	v.setSampleRate(kRate);
+	v.setControls(c);
+	v.noteOn(hz, 7);
+	std::vector<float> o(64);
+	v.renderMono(o.data(), 32);
+	return v.mipForTest(1);
+}
+
+} // namespace
+
+TEST_CASE("stack: a sender of S equal parts modulates exactly as one part does (the mean of identical parts is the part)") {
+	{
+		// TWO IDENTICAL PARTS ADD EXACTLY (v + v), so their mean is the part to the bit.
+		const std::vector<float> a = render(fmPair(2, 0.0f, 1, 0.0f, 0.4f), 261.6, 4096, 32, true), b = render(fmPair(1, 0.0f, 1, 0.0f, 0.4f), 261.6, 4096);
+		CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
+		CHECK(peak(a) > 0.5);
+	}
+	for (int S : { 3, 4, 5, 8 }) { // more sum with float rounding: the mean is the part to a few ulps
+		INFO("S ", S);
+		CHECK(maxDiff(render(fmPair(S, 0.0f, 1, 0.0f, 0.4f), 261.6, 4096, 32, true), render(fmPair(1, 0.0f, 1, 0.0f, 0.4f), 261.6, 4096), 64) < 2e-6);
+	}
+	// NOT VACUOUS: spread-out start phases (not aligned) are another modulator.
+	CHECK(maxDiff(render(fmPair(4, 0.0f, 1, 0.0f, 0.4f), 261.6, 4096, 32, false), render(fmPair(1, 0.0f, 1, 0.0f, 0.4f), 261.6, 4096), 64) > 0.02);
+}
+
+TEST_CASE("stack: with detune the receiver hears the restated mean of the sender's parts, the same index on every receiver part, and the mip is the highest part's") {
+	struct Case {
+		int senderParts;
+		float senderDetune;
+		int receiverParts;
+		float receiverDetune;
+	};
+	for (const Case& k : { Case { 3, 30.0f, 1, 0.0f }, Case { 4, 50.0f, 1, 0.0f }, Case { 2, 25.0f, 3, 20.0f }, Case { 1, 0.0f, 4, 30.0f } }) {
+		INFO("sender ", k.senderParts, "/", k.senderDetune, " receiver ", k.receiverParts, "/", k.receiverDetune);
+		const fmx::Controls c = fmPair(k.senderParts, k.senderDetune, k.receiverParts, k.receiverDetune, 0.35f);
+		const int mip = senderMipOf(c, 261.6);
+		// the sender plays an octave above the note: its highest part is half its detune above that
+		CHECK(mip == feathers::shapesMipFor(261.6 * 2.0 * std::exp2(0.5 * static_cast<double>(k.senderDetune) / 1200.0), kRate));
+		CHECK(maxDiff(render(c, 261.6, 4096), restatedReceiver(c, 261.6, 4096, mip, false), 64) < 5e-4);
+	}
+}

@@ -18,6 +18,7 @@
 #pragma once
 
 #include "dsp/wavetable_builtin.h"
+#include "fx/fmsource/fm_source_types.h"
 #include "fx/fmsource/fm_warp.h"
 
 #include "device/device.h"
@@ -61,6 +62,9 @@ enum class Param : int {
 	RemoveFund,
 	/// LEVELS THE FRAMES: each frame's loudness brought to the table's typical one (within the peak ceiling), crossfaded with Position. On by default.
 	FrameNorm,
+	/// THE HARMONIC RATIO (as the Oscillator's): the frequency times RatioNum / RatioDen, on top of Octave, Semitones, Coarse and Fine.
+	RatioNum,
+	RatioDen,
 	kCount,
 };
 
@@ -89,6 +93,8 @@ struct Settings {
 	bool removeFund = false;
 	bool frameNorm = true;
 	std::array<fmsource::Warp, fmsource::kWarpSlots> warp {};
+	int ratioNum = 1;
+	int ratioDen = 1;
 
 	friend bool operator==(const Settings&, const Settings&) = default;
 };
@@ -172,6 +178,12 @@ inline constexpr device::ParamDesc kParamDescs[] = {
     {.key = "wt_frame_norm", .name = "Wavetable Frame Normalize", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true,
      .unit = device::Unit::Choice, .names = kOffOnNames, .modulatable = true,
      .tooltip = "Brings each frame of the table to the table's typical loudness, so sweeping Position does not swing the level (a frame is never boosted past full scale, and a nearly silent frame stays quiet). Off plays the table as it was made."},
+    {.key = "wt_ratio_num", .name = "Wavetable Ratio Numerator", .min = 1.0, .max = fmsource::kRatioMax, .def = 1.0, .stepped = true,
+     .unit = device::Unit::Number, .names = {}, .modulatable = false,
+     .tooltip = "The wavetable's frequency is multiplied by this over the denominator (3 over 2 is a fifth above). It adds to the octaves, semitones, Coarse and Fine."},
+    {.key = "wt_ratio_den", .name = "Wavetable Ratio Denominator", .min = 1.0, .max = fmsource::kRatioMax, .def = 1.0, .stepped = true,
+     .unit = device::Unit::Number, .names = {}, .modulatable = false,
+     .tooltip = "The wavetable's frequency is divided by this, after the numerator multiplies it: 1 over 2 is an octave below, 2 over 3 a fifth below."},
 };
 static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 

@@ -911,6 +911,10 @@ target_compile_options(feathers-impl PRIVATE ${FEATHERS_FP_EXACT})
 # toolchains have no equivalent problem.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	add_link_options(-static-libstdc++ -static-libgcc)
+	# AND THE STATIC COPY IS NOT SHARED: a plugin module exports only its entry symbols (cmake/plugin-exports.map says why, and
+	# what an outside C++ plugin in the same process did to us without it). MODULE libraries only: the standalone is an
+	# executable, and the static libraries this block also reaches are not linked into anything by themselves.
+	add_link_options("$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,MODULE_LIBRARY>:-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/cmake/plugin-exports.map>")
 endif()
 
 # The editor. visage is a GPU renderer (bgfx) plus a UI toolkit, linked statically, which is the

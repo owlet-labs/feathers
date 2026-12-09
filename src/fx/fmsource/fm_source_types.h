@@ -73,6 +73,9 @@ enum class Param : int {
 	Warp2Amount,
 	Warp2In,
 	Warp2Var,
+	/// THE HARMONIC RATIO: the oscillator's frequency times RatioNum / RatioDen, on top of Octave, Semitones, Coarse and Fine (appended). Whole numbers, so 3/2 is a fifth that stays harmonic with the note.
+	RatioNum,
+	RatioDen,
 	kCount,
 };
 
@@ -86,6 +89,7 @@ inline constexpr double kCoarseMaxSemitones = 48.0;
 inline constexpr double kFineMaxCents = 100.0;
 inline constexpr double kPitchOctMax = 4.0;
 inline constexpr double kPitchSemiMax = 12.0;
+inline constexpr double kRatioMax = 32.0;
 
 inline constexpr uint32_t kBit(int v) {
 	return 1u << static_cast<uint32_t>(v);
@@ -113,6 +117,9 @@ struct Settings {
 	/// WHOLE OCTAVES AND SEMITONES (Basic Shapes), added to Coarse and Fine in the voice.
 	int pitchOct = 0;
 	int pitchSemi = 0;
+	/// THE HARMONIC RATIO, num / den (each 1 to `kRatioMax`): the frequency is multiplied by it.
+	int ratioNum = 1;
+	int ratioDen = 1;
 	std::array<Warp, kWarpSlots> warp {};
 
 	friend bool operator==(const Settings&, const Settings&) = default;
@@ -221,6 +228,12 @@ inline constexpr device::ParamDesc kParamDescs[] = {
     {.key = "fmsrc_warp2_var", .name = "Oscillator Warp 2 Variation", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
      .unit = device::Unit::Percent, .names = {},
      .tooltip = "A second shape for warp types that have one."},
+    {.key = "fmsrc_ratio_num", .name = "Oscillator Ratio Numerator", .min = 1.0, .max = kRatioMax, .def = 1.0, .stepped = true,
+     .unit = device::Unit::Number, .names = {}, .modulatable = false,
+     .tooltip = "The oscillator's frequency is multiplied by this over the denominator (3 over 2 is a fifth above). It adds to the octaves, semitones, Coarse and Fine."},
+    {.key = "fmsrc_ratio_den", .name = "Oscillator Ratio Denominator", .min = 1.0, .max = kRatioMax, .def = 1.0, .stepped = true,
+     .unit = device::Unit::Number, .names = {}, .modulatable = false,
+     .tooltip = "The oscillator's frequency is divided by this, after the numerator multiplies it: 1 over 2 is an octave below, 2 over 3 a fifth below."},
 };
 static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 

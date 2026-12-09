@@ -105,7 +105,7 @@ public:
 	static constexpr float kSwitchHeight = 22.0f;
 
 	/// THE OPEN HEIGHT FOR A KIND (0 Basic Shapes, 1 Noise, 2 Sub): the head, the kind box, then what that kind shows.
-	[[nodiscard]] static float openHeight(int kind, float picture);
+	[[nodiscard]] static float openHeight(int kind, float picture, float ratioRow);
 	[[nodiscard]] float pictureHeight() const noexcept { return wavetable_ ? kTableHeight : kPictureHeight; }
 	[[nodiscard]] static constexpr float foldedHeight() { return kSlotHeadHeight; }
 	static constexpr float kWarpWidth = 136.0f; // with the card's own column this still fits the narrow slot's chain (375 px)
@@ -170,6 +170,10 @@ private:
 	std::array<size_t, 4> pitchAt_ {};
 	/// OCT, SEMI, COARSE, FINE.
 	std::array<std::unique_ptr<ValueBox>, 4> pitch_;
+	std::array<std::unique_ptr<ValueBox>, 2> ratio_; ///< the harmonic ratio, numerator and denominator (none until the device has the keys)
+	std::array<size_t, 2> ratioAt_ { npos, npos };
+	static constexpr size_t npos = static_cast<size_t>(-1);
+	[[nodiscard]] float ratioRowHeight() const noexcept { return ratio_[0] != nullptr ? kBoxHeight + kBoxGap : 0.0f; }
 	std::unique_ptr<Knob> level_;
 	std::unique_ptr<Knob> phase_;
 	std::unique_ptr<Knob> color_;

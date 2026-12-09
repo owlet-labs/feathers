@@ -1998,6 +1998,7 @@ TEST_CASE("wavetable card: the picture is the table's two neighbouring frames at
 	namespace wt = feathers::fx::wavetable;
 	namespace tables = feathers::wavetable;
 	TableRig rig;
+	rig.set(wt::Param::FrameNorm, 0.0); // these sections are compared with the raw frames; the Normalize check is its own
 	rig.set(wt::Param::Table, 1.0); // Harmonic Build-up: its first frames hold a few partials, which any mip of the picture keeps whole
 	rig.set(wt::Param::Position, 3.25 / 63.0);
 	const std::vector<float> source = tables::builtinSource(1);
@@ -2106,6 +2107,79 @@ TEST_CASE("wavetable card: a drag across the picture draws the current section a
 	CHECK(!picture->modulationReaches());
 }
 
+TEST_CASE("wavetable card: the picture draws what the voice outputs: with Remove Fundamental a sine frame is flat under a warp, a frame loses exactly its first harmonic, and Frame Normalize scales it by its gain") {
+	namespace wt = feathers::fx::wavetable;
+	namespace tables = feathers::wavetable;
+	TableRig rig;
+	rig.set(wt::Param::FrameNorm, 0.0); // these sections are compared with the raw frames; the Normalize check is its own
+	rig.set(wt::Param::Table, 1.0); // Harmonic Build-up: frame 0 is one sine
+	rig.set(wt::Param::Position, 0.0);
+	const std::vector<float> source = tables::builtinSource(1);
+	constexpr int kPoints = 256;
+	const auto drawn = [&]() { return rig.card()->tablePictureForTest()->samplesForTest(kPoints); };
+	// A FOLD AT THE FUNDAMENTAL: the picture shows the folded sine until the first harmonic is taken out; the voice subtracts at the read phase, so what it plays is nothing.
+	size_t fold = 0;
+	for (size_t i = 0; i < feathers::fx::fmsource::kWarpTypeCount; ++i) {
+		if (std::string(feathers::fx::fmsource::kWarpTypes[i].name) == "Fold") {
+			fold = i;
+		}
+	}
+	REQUIRE(fold != 0);
+	rig.set(wt::Param::Warp1Type, static_cast<double>(fold));
+	rig.set(wt::Param::Warp1Amount, 0.8);
+	double peakBefore = 0.0;
+	for (const float v : drawn()) {
+		peakBefore = std::max(peakBefore, static_cast<double>(std::abs(v)));
+	}
+	CHECK(peakBefore > 0.3); // not vacuous: the folded sine is drawn
+	rig.set(wt::Param::RemoveFund, 1.0);
+	double peakAfter = 0.0;
+	for (const float v : drawn()) {
+		peakAfter = std::max(peakAfter, static_cast<double>(std::abs(v)));
+	}
+	CHECK(peakAfter < 1.0e-3);
+	// A FRAME BETWEEN TWO: the crossfade of the two frames each less its own first harmonic, restated from the source rows by a discrete Fourier sum.
+	rig.set(wt::Param::Warp1Type, 0.0);
+	rig.set(wt::Param::Position, 3.25 / 63.0);
+	const auto without = [&](int frame, int x) {
+		const float* row = source.data() + static_cast<size_t>(frame) * 2048;
+		double c = 0.0, s = 0.0;
+		for (int n = 0; n < 2048; ++n) {
+			c += row[n] * std::cos(2.0 * std::numbers::pi * n / 2048.0);
+			s += row[n] * std::sin(2.0 * std::numbers::pi * n / 2048.0);
+		}
+		return row[x] - 2.0 / 2048.0 * (c * std::cos(2.0 * std::numbers::pi * x / 2048.0) + s * std::sin(2.0 * std::numbers::pi * x / 2048.0));
+	};
+	rig.set(wt::Param::RemoveFund, 0.0);
+	const std::vector<float> plain = drawn();
+	rig.set(wt::Param::RemoveFund, 1.0);
+	const std::vector<float> removed = drawn();
+	double worst = 0.0, moved = 0.0;
+	for (int i = 0; i < kPoints; ++i) {
+		const int x = (2 * i * 2048 / kPoints) % 2048;
+		const double expect = 0.75 * without(3, x) + 0.25 * without(4, x);
+		worst = std::max(worst, std::abs(removed[static_cast<size_t>(i)] - expect));
+		moved = std::max(moved, static_cast<double>(std::abs(removed[static_cast<size_t>(i)] - plain[static_cast<size_t>(i)])));
+	}
+	CHECK(worst < 2.0e-3);
+	CHECK(moved > 1.0e-2);
+	// FRAME NORMALIZE: a frame is scaled by its own levelling gain (Position 0 reads frame 0 alone), the table's own number.
+	rig.set(wt::Param::RemoveFund, 0.0);
+	rig.set(wt::Param::Position, 0.0);
+	const std::vector<float> raw = drawn();
+	rig.set(wt::Param::FrameNorm, 1.0);
+	const std::vector<float> levelled = drawn();
+	const float gain = tables::builtinSet(1)->frameGain(0);
+	double off = 0.0, grew = 0.0;
+	for (size_t i = 0; i < raw.size(); ++i) {
+		off = std::max(off, static_cast<double>(std::abs(levelled[i] - gain * raw[i])));
+		grew = std::max(grew, static_cast<double>(std::abs(levelled[i] - raw[i])));
+	}
+	CHECK(off < 1.0e-4);
+	CHECK(std::abs(gain - 1.0f) > 0.05f); // not vacuous: this frame is scaled
+	CHECK(grew > 1.0e-2);
+}
+
 #include "fx/wavetable/wavetable_user.h"
 
 namespace {
@@ -2138,6 +2212,7 @@ void writeWav(const std::string& path, const std::vector<float>& samples) {
 TEST_CASE("wavetable import: a WAV of two frames becomes the card's table and its picture, one frame greys Position and says why, a bad length is refused in words, and Imported with nothing says there is none") {
 	namespace wt = feathers::fx::wavetable;
 	TableRig rig;
+	rig.set(wt::Param::FrameNorm, 0.0); // these sections are compared with the raw frames; the Normalize check is its own
 	const std::string dir = std::filesystem::temp_directory_path().string();
 	const std::string two = dir + "/fm_card_two.wav", one = dir + "/fm_card_one.wav", odd = dir + "/fm_card_odd.wav";
 	// FRAME 0 a sine of half height, frame 1 the third partial: both DC-free and under 1, so the import changes neither.
@@ -2208,6 +2283,7 @@ TEST_CASE("wavetable card: the picture is a surface of the table: sections back 
 	CHECK(FmTablePicture::pointCount(10.0f) == 24);
 
 	TableRig rig;
+	rig.set(wt::Param::FrameNorm, 0.0); // these sections are compared with the raw frames; the Normalize check is its own
 	const std::string path = std::filesystem::temp_directory_path().string() + "/fm_card_surface.wav";
 	std::vector<float> frames(4096);
 	for (size_t i = 0; i < 2048; ++i) {

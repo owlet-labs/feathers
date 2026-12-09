@@ -533,6 +533,7 @@ bool FmSourceCard::updateContent() {
 	if (wavetable_) {
 		tellTable();
 		tablePicture_->setWarps(pictureWarps());
+		tablePicture_->setSwitches(controlAt(static_cast<size_t>(wt::Param::RemoveFund)).value() >= 0.5, normAt_ != npos && controlAt(normAt_).value() >= 0.5);
 		changed = tablePicture_->refresh() || changed;
 	}
 	else {

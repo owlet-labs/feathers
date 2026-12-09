@@ -126,8 +126,28 @@ std::vector<float> FmTablePicture::sectionAt(double position, int count, double 
 		const fmwarp::Warped warped = fmedge::applyAll(warps_, phase);
 		phase = warped.phase;
 		const float gain = warped.gain;
-		const float a = read(first, phase);
-		out[static_cast<size_t>(i)] = gain * (a + (read(second, phase) - a) * between);
+		// THE VOICE'S ORDER: each frame is read at the warped phase, its first harmonic taken out at that same phase, then scaled by its levelling gain, then the two are crossfaded; the warp's gain last.
+		float a = read(first, phase);
+		float b = read(second, phase);
+		if (removeFund_) {
+			const double x = phase * kLength;
+			const int k = std::min(static_cast<int>(x), kLength - 1);
+			const float part = static_cast<float>(x - k);
+			const float* const cosine = TableSet::fundamentalBasis(kPictureMip);
+			const float* const sine = cosine + (kLength + 1);
+			const float c = cosine[k] + (cosine[k + 1] - cosine[k]) * part;
+			const float s = sine[k] + (sine[k + 1] - sine[k]) * part;
+			const float* const fa = set.fundamental(first, kPictureMip);
+			const float* const fb = set.fundamental(second, kPictureMip);
+			a -= fa[0] * c + fa[1] * s;
+			b -= fb[0] * c + fb[1] * s;
+		}
+		float weightA = 1.0f - between, weightB = between;
+		if (normalize_) {
+			weightA *= set.frameGain(first);
+			weightB *= between != 0.0f ? set.frameGain(second) : 0.0f;
+		}
+		out[static_cast<size_t>(i)] = gain * (a * weightA + b * weightB);
 	}
 	return out;
 }
@@ -201,9 +221,11 @@ bool FmTablePicture::refresh() {
 	const std::array<float, 8> now = signature();
 	const TableSet* table = shown();
 	const uint64_t serial = table != nullptr ? table->buildSerial() : 0; // an import swaps the table under the same choice
-	if (now == drawn_ && warps_ == drawnWarps_ && serial == drawnSerial_) {
+	if (now == drawn_ && warps_ == drawnWarps_ && serial == drawnSerial_ && removeFund_ == drawnRemoveFund_ && normalize_ == drawnNormalize_) {
 		return false;
 	}
+	drawnRemoveFund_ = removeFund_;
+	drawnNormalize_ = normalize_;
 	drawnSerial_ = serial;
 	drawn_ = now;
 	drawnWarps_ = warps_;

@@ -49,6 +49,9 @@ public:
 	void offeredControls(std::vector<Offered>& out) const override { out.push_back({ &position_, Road::Gesture }); }
 	void draw(visage::Canvas& canvas) override;
 	void setWarps(const std::array<fmwarp::Prepared, 2>& warps) noexcept { warps_ = warps; }
+	/// THE SLOT'S TWO TABLE SWITCHES, so the picture draws what the voice OUTPUTS: with Remove Fundamental each frame's first harmonic is taken out of what the table plays, read at the warped phase (the voice's own subtraction, so a frame that is a sine
+	/// is flat under any warp); with Frame Normalize each frame is scaled by its levelling gain before the two are crossfaded.
+	void setSwitches(bool removeFundamental, bool normalize) noexcept { removeFund_ = removeFundamental; normalize_ = normalize; }
 	/// REPAINT IF THE TABLE, THE POSITION, A WARP OR THE MARK'S MODULATION MOVED since the last call; whether it did.
 	bool refresh();
 
@@ -100,6 +103,7 @@ private:
 	ModHandle mod_ {};
 	std::array<fmwarp::Prepared, 2> warps_ {};
 	std::array<fmwarp::Prepared, 2> drawnWarps_ {};
+	bool removeFund_ = false, normalize_ = false, drawnRemoveFund_ = false, drawnNormalize_ = false;
 	std::array<float, 8> drawn_ {};
 	std::function<std::shared_ptr<const TableSet>()> imported_;
 	mutable std::shared_ptr<const TableSet> keep_; ///< the imported set last shown, held so a draw reads a set a later import cannot free under it (message thread only)

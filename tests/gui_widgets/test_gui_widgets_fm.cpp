@@ -1231,6 +1231,7 @@ TEST_CASE("fm default: every lane holds one Oscillator, a sine, A at full level 
 #include "fx/filter/filter_types.h"
 #include "fx/harm/harm_types.h"
 #include "plugin/ui/device_menu.h"
+#include "fx/wavetable/wavetable_types.h"
 
 namespace {
 
@@ -1252,7 +1253,7 @@ float polyOf(feathers::rack::RackBridge* lane, DeviceInstanceId id) { return lan
 
 } // namespace
 
-TEST_CASE("fm add menu: a lane with room for an oscillator leads with FM Oscillators, holding the Oscillator, which is not listed again below; Harm stays under Oscillators") {
+TEST_CASE("fm add menu: a lane with room for an oscillator leads with FM Oscillators, holding the Oscillator and the Wavetable, which are not listed again below; Harm stays under Oscillators") {
 	FmFixture f;
 	f.stage.selectSlotForTest(1);
 	f.stage.update();
@@ -1270,9 +1271,20 @@ TEST_CASE("fm add menu: a lane with room for an oscillator leads with FM Oscilla
 	visage::PopupMenu menu = column->addMenuForTest();
 	REQUIRE(!menu.options().empty());
 	CHECK(menu.options().front().name().toUtf8() == "FM Oscillators");
-	CHECK(underHeading(*column, "FM Oscillators") == std::vector<std::string> { oscillator });
+	const std::string table = feathers::fx::wavetable::kTraits.name;
+	CHECK(underHeading(*column, "FM Oscillators") == std::vector<std::string> { oscillator, table });
 	CHECK(holds(underHeading(*column, "Oscillators"), oscillator) == 0);
+	CHECK(holds(underHeading(*column, "Oscillators"), table) == 0);
 	CHECK(holds(underHeading(*column, "Oscillators"), harm) == 1);
+	// A WAVETABLE IS AN OSCILLATOR OF THE LANE: with one in, neither is offered or taken.
+	REQUIRE(column->addDevice(feathers::fx::wavetable::kTraits.tag) != kNoInstance);
+	f.head.lane(1)->drain();
+	f.stage.update();
+	column = f.stage.columnForTest(1);
+	REQUIRE(column != nullptr);
+	CHECK(underHeading(*column, "FM Oscillators").empty());
+	CHECK(column->addDevice(fs::kTraits.tag) == kNoInstance);
+	CHECK(column->addDevice(feathers::fx::wavetable::kTraits.tag) == kNoInstance);
 }
 
 TEST_CASE("fm add: Harm added to a lane arrives with Poly on; an EQ arrives as it always does, and Harm added outside an FM lane arrives with Poly off") {
@@ -1699,4 +1711,23 @@ TEST_CASE("fm warp: the card's wave picture is drawn through the lane's phase wa
 		CHECK(std::abs(warped[static_cast<size_t>(i)] - std::sin(2.0 * kPi * bent)) < 0.01);
 	}
 	CHECK(warped != plain);
+}
+
+TEST_CASE("fm send: a Wavetable in lane B is that lane's oscillator: A's Amount is live, effects after it are named as behind it, and switched off it says to turn it on") {
+	namespace eq = feathers::fx::eq;
+	namespace wt = feathers::fx::wavetable;
+	SendRig rig;
+	rig.f.head.lane(1)->removeDevice(rig.f.head.source(1));
+	rig.block();
+	const DeviceInstanceId table = rig.addToB(wt::kTraits.tag);
+	auto [live, text] = rig.amount();
+	CHECK(live);
+	(void)rig.addToB(eq::kTraits.tag);
+	std::tie(live, text) = rig.amount();
+	CHECK(live);
+	CHECK(says(text, ("Modulation is taken from " + std::string(wt::kTraits.name) + ", before the lane's effects.").c_str()));
+	rig.f.head.lane(1)->setField(table, static_cast<size_t>(wt::kTraits.enableControl), 0.0f);
+	std::tie(live, text) = rig.amount();
+	CHECK(!live);
+	CHECK(text == "turn the " + std::string(wt::kTraits.name) + " in lane B on to use it as a source");
 }

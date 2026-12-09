@@ -21,6 +21,7 @@
 #include "plugin/ui/device_menu.h"
 #include "dsp/basic_shapes.h"
 #include "fx/fmrack/fm_rack_types.h"
+#include "fx/fmrack/native_oscillator.h"
 #include "fx/fmsource/fm_source_types.h"
 #include "rack/inner_chain.h"
 #include "rack/rack_bridge.h"
@@ -216,7 +217,7 @@ uint64_t FmStage::structure() const {
 		}
 		for (size_t position = 0; position < host->chainLength(); ++position) {
 			const DeviceInstanceId id = host->deviceAtPosition(position);
-			if (id != kNoInstance && device::sameTag(host->heldTagOf(id).data(), fmsource::kTraits.tag)) {
+			if (id != kNoInstance && fmrack::isNativeOscillator(host->descriptorOf(id))) {
 				mixIn(id);
 				break;
 			}
@@ -245,7 +246,7 @@ void FmStage::build() {
 		}
 		for (size_t position = 0; position < host->chainLength(); ++position) {
 			const DeviceInstanceId id = host->deviceAtPosition(position);
-			if (id != kNoInstance && device::sameTag(host->heldTagOf(id).data(), fmsource::kTraits.tag)) {
+			if (id != kNoInstance && fmrack::isNativeOscillator(host->descriptorOf(id))) {
 				source_[lane] = id;
 				break;
 			}
@@ -255,10 +256,10 @@ void FmStage::build() {
 		}
 		Slot& slot = slot_[lane];
 		slot.present = true;
-		// THE OSCILLATOR'S OWN CONTROLS ARE ITS CARD'S (a normal card in the chain beside the tabs): the stage keeps only the two it reads, the source's kind and its on switch, to grey a route the engine zeroes.
-		const device::Descriptor& desc = fmsource::kDescriptor;
-		slot.kindControl = &bind(*host, source_[lane], desc, indexOf(fmsource::Param::Kind), &laneMod_[lane]);
-		slot.enabledControl = &bind(*host, source_[lane], desc, indexOf(fmsource::Param::Enabled), &laneMod_[lane]);
+		// THE OSCILLATOR'S OWN CONTROLS ARE ITS CARD'S (a normal card in the chain beside the tabs): the stage keeps only the two it reads, the on switch and (an Oscillator's) its kind, to grey a route the engine zeroes.
+		const device::Descriptor& desc = *host->descriptorOf(source_[lane]);
+		slot.kindControl = device::sameTag(desc.traits.tag, fmsource::kTraits.tag) ? &bind(*host, source_[lane], desc, indexOf(fmsource::Param::Kind), &laneMod_[lane]) : nullptr;
+		slot.enabledControl = &bind(*host, source_[lane], desc, static_cast<size_t>(desc.traits.enableControl), &laneMod_[lane]);
 	}
 	const device::Descriptor& rackDesc = fmrack::kDescriptor;
 	master_ = addKnob(bind(headHost_, head_, rackDesc, indexOf(fmrack::Param::Master)), rackDesc.params[indexOf(fmrack::Param::Master)].key, "Master");
@@ -271,7 +272,7 @@ int FmStage::kindOf(int slot) const {
 	if (!s.present || s.enabledControl->value() < 0.5) {
 		return kOff;
 	}
-	return 1 + std::clamp(static_cast<int>(std::lround(s.kindControl->value())), 0, 2);
+	return s.kindControl == nullptr ? 1 : 1 + std::clamp(static_cast<int>(std::lround(s.kindControl->value())), 0, 2); // a native oscillator with no kind has a phase
 }
 
 FmLaneSend FmStage::sendOf(int lane) const {
@@ -285,7 +286,7 @@ FmLaneSend FmStage::sendOf(int lane) const {
 	// THE SOUND-MAKER: the lane's Oscillator if it has one, else its first generator. Its output is what is sent, and the effects after it shape only what is heard.
 	const bool oscillator = source_[l] != kNoInstance;
 	DeviceInstanceId maker = source_[l];
-	const device::Descriptor* made = oscillator ? &fmsource::kDescriptor : nullptr;
+	const device::Descriptor* made = oscillator ? host->descriptorOf(maker) : nullptr;
 	bool past = false, effects = false;
 	for (size_t position = 0; position < host->chainLength(); ++position) {
 		const DeviceInstanceId id = host->deviceAtPosition(position);
@@ -307,6 +308,7 @@ FmLaneSend FmStage::sendOf(int lane) const {
 	}
 	if (oscillator && kindOf(lane) == kOff) {
 		out.state = State::OscillatorOff;
+		out.device = made->traits.name;
 		return out;
 	}
 	out.state = State::Sends;
@@ -446,12 +448,12 @@ void FmStage::layoutChain() {
 		column->setPresentedOn(presenter_);
 		// ONE OSCILLATOR A LANE (the engine renders one): a lane that holds one offers and accepts no other, by the (+) or by a drop.
 		column->setAdmit([host = laneHost_[s]](const device::Descriptor& d) {
-			if (!device::sameTag(d.traits.tag, fmsource::kTraits.tag)) {
+			if (!fmrack::isNativeOscillator(&d)) {
 				return true;
 			}
 			for (size_t position = 0; position < host->chainLength(); ++position) {
 				const DeviceInstanceId id = host->deviceAtPosition(position);
-				if (id != kNoInstance && device::sameTag(host->heldTagOf(id).data(), fmsource::kTraits.tag)) {
+				if (id != kNoInstance && fmrack::isNativeOscillator(host->descriptorOf(id))) {
 					return false;
 				}
 			}

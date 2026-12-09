@@ -924,23 +924,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	# WHAT A PLUGIN MODULE LEAVES EXPORTED: its entry symbols and nothing else. The static libstdc++ is linked in, and an exported copy of it
 	# is bound by the dynamic linker (GNU_UNIQUE locale ids, across RTLD_LOCAL) to an outside C++ plugin's shared one: that plugin's first
 	# `ostream << long` crashed the process, 10 of 10, when it was scanned inside one of ours. cmake/plugin-exports.map is the cure and this
-	# is what reds without it. The CLAP modules, the VST3 modules and the example guests are all named; a target that is not built is skipped.
+	# is what reds without it.
 	# NOT checked, on purpose: the fixtures (clap_probe*, soak_bad, runtime_isolation_probe) export test hooks the suites look up by name.
 	if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-		foreach(_plugin IN ITEMS feathers_clap feathers-chain-plugin_clap guest_demo guest_demo_bare)
-			if(TARGET ${_plugin})
-				add_test(NAME plugin-exports-${_plugin} COMMAND ${CMAKE_COMMAND}
-					-DPLUGIN=$<TARGET_FILE:${_plugin}> "-DALLOWED=clap_entry"
-					-P ${CMAKE_SOURCE_DIR}/cmake/CheckPluginExports.cmake)
-			endif()
-		endforeach()
-		foreach(_plugin IN ITEMS feathers_vst3 feathers-chain-plugin_vst3)
-			if(TARGET ${_plugin})
-				add_test(NAME plugin-exports-${_plugin} COMMAND ${CMAKE_COMMAND}
-					-DPLUGIN=$<TARGET_FILE:${_plugin}> "-DALLOWED=GetPluginFactory|ModuleEntry|ModuleExit|clap_entry"
-					-P ${CMAKE_SOURCE_DIR}/cmake/CheckPluginExports.cmake)
-			endif()
-		endforeach()
+		# (the plugin-exports-<target> tests themselves are registered by feathers_guard_module_exports in the root CMakeLists.txt, from every MODULE
+		# library there is: a module that is not flagged and not a named fixture stops the configure.)
 
 		# AND WHAT THE EXPORTS WERE FOR: an outside C++ plugin on the shared libstdc++ (fixtures/runtime_isolation) loaded into one process with
 		# each Feathers CLAP, in both orders, each in a child of its own; it must print what a locale-aware ostream prints.

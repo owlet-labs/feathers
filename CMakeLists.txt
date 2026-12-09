@@ -1578,6 +1578,45 @@ foreach(_product IN ITEMS feathers_clap feathers-chain-plugin_clap feathers_vst3
 	endif()
 endforeach()
 
+# NO MODULE ESCAPES THE RULE BY BEING NEW. At the end of configuration (after every subdirectory, tests and the clap-wrapper included) each MODULE
+# library in the tree must either carry FEATHERS_EXPORT_ENTRY_ONLY, and then gets its plugin-exports-<target> test here, or be named in the exempt
+# list, which is the test fixtures and nothing else; any other module stops the configure, so a new plugin cannot ship with the static libstdc++'s
+# symbols exported because nobody remembered the list above. (A VST3 module also exports its wrapper's entry points.)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	set(FEATHERS_EXPORT_EXEMPT_MODULES clap_probe clap_probe_other clap_probe_thread clap_probe_abort clap_probe_mod clap_probe_pair soak_bad runtime_isolation_probe)
+	function(feathers_collect_targets dir out)
+		get_property(_targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
+		get_property(_subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+		foreach(_sub IN LISTS _subdirs)
+			feathers_collect_targets("${_sub}" _more)
+			list(APPEND _targets ${_more})
+		endforeach()
+		set(${out} "${_targets}" PARENT_SCOPE)
+	endfunction()
+	function(feathers_guard_module_exports)
+		feathers_collect_targets("${CMAKE_SOURCE_DIR}" _all)
+		foreach(_t IN LISTS _all)
+			get_target_property(_type ${_t} TYPE)
+			if(NOT _type STREQUAL "MODULE_LIBRARY")
+				continue()
+			endif()
+			get_target_property(_entry_only ${_t} FEATHERS_EXPORT_ENTRY_ONLY)
+			if(_entry_only)
+				set(_allowed "clap_entry")
+				if(_t MATCHES "_vst3$")
+					set(_allowed "GetPluginFactory|ModuleEntry|ModuleExit|clap_entry")
+				endif()
+				add_test(NAME plugin-exports-${_t} COMMAND ${CMAKE_COMMAND}
+					-DPLUGIN=$<TARGET_FILE:${_t}> "-DALLOWED=${_allowed}"
+					-P ${CMAKE_SOURCE_DIR}/cmake/CheckPluginExports.cmake)
+			elseif(NOT _t IN_LIST FEATHERS_EXPORT_EXEMPT_MODULES)
+				message(FATAL_ERROR "The module ${_t} is neither marked FEATHERS_EXPORT_ENTRY_ONLY (a shipped plugin: set it in the list above) nor named in FEATHERS_EXPORT_EXEMPT_MODULES (a test fixture). A shipped module that exports the static libstdc++'s symbols breaks an outside C++ plugin in the same process (cmake/plugin-exports.map).")
+			endif()
+		endforeach()
+	endfunction()
+	cmake_language(DEFER CALL feathers_guard_module_exports)
+endif()
+
 enable_testing()
 add_subdirectory(tests)
 

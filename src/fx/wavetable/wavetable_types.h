@@ -97,7 +97,7 @@ inline constexpr const char* kTags[] = { "generator", "fm", "oscillator", "fm_na
 inline constexpr device::Traits kTraits {
 	.tag = "wavetable",
 	.name = "Wavetable",
-	.hasCard = false,
+	.hasCard = true,
 	.hasExpanded = false,
 	.perVoiceControl = static_cast<int>(Param::Poly),
 	.enableControl = static_cast<int>(Param::Enabled),

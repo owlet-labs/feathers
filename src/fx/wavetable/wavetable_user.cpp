@@ -347,6 +347,11 @@ void adoptPending(void* storage) noexcept { opsOf(storage).user.adopt(); }
 
 const TableSet* adoptedTable(const void* storage) noexcept { return opsOf(storage).user.running(); }
 
+const TableSet* importedSet(const void* storage) {
+	const UserSlot::Data* d = opsOf(storage).user.current();
+	return d != nullptr ? d->set.get() : nullptr;
+}
+
 const std::vector<float>* importedSourceForTest(const void* storage) {
 	const UserSlot::Data* d = opsOf(storage).user.current();
 	return d != nullptr && d->set != nullptr ? &d->source : nullptr;

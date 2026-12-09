@@ -19,9 +19,12 @@
 
 #include "backplane/device_host.h"
 #include "fx/fmsource/fm_source_types.h"
+#include "fx/wavetable/wavetable_types.h"
 #include "plugin/ui/controls.h"
 #include "plugin/ui/device_control.h"
+#include "plugin/ui/file_dialog.h"
 #include "plugin/ui/fm_warp_box.h"
+#include "plugin/ui/fm_table_picture.h"
 #include "plugin/ui/fm_wave_picture.h"
 #include "plugin/ui/fx_card.h"
 #include "plugin/ui/knob.h"
@@ -81,7 +84,7 @@ public:
 	void foldedChanged() override;
 	bool updateContent() override;
 
-	const device::Descriptor* descriptor() const override { return &fx::fmsource::kDescriptor; }
+	const device::Descriptor* descriptor() const override { return desc_; }
 	const backplane::DeviceHost* deviceHost() const override { return &host_; }
 	DeviceInstanceId device() const override { return device_; }
 
@@ -117,10 +120,19 @@ public:
 	/// THE FRAME THAT DRIVES A CONTROL, or null (the picture stands for the four shapes).
 	[[nodiscard]] visage::Frame* widgetForTest(fx::fmsource::Param p) const;
 	[[nodiscard]] FmWavePicture* pictureForTest() const { return picture_.get(); }
+	/// A WAVETABLE'S PICTURE (null on an Oscillator's card, where the wave picture is null instead).
+	[[nodiscard]] FmTablePicture* tablePictureForTest() const { return tablePicture_.get(); }
+	/// **IMPORT THE WAV AT `path`** into this wavetable (what the dialog's answer does): on success the table is Imported and the patch is dirty; either way the notice says what happened. Whether it took.
+	bool importTable(const std::string& path);
+	[[nodiscard]] FmImportChip* importChipForTest() const { return import_.get(); }
+	[[nodiscard]] Knob* positionKnobForTest() const { return wavetable_ ? phase_.get() : nullptr; }
+	/// THE FRAME THAT DRIVES THE DEVICE'S CONTROL `index`, on either card, or null.
+	[[nodiscard]] visage::Frame* frameOfForTest(size_t index) const;
 
 private:
 	device::Modulatable* enableModulatable() override;
-	[[nodiscard]] DeviceControl& control(fx::fmsource::Param p) const;
+	[[nodiscard]] DeviceControl& control(fx::fmsource::Param p) const { return controlAt(static_cast<size_t>(p)); }
+	[[nodiscard]] DeviceControl& controlAt(size_t index) const;
 	[[nodiscard]] int kindNow() const;
 	void layOut();
 	void layOutWarps(bool open);
@@ -136,6 +148,19 @@ private:
 	mutable std::vector<std::unique_ptr<DeviceControl>> controls_;
 	std::unique_ptr<ValueBox> kind_;
 	std::unique_ptr<FmWavePicture> picture_;
+	std::unique_ptr<FmTablePicture> tablePicture_;
+	std::unique_ptr<FmImportChip> import_;
+	FileDialog dialog_; ///< the card's own: gone with it, so an answer never reaches a card that has gone
+	/// Why Position does nothing ("" when it does), its tooltip while greyed.
+	std::string positionSays_;
+	[[nodiscard]] void* tableStorage() const { return wavetable_ ? host_.containerSurfaceOf(device_) : nullptr; }
+	void chooseTable();
+	void tellTable();
+	/// WHICH OSCILLATOR THIS IS THE CARD OF, and where the controls both kinds have stand in its list.
+	const device::Descriptor* desc_ = nullptr;
+	bool wavetable_ = false;
+	size_t enabledAt_ = 0, levelAt_ = 0, warpAt_ = 0;
+	std::array<size_t, 4> pitchAt_ {};
 	/// OCT, SEMI, COARSE, FINE.
 	std::array<std::unique_ptr<ValueBox>, 4> pitch_;
 	std::unique_ptr<Knob> level_;

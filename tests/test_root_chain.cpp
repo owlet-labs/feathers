@@ -35,6 +35,7 @@
 #include "plugin/editor_lanes.h"
 #include "plugin/synth.h"
 #include "fx/fmrack/fm_rack_types.h"
+#include "platform_pin.h"
 #include "plugin/audition.h"
 #include "plugin/device_registry.h"
 #include "plugin/feathers_chains.h"
@@ -2237,7 +2238,11 @@ TEST_CASE("fm width: at Width 0 the voices keep the mono road in every chunk, L 
 	CHECK(countTrue(h.stereoChunk, 0, h.stereoChunk.size()) == 0u);
 	CHECK(maxDiff(h.left, h.right) == 0.0);
 	CHECK(h.allocs == 0);
-#if defined(__linux__) && defined(__x86_64__)
+	// THE VALUE, ON EVERY PLATFORM: the mono road's samples are the left ear of the same road rendered in stereo (Width 1: the left ear's modulator polarity is +1 at any Width), so the road that was always taken
+	// is the road the ears are made from, whatever the platform's libm.
+	const Heard wide = throughTheSynth(pairRoad(1.0f));
+	CHECK(maxDiff(h.left, wide.left) <= 1.0e-6 * peakOf(h.left));
+#if FEATHERS_PINNED_PLATFORM
 	// THE MONO ROAD'S SAMPLES, pinned to what the tree before this change rendered for the same road (the hash was taken with the stereo request switched off, which is that tree's behaviour).
 	CHECK(fnv(h) == 11235304507045790655ull);
 #endif

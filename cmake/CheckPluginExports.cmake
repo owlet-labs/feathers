@@ -12,6 +12,8 @@
 #
 # Run as `cmake -DPLUGIN=<path> -DALLOWED=<name|name> -P CheckPluginExports.cmake`. Linux only (GNU ld, ELF).
 
+cmake_policy(VERSION 3.20)
+
 if(NOT DEFINED PLUGIN OR NOT DEFINED ALLOWED)
 	message(FATAL_ERROR "PLUGIN and ALLOWED must be set")
 endif()
@@ -33,7 +35,7 @@ string(REPLACE "\n" ";" LINES "${SYMS}")
 
 set(DEFINED_COUNT 0)
 set(UNEXPECTED "")
-set(UNIQUE "")
+set(UNIQUE_NAMES "")
 foreach(LINE IN LISTS LINES)
 	# "   477: 00000000012d3c51     1 OBJECT  UNIQUE DEFAULT   16 name"; an undefined symbol has UND where 16 is.
 	if(NOT LINE MATCHES "^ *[0-9]+: +[0-9a-f]+ +[0-9]+ +[A-Z]+ +([A-Z]+) +[A-Z]+ +([0-9]+|ABS|COM) +([^ ]+)")
@@ -48,7 +50,7 @@ foreach(LINE IN LISTS LINES)
 	string(REGEX REPLACE "@.*$" "" NAME "${NAME}")
 	math(EXPR DEFINED_COUNT "${DEFINED_COUNT} + 1")
 	if(BINDING STREQUAL "UNIQUE")
-		list(APPEND UNIQUE "${NAME}")
+		list(APPEND UNIQUE_NAMES "${NAME}")
 	endif()
 	if(NOT NAME IN_LIST ALLOWED)
 		list(APPEND UNEXPECTED "${NAME}")
@@ -63,7 +65,7 @@ foreach(NAME IN LISTS ALLOWED)
 	endif()
 endforeach()
 
-list(LENGTH UNIQUE UNIQUE_COUNT)
+list(LENGTH UNIQUE_NAMES UNIQUE_COUNT)
 list(LENGTH UNEXPECTED UNEXPECTED_COUNT)
 if(UNIQUE_COUNT GREATER 0 OR UNEXPECTED_COUNT GREATER 0)
 	list(SUBLIST UNEXPECTED 0 12 SHOWN)

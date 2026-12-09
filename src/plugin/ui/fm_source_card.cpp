@@ -520,7 +520,19 @@ bool FmSourceCard::updateContent() {
 	bool changed = false;
 	// A STEREO LEVEL NEEDS TWO VOICE ROWS: only an oscillator in a lane that plays per note has them.
 	if (polyAt_ != npos) {
-		controlAt(levelAt_).setStereoAllowed(lane_ >= 0 && controlAt(polyAt_).value() >= 0.5);
+		const bool ears = lane_ >= 0 && controlAt(polyAt_).value() >= 0.5;
+		controlAt(levelAt_).setStereoAllowed(ears);
+		// THE SAME GATE FOR EVERY STEREO DESTINATION OF THE OSCILLATOR (the shape handles, the Wavetable's Position, both warp Amounts): an ear each needs two voice rows.
+		if (wavetable_) {
+			controlAt(static_cast<size_t>(wt::Param::Position)).setStereoAllowed(ears);
+		}
+		else {
+			for (const fsrc::Param p : { fsrc::Param::Sine, fsrc::Param::Triangle, fsrc::Param::Saw, fsrc::Param::Square }) {
+				controlAt(static_cast<size_t>(p)).setStereoAllowed(ears);
+			}
+		}
+		controlAt(warpAt_ + 1).setStereoAllowed(ears);
+		controlAt(warpAt_ + 5).setStereoAllowed(ears);
 	}
 	// THE STACK IS PLAYED ONLY PER NOTE: with Poly off the voice plays one part, so the three knobs grey and say so.
 	if (stack_[0] != nullptr && polyAt_ != npos) {

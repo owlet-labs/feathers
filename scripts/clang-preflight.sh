@@ -128,6 +128,11 @@
 set -uo pipefail
 
 BUILD=${1:-build}
+# PREFER A NEWER CLANG WHEN THE HOST HAS ONE: clang-15 (the dev image's newest) has a lambda-capture false error that hides the unused-* classes in
+# the translation units it hits, and clang-18 does not. `~/.local/llvm-18/clang++-preflight` is the LLVM 18.1.8 release tarball unpacked beside a
+# libtinfo.so.5 stand-in. The dev image sets CLANG=/usr/bin/clang++-15 for every shell, so that value counts as "not chosen"; any OTHER CLANG wins.
+newer_clang="${HOME:-/nonexistent}/.local/llvm-18/clang++-preflight"
+if [[ ( -z ${CLANG:-} || ${CLANG:-} == /usr/bin/clang++-15 ) && -x $newer_clang ]]; then CLANG=$newer_clang; fi
 CLANG=${CLANG:-$(command -v clang++ || echo /usr/lib/llvm-14/bin/clang++)}
 
 # THE REPO ROOT, COMPUTED ONCE AND USED BY BOTH FILTERS. It was previously computed inline by the

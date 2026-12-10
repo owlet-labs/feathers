@@ -28,6 +28,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace feathers::fmx {
@@ -195,6 +196,10 @@ struct CanSend {
 [[nodiscard]] int partsPerNote(const void* storage) noexcept;
 /// WHAT VOICE `voice` COSTS: the evaluations its note runs, taken at its start (0 when it is idle or fading out). The sum over the live voices is what the synth keeps within its budget.
 [[nodiscard]] int voiceCost(const void* storage, size_t voice) noexcept;
+/// **WHAT THE LAST LOAD NOTED IN EACH LANE, TAKEN ONCE**: one line per lane that noted anything, in lane order, as "Lane B: " + the line a top-level load of the same patch would give ("Loaded with changes: 'x' is not a device this
+/// build has (kept in its place)"). The second call finds none until another load; a new load replaces a lane's untaken note. MESSAGE THREAD. `storage` is the holder's instance, as the host's body carrier files it
+/// (`ContainerBodies::surfaceOf(device)`), the pointer `laneOf` takes. Not persisted: it reports a load.
+[[nodiscard]] std::vector<std::string> takeLoadNotes(void* storage);
 /// TEST ONLY: how many host samples lane `lane`'s generator tap has delivered since the holder was built (0 for a lane that sends natively or not at all).
 [[nodiscard]] long postTapForTest(const void* storage, size_t lane) noexcept;
 

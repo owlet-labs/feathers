@@ -23,7 +23,6 @@
 
 #include "fx/fmrack/fm_rack_types.h"
 #include "fx/fmsource/fm_source_types.h"
-#include "fx/wavetable/wavetable_types.h"
 #include "plugin/device_registry.h"
 #include "plugin/ui/chain_column.h"
 #include "plugin/ui/fm_source_card.h"
@@ -1017,7 +1016,7 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 		int table = -1;          // A's Oscillator swapped for a Wavetable on this built-in table (kImportedTable: a table imported from a WAV written here)
 		float position = 0.4f;
 	};
-	const int imported = feathers::fx::wavetable::kImportedTable;
+	const int imported = feathers::fx::fmsource::kImportedTable;
 	const std::array<Shot, 15> shots { {
 	    { "fm_stage_table_mock", 866, 600, 0, { 1, 1, 2, 3 }, 0, 8, 0.3f },
 	    { "fm_stage_table_mock_narrow", 375, 600, 0, { 1, 1, 2, 3 }, 0, 8, 0.3f },
@@ -1068,10 +1067,10 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 		stage.update();
 		DeviceInstanceId tableId = kNoInstance;
 		if (s.table >= 0) {
-			head.lane(0)->removeDevice(head.source(0));
+			head.setKind(0, 4); // the Oscillator's Wavetable kind
 			head.lane(0)->drain();
 			stage.update();
-			const DeviceInstanceId id = head.lane(0)->addDevice(feathers::fx::wavetable::kTraits.tag);
+			const DeviceInstanceId id = head.source(0);
 			REQUIRE(id != kNoInstance);
 			tableId = id;
 			if (s.table == imported) {
@@ -1097,9 +1096,9 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 				std::filesystem::remove(path);
 			}
 			else {
-				head.lane(0)->setField(id, static_cast<size_t>(feathers::fx::wavetable::Param::Table), static_cast<float>(s.table));
+				head.lane(0)->setField(id, static_cast<size_t>(feathers::fx::fmsource::Param::Table), static_cast<float>(s.table));
 			}
-			head.lane(0)->setField(id, static_cast<size_t>(feathers::fx::wavetable::Param::Position), s.position);
+			head.lane(0)->setField(id, static_cast<size_t>(feathers::fx::fmsource::Param::Position), s.position);
 			head.lane(0)->drain();
 			stage.update();
 		}
@@ -1117,7 +1116,7 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 		if (s.mod > 0 && tableId != kNoInstance) {
 			rack::InnerChain* lane = fr::laneOf(head.storage, 0);
 			lane->prepare(48000.0, 512);
-			lane->bridge()->setRouteAmount(device::Source::core(0), device::Destination::control(tableId, static_cast<size_t>(feathers::fx::wavetable::Param::Position)), 0.5f);
+			lane->bridge()->setRouteAmount(device::Source::core(0), device::Destination::control(tableId, static_cast<size_t>(feathers::fx::fmsource::Param::Position)), 0.5f);
 			lane->engine().setMacro(0, 0.8f);
 			std::vector<float> l(512), r(512);
 			for (int i = 0; i < 4; ++i) {
@@ -1442,20 +1441,19 @@ TEST_CASE("fm add menu: a lane with room for an oscillator leads with FM Oscilla
 	visage::PopupMenu menu = column->addMenuForTest();
 	REQUIRE(!menu.options().empty());
 	CHECK(menu.options().front().name().toUtf8() == "FM Oscillators");
-	const std::string table = feathers::fx::wavetable::kTraits.name;
-	CHECK(underHeading(*column, "FM Oscillators") == std::vector<std::string> { oscillator, table });
+	// THE WAVETABLE IS A KIND OF THE OSCILLATOR: the menu offers no device of that name.
+	CHECK(underHeading(*column, "FM Oscillators") == std::vector<std::string> { oscillator });
 	CHECK(holds(underHeading(*column, "Oscillators"), oscillator) == 0);
-	CHECK(holds(underHeading(*column, "Oscillators"), table) == 0);
+	CHECK(holds(underHeading(*column, "Oscillators"), "Wavetable") == 0);
 	CHECK(holds(underHeading(*column, "Oscillators"), harm) == 1);
-	// A WAVETABLE IS AN OSCILLATOR OF THE LANE: with one in, neither is offered or taken.
-	REQUIRE(column->addDevice(feathers::fx::wavetable::kTraits.tag) != kNoInstance);
+	// WITH THE LANE'S OSCILLATOR IN, none is offered or taken.
+	REQUIRE(column->addDevice(fs::kTraits.tag) != kNoInstance);
 	f.head.lane(1)->drain();
 	f.stage.update();
 	column = f.stage.columnForTest(1);
 	REQUIRE(column != nullptr);
 	CHECK(underHeading(*column, "FM Oscillators").empty());
 	CHECK(column->addDevice(fs::kTraits.tag) == kNoInstance);
-	CHECK(column->addDevice(feathers::fx::wavetable::kTraits.tag) == kNoInstance);
 }
 
 TEST_CASE("fm add: Harm added to a lane arrives with Poly on; an EQ arrives as it always does, and Harm added outside an FM lane arrives with Poly off") {
@@ -1903,50 +1901,47 @@ TEST_CASE("fm warp: the card's wave picture is drawn through the lane's phase wa
 	CHECK(warped != plain);
 }
 
-TEST_CASE("fm send: a Wavetable in lane B is that lane's oscillator: A's Amount is live, effects after it are named as behind it, and switched off it says to turn it on") {
+TEST_CASE("fm send: a Wavetable-kind Oscillator in lane B is that lane's oscillator: A's Amount is live, effects after it are named as behind it, and switched off it says to turn it on") {
 	namespace eq = feathers::fx::eq;
-	namespace wt = feathers::fx::wavetable;
 	SendRig rig;
-	rig.f.head.lane(1)->removeDevice(rig.f.head.source(1));
+	rig.f.kind(1, 4); // Wavetable
 	rig.block();
-	const DeviceInstanceId table = rig.addToB(wt::kTraits.tag);
+	const DeviceInstanceId table = rig.f.head.source(1);
 	auto [live, text] = rig.amount();
 	CHECK(live);
 	(void)rig.addToB(eq::kTraits.tag);
 	std::tie(live, text) = rig.amount();
 	CHECK(live);
-	CHECK(says(text, ("Modulation is taken from " + std::string(wt::kTraits.name) + ", before the lane's effects.").c_str()));
-	rig.f.head.lane(1)->setField(table, static_cast<size_t>(wt::kTraits.enableControl), 0.0f);
+	CHECK(says(text, ("Modulation is taken from " + std::string(feathers::fx::fmsource::kTraits.name) + ", before the lane's effects.").c_str()));
+	rig.f.head.lane(1)->setField(table, static_cast<size_t>(feathers::fx::fmsource::kTraits.enableControl), 0.0f);
 	std::tie(live, text) = rig.amount();
 	CHECK(!live);
-	CHECK(text == "turn the " + std::string(wt::kTraits.name) + " in lane B on to use it as a source");
+	CHECK(text == "turn the " + std::string(feathers::fx::fmsource::kTraits.name) + " in lane B on to use it as a source");
 }
 
 #include "dsp/wavetable_builtin.h"
 
 namespace {
 
-/// A lane A whose Oscillator is swapped for a Wavetable, with its card.
+/// A lane A whose Oscillator is set to the Wavetable kind, with its card.
 struct TableRig {
 	FmFixture f;
 	DeviceInstanceId id = kNoInstance;
 	TableRig() {
-		f.head.lane(0)->removeDevice(f.head.source(0));
-		f.head.lane(0)->drain();
-		f.stage.update();
-		id = f.head.lane(0)->addDevice(feathers::fx::wavetable::kTraits.tag);
+		f.kind(0, 4); // Wavetable
+		id = f.head.source(0);
 		REQUIRE(id != kNoInstance);
 		f.head.lane(0)->drain();
 		f.stage.update();
 		f.stage.selectSlotForTest(0);
 		f.stage.update();
 	}
-	void set(feathers::fx::wavetable::Param p, double v) {
+	void set(feathers::fx::fmsource::Param p, double v) {
 		f.head.lane(0)->setField(id, static_cast<size_t>(p), static_cast<float>(v));
 		f.head.lane(0)->drain();
 		f.stage.update();
 	}
-	[[nodiscard]] float field(feathers::fx::wavetable::Param p) const { return f.head.lane(0)->fieldAt(id, static_cast<size_t>(p)); }
+	[[nodiscard]] float field(feathers::fx::fmsource::Param p) const { return f.head.lane(0)->fieldAt(id, static_cast<size_t>(p)); }
 	feathers::ui::FmSourceCard* card() {
 		auto* c = dynamic_cast<feathers::ui::FmSourceCard*>(f.stage.columnForTest(0)->cardOf(id));
 		REQUIRE(c != nullptr);
@@ -1957,22 +1952,16 @@ struct TableRig {
 
 } // namespace
 
-TEST_CASE("wavetable card: in a lane it has the table's box, picture, Level, Position, the pitch boxes and two warp slots, a frame for every control but the variations (Poly is a chip beside Import), none over another") {
-	namespace wt = feathers::fx::wavetable;
+TEST_CASE("wavetable kind: in a lane the Oscillator's card has the table's box beside Kind, the surface, Level, Position, the pitch boxes and two warp slots, a frame for each, none over another, and the wave's own controls hidden") {
+	namespace wt = feathers::fx::fmsource;
 	TableRig rig;
 	feathers::ui::FmSourceCard* card = rig.card();
 	REQUIRE(card->tablePictureForTest() != nullptr);
-	CHECK(card->pictureForTest() == nullptr);
+	CHECK(card->tablePictureForTest()->isVisible());
+	CHECK(!card->pictureForTest()->isVisible());
 	CHECK(card->descriptor() == &wt::kDescriptor);
 	CHECK(card->laneForTest() == 0);
-	// POLY IS A CHIP, AND IT READS THE FIELD BOTH WAYS (a lane's Wavetable that is not per voice cannot send).
-	REQUIRE(card->polyChipForTest() != nullptr);
-	CHECK(card->polyChipForTest()->on());
-	rig.set(wt::Param::Poly, 0.0);
-	CHECK(!rig.card()->polyChipForTest()->on());
-	rig.set(wt::Param::Poly, 1.0);
-	CHECK(rig.card()->polyChipForTest()->on());
-	// REMOVE FUNDAMENTAL IS A CHIP TOO, and reads the field both ways (default off).
+	// REMOVE FUNDAMENTAL IS A CHIP, and reads the field both ways (default off).
 	REQUIRE(rig.card()->removeFundChipForTest() != nullptr);
 	CHECK(!rig.card()->removeFundChipForTest()->on());
 	rig.set(wt::Param::RemoveFund, 1.0);
@@ -1987,15 +1976,16 @@ TEST_CASE("wavetable card: in a lane it has the table's box, picture, Level, Pos
 	rig.set(wt::Param::FrameNorm, 1.0);
 	CHECK(rig.card()->normalizeChipForTest()->on());
 	card = rig.card();
-	std::set<visage::Frame*> frames { card->tablePictureForTest(), card->polyChipForTest(), card->removeFundChipForTest(), card->normalizeChipForTest() };
+	std::set<visage::Frame*> frames { card->tablePictureForTest(), card->removeFundChipForTest(), card->normalizeChipForTest() };
+	const std::set<wt::Param> shown { wt::Param::Table, wt::Param::Position, wt::Param::RemoveFund, wt::Param::FrameNorm, wt::Param::Level, wt::Param::PitchOct, wt::Param::PitchSemi, wt::Param::Coarse, wt::Param::Fine,
+		wt::Param::RatioNum, wt::Param::RatioDen, wt::Param::StackCount, wt::Param::StackDetune, wt::Param::StackSpread, wt::Param::Warp1Type, wt::Param::Warp1Amount, wt::Param::Warp1In, wt::Param::Warp2Type,
+		wt::Param::Warp2Amount, wt::Param::Warp2In };
 	for (size_t i = 0; i < wt::kDescriptor.params.size(); ++i) {
 		const auto p = static_cast<wt::Param>(i);
 		CAPTURE(wt::kDescriptor.params[i].key);
-		const bool noFrame = p == wt::Param::Enabled || p == wt::Param::Warp1Var || p == wt::Param::Warp2Var;
 		visage::Frame* frame = card->frameOfForTest(i);
-		CHECK((frame == nullptr) == noFrame);
-		if (frame != nullptr) {
-			CHECK(frame->isVisible());
+		CHECK((frame != nullptr && frame->isVisible()) == (shown.count(p) == 1));
+		if (frame != nullptr && frame->isVisible()) {
 			frames.insert(frame);
 		}
 	}
@@ -2020,7 +2010,7 @@ TEST_CASE("wavetable card: in a lane it has the table's box, picture, Level, Pos
 }
 
 TEST_CASE("wavetable card: the picture is the table's two neighbouring frames at Position, crossfaded, and a drag across it sets Position") {
-	namespace wt = feathers::fx::wavetable;
+	namespace wt = feathers::fx::fmsource;
 	namespace tables = feathers::wavetable;
 	TableRig rig;
 	rig.set(wt::Param::FrameNorm, 0.0); // these sections are compared with the raw frames; the Normalize check is its own
@@ -2079,7 +2069,7 @@ TEST_CASE("wavetable card: the picture is the table's two neighbouring frames at
 }
 
 TEST_CASE("wavetable card: a drag across the picture draws the current section at the Position that was set, on every repaint, and no ghost of a modulation that is not there") {
-	namespace wt = feathers::fx::wavetable;
+	namespace wt = feathers::fx::fmsource;
 	using feathers::ui::FmTablePicture;
 	TableRig rig;
 	rig.set(wt::Param::Table, 1.0);
@@ -2133,7 +2123,7 @@ TEST_CASE("wavetable card: a drag across the picture draws the current section a
 }
 
 TEST_CASE("wavetable card: the picture draws what the voice outputs: with Remove Fundamental after a warp the folded wave loses its own first harmonic (the engine's function), a frame loses exactly its first harmonic with no warp, and Frame Normalize scales it by its gain") {
-	namespace wt = feathers::fx::wavetable;
+	namespace wt = feathers::fx::fmsource;
 	namespace tables = feathers::wavetable;
 	TableRig rig;
 	rig.set(wt::Param::FrameNorm, 0.0); // these sections are compared with the raw frames; the Normalize check is its own
@@ -2256,7 +2246,7 @@ void writeWav(const std::string& path, const std::vector<float>& samples) {
 } // namespace
 
 TEST_CASE("wavetable import: a WAV of two frames becomes the card's table and its picture, one frame greys Position and says why, a bad length is refused in words, and Imported with nothing says there is none") {
-	namespace wt = feathers::fx::wavetable;
+	namespace wt = feathers::fx::fmsource;
 	TableRig rig;
 	rig.set(wt::Param::FrameNorm, 0.0); // these sections are compared with the raw frames; the Normalize check is its own
 	const std::string dir = std::filesystem::temp_directory_path().string();
@@ -2317,7 +2307,7 @@ TEST_CASE("wavetable import: a WAV of two frames becomes the card's table and it
 }
 
 TEST_CASE("wavetable card: the picture is a surface of the table: sections back to front, one cycle each, the current one at Position and a bounded count of points") {
-	namespace wt = feathers::fx::wavetable;
+	namespace wt = feathers::fx::fmsource;
 	using feathers::ui::FmTablePicture;
 	// THE BOUNDS: what a repaint costs for any table, restated from the numbers the header gives.
 	static_assert(FmTablePicture::kMaxSlices * FmTablePicture::kMaxPoints <= 4096);

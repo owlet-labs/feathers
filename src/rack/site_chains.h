@@ -85,7 +85,7 @@ public:
 	[[nodiscard]] const InnerChain& post() const noexcept { return post_; }
 	/// The two lanes, by stable id — what the bundle and the container table walk.
 	[[nodiscard]] std::array<BundleLane, 2> lanes() noexcept {
-		return { BundleLane { kPreLane, &pre_ }, BundleLane { kPostLane, &post_ } };
+		return { BundleLane { kPreLane, &pre_, "Pre" }, BundleLane { kPostLane, &post_, "Post" } };
 	}
 
 	//--------------------------------------------------------------------------------------------//

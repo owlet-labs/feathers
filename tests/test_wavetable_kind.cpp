@@ -41,7 +41,9 @@
 #include "rack/rack_device.h"
 #include "rack/rack_engine.h"
 #include "rack/rack_bridge.h"
+#include "rack/parallel_rack.h"
 #include "rack/rack_state.h"
+#include "rack/site_chains.h"
 
 #include <algorithm>
 #include <array>
@@ -809,10 +811,10 @@ TEST_CASE("save notes: a failing leaf in an FM lane keeps its own stored body an
 		backplane::RouteList routes;
 		(void)rack::patchOfRecord(rig.bridge.chainRecord(), &rig.bridge.fxBodies(), {}, routes, feathersCoreCodec(), nullptr, {}, nullptr, &notes);
 		REQUIRE(notes.size() == 1);
-		CHECK(notes[0].where == "Lane A");
+		CHECK(notes[0].where == "FM: Lane A");
 		CHECK(notes[0].kind == rack::SaveNote::Kind::KeptStored);
-		CHECK(rack::saveNoteLine(notes[0]) == "Lane A: Saved with changes: 'Oscillator' could not save its state; its last stored state was kept");
-		CHECK(rack::saveNoteLogLine(notes[0]) == "kept-stored device=Oscillator where=\"Lane A\" why=save-failed");
+		CHECK(rack::saveNoteLine(notes[0]) == "FM: Lane A: Saved with changes: 'Oscillator' could not save its state; its last stored state was kept");
+		CHECK(rack::saveNoteLogLine(notes[0]) == "kept-stored device=Oscillator where=\"FM: Lane A\" why=save-failed");
 		std::vector<rack::SaveNote> again;
 		(void)rack::patchOfRecord(rig.bridge.chainRecord(), &rig.bridge.fxBodies(), {}, routes, feathersCoreCodec(), nullptr, {}, nullptr, &again);
 		CHECK(again.size() == 1);
@@ -838,7 +840,7 @@ TEST_CASE("save notes: a failing leaf in an FM lane keeps its own stored body an
 	CHECK(wtd::hasImported(back.storageOf(0))); // and the failing leaf still has the table its stored body held
 }
 
-// TWO LEVELS DOWN: an Oscillator in a Chain in lane B cannot save. One note, the path carried as data ("Lane B: Chain": the lane's scope label first, then the Chain that holds the leaf), worded and logged with it; the Chain's other
+// TWO LEVELS DOWN: an Oscillator in a Chain in lane B cannot save. One note, the path carried as data ("FM: Lane B: Chain": the lane's scope label first, then the Chain that holds the leaf), worded and logged with it; the Chain's other
 // device and lane A keep their edits in the saved patch, and the failing leaf keeps its stored table.
 TEST_CASE("save notes: a failing leaf in a Chain in lane B is one note whose path is the lane then the Chain, and nothing else in the patch loses its edits") {
 	Cfg c;
@@ -910,10 +912,10 @@ TEST_CASE("save notes: a failing leaf in a Chain in lane B is one note whose pat
 	std::vector<rack::SaveNote> notes;
 	(void)rack::patchOfRecord(rig.bridge.chainRecord(), &rig.bridge.fxBodies(), {}, routes, feathersCoreCodec(), nullptr, {}, nullptr, &notes);
 	REQUIRE(notes.size() == 1);
-	CHECK(notes[0].where == "Lane B: Chain");
+	CHECK(notes[0].where == "FM: Lane B: Chain");
 	CHECK(notes[0].kind == rack::SaveNote::Kind::KeptStored);
-	CHECK(rack::saveNoteLine(notes[0]) == "Lane B: Chain: Saved with changes: 'Oscillator' could not save its state; its last stored state was kept");
-	CHECK(rack::saveNoteLogLine(notes[0]) == "kept-stored device=Oscillator where=\"Lane B: Chain\" why=save-failed");
+	CHECK(rack::saveNoteLine(notes[0]) == "FM: Lane B: Chain: Saved with changes: 'Oscillator' could not save its state; its last stored state was kept");
+	CHECK(rack::saveNoteLogLine(notes[0]) == "kept-stored device=Oscillator where=\"FM: Lane B: Chain\" why=save-failed");
 	std::vector<uint8_t> after;
 	{
 		MemoryStream stream;
@@ -930,6 +932,152 @@ TEST_CASE("save notes: a failing leaf in a Chain in lane B is one note whose pat
 	CHECK(back.lane(0)->fieldAt(back.lane(0)->deviceAtPosition(0), static_cast<size_t>(fs::Param::Level)) == doctest::Approx(0.4f));
 	innerBack->drain();
 	CHECK(wtd::hasImported(const_cast<void*>(innerBack->containerSurfaceOf(innerBack->deviceAtPosition(0))))); // the failing leaf kept its stored table
+}
+
+namespace {
+
+/// ONE STEP DOWN INTO A CONTAINER OF THE FM LANE'S, building it (`build`) or finding what a loaded patch brought back.
+using Step = rack::RackBridge* (*)(rack::RackBridge& above, bool build);
+
+DeviceInstanceId findByTag(rack::RackBridge& b, const char* tag) {
+	b.drain();
+	for (size_t at = 0; at < b.chainLength(); ++at) {
+		const DeviceInstanceId id = b.deviceAtPosition(at);
+		const device::Descriptor* d = b.descriptorOf(id);
+		if (d != nullptr && dev::sameTag(d->traits.tag, tag)) {
+			return id;
+		}
+	}
+	return kNoInstance;
+}
+
+DeviceInstanceId holderOf(rack::RackBridge& b, const char* tag, bool build) {
+	const DeviceInstanceId id = build ? b.addDevice(tag) : findByTag(b, tag);
+	b.drain();
+	return id;
+}
+
+rack::RackBridge* intoChain(rack::RackBridge& above, bool build) {
+	const DeviceInstanceId id = holderOf(above, rack::kDeviceDescriptor.traits.tag, build);
+	return id == kNoInstance ? nullptr : rack::bridgeOf(const_cast<void*>(above.containerSurfaceOf(id)));
+}
+
+rack::RackBridge* intoRack(rack::RackBridge& above, bool build) {
+	const DeviceInstanceId id = holderOf(above, rack::parallel::kDescriptor.traits.tag, build);
+	void* storage = id == kNoInstance ? nullptr : const_cast<void*>(above.containerSurfaceOf(id));
+	if (storage == nullptr) {
+		return nullptr;
+	}
+	rack::parallel::Rack* rk = rack::parallel::rackOf(storage);
+	if (build && rk->chainCount() == 0) {
+		(void)rk->addChain();
+	}
+	rack::InnerChain* c = rk->chainAt(0);
+	return c == nullptr ? nullptr : c->bridge();
+}
+
+/// A SITE ON THE LANE'S OWN FIRST DEVICE: its post chain.
+rack::RackBridge* intoSite(rack::RackBridge& above, bool build) {
+	above.drain();
+	const DeviceInstanceId owner = above.deviceAtPosition(0);
+	if (build && !above.openSite(owner)) {
+		return nullptr;
+	}
+	above.drain();
+	auto* site = static_cast<rack::SiteChains*>(const_cast<void*>(above.containerSurfaceOf(siteKeyOf(owner))));
+	return site == nullptr ? nullptr : site->post().bridge();
+}
+
+/// A FAILING LEAF `steps` DOWN FROM FM LANE B, with a neighbour beside it and a device in lane A, each edited after the load: the patch has exactly one note,
+/// with the path `where`, in the sentence and the log line restated here, a clean save gives none, and the edits stay.
+void failedSaveNested(std::initializer_list<Step> steps, const std::string& where) {
+	Cfg c;
+	c.table = fs::kImportedTable;
+	const auto reach = [&](Rig& r, bool build) {
+		rack::RackBridge* at = r.lane(1);
+		for (Step s : steps) {
+			at = at == nullptr ? nullptr : s(*at, build);
+		}
+		return at;
+	};
+	std::vector<uint8_t> saved;
+	{
+		Rig first;
+		REQUIRE(first.lane(1) != nullptr);
+		rack::RackBridge* inner = reach(first, true);
+		REQUIRE(inner != nullptr);
+		const fs::Row row = fs::rowOf(oscillatorOf(c));
+		const DeviceInstanceId leaf = inner->addDevice(fs::kTraits.tag);
+		const DeviceInstanceId other = inner->addDevice(fs::kTraits.tag);
+		REQUIRE((leaf != kNoInstance && other != kNoInstance));
+		for (size_t i = 0; i < row.size(); ++i) {
+			inner->setField(leaf, i, row[i]);
+		}
+		inner->drain();
+		REQUIRE(inner->containerSurfaceOf(leaf) != nullptr);
+		REQUIRE(wtd::importFrames(const_cast<void*>(inner->containerSurfaceOf(leaf)), importedFrames().data(), 3, "t").ok);
+		MemoryStream stream;
+		clap_ostream out = stream.out();
+		REQUIRE(saveChainsBlock(&out, first.bridge.chainsPatch()));
+		saved = stream.bytes;
+	}
+	Rig rig(&saved);
+	rig.synth.render(rig.l.data(), rig.r.data(), 256);
+	rack::RackBridge* inner = reach(rig, false);
+	REQUIRE(inner != nullptr);
+	inner->drain();
+	// the leaf and its neighbour are the innermost chain's two Oscillators, in the order they were added
+	const DeviceInstanceId leaf = inner->deviceAtPosition(0);
+	const DeviceInstanceId other = inner->deviceAtPosition(1);
+	REQUIRE((leaf != kNoInstance && other != kNoInstance));
+	void* leafStorage = const_cast<void*>(inner->containerSurfaceOf(leaf));
+	REQUIRE(wtd::hasImported(leafStorage));
+	inner->setField(other, static_cast<size_t>(fs::Param::Level), 0.3f);
+	inner->drain();
+	const DeviceInstanceId laneA = rig.lane(0)->deviceAtPosition(0);
+	rig.lane(0)->setField(laneA, static_cast<size_t>(fs::Param::Level), 0.4f);
+	rig.lane(0)->drain();
+	backplane::RouteList routes;
+	std::vector<rack::SaveNote> clean;
+	(void)rack::patchOfRecord(rig.bridge.chainRecord(), &rig.bridge.fxBodies(), {}, routes, feathersCoreCodec(), nullptr, {}, nullptr, &clean);
+	CHECK(clean.empty());
+	wtd::setSaveFailsForTest(leafStorage, true);
+	std::vector<rack::SaveNote> notes;
+	(void)rack::patchOfRecord(rig.bridge.chainRecord(), &rig.bridge.fxBodies(), {}, routes, feathersCoreCodec(), nullptr, {}, nullptr, &notes);
+	REQUIRE(notes.size() == 1);
+	CHECK(notes[0].where == where);
+	CHECK(notes[0].kind == rack::SaveNote::Kind::KeptStored);
+	CHECK(rack::saveNoteLine(notes[0]) == where + ": Saved with changes: 'Oscillator' could not save its state; its last stored state was kept");
+	CHECK(rack::saveNoteLogLine(notes[0]) == "kept-stored device=Oscillator where=\"" + where + "\" why=save-failed");
+	std::vector<uint8_t> after;
+	{
+		MemoryStream stream;
+		clap_ostream out = stream.out();
+		REQUIRE(saveChainsBlock(&out, rig.bridge.chainsPatch()));
+		after = stream.bytes;
+	}
+	wtd::setSaveFailsForTest(leafStorage, false);
+	Rig back(&after);
+	rack::RackBridge* innerBack = reach(back, false);
+	REQUIRE(innerBack != nullptr);
+	innerBack->drain();
+	CHECK(innerBack->fieldAt(innerBack->deviceAtPosition(1), static_cast<size_t>(fs::Param::Level)) == doctest::Approx(0.3f));
+	CHECK(back.lane(0)->fieldAt(back.lane(0)->deviceAtPosition(0), static_cast<size_t>(fs::Param::Level)) == doctest::Approx(0.4f));
+	CHECK(wtd::hasImported(const_cast<void*>(innerBack->containerSurfaceOf(innerBack->deviceAtPosition(0)))));
+}
+
+} // namespace
+
+TEST_CASE("save notes: a failing leaf in a Rack's chain in lane B is one note, and nothing else in the patch loses its edits") {
+	failedSaveNested({ &intoRack }, "FM: Lane B: Rack");
+}
+
+TEST_CASE("save notes: a failing leaf in an Oscillator's site in lane B is one note, and nothing else in the patch loses its edits") {
+	failedSaveNested({ &intoSite }, "FM: Lane B: Oscillator site: Post");
+}
+
+TEST_CASE("save notes: a failing leaf in a Rack in a Chain in lane B is one note three containers deep, and nothing else in the patch loses its edits") {
+	failedSaveNested({ &intoChain, &intoRack }, "FM: Lane B: Chain: Rack");
 }
 
 // A PATCH THAT HOLDS THE SEPARATE WAVETABLE DEVICE (removed: it is an Oscillator of kind Wavetable now, and an old patch is not carried over). The bytes are what an FM rack's body held with that device in lane A

@@ -65,6 +65,8 @@ struct Plug {
 	uint32_t blocks = 0;
 	double rate = 48000.0;
 	float ring = 0.0f;
+	std::chrono::steady_clock::time_point due {}; // TooSlow: when the block in hand is due (one schedule for the whole run, see process)
+	bool paced = false;
 };
 
 Plug& of(const clap_plugin* p) { return *static_cast<Plug*>(p->plugin_data); }
@@ -170,7 +172,19 @@ clap_process_status process(const clap_plugin* p, const clap_process* proc) {
 		}
 	}
 	if (s.mode == Mode::TooSlow) {
-		std::this_thread::sleep_for(std::chrono::duration<double>(1.5 * proc->frames_count / s.rate));
+		// SLOW BY A BOUNDED AMOUNT THAT DOES NOT DEPEND ON THE RUNNER: block k is due 1.5 block-durations after block k-1, on ONE absolute schedule. A sleep that wakes late (a loaded or
+		// timer-coalescing machine) is made up by the next block, so the whole run takes 1.5 times the audio it renders, however late each single wake-up is; a per-block sleep_for instead
+		// adds every wake-up's lateness to the run (the macOS runner turned the ~16 s run into more than the tool's 40 s timeout). A stall longer than half a second (outside the blocks)
+		// starts the schedule again, so it cannot eat the slowness the tool must see.
+		using Clock = std::chrono::steady_clock;
+		const auto step = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.5 * proc->frames_count / s.rate));
+		const auto now = Clock::now();
+		if (!s.paced || now - s.due > std::chrono::milliseconds(500)) {
+			s.due = now;
+			s.paced = true;
+		}
+		s.due += step;
+		std::this_thread::sleep_until(s.due);
 	}
 	for (uint32_t c = 0; c < 2; ++c) {
 		const float* in = proc->audio_inputs[0].data32[c];
@@ -236,6 +250,7 @@ const clap_plugin* make(const clap_host* host, size_t index) {
 	};
 	s->plugin.activate = [](const clap_plugin* p, double rate, uint32_t, uint32_t) {
 		of(p).rate = rate;
+		of(p).paced = false;
 		return true;
 	};
 	s->plugin.deactivate = [](const clap_plugin*) {};

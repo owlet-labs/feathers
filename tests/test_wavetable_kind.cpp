@@ -560,6 +560,7 @@ double maxDiff(const std::vector<float>& a, const std::vector<float>& b) {
 	return d;
 }
 
+#if FEATHERS_PINNED_PLATFORM // only the pinned hashes use it
 uint64_t fnv(const Heard& h) {
 	uint64_t x = 1469598103934665603ull;
 	for (const std::vector<float>* v : { &h.l, &h.r }) {
@@ -573,6 +574,7 @@ uint64_t fnv(const Heard& h) {
 	}
 	return x;
 }
+#endif
 
 // WHAT THE SEPARATE WAVETABLE DEVICE RENDERED for these configurations, as the hash of both ears (FNV-1a over the float bits), taken on the device before it was removed: through the FM rack's holder (0: a
 // stereo route needs the real synth) and through the real synth. Bit-exact, so they are held on the platform they were taken on; the value assertions beside them hold everywhere.

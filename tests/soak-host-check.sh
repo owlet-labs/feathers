@@ -50,7 +50,8 @@ expect param-nan param-sweep FAIL
 expect endless-tail process-44100-512 FAIL
 expect denormals process-44100-512 FAIL
 expect state-forgets state-roundtrip NOTE
-expect too-slow process-44100-512 FAIL
+# the fixture is slow by 1.5 times the audio the check renders (about 16 s on one absolute schedule, whatever the runner's wake-up lateness); the timeout is several times that, so a slow runner cannot turn the verdict into a HANG
+expect too-slow process-44100-512 FAIL 150
 expect crash-destroy open CRASH
 
 expect_exit 0 --plugin soak.good --only process-44100-512

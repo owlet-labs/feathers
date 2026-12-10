@@ -29,11 +29,12 @@
 #define FEATHERS_LAMBDA_NOINLINE
 #endif
 
-// ON A FUNCTION: written before the declaration, with `inline` still written at the site (`FEATHERS_ALWAYS_INLINE inline float f()`), so GCC and clang see exactly `[[gnu::always_inline]] inline` and MSVC `__forceinline inline`.
+// ON A FUNCTION: written in place of `inline` (`FEATHERS_ALWAYS_INLINE float f()`), because it carries the keyword itself: GCC and clang see `[[gnu::always_inline]] inline`, MSVC `__forceinline` (which also
+// implies inline, so writing both is error C4141).
 #if defined(_MSC_VER) && !defined(__clang__)
 #define FEATHERS_ALWAYS_INLINE __forceinline
 #elif defined(__GNUC__) || defined(__clang__)
-#define FEATHERS_ALWAYS_INLINE [[gnu::always_inline]]
+#define FEATHERS_ALWAYS_INLINE [[gnu::always_inline]] inline
 #else
-#define FEATHERS_ALWAYS_INLINE
+#define FEATHERS_ALWAYS_INLINE inline
 #endif

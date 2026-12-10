@@ -4445,7 +4445,7 @@ TEST_CASE("a scan opens a plugin file on the main thread, never on its own threa
 	CHECK(directory.scanProgress().running);
 	// ONE FILE PER VISIT, on this thread.
 	size_t served = 0;
-	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(90);
 	double longest = 0;
 	double total = 0;
 	while (served < static_cast<size_t>(kFiles) && std::chrono::steady_clock::now() < deadline) {

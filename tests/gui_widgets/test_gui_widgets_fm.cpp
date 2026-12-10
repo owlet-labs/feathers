@@ -2912,3 +2912,28 @@ TEST_CASE("fm lanes: a device this build lacks in a lane's patch reaches the edi
 	CHECK(said.find("'Beta' could not save its state; nothing was stored for it, so it will come back empty") != std::string::npos);
 	CHECK(bridge.takeLoadLine(none, "").empty()); // said once
 }
+
+TEST_CASE("synth: a macro the host writes shows on the bound Macros 8 knob in the synth's own strip, on the next frame and after the canvas is resized") {
+	ModFixture f(true); // the synth as the product builds it: the bound Macros 8 in the strip
+	ui::MacrosCard* card = f.macrosCard();
+	REQUIRE(card != nullptr);
+	(void)f.gui.tickForTest();
+	CHECK(card->drawnValueForTest(0) == doctest::Approx(0.0f));
+	// THE HOST WRITES macro 1 (the plugin's parameter 0 IS the bound Macros 8's first knob): through the parameter table the engine reads and the bridge publishes, as a host's write arrives.
+	feathers::ParamSet params;
+	params.setBase(static_cast<clap_id>(macroParam(0)), 1.0);
+	f.bridge.publish(params);
+	f.bridge.refresh();
+	(void)f.gui.tickForTest();
+	CHECK(card->drawnValueForTest(0) == doctest::Approx(1.0f)); // the value its knob was last drawn for
+	CHECK(card->drawnValueForTest(1) == doctest::Approx(0.0f)); // and the others are untouched
+	// A SECOND WRITE, and a resize of the canvas in between: the face follows both.
+	params.setBase(static_cast<clap_id>(macroParam(0)), 0.25);
+	f.bridge.publish(params);
+	f.bridge.refresh();
+	REQUIRE(f.gui.setSize(static_cast<uint32_t>(Gui::kLogicalWidth * f.scale) + 40, static_cast<uint32_t>(Gui::kLogicalHeight * f.scale) + 30));
+	(void)f.gui.tickForTest();
+	card = f.macrosCard();
+	REQUIRE(card != nullptr);
+	CHECK(card->drawnValueForTest(0) == doctest::Approx(0.25f));
+}

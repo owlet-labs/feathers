@@ -24,8 +24,6 @@
 #include <cstdint>
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
 #include <intrin.h>
-#elif defined(__x86_64__) || defined(__i386__)
-#include <x86intrin.h>
 #endif
 
 namespace feathers::rack {
@@ -45,7 +43,8 @@ namespace feathers::rack {
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
 	return __rdtsc();
 #elif defined(__x86_64__) || defined(__i386__)
-	return __rdtsc();
+	// THE COMPILER'S OWN BUILTIN, NOT <x86intrin.h>: that header declares every x86 intrinsic and collides with SIMDe's native aliases where a build takes the SIMDe road (scripts/clang-preflight.sh compiles it on x86 too).
+	return __builtin_ia32_rdtsc();
 #elif defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
 	uint64_t v = 0;
 	asm volatile("mrs %0, cntvct_el0" : "=r"(v));

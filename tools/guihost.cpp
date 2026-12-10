@@ -737,6 +737,7 @@ int main(int argc, char** argv) {
 	bool holdOnly = false;
 	double readBack = 0.0;
 	const char* roundTripName = "Path"; // the control the scripted round trip moves and reads back
+	double roundTripExpect = 1.0; // what that control must read after the flush, or the write never landed; < 0 for "not checked"
 	// THE REQUESTED STATE, POSTED AND PHOTOGRAPHED, and then nothing else — see the note at --set.
 	if (!wanted.empty() || !seeds.empty()) {
 		EventList asked;
@@ -809,8 +810,30 @@ int main(int argc, char** argv) {
 		}
 		roundTripId = mix;
 		roundTripName = "Rack Mix";
+		roundTripExpect = -1.0; // its range is not known here
 		list.push(mix, 0.2);
 		list.push(gain, 0.0);
+	} else if (std::strcmp(gPlugin->desc->id, "com.owlet.feathers-chain") == 0) {
+		// THE CHAIN HAS NO PATH/RELIEF/LEVEL (ids 0x30/0x40/0x52 are not parameters of it, and posting them wrote nothing: the check
+		// read 0.000 and reported "DID NOT UPDATE" about a write that never happened). What its editor DRAWS from the host's
+		// parameters is the macro row, so the round trip moves Macro 1 to the top and Macro 2 to zero, found by name as above.
+		clap_id m1 = CLAP_INVALID_ID, m2 = CLAP_INVALID_ID;
+		for (uint32_t i = 0; i < params->count(gPlugin); ++i) {
+			clap_param_info info {};
+			if (params->get_info(gPlugin, i, &info) && std::strcmp(info.module, "Macros") == 0) {
+				m1 = std::strcmp(info.name, "Macro 1") == 0 ? info.id : m1;
+				m2 = std::strcmp(info.name, "Macro 2") == 0 ? info.id : m2;
+			}
+		}
+		if (m1 == CLAP_INVALID_ID || m2 == CLAP_INVALID_ID) {
+			std::printf("\nRESULT:   INCONCLUSIVE — the chain has no parameter named Macro 1 / Macro 2\n");
+			return 2;
+		}
+		roundTripId = m1;
+		roundTripName = "Macro 1";
+		roundTripExpect = 1.0;
+		list.push(m1, 1.0);
+		list.push(m2, 0.0);
 	} else {
 		list.push(0x0030, 1.0); // Path    -> maximum
 		list.push(0x0040, 1.0); // Relief  -> maximum
@@ -1035,6 +1058,19 @@ int main(int argc, char** argv) {
 		return 2;
 	}
 
+	if (roundTripExpect >= 0.0 && std::fabs(readBack - roundTripExpect) > 1e-3) {
+		// A WRITE THAT NEVER LANDED SAYS NOTHING ABOUT THE EDITOR. This verdict was once printed against the chain with ids it does not have.
+		std::printf("\nRESULT:   INCONCLUSIVE — %s reads %.3f after the flush, not %.3f: the host's write did not land, so there was nothing for the editor to show\n",
+		            roundTripName, readBack, roundTripExpect);
+		gui->destroy(gPlugin);
+		if (playSeconds > 0.0) {
+			gPlugin->stop_processing(gPlugin);
+			gPlugin->deactivate(gPlugin);
+		}
+		gPlugin->destroy(gPlugin);
+		entry->deinit();
+		return 2;
+	}
 	const bool updated = before != after;
 	std::printf("\nRESULT:   engine->editor %s without a resize\n",
 	            updated ? "UPDATED" : "DID NOT UPDATE");

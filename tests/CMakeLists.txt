@@ -510,6 +510,13 @@ target_link_libraries(test_wavetable_threads PRIVATE feathers-gui-bridge feather
 target_include_directories(test_wavetable_threads PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME wavetable-threads COMMAND test_wavetable_threads)
 
+# THE OSCILLATOR'S WAVETABLE KIND against the Wavetable device (holder and real synth), its keys and gates, its imported table's body.
+add_executable(test_wavetable_kind test_wavetable_kind.cpp)
+target_link_libraries(test_wavetable_kind PRIVATE feathers-gui-bridge feathers-synth feathers-rack feathers-fx feathers-warnings)
+target_include_directories(test_wavetable_kind PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+target_compile_options(test_wavetable_kind PRIVATE ${FEATHERS_FP_EXACT})
+add_test(NAME wavetable-kind COMMAND test_wavetable_kind)
+
 # THE COST OF A TABLE SLOT with Remove Fundamental off and on (run by hand, pinned to one core, on a quiet host).
 add_executable(bench_wavetable_fund bench_wavetable_fund.cpp)
 target_link_libraries(bench_wavetable_fund PRIVATE feathers-dsp feathers-warnings)

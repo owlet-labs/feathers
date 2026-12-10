@@ -24,6 +24,7 @@
 #include "dsp/fm_phase_warps.h"
 #include "dsp/wavetable.h"
 #include "dsp/wavetable_first_harmonic.h"
+#include "plugin/ui/fm_stack_depiction.h"
 #include "plugin/ui/mod_handle.h"
 #include "plugin/ui/notify_tray.h"
 #include "plugin/ui/tooltip.h"
@@ -54,6 +55,12 @@ public:
 	/// is flat under any warp); with Frame Normalize each frame is scaled by its levelling gain before the two are crossfaded.
 	/// THE SLOT'S TWO WARPS AS THE FIRST-HARMONIC FUNCTION READS THEM (type, amount, variation), for Remove Fundamental after a warp.
 	void setCycleWarps(const std::array<wavetable::CycleWarp, 2>& warps) noexcept { cycleWarps_ = warps; }
+	/// THE OSCILLATOR'S STACK (parts and detune in cents): faint copies of the current section either side of it, none for one part (`StackDepiction`).
+	void setStack(int parts, double detuneCents) noexcept {
+		stackParts_ = parts;
+		stackCents_ = detuneCents;
+	}
+	[[nodiscard]] size_t stackCopiesForTest() const { return StackDepiction::offsets(stackParts_, stackCents_).size(); }
 	void setSwitches(bool removeFundamental, bool normalize) noexcept { removeFund_ = removeFundamental; normalize_ = normalize; }
 	/// REPAINT IF THE TABLE, THE POSITION, A WARP OR THE MARK'S MODULATION MOVED since the last call; whether it did.
 	bool refresh();
@@ -109,6 +116,8 @@ private:
 	std::array<wavetable::CycleWarp, 2> cycleWarps_ {};
 	mutable wavetable::FirstHarmonicScratch scratch_; ///< the function's cosine and sine tables, built once, owned here so a draw allocates nothing (message thread only)
 	bool removeFund_ = false, normalize_ = false, drawnRemoveFund_ = false, drawnNormalize_ = false;
+	int stackParts_ = 1, drawnStackParts_ = 1;
+	double stackCents_ = 0.0, drawnStackCents_ = 0.0;
 	std::array<float, 8> drawn_ {};
 	std::function<std::shared_ptr<const TableSet>()> imported_;
 	mutable std::shared_ptr<const TableSet> keep_; ///< the imported set last shown, held so a draw reads a set a later import cannot free under it (message thread only)

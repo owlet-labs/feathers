@@ -236,9 +236,11 @@ bool FmTablePicture::refresh() {
 	const std::array<float, 8> now = signature();
 	const TableSet* table = shown();
 	const uint64_t serial = table != nullptr ? table->buildSerial() : 0; // an import swaps the table under the same choice
-	if (now == drawn_ && warps_ == drawnWarps_ && serial == drawnSerial_ && removeFund_ == drawnRemoveFund_ && normalize_ == drawnNormalize_) {
+	if (now == drawn_ && warps_ == drawnWarps_ && serial == drawnSerial_ && removeFund_ == drawnRemoveFund_ && normalize_ == drawnNormalize_ && stackParts_ == drawnStackParts_ && stackCents_ == drawnStackCents_) {
 		return false;
 	}
+	drawnStackParts_ = stackParts_;
+	drawnStackCents_ = stackCents_;
 	drawnRemoveFund_ = removeFund_;
 	drawnNormalize_ = normalize_;
 	drawnSerial_ = serial;
@@ -319,6 +321,19 @@ void FmTablePicture::draw(visage::Canvas& canvas) {
 				for (size_t i = 0; i < s.y.size(); ++i) {
 					const float y = yAt(i);
 					canvas.fill(left + step * static_cast<float>(i) - step * 0.5f, y, step + 0.5f, std::max(floorY - y, 0.0f));
+				}
+			}
+			// THE STACK'S PARTS: faint copies of the current section either side of it, the cycle read a little earlier and later.
+			if (s.kind == Kind::Current && s.y.size() > 2) {
+				const long period = static_cast<long>(s.y.size()) - 1;
+				canvas.setColor(withAlpha(kAccent, 0.22f));
+				for (const double offset : StackDepiction::offsets(stackParts_, stackCents_)) {
+					const long by = std::lround(offset * static_cast<double>(period));
+					const auto at = [&](long i) { return static_cast<size_t>((((i - by) % period) + period) % period); };
+					for (long i = 1; i <= period; ++i) {
+						canvas.segment(left + step * static_cast<float>(i - 1), baseY - amplitude * std::clamp(s.y[at(i - 1)], -1.0f, 1.0f), left + step * static_cast<float>(i),
+						               baseY - amplitude * std::clamp(s.y[at(i)], -1.0f, 1.0f), 1.0f, true);
+					}
 				}
 			}
 			float thickness = 1.0f;

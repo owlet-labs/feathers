@@ -486,6 +486,15 @@ bool FmSourceCard::updateContent() {
 		}
 		changed = true;
 	}
+	// THE STACK'S PARTS ARE DRAWN ON THE PICTURE (faint copies, none for one part).
+	{
+		const bool perNote = polyAt_ == npos || controlAt(polyAt_).value() >= 0.5; // with Poly off the voice plays one part, whatever the Stack box says
+		const int parts = stackAt_[0] != npos ? std::max(1, static_cast<int>(std::lround(host_.fieldAt(device_, stackAt_[0])))) : 1;
+		const double cents = stackAt_[1] != npos ? static_cast<double>(host_.fieldAt(device_, stackAt_[1])) : 0.0;
+		const int shown = perNote ? parts : 1;
+		picture_->setStack(shown, cents);
+		tablePicture_->setStack(shown, cents);
+	}
 	if (kindNow() == 3) {
 		tellTable();
 		tablePicture_->setWarps(pictureWarps());

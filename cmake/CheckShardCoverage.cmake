@@ -33,6 +33,8 @@ function(_list_cases OUT_VAR)
 	if(NOT _rc EQUAL 0)
 		message(FATAL_ERROR "${BINARY} --list-test-cases failed (${_rc}): ${_err}")
 	endif()
+	# A CASE NAME MAY HOLD A ';' (a doctest name is free text), and CMake would split it into two list items that two shards then both "contain". Mark the ';' before the lines become a list; the marked name is compared as it stands.
+	string(REPLACE ";" "<semicolon>" _out "${_out}")
 	string(REPLACE "\n" ";" _lines "${_out}")
 	set(_names "")
 	foreach(_line IN LISTS _lines)

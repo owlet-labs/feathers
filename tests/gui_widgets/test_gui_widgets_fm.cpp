@@ -640,7 +640,7 @@ TEST_CASE("fm stage: the Oscillator card has the standard head (name, on switch,
 	CHECK(f.stage.sourceForTest(0) == kNoInstance);
 }
 
-TEST_CASE("fm card: the Oscillator's stack is a row of three knobs under the pitch (Stack, Detune, Spread) that read the row's keys, grey with Poly off, and show only for Basic Shapes; Frame Normalize is a chip that reads its field") {
+TEST_CASE("fm card: the Oscillator's stack is one joined cell of three boxes under the pitch rows (Stack, Detune, Spread) that read the row's keys, grey with Poly off, and show only for Basic Shapes and Wavetable; the stereo gates follow Poly") {
 	FmFixture f;
 	feathers::ui::FmSourceCard* card = f.card(0);
 	for (size_t i = 0; i < 3; ++i) {
@@ -1425,7 +1425,7 @@ float polyOf(feathers::rack::RackBridge* lane, DeviceInstanceId id) { return lan
 
 } // namespace
 
-TEST_CASE("fm add menu: a lane with room for an oscillator leads with FM Oscillators, holding the Oscillator and the Wavetable, which are not listed again below; Harm stays under Oscillators") {
+TEST_CASE("fm add menu: a lane with room for an oscillator leads with FM Oscillators, holding the Oscillator (the Wavetable is one of its kinds, not a device to add), which is not listed again below; Harm stays under Oscillators") {
 	FmFixture f;
 	f.stage.selectSlotForTest(1);
 	f.stage.update();
@@ -2650,7 +2650,7 @@ TEST_CASE("fm card: in the rack the Oscillator's card holds the unit's 336 at it
 	CHECK(!card->warpAmountLiveForTest(0));
 }
 
-TEST_CASE("fm card: a capture of the Oscillator's card in the rack lane, 240 wide by the unit's 336, in the Wavetable and Basic Shapes kinds (FEATHERS_FM_CAPTURE_DIR names where; FEATHERS_FM_CAPTURE_SCALE the scale; unset, nothing is written)") {
+TEST_CASE("fm card: a capture of the Oscillator's card in the rack lane, 240 wide by the unit's 336, in the Wavetable and Basic Shapes kinds (FEATHERS_FM_CAPTURE_DIR names where and FEATHERS_FM_CAPTURE_SCALE how large, and with no directory nothing is written)") {
 	const char* dir = std::getenv("FEATHERS_FM_CAPTURE_DIR");
 	if (dir == nullptr || *dir == 0) {
 		return;

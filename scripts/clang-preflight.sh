@@ -259,15 +259,34 @@ out=$(cat "$tmp/scan.out" \
 
 # THE STRUCTURAL GUARD. clang emits its unused-function, unused-const-variable and the other end-of-unit diagnostics only for a translation unit that compiled WITHOUT errors, so a unit with any error in its RAW output
 # (before the filtering above, which hides the clang-15-on-libstdc++ system-header class) has had those checks switched off, and "clean" about it would be false. Counted over both passes, whatever the error.
-bad_tus=$(grep -l "error:" "$tmp"/outs/* 2>/dev/null | wc -l)
+# EVERY ERROR LINE IN EVERY UNIT IS CLASSIFIED. One class is a KNOWN, NAMED EXCEPTION, counted and printed on every run: clang-15 rejects a lambda that captures a C++20 structured binding ("reference to local binding 'x' declared in
+# enclosing function 'F'" / "... enclosing lambda expression"); clang 16+ and Apple's clang accept it, and it cannot be switched off, so those units have unused-* checks off and the line says how many. A unit with that error AND any
+# other error is not in the exception: it fails. Any other error in any unit fails.
+python3 - "$tmp/outs" "$root" "$tmp/classes" <<'CLASSIFY'
+import io, os, re, sys
+outs, root, dest = sys.argv[1], sys.argv[2].rstrip('/') + '/', sys.argv[3]
+known_re = re.compile(r"error: reference to local binding '[A-Za-z_][A-Za-z0-9_]*' declared in enclosing (?:function '[^']*'|lambda expression)(?:  \[pin forced off[^\]]*\])?$")
+known, other, first = [], [], ''
+for name in sorted(os.listdir(outs)):
+	text = io.open(os.path.join(outs, name), encoding='utf-8', errors='replace').read().split('\n')
+	tu = next((l[5:] for l in text if l.startswith('@@TU ')), name)
+	errs = [l for l in text if 'error:' in l]
+	if not errs:
+		continue
+	if all(known_re.search(l) for l in errs):
+		known.append(tu)
+	else:
+		other.append(tu)
+		if not first:
+			first = next(l for l in errs if not known_re.search(l))
+short = lambda xs: ', '.join(x.replace(root, '') for x in xs[:3]) or '-'
+io.open(dest, 'w', encoding='utf-8').write('\n'.join([str(len(known)), str(len(other)), short(known), short(other), first[:300] or '-']) + '\n')
+CLASSIFY
+{ read -r n_known; read -r n_other; IFS= read -r known_names; IFS= read -r other_names; IFS= read -r first_other; } < "$tmp/classes"
+echo "clang-preflight: $n_known TU(s) hit the known clang-15 lambda-capture error: unused-* NOT checked there ($known_names)"
 guard_line=""
-if (( bad_tus > 0 )); then
-	names=$(grep -l "error:" "$tmp"/outs/* | head -3 | while read -r o; do sed -n 's/^@@TU //p' "$o" | head -1; done | sed "s|^$root/||" | paste -sd, - | sed 's/,/, /g')
-	first=$(grep -l "error:" "$tmp"/outs/* | head -1 | xargs grep -m1 "error:" | cut -c1-240)
-	# WHICH KIND, so the cause is findable without a rerun: the clang-15-on-libstdc++ classes this host knows, and anything else.
-	n_simde=$(grep -l "error: redefinition of 'simde_" "$tmp"/outs/* | wc -l)
-	n_bind=$(grep -l "reference to local binding" "$tmp"/outs/* | wc -l)
-	guard_line="clang-preflight: $bad_tus TU(s) had compile errors: unused-* diagnostics were NOT checked there ($names); first error: $first [of those: $n_simde with a SIMDe-versus-x86intrin redefinition, $n_bind with a structured binding captured by a lambda]"
+if (( n_other > 0 )); then
+	guard_line="clang-preflight: $n_other TU(s) had compile errors: unused-* diagnostics were NOT checked there ($other_names); first error: $first_other"
 fi
 
 if [[ -n $out ]]; then

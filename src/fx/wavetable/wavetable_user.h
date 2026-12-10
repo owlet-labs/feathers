@@ -93,6 +93,12 @@ private:
 	Data* mirror_ = nullptr; // the message thread's
 };
 
+/// WHAT A DEVICE INSTANCE HOLDS TO CARRY AN IMPORTED TABLE: the slot, as the FIRST base of the instance's state, so the editor's API below (which takes the device's own storage) serves every device that derives from it
+/// (the Wavetable device and the Oscillator's Wavetable kind) with one body.
+struct UserHolder {
+	UserSlot user;
+};
+
 // THE EDITOR'S API, all on the MESSAGE THREAD, all taking the device's own storage (a lane device's `Slot::storage`). A refusal leaves the current table as it was.
 
 /// Import a WAV file. The size is checked before the file is read and before anything is decoded.

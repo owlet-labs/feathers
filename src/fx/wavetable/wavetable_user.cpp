@@ -16,7 +16,8 @@
  */
 
 #include "device/utf8_path.h"
-#include "fx/wavetable/wavetable_ops.h"
+#include "fx/wavetable/wavetable_types.h"
+#include "fx/wavetable/wavetable_user.h"
 
 #include "dr_wav.h"
 
@@ -27,6 +28,12 @@
 #include <iterator>
 
 namespace feathers::fx::wavetable {
+
+namespace {
+// THE DEVICE'S STORAGE IS A `UserHolder` AT ITS START (the Wavetable's state and the Oscillator's both derive from it as their first base).
+UserHolder& holderOf(void* storage) { return *static_cast<UserHolder*>(storage); }
+const UserHolder& holderOf(const void* storage) { return *static_cast<const UserHolder*>(storage); }
+} // namespace
 
 namespace {
 
@@ -133,7 +140,7 @@ UserSlot::Data* dataFrom(std::vector<float>&& source, int frames, const char* na
 	return d;
 }
 
-ImportResult importConditioned(OpsWavetable& ops, const float* frames, int n, const char* name, bool tookLeft) {
+ImportResult importConditioned(UserHolder& ops, const float* frames, int n, const char* name, bool tookLeft) {
 	if (frames == nullptr || n < 1 || n > kUserMaxFrames) {
 		return refuse(n > kUserMaxFrames ? std::to_string(n) + " frames is more than the " + std::to_string(kUserMaxFrames) + " a table can hold" : "there are no frames to import");
 	}
@@ -223,11 +230,11 @@ void UserSlot::adopt() noexcept {
 // THE EDITOR'S API.
 
 ImportResult importFrames(void* storage, const float* frames, int n, const char* name) {
-	return importConditioned(opsOf(storage), frames, n, name != nullptr ? name : "", false);
+	return importConditioned(holderOf(storage), frames, n, name != nullptr ? name : "", false);
 }
 
 ImportResult importWavBytes(void* storage, const uint8_t* data, size_t bytes, const char* name) {
-	OpsWavetable& ops = opsOf(storage);
+	UserHolder& ops = holderOf(storage);
 	if (data == nullptr || bytes == 0) {
 		return refuse("the file is empty");
 	}
@@ -309,17 +316,17 @@ ImportResult importFile(void* storage, const char* path) {
 }
 
 const char* importedName(const void* storage) {
-	const UserSlot::Data* d = opsOf(storage).user.current();
+	const UserSlot::Data* d = holderOf(storage).user.current();
 	return d != nullptr && d->set != nullptr ? d->name.data() : "";
 }
 
 bool hasImported(const void* storage) {
-	const UserSlot::Data* d = opsOf(storage).user.current();
+	const UserSlot::Data* d = holderOf(storage).user.current();
 	return d != nullptr && d->set != nullptr;
 }
 
 void clearImported(void* storage) {
-	OpsWavetable& ops = opsOf(storage);
+	UserHolder& ops = holderOf(storage);
 	if (!hasImported(storage)) {
 		ops.user.refusal.clear();
 		return;
@@ -332,37 +339,37 @@ std::string unavailableReason(const void* storage) {
 	if (hasImported(storage)) {
 		return {};
 	}
-	const std::string& why = opsOf(storage).user.refusal;
+	const std::string& why = holderOf(storage).user.refusal;
 	return why.empty() ? "No table has been imported: import a WAV file of 2048-sample frames." : why;
 }
 
 std::string positionReason(const void* storage, int table) {
-	if (table == kImportedTable && hasImported(storage) && opsOf(storage).user.current()->frames == 1) {
+	if (table == kImportedTable && hasImported(storage) && holderOf(storage).user.current()->frames == 1) {
 		return "The imported table has one frame, so Position does nothing.";
 	}
 	return {};
 }
 
-void adoptPending(void* storage) noexcept { opsOf(storage).user.adopt(); }
+void adoptPending(void* storage) noexcept { holderOf(storage).user.adopt(); }
 
-const TableSet* adoptedTable(const void* storage) noexcept { return opsOf(storage).user.running(); }
+const TableSet* adoptedTable(const void* storage) noexcept { return holderOf(storage).user.running(); }
 
 const TableSet* importedSet(const void* storage) {
-	const UserSlot::Data* d = opsOf(storage).user.current();
+	const UserSlot::Data* d = holderOf(storage).user.current();
 	return d != nullptr ? d->set.get() : nullptr;
 }
 
 std::shared_ptr<const TableSet> importedSetHeld(const void* storage) {
-	const UserSlot::Data* d = opsOf(storage).user.current();
+	const UserSlot::Data* d = holderOf(storage).user.current();
 	return d != nullptr ? d->set : nullptr;
 }
 
 const std::vector<float>* importedSourceForTest(const void* storage) {
-	const UserSlot::Data* d = opsOf(storage).user.current();
+	const UserSlot::Data* d = holderOf(storage).user.current();
 	return d != nullptr && d->set != nullptr ? &d->source : nullptr;
 }
 const TableSet* importedSetForTest(const void* storage) {
-	const UserSlot::Data* d = opsOf(storage).user.current();
+	const UserSlot::Data* d = holderOf(storage).user.current();
 	return d != nullptr ? d->set.get() : nullptr;
 }
 long wavDecodesForTest() noexcept { return gDecodes.load(std::memory_order_relaxed); }
@@ -373,7 +380,7 @@ long wavDecodesForTest() noexcept { return gDecodes.load(std::memory_order_relax
 const device::BodyOps kBodyOps {
     .saveState =
         [](const void* storage, const device::ByteSink& sink) {
-	        const UserSlot::Data* d = opsOf(storage).user.current();
+	        const UserSlot::Data* d = holderOf(storage).user.current();
 	        if (d == nullptr || d->set == nullptr) {
 		        return true; // no table: no body
 	        }
@@ -395,7 +402,7 @@ const device::BodyOps kBodyOps {
         },
     .loadState =
         [](void* storage, const uint8_t* data, size_t bytes) {
-	        OpsWavetable& ops = opsOf(storage);
+	        UserHolder& ops = holderOf(storage);
 	        const auto refused = [&](const char* why) {
 		        ops.user.refusal = std::string("The saved table could not be read: ") + why + ".";
 		        return false;

@@ -73,12 +73,9 @@ enum class Param : int {
 };
 
 inline constexpr const char* kOffOnNames[] = { "Off", "On" };
-/// THE TABLE CHOICE: the sixteen built-ins, then the table the user imported (stored by label, so the built-ins keep their places and a patch names its table).
-inline constexpr int kImportedTable = ::feathers::wavetable::kBuiltinCount;
-inline constexpr const char* kTableNames[kImportedTable + 1] = {
-	"Shapes", "Harmonic Build-up", "Spectral Tilt", "Odd-Even", "Pulse Width", "Sync Sweep", "FM Index", "FM Ratio",
-	"Formant Sweep", "Vowels", "Comb", "Fold", "Clip", "Partial Pairs", "Random Spectra", "Sub to Air", "Imported",
-};
+/// THE TABLE CHOICE: the Oscillator's (its Wavetable kind reads the same sixteen built-ins and the imported one).
+inline constexpr int kImportedTable = fmsource::kImportedTable;
+inline constexpr const auto& kTableNames = fmsource::kTableNames;
 inline constexpr double kCoarseMaxSemitones = 48.0;
 inline constexpr double kFineMaxCents = 100.0;
 inline constexpr double kPitchOctMax = 4.0;

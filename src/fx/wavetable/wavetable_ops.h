@@ -24,7 +24,7 @@ namespace feathers::fx::wavetable {
 
 /// THE DEVICE INSTANCE (shared by the render road in wavetable.cpp and the import and body roads in wavetable_user.cpp). The user table lives in the MAIN instance only; per-voice instances never
 /// hold one (the FM holder reads the main storage), so outside an FM lane "Imported" is silent.
-struct OpsWavetable {
+struct OpsWavetable : UserHolder {
 	Settings state {};
 	fmsource::GroupedVoice voice;
 	double sampleRate = 48000.0;
@@ -33,7 +33,6 @@ struct OpsWavetable {
 	size_t voiceSlot = 0;
 	bool startPending = true;
 	bool slaved = false;
-	UserSlot user;
 
 	[[nodiscard]] fmx::Controls controlsOf() const {
 		fmx::Controls c;

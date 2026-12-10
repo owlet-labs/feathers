@@ -499,6 +499,8 @@ struct Road {
 	/// THE STRIP'S ENVELOPE ROUTED TO LANE A'S STACK CONTROL: 0 none, 1 Detune, 2 Spread, at `routeAmount`.
 	int routeTo = 0;
 	float routeAmount = 0.0f;
+	std::vector<std::pair<int, double>> voiceCountAt; // the Voice Count setting moved at host frames (a multiple of `block`)
+	std::function<void(feathers::Synth&, int)> perBlock; // called after each render block with the host frame of the block's start
 };
 
 struct Heard {
@@ -507,6 +509,7 @@ struct Heard {
 	std::vector<char> stereoChunk; // the synth's chunk choice after each render call (the last chunk of the call)
 	long allocs = 0;
 	int fmParts = 0; // the parts a note cost the FM engine at the end of the render
+	std::vector<int> sounding, cost; // after each render call: the voices sounding, and what the live voices cost (the sum the note budget keeps within its limit)
 };
 
 Heard throughTheSynth(const Road& road) {
@@ -797,6 +800,11 @@ Heard throughTheSynth(const Road& road) {
 					inner->drain();
 				}
 			}
+			for (const auto& [when, count] : road.voiceCountAt) {
+				if (when == frame) {
+					params.setBase(static_cast<clap_id>(ParamId::VoiceCount), count);
+				}
+			}
 			for (const auto& [when, key] : road.noteAt) {
 				if (when == frame) {
 					live.noteOn(0, static_cast<int16_t>(key), key, 1.0);
@@ -808,6 +816,11 @@ Heard throughTheSynth(const Road& road) {
 			gAudio = false;
 			out.allocs += gAudioAllocs.load() - before;
 			out.stereoChunk.push_back(live.lastChunkStereoForTest() ? 1 : 0);
+			out.sounding.push_back(live.soundingVoiceCount());
+			out.cost.push_back(live.liveCostForTest());
+			if (road.perBlock) {
+				road.perBlock(live, frame);
+			}
 			out.left.insert(out.left.end(), l.begin(), l.begin() + n);
 			out.right.insert(out.right.end(), r.begin(), r.begin() + n);
 		}
@@ -2625,10 +2638,11 @@ namespace {
 /// SIXTEEN HELD NOTES THROUGH LANES WITH THESE COUNTS: how many sound at the end, and how many of the sixteen fundamentals are heard.
 int soundingAt(const std::array<int, 4>& counts, const std::array<bool, 4>& poly = { true, true, true, true }, int* heard = nullptr) {
 	Road r;
-	r.held = 24000;
+	r.held = 24576;
 	r.released = 0;
+	r.notes.clear();
 	for (int k = 0; k < 16; ++k) {
-		r.notes.push_back(40 + 2 * k);
+		r.noteAt.push_back({ 256, 40 + 2 * k }); // after a block that lets the lanes' Counts land
 	}
 	for (size_t i = 0; i < 4; ++i) {
 		r.stackLane[i].set = true;
@@ -2696,37 +2710,6 @@ TEST_CASE("fm stack: Count 1 with Detune and Spread set is bit-identical to a pa
 	CHECK(maxDiff(a.left, b.left) == 0.0);
 	CHECK(maxDiff(a.right, b.right) == 0.0);
 	CHECK(b.allocs == 0);
-}
-
-TEST_CASE("fm stack: raising a lane's Count from 1 to 8 with sixteen notes held lowers the note limit under them: the sounding notes fall to the new limit by the steal's own fade, with no click beyond it and no allocation") {
-	Road r;
-	r.held = 49152;
-	r.released = 0;
-	for (int k = 0; k < 16; ++k) {
-		r.notes.push_back(40 + 2 * k);
-	}
-	for (size_t i = 0; i < 4; ++i) {
-		r.stackLane[i].set = true;
-		r.stackLane[i].level = 0.25f;
-	}
-	r.stackAt = { { 24576, 0, 8, 10.0f, 0.0f } };
-	r.countFrom = 24576;
-	int sounding = -1;
-	r.sounding = &sounding;
-	const Heard h = throughTheSynth(r);
-	CHECK(sounding == 8); // 96 / (8 + 1 + 1 + 1) = 8: the steal took the excess
-	CHECK(h.allocs == 0);
-	// NO CLICK BEYOND THE STEAL'S OWN FADE: the largest step after the change is within a bound of the largest step the steady sixteen made before it (a stolen note is faded, not cut).
-	const double before = maxStep(h.left, 12288, 24576);
-	const double after = maxStep(h.left, 24576, 49152);
-	CAPTURE(before);
-	CAPTURE(after);
-	REQUIRE(before > 0.0);
-	CHECK(after <= 1.5 * before);
-	// AND THE NOTES THAT WENT ARE GONE: the energy at the first (lowest) notes' fundamentals fell, the top ones stayed.
-	const auto e = [&](int key, size_t from) { return toneEnergy(h.left, from, 8192, keyHz(key)); };
-	CHECK(e(40, 40960) < 0.01 * e(40, 16384));
-	CHECK(e(70, 40960) > 0.1 * e(70, 16384));
 }
 
 //------------------------------------------------------------------------------------------------//
@@ -2999,6 +2982,71 @@ void checkEarsByValue(const char* what, const Road& routed, const Road& left, co
 
 } // namespace
 
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// MEASUREMENT (prints, asserts little): what happens to sixteen held notes when a lane's Count is raised and the FM note limit falls.
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+struct StealRun {
+	Heard heard;
+	std::vector<int> alive, stealing, sounding; // per block: voices not Idle, in the Stealing stage, and sounding
+	std::vector<int> evaluations; // per block: sum over live voices of the parts each runs (held voices keep their count)
+	std::vector<std::vector<int>> keysAlive; // per block: the keys of voices that are neither Idle nor Stealing
+};
+
+StealRun stealRun(int lanes, int toCount, bool change, int block = 64) {
+	Road r;
+	r.block = block;
+	r.held = 49152;
+	r.released = 0;
+	for (int k = 15; k >= 0; --k) {
+		r.notes.push_back(40 + 2 * k); // descending: the OLDEST is the highest key, the lowest key is the newest
+	}
+	for (size_t i = 0; i < 4; ++i) {
+		r.stackLane[i].set = true;
+		r.stackLane[i].level = 0.25f;
+	}
+	if (change) {
+		for (int i = 0; i < lanes; ++i) {
+			r.stackAt.push_back({ 16384, static_cast<size_t>(i), toCount, 10.0f, 0.0f });
+		}
+	}
+	StealRun out;
+	r.perBlock = [&](feathers::Synth& synth, int) {
+		int alive = 0, stealing = 0;
+		std::vector<int> keys;
+		for (int v = 0; v < feathers::kVoiceSlots; ++v) {
+			const auto stage = synth.voiceStageForTest(v);
+			if (stage != feathers::Voice::Stage::Idle) {
+				++alive;
+			}
+			if (stage == feathers::Voice::Stage::Stealing) {
+				++stealing;
+			}
+			else if (stage != feathers::Voice::Stage::Idle) {
+				keys.push_back(synth.voiceKeyForTest(v));
+			}
+		}
+		out.alive.push_back(alive);
+		out.stealing.push_back(stealing);
+		out.sounding.push_back(synth.soundingVoiceCount());
+		out.keysAlive.push_back(keys);
+	};
+	out.heard = throughTheSynth(r);
+	return out;
+}
+
+double rmsDb(const std::vector<float>& x, size_t from, size_t n) {
+	double s = 0.0;
+	for (size_t i = from; i < from + n && i < x.size(); ++i) {
+		s += static_cast<double>(x[i]) * static_cast<double>(x[i]);
+	}
+	return 10.0 * std::log10(s / static_cast<double>(n) + 1.0e-20);
+}
+
+} // namespace
+
 TEST_CASE("stereo re-render: a stereo route into the Wavetable's Position gives each ear the render at its own Position, and the lane that takes it by PM hears the left ear's in the left and the right's in the right (Width 0)") {
 	const auto [l, r] = earValues(wtDesc(fx::wavetable::Param::Position), 0.5f, 0.3f);
 	REQUIRE(l > r);
@@ -3175,4 +3223,330 @@ TEST_CASE("stereo re-render: a stereo route into a PM warp's Amount gives one de
 	CHECK(countTrue(h.stereoChunk, 0, h.stereoChunk.size()) == 0u); // no stereo chunk asked for what cannot be played
 	CHECK(h.fmParts == plain.fmParts); // and no lane doubled
 	CHECK(h.allocs == 0);
+}
+
+TEST_CASE("MEASURE fm steal: sixteen held notes, a lane's Count raised from 1 (to 8 on lane A: limit 16 -> 8; to 8 on all four: limit 16 -> 3)") {
+	const int blocks64 = 64;
+	for (const int lanes : { 1, 4 }) {
+		const char* label = lanes == 1 ? "lane A to 8 (limit 8)" : "all four to 8 (limit 3)";
+		const StealRun on = stealRun(lanes, 8, true);
+		const StealRun off = stealRun(lanes, 8, false);
+		const size_t at = 16384 / static_cast<size_t>(blocks64);
+		MESSAGE("== " << label);
+		// WHEN AND HOW MANY: per block from the change.
+		std::string line;
+		for (size_t b = at - 1; b < at + 14 && b < on.alive.size(); ++b) {
+			line += "[b" + std::to_string(static_cast<int>(b) - static_cast<int>(at)) + " sounding " + std::to_string(on.sounding[b]) + " stealing " + std::to_string(on.stealing[b]) + " alive " + std::to_string(on.alive[b]) + "] ";
+		}
+		MESSAGE(line);
+		// WHICH: keys alive at the end against the held ones (descending order of strike: 70 first).
+		std::string kept, gone;
+		const std::vector<int>& end = on.keysAlive.back();
+		for (int k = 0; k < 16; ++k) {
+			const int key = 40 + 2 * k;
+			(std::find(end.begin(), end.end(), key) != end.end() ? kept : gone) += std::to_string(key) + " ";
+		}
+		MESSAGE("kept: " << kept << " | stolen: " << gone);
+		// THE OUTPUT AROUND THE EVENT: the largest step, and the 5 ms level (240 samples) before and in the 5 ms windows after, in dB.
+		const size_t ev = 16384;
+		const double stepBefore = maxStep(on.heard.left, ev - 8192, ev);
+		const double stepAfter = maxStep(on.heard.left, ev, ev + 4096);
+		const double stepControl = maxStep(off.heard.left, ev, ev + 4096);
+		MESSAGE("largest step before " << stepBefore << ", after " << stepAfter << " (same span with no change: " << stepControl << "), peak before " << peakOf(on.heard.left, ev - 8192, ev) << " after " << peakOf(on.heard.left, ev, ev + 4096));
+		std::string levels;
+		for (int w = -2; w < 8; ++w) {
+			levels += std::to_string(rmsDb(on.heard.left, static_cast<size_t>(static_cast<int>(ev) + w * 240), 240)) + " ";
+		}
+		MESSAGE("RMS dB per 5 ms window from -10 ms: " << levels);
+		double worstJump = 0.0;
+		for (int w = 0; w < 40; ++w) {
+			worstJump = std::max(worstJump, std::abs(rmsDb(on.heard.left, ev + static_cast<size_t>(w) * 240, 240) - rmsDb(on.heard.left, ev + static_cast<size_t>(w - 1) * 240, 240)));
+		}
+		double controlJump = 0.0;
+		for (int w = 0; w < 40; ++w) {
+			controlJump = std::max(controlJump, std::abs(rmsDb(off.heard.left, ev + static_cast<size_t>(w) * 240, 240) - rmsDb(off.heard.left, ev + static_cast<size_t>(w - 1) * 240, 240)));
+		}
+		MESSAGE("largest 5 ms level change in the 200 ms after: " << worstJump << " dB (the same span with no change, beating alone: " << controlJump << " dB); level 100 ms before " << rmsDb(on.heard.left, ev - 4800, 4800) << " dB, 100 ms after " << rmsDb(on.heard.left, ev + 4800, 4800) << " dB");
+		// ARE THE REMAINING VOICES DISTURBED: the difference from the same run with no change, at each kept and each stolen fundamental, after the fades.
+		std::vector<float> diff(on.heard.left.size());
+		for (size_t i = 0; i < diff.size() && i < off.heard.left.size(); ++i) {
+			diff[i] = on.heard.left[i] - off.heard.left[i];
+		}
+		double keptDiff = 0.0, keptSig = 0.0, goneDiff = 0.0, goneSig = 0.0;
+		for (int k = 0; k < 16; ++k) {
+			const int key = 40 + 2 * k;
+			const double d = toneEnergy(diff, 20480, 16384, keyHz(key)), sg = toneEnergy(off.heard.left, 20480, 16384, keyHz(key));
+			if (std::find(end.begin(), end.end(), key) != end.end()) {
+				keptDiff = std::max(keptDiff, d / sg);
+				keptSig += sg;
+			}
+			else {
+				goneDiff = std::max(goneDiff, d / sg);
+				goneSig += sg;
+			}
+		}
+		MESSAGE("difference from no-change run, relative energy at kept fundamentals (worst) " << keptDiff << ", at stolen ones " << goneDiff);
+		// CPU: evaluations a block = voices alive x the parts each runs (held notes keep their old count, so 4 lanes x 1 part each, the stealing ones included).
+		MESSAGE("evaluations just before: " << on.alive[at - 1] * 4 << ", at the first block after: " << on.alive[at] * 4 << ", peak over the run: " << *std::max_element(on.alive.begin(), on.alive.end()) * 4 << " (budget 96)");
+	}
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// THE LIVE-COST BUDGET: a note is admitted against what the sounding voices cost (each at the cost its own note started with), a Count change alone steals nothing, and a falling Voice Count gives voices up 10 ms apart.
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+struct AdmitRun {
+	Heard heard;
+	std::vector<int> cost; // per block: the live voices' cost sum
+	std::vector<std::vector<int>> keys; // per block: the keys of the voices that are neither Idle nor Stealing
+	std::vector<int> stealing;
+	std::vector<int> managed;
+};
+
+/// SIXTEEN HELD NOTES (struck at frame 256, the highest key first, so the oldest is the highest), the lanes' Counts changed at frame 24576, then `later` notes one every 2048 frames.
+AdmitRun admitRun(const std::array<int, 4>& before, const std::array<int, 4>& after, bool changeCounts, const std::vector<int>& later, int frames = 49152) {
+	Road r;
+	r.block = 64;
+	r.held = frames;
+	r.released = 0;
+	r.notes.clear();
+	for (int k = 15; k >= 0; --k) {
+		r.noteAt.push_back({ 256, 40 + 2 * k });
+	}
+	for (size_t i = 0; i < 4; ++i) {
+		r.stackLane[i].set = true;
+		r.stackLane[i].count = before[i];
+		r.stackLane[i].level = 0.25f;
+		if (changeCounts && after[i] != before[i]) {
+			r.stackAt.push_back({ 24576, i, after[i], 10.0f, 0.0f });
+		}
+	}
+	for (size_t n = 0; n < later.size(); ++n) {
+		r.noteAt.push_back({ 32768 + 2048 * static_cast<int>(n), later[n] });
+	}
+	r.countFrom = 24576;
+	AdmitRun out;
+	r.perBlock = [&](feathers::Synth& synth, int) {
+		std::vector<int> keys;
+		int stealing = 0;
+		for (int v = 0; v < feathers::kVoiceSlots; ++v) {
+			const auto stage = synth.voiceStageForTest(v);
+			if (stage == feathers::Voice::Stage::Stealing) {
+				++stealing;
+			}
+			else if (stage != feathers::Voice::Stage::Idle) {
+				keys.push_back(synth.voiceKeyForTest(v));
+			}
+		}
+		std::sort(keys.begin(), keys.end());
+		out.cost.push_back(synth.liveCostForTest());
+		out.keys.push_back(keys);
+		out.stealing.push_back(stealing);
+		out.managed.push_back(synth.managedVoiceCount());
+	};
+	out.heard = throughTheSynth(r);
+	return out;
+}
+
+/// THE RULE, RESTATED: the notes sounding after each new note, oldest first, when a note of cost `p` is admitted against `budget` with at most `voices` voices.
+std::vector<int> admitModel(std::vector<std::pair<int, int>>& live, int key, int p, int budget, int voices) {
+	const auto sum = [&] {
+		int s = 0;
+		for (const auto& v : live) {
+			s += v.second;
+		}
+		return s;
+	};
+	while (!live.empty() && sum() + p > budget) {
+		live.erase(live.begin());
+	}
+	while (static_cast<int>(live.size()) + 1 > voices) {
+		live.erase(live.begin());
+	}
+	live.push_back({ key, p });
+	std::vector<int> keys;
+	for (const auto& v : live) {
+		keys.push_back(v.first);
+	}
+	std::sort(keys.begin(), keys.end());
+	return keys;
+}
+
+} // namespace
+
+TEST_CASE("fm budget: a Count raised from 1 to 8 on lane A under sixteen held notes steals nothing: all sixteen sound, the same keys, the held notes' own sound, the cost sum stays 64, nothing allocates") {
+	const AdmitRun on = admitRun({ 1, 1, 1, 1 }, { 8, 1, 1, 1 }, true, {});
+	const AdmitRun off = admitRun({ 1, 1, 1, 1 }, { 8, 1, 1, 1 }, false, {});
+	std::vector<int> all;
+	for (int k = 0; k < 16; ++k) {
+		all.push_back(40 + 2 * k);
+	}
+	const size_t at = 24576 / 64;
+	for (size_t b = at - 2; b < on.keys.size(); ++b) {
+		CAPTURE(b);
+		CHECK(on.keys[b] == all);
+		CHECK(on.stealing[b] == 0);
+		CHECK(on.cost[b] == 64);
+	}
+	CHECK(on.heard.allocs == 0);
+	// THE HELD NOTES ARE UNTOUCHED: the difference from the run with no change, relative to the signal, at every fundamental over the second after the change.
+	std::vector<float> diff(on.heard.left.size());
+	for (size_t i = 0; i < diff.size(); ++i) {
+		diff[i] = on.heard.left[i] - off.heard.left[i];
+	}
+	double worst = 0.0;
+	for (int k = 0; k < 16; ++k) {
+		worst = std::max(worst, toneEnergy(diff, 28672, 16384, keyHz(40 + 2 * k)) / toneEnergy(off.heard.left, 28672, 16384, keyHz(40 + 2 * k)));
+	}
+	CAPTURE(worst);
+	CHECK(worst < 1.0e-6);
+	CHECK(maxDiff(on.heard.left, off.heard.left) == 0.0); // not a sample moved
+}
+
+TEST_CASE("fm budget: new notes after a Count raise are admitted one by one against the live sum: the sum is never over 96 in any block, and the notes sounding after each are the rule's, the oldest going first (lane A at 8, then all four at 8)") {
+	for (const bool allFour : { false, true }) {
+		CAPTURE(allFour);
+		const std::array<int, 4> after = allFour ? std::array<int, 4> { 8, 8, 8, 8 } : std::array<int, 4> { 8, 1, 1, 1 };
+		const int p = allFour ? 32 : 11;
+		const std::vector<int> later = { 41, 43, 45, 47, 49, 51, 53 };
+		const AdmitRun run = admitRun({ 1, 1, 1, 1 }, after, true, later);
+		for (size_t b = 0; b < run.cost.size(); ++b) {
+			CAPTURE(b);
+			CHECK(run.cost[b] <= 96);
+		}
+		std::vector<std::pair<int, int>> live;
+		for (int k = 15; k >= 0; --k) {
+			live.push_back({ 40 + 2 * k, 4 });
+		}
+		for (size_t n = 0; n < later.size(); ++n) {
+			const std::vector<int> want = admitModel(live, later[n], p, 96, 16);
+			const size_t block = static_cast<size_t>(32768 + 2048 * static_cast<int>(n) + 2048 - 64) / 64; // just before the next note
+			CAPTURE(n);
+			CAPTURE(later[n]);
+			CHECK(run.keys[block] == want);
+		}
+		CHECK(run.heard.allocs == 0);
+	}
+}
+
+TEST_CASE("fm budget: a Count lowered under held notes steals nothing and the notes after it cost less: five held at Count 4 (7 each), lane A to 1, then notes of cost 4") {
+	Road r;
+	r.block = 64;
+	r.held = 40960;
+	r.released = 0;
+	r.notes.clear();
+	for (int k = 0; k < 5; ++k) {
+		r.noteAt.push_back({ 256, 50 + 2 * k });
+	}
+	for (size_t i = 0; i < 4; ++i) {
+		r.stackLane[i].set = true;
+		r.stackLane[i].count = i == 0 ? 4 : 1;
+		r.stackLane[i].level = 0.25f;
+	}
+	r.stackAt = { { 16384, 0, 1, 10.0f, 0.0f } };
+	r.noteAt.push_back({ 24576, 71 });
+	std::vector<int> cost;
+	std::vector<int> managed;
+	r.perBlock = [&](feathers::Synth& synth, int) {
+		cost.push_back(synth.liveCostForTest());
+		managed.push_back(synth.managedVoiceCount());
+	};
+	const Heard h = throughTheSynth(r);
+	CHECK(h.allocs == 0);
+	CHECK(cost[16000 / 64] == 5 * 7);
+	CHECK(cost[24000 / 64] == 5 * 7); // nothing stolen by the change
+	CHECK(managed[24000 / 64] == 5);
+	CHECK(cost[32000 / 64] == 5 * 7 + 4); // the new note costs the lowered count
+}
+
+TEST_CASE("fm budget: the Voice Count lowered from 16 to 8 under sixteen held notes gives voices up one per 10 ms, the first at once, eight in about 80 ms, and the output steps stay within the chord's own") {
+	Road r;
+	r.block = 64;
+	r.held = 32768;
+	r.released = 0;
+	r.notes.clear();
+	for (int k = 15; k >= 0; --k) {
+		r.noteAt.push_back({ 256, 40 + 2 * k });
+	}
+	for (size_t i = 0; i < 4; ++i) {
+		r.stackLane[i].set = true;
+		r.stackLane[i].level = 0.25f;
+	}
+	r.voiceCountAt = { { 12288, 8.0 } };
+	r.countFrom = 12288;
+	std::vector<int> managed;
+	r.perBlock = [&](feathers::Synth& synth, int) { managed.push_back(synth.managedVoiceCount()); };
+	const Heard h = throughTheSynth(r);
+	CHECK(h.allocs == 0);
+	std::vector<size_t> drops;
+	for (size_t b = 12288 / 64; b < managed.size(); ++b) {
+		for (int k = managed[b - 1] - managed[b]; k > 0; --k) {
+			drops.push_back(b);
+		}
+	}
+	REQUIRE(drops.size() == 8);
+	CHECK(managed.back() == 8);
+	CHECK(drops[0] <= 12288 / 64 + 2); // the first at once
+	for (size_t i = 1; i < drops.size(); ++i) {
+		const double ms = static_cast<double>(drops[i] - drops[i - 1]) * 64.0 / 48.0;
+		CAPTURE(i);
+		CAPTURE(ms);
+		CHECK(ms >= 9.0); // at most one per 10 ms (a block and a tick of slack)
+		CHECK(ms <= 14.0);
+	}
+	const double span = static_cast<double>(drops.back() - drops.front()) * 64.0 / 48.0;
+	MESSAGE("stagger: first drop at block +" << drops[0] - 12288 / 64 << ", span " << span << " ms, steps before " << maxStep(h.left, 4096, 12288) << " after " << maxStep(h.left, 12288, 32768));
+	CAPTURE(span);
+	CHECK(span > 60.0);
+	CHECK(span < 100.0);
+	const double before = maxStep(h.left, 4096, 12288);
+	const double after = maxStep(h.left, 12288, 32768);
+	CHECK(after <= 1.2 * before);
+}
+
+TEST_CASE("stereo re-render under held notes: a stereo Position route that appears doubles what the live voices cost from that block, nothing is stolen when the sum still fits, and over the budget the voices are given up one every ten milliseconds") {
+	const auto run = [](int count) {
+		Road road = positionRoad(0.0f);
+		road.bCount = count;
+		road.notes.clear();
+		for (int k = 0; k < 16; ++k) {
+			road.notes.push_back(40 + 2 * k);
+		}
+		road.held = 24000;
+		road.splitAt = { { 4096, 0.3f } };
+		return throughTheSynth(road);
+	};
+	const size_t block = 64;
+	const size_t at = 4096 / block;
+	// B COUNT 2: A 1 + B 2 = 3 evaluations a voice, 48 for sixteen; with the route A is 2 and B is 4: 6 a voice, 96, which fits exactly.
+	{
+		const Heard h = run(2);
+		CHECK(h.cost[at - 1] == 16 * 3);
+		CHECK(h.cost.back() == 16 * 6);
+		CHECK(*std::min_element(h.sounding.begin() + static_cast<long>(at), h.sounding.end()) == 16); // nothing stolen
+	}
+	// B COUNT 3: 4 a voice, 64 for sixteen; with the route 8 a voice, 128 for sixteen, over 96: the voices go, one every ten milliseconds, until 12 are left (96).
+	{
+		const Heard h = run(3);
+		CHECK(h.cost[at - 1] == 16 * 4);
+		CHECK(h.sounding[at - 1] == 16);
+		CHECK(h.cost.back() <= 96);
+		CHECK(h.sounding.back() == 12);
+		std::vector<size_t> drops;
+		for (size_t i = at; i < h.sounding.size(); ++i) {
+			if (h.sounding[i] < h.sounding[i - 1]) {
+				drops.push_back(i);
+			}
+		}
+		MESSAGE("voices given up at calls (64 samples each): " << drops.size());
+		for (const size_t d : drops) {
+			MESSAGE("  call " << d << " -> " << h.sounding[d] << " sounding, live cost " << h.cost[d]);
+		}
+		CHECK(drops.size() >= 2);
+		for (size_t k = 1; k < drops.size(); ++k) {
+			CHECK(drops[k] - drops[k - 1] >= 7); // ten milliseconds is 7.5 calls of 64 samples at 48 kHz
+		}
+	}
 }

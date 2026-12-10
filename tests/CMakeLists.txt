@@ -532,6 +532,11 @@ add_executable(bench_fm_voice bench_fm_voice.cpp)
 target_link_libraries(bench_fm_voice PRIVATE feathers-dsp feathers-warnings)
 target_include_directories(bench_fm_voice PRIVATE ${CMAKE_SOURCE_DIR}/src)
 
+# THE FM VOICE'S COST ON A CI RUNNER (report only: a markdown table of ns per frame, no assertion, always exit 0; CI prints it into the job summary).
+add_executable(bench_fm_ci bench_fm_ci.cpp)
+target_link_libraries(bench_fm_ci PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(bench_fm_ci PRIVATE ${CMAKE_SOURCE_DIR}/src)
+
 # THE WAVETABLE READ'S COST AND MIP ERROR, measured before the kind exists (run by hand on a quiet host).
 add_executable(bench_wavetable_read bench_wavetable_read.cpp)
 target_link_libraries(bench_wavetable_read PRIVATE feathers-dsp feathers-warnings)

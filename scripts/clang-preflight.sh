@@ -211,15 +211,20 @@ for e in db:
 	# in system headers (plus the structured-binding lambda class filtered below) BEFORE it reaches the later test cases.
 	# The default limit made the whole TU silent: a `typeid(*shown[i])` that Apple clang refuses at line 43484 of
 	# test_gui_widgets_devices.cpp (since split into gui_widgets/devices/devices_NN.cpp) produced no warning here until the limit was lifted.
-	cmd = [clang, '-fsyntax-only', '-ferror-limit=0', '-Wall', '-Wextra'] + apple + ['-DFEATHERS_FORCE_SIMDE'] + keep + [f]
-	print(' '.join(shlex.quote(x) for x in cmd) + ' 2>&1 || true')
+	# -D_GLIBCXX_CHRONO_IO_H: libstdc++-14's <bits/chrono_io.h> (pulled by every <chrono>, so by most test TUs) pulls <format>, which clang-15 cannot parse
+	# (forty-odd errors in system headers). THE ERRORS WERE FILTERED, BUT THEY ALSO SWITCH OFF clang's END-OF-TRANSLATION-UNIT DIAGNOSTICS: -Wunused-function, -Wunused-const-variable and
+	# the other unused-declaration warnings are emitted only when a TU compiled without errors, so such a TU said "clean" about a helper nothing used (macOS CI found `fnv` in
+	# test_wavetable_kind.cpp after two clean runs here). Predefining the header's include guard keeps it out; nothing of ours streams a duration.
+	cmd = [clang, '-fsyntax-only', '-ferror-limit=0', '-Wall', '-Wextra', '-D_GLIBCXX_CHRONO_IO_H'] + apple + ['-DFEATHERS_FORCE_SIMDE'] + keep + [f]
+	# THE TU'S NAME LEADS ITS OWN OUTPUT FILE (`@@TU`): the structural guard below names the units that had errors.
+	print('echo @@TU %s; ' % shlex.quote(f) + ' '.join(shlex.quote(x) for x in cmd) + ' 2>&1 || true')
 	# SECOND PASS, THE OTHER ROAD: a test that guards its bit-exact pins with FEATHERS_PINNED_PLATFORM (tests/platform_pin.h)
 	# is compiled again with the pin forced off, which is the branch macOS compiles. A helper, counter or constant used only
 	# inside the pinned branch is unused there, and -Werror makes that a build failure (v0.2.1's macOS leg). Tests only:
 	# src/ has no such macro.
 	if f.startswith(root + 'tests/') and 'FEATHERS_PINNED_PLATFORM' in io.open(f, encoding='utf-8', errors='ignore').read():
 		cmd2 = cmd[:-1] + ['-DFEATHERS_FORCE_UNPINNED', f]
-		print(' '.join(shlex.quote(x) for x in cmd2) + " 2>&1 | sed 's/$/  [pin forced off: the non-Linux-x86-64 road]/' || true")
+		print('echo @@TU %s; ' % shlex.quote(f) + ' '.join(shlex.quote(x) for x in cmd2) + " 2>&1 | sed 's/$/  [pin forced off: the non-Linux-x86-64 road]/' || true")
 PY
 
 # Only OUR files: a warning inside a vendored header is not ours to fix.
@@ -252,11 +257,48 @@ out=$(cat "$tmp/scan.out" \
       | grep -v "/libs/" \
       | sort -u)
 
+# THE STRUCTURAL GUARD. clang emits its unused-function, unused-const-variable and the other end-of-unit diagnostics only for a translation unit that compiled WITHOUT errors, so a unit with any error in its RAW output
+# (before the filtering above, which hides the clang-15-on-libstdc++ system-header class) has had those checks switched off, and "clean" about it would be false. Counted over both passes, whatever the error.
+# EVERY ERROR LINE IN EVERY UNIT IS CLASSIFIED. One class is a KNOWN, NAMED EXCEPTION, counted and printed on every run: clang-15 rejects a lambda that captures a C++20 structured binding ("reference to local binding 'x' declared in
+# enclosing function 'F'" / "... enclosing lambda expression"); clang 16+ and Apple's clang accept it, and it cannot be switched off, so those units have unused-* checks off and the line says how many. A unit with that error AND any
+# other error is not in the exception: it fails. Any other error in any unit fails.
+python3 - "$tmp/outs" "$root" "$tmp/classes" <<'CLASSIFY'
+import io, os, re, sys
+outs, root, dest = sys.argv[1], sys.argv[2].rstrip('/') + '/', sys.argv[3]
+known_re = re.compile(r"error: reference to local binding '[A-Za-z_][A-Za-z0-9_]*' declared in enclosing (?:function '[^']*'|lambda expression)(?:  \[pin forced off[^\]]*\])?$")
+known, other, first = [], [], ''
+for name in sorted(os.listdir(outs)):
+	text = io.open(os.path.join(outs, name), encoding='utf-8', errors='replace').read().split('\n')
+	tu = next((l[5:] for l in text if l.startswith('@@TU ')), name)
+	errs = [l for l in text if 'error:' in l]
+	if not errs:
+		continue
+	if all(known_re.search(l) for l in errs):
+		known.append(tu)
+	else:
+		other.append(tu)
+		if not first:
+			first = next(l for l in errs if not known_re.search(l))
+short = lambda xs: ', '.join(x.replace(root, '') for x in xs[:3]) or '-'
+io.open(dest, 'w', encoding='utf-8').write('\n'.join([str(len(known)), str(len(other)), short(known), short(other), first[:300] or '-']) + '\n')
+CLASSIFY
+{ read -r n_known; read -r n_other; IFS= read -r known_names; IFS= read -r other_names; IFS= read -r first_other; } < "$tmp/classes"
+echo "clang-preflight: $n_known TU(s) hit the known clang-15 lambda-capture error: unused-* NOT checked there ($known_names)"
+guard_line=""
+if (( n_other > 0 )); then
+	guard_line="clang-preflight: $n_other TU(s) had compile errors: unused-* diagnostics were NOT checked there ($other_names); first error: $first_other"
+fi
+
 if [[ -n $out ]]; then
 	echo "$out"
 	n=$(wc -l <<<"$out")
 	echo
 	echo "clang-preflight: $n warning(s) in our sources — macOS builds these with -Werror."
+	[[ -n $guard_line ]] && echo "$guard_line"
+	exit 1
+fi
+if [[ -n $guard_line ]]; then
+	echo "$guard_line"
 	exit 1
 fi
 # PHASE 3 (below, after phase 2): INIT-ONLY MEMBERS. clang-14 does not warn about a field that is

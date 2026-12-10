@@ -111,16 +111,22 @@ struct Value {
 	double number = 0.0;
 	std::string text;
 	std::vector<Value> items;
-	std::vector<std::pair<std::string, Value>> fields;
-	[[nodiscard]] const Value* field(const char* name) const {
-		for (const auto& [key, value] : fields) {
-			if (key == name) {
-				return &value;
-			}
-		}
-		return nullptr;
-	}
+	struct Field; // complete just below: a pair of an incomplete type is ill-formed, a vector of one is allowed
+	std::vector<Field> fields;
+	[[nodiscard]] const Value* field(const char* name) const;
 };
+struct Value::Field {
+	std::string key;
+	Value value;
+};
+inline const Value* Value::field(const char* name) const {
+	for (const Field& f : fields) {
+		if (f.key == name) {
+			return &f.value;
+		}
+	}
+	return nullptr;
+}
 
 struct Reader {
 	const std::string& s;
@@ -182,7 +188,7 @@ struct Reader {
 				if (!value(v, depth + 1)) {
 					return false;
 				}
-				out.fields.emplace_back(std::move(key), std::move(v));
+				out.fields.push_back(Value::Field { std::move(key), std::move(v) });
 				space();
 				if (at < s.size() && s[at] == ',') {
 					++at;

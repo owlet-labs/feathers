@@ -70,6 +70,10 @@ Settings stateOf(const Row& row, size_t fieldsPresent) {
 	s.stackCount = choiceOr(row, fieldsPresent, Param::StackCount);
 	s.stackDetune = rangedOr(row, fieldsPresent, Param::StackDetune);
 	s.stackSpread = rangedOr(row, fieldsPresent, Param::StackSpread);
+	s.table = choiceOr(row, fieldsPresent, Param::Table);
+	s.position = rangedOr(row, fieldsPresent, Param::Position);
+	s.removeFund = fieldOr(row, fieldsPresent, Param::RemoveFund) >= 0.5f;
+	s.frameNorm = fieldOr(row, fieldsPresent, Param::FrameNorm) >= 0.5f;
 	for (size_t w = 0; w < kWarpSlots; ++w) {
 		const size_t at = static_cast<size_t>(Param::Warp1Type) + 4 * w;
 		s.warp[w].type = choiceOr(row, fieldsPresent, static_cast<Param>(at));
@@ -102,6 +106,10 @@ Row rowOf(const Settings& s) {
 	row[static_cast<size_t>(Param::StackCount)] = static_cast<float>(s.stackCount);
 	row[static_cast<size_t>(Param::StackDetune)] = s.stackDetune;
 	row[static_cast<size_t>(Param::StackSpread)] = s.stackSpread;
+	row[static_cast<size_t>(Param::Table)] = static_cast<float>(s.table);
+	row[static_cast<size_t>(Param::Position)] = s.position;
+	row[static_cast<size_t>(Param::RemoveFund)] = s.removeFund ? 1.0f : 0.0f;
+	row[static_cast<size_t>(Param::FrameNorm)] = s.frameNorm ? 1.0f : 0.0f;
 	for (size_t w = 0; w < kWarpSlots; ++w) {
 		const size_t at = static_cast<size_t>(Param::Warp1Type) + 4 * w;
 		row[at] = static_cast<float>(s.warp[w].type);

@@ -315,9 +315,8 @@ public:
 			if (slot.storage != nullptr) {
 				slave(slot.storage.get());
 				// THE DRAIN IS WHERE A TABLE THE EDITOR IMPORTED IS TAKEN INTO USE: before any voice of this block renders, never inside one.
-				if (table) {
-					wavetable::adoptPending(slot.storage.get());
-				}
+				// An Oscillator carries a table too (its Wavetable kind reads it), whatever its kind now is.
+				wavetable::adoptPending(slot.storage.get());
 			}
 			for (const auto& voice : slot.voices) {
 				slave(voice.get());
@@ -343,9 +342,11 @@ public:
 		if (liveAt(level)) {
 			slot.levelRight = valueAt(level);
 		}
-		if (table) {
-			if (liveAt(static_cast<size_t>(wavetable::Param::Position))) {
-				slot.right.position = valueAt(static_cast<size_t>(wavetable::Param::Position));
+		if (slot.kind == fmx::Kind::Table) {
+			// A Wavetable's Position (the device's, or the Oscillator's Wavetable kind's).
+			const size_t position = table ? static_cast<size_t>(wavetable::Param::Position) : static_cast<size_t>(fmsource::Param::Position);
+			if (liveAt(position)) {
+				slot.right.position = valueAt(position);
 			}
 		}
 		else if (slot.kind == fmx::Kind::Basic) {
@@ -402,7 +403,9 @@ public:
 		if (!s.enabled) {
 			return false;
 		}
-		c.slot[laneIndex] = fmsource::slotControlsOf(s);
+		const rack::Slot& heldOsc = lane(laneIndex)->engine().slotAtLane(at);
+		// An Oscillator of kind Wavetable reads its table exactly as the Wavetable device does: the built-in, or what its holder adopted at the drain.
+		c.slot[laneIndex] = fmsource::slotControlsOf(s, heldOsc.storage != nullptr ? wavetable::adoptedTable(heldOsc.storage.get()) : nullptr);
 		rightEars(laneIndex, at, voice, false, c.slot[laneIndex]);
 		if (!s.poly) {
 			c.slot[laneIndex].parts = 1; // Poly off plays no stack
@@ -468,6 +471,9 @@ public:
 		LaneStack k { s.stackCount, s.stackSpread > 0.0f || reaches(static_cast<size_t>(fmsource::Param::StackSpread)) };
 		k.warp = s.warp;
 		k.level = held.stereoLive.test(static_cast<size_t>(fmsource::Param::Level));
+		if (s.kind == static_cast<int>(fmsource::Kind::Wavetable)) {
+			k.rr = k.rr || held.stereoLive.test(static_cast<size_t>(fmsource::Param::Position));
+		}
 		if (s.kind == static_cast<int>(fmsource::Kind::Basic)) {
 			for (const fmsource::Param shape : { fmsource::Param::Sine, fmsource::Param::Triangle, fmsource::Param::Saw, fmsource::Param::Square }) {
 				k.rr = k.rr || held.stereoLive.test(static_cast<size_t>(shape));

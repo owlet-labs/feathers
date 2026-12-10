@@ -22,6 +22,7 @@
 #include "dsp/basic_shapes.h"
 #include "fx/fmsource/fm_source_slot.h"
 #include "fx/fmsource/fm_source_types.h"
+#include "fx/wavetable/wavetable_user.h"
 
 #include <algorithm>
 #include <cmath>
@@ -39,7 +40,8 @@ namespace feathers::fx::fmsource {
 
 namespace {
 
-struct OpsFmSource {
+/// The state starts with the imported table's holder (`wavetable::UserHolder`), so the body and import roads of the Wavetable kind find it at the instance's start.
+struct OpsFmSource : wavetable::UserHolder {
 	Settings state {};
 	GroupedVoice voice;
 	double sampleRate = 48000.0;
@@ -56,7 +58,7 @@ struct OpsFmSource {
 		for (fmx::SlotControls& s : c.slot) {
 			s = offSlot();
 		}
-		c.slot[0] = slotControlsOf(state);
+		c.slot[0] = slotControlsOf(state, nullptr); // outside an FM lane an imported table is silent, as the Wavetable device's is
 		c.master = 1.0f;
 		c.width = 0.0f;
 		c.snap = false;
@@ -97,6 +99,7 @@ const device::AudioOps kAudioOps {
         [](void* storage, double sampleRate, int) {
 	        OpsFmSource& ops = asOps(storage);
 	        warmShapeTables(); // built once here on the message thread, never lazily on the audio thread
+	        ::feathers::wavetable::ensureBuiltins(); // the sixteen built-in tables: once per process, here, so the Wavetable kind finds them built
 	        ops.sampleRate = std::max(sampleRate, 1.0);
 	        ops.startPending = true;
         },

@@ -69,7 +69,13 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 	for (size_t i = 0; i < pitchAt_.size(); ++i) {
 		pitch_[i] = std::make_unique<ValueBox>(controlAt(pitchAt_[i]), kPitchLabels[i]);
 		pitch_[i]->setCompact(true);
-		addChild(pitch_[i].get());
+	}
+	// THE PITCH IN TWO OUTLINED CELLS, as the ratio and the stack are: [Oct | Semi] and [Coarse | Fine]. One outline rule for every box of the card.
+	for (size_t c = 0; c < pitchCell_.size(); ++c) {
+		pitchCell_[c] = std::make_unique<FmJoinedCell>(FmJoinedCell::Look::Dividers);
+		pitchCell_[c]->add(*pitch_[2 * c]);
+		pitchCell_[c]->add(*pitch_[2 * c + 1]);
+		addChild(pitchCell_[c].get());
 	}
 	const auto makeKnob = [&](size_t at, const char* caption) {
 		auto knob = std::make_unique<Knob>(controlAt(at), caption, notifier_);
@@ -139,7 +145,7 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 	addChild(tablePicture_.get());
 	import_ = std::make_unique<FmImportChip>([this] { chooseTable(); });
 	addChild(import_.get());
-	remove_ = std::make_unique<SwitchChip>(controlAt(removeAt_), "Remove fund.");
+	remove_ = std::make_unique<SwitchChip>(controlAt(removeAt_), "No fund."); // the full name is the tooltip's
 	addChild(remove_.get());
 	normAt_ = indexOfKey("fmsrc_frame_norm");
 	normalize_ = std::make_unique<SwitchChip>(controlAt(normAt_), "Normalize");
@@ -358,7 +364,7 @@ void FmSourceCard::layOut() {
 	const float chip = table ? FmImportChip::kWidth + kBoxGap : 0.0f;
 	if (table) {
 		const float room = std::max(0.0f, width - chip - kBoxGap);
-		const float kindWidth = std::floor(room * 0.5f);
+		const float kindWidth = std::min(std::floor(room * 0.45f), 64.0f); // "Wavetable" and its caret; the table's names are the longer
 		kind_->setBounds(left, y, kindWidth, kKindHeight);
 		table_->setBounds(left + kindWidth + kBoxGap, y, std::max(0.0f, room - kindWidth), kKindHeight);
 	}
@@ -411,8 +417,8 @@ void FmSourceCard::layOut() {
 	}
 	y += kCellHeight + kRowGap;
 	// THE PITCH, THE RATIO AND THE STACK: three rows of compact cells.
-	for (std::unique_ptr<ValueBox>& box : pitch_) {
-		box->setVisible(open && surface);
+	for (std::unique_ptr<FmJoinedCell>& cell : pitchCell_) {
+		cell->setVisible(open && surface);
 	}
 	if (ratioCell_ != nullptr) {
 		ratioCell_->setVisible(open && surface);
@@ -423,15 +429,12 @@ void FmSourceCard::layOut() {
 	octave_->setVisible(open && kind == 2);
 	if (surface) {
 		const float each = std::floor((width - 2.0f * kBoxGap) / 3.0f);
-		pitch_[0]->setBounds(left, y, each, kBoxHeight);
-		pitch_[1]->setBounds(left + each + kBoxGap, y, each, kBoxHeight);
+		pitchCell_[0]->setBounds(left, y, 2.0f * each + kBoxGap, kBoxHeight);
 		if (ratioCell_ != nullptr) {
 			ratioCell_->setBounds(left + 2.0f * (each + kBoxGap), y, width - 2.0f * (each + kBoxGap), kBoxHeight);
 		}
 		y += kBoxHeight + kBoxGap;
-		const float half = std::floor((width - kBoxGap) / 2.0f);
-		pitch_[2]->setBounds(left, y, half, kBoxHeight);
-		pitch_[3]->setBounds(left + half + kBoxGap, y, width - half - kBoxGap, kBoxHeight);
+		pitchCell_[1]->setBounds(left, y, width, kBoxHeight);
 		y += kBoxHeight + kBoxGap;
 		if (stackCell_ != nullptr) {
 			stackCell_->setBounds(left, y, width, kBoxHeight);
@@ -589,7 +592,7 @@ visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
 	const auto drives = [&](const std::unique_ptr<Knob>& k) { return k != nullptr && index < controls_.size() && k->control() == controls_[index].get(); };
 	for (size_t i = 0; i < pitchAt_.size(); ++i) {
 		if (pitchAt_[i] == index) {
-			return pitch_[i].get();
+			return pitchCell_[i / 2].get();
 		}
 	}
 	if (index == tableAt_) {
@@ -630,7 +633,7 @@ visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
 visage::Frame* FmSourceCard::widgetForTest(fsrc::Param p) const {
 	for (size_t i = 0; i < kPitch.size(); ++i) {
 		if (kPitch[i] == p) {
-			return pitch_[i].get();
+			return pitchCell_[i / 2].get();
 		}
 	}
 	switch (p) {

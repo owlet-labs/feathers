@@ -516,23 +516,31 @@ TEST_CASE("fm stage: the four pitch boxes of the card: Oct and Semi snap to whol
 	const fs::Param params[4] = { fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine };
 	const char* names[4] = { "Oct", "Semi", "Coarse", "Fine" };
 	for (int i = 0; i < 4; ++i) {
-		boxes[i] = dynamic_cast<feathers::ui::ValueBox*>(card->widgetForTest(params[i]));
+		boxes[i] = card->pitchBoxForTest(static_cast<size_t>(i));
 		REQUIRE(boxes[i] != nullptr);
-		CHECK(boxes[i]->isVisible());
+		CHECK(card->widgetForTest(params[i])->isVisible()); // the outlined cell that holds it
 		CHECK(boxes[i]->label() == names[i]);
 	}
 	// TWO ROWS: Oct and Semi (with the ratio cell), then Coarse and Fine; each box 18 high and wide enough for its caption and number, in the left column, inside the card.
+	// ONE OUTLINED CELL A ROW (as the ratio and the stack are): [Oct | Semi] over [Coarse | Fine], the boxes side by side inside each.
+	visage::Frame* upper = card->widgetForTest(fs::Param::PitchOct);
+	visage::Frame* lower = card->widgetForTest(fs::Param::Coarse);
+	CHECK(upper == card->widgetForTest(fs::Param::PitchSemi));
+	CHECK(lower == card->widgetForTest(fs::Param::Fine));
+	CHECK(upper != lower);
 	CHECK(boxes[1]->y() == doctest::Approx(boxes[0]->y()));
 	CHECK(boxes[3]->y() == doctest::Approx(boxes[2]->y()));
-	CHECK(boxes[2]->y() > boxes[0]->bounds().bottom() - 0.5f);
-	CHECK(boxes[1]->x() >= boxes[0]->bounds().right());
-	CHECK(boxes[3]->x() >= boxes[2]->bounds().right());
-	for (int i = 0; i < 4; ++i) {
-		CHECK(boxes[i]->height() == doctest::Approx(feathers::ui::FmSourceCard::kBoxHeight));
-		CHECK(boxes[i]->width() >= 50.0f);
-		CHECK(boxes[i]->bounds().bottom() <= card->warpCellForTest(0)->y() + 0.5f); // the warps stand under the pitch rows, as in the rack
+	CHECK(lower->y() > upper->bounds().bottom() - 0.5f);
+	CHECK(boxes[1]->x() >= boxes[0]->bounds().right() - 0.5f);
+	CHECK(boxes[3]->x() >= boxes[2]->bounds().right() - 0.5f);
+	for (visage::Frame* cell : { upper, lower }) {
+		CHECK(cell->height() == doctest::Approx(feathers::ui::FmSourceCard::kBoxHeight));
+		CHECK(cell->bounds().bottom() <= card->warpCellForTest(0)->y() + 0.5f); // the warps stand under the pitch rows, as in the rack
+		CHECK(cell->bounds().right() <= card->width() + 0.5f);
 	}
-	CHECK(boxes[3]->bounds().bottom() <= card->height());
+	for (int i = 0; i < 4; ++i) {
+		CHECK(boxes[i]->width() >= 50.0f);
+	}
 	// A DRAG UP on each: the whole-number boxes land on whole numbers, the continuous ones need not.
 	for (int i = 0; i < 4; ++i) {
 		feathers::ui::ValueBox& box = *boxes[i];
@@ -2875,4 +2883,17 @@ TEST_CASE("fm lanes: a device this build lacks in a lane's patch reaches the edi
 	CHECK(ParamBridge::joinLoadLines("", notes) == notes[0]);
 	CHECK(ParamBridge::joinLoadLines("top", {}) == "top");
 	CHECK(ParamBridge::joinLoadLines("", {}).empty());
+	// THE CALL THE EDITOR'S FRAME MAKES: the lane's note with an empty report is the line, taken once; a report's own line comes first.
+	REQUIRE(fr::kContainerOps.loadState(head.storage, old.data(), old.size()));
+	const rack::LoadReport none;
+	CHECK(bridge.takeLoadLine(none, "") == notes[0]);
+	CHECK(bridge.takeLoadLine(none, "").empty());
+	REQUIRE(fr::kContainerOps.loadState(head.storage, old.data(), old.size()));
+	rack::LoadReport unknown;
+	unknown.note(rack::LoadReport::Kind::DeviceUnknown, "patch", "fancyfx"); // the report has a line of its own
+	const std::string line = bridge.takeLoadLine(unknown, "");
+	CHECK(line.rfind("Loaded with changes: 'fancyfx' is not a device this build has (kept in its place) | ", 0) == 0);
+	CHECK(line.size() > notes[0].size());
+	CHECK(line.substr(line.size() - notes[0].size()) == notes[0]); // the lane's note ends it
+	CHECK(line.find(" | ") != std::string::npos);
 }

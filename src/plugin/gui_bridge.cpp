@@ -2557,6 +2557,10 @@ std::vector<std::string> ParamBridge::takeLaneLoadNotes() {
 	return surface != nullptr ? fr::takeLoadNotes(surface) : std::vector<std::string> {};
 }
 
+std::string ParamBridge::takeLoadLine(const rack::LoadReport& report, const std::string& message) {
+	return joinLoadLines(rack::loadReportLine(report, message), takeLaneLoadNotes());
+}
+
 std::string ParamBridge::joinLoadLines(const std::string& top, const std::vector<std::string>& lanes) {
 	std::string out = top;
 	for (const std::string& note : lanes) {

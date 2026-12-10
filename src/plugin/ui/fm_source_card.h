@@ -22,6 +22,7 @@
 #include "plugin/ui/controls.h"
 #include "plugin/ui/device_control.h"
 #include "plugin/ui/file_dialog.h"
+#include "plugin/ui/fm_joined_cell.h"
 #include "plugin/ui/fm_warp_box.h"
 #include "plugin/ui/fm_table_picture.h"
 #include "plugin/ui/fm_wave_picture.h"
@@ -90,33 +91,37 @@ public:
 
 	static constexpr float kPad = 10.0f;
 	static constexpr float kTopPad = 6.0f;
-	static constexpr float kRowGap = 8.0f;
-	static constexpr float kKindHeight = 22.0f;
+	static constexpr float kRowGap = 4.0f;       ///< between one group of controls and the next
+	static constexpr float kBoxGap = 3.0f;       ///< between rows of boxes, and between boxes
+	static constexpr float kBottomPad = 6.0f;
+	static constexpr float kKindHeight = 18.0f;
 	static constexpr float kPictureHeight = 74.0f;
-	static constexpr float kTableHeight = 104.0f; // the Wavetable's surface needs depth as well as height
-	static constexpr float kBoxHeight = 34.0f;
-	static constexpr float kBoxGap = 4.0f;
-	/// THE WIDTH THE CARD ASKS OF A RACK LANE (no warp column there): the head (24), the card's two pads and four pitch boxes of `kMinPitchBox` with their gaps.
-	static constexpr float kRackWidth = 24.0f + 2.0f * 10.0f + 4.0f * 46.0f + 3.0f * 4.0f;
-	/// THE NARROWEST A PITCH BOX SHOWS ITS CAPTION AND VALUE IN: below it the four stand two by two.
-	static constexpr float kMinPitchBox = 46.0f;
+	static constexpr float kTableHeight = 104.0f;     // the Wavetable's surface needs depth as well as height
+	static constexpr float kTableHeightRack = 96.0f;  // in the rack the warps stand under the controls, and the card holds the unit's 336
+	static constexpr float kBoxHeight = 18.0f;        // a compact value box: caption and number on one row
+	static constexpr float kChipHeight = 18.0f;
+	static constexpr float kWarpCellHeight = 30.0f;   // a warp slot: the type-and-source menu and the Amount knob in one cell
+	/// THE WIDTH THE CARD ASKS OF A RACK LANE: the side head (24) and the 216 of body the rows of three compact cells are drawn in.
+	static constexpr float kRackWidth = 240.0f;
 	static constexpr float kKnobDiameter = Knob::kEngineRailDiameter;
 	static constexpr float kCellHeight = Knob::columnHeight(kKnobDiameter);
 	static constexpr float kSwitchHeight = 22.0f;
 
-	/// THE OPEN HEIGHT FOR A KIND (0 Basic Shapes, 1 Noise, 2 Sub, 3 Wavetable, laid out as Basic Shapes with a taller surface): the head, the kind box, then what that kind shows.
-	[[nodiscard]] static float openHeight(int kind, float picture, float ratioRow);
-	[[nodiscard]] float pictureHeight() const { return kindNow() == 3 ? kTableHeight : kPictureHeight; }
+	/// THE OPEN HEIGHT FOR A KIND (0 Basic Shapes, 1 Noise, 2 Sub, 3 Wavetable): the kind box, then what that kind shows, and in the rack the two warp cells under it.
+	[[nodiscard]] float openHeightFor(int kind) const;
+	[[nodiscard]] float pictureHeight() const { return kindNow() == 3 ? (lane_ >= 0 ? kTableHeight : kTableHeightRack) : kPictureHeight; }
 	[[nodiscard]] static constexpr float foldedHeight() { return kSlotHeadHeight; }
 	static constexpr float kWarpWidth = 136.0f; // with the card's own column this still fits the narrow slot's chain (375 px)
-	/// HOW TALL THE WARP COLUMN IS: two slots, each a box and an Amount.
-	[[nodiscard]] static float warpColumnHeight() { return kSlotHeadHeight + kTopPad + static_cast<float>(fx::fmsource::kWarpSlots) * (kKindHeight + 4.0f + kCellHeight + kRowGap); }
+	/// HOW TALL THE WARP COLUMN IS (in an FM lane): two cells.
+	[[nodiscard]] float warpColumnHeight() const;
 
 	/// **WHERE THE OSCILLATOR STANDS**: its FM lane (0..3), or -1 for none; `sends`: what each lane can send to the ones before it.
 	void setPlace(int lane, const FmLaneSends& sends);
 	[[nodiscard]] int laneForTest() const noexcept { return lane_; }
 	[[nodiscard]] FmWarpBox* warpBoxForTest(size_t slot) const { return warpBox_[slot].get(); }
 	[[nodiscard]] Knob* warpAmountForTest(size_t slot) const { return warpAmount_[slot].get(); }
+	/// THE CELL THAT HOLDS A WARP SLOT'S MENU BOX AND AMOUNT.
+	[[nodiscard]] visage::Frame* warpCellForTest(size_t slot) const { return warpCell_[slot].get(); }
 	/// WHETHER THE CONTROL AT THIS DEVICE PARAM INDEX IS NOW A STEREO DESTINATION (the flag and the card's gate together).
 	[[nodiscard]] bool stereoDestinationForTest(size_t index) const { return controlAt(index).display().stereo; }
 	[[nodiscard]] bool warpAmountLiveForTest(size_t slot) const { return amountLive_[slot]; }
@@ -131,10 +136,12 @@ public:
 	/// **IMPORT THE WAV AT `path`** into this wavetable (what the dialog's answer does): on success the table is Imported and the patch is dirty; either way the notice says what happened. Whether it took.
 	bool importTable(const std::string& path);
 	[[nodiscard]] FmImportChip* importChipForTest() const { return import_.get(); }
+	[[nodiscard]] SwitchChip* polyChipForTest() const { return poly_.get(); }
 	[[nodiscard]] SwitchChip* removeFundChipForTest() const { return remove_.get(); }
 	[[nodiscard]] SwitchChip* normalizeChipForTest() const { return normalize_.get(); }
 	[[nodiscard]] ValueBox* stackBoxForTest(size_t i) const { return stack_[i].get(); }
-	void mockForTest();
+	/// THE RATIO CELL'S TWO FIELDS: the numerator (0) and the denominator (1).
+	[[nodiscard]] ValueBox* ratioBoxForTest(size_t i) const { return ratio_[i].get(); }
 	[[nodiscard]] Knob* positionKnobForTest() const { return position_.get(); }
 	/// THE FRAME THAT DRIVES THE DEVICE'S CONTROL `index`, on either card, or null.
 	[[nodiscard]] visage::Frame* frameOfForTest(size_t index) const;
@@ -145,7 +152,7 @@ private:
 	[[nodiscard]] DeviceControl& controlAt(size_t index) const;
 	[[nodiscard]] int kindNow() const;
 	void layOut();
-	void layOutWarps(bool open);
+	void layOutWarps(bool open, float rackY);
 	[[nodiscard]] uint32_t warpSignature() const;
 	/// The phase warps the picture draws its cycle through, slot 1 then slot 2.
 	[[nodiscard]] std::array<fmwarp::Prepared, 2> pictureWarps() const;
@@ -187,15 +194,10 @@ private:
 	std::array<std::unique_ptr<ValueBox>, 3> stack_;
 	std::array<size_t, 3> stackAt_ { npos, npos, npos };
 	size_t polyAt_ = npos;
-	size_t mockKnobs_ = 0;
 	static constexpr size_t npos = static_cast<size_t>(-1);
-	[[nodiscard]] bool chipRowPresent() const noexcept { return ratio_[0] != nullptr || remove_ != nullptr || normalize_ != nullptr || mocks_.size() > mockKnobs_; }
-	[[nodiscard]] bool stackRowPresent() const noexcept { return stack_[0] != nullptr || mockKnobs_ > 0; }
-	/// THE ROWS UNDER THE PITCH: the chips (the ratio's boxes, Remove fundamental, Frame Normalize) and the stack's three knobs, as the device has them.
-	[[nodiscard]] float ratioRowHeight() const noexcept { return (chipRowPresent() ? kBoxHeight + kBoxGap : 0.0f) + (stackRowPresent() ? kBoxHeight + kBoxGap : 0.0f); }
-
-	bool mock_ = false;
-	std::vector<std::unique_ptr<visage::Frame>> mocks_;
+	std::unique_ptr<FmJoinedCell> ratioCell_, stackCell_; ///< the ratio "n : d" and Stack | Detune | Spread, each one cell round its boxes
+	std::array<std::unique_ptr<FmWarpCell>, fx::fmsource::kWarpSlots> warpCell_; ///< a warp slot: its menu box and its Amount in one cell
+	std::unique_ptr<SwitchChip> poly_; ///< the per-note switch, the third chip beside Level and Position
 	std::unique_ptr<Knob> level_;
 	std::unique_ptr<Knob> phase_;
 	std::unique_ptr<Knob> color_;

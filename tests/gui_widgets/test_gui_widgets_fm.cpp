@@ -190,7 +190,7 @@ TEST_CASE("fm stage: the stage holds the three mix controls once each, and the o
 		const auto p = static_cast<fs::Param>(i);
 		CAPTURE(fs::kParamDescs[i].key);
 		// no warp type reads a variation yet: nothing shows it.
-		CHECK((on.count(p) == 1) == (p != fs::Param::Poly && p != fs::Param::Warp1Var && p != fs::Param::Warp2Var));
+		CHECK((on.count(p) == 1) == (p != fs::Param::Warp1Var && p != fs::Param::Warp2Var));
 	}
 	// And each names a control the devices declare, with a tooltip (the honesty and tooltip rules).
 	for (const device::ParamDesc& d : fs::kParamDescs) {
@@ -445,10 +445,12 @@ TEST_CASE("fm stage: a source of the strip armed in the editor routes onto a war
 	f.mod.focus(source);
 	f.mod.arm(true);
 	Knob* amount = f.card(0)->warpAmountForTest(0);
+	// THE AMOUNT SITS IN ITS WARP CELL with the face at the left: press on the face.
 	const visage::Bounds b = amount->bounds();
-	amount->processMouseDown(at(b.width() * 0.5f, Knob::kDiameter * 0.5f));
-	amount->processMouseDrag(at(b.width() * 0.5f, Knob::kDiameter * 0.5f - Knob::kDragRange * 0.25f));
-	amount->processMouseUp(at(b.width() * 0.5f, Knob::kDiameter * 0.5f - Knob::kDragRange * 0.25f));
+	const float fx = amount->faceDiameter() * 0.5f, fy = b.height() * 0.5f;
+	amount->processMouseDown(at(fx, fy));
+	amount->processMouseDrag(at(fx, fy - Knob::kDragRange * 0.25f));
+	amount->processMouseUp(at(fx, fy - Knob::kDragRange * 0.25f));
 	f.head.lane(0)->drain();
 	const auto control = device::Destination::control(f.head.source(0), static_cast<size_t>(fs::Param::Warp1Amount));
 	CHECK(f.head.lane(0)->routeAmount(source.asOuter(), control) > 0.1f);
@@ -505,7 +507,7 @@ TEST_CASE("fm stage: a wave picture draws the series of the shapes its source's 
 	CHECK(std::equal(sine.begin(), sine.end(), still.begin()));
 }
 
-TEST_CASE("fm stage: the four pitch boxes of the card: Oct and Semi snap to whole numbers by drag, Coarse and Fine are continuous, every one is a modulation target, and they stand in one row in an FM lane's card") {
+TEST_CASE("fm stage: the four pitch boxes of the card: Oct and Semi snap to whole numbers by drag, Coarse and Fine are continuous, every one is a modulation target, and they stand in two rows of compact boxes in the card, the ratio and the Stack beside and under them") {
 	FmFixture f;
 	f.kind(0, 1);
 	feathers::ui::FmSourceCard* card = f.card(0);
@@ -519,15 +521,18 @@ TEST_CASE("fm stage: the four pitch boxes of the card: Oct and Semi snap to whol
 		CHECK(boxes[i]->isVisible());
 		CHECK(boxes[i]->label() == names[i]);
 	}
-	// ONE ROW OF FOUR, in order, none overlapping, each wide enough to read, across the card and under both columns.
-	for (int i = 1; i < 4; ++i) {
-		CHECK(boxes[i]->y() == doctest::Approx(boxes[0]->y()));
-		CHECK(boxes[i]->x() >= boxes[i - 1]->bounds().right());
+	// TWO ROWS: Oct and Semi (with the ratio cell), then Coarse and Fine; each box 18 high and wide enough for its caption and number, in the left column, inside the card.
+	CHECK(boxes[1]->y() == doctest::Approx(boxes[0]->y()));
+	CHECK(boxes[3]->y() == doctest::Approx(boxes[2]->y()));
+	CHECK(boxes[2]->y() > boxes[0]->bounds().bottom() - 0.5f);
+	CHECK(boxes[1]->x() >= boxes[0]->bounds().right());
+	CHECK(boxes[3]->x() >= boxes[2]->bounds().right());
+	for (int i = 0; i < 4; ++i) {
+		CHECK(boxes[i]->height() == doctest::Approx(feathers::ui::FmSourceCard::kBoxHeight));
+		CHECK(boxes[i]->width() >= 50.0f);
+		CHECK(boxes[i]->bounds().right() <= card->warpCellForTest(0)->x() + 0.5f);
 	}
-	CHECK(boxes[0]->width() >= feathers::ui::FmSourceCard::kMinPitchBox);
-	CHECK(boxes[3]->bounds().right() > card->warpBoxForTest(0)->x());
-	CHECK(boxes[0]->y() >= card->warpAmountForTest(1)->bounds().bottom());
-	CHECK(boxes[0]->bounds().bottom() <= card->height());
+	CHECK(boxes[3]->bounds().bottom() <= card->height());
 	// A DRAG UP on each: the whole-number boxes land on whole numbers, the continuous ones need not.
 	for (int i = 0; i < 4; ++i) {
 		feathers::ui::ValueBox& box = *boxes[i];
@@ -655,14 +660,19 @@ TEST_CASE("fm card: the Oscillator's stack is a row of three knobs under the pit
 		CHECK(k->isVisible());
 		CHECK(k->enabled());
 		CHECK(std::abs(k->control().value() - want[i]) < 1.0e-6);
-		CHECK(card->frameOfForTest(static_cast<size_t>(keys[i])) == k);
-		CHECK(k->x() >= 0.0f);
-		CHECK(k->x() + k->width() <= card->width() + 0.5f);
-		CHECK(k->y() + k->height() <= card->height() + 0.5f);
+		// ONE JOINED CELL holds the three, side by side inside it and none over another; the cell is in the card, under the pitch rows.
+		visage::Frame* cell = card->frameOfForTest(static_cast<size_t>(keys[i]));
+		REQUIRE(cell != nullptr);
+		CHECK(cell == card->frameOfForTest(static_cast<size_t>(keys[0])));
+		CHECK(cell->x() >= 0.0f);
+		CHECK(cell->x() + cell->width() <= card->width() + 0.5f);
+		CHECK(cell->y() + cell->height() <= card->height() + 0.5f);
+		CHECK(k->x() + k->width() <= cell->width() + 0.5f);
+		CHECK(k->height() == doctest::Approx(feathers::ui::FmSourceCard::kBoxHeight - 2.0f)); // inside the cell's outline
 		if (i > 0) {
-			CHECK(k->x() >= card->stackBoxForTest(i - 1)->x() + card->stackBoxForTest(i - 1)->width() - 0.5f); // side by side, none over another
+			CHECK(k->x() >= card->stackBoxForTest(i - 1)->x() + card->stackBoxForTest(i - 1)->width() - 0.5f);
 		}
-		CHECK(k->y() >= card->widgetForTest(fs::Param::Fine)->y() + card->widgetForTest(fs::Param::Fine)->height() - 0.5f); // under the pitch row
+		CHECK(cell->y() >= card->widgetForTest(fs::Param::Fine)->y() + card->widgetForTest(fs::Param::Fine)->height() - 0.5f); // under the pitch row
 	}
 	// THE STACK IS PLAYED PER NOTE: Poly off greys it, saying why.
 	f.head.setSource(0, fs::Param::Poly, 0.0);
@@ -708,9 +718,7 @@ TEST_CASE("fm card: the Oscillator's stack is a row of three knobs under the pit
 	FmFixture noise;
 	noise.kind(0, 2);
 	card = noise.card(0);
-	for (size_t i = 0; i < 3; ++i) {
-		CHECK(!card->stackBoxForTest(i)->isVisible());
-	}
+	CHECK(!card->widgetForTest(fs::Param::StackCount)->isVisible());
 }
 
 TEST_CASE("fm stage: a lane holding an oscillator offers and takes no second one; empty, it offers one and an Oscillator added sounds as the lane's") {
@@ -1017,9 +1025,7 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 		float position = 0.4f;
 	};
 	const int imported = feathers::fx::fmsource::kImportedTable;
-	const std::array<Shot, 15> shots { {
-	    { "fm_stage_table_mock", 866, 600, 0, { 1, 1, 2, 3 }, 0, 8, 0.3f },
-	    { "fm_stage_table_mock_narrow", 375, 600, 0, { 1, 1, 2, 3 }, 0, 8, 0.3f },
+	const std::array<Shot, 13> shots { {
 	    { "fm_stage_table", 866, 534, 0, { 1, 1, 2, 3 }, 0, 5 },
 	    { "fm_stage_table_narrow", 375, 538, 0, { 1, 1, 2, 3 }, 0, 5 },
 	    { "fm_stage_table_shapes", 866, 534, 0, { 1, 1, 2, 3 }, 0, 0, 0.55f },
@@ -1037,7 +1043,12 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 	for (const Shot& s : shots) {
 		visage::ApplicationEditor editor;
 		editor.setBounds(0.0f, 0.0f, static_cast<float>(s.w), static_cast<float>(s.h));
-		editor.setWindowless(s.w, s.h);
+		// FEATHERS_FM_CAPTURE_SCALE (1.75: the user's display) draws the same stage at that scale, the picture `scale` times as large.
+		const char* scaleText = std::getenv("FEATHERS_FM_CAPTURE_SCALE");
+		const float scale = scaleText != nullptr ? static_cast<float>(std::atof(scaleText)) : 1.0f;
+		editor.setDpiScale(scale);
+		const int pixelsW = static_cast<int>(std::lround(static_cast<float>(s.w) * scale));
+		editor.setWindowless(s.w, s.h); // logical size: the capture comes back `scale` times as large
 		if (!visage::Renderer::instance().supported()) {
 			MESSAGE("SKIP no renderer");
 			return;
@@ -1104,15 +1115,6 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 		}
 		stage.selectSlotForTest(s.front);
 		stage.update();
-		if (std::string(s.name).find("_mock") != std::string::npos) {
-			auto* mockCard = dynamic_cast<feathers::ui::FmSourceCard*>(stage.columnForTest(0)->cardOf(tableId));
-			REQUIRE(mockCard != nullptr);
-			mockCard->mockForTest();
-			stage.columnForTest(0)->resized();
-			stage.update();
-			// THE MOCK ONLY: the lane sized the card before the stand-ins existed, so grow it by the stack row's labels.
-			mockCard->setBounds(mockCard->x(), mockCard->y(), mockCard->width(), mockCard->height() + 36.0f);
-		}
 		if (s.mod > 0 && tableId != kNoInstance) {
 			rack::InnerChain* lane = fr::laneOf(head.storage, 0);
 			lane->prepare(48000.0, 512);
@@ -1146,7 +1148,7 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 			editor.drawWindow();
 		}
 		const visage::Screenshot& shot = editor.takeScreenshot();
-		REQUIRE(shot.width() == s.w);
+		REQUIRE(shot.width() == pixelsW);
 		shot.save(std::string(dir) + "/" + s.name + ".png");
 		editor.removeChild(&stage);
 	}
@@ -1597,7 +1599,12 @@ struct SendRig {
 		feathers::ui::FmSourceCard* card = f.card(0);
 		const feathers::ui::Knob* knob = card->warpAmountForTest(0);
 		CHECK(knob->enabled() == card->warpAmountLiveForTest(0));
-		return { knob->enabled(), feathers::ui::hoverText(*knob, { 1.0f, 1.0f }) };
+		std::string text = feathers::ui::hoverText(*knob, { knob->faceDiameter() * 0.5f, static_cast<float>(knob->height()) * 0.5f });
+		const size_t dash = text.find("\xe2\x80\x94 "); // the cell's Amount names itself before what it says: "Oscillator Warp 1 Amount — ..."
+		if (dash != std::string::npos) {
+			text.erase(0, dash + 4);
+		}
+		return { knob->enabled(), text };
 	}
 };
 
@@ -1977,7 +1984,7 @@ TEST_CASE("wavetable kind: in a lane the Oscillator's card has the table's box b
 	CHECK(rig.card()->normalizeChipForTest()->on());
 	card = rig.card();
 	std::set<visage::Frame*> frames { card->tablePictureForTest(), card->removeFundChipForTest(), card->normalizeChipForTest() };
-	const std::set<wt::Param> shown { wt::Param::Table, wt::Param::Position, wt::Param::RemoveFund, wt::Param::FrameNorm, wt::Param::Level, wt::Param::PitchOct, wt::Param::PitchSemi, wt::Param::Coarse, wt::Param::Fine,
+	const std::set<wt::Param> shown { wt::Param::Table, wt::Param::Position, wt::Param::RemoveFund, wt::Param::FrameNorm, wt::Param::Poly, wt::Param::Level, wt::Param::PitchOct, wt::Param::PitchSemi, wt::Param::Coarse, wt::Param::Fine,
 		wt::Param::RatioNum, wt::Param::RatioDen, wt::Param::StackCount, wt::Param::StackDetune, wt::Param::StackSpread, wt::Param::Warp1Type, wt::Param::Warp1Amount, wt::Param::Warp1In, wt::Param::Warp2Type,
 		wt::Param::Warp2Amount, wt::Param::Warp2In };
 	for (size_t i = 0; i < wt::kDescriptor.params.size(); ++i) {
@@ -2517,4 +2524,171 @@ TEST_CASE("fm card: the Oscillator's Wavetable kind shows its Table box beside K
 	card = f.card(0);
 	CHECK(card->pictureForTest()->isVisible());
 	CHECK(shown(fs::Param::Phase));
+}
+
+TEST_CASE("fm card: the ratio is one cell \"n : d\" of two integer fields: a drag moves each by whole numbers, a typed entry sets it, both stay in 1 to 32, and the two write the ratio's own keys") {
+	FmFixture f;
+	f.kind(0, 1);
+	feathers::ui::FmSourceCard* card = f.card(0);
+	const auto field = [&](fs::Param p) { return f.head.lane(0)->fieldAt(f.head.source(0), static_cast<size_t>(p)); };
+	feathers::ui::ValueBox* box[2] = { card->ratioBoxForTest(0), card->ratioBoxForTest(1) };
+	const fs::Param key[2] = { fs::Param::RatioNum, fs::Param::RatioDen };
+	REQUIRE(box[0] != nullptr);
+	REQUIRE(box[1] != nullptr);
+	// ONE CELL holds both, n then d with the colon between, both inside it and visible.
+	visage::Frame* cell = card->frameOfForTest(static_cast<size_t>(fs::Param::RatioNum));
+	REQUIRE(cell != nullptr);
+	CHECK(cell == card->frameOfForTest(static_cast<size_t>(fs::Param::RatioDen)));
+	CHECK(cell->isVisible());
+	CHECK(box[0]->x() + box[0]->width() < box[1]->x()); // the colon's width between
+	CHECK(box[1]->x() + box[1]->width() <= cell->width() + 0.5f);
+	CHECK(cell->height() == doctest::Approx(feathers::ui::FmSourceCard::kBoxHeight));
+	CHECK(box[0]->height() == doctest::Approx(feathers::ui::FmSourceCard::kBoxHeight - 2.0f)); // inside the cell's outline
+	for (int i = 0; i < 2; ++i) {
+		CAPTURE(i);
+		CHECK(field(key[i]) == 1.0f); // the default is 1 : 1
+		// A DRAG UP lands on a whole number above 1, and the other field is untouched.
+		feathers::ui::ValueBox& b = *box[i];
+		const float x = b.width() * 0.5f;
+		b.processMouseDown(at(x, 10.0f));
+		b.processMouseDrag(at(x, 10.0f - feathers::ui::ValueBox::kDragRange * 0.3f));
+		b.processMouseUp(at(x, 10.0f - feathers::ui::ValueBox::kDragRange * 0.3f));
+		const double v = field(key[i]);
+		CHECK(v > 1.0);
+		CHECK(v == doctest::Approx(std::round(v)).epsilon(1.0e-9));
+		CHECK(field(key[1 - i]) == (i == 1 ? field(key[0]) : 1.0f));
+		// FAR UP clamps at 32, far down at 1.
+		b.processMouseDown(at(x, 10.0f));
+		b.processMouseDrag(at(x, 10.0f - feathers::ui::ValueBox::kDragRange * 20.0f));
+		b.processMouseUp(at(x, 10.0f - feathers::ui::ValueBox::kDragRange * 20.0f));
+		CHECK(field(key[i]) == 32.0f);
+		b.processMouseDown(at(x, 10.0f));
+		b.processMouseDrag(at(x, 10.0f + feathers::ui::ValueBox::kDragRange * 20.0f));
+		b.processMouseUp(at(x, 10.0f + feathers::ui::ValueBox::kDragRange * 20.0f));
+		CHECK(field(key[i]) == 1.0f);
+		// TYPED ENTRY: a triple-click opens the field, "7" and Return set 7; an entry past the range clamps to 32.
+		const auto typed = [&](const char* text) {
+			b.processMouseDown(at(x, 8.0f));
+			b.processMouseUp(at(x, 8.0f));
+			b.processMouseDown(doubleClickAt(x, 8.0f));
+			b.processMouseUp(at(x, 8.0f));
+			b.processMouseDown(tripleClickAt(x, 8.0f));
+			b.processMouseUp(at(x, 8.0f));
+			feathers::ui::TextField* tf = b.typeInField();
+			REQUIRE(tf != nullptr);
+			REQUIRE(tf->editing());
+			tf->processTextInput(text);
+			tf->processKeyPress(visage::KeyEvent { visage::KeyCode::Return, 0, true });
+		};
+		typed("7");
+		CHECK(field(key[i]) == 7.0f);
+		typed("40");
+		CHECK(field(key[i]) == 32.0f);
+		typed("3");
+		CHECK(field(key[i]) == 3.0f);
+		// SET BACK to 1 for the other field.
+		b.processMouseDown(at(x, 10.0f));
+		b.processMouseDrag(at(x, 10.0f + feathers::ui::ValueBox::kDragRange * 20.0f));
+		b.processMouseUp(at(x, 10.0f + feathers::ui::ValueBox::kDragRange * 20.0f));
+	}
+}
+
+TEST_CASE("fm card: in the rack the Oscillator's card holds the unit's 336 at its own width in every kind, the warps under the controls, none of its controls over another, and the Poly chip is on the card") {
+	FmFixture f;
+	for (const int k : { 1, 2, 3, 4 }) {
+		CAPTURE(k);
+		f.kind(0, k);
+		feathers::ui::FmSourceCard* card = f.card(0);
+		card->setPlace(-1, feathers::ui::FmLaneSends {});
+		card->setLaneAxis(feathers::ui::FxCard::LaneAxis::Horizontal);
+		const float width = card->laneExtent(feathers::ui::kCardUnitHeight);
+		CHECK(width == doctest::Approx(feathers::ui::FmSourceCard::kRackWidth));
+		card->setBounds(0.0f, 0.0f, width, feathers::ui::kCardUnitHeight);
+		card->resized();
+		(void)card->updateContent();
+		CHECK(card->laneHeightAt(width) <= feathers::ui::kCardUnitHeight);
+		std::vector<visage::Frame*> frames;
+		for (visage::Frame* c : card->children()) {
+			if (c->isVisible() && c->width() > 0.0f && c->height() > 0.0f) {
+				frames.push_back(c);
+			}
+		}
+		REQUIRE(frames.size() > 3);
+		const visage::Bounds body = card->ownFrame().body;
+		for (size_t i = 0; i < frames.size(); ++i) {
+			const visage::Bounds a = frames[i]->bounds();
+			CHECK(a.x() >= body.x() - 0.5f);
+			CHECK(a.y() >= body.y() - 0.5f);
+			CHECK(a.right() <= body.right() + 0.5f);
+			CHECK(a.bottom() <= body.bottom() + 0.5f);
+			for (size_t j = i + 1; j < frames.size(); ++j) {
+				const visage::Bounds b = frames[j]->bounds();
+				const bool apart = a.right() <= b.x() + 0.5f || b.right() <= a.x() + 0.5f || a.bottom() <= b.y() + 0.5f || b.bottom() <= a.y() + 0.5f;
+				CHECK(apart);
+			}
+		}
+		// THE WARPS STAND UNDER THE CONTROLS (a cell each, across the card), and a shaping warp is live there.
+		for (size_t w = 0; w < 2; ++w) {
+			REQUIRE(card->warpCellForTest(w)->isVisible());
+			CHECK(card->warpCellForTest(w)->bounds().bottom() <= body.bottom() + 0.5f);
+			CHECK(card->warpCellForTest(w)->y() > card->widgetForTest(fs::Param::Level)->y());
+		}
+		CHECK(card->polyChipForTest()->isVisible());
+		CHECK(card->polyChipForTest()->on()); // the default is Poly on
+	}
+	// A SHAPING WARP IS HEARD IN THE RACK (it bends the oscillator's own read), a routed one has nothing to hear.
+	f.kind(0, 1);
+	f.head.setSource(0, fs::Param::Warp1Type, 4.0); // Bend
+	feathers::ui::FmSourceCard* card = f.card(0);
+	card->setPlace(-1, feathers::ui::FmLaneSends {});
+	(void)card->updateContent();
+	CHECK(card->warpAmountLiveForTest(0));
+	CHECK(card->warpBoxForTest(0)->live()); // its menu opens in the rack, offering the shaping types
+	f.head.setSource(0, fs::Param::Warp1Type, 1.0); // PM
+	card = f.card(0);
+	card->setPlace(-1, feathers::ui::FmLaneSends {});
+	CHECK(!card->warpAmountLiveForTest(0));
+}
+
+TEST_CASE("fm card: a capture of the Oscillator's card in the rack lane, 240 wide by the unit's 336, in the Wavetable and Basic Shapes kinds (FEATHERS_FM_CAPTURE_DIR names where; FEATHERS_FM_CAPTURE_SCALE the scale; unset, nothing is written)") {
+	const char* dir = std::getenv("FEATHERS_FM_CAPTURE_DIR");
+	if (dir == nullptr || *dir == 0) {
+		return;
+	}
+	const char* scaleText = std::getenv("FEATHERS_FM_CAPTURE_SCALE");
+	const float scale = scaleText != nullptr ? static_cast<float>(std::atof(scaleText)) : 1.0f;
+	for (const int k : { 4, 1 }) {
+		visage::ApplicationEditor editor;
+		const float w = 260.0f, h = 356.0f;
+		editor.setBounds(0.0f, 0.0f, w, h);
+		editor.setDpiScale(scale);
+		const int pw = static_cast<int>(std::lround(w * scale));
+		editor.setWindowless(static_cast<int>(w), static_cast<int>(h)); // logical size: the capture comes back `scale` times as large
+		if (!visage::Renderer::instance().supported()) {
+			MESSAGE("SKIP no renderer");
+			return;
+		}
+		editor.onDraw() = [&editor](visage::Canvas& canvas) {
+			canvas.setColor(ui::kVoid);
+			canvas.fill(0.0f, 0.0f, editor.width(), editor.height());
+		};
+		FmFixture f;
+		f.kind(0, k);
+		feathers::ui::FmSourceCard* card = f.card(0);
+		visage::Frame* home = card->parent();
+		editor.addChild(card);
+		card->setPlace(-1, feathers::ui::FmLaneSends {});
+		card->setLaneAxis(feathers::ui::FxCard::LaneAxis::Horizontal);
+		card->setBounds(10.0f, 10.0f, card->laneExtent(feathers::ui::kCardUnitHeight), feathers::ui::kCardUnitHeight);
+		card->resized();
+		(void)card->updateContent();
+		for (int i = 0; i < 6; ++i) {
+			editor.redrawAll();
+			editor.drawWindow();
+		}
+		const visage::Screenshot& shot = editor.takeScreenshot();
+		REQUIRE(shot.width() == pw);
+		shot.save(std::string(dir) + (k == 4 ? "/fm_rack_table.png" : "/fm_rack_basic.png"));
+		home->addChild(card); // back where it was owned, so the stage tears it down
+	}
 }

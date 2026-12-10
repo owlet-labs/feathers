@@ -87,8 +87,8 @@ visage::PopupMenu FmWarpBox::menu() {
 			addChoiceRow(menu, t * kStride + input, fsrc::kWarpTypes[t].name, t == type); // one pick, the input left as it was
 			continue;
 		}
-		if (lane_ >= 3) {
-			continue; // no lane after the last one to hear
+		if (lane_ < 0 || lane_ >= 3) {
+			continue; // no lane after the last one to hear (and none at all in the rack)
 		}
 		visage::PopupMenu sub(fsrc::kWarpTypes[t].name);
 		const auto row = [&](int in, const std::string& name) { addChoiceRow(sub, t * kStride + in, name, t == type && in == input); };

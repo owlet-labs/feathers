@@ -7777,6 +7777,9 @@ TEST_CASE("value popup sweep: a real drag on every knob of every card the standa
 			if (hit != knob) {
 				continue; // covered by something (another knob's caption, a pill): not a drag on this knob
 			}
+			if (!knob->enabled()) {
+				continue; // greyed (the Oscillator's warp Amounts while no warp is set): it takes no hand, which is its honesty
+			}
 			dragOnRoot(f.editor, at, at - visage::Point { 0.0f, 25.0f });
 			if (tray.text().empty()) {
 				dragOnRoot(f.editor, at, at + visage::Point { 0.0f, 25.0f }); // a knob already at its top does not move up: drag it down

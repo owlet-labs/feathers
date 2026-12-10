@@ -21,6 +21,7 @@
 
 #include "device/utf8_path.h"
 #include "fx/wavetable/wavetable_user.h"
+#include "plugin/ui/fm_joined_cell.h"
 
 #include <algorithm>
 #include <cmath>
@@ -35,78 +36,7 @@ namespace wt = fx::wavetable;
 constexpr std::array<fsrc::Param, 4> kPitch { fsrc::Param::PitchOct, fsrc::Param::PitchSemi, fsrc::Param::Coarse, fsrc::Param::Fine };
 constexpr std::array<const char*, 4> kPitchLabels { "Oct", "Semi", "Coarse", "Fine" };
 
-/// A STAND-IN for a control whose key does not exist yet, drawn as the control will look (a value cell, a chip or a knob), so a layout can be looked at before it is built. Test-only: nothing in the editor makes one.
-constexpr uint32_t kScopeInner = 0xff10080f;
-class MockCell : public visage::Frame {
-public:
-	enum class Look { Box, Chip, Knob };
-	MockCell(Look look, std::string label, std::string value) : look_(look), label_(std::move(label)), value_(std::move(value)) {}
-	void draw(visage::Canvas& canvas) override {
-		const float w = width(), h = height();
-		if (look_ == Look::Knob) {
-			const float d = FmSourceCard::kKnobDiameter;
-			canvas.setColor(withAlpha(kMuted, 0.5f));
-			canvas.circle((w - d) * 0.5f, 0.0f, d);
-			canvas.setColor(kScopeInner);
-			canvas.circle((w - d) * 0.5f + 2.0f, 2.0f, d - 4.0f);
-			canvas.setColor(kAccent);
-			canvas.fill(w * 0.5f - 1.0f, 2.0f, 2.0f, d * 0.35f);
-			canvas.setColor(kMuted);
-			canvas.text(label_, font(kKnobLabelSize), visage::Font::kCenter, 0.0f, d + 2.0f, w, 12.0f);
-			canvas.setColor(kInk);
-			canvas.text(value_, font(kKnobReadoutSize), visage::Font::kCenter, 0.0f, d + 13.0f, w, 12.0f);
-			return;
-		}
-		canvas.setColor(look_ == Look::Chip ? kSurface : withAlpha(kSurface, 0.6f));
-		canvas.roundedRectangle(0.0f, 0.0f, w, h, 4.0f);
-		canvas.setColor(withAlpha(kMuted, 0.4f));
-		canvas.roundedRectangleBorder(0.0f, 0.0f, w, h, 4.0f, 1.0f);
-		if (look_ == Look::Chip) {
-			canvas.setColor(kInk);
-			canvas.text(label_, font(kKnobReadoutSize), visage::Font::kCenter, 0.0f, 0.0f, w, h);
-		}
-		else {
-			canvas.setColor(kMuted);
-			canvas.text(label_, font(kKnobLabelSize), visage::Font::kCenter, 0.0f, 2.0f, w, 10.0f);
-			canvas.setColor(kInk);
-			canvas.text(value_, font(kKnobReadoutSize), visage::Font::kCenter, 0.0f, 12.0f, w, h - 12.0f);
-		}
-	}
-
-private:
-	Look look_;
-	std::string label_, value_;
-};
 } // namespace
-
-/// TEST ONLY: the proposed layout of the Wavetable card with stand-ins for what has no key yet (Num, Den, Remove fundamental, Frame normalize, and the stack row), for a capture.
-void FmSourceCard::mockForTest() {
-	if (mock_) {
-		return;
-	}
-	mock_ = true;
-	const auto make = [&](MockCell::Look look, const char* label, const char* value) {
-		mocks_.push_back(std::make_unique<MockCell>(look, label, value));
-		addChild(mocks_.back().get());
-	};
-	if (ratio_[0] == nullptr) {
-		make(MockCell::Look::Box, "Num", "1");
-		make(MockCell::Look::Box, "Den", "1");
-	}
-	if (remove_ == nullptr) {
-		make(MockCell::Look::Chip, "Remove fund.", "");
-	}
-	if (normalize_ == nullptr) {
-		make(MockCell::Look::Chip, "Normalize", "");
-	}
-	if (stack_[0] == nullptr) {
-		make(MockCell::Look::Knob, "Stack", "1");
-		make(MockCell::Look::Knob, "Detune", "+0.0 cents");
-		make(MockCell::Look::Knob, "Spread", "0.0 %");
-		mockKnobs_ = 3;
-	}
-	layOut();
-}
 
 FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry, DeviceInstanceId id, Notifier* notifier)
     : host_(host), device_(id), notifier_(notifier) {
@@ -138,6 +68,7 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 	addChild(kind_.get());
 	for (size_t i = 0; i < pitchAt_.size(); ++i) {
 		pitch_[i] = std::make_unique<ValueBox>(controlAt(pitchAt_[i]), kPitchLabels[i]);
+		pitch_[i]->setCompact(true);
 		addChild(pitch_[i].get());
 	}
 	const auto makeKnob = [&](size_t at, const char* caption) {
@@ -156,11 +87,14 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 		}
 	}
 	if (ratioAt_[0] != npos && ratioAt_[1] != npos) {
-		static constexpr std::array<const char*, 2> kRatioLabels { "Num", "Den" };
+		// ONE CELL "n : d": two integer fields (drag or typed entry, 1 to 32), no captions (the tooltips name them).
+		ratioCell_ = std::make_unique<FmJoinedCell>(FmJoinedCell::Look::Colon);
 		for (size_t i = 0; i < ratio_.size(); ++i) {
-			ratio_[i] = std::make_unique<ValueBox>(controlAt(ratioAt_[i]), kRatioLabels[i]);
-			addChild(ratio_[i].get());
+			ratio_[i] = std::make_unique<ValueBox>(controlAt(ratioAt_[i]), "");
+			ratio_[i]->setCompact(true);
+			ratioCell_->add(*ratio_[i]);
 		}
+		addChild(ratioCell_.get());
 	}
 	// THE STACK AND THE FRAME NORMALIZE, where the device has their keys, found by key as the ratio is.
 	const auto indexOfKey = [&](const std::string& key) {
@@ -179,10 +113,13 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 		stackAt_[i] = indexOfKey(prefix + kStackKeys[i]);
 	}
 	if (stackAt_[0] != npos && stackAt_[1] != npos && stackAt_[2] != npos) {
+		stackCell_ = std::make_unique<FmJoinedCell>(FmJoinedCell::Look::Dividers);
 		for (size_t i = 0; i < stack_.size(); ++i) {
 			stack_[i] = std::make_unique<ValueBox>(controlAt(stackAt_[i]), kStackLabels[i]);
-			addChild(stack_[i].get());
+			stack_[i]->setCompact(true);
+			stackCell_->add(*stack_[i]);
 		}
+		addChild(stackCell_.get());
 	}
 	level_ = makeKnob(levelAt_, "Level");
 	picture_ = std::make_unique<FmWavePicture>(std::array<device::Modulatable*, 4> { &control(fsrc::Param::Sine), &control(fsrc::Param::Triangle), &control(fsrc::Param::Saw), &control(fsrc::Param::Square) }, notifier_);
@@ -208,11 +145,16 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 	normalize_ = std::make_unique<SwitchChip>(controlAt(normAt_), "Normalize");
 	addChild(normalize_.get());
 	position_ = makeKnob(positionAt_, "Position");
+	if (polyAt_ != npos) {
+		poly_ = std::make_unique<SwitchChip>(controlAt(polyAt_), "Poly");
+		addChild(poly_.get());
+	}
 	for (size_t w = 0; w < fsrc::kWarpSlots; ++w) {
 		const size_t at = warpAt_ + 4 * w;
 		warpBox_[w] = std::make_unique<FmWarpBox>(controlAt(at), controlAt(at + 2), notifier_);
-		addChild(warpBox_[w].get());
-		warpAmount_[w] = makeKnob(at + 1, "Amount");
+		warpAmount_[w] = std::make_unique<Knob>(controlAt(at + 1), "Amt", notifier_); // the cell is narrow; the tooltip names it whole
+		warpCell_[w] = std::make_unique<FmWarpCell>(*warpBox_[w], *warpAmount_[w]);
+		addChild(warpCell_[w].get());
 	}
 
 	// THE HEAD'S OCCUPANTS — `BalanceCard`'s, word for word.
@@ -291,30 +233,19 @@ void FmSourceCard::setModulation(ModState* mod, EditHistory* history) {
 	}
 }
 
-float FmSourceCard::openHeight(int kind, float picture, float ratioRow) {
-	const float head = kSlotHeadHeight + 4.0f + kKindHeight + kRowGap;
-	switch (kind) {
-	case 1: return head + kCellHeight + kPad; // Noise: Color, Level
-	case 2: return head + kCellHeight + kRowGap + kSwitchHeight + kPad; // Sub: Level and the octave switch
-	default: return head + picture + kRowGap + 2.0f * kBoxHeight + kBoxGap + ratioRow + kRowGap + kCellHeight + kPad;
-	}
-}
 float FmSourceCard::laneHeightAt(float) const {
 	if (folded()) {
 		return foldedHeight();
 	}
-	if (lane_ < 0) {
-		return openHeight(kindNow(), pictureHeight(), ratioRowHeight());
-	}
-	// In a lane: the warp column, and under it the pitch row of a Basic Shapes.
-	return std::max(openHeight(kindNow(), pictureHeight(), ratioRowHeight()), warpColumnHeight() + (kindNow() == 0 || kindNow() == 3 ? kBoxHeight + kPad + ratioRowHeight() : 0.0f));
+	// In a lane the warps are a column beside the controls; in the rack they are under them (`openHeightFor` counts them).
+	return std::max(openHeightFor(kindNow()), lane_ >= 0 ? warpColumnHeight() : 0.0f);
 }
 
 float FmSourceCard::laneExtent(float cross) const {
 	if (folded()) {
 		return kCardHeadHeight;
 	}
-	// OUT OF AN FM LANE (in the rack) the card has no warp column, and the Stack, ratio and pitch rows need a pitch row of four boxes that each show their caption and value: a little wider than the unit, so the card's rows stand one above another within `kCardUnitHeight`.
+	// OUT OF AN FM LANE (in the rack) the warps stand under the controls, so the card is as wide as its rows of three compact cells need and as tall as the unit.
 	if (lane_ < 0 && laneAxis() == LaneAxis::Horizontal) {
 		return std::max(FxCard::laneExtent(cross), kRackWidth);
 	}
@@ -333,7 +264,7 @@ void FmSourceCard::setPlace(int lane, const FmLaneSends& sends) {
 
 std::array<fmwarp::Prepared, fsrc::kWarpSlots> FmSourceCard::pictureWarps() const {
 	std::array<fmwarp::Prepared, fsrc::kWarpSlots> out {};
-	for (size_t w = 0; lane_ >= 0 && w < fsrc::kWarpSlots; ++w) { // outside an FM lane there are no warps
+	for (size_t w = 0; w < fsrc::kWarpSlots; ++w) { // a shaping warp bends the read in the rack too
 		const auto at = warpAt_ + 4 * w;
 		const int type = std::clamp(static_cast<int>(std::lround(host_.fieldAt(device_, at))), 0, fsrc::kWarpTypeCount - 1);
 		out[w] = fmwarp::prepare(fsrc::kWarpTypes[type].phase, host_.fieldAt(device_, at + 1), host_.fieldAt(device_, at + 3));
@@ -351,29 +282,32 @@ uint32_t FmSourceCard::warpSignature() const {
 	return out;
 }
 
-void FmSourceCard::layOutWarps(bool open) {
-	const bool shown = open && lane_ >= 0;
+void FmSourceCard::layOutWarps(bool open, float rackY) {
 	const int kind = kindNow();
-	const float x = bodyLeft() + std::max(0.0f, bodyWidth() - kWarpWidth);
-	const float width = std::max(0.0f, std::min(kWarpWidth, bodyWidth()) - kPad);
-	float y = bodyTopEdge() + kTopPad;
+	const bool inLane = lane_ >= 0;
+	// IN AN FM LANE the two slots are a column down the card's right side; IN THE RACK they stand under the controls, across the card.
+	const float colX = bodyLeft() + std::max(0.0f, bodyWidth() - kWarpWidth);
+	const float colW = std::max(0.0f, std::min(kWarpWidth, bodyWidth()) - kPad);
+	const float rackX = bodyLeft() + kPad;
+	const float rackW = std::max(0.0f, bodyWidth() - 2.0f * kPad);
+	float y = inLane ? bodyTopEdge() + kTopPad : rackY;
 	laidWarps_ = warpSignature();
 	for (size_t w = 0; w < fsrc::kWarpSlots; ++w) {
 		const auto at = warpAt_ + 4 * w;
 		const int type = std::clamp(static_cast<int>(std::lround(host_.fieldAt(device_, at))), 0, fsrc::kWarpTypeCount - 1);
 		const int input = static_cast<int>(std::lround(host_.fieldAt(device_, at + 2)));
 		warpBox_[w]->setPlace(lane_, kind != 1);
-		warpBox_[w]->setBounds(x, y, width, kKindHeight);
-		warpBox_[w]->setVisible(shown);
-		y += kKindHeight + 4.0f;
-		// AN AMOUNT IS LIVE ONLY WHERE THE ENGINE HEARS IT: a type, a later lane that can send, and not PM into a Noise (which has no phase).
-		const int from = lane_ >= 0 ? fsrc::warpSourceLane({ type, 0.0f, input, 0.0f }, static_cast<size_t>(lane_)) : -1;
+		warpCell_[w]->setBounds(inLane ? colX : rackX, y, inLane ? colW : rackW, kWarpCellHeight);
+		warpCell_[w]->setVisible(open);
+		y += kWarpCellHeight + (inLane ? kRowGap : kBoxGap);
+		// AN AMOUNT IS LIVE ONLY WHERE THE ENGINE HEARS IT: a shaping warp bends the oscillator's own read, in a lane or in the rack, and only where there is a phase (not a Noise); a routed one needs a later lane that can send, and not PM into a Noise.
+		const int from = inLane ? fsrc::warpSourceLane({ type, 0.0f, input, 0.0f }, static_cast<size_t>(lane_)) : -1;
 		const FmLaneSend* send = type != 0 && from >= 0 ? &sends_[static_cast<size_t>(from)] : nullptr;
 		const bool bends = fsrc::kWarpTypes[type].route == fsrc::WarpRoute::Phase;
 		if (bends) {
 			send = nullptr; // a phase warp hears no lane
 		}
-		amountLive_[w] = bends ? lane_ >= 0 && kind != 1
+		amountLive_[w] = bends ? kind != 1
 		                       : send != nullptr && send->state == FmLaneSend::State::Sends && !(kind == 1 && fsrc::kWarpTypes[type].route == fsrc::WarpRoute::Pm);
 		// WHAT ITS TOOLTIP ADDS. First, because a short tooltip stops at the first full stop.
 		amountSays_[w].clear();
@@ -383,163 +317,134 @@ void FmSourceCard::layOutWarps(bool open) {
 		else if (send != nullptr && send->before) {
 			amountSays_[w] = "Modulation is taken from " + send->device + ", before the lane's effects. " + desc_->params[at + 1].tooltip;
 		}
-		warpAmount_[w]->setBounds(x, y, width, kCellHeight);
-		warpAmount_[w]->setVisible(shown);
 		warpAmount_[w]->setEnabled(amountLive_[w]);
-		y += kCellHeight + kRowGap;
 	}
 }
 
 void FmSourceCard::resized() { layOut(); }
 void FmSourceCard::foldedChanged() { layOut(); }
 
+float FmSourceCard::warpColumnHeight() const { return bodyTopEdge() + kTopPad + static_cast<float>(fsrc::kWarpSlots) * (kWarpCellHeight + kRowGap) + kBottomPad; }
+
+float FmSourceCard::openHeightFor(int kind) const {
+	const bool surface = kind == 0 || kind == 3;
+	float h = bodyTopEdge() + kTopPad + kKindHeight + kRowGap;
+	if (surface) {
+		h += pictureHeight() + kRowGap;
+	}
+	h += kCellHeight; // the knobs, and the chips beside them
+	if (surface) {
+		h += kRowGap + 3.0f * kBoxHeight + 2.0f * kBoxGap; // [Oct | Semi | n : d], [Coarse | Fine], [Stack | Detune | Spread]
+	}
+	else if (kind == 2) {
+		h += kRowGap + kSwitchHeight; // the octave switch
+	}
+	if (lane_ < 0) {
+		h += kRowGap + static_cast<float>(fsrc::kWarpSlots) * kWarpCellHeight + static_cast<float>(fsrc::kWarpSlots - 1) * kBoxGap; // the warps, under the controls
+	}
+	return h + kBottomPad;
+}
+
 void FmSourceCard::layOut() {
 	const bool open = !folded();
 	const int kind = kindNow();
 	laidOutKind_ = kind;
+	const bool table = kind == 3;
+	const bool surface = kind == 0 || table; // the kinds with a picture and a pitch
 	const float left = bodyLeft() + kPad;
 	const float width = std::max(0.0f, bodyWidth() - 2.0f * kPad - (lane_ >= 0 ? kWarpWidth - kPad : 0.0f));
-	layOutWarps(open);
 	// UNDER A HEAD ONLY WHERE THERE IS ONE: in a row of cards the head is down the side, and the content starts at the top.
 	float y = bodyTopEdge() + kTopPad;
 	// `setBounds` unconditionally (CLAUDE.md's DPI rule).
-	const bool table = kind == 3;
-	// THE TOP ROW: the device's table box and Poly chip beside Import, or the Oscillator's Kind, its Table box (kind 3 only) and Import.
+	// THE TOP ROW: Kind, or in the Wavetable kind Kind, its Table box and Import.
 	const float chip = table ? FmImportChip::kWidth + kBoxGap : 0.0f;
-	if (table_ != nullptr && table) {
+	if (table) {
 		const float room = std::max(0.0f, width - chip - kBoxGap);
-		const float kindWidth = std::floor(room * 0.45f);
+		const float kindWidth = std::floor(room * 0.5f);
 		kind_->setBounds(left, y, kindWidth, kKindHeight);
 		table_->setBounds(left + kindWidth + kBoxGap, y, std::max(0.0f, room - kindWidth), kKindHeight);
 	}
 	else {
-		kind_->setBounds(left, y, std::max(0.0f, width - chip), kKindHeight);
-		if (table_ != nullptr) {
-			table_->setBounds(left, y, 0.0f, kKindHeight);
-		}
+		kind_->setBounds(left, y, width, kKindHeight);
+		table_->setBounds(left, y, 0.0f, kKindHeight);
 	}
 	kind_->setVisible(open);
-	if (table_ != nullptr) {
-		table_->setVisible(open && table);
-	}
-	if (import_ != nullptr) {
-		import_->setBounds(left + width - FmImportChip::kWidth, y, FmImportChip::kWidth, kKindHeight);
-		import_->setVisible(open && table);
-	}
+	table_->setVisible(open && table);
+	import_->setBounds(left + width - FmImportChip::kWidth, y, FmImportChip::kWidth, kKindHeight);
+	import_->setVisible(open && table);
 	y += kKindHeight + kRowGap;
-	const float cell = width / 2.0f;
-	const auto place = [&](Knob& knob, int column, float rowY, bool show) {
-		knob.setBounds(left + cell * static_cast<float>(column), rowY, cell, kCellHeight);
+	picture_->setBounds(left, y, width, pictureHeight());
+	tablePicture_->setBounds(left, y, width, pictureHeight());
+	picture_->setVisible(open && kind == 0);
+	tablePicture_->setVisible(open && table);
+	if (surface) {
+		y += pictureHeight() + kRowGap;
+	}
+	// THE KNOB ROW: three columns. Level and the kind's second knob, then the chips stacked (Remove fundamental and Normalize for the table, and Poly for every kind).
+	const float third = width / 3.0f;
+	const auto place = [&](Knob& knob, int column, bool show) {
+		knob.setBounds(left + third * static_cast<float>(column), y, third, kCellHeight);
 		knob.setVisible(open && show);
 	};
-	const bool basic = kind == 0 || table; // the kinds with a picture and a pitch row
-	visage::Frame& picture = table ? static_cast<visage::Frame&>(*tablePicture_) : *picture_;
-	if (picture_ != nullptr) {
-		picture_->setVisible(open && kind == 0);
+	place(*level_, kind == 1 ? 1 : 0, true);
+	place(*phase_, 1, kind == 0);
+	place(*position_, 1, table);
+	place(*color_, 0, kind == 1);
+	{
+		std::vector<visage::Frame*> chips;
+		if (table) {
+			chips = { remove_.get(), normalize_.get() };
+		}
+		if (poly_ != nullptr) {
+			chips.push_back(poly_.get());
+		}
+		for (visage::Frame* f : { static_cast<visage::Frame*>(remove_.get()), static_cast<visage::Frame*>(normalize_.get()), static_cast<visage::Frame*>(poly_.get()) }) {
+			if (f != nullptr) {
+				f->setVisible(false);
+			}
+		}
+		const float stackH = static_cast<float>(chips.size()) * kChipHeight + static_cast<float>(std::max<size_t>(chips.size(), 1) - 1) * kBoxGap;
+		float cy = y + std::max(0.0f, (kCellHeight - stackH) * 0.5f);
+		for (visage::Frame* f : chips) {
+			f->setBounds(left + 2.0f * third + 2.0f, cy, third - 2.0f, kChipHeight);
+			f->setVisible(open);
+			cy += kChipHeight + kBoxGap;
+		}
 	}
-	if (tablePicture_ != nullptr) {
-		tablePicture_->setVisible(open && table);
-	}
-	// THE SECOND KNOB BESIDE LEVEL: the Oscillator's Phase, or in the table kind its Position (the Wavetable device's own Position knob stands where Phase does).
-	if (position_ != nullptr) {
-		position_->setVisible(false);
-	}
-	if (table && position_ != nullptr) {
-		phase_->setVisible(false);
-	}
-	Knob& second = table && position_ != nullptr ? *position_ : *phase_;
+	y += kCellHeight + kRowGap;
+	// THE PITCH, THE RATIO AND THE STACK: three rows of compact cells.
 	for (std::unique_ptr<ValueBox>& box : pitch_) {
-		box->setVisible(open && basic);
+		box->setVisible(open && surface);
 	}
-	for (std::unique_ptr<ValueBox>& box : ratio_) {
-		if (box != nullptr) {
-			box->setVisible(open && basic);
-		}
+	if (ratioCell_ != nullptr) {
+		ratioCell_->setVisible(open && surface);
 	}
-	if (remove_ != nullptr) {
-		remove_->setVisible(open && table);
-	}
-	if (normalize_ != nullptr) {
-		normalize_->setVisible(open && table);
-	}
-	for (std::unique_ptr<ValueBox>& k : stack_) {
-		if (k != nullptr) {
-			k->setVisible(open && basic);
-		}
+	if (stackCell_ != nullptr) {
+		stackCell_->setVisible(open && surface);
 	}
 	octave_->setVisible(open && kind == 2);
-	color_->setVisible(false);
-	// THE CONTROL ROWS UNDER THE PITCH from `rowY`: one row of four cells (the ratio's boxes, Remove fundamental, Frame Normalize, then any stand-ins), and under it the stack's three knobs.
-	const auto placeRows = [&](float rowLeft, float rowY, float full) {
-		const float q = std::floor((full - 3.0f * kBoxGap) / 4.0f);
-		size_t cell = 0;
-		const auto put = [&](visage::Frame& f) {
-			f.setBounds(rowLeft + static_cast<float>(cell) * (q + kBoxGap), rowY, q, kBoxHeight);
-			f.setVisible(open);
-			++cell;
-		};
-		for (std::unique_ptr<ValueBox>& box : ratio_) {
-			if (box != nullptr) {
-				put(*box);
-			}
+	if (surface) {
+		const float each = std::floor((width - 2.0f * kBoxGap) / 3.0f);
+		pitch_[0]->setBounds(left, y, each, kBoxHeight);
+		pitch_[1]->setBounds(left + each + kBoxGap, y, each, kBoxHeight);
+		if (ratioCell_ != nullptr) {
+			ratioCell_->setBounds(left + 2.0f * (each + kBoxGap), y, width - 2.0f * (each + kBoxGap), kBoxHeight);
 		}
-		if (remove_ != nullptr && table) {
-			put(*remove_);
+		y += kBoxHeight + kBoxGap;
+		const float half = std::floor((width - kBoxGap) / 2.0f);
+		pitch_[2]->setBounds(left, y, half, kBoxHeight);
+		pitch_[3]->setBounds(left + half + kBoxGap, y, width - half - kBoxGap, kBoxHeight);
+		y += kBoxHeight + kBoxGap;
+		if (stackCell_ != nullptr) {
+			stackCell_->setBounds(left, y, width, kBoxHeight);
 		}
-		if (normalize_ != nullptr && table) {
-			put(*normalize_);
-		}
-		for (size_t m = 0; m + mockKnobs_ < mocks_.size(); ++m) {
-			put(*mocks_[m]);
-		}
-		const float stackY = rowY + (chipRowPresent() ? kBoxHeight + kBoxGap : 0.0f);
-		const float third = std::floor((full - 2.0f * kBoxGap) / 3.0f);
-		for (size_t i = 0; i < 3; ++i) {
-			visage::Frame* f = stack_[i] != nullptr ? static_cast<visage::Frame*>(stack_[i].get()) : mockKnobs_ > 0 ? mocks_[mocks_.size() - mockKnobs_ + i].get() : nullptr;
-			if (f != nullptr) {
-				f->setBounds(rowLeft + static_cast<float>(i) * (third + kBoxGap), stackY, third, kBoxHeight);
-				f->setVisible(open);
-			}
-		}
-	};
-	if (basic) {
-		picture.setBounds(left, y, width, pictureHeight());
-		y += pictureHeight() + kRowGap;
-		// THE PITCH IS ONE ROW OF FOUR (Oct, Semi, Coarse, Fine) wherever a box of it can show its value; in an FM lane the row spans the card, under both columns. A narrower card (no warp column) makes it two rows of two.
-		const float rowWidth = lane_ >= 0 ? std::max(0.0f, bodyWidth() - 2.0f * kPad) : width;
-		const float quarter = std::floor((rowWidth - 3.0f * kBoxGap) / 4.0f);
-		const bool oneRow = quarter >= kMinPitchBox;
-		if (oneRow) {
-			place(*level_, 0, y, true);
-			place(second, 1, y, true);
-			const float row = std::max(y + kCellHeight + kRowGap, lane_ >= 0 ? warpColumnHeight() - kSlotHeadHeight + bodyTopEdge() : 0.0f);
-			for (size_t i = 0; i < pitch_.size(); ++i) {
-				pitch_[i]->setBounds(left + static_cast<float>(i) * (quarter + kBoxGap), row, quarter, kBoxHeight);
-			}
-			placeRows(left, row + kBoxHeight + kBoxGap, rowWidth);
-		}
-		else {
-			const float each = std::floor((width - kBoxGap) / 2.0f);
-			for (size_t i = 0; i < pitch_.size(); ++i) {
-				pitch_[i]->setBounds(left + static_cast<float>(i % 2) * (each + kBoxGap), y + static_cast<float>(i / 2) * (kBoxHeight + kBoxGap), each, kBoxHeight);
-			}
-			y += 2.0f * kBoxHeight + kBoxGap + kRowGap;
-			placeRows(left, y, width);
-			y += ratioRowHeight();
-			place(*level_, 0, y, true);
-			place(second, 1, y, true);
-		}
+		y += kBoxHeight;
 	}
-	else if (kind == 1) {
-		place(*color_, 0, y, true);
-		place(*level_, 1, y, true);
-		phase_->setVisible(false);
+	else if (kind == 2) {
+		octave_->setBounds(left, y, width, kSwitchHeight);
+		y += kSwitchHeight;
 	}
-	else {
-		place(*level_, 0, y, true);
-		phase_->setVisible(false);
-		octave_->setBounds(left, y + kCellHeight + kRowGap, width, kSwitchHeight);
-	}
+	layOutWarps(open, y + kRowGap);
 }
 
 bool FmSourceCard::updateContent() {
@@ -579,7 +484,7 @@ bool FmSourceCard::updateContent() {
 		tablePicture_->setWarps(pictureWarps());
 		{
 			std::array<::feathers::wavetable::CycleWarp, 2> cycle {};
-			for (size_t w = 0; lane_ >= 0 && w < fsrc::kWarpSlots; ++w) {
+			for (size_t w = 0; w < fsrc::kWarpSlots; ++w) {
 				const auto at = warpAt_ + 4 * w;
 				const int type = std::clamp(static_cast<int>(std::lround(host_.fieldAt(device_, at))), 0, fsrc::kWarpTypeCount - 1);
 				cycle[w] = { fsrc::kWarpTypes[type].phase, host_.fieldAt(device_, at + 1), host_.fieldAt(device_, at + 3) };
@@ -666,7 +571,7 @@ void FmSourceCard::drawContent(visage::Canvas&) {}
 
 std::vector<fsrc::Param> FmSourceCard::addressedParamsForTest() const {
 	return { fsrc::Param::Enabled, fsrc::Param::Kind, fsrc::Param::Sine, fsrc::Param::Triangle, fsrc::Param::Saw, fsrc::Param::Square, fsrc::Param::PitchOct, fsrc::Param::PitchSemi,
-		     fsrc::Param::Coarse, fsrc::Param::Fine, fsrc::Param::Level, fsrc::Param::Phase, fsrc::Param::Color, fsrc::Param::Octave, fsrc::Param::Warp1Type, fsrc::Param::Warp1Amount, fsrc::Param::Warp1In, fsrc::Param::Warp2Type, fsrc::Param::Warp2Amount, fsrc::Param::Warp2In, fsrc::Param::RatioNum, fsrc::Param::RatioDen, fsrc::Param::StackCount, fsrc::Param::StackDetune, fsrc::Param::StackSpread, fsrc::Param::Table, fsrc::Param::Position, fsrc::Param::RemoveFund, fsrc::Param::FrameNorm };
+		     fsrc::Param::Coarse, fsrc::Param::Fine, fsrc::Param::Level, fsrc::Param::Phase, fsrc::Param::Color, fsrc::Param::Octave, fsrc::Param::Warp1Type, fsrc::Param::Warp1Amount, fsrc::Param::Warp1In, fsrc::Param::Warp2Type, fsrc::Param::Warp2Amount, fsrc::Param::Warp2In, fsrc::Param::RatioNum, fsrc::Param::RatioDen, fsrc::Param::StackCount, fsrc::Param::StackDetune, fsrc::Param::StackSpread, fsrc::Param::Table, fsrc::Param::Position, fsrc::Param::RemoveFund, fsrc::Param::FrameNorm, fsrc::Param::Poly };
 }
 
 visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
@@ -680,27 +585,30 @@ visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
 		return table_.get();
 	}
 	for (size_t i = 0; i < ratioAt_.size(); ++i) {
-		if (ratioAt_[i] == index && ratio_[i] != nullptr) {
-			return ratio_[i].get();
+		if (ratioAt_[i] == index && ratioCell_ != nullptr) {
+			return ratioCell_.get();
 		}
 	}
 	if (index == removeAt_) {
 		return remove_.get();
 	}
 	for (size_t i = 0; i < stackAt_.size(); ++i) {
-		if (stackAt_[i] == index && stack_[i] != nullptr) {
-			return stack_[i].get();
+		if (stackAt_[i] == index && stackCell_ != nullptr) {
+			return stackCell_.get();
 		}
+	}
+	if (index == polyAt_ && poly_ != nullptr) {
+		return poly_.get();
 	}
 	if (normAt_ != npos && index == normAt_) {
 		return normalize_.get();
 	}
 	for (size_t w = 0; w < fsrc::kWarpSlots; ++w) {
-		if (index == warpAt_ + 4 * w || index == warpAt_ + 4 * w + 2) {
-			return warpBox_[w].get();
+		if (index >= warpAt_ + 4 * w && index <= warpAt_ + 4 * w + 2) {
+			return warpCell_[w].get(); // the type, the Amount and the input: one cell
 		}
 	}
-	for (const std::unique_ptr<Knob>* k : { &level_, &phase_, &color_, &position_, &warpAmount_[0], &warpAmount_[1] }) {
+	for (const std::unique_ptr<Knob>* k : { &level_, &phase_, &color_, &position_ }) {
 		if (drives(*k)) {
 			return k->get();
 		}
@@ -728,17 +636,18 @@ visage::Frame* FmSourceCard::widgetForTest(fsrc::Param p) const {
 	case fsrc::Param::Position: return position_.get();
 	case fsrc::Param::RemoveFund: return remove_.get();
 	case fsrc::Param::FrameNorm: return normalize_.get();
-	case fsrc::Param::RatioNum: return ratio_[0].get();
-	case fsrc::Param::RatioDen: return ratio_[1].get();
-	case fsrc::Param::StackCount: return stack_[0].get();
-	case fsrc::Param::StackDetune: return stack_[1].get();
-	case fsrc::Param::StackSpread: return stack_[2].get();
+	case fsrc::Param::RatioNum:
+	case fsrc::Param::RatioDen: return ratioCell_.get();
+	case fsrc::Param::StackCount:
+	case fsrc::Param::StackDetune:
+	case fsrc::Param::StackSpread: return stackCell_.get();
+	case fsrc::Param::Poly: return poly_.get();
 	case fsrc::Param::Warp1Type:
-	case fsrc::Param::Warp1In: return warpBox_[0].get();
-	case fsrc::Param::Warp1Amount: return warpAmount_[0].get();
+	case fsrc::Param::Warp1In:
+	case fsrc::Param::Warp1Amount: return warpCell_[0].get();
 	case fsrc::Param::Warp2Type:
-	case fsrc::Param::Warp2In: return warpBox_[1].get();
-	case fsrc::Param::Warp2Amount: return warpAmount_[1].get();
+	case fsrc::Param::Warp2In:
+	case fsrc::Param::Warp2Amount: return warpCell_[1].get();
 	default: return nullptr;
 	}
 }

@@ -20,6 +20,7 @@
  */
 
 #include "rack/rack_state.h"
+#include "backplane/save_marks.h"
 
 #include "backplane/axes.h"
 #include "rack/rack_device.h"
@@ -1976,7 +1977,13 @@ RackPatch::Device patchDeviceOfRow(const ChainRecord& record, const ContainerBod
 	bool taken = false;
 	if (bodies != nullptr) {
 		if (const void* surface = bodies->surfaceOf(row.instanceId); surface != nullptr) {
+			savemarks::clearIdentityOnly(surface); // a mark left by another road is not this save's
 			taken = bodyOf(record.descriptorOf(row.instanceId), surface, &device.body); // the filed instance's answer stands, empty included: a body the hand cleared is not put back from the stored one
+			if (taken && notes != nullptr && savemarks::takeIdentityOnly(surface)) {
+				// THE DEVICE SAID TRUE AND WROTE LESS: its identity without its state. The patch carries what it wrote; the user is owed the fact.
+				const device::Descriptor* d = record.descriptorOf(row.instanceId);
+				notes->push_back({ row.instanceId, d != nullptr ? std::string(d->traits.name) : std::string(row.tag.data()), SaveNote::Kind::IdentityOnly });
+			}
 		}
 		const bool liveFailed = !taken && bodies->surfaceOf(row.instanceId) != nullptr; // an instance was filed and could not save
 		if (!taken && bodies->has(row.instanceId)) {
@@ -1986,7 +1993,7 @@ RackPatch::Device patchDeviceOfRow(const ChainRecord& record, const ContainerBod
 		if (liveFailed && notes != nullptr) {
 			// SAID, NOT HIDDEN: what is written for this device is the stored body (as last loaded or brought up to date) or nothing, and the user is owed which.
 			const device::Descriptor* d = record.descriptorOf(row.instanceId);
-			notes->push_back({ row.instanceId, d != nullptr ? std::string(d->traits.name) : std::string(row.tag.data()), !device.body.empty() });
+			notes->push_back({ row.instanceId, d != nullptr ? std::string(d->traits.name) : std::string(row.tag.data()), !device.body.empty() ? SaveNote::Kind::KeptStored : SaveNote::Kind::NoneStored });
 		}
 		// AND ITS SITE (backlog NR), by the same rule: the running site's chains when one is on file — edited
 		// through its own editor, they are current only there — the stored bytes otherwise.
@@ -2010,12 +2017,23 @@ RackPatch::Device patchDeviceOfRow(const ChainRecord& record, const ContainerBod
 }
 
 std::string saveNoteLine(const SaveNote& note) {
-	return "Saved with changes: '" + note.name + "' could not save its state; "
-	       + (note.keptStored ? "its last stored state was kept" : "nothing was stored for it, so it will come back empty");
+	const char* what = "nothing was stored for it, so it will come back empty";
+	if (note.kind == SaveNote::Kind::KeptStored) {
+		what = "its last stored state was kept";
+	}
+	else if (note.kind == SaveNote::Kind::IdentityOnly) {
+		what = "it was saved without it and will come back at its defaults";
+	}
+	return "Saved with changes: '" + note.name + "' could not save its state; " + what;
 }
 
 std::string saveNoteLogLine(const SaveNote& note) {
-	return std::string(note.keptStored ? "kept-stored" : "none-stored") + " device=" + note.name + (note.keptStored ? " why=save-failed" : "");
+	switch (note.kind) {
+	case SaveNote::Kind::KeptStored: return "kept-stored device=" + note.name + " why=save-failed";
+	case SaveNote::Kind::IdentityOnly: return "identity-only device=" + note.name + " why=save-failed";
+	case SaveNote::Kind::NoneStored: break;
+	}
+	return "none-stored device=" + note.name;
 }
 
 bool patchRouteOfRecord(const ChainRecord& record, const CoreCodec& codec, const backplane::Route& route,

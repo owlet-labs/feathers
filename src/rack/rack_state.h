@@ -758,12 +758,14 @@ std::string deviceWhere(const char* name, size_t chain, size_t position);
 // A SAVE THAT COULD NOT ASK A DEVICE                                                              //
 //------------------------------------------------------------------------------------------------//
 
-/// **A DEVICE WHOSE RUNNING INSTANCE FAILED TO SAVE ITS BODY**, and what the save did about it: `keptStored` is the stored body written in its place (what it was when last loaded or brought up to date), false when
-/// nothing was stored for it (a device made this session: its entry, if any, is empty) and the body is empty. A value, not a sentence: the event log and the editor's tray each word it (`saveNoteLine`, `saveNoteLogLine`).
+/// **A DEVICE THAT COULD NOT SAVE ALL OF ITS BODY**, and what the save wrote in its place: `KeptStored` the stored body (what it was when last loaded or brought up to date; its live instance said false); `NoneStored` nothing (a device
+/// made this session: its entry, if any, is empty; its live instance said false); `IdentityOnly` the device itself said true and wrote who it is without its state (a plugin that could not serialise it). A value, not a sentence:
+/// the event log and the editor's tray each word it (`saveNoteLine`, `saveNoteLogLine`).
 struct SaveNote {
+	enum class Kind : uint8_t { KeptStored, NoneStored, IdentityOnly };
 	DeviceInstanceId id = kNoInstance;
 	std::string name; ///< the device's own name (`Traits::name`), else its tag
-	bool keptStored = false;
+	Kind kind = Kind::KeptStored;
 };
 
 /// THE USER-FACING SENTENCE for a note, for the tray (the same place a load's report is said; the save side does not file it yet).

@@ -82,6 +82,8 @@
 #include "fx/delay/delay_types.h"
 #include "fx/chorus/chorus_types.h"
 #include "fx/featherverb/featherverb_types.h"
+#include "fx/fmsource/fm_source_types.h"
+#include "fx/wavetable/wavetable_user.h"
 #include "fx/resonate/resonate_types.h"
 #include "fx/resonate/resonate_lanes.h"
 #include "rack/inner_chain.h"
@@ -6102,6 +6104,125 @@ struct ShortStream {
 };
 
 } // namespace
+
+TEST_CASE("the state save's event log names each device that could not save itself and what was written in its place, once, and says nothing of a clean save") {
+	namespace fm = feathers::fx::fmsource;
+	namespace wt = feathers::fx::wavetable;
+	const ScratchEventLog log;
+	std::vector<float> frames(static_cast<size_t>(3) * 2048);
+	for (size_t i = 0; i < frames.size(); ++i) {
+		frames[i] = static_cast<float>(0.4 * std::sin(2.0 * 3.14159265358979323846 * static_cast<double>(i % 2048) / 2048.0));
+	}
+	const auto count = [](const std::string& text, const std::string& what) {
+		size_t n = 0;
+		for (size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) {
+			++n;
+		}
+		return n;
+	};
+	const std::string name = feathers::deviceForTag(fm::kTraits.tag)->traits.name;
+	StateBytes withTable;
+	{
+		HostedPlugin host;
+		const auto* state = static_cast<const clap_plugin_state*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_STATE));
+		const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_FEATHERS_TEST_CHAIN));
+		REQUIRE((state != nullptr && chain != nullptr));
+		const uint32_t slot = chain->add_device(host.plugin(), fm::kTraits.tag);
+		REQUIRE(slot != UINT32_MAX);
+		const auto beat = [&] {
+			host.plugin()->on_main_thread(host.plugin());
+			REQUIRE(chain->provision(host.plugin()));
+			EventList none;
+			host.run(kMaxFrames, none);
+		};
+		for (int i = 0; i < 3; ++i) {
+			beat();
+		}
+		void* storage = const_cast<void*>(chain->device_storage(host.plugin(), slot));
+		REQUIRE(storage != nullptr);
+		REQUIRE(wt::importFrames(storage, frames.data(), 3, "t").ok);
+		// A CLEAN SAVE SAYS NOTHING OF DEVICES.
+		clap_ostream clean = withTable.out();
+		REQUIRE(state->save(host.plugin(), &clean));
+		CHECK(count(log.text(), "state-save kept-stored") + count(log.text(), "state-save none-stored") + count(log.text(), "state-save identity-only") == 0);
+		// A DEVICE MADE THIS SESSION, whose live save fails: nothing was stored for it.
+		wt::setSaveFailsForTest(storage, true);
+		StateBytes failing;
+		clap_ostream out = failing.out();
+		REQUIRE(state->save(host.plugin(), &out));
+		CHECK(count(log.text(), "state-save none-stored device=" + name + "\n") == 1);
+		wt::setSaveFailsForTest(storage, false);
+	}
+	// A DEVICE LOADED FROM A STATE, whose live save fails: its stored body was written in its place.
+	{
+		HostedPlugin host;
+		const auto* state = static_cast<const clap_plugin_state*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_STATE));
+		const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_FEATHERS_TEST_CHAIN));
+		clap_istream in = withTable.in();
+		REQUIRE(state->load(host.plugin(), &in));
+		for (int i = 0; i < 3; ++i) {
+			host.plugin()->on_main_thread(host.plugin());
+			REQUIRE(chain->provision(host.plugin()));
+			EventList none;
+			host.run(kMaxFrames, none);
+		}
+		uint32_t found = UINT32_MAX;
+		for (uint32_t position = 0; position < chain->device_count(host.plugin()) && found == UINT32_MAX; ++position) {
+			const void* storage = chain->device_storage(host.plugin(), position);
+			if (storage != nullptr && wt::hasImported(storage)) {
+				found = position;
+			}
+		}
+		REQUIRE(found != UINT32_MAX);
+		void* storage = const_cast<void*>(chain->device_storage(host.plugin(), found));
+		wt::setSaveFailsForTest(storage, true);
+		StateBytes failing;
+		clap_ostream out = failing.out();
+		REQUIRE(state->save(host.plugin(), &out));
+		CHECK(count(log.text(), "state-save kept-stored device=" + name + " why=save-failed\n") == 1);
+		wt::setSaveFailsForTest(storage, false);
+	}
+}
+
+#if defined(__linux__)
+TEST_CASE("a hosted plugin made this session whose state save fails is logged by the state save as written without its state, and a clean save is not") {
+	feathers::hosting::setHostingEnabled(true);
+	feathers::fx::plugin::setEnvOverrideAllowed(true);
+	::setenv(feathers::fx::plugin::kPathVariable, FEATHERS_CLAP_PROBE_PATH, 1);
+	const ScratchEventLog log;
+	HostedPlugin host;
+	const clap_plugin* p = host.plugin();
+	const auto* state = static_cast<const clap_plugin_state*>(p->get_extension(p, CLAP_EXT_STATE));
+	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(p->get_extension(p, CLAP_EXT_FEATHERS_TEST_CHAIN));
+	REQUIRE((state != nullptr && chain != nullptr));
+	REQUIRE(chain->add_device(p, feathers::fx::plugin::kTraits.tag) != UINT32_MAX);
+	p->stop_processing(p);
+	p->deactivate(p);
+	REQUIRE(p->activate(p, 48000.0, 1, 4096)); // the hosted plugin is opened here
+	REQUIRE(p->start_processing(p));
+	feathers::hosting::Module probe;
+	std::string error;
+	REQUIRE_MESSAGE(probe.open(FEATHERS_CLAP_PROBE_PATH, error), error);
+	const auto fails = reinterpret_cast<void (*)(uint32_t)>(probe.symbol("feathers_probe_state_save_fails"));
+	REQUIRE(fails != nullptr);
+	struct Reset {
+		void (*f)(uint32_t);
+		~Reset() { f(0); }
+	} reset { fails };
+	const std::string name = feathers::deviceForTag(feathers::fx::plugin::kTraits.tag)->traits.name;
+	StateBytes clean;
+	clap_ostream cleanOut = clean.out();
+	REQUIRE(state->save(p, &cleanOut));
+	CHECK(log.text().find("identity-only") == std::string::npos);
+	fails(1);
+	StateBytes failing;
+	clap_ostream out = failing.out();
+	REQUIRE(state->save(p, &out)); // the save works: the plugin is written as who it is
+	fails(0);
+	CHECK(log.text().find("state-save identity-only device=" + name + " why=save-failed\n") != std::string::npos);
+	::unsetenv(feathers::fx::plugin::kPathVariable);
+}
+#endif
 
 TEST_CASE("a save the host's stream cuts short returns false and is logged as a short write — and cannot load") {
 	const ScratchEventLog log;

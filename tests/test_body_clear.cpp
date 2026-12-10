@@ -321,7 +321,7 @@ TEST_CASE("save notes: a device whose live save failed files one note saying its
 	const std::vector<rack::SaveNote> notes = saveNotesOf(rig, &patch);
 	REQUIRE(notes.size() == 1);
 	CHECK(notes[0].id == rig.id);
-	CHECK(notes[0].keptStored);
+	CHECK(notes[0].kind == rack::SaveNote::Kind::KeptStored);
 	const std::string name = deviceForTag(wtd::kTraits.tag)->traits.name;
 	CHECK(notes[0].name == name);
 	CHECK(rack::saveNoteLine(notes[0]) == "Saved with changes: '" + name + "' could not save its state; its last stored state was kept");
@@ -349,7 +349,7 @@ TEST_CASE("save notes: a device made this session whose live save failed files a
 	rack::RackPatch patch;
 	const std::vector<rack::SaveNote> notes = saveNotesOf(rig, &patch);
 	REQUIRE(notes.size() == 1);
-	CHECK_FALSE(notes[0].keptStored);
+	CHECK(notes[0].kind == rack::SaveNote::Kind::NoneStored);
 	const std::string name = deviceForTag(wtd::kTraits.tag)->traits.name;
 	CHECK(rack::saveNoteLine(notes[0]) == "Saved with changes: '" + name + "' could not save its state; nothing was stored for it, so it will come back empty");
 	CHECK(rack::saveNoteLogLine(notes[0]) == "none-stored device=" + name);
@@ -359,4 +359,10 @@ TEST_CASE("save notes: a device made this session whose live save failed files a
 		}
 	}
 	wtd::setSaveFailsForTest(rig.storage(), false);
+}
+
+TEST_CASE("save notes: a device that saved its identity without its state is worded for the tray and the log") {
+	const rack::SaveNote note { 7, "Plug", rack::SaveNote::Kind::IdentityOnly };
+	CHECK(rack::saveNoteLine(note) == "Saved with changes: 'Plug' could not save its state; it was saved without it and will come back at its defaults");
+	CHECK(rack::saveNoteLogLine(note) == "identity-only device=Plug why=save-failed");
 }

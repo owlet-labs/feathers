@@ -16,6 +16,7 @@
  */
 
 #include "fx/plugin/plugin_types.h"
+#include "backplane/save_marks.h"
 
 #include "fx/plugin/declared_device.h"
 #include "fx/plugin/plugin_body.h"
@@ -2909,6 +2910,7 @@ struct OpsPlugin {
 					return false; // the stored copy wins (see the plain road below)
 				}
 				d.state.clear(); // identity without state
+				savemarks::markIdentityOnly(this);
 			}
 			if (!declared::encodeBody(d, &bytes)) {
 				return false;
@@ -2933,6 +2935,7 @@ struct OpsPlugin {
 					return false;
 				}
 				b.blob.clear();
+				savemarks::markIdentityOnly(this); // said to the save that asked: it wrote less than it should
 			}
 			if (!encodeBody(b, &bytes)) {
 				return false;

@@ -811,10 +811,10 @@ TEST_CASE("save notes: a failing leaf in an FM lane keeps its own stored body an
 		backplane::RouteList routes;
 		(void)rack::patchOfRecord(rig.bridge.chainRecord(), &rig.bridge.fxBodies(), {}, routes, feathersCoreCodec(), nullptr, {}, nullptr, &notes);
 		REQUIRE(notes.size() == 1);
-		CHECK(notes[0].where == "FM: Lane A");
+		CHECK(notes[0].where == "Lane A");
 		CHECK(notes[0].kind == rack::SaveNote::Kind::KeptStored);
-		CHECK(rack::saveNoteLine(notes[0]) == "FM: Lane A: Saved with changes: 'Oscillator' could not save its state; its last stored state was kept");
-		CHECK(rack::saveNoteLogLine(notes[0]) == "kept-stored device=Oscillator where=\"FM: Lane A\" why=save-failed");
+		CHECK(rack::saveNoteLine(notes[0]) == "Lane A: Saved with changes: 'Oscillator' could not save its state; its last stored state was kept");
+		CHECK(rack::saveNoteLogLine(notes[0]) == "kept-stored device=Oscillator where=\"Lane A\" why=save-failed");
 		std::vector<rack::SaveNote> again;
 		(void)rack::patchOfRecord(rig.bridge.chainRecord(), &rig.bridge.fxBodies(), {}, routes, feathersCoreCodec(), nullptr, {}, nullptr, &again);
 		CHECK(again.size() == 1);
@@ -840,7 +840,7 @@ TEST_CASE("save notes: a failing leaf in an FM lane keeps its own stored body an
 	CHECK(wtd::hasImported(back.storageOf(0))); // and the failing leaf still has the table its stored body held
 }
 
-// TWO LEVELS DOWN: an Oscillator in a Chain in lane B cannot save. One note, the path carried as data ("FM: Lane B: Chain": the lane's scope label first, then the Chain that holds the leaf), worded and logged with it; the Chain's other
+// TWO LEVELS DOWN: an Oscillator in a Chain in lane B cannot save. One note, the path carried as data ("Lane B: Chain": the lane's scope label first, then the Chain that holds the leaf), worded and logged with it; the Chain's other
 // device and lane A keep their edits in the saved patch, and the failing leaf keeps its stored table.
 TEST_CASE("save notes: a failing leaf in a Chain in lane B is one note whose path is the lane then the Chain, and nothing else in the patch loses its edits") {
 	Cfg c;
@@ -912,10 +912,10 @@ TEST_CASE("save notes: a failing leaf in a Chain in lane B is one note whose pat
 	std::vector<rack::SaveNote> notes;
 	(void)rack::patchOfRecord(rig.bridge.chainRecord(), &rig.bridge.fxBodies(), {}, routes, feathersCoreCodec(), nullptr, {}, nullptr, &notes);
 	REQUIRE(notes.size() == 1);
-	CHECK(notes[0].where == "FM: Lane B: Chain");
+	CHECK(notes[0].where == "Lane B: Chain");
 	CHECK(notes[0].kind == rack::SaveNote::Kind::KeptStored);
-	CHECK(rack::saveNoteLine(notes[0]) == "FM: Lane B: Chain: Saved with changes: 'Oscillator' could not save its state; its last stored state was kept");
-	CHECK(rack::saveNoteLogLine(notes[0]) == "kept-stored device=Oscillator where=\"FM: Lane B: Chain\" why=save-failed");
+	CHECK(rack::saveNoteLine(notes[0]) == "Lane B: Chain: Saved with changes: 'Oscillator' could not save its state; its last stored state was kept");
+	CHECK(rack::saveNoteLogLine(notes[0]) == "kept-stored device=Oscillator where=\"Lane B: Chain\" why=save-failed");
 	std::vector<uint8_t> after;
 	{
 		MemoryStream stream;
@@ -1069,15 +1069,15 @@ void failedSaveNested(std::initializer_list<Step> steps, const std::string& wher
 } // namespace
 
 TEST_CASE("save notes: a failing leaf in a Rack's chain in lane B is one note, and nothing else in the patch loses its edits") {
-	failedSaveNested({ &intoRack }, "FM: Lane B: Rack");
+	failedSaveNested({ &intoRack }, "Lane B: Rack");
 }
 
 TEST_CASE("save notes: a failing leaf in an Oscillator's site in lane B is one note, and nothing else in the patch loses its edits") {
-	failedSaveNested({ &intoSite }, "FM: Lane B: Oscillator site: Post");
+	failedSaveNested({ &intoSite }, "Lane B: Oscillator site: Post");
 }
 
 TEST_CASE("save notes: a failing leaf in a Rack in a Chain in lane B is one note three containers deep, and nothing else in the patch loses its edits") {
-	failedSaveNested({ &intoChain, &intoRack }, "FM: Lane B: Chain: Rack");
+	failedSaveNested({ &intoChain, &intoRack }, "Lane B: Chain: Rack");
 }
 
 // A PATCH THAT HOLDS THE SEPARATE WAVETABLE DEVICE (removed: it is an Oscillator of kind Wavetable now, and an old patch is not carried over). The bytes are what an FM rack's body held with that device in lane A

@@ -43,6 +43,7 @@ struct SaveNote {
 	std::string name; ///< the device's own name (`Traits::name`), else its tag
 	Kind kind = Kind::KeptStored;
 	std::string where;
+	bool labelled = false; ///< `where` begins with a holder's own lane label ("Lane B"), which names the holder: the root holder does not put its name in front of that
 };
 
 /// **THE NOTES OF THE CONTAINERS A SAVE GOES THROUGH.** A save that asks a container device for its body (`patchDeviceOfRow`) opens a frame; every bridge that writes a patch of its own inside that call (`RackBridge::patch`)
@@ -60,6 +61,8 @@ struct Frame {
 	thread_local std::vector<std::string> s;
 	return s;
 }
+/// How many frames are open: 1 inside the first container a save asks, which is the root's (a top-level device's).
+[[nodiscard]] inline size_t collectDepth() { return frames().size(); }
 inline void beginCollect() { frames().push_back({ {}, scopeLabels().size() }); }
 [[nodiscard]] inline std::vector<SaveNote> endCollect() {
 	std::vector<SaveNote> out = std::move(frames().back().notes);
@@ -78,6 +81,7 @@ inline void deposit(std::vector<SaveNote> notes) {
 	for (SaveNote& n : notes) {
 		if (!prefix.empty()) {
 			n.where = n.where.empty() ? prefix : prefix + ": " + n.where;
+			n.labelled = true;
 		}
 		frames().back().notes.push_back(std::move(n));
 	}

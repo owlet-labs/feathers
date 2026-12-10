@@ -84,6 +84,8 @@ inline constexpr uint16_t kBundleVersion = 1;
 struct BundleLane {
 	uint16_t id = 0;
 	InnerChain* chain = nullptr;
+	/// WHAT A DEVICE THAT COULD NOT SAVE IN THIS LANE IS SAID TO BE IN ("Lane B"); null names no lane (`savemarks::Scope`).
+	const char* label = nullptr;
 };
 
 /// **THE LARGEST BUNDLE `lanes.size()` CHAINS COULD LEGITIMATELY WRITE** — what a holder returns from

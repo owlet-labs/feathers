@@ -1978,11 +1978,29 @@ RackPatch::Device patchDeviceOfRow(const ChainRecord& record, const ContainerBod
 	if (bodies != nullptr) {
 		if (const void* surface = bodies->surfaceOf(row.instanceId); surface != nullptr) {
 			savemarks::clearIdentityOnly(surface); // a mark left by another road is not this save's
-			taken = bodyOf(record.descriptorOf(row.instanceId), surface, &device.body); // the filed instance's answer stands, empty included: a body the hand cleared is not put back from the stored one
+			// A CONTAINER'S OWN SAVE WRITES PATCHES OF ITS OWN (its lanes, its chain), and what their devices could not save is deposited in this frame: taken after, named by the container
+			// where no lane name is on it, and filed with the device's own notes.
+			if (notes != nullptr) {
+				savemarks::beginCollect();
+			}
+			taken = bodyOf(record.descriptorOf(row.instanceId), surface, &device.body);
+			if (notes != nullptr) {
+				std::vector<SaveNote> nested = savemarks::endCollect();
+				if (!nested.empty()) {
+					const device::Descriptor* holder = record.descriptorOf(row.instanceId);
+					const std::string holderName = holder != nullptr ? std::string(holder->traits.name) : std::string(row.tag.data());
+					for (SaveNote& n : nested) {
+						if (n.where.empty()) {
+							n.where = holderName;
+						}
+						notes->push_back(std::move(n));
+					}
+				}
+			} // the filed instance's answer stands, empty included: a body the hand cleared is not put back from the stored one
 			if (taken && notes != nullptr && savemarks::takeIdentityOnly(surface)) {
 				// THE DEVICE SAID TRUE AND WROTE LESS: its identity without its state. The patch carries what it wrote; the user is owed the fact.
 				const device::Descriptor* d = record.descriptorOf(row.instanceId);
-				notes->push_back({ row.instanceId, d != nullptr ? std::string(d->traits.name) : std::string(row.tag.data()), SaveNote::Kind::IdentityOnly });
+				notes->push_back({ row.instanceId, d != nullptr ? std::string(d->traits.name) : std::string(row.tag.data()), SaveNote::Kind::IdentityOnly, {} });
 			}
 		}
 		const bool liveFailed = !taken && bodies->surfaceOf(row.instanceId) != nullptr; // an instance was filed and could not save
@@ -1993,7 +2011,7 @@ RackPatch::Device patchDeviceOfRow(const ChainRecord& record, const ContainerBod
 		if (liveFailed && notes != nullptr) {
 			// SAID, NOT HIDDEN: what is written for this device is the stored body (as last loaded or brought up to date) or nothing, and the user is owed which.
 			const device::Descriptor* d = record.descriptorOf(row.instanceId);
-			notes->push_back({ row.instanceId, d != nullptr ? std::string(d->traits.name) : std::string(row.tag.data()), !device.body.empty() ? SaveNote::Kind::KeptStored : SaveNote::Kind::NoneStored });
+			notes->push_back({ row.instanceId, d != nullptr ? std::string(d->traits.name) : std::string(row.tag.data()), !device.body.empty() ? SaveNote::Kind::KeptStored : SaveNote::Kind::NoneStored, {} });
 		}
 		// AND ITS SITE (backlog NR), by the same rule: the running site's chains when one is on file — edited
 		// through its own editor, they are current only there — the stored bytes otherwise.
@@ -2024,16 +2042,24 @@ std::string saveNoteLine(const SaveNote& note) {
 	else if (note.kind == SaveNote::Kind::IdentityOnly) {
 		what = "it was saved without it and will come back at its defaults";
 	}
-	return "Saved with changes: '" + note.name + "' could not save its state; " + what;
+	const std::string sentence = "Saved with changes: '" + note.name + "' could not save its state; " + what;
+	return note.where.empty() ? sentence : note.where + ": " + sentence;
 }
 
 std::string saveNoteLogLine(const SaveNote& note) {
+	std::string line;
 	switch (note.kind) {
-	case SaveNote::Kind::KeptStored: return "kept-stored device=" + note.name + " why=save-failed";
-	case SaveNote::Kind::IdentityOnly: return "identity-only device=" + note.name + " why=save-failed";
-	case SaveNote::Kind::NoneStored: break;
+	case SaveNote::Kind::KeptStored: line = "kept-stored device=" + note.name; break;
+	case SaveNote::Kind::IdentityOnly: line = "identity-only device=" + note.name; break;
+	case SaveNote::Kind::NoneStored: line = "none-stored device=" + note.name; break;
 	}
-	return "none-stored device=" + note.name;
+	if (!note.where.empty()) {
+		line += " where=\"" + note.where + "\"";
+	}
+	if (note.kind != SaveNote::Kind::NoneStored) {
+		line += " why=save-failed";
+	}
+	return line;
 }
 
 bool patchRouteOfRecord(const ChainRecord& record, const CoreCodec& codec, const backplane::Route& route,

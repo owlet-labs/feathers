@@ -1077,8 +1077,11 @@ RackPatch RackBridge::patch() const {
 	for (size_t i = 0; i < engine_.axes().coreSources; ++i) {
 		macros.push_back(macro(i));
 	}
+	// WHAT THIS BRIDGE'S DEVICES COULD NOT SAVE goes to the save that asked for this patch, if one is collecting (`savemarks`): the container's body is written from here, so this is where its devices' notes surface.
+	std::vector<SaveNote> saveNotes;
 	RackPatch out = patchOfRecord(record_, &bodies_, macros, publishedRoutes_, rackCoreCodec(engine_.axes()),
-	                              &cardViews_, macroBipolar_, &outputLabels_);
+	                              &cardViews_, macroBipolar_, &outputLabels_, &saveNotes);
+	savemarks::deposit(std::move(saveNotes));
 	for (size_t i = 0; i < macroType_.size(); ++i) {
 		out.macroType.push_back(static_cast<uint8_t>(macroType_[i]));
 	}

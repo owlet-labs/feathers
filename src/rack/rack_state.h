@@ -25,6 +25,7 @@
 #include "backplane/route_list.h"
 #include "clap/stream.h"
 #include "backplane/container_bodies.h"
+#include "backplane/save_marks.h"
 #include "backplane/preset_identity.h"
 #include "rack/chain_record.h"
 #include "rack/rack_engine.h"
@@ -758,15 +759,9 @@ std::string deviceWhere(const char* name, size_t chain, size_t position);
 // A SAVE THAT COULD NOT ASK A DEVICE                                                              //
 //------------------------------------------------------------------------------------------------//
 
-/// **A DEVICE THAT COULD NOT SAVE ALL OF ITS BODY**, and what the save wrote in its place: `KeptStored` the stored body (what it was when last loaded or brought up to date; its live instance said false); `NoneStored` nothing (a device
-/// made this session: its entry, if any, is empty; its live instance said false); `IdentityOnly` the device itself said true and wrote who it is without its state (a plugin that could not serialise it). A value, not a sentence:
-/// the event log and the editor's tray each word it (`saveNoteLine`, `saveNoteLogLine`).
-struct SaveNote {
-	enum class Kind : uint8_t { KeptStored, NoneStored, IdentityOnly };
-	DeviceInstanceId id = kNoInstance;
-	std::string name; ///< the device's own name (`Traits::name`), else its tag
-	Kind kind = Kind::KeptStored;
-};
+/// **A DEVICE THAT COULD NOT SAVE ALL OF ITS BODY** and what the save wrote in its place (`savemarks::SaveNote`: kept stored, none stored, or identity only; `where` the containers it sits in). A value, not a sentence: the event log and the
+/// editor's tray each word it (`saveNoteLine`, `saveNoteLogLine`).
+using SaveNote = savemarks::SaveNote;
 
 /// THE USER-FACING SENTENCE for a note, for the tray (the same place a load's report is said; the save side does not file it yet).
 std::string saveNoteLine(const SaveNote& note);

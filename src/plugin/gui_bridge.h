@@ -1562,6 +1562,8 @@ public:
 	/// **WHAT THE LAST LOAD NOTED INSIDE THE FM RACK'S LANES, TAKEN ONCE**: a device a lane's patch holds that this build lacks is noted in the lane's own bridge, which no surface reads; the FM rack hands those notes up, one per lane, each led by
 	/// its lane's letter ("Lane B: Loaded with changes: ..."). Empty when the root holds no FM rack or nothing was noted. MESSAGE THREAD, as `takeLoadReport`.
 	[[nodiscard]] std::vector<std::string> takeLaneLoadNotes();
+	/// **THE LINE THE EDITOR SAYS FOR A LOAD, TAKEN ONCE**: the report's own line (`message`: the refused routes in the editor's words) with the FM rack's lane notes taken with it, joined (`joinLoadLines`). The one call `gui.cpp`'s frame makes.
+	[[nodiscard]] std::string takeLoadLine(const rack::LoadReport& report, const std::string& message);
 	/// THE ONE LINE THE EDITOR SAYS FOR A LOAD: the top-level report's line, then each lane's note, joined by " | " (the tray holds one line, so they share it).
 	[[nodiscard]] static std::string joinLoadLines(const std::string& top, const std::vector<std::string>& lanes);
 

@@ -136,6 +136,8 @@ public:
 	[[nodiscard]] SwitchChip* removeFundChipForTest() const { return remove_.get(); }
 	[[nodiscard]] SwitchChip* normalizeChipForTest() const { return normalize_.get(); }
 	[[nodiscard]] ValueBox* stackBoxForTest(size_t i) const { return stack_[i].get(); }
+	/// A PITCH BOX (0 Oct, 1 Semi, 2 Coarse, 3 Fine): the boxes sit in two outlined cells, so the frame `widgetForTest` returns for a pitch control is the cell.
+	[[nodiscard]] ValueBox* pitchBoxForTest(size_t i) const { return pitch_[i].get(); }
 	/// THE RATIO CELL'S TWO FIELDS: the numerator (0) and the denominator (1).
 	[[nodiscard]] ValueBox* ratioBoxForTest(size_t i) const { return ratio_[i].get(); }
 	[[nodiscard]] Knob* positionKnobForTest() const { return position_.get(); }
@@ -178,6 +180,7 @@ private:
 	std::array<size_t, 4> pitchAt_ {};
 	/// OCT, SEMI, COARSE, FINE.
 	std::array<std::unique_ptr<ValueBox>, 4> pitch_;
+	std::array<std::unique_ptr<FmJoinedCell>, 2> pitchCell_; ///< [Oct | Semi] and [Coarse | Fine], one outline each
 	std::array<std::unique_ptr<ValueBox>, 2> ratio_; ///< the harmonic ratio, numerator and denominator (none until the device has the keys)
 	std::array<size_t, 2> ratioAt_ { npos, npos };
 	std::unique_ptr<SwitchChip> remove_; ///< the Wavetable's Remove Fundamental switch, on the ratio row

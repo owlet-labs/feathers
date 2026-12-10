@@ -486,6 +486,7 @@ TEST_CASE("wavetable kind: the Oscillator's new keys are appended after the stac
 }
 
 TEST_CASE("wavetable kind: a Wavetable-kind row is the Wavetable device's own slot, field for field, and the other kinds' controls take no part in it") {
+	feathers::wavetable::ensureBuiltins(); // so the tables and their serials are there to compare
 	for (const Cfg& c : configs()) {
 		INFO(c.name);
 		fs::Settings o = oscillatorOf(c);
@@ -501,6 +502,8 @@ TEST_CASE("wavetable kind: a Wavetable-kind row is the Wavetable device's own sl
 		const fmx::SlotControls b = wtd::slotControlsOf(w, imported);
 		CHECK(a.kind == fmx::Kind::Table);
 		CHECK(a.table == b.table);
+		CHECK((a.table != nullptr) == (c.table != wtd::kImportedTable)); // a built-in is there; "Imported" with nothing imported is null
+		CHECK((a.tableSerial != 0) == (a.table != nullptr));
 		CHECK(a.tableSerial == b.tableSerial);
 		CHECK(a.position == b.position);
 		CHECK(a.removeFundamental == b.removeFundamental);

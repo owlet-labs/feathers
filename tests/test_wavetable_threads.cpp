@@ -36,7 +36,11 @@
 #include "rack/rack_bridge.h"
 
 #include <atomic>
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#else
 #include <malloc.h>
+#endif
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -46,6 +50,17 @@
 using namespace feathers;
 
 namespace {
+
+/// THE SIZE A `malloc` BLOCK HOLDS, where the C library says it (glibc `malloc_usable_size`, Windows `_msize`, macOS `malloc_size`): the heap figures count usable sizes, so a free subtracts exactly what its allocation added.
+std::size_t usableSize(void* p) noexcept {
+#if defined(_WIN32)
+	return _msize(p);
+#elif defined(__APPLE__)
+	return malloc_size(p);
+#else
+	return malloc_usable_size(p);
+#endif
+}
 
 /// THE AUDIO ROAD: set while the test thread is inside a render call (the test thread is the message thread the rest of the time).
 thread_local bool gAudio = false;
@@ -63,7 +78,7 @@ std::atomic<long> gHeldPeak { 0 };
 
 void released(void* p) noexcept {
 	if (p != nullptr && gMeasure.load(std::memory_order_relaxed)) {
-		gHeld.fetch_sub(static_cast<long>(malloc_usable_size(p)), std::memory_order_relaxed);
+		gHeld.fetch_sub(static_cast<long>(usableSize(p)), std::memory_order_relaxed);
 	}
 	std::free(p);
 }
@@ -80,7 +95,7 @@ void* counted(std::size_t n) {
 		throw std::bad_alloc();
 	}
 	if (gMeasure.load(std::memory_order_relaxed)) {
-		const long usable = static_cast<long>(malloc_usable_size(p));
+		const long usable = static_cast<long>(usableSize(p));
 		gAskedTotal.fetch_add(usable, std::memory_order_relaxed);
 		const long held = gHeld.fetch_add(usable, std::memory_order_relaxed) + usable;
 		long peak = gHeldPeak.load(std::memory_order_relaxed);

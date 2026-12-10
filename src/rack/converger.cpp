@@ -741,7 +741,35 @@ void Converger::serviceContainers(const ChainState& want, ContainerBodies* bodie
 	}
 }
 
+void Converger::bringStoreUp(ContainerBodies* carrier, DeviceInstanceId id) noexcept {
+	// **A DEVICE FORGOTTEN WHILE ITS INSTANCE STILL RUNS IS BUILT AGAIN FROM THE STORED BODY WHEN IT COMES BACK**, and that instance's edits live only in it: a table cleared inside an FM rack's lane, an IR picked. So the
+	// store is brought up to what the running instance holds first, the answer standing empty included (see `dropPending`); a device that cannot say (`bodyOf` false), one that holds no body, or one whose
+	// handle is not this instance's keeps the stored bytes. Message thread.
+	if (carrier == nullptr) {
+		return;
+	}
+	const size_t slot = engine_.slotOf(id);
+	if (slot == RackEngine::kNoSlot) {
+		return;
+	}
+	const device::Descriptor* desc = engine_.slotAtLane(slot).live_desc();
+	const void* storage = engine_.slotAtLane(slot).storage.get();
+	if (desc == nullptr || storage == nullptr || desc->bodySaver() == nullptr || carrier->surfaceOf(id) != storage) {
+		return;
+	}
+	try {
+		std::vector<uint8_t> body;
+		if (bodyOf(desc, storage, &body)) {
+			(void)carrier->refresh(id, std::move(body));
+		}
+	} catch (...) {
+		// an allocation that failed keeps the stored body
+	}
+}
+
 size_t Converger::provision(const ChainState& want, ContainerBodies* bodies, uint32_t forPublish) {
+	// THE CARRIER THE LAST PROVISION HAD, when this one is handed none (`Synth::activate`'s own chains): a device it forgets is still brought up to date in that store.
+	ContainerBodies* const carrier = bodies != nullptr ? bodies : bodies_;
 	bodies_ = bodies;
 	// A LEAF THE STATE NO LONGER WANTS IS WITHDRAWN BEFORE ANYTHING IS REAPED: its instance is still alive here (it is freed only after the audio thread retired it and a block passed, and this is the first visit
 	// after the edit), so its services can still be taken back; a visit later the pointer may be dangling.
@@ -770,7 +798,11 @@ size_t Converger::provision(const ChainState& want, ContainerBodies* bodies, uin
 	std::erase_if(provisioned_, [&](const Identity& p) {
 		size_t chain = 0;
 		const DeviceState* row = rowOf(want, p.instanceId, &chain);
-		return row == nullptr || wantedAs(*row, chain) == nullptr;
+		const bool gone = row == nullptr || wantedAs(*row, chain) == nullptr;
+		if (gone) {
+			bringStoreUp(carrier, p.instanceId);
+		}
+		return gone;
 	});
 	size_t built = 0;
 	for (size_t chain = 0; chain < want.chainCount(); ++chain) {

@@ -366,3 +366,26 @@ TEST_CASE("save notes: a device that saved its identity without its state is wor
 	CHECK(rack::saveNoteLine(note) == "Saved with changes: 'Plug' could not save its state; it was saved without it and will come back at its defaults");
 	CHECK(rack::saveNoteLogLine(note) == "identity-only device=Plug why=save-failed");
 }
+
+TEST_CASE("save notes: a failed device save in the real chainsPatch reaches the editor's one line, two saves before the editor looks merge in order, and it is said once") {
+	const std::vector<uint8_t> saved = patchWithTable();
+	Rig rig(wtd::kTraits.tag, &saved);
+	rig.render();
+	REQUIRE(wtd::hasImported(rig.storage()));
+	const rack::LoadReport none;
+	(void)rig.bridge.chainsPatch();
+	CHECK(rig.bridge.takeSaveNotes().empty()); // a clean save files nothing
+	CHECK(rig.bridge.takeLoadLine(none, "").empty());
+	wtd::setSaveFailsForTest(rig.storage(), true);
+	(void)rig.bridge.chainsPatch(); // the road a patch save takes
+	const std::vector<rack::SaveNote> first = rig.bridge.takeSaveNotes(); // the save walk's own take (the event log)
+	REQUIRE(first.size() == 1);
+	(void)rig.bridge.chainsPatch(); // a second save before the editor looked
+	REQUIRE(rig.bridge.takeSaveNotes().size() == 1);
+	const std::string name = deviceForTag(wtd::kTraits.tag)->traits.name;
+	const std::string sentence = "Saved with changes: '" + name + "' could not save its state; its last stored state was kept";
+	CHECK(rack::saveNoteLine(first[0]) == sentence);
+	CHECK(rig.bridge.takeLoadLine(none, "") == sentence + " | " + sentence); // merged, in order, as one line
+	CHECK(rig.bridge.takeLoadLine(none, "").empty()); // said once
+	wtd::setSaveFailsForTest(rig.storage(), false);
+}

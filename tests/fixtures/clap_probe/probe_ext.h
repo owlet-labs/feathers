@@ -35,6 +35,9 @@
 
 namespace feathers::test::probe {
 
+/// A NUMBER THAT NAMES THE CALLING THREAD, the same on every platform (the probe records it in its entry's init, the test reads it back and compares it with its own): the standard library's thread id, hashed.
+inline uint64_t currentThreadToken() { return static_cast<uint64_t>(std::hash<std::thread::id>{}(std::this_thread::get_id())); }
+
 #ifndef FEATHERS_PROBE_PLUGIN_ID
 #define FEATHERS_PROBE_PLUGIN_ID "test.feathers.probe"
 #endif

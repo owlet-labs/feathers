@@ -1364,12 +1364,15 @@ std::atomic<uint64_t> gEntryThread { 0 };
 bool entryInit(const char*) {
 	++gEntryInits;
 #ifdef FEATHERS_PROBE_THREAD_IN_ENTRY
-	gEntryThread.store(static_cast<uint64_t>(::pthread_self()));
+	gEntryThread.store(probe::currentThreadToken());
+#if defined(__linux__)
 	// WHAT A PLUGIN BUILT ON A WINDOW LIBRARY MAY DO AT INIT: ask Xlib for threads and open a connection (the probe's own, closed again). Where there is no display it does nothing.
+	// (Xlib is Linux's: elsewhere the probe still records the thread that ran the init and skips only these calls.)
 	(void)XInitThreads();
 	if (Display* display = XOpenDisplay(nullptr); display != nullptr) {
 		XCloseDisplay(display);
 	}
+#endif
 #endif
 #ifdef FEATHERS_PROBE_ABORT_IN_ENTRY
 	std::abort(); // the crashing plugin of the sentinel cases: the process ends here

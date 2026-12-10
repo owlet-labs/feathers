@@ -269,8 +269,10 @@ void frameOf(const Harmonics& h, float scale, float* out) {
 	pffft_destroy_setup(setup);
 }
 
+// THE REGISTRY IS CONSTANT-INITIALISED (`constinit`): nothing runs before main and nothing is built lazily where the audio thread could reach it. It holds plain pointers and one atomic flag, which every compiler
+// accepts as a constant initialiser; the owners of the sets are heap objects made once by `ensureBuiltins` on the message thread and never freed ("never replaced, never freed" is what lets a voice hold a raw pointer).
 struct Registry {
-	std::array<std::shared_ptr<const TableSet>, kBuiltinCount> sets {};
+	std::array<const std::shared_ptr<const TableSet>*, kBuiltinCount> owned {};
 	std::atomic<bool> built { false };
 };
 constinit Registry gRegistry;
@@ -318,7 +320,7 @@ void ensureBuiltins() {
 	std::call_once(once, [&] {
 		Registry& r = registry();
 		for (int i = 0; i < kBuiltinCount; ++i) {
-			r.sets[static_cast<size_t>(i)] = buildBuiltin(i);
+			r.owned[static_cast<size_t>(i)] = new std::shared_ptr<const TableSet>(buildBuiltin(i)); // immortal: reachable through the registry for the life of the process
 		}
 		r.built.store(true, std::memory_order_release);
 		builtNow = true;
@@ -333,7 +335,7 @@ const TableSet* builtinSet(int table) noexcept {
 	if (!r.built.load(std::memory_order_acquire) || table < 0 || table >= kBuiltinCount) {
 		return nullptr;
 	}
-	return r.sets[static_cast<size_t>(table)].get();
+	return r.owned[static_cast<size_t>(table)]->get();
 }
 
 } // namespace feathers::wavetable

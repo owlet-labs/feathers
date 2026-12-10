@@ -38,6 +38,7 @@
 #include "plugin/device_registry.h"
 #include "rack/inner_chain.h"
 #include "rack/rack_axes.h"
+#include "rack/rack_device.h"
 #include "rack/rack_engine.h"
 #include "rack/rack_bridge.h"
 #include "rack/rack_state.h"
@@ -835,6 +836,100 @@ TEST_CASE("save notes: a failing leaf in an FM lane keeps its own stored body an
 	REQUIRE(there != kNoInstance);
 	CHECK(back.lane(1)->fieldAt(there, static_cast<size_t>(fs::Param::Level)) == doctest::Approx(0.3f));
 	CHECK(wtd::hasImported(back.storageOf(0))); // and the failing leaf still has the table its stored body held
+}
+
+// TWO LEVELS DOWN: an Oscillator in a Chain in lane B cannot save. One note, the path carried as data ("Lane B: Chain": the lane's scope label first, then the Chain that holds the leaf), worded and logged with it; the Chain's other
+// device and lane A keep their edits in the saved patch, and the failing leaf keeps its stored table.
+TEST_CASE("save notes: a failing leaf in a Chain in lane B is one note whose path is the lane then the Chain, and nothing else in the patch loses its edits") {
+	Cfg c;
+	c.table = fs::kImportedTable;
+	const auto chainStorage = [](Rig& r, DeviceInstanceId id) {
+		r.lane(1)->drain();
+		return const_cast<void*>(r.lane(1)->containerSurfaceOf(id));
+	};
+	std::vector<uint8_t> saved;
+	{
+		Rig first;
+		REQUIRE(first.lane(1) != nullptr);
+		const DeviceInstanceId chain = first.lane(1)->addDevice(rack::kDeviceDescriptor.traits.tag);
+		REQUIRE(chain != kNoInstance);
+		first.lane(1)->drain();
+		void* cs = chainStorage(first, chain);
+		REQUIRE(cs != nullptr);
+		rack::RackBridge* inner = rack::bridgeOf(cs);
+		REQUIRE(inner != nullptr);
+		const fs::Row row = fs::rowOf(oscillatorOf(c));
+		const DeviceInstanceId leaf = inner->addDevice(fs::kTraits.tag);
+		const DeviceInstanceId other = inner->addDevice(fs::kTraits.tag);
+		REQUIRE((leaf != kNoInstance && other != kNoInstance));
+		for (size_t i = 0; i < row.size(); ++i) {
+			inner->setField(leaf, i, row[i]);
+		}
+		inner->drain();
+		REQUIRE(inner->containerSurfaceOf(leaf) != nullptr);
+		REQUIRE(wtd::importFrames(const_cast<void*>(inner->containerSurfaceOf(leaf)), importedFrames().data(), 3, "t").ok);
+		MemoryStream stream;
+		clap_ostream out = stream.out();
+		REQUIRE(saveChainsBlock(&out, first.bridge.chainsPatch()));
+		saved = stream.bytes;
+	}
+	Rig rig(&saved);
+	rig.synth.render(rig.l.data(), rig.r.data(), 256);
+	const auto findChain = [](Rig& r) {
+		for (size_t at = 0; at < r.lane(1)->chainLength(); ++at) {
+			const DeviceInstanceId id = r.lane(1)->deviceAtPosition(at);
+			const device::Descriptor* d = r.lane(1)->descriptorOf(id);
+			if (d != nullptr && dev::sameTag(d->traits.tag, rack::kDeviceDescriptor.traits.tag)) {
+				return id;
+			}
+		}
+		return kNoInstance;
+	};
+	const DeviceInstanceId chain = findChain(rig);
+	REQUIRE(chain != kNoInstance);
+	void* cs = chainStorage(rig, chain);
+	REQUIRE(cs != nullptr);
+	rack::RackBridge* inner = rack::bridgeOf(cs);
+	REQUIRE(inner != nullptr);
+	const DeviceInstanceId leaf = inner->deviceAtPosition(0);
+	const DeviceInstanceId other = inner->deviceAtPosition(1);
+	REQUIRE((leaf != kNoInstance && other != kNoInstance));
+	inner->drain();
+	void* leafStorage = const_cast<void*>(inner->containerSurfaceOf(leaf));
+	REQUIRE(wtd::hasImported(leafStorage));
+	inner->setField(other, static_cast<size_t>(fs::Param::Level), 0.3f); // edits since the load: the Chain's other device ...
+	inner->drain();
+	const DeviceInstanceId laneA = rig.lane(0)->deviceAtPosition(0);
+	rig.lane(0)->setField(laneA, static_cast<size_t>(fs::Param::Level), 0.4f); // ... and lane A's
+	rig.lane(0)->drain();
+	backplane::RouteList routes;
+	std::vector<rack::SaveNote> clean;
+	(void)rack::patchOfRecord(rig.bridge.chainRecord(), &rig.bridge.fxBodies(), {}, routes, feathersCoreCodec(), nullptr, {}, nullptr, &clean);
+	CHECK(clean.empty()); // a clean save none
+	wtd::setSaveFailsForTest(leafStorage, true);
+	std::vector<rack::SaveNote> notes;
+	(void)rack::patchOfRecord(rig.bridge.chainRecord(), &rig.bridge.fxBodies(), {}, routes, feathersCoreCodec(), nullptr, {}, nullptr, &notes);
+	REQUIRE(notes.size() == 1);
+	CHECK(notes[0].where == "Lane B: Chain");
+	CHECK(notes[0].kind == rack::SaveNote::Kind::KeptStored);
+	CHECK(rack::saveNoteLine(notes[0]) == "Lane B: Chain: Saved with changes: 'Oscillator' could not save its state; its last stored state was kept");
+	CHECK(rack::saveNoteLogLine(notes[0]) == "kept-stored device=Oscillator where=\"Lane B: Chain\" why=save-failed");
+	std::vector<uint8_t> after;
+	{
+		MemoryStream stream;
+		clap_ostream out = stream.out();
+		REQUIRE(saveChainsBlock(&out, rig.bridge.chainsPatch()));
+		after = stream.bytes;
+	}
+	wtd::setSaveFailsForTest(leafStorage, false);
+	Rig back(&after);
+	const DeviceInstanceId chainBack = findChain(back);
+	rack::RackBridge* innerBack = rack::bridgeOf(chainStorage(back, chainBack));
+	REQUIRE(innerBack != nullptr);
+	CHECK(innerBack->fieldAt(innerBack->deviceAtPosition(1), static_cast<size_t>(fs::Param::Level)) == doctest::Approx(0.3f));
+	CHECK(back.lane(0)->fieldAt(back.lane(0)->deviceAtPosition(0), static_cast<size_t>(fs::Param::Level)) == doctest::Approx(0.4f));
+	innerBack->drain();
+	CHECK(wtd::hasImported(const_cast<void*>(innerBack->containerSurfaceOf(innerBack->deviceAtPosition(0))))); // the failing leaf kept its stored table
 }
 
 // A PATCH THAT HOLDS THE SEPARATE WAVETABLE DEVICE (removed: it is an Oscillator of kind Wavetable now, and an old patch is not carried over). The bytes are what an FM rack's body held with that device in lane A

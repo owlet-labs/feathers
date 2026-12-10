@@ -458,8 +458,6 @@ TEST_CASE("guest roads: the helper takes the newest number and the one before fr
 	clap_host host = makeHost();
 	gOfferedSize = sizeof(optin_host_param_mod_display);
 	// A HOST WITH BOTH NUMBERS, one with only the new, one with only the old: each answered. With neither: nothing.
-	optin_host_param_mod_display newer = gTable;
-	optin_host_param_mod_display older = gTable;
 	for (const auto& [newest, before] : { std::pair { true, true }, { true, false }, { false, true }, { false, false } }) {
 		CAPTURE(newest);
 		CAPTURE(before);

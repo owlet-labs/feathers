@@ -264,6 +264,19 @@ jobs:
         shell: bash
         run: FEATHERS_LP_TRACE=1 build/tests/test_fx_resonate -tc="LP trace*" | grep '^LP '
 
+      # THE FM VOICE'S COST ON THIS RUNNER, REPORT ONLY: six configurations of one voice, ns per frame, printed as a
+      # table into the job summary. It asserts nothing and never fails the job; the ratios within one runner are the
+      # finding, the nanoseconds across runners are not comparable.
+      - name: FM voice timing (report only)
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          exe=build/tests/bench_fm_ci; [ -f "$exe.exe" ] && exe="$exe.exe"
+          "$exe" | tee fm-timing.md || true
+          { echo "### FM voice timing, ${{ matrix.leg }}"; cat fm-timing.md; echo; echo "_Ratios within one runner are the finding; ns across runners are not comparable._"; } >> "$GITHUB_STEP_SUMMARY" || true
+          exit 0
+
       # THE macOS UI INTEGRITY VENUE. macos-probe opens a real Cocoa window hosting the in-process
       # shipped editor, drives a parameter storm, and photographs the presented window with CoreGraphics.
       # It is run here rather than via ctest because the venue rules demand three distinct outcomes,

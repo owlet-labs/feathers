@@ -1985,14 +1985,18 @@ RackPatch::Device patchDeviceOfRow(const ChainRecord& record, const ContainerBod
 			}
 			taken = bodyOf(record.descriptorOf(row.instanceId), surface, &device.body);
 			if (notes != nullptr) {
+				const bool root = savemarks::collectDepth() == 1; // this frame is the only one open: a device of the record the save started from, not one inside a container
 				std::vector<SaveNote> nested = savemarks::endCollect();
 				if (!nested.empty()) {
 					const device::Descriptor* holder = record.descriptorOf(row.instanceId);
 					const std::string holderName = holder != nullptr ? std::string(holder->traits.name) : std::string(row.tag.data());
 					for (SaveNote& n : nested) {
-						if (n.where.empty()) {
-							n.where = holderName;
+						// A container inside this one has named its own part of the path: this one is the front of it. The root holder's lanes name it ("Lane B"), so it says nothing before them; a holder
+						// deeper says its name.
+						if (!(root && n.labelled)) {
+							n.where = n.where.empty() ? holderName : holderName + ": " + n.where;
 						}
+						n.labelled = false;
 						notes->push_back(std::move(n));
 					}
 				}
@@ -2019,7 +2023,21 @@ RackPatch::Device patchDeviceOfRow(const ChainRecord& record, const ContainerBod
 		if (bodies->has(siteKey)) {
 			device.hasSite = true;
 			const void* site = bodies->surfaceOf(siteKey);
-			if (site == nullptr || !bodyOf(&siteDescriptor(), site, &device.site)) {
+			// What the site's chains could not save is said with the device the site belongs to ("Oscillator site: Post"), as a container's own are (above).
+			if (notes != nullptr) {
+				savemarks::beginCollect();
+			}
+			const bool siteTaken = site != nullptr && bodyOf(&siteDescriptor(), site, &device.site);
+			if (notes != nullptr) {
+				std::vector<SaveNote> nested = savemarks::endCollect();
+				const std::string siteName = (desc != nullptr ? std::string(desc->traits.name) : std::string(row.tag.data())) + " site";
+				for (SaveNote& n : nested) {
+					n.where = n.where.empty() ? siteName : siteName + ": " + n.where;
+					n.labelled = false; // the site's own lane label is inside the name now
+					notes->push_back(std::move(n));
+				}
+			}
+			if (!siteTaken) {
 				const std::span<const uint8_t> bytes = bodies->bodyFor(siteKey);
 				device.site.assign(bytes.begin(), bytes.end());
 			}

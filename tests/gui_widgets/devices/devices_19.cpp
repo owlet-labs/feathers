@@ -36,7 +36,9 @@
 #include "hosting/plugin_directory.h"
 #include "fx/owltt/owltt_types.h"
 #include "mod/lfo/lfo_types.h"
+#include "fx/fmsource/fm_source_types.h"
 #include "plugin/ui/device_control.h"
+#include "plugin/ui/fm_source_card.h"
 #include "plugin/ui/mod_panel.h"
 #include "plugin/ui/mod_state.h"
 #include "plugin/ui/notify_tray.h"
@@ -2060,4 +2062,48 @@ TEST_CASE("the plugin's window is exactly the size the plugin says at every zoom
 		}
 	}
 	refuse(false);
+}
+
+TEST_CASE("an Oscillator in a lane that runs down: a change of Kind re-measures its card at once (Basic Shapes, Wavetable, Sub and back), the card is as tall as it needs, holds all its controls, and the card below starts after it") {
+	namespace fsrc = feathers::fx::fmsource;
+	HeldChain held;
+	held.bridge().prepare(48000.0, 512);
+	ui::WidgetRegistry registry;
+	ui::ModState mod;
+	ui::EditHistory history;
+	ui::ChainColumn column(held.bridge(), registry, mod, history, nullptr);
+	column.setBounds(0, 0, static_cast<int>(ui::FxLaneRail::kWidth), 1400);
+	const DeviceInstanceId osc = column.addDevice(fsrc::kTraits.tag);
+	const DeviceInstanceId below = column.addDevice(feathers::fx::filter::kTraits.tag);
+	REQUIRE(osc != feathers::kNoInstance);
+	REQUIRE(below != feathers::kNoInstance);
+	held.bridge().drain();
+	(void)column.updateCards();
+	(void)column.updateCards();
+	auto* card = dynamic_cast<ui::FmSourceCard*>(column.cardOf(osc));
+	REQUIRE(card != nullptr);
+	const ui::FxCard* next = column.cardOf(below);
+	REQUIRE(next != nullptr);
+	CHECK(card->laneAxis() == ui::FxCard::LaneAxis::Vertical);
+	// 0 Basic Shapes, 3 Wavetable, 2 Sub, 3, 1 Noise, 0: every switch, up and down.
+	float lastHeight = card->height();
+	for (const int kind : { 0, 3, 2, 3, 1, 0 }) {
+		CAPTURE(kind);
+		held.bridge().setField(osc, static_cast<size_t>(fsrc::Param::Kind), static_cast<float>(kind));
+		held.bridge().drain();
+		(void)column.updateCards(); // ONE tick: the lane must have followed by the end of it
+		const float needed = card->openHeightFor(kind);
+		CHECK(card->laneHeight() == doctest::Approx(needed).epsilon(1.0e-4));
+		CHECK(card->height() == doctest::Approx(needed).epsilon(1.0e-4)); // the lane's slot is the card's need
+		CHECK(next->y() >= card->y() + card->height() - 0.5f); // the card below starts after it
+		for (const visage::Frame* c : card->children()) {
+			if (c->isVisible() && c->height() > 0.0f) {
+				CHECK(c->bounds().bottom() <= card->height() + 0.5f); // no control past the card's edge
+			}
+		}
+		if (kind == 3) {
+			CHECK(card->height() > lastHeight - 0.5f);
+		}
+		lastHeight = card->height();
+	}
 }

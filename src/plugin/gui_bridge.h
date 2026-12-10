@@ -76,6 +76,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // The road between the editor and the audio thread, in both directions, with no window and no host
@@ -909,6 +910,8 @@ public:
 	/// only when some slot is mapped. A PRESET is saved without them (plan §0.8: presets do not carry
 	/// slots): the pool belongs to the project, whose host lanes are keyed on its ids.
 	[[nodiscard]] rack::RackPatch chainsPatch(bool withSlots = true) const;
+	/// **THE DEVICES THE LAST `chainsPatch` COULD NOT ASK TO SAVE** (`rack::SaveNote`), cleared at the start of each `chainsPatch` and given up once by this call. MESSAGE THREAD (a save). The state save's walk logs them.
+	[[nodiscard]] std::vector<rack::SaveNote> takeSaveNotes() { return std::exchange(saveNotes_, {}); }
 
 	/// WHAT A LOAD DOES TO THE HOST SLOT POOL (decided 2026-09-25). `Restore` is the host's
 	/// `state.load` — a project opening — and puts the patch's pool in place (an absent one is an empty
@@ -1879,6 +1882,7 @@ private:
 	UiNoteRing notes_;
 
 	std::atomic<int> fmPartsPerNote_ { 1 };
+	mutable std::vector<rack::SaveNote> saveNotes_; ///< see `takeSaveNotes`: main thread only
 	std::atomic<bool> orientationPinned_ { false };
 	std::atomic<float> orientationRotate_ { 0.0f };
 	std::atomic<double> falloffPower_ { kFalloffPowerA };

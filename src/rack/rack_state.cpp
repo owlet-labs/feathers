@@ -20,6 +20,7 @@
  */
 
 #include "rack/rack_state.h"
+#include "backplane/save_marks.h"
 
 #include "backplane/axes.h"
 #include "rack/rack_device.h"
@@ -1933,7 +1934,8 @@ bool parseRack(const clap_istream* stream, RackPatch* out, LoadReport* report) {
 //------------------------------------------------------------------------------------------------//
 
 RackPatch::Device patchDeviceOfRow(const ChainRecord& record, const ContainerBodies* bodies, const DeviceViews* views,
-                                   const DeviceLabels* labels, const DeviceState& row, size_t chain) {
+                                   const DeviceLabels* labels, const DeviceState& row, size_t chain,
+                                   std::vector<SaveNote>* notes) {
 	RackPatch::Device device;
 	device.chain = static_cast<uint32_t>(chain);
 	std::copy(row.tag.begin(), row.tag.end(), device.tag.begin());
@@ -1975,11 +1977,23 @@ RackPatch::Device patchDeviceOfRow(const ChainRecord& record, const ContainerBod
 	bool taken = false;
 	if (bodies != nullptr) {
 		if (const void* surface = bodies->surfaceOf(row.instanceId); surface != nullptr) {
+			savemarks::clearIdentityOnly(surface); // a mark left by another road is not this save's
 			taken = bodyOf(record.descriptorOf(row.instanceId), surface, &device.body); // the filed instance's answer stands, empty included: a body the hand cleared is not put back from the stored one
+			if (taken && notes != nullptr && savemarks::takeIdentityOnly(surface)) {
+				// THE DEVICE SAID TRUE AND WROTE LESS: its identity without its state. The patch carries what it wrote; the user is owed the fact.
+				const device::Descriptor* d = record.descriptorOf(row.instanceId);
+				notes->push_back({ row.instanceId, d != nullptr ? std::string(d->traits.name) : std::string(row.tag.data()), SaveNote::Kind::IdentityOnly });
+			}
 		}
+		const bool liveFailed = !taken && bodies->surfaceOf(row.instanceId) != nullptr; // an instance was filed and could not save
 		if (!taken && bodies->has(row.instanceId)) {
 			const std::span<const uint8_t> body = bodies->bodyFor(row.instanceId);
 			device.body.assign(body.begin(), body.end());
+		}
+		if (liveFailed && notes != nullptr) {
+			// SAID, NOT HIDDEN: what is written for this device is the stored body (as last loaded or brought up to date) or nothing, and the user is owed which.
+			const device::Descriptor* d = record.descriptorOf(row.instanceId);
+			notes->push_back({ row.instanceId, d != nullptr ? std::string(d->traits.name) : std::string(row.tag.data()), !device.body.empty() ? SaveNote::Kind::KeptStored : SaveNote::Kind::NoneStored });
 		}
 		// AND ITS SITE (backlog NR), by the same rule: the running site's chains when one is on file — edited
 		// through its own editor, they are current only there — the stored bytes otherwise.
@@ -2002,6 +2016,26 @@ RackPatch::Device patchDeviceOfRow(const ChainRecord& record, const ContainerBod
 	return device;
 }
 
+std::string saveNoteLine(const SaveNote& note) {
+	const char* what = "nothing was stored for it, so it will come back empty";
+	if (note.kind == SaveNote::Kind::KeptStored) {
+		what = "its last stored state was kept";
+	}
+	else if (note.kind == SaveNote::Kind::IdentityOnly) {
+		what = "it was saved without it and will come back at its defaults";
+	}
+	return "Saved with changes: '" + note.name + "' could not save its state; " + what;
+}
+
+std::string saveNoteLogLine(const SaveNote& note) {
+	switch (note.kind) {
+	case SaveNote::Kind::KeptStored: return "kept-stored device=" + note.name + " why=save-failed";
+	case SaveNote::Kind::IdentityOnly: return "identity-only device=" + note.name + " why=save-failed";
+	case SaveNote::Kind::NoneStored: break;
+	}
+	return "none-stored device=" + note.name;
+}
+
 bool patchRouteOfRecord(const ChainRecord& record, const CoreCodec& codec, const backplane::Route& route,
                         RackPatch::Route* out) {
 	const Holder holder { &record, [](const void* h, DeviceInstanceId id) {
@@ -2012,7 +2046,7 @@ bool patchRouteOfRecord(const ChainRecord& record, const CoreCodec& codec, const
 
 RackPatch patchOfRecord(const ChainRecord& record, const ContainerBodies* bodies, std::span<const float> macros,
                         const backplane::RouteList& routes, const CoreCodec& codec, const DeviceViews* views,
-                        std::span<const uint8_t> macroBipolar, const DeviceLabels* labels) {
+                        std::span<const uint8_t> macroBipolar, const DeviceLabels* labels, std::vector<SaveNote>* notes) {
 	RackPatch out;
 	out.present = true;
 	out.macro.assign(macros.begin(), macros.end());
@@ -2021,7 +2055,7 @@ RackPatch patchOfRecord(const ChainRecord& record, const ContainerBodies* bodies
 		// **THE CHAIN IS ITS ORDER** (kill-lanes step 3b) — the run of rows IS what a save walks, so there is
 		// no second structure to agree with and no place left for the two to disagree.
 		for (const DeviceState& row : record.state().chain(chain)) {
-			out.device.push_back(patchDeviceOfRow(record, bodies, views, labels, row, chain));
+			out.device.push_back(patchDeviceOfRow(record, bodies, views, labels, row, chain, notes));
 		}
 	}
 	// **THE PUBLISHED ROUTES ARE ALREADY IN THE FILE'S TERMS** (kill-lanes step 1) but for one word: a device

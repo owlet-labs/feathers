@@ -554,6 +554,103 @@ TEST_CASE("the probe's state survives save/load into a fresh rack") {
 }
 
 
+// A PLUGIN WHOSE STATE SAVE FAILS (the probe's `feathers_probe_state_save_fails`): one made this session has no stored body, so it is written as its identity without state and reloads as the same plugin at its defaults; one loaded from
+// a body has a stored copy, which the save carries byte for byte, never an identity-only body written over it.
+namespace {
+
+struct SaveFails {
+	hosting::Module module;
+	void (*fails)(uint32_t) = nullptr;
+	SaveFails() {
+		std::string error;
+		REQUIRE_MESSAGE(module.open(kProbePath, error), error);
+		fails = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_state_save_fails"));
+		REQUIRE(fails != nullptr);
+	}
+	~SaveFails() { fails(0); }
+};
+
+} // namespace
+
+TEST_CASE("a plugin made this session whose state save fails is saved as its identity without state, and reloads as the same plugin at its defaults") {
+	constexpr uint32_t kCounter = 4242;
+	SaveFails probe;
+	setGuestPath(kProbePath);
+	std::vector<uint8_t> body;
+	{
+		rack::InnerChain chain { rack::kRackAxes };
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		const size_t lane = seatPlugin(chain);
+		setProbeCounter(rawIn(chain, lane), kCounter);
+		probe.fails(1);
+		body = saveChain(chain); // the whole save works: the plugin's body is its identity
+		// AND THE DEVICE'S OWN SAVER SAYS SO: true, with bytes (a bridge may hold an earlier body for it and mask the difference above).
+		std::vector<uint8_t> direct;
+		const device::ByteSink into { &direct, [](void* ctx, const uint8_t* d, size_t n) {
+			                             auto* out = static_cast<std::vector<uint8_t>*>(ctx);
+			                             out->insert(out->end(), d, d + n);
+		                             } };
+		CHECK(fx::plugin::kDescriptor.bodySaver()(storageIn(chain, lane), into));
+		CHECK_FALSE(direct.empty());
+		probe.fails(0);
+	}
+	REQUIRE(!body.empty());
+	setGuestPath(kProbePath);
+	rack::InnerChain fresh { rack::kRackAxes };
+	fresh.prepare(kRate, 4096);
+	fresh.adopt(kPluginCatalogue);
+	REQUIRE(fresh.loadState(body.data(), body.size()));
+	const size_t lane = firstLane(fresh);
+	REQUIRE(fx::plugin::statusForTest(storageIn(fresh, lane)).active); // the same plugin, running
+	setGuestPath(kProbePath);
+	rack::InnerChain blank { rack::kRackAxes };
+	blank.prepare(kRate, 4096);
+	blank.adopt(kPluginCatalogue);
+	const size_t blankLane = seatPlugin(blank);
+	const uint32_t defaultCounter = reportOf(rawIn(blank, blankLane)).counter;
+	CHECK(defaultCounter != kCounter);
+	CHECK(reportOf(rawIn(fresh, lane)).counter == defaultCounter); // at its defaults: the state it could not save is not there
+}
+
+TEST_CASE("a plugin loaded from a body whose state save fails is saved from its stored body, byte for byte, never an identity-only body written over it") {
+	constexpr uint32_t kCounter = 4242;
+	SaveFails probe;
+	setGuestPath(kProbePath);
+	std::vector<uint8_t> good;
+	{
+		rack::InnerChain chain { rack::kRackAxes };
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		const size_t lane = seatPlugin(chain);
+		setProbeCounter(rawIn(chain, lane), kCounter);
+		good = saveChain(chain);
+	}
+	setGuestPath(kProbePath);
+	rack::InnerChain loaded { rack::kRackAxes };
+	loaded.prepare(kRate, 4096);
+	loaded.adopt(kPluginCatalogue);
+	REQUIRE(loaded.loadState(good.data(), good.size()));
+	probe.fails(1);
+	const std::vector<uint8_t> again = saveChain(loaded);
+	// THE DEVICE'S OWN SAVER REFUSES (false): the stored copy, not an identity-only body, is what the host writes.
+	std::vector<uint8_t> direct;
+	const device::ByteSink into { &direct, [](void* ctx, const uint8_t* d, size_t n) {
+		                             auto* out = static_cast<std::vector<uint8_t>*>(ctx);
+		                             out->insert(out->end(), d, d + n);
+	                             } };
+	CHECK_FALSE(fx::plugin::kDescriptor.bodySaver()(storageIn(loaded, firstLane(loaded)), into));
+	probe.fails(0);
+	CHECK(again == good); // the stored body, as it came
+	// AND IT STILL HOLDS THE STATE: reloaded, the counter is the one that was saved.
+	setGuestPath(kProbePath);
+	rack::InnerChain fresh { rack::kRackAxes };
+	fresh.prepare(kRate, 4096);
+	fresh.adopt(kPluginCatalogue);
+	REQUIRE(fresh.loadState(again.data(), again.size()));
+	CHECK(reportOf(rawIn(fresh, firstLane(fresh))).counter == kCounter);
+}
+
 namespace {
 
 /// A DEVICE INSTANCE ON ITS OWN, driven through the descriptor's own tables and nothing else: the storage the engine would hold, its body

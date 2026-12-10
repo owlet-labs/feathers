@@ -1081,6 +1081,10 @@ protected:
 				return refused(block.name);
 			}
 		}
+		// A DEVICE THAT COULD NOT SAVE ITSELF, said where the save is recorded: what was written in its place (its stored body, nothing, or its identity alone) is in the patch, and this is how it is found afterwards.
+		for (const rack::SaveNote& note : bridge_.takeSaveNotes()) {
+			log_.say(std::string(road) + " " + rack::saveNoteLogLine(note));
+		}
 		const size_t payload = bytes.size();
 		state::appendTrailer(bytes);
 		uint64_t written = 0;

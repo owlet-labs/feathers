@@ -2427,8 +2427,9 @@ void ParamBridge::setCanvasView(rack::CanvasView view) noexcept {
 
 rack::RackPatch ParamBridge::chainsPatch(bool withSlots) const {
 	// NO MACRO VALUES: Feathers' macros are CLAP parameters, saved on the parameter road.
+	saveNotes_.clear();
 	rack::RackPatch out =
-	    rack::patchOfRecord(chains_, &fxBodies_, {}, routeList_, feathersCoreCodec(), &cardViews_, {}, &outputLabels_);
+	    rack::patchOfRecord(chains_, &fxBodies_, {}, routeList_, feathersCoreCodec(), &cardViews_, {}, &outputLabels_, &saveNotes_);
 	out.canvas = canvasView_;
 	// ONLY WHEN SOMETHING IS MAPPED, so a patch that never exposed a control is byte-for-byte what it was
 	// before slots existed; an absent member restores an empty pool, which is the same thing.

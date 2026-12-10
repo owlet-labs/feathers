@@ -755,6 +755,25 @@ size_t rowOfValues(const device::Descriptor& d, const RackPatch::Device& in, std
 std::string deviceWhere(const char* name, size_t chain, size_t position);
 
 //------------------------------------------------------------------------------------------------//
+// A SAVE THAT COULD NOT ASK A DEVICE                                                              //
+//------------------------------------------------------------------------------------------------//
+
+/// **A DEVICE THAT COULD NOT SAVE ALL OF ITS BODY**, and what the save wrote in its place: `KeptStored` the stored body (what it was when last loaded or brought up to date; its live instance said false); `NoneStored` nothing (a device
+/// made this session: its entry, if any, is empty; its live instance said false); `IdentityOnly` the device itself said true and wrote who it is without its state (a plugin that could not serialise it). A value, not a sentence:
+/// the event log and the editor's tray each word it (`saveNoteLine`, `saveNoteLogLine`).
+struct SaveNote {
+	enum class Kind : uint8_t { KeptStored, NoneStored, IdentityOnly };
+	DeviceInstanceId id = kNoInstance;
+	std::string name; ///< the device's own name (`Traits::name`), else its tag
+	Kind kind = Kind::KeptStored;
+};
+
+/// THE USER-FACING SENTENCE for a note, for the tray (the same place a load's report is said; the save side does not file it yet).
+std::string saveNoteLine(const SaveNote& note);
+/// THE EVENT LOG'S LINE: "kept-stored device=<name> why=save-failed" / "none-stored device=<name>", for the state-save line to prefix.
+std::string saveNoteLogLine(const SaveNote& note);
+
+//------------------------------------------------------------------------------------------------//
 // A RECORD — what Feathers' bridge and the rack's bridge hold                                     //
 //------------------------------------------------------------------------------------------------//
 
@@ -763,10 +782,13 @@ std::string deviceWhere(const char* name, size_t chain, size_t position);
 /// it), and `macros` as given. `views` is how each device's card is shown (null: none, every card
 /// ordinary); `labels` what each device's outputs are called (null: every one its declared name).
 /// Message thread.
+///
+/// **`notes`, WHEN GIVEN, GETS ONE `SaveNote` PER DEVICE WHOSE RUNNING INSTANCE FAILED TO SAVE** (its `saveState` said false): the patch then carries the stored body where there is one and an empty one where there is not, and
+/// the note says which. Null (the default) leaves every other caller exactly as it was.
 RackPatch patchOfRecord(const ChainRecord& record, const ContainerBodies* bodies, std::span<const float> macros,
                         const backplane::RouteList& routes, const CoreCodec& codec,
                         const DeviceViews* views = nullptr, std::span<const uint8_t> macroBipolar = {},
-                        const DeviceLabels* labels = nullptr);
+                        const DeviceLabels* labels = nullptr, std::vector<SaveNote>* notes = nullptr);
 
 /// **A PATCH INTO A RECORD, WHICH IS EMPTIED FIRST** — each device appended to its chain in the order of
 /// the records (the file names no place but that order, and where the record parks a row is the record's
@@ -787,7 +809,8 @@ LoadReport applyPatchToRecord(const RackPatch& patch, ChainRecord* record, Conta
 /// **ONE DEVICE OF A RECORD AS A PATCH HOLDS IT** — the row by key, its labels, view, body, site, carried values and
 /// keyed blocks: what `patchOfRecord` writes for each device, and what a fragment lifts (backlog OA).
 RackPatch::Device patchDeviceOfRow(const ChainRecord& record, const ContainerBodies* bodies, const DeviceViews* views,
-                                   const DeviceLabels* labels, const DeviceState& row, size_t chain);
+                                   const DeviceLabels* labels, const DeviceState& row, size_t chain,
+                                   std::vector<SaveNote>* notes = nullptr);
 /// ONE ROUTE OF A RECORD AS A PATCH HOLDS IT — false for one the file cannot name (`patchOfRecord`'s rule).
 bool patchRouteOfRecord(const ChainRecord& record, const CoreCodec& codec, const backplane::Route& route,
                         RackPatch::Route* out);

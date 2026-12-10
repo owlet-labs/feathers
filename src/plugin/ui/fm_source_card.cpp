@@ -553,6 +553,16 @@ bool FmSourceCard::updateContent() {
 	if (wavetable_) {
 		tellTable();
 		tablePicture_->setWarps(pictureWarps());
+		{
+			std::array<::feathers::wavetable::CycleWarp, 2> cycle {};
+			for (size_t w = 0; lane_ >= 0 && w < fsrc::kWarpSlots; ++w) {
+				const auto at = warpAt_ + 4 * w;
+				const int type = std::clamp(static_cast<int>(std::lround(host_.fieldAt(device_, at))), 0, fsrc::kWarpTypeCount - 1);
+				cycle[w] = { fsrc::kWarpTypes[type].phase, host_.fieldAt(device_, at + 1), host_.fieldAt(device_, at + 3) };
+			}
+			tablePicture_->setCycleWarps(cycle);
+		}
+		tablePicture_->setSwitches(controlAt(static_cast<size_t>(wt::Param::RemoveFund)).value() >= 0.5, normAt_ != npos && controlAt(normAt_).value() >= 0.5);
 		changed = tablePicture_->refresh() || changed;
 	}
 	else {

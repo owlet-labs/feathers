@@ -2023,6 +2023,7 @@ TEST_CASE("wavetable card: the picture is the table's two neighbouring frames at
 	namespace wt = feathers::fx::wavetable;
 	namespace tables = feathers::wavetable;
 	TableRig rig;
+	rig.set(wt::Param::FrameNorm, 0.0); // these sections are compared with the raw frames; the Normalize check is its own
 	rig.set(wt::Param::Table, 1.0); // Harmonic Build-up: its first frames hold a few partials, which any mip of the picture keeps whole
 	rig.set(wt::Param::Position, 3.25 / 63.0);
 	const std::vector<float> source = tables::builtinSource(1);
@@ -2077,6 +2078,154 @@ TEST_CASE("wavetable card: the picture is the table's two neighbouring frames at
 	CHECK(rig.card()->tablePictureForTest()->samplesForTest(kPoints).empty());
 }
 
+TEST_CASE("wavetable card: a drag across the picture draws the current section at the Position that was set, on every repaint, and no ghost of a modulation that is not there") {
+	namespace wt = feathers::fx::wavetable;
+	using feathers::ui::FmTablePicture;
+	TableRig rig;
+	rig.set(wt::Param::Table, 1.0);
+	FmTablePicture* picture = rig.card()->tablePictureForTest();
+	const float w = picture->width(), margin = FmTablePicture::kMargin;
+	const auto at = [&](float fraction) { return margin + (w - 2.0f * margin) * fraction; };
+	const auto event = [&](float x) {
+		visage::MouseEvent e {};
+		e.position = { x, 10.0f };
+		e.button_id = visage::kMouseButtonLeft;
+		e.button_state = visage::kMouseButtonLeft;
+		return e;
+	};
+	// EVERY REPAINT DURING THE GESTURE is checked: the one Current section stands at the value just set, no Moved section exists, and no Frame is drawn where the current one is not.
+	const auto check = [&](float fraction, const char* when) {
+		CAPTURE(fraction);
+		CAPTURE(when);
+		const std::vector<FmTablePicture::Slice> slices = picture->surface(16, 64);
+		int current = 0, moved = 0;
+		for (const FmTablePicture::Slice& s : slices) {
+			if (s.kind == FmTablePicture::Kind::Current) {
+				++current;
+				CHECK(s.at == doctest::Approx(fraction).epsilon(0.002));
+			}
+			moved += s.kind == FmTablePicture::Kind::Moved ? 1 : 0;
+		}
+		CHECK(current == 1);
+		CHECK(moved == 0);
+	};
+	picture->processMouseDown(event(at(0.1f)));
+	check(0.1f, "after the press");
+	for (const float fraction : { 0.2f, 0.35f, 0.5f, 0.65f, 0.8f, 0.95f, 0.6f, 0.3f, 0.05f }) {
+		picture->processMouseDrag(event(at(fraction)));
+		check(fraction, "straight after the step");
+		rig.f.head.lane(0)->drain();
+		rig.f.stage.update();
+		(void)rig.card()->updateContent();
+		check(fraction, "after the lane took it");
+	}
+	picture->processMouseUp(event(at(0.05f)));
+	check(0.05f, "after the release");
+	// THE ENGINE'S NUMBER LAGS A HAND (published once a block): a plan whose dot sits at the last section is the ghost only while a route reaches Position and no hand holds it.
+	feathers::ui::ModHandlePlan plan;
+	plan.axes.push_back({});
+	plan.axes.front().hasDot = true;
+	plan.axes.front().dot = 1.0f;
+	CHECK(FmTablePicture::movedSection(0.4, plan, true, false) == doctest::Approx(1.0));  // a route, no hand: the ghost stands where the engine has it
+	CHECK(FmTablePicture::movedSection(0.4, plan, false, false) == doctest::Approx(0.4)); // no route reaches: the number is stale, no ghost
+	CHECK(FmTablePicture::movedSection(0.4, plan, true, true) == doctest::Approx(0.4));   // the hand has it: no ghost
+	CHECK(!picture->modulationReaches());
+}
+
+TEST_CASE("wavetable card: the picture draws what the voice outputs: with Remove Fundamental after a warp the folded wave loses its own first harmonic (the engine's function), a frame loses exactly its first harmonic with no warp, and Frame Normalize scales it by its gain") {
+	namespace wt = feathers::fx::wavetable;
+	namespace tables = feathers::wavetable;
+	TableRig rig;
+	rig.set(wt::Param::FrameNorm, 0.0); // these sections are compared with the raw frames; the Normalize check is its own
+	rig.set(wt::Param::Table, 1.0); // Harmonic Build-up: frame 0 is one sine
+	rig.set(wt::Param::Position, 0.0);
+	const std::vector<float> source = tables::builtinSource(1);
+	constexpr int kPoints = 256;
+	const auto drawn = [&]() { return rig.card()->tablePictureForTest()->samplesForTest(kPoints); };
+	// A FOLD AT THE FUNDAMENTAL: the picture shows the folded sine until the first harmonic is taken out; the voice subtracts at the read phase, so what it plays is nothing.
+	size_t fold = 0;
+	for (size_t i = 0; i < feathers::fx::fmsource::kWarpTypeCount; ++i) {
+		if (std::string(feathers::fx::fmsource::kWarpTypes[i].name) == "Fold") {
+			fold = i;
+		}
+	}
+	REQUIRE(fold != 0);
+	rig.set(wt::Param::Warp1Type, static_cast<double>(fold));
+	rig.set(wt::Param::Warp1Amount, 0.8);
+	double peakBefore = 0.0;
+	for (const float v : drawn()) {
+		peakBefore = std::max(peakBefore, static_cast<double>(std::abs(v)));
+	}
+	CHECK(peakBefore > 0.3); // not vacuous: the folded sine is drawn
+	// REMOVE FUNDAMENTAL IS AFTER THE WARP: what the voice plays is the FOLDED sine, and the switch takes out the first harmonic of THAT (the engine's own function), at the note's phase. Not flat.
+	const std::vector<float> folded = drawn();
+	rig.set(wt::Param::RemoveFund, 1.0);
+	const std::vector<float> after = drawn();
+	std::array<tables::CycleWarp, 2> cycle {};
+	cycle[0] = { feathers::fx::fmsource::kWarpTypes[fold].phase, 0.8f, 0.0f };
+	tables::FirstHarmonicScratch scratch;
+	const tables::FirstHarmonic h = tables::firstHarmonicOfCycle(*tables::builtinSet(1), 0.0f, 2, cycle, false, scratch);
+	REQUIRE(std::abs(h.a) + std::abs(h.b) > 0.05f); // the folded sine still has a first harmonic of its own
+	double wrong = 0.0, peakAfter = 0.0;
+	for (int i = 0; i < kPoints; ++i) {
+		double p = 2.0 * i / kPoints;
+		p -= std::floor(p);
+		const double expect = folded[static_cast<size_t>(i)] - (h.a * std::cos(2.0 * std::numbers::pi * p) + h.b * std::sin(2.0 * std::numbers::pi * p));
+		wrong = std::max(wrong, std::abs(after[static_cast<size_t>(i)] - expect));
+		peakAfter = std::max(peakAfter, static_cast<double>(std::abs(after[static_cast<size_t>(i)])));
+	}
+	CHECK(wrong < 1.0e-4);
+	CHECK(peakAfter > 0.02); // not flat: the old before-the-warp subtraction drew nothing here
+	// AND ITS FIRST HARMONIC IS GONE, measured on the drawn cycle itself (the first 128 points are one cycle).
+	double ca = 0.0, sb = 0.0;
+	for (int i = 0; i < kPoints / 2; ++i) {
+		ca += after[static_cast<size_t>(i)] * std::cos(2.0 * std::numbers::pi * i / (kPoints / 2));
+		sb += after[static_cast<size_t>(i)] * std::sin(2.0 * std::numbers::pi * i / (kPoints / 2));
+	}
+	CHECK(std::abs(ca * 2.0 / (kPoints / 2)) < 0.02);
+	CHECK(std::abs(sb * 2.0 / (kPoints / 2)) < 0.02);
+	// A FRAME BETWEEN TWO: the crossfade of the two frames each less its own first harmonic, restated from the source rows by a discrete Fourier sum.
+	rig.set(wt::Param::Warp1Type, 0.0);
+	rig.set(wt::Param::Position, 3.25 / 63.0);
+	const auto without = [&](int frame, int x) {
+		const float* row = source.data() + static_cast<size_t>(frame) * 2048;
+		double c = 0.0, s = 0.0;
+		for (int n = 0; n < 2048; ++n) {
+			c += row[n] * std::cos(2.0 * std::numbers::pi * n / 2048.0);
+			s += row[n] * std::sin(2.0 * std::numbers::pi * n / 2048.0);
+		}
+		return row[x] - 2.0 / 2048.0 * (c * std::cos(2.0 * std::numbers::pi * x / 2048.0) + s * std::sin(2.0 * std::numbers::pi * x / 2048.0));
+	};
+	rig.set(wt::Param::RemoveFund, 0.0);
+	const std::vector<float> plain = drawn();
+	rig.set(wt::Param::RemoveFund, 1.0);
+	const std::vector<float> removed = drawn();
+	double worst = 0.0, moved = 0.0;
+	for (int i = 0; i < kPoints; ++i) {
+		const int x = (2 * i * 2048 / kPoints) % 2048;
+		const double expect = 0.75 * without(3, x) + 0.25 * without(4, x);
+		worst = std::max(worst, std::abs(removed[static_cast<size_t>(i)] - expect));
+		moved = std::max(moved, static_cast<double>(std::abs(removed[static_cast<size_t>(i)] - plain[static_cast<size_t>(i)])));
+	}
+	CHECK(worst < 2.0e-3);
+	CHECK(moved > 1.0e-2);
+	// FRAME NORMALIZE: a frame is scaled by its own levelling gain (Position 0 reads frame 0 alone), the table's own number.
+	rig.set(wt::Param::RemoveFund, 0.0);
+	rig.set(wt::Param::Position, 0.0);
+	const std::vector<float> raw = drawn();
+	rig.set(wt::Param::FrameNorm, 1.0);
+	const std::vector<float> levelled = drawn();
+	const float gain = tables::builtinSet(1)->frameGain(0);
+	double off = 0.0, grew = 0.0;
+	for (size_t i = 0; i < raw.size(); ++i) {
+		off = std::max(off, static_cast<double>(std::abs(levelled[i] - gain * raw[i])));
+		grew = std::max(grew, static_cast<double>(std::abs(levelled[i] - raw[i])));
+	}
+	CHECK(off < 1.0e-4);
+	CHECK(std::abs(gain - 1.0f) > 0.05f); // not vacuous: this frame is scaled
+	CHECK(grew > 1.0e-2);
+}
+
 #include "fx/wavetable/wavetable_user.h"
 
 namespace {
@@ -2109,6 +2258,7 @@ void writeWav(const std::string& path, const std::vector<float>& samples) {
 TEST_CASE("wavetable import: a WAV of two frames becomes the card's table and its picture, one frame greys Position and says why, a bad length is refused in words, and Imported with nothing says there is none") {
 	namespace wt = feathers::fx::wavetable;
 	TableRig rig;
+	rig.set(wt::Param::FrameNorm, 0.0); // these sections are compared with the raw frames; the Normalize check is its own
 	const std::string dir = std::filesystem::temp_directory_path().string();
 	const std::string two = dir + "/fm_card_two.wav", one = dir + "/fm_card_one.wav", odd = dir + "/fm_card_odd.wav";
 	// FRAME 0 a sine of half height, frame 1 the third partial: both DC-free and under 1, so the import changes neither.
@@ -2179,6 +2329,7 @@ TEST_CASE("wavetable card: the picture is a surface of the table: sections back 
 	CHECK(FmTablePicture::pointCount(10.0f) == 24);
 
 	TableRig rig;
+	rig.set(wt::Param::FrameNorm, 0.0); // these sections are compared with the raw frames; the Normalize check is its own
 	const std::string path = std::filesystem::temp_directory_path().string() + "/fm_card_surface.wav";
 	std::vector<float> frames(4096);
 	for (size_t i = 0; i < 2048; ++i) {

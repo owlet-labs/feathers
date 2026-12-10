@@ -2692,3 +2692,46 @@ TEST_CASE("fm card: a capture of the Oscillator's card in the rack lane, 240 wid
 		home->addChild(card); // back where it was owned, so the stage tears it down
 	}
 }
+
+TEST_CASE("fm card: a change of Kind tells the lane its extent changed at once, in every kind and both directions, and the card's needed height is the one it lays out in (a vertical lane's slot)") {
+	FmFixture f;
+	f.kind(0, 1);
+	feathers::ui::FmSourceCard* card = f.card(0);
+	card->setLaneAxis(feathers::ui::FxCard::LaneAxis::Vertical);
+	int told = 0;
+	card->onFoldChanged = [&told] { ++told; };
+	const auto kindOf = [](int k) { return k; };
+	for (const int from : { 1, 2, 3, 4 }) {
+		for (const int to : { 1, 2, 3, 4 }) {
+			CAPTURE(from);
+			CAPTURE(to);
+			f.head.setSource(0, fs::Param::Kind, static_cast<double>(kindOf(from) - 1));
+			f.head.lane(0)->drain();
+			(void)card->updateContent();
+			told = 0;
+			f.head.setSource(0, fs::Param::Kind, static_cast<double>(kindOf(to) - 1));
+			f.head.lane(0)->drain();
+			(void)card->updateContent();
+			CHECK(told == (from != to ? 1 : 0)); // once per change, none for none
+			// THE HEIGHT THE LANE WOULD NOW GIVE THE CARD holds every control: each visible child lies inside it.
+			const float height = card->laneHeight();
+			CHECK(height == doctest::Approx(card->openHeightFor(to - 1)).epsilon(1.0e-4));
+			card->setBounds(0.0f, 0.0f, card->width(), height);
+			card->resized();
+			for (const visage::Frame* c : card->children()) {
+				if (c->isVisible() && c->height() > 0.0f) {
+					CHECK(c->bounds().bottom() <= height + 0.5f);
+				}
+			}
+		}
+	}
+	// THE TALLER KIND IS TALLER: Wavetable (4) against Sub (3).
+	f.head.setSource(0, fs::Param::Kind, 2.0);
+	f.head.lane(0)->drain();
+	(void)card->updateContent();
+	const float sub = card->laneHeight();
+	f.head.setSource(0, fs::Param::Kind, 3.0);
+	f.head.lane(0)->drain();
+	(void)card->updateContent();
+	CHECK(card->laneHeight() > sub + 50.0f);
+}

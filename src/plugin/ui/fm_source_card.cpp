@@ -479,7 +479,11 @@ bool FmSourceCard::updateContent() {
 		}
 	}
 	if (kindNow() != laidOutKind_ || warpSignature() != laidWarps_) {
+		const bool kindChanged = kindNow() != laidOutKind_;
 		layOut();
+		if (kindChanged) {
+			extentChanged(); // a kind needs another height: the lane (either axis) must measure and place the card now, not at its next scroll
+		}
 		changed = true;
 	}
 	if (kindNow() == 3) {

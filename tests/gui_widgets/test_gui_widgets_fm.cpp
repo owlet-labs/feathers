@@ -2674,6 +2674,8 @@ TEST_CASE("fm card: a capture of the Oscillator's card in the rack lane, 240 wid
 		};
 		FmFixture f;
 		f.kind(0, k);
+		f.head.setSource(0, fs::Param::StackCount, 4.0); // the stack's parts show as faint copies on the picture
+		f.head.setSource(0, fs::Param::StackDetune, 40.0);
 		feathers::ui::FmSourceCard* card = f.card(0);
 		visage::Frame* home = card->parent();
 		editor.addChild(card);
@@ -2690,5 +2692,52 @@ TEST_CASE("fm card: a capture of the Oscillator's card in the rack lane, 240 wid
 		REQUIRE(shot.width() == pw);
 		shot.save(std::string(dir) + (k == 4 ? "/fm_rack_table.png" : "/fm_rack_basic.png"));
 		home->addChild(card); // back where it was owned, so the stage tears it down
+	}
+}
+
+TEST_CASE("fm card: the stack is drawn on both pictures as faint copies of the cycle: none for one part, one either side for two, at most eight, further apart with more detune, and none with Poly off") {
+	namespace sd = feathers::ui;
+	// THE OFFSETS, restated: a stack of N parts shows min(N, 8) positions spread symmetrically over [-reach, +reach], the middle of an odd stack being the cycle itself.
+	CHECK(sd::StackDepiction::offsets(1, 10.0).empty());
+	const std::vector<double> two = sd::StackDepiction::offsets(2, 10.0);
+	REQUIRE(two.size() == 2);
+	CHECK(two[0] == doctest::Approx(-two[1]));
+	CHECK(sd::StackDepiction::offsets(3, 10.0).size() == 2); // the middle is the cycle
+	CHECK(sd::StackDepiction::offsets(5, 10.0).size() == 4);
+	CHECK(sd::StackDepiction::offsets(8, 10.0).size() == 8);
+	CHECK(sd::StackDepiction::offsets(64, 10.0).size() == 8); // capped at eight, an even number of positions so none is the middle
+	const double narrow = sd::StackDepiction::offsets(2, 10.0)[1], wide = sd::StackDepiction::offsets(2, 90.0)[1];
+	CHECK(wide > narrow);
+	CHECK(wide <= sd::StackDepiction::kWidest + 1.0e-12);
+	// THE CARD FEEDS BOTH PICTURES from the row: Count and Detune, and Poly off shows one part.
+	FmFixture f;
+	for (const int kindSlot : { 1, 4 }) {
+		CAPTURE(kindSlot);
+		f.kind(0, kindSlot);
+		f.head.setSource(0, fs::Param::StackCount, 1.0);
+		feathers::ui::FmSourceCard* card = f.card(0);
+		CHECK(card->pictureForTest()->stackCopiesForTest() == 0);
+		CHECK(card->tablePictureForTest()->stackCopiesForTest() == 0);
+		f.head.setSource(0, fs::Param::StackCount, 4.0);
+		f.head.setSource(0, fs::Param::StackDetune, 30.0);
+		card = f.card(0);
+		CHECK(card->pictureForTest()->stackCopiesForTest() == 4);
+		CHECK(card->tablePictureForTest()->stackCopiesForTest() == 4);
+		f.head.setSource(0, fs::Param::Poly, 0.0);
+		card = f.card(0);
+		CHECK(card->pictureForTest()->stackCopiesForTest() == 0);
+		CHECK(card->tablePictureForTest()->stackCopiesForTest() == 0);
+		f.head.setSource(0, fs::Param::Poly, 1.0);
+	}
+	// A COPY IS THE CYCLE READ LATER: the wave picture's copy at offset o is its own cycle shifted by o turns (a sine: sin(2 pi (p + o))).
+	f.kind(0, 1);
+	f.head.setSource(0, fs::Param::Sine, 1.0);
+	f.head.setSource(0, fs::Param::Triangle, 0.0);
+	f.head.setSource(0, fs::Param::Saw, 0.0);
+	f.head.setSource(0, fs::Param::Square, 0.0);
+	feathers::ui::FmSourceCard* card = f.card(0);
+	const std::vector<float> shifted = card->pictureForTest()->samplesAt(400, 0.1);
+	for (int i = 0; i < 400; i += 7) {
+		CHECK(std::abs(shifted[static_cast<size_t>(i)] - static_cast<float>(std::sin(2.0 * kPi * (2.0 * i / 400 + 0.1)))) < 2.0e-3f);
 	}
 }

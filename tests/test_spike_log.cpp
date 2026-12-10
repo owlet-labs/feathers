@@ -629,7 +629,12 @@ TEST_CASE("SR: a device that spins is time ON the CPU — cpu_us carries the wal
 	                          << " us, preempted " << rec.preemptedUs << " us, nivcsw " << rec.nivcsw);
 	REQUIRE(spentUs >= 4000.0);
 	CHECK(rec.cpuUs >= spentUs - 1.0);         // the same clock: the block's CPU holds the device's, to float rounding
-	CHECK(rec.cpuUs <= rec.elapsedUs + 50.0f); // the spike's own CPU read lands after the wall clock stopped
+	// THE BOUND, FROM WHAT THE TWO WINDOWS ARE. The CPU window opens before the wall window (the CPU clock is read first: a syscall, about 1 us) and closes after it (the switch count, the tree unbound and the CPU clock
+	// read after the wall clock stopped: a few syscalls), so the CPU time can exceed the wall time by those reads, MEASURED at 0.3 us (median) to 3 us (largest of 40 runs, load about 6.5) and allowed 20 us; and the
+	// wall time is ticks times a rate calibrated against the monotonic clock, whose error is MEASURED at 0.01 percent (it was 0.37 to 1.2 percent low before the calibration read the two clocks as one moment, which is
+	// what once showed a CPU time 52.6 us over a 15979 us wall time with no preemption), allowed 0.05 percent. A block that sleeps cannot pass this (its CPU is next to nothing: the case above), and a calibration
+	// that is 1 percent off cannot either (the known-bad of this case).
+	CHECK(rec.cpuUs <= rec.elapsedUs * 1.0005f + 20.0f);
 	CHECK(std::abs(rec.preemptedUs - std::max(0.0f, rec.elapsedUs - rec.cpuUs)) < 0.05f); // absolute: floats near 16000 us
 	if (rec.nivcsw == 0) {
 		CHECK(rec.preemptedUs < 0.1f * rec.elapsedUs);

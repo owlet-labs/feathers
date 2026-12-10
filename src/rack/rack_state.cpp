@@ -1975,7 +1975,7 @@ RackPatch::Device patchDeviceOfRow(const ChainRecord& record, const ContainerBod
 	bool taken = false;
 	if (bodies != nullptr) {
 		if (const void* surface = bodies->surfaceOf(row.instanceId); surface != nullptr) {
-			taken = bodyOf(record.descriptorOf(row.instanceId), surface, &device.body) && !device.body.empty();
+			taken = bodyOf(record.descriptorOf(row.instanceId), surface, &device.body); // the filed instance's answer stands, empty included: a body the hand cleared is not put back from the stored one
 		}
 		if (!taken && bodies->has(row.instanceId)) {
 			const std::span<const uint8_t> body = bodies->bodyFor(row.instanceId);

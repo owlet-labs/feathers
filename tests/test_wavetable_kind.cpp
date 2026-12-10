@@ -735,9 +735,8 @@ TEST_CASE("wavetable kind: the instance's state starts with its table holder, so
 	CHECK(wtd::importedSet(s) == static_cast<wtd::UserHolder*>(s)->user.current()->set.get());
 }
 
-// OPEN DEFECT, FOUND BY THIS RUN AND SHARED BY THE WAVETABLE DEVICE TODAY: the converger refreshes a discarded instance's stored body only when the new body is non-empty (rack/converger.cpp, where an instance is
-// thrown away), so a table cleared in the editor comes back from the stored copy after a restart of the engine. should_fail pins it as red-by-design until the store learns a clear; remove it with the fix.
-TEST_CASE("wavetable kind: a clear stays cleared across a restart of the engine (the converger rebuilds from the stored body, so a clear must reach the store)" * doctest::should_fail(true)) {
+// A TABLE CLEARED IN THE EDITOR stays cleared across an engine restart: the converger refreshes the stored body with an empty one (body-clear).
+TEST_CASE("wavetable kind: a clear stays cleared across a restart of the engine (the converger rebuilds from the stored body, so a clear must reach the store)") {
 	Cfg c;
 	c.table = fs::kImportedTable;
 	// A PATCH WITH AN IMPORTED TABLE, saved from one rig and loaded into another (so the store holds the table's body).

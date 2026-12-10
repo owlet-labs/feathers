@@ -2868,7 +2868,7 @@ const uint8_t kOldWavetablePatchBytes[] = {
 };
 } // namespace
 
-TEST_CASE("fm lanes: a device this build lacks in a lane's patch reaches the editor's one load line, led by the lane's letter, once; the line joins the top-level report's with a bar") {
+TEST_CASE("fm lanes: a device this build lacks in a lane's patch reaches the editor's one load line, led by the lane's letter, once; the line joins the top-level report's with a bar, and a save's notes join it once, merged in order") {
 	ParamBridge bridge;
 	Head head(bridge);
 	CHECK(bridge.takeLaneLoadNotes().empty()); // a clean rack notes nothing
@@ -2896,4 +2896,19 @@ TEST_CASE("fm lanes: a device this build lacks in a lane's patch reaches the edi
 	CHECK(line.size() > notes[0].size());
 	CHECK(line.substr(line.size() - notes[0].size()) == notes[0]); // the lane's note ends it
 	CHECK(line.find(" | ") != std::string::npos);
+	// A SAVE'S NOTES: taken by the save walk (for the log) and said once through the same line; two saves before the editor looks merge, in order.
+	rack::SaveNote a, b;
+	a.name = "Alpha";
+	a.kind = rack::SaveNote::Kind::KeptStored;
+	b.name = "Beta";
+	b.kind = rack::SaveNote::Kind::NoneStored;
+	bridge.noteSaveForTest({ a });
+	CHECK(bridge.takeSaveNotes().size() == 1); // the walk's own take is unchanged
+	bridge.noteSaveForTest({ b });
+	CHECK(bridge.takeSaveNotes().size() == 1);
+	const std::string said = bridge.takeLoadLine(none, "");
+	CHECK(said == rack::saveNoteLine(a) + " | " + rack::saveNoteLine(b));
+	CHECK(said.rfind("Saved with changes: 'Alpha' could not save its state; its last stored state was kept", 0) == 0);
+	CHECK(said.find("'Beta' could not save its state; nothing was stored for it, so it will come back empty") != std::string::npos);
+	CHECK(bridge.takeLoadLine(none, "").empty()); // said once
 }

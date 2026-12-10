@@ -911,7 +911,10 @@ public:
 	/// slots): the pool belongs to the project, whose host lanes are keyed on its ids.
 	[[nodiscard]] rack::RackPatch chainsPatch(bool withSlots = true) const;
 	/// **THE DEVICES THE LAST `chainsPatch` COULD NOT ASK TO SAVE** (`rack::SaveNote`), cleared at the start of each `chainsPatch` and given up once by this call. MESSAGE THREAD (a save). The state save's walk logs them.
-	[[nodiscard]] std::vector<rack::SaveNote> takeSaveNotes() { return std::exchange(saveNotes_, {}); }
+	/// **TAKEN BY THE SAVE WALK FOR THE EVENT LOG, AND KEPT FOR THE EDITOR**: each note's sentence (`rack::saveNoteLine`) is also appended to the lines the editor's next `takeLoadLine` says, so a save that lost a device's state is said where a load's report is, and a second save before the editor looked adds to them (they merge, as the load notes do not replace).
+	[[nodiscard]] std::vector<rack::SaveNote> takeSaveNotes();
+	/// TEST ONLY: what a save would have noted.
+	void noteSaveForTest(std::vector<rack::SaveNote> notes) { saveNotes_ = std::move(notes); }
 
 	/// WHAT A LOAD DOES TO THE HOST SLOT POOL (decided 2026-09-25). `Restore` is the host's
 	/// `state.load` — a project opening — and puts the patch's pool in place (an absent one is an empty
@@ -1882,6 +1885,7 @@ private:
 	UiNoteRing notes_;
 
 	std::atomic<int> fmPartsPerNote_ { 1 };
+	std::vector<std::string> pendingSaveLines_; ///< the sentences of the notes taken, until the editor says them (message thread)
 	mutable std::vector<rack::SaveNote> saveNotes_; ///< see `takeSaveNotes`: main thread only
 	std::atomic<bool> orientationPinned_ { false };
 	std::atomic<float> orientationRotate_ { 0.0f };

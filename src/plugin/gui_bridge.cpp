@@ -2558,8 +2558,20 @@ std::vector<std::string> ParamBridge::takeLaneLoadNotes() {
 	return surface != nullptr ? fr::takeLoadNotes(surface) : std::vector<std::string> {};
 }
 
+std::vector<rack::SaveNote> ParamBridge::takeSaveNotes() {
+	std::vector<rack::SaveNote> notes = std::exchange(saveNotes_, {});
+	for (const rack::SaveNote& note : notes) {
+		pendingSaveLines_.push_back(rack::saveNoteLine(note));
+	}
+	return notes;
+}
+
 std::string ParamBridge::takeLoadLine(const rack::LoadReport& report, const std::string& message) {
-	return joinLoadLines(rack::loadReportLine(report, message), takeLaneLoadNotes());
+	std::vector<std::string> notes = takeLaneLoadNotes();
+	for (std::string& line : std::exchange(pendingSaveLines_, {})) {
+		notes.push_back(std::move(line)); // a save's notes follow the load's, each said once
+	}
+	return joinLoadLines(rack::loadReportLine(report, message), notes);
 }
 
 std::string ParamBridge::joinLoadLines(const std::string& top, const std::vector<std::string>& lanes) {

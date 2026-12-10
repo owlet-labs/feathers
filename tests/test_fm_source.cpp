@@ -745,3 +745,86 @@ TEST_CASE("fm source: the Hard sync and Flip rows reach the voice as the edge ki
 		CHECK(b.gain == (p >= 0.75 ? -1.0f : 1.0f));
 	}
 }
+
+TEST_CASE("fm source: in the rack a shaping warp bends the oscillator's own read: a Bend and a Flip render as the restated definition says, and amount 0 is the plain sine") {
+	// THE RESTATEMENT, apart from the kernel: Bend with amount a reads the sine at 0.5 + 0.5 sign(x) |x| / (|x| + (1 - |x|) g) with x = 2p - 1 and g = 2^(3a); Flip turns the sign over for the last a of the cycle.
+	const auto bend = [](double p, double a) {
+		const double g = std::exp2(3.0 * a), x = 2.0 * p - 1.0, ax = std::abs(x);
+		const double y = ax / (ax + (1.0 - ax) * g);
+		return 0.5 + 0.5 * std::copysign(y, x);
+	};
+	const auto warpIndex = [](const char* name) {
+		for (int i = 0; i < fs::kWarpTypeCount; ++i) {
+			if (std::string(fs::kWarpTypes[i].name) == name) {
+				return i;
+			}
+		}
+		return -1;
+	};
+	const int bendRow = warpIndex("Bend"), flipRow = warpIndex("Flip");
+	REQUIRE(bendRow > 0);
+	REQUIRE(flipRow > 0);
+	constexpr float kPitch = 45.0f; // 110 Hz: a cycle is 436 samples, so the voice's own band limiting touches only the kinks
+	const double hz = hzOf(kPitch);
+	const auto render = [&](const fs::Settings& s) {
+		Instance inst;
+		inst.setRow(s);
+		inst.note(kPitch);
+		std::vector<float> left(kTotal, 0.0f), right(kTotal, 0.0f);
+		inst.render(left, right, 256);
+		return left;
+	};
+	// THE ERROR OF A RENDER AGAINST `expect(p)` (the read's value at the note's phase p), the best of a few samples of delay (the voice's band-limiting filter), over the steady part.
+	const auto error = [&](const std::vector<float>& got, const auto& expect, int& bestDelay, double edge = -1.0) {
+		double best = 1.0e9;
+		for (int delay = 0; delay < 8; ++delay) {
+			double sum = 0.0;
+			int n = 0;
+			for (int i = 512; i < kTotal - 8; ++i) {
+				const double p = std::fmod(static_cast<double>(i - delay) * hz / kRate, 1.0);
+				if (edge >= 0.0 && std::abs(p - edge) < 0.012) {
+					continue; // a jump of the read itself (the sign turning over) is band-limited by the voice: its few samples are not the question
+				}
+				const double d = static_cast<double>(got[static_cast<size_t>(i)]) - expect(p);
+				sum += d * d;
+				++n;
+			}
+			const double rms = std::sqrt(sum / n);
+			if (rms < best) {
+				best = rms;
+				bestDelay = delay;
+			}
+		}
+		return best;
+	};
+	fs::Settings plain;
+	plain.level = 1.0f;
+	int delay = 0;
+	const std::vector<float> sine = render(plain);
+	const auto sineOf = [](double p) { return std::sin(2.0 * 3.14159265358979323846 * p); };
+	const double plainError = error(sine, sineOf, delay);
+	CHECK(plainError < 0.01);
+	// A BEND AT 0.5, in slot 1.
+	fs::Settings bent = plain;
+	bent.warp[0] = { bendRow, 0.5f, 0, 0.0f };
+	const std::vector<float> bentOut = render(bent);
+	const auto bentOf = [&](double p) { return sineOf(bend(p, 0.5)); };
+	const double bentError = error(bentOut, bentOf, delay);
+	INFO("bend error " << bentError << " plain " << plainError);
+	CHECK(bentError < 0.05);
+	// NOT VACUOUS: the bent render is far from the plain sine, and the plain restatement is far from the bent render.
+	CHECK(error(bentOut, sineOf, delay) > 0.2);
+	// AMOUNT 0 IS THE PLAIN SINE, to the bit.
+	fs::Settings zero = plain;
+	zero.warp[0] = { bendRow, 0.0f, 0, 0.0f };
+	CHECK(render(zero) == sine);
+	// A FLIP AT 0.25: the sine, its sign turned over for p >= 0.75.
+	fs::Settings flipped = plain;
+	flipped.warp[0] = { flipRow, 0.25f, 0, 0.0f };
+	const std::vector<float> flipOut = render(flipped);
+	const auto flipOf = [&](double p) { return sineOf(p) * (p >= 0.75 ? -1.0 : 1.0); };
+	const double flipError = error(flipOut, flipOf, delay, 0.75);
+	INFO("flip error " << flipError);
+	CHECK(flipError < 0.05);
+	CHECK(error(flipOut, sineOf, delay) > 0.2);
+}

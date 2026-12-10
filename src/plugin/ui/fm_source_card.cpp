@@ -311,7 +311,10 @@ void FmSourceCard::layOutWarps(bool open, float rackY) {
 		                       : send != nullptr && send->state == FmLaneSend::State::Sends && !(kind == 1 && fsrc::kWarpTypes[type].route == fsrc::WarpRoute::Pm);
 		// WHAT ITS TOOLTIP ADDS. First, because a short tooltip stops at the first full stop.
 		amountSays_[w].clear();
-		if (send != nullptr && send->state != FmLaneSend::State::Sends) {
+		if (type == 0) {
+			amountSays_[w] = std::string("Pick a warp type for this slot to use its Amount. ") + desc_->params[at + 1].tooltip; // first, because a short tooltip stops at the first full stop
+		}
+		else if (send != nullptr && send->state != FmLaneSend::State::Sends) {
 			amountSays_[w] = refusalOf(*send, from);
 		}
 		else if (send != nullptr && send->before) {

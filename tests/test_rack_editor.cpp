@@ -7741,7 +7741,7 @@ TEST_CASE("Chain lane: a modulator in a Chain's lane shows no Poly control (the 
 // card itself, so the sink it hands them is the whole question: a card built with no sink turns without saying. Each registry device is added to
 // the editor in turn, every drawn knob in its card is dragged for real, and the editor's own tray must read that knob's label and its control's text.
 TEST_CASE("value popup sweep: a real drag on every knob of every card the standalone editor builds posts the knob's name and value to the editor's notifier") {
-	size_t knobs = 0;
+	size_t knobs = 0, skipped = 0;
 	std::vector<std::string> silent;
 	for (const device::Descriptor& d : kDevices) {
 		Fixture f;
@@ -7778,7 +7778,13 @@ TEST_CASE("value popup sweep: a real drag on every knob of every card the standa
 				continue; // covered by something (another knob's caption, a pill): not a drag on this knob
 			}
 			if (!knob->enabled()) {
-				continue; // greyed (the Oscillator's warp Amounts while no warp is set): it takes no hand, which is its honesty
+				// GREYED, and it SAYS WHY (the Oscillator's warp Amounts while no warp type is set): it takes no hand, which is its honesty. A greyed knob with no reason is a finding.
+				++skipped;
+				const char* why = knob->control()->tooltipOverride();
+				if (why == nullptr || *why == 0) {
+					silent.push_back(std::string(d.traits.name) + " / " + knob->label() + " [greyed with no reason]");
+				}
+				continue;
 			}
 			dragOnRoot(f.editor, at, at - visage::Point { 0.0f, 25.0f });
 			if (tray.text().empty()) {
@@ -7792,6 +7798,7 @@ TEST_CASE("value popup sweep: a real drag on every knob of every card the standa
 		}
 	}
 	REQUIRE(knobs > 100); // not vacuous
+	CHECK(skipped * 20 <= knobs); // a card that greys everything cannot pass silently: the greyed ones are a few of the many
 	std::string list;
 	for (const std::string& s : silent) {
 		list += s + "; ";

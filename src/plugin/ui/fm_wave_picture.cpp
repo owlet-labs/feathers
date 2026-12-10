@@ -172,9 +172,11 @@ std::array<float, 24> FmWavePicture::modSignature() const {
 bool FmWavePicture::refresh() {
 	const ShapesMix now = mix();
 	const std::array<float, 24> mods = modSignature();
-	if (now.sine == drawn_.sine && now.triangle == drawn_.triangle && now.saw == drawn_.saw && now.square == drawn_.square && mods == drawnMods_ && warps_ == drawnWarps_) {
+	if (now.sine == drawn_.sine && now.triangle == drawn_.triangle && now.saw == drawn_.saw && now.square == drawn_.square && mods == drawnMods_ && warps_ == drawnWarps_ && stackParts_ == drawnStackParts_ && stackCents_ == drawnStackCents_) {
 		return false;
 	}
+	drawnStackParts_ = stackParts_;
+	drawnStackCents_ = stackCents_;
 	drawnMods_ = mods;
 	drawn_ = now;
 	drawnWarps_ = warps_;
@@ -182,13 +184,13 @@ bool FmWavePicture::refresh() {
 	return true;
 }
 
-std::vector<float> FmWavePicture::samplesForTest(int count) const {
+std::vector<float> FmWavePicture::samplesAt(int count, double offset) const {
 	const ShapesWeights weights = normaliseShapes(mix());
 	// THE RICHEST LADDER THE PICTURE CAN SHOW: its points are the only resolution, so the mip is the rule's for a fundamental of one over the points per cycle.
 	const int mip = shapesMipFor(1.0, static_cast<double>(count) * 0.25);
 	std::vector<float> out(static_cast<size_t>(count));
 	for (int i = 0; i < count; ++i) {
-		double at = 2.0 * static_cast<double>(i) / static_cast<double>(count);
+		double at = 2.0 * static_cast<double>(i) / static_cast<double>(count) + offset;
 		const fmwarp::Warped warped = fmedge::applyAll(warps_, at - std::floor(at));
 		at = warped.phase;
 		const float gain = warped.gain;
@@ -208,8 +210,16 @@ void FmWavePicture::draw(visage::Canvas& canvas) {
 	canvas.fill(0.0f, h * 0.5f, w, 1.0f);
 	const int points = std::max(2, static_cast<int>(w));
 	const std::vector<float> y = samplesForTest(points);
-	canvas.setColor(kAccent);
 	const float amplitude = h * 0.5f - 4.0f;
+	// THE STACK'S PARTS, behind the cycle: faint copies either side of it.
+	canvas.setColor(withAlpha(kAccent, 0.22f));
+	for (const double offset : StackDepiction::offsets(stackParts_, stackCents_)) {
+		const std::vector<float> c = samplesAt(points, offset);
+		for (int i = 1; i < points; ++i) {
+			canvas.segment(static_cast<float>(i - 1), h * 0.5f - amplitude * c[static_cast<size_t>(i - 1)], static_cast<float>(i), h * 0.5f - amplitude * c[static_cast<size_t>(i)], 1.0f, true);
+		}
+	}
+	canvas.setColor(kAccent);
 	for (int i = 1; i < points; ++i) {
 		canvas.segment(static_cast<float>(i - 1), h * 0.5f - amplitude * y[static_cast<size_t>(i - 1)], static_cast<float>(i),
 		               h * 0.5f - amplitude * y[static_cast<size_t>(i)], 1.5f, true);

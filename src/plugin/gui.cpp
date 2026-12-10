@@ -1377,7 +1377,8 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 					                           : ui::modDestinationName(bridge, refused.firstDestination);
 				}
 			}
-			if (const std::string line = rack::loadReportLine(report, message); !line.empty()) {
+			// AND WHAT THE LAST LOAD NOTED INSIDE THE FM RACK'S LANES (a device this build lacks, kept in its place): filed in the lane's own bridge, which nothing else reads; one line each, led by the lane's letter.
+			if (const std::string line = ParamBridge::joinLoadLines(rack::loadReportLine(report, message), bridge.takeLaneLoadNotes()); !line.empty()) {
 				notify->say(line);
 			}
 			// A HOST SLOT A HAND'S TOUCH RECYCLED (host slots T9, design §2): the last resort is said. The bridge

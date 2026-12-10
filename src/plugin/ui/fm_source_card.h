@@ -96,8 +96,7 @@ public:
 	static constexpr float kBottomPad = 6.0f;
 	static constexpr float kKindHeight = 18.0f;
 	static constexpr float kPictureHeight = 74.0f;
-	static constexpr float kTableHeight = 104.0f;     // the Wavetable's surface needs depth as well as height
-	static constexpr float kTableHeightRack = 96.0f;  // in the rack the warps stand under the controls, and the card holds the unit's 336
+	static constexpr float kTableHeight = 96.0f;      // the Wavetable's surface needs depth as well as height; the warps stand under the controls and the card holds the unit's 336
 	static constexpr float kBoxHeight = 18.0f;        // a compact value box: caption and number on one row
 	static constexpr float kChipHeight = 18.0f;
 	static constexpr float kWarpCellHeight = 30.0f;   // a warp slot: the type-and-source menu and the Amount knob in one cell
@@ -107,13 +106,10 @@ public:
 	static constexpr float kCellHeight = Knob::columnHeight(kKnobDiameter);
 	static constexpr float kSwitchHeight = 22.0f;
 
-	/// THE OPEN HEIGHT FOR A KIND (0 Basic Shapes, 1 Noise, 2 Sub, 3 Wavetable): the kind box, then what that kind shows, and in the rack the two warp cells under it.
+	/// THE OPEN HEIGHT FOR A KIND (0 Basic Shapes, 1 Noise, 2 Sub, 3 Wavetable): the kind box, then what that kind shows, and the two warp cells under it (one form in an FM lane and in the rack).
 	[[nodiscard]] float openHeightFor(int kind) const;
-	[[nodiscard]] float pictureHeight() const { return kindNow() == 3 ? (lane_ >= 0 ? kTableHeight : kTableHeightRack) : kPictureHeight; }
+	[[nodiscard]] float pictureHeight() const { return kindNow() == 3 ? kTableHeight : kPictureHeight; }
 	[[nodiscard]] static constexpr float foldedHeight() { return kSlotHeadHeight; }
-	static constexpr float kWarpWidth = 136.0f; // with the card's own column this still fits the narrow slot's chain (375 px)
-	/// HOW TALL THE WARP COLUMN IS (in an FM lane): two cells.
-	[[nodiscard]] float warpColumnHeight() const;
 
 	/// **WHERE THE OSCILLATOR STANDS**: its FM lane (0..3), or -1 for none; `sends`: what each lane can send to the ones before it.
 	void setPlace(int lane, const FmLaneSends& sends);

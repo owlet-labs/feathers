@@ -923,6 +923,24 @@ int voiceCost(const void* storage, size_t voice) noexcept {
 	return storage != nullptr ? at(storage).voiceCost(voice) : 0;
 }
 
+std::vector<std::string> takeLoadNotes(void* storage) {
+	std::vector<std::string> out;
+	if (storage == nullptr) {
+		return out;
+	}
+	for (size_t i = 0; i < kLaneCount; ++i) {
+		rack::InnerChain* chain = at(storage).lane(i);
+		if (chain == nullptr) {
+			continue;
+		}
+		const std::string line = rack::loadReportLine(chain->takeLoadNotes(), std::string {});
+		if (!line.empty()) {
+			out.push_back(std::string("Lane ") + static_cast<char>('A' + static_cast<int>(i)) + ": " + line);
+		}
+	}
+	return out;
+}
+
 int partsPerNote(const void* storage) noexcept {
 	return storage != nullptr ? at(storage).partsPerNote() : 1;
 }

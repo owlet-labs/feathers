@@ -237,8 +237,7 @@ float FmSourceCard::laneHeightAt(float) const {
 	if (folded()) {
 		return foldedHeight();
 	}
-	// In a lane the warps are a column beside the controls; in the rack they are under them (`openHeightFor` counts them).
-	return std::max(openHeightFor(kindNow()), lane_ >= 0 ? warpColumnHeight() : 0.0f);
+	return openHeightFor(kindNow()); // one form everywhere: the warps stand under the controls
 }
 
 float FmSourceCard::laneExtent(float cross) const {
@@ -246,10 +245,10 @@ float FmSourceCard::laneExtent(float cross) const {
 		return kCardHeadHeight;
 	}
 	// OUT OF AN FM LANE (in the rack) the warps stand under the controls, so the card is as wide as its rows of three compact cells need and as tall as the unit.
-	if (lane_ < 0 && laneAxis() == LaneAxis::Horizontal) {
+	if (laneAxis() == LaneAxis::Horizontal) {
 		return std::max(FxCard::laneExtent(cross), kRackWidth);
 	}
-	return FxCard::laneExtent(cross) + (lane_ >= 0 && laneAxis() == LaneAxis::Horizontal ? kWarpWidth : 0.0f);
+	return FxCard::laneExtent(cross);
 }
 
 void FmSourceCard::setPlace(int lane, const FmLaneSends& sends) {
@@ -284,22 +283,19 @@ uint32_t FmSourceCard::warpSignature() const {
 
 void FmSourceCard::layOutWarps(bool open, float rackY) {
 	const int kind = kindNow();
-	const bool inLane = lane_ >= 0;
-	// IN AN FM LANE the two slots are a column down the card's right side; IN THE RACK they stand under the controls, across the card.
-	const float colX = bodyLeft() + std::max(0.0f, bodyWidth() - kWarpWidth);
-	const float colW = std::max(0.0f, std::min(kWarpWidth, bodyWidth()) - kPad);
+	const bool inLane = lane_ >= 0; // only for what the warps can hear: a routed type needs a later lane
 	const float rackX = bodyLeft() + kPad;
 	const float rackW = std::max(0.0f, bodyWidth() - 2.0f * kPad);
-	float y = inLane ? bodyTopEdge() + kTopPad : rackY;
+	float y = rackY;
 	laidWarps_ = warpSignature();
 	for (size_t w = 0; w < fsrc::kWarpSlots; ++w) {
 		const auto at = warpAt_ + 4 * w;
 		const int type = std::clamp(static_cast<int>(std::lround(host_.fieldAt(device_, at))), 0, fsrc::kWarpTypeCount - 1);
 		const int input = static_cast<int>(std::lround(host_.fieldAt(device_, at + 2)));
 		warpBox_[w]->setPlace(lane_, kind != 1);
-		warpCell_[w]->setBounds(inLane ? colX : rackX, y, inLane ? colW : rackW, kWarpCellHeight);
+		warpCell_[w]->setBounds(rackX, y, rackW, kWarpCellHeight);
 		warpCell_[w]->setVisible(open);
-		y += kWarpCellHeight + (inLane ? kRowGap : kBoxGap);
+		y += kWarpCellHeight + kBoxGap;
 		// AN AMOUNT IS LIVE ONLY WHERE THE ENGINE HEARS IT: a shaping warp bends the oscillator's own read, in a lane or in the rack, and only where there is a phase (not a Noise); a routed one needs a later lane that can send, and not PM into a Noise.
 		const int from = inLane ? fsrc::warpSourceLane({ type, 0.0f, input, 0.0f }, static_cast<size_t>(lane_)) : -1;
 		const FmLaneSend* send = type != 0 && from >= 0 ? &sends_[static_cast<size_t>(from)] : nullptr;
@@ -327,7 +323,6 @@ void FmSourceCard::layOutWarps(bool open, float rackY) {
 void FmSourceCard::resized() { layOut(); }
 void FmSourceCard::foldedChanged() { layOut(); }
 
-float FmSourceCard::warpColumnHeight() const { return bodyTopEdge() + kTopPad + static_cast<float>(fsrc::kWarpSlots) * (kWarpCellHeight + kRowGap) + kBottomPad; }
 
 float FmSourceCard::openHeightFor(int kind) const {
 	const bool surface = kind == 0 || kind == 3;
@@ -342,7 +337,7 @@ float FmSourceCard::openHeightFor(int kind) const {
 	else if (kind == 2) {
 		h += kRowGap + kSwitchHeight; // the octave switch
 	}
-	if (lane_ < 0) {
+	{
 		h += kRowGap + static_cast<float>(fsrc::kWarpSlots) * kWarpCellHeight + static_cast<float>(fsrc::kWarpSlots - 1) * kBoxGap; // the warps, under the controls
 	}
 	return h + kBottomPad;
@@ -355,7 +350,7 @@ void FmSourceCard::layOut() {
 	const bool table = kind == 3;
 	const bool surface = kind == 0 || table; // the kinds with a picture and a pitch
 	const float left = bodyLeft() + kPad;
-	const float width = std::max(0.0f, bodyWidth() - 2.0f * kPad - (lane_ >= 0 ? kWarpWidth - kPad : 0.0f));
+	const float width = std::max(0.0f, bodyWidth() - 2.0f * kPad);
 	// UNDER A HEAD ONLY WHERE THERE IS ONE: in a row of cards the head is down the side, and the content starts at the top.
 	float y = bodyTopEdge() + kTopPad;
 	// `setBounds` unconditionally (CLAUDE.md's DPI rule).
@@ -479,8 +474,21 @@ bool FmSourceCard::updateContent() {
 		}
 	}
 	if (kindNow() != laidOutKind_ || warpSignature() != laidWarps_) {
+		const bool kindChanged = kindNow() != laidOutKind_;
 		layOut();
+		if (kindChanged) {
+			extentChanged(); // a kind needs another height: the lane (either axis) must measure and place the card now, not at its next scroll
+		}
 		changed = true;
+	}
+	// THE STACK'S PARTS ARE DRAWN ON THE PICTURE (faint copies, none for one part).
+	{
+		const bool perNote = polyAt_ == npos || controlAt(polyAt_).value() >= 0.5; // with Poly off the voice plays one part, whatever the Stack box says
+		const int parts = stackAt_[0] != npos ? std::max(1, static_cast<int>(std::lround(host_.fieldAt(device_, stackAt_[0])))) : 1;
+		const double cents = stackAt_[1] != npos ? static_cast<double>(host_.fieldAt(device_, stackAt_[1])) : 0.0;
+		const int shown = perNote ? parts : 1;
+		picture_->setStack(shown, cents);
+		tablePicture_->setStack(shown, cents);
 	}
 	if (kindNow() == 3) {
 		tellTable();

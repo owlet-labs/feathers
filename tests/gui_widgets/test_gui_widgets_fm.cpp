@@ -530,7 +530,7 @@ TEST_CASE("fm stage: the four pitch boxes of the card: Oct and Semi snap to whol
 	for (int i = 0; i < 4; ++i) {
 		CHECK(boxes[i]->height() == doctest::Approx(feathers::ui::FmSourceCard::kBoxHeight));
 		CHECK(boxes[i]->width() >= 50.0f);
-		CHECK(boxes[i]->bounds().right() <= card->warpCellForTest(0)->x() + 0.5f);
+		CHECK(boxes[i]->bounds().bottom() <= card->warpCellForTest(0)->y() + 0.5f); // the warps stand under the pitch rows, as in the rack
 	}
 	CHECK(boxes[3]->bounds().bottom() <= card->height());
 	// A DRAG UP on each: the whole-number boxes land on whole numbers, the continuous ones need not.
@@ -1025,7 +1025,7 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 		float position = 0.4f;
 	};
 	const int imported = feathers::fx::fmsource::kImportedTable;
-	const std::array<Shot, 13> shots { {
+	const std::array<Shot, 14> shots { {
 	    { "fm_stage_table", 866, 534, 0, { 1, 1, 2, 3 }, 0, 5 },
 	    { "fm_stage_table_narrow", 375, 538, 0, { 1, 1, 2, 3 }, 0, 5 },
 	    { "fm_stage_table_shapes", 866, 534, 0, { 1, 1, 2, 3 }, 0, 0, 0.55f },
@@ -1035,6 +1035,7 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 	    { "fm_stage_mod", 866, 534, 0, { 1, 1, 2, 3 }, 1 },
 	    { "fm_stage_armed", 866, 534, 0, { 1, 1, 2, 3 }, 2 },
 	    { "fm_stage", 866, 534, 0, { 1, 1, 2, 3 } },
+	    { "fm_stage_two", 866, 534, 0, { 1, 1, 2, 3 } }, // two cards in lane A: the Oscillator, then an EQ
 	    { "fm_stage_c", 866, 534, 2, { 1, 1, 2, 3 } },
 	    { "fm_stage_narrow", 375, 538, 0, { 1, 1, 2, 3 } },
 	    { "fm_stage_narrow_d", 375, 538, 3, { 1, 1, 2, 3 } },
@@ -1072,10 +1073,17 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 		head.setSource(1, fs::Param::Square, 1.0);
 		head.setSource(0, fs::Param::Warp1Type, 1);
 		head.setSource(0, fs::Param::Warp1Amount, 0.3);
+		head.setSource(0, fs::Param::StackCount, 3.0); // the stack's parts show as faint copies on the picture
+		head.setSource(0, fs::Param::StackDetune, 40.0);
 		for (size_t i = 0; i < 4; ++i) {
 			head.setKind(i, s.kind[i]);
 		}
 		stage.update();
+		if (std::string(s.name) == "fm_stage_two") {
+			REQUIRE(head.lane(0)->addDevice(feathers::fx::eq::kTraits.tag) != kNoInstance);
+			head.lane(0)->drain();
+			stage.update();
+		}
 		DeviceInstanceId tableId = kNoInstance;
 		if (s.table >= 0) {
 			head.setKind(0, 4); // the Oscillator's Wavetable kind
@@ -2674,6 +2682,8 @@ TEST_CASE("fm card: a capture of the Oscillator's card in the rack lane, 240 wid
 		};
 		FmFixture f;
 		f.kind(0, k);
+		f.head.setSource(0, fs::Param::StackCount, 4.0); // the stack's parts show as faint copies on the picture
+		f.head.setSource(0, fs::Param::StackDetune, 40.0);
 		feathers::ui::FmSourceCard* card = f.card(0);
 		visage::Frame* home = card->parent();
 		editor.addChild(card);
@@ -2691,4 +2701,178 @@ TEST_CASE("fm card: a capture of the Oscillator's card in the rack lane, 240 wid
 		shot.save(std::string(dir) + (k == 4 ? "/fm_rack_table.png" : "/fm_rack_basic.png"));
 		home->addChild(card); // back where it was owned, so the stage tears it down
 	}
+}
+
+TEST_CASE("fm card: a change of Kind tells the lane its extent changed at once, in every kind and both directions, and the card's needed height is the one it lays out in (a vertical lane's slot)") {
+	FmFixture f;
+	f.kind(0, 1);
+	feathers::ui::FmSourceCard* card = f.card(0);
+	card->setLaneAxis(feathers::ui::FxCard::LaneAxis::Vertical);
+	int told = 0;
+	card->onFoldChanged = [&told] { ++told; };
+	const auto kindOf = [](int k) { return k; };
+	for (const int from : { 1, 2, 3, 4 }) {
+		for (const int to : { 1, 2, 3, 4 }) {
+			CAPTURE(from);
+			CAPTURE(to);
+			f.head.setSource(0, fs::Param::Kind, static_cast<double>(kindOf(from) - 1));
+			f.head.lane(0)->drain();
+			(void)card->updateContent();
+			told = 0;
+			f.head.setSource(0, fs::Param::Kind, static_cast<double>(kindOf(to) - 1));
+			f.head.lane(0)->drain();
+			(void)card->updateContent();
+			CHECK(told == (from != to ? 1 : 0)); // once per change, none for none
+			// THE HEIGHT THE LANE WOULD NOW GIVE THE CARD holds every control: each visible child lies inside it.
+			const float height = card->laneHeight();
+			CHECK(height == doctest::Approx(card->openHeightFor(to - 1)).epsilon(1.0e-4));
+			card->setBounds(0.0f, 0.0f, card->width(), height);
+			card->resized();
+			for (const visage::Frame* c : card->children()) {
+				if (c->isVisible() && c->height() > 0.0f) {
+					CHECK(c->bounds().bottom() <= height + 0.5f);
+				}
+			}
+		}
+	}
+	// THE TALLER KIND IS TALLER: Wavetable (4) against Sub (3).
+	f.head.setSource(0, fs::Param::Kind, 2.0);
+	f.head.lane(0)->drain();
+	(void)card->updateContent();
+	const float sub = card->laneHeight();
+	f.head.setSource(0, fs::Param::Kind, 3.0);
+	f.head.lane(0)->drain();
+	(void)card->updateContent();
+	CHECK(card->laneHeight() > sub + 50.0f);
+}
+
+TEST_CASE("fm card: the stack is drawn on both pictures as faint copies of the cycle: none for one part, one either side for two, at most eight, further apart with more detune, and none with Poly off") {
+	namespace sd = feathers::ui;
+	// THE OFFSETS, restated: a stack of N parts shows min(N, 8) positions spread symmetrically over [-reach, +reach], the middle of an odd stack being the cycle itself.
+	CHECK(sd::StackDepiction::offsets(1, 10.0).empty());
+	const std::vector<double> two = sd::StackDepiction::offsets(2, 10.0);
+	REQUIRE(two.size() == 2);
+	CHECK(two[0] == doctest::Approx(-two[1]));
+	CHECK(sd::StackDepiction::offsets(3, 10.0).size() == 2); // the middle is the cycle
+	CHECK(sd::StackDepiction::offsets(5, 10.0).size() == 4);
+	CHECK(sd::StackDepiction::offsets(8, 10.0).size() == 8);
+	CHECK(sd::StackDepiction::offsets(64, 10.0).size() == 8); // capped at eight, an even number of positions so none is the middle
+	const double narrow = sd::StackDepiction::offsets(2, 10.0)[1], wide = sd::StackDepiction::offsets(2, 90.0)[1];
+	CHECK(wide > narrow);
+	CHECK(wide <= sd::StackDepiction::kWidest + 1.0e-12);
+	// THE CARD FEEDS BOTH PICTURES from the row: Count and Detune, and Poly off shows one part.
+	FmFixture f;
+	for (const int kindSlot : { 1, 4 }) {
+		CAPTURE(kindSlot);
+		f.kind(0, kindSlot);
+		f.head.setSource(0, fs::Param::StackCount, 1.0);
+		feathers::ui::FmSourceCard* card = f.card(0);
+		CHECK(card->pictureForTest()->stackCopiesForTest() == 0);
+		CHECK(card->tablePictureForTest()->stackCopiesForTest() == 0);
+		f.head.setSource(0, fs::Param::StackCount, 4.0);
+		f.head.setSource(0, fs::Param::StackDetune, 30.0);
+		card = f.card(0);
+		CHECK(card->pictureForTest()->stackCopiesForTest() == 4);
+		CHECK(card->tablePictureForTest()->stackCopiesForTest() == 4);
+		f.head.setSource(0, fs::Param::Poly, 0.0);
+		card = f.card(0);
+		CHECK(card->pictureForTest()->stackCopiesForTest() == 0);
+		CHECK(card->tablePictureForTest()->stackCopiesForTest() == 0);
+		f.head.setSource(0, fs::Param::Poly, 1.0);
+	}
+	// A COPY IS THE CYCLE READ LATER: the wave picture's copy at offset o is its own cycle shifted by o turns (a sine: sin(2 pi (p + o))).
+	f.kind(0, 1);
+	f.head.setSource(0, fs::Param::Sine, 1.0);
+	f.head.setSource(0, fs::Param::Triangle, 0.0);
+	f.head.setSource(0, fs::Param::Saw, 0.0);
+	f.head.setSource(0, fs::Param::Square, 0.0);
+	feathers::ui::FmSourceCard* card = f.card(0);
+	const std::vector<float> shifted = card->pictureForTest()->samplesAt(400, 0.1);
+	for (int i = 0; i < 400; i += 7) {
+		CHECK(std::abs(shifted[static_cast<size_t>(i)] - static_cast<float>(std::sin(2.0 * kPi * (2.0 * i / 400 + 0.1)))) < 2.0e-3f);
+	}
+}
+
+namespace {
+/// A PATCH SAVED BY AN OLDER BUILD with the removed Wavetable device in lane A (the bytes e7's wavetable-kind cases load).
+const uint8_t kOldWavetablePatchBytes[] = {
+	73,67,66,49,1,0,4,0,0,0,234,2,0,0,123,34,102,111,114,109,97,116,34,58,
+	34,102,101,97,116,104,101,114,115,46,114,97,99,107,34,44,34,109,97,106,111,114,34,58,
+	49,44,34,99,104,97,105,110,115,34,58,91,91,123,34,116,97,103,34,58,34,119,97,118,
+	101,116,97,98,108,34,44,34,105,100,34,58,49,44,34,115,99,104,101,109,97,34,58,49,
+	44,34,118,105,101,119,34,58,48,44,34,118,97,108,117,101,115,34,58,123,34,119,116,95,
+	101,110,97,98,108,101,100,34,58,34,79,110,34,44,34,119,116,95,108,101,118,101,108,34,
+	58,49,44,34,119,116,95,112,105,116,99,104,95,111,99,116,34,58,48,44,34,119,116,95,
+	112,105,116,99,104,95,115,101,109,105,34,58,48,44,34,119,116,95,99,111,97,114,115,101,
+	34,58,48,44,34,119,116,95,102,105,110,101,34,58,48,44,34,119,116,95,116,97,98,108,
+	101,34,58,34,79,100,100,45,69,118,101,110,34,44,34,119,116,95,112,111,115,105,116,105,
+	111,110,34,58,48,46,53,44,34,119,116,95,112,111,108,121,34,58,34,79,110,34,44,34,
+	119,116,95,119,97,114,112,49,95,116,121,112,101,34,58,34,79,102,102,34,44,34,119,116,
+	95,119,97,114,112,49,95,97,109,111,117,110,116,34,58,48,46,53,44,34,119,116,95,119,
+	97,114,112,49,95,105,110,34,58,34,78,111,114,109,97,108,34,44,34,119,116,95,119,97,
+	114,112,49,95,118,97,114,34,58,48,44,34,119,116,95,119,97,114,112,50,95,116,121,112,
+	101,34,58,34,79,102,102,34,44,34,119,116,95,119,97,114,112,50,95,97,109,111,117,110,
+	116,34,58,48,44,34,119,116,95,119,97,114,112,50,95,105,110,34,58,34,78,111,114,109,
+	97,108,34,44,34,119,116,95,119,97,114,112,50,95,118,97,114,34,58,48,44,34,119,116,
+	95,114,101,109,111,118,101,95,102,117,110,100,34,58,34,79,102,102,34,44,34,119,116,95,
+	102,114,97,109,101,95,110,111,114,109,34,58,34,79,110,34,44,34,119,116,95,114,97,116,
+	105,111,95,110,117,109,34,58,49,44,34,119,116,95,114,97,116,105,111,95,100,101,110,34,
+	58,49,44,34,119,116,95,115,116,97,99,107,95,99,111,117,110,116,34,58,49,44,34,119,
+	116,95,115,116,97,99,107,95,100,101,116,117,110,101,34,58,49,48,44,34,119,116,95,115,
+	116,97,99,107,95,115,112,114,101,97,100,34,58,48,125,44,34,98,111,100,121,34,58,110,
+	117,108,108,125,93,93,44,34,114,111,117,116,101,115,34,58,91,93,44,34,109,97,99,114,
+	111,115,34,58,91,48,44,48,44,48,44,48,44,48,44,48,44,48,44,48,93,44,34,98,
+	105,112,111,108,97,114,34,58,91,48,44,48,44,48,44,48,44,48,44,48,44,48,44,48,
+	93,44,34,109,97,99,114,111,84,121,112,101,115,34,58,91,48,44,48,44,48,44,48,44,
+	48,44,48,44,48,44,48,93,44,34,109,97,99,114,111,78,97,109,101,115,34,58,91,34,
+	34,44,34,34,44,34,34,44,34,34,44,34,34,44,34,34,44,34,34,44,34,34,93,44,
+	34,99,97,110,118,97,115,34,58,123,34,101,120,116,101,110,116,34,58,48,44,34,99,111,
+	108,108,97,112,115,101,100,34,58,102,97,108,115,101,125,125,1,0,225,0,0,0,123,34,
+	102,111,114,109,97,116,34,58,34,102,101,97,116,104,101,114,115,46,114,97,99,107,34,44,
+	34,109,97,106,111,114,34,58,49,44,34,99,104,97,105,110,115,34,58,91,93,44,34,114,
+	111,117,116,101,115,34,58,91,93,44,34,109,97,99,114,111,115,34,58,91,48,44,48,44,
+	48,44,48,44,48,44,48,44,48,44,48,93,44,34,98,105,112,111,108,97,114,34,58,91,
+	48,44,48,44,48,44,48,44,48,44,48,44,48,44,48,93,44,34,109,97,99,114,111,84,
+	121,112,101,115,34,58,91,48,44,48,44,48,44,48,44,48,44,48,44,48,44,48,93,44,
+	34,109,97,99,114,111,78,97,109,101,115,34,58,91,34,34,44,34,34,44,34,34,44,34,
+	34,44,34,34,44,34,34,44,34,34,44,34,34,93,44,34,99,97,110,118,97,115,34,58,
+	123,34,101,120,116,101,110,116,34,58,48,44,34,99,111,108,108,97,112,115,101,100,34,58,
+	102,97,108,115,101,125,125,2,0,225,0,0,0,123,34,102,111,114,109,97,116,34,58,34,
+	102,101,97,116,104,101,114,115,46,114,97,99,107,34,44,34,109,97,106,111,114,34,58,49,
+	44,34,99,104,97,105,110,115,34,58,91,93,44,34,114,111,117,116,101,115,34,58,91,93,
+	44,34,109,97,99,114,111,115,34,58,91,48,44,48,44,48,44,48,44,48,44,48,44,48,
+	44,48,93,44,34,98,105,112,111,108,97,114,34,58,91,48,44,48,44,48,44,48,44,48,
+	44,48,44,48,44,48,93,44,34,109,97,99,114,111,84,121,112,101,115,34,58,91,48,44,
+	48,44,48,44,48,44,48,44,48,44,48,44,48,93,44,34,109,97,99,114,111,78,97,109,
+	101,115,34,58,91,34,34,44,34,34,44,34,34,44,34,34,44,34,34,44,34,34,44,34,
+	34,44,34,34,93,44,34,99,97,110,118,97,115,34,58,123,34,101,120,116,101,110,116,34,
+	58,48,44,34,99,111,108,108,97,112,115,101,100,34,58,102,97,108,115,101,125,125,3,0,
+	225,0,0,0,123,34,102,111,114,109,97,116,34,58,34,102,101,97,116,104,101,114,115,46,
+	114,97,99,107,34,44,34,109,97,106,111,114,34,58,49,44,34,99,104,97,105,110,115,34,
+	58,91,93,44,34,114,111,117,116,101,115,34,58,91,93,44,34,109,97,99,114,111,115,34,
+	58,91,48,44,48,44,48,44,48,44,48,44,48,44,48,44,48,93,44,34,98,105,112,111,
+	108,97,114,34,58,91,48,44,48,44,48,44,48,44,48,44,48,44,48,44,48,93,44,34,
+	109,97,99,114,111,84,121,112,101,115,34,58,91,48,44,48,44,48,44,48,44,48,44,48,
+	44,48,44,48,93,44,34,109,97,99,114,111,78,97,109,101,115,34,58,91,34,34,44,34,
+	34,44,34,34,44,34,34,44,34,34,44,34,34,44,34,34,44,34,34,93,44,34,99,97,
+	110,118,97,115,34,58,123,34,101,120,116,101,110,116,34,58,48,44,34,99,111,108,108,97,
+	112,115,101,100,34,58,102,97,108,115,101,125,125,
+};
+} // namespace
+
+TEST_CASE("fm lanes: a device this build lacks in a lane's patch reaches the editor's one load line, led by the lane's letter, once; the line joins the top-level report's with a bar") {
+	ParamBridge bridge;
+	Head head(bridge);
+	CHECK(bridge.takeLaneLoadNotes().empty()); // a clean rack notes nothing
+	const std::vector<uint8_t> old(std::begin(kOldWavetablePatchBytes), std::end(kOldWavetablePatchBytes));
+	REQUIRE(fr::kContainerOps.loadState(head.storage, old.data(), old.size()));
+	const std::vector<std::string> notes = bridge.takeLaneLoadNotes();
+	REQUIRE(notes.size() == 1);
+	CHECK(notes[0] == "Lane A: Loaded with changes: 'wavetabl' is not a device this build has (kept in its place)");
+	CHECK(bridge.takeLaneLoadNotes().empty()); // taken once
+	// THE LINE THE EDITOR SAYS: the top-level report's, then each lane's, joined; either alone is itself.
+	CHECK(ParamBridge::joinLoadLines("Loaded with changes: x", notes) == "Loaded with changes: x | " + notes[0]);
+	CHECK(ParamBridge::joinLoadLines("", notes) == notes[0]);
+	CHECK(ParamBridge::joinLoadLines("top", {}) == "top");
+	CHECK(ParamBridge::joinLoadLines("", {}).empty());
 }

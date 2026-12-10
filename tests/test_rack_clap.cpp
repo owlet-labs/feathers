@@ -70,6 +70,7 @@
 #include "mod/lfo/lfo_types.h"
 #include "mod/macro1/macro1_types.h"
 #include "mod/macros8/macros8_types.h"
+#include "plugin/ui/macros_card.h"
 #include "rack/rack_device.h"
 #include "rack/rack_engine.h"
 #include "rack/rack_gui.h"
@@ -8726,6 +8727,166 @@ TEST_CASE("standalone Chain editor: a real drag on the lane's bound Macros 8 kno
 		editor->routeListForTest().removeForTest(rows[0]);
 		CHECK(laneBridge.routeAmount(source, dest) == 0.0f);
 	}
+}
+
+// A MACRO THE HOST WRITES IS WHAT THE LANE'S BOUND MACROS 8 KNOB SHOWS: the plugin's macros are the host's parameters 0-7 and the bound Macros 8's knobs are the same number (`BoundMacroAccess`), so a host write through the
+// real parameter road (a flush with no block running, and a block) is read off the card's knob, which is not asked to draw again by a host write alone, and it stays after the editor is resized.
+TEST_CASE("standalone Chain editor: a macro the host writes to an INACTIVE plugin (a flush, nothing processing) shows on the lane's bound Macros 8 knob, and after a resize") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	// THE HOST OF THE TEST HOST (tools/guihost): the plugin is created and initialised and never activated; the editor opens; the host's write comes through params.flush.
+	clap_host host = makeHost();
+	const clap_plugin* plugin = rack::create(&host);
+	REQUIRE(plugin != nullptr);
+	REQUIRE(plugin->init(plugin));
+	const auto* gui = static_cast<const clap_plugin_gui*>(plugin->get_extension(plugin, CLAP_EXT_GUI));
+#if defined(__APPLE__)
+	const char* api = CLAP_WINDOW_API_COCOA;
+#elif defined(_WIN32)
+	const char* api = CLAP_WINDOW_API_WIN32;
+#else
+	const char* api = CLAP_WINDOW_API_X11;
+#endif
+	REQUIRE(gui->create(plugin, api, false));
+	const auto* ext = static_cast<const clap_plugin_feathers_rack_test*>(plugin->get_extension(plugin, CLAP_EXT_FEATHERS_RACK_TEST));
+	auto* editor = static_cast<rack::RackEditor*>(ext->editor(plugin));
+	editor->setBounds(0, 0, rack::RackEditor::kWidth, rack::RackEditor::kHeight);
+	(void)editor->syncLane();
+	ui::ModLaneColumn* column = editor->laneColumnForTest();
+	REQUIRE(column != nullptr);
+	REQUIRE(column->column() != nullptr);
+	const DeviceInstanceId macros = column->column()->deviceAt(0);
+	const auto beat = [&] {
+		editor->syncMacros();
+		(void)editor->syncLane();
+		(void)editor->updateCards();
+	};
+	beat();
+	SlotEvents events;
+	events.pushParam(0, 1.0);
+	SlotLog log;
+	slotParamsOf(plugin)->flush(plugin, events.input(), &log.out);
+	for (int i = 0; i < 3; ++i) {
+		beat();
+	}
+	const auto shown = [&](size_t n) {
+		auto* card = dynamic_cast<ui::MacrosCard*>(column->column()->cardOf(macros));
+		REQUIRE(card != nullptr);
+		return card->drawnValueForTest(n); // the value its knob was last drawn for
+	};
+	CHECK(shown(0) == doctest::Approx(1.0f));
+	editor->setBounds(0, 0, rack::RackEditor::kWidth + 40, rack::RackEditor::kHeight + 30);
+	editor->resized();
+	for (int i = 0; i < 3; ++i) {
+		beat();
+	}
+	CHECK(shown(0) == doctest::Approx(1.0f));
+	gui->destroy(plugin);
+	plugin->destroy(plugin);
+}
+
+TEST_CASE("standalone Chain editor: a macro the host writes shows on the lane's bound Macros 8 knob, after a flush, after a block and after a resize") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	Venue v;
+	const auto* gui = static_cast<const clap_plugin_gui*>(v.plugin->get_extension(v.plugin, CLAP_EXT_GUI));
+#if defined(__APPLE__)
+	const char* api = CLAP_WINDOW_API_COCOA;
+#elif defined(_WIN32)
+	const char* api = CLAP_WINDOW_API_WIN32;
+#else
+	const char* api = CLAP_WINDOW_API_X11;
+#endif
+	REQUIRE(gui->create(v.plugin, api, false));
+	const auto* ext = static_cast<const clap_plugin_feathers_rack_test*>(v.plugin->get_extension(v.plugin, CLAP_EXT_FEATHERS_RACK_TEST));
+	auto* editor = static_cast<rack::RackEditor*>(ext->editor(v.plugin));
+	editor->setBounds(0, 0, rack::RackEditor::kWidth, rack::RackEditor::kHeight);
+	(void)editor->syncLane();
+	ui::ModLaneColumn* column = editor->laneColumnForTest();
+	REQUIRE(column != nullptr);
+	REQUIRE(column->column() != nullptr);
+	const DeviceInstanceId macros = column->column()->deviceAt(0);
+	const auto shown = [&](size_t n) {
+		auto* card = dynamic_cast<ui::MacrosCard*>(column->column()->cardOf(macros));
+		REQUIRE(card != nullptr);
+		return card->drawnValueForTest(n); // the value its knob was last drawn for
+	};
+	const auto beat = [&] {
+		editor->syncMacros();
+		(void)editor->syncLane();
+		(void)editor->updateCards();
+	};
+	beat();
+	CHECK(shown(0) == doctest::Approx(0.0f));
+	// A FLUSH, no block: the host writes macro 1 = 1.0.
+	SlotEvents events;
+	events.pushParam(0, 1.0);
+	SlotLog log;
+	slotParamsOf(v.plugin)->flush(v.plugin, events.input(), &log.out);
+	mainThreadVisit(v.plugin);
+	beat();
+	CHECK(shown(0) == doctest::Approx(1.0f));
+	// AND AFTER A RESIZE.
+	editor->setBounds(0, 0, rack::RackEditor::kWidth + 40, rack::RackEditor::kHeight + 30);
+	editor->resized();
+	beat();
+	CHECK(shown(0) == doctest::Approx(1.0f));
+	// A BLOCK: the host writes macro 2 = 0.5 through process, and the knob of macro 2 follows.
+	OneEvent e(1, 0.5);
+	v.run(&e.in);
+	beat();
+	CHECK(shown(1) == doctest::Approx(0.5f));
+	CHECK(shown(0) == doctest::Approx(1.0f)); // and macro 1 stays where it was
+	gui->destroy(v.plugin);
+}
+
+// THE OTHER DIRECTION: a hand on the lane card's bound Macros 8 knob (the card's own control, as a drag writes it) reaches the host as a value on that macro's parameter id, and on no other.
+TEST_CASE("standalone Chain editor: a write through the lane's bound Macros 8 card control reaches the host as that macro's parameter value") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	Venue v;
+	const auto* gui = static_cast<const clap_plugin_gui*>(v.plugin->get_extension(v.plugin, CLAP_EXT_GUI));
+#if defined(__APPLE__)
+	const char* api = CLAP_WINDOW_API_COCOA;
+#elif defined(_WIN32)
+	const char* api = CLAP_WINDOW_API_WIN32;
+#else
+	const char* api = CLAP_WINDOW_API_X11;
+#endif
+	REQUIRE(gui->create(v.plugin, api, false));
+	const auto* ext = static_cast<const clap_plugin_feathers_rack_test*>(v.plugin->get_extension(v.plugin, CLAP_EXT_FEATHERS_RACK_TEST));
+	auto* editor = static_cast<rack::RackEditor*>(ext->editor(v.plugin));
+	editor->setBounds(0, 0, rack::RackEditor::kWidth, rack::RackEditor::kHeight);
+	(void)editor->syncLane();
+	ui::ModLaneColumn* column = editor->laneColumnForTest();
+	REQUIRE(column != nullptr);
+	REQUIRE(column->column() != nullptr);
+	auto* card = dynamic_cast<ui::MacrosCard*>(column->column()->cardOf(column->column()->deviceAt(0)));
+	REQUIRE(card != nullptr);
+	const std::vector<clap_id> ids = macroIdsOf(v.plugin);
+	ui::DeviceControl& control = card->control(mod::macros::macroField(2));
+	control.beginGesture();
+	control.setValue(0.7);
+	control.endGesture();
+	clap_input_events none = emptyEvents();
+	SlotLog log;
+	slotParamsOf(v.plugin)->flush(v.plugin, &none, &log.out);
+	const std::vector<SlotLog::Event> ev = log.on(ids[2]);
+	bool value = false;
+	for (const SlotLog::Event& e : ev) {
+		if (e.type == CLAP_EVENT_PARAM_VALUE) {
+			value = true;
+			CHECK(e.value == doctest::Approx(0.7));
+		}
+	}
+	CHECK(value);
+	for (const SlotLog::Event& e : log.events) {
+		CHECK(e.id == ids[2]); // and on no other macro
+	}
+	gui->destroy(v.plugin);
 }
 
 //------------------------------------------------------------------------------------------------//

@@ -1071,6 +1071,11 @@ size_t RackEditor::updateCards() {
 			++told;
 		}
 	}
+	// AND THE MODULATOR LANE'S CARDS (the plugin's bound Macros 8): they are cards of another column, which `syncLane` only reconciles (it builds and drops them, it does not poll them). Without this poll a value
+	// written by the host (the macros ARE the host's parameters, and the bound Macros 8's knobs are the same number) was read by nothing that redraws a knob, so its face stayed where it was drawn first.
+	if (laneColumn_ != nullptr && laneColumn_->column() != nullptr) {
+		told += laneColumn_->column()->updateCards();
+	}
 	// AND THE OPEN PANEL, WHICH IS A SEPARATE WIDGET OVER THE SAME SLOT. `Gui::Impl::tick()` says the
 	// same sentence about Feathers' overlay: an open OWLTT panel builds its own graph, so a road that
 	// advanced only the lane would leave the panel's analyser dead while the card's moved. That is

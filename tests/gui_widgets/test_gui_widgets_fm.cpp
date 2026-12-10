@@ -190,10 +190,8 @@ TEST_CASE("fm stage: the stage holds the three mix controls once each, and the o
 	for (size_t i = 0; i < static_cast<size_t>(fs::Param::kCount); ++i) {
 		const auto p = static_cast<fs::Param>(i);
 		CAPTURE(fs::kParamDescs[i].key);
-		// no warp type reads a variation yet: nothing shows it. KNOWN GAP, CARD SURFACE OWED: the Wavetable kind's four controls (Table, Position, Remove Fundamental, Frame Normalize) are on no
-		// surface of the Oscillator's card until the card stage draws them; the engine and descriptor have them. Delete the four from this list with that stage.
-		const bool owed = p == fs::Param::Table || p == fs::Param::Position || p == fs::Param::RemoveFund || p == fs::Param::FrameNorm;
-		CHECK((on.count(p) == 1) == (p != fs::Param::Poly && p != fs::Param::Warp1Var && p != fs::Param::Warp2Var && !owed));
+		// no warp type reads a variation yet: nothing shows it.
+		CHECK((on.count(p) == 1) == (p != fs::Param::Poly && p != fs::Param::Warp1Var && p != fs::Param::Warp2Var));
 	}
 	// And each names a control the devices declare, with a tooltip (the honesty and tooltip rules).
 	for (const device::ParamDesc& d : fs::kParamDescs) {
@@ -2482,4 +2480,51 @@ TEST_CASE("fm card: the Stack boxes are the editor's road to the keys: a value s
 	CHECK(c.parts == 4);
 	CHECK(c.detuneCents == doctest::Approx(31.0f));
 	CHECK(c.spread == doctest::Approx(0.6f));
+}
+
+TEST_CASE("fm card: the Oscillator's Wavetable kind shows its Table box beside Kind, the surface, Import, Position and the two switches, and the other kinds show none of them (hidden, not greyed)") {
+	FmFixture f;
+	f.kind(0, 4); // Wavetable
+	feathers::ui::FmSourceCard* card = f.card(0);
+	CHECK(f.stage.kindForTest(0) == 4);
+	const auto shown = [&](fs::Param p) {
+		visage::Frame* w = card->widgetForTest(p);
+		REQUIRE(w != nullptr);
+		return w->isVisible();
+	};
+	for (const fs::Param p : { fs::Param::Table, fs::Param::Position, fs::Param::RemoveFund, fs::Param::FrameNorm, fs::Param::Kind, fs::Param::Level }) {
+		CAPTURE(fs::kParamDescs[static_cast<size_t>(p)].key);
+		CHECK(shown(p));
+	}
+	CHECK(card->tablePictureForTest()->isVisible());
+	CHECK(!card->pictureForTest()->isVisible());
+	CHECK(card->importChipForTest()->isVisible());
+	CHECK(!shown(fs::Param::Phase));
+	CHECK(card->positionKnobForTest()->isVisible());
+	CHECK(card->frameOfForTest(static_cast<size_t>(fs::Param::Position)) == card->positionKnobForTest());
+	// THE PITCH AND THE RATIO STAY: the kind has a pitch of its own.
+	for (const fs::Param p : { fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine, fs::Param::RatioNum, fs::Param::RatioDen, fs::Param::StackCount }) {
+		CAPTURE(fs::kParamDescs[static_cast<size_t>(p)].key);
+		CHECK(shown(p));
+	}
+	// NO CONTROL STANDS OVER ANOTHER: the Table box, Kind and Import share one row without overlapping.
+	const visage::Bounds kind = card->widgetForTest(fs::Param::Kind)->bounds(), table = card->widgetForTest(fs::Param::Table)->bounds(), imp = card->importChipForTest()->bounds();
+	CHECK(kind.right() <= table.x());
+	CHECK(table.right() <= imp.x());
+	CHECK(table.width() > 20.0f);
+	// A KIND THAT IS NOT A TABLE HIDES THEM ALL, the picture back to the wave.
+	for (const int k : { 1, 2, 3 }) {
+		f.kind(0, k);
+		card = f.card(0);
+		CAPTURE(k);
+		for (const fs::Param p : { fs::Param::Table, fs::Param::Position, fs::Param::RemoveFund, fs::Param::FrameNorm }) {
+			CHECK(!shown(p));
+		}
+		CHECK(!card->tablePictureForTest()->isVisible());
+		CHECK(!card->importChipForTest()->isVisible());
+	}
+	f.kind(0, 1);
+	card = f.card(0);
+	CHECK(card->pictureForTest()->isVisible());
+	CHECK(shown(fs::Param::Phase));
 }

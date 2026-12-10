@@ -216,14 +216,15 @@ for e in db:
 	# the other unused-declaration warnings are emitted only when a TU compiled without errors, so such a TU said "clean" about a helper nothing used (macOS CI found `fnv` in
 	# test_wavetable_kind.cpp after two clean runs here). Predefining the header's include guard keeps it out; nothing of ours streams a duration.
 	cmd = [clang, '-fsyntax-only', '-ferror-limit=0', '-Wall', '-Wextra', '-D_GLIBCXX_CHRONO_IO_H'] + apple + ['-DFEATHERS_FORCE_SIMDE'] + keep + [f]
-	print(' '.join(shlex.quote(x) for x in cmd) + ' 2>&1 || true')
+	# THE TU'S NAME LEADS ITS OWN OUTPUT FILE (`@@TU`): the structural guard below names the units that had errors.
+	print('echo @@TU %s; ' % shlex.quote(f) + ' '.join(shlex.quote(x) for x in cmd) + ' 2>&1 || true')
 	# SECOND PASS, THE OTHER ROAD: a test that guards its bit-exact pins with FEATHERS_PINNED_PLATFORM (tests/platform_pin.h)
 	# is compiled again with the pin forced off, which is the branch macOS compiles. A helper, counter or constant used only
 	# inside the pinned branch is unused there, and -Werror makes that a build failure (v0.2.1's macOS leg). Tests only:
 	# src/ has no such macro.
 	if f.startswith(root + 'tests/') and 'FEATHERS_PINNED_PLATFORM' in io.open(f, encoding='utf-8', errors='ignore').read():
 		cmd2 = cmd[:-1] + ['-DFEATHERS_FORCE_UNPINNED', f]
-		print(' '.join(shlex.quote(x) for x in cmd2) + " 2>&1 | sed 's/$/  [pin forced off: the non-Linux-x86-64 road]/' || true")
+		print('echo @@TU %s; ' % shlex.quote(f) + ' '.join(shlex.quote(x) for x in cmd2) + " 2>&1 | sed 's/$/  [pin forced off: the non-Linux-x86-64 road]/' || true")
 PY
 
 # Only OUR files: a warning inside a vendored header is not ours to fix.
@@ -256,11 +257,29 @@ out=$(cat "$tmp/scan.out" \
       | grep -v "/libs/" \
       | sort -u)
 
+# THE STRUCTURAL GUARD. clang emits its unused-function, unused-const-variable and the other end-of-unit diagnostics only for a translation unit that compiled WITHOUT errors, so a unit with any error in its RAW output
+# (before the filtering above, which hides the clang-15-on-libstdc++ system-header class) has had those checks switched off, and "clean" about it would be false. Counted over both passes, whatever the error.
+bad_tus=$(grep -l "error:" "$tmp"/outs/* 2>/dev/null | wc -l)
+guard_line=""
+if (( bad_tus > 0 )); then
+	names=$(grep -l "error:" "$tmp"/outs/* | head -3 | while read -r o; do sed -n 's/^@@TU //p' "$o" | head -1; done | sed "s|^$root/||" | paste -sd, - | sed 's/,/, /g')
+	first=$(grep -l "error:" "$tmp"/outs/* | head -1 | xargs grep -m1 "error:" | cut -c1-240)
+	# WHICH KIND, so the cause is findable without a rerun: the clang-15-on-libstdc++ classes this host knows, and anything else.
+	n_simde=$(grep -l "error: redefinition of 'simde_" "$tmp"/outs/* | wc -l)
+	n_bind=$(grep -l "reference to local binding" "$tmp"/outs/* | wc -l)
+	guard_line="clang-preflight: $bad_tus TU(s) had compile errors: unused-* diagnostics were NOT checked there ($names); first error: $first [of those: $n_simde with a SIMDe-versus-x86intrin redefinition, $n_bind with a structured binding captured by a lambda]"
+fi
+
 if [[ -n $out ]]; then
 	echo "$out"
 	n=$(wc -l <<<"$out")
 	echo
 	echo "clang-preflight: $n warning(s) in our sources — macOS builds these with -Werror."
+	[[ -n $guard_line ]] && echo "$guard_line"
+	exit 1
+fi
+if [[ -n $guard_line ]]; then
+	echo "$guard_line"
 	exit 1
 fi
 # PHASE 3 (below, after phase 2): INIT-ONLY MEMBERS. clang-14 does not warn about a field that is

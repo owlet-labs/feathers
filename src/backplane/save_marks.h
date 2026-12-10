@@ -48,17 +48,21 @@ struct SaveNote {
 /// **THE NOTES OF THE CONTAINERS A SAVE GOES THROUGH.** A save that asks a container device for its body (`patchDeviceOfRow`) opens a frame; every bridge that writes a patch of its own inside that call (`RackBridge::patch`)
 /// deposits what its devices could not save, each note prefixed by the labels of the scopes open at the time (a holder names its lanes); the asker closes the frame and takes them. A deposit with no frame open is dropped:
 /// no road that did not ask has any use for them.
-[[nodiscard]] inline std::vector<std::vector<SaveNote>>& frames() {
-	thread_local std::vector<std::vector<SaveNote>> f;
+struct Frame {
+	std::vector<SaveNote> notes;
+	size_t scopeDepth = 0; ///< how many scopes were open when the frame was, so a deposit is prefixed only by the scopes opened since: the ones outside belong to an outer frame's deposit
+};
+[[nodiscard]] inline std::vector<Frame>& frames() {
+	thread_local std::vector<Frame> f;
 	return f;
 }
 [[nodiscard]] inline std::vector<std::string>& scopeLabels() {
 	thread_local std::vector<std::string> s;
 	return s;
 }
-inline void beginCollect() { frames().emplace_back(); }
+inline void beginCollect() { frames().push_back({ {}, scopeLabels().size() }); }
 [[nodiscard]] inline std::vector<SaveNote> endCollect() {
-	std::vector<SaveNote> out = std::move(frames().back());
+	std::vector<SaveNote> out = std::move(frames().back().notes);
 	frames().pop_back();
 	return out;
 }
@@ -67,14 +71,15 @@ inline void deposit(std::vector<SaveNote> notes) {
 		return;
 	}
 	std::string prefix;
-	for (const std::string& label : scopeLabels()) {
-		prefix += prefix.empty() ? label : ": " + label;
+	const std::vector<std::string>& labels = scopeLabels();
+	for (size_t i = frames().back().scopeDepth; i < labels.size(); ++i) {
+		prefix += prefix.empty() ? labels[i] : ": " + labels[i];
 	}
 	for (SaveNote& n : notes) {
 		if (!prefix.empty()) {
 			n.where = n.where.empty() ? prefix : prefix + ": " + n.where;
 		}
-		frames().back().push_back(std::move(n));
+		frames().back().notes.push_back(std::move(n));
 	}
 }
 /// A NAMED SCOPE (a holder's lane) around the save of what sits in it; a null label is no scope.

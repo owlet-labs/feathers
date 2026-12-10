@@ -921,6 +921,8 @@ public:
 	void clearDeliveredForTest() noexcept { deliveredCount_ = 0; }
 	/// Samples rendered since construction — the clock `deliveredForTest` stamps with.
 	[[nodiscard]] uint64_t samplesRenderedForTest() const noexcept { return samplesRendered_; }
+	/// TEST ONLY: what the sounding voices cost under the FM engine (the sum the admit step keeps within `kFmPartBudget`).
+	[[nodiscard]] int liveCostForTest() const noexcept { return fmLiveCost(); }
 
 	/// **WHAT SLOT `slot` PUBLISHES AS A SOURCE — the gated number, not the device's own output.**
 	///
@@ -1288,6 +1290,11 @@ private:
 	void syncVoiceManagerSettings();
 	/// THE PARTS ONE NOTE COSTS UNDER THE FM ENGINE (see `fmVoiceLimit`), read from the FM Rack at the head of the root chain; 1 under any other engine.
 	[[nodiscard]] int fmPartsPerNote() const noexcept;
+	/// THE FM RACK'S STORAGE (root chain, first device) under the FM engine, else null; WHAT THE LIVE VOICES COST, summed; AND THE ADMIT STEP a new note passes (see the definition).
+	[[nodiscard]] const void* fmRackStorage() const noexcept;
+	[[nodiscard]] int fmLiveCost() const noexcept;
+	void admitFmNote();
+	uint64_t lastLimitStep_ = 0; ///< the render clock when the limit last stepped down one voice (the 10 ms stagger)
 
 	/// Retarget every sounding voice's pitch, gliding in the modes that glide. Also once per slice:
 	/// transpose, fine tune and bend all move notes that are already down. `onTick`: a routed pitch arriving on the

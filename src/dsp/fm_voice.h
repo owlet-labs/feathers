@@ -79,6 +79,9 @@ struct SlotControls {
 	float coarseSemitones = 0.0f; ///< Basic Shapes: whole semitones either side of the note, as a real number
 	float fineCents = 0.0f;
 	float level = 0.0f;
+	/// THE RIGHT EAR'S LEVEL, or negative (the default) for the same as `level`: a slot whose ears are given different levels is mixed into the left ear at `level` and into the right at this, on top of its parts' pans and
+	/// the master. The signal a receiver reads is taken before either, so a receiver hears the same whatever the ears' levels. A call that is mono keeps the left level.
+	float levelRight = -1.0f;
 	float phaseTurns = 0.0f; ///< where the cycle starts at a note-on
 	float color = 0.9f;      ///< Noise: 0..1, which sets the one-pole's corner from 100 Hz to 20 kHz
 	int octave = -1;         ///< Sub: octaves from the note, 0, -1 or -2
@@ -90,6 +93,18 @@ struct SlotControls {
 	float spread = 0.0f;              ///< Parts: 0..1, how far the parts are panned apart (the synth's own stack law)
 	bool frameNormalize = false;      ///< Table: multiply by the frames' levelling gain (`TableSet::frameGain`), crossfaded with Position as the frames are; after the fundamental is removed, before the warp gain
 	bool removeFundamental = false;   ///< Table: take the first harmonic out of what the table plays, at every Position (read from the target controls at each call, not ramped)
+	/// THE RIGHT EAR'S OWN VALUES of the controls that make a slot render twice, one pass for each ear; every one unset (the defaults) is the same as the left's. `shapes` is the shape mix of a Basic slot, `position` a
+	/// Table's place along its frames, `warpAmount` the two warps' amounts (their types and variation are the slot's, shared). A slot with any of them different from the left's is ear-dependent: its ears differ, and so do
+	/// the ears of whatever takes from it. A mono call keeps the left values.
+	struct RightEar {
+		bool shapesSet = false;
+		ShapesMix shapes {};
+		float position = -1.0f;
+		std::array<float, 2> warpAmount { -1.0f, -1.0f };
+
+		friend bool operator==(const RightEar&, const RightEar&) = default;
+	};
+	RightEar right {};
 	/// THE TWO PHASE WARPS (Basic, Table and Sub; Noise ignores them): the first bends the read phase, the second bends what the first made; the routed phase modulation is added after both.
 	std::array<PhaseWarpSpec, 2> warp {};
 
@@ -216,7 +231,7 @@ private:
 	void adoptLeftHistory();
 	void refreshReceiver(int to);
 	/// THE MOST A SLOT'S TWO PHASE WARPS CAN SPEED ITS READ (their `speedUp`s multiplied), over the controls it ramps between; 1 where it has none.
-	[[nodiscard]] double warpSpeed(size_t slot, bool steady) const;
+	[[nodiscard]] double warpSpeed(size_t slot, bool steady, bool right = false) const;
 	void resetExternal();
 	struct SlotLive {
 		Kind kind = Kind::Off;
@@ -238,6 +253,11 @@ private:
 		float detune = 0.0f;
 		float spread = 0.0f;
 	};
+	struct EarLive {
+		ShapesWeights w {};
+		float position = 0.0f;
+		std::array<float, 2> amount {};
+	};
 	struct Live {
 		std::array<SlotLive, kSlots> s {};
 		std::array<Route, kRoutes> route {};
@@ -248,6 +268,12 @@ private:
 		bool wide = false;
 		std::array<WarpLive, kSlots> warp {}; // last, so every other member keeps its place
 		std::array<PartLive, kSlots> part {};
+		/// THE RIGHT EAR'S OWN SHAPE WEIGHTS, POSITION AND WARP AMOUNTS as ramped (the left's where unset), and which slots have any that differ from the left's (bit i), so a call reads a byte and not the controls.
+		std::array<EarLive, kSlots> earR {};
+		uint8_t rrMask = 0;
+		/// THE RIGHT EAR'S LEVEL of each slot, as ramped (`levelR[i] == s[i].level` for a slot whose ears agree), and which slots' ears have different levels (bit i), so a call reads a byte and not the controls.
+		std::array<float, kSlots> levelR {};
+		uint8_t earMask = 0;
 	};
 	[[nodiscard]] Live liveOf(const Controls& c) const;
 	void render(float* left, float* right, int n, bool stereo, bool split = false);
@@ -262,6 +288,8 @@ private:
 		uint8_t splitMask = 0;
 		uint8_t fmMask = 0;
 		uint8_t arMask = 0;
+		uint8_t earMask = 0; // the slots whose ears have different levels
+		uint8_t rrMask = 0;  // the slots whose ears are rendered apart (their own shape weights, position or warp amounts)
 		float* left = nullptr;
 		float* right = nullptr;
 		std::array<Kind, kSlots> kind {};
@@ -272,6 +300,11 @@ private:
 		std::array<int, kSlots> mip {};
 		uint8_t extMask = 0;
 		uint8_t apartDone = 0; // the slots kept apart whose signal `finishSlot` has already decimated
+		/// THE RIGHT EAR'S OWN PLAN where a slot's ears are rendered apart: its senders' frequencies, the index scale and the mip it reads, so each ear is the render a slot of that ear's values would make.
+		std::array<double, kSlots> freqHzR {};
+		std::array<double, kSlots> devBaseR {};
+		std::array<float, kSlots> scaleR { 1.0f, 1.0f, 1.0f, 1.0f };
+		std::array<int, kSlots> mipR {};
 		std::array<double, kSlots> freqHz {};
 		std::array<double, kSlots> devBase {}; // the deviation from the slots rendered here, Hz
 		std::array<const float*, kSlots> extPtr {};
@@ -289,6 +322,22 @@ private:
 	/// THE SAME PER PART for a stacked slot: each part runs behind by one inner sample on its own (its edges are its own).
 	std::array<std::array<std::array<float, kMaxParts>, 2>, kSlots> edgePendP_ {};
 	std::array<std::array<std::array<bool, kMaxParts>, 2>, kSlots> edgeValidP_ {};
+	/// **THE PLAYED-SAMPLE FUNDAMENTAL ESTIMATOR** (Remove Fundamental on a Table slot with a warp that acts): per slot, ear and part, the running sums of the played sample against the master phase's cosine and sine over
+	/// the cycle in progress, the last few cycles' sums, and the estimate in force (what is subtracted). The estimate takes as many cycles back as about 1024 inner samples are (one below about 190 Hz, up to
+	/// eight); the first cycles use a seed (one 64-point projection of the slot's own read). All doubles, plain memory, reset at a note's start.
+	static constexpr int kRfRing = 8;
+	struct RfEstimator {
+		double sa = 0.0, sb = 0.0;             ///< sums over the cycle in progress
+		double n = 0.0;                        ///< its samples
+		double curA = 0.0, curB = 0.0;         ///< the estimate in force: subtracted as curA cos + curB sin at the master phase
+		double lastP = 0.0;                    ///< the master phase of the last sample, to see the wrap
+		double pendP = 0.0;                    ///< the master phase of the sample an edge slot holds back
+		std::array<double, kRfRing> ringA {}, ringB {}, ringN {};
+		int head = 0, count = 0;
+		bool seeded = false, started = false, haveLast = false;
+		uint64_t key = 0;                      ///< the table's build serial the seed was taken for
+	};
+	std::array<std::array<std::array<RfEstimator, kMaxParts>, 2>, kSlots> rf_ {};
 	bool edgeStep_ = true;
 	std::array<float, kSlots> extLast_ {}; // the last inner sample of each external signal, so the slope is measured across calls
 	std::array<float, kSlots> extWindowMax_ {}; // the largest step so far in the window under way

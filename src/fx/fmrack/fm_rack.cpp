@@ -134,6 +134,8 @@ public:
 		if (voice < startPending_.size()) {
 			startPending_[voice] = 1;
 		}
+		// THE NOTE'S COST, from the counts as the last drain found them: what the note will run, before it has rendered a sample (the synth admits the next note against it).
+		recordVoiceCost(voice);
 	}
 
 	/// SET ONCE THE LANES EXIST: their note latch waits for their tick (see `RackEngine::holdRetriggerForTick`).
@@ -167,6 +169,9 @@ public:
 	}
 	/// **WHICH NOTE A VOICE HOLDS**, told to every lane, and a new note's modulator values set at once (`state`: 0 none, 1 playing, 2 stolen and fading).
 	void voiceNote(size_t voice, int32_t noteId, int16_t channel, int16_t key, int state) {
+		if ((state == 0 || state == 2) && voice < voiceCost_.size()) {
+			voiceCost_[voice].store(0, std::memory_order_relaxed); // a voice that ended or is fading out runs no budgeted note
+		}
 		forEachLane([&](rack::InnerChain& c) {
 			rack::RackEngine& engine = c.engine();
 			if (state == 0) {
@@ -322,6 +327,46 @@ public:
 
 	/// **THE ROW OF A LANE'S FIRST OSCILLATOR FOR `voice`, AS THE LANE'S ENGINE RESOLVES IT** — knob, modulation and switch together, which the device instance's own copy does not carry. A source of the strip is heard per voice; a
 	/// modulator inside the lane at the lane's one value (`RackEngine::voiceRow`). False for a lane with no oscillator (that slot is Off).
+	/// THE RIGHT EAR OF THE LANE OSCILLATOR'S CONTROLS for `voice`, for the ones a stereo route reaches (and only those: a control with no right ear of its own stays unset, which is the left's): its Level, and the controls that
+	/// make a slot render once for each ear: a Basic oscillator's four shape controls, a Wavetable's Position, and the two warps' Amounts where the warp is a phase or edge warp (a routed warp's amount is the route's index,
+	/// which is one value for both ears). One ask of the engine for all of them, and none while no stereo route reaches the slot.
+	void rightEars(size_t laneIndex, size_t at, size_t voice, bool table, fmx::SlotControls& slot) {
+		size_t countR = 0;
+		device::ControlMask live;
+		const float* right = lane(laneIndex)->engine().voiceRowR(at, voice, &countR, &live);
+		if (right == nullptr) {
+			return;
+		}
+		const auto liveAt = [&](size_t control) { return control < countR && live.test(control); };
+		const auto valueAt = [&](size_t control) { return std::clamp(right[control], 0.0f, 1.0f); };
+		const size_t level = table ? static_cast<size_t>(wavetable::Param::Level) : static_cast<size_t>(fmsource::Param::Level);
+		if (liveAt(level)) {
+			slot.levelRight = valueAt(level);
+		}
+		if (table) {
+			if (liveAt(static_cast<size_t>(wavetable::Param::Position))) {
+				slot.right.position = valueAt(static_cast<size_t>(wavetable::Param::Position));
+			}
+		}
+		else if (slot.kind == fmx::Kind::Basic) {
+			const std::array<size_t, 4> shape { static_cast<size_t>(fmsource::Param::Sine), static_cast<size_t>(fmsource::Param::Triangle), static_cast<size_t>(fmsource::Param::Saw), static_cast<size_t>(fmsource::Param::Square) };
+			if (liveAt(shape[0]) || liveAt(shape[1]) || liveAt(shape[2]) || liveAt(shape[3])) {
+				slot.right.shapesSet = true;
+				slot.right.shapes = { valueAt(shape[0]), valueAt(shape[1]), valueAt(shape[2]), valueAt(shape[3]) };
+			}
+		}
+		if (slot.kind == fmx::Kind::Noise) {
+			return;
+		}
+		const std::array<size_t, 2> amount { table ? static_cast<size_t>(wavetable::Param::Warp1Amount) : static_cast<size_t>(fmsource::Param::Warp1Amount),
+			                                 table ? static_cast<size_t>(wavetable::Param::Warp2Amount) : static_cast<size_t>(fmsource::Param::Warp2Amount) };
+		for (size_t w = 0; w < 2; ++w) {
+			if (slot.warp[w].type != fmwarp::PhaseWarp::None && liveAt(amount[w])) {
+				slot.right.warpAmount[w] = valueAt(amount[w]);
+			}
+		}
+	}
+
 	[[nodiscard]] bool sourceControls(size_t laneIndex, size_t voice, fmx::Controls& c) {
 		const size_t at = sourceSlot(laneIndex);
 		if (at == rack::RackEngine::kNoSlot) {
@@ -343,6 +388,7 @@ public:
 			}
 			const rack::Slot& held = lane(laneIndex)->engine().slotAtLane(at);
 			c.slot[laneIndex] = wavetable::slotControlsOf(s, held.storage != nullptr ? wavetable::adoptedTable(held.storage.get()) : nullptr);
+			rightEars(laneIndex, at, voice, true, c.slot[laneIndex]);
 			if (!s.poly) {
 				c.slot[laneIndex].parts = 1; // Poly off plays no stack
 			}
@@ -357,6 +403,7 @@ public:
 			return false;
 		}
 		c.slot[laneIndex] = fmsource::slotControlsOf(s);
+		rightEars(laneIndex, at, voice, false, c.slot[laneIndex]);
 		if (!s.poly) {
 			c.slot[laneIndex].parts = 1; // Poly off plays no stack
 		}
@@ -369,7 +416,14 @@ public:
 	struct LaneStack {
 		int parts = 0;
 		bool spread = false;
+		bool level = false; ///< a stereo route reaches its Level (one render, two gains)
+		bool rr = false;    ///< a stereo route reaches a control that makes it render once for each ear
+		std::array<fmsource::Warp, 2> warp {}; ///< its warps, to find what hears it
 	};
+	/// **THE COST OF ONE LANE'S OSCILLATOR IN ONE VOICE, in evaluations: the one place the cost of a voice is decided.** `parts` is what the voice runs in that lane (the lane's Count when its note started); `earsApart` is whether the
+	/// slot renders once for each ear now (`laneSlotCost`). The sum over the lanes is what a voice costs: recorded for a voice at its note's start, refreshed at each drain from what it runs now (a stereo route that appears under
+	/// a held note makes it render twice from that block), and published for the rail with the current Counts (`refreshStacks`); the synth admits notes against the live voices' sum.
+	[[nodiscard]] static int laneCost(int parts, bool earsApart) noexcept { return laneSlotCost(parts, earsApart); }
 	[[nodiscard]] LaneStack laneStack(size_t laneIndex) const {
 		const size_t at = sourceSlot(laneIndex);
 		if (at == rack::RackEngine::kNoSlot) {
@@ -392,7 +446,14 @@ public:
 			if (!s.poly) {
 				return { 1, false }; // Poly off plays no stack, but it renders one part per voice, and that costs
 			}
-			return { s.stackCount, s.stackSpread > 0.0f || reaches(static_cast<size_t>(wavetable::Param::StackSpread)) };
+			LaneStack k { s.stackCount, s.stackSpread > 0.0f || reaches(static_cast<size_t>(wavetable::Param::StackSpread)) };
+			k.warp = s.warp;
+			k.level = held.stereoLive.test(static_cast<size_t>(wavetable::Param::Level));
+			k.rr = held.stereoLive.test(static_cast<size_t>(wavetable::Param::Position));
+			for (size_t w = 0; w < 2; ++w) {
+				k.rr = k.rr || (fmsource::phaseWarpOf(s.warp[w]) != fmwarp::PhaseWarp::None && held.stereoLive.test(static_cast<size_t>(wavetable::Param::Warp1Amount) + 4 * w));
+			}
+			return k;
 		}
 		fmsource::Row row {};
 		const size_t count = std::min(held.resolved.size(), row.size());
@@ -404,21 +465,81 @@ public:
 		if (!s.poly) {
 			return { 1, false };
 		}
-		return { s.stackCount, s.stackSpread > 0.0f || reaches(static_cast<size_t>(fmsource::Param::StackSpread)) };
+		LaneStack k { s.stackCount, s.stackSpread > 0.0f || reaches(static_cast<size_t>(fmsource::Param::StackSpread)) };
+		k.warp = s.warp;
+		k.level = held.stereoLive.test(static_cast<size_t>(fmsource::Param::Level));
+		if (s.kind == static_cast<int>(fmsource::Kind::Basic)) {
+			for (const fmsource::Param shape : { fmsource::Param::Sine, fmsource::Param::Triangle, fmsource::Param::Saw, fmsource::Param::Square }) {
+				k.rr = k.rr || held.stereoLive.test(static_cast<size_t>(shape));
+			}
+		}
+		for (size_t w = 0; s.kind != static_cast<int>(fmsource::Kind::Noise) && w < 2; ++w) {
+			k.rr = k.rr || (fmsource::phaseWarpOf(s.warp[w]) != fmwarp::PhaseWarp::None && held.stereoLive.test(static_cast<size_t>(fmsource::Param::Warp1Amount) + 4 * w));
+		}
+		return k;
 	}
 	/// AT THE DRAIN: the parts a note costs across the lanes (the sum of every rendering lane's Count, at least 1), published for the synth's note limit; and whether any lane's stack may be heard in stereo.
 	void refreshStacks() {
-		int sum = 0;
+		std::array<LaneStack, kLaneCount> k {};
 		bool wide = false;
+		bool level = false;
+		bool anyRr = false;
 		for (size_t i = 0; i < kLaneCount; ++i) {
-			const LaneStack k = laneStack(i);
-			sum += k.parts;
-			wide = wide || (k.parts > 1 && k.spread);
+			k[i] = laneStack(i);
+			wide = wide || (k[i].parts > 1 && k[i].spread);
+			level = level || (k[i].parts > 0 && k[i].level);
+			k[i].rr = k[i].rr && k[i].parts > 0;
+			anyRr = anyRr || k[i].rr;
+		}
+		// WHAT RENDERS TWICE costs its parts twice: a lane with a stereo route on a control that makes it render once for each ear, and every lane that takes from one by FM, AM or ring (the receiver's ears
+		// differ, so it renders twice too, down the chain of routes). A stereo Level alone is one render at two gains and costs nothing more.
+		std::array<bool, kLaneCount> dep {};
+		int sum = 0;
+		for (int i = static_cast<int>(kLaneCount) - 1; i >= 0; --i) {
+			const size_t li = static_cast<size_t>(i);
+			dep[li] = k[li].rr;
+			for (const fmsource::Warp& w : k[li].warp) {
+				const int from = fmsource::warpActive(w, li) ? fmsource::warpSourceLane(w, li) : -1;
+				if (from >= 0 && k[static_cast<size_t>(from)].parts > 0 && dep[static_cast<size_t>(from)]) {
+					dep[li] = true;
+				}
+			}
+			dep[li] = dep[li] && k[li].parts > 0;
+			laneParts_[li] = k[li].parts;
+			laneEarsApart_[li] = dep[li];
+			sum += laneCost(k[li].parts, dep[li]);
 		}
 		partsPerNote_.store(std::max(sum, 1), std::memory_order_relaxed);
 		stackWide_ = wide;
+		levelStereoLive_ = level;
+		rrStereoLive_ = anyRr;
+		// EACH LIVE VOICE COSTS WHAT IT RUNS NOW: its own parts (as its note started) by the lanes that render twice at this drain, so a stereo route appearing under held notes doubles them, and one going away gives it back.
+		for (size_t v = 0; v < kCostVoices; ++v) {
+			if (voiceCost_[v].load(std::memory_order_relaxed) > 0) {
+				voiceCost_[v].store(costOfVoice(v), std::memory_order_relaxed);
+			}
+		}
+	}
+	/// WHAT VOICE `voice` COSTS NOW: the parts it runs in each lane (recorded when its note started), through the one-lane cost with this drain's stereo-live bits. At least 1.
+	[[nodiscard]] int costOfVoice(size_t voice) const noexcept {
+		int sum = 0;
+		for (size_t i = 0; i < kLaneCount; ++i) {
+			sum += laneCost(voiceParts_[voice][i], laneEarsApart_[i]);
+		}
+		return std::max(sum, 1);
+	}
+	/// A VOICE'S NOTE STARTS (or the kernel takes its controls at a start): the parts each lane plays are what it runs from now, and its cost follows from them.
+	void recordVoiceCost(size_t voice) noexcept {
+		if (voice >= kCostVoices) {
+			return;
+		}
+		for (size_t i = 0; i < kLaneCount; ++i) {
+			voiceParts_[voice][i] = laneParts_[i];
+		}
+		voiceCost_[voice].store(costOfVoice(voice), std::memory_order_relaxed);
 	}
 	[[nodiscard]] int partsPerNote() const noexcept { return partsPerNote_.load(std::memory_order_relaxed); }
+	[[nodiscard]] int voiceCost(size_t voice) const noexcept { return voice < voiceCost_.size() ? voiceCost_[voice].load(std::memory_order_relaxed) : 0; }
 
 	/// **EACH OSCILLATOR'S METER**: the device adds nothing itself, so its lane's engine is told what this voice's slot reached.
 	void meterSources(fmsource::GroupedVoice& gv) {
@@ -498,6 +619,7 @@ public:
 		const double hz = 440.0 * std::exp2((static_cast<double>(note.pitchSemitones) - 69.0) / 12.0);
 		if (startPending_[voice] != 0 || !gv.started()) {
 			gv.begin(c, rate_, hz, fmsource::noiseSeedFor(voice, note.pitchSemitones));
+			recordVoiceCost(voice); // what the kernel took at this start
 			startPending_[voice] = 0;
 		}
 		else {
@@ -506,7 +628,7 @@ public:
 		}
 		gv.setSplit(split);
 		// THE KERNEL RENDERS TWO EARS while Width is up and through the hangover after it (the ramp that brings them together), so a Width taken to zero meets at the left ear's value instead of stepping to it.
-		const bool stereo = right != nullptr && (state.width > 0.0f || stackWide_ || stereoHangover_ > 0);
+		const bool stereo = right != nullptr && (state.width > 0.0f || stackWide_ || stereoNeeded_ || stereoHangover_ > 0);
 		if (split == 0) {
 			gv.renderAdd(left, right, frames, stereo);
 			meterSources(gv);
@@ -710,7 +832,7 @@ public:
 	/// (the slot's level and the master are already in it).
 	void busStage(float* left, float* right, int frames) {
 		flushPending(nullptr, 0);
-		if (state.width <= 0.0f && !stackWide_ && stereoHangover_ > 0) {
+		if (state.width <= 0.0f && !stackWide_ && !stereoNeeded_ && stereoHangover_ > 0) {
 			stereoHangover_ = std::max(0, stereoHangover_ - frames); // the hangover runs down only once Width is at rest
 		}
 		for (size_t i = 0; i < kLaneCount; ++i) {
@@ -749,10 +871,13 @@ public:
 	/// zero is ramped over at most `kRampMaxHost` host samples, plus the group of samples a voice renders ahead). A chunk that went mono before the ears had met would step the right ear to the left's value.
 	[[nodiscard]] bool wantsStereo() noexcept {
 		if (!state.enabled) {
+			stereoNeeded_ = false;
 			return false;
 		}
-		// A STACK SPREAD IS A STEREO SOURCE TOO: a lane with more than one part whose Spread is up (or can be taken up per voice by a route) needs the right channel, and its ramps the same hangover.
-		if (state.width > 0.0f || stackWide_) {
+		// A STACK SPREAD IS A STEREO SOURCE TOO: a lane with more than one part whose Spread is up (or can be taken up per voice by a route) needs the right channel, and its ramps the same hangover. So does a stereo route
+		// into a lane oscillator's Level: its ears are at different levels.
+		stereoNeeded_ = state.width > 0.0f || stackWide_ || levelStereoLive_ || rrStereoLive_;
+		if (stereoNeeded_) {
 			stereoHangover_ = fmx::kRampMaxHost + fmx::kMaxHost;
 			return true;
 		}
@@ -780,9 +905,21 @@ private:
 	std::vector<fmsource::GroupedVoice> joint_;
 	/// HOST SAMPLES OF STEREO STILL OWED AFTER WIDTH WENT TO ZERO (see `wantsStereo`).
 	int stereoHangover_ = 0;
+	/// WHETHER THE LAST `wantsStereo` FOUND A REASON FOR TWO EARS BESIDE WIDTH AND THE STACK'S SPREAD (a stereo route into a lane oscillator's Level counts).
+	bool stereoNeeded_ = false;
+	/// WHETHER A STEREO ROUTE REACHES A LANE OSCILLATOR'S LEVEL, OR A CONTROL THAT MAKES IT RENDER ONCE FOR EACH EAR, as the last drain left it (`refreshStacks`).
+	bool levelStereoLive_ = false;
+	bool rrStereoLive_ = false;
 	/// WHETHER ANY LANE'S STACK MAY BE HEARD IN STEREO this block, and the parts a note costs across the lanes (see `refreshStacks`): written at the drain, read by the voices and by the synth's note limit.
 	bool stackWide_ = false;
 	std::atomic<int> partsPerNote_ { 1 };
+	/// WHAT EACH LIVE VOICE COSTS (its note's `partsPerNote_` at its start), 0 for a voice that is idle or fading: read by the synth to admit a new note. Fixed size, no allocation.
+	static constexpr size_t kCostVoices = 64;
+	std::array<std::atomic<int>, kCostVoices> voiceCost_ {};
+	/// THE PARTS EACH LANE PLAYS AND WHETHER ITS EARS RENDER APART, as the last drain found them (audio thread only), and the parts each voice runs in each lane, recorded when its note started.
+	std::array<int, kLaneCount> laneParts_ {};
+	std::array<bool, kLaneCount> laneEarsApart_ {};
+	std::array<std::array<int, kLaneCount>, kCostVoices> voiceParts_ {};
 	std::array<std::vector<float>, kLaneCount> slotL_;
 	std::array<std::vector<float>, kLaneCount> slotR_;
 	/// EACH SLOT'S SUM OVER THE VOICES, for the lane's bus devices (see `beginSlotBuses`).
@@ -816,6 +953,10 @@ rack::InnerChain* laneOf(void* storage, size_t lane) noexcept { return storage !
 
 CanSend canSend(const void* storage, size_t lane) noexcept {
 	return storage != nullptr ? at(storage).sendClass(lane) : CanSend {};
+}
+
+int voiceCost(const void* storage, size_t voice) noexcept {
+	return storage != nullptr ? at(storage).voiceCost(voice) : 0;
 }
 
 int partsPerNote(const void* storage) noexcept {

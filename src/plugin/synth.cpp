@@ -605,6 +605,7 @@ void Synth::deliverNotes(const device::NoteEvent* events, size_t count) {
 		switch (e.kind) {
 		case device::NoteEvent::Kind::On:
 			syncVoiceManagerSettings();
+			admitFmNote();
 			if (isPlayableChannel(e.channel) && isPlayableKey(e.key)) {
 				heldNote(e.channel, e.key) = HeldNote { e.noteId, e.velocity, true };
 			}
@@ -2542,22 +2543,69 @@ void Synth::applyParamsRoad(bool converge) {
 	}
 }
 
-int Synth::fmPartsPerNote() const noexcept {
-	// THE FM RACK'S ANSWER (the sum of its lanes' Oscillator Counts, published at its drain), read where the engine keeps it: the root chain's first device. One when there is none.
+const void* Synth::fmRackStorage() const noexcept {
+	// WHERE THE ENGINE KEEPS THE FM RACK: the root chain's first device. Null when there is none (or the engine is not FM).
 	if (params_.oscType() != OscType::Fm) {
-		return 1;
+		return nullptr;
 	}
 	const size_t slot = lane_.slotOfStatePosition(kRootChain, 0);
 	const rack::RackEngine& engine = lane_.engineForTest();
 	if (slot == rack::RackEngine::kNoSlot || slot >= engine.slotCount()) {
-		return 1;
+		return nullptr;
 	}
 	const rack::Slot& held = engine.slotAtLane(slot);
 	const device::Descriptor* d = held.desc.load(std::memory_order_acquire);
-	if (d == nullptr || !device::sameTag(d->traits.tag, fx::fmrack::kTraits.tag) || held.storage == nullptr) {
-		return 1;
+	if (d == nullptr || !device::sameTag(d->traits.tag, fx::fmrack::kTraits.tag)) {
+		return nullptr;
 	}
-	return fx::fmrack::partsPerNote(held.storage.get());
+	return held.storage.get();
+}
+
+int Synth::fmPartsPerNote() const noexcept {
+	// THE FM RACK'S ANSWER (the sum of its lanes' Oscillator costs, published at its drain). One when there is none.
+	const void* storage = fmRackStorage();
+	return storage != nullptr ? fx::fmrack::partsPerNote(storage) : 1;
+}
+
+int Synth::fmLiveCost() const noexcept {
+	// WHAT THE LIVE VOICES COST: the sum of each sounding voice's own cost (taken at its note's start). A voice fading out of a steal is outside the budget, as it is outside the manager's count.
+	const void* storage = fmRackStorage();
+	if (storage == nullptr) {
+		return 0;
+	}
+	int sum = 0;
+	for (size_t i = 0; i < voices_.size(); ++i) {
+		const Voice& v = voices_[i];
+		if (v.isSounding() && v.stage != Voice::Stage::Stealing) {
+			sum += fx::fmrack::voiceCost(storage, i);
+		}
+	}
+	return sum;
+}
+
+void Synth::admitFmNote() {
+	// **A NEW NOTE IS ADMITTED AGAINST THE BUDGET OF THE NOTES THAT ARE SOUNDING** (kFmPartBudget evaluations, each live voice at the cost its own note started with): while the live sum plus this note's cost is over it, the manager is asked
+	// to give up ONE voice, by lowering its limit one below the voices it holds, so the victim is the manager's own (its priority mode, a released note before a held one) and it goes by the usual steal fade; the limit then returns
+	// to what the settings say. Each pass re-reads the sum (a stolen voice is Stealing at once and leaves it), so the sum is never over the budget once the note is placed, and a pass that steals nothing ends the loop. The count limit is left to the manager's own note-on.
+	if (params_.oscType() != OscType::Fm || fmRackStorage() == nullptr) {
+		return;
+	}
+	const int cost = fmPartsPerNote();
+	bool stole = false;
+	for (int pass = 0; pass < kMaxVoices; ++pass) {
+		const int used = managedVoiceCount();
+		if (used <= 0 || fmLiveCost() + cost <= kFmPartBudget) {
+			break;
+		}
+		voiceManager_->setPolyphonyGroupVoiceLimit(kGroup, used - 1);
+		stole = true;
+		if (managedVoiceCount() >= used) {
+			break;
+		}
+	}
+	if (stole) {
+		voiceManager_->setPolyphonyGroupVoiceLimit(kGroup, appliedVoiceCount_); // raising never steals
+	}
 }
 
 void Synth::syncVoiceManagerSettings() {
@@ -2565,7 +2613,34 @@ void Synth::syncVoiceManagerSettings() {
 	// ⌊B / N⌋ notes, so a deep stack steals through this very line — the manager's own road, with its fade.
 	const int parts = fmPartsPerNote();
 	fmPartsMirror_.store(parts, std::memory_order_relaxed);
-	const int count = params_.voiceLimit(parts);
+	// UNDER FM THE COUNT LIMIT IS THE VOICE COUNT ALONE: what the notes cost is the admit step's (`admitFmNote`), against the voices that are sounding, so a Count raised under held notes steals nothing.
+	const bool fm = params_.oscType() == OscType::Fm;
+	int count = params_.voiceLimit(1);
+	if (fm && count < appliedVoiceCount_) {
+		// A LIMIT THAT FALLS BELOW THE LIVE VOICES (Voice Count lowered) gives them up one at a time, at most one per 10 ms, the first at once: a chord is not cut to its new size in one block.
+		const int used = managedVoiceCount();
+		if (used > count) {
+			const uint64_t gap = static_cast<uint64_t>(sampleRate_ * 0.010);
+			if (samplesRendered_ - lastLimitStep_ >= gap) {
+				count = std::max(count, std::min(appliedVoiceCount_, used) - 1);
+				lastLimitStep_ = samplesRendered_;
+			}
+			else {
+				count = appliedVoiceCount_;
+			}
+		}
+	}
+	if (!fm) {
+		count = params_.voiceLimit(parts);
+	}
+	// A SUM THAT IS OVER THE BUDGET ALL THE SAME (a note whose cost was read at its start before its lane's Count had landed, and was refined at its first render) gives up one voice per 10 ms, by the same road.
+	if (fm && fmLiveCost() > kFmPartBudget && samplesRendered_ - lastLimitStep_ >= static_cast<uint64_t>(sampleRate_ * 0.010)) {
+		const int used = managedVoiceCount();
+		if (used > 1) {
+			voiceManager_->setPolyphonyGroupVoiceLimit(kGroup, used - 1);
+			lastLimitStep_ = samplesRendered_;
+		}
+	}
 	if (count != appliedVoiceCount_) {
 		// Lowering it steals the excess immediately rather than waiting for the next note-on, which
 		// is the manager's own behaviour and the one a player expects from a polyphony knob.

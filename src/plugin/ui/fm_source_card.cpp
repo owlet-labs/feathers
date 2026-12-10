@@ -518,6 +518,26 @@ void FmSourceCard::layOut() {
 
 bool FmSourceCard::updateContent() {
 	bool changed = false;
+	// A STEREO LEVEL NEEDS TWO VOICE ROWS: only an oscillator in a lane that plays per note has them.
+	if (polyAt_ != npos) {
+		const bool ears = lane_ >= 0 && controlAt(polyAt_).value() >= 0.5;
+		controlAt(levelAt_).setStereoAllowed(ears);
+		// THE SAME GATE FOR EVERY STEREO DESTINATION OF THE OSCILLATOR (the shape handles, the Wavetable's Position, both warp Amounts): an ear each needs two voice rows.
+		if (wavetable_) {
+			controlAt(static_cast<size_t>(wt::Param::Position)).setStereoAllowed(ears);
+		}
+		else {
+			for (const fsrc::Param p : { fsrc::Param::Sine, fsrc::Param::Triangle, fsrc::Param::Saw, fsrc::Param::Square }) {
+				controlAt(static_cast<size_t>(p)).setStereoAllowed(ears);
+			}
+		}
+		// A WARP'S AMOUNT HAS TWO EARS ONLY AS A SHAPING WARP (a phase or edge warp, rendered once an ear); a routed type (PM, AM, RM) takes ONE depth for both ears, so the gate also asks the slot's type.
+		for (size_t w = 0; w < fsrc::kWarpSlots; ++w) {
+			const int type = static_cast<int>(controlAt(warpAt_ + 4 * w).value());
+			const bool shaping = type > 0 && type < fsrc::kWarpTypeCount && fsrc::kWarpTypes[type].route == fsrc::WarpRoute::Phase;
+			controlAt(warpAt_ + 4 * w + 1).setStereoAllowed(ears && shaping);
+		}
+	}
 	// THE STACK IS PLAYED ONLY PER NOTE: with Poly off the voice plays one part, so the three knobs grey and say so.
 	if (stack_[0] != nullptr && polyAt_ != npos) {
 		const bool perNote = controlAt(polyAt_).value() >= 0.5;
@@ -533,6 +553,16 @@ bool FmSourceCard::updateContent() {
 	if (wavetable_) {
 		tellTable();
 		tablePicture_->setWarps(pictureWarps());
+		{
+			std::array<::feathers::wavetable::CycleWarp, 2> cycle {};
+			for (size_t w = 0; lane_ >= 0 && w < fsrc::kWarpSlots; ++w) {
+				const auto at = warpAt_ + 4 * w;
+				const int type = std::clamp(static_cast<int>(std::lround(host_.fieldAt(device_, at))), 0, fsrc::kWarpTypeCount - 1);
+				cycle[w] = { fsrc::kWarpTypes[type].phase, host_.fieldAt(device_, at + 1), host_.fieldAt(device_, at + 3) };
+			}
+			tablePicture_->setCycleWarps(cycle);
+		}
+		tablePicture_->setSwitches(controlAt(static_cast<size_t>(wt::Param::RemoveFund)).value() >= 0.5, normAt_ != npos && controlAt(normAt_).value() >= 0.5);
 		changed = tablePicture_->refresh() || changed;
 	}
 	else {

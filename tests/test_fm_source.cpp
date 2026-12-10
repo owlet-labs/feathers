@@ -633,7 +633,7 @@ TEST_CASE("fm source: the harmonic ratio is a pitch offset of 12 log2(num / den)
 	octave.pitchSemi = 12;
 	CHECK(fs::slotControlsOf(s).coarseSemitones == fs::slotControlsOf(octave).coarseSemitones);
 	// THE FREQUENCY RATIO THE VOICE FORMS FROM THE OFFSET (exp2(offset / 12), as fm_voice.cpp does): num / den to a part in 1e7 (the offset is stored as a float).
-	for (const auto [n, d] : std::array<std::pair<int, int>, 5> { { { 3, 2 }, { 2, 3 }, { 32, 1 }, { 1, 32 }, { 31, 17 } } }) {
+	for (const auto& [n, d] : std::array<std::pair<int, int>, 5> { { { 3, 2 }, { 2, 3 }, { 32, 1 }, { 1, 32 }, { 31, 17 } } }) {
 		CAPTURE(n);
 		CAPTURE(d);
 		s.ratioNum = n;

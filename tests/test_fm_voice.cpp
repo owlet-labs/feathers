@@ -41,8 +41,10 @@ namespace {
 
 using namespace feathers;
 
-/// THE ROUTED PATCH'S DIGEST (`the call, pinned`), measured on the code before the call was staged.
+/// THE ROUTED PATCH'S DIGEST (`the call, pinned`), measured on the code before the call was staged. Only the pinned platform asserts it.
+#if FEATHERS_PINNED_PLATFORM
 constexpr uint64_t kRoutedDigest = 17655712029288686723ull;
+#endif
 
 constexpr double kRate = 48000.0;
 constexpr double kPi = 3.14159265358979323846;
@@ -767,6 +769,7 @@ Rendered renderRouted(const std::vector<int>& cuts) {
 	return out;
 }
 
+#if FEATHERS_PINNED_PLATFORM
 uint64_t digestOf(const Rendered& r) {
 	uint64_t h = 1469598103934665603ull; // FNV-1a over the bits
 	for (const std::vector<float>* ch : { &r.left, &r.right }) {
@@ -780,6 +783,7 @@ uint64_t digestOf(const Rendered& r) {
 	}
 	return h;
 }
+#endif
 
 } // namespace
 
@@ -1343,6 +1347,7 @@ TEST_CASE("phase warps: a Table slot and a Sub slot take them as a sine does, an
 
 namespace {
 
+#if FEATHERS_PINNED_PLATFORM
 uint64_t fnvOf(const std::vector<float>& x, uint64_t h) {
 	for (float v : x) {
 		uint32_t b;
@@ -1353,6 +1358,7 @@ uint64_t fnvOf(const std::vector<float>& x, uint64_t h) {
 	}
 	return h;
 }
+#endif
 
 std::vector<float> monoOf(fmx::Voice& v, int host) {
 	std::vector<float> out(static_cast<size_t>(host));

@@ -3274,17 +3274,15 @@ TEST_CASE("MEASURE fm steal: sixteen held notes, a lane's Count raised from 1 (t
 		for (size_t i = 0; i < diff.size() && i < off.heard.left.size(); ++i) {
 			diff[i] = on.heard.left[i] - off.heard.left[i];
 		}
-		double keptDiff = 0.0, keptSig = 0.0, goneDiff = 0.0, goneSig = 0.0;
+		double keptDiff = 0.0, goneDiff = 0.0;
 		for (int k = 0; k < 16; ++k) {
 			const int key = 40 + 2 * k;
 			const double d = toneEnergy(diff, 20480, 16384, keyHz(key)), sg = toneEnergy(off.heard.left, 20480, 16384, keyHz(key));
 			if (std::find(end.begin(), end.end(), key) != end.end()) {
 				keptDiff = std::max(keptDiff, d / sg);
-				keptSig += sg;
 			}
 			else {
 				goneDiff = std::max(goneDiff, d / sg);
-				goneSig += sg;
 			}
 		}
 		MESSAGE("difference from no-change run, relative energy at kept fundamentals (worst) " << keptDiff << ", at stolen ones " << goneDiff);

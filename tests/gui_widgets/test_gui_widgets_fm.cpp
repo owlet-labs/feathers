@@ -1072,6 +1072,8 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 		head.setSource(1, fs::Param::Square, 1.0);
 		head.setSource(0, fs::Param::Warp1Type, 1);
 		head.setSource(0, fs::Param::Warp1Amount, 0.3);
+		head.setSource(0, fs::Param::StackCount, 3.0); // the stack's parts show as faint copies on the picture
+		head.setSource(0, fs::Param::StackDetune, 40.0);
 		for (size_t i = 0; i < 4; ++i) {
 			head.setKind(i, s.kind[i]);
 		}
@@ -2736,6 +2738,7 @@ TEST_CASE("fm card: a change of Kind tells the lane its extent changed at once, 
 	f.head.lane(0)->drain();
 	(void)card->updateContent();
 	CHECK(card->laneHeight() > sub + 50.0f);
+}
 
 TEST_CASE("fm card: the stack is drawn on both pictures as faint copies of the cycle: none for one part, one either side for two, at most eight, further apart with more detune, and none with Poly off") {
 	namespace sd = feathers::ui;

@@ -2551,6 +2551,21 @@ void ParamBridge::noteLoadReport(const rack::LoadReport& report) {
 	loadReport_ = report;
 }
 
+std::vector<std::string> ParamBridge::takeLaneLoadNotes() {
+	const DeviceInstanceId root = rootDevice();
+	void* surface = root != kNoInstance ? fxBodies_.surfaceOf(root) : nullptr;
+	return surface != nullptr ? fr::takeLoadNotes(surface) : std::vector<std::string> {};
+}
+
+std::string ParamBridge::joinLoadLines(const std::string& top, const std::vector<std::string>& lanes) {
+	std::string out = top;
+	for (const std::string& note : lanes) {
+		out += out.empty() ? "" : " | ";
+		out += note;
+	}
+	return out;
+}
+
 rack::LoadReport ParamBridge::takeLoadReport() {
 	// An empty report is "nothing latched", which is what a default-constructed one says — so the clear
 	// and the read are the same statement, exactly as the exchange was.

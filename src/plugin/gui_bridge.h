@@ -1559,6 +1559,11 @@ public:
 		loadReport_.note(rack::LoadReport::Kind::BodyRefused, where, name, why);
 	}
 	rack::LoadReport takeLoadReport();
+	/// **WHAT THE LAST LOAD NOTED INSIDE THE FM RACK'S LANES, TAKEN ONCE**: a device a lane's patch holds that this build lacks is noted in the lane's own bridge, which no surface reads; the FM rack hands those notes up, one per lane, each led by
+	/// its lane's letter ("Lane B: Loaded with changes: ..."). Empty when the root holds no FM rack or nothing was noted. MESSAGE THREAD, as `takeLoadReport`.
+	[[nodiscard]] std::vector<std::string> takeLaneLoadNotes();
+	/// THE ONE LINE THE EDITOR SAYS FOR A LOAD: the top-level report's line, then each lane's note, joined by " | " (the tray holds one line, so they share it).
+	[[nodiscard]] static std::string joinLoadLines(const std::string& top, const std::vector<std::string>& lanes);
 
 	/// THE SMOOTHED PUCK VELOCITY, and this one travels the OTHER way — the engine measures it and the
 	/// editor reads it. It is not a handle: nobody sets it, it is what the puck is doing.

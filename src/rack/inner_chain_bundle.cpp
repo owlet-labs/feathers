@@ -17,6 +17,8 @@
 
 #include "rack/inner_chain_bundle.h"
 
+#include "backplane/save_marks.h"
+
 #include <cstring>
 #include <vector>
 
@@ -113,6 +115,7 @@ bool writeChainBundle(std::span<const BundleLane> lanes, const device::ByteSink&
 					out->insert(out->end(), p, p + n);
 				}
 			};
+			const savemarks::Scope scope(lane.label);
 			ok = lane.chain->saveState(into);
 		}
 		if (!ok || body.size() > kMaxBodyBytes) {

@@ -233,3 +233,25 @@ TEST_CASE("a body the device refuses: the device is kept, its bytes are carried 
 	REQUIRE(fresh.save(&again));
 	CHECK(again == bundle); // the refused bytes are carried: a save writes the bundle it read
 }
+
+TEST_CASE("a refused inner body is carried through a restart of the engine byte for byte, twice, and the lane's other device still has its own") {
+	std::vector<uint8_t> bad(5000, 0xC7);
+	std::vector<uint8_t> good = payloadOf(40000, 9);
+	std::vector<uint8_t> bundle;
+	{
+		Holder h;
+		REQUIRE(h.seat(0, bad) != kNoInstance);
+		REQUIRE(h.seat(1, good) != kNoInstance);
+		REQUIRE(h.save(&bundle));
+	}
+	Holder fresh;
+	REQUIRE(fresh.load(bundle));
+	for (const double rate : { 44100.0, 96000.0 }) {
+		fr::kAudioOps.prepare(fresh.storage, rate, 256);
+		std::vector<uint8_t> again;
+		REQUIRE(fresh.save(&again));
+		CHECK(again == bundle);
+		CHECK(holdsPayload(good));
+		CHECK(fresh.bridge(0)->bodyRefusalOf(fresh.bridge(0)->deviceAtPosition(0)) != nullptr);
+	}
+}

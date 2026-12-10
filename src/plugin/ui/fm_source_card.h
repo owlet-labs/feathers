@@ -106,9 +106,9 @@ public:
 	static constexpr float kCellHeight = Knob::columnHeight(kKnobDiameter);
 	static constexpr float kSwitchHeight = 22.0f;
 
-	/// THE OPEN HEIGHT FOR A KIND (0 Basic Shapes, 1 Noise, 2 Sub): the head, the kind box, then what that kind shows.
+	/// THE OPEN HEIGHT FOR A KIND (0 Basic Shapes, 1 Noise, 2 Sub, 3 Wavetable, laid out as Basic Shapes with a taller surface): the head, the kind box, then what that kind shows.
 	[[nodiscard]] static float openHeight(int kind, float picture, float ratioRow);
-	[[nodiscard]] float pictureHeight() const noexcept { return wavetable_ ? kTableHeight : kPictureHeight; }
+	[[nodiscard]] float pictureHeight() const { return kindNow() == 3 ? kTableHeight : kPictureHeight; }
 	[[nodiscard]] static constexpr float foldedHeight() { return kSlotHeadHeight; }
 	static constexpr float kWarpWidth = 136.0f; // with the card's own column this still fits the narrow slot's chain (375 px)
 	/// HOW TALL THE WARP COLUMN IS: two slots, each a box and an Amount.
@@ -138,7 +138,7 @@ public:
 	[[nodiscard]] SwitchChip* normalizeChipForTest() const { return normalize_.get(); }
 	[[nodiscard]] ValueBox* stackBoxForTest(size_t i) const { return stack_[i].get(); }
 	void mockForTest();
-	[[nodiscard]] Knob* positionKnobForTest() const { return wavetable_ ? phase_.get() : nullptr; }
+	[[nodiscard]] Knob* positionKnobForTest() const { return positionKnob(); }
 	/// THE FRAME THAT DRIVES THE DEVICE'S CONTROL `index`, on either card, or null.
 	[[nodiscard]] visage::Frame* frameOfForTest(size_t index) const;
 
@@ -168,7 +168,10 @@ private:
 	FileDialog dialog_; ///< the card's own: gone with it, so an answer never reaches a card that has gone
 	/// Why Position does nothing ("" when it does), its tooltip while greyed.
 	std::string positionSays_;
-	[[nodiscard]] void* tableStorage() const { return wavetable_ ? host_.containerSurfaceOf(device_) : nullptr; }
+	/// THE IMPORTED TABLE'S HOME: the instance's own storage, whatever the Oscillator's kind (a table is user data and is saved with it).
+	[[nodiscard]] void* tableStorage() const { return host_.containerSurfaceOf(device_); }
+	/// THE POSITION KNOB: the Oscillator's own in kind 3, or the Wavetable device's, which stands where Phase does.
+	[[nodiscard]] Knob* positionKnob() const { return wavetable_ ? phase_.get() : position_.get(); }
 	void chooseTable();
 	void tellTable();
 	/// WHICH OSCILLATOR THIS IS THE CARD OF, and where the controls both kinds have stand in its list.
@@ -183,6 +186,9 @@ private:
 	std::unique_ptr<SwitchChip> remove_; ///< the Wavetable's Remove Fundamental switch, on the ratio row
 	std::unique_ptr<SwitchChip> normalize_; ///< the Wavetable's Frame Normalize switch, beside it (none until the device has the key)
 	size_t normAt_ = npos;
+	size_t tableAt_ = npos, positionAt_ = npos, removeAt_ = npos; ///< the table box, Position and Remove Fundamental in the descriptor
+	std::unique_ptr<ValueBox> table_; ///< the Oscillator's Table box, beside Kind in the Wavetable kind (the Wavetable device's own box is `kind_`)
+	std::unique_ptr<Knob> position_;  ///< the Oscillator's Position knob (the Wavetable kind)
 	/// THE OSCILLATOR'S OWN STACK: Count, Detune and Spread, a row of three boxes under the chips (none until the device has the keys).
 	std::array<std::unique_ptr<ValueBox>, 3> stack_;
 	std::array<size_t, 3> stackAt_ { npos, npos, npos };

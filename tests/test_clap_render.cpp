@@ -6224,6 +6224,98 @@ TEST_CASE("a hosted plugin made this session whose state save fails is logged by
 }
 #endif
 
+TEST_CASE("the state save's event log names a device inside a Chain that could not save itself, with the Chain it sits in, and a refused or clean inner device files nothing") {
+	namespace fm = feathers::fx::fmsource;
+	namespace wt = feathers::fx::wavetable;
+	const ScratchEventLog log;
+	HostedPlugin host;
+	const clap_plugin* p = host.plugin();
+	const auto* state = static_cast<const clap_plugin_state*>(p->get_extension(p, CLAP_EXT_STATE));
+	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(p->get_extension(p, CLAP_EXT_FEATHERS_TEST_CHAIN));
+	REQUIRE((state != nullptr && chain != nullptr));
+	const uint32_t slot = chain->add_device(p, feathers::rack::kDeviceDescriptor.traits.tag);
+	REQUIRE(slot != UINT32_MAX);
+	for (int i = 0; i < 3; ++i) {
+		p->on_main_thread(p);
+		REQUIRE(chain->provision(p));
+		EventList none;
+		host.run(kMaxFrames, none);
+	}
+	void* storage = const_cast<void*>(chain->device_storage(p, slot));
+	REQUIRE(storage != nullptr);
+	feathers::rack::RackBridge* inner = feathers::rack::bridgeOf(storage);
+	REQUIRE(inner != nullptr);
+	const feathers::DeviceInstanceId leaf = inner->addDevice(fm::kTraits.tag);
+	REQUIRE(leaf != feathers::kNoInstance);
+	inner->drain();
+	void* leafStorage = feathers::rack::engineForTest(storage).slotAtLane(feathers::rack::engineForTest(storage).slotOf(leaf)).storage.get();
+	REQUIRE(leafStorage != nullptr);
+	std::vector<float> frames(static_cast<size_t>(3) * 2048, 0.25f);
+	REQUIRE(wt::importFrames(leafStorage, frames.data(), 3, "t").ok);
+	const std::string leafName = feathers::deviceForTag(fm::kTraits.tag)->traits.name;
+	const std::string chainName = feathers::rack::kDeviceDescriptor.traits.name;
+	StateBytes clean;
+	clap_ostream cleanOut = clean.out();
+	REQUIRE(state->save(p, &cleanOut));
+	CHECK(log.text().find("none-stored") == std::string::npos);
+	wt::setSaveFailsForTest(leafStorage, true);
+	StateBytes failing;
+	clap_ostream out = failing.out();
+	REQUIRE(state->save(p, &out));
+	wt::setSaveFailsForTest(leafStorage, false);
+	CHECK(log.text().find("state-save none-stored device=" + leafName + " where=\"" + chainName + "\"\n") != std::string::npos);
+}
+
+#if defined(__linux__)
+TEST_CASE("a hosted plugin inside a Chain whose state save fails is logged as written without its state, with the Chain it sits in") {
+	feathers::hosting::setHostingEnabled(true);
+	feathers::fx::plugin::setEnvOverrideAllowed(true);
+	::setenv(feathers::fx::plugin::kPathVariable, FEATHERS_CLAP_PROBE_PATH, 1);
+	const ScratchEventLog log;
+	HostedPlugin host;
+	const clap_plugin* p = host.plugin();
+	const auto* state = static_cast<const clap_plugin_state*>(p->get_extension(p, CLAP_EXT_STATE));
+	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(p->get_extension(p, CLAP_EXT_FEATHERS_TEST_CHAIN));
+	REQUIRE((state != nullptr && chain != nullptr));
+	const uint32_t slot = chain->add_device(p, feathers::rack::kDeviceDescriptor.traits.tag);
+	REQUIRE(slot != UINT32_MAX);
+	for (int i = 0; i < 3; ++i) {
+		p->on_main_thread(p);
+		REQUIRE(chain->provision(p));
+		EventList none;
+		host.run(kMaxFrames, none);
+	}
+	void* storage = const_cast<void*>(chain->device_storage(p, slot));
+	REQUIRE(storage != nullptr);
+	feathers::rack::RackBridge* inner = feathers::rack::bridgeOf(storage);
+	REQUIRE(inner != nullptr);
+	REQUIRE(inner->addDevice(feathers::fx::plugin::kTraits.tag) != feathers::kNoInstance);
+	inner->drain();
+	p->stop_processing(p);
+	p->deactivate(p);
+	REQUIRE(p->activate(p, 48000.0, 1, 4096)); // the hosted plugin is opened here
+	REQUIRE(p->start_processing(p));
+	feathers::hosting::Module probe;
+	std::string error;
+	REQUIRE_MESSAGE(probe.open(FEATHERS_CLAP_PROBE_PATH, error), error);
+	const auto fails = reinterpret_cast<void (*)(uint32_t)>(probe.symbol("feathers_probe_state_save_fails"));
+	REQUIRE(fails != nullptr);
+	struct Reset {
+		void (*f)(uint32_t);
+		~Reset() { f(0); }
+	} reset { fails };
+	fails(1);
+	StateBytes failing;
+	clap_ostream out = failing.out();
+	REQUIRE(state->save(p, &out));
+	fails(0);
+	const std::string name = feathers::deviceForTag(feathers::fx::plugin::kTraits.tag)->traits.name;
+	const std::string chainName = feathers::rack::kDeviceDescriptor.traits.name;
+	CHECK(log.text().find("state-save identity-only device=" + name + " where=\"" + chainName + "\" why=save-failed\n") != std::string::npos);
+	::unsetenv(feathers::fx::plugin::kPathVariable);
+}
+#endif
+
 TEST_CASE("a save the host's stream cuts short returns false and is logged as a short write — and cannot load") {
 	const ScratchEventLog log;
 	HostedPlugin host;

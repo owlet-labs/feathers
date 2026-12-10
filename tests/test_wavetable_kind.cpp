@@ -32,6 +32,7 @@
 #include "platform_pin.h"
 #include "plugin/audition.h"
 #include "plugin/editor_lanes.h"
+#include "plugin/feathers_chains.h"
 #include "plugin/gui_bridge.h"
 #include "plugin/synth.h"
 #include "plugin/device_registry.h"
@@ -801,6 +802,20 @@ TEST_CASE("save notes: a failing leaf in an FM lane keeps its own stored body an
 	rig.lane(1)->setField(other, static_cast<size_t>(fs::Param::Level), 0.3f); // an edit since the load, in the lane's OTHER device
 	rig.lane(1)->drain();
 	wtd::setSaveFailsForTest(rig.storageOf(0), true); // lane A's Oscillator cannot save
+	// THE TOP-LEVEL SAVE IS TOLD, THOUGH THE LEAF IS TWO BODIES DOWN: one note, the lane it sits in carried as data, worded with it, and nothing for the lane's device that saved. A second ask has the same one (notes are per save).
+	{
+		std::vector<rack::SaveNote> notes;
+		backplane::RouteList routes;
+		(void)rack::patchOfRecord(rig.bridge.chainRecord(), &rig.bridge.fxBodies(), {}, routes, feathersCoreCodec(), nullptr, {}, nullptr, &notes);
+		REQUIRE(notes.size() == 1);
+		CHECK(notes[0].where == "Lane A");
+		CHECK(notes[0].kind == rack::SaveNote::Kind::KeptStored);
+		CHECK(rack::saveNoteLine(notes[0]) == "Lane A: Saved with changes: 'Oscillator' could not save its state; its last stored state was kept");
+		CHECK(rack::saveNoteLogLine(notes[0]) == "kept-stored device=Oscillator where=\"Lane A\" why=save-failed");
+		std::vector<rack::SaveNote> again;
+		(void)rack::patchOfRecord(rig.bridge.chainRecord(), &rig.bridge.fxBodies(), {}, routes, feathersCoreCodec(), nullptr, {}, nullptr, &again);
+		CHECK(again.size() == 1);
+	}
 	std::vector<uint8_t> after;
 	{
 		MemoryStream stream;
@@ -809,6 +824,12 @@ TEST_CASE("save notes: a failing leaf in an FM lane keeps its own stored body an
 		after = stream.bytes;
 	}
 	wtd::setSaveFailsForTest(rig.storageOf(0), false);
+	{
+		std::vector<rack::SaveNote> clean;
+		backplane::RouteList routes;
+		(void)rack::patchOfRecord(rig.bridge.chainRecord(), &rig.bridge.fxBodies(), {}, routes, feathersCoreCodec(), nullptr, {}, nullptr, &clean);
+		CHECK(clean.empty()); // a clean save says nothing, nested or not
+	}
 	Rig back(&after);
 	const DeviceInstanceId there = back.lane(1)->deviceAtPosition(0);
 	REQUIRE(there != kNoInstance);

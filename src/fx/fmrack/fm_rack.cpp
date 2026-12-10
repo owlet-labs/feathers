@@ -109,7 +109,8 @@ public:
 	[[nodiscard]] std::array<rack::BundleLane, kLaneCount> bundle() {
 		std::array<rack::BundleLane, kLaneCount> out;
 		for (size_t i = 0; i < kLaneCount; ++i) {
-			out[i] = rack::BundleLane { kLaneIds[i], lane_[i].get() };
+			static constexpr const char* kLabels[kLaneCount] = { "Lane A", "Lane B", "Lane C", "Lane D" };
+			out[i] = rack::BundleLane { kLaneIds[i], lane_[i].get(), kLabels[i] };
 		}
 		return out;
 	}

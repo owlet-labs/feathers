@@ -362,7 +362,7 @@ TEST_CASE("save notes: a device made this session whose live save failed files a
 }
 
 TEST_CASE("save notes: a device that saved its identity without its state is worded for the tray and the log") {
-	const rack::SaveNote note { 7, "Plug", rack::SaveNote::Kind::IdentityOnly };
+	const rack::SaveNote note { 7, "Plug", rack::SaveNote::Kind::IdentityOnly, {} };
 	CHECK(rack::saveNoteLine(note) == "Saved with changes: 'Plug' could not save its state; it was saved without it and will come back at its defaults");
 	CHECK(rack::saveNoteLogLine(note) == "identity-only device=Plug why=save-failed");
 }

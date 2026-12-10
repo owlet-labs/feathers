@@ -916,3 +916,28 @@ TEST_CASE("wavetable kind: the removed device inside an FM rack body is kept in 
 	CHECK(rack::loadReportLine(report, "") == "Loaded with changes: 'wavetabl' is not a device this build has (kept in its place)");
 	CHECK(nested == rack::loadReportLine(report, ""));
 }
+
+TEST_CASE("wavetable kind: the removed device in lane A of an FM rack body is one note, \"Lane A: \" before the line a top-level load gives, taken once, and a clean body has none") {
+	std::vector<uint8_t> old(std::begin(kOldWavetablePatch), std::end(kOldWavetablePatch));
+	Holder h;
+	REQUIRE(h.load(old));
+	const std::vector<std::string> notes = fr::takeLoadNotes(h.storage);
+	REQUIRE(notes.size() == 1);
+	// THE LANE'S LETTER FIRST, then the report's own line, whose "Loaded with changes: " belongs to it (the top-level report composes it the same way).
+	CHECK(notes[0] == "Lane A: Loaded with changes: 'wavetabl' is not a device this build has (kept in its place)");
+	CHECK(fr::takeLoadNotes(h.storage).empty()); // taken once
+	// A CLEAN BODY: a holder with an Oscillator in lane A, saved and loaded into a fresh one, notes nothing.
+	Holder live;
+	const fs::Row row = fs::rowOf(oscillatorOf(Cfg {}));
+	(void)live.seat(fs::kTraits.tag, row.data(), row.size());
+	std::vector<uint8_t> clean;
+	REQUIRE(live.save(&clean));
+	Holder again;
+	REQUIRE(again.load(clean));
+	CHECK(fr::takeLoadNotes(again.storage).empty());
+	// A NEW LOAD REPLACES WHAT WAS NOT TAKEN: the fixture twice, one note.
+	Holder twice;
+	REQUIRE(twice.load(old));
+	REQUIRE(twice.load(old));
+	CHECK(fr::takeLoadNotes(twice.storage).size() == 1);
+}

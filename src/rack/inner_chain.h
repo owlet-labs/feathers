@@ -25,10 +25,12 @@
 // answer to one question. The externs this header also declares cost nothing.
 #include "rack/rack_device.h"
 #include "rack/rack_engine.h"
+#include "rack/rack_state.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 // **A CHAIN A DEVICE HOLDS, AS ONE UNIT** — the engine, the editing bridge, the drain, the chunking
@@ -161,6 +163,9 @@ public:
 	bool saveState(const device::ByteSink& sink) const;
 	/// `ContainerOps::loadState`. Validates all-or-nothing and refuses a body deeper than `kMaxDepth`.
 	bool loadState(const uint8_t* data, size_t bytes);
+	/// **WHAT THE LAST `loadState` NOTED** (an unknown device kept in its place, a body refused, a route dropped): the report `RackBridge::loadPatch` returned, kept until taken and REPLACED by the next load. Message thread. It is a
+	/// value (strings allocated at the load, freed when taken, replaced, or with the chain); a holder with no surface of its own for them takes it. Not persisted: it describes a load, and the patch it came from is still there to be reloaded.
+	[[nodiscard]] LoadReport takeLoadNotes() { return std::exchange(loadNotes_, LoadReport {}); }
 
 	/// **WOULD `loadState` TAKE THESE BYTES? — asked WITHOUT touching anything.** The validate half of
 	/// `loadState`, split out so a holder of SEVERAL chains can check every lane before it applies any
@@ -347,6 +352,7 @@ private:
 	RackEngine engine_;
 	/// Declared AFTER the engine it references, so it is destroyed first.
 	std::unique_ptr<RackBridge> bridge_;
+	LoadReport loadNotes_; ///< see `takeLoadNotes`
 	/// **THE HOLDER'S COUNTER, REMEMBERED UNTIL `adopt` CAN HAND IT TO THE BRIDGE** — null for a chain
 	/// that counts alone. Kept here for the same reason `outerGate_` is: the bridge does not exist until
 	/// a catalogue arrives (trap T5), and this is known at construction.

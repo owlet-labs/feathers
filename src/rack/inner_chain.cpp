@@ -222,7 +222,7 @@ bool InnerChain::loadState(const uint8_t* data, size_t bytes) {
 		if (!parseRack(&stream, &patch)) {
 			return false;
 		}
-		(void)bridge_->loadPatch(patch);
+		loadNotes_ = bridge_->loadPatch(patch); // kept for a holder with no surface of its own to say it (`takeLoadNotes`); the bridge still latches its own copy for the chain panel
 		bridge_->drain();
 		bridge_->publish(engine_);
 		return source.at == bytes;
@@ -231,6 +231,7 @@ bool InnerChain::loadState(const uint8_t* data, size_t bytes) {
 	if (!loadRack(&stream, &engine_, &refused)) {
 		return false;
 	}
+	loadNotes_ = std::move(refused);
 	return source.at == bytes;
 }
 

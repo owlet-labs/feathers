@@ -100,14 +100,16 @@ const dev::Descriptor* find(void*, const char* tag) {
 	return dev::sameTag(tag, kDesc.traits.tag) ? &kDesc : nullptr;
 }
 const dev::Catalogue kCatalogue { nullptr, &find };
+const dev::Descriptor* findNothing(void*, const char*) { return nullptr; }
+const dev::Catalogue kEmptyCatalogue { nullptr, &findNothing };
 
 struct Holder {
 	void* storage = nullptr;
-	Holder() {
+	explicit Holder(const dev::Catalogue& catalogue = kCatalogue) {
 		const dev::AudioOps& ops = fr::kAudioOps;
 		storage = ::operator new(ops.stateBytes, std::align_val_t(ops.stateAlign));
 		ops.construct(storage);
-		fr::kContainerOps.adopt(storage, kCatalogue);
+		fr::kContainerOps.adopt(storage, catalogue);
 		fr::kContainerOps.setVoices(storage, 2);
 		ops.prepare(storage, 48000.0, 256);
 	}
@@ -254,4 +256,21 @@ TEST_CASE("a refused inner body is carried through a restart of the engine byte 
 		CHECK(holdsPayload(good));
 		CHECK(fresh.bridge(0)->bodyRefusalOf(fresh.bridge(0)->deviceAtPosition(0)) != nullptr);
 	}
+}
+
+TEST_CASE("devices this build lacks in two lanes of an FM rack body are two notes, in lane order, each led by its lane's letter, taken once") {
+	std::vector<uint8_t> bundle;
+	{
+		Holder h;
+		REQUIRE(h.seat(1, payloadOf(300, 3)) != kNoInstance);
+		REQUIRE(h.seat(3, payloadOf(300, 4)) != kNoInstance);
+		REQUIRE(h.save(&bundle));
+	}
+	Holder fresh(kEmptyCatalogue); // a build that has no device by that tag
+	REQUIRE(fresh.load(bundle));
+	const std::vector<std::string> notes = fr::takeLoadNotes(fresh.storage);
+	REQUIRE(notes.size() == 2);
+	CHECK(notes[0] == "Lane B: Loaded with changes: 'bodyT' is not a device this build has (kept in its place)");
+	CHECK(notes[1] == "Lane D: Loaded with changes: 'bodyT' is not a device this build has (kept in its place)");
+	CHECK(fr::takeLoadNotes(fresh.storage).empty());
 }

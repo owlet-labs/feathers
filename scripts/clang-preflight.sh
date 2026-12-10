@@ -211,7 +211,11 @@ for e in db:
 	# in system headers (plus the structured-binding lambda class filtered below) BEFORE it reaches the later test cases.
 	# The default limit made the whole TU silent: a `typeid(*shown[i])` that Apple clang refuses at line 43484 of
 	# test_gui_widgets_devices.cpp (since split into gui_widgets/devices/devices_NN.cpp) produced no warning here until the limit was lifted.
-	cmd = [clang, '-fsyntax-only', '-ferror-limit=0', '-Wall', '-Wextra'] + apple + ['-DFEATHERS_FORCE_SIMDE'] + keep + [f]
+	# -D_GLIBCXX_CHRONO_IO_H: libstdc++-14's <bits/chrono_io.h> (pulled by every <chrono>, so by most test TUs) pulls <format>, which clang-15 cannot parse
+	# (forty-odd errors in system headers). THE ERRORS WERE FILTERED, BUT THEY ALSO SWITCH OFF clang's END-OF-TRANSLATION-UNIT DIAGNOSTICS: -Wunused-function, -Wunused-const-variable and
+	# the other unused-declaration warnings are emitted only when a TU compiled without errors, so such a TU said "clean" about a helper nothing used (macOS CI found `fnv` in
+	# test_wavetable_kind.cpp after two clean runs here). Predefining the header's include guard keeps it out; nothing of ours streams a duration.
+	cmd = [clang, '-fsyntax-only', '-ferror-limit=0', '-Wall', '-Wextra', '-D_GLIBCXX_CHRONO_IO_H'] + apple + ['-DFEATHERS_FORCE_SIMDE'] + keep + [f]
 	print(' '.join(shlex.quote(x) for x in cmd) + ' 2>&1 || true')
 	# SECOND PASS, THE OTHER ROAD: a test that guards its bit-exact pins with FEATHERS_PINNED_PLATFORM (tests/platform_pin.h)
 	# is compiled again with the pin forced off, which is the branch macOS compiles. A helper, counter or constant used only

@@ -19,7 +19,6 @@
 
 #include "backplane/device_host.h"
 #include "fx/fmsource/fm_source_types.h"
-#include "fx/wavetable/wavetable_types.h"
 #include "plugin/ui/controls.h"
 #include "plugin/ui/device_control.h"
 #include "plugin/ui/file_dialog.h"
@@ -97,7 +96,6 @@ public:
 	static constexpr float kTableHeight = 104.0f; // the Wavetable's surface needs depth as well as height
 	static constexpr float kBoxHeight = 34.0f;
 	static constexpr float kBoxGap = 4.0f;
-	static constexpr float kPolyWidth = 46.0f;
 	/// THE WIDTH THE CARD ASKS OF A RACK LANE (no warp column there): the head (24), the card's two pads and four pitch boxes of `kMinPitchBox` with their gaps.
 	static constexpr float kRackWidth = 24.0f + 2.0f * 10.0f + 4.0f * 46.0f + 3.0f * 4.0f;
 	/// THE NARROWEST A PITCH BOX SHOWS ITS CAPTION AND VALUE IN: below it the four stand two by two.
@@ -106,9 +104,9 @@ public:
 	static constexpr float kCellHeight = Knob::columnHeight(kKnobDiameter);
 	static constexpr float kSwitchHeight = 22.0f;
 
-	/// THE OPEN HEIGHT FOR A KIND (0 Basic Shapes, 1 Noise, 2 Sub): the head, the kind box, then what that kind shows.
+	/// THE OPEN HEIGHT FOR A KIND (0 Basic Shapes, 1 Noise, 2 Sub, 3 Wavetable, laid out as Basic Shapes with a taller surface): the head, the kind box, then what that kind shows.
 	[[nodiscard]] static float openHeight(int kind, float picture, float ratioRow);
-	[[nodiscard]] float pictureHeight() const noexcept { return wavetable_ ? kTableHeight : kPictureHeight; }
+	[[nodiscard]] float pictureHeight() const { return kindNow() == 3 ? kTableHeight : kPictureHeight; }
 	[[nodiscard]] static constexpr float foldedHeight() { return kSlotHeadHeight; }
 	static constexpr float kWarpWidth = 136.0f; // with the card's own column this still fits the narrow slot's chain (375 px)
 	/// HOW TALL THE WARP COLUMN IS: two slots, each a box and an Amount.
@@ -133,12 +131,11 @@ public:
 	/// **IMPORT THE WAV AT `path`** into this wavetable (what the dialog's answer does): on success the table is Imported and the patch is dirty; either way the notice says what happened. Whether it took.
 	bool importTable(const std::string& path);
 	[[nodiscard]] FmImportChip* importChipForTest() const { return import_.get(); }
-	[[nodiscard]] SwitchChip* polyChipForTest() const { return poly_.get(); }
 	[[nodiscard]] SwitchChip* removeFundChipForTest() const { return remove_.get(); }
 	[[nodiscard]] SwitchChip* normalizeChipForTest() const { return normalize_.get(); }
 	[[nodiscard]] ValueBox* stackBoxForTest(size_t i) const { return stack_[i].get(); }
 	void mockForTest();
-	[[nodiscard]] Knob* positionKnobForTest() const { return wavetable_ ? phase_.get() : nullptr; }
+	[[nodiscard]] Knob* positionKnobForTest() const { return position_.get(); }
 	/// THE FRAME THAT DRIVES THE DEVICE'S CONTROL `index`, on either card, or null.
 	[[nodiscard]] visage::Frame* frameOfForTest(size_t index) const;
 
@@ -163,17 +160,17 @@ private:
 	std::unique_ptr<FmWavePicture> picture_;
 	std::unique_ptr<FmTablePicture> tablePicture_;
 	std::unique_ptr<FmImportChip> import_;
-	std::unique_ptr<SwitchChip> poly_; ///< the Wavetable's per-voice switch: a lane's Wavetable can send only when it is on
 
 	FileDialog dialog_; ///< the card's own: gone with it, so an answer never reaches a card that has gone
 	/// Why Position does nothing ("" when it does), its tooltip while greyed.
 	std::string positionSays_;
-	[[nodiscard]] void* tableStorage() const { return wavetable_ ? host_.containerSurfaceOf(device_) : nullptr; }
+	/// THE IMPORTED TABLE'S HOME: the instance's own storage, whatever the Oscillator's kind (a table is user data and is saved with it).
+	[[nodiscard]] void* tableStorage() const { return host_.containerSurfaceOf(device_); }
+
 	void chooseTable();
 	void tellTable();
-	/// WHICH OSCILLATOR THIS IS THE CARD OF, and where the controls both kinds have stand in its list.
+	/// THE OSCILLATOR'S DESCRIPTOR, and where its controls stand in its list.
 	const device::Descriptor* desc_ = nullptr;
-	bool wavetable_ = false;
 	size_t enabledAt_ = 0, levelAt_ = 0, warpAt_ = 0;
 	std::array<size_t, 4> pitchAt_ {};
 	/// OCT, SEMI, COARSE, FINE.
@@ -183,6 +180,9 @@ private:
 	std::unique_ptr<SwitchChip> remove_; ///< the Wavetable's Remove Fundamental switch, on the ratio row
 	std::unique_ptr<SwitchChip> normalize_; ///< the Wavetable's Frame Normalize switch, beside it (none until the device has the key)
 	size_t normAt_ = npos;
+	size_t tableAt_ = npos, positionAt_ = npos, removeAt_ = npos; ///< the table box, Position and Remove Fundamental in the descriptor
+	std::unique_ptr<ValueBox> table_; ///< the Oscillator's Table box, beside Kind in the Wavetable kind (the Wavetable device's own box is `kind_`)
+	std::unique_ptr<Knob> position_;  ///< the Oscillator's Position knob (the Wavetable kind)
 	/// THE OSCILLATOR'S OWN STACK: Count, Detune and Spread, a row of three boxes under the chips (none until the device has the keys).
 	std::array<std::unique_ptr<ValueBox>, 3> stack_;
 	std::array<size_t, 3> stackAt_ { npos, npos, npos };

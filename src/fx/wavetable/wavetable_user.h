@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include "device/device.h"
 #include "dsp/wavetable.h"
 
 #include <array>
@@ -81,6 +82,8 @@ public:
 
 	/// MESSAGE THREAD: why the table is not there, for a body that was refused ("" when nothing was).
 	std::string refusal;
+	/// TEST ONLY: make this device's `saveState` report failure, as a save refused over the size cap does.
+	bool saveFailsForTest = false;
 
 	/// TEST ONLY: how many `Data` exist now and how many have been freed since the process began.
 	static long liveForTest() noexcept;
@@ -91,6 +94,12 @@ private:
 	Data* running_ = nullptr; // the audio thread's
 	std::array<std::atomic<Data*>, 4> retired_ {};
 	Data* mirror_ = nullptr; // the message thread's
+};
+
+/// WHAT A DEVICE INSTANCE HOLDS TO CARRY AN IMPORTED TABLE: the slot, as the FIRST base of the instance's state, so the editor's API below (which takes the device's own storage) serves every device that derives from it
+/// (the Wavetable device and the Oscillator's Wavetable kind) with one body.
+struct UserHolder {
+	UserSlot user;
 };
 
 // THE EDITOR'S API, all on the MESSAGE THREAD, all taking the device's own storage (a lane device's `Slot::storage`). A refusal leaves the current table as it was.
@@ -112,12 +121,17 @@ ImportResult importWavBytes(void* storage, const uint8_t* data, size_t bytes, co
 void clearImported(void* storage);
 /// WHY "Imported" WOULD BE SILENT, for the card: "" when the table is there, else a sentence (nothing imported yet, or the saved table could not be read).
 [[nodiscard]] std::string unavailableReason(const void* storage);
+/// TEST ONLY: the device's body save fails (true) or works (false).
+void setSaveFailsForTest(void* storage, bool fails);
 /// WHY Position DOES NOTHING when the table has a single frame ("" otherwise).
 [[nodiscard]] std::string positionReason(const void* storage, int table);
 
 /// THE AUDIO THREAD'S: take a pending table into use (call it at the drain, before any voice renders); and the table in use.
 void adoptPending(void* storage) noexcept;
 [[nodiscard]] const TableSet* adoptedTable(const void* storage) noexcept;
+
+/// THE IMPORTED TABLE'S BODY (see above): nothing when there is none. The Oscillator's descriptor carries it.
+extern const device::BodyOps kBodyOps;
 
 /// THE LARGEST FILE AN IMPORT READS: 256 frames of 2048 stereo float samples, and slack for the headers.
 inline constexpr size_t kMaxImportFileBytes = static_cast<size_t>(kUserMaxFrames) * TableSet::kSourceLength * 2 * 4 + 64 * 1024;

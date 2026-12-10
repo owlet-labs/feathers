@@ -17,14 +17,12 @@
 
 #pragma once
 
-#include "fx/wavetable/wavetable_types.h"
-
 #include "device/device.h"
 
 namespace feathers::fx::fmrack {
 
 /// **A LANE'S NATIVE OSCILLATOR** is a device the FM voice kernel renders itself (a slot of `fmx::Voice`), as opposed to a generator whose own audio the lane carries. It is decided by the
-/// "fm_native" tag, which every such device declares (the Oscillator, the Wavetable), so a new one joins by declaring it and no list of devices is kept here.
+/// "fm_native" tag, which every such device declares (the Oscillator), so a new one joins by declaring it and no list of devices is kept here.
 [[nodiscard]] inline bool isNativeOscillator(const device::Descriptor* d) {
 	if (d == nullptr) {
 		return false;
@@ -35,11 +33,6 @@ namespace feathers::fx::fmrack {
 		}
 	}
 	return false;
-}
-
-/// Whether a native oscillator is the Wavetable, whose row is read as a table slot (the one thing the holder tells apart).
-[[nodiscard]] inline bool isWavetable(const device::Descriptor* d) {
-	return d != nullptr && device::sameTag(d->traits.tag, wavetable::kTraits.tag);
 }
 
 } // namespace feathers::fx::fmrack

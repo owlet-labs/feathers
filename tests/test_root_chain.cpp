@@ -25,7 +25,6 @@
 #include "fx/eq/eq_types.h"
 #include "fx/filter/filter_types.h"
 #include "fx/harm/harm_types.h"
-#include "fx/wavetable/wavetable_types.h"
 #include "mod/stereo/stereo_types.h"
 #include "dsp/fm_voice.h"
 #include "mod/dahdsr/dahdsr_types.h"
@@ -446,7 +445,7 @@ struct Road {
 	float bLevel = 0.6f; // the Wavetable's Level in lane B
 	float aLevel = 1.0f; // lane A's level (pair road)
 	float bOscLevel = 0.0f; // the pair road's lane B Oscillator's level (silent by default: a modulator)
-	int bTarget = -1; // the control of lane B's device the Split reaches: a `fx::wavetable::Param` (wavetable B) or an `fx::fmsource::Param` (Oscillator B); -1 its Level
+	int bTarget = -1; // the control of lane B's device the Split reaches: an `fx::fmsource::Param` (the Oscillator B); -1 its Level
 	float bPosition = 0.0f; // the Wavetable's Position in lane B
 	int bCount = 1; // the Wavetable's stack Count in lane B
 	bool bRemoveFund = false; // the Wavetable's Remove Fundamental switch
@@ -621,15 +620,16 @@ Heard throughTheSynth(const Road& road) {
 		laneB = fr::laneOf(surface, 1)->bridge();
 		laneB->removeDevice(laneB->deviceAtPosition(0));
 		laneB->drain();
-		wtId = laneB->addDevice(fx::wavetable::kTraits.tag);
+		wtId = laneB->addDevice(fx::fmsource::kTraits.tag); // an Oscillator of kind Wavetable
 		REQUIRE(wtId != kNoInstance);
-		laneB->setField(wtId, static_cast<size_t>(fx::wavetable::Param::Level), road.bLevel);
-		laneB->setField(wtId, static_cast<size_t>(fx::wavetable::Param::Position), road.bPosition);
-		laneB->setField(wtId, static_cast<size_t>(fx::wavetable::Param::StackCount), static_cast<float>(road.bCount));
-		laneB->setField(wtId, static_cast<size_t>(fx::wavetable::Param::RemoveFund), road.bRemoveFund ? 1.0f : 0.0f);
+		laneB->setField(wtId, static_cast<size_t>(fx::fmsource::Param::Kind), static_cast<float>(fx::fmsource::Kind::Wavetable));
+		laneB->setField(wtId, static_cast<size_t>(fx::fmsource::Param::Level), road.bLevel);
+		laneB->setField(wtId, static_cast<size_t>(fx::fmsource::Param::Position), road.bPosition);
+		laneB->setField(wtId, static_cast<size_t>(fx::fmsource::Param::StackCount), static_cast<float>(road.bCount));
+		laneB->setField(wtId, static_cast<size_t>(fx::fmsource::Param::RemoveFund), road.bRemoveFund ? 1.0f : 0.0f);
 		if (road.bWarpType > 0) {
-			laneB->setField(wtId, static_cast<size_t>(fx::wavetable::Param::Warp1Type), static_cast<float>(road.bWarpType));
-			laneB->setField(wtId, static_cast<size_t>(fx::wavetable::Param::Warp1Amount), road.bWarpAmount);
+			laneB->setField(wtId, static_cast<size_t>(fx::fmsource::Param::Warp1Type), static_cast<float>(road.bWarpType));
+			laneB->setField(wtId, static_cast<size_t>(fx::fmsource::Param::Warp1Amount), road.bWarpAmount);
 		}
 		laneB->drain();
 		if (road.splitInB) {
@@ -637,7 +637,7 @@ Heard throughTheSynth(const Road& road) {
 			REQUIRE(splitTool != kNoInstance);
 			laneB->setField(splitTool, static_cast<size_t>(mod::stereo::Param::In), 1.0f);
 			laneB->drain();
-			laneB->setRouteAmount(backplane::Source::output(splitTool, static_cast<size_t>(mod::stereo::Output::Split)), backplane::Destination::control(wtId, road.bTarget >= 0 ? static_cast<size_t>(road.bTarget) : static_cast<size_t>(fx::wavetable::Param::Level)), road.splitAmount);
+			laneB->setRouteAmount(backplane::Source::output(splitTool, static_cast<size_t>(mod::stereo::Output::Split)), backplane::Destination::control(wtId, road.bTarget >= 0 ? static_cast<size_t>(road.bTarget) : static_cast<size_t>(fx::fmsource::Param::Level)), road.splitAmount);
 			laneB->drain();
 		}
 		(void)publishEditorLanes(bridge, params, synth);
@@ -787,7 +787,7 @@ Heard throughTheSynth(const Road& road) {
 			}
 			for (const auto& [when, amount] : road.splitAt) {
 				if (when == frame && laneB != nullptr && splitTool != kNoInstance) {
-					laneB->setRouteAmount(backplane::Source::output(splitTool, static_cast<size_t>(mod::stereo::Output::Split)), backplane::Destination::control(wtId, road.bTarget >= 0 ? static_cast<size_t>(road.bTarget) : road.wtB ? static_cast<size_t>(fx::wavetable::Param::Level) : static_cast<size_t>(fsrc::Param::Level)), amount);
+					laneB->setRouteAmount(backplane::Source::output(splitTool, static_cast<size_t>(mod::stereo::Output::Split)), backplane::Destination::control(wtId, road.bTarget >= 0 ? static_cast<size_t>(road.bTarget) : road.wtB ? static_cast<size_t>(fx::fmsource::Param::Level) : static_cast<size_t>(fsrc::Param::Level)), amount);
 					laneB->drain();
 					(void)publishEditorLanes(bridge, params, synth);
 				}
@@ -2732,7 +2732,7 @@ Road levelRoad(float amount, float base = 0.6f) {
 
 /// THE TWO LEVELS THE ROUTE GIVES (the Split's unit pair, +1 left and -1 right), by the device SDK's own landing rule: base plus amount times the source times the control's span.
 std::pair<float, float> earLevels(float base, float amount) {
-	const device::ParamDesc& p = fx::wavetable::kDescriptor.params[static_cast<size_t>(fx::wavetable::Param::Level)];
+	const device::ParamDesc& p = fx::fmsource::kDescriptor.params[static_cast<size_t>(fx::fmsource::Param::Level)];
 	const double span = device::routeSpanOf(p);
 	return { static_cast<float>(device::withRouteOffset(p, static_cast<double>(base), static_cast<double>(amount) * 1.0 * span)),
 	         static_cast<float>(device::withRouteOffset(p, static_cast<double>(base), static_cast<double>(amount) * -1.0 * span)) };
@@ -2927,7 +2927,7 @@ std::pair<float, float> earValues(const device::ParamDesc& p, float base, float 
 	         static_cast<float>(device::withRouteOffset(p, static_cast<double>(base), -static_cast<double>(amount) * span)) };
 }
 
-const device::ParamDesc& wtDesc(fx::wavetable::Param p) { return fx::wavetable::kDescriptor.params[static_cast<size_t>(p)]; }
+const device::ParamDesc& wtDesc(fx::fmsource::Param p) { return fx::fmsource::kDescriptor.params[static_cast<size_t>(p)]; }
 
 /// THE PAIR ROAD with lane B a Wavetable (the modulator of A and in the mix), a Split routed to its Position at `amount` about `base`.
 Road positionRoad(float amount, float base = 0.5f) {
@@ -2936,7 +2936,7 @@ Road positionRoad(float amount, float base = 0.5f) {
 	r.bLevel = 0.6f;
 	r.bPosition = base;
 	r.splitInB = true;
-	r.bTarget = static_cast<int>(fx::wavetable::Param::Position);
+	r.bTarget = static_cast<int>(fx::fmsource::Param::Position);
 	r.splitAmount = amount;
 	return r;
 }
@@ -2955,7 +2955,7 @@ Road warpRoad(float amount, float base = 0.4f) {
 	r.bWarpType = warpIndexOf("Bend");
 	r.bWarpAmount = base;
 	r.splitInB = true;
-	r.bTarget = static_cast<int>(fx::wavetable::Param::Warp1Amount);
+	r.bTarget = static_cast<int>(fx::fmsource::Param::Warp1Amount);
 	r.splitAmount = amount;
 	return r;
 }
@@ -3050,20 +3050,20 @@ double rmsDb(const std::vector<float>& x, size_t from, size_t n) {
 } // namespace
 
 TEST_CASE("stereo re-render: a stereo route into the Wavetable's Position gives each ear the render at its own Position, and the lane that takes it by PM hears the left ear's in the left and the right's in the right (Width 0)") {
-	const auto [l, r] = earValues(wtDesc(fx::wavetable::Param::Position), 0.5f, 0.3f);
+	const auto [l, r] = earValues(wtDesc(fx::fmsource::Param::Position), 0.5f, 0.3f);
 	REQUIRE(l > r);
 	checkEarsByValue("position", positionRoad(0.3f), positionStatic(l), positionStatic(r));
 }
 
 TEST_CASE("stereo re-render: a stereo route into a Wavetable warp's Amount (a phase warp) gives each ear the render at its own Amount, the receiver following") {
 	REQUIRE(warpIndexOf("Bend") > 0);
-	const auto [l, r] = earValues(wtDesc(fx::wavetable::Param::Warp1Amount), 0.4f, 0.3f);
+	const auto [l, r] = earValues(wtDesc(fx::fmsource::Param::Warp1Amount), 0.4f, 0.3f);
 	REQUIRE(l > r);
 	checkEarsByValue("warp amount", warpRoad(0.3f), warpStatic(l), warpStatic(r));
 }
 
 TEST_CASE("stereo re-render: the route taken away, the stereo road stays for the hangover and the ears meet; a route that appears mid-note allocates nothing and its right ear steps no more than the two renders' own steps") {
-	const auto [l, r] = earValues(wtDesc(fx::wavetable::Param::Position), 0.5f, 0.3f);
+	const auto [l, r] = earValues(wtDesc(fx::fmsource::Param::Position), 0.5f, 0.3f);
 	const Heard base = throughTheSynth(positionStatic(0.5f));
 	const Heard refL = throughTheSynth(positionStatic(l));
 	const Heard refR = throughTheSynth(positionStatic(r));
@@ -3101,7 +3101,7 @@ TEST_CASE("stereo re-render: the route taken away, the stereo road stays for the
 }
 
 TEST_CASE("stereo re-render: a lane with a device after its source keeps both ears through the device, and the oscillator's FM send (its own signal, ahead of the lane's devices) is two-eared too") {
-	const auto [l, r] = earValues(wtDesc(fx::wavetable::Param::Position), 0.5f, 0.3f);
+	const auto [l, r] = earValues(wtDesc(fx::fmsource::Param::Position), 0.5f, 0.3f);
 	Road routed = positionRoad(0.3f);
 	routed.eqLanes = 2; // a flat EQ after lane B's Wavetable
 	const Heard h = throughTheSynth(routed);
@@ -3554,7 +3554,7 @@ TEST_CASE("stereo re-render under held notes: a stereo Position route that appea
 }
 
 TEST_CASE("stereo re-render with the first harmonic removed: a Wavetable with a stereo Position route, Remove Fundamental on and a Fold warp, plays each ear as the render at that ear's Position with the switch on") {
-	const auto [l, r] = earValues(wtDesc(fx::wavetable::Param::Position), 0.5f, 0.3f);
+	const auto [l, r] = earValues(wtDesc(fx::fmsource::Param::Position), 0.5f, 0.3f);
 	const auto build = [](float position, bool routed, float amount) {
 		Road road = positionRoad(routed ? amount : 0.0f, position);
 		road.splitInB = routed;

@@ -23,6 +23,7 @@
 
 #include "dsp/fm_voice.h"
 #include "dsp/halfband.h"
+#include "dsp/wavetable_builtin.h"
 #include "fx/fmsource/fm_source_types.h"
 
 #include <algorithm>
@@ -36,11 +37,11 @@
 namespace feathers::fx::fmsource {
 
 [[nodiscard]] inline fmx::Kind voiceKindOf(int kind) {
-	return kind == static_cast<int>(Kind::Noise) ? fmx::Kind::Noise : kind == static_cast<int>(Kind::Sub) ? fmx::Kind::Sub : fmx::Kind::Basic;
+	return kind == static_cast<int>(Kind::Noise) ? fmx::Kind::Noise : kind == static_cast<int>(Kind::Sub) ? fmx::Kind::Sub : kind == static_cast<int>(Kind::Wavetable) ? fmx::Kind::Table : fmx::Kind::Basic;
 }
 
-/// ONE SLOT'S CONTROLS FROM A ROW.
-[[nodiscard]] inline fmx::SlotControls slotControlsOf(const Settings& s) {
+/// ONE SLOT'S CONTROLS FROM A ROW. A Wavetable-kind row reads as a table slot: the chosen built-in, or `imported` for "Imported" (null reads as silence, as a table not built yet does).
+[[nodiscard]] inline fmx::SlotControls slotControlsOf(const Settings& s, const TableSet* imported = nullptr) {
 	fmx::SlotControls a;
 	a.kind = voiceKindOf(s.kind);
 	a.shapes = { s.sine, s.triangle, s.saw, s.square };
@@ -59,6 +60,19 @@ namespace feathers::fx::fmsource {
 	// THE PHASE WARPS the row asks for (a routed type is None here: `addWarpRoutes` carries it).
 	for (size_t w = 0; w < kWarpSlots; ++w) {
 		a.warp[w] = { phaseWarpOf(s.warp[w]), s.warp[w].amount, s.warp[w].var };
+	}
+	if (s.kind == static_cast<int>(Kind::Wavetable)) {
+		// THE KIND'S OWN CONTROLS ONLY: the shapes, the start phase, the colour and the octave belong to other kinds and are hidden here, so they take no part (a hidden control changes no sound).
+		const fmx::SlotControls own;
+		a.shapes = own.shapes;
+		a.phaseTurns = own.phaseTurns;
+		a.color = own.color;
+		a.octave = own.octave;
+		a.table = s.table == kImportedTable ? imported : ::feathers::wavetable::builtinSet(s.table);
+		a.tableSerial = a.table != nullptr ? a.table->buildSerial() : 0;
+		a.position = s.position;
+		a.removeFundamental = s.removeFund;
+		a.frameNormalize = s.frameNorm;
 	}
 	return a;
 }

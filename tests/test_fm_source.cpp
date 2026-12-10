@@ -289,7 +289,7 @@ TEST_CASE("fm source: the row decodes to the descriptor's defaults, round-trips,
 	const fs::Settings clamped = fs::stateOf(wild, wild.size());
 	CHECK(clamped.level == 1.0f);
 	CHECK(clamped.coarse == -48.0f);
-	CHECK(clamped.kind == 2);
+	CHECK(clamped.kind == 3); // the last kind (Wavetable)
 	CHECK(clamped.fine == 0.0f);
 }
 

@@ -35,7 +35,6 @@
 #include "fx/harm/harm.h"
 #include "fx/harm/harm_types.h"
 #include "fx/fmsource/fm_source_types.h"
-#include "fx/wavetable/wavetable_types.h"
 #include "fx/noise/noise_types.h"
 #include "fx/phaser/phaser_types.h"
 #include "fx/eroder/eroder_types.h"
@@ -1401,10 +1400,9 @@ TEST_CASE("EVERY device with a NOTE road: fields and notes may arrive in either 
 			// shape nothing. The noise sounds every sample, so the corner the note moves is heard.
 			row.field[static_cast<size_t>(fx::noise::Param::Source)] = static_cast<float>(fx::noise::Source::Noise);
 		}
-		if (device::sameTag(desc->traits.tag, fx::wavetable::kTraits.tag)) {
-			// **AND THE WAVETABLE BACK ON A BUILT-IN TABLE.** Every switch at its ceiling puts its Table on "Imported", which is silence until a table is imported, so the
-			// note (the oscillator's pitch) would shape nothing for a reason that is not the road.
-			row.field[static_cast<size_t>(fx::wavetable::Param::Table)] = 0.0f;
+		if (device::sameTag(desc->traits.tag, fx::fmsource::kTraits.tag)) {
+			// **AND THE OSCILLATOR'S TABLE BACK ON A BUILT-IN** (Kind at its ceiling is Wavetable, and Table at its ceiling is "Imported": silence until a table is imported).
+			row.field[static_cast<size_t>(fx::fmsource::Param::Table)] = 0.0f;
 		}
 		CAPTURE(amplitude);
 		const std::vector<float> probe = probeSignal(kFrames, amplitude, 0x0d0e0d0eu);
@@ -1871,13 +1869,13 @@ TEST_CASE("EVERY audio device: the tail reaches exact silence, or is named as on
 			const bool linearHolds = lin.ops->holdsTail != nullptr && lin.ops->holdsTail(lin.mem);
 			CHECK_FALSE(linearHolds);
 		}
-		if (device::sameTag(desc->traits.tag, fx::fmsource::kTraits.tag) || device::sameTag(desc->traits.tag, fx::wavetable::kTraits.tag)) {
-			// **AN FM SOURCE GENERATES (and the Wavetable, its sibling, in the same way): WITH LEVEL UP IT SOUNDS FOR EVER, BY DESIGN, AND SAYS SO**, as Noise does. At Level 0 nothing is added and the
+		if (device::sameTag(desc->traits.tag, fx::fmsource::kTraits.tag)) {
+			// **AN FM SOURCE GENERATES (its Wavetable kind too): WITH LEVEL UP IT SOUNDS FOR EVER, BY DESIGN, AND SAYS SO**, as Noise does. At Level 0 nothing is added and the
 			// silence is exact once the level's ramp has been heard going down.
 			CHECK_MESSAGE(lastNonZeroBlock == silentBlocks - 1, "an Oscillator at Level > 0 fell silent");
 			CHECK(holdsAtEnd);
 			DeviceRow quietRow = row;
-			const size_t levelAt = device::sameTag(desc->traits.tag, fx::wavetable::kTraits.tag) ? static_cast<size_t>(fx::wavetable::Param::Level) : static_cast<size_t>(fx::fmsource::Param::Level);
+			const size_t levelAt = static_cast<size_t>(fx::fmsource::Param::Level);
 			quietRow.field[levelAt] = 0.0f;
 			dev.fields(quietRow);
 			int quietLast = -1;
@@ -3142,8 +3140,6 @@ std::vector<std::string> honestyExpected() {
 		// VARIATION (stored for a type that will use it) are silent here.
 		for (const char* what : { "Input", "Variation" }) {
 			expected.push_back(std::string("Oscillator :: Oscillator Warp ") + warp + " " + what);
-			// THE WAVETABLE'S ARE THE SAME TWO SLOTS (`test_wavetable_device` holds them by value through the holder).
-			expected.push_back(std::string("Wavetable :: Wavetable Warp ") + warp + " " + what);
 		}
 	}
 	// **COMP'S STEREO MODE, OWLTT'S STEREO MODE (backlog LQ) AND OWLTT'S FOUR WIDTHS (backlog LR) WERE LISTED HERE,

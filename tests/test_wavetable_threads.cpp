@@ -27,7 +27,7 @@
 
 #include "dsp/wavetable_builtin.h"
 #include "fx/fmrack/fm_rack_types.h"
-#include "fx/wavetable/wavetable_types.h"
+#include "fx/fmsource/fm_source_types.h"
 #include "fx/wavetable/wavetable_user.h"
 #include "plugin/editor_lanes.h"
 #include "plugin/gui_bridge.h"
@@ -141,9 +141,10 @@ struct Rig {
 	}
 	DeviceInstanceId addWavetable(size_t laneIndex) {
 		rack::RackBridge* b = lane(laneIndex);
-		const DeviceInstanceId id = b->addDevice(fx::wavetable::kTraits.tag);
+		const DeviceInstanceId id = b->addDevice(fx::fmsource::kTraits.tag); // an Oscillator of kind Wavetable
 		REQUIRE(id != kNoInstance);
 		b->setField(id, 0, 1.0f);
+		b->setField(id, static_cast<size_t>(fx::fmsource::Param::Kind), static_cast<float>(fx::fmsource::Kind::Wavetable));
 		b->drain();
 		publish();
 		return id;
@@ -172,30 +173,31 @@ void operator delete(void* p, std::size_t, std::align_val_t) noexcept { released
 void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { released(p); }
 #include "nothrow_new_forwarding.h"
 
-TEST_CASE("wavetable threads: (1) a Wavetable added to an FM lane while the synth is processing blocks is built by the message thread before the next block, and the audio road builds nothing") {
+TEST_CASE("wavetable threads: (1) the sixteen tables are built by the message thread when the lanes' Oscillators are prepared, before any block; a Wavetable added to a lane while blocks run builds nothing, and the audio road builds nothing") {
 	const bool fresh = wavetable::builtinSet(0) == nullptr; // the tables are built once per process: the case that sees the build needs them unbuilt
 	wavetable::setBuildObserverForTest(&observe);
-	Rig rig;
+	reset();
+	Rig rig; // the FM rack's lanes hold Oscillators, whose prepare builds the tables (an Oscillator can be a Wavetable)
+	CHECK(gMessageBuilds.load() == (fresh ? 1 : 0)); // built here, on this (message) thread, when this is the first
+	CHECK(wavetable::builtinSet(0) != nullptr);      // before any block has reached it
 	rig.synth.noteOn(0, 57, 57, 1.0);
 	rig.render(8); // processing already, no Wavetable yet
-	CHECK((wavetable::builtinSet(0) == nullptr) == fresh);
 	reset();
 	rig.addWavetable(1);
-	CHECK(gMessageBuilds.load() == (fresh ? 1 : 0)); // built by the add, on this (message) thread, when this is the first
-	CHECK(wavetable::builtinSet(0) != nullptr); // before any block has reached it
+	CHECK(gMessageBuilds.load() == 0); // nothing left to build
 	rig.render(24);
 	expectAudioRoadClean();
 	CHECK(gAudioAllocs.load() == 0);
 	wavetable::setBuildObserverForTest(nullptr);
 }
 
-TEST_CASE("wavetable threads: (3) a Wavetable already in a lane when the first block after activate runs is built before that block") {
-	const bool fresh = wavetable::builtinSet(0) == nullptr; // the tables are built once per process: the case that sees the build needs them unbuilt
+TEST_CASE("wavetable threads: (3) a Wavetable already in a lane when the first block after activate runs finds the tables built before that block") {
+	const bool fresh = wavetable::builtinSet(0) == nullptr;
 	wavetable::setBuildObserverForTest(&observe);
 	reset();
 	Rig rig;
 	rig.addWavetable(0);
-	CHECK(gMessageBuilds.load() == (fresh ? 1 : 0));
+	CHECK(gMessageBuilds.load() == (fresh ? 1 : 0)); // by the rig's Oscillators or the add, on this thread, once
 	CHECK(wavetable::builtinSet(0) != nullptr); // before any block
 	rig.synth.noteOn(0, 57, 57, 1.0);
 	rig.render(24); // the first blocks
@@ -212,7 +214,7 @@ TEST_CASE("wavetable threads: (4) a Poly switch flip that makes the lane's per-v
 	rig.render(8);
 	reset();
 	for (int flip = 0; flip < 3; ++flip) {
-		rig.lane(1)->setField(id, static_cast<size_t>(fx::wavetable::Param::Poly), flip % 2 == 0 ? 0.0f : 1.0f);
+		rig.lane(1)->setField(id, static_cast<size_t>(fx::fmsource::Param::Poly), flip % 2 == 0 ? 0.0f : 1.0f);
 		rig.lane(1)->drain();
 		rig.publish();
 		rig.render(8);
@@ -258,7 +260,7 @@ TEST_CASE("wavetable threads: (5) an imported table posted while blocks run is a
 	lane->removeDevice(lane->deviceAtPosition(0)); // the lane's Oscillator: the Wavetable is its sound-maker
 	lane->drain();
 	const DeviceInstanceId id = rig.addWavetable(1);
-	lane->setField(id, static_cast<size_t>(fx::wavetable::Param::Table), static_cast<float>(fx::wavetable::kImportedTable));
+	lane->setField(id, static_cast<size_t>(fx::fmsource::Param::Table), static_cast<float>(fx::fmsource::kImportedTable));
 	lane->drain();
 	rig.publish();
 	rig.synth.noteOn(0, 57, 57, 1.0);
@@ -331,4 +333,46 @@ TEST_CASE("wavetable threads: THE STANDING COST: the sixteen built-in tables hol
 	// MEASURED: peak 51.97 MB (about 1 MB above what is held: the scratch of one table at a time), and 67.72 MB asked for in all, so 16.8 MB (about 1.05 MB a table) is allocated and freed on the way.
 	CHECK(peak <= layout + 2L * 1024 * 1024);
 	CHECK(total <= layout + 18L * 1024 * 1024);
+}
+
+TEST_CASE("wavetable threads: (6) an Oscillator of kind Wavetable: the tables are built when the Oscillator is prepared on the message thread, and switching the kind, the table and an import under held notes allocates and builds nothing on the audio road") {
+	namespace fsrc = fx::fmsource;
+	const bool fresh = wavetable::builtinSet(0) == nullptr;
+	wavetable::setBuildObserverForTest(&observe);
+	reset();
+	Rig rig;
+	CHECK(gMessageBuilds.load() == (fresh ? 1 : 0)); // the default lanes' Oscillators did it, before any block
+	CHECK(wavetable::builtinSet(15) != nullptr);
+	rack::RackBridge* lane = rig.lane(0);
+	const DeviceInstanceId id = lane->deviceAtPosition(0);
+	rig.synth.noteOn(0, 57, 57, 1.0);
+	rig.render(8); // a Basic oscillator sounding
+	reset();
+	const auto set = [&](fsrc::Param p, float v) {
+		lane->setField(id, static_cast<size_t>(p), v);
+		lane->drain();
+		rig.publish();
+		rig.render(4);
+	};
+	set(fsrc::Param::Kind, static_cast<float>(fsrc::Kind::Wavetable)); // Basic to Wavetable under a held note
+	set(fsrc::Param::Table, 5.0f);
+	set(fsrc::Param::Position, 0.6f);
+	set(fsrc::Param::RemoveFund, 1.0f);
+	set(fsrc::Param::Table, static_cast<float>(fsrc::kImportedTable));
+	rack::RackEngine& engine = fx::fmrack::laneOf(rig.surface, 0)->engine();
+	void* const dev = engine.slotAtLane(engine.deviceAtPosition(0)).storage.get();
+	std::vector<float> f(static_cast<size_t>(3) * 2048);
+	for (size_t i = 0; i < f.size(); ++i) {
+		f[i] = 0.4f * static_cast<float>(std::sin(2.0 * 3.14159265358979323846 * static_cast<double>(i % 2048) / 2048.0 * static_cast<double>(1 + i / 2048)));
+	}
+	REQUIRE(fx::wavetable::importFrames(dev, f.data(), 3, "a").ok);
+	rig.render(8); // the drain adopts it
+	CHECK(fx::wavetable::adoptedTable(dev) == fx::wavetable::importedSetForTest(dev));
+	fx::wavetable::clearImported(dev);
+	rig.render(8);
+	CHECK(fx::wavetable::adoptedTable(dev) == nullptr);
+	set(fsrc::Param::Kind, static_cast<float>(fsrc::Kind::Basic)); // and back
+	expectAudioRoadClean();
+	CHECK(gAudioAllocs.load() == 0);
+	wavetable::setBuildObserverForTest(nullptr);
 }

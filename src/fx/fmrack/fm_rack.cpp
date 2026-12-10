@@ -24,7 +24,6 @@
 #include "dsp/basic_shapes.h"
 #include "fx/fmrack/native_oscillator.h"
 #include "fx/fmsource/fm_source_slot.h"
-#include "fx/wavetable/wavetable_slot.h"
 #include "fx/wavetable/wavetable_user.h"
 
 #include "backplane/axes.h"
@@ -309,15 +308,12 @@ public:
 			if (!isNativeOscillator(d)) {
 				continue;
 			}
-			// The two native oscillators keep different instance state: the switch is theirs to flip.
-			const bool table = isWavetable(d);
-			const auto slave = [table](void* storage) { table ? wavetable::setSlaved(storage, true) : fmsource::setSlaved(storage, true); };
+			const auto slave = [](void* storage) { fmsource::setSlaved(storage, true); };
 			if (slot.storage != nullptr) {
 				slave(slot.storage.get());
 				// THE DRAIN IS WHERE A TABLE THE EDITOR IMPORTED IS TAKEN INTO USE: before any voice of this block renders, never inside one.
-				if (table) {
-					wavetable::adoptPending(slot.storage.get());
-				}
+				// An Oscillator carries a table (its Wavetable kind reads it), whatever its kind now is.
+				wavetable::adoptPending(slot.storage.get());
 			}
 			for (const auto& voice : slot.voices) {
 				slave(voice.get());
@@ -330,7 +326,7 @@ public:
 	/// THE RIGHT EAR OF THE LANE OSCILLATOR'S CONTROLS for `voice`, for the ones a stereo route reaches (and only those: a control with no right ear of its own stays unset, which is the left's): its Level, and the controls that
 	/// make a slot render once for each ear: a Basic oscillator's four shape controls, a Wavetable's Position, and the two warps' Amounts where the warp is a phase or edge warp (a routed warp's amount is the route's index,
 	/// which is one value for both ears). One ask of the engine for all of them, and none while no stereo route reaches the slot.
-	void rightEars(size_t laneIndex, size_t at, size_t voice, bool table, fmx::SlotControls& slot) {
+	void rightEars(size_t laneIndex, size_t at, size_t voice, fmx::SlotControls& slot) {
 		size_t countR = 0;
 		device::ControlMask live;
 		const float* right = lane(laneIndex)->engine().voiceRowR(at, voice, &countR, &live);
@@ -339,13 +335,15 @@ public:
 		}
 		const auto liveAt = [&](size_t control) { return control < countR && live.test(control); };
 		const auto valueAt = [&](size_t control) { return std::clamp(right[control], 0.0f, 1.0f); };
-		const size_t level = table ? static_cast<size_t>(wavetable::Param::Level) : static_cast<size_t>(fmsource::Param::Level);
+		const size_t level = static_cast<size_t>(fmsource::Param::Level);
 		if (liveAt(level)) {
 			slot.levelRight = valueAt(level);
 		}
-		if (table) {
-			if (liveAt(static_cast<size_t>(wavetable::Param::Position))) {
-				slot.right.position = valueAt(static_cast<size_t>(wavetable::Param::Position));
+		if (slot.kind == fmx::Kind::Table) {
+			// The Wavetable kind's Position.
+			const size_t position = static_cast<size_t>(fmsource::Param::Position);
+			if (liveAt(position)) {
+				slot.right.position = valueAt(position);
 			}
 		}
 		else if (slot.kind == fmx::Kind::Basic) {
@@ -358,8 +356,7 @@ public:
 		if (slot.kind == fmx::Kind::Noise) {
 			return;
 		}
-		const std::array<size_t, 2> amount { table ? static_cast<size_t>(wavetable::Param::Warp1Amount) : static_cast<size_t>(fmsource::Param::Warp1Amount),
-			                                 table ? static_cast<size_t>(wavetable::Param::Warp2Amount) : static_cast<size_t>(fmsource::Param::Warp2Amount) };
+		const std::array<size_t, 2> amount { static_cast<size_t>(fmsource::Param::Warp1Amount), static_cast<size_t>(fmsource::Param::Warp2Amount) };
 		for (size_t w = 0; w < 2; ++w) {
 			if (slot.warp[w].type != fmwarp::PhaseWarp::None && liveAt(amount[w])) {
 				slot.right.warpAmount[w] = valueAt(amount[w]);
@@ -377,24 +374,6 @@ public:
 		if (resolved == nullptr) {
 			return false;
 		}
-		const device::Descriptor* d = lane(laneIndex)->engine().slotAtLane(at).desc.load(std::memory_order_acquire);
-		if (isWavetable(d)) {
-			wavetable::Row row {};
-			count = std::min(count, row.size());
-			std::copy_n(resolved, count, row.begin());
-			const wavetable::Settings s = wavetable::stateOf(row, count);
-			if (!s.enabled) {
-				return false;
-			}
-			const rack::Slot& held = lane(laneIndex)->engine().slotAtLane(at);
-			c.slot[laneIndex] = wavetable::slotControlsOf(s, held.storage != nullptr ? wavetable::adoptedTable(held.storage.get()) : nullptr);
-			rightEars(laneIndex, at, voice, true, c.slot[laneIndex]);
-			if (!s.poly) {
-				c.slot[laneIndex].parts = 1; // Poly off plays no stack
-			}
-			fmsource::addWarpRoutes(c, laneIndex, wavetable::oscillatorSettingsOf(s));
-			return true;
-		}
 		fmsource::Row row {};
 		count = std::min(count, row.size());
 		std::copy_n(resolved, count, row.begin());
@@ -402,8 +381,10 @@ public:
 		if (!s.enabled) {
 			return false;
 		}
-		c.slot[laneIndex] = fmsource::slotControlsOf(s);
-		rightEars(laneIndex, at, voice, false, c.slot[laneIndex]);
+		const rack::Slot& heldOsc = lane(laneIndex)->engine().slotAtLane(at);
+		// An Oscillator of kind Wavetable reads its table exactly as the Wavetable device does: the built-in, or what its holder adopted at the drain.
+		c.slot[laneIndex] = fmsource::slotControlsOf(s, heldOsc.storage != nullptr ? wavetable::adoptedTable(heldOsc.storage.get()) : nullptr);
+		rightEars(laneIndex, at, voice, c.slot[laneIndex]);
 		if (!s.poly) {
 			c.slot[laneIndex].parts = 1; // Poly off plays no stack
 		}
@@ -435,26 +416,6 @@ public:
 			return {};
 		}
 		const auto reaches = [&held](size_t control) { return control < held.inputs.size() && held.inputs[control].count > 0; };
-		if (isWavetable(d)) {
-			wavetable::Row row {};
-			const size_t count = std::min(held.resolved.size(), row.size());
-			std::copy_n(held.resolved.begin(), count, row.begin());
-			const wavetable::Settings s = wavetable::stateOf(row, count);
-			if (!s.enabled) {
-				return {}; // renders nothing: costs nothing
-			}
-			if (!s.poly) {
-				return { 1, false }; // Poly off plays no stack, but it renders one part per voice, and that costs
-			}
-			LaneStack k { s.stackCount, s.stackSpread > 0.0f || reaches(static_cast<size_t>(wavetable::Param::StackSpread)) };
-			k.warp = s.warp;
-			k.level = held.stereoLive.test(static_cast<size_t>(wavetable::Param::Level));
-			k.rr = held.stereoLive.test(static_cast<size_t>(wavetable::Param::Position));
-			for (size_t w = 0; w < 2; ++w) {
-				k.rr = k.rr || (fmsource::phaseWarpOf(s.warp[w]) != fmwarp::PhaseWarp::None && held.stereoLive.test(static_cast<size_t>(wavetable::Param::Warp1Amount) + 4 * w));
-			}
-			return k;
-		}
 		fmsource::Row row {};
 		const size_t count = std::min(held.resolved.size(), row.size());
 		std::copy_n(held.resolved.begin(), count, row.begin());
@@ -468,6 +429,9 @@ public:
 		LaneStack k { s.stackCount, s.stackSpread > 0.0f || reaches(static_cast<size_t>(fmsource::Param::StackSpread)) };
 		k.warp = s.warp;
 		k.level = held.stereoLive.test(static_cast<size_t>(fmsource::Param::Level));
+		if (s.kind == static_cast<int>(fmsource::Kind::Wavetable)) {
+			k.rr = k.rr || held.stereoLive.test(static_cast<size_t>(fmsource::Param::Position));
+		}
 		if (s.kind == static_cast<int>(fmsource::Kind::Basic)) {
 			for (const fmsource::Param shape : { fmsource::Param::Sine, fmsource::Param::Triangle, fmsource::Param::Saw, fmsource::Param::Square }) {
 				k.rr = k.rr || held.stereoLive.test(static_cast<size_t>(shape));

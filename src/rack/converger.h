@@ -208,6 +208,8 @@ public:
 	/// FORGET EVERY PROVISION NOT YET ADOPTED — before the engine is re-prepared, since a device built at
 	/// the old rate must not be adopted at the new one. The next `provision` builds them again.
 	void dropPending() noexcept;
+	/// THE STORED BODY OF `id` BROUGHT UP TO WHAT ITS RUNNING INSTANCE HOLDS (empty included), before the device is forgotten and built again from the store. Message thread.
+	void bringStoreUp(ContainerBodies* carrier, DeviceInstanceId id) noexcept;
 
 	/// **WHAT THE ENGINE ALREADY RUNS IS WHAT `state` SAYS** — for a host whose record was built FROM an
 	/// engine already holding devices (a bridge over a populated engine). Each device `state` names that

@@ -2137,7 +2137,7 @@ private:
 		std::vector<uint8_t> body;
 		bool taken = false;
 		if (const void* surface = p->bridge_.containerSurfaceOf(id); surface != nullptr) {
-			taken = bodyOf(desc, surface, &body) && !body.empty();
+			taken = bodyOf(desc, surface, &body); // the filed instance's answer stands, empty included
 		}
 		if (!taken) {
 			const std::span<const uint8_t> stored = p->bridge_.containerBodyOf(id);

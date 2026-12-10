@@ -272,7 +272,7 @@ int FmStage::kindOf(int slot) const {
 	if (!s.present || s.enabledControl->value() < 0.5) {
 		return kOff;
 	}
-	return s.kindControl == nullptr ? 1 : 1 + std::clamp(static_cast<int>(std::lround(s.kindControl->value())), 0, 2); // a native oscillator with no kind has a phase
+	return s.kindControl == nullptr ? 1 : 1 + std::clamp(static_cast<int>(std::lround(s.kindControl->value())), 0, 3); // a native oscillator with no kind has a phase; the four kinds make 1..4
 }
 
 FmLaneSend FmStage::sendOf(int lane) const {
@@ -338,10 +338,10 @@ FmLaneSends FmStage::sendsNow() const {
 uint32_t FmStage::signature() const {
 	uint32_t out = 0;
 	for (int s = 0; s < 4; ++s) {
-		out |= static_cast<uint32_t>(kindOf(s)) << (2 * s);
+		out |= static_cast<uint32_t>(kindOf(s)) << (3 * s); // three bits a slot: the kinds are 0 (off) to 4 (Wavetable)
 	}
-	out |= static_cast<uint32_t>(selected_) << 8;
-	out |= static_cast<uint32_t>(seated_) << 10;
+	out |= static_cast<uint32_t>(selected_) << 12;
+	out |= static_cast<uint32_t>(seated_) << 14;
 	return out;
 }
 

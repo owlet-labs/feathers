@@ -2,7 +2,7 @@
 # difference means: a new line is pasted, a harmless change is refreshed (FEATHERS_LEDGER_WRITE=1), a MEANING change is a new key or a schema bump.
 device fmsrc - schema=1
 param fmsrc fmsrc_enabled unit=choice choice=Off|On
-param fmsrc fmsrc_kind unit=choice choice=Basic Shapes|Noise|Sub
+param fmsrc fmsrc_kind unit=choice choice=Basic Shapes|Noise|Sub|Wavetable
 param fmsrc fmsrc_sine unit=percent min=0 max=1 stepped=0
 param fmsrc fmsrc_triangle unit=percent min=0 max=1 stepped=0
 param fmsrc fmsrc_saw unit=percent min=0 max=1 stepped=0
@@ -29,3 +29,7 @@ param fmsrc fmsrc_ratio_den unit=number min=1 max=32 stepped=1
 param fmsrc fmsrc_stack_count unit=number min=1 max=8 stepped=1
 param fmsrc fmsrc_stack_detune unit=number min=0 max=50 stepped=0
 param fmsrc fmsrc_stack_spread unit=percent min=0 max=1 stepped=0
+param fmsrc fmsrc_table unit=choice choice=Shapes|Harmonic Build-up|Spectral Tilt|Odd-Even|Pulse Width|Sync Sweep|FM Index|FM Ratio|Formant Sweep|Vowels|Comb|Fold|Clip|Partial Pairs|Random Spectra|Sub to Air|Imported
+param fmsrc fmsrc_position unit=percent min=0 max=1 stepped=0
+param fmsrc fmsrc_remove_fund unit=choice choice=Off|On
+param fmsrc fmsrc_frame_norm unit=choice choice=Off|On

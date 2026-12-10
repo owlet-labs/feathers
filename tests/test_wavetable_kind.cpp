@@ -776,6 +776,46 @@ TEST_CASE("wavetable kind: a clear stays cleared across a restart of the engine 
 	CHECK_FALSE(wtd::hasImported(rig.storageOf(0)));
 }
 
+// A LEAF THAT FAILS TO SAVE INSIDE AN FM LANE costs only itself: the lane's own bridge writes its body from the RECORD (`patchOfRecord`), where the failing leaf falls back to its stored body, so the lane's OTHER device keeps what was
+// edited since the load and the failing one keeps its stored table. (The engine road, `patchOf`, fails the whole chain at a failing leaf; it is the road of a chain with no bridge, which the product never has.)
+TEST_CASE("save notes: a failing leaf in an FM lane keeps its own stored body and leaves the lane's other device its current edited state in the saved patch") {
+	Cfg c;
+	c.table = fs::kImportedTable;
+	std::vector<uint8_t> saved;
+	{
+		Rig first;
+		const fs::Row row = fs::rowOf(oscillatorOf(c));
+		(void)first.seat(fs::kTraits.tag, row.data(), row.size());
+		REQUIRE(wtd::importFrames(first.storageOf(0), importedFrames().data(), 3, "t").ok);
+		REQUIRE(first.lane(1)->addDevice(fs::kTraits.tag) != kNoInstance);
+		first.lane(1)->drain();
+		MemoryStream stream;
+		clap_ostream out = stream.out();
+		REQUIRE(saveChainsBlock(&out, first.bridge.chainsPatch()));
+		saved = stream.bytes;
+	}
+	Rig rig(&saved);
+	rig.synth.render(rig.l.data(), rig.r.data(), 256);
+	const DeviceInstanceId other = rig.lane(1)->deviceAtPosition(0);
+	REQUIRE(other != kNoInstance);
+	rig.lane(1)->setField(other, static_cast<size_t>(fs::Param::Level), 0.3f); // an edit since the load, in the lane's OTHER device
+	rig.lane(1)->drain();
+	wtd::setSaveFailsForTest(rig.storageOf(0), true); // lane A's Oscillator cannot save
+	std::vector<uint8_t> after;
+	{
+		MemoryStream stream;
+		clap_ostream out = stream.out();
+		REQUIRE(saveChainsBlock(&out, rig.bridge.chainsPatch()));
+		after = stream.bytes;
+	}
+	wtd::setSaveFailsForTest(rig.storageOf(0), false);
+	Rig back(&after);
+	const DeviceInstanceId there = back.lane(1)->deviceAtPosition(0);
+	REQUIRE(there != kNoInstance);
+	CHECK(back.lane(1)->fieldAt(there, static_cast<size_t>(fs::Param::Level)) == doctest::Approx(0.3f));
+	CHECK(wtd::hasImported(back.storageOf(0))); // and the failing leaf still has the table its stored body held
+}
+
 // A PATCH THAT HOLDS THE SEPARATE WAVETABLE DEVICE (removed: it is an Oscillator of kind Wavetable now, and an old patch is not carried over). The bytes are what an FM rack's body held with that device in lane A
 // (device tag "wavetable", table Odd-Even at Position 0.5), saved before the device was removed.
 const uint8_t kOldWavetablePatch[] = {

@@ -304,6 +304,8 @@ const clap_plugin_audio_ports kAudioPorts { portCount, portInfo };
 std::atomic<uint32_t> gExtraParams { 0 };
 /// WHAT THE PLUGIN'S STATE HOLDS (`feathers_probe_state_mode`): 0 the counter only; 1 the counter and the gain, the gain taken at once on load; 2 the same, the gain taken on the next flush or block, and a flush asked for on load.
 std::atomic<uint32_t> gStateMode { 0 };
+/// WHETHER THE STATE SAVE FAILS (`feathers_probe_state_save_fails`): the plugin answers false from `state.save`, writing nothing, as a plugin that cannot serialise does.
+std::atomic<uint32_t> gStateSaveFails { 0 };
 /// WHETHER process WRITES ITS OUTPUT (default yes): off, it returns CONTINUE having touched nothing, as an instrument with no note or a quiet effect may.
 std::atomic<uint32_t> gWriteOutput { 1 };
 uint32_t paramCount(const clap_plugin*) { return 2 + gExtraParams.load(); }
@@ -483,6 +485,9 @@ const clap_plugin_params kParams { paramCount, paramInfo, paramValue, paramText,
 constexpr uint32_t kStateMagic = 0x42525046u; // "FPRB"
 bool stateSave(const clap_plugin* p, const clap_ostream* stream) {
 	Probe& s = self(p);
+	if (gStateSaveFails.load() != 0) {
+		return false;
+	}
 	uint8_t bytes[8];
 	for (int i = 0; i < 4; ++i) {
 		bytes[i] = static_cast<uint8_t>((kStateMagic >> (8 * i)) & 0xFFu);
@@ -1412,6 +1417,7 @@ CLAP_EXPORT void feathers_probe_ask_every_block(uint32_t on) {
 }
 CLAP_EXPORT void feathers_probe_extra_params(uint32_t n) { gExtraParams.store(n); }
 CLAP_EXPORT void feathers_probe_state_mode(uint32_t mode) { gStateMode.store(mode); }
+CLAP_EXPORT void feathers_probe_state_save_fails(uint32_t fails) { gStateSaveFails.store(fails); }
 /// 0: the probe's process leaves its output alone (the host's buffer is all it has).
 CLAP_EXPORT void feathers_probe_write_output(uint32_t on) { gWriteOutput.store(on); }
 CLAP_EXPORT void feathers_probe_declare(uint32_t variant) { gDeclare.store(variant); }

@@ -2904,7 +2904,13 @@ struct OpsPlugin {
 			d.path = hosted->path();
 			d.said = shape->said;
 			std::vector<uint8_t> bytes;
-			if (!hosted->saveState(d.state) || !declared::encodeBody(d, &bytes)) {
+			if (!hosted->saveState(d.state)) {
+				if (hasBody) {
+					return false; // the stored copy wins (see the plain road below)
+				}
+				d.state.clear(); // identity without state
+			}
+			if (!declared::encodeBody(d, &bytes)) {
 				return false;
 			}
 			sink(bytes.data(), bytes.size());
@@ -2919,7 +2925,16 @@ struct OpsPlugin {
 			b.exports = exportTable;
 			b.exportsSet = exportsSet;
 			std::vector<uint8_t> bytes;
-			if (!hosted->saveState(b.blob) || !encodeBody(b, &bytes)) {
+			if (!hosted->saveState(b.blob)) {
+				// **THE PLUGIN COULD NOT SAVE ITS STATE.** One that was loaded from a body has a stored copy, which the host writes in its place (false: the stored bytes must not be overwritten by a
+				// worse body). One made this session has none, and writing nothing would bring it back as no plugin at all: it is written as ITS IDENTITY WITHOUT STATE (format, id, path, bindings),
+				// so it reloads as the same plugin at its defaults.
+				if (hasBody) {
+					return false;
+				}
+				b.blob.clear();
+			}
+			if (!encodeBody(b, &bytes)) {
 				return false;
 			}
 			sink(bytes.data(), bytes.size());

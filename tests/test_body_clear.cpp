@@ -31,6 +31,7 @@
 #include "plugin/gui_bridge.h"
 #include "plugin/params.h"
 #include "plugin/synth.h"
+#include "plugin/feathers_chains.h"
 #include "rack/rack_state.h"
 
 #include <algorithm>
@@ -292,4 +293,70 @@ TEST_CASE("body clear: a Featherverb's IR shape edited after a load is still edi
 	auto& rebuilt = *static_cast<fv::Featherverb*>(rig.storage());
 	CHECK(rebuilt.irTrim().begin == doctest::Approx(0.25f));
 	CHECK(rebuilt.irTrim().end == doctest::Approx(0.75f));
+}
+
+namespace {
+
+/// THE NOTES A SAVE OF THE RIG'S BRIDGE FILES, by the record-to-patch road the plugin's state save takes.
+std::vector<rack::SaveNote> saveNotesOf(Rig& rig, rack::RackPatch* patchOut = nullptr) {
+	std::vector<rack::SaveNote> notes;
+	backplane::RouteList routes;
+	rack::RackPatch patch = rack::patchOfRecord(rig.bridge.chainRecord(), &rig.bridge.fxBodies(), {}, routes, feathersCoreCodec(), nullptr, {}, nullptr, &notes);
+	if (patchOut != nullptr) {
+		*patchOut = std::move(patch);
+	}
+	return notes;
+}
+
+} // namespace
+
+TEST_CASE("save notes: a device whose live save failed files one note saying its stored body was kept, a clean save files none, and the two lines read as worded") {
+	const std::vector<uint8_t> saved = patchWithTable();
+	Rig rig(wtd::kTraits.tag, &saved);
+	rig.render();
+	REQUIRE(wtd::hasImported(rig.storage()));
+	CHECK(saveNotesOf(rig).empty()); // a clean save says nothing
+	wtd::setSaveFailsForTest(rig.storage(), true);
+	rack::RackPatch patch;
+	const std::vector<rack::SaveNote> notes = saveNotesOf(rig, &patch);
+	REQUIRE(notes.size() == 1);
+	CHECK(notes[0].id == rig.id);
+	CHECK(notes[0].keptStored);
+	const std::string name = deviceForTag(wtd::kTraits.tag)->traits.name;
+	CHECK(notes[0].name == name);
+	CHECK(rack::saveNoteLine(notes[0]) == "Saved with changes: '" + name + "' could not save its state; its last stored state was kept");
+	CHECK(rack::saveNoteLogLine(notes[0]) == "kept-stored device=" + name + " why=save-failed");
+	// AND THE PATCH CARRIES THE STORED BODY, byte for byte.
+	const auto stored = rig.bridge.fxBodies().bodyFor(rig.id);
+	bool found = false;
+	for (const rack::RackPatch::Device& d : patch.device) {
+		if (d.instanceId == rig.id) {
+			found = true;
+			CHECK(d.body == std::vector<uint8_t>(stored.begin(), stored.end()));
+		}
+	}
+	CHECK(found);
+	wtd::setSaveFailsForTest(rig.storage(), false);
+}
+
+TEST_CASE("save notes: a device made this session whose live save failed files a note saying nothing was stored for it, and its body is empty") {
+	Rig rig(wtd::kTraits.tag, nullptr);
+	const std::vector<float> f = tableFrames();
+	REQUIRE(wtd::importFrames(rig.storage(), f.data(), 3, "t").ok);
+	REQUIRE(rig.bridge.fxBodies().bodyFor(rig.id).empty()); // nothing was ever stored for it (its entry, if filed, is empty)
+	CHECK(saveNotesOf(rig).empty());
+	wtd::setSaveFailsForTest(rig.storage(), true);
+	rack::RackPatch patch;
+	const std::vector<rack::SaveNote> notes = saveNotesOf(rig, &patch);
+	REQUIRE(notes.size() == 1);
+	CHECK_FALSE(notes[0].keptStored);
+	const std::string name = deviceForTag(wtd::kTraits.tag)->traits.name;
+	CHECK(rack::saveNoteLine(notes[0]) == "Saved with changes: '" + name + "' could not save its state; nothing was stored for it, so it will come back empty");
+	CHECK(rack::saveNoteLogLine(notes[0]) == "none-stored device=" + name);
+	for (const rack::RackPatch::Device& d : patch.device) {
+		if (d.instanceId == rig.id) {
+			CHECK(d.body.empty());
+		}
+	}
+	wtd::setSaveFailsForTest(rig.storage(), false);
 }

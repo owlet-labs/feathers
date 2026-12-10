@@ -2544,6 +2544,12 @@ target_link_libraries(test_body_refused PRIVATE feathers-gui-bridge feathers-syn
 target_include_directories(test_body_refused PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME body-refused COMMAND test_body_refused)
 
+# A BODY THE HAND CLEARED STAYS CLEARED ACROSS AN ENGINE RESTART, and a refused one is carried through it byte for byte.
+add_executable(test_body_clear test_body_clear.cpp)
+target_link_libraries(test_body_clear PRIVATE feathers-gui-bridge feathers-synth feathers-rack feathers-fx feathers-warnings)
+target_include_directories(test_body_clear PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME body-clear COMMAND test_body_clear)
+
 # THE RACK'S DRAIN UNDER THE AUDIO-THREAD GUARD (test_rack_drain_alloc.cpp): chain records published from a second thread
 # while the drain runs, counting allocations and frees inside it.
 add_executable(test_rack_drain_alloc test_rack_drain_alloc.cpp)

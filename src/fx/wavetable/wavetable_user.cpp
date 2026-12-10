@@ -328,6 +328,10 @@ void clearImported(void* storage) {
 	ops.user.post(new UserSlot::Data()); // an empty record: "no table"
 }
 
+void setSaveFailsForTest(void* storage, bool fails) {
+	opsOf(storage).user.saveFailsForTest = fails;
+}
+
 std::string unavailableReason(const void* storage) {
 	if (hasImported(storage)) {
 		return {};
@@ -373,6 +377,9 @@ long wavDecodesForTest() noexcept { return gDecodes.load(std::memory_order_relax
 const device::BodyOps kBodyOps {
     .saveState =
         [](const void* storage, const device::ByteSink& sink) {
+	        if (opsOf(storage).user.saveFailsForTest) {
+		        return false;
+	        }
 	        const UserSlot::Data* d = opsOf(storage).user.current();
 	        if (d == nullptr || d->set == nullptr) {
 		        return true; // no table: no body
@@ -396,6 +403,11 @@ const device::BodyOps kBodyOps {
     .loadState =
         [](void* storage, const uint8_t* data, size_t bytes) {
 	        OpsWavetable& ops = opsOf(storage);
+	        if (bytes == 0) {
+		        // AN EMPTY BODY IS "NO TABLE" (what this device writes with none, and what a cleared table is stored as): not a body to refuse.
+		        clearImported(storage);
+		        return true;
+	        }
 	        const auto refused = [&](const char* why) {
 		        ops.user.refusal = std::string("The saved table could not be read: ") + why + ".";
 		        return false;

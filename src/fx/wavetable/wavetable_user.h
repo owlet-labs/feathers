@@ -81,6 +81,8 @@ public:
 
 	/// MESSAGE THREAD: why the table is not there, for a body that was refused ("" when nothing was).
 	std::string refusal;
+	/// TEST ONLY: make this device's `saveState` report failure, as a save refused over the size cap does.
+	bool saveFailsForTest = false;
 
 	/// TEST ONLY: how many `Data` exist now and how many have been freed since the process began.
 	static long liveForTest() noexcept;
@@ -112,6 +114,8 @@ ImportResult importWavBytes(void* storage, const uint8_t* data, size_t bytes, co
 void clearImported(void* storage);
 /// WHY "Imported" WOULD BE SILENT, for the card: "" when the table is there, else a sentence (nothing imported yet, or the saved table could not be read).
 [[nodiscard]] std::string unavailableReason(const void* storage);
+/// TEST ONLY: the device's body save fails (true) or works (false).
+void setSaveFailsForTest(void* storage, bool fails);
 /// WHY Position DOES NOTHING when the table has a single frame ("" otherwise).
 [[nodiscard]] std::string positionReason(const void* storage, int table);
 

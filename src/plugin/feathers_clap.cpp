@@ -3237,7 +3237,7 @@ private:
 		std::vector<uint8_t> body;
 		bool taken = false;
 		if (const void* surface = bodies.surfaceOf(id); surface != nullptr) {
-			taken = rack::bodyOf(desc, surface, &body) && !body.empty();
+			taken = rack::bodyOf(desc, surface, &body); // the filed instance's answer stands, empty included (see `patchOfRecord`)
 		}
 		if (!taken) {
 			const std::span<const uint8_t> stored = bodies.bodyFor(id);

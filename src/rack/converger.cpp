@@ -608,7 +608,10 @@ void Converger::dropPending() noexcept {
 				if (desc->bodySaver() != nullptr) {
 					try {
 						std::vector<uint8_t> body;
-						if (bodyOf(desc, storage, &body) && !body.empty()) {
+						// AN EMPTY BODY IS WRITTEN OVER THE STORED ONE TOO: a device that holds nothing now (a table cleared, a plugin removed) has said so, and a rebuild
+						// from the stored bytes would bring back what the hand took away. A device that could not say (`bodyOf` false) keeps the stored body; one whose body was
+						// refused has no instance here at all (no handle is filed for it), so its bytes are never touched.
+						if (bodyOf(desc, storage, &body)) {
 							(void)bodies_->refresh(id, std::move(body));
 						}
 					} catch (...) {

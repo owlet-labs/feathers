@@ -29,9 +29,9 @@
 #include <cstddef>
 #include <cstdint>
 
-// WAVETABLE: one FM slot's sound-maker that reads one of sixteen built-in wavetables, the Oscillator's sibling. Its pitch boxes and its two warp slots are the Oscillator's (the same meanings, the
-// types and sources of `fmsource`), and where the Oscillator has four shape knobs it has a TABLE (which of the sixteen) and a POSITION (0..1 along the table's 64 frames). Playing, it is a lane's
-// native oscillator exactly as the Oscillator is: the FM Rack's holder renders it (`fmx::Kind::Table`), it can send and receive PM, AM and RM, and it is heard per voice.
+// THE SEPARATE WAVETABLE DEVICE IS GONE: the Wavetable is a kind of the Oscillator (`fmsource::Kind::Wavetable`), whose Table, Position, Remove Fundamental and Frame Normalize keys carry what this device's
+// did, and an old patch holding the device is not carried over. WHAT REMAINS HERE is only what the Oscillator's card still names (its parameter list and descriptor, with no audio and nothing registered): the
+// card stage removes this file with the last of those references.
 
 namespace feathers::fx::wavetable {
 
@@ -80,33 +80,6 @@ inline constexpr double kCoarseMaxSemitones = 48.0;
 inline constexpr double kFineMaxCents = 100.0;
 inline constexpr double kPitchOctMax = 4.0;
 inline constexpr double kPitchSemiMax = 12.0;
-
-struct Settings {
-	bool enabled = true;
-	float level = 1.0f;
-	int pitchOct = 0;
-	int pitchSemi = 0;
-	float coarse = 0.0f;
-	float fine = 0.0f;
-	int table = 0;
-	float position = 0.0f;
-	bool poly = true;
-	bool removeFund = false;
-	bool frameNorm = true;
-	std::array<fmsource::Warp, fmsource::kWarpSlots> warp {};
-	int ratioNum = 1;
-	int ratioDen = 1;
-	int stackCount = 1;
-	float stackDetune = 10.0f;
-	float stackSpread = 0.0f;
-
-	friend bool operator==(const Settings&, const Settings&) = default;
-};
-
-using Row = std::array<float, static_cast<size_t>(Param::kCount)>;
-
-Settings stateOf(const Row& row, size_t fieldsPresent);
-Row rowOf(const Settings& settings);
 
 inline constexpr const char* kTags[] = { "generator", "fm", "oscillator", "fm_native" };
 
@@ -200,20 +173,10 @@ inline constexpr device::ParamDesc kParamDescs[] = {
 };
 static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 
-extern const device::AudioOps kAudioOps;
-/// THE IMPORTED TABLE'S BODY (see wavetable_user.h): nothing when there is none.
-extern const device::BodyOps kBodyOps;
-
-/// A DEVICE INSTANCE'S STATE, for a holder that renders the slot itself; and the switch that tells the instance the holder does (it then adds nothing).
-[[nodiscard]] const Settings& settingsOf(const void* storage) noexcept;
-void setSlaved(void* storage, bool slaved) noexcept;
-
 inline constexpr device::Descriptor kDescriptor {
 	.traits = kTraits,
 	.params = kParamDescs,
 	.outputs = {},
-	.audio = &kAudioOps,
-	.body = &kBodyOps,
 	.category = device::Category::Oscillators,
 };
 

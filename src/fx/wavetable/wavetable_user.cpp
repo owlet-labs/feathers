@@ -16,7 +16,7 @@
  */
 
 #include "device/utf8_path.h"
-#include "fx/wavetable/wavetable_types.h"
+#include "fx/fmsource/fm_source_types.h"
 #include "fx/wavetable/wavetable_user.h"
 
 #include "dr_wav.h"
@@ -344,7 +344,7 @@ std::string unavailableReason(const void* storage) {
 }
 
 std::string positionReason(const void* storage, int table) {
-	if (table == kImportedTable && hasImported(storage) && holderOf(storage).user.current()->frames == 1) {
+	if (table == fmsource::kImportedTable && hasImported(storage) && holderOf(storage).user.current()->frames == 1) {
 		return "The imported table has one frame, so Position does nothing.";
 	}
 	return {};

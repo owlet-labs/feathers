@@ -20,7 +20,8 @@ feathers_register_device(
 	INCLUDES fx/fmsource/fm_source_types.h
 	TARGET feathers-fx
 	SOURCES src/fx/fmsource/fm_source_types.cpp
-		src/fx/fmsource/fm_source.cpp)
+		src/fx/fmsource/fm_source.cpp
+		src/fx/wavetable/wavetable_user.cpp)
 
 # **FM SOURCE** — one FM slot's oscillator (Basic Shapes, Noise or Sub) as a device, added to what passes: the first device of an FM slot's chain.
 # ITS CARD: the wave as a picture with four handles, four pitch value boxes, Level and Phase (plugin/ui/fm_source_card.*).

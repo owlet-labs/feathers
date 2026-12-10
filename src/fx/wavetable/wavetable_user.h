@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include "device/device.h"
 #include "dsp/wavetable.h"
 
 #include <array>
@@ -124,6 +125,9 @@ void clearImported(void* storage);
 /// THE AUDIO THREAD'S: take a pending table into use (call it at the drain, before any voice renders); and the table in use.
 void adoptPending(void* storage) noexcept;
 [[nodiscard]] const TableSet* adoptedTable(const void* storage) noexcept;
+
+/// THE IMPORTED TABLE'S BODY (see above): nothing when there is none. The Oscillator's descriptor carries it.
+extern const device::BodyOps kBodyOps;
 
 /// THE LARGEST FILE AN IMPORT READS: 256 frames of 2048 stereo float samples, and slack for the headers.
 inline constexpr size_t kMaxImportFileBytes = static_cast<size_t>(kUserMaxFrames) * TableSet::kSourceLength * 2 * 4 + 64 * 1024;

@@ -25,7 +25,7 @@
 #include "dsp/fm_voice.h"
 #include "dsp/wavetable_builtin.h"
 #include "fx/fmrack/fm_rack_types.h"
-#include "fx/wavetable/wavetable_slot.h"
+#include "oscillator_wavetable.h"
 #include "fx/wavetable/wavetable_user.h"
 #include "rack/fragment.h"
 #include "rack/inner_chain.h"
@@ -91,7 +91,7 @@ void operator delete(void* p, std::size_t, std::align_val_t) noexcept { operator
 namespace {
 
 namespace fr = feathers::fx::fmrack;
-namespace wtd = feathers::fx::wavetable;
+namespace wtd = feathers::tests::wtd;
 namespace fmx = feathers::fmx;
 namespace dev = feathers::device;
 namespace fs = std::filesystem;

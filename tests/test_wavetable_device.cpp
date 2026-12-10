@@ -27,7 +27,7 @@
 #include "fx/fmrack/fm_rack_types.h"
 #include "fx/fmrack/native_oscillator.h"
 #include "fx/fmsource/fm_source_types.h"
-#include "fx/wavetable/wavetable_slot.h"
+#include "oscillator_wavetable.h"
 #include "mod/noteexpr/noteexpr_types.h"
 #include "rack/inner_chain.h"
 #include "rack/rack_bridge.h"
@@ -84,7 +84,7 @@ namespace {
 
 namespace fr = feathers::fx::fmrack;
 namespace fs = feathers::fx::fmsource;
-namespace wtd = feathers::fx::wavetable;
+namespace wtd = feathers::tests::wtd;
 namespace fmx = feathers::fmx;
 namespace dev = feathers::device;
 using feathers::DeviceInstanceId;
@@ -297,7 +297,7 @@ double amplitudeAt(const std::vector<float>& x, int from, int count, double hz) 
 
 } // namespace
 
-TEST_CASE("wavetable device: the sixteen tables are built when a device is prepared, on the message thread, and the audio road allocates nothing") {
+TEST_CASE("oscillator wavetable kind: the sixteen tables are built when a device is prepared, on the message thread, and the audio road allocates nothing") {
 	CHECK(feathers::wavetable::builtinSet(0) == nullptr); // nothing has built them yet in this process
 	Holder h;
 	wtd::Settings s;
@@ -310,7 +310,7 @@ TEST_CASE("wavetable device: the sixteen tables are built when a device is prepa
 	CHECK(feathers::wavetable::builtinSet(0)->frames() == 64);
 }
 
-TEST_CASE("wavetable device: lane A sounds at the note's pitch, and Position 0, 0.5 and 1 give what the kernel renders for those frames") {
+TEST_CASE("oscillator wavetable kind: lane A sounds at the note's pitch, and Position 0, 0.5 and 1 give what the kernel renders for those frames") {
 	for (float pos : { 0.0f, 0.5f, 1.0f }) {
 		INFO("position ", pos);
 		Holder h;
@@ -346,7 +346,7 @@ TEST_CASE("wavetable device: lane A sounds at the note's pitch, and Position 0, 
 	CHECK(maxDiff(kernel(first, 57.0f), kernel(last, 57.0f)) > 0.05);
 }
 
-TEST_CASE("wavetable device: Position is per voice: two voices of one lane read two positions, each the kernel's frame pair") {
+TEST_CASE("oscillator wavetable kind: Position is per voice: two voices of one lane read two positions, each the kernel's frame pair") {
 	namespace nx = feathers::mod::noteexpr;
 	Holder h;
 	wtd::Settings s;
@@ -390,7 +390,7 @@ TEST_CASE("wavetable device: Position is per voice: two voices of one lane read 
 	CHECK(maxDiff(kernel(elo, 57.0f), kernel(ehi, 57.0f)) > 0.05);
 }
 
-TEST_CASE("wavetable device: as a PM sender into an Oscillator, and as a receiver, the lane is the kernel's two slots") {
+TEST_CASE("oscillator wavetable kind: as a PM sender into an Oscillator, and as a receiver, the lane is the kernel's two slots") {
 	// SENDER: lane A an Oscillator (a sine) takes PM from lane B, a Wavetable that is silent in the mix.
 	{
 		Holder h;
@@ -442,7 +442,7 @@ TEST_CASE("wavetable device: as a PM sender into an Oscillator, and as a receive
 	}
 }
 
-TEST_CASE("wavetable device: a Wavetable lane can send natively, with and without devices behind it, as an Oscillator's does") {
+TEST_CASE("oscillator wavetable kind: a Wavetable lane can send natively, with and without devices behind it, as an Oscillator's does") {
 	using fr::SendNote;
 	using fr::SendPath;
 	using fr::SendRefusal;
@@ -492,7 +492,7 @@ TEST_CASE("wavetable device: a Wavetable lane can send natively, with and withou
 	}
 }
 
-TEST_CASE("wavetable device: changing the table under a held note jumps to the new table, allocates nothing, and frees nothing") {
+TEST_CASE("oscillator wavetable kind: changing the table under a held note jumps to the new table, allocates nothing, and frees nothing") {
 	Holder h;
 	wtd::Settings s;
 	s.table = 0;
@@ -526,7 +526,7 @@ TEST_CASE("wavetable device: changing the table under a held note jumps to the n
 	CHECK(before0->frames() == 64);
 }
 
-TEST_CASE("wavetable device: a slot's controls are different controls when the table's serial differs") {
+TEST_CASE("oscillator wavetable kind: a slot's controls are different controls when the table's serial differs") {
 	fmx::SlotControls a, b;
 	a.kind = b.kind = fmx::Kind::Table;
 	a.table = b.table = feathers::wavetable::builtinSet(0);
@@ -535,7 +535,7 @@ TEST_CASE("wavetable device: a slot's controls are different controls when the t
 	CHECK(a != b);
 }
 
-TEST_CASE("wavetable device: switched off it is exact silence") {
+TEST_CASE("oscillator wavetable kind: switched off it is exact silence") {
 	Holder h;
 	wtd::Settings s;
 	s.enabled = false;
@@ -574,7 +574,7 @@ double heardHz(const std::vector<float>& x, size_t from) {
 
 } // namespace
 
-TEST_CASE("wavetable device: the harmonic ratio multiplies the frequency: 3/2, 2/3 and 31/17 at C3, measured by zero crossings") {
+TEST_CASE("oscillator wavetable kind: the harmonic ratio multiplies the frequency: 3/2, 2/3 and 31/17 at C3, measured by zero crossings") {
 	const double f0 = hzOf(48.0f);
 	struct Case {
 		int num, den;
@@ -596,7 +596,7 @@ TEST_CASE("wavetable device: the harmonic ratio multiplies the frequency: 3/2, 2
 	}
 }
 
-TEST_CASE("wavetable device: ratio 1/1, and any equal pair, is the plain slot to the bit") {
+TEST_CASE("oscillator wavetable kind: ratio 1/1, and any equal pair, is the plain slot to the bit") {
 	Holder plain;
 	plain.seatWavetable(0, wtd::Settings {});
 	const std::vector<float> base = plain.play(0, 57.0f, kTotal, 64);
@@ -612,7 +612,7 @@ TEST_CASE("wavetable device: ratio 1/1, and any equal pair, is the plain slot to
 	}
 }
 
-TEST_CASE("wavetable device: ratio 8/1 on a high note is the kernel at the multiplied frequency, and its mip is the one for it") {
+TEST_CASE("oscillator wavetable kind: ratio 8/1 on a high note is the kernel at the multiplied frequency, and its mip is the one for it") {
 	const float pitch = 84.0f; // C6, about 1046 Hz; times 8 is about 8.4 kHz
 	Holder h;
 	wtd::Settings s;
@@ -641,7 +641,7 @@ TEST_CASE("wavetable device: ratio 8/1 on a high note is the kernel at the multi
 	CHECK(v.mipForTest(0) > feathers::shapesMipFor(hzOf(pitch), kRate)); // the multiplied frequency needs a duller mip than the note
 }
 
-TEST_CASE("wavetable device: a PM sender at ratio 3/1 modulates its receiver as the kernel's slot at 3 x the pitch does") {
+TEST_CASE("oscillator wavetable kind: a PM sender at ratio 3/1 modulates its receiver as the kernel's slot at 3 x the pitch does") {
 	Holder h;
 	fs::Settings a;
 	a.warp[0] = { 1, 0.3f / fs::kWarpTypes[1].fullScale, fs::kWarpSourceLaneA + 1 };
@@ -677,7 +677,7 @@ TEST_CASE("wavetable device: a PM sender at ratio 3/1 modulates its receiver as 
 	CHECK(maxDiff(kernel(unity, 57.0f), kernel(e, 57.0f)) > 0.05);
 }
 
-TEST_CASE("wavetable device: the stack keys reach the slot as its parts, detune and spread, round-trip through a row clamped, and an old row (none of them) reads Count 1, Detune 10, Spread 0") {
+TEST_CASE("oscillator wavetable kind: the stack keys reach the slot as its parts, detune and spread, round-trip through a row clamped, and an old row (none of them) reads Count 1, Detune 10, Spread 0") {
 	Holder prepared; // the built-in tables are built when a device is prepared
 	prepared.seatWavetable(0, wtd::Settings {});
 	wtd::Settings plain;
@@ -725,7 +725,7 @@ TEST_CASE("wavetable device: the stack keys reach the slot as its parts, detune 
 	}
 }
 
-TEST_CASE("wavetable device: a lane at Count 4 and Detune 30 is the kernel's four-part table slot, and at Count 1 the Detune and Spread leave the sound as it was, to the bit") {
+TEST_CASE("oscillator wavetable kind: a lane at Count 4 and Detune 30 is the kernel's four-part table slot, and at Count 1 the Detune and Spread leave the sound as it was, to the bit") {
 	wtd::Settings four;
 	four.stackCount = 4;
 	four.stackDetune = 30.0f;

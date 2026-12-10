@@ -28,7 +28,6 @@
 #include "dsp/wavetable_builtin.h"
 #include "fx/fmrack/fm_rack_types.h"
 #include "fx/fmsource/fm_source_types.h"
-#include "fx/wavetable/wavetable_types.h"
 #include "fx/wavetable/wavetable_user.h"
 #include "plugin/editor_lanes.h"
 #include "plugin/gui_bridge.h"
@@ -142,9 +141,10 @@ struct Rig {
 	}
 	DeviceInstanceId addWavetable(size_t laneIndex) {
 		rack::RackBridge* b = lane(laneIndex);
-		const DeviceInstanceId id = b->addDevice(fx::wavetable::kTraits.tag);
+		const DeviceInstanceId id = b->addDevice(fx::fmsource::kTraits.tag); // an Oscillator of kind Wavetable
 		REQUIRE(id != kNoInstance);
 		b->setField(id, 0, 1.0f);
+		b->setField(id, static_cast<size_t>(fx::fmsource::Param::Kind), static_cast<float>(fx::fmsource::Kind::Wavetable));
 		b->drain();
 		publish();
 		return id;
@@ -214,7 +214,7 @@ TEST_CASE("wavetable threads: (4) a Poly switch flip that makes the lane's per-v
 	rig.render(8);
 	reset();
 	for (int flip = 0; flip < 3; ++flip) {
-		rig.lane(1)->setField(id, static_cast<size_t>(fx::wavetable::Param::Poly), flip % 2 == 0 ? 0.0f : 1.0f);
+		rig.lane(1)->setField(id, static_cast<size_t>(fx::fmsource::Param::Poly), flip % 2 == 0 ? 0.0f : 1.0f);
 		rig.lane(1)->drain();
 		rig.publish();
 		rig.render(8);
@@ -260,7 +260,7 @@ TEST_CASE("wavetable threads: (5) an imported table posted while blocks run is a
 	lane->removeDevice(lane->deviceAtPosition(0)); // the lane's Oscillator: the Wavetable is its sound-maker
 	lane->drain();
 	const DeviceInstanceId id = rig.addWavetable(1);
-	lane->setField(id, static_cast<size_t>(fx::wavetable::Param::Table), static_cast<float>(fx::wavetable::kImportedTable));
+	lane->setField(id, static_cast<size_t>(fx::fmsource::Param::Table), static_cast<float>(fx::fmsource::kImportedTable));
 	lane->drain();
 	rig.publish();
 	rig.synth.noteOn(0, 57, 57, 1.0);

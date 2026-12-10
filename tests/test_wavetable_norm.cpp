@@ -28,8 +28,7 @@
 #include "dsp/fm_voice.h"
 #include "dsp/wavetable.h"
 #include "dsp/wavetable_builtin.h"
-#include "fx/wavetable/wavetable_types.h"
-#include "fx/wavetable/wavetable_slot.h"
+#include "oscillator_wavetable.h"
 
 #include <algorithm>
 #include <cmath>
@@ -325,7 +324,7 @@ TEST_CASE("frame normalize: an imported-like table with a quiet and a loud frame
 }
 
 TEST_CASE("frame normalize: the device has it on by default, and the slot it makes says so") {
-	namespace wt = feathers::fx::wavetable;
+	namespace wt = feathers::tests::wtd; // the Oscillator at kind Wavetable
 	CHECK(wt::Settings {}.frameNorm);
 	CHECK(wt::kParamDescs[static_cast<size_t>(wt::Param::FrameNorm)].def == 1.0);
 	CHECK(wt::stateOf(wt::Row {}, 0).frameNorm); // a row that does not carry it reads as on

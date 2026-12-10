@@ -449,6 +449,7 @@ struct Road {
 	int bTarget = -1; // the control of lane B's device the Split reaches: a `fx::wavetable::Param` (wavetable B) or an `fx::fmsource::Param` (Oscillator B); -1 its Level
 	float bPosition = 0.0f; // the Wavetable's Position in lane B
 	int bCount = 1; // the Wavetable's stack Count in lane B
+	bool bRemoveFund = false; // the Wavetable's Remove Fundamental switch
 	int bWarpType = 0; // lane B's first warp: an index into the warp table (0: none), at `bWarpAmount`
 	float bWarpAmount = 0.5f;
 	float bSaw = 0.0f; // the pair road's lane B Oscillator's saw share (its sine is the rest)
@@ -625,6 +626,7 @@ Heard throughTheSynth(const Road& road) {
 		laneB->setField(wtId, static_cast<size_t>(fx::wavetable::Param::Level), road.bLevel);
 		laneB->setField(wtId, static_cast<size_t>(fx::wavetable::Param::Position), road.bPosition);
 		laneB->setField(wtId, static_cast<size_t>(fx::wavetable::Param::StackCount), static_cast<float>(road.bCount));
+		laneB->setField(wtId, static_cast<size_t>(fx::wavetable::Param::RemoveFund), road.bRemoveFund ? 1.0f : 0.0f);
 		if (road.bWarpType > 0) {
 			laneB->setField(wtId, static_cast<size_t>(fx::wavetable::Param::Warp1Type), static_cast<float>(road.bWarpType));
 			laneB->setField(wtId, static_cast<size_t>(fx::wavetable::Param::Warp1Amount), road.bWarpAmount);
@@ -3549,4 +3551,18 @@ TEST_CASE("stereo re-render under held notes: a stereo Position route that appea
 			CHECK(drops[k] - drops[k - 1] >= 7); // ten milliseconds is 7.5 calls of 64 samples at 48 kHz
 		}
 	}
+}
+
+TEST_CASE("stereo re-render with the first harmonic removed: a Wavetable with a stereo Position route, Remove Fundamental on and a Fold warp, plays each ear as the render at that ear's Position with the switch on") {
+	const auto [l, r] = earValues(wtDesc(fx::wavetable::Param::Position), 0.5f, 0.3f);
+	const auto build = [](float position, bool routed, float amount) {
+		Road road = positionRoad(routed ? amount : 0.0f, position);
+		road.splitInB = routed;
+		road.bRemoveFund = true;
+		road.bWarpType = warpIndexOf("Fold");
+		road.bWarpAmount = 0.5f;
+		return road;
+	};
+	REQUIRE(warpIndexOf("Fold") > 0);
+	checkEarsByValue("remove fundamental, fold", build(0.5f, true, 0.3f), build(l, false, 0.0f), build(r, false, 0.0f));
 }

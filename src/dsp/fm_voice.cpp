@@ -775,7 +775,7 @@ void Voice::renderSlots(int hi, int lo) {
 				}
 				return false;
 			};
-			const bool rfPlayed = removeFund && (warpActs(to_.warp[si]) || (!steady && warpActs(from_.warp[si])));
+			const bool rfPlayed = removeFund && (warpActs(warpOfEar(to_)) || (!steady && warpActs(warpOfEar(from_)))); // the amounts of the ear being rendered
 			const bool extra = removeFund || normOn;
 			if (!rfPlayed && isTable) {
 				for (RfEstimator& e : rf_[si][static_cast<size_t>(ear)]) {

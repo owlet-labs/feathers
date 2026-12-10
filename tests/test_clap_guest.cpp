@@ -4418,9 +4418,8 @@ struct MainThreadStandIn {
 	MainThreadStandIn& operator=(const MainThreadStandIn&) = delete;
 };
 
-#if defined(__linux__)
 TEST_CASE("a scan opens a plugin file on the main thread, never on its own thread, one file per visit") {
-	// THE RULE: the scan thread walks and decides; a plugin's `dlopen` + `clap_entry.init` (here with Xlib asked for threads and a connection opened) run in `service()`, the main thread's visit.
+	// THE RULE: the scan thread walks and decides; a plugin's `dlopen` + `clap_entry.init` (on Linux with Xlib asked for threads and a connection opened) run in `service()`, the main thread's visit.
 	// A pack of third-party plugins deadlocked the editor's open when their first read ran on the scan thread while the main thread was bringing up the window.
 	Desk desk;
 	const int kFiles = std::getenv("FEATHERS_SCAN_BEAT_FILES") != nullptr ? std::atoi(std::getenv("FEATHERS_SCAN_BEAT_FILES")) : 3; // a number of files to time the beats of, by hand
@@ -4474,10 +4473,9 @@ TEST_CASE("a scan opens a plugin file on the main thread, never on its own threa
 		REQUIRE_MESSAGE(module.open(f, error), error);
 		const auto thread = reinterpret_cast<uint64_t (*)()>(module.symbol("feathers_probe_entry_thread"));
 		REQUIRE(thread != nullptr);
-		CHECK(thread() == static_cast<uint64_t>(::pthread_self())); // the init ran on THIS thread
+		CHECK(thread() == probe::currentThreadToken()); // the init ran on THIS thread
 	}
 }
-#endif
 
 TEST_CASE("the cache is used for an unchanged file and dropped when its mtime changes") {
 	Desk desk;

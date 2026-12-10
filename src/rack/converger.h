@@ -367,6 +367,9 @@ private:
 	/// THE HOST'S CARRIER, as last handed to `provision` — where a running container's handle is filed and
 	/// cleared (rack roadmap §6). Message thread only, like the carrier itself.
 	ContainerBodies* bodies_ = nullptr;
+	/// THE REMEMBERED CARRIER'S TOKEN (`ContainerBodies::life`): the pointer above is read only while its carrier is alive, so a bridge that goes first, or a carrier built again at the same address, is never read through a stale pointer.
+	std::weak_ptr<const char> bodiesLife_;
+	[[nodiscard]] ContainerBodies* liveBodies() const noexcept { return bodies_ != nullptr && !bodiesLife_.expired() ? bodies_ : nullptr; }
 	/// **POSTS HANDED BACK WHOSE INSTANCE AN EDITOR STILL HOLDS** (backlog JX) — forgotten on time, freed
 	/// only once unpinned (`ContainerBodies::pin`). The engine's parking waits the same way (`setReapHold`).
 	/// Message thread only.
@@ -380,7 +383,7 @@ private:
 	}
 	/// Whether the host's carrier pins this storage — the engine's reap hold, and `reap`'s own test.
 	[[nodiscard]] bool pinned(const void* storage) const noexcept {
-		return bodies_ != nullptr && storage != nullptr && bodies_->pinned(storage);
+		return liveBodies() != nullptr && storage != nullptr && liveBodies()->pinned(storage);
 	}
 	/// Free `p` now, or keep it on `pinnedSpent_` while its instance is pinned.
 	void release(Posted* p) noexcept;

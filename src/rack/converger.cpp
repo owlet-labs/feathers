@@ -604,7 +604,7 @@ void Converger::dropPending() noexcept {
 			// because the instance it names is about to be freed.
 			const void* storage = list->provision.storage.get();
 			const device::Descriptor* desc = list->provision.desc;
-			if (bodies_ != nullptr && storage != nullptr && desc != nullptr && bodies_->surfaceOf(id) == storage) {
+			if (liveBodies() != nullptr && storage != nullptr && desc != nullptr && liveBodies()->surfaceOf(id) == storage) {
 				if (desc->bodySaver() != nullptr) {
 					try {
 						std::vector<uint8_t> body;
@@ -612,19 +612,19 @@ void Converger::dropPending() noexcept {
 						// from the stored bytes would bring back what the hand took away. A device that could not say (`bodyOf` false) keeps the stored body; one whose body was
 						// refused has no instance here at all (no handle is filed for it), so its bytes are never touched.
 						if (bodyOf(desc, storage, &body)) {
-							(void)bodies_->refresh(id, std::move(body));
+							(void)liveBodies()->refresh(id, std::move(body));
 						}
 					} catch (...) {
 						// an allocation that failed keeps the stored body: the rebuild is as last loaded
 					}
 				}
-				bodies_->detach(id, storage);
+				liveBodies()->detach(id, storage);
 			}
 			// ITS BLOCKS TOO (backlog NM): what it had published, kept so the rebuild restores it. An instance that never
 			// ran published nothing, and the stored blocks stand.
-			if (bodies_ != nullptr && storage != nullptr && desc != nullptr && desc->state != nullptr) {
+			if (liveBodies() != nullptr && storage != nullptr && desc != nullptr && desc->state != nullptr) {
 				try {
-					(void)refreshBlocks(*desc, storage, bodies_, id, /*onTickOnly=*/false);
+					(void)refreshBlocks(*desc, storage, liveBodies(), id, /*onTickOnly=*/false);
 				} catch (...) {
 					// an allocation that failed keeps the stored blocks
 				}
@@ -769,8 +769,9 @@ void Converger::bringStoreUp(ContainerBodies* carrier, DeviceInstanceId id) noex
 
 size_t Converger::provision(const ChainState& want, ContainerBodies* bodies, uint32_t forPublish) {
 	// THE CARRIER THE LAST PROVISION HAD, when this one is handed none (`Synth::activate`'s own chains): a device it forgets is still brought up to date in that store.
-	ContainerBodies* const carrier = bodies != nullptr ? bodies : bodies_;
+	ContainerBodies* const carrier = bodies != nullptr ? bodies : liveBodies();
 	bodies_ = bodies;
+	bodiesLife_ = bodies != nullptr ? bodies->life() : std::weak_ptr<const char> {};
 	// A LEAF THE STATE NO LONGER WANTS IS WITHDRAWN BEFORE ANYTHING IS REAPED: its instance is still alive here (it is freed only after the audio thread retired it and a block passed, and this is the first visit
 	// after the edit), so its services can still be taken back; a visit later the pointer may be dangling.
 	for (Identity& p : provisioned_) {
@@ -997,8 +998,8 @@ void Converger::reap() noexcept {
 	const auto forget = [this](DeviceInstanceId id) {
 		std::erase_if(provisioned_, [id](const Identity& p) { return p.instanceId == id; });
 		// AND ITS HANDLE, unless the id is running again under a newer instance (replaced under its own id).
-		if (bodies_ != nullptr && engine_.slotOf(id) == RackEngine::kNoSlot) {
-			bodies_->detach(id);
+		if (liveBodies() != nullptr && engine_.slotOf(id) == RackEngine::kNoSlot) {
+			liveBodies()->detach(id);
 		}
 	};
 	// WHAT THE DRAIN REMOVED — see `departed_`. An overflow forgets everything: the rebuilds it causes are
@@ -1060,8 +1061,8 @@ void Converger::reap() noexcept {
 			const DeviceInstanceId id = list->instanceId;
 			const device::Descriptor* desc = list->provision.desc;
 			// THE HANDLE OF AN INSTANCE HANDED BACK UNADOPTED — by pointer, so a newer one filed meanwhile stays.
-			if (bodies_ != nullptr && list->provision.storage != nullptr) {
-				bodies_->detach(id, list->provision.storage.get());
+			if (liveBodies() != nullptr && list->provision.storage != nullptr) {
+				liveBodies()->detach(id, list->provision.storage.get());
 			}
 			std::erase_if(provisioned_,
 			              [id, desc](const Identity& p) { return p.instanceId == id && p.desc == desc; });
@@ -1408,8 +1409,8 @@ void Converger::serviceSites(const ChainState* want) {
 		for (size_t chain = 0; chain < want->chainCount(); ++chain) {
 			for (const DeviceState& row : want->chain(chain)) {
 				const device::Descriptor* desc = wantedAs(row, chain);
-				if (desc == nullptr || row.instanceId == kNoInstance || bodies_ == nullptr
-				    || siteLanesOf(*desc) == device::Traits::SiteLanes::None || !bodies_->has(siteKeyOf(row.instanceId))) {
+				if (desc == nullptr || row.instanceId == kNoInstance || liveBodies() == nullptr
+				    || siteLanesOf(*desc) == device::Traits::SiteLanes::None || !liveBodies()->has(siteKeyOf(row.instanceId))) {
 					continue;
 				}
 				auto held = std::find_if(sites_.begin(), sites_.end(),
@@ -1433,10 +1434,10 @@ void Converger::serviceSites(const ChainState* want) {
 						ops.setHostSlots(fresh.site.get(), makeLink_(linkHost_, row.instanceId));
 					}
 					handSite(fresh, true); // before the body: the devices it builds find the roads there
-					const std::span<const uint8_t> body = bodies_->bodyFor(siteKeyOf(row.instanceId));
+					const std::span<const uint8_t> body = liveBodies()->bodyFor(siteKeyOf(row.instanceId));
 					(void)fresh.site->loadState(body.data(), body.size());
 					// THE RUNNING SITE'S HANDLE, BESIDE ITS BODY — what the host's save and its site editor read.
-					bodies_->attach(siteKeyOf(row.instanceId), fresh.site.get());
+					liveBodies()->attach(siteKeyOf(row.instanceId), fresh.site.get());
 					sites_.push_back(std::move(fresh));
 					held = sites_.end() - 1;
 				}
@@ -1492,7 +1493,7 @@ void Converger::serviceSites(const ChainState* want) {
 		if (held.wanted || !passed || held.inFlight > 0 || pinned(held.site.get())) {
 			return false;
 		}
-		if (bodies_ != nullptr) {
+		if (liveBodies() != nullptr) {
 			// **ITS CONTENTS FILED BACK FIRST, while the entry is still there** — a host that keeps a removed device's
 			// bodies (Feathers' lane, for its undo) then rebuilds the site WITH what it held when the device comes back,
 			// rather than the bytes it was first built from. A host that dropped the entry (`refresh` finds none) loses
@@ -1503,9 +1504,9 @@ void Converger::serviceSites(const ChainState* want) {
 				                             v->insert(v->end(), data, data + n);
 			                             } };
 			if (held.site->saveState(sink)) {
-				(void)bodies_->refresh(siteKeyOf(held.id), std::move(bytes));
+				(void)liveBodies()->refresh(siteKeyOf(held.id), std::move(bytes));
 			}
-			bodies_->detach(siteKeyOf(held.id), held.site.get());
+			liveBodies()->detach(siteKeyOf(held.id), held.site.get());
 		}
 		return true;
 	});

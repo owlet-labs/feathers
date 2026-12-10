@@ -181,7 +181,7 @@ inline constexpr device::ParamDesc kParamDescs[] = {
      .tooltip = "A second shape for warp types that have one."},
     {.key = "wt_remove_fund", .name = "Wavetable Remove Fundamental", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true,
      .unit = device::Unit::Choice, .names = kOffOnNames, .modulatable = true,
-     .tooltip = "Takes the first harmonic out of what the table plays, at every position, so only the overtones are left. A frame that holds only that harmonic (a sine) becomes silent."},
+     .tooltip = "Takes the note's fundamental out of what is played, at every position, so only the overtones are left; with a warp it is the warped sound's fundamental that goes. A frame that holds only that harmonic (a sine) becomes silent. While a warp's Amount is moving it follows about a cycle late."},
     {.key = "wt_frame_norm", .name = "Wavetable Frame Normalize", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true,
      .unit = device::Unit::Choice, .names = kOffOnNames, .modulatable = true,
      .tooltip = "Brings each frame of the table to the table's typical loudness, so sweeping Position does not swing the level (a frame is never boosted past full scale, and a nearly silent frame stays quiet). Off plays the table as it was made."},

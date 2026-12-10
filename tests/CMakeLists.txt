@@ -478,6 +478,19 @@ target_include_directories(test_wavetable_norm PRIVATE ${CMAKE_SOURCE_DIR}/libs/
 target_compile_options(test_wavetable_norm PRIVATE ${FEATHERS_FP_EXACT})
 add_test(NAME wavetable-norm COMMAND test_wavetable_norm)
 
+# REMOVE FUNDAMENTAL AFTER THE WARP, a model on the real pieces (prints through MESSAGE).
+add_executable(test_wavetable_rf_model test_wavetable_rf_model.cpp)
+target_link_libraries(test_wavetable_rf_model PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(test_wavetable_rf_model PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME wavetable-rf-model COMMAND test_wavetable_rf_model)
+
+# REMOVE FUNDAMENTAL, the played-sample estimator through the kernel.
+add_executable(test_wavetable_played test_wavetable_played.cpp)
+target_link_libraries(test_wavetable_played PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(test_wavetable_played PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+target_compile_options(test_wavetable_played PRIVATE ${FEATHERS_FP_EXACT})
+add_test(NAME wavetable-played COMMAND test_wavetable_played)
+
 add_executable(test_wavetable_device test_wavetable_device.cpp)
 target_link_libraries(test_wavetable_device PRIVATE feathers-fx-sklitter feathers-fx feathers-rack feathers-warnings)
 target_include_directories(test_wavetable_device PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)
@@ -501,6 +514,11 @@ add_test(NAME wavetable-threads COMMAND test_wavetable_threads)
 add_executable(bench_wavetable_fund bench_wavetable_fund.cpp)
 target_link_libraries(bench_wavetable_fund PRIVATE feathers-dsp feathers-warnings)
 target_include_directories(bench_wavetable_fund PRIVATE ${CMAKE_SOURCE_DIR}/src)
+
+# THE COST OF REMOVE FUNDAMENTAL on a Table slot, with and without a warp (run by hand, pinned to one core).
+add_executable(bench_wavetable_played bench_wavetable_played.cpp)
+target_link_libraries(bench_wavetable_played PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(bench_wavetable_played PRIVATE ${CMAKE_SOURCE_DIR}/src)
 
 # THE FM VOICE'S COST per slot (run by hand on a quiet host; prints a median per configuration).
 add_executable(bench_fm_voice bench_fm_voice.cpp)

@@ -322,6 +322,22 @@ private:
 	/// THE SAME PER PART for a stacked slot: each part runs behind by one inner sample on its own (its edges are its own).
 	std::array<std::array<std::array<float, kMaxParts>, 2>, kSlots> edgePendP_ {};
 	std::array<std::array<std::array<bool, kMaxParts>, 2>, kSlots> edgeValidP_ {};
+	/// **THE PLAYED-SAMPLE FUNDAMENTAL ESTIMATOR** (Remove Fundamental on a Table slot with a warp that acts): per slot, ear and part, the running sums of the played sample against the master phase's cosine and sine over
+	/// the cycle in progress, the last few cycles' sums, and the estimate in force (what is subtracted). The estimate takes as many cycles back as about 1024 inner samples are (one below about 190 Hz, up to
+	/// eight); the first cycles use a seed (one 64-point projection of the slot's own read). All doubles, plain memory, reset at a note's start.
+	static constexpr int kRfRing = 8;
+	struct RfEstimator {
+		double sa = 0.0, sb = 0.0;             ///< sums over the cycle in progress
+		double n = 0.0;                        ///< its samples
+		double curA = 0.0, curB = 0.0;         ///< the estimate in force: subtracted as curA cos + curB sin at the master phase
+		double lastP = 0.0;                    ///< the master phase of the last sample, to see the wrap
+		double pendP = 0.0;                    ///< the master phase of the sample an edge slot holds back
+		std::array<double, kRfRing> ringA {}, ringB {}, ringN {};
+		int head = 0, count = 0;
+		bool seeded = false, started = false, haveLast = false;
+		uint64_t key = 0;                      ///< the table's build serial the seed was taken for
+	};
+	std::array<std::array<std::array<RfEstimator, kMaxParts>, 2>, kSlots> rf_ {};
 	bool edgeStep_ = true;
 	std::array<float, kSlots> extLast_ {}; // the last inner sample of each external signal, so the slope is measured across calls
 	std::array<float, kSlots> extWindowMax_ {}; // the largest step so far in the window under way

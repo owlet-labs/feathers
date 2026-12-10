@@ -29,7 +29,11 @@
 #include "dsp/wavetable.h"
 #include "dsp/wavetable_builtin.h"
 
+#include "platform_pin.h"
+
 #include <algorithm>
+#include <cstdint>
+#include <cstring>
 #include <cmath>
 #include <vector>
 
@@ -66,8 +70,6 @@ std::vector<float> render(const Patch& p) {
 		a.level = 1.0f;
 		a.removeFundamental = p.remove;
 		if (p.warpAndFm) {
-			a.warp[0] = { fmwarp::PhaseWarp::Bend, 0.4f, 0.0f };
-			a.warp[1] = { fmwarp::PhaseWarp::SyncWindow, 0.6f, 0.0f }; // this one scales what is read (a gain below one), which the subtraction must come before
 			fmx::SlotControls& b = c.slot[1]; // a modulator: a sine at twice the note, not heard, routed into A as FM
 			b.kind = fmx::Kind::Basic;
 			b.shapes = { 1.0f, 0.0f, 0.0f, 0.0f };
@@ -209,7 +211,7 @@ TEST_CASE("remove fundamental: harmonic 1 is at the floor and the overtones are 
 	MESSAGE("still: worst harmonic 1 with the switch on " << worstFloorDb << " dB re its level with it off, worst overtone change " << worstOvertone << "; moving: worst sample difference from the zeroed table " << worstMoving);
 }
 
-TEST_CASE("remove fundamental: under a phase warp and routed FM the render is that of the same patch on a table whose fundamental was zeroed at build") {
+TEST_CASE("remove fundamental: with no warp that acts, under routed FM, the render is that of the same patch on a table whose fundamental was zeroed at build (with a warp, the fundamental of what is played is taken out: test_wavetable_played)") {
 	wavetable::ensureBuiltins();
 	warmShapeTables();
 	const std::vector<float> synth = syntheticSource(4);
@@ -286,3 +288,36 @@ TEST_CASE("remove fundamental: a frame holding only the first harmonic becomes s
 		CHECK(amplitudeAt(mid, hz) < 1.0e-5);
 	}
 }
+
+#if FEATHERS_PINNED_PLATFORM
+namespace {
+constexpr uint64_t kNoWarpDigest = 15152559683071782841ull; // taken before the played-sample estimator existed: a slot with no acting warp keeps the per-mip method to the bit
+}
+
+TEST_CASE("remove fundamental: a slot with no warp that acts renders the same bits it rendered before the estimator existed (pinned)") {
+	wavetable::ensureBuiltins();
+	warmShapeTables();
+	uint64_t h = 1469598103934665603ull;
+	for (const int t : { 0, 4, 12 }) {
+		for (const double hz : { 480.0, 5000.0 }) {
+			for (const bool moving : { false, true }) {
+				Patch p;
+				p.set = wavetable::builtinSet(t);
+				p.hz = hz;
+				p.remove = true;
+				p.posFrom = 0.2f;
+				p.posTo = moving ? 0.7f : 0.2f;
+				for (const float v : render(p)) {
+					uint32_t b;
+					std::memcpy(&b, &v, 4);
+					for (int i = 0; i < 4; ++i) {
+						h = (h ^ ((b >> (8 * i)) & 0xFFu)) * 1099511628211ull;
+					}
+				}
+			}
+		}
+	}
+	MESSAGE("no-warp remove fundamental digest " << h);
+	CHECK(h == kNoWarpDigest);
+}
+#endif

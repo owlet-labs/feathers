@@ -1401,6 +1401,10 @@ TEST_CASE("EVERY device with a NOTE road: fields and notes may arrive in either 
 			// shape nothing. The noise sounds every sample, so the corner the note moves is heard.
 			row.field[static_cast<size_t>(fx::noise::Param::Source)] = static_cast<float>(fx::noise::Source::Noise);
 		}
+		if (device::sameTag(desc->traits.tag, fx::fmsource::kTraits.tag)) {
+			// **AND THE OSCILLATOR'S TABLE BACK ON A BUILT-IN** (Kind at its ceiling is Wavetable, and Table at its ceiling is "Imported": silence until a table is imported).
+			row.field[static_cast<size_t>(fx::fmsource::Param::Table)] = 0.0f;
+		}
 		if (device::sameTag(desc->traits.tag, fx::wavetable::kTraits.tag)) {
 			// **AND THE WAVETABLE BACK ON A BUILT-IN TABLE.** Every switch at its ceiling puts its Table on "Imported", which is silence until a table is imported, so the
 			// note (the oscillator's pitch) would shape nothing for a reason that is not the road.

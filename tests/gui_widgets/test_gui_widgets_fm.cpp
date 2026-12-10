@@ -530,7 +530,7 @@ TEST_CASE("fm stage: the four pitch boxes of the card: Oct and Semi snap to whol
 	for (int i = 0; i < 4; ++i) {
 		CHECK(boxes[i]->height() == doctest::Approx(feathers::ui::FmSourceCard::kBoxHeight));
 		CHECK(boxes[i]->width() >= 50.0f);
-		CHECK(boxes[i]->bounds().right() <= card->warpCellForTest(0)->x() + 0.5f);
+		CHECK(boxes[i]->bounds().bottom() <= card->warpCellForTest(0)->y() + 0.5f); // the warps stand under the pitch rows, as in the rack
 	}
 	CHECK(boxes[3]->bounds().bottom() <= card->height());
 	// A DRAG UP on each: the whole-number boxes land on whole numbers, the continuous ones need not.
@@ -1025,7 +1025,7 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 		float position = 0.4f;
 	};
 	const int imported = feathers::fx::fmsource::kImportedTable;
-	const std::array<Shot, 13> shots { {
+	const std::array<Shot, 14> shots { {
 	    { "fm_stage_table", 866, 534, 0, { 1, 1, 2, 3 }, 0, 5 },
 	    { "fm_stage_table_narrow", 375, 538, 0, { 1, 1, 2, 3 }, 0, 5 },
 	    { "fm_stage_table_shapes", 866, 534, 0, { 1, 1, 2, 3 }, 0, 0, 0.55f },
@@ -1035,6 +1035,7 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 	    { "fm_stage_mod", 866, 534, 0, { 1, 1, 2, 3 }, 1 },
 	    { "fm_stage_armed", 866, 534, 0, { 1, 1, 2, 3 }, 2 },
 	    { "fm_stage", 866, 534, 0, { 1, 1, 2, 3 } },
+	    { "fm_stage_two", 866, 534, 0, { 1, 1, 2, 3 } }, // two cards in lane A: the Oscillator, then an EQ
 	    { "fm_stage_c", 866, 534, 2, { 1, 1, 2, 3 } },
 	    { "fm_stage_narrow", 375, 538, 0, { 1, 1, 2, 3 } },
 	    { "fm_stage_narrow_d", 375, 538, 3, { 1, 1, 2, 3 } },
@@ -1078,6 +1079,11 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 			head.setKind(i, s.kind[i]);
 		}
 		stage.update();
+		if (std::string(s.name) == "fm_stage_two") {
+			REQUIRE(head.lane(0)->addDevice(feathers::fx::eq::kTraits.tag) != kNoInstance);
+			head.lane(0)->drain();
+			stage.update();
+		}
 		DeviceInstanceId tableId = kNoInstance;
 		if (s.table >= 0) {
 			head.setKind(0, 4); // the Oscillator's Wavetable kind

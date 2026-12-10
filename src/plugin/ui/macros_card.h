@@ -131,6 +131,8 @@ public:
 	/// THIS CARD'S CAPTION OF SLOT n — the short one, or the whole name where the slot has a full column to itself.
 	[[nodiscard]] std::string captionOf(size_t n) const;
 
+	/// WHAT SLOT n's KNOB WAS LAST DRAWN FOR (the value `updateContent` saw), so a case can assert the value the glass shows rather than infer it from a render. Negative before the first poll.
+	[[nodiscard]] float drawnValueForTest(size_t n) const { return n < drawnValue_.size() ? drawnValue_[n] : -1.0f; }
 	[[nodiscard]] MacroSlot& slot(size_t n) const { return *slots_[n]; }
 	/// THE VIEW SLOT n's CONTROLS ARE BUILT ON — `Macro n` through `Bipolar n`.
 	[[nodiscard]] BipolarMacro& view(size_t n) const { return *views_[n]; }

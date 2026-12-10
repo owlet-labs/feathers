@@ -19,6 +19,7 @@
 #include "doctest.h"
 
 #include "fx/owltt/owltt_types.h"
+#include "fx/conv/ir_ref.h"
 #include "fx/featherverb/featherverb_types.h"
 #include "fx/filter/filter_types.h"
 #include "mod/dahdsr/dahdsr_types.h"
@@ -36,6 +37,9 @@
 #include <span>
 #include <string>
 #include <cmath>
+#include <cstddef>
+#include <memory>
+#include <new>
 #include <vector>
 
 // THE DESIRED-STATE PROTOCOL, ASKED OF A BARE ENGINE — no Feathers, no bridge. Desired state, in
@@ -885,4 +889,43 @@ TEST_CASE("backlog TM: a body refused over a device already running under that i
 		r.apply(s, &bodies);
 	}
 	CHECK(r.storageOf(21) != nullptr);
+}
+
+TEST_CASE("a converger that remembers a carrier never reads it once it is gone, nor a new carrier built at its address (the carrier is the bridge's, and dies first)") {
+	// THE CARRIER IS THE OWNER'S: a bridge's `ContainerBodies` goes with the bridge, which may go before the engine it provisioned. The converger remembers the pointer it was last given; it reads through it only while the
+	// carrier's token lives. Built in a buffer so a carrier can be destroyed and another made at the SAME address, which an address-only check cannot tell from the first.
+	alignas(ContainerBodies) std::byte buffer[sizeof(ContainerBodies)];
+	const char* const verb = fx::featherverb::kTraits.tag;
+	Rig rig;
+	ChainState s(4, 2);
+	seat(s, 0, verb, 7, 0.0f);
+	auto* first = new (buffer) ContainerBodies();
+	REQUIRE(first->store(7, nullptr, 0)); // the device has an entry (an empty body is its own start)
+	rig.converger.provision(s, first, 0); // built and posted, not adopted: its handle is filed
+	void* const surface = first->surfaceOf(7);
+	REQUIRE(surface != nullptr);
+	first->~ContainerBodies(); // THE OWNER DIES, the converger still remembering it
+	auto* second = new (buffer) ContainerBodies(); // AND A NEW ONE IS MADE AT THE SAME ADDRESS, with its own entry for the id and a handle that equals the posted instance's
+	REQUIRE(static_cast<void*>(second) == static_cast<void*>(first));
+	feathers::fx::conv::IrRef ref; // a body the device takes, and one the running instance would not write back
+	ref.shape.begin = 0.125f;
+	const std::vector<uint8_t> mine = feathers::fx::conv::encodeIrRef(ref);
+	REQUIRE_FALSE(mine.empty());
+	REQUIRE(second->store(7, mine.data(), mine.size()));
+	second->attach(7, surface);
+	// THE RESTART THROWS THE UNADOPTED INSTANCE AWAY: it would refresh and detach in the carrier it remembers, which is a stranger's now.
+	rig.converger.dropPending();
+	const std::span<const uint8_t> body = second->bodyFor(7);
+	CHECK(std::vector<uint8_t>(body.begin(), body.end()) == mine);
+	CHECK(second->surfaceOf(7) == surface);
+	// AND A PROVISION HANDED THE NEW CARRIER IS READ AS A NEW ONE: the state is built again from the entry it holds.
+	rig.converger.provision(s, second, 0);
+	CHECK(second->surfaceOf(7) != nullptr);
+	second->~ContainerBodies();
+	// THE CARRIER GONE FOR GOOD (no new one): every road that remembered it is a no-op, and the engine still converges.
+	rig.converger.dropPending();
+	rig.converger.provision(s, nullptr, 0);
+	rig.converger.converge(s, 0);
+	rig.converger.reap();
+	CHECK(rig.storageOf(7) != nullptr);
 }

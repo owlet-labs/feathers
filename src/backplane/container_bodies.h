@@ -23,6 +23,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <utility>
@@ -94,6 +95,11 @@ inline constexpr DeviceInstanceId kSiteKeyBit = DeviceInstanceId { 1 } << 31;
 /// A loader fills it; a provisioner drains it. It owns every byte it hands out.
 class ContainerBodies {
 public:
+	/// **A TOKEN THAT DIES WITH THIS OBJECT AND WITH NOTHING ELSE**: a holder of a raw pointer to a carrier (the converger remembers the one it was last given) keeps a weak copy and reads through
+	/// the pointer only while it is alive. A carrier assigned over (a state load puts a fresh one in the bridge's own) keeps its token, so the same object stays the same carrier; one destroyed, and a
+	/// new one built at the same address, are two tokens: an address is not an identity.
+	[[nodiscard]] std::weak_ptr<const char> life() const noexcept { return life_.token; }
+
 	/// TAKE A BODY. Copies, because the bytes it is given belong to a stream buffer that will not
 	/// outlive the read.
 	///
@@ -490,6 +496,17 @@ public:
 	}
 
 private:
+	/// ONE TOKEN PER OBJECT: copying or moving or assigning over a carrier gives it a token of its own and never the other's, whatever the contents do.
+	struct Life {
+		std::shared_ptr<const char> token = std::make_shared<const char>(0);
+		Life() = default;
+		Life(const Life&) : Life() {}
+		Life(Life&&) noexcept : Life() {}
+		Life& operator=(const Life&) noexcept { return *this; }
+		Life& operator=(Life&&) noexcept { return *this; }
+	};
+	Life life_;
+
 	/// MESSAGE THREAD in every caller, and atomic anyway: two plugin instances in one host process
 	/// share this counter, and a body's generation must be unique across both of them or a copy of
 	/// one could shadow the other's.

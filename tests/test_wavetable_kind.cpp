@@ -34,7 +34,10 @@
 #include "plugin/editor_lanes.h"
 #include "plugin/gui_bridge.h"
 #include "plugin/synth.h"
+#include "plugin/device_registry.h"
 #include "rack/inner_chain.h"
+#include "rack/rack_axes.h"
+#include "rack/rack_engine.h"
 #include "rack/rack_bridge.h"
 #include "rack/rack_state.h"
 
@@ -874,4 +877,42 @@ TEST_CASE("wavetable kind: a patch that holds the removed Wavetable device loads
 		top = std::max(top, static_cast<double>(std::fabs(v)));
 	}
 	CHECK(top > 0.01);
+}
+
+TEST_CASE("wavetable kind: the removed device inside an FM rack body is kept in its place and its note is latched in the lane's bridge, with the text a top-level unknown device gets (and no FM surface takes it)") {
+	std::vector<uint8_t> old(std::begin(kOldWavetablePatch), std::end(kOldWavetablePatch));
+	Holder h;
+	(void)h.load(old);
+	// THE LANE HOLDS THE DEVICE IN ITS PLACE (its bytes carried), with nothing running there.
+	rack::RackBridge* lane = fr::laneOf(h.storage, 0)->bridge();
+	REQUIRE(lane != nullptr);
+	CHECK(lane->chainLength() == 1);
+	// THE NOTE IS FILED: `RackBridge::loadPatch` latches its report in the bridge that loaded (`noteLoadReport`), which is the nested lane's own; a chain's expanded panel takes it when it opens (`ChainExpanded`).
+	size_t unknown = 0;
+	std::string nested;
+	for (size_t i = 0; i < 4; ++i) {
+		const rack::LoadReport report = fr::laneOf(h.storage, i)->bridge()->takeLoadReport();
+		unknown += report.countOf(rack::LoadReport::Kind::DeviceUnknown);
+		if (report.countOf(rack::LoadReport::Kind::DeviceUnknown) != 0) {
+			nested = rack::loadReportLine(report, "");
+		}
+	}
+	CHECK(unknown == 1);
+	// THE CONTRAST: the same device as a TOP-LEVEL device is reported with the same words, which the plugin's editor says on load.
+	rack::RackPatch patch;
+	patch.present = true;
+	rack::RackPatch::Device d;
+	d.chain = 0;
+	const char* tag = "wavetabl"; // the removed device's tag as the fixture spells it (the tag field holds eight characters)
+	std::memcpy(d.tag.data(), tag, std::strlen(tag));
+	d.instanceId = 9;
+	patch.device.push_back(d);
+	rack::RackEngine engine { rack::kRackAxes, hostCatalogue() };
+	rack::RackBridge top { engine };
+	engine.prepare(48000.0, 4096);
+	top.prepare(48000.0, 4096);
+	const rack::LoadReport report = top.loadPatch(patch);
+	REQUIRE(report.countOf(rack::LoadReport::Kind::DeviceUnknown) == 1);
+	CHECK(rack::loadReportLine(report, "") == "Loaded with changes: 'wavetabl' is not a device this build has (kept in its place)");
+	CHECK(nested == rack::loadReportLine(report, ""));
 }

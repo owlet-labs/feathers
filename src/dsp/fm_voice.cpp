@@ -15,6 +15,7 @@
  * If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "dsp/compiler_attrs.h"
 #include "dsp/fm_voice.h"
 
 #include "dsp/fm_carrier.h"
@@ -799,7 +800,7 @@ void Voice::renderSlots(int hi, int lo) {
 			[[maybe_unused]] const auto partInc = [&](const SlotLive& sl, const Live& l) -> uint64_t {
 				return steady ? partIncSteady[static_cast<size_t>(curPart)] : fixedStep(noteHz_ * static_cast<double>(sl.ratio) * partDetuneRatio(curPart, partsN, l.part[si].detune) * innerHz);
 			};
-			const auto runSlot = [&](auto modeTag, auto extraTag, auto partTag, auto leanTag, uint64_t ph) __attribute__((always_inline)) -> uint64_t { // the slot's phase goes in and comes out by value, so it can live in a register for the whole loop
+			const auto runSlot = [&](auto modeTag, auto extraTag, auto partTag, auto leanTag, uint64_t ph) FEATHERS_LAMBDA_ALWAYS_INLINE -> uint64_t { // the slot's phase goes in and comes out by value, so it can live in a register for the whole loop
 			constexpr bool kPart = decltype(partTag)::value; // one part of a stacked slot: its output goes to `partOut`, not to the mix
 			constexpr int kMode = decltype(modeTag)::value; // 0: no phase warp, 1: phase warps, 2: phase warps and an edge warp
 			constexpr bool kWarp = kMode >= 1;
@@ -1172,7 +1173,7 @@ void Voice::renderSlots(int hi, int lo) {
 			// A STACKED SLOT (count above 1, any kind but Noise, with any warp or table extra) plays each part through the slot loop itself, in its own pass (`runSlot` with the part tag: the part's own phase, its own detuned
 			// step, its own edge state, its output into `partOut`), and sums the passes here: so everything a lone slot does, a part does, and a count of 1 never comes through this lambda.
 			const bool stacked = partsN > 1 && kind[si] != Kind::Noise;
-			const auto runParts = [&](auto modeTag, auto extraTag, auto leanTag) __attribute__((always_inline)) {
+			const auto runParts = [&](auto modeTag, auto extraTag, auto leanTag) FEATHERS_LAMBDA_ALWAYS_INLINE {
 				constexpr bool kEarCapableP = decltype(leanTag)::value == 0;
 				std::array<uint64_t, kMaxParts> pph {};
 				pph[0] = ph;
@@ -1256,10 +1257,10 @@ void Voice::renderSlots(int hi, int lo) {
 			// Removing the fundamental or levelling the frames is a second axis of the same choice: the slot's own instantiation, so a slot with neither runs the loop it always ran.
 			// EACH INSTANTIATION IN ITS OWN FUNCTION: the plain loop (the one almost every slot runs) is a small function of its own, so its per-sample reads stay inlined and its state in registers; the warped, edge,
 			// table-extra and stacked loops are functions of their own beside it. The per-ear, split and staged roads all reach them from here: there is one copy of each loop.
-			const auto callSlot = [&](auto modeTag, auto extraTag, auto leanTag, uint64_t ph0) __attribute__((noinline)) -> uint64_t {
+			const auto callSlot = [&](auto modeTag, auto extraTag, auto leanTag, uint64_t ph0) FEATHERS_LAMBDA_NOINLINE -> uint64_t {
 				return runSlot(modeTag, extraTag, std::false_type {}, leanTag, ph0);
 			};
-			const auto callParts = [&](auto modeTag, auto extraTag, auto leanTag) __attribute__((noinline)) {
+			const auto callParts = [&](auto modeTag, auto extraTag, auto leanTag) FEATHERS_LAMBDA_NOINLINE {
 				runParts(modeTag, extraTag, leanTag);
 			};
 			const auto runMode = [&](auto modeTag) {

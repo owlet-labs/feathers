@@ -214,6 +214,24 @@ TEST_CASE("wavetable: a source whose peak exceeds one is scaled down as a whole,
 	CHECK_FALSE(TableSet::build(ok.data(), 1)->scaledDown());
 }
 
+TEST_CASE("wavetable: an imported table is not peak-normalised: a source under full scale keeps its samples, whatever the built-ins do") {
+	// THE BUILT-INS ARE ONE SCALE EACH, loudest sample at full scale; an import is the user's own level, scaled down only when it is over one.
+	const std::vector<float> src = sineFrame(0.5);
+	const auto t = TableSet::build(src.data(), 1);
+	REQUIRE(t != nullptr);
+	CHECK(t->scale() == 1.0f);
+	double peak = 0.0, worst = 0.0;
+	for (int n = 0; n < TableSet::mipLength(0); ++n) {
+		peak = std::max(peak, std::fabs(static_cast<double>(t->row(0, 0)[n])));
+	}
+	CHECK(std::fabs(peak - 0.5) < 1e-4);
+	const int step = TableSet::mipLength(0) / TableSet::kSourceLength;
+	for (int n = 0; n < TableSet::kSourceLength; ++n) {
+		worst = std::max(worst, std::fabs(static_cast<double>(t->row(0, 0)[n * step]) - static_cast<double>(src[static_cast<size_t>(n)])));
+	}
+	CHECK(worst < 1e-5);
+}
+
 TEST_CASE("wavetable: two builds carry different, rising serials") {
 	const std::vector<float> src = noiseFrames(1, 3);
 	const auto a = TableSet::build(src.data(), 1);
@@ -541,6 +559,7 @@ TEST_CASE("built-in tables: sixteen, 64 frames each, band-limited to 1023 partia
 		}
 		CHECK(rowPeak <= static_cast<double>(wt::kBuiltinPeak) + 1e-6);
 		CHECK(rowPeak == doctest::Approx(wt::kBuiltinPeak).epsilon(1e-5));
+		CHECK(rowPeak == doctest::Approx(1.0).epsilon(1e-5)); // full scale, stated here as a number: the loudest frame of the table peaks at 0 dBFS
 		// NO HARMONIC ABOVE 1023: the source's Nyquist bin and the bins of the 4096-point row above 1024 are empty.
 		for (int f : { 0, 31, 63 }) {
 			const float* row = set->row(f, 0);
@@ -595,10 +614,11 @@ TEST_CASE("built-in tables: the registry builds the sixteen once and hands out t
 #if FEATHERS_PINNED_PLATFORM
 TEST_CASE("built-in tables: the sixteen tables' bits are pinned on the platform that pins bits") {
 	// FNV-1a over the bit patterns of every source frame (the generators' output) and of mips 0 and 5 of every frame (the builder's): a change to either moves it.
-	// SIX OF THE SIXTEEN PINS MOVED when the whole-table scale began to use the peak of the rows as played (mip 0) and not the peak of the source frames: the old pins held tables a hair off 0.9 (Sub to Air as much
+	// ALL SIXTEEN MOVED when the whole-table scale went from 0.9 to full scale (the rows' peak is 1.0, the sources' too). The values beside them (the peak, and the restated rows) are in the cases above.
+	// (Earlier: SIX OF THE SIXTEEN PINS MOVED when the whole-table scale began to use the peak of the rows as played (mip 0) and not the peak of the source frames: the old pins held tables a hair off 0.9 (Sub to Air as much
 	// as 8% over). The ten whose rows already peaked at 0.9 to the bit are unchanged.
-	constexpr uint64_t kPin[16] = { 8332990831128975128ull, 17095294504501164644ull, 13765199582705772269ull, 14132524258309291273ull, 1061882064229382803ull, 732738236615057599ull, 6035016354411790982ull, 2839591156217669347ull,
-	                              15306740286158655836ull, 5714339247478034304ull, 18098803554280002458ull, 7784720145820390643ull, 1044609655088240973ull, 8318007497652063652ull, 12237795522519530156ull, 18306420667278219940ull };
+	constexpr uint64_t kPin[16] = { 15745711644866198843ull, 441269585420096985ull, 14580696471803218524ull, 5768945943028323961ull, 7696619752530205242ull, 16747188384430750559ull, 8906936696456121994ull, 13176385799081260973ull,
+	                              15005625555619628726ull, 12098230432783150183ull, 11099093182478995773ull, 283357374191555375ull, 7274913308502039094ull, 3038879168070541876ull, 2937648191917432081ull, 9312817714571683677ull };
 	for (int tb = 0; tb < wt::kBuiltinCount; ++tb) {
 		uint64_t h = 1469598103934665603ull;
 		const auto mix = [&h](float v) {

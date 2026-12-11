@@ -291,7 +291,7 @@ TEST_CASE("remove fundamental: a frame holding only the first harmonic becomes s
 
 #if FEATHERS_PINNED_PLATFORM
 namespace {
-constexpr uint64_t kNoWarpDigest = 15152559683071782841ull; // taken before the played-sample estimator existed: a slot with no acting warp keeps the per-mip method to the bit
+constexpr uint64_t kNoWarpDigest = 18190132046042265645ull; // a slot with no acting warp keeps the per-mip method to the bit; first taken before the played-sample estimator existed, re-taken when the built-ins went to full scale (the value check below ties it to the old bits at 0.9)
 }
 
 TEST_CASE("remove fundamental: a slot with no warp that acts renders the same bits it rendered before the estimator existed (pinned)") {
@@ -319,5 +319,34 @@ TEST_CASE("remove fundamental: a slot with no warp that acts renders the same bi
 	}
 	MESSAGE("no-warp remove fundamental digest " << h);
 	CHECK(h == kNoWarpDigest);
+	// THE VALUE BESIDE THE PIN: the built-ins are one scale, and the digest moved when that went from 0.9 to full scale. The same table built at 0.9 renders the same signal at 0.9 of the level (the method is linear in the table), so the pinned bits are the method's as before, scaled.
+	for (const int t : { 0, 4, 12 }) {
+		std::vector<float> src = wavetable::builtinSource(t);
+		for (float& v : src) {
+			v *= 0.9f / wavetable::kBuiltinPeak;
+		}
+		const std::shared_ptr<const TableSet> old = TableSet::build(src.data(), wavetable::kBuiltinFrames, 0.9f);
+		REQUIRE(old != nullptr);
+		for (const double hz : { 480.0, 5000.0 }) {
+			Patch p;
+			p.set = wavetable::builtinSet(t);
+			p.hz = hz;
+			p.remove = true;
+			p.posFrom = 0.2f;
+			p.posTo = 0.7f;
+			const std::vector<float> now = render(p);
+			p.set = old.get();
+			const std::vector<float> then = render(p);
+			REQUIRE(now.size() == then.size());
+			double worst = 0.0, peak = 0.0;
+			for (size_t i = 0; i < now.size(); ++i) {
+				worst = std::max(worst, std::fabs(static_cast<double>(now[i]) * 0.9 - static_cast<double>(then[i])));
+				peak = std::max(peak, std::fabs(static_cast<double>(now[i])));
+			}
+			INFO("table ", t, " at ", hz, " Hz");
+			CHECK(peak > 0.05); // not vacuous: something was rendered
+			CHECK(worst < 2.0e-4);
+		}
+	}
 }
 #endif

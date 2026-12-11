@@ -586,17 +586,17 @@ struct Pin {
 	uint64_t holder, synth;
 };
 constexpr Pin kPins[] = {
-	{ 10989482516088525071ull, 18324383821960069095ull }, // built-in 0, static Position
-	{ 13158752641049178747ull, 15274917812540815371ull }, // built-in 5
-	{ 17163217872422080267ull, 8199357575036974695ull },  // built-in 9
+	{ 6739719442583760927ull, 12063303663320847391ull }, // built-in 0, static Position
+	{ 6115437498706827395ull, 11442489370681385215ull }, // built-in 5
+	{ 5330402179195637551ull, 2880430386632060579ull },  // built-in 9
 	{ 10148052708897125635ull, 15060293158691734703ull }, // imported
-	{ 17943064387648021659ull, 10093620812313324503ull }, // Position ramping
-	{ 4790790124787381295ull, 4374750363092271175ull },   // Remove Fundamental on, Frame Normalize off
-	{ 14479634232841836251ull, 10159527124403754107ull }, // Frame Normalize on
-	{ 16800947295244422635ull, 4131318804699440567ull },  // Fold warp and Remove Fundamental
-	{ 419273888735027688ull, 5478476164857704994ull },    // stack of 3 with Spread
-	{ 0, 6018553744975655492ull },                        // stereo Position route
-	{ 11484814310439971191ull, 1122588368540065931ull },  // ratio 3/2
+	{ 4103662509569491715ull, 2053881884190555235ull }, // Position ramping
+	{ 2077024946356414923ull, 8113586900459736891ull },   // Remove Fundamental on, Frame Normalize off
+	{ 4698981293450450475ull, 370218183954927411ull }, // Frame Normalize on
+	{ 11021687754920085323ull, 5236513152186907311ull },  // Fold warp and Remove Fundamental
+	{ 757347341204765984ull, 14237660301775424229ull },    // stack of 3 with Spread
+	{ 0, 4365006551129995287ull },                        // stereo Position route
+	{ 16680953914332617895ull, 13663010805155822531ull },  // ratio 3/2
 };
 
 TEST_CASE("wavetable kind: through the FM rack's holder an Oscillator of kind Wavetable renders the kernel's table slot, and what the separate device rendered, for every configuration") {

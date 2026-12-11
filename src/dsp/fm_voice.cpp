@@ -391,7 +391,8 @@ bool Voice::beginCall(float* left, float* right, int n, bool stereo, bool split)
 		for (int host = 0; host < n; ++host) {
 			const Live& l = at(host);
 			trace_->push_back(probe_ == Probe::RouteFm ? l.route[i].fm : probe_ == Probe::RouteAm ? l.route[i].am : probe_ == Probe::RouteRing ? l.route[i].ring
-			                  : probe_ == Probe::Master ? l.master : probe_ == Probe::Width ? l.width : probe_ == Probe::Level ? l.s[i].level : probe_ == Probe::Ratio ? l.s[i].ratio : probe_ == Probe::Position ? l.s[i].position : l.s[i].w.saw);
+			                  : probe_ == Probe::Master ? l.master : probe_ == Probe::Width ? l.width : probe_ == Probe::Level ? l.s[i].level : probe_ == Probe::Ratio ? l.s[i].ratio : probe_ == Probe::Position ? l.s[i].position
+			                  : probe_ == Probe::WarpVar0 ? l.warp[i].var[0] : probe_ == Probe::WarpVar1 ? l.warp[i].var[1] : l.s[i].w.saw);
 		}
 	}
 	rampDone_ = std::min(rampLength_, rampDone_ + n);
@@ -752,6 +753,16 @@ void Voice::renderSlots(int hi, int lo) {
 				return w;
 			};
 			const bool edgeOn = kind[si] != Kind::Noise && (edgesOf(warpOfEar(to_)) || (!steady && edgesOf(warpOfEar(from_))));
+			// HARD SYNC'S RESET PHASE (its Variation above 0, at either end of a ramp) takes a fourth instantiation of the edge loop; at 0 the slot runs the edge loop it always ran.
+			const auto phiOf = [](const WarpLive& s) {
+				for (size_t w = 0; w < 2; ++w) {
+					if (s.type[w] == fmedge::kSync && s.amount[w] > 0.0f && s.var[w] > 0.0f) {
+						return true;
+					}
+				}
+				return false;
+			};
+			const bool phiOn = edgeOn && (phiOf(warpOfEar(to_)) || (!steady && phiOf(warpOfEar(from_))));
 			const bool warpOn = kind[si] != Kind::Noise && (warpsOf(to_.warp[si]) || (!steady && warpsOf(from_.warp[si])));
 			fmwarp::Prepared wp0, wp1;
 			const bool isTable = kind[si] == Kind::Table;
@@ -802,7 +813,7 @@ void Voice::renderSlots(int hi, int lo) {
 			};
 			const auto runSlot = [&](auto modeTag, auto extraTag, auto partTag, auto leanTag, uint64_t ph) FEATHERS_LAMBDA_ALWAYS_INLINE -> uint64_t { // the slot's phase goes in and comes out by value, so it can live in a register for the whole loop
 			constexpr bool kPart = decltype(partTag)::value; // one part of a stacked slot: its output goes to `partOut`, not to the mix
-			constexpr int kMode = decltype(modeTag)::value; // 0: no phase warp, 1: phase warps, 2: phase warps and an edge warp
+			constexpr int kMode = decltype(modeTag)::value; // 0: no phase warp, 1: phase warps, 2: phase warps and an edge warp, 3: as 2 with hard sync's reset phase (its Variation) above 0
 			constexpr bool kWarp = kMode >= 1;
 			constexpr bool kExtra = decltype(extraTag)::value;
 			// THE LEAN LOOPS (0: any slot, 1: a Basic slot, 2: a Table slot, the last two with no routed modulation in or out and no warp): what they cannot meet is not in their code, so the loop almost every slot runs is small enough to keep its state in registers.
@@ -814,7 +825,8 @@ void Voice::renderSlots(int hi, int lo) {
 			const bool anyFmK = kLean == 0 && anyFm;
 			const bool anyArK = kLean == 0 && anyAr;
 			const int tabFramesK = kLean == 1 ? 0 : tabFrames;
-			[[maybe_unused]] constexpr bool kEdge = kMode == 2;
+			[[maybe_unused]] constexpr bool kEdge = kMode >= 2;
+			[[maybe_unused]] constexpr bool kPhi = kMode == 3; // the reset phase is live: the plain edge loop (mode 2) has no code for it, so a slot at Variation 0 runs the loop it always ran
 			// THE EDGE WARP'S STATE: the sample carried from the call before (see `edgePend_`), and the parameters of the edge this host sample.
 			[[maybe_unused]] float edgePend = 0.0f;
 			[[maybe_unused]] bool edgePendValid = false;
@@ -832,6 +844,7 @@ void Voice::renderSlots(int hi, int lo) {
 			}
 			[[maybe_unused]] fmwarp::PhaseWarp edgeKind = fmwarp::PhaseWarp::None;
 			[[maybe_unused]] double edgeParam = 1.0;
+			[[maybe_unused]] double edgePhi = 0.0; // hard sync's reset phase (its Variation), read only by the mode 3 loops
 			// THE TWO FRAMES' ROWS AND THEIR WEIGHT are locals of this function, not captured from outside it (a captured variable is read from memory every sample).
 			const float* rowA = nullptr;
 			const float* rowB = nullptr;
@@ -870,6 +883,9 @@ void Voice::renderSlots(int hi, int lo) {
 								if (fmedge::isEdge(wl.type[w]) && edgeKind == fmwarp::PhaseWarp::None) {
 									edgeKind = wl.type[w];
 									edgeParam = edgeKind == fmedge::kSync ? fmedge::syncRatio(wl.amount[w]) : fmedge::flipPoint(wl.amount[w]);
+									if constexpr (kPhi) {
+										edgePhi = edgeKind == fmedge::kSync ? fmedge::syncResetPhase(wl.var[w]) : 0.0;
+									}
 								}
 							}
 						}
@@ -982,7 +998,12 @@ void Voice::renderSlots(int hi, int lo) {
 							const bool sync = edgeKind == fmedge::kSync;
 							// FLIP does not move the read: the output's polarity turns over from the flip point to the end of the cycle.
 							const bool flipped = !sync && m >= edgeParam;
-							a = readAt(sync ? fmedge::syncRead(m, edgeParam) : m);
+							if constexpr (kPhi) {
+								a = readAt(sync ? fmedge::syncReadPhi(m, edgeParam, edgePhi) : m);
+							}
+							else {
+								a = readAt(sync ? fmedge::syncRead(m, edgeParam) : m);
+							}
 							if (flipped) {
 								a = -a;
 							}
@@ -997,8 +1018,14 @@ void Voice::renderSlots(int hi, int lo) {
 									edge = sync || edgeParam > 0.0;
 									u = static_cast<float>(static_cast<double>(ph) / static_cast<double>(inc));
 									if (sync) {
-										jump = readAt(0.0) - readAt(fmedge::frac(edgeParam));
-										bend = slopeAt(0.0) - slopeAt(fmedge::frac(edgeParam));
+										if constexpr (kPhi) {
+											jump = readAt(edgePhi) - readAt(fmedge::frac(edgeParam + edgePhi));
+											bend = slopeAt(edgePhi) - slopeAt(fmedge::frac(edgeParam + edgePhi));
+										}
+										else {
+											jump = readAt(0.0) - readAt(fmedge::frac(edgeParam));
+											bend = slopeAt(0.0) - slopeAt(fmedge::frac(edgeParam));
+										}
 									}
 									else {
 										jump = 2.0f * readAt(0.0);
@@ -1294,7 +1321,12 @@ void Voice::renderSlots(int hi, int lo) {
 				}
 			};
 			if (edgeOn) {
-				runMode(std::integral_constant<int, 2> {});
+				if (phiOn) {
+					runMode(std::integral_constant<int, 3> {});
+				}
+				else {
+					runMode(std::integral_constant<int, 2> {});
+				}
 			}
 			else {
 				edgeValid_[si][static_cast<size_t>(ear)] = false; // a slot that stops being an edge slot carries nothing

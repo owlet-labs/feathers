@@ -49,6 +49,10 @@ inline constexpr fmwarp::PhaseWarp kFlip = fmwarp::PhaseWarp::Flip;
 
 [[nodiscard]] inline double frac(double x) noexcept { return x - std::floor(x); }
 [[nodiscard]] inline double syncRead(double m, double ratio) noexcept { return frac(ratio * m); }
+/// THE SAME WITH THE RESET PHASE: a separate function, because `+ 0.0` is not free (it is not removed: it would change a negative zero), and a slot at Variation 0 must run the read it always ran.
+[[nodiscard]] inline double syncReadPhi(double m, double ratio, double phi) noexcept { return frac(ratio * m + phi); }
+/// THE RESET PHASE hard sync's Variation sets: `v / 2` of a cycle (0 is the plain restart at the cycle's start).
+[[nodiscard]] inline double syncResetPhase(float variation) noexcept { return 0.5 * clampAmount(variation); }
 
 /// THE TWO-POINT RESIDUALS, for an edge `u` of a sample (0 <= u < 1) behind the sample after it: a step of height J adds J * stepBefore(u) to the sample before the edge and J * stepAfter(u) to the one after.
 /// They are the smoothed step of a triangle two samples wide, less the plain one.
@@ -64,7 +68,7 @@ inline constexpr fmwarp::PhaseWarp kFlip = fmwarp::PhaseWarp::Flip;
 	float gain = 1.0f;
 	for (const fmwarp::Prepared& w : warps) {
 		if (w.type == kSync) {
-			phase = frac(w.k * phase);
+			phase = frac(w.k * phase + w.k2);
 		}
 		else if (w.type == kFlip && p >= w.k) {
 			gain = -gain;

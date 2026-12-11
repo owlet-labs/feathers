@@ -170,14 +170,41 @@ status=0
 # lines it always did. Both paths go through here so the comma rule, the
 # zero-match guard and the duplicate-name warning have exactly one home.
 verdict=""
+# THE WALL CLOCK, in microseconds, for a CRASH line's "after <t> s". bash 5 has EPOCHREALTIME (its radix follows
+# the locale, so both '.' and ',' are stripped); an older bash (a stock macOS) gets whole seconds. Only a crash line reads it.
+now_us() {
+	if [[ -n ${EPOCHREALTIME:-} ]]; then
+		local t=${EPOCHREALTIME//[.,]/}
+		echo "$t"
+	else
+		echo "$((SECONDS * 1000000))"
+	fi
+}
+# HOW THE PROCESS ENDED, from its wait status `$1` and the time it took `$2` (microseconds): "exit 3 after 0.004 s" or
+# "signal 11 after 0.120 s" (a status above 128 is 128 + the signal). `timeout` exits 124 and hides the signal it sent,
+# which is TERM unless told otherwise, so that reads "signal 15".
+how_it_ended() {
+	local rc=$1 us=$2 kind=exit n=$1
+	if [[ $rc -eq 124 ]]; then
+		kind=signal
+		n=15
+	elif [[ $rc -gt 128 ]]; then
+		kind=signal
+		n=$((rc - 128))
+	fi
+	printf '%s %d after %d.%03d s' "$kind" "$n" $((us / 1000000)) $((us % 1000000 / 1000))
+}
 run_one() {
 	local name=$1
 	# A comma would split the filter in two; a '*' matches it instead.
 	# Wrap the whole thing so a pasted fragment matches as a substring.
 	local filter="*${name//,/*}*"
 	local output rc line count failed
+	local t0 t1
+	t0=$(now_us)
 	output=$("${timeout_cmd[@]}" "$binary" --test-case="$filter" 2>&1)
 	rc=$?
+	t1=$(now_us)
 	line=$(grep -m1 'test cases:' <<<"$output" || true)
 	count=$(sed -n 's/.*test cases: *\([0-9]*\).*/\1/p' <<<"$line")
 	failed=$(sed -n 's/.*| *\([0-9]*\) failed.*/\1/p' <<<"$line")
@@ -189,11 +216,13 @@ run_one() {
 		# empty output — MEASURED 2026-09-01 under ASan, where a passing 4-minute case looked like a
 		# silent crash. A timeout says nothing about the case except that it was slow.
 		echo "CRASH timed out after ${RUN_CASES_TIMEOUT:-120}s with no doctest summary: $name" >&2
+		echo "      ended: $(how_it_ended "$rc" $((t1 - t0)))" >&2
 		verdict=crash
 		status=1
 	elif [[ -z ${count:-} ]]; then
 		# NO SUMMARY AT ALL: the process died before printing one.
 		echo "CRASH no doctest summary — the binary died: $name" >&2
+		echo "      ended: $(how_it_ended "$rc" $((t1 - t0)))" >&2
 		echo "$output" >&2
 		verdict=crash
 		status=1
@@ -216,8 +245,10 @@ run_one() {
 		# the whole reason for running each case in its own process.
 		if [[ $rc -eq 124 ]]; then
 			echo "CRASH timed out after ${RUN_CASES_TIMEOUT:-120}s: $name" >&2
+			echo "      ended: $(how_it_ended "$rc" $((t1 - t0)))" >&2
 		else
 			echo "CRASH died on signal $((rc - 128)): $name" >&2
+			echo "      ended: $(how_it_ended "$rc" $((t1 - t0)))" >&2
 		fi
 		echo "$output" >&2
 		verdict=crash

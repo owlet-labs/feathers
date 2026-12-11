@@ -149,8 +149,8 @@ struct Controls {
 /// THE NEAREST WHOLE HARMONIC RATIO, in semitones: 12 log2(k) for the whole numbers k, and the same below 0 (the ratios 1/k), nearest in semitones.
 double snapSemitones(double semitones);
 
-/// TEST ONLY: which applied value `Voice::traceForTest` records (`index` is a route cell for the three routes, a slot for the last three).
-enum class Probe : uint8_t { RouteFm, RouteAm, RouteRing, Master, Width, Level, Ratio, Saw, Position };
+/// TEST ONLY: which applied value `Voice::traceForTest` records (`index` is a route cell for the three routes, a slot for the others).
+enum class Probe : uint8_t { RouteFm, RouteAm, RouteRing, Master, Width, Level, Ratio, Saw, Position, WarpVar0, WarpVar1 };
 
 class Voice {
 public:

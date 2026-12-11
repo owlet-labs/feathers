@@ -25,6 +25,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <iterator>
 
 // **WARP SLOTS: THE TYPE TABLE.** An oscillator has two warp slots; each is a TYPE, an AMOUNT and, for a type that listens to another oscillator, a SOURCE (an oscillator named by its letter, never by what it is).
@@ -47,6 +48,8 @@ struct WarpType {
 	const char* tooltip;
 	/// A `WarpRoute::Phase` type's function.
 	fmwarp::PhaseWarp phase = fmwarp::PhaseWarp::None;
+	/// WHAT THE VARIATION DOES for this type, or null where the type ignores it (the control is then hidden: `kVariationTypes`).
+	const char* variation = nullptr;
 };
 
 inline constexpr WarpType kWarpTypes[] = {
@@ -57,17 +60,30 @@ inline constexpr WarpType kWarpTypes[] = {
     {"Bend", false, WarpRoute::Phase, 1.0f, "Bends both halves of the cycle toward its middle, the same on each side. At full the read moves up to 8 times faster.", fmwarp::PhaseWarp::Bend},
     {"Asym", false, WarpRoute::Phase, 1.0f, "Bends the whole cycle to one side. At full the read moves up to 8 times faster.", fmwarp::PhaseWarp::Asym},
     {"Pulse width", false, WarpRoute::Phase, 1.0f, "Squeezes the cycle into the start of the period and holds for the rest. At full it takes one eighth of the period.", fmwarp::PhaseWarp::PulseWidth},
-    {"Sync window", false, WarpRoute::Phase, 1.0f, "Reads the cycle 1 to 8 times a period, restarting each period, faded out over the last eighth before the restart.", fmwarp::PhaseWarp::SyncWindow},
+    {"Sync window", false, WarpRoute::Phase, 1.0f, "Reads the cycle 1 to 8 times a period, restarting each period, faded out over the last eighth before the restart.", fmwarp::PhaseWarp::SyncWindow, "Window length: how much of the cycle the fade before each restart takes. 0 is the last eighth of the cycle; at full the fade runs over the whole cycle."},
     {"Mirror", false, WarpRoute::Phase, 1.0f, "Reads the cycle forward and then back. The amount places the turn; 50% is the middle. It mirrors at every amount.", fmwarp::PhaseWarp::Mirror},
     {"Filter", false, WarpRoute::Phase, 1.0f, "A resonance at 1 to 8 times the note: the cycle read that many times a period, decaying to each restart.", fmwarp::PhaseWarp::Filter},
-    {"Clip", false, WarpRoute::Phase, 1.0f, "Drives the read up to 4 times about the middle of the cycle and holds the ends flat.", fmwarp::PhaseWarp::Clip},
-    {"Fold", false, WarpRoute::Phase, 1.0f, "Drives the read up to 4 times about the middle of the cycle and folds it back at each end.", fmwarp::PhaseWarp::Fold},
+    {"Clip", false, WarpRoute::Phase, 1.0f, "Drives the read up to 4 times about the middle of the cycle and holds the ends flat.", fmwarp::PhaseWarp::Clip, "Knee: rounds the hard stop of the clip. 0 is the plain flat stop; at full the corner is rounded over half the range, a soft saturation."},
+    {"Fold", false, WarpRoute::Phase, 1.0f, "Drives the read up to 4 times about the middle of the cycle and folds it back at each end.", fmwarp::PhaseWarp::Fold, "Bias: offsets the driven read before it folds, so the fold is lopsided and brings in the even harmonics. 0 is the plain fold; at full the offset is a quarter of the fold's period. It also adds a steady offset to the sound."},
     {"Quantize", false, WarpRoute::Phase, 1.0f, "Reads the cycle in steps: 2048 steps at the bottom of the knob, 4 at the top.", fmwarp::PhaseWarp::Quantize},
     {"PD", false, WarpRoute::Phase, 1.0f, "Phase distortion: reads the first half of the cycle faster and the second slower. At full the first half takes one twentieth of the period.", fmwarp::PhaseWarp::PhaseDist},
-    {"Hard sync", false, WarpRoute::Phase, 1.0f, "Reads the cycle faster, from 1 to 8 times, and starts it again each time the oscillator's own cycle begins, as an oscillator synced to a master does.", fmwarp::PhaseWarp::Sync},
+    {"Hard sync", false, WarpRoute::Phase, 1.0f, "Reads the cycle faster, from 1 to 8 times, and starts it again each time the oscillator's own cycle begins, as an oscillator synced to a master does.", fmwarp::PhaseWarp::Sync, "Reset phase: where the restarted read begins. 0 restarts at the start of the cycle; at full it restarts half a cycle in, a different timbre at the same ratio."},
     {"Flip", false, WarpRoute::Phase, 1.0f, "Turns the sound upside down from a point in the cycle to its end; the point moves from the end (nothing) to the start (the whole cycle) as the knob goes up.", fmwarp::PhaseWarp::Flip},
 };
 inline constexpr int kWarpTypeCount = static_cast<int>(std::size(kWarpTypes));
+
+/// WHICH TYPES READ THE VARIATION, as the bits of their indices (a gate mask on the type's choice): built from the table so the control is shown exactly where a type has something to say.
+inline constexpr uint32_t kVariationTypes = [] {
+	uint32_t m = 0;
+	for (size_t i = 0; i < std::size(kWarpTypes); ++i) {
+		if (kWarpTypes[i].variation != nullptr) {
+			m |= 1u << static_cast<uint32_t>(i);
+		}
+	}
+	return m;
+}();
+/// THE SENTENCE THAT SAYS WHAT TYPE `type`'s VARIATION DOES, or null (Off, a route, or a type with no variation): the card's per-type tooltip.
+[[nodiscard]] constexpr const char* warpVariationHelp(int type) { return type > 0 && type < static_cast<int>(std::size(kWarpTypes)) ? kWarpTypes[type].variation : nullptr; }
 
 /// THE TYPE NAMES AS A CHOICE'S LABELS (stored by label), built from the table so the two cannot drift.
 inline constexpr std::array<const char*, std::size(kWarpTypes)> kWarpTypeNames = [] {
@@ -90,7 +106,7 @@ struct Warp {
 	int type = 0;        ///< an index into kWarpTypes
 	float amount = 0.0f; ///< 0..1, of the type's full scale
 	int in = kWarpSourceNormal;
-	float var = 0.0f;    ///< a second shape for a type that has one; no type does yet, so no surface shows it
+	float var = 0.0f;    ///< a second shape for a type that has one (`kVariationTypes`: Fold, Clip, Hard sync, Sync window); the other types ignore it
 
 	friend bool operator==(const Warp&, const Warp&) = default;
 };

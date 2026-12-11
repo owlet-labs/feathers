@@ -123,6 +123,8 @@ inline constexpr uint32_t kNoiseOnly = kBit(static_cast<int>(Kind::Noise));
 inline constexpr uint32_t kSubOnly = kBit(static_cast<int>(Kind::Sub));
 inline constexpr uint32_t kWavetableOnly = kBit(static_cast<int>(Kind::Wavetable));
 /// The pitch boxes read in the two kinds that have a pitch of their own.
+/// The warp types that read the Variation, as the gate mask of its choice (`kVariationTypes`).
+inline constexpr uint32_t kWarpVariationTypes = kVariationTypes;
 inline constexpr uint32_t kBasicOrWavetable = kBasicOnly | kWavetableOnly;
 
 struct Settings {
@@ -255,8 +257,9 @@ inline constexpr device::ParamDesc kParamDescs[] = {
      .unit = device::Unit::Choice, .names = kWarpSourceNames,
      .tooltip = "Which lane warp 1 listens to. Normal is the next lane; an oscillator hears only a later one (A hears B, C, D; B hears C, D; C hears D)."},
     {.key = "fmsrc_warp1_var", .name = "Oscillator Warp 1 Variation", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
-     .unit = device::Unit::Percent, .names = {},
-     .tooltip = "A second shape for warp types that have one."},
+     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
+     .tooltip = "A second shape for the chosen warp, shown only where the warp has one. Fold: a bias that makes the fold lopsided. Clip: the softness of the knee. Hard sync: where the restarted read begins. Sync window: how long the fade before the restart is. At 0 every warp is its plain self.",
+     .gateControl = static_cast<int16_t>(Param::Warp1Type), .gateMask = kWarpVariationTypes},
     {.key = "fmsrc_warp2_type", .name = "Oscillator Warp 2 Type", .min = 0.0, .max = kWarpTypeCount - 1, .def = 0.0, .stepped = true,
      .unit = device::Unit::Choice, .names = kWarpTypeNames,
      .tooltip = "What warp 2 does to this oscillator: Off, PM (the heard lane moves its phase), AM or RM (the heard lane scales or multiplies it)."},
@@ -268,8 +271,9 @@ inline constexpr device::ParamDesc kParamDescs[] = {
      .unit = device::Unit::Choice, .names = kWarpSourceNames,
      .tooltip = "Which lane warp 2 listens to. Normal is the next lane; an oscillator hears only a later one (A hears B, C, D; B hears C, D; C hears D)."},
     {.key = "fmsrc_warp2_var", .name = "Oscillator Warp 2 Variation", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
-     .unit = device::Unit::Percent, .names = {},
-     .tooltip = "A second shape for warp types that have one."},
+     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
+     .tooltip = "A second shape for the chosen warp, shown only where the warp has one. Fold: a bias that makes the fold lopsided. Clip: the softness of the knee. Hard sync: where the restarted read begins. Sync window: how long the fade before the restart is. At 0 every warp is its plain self.",
+     .gateControl = static_cast<int16_t>(Param::Warp2Type), .gateMask = kWarpVariationTypes},
     {.key = "fmsrc_ratio_num", .name = "Oscillator Ratio Numerator", .min = 1.0, .max = kRatioMax, .def = 1.0, .stepped = true,
      .unit = device::Unit::Number, .names = {}, .modulatable = false,
      .tooltip = "The oscillator's frequency is multiplied by this over the denominator (3 over 2 is a fifth above). It adds to the octaves, semitones, Coarse and Fine."},

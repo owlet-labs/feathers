@@ -517,6 +517,13 @@ target_include_directories(test_wavetable_kind PRIVATE ${CMAKE_SOURCE_DIR}/libs/
 target_compile_options(test_wavetable_kind PRIVATE ${FEATHERS_FP_EXACT})
 add_test(NAME wavetable-kind COMMAND test_wavetable_kind)
 
+# THE WARPS' VARIATION (Fold bias, Clip knee, Hard sync reset phase, Sync window length): the maps by value, the voice, the ramp, the descriptor, a modulation route.
+add_executable(test_fm_warp_variation test_fm_warp_variation.cpp)
+target_link_libraries(test_fm_warp_variation PRIVATE feathers-gui-bridge feathers-synth feathers-rack feathers-fx feathers-warnings)
+target_include_directories(test_fm_warp_variation PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+target_compile_options(test_fm_warp_variation PRIVATE ${FEATHERS_FP_EXACT})
+add_test(NAME fm-warp-variation COMMAND test_fm_warp_variation)
+
 # THE COST OF A TABLE SLOT with Remove Fundamental off and on (run by hand, pinned to one core, on a quiet host).
 add_executable(bench_wavetable_fund bench_wavetable_fund.cpp)
 target_link_libraries(bench_wavetable_fund PRIVATE feathers-dsp feathers-warnings)

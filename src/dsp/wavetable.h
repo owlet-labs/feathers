@@ -83,8 +83,8 @@ public:
 	[[nodiscard]] const float* fundamental(int frame, int mip) const noexcept { return fund_.data() + (static_cast<size_t>(frame) * kMips + static_cast<size_t>(mip)) * 2; }
 	/// The sampled cosine then the sampled sine of mip `mip`'s row length, each mipLength + 1 points with the guard: shared by every set, built once by the first `build` (a message-thread call), read-only after.
 	[[nodiscard]] static const float* fundamentalBasis(int mip) noexcept;
-	/// THE FRAME'S LEVELLING GAIN: what the frame's rows are multiplied by to bring its loudness to the table's typical one, within the peak ceiling. From the frame's mip 0 row as played: gain = min(target / rms, 0.9 / peak),
-	/// the target being the `kFrameNormPercentile` over the table's frames of (rms x 0.9 / peak); a frame more than 40 dB under the table's loudest holds its nearest louder neighbour's gain and is never boosted. Crossfaded with Position as the frames are.
+	/// THE FRAME'S LEVELLING GAIN: what the frame's rows are multiplied by to bring its loudness to the table's typical one, within the peak ceiling. From the frame's mip 0 row as played: gain = min(target / rms, ceiling / peak) (the ceiling is the table's played peak where it has one, the built-ins' 1.0, else 0.9),
+	/// the target being the `kFrameNormPercentile` over the table's frames of (rms x ceiling / peak); a frame more than 40 dB under the table's loudest holds its nearest louder neighbour's gain and is never boosted. Crossfaded with Position as the frames are.
 	[[nodiscard]] float frameGain(int frame) const noexcept { return gain_[static_cast<size_t>(frame)]; }
 
 	TableSet(const TableSet&) = delete;

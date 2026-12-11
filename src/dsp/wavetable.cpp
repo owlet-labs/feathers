@@ -167,7 +167,8 @@ std::shared_ptr<const TableSet> TableSet::build(const float* frames, int frameCo
 	}
 	// THE FRAME GAINS (see `frameGain`), from mip 0 as it now stands.
 	{
-		constexpr double kCeiling = 0.9;
+		// THE PEAK CEILING a levelled frame may reach: the table's own played peak when it was built to one (the built-ins, at full scale), 0.9 for a table as it was imported.
+		const double kCeiling = playedPeak > 0.0f ? static_cast<double>(playedPeak) : 0.9;
 		const int len0 = mipLength(0);
 		std::vector<double> peak(static_cast<size_t>(frameCount)), rms(static_cast<size_t>(frameCount)), typical;
 		typical.reserve(static_cast<size_t>(frameCount));

@@ -32,7 +32,8 @@ namespace feathers::wavetable {
 inline constexpr int kBuiltinCount = 16;
 inline constexpr int kBuiltinFrames = 64;
 inline constexpr int kBuiltinMaxHarmonic = 1023; // a 2048-point source frame cannot hold a sine at 1024
-inline constexpr float kBuiltinPeak = 0.9f;
+/// ONE SCALE PER TABLE: its loudest sample, as the voice reads it at its widest row (mip 0), is full scale. A quieter frame stays quieter; Frame Normalize is what evens the frames.
+inline constexpr float kBuiltinPeak = 1.0f;
 
 /// THE LABELS, stored by label in a patch: chosen once, never reworded (a reword needs a ChoiceAlias).
 inline constexpr const char* kBuiltinNames[kBuiltinCount] = {

@@ -63,9 +63,9 @@ FrameLevel levelOf(const TableSet& set, int frame, int mip = 0) {
 	return l;
 }
 
-/// THE RULE, RESTATED from the raw rows: gain = min(target / rms, 0.9 / peak), the target the `percentile` over frames of (rms x 0.9 / peak); a frame under -40 dB of the loudest holds its nearest louder neighbour's gain
+/// THE RULE, RESTATED from the raw rows: gain = min(target / rms, ceiling / peak), the target the `percentile` over frames of (rms x ceiling / peak) (the ceiling 0.9 for an imported table, the built-ins' full scale for a built-in one); a frame under -40 dB of the loudest holds its nearest louder neighbour's gain
 /// and is never boosted.
-std::vector<double> restatedGains(const TableSet& set, double percentile = kFrameNormPercentile, double* targetOut = nullptr) {
+std::vector<double> restatedGains(const TableSet& set, double percentile = kFrameNormPercentile, double* targetOut = nullptr, double ceiling = 0.9) {
 	const int n = set.frames();
 	std::vector<FrameLevel> lv(static_cast<size_t>(n));
 	double loudest = 0.0;
@@ -77,7 +77,7 @@ std::vector<double> restatedGains(const TableSet& set, double percentile = kFram
 	std::vector<double> typical;
 	for (int f = 0; f < n; ++f) {
 		if (!quiet(f)) {
-			typical.push_back(lv[static_cast<size_t>(f)].rms * 0.9 / lv[static_cast<size_t>(f)].peak);
+			typical.push_back(lv[static_cast<size_t>(f)].rms * ceiling / lv[static_cast<size_t>(f)].peak);
 		}
 	}
 	std::vector<double> gain(static_cast<size_t>(n), 1.0);
@@ -93,7 +93,7 @@ std::vector<double> restatedGains(const TableSet& set, double percentile = kFram
 	}
 	for (int f = 0; f < n; ++f) {
 		if (!quiet(f)) {
-			gain[static_cast<size_t>(f)] = std::min(target / lv[static_cast<size_t>(f)].rms, 0.9 / lv[static_cast<size_t>(f)].peak);
+			gain[static_cast<size_t>(f)] = std::min(target / lv[static_cast<size_t>(f)].rms, ceiling / lv[static_cast<size_t>(f)].peak);
 		}
 	}
 	for (int f = 0; f < n; ++f) {
@@ -153,14 +153,15 @@ double rmsOf(const std::vector<float>& x, int from = 2400) {
 
 } // namespace
 
-TEST_CASE("frame normalize: every raw built-in table peaks at 0.9 as played, on every frame, and the rule's result is what the builder stored") {
+TEST_CASE("frame normalize: every raw built-in table peaks at full scale as played, on every frame, and the rule's result is what the builder stored") {
 	wavetable::ensureBuiltins();
 	double worstLower = 0.0, worstLowerRaw = 0.0;
 	int worstTable = -1, worstMip = -1;
 	for (int t = 0; t < wavetable::kBuiltinCount; ++t) {
 		const TableSet* set = wavetable::builtinSet(t);
 		REQUIRE(set != nullptr);
-		const std::vector<double> want = restatedGains(*set);
+		const double full = 1.0; // full scale, restated: not read from the constant that sets it
+		const std::vector<double> want = restatedGains(*set, kFrameNormPercentile, nullptr, full);
 		double rawPeak = 0.0, pkOn = 0.0, rmsMin = 1e9, rmsMax = 0.0, jump = 0.0, rawMin = 1e9, rawMax = 0.0;
 		int capped = 0;
 		std::vector<double> lev(64);
@@ -177,7 +178,7 @@ TEST_CASE("frame normalize: every raw built-in table peaks at 0.9 as played, on 
 			rmsMax = std::max(rmsMax, l.rms * g);
 			rawMin = std::min(rawMin, l.rms);
 			rawMax = std::max(rawMax, l.rms);
-			capped += l.peak * g > 0.9 - 1e-6 ? 1 : 0;
+			capped += l.peak * g > full - 1e-6 ? 1 : 0;
 			for (int m = 1; m < TableSet::kMips; ++m) {
 				const double pk = levelOf(*set, f, m).peak;
 				worstLowerRaw = std::max(worstLowerRaw, pk);
@@ -192,16 +193,17 @@ TEST_CASE("frame normalize: every raw built-in table peaks at 0.9 as played, on 
 			jump = std::max(jump, std::abs(dbOf(lev[static_cast<size_t>(f + 1)] / std::max(lev[static_cast<size_t>(f)], 1e-9))));
 		}
 		CAPTURE(t);
-		CHECK(rawPeak <= 0.9 + 1.0e-6);          // the raw table: no sample above 0.9 as played
-		CHECK(rawPeak >= 0.9 - 1.0e-6);          // and the loudest sits at it
-		CHECK(pkOn <= 0.9 + 1.0e-6);             // levelled: no frame above the ceiling
+		CHECK(rawPeak <= full + 1.0e-6);         // the raw table: no sample above full scale as played
+		CHECK(rawPeak >= full - 1.0e-6);         // and the loudest sits at it
+		CHECK(pkOn <= full + 1.0e-6);            // levelled: no frame above the ceiling
 		MESSAGE("TABLE " << t << " " << std::string(wavetable::kBuiltinNames[t]) << ": raw rms spread " << dbOf(rawMax / rawMin) << " dB; levelled spread " << dbOf(rmsMax / rmsMin) << " dB, rms " << dbOf(rmsMin) << ".." << dbOf(rmsMax)
 		                 << " dBFS, max adjacent jump " << jump << " dB, frames at the peak ceiling " << capped);
 	}
 	MESSAGE("worst peak at a lower mip: " << worstLowerRaw << " as generated, " << worstLower << " after the frame gain (table " << worstTable << ", mip " << worstMip << ")");
 	// MEASURED: a mip with fewer harmonics rings at an edge (Gibbs), so a lower mip of a sharp table peaks above its mip 0 whether or not the frame is levelled; the gain is measured on the mip 0 row, which is the one
 	// a low note plays and the one the ceiling is stated for. Pinned at what was measured, so a growth is seen.
-	CHECK(worstLowerRaw < 1.27);
+	// (At full scale: 1.40 raw, Clip at mip 9; 1.25 levelled. Nothing in the voice clamps a table slot, so the float chain carries it.)
+	CHECK(worstLowerRaw < 1.41);
 	CHECK(worstLower < 1.30);
 }
 
@@ -392,7 +394,7 @@ TEST_CASE("frame normalize: the numbers for the 10th and the 25th percentile of 
 		for (int t = 0; t < wavetable::kBuiltinCount; ++t) {
 			const TableSet* set = wavetable::builtinSet(t);
 			double target = 0.0;
-			const std::vector<double> g = restatedGains(*set, pct, &target);
+			const std::vector<double> g = restatedGains(*set, pct, &target, 1.0);
 			double lo = 1e9, hi = 0.0, jump = 0.0, prev = 0.0;
 			int capped = 0;
 			for (int f = 0; f < 64; ++f) {
@@ -400,7 +402,7 @@ TEST_CASE("frame normalize: the numbers for the 10th and the 25th percentile of 
 				const double v = l.rms * g[static_cast<size_t>(f)];
 				lo = std::min(lo, v);
 				hi = std::max(hi, v);
-				capped += l.peak * g[static_cast<size_t>(f)] > 0.9 - 1.0e-6 ? 1 : 0;
+				capped += l.peak * g[static_cast<size_t>(f)] > 1.0 - 1.0e-6 ? 1 : 0;
 				if (f > 0) {
 					jump = std::max(jump, std::abs(dbOf(v / std::max(prev, 1e-9))));
 				}
@@ -415,7 +417,7 @@ TEST_CASE("frame normalize: the numbers for the 10th and the 25th percentile of 
 			saw = std::abs(a.rms / a.peak - 1.0 / std::sqrt(3.0)) < std::abs(b.rms / b.peak - 1.0 / std::sqrt(3.0)) ? f : saw;
 		}
 		double target = 0.0;
-		const std::vector<double> g = restatedGains(*shapes, pct, &target);
+		const std::vector<double> g = restatedGains(*shapes, pct, &target, 1.0);
 		MESSAGE("P" << static_cast<int>(pct * 100.0) << " Shapes saw frame " << saw << " (rms/peak " << levelOf(*shapes, saw).rms / levelOf(*shapes, saw).peak << "): " << dbOf(levelOf(*shapes, saw).rms * g[static_cast<size_t>(saw)]) << " dBFS against a 0.9-peak saw's -5.7");
 	}
 }

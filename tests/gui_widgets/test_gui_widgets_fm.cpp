@@ -190,7 +190,7 @@ TEST_CASE("fm stage: the stage holds the three mix controls once each, and the o
 		const auto p = static_cast<fs::Param>(i);
 		CAPTURE(fs::kParamDescs[i].key);
 		// no warp type reads a variation yet: nothing shows it.
-		CHECK((on.count(p) == 1) == (p != fs::Param::Warp1Var && p != fs::Param::Warp2Var));
+		CHECK(on.count(p) == 1);
 	}
 	// And each names a control the devices declare, with a tooltip (the honesty and tooltip rules).
 	for (const device::ParamDesc& d : fs::kParamDescs) {
@@ -1081,6 +1081,9 @@ TEST_CASE("fm stage: a capture of the stage on the editor's ground, in several s
 		head.setSource(1, fs::Param::Square, 1.0);
 		head.setSource(0, fs::Param::Warp1Type, 1);
 		head.setSource(0, fs::Param::Warp1Amount, 0.3);
+		head.setSource(0, fs::Param::Warp2Type, 11); // Fold: its Variation (bias) shows in the cell
+		head.setSource(0, fs::Param::Warp2Amount, 0.5);
+		head.setSource(0, fs::Param::Warp2Var, 0.4);
 		head.setSource(0, fs::Param::StackCount, 3.0); // the stack's parts show as faint copies on the picture
 		head.setSource(0, fs::Param::StackDetune, 40.0);
 		for (size_t i = 0; i < 4; ++i) {
@@ -2001,8 +2004,8 @@ TEST_CASE("wavetable kind: in a lane the Oscillator's card has the table's box b
 	card = rig.card();
 	std::set<visage::Frame*> frames { card->tablePictureForTest(), card->removeFundChipForTest(), card->normalizeChipForTest() };
 	const std::set<wt::Param> shown { wt::Param::Table, wt::Param::Position, wt::Param::RemoveFund, wt::Param::FrameNorm, wt::Param::Poly, wt::Param::Level, wt::Param::PitchOct, wt::Param::PitchSemi, wt::Param::Coarse, wt::Param::Fine,
-		wt::Param::RatioNum, wt::Param::RatioDen, wt::Param::StackCount, wt::Param::StackDetune, wt::Param::StackSpread, wt::Param::Warp1Type, wt::Param::Warp1Amount, wt::Param::Warp1In, wt::Param::Warp2Type,
-		wt::Param::Warp2Amount, wt::Param::Warp2In };
+		wt::Param::RatioNum, wt::Param::RatioDen, wt::Param::StackCount, wt::Param::StackDetune, wt::Param::StackSpread, wt::Param::Warp1Type, wt::Param::Warp1Amount, wt::Param::Warp1Var, wt::Param::Warp1In, wt::Param::Warp2Type,
+		wt::Param::Warp2Amount, wt::Param::Warp2Var, wt::Param::Warp2In };
 	for (size_t i = 0; i < wt::kDescriptor.params.size(); ++i) {
 		const auto p = static_cast<wt::Param>(i);
 		CAPTURE(wt::kDescriptor.params[i].key);
@@ -2692,6 +2695,9 @@ TEST_CASE("fm card: a capture of the Oscillator's card in the rack lane, 240 wid
 		f.kind(0, k);
 		f.head.setSource(0, fs::Param::StackCount, 4.0); // the stack's parts show as faint copies on the picture
 		f.head.setSource(0, fs::Param::StackDetune, 40.0);
+		f.head.setSource(0, fs::Param::Warp1Type, 11); // Fold, with its Variation (bias) in the cell
+		f.head.setSource(0, fs::Param::Warp1Amount, 0.5);
+		f.head.setSource(0, fs::Param::Warp1Var, 0.4);
 		feathers::ui::FmSourceCard* card = f.card(0);
 		visage::Frame* home = card->parent();
 		editor.addChild(card);
@@ -2936,4 +2942,142 @@ TEST_CASE("synth: a macro the host writes shows on the bound Macros 8 knob in th
 	card = f.macrosCard();
 	REQUIRE(card != nullptr);
 	CHECK(card->drawnValueForTest(0) == doctest::Approx(0.25f));
+}
+
+TEST_CASE("fm card: a warp's Variation box stands in its cell only for the four warps that read one, says what it does for that warp, is a modulation target and not a stereo destination, and writes the slot's own key") {
+	FmFixture f;
+	f.kind(0, 1);
+	size_t readers = 0;
+	for (int type = 0; type < fs::kWarpTypeCount; ++type) {
+		CAPTURE(type);
+		CAPTURE(fs::kWarpTypes[type].name);
+		f.head.setSource(0, fs::Param::Warp1Type, static_cast<double>(type));
+		f.head.lane(0)->drain();
+		feathers::ui::FmSourceCard* card = f.card(0);
+		const bool reads = fs::warpVariationHelp(type) != nullptr && type != 0;
+		feathers::ui::ValueBox* box = card->warpVariationForTest(0);
+		REQUIRE(box != nullptr);
+		CHECK(box->isVisible() == reads); // hidden, not greyed, where the warp has none
+		CHECK(!card->stereoDestinationForTest(static_cast<size_t>(fs::Param::Warp1Var)));
+		CHECK(card->warpVariationForTest(1)->isVisible() == false); // the other slot is Off
+		if (!reads) {
+			continue;
+		}
+		++readers;
+		// IN THE CELL, between the menu and the Amount, over neither.
+		visage::Frame* cell = card->warpCellForTest(0);
+		CHECK(card->frameOfForTest(static_cast<size_t>(fs::Param::Warp1Var)) == cell);
+		CHECK(card->warpBoxForTest(0)->bounds().right() <= box->x() + 0.5f);
+		CHECK(box->bounds().right() <= card->warpAmountForTest(0)->x() + 0.5f);
+		CHECK(box->x() + box->width() <= cell->width() + 0.5f);
+		CHECK(box->width() >= 36.0f);
+		CHECK(card->warpBoxForTest(0)->width() >= 60.0f); // the menu keeps room for the type's name
+		// ITS TOOLTIP SAYS WHAT IT DOES FOR THIS WARP.
+		CHECK(feathers::ui::hoverText(*box, { 5.0f, 5.0f }).find(fs::warpVariationHelp(type)) != std::string::npos);
+		// A MODULATION TARGET: armed, the box would take the route.
+		f.stage.laneModForTest(0).focus(feathers::ui::macroSourceAt(0));
+		f.stage.laneModForTest(0).arm(true);
+		CHECK(box->control().display().isDestination);
+		CHECK(box->mappable(false));
+		f.stage.laneModForTest(0).arm(false);
+		// A DRAG UP writes the slot's variation key (0..1), the other slot's is untouched.
+		const float x = box->width() * 0.5f;
+		box->processMouseDown(at(x, 8.0f));
+		box->processMouseDrag(at(x, 8.0f - feathers::ui::ValueBox::kDragRange * 0.3f));
+		box->processMouseUp(at(x, 8.0f - feathers::ui::ValueBox::kDragRange * 0.3f));
+		const float v = f.head.lane(0)->fieldAt(f.head.source(0), static_cast<size_t>(fs::Param::Warp1Var));
+		CHECK(v > 0.0f);
+		CHECK(v <= 1.0f);
+		CHECK(f.head.lane(0)->fieldAt(f.head.source(0), static_cast<size_t>(fs::Param::Warp2Var)) == 0.0f);
+		f.head.setSource(0, fs::Param::Warp1Var, 0.0);
+	}
+	CHECK(readers == 4); // Sync window, Clip, Fold, Hard sync
+}
+
+TEST_CASE("fm card: the picture follows a warp's Variation: Fold bias, Clip knee, Sync window length and the Hard sync reset phase read as their definitions say, and Variation 0 is the plain warp") {
+	FmFixture f;
+	f.kind(0, 1);
+	const auto rowOf = [](const char* name) {
+		for (int i = 0; i < fs::kWarpTypeCount; ++i) {
+			if (std::string(fs::kWarpTypes[i].name) == name) {
+				return i;
+			}
+		}
+		return -1;
+	};
+	constexpr int kPoints = 600;
+	const auto wave = [&](int row, double amount, double variation) {
+		f.head.setSource(0, fs::Param::Warp1Type, static_cast<double>(row));
+		f.head.setSource(0, fs::Param::Warp1Amount, amount);
+		f.head.setSource(0, fs::Param::Warp1Var, variation);
+		f.head.lane(0)->drain();
+		return f.card(0)->pictureForTest()->samplesForTest(kPoints);
+	};
+	const auto sine = [](double phase) { return std::sin(2.0 * kPi * phase); };
+	const auto frac = [](double x) { return x - std::floor(x); };
+	const auto cycle = [&](int i) { return frac(2.0 * i / kPoints); };
+	// A RESTATEMENT AGAINST THE PICTURE, away from the cycle's ends.
+	const auto matches = [&](const std::vector<float>& got, const auto& expected) {
+		double worst = 0.0;
+		for (int i = 4; i < kPoints - 4; ++i) {
+			const double p = cycle(i);
+			if (p < 0.005 || p > 0.995) {
+				continue;
+			}
+			worst = std::max(worst, std::abs(static_cast<double>(got[static_cast<size_t>(i)]) - expected(p)));
+		}
+		return worst;
+	};
+	const double a = 0.6;
+	// FOLD at amount a, bias v: the driven read (1 + 3a) offset by v before it folds (period 4).
+	const int fold = rowOf("Fold");
+	for (const double v : { 0.0, 0.5, 1.0 }) {
+		CAPTURE(v);
+		const auto expected = [&](double p) {
+			double x = (2.0 * p - 1.0) * (1.0 + 3.0 * a) + 1.0 + v;
+			x -= 4.0 * std::floor(x * 0.25);
+			x = (x < 2.0 ? x : 4.0 - x) - 1.0;
+			return sine(0.5 + 0.5 * x);
+		};
+		CHECK(matches(wave(fold, a, v), expected) < 6.0e-3);
+	}
+	CHECK(wave(fold, a, 0.0) != wave(fold, a, 1.0)); // not vacuous
+	// CLIP at amount a, knee v: the soft stop of half-width v / 2.
+	const int clip = rowOf("Clip");
+	for (const double v : { 0.0, 0.5, 1.0 }) {
+		CAPTURE(v);
+		const auto expected = [&](double p) {
+			const double k = 1.0 + 3.0 * a, k2 = 0.5 * v;
+			const double x = (p - 0.5) * k, ax = std::abs(x);
+			double y = std::min(ax, 0.5);
+			if (k2 > 0.0) {
+				const double t = std::min(std::max(ax - (0.5 - k2), 0.0), 2.0 * k2);
+				y = std::min(ax - t * t / (4.0 * k2), 0.5);
+			}
+			return sine(0.5 + std::copysign(y, x));
+		};
+		CHECK(matches(wave(clip, a, v), expected) < 6.0e-3);
+	}
+	CHECK(wave(clip, a, 0.0) != wave(clip, a, 1.0));
+	// SYNC WINDOW at amount a, length v: the read 1 + 7a times a period, faded over the last eighth (v = 0) to the whole cycle (v = 1).
+	const int window = rowOf("Sync window");
+	for (const double v : { 0.0, 0.5, 1.0 }) {
+		CAPTURE(v);
+		const auto expected = [&](double p) {
+			const double q = p * (1.0 + 7.0 * a);
+			const double fade = std::min(1.0, 8.0 * a);
+			const double shape = std::min(1.0, (1.0 - p) * (v > 0.0 ? 8.0 - 7.0 * v : 8.0));
+			return (1.0 - fade * (1.0 - shape)) * sine(frac(q));
+		};
+		CHECK(matches(wave(window, a, v), expected) < 6.0e-3);
+	}
+	CHECK(wave(window, a, 0.0) != wave(window, a, 1.0));
+	// HARD SYNC at amount a, reset phase v: the read restarts at v / 2 of a cycle, 1 + 7a times faster.
+	const int sync = rowOf("Hard sync");
+	for (const double v : { 0.0, 0.5, 1.0 }) {
+		CAPTURE(v);
+		const auto expected = [&](double p) { return sine(frac((1.0 + 7.0 * a) * p + 0.5 * v)); };
+		CHECK(matches(wave(sync, a, v), expected) < 6.0e-3);
+	}
+	CHECK(wave(sync, a, 0.0) != wave(sync, a, 1.0));
 }

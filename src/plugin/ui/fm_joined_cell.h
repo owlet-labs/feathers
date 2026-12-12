@@ -86,16 +86,28 @@ private:
 	std::vector<ValueBox*> boxes_;
 };
 
-/// **A WARP SLOT IN ONE CELL**: the type-and-source menu box on the left, the Amount knob (face left, name over reading) on the right.
+/// **A WARP SLOT IN ONE CELL**: the type-and-source menu box on the left, then the Variation box (only for a warp that reads one, hidden otherwise), then the Amount knob (face left, name over reading) on the right.
 class FmWarpCell : public visage::Frame {
 public:
-	FmWarpCell(FmWarpBox& box, Knob& amount) : box_(box), amount_(amount) {
+	FmWarpCell(FmWarpBox& box, ValueBox& variation, Knob& amount) : box_(box), variation_(variation), amount_(amount) {
 		setIgnoresMouseEvents(true, true);
 		amount_.setLabelPlacement(Knob::LabelPlacement::Right);
 		amount_.setFaceDiameter(kFace);
 		addChild(&box_);
+		addChild(&variation_);
 		addChild(&amount_);
+		variation_.setVisible(false);
 	}
+	/// WHETHER THE SLOT'S WARP READS A VARIATION: the box is then shown and the menu gives up its width (hidden, not greyed, for a warp that has none).
+	void setVariationShown(bool shown) {
+		if (shown != variationShown_) {
+			variationShown_ = shown;
+			resized();
+		}
+		variation_.setVisible(shown);
+	}
+	[[nodiscard]] bool variationShown() const noexcept { return variationShown_; }
+	static constexpr float kVariationWidth = 54.0f;
 	static constexpr float kFace = 24.0f;
 	static constexpr float kKnobWidth = 50.0f;
 
@@ -103,7 +115,10 @@ public:
 		const float w = static_cast<float>(width()), h = static_cast<float>(height());
 		const float knob = std::min(kKnobWidth, w * 0.45f);
 		const float boxH = std::min(h, 22.0f);
-		box_.setBounds(0.0f, (h - boxH) * 0.5f, std::max(0.0f, w - knob - 2.0f), boxH);
+		const float variation = variationShown_ ? std::min(kVariationWidth, w * 0.28f) : 0.0f;
+		const float menu = std::max(0.0f, w - knob - variation - (variationShown_ ? 4.0f : 2.0f));
+		box_.setBounds(0.0f, (h - boxH) * 0.5f, menu, boxH);
+		variation_.setBounds(menu + 2.0f, (h - 18.0f) * 0.5f, std::max(0.0f, variation), 18.0f);
 		amount_.setBounds(w - knob, 0.0f, knob, h);
 	}
 	void draw(visage::Canvas& canvas) override {
@@ -116,7 +131,9 @@ public:
 
 private:
 	FmWarpBox& box_;
+	ValueBox& variation_;
 	Knob& amount_;
+	bool variationShown_ = false;
 };
 
 } // namespace feathers::ui

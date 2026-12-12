@@ -159,7 +159,10 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 		const size_t at = warpAt_ + 4 * w;
 		warpBox_[w] = std::make_unique<FmWarpBox>(controlAt(at), controlAt(at + 2), notifier_);
 		warpAmount_[w] = std::make_unique<Knob>(controlAt(at + 1), "Amt", notifier_); // the cell is narrow; the tooltip names it whole
-		warpCell_[w] = std::make_unique<FmWarpCell>(*warpBox_[w], *warpAmount_[w]);
+		// THE VARIATION, a compact box in the cell for the warps that read one (fold bias, clip knee, hard sync reset phase, sync window length): shown by the slot's type, a modulation target like the Amount.
+		warpVar_[w] = std::make_unique<ValueBox>(controlAt(at + 3), "Var");
+		warpVar_[w]->setCompact(true);
+		warpCell_[w] = std::make_unique<FmWarpCell>(*warpBox_[w], *warpVar_[w], *warpAmount_[w]);
 		addChild(warpCell_[w].get());
 	}
 
@@ -211,7 +214,7 @@ DeviceControl& FmSourceCard::controlAt(size_t i) const {
 	if (controls_[i] == nullptr) {
 		const bool first = i == warpAt_ + 1;
 		// THREE CONTROLS SAY MORE IN THIS PLACE than their declaration: the two warp Amounts, and a wavetable's Position.
-		const std::string* says = first ? &amountSays_[0] : i == warpAt_ + 5 ? &amountSays_[1] : i == positionAt_ ? &positionSays_ : nullptr;
+		const std::string* says = first ? &amountSays_[0] : i == warpAt_ + 5 ? &amountSays_[1] : i == warpAt_ + 3 ? &varSays_[0] : i == warpAt_ + 7 ? &varSays_[1] : i == positionAt_ ? &positionSays_ : nullptr;
 		controls_[i] = says != nullptr ? std::make_unique<WarpAmountControl>(host_, device_, *desc_, i, mod_, history_, *says)
 		                               : std::make_unique<DeviceControl>(host_, device_, *desc_, i, mod_, history_);
 	}
@@ -299,6 +302,10 @@ void FmSourceCard::layOutWarps(bool open, float rackY) {
 		const int type = std::clamp(static_cast<int>(std::lround(host_.fieldAt(device_, at))), 0, fsrc::kWarpTypeCount - 1);
 		const int input = static_cast<int>(std::lround(host_.fieldAt(device_, at + 2)));
 		warpBox_[w]->setPlace(lane_, kind != 1);
+		// THE VARIATION IS SHOWN WHERE THE SLOT'S WARP READS ONE, and says what it does for that warp (a hidden control, not a greyed one: which types read it is the engine's).
+		const char* help = fsrc::warpVariationHelp(type);
+		varSays_[w] = help != nullptr ? std::string(help) + " " + desc_->params[at + 3].tooltip : std::string();
+		warpCell_[w]->setVariationShown(help != nullptr && type != 0);
 		warpCell_[w]->setBounds(rackX, y, rackW, kWarpCellHeight);
 		warpCell_[w]->setVisible(open);
 		y += kWarpCellHeight + kBoxGap;
@@ -585,7 +592,7 @@ void FmSourceCard::drawContent(visage::Canvas&) {}
 
 std::vector<fsrc::Param> FmSourceCard::addressedParamsForTest() const {
 	return { fsrc::Param::Enabled, fsrc::Param::Kind, fsrc::Param::Sine, fsrc::Param::Triangle, fsrc::Param::Saw, fsrc::Param::Square, fsrc::Param::PitchOct, fsrc::Param::PitchSemi,
-		     fsrc::Param::Coarse, fsrc::Param::Fine, fsrc::Param::Level, fsrc::Param::Phase, fsrc::Param::Color, fsrc::Param::Octave, fsrc::Param::Warp1Type, fsrc::Param::Warp1Amount, fsrc::Param::Warp1In, fsrc::Param::Warp2Type, fsrc::Param::Warp2Amount, fsrc::Param::Warp2In, fsrc::Param::RatioNum, fsrc::Param::RatioDen, fsrc::Param::StackCount, fsrc::Param::StackDetune, fsrc::Param::StackSpread, fsrc::Param::Table, fsrc::Param::Position, fsrc::Param::RemoveFund, fsrc::Param::FrameNorm, fsrc::Param::Poly };
+		     fsrc::Param::Coarse, fsrc::Param::Fine, fsrc::Param::Level, fsrc::Param::Phase, fsrc::Param::Color, fsrc::Param::Octave, fsrc::Param::Warp1Type, fsrc::Param::Warp1Amount, fsrc::Param::Warp1Var, fsrc::Param::Warp1In, fsrc::Param::Warp2Type, fsrc::Param::Warp2Var, fsrc::Param::Warp2Amount, fsrc::Param::Warp2In, fsrc::Param::RatioNum, fsrc::Param::RatioDen, fsrc::Param::StackCount, fsrc::Param::StackDetune, fsrc::Param::StackSpread, fsrc::Param::Table, fsrc::Param::Position, fsrc::Param::RemoveFund, fsrc::Param::FrameNorm, fsrc::Param::Poly };
 }
 
 visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
@@ -618,8 +625,8 @@ visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
 		return normalize_.get();
 	}
 	for (size_t w = 0; w < fsrc::kWarpSlots; ++w) {
-		if (index >= warpAt_ + 4 * w && index <= warpAt_ + 4 * w + 2) {
-			return warpCell_[w].get(); // the type, the Amount and the input: one cell
+		if (index >= warpAt_ + 4 * w && index <= warpAt_ + 4 * w + 3) {
+			return warpCell_[w].get(); // the type, the Amount, the input and the variation: one cell
 		}
 	}
 	for (const std::unique_ptr<Knob>* k : { &level_, &phase_, &color_, &position_ }) {
@@ -657,9 +664,11 @@ visage::Frame* FmSourceCard::widgetForTest(fsrc::Param p) const {
 	case fsrc::Param::StackSpread: return stackCell_.get();
 	case fsrc::Param::Poly: return poly_.get();
 	case fsrc::Param::Warp1Type:
+	case fsrc::Param::Warp1Var:
 	case fsrc::Param::Warp1In:
 	case fsrc::Param::Warp1Amount: return warpCell_[0].get();
 	case fsrc::Param::Warp2Type:
+	case fsrc::Param::Warp2Var:
 	case fsrc::Param::Warp2In:
 	case fsrc::Param::Warp2Amount: return warpCell_[1].get();
 	default: return nullptr;

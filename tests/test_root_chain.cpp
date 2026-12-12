@@ -2803,7 +2803,17 @@ TEST_CASE("stereo level: with no stereo route the voices keep the mono road in e
 #if FEATHERS_PINNED_PLATFORM
 	// THE MONO ROAD'S SAMPLES for this road, as the kernel rendered them before a slot had a level for each ear (the mono road does not touch the new code).
 	MESSAGE("wavetable pair road, no route: hash " << fnv(h));
-	CHECK(fnv(h) == 17059519525845291403ull);
+	// THE VALUE BESIDE THE PIN. The built-in tables went from a 0.9 peak to full scale, so this road's bits moved. The road itself is not linear in the table (A takes B as a phase modulation), so the scale is read where it is: the Wavetable alone at level 1 (`unitB`) is linear in the table, and its peak and RMS here, taken before the change (peak 0.694882, RMS 0.489096 at 0.9) and divided by 0.9, are what it renders now. The bound is the six figures those numbers were written to (1e-5 relative); a table scaled in part would miss it.
+	{
+		const Heard u = unitB();
+		double e = 0.0;
+		for (size_t i = 0; i < u.left.size(); ++i) {
+			e += static_cast<double>(u.left[i]) * static_cast<double>(u.left[i]);
+		}
+		CHECK(peakOf(u.left) == doctest::Approx(0.694882 / 0.9).epsilon(1.0e-5));
+		CHECK(std::sqrt(e / static_cast<double>(u.left.size())) == doctest::Approx(0.489096 / 0.9).epsilon(1.0e-5));
+	}
+	CHECK(fnv(h) == 3759560298832239695ull);
 #endif
 }
 

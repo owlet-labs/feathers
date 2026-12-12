@@ -50,6 +50,7 @@ struct WarpType {
 	fmwarp::PhaseWarp phase = fmwarp::PhaseWarp::None;
 	/// WHAT THE VARIATION DOES for this type, or null where the type ignores it (the control is then hidden: `kVariationTypes`).
 	const char* variation = nullptr;
+	[[nodiscard]] constexpr bool readsVariation() const noexcept { return variation != nullptr; }
 };
 
 inline constexpr WarpType kWarpTypes[] = {
@@ -76,7 +77,7 @@ inline constexpr int kWarpTypeCount = static_cast<int>(std::size(kWarpTypes));
 inline constexpr uint32_t kVariationTypes = [] {
 	uint32_t m = 0;
 	for (size_t i = 0; i < std::size(kWarpTypes); ++i) {
-		if (kWarpTypes[i].variation != nullptr) {
+		if (kWarpTypes[i].readsVariation()) {
 			m |= 1u << static_cast<uint32_t>(i);
 		}
 	}

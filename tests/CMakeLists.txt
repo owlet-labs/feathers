@@ -2754,7 +2754,7 @@ target_link_libraries(bench_fm_rack PRIVATE feathers-fx-sklitter feathers-fx fea
 target_compile_options(bench_fm_rack PRIVATE ${FEATHERS_FP_EXACT})
 
 # THE VST3 GUEST: plugins built from the SDK's own classes, each as a bundle in the layout of the platform it is built on, and the cases that open them behind the HostedPlugin seam. Test fixtures, so exempt from the
-# entry-only export rule (they export hooks the test finds by name). Two variants of one source: a stereo processor with its controller, and one with a mono main bus. A single-component plugin is covered by the real-plugin case (FEATHERS_VST3_REAL); the SDK single-component class crashed in its own setupProcessing inside this fixture, not understood.
+# entry-only export rule (they export hooks the test finds by name). Two variants of one source: a stereo processor with its controller, and one with a mono main bus. A third variant is the SDK's own single-component class (processor and controller in one object).
 if(TARGET feathers-vst3-guest)
 	if(WIN32)
 		set(_probe_arch "x86_64-win")

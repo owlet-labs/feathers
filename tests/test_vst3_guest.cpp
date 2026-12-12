@@ -21,12 +21,15 @@
 #include "hosting/mpsc_ring.h"
 #include "hosting/vst3_guest.h"
 #include "hosting/vst3_module.h"
+#include "hosting/vst3_scanner.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <algorithm>
 #include <cstdlib>
+#include <filesystem>
 #include <new>
 #include <string>
 #include <thread>
@@ -751,3 +754,76 @@ TEST_CASE("a single-component plugin (processor and controller in one object) is
 	REQUIRE(b.run(*h));
 	CHECK(b.worstError(0.5) < 1e-6);
 }
+
+// THE SCANNER (what the directory lists): one entry per audio module, features in the words the directory already reads.
+TEST_CASE("the VST3 scanner lists the audio module of a bundle, by class id, as an effect") {
+	for (const char* path : {FEATHERS_VST3_PROBE_PATH, FEATHERS_VST3_MONO_PATH, FEATHERS_VST3_SINGLE_PATH}) {
+		auto sc = makeVst3Scanner();
+		std::vector<PluginInfo> out;
+		std::string err;
+		REQUIRE(sc->scan(path, &out, &err));
+		REQUIRE(out.size() == 1); // the controller class of the split fixtures is not a plugin to offer
+		CHECK(out[0].id.size() == 32);
+		CHECK(std::all_of(out[0].id.begin(), out[0].id.end(), [](char c) { return std::isxdigit(static_cast<unsigned char>(c)) != 0; }));
+		CHECK(!out[0].name.empty());
+		CHECK(out[0].path == path);
+		CHECK(std::find(out[0].features.begin(), out[0].features.end(), "audio-effect") != out[0].features.end());
+		CHECK(std::find(out[0].features.begin(), out[0].features.end(), "instrument") == out[0].features.end());
+	}
+}
+
+TEST_CASE("the VST3 scanner refuses what is not a bundle, with a reason") {
+	namespace fs = std::filesystem;
+	const fs::path dir = fs::temp_directory_path() / "feathers_vst3_scan_empty.vst3";
+	fs::create_directories(dir);
+	auto sc = makeVst3Scanner();
+	std::vector<PluginInfo> out;
+	std::string err;
+	CHECK(!sc->scan(dir.string(), &out, &err));
+	CHECK(!err.empty());
+	CHECK(out.empty());
+	fs::remove_all(dir);
+}
+
+TEST_CASE("sub-categories become the feature words the directory decides support from") {
+	CHECK(vst3Features("Fx|Reverb") == std::vector<std::string> {"audio-effect", "reverb"});
+	CHECK(vst3Features("Instrument|Synth") == std::vector<std::string> {"instrument", "synth"});
+	CHECK(vst3Features("Fx|Instrument") == std::vector<std::string> {"audio-effect", "instrument"});
+	CHECK(vst3Features("Analyzer") == std::vector<std::string> {"analyzer"});
+	CHECK(vst3Features("").empty());
+	CHECK(vst3Features("Fx|Fx") == std::vector<std::string> {"audio-effect"});
+}
+
+TEST_CASE("collecting VST3 files finds each bundle once, in order, and skips a folder that holds no binary") {
+	namespace fs = std::filesystem;
+	const fs::path root = fs::temp_directory_path() / "feathers_vst3_collect";
+	fs::remove_all(root);
+	fs::create_directories(root / "vendor" / "empty.vst3");
+	fs::create_directories(root / "notes");
+	const fs::path probes = fs::path(FEATHERS_VST3_PROBE_PATH).parent_path();
+	std::vector<fs::path> found;
+	collectVst3(probes, &found);
+	REQUIRE(found.size() == 3);
+	CHECK(std::is_sorted(found.begin(), found.end(), [](const fs::path& a, const fs::path& b) { return a.string() < b.string(); }));
+	for (const fs::path& f : found) {
+		CHECK(f.extension() == ".vst3");
+	}
+	std::vector<fs::path> none;
+	collectVst3(root, &none);
+	CHECK(none.empty());
+	collectVst3(root / "absent", &none);
+	CHECK(none.empty());
+	fs::remove_all(root);
+}
+
+#if !defined(_WIN32)
+TEST_CASE("the VST3 search paths end with the entries of VST3_PATH") {
+	setenv("VST3_PATH", "/a/b::/c/d", 1);
+	const auto p = vst3SearchPaths();
+	unsetenv("VST3_PATH");
+	REQUIRE(p.size() >= 2);
+	CHECK(p[p.size() - 2] == std::filesystem::path("/a/b"));
+	CHECK(p.back() == std::filesystem::path("/c/d"));
+	CHECK(vst3SearchPaths().size() == p.size() - 2);
+}
+#endif

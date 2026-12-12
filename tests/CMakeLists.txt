@@ -1555,6 +1555,16 @@ target_link_libraries(test_chain_voices PRIVATE feathers-rack feathers-fx-sklitt
 target_include_directories(test_chain_voices PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME chain-voices COMMAND test_chain_voices)
 
+# THE SAME THROUGH feathers-chain.clap's CLAP SURFACE: chords, the stuck-note roads, an effect-only chain pinned to the bit.
+add_executable(test_chain_plugin test_chain_plugin.cpp)
+target_link_libraries(test_chain_plugin PRIVATE feathers-rack-ui feathers-warnings)
+target_include_directories(test_chain_plugin PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests)
+add_test(NAME chain-plugin COMMAND test_chain_plugin)
+# What an effect-only chain costs per frame in that plugin (`chain_effect_rig.h`); not a test.
+add_executable(bench_chain_effect bench_chain_effect.cpp)
+target_link_libraries(bench_chain_effect PRIVATE feathers-rack-ui feathers-warnings)
+target_include_directories(bench_chain_effect PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests)
+
 # THE DEVICE SDK'S EXAMPLE, A GUEST BUILT AGAINST THE SDK ALONE, REGISTERED AND ROUTED BY VALUE IN THE RACK.
 add_executable(test_sdk_device test_sdk_device.cpp)
 target_link_libraries(test_sdk_device PRIVATE feathers-rack feathers-fx-sklitter feathers-warnings)

@@ -1234,6 +1234,13 @@ public:
 	/// With no Poly-on generator in the chain the voice road is not entered: every piece is today's bus pass.
 	void enableChainVoices();
 	[[nodiscard]] bool chainVoicesEnabled() const noexcept { return chainVoices_ != nullptr; }
+	/// **EVERY CHAIN VOICE ENDS NOW** — a host's reset: no note survives it, and the devices keep their tails. AUDIO THREAD
+	/// (no block in flight), or the message thread while none can run. Nothing for an engine without chain voices.
+	void endChainVoices() noexcept {
+		if (chainVoices_ != nullptr) {
+			chainVoices_->allSoundsOff();
+		}
+	}
 	/// The voices, for a case (and the host's limit control). Null unless `enableChainVoices`.
 	[[nodiscard]] ChainVoices* chainVoices() noexcept { return chainVoices_.get(); }
 	[[nodiscard]] const ChainVoices* chainVoices() const noexcept { return chainVoices_.get(); }

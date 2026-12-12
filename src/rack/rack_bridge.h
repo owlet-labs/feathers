@@ -404,6 +404,8 @@ public:
 	backplane::Source containerExport(DeviceInstanceId container, backplane::Source inner) override;
 	/// A rack runs per voice only with voices of its own (Feathers' lane does; the standalone rack has none).
 	bool hostsVoices() const override { return engine_.voiceCount() > 0; }
+	/// THE ENGINE'S GENERATOR RULE, ASKED OF THE RECORD (`RackEngine::enableChainVoices`): yes for every device of an engine without chain voices.
+	bool inVoiceStage(DeviceInstanceId device) const override;
 
 	/// **THE EDITOR'S KEYS** (a Drum's play button): the rack's road from the editor's thread to its note input, the synth plugin's own ring type
 	/// (`UiNoteRing`). Posted here, drained by the audio thread at the start of a block into the engine's notes at offset 0 (`RackPlugin::process`).

@@ -796,6 +796,12 @@ TEST_CASE("sub-categories become the feature words the directory decides support
 	CHECK(vst3Features("Fx|Fx") == std::vector<std::string> {"audio-effect"});
 }
 
+TEST_CASE("until the guest takes notes a VST3 instrument is not told to the device as one, so it is never offered; an effect and an instrument-effect are") {
+	CHECK(vst3HostedFeatures("Instrument|Synth") == std::vector<std::string> {"synth"});
+	CHECK(vst3HostedFeatures("Fx|Reverb") == std::vector<std::string> {"audio-effect", "reverb"});
+	CHECK(vst3HostedFeatures("Fx|Instrument") == std::vector<std::string> {"audio-effect"});
+}
+
 TEST_CASE("collecting VST3 files finds each bundle once, in order, and skips a folder that holds no binary") {
 	namespace fs = std::filesystem;
 	const fs::path root = fs::temp_directory_path() / "feathers_vst3_collect";

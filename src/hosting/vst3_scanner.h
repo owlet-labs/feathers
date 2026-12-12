@@ -43,4 +43,8 @@ void collectVst3(const std::filesystem::path& root, std::vector<std::filesystem:
 /// THE FEATURE STRINGS A FACTORY'S SUB-CATEGORIES ("Fx|Reverb", "Instrument|Synth") STAND FOR, as the directory reads them. Pure; exposed for the cases.
 [[nodiscard]] std::vector<std::string> vst3Features(const std::string& subCategories);
 
+/// WHAT THE DEVICE IS TOLD A CLASS IS: the features above, less "instrument" while the guest has no note road (a VST3 instrument is then listed, unsupported, and never offered: a device
+/// that could not sound is not drawn). It is the one place that changes when the guest takes notes.
+[[nodiscard]] std::vector<std::string> vst3HostedFeatures(const std::string& subCategories);
+
 } // namespace feathers::hosting

@@ -107,6 +107,12 @@ public:
 	void onTimer(uint32_t timerId) override;
 	void onFd(int fd, uint32_t flags) override;
 	void queueParamValue(uint32_t id, double value) override;
+	[[nodiscard]] bool takesNotes() const noexcept override { return takesNotes_; }
+	[[nodiscard]] bool hasAudioInput() const noexcept override { return hasAudioIn_; }
+	bool queueNote(const HostNote& note) noexcept override;
+	[[nodiscard]] uint32_t heldNotes() const noexcept override { return static_cast<uint32_t>(heldCount_); }
+	void releaseNotes() noexcept override;
+	[[nodiscard]] uint32_t notesDropped() const noexcept override { return notesDropped_; }
 	[[nodiscard]] bool nonDestructiveMod() const override { return true; }
 	void queueParamMod(uint32_t id, double amount) override;
 	void setParamIndication(uint32_t id, bool mapped, bool modulated, const char* label) override;
@@ -176,6 +182,34 @@ private:
 	size_t controlCount_ = 0;
 	/// The id the plugin was given for the control events' space, once it has asked (0: it has not).
 	std::atomic<uint16_t> controlSpace_ { 0 };
+	/// **THE NOTES WAITING FOR THE NEXT BLOCK**, fixed like every list here, in the order queued (and by `queueNote` at offsets that never go back, which CLAP asks of an event list).
+	/// The last `kNoteReserve` places are for note ends: a start or an expression stops being taken before them.
+	static constexpr size_t kNoteCapacity = 256;
+	static constexpr size_t kNoteReserve = 64;
+	union NoteEvent {
+		clap_event_note note;
+		clap_event_note_expression expression;
+	};
+	std::array<NoteEvent, kNoteCapacity> noteEvents_ {};
+	size_t noteCount_ = 0;
+	uint32_t noteLastOffset_ = 0;
+	/// Whether the list the plugin is handed this call carries the notes: a `process` does, a parameter flush does not.
+	bool notesInList_ = false;
+	/// THE NOTES STARTED AND NOT ENDED, as the host's queue has gone: what an end is looked up against, and what `releaseNotes` ends.
+	struct HeldNote {
+		int32_t id;
+		int16_t port;
+		int16_t channel;
+		int16_t key;
+	};
+	static constexpr size_t kHeldCapacity = 128;
+	std::array<HeldNote, kHeldCapacity> held_ {};
+	size_t heldCount_ = 0;
+	uint32_t notesDropped_ = 0;
+	bool takesNotes_ = false;
+	bool hasAudioIn_ = true;
+	/// THE PLUGIN'S FIRST CLAP-dialect NOTE INPUT: the host's port 0 is delivered there.
+	uint16_t notePort_ = 0;
 	std::array<GuestEvent, kEventCapacity> outEvents_ {};
 	size_t outCount_ = 0;
 	friend struct ClapEventLists;

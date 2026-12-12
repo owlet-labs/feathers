@@ -2730,6 +2730,18 @@ if(FEATHERS_EXAMPLE_GUEST OR FEATHERS_EXAMPLE_GUEST_TRACT)
 endif()
 add_test(NAME clap-guest COMMAND test_clap_guest)
 
+# THE NOTE ROAD OF A HOSTED PLUGIN (notes in, an instrument with no audio input): a polyphonic sine instrument as a real .clap, and the cases that host it.
+add_library(clap_probe_instrument MODULE fixtures/clap_probe/instrument.cpp)
+set_target_properties(clap_probe_instrument PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME "feathers_clap_probe_instrument")
+target_link_libraries(clap_probe_instrument PRIVATE feathers-clap-sdk)
+target_include_directories(clap_probe_instrument PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
+add_executable(test_clap_guest_notes test_clap_guest_notes.cpp)
+add_dependencies(test_clap_guest_notes clap_probe clap_probe_instrument)
+target_link_libraries(test_clap_guest_notes PRIVATE feathers-rack feathers-fx feathers-hosting feathers-warnings)
+target_include_directories(test_clap_guest_notes PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
+target_compile_definitions(test_clap_guest_notes PRIVATE "FEATHERS_CLAP_PROBE_PATH=\"$<TARGET_FILE:clap_probe>\"" "FEATHERS_CLAP_INSTRUMENT_PATH=\"$<TARGET_FILE:clap_probe_instrument>\"")
+add_test(NAME clap-guest-notes COMMAND test_clap_guest_notes)
+
 # THE HOSTED PLUGIN'S EDITOR CASES NEED A DISPLAY: the same binary on the private one (they stand aside without), labelled as clap-render-display is.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	add_test(NAME clap-guest-display COMMAND ${CMAKE_SOURCE_DIR}/scripts/venue-xvfb.sh run -- $<TARGET_FILE:test_clap_guest>)

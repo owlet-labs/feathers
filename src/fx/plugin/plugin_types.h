@@ -252,6 +252,7 @@ extern const device::BodyOps kBodyOps;
 /// THE EXPORTS' MOD ROAD, over the same object: each export's value is the plugin's output as it stood after its last process call, so a destination reads it
 /// one tick later, as it reads our own modulators.
 extern const device::ModOps kModOps;
+extern const device::NoteOps kNoteOps;
 
 /// TEST ONLY — what the device made of its plugin.
 struct Status {
@@ -420,6 +421,7 @@ inline constexpr device::Descriptor kDescriptor {
 	.outputs = kExportOutputs,
 	.audio = &kAudioOps,
 	.mod = &kModOps,
+	.notes = &kNoteOps,
 	// THE BODY: which plugin, where from, and what it saved (plugin_body.h).
 	.body = &kBodyOps,
 	.category = device::Category::Utility,

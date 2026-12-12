@@ -41,7 +41,7 @@ void setOfferOptInDisplayForTest(bool offer) { gOfferDisplay.store(offer, std::m
 struct ClapEventLists {
 	static uint32_t inSize(const clap_input_events* l) {
 		const auto* g = static_cast<const ClapGuest*>(l->ctx);
-		return static_cast<uint32_t>(g->inCount_ + g->modCount_ + g->controlCount_);
+		return static_cast<uint32_t>(g->inCount_ + g->modCount_ + g->controlCount_ + (g->notesInList_ ? g->noteCount_ : 0));
 	}
 	static const clap_event_header* inAt(const clap_input_events* l, uint32_t i) {
 		const auto* g = static_cast<const ClapGuest*>(l->ctx);
@@ -53,7 +53,12 @@ struct ClapEventLists {
 		}
 		const size_t at = i - g->inCount_ - g->modCount_;
 		// ITS FIRST FIVE WORDS ARE A CLAP EVENT'S HEADER (`control_events.h`).
-		return at < g->controlCount_ ? reinterpret_cast<const clap_event_header*>(&g->controlEvents_[at]) : nullptr;
+		if (at < g->controlCount_) {
+			return reinterpret_cast<const clap_event_header*>(&g->controlEvents_[at]);
+		}
+		// THE NOTES COME LAST: the values and the offsets are at time 0 and the notes follow in the order they were queued, so the list is in time order as CLAP asks.
+		const size_t note = at - g->controlCount_;
+		return g->notesInList_ && note < g->noteCount_ ? reinterpret_cast<const clap_event_header*>(&g->noteEvents_[note]) : nullptr;
 	}
 	static bool outPush(const clap_output_events* l, const clap_event_header* h) {
 		auto* g = static_cast<ClapGuest*>(l->ctx);
@@ -577,7 +582,9 @@ bool ClapGuest::activate(double sampleRate, int maxFrames) {
 	// scratch to discard — all of it built here, so a block allocates nothing. A plugin with no extension has one stereo port each way.
 	const auto* ports = static_cast<const clap_plugin_audio_ports*>(plugin_->get_extension(plugin_, CLAP_EXT_AUDIO_PORTS));
 	const bool hasPorts = ports != nullptr && ports->count != nullptr && ports->get != nullptr;
-	const uint32_t inPorts = hasPorts ? std::max<uint32_t>(1, ports->count(plugin_, true)) : 1;
+	// EXACTLY THE INPUTS IT DECLARED, none included: an instrument that has no audio input is handed none (CLAP's `audio_inputs_count` is the plugin's own number). A plugin
+	// with no `audio-ports` extension at all has one stereo port each way.
+	const uint32_t inPorts = hasPorts ? ports->count(plugin_, true) : 1;
 	const uint32_t outPorts = hasPorts ? std::max<uint32_t>(1, ports->count(plugin_, false)) : 1;
 	const auto channelsOf = [&](uint32_t index, bool input) {
 		clap_audio_port_info info {};
@@ -591,7 +598,26 @@ bool ClapGuest::activate(double sampleRate, int maxFrames) {
 	discard_.clear();
 	silence_.reserve(static_cast<size_t>(inPorts) * 2);
 	discard_.reserve(static_cast<size_t>(outPorts) * 2);
-	port0In_ = channelsOf(0, true);
+	port0In_ = inPorts == 0 ? 0u : channelsOf(0, true);
+	hasAudioIn_ = inPorts > 0;
+	// THE NOTE INPUT: the first port that reads CLAP's own note events. The host's port 0 is delivered there.
+	takesNotes_ = false;
+	notePort_ = 0;
+	noteCount_ = 0;
+	noteLastOffset_ = 0;
+	heldCount_ = 0;
+	notesDropped_ = 0;
+	if (const auto* notePorts = static_cast<const clap_plugin_note_ports*>(plugin_->get_extension(plugin_, CLAP_EXT_NOTE_PORTS));
+	    notePorts != nullptr && notePorts->count != nullptr && notePorts->get != nullptr) {
+		const uint32_t nIn = notePorts->count(plugin_, true);
+		for (uint32_t i = 0; i < nIn && !takesNotes_; ++i) {
+			clap_note_port_info info {};
+			if (notePorts->get(plugin_, i, true, &info) && (info.supported_dialects & CLAP_NOTE_DIALECT_CLAP) != 0) {
+				takesNotes_ = true;
+				notePort_ = static_cast<uint16_t>(i);
+			}
+		}
+	}
 	port0Out_ = channelsOf(0, false);
 	monoIn_.assign(port0In_ == 1 ? n : 0, 0.0f);
 	for (uint32_t i = 0; i < inPorts; ++i) {
@@ -619,6 +645,11 @@ bool ClapGuest::activate(double sampleRate, int maxFrames) {
 }
 
 void ClapGuest::deactivate() {
+	// WHAT WAS WAITING FOR A BLOCK THAT WILL NOT COME is forgotten with the activation (a plugin deactivated drops its voices).
+	takesNotes_ = false;
+	noteCount_ = 0;
+	noteLastOffset_ = 0;
+	heldCount_ = 0;
 	if (plugin_ == nullptr || !active_) {
 		return;
 	}
@@ -646,7 +677,10 @@ bool ClapGuest::processStereo(float* left, float* right, int frames) {
 		return false;
 	}
 	// PORT 0 IS THE CALLER'S SIGNAL: stereo through, or a mono port fed the mix of both and answered to both. The other ports were built at `activate`.
-	if (port0In_ == 1) {
+	if (port0In_ == 0) {
+		// THE PLUGIN DECLARED NO AUDIO INPUT: nothing is handed it.
+	}
+	else if (port0In_ == 1) {
 		for (int i = 0; i < frames; ++i) {
 			monoIn_[static_cast<size_t>(i)] = 0.5f * (left[i] + right[i]);
 		}
@@ -683,10 +717,19 @@ bool ClapGuest::processStereo(float* left, float* right, int frames) {
 	p.audio_outputs_count = static_cast<uint32_t>(outBuffers_.size());
 	p.in_events = &inEvents;
 	p.out_events = &outEvents;
-	eventsLastBlock_ = static_cast<uint32_t>(inCount_ + modCount_ + controlCount_);
+	// THE NOTES RIDE THIS BLOCK: each at its offset, none past the block's last sample (the order is kept, so the list stays in time order).
+	for (size_t i = 0; i < noteCount_; ++i) {
+		auto* header = reinterpret_cast<clap_event_header*>(&noteEvents_[i]);
+		header->time = std::min<uint32_t>(header->time, static_cast<uint32_t>(frames) - 1u);
+	}
+	notesInList_ = true;
+	eventsLastBlock_ = static_cast<uint32_t>(inCount_ + modCount_ + controlCount_ + noteCount_);
 	inProcess_.store(true, std::memory_order_release);
 	const clap_process_status status = plugin_->process(plugin_, &p);
 	inProcess_.store(false, std::memory_order_release);
+	notesInList_ = false;
+	noteCount_ = 0; // the plugin has had them too
+	noteLastOffset_ = 0;
 	inCount_ = 0; // the plugin has had them, whatever it answered
 	modCount_ = 0;
 	controlCount_ = 0;
@@ -725,6 +768,109 @@ void ClapGuest::flushParams() {
 	inCount_ = 0;
 	modCount_ = 0;
 	controlCount_ = 0;
+}
+
+bool ClapGuest::queueNote(const HostNote& n) noexcept {
+	if (!active_ || !takesNotes_) {
+		return false;
+	}
+	const bool end = n.kind == HostNote::Kind::Off || n.kind == HostNote::Kind::Choke || (n.kind == HostNote::Kind::On && n.velocity <= 0.0);
+	// A START OR AN EXPRESSION STOPS BEING TAKEN BEFORE THE LIST IS FULL, so that the ends of the notes already sounding always have room.
+	if (noteCount_ >= (end ? kNoteCapacity : kNoteCapacity - kNoteReserve)) {
+		++notesDropped_;
+		return false;
+	}
+	const uint32_t time = std::max(n.offset, noteLastOffset_);
+	const int16_t port = n.port == 0 ? static_cast<int16_t>(notePort_) : n.port;
+	NoteEvent& slot = noteEvents_[noteCount_];
+	if (n.kind == HostNote::Kind::Expression) {
+		clap_event_note_expression e {};
+		e.header = { sizeof(e), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_EXPRESSION, 0 };
+		e.expression_id = n.expressionId;
+		e.note_id = n.noteId;
+		e.port_index = port;
+		e.channel = n.channel;
+		e.key = n.key;
+		e.value = n.value;
+		slot.expression = e;
+	}
+	else {
+		clap_event_note e {};
+		e.header = { sizeof(e), time, CLAP_CORE_EVENT_SPACE_ID, end ? (n.kind == HostNote::Kind::Choke ? CLAP_EVENT_NOTE_CHOKE : CLAP_EVENT_NOTE_OFF) : CLAP_EVENT_NOTE_ON, 0 };
+		e.note_id = n.noteId;
+		e.port_index = port;
+		e.channel = n.channel;
+		e.key = n.key;
+		e.velocity = end ? 0.0 : n.velocity;
+		if (!end) {
+			bool known = false;
+			for (size_t i = 0; i < heldCount_ && !known; ++i) {
+				known = held_[i].id == n.noteId && held_[i].port == port && held_[i].channel == n.channel && held_[i].key == n.key;
+			}
+			if (!known) {
+				if (heldCount_ >= kHeldCapacity) {
+					++notesDropped_;
+					return false; // a note that could not be tracked is not started: it could never be ended
+				}
+				held_[heldCount_++] = HeldNote { n.noteId, port, n.channel, n.key };
+			}
+		}
+		else {
+			// AN END IS MATCHED AS CLAP MATCHES IT: -1 in the id, port, channel or key is any.
+			for (size_t i = 0; i < heldCount_;) {
+				const HeldNote& h = held_[i];
+				if ((n.noteId < 0 || h.id == n.noteId) && (port < 0 || h.port == port) && (n.channel < 0 || h.channel == n.channel) && (n.key < 0 || h.key == n.key)) {
+					held_[i] = held_[--heldCount_];
+				}
+				else {
+					++i;
+				}
+			}
+		}
+		slot.note = e;
+	}
+	noteLastOffset_ = time;
+	++noteCount_;
+	return true;
+}
+
+void ClapGuest::releaseNotes() noexcept {
+	// WHAT WAITED IS FORGOTTEN (a start that never reached the plugin must not start now), AND AN END GOES FOR EVERY NOTE THE PLUGIN WAS TOLD OF.
+	// A NOTE WHOSE START IS AMONG WHAT WAITED WAS NEVER HEARD, so it gets no end either.
+	const auto waiting = [&](const HeldNote& h) {
+		for (size_t j = 0; j < noteCount_; ++j) {
+			const clap_event_header& hd = noteEvents_[j].note.header;
+			if (hd.type == CLAP_EVENT_NOTE_ON && noteEvents_[j].note.note_id == h.id && noteEvents_[j].note.key == h.key
+			    && noteEvents_[j].note.channel == h.channel && noteEvents_[j].note.port_index == h.port) {
+				return true;
+			}
+		}
+		return false;
+	};
+	bool skip[kHeldCapacity] = {};
+	for (size_t i = 0; i < heldCount_ && i < kHeldCapacity; ++i) {
+		skip[i] = waiting(held_[i]);
+	}
+	noteCount_ = 0;
+	noteLastOffset_ = 0;
+	if (!active_ || !takesNotes_) {
+		heldCount_ = 0;
+		return;
+	}
+	for (size_t i = 0; i < heldCount_ && noteCount_ < kNoteCapacity; ++i) {
+		if (skip[i]) {
+			continue;
+		}
+		clap_event_note e {};
+		e.header = { sizeof(e), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_OFF, 0 };
+		e.note_id = held_[i].id;
+		e.port_index = held_[i].port;
+		e.channel = held_[i].channel;
+		e.key = held_[i].key;
+		e.velocity = 0.0;
+		noteEvents_[noteCount_++].note = e;
+	}
+	heldCount_ = 0;
 }
 
 bool ClapGuest::saveState(std::vector<uint8_t>& out) {

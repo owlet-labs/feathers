@@ -1,0 +1,321 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the terms of the GNU
+ * General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * Feathers is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with Feathers. If not, see
+ * <https://www.gnu.org/licenses/>.
+ */
+
+#include "clap_probe/instrument_ext.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <numbers>
+
+namespace inst = feathers::test::instrument;
+
+// A POLYPHONIC INSTRUMENT AS A CLAP PLUGIN (see instrument_ext.h for its contract): a sine voice per note, sample-accurate, with the record of
+// everything it was handed. One instance at a time per process is all a test makes, so its record is file-scope.
+
+namespace {
+
+constexpr uint32_t kMaxLog = 8192;
+constexpr size_t kVoices = 64;
+
+std::array<inst::Event, kMaxLog> gLog {};
+uint32_t gLogged = 0;
+uint64_t gFrames = 0;
+uint32_t gBlocks = 0;
+uint32_t gAudioInputs = 99;
+uint32_t gOutOfOrder = 0;
+uint32_t gResets = 0;
+uint32_t gLongest = 0;
+double gRate = 48000.0;
+
+struct Voice {
+	bool on = false;
+	bool releasing = false;
+	int32_t id = -1;
+	int16_t port = 0;
+	int16_t channel = 0;
+	int16_t key = 0;
+	double phase = 0.0;
+	double inc = 0.0;
+	uint32_t fadeLeft = 0;
+};
+std::array<Voice, kVoices> gVoices {};
+
+void resetAll() {
+	for (Voice& v : gVoices) {
+		v = Voice {};
+	}
+}
+
+const char* const kFeatures[] = { CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_STEREO, nullptr };
+const clap_plugin_descriptor kDescriptor {
+	.clap_version = CLAP_VERSION_INIT,
+	.id = inst::kPluginId,
+	.name = "Feathers Instrument Probe",
+	.vendor = "Owlet Records",
+	.url = "",
+	.manual_url = "",
+	.support_url = "",
+	.version = "1.0",
+	.description = "a polyphonic sine instrument that records what it was handed",
+	.features = kFeatures,
+};
+
+uint32_t audioPortsCount(const clap_plugin*, bool isInput) { return isInput ? 0u : 1u; }
+bool audioPortsGet(const clap_plugin*, uint32_t index, bool isInput, clap_audio_port_info* info) {
+	if (isInput || index != 0) {
+		return false;
+	}
+	*info = {};
+	info->id = 0;
+	std::strncpy(info->name, "out", sizeof(info->name) - 1);
+	info->flags = CLAP_AUDIO_PORT_IS_MAIN;
+	info->channel_count = 2;
+	info->port_type = CLAP_PORT_STEREO;
+	info->in_place_pair = CLAP_INVALID_ID;
+	return true;
+}
+const clap_plugin_audio_ports kAudioPorts { audioPortsCount, audioPortsGet };
+
+uint32_t notePortsCount(const clap_plugin*, bool isInput) { return isInput ? 1u : 0u; }
+bool notePortsGet(const clap_plugin*, uint32_t index, bool isInput, clap_note_port_info* info) {
+	if (!isInput || index != 0) {
+		return false;
+	}
+	*info = {};
+	info->id = 0;
+	info->supported_dialects = CLAP_NOTE_DIALECT_CLAP;
+	info->preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+	std::strncpy(info->name, "notes", sizeof(info->name) - 1);
+	return true;
+}
+const clap_plugin_note_ports kNotePorts { notePortsCount, notePortsGet };
+
+// THE TAIL IT REPORTS IS ZERO WHILE ITS RELEASE RINGS: a plugin's own word about its tail cannot be what ends a host's wait.
+uint32_t tailValue(const clap_plugin*) { return 0; }
+const clap_plugin_tail kTail { tailValue };
+
+uint32_t extLogged(const clap_plugin*) { return gLogged; }
+void extEvent(const clap_plugin*, uint32_t i, inst::Event* out) {
+	if (out != nullptr && i < gLogged) {
+		*out = gLog[i];
+	}
+}
+void extClear(const clap_plugin*) {
+	gLogged = 0;
+	gOutOfOrder = 0;
+}
+uint32_t extSounding(const clap_plugin*) {
+	uint32_t n = 0;
+	for (const Voice& v : gVoices) {
+		n += v.on ? 1u : 0u;
+	}
+	return n;
+}
+uint32_t extAudioInputs(const clap_plugin*) { return gAudioInputs; }
+uint32_t extOutOfOrder(const clap_plugin*) { return gOutOfOrder; }
+uint32_t extResets(const clap_plugin*) { return gResets; }
+uint32_t extBlocks(const clap_plugin*) { return gBlocks; }
+uint32_t extLongest(const clap_plugin*) { return gLongest; }
+const inst::Extension kExtension { extLogged, extEvent, extClear, extSounding, extAudioInputs, extOutOfOrder, extResets, extBlocks, extLongest };
+
+void render(float* l, float* r, uint32_t from, uint32_t to) {
+	for (Voice& v : gVoices) {
+		if (!v.on) {
+			continue;
+		}
+		for (uint32_t i = from; i < to; ++i) {
+			float gain = static_cast<float>(inst::kAmplitude);
+			if (v.releasing) {
+				gain *= static_cast<float>(v.fadeLeft) / static_cast<float>(inst::kReleaseSamples);
+				if (v.fadeLeft == 0) {
+					v.on = false;
+					break;
+				}
+				--v.fadeLeft;
+			}
+			const auto s = static_cast<float>(std::cos(v.phase)) * gain;
+			l[i] += s;
+			r[i] += s;
+			v.phase += v.inc;
+		}
+	}
+}
+
+void handle(const clap_event_header* h, uint32_t blockFrames) {
+	(void)blockFrames;
+	inst::Event e;
+	e.type = h->type;
+	e.time = h->time;
+	e.frame = gFrames + h->time;
+	e.block = gBlocks;
+	if (h->type == CLAP_EVENT_NOTE_ON || h->type == CLAP_EVENT_NOTE_OFF || h->type == CLAP_EVENT_NOTE_CHOKE || h->type == CLAP_EVENT_NOTE_END) {
+		const auto* n = reinterpret_cast<const clap_event_note*>(h);
+		e.noteId = n->note_id;
+		e.port = n->port_index;
+		e.channel = n->channel;
+		e.key = n->key;
+		e.value = n->velocity;
+		if (h->type == CLAP_EVENT_NOTE_ON) {
+			Voice* free = nullptr;
+			for (Voice& v : gVoices) {
+				if (!v.on) {
+					free = &v;
+					break;
+				}
+			}
+			if (free == nullptr) {
+				free = &gVoices[0];
+			}
+			*free = Voice {};
+			free->on = true;
+			free->id = n->note_id;
+			free->port = n->port_index;
+			free->channel = n->channel;
+			free->key = n->key;
+			free->inc = 2.0 * std::numbers::pi * 440.0 * std::pow(2.0, (n->key - 69) / 12.0) / gRate;
+		}
+		else {
+			// CLAP'S WILDCARDS: -1 in the id, port, channel or key is any.
+			for (Voice& v : gVoices) {
+				if (v.on && !v.releasing && (n->note_id < 0 || v.id == n->note_id) && (n->port_index < 0 || v.port == n->port_index)
+				    && (n->channel < 0 || v.channel == n->channel) && (n->key < 0 || v.key == n->key)) {
+					if (h->type == CLAP_EVENT_NOTE_CHOKE) {
+						v.on = false;
+					}
+					else {
+						v.releasing = true;
+						v.fadeLeft = inst::kReleaseSamples;
+					}
+				}
+			}
+		}
+	}
+	else if (h->type == CLAP_EVENT_NOTE_EXPRESSION) {
+		const auto* x = reinterpret_cast<const clap_event_note_expression*>(h);
+		e.noteId = x->note_id;
+		e.port = x->port_index;
+		e.channel = x->channel;
+		e.key = x->key;
+		e.expressionId = x->expression_id;
+		e.value = x->value;
+	}
+	else {
+		return; // not a note event: not recorded
+	}
+	if (gLogged < kMaxLog) {
+		gLog[gLogged++] = e;
+	}
+}
+
+bool pluginInit(const clap_plugin*) { return true; }
+void pluginDestroy(const clap_plugin* plugin) { delete plugin; }
+bool pluginActivate(const clap_plugin*, double sampleRate, uint32_t, uint32_t) {
+	gRate = sampleRate;
+	gFrames = 0;
+	gBlocks = 0;
+	gLogged = 0;
+	gOutOfOrder = 0;
+	gResets = 0;
+	gLongest = 0;
+	resetAll();
+	return true;
+}
+void pluginDeactivate(const clap_plugin*) { resetAll(); }
+bool pluginStartProcessing(const clap_plugin*) { return true; }
+void pluginStopProcessing(const clap_plugin*) {}
+void pluginReset(const clap_plugin*) {
+	++gResets;
+	resetAll();
+}
+clap_process_status pluginProcess(const clap_plugin*, const clap_process* p) {
+	gAudioInputs = p->audio_inputs_count;
+	gLongest = std::max(gLongest, p->frames_count);
+	float* l = p->audio_outputs[0].data32[0];
+	float* r = p->audio_outputs[0].data32[1];
+	std::fill(l, l + p->frames_count, 0.0f);
+	std::fill(r, r + p->frames_count, 0.0f);
+	const uint32_t n = p->in_events->size(p->in_events);
+	uint32_t pos = 0;
+	uint32_t last = 0;
+	for (uint32_t i = 0; i < n; ++i) {
+		const clap_event_header* h = p->in_events->get(p->in_events, i);
+		if (h == nullptr || h->space_id != CLAP_CORE_EVENT_SPACE_ID) {
+			continue;
+		}
+		if (h->time < last) {
+			++gOutOfOrder;
+		}
+		last = std::max(last, h->time);
+		const uint32_t at = std::min(h->time, p->frames_count);
+		render(l, r, pos, at);
+		pos = std::max(pos, at);
+		handle(h, p->frames_count);
+	}
+	render(l, r, pos, p->frames_count);
+	gFrames += p->frames_count;
+	++gBlocks;
+	return CLAP_PROCESS_CONTINUE;
+}
+const void* pluginExtension(const clap_plugin*, const char* id) {
+	if (std::strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) {
+		return &kAudioPorts;
+	}
+	if (std::strcmp(id, CLAP_EXT_NOTE_PORTS) == 0) {
+		return &kNotePorts;
+	}
+	if (std::strcmp(id, CLAP_EXT_TAIL) == 0) {
+		return &kTail;
+	}
+	if (std::strcmp(id, inst::kExtensionId) == 0) {
+		return &kExtension;
+	}
+	return nullptr;
+}
+void pluginOnMainThread(const clap_plugin*) {}
+
+uint32_t factoryCount(const clap_plugin_factory*) { return 1; }
+const clap_plugin_descriptor* factoryDescriptor(const clap_plugin_factory*, uint32_t index) { return index == 0 ? &kDescriptor : nullptr; }
+const clap_plugin* factoryCreate(const clap_plugin_factory*, const clap_host*, const char* id) {
+	if (id == nullptr || std::strcmp(id, inst::kPluginId) != 0) {
+		return nullptr;
+	}
+	auto* plugin = new clap_plugin {};
+	plugin->desc = &kDescriptor;
+	plugin->plugin_data = nullptr;
+	plugin->init = pluginInit;
+	plugin->destroy = pluginDestroy;
+	plugin->activate = pluginActivate;
+	plugin->deactivate = pluginDeactivate;
+	plugin->start_processing = pluginStartProcessing;
+	plugin->stop_processing = pluginStopProcessing;
+	plugin->reset = pluginReset;
+	plugin->process = pluginProcess;
+	plugin->get_extension = pluginExtension;
+	plugin->on_main_thread = pluginOnMainThread;
+	return plugin;
+}
+const clap_plugin_factory kFactory { factoryCount, factoryDescriptor, factoryCreate };
+
+bool entryInit(const char*) { return true; }
+void entryDeinit() {}
+const void* entryFactory(const char* id) { return std::strcmp(id, CLAP_PLUGIN_FACTORY_ID) == 0 ? &kFactory : nullptr; }
+
+} // namespace
+
+extern "C" CLAP_EXPORT const clap_plugin_entry clap_entry = { CLAP_VERSION_INIT, entryInit, entryDeinit, entryFactory };

@@ -1,0 +1,494 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the terms of the GNU
+ * General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * Feathers is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with Feathers. If not, see
+ * <https://www.gnu.org/licenses/>.
+ */
+
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "doctest.h"
+
+#include "clap_probe/instrument_ext.h"
+#include "clap_probe/probe_ext.h"
+#include "device/registry.h"
+#include "fx/plugin/plugin_types.h"
+#include "hosting/clap_guest.h"
+#include "hosting/hosting_prefs.h"
+#include "rack/rack_axes.h"
+#include "rack/rack_engine.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <numbers>
+#include <string>
+#include <vector>
+
+#ifndef FEATHERS_CLAP_INSTRUMENT_PATH
+#error "the build gives this test the path of the instrument probe .clap (tests/CMakeLists.txt)"
+#endif
+#ifndef FEATHERS_CLAP_PROBE_PATH
+#error "the build gives this test the path of the effect probe .clap (tests/CMakeLists.txt)"
+#endif
+
+// **NOTES FOR A HOSTED PLUGIN, AGAINST AN INSTRUMENT WHOSE CONTRACT IS ITS OWN DECLARATION** (`fixtures/clap_probe/instrument_ext.h`): a sine voice per note
+// that starts on the sample its event names, no audio input, a CLAP-dialect note port, and a record of every event it was handed. Every expected value is
+// computed from that declaration, never from what the code that hosts it did.
+
+using namespace feathers;
+namespace inst = feathers::test::instrument;
+using HostNote = hosting::HostedPlugin::HostNote;
+
+namespace {
+
+const bool kEnvOverrideOn = (fx::plugin::setEnvOverrideAllowed(true), true);
+const bool kHostingOn = (hosting::setHostingEnabled(true), true);
+
+const std::string kInstrumentPath = FEATHERS_CLAP_INSTRUMENT_PATH;
+const std::string kEffectPath = FEATHERS_CLAP_PROBE_PATH;
+constexpr double kRate = 48000.0;
+
+void setGuestPath(const std::string& path) {
+	setenv(fx::plugin::kPathVariable, path.c_str(), 1);
+}
+
+std::unique_ptr<hosting::ClapGuest> openGuest(const std::string& path) {
+	std::string error;
+	auto guest = hosting::ClapGuest::open(path, "", hosting::HostRoads {}, error);
+	REQUIRE_MESSAGE(guest != nullptr, error);
+	return guest;
+}
+
+const inst::Extension& extOf(const clap_plugin* plugin) {
+	REQUIRE(plugin != nullptr);
+	const auto* ext = static_cast<const inst::Extension*>(plugin->get_extension(plugin, inst::kExtensionId));
+	REQUIRE(ext != nullptr);
+	return *ext;
+}
+
+inst::Event eventAt(const clap_plugin* plugin, uint32_t i) {
+	inst::Event e;
+	extOf(plugin).event(plugin, i, &e);
+	return e;
+}
+
+HostNote note(HostNote::Kind kind, int key, uint32_t offset, int32_t id = -1, int channel = 0) {
+	HostNote n;
+	n.kind = kind;
+	n.key = static_cast<int16_t>(key);
+	n.offset = offset;
+	n.noteId = id;
+	n.channel = static_cast<int16_t>(channel);
+	n.velocity = kind == HostNote::Kind::On ? 1.0 : 0.0;
+	return n;
+}
+
+struct Block {
+	std::vector<float> l;
+	std::vector<float> r;
+	explicit Block(int frames) : l(static_cast<size_t>(frames), 0.0f), r(static_cast<size_t>(frames), 0.0f) {}
+};
+
+int firstNonzero(const std::vector<float>& v) {
+	for (size_t i = 0; i < v.size(); ++i) {
+		if (v[i] != 0.0f) {
+			return static_cast<int>(i);
+		}
+	}
+	return -1;
+}
+
+/// WHAT THE PROBE'S VOICE IS AT `k` SAMPLES AFTER ITS START, from its declaration: amplitude times the cosine of the phase after k steps.
+float voiceAt(int key, int k) {
+	const double f = 440.0 * std::pow(2.0, (key - 69) / 12.0);
+	return static_cast<float>(inst::kAmplitude * std::cos(2.0 * std::numbers::pi * f * k / kRate));
+}
+
+} // namespace
+
+TEST_CASE("an instrument that declares no audio input is handed none, and a note port is found") {
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	CHECK(guest->takesNotes());
+	CHECK_FALSE(guest->hasAudioInput());
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	CHECK(extOf(guest->raw()).audioInputsSeen(guest->raw()) == 0);
+}
+
+TEST_CASE("an effect has an audio input, takes no notes, and refuses one") {
+	auto guest = openGuest(kEffectPath);
+	REQUIRE(guest->activate(kRate, 256));
+	CHECK_FALSE(guest->takesNotes());
+	CHECK(guest->hasAudioInput());
+	CHECK_FALSE(guest->queueNote(note(HostNote::Kind::On, 60, 0)));
+	CHECK(guest->heldNotes() == 0);
+}
+
+TEST_CASE("a note is refused before the plugin is active and after it is not") {
+	auto guest = openGuest(kInstrumentPath);
+	CHECK_FALSE(guest->takesNotes());
+	CHECK_FALSE(guest->queueNote(note(HostNote::Kind::On, 60, 0)));
+	REQUIRE(guest->activate(kRate, 256));
+	CHECK(guest->queueNote(note(HostNote::Kind::On, 60, 0)));
+	guest->deactivate();
+	CHECK_FALSE(guest->takesNotes());
+	CHECK(guest->heldNotes() == 0);
+}
+
+TEST_CASE("a note on starts the voice on the sample its event names, and the sound that follows is the plugin's own") {
+	for (const uint32_t at : { 0u, 1u, 37u, 63u }) {
+		CAPTURE(at);
+		auto guest = openGuest(kInstrumentPath);
+		REQUIRE(guest->activate(kRate, 256));
+		HostNote n = note(HostNote::Kind::On, 69, at, 7);
+		REQUIRE(guest->queueNote(n));
+		CHECK(guest->heldNotes() == 1);
+		Block b(64);
+		REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+		// THE VALUES: exactly silent before the sample, the declared amplitude on it, the declared cosine after it.
+		CHECK(firstNonzero(b.l) == static_cast<int>(at));
+		CHECK(b.l[at] == static_cast<float>(inst::kAmplitude));
+		CHECK(b.r[at] == b.l[at]);
+		for (uint32_t i = at; i < 64; ++i) {
+			CHECK(std::fabs(b.l[i] - voiceAt(69, static_cast<int>(i - at))) < 1e-6f);
+		}
+		// WHAT THE PLUGIN WAS HANDED: one note on, with our id, on its own note port, at that offset.
+		const clap_plugin* p = guest->raw();
+		REQUIRE(extOf(p).logged(p) == 1);
+		const inst::Event e = eventAt(p, 0);
+		CHECK(e.type == CLAP_EVENT_NOTE_ON);
+		CHECK(e.key == 69);
+		CHECK(e.noteId == 7);
+		CHECK(e.port == 0);
+		CHECK(e.time == at);
+		CHECK(e.frame == at);
+		CHECK(extOf(p).outOfOrder(p) == 0);
+		// THE NEXT BLOCK CONTINUES THE VOICE with no event.
+		Block c(64);
+		REQUIRE(guest->processStereo(c.l.data(), c.r.data(), 64));
+		CHECK(std::fabs(c.l[0] - voiceAt(69, static_cast<int>(64 - at))) < 1e-6f);
+		CHECK(extOf(p).logged(p) == 1);
+	}
+}
+
+TEST_CASE("a note off fades the voice to exact zero, and the plugin's own tail answer does not decide it") {
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 60, 0, 1)));
+	Block a(64);
+	REQUIRE(guest->processStereo(a.l.data(), a.r.data(), 64));
+	REQUIRE(guest->queueNote(note(HostNote::Kind::Off, 60, 10, 1)));
+	CHECK(guest->heldNotes() == 0);
+	const clap_plugin* p = guest->raw();
+	uint32_t tail = 99;
+	CHECK(guest->tailSamples(&tail));
+	CHECK(tail == 0); // it says nothing is left; it is about to ring for kReleaseSamples
+	int lastSounding = -1;
+	for (int blockNo = 0; blockNo < 12; ++blockNo) {
+		Block b(64);
+		REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+		const int last = [&] {
+			int at = -1;
+			for (size_t i = 0; i < b.l.size(); ++i) {
+				if (b.l[i] != 0.0f) {
+					at = static_cast<int>(i);
+				}
+			}
+			return at;
+		}();
+		if (last >= 0) {
+			lastSounding = blockNo * 64 + last;
+		}
+	}
+	// NON-VACUOUS: it rang past the block that carried the off, and then stopped for good.
+	CHECK(lastSounding > 64);
+	CHECK(lastSounding <= 10 + static_cast<int>(inst::kReleaseSamples));
+	CHECK(extOf(p).sounding(p) == 0);
+}
+
+TEST_CASE("an end with a wildcard ends every note it matches, and a choke ends it at once") {
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 60, 0, 1)));
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 64, 0, 2)));
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 67, 0, 3, 1)));
+	CHECK(guest->heldNotes() == 3);
+	REQUIRE(guest->queueNote(note(HostNote::Kind::Off, -1, 5, -1, 0))); // any key on channel 0
+	CHECK(guest->heldNotes() == 1);
+	HostNote choke = note(HostNote::Kind::Choke, 67, 6, 3, 1);
+	REQUIRE(guest->queueNote(choke));
+	CHECK(guest->heldNotes() == 0);
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	const clap_plugin* p = guest->raw();
+	CHECK(extOf(p).logged(p) == 5);
+	CHECK(eventAt(p, 3).type == CLAP_EVENT_NOTE_OFF);
+	CHECK(eventAt(p, 3).key == -1); // the wildcard is the plugin's to read
+	CHECK(eventAt(p, 4).type == CLAP_EVENT_NOTE_CHOKE);
+	// THE CHOKED VOICE IS GONE AT ONCE; the two faded ones are still ringing at the end of this block.
+	CHECK(extOf(p).sounding(p) == 2);
+}
+
+TEST_CASE("an end for a note nobody started changes nothing held, and a start with velocity 0 is an end") {
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 60, 0, 1)));
+	REQUIRE(guest->queueNote(note(HostNote::Kind::Off, 61, 1, 9)));
+	CHECK(guest->heldNotes() == 1);
+	HostNote zero = note(HostNote::Kind::On, 60, 2, 1);
+	zero.velocity = 0.0;
+	REQUIRE(guest->queueNote(zero));
+	CHECK(guest->heldNotes() == 0);
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	const clap_plugin* p = guest->raw();
+	REQUIRE(extOf(p).logged(p) == 3);
+	CHECK(eventAt(p, 2).type == CLAP_EVENT_NOTE_OFF);
+}
+
+TEST_CASE("releasing the notes ends every one the plugin was told of, at the start of the next block, and forgets what waited") {
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 60, 0, 1)));
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 64, 0, 2)));
+	Block a(64);
+	REQUIRE(guest->processStereo(a.l.data(), a.r.data(), 64));
+	const clap_plugin* p = guest->raw();
+	extOf(p).clear(p);
+	// A START THAT WAITED when the release came must not start now.
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 72, 20, 3)));
+	guest->releaseNotes();
+	CHECK(guest->heldNotes() == 0);
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	REQUIRE(extOf(p).logged(p) == 2);
+	for (uint32_t i = 0; i < 2; ++i) {
+		const inst::Event e = eventAt(p, i);
+		CHECK(e.type == CLAP_EVENT_NOTE_OFF);
+		CHECK(e.time == 0);
+	}
+	CHECK(eventAt(p, 0).key == 60);
+	CHECK(eventAt(p, 0).noteId == 1);
+	CHECK(eventAt(p, 1).key == 64);
+	CHECK(eventAt(p, 1).noteId == 2);
+}
+
+TEST_CASE("the list the plugin gets never goes back in time, and no offset is past the block") {
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 60, 50, 1)));
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 62, 10, 2))); // earlier than the one before: placed at its time
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 64, 500, 3))); // past the block: its last sample
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	const clap_plugin* p = guest->raw();
+	REQUIRE(extOf(p).logged(p) == 3);
+	CHECK(eventAt(p, 0).time == 50);
+	CHECK(eventAt(p, 1).time == 50);
+	CHECK(eventAt(p, 2).time == 63);
+	CHECK(extOf(p).outOfOrder(p) == 0);
+}
+
+TEST_CASE("a note expression reaches the plugin at its offset, with CLAP's own id and the value as it was") {
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	HostNote x;
+	x.kind = HostNote::Kind::Expression;
+	x.offset = 21;
+	x.noteId = 4;
+	x.key = 60;
+	x.expressionId = CLAP_NOTE_EXPRESSION_PRESSURE;
+	x.value = 0.625;
+	REQUIRE(guest->queueNote(x));
+	CHECK(guest->heldNotes() == 0); // an expression holds nothing
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	const clap_plugin* p = guest->raw();
+	REQUIRE(extOf(p).logged(p) == 1);
+	const inst::Event e = eventAt(p, 0);
+	CHECK(e.type == CLAP_EVENT_NOTE_EXPRESSION);
+	CHECK(e.expressionId == CLAP_NOTE_EXPRESSION_PRESSURE);
+	CHECK(e.value == 0.625);
+	CHECK(e.noteId == 4);
+	CHECK(e.time == 21);
+}
+
+TEST_CASE("the list is bounded: starts stop before the room for ends does, and an end is taken while any room is left") {
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	size_t taken = 0;
+	for (int k = 0; k < 200; ++k) {
+		taken += guest->queueNote(note(HostNote::Kind::On, k, 0, k)) ? 1u : 0u;
+	}
+	// THE HELD TABLE IS THE FIRST LIMIT: a note that cannot be tracked is not started (it could never be ended).
+	CHECK(taken == 128);
+	CHECK(guest->heldNotes() == 128);
+	CHECK(guest->notesDropped() == 72);
+	size_t ended = 0;
+	for (int k = 0; k < 128; ++k) {
+		ended += guest->queueNote(note(HostNote::Kind::Off, k, 1, k)) ? 1u : 0u;
+	}
+	CHECK(ended == 128);
+	CHECK(guest->heldNotes() == 0);
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	const clap_plugin* p = guest->raw();
+	CHECK(extOf(p).logged(p) == 256);
+	CHECK(extOf(p).outOfOrder(p) == 0);
+}
+
+TEST_CASE("a flush of parameters carries no note, and the notes wait for a block") {
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 60, 3, 1)));
+	guest->flushParams();
+	const clap_plugin* p = guest->raw();
+	CHECK(extOf(p).logged(p) == 0);
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	CHECK(extOf(p).logged(p) == 1);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// THE DEVICE: a Plugin device in a rack, handed notes by the engine.
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+const device::Descriptor* findPlugin(void*, const char* tag) {
+	return device::sameTag(tag, fx::plugin::kDescriptor.traits.tag) ? &fx::plugin::kDescriptor : nullptr;
+}
+const device::Catalogue kCatalogue { nullptr, &findPlugin };
+constexpr backplane::Axes kAxes { .coreSources = 8, .coreDestinations = 0, .deviceSlots = 4, .outputStride = 8 };
+
+device::NoteEvent onAt(int key, uint32_t at, int32_t id = 1) {
+	device::NoteEvent e;
+	e.kind = device::NoteEvent::Kind::On;
+	e.key = static_cast<int16_t>(key);
+	e.timeSamples = at;
+	e.noteId = id;
+	return e;
+}
+device::NoteEvent offAt(int key, uint32_t at, int32_t id = 1) {
+	device::NoteEvent e = onAt(key, at, id);
+	e.kind = device::NoteEvent::Kind::Off;
+	e.velocity = 0.0;
+	return e;
+}
+
+struct Seat {
+	rack::RackEngine engine { kAxes, kCatalogue };
+	size_t slot = rack::RackEngine::kNoSlot;
+	explicit Seat(const std::string& path) {
+		setGuestPath(path);
+		engine.prepare(kRate, 4096);
+		slot = engine.addDevice(fx::plugin::kDescriptor.traits.tag);
+		REQUIRE(slot != rack::RackEngine::kNoSlot);
+		engine.prepare(kRate, 4096);
+	}
+	void* storage() { return engine.slotAtLane(slot).storage.get(); }
+	[[nodiscard]] const hosting::HostedPlugin* guest() { return fx::plugin::hostedForTest(storage()); }
+	[[nodiscard]] const clap_plugin* raw() {
+		const auto* g = dynamic_cast<const hosting::ClapGuest*>(guest());
+		return g != nullptr ? g->raw() : nullptr;
+	}
+	void run(const std::vector<device::NoteEvent>& notes, Block& b, int frames) {
+		engine.setBlockNotes(notes.data(), notes.size());
+		engine.processStereo(b.l.data(), b.r.data(), frames, backplane::unknownBlock());
+	}
+};
+
+} // namespace
+
+TEST_CASE("a Plugin device holding an instrument hears the host's notes on their own samples, whatever the block sizes and the tick phase") {
+	for (const int lead : { 0, 37, 63, 64, 100 }) {
+		for (const int at0 : { 0, 10, 40, 130 }) {
+			CAPTURE(lead);
+			CAPTURE(at0);
+			Seat seat(kInstrumentPath);
+			REQUIRE(fx::plugin::statusForTest(seat.storage()).active);
+			REQUIRE(seat.guest()->takesNotes());
+			if (lead > 0) {
+				Block a(lead);
+				seat.run({}, a, lead);
+			}
+			Block b(256);
+			seat.run({ onAt(69, static_cast<uint32_t>(at0), 5) }, b, 256);
+			const clap_plugin* p = seat.raw();
+			REQUIRE(p != nullptr);
+			// THE PLUGIN'S OWN RECORD: the sample the engine's note fell on is the host's sample (lead + at0), counted from the first block the plugin processed.
+			REQUIRE(extOf(p).logged(p) == 1);
+			const inst::Event e = eventAt(p, 0);
+			CHECK(e.type == CLAP_EVENT_NOTE_ON);
+			CHECK(e.key == 69);
+			CHECK(e.noteId == 5);
+			CHECK(e.frame == static_cast<uint64_t>(lead + at0));
+			// AND THE SOUND: silent until that sample, then the declared voice.
+			CHECK(firstNonzero(b.l) == at0);
+			CHECK(b.l[static_cast<size_t>(at0)] == static_cast<float>(inst::kAmplitude));
+			CHECK(extOf(p).outOfOrder(p) == 0);
+			// THE NOTE WENT ON THROUGH THE CHAIN: the device only listens.
+			const auto out = seat.engine.blockNotesOut();
+			REQUIRE(out.size() == 1);
+			CHECK(out[0].key == 69);
+			CHECK(out[0].timeSamples == static_cast<uint32_t>(at0));
+		}
+	}
+}
+
+TEST_CASE("a Plugin device holding an effect is no note device, and the notes pass it untouched") {
+	Seat seat(kEffectPath);
+	REQUIRE(fx::plugin::statusForTest(seat.storage()).active);
+	CHECK_FALSE(seat.guest()->takesNotes());
+	Block b(128);
+	seat.run({ onAt(60, 5) }, b, 128);
+	const auto out = seat.engine.blockNotesOut();
+	REQUIRE(out.size() == 1);
+	CHECK(out[0].key == 60);
+}
+
+TEST_CASE("a note that is held while the device is switched off is gone when it is switched on, and none is played late") {
+	Seat seat(kInstrumentPath);
+	REQUIRE(fx::plugin::statusForTest(seat.storage()).active);
+	const clap_plugin* p = seat.raw();
+	Block a(128);
+	seat.run({ onAt(60, 0, 1) }, a, 128);
+	REQUIRE(extOf(p).sounding(p) == 1);
+	// SWITCHED OFF: the engine does not run the device, and the notes of these blocks are not queued for it.
+	seat.engine.setField(seat.slot, fx::plugin::kEnableControl, 0.0f);
+	Block b(128);
+	seat.run({}, b, 128);
+	seat.run({ onAt(64, 10, 2) }, b, 128);
+	seat.run({ offAt(60, 3, 1) }, b, 128);
+	seat.run({}, b, 128);
+	seat.run({}, b, 128);
+	const uint32_t seen = extOf(p).logged(p);
+	CHECK(seen == 1); // only the first block's note on: nothing came while it was off
+	// SWITCHED ON AGAIN: the plugin is reset (the voice that was held is gone) and no note comes late.
+	seat.engine.setField(seat.slot, fx::plugin::kEnableControl, 1.0f);
+	Block c(128);
+	seat.run({}, c, 128);
+	CHECK(extOf(p).resets(p) == 1);
+	CHECK(extOf(p).sounding(p) == 0);
+	// THE ONE EVENT SINCE: the end for the note the plugin was told was down. Nothing of the notes that came while it was off.
+	REQUIRE(extOf(p).logged(p) == seen + 1);
+	CHECK(eventAt(p, seen).type == CLAP_EVENT_NOTE_OFF);
+	CHECK(eventAt(p, seen).key == 60);
+	CHECK(eventAt(p, seen).noteId == 1);
+	CHECK(dynamic_cast<const hosting::ClapGuest*>(seat.guest())->heldNotes() == 0);
+	// A NOTE AFTER THE RETURN PLAYS AS ANY.
+	Block d(128);
+	seat.run({ onAt(72, 20, 3) }, d, 128);
+	CHECK(firstNonzero(d.l) == 20);
+}

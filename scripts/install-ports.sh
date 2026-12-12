@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License along with
 # this program.  If not, see <https://www.gnu.org/licenses/>.
 
-# INSTALL THE FEATHERS PORTS (Linux x86-64 only for now), in one command:
+# INSTALL THE FEATHERS PORTS (macOS, Linux x86-64; Windows has install-ports.ps1), in one command:
 #
 #   curl -fsSL https://labs.owletrecords.com/ports/install.sh | bash
 #
@@ -28,7 +28,8 @@
 # A port keeps the original plugin's CLAP id, so it must not sit beside the official build of the same plugin: the script looks in the standard CLAP folders and SKIPS a port whose
 # id an official build already holds (--force installs it anyway, and then you take one of the two out).
 #
-# To be hosted in Feathers these need a Feathers newer than v0.3.0. macOS and Windows builds are not released; on those systems this script says so and does nothing.
+# To be hosted in Feathers these need a Feathers newer than v0.3.0. The macOS and Windows builds were built and load-checked on CI runners and have not been run in a DAW by us (the
+# release notes say so). On a system with no build (anything but macOS and Linux x86-64) this script says so and does nothing.
 #
 # Options (after "bash -s --" when piped):
 #   --list               show what the newest release holds and stop (downloads and checks it, copies nothing)
@@ -36,7 +37,7 @@
 #   --only a,b           only these ports (folder names as --list shows them, e.g. hd26,diopser)
 #   --uninstall          remove what this script installed earlier (asks first; --yes to skip)
 #   --version TAG        use that release instead of the newest (e.g. 2026-12-10)
-#   --clap-dir DIR       install into DIR instead of ~/.clap
+#   --clap-dir DIR       install into DIR instead of the user CLAP folder (Linux ~/.clap, macOS ~/Library/Audio/Plug-Ins/CLAP)
 #   --force              install a port even if an official build with the same CLAP id is present
 #   --base-url URL       fetch SHA256SUMS.txt and the zip from URL/ instead of GitHub (mirrors and tests)
 set -euo pipefail
@@ -62,17 +63,32 @@ say() { printf '\033[1m%s\033[0m\n' "$*"; }
 die() { printf 'install-ports.sh: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "this needs '$1', which is not installed${2:+ ($2)}"; }
 
-# ------------------------------------------------------------------ where this runs: Linux x86-64 only, and anything else is a clean stop
+# ------------------------------------------------------------------ where this runs: macOS and Linux x86-64, and anything else is a clean stop
 os="$(uname -s)"
-if [ "$os" != "Linux" ] || [ "$(uname -m)" != "x86_64" ]; then
-	echo "The Feathers ports are built for Linux x86-64 only so far; this is $os $(uname -m)."
-	echo "macOS and Windows builds are not released yet. Nothing was downloaded or changed."
-	exit 0
-fi
-need sha256sum
-clap_dir="$HOME/.clap"
+case "$os" in
+	Darwin)
+		sysname="macos-universal"
+		clap_dir="$HOME/Library/Audio/Plug-Ins/CLAP"
+		data_dir="$HOME/Library/Application Support/feathers-ports"
+		sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+		;;
+	Linux)
+		if [ "$(uname -m)" != "x86_64" ]; then
+			echo "The Feathers ports are built for Linux x86-64 only; this machine is Linux $(uname -m). Nothing was downloaded or changed."
+			exit 0
+		fi
+		sysname="linux-x86_64"
+		clap_dir="$HOME/.clap"
+		data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/feathers-ports"
+		command -v sha256sum >/dev/null 2>&1 || die "this needs 'sha256sum', which is not installed"
+		sha() { sha256sum "$1" | cut -d' ' -f1; }
+		;;
+	*)
+		echo "There are no Feathers ports for $os $(uname -m) (macOS, Linux x86-64 and Windows are built). On Windows use install-ports.ps1. Nothing was downloaded or changed."
+		exit 0
+		;;
+esac
 [ -n "$clap_dir_opt" ] && clap_dir="$clap_dir_opt"
-data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/feathers-ports"
 receipt="$data_dir/installed.txt"
 
 # A yes or no from the person at the keyboard, even when this script is piped into bash. No terminal and no --yes: no.
@@ -104,7 +120,7 @@ if [ "$mode" = "uninstall" ]; then
 	for i in "${items[@]}"; do
 		case "$i" in ""|/*|*..*|*/*) echo "skipping a suspicious receipt entry: $i" >&2; continue ;; esac
 		case "$i" in *-feathers.clap) ;; *) echo "skipping a receipt entry that is not a -feathers.clap: $i" >&2; continue ;; esac
-		rm -f "${rdir:?}/$i"
+		rm -rf "${rdir:?}/$i"
 	done
 	rm -f "$receipt"
 	rm -rf "${data_dir:?}/docs"
@@ -128,9 +144,10 @@ trap 'rm -rf "$work"' EXIT
 if [ -n "$base_url" ]; then
 	base="${base_url%/}"
 	curl -fsSL -o "$work/SHA256SUMS.txt" "$base/SHA256SUMS.txt" || die "cannot fetch $base/SHA256SUMS.txt"
-	zip_name="$(grep -o 'feathers-ports-linux-x86_64-[0-9-]*\.zip$' "$work/SHA256SUMS.txt" | sort | tail -1)"
-	[ -n "$zip_name" ] || die "no Linux zip listed in $base/SHA256SUMS.txt"
+	zip_name="$(grep -o "feathers-ports-$sysname-[0-9-]*\.zip\$" "$work/SHA256SUMS.txt" | sort | tail -1)"
+	[ -n "$zip_name" ] || die "no $sysname zip listed in $base/SHA256SUMS.txt"
 	zip_url="$base/$zip_name"; tag="(from $base)"
+	curl -fsSL -o "$work/INDEX.txt" "$base/INDEX.txt" || die "cannot fetch $base/INDEX.txt"
 else
 	if [ -n "$version" ]; then api="https://api.github.com/repos/$repo/releases/tags/$version"
 	else api="https://api.github.com/repos/$repo/releases/latest"; fi
@@ -138,25 +155,30 @@ else
 	[ -n "$release_json" ] || die "cannot read the release ${version:-latest} of $repo (no such release, or GitHub is not reachable)"
 	tag="$(printf '%s' "$release_json" | grep -o '"tag_name": *"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')"
 	url_of() { printf '%s' "$release_json" | grep -o '"browser_download_url": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/' | grep -- "$1" | head -1; }
-	zip_url="$(url_of 'feathers-ports-linux-x86_64-[0-9-]*\.zip$')"
+	zip_url="$(url_of "feathers-ports-$sysname-[0-9-]*\.zip\$")"
 	sums_url="$(url_of 'SHA256SUMS.txt$')"
-	[ -n "$zip_url" ] || die "release $tag has no Linux zip"
+	index_url="$(url_of 'INDEX.txt$')"
+	[ -n "$zip_url" ] || die "release $tag has no $sysname zip"
+	[ -n "$index_url" ] || die "release $tag has no INDEX.txt"
 	[ -n "$sums_url" ] || die "release $tag has no SHA256SUMS.txt, so the download cannot be checked"
 	zip_name="${zip_url##*/}"
 	curl -fsSL -o "$work/SHA256SUMS.txt" "$sums_url"
+	curl -fsSL -o "$work/INDEX.txt" "$index_url"
 fi
-say "Feathers ports, release ${tag}"
+say "Feathers ports, release ${tag}, for $sysname"
 if [ -t 2 ]; then curl -fL --progress-bar -o "$work/$zip_name" "$zip_url"; else curl -fsSL -o "$work/$zip_name" "$zip_url"; fi
 want="$(grep -- " $zip_name\$" "$work/SHA256SUMS.txt" | head -1 | cut -d' ' -f1)"
-got="$(sha256sum "$work/$zip_name" | cut -d' ' -f1)"
+got="$(sha "$work/$zip_name")"
 [ -n "$want" ] || die "SHA256SUMS.txt does not list $zip_name"
 [ "$want" = "$got" ] || die "checksum MISMATCH for $zip_name (expected $want, got $got); nothing installed"
 echo "checksum ok ($got)"
+# THE INDEX IS CHECKED TOO (it is what names the plugins, their licences and CLAP ids below)
+wantx="$(grep -- " INDEX.txt\$" "$work/SHA256SUMS.txt" | head -1 | cut -d' ' -f1)"
+[ -n "$wantx" ] && [ "$wantx" = "$(sha "$work/INDEX.txt")" ] || die "INDEX.txt is not the one SHA256SUMS.txt lists; nothing installed"
 
 # Unpack into the temporary folder only. Nothing in it is run.
 extract "$work/$zip_name" "$work/x"
 src="$work/x"
-[ -f "$src/README.txt" ] || die "the release has no README.txt; refusing"
 
 # ------------------------------------------------------------------ read what it holds: only plain folder and file names are acted on
 ports=()   # folder|file|author|licence|clapid
@@ -164,14 +186,14 @@ for d in "$src"/*/; do
 	f="$(basename "$d")"
 	case "$f" in *[!a-z0-9-]*|"") die "refusing an odd folder name in the release: $f" ;; esac
 	clapfile=""
-	for c in "$d"*-feathers.clap; do [ -e "$c" ] && clapfile="$(basename "$c")"; done
+	for c in "$d"*-feathers.clap; do [ -e "$c" ] && clapfile="$(basename "$c")"; done # a file on Linux, a bundle folder on macOS
 	[ -n "$clapfile" ] || continue
 	case "$clapfile" in *[!A-Za-z0-9.-]*) die "refusing an odd file name in the release: $clapfile" ;; esac
 	[ -f "$d/MODIFIED-NOTICE.txt" ] || die "$f has no MODIFIED-NOTICE.txt; refusing"
 	author="$(sed -n 's/^THIS IS A MODIFIED BUILD of .* by \(.*\) (GPL.*/\1/p' "$d/MODIFIED-NOTICE.txt" | head -1)"
-	cid="$(grep -F "$clapfile" "$src/README.txt" | sed -n 's/.*\[clap id \([^]]*\)\].*/\1/p' | head -1)"
-	lic="$(grep -F "$clapfile" "$src/README.txt" | awk '{print $2}' | head -1)"
-	[ -n "$cid" ] || die "$clapfile has no CLAP id in README.txt; refusing"
+	cid="$(grep -F "$clapfile" "$work/INDEX.txt" | sed -n 's/.*\[clap id \([^]]*\)\].*/\1/p' | head -1)"
+	lic="$(grep -F "$clapfile" "$work/INDEX.txt" | awk '{print $2}' | head -1)"
+	[ -n "$cid" ] || die "$clapfile has no CLAP id in INDEX.txt; refusing"
 	case "$cid" in *[!A-Za-z0-9._-]*) die "refusing an odd CLAP id: $cid" ;; esac
 	if [ -n "$only" ]; then case ",$only," in *",$f,"*) ;; *) continue ;; esac; fi
 	ports+=("$f|$clapfile|${author:-unknown}|${lic:-unknown}|$cid")
@@ -187,21 +209,23 @@ if [ -f "$receipt" ]; then
 	rdir0="$(sed -n 's/^clap_dir=//p' "$receipt" | head -1)"
 	[ "$rdir0" = "$clap_dir" ] || die "an earlier install went into $rdir0 (see $receipt); run --uninstall first, then install again"
 fi
-search=("$clap_dir" "$HOME/.clap" /usr/lib/clap /usr/local/lib/clap)
+if [ "$os" = Darwin ]; then search=("$clap_dir" "$HOME/Library/Audio/Plug-Ins/CLAP" /Library/Audio/Plug-Ins/CLAP)
+else search=("$clap_dir" "$HOME/.clap" /usr/lib/clap /usr/local/lib/clap); fi
 if [ -n "${CLAP_PATH:-}" ]; then IFS=':' read -ra extra <<< "$CLAP_PATH"; search+=("${extra[@]}"); fi
-declare -A holder=()   # clap id -> the file that holds it
-declare -A seen=()
+holders="$work/holders.txt"; : > "$holders"   # lines: clap id <TAB> the official file that holds it (no associative arrays: macOS ships bash 3.2)
 for dir in "${search[@]}"; do
 	[ -d "$dir" ] || continue
 	for f in "$dir"/*.clap; do
-		[ -f "$f" ] || continue
-		real="$(readlink -f "$f")"; [ -z "${seen[$real]:-}" ] || continue; seen[$real]=1
+		[ -e "$f" ] || continue
 		case "$(basename "$f")" in *-feathers.clap) continue ;; esac
-		while IFS= read -r hit; do
-			[ -n "$hit" ] && [ -z "${holder[$hit]:-}" ] && holder[$hit]="$f"
-		done < <(grep -aoFf "$ids" "$f" 2>/dev/null | sort -u)
+		if [ -d "$f" ]; then target="$f/Contents/MacOS"; else target="$f"; fi    # a macOS bundle keeps its code under Contents/MacOS
+		[ -e "$target" ] || continue
+		grep -rhaoFf "$ids" "$target" 2>/dev/null | sort -u | while IFS= read -r hit; do
+			[ -n "$hit" ] && printf '%s\t%s\n' "$hit" "$f" >> "$holders"
+		done
 	done
 done
+holder_of() { grep -F "$1"$'\t' "$holders" 2>/dev/null | head -1 | cut -f2; }
 
 say ""
 say "These are MODIFIED builds of other people's plugins: not the authors' builds, not affiliated with and not endorsed by them."
@@ -213,11 +237,11 @@ plan=(); skipped=()
 for p in "${ports[@]}"; do
 	IFS='|' read -r f clapfile author lic cid <<< "$p"
 	status="will be copied"
-	if [ -n "${holder[$cid]:-}" ] && [ "$force" -ne 1 ]; then
-		status="SKIPPED: the official build ${holder[$cid]} has this CLAP id"
+	if [ -n "$(holder_of "$cid")" ] && [ "$force" -ne 1 ]; then
+		status="SKIPPED: the official build $(holder_of "$cid") has this CLAP id"
 		skipped+=("$f")
-	elif [ -n "${holder[$cid]:-}" ]; then
-		status="copied (--force; ${holder[$cid]} has the same CLAP id: take one of the two out)"
+	elif [ -n "$(holder_of "$cid")" ]; then
+		status="copied (--force; $(holder_of "$cid") has the same CLAP id: take one of the two out)"
 		plan+=("$f|$clapfile")
 	elif [ -e "$clap_dir/$clapfile" ] && ! printf '%s\n' "$prev" | grep -Fxq -- "$clapfile"; then
 		if [ "$force" -eq 1 ]; then status="replaces $clap_dir/$clapfile (--force)"; plan+=("$f|$clapfile")
@@ -243,10 +267,12 @@ ask "Copy these ${#plan[@]} plugins now?" || { echo "nothing copied"; exit 0; }
 mkdir -p "$clap_dir" "$data_dir"
 new_items=(); installed=()
 rm -rf "${data_dir:?}/docs"; mkdir -p "$data_dir/docs"
-cp "$src/README.txt" "$data_dir/docs/README.txt"
+cp "$work/INDEX.txt" "$data_dir/docs/INDEX.txt"
 for p in "${plan[@]}"; do
 	f="${p%%|*}"; it="${p#*|}"
-	cp "$src/$f/$it" "$clap_dir/$it.part" && mv -f "$clap_dir/$it.part" "$clap_dir/$it"
+	rm -rf "${clap_dir:?}/$it" "${clap_dir:?}/$it.part"
+	cp -R "$src/$f/$it" "$clap_dir/$it.part" && mv -f "$clap_dir/$it.part" "$clap_dir/$it"
+	[ "$os" = Darwin ] && xattr -dr com.apple.quarantine "$clap_dir/$it" 2>/dev/null || true
 	mkdir -p "$data_dir/docs/$f"
 	for n in LICENSE MODIFIED-NOTICE.txt SOURCE-OFFER.txt; do [ -f "$src/$f/$n" ] && cp "$src/$f/$n" "$data_dir/docs/$f/$n"; done
 	new_items+=("$it"); installed+=("$clap_dir/$it")
@@ -258,7 +284,7 @@ done
 	{ printf '%s\n' "$prev"; printf '%s\n' "${new_items[@]}"; } | sed '/^$/d' | sort -u | sed 's/^/item=/'
 } > "$receipt"
 
-say "Installed ${installed[@]:+${#installed[@]}} plugins:"
+say "Installed ${#installed[@]} plugins:"
 printf '  %s\n' "${installed[@]}"
 echo "Notices and licences: $data_dir/docs"
 echo "To remove exactly these again: bash install-ports.sh --uninstall"

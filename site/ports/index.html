@@ -48,7 +48,7 @@
 		<div class="cmd"><pre data-prompt="$"><code>curl -fsSL https://labs.owletrecords.com/ports/install.sh | bash</code></pre></div>
 		<p class="oslabel">Windows (PowerShell)</p>
 		<div class="cmd"><pre data-prompt="&gt;"><code>irm https://labs.owletrecords.com/ports/install.ps1 | iex</code></pre></div>
-		<p>Restart the DAW or rescan plugins. To remove them again, run the same script with <code>--uninstall</code> (PowerShell: <code>-Uninstall</code>). Scripts: <a href="install.sh">install.sh</a>, <a href="install.ps1">install.ps1</a>. Manual download: the zip for each system is on the <a href="https://github.com/owlet-labs/feathers-ports/releases/latest">latest release</a>; <code>SHA256SUMS.txt</code> verifies it.</p>
+		<p>Restart the DAW or rescan plugins. To remove them again, run the Terminal script with <code>--uninstall</code>; in PowerShell set <code>$env:FEATHERS_PORTS_UNINSTALL='1'</code> first and run the command again. Scripts: <a href="install.sh">install.sh</a>, <a href="install.ps1">install.ps1</a>. Manual download: the zip for each system is on the <a href="https://github.com/owlet-labs/feathers-ports/releases/latest">latest release</a>; <code>SHA256SUMS.txt</code> verifies it.</p>
 		<p class="note"><strong>Do not keep the official build beside a port.</strong> A port keeps the original plugin's CLAP id, so a host sees two plugins with one id. The installer skips a port when it finds an official build with the same id in a standard CLAP folder.</p>
 	</div>
 </section>
@@ -95,7 +95,7 @@
 		<h2>Platforms</h2>
 		<div class="plat"><h3>Linux x86-64</h3><p>Built and run on one machine. The one-line install copies into <code>~/.clap</code>.</p></div>
 		<div class="plat"><h3>macOS (universal)</h3><p>Built and load-checked on a continuous-integration runner. <strong>Not yet run in a DAW by us.</strong> Signed ad hoc, not notarised. The one-line installer uses curl, which macOS does not quarantine, so nothing needs clearing. A download made in a browser is quarantined: run <code>xattr -dr com.apple.quarantine</code> on the <code>.clap</code> files, or allow them in System Settings, Privacy &amp; Security.</p></div>
-		<div class="plat"><h3>Windows x86-64</h3><p>Built and load-checked on a continuous-integration runner. <strong>Not yet run in a DAW by us.</strong> Not code-signed. A file downloaded in a browser carries the Mark of the Web, so Windows SmartScreen or Smart App Control may warn about it or block it; the PowerShell installer downloads with a script and keeps the checksum check, and you can unblock a manual download with <code>Unblock-File</code>. If Smart App Control stays on and blocks it, these builds will not load.</p></div>
+		<div class="plat"><h3>Windows x86-64</h3><p>Built and load-checked on a continuous-integration runner. <strong>Not yet run in a DAW by us.</strong> Not code-signed. A file downloaded in a browser carries the Mark of the Web, so Windows SmartScreen or Smart App Control may warn about it or block it; the PowerShell installer neither adds nor clears that mark and checks what it downloads against the release checksums; you can unblock a manual download with <code>Unblock-File</code>. If Smart App Control stays on and blocks it, these builds will not load.</p></div>
 	</div>
 </section>
 </main>

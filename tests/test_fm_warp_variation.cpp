@@ -26,6 +26,7 @@
 #include "dsp/fm_phase_warps.h"
 #include "dsp/fm_voice.h"
 #include "dsp/wavetable_builtin.h"
+#include "dsp/wavetable_first_harmonic.h"
 #include "fx/fmrack/fm_rack_types.h"
 #include "fx/fmsource/fm_source_slot.h"
 #include "fx/fmsource/fm_source_types.h"
@@ -364,6 +365,56 @@ TEST_CASE("warp variation: it ramps per call like the amount: the applied value 
 		w.renderMono(moving.data() + at, fmx::kMaxHost);
 	}
 	CHECK(steps(moving, 2400) <= 1.05 * steady);
+}
+
+TEST_CASE("warp variation: the pictures follow: the picture function's first harmonic (what the card draws and the Remove Fundamental picture reads) is the fundamental the voice plays, at Variation 0, 0.5 and 1, for each of the four warps") {
+	wavetable::ensureBuiltins();
+	warmShapeTables();
+	wavetable::FirstHarmonicScratch scratch;
+	const TableSet* set = wavetable::builtinSet(0);
+	const double hz = 280.0;
+	struct Row {
+		fmwarp::PhaseWarp warp;
+		float amount;
+	};
+	int compared = 0;
+	for (const Row& r : { Row { fmwarp::PhaseWarp::Fold, 0.6f }, Row { fmwarp::PhaseWarp::Clip, 0.6f }, Row { fmwarp::PhaseWarp::SyncWindow, 0.5f }, Row { fmwarp::PhaseWarp::Sync, 0.4f } }) {
+		double previous = -1.0;
+		bool moved = false;
+		for (const float var : { 0.0f, 0.5f, 1.0f }) {
+			INFO(static_cast<int>(r.warp), " var ", var);
+			fmx::SlotControls s = tableSlot(r.warp, r.amount, var);
+			s.position = 0.4f;
+			s.level = 1.0f; // the picture function is the cycle itself, at level 1
+			fmx::Voice voice;
+			voice.setSampleRate(kRate);
+			voice.reset();
+			voice.setControls(oneSlot(s));
+			voice.noteOn(hz, 7);
+			std::vector<float> x(9600, 0.0f);
+			for (int at = 0; at < 9600; at += fmx::kMaxHost) {
+				voice.renderMono(x.data() + at, fmx::kMaxHost);
+			}
+			const int mip = voice.mipForTest(0); // the picture function reads the mip the voice chose (a lower mip is band-limited, and a warp that speeds the read up makes that matter)
+			double cs = 0.0, sn = 0.0;
+			for (int i = 2400; i < 9600; ++i) { // 7200 samples
+				const double t = static_cast<double>(i) / kRate;
+				cs += static_cast<double>(x[static_cast<size_t>(i)]) * std::cos(2.0 * kPi * hz * t);
+				sn += static_cast<double>(x[static_cast<size_t>(i)]) * std::sin(2.0 * kPi * hz * t);
+			}
+			const double played = 2.0 * std::sqrt(cs * cs + sn * sn) / 7200.0;
+			const wavetable::FirstHarmonic h = wavetable::firstHarmonicOfCycle(*set, 0.4f, mip, { wavetable::CycleWarp { r.warp, r.amount, var }, wavetable::CycleWarp {} }, false, scratch);
+			const double got = std::hypot(static_cast<double>(h.a), static_cast<double>(h.b));
+			if (played >= 0.03) {
+				CHECK(std::fabs(got - played) < 0.03 * played);
+				++compared;
+			}
+			moved = moved || (previous >= 0.0 && std::fabs(got - previous) > 0.02 * std::max(got, previous));
+			previous = got;
+		}
+		CHECK(moved); // the picture function itself responds to the Variation (not a literal 0 on its way)
+	}
+	CHECK(compared >= 8);
 }
 
 TEST_CASE("warp variation: Fold's bias moves the output's mean (the DC) by a measured amount, and the aliased energy does not grow with it") {

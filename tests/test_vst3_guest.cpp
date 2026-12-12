@@ -797,12 +797,6 @@ TEST_CASE("sub-categories become the feature words the directory decides support
 	CHECK(vst3Features("Fx|Fx") == std::vector<std::string> {"audio-effect"});
 }
 
-TEST_CASE("until the guest takes notes a VST3 instrument is not told to the device as one, so it is never offered; an effect and an instrument-effect are") {
-	CHECK(vst3HostedFeatures("Instrument|Synth") == std::vector<std::string> {"synth"});
-	CHECK(vst3HostedFeatures("Fx|Reverb") == std::vector<std::string> {"audio-effect", "reverb"});
-	CHECK(vst3HostedFeatures("Fx|Instrument") == std::vector<std::string> {"audio-effect"});
-}
-
 TEST_CASE("collecting VST3 files finds each bundle once, in order, and skips a folder that holds no binary") {
 	namespace fs = std::filesystem;
 	const fs::path root = fs::temp_directory_path() / "feathers_vst3_collect";
@@ -812,7 +806,7 @@ TEST_CASE("collecting VST3 files finds each bundle once, in order, and skips a f
 	const fs::path probes = fs::path(FEATHERS_VST3_PROBE_PATH).parent_path();
 	std::vector<fs::path> found;
 	collectVst3(probes, &found);
-	REQUIRE(found.size() == 3);
+	REQUIRE(found.size() == 4); // the effect, its mono and single-component variants, and the instrument
 	CHECK(std::is_sorted(found.begin(), found.end(), [](const fs::path& a, const fs::path& b) { return a.string() < b.string(); }));
 	for (const fs::path& f : found) {
 		CHECK(f.extension() == ".vst3");
@@ -1097,4 +1091,252 @@ TEST_CASE("a folder's CLAP scan does not walk into a .vst3 bundle, and counts sa
 	d.scan();
 	CHECK(d.scanProgress().total == 3);
 	CHECK(d.filesReadForTest() == 4);
+}
+
+// ---- NOTES: an instrument with no audio input and an event input bus (tests/fixtures/vst3_probe/instrument.cpp)
+namespace {
+struct NoteReport {
+	uint32_t blocks, ons, offs, exprs, unsorted;
+	int32_t numInputs, numSamples, held;
+	int32_t lastOnPitch, lastOnChannel, lastOnNoteId, lastOnOffset;
+	float lastOnVelocity;
+	int32_t lastOffPitch, lastOffChannel, lastOffNoteId, lastOffOffset;
+	int32_t lastExprType, lastExprNoteId;
+	double lastExprValue;
+	int32_t maxOffset;
+	int32_t eventsInBlock;
+};
+NoteReport reportOfInstrument() {
+	NoteReport r {};
+	hookAt<void (*)(NoteReport*)>(FEATHERS_VST3_INSTRUMENT_PATH, "vst3_probe_note_report")(&r);
+	return r;
+}
+void resetInstrumentReport() { hookAt<void (*)()>(FEATHERS_VST3_INSTRUMENT_PATH, "vst3_probe_note_reset")(); }
+
+HostedPlugin::HostNote on(int key, double velocity, uint32_t offset = 0, int id = -1, int channel = 0) {
+	HostedPlugin::HostNote n;
+	n.kind = HostedPlugin::HostNote::Kind::On;
+	n.key = static_cast<int16_t>(key);
+	n.velocity = velocity;
+	n.offset = offset;
+	n.noteId = id;
+	n.channel = static_cast<int16_t>(channel);
+	return n;
+}
+HostedPlugin::HostNote off(int key, uint32_t offset = 0, int id = -1, int channel = 0, HostedPlugin::HostNote::Kind kind = HostedPlugin::HostNote::Kind::Off) {
+	HostedPlugin::HostNote n = on(key, 0.0, offset, id, channel);
+	n.kind = kind;
+	return n;
+}
+
+struct Inst {
+	std::unique_ptr<Vst3Guest> g;
+	std::vector<float> l, r;
+	explicit Inst(int maxFrames = 256, int frames = 256) : l(static_cast<size_t>(frames)), r(static_cast<size_t>(frames)) {
+		resetInstrumentReport();
+		g = openAt(FEATHERS_VST3_INSTRUMENT_PATH);
+		REQUIRE(g->activate(48000.0, maxFrames));
+	}
+	bool run() {
+		std::fill(l.begin(), l.end(), 0.0f);
+		std::fill(r.begin(), r.end(), 0.0f);
+		return g->processStereo(l.data(), r.data(), static_cast<int>(l.size()));
+	}
+};
+} // namespace
+
+TEST_CASE("a VST3 instrument says so, has no audio input, and takes notes once active") {
+	auto g = openAt(FEATHERS_VST3_INSTRUMENT_PATH);
+	CHECK(g->isInstrumentClass());
+	CHECK(!g->hasAudioInput());
+	CHECK(!g->takesNotes()); // known after activate
+	REQUIRE(g->activate(48000.0, 256));
+	CHECK(g->takesNotes());
+	CHECK(g->channels(true) == 0);
+	CHECK(g->channels(false) == 2);
+	g->deactivate();
+	CHECK(!g->takesNotes());
+	// an effect is none of that
+	auto fx = open();
+	CHECK(!fx->isInstrumentClass());
+	CHECK(fx->hasAudioInput());
+	REQUIRE(fx->activate(48000.0, 256));
+	CHECK(!fx->takesNotes());
+	CHECK(!fx->queueNote(on(60, 1.0)));
+}
+
+TEST_CASE("a note starts and ends at the sample offset it was queued at, with its channel, key, id and velocity") {
+	Inst i;
+	REQUIRE(i.g->queueNote(on(60, 0.5, 100, 7, 3)));
+	REQUIRE(i.run());
+	NoteReport r = reportOfInstrument();
+	CHECK(r.ons == 1);
+	CHECK(r.lastOnPitch == 60);
+	CHECK(r.lastOnChannel == 3);
+	CHECK(r.lastOnNoteId == 7);
+	CHECK(r.lastOnOffset == 100);
+	CHECK(r.lastOnVelocity == doctest::Approx(0.5f));
+	CHECK(r.numInputs == 0); // the plugin said it has no audio input: it is handed none
+	CHECK(r.eventsInBlock == 1);
+	CHECK(i.g->eventsInLastBlock() >= 1);
+	for (int k = 0; k < 256; ++k) {
+		CAPTURE(k);
+		CHECK(i.l[static_cast<size_t>(k)] == (k < 100 ? 0.0f : 0.125f)); // 0.25 x velocity x 2 x Level 0.5
+		CHECK(i.r[static_cast<size_t>(k)] == i.l[static_cast<size_t>(k)]);
+	}
+	CHECK(i.g->heldNotes() == 1);
+	REQUIRE(i.g->queueNote(off(60, 50, 7, 3)));
+	REQUIRE(i.run());
+	r = reportOfInstrument();
+	CHECK(r.offs == 1);
+	CHECK(r.lastOffNoteId == 7);
+	CHECK(r.lastOffPitch == 60);
+	CHECK(r.lastOffChannel == 3);
+	CHECK(r.lastOffOffset == 50);
+	for (int k = 0; k < 256; ++k) {
+		CAPTURE(k);
+		CHECK(i.l[static_cast<size_t>(k)] == (k < 50 ? 0.125f : 0.0f));
+	}
+	CHECK(i.g->heldNotes() == 0);
+	CHECK(i.g->heldNotesShown() == 0);
+	CHECK(r.unsorted == 0);
+}
+
+TEST_CASE("an end that names less than a whole note ends every held note it matches, a choke is an end, and a start with velocity 0 is an end") {
+	Inst i;
+	REQUIRE(i.g->queueNote(on(60, 0.5, 0, 1, 0)));
+	REQUIRE(i.g->queueNote(on(64, 0.5, 0, 2, 0)));
+	REQUIRE(i.g->queueNote(on(67, 0.5, 0, 3, 1)));
+	REQUIRE(i.run());
+	CHECK(i.g->heldNotes() == 3);
+	CHECK(reportOfInstrument().held == 3);
+	// every note on channel 0, any key and id
+	REQUIRE(i.g->queueNote(off(-1, 10, -1, 0)));
+	CHECK(i.g->heldNotes() == 1);
+	REQUIRE(i.run());
+	NoteReport r = reportOfInstrument();
+	CHECK(r.offs == 2);
+	CHECK(r.held == 1);
+	// a choke of what is left, by id
+	REQUIRE(i.g->queueNote(off(-1, 0, 3, -1, HostedPlugin::HostNote::Kind::Choke)));
+	REQUIRE(i.run());
+	CHECK(reportOfInstrument().held == 0);
+	CHECK(i.g->heldNotes() == 0);
+	// a start with velocity 0 ends a note
+	REQUIRE(i.g->queueNote(on(72, 0.5, 0, 9, 0)));
+	REQUIRE(i.g->queueNote(on(72, 0.0, 5, 9, 0)));
+	REQUIRE(i.run());
+	CHECK(reportOfInstrument().held == 0);
+	CHECK(i.g->heldNotes() == 0);
+	CHECK(i.l[255] == 0.0f);
+	CHECK(reportOfInstrument().unsorted == 0);
+}
+
+TEST_CASE("a note expression reaches the plugin as VST3's, by note id, in VST3's range; one the format cannot say is refused") {
+	Inst i;
+	REQUIRE(i.g->queueNote(on(60, 0.5, 0, 5, 0)));
+	HostedPlugin::HostNote tune;
+	tune.kind = HostedPlugin::HostNote::Kind::Expression;
+	tune.noteId = 5;
+	tune.expressionId = 2; // CLAP's tuning, in semitones
+	tune.value = 12.0;
+	tune.offset = 4;
+	REQUIRE(i.g->queueNote(tune));
+	REQUIRE(i.run());
+	NoteReport r = reportOfInstrument();
+	CHECK(r.exprs == 1);
+	CHECK(r.lastExprType == 2);
+	CHECK(r.lastExprNoteId == 5);
+	CHECK(r.lastExprValue == doctest::Approx(12.0 / 240.0 + 0.5).epsilon(1e-12));
+	// no id: found by key and channel among the held
+	HostedPlugin::HostNote pan;
+	pan.kind = HostedPlugin::HostNote::Kind::Expression;
+	pan.noteId = -1;
+	pan.key = 60;
+	pan.channel = 0;
+	pan.expressionId = 1;
+	pan.value = 0.25;
+	REQUIRE(i.g->queueNote(pan));
+	REQUIRE(i.run());
+	r = reportOfInstrument();
+	CHECK(r.lastExprType == 1);
+	CHECK(r.lastExprNoteId == 5);
+	CHECK(r.lastExprValue == 0.25);
+	// CLAP's pressure has no VST3 note expression; and an expression for a note nobody holds has nowhere to go
+	HostedPlugin::HostNote pressure = pan;
+	pressure.expressionId = 6;
+	CHECK(!i.g->queueNote(pressure));
+	HostedPlugin::HostNote stray = pan;
+	stray.key = 99;
+	CHECK(!i.g->queueNote(stray));
+}
+
+TEST_CASE("a long call is cut into blocks and each takes the notes that fall in it, at its own offsets; one queued past the end lands on the last sample") {
+	Inst i(64, 256);
+	REQUIRE(i.g->queueNote(on(60, 0.5, 200, 1, 0)));
+	REQUIRE(i.run());
+	NoteReport r = reportOfInstrument();
+	CHECK(r.blocks == 4);
+	CHECK(r.ons == 1);
+	CHECK(r.lastOnOffset == 200 - 192); // in the fourth block, at 8
+	CHECK(i.l[199] == 0.0f);
+	CHECK(i.l[200] == 0.125f);
+	REQUIRE(i.g->queueNote(on(62, 0.5, 400, 2, 0)));
+	REQUIRE(i.run());
+	r = reportOfInstrument();
+	CHECK(r.ons == 2);
+	CHECK(r.lastOnOffset == 63); // past the call's end: the last sample of its last block
+}
+
+TEST_CASE("releaseNotes ends every note the plugin was told of, and forgets a start that was still waiting") {
+	Inst i;
+	REQUIRE(i.g->queueNote(on(60, 0.5, 0, 1, 0)));
+	REQUIRE(i.g->queueNote(on(64, 0.5, 0, 2, 0)));
+	REQUIRE(i.run());
+	REQUIRE(i.g->queueNote(on(67, 0.5, 0, 3, 0))); // waiting: the plugin has not heard it
+	CHECK(i.g->heldNotes() == 3);
+	i.g->releaseNotes();
+	CHECK(i.g->heldNotes() == 0);
+	CHECK(i.g->heldNotesShown() == 0);
+	REQUIRE(i.run());
+	const NoteReport r = reportOfInstrument();
+	CHECK(r.ons == 2); // the waiting start never reached it
+	CHECK(r.offs == 2); // the two it was told of, ended
+	CHECK(r.held == 0);
+	CHECK(i.l[10] == 0.0f);
+}
+
+TEST_CASE("the note road allocates nothing, and keeps room for ends: starts stop being taken before the list is full, a held note beyond the table is not started") {
+	Inst i;
+	g_news = 0;
+	g_watch = true;
+	for (int k = 0; k < 10; ++k) {
+		(void)i.g->queueNote(on(40 + k, 0.5, static_cast<uint32_t>(k), k, 0));
+	}
+	(void)i.run();
+	for (int k = 0; k < 10; ++k) {
+		(void)i.g->queueNote(off(40 + k, static_cast<uint32_t>(k), k, 0));
+	}
+	(void)i.run();
+	i.g->releaseNotes();
+	g_watch = false;
+	CHECK(g_news.load() == 0);
+	// room: 192 starts are taken (256 less the 64 kept for ends), the next is dropped and counted; an end still fits
+	int taken = 0;
+	for (int k = 0; k < 400; ++k) {
+		taken += i.g->queueNote(on(k % 128, 0.5, 0, 1000 + k, k / 128)) ? 1 : 0;
+	}
+	CHECK(taken <= 128); // the table of held notes is the limit here: 128
+	CHECK(i.g->heldNotes() == 128);
+	CHECK(i.g->notesDropped() > 0);
+	CHECK(i.g->queueNote(off(0, 0, 1000, 0)));
+	// THE LIST'S OWN ROOM: the same note started again and again is one held note but a queued event each time; 192 are taken (256 less the 64 an end can always use), the rest dropped and counted, and an end still fits
+	Inst j;
+	int starts = 0;
+	for (int k = 0; k < 300; ++k) {
+		starts += j.g->queueNote(on(60, 0.5, 0, 1, 0)) ? 1 : 0;
+	}
+	CHECK(starts == 192);
+	CHECK(j.g->notesDropped() == 108);
+	CHECK(j.g->queueNote(off(60, 0, 1, 0)));
 }

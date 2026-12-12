@@ -127,6 +127,15 @@ public:
 	[[nodiscard]] uint32_t eventsInLastBlock() const noexcept override;
 	void flushParams() override;
 	void resetPlugin() override;
+	// NOTES: an instrument's (or an effect's) event input bus. The host's terms are turned into VST3's (see queueNote).
+	[[nodiscard]] bool takesNotes() const noexcept override;
+	[[nodiscard]] bool isInstrumentClass() const noexcept override;
+	[[nodiscard]] bool hasAudioInput() const noexcept override;
+	bool queueNote(const HostNote& note) noexcept override;
+	[[nodiscard]] uint32_t heldNotes() const noexcept override;
+	[[nodiscard]] uint32_t heldNotesShown() const noexcept override;
+	void releaseNotes() noexcept override;
+	[[nodiscard]] uint32_t notesDropped() const noexcept override;
 
 	struct Impl;
 

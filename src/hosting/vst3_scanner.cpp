@@ -73,7 +73,7 @@ public:
 			info.id = c.classId;
 			info.name = c.name.empty() ? c.classId : c.name;
 			info.vendor = c.vendor.empty() ? bundle.vendor : c.vendor;
-			info.features = vst3HostedFeatures(c.subCategories);
+			info.features = vst3Features(c.subCategories);
 			info.path = path;
 			out->push_back(std::move(info));
 			any = true;
@@ -89,15 +89,6 @@ public:
 } // namespace
 
 std::unique_ptr<FileScanner> makeVst3Scanner() { return std::make_unique<Vst3Scanner>(); }
-
-std::vector<std::string> vst3HostedFeatures(const std::string& subCategories) {
-	constexpr bool kGuestTakesNotes = false; // Vst3Guest::takesNotes / queueNote come with the instrument stage
-	std::vector<std::string> out = vst3Features(subCategories);
-	if (!kGuestTakesNotes) {
-		out.erase(std::remove(out.begin(), out.end(), std::string("instrument")), out.end());
-	}
-	return out;
-}
 
 std::vector<std::string> vst3Features(const std::string& subCategories) {
 	std::vector<std::string> out;

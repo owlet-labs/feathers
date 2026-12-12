@@ -25,6 +25,9 @@
 #include "hosting/clap_guest.h"
 #include "hosting/hosting_prefs.h"
 #include "hosting/plugin_directory.h"
+#if defined(FEATHERS_VST3_INSTRUMENT_PATH)
+#include "hosting/vst3_module.h"
+#endif
 #include "plugin/ui/plugin_offer.h"
 #include "rack/rack_axes.h"
 #include "rack/rack_engine.h"
@@ -783,3 +786,85 @@ TEST_CASE("an instrument that also declares an audio input is fed silence, its v
 		CHECK(b.r[static_cast<size_t>(i)] == b.l[static_cast<size_t>(i)]);
 	}
 }
+
+#if defined(FEATHERS_VST3_INSTRUMENT_PATH)
+// THE SAME DEVICE OVER A SECOND FORMAT: a VST3 instrument (tests/fixtures/vst3_probe/instrument.cpp: no audio input, an event input bus, a held note is 0.25 x velocity x 2 x Level 0.5 on both sides, from the sample
+// its event names). The Plugin device holds it as it holds a CLAP one: the engine's notes reach it on their own samples, and what it plays is added to the lane.
+namespace {
+struct Vst3NoteReport {
+	uint32_t blocks, ons, offs, exprs, unsorted;
+	int32_t numInputs, numSamples, held;
+	int32_t lastOnPitch, lastOnChannel, lastOnNoteId, lastOnOffset;
+	float lastOnVelocity;
+	int32_t lastOffPitch, lastOffChannel, lastOffNoteId, lastOffOffset;
+	int32_t lastExprType, lastExprNoteId;
+	double lastExprValue;
+	int32_t maxOffset;
+	int32_t eventsInBlock;
+};
+Vst3NoteReport vst3Report() {
+	std::string err;
+	const auto lib = hosting::Vst3Library::load(FEATHERS_VST3_INSTRUMENT_PATH, &err);
+	REQUIRE_MESSAGE(lib != nullptr, err);
+	Vst3NoteReport r {};
+	reinterpret_cast<void (*)(Vst3NoteReport*)>(lib->symbol("vst3_probe_note_report"))(&r);
+	return r;
+}
+void vst3ReportReset() {
+	std::string err;
+	const auto lib = hosting::Vst3Library::load(FEATHERS_VST3_INSTRUMENT_PATH, &err);
+	REQUIRE_MESSAGE(lib != nullptr, err);
+	reinterpret_cast<void (*)()>(lib->symbol("vst3_probe_note_reset"))();
+}
+} // namespace
+
+TEST_CASE("a Plugin device holding a VST3 instrument hears the host's notes on their own samples, whatever the block sizes, and adds its voice to the lane") {
+	for (const int lead : { 0, 37, 100 }) {
+		for (const int at0 : { 0, 10, 130 }) {
+			CAPTURE(lead);
+			CAPTURE(at0);
+			vst3ReportReset();
+			Seat seat(FEATHERS_VST3_INSTRUMENT_PATH);
+			REQUIRE(fx::plugin::statusForTest(seat.storage()).active);
+			REQUIRE(seat.guest() != nullptr);
+			CHECK(seat.guest()->format() == "vst3");
+			REQUIRE(seat.guest()->takesNotes());
+			CHECK(seat.guest()->isInstrumentClass());
+			CHECK(!seat.guest()->hasAudioInput());
+			if (lead > 0) {
+				Block a(lead);
+				seat.run({}, a, lead);
+			}
+			Block b(256);
+			std::fill(b.l.begin(), b.l.end(), 0.1f); // what is already on the lane passes, and the voice lands on top
+			std::fill(b.r.begin(), b.r.end(), 0.1f);
+			const device::NoteEvent on = onAt(69, static_cast<uint32_t>(at0), 5);
+			seat.run({ on }, b, 256);
+			const Vst3NoteReport r = vst3Report();
+			REQUIRE(r.ons == 1);
+			CHECK(r.lastOnPitch == 69);
+			CHECK(r.lastOnNoteId == 5);
+			CHECK(r.numInputs == 0);
+			const float voice = 0.25f * r.lastOnVelocity;
+			CHECK(r.lastOnVelocity == static_cast<float>(on.velocity));
+			CHECK(voice > 0.0f);
+			CHECK(b.l[static_cast<size_t>(at0 > 0 ? at0 - 1 : 0)] == (at0 > 0 ? 0.1f : 0.1f + voice));
+			CHECK(b.l[static_cast<size_t>(at0)] == doctest::Approx(0.1f + voice).epsilon(1e-6));
+			CHECK(b.l[255] == doctest::Approx(0.1f + voice).epsilon(1e-6));
+			CHECK(b.r[255] == b.l[255]);
+			CHECK(r.unsorted == 0);
+			CHECK(seat.guest()->heldNotes() == 1);
+			// ITS END: the voice stops on the sample, the lane is exactly as it was
+			Block c(256);
+			std::fill(c.l.begin(), c.l.end(), 0.1f);
+			std::fill(c.r.begin(), c.r.end(), 0.1f);
+			seat.run({ offAt(69, 20, 5) }, c, 256);
+			CHECK(vst3Report().offs == 1);
+			CHECK(c.l[19] == doctest::Approx(0.1f + voice).epsilon(1e-6));
+			CHECK(c.l[20] == 0.1f);
+			CHECK(c.l[255] == 0.1f);
+			CHECK(seat.guest()->heldNotes() == 0);
+		}
+	}
+}
+#endif

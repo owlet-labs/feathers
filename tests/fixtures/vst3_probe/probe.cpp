@@ -50,7 +50,7 @@ using namespace Steinberg::Vst;
 
 class ProbeEdits; // what the hooks reach: a controller (or the single component) that can call its handler
 namespace {
-enum : ParamID { kGain = 10, kMode = 11, kMeter = 12, kBypass = 13, kProgram = 14, kBar = 15, kTempo = 16 };
+enum : ParamID { kGain = 10, kMode = 11, kMeter = 12, kBypass = 13, kProgram = 14, kBar = 15, kTempo = 16, kPoints = 17, kSecond = 18, kSecondAt = 19 };
 #if defined(PROBE_MONO)
 const FUID kProcessorUid(0x7A3F9B21, 0x2C4D4E55, 0x91A7B0C3, 0x5E6F7081);
 const FUID kControllerUid(0x7A3F9B22, 0x2C4D4E55, 0x91A7B0C3, 0x5E6F7082);
@@ -63,6 +63,10 @@ const FUID kControllerUid(0x7A3F9B12, 0x2C4D4E55, 0x91A7B0C3, 0x5E6F7082);
 struct Core {
 	double gain = 0.5;
 	int mode = 0;
+	// how the Gain queue arrived in the last block: its points, and the second one (value and sample offset), handed back through output parameters
+	int points = 0;
+	double second = 0.0;
+	int secondAt = 0;
 	void readChanges(IParameterChanges* changes) {
 		if (changes == nullptr) {
 			return;
@@ -74,6 +78,12 @@ struct Core {
 			if (q != nullptr && q->getPointCount() > 0 && q->getPoint(q->getPointCount() - 1, off, v) == kResultTrue) {
 				if (q->getParameterId() == kGain) {
 					gain = v;
+					points = q->getPointCount();
+					second = 0.0;
+					secondAt = 0;
+					if (points > 1) {
+						q->getPoint(1, secondAt, second);
+					}
 				} else if (q->getParameterId() == kMode) {
 					mode = static_cast<int>(std::lround(v * 2.0));
 				}
@@ -116,6 +126,16 @@ struct Core {
 			if (IParamValueQueue* q = data.outputParameterChanges->addParameterData(kTempo, idx)) {
 				q->addPoint(0, tempo ? std::clamp(c->tempo / 512.0, 0.0, 1.0) : 0.0, idx);
 			}
+			if (IParamValueQueue* q = data.outputParameterChanges->addParameterData(kPoints, idx)) {
+				q->addPoint(0, points / 16.0, idx);
+			}
+			if (IParamValueQueue* q = data.outputParameterChanges->addParameterData(kSecond, idx)) {
+				q->addPoint(0, second, idx);
+			}
+			if (IParamValueQueue* q = data.outputParameterChanges->addParameterData(kSecondAt, idx)) {
+				q->addPoint(0, secondAt / 1024.0, idx);
+			}
+			points = 0; // a block without a Gain change reports none
 		}
 	}
 	bool setState(IBStream* s) {
@@ -145,6 +165,9 @@ void addProbeParameters(ParameterContainer& parameters, bool renamed) {
 	parameters.addParameter(STR16("Program"), nullptr, 3, 0.0, ParameterInfo::kCanAutomate | ParameterInfo::kIsProgramChange, kProgram);
 	parameters.addParameter(STR16("Bar"), nullptr, 0, 0.0, ParameterInfo::kIsReadOnly, kBar);
 	parameters.addParameter(STR16("Tempo"), nullptr, 0, 0.0, ParameterInfo::kIsReadOnly, kTempo);
+	parameters.addParameter(STR16("Points"), nullptr, 0, 0.0, ParameterInfo::kIsReadOnly, kPoints);
+	parameters.addParameter(STR16("Second"), nullptr, 0, 0.0, ParameterInfo::kIsReadOnly, kSecond);
+	parameters.addParameter(STR16("SecondAt"), nullptr, 0, 0.0, ParameterInfo::kIsReadOnly, kSecondAt);
 }
 
 tresult gainText(ParamID id, ParamValue v, String128 text) {

@@ -772,6 +772,17 @@ void ClapGuest::flushParams() {
 	controlCount_ = 0;
 }
 
+bool ClapGuest::isInstrumentClass() const noexcept {
+	bool instrument = false;
+	for (const char* const* f = plugin_ != nullptr && plugin_->desc != nullptr ? plugin_->desc->features : nullptr; f != nullptr && *f != nullptr; ++f) {
+		if (std::strcmp(*f, CLAP_PLUGIN_FEATURE_AUDIO_EFFECT) == 0) {
+			return false; // an effect that also lists instrument is an effect
+		}
+		instrument = instrument || std::strcmp(*f, CLAP_PLUGIN_FEATURE_INSTRUMENT) == 0;
+	}
+	return instrument;
+}
+
 bool ClapGuest::queueNote(const HostNote& n) noexcept {
 	if (!active_ || !takesNotes_) {
 		return false;

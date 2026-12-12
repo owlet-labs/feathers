@@ -64,6 +64,8 @@ struct Extension {
 	uint32_t (*longestBlock)(const clap_plugin* plugin);
 	/// A CONSTANT ADDED TO EVERY OUTPUT SAMPLE, voices or none, from now on (0 turns it off): the idle ring of a plugin that never goes quiet by itself.
 	void (*setFloor)(const clap_plugin* plugin, double value);
+	/// The largest absolute sample among the audio inputs of the last block (0 when it had none, or was handed silence).
+	float (*inputPeak)(const clap_plugin* plugin);
 };
 
 } // namespace feathers::test::instrument

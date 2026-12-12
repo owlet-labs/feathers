@@ -808,7 +808,9 @@ struct OpsPlugin {
 		}
 		active = true;
 		notesWanted.store(hosted->takesNotes(), std::memory_order_release);
-		isInstrument = hosted->takesNotes() && !hosted->hasAudioInput();
+		// AN INSTRUMENT: a guest that takes notes and either declares no audio input, or declares itself an instrument (the CLAP feature; a vocoder-style one has an input too).
+		// The latter is fed silence on that input, not the lane's audio, and its output is added to the bus like the former's.
+		isInstrument = hosted->takesNotes() && (!hosted->hasAudioInput() || hosted->isInstrumentClass());
 		dryL.assign(isInstrument ? static_cast<size_t>(maxFrames) : 0u, 0.0f); // the bus kept beside an instrument's output: sized here, never on the audio thread
 		dryR.assign(dryL.size(), 0.0f);
 		gate.configure(rate);
@@ -2279,6 +2281,11 @@ struct OpsPlugin {
 		if (adds) {
 			std::copy(left, left + frames, dryL.begin());
 			std::copy(right, right + frames, dryR.begin());
+			if (hosted->hasAudioInput()) {
+				// ITS AUDIO INPUT GETS SILENCE (in this version): the bus is the lane's, kept above and added back below.
+				std::fill(left, left + frames, 0.0f);
+				std::fill(right, right + frames, 0.0f);
+			}
 		}
 		// THE INPUT'S LAST SOUND, for the tail (before the plugin rewrites the buffers in place).
 		bool heard = false;
@@ -2291,7 +2298,13 @@ struct OpsPlugin {
 			}
 		}
 		samplesSinceInput = heard ? 0 : std::min(kNeverHeard, samplesSinceInput + static_cast<uint64_t>(frames));
-		if (hosted->processStereo(left, right, frames)) {
+		if (!hosted->processStereo(left, right, frames)) {
+			if (adds && hosted->hasAudioInput()) {
+				std::copy(dryL.begin(), dryL.begin() + frames, left); // not processed: the bus is exactly as it came
+				std::copy(dryR.begin(), dryR.begin() + frames, right);
+			}
+		}
+		else {
 			// THE SILENCE GATE, decided after the plugin has run the block (so a block that opens it is passed whole, onset and all): a third-party plugin that rings on below
 			// -130 dBFS, after its own tail and a second more, is written as exact zeros, which is what lets a rack that holds it sleep. The plugin keeps running.
 			float peak = 0.0f;
@@ -3552,9 +3565,10 @@ FaceInfo faceInfo(const void* storage) {
 	if (s.hosted != nullptr && s.isInstrument) {
 		f.instrument = true;
 		f.heldNotes = s.hosted->heldNotesShown();
+		f.audioInputUnused = s.hosted->hasAudioInput();
 		// THE INSTRUMENT LINE LEADS, and whatever else the face says follows it (a full bank and a plugin that is not read keep the line to themselves).
 		if (!s.full && !f.deaf) {
-			f.status = f.status.empty() ? instrumentStatus(f.heldNotes) : instrumentStatus(f.heldNotes) + "; " + f.status;
+			f.status = f.status.empty() ? instrumentStatus(f.heldNotes, f.audioInputUnused) : instrumentStatus(f.heldNotes, f.audioInputUnused) + "; " + f.status;
 		}
 	}
 	return f;

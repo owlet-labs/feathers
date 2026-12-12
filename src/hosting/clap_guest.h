@@ -109,6 +109,7 @@ public:
 	void queueParamValue(uint32_t id, double value) override;
 	[[nodiscard]] bool takesNotes() const noexcept override { return takesNotes_; }
 	[[nodiscard]] bool hasAudioInput() const noexcept override { return hasAudioIn_; }
+	[[nodiscard]] bool isInstrumentClass() const noexcept override;
 	bool queueNote(const HostNote& note) noexcept override;
 	[[nodiscard]] uint32_t heldNotes() const noexcept override { return static_cast<uint32_t>(heldCount_); }
 	[[nodiscard]] uint32_t heldNotesShown() const noexcept override { return heldShown_.load(std::memory_order_relaxed); }

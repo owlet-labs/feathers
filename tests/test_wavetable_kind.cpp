@@ -593,7 +593,7 @@ constexpr Pin kPins[] = {
 	{ 4103662509569491715ull, 2053881884190555235ull }, // Position ramping
 	{ 2077024946356414923ull, 8113586900459736891ull },   // Remove Fundamental on, Frame Normalize off
 	{ 4698981293450450475ull, 370218183954927411ull }, // Frame Normalize on
-	{ 11021687754920085323ull, 5236513152186907311ull },  // Fold warp and Remove Fundamental
+	{ 18023661223307410583ull, 3618478399224945603ull },  // Fold warp and Remove Fundamental
 	{ 757347341204765984ull, 14237660301775424229ull },    // stack of 3 with Spread
 	{ 0, 4365006551129995287ull },                        // stereo Position route
 	{ 16680953914332617895ull, 13663010805155822531ull },  // ratio 3/2

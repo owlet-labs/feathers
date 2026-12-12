@@ -611,14 +611,95 @@ TEST_CASE("built-in tables: the registry builds the sixteen once and hands out t
 	CHECK(wt::builtinSet(0)->buildSerial() != wt::builtinSet(1)->buildSerial());
 }
 
+namespace {
+double harmonicPower(const wt::Harmonics& h, int lo, int hi) {
+	double p = 0.0;
+	for (int k = lo; k <= hi; ++k) {
+		p += 0.5 * (h.sine[static_cast<size_t>(k)] * h.sine[static_cast<size_t>(k)] + h.cosine[static_cast<size_t>(k)] * h.cosine[static_cast<size_t>(k)]);
+	}
+	return p;
+}
+double rmsOf(const std::vector<float>& x, size_t from) {
+	double e = 0.0;
+	for (size_t i = from; i < x.size(); ++i) {
+		e += static_cast<double>(x[i]) * static_cast<double>(x[i]);
+	}
+	return std::sqrt(e / static_cast<double>(x.size() - from));
+}
+} // namespace
+
+TEST_CASE("built-in tables: Spectral Tilt has the same power in every frame, and its flat end is a chirp, not an impulse") {
+	wt::Harmonics h;
+	for (int f = 0; f < wt::kBuiltinFrames; ++f) {
+		wt::builtinHarmonics(2, f, h);
+		CHECK(harmonicPower(h, 1, wt::kBuiltinMaxHarmonic) == doctest::Approx(1.0).epsilon(1e-9)); // unit power by construction, stated here as a number
+		CHECK(harmonicPower(h, 257, wt::kBuiltinMaxHarmonic) == 0.0);                               // 256 partials
+	}
+	// The slope: frame 0 (slope 3) holds its energy in the first partials, the last (slope 0) is flat over all 256.
+	wt::builtinHarmonics(2, 0, h);
+	CHECK(harmonicPower(h, 1, 1) > 0.98); // 1 / (1 + 2^-6 + 3^-6 ...) = 0.983
+	wt::builtinHarmonics(2, 63, h);
+	CHECK(harmonicPower(h, 1, 128) == doctest::Approx(0.5).epsilon(1e-3));
+	// The rows as the voice reads them: equal RMS in every frame within 0.05 dB, and no frame peaks above 10.5 dB over its RMS (the old flat end was 24 dB over, and the other frames 40 dB under it).
+	const auto set = wt::buildBuiltin(2);
+	REQUIRE(set != nullptr);
+	const int len = feathers::TableSet::mipLength(0);
+	double lo = 1e9, hi = 0.0, worstCrest = 0.0;
+	for (int f = 0; f < 64; ++f) {
+		double pk = 0.0, e = 0.0;
+		for (int n = 0; n < len; ++n) {
+			const double v = static_cast<double>(set->row(f, 0)[n]);
+			pk = std::max(pk, std::fabs(v));
+			e += v * v;
+		}
+		const double rms = std::sqrt(e / len);
+		lo = std::min(lo, rms);
+		hi = std::max(hi, rms);
+		worstCrest = std::max(worstCrest, 20.0 * std::log10(pk / rms));
+	}
+	INFO("rms spread dB ", 20.0 * std::log10(hi / lo), ", worst crest dB ", worstCrest);
+	CHECK(20.0 * std::log10(hi / lo) < 0.05);
+	CHECK(worstCrest < 10.5);
+	CHECK(worstCrest > 9.0); // not vacuous: the mid frames are the peaky ones, as measured
+}
+
+TEST_CASE("built-in tables: Sub to Air crosses from a sub to an air band of partials 12 to 90 at equal power, and the air is there at every pitch") {
+	wt::Harmonics h;
+	for (int f = 0; f < wt::kBuiltinFrames; ++f) {
+		const double t = f / 63.0;
+		wt::builtinHarmonics(15, f, h);
+		INFO("frame ", f);
+		const double c = std::cos(0.5 * 3.14159265358979323846 * t), s = std::sin(0.5 * 3.14159265358979323846 * t);
+		CHECK(harmonicPower(h, 1, 3) == doctest::Approx(c * c).epsilon(1e-9));    // the sub's share is cos^2 of Position...
+		CHECK(harmonicPower(h, 12, 90) == doctest::Approx(s * s).epsilon(1e-9));  // ...the air's sin^2
+		CHECK(harmonicPower(h, 4, 11) == 0.0);                                    // a hollow between them
+		CHECK(harmonicPower(h, 91, wt::kBuiltinMaxHarmonic) == 0.0);              // nothing above partial 90
+		for (int k = 1; k <= 3; ++k) {
+			CHECK(h.cosine[static_cast<size_t>(k)] == 0.0); // the sub is sine-phase
+		}
+	}
+	// THE OLD DEFECT: the last frame was silent above about 190 Hz. Played through the kernel at its last Position, at 110, 220 and 880 Hz, it is at an RMS above 0.1 (measured 0.119 at 880 Hz, where the band keeps partials 12 to 27, and 0.27 at the lower pitches); the first frame too.
+	wt::ensureBuiltins();
+	const auto set = wt::builtinSet(15);
+	REQUIRE(set != nullptr);
+	for (const double hz : { 110.0, 220.0, 880.0 }) {
+		for (const float pos : { 0.0f, 1.0f }) {
+			fmx::Voice v = start(tableControls(set, pos), hz);
+			const std::vector<float> out = render(v, 9600);
+			INFO(hz, " Hz at Position ", pos);
+			CHECK(rmsOf(out, 4800) > 0.1);
+		}
+	}
+}
+
 #if FEATHERS_PINNED_PLATFORM
 TEST_CASE("built-in tables: the sixteen tables' bits are pinned on the platform that pins bits") {
 	// FNV-1a over the bit patterns of every source frame (the generators' output) and of mips 0 and 5 of every frame (the builder's): a change to either moves it.
 	// ALL SIXTEEN MOVED when the whole-table scale went from 0.9 to full scale (the rows' peak is 1.0, the sources' too). The values beside them (the peak, and the restated rows) are in the cases above.
 	// (Earlier: SIX OF THE SIXTEEN PINS MOVED when the whole-table scale began to use the peak of the rows as played (mip 0) and not the peak of the source frames: the old pins held tables a hair off 0.9 (Sub to Air as much
 	// as 8% over). The ten whose rows already peaked at 0.9 to the bit are unchanged.
-	constexpr uint64_t kPin[16] = { 15745711644866198843ull, 441269585420096985ull, 14580696471803218524ull, 5768945943028323961ull, 7696619752530205242ull, 16747188384430750559ull, 8906936696456121994ull, 13176385799081260973ull,
-	                              15005625555619628726ull, 12098230432783150183ull, 11099093182478995773ull, 283357374191555375ull, 7274913308502039094ull, 3038879168070541876ull, 2937648191917432081ull, 9312817714571683677ull };
+	constexpr uint64_t kPin[16] = { 15745711644866198843ull, 441269585420096985ull, 11848606041666384445ull, 5768945943028323961ull, 7696619752530205242ull, 16747188384430750559ull, 8906936696456121994ull, 13176385799081260973ull,
+	                              15005625555619628726ull, 12098230432783150183ull, 11099093182478995773ull, 283357374191555375ull, 7274913308502039094ull, 3038879168070541876ull, 2937648191917432081ull, 10826605336371279168ull };
 	for (int tb = 0; tb < wt::kBuiltinCount; ++tb) {
 		uint64_t h = 1469598103934665603ull;
 		const auto mix = [&h](float v) {

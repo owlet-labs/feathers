@@ -152,7 +152,8 @@ struct Venue {
 		FAIL("no control keyed " << key);
 	}
 	/// ONE HOST BLOCK, the input as it stands, the transport playing at 120 BPM or stopped where it stopped.
-	clap_process_status block(const Events* events = nullptr) {
+	clap_process_status block(const Events* events = nullptr) { return block(events != nullptr ? &events->in : nullptr); }
+	clap_process_status block(const clap_input_events* events) {
 		clap_event_transport tp {};
 		tp.header.size = sizeof(tp);
 		tp.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
@@ -173,7 +174,7 @@ struct Venue {
 		p.audio_inputs_count = 1;
 		p.audio_outputs = &out;
 		p.audio_outputs_count = 1;
-		p.in_events = events != nullptr ? &events->in : &none.in;
+		p.in_events = events != nullptr ? events : &none.in;
 		p.out_events = &sink;
 		const clap_process_status status = plugin->process(plugin, &p);
 		outL.insert(outL.end(), l.begin(), l.end());
@@ -389,7 +390,7 @@ TEST_CASE("chain plugin: a device added after the Oscillator under a held chord 
 	}
 }
 
-TEST_CASE("chain plugin: a note-off in a later block at a non-zero offset ends its voice on that sample") {
+TEST_CASE("chain plugin: a note-off in a later block at a non-zero offset ends its voice over the release from that sample") {
 	Venue v;
 	(void)v.add("fmsrc");
 	Events on;
@@ -401,7 +402,9 @@ TEST_CASE("chain plugin: a note-off in a later block at a non-zero offset ends i
 	off.off(69, 300);
 	v.block(&off);
 	CHECK(v.sounding() == 0);
-	// THE LAST BLOCK: sound up to sample 300 of it, exact silence from there (a voice ends at its note's end).
+	// THE LAST BLOCK: sound through the release that starts at sample 300, exact silence from its end (the edge reaches
+	// exact zero on its last sample; a zero crossing of the sine may fall just before it).
+	const int release = v.engine().chainVoices()->releaseSamples();
 	const size_t start = v.outL.size() - kFrames;
 	int lastSounding = -1;
 	for (int i = 0; i < kFrames; ++i) {
@@ -409,8 +412,8 @@ TEST_CASE("chain plugin: a note-off in a later block at a non-zero offset ends i
 			lastSounding = i;
 		}
 	}
-	CHECK(lastSounding >= 290);
-	CHECK(lastSounding < 300);
+	CHECK(lastSounding >= 300 + release - 4);
+	CHECK(lastSounding < 300 + release);
 	// AND THE NOTE-ON'S OWN BLOCK: exact silence before sample 100, sound within a few samples of it.
 	int firstSounding = -1;
 	for (int i = 0; i < kFrames && firstSounding < 0; ++i) {
@@ -523,5 +526,296 @@ TEST_CASE("chain plugin: the editor's runs-per-voice answer follows the generato
 		const DeviceInstanceId id = b.deviceAtPosition(lane);
 		CAPTURE(lane);
 		CHECK(e.polyForTest(e.slotOf(id)) == b.runsPerVoice(id));
+	}
+}
+
+namespace {
+
+/// THE LARGEST SAMPLE-TO-SAMPLE STEP in `x[from, to)`.
+float largestStep(const std::vector<float>& x, size_t from, size_t to) {
+	float most = 0.0f;
+	for (size_t i = std::max<size_t>(from, 1); i < to && i < x.size(); ++i) {
+		most = std::max(most, std::abs(x[i] - x[i - 1]));
+	}
+	return most;
+}
+
+/// THE PEAK OF A HELD SINE AT `key`, alone, from a render of its own (the amplitude a voice of this Oscillator has).
+float heldPeak(int16_t key) {
+	Venue v;
+	(void)v.add("fmsrc");
+	Events on;
+	on.on(key);
+	v.block(&on);
+	v.blocks(4);
+	float peak = 0.0f;
+	for (size_t i = v.outL.size() - 2 * kFrames; i < v.outL.size(); ++i) {
+		peak = std::max(peak, std::abs(v.outL[i]));
+	}
+	return peak;
+}
+
+/// HOW FAR ONE VOICE OF A SINE OF PEAK `a` AT `key` CAN MOVE IN A SAMPLE under an edge of `edge` samples: its own slope plus
+/// the edge's (`|d(g·a·sin)| <= a·(ω + 1/edge)`), with 10% for the sine's own numerics. A hard cut moves it by up to `a`.
+float stepBound(float a, int key, int edge) {
+	return 1.1f * a * static_cast<float>(2.0 * M_PI * hzOf(key) / kRate + 1.0 / edge);
+}
+
+} // namespace
+
+TEST_CASE("chain plugin: the voice edge rises over its attack and falls over its release, sample for sample as the constants say") {
+	rack::ChainVoices voices;
+	voices.prepare(kRate);
+	CHECK(voices.attackSamples() == static_cast<int>(std::lround(rack::ChainVoices::kAttackSeconds * kRate)));
+	CHECK(voices.releaseSamples() == static_cast<int>(std::lround(rack::ChainVoices::kReleaseSeconds * kRate)));
+	CHECK(voices.fadeSamples() == static_cast<int>(std::lround(rack::ChainVoices::kFadeSeconds * kRate)));
+	device::NoteEvent on {};
+	on.kind = device::NoteEvent::Kind::On;
+	on.key = 60;
+	on.noteId = 1;
+	on.channel = 0;
+	on.velocity = 1.0;
+	voices.apply(on);
+	REQUIRE(voices.soundingCount() == 1);
+	const size_t slot = 0;
+	REQUIRE(voices.voice(slot).sounding);
+	std::vector<float> g(1000);
+	voices.gains(slot, g.data(), 1000);
+	// THE ATTACK: up to exactly 1 on its last sample, and not before.
+	const auto firstOne = static_cast<int>(std::find(g.begin(), g.end(), 1.0f) - g.begin());
+	CHECK(firstOne == voices.attackSamples() - 1);
+	CHECK(g[0] == doctest::Approx(1.0 / voices.attackSamples()).epsilon(1e-6));
+	device::NoteEvent off = on;
+	off.kind = device::NoteEvent::Kind::Off;
+	voices.apply(off);
+	voices.gains(slot, g.data(), 1000);
+	// THE RELEASE: to EXACT zero on its last sample, where it stays.
+	const auto firstZero = static_cast<int>(std::find(g.begin(), g.end(), 0.0f) - g.begin());
+	CHECK(firstZero == voices.releaseSamples() - 1);
+	CHECK(g[static_cast<size_t>(firstZero - 1)] > 0.0f);
+	CHECK(std::all_of(g.begin() + firstZero, g.end(), [](float x) { return x == 0.0f; }));
+	CHECK(voices.soundingCount() == 1); // freed by the reap, not by the edge alone
+	voices.reap();
+	CHECK(voices.soundingCount() == 0);
+}
+
+TEST_CASE("chain plugin: no step at a note-on or a note-off is larger than the sine's own slope under the edge") {
+	const float a = heldPeak(69);
+	REQUIRE(a > 0.25f);
+	const int edge = rack::ChainVoices::kAttackSeconds * kRate < rack::ChainVoices::kReleaseSeconds * kRate
+	                     ? static_cast<int>(std::lround(rack::ChainVoices::kAttackSeconds * kRate))
+	                     : static_cast<int>(std::lround(rack::ChainVoices::kReleaseSeconds * kRate));
+	for (const uint32_t t : { 3u, 77u, 150u, 222u, 301u, 377u, 413u }) {
+		CAPTURE(t);
+		Venue v;
+		const uint32_t osc = v.add("fmsrc");
+		// STARTED A QUARTER CYCLE IN, AT ITS PEAK: a sine started at phase zero starts without a step edge or no edge.
+		v.set(osc, "fmsrc_phase", 0.25f);
+		v.blocks(1);
+		Events on;
+		on.on(69, t);
+		const size_t onAt = v.outL.size();
+		v.block(&on);
+		v.blocks(1);
+		Events off;
+		off.off(69, (t * 7u) % 400u);
+		const size_t offAt = v.outL.size();
+		v.block(&off);
+		CHECK(largestStep(v.outL, onAt, onAt + kFrames) <= stepBound(a, 69, edge));
+		CHECK(largestStep(v.outL, offAt, offAt + kFrames) <= stepBound(a, 69, edge));
+		CHECK(v.sounding() == 0);
+	}
+}
+
+TEST_CASE("chain plugin: a ninth note's steal and a choke fade their voices, with no step beyond the voices' slopes") {
+	const float a = heldPeak(69); // every Oscillator voice has this peak; the bound sums each voice's at its own key
+	REQUIRE(a > 0.25f);
+	const int fade = static_cast<int>(std::lround(rack::ChainVoices::kFadeSeconds * kRate));
+	for (const uint32_t t : { 11u, 140u, 263u, 307u, 389u, 460u }) {
+		CAPTURE(t);
+		Venue v;
+		(void)v.add("fmsrc");
+		Events eight;
+		float bound = 0.0f;
+		for (int16_t k = 60; k < 68; ++k) {
+			eight.on(k);
+			bound += stepBound(a, k, fade);
+		}
+		v.block(&eight);
+		v.blocks(1);
+		Events ninth;
+		ninth.on(68, t);
+		bound += stepBound(a, 68, fade);
+		const size_t stealAt = v.outL.size();
+		v.block(&ninth);
+		CHECK(largestStep(v.outL, stealAt, stealAt + kFrames) <= bound);
+		CHECK(v.engine().chainVoices()->stealsForTest() == 1);
+		v.blocks(1);
+		CHECK(v.keys() == std::multiset<int> { 61, 62, 63, 64, 65, 66, 67, 68 });
+		Events choke;
+		choke.note(CLAP_EVENT_NOTE_CHOKE, -1, (t * 5u) % 450u, -1, -1);
+		const size_t chokeAt = v.outL.size();
+		v.block(&choke);
+		CHECK(largestStep(v.outL, chokeAt, chokeAt + kFrames) <= bound);
+		v.blocks(1);
+		CHECK(v.sounding() == 0);
+		CHECK(v.silentFor(1));
+	}
+}
+
+TEST_CASE("chain plugin: the voice count returns to zero within the release of the last note-off, and not before") {
+	Venue v;
+	(void)v.add("fmsrc");
+	const int release = v.engine().chainVoices()->releaseSamples();
+	REQUIRE(release < kFrames / 4);
+	Events chord;
+	chord.on(60).on(64).on(67);
+	v.block(&chord);
+	v.blocks(1);
+	// AN OFF WHOSE RELEASE ENDS INSIDE ITS BLOCK: gone at the block's end.
+	Events early;
+	early.off(60, 100);
+	v.block(&early);
+	CHECK(v.sounding() == 2);
+	// AN OFF WHOSE RELEASE RUNS PAST ITS BLOCK'S END: still sounding at it, gone at the next.
+	Events late;
+	late.off(64, static_cast<uint32_t>(kFrames - release / 2)).off(67, static_cast<uint32_t>(kFrames - release / 2));
+	v.block(&late);
+	CHECK(v.sounding() == 2);
+	v.block();
+	CHECK(v.sounding() == 0);
+}
+
+TEST_CASE("chain plugin: the same key struck again during its release takes a new voice, with no step, and leaves one") {
+	const float a = heldPeak(69);
+	Venue v;
+	(void)v.add("fmsrc");
+	const int release = v.engine().chainVoices()->releaseSamples();
+	Events on;
+	on.on(69);
+	v.block(&on);
+	v.blocks(1);
+	Events again;
+	again.off(69, 200).on(69, static_cast<uint32_t>(200 + release / 2));
+	const size_t at = v.outL.size();
+	v.block(&again);
+	CHECK(largestStep(v.outL, at, at + kFrames) <= 2.0f * stepBound(a, 69, release));
+	CHECK(v.sounding() == 1);
+	v.blocks(4);
+	CHECK(v.sounding() == 1);
+	CHECK(amplitudeAt(v.outL, 2 * kFrames, 440.0) > 0.25);
+}
+
+TEST_CASE("chain plugin: after the last release the chain's output is exactly zero, sample for sample") {
+	Venue v;
+	(void)v.add("fmsrc");
+	const int release = v.engine().chainVoices()->releaseSamples();
+	Events chord;
+	chord.on(57).on(64).on(69);
+	v.block(&chord);
+	v.blocks(2);
+	Events offs;
+	offs.off(57, 40).off(64, 50).off(69, 60);
+	const size_t at = v.outL.size();
+	v.block(&offs);
+	v.blocks(3);
+	const size_t quiet = at + static_cast<size_t>(60 + release);
+	CHECK(std::all_of(v.outL.begin() + static_cast<std::ptrdiff_t>(quiet), v.outL.end(), [](float x) { return x == 0.0f; }));
+	CHECK(v.sounding() == 0);
+}
+
+TEST_CASE("chain plugin: a latent Poly device after the Oscillator runs on the bus, and the editor says so") {
+	Venue v;
+	const uint32_t osc = v.add("fmsrc");
+	const uint32_t spectral = v.add("spectral");
+	v.set(spectral, "spectral_poly", 1.0f);
+	v.blocks(2);
+	const rack::RackBridge& b = v.bridge();
+	const rack::RackEngine& e = v.engine();
+	REQUIRE(e.latencySamples(kRate) > 0); // the case is about a latent device
+	CHECK(b.runsPerVoice(osc));
+	CHECK(e.polyForTest(e.slotOf(osc)));
+	CHECK_FALSE(e.polyForTest(e.slotOf(spectral)));
+	CHECK_FALSE(b.runsPerVoice(spectral));
+}
+
+TEST_CASE("chain plugin: every Poly-capable device's latency is a function of its row, asked with no instance") {
+	// WHAT `RackBridge::inVoiceStage` RESTS ON: it asks a Poly device's latency of the record's row, never of a running instance.
+	size_t asked = 0;
+	for (const device::Descriptor& entry : kDevices) {
+		const device::Descriptor* d = &entry;
+		if (d->audio == nullptr || d->traits.perVoiceControl < 0 || d->audio->latencySamples == nullptr) {
+			continue;
+		}
+		CAPTURE(d->traits.tag);
+		std::vector<float> row(d->params.size());
+		for (size_t c = 0; c < row.size(); ++c) {
+			row[c] = static_cast<float>(d->params[c].def);
+		}
+		const uint32_t latency = d->audio->latencySamples(nullptr, row.data(), row.size(), kRate);
+		CHECK(latency < static_cast<uint32_t>(kRate));
+		++asked;
+	}
+	CHECK(asked >= 1); // the Spectral device, at least
+}
+
+namespace {
+
+/// A BLOCK OF MIDI 1.0 EVENTS, three bytes each, at their samples.
+struct Midi {
+	std::vector<clap_event_midi> events;
+	clap_input_events in {};
+	Midi() {
+		in.ctx = this;
+		in.size = [](const clap_input_events* l) -> uint32_t { return static_cast<uint32_t>(static_cast<const Midi*>(l->ctx)->events.size()); };
+		in.get = [](const clap_input_events* l, uint32_t i) -> const clap_event_header* {
+			return &static_cast<const Midi*>(l->ctx)->events[i].header;
+		};
+	}
+	Midi(const Midi&) = delete;
+	Midi& operator=(const Midi&) = delete;
+	Midi& push(uint32_t time, uint8_t status, uint8_t d1, uint8_t d2) {
+		clap_event_midi e {};
+		e.header.size = sizeof(e);
+		e.header.time = time;
+		e.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+		e.header.type = CLAP_EVENT_MIDI;
+		e.port_index = 0;
+		e.data[0] = status;
+		e.data[1] = d1;
+		e.data[2] = d2;
+		events.push_back(e);
+		return *this;
+	}
+};
+
+} // namespace
+
+TEST_CASE("chain plugin: a MIDI all-notes-off and an all-sound-off each end every chain voice, the output reaching exact zero") {
+	for (const uint8_t cc : { uint8_t { 123 }, uint8_t { 120 } }) {
+		for (const bool arp : { false, true }) {
+			CAPTURE(static_cast<int>(cc));
+			CAPTURE(arp);
+			Venue v;
+			if (arp) {
+				const uint32_t id = v.add(mod::arp::kTraits.tag);
+				v.bridge().setField(id, static_cast<size_t>(mod::arp::Param::Gate), 2.0f); // a step always sounding
+			}
+			(void)v.add("fmsrc");
+			Midi chord;
+			chord.push(0, 0x92, 60, 100).push(0, 0x92, 64, 100).push(0, 0x92, 67, 100); // channel 3
+			v.block(&chord.in);
+			v.blocks(arp ? 20 : 2);
+			REQUIRE(v.sounding() > 0);
+			if (!arp) {
+				REQUIRE(v.sounding() == 3);
+			}
+			Midi all;
+			all.push(200, 0xB2, cc, 0);
+			v.block(&all.in);
+			v.blocks(3);
+			CHECK(v.sounding() == 0);
+			CHECK(v.silentFor(2));
+		}
 	}
 }

@@ -661,8 +661,19 @@ bool RackBridge::inVoiceStage(DeviceInstanceId device) const {
 			const auto valueOf = [&](size_t c) {
 				return c < fieldsPresentAt(id) ? fieldAt(id, c) : c < d->params.size() ? static_cast<float>(d->params[c].def) : 0.0f;
 			};
-			const bool poly = d->container == nullptr && d->traits.perVoiceControl >= 0
-			                  && valueOf(static_cast<size_t>(d->traits.perVoiceControl)) >= 0.5f && device::polyAllowed(*d, valueOf);
+			bool poly = d->container == nullptr && d->traits.perVoiceControl >= 0
+			            && valueOf(static_cast<size_t>(d->traits.perVoiceControl)) >= 0.5f && device::polyAllowed(*d, valueOf);
+			// **A LATENT DEVICE IS NEVER PER VOICE HERE** (the engine's L2: this host compensates no per-voice latency), asked of the
+			// stored row as the engine asks it. A Poly-capable device's latency is its row's (`test_chain_plugin` sweeps them),
+			// so no running instance is touched from this thread.
+			if (poly && d->audio->latencySamples != nullptr) {
+				float row[device::kMaxDeviceFields] {};
+				const size_t count = std::min({ d->params.size(), fieldsPresentAt(id), device::kMaxDeviceFields });
+				for (size_t c = 0; c < count; ++c) {
+					row[c] = fieldAt(id, c);
+				}
+				poly = d->audio->latencySamples(nullptr, row, count, engine_.sampleRate()) == 0;
+			}
 			const bool switchedOff = d->traits.enableControl >= 0 && !device::enableOn(valueOf(static_cast<size_t>(d->traits.enableControl)));
 			if (poly && (open || d->traits.generator)) {
 				open = true;

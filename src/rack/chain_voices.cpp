@@ -73,10 +73,12 @@ struct ChainVoices::Impl {
 				if (v == nullptr) {
 					continue; // every slot busy, spares included: the note does not sound
 				}
+				v->stage = ChainVoices::Stage::Attack;
 				v->sounding = true;
 				v->gated = true;
+				v->managed = true;
 				v->started = true;
-				v->ending = false;
+				v->gain = 0.0f;
 				v->noteId = noteId;
 				v->channel = static_cast<int16_t>(channel);
 				v->key = static_cast<int16_t>(key);
@@ -89,25 +91,26 @@ struct ChainVoices::Impl {
 			return created;
 		}
 		void endVoiceCreationTransaction(uint16_t, uint16_t, uint16_t, int32_t, float) {}
-		/// A STEAL OR A CUT: the voice ends here, and the manager is told at once so it does not count it.
+		/// A STEAL OR A CUT: the manager is told at once, so it does not count the voice against the note taking its place,
+		/// and the voice fades on its own slot (`kFadeSeconds`).
 		void terminateVoice(Voice* v) {
-			if (v != nullptr && v->sounding) {
+			if (v != nullptr && v->managed) {
 				++impl->owner->steals_;
-				impl->owner->end(*v);
+				impl->owner->fadeOut(*v);
 			}
 		}
-		/// A RELEASE: freed once the manager's call returns (`finishEnding`), so it is never told inside its own walk.
+		/// A RELEASE: the edge falls over `kReleaseSeconds`; the manager is told when it reaches zero (`reap`).
 		void releaseVoice(Voice* v, float) {
-			if (v != nullptr && v->sounding) {
+			if (v != nullptr && v->managed && v->stage != ChainVoices::Stage::Release) {
 				v->gated = false;
-				v->ending = true;
+				v->stage = ChainVoices::Stage::Release;
 			}
 		}
 		void retriggerVoiceWithNewNoteID(Voice* v, int32_t noteId, float) {
-			if (v != nullptr) {
+			if (v != nullptr && v->managed) {
 				v->noteId = noteId;
 				v->gated = true;
-				v->ending = false;
+				v->stage = ChainVoices::Stage::Attack; // from where its edge stands
 			}
 		}
 		void moveVoice(Voice* v, uint16_t, uint16_t channel, uint16_t key, float) {
@@ -118,9 +121,9 @@ struct ChainVoices::Impl {
 		}
 		void moveAndRetriggerVoice(Voice* v, uint16_t port, uint16_t channel, uint16_t key, float velocity) {
 			moveVoice(v, port, channel, key, velocity);
-			if (v != nullptr) {
+			if (v != nullptr && v->managed) {
 				v->gated = true;
-				v->ending = false;
+				v->stage = ChainVoices::Stage::Attack;
 				v->started = true;
 			}
 		}
@@ -167,29 +170,97 @@ ChainVoices::ChainVoices() {
 ChainVoices::~ChainVoices() = default;
 
 ChainVoices::Voice* ChainVoices::claimFree() noexcept {
+	// AN IDLE SLOT ONLY: a fading one still sounds the note it was taken from.
 	for (Voice& v : pool_) {
-		if (!v.sounding) {
+		if (v.stage == Stage::Idle) {
 			return &v;
 		}
 	}
 	return nullptr;
 }
 
-void ChainVoices::end(Voice& v) noexcept {
-	// THE MANAGER IS TOLD FIRST, while the voice still names its note; then the slot is free.
-	if (impl_->ended) {
-		impl_->ended(&v);
+void ChainVoices::tellEnded(Voice& v) noexcept {
+	if (v.managed) {
+		v.managed = false;
+		if (impl_->ended) {
+			impl_->ended(&v);
+		}
 	}
+}
+
+void ChainVoices::fadeOut(Voice& v) noexcept {
+	tellEnded(v);
+	v.gated = false;
+	v.noteId = -1;
+	v.stage = Stage::Fading;
+}
+
+void ChainVoices::free(Voice& v) noexcept {
+	tellEnded(v);
+	v.stage = Stage::Idle;
 	v.sounding = false;
 	v.gated = false;
-	v.ending = false;
+	v.gain = 0.0f;
 	v.noteId = -1;
 }
 
-void ChainVoices::finishEnding() noexcept {
+void ChainVoices::prepare(double sampleRate) noexcept {
+	const auto samples = [&](double seconds) { return std::max(1, static_cast<int>(std::lround(seconds * std::max(sampleRate, 1.0)))); };
+	attack_ = samples(kAttackSeconds);
+	release_ = samples(kReleaseSeconds);
+	fade_ = samples(kFadeSeconds);
+	allSoundsOff();
+}
+
+void ChainVoices::gains(size_t slot, float* out, int n) noexcept {
+	Voice& v = pool_[slot];
+	int i = 0;
+	while (i < n) {
+		switch (v.stage) {
+		case Stage::Held:
+			if (out != nullptr) {
+				std::fill(out + i, out + n, 1.0f);
+			}
+			return;
+		case Stage::Idle:
+			if (out != nullptr) {
+				std::fill(out + i, out + n, 0.0f);
+			}
+			return;
+		case Stage::Attack: {
+			const float step = 1.0f / static_cast<float>(attack_);
+			for (; i < n && v.stage == Stage::Attack; ++i) {
+				v.gain += step;
+				if (v.gain >= 1.0f) {
+					v.gain = 1.0f;
+					v.stage = Stage::Held;
+				}
+				if (out != nullptr) {
+					out[i] = v.gain;
+				}
+			}
+			break;
+		}
+		case Stage::Release:
+		case Stage::Fading: {
+			// FROM WHERE THE EDGE STANDS, AT THE STAGE'S OWN SLOPE, TO EXACT ZERO, where it stays until `reap` frees it.
+			const float step = 1.0f / static_cast<float>(v.stage == Stage::Release ? release_ : fade_);
+			for (; i < n; ++i) {
+				v.gain = std::max(0.0f, v.gain - step);
+				if (out != nullptr) {
+					out[i] = v.gain;
+				}
+			}
+			return;
+		}
+		}
+	}
+}
+
+void ChainVoices::reap() noexcept {
 	for (Voice& v : pool_) {
-		if (v.sounding && v.ending) {
-			end(v);
+		if ((v.stage == Stage::Release || v.stage == Stage::Fading) && v.gain == 0.0f) {
+			free(v);
 		}
 	}
 }
@@ -214,16 +285,16 @@ void ChainVoices::apply(const device::NoteEvent& e) noexcept {
 		// A WILDCARD OFF, which CLAP allows: every voice it names, each by the channel and key it plays, so the manager
 		// only ever sees concrete ones.
 		for (Voice& v : pool_) {
-			if (v.sounding && v.gated && names(v, e)) {
+			if (v.managed && v.gated && names(v, e)) {
 				m.manager->processNoteOffEvent(kPort, v.channel, v.key, v.noteId, static_cast<float>(e.velocity));
 			}
 		}
 		break;
 	case device::NoteEvent::Kind::Choke:
-		// THE MANAGER HAS NO CHOKE: the voices it names end here, the manager told as for a steal.
+		// THE MANAGER HAS NO CHOKE: the voices it names fade as a steal does, the manager told at once.
 		for (Voice& v : pool_) {
-			if (v.sounding && names(v, e)) {
-				end(v);
+			if (v.managed && names(v, e)) {
+				fadeOut(v);
 			}
 		}
 		break;
@@ -237,13 +308,12 @@ void ChainVoices::apply(const device::NoteEvent& e) noexcept {
 		}
 		break;
 	}
-	finishEnding();
 }
 
 void ChainVoices::allSoundsOff() noexcept {
 	for (Voice& v : pool_) {
 		if (v.sounding) {
-			end(v);
+			free(v);
 		}
 		v.started = false;
 	}
@@ -252,7 +322,6 @@ void ChainVoices::allSoundsOff() noexcept {
 void ChainVoices::setLimit(int limit) noexcept {
 	limit_ = std::clamp(limit, 1, static_cast<int>(kMaxVoices));
 	impl_->manager->setPolyphonyGroupVoiceLimit(kGroup, limit_);
-	finishEnding();
 }
 
 bool ChainVoices::takeStarted(size_t slot) noexcept {

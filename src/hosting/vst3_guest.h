@@ -73,8 +73,11 @@ public:
 		int32_t lastRestartFlags = 0;
 	};
 	[[nodiscard]] HandlerCounts handlerCounts() const;
-	/// The number of buses the processor declares (audio in, audio out), and whether the stereo arrangement was accepted.
+	/// Whether the main buses are the stereo pair, and how many channels the main input and output have (1 or 2), as the plugin accepted them at activate.
 	[[nodiscard]] bool stereoAccepted() const;
+	[[nodiscard]] int channels(bool input) const;
+	/// Whether the plugin is one object that is both processor and controller (what nih-plug and the clap-wrapper build).
+	[[nodiscard]] bool isSingleComponent() const;
 
 	// --- HostedPlugin
 	bool activate(double sampleRate, int maxFrames) override;

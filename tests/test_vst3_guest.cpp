@@ -18,14 +18,16 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include "hosting/mpsc_ring.h"
 #include "hosting/vst3_guest.h"
+#include "hosting/vst3_module.h"
 
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
-#include <dlfcn.h>
 #include <new>
 #include <string>
+#include <thread>
 #include <vector>
 
 // THE VST3 GUEST (the spike's cases): a VST3 built from the SDK's own classes (tests/fixtures/vst3_probe) opened behind the HostedPlugin seam, and what the seam asks of a backend proved by VALUE against the plugin's
@@ -56,13 +58,15 @@ namespace {
 constexpr uint32_t kGain = 10, kMode = 11, kMeter = 12;
 constexpr int kBlock = 64;
 constexpr int32_t kLatencyChanged = 1 << 3, kParamValuesChanged = 1 << 2, kReloadComponent = 1;
+constexpr uint32_t kBypass = 13, kProgram = 14, kBar = 15, kTempo = 16;
 
-std::unique_ptr<Vst3Guest> open(const HostRoads& roads = {}) {
-	OpenResult r = openVst3Plugin(FEATHERS_VST3_PROBE_PATH, {}, roads);
+std::unique_ptr<Vst3Guest> openAt(const char* path, const HostRoads& roads = {}) {
+	OpenResult r = openVst3Plugin(path, {}, roads);
 	INFO(r.error);
 	REQUIRE(r.plugin != nullptr);
 	return std::unique_ptr<Vst3Guest>(static_cast<Vst3Guest*>(r.plugin.release()));
 }
+std::unique_ptr<Vst3Guest> open(const HostRoads& roads = {}) { return openAt(FEATHERS_VST3_PROBE_PATH, roads); }
 
 // a deterministic input: a ramp with both signs, different per channel
 void fill(std::vector<float>& l, std::vector<float>& r) {
@@ -96,15 +100,19 @@ struct Block {
 
 using EditFn = bool (*)(unsigned, double);
 using RestartFn = bool (*)(int);
+using RenameFn = bool (*)();
+// the fixture's exported hooks, found through the loader's own handle (every platform loads a bundle its own way, and a test finds a symbol in it the same way)
 template <class F>
-F hook(const char* name) {
-	const std::string so = std::string(FEATHERS_VST3_PROBE_PATH) + "/Contents/" + FEATHERS_VST3_ARCH + "-linux/vst3_probe.so";
-	void* h = dlopen(so.c_str(), RTLD_NOW | RTLD_NOLOAD);
-	REQUIRE(h != nullptr);
-	void* s = dlsym(h, name);
+F hookAt(const char* path, const char* name) {
+	std::string err;
+	const auto lib = Vst3Library::load(path, &err);
+	REQUIRE_MESSAGE(lib != nullptr, err);
+	void* s = lib->symbol(name);
 	REQUIRE(s != nullptr);
 	return reinterpret_cast<F>(s);
 }
+template <class F>
+F hook(const char* name) { return hookAt<F>(FEATHERS_VST3_PROBE_PATH, name); }
 
 } // namespace
 
@@ -149,7 +157,7 @@ TEST_CASE("the plugin is created with its controller: parameters, their units an
 	CHECK(g->pluginId().size() == 32);
 	CHECK_FALSE(g->nonDestructiveMod());
 	const auto ps = g->params();
-	REQUIRE(ps.size() == 3);
+	REQUIRE(ps.size() == 7);
 	CHECK(ps[0].id == kGain);
 	CHECK(ps[0].name == "Gain");
 	CHECK(ps[0].min == 0.0);
@@ -163,6 +171,13 @@ TEST_CASE("the plugin is created with its controller: parameters, their units an
 	CHECK(ps[2].name == "Meter");
 	CHECK(ps[2].readOnly);
 	CHECK_FALSE(ps[2].automatable);
+	// the plugin's bypass is the device's own enable and its program selector is a preset road: neither is offered as a control
+	CHECK(ps[3].id == kBypass);
+	CHECK(ps[3].hidden);
+	CHECK(ps[4].id == kProgram);
+	CHECK(ps[4].hidden);
+	CHECK_FALSE(ps[0].hidden);
+	CHECK_FALSE(ps[1].hidden);
 	std::string t;
 	REQUIRE(g->valueText(kGain, 0.5, &t));
 	CHECK(t == "x1.00");
@@ -421,6 +436,9 @@ TEST_CASE("a real plugin from the environment: scan, open, activate, process, st
 	CHECK_FALSE(info.classes.empty());
 	OpenResult r = openVst3Plugin(real);
 	REQUIRE_MESSAGE(r.plugin != nullptr, r.error);
+	// a plugin the clap-wrapper made is ONE object, processor and controller: the state then has one part
+	const auto& guest = static_cast<const Vst3Guest&>(*r.plugin);
+	MESSAGE("single component: ", guest.isSingleComponent(), ", main channels in/out: ", guest.channels(true), "/", guest.channels(false));
 	const auto ps = r.plugin->params();
 	MESSAGE("parameters: " << ps.size());
 	REQUIRE(r.plugin->activate(48000.0, 512));
@@ -432,5 +450,182 @@ TEST_CASE("a real plugin from the environment: scan, open, activate, process, st
 	std::vector<uint8_t> body;
 	CHECK(r.plugin->saveState(body));
 	MESSAGE("state bytes: " << body.size());
+	if (guest.isSingleComponent() && body.size() >= 8) {
+		const size_t compLen = body[4] | (body[5] << 8) | (body[6] << 16) | (static_cast<size_t>(body[7]) << 24);
+		REQUIRE(body.size() >= 8 + compLen + 4);
+		CHECK(body[8 + compLen] == 0); // the controller's part is empty: one object has one state
+	}
 	CHECK(r.plugin->loadState(body.data(), body.size()));
+}
+
+TEST_CASE("a mono main bus is accepted as the plugin asks: the pair goes in as its mean and comes out on both sides") {
+	auto g = openAt(FEATHERS_VST3_MONO_PATH);
+	REQUIRE(g->activate(48000.0, 256));
+	CHECK_FALSE(g->stereoAccepted());
+	CHECK(g->channels(true) == 1);
+	CHECK(g->channels(false) == 1);
+	Block b;
+	REQUIRE(b.run(*g));
+	// default Gain 0.5 is x1: each output side is the input pair's mean, restated here
+	double worst = 0.0;
+	for (size_t i = 0; i < b.l.size(); ++i) {
+		const double mean = 0.5 * (static_cast<double>(b.inL[i]) + static_cast<double>(b.inR[i]));
+		worst = std::max({worst, std::fabs(static_cast<double>(b.l[i]) - mean), std::fabs(static_cast<double>(b.r[i]) - mean)});
+	}
+	CHECK(worst < 1e-6);
+	CHECK(b.l == b.r);
+	CHECK(b.l != b.inL); // not vacuous: the sides differ at the input
+	g->queueParamValue(kGain, 0.25);
+	REQUIRE(b.run(*g));
+	CHECK(std::fabs(static_cast<double>(b.l[10]) - 0.5 * 0.5 * (static_cast<double>(b.inL[10]) + static_cast<double>(b.inR[10]))) < 1e-6);
+}
+
+TEST_CASE("a change of the plugin's declarations is read again: the flag, then the new title") {
+	auto g = open();
+	auto rename = hook<RenameFn>("vst3_probe_rename");
+	CHECK(g->params()[0].name == "Gain");
+	bool values = true;
+	CHECK_FALSE(g->paramsRescanPending(&values));
+	REQUIRE(rename());
+	CHECK(g->paramsRescanPending(&values));
+	CHECK_FALSE(values);
+	CHECK(g->params()[0].name == "Output");
+	HostedPlugin::ParamInfo one;
+	REQUIRE(g->paramInfo(kGain, &one));
+	CHECK(one.name == "Output");
+	g->paramsRescanHandled();
+	CHECK_FALSE(g->paramsRescanPending(&values));
+}
+
+TEST_CASE("the transport reaches the plugin: the tempo, and the start of the bar the position is in") {
+	auto g = open();
+	REQUIRE(g->activate(48000.0, 256));
+	Block b;
+	HostTransport t;
+	REQUIRE(b.run(*g)); // no transport said: nothing valid
+	Vst3Guest::GuestEvent ev[Vst3Guest::kMaxGuestEvents];
+	auto valueOf = [&](uint32_t id, double* out) {
+		const size_t n = g->takeEvents(ev, Vst3Guest::kMaxGuestEvents);
+		for (size_t i = 0; i < n; ++i) {
+			if (ev[i].id == id) {
+				*out = ev[i].value;
+				return true;
+			}
+		}
+		return false;
+	};
+	double v = -1.0;
+	REQUIRE(valueOf(kTempo, &v));
+	CHECK(v == 0.0);
+	t.tempoBpm = 128.0;
+	t.signatureNumerator = 3;
+	t.signatureDenominator = 4;
+	t.songBeats = 9.5; // a bar is 3 quarter notes: the bar starts at 9
+	t.playing = true;
+	g->setTransport(t);
+	REQUIRE(b.run(*g));
+	const size_t n = g->takeEvents(ev, Vst3Guest::kMaxGuestEvents);
+	double tempo = -1.0, bar = -1.0;
+	for (size_t i = 0; i < n; ++i) {
+		if (ev[i].id == kTempo) {
+			tempo = ev[i].value;
+		}
+		if (ev[i].id == kBar) {
+			bar = ev[i].value;
+		}
+	}
+	CHECK(tempo == doctest::Approx(128.0 / 512.0).epsilon(1e-9));
+	CHECK(bar == doctest::Approx(9.0 / 64.0).epsilon(1e-9));
+	t.signatureNumerator = 6; // 6/8: a bar is 3 quarter notes too, a different way
+	t.signatureDenominator = 8;
+	t.songBeats = 4.0;
+	g->setTransport(t);
+	REQUIRE(b.run(*g));
+	REQUIRE(valueOf(kBar, &bar));
+	CHECK(bar == doctest::Approx(3.0 / 64.0).epsilon(1e-9));
+}
+
+TEST_CASE("the edits ring takes pushes from many threads and loses none while the consumer drains it") {
+	MpscRing<uint64_t, 256> ring;
+	constexpr int kThreads = 4;
+	constexpr uint64_t kEach = 20000;
+	std::vector<std::thread> producers;
+	for (int t = 0; t < kThreads; ++t) {
+		producers.emplace_back([&ring, t] {
+			for (uint64_t i = 0; i < kEach; ++i) {
+				const uint64_t v = (static_cast<uint64_t>(t) << 32) | i;
+				while (!ring.push(v)) {
+					std::this_thread::yield(); // full: wait for the consumer
+				}
+			}
+		});
+	}
+	std::vector<uint64_t> lastOf(kThreads, 0);
+	std::vector<uint64_t> countOf(kThreads, 0);
+	bool ordered = true;
+	uint64_t got = 0;
+	while (got < kThreads * kEach) {
+		uint64_t v = 0;
+		if (!ring.pop(v)) {
+			std::this_thread::yield();
+			continue;
+		}
+		const int t = static_cast<int>(v >> 32);
+		const uint64_t i = v & 0xFFFFFFFFu;
+		if (countOf[static_cast<size_t>(t)] != 0 && i != lastOf[static_cast<size_t>(t)] + 1) {
+			ordered = false; // one producer's pushes arrive in the order it made them
+		}
+		lastOf[static_cast<size_t>(t)] = i;
+		++countOf[static_cast<size_t>(t)];
+		++got;
+	}
+	for (auto& p : producers) {
+		p.join();
+	}
+	for (int t = 0; t < kThreads; ++t) {
+		CHECK(countOf[static_cast<size_t>(t)] == kEach);
+	}
+	CHECK(ordered);
+	uint64_t v = 0;
+	CHECK_FALSE(ring.pop(v));
+}
+
+TEST_CASE("the edits ring refuses a push when full and an empty pop, and wraps") {
+	MpscRing<int, 4> ring;
+	int v = 0;
+	CHECK_FALSE(ring.pop(v));
+	for (int i = 0; i < 4; ++i) {
+		CHECK(ring.push(i));
+	}
+	CHECK_FALSE(ring.push(99)); // full
+	for (int i = 0; i < 4; ++i) {
+		REQUIRE(ring.pop(v));
+		CHECK(v == i);
+	}
+	CHECK_FALSE(ring.pop(v));
+	for (int lap = 0; lap < 5; ++lap) { // the sequence numbers wrap round the slots
+		for (int i = 0; i < 3; ++i) {
+			CHECK(ring.push(lap * 10 + i));
+		}
+		for (int i = 0; i < 3; ++i) {
+			REQUIRE(ring.pop(v));
+			CHECK(v == lap * 10 + i);
+		}
+	}
+}
+
+TEST_CASE("an edit made on another thread reaches the processor") {
+	auto g = open();
+	REQUIRE(g->activate(48000.0, 256));
+	auto edit = hook<EditFn>("vst3_probe_edit");
+	std::thread editor([&] {
+		for (int i = 0; i < 30; ++i) {
+			edit(kGain, 0.25); // the controller's editor thread: begin, perform, end
+		}
+	});
+	editor.join();
+	Block b;
+	REQUIRE(b.run(*g));
+	CHECK(b.worstError(0.5) < 1e-6);
+	CHECK(g->handlerCounts().performs == 30);
 }

@@ -2725,18 +2725,48 @@ add_executable(bench_fm_rack bench_fm_rack.cpp)
 target_link_libraries(bench_fm_rack PRIVATE feathers-fx-sklitter feathers-fx feathers-rack feathers-warnings)
 target_compile_options(bench_fm_rack PRIVATE ${FEATHERS_FP_EXACT})
 
-# THE VST3 GUEST (SPIKE, Linux, a build that has the VST3 SDK): a plugin built from the SDK's own classes, as a bundle, and the cases that open it behind the HostedPlugin seam. A test fixture, so exempt from the
-# entry-only export rule (it exports hooks the test finds by name).
+# THE VST3 GUEST: plugins built from the SDK's own classes, each as a bundle in the layout of the platform it is built on, and the cases that open them behind the HostedPlugin seam. Test fixtures, so exempt from the
+# entry-only export rule (they export hooks the test finds by name). Two variants of one source: a stereo processor with its controller, and one with a mono main bus. A single-component plugin is covered by the real-plugin case (FEATHERS_VST3_REAL); the SDK single-component class crashed in its own setupProcessing inside this fixture, not understood.
 if(TARGET feathers-vst3-guest)
-	add_library(vst3_probe MODULE fixtures/vst3_probe/probe.cpp)
-	set(FEATHERS_VST3_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
-	set_target_properties(vst3_probe PROPERTIES PREFIX "" SUFFIX ".so" OUTPUT_NAME "vst3_probe"
-		LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/vst3_probe/vst3_probe.vst3/Contents/${FEATHERS_VST3_ARCH}-linux)
-	target_link_libraries(vst3_probe PRIVATE base-sdk-vst3)
+	if(WIN32)
+		set(_probe_arch "x86_64-win")
+		if(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|arm64|aarch64")
+			set(_probe_arch "arm64-win")
+		endif()
+	elseif(APPLE)
+		set(_probe_arch "MacOS")
+	else()
+		set(_probe_arch "${CMAKE_SYSTEM_PROCESSOR}-linux")
+	endif()
+	function(feathers_vst3_probe target bundle)
+		add_library(${target} MODULE fixtures/vst3_probe/probe.cpp)
+		target_compile_definitions(${target} PRIVATE ${ARGN})
+		set(_dir "${CMAKE_BINARY_DIR}/vst3_probe/${bundle}.vst3/Contents/${_probe_arch}")
+		set_target_properties(${target} PROPERTIES PREFIX "" OUTPUT_NAME "${bundle}"
+			LIBRARY_OUTPUT_DIRECTORY "${_dir}" RUNTIME_OUTPUT_DIRECTORY "${_dir}")
+		foreach(_config IN ITEMS DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+			set_target_properties(${target} PROPERTIES LIBRARY_OUTPUT_DIRECTORY_${_config} "${_dir}" RUNTIME_OUTPUT_DIRECTORY_${_config} "${_dir}")
+		endforeach()
+		if(WIN32)
+			set_target_properties(${target} PROPERTIES SUFFIX ".vst3")
+		elseif(APPLE)
+			set_target_properties(${target} PROPERTIES SUFFIX "")
+			# the bundle's plist names its executable, as a macOS loader reads it
+			file(WRITE "${CMAKE_BINARY_DIR}/vst3_probe/${bundle}.vst3/Contents/Info.plist"
+				"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>${bundle}</string><key>CFBundleIdentifier</key><string>test.feathers.${bundle}</string><key>CFBundlePackageType</key><string>BNDL</string><key>CFBundleName</key><string>${bundle}</string></dict></plist>\n")
+		else()
+			set_target_properties(${target} PROPERTIES SUFFIX ".so")
+		endif()
+		target_link_libraries(${target} PRIVATE base-sdk-vst3)
+	endfunction()
+	feathers_vst3_probe(vst3_probe vst3_probe)
+	feathers_vst3_probe(vst3_probe_mono vst3_probe_mono PROBE_MONO)
 	add_executable(test_vst3_guest test_vst3_guest.cpp)
-	add_dependencies(test_vst3_guest vst3_probe)
+	add_dependencies(test_vst3_guest vst3_probe vst3_probe_mono)
 	target_link_libraries(test_vst3_guest PRIVATE feathers-vst3-guest feathers-warnings)
 	target_include_directories(test_vst3_guest PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
-	target_compile_definitions(test_vst3_guest PRIVATE "FEATHERS_VST3_PROBE_PATH=\"${CMAKE_BINARY_DIR}/vst3_probe/vst3_probe.vst3\"" "FEATHERS_VST3_ARCH=\"${FEATHERS_VST3_ARCH}\"")
+	target_compile_definitions(test_vst3_guest PRIVATE
+		"FEATHERS_VST3_PROBE_PATH=\"${CMAKE_BINARY_DIR}/vst3_probe/vst3_probe.vst3\""
+		"FEATHERS_VST3_MONO_PATH=\"${CMAKE_BINARY_DIR}/vst3_probe/vst3_probe_mono.vst3\"")
 	add_test(NAME vst3-guest COMMAND test_vst3_guest)
 endif()

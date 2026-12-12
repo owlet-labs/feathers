@@ -17,6 +17,9 @@
 
 #include "hosting/vst3_guest.h"
 
+#include "hosting/mpsc_ring.h"
+#include "hosting/vst3_module.h"
+
 #include "public.sdk/source/common/memorystream.h"
 #include "public.sdk/source/vst/hosting/connectionproxy.h"
 #include "public.sdk/source/vst/hosting/hostclasses.h"
@@ -37,12 +40,6 @@
 #include <cmath>
 #include <cstring>
 #include <map>
-#include <mutex>
-
-#if defined(__linux__)
-#include <dlfcn.h>
-#include <sys/utsname.h>
-#endif
 
 // NOT IN THIS STAGE (each is a stage of the full backend, see the plan): the editor (`IPlugView` needs a host-side `IPlugFrame` and, on Linux, an `Linux::IRunLoop`: the host
 // lends its file descriptors and timers through `registerEventHandler` / `registerTimer`, which is the same multiplexing the CLAP guest's `posix-fd-support` and `timer-support` ride);
@@ -58,7 +55,7 @@ using namespace Steinberg::Vst;
 
 constexpr size_t kQueueCapacity = 64; // values (and edits) one block can carry, per direction
 constexpr size_t kPointsPerQueue = 8;
-constexpr size_t kEditRing = 256;
+constexpr size_t kEditRing = 256; // a power of two
 constexpr size_t kMaxBuses = 8;
 
 std::string utf8(const TChar* s) { return Steinberg::Vst::StringConvert::convert(s); }
@@ -159,78 +156,6 @@ struct Edit {
 	double value = 0.0;
 };
 
-#if defined(__linux__)
-/// A LOADED VST3 FILE: loaded once per path and never unmapped (as the CLAP loader does: a plugin's library can leave pointers into itself in process-wide state), its factory kept.
-struct LoadedModule {
-	void* handle = nullptr;
-	IPtr<IPluginFactory> factory;
-};
-
-std::string soOf(const std::string& bundle) {
-	// <bundle>/Contents/<machine>-linux/<stem>.so, the layout the SDK's own loader expects
-	utsname u {};
-	if (uname(&u) != 0) {
-		return {};
-	}
-	std::string stem = bundle;
-	while (!stem.empty() && stem.back() == '/') {
-		stem.pop_back();
-	}
-	const auto slash = stem.find_last_of('/');
-	std::string name = slash == std::string::npos ? stem : stem.substr(slash + 1);
-	const auto dot = name.find_last_of('.');
-	if (dot != std::string::npos) {
-		name = name.substr(0, dot);
-	}
-	return stem + "/Contents/" + u.machine + "-linux/" + name + ".so";
-}
-
-std::shared_ptr<LoadedModule> loadModule(const std::string& bundle, std::string* error) {
-	static std::mutex mutex;
-	static std::map<std::string, std::shared_ptr<LoadedModule>> loaded;
-	const std::lock_guard<std::mutex> lock(mutex);
-	if (const auto it = loaded.find(bundle); it != loaded.end()) {
-		return it->second;
-	}
-	const std::string so = soOf(bundle);
-	void* h = so.empty() ? nullptr : dlopen(so.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
-	if (h == nullptr) {
-		const char* why = dlerror();
-		*error = "cannot load " + (so.empty() ? bundle : so) + ": " + (why != nullptr ? why : "no such bundle layout");
-		return nullptr;
-	}
-	using EntryFn = bool (*)(void*);
-	using FactoryFn = IPluginFactory* (*)();
-	auto entry = reinterpret_cast<EntryFn>(dlsym(h, "ModuleEntry"));
-	auto getFactory = reinterpret_cast<FactoryFn>(dlsym(h, "GetPluginFactory"));
-	if (getFactory == nullptr) {
-		*error = "the file exports no GetPluginFactory";
-		return nullptr;
-	}
-	if (entry != nullptr && !entry(h)) {
-		*error = "ModuleEntry refused";
-		return nullptr;
-	}
-	auto m = std::make_shared<LoadedModule>();
-	m->handle = h;
-	m->factory = owned(getFactory());
-	if (!m->factory) {
-		*error = "GetPluginFactory returned nothing";
-		return nullptr;
-	}
-	loaded[bundle] = m;
-	return m;
-}
-#else
-struct LoadedModule {
-	IPtr<IPluginFactory> factory;
-};
-std::shared_ptr<LoadedModule> loadModule(const std::string&, std::string* error) {
-	*error = "VST3 hosting is built for Linux only in this stage";
-	return nullptr;
-}
-#endif
-
 std::string hexOf(const TUID cid) {
 	static const char* digits = "0123456789ABCDEF";
 	std::string s;
@@ -263,6 +188,8 @@ bool uidOfHex(const std::string& hex, TUID out) {
 	return true;
 }
 
+IPtr<IPluginFactory> factoryOf(const Vst3Library& lib) { return IPtr<IPluginFactory>(static_cast<IPluginFactory*>(lib.factory())); }
+
 std::vector<Vst3ClassInfo> classesOf(IPluginFactory* f, std::string* vendor) {
 	std::vector<Vst3ClassInfo> r;
 	PFactoryInfo fi {};
@@ -293,7 +220,7 @@ std::vector<Vst3ClassInfo> classesOf(IPluginFactory* f, std::string* vendor) {
 } // namespace
 
 // THE HOST'S IComponentHandler: the plugin's controller tells the host what its own editor did (`beginEdit`, `performEdit`, `endEdit`) and asks for restarts.
-// A ring carries edits to the audio thread (single producer: the message thread, where a controller makes these calls; a plugin whose editor runs another thread needs a lock-free multi-producer ring: a stage of the full backend).
+// A multi-producer ring carries edits to the audio thread: a controller makes these calls from the thread its editor runs on, which is not always the message thread.
 class Handler final : public IComponentHandler {
 public:
 	explicit Handler(Vst3Guest::Impl* owner) : owner_(owner) { FUNKNOWN_CTOR }
@@ -310,7 +237,7 @@ private:
 };
 
 struct Vst3Guest::Impl {
-	std::shared_ptr<LoadedModule> module;
+	std::shared_ptr<Vst3Library> module;
 	IPtr<HostApplication> host;
 	IPtr<IComponent> component;
 	IPtr<IAudioProcessor> processor;
@@ -341,21 +268,18 @@ struct Vst3Guest::Impl {
 	int64_t elapsed = 0;
 	ProcessContext context {};
 	int32 inBuses = 0, outBuses = 0;
+	int inChannels = 2, outChannels = 2; // the main buses: one channel or two
 
 	// handler -> audio
-	std::array<Edit, kEditRing> ring {};
-	std::atomic<uint32_t> ringHead {0}, ringTail {0};
+	MpscRing<Edit, kEditRing> ring; // any thread produces (a controller's editor may run on its own), the audio thread consumes
 	std::atomic<uint32_t> begins {0}, performs {0}, ends {0}, restarts {0};
 	std::atomic<int32> lastRestart {0};
 	mutable std::atomic<bool> rescanDecls {false}, rescanValues {false};
 
 	void pushEdit(const Edit& e) {
-		const uint32_t h = ringHead.load(std::memory_order_relaxed);
-		if (h - ringTail.load(std::memory_order_acquire) >= kEditRing) {
+		if (!ring.push(e)) {
 			return; // full: dropped, as a full queue is
 		}
-		ring[h % kEditRing] = e;
-		ringHead.store(h + 1, std::memory_order_release);
 		if (roads.requestProcess != nullptr) {
 			roads.requestProcess(roads.ctx);
 		}
@@ -372,6 +296,14 @@ struct Vst3Guest::Impl {
 
 	bool runBlock(float* left, float* right, int frames);
 	void teardown();
+	/// READ THE CONTROLLER'S PARAMETERS AGAIN into \`declared\` (message thread): at open, and when the plugin said its declarations changed.
+	void readDeclared();
+	void refreshIfAsked() {
+		if (declsDirty.exchange(false)) {
+			readDeclared();
+		}
+	}
+	std::atomic<bool> declsDirty {false};
 };
 
 tresult PLUGIN_API Handler::beginEdit(ParamID id) {
@@ -403,6 +335,7 @@ tresult PLUGIN_API Handler::restartComponent(int32 flags) {
 	owner_->lastRestart.store(flags);
 	if ((flags & (kParamTitlesChanged | kIoChanged | kReloadComponent)) != 0) {
 		owner_->rescanDecls.store(true);
+		owner_->declsDirty.store(true);
 	}
 	if ((flags & kParamValuesChanged) != 0) {
 		owner_->rescanValues.store(true);
@@ -419,15 +352,41 @@ IMPLEMENT_FUNKNOWN_METHODS(Handler, IComponentHandler, IComponentHandler::iid)
 
 bool scanVst3Bundle(const std::string& path, Vst3BundleInfo* out, std::string* error) {
 	std::string err;
-	const auto m = loadModule(path, &err);
+	const auto m = Vst3Library::load(path, &err);
 	if (!m) {
 		if (error != nullptr) {
 			*error = err;
 		}
 		return false;
 	}
-	out->classes = classesOf(m->factory, &out->vendor);
+	out->classes = classesOf(factoryOf(*m), &out->vendor);
 	return true;
+}
+
+void Vst3Guest::Impl::readDeclared() {
+	declared.clear();
+	indexOfId.clear();
+	const int32 n = controller->getParameterCount();
+	for (int32 i = 0; i < n; ++i) {
+		ParameterInfo pi {};
+		if (controller->getParameterInfo(i, pi) != kResultTrue) {
+			continue;
+		}
+		HostedPlugin::ParamInfo p;
+		p.id = pi.id;
+		p.name = utf8(pi.title);
+		p.min = 0.0;
+		p.max = 1.0;
+		p.def = pi.defaultNormalizedValue;
+		p.stepped = pi.stepCount > 0;
+		p.modulatable = false;
+		p.readOnly = (pi.flags & ParameterInfo::kIsReadOnly) != 0;
+		// The bypass is the device's own enable, and a program change is a preset road, not a control: neither is offered.
+		p.hidden = (pi.flags & (ParameterInfo::kIsHidden | ParameterInfo::kIsBypass | ParameterInfo::kIsProgramChange)) != 0;
+		p.automatable = (pi.flags & ParameterInfo::kCanAutomate) != 0 && !p.readOnly;
+		indexOfId[p.id] = i;
+		declared.push_back(std::move(p));
+	}
 }
 
 Vst3Guest::Vst3Guest() : d_(std::make_unique<Impl>()) {}
@@ -471,13 +430,14 @@ Vst3Guest::~Vst3Guest() { d_->teardown(); }
 OpenResult openVst3Plugin(const std::string& path, const std::string& classId, const HostRoads& roads) {
 	OpenResult r;
 	std::string err;
-	const auto module = loadModule(path, &err);
+	const auto module = Vst3Library::load(path, &err);
 	if (!module) {
 		r.error = err;
 		return r;
 	}
+	const IPtr<IPluginFactory> factory = factoryOf(*module);
 	std::string vendor;
-	const auto classes = classesOf(module->factory, &vendor);
+	const auto classes = classesOf(factory, &vendor);
 	const Vst3ClassInfo* pick = nullptr;
 	for (const auto& c : classes) {
 		if (!c.isAudioModule()) {
@@ -502,13 +462,13 @@ OpenResult openVst3Plugin(const std::string& path, const std::string& classId, c
 	d.path = path;
 	d.name = pick->name;
 	d.host = owned(new HostApplication());
-	if (auto f3 = U::cast<IPluginFactory3>(module->factory)) {
+	if (auto f3 = U::cast<IPluginFactory3>(factory)) {
 		f3->setHostContext(d.host.get());
 	}
 	TUID cid {};
 	uidOfHex(pick->classId, cid);
 	void* obj = nullptr;
-	if (module->factory->createInstance(cid, IComponent::iid, &obj) != kResultTrue || obj == nullptr) {
+	if (factory->createInstance(cid, IComponent::iid, &obj) != kResultTrue || obj == nullptr) {
 		r.error = "the factory could not create the component";
 		return r;
 	}
@@ -530,7 +490,7 @@ OpenResult openVst3Plugin(const std::string& path, const std::string& classId, c
 		TUID ccid {};
 		if (d.component->getControllerClassId(ccid) == kResultTrue) {
 			void* c = nullptr;
-			if (module->factory->createInstance(ccid, IEditController::iid, &c) == kResultTrue && c != nullptr) {
+			if (factory->createInstance(ccid, IEditController::iid, &c) == kResultTrue && c != nullptr) {
 				d.controller = owned(static_cast<IEditController*>(c));
 				if (auto b = U::cast<IPluginBase>(d.controller)) {
 					b->initialize(d.host.get());
@@ -563,26 +523,7 @@ OpenResult openVst3Plugin(const std::string& path, const std::string& classId, c
 			d.controller->setComponentState(&s);
 		}
 	}
-	const int32 n = d.controller->getParameterCount();
-	for (int32 i = 0; i < n; ++i) {
-		ParameterInfo pi {};
-		if (d.controller->getParameterInfo(i, pi) != kResultTrue) {
-			continue;
-		}
-		HostedPlugin::ParamInfo p;
-		p.id = pi.id;
-		p.name = utf8(pi.title);
-		p.min = 0.0;
-		p.max = 1.0;
-		p.def = pi.defaultNormalizedValue;
-		p.stepped = pi.stepCount > 0;
-		p.modulatable = false;
-		p.readOnly = (pi.flags & ParameterInfo::kIsReadOnly) != 0;
-		p.hidden = (pi.flags & ParameterInfo::kIsHidden) != 0;
-		p.automatable = (pi.flags & ParameterInfo::kCanAutomate) != 0 && !p.readOnly;
-		d.indexOfId[p.id] = i;
-		d.declared.push_back(std::move(p));
-	}
+	d.readDeclared();
 	d.inBuses = d.component->getBusCount(kAudio, kInput);
 	d.outBuses = d.component->getBusCount(kAudio, kOutput);
 	r.plugin = std::move(g);
@@ -601,8 +542,18 @@ bool Vst3Guest::activate(double sampleRate, int maxFrames) {
 	SpeakerArrangement gotIn = 0, gotOut = 0;
 	d.processor->getBusArrangement(kInput, 0, gotIn);
 	d.processor->getBusArrangement(kOutput, 0, gotOut);
-	d.stereo = SpeakerArr::getChannelCount(gotIn) == 2 && SpeakerArr::getChannelCount(gotOut) == 2;
-	if (!d.stereo || d.inBuses > static_cast<int32>(kMaxBuses) || d.outBuses > static_cast<int32>(kMaxBuses)) {
+	auto fits = [](SpeakerArrangement a) { const auto c = SpeakerArr::getChannelCount(a); return c == 1 || c == 2; };
+	if (!fits(gotIn) || !fits(gotOut)) {
+		// the plugin's own answer is neither mono nor stereo: ask for mono, the other one it may take
+		SpeakerArrangement mono = SpeakerArr::kMono;
+		d.processor->setBusArrangements(&mono, 1, &mono, 1);
+		d.processor->getBusArrangement(kInput, 0, gotIn);
+		d.processor->getBusArrangement(kOutput, 0, gotOut);
+	}
+	d.inChannels = SpeakerArr::getChannelCount(gotIn);
+	d.outChannels = SpeakerArr::getChannelCount(gotOut);
+	d.stereo = d.inChannels == 2 && d.outChannels == 2;
+	if (!fits(gotIn) || !fits(gotOut) || d.inBuses > static_cast<int32>(kMaxBuses) || d.outBuses > static_cast<int32>(kMaxBuses)) {
 		return false;
 	}
 	ProcessSetup setup {};
@@ -658,7 +609,9 @@ bool Vst3Guest::saveState(std::vector<uint8_t>& out) {
 	if (d.component->getState(&comp) != kResultTrue) {
 		return false;
 	}
-	d.controller->getState(&ctrl);
+	if (!d.controllerIsComponent) { // a single component has one state, and its controller half has nothing of its own to add
+		d.controller->getState(&ctrl);
+	}
 	out.clear();
 	auto put32 = [&](uint32_t v) {
 		for (int i = 0; i < 4; ++i) {
@@ -697,8 +650,10 @@ bool Vst3Guest::loadState(const uint8_t* data, size_t bytes) {
 	}
 	int64 pos = 0;
 	cs.seek(0, IBStream::kIBSeekSet, &pos);
-	d.controller->setComponentState(&cs);
-	if (!ctrl.empty()) {
+	if (!d.controllerIsComponent) {
+		d.controller->setComponentState(&cs);
+	}
+	if (!ctrl.empty() && !d.controllerIsComponent) {
 		MemoryStream ts(ctrl.data(), static_cast<TSize>(ctrl.size()));
 		d.controller->setState(&ts);
 	}
@@ -706,9 +661,13 @@ bool Vst3Guest::loadState(const uint8_t* data, size_t bytes) {
 	return true;
 }
 
-std::vector<HostedPlugin::ParamInfo> Vst3Guest::params() { return d_->declared; }
+std::vector<HostedPlugin::ParamInfo> Vst3Guest::params() {
+	d_->refreshIfAsked();
+	return d_->declared;
+}
 
 bool Vst3Guest::paramInfo(uint32_t id, ParamInfo* out) {
+	d_->refreshIfAsked();
 	const auto it = d_->indexOfId.find(id);
 	if (it == d_->indexOfId.end()) {
 		return false;
@@ -750,6 +709,8 @@ Vst3Guest::HandlerCounts Vst3Guest::handlerCounts() const {
 }
 
 bool Vst3Guest::stereoAccepted() const { return d_->stereo; }
+int Vst3Guest::channels(bool input) const { return input ? d_->inChannels : d_->outChannels; }
+bool Vst3Guest::isSingleComponent() const { return d_->controllerIsComponent; }
 
 void Vst3Guest::queueParamValue(uint32_t id, double value) {
 	Impl& d = *d_;
@@ -837,15 +798,13 @@ bool Vst3Guest::Impl::runBlock(float* left, float* right, int frames) {
 		carried += inChanges.add(pending[i].first, std::clamp(pending[i].second, 0.0, 1.0), 0) ? 1u : 0u;
 	}
 	pendingCount = 0;
-	for (uint32_t t = ringTail.load(std::memory_order_relaxed); t != ringHead.load(std::memory_order_acquire); ++t) {
-		const Edit& e = ring[t % kEditRing];
+	for (Edit e; ring.pop(e);) {
 		if (e.kind == Edit::Perform) {
 			carried += inChanges.add(e.id, e.value, 0) ? 1u : 0u;
 			addEvent(GuestEvent::Kind::Value, e.id, e.value);
 		} else {
 			addEvent(e.kind == Edit::Begin ? GuestEvent::Kind::GestureBegin : GuestEvent::Kind::GestureEnd, e.id, 0.0);
 		}
-		ringTail.store(t + 1, std::memory_order_release);
 	}
 	lastBlockEvents = carried;
 	if (!active) {
@@ -855,13 +814,18 @@ bool Vst3Guest::Impl::runBlock(float* left, float* right, int frames) {
 	if (frames > 0) {
 		std::copy(left, left + n, inL.begin());
 		std::copy(right, right + n, inR.begin());
+		if (inChannels == 1) {
+			for (size_t i = 0; i < n; ++i) {
+				inL[i] = 0.5f * (left[i] + right[i]); // a mono input is the sum of the pair
+			}
+		}
 	}
 	float* ins[2] = {inL.data(), inR.data()};
 	float* outs[2] = {outL.data(), outR.data()};
 	std::array<AudioBusBuffers, kMaxBuses> inBus {}, outBus {};
-	inBus[0].numChannels = 2;
+	inBus[0].numChannels = inChannels;
 	inBus[0].channelBuffers32 = ins;
-	outBus[0].numChannels = 2;
+	outBus[0].numChannels = outChannels;
 	outBus[0].channelBuffers32 = outs;
 	context = {};
 	context.sampleRate = sampleRate;
@@ -883,6 +847,11 @@ bool Vst3Guest::Impl::runBlock(float* left, float* right, int frames) {
 	if (!std::isnan(transport.songBeats)) {
 		context.state |= ProcessContext::kProjectTimeMusicValid;
 		context.projectTimeMusic = transport.songBeats;
+		if (transport.signatureDenominator > 0 && transport.signatureNumerator > 0) {
+			const double barBeats = 4.0 * static_cast<double>(transport.signatureNumerator) / static_cast<double>(transport.signatureDenominator);
+			context.state |= ProcessContext::kBarPositionValid;
+			context.barPositionMusic = std::floor(transport.songBeats / barBeats) * barBeats; // the start of the bar the position is in, in quarter notes
+		}
 	}
 	ProcessData data {};
 	data.processMode = kRealtime;
@@ -906,8 +875,14 @@ bool Vst3Guest::Impl::runBlock(float* left, float* right, int frames) {
 		return false;
 	}
 	if (frames > 0) {
+		// A channel the plugin flags silent holds nothing the host may read: whatever its buffer has is not output.
+		for (int c = 0; c < outChannels; ++c) {
+			if ((outBus[0].silenceFlags >> c) & 1u) {
+				std::fill(outs[c], outs[c] + frames, 0.0f);
+			}
+		}
 		std::copy(outL.begin(), outL.begin() + frames, left);
-		std::copy(outR.begin(), outR.begin() + frames, right);
+		std::copy(outChannels == 1 ? outL.begin() : outR.begin(), (outChannels == 1 ? outL.begin() : outR.begin()) + frames, right); // a mono output goes to both sides
 	}
 	elapsed += frames;
 	return true;

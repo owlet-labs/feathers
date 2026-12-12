@@ -111,10 +111,25 @@ void harmonicBuildUp(int frame, Harmonics& h) {
 }
 
 void spectralTilt(int frame, Harmonics& h) {
-	// A saw whose k-th partial falls as k^-slope, the slope running from 3 (dark) to 0 (a flat, bright buzz) across the table; the lowest partials carry the dark end's weight.
+	// A saw whose k-th partial falls as k^-slope, the slope running from 3 (dark) to 0 (a flat, bright buzz) across the table, 256 partials, EVERY FRAME AT THE SAME POWER: the amplitudes are divided by the
+	// frame's own RMS, so the sweep is a change of colour at one energy and not a change of level (the old flat end was an impulse and every other frame a few hundredths of it). Partial k is delayed by the
+	// share of the frame's energy in partials 1..k (its phase is 2 pi times the running sum of those shares), so a flat spectrum is a chirp that spreads the energy evenly over the cycle, and a steep one, whose
+	// energy sits in the first partials, stays a plain sine-phase saw.
+	constexpr int kPartials = 256;
 	const double slope = mixd(3.0, 0.0, along(frame));
-	for (int k = 1; k <= 256; ++k) {
-		h.sine[static_cast<size_t>(k)] = std::pow(static_cast<double>(k), -slope);
+	double power = 0.0;
+	for (int k = 1; k <= kPartials; ++k) {
+		const double a = std::pow(static_cast<double>(k), -slope);
+		power += a * a;
+	}
+	const double gain = 1.0 / std::sqrt(power * 0.5); // unit RMS: a sine of amplitude a has power a^2 / 2
+	double cumulative = 0.0, phase = 0.0;
+	for (int k = 1; k <= kPartials; ++k) {
+		const double a = std::pow(static_cast<double>(k), -slope);
+		cumulative += a * a;
+		phase += 2.0 * kPi * (cumulative / power);
+		h.sine[static_cast<size_t>(k)] = a * gain * std::cos(phase); // a sin(2 pi k t + phase), as sine and cosine parts
+		h.cosine[static_cast<size_t>(k)] = a * gain * std::sin(phase);
 	}
 }
 
@@ -228,20 +243,29 @@ void randomSpectra(int frame, Harmonics& h) {
 }
 
 void subToAir(int frame, Harmonics& h) {
-	// The fundamental and its lowest partials fade out while a band at the top (partials 128..512) fades in; the middle (4..127) stays hollow at 2 percent of either.
+	// An EQUAL-POWER CROSSFADE from a sub to air: cos(pi t / 2) of a sub (partials 1 to 3, 1 : 1/4 : 1/6) and sin(pi t / 2) of an air band (partials 12 to 90, flat, each at a fixed pseudo-random phase), each
+	// at unit power, so every frame has the same power and the two band powers follow cos^2 and sin^2 of Position. The band is counted in partials of the NOTE, so it is under Nyquist for a note up to about
+	// 240 Hz and survives, band-limited, above it (the old band, partials 128 to 512, was gone above about 190 Hz). The phases are one linear congruential sequence (x = 1664525 x + 1013904223 mod 2^32,
+	// from 12345, one step per partial from 12 up, the phase 2 pi (x >> 8) / 2^24): the same on every platform and every build.
 	const double t = along(frame);
-	for (int k = 1; k <= 512; ++k) {
-		double a = 0.0;
-		if (k <= 3) {
-			a = (1.0 - t) * (k == 1 ? 1.0 : 0.5 / k);
-		}
-		else if (k >= 128) {
-			a = t * std::sqrt(128.0 / k) * 0.5 / std::sqrt(static_cast<double>(k) / 128.0 + 1.0);
-		}
-		else {
-			a = 0.02 / k;
-		}
-		h.sine[static_cast<size_t>(k)] = a;
+	const double toSub = std::cos(0.5 * kPi * t), toAir = std::sin(0.5 * kPi * t);
+	constexpr double kSub[4] = { 0.0, 1.0, 0.25, 1.0 / 6.0 };
+	double subPower = 0.0;
+	for (int k = 1; k <= 3; ++k) {
+		subPower += kSub[k] * kSub[k] * 0.5;
+	}
+	const double subGain = toSub / std::sqrt(subPower);
+	for (int k = 1; k <= 3; ++k) {
+		h.sine[static_cast<size_t>(k)] = subGain * kSub[k];
+	}
+	constexpr int kAirLow = 12, kAirHigh = 90;
+	const double airGain = toAir / std::sqrt((kAirHigh - kAirLow + 1) * 0.5);
+	uint32_t x = 12345u;
+	for (int k = kAirLow; k <= kAirHigh; ++k) {
+		x = x * 1664525u + 1013904223u;
+		const double phase = 2.0 * kPi * static_cast<double>(x >> 8) / 16777216.0;
+		h.sine[static_cast<size_t>(k)] = airGain * std::cos(phase);
+		h.cosine[static_cast<size_t>(k)] = airGain * std::sin(phase);
 	}
 }
 

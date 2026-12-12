@@ -152,7 +152,8 @@ struct Venue {
 		FAIL("no control keyed " << key);
 	}
 	/// ONE HOST BLOCK, the input as it stands, the transport playing at 120 BPM or stopped where it stopped.
-	clap_process_status block(const Events* events = nullptr) {
+	clap_process_status block(const Events* events = nullptr) { return block(events != nullptr ? &events->in : nullptr); }
+	clap_process_status block(const clap_input_events* events) {
 		clap_event_transport tp {};
 		tp.header.size = sizeof(tp);
 		tp.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
@@ -173,7 +174,7 @@ struct Venue {
 		p.audio_inputs_count = 1;
 		p.audio_outputs = &out;
 		p.audio_outputs_count = 1;
-		p.in_events = events != nullptr ? &events->in : &none.in;
+		p.in_events = events != nullptr ? events : &none.in;
 		p.out_events = &sink;
 		const clap_process_status status = plugin->process(plugin, &p);
 		outL.insert(outL.end(), l.begin(), l.end());
@@ -756,4 +757,65 @@ TEST_CASE("chain plugin: every Poly-capable device's latency is a function of it
 		++asked;
 	}
 	CHECK(asked >= 1); // the Spectral device, at least
+}
+
+namespace {
+
+/// A BLOCK OF MIDI 1.0 EVENTS, three bytes each, at their samples.
+struct Midi {
+	std::vector<clap_event_midi> events;
+	clap_input_events in {};
+	Midi() {
+		in.ctx = this;
+		in.size = [](const clap_input_events* l) -> uint32_t { return static_cast<uint32_t>(static_cast<const Midi*>(l->ctx)->events.size()); };
+		in.get = [](const clap_input_events* l, uint32_t i) -> const clap_event_header* {
+			return &static_cast<const Midi*>(l->ctx)->events[i].header;
+		};
+	}
+	Midi(const Midi&) = delete;
+	Midi& operator=(const Midi&) = delete;
+	Midi& push(uint32_t time, uint8_t status, uint8_t d1, uint8_t d2) {
+		clap_event_midi e {};
+		e.header.size = sizeof(e);
+		e.header.time = time;
+		e.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+		e.header.type = CLAP_EVENT_MIDI;
+		e.port_index = 0;
+		e.data[0] = status;
+		e.data[1] = d1;
+		e.data[2] = d2;
+		events.push_back(e);
+		return *this;
+	}
+};
+
+} // namespace
+
+TEST_CASE("chain plugin: a MIDI all-notes-off and an all-sound-off each end every chain voice, the output reaching exact zero") {
+	for (const uint8_t cc : { uint8_t { 123 }, uint8_t { 120 } }) {
+		for (const bool arp : { false, true }) {
+			CAPTURE(static_cast<int>(cc));
+			CAPTURE(arp);
+			Venue v;
+			if (arp) {
+				const uint32_t id = v.add(mod::arp::kTraits.tag);
+				v.bridge().setField(id, static_cast<size_t>(mod::arp::Param::Gate), 2.0f); // a step always sounding
+			}
+			(void)v.add("fmsrc");
+			Midi chord;
+			chord.push(0, 0x92, 60, 100).push(0, 0x92, 64, 100).push(0, 0x92, 67, 100); // channel 3
+			v.block(&chord.in);
+			v.blocks(arp ? 20 : 2);
+			REQUIRE(v.sounding() > 0);
+			if (!arp) {
+				REQUIRE(v.sounding() == 3);
+			}
+			Midi all;
+			all.push(200, 0xB2, cc, 0);
+			v.block(&all.in);
+			v.blocks(3);
+			CHECK(v.sounding() == 0);
+			CHECK(v.silentFor(2));
+		}
+	}
 }

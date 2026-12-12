@@ -116,6 +116,22 @@ void StepEmitter::processNotes(const device::NoteEvent* in, size_t inCount, devi
 			break;
 		}
 		case device::NoteEvent::Kind::Off: {
+			// **A WILDCARD OFF** (CLAP's every key; a MIDI all-notes-off arrives as one): every held key on its channel is let go,
+			// as an Off for each would be (Latch keeps its chord), and the off passes on whole, so every note downstream it names
+			// ends too. Read as a key it found nothing held and passed on, and the arp played the chord for ever.
+			if (e.key < 0) {
+				for (size_t i = physical_.size(); i-- > 0;) {
+					const HeldNote n = physical_[i];
+					if (e.channel < 0 || n.channel == e.channel) {
+						physical_.release(n.key);
+						if (!c_.latch) {
+							chord_.release(n.key);
+						}
+					}
+				}
+				pass(e);
+				break;
+			}
 			// AN OFF PASSES when its on did — or Thru names the key and the arp never took its on (a key past the table). A key
 			// the arp HOLDS is released here even when Thru names it by now (a switch to a pattern with Thru under held keys):
 			// passing its off would leave it held in the chord for ever and send the synth an off it never had an on for.

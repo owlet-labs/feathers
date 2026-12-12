@@ -250,15 +250,30 @@ public:
 
 	/// **A MIDI 1.0 NOTE, DECODED INTO THE SAME STREAM** as `collectNote`'s: note id -1 (MIDI has none), the
 	/// channel the status byte's low nibble, velocity the data byte over 127, and a note-on of velocity 0 a
-	/// note-off. NOTES ONLY: the rack has no pitch-bend or sustain consumer, so those, the other CCs and the
-	/// rest of MIDI are ignored rather than invented.
+	/// note-off. NOTES, AND THE TWO CCs THAT END THEM (all notes off, all sound off): the rack has no pitch-bend or
+	/// sustain consumer, so those, the other CCs and the rest of MIDI are ignored rather than invented.
 	void collectMidi(const clap_event_midi* e, uint32_t time) noexcept {
 		const uint8_t status = e->data[0];
 		const uint8_t type = status & 0xF0;
-		if (type != 0x90 && type != 0x80) {
+		if (noteCount_ >= notesIn_.size()) {
 			return;
 		}
-		if (noteCount_ >= notesIn_.size()) {
+		// **ALL NOTES OFF (CC 123) AND ALL SOUND OFF (CC 120)**: one wildcard event for the channel, as CLAP spells "every note"
+		// (id, port and key -1) — an Off releases every held note, a Choke ends them at once. Every reader of the stream
+		// already takes the wildcard: the held stack, the chain's voices, a hosted plugin.
+		if (type == 0xB0 && (e->data[1] == 123 || e->data[1] == 120)) {
+			device::NoteEvent& out = notesIn_[noteCount_++];
+			out = device::NoteEvent {};
+			out.kind = e->data[1] == 123 ? device::NoteEvent::Kind::Off : device::NoteEvent::Kind::Choke;
+			out.timeSamples = time;
+			out.noteId = -1;
+			out.port = -1;
+			out.channel = static_cast<int16_t>(status & 0x0F);
+			out.key = -1;
+			out.velocity = 0.0;
+			return;
+		}
+		if (type != 0x90 && type != 0x80) {
 			return;
 		}
 		const uint8_t vel = e->data[2] & 0x7F;

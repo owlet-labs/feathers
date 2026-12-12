@@ -40,6 +40,12 @@ namespace feathers::rack {
 /// `kFadeSeconds` on a slot of its own (the spares), so the note taking its place is never handed a voice still sounding.
 /// The edge is linear, applied per sample to what the voice stage made before it joins the bus (`gains`).
 ///
+/// **A VOICE OUTLIVES ITS NOTE WHILE SOMETHING SHAPING IT STILL PLAYS** (the `Tail`): when per-voice modulation reaches the voice
+/// stage, a released voice keeps its full edge while any per-note modulator in the chain or its lane still has something to play
+/// for its note (`ModOps::notePlaying`: an envelope's release still running), at most `kTailCapSeconds`; then its edge falls over
+/// `kReleaseSeconds`. Decided by the output too: a tail whose stage has put out `kSilentSamples` of exact zero in a row is freed at
+/// once (it adds nothing, so its edge has nothing to fade). With no per-voice modulation in the stage a release is the 2 ms edge.
+///
 /// **A VOICE IS FREED WHEN ITS EDGE REACHES EXACT ZERO** (`reap`), decided by the output: what the voice adds to the bus is its
 /// stage's output times its edge, so from that sample on it adds exactly nothing, whatever a device inside it still holds.
 /// Waiting for the devices' own silence instead would keep an ungated Oscillator's voice for ever. A freed voice is not run.
@@ -59,9 +65,14 @@ public:
 	static constexpr double kAttackSeconds = 0.002;
 	static constexpr double kReleaseSeconds = 0.002;
 	static constexpr double kFadeSeconds = 0.002;
+	/// THE LONGEST A RELEASED VOICE WAITS ON WHAT SHAPES IT: the longest stage an envelope offers (10 s) and 2 s more for its
+	/// smoothing to arrive. A voice that reaches it falls over its edge like any release.
+	static constexpr double kTailCapSeconds = 12.0;
+	/// EXACT SILENCE THIS LONG FROM A TAIL'S STAGE FREES IT: one control tick.
+	static constexpr int kSilentSamples = 64;
 
 	/// Where a voice is in its life. `Fading` is a steal's or a choke's: the manager no longer counts it.
-	enum class Stage : uint8_t { Idle, Attack, Held, Release, Fading };
+	enum class Stage : uint8_t { Idle, Attack, Held, Tail, Release, Fading };
 
 	/// ONE SLOT OF THE POOL. The manager holds pointers to these, so the pool never moves.
 	struct Voice {
@@ -84,6 +95,9 @@ public:
 		float tuning = 0.0f;
 		/// Which note-on started it, counted from 1 (0: never sounded).
 		uint64_t serial = 0;
+		/// SAMPLES SPENT IN THE TAIL, and the run of exact zeros its stage has put out up to its last sample.
+		uint64_t tailAge = 0;
+		uint32_t zeroRun = 0;
 	};
 
 	ChainVoices();
@@ -106,6 +120,14 @@ public:
 	void gains(size_t slot, float* out, int n) noexcept;
 	/// THE VOICES WHOSE EDGE HAS REACHED EXACT ZERO ARE FREED (the manager told, for one it still counts).
 	void reap() noexcept;
+	/// WHETHER A RELEASE FROM NOW WAITS IN THE TAIL (per-voice modulation reaches the stage). False also sends every tail to its
+	/// release edge: nothing shapes it any more.
+	void setTails(bool tails) noexcept;
+	/// SLOT `slot`'S TAIL HAS NOTHING LEFT SHAPING IT: its edge falls from here. Nothing for a voice not in its tail.
+	void endTail(size_t slot) noexcept;
+	/// WHAT SLOT `slot`'S STAGE PUT OUT OVER ITS LAST `n` SAMPLES: `trailingZeros` of them exact zero at the end (`n` all).
+	/// A tail that has been exactly silent `kSilentSamples` in a row is freed.
+	void heard(size_t slot, int n, int trailingZeros) noexcept;
 
 	[[nodiscard]] const Voice& voice(size_t slot) const noexcept { return pool_[slot]; }
 	/// WHETHER SLOT `slot` TOOK A NOTE SINCE THE LAST ASK, cleared by asking.
@@ -140,6 +162,8 @@ private:
 	int attack_ = 96;
 	int release_ = 96;
 	int fade_ = 96;
+	uint64_t tailCap_ = 576000;
+	bool tails_ = false;
 };
 
 } // namespace feathers::rack

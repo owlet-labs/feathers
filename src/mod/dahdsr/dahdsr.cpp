@@ -793,6 +793,10 @@ const device::ModOps kModOps {
 	// release from mid-attack (or a re-attack from where it stood) is on neither line (`mod::Playhead::level`).
 	.playheadLevel = [](const void* storage) { return asEnvelope(storage).sharedShape().rawValue(); },
 	.trigFires = [](const void* storage) { return asEnvelope(storage).trigFires; },
+	// A RELEASED NOTE'S ENVELOPE STILL RUNNING keeps the voice it shapes (`ModOps::notePlaying`).
+	.notePlaying = [](const void* storage, int32_t noteId, int16_t channel, int16_t key) {
+		return asEnvelope(storage).notePlaying(noteId, channel, key);
+	},
 };
 
 /// THE NOTE LANE'S HALF OF THE SAME DEVICE (backlog EF) — the note expressions' shape: one storage, two

@@ -819,3 +819,240 @@ TEST_CASE("chain plugin: a MIDI all-notes-off and an all-sound-off each end ever
 		}
 	}
 }
+
+//--------------------------------------------------------------------------------------------------//
+// PER-VOICE MODULATORS IN THE CHAIN'S LANE: a Poly envelope shapes each voice, and keeps it while it //
+// releases.                                                                                         //
+//--------------------------------------------------------------------------------------------------//
+namespace {
+
+/// THE CHAIN PLUGIN'S LANE, through the rack test extension.
+rack::RackBridge& laneOf(const Venue& v) {
+	REQUIRE(v.test()->lane_bridge != nullptr);
+	auto* b = static_cast<rack::RackBridge*>(v.test()->lane_bridge(v.plugin));
+	REQUIRE(b != nullptr);
+	return *b;
+}
+
+void setKey(rack::RackBridge& b, DeviceInstanceId id, const char* key, float value) {
+	const device::Descriptor* d = b.descriptorOf(id);
+	REQUIRE(d != nullptr);
+	for (size_t c = 0; c < d->params.size(); ++c) {
+		if (std::strcmp(d->params[c].key, key) == 0) {
+			b.setField(id, c, value);
+			return;
+		}
+	}
+	FAIL("no control keyed " << key);
+}
+
+size_t keyAt(const rack::RackBridge& b, DeviceInstanceId id, const char* key) {
+	const device::Descriptor* d = b.descriptorOf(id);
+	REQUIRE(d != nullptr);
+	for (size_t c = 0; c < d->params.size(); ++c) {
+		if (std::strcmp(d->params[c].key, key) == 0) {
+			return c;
+		}
+	}
+	FAIL("no control keyed " << key);
+	return 0;
+}
+
+/// AN OSCILLATOR AT LEVEL 0 WITH A LANE ENVELOPE ROUTED FULLY INTO ITS LEVEL: the voice's loudness IS the envelope. `poly` is the
+/// envelope's Poly switch; times in seconds.
+struct EnvelopeChain {
+	Venue v;
+	uint32_t osc = 0;
+	DeviceInstanceId env = kNoInstance;
+	EnvelopeChain(bool poly, double attack, double release, float sustain = 1.0f) {
+		osc = v.add("fmsrc");
+		v.set(osc, "fmsrc_level", 0.0f);
+		rack::RackBridge& lane = laneOf(v);
+		env = lane.addDevice("DHDS");
+		REQUIRE(env != kNoInstance);
+		setKey(lane, env, "env_poly", poly ? 1.0f : 0.0f);
+		setKey(lane, env, "env_attack", static_cast<float>(std::log2(attack)));
+		setKey(lane, env, "env_sustain", sustain);
+		setKey(lane, env, "env_release", static_cast<float>(std::log2(release)));
+		v.blocks(2);
+		v.bridge().setRouteAmount(backplane::Source::laneOutput(env, 0), backplane::Destination::control(osc, keyAt(v.bridge(), osc, "fmsrc_level")), 1.0f);
+		v.blocks(2);
+	}
+};
+
+/// A PARTIAL'S AMPLITUDE IN THE WINDOW OF `n` SAMPLES STARTING AT `from` of the whole output.
+double partialAt(const std::vector<float>& x, size_t from, size_t n, double hz) {
+	std::vector<float> w(x.begin() + static_cast<std::ptrdiff_t>(from), x.begin() + static_cast<std::ptrdiff_t>(from + n));
+	return amplitudeAt(w, n, hz);
+}
+
+} // namespace
+
+TEST_CASE("chain plugin: a Poly lane envelope gives each of two notes its own contour, offset by its own onset") {
+	// A HALF-SECOND ATTACK. Note A at sample tA, note B 12000 samples (0.25 s) later: B's contour is A's, 12000 samples on.
+	EnvelopeChain c(true, 0.5, 0.05);
+	REQUIRE(c.v.engine().anyPerVoice());
+	Events a;
+	a.on(57, 100);
+	const size_t tA = c.v.outL.size() + 100;
+	c.v.block(&a);
+	constexpr size_t kOffset = 12000;
+	while (c.v.outL.size() + kFrames <= tA + kOffset) {
+		c.v.block();
+	}
+	Events b;
+	const auto inBlock = static_cast<uint32_t>(tA + kOffset - c.v.outL.size());
+	b.on(64, inBlock);
+	c.v.block(&b);
+	c.v.blocks(60);
+	CHECK(c.v.engine().voiceStageModulatedForTest());
+	constexpr size_t kWindow = 2048;
+	double movedA = 0.0;
+	for (size_t at = 0; at + kWindow <= 18000; at += 3000) {
+		CAPTURE(at);
+		const double levelA = partialAt(c.v.outL, tA + at, kWindow, hzOf(57));
+		const double levelB = partialAt(c.v.outL, tA + kOffset + at, kWindow, hzOf(64));
+		// THE SAME ENVELOPE, from each note's own onset (the measure differs by the windows' sine phases: 2%).
+		CHECK(levelB == doctest::Approx(levelA).epsilon(0.03).scale(0.0));
+		CHECK(std::abs(levelB - levelA) < 0.02);
+		movedA = std::max(movedA, levelA);
+	}
+	// NOT VACUOUS: B is silent while A rises, and A rose.
+	CHECK(partialAt(c.v.outL, tA + 4000, kWindow, hzOf(64)) < 0.005);
+	CHECK(partialAt(c.v.outL, tA + 4000, kWindow, hzOf(57)) > 0.05);
+	CHECK(movedA > 0.3);
+}
+
+TEST_CASE("chain plugin: a long Poly release keeps the voice sounding for its length, then frees it to exact zero") {
+	EnvelopeChain c(true, 0.002, 1.0);
+	const int release = c.v.engine().chainVoices()->releaseSamples();
+	Events on;
+	on.on(69);
+	c.v.block(&on);
+	c.v.blocks(20);
+	const double held = amplitudeAt(c.v.outL, 4096, 440.0);
+	REQUIRE(held > 0.25);
+	Events off;
+	off.off(69, 50);
+	const size_t offAt = c.v.outL.size() + 50;
+	c.v.block(&off);
+	// HALF A SECOND INTO A ONE-SECOND RELEASE: the voice is there, and quieter than it was held.
+	while (c.v.outL.size() < offAt + 24000) {
+		c.v.block();
+	}
+	CHECK(c.v.sounding() == 1);
+	const double mid = amplitudeAt(c.v.outL, 4096, 440.0);
+	CHECK(mid > 0.01);
+	CHECK(mid < 0.8 * held);
+	// WELL PAST THE RELEASE: freed, and every sample after its end exactly zero.
+	while (c.v.outL.size() < offAt + 96000) {
+		c.v.block();
+	}
+	CHECK(c.v.sounding() == 0);
+	size_t last = 0;
+	for (size_t i = offAt; i < c.v.outL.size(); ++i) {
+		if (c.v.outL[i] != 0.0f) {
+			last = i;
+		}
+	}
+	CHECK(last > offAt + 24000);                       // it sounded well past the 2 ms edge
+	CHECK(last < offAt + 72000 + static_cast<size_t>(release)); // and ended near its envelope's end, not at the cap
+	CHECK(c.v.silentFor(20));
+}
+
+TEST_CASE("chain plugin: a Poly-off lane envelope gives every voice the one collapsed value, and a release is the 2 ms edge") {
+	// POLY OFF: one envelope for the chain, read by every voice alike — the lane's own published value, whatever it is (the lane's
+	// mono shapes are handed no gate by this plugin, as before: see the S4 notes) — and no voice outlives its note on its account.
+	EnvelopeChain c(false, 0.002, 1.0);
+	const float peak = heldPeak(57);
+	Events chord;
+	chord.on(57).on(64);
+	c.v.block(&chord);
+	c.v.blocks(20);
+	const rack::RackEngine& lane = laneOf(c.v).engineForTest();
+	const float collapsed = lane.publishedOutputAt(lane.slotOf(c.env), 0);
+	const double a = amplitudeAt(c.v.outL, 4096, hzOf(57));
+	const double b = amplitudeAt(c.v.outL, 4096, hzOf(64));
+	CHECK(std::abs(a - static_cast<double>(peak * collapsed)) < 0.01);
+	CHECK(std::abs(b - static_cast<double>(peak * collapsed)) < 0.01);
+	CHECK(std::abs(a - b) < 0.01);
+	Events offs;
+	offs.off(57, 10).off(64, 10);
+	c.v.block(&offs);
+	CHECK(c.v.sounding() == 0); // the 2 ms edge, inside the block
+}
+
+TEST_CASE("chain plugin: a ninth note steals the oldest of eight voices in a long release, with no step beyond their slopes") {
+	EnvelopeChain c(true, 0.002, 2.0);
+	const float a = heldPeak(69); // an Oscillator voice's peak at level 1, the most any voice here reaches
+	Events eight;
+	float bound = 0.0f;
+	const int fade = c.v.engine().chainVoices()->fadeSamples();
+	for (int16_t k = 60; k < 68; ++k) {
+		eight.on(k);
+		bound += stepBound(a, k, fade);
+	}
+	c.v.block(&eight);
+	c.v.blocks(10);
+	Events offs;
+	for (int16_t k = 60; k < 68; ++k) {
+		offs.off(k, 5);
+	}
+	c.v.block(&offs);
+	c.v.blocks(10);
+	REQUIRE(c.v.sounding() == 8); // every one still in its two-second release
+	Events ninth;
+	ninth.on(68, 301);
+	bound += stepBound(a, 68, fade);
+	const size_t at = c.v.outL.size();
+	c.v.block(&ninth);
+	CHECK(c.v.engine().chainVoices()->stealsForTest() == 1);
+	CHECK(largestStep(c.v.outL, at, at + kFrames) <= bound);
+	c.v.blocks(1);
+	const std::multiset<int> keys = c.v.keys();
+	CHECK(keys.count(60) == 0);
+	CHECK(keys.count(68) == 1);
+	CHECK(keys.size() == 8);
+}
+
+TEST_CASE("chain plugin: a Poly envelope in the chain itself shapes each voice from its own onset and keeps its release") {
+	// THE SAME ENVELOPE AS A DEVICE OF THE CHAIN, not of its lane: the engine writes its own per-voice cells and asks its own modulators.
+	Venue v;
+	rack::RackBridge& b = v.bridge();
+	const uint32_t env = v.add("DHDS");
+	setKey(b, env, "env_poly", 1.0f);
+	setKey(b, env, "env_attack", static_cast<float>(std::log2(0.5)));
+	setKey(b, env, "env_sustain", 1.0f);
+	setKey(b, env, "env_release", static_cast<float>(std::log2(1.0)));
+	const uint32_t osc = v.add("fmsrc");
+	v.set(osc, "fmsrc_level", 0.0f);
+	b.setRouteAmount(backplane::Source::output(env, 0), backplane::Destination::control(osc, keyAt(b, osc, "fmsrc_level")), 1.0f);
+	v.blocks(2);
+	Events a;
+	a.on(57, 0);
+	const size_t tA = v.outL.size();
+	v.block(&a);
+	constexpr size_t kOffset = 12288; // 24 blocks
+	v.blocks(23);
+	Events second;
+	second.on(64, 0);
+	v.block(&second);
+	v.blocks(40);
+	CHECK(v.engine().voiceStageModulatedForTest());
+	for (size_t at : { 2048u, 6144u, 10240u }) {
+		CAPTURE(at);
+		const double levelA = partialAt(v.outL, tA + at, 2048, hzOf(57));
+		const double levelB = partialAt(v.outL, tA + kOffset + at, 2048, hzOf(64));
+		CHECK(std::abs(levelB - levelA) < 0.02);
+		CHECK(levelA > 0.05);
+	}
+	// A ONE-SECOND RELEASE: still sounding half a second after the off, freed and exactly silent after it ends.
+	Events offs;
+	offs.off(57).off(64);
+	v.block(&offs);
+	v.blocks(47);
+	CHECK(v.sounding() == 2);
+	v.blocks(140);
+	CHECK(v.sounding() == 0);
+	CHECK(v.silentFor(20));
+}

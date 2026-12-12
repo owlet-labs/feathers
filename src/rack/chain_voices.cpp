@@ -79,6 +79,8 @@ struct ChainVoices::Impl {
 				v->managed = true;
 				v->started = true;
 				v->gain = 0.0f;
+				v->tailAge = 0;
+				v->zeroRun = 0;
 				v->noteId = noteId;
 				v->channel = static_cast<int16_t>(channel);
 				v->key = static_cast<int16_t>(key);
@@ -101,9 +103,11 @@ struct ChainVoices::Impl {
 		}
 		/// A RELEASE: the edge falls over `kReleaseSeconds`; the manager is told when it reaches zero (`reap`).
 		void releaseVoice(Voice* v, float) {
-			if (v != nullptr && v->managed && v->stage != ChainVoices::Stage::Release) {
+			if (v != nullptr && v->managed && v->stage != ChainVoices::Stage::Release && v->stage != ChainVoices::Stage::Tail) {
 				v->gated = false;
-				v->stage = ChainVoices::Stage::Release;
+				v->tailAge = 0;
+				v->zeroRun = 0;
+				v->stage = impl->owner->tails_ ? ChainVoices::Stage::Tail : ChainVoices::Stage::Release;
 			}
 		}
 		void retriggerVoiceWithNewNoteID(Voice* v, int32_t noteId, float) {
@@ -209,6 +213,7 @@ void ChainVoices::prepare(double sampleRate) noexcept {
 	attack_ = samples(kAttackSeconds);
 	release_ = samples(kReleaseSeconds);
 	fade_ = samples(kFadeSeconds);
+	tailCap_ = static_cast<uint64_t>(std::llround(kTailCapSeconds * std::max(sampleRate, 1.0)));
 	allSoundsOff();
 }
 
@@ -222,6 +227,20 @@ void ChainVoices::gains(size_t slot, float* out, int n) noexcept {
 				std::fill(out + i, out + n, 1.0f);
 			}
 			return;
+		case Stage::Tail: {
+			// THE EDGE HOLDS WHERE IT STANDS (1, or where a release in the attack caught it) until the tail ends or reaches its cap.
+			const uint64_t left = v.tailAge < tailCap_ ? tailCap_ - v.tailAge : 0;
+			const int hold = static_cast<int>(std::min<uint64_t>(left, static_cast<uint64_t>(n - i)));
+			if (out != nullptr) {
+				std::fill(out + i, out + i + hold, v.gain);
+			}
+			v.tailAge += static_cast<uint64_t>(hold);
+			i += hold;
+			if (v.tailAge >= tailCap_) {
+				v.stage = Stage::Release;
+			}
+			break;
+		}
 		case Stage::Idle:
 			if (out != nullptr) {
 				std::fill(out + i, out + n, 0.0f);
@@ -254,6 +273,35 @@ void ChainVoices::gains(size_t slot, float* out, int n) noexcept {
 			return;
 		}
 		}
+	}
+}
+
+void ChainVoices::setTails(bool tails) noexcept {
+	tails_ = tails;
+	if (!tails) {
+		for (Voice& v : pool_) {
+			if (v.stage == Stage::Tail) {
+				v.stage = Stage::Release;
+			}
+		}
+	}
+}
+
+void ChainVoices::endTail(size_t slot) noexcept {
+	if (slot < pool_.size() && pool_[slot].stage == Stage::Tail) {
+		pool_[slot].stage = Stage::Release;
+	}
+}
+
+void ChainVoices::heard(size_t slot, int n, int trailingZeros) noexcept {
+	if (slot >= pool_.size() || n <= 0) {
+		return;
+	}
+	Voice& v = pool_[slot];
+	v.zeroRun = trailingZeros >= n ? v.zeroRun + static_cast<uint32_t>(n) : static_cast<uint32_t>(trailingZeros);
+	if (v.stage == Stage::Tail && v.zeroRun >= static_cast<uint32_t>(kSilentSamples)) {
+		v.gain = 0.0f; // its stage adds exact silence: nothing to fade, so it is freed at the reap
+		v.stage = Stage::Release;
 	}
 }
 

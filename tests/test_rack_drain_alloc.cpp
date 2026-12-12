@@ -36,6 +36,7 @@
 #include <atomic>
 #include <cstdint>
 #include <new>
+#include <chrono>
 #include <thread>
 #include <vector>
 
@@ -107,6 +108,10 @@ TEST_CASE("a rack's drain adopts chain records published from another thread wit
 	// THE MESSAGE THREAD: every publish reorders the chain (a whole new state to adopt), until told to stop.
 	std::atomic<bool> stop { false };
 	std::atomic<uint64_t> publishes { 0 };
+	// BOUNDED BY THE CLOCK, NOT BY A BLOCK COUNT: the drains run until they have seen enough publishes, however little a loaded
+	// host schedules the writer (a cap of drains ended the run with ten publishes seen). Generous, because it only bites when
+	// the venue starved the writer, and then the case says so rather than passing on too little.
+	const auto kWallBound = std::chrono::seconds(60);
 	std::thread writer([&] {
 		for (size_t i = 0; !stop.load(std::memory_order_relaxed); ++i) {
 			(void)bridge.moveDevice(i % kDevices, (i * 5 + 1) % kDevices);
@@ -117,8 +122,8 @@ TEST_CASE("a rack's drain adopts chain records published from another thread wit
 	uint64_t blocks = 0;
 	uint64_t seenPublishes = 0;
 	uint64_t adopted = 0;
-	uint32_t lastConverges = 0;
-	(void)lastConverges;
+	bool starved = false;
+	const auto deadline = std::chrono::steady_clock::now() + kWallBound;
 	while (blocks < 20000 || adopted < 200) {
 		const uint64_t before = publishes.load(std::memory_order_relaxed);
 		tInDrain = true;
@@ -128,12 +133,20 @@ TEST_CASE("a rack's drain adopts chain records published from another thread wit
 		const uint64_t after = publishes.load(std::memory_order_relaxed);
 		adopted += after != before ? 1 : 0;
 		seenPublishes = after;
-		if (blocks > 2000000) {
+		if (after == before) {
+			std::this_thread::yield(); // nothing new: give the writer the core
+		}
+		if ((blocks & 1023u) == 0 && std::chrono::steady_clock::now() > deadline) {
+			starved = true;
 			break;
 		}
 	}
 	stop.store(true, std::memory_order_relaxed);
 	writer.join();
+	if (starved) {
+		FAIL("the venue starved the writer: " << adopted << " drains saw a new publish (" << seenPublishes << " publishes) in "
+		                                      << blocks << " drains before the wall bound");
+	}
 	CHECK(gDrainAllocations.load() == 0);
 	CHECK(gDrainFrees.load() == 0);
 	// NON-VACUITY: the writer really published while the drains ran.

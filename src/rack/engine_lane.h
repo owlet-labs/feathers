@@ -21,8 +21,11 @@
 #include "device/registry.h"
 #include "rack/inner_chain.h"
 
+#include "rack/chain_voices.h"
+
 #include <atomic>
 #include <memory>
+#include <vector>
 
 namespace feathers::rack {
 
@@ -66,7 +69,10 @@ private:
 	static const float* laneCell(const void* host, backplane::Source s);
 	static bool laneUpstream(const void* host, DeviceInstanceId self, backplane::Source s);
 	static uint32_t laneArrival(const void*, DeviceInstanceId) { return 0u; }
-	static const float* laneRun(const void*, backplane::Source) { return nullptr; }
+	static const float* laneRun(const void* host, backplane::Source s);
+	static void chainNote(void* self, const device::NoteEvent& e);
+	static void chainVoices(void* self, const ChainVoices& voices);
+	static bool chainPlaying(void* self, int32_t noteId, int16_t channel, int16_t key);
 	static const float* laneWindow(const void* host, backplane::Source s);
 	static bool laneGate(const void* host, DeviceInstanceId self, backplane::Source s);
 	void hand() noexcept;
@@ -79,6 +85,8 @@ private:
 	uint64_t stamp_ = 0;
 	double sampleRate_ = 0.0;
 	int maxFrames_ = 0;
+	/// WHAT THE LANE'S NOTE ROAD HANDS ON, discarded (sized at construction for a chain that owns its voices).
+	std::vector<device::NoteEvent> noteScratch_;
 };
 
 } // namespace feathers::rack

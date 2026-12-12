@@ -833,6 +833,10 @@ const device::ModOps kModOps {
 		    return device::EarPair { shape.value(), shape.valueRight() };
 	    },
 	.trigFires = [](const void* storage) { return asShape(storage).trigFires; },
+	// A RELEASED NOTE'S SHAPE STILL PLAYING keeps the voice it shapes (`ModOps::notePlaying`).
+	.notePlaying = [](const void* storage, int32_t noteId, int16_t channel, int16_t key) {
+		return asShape(storage).notePlaying(noteId, channel, key);
+	},
 };
 
 /// THE NOTE LANE'S HALF OF THE SAME DEVICE — the DAHDSR's shape: one storage, two tables, every event passes

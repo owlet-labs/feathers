@@ -43,6 +43,7 @@ EngineLane::EngineLane(RackEngine& engine, RackBridge& bridge) : engine_(engine)
 }
 
 EngineLane::~EngineLane() {
+	engine_.setChainLaneHook(RackEngine::ChainLaneHook {});
 	engine_.setTickHook(nullptr, nullptr);
 	engine_.setOuterSources(device::OuterSources {});
 }
@@ -52,7 +53,19 @@ InnerChain* EngineLane::ensure() {
 		return lane_.get();
 	}
 	auto lane = std::make_unique<InnerChain>(kRackAxes, &bridge_.fragmentIds()); // the plugin's own id counter: a lane device's id is never a chain device's
-	lane->setVoices(0);
+	// THE CHAIN'S VOICES ARE THE LANE'S (`RackEngine::enableChainVoices`): a Poly modulator in it runs once per voice. None otherwise.
+	lane->setVoices(engine_.chainVoicesEnabled() ? engine_.voiceCount() : 0);
+	// AND IT TELLS ITS LANE THEIR NOTES (`RackEngine::ChainLaneHook`): the lane's per-note modulators hear every note the voices hear,
+	// and each voice reads its own note's value of them. Installed here, with the lane, before any block can run it.
+	if (engine_.chainVoicesEnabled()) {
+		noteScratch_.assign(RackEngine::kMaxNotes, device::NoteEvent {});
+		RackEngine::ChainLaneHook hook;
+		hook.context = this;
+		hook.note = &EngineLane::chainNote;
+		hook.voices = &EngineLane::chainVoices;
+		hook.playing = &EngineLane::chainPlaying;
+		engine_.setChainLaneHook(hook);
+	}
 	lane->setIsLane(true);
 	lane->adopt(engine_.catalogue());
 	if (sampleRate_ > 0.0) {
@@ -176,6 +189,36 @@ bool EngineLane::laneGate(const void* host, DeviceInstanceId, backplane::Source 
 	return s.isLane() && !s.isOuter() && l.lane_ != nullptr && l.lane_->bridge() != nullptr && l.lane_->bridge()->descriptorOf(s.device) != nullptr;
 }
 
+const float* EngineLane::laneRun(const void* host, backplane::Source s) {
+	// THE LANE'S PER-VOICE RUN: a modulator of the lane with a per-voice output publishes one value per chain voice, by the note the
+	// voice holds. Null for a lane with no voices, so a chain without its own voices reads the collapsed cell, as it always did.
+	const auto& l = *static_cast<const EngineLane*>(host);
+	if (s.isLane() && !s.isOuter() && l.running_ != nullptr) {
+		return l.running_->engine().sourcePerVoiceRun(backplane::Source::output(s.device, s.laneOutputIndex()));
+	}
+	return nullptr;
+}
+
+void EngineLane::chainNote(void* self, const device::NoteEvent& e) {
+	auto& l = *static_cast<EngineLane*>(self);
+	if (l.running_ != nullptr && !l.noteScratch_.empty()) {
+		// THROUGH THE LANE'S NOTE ROAD, so its per-note modulators start and release their notes; what leaves is not played.
+		(void)l.running_->engine().processNotesNow(&e, 1, l.noteScratch_.data(), l.noteScratch_.size());
+	}
+}
+
+void EngineLane::chainVoices(void* self, const ChainVoices& voices) {
+	auto& l = *static_cast<EngineLane*>(self);
+	if (l.running_ != nullptr) {
+		l.running_->engine().syncChainVoiceNotes(voices);
+	}
+}
+
+bool EngineLane::chainPlaying(void* self, int32_t noteId, int16_t channel, int16_t key) {
+	const auto& l = *static_cast<const EngineLane*>(self);
+	return l.running_ != nullptr && l.running_->engine().anyNotePlaying(noteId, channel, key);
+}
+
 void EngineLane::hand() noexcept {
 	device::OuterSources outer;
 	outer.host = this;
@@ -202,6 +245,9 @@ void EngineLane::tick(int frames, const backplane::BlockContext& block) noexcept
 	}
 	running_->setTransportClock(block.clock);
 	running_->tickModulatorsOnly(frames);
+	if (frames > 0) {
+		running_->engine().writePerVoiceOutputs(); // after the tick, as the Synth writes its strip's: nothing at all without voices
+	}
 	const uint64_t stamp = running_->bridge() != nullptr ? running_->bridge()->structureStamp() : 0;
 	if (stamp != stamp_) {
 		stamp_ = stamp;

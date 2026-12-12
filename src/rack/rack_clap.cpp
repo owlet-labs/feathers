@@ -405,6 +405,12 @@ public:
 		} else if (rack_) {
 			setUpRack();
 		} else {
+			// **THE CHAIN OWNS ITS VOICES** (`RackEngine::enableChainVoices`): an Oscillator with Poly on plays every note of a chord. Before any
+			// device reaches the engine, which is now: the engine is told its voice count once, and every device after this is built for it.
+			// A chain with no Poly-on generator never enters the voice road. Not the Note Rack: it makes no sound.
+			if (!noteRack_) {
+				engine_.enableChainVoices();
+			}
 			// THE CHAIN AND THE NOTE RACK START WITH A MODULATOR LANE HOLDING THE ONE BOUND MACROS 8: their ids 0..7 (the engine's macros) are its knobs.
 			lane_.preload();
 			(void)bridge_.takeStateDirty(); // a new instance is not an edited one
@@ -961,6 +967,10 @@ public:
 		                            host != nullptr ? host->vendor : nullptr));
 		return true;
 	}
+
+	/// **A HOST'S RESET ENDS EVERY NOTE THE CHAIN'S VOICES HOLD** (`clap_plugin.reset`, `[audio-thread & active]`): the host will not send
+	/// their offs. Nothing else is reset here, as before: the devices keep their state.
+	void reset() noexcept override { engine_.endChainVoices(); }
 
 	void deactivate() noexcept override {
 		log_.say("deactivate");

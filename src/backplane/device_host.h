@@ -286,6 +286,10 @@ public:
 	/// **WHETHER THIS HOST RUNS ANYTHING PER VOICE** — Feathers' lane does; a rack with no voices (the standalone rack,
 	/// or a chain inside a Rack) does not. What `runsPerVoice` stands on.
 	[[nodiscard]] virtual bool hostsVoices() const { return false; }
+	/// **WHETHER THIS HOST'S OWN RULE PLACES `device` IN ITS VOICE STAGE**, its Poly switch aside. Every host but one answers yes: a
+	/// chain that owns its voices begins its stage at the first Poly-on generator (`RackEngine::enableChainVoices`), so a Poly
+	/// device anywhere else there runs on the bus and must not be said to run per voice. `runsPerVoice` asks it.
+	[[nodiscard]] virtual bool inVoiceStage(DeviceInstanceId /*device*/) const { return true; }
 	/// **A KEY THE EDITOR PRESSES** (a Drum's play button): whether this host has a road from the editor's thread to its notes, and posting one
 	/// (`key`, `on`, velocity 0..1; false when refused or the road is full). NONE BY DEFAULT: a host with no such road (the standalone rack) draws no
 	/// button rather than one that does nothing. Feathers' synth plugin has one (`ParamBridge::postNote`, the audio thread's ring).
@@ -296,7 +300,8 @@ public:
 	/// site's PRE does not run then (D4), and its panel says so.
 	[[nodiscard]] bool runsPerVoice(DeviceInstanceId device) const {
 		const device::Descriptor* d = descriptorOf(device);
-		if (d == nullptr || !hostsVoices() || perVoiceUnavailable() != nullptr || d->traits.perVoiceControl < 0) {
+		if (d == nullptr || !hostsVoices() || perVoiceUnavailable() != nullptr || d->traits.perVoiceControl < 0
+		    || !inVoiceStage(device)) {
 			return false;
 		}
 		const auto valueOf = [&](size_t c) {

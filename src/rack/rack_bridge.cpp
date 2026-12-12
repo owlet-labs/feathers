@@ -644,6 +644,44 @@ bool RackBridge::openSite(DeviceInstanceId device) {
 	return true;
 }
 
+bool RackBridge::inVoiceStage(DeviceInstanceId device) const {
+	if (!engine_.chainVoicesEnabled()) {
+		return true;
+	}
+	// THE ENGINE'S WALK (`RackEngine::beginPiece`) OVER THE RECORD'S VALUES: the stage opens at the first Poly-on generator and
+	// holds the Poly-on audio devices straight after it; a container, or any other device that is switched on, ends it.
+	bool open = false;
+	for (size_t chain = 0; chain < record_.chainCount(); ++chain) {
+		for (size_t at = 0; at < chainLength(chain); ++at) {
+			const DeviceInstanceId id = deviceAtPosition(at, chain);
+			const device::Descriptor* d = descriptorOf(id);
+			if (d == nullptr || d->audio == nullptr) {
+				continue; // a modulator or a note device stands outside the audio walk
+			}
+			const auto valueOf = [&](size_t c) {
+				return c < fieldsPresentAt(id) ? fieldAt(id, c) : c < d->params.size() ? static_cast<float>(d->params[c].def) : 0.0f;
+			};
+			const bool poly = d->container == nullptr && d->traits.perVoiceControl >= 0
+			                  && valueOf(static_cast<size_t>(d->traits.perVoiceControl)) >= 0.5f && device::polyAllowed(*d, valueOf);
+			const bool switchedOff = d->traits.enableControl >= 0 && !device::enableOn(valueOf(static_cast<size_t>(d->traits.enableControl)));
+			if (poly && (open || d->traits.generator)) {
+				open = true;
+				if (id == device) {
+					return true;
+				}
+				continue;
+			}
+			if (id == device) {
+				return false;
+			}
+			if (open && !(switchedOff && !poly)) {
+				return false; // the stage has ended, before `device`
+			}
+		}
+	}
+	return false;
+}
+
 bool RackBridge::holdsBody(std::span<const uint8_t> body) const {
 	return containerBodyFits(record_.depth(), body, record_.catalogue());
 }

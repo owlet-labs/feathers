@@ -362,6 +362,28 @@ bool hostSetSize(const clap_plugin_gui* gui, const clap_plugin* plugin, uint32_t
 
 } // namespace
 
+TEST_CASE("the chain declares an instrument beside its audio effect, with a note port each way, so a host can give it notes") {
+	const clap_plugin_descriptor* d = rack::descriptor();
+	REQUIRE(d != nullptr);
+	bool effect = false, instrument = false, stereo = false;
+	size_t count = 0;
+	for (const char* const* f = d->features; f != nullptr && *f != nullptr; ++f) {
+		effect = effect || std::strcmp(*f, CLAP_PLUGIN_FEATURE_AUDIO_EFFECT) == 0;
+		instrument = instrument || std::strcmp(*f, CLAP_PLUGIN_FEATURE_INSTRUMENT) == 0;
+		stereo = stereo || std::strcmp(*f, CLAP_PLUGIN_FEATURE_STEREO) == 0;
+		++count;
+	}
+	CHECK(effect); // it is still filed as an effect: a project that holds it on an effect slot keeps loading it there
+	CHECK(instrument);
+	CHECK(stereo);
+	CHECK(count == 3);
+	Venue v;
+	const auto* notes = static_cast<const clap_plugin_note_ports*>(v.plugin->get_extension(v.plugin, CLAP_EXT_NOTE_PORTS));
+	REQUIRE(notes != nullptr);
+	CHECK(notes->count(v.plugin, true) == 1);
+	CHECK(notes->count(v.plugin, false) == 1);
+}
+
 TEST_CASE("the rack declares itself an audio effect with one stereo port each way") {
 	const clap_plugin_descriptor* d = rack::descriptor();
 	REQUIRE(d != nullptr);

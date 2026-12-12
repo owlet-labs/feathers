@@ -118,6 +118,7 @@ using PluginBase = clap::helpers::Plugin<feathers::kClapMisbehaviour, feathers::
 
 const char* const kFeatures[] = {
     CLAP_PLUGIN_FEATURE_AUDIO_EFFECT,
+    CLAP_PLUGIN_FEATURE_INSTRUMENT,
     CLAP_PLUGIN_FEATURE_STEREO,
     nullptr,
 };

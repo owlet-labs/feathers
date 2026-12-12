@@ -1,0 +1,297 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the terms of the GNU
+ * General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * Feathers is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with Feathers. If not, see
+ * <https://www.gnu.org/licenses/>.
+ */
+
+// A VST3 FIXTURE FOR tests/test_vst3_guest.cpp, built from the SDK's own classes and nothing of Feathers. A stereo effect with
+// three parameters (Gain 0..1 -> x0..x2, Mode with three steps: pass, invert, mute, and a read-only Meter that carries the block's peak out through the output parameter queue), a state in two parts, and exported hooks that
+// make its controller do what a plugin's own editor does (begin, perform, end an edit; ask for a restart; rename a parameter) so the host side of those roads can be driven without a window. Mute leaves the output buffers untouched
+// and says so by the silence flags, which a host must honour. The same source builds two plugins: the stereo processor with its own controller (the default) and one with a MONO main bus (PROBE_MONO).
+
+#include "base/source/fstreamer.h"
+#include "public.sdk/source/main/pluginfactory.h"
+#include "public.sdk/source/vst/vstaudioeffect.h"
+#include "public.sdk/source/vst/vsteditcontroller.h"
+#include "pluginterfaces/base/ustring.h"
+#include "pluginterfaces/vst/ivstparameterchanges.h"
+#include "pluginterfaces/vst/ivstprocesscontext.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <memory>
+
+#if defined(_WIN32)
+#define PROBE_EXPORT extern "C" __declspec(dllexport)
+#else
+#define PROBE_EXPORT extern "C" __attribute__((visibility("default")))
+#endif
+
+#if defined(PROBE_MONO)
+#define PROBE_MAIN_ARRANGEMENT SpeakerArr::kMono
+#else
+#define PROBE_MAIN_ARRANGEMENT SpeakerArr::kStereo
+#endif
+
+using namespace Steinberg;
+using namespace Steinberg::Vst;
+
+class ProbeEdits; // what the hooks reach: a controller (or the single component) that can call its handler
+namespace {
+enum : ParamID { kGain = 10, kMode = 11, kMeter = 12, kBypass = 13, kProgram = 14, kBar = 15, kTempo = 16 };
+#if defined(PROBE_MONO)
+const FUID kProcessorUid(0x7A3F9B21, 0x2C4D4E55, 0x91A7B0C3, 0x5E6F7081);
+const FUID kControllerUid(0x7A3F9B22, 0x2C4D4E55, 0x91A7B0C3, 0x5E6F7082);
+#else
+const FUID kProcessorUid(0x7A3F9B11, 0x2C4D4E55, 0x91A7B0C3, 0x5E6F7081);
+const FUID kControllerUid(0x7A3F9B12, 0x2C4D4E55, 0x91A7B0C3, 0x5E6F7082);
+#endif
+
+// what the plugin does with its audio and its parameters, the same in each of the three
+struct Core {
+	double gain = 0.5;
+	int mode = 0;
+	void readChanges(IParameterChanges* changes) {
+		if (changes == nullptr) {
+			return;
+		}
+		for (int32 i = 0; i < changes->getParameterCount(); ++i) {
+			IParamValueQueue* q = changes->getParameterData(i);
+			int32 off = 0;
+			ParamValue v = 0.0;
+			if (q != nullptr && q->getPointCount() > 0 && q->getPoint(q->getPointCount() - 1, off, v) == kResultTrue) {
+				if (q->getParameterId() == kGain) {
+					gain = v;
+				} else if (q->getParameterId() == kMode) {
+					mode = static_cast<int>(std::lround(v * 2.0));
+				}
+			}
+		}
+	}
+	void process(ProcessData& data) {
+		readChanges(data.inputParameterChanges);
+		float peak = 0.0f;
+		if (data.numSamples > 0 && data.numInputs > 0 && data.numOutputs > 0) {
+			AudioBusBuffers& in = data.inputs[0];
+			AudioBusBuffers& out = data.outputs[0];
+			if (mode == 2) {
+				out.silenceFlags = (1ull << out.numChannels) - 1; // muted: the buffers are NOT written, the flags say there is nothing in them
+			} else {
+				const float g = static_cast<float>(gain * 2.0) * (mode == 1 ? -1.0f : 1.0f);
+				for (int32 c = 0; c < out.numChannels; ++c) {
+					const float* src = in.channelBuffers32[std::min(c, in.numChannels - 1)];
+					float* dst = out.channelBuffers32[c];
+					for (int32 i = 0; i < data.numSamples; ++i) {
+						dst[i] = src[i] * g;
+						peak = std::max(peak, std::fabs(dst[i]));
+					}
+				}
+				out.silenceFlags = 0;
+			}
+		}
+		if (data.outputParameterChanges != nullptr && data.numSamples > 0) {
+			int32 idx = 0;
+			if (IParamValueQueue* q = data.outputParameterChanges->addParameterData(kMeter, idx)) {
+				q->addPoint(0, std::min(1.0f, peak), idx);
+			}
+			// what the host said of its transport, handed back: the bar's start in quarter notes over 64, the tempo over 512 (0 when the host did not say)
+			const ProcessContext* c = data.processContext;
+			const bool bar = c != nullptr && (c->state & ProcessContext::kBarPositionValid) != 0;
+			const bool tempo = c != nullptr && (c->state & ProcessContext::kTempoValid) != 0;
+			if (IParamValueQueue* q = data.outputParameterChanges->addParameterData(kBar, idx)) {
+				q->addPoint(0, bar ? std::clamp(c->barPositionMusic / 64.0, 0.0, 1.0) : 0.0, idx);
+			}
+			if (IParamValueQueue* q = data.outputParameterChanges->addParameterData(kTempo, idx)) {
+				q->addPoint(0, tempo ? std::clamp(c->tempo / 512.0, 0.0, 1.0) : 0.0, idx);
+			}
+		}
+	}
+	bool setState(IBStream* s) {
+		IBStreamer r(s, kLittleEndian);
+		double g = 0.0;
+		int32 m = 0;
+		if (!r.readDouble(g) || !r.readInt32(m)) {
+			return false;
+		}
+		gain = g;
+		mode = m;
+		return true;
+	}
+	void getState(IBStream* s) const {
+		IBStreamer w(s, kLittleEndian);
+		w.writeDouble(gain);
+		w.writeInt32(mode);
+	}
+};
+
+void addProbeParameters(ParameterContainer& parameters, bool renamed) {
+	parameters.addParameter(renamed ? STR16("Output") : STR16("Gain"), STR16("x"), 0, 0.5, ParameterInfo::kCanAutomate, kGain);
+	parameters.addParameter(STR16("Mode"), nullptr, 2, 0.0, ParameterInfo::kCanAutomate | ParameterInfo::kIsList, kMode);
+	parameters.addParameter(STR16("Meter"), nullptr, 0, 0.0, ParameterInfo::kIsReadOnly, kMeter);
+	// the host's own enable and a preset selector: a host must not offer them as controls
+	parameters.addParameter(STR16("Bypass"), nullptr, 1, 0.0, ParameterInfo::kCanAutomate | ParameterInfo::kIsBypass, kBypass);
+	parameters.addParameter(STR16("Program"), nullptr, 3, 0.0, ParameterInfo::kCanAutomate | ParameterInfo::kIsProgramChange, kProgram);
+	parameters.addParameter(STR16("Bar"), nullptr, 0, 0.0, ParameterInfo::kIsReadOnly, kBar);
+	parameters.addParameter(STR16("Tempo"), nullptr, 0, 0.0, ParameterInfo::kIsReadOnly, kTempo);
+}
+
+tresult gainText(ParamID id, ParamValue v, String128 text) {
+	if (id == kGain) {
+		char buf[32];
+		std::snprintf(buf, sizeof buf, "x%.2f", v * 2.0);
+		UString(text, 128).fromAscii(buf);
+		return kResultTrue;
+	}
+	return kResultFalse;
+}
+
+} // namespace
+
+ProbeEdits* gEdits = nullptr;
+class ProbeEdits {
+public:
+	virtual ~ProbeEdits() = default;
+	virtual void edit(ParamID id, ParamValue v) = 0;
+	virtual void restart(int32 flags) = 0;
+	virtual void rename() = 0;
+};
+
+
+class ProbeProcessor : public AudioEffect {
+public:
+	ProbeProcessor() { setControllerClass(kControllerUid); }
+	static FUnknown* createInstance(void*) { return static_cast<IAudioProcessor*>(new ProbeProcessor()); }
+	tresult PLUGIN_API initialize(FUnknown* context) SMTG_OVERRIDE {
+		const tresult r = AudioEffect::initialize(context);
+		if (r == kResultOk) {
+			addAudioInput(STR16("In"), PROBE_MAIN_ARRANGEMENT);
+			addAudioOutput(STR16("Out"), PROBE_MAIN_ARRANGEMENT);
+		}
+		return r;
+	}
+	tresult PLUGIN_API setBusArrangements(SpeakerArrangement* in, int32 nIn, SpeakerArrangement* out, int32 nOut) SMTG_OVERRIDE {
+		if (nIn == 1 && nOut == 1 && in[0] == PROBE_MAIN_ARRANGEMENT && out[0] == PROBE_MAIN_ARRANGEMENT) {
+			return AudioEffect::setBusArrangements(in, nIn, out, nOut);
+		}
+		return kResultFalse;
+	}
+	tresult PLUGIN_API process(ProcessData& data) SMTG_OVERRIDE {
+		core_.process(data);
+		return kResultOk;
+	}
+	tresult PLUGIN_API setState(IBStream* s) SMTG_OVERRIDE { return core_.setState(s) ? kResultOk : kResultFalse; }
+	tresult PLUGIN_API getState(IBStream* s) SMTG_OVERRIDE {
+		core_.getState(s);
+		return kResultOk;
+	}
+	uint32 PLUGIN_API getLatencySamples() SMTG_OVERRIDE { return 5; }
+	uint32 PLUGIN_API getTailSamples() SMTG_OVERRIDE { return 0; }
+
+private:
+	Core core_;
+};
+
+class ProbeController : public EditController, public ProbeEdits {
+public:
+	static FUnknown* createInstance(void*) { return static_cast<IEditController*>(new ProbeController()); }
+	tresult PLUGIN_API initialize(FUnknown* context) SMTG_OVERRIDE {
+		const tresult r = EditController::initialize(context);
+		if (r == kResultOk) {
+			addProbeParameters(parameters, false);
+			gEdits = this;
+		}
+		return r;
+	}
+	tresult PLUGIN_API terminate() SMTG_OVERRIDE {
+		gEdits = nullptr;
+		return EditController::terminate();
+	}
+	tresult PLUGIN_API setComponentState(IBStream* s) SMTG_OVERRIDE {
+		Core c;
+		if (!c.setState(s)) {
+			return kResultFalse;
+		}
+		setParamNormalized(kGain, c.gain);
+		setParamNormalized(kMode, c.mode / 2.0);
+		return kResultOk;
+	}
+	// the controller's own state: what the editor remembers that the processor does not (here a counter)
+	tresult PLUGIN_API setState(IBStream* s) SMTG_OVERRIDE {
+		IBStreamer r(s, kLittleEndian);
+		return r.readInt32(editorMark_) ? kResultOk : kResultFalse;
+	}
+	tresult PLUGIN_API getState(IBStream* s) SMTG_OVERRIDE {
+		IBStreamer w(s, kLittleEndian);
+		w.writeInt32(editorMark_);
+		return kResultOk;
+	}
+	tresult PLUGIN_API getParamStringByValue(ParamID id, ParamValue v, String128 text) SMTG_OVERRIDE {
+		return gainText(id, v, text) == kResultTrue ? kResultTrue : EditController::getParamStringByValue(id, v, text);
+	}
+	void edit(ParamID id, ParamValue v) override {
+		++editorMark_;
+		if (componentHandler != nullptr) {
+			componentHandler->beginEdit(id);
+			setParamNormalized(id, v);
+			componentHandler->performEdit(id, v);
+			componentHandler->endEdit(id);
+		}
+	}
+	void restart(int32 flags) override {
+		if (componentHandler != nullptr) {
+			componentHandler->restartComponent(flags);
+		}
+	}
+	void rename() override {
+		// the declaration changes (a parameter's title) and the plugin says so
+		if (Parameter* p = parameters.getParameter(kGain)) {
+			ParameterInfo& info = p->getInfo();
+			UString(info.title, 128).fromAscii("Output");
+		}
+		restart(kParamTitlesChanged);
+	}
+
+private:
+	int32 editorMark_ = 41;
+};
+
+
+// the hooks the test finds by name: what the plugin's own editor does to its host
+PROBE_EXPORT bool vst3_probe_edit(unsigned id, double v) {
+	if (gEdits == nullptr) {
+		return false;
+	}
+	gEdits->edit(id, v);
+	return true;
+}
+PROBE_EXPORT bool vst3_probe_restart(int flags) {
+	if (gEdits == nullptr) {
+		return false;
+	}
+	gEdits->restart(flags);
+	return true;
+}
+PROBE_EXPORT bool vst3_probe_rename() {
+	if (gEdits == nullptr) {
+		return false;
+	}
+	gEdits->rename();
+	return true;
+}
+
+BEGIN_FACTORY_DEF("Feathers Test", "https://example.invalid", "mailto:nobody@example.invalid")
+DEF_CLASS2(INLINE_UID_FROM_FUID(kProcessorUid), PClassInfo::kManyInstances, kVstAudioEffectClass, PROBE_MAIN_ARRANGEMENT == SpeakerArr::kMono ? "Vst3 Probe Mono" : "Vst3 Probe", Vst::kDistributable, "Fx", "1.0.0", kVstVersionString, ProbeProcessor::createInstance)
+DEF_CLASS2(INLINE_UID_FROM_FUID(kControllerUid), PClassInfo::kManyInstances, kVstComponentControllerClass, "Vst3 Probe Controller", 0, "", "1.0.0", kVstVersionString, ProbeController::createInstance)
+END_FACTORY

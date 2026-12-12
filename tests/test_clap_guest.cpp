@@ -10969,3 +10969,45 @@ TEST_CASE("a plugin that writes nothing gives silence, not the last block it wro
 	}
 	write(1); // and the probe is a probe again for whatever runs after
 }
+
+// THE VALUE ROAD'S SAVE: a plugin that keeps its gain in its state holds the MODULATED value when the patch is saved (the device sends it base plus offset). What the patch must come back with is the
+// BASE: the loaded plugin is given the base over what its state said, and the base the row holds is the stored one, never the state's.
+TEST_CASE("a modulated value-road parameter saved in the plugin's own state comes back with the base as its base, whatever value its state held") {
+	hosting::Module module;
+	std::string error;
+	REQUIRE_MESSAGE(module.open(kProbePath, error), error);
+	const auto stateMode = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_state_mode"));
+	REQUIRE(stateMode != nullptr);
+	struct Reset {
+		void (*mode)(uint32_t);
+		~Reset() { mode(0); }
+	} reset { stateMode };
+	stateMode(1); // the gain is part of the plugin's state, taken at once on load
+	std::vector<uint8_t> body;
+	DeviceInstanceId id = kNoInstance;
+	{
+		ValueRig rig(0.5f, 0.0);
+		for (int i = 0; i < 8; ++i) {
+			rig.piece();
+		}
+		REQUIRE(rig.said().gain != 0.5); // the plugin holds the modulated value, and will save it
+		id = rig.id;
+		body = saveChain(rig.chain);
+	}
+	rack::InnerChain fresh { rack::kRackAxes };
+	fresh.prepare(kRate, 4096);
+	fresh.adopt(kPluginCatalogue);
+	REQUIRE(fresh.loadState(body.data(), body.size()));
+	REQUIRE(fresh.engine().chainLength(0) == 2); // the modulation source, then the plugin
+	const size_t lane = fresh.engine().deviceAtPosition(1);
+	const clap_plugin* plugin = rawIn(fresh, lane);
+	// ITS OWN STATE GAVE IT THE MODULATED GAIN: not the base 0.5 (= 0.25 of 0..2)...
+	CHECK(reportOf(plugin).gain != 0.5);
+	for (int i = 0; i < 8; ++i) {
+		runBlock(fresh, 64);
+		service(fresh, lane);
+		fresh.bridge()->drain();
+	}
+	// ...and the row's base is still the stored 0.25, not what the state said.
+	CHECK(fresh.bridge()->fieldAt(id, kBank0) == 0.25f);
+}

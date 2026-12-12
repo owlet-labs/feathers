@@ -1244,6 +1244,23 @@ public:
 	/// The voices, for a case (and the host's limit control). Null unless `enableChainVoices`.
 	[[nodiscard]] ChainVoices* chainVoices() noexcept { return chainVoices_.get(); }
 	[[nodiscard]] const ChainVoices* chainVoices() const noexcept { return chainVoices_.get(); }
+	/// **THE LANE BESIDE A CHAIN THAT OWNS ITS VOICES** (`EngineLane`): it hears every note the voices hear, is told which note
+	/// each voice holds, and answers whether a modulator of its own still plays for a note (`ModOps::notePlaying`). AUDIO THREAD.
+	struct ChainLaneHook {
+		void* context = nullptr;
+		void (*note)(void* context, const device::NoteEvent& e) = nullptr;
+		void (*voices)(void* context, const ChainVoices& voices) = nullptr;
+		bool (*playing)(void* context, int32_t noteId, int16_t channel, int16_t key) = nullptr;
+	};
+	/// MESSAGE THREAD, no block running (the lane's construction and destruction).
+	void setChainLaneHook(const ChainLaneHook& hook) noexcept { chainLaneHook_ = hook; }
+	/// **THE VOICES' NOTES INTO AN ENGINE** — this one's own, or its lane's: a voice holding a note is told it (and starts its
+	/// per-voice cells there when it is new), a fading one is frozen, a freed one cleared. AUDIO THREAD; allocates nothing.
+	void syncChainVoiceNotes(const ChainVoices& voices) noexcept;
+	/// WHETHER A MODULATOR OF THIS ENGINE STILL PLAYS FOR A NOTE (`ModOps::notePlaying`). AUDIO THREAD.
+	[[nodiscard]] bool anyNotePlaying(int32_t noteId, int16_t channel, int16_t key) const noexcept;
+	/// TEST ONLY — whether per-voice modulation reached the voice stage in the last piece.
+	[[nodiscard]] bool voiceStageModulatedForTest() const noexcept { return voiceStageModulated_; }
 	/// TEST ONLY — the slot the voices joined the bus after in the last piece, `kNoSlot` for none.
 	[[nodiscard]] size_t voiceJoinForTest() const noexcept { return voiceJoin_; }
 
@@ -2349,6 +2366,11 @@ private:
 	};
 	std::vector<VoiceEvent> voiceEvents_;
 	size_t voiceEventCount_ = 0;
+	ChainLaneHook chainLaneHook_ {};
+	/// Per-voice modulation reaches the voice stage this piece (a slot in it has a per-voice input).
+	bool voiceStageModulated_ = false;
+	/// The last piece ran a voice stage: its per-voice cells are written after the next tick (`beginPiece`).
+	bool voiceStageLastPiece_ = false;
 	void collectVoiceEvents(size_t from, size_t to, int partStart, int len) noexcept;
 	void runChainVoices(int partPhase, int len) noexcept;
 

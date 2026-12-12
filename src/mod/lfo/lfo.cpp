@@ -936,6 +936,17 @@ const device::ModOps kModOps {
 		    const Shape& shape = forNote ? tab.shapeForNote(noteId, channel, key) : tab.sharedShape();
 		    return shape.renderWindow(rightEar, window);
 	    },
+	// ANY RUNNING TAB'S NOTE STILL PLAYING (a one-shot or a Gate/Loop wave released and not yet at rest) keeps the voice; a cycling
+	// wave is done at its key (`ModOps::notePlaying`).
+	.notePlaying = [](const void* storage, int32_t noteId, int16_t channel, int16_t key) {
+		const OpsShape& s = asShape(storage);
+		for (size_t t = 0; t < kTabs; ++t) {
+			if (s.runs(t) && s.tab[t].notePlaying(noteId, channel, key)) {
+				return true;
+			}
+		}
+		return false;
+	},
 };
 
 /// THE NOTE LANE'S HALF — the MSEG's, which is the DAHDSR's.

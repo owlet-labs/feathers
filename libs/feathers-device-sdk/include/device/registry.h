@@ -1241,6 +1241,12 @@ struct ModOps {
 	/// asks for the pair's right ear. AUDIO THREAD, after `tick`; allocates nothing. APPENDED.
 	bool (*renderWindow)(const void* storage, size_t output, bool forNote, int32_t noteId, int16_t channel,
 	                     int16_t key, bool rightEar, float* window) = nullptr;
+	/// **WHETHER THIS DEVICE STILL HAS SOMETHING TO PLAY FOR A NOTE**: its gate is up, or, released, its own shape for the note has
+	/// not yet finished (an envelope's release still running). A device with one shape for every note (Poly off), or one that
+	/// cycles with no end to arrive at, answers false once the key is up. A host whose voices outlive their notes keeps a voice
+	/// while a device shaping it answers true (a chain that owns its voices). AUDIO THREAD; allocates nothing. Null: never.
+	/// APPENDED.
+	bool (*notePlaying)(const void* storage, int32_t noteId, int16_t channel, int16_t key) = nullptr;
 };
 
 /// DECLARED AHEAD OF `Catalogue`, which returns one and is itself reached through

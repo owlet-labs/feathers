@@ -64,4 +64,8 @@ typedef struct clap_plugin_feathers_rack_test {
 	/// MAIN THREAD, as every edit through it is.
 	void*(CLAP_ABI* bridge)(const clap_plugin* plugin);
 
+	/// THE MODULATOR LANE'S BRIDGE (`feathers::rack::RackBridge*`) of the Chain and the Note Rack, or null: what the lane's column
+	/// edits through. MAIN THREAD. APPENDED.
+	void*(CLAP_ABI* lane_bridge)(const clap_plugin* plugin);
+
 } clap_plugin_feathers_rack_test;

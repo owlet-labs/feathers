@@ -1772,6 +1772,12 @@ private:
 		return p != nullptr ? static_cast<void*>(&p->bridge_) : nullptr;
 	}
 
+	static void* CLAP_ABI testLaneBridge(const clap_plugin* plugin) noexcept {
+		RackPlugin* p = self(plugin);
+		InnerChain* lane = p != nullptr ? p->lane_.lane() : nullptr;
+		return lane != nullptr ? static_cast<void*>(lane->bridge()) : nullptr;
+	}
+
 	static float CLAP_ABI testResolvedField(const clap_plugin* plugin, uint32_t id, size_t control) noexcept {
 		RackPlugin* p = self(plugin);
 		if (p == nullptr) {
@@ -2207,6 +2213,7 @@ private:
 			&RackPlugin::testEditor,
 			&RackPlugin::testSyncCards,
 			&RackPlugin::testBridge,
+			&RackPlugin::testLaneBridge,
 		};
 		static const clap_plugin_feathers_test_chain kChain {
 			&RackPlugin::chainAddDevice,

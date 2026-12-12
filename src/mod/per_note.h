@@ -374,6 +374,15 @@ struct PolyShape {
 	[[nodiscard]] float valueForNote(int32_t noteId, int16_t channel, int16_t key) const noexcept {
 		return shapeForNote(noteId, channel, key).value();
 	}
+	/// **WHETHER THE NOTE STILL HAS SOMETHING TO PLAY** (`device::ModOps::notePlaying`): under Poly, a note the table holds that is
+	/// not done (its gate up, or released and its shape not yet idle). Under mono no note has a shape of its own: false.
+	[[nodiscard]] bool notePlaying(int32_t noteId, int16_t channel, int16_t key) const noexcept {
+		if (!poly()) {
+			return false;
+		}
+		const size_t at = notes.indexOfNote(noteId, channel, key);
+		return at < N && !notes.notes[at].done;
+	}
 	/// THE SHAPE `valueForNote` READS — for a device whose shape has more to say than its value (the LFO's right ear).
 	[[nodiscard]] const Shape& shapeForNote(int32_t noteId, int16_t channel, int16_t key) const noexcept {
 		if (poly()) {

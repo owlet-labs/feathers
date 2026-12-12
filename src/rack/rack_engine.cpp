@@ -1399,9 +1399,9 @@ void RackEngine::prepare(double sampleRate, int maxFrames) {
 	sampleRate_ = sampleRate;
 	maxFrames_ = maxFrames;
 	++prepares_;
-	// A PREPARE IS AN ACTIVATE: no note survives it (no block runs now).
+	// A PREPARE IS AN ACTIVATE: no note survives it (no block runs now), and the voices' edges are measured at the new rate.
 	if (chainVoices_ != nullptr) {
-		chainVoices_->allSoundsOff();
+		chainVoices_->prepare(sampleRate);
 	}
 	// THE FURNITURE'S SCRATCH AND RAMP (backlog NR), sized here and nowhere else.
 	const auto scratch = static_cast<size_t>(device::scratchFrames(maxFrames));
@@ -3665,6 +3665,9 @@ size_t RackEngine::inventedOffsInto(device::NoteEvent* out, size_t room, uint32_
 
 void RackEngine::enableChainVoices() {
 	chainVoices_ = std::make_unique<ChainVoices>();
+	if (sampleRate_ > 0.0) {
+		chainVoices_->prepare(sampleRate_);
+	}
 	generatorLed_ = true;
 	setVoices(ChainVoices::kSlots);
 	const auto window = static_cast<size_t>(device::kTickWindow);
@@ -3672,6 +3675,7 @@ void RackEngine::enableChainVoices() {
 	voiceR_.assign(window, 0.0f);
 	voiceSumL_.assign(window, 0.0f);
 	voiceSumR_.assign(window, 0.0f);
+	voiceGain_.assign(window, 0.0f);
 	voiceEvents_.assign(2 * kMaxNotes, VoiceEvent {});
 	voiceEventCount_ = 0;
 }
@@ -3727,22 +3731,29 @@ void RackEngine::runChainVoices(int partPhase, int len) noexcept {
 			break;
 		}
 		const int next = k < voiceEventCount_ ? std::min(len, voiceEvents_[k].at) : len;
-		if (render && next > pos) {
-			const int n = next - pos;
-			for (size_t slot = 0; slot < ChainVoices::kSlots; ++slot) {
-				if (!voices.voice(slot).sounding) {
-					continue;
-				}
-				std::fill_n(voiceL_.begin(), n, 0.0f);
-				std::fill_n(voiceR_.begin(), n, 0.0f);
-				tickPhase_ = (partPhase + pos) % device::kTickWindow;
-				processVoice(slot, voiceL_.data(), voiceR_.data(), n, voices.noteOf(slot));
-				for (int f = 0; f < n; ++f) {
-					voiceSumL_[static_cast<size_t>(pos + f)] += voiceL_[static_cast<size_t>(f)];
-					voiceSumR_[static_cast<size_t>(pos + f)] += voiceR_[static_cast<size_t>(f)];
-				}
+		const int n = next - pos;
+		for (size_t slot = 0; slot < ChainVoices::kSlots && n > 0; ++slot) {
+			if (!voices.voice(slot).sounding) {
+				continue; // a freed voice costs nothing
+			}
+			if (!render) {
+				voices.gains(slot, nullptr, n); // no stage to run: its edge still moves, so a release still ends
+				continue;
+			}
+			std::fill_n(voiceL_.begin(), n, 0.0f);
+			std::fill_n(voiceR_.begin(), n, 0.0f);
+			tickPhase_ = (partPhase + pos) % device::kTickWindow;
+			processVoice(slot, voiceL_.data(), voiceR_.data(), n, voices.noteOf(slot));
+			// THE VOICE'S EDGE, PER SAMPLE, ON WHAT ITS STAGE MADE, before it joins the sum.
+			voices.gains(slot, voiceGain_.data(), n);
+			for (int f = 0; f < n; ++f) {
+				const float g = voiceGain_[static_cast<size_t>(f)];
+				voiceSumL_[static_cast<size_t>(pos + f)] += g * voiceL_[static_cast<size_t>(f)];
+				voiceSumR_[static_cast<size_t>(pos + f)] += g * voiceR_[static_cast<size_t>(f)];
 			}
 		}
+		// A VOICE WHOSE EDGE REACHED EXACT ZERO IN THIS SEGMENT IS FREED, so it is not run in the next.
+		voices.reap();
 		pos = next;
 	}
 }

@@ -2341,7 +2341,7 @@ private:
 	/// THIS PIECE'S VOICE STAGE: the generator's slot (where the voices' sum joins the bus), or `kNoSlot` for none.
 	size_t voiceJoin_ = kNoSlot;
 	/// THE VOICED ROAD'S BUFFERS, `device::kTickWindow` frames each (a piece is never longer): one voice, and their sum.
-	std::vector<float> voiceL_, voiceR_, voiceSumL_, voiceSumR_;
+	std::vector<float> voiceL_, voiceR_, voiceSumL_, voiceSumR_, voiceGain_;
 	/// THIS PIECE'S EVENTS FOR THE VOICES, at their offsets in the piece, in time order.
 	struct VoiceEvent {
 		int at = 0;

@@ -695,3 +695,36 @@ TEST_CASE("the add menus of a site with a note road offer an instrument, and a s
 	CHECK(ui::currentPluginOffer(false).plugins.empty());
 	CHECK(ui::currentPluginOffer().plugins.empty()); // the default is the site with no notes: an instrument is never offered by accident
 }
+
+// ---- S3: the card says what a hosted instrument is, and how many notes it holds ------------------------------------------------------------------------------------------------
+
+TEST_CASE("the card's face for a hosted instrument says so, and counts the notes it holds; an effect says nothing of it") {
+	{
+		Seat seat(kInstrumentPath);
+		const fx::plugin::FaceInfo idle = fx::plugin::faceInfo(seat.storage());
+		CHECK(idle.instrument);
+		CHECK(idle.heldNotes == 0);
+		CHECK(idle.status.rfind(fx::plugin::instrumentStatus(0), 0) == 0); // it leads; the probe's "no editor" follows it
+		CHECK(idle.status == std::string(fx::plugin::kInstrumentMessage) + "; this plugin has no editor");
+		Block a(128);
+		seat.run({ onAt(60, 4, 1), onAt(64, 4, 2), onAt(67, 4, 3) }, a, 128);
+		const fx::plugin::FaceInfo held = fx::plugin::faceInfo(seat.storage());
+		CHECK(held.heldNotes == 3);
+		CHECK(held.status == std::string(fx::plugin::kInstrumentMessage) + " (3 held); this plugin has no editor");
+		Block b(128);
+		seat.run({ offAt(64, 2, 2) }, b, 128);
+		CHECK(fx::plugin::faceInfo(seat.storage()).heldNotes == 2);
+		Block c(128);
+		seat.run({ offAt(60, 0, 1), offAt(67, 0, 3) }, c, 128);
+		const fx::plugin::FaceInfo done = fx::plugin::faceInfo(seat.storage());
+		CHECK(done.heldNotes == 0);
+		CHECK(done.status == std::string(fx::plugin::kInstrumentMessage) + "; this plugin has no editor");
+	}
+	{
+		Seat seat(kEffectPath);
+		const fx::plugin::FaceInfo f = fx::plugin::faceInfo(seat.storage());
+		CHECK_FALSE(f.instrument);
+		CHECK(f.heldNotes == 0);
+		CHECK(f.status.find("instrument") == std::string::npos);
+	}
+}

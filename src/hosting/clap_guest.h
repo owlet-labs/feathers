@@ -111,6 +111,7 @@ public:
 	[[nodiscard]] bool hasAudioInput() const noexcept override { return hasAudioIn_; }
 	bool queueNote(const HostNote& note) noexcept override;
 	[[nodiscard]] uint32_t heldNotes() const noexcept override { return static_cast<uint32_t>(heldCount_); }
+	[[nodiscard]] uint32_t heldNotesShown() const noexcept override { return heldShown_.load(std::memory_order_relaxed); }
 	void releaseNotes() noexcept override;
 	[[nodiscard]] uint32_t notesDropped() const noexcept override { return notesDropped_; }
 	[[nodiscard]] bool nonDestructiveMod() const override { return true; }
@@ -205,6 +206,7 @@ private:
 	static constexpr size_t kHeldCapacity = 128;
 	std::array<HeldNote, kHeldCapacity> held_ {};
 	size_t heldCount_ = 0;
+	std::atomic<uint32_t> heldShown_ { 0 }; ///< `heldCount_` as the message thread reads it
 	uint32_t notesDropped_ = 0;
 	bool takesNotes_ = false;
 	bool hasAudioIn_ = true;

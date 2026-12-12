@@ -606,6 +606,7 @@ bool ClapGuest::activate(double sampleRate, int maxFrames) {
 	noteCount_ = 0;
 	noteLastOffset_ = 0;
 	heldCount_ = 0;
+	heldShown_.store(0, std::memory_order_relaxed);
 	notesDropped_ = 0;
 	if (const auto* notePorts = static_cast<const clap_plugin_note_ports*>(plugin_->get_extension(plugin_, CLAP_EXT_NOTE_PORTS));
 	    notePorts != nullptr && notePorts->count != nullptr && notePorts->get != nullptr) {
@@ -650,6 +651,7 @@ void ClapGuest::deactivate() {
 	noteCount_ = 0;
 	noteLastOffset_ = 0;
 	heldCount_ = 0;
+	heldShown_.store(0, std::memory_order_relaxed);
 	if (plugin_ == nullptr || !active_) {
 		return;
 	}
@@ -831,6 +833,7 @@ bool ClapGuest::queueNote(const HostNote& n) noexcept {
 	}
 	noteLastOffset_ = time;
 	++noteCount_;
+	heldShown_.store(static_cast<uint32_t>(heldCount_), std::memory_order_relaxed);
 	return true;
 }
 
@@ -855,6 +858,7 @@ void ClapGuest::releaseNotes() noexcept {
 	noteLastOffset_ = 0;
 	if (!active_ || !takesNotes_) {
 		heldCount_ = 0;
+		heldShown_.store(0, std::memory_order_relaxed);
 		return;
 	}
 	for (size_t i = 0; i < heldCount_ && noteCount_ < kNoteCapacity; ++i) {
@@ -871,6 +875,7 @@ void ClapGuest::releaseNotes() noexcept {
 		noteEvents_[noteCount_++].note = e;
 	}
 	heldCount_ = 0;
+	heldShown_.store(0, std::memory_order_relaxed);
 }
 
 bool ClapGuest::saveState(std::vector<uint8_t>& out) {

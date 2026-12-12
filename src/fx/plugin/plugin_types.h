@@ -372,9 +372,17 @@ struct FaceInfo {
 	/// How many times a control was asked for with every one in use, and how many times Escape was pressed in the editor's frame.
 	uint32_t refusals = 0;
 	uint32_t escapes = 0;
+	/// A HOSTED INSTRUMENT (it takes notes and has no audio input of its own to be fed): the card says so, with how many notes it holds now.
+	bool instrument = false;
+	uint32_t heldNotes = 0;
 };
 
 /// WHAT THE FACE SAYS OF A DECLARED DEVICE WHOSE RUNNING PLUGIN DECLARES NOTHING THIS VERSION CAN READ.
+/// WHAT THE FACE SAYS OF A HOSTED INSTRUMENT (the status line, when nothing more pressing is said): what it is and what it is playing, or what is not used.
+inline constexpr const char* kInstrumentMessage = "an instrument: it plays the notes this chain gets";
+[[nodiscard]] inline std::string instrumentStatus(uint32_t held) {
+	return held == 0 ? std::string(kInstrumentMessage) : std::string(kInstrumentMessage) + " (" + std::to_string(held) + (held == 1 ? " held)" : " held)");
+}
 inline constexpr const char* kUnreadDeclarationMessage = "this version can't read its declaration";
 
 /// WHAT THE FACE SAYS WHEN A TOUCH FINDS NO CONTROL TO GIVE.

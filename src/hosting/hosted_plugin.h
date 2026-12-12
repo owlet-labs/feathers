@@ -263,6 +263,8 @@ public:
 	}
 	/// HOW MANY NOTES THE HOST HAS STARTED AND NOT ENDED, as tracked from what was queued (a start with velocity 0 is an end). AUDIO THREAD.
 	[[nodiscard]] virtual uint32_t heldNotes() const noexcept { return 0; }
+	/// THE SAME COUNT AS THE CARD MAY READ IT, from the message thread: published by the audio thread when the list changes (a relaxed atomic), so it can trail by a block.
+	[[nodiscard]] virtual uint32_t heldNotesShown() const noexcept { return 0; }
 	/// **END EVERY NOTE HELD**: forget what waits, and queue an end for each held note at the start of the next `processStereo`. AUDIO THREAD, no allocation. For a device
 	/// switched off, reset, or about to be removed.
 	virtual void releaseNotes() noexcept {}

@@ -3549,6 +3549,14 @@ FaceInfo faceInfo(const void* storage) {
 	else if (s.declaredDevice && s.unoffered > 0) {
 		f.status = std::to_string(s.unoffered) + " more of the plugin's parameters have no control here";
 	}
+	if (s.hosted != nullptr && s.isInstrument) {
+		f.instrument = true;
+		f.heldNotes = s.hosted->heldNotesShown();
+		// THE INSTRUMENT LINE LEADS, and whatever else the face says follows it (a full bank and a plugin that is not read keep the line to themselves).
+		if (!s.full && !f.deaf) {
+			f.status = f.status.empty() ? instrumentStatus(f.heldNotes) : instrumentStatus(f.heldNotes) + "; " + f.status;
+		}
+	}
 	return f;
 }
 

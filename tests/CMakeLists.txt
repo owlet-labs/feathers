@@ -2724,3 +2724,19 @@ endif()
 add_executable(bench_fm_rack bench_fm_rack.cpp)
 target_link_libraries(bench_fm_rack PRIVATE feathers-fx-sklitter feathers-fx feathers-rack feathers-warnings)
 target_compile_options(bench_fm_rack PRIVATE ${FEATHERS_FP_EXACT})
+
+# THE VST3 GUEST (SPIKE, Linux, a build that has the VST3 SDK): a plugin built from the SDK's own classes, as a bundle, and the cases that open it behind the HostedPlugin seam. A test fixture, so exempt from the
+# entry-only export rule (it exports hooks the test finds by name).
+if(TARGET feathers-vst3-guest)
+	add_library(vst3_probe MODULE fixtures/vst3_probe/probe.cpp)
+	set(FEATHERS_VST3_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
+	set_target_properties(vst3_probe PROPERTIES PREFIX "" SUFFIX ".so" OUTPUT_NAME "vst3_probe"
+		LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/vst3_probe/vst3_probe.vst3/Contents/${FEATHERS_VST3_ARCH}-linux)
+	target_link_libraries(vst3_probe PRIVATE base-sdk-vst3)
+	add_executable(test_vst3_guest test_vst3_guest.cpp)
+	add_dependencies(test_vst3_guest vst3_probe)
+	target_link_libraries(test_vst3_guest PRIVATE feathers-vst3-guest feathers-warnings)
+	target_include_directories(test_vst3_guest PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+	target_compile_definitions(test_vst3_guest PRIVATE "FEATHERS_VST3_PROBE_PATH=\"${CMAKE_BINARY_DIR}/vst3_probe/vst3_probe.vst3\"" "FEATHERS_VST3_ARCH=\"${FEATHERS_VST3_ARCH}\"")
+	add_test(NAME vst3-guest COMMAND test_vst3_guest)
+endif()

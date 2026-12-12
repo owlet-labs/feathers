@@ -1583,7 +1583,7 @@ endforeach()
 # list, which is the test fixtures and nothing else; any other module stops the configure, so a new plugin cannot ship with the static libstdc++'s
 # symbols exported because nobody remembered the list above. (A VST3 module also exports its wrapper's entry points.)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-	set(FEATHERS_EXPORT_EXEMPT_MODULES clap_probe clap_probe_other clap_probe_thread clap_probe_abort clap_probe_mod clap_probe_pair soak_bad runtime_isolation_probe)
+	set(FEATHERS_EXPORT_EXEMPT_MODULES vst3_probe clap_probe clap_probe_other clap_probe_thread clap_probe_abort clap_probe_mod clap_probe_pair soak_bad runtime_isolation_probe)
 	function(feathers_collect_targets dir out)
 		get_property(_targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
 		get_property(_subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
@@ -1615,6 +1615,19 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 		endforeach()
 	endfunction()
 	cmake_language(DEFER CALL feathers_guard_module_exports)
+endif()
+
+# VST3 GUEST (SPIKE): the second backend behind the HostedPlugin seam (src/hosting/vst3_guest.*), built only where the clap-wrapper's VST3 SDK is (a VST3 build) and on Linux. Its own two
+# static libraries, linked by nothing but its test: the SDK's hosting helpers (the host application object, the connection proxy) apart from our code, which is built with the project's warnings.
+if(TARGET base-sdk-vst3 AND UNIX AND NOT APPLE)
+	get_target_property(_vst3_dirs base-sdk-vst3 INTERFACE_INCLUDE_DIRECTORIES)
+	list(GET _vst3_dirs 0 _vst3_root)
+	set(_vst3_hosting "${_vst3_root}/public.sdk/source/vst/hosting")
+	add_library(feathers-vst3-sdk-hosting STATIC ${_vst3_hosting}/hostclasses.cpp ${_vst3_hosting}/pluginterfacesupport.cpp ${_vst3_hosting}/connectionproxy.cpp)
+	target_link_libraries(feathers-vst3-sdk-hosting PUBLIC base-sdk-vst3)
+	add_library(feathers-vst3-guest STATIC src/hosting/vst3_guest.cpp)
+	target_include_directories(feathers-vst3-guest PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+	target_link_libraries(feathers-vst3-guest PUBLIC feathers-vst3-sdk-hosting feathers-device-sdk ${CMAKE_DL_LIBS} PRIVATE feathers-warnings)
 endif()
 
 enable_testing()

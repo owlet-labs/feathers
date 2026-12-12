@@ -727,3 +727,27 @@ TEST_CASE("a plugin that keeps its handler past the guest and calls it from its 
 	plugin.join();
 	handler->release();
 }
+
+TEST_CASE("a single-component plugin (processor and controller in one object) is opened, driven, edited and saved") {
+	auto g = openAt(FEATHERS_VST3_SINGLE_PATH);
+	CHECK(g->isSingleComponent());
+	CHECK(g->params().size() == 10);
+	REQUIRE(g->activate(48000.0, 256));
+	Block b;
+	g->queueParamValue(kGain, 0.25);
+	REQUIRE(b.run(*g));
+	CHECK(b.worstError(0.5) < 1e-6);
+	// the state is the one object's: the processor's part, and nothing of a controller's own
+	std::vector<uint8_t> body;
+	REQUIRE(g->saveState(body));
+	REQUIRE(body.size() == 4 + 4 + 12 + 4);
+	CHECK(body[4 + 4 + 12] == 0);
+	auto h = openAt(FEATHERS_VST3_SINGLE_PATH);
+	REQUIRE(h->loadState(body.data(), body.size()));
+	double v = 0.0;
+	REQUIRE(h->paramValue(kGain, &v));
+	CHECK(v == doctest::Approx(0.25).epsilon(1e-12));
+	REQUIRE(h->activate(48000.0, 256));
+	REQUIRE(b.run(*h));
+	CHECK(b.worstError(0.5) < 1e-6);
+}

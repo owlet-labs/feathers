@@ -390,6 +390,10 @@ struct OpsPlugin {
 	std::vector<device::HostSlotCaption> sentCaptions;
 	/// SAMPLES SINCE THE INPUT LAST CARRIED SOUND (saturating), kept by the audio thread for `holdsTail`. Starts "long ago": a device that has heard nothing holds nothing.
 	uint64_t samplesSinceInput = kNeverHeard;
+	/// A PLUGIN THAT TAKES NOTES AND DECLARED NO AUDIO INPUT (set at activate): its output is summed onto the bus, and its "input" is the notes held for it.
+	bool isInstrument = false;
+	std::vector<float> dryL;
+	std::vector<float> dryR;
 	/// WHETHER THE PLUGIN'S OUTPUT IS WRITTEN AS EXACT ZEROS this block (`hosting/silence_gate.h`): audio thread only, beside `samplesSinceInput`.
 	hosting::SilenceGate gate;
 	static constexpr uint64_t kNeverHeard = 1ull << 40;
@@ -763,6 +767,7 @@ struct OpsPlugin {
 		written.store(writes.load(std::memory_order_relaxed), std::memory_order_release); // values for the plugin going away are nobody's
 		unapplied.clear();
 		notesWanted.store(false, std::memory_order_release);
+		isInstrument = false;
 		if (hosted != nullptr) {
 			hosted->deactivate();
 			hosted.reset();
@@ -803,6 +808,9 @@ struct OpsPlugin {
 		}
 		active = true;
 		notesWanted.store(hosted->takesNotes(), std::memory_order_release);
+		isInstrument = hosted->takesNotes() && !hosted->hasAudioInput();
+		dryL.assign(isInstrument ? static_cast<size_t>(maxFrames) : 0u, 0.0f); // the bus kept beside an instrument's output: sized here, never on the audio thread
+		dryR.assign(dryL.size(), 0.0f);
 		gate.configure(rate);
 		sayAll.store(true, std::memory_order_release);
 		// THE PLUGIN'S OWN LATENCY, asked now that it is active (the only moment it may change), for the chain to compensate.
@@ -2265,10 +2273,22 @@ struct OpsPlugin {
 		t.looping = clock.looping;
 		hosted->setTransport(t);
 		deliverNotes(frames);
+		// **AN INSTRUMENT ADDS TO THE BUS** (it declared no audio input, so what arrives is not its to rewrite): the bus is kept, the plugin runs, and its output is summed onto the
+		// kept bus below. What the gate and the tail call "input" is the notes held for it, not the bus.
+		const bool adds = isInstrument && static_cast<size_t>(frames) <= dryL.size();
+		if (adds) {
+			std::copy(left, left + frames, dryL.begin());
+			std::copy(right, right + frames, dryR.begin());
+		}
 		// THE INPUT'S LAST SOUND, for the tail (before the plugin rewrites the buffers in place).
 		bool heard = false;
-		for (int i = 0; i < frames && !heard; ++i) {
-			heard = left[i] != 0.0f || right[i] != 0.0f;
+		if (isInstrument) {
+			heard = hosted->heldNotes() != 0;
+		}
+		else {
+			for (int i = 0; i < frames && !heard; ++i) {
+				heard = left[i] != 0.0f || right[i] != 0.0f;
+			}
 		}
 		samplesSinceInput = heard ? 0 : std::min(kNeverHeard, samplesSinceInput + static_cast<uint64_t>(frames));
 		if (hosted->processStereo(left, right, frames)) {
@@ -2294,6 +2314,12 @@ struct OpsPlugin {
 			if (gate.closes(heard, events != 0, peak, samplesSinceInput, tailKnown, tail, frames)) {
 				std::fill(left, left + frames, 0.0f);
 				std::fill(right, right + frames, 0.0f);
+			}
+			if (adds) {
+				for (int i = 0; i < frames; ++i) {
+					left[i] += dryL[static_cast<size_t>(i)];
+					right[i] += dryR[static_cast<size_t>(i)];
+				}
 			}
 		}
 		takeExports();

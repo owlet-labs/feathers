@@ -62,6 +62,8 @@ struct Extension {
 	uint32_t (*blocks)(const clap_plugin* plugin);
 	/// The most frames in a block.
 	uint32_t (*longestBlock)(const clap_plugin* plugin);
+	/// A CONSTANT ADDED TO EVERY OUTPUT SAMPLE, voices or none, from now on (0 turns it off): the idle ring of a plugin that never goes quiet by itself.
+	void (*setFloor)(const clap_plugin* plugin, double value);
 };
 
 } // namespace feathers::test::instrument

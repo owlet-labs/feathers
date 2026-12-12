@@ -42,6 +42,7 @@ uint32_t gOutOfOrder = 0;
 uint32_t gResets = 0;
 uint32_t gLongest = 0;
 double gRate = 48000.0;
+double gFloor = 0.0;
 
 struct Voice {
 	bool on = false;
@@ -132,7 +133,8 @@ uint32_t extOutOfOrder(const clap_plugin*) { return gOutOfOrder; }
 uint32_t extResets(const clap_plugin*) { return gResets; }
 uint32_t extBlocks(const clap_plugin*) { return gBlocks; }
 uint32_t extLongest(const clap_plugin*) { return gLongest; }
-const inst::Extension kExtension { extLogged, extEvent, extClear, extSounding, extAudioInputs, extOutOfOrder, extResets, extBlocks, extLongest };
+void extSetFloor(const clap_plugin*, double v) { gFloor = v; }
+const inst::Extension kExtension { extLogged, extEvent, extClear, extSounding, extAudioInputs, extOutOfOrder, extResets, extBlocks, extLongest, extSetFloor };
 
 void render(float* l, float* r, uint32_t from, uint32_t to) {
 	for (Voice& v : gVoices) {
@@ -233,6 +235,7 @@ bool pluginActivate(const clap_plugin*, double sampleRate, uint32_t, uint32_t) {
 	gOutOfOrder = 0;
 	gResets = 0;
 	gLongest = 0;
+	gFloor = 0.0;
 	resetAll();
 	return true;
 }
@@ -268,6 +271,12 @@ clap_process_status pluginProcess(const clap_plugin*, const clap_process* p) {
 		handle(h, p->frames_count);
 	}
 	render(l, r, pos, p->frames_count);
+	if (gFloor != 0.0) {
+		for (uint32_t i = 0; i < p->frames_count; ++i) {
+			l[i] += static_cast<float>(gFloor);
+			r[i] += static_cast<float>(gFloor);
+		}
+	}
 	gFrames += p->frames_count;
 	++gBlocks;
 	return CLAP_PROCESS_CONTINUE;

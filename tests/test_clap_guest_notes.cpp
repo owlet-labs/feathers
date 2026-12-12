@@ -492,3 +492,76 @@ TEST_CASE("a note that is held while the device is switched off is gone when it 
 	seat.run({ onAt(72, 20, 3) }, d, 128);
 	CHECK(firstNonzero(d.l) == 20);
 }
+
+TEST_CASE("an instrument adds to the bus: what is already on it passes bit for bit, and the voice lands on top") {
+	Seat seat(kInstrumentPath);
+	REQUIRE(fx::plugin::statusForTest(seat.storage()).active);
+	constexpr float kBus = 0.125f; // exactly representable, so the sum is exact
+	const auto filled = [&](int frames) {
+		Block b(frames);
+		std::fill(b.l.begin(), b.l.end(), kBus);
+		std::fill(b.r.begin(), b.r.end(), -kBus);
+		return b;
+	};
+	// NO NOTE: the bus is exactly what came in (an instrument that replaced it would have written silence).
+	Block a = filled(128);
+	seat.run({}, a, 128);
+	for (int i = 0; i < 128; ++i) {
+		REQUIRE(a.l[static_cast<size_t>(i)] == kBus);
+		REQUIRE(a.r[static_cast<size_t>(i)] == -kBus);
+	}
+	// A NOTE: bus plus the declared voice, sample by sample, from the sample the note names.
+	Block b = filled(128);
+	seat.run({ onAt(69, 30, 1) }, b, 128);
+	size_t wrong = 0;
+	for (int i = 0; i < 128; ++i) {
+		const float voice = i < 30 ? 0.0f : voiceAt(69, i - 30);
+		wrong += std::fabs(b.l[static_cast<size_t>(i)] - (kBus + voice)) > 1e-6f ? 1u : 0u;
+		wrong += std::fabs(b.r[static_cast<size_t>(i)] - (-kBus + voice)) > 1e-6f ? 1u : 0u;
+	}
+	CHECK(wrong == 0);
+	CHECK(b.l[30] == kBus + static_cast<float>(inst::kAmplitude)); // NON-VACUOUS: the voice is really there
+}
+
+TEST_CASE("an instrument's idle ring is gated to exact zero once its notes are done, whatever else is on the bus") {
+	Seat seat(kInstrumentPath);
+	REQUIRE(fx::plugin::statusForTest(seat.storage()).active);
+	const clap_plugin* p = seat.raw();
+	extOf(p).setFloor(p, 1e-8); // below the gate's threshold: the ring of a plugin that is never exactly quiet
+	constexpr float kBus = 0.125f;
+	constexpr int kFrames = 1024;
+	const auto runBlock = [&](const std::vector<device::NoteEvent>& notes) {
+		Block b(kFrames);
+		std::fill(b.l.begin(), b.l.end(), kBus);
+		std::fill(b.r.begin(), b.r.end(), kBus);
+		seat.run(notes, b, kFrames);
+		return b;
+	};
+	// WHILE A NOTE IS HELD the gate stays open: the plugin's own output is passed whole (voice plus its floor).
+	Block held = runBlock({ onAt(60, 0, 1) });
+	CHECK(std::fabs(held.l[10] - (kBus + voiceAt(60, 10) + 1e-8f)) < 1e-6f);
+	for (int i = 0; i < 20; ++i) {
+		runBlock({});
+	}
+	CHECK(dynamic_cast<const hosting::ClapGuest*>(seat.guest())->heldNotes() == 1);
+	// THE NOTE ENDS; its release fades inside 480 samples; the floor is all that is left. Before the hold has run out it is still passed...
+	runBlock({ offAt(60, 0, 1) });
+	Block early = runBlock({});
+	CHECK(early.l[kFrames - 1] == kBus + 1e-8f);
+	// ...and after a second more of it, the plugin's output is written as exact zeros and the bus is exactly what it was.
+	Block late = runBlock({});
+	for (int i = 0; i < 60; ++i) {
+		late = runBlock({});
+	}
+	size_t notBus = 0;
+	for (int i = 0; i < kFrames; ++i) {
+		notBus += (late.l[static_cast<size_t>(i)] != kBus || late.r[static_cast<size_t>(i)] != kBus) ? 1u : 0u;
+	}
+	CHECK(notBus == 0);
+	// A NEW NOTE OPENS THE GATE AGAIN, on its own sample.
+	Block again = runBlock({ onAt(64, 100, 2) });
+	// (the block that opens the gate is passed whole, floor included, which is why the sample before the note is not the bus alone)
+	CHECK(again.l[99] == kBus + 1e-8f);
+	CHECK(std::fabs(again.l[100] - (kBus + static_cast<float>(inst::kAmplitude))) < 1e-6f);
+	CHECK(again.l[99] != late.l[99]); // NON-VACUOUS: the gate was shut before it, and is open now
+}

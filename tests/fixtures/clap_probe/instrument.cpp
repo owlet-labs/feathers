@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <numbers>
 
@@ -38,6 +39,7 @@ uint32_t gLogged = 0;
 uint64_t gFrames = 0;
 uint32_t gBlocks = 0;
 uint32_t gAudioInputs = 99;
+float gInputPeak = 0.0f;
 uint32_t gOutOfOrder = 0;
 uint32_t gResets = 0;
 uint32_t gLongest = 0;
@@ -77,14 +79,16 @@ const clap_plugin_descriptor kDescriptor {
 	.features = kFeatures,
 };
 
-uint32_t audioPortsCount(const clap_plugin*, bool isInput) { return isInput ? 0u : 1u; }
+// THE VARIANT WITH AN AUDIO INPUT (an instrument that also takes audio, as a vocoder or Six Sines' own "Audio In" does): declared when this variable is set when the plugin is made.
+bool withAudioInput() { return std::getenv("FEATHERS_PROBE_INSTRUMENT_AUDIO_IN") != nullptr; }
+uint32_t audioPortsCount(const clap_plugin*, bool isInput) { return isInput ? (withAudioInput() ? 1u : 0u) : 1u; }
 bool audioPortsGet(const clap_plugin*, uint32_t index, bool isInput, clap_audio_port_info* info) {
-	if (isInput || index != 0) {
+	if (index != 0 || (isInput && !withAudioInput())) {
 		return false;
 	}
 	*info = {};
-	info->id = 0;
-	std::strncpy(info->name, "out", sizeof(info->name) - 1);
+	info->id = isInput ? 1 : 0;
+	std::strncpy(info->name, isInput ? "in" : "out", sizeof(info->name) - 1);
 	info->flags = CLAP_AUDIO_PORT_IS_MAIN;
 	info->channel_count = 2;
 	info->port_type = CLAP_PORT_STEREO;
@@ -129,12 +133,13 @@ uint32_t extSounding(const clap_plugin*) {
 	return n;
 }
 uint32_t extAudioInputs(const clap_plugin*) { return gAudioInputs; }
+float extInputPeak(const clap_plugin*) { return gInputPeak; }
 uint32_t extOutOfOrder(const clap_plugin*) { return gOutOfOrder; }
 uint32_t extResets(const clap_plugin*) { return gResets; }
 uint32_t extBlocks(const clap_plugin*) { return gBlocks; }
 uint32_t extLongest(const clap_plugin*) { return gLongest; }
 void extSetFloor(const clap_plugin*, double v) { gFloor = v; }
-const inst::Extension kExtension { extLogged, extEvent, extClear, extSounding, extAudioInputs, extOutOfOrder, extResets, extBlocks, extLongest, extSetFloor };
+const inst::Extension kExtension { extLogged, extEvent, extClear, extSounding, extAudioInputs, extOutOfOrder, extResets, extBlocks, extLongest, extSetFloor, extInputPeak };
 
 void render(float* l, float* r, uint32_t from, uint32_t to) {
 	for (Voice& v : gVoices) {
@@ -248,6 +253,15 @@ void pluginReset(const clap_plugin*) {
 }
 clap_process_status pluginProcess(const clap_plugin*, const clap_process* p) {
 	gAudioInputs = p->audio_inputs_count;
+	gInputPeak = 0.0f;
+	for (uint32_t i = 0; i < p->audio_inputs_count; ++i) {
+		for (uint32_t c = 0; c < p->audio_inputs[i].channel_count; ++c) {
+			const float* in = p->audio_inputs[i].data32 != nullptr ? p->audio_inputs[i].data32[c] : nullptr;
+			for (uint32_t k = 0; in != nullptr && k < p->frames_count; ++k) {
+				gInputPeak = std::max(gInputPeak, std::fabs(in[k]));
+			}
+		}
+	}
 	gLongest = std::max(gLongest, p->frames_count);
 	float* l = p->audio_outputs[0].data32[0];
 	float* r = p->audio_outputs[0].data32[1];

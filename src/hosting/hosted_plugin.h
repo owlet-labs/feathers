@@ -252,6 +252,8 @@ public:
 	};
 	/// WHETHER THE PLUGIN DECLARED A NOTE INPUT IT CAN READ (a CLAP-dialect note port), known after `activate`; false before it, for a plugin with none, and after `deactivate`.
 	[[nodiscard]] virtual bool takesNotes() const noexcept { return false; }
+	/// WHETHER THE PLUGIN DECLARES ITSELF AN INSTRUMENT (the CLAP feature, without audio-effect): known once the plugin exists.
+	[[nodiscard]] virtual bool isInstrumentClass() const noexcept { return false; }
 	/// WHETHER THE PLUGIN DECLARED AN AUDIO INPUT. An instrument usually does not: its block is handed no input then, as the plugin said.
 	[[nodiscard]] virtual bool hasAudioInput() const noexcept { return true; }
 	/// QUEUE ONE NOTE for the next `processStereo`, in the order given and at offsets that do not go back (one that does is placed at the previous event's). AUDIO THREAD, no

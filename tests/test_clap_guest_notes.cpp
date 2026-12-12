@@ -750,3 +750,36 @@ TEST_CASE("an all-notes-off that arrives as a wildcard end through the engine's 
 	CHECK(e.key == -1);
 	CHECK(e.noteId == -1);
 }
+
+TEST_CASE("an instrument that also declares an audio input is fed silence, its voice is added to the lane's audio, and the card says its input is not used") {
+	setenv("FEATHERS_PROBE_INSTRUMENT_AUDIO_IN", "1", 1);
+	struct Unset {
+		~Unset() { unsetenv("FEATHERS_PROBE_INSTRUMENT_AUDIO_IN"); }
+	} unset;
+	Seat seat(kInstrumentPath);
+	REQUIRE(seat.guest()->takesNotes());
+	REQUIRE(seat.guest()->hasAudioInput()); // the variant really declares one
+	REQUIRE(seat.guest()->isInstrumentClass());
+	const fx::plugin::FaceInfo face = fx::plugin::faceInfo(seat.storage());
+	CHECK(face.instrument);
+	CHECK(face.audioInputUnused);
+	CHECK(face.status == fx::plugin::instrumentStatus(0, true) + "; this plugin has no editor");
+	// THE LANE'S AUDIO: a constant 0.1 on both channels, with a note on at sample 20 of the block.
+	Block b(128);
+	std::fill(b.l.begin(), b.l.end(), 0.1f);
+	std::fill(b.r.begin(), b.r.end(), 0.1f);
+	seat.run({ onAt(69, 20, 1) }, b, 128);
+	// WHAT THE PLUGIN WAS HANDED ON ITS INPUT: silence, whatever the lane carried.
+	const clap_plugin* p = seat.raw();
+	REQUIRE(p != nullptr);
+	CHECK(extOf(p).audioInputsSeen(p) == 1);
+	CHECK(extOf(p).inputPeak(p) == 0.0f);
+	// WHAT THE LANE GOT: its own audio, untouched before the note, and on top of it the voice from the note's sample on (the declared cosine).
+	for (int i = 0; i < 20; ++i) {
+		CHECK(b.l[static_cast<size_t>(i)] == 0.1f);
+	}
+	for (int i = 20; i < 128; ++i) {
+		CHECK(std::fabs(b.l[static_cast<size_t>(i)] - (0.1f + voiceAt(69, i - 20))) < 1e-6f);
+		CHECK(b.r[static_cast<size_t>(i)] == b.l[static_cast<size_t>(i)]);
+	}
+}

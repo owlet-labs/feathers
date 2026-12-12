@@ -118,6 +118,8 @@ public:
 	[[nodiscard]] Knob* warpAmountForTest(size_t slot) const { return warpAmount_[slot].get(); }
 	/// THE CELL THAT HOLDS A WARP SLOT'S MENU BOX AND AMOUNT.
 	[[nodiscard]] visage::Frame* warpCellForTest(size_t slot) const { return warpCell_[slot].get(); }
+	/// A WARP SLOT'S VARIATION BOX (in the cell, shown only for a warp that reads one).
+	[[nodiscard]] ValueBox* warpVariationForTest(size_t slot) const { return warpVar_[slot].get(); }
 	/// WHETHER THE CONTROL AT THIS DEVICE PARAM INDEX IS NOW A STEREO DESTINATION (the flag and the card's gate together).
 	[[nodiscard]] bool stereoDestinationForTest(size_t index) const { return controlAt(index).display().stereo; }
 	[[nodiscard]] bool warpAmountLiveForTest(size_t slot) const { return amountLive_[slot]; }
@@ -208,6 +210,8 @@ private:
 	FmLaneSends sends_ {};
 	/// The two Amounts' tooltips as their place has them (`WarpAmountControl`).
 	std::array<std::string, fx::fmsource::kWarpSlots> amountSays_ {};
+	std::array<std::string, fx::fmsource::kWarpSlots> varSays_ {}; ///< each Variation's tooltip: what it does for the slot's warp
+	std::array<std::unique_ptr<ValueBox>, fx::fmsource::kWarpSlots> warpVar_;
 	uint32_t laidWarps_ = 0;
 	ModState* mod_ = nullptr;
 	EditHistory* history_ = nullptr;

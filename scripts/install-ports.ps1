@@ -71,7 +71,7 @@
 	# ------------------------------------------------------------ uninstall: exactly what the receipt lists, and only inside the folder it names
 	if ($mode -eq 'uninstall') {
 		if (-not (Test-Path $receipt)) { throw "nothing to uninstall: no receipt at $receipt" }
-		$lines = Get-Content $receipt
+		$lines = Get-Content -Encoding UTF8 $receipt
 		$rdir = ($lines | Where-Object { $_ -like 'clap_dir=*' } | Select-Object -First 1) -replace '^clap_dir=', ''
 		$items = @($lines | Where-Object { $_ -like 'item=*' } | ForEach-Object { $_ -replace '^item=', '' })
 		if (-not $rdir) { throw "the receipt $receipt names no folder; refusing to guess" }
@@ -128,7 +128,10 @@
 		Write-Host "Feathers ports, release $tag, for Windows x86-64" -ForegroundColor Cyan
 		$zip = Join-Path $work $zipName
 		Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri $zipUrl -OutFile $zip
-		$index = Text $indexUrl
+		# the index is fetched to a FILE and hashed as the bytes it is: Windows PowerShell 5.1 decodes a text response with a guessed charset, which would change the bytes
+		$indexFile = Join-Path $work 'INDEX.txt'
+		Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri $indexUrl -OutFile $indexFile
+		$index = [IO.File]::ReadAllText($indexFile, (New-Object Text.UTF8Encoding($false)))
 		function Want($name) {
 			$line = ($sums -split "\r?\n") | Where-Object { $_ -match ('\s' + [regex]::Escape($name) + '\s*$') } | Select-Object -First 1
 			if (-not $line) { throw "SHA256SUMS.txt does not list $name" }
@@ -136,8 +139,6 @@
 		}
 		$got = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()
 		if ((Want $zipName) -ne $got) { throw "checksum MISMATCH for $zipName (expected $(Want $zipName), got $got); nothing installed" }
-		$indexFile = Join-Path $work 'INDEX.txt'
-		[IO.File]::WriteAllText($indexFile, $index, (New-Object Text.UTF8Encoding($false)))
 		$gotIndex = (Get-FileHash -Algorithm SHA256 -Path $indexFile).Hash.ToLowerInvariant()
 		if ((Want 'INDEX.txt') -ne $gotIndex) { throw 'INDEX.txt is not the one SHA256SUMS.txt lists; nothing installed' }
 		Write-Host "checksum ok ($got)"
@@ -168,7 +169,7 @@
 		# ---------------------------------------------------- official builds with the same CLAP id: the standard CLAP folders and the folder installed into
 		$prev = @()
 		if (Test-Path $receipt) {
-			$rl = Get-Content $receipt
+			$rl = Get-Content -Encoding UTF8 $receipt
 			$prev = @($rl | Where-Object { $_ -like 'item=*' } | ForEach-Object { $_ -replace '^item=', '' })
 			$r0 = ($rl | Where-Object { $_ -like 'clap_dir=*' } | Select-Object -First 1) -replace '^clap_dir=', ''
 			if ($r0 -ne $clapDir) { throw "an earlier install went into $r0 (see $receipt); uninstall first, then install again" }

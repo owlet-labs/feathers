@@ -35,6 +35,7 @@
 #include <new>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 // THE VST3 GUEST (the spike's cases): a VST3 built from the SDK's own classes (tests/fixtures/vst3_probe) opened behind the HostedPlugin seam, and what the seam asks of a backend proved by VALUE against the plugin's
@@ -988,4 +989,112 @@ TEST_CASE("a value the host gave the processor is the controller's value too, re
 		REQUIRE(h->paramValue(kGain, &v));
 		CHECK(v == doctest::Approx(0.75).epsilon(1e-12));
 	}
+}
+
+// WHAT THE DIRECTORY OWES A SECOND FORMAT (the review of its owner): a strict weak order over many rows, a cache read by a build that hosts less, old rows by extension, a bundle not walked into, and counts.
+namespace {
+class ManyScanner final : public FileScanner {
+public:
+	explicit ManyScanner(int n) : n_(n) {}
+	bool scan(const std::string& path, std::vector<PluginInfo>* out, std::string*) override {
+		for (int i = 0; i < n_; ++i) {
+			PluginInfo p;
+			p.id = "id" + std::string(i < 10 ? "0" : "") + std::to_string(i);
+			p.name = "Name" + std::to_string(i % 5); // ties across ids and formats
+			p.vendor = i % 2 == 0 ? "Even" : "Odd";
+			p.features = {"audio-effect"};
+			p.path = path;
+			out->push_back(p);
+		}
+		return true;
+	}
+
+private:
+	int n_;
+};
+
+struct HostableAgain {
+	~HostableAgain() { setVst3HostableForTest(true); }
+};
+} // namespace
+
+TEST_CASE("the offer over many rows with the same ids in both formats is in a strict weak order: name, vendor, id, format") {
+	DirRig rig("feathers_vst3_dir_e");
+	rig.installProbe();
+	std::ofstream(rig.root / "plugins" / "x.clap") << "x";
+	PluginDirectory d(rig.paths, std::make_unique<ManyScanner>(20));
+	REQUIRE(d.setScannerFor(".vst3", std::make_unique<ManyScanner>(20)));
+	d.scan();
+	const auto offered = d.offered(false);
+	REQUIRE(offered.size() == 40);
+	CHECK(std::is_sorted(offered.begin(), offered.end(), [](const PluginInfo& a, const PluginInfo& b) {
+		return std::tie(a.name, a.vendor, a.id, a.format) < std::tie(b.name, b.vendor, b.id, b.format);
+	}));
+	size_t clap = 0, vst3 = 0;
+	for (const PluginInfo& p : offered) {
+		clap += p.format == "clap" ? 1 : 0;
+		vst3 += p.format == "vst3" ? 1 : 0;
+	}
+	CHECK(clap == 20);
+	CHECK(vst3 == 20);
+	CHECK(d.filesOffering("clap", "id03").size() == 1);
+	CHECK(d.filesOffering("vst3", "id03").size() == 1);
+}
+
+TEST_CASE("rows written before there was a format are read by their extension, and a build that cannot host VST3 does not offer what it cannot open") {
+	DirRig rig("feathers_vst3_dir_f");
+	fs::create_directories(rig.paths.cacheFile.parent_path());
+	const std::string a = (rig.root / "plugins" / "a.clap").string();
+	const std::string b = (rig.root / "plugins" / "b.vst3").string();
+	{
+		std::ofstream out(rig.paths.cacheFile);
+		out << "file\t" << a << "\t1\t1\t\n" << "plugin\tid.a\tA\tV\t1\taudio-effect\t1\t\t-\n";
+		out << "file\t" << b << "\t1\t1\t\n" << "plugin\t0123456789ABCDEF0123456789ABCDEF\tB\tV\t1\taudio-effect\t1\t\t-\n";
+	}
+	const HostableAgain restore;
+	{
+		PluginDirectory d(rig.paths, std::make_unique<FakeClapScanner>());
+		d.load();
+		const auto all = d.everything();
+		REQUIRE(all.size() == 2);
+		CHECK(all[0].format == "clap");
+		CHECK(all[1].format == "vst3");
+		CHECK(all[0].supported);
+		CHECK(all[1].supported);
+		CHECK(d.offered(false).size() == 2);
+	}
+	setVst3HostableForTest(false);
+	PluginDirectory d(rig.paths, std::make_unique<FakeClapScanner>());
+	d.load();
+	const auto all = d.everything();
+	REQUIRE(all.size() == 2);
+	CHECK(all[0].supported);
+	CHECK(!all[1].supported);
+	CHECK(all[1].note == "a plugin format this build cannot host");
+	CHECK(d.offered(false).size() == 1);
+	CHECK(d.offered(false)[0].format == "clap");
+	CHECK(d.filesOffering("vst3", "0123456789ABCDEF0123456789ABCDEF").empty());
+}
+
+TEST_CASE("a folder's CLAP scan does not walk into a .vst3 bundle, and counts say what a first and a second scan opened and kept") {
+	DirRig rig("feathers_vst3_dir_g");
+	const std::string bundle = rig.installProbe();
+	std::ofstream(fs::path(bundle) / "Contents" / "inner.clap") << "inside a bundle: not a plugin of the folder";
+	std::ofstream(rig.root / "plugins" / "a.clap") << "a";
+	std::ofstream(rig.root / "plugins" / "b.clap") << "b";
+	PluginDirectory d(rig.paths, std::make_unique<FakeClapScanner>());
+	d.scan();
+	// FIRST SCAN: three files seen (a.clap, b.clap, the bundle; not inner.clap), all opened, none from the cache.
+	CHECK(d.scanProgress().total == 3);
+	CHECK(d.scanProgress().done == 3);
+	CHECK(d.filesReadForTest() == 3);
+	// SECOND SCAN: the same three seen, none opened, all from the cache.
+	d.scan();
+	CHECK(d.scanProgress().total == 3);
+	CHECK(d.filesReadForTest() == 3);
+	// ONE FILE CHANGED: it alone is opened again.
+	std::ofstream(rig.root / "plugins" / "b.clap") << "bigger now";
+	d.scan();
+	CHECK(d.scanProgress().total == 3);
+	CHECK(d.filesReadForTest() == 4);
 }

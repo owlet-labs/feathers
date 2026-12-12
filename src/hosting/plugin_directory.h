@@ -154,7 +154,8 @@ public:
 	/// THE SAME FOR ONE FORMAT: an id belongs to a format (the two never share files, and an id alone could name a plugin of each).
 	[[nodiscard]] std::vector<std::string> filesOffering(const std::string& format, const std::string& id) const;
 	/// A SCANNER FOR A FORMAT OTHER THAN CLAP, by its file extension (".vst3"): a build that hosts it makes one at start; a case may put its own in its place.
-	void setScannerFor(const std::string& extension, std::unique_ptr<FileScanner> scanner);
+	/// False, and nothing changed, while a scan is running (a scan holds the scanner it was handed).
+	bool setScannerFor(const std::string& extension, std::unique_ptr<FileScanner> scanner);
 	[[nodiscard]] std::vector<BlockedFile> blocked() const;
 	[[nodiscard]] const DirectoryPaths& paths() const noexcept { return paths_; }
 
@@ -241,6 +242,8 @@ void setHostingEnabled(bool on) noexcept;
 
 /// WHETHER THIS BUILD CAN HOST A FILE OF A FORMAT ("clap" always; "vst3" where the build carries its guest).
 [[nodiscard]] bool formatHostable(const std::string& format) noexcept;
+/// A CASE'S WAY TO BE A BUILD THAT DOES NOT HOST VST3 (true again to undo it): a cache read now lists its .vst3 rows as unsupported.
+void setVst3HostableForTest(bool on) noexcept;
 
 /// OUR OWN PLUGINS ARE NEVER HOSTED, by id and by file name (they sit in the same folder).
 [[nodiscard]] bool isOurOwn(const std::string& pluginId, const std::string& path);

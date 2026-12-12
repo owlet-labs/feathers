@@ -29,6 +29,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
+#include <map>
 #include <sstream>
 
 namespace feathers::hosting {
@@ -53,6 +54,7 @@ constexpr const char* kScanGeneration = "2";
 /// TRUE ON THE SCAN THREAD ONLY: its reads are handed to the main thread (`PluginDirectory::readFile`).
 thread_local bool tOnScanThread = false;
 
+std::atomic<bool> gVst3Hostable { true }; // a case's way to be a build that cannot host it
 std::atomic<bool> gHostingEnabled { kBuildDefault }; // the build's default until an editor applies the user's preference: the scan runs in-process
 std::atomic<PluginDirectory*> gTestDirectory { nullptr };
 
@@ -98,8 +100,9 @@ void classify(PluginInfo& p) {
 	p.format = lowerExt(p.path) == ".vst3" ? "vst3" : "clap";
 	const bool effect = has(p.features, CLAP_PLUGIN_FEATURE_AUDIO_EFFECT);
 	const bool instrument = has(p.features, CLAP_PLUGIN_FEATURE_INSTRUMENT);
-	p.supported = effect || instrument;
-	p.note = p.supported ? "" : has(p.features, CLAP_PLUGIN_FEATURE_NOTE_EFFECT) ? "a note effect: the Plugin device has no note road for it yet" : "not an audio effect or an instrument";
+	const bool kind = effect || instrument;
+	p.supported = kind && formatHostable(p.format); // a cache written by a build that hosted more is read by one that hosts less: what it cannot open is not offered
+	p.note = p.supported ? "" : kind ? "a plugin format this build cannot host" : has(p.features, CLAP_PLUGIN_FEATURE_NOTE_EFFECT) ? "a note effect: the Plugin device has no note road for it yet" : "not an audio effect or an instrument";
 }
 
 /// THE FILE A PLUGIN PATH LOADS: a bundle's executable, for every format (a .vst3 bundle's is found by its own layout).
@@ -139,6 +142,9 @@ void collect(const fs::path& root, std::vector<fs::path>* out) {
 	for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
 		const fs::path& p = it->path();
 		if (p.extension() != ".clap") {
+			if (lowerExt(utf8Of(p)) == ".vst3" && it->is_directory(ec)) {
+				it.disable_recursion_pending(); // a VST3 bundle is another format's plugin: not walked into
+			}
 			continue;
 		}
 		// A BUNDLE (macOS's .clap directory) IS ONE PLUGIN FILE, named by the bundle's path: its executable is found by `resolveModuleFile` when it is read. It is not walked into.
@@ -328,19 +334,24 @@ PluginDirectory::PluginDirectory(DirectoryPaths paths, std::unique_ptr<FileScann
 #endif
 }
 
-void PluginDirectory::setScannerFor(const std::string& extension, std::unique_ptr<FileScanner> scanner) {
+bool PluginDirectory::setScannerFor(const std::string& extension, std::unique_ptr<FileScanner> scanner) {
 	std::lock_guard lock(mutex_);
+	if (scanning_.load() || scanRunning_.load()) {
+		return false; // the scan thread holds the scanner it was handed: nothing is replaced under it
+	}
 	for (auto& [ext, s] : otherScanners_) {
 		if (ext == extension) {
 			s = std::move(scanner);
-			return;
+			return true;
 		}
 	}
 	otherScanners_.emplace_back(extension, std::move(scanner));
+	return true;
 }
 
 FileScanner& PluginDirectory::scannerFor(const std::string& path) {
 	const std::string ext = lowerExt(path);
+	std::lock_guard lock(mutex_);
 	for (auto& [e, s] : otherScanners_) {
 		if (e == ext && s != nullptr) {
 			return *s;
@@ -839,11 +850,13 @@ bool formatHostable(const std::string& format) noexcept {
 		return true;
 	}
 #if defined(FEATHERS_HOST_VST3)
-	return format == "vst3";
+	return format == "vst3" && gVst3Hostable.load();
 #else
 	return false;
 #endif
 }
+
+void setVst3HostableForTest(bool on) noexcept { gVst3Hostable.store(on); }
 
 bool PluginInfo::needsNotes() const {
 	return has(features, CLAP_PLUGIN_FEATURE_INSTRUMENT) && !has(features, CLAP_PLUGIN_FEATURE_AUDIO_EFFECT);
@@ -857,14 +870,26 @@ std::vector<PluginInfo> PluginDirectory::offered(bool notes) const {
 			out.push_back(p);
 		}
 	}
-	// ONE ROW PER ID, from the file the loading rule picks first (so what a menu names is what a pick will load).
-	std::sort(out.begin(), out.end(), [this](const PluginInfo& a, const PluginInfo& b) {
-		if (a.id != b.id || a.format != b.format) {
-			return a.name != b.name ? a.name < b.name : (a.vendor != b.vendor ? a.vendor < b.vendor : a.id < b.id);
+	// ONE ROW PER FORMAT AND ID, from the file the loading rule picks first (so what a menu names is what a pick will load). The order is a strict weak one: format and id, then the file's rank.
+	std::map<std::pair<std::string, std::string>, std::vector<std::string>> orders;
+	for (const PluginInfo& p : out) {
+		const auto key = std::make_pair(p.format, p.id);
+		if (orders.find(key) == orders.end()) {
+			orders[key] = filesOffering(p.format, p.id);
 		}
-		const std::vector<std::string> order = filesOffering(a.format, a.id);
-		const auto rank = [&](const std::string& path) { return std::find(order.begin(), order.end(), path) - order.begin(); };
-		return rank(a.path) < rank(b.path);
+	}
+	const auto rankOf = [&orders](const PluginInfo& p) {
+		const std::vector<std::string>& order = orders.at({p.format, p.id});
+		return std::find(order.begin(), order.end(), p.path) - order.begin();
+	};
+	std::sort(out.begin(), out.end(), [&rankOf](const PluginInfo& a, const PluginInfo& b) {
+		if (a.id != b.id) {
+			return a.id < b.id;
+		}
+		if (a.format != b.format) {
+			return a.format < b.format;
+		}
+		return rankOf(a) < rankOf(b);
 	});
 	std::vector<PluginInfo> unique;
 	for (PluginInfo& p : out) {
@@ -873,7 +898,13 @@ std::vector<PluginInfo> PluginDirectory::offered(bool notes) const {
 		}
 	}
 	std::sort(unique.begin(), unique.end(), [](const PluginInfo& a, const PluginInfo& b) {
-		return a.name != b.name ? a.name < b.name : (a.vendor != b.vendor ? a.vendor < b.vendor : a.id < b.id);
+		if (a.name != b.name) {
+			return a.name < b.name;
+		}
+		if (a.vendor != b.vendor) {
+			return a.vendor < b.vendor;
+		}
+		return a.id != b.id ? a.id < b.id : a.format < b.format;
 	});
 	return unique;
 }

@@ -728,3 +728,25 @@ TEST_CASE("the card's face for a hosted instrument says so, and counts the notes
 		CHECK(f.status.find("instrument") == std::string::npos);
 	}
 }
+
+TEST_CASE("an all-notes-off that arrives as a wildcard end through the engine's note road ends every note a Plugin device's instrument holds") {
+	Seat seat(kInstrumentPath);
+	Block a(128);
+	seat.run({ onAt(60, 4, 1), onAt(64, 4, 2), onAt(67, 4, 3) }, a, 128);
+	REQUIRE(fx::plugin::faceInfo(seat.storage()).heldNotes == 3);
+	// THE END AS A HOST'S ALL-NOTES-OFF MAKES IT: -1 in the id, port, channel and key is "any", as CLAP reads it.
+	device::NoteEvent all = offAt(-1, 10, -1);
+	all.channel = -1;
+	all.port = -1;
+	Block b(128);
+	seat.run({ all }, b, 128);
+	CHECK(fx::plugin::faceInfo(seat.storage()).heldNotes == 0);
+	const clap_plugin* p = seat.raw();
+	REQUIRE(p != nullptr);
+	// WHAT THE PLUGIN WAS HANDED: three starts, then the one wildcard end exactly as it came (the plugin matches it), and nothing after it.
+	REQUIRE(extOf(p).logged(p) == 4);
+	const inst::Event e = eventAt(p, 3);
+	CHECK(e.type == CLAP_EVENT_NOTE_OFF);
+	CHECK(e.key == -1);
+	CHECK(e.noteId == -1);
+}

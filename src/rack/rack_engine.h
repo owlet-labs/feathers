@@ -35,6 +35,7 @@
 #include "hostslots/slot_bus.h"
 #include "mod/tracker/tracker.h"
 #include "rack/chain_state.h"
+#include "rack/chain_voices.h"
 #include "rack/segment_plan.h"
 
 #include <algorithm>
@@ -402,6 +403,10 @@ struct Slot {
 	/// WHAT IT WAS LAST BLOCK, so the instances that stop being responsible are reset rather than left
 	/// holding a tail that a flip back would replay — the rule `FxRunner` pays for with a case.
 	bool polyLastBlock = false;
+	/// **HELD ON THE BUS BY THE GENERATOR RULE** (`RackEngine::enableChainVoices`): its Poly is read as off this block, so a
+	/// device with a mod road publishes from its bus instance, not its voices (`publishesFromVoices`). Set at adoption from the
+	/// engine's mode, so the first piece agrees with the walk that follows.
+	bool heldOnBus = false;
 	/// WHERE THIS SLOT STANDS IN THE LANE THIS BLOCK (`segment_plan.h`). Read-only: valid only while `planSummary_.anyPoly()`.
 	Role role = Role::Shared;
 	/// WHETHER THIS SLOT RUNS AS A FAN-OUT THIS BLOCK: a Poly device after a bus device, in a host that enabled it
@@ -1215,6 +1220,25 @@ public:
 	void setVoices(size_t voices) noexcept;
 	/// How many voices this rack runs per-voice devices and per-voice output cells for. See `setVoices`.
 	[[nodiscard]] size_t voiceCount() const noexcept { return voices_; }
+
+	/// **THIS ENGINE OWNS ITS VOICES** — a chain with no synth behind it (the chain plugin). MESSAGE THREAD, before any
+	/// device is added: the engine gets `ChainVoices::kSlots` voices and a `ChainVoices` that hears every note leaving the
+	/// note chain, piece by piece (`processStereo`). Three rules then differ from a voiced host's lane:
+	///   - **THE VOICE STAGE BEGINS AT THE FIRST POLY-ON GENERATOR** (`Traits::generator`). The host's input is on the bus
+	///     and a voice starts silent, so a Poly device ahead of the generator would run on silence and the input would pass it
+	///     by: it runs on the bus, Poly read as off, as a latent device does. The stage is the generator and the Poly devices
+	///     straight after it; the first device that is not Poly ends it, and every Poly device after that runs on the bus too.
+	///   - **THE VOICES' SUM JOINS THE BUS AT THE GENERATOR'S PLACE** (`setInjection`): the devices before it hear the input
+	///     alone, the devices after the stage hear both.
+	///   - **A CONTAINER IS HANDED NO VOICES**: a Chain or a Rack inside runs as it does in a rack without voices.
+	/// With no Poly-on generator in the chain the voice road is not entered: every piece is today's bus pass.
+	void enableChainVoices();
+	[[nodiscard]] bool chainVoicesEnabled() const noexcept { return chainVoices_ != nullptr; }
+	/// The voices, for a case (and the host's limit control). Null unless `enableChainVoices`.
+	[[nodiscard]] ChainVoices* chainVoices() noexcept { return chainVoices_.get(); }
+	[[nodiscard]] const ChainVoices* chainVoices() const noexcept { return chainVoices_.get(); }
+	/// TEST ONLY — the slot the voices joined the bus after in the last piece, `kNoSlot` for none.
+	[[nodiscard]] size_t voiceJoinForTest() const noexcept { return voiceJoin_; }
 
 	/// **WHICH NOTE VOICE `voice` HOLDS, OR NONE** (backlog MV, B) — told by the host, which is what knows its voices
 	/// (the engine's per-voice cells are by voice, a Poly modulator's shapes by note). It is what lets a modulator's
@@ -2302,6 +2326,24 @@ private:
 	uint32_t latentPerVoiceCap_ = 0;
 	/// SEE `anyPerVoiceStereo`. AUDIO THREAD ONLY.
 	bool anyPerVoiceStereo_ = false;
+
+	/// **THE CHAIN'S OWN VOICES** (`enableChainVoices`): null in every other engine, which then takes none of the roads below.
+	std::unique_ptr<ChainVoices> chainVoices_;
+	/// The voice stage begins at the first Poly-on generator (`Traits::generator`); see `enableChainVoices`.
+	bool generatorLed_ = false;
+	/// THIS PIECE'S VOICE STAGE: the generator's slot (where the voices' sum joins the bus), or `kNoSlot` for none.
+	size_t voiceJoin_ = kNoSlot;
+	/// THE VOICED ROAD'S BUFFERS, `device::kTickWindow` frames each (a piece is never longer): one voice, and their sum.
+	std::vector<float> voiceL_, voiceR_, voiceSumL_, voiceSumR_;
+	/// THIS PIECE'S EVENTS FOR THE VOICES, at their offsets in the piece, in time order.
+	struct VoiceEvent {
+		int at = 0;
+		device::NoteEvent e {};
+	};
+	std::vector<VoiceEvent> voiceEvents_;
+	size_t voiceEventCount_ = 0;
+	void collectVoiceEvents(size_t from, size_t to, int partStart, int len) noexcept;
+	void runChainVoices(int partPhase, int len) noexcept;
 
 	/// HOST SLOTS (T5) — see `applyHostSlots`. The bus is the host's; the rest is this engine's own FIXED
 	/// storage, written at a drain and read by the block, so neither allocates.

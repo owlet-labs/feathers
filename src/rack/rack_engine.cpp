@@ -885,7 +885,8 @@ RackEngine::Provision RackEngine::provision(const char* tag, bool withVoices) co
 		if (fanOutEnabled_ && desc->container->setFanOut != nullptr) {
 			desc->container->setFanOut(p.storage.get(), true); // before its voices: the inner engine sizes its fan-out room with them
 		}
-		desc->container->setVoices(p.storage.get(), voices_);
+		// AN ENGINE THAT OWNS ITS VOICES HANDS A CONTAINER NONE (`enableChainVoices`): it runs as in a rack without voices.
+		desc->container->setVoices(p.storage.get(), generatorLed_ ? 0 : voices_);
 	}
 	// THE ROWS TOO — the two vectors an adopt used to resize on the drain.
 	//
@@ -1165,6 +1166,7 @@ size_t RackEngine::adoptDevice(size_t at, Provision&& p, DeviceInstanceId wanted
 	// or, worse, look like no flip when there was one.
 	slot.polyThisBlock = false;
 	slot.polyLastBlock = false;
+	slot.heldOnBus = generatorLed_; // the generator rule's default until the first walk places it
 	slot.tickAccum = 0;
 	// AND NO METER until it has run (backlog MK): the last device's level belonged to the last device.
 	slot.outputChunkPeak = 0.0f;
@@ -1397,6 +1399,10 @@ void RackEngine::prepare(double sampleRate, int maxFrames) {
 	sampleRate_ = sampleRate;
 	maxFrames_ = maxFrames;
 	++prepares_;
+	// A PREPARE IS AN ACTIVATE: no note survives it (no block runs now).
+	if (chainVoices_ != nullptr) {
+		chainVoices_->allSoundsOff();
+	}
 	// THE FURNITURE'S SCRATCH AND RAMP (backlog NR), sized here and nowhere else.
 	const auto scratch = static_cast<size_t>(device::scratchFrames(maxFrames));
 	furnitureDryL_.assign(scratch, 0.0f);
@@ -3401,6 +3407,9 @@ void RackEngine::applyHostSlots() noexcept {
 }
 
 void RackEngine::reset() noexcept {
+	if (chainVoices_ != nullptr) {
+		chainVoices_->allSoundsOff(); // the voices go with the tails
+	}
 	passSoundingCount_ = 0; // the voices downstream reset with the devices: nothing passed is sounding any more
 	madeOpenCount_ = 0;     // and nothing a transformer made is either: its offs would end a sound that is already gone
 	// THE LATE DEVICES' NOTE HISTORY GOES WITH THE TAILS (backlog LW): what they still owed is gone with the audio it
@@ -3562,6 +3571,7 @@ void RackEngine::processStereo(float* left, float* right, int frames,
 			}
 			// WHAT LEFT THE CHAIN THIS PIECE, BACK IN HOST-BLOCK TIME. A device's offset is taken as inside
 			// this tick; one it wrote past the piece is kept as written rather than wrapped.
+			const size_t leftFrom = leftCount;
 			for (const device::NoteEvent& e : blockNotesOut()) {
 				if (leftCount >= kMaxNotes) {
 					break;
@@ -3577,7 +3587,22 @@ void RackEngine::processStereo(float* left, float* right, int frames,
 			tickPhase_ = partPhase;
 			sideL_ = sideL != nullptr ? sideL + at : nullptr;
 			sideR_ = sideR != nullptr ? sideR + at : nullptr;
+			// **THE CHAIN'S OWN VOICES** (`enableChainVoices`): what left the note chain in this part, then every sounding
+			// voice through the voice stage, their sum joining the bus at the generator's place. No stage: the bus pass alone.
+			bool joined = false;
+			if (chainVoices_ != nullptr) {
+				collectVoiceEvents(leftFrom, leftCount, at, len);
+				runChainVoices(partPhase, len);
+				tickPhase_ = partPhase;
+				if (anyPerVoice_ && voiceJoin_ != kNoSlot) {
+					setInjection(voiceJoin_, voiceSumL_.data(), voiceSumR_.data());
+					joined = true;
+				}
+			}
 			processBus(left + at, right + at, len);
+			if (joined) {
+				setInjection(kNoSlot, nullptr, nullptr);
+			}
 			endBlock();
 			part += len;
 		}
@@ -3636,6 +3661,90 @@ size_t RackEngine::inventedOffsInto(device::NoteEvent* out, size_t room, uint32_
 		}
 	}
 	return n;
+}
+
+void RackEngine::enableChainVoices() {
+	chainVoices_ = std::make_unique<ChainVoices>();
+	generatorLed_ = true;
+	setVoices(ChainVoices::kSlots);
+	const auto window = static_cast<size_t>(device::kTickWindow);
+	voiceL_.assign(window, 0.0f);
+	voiceR_.assign(window, 0.0f);
+	voiceSumL_.assign(window, 0.0f);
+	voiceSumR_.assign(window, 0.0f);
+	voiceEvents_.assign(2 * kMaxNotes, VoiceEvent {});
+	voiceEventCount_ = 0;
+}
+
+void RackEngine::collectVoiceEvents(size_t from, size_t to, int partStart, int len) noexcept {
+	// THE NOTES THAT LEFT THE NOTE CHAIN IN THIS PART — the host's as the chain passed them on, then what a self-clocked
+	// device made — as the part put them in host-block time for the note port (`emitPiece` empties `blockNotesOut`), each at
+	// its frame inside the part, in time order.
+	voiceEventCount_ = 0;
+	const int last = std::max(0, len - 1);
+	for (size_t i = from; i < to && i < blockNotesLeft_.size(); ++i) {
+		if (voiceEventCount_ >= voiceEvents_.size()) {
+			break;
+		}
+		const device::NoteEvent& e = blockNotesLeft_[i];
+		voiceEvents_[voiceEventCount_++] = VoiceEvent { std::clamp(static_cast<int>(e.timeSamples) - partStart, 0, last), e };
+	}
+	// STABLE, so two events at one frame keep the order they left the chain in (an off before the on it makes room for).
+	for (size_t i = 1; i < voiceEventCount_; ++i) {
+		const VoiceEvent v = voiceEvents_[i];
+		size_t j = i;
+		while (j > 0 && voiceEvents_[j - 1].at > v.at) {
+			voiceEvents_[j] = voiceEvents_[j - 1];
+			--j;
+		}
+		voiceEvents_[j] = v;
+	}
+}
+
+void RackEngine::runChainVoices(int partPhase, int len) noexcept {
+	// CUT AT EVERY EVENT, so a note starts and ends on its own frame: the voices sound up to it, the event lands, and they
+	// sound on from it. The allocator hears every event whether or not a voice stage exists this piece.
+	const bool render = anyPerVoice_ && voiceJoin_ != kNoSlot && len > 0;
+	if (render) {
+		std::fill_n(voiceSumL_.begin(), len, 0.0f);
+		std::fill_n(voiceSumR_.begin(), len, 0.0f);
+	}
+	ChainVoices& voices = *chainVoices_;
+	size_t k = 0;
+	int pos = 0;
+	while (pos < len || k < voiceEventCount_) {
+		while (k < voiceEventCount_ && (voiceEvents_[k].at <= pos || pos >= len)) {
+			voices.apply(voiceEvents_[k].e);
+			++k;
+		}
+		// A VOICE THAT TOOK A NOTE FORGETS THE NOTE BEFORE (a filter must not open on the last note's ringing).
+		for (size_t slot = 0; slot < ChainVoices::kSlots; ++slot) {
+			if (voices.takeStarted(slot)) {
+				resetVoice(slot);
+			}
+		}
+		if (pos >= len) {
+			break;
+		}
+		const int next = k < voiceEventCount_ ? std::min(len, voiceEvents_[k].at) : len;
+		if (render && next > pos) {
+			const int n = next - pos;
+			for (size_t slot = 0; slot < ChainVoices::kSlots; ++slot) {
+				if (!voices.voice(slot).sounding) {
+					continue;
+				}
+				std::fill_n(voiceL_.begin(), n, 0.0f);
+				std::fill_n(voiceR_.begin(), n, 0.0f);
+				tickPhase_ = (partPhase + pos) % device::kTickWindow;
+				processVoice(slot, voiceL_.data(), voiceR_.data(), n, voices.noteOf(slot));
+				for (int f = 0; f < n; ++f) {
+					voiceSumL_[static_cast<size_t>(pos + f)] += voiceL_[static_cast<size_t>(f)];
+					voiceSumR_[static_cast<size_t>(pos + f)] += voiceR_[static_cast<size_t>(f)];
+				}
+			}
+		}
+		pos = next;
+	}
 }
 
 void RackEngine::appendInventedOffs(uint32_t at, size_t& leftCount) noexcept {
@@ -3743,6 +3852,10 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 	uint32_t voiceUp = 0;            // the voices'
 	uint32_t latest = 0;
 	SegmentClassifier classify(fanOutEnabled_ && sharedInput_); // the lane as segments (`segment_plan.h`): where each audio device stands, in path order
+	// THE GENERATOR RULE'S WALK (`enableChainVoices`): whether the voice stage has begun, and whether it has ended.
+	voiceJoin_ = kNoSlot;
+	bool runOpen = false;
+	bool runClosed = false;
 	bool moved = false;
 	bool voiceLate = false;
 	const auto arrive = [&](size_t i, bool inVoice, bool hasSite, uint32_t pre, uint32_t own, uint32_t post) {
@@ -3819,6 +3932,12 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 				ops.setSharedInput(slot.storage.get(), shared);
 			}
 			const bool inside = ops.beginPerVoiceBlock(slot.storage.get()); // a device inside runs in the voice stage
+			if (generatorLed_) {
+				// A CONTAINER HERE HOLDS NO VOICES (`provision` handed it none), so it is a bus device: it ends a voice stage.
+				slot.heldOnBus = true;
+				runClosed = runClosed || runOpen;
+				runOpen = false;
+			}
 			const bool fanIn = fanOutEnabled_ && ops.fanOutInside != nullptr && ops.fanOutInside(slot.storage.get());
 			// A CONTAINER WHOSE VOICES NEED TWO EARS (the FM holder under Width) asks the host's chunk for a right channel; a fan-out runs over the
 			// shared stereo signal and asks nothing of the voice chunk, as a device's static trait does not.
@@ -3852,6 +3971,22 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 		if (poly && fanOutEnabled_ && sharedInput_ && legacyPlace) {
 			poly = false;
 		}
+		// **THE GENERATOR RULE** (`enableChainVoices`): per voice only from the first Poly-on generator, through the Poly devices
+		// straight after it. Everything else here runs on the bus over the host's input, Poly read as off.
+		bool inRun = false;
+		if (generatorLed_) {
+			if (poly && !runClosed && (runOpen || d->traits.generator)) {
+				if (!runOpen) {
+					runOpen = true;
+					voiceJoin_ = i;
+				}
+				inRun = true;
+			}
+			else {
+				poly = false;
+			}
+			slot.heldOnBus = !poly;
+		}
 		// WHERE IT STANDS IN THE LANE. A latent device, or one with a chain site, keeps the voice stage wherever it stands
 		// (`Item::Legacy`); every other Poly device after a bus device is a fan-out when the host enabled it.
 		// A SWITCHED-OFF BUS DEVICE IS ABSENT (it hands the dry on): it does not make what follows it "after a bus device".
@@ -3862,7 +3997,14 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 			slot.role = Role::Shared;
 		}
 		else {
-			slot.role = classify.next(!poly ? Item::Bus : isSource ? Item::Source : (legacyPlace ? Item::Legacy : Item::Poly));
+			// THE GENERATOR RULE'S STAGE IS A VOICE STAGE wherever it stands: the bus devices before it hear the input, not the voices.
+			slot.role = classify.next(!poly ? Item::Bus : (isSource || inRun) ? (inRun ? Item::Legacy : Item::Source)
+			                                                     : (legacyPlace ? Item::Legacy : Item::Poly));
+			// A DEVICE PRESENT AND NOT IN THE STAGE ENDS IT (a switched-off one hands the dry on and ends nothing).
+			if (generatorLed_ && runOpen && !inRun) {
+				runOpen = false;
+				runClosed = true;
+			}
 		}
 		slot.fanThisBlock = fanOutEnabled_ && poly && slot.role == Role::FanOut;
 		slot.takesVoices = poly;
@@ -5204,7 +5346,7 @@ size_t RackEngine::newestVoice() const noexcept {
 }
 
 bool RackEngine::publishesFromVoices(const Slot& slot, const device::Descriptor& d) noexcept {
-	return d.audio != nullptr && d.mod != nullptr && !slot.voices.empty() && polyInRow(d, slot.resolved);
+	return d.audio != nullptr && d.mod != nullptr && !slot.voices.empty() && !slot.heldOnBus && polyInRow(d, slot.resolved);
 }
 
 void RackEngine::clearVoiceNote(size_t voice) noexcept {

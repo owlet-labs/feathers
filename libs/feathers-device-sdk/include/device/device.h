@@ -1257,6 +1257,12 @@ struct Traits {
 	/// this block, the host renders its voices in stereo whatever else is in the patch, because a mono voice chunk has no right channel for it to put its width in. A device that
 	/// is mono in and mono out, or whose stereo comes only from a stereo-live control (`ParamDesc::stereo`), leaves this false and changes nothing. APPENDED.
 	bool perVoiceStereoOut = false;
+
+	/// **A SOUND GENERATOR**: a device that makes a voice's sound out of nothing (an oscillator, a noise source) rather than
+	/// processing what it is handed. A host whose input sits beside its voices (a chain that owns its voices) begins its voice
+	/// stage at the first one whose Poly is on: a Poly device ahead of it would run on a silent voice. It declares a per-voice
+	/// road (`perVoiceControl`). APPENDED.
+	bool generator = false;
 };
 
 /// WHICH CONTROL SWITCHES A DEVICE, or `kNoControl` — asked of the declaration, never assumed.

@@ -64,6 +64,7 @@ void setEnvOverrideAllowed(bool allowed) noexcept;
 
 /// THE FORMAT A BODY NAMES FOR A CLAP PLUGIN.
 inline constexpr const char* kFormatClap = "clap";
+inline constexpr const char* kFormatVst3 = "vst3";
 
 
 // THE BANK: `kBankSize` controls, each standing for one of the plugin's parameters, plus one control, `bound`, that says how many are bound. Control `k`

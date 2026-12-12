@@ -2470,7 +2470,7 @@ struct OpsPlugin {
 		if (!hosting::hostingEnabled()) {
 			why = "third-party plugins are turned off: turn them on in Settings (Host third-party plugins)";
 		}
-		else if (hasBody && body.format != kFormatClap) {
+		else if (hasBody && !hosting::formatHostable(body.format)) {
 			why = "a plugin format this build cannot host (" + body.format + ")";
 		}
 		else if (!envPath.empty()) {
@@ -2485,7 +2485,7 @@ struct OpsPlugin {
 			}
 		}
 		else if (hasBody) {
-			const std::vector<std::string> files = hosting::pluginDirectory().filesOffering(body.id);
+			const std::vector<std::string> files = hosting::pluginDirectory().filesOffering(body.format, body.id);
 			why = files.empty() ? "no plugin file the scan found offers it" : "none of the files that offer it would open";
 			// A FILE THE PATCH WAS SAVED FROM THAT IS NOW BLOCKLISTED IS NEVER LOADED, and the placeholder says so and where to undo it. (The path is compared, never opened.)
 			if (files.empty()) {

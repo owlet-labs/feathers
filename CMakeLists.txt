@@ -1639,6 +1639,9 @@ if(TARGET base-sdk-vst3)
 	if(APPLE)
 		target_link_libraries(feathers-vst3-guest PUBLIC "-framework CoreFoundation")
 	endif()
+	# THE PLUGIN HOSTING LIBRARY HOSTS VST3 WHERE THE SDK IS: the directory scans .vst3 files and openHostedPlugin opens them.
+	target_link_libraries(feathers-hosting PUBLIC feathers-vst3-guest)
+	target_compile_definitions(feathers-hosting PUBLIC FEATHERS_HOST_VST3=1)
 endif()
 
 enable_testing()

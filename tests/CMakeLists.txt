@@ -2792,11 +2792,16 @@ if(TARGET feathers-vst3-guest)
 	feathers_vst3_probe(vst3_probe_single vst3_probe_single PROBE_SINGLE)
 	add_executable(test_vst3_guest test_vst3_guest.cpp)
 	add_dependencies(test_vst3_guest vst3_probe vst3_probe_mono vst3_probe_single)
-	target_link_libraries(test_vst3_guest PRIVATE feathers-vst3-guest feathers-warnings)
+	target_link_libraries(test_vst3_guest PRIVATE feathers-hosting feathers-vst3-guest feathers-warnings)
 	target_include_directories(test_vst3_guest PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 	target_compile_definitions(test_vst3_guest PRIVATE
 		"FEATHERS_VST3_PROBE_PATH=\"${CMAKE_BINARY_DIR}/vst3_probe/vst3_probe.vst3\""
 		"FEATHERS_VST3_MONO_PATH=\"${CMAKE_BINARY_DIR}/vst3_probe/vst3_probe_mono.vst3\""
 		"FEATHERS_VST3_SINGLE_PATH=\"${CMAKE_BINARY_DIR}/vst3_probe/vst3_probe_single.vst3\"")
 	add_test(NAME vst3-guest COMMAND test_vst3_guest)
+	# THE PLUGIN DEVICE OVER A VST3 PLUGIN is a case of the Plugin device's own suite.
+	if(TARGET test_clap_guest)
+		add_dependencies(test_clap_guest vst3_probe)
+		target_compile_definitions(test_clap_guest PRIVATE "FEATHERS_VST3_PROBE_PATH=\"${CMAKE_BINARY_DIR}/vst3_probe/vst3_probe.vst3\"")
+	endif()
 endif()

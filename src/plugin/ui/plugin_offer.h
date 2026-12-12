@@ -92,7 +92,7 @@ struct PluginPick {
 /// THE BODY OF A NEW `plugin` DEVICE THAT NAMES `plugin`: format and id, with the file it was found in as a hint for display.
 [[nodiscard]] inline std::vector<uint8_t> pluginBodyFor(const hosting::PluginInfo& plugin) {
 	fx::plugin::Body body;
-	body.format = fx::plugin::kFormatClap;
+	body.format = plugin.format;
 	body.id = plugin.id;
 	body.path = plugin.path;
 	std::vector<uint8_t> bytes;

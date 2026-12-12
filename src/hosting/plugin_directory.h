@@ -49,6 +49,9 @@ struct PluginInfo {
 	std::string version;
 	std::vector<std::string> features;
 	std::string path; ///< the file it came from
+	/// THE FORMAT OF THE FILE IT CAME FROM ("clap", "vst3"), as a saved body names it. Worked out from the file's extension each time an entry is made or read back (never stored in the cache),
+	/// so a cache written before a second format was hostable is still read, and its entries are CLAP.
+	std::string format = "clap";
 	/// WHETHER THE DEVICE CAN HOST IT: an audio effect, or an instrument (which is only OFFERED where the site has a note road: `offered(true)`). A note effect, or anything else,
 	/// is listed but unsupported. Worked out from `features` each time an entry is made or read back, never trusted from the cache, so a cache written before instruments were
 	/// hostable offers them without a rescan.
@@ -147,7 +150,11 @@ public:
 	/// EVERY PLUGIN FOUND, supported or not (the browser's own listing and the cases').
 	[[nodiscard]] std::vector<PluginInfo> everything() const;
 	/// THE FILES THAT OFFER `id`, in the order the device tries them: by search path (the order the paths are listed in), then by path, bytewise. Only files a scan found, and never a blocklisted one.
-	[[nodiscard]] std::vector<std::string> filesOffering(const std::string& id) const;
+	[[nodiscard]] std::vector<std::string> filesOffering(const std::string& id) const { return filesOffering("clap", id); }
+	/// THE SAME FOR ONE FORMAT: an id belongs to a format (the two never share files, and an id alone could name a plugin of each).
+	[[nodiscard]] std::vector<std::string> filesOffering(const std::string& format, const std::string& id) const;
+	/// A SCANNER FOR A FORMAT OTHER THAN CLAP, by its file extension (".vst3"): a build that hosts it makes one at start; a case may put its own in its place.
+	void setScannerFor(const std::string& extension, std::unique_ptr<FileScanner> scanner);
 	[[nodiscard]] std::vector<BlockedFile> blocked() const;
 	[[nodiscard]] const DirectoryPaths& paths() const noexcept { return paths_; }
 
@@ -187,6 +194,8 @@ private:
 
 	DirectoryPaths paths_;
 	std::unique_ptr<FileScanner> scanner_;
+	std::vector<std::pair<std::string, std::unique_ptr<FileScanner>>> otherScanners_; ///< by extension, lowercase
+	[[nodiscard]] FileScanner& scannerFor(const std::string& path);
 	mutable std::mutex mutex_;
 	std::vector<FileEntry> files_;
 	std::vector<std::filesystem::path> userFolders_;
@@ -229,6 +238,9 @@ void setPluginDirectoryForTest(PluginDirectory* directory);
 /// value the user has written in the editor's preferences always wins, in both directions.
 [[nodiscard]] bool hostingDefault() noexcept;
 void setHostingEnabled(bool on) noexcept;
+
+/// WHETHER THIS BUILD CAN HOST A FILE OF A FORMAT ("clap" always; "vst3" where the build carries its guest).
+[[nodiscard]] bool formatHostable(const std::string& format) noexcept;
 
 /// OUR OWN PLUGINS ARE NEVER HOSTED, by id and by file name (they sit in the same folder).
 [[nodiscard]] bool isOurOwn(const std::string& pluginId, const std::string& path);

@@ -43,6 +43,7 @@
 #include "plugin/ui/knob_list.h"
 #include "plugin/ui/edit_history.h"
 #include "plugin/ui/plugin_card.h"
+#include "plugin/ui/plugin_offer.h"
 #include "plugin/ui/theme.h"
 #include "plugin/ui/plugin_folders.h"
 #include "plugin/ui/plugin_offer.h"
@@ -11011,3 +11012,154 @@ TEST_CASE("a modulated value-road parameter saved in the plugin's own state come
 	// ...and the row's base is still the stored 0.25, not what the state said.
 	CHECK(fresh.bridge()->fieldAt(id, kBank0) == 0.25f);
 }
+
+
+#if defined(FEATHERS_VST3_PROBE_PATH)
+// THE SAME ROAD OVER A SECOND FORMAT: the Plugin device hosting a VST3 plugin (the SDK-built probe, whose state holds its gain). A VST3 parameter has no offset, so a routed control is a
+// value road, and the plugin's own state holds the MODULATED value when the patch is saved; what must come back is the BASE.
+namespace {
+constexpr uint32_t kVst3Gain = 10;
+struct Vst3ValueRig {
+	rack::InnerChain chain { rack::kRackAxes };
+	size_t lane = 0;
+	DeviceInstanceId id = kNoInstance;
+	DeviceInstanceId ramp = kNoInstance;
+	void* storage = nullptr;
+	float base0 = 0.0f;
+	Vst3ValueRig() {
+		setGuestPath(FEATHERS_VST3_PROBE_PATH);
+		rampLog().clear();
+		chain.prepare(kRate, 4096);
+		chain.adopt(kPluginCatalogue);
+		lane = seatPlugin(chain);
+		id = idIn(chain, lane);
+		ramp = chain.bridge()->addDevice(kRampDesc.traits.tag);
+		REQUIRE(ramp != kNoInstance);
+		chain.bridge()->drain();
+		storage = storageIn(chain, lane);
+		REQUIRE(fx::plugin::hostedForTest(storage) != nullptr);
+		REQUIRE(fx::plugin::hostedForTest(storage)->format() == "vst3");
+		REQUIRE(fx::plugin::acquireControl(storage, kVst3Gain) == 0);
+		runBlock(chain);
+		beat();
+		runBlock(chain);
+		base0 = chain.bridge()->fieldAt(id, kBank0);
+	}
+	void beat() {
+		service(chain, lane);
+		chain.bridge()->drain();
+	}
+	void route(float amount) {
+		chain.bridge()->setRouteAmount(backplane::Source::output(ramp, 0), backplane::Destination::control(id, kBank0), amount);
+		chain.bridge()->drain();
+	}
+	void piece() {
+		runBlock(chain, 64);
+		beat();
+	}
+};
+struct RestoreGuestPath {
+	~RestoreGuestPath() { setGuestPath(kProbePath); }
+};
+} // namespace
+
+TEST_CASE("a VST3 plugin in the Plugin device: a modulated value-road parameter saved in the plugin's own state comes back with the stored base as its base") {
+	const RestoreGuestPath restore;
+	std::vector<uint8_t> modulated;
+	std::vector<uint8_t> plain;
+	DeviceInstanceId id = kNoInstance;
+	float base0 = 0.0f;
+	{
+		Vst3ValueRig rig;
+		id = rig.id;
+		base0 = rig.base0;
+		rig.route(0.0f);
+		for (int i = 0; i < 4; ++i) {
+			rig.piece();
+		}
+		plain = saveChain(rig.chain);
+		rig.route(0.5f);
+		for (int i = 0; i < 8; ++i) {
+			rig.piece();
+		}
+		double held = 0.0;
+		REQUIRE(const_cast<hosting::HostedPlugin*>(fx::plugin::hostedForTest(rig.storage))->paramValue(kVst3Gain, &held));
+		REQUIRE(held != doctest::Approx(static_cast<double>(base0)).epsilon(1e-6)); // the plugin holds the modulated value...
+		CHECK(rig.chain.bridge()->fieldAt(rig.id, kBank0) == base0);                // ...and the device's base is the base
+		modulated = saveChain(rig.chain);
+	}
+	REQUIRE(modulated != plain); // the blob carried the modulated value, so what follows is not vacuous
+	rack::InnerChain fresh { rack::kRackAxes };
+	fresh.prepare(kRate, 4096);
+	fresh.adopt(kPluginCatalogue);
+	setGuestPath(FEATHERS_VST3_PROBE_PATH);
+	REQUIRE(fresh.loadState(modulated.data(), modulated.size()));
+	const size_t lane = fresh.engine().deviceAtPosition(1);
+	REQUIRE(fx::plugin::hostedForTest(storageIn(fresh, lane)) != nullptr);
+	CHECK(fx::plugin::hostedForTest(storageIn(fresh, lane))->format() == "vst3");
+	for (int i = 0; i < 8; ++i) {
+		runBlock(fresh, 64);
+		service(fresh, lane);
+		fresh.bridge()->drain();
+	}
+	CHECK(fresh.bridge()->fieldAt(id, kBank0) == base0);
+}
+
+TEST_CASE("a pick of a scanned plugin makes a body that names the plugin's own format") {
+	for (const char* format : {"clap", "vst3"}) {
+		hosting::PluginInfo info;
+		info.format = format;
+		info.id = "some.plugin.id";
+		info.path = "/somewhere/plugin";
+		const std::vector<uint8_t> bytes = feathers::ui::pluginBodyFor(info);
+		fx::plugin::Body body;
+		REQUIRE(fx::plugin::parseBody(bytes.data(), bytes.size(), &body));
+		CHECK(body.format == format);
+		CHECK(body.id == "some.plugin.id");
+	}
+}
+
+TEST_CASE("a body naming a VST3 plugin loads it from the file the scan found, by format and id, and the same id under another format is missing") {
+	ScanOnly scanOnly;
+	Desk desk;
+	const std::filesystem::path bundle = desk.search() / "vst3_probe.vst3"; // a bundle's binary is named for the bundle
+	std::filesystem::copy(FEATHERS_VST3_PROBE_PATH, bundle, std::filesystem::copy_options::recursive);
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	const auto all = d.directory->everything();
+	REQUIRE(all.size() == 1);
+	REQUIRE(all[0].format == "vst3");
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	const auto bodyOf = [&](const char* format, const std::string& id) {
+		fx::plugin::Body body;
+		body.format = format;
+		body.id = id;
+		body.path = "/nowhere/at/all.vst3"; // the saved path is a hint, never opened
+		std::vector<uint8_t> bytes;
+		REQUIRE(fx::plugin::encodeBody(body, &bytes));
+		return bytes;
+	};
+	{
+		DeviceBox device;
+		REQUIRE(device.load(bodyOf("vst3", all[0].id)));
+		REQUIRE(device.status().active);
+		const hosting::HostedPlugin* hosted = fx::plugin::hostedForTest(device.storage());
+		REQUIRE(hosted != nullptr);
+		CHECK(hosted->format() == "vst3");
+		CHECK(hosted->pluginId() == all[0].id);
+		CHECK(hosted->path() == bundle.string());
+	}
+	{
+		DeviceBox device; // the right id under the wrong format is no plugin the scan found
+		REQUIRE(device.load(bodyOf("clap", all[0].id)));
+		CHECK(device.status().missing);
+		CHECK(fx::plugin::hostedForTest(device.storage()) == nullptr);
+	}
+	{
+		DeviceBox device; // and a format this build does not host is said so
+		REQUIRE(device.load(bodyOf("au", all[0].id)));
+		CHECK(fx::plugin::hostedForTest(device.storage()) == nullptr);
+	}
+}
+#endif
+

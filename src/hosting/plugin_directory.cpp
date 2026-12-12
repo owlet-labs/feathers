@@ -18,6 +18,10 @@
 #include "hosting/plugin_directory.h"
 
 #include "hosting/module.h"
+#if defined(FEATHERS_HOST_VST3)
+#include "hosting/vst3_module.h"
+#include "hosting/vst3_scanner.h"
+#endif
 
 #include <clap/clap.h>
 
@@ -84,11 +88,39 @@ bool has(const std::vector<std::string>& features, const char* f) {
 }
 
 /// WHAT THE DEVICE CAN HOST, from the features alone (see `PluginInfo::supported`): an audio effect, or an instrument. Run on every entry as it is made and as it is read back.
+std::string lowerExt(const std::string& path) {
+	std::string ext = utf8Of(pathOfUtf8(path).extension());
+	std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	return ext;
+}
+
 void classify(PluginInfo& p) {
+	p.format = lowerExt(p.path) == ".vst3" ? "vst3" : "clap";
 	const bool effect = has(p.features, CLAP_PLUGIN_FEATURE_AUDIO_EFFECT);
 	const bool instrument = has(p.features, CLAP_PLUGIN_FEATURE_INSTRUMENT);
 	p.supported = effect || instrument;
 	p.note = p.supported ? "" : has(p.features, CLAP_PLUGIN_FEATURE_NOTE_EFFECT) ? "a note effect: the Plugin device has no note road for it yet" : "not an audio effect or an instrument";
+}
+
+/// THE FILE A PLUGIN PATH LOADS: a bundle's executable, for every format (a .vst3 bundle's is found by its own layout).
+std::string moduleFileOf(const std::string& path) {
+#if defined(FEATHERS_HOST_VST3)
+	if (lowerExt(path) == ".vst3") {
+		const std::string binary = Vst3Library::binaryOf(path);
+		return binary.empty() ? path : binary;
+	}
+#endif
+	return resolveModuleFile(path);
+}
+
+/// A FILE REPLACED UNDER AN IMAGE THIS PROCESS STILL HOLDS: it cannot be read now, and is read at the next start.
+bool imageIsStale(const std::string& path) {
+#if defined(FEATHERS_HOST_VST3)
+	if (lowerExt(path) == ".vst3") {
+		return Vst3Library::heldImageIsStale(path);
+	}
+#endif
+	return Module::heldImageIsStale(path);
 }
 
 int64_t mtimeOf(const fs::path& p) {
@@ -277,6 +309,11 @@ DirectoryPaths defaultPaths() {
 		p.blocklistFile = config / "plugin-blocklist.txt";
 	}
 	p.searchPaths = clapSearchPaths();
+#if defined(FEATHERS_HOST_VST3)
+	for (fs::path& v : vst3SearchPaths()) {
+		p.searchPaths.push_back(std::move(v));
+	}
+#endif
 	return p;
 }
 
@@ -285,7 +322,32 @@ DirectoryPaths defaultPaths() {
 //------------------------------------------------------------------------------------------------//
 
 PluginDirectory::PluginDirectory(DirectoryPaths paths, std::unique_ptr<FileScanner> scanner)
-    : paths_(std::move(paths)), scanner_(std::move(scanner)) {}
+    : paths_(std::move(paths)), scanner_(std::move(scanner)) {
+#if defined(FEATHERS_HOST_VST3)
+	otherScanners_.emplace_back(".vst3", makeVst3Scanner());
+#endif
+}
+
+void PluginDirectory::setScannerFor(const std::string& extension, std::unique_ptr<FileScanner> scanner) {
+	std::lock_guard lock(mutex_);
+	for (auto& [ext, s] : otherScanners_) {
+		if (ext == extension) {
+			s = std::move(scanner);
+			return;
+		}
+	}
+	otherScanners_.emplace_back(extension, std::move(scanner));
+}
+
+FileScanner& PluginDirectory::scannerFor(const std::string& path) {
+	const std::string ext = lowerExt(path);
+	for (auto& [e, s] : otherScanners_) {
+		if (e == ext && s != nullptr) {
+			return *s;
+		}
+	}
+	return *scanner_;
+}
 
 PluginDirectory::~PluginDirectory() {
 	// NO PLUGIN CODE RUNS FROM A DESTRUCTOR: the scan thread is told to stop and its pending hand-off is refused.
@@ -326,8 +388,8 @@ void PluginDirectory::load() {
 				p.vendor = f[3];
 				p.version = f[4];
 				p.features = split(f[5], ',');
-				classify(p); // from the features, not from what an older build wrote in columns 6 and 7
 				p.path = files_.back().path;
+				classify(p); // from the features, not from what an older build wrote in columns 6 and 7; and the format from the path
 				files_.back().plugins.push_back(std::move(p));
 			}
 		}
@@ -497,6 +559,9 @@ void PluginDirectory::scan(bool force) {
 	}
 	for (const fs::path& root : roots) {
 		collect(root, &files);
+#if defined(FEATHERS_HOST_VST3)
+		collectVst3(root, &files);
+#endif
 	}
 	// PROGRESS: the files found are the total; each one looked at (read, cached, blocklisted or skipped) counts, and the flag drops however the scan ends.
 	struct Running {
@@ -520,7 +585,7 @@ void PluginDirectory::scan(bool force) {
 		}
 		std::error_code ec;
 		// A BUNDLE'S SIZE AND MTIME ARE ITS EXECUTABLE'S (a directory's own change when nothing in the plugin did).
-		const fs::path target = pathOfUtf8(resolveModuleFile(path));
+		const fs::path target = pathOfUtf8(moduleFileOf(path));
 		const uint64_t size = fs::file_size(target, ec);
 		const int64_t mtime = mtimeOf(target);
 		FileEntry reuse;
@@ -557,7 +622,7 @@ void PluginDirectory::scan(bool force) {
 		}
 		// A FILE REPLACED UNDER AN IMAGE THIS PROCESS STILL HOLDS CANNOT BE READ NOW (`Module::heldImageIsStale`): what was read from that image stays, under its old size and
 		// time, so the next start reads the new file.
-		if (Module::heldImageIsStale(path)) {
+		if (imageIsStale(path)) {
 			const std::lock_guard lock(mutex_);
 			const auto before = std::find_if(files_.begin(), files_.end(), [&path](const FileEntry& e) { return e.path == path; });
 			if (before != files_.end()) {
@@ -645,9 +710,9 @@ void PluginDirectory::openGuarded(const std::string& path, std::vector<PluginInf
 	if (!paths_.sentinelFile.empty()) {
 		std::error_code mk;
 		fs::create_directories(paths_.sentinelFile.parent_path(), mk);
-		std::ofstream(paths_.sentinelFile, std::ios::trunc) << clean(path) << '\t' << mtimeOf(pathOfUtf8(resolveModuleFile(path))) << '\t' << kScanGeneration << '\n';
+		std::ofstream(paths_.sentinelFile, std::ios::trunc) << clean(path) << '\t' << mtimeOf(pathOfUtf8(moduleFileOf(path))) << '\t' << kScanGeneration << '\n';
 	}
-	(void)scanner_->scan(path, out, error);
+	(void)scannerFor(path).scan(path, out, error);
 	if (!paths_.sentinelFile.empty()) {
 		std::error_code rm;
 		fs::remove(paths_.sentinelFile, rm);
@@ -743,7 +808,7 @@ std::vector<PluginInfo> PluginDirectory::everything() const {
 	return all;
 }
 
-std::vector<std::string> PluginDirectory::filesOffering(const std::string& id) const {
+std::vector<std::string> PluginDirectory::filesOffering(const std::string& format, const std::string& id) const {
 	std::lock_guard lock(mutex_);
 	std::vector<std::pair<size_t, std::string>> order;
 	const size_t none = rootsLocked().size();
@@ -756,7 +821,7 @@ std::vector<std::string> PluginDirectory::filesOffering(const std::string& id) c
 			continue;
 		}
 		for (const PluginInfo& p : e.plugins) {
-			if (p.id == id && p.supported) {
+			if (p.id == id && p.format == format && p.supported) {
 				order.emplace_back(rootIndexOf(e.path), e.path);
 			}
 		}
@@ -767,6 +832,17 @@ std::vector<std::string> PluginDirectory::filesOffering(const std::string& id) c
 		out.push_back(std::move(path));
 	}
 	return out;
+}
+
+bool formatHostable(const std::string& format) noexcept {
+	if (format == "clap") {
+		return true;
+	}
+#if defined(FEATHERS_HOST_VST3)
+	return format == "vst3";
+#else
+	return false;
+#endif
 }
 
 bool PluginInfo::needsNotes() const {
@@ -783,16 +859,16 @@ std::vector<PluginInfo> PluginDirectory::offered(bool notes) const {
 	}
 	// ONE ROW PER ID, from the file the loading rule picks first (so what a menu names is what a pick will load).
 	std::sort(out.begin(), out.end(), [this](const PluginInfo& a, const PluginInfo& b) {
-		if (a.id != b.id) {
+		if (a.id != b.id || a.format != b.format) {
 			return a.name != b.name ? a.name < b.name : (a.vendor != b.vendor ? a.vendor < b.vendor : a.id < b.id);
 		}
-		const std::vector<std::string> order = filesOffering(a.id);
+		const std::vector<std::string> order = filesOffering(a.format, a.id);
 		const auto rank = [&](const std::string& path) { return std::find(order.begin(), order.end(), path) - order.begin(); };
 		return rank(a.path) < rank(b.path);
 	});
 	std::vector<PluginInfo> unique;
 	for (PluginInfo& p : out) {
-		if (unique.empty() || unique.back().id != p.id) {
+		if (unique.empty() || unique.back().id != p.id || unique.back().format != p.format) {
 			unique.push_back(std::move(p));
 		}
 	}

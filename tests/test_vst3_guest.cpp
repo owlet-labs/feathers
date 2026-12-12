@@ -19,6 +19,7 @@
 #include "doctest.h"
 
 #include "hosting/mpsc_ring.h"
+#include "hosting/plugin_directory.h"
 #include "hosting/vst3_guest.h"
 #include "hosting/vst3_module.h"
 #include "hosting/vst3_scanner.h"
@@ -30,6 +31,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <new>
 #include <string>
 #include <thread>
@@ -827,3 +829,157 @@ TEST_CASE("the VST3 search paths end with the entries of VST3_PATH") {
 	CHECK(vst3SearchPaths().size() == p.size() - 2);
 }
 #endif
+
+// THE DIRECTORY WITH A SECOND FORMAT: a .vst3 bundle in a search path is found, read by the VST3 scanner, cached, offered and opened by its format and id; the CLAP road is as it was.
+namespace {
+namespace fs = std::filesystem;
+
+struct DirRig {
+	fs::path root;
+	DirectoryPaths paths;
+	DirRig(const char* name) {
+		root = fs::temp_directory_path() / name;
+		fs::remove_all(root);
+		fs::create_directories(root / "plugins" / "vendor");
+		paths.cacheFile = root / "cache" / "scan.cache";
+		paths.blocklistFile = root / "cache" / "block.txt";
+		paths.sentinelFile = root / "cache" / "scan.sentinel";
+		paths.searchPaths = {root / "plugins"};
+	}
+	~DirRig() { fs::remove_all(root); }
+	std::string installProbe(const char* source = FEATHERS_VST3_PROBE_PATH) {
+		const fs::path to = root / "plugins" / "vendor" / fs::path(source).filename();
+		fs::copy(source, to, fs::copy_options::recursive);
+		return to.string();
+	}
+};
+
+class FakeClapScanner final : public FileScanner {
+public:
+	bool scan(const std::string& path, std::vector<PluginInfo>* out, std::string*) override {
+		PluginInfo p;
+		p.id = "fake.clap.id";
+		p.name = "Fake";
+		p.features = {"audio-effect"};
+		p.path = path;
+		out->push_back(p);
+		return true;
+	}
+};
+} // namespace
+
+TEST_CASE("a .vst3 bundle in a search path is scanned, offered under its format, found by format and id, and read back from the cache without being opened again") {
+	DirRig rig("feathers_vst3_dir_a");
+	const std::string bundle = rig.installProbe();
+	std::string id;
+	{
+		PluginDirectory d(rig.paths, std::make_unique<FakeClapScanner>());
+		d.scan();
+		const auto all = d.everything();
+		REQUIRE(all.size() == 1);
+		id = all[0].id;
+		CHECK(all[0].format == "vst3");
+		CHECK(all[0].supported);
+		CHECK(all[0].path == bundle);
+		CHECK(d.filesOffering("vst3", id) == std::vector<std::string> {bundle});
+		CHECK(d.filesOffering("clap", id).empty()); // an id belongs to its format
+		CHECK(d.filesOffering(id).empty());          // and the one-argument form is CLAP's
+		REQUIRE(d.offered(false).size() == 1);
+		CHECK(d.offered(false)[0].format == "vst3");
+		CHECK(d.filesReadForTest() == 1);
+	}
+	PluginDirectory later(rig.paths, std::make_unique<FakeClapScanner>());
+	later.load();
+	REQUIRE(later.everything().size() == 1);
+	CHECK(later.everything()[0].format == "vst3");
+	CHECK(later.filesOffering("vst3", id) == std::vector<std::string> {bundle});
+	later.scan();
+	CHECK(later.filesReadForTest() == 0); // unchanged, so not opened again
+}
+
+TEST_CASE("a CLAP file beside a .vst3 bundle keeps its format and its scanner, and the two do not mix") {
+	DirRig rig("feathers_vst3_dir_b");
+	rig.installProbe();
+	std::ofstream(rig.root / "plugins" / "x.clap") << "not a plugin, the fake scanner does not open it";
+	PluginDirectory d(rig.paths, std::make_unique<FakeClapScanner>());
+	d.scan();
+	const auto all = d.everything();
+	REQUIRE(all.size() == 2);
+	size_t clap = 0, vst3 = 0;
+	for (const PluginInfo& p : all) {
+		clap += p.format == "clap" ? 1 : 0;
+		vst3 += p.format == "vst3" ? 1 : 0;
+	}
+	CHECK(clap == 1);
+	CHECK(vst3 == 1);
+	CHECK(d.filesOffering("clap", "fake.clap.id").size() == 1);
+	CHECK(d.filesOffering("vst3", "fake.clap.id").empty());
+	// A CLAP cache line from before a second format existed (no format anywhere) is read as CLAP.
+	PluginDirectory later(rig.paths, std::make_unique<FakeClapScanner>());
+	later.load();
+	size_t claps = 0;
+	for (const PluginInfo& p : later.everything()) {
+		claps += p.format == "clap" ? 1 : 0;
+	}
+	CHECK(claps == 1);
+}
+
+TEST_CASE("a plugin file is opened by its extension, and a file that does not hold the id is a failure") {
+	DirRig rig("feathers_vst3_dir_c");
+	const std::string bundle = rig.installProbe();
+	std::vector<PluginInfo> found;
+	std::string err;
+	REQUIRE(makeVst3Scanner()->scan(bundle, &found, &err));
+	REQUIRE(found.size() == 1);
+	OpenResult r = openHostedPlugin(bundle, found[0].id, HostRoads {});
+	REQUIRE(r.plugin != nullptr);
+	CHECK(r.plugin->format() == "vst3");
+	CHECK(r.plugin->pluginId() == found[0].id);
+	CHECK(r.plugin->path() == bundle);
+	OpenResult wrong = openHostedPlugin(bundle, "00000000000000000000000000000000", HostRoads {});
+	CHECK(wrong.plugin == nullptr);
+	CHECK(!wrong.error.empty());
+	CHECK(formatHostable("clap"));
+	CHECK(formatHostable("vst3"));
+	CHECK(!formatHostable("au"));
+}
+
+TEST_CASE("a bundle changed after this process loaded it is reported stale, and one it never loaded is not") {
+	DirRig rig("feathers_vst3_dir_d");
+	const std::string bundle = rig.installProbe();
+	CHECK(!Vst3Library::heldImageIsStale(bundle)); // never loaded
+	std::vector<PluginInfo> found;
+	std::string err;
+	REQUIRE(makeVst3Scanner()->scan(bundle, &found, &err));
+	CHECK(!Vst3Library::heldImageIsStale(bundle));
+	const fs::path binary = Vst3Library::binaryOf(bundle);
+	REQUIRE(!binary.empty());
+	fs::last_write_time(binary, fs::last_write_time(binary) + std::chrono::hours(1));
+	CHECK(Vst3Library::heldImageIsStale(bundle));
+}
+
+TEST_CASE("a value the host gave the processor is the controller's value too, read back without waiting for the main thread's beat") {
+	for (const char* path : {FEATHERS_VST3_PROBE_PATH, FEATHERS_VST3_SINGLE_PATH}) {
+		auto g = openAt(path);
+		REQUIRE(g->activate(48000.0, 256));
+		Block b;
+		double v = 0.0;
+		REQUIRE(g->paramValue(kGain, &v));
+		CHECK(v == doctest::Approx(0.5));
+		g->queueParamValue(kGain, 0.125);
+		REQUIRE(b.run(*g));
+		REQUIRE(g->paramValue(kGain, &v));
+		CHECK(v == doctest::Approx(0.125).epsilon(1e-12)); // the controller followed what the processor was given
+		g->queueParamValue(kGain, 0.75);
+		REQUIRE(b.run(*g));
+		g->onMainThread(); // and the beat's own visit finds nothing left to do
+		REQUIRE(g->paramValue(kGain, &v));
+		CHECK(v == doctest::Approx(0.75).epsilon(1e-12));
+		std::vector<uint8_t> body;
+		REQUIRE(g->saveState(body));
+		auto h = openAt(path);
+		REQUIRE(h->loadState(body.data(), body.size()));
+		REQUIRE(h->paramValue(kGain, &v));
+		CHECK(v == doctest::Approx(0.75).epsilon(1e-12));
+	}
+}

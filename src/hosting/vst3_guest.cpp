@@ -302,6 +302,16 @@ struct Vst3Guest::Impl {
 	std::vector<float> inL, inR, outL, outR;
 	std::array<std::pair<uint32_t, double>, kQueueCapacity> pending {};
 	size_t pendingCount = 0;
+	// THE CONTROLLER IS KEPT IN STEP WITH WHAT THE PROCESSOR IS GIVEN (a VST3 host's duty: the plugin's editor, its value text and a read of its value all come from the controller). The audio thread only
+	// notes each value it handed over; the message thread applies them to the controller (a controller's calls are not for the audio thread), when it is asked, and before any read of a value.
+	MpscRing<Edit, kEditRing> mirror;
+	std::atomic<bool> mirrorAsked {false};
+	void drainMirror() {
+		mirrorAsked.store(false);
+		for (Edit e; mirror.pop(e);) {
+			controller->setParamNormalized(e.id, e.value);
+		}
+	}
 	// RAMPS: with rampPoints > 1 a value queued for an id the processor already has arrives as that many points across the block (linear steps to the new value, the last one at 1 - 1/N of the block)
 	int rampPoints = 1;
 	std::array<std::pair<uint32_t, double>, kQueueCapacity> lastValue {};
@@ -645,6 +655,7 @@ const std::string& Vst3Guest::displayName() const { return d_->name; }
 // STATE: two parts, the processor's then the controller's, each length-prefixed (u32 little-endian) behind a four-byte tag. On load the processor's part also goes to the controller (`setComponentState`).
 bool Vst3Guest::saveState(std::vector<uint8_t>& out) {
 	Impl& d = *d_;
+	d.drainMirror(); // the controller half of the state is what the processor was given
 	MemoryStream comp, ctrl;
 	if (d.component->getState(&comp) != kResultTrue) {
 		return false;
@@ -730,6 +741,7 @@ bool Vst3Guest::paramValue(uint32_t id, double* out) {
 	if (d_->indexOfId.find(id) == d_->indexOfId.end()) {
 		return false;
 	}
+	d_->drainMirror();
 	*out = d_->controller->getParamNormalized(id);
 	return true;
 }
@@ -804,7 +816,7 @@ bool Vst3Guest::guiRescale(double, uint32_t*, uint32_t*) { return false; }
 void Vst3Guest::guiShow() {}
 void Vst3Guest::guiHide() {}
 void Vst3Guest::guiClose() {}
-void Vst3Guest::onMainThread() {}
+void Vst3Guest::onMainThread() { d_->drainMirror(); }
 void Vst3Guest::onTimer(uint32_t) {}
 void Vst3Guest::onFd(int, uint32_t) {}
 
@@ -847,6 +859,9 @@ bool Vst3Guest::Impl::runBlock(float* left, float* right, int frames) {
 	for (size_t i = 0; i < pendingCount; ++i) {
 		const uint32_t pid = pending[i].first;
 		const double to = std::clamp(pending[i].second, 0.0, 1.0);
+		if (mirror.push(Edit {Edit::Perform, pid, to}) && !mirrorAsked.exchange(true) && roads.requestMainThread != nullptr) {
+			roads.requestMainThread(roads.ctx);
+		}
 		// THE LAST VALUE THE PROCESSOR WAS GIVEN for this id, so a change can be a ramp of points across the block instead of one step at its start
 		size_t at = 0;
 		while (at < lastCount && lastValue[at].first != pid) {

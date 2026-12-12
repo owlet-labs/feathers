@@ -19,6 +19,7 @@
 #include "doctest.h"
 
 #include "hosting/mpsc_ring.h"
+#include "hosting/plugin_directory.h"
 #include "hosting/vst3_guest.h"
 #include "hosting/vst3_module.h"
 #include "hosting/vst3_scanner.h"
@@ -30,9 +31,11 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <new>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 // THE VST3 GUEST (the spike's cases): a VST3 built from the SDK's own classes (tests/fixtures/vst3_probe) opened behind the HostedPlugin seam, and what the seam asks of a backend proved by VALUE against the plugin's
@@ -803,7 +806,7 @@ TEST_CASE("collecting VST3 files finds each bundle once, in order, and skips a f
 	const fs::path probes = fs::path(FEATHERS_VST3_PROBE_PATH).parent_path();
 	std::vector<fs::path> found;
 	collectVst3(probes, &found);
-	REQUIRE(found.size() == 3);
+	REQUIRE(found.size() == 4); // the effect, its mono and single-component variants, and the instrument
 	CHECK(std::is_sorted(found.begin(), found.end(), [](const fs::path& a, const fs::path& b) { return a.string() < b.string(); }));
 	for (const fs::path& f : found) {
 		CHECK(f.extension() == ".vst3");
@@ -827,3 +830,513 @@ TEST_CASE("the VST3 search paths end with the entries of VST3_PATH") {
 	CHECK(vst3SearchPaths().size() == p.size() - 2);
 }
 #endif
+
+// THE DIRECTORY WITH A SECOND FORMAT: a .vst3 bundle in a search path is found, read by the VST3 scanner, cached, offered and opened by its format and id; the CLAP road is as it was.
+namespace {
+namespace fs = std::filesystem;
+
+struct DirRig {
+	fs::path root;
+	DirectoryPaths paths;
+	DirRig(const char* name) {
+		root = fs::temp_directory_path() / name;
+		fs::remove_all(root);
+		fs::create_directories(root / "plugins" / "vendor");
+		paths.cacheFile = root / "cache" / "scan.cache";
+		paths.blocklistFile = root / "cache" / "block.txt";
+		paths.sentinelFile = root / "cache" / "scan.sentinel";
+		paths.searchPaths = {root / "plugins"};
+	}
+	~DirRig() { fs::remove_all(root); }
+	std::string installProbe(const char* source = FEATHERS_VST3_PROBE_PATH) {
+		const fs::path to = root / "plugins" / "vendor" / fs::path(source).filename();
+		fs::copy(source, to, fs::copy_options::recursive);
+		return to.string();
+	}
+};
+
+class FakeClapScanner final : public FileScanner {
+public:
+	bool scan(const std::string& path, std::vector<PluginInfo>* out, std::string*) override {
+		PluginInfo p;
+		p.id = "fake.clap.id";
+		p.name = "Fake";
+		p.features = {"audio-effect"};
+		p.path = path;
+		out->push_back(p);
+		return true;
+	}
+};
+} // namespace
+
+TEST_CASE("a .vst3 bundle in a search path is scanned, offered under its format, found by format and id, and read back from the cache without being opened again") {
+	DirRig rig("feathers_vst3_dir_a");
+	const std::string bundle = rig.installProbe();
+	std::string id;
+	{
+		PluginDirectory d(rig.paths, std::make_unique<FakeClapScanner>());
+		d.scan();
+		const auto all = d.everything();
+		REQUIRE(all.size() == 1);
+		id = all[0].id;
+		CHECK(all[0].format == "vst3");
+		CHECK(all[0].supported);
+		CHECK(all[0].path == bundle);
+		CHECK(d.filesOffering("vst3", id) == std::vector<std::string> {bundle});
+		CHECK(d.filesOffering("clap", id).empty()); // an id belongs to its format
+		CHECK(d.filesOffering(id).empty());          // and the one-argument form is CLAP's
+		REQUIRE(d.offered(false).size() == 1);
+		CHECK(d.offered(false)[0].format == "vst3");
+		CHECK(d.filesReadForTest() == 1);
+	}
+	PluginDirectory later(rig.paths, std::make_unique<FakeClapScanner>());
+	later.load();
+	REQUIRE(later.everything().size() == 1);
+	CHECK(later.everything()[0].format == "vst3");
+	CHECK(later.filesOffering("vst3", id) == std::vector<std::string> {bundle});
+	later.scan();
+	CHECK(later.filesReadForTest() == 0); // unchanged, so not opened again
+}
+
+TEST_CASE("a CLAP file beside a .vst3 bundle keeps its format and its scanner, and the two do not mix") {
+	DirRig rig("feathers_vst3_dir_b");
+	rig.installProbe();
+	std::ofstream(rig.root / "plugins" / "x.clap") << "not a plugin, the fake scanner does not open it";
+	PluginDirectory d(rig.paths, std::make_unique<FakeClapScanner>());
+	d.scan();
+	const auto all = d.everything();
+	REQUIRE(all.size() == 2);
+	size_t clap = 0, vst3 = 0;
+	for (const PluginInfo& p : all) {
+		clap += p.format == "clap" ? 1 : 0;
+		vst3 += p.format == "vst3" ? 1 : 0;
+	}
+	CHECK(clap == 1);
+	CHECK(vst3 == 1);
+	CHECK(d.filesOffering("clap", "fake.clap.id").size() == 1);
+	CHECK(d.filesOffering("vst3", "fake.clap.id").empty());
+	// A CLAP cache line from before a second format existed (no format anywhere) is read as CLAP.
+	PluginDirectory later(rig.paths, std::make_unique<FakeClapScanner>());
+	later.load();
+	size_t claps = 0;
+	for (const PluginInfo& p : later.everything()) {
+		claps += p.format == "clap" ? 1 : 0;
+	}
+	CHECK(claps == 1);
+}
+
+TEST_CASE("a plugin file is opened by its extension, and a file that does not hold the id is a failure") {
+	DirRig rig("feathers_vst3_dir_c");
+	const std::string bundle = rig.installProbe();
+	std::vector<PluginInfo> found;
+	std::string err;
+	REQUIRE(makeVst3Scanner()->scan(bundle, &found, &err));
+	REQUIRE(found.size() == 1);
+	OpenResult r = openHostedPlugin(bundle, found[0].id, HostRoads {});
+	REQUIRE(r.plugin != nullptr);
+	CHECK(r.plugin->format() == "vst3");
+	CHECK(r.plugin->pluginId() == found[0].id);
+	CHECK(r.plugin->path() == bundle);
+	OpenResult wrong = openHostedPlugin(bundle, "00000000000000000000000000000000", HostRoads {});
+	CHECK(wrong.plugin == nullptr);
+	CHECK(!wrong.error.empty());
+	CHECK(formatHostable("clap"));
+	CHECK(formatHostable("vst3"));
+	CHECK(!formatHostable("au"));
+}
+
+TEST_CASE("a bundle changed after this process loaded it is reported stale, and one it never loaded is not") {
+	DirRig rig("feathers_vst3_dir_d");
+	const std::string bundle = rig.installProbe();
+	CHECK(!Vst3Library::heldImageIsStale(bundle)); // never loaded
+	std::vector<PluginInfo> found;
+	std::string err;
+	REQUIRE(makeVst3Scanner()->scan(bundle, &found, &err));
+	CHECK(!Vst3Library::heldImageIsStale(bundle));
+	const fs::path binary = Vst3Library::binaryOf(bundle);
+	REQUIRE(!binary.empty());
+	fs::last_write_time(binary, fs::last_write_time(binary) + std::chrono::hours(1));
+	CHECK(Vst3Library::heldImageIsStale(bundle));
+}
+
+TEST_CASE("a value the host gave the processor is the controller's value too, read back without waiting for the main thread's beat") {
+	for (const char* path : {FEATHERS_VST3_PROBE_PATH, FEATHERS_VST3_SINGLE_PATH}) {
+		auto g = openAt(path);
+		REQUIRE(g->activate(48000.0, 256));
+		Block b;
+		double v = 0.0;
+		REQUIRE(g->paramValue(kGain, &v));
+		CHECK(v == doctest::Approx(0.5));
+		g->queueParamValue(kGain, 0.125);
+		REQUIRE(b.run(*g));
+		REQUIRE(g->paramValue(kGain, &v));
+		CHECK(v == doctest::Approx(0.125).epsilon(1e-12)); // the controller followed what the processor was given
+		g->queueParamValue(kGain, 0.75);
+		REQUIRE(b.run(*g));
+		g->onMainThread(); // and the beat's own visit finds nothing left to do
+		REQUIRE(g->paramValue(kGain, &v));
+		CHECK(v == doctest::Approx(0.75).epsilon(1e-12));
+		std::vector<uint8_t> body;
+		REQUIRE(g->saveState(body));
+		auto h = openAt(path);
+		REQUIRE(h->loadState(body.data(), body.size()));
+		REQUIRE(h->paramValue(kGain, &v));
+		CHECK(v == doctest::Approx(0.75).epsilon(1e-12));
+	}
+}
+
+// WHAT THE DIRECTORY OWES A SECOND FORMAT (the review of its owner): a strict weak order over many rows, a cache read by a build that hosts less, old rows by extension, a bundle not walked into, and counts.
+namespace {
+class ManyScanner final : public FileScanner {
+public:
+	explicit ManyScanner(int n) : n_(n) {}
+	bool scan(const std::string& path, std::vector<PluginInfo>* out, std::string*) override {
+		for (int i = 0; i < n_; ++i) {
+			PluginInfo p;
+			p.id = "id" + std::string(i < 10 ? "0" : "") + std::to_string(i);
+			p.name = "Name" + std::to_string(i % 5); // ties across ids and formats
+			p.vendor = i % 2 == 0 ? "Even" : "Odd";
+			p.features = {"audio-effect"};
+			p.path = path;
+			out->push_back(p);
+		}
+		return true;
+	}
+
+private:
+	int n_;
+};
+
+struct HostableAgain {
+	~HostableAgain() { setVst3HostableForTest(true); }
+};
+} // namespace
+
+TEST_CASE("the offer over many rows with the same ids in both formats is in a strict weak order: name, vendor, id, format") {
+	DirRig rig("feathers_vst3_dir_e");
+	rig.installProbe();
+	std::ofstream(rig.root / "plugins" / "x.clap") << "x";
+	PluginDirectory d(rig.paths, std::make_unique<ManyScanner>(20));
+	REQUIRE(d.setScannerFor(".vst3", std::make_unique<ManyScanner>(20)));
+	d.scan();
+	const auto offered = d.offered(false);
+	REQUIRE(offered.size() == 40);
+	CHECK(std::is_sorted(offered.begin(), offered.end(), [](const PluginInfo& a, const PluginInfo& b) {
+		return std::tie(a.name, a.vendor, a.id, a.format) < std::tie(b.name, b.vendor, b.id, b.format);
+	}));
+	size_t clap = 0, vst3 = 0;
+	for (const PluginInfo& p : offered) {
+		clap += p.format == "clap" ? 1 : 0;
+		vst3 += p.format == "vst3" ? 1 : 0;
+	}
+	CHECK(clap == 20);
+	CHECK(vst3 == 20);
+	CHECK(d.filesOffering("clap", "id03").size() == 1);
+	CHECK(d.filesOffering("vst3", "id03").size() == 1);
+}
+
+TEST_CASE("rows written before there was a format are read by their extension, and a build that cannot host VST3 does not offer what it cannot open") {
+	DirRig rig("feathers_vst3_dir_f");
+	fs::create_directories(rig.paths.cacheFile.parent_path());
+	const std::string a = (rig.root / "plugins" / "a.clap").string();
+	const std::string b = (rig.root / "plugins" / "b.vst3").string();
+	{
+		std::ofstream out(rig.paths.cacheFile);
+		out << "file\t" << a << "\t1\t1\t\n" << "plugin\tid.a\tA\tV\t1\taudio-effect\t1\t\t-\n";
+		out << "file\t" << b << "\t1\t1\t\n" << "plugin\t0123456789ABCDEF0123456789ABCDEF\tB\tV\t1\taudio-effect\t1\t\t-\n";
+	}
+	const HostableAgain restore;
+	{
+		PluginDirectory d(rig.paths, std::make_unique<FakeClapScanner>());
+		d.load();
+		const auto all = d.everything();
+		REQUIRE(all.size() == 2);
+		CHECK(all[0].format == "clap");
+		CHECK(all[1].format == "vst3");
+		CHECK(all[0].supported);
+		CHECK(all[1].supported);
+		CHECK(d.offered(false).size() == 2);
+	}
+	setVst3HostableForTest(false);
+	PluginDirectory d(rig.paths, std::make_unique<FakeClapScanner>());
+	d.load();
+	const auto all = d.everything();
+	REQUIRE(all.size() == 2);
+	CHECK(all[0].supported);
+	CHECK(!all[1].supported);
+	CHECK(all[1].note == "a plugin format this build cannot host");
+	CHECK(d.offered(false).size() == 1);
+	CHECK(d.offered(false)[0].format == "clap");
+	CHECK(d.filesOffering("vst3", "0123456789ABCDEF0123456789ABCDEF").empty());
+}
+
+TEST_CASE("a folder's CLAP scan does not walk into a .vst3 bundle, and counts say what a first and a second scan opened and kept") {
+	DirRig rig("feathers_vst3_dir_g");
+	const std::string bundle = rig.installProbe();
+	std::ofstream(fs::path(bundle) / "Contents" / "inner.clap") << "inside a bundle: not a plugin of the folder";
+	std::ofstream(rig.root / "plugins" / "a.clap") << "a";
+	std::ofstream(rig.root / "plugins" / "b.clap") << "b";
+	PluginDirectory d(rig.paths, std::make_unique<FakeClapScanner>());
+	d.scan();
+	// FIRST SCAN: three files seen (a.clap, b.clap, the bundle; not inner.clap), all opened, none from the cache.
+	CHECK(d.scanProgress().total == 3);
+	CHECK(d.scanProgress().done == 3);
+	CHECK(d.filesReadForTest() == 3);
+	// SECOND SCAN: the same three seen, none opened, all from the cache.
+	d.scan();
+	CHECK(d.scanProgress().total == 3);
+	CHECK(d.filesReadForTest() == 3);
+	// ONE FILE CHANGED: it alone is opened again.
+	std::ofstream(rig.root / "plugins" / "b.clap") << "bigger now";
+	d.scan();
+	CHECK(d.scanProgress().total == 3);
+	CHECK(d.filesReadForTest() == 4);
+}
+
+// ---- NOTES: an instrument with no audio input and an event input bus (tests/fixtures/vst3_probe/instrument.cpp)
+namespace {
+struct NoteReport {
+	uint32_t blocks, ons, offs, exprs, unsorted;
+	int32_t numInputs, numSamples, held;
+	int32_t lastOnPitch, lastOnChannel, lastOnNoteId, lastOnOffset;
+	float lastOnVelocity;
+	int32_t lastOffPitch, lastOffChannel, lastOffNoteId, lastOffOffset;
+	int32_t lastExprType, lastExprNoteId;
+	double lastExprValue;
+	int32_t maxOffset;
+	int32_t eventsInBlock;
+};
+NoteReport reportOfInstrument() {
+	NoteReport r {};
+	hookAt<void (*)(NoteReport*)>(FEATHERS_VST3_INSTRUMENT_PATH, "vst3_probe_note_report")(&r);
+	return r;
+}
+void resetInstrumentReport() { hookAt<void (*)()>(FEATHERS_VST3_INSTRUMENT_PATH, "vst3_probe_note_reset")(); }
+
+HostedPlugin::HostNote on(int key, double velocity, uint32_t offset = 0, int id = -1, int channel = 0) {
+	HostedPlugin::HostNote n;
+	n.kind = HostedPlugin::HostNote::Kind::On;
+	n.key = static_cast<int16_t>(key);
+	n.velocity = velocity;
+	n.offset = offset;
+	n.noteId = id;
+	n.channel = static_cast<int16_t>(channel);
+	return n;
+}
+HostedPlugin::HostNote off(int key, uint32_t offset = 0, int id = -1, int channel = 0, HostedPlugin::HostNote::Kind kind = HostedPlugin::HostNote::Kind::Off) {
+	HostedPlugin::HostNote n = on(key, 0.0, offset, id, channel);
+	n.kind = kind;
+	return n;
+}
+
+struct Inst {
+	std::unique_ptr<Vst3Guest> g;
+	std::vector<float> l, r;
+	explicit Inst(int maxFrames = 256, int frames = 256) : l(static_cast<size_t>(frames)), r(static_cast<size_t>(frames)) {
+		resetInstrumentReport();
+		g = openAt(FEATHERS_VST3_INSTRUMENT_PATH);
+		REQUIRE(g->activate(48000.0, maxFrames));
+	}
+	bool run() {
+		std::fill(l.begin(), l.end(), 0.0f);
+		std::fill(r.begin(), r.end(), 0.0f);
+		return g->processStereo(l.data(), r.data(), static_cast<int>(l.size()));
+	}
+};
+} // namespace
+
+TEST_CASE("a VST3 instrument says so, has no audio input, and takes notes once active") {
+	auto g = openAt(FEATHERS_VST3_INSTRUMENT_PATH);
+	CHECK(g->isInstrumentClass());
+	CHECK(!g->hasAudioInput());
+	CHECK(!g->takesNotes()); // known after activate
+	REQUIRE(g->activate(48000.0, 256));
+	CHECK(g->takesNotes());
+	CHECK(g->channels(true) == 0);
+	CHECK(g->channels(false) == 2);
+	g->deactivate();
+	CHECK(!g->takesNotes());
+	// an effect is none of that
+	auto fx = open();
+	CHECK(!fx->isInstrumentClass());
+	CHECK(fx->hasAudioInput());
+	REQUIRE(fx->activate(48000.0, 256));
+	CHECK(!fx->takesNotes());
+	CHECK(!fx->queueNote(on(60, 1.0)));
+}
+
+TEST_CASE("a note starts and ends at the sample offset it was queued at, with its channel, key, id and velocity") {
+	Inst i;
+	REQUIRE(i.g->queueNote(on(60, 0.5, 100, 7, 3)));
+	REQUIRE(i.run());
+	NoteReport r = reportOfInstrument();
+	CHECK(r.ons == 1);
+	CHECK(r.lastOnPitch == 60);
+	CHECK(r.lastOnChannel == 3);
+	CHECK(r.lastOnNoteId == 7);
+	CHECK(r.lastOnOffset == 100);
+	CHECK(r.lastOnVelocity == doctest::Approx(0.5f));
+	CHECK(r.numInputs == 0); // the plugin said it has no audio input: it is handed none
+	CHECK(r.eventsInBlock == 1);
+	CHECK(i.g->eventsInLastBlock() >= 1);
+	for (int k = 0; k < 256; ++k) {
+		CAPTURE(k);
+		CHECK(i.l[static_cast<size_t>(k)] == (k < 100 ? 0.0f : 0.125f)); // 0.25 x velocity x 2 x Level 0.5
+		CHECK(i.r[static_cast<size_t>(k)] == i.l[static_cast<size_t>(k)]);
+	}
+	CHECK(i.g->heldNotes() == 1);
+	REQUIRE(i.g->queueNote(off(60, 50, 7, 3)));
+	REQUIRE(i.run());
+	r = reportOfInstrument();
+	CHECK(r.offs == 1);
+	CHECK(r.lastOffNoteId == 7);
+	CHECK(r.lastOffPitch == 60);
+	CHECK(r.lastOffChannel == 3);
+	CHECK(r.lastOffOffset == 50);
+	for (int k = 0; k < 256; ++k) {
+		CAPTURE(k);
+		CHECK(i.l[static_cast<size_t>(k)] == (k < 50 ? 0.125f : 0.0f));
+	}
+	CHECK(i.g->heldNotes() == 0);
+	CHECK(i.g->heldNotesShown() == 0);
+	CHECK(r.unsorted == 0);
+}
+
+TEST_CASE("an end that names less than a whole note ends every held note it matches, a choke is an end, and a start with velocity 0 is an end") {
+	Inst i;
+	REQUIRE(i.g->queueNote(on(60, 0.5, 0, 1, 0)));
+	REQUIRE(i.g->queueNote(on(64, 0.5, 0, 2, 0)));
+	REQUIRE(i.g->queueNote(on(67, 0.5, 0, 3, 1)));
+	REQUIRE(i.run());
+	CHECK(i.g->heldNotes() == 3);
+	CHECK(reportOfInstrument().held == 3);
+	// every note on channel 0, any key and id
+	REQUIRE(i.g->queueNote(off(-1, 10, -1, 0)));
+	CHECK(i.g->heldNotes() == 1);
+	REQUIRE(i.run());
+	NoteReport r = reportOfInstrument();
+	CHECK(r.offs == 2);
+	CHECK(r.held == 1);
+	// a choke of what is left, by id
+	REQUIRE(i.g->queueNote(off(-1, 0, 3, -1, HostedPlugin::HostNote::Kind::Choke)));
+	REQUIRE(i.run());
+	CHECK(reportOfInstrument().held == 0);
+	CHECK(i.g->heldNotes() == 0);
+	// a start with velocity 0 ends a note
+	REQUIRE(i.g->queueNote(on(72, 0.5, 0, 9, 0)));
+	REQUIRE(i.g->queueNote(on(72, 0.0, 5, 9, 0)));
+	REQUIRE(i.run());
+	CHECK(reportOfInstrument().held == 0);
+	CHECK(i.g->heldNotes() == 0);
+	CHECK(i.l[255] == 0.0f);
+	CHECK(reportOfInstrument().unsorted == 0);
+}
+
+TEST_CASE("a note expression reaches the plugin as VST3's, by note id, in VST3's range; one the format cannot say is refused") {
+	Inst i;
+	REQUIRE(i.g->queueNote(on(60, 0.5, 0, 5, 0)));
+	HostedPlugin::HostNote tune;
+	tune.kind = HostedPlugin::HostNote::Kind::Expression;
+	tune.noteId = 5;
+	tune.expressionId = 2; // CLAP's tuning, in semitones
+	tune.value = 12.0;
+	tune.offset = 4;
+	REQUIRE(i.g->queueNote(tune));
+	REQUIRE(i.run());
+	NoteReport r = reportOfInstrument();
+	CHECK(r.exprs == 1);
+	CHECK(r.lastExprType == 2);
+	CHECK(r.lastExprNoteId == 5);
+	CHECK(r.lastExprValue == doctest::Approx(12.0 / 240.0 + 0.5).epsilon(1e-12));
+	// no id: found by key and channel among the held
+	HostedPlugin::HostNote pan;
+	pan.kind = HostedPlugin::HostNote::Kind::Expression;
+	pan.noteId = -1;
+	pan.key = 60;
+	pan.channel = 0;
+	pan.expressionId = 1;
+	pan.value = 0.25;
+	REQUIRE(i.g->queueNote(pan));
+	REQUIRE(i.run());
+	r = reportOfInstrument();
+	CHECK(r.lastExprType == 1);
+	CHECK(r.lastExprNoteId == 5);
+	CHECK(r.lastExprValue == 0.25);
+	// CLAP's pressure has no VST3 note expression; and an expression for a note nobody holds has nowhere to go
+	HostedPlugin::HostNote pressure = pan;
+	pressure.expressionId = 6;
+	CHECK(!i.g->queueNote(pressure));
+	HostedPlugin::HostNote stray = pan;
+	stray.key = 99;
+	CHECK(!i.g->queueNote(stray));
+}
+
+TEST_CASE("a long call is cut into blocks and each takes the notes that fall in it, at its own offsets; one queued past the end lands on the last sample") {
+	Inst i(64, 256);
+	REQUIRE(i.g->queueNote(on(60, 0.5, 200, 1, 0)));
+	REQUIRE(i.run());
+	NoteReport r = reportOfInstrument();
+	CHECK(r.blocks == 4);
+	CHECK(r.ons == 1);
+	CHECK(r.lastOnOffset == 200 - 192); // in the fourth block, at 8
+	CHECK(i.l[199] == 0.0f);
+	CHECK(i.l[200] == 0.125f);
+	REQUIRE(i.g->queueNote(on(62, 0.5, 400, 2, 0)));
+	REQUIRE(i.run());
+	r = reportOfInstrument();
+	CHECK(r.ons == 2);
+	CHECK(r.lastOnOffset == 63); // past the call's end: the last sample of its last block
+}
+
+TEST_CASE("releaseNotes ends every note the plugin was told of, and forgets a start that was still waiting") {
+	Inst i;
+	REQUIRE(i.g->queueNote(on(60, 0.5, 0, 1, 0)));
+	REQUIRE(i.g->queueNote(on(64, 0.5, 0, 2, 0)));
+	REQUIRE(i.run());
+	REQUIRE(i.g->queueNote(on(67, 0.5, 0, 3, 0))); // waiting: the plugin has not heard it
+	CHECK(i.g->heldNotes() == 3);
+	i.g->releaseNotes();
+	CHECK(i.g->heldNotes() == 0);
+	CHECK(i.g->heldNotesShown() == 0);
+	REQUIRE(i.run());
+	const NoteReport r = reportOfInstrument();
+	CHECK(r.ons == 2); // the waiting start never reached it
+	CHECK(r.offs == 2); // the two it was told of, ended
+	CHECK(r.held == 0);
+	CHECK(i.l[10] == 0.0f);
+}
+
+TEST_CASE("the note road allocates nothing, and keeps room for ends: starts stop being taken before the list is full, a held note beyond the table is not started") {
+	Inst i;
+	g_news = 0;
+	g_watch = true;
+	for (int k = 0; k < 10; ++k) {
+		(void)i.g->queueNote(on(40 + k, 0.5, static_cast<uint32_t>(k), k, 0));
+	}
+	(void)i.run();
+	for (int k = 0; k < 10; ++k) {
+		(void)i.g->queueNote(off(40 + k, static_cast<uint32_t>(k), k, 0));
+	}
+	(void)i.run();
+	i.g->releaseNotes();
+	g_watch = false;
+	CHECK(g_news.load() == 0);
+	// room: 192 starts are taken (256 less the 64 kept for ends), the next is dropped and counted; an end still fits
+	int taken = 0;
+	for (int k = 0; k < 400; ++k) {
+		taken += i.g->queueNote(on(k % 128, 0.5, 0, 1000 + k, k / 128)) ? 1 : 0;
+	}
+	CHECK(taken <= 128); // the table of held notes is the limit here: 128
+	CHECK(i.g->heldNotes() == 128);
+	CHECK(i.g->notesDropped() > 0);
+	CHECK(i.g->queueNote(off(0, 0, 1000, 0)));
+	// THE LIST'S OWN ROOM: the same note started again and again is one held note but a queued event each time; 192 are taken (256 less the 64 an end can always use), the rest dropped and counted, and an end still fits
+	Inst j;
+	int starts = 0;
+	for (int k = 0; k < 300; ++k) {
+		starts += j.g->queueNote(on(60, 0.5, 0, 1, 0)) ? 1 : 0;
+	}
+	CHECK(starts == 192);
+	CHECK(j.g->notesDropped() == 108);
+	CHECK(j.g->queueNote(off(60, 0, 1, 0)));
+}

@@ -121,10 +121,43 @@ void* Vst3Library::symbol(const char* name) const noexcept {
 
 Vst3Library::~Vst3Library() = default; // never unmapped: see the header
 
-std::shared_ptr<Vst3Library> Vst3Library::load(const std::string& path, std::string* error) {
+namespace {
+std::mutex& loadedMutex() {
 	static std::mutex mutex;
+	return mutex;
+}
+std::map<std::string, std::shared_ptr<Vst3Library>>& loadedLibraries() {
 	static std::map<std::string, std::shared_ptr<Vst3Library>> loaded;
-	const std::lock_guard<std::mutex> lock(mutex);
+	return loaded;
+}
+void stampOf(const std::string& file, uint64_t* size, int64_t* mtime) {
+	std::error_code ec;
+	const std::filesystem::path p(std::u8string(reinterpret_cast<const char8_t*>(file.data()), file.size()));
+	*size = std::filesystem::file_size(p, ec);
+	const auto t = std::filesystem::last_write_time(p, ec);
+	*mtime = ec ? 0 : static_cast<int64_t>(t.time_since_epoch().count());
+}
+} // namespace
+
+bool Vst3Library::heldImageIsStale(const std::string& path) {
+	std::shared_ptr<Vst3Library> held;
+	{
+		const std::lock_guard<std::mutex> lock(loadedMutex());
+		const auto it = loadedLibraries().find(path);
+		if (it == loadedLibraries().end()) {
+			return false;
+		}
+		held = it->second;
+	}
+	uint64_t size = 0;
+	int64_t mtime = 0;
+	stampOf(binaryOf(path), &size, &mtime);
+	return size != held->size_ || mtime != held->mtime_;
+}
+
+std::shared_ptr<Vst3Library> Vst3Library::load(const std::string& path, std::string* error) {
+	auto& loaded = loadedLibraries();
+	const std::lock_guard<std::mutex> lock(loadedMutex());
 	if (const auto it = loaded.find(path); it != loaded.end()) {
 		return it->second;
 	}
@@ -205,6 +238,7 @@ std::shared_ptr<Vst3Library> Vst3Library::load(const std::string& path, std::str
 		return fail("GetPluginFactory returned nothing");
 	}
 	lib->factory_ = f;
+	stampOf(binaryOf(path), &lib->size_, &lib->mtime_);
 	loaded[path] = lib;
 	return lib;
 }

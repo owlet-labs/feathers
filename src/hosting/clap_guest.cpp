@@ -17,7 +17,12 @@
 
 #include "hosting/clap_guest.h"
 
+#if defined(FEATHERS_HOST_VST3)
+#include "hosting/vst3_guest.h"
+#endif
+
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -959,7 +964,16 @@ ClapGuest::~ClapGuest() { teardown(); }
 
 OpenResult openHostedPlugin(const std::string& path, const std::string& pluginId, const HostRoads& roads) {
 	OpenResult r;
-	// CLAP IS THE ONLY FORMAT SO FAR. A second one is tried here, by what the file is, and the device never learns which answered.
+	// THE FORMAT IS WHAT THE FILE IS (its extension), and the device never learns which answered.
+#if defined(FEATHERS_HOST_VST3)
+	if (path.size() >= 5) {
+		std::string ext = path.substr(path.size() - 5);
+		std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		if (ext == ".vst3") {
+			return openVst3Plugin(path, pluginId, roads);
+		}
+	}
+#endif
 	r.plugin = ClapGuest::open(path, pluginId, roads, r.error);
 	return r;
 }

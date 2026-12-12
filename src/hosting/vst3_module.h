@@ -49,10 +49,16 @@ public:
 	/// THE FILE A BUNDLE PATH NAMES ON THIS PLATFORM, for the loader and for tests: empty when the layout does not hold one. Pure path work.
 	[[nodiscard]] static std::string binaryOf(const std::string& bundle);
 
+	/// WHETHER THE FILE AT `path` WAS CHANGED SINCE THIS PROCESS LOADED IT (its binary's size or time differs from what was loaded): the image still mapped is the old one, so what a scan would read from
+	/// it is the old file's, and must not be recorded under the new file's time. False for a file this process never loaded.
+	[[nodiscard]] static bool heldImageIsStale(const std::string& path);
+
 private:
 	Vst3Library() = default;
 	void* handle_ = nullptr; // dlopen handle, HMODULE, or CFBundleRef
 	void* factory_ = nullptr;
+	uint64_t size_ = 0;  // the binary's, when it was loaded
+	int64_t mtime_ = 0;
 };
 
 } // namespace feathers::hosting

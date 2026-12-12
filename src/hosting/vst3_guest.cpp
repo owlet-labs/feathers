@@ -30,6 +30,7 @@
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
+#include "pluginterfaces/vst/ivstevents.h"
 #include "pluginterfaces/vst/ivstmessage.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
@@ -45,7 +46,7 @@
 
 // NOT IN THIS STAGE (each is a stage of the full backend, see the plan): the editor (`IPlugView` needs a host-side `IPlugFrame` and, on Linux, an `Linux::IRunLoop`: the host
 // lends its file descriptors and timers through `registerEventHandler` / `registerTimer`, which is the same multiplexing the CLAP guest's `posix-fd-support` and `timer-support` ride);
-// events (notes) and buses other than one stereo in and one stereo out; Windows and macOS loading; the scan directory (this opens a path it is given); the `.moduleinfo.json` fast scan;
+// buses other than one stereo (or mono) in, which an instrument may lack, and one stereo (or mono) out, and the event bus of an instrument for notes (a note event bus, not MIDI controllers or output events); Windows and macOS loading; the scan directory (this opens a path it is given); the `.moduleinfo.json` fast scan;
 // `IUnitInfo` programs; `IParameterFunctionName` (the bypass parameter), `IContextMenu`; sample-accurate points inside a block (one point at offset 0 per value here).
 
 namespace feathers::hosting {
@@ -95,6 +96,60 @@ public:
 	uint32 PLUGIN_API addRef() override { return 1; }
 	uint32 PLUGIN_API release() override { return 1; }
 };
+
+// A FIXED-CAPACITY `IEventList` for the notes of one block (the SDK's list grows a vector). Reference counting is nominal: the object lives in the guest.
+constexpr size_t kNoteCapacity = 256; // note events a block can carry
+constexpr size_t kNoteReserve = 64;   // of them, kept for ends: a start stops being taken before the list is full, so the ends of notes already sounding always have room
+constexpr size_t kHeldCapacity = 128; // notes tracked as started and not ended
+class FixedEvents final : public IEventList {
+public:
+	void clear() { used = 0; }
+	bool push(const Event& e) {
+		if (used >= items.size()) {
+			return false;
+		}
+		items[used++] = e;
+		return true;
+	}
+	[[nodiscard]] size_t size() const { return used; }
+	int32 PLUGIN_API getEventCount() override { return static_cast<int32>(used); }
+	tresult PLUGIN_API getEvent(int32 index, Event& e) override {
+		if (index < 0 || static_cast<size_t>(index) >= used) {
+			return kResultFalse;
+		}
+		e = items[static_cast<size_t>(index)];
+		return kResultTrue;
+	}
+	tresult PLUGIN_API addEvent(Event&) override { return kResultFalse; } // a plugin's output events: no output event bus is activated
+	tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override {
+		QUERY_INTERFACE(iid, obj, FUnknown::iid, IEventList)
+		QUERY_INTERFACE(iid, obj, IEventList::iid, IEventList)
+		*obj = nullptr;
+		return kNoInterface;
+	}
+	uint32 PLUGIN_API addRef() override { return 1; }
+	uint32 PLUGIN_API release() override { return 1; }
+
+private:
+	std::array<Event, kNoteCapacity> items {};
+	size_t used = 0;
+};
+
+bool hasToken(const std::string& subCategories, const char* token) {
+	size_t from = 0;
+	while (from <= subCategories.size()) {
+		const size_t at = subCategories.find('|', from);
+		const std::string part = subCategories.substr(from, at == std::string::npos ? std::string::npos : at - from);
+		if (part == token) {
+			return true;
+		}
+		if (at == std::string::npos) {
+			break;
+		}
+		from = at + 1;
+	}
+	return false;
+}
 
 class FixedChanges final : public IParameterChanges {
 public:
@@ -224,7 +279,7 @@ std::vector<Vst3ClassInfo> classesOf(IPluginFactory* f, std::string* vendor) {
 // THE HOST'S IComponentHandler: the plugin's controller tells the host what its own editor did (`beginEdit`, `performEdit`, `endEdit`) and asks for restarts.
 // A multi-producer ring carries edits to the audio thread: a controller makes these calls from the thread its editor runs on, which is not always the message thread.
 // WHAT THE HANDLER AND THE GUEST SHARE, OWNED BY BOTH: a plugin may keep its handler (and call it from a thread of its own) past the guest's destruction, so the handler never points at the guest itself.
-// \`close\` ends it: calls that arrive after it do nothing, and it waits for the calls that are inside (none blocks: each pushes to the ring, sets a flag or asks a road).
+// `close` ends it: calls that arrive after it do nothing, and it waits for the calls that are inside (none blocks: each pushes to the ring, sets a flag or asks a road).
 struct Shared {
 	MpscRing<Edit, kEditRing> ring; // any thread produces, the audio thread consumes
 	std::atomic<uint32_t> begins {0}, performs {0}, ends {0}, restarts {0};
@@ -302,6 +357,16 @@ struct Vst3Guest::Impl {
 	std::vector<float> inL, inR, outL, outR;
 	std::array<std::pair<uint32_t, double>, kQueueCapacity> pending {};
 	size_t pendingCount = 0;
+	// THE CONTROLLER IS KEPT IN STEP WITH WHAT THE PROCESSOR IS GIVEN (a VST3 host's duty: the plugin's editor, its value text and a read of its value all come from the controller). The audio thread only
+	// notes each value it handed over; the message thread applies them to the controller (a controller's calls are not for the audio thread), when it is asked, and before any read of a value.
+	MpscRing<Edit, kEditRing> mirror;
+	std::atomic<bool> mirrorAsked {false};
+	void drainMirror() {
+		mirrorAsked.store(false);
+		for (Edit e; mirror.pop(e);) {
+			controller->setParamNormalized(e.id, e.value);
+		}
+	}
 	// RAMPS: with rampPoints > 1 a value queued for an id the processor already has arrives as that many points across the block (linear steps to the new value, the last one at 1 - 1/N of the block)
 	int rampPoints = 1;
 	std::array<std::pair<uint32_t, double>, kQueueCapacity> lastValue {};
@@ -309,6 +374,22 @@ struct Vst3Guest::Impl {
 	FixedChanges inChanges, outChanges;
 	std::array<GuestEvent, kMaxGuestEvents> events {};
 	size_t eventCount = 0;
+	// NOTES (an instrument's event input bus). Queued with their sample offsets from the start of the next processStereo; a long call is cut into blocks and each takes the ones that fall in it.
+	struct HeldNote {
+		int32_t id = -1;
+		int16_t port = 0, channel = 0, key = 0;
+	};
+	bool instrumentClass = false;
+	int32 eventInBuses = 0;
+	bool takesNotes = false; // an event input bus was activated
+	std::array<Event, kNoteCapacity> noteQueue {};
+	size_t noteCount = 0;
+	uint32_t noteLastOffset = 0;
+	std::array<HeldNote, kHeldCapacity> held {};
+	size_t heldCount = 0;
+	std::atomic<uint32_t> heldShown {0};
+	uint32_t notesDropped = 0;
+	FixedEvents inEvents;
 	uint32_t lastBlockEvents = 0;
 	HostTransport transport;
 	int64_t elapsed = 0;
@@ -331,9 +412,9 @@ struct Vst3Guest::Impl {
 		}
 	}
 
-	bool runBlock(float* left, float* right, int frames);
+	bool runBlock(float* left, float* right, int frames, int chunkStart = 0, bool lastChunk = true);
 	void teardown();
-	/// READ THE CONTROLLER'S PARAMETERS AGAIN into \`declared\` (message thread): at open, and when the plugin said its declarations changed.
+	/// READ THE CONTROLLER'S PARAMETERS AGAIN into `declared` (message thread): at open, and when the plugin said its declarations changed.
 	void readDeclared();
 	void refreshIfAsked() {
 		if (declsDirty.exchange(false)) {
@@ -501,6 +582,7 @@ OpenResult openVst3Plugin(const std::string& path, const std::string& classId, c
 	d.id = pick->classId;
 	d.path = path;
 	d.name = pick->name;
+	d.instrumentClass = hasToken(pick->subCategories, "Instrument") && !hasToken(pick->subCategories, "Fx");
 	d.host = owned(new HostApplication());
 	if (auto f3 = U::cast<IPluginFactory3>(factory)) {
 		f3->setHostContext(d.host.get());
@@ -573,27 +655,32 @@ OpenResult openVst3Plugin(const std::string& path, const std::string& classId, c
 bool Vst3Guest::activate(double sampleRate, int maxFrames) {
 	Impl& d = *d_;
 	deactivate();
-	if (sampleRate <= 0.0 || maxFrames <= 0 || d.inBuses < 1 || d.outBuses < 1) {
+	if (sampleRate <= 0.0 || maxFrames <= 0 || d.outBuses < 1) {
 		return false;
 	}
-	// ONE STEREO IN, ONE STEREO OUT: asked for, and checked as granted
+	// ONE STEREO IN (an instrument may have none), ONE STEREO OUT: asked for, and checked as granted
+	const int32 nIn = d.inBuses > 0 ? 1 : 0;
 	SpeakerArrangement arr = SpeakerArr::kStereo;
-	d.processor->setBusArrangements(&arr, 1, &arr, 1);
+	d.processor->setBusArrangements(nIn != 0 ? &arr : nullptr, nIn, &arr, 1);
 	SpeakerArrangement gotIn = 0, gotOut = 0;
-	d.processor->getBusArrangement(kInput, 0, gotIn);
+	if (nIn != 0) {
+		d.processor->getBusArrangement(kInput, 0, gotIn);
+	}
 	d.processor->getBusArrangement(kOutput, 0, gotOut);
 	auto fits = [](SpeakerArrangement a) { const auto c = SpeakerArr::getChannelCount(a); return c == 1 || c == 2; };
-	if (!fits(gotIn) || !fits(gotOut)) {
+	if ((nIn != 0 && !fits(gotIn)) || !fits(gotOut)) {
 		// the plugin's own answer is neither mono nor stereo: ask for mono, the other one it may take
 		SpeakerArrangement mono = SpeakerArr::kMono;
-		d.processor->setBusArrangements(&mono, 1, &mono, 1);
-		d.processor->getBusArrangement(kInput, 0, gotIn);
+		d.processor->setBusArrangements(nIn != 0 ? &mono : nullptr, nIn, &mono, 1);
+		if (nIn != 0) {
+			d.processor->getBusArrangement(kInput, 0, gotIn);
+		}
 		d.processor->getBusArrangement(kOutput, 0, gotOut);
 	}
-	d.inChannels = SpeakerArr::getChannelCount(gotIn);
+	d.inChannels = nIn != 0 ? SpeakerArr::getChannelCount(gotIn) : 0;
 	d.outChannels = SpeakerArr::getChannelCount(gotOut);
 	d.stereo = d.inChannels == 2 && d.outChannels == 2;
-	if (!fits(gotIn) || !fits(gotOut) || d.inBuses > static_cast<int32>(kMaxBuses) || d.outBuses > static_cast<int32>(kMaxBuses)) {
+	if ((nIn != 0 && !fits(gotIn)) || !fits(gotOut) || d.inBuses > static_cast<int32>(kMaxBuses) || d.outBuses > static_cast<int32>(kMaxBuses)) {
 		return false;
 	}
 	ProcessSetup setup {};
@@ -610,7 +697,13 @@ bool Vst3Guest::activate(double sampleRate, int maxFrames) {
 	for (int32 i = 0; i < d.outBuses; ++i) {
 		d.component->activateBus(kAudio, kOutput, i, i == 0);
 	}
+	d.eventInBuses = d.component->getBusCount(kEvent, kInput);
+	d.takesNotes = d.eventInBuses > 0;
+	if (d.takesNotes) {
+		d.component->activateBus(kEvent, kInput, 0, true);
+	}
 	if (d.component->setActive(true) != kResultOk) {
+		d.takesNotes = false;
 		return false;
 	}
 	d.processor->setProcessing(true);
@@ -623,6 +716,11 @@ bool Vst3Guest::activate(double sampleRate, int maxFrames) {
 	d.maxFrames = maxFrames;
 	d.pendingCount = 0;
 	d.elapsed = 0;
+	d.noteCount = 0;
+	d.noteLastOffset = 0;
+	d.heldCount = 0;
+	d.heldShown.store(0, std::memory_order_relaxed);
+	d.notesDropped = 0;
 	d.active = true;
 	return true;
 }
@@ -633,6 +731,7 @@ void Vst3Guest::deactivate() {
 		return;
 	}
 	d.active = false;
+	d.takesNotes = false;
 	d.processor->setProcessing(false);
 	d.component->setActive(false);
 }
@@ -645,6 +744,7 @@ const std::string& Vst3Guest::displayName() const { return d_->name; }
 // STATE: two parts, the processor's then the controller's, each length-prefixed (u32 little-endian) behind a four-byte tag. On load the processor's part also goes to the controller (`setComponentState`).
 bool Vst3Guest::saveState(std::vector<uint8_t>& out) {
 	Impl& d = *d_;
+	d.drainMirror(); // the controller half of the state is what the processor was given
 	MemoryStream comp, ctrl;
 	if (d.component->getState(&comp) != kResultTrue) {
 		return false;
@@ -730,6 +830,7 @@ bool Vst3Guest::paramValue(uint32_t id, double* out) {
 	if (d_->indexOfId.find(id) == d_->indexOfId.end()) {
 		return false;
 	}
+	d_->drainMirror();
 	*out = d_->controller->getParamNormalized(id);
 	return true;
 }
@@ -804,7 +905,7 @@ bool Vst3Guest::guiRescale(double, uint32_t*, uint32_t*) { return false; }
 void Vst3Guest::guiShow() {}
 void Vst3Guest::guiHide() {}
 void Vst3Guest::guiClose() {}
-void Vst3Guest::onMainThread() {}
+void Vst3Guest::onMainThread() { d_->drainMirror(); }
 void Vst3Guest::onTimer(uint32_t) {}
 void Vst3Guest::onFd(int, uint32_t) {}
 
@@ -840,13 +941,16 @@ uint32_t Vst3Guest::eventsInLastBlock() const noexcept { return d_->lastBlockEve
 
 // ONE BLOCK (<= maxFrames): the values the device queued and the edits the plugin's own controller made go in as one point each at offset 0 (a second value for an id is a second point); what the plugin wrote to
 // its output queues, and the gestures, come out as GuestEvents. `frames == 0` is a flush: a process call with no samples, which VST3 allows for exchanging parameter changes.
-bool Vst3Guest::Impl::runBlock(float* left, float* right, int frames) {
+bool Vst3Guest::Impl::runBlock(float* left, float* right, int frames, int chunkStart, bool lastChunk) {
 	inChanges.clear();
 	outChanges.clear();
 	uint32_t carried = 0;
 	for (size_t i = 0; i < pendingCount; ++i) {
 		const uint32_t pid = pending[i].first;
 		const double to = std::clamp(pending[i].second, 0.0, 1.0);
+		if (mirror.push(Edit {Edit::Perform, pid, to}) && !mirrorAsked.exchange(true) && roads.requestMainThread != nullptr) {
+			roads.requestMainThread(roads.ctx);
+		}
 		// THE LAST VALUE THE PROCESSOR WAS GIVEN for this id, so a change can be a ramp of points across the block instead of one step at its start
 		size_t at = 0;
 		while (at < lastCount && lastValue[at].first != pid) {
@@ -881,6 +985,19 @@ bool Vst3Guest::Impl::runBlock(float* left, float* right, int frames) {
 			addEvent(GuestEvent::Kind::Value, e.id, e.value);
 		} else {
 			addEvent(e.kind == Edit::Begin ? GuestEvent::Kind::GestureBegin : GuestEvent::Kind::GestureEnd, e.id, 0.0);
+		}
+	}
+	// THE NOTES THAT FALL IN THIS BLOCK, at their offsets from its start (the last block of a call also takes any that were queued past its end, at its last sample)
+	inEvents.clear();
+	if (takesNotes && frames > 0) {
+		for (size_t i = 0; i < noteCount; ++i) {
+			Event e = noteQueue[i];
+			const int32 t = e.sampleOffset;
+			if (t < chunkStart || (t >= chunkStart + frames && !lastChunk)) {
+				continue;
+			}
+			e.sampleOffset = std::clamp(t - chunkStart, 0, frames - 1);
+			carried += inEvents.push(e) ? 1u : 0u;
 		}
 	}
 	lastBlockEvents = carried;
@@ -938,6 +1055,7 @@ bool Vst3Guest::Impl::runBlock(float* left, float* right, int frames) {
 	data.numOutputs = outBuses;
 	data.inputs = inBus.data();
 	data.outputs = outBus.data();
+	data.inputEvents = takesNotes ? &inEvents : nullptr;
 	data.inputParameterChanges = &inChanges;
 	data.outputParameterChanges = &outChanges;
 	data.processContext = &context;
@@ -973,8 +1091,10 @@ bool Vst3Guest::processStereo(float* left, float* right, int frames) {
 	d.eventCount = 0;
 	bool ok = true;
 	for (int at = 0; at < frames; at += d.maxFrames) {
-		ok = d.runBlock(left + at, right + at, std::min(d.maxFrames, frames - at)) && ok;
+		ok = d.runBlock(left + at, right + at, std::min(d.maxFrames, frames - at), at, at + d.maxFrames >= frames) && ok;
 	}
+	d.noteCount = 0; // what was queued has been delivered
+	d.noteLastOffset = 0;
 	return ok;
 }
 
@@ -984,6 +1104,149 @@ void Vst3Guest::flushParams() {
 	if (d.active) {
 		(void)d.runBlock(nullptr, nullptr, 0);
 	}
+}
+
+// ---- NOTES
+namespace {
+int16_t channelOf(int16_t c) { return static_cast<int16_t>(std::clamp<int>(c, 0, 15)); }
+int16_t pitchOf(int16_t k) { return static_cast<int16_t>(std::clamp<int>(k, 0, 127)); }
+
+Event noteEvent(bool on, uint32_t time, int32_t noteId, int16_t channel, int16_t key, double velocity) {
+	Event e {};
+	e.busIndex = 0;
+	e.sampleOffset = static_cast<int32>(time);
+	e.flags = Event::kIsLive;
+	if (on) {
+		e.type = Event::kNoteOnEvent;
+		e.noteOn.channel = channelOf(channel);
+		e.noteOn.pitch = pitchOf(key);
+		e.noteOn.tuning = 0.0f;
+		e.noteOn.velocity = static_cast<float>(std::clamp(velocity, 0.0, 1.0));
+		e.noteOn.length = 0;
+		e.noteOn.noteId = noteId;
+	} else {
+		e.type = Event::kNoteOffEvent;
+		e.noteOff.channel = channelOf(channel);
+		e.noteOff.pitch = pitchOf(key);
+		e.noteOff.velocity = 0.0f;
+		e.noteOff.noteId = noteId;
+		e.noteOff.tuning = 0.0f;
+	}
+	return e;
+}
+} // namespace
+
+bool Vst3Guest::takesNotes() const noexcept { return d_->takesNotes; }
+bool Vst3Guest::isInstrumentClass() const noexcept { return d_->instrumentClass; }
+bool Vst3Guest::hasAudioInput() const noexcept { return d_->inBuses > 0; }
+uint32_t Vst3Guest::heldNotes() const noexcept { return static_cast<uint32_t>(d_->heldCount); }
+uint32_t Vst3Guest::heldNotesShown() const noexcept { return d_->heldShown.load(std::memory_order_relaxed); }
+uint32_t Vst3Guest::notesDropped() const noexcept { return d_->notesDropped; }
+
+// VST3 HAS NO WILDCARD END AND NO CHOKE: an end that names less than a whole note is turned into one end for each held note it matches (a choke is an end), and a start with velocity 0 is an end. A note that
+// could not be tracked is not started (it could never be ended). A note expression is VST3's per note id, so an expression for a note with no id is found by its key and channel among the held, or dropped.
+bool Vst3Guest::queueNote(const HostNote& n) noexcept {
+	Impl& d = *d_;
+	if (!d.active || !d.takesNotes) {
+		return false;
+	}
+	const bool end = n.kind == HostNote::Kind::Off || n.kind == HostNote::Kind::Choke || (n.kind == HostNote::Kind::On && n.velocity <= 0.0);
+	if (d.noteCount >= (end ? kNoteCapacity : kNoteCapacity - kNoteReserve)) {
+		++d.notesDropped;
+		return false;
+	}
+	const uint32_t time = std::max(n.offset, d.noteLastOffset);
+	const int16_t port = n.port;
+	if (n.kind == HostNote::Kind::Expression) {
+		NoteExpressionTypeID type = 0;
+		double value = n.value;
+		switch (n.expressionId) {
+		case 0: type = kVolumeTypeID; break;
+		case 1: type = kPanTypeID; break;
+		case 2:
+			type = kTuningTypeID;
+			value = std::clamp(n.value / 240.0 + 0.5, 0.0, 1.0); // semitones, plus or minus 120, to VST3's 0..1
+			break;
+		case 3: type = kVibratoTypeID; break;
+		case 4: type = kExpressionTypeID; break;
+		case 5: type = kBrightnessTypeID; break;
+		default: return false; // CLAP's pressure has no VST3 note expression
+		}
+		int32_t id = n.noteId;
+		for (size_t i = 0; id < 0 && i < d.heldCount; ++i) {
+			if (d.held[i].channel == n.channel && d.held[i].key == n.key) {
+				id = d.held[i].id;
+			}
+		}
+		if (id < 0) {
+			return false;
+		}
+		Event e {};
+		e.type = Event::kNoteExpressionValueEvent;
+		e.sampleOffset = static_cast<int32>(time);
+		e.flags = Event::kIsLive;
+		e.noteExpressionValue.typeId = type;
+		e.noteExpressionValue.noteId = id;
+		e.noteExpressionValue.value = value;
+		d.noteQueue[d.noteCount++] = e;
+	} else if (!end) {
+		bool known = false;
+		for (size_t i = 0; i < d.heldCount && !known; ++i) {
+			known = d.held[i].id == n.noteId && d.held[i].port == port && d.held[i].channel == n.channel && d.held[i].key == n.key;
+		}
+		if (!known) {
+			if (d.heldCount >= kHeldCapacity) {
+				++d.notesDropped;
+				return false;
+			}
+			d.held[d.heldCount++] = Impl::HeldNote {n.noteId, port, n.channel, n.key};
+		}
+		d.noteQueue[d.noteCount++] = noteEvent(true, time, n.noteId, n.channel, n.key, n.velocity);
+	} else {
+		// AN END IS MATCHED AS CLAP MATCHES IT: -1 in the id, port, channel or key is any. Each held note it matches gets its own end (one that does not fit is counted and stays held).
+		for (size_t i = 0; i < d.heldCount;) {
+			const Impl::HeldNote& h = d.held[i];
+			if ((n.noteId < 0 || h.id == n.noteId) && (port < 0 || h.port == port) && (n.channel < 0 || h.channel == n.channel) && (n.key < 0 || h.key == n.key)) {
+				if (d.noteCount >= kNoteCapacity) {
+					++d.notesDropped;
+					++i;
+					continue;
+				}
+				d.noteQueue[d.noteCount++] = noteEvent(false, time, h.id, h.channel, h.key, 0.0);
+				d.held[i] = d.held[--d.heldCount];
+			} else {
+				++i;
+			}
+		}
+	}
+	d.noteLastOffset = time;
+	d.heldShown.store(static_cast<uint32_t>(d.heldCount), std::memory_order_relaxed);
+	return true;
+}
+
+// WHAT WAITED IS FORGOTTEN (a start that never reached the plugin must not start now), AND AN END GOES FOR EVERY NOTE THE PLUGIN WAS TOLD OF. A note whose start is among what waited was never heard: it gets no end.
+void Vst3Guest::releaseNotes() noexcept {
+	Impl& d = *d_;
+	std::array<bool, kHeldCapacity> skip {};
+	for (size_t i = 0; i < d.heldCount; ++i) {
+		for (size_t j = 0; j < d.noteCount; ++j) {
+			const Event& e = d.noteQueue[j];
+			if (e.type == Event::kNoteOnEvent && e.noteOn.noteId == d.held[i].id && e.noteOn.pitch == pitchOf(d.held[i].key) && e.noteOn.channel == channelOf(d.held[i].channel)) {
+				skip[i] = true;
+			}
+		}
+	}
+	d.noteCount = 0;
+	d.noteLastOffset = 0;
+	if (d.active && d.takesNotes) {
+		for (size_t i = 0; i < d.heldCount && d.noteCount < kNoteCapacity; ++i) {
+			if (!skip[i]) {
+				d.noteQueue[d.noteCount++] = noteEvent(false, 0, d.held[i].id, d.held[i].channel, d.held[i].key, 0.0);
+			}
+		}
+	}
+	d.heldCount = 0;
+	d.heldShown.store(0, std::memory_order_relaxed);
 }
 
 void Vst3Guest::resetPlugin() {

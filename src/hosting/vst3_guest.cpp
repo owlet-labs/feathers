@@ -40,6 +40,8 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <thread>
+#include <utility>
 
 // NOT IN THIS STAGE (each is a stage of the full backend, see the plan): the editor (`IPlugView` needs a host-side `IPlugFrame` and, on Linux, an `Linux::IRunLoop`: the host
 // lends its file descriptors and timers through `registerEventHandler` / `registerTimer`, which is the same multiplexing the CLAP guest's `posix-fd-support` and `timer-support` ride);
@@ -221,19 +223,58 @@ std::vector<Vst3ClassInfo> classesOf(IPluginFactory* f, std::string* vendor) {
 
 // THE HOST'S IComponentHandler: the plugin's controller tells the host what its own editor did (`beginEdit`, `performEdit`, `endEdit`) and asks for restarts.
 // A multi-producer ring carries edits to the audio thread: a controller makes these calls from the thread its editor runs on, which is not always the message thread.
+// WHAT THE HANDLER AND THE GUEST SHARE, OWNED BY BOTH: a plugin may keep its handler (and call it from a thread of its own) past the guest's destruction, so the handler never points at the guest itself.
+// \`close\` ends it: calls that arrive after it do nothing, and it waits for the calls that are inside (none blocks: each pushes to the ring, sets a flag or asks a road).
+struct Shared {
+	MpscRing<Edit, kEditRing> ring; // any thread produces, the audio thread consumes
+	std::atomic<uint32_t> begins {0}, performs {0}, ends {0}, restarts {0};
+	std::atomic<int32> lastRestart {0};
+	std::atomic<bool> rescanDecls {false}, rescanValues {false}, declsDirty {false};
+	HostRoads roads;
+	std::atomic<bool> alive {true};
+	std::atomic<int> inside {0};
+
+	struct Entry {
+		explicit Entry(Shared& s) : s_(s) {
+			s_.inside.fetch_add(1);
+			ok = s_.alive.load();
+		}
+		~Entry() { s_.inside.fetch_sub(1); }
+		Entry(const Entry&) = delete;
+		Entry& operator=(const Entry&) = delete;
+		bool ok = false;
+
+	private:
+		Shared& s_;
+	};
+	void close() {
+		alive.store(false);
+		while (inside.load() != 0) {
+			std::this_thread::yield();
+		}
+	}
+	void pushEdit(const Edit& e) {
+		if (!ring.push(e)) {
+			return; // full: dropped, as a full queue is
+		}
+		if (roads.requestProcess != nullptr) {
+			roads.requestProcess(roads.ctx);
+		}
+	}
+};
+
 class Handler final : public IComponentHandler {
 public:
-	explicit Handler(Vst3Guest::Impl* owner) : owner_(owner) { FUNKNOWN_CTOR }
+	explicit Handler(std::shared_ptr<Shared> shared) : shared_(std::move(shared)) { FUNKNOWN_CTOR }
 	virtual ~Handler() { FUNKNOWN_DTOR }
 	DECLARE_FUNKNOWN_METHODS
 	tresult PLUGIN_API beginEdit(ParamID id) override;
 	tresult PLUGIN_API performEdit(ParamID id, ParamValue value) override;
 	tresult PLUGIN_API endEdit(ParamID id) override;
 	tresult PLUGIN_API restartComponent(int32 flags) override;
-	void detach() { owner_ = nullptr; }
 
 private:
-	Vst3Guest::Impl* owner_;
+	std::shared_ptr<Shared> shared_;
 };
 
 struct Vst3Guest::Impl {
@@ -246,7 +287,8 @@ struct Vst3Guest::Impl {
 	IPtr<Steinberg::Vst::ConnectionProxy> controllerProxy;
 	IPtr<Handler> handler;
 	bool controllerIsComponent = false;
-	HostRoads roads;
+	std::shared_ptr<Shared> shared = std::make_shared<Shared>();
+	HostRoads& roads = shared->roads;
 	std::string format = "vst3", id, path, name;
 
 	std::vector<ParamInfo> declared;
@@ -260,6 +302,10 @@ struct Vst3Guest::Impl {
 	std::vector<float> inL, inR, outL, outR;
 	std::array<std::pair<uint32_t, double>, kQueueCapacity> pending {};
 	size_t pendingCount = 0;
+	// RAMPS: with rampPoints > 1 a value queued for an id the processor already has arrives as that many points across the block (linear steps to the new value, the last one at 1 - 1/N of the block)
+	int rampPoints = 1;
+	std::array<std::pair<uint32_t, double>, kQueueCapacity> lastValue {};
+	size_t lastCount = 0;
 	FixedChanges inChanges, outChanges;
 	std::array<GuestEvent, kMaxGuestEvents> events {};
 	size_t eventCount = 0;
@@ -271,19 +317,10 @@ struct Vst3Guest::Impl {
 	int inChannels = 2, outChannels = 2; // the main buses: one channel or two
 
 	// handler -> audio
-	MpscRing<Edit, kEditRing> ring; // any thread produces (a controller's editor may run on its own), the audio thread consumes
-	std::atomic<uint32_t> begins {0}, performs {0}, ends {0}, restarts {0};
-	std::atomic<int32> lastRestart {0};
-	mutable std::atomic<bool> rescanDecls {false}, rescanValues {false};
-
-	void pushEdit(const Edit& e) {
-		if (!ring.push(e)) {
-			return; // full: dropped, as a full queue is
-		}
-		if (roads.requestProcess != nullptr) {
-			roads.requestProcess(roads.ctx);
-		}
-	}
+	MpscRing<Edit, kEditRing>& ring = shared->ring;
+	std::atomic<uint32_t>&begins = shared->begins, &performs = shared->performs, &ends = shared->ends, &restarts = shared->restarts;
+	std::atomic<int32>& lastRestart = shared->lastRestart;
+	std::atomic<bool>&rescanDecls = shared->rescanDecls, &rescanValues = shared->rescanValues;
 
 	void addEvent(GuestEvent::Kind k, uint32_t pid, double v) {
 		if (eventCount < events.size()) {
@@ -303,48 +340,53 @@ struct Vst3Guest::Impl {
 			readDeclared();
 		}
 	}
-	std::atomic<bool> declsDirty {false};
+	std::atomic<bool>& declsDirty = shared->declsDirty;
 };
 
 tresult PLUGIN_API Handler::beginEdit(ParamID id) {
-	if (owner_ != nullptr) {
-		owner_->begins.fetch_add(1);
-		owner_->pushEdit({Edit::Begin, id, 0.0});
+	Shared::Entry in(*shared_);
+	if (in.ok) {
+		shared_->begins.fetch_add(1);
+		shared_->pushEdit({Edit::Begin, id, 0.0});
 	}
 	return kResultOk;
 }
 tresult PLUGIN_API Handler::performEdit(ParamID id, ParamValue value) {
-	if (owner_ != nullptr) {
-		owner_->performs.fetch_add(1);
-		owner_->pushEdit({Edit::Perform, id, value});
+	Shared::Entry in(*shared_);
+	if (in.ok) {
+		shared_->performs.fetch_add(1);
+		shared_->pushEdit({Edit::Perform, id, value});
 	}
 	return kResultOk;
 }
 tresult PLUGIN_API Handler::endEdit(ParamID id) {
-	if (owner_ != nullptr) {
-		owner_->ends.fetch_add(1);
-		owner_->pushEdit({Edit::End, id, 0.0});
+	Shared::Entry in(*shared_);
+	if (in.ok) {
+		shared_->ends.fetch_add(1);
+		shared_->pushEdit({Edit::End, id, 0.0});
 	}
 	return kResultOk;
 }
 tresult PLUGIN_API Handler::restartComponent(int32 flags) {
-	if (owner_ == nullptr) {
+	Shared::Entry in(*shared_);
+	if (!in.ok) {
 		return kResultOk;
 	}
-	owner_->restarts.fetch_add(1);
-	owner_->lastRestart.store(flags);
+	Shared& sh = *shared_;
+	sh.restarts.fetch_add(1);
+	sh.lastRestart.store(flags);
 	if ((flags & (kParamTitlesChanged | kIoChanged | kReloadComponent)) != 0) {
-		owner_->rescanDecls.store(true);
-		owner_->declsDirty.store(true);
+		sh.rescanDecls.store(true);
+		sh.declsDirty.store(true);
 	}
 	if ((flags & kParamValuesChanged) != 0) {
-		owner_->rescanValues.store(true);
+		sh.rescanValues.store(true);
 	}
-	if ((flags & (kLatencyChanged | kReloadComponent)) != 0 && owner_->roads.requestRestart != nullptr) {
-		owner_->roads.requestRestart(owner_->roads.ctx);
+	if ((flags & (kLatencyChanged | kReloadComponent)) != 0 && sh.roads.requestRestart != nullptr) {
+		sh.roads.requestRestart(sh.roads.ctx);
 	}
-	if (owner_->roads.requestMainThread != nullptr) {
-		owner_->roads.requestMainThread(owner_->roads.ctx);
+	if (sh.roads.requestMainThread != nullptr) {
+		sh.roads.requestMainThread(sh.roads.ctx);
 	}
 	return kResultOk;
 }
@@ -400,9 +442,7 @@ void Vst3Guest::Impl::teardown() {
 	if (controller) {
 		controller->setComponentHandler(nullptr);
 	}
-	if (handler) {
-		handler->detach();
-	}
+	shared->close(); // the handler may live on in the plugin: from here its calls do nothing, and none is inside
 	if (componentProxy && controllerProxy) {
 		componentProxy->disconnect(U::cast<IConnectionPoint>(controller));
 		controllerProxy->disconnect(U::cast<IConnectionPoint>(component));
@@ -512,7 +552,7 @@ OpenResult openVst3Plugin(const std::string& path, const std::string& classId, c
 		r.error = "the plugin has no edit controller";
 		return r;
 	}
-	d.handler = owned(new Handler(&d));
+	d.handler = owned(new Handler(d.shared));
 	d.controller->setComponentHandler(d.handler.get());
 	// the controller learns the processor's state (what a host does after creating the pair)
 	{
@@ -708,6 +748,16 @@ Vst3Guest::HandlerCounts Vst3Guest::handlerCounts() const {
 	return c;
 }
 
+void* Vst3Guest::handlerForTest() const {
+	IComponentHandler* h = d_->handler.get();
+	if (h != nullptr) {
+		h->addRef();
+	}
+	return h;
+}
+
+void Vst3Guest::setRampPoints(int points) { d_->rampPoints = std::clamp(points, 1, 8); }
+
 bool Vst3Guest::stereoAccepted() const { return d_->stereo; }
 int Vst3Guest::channels(bool input) const { return input ? d_->inChannels : d_->outChannels; }
 bool Vst3Guest::isSingleComponent() const { return d_->controllerIsComponent; }
@@ -795,12 +845,39 @@ bool Vst3Guest::Impl::runBlock(float* left, float* right, int frames) {
 	outChanges.clear();
 	uint32_t carried = 0;
 	for (size_t i = 0; i < pendingCount; ++i) {
-		carried += inChanges.add(pending[i].first, std::clamp(pending[i].second, 0.0, 1.0), 0) ? 1u : 0u;
+		const uint32_t pid = pending[i].first;
+		const double to = std::clamp(pending[i].second, 0.0, 1.0);
+		// THE LAST VALUE THE PROCESSOR WAS GIVEN for this id, so a change can be a ramp of points across the block instead of one step at its start
+		size_t at = 0;
+		while (at < lastCount && lastValue[at].first != pid) {
+			++at;
+		}
+		const bool known = at < lastCount;
+		const double from = known ? lastValue[at].second : to;
+		if (known) {
+			lastValue[at].second = to;
+		} else if (lastCount < lastValue.size()) {
+			lastValue[lastCount++] = {pid, to};
+		}
+		if (rampPoints > 1 && known && frames >= rampPoints && from != to) {
+			for (int k = 1; k <= rampPoints; ++k) {
+				const int offset = (k - 1) * frames / rampPoints;
+				const double v = k == rampPoints ? to : from + (to - from) * static_cast<double>(k) / rampPoints;
+				carried += inChanges.add(pid, v, offset) ? 1u : 0u;
+			}
+		} else {
+			carried += inChanges.add(pid, to, 0) ? 1u : 0u;
+		}
 	}
 	pendingCount = 0;
 	for (Edit e; ring.pop(e);) {
 		if (e.kind == Edit::Perform) {
 			carried += inChanges.add(e.id, e.value, 0) ? 1u : 0u;
+			for (size_t at = 0; at < lastCount; ++at) {
+				if (lastValue[at].first == e.id) {
+					lastValue[at].second = e.value; // the plugin's own hand moved it: the next ramp starts there
+				}
+			}
 			addEvent(GuestEvent::Kind::Value, e.id, e.value);
 		} else {
 			addEvent(e.kind == Edit::Begin ? GuestEvent::Kind::GestureBegin : GuestEvent::Kind::GestureEnd, e.id, 0.0);

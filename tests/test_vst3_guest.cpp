@@ -21,8 +21,10 @@
 #include "hosting/mpsc_ring.h"
 #include "hosting/vst3_guest.h"
 #include "hosting/vst3_module.h"
+#include "pluginterfaces/vst/ivsteditcontroller.h"
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <new>
@@ -58,7 +60,7 @@ namespace {
 constexpr uint32_t kGain = 10, kMode = 11, kMeter = 12;
 constexpr int kBlock = 64;
 constexpr int32_t kLatencyChanged = 1 << 3, kParamValuesChanged = 1 << 2, kReloadComponent = 1;
-constexpr uint32_t kBypass = 13, kProgram = 14, kBar = 15, kTempo = 16;
+constexpr uint32_t kBypass = 13, kProgram = 14, kBar = 15, kTempo = 16, kPoints = 17, kSecond = 18, kSecondAt = 19;
 
 std::unique_ptr<Vst3Guest> openAt(const char* path, const HostRoads& roads = {}) {
 	OpenResult r = openVst3Plugin(path, {}, roads);
@@ -157,7 +159,7 @@ TEST_CASE("the plugin is created with its controller: parameters, their units an
 	CHECK(g->pluginId().size() == 32);
 	CHECK_FALSE(g->nonDestructiveMod());
 	const auto ps = g->params();
-	REQUIRE(ps.size() == 7);
+	REQUIRE(ps.size() == 10);
 	CHECK(ps[0].id == kGain);
 	CHECK(ps[0].name == "Gain");
 	CHECK(ps[0].min == 0.0);
@@ -628,4 +630,124 @@ TEST_CASE("an edit made on another thread reaches the processor") {
 	REQUIRE(b.run(*g));
 	CHECK(b.worstError(0.5) < 1e-6);
 	CHECK(g->handlerCounts().performs == 30);
+}
+
+namespace {
+// what the plugin saw of its Gain queue in the last block: points, the second point's value and its sample offset
+struct Seen {
+	double points = -1.0, second = -1.0, secondAt = -1.0;
+};
+Seen seenAfter(Vst3Guest& g) {
+	Vst3Guest::GuestEvent ev[Vst3Guest::kMaxGuestEvents];
+	const size_t n = g.takeEvents(ev, Vst3Guest::kMaxGuestEvents);
+	Seen s;
+	for (size_t i = 0; i < n; ++i) {
+		if (ev[i].id == kPoints) {
+			s.points = ev[i].value * 16.0;
+		} else if (ev[i].id == kSecond) {
+			s.second = ev[i].value;
+		} else if (ev[i].id == kSecondAt) {
+			s.secondAt = ev[i].value * 1024.0;
+		}
+	}
+	return s;
+}
+} // namespace
+
+TEST_CASE("a changed value is one point by default, and a ramp of points across the block when asked") {
+	auto g = open();
+	REQUIRE(g->activate(48000.0, 256));
+	Block b;
+	g->queueParamValue(kGain, 0.2);
+	REQUIRE(b.run(*g));
+	CHECK(seenAfter(*g).points == doctest::Approx(1.0));
+	g->queueParamValue(kGain, 0.6);
+	REQUIRE(b.run(*g));
+	Seen one = seenAfter(*g);
+	CHECK(one.points == doctest::Approx(1.0)); // the default: a step, as the CLAP guest does
+	CHECK(b.worstError(1.2) < 1e-6);
+
+	g->setRampPoints(4);
+	g->queueParamValue(kGain, 0.2); // 0.6 -> 0.2 over the 64-frame block: points at 0, 16, 32, 48
+	REQUIRE(b.run(*g));
+	Seen ramp = seenAfter(*g);
+	CHECK(ramp.points == doctest::Approx(4.0));
+	CHECK(ramp.second == doctest::Approx(0.6 + (0.2 - 0.6) * 2.0 / 4.0).epsilon(1e-9)); // the second step of four
+	CHECK(ramp.secondAt == doctest::Approx(16.0));
+	CHECK(b.worstError(0.4) < 1e-6); // the last point is the new value: that is what the block plays under this fixture
+	g->queueParamValue(kGain, 0.2); // no change: one point, not a ramp that goes nowhere
+	REQUIRE(b.run(*g));
+	CHECK(seenAfter(*g).points == doctest::Approx(1.0));
+}
+
+TEST_CASE("a ramp starts where the plugin's own hand left the parameter") {
+	auto g = open();
+	REQUIRE(g->activate(48000.0, 256));
+	g->setRampPoints(4);
+	Block b;
+	g->queueParamValue(kGain, 0.2);
+	REQUIRE(b.run(*g));
+	(void)seenAfter(*g);
+	auto edit = hook<EditFn>("vst3_probe_edit");
+	REQUIRE(edit(kGain, 0.8));
+	REQUIRE(b.run(*g));
+	(void)seenAfter(*g);
+	g->queueParamValue(kGain, 1.0);
+	REQUIRE(b.run(*g));
+	const Seen s = seenAfter(*g);
+	CHECK(s.points == doctest::Approx(4.0));
+	CHECK(s.second == doctest::Approx(0.8 + 0.2 * 2.0 / 4.0).epsilon(1e-9)); // from 0.8, not from the 0.2 the host had sent
+}
+
+TEST_CASE("a plugin that keeps its handler past the guest and calls it from its own thread is ignored once the guest is gone") {
+	static std::atomic<int> asked;
+	asked = 0;
+	HostRoads roads;
+	roads.requestMainThread = [](void*) { asked.fetch_add(1); }; // every restart asks (the ring behind the edits fills and then asks no more)
+	auto g = open(roads);
+	auto* handler = static_cast<Steinberg::Vst::IComponentHandler*>(g->handlerForTest());
+	REQUIRE(handler != nullptr);
+	std::atomic<bool> stop {false};
+	std::thread plugin([&] {
+		while (!stop.load()) {
+			handler->beginEdit(kGain);
+			handler->performEdit(kGain, 0.5);
+			handler->endEdit(kGain);
+			handler->restartComponent(kParamValuesChanged);
+		}
+	});
+	while (asked.load() < 1000) {
+		std::this_thread::yield(); // the plugin's thread is at work while the guest lives
+	}
+	g.reset(); // the guest goes; the plugin still holds its handler
+	const int atClose = asked.load();
+	std::this_thread::sleep_for(std::chrono::milliseconds(60));
+	CHECK(asked.load() == atClose); // from here on its calls do nothing
+	stop = true;
+	plugin.join();
+	handler->release();
+}
+
+TEST_CASE("a single-component plugin (processor and controller in one object) is opened, driven, edited and saved") {
+	auto g = openAt(FEATHERS_VST3_SINGLE_PATH);
+	CHECK(g->isSingleComponent());
+	CHECK(g->params().size() == 10);
+	REQUIRE(g->activate(48000.0, 256));
+	Block b;
+	g->queueParamValue(kGain, 0.25);
+	REQUIRE(b.run(*g));
+	CHECK(b.worstError(0.5) < 1e-6);
+	// the state is the one object's: the processor's part, and nothing of a controller's own
+	std::vector<uint8_t> body;
+	REQUIRE(g->saveState(body));
+	REQUIRE(body.size() == 4 + 4 + 12 + 4);
+	CHECK(body[4 + 4 + 12] == 0);
+	auto h = openAt(FEATHERS_VST3_SINGLE_PATH);
+	REQUIRE(h->loadState(body.data(), body.size()));
+	double v = 0.0;
+	REQUIRE(h->paramValue(kGain, &v));
+	CHECK(v == doctest::Approx(0.25).epsilon(1e-12));
+	REQUIRE(h->activate(48000.0, 256));
+	REQUIRE(b.run(*h));
+	CHECK(b.worstError(0.5) < 1e-6);
 }

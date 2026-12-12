@@ -22,8 +22,14 @@
 
 #include "base/source/fstreamer.h"
 #include "public.sdk/source/main/pluginfactory.h"
+// THE SDK'S SINGLE-COMPONENT CLASS RENAMES EditController::setState/getState to setEditorState/getEditorState (a macro around its own include of vsteditcontroller.h): a translation unit that has
+// included vsteditcontroller.h first sees another EditController than the one the library was built with, and its object's vtable is wrong. So the two kinds of plugin include different headers, never both.
+#if defined(PROBE_SINGLE)
+#include "public.sdk/source/vst/vstsinglecomponenteffect.h"
+#else
 #include "public.sdk/source/vst/vstaudioeffect.h"
 #include "public.sdk/source/vst/vsteditcontroller.h"
+#endif
 #include "pluginterfaces/base/ustring.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
@@ -50,19 +56,27 @@ using namespace Steinberg::Vst;
 
 class ProbeEdits; // what the hooks reach: a controller (or the single component) that can call its handler
 namespace {
-enum : ParamID { kGain = 10, kMode = 11, kMeter = 12, kBypass = 13, kProgram = 14, kBar = 15, kTempo = 16 };
+enum : ParamID { kGain = 10, kMode = 11, kMeter = 12, kBypass = 13, kProgram = 14, kBar = 15, kTempo = 16, kPoints = 17, kSecond = 18, kSecondAt = 19 };
 #if defined(PROBE_MONO)
 const FUID kProcessorUid(0x7A3F9B21, 0x2C4D4E55, 0x91A7B0C3, 0x5E6F7081);
 const FUID kControllerUid(0x7A3F9B22, 0x2C4D4E55, 0x91A7B0C3, 0x5E6F7082);
 #else
+#if defined(PROBE_SINGLE)
+const FUID kProcessorUid(0x7A3F9B31, 0x2C4D4E55, 0x91A7B0C3, 0x5E6F7081);
+#else
 const FUID kProcessorUid(0x7A3F9B11, 0x2C4D4E55, 0x91A7B0C3, 0x5E6F7081);
 const FUID kControllerUid(0x7A3F9B12, 0x2C4D4E55, 0x91A7B0C3, 0x5E6F7082);
+#endif
 #endif
 
 // what the plugin does with its audio and its parameters, the same in each of the three
 struct Core {
 	double gain = 0.5;
 	int mode = 0;
+	// how the Gain queue arrived in the last block: its points, and the second one (value and sample offset), handed back through output parameters
+	int points = 0;
+	double second = 0.0;
+	int secondAt = 0;
 	void readChanges(IParameterChanges* changes) {
 		if (changes == nullptr) {
 			return;
@@ -74,6 +88,12 @@ struct Core {
 			if (q != nullptr && q->getPointCount() > 0 && q->getPoint(q->getPointCount() - 1, off, v) == kResultTrue) {
 				if (q->getParameterId() == kGain) {
 					gain = v;
+					points = q->getPointCount();
+					second = 0.0;
+					secondAt = 0;
+					if (points > 1) {
+						q->getPoint(1, secondAt, second);
+					}
 				} else if (q->getParameterId() == kMode) {
 					mode = static_cast<int>(std::lround(v * 2.0));
 				}
@@ -116,6 +136,16 @@ struct Core {
 			if (IParamValueQueue* q = data.outputParameterChanges->addParameterData(kTempo, idx)) {
 				q->addPoint(0, tempo ? std::clamp(c->tempo / 512.0, 0.0, 1.0) : 0.0, idx);
 			}
+			if (IParamValueQueue* q = data.outputParameterChanges->addParameterData(kPoints, idx)) {
+				q->addPoint(0, points / 16.0, idx);
+			}
+			if (IParamValueQueue* q = data.outputParameterChanges->addParameterData(kSecond, idx)) {
+				q->addPoint(0, second, idx);
+			}
+			if (IParamValueQueue* q = data.outputParameterChanges->addParameterData(kSecondAt, idx)) {
+				q->addPoint(0, secondAt / 1024.0, idx);
+			}
+			points = 0; // a block without a Gain change reports none
 		}
 	}
 	bool setState(IBStream* s) {
@@ -145,6 +175,9 @@ void addProbeParameters(ParameterContainer& parameters, bool renamed) {
 	parameters.addParameter(STR16("Program"), nullptr, 3, 0.0, ParameterInfo::kCanAutomate | ParameterInfo::kIsProgramChange, kProgram);
 	parameters.addParameter(STR16("Bar"), nullptr, 0, 0.0, ParameterInfo::kIsReadOnly, kBar);
 	parameters.addParameter(STR16("Tempo"), nullptr, 0, 0.0, ParameterInfo::kIsReadOnly, kTempo);
+	parameters.addParameter(STR16("Points"), nullptr, 0, 0.0, ParameterInfo::kIsReadOnly, kPoints);
+	parameters.addParameter(STR16("Second"), nullptr, 0, 0.0, ParameterInfo::kIsReadOnly, kSecond);
+	parameters.addParameter(STR16("SecondAt"), nullptr, 0, 0.0, ParameterInfo::kIsReadOnly, kSecondAt);
 }
 
 tresult gainText(ParamID id, ParamValue v, String128 text) {
@@ -168,6 +201,8 @@ public:
 	virtual void rename() = 0;
 };
 
+
+#if !defined(PROBE_SINGLE)
 
 class ProbeProcessor : public AudioEffect {
 public:
@@ -267,6 +302,51 @@ private:
 	int32 editorMark_ = 41;
 };
 
+#else // PROBE_SINGLE
+
+class ProbeSingle : public SingleComponentEffect {
+public:
+	static FUnknown* createInstance(void*) { return static_cast<IAudioProcessor*>(new ProbeSingle()); }
+	tresult PLUGIN_API initialize(FUnknown* context) SMTG_OVERRIDE {
+		const tresult r = SingleComponentEffect::initialize(context);
+		if (r == kResultOk) {
+			addAudioInput(STR16("In"), PROBE_MAIN_ARRANGEMENT);
+			addAudioOutput(STR16("Out"), PROBE_MAIN_ARRANGEMENT);
+			addProbeParameters(parameters, false);
+		}
+		return r;
+	}
+	tresult PLUGIN_API process(ProcessData& data) SMTG_OVERRIDE {
+		core_.process(data);
+		return kResultOk;
+	}
+	tresult PLUGIN_API setState(IBStream* s) SMTG_OVERRIDE {
+		if (!core_.setState(s)) {
+			return kResultFalse;
+		}
+		setParamNormalized(kGain, core_.gain);
+		setParamNormalized(kMode, core_.mode / 2.0);
+		return kResultOk;
+	}
+	tresult PLUGIN_API getState(IBStream* s) SMTG_OVERRIDE {
+		core_.getState(s);
+		return kResultOk;
+	}
+	tresult PLUGIN_API setParamNormalized(ParamID id, ParamValue v) SMTG_OVERRIDE {
+		const tresult r = SingleComponentEffect::setParamNormalized(id, v);
+		if (id == kGain) {
+			core_.gain = v;
+		} else if (id == kMode) {
+			core_.mode = static_cast<int>(std::lround(v * 2.0));
+		}
+		return r;
+	}
+
+private:
+	Core core_;
+};
+
+#endif
 
 // the hooks the test finds by name: what the plugin's own editor does to its host
 PROBE_EXPORT bool vst3_probe_edit(unsigned id, double v) {
@@ -292,6 +372,10 @@ PROBE_EXPORT bool vst3_probe_rename() {
 }
 
 BEGIN_FACTORY_DEF("Feathers Test", "https://example.invalid", "mailto:nobody@example.invalid")
+#if defined(PROBE_SINGLE)
+DEF_CLASS2(INLINE_UID_FROM_FUID(kProcessorUid), PClassInfo::kManyInstances, kVstAudioEffectClass, "Vst3 Probe Single", Vst::kDistributable, "Fx", "1.0.0", kVstVersionString, ProbeSingle::createInstance)
+#else
 DEF_CLASS2(INLINE_UID_FROM_FUID(kProcessorUid), PClassInfo::kManyInstances, kVstAudioEffectClass, PROBE_MAIN_ARRANGEMENT == SpeakerArr::kMono ? "Vst3 Probe Mono" : "Vst3 Probe", Vst::kDistributable, "Fx", "1.0.0", kVstVersionString, ProbeProcessor::createInstance)
 DEF_CLASS2(INLINE_UID_FROM_FUID(kControllerUid), PClassInfo::kManyInstances, kVstComponentControllerClass, "Vst3 Probe Controller", 0, "", "1.0.0", kVstVersionString, ProbeController::createInstance)
+#endif
 END_FACTORY

@@ -67,6 +67,11 @@ public:
 	// The extras a test (and the device, in time) wants beyond the seam. MESSAGE THREAD.
 	/// SET A PARAMETER ON THE CONTROLLER (its display value), as a host does beside the value it queues for the processor. Normalised.
 	bool setControllerValue(uint32_t id, double normalised);
+	/// HOW A CHANGED VALUE REACHES THE PROCESSOR: 1 (the default) is one point at the start of the block, as the CLAP guest does; N (2..8) is N linear steps across the block ending at the new value, for a plugin that does not smooth a stepped
+	/// parameter itself. Set before processing starts (not synchronised with it).
+	void setRampPoints(int points);
+	/// THE HOST'S \`IComponentHandler\` AS THE PLUGIN HOLDS IT, with one more reference for the caller to release (\`FUnknown::release\`): for a test of what a plugin that outlives its guest may still call. Returns a bare pointer, no SDK type.
+	[[nodiscard]] void* handlerForTest() const;
 	/// WHAT THE PLUGIN'S CONTROLLER HAS DONE TO ITS HOST (`IComponentHandler`) since last asked: edits are also forwarded to the processor on the next block or flush.
 	struct HandlerCounts {
 		uint32_t begins = 0, performs = 0, ends = 0, restarts = 0;

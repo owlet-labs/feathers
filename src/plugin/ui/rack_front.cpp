@@ -68,6 +68,7 @@ bool RackFrontColumn::follow(size_t viewed, bool open, bool shown) {
 			column_ = std::make_unique<ChainColumn>(*bridge_, registry_, mod_, history_, notifier_);
 			// WHAT A REBUILT COLUMN HAS NEVER BEEN TOLD (trap T9's list): where its panels go and which nest it is in.
 			column_->setPresentedOn(presenter_);
+			column_->setNoteRoad(true); // the Rack's chain is given notes: a hosted instrument may be added here
 			column_->setNest(nest_);
 			column_->setPadding(0.0f, 0.0f, kGap);
 			column_->setHorizontal(horizontal_);

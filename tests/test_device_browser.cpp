@@ -483,7 +483,8 @@ TEST_CASE("the hosted Plugin is registered in every build, never a row of its ow
 	scratch.directory->scan();
 	CHECK(ui::currentPluginOffer().empty());
 
-	// A SCAN THAT FOUND AN EFFECT AND AN INSTRUMENT: the effect is offered, by name and vendor; the instrument is listed as unsupported and left out.
+	// A SCAN THAT FOUND AN EFFECT AND AN INSTRUMENT: the effect is offered, by name and vendor; the instrument is hostable, and is offered only where the site has a note road
+	// (this menu's site has none: the default), so it is left out here.
 	scratch.scanner->plugins = { effectNamed("test.fx.one", "Echo One", "Maker"), effectNamed("test.fx.two", "Verb Two", "Other") };
 	hosting::PluginInfo synth;
 	synth.id = "test.synth";
@@ -499,12 +500,16 @@ TEST_CASE("the hosted Plugin is registered in every build, never a row of its ow
 	size_t unsupported = 0;
 	for (const hosting::PluginInfo& p : scratch.directory->everything()) {
 		unsupported += p.supported ? 0 : 1;
-		if (!p.supported) {
-			CHECK(p.id == "test.synth");
-			CHECK(!p.note.empty());
+		if (p.id == "test.synth") {
+			CHECK(p.supported);
+			CHECK(p.needsNotes());
 		}
 	}
-	CHECK(unsupported == 1);
+	CHECK(unsupported == 0);
+	// A SITE WITH A NOTE ROAD (the Rack's chain) is offered the instrument too, after the effects by name.
+	const ui::PluginOffer withNotes = ui::currentPluginOffer(true);
+	REQUIRE(withNotes.plugins.size() == 3);
+	CHECK(withNotes.plugins[0].name == "A Synth");
 
 	// THE MENU: a "Plugins" submenu after the categories, each row a pick that means "add this plugin", then the rescan row.
 	const std::vector<const device::Descriptor*> offered = rack::offeredDevices(kDevices);

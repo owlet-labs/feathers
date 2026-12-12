@@ -223,6 +223,88 @@ struct OpsPlugin {
 	uint32_t wakeTimer = 0;
 	/// A bypass ended: the plugin is reset by the next block, before it processes.
 	std::atomic<bool> resetOwed { false };
+
+	// --- NOTES, for a plugin that takes them (an instrument): the device LISTENS (`kNoteOps`: every event leaves as it arrived) and hands what it heard to the plugin with the next block. ---
+	/// WHETHER NOTES ARE WANTED: the plugin is active and declared a note input. The note road reads only this, never the plugin.
+	std::atomic<bool> notesWanted { false };
+	/// WHETHER THE ROW SAYS THE DEVICE IS ON (`kNoteOps.setFields`, before the notes of each block): a device switched off takes no note, and the plugin is reset when it returns.
+	bool onNow = true;
+	static constexpr size_t kNoteQueue = 256;
+	/// The last `kNoteReserve` places are for ends.
+	static constexpr size_t kNoteReserve = 64;
+	std::array<device::NoteEvent, kNoteQueue> noteQ {};
+	size_t noteQCount = 0;
+	/// WHERE THE CALL ABOUT TO RUN STARTS IN ITS TICK (`NoteContext::tickPhase`), -1 when the host did not say; read and cleared by the block that delivers.
+	int tickPhase = -1;
+	uint32_t notesOverflowed = 0; ///< starts and expressions not queued for want of room
+	uint32_t notesStale = 0;      ///< starts that were due before the block that came (a parked device): dropped, never played late
+
+	/// THE HOST'S NOTES, as they pass (audio thread, no allocation). A steal the synth made of one of its own voices is not ours to hand on: the plugin has voices of its own.
+	void takeNotes(const device::NoteEvent* in, size_t count) noexcept {
+		if (!notesWanted.load(std::memory_order_relaxed) || !onNow) {
+			return;
+		}
+		for (size_t i = 0; i < count; ++i) {
+			const device::NoteEvent& e = in[i];
+			if (e.fromSteal) {
+				continue;
+			}
+			const bool end = e.kind == device::NoteEvent::Kind::Off || e.kind == device::NoteEvent::Kind::Choke || (e.kind == device::NoteEvent::Kind::On && e.velocity <= 0.0);
+			if (noteQCount >= (end ? kNoteQueue : kNoteQueue - kNoteReserve)) {
+				++notesOverflowed;
+				continue;
+			}
+			noteQ[noteQCount++] = e;
+		}
+	}
+
+	/// WHAT WAS HEARD GOES TO THE PLUGIN, each event at its sample inside this block (audio thread, before the plugin's own call). A start that was due before this
+	/// block is dropped; an end, or an expression, is placed at the first sample. What is due after this block waits for the next.
+	void deliverNotes(int frames) noexcept {
+		const bool known = tickPhase >= 0;
+		const int base = known ? tickPhase : 0;
+		tickPhase = -1;
+		if (noteQCount == 0) {
+			return;
+		}
+		size_t kept = 0;
+		bool later = false;
+		for (size_t i = 0; i < noteQCount; ++i) {
+			device::NoteEvent e = noteQ[i];
+			const int64_t rel = static_cast<int64_t>(e.timeSamples) - base;
+			if (!later && rel < frames) {
+				hosting::HostedPlugin::HostNote h;
+				const bool end = e.kind == device::NoteEvent::Kind::Off || e.kind == device::NoteEvent::Kind::Choke || (e.kind == device::NoteEvent::Kind::On && e.velocity <= 0.0);
+				if (rel < 0 && e.kind == device::NoteEvent::Kind::On && !end) {
+					++notesStale;
+					continue;
+				}
+				switch (e.kind) {
+				case device::NoteEvent::Kind::On: h.kind = hosting::HostedPlugin::HostNote::Kind::On; break;
+				case device::NoteEvent::Kind::Off: h.kind = hosting::HostedPlugin::HostNote::Kind::Off; break;
+				case device::NoteEvent::Kind::Choke: h.kind = hosting::HostedPlugin::HostNote::Kind::Choke; break;
+				case device::NoteEvent::Kind::Expression: h.kind = hosting::HostedPlugin::HostNote::Kind::Expression; break;
+				}
+				h.offset = rel < 0 ? 0u : static_cast<uint32_t>(rel);
+				h.noteId = e.noteId;
+				h.port = e.port;
+				h.channel = e.channel;
+				h.key = e.key;
+				h.velocity = e.velocity;
+				h.expressionId = e.expressionId;
+				h.value = e.expressionValue;
+				(void)hosted->queueNote(h);
+				continue;
+			}
+			// THE REST WAITS, in order. A host that said nothing of the tick is read as "from the start of the next call".
+			later = true;
+			if (!known) {
+				e.timeSamples -= std::min<uint32_t>(e.timeSamples, static_cast<uint32_t>(frames));
+			}
+			noteQ[kept++] = e;
+		}
+		noteQCount = kept;
+	}
 	/// Whether this plugin has ever begun a gesture: one that never does says "touched" with a value alone.
 	bool gestures = false;
 	/// THE LIST THE CARD SHOWS (`ParamRow`), and what the face reports of the touches and of a full bank.
@@ -308,6 +390,10 @@ struct OpsPlugin {
 	std::vector<device::HostSlotCaption> sentCaptions;
 	/// SAMPLES SINCE THE INPUT LAST CARRIED SOUND (saturating), kept by the audio thread for `holdsTail`. Starts "long ago": a device that has heard nothing holds nothing.
 	uint64_t samplesSinceInput = kNeverHeard;
+	/// A PLUGIN THAT TAKES NOTES AND DECLARED NO AUDIO INPUT (set at activate): its output is summed onto the bus, and its "input" is the notes held for it.
+	bool isInstrument = false;
+	std::vector<float> dryL;
+	std::vector<float> dryR;
 	/// WHETHER THE PLUGIN'S OUTPUT IS WRITTEN AS EXACT ZEROS this block (`hosting/silence_gate.h`): audio thread only, beside `samplesSinceInput`.
 	hosting::SilenceGate gate;
 	static constexpr uint64_t kNeverHeard = 1ull << 40;
@@ -680,10 +766,13 @@ struct OpsPlugin {
 		gestures = false;
 		written.store(writes.load(std::memory_order_relaxed), std::memory_order_release); // values for the plugin going away are nobody's
 		unapplied.clear();
+		notesWanted.store(false, std::memory_order_release);
+		isInstrument = false;
 		if (hosted != nullptr) {
 			hosted->deactivate();
 			hosted.reset();
 		}
+		noteQCount = 0;
 		guiKind = hosting::HostedPlugin::GuiKind::None;
 		latency.store(0, std::memory_order_release);
 		active = false;
@@ -708,6 +797,8 @@ struct OpsPlugin {
 
 	void activateIfPrepared() {
 		active = false;
+		notesWanted.store(false, std::memory_order_release);
+		noteQCount = 0;
 		if (hosted == nullptr || !prepared) {
 			return;
 		}
@@ -716,6 +807,10 @@ struct OpsPlugin {
 			return;
 		}
 		active = true;
+		notesWanted.store(hosted->takesNotes(), std::memory_order_release);
+		isInstrument = hosted->takesNotes() && !hosted->hasAudioInput();
+		dryL.assign(isInstrument ? static_cast<size_t>(maxFrames) : 0u, 0.0f); // the bus kept beside an instrument's output: sized here, never on the audio thread
+		dryR.assign(dryL.size(), 0.0f);
 		gate.configure(rate);
 		sayAll.store(true, std::memory_order_release);
 		// THE PLUGIN'S OWN LATENCY, asked now that it is active (the only moment it may change), for the chain to compensate.
@@ -2177,10 +2272,23 @@ struct OpsPlugin {
 		t.recording = clock.recording;
 		t.looping = clock.looping;
 		hosted->setTransport(t);
+		deliverNotes(frames);
+		// **AN INSTRUMENT ADDS TO THE BUS** (it declared no audio input, so what arrives is not its to rewrite): the bus is kept, the plugin runs, and its output is summed onto the
+		// kept bus below. What the gate and the tail call "input" is the notes held for it, not the bus.
+		const bool adds = isInstrument && static_cast<size_t>(frames) <= dryL.size();
+		if (adds) {
+			std::copy(left, left + frames, dryL.begin());
+			std::copy(right, right + frames, dryR.begin());
+		}
 		// THE INPUT'S LAST SOUND, for the tail (before the plugin rewrites the buffers in place).
 		bool heard = false;
-		for (int i = 0; i < frames && !heard; ++i) {
-			heard = left[i] != 0.0f || right[i] != 0.0f;
+		if (isInstrument) {
+			heard = hosted->heldNotes() != 0;
+		}
+		else {
+			for (int i = 0; i < frames && !heard; ++i) {
+				heard = left[i] != 0.0f || right[i] != 0.0f;
+			}
 		}
 		samplesSinceInput = heard ? 0 : std::min(kNeverHeard, samplesSinceInput + static_cast<uint64_t>(frames));
 		if (hosted->processStereo(left, right, frames)) {
@@ -2206,6 +2314,12 @@ struct OpsPlugin {
 			if (gate.closes(heard, events != 0, peak, samplesSinceInput, tailKnown, tail, frames)) {
 				std::fill(left, left + frames, 0.0f);
 				std::fill(right, right + frames, 0.0f);
+			}
+			if (adds) {
+				for (int i = 0; i < frames; ++i) {
+					left[i] += dryL[static_cast<size_t>(i)];
+					right[i] += dryR[static_cast<size_t>(i)];
+				}
 			}
 		}
 		takeExports();
@@ -3105,6 +3219,7 @@ const device::AudioOps kAudioOps {
 		        s.resolved[i] = fields[i];
 	        }
         },
+    .setNoteContext = [](void* storage, const device::NoteContext& note) { asPlugin(storage).tickPhase = note.tickPhase; },
     .setTransportClock = [](void* storage, const device::TransportClock& clock) { asPlugin(storage).clock = clock; },
     .processStereo =
         [](void* storage, float* left, float* right, int frames) {
@@ -3115,6 +3230,7 @@ const device::AudioOps kAudioOps {
 		        s.wakeAsked.store(false, std::memory_order_release); // this block answers whatever the plugin asked to be processed for
 		        if (s.resetOwed.exchange(false, std::memory_order_acq_rel)) {
 			        s.hosted->resetPlugin();
+			        s.hosted->releaseNotes(); // the voices it held were reset: the keys it was told were down are forgotten with them
 			        s.gate.reset();
 		        }
 		        s.processBlock(left, right, frames);
@@ -3179,6 +3295,35 @@ const device::AudioOps kAudioOps {
 	        }
         },
     .slotRefusal = slotRefusal,
+};
+
+// THE NOTE ROAD: a LISTENER (every event leaves as it arrived), and a note device only while a plugin that takes notes is active (`active`), so a Plugin device holding an effect
+// is no note device at all and the lanes treat it as before. One storage with the audio and the modulation tables.
+const device::NoteOps kNoteOps {
+    .stateBytes = sizeof(OpsPlugin),
+    .stateAlign = alignof(OpsPlugin),
+    .construct = [](void* storage) { kAudioOps.construct(storage); },
+    .destruct = [](void* storage) { kAudioOps.destruct(storage); },
+    .prepare = [](void*, double) {},
+    // THE ROW'S ENABLE, read before the notes of each block: a device switched off hears nothing, and what it had waiting is forgotten (the plugin is reset when it returns).
+    .setFields =
+        [](void* storage, const float* fields, size_t n) {
+	        OpsPlugin& s = asPlugin(storage);
+	        const bool on = kEnableControl >= n || fields[kEnableControl] >= 0.5f;
+	        if (s.onNow && !on) {
+		        s.noteQCount = 0;
+	        }
+	        s.onNow = on;
+        },
+    .processNotes =
+        [](void* storage, const device::NoteEvent* in, size_t inCount, device::NoteEvent* out, size_t outCapacity, size_t* outCount) {
+	        const size_t n = std::min(inCount, outCapacity);
+	        std::copy(in, in + n, out);
+	        *outCount = n;
+	        asPlugin(storage).takeNotes(in, n);
+        },
+    .listensOnly = true,
+    .active = [](const void* storage) { return asPlugin(storage).notesWanted.load(std::memory_order_relaxed); },
 };
 
 const device::ModOps kModOps {
@@ -3403,6 +3548,14 @@ FaceInfo faceInfo(const void* storage) {
 	}
 	else if (s.declaredDevice && s.unoffered > 0) {
 		f.status = std::to_string(s.unoffered) + " more of the plugin's parameters have no control here";
+	}
+	if (s.hosted != nullptr && s.isInstrument) {
+		f.instrument = true;
+		f.heldNotes = s.hosted->heldNotesShown();
+		// THE INSTRUMENT LINE LEADS, and whatever else the face says follows it (a full bank and a plugin that is not read keep the line to themselves).
+		if (!s.full && !f.deaf) {
+			f.status = f.status.empty() ? instrumentStatus(f.heldNotes) : instrumentStatus(f.heldNotes) + "; " + f.status;
+		}
 	}
 	return f;
 }

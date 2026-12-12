@@ -29,7 +29,7 @@ namespace feathers::ui {
 visage::PopupMenu RackPadAdd::build(int key, std::vector<const device::Descriptor*> offered) {
 	visage::PopupMenu menu;
 	// THE LANES' OWN BUILDER, in the lanes' own category order (a heading never moves between menus).
-	const PluginOffer plugins = currentPluginOffer();
+	const PluginOffer plugins = currentPluginOffer(true); // the Rack's pads hold chains that get notes
 	addCategorisedDevices(menu, offered, [](size_t) { return true; }, &plugins);
 	const std::weak_ptr<void> alive = alive_;
 	menu.onSelection() = [this, alive, key, plugins, offered = std::move(offered)](int id) {
@@ -95,7 +95,7 @@ visage::PopupMenu RackPadAdd::menuForTest(int key) {
 }
 
 size_t RackPadAdd::pickForTest(int key, int id) {
-	const PluginOffer plugins = currentPluginOffer();
+	const PluginOffer plugins = currentPluginOffer(true);
 	return pick(key, model_.addableDevices(), id, &plugins);
 }
 

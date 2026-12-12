@@ -36,8 +36,8 @@
 // for each file the scan has blocklisted. With nothing found and
 // nothing blocklisted there is no submenu at all (nothing is offered that does nothing), and with the `hostPlugins` preference off there is never one.
 //
-// A ROW'S ID follows the devices' and the shortcuts' (`device_menu.h`): `offered + shortcuts + k`. Instruments and note effects are left out of the offer: the Plugin device has no
-// note road yet (the scan lists them as unsupported, with that reason).
+// A ROW'S ID follows the devices' and the shortcuts' (`device_menu.h`): `offered + shortcuts + k`. An instrument is offered only in a menu whose site has a note road (the Rack's
+// chain); a note effect is not offered anywhere yet (the scan lists it as unsupported, with that reason).
 
 namespace feathers::ui {
 
@@ -48,10 +48,12 @@ struct PluginOffer {
 };
 
 /// THE OFFER NOW, from the process's directory (the cache; no plugin file is opened).
-[[nodiscard]] inline PluginOffer currentPluginOffer() {
+/// `noteRoad`: the site this menu belongs to gives its devices notes (the Rack's chain does; the synth's FX lane and its FM lanes do not): only then are INSTRUMENTS in the offer.
+/// Elsewhere they are left out, not greyed: a device that could never sound is not drawn (the honesty rule).
+[[nodiscard]] inline PluginOffer currentPluginOffer(bool noteRoad = false) {
 	PluginOffer offer;
 	if (hosting::hostingEnabled()) {
-		offer.plugins = hosting::pluginDirectory().offered();
+		offer.plugins = hosting::pluginDirectory().offered(noteRoad);
 		offer.blocked = hosting::pluginDirectory().blocked();
 	}
 	return offer;

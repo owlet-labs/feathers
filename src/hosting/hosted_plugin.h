@@ -235,6 +235,42 @@ public:
 		return 0;
 	}
 
+	/// **NOTES FOR A GUEST THAT TAKES THEM** (an instrument, or an effect with a note port). One event, in the host's terms: a note's start or end, a choke, or a note
+	/// expression, at `offset` samples into the next `processStereo`. `port` and `channel` are the host's; -1 in `noteId`, `port`, `channel` or `key` of an end or a
+	/// choke is CLAP's wildcard (any).
+	struct HostNote {
+		enum class Kind : uint8_t { On, Off, Choke, Expression };
+		Kind kind = Kind::On;
+		uint32_t offset = 0;
+		int32_t noteId = -1;
+		int16_t port = 0;
+		int16_t channel = 0;
+		int16_t key = 60;
+		double velocity = 1.0;
+		int32_t expressionId = -1;
+		double value = 0.0;
+	};
+	/// WHETHER THE PLUGIN DECLARED A NOTE INPUT IT CAN READ (a CLAP-dialect note port), known after `activate`; false before it, for a plugin with none, and after `deactivate`.
+	[[nodiscard]] virtual bool takesNotes() const noexcept { return false; }
+	/// WHETHER THE PLUGIN DECLARED AN AUDIO INPUT. An instrument usually does not: its block is handed no input then, as the plugin said.
+	[[nodiscard]] virtual bool hasAudioInput() const noexcept { return true; }
+	/// QUEUE ONE NOTE for the next `processStereo`, in the order given and at offsets that do not go back (one that does is placed at the previous event's). AUDIO THREAD, no
+	/// allocation: a fixed number wait, and a start or an expression is dropped (counted) before an end is; an end is dropped only when the list is entirely full. False when the
+	/// event was not taken (no note port, not active, or no room).
+	virtual bool queueNote(const HostNote& note) noexcept {
+		(void)note;
+		return false;
+	}
+	/// HOW MANY NOTES THE HOST HAS STARTED AND NOT ENDED, as tracked from what was queued (a start with velocity 0 is an end). AUDIO THREAD.
+	[[nodiscard]] virtual uint32_t heldNotes() const noexcept { return 0; }
+	/// THE SAME COUNT AS THE CARD MAY READ IT, from the message thread: published by the audio thread when the list changes (a relaxed atomic), so it can trail by a block.
+	[[nodiscard]] virtual uint32_t heldNotesShown() const noexcept { return 0; }
+	/// **END EVERY NOTE HELD**: forget what waits, and queue an end for each held note at the start of the next `processStereo`. AUDIO THREAD, no allocation. For a device
+	/// switched off, reset, or about to be removed.
+	virtual void releaseNotes() noexcept {}
+	/// HOW MANY NOTE EVENTS WERE DROPPED FOR WANT OF ROOM since `activate`. AUDIO THREAD.
+	[[nodiscard]] virtual uint32_t notesDropped() const noexcept { return 0; }
+
 	/// THE TRANSPORT FOR THE NEXT `processStereo` (and every one after, until it is set again). AUDIO THREAD, no allocation.
 	virtual void setTransport(const HostTransport& transport) = 0;
 	/// THE LATENCY THE PLUGIN REPORTS, in samples (CLAP's `latency.get`). MESSAGE THREAD; read after `activate`, which is the only moment it may change.

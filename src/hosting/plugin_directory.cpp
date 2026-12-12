@@ -83,6 +83,14 @@ bool has(const std::vector<std::string>& features, const char* f) {
 	return std::find(features.begin(), features.end(), f) != features.end();
 }
 
+/// WHAT THE DEVICE CAN HOST, from the features alone (see `PluginInfo::supported`): an audio effect, or an instrument. Run on every entry as it is made and as it is read back.
+void classify(PluginInfo& p) {
+	const bool effect = has(p.features, CLAP_PLUGIN_FEATURE_AUDIO_EFFECT);
+	const bool instrument = has(p.features, CLAP_PLUGIN_FEATURE_INSTRUMENT);
+	p.supported = effect || instrument;
+	p.note = p.supported ? "" : has(p.features, CLAP_PLUGIN_FEATURE_NOTE_EFFECT) ? "a note effect: the Plugin device has no note road for it yet" : "not an audio effect or an instrument";
+}
+
 int64_t mtimeOf(const fs::path& p) {
 	std::error_code ec;
 	const auto t = fs::last_write_time(p, ec);
@@ -318,8 +326,7 @@ void PluginDirectory::load() {
 				p.vendor = f[3];
 				p.version = f[4];
 				p.features = split(f[5], ',');
-				p.supported = f[6] == "1";
-				p.note = f[7];
+				classify(p); // from the features, not from what an older build wrote in columns 6 and 7
 				p.path = files_.back().path;
 				files_.back().plugins.push_back(std::move(p));
 			}
@@ -571,12 +578,7 @@ void PluginDirectory::scan(bool force) {
 			if (isOurOwn(p.id, path)) {
 				continue;
 			}
-			p.supported = has(p.features, CLAP_PLUGIN_FEATURE_AUDIO_EFFECT);
-			if (!p.supported) {
-				p.note = has(p.features, CLAP_PLUGIN_FEATURE_INSTRUMENT) ? "an instrument: the Plugin device has no note input yet"
-				         : has(p.features, CLAP_PLUGIN_FEATURE_NOTE_EFFECT) ? "a note effect: the Plugin device has no note road yet"
-				                                                            : "not an audio effect";
-			}
+			classify(p);
 			e.plugins.push_back(std::move(p));
 		}
 		next.push_back(std::move(e));
@@ -767,11 +769,15 @@ std::vector<std::string> PluginDirectory::filesOffering(const std::string& id) c
 	return out;
 }
 
-std::vector<PluginInfo> PluginDirectory::offered() const {
+bool PluginInfo::needsNotes() const {
+	return has(features, CLAP_PLUGIN_FEATURE_INSTRUMENT) && !has(features, CLAP_PLUGIN_FEATURE_AUDIO_EFFECT);
+}
+
+std::vector<PluginInfo> PluginDirectory::offered(bool notes) const {
 	std::vector<PluginInfo> all = everything();
 	std::vector<PluginInfo> out;
 	for (const PluginInfo& p : all) {
-		if (p.supported) {
+		if (p.supported && (notes || !p.needsNotes())) {
 			out.push_back(p);
 		}
 	}

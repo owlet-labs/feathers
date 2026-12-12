@@ -49,9 +49,13 @@ struct PluginInfo {
 	std::string version;
 	std::vector<std::string> features;
 	std::string path; ///< the file it came from
-	/// WHETHER THE DEVICE CAN HOST IT TODAY: an audio effect. An instrument or a note effect is listed but unsupported (the device has no note road yet).
+	/// WHETHER THE DEVICE CAN HOST IT: an audio effect, or an instrument (which is only OFFERED where the site has a note road: `offered(true)`). A note effect, or anything else,
+	/// is listed but unsupported. Worked out from `features` each time an entry is made or read back, never trusted from the cache, so a cache written before instruments were
+	/// hostable offers them without a rescan.
 	bool supported = false;
 	std::string note; ///< why not, when not
+	/// AN INSTRUMENT THAT IS NOT ALSO AN AUDIO EFFECT: it needs notes, and makes its sound from them.
+	[[nodiscard]] bool needsNotes() const;
 };
 
 /// A FILE THE SCAN WILL NOT OPEN, by path and mtime (a changed file is tried again), and why.
@@ -137,8 +141,9 @@ public:
 	/// A USER'S "CLEAR ALL": the blocklist emptied, and a scan that reads those files.
 	void clearBlocked();
 
-	/// THE PLUGINS TO OFFER: the supported ones, by name then vendor then id, each from the file the loading rule picks. Empty when nothing was found.
-	[[nodiscard]] std::vector<PluginInfo> offered() const;
+	/// THE PLUGINS TO OFFER: the supported ones, by name then vendor then id, each from the file the loading rule picks. Empty when nothing was found. `notes` says the SITE the
+	/// menu is for has a note road: only then is an instrument offered (a lane without notes would show a device that can never sound: it is left out, not greyed).
+	[[nodiscard]] std::vector<PluginInfo> offered(bool notes = false) const;
 	/// EVERY PLUGIN FOUND, supported or not (the browser's own listing and the cases').
 	[[nodiscard]] std::vector<PluginInfo> everything() const;
 	/// THE FILES THAT OFFER `id`, in the order the device tries them: by search path (the order the paths are listed in), then by path, bytewise. Only files a scan found, and never a blocklisted one.

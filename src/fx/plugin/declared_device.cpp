@@ -240,6 +240,7 @@ const device::Descriptor* learnAsNow(const char* tag, const uint8_t* data, size_
 		.outputs = shape->outputs,
 		.audio = &declaredAudioOps(),
 		.mod = shape->outputs.empty() ? nullptr : &declaredModOps(),
+		.notes = &kNoteOps,
 		.body = &declaredBodyOps(),
 		.category = device::Category::Utility,
 	};

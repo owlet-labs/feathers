@@ -19,7 +19,7 @@
 #
 #   curl -fsSL https://labs.owletrecords.com/ports/install.sh | bash
 #
-# The ports are MODIFIED builds of twelve open-source CLAP effect plugins (https://github.com/owlet-labs/feathers-ports). They are not the original authors' builds and are not
+# The ports are MODIFIED builds of thirteen open-source CLAP effect plugins (https://github.com/owlet-labs/feathers-ports). They are not the original authors' builds and are not
 # endorsed by them. Nothing is installed until you say yes. The script finds the newest dated release, downloads the zip, checks it against the release's SHA256SUMS.txt, UNPACKS IT
 # INTO A TEMPORARY FOLDER ONLY, shows you each plugin with its author and licence and what would be copied, and asks. On yes it copies the <Name>-feathers.clap files into YOUR user
 # CLAP folder (no administrator rights, nothing outside your home folder) and writes a receipt, so that --uninstall removes exactly what it installed and nothing else. It never runs,

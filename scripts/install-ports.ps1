@@ -18,7 +18,7 @@
 #
 #   irm https://labs.owletrecords.com/ports/install.ps1 | iex
 #
-# The ports are MODIFIED builds of twelve open-source CLAP effect plugins (https://github.com/owlet-labs/feathers-ports). They are not the original authors' builds and are not
+# The ports are MODIFIED builds of thirteen open-source CLAP effect plugins (https://github.com/owlet-labs/feathers-ports). They are not the original authors' builds and are not
 # endorsed by them. Nothing is installed until you say yes. The script finds the newest dated release, downloads the Windows zip and the release's INDEX.txt, checks both against
 # SHA256SUMS.txt, unpacks into a temporary folder only, shows each plugin with its author and licence and what would be copied, and asks. On yes it copies the <Name>-feathers.clap
 # files into YOUR user CLAP folder (no administrator rights) and writes a receipt, so that uninstalling removes exactly what it installed. It never runs, loads or opens anything it

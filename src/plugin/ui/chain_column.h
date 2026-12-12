@@ -229,6 +229,9 @@ public:
 	/// THIS COLUMN IS AN FM RACK'S LANE: its add menu leads with the oscillators made for FM, and a sound-maker added here arrives with Poly on, because only a
 	/// device that runs per note can be routed from.
 	/// Its cards offer no Pre / Post chip (see `bindCard`'s note); said before or after they are built.
+	/// THE SITE GIVES ITS DEVICES NOTES (the Rack's chain does; an FX lane and an FM lane of the synth do not): hosted INSTRUMENTS are offered in this column's add menu only then.
+	void setNoteRoad(bool notes) { noteRoad_ = notes; }
+	[[nodiscard]] bool noteRoad() const noexcept { return noteRoad_; }
 	void setFmLane(bool fm) {
 		fmLane_ = fm;
 		for (CardEntry& entry : cards_) {
@@ -549,6 +552,7 @@ private:
 	device::Subscription labelSubscription_;
 	std::function<bool(const device::Descriptor&)> admit_;
 	bool fmLane_ = false;
+	bool noteRoad_ = false;
 	std::function<void(FxCard&)> cardHook_;
 	/// See `setCoreSourceNamer`.
 	std::function<std::string(size_t)> coreNamer_;

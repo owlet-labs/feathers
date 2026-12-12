@@ -984,7 +984,7 @@ visage::PopupMenu ChainColumn::addMenuForTest(DeviceInstanceId before, bool afte
 	// it. Dropping them also silently renumbered `addChoiceForTest`, which is the quieter half of why
 	// listing and disabling is the right shape.
 	const bool deepest = nestingFull();
-	const PluginOffer plugins = currentPluginOffer();
+	const PluginOffer plugins = currentPluginOffer(noteRoad_ && !fmLane_); // an FM lane has notes but a hosted instrument is no per-voice source there: not offered
 	static constexpr MenuLead kFmLead { "fm_native", "FM Oscillators" };
 	addCategorisedDevices(menu, offered, [&](size_t i) {
 		return !atCapacity && !(wouldNest(*offered[i]) && deepest);

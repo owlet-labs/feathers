@@ -930,7 +930,7 @@ void RackEditor::showAddMenu(visage::Frame& source, const visage::Bounds& anchor
 	}
 	visage::PopupMenu menu;
 	// Every row is live: the rack grows (unbounded devices step 6), so its menu is never greyed for room.
-	const ui::PluginOffer plugins = ui::currentPluginOffer();
+	const ui::PluginOffer plugins = ui::currentPluginOffer(true); // the Rack's chain gets notes
 	ui::addCategorisedDevices(menu, offered, [](size_t) { return true; }, &plugins);
 	menu.onSelection() = [this, offered, plugins](int id) {
 		const ui::AddShortcut* shortcut = ui::shortcutOfId(offered.size(), id);

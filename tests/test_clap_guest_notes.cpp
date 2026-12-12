@@ -24,12 +24,17 @@
 #include "fx/plugin/plugin_types.h"
 #include "hosting/clap_guest.h"
 #include "hosting/hosting_prefs.h"
+#include "hosting/plugin_directory.h"
+#include "plugin/ui/plugin_offer.h"
 #include "rack/rack_axes.h"
 #include "rack/rack_engine.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <chrono>
 #include <numbers>
 #include <string>
 #include <vector>
@@ -564,4 +569,129 @@ TEST_CASE("an instrument's idle ring is gated to exact zero once its notes are d
 	CHECK(again.l[99] == kBus + 1e-8f);
 	CHECK(std::fabs(again.l[100] - (kBus + static_cast<float>(inst::kAmplitude))) < 1e-6f);
 	CHECK(again.l[99] != late.l[99]); // NON-VACUOUS: the gate was shut before it, and is open now
+}
+
+// ---- S3: the Plugin device accepts instruments: the browser's rule -----------------------------------------------------------------------------------------------------------------
+
+namespace {
+struct DirDesk {
+	std::filesystem::path root;
+	DirDesk() {
+		static int counter = 0;
+		root = std::filesystem::temp_directory_path() / ("feathers-s3-" + std::to_string(static_cast<long long>(std::chrono::steady_clock::now().time_since_epoch().count())) + "-" + std::to_string(counter++));
+		std::filesystem::create_directories(root / "cache");
+		std::filesystem::create_directories(root / "config");
+		std::filesystem::create_directories(root / "search");
+	}
+	~DirDesk() {
+		hosting::setPluginDirectoryForTest(nullptr);
+		std::error_code ec;
+		std::filesystem::remove_all(root, ec);
+	}
+	DirDesk(const DirDesk&) = delete;
+	DirDesk& operator=(const DirDesk&) = delete;
+	[[nodiscard]] hosting::DirectoryPaths paths() const {
+		hosting::DirectoryPaths p;
+		p.searchPaths = { root / "search" };
+		p.cacheFile = root / "cache" / "plugin-scan.cache";
+		p.sentinelFile = root / "cache" / "plugin-scan.sentinel";
+		p.blocklistFile = root / "config" / "plugin-blocklist.txt";
+		return p;
+	}
+	void place(const std::string& from, const char* name) const { std::filesystem::copy_file(from, root / "search" / name, std::filesystem::copy_options::overwrite_existing); }
+};
+} // namespace
+
+TEST_CASE("an instrument is listed as hostable, and offered only where the site has a note road") {
+	DirDesk desk;
+	desk.place(kInstrumentPath, "synth.clap");
+	desk.place(kEffectPath, "fx.clap");
+	hosting::PluginDirectory directory(desk.paths(), hosting::makeInProcessScanner());
+	directory.load();
+	directory.scan();
+	const auto all = directory.everything();
+	REQUIRE(all.size() == 2);
+	const auto has = [&](const hosting::PluginInfo& p, const char* f) { return std::find(p.features.begin(), p.features.end(), std::string(f)) != p.features.end(); };
+	size_t instruments = 0, effects = 0;
+	for (const auto& p : all) {
+		CHECK(p.supported); // both kinds are hostable now (the instrument had been "unsupported: no note input yet")
+		if (has(p, CLAP_PLUGIN_FEATURE_INSTRUMENT) && !has(p, CLAP_PLUGIN_FEATURE_AUDIO_EFFECT)) {
+			++instruments;
+			CHECK(p.needsNotes());
+		}
+		else {
+			++effects;
+			CHECK_FALSE(p.needsNotes());
+		}
+	}
+	CHECK(instruments == 1);
+	CHECK(effects == 1);
+	// A SITE WITHOUT NOTES (the synth's FX lane, an FM lane) is offered the effect alone; the Rack's chain is offered both.
+	CHECK(directory.offered().size() == 1);
+	CHECK(directory.offered(false).size() == 1);
+	CHECK_FALSE(directory.offered(false)[0].needsNotes());
+	CHECK(directory.offered(true).size() == 2);
+}
+
+TEST_CASE("a scan cache written before instruments were hostable offers one without a rescan") {
+	DirDesk desk;
+	desk.place(kInstrumentPath, "synth.clap");
+	{
+		hosting::PluginDirectory first(desk.paths(), hosting::makeInProcessScanner());
+		first.load();
+		first.scan();
+		REQUIRE(first.offered(true).size() == 1);
+	}
+	// THE OLD BUILD'S LINES: the same cache, with the instrument written as unsupported and the old reason (columns 7 and 8 of a plugin line).
+	std::vector<std::string> lines;
+	{
+		std::ifstream in(desk.paths().cacheFile);
+		std::string line;
+		while (std::getline(in, line)) {
+			lines.push_back(line);
+		}
+	}
+	size_t rewritten = 0;
+	{
+		std::ofstream out(desk.paths().cacheFile, std::ios::trunc);
+		for (std::string line : lines) {
+			if (line.rfind("plugin\t", 0) == 0) {
+				std::vector<std::string> f;
+				size_t from = 0;
+				for (size_t at; (at = line.find('\t', from)) != std::string::npos; from = at + 1) {
+					f.push_back(line.substr(from, at - from));
+				}
+				f.push_back(line.substr(from));
+				REQUIRE(f.size() >= 8);
+				f[6] = "0";
+				f[7] = "an instrument: the Plugin device has no note input yet";
+				line.clear();
+				for (size_t i = 0; i < f.size(); ++i) {
+					line += (i == 0 ? "" : "\t") + f[i];
+				}
+				++rewritten;
+			}
+			out << line << '\n';
+		}
+	}
+	REQUIRE(rewritten == 1);
+	hosting::PluginDirectory later(desk.paths(), hosting::makeInProcessScanner());
+	later.load(); // reads the cache, opens no plugin file
+	REQUIRE(later.everything().size() == 1);
+	CHECK(later.everything()[0].supported);
+	CHECK(later.everything()[0].note.empty());
+	CHECK(later.offered(true).size() == 1);
+	CHECK(later.offered(false).empty());
+}
+
+TEST_CASE("the add menus of a site with a note road offer an instrument, and a site without one does not") {
+	DirDesk desk;
+	desk.place(kInstrumentPath, "synth.clap");
+	hosting::PluginDirectory directory(desk.paths(), hosting::makeInProcessScanner());
+	directory.load();
+	directory.scan();
+	hosting::setPluginDirectoryForTest(&directory);
+	CHECK(ui::currentPluginOffer(true).plugins.size() == 1);
+	CHECK(ui::currentPluginOffer(false).plugins.empty());
+	CHECK(ui::currentPluginOffer().plugins.empty()); // the default is the site with no notes: an instrument is never offered by accident
 }

@@ -506,7 +506,14 @@ add_library(feathers-rack STATIC ${FEATHERS_RACK_DEVICE_SOURCES} src/rack/rack_e
                                  src/rack/rack_state.cpp src/rack/fragment.cpp src/rack/nesting.cpp
                                  src/rack/extra_state_harvest.cpp
                                  src/rack/inner_chain.cpp src/rack/engine_lane.cpp src/rack/inner_chain_bundle.cpp src/rack/site_chains.cpp
-                                 src/rack/device_browser.cpp src/rack/device_publishers.cpp)
+                                 src/rack/device_browser.cpp src/rack/device_publishers.cpp
+                                 src/rack/chain_voices.cpp)
+# THE CHAIN'S OWN VOICES (`rack/chain_voices.cpp`) are decided by sst-voicemanager, header-only, as the synth's are; only that
+# file includes it, so the include path is private.
+target_include_directories(feathers-rack SYSTEM PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}/libs/sst-voicemanager/include
+	${CMAKE_CURRENT_SOURCE_DIR}/libs/sst-cpputils/include
+)
 # THE SAME FLAG AS feathers-fx, AND IT WAS MISSING HERE (2026-11-08): this library compiles the device sources a second time for
 # the rack, so on Apple arm64 (clang contracts to FMA by default) the lane rendered through THESE objects and a lone device
 # rendered through feathers-fx differed by 1e-8..2e-7 (test_lane_rack "reorder: two devices of one kind swap"). Every library

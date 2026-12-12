@@ -183,6 +183,8 @@ inline constexpr device::Traits kTraits {
 	.tags = kTags,
 	// A GENERATOR OFFERS A POST CHAIN AND NO FURNITURE: what it adds can be processed, not mixed.
 	.siteLanes = device::Traits::SiteLanes::PostOnly,
+	// IT MAKES A VOICE'S SOUND: a chain that owns its voices begins its voice stage here (`RackEngine::enableChainVoices`).
+	.generator = true,
 };
 
 inline constexpr device::ParamDesc kParamDescs[] = {

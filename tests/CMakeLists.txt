@@ -1549,6 +1549,12 @@ target_link_libraries(test_rack_engine PRIVATE feathers-rack feathers-fx-sklitte
 target_include_directories(test_rack_engine PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME rack-engine COMMAND test_rack_engine)
 
+# A CHAIN THAT OWNS ITS VOICES (`RackEngine::enableChainVoices`): the generator rule, the allocator, bit-identity without one.
+add_executable(test_chain_voices test_chain_voices.cpp)
+target_link_libraries(test_chain_voices PRIVATE feathers-rack feathers-fx-sklitter feathers-warnings)
+target_include_directories(test_chain_voices PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME chain-voices COMMAND test_chain_voices)
+
 # THE DEVICE SDK'S EXAMPLE, A GUEST BUILT AGAINST THE SDK ALONE, REGISTERED AND ROUTED BY VALUE IN THE RACK.
 add_executable(test_sdk_device test_sdk_device.cpp)
 target_link_libraries(test_sdk_device PRIVATE feathers-rack feathers-fx-sklitter feathers-warnings)

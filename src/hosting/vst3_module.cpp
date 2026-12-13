@@ -198,17 +198,25 @@ std::shared_ptr<Vst3Library> Vst3Library::load(const std::string& path, std::str
 	}
 	CFErrorRef cfError = nullptr;
 	if (!CFBundleLoadExecutableAndReturnError(bundle, &cfError)) {
+		std::string why;
 		if (cfError != nullptr) {
+			if (CFStringRef text = CFErrorCopyDescription(cfError); text != nullptr) {
+				char buffer[1024] = {};
+				if (CFStringGetCString(text, buffer, sizeof buffer, kCFStringEncodingUTF8)) {
+					why = std::string(": ") + buffer;
+				}
+				CFRelease(text);
+			}
 			CFRelease(cfError);
 		}
 		CFRelease(bundle);
-		return fail("the bundle's executable cannot be loaded: " + path);
+		return fail("the bundle's executable cannot be loaded: " + path + why);
 	}
 	lib->handle_ = bundle; // kept for ever
 	using EntryFn = bool (*)(CFBundleRef);
 	auto entry = reinterpret_cast<EntryFn>(lib->symbol("bundleEntry"));
 	if (entry == nullptr) {
-		return fail("the bundle exports no bundleEntry");
+		return fail("the bundle exports no bundleEntry: " + path);
 	}
 	if (!entry(bundle)) {
 		return fail("bundleEntry refused");

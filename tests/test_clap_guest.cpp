@@ -11035,6 +11035,11 @@ TEST_CASE("a modulated value-road parameter saved in the plugin's own state come
 // value road, and the plugin's own state holds the MODULATED value when the patch is saved; what must come back is the BASE.
 namespace {
 constexpr uint32_t kVst3Gain = 10;
+// A VST3 FILE THAT DOES NOT LOAD says why before the case goes on to fail for want of it.
+void requireVst3Loads(const char* path) {
+	std::string err;
+	REQUIRE_MESSAGE(hosting::Vst3Library::load(path, &err) != nullptr, "the VST3 file at ", path, " did not load: ", err);
+}
 struct Vst3ValueRig {
 	rack::InnerChain chain { rack::kRackAxes };
 	size_t lane = 0;
@@ -11044,6 +11049,7 @@ struct Vst3ValueRig {
 	float base0 = 0.0f;
 	uint32_t beats = 0;
 	Vst3ValueRig() {
+		requireVst3Loads(FEATHERS_VST3_PROBE_PATH);
 		setGuestPath(FEATHERS_VST3_PROBE_PATH);
 		rampLog().clear();
 		chain.prepare(kRate, 4096);
@@ -11138,6 +11144,7 @@ TEST_CASE("a pick of a scanned plugin makes a body that names the plugin's own f
 }
 
 TEST_CASE("a body naming a VST3 plugin loads it from the file the scan found, by format and id, and the same id under another format is missing") {
+	requireVst3Loads(FEATHERS_VST3_PROBE_PATH);
 	ScanOnly scanOnly;
 	Desk desk;
 	const std::filesystem::path bundle = desk.search() / "vst3_probe.vst3"; // a bundle's binary is named for the bundle

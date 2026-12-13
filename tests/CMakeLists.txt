@@ -2796,6 +2796,9 @@ if(TARGET feathers-vst3-guest)
 			# the SDK's macOS module entry (macmain.cpp) and its string and uuid helpers are CoreFoundation's: a bundle that links the SDK links the framework
 			find_library(_probe_corefoundation CoreFoundation REQUIRED)
 			target_link_libraries(${target} PRIVATE ${_probe_corefoundation})
+			# THE BUNDLE'S ENTRY AND EXIT (bundleEntry, bundleExit) live in the SDK's macmain.cpp, inside a static library, and nothing in the fixture refers to them: an archive member nobody refers to is not linked,
+			# so the bundle had no bundleEntry and the host refused it. Naming the symbols undefined pulls the member in (and it exports them).
+			target_link_options(${target} PRIVATE -Wl,-u,_bundleEntry -Wl,-u,_bundleExit)
 		endif()
 	endfunction()
 	feathers_vst3_probe(vst3_probe vst3_probe)

@@ -783,14 +783,15 @@ TEST_CASE("the VST3 scanner lists the audio module of a bundle, by class id, as 
 TEST_CASE("the VST3 scanner refuses what is not a bundle, with a reason") {
 	namespace fs = std::filesystem;
 	const fs::path dir = fs::temp_directory_path() / "feathers_vst3_scan_empty.vst3";
-	fs::create_directories(dir);
+	std::error_code ec;
+	fs::create_directories(dir, ec);
 	auto sc = makeVst3Scanner();
 	std::vector<PluginInfo> out;
 	std::string err;
 	CHECK(!sc->scan(dir.string(), &out, &err));
 	CHECK(!err.empty());
 	CHECK(out.empty());
-	fs::remove_all(dir);
+	fs::remove_all(dir, ec);
 }
 
 TEST_CASE("sub-categories become the feature words the directory decides support from") {
@@ -805,9 +806,10 @@ TEST_CASE("sub-categories become the feature words the directory decides support
 TEST_CASE("collecting VST3 files finds each bundle once, in order, and skips a folder that holds no binary") {
 	namespace fs = std::filesystem;
 	const fs::path root = fs::temp_directory_path() / "feathers_vst3_collect";
-	fs::remove_all(root);
-	fs::create_directories(root / "vendor" / "empty.vst3");
-	fs::create_directories(root / "notes");
+	std::error_code ec; // (no call here may throw: a Windows process cannot delete what it still maps)
+	fs::remove_all(root, ec);
+	fs::create_directories(root / "vendor" / "empty.vst3", ec);
+	fs::create_directories(root / "notes", ec);
 	const fs::path probes = fs::path(FEATHERS_VST3_PROBE_PATH).parent_path();
 	std::vector<fs::path> found;
 	collectVst3(probes, &found);
@@ -821,7 +823,7 @@ TEST_CASE("collecting VST3 files finds each bundle once, in order, and skips a f
 	CHECK(none.empty());
 	collectVst3(root / "absent", &none);
 	CHECK(none.empty());
-	fs::remove_all(root);
+	fs::remove_all(root, ec);
 }
 
 #if !defined(_WIN32)
@@ -844,18 +846,28 @@ struct DirRig {
 	fs::path root;
 	DirectoryPaths paths;
 	DirRig(const char* name) {
-		root = fs::temp_directory_path() / name;
-		fs::remove_all(root);
-		fs::create_directories(root / "plugins" / "vendor");
+		// A ROOT OF ITS OWN PER RUN AND RIG: a Windows process cannot delete a DLL it still maps (the loaded fixture copy stays mapped for the process's life), so a leftover is never reused or removed by name,
+		// and nothing here throws (a destructor that throws ends the process).
+		static int counter = 0;
+		root = fs::temp_directory_path() / (std::string(name) + "_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "_" + std::to_string(counter++));
+		std::error_code ec;
+		fs::remove_all(root, ec);
+		fs::create_directories(root / "plugins" / "vendor", ec);
 		paths.cacheFile = root / "cache" / "scan.cache";
 		paths.blocklistFile = root / "cache" / "block.txt";
 		paths.sentinelFile = root / "cache" / "scan.sentinel";
 		paths.searchPaths = {root / "plugins"};
 	}
-	~DirRig() { fs::remove_all(root); }
+	~DirRig() {
+		std::error_code ec;
+		fs::remove_all(root, ec); // may leave a mapped DLL behind on Windows: the temporary directory is the system's to clear
+	}
 	std::string installProbe(const char* source = FEATHERS_VST3_PROBE_PATH) {
 		const fs::path to = root / "plugins" / "vendor" / fs::path(source).filename();
-		fs::copy(source, to, fs::copy_options::recursive);
+		std::error_code ec;
+		fs::copy(source, to, fs::copy_options::recursive, ec);
+		INFO("copying the fixture: " << ec.message());
+		REQUIRE(!ec);
 		return to.string();
 	}
 };

@@ -322,7 +322,7 @@ struct Shared {
 class Handler final : public IComponentHandler {
 public:
 	explicit Handler(std::shared_ptr<Shared> shared) : shared_(std::move(shared)) { FUNKNOWN_CTOR }
-	virtual ~Handler() { FUNKNOWN_DTOR }
+	~Handler() { FUNKNOWN_DTOR }
 	DECLARE_FUNKNOWN_METHODS
 	tresult PLUGIN_API beginEdit(ParamID id) override;
 	tresult PLUGIN_API performEdit(ParamID id, ParamValue value) override;

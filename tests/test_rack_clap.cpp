@@ -7467,14 +7467,19 @@ struct EscapeVenue {
 
 } // namespace
 
-TEST_CASE("with the rack's editor and a hosted window open, the process answers an X error of a guest toolkit's own connection instead of exiting, and is Xlib's default again once both are gone") {
+TEST_CASE("with the rack's editor and a hosted window open, the process answers an X error of a guest toolkit's own connection instead of exiting, and has the handler it had before once both are gone") {
 	if (!rack::RackGui::isAvailable()) {
 		return;
 	}
-	const auto isDefault = [] {
-		XErrorHandler current = XSetErrorHandler(nullptr); // installs Xlib's default and says what stood
-		XErrorHandler xlibDefault = XSetErrorHandler(current);
-		return current == xlibDefault;
+	const auto standing = [] { // the process's handler now: setting null installs Xlib's default and says what stood, and it is put back
+		XErrorHandler current = XSetErrorHandler(nullptr);
+		XSetErrorHandler(current);
+		return current;
+	};
+	const auto xlibDefault = [&] {
+		XErrorHandler current = XSetErrorHandler(nullptr);
+		XErrorHandler dflt = XSetErrorHandler(current);
+		return dflt;
 	};
 	const auto refusedRequest = [] { // a toolkit's request on a connection of its own that the server refuses (a property named by no atom)
 		Display* other = XOpenDisplay(nullptr);
@@ -7484,12 +7489,19 @@ TEST_CASE("with the rack's editor and a hosted window open, the process answers 
 		XSync(other, False);
 		XCloseDisplay(other);
 	};
+	// WHAT STOOD BEFORE: Xlib's default in a process of its own (the case run alone, or one process per case), but NOT after cases that leave a window of ours abandoned ON PURPOSE (the container-first closes
+	// of backlog GP keep one window each for the life of the process, and visage answers for the process while any window stands). So the claim is "what stood is back", which is the default where it was.
+	const XErrorHandler before = standing();
+	const bool startedDefault = before == xlibDefault();
 	{
 		EscapeVenue v;
-		CHECK_FALSE(isDefault()); // visage's window answers for the process while one of ours is open
-		refusedRequest();        // the process is still here
+		CHECK(standing() != xlibDefault()); // visage's window answers for the process while one of ours is open
+		refusedRequest();                   // the process is still here
 	}
-	CHECK(isDefault());
+	CHECK(standing() == before);
+	if (startedDefault) {
+		CHECK(standing() == xlibDefault());
+	}
 }
 
 TEST_CASE("an Escape pressed over a hosted window cancels the open mode and is the host's again once the mode has ended") {

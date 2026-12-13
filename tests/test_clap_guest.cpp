@@ -11180,6 +11180,7 @@ TEST_CASE("a body naming a VST3 plugin loads it from the file the scan found, by
 	}
 }
 
+#if defined(__linux__) // X11 and fork: the VST3 editor cases and the plain frame's error cases are the Linux window's
 // THE EDITOR OVER A SECOND FORMAT, in the Plugin device's own frame on a real X window (headless: venue-xvfb): the view is attached to the frame's content window with the frame's run loop riding the outer host's
 // descriptors and timers, a resize the plugin asks for moves the frame, and closing gives everything back.
 namespace {
@@ -11339,7 +11340,6 @@ TEST_CASE("a real VST3 plugin's editor attaches in the Plugin device's frame, pa
 	fx::plugin::closeEditor(storage);
 }
 
-#if defined(__linux__)
 // **WHO ANSWERS AN X ERROR WHILE A PLAIN FRAME STANDS** (plugin_frame.cpp). A guest editor's toolkit makes requests on connections of its own and the server may refuse one; Xlib reports it through the process's single
 // handler, whose default EXITS. Each case runs in a CHILD PROCESS (the error ends the one it happens in), and the fixture view's hook is the toolkit's bad request.
 namespace {

@@ -113,6 +113,13 @@
 #include <string_view>
 #include <vector>
 #include <thread>
+#include <csignal>
+#if defined(__APPLE__) || (defined(__linux__) && defined(__GLIBC__))
+#include <execinfo.h>
+#include <pthread.h>
+#include <signal.h>
+#include <unistd.h>
+#endif
 #include <chrono>
 #include <filesystem>
 #include <map>
@@ -6099,6 +6106,61 @@ TEST_CASE("a version 50 save ends in its end marker, and round-trips exactly int
 
 namespace {
 
+/// **A CRASH'S FRAMES, FOR A CASE THAT DIES WHERE NO DEBUGGER IS** (a CI runner): while one lives, SIGSEGV and SIGBUS write a marker
+/// line and the stack (`backtrace_symbols_fd`, no allocation) to stderr, then put the previous action back and re-raise, so
+/// doctest's own handler still reports the case CRASHED. The previous actions come back when it dies. `backtrace` is called once
+/// at construction, so whatever it loads lazily is loaded outside the handler. On macOS it also says which thread the case runs on
+/// and that thread's stack size. Where <execinfo.h> is absent it does nothing.
+class CrashBacktrace {
+public:
+	explicit CrashBacktrace(const char* label) {
+		label_ = label;
+#if defined(__APPLE__) || (defined(__linux__) && defined(__GLIBC__))
+		void* warm[4];
+		(void)backtrace(warm, 4);
+		struct sigaction act {};
+		act.sa_handler = &CrashBacktrace::onSignal;
+		sigemptyset(&act.sa_mask);
+		act.sa_flags = SA_ONSTACK; // on doctest's alternate stack, so an overflowed stack still reports
+		armed_ = sigaction(SIGSEGV, &act, &previousSegv_) == 0 && sigaction(SIGBUS, &act, &previousBus_) == 0;
+#endif
+#if defined(__APPLE__)
+		std::fprintf(stderr, "[crash-backtrace] %s: main thread %d, stack %zu bytes\n", label, pthread_main_np(),
+		             static_cast<size_t>(pthread_get_stacksize_np(pthread_self())));
+#endif
+	}
+	~CrashBacktrace() {
+#if defined(__APPLE__) || (defined(__linux__) && defined(__GLIBC__))
+		if (armed_) {
+			(void)sigaction(SIGSEGV, &previousSegv_, nullptr);
+			(void)sigaction(SIGBUS, &previousBus_, nullptr);
+		}
+#endif
+	}
+	CrashBacktrace(const CrashBacktrace&) = delete;
+	CrashBacktrace& operator=(const CrashBacktrace&) = delete;
+
+private:
+#if defined(__APPLE__) || (defined(__linux__) && defined(__GLIBC__))
+	static void onSignal(int sig) {
+		static const char kMarker[] = "[crash-backtrace] signal in ";
+		(void)!write(STDERR_FILENO, kMarker, sizeof(kMarker) - 1);
+		(void)!write(STDERR_FILENO, label_, std::strlen(label_));
+		(void)!write(STDERR_FILENO, "\n", 1);
+		void* frames[64];
+		const int n = backtrace(frames, 64);
+		backtrace_symbols_fd(frames, n, STDERR_FILENO);
+		(void)sigaction(SIGSEGV, &previousSegv_, nullptr);
+		(void)sigaction(SIGBUS, &previousBus_, nullptr);
+		(void)raise(sig);
+	}
+	static inline struct sigaction previousSegv_ {};
+	static inline struct sigaction previousBus_ {};
+	bool armed_ = false;
+#endif
+	static inline const char* label_ = "";
+};
+
 /// A HOST STREAM THAT TAKES `limit` BYTES AND THEN REFUSES — a disk that filled, say.
 struct ShortStream {
 	std::vector<uint8_t> bytes;
@@ -6123,6 +6185,8 @@ TEST_CASE("the state save's event log names each device that could not save itse
 	namespace fm = feathers::fx::fmsource;
 	namespace wt = feathers::fx::wavetable;
 	const ScratchEventLog log;
+	// A CRASH HERE PRINTS ITS FRAMES (`CrashBacktrace`, where <execinfo.h> exists), then doctest reports it as it always did.
+	const CrashBacktrace frames_on_crash("state-save log case");
 	// WHERE THE CASE STANDS, printed as it goes: a crash report names the case and nothing inside it, and doctest prints no INFO
 	// with a signal, so the last of these lines before it is where it died.
 	std::vector<float> frames(static_cast<size_t>(3) * 2048);
@@ -6185,10 +6249,14 @@ TEST_CASE("the state save's event log names each device that could not save itse
 		REQUIRE(state->load(host.plugin(), &in));
 		MESSAGE("state-save log case: second instance: three beats");
 		for (int i = 0; i < 3; ++i) {
+			MESSAGE("state-save log case: second instance: beat " << i << ": on_main_thread");
 			host.plugin()->on_main_thread(host.plugin());
+			MESSAGE("state-save log case: second instance: beat " << i << ": provision");
 			REQUIRE(chain->provision(host.plugin()));
 			EventList none;
+			MESSAGE("state-save log case: second instance: beat " << i << ": run");
 			host.run(kMaxFrames, none);
+			MESSAGE("state-save log case: second instance: beat " << i << ": done");
 		}
 		uint32_t found = UINT32_MAX;
 		for (uint32_t position = 0; position < chain->device_count(host.plugin()) && found == UINT32_MAX; ++position) {

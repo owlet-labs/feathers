@@ -1629,6 +1629,9 @@ endif()
 # The format-level code compiles on every platform; only vst3_module.cpp has a branch per OS, and the editor frame is the existing plugin_frame seam.
 if(TARGET base-sdk-vst3)
 	get_target_property(_vst3_dirs base-sdk-vst3 INTERFACE_INCLUDE_DIRECTORIES)
+	# THE SDK'S HEADERS ARE THIRD-PARTY: every directory they are reached through is a SYSTEM include for whoever links the SDK target, so our warning set (and -Werror) does not apply to them on any compiler
+	# (Apple clang 16 refuses the SDK's own destructors under -Wunnecessary-virtual-specifier). A directory in both lists is emitted once, as a system one.
+	set_property(TARGET base-sdk-vst3 APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES ${_vst3_dirs})
 	list(GET _vst3_dirs 0 _vst3_root)
 	set(_vst3_hosting "${_vst3_root}/public.sdk/source/vst/hosting")
 	add_library(feathers-vst3-sdk-hosting STATIC ${_vst3_hosting}/hostclasses.cpp ${_vst3_hosting}/pluginterfacesupport.cpp ${_vst3_hosting}/connectionproxy.cpp)

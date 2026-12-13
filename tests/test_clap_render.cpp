@@ -6115,6 +6115,7 @@ class CrashBacktrace {
 public:
 	explicit CrashBacktrace(const char* label) {
 		label_ = label;
+		labelBytes_ = std::strlen(label); // measured here: the handler calls nothing but write, backtrace, sigaction and raise
 #if defined(__APPLE__) || (defined(__linux__) && defined(__GLIBC__))
 		void* warm[4];
 		(void)backtrace(warm, 4);
@@ -6145,7 +6146,7 @@ private:
 	static void onSignal(int sig) {
 		static const char kMarker[] = "[crash-backtrace] signal in ";
 		(void)!write(STDERR_FILENO, kMarker, sizeof(kMarker) - 1);
-		(void)!write(STDERR_FILENO, label_, std::strlen(label_));
+		(void)!write(STDERR_FILENO, label_, labelBytes_);
 		(void)!write(STDERR_FILENO, "\n", 1);
 		void* frames[64];
 		const int n = backtrace(frames, 64);
@@ -6159,6 +6160,7 @@ private:
 	bool armed_ = false;
 #endif
 	static inline const char* label_ = "";
+	static inline size_t labelBytes_ = 0;
 };
 
 /// A HOST STREAM THAT TAKES `limit` BYTES AND THEN REFUSES — a disk that filled, say.

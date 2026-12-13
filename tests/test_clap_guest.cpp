@@ -2657,6 +2657,12 @@ struct XClient {
 
 /// A CHAIN WITH THE PLUGIN, the outer host's roads in place, and the pump a DAW's loop would be: every descriptor the plugin and our frame registered, offered to the host.
 struct EditorRig {
+#if defined(__linux__)
+	// A TOLERANT HANDLER HIDES WHAT USED TO DIE LOUDLY: the plain frame answers X errors while it stands (plugin_frame.cpp), so every case with a rig is strict by reading the count: no X error was ignored while
+	// the rig lived. The rigs of OUTSIDE plugins whose toolkit makes a harmless refused request on a display with no window manager (a JUCE editor's BadAtom) install their own handler first (ToleratesBadAtom, in
+	// their cases), which the frame never replaces, so the frame sees none of it and the count they are held to is the same zero.
+	uint64_t xErrorsAtStart = hosting::plainFrameXErrorsSeen();
+#endif
 	OuterRoads outer;
 	rack::InnerChain chain { rack::kRackAxes };
 	size_t lane = 0;
@@ -2688,6 +2694,14 @@ struct EditorRig {
 		plugin = rawIn(chain, lane);
 		storage = storageIn(chain, lane);
 	}
+#if defined(__linux__)
+	~EditorRig() {
+		fx::plugin::closeEditor(storage); // its window goes while the rig still stands, so what closing it provokes is counted too
+		CHECK(hosting::plainFrameXErrorsSeen() == xErrorsAtStart);
+	}
+	EditorRig(const EditorRig&) = delete;
+	EditorRig& operator=(const EditorRig&) = delete;
+#endif
 	void pump() {
 		for (int round = 0; round < 3; ++round) {
 			const auto fds = outer.fds; // the list may grow while it is served

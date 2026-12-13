@@ -11811,8 +11811,14 @@ TEST_CASE("a patch holding an imported table saves and loads on a thread with a 
 			host.run(kMaxFrames, none);
 		}
 	};
+	// A CRASH HERE PRINTS ITS FAULT ADDRESS AND FRAMES, and the lines below say how far the case came.
+	const CrashBacktrace frames_on_crash("small-stack state case");
 	StateBytes saved;
 	std::vector<float> savedSource;
+	// WHERE THE OSCILLATOR SITS IN THE LANE, kept for the second instance: the lane holds another device too, and the table's seams
+	// read the storage they are handed as an Oscillator's, whatever it is.
+	uint32_t oscillatorAt = UINT32_MAX;
+	uint32_t heldAtSave = 0;
 	{
 		HostedPlugin host;
 		const auto* state = static_cast<const clap_plugin_state*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_STATE));
@@ -11826,31 +11832,37 @@ TEST_CASE("a patch holding an imported table saves and loads on a thread with a 
 		REQUIRE(wt::importFrames(storage, frames.data(), 3, "t").ok);
 		REQUIRE(wt::importedSourceForTest(storage) != nullptr);
 		savedSource = *wt::importedSourceForTest(storage);
+		oscillatorAt = slot;
+		heldAtSave = chain->device_count(host.plugin());
 		bool ok = false;
+		MESSAGE("small-stack state case: the save, on the small thread");
 		onSmallStack(128 * 1024, [&] {
 			clap_ostream out = saved.out();
 			ok = state->save(host.plugin(), &out);
 		});
+		MESSAGE("small-stack state case: saved");
 		REQUIRE(ok);
 	}
 	HostedPlugin host;
 	const auto* state = static_cast<const clap_plugin_state*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_STATE));
 	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_FEATHERS_TEST_CHAIN));
 	bool loaded = false;
+	MESSAGE("small-stack state case: the load, on the small thread");
 	onSmallStack(128 * 1024, [&] {
 		clap_istream in = saved.in();
 		loaded = state->load(host.plugin(), &in);
 	});
+	MESSAGE("small-stack state case: loaded");
 	REQUIRE(loaded);
 	beats(host, chain);
-	// THE LOADED TABLE IS THE SAVED ONE, sample for sample (its source is kept as it was conditioned on import).
-	const std::vector<float>* got = nullptr;
-	for (uint32_t position = 0; position < chain->device_count(host.plugin()) && got == nullptr; ++position) {
-		const void* storage = chain->device_storage(host.plugin(), position);
-		if (storage != nullptr && wt::hasImported(storage)) {
-			got = wt::importedSourceForTest(storage);
-		}
-	}
+	MESSAGE("small-stack state case: the beats are done; the lane holds " << chain->device_count(host.plugin()) << ", the Oscillator was saved at " << oscillatorAt);
+	// THE LOADED TABLE IS THE SAVED ONE, sample for sample (its source is kept as it was conditioned on import). The Oscillator is
+	// where it was saved, and only its storage is read as an Oscillator's.
+	REQUIRE(chain->device_count(host.plugin()) == heldAtSave);
+	const void* loadedStorage = chain->device_storage(host.plugin(), oscillatorAt);
+	REQUIRE(loadedStorage != nullptr);
+	REQUIRE(wt::hasImported(loadedStorage));
+	const std::vector<float>* got = wt::importedSourceForTest(loadedStorage);
 	REQUIRE(got != nullptr);
 	CHECK(*got == savedSource);
 	CHECK(savedSource.size() == frames.size());

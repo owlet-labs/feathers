@@ -11316,5 +11316,89 @@ TEST_CASE("a real VST3 plugin's editor attaches in the Plugin device's frame, pa
 	REQUIRE(fx::plugin::openEditor(storage, 0, 1.0));
 	fx::plugin::closeEditor(storage);
 }
+
+#if defined(__linux__)
+// **WHO ANSWERS AN X ERROR WHILE A PLAIN FRAME STANDS** (plugin_frame.cpp). A guest editor's toolkit makes requests on connections of its own and the server may refuse one; Xlib reports it through the process's single
+// handler, whose default EXITS. Each case runs in a CHILD PROCESS (the error ends the one it happens in), and the fixture view's hook is the toolkit's bad request.
+namespace {
+int inChild(const std::function<int()>& body) {
+	std::fflush(nullptr);
+	const pid_t pid = fork();
+	if (pid == 0) {
+		_exit(body());
+	}
+	int status = 0;
+	waitpid(pid, &status, 0);
+	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+int gHostSaw = 0;
+int hostHandler(Display*, XErrorEvent*) {
+	++gHostSaw;
+	return 0;
+}
+constexpr int kSurvived = 42;
+} // namespace
+
+TEST_CASE("a guest toolkit's refused X request ends a process that has no handler and no frame, and does not end one with a plain frame open") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	const auto provoke = vst3Hook<int (*)()>("vst3_probe_view_x_error");
+	// BASELINE (the exposure): no handler of anyone's and no frame, and Xlib's default exits with 1 from inside the request
+	CHECK(inChild([&] { return provoke() == 1 ? kSurvived : 2; }) == 1);
+	// A PLAIN FRAME STANDS: the tolerant handler is in place, counts it, and the process goes on
+	CHECK(inChild([&] {
+		std::unique_ptr<hosting::PluginFrame> frame = hosting::PluginFrame::create(0, "probe", 200, 120, 1.0);
+		if (frame == nullptr) {
+			return 3;
+		}
+		const uint64_t before = hosting::plainFrameXErrorsSeen();
+		const int rc = provoke();
+		return rc == 1 && hosting::plainFrameXErrorsSeen() == before + 1 ? kSurvived : 4;
+	}) == kSurvived);
+}
+
+TEST_CASE("the plain frame never replaces a handler somebody installed, and gives Xlib's default back after its last frame") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	const auto provoke = vst3Hook<int (*)()>("vst3_probe_view_x_error");
+	// THE HOST'S OWN HANDLER stands: it is the one that hears, and the frame's counts nothing
+	CHECK(inChild([&] {
+		gHostSaw = 0;
+		XSetErrorHandler(hostHandler);
+		std::unique_ptr<hosting::PluginFrame> frame = hosting::PluginFrame::create(0, "probe", 200, 120, 1.0);
+		if (frame == nullptr) {
+			return 3;
+		}
+		const int rc = provoke();
+		frame.reset();
+		return rc == 1 && gHostSaw == 1 && hosting::plainFrameXErrorsSeen() == 0 ? kSurvived : 4;
+	}) == kSurvived);
+	// AFTER THE LAST FRAME the process is as it was: Xlib's default again (so the same request ends it)
+	CHECK(inChild([&] {
+		auto a = hosting::PluginFrame::create(0, "a", 200, 120, 1.0);
+		auto b = hosting::PluginFrame::create(0, "b", 200, 120, 1.0);
+		if (a == nullptr || b == nullptr) {
+			return 3;
+		}
+		a.reset();
+		if (provoke() != 1) { // one frame still stands: tolerated
+			return 4;
+		}
+		b.reset();
+		return provoke() == 1 ? 5 : 6; // none: it must not come back
+	}) == 1);
+	// A HANDLER INSTALLED OVER OURS WHILE A FRAME STANDS is left alone when the frame goes
+	CHECK(inChild([&] {
+		gHostSaw = 0;
+		auto a = hosting::PluginFrame::create(0, "a", 200, 120, 1.0);
+		if (a == nullptr) {
+			return 3;
+		}
+		XSetErrorHandler(hostHandler);
+		a.reset();
+		return provoke() == 1 && gHostSaw == 1 ? kSurvived : 4;
+	}) == kSurvived);
+}
+#endif
 #endif
 

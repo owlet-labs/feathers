@@ -25,8 +25,11 @@
 #include <X11/keysym.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <mutex>
 #include <thread>
 
 namespace feathers::hosting {
@@ -73,10 +76,58 @@ Window topLevelOf(Display* display, Window window) {
 	}
 }
 
+// **WHO ANSWERS AN X ERROR WHILE A PLAIN FRAME STANDS.** Xlib reports a failed request on ANY connection of the process through ONE process-wide handler, and its default prints and EXITS. A hosted editor's toolkit
+// makes requests on connections of its own, and some fail where a window manager's help is missing (a JUCE editor asks about atoms a manager would have made: BadAtom), or where a window went a moment ahead of
+// its thread (baseview: BadWindow). The editor of our own window kind sits under a visage window, and visage answers for the process then (it installs a tolerant handler when the process has none, and leaves a host's
+// alone). This frame is the one without a visage window under it (the plain frame: a tool's, a test's, a platform with no window kind of ours), so it takes the same policy: when the handler is still Xlib's default,
+// a tolerant one that counts and says the first few is in place for as long as a plain frame stands, and is given back after the last. A handler somebody else has installed is NEVER replaced.
+namespace {
+std::mutex gErrorMutex;
+int gFrames = 0;
+bool gInstalled = false;
+XErrorHandler gPrevious = nullptr;
+std::atomic<uint64_t> gErrorsSeen {0};
+
+int tolerantHandler(Display*, XErrorEvent* e) {
+	const uint64_t n = ++gErrorsSeen;
+	if (n <= 5) {
+		std::fprintf(stderr, "feathers: an X error was ignored while a plugin frame is open (request %d.%d, error %d)\n", static_cast<int>(e->request_code), static_cast<int>(e->minor_code), static_cast<int>(e->error_code));
+	}
+	return 0;
+}
+
+void acquireErrorHandler() {
+	const std::lock_guard<std::mutex> lock(gErrorMutex);
+	if (gFrames++ != 0) {
+		return;
+	}
+	XErrorHandler current = XSetErrorHandler(nullptr); // this installs Xlib's default and returns what stood
+	XErrorHandler xlibDefault = XSetErrorHandler(current); // and this puts it back and returns the default
+	gInstalled = current == xlibDefault;
+	if (gInstalled) {
+		gPrevious = current;
+		XSetErrorHandler(&tolerantHandler);
+	}
+}
+
+void releaseErrorHandler() {
+	const std::lock_guard<std::mutex> lock(gErrorMutex);
+	if (--gFrames != 0 || !gInstalled) {
+		return;
+	}
+	gInstalled = false;
+	XErrorHandler current = XSetErrorHandler(gPrevious);
+	if (current != &tolerantHandler) {
+		XSetErrorHandler(current); // somebody replaced ours since: theirs stays
+	}
+}
+} // namespace
+
 class FrameX11 final : public PluginFrame {
 public:
 	FrameX11(Display* display, uint64_t transientFor, const std::string& title, uint32_t w, uint32_t h, double scale)
 	    : display_(display), margin_(std::max(1, static_cast<int>(std::ceil(kBaseMargin * scale)))), width_(w), height_(h) {
+		acquireErrorHandler();
 		const int screen = DefaultScreen(display_);
 		frame_ = XCreateSimpleWindow(display_, RootWindow(display_, screen), 40, 40, w + 2u * margin_, h + 2u * margin_, 0, 0, kQuiet);
 		content_ = XCreateSimpleWindow(display_, frame_, margin_, margin_, w, h, 0, 0, 0);
@@ -102,6 +153,7 @@ public:
 		XDestroyWindow(display_, frame_);
 		XFlush(display_);
 		XCloseDisplay(display_);
+		releaseErrorHandler();
 	}
 
 	/// Until the content window has no child (the plugin has destroyed its own window), at most about two seconds.
@@ -230,6 +282,8 @@ private:
 };
 
 } // namespace
+
+uint64_t plainFrameXErrorsSeen() noexcept { return gErrorsSeen.load(); }
 
 std::unique_ptr<PluginFrame> PluginFrame::create(uint64_t transientFor, const std::string& title, uint32_t contentWidth, uint32_t contentHeight,
                                                  double scale) {

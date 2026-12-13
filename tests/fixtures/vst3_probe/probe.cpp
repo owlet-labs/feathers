@@ -36,6 +36,7 @@
 #include "pluginterfaces/gui/iplugview.h"
 #include "pluginterfaces/gui/iplugviewcontentscalesupport.h"
 #if defined(__linux__)
+#include <dlfcn.h>
 #include <unistd.h>
 #endif
 
@@ -424,6 +425,40 @@ PROBE_EXPORT void vst3_probe_view_reset() { gView = ViewReport {}; }
 PROBE_EXPORT int vst3_probe_view_resize(int w, int h) {
 	ProbeView* v = ProbeView::gViewObj();
 	return v != nullptr ? v->requestResize(w, h) : -2;
+}
+// A TOOLKIT'S BAD REQUEST, on a connection of its own (opened here as an editor's toolkit opens its): a property change that names no atom. The server answers BadAtom, which Xlib hands to the process's ONE error
+// handler, and its default exits the process. Returns 1 if the process is still here afterwards. Libraries are found by name at the moment of the call, so the bundle needs no X11 at load.
+PROBE_EXPORT int vst3_probe_view_x_error() {
+#if defined(__linux__)
+	void* x11 = dlopen("libX11.so.6", RTLD_NOW | RTLD_LOCAL);
+	if (x11 == nullptr) {
+		return -1;
+	}
+	using OpenFn = void* (*)(const char*);
+	using RootFn = unsigned long (*)(void*);
+	using ChangeFn = int (*)(void*, unsigned long, unsigned long, unsigned long, int, int, const unsigned char*, int);
+	using SyncFn = int (*)(void*, int);
+	using CloseFn = int (*)(void*);
+	const auto open = reinterpret_cast<OpenFn>(dlsym(x11, "XOpenDisplay"));
+	const auto root = reinterpret_cast<RootFn>(dlsym(x11, "XDefaultRootWindow"));
+	const auto change = reinterpret_cast<ChangeFn>(dlsym(x11, "XChangeProperty"));
+	const auto sync = reinterpret_cast<SyncFn>(dlsym(x11, "XSync"));
+	const auto close = reinterpret_cast<CloseFn>(dlsym(x11, "XCloseDisplay"));
+	if (open == nullptr || root == nullptr || change == nullptr || sync == nullptr || close == nullptr) {
+		return -1;
+	}
+	void* display = open(nullptr);
+	if (display == nullptr) {
+		return -1;
+	}
+	const unsigned char one = 'x';
+	change(display, root(display), 0ul, 31ul, 8, 0, &one, 1); // atom None as the property; XA_STRING; PropModeReplace
+	sync(display, 0);
+	close(display);
+	return 1;
+#else
+	return 0;
+#endif
 }
 PROBE_EXPORT int vst3_probe_view_poke() {
 	ProbeView* v = ProbeView::gViewObj();

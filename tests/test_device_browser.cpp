@@ -646,3 +646,47 @@ TEST_CASE("the add menu's Third Party section groups scanned plugins by creator:
 	ui::addCategorisedDevices(bare, offered, [](size_t) { return true; }, &none);
 	CHECK(optionNamed(bare, "Third Party") == nullptr);
 }
+
+TEST_CASE("two offered rows of one name and vendor that are different kinds of file are told apart by the file's extension, and a row whose name is its own is not tagged") {
+	const auto row = [](const char* id, const char* name, const char* vendor, const char* format) {
+		hosting::PluginInfo p = effectNamed(id, name, vendor);
+		p.format = format;
+		return p;
+	};
+	ui::PluginOffer offer;
+	offer.plugins = { row("t.clap.reverb", "Big Reverb", "Maker", "clap"), row("0123456789ABCDEF0123456789ABCDEF", "big reverb ", "maker", "vst3"), row("t.clap.delay", "Delay", "Maker", "clap"),
+	                  row("t.clap.same", "Big Reverb", "Other", "clap") };
+	// THE PAIR (same name without regard to case or edge spaces, same vendor without regard to case): each carries its own kind
+	CHECK(ui::pluginKindTag(offer.plugins, 0) == ".clap");
+	CHECK(ui::pluginKindTag(offer.plugins, 1) == ".vst3");
+	// A UNIQUE NAME HAS NO TAG, and a name shared with another VENDOR's plugin is not a clash (they sit in different submenus)
+	CHECK(ui::pluginKindTag(offer.plugins, 2).empty());
+	CHECK(ui::pluginKindTag(offer.plugins, 3).empty());
+	// TWO PLUGINS OF ONE KIND OF FILE WITH ONE NAME are not told apart by the kind (it would say the same of both)
+	const std::vector<hosting::PluginInfo> twins = { row("t.clap.twin1", "Twin", "Maker", "clap"), row("t.clap.twin2", "Twin", "Maker", "clap") };
+	CHECK(ui::pluginKindTag(twins, 0).empty());
+	CHECK(ui::pluginKindTag(twins, 1).empty());
+	CHECK(ui::pluginRowName(offer.plugins, 0) == "Big Reverb (.clap)");
+	CHECK(ui::pluginRowName(offer.plugins, 2) == "Delay");
+	CHECK(ui::pluginRowLabelIn(offer.plugins, 1) == "big reverb  (maker, .vst3)");
+	CHECK(ui::pluginRowLabelIn(offer.plugins, 2) == "Delay (Maker)"); // what it was
+	// THE SUBMENU SHOWS IT: both Maker rows carry their kind, Delay does not
+	ui::PluginOffer shown;
+	shown.plugins = offer.plugins;
+	const visage::PopupMenu section = ui::thirdPartySection(0, shown);
+	const visage::PopupMenu* maker = optionNamed(section, "Maker");
+	REQUIRE(maker != nullptr);
+	const std::vector<std::string> names = namesOf(*maker);
+	REQUIRE(names.size() == 3);
+	CHECK(names[0] == "Big Reverb (.clap)"); // the menu's own order: by name without regard to case, the shorter first
+	CHECK(names[1] == "big reverb  (.vst3)");
+	CHECK(names[2] == "Delay");
+	// and a flat list (one vendor, few rows) carries the kind beside the vendor
+	ui::PluginOffer flatOffer;
+	flatOffer.plugins = { offer.plugins[0], offer.plugins[1] };
+	const visage::PopupMenu flat = ui::thirdPartySection(0, flatOffer);
+	const std::vector<std::string> flatNames = namesOf(flat);
+	REQUIRE(flatNames.size() >= 2);
+	CHECK(flatNames[0] == "Big Reverb (Maker, .clap)");
+	CHECK(flatNames[1] == "big reverb  (maker, .vst3)");
+}

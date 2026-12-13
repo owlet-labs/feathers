@@ -60,7 +60,7 @@ namespace feathers::ui {
 	if (thirdPartyIsFlat(offer.plugins)) {
 		for (const VendorGroup& g : groups) {
 			for (const size_t i : g.members) {
-				section.addOption(base + static_cast<int>(i), pluginRowLabel(offer.plugins[i]));
+				section.addOption(base + static_cast<int>(i), pluginRowLabelIn(offer.plugins, i));
 			}
 		}
 	}
@@ -68,7 +68,7 @@ namespace feathers::ui {
 		for (const VendorGroup& g : groups) {
 			visage::PopupMenu sub(g.vendor);
 			for (const size_t i : g.members) {
-				sub.addOption(base + static_cast<int>(i), offer.plugins[i].name);
+				sub.addOption(base + static_cast<int>(i), pluginRowName(offer.plugins, i));
 			}
 			section.addSubMenu(std::move(sub));
 		}

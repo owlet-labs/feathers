@@ -169,6 +169,35 @@ struct VendorGroup {
 	return out;
 }
 
+/// **THE FILE KIND A ROW IS TOLD APART BY, ONLY WHEN IT NEEDS TELLING**: ".clap" or ".vst3" when another offered row of the same vendor has the same name (without regard to case or edge spaces) and
+/// is the other kind of file; empty for a row whose name is its own. The file's extension names no mark, and is what a user's file manager already shows. Index i is into plugins.
+[[nodiscard]] inline std::string pluginKindTag(const std::vector<hosting::PluginInfo>& plugins, size_t i) {
+	const hosting::PluginInfo& me = plugins[i];
+	for (size_t j = 0; j < plugins.size(); ++j) {
+		const hosting::PluginInfo& other = plugins[j];
+		if (j != i && other.format != me.format && lowered(trimmed(other.name)) == lowered(trimmed(me.name)) && lowered(vendorOf(other)) == lowered(vendorOf(me))) {
+			return me.format == "vst3" ? ".vst3" : ".clap";
+		}
+	}
+	return {};
+}
+
+/// THE ROW'S WORDS INSIDE ITS VENDOR'S SUBMENU: the name, and the kind when the name alone would not tell two rows apart.
+[[nodiscard]] inline std::string pluginRowName(const std::vector<hosting::PluginInfo>& plugins, size_t i) {
+	const std::string tag = pluginKindTag(plugins, i);
+	return tag.empty() ? plugins[i].name : plugins[i].name + " (" + tag + ")";
+}
+
+/// THE ROW'S WORDS IN A FLAT LIST (pluginRowLabel, with the kind beside the vendor when it is needed).
+[[nodiscard]] inline std::string pluginRowLabelIn(const std::vector<hosting::PluginInfo>& plugins, size_t i) {
+	const hosting::PluginInfo& p = plugins[i];
+	const std::string tag = pluginKindTag(plugins, i);
+	if (tag.empty()) {
+		return pluginRowLabel(p);
+	}
+	return p.vendor.empty() ? p.name + " (" + tag + ")" : p.name + " (" + p.vendor + ", " + tag + ")";
+}
+
 /// WHETHER THE SECTION IS A FLAT LIST (see the header).
 [[nodiscard]] inline bool thirdPartyIsFlat(const std::vector<hosting::PluginInfo>& plugins) {
 	return groupByVendor(plugins).size() <= 1 && plugins.size() <= kThirdPartyFlatMax;

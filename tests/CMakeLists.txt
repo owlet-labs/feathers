@@ -2222,9 +2222,11 @@ if(FEATHERS_SANITIZE)
 	# **AND THE WAVETABLE'S THREE (2026-12)**: wavetable-import owns an imported table through an exchange between the message thread and the audio thread (a record posted, adopted at the drain, parked, freed later: a
 	# lifetime that a read of freed memory would not fault on); wavetable-device renders it through the FM holder; wavetable-threads replaces operator new to count the audio road's allocations, as fx-eq and
 	# clap-render do (every replaced form goes to malloc and free, so ASan still tracks the memory).
+	# **AND THE CHAIN'S VOICES AND A HOSTED INSTRUMENT'S NOTES**: chain-voices and chain-plugin build per-voice device instances, keep a stolen or choked voice on a spare slot for its fade and free a
+	# voice at its edge's end, with an engine-to-lane hook cleared at teardown; clap-guest-notes holds a note table and a queue a hosted instrument reads. A gate that did not build them said nothing about them.
 	# **AND GROUP-COPY**: its rigs destroy a top rack's bridge — the slot pool's owner —
 	# before the engine that holds racks nested several deep with sites; a link left pointing at the freed owner reads it.
-	foreach(_suite rack-engine rack-state rack-editor synth container-bodies container-state rack-nesting rack-voices lane-rack converger chain-record fx-sklitter fx-sklitter-modes fx-sklitter-ring fx-sklitter-engage inner-chain sklitter-chain fx-delay fx-pitch fx-eroder fx-disperser fx-phaser fx-comp fx-clip file-dialog state-json fx-shaper fx-eq takeover pattern-device group-copy drum-device wavetable-import wavetable-device wavetable-threads)
+	foreach(_suite rack-engine rack-state rack-editor synth container-bodies container-state rack-nesting rack-voices lane-rack converger chain-record fx-sklitter fx-sklitter-modes fx-sklitter-ring fx-sklitter-engage inner-chain sklitter-chain fx-delay fx-pitch fx-eroder fx-disperser fx-phaser fx-comp fx-clip file-dialog state-json fx-shaper fx-eq takeover pattern-device group-copy drum-device wavetable-import wavetable-device wavetable-threads chain-voices chain-plugin clap-guest-notes)
 		string(REPLACE "-" "_" _target "test_${_suite}")
 		add_test(NAME sanitize-${_suite} COMMAND ${_feathers_each} $<TARGET_FILE:${_target}>)
 		# **RUN_CASES_TIMEOUT HERE TOO, AND ITS ABSENCE WAS A HOLE IN THE GATE RATHER THAN A FINDING IN

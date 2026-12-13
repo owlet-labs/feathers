@@ -11345,6 +11345,7 @@ int inChild(const std::function<int()>& body) {
 	std::fflush(nullptr);
 	const pid_t pid = fork();
 	if (pid == 0) {
+		XSetErrorHandler(nullptr); // the child starts from Xlib's default whatever the parent's earlier cases left standing
 		_exit(body());
 	}
 	int status = 0;

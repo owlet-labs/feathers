@@ -128,6 +128,7 @@
 #include <unistd.h>
 
 #if defined(__linux__)
+#include <X11/Xatom.h>
 #include <X11/Xlib.h>
 #include <X11/Xproto.h>
 #endif
@@ -7465,6 +7466,31 @@ struct EscapeVenue {
 };
 
 } // namespace
+
+TEST_CASE("with the rack's editor and a hosted window open, the process answers an X error of a guest toolkit's own connection instead of exiting, and is Xlib's default again once both are gone") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	const auto isDefault = [] {
+		XErrorHandler current = XSetErrorHandler(nullptr); // installs Xlib's default and says what stood
+		XErrorHandler xlibDefault = XSetErrorHandler(current);
+		return current == xlibDefault;
+	};
+	const auto refusedRequest = [] { // a toolkit's request on a connection of its own that the server refuses (a property named by no atom)
+		Display* other = XOpenDisplay(nullptr);
+		REQUIRE(other != nullptr);
+		const unsigned char one = 'x';
+		XChangeProperty(other, DefaultRootWindow(other), None, XA_STRING, 8, PropModeReplace, &one, 1);
+		XSync(other, False);
+		XCloseDisplay(other);
+	};
+	{
+		EscapeVenue v;
+		CHECK_FALSE(isDefault()); // visage's window answers for the process while one of ours is open
+		refusedRequest();        // the process is still here
+	}
+	CHECK(isDefault());
+}
 
 TEST_CASE("an Escape pressed over a hosted window cancels the open mode and is the host's again once the mode has ended") {
 	if (!rack::RackGui::isAvailable()) {

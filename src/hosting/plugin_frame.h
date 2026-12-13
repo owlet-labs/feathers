@@ -92,6 +92,11 @@ protected:
 	Callbacks callbacks_ {};
 };
 
+#if defined(__linux__)
+/// HOW MANY X ERRORS THE PLAIN FRAME'S TOLERANT HANDLER HAS IGNORED in this process (see plugin_frame.cpp: it is in place only while a plain frame stands and the process had no handler of its own). For a case and a log line.
+[[nodiscard]] uint64_t plainFrameXErrorsSeen() noexcept;
+#endif
+
 /// WHO MAKES THE FRAME, where a host of the device has a window of its own kind for it; the arguments are `PluginFrame::create`'s. Empty, the plain frame is made.
 using PluginFrameMaker = std::function<std::unique_ptr<PluginFrame>(uint64_t transientFor, const std::string& title, uint32_t contentWidth, uint32_t contentHeight, double scale)>;
 

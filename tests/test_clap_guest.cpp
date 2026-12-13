@@ -2657,6 +2657,12 @@ struct XClient {
 
 /// A CHAIN WITH THE PLUGIN, the outer host's roads in place, and the pump a DAW's loop would be: every descriptor the plugin and our frame registered, offered to the host.
 struct EditorRig {
+#if defined(__linux__)
+	// A TOLERANT HANDLER HIDES WHAT USED TO DIE LOUDLY: the plain frame answers X errors while it stands (plugin_frame.cpp), so every case with a rig is strict by reading the count: no X error was ignored while
+	// the rig lived. The rigs of OUTSIDE plugins whose toolkit makes a harmless refused request on a display with no window manager (a JUCE editor's BadAtom) install their own handler first (ToleratesBadAtom, in
+	// their cases), which the frame never replaces, so the frame sees none of it and the count they are held to is the same zero.
+	uint64_t xErrorsAtStart = hosting::plainFrameXErrorsSeen();
+#endif
 	OuterRoads outer;
 	rack::InnerChain chain { rack::kRackAxes };
 	size_t lane = 0;
@@ -2688,6 +2694,14 @@ struct EditorRig {
 		plugin = rawIn(chain, lane);
 		storage = storageIn(chain, lane);
 	}
+#if defined(__linux__)
+	~EditorRig() {
+		fx::plugin::closeEditor(storage); // its window goes while the rig still stands, so what closing it provokes is counted too
+		CHECK(hosting::plainFrameXErrorsSeen() == xErrorsAtStart);
+	}
+	EditorRig(const EditorRig&) = delete;
+	EditorRig& operator=(const EditorRig&) = delete;
+#endif
 	void pump() {
 		for (int round = 0; round < 3; ++round) {
 			const auto fds = outer.fds; // the list may grow while it is served
@@ -11209,6 +11223,9 @@ TEST_CASE("a VST3 editor opens in the Plugin device's frame on a real window, it
 		}
 	};
 	const size_t fdsBefore = outer.fds.size();
+#if defined(__linux__)
+	const uint64_t xErrorsBefore = hosting::plainFrameXErrorsSeen();
+#endif
 	REQUIRE(fx::plugin::openEditor(storage, 0, 1.0));
 	const hosting::PluginFrame* frame = fx::plugin::frameForTest(storage);
 	REQUIRE(frame != nullptr);
@@ -11244,6 +11261,9 @@ TEST_CASE("a VST3 editor opens in the Plugin device's frame on a real window, it
 	CHECK(outer.fdsGone.size() >= 2); // the frame's own and the plugin's
 	CHECK(fx::plugin::frameForTest(storage) == nullptr);
 	(void)fdsOpen;
+#if defined(__linux__)
+	CHECK(hosting::plainFrameXErrorsSeen() == xErrorsBefore); // the tolerant handler hides what used to die: this case stays strict by reading its count
+#endif
 }
 
 // A REAL PLUGIN'S EDITOR (named by FEATHERS_VST3_REAL_EDITOR: the path of a .vst3 bundle; nothing is run without it): opened in the Plugin device's frame on the headless display, driven by the outer host's loop for a
@@ -11316,5 +11336,110 @@ TEST_CASE("a real VST3 plugin's editor attaches in the Plugin device's frame, pa
 	REQUIRE(fx::plugin::openEditor(storage, 0, 1.0));
 	fx::plugin::closeEditor(storage);
 }
+
+#if defined(__linux__)
+// **WHO ANSWERS AN X ERROR WHILE A PLAIN FRAME STANDS** (plugin_frame.cpp). A guest editor's toolkit makes requests on connections of its own and the server may refuse one; Xlib reports it through the process's single
+// handler, whose default EXITS. Each case runs in a CHILD PROCESS (the error ends the one it happens in), and the fixture view's hook is the toolkit's bad request.
+namespace {
+int inChild(const std::function<int()>& body) {
+	std::fflush(nullptr);
+	const pid_t pid = fork();
+	if (pid == 0) {
+		_exit(body());
+	}
+	int status = 0;
+	waitpid(pid, &status, 0);
+	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+int gHostSaw = 0;
+int hostHandler(Display*, XErrorEvent*) {
+	++gHostSaw;
+	return 0;
+}
+constexpr int kSurvived = 42;
+} // namespace
+
+TEST_CASE("a guest toolkit's refused X request ends a process that has no handler and no frame, and does not end one with a plain frame open") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	const auto provoke = vst3Hook<int (*)()>("vst3_probe_view_x_error");
+	// BASELINE (the exposure): no handler of anyone's and no frame, and Xlib's default exits with 1 from inside the request
+	CHECK(inChild([&] { return provoke() == 1 ? kSurvived : 2; }) == 1);
+	// A PLAIN FRAME STANDS: the tolerant handler is in place, counts it, and the process goes on
+	CHECK(inChild([&] {
+		std::unique_ptr<hosting::PluginFrame> frame = hosting::PluginFrame::create(0, "probe", 200, 120, 1.0);
+		if (frame == nullptr) {
+			return 3;
+		}
+		const uint64_t before = hosting::plainFrameXErrorsSeen();
+		const int rc = provoke();
+		return rc == 1 && hosting::plainFrameXErrorsSeen() == before + 1 ? kSurvived : 4;
+	}) == kSurvived);
+}
+
+TEST_CASE("the plain frame counts a refused request of another kind (a window that is not there) and goes on") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	CHECK(inChild([] {
+		std::unique_ptr<hosting::PluginFrame> frame = hosting::PluginFrame::create(0, "probe", 200, 120, 1.0);
+		if (frame == nullptr) {
+			return 3;
+		}
+		Display* other = XOpenDisplay(nullptr);
+		if (other == nullptr) {
+			return 5;
+		}
+		const uint64_t before = hosting::plainFrameXErrorsSeen();
+		XMapWindow(other, 0x1ffffff0); // BadWindow: no such window, on a connection that is not the frame's
+		XSync(other, 0);
+		XCloseDisplay(other);
+		return hosting::plainFrameXErrorsSeen() == before + 1 ? kSurvived : 4;
+	}) == kSurvived);
+}
+
+TEST_CASE("the plain frame never replaces a handler somebody installed, and gives Xlib's default back after its last frame") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	const auto provoke = vst3Hook<int (*)()>("vst3_probe_view_x_error");
+	// THE HOST'S OWN HANDLER stands: it is the one that hears, and the frame's counts nothing
+	CHECK(inChild([&] {
+		gHostSaw = 0;
+		XSetErrorHandler(hostHandler);
+		std::unique_ptr<hosting::PluginFrame> frame = hosting::PluginFrame::create(0, "probe", 200, 120, 1.0);
+		if (frame == nullptr) {
+			return 3;
+		}
+		const int rc = provoke();
+		frame.reset();
+		const int again = provoke(); // the frame is gone: the host's handler is still the one that stands, and hears this too
+		return rc == 1 && again == 1 && gHostSaw == 2 && hosting::plainFrameXErrorsSeen() == 0 ? kSurvived : 4;
+	}) == kSurvived);
+	// AFTER THE LAST FRAME the process is as it was: Xlib's default again (so the same request ends it)
+	CHECK(inChild([&] {
+		auto a = hosting::PluginFrame::create(0, "a", 200, 120, 1.0);
+		auto b = hosting::PluginFrame::create(0, "b", 200, 120, 1.0);
+		if (a == nullptr || b == nullptr) {
+			return 3;
+		}
+		a.reset();
+		if (provoke() != 1) { // one frame still stands: tolerated
+			return 4;
+		}
+		b.reset();
+		return provoke() == 1 ? 5 : 6; // none: it must not come back
+	}) == 1);
+	// A HANDLER INSTALLED OVER OURS WHILE A FRAME STANDS is left alone when the frame goes
+	CHECK(inChild([&] {
+		gHostSaw = 0;
+		auto a = hosting::PluginFrame::create(0, "a", 200, 120, 1.0);
+		if (a == nullptr) {
+			return 3;
+		}
+		XSetErrorHandler(hostHandler);
+		a.reset();
+		return provoke() == 1 && gHostSaw == 1 ? kSurvived : 4;
+	}) == kSurvived);
+}
+#endif
 #endif
 

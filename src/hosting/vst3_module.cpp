@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <vector>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -89,8 +90,22 @@ std::string Vst3Library::binaryOf(const std::string& bundle) {
 	return fs::is_regular_file(inner, ec) ? inner.string() : std::string();
 #elif defined(__APPLE__)
 	// The bundle is loaded as a bundle; the file inside is only named here for tests: Contents/MacOS/<name> (the bundle's own name, as plugin bundles are built).
-	const fs::path inner = root / "Contents" / "MacOS" / stemOf(bundle);
-	return fs::is_directory(root, ec) ? inner.string() : std::string();
+	// A BUNDLE HOLDS A BINARY: the file named for the bundle, else the one file the folder holds (a bundle's plist may name its executable otherwise). A folder with neither is no plugin.
+	const fs::path macos = root / "Contents" / "MacOS";
+	if (!fs::is_directory(root, ec)) {
+		return {};
+	}
+	const fs::path inner = macos / stemOf(bundle);
+	if (fs::is_regular_file(inner, ec)) {
+		return inner.string();
+	}
+	std::vector<std::string> files;
+	for (fs::directory_iterator it(macos, ec), end; !ec && it != end; it.increment(ec)) {
+		if (it->is_regular_file(ec)) {
+			files.push_back(it->path().string());
+		}
+	}
+	return files.size() == 1 ? files[0] : std::string();
 #else
 	utsname u {};
 	if (uname(&u) != 0) {

@@ -255,7 +255,7 @@ struct ViewReport {
 };
 ViewReport gView {};
 
-class ProbeView : public IPlugView, public IPlugViewContentScaleSupport {
+class ProbeView final : public IPlugView, public IPlugViewContentScaleSupport {
 public:
 	ProbeView() {
 		++gView.created;

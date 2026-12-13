@@ -6123,6 +6123,8 @@ TEST_CASE("the state save's event log names each device that could not save itse
 	namespace fm = feathers::fx::fmsource;
 	namespace wt = feathers::fx::wavetable;
 	const ScratchEventLog log;
+	// WHERE THE CASE STANDS, printed as it goes: a crash report names the case and nothing inside it, and doctest prints no INFO
+	// with a signal, so the last of these lines before it is where it died.
 	std::vector<float> frames(static_cast<size_t>(3) * 2048);
 	for (size_t i = 0; i < frames.size(); ++i) {
 		frames[i] = static_cast<float>(0.4 * std::sin(2.0 * 3.14159265358979323846 * static_cast<double>(i % 2048) / 2048.0));
@@ -6141,6 +6143,7 @@ TEST_CASE("the state save's event log names each device that could not save itse
 		const auto* state = static_cast<const clap_plugin_state*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_STATE));
 		const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_FEATHERS_TEST_CHAIN));
 		REQUIRE((state != nullptr && chain != nullptr));
+		MESSAGE("state-save log case: first instance: adding the Oscillator");
 		const uint32_t slot = chain->add_device(host.plugin(), fm::kTraits.tag);
 		REQUIRE(slot != UINT32_MAX);
 		const auto beat = [&] {
@@ -6149,31 +6152,38 @@ TEST_CASE("the state save's event log names each device that could not save itse
 			EventList none;
 			host.run(kMaxFrames, none);
 		};
+		MESSAGE("state-save log case: first instance: three beats");
 		for (int i = 0; i < 3; ++i) {
 			beat();
 		}
+		MESSAGE("state-save log case: first instance: importing the table");
 		void* storage = const_cast<void*>(chain->device_storage(host.plugin(), slot));
 		REQUIRE(storage != nullptr);
 		REQUIRE(wt::importFrames(storage, frames.data(), 3, "t").ok);
 		// A CLEAN SAVE SAYS NOTHING OF DEVICES.
+		MESSAGE("state-save log case: first instance: the clean save");
 		clap_ostream clean = withTable.out();
 		REQUIRE(state->save(host.plugin(), &clean));
 		CHECK(count(log.text(), "state-save kept-stored") + count(log.text(), "state-save none-stored") + count(log.text(), "state-save identity-only") == 0);
 		// A DEVICE MADE THIS SESSION, whose live save fails: nothing was stored for it.
+		MESSAGE("state-save log case: first instance: the failing save");
 		wt::setSaveFailsForTest(storage, true);
 		StateBytes failing;
 		clap_ostream out = failing.out();
 		REQUIRE(state->save(host.plugin(), &out));
 		CHECK(count(log.text(), "state-save none-stored device=" + name + "\n") == 1);
 		wt::setSaveFailsForTest(storage, false);
+		MESSAGE("state-save log case: first instance: tearing down");
 	}
 	// A DEVICE LOADED FROM A STATE, whose live save fails: its stored body was written in its place.
 	{
 		HostedPlugin host;
 		const auto* state = static_cast<const clap_plugin_state*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_STATE));
 		const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_FEATHERS_TEST_CHAIN));
+		MESSAGE("state-save log case: second instance: loading the saved table");
 		clap_istream in = withTable.in();
 		REQUIRE(state->load(host.plugin(), &in));
+		MESSAGE("state-save log case: second instance: three beats");
 		for (int i = 0; i < 3; ++i) {
 			host.plugin()->on_main_thread(host.plugin());
 			REQUIRE(chain->provision(host.plugin()));
@@ -6188,6 +6198,7 @@ TEST_CASE("the state save's event log names each device that could not save itse
 			}
 		}
 		REQUIRE(found != UINT32_MAX);
+		MESSAGE("state-save log case: second instance: the failing save of a loaded table");
 		void* storage = const_cast<void*>(chain->device_storage(host.plugin(), found));
 		wt::setSaveFailsForTest(storage, true);
 		StateBytes failing;
@@ -6195,7 +6206,9 @@ TEST_CASE("the state save's event log names each device that could not save itse
 		REQUIRE(state->save(host.plugin(), &out));
 		CHECK(count(log.text(), "state-save kept-stored device=" + name + " why=save-failed\n") == 1);
 		wt::setSaveFailsForTest(storage, false);
+		MESSAGE("state-save log case: second instance: tearing down");
 	}
+	MESSAGE("state-save log case: done");
 }
 
 #if defined(__linux__)

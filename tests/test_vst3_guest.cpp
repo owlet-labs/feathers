@@ -130,7 +130,9 @@ F hook(const char* name) { return hookAt<F>(FEATHERS_VST3_PROBE_PATH, name); }
 TEST_CASE("a VST3 bundle is scanned: its factory's classes, the processor an effect") {
 	Vst3BundleInfo info;
 	std::string err;
-	REQUIRE(scanVst3Bundle(FEATHERS_VST3_PROBE_PATH, &info, &err));
+	const bool scanned = scanVst3Bundle(FEATHERS_VST3_PROBE_PATH, &info, &err);
+	INFO("the scan said: " << err);
+	REQUIRE(scanned);
 	CHECK(info.vendor == "Feathers Test");
 	REQUIRE(info.classes.size() == 2);
 	const Vst3ClassInfo* proc = nullptr;

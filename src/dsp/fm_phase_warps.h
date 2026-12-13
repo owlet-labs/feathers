@@ -133,7 +133,7 @@ template <PhaseWarp W>
 		const double x = (p - 0.5) * w.k;
 		const double ax = std::abs(x);
 		const double t = std::min(std::max(ax - (0.5 - w.k2), 0.0), 2.0 * w.k2);
-		const double y = std::min(ax - t * t / (4.0 * w.k2), 0.5);
+		const double y = w.k2 > 0.0 ? std::min(ax - t * t / (4.0 * w.k2), 0.5) : std::min(ax, 0.5); // `prepare` makes this case only for a knee above 0; the guard keeps a knee of 0 the plain clamp
 		return { wrappedEnd(0.5 + std::copysign(y, x)), 1.0f };
 	}
 	else if constexpr (W == PhaseWarp::Fold || W == PhaseWarp::FoldBiased) {

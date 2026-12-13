@@ -11657,3 +11657,94 @@ TEST_CASE("a Pattern in Feathers' modulator lane, a chord held and the transport
 	CHECK(run.frees == 0);
 	CHECK(run.ons >= 12);
 }
+
+#if !defined(_WIN32)
+#include <pthread.h>
+
+namespace {
+
+/// RUN `fn` ON A THREAD WITH A STACK OF `bytes` (pthread_attr_setstacksize), and wait for it: what a host's secondary thread gives
+/// (512 KB on macOS), or less. A frame bigger than the stack overflows it, so a run that returns is a road that fits.
+template <typename Fn>
+void onSmallStack(size_t bytes, Fn&& fn) {
+	struct Box {
+		Fn* fn;
+		static void* run(void* self) {
+			(*static_cast<Box*>(self)->fn)();
+			return nullptr;
+		}
+	} box { &fn };
+	pthread_attr_t attr;
+	REQUIRE(pthread_attr_init(&attr) == 0);
+	REQUIRE(pthread_attr_setstacksize(&attr, bytes) == 0);
+	pthread_t thread;
+	REQUIRE(pthread_create(&thread, &attr, &Box::run, &box) == 0);
+	REQUIRE(pthread_join(thread, nullptr) == 0);
+	pthread_attr_destroy(&attr);
+}
+
+} // namespace
+
+TEST_CASE("a patch holding an imported table saves and loads on a thread with a 128 KB stack, and the loaded table is the saved one") {
+	// THE STATE ROAD ON A SMALL STACK: a host may save or load from a thread of its own. Neither may put a whole stance bank on
+	// the stack (it is about 175 KB). The save and the load run on a 128 KB thread, a quarter of a macOS secondary thread's 512 KB,
+	// which any one stance bank on the stack overflows; the instances are made on this one.
+	namespace fm = feathers::fx::fmsource;
+	namespace wt = feathers::fx::wavetable;
+	std::vector<float> frames(static_cast<size_t>(3) * 2048);
+	for (size_t i = 0; i < frames.size(); ++i) {
+		frames[i] = static_cast<float>(0.4 * std::sin(2.0 * 3.14159265358979323846 * static_cast<double>(i % 2048) / 2048.0 * static_cast<double>(1 + i / 2048)));
+	}
+	const auto beats = [](HostedPlugin& host, const clap_plugin_feathers_test_chain* chain) {
+		for (int i = 0; i < 3; ++i) {
+			host.plugin()->on_main_thread(host.plugin());
+			REQUIRE(chain->provision(host.plugin()));
+			EventList none;
+			host.run(kMaxFrames, none);
+		}
+	};
+	StateBytes saved;
+	std::vector<float> savedSource;
+	{
+		HostedPlugin host;
+		const auto* state = static_cast<const clap_plugin_state*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_STATE));
+		const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_FEATHERS_TEST_CHAIN));
+		REQUIRE((state != nullptr && chain != nullptr));
+		const uint32_t slot = chain->add_device(host.plugin(), fm::kTraits.tag);
+		REQUIRE(slot != UINT32_MAX);
+		beats(host, chain);
+		void* storage = const_cast<void*>(chain->device_storage(host.plugin(), slot));
+		REQUIRE(storage != nullptr);
+		REQUIRE(wt::importFrames(storage, frames.data(), 3, "t").ok);
+		REQUIRE(wt::importedSourceForTest(storage) != nullptr);
+		savedSource = *wt::importedSourceForTest(storage);
+		bool ok = false;
+		onSmallStack(128 * 1024, [&] {
+			clap_ostream out = saved.out();
+			ok = state->save(host.plugin(), &out);
+		});
+		REQUIRE(ok);
+	}
+	HostedPlugin host;
+	const auto* state = static_cast<const clap_plugin_state*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_STATE));
+	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_FEATHERS_TEST_CHAIN));
+	bool loaded = false;
+	onSmallStack(128 * 1024, [&] {
+		clap_istream in = saved.in();
+		loaded = state->load(host.plugin(), &in);
+	});
+	REQUIRE(loaded);
+	beats(host, chain);
+	// THE LOADED TABLE IS THE SAVED ONE, sample for sample (its source is kept as it was conditioned on import).
+	const std::vector<float>* got = nullptr;
+	for (uint32_t position = 0; position < chain->device_count(host.plugin()) && got == nullptr; ++position) {
+		const void* storage = chain->device_storage(host.plugin(), position);
+		if (storage != nullptr && wt::hasImported(storage)) {
+			got = wt::importedSourceForTest(storage);
+		}
+	}
+	REQUIRE(got != nullptr);
+	CHECK(*got == savedSource);
+	CHECK(savedSource.size() == frames.size());
+}
+#endif

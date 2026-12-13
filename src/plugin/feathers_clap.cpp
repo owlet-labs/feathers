@@ -807,7 +807,10 @@ protected:
 			      // would reopen with the active stance disagreeing with the sound. The save banks
 			      // each non-empty slot's active entry from the FULL explore box it mirrors (V20),
 			      // exactly as switching away would.
-			      SoundVariations banked = bridge_.soundVariations();
+			      // ON THE HEAP, NOT THE STACK: a SoundVariations is about 175 KB, and a host may save from a thread with a small stack
+			      // (512 KB is a macOS secondary thread's). This is the main thread, where allocating is allowed.
+			      const auto bankedHeld = std::make_unique<SoundVariations>(bridge_.soundVariations());
+			      SoundVariations& banked = *bankedHeld;
 			      for (size_t slot = 0; slot < kMaxSounds; ++slot) {
 				      SoundVariations::List& list = banked.sound[slot];
 				      if (list.empty()) {
@@ -855,7 +858,13 @@ protected:
 				      }
 				      // Absent is a patch from before the second level of the tree, whose sounds have
 				      // exactly the placement their parameters hold — which is what empty lists mean here too.
-				      bridge_.restoreSoundVariations(present ? *variations : SoundVariations {});
+				      // NONE, HELD ON THE HEAP for the same reason as the save's bank: a SoundVariations temporary is about 175 KB of stack.
+				      if (present) {
+					      bridge_.restoreSoundVariations(*variations);
+				      }
+				      else {
+					      bridge_.restoreSoundVariations(*std::make_unique<SoundVariations>());
+				      }
 			      };
 			      return true;
 		      } },

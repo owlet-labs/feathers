@@ -91,6 +91,9 @@ void operator delete[](void* p, std::align_val_t) noexcept { operator delete(p);
 void operator delete(void* p, std::size_t, std::align_val_t) noexcept { operator delete(p); }
 void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { operator delete(p); }
 #pragma GCC diagnostic pop
+// THE NOTHROW FORMS, forwarded to the replacements above, so a nothrow allocation (std::stable_sort's buffer) is counted and
+// freed by its own pair under ASan too.
+#include "nothrow_new_forwarding.h"
 
 namespace {
 
@@ -411,6 +414,20 @@ TEST_CASE("chain voices: the voiced road allocates nothing on the audio thread, 
 	(void)rig.add("fmsrc");
 	(void)rig.add("smth");
 	rig.run(4);
+	// THE TRANSPORT PLAYS, so the Arp steps inside the window (with no tempo it plays nothing, and a window over it proved nothing
+	// about its steps): each block's clock is computed here, a value with nothing to allocate.
+	const auto clockAt = [&](uint64_t at) {
+		device::TransportClock clock = device::TransportClock::fromSecondsPerBeat(0.5);
+		clock.playing = true;
+		clock.songPositionSeconds = static_cast<double>(at) / kRate;
+		clock.songPositionBeats = clock.songPositionSeconds / 0.5;
+		return backplane::BlockContext { clock };
+	};
+	const rack::ChainVoices& voices = *rig.engine.chainVoices();
+	uint64_t newestBefore = 0;
+	for (size_t s = 0; s < rack::ChainVoices::kSlots; ++s) {
+		newestBefore = std::max(newestBefore, voices.voice(s).serial);
+	}
 	std::vector<device::NoteEvent> many;
 	for (int16_t k = 48; k < 60; ++k) {
 		many.push_back(note(device::NoteEvent::Kind::On, k, static_cast<uint32_t>(k - 48) * 7));
@@ -423,14 +440,21 @@ TEST_CASE("chain voices: the voiced road allocates nothing on the audio thread, 
 	{
 		const AllocWindow window;
 		std::vector<device::NoteEvent> none;
-		for (int b = 0; b < 32; ++b) {
+		for (int b = 0; b < 256; ++b) { // 1.4 s at 120 BPM: ten and more of the Arp's sixteenths
 			const std::vector<device::NoteEvent>& in = b == 0 ? many : none;
 			rig.engine.setBlockNotes(in.data(), in.size());
 			std::fill(rig.l.begin(), rig.l.end(), 0.0f);
 			std::fill(rig.r.begin(), rig.r.end(), 0.0f);
-			rig.engine.processStereo(rig.l.data(), rig.r.data(), kBlock, backplane::unknownBlock());
+			rig.engine.processStereo(rig.l.data(), rig.r.data(), kBlock, clockAt(rig.now));
+			rig.now += kBlock;
 		}
 		allocs = window.allocs();
 	}
 	CHECK(allocs == 0);
+	// NOT VACUOUS: the Arp stepped in the window, each step a voice the allocator started.
+	uint64_t newestAfter = 0;
+	for (size_t s = 0; s < rack::ChainVoices::kSlots; ++s) {
+		newestAfter = std::max(newestAfter, voices.voice(s).serial);
+	}
+	CHECK(newestAfter > newestBefore + 4);
 }

@@ -37,6 +37,7 @@
 #include "rack_endpoints.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -1830,5 +1831,59 @@ TEST_CASE("Mono and Legato: a key that passed before Pattern arrived leaves no s
 		rig.synth.noteOff(0, 64, 8, 0.0); // and Pattern's key: its notes end
 		rig.render(6000 * 8, 6000 * 16, 64, 0);
 		CHECK(rig.synth.managedVoiceCount() == 0); // no fall-back to a stale 60: nothing sounds
+	}
+}
+
+TEST_CASE("arp pattern: the base order is std::stable_sort's, ties kept in press order, with no buffer from the heap") {
+	// buildPattern RUNS ON THE AUDIO THREAD AT EVERY STEP, so it sorts in place; this pins that its order is the one
+	// std::stable_sort gives, ties included (two keys pressed under one order stamp keep the order they were pressed in).
+	namespace ap = feathers::mod::arp;
+	const auto check = [](const ap::HeldChord& chord, ap::Order order) {
+		std::vector<ap::HeldNote> want;
+		for (size_t i = 0; i < chord.size(); ++i) {
+			want.push_back(chord[i]);
+		}
+		if (order == ap::Order::Played) {
+			std::stable_sort(want.begin(), want.end(), [](const ap::HeldNote& a, const ap::HeldNote& b) { return a.order < b.order; });
+		}
+		else {
+			std::stable_sort(want.begin(), want.end(), [](const ap::HeldNote& a, const ap::HeldNote& b) { return a.key < b.key; });
+		}
+		std::array<ap::PatternNote, ap::kMaxPattern> out {};
+		const size_t len = ap::buildPattern(chord, order, 1, ap::OctaveMode::EachNote, out.data());
+		REQUIRE(len == want.size());
+		for (size_t i = 0; i < len; ++i) {
+			CAPTURE(i);
+			CHECK(out[i].key == want[i].key);
+		}
+	};
+	ap::HeldChord tied;
+	tied.press(64, 0, 1.0f, 5);
+	tied.press(60, 0, 1.0f, 5);
+	tied.press(67, 0, 1.0f, 3);
+	tied.press(62, 0, 1.0f, 5);
+	check(tied, ap::Order::Played); // 67, then 64, 60, 62 as pressed
+	check(tied, ap::Order::Up);
+	std::array<ap::PatternNote, ap::kMaxPattern> out {};
+	REQUIRE(ap::buildPattern(tied, ap::Order::Played, 1, ap::OctaveMode::EachNote, out.data()) == 4);
+	CHECK(out[0].key == 67);
+	CHECK(out[1].key == 64);
+	CHECK(out[2].key == 60);
+	CHECK(out[3].key == 62);
+	// AND A SWEEP: chords of 1..15 keys, order stamps from a set of three (ties everywhere), from a fixed seed.
+	uint32_t seed = 12345u;
+	const auto next = [&] {
+		seed = seed * 1664525u + 1013904223u;
+		return seed >> 8;
+	};
+	for (int trial = 0; trial < 300; ++trial) {
+		ap::HeldChord chord;
+		const size_t count = 1 + next() % 15;
+		for (size_t i = 0; i < count; ++i) {
+			chord.press(static_cast<int16_t>(36 + next() % 48), 0, 1.0f, next() % 3);
+		}
+		CAPTURE(trial);
+		check(chord, ap::Order::Played);
+		check(chord, ap::Order::Up);
 	}
 }

@@ -134,13 +134,26 @@ size_t buildPattern(const HeldChord& chord, Order order, int octaves, OctaveMode
 	for (size_t i = 0; i < n; ++i) {
 		base[i] = chord[i];
 	}
+	// **AN INSERTION SORT, NOT `std::stable_sort`**: this runs on the audio thread at every step, and stable_sort takes a
+	// temporary buffer from the heap (nothrow new) for any range. At most `kMaxHeld` keys, so the quadratic walk is a few
+	// dozen comparisons; strict `<` moves an element only past greater ones, so equal ones keep their order (stable), and the
+	// order is the one stable_sort gave.
+	const auto sortBy = [&](auto less) {
+		for (size_t i = 1; i < n; ++i) {
+			const HeldNote moving = base[i];
+			size_t j = i;
+			while (j > 0 && less(moving, base[j - 1])) {
+				base[j] = base[j - 1];
+				--j;
+			}
+			base[j] = moving;
+		}
+	};
 	if (order == Order::Played) {
-		std::stable_sort(base.begin(), base.begin() + static_cast<std::ptrdiff_t>(n),
-		                 [](const HeldNote& a, const HeldNote& b) { return a.order < b.order; });
+		sortBy([](const HeldNote& a, const HeldNote& b) { return a.order < b.order; });
 	}
 	else {
-		std::stable_sort(base.begin(), base.begin() + static_cast<std::ptrdiff_t>(n),
-		                 [](const HeldNote& a, const HeldNote& b) { return a.key < b.key; });
+		sortBy([](const HeldNote& a, const HeldNote& b) { return a.key < b.key; });
 	}
 	const int o = std::clamp(octaves, 1, kMaxOctaves);
 	size_t len = 0;

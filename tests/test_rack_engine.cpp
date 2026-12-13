@@ -3457,6 +3457,9 @@ void operator delete[](void* p, std::align_val_t) noexcept { operator delete(p);
 void operator delete(void* p, std::size_t, std::align_val_t) noexcept { operator delete(p); }
 void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { operator delete(p); }
 #pragma GCC diagnostic pop
+// THE NOTHROW FORMS, forwarded to the replacements above, so a nothrow allocation (std::stable_sort's buffer) is counted and
+// freed by its own pair under ASan too.
+#include "nothrow_new_forwarding.h"
 
 TEST_CASE("[measure] what each kind of drain ALLOCATES and FREES, counted through this binary's operator new") {
 	// BACKLOG CF: `drain()` runs on the audio thread and the rule is no allocation there after

@@ -93,6 +93,9 @@ void operator delete[](void* p, std::align_val_t) noexcept { countedFree(p); }
 void operator delete(void* p, std::size_t, std::align_val_t) noexcept { countedFree(p); }
 void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { countedFree(p); }
 #pragma GCC diagnostic pop
+// THE NOTHROW FORMS, forwarded to the replacements above, so a nothrow allocation (std::stable_sort's buffer) is counted and
+// freed by its own pair under ASan too.
+#include "nothrow_new_forwarding.h"
 
 TEST_CASE("a rack's drain adopts chain records published from another thread with no allocation and no free") {
 	rack::RackEngine engine { rack::kRackAxes, hostCatalogue() };

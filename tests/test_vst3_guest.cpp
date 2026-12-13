@@ -58,6 +58,9 @@ void* operator new(std::size_t n) {
 }
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+// THE NOTHROW FORMS, forwarded to the replacements above, so a nothrow allocation (std::stable_sort's buffer) is counted and
+// freed by its own pair under ASan too.
+#include "nothrow_new_forwarding.h"
 
 using namespace feathers::hosting;
 

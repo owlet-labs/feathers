@@ -93,6 +93,9 @@ void operator delete(void* p, std::align_val_t) noexcept { feathers::test::heapF
 void operator delete[](void* p, std::align_val_t) noexcept { feathers::test::heapFree(p); }
 void operator delete(void* p, size_t, std::align_val_t) noexcept { feathers::test::heapFree(p); }
 void operator delete[](void* p, size_t, std::align_val_t) noexcept { feathers::test::heapFree(p); }
+// THE NOTHROW FORMS, forwarded to the replacements above, so a nothrow allocation (std::stable_sort's buffer) is counted and
+// freed by its own pair under ASan too.
+#include "nothrow_new_forwarding.h"
 
 using namespace feathers;
 namespace ff = feathers::mod::follower;

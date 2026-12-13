@@ -43,11 +43,13 @@
 #include "plugin/ui/knob_list.h"
 #include "plugin/ui/edit_history.h"
 #include "plugin/ui/plugin_card.h"
-#include "plugin/ui/plugin_offer.h"
 #include "plugin/ui/theme.h"
 #include "plugin/ui/plugin_folders.h"
 #include "plugin/ui/plugin_offer.h"
 #include "plugin/ui/settings_screen.h"
+#if defined(FEATHERS_VST3_PROBE_PATH)
+#include "hosting/vst3_module.h"
+#endif
 #include "rack/inner_chain.h"
 #include "rack/rack_axes.h"
 #include "rack/rack_bridge.h"
@@ -11160,6 +11162,159 @@ TEST_CASE("a body naming a VST3 plugin loads it from the file the scan found, by
 		REQUIRE(device.load(bodyOf("au", all[0].id)));
 		CHECK(fx::plugin::hostedForTest(device.storage()) == nullptr);
 	}
+}
+
+// THE EDITOR OVER A SECOND FORMAT, in the Plugin device's own frame on a real X window (headless: venue-xvfb): the view is attached to the frame's content window with the frame's run loop riding the outer host's
+// descriptors and timers, a resize the plugin asks for moves the frame, and closing gives everything back.
+namespace {
+struct Vst3ViewReport {
+	uint32_t created, attached, removed, frameSet, frameCleared, onSizeCalls, checkCalls, scaleCalls, timerTicks, fdEvents;
+	uint64_t parent;
+	int32_t typeX11, runLoopFound, w, h;
+	double scale;
+};
+template <class F>
+F vst3Hook(const char* name) {
+	std::string err;
+	const auto lib = hosting::Vst3Library::load(FEATHERS_VST3_PROBE_PATH, &err);
+	REQUIRE_MESSAGE(lib != nullptr, err);
+	void* sym = lib->symbol(name);
+	REQUIRE(sym != nullptr);
+	return reinterpret_cast<F>(sym);
+}
+Vst3ViewReport vst3ViewReport() {
+	Vst3ViewReport r {};
+	vst3Hook<void (*)(Vst3ViewReport*)>("vst3_probe_view_report")(&r);
+	return r;
+}
+} // namespace
+
+TEST_CASE("a VST3 editor opens in the Plugin device's frame on a real window, its run loop rides the outer host, a resize it asks for moves the frame, and closing gives all back") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	const RestoreGuestPath restore;
+	vst3Hook<void (*)()>("vst3_probe_view_reset")();
+	setGuestPath(FEATHERS_VST3_PROBE_PATH);
+	OuterRoads outer;
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.prepare(kRate, 4096);
+	chain.adopt(kPluginCatalogue);
+	chain.bridge()->setOuterTimerHooks(outer.hooks());
+	const size_t lane = seatPlugin(chain);
+	void* storage = storageIn(chain, lane);
+	REQUIRE(fx::plugin::hostedForTest(storage) != nullptr);
+	const auto serve = [&] {
+		for (const auto fdFlags : std::vector<std::pair<int, uint32_t>>(outer.fds)) {
+			(void)chain.bridge()->onOuterFd(fdFlags.first, fdFlags.second);
+		}
+	};
+	const size_t fdsBefore = outer.fds.size();
+	REQUIRE(fx::plugin::openEditor(storage, 0, 1.0));
+	const hosting::PluginFrame* frame = fx::plugin::frameForTest(storage);
+	REQUIRE(frame != nullptr);
+	Vst3ViewReport r = vst3ViewReport();
+	CHECK(r.attached == 1);
+	CHECK(r.typeX11 == 1);
+	CHECK(r.parent == static_cast<uint64_t>(frame->contentWindow())); // the view is inside the frame's content window
+	CHECK(r.frameSet == 1);
+	CHECK(r.runLoopFound == 1);
+	CHECK(frame->contentRect().width == 320); // the plugin's own size
+	CHECK(frame->contentRect().height == 200);
+	CHECK(outer.fds.size() > fdsBefore); // the plugin's descriptor is watched by the outer host
+	// THE OUTER HOST'S LOOP CALLS BACK: the plugin's descriptor, once it has something to say, and its timer
+	CHECK(vst3Hook<int (*)()>("vst3_probe_view_poke")() == 1);
+	serve();
+	CHECK(vst3ViewReport().fdEvents == 1);
+	for (const auto& [outerId, period] : std::vector<std::pair<uint32_t, uint32_t>>(outer.timers)) {
+		(void)period;
+		(void)chain.bridge()->onOuterTimer(outerId);
+	}
+	CHECK(vst3ViewReport().timerTicks >= 1);
+	// A SIZE THE PLUGIN ASKS FOR MOVES THE FRAME
+	CHECK(vst3Hook<int (*)(int, int)>("vst3_probe_view_resize")(500, 300) == 0); // kResultTrue
+	CHECK(vst3ViewReport().w == 500);
+	CHECK(frame->contentRect().width == 500);
+	CHECK(frame->contentRect().height == 300);
+	// CLOSED: the view is removed with its frame cleared, and the outer host's descriptors and timers are given back
+	const auto fdsOpen = outer.fds;
+	fx::plugin::closeEditor(storage);
+	r = vst3ViewReport();
+	CHECK(r.removed == 1);
+	CHECK(r.frameCleared == 1);
+	CHECK(outer.fdsGone.size() >= 2); // the frame's own and the plugin's
+	CHECK(fx::plugin::frameForTest(storage) == nullptr);
+	(void)fdsOpen;
+}
+
+// A REAL PLUGIN'S EDITOR (named by FEATHERS_VST3_REAL_EDITOR: the path of a .vst3 bundle; nothing is run without it): opened in the Plugin device's frame on the headless display, driven by the outer host's loop for a
+// while, and closed. What it proves is that a plugin that is not ours-by-fixture attaches into the frame, paints into it and lets go; the sizes and the pixels are the plugin's own and are read, not asserted.
+TEST_CASE("a real VST3 plugin's editor attaches in the Plugin device's frame, paints, and closes cleanly (FEATHERS_VST3_REAL_EDITOR)") {
+	const char* path = std::getenv("FEATHERS_VST3_REAL_EDITOR");
+	if (path == nullptr || *path == '\0') {
+		MESSAGE("FEATHERS_VST3_REAL_EDITOR is not set: no real plugin was opened");
+		return;
+	}
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	const RestoreGuestPath restore;
+	// A HOST'S X ERROR HANDLER: the default one ends the process at the first failed request, and a plugin's toolkit may make one that a window manager's atoms would have made succeed (this venue has no
+	// window manager). The errors are collected and told, not fatal, as a DAW's own handler leaves them.
+	static std::vector<std::string> xErrors;
+	xErrors.clear();
+	const auto previousHandler = XSetErrorHandler([](Display*, XErrorEvent* e) -> int {
+		xErrors.push_back("request " + std::to_string(e->request_code) + "." + std::to_string(e->minor_code) + " error " + std::to_string(e->error_code) + " resource " + std::to_string(e->resourceid));
+		return 0;
+	});
+	struct RestoreHandler {
+		int (*previous)(Display*, XErrorEvent*);
+		~RestoreHandler() { XSetErrorHandler(previous); }
+	} restoreHandler { previousHandler };
+	setGuestPath(path);
+	OuterRoads outer;
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.prepare(kRate, 4096);
+	chain.adopt(kPluginCatalogue);
+	chain.bridge()->setOuterTimerHooks(outer.hooks());
+	const size_t lane = seatPlugin(chain);
+	void* storage = storageIn(chain, lane);
+	const hosting::HostedPlugin* hosted = fx::plugin::hostedForTest(storage);
+	REQUIRE(hosted != nullptr);
+	CHECK(hosted->format() == "vst3");
+	REQUIRE(fx::plugin::openEditor(storage, 0, 1.0));
+	const hosting::PluginFrame* frame = fx::plugin::frameForTest(storage);
+	REQUIRE(frame != nullptr);
+	const auto rect = frame->contentRect();
+	MESSAGE("editor size " << rect.width << " x " << rect.height << ", outer descriptors " << outer.fds.size() << ", outer timers " << outer.timers.size());
+	CHECK(rect.width > 0);
+	CHECK(rect.height > 0);
+	// the outer host's loop, for about a second: descriptors the plugin lent and its timers
+	std::set<uint32_t> distinctPixels;
+	for (int round = 0; round < 100; ++round) {
+		for (const auto& fdFlags : std::vector<std::pair<int, uint32_t>>(outer.fds)) {
+			(void)chain.bridge()->onOuterFd(fdFlags.first, fdFlags.second);
+		}
+		for (const auto& [outerId, period] : std::vector<std::pair<uint32_t, uint32_t>>(outer.timers)) {
+			(void)period;
+			(void)chain.bridge()->onOuterTimer(outerId);
+		}
+		for (int k = 0; k < 8; ++k) {
+			uint32_t rgb = 0;
+			if (frame->pixelAt(rect.x + (rect.width * (k + 1)) / 9, rect.y + rect.height / 2, &rgb)) {
+				distinctPixels.insert(rgb);
+			}
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	MESSAGE("distinct pixels along the middle line: " << distinctPixels.size());
+	for (const std::string& e : xErrors) {
+		MESSAGE("X error while the editor was open: " << e);
+	}
+	CHECK(!distinctPixels.empty());
+	fx::plugin::closeEditor(storage);
+	CHECK(fx::plugin::frameForTest(storage) == nullptr);
+	// and it opens again, as a new window
+	REQUIRE(fx::plugin::openEditor(storage, 0, 1.0));
+	fx::plugin::closeEditor(storage);
 }
 #endif
 

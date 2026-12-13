@@ -27,6 +27,7 @@
 #include "public.sdk/source/vst/utility/stringconvert.h"
 #include "pluginterfaces/base/funknownimpl.h"
 #include "pluginterfaces/gui/iplugview.h"
+#include "pluginterfaces/gui/iplugviewcontentscalesupport.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
@@ -332,6 +333,55 @@ private:
 	std::shared_ptr<Shared> shared_;
 };
 
+// **THE HOST'S SIDE OF AN EDITOR**: the IPlugFrame a plugin's view is given (it asks the host to resize through it) and, on Linux, the Linux::IRunLoop the same object offers (the plugin lends the host its file
+// descriptors and timers: the host's own loop calls them back). The run loop is the multiplexing the CLAP guest's posix-fd-support and timer-support ride: each registration goes through HostRoads, and a call
+// comes back through onFd / onTimer. All MESSAGE THREAD. The frame points at its guest and the guest's close forgets it, so a plugin that keeps the frame past its editor finds a frame that does nothing.
+class PlugFrame final : public IPlugFrame, public Linux::IRunLoop {
+public:
+	explicit PlugFrame(Vst3Guest::Impl* owner) : impl_(owner) {}
+	void detach() { impl_ = nullptr; }
+	tresult PLUGIN_API resizeView(IPlugView* view, ViewRect* newSize) override;
+	tresult PLUGIN_API registerEventHandler(Linux::IEventHandler* handler, Linux::FileDescriptor fd) override;
+	tresult PLUGIN_API unregisterEventHandler(Linux::IEventHandler* handler) override;
+	tresult PLUGIN_API registerTimer(Linux::ITimerHandler* handler, Linux::TimerInterval milliseconds) override;
+	tresult PLUGIN_API unregisterTimer(Linux::ITimerHandler* handler) override;
+	/// A descriptor the host watches is ready / a timer the host runs fired: the plugin's handlers are called.
+	void fdReady(int fd);
+	void timerFired(uint32_t id);
+	/// WHAT THE PLUGIN LEFT REGISTERED, taken back from the host (a plugin should have done it in removed()).
+	void unregisterAll();
+	tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override {
+		QUERY_INTERFACE(iid, obj, FUnknown::iid, IPlugFrame)
+		QUERY_INTERFACE(iid, obj, IPlugFrame::iid, IPlugFrame)
+		QUERY_INTERFACE(iid, obj, Linux::IRunLoop::iid, Linux::IRunLoop)
+		*obj = nullptr;
+		return kNoInterface;
+	}
+	uint32 PLUGIN_API addRef() override { return static_cast<uint32>(++refs_); }
+	uint32 PLUGIN_API release() override {
+		const int left = --refs_;
+		if (left == 0) {
+			delete this;
+		}
+		return static_cast<uint32>(left);
+	}
+
+private:
+	struct FdEntry {
+		IPtr<Linux::IEventHandler> handler;
+		int fd = -1;
+	};
+	struct TimerEntry {
+		IPtr<Linux::ITimerHandler> handler;
+		uint32_t id = 0;
+	};
+	Vst3Guest::Impl* impl_;
+	std::atomic<int> refs_ {1};
+	std::vector<FdEntry> fds_;
+	std::vector<TimerEntry> timers_;
+	bool resizing_ = false;
+};
+
 struct Vst3Guest::Impl {
 	std::shared_ptr<Vst3Library> module;
 	IPtr<HostApplication> host;
@@ -390,6 +440,11 @@ struct Vst3Guest::Impl {
 	std::atomic<uint32_t> heldShown {0};
 	uint32_t notesDropped = 0;
 	FixedEvents inEvents;
+	// THE EDITOR (message thread)
+	IPtr<IPlugView> view;
+	IPtr<PlugFrame> frame;
+	int guiKindCache = -1; // -1: not asked yet
+	void closeView();
 	uint32_t lastBlockEvents = 0;
 	HostTransport transport;
 	int64_t elapsed = 0;
@@ -514,7 +569,22 @@ void Vst3Guest::Impl::readDeclared() {
 
 Vst3Guest::Vst3Guest() : d_(std::make_unique<Impl>()) {}
 
+void Vst3Guest::Impl::closeView() {
+	if (!view) {
+		return;
+	}
+	view->removed();
+	view->setFrame(nullptr);
+	if (frame) {
+		frame->unregisterAll(); // what the plugin forgot to hand back
+		frame->detach();
+	}
+	view.reset();
+	frame.reset();
+}
+
 void Vst3Guest::Impl::teardown() {
+	closeView();
 	active = false;
 	if (processor && component) {
 		processor->setProcessing(false);
@@ -889,25 +959,125 @@ size_t Vst3Guest::takeEvents(GuestEvent* out, size_t capacity) {
 	return n;
 }
 
+namespace {
+#if defined(_WIN32)
+const FIDString kHostPlatformType = kPlatformTypeHWND;
+#elif defined(__APPLE__)
+const FIDString kHostPlatformType = kPlatformTypeNSView;
+#else
+const FIDString kHostPlatformType = kPlatformTypeX11EmbedWindowID;
+#endif
+} // namespace
+
+// A VST3 EDITOR IS ONE KIND: a view that goes inside a window of ours (there is no floating one). Asked once and remembered: a plugin is asked to make a view only to say what it can do.
 HostedPlugin::GuiKind Vst3Guest::guiKind() {
-	IPtr<IPlugView> v = owned(d_->controller->createView(ViewType::kEditor));
-	if (!v) {
-		return GuiKind::None;
+	Impl& d = *d_;
+	if (d.view) {
+		return GuiKind::Embedded;
 	}
-	return v->isPlatformTypeSupported(kPlatformTypeX11EmbedWindowID) == kResultTrue ? GuiKind::Embedded : GuiKind::None;
+	if (d.guiKindCache < 0) {
+		IPtr<IPlugView> v = owned(d.controller->createView(ViewType::kEditor));
+		d.guiKindCache = (v && v->isPlatformTypeSupported(kHostPlatformType) == kResultTrue) ? 1 : 0;
+	}
+	return d.guiKindCache == 1 ? GuiKind::Embedded : GuiKind::None;
 }
-bool Vst3Guest::guiOpen(uint64_t, double, uint32_t*, uint32_t*) { return false; } // not in this stage
-bool Vst3Guest::guiOpenFloating(uint64_t, double) { return false; }
-bool Vst3Guest::guiOpen() const { return false; }
-bool Vst3Guest::guiCanResize() { return false; }
-bool Vst3Guest::guiSetSize(uint32_t*, uint32_t*) { return false; }
-bool Vst3Guest::guiRescale(double, uint32_t*, uint32_t*) { return false; }
-void Vst3Guest::guiShow() {}
+
+bool Vst3Guest::guiOpen(uint64_t parent, double scale, uint32_t* width, uint32_t* height) {
+	Impl& d = *d_;
+	if (d.view) {
+		return false;
+	}
+	IPtr<IPlugView> v = owned(d.controller->createView(ViewType::kEditor));
+	if (!v || v->isPlatformTypeSupported(kHostPlatformType) != kResultTrue) {
+		return false;
+	}
+	IPtr<PlugFrame> frame = owned(new PlugFrame(&d));
+	if (auto s = U::cast<IPlugViewContentScaleSupport>(v)) {
+		s->setContentScaleFactor(static_cast<float>(scale)); // before it is attached: it sizes itself once
+	}
+	v->setFrame(frame.get());
+	if (v->attached(reinterpret_cast<void*>(static_cast<uintptr_t>(parent)), kHostPlatformType) != kResultOk) {
+		v->setFrame(nullptr);
+		frame->unregisterAll();
+		frame->detach();
+		return false;
+	}
+	ViewRect r {};
+	if (v->getSize(&r) != kResultOk) {
+		v->removed();
+		v->setFrame(nullptr);
+		frame->unregisterAll();
+		frame->detach();
+		return false;
+	}
+	d.view = v;
+	d.frame = frame;
+	if (width != nullptr) {
+		*width = static_cast<uint32_t>(std::max<int32>(0, r.getWidth()));
+	}
+	if (height != nullptr) {
+		*height = static_cast<uint32_t>(std::max<int32>(0, r.getHeight()));
+	}
+	return true;
+}
+
+bool Vst3Guest::guiOpenFloating(uint64_t, double) { return false; } // VST3 has no floating editor
+bool Vst3Guest::guiOpen() const { return static_cast<bool>(d_->view); }
+bool Vst3Guest::guiCanResize() { return d_->view && d_->view->canResize() == kResultTrue; }
+
+bool Vst3Guest::guiSetSize(uint32_t* width, uint32_t* height) {
+	Impl& d = *d_;
+	if (!d.view || width == nullptr || height == nullptr) {
+		return false;
+	}
+	ViewRect r(0, 0, static_cast<int32>(*width), static_cast<int32>(*height));
+	d.view->checkSizeConstraint(&r); // the nearest size it takes (it may leave the rectangle as it was)
+	if (d.view->onSize(&r) != kResultOk) {
+		return false;
+	}
+	*width = static_cast<uint32_t>(std::max<int32>(0, r.getWidth()));
+	*height = static_cast<uint32_t>(std::max<int32>(0, r.getHeight()));
+	return true;
+}
+
+bool Vst3Guest::guiRescale(double scale, uint32_t* width, uint32_t* height) {
+	Impl& d = *d_;
+	auto s = d.view ? U::cast<IPlugViewContentScaleSupport>(d.view) : nullptr;
+	if (!s) {
+		return false;
+	}
+	if (s->setContentScaleFactor(static_cast<float>(scale)) != kResultOk) {
+		return false;
+	}
+	ViewRect r {};
+	if (d.view->getSize(&r) != kResultOk) {
+		return false;
+	}
+	if (width != nullptr) {
+		*width = static_cast<uint32_t>(std::max<int32>(0, r.getWidth()));
+	}
+	if (height != nullptr) {
+		*height = static_cast<uint32_t>(std::max<int32>(0, r.getHeight()));
+	}
+	return true;
+}
+
+void Vst3Guest::guiShow() {}  // an attached VST3 view is shown: there is no call for it
 void Vst3Guest::guiHide() {}
-void Vst3Guest::guiClose() {}
+void Vst3Guest::guiClose() { d_->closeView(); }
 void Vst3Guest::onMainThread() { d_->drainMirror(); }
-void Vst3Guest::onTimer(uint32_t) {}
-void Vst3Guest::onFd(int, uint32_t) {}
+void Vst3Guest::onTimer(uint32_t timerId) {
+	if (d_->frame) {
+		IPtr<PlugFrame> keep = d_->frame;
+		keep->timerFired(timerId);
+	}
+}
+void Vst3Guest::onFd(int fd, uint32_t) {
+	if (d_->frame) {
+		IPtr<PlugFrame> keep = d_->frame;
+		keep->fdReady(fd);
+	}
+}
 
 void Vst3Guest::setTransport(const HostTransport& t) { d_->transport = t; }
 uint32_t Vst3Guest::latencySamples() { return d_->processor->getLatencySamples(); }
@@ -1106,6 +1276,122 @@ void Vst3Guest::flushParams() {
 	}
 }
 
+// ---- THE FRAME'S CALLS
+tresult PlugFrame::resizeView(IPlugView* view, ViewRect* newSize) {
+	if (impl_ == nullptr || newSize == nullptr || impl_->roads.guiRequestResize == nullptr || resizing_) {
+		return kResultFalse;
+	}
+	const auto w = static_cast<uint32_t>(std::max<int32>(0, newSize->getWidth()));
+	const auto h = static_cast<uint32_t>(std::max<int32>(0, newSize->getHeight()));
+	resizing_ = true; // the view's own onSize (which the host calls next) is not a reason to ask again
+	const bool took = impl_->roads.guiRequestResize(impl_->roads.ctx, w, h);
+	if (took && view != nullptr) {
+		ViewRect told = *newSize;
+		view->onSize(&told);
+	}
+	resizing_ = false;
+	return took ? kResultTrue : kResultFalse;
+}
+
+tresult PlugFrame::registerEventHandler(Linux::IEventHandler* handler, Linux::FileDescriptor fd) {
+	if (impl_ == nullptr || handler == nullptr || fd < 0 || impl_->roads.registerFd == nullptr) {
+		return kResultFalse;
+	}
+	const bool watched = std::any_of(fds_.begin(), fds_.end(), [fd](const FdEntry& e) { return e.fd == fd; });
+	if (!watched && !impl_->roads.registerFd(impl_->roads.ctx, fd, 1u)) { // readable
+		return kResultFalse;
+	}
+	fds_.push_back(FdEntry {IPtr<Linux::IEventHandler>(handler, true), fd});
+	return kResultTrue;
+}
+
+tresult PlugFrame::unregisterEventHandler(Linux::IEventHandler* handler) {
+	bool any = false;
+	for (size_t i = 0; i < fds_.size();) {
+		if (fds_[i].handler.get() != handler) {
+			++i;
+			continue;
+		}
+		any = true;
+		const int fd = fds_[i].fd;
+		fds_.erase(fds_.begin() + static_cast<std::ptrdiff_t>(i));
+		const bool still = std::any_of(fds_.begin(), fds_.end(), [fd](const FdEntry& e) { return e.fd == fd; });
+		if (!still && impl_ != nullptr && impl_->roads.unregisterFd != nullptr) {
+			impl_->roads.unregisterFd(impl_->roads.ctx, fd);
+		}
+	}
+	return any ? kResultTrue : kResultFalse;
+}
+
+tresult PlugFrame::registerTimer(Linux::ITimerHandler* handler, Linux::TimerInterval milliseconds) {
+	if (impl_ == nullptr || handler == nullptr || impl_->roads.registerTimer == nullptr) {
+		return kResultFalse;
+	}
+	const uint32_t id = impl_->roads.registerTimer(impl_->roads.ctx, static_cast<uint32_t>(std::min<Linux::TimerInterval>(milliseconds, 0xFFFFFFFFu)));
+	if (id == 0) {
+		return kResultFalse;
+	}
+	timers_.push_back(TimerEntry {IPtr<Linux::ITimerHandler>(handler, true), id});
+	return kResultTrue;
+}
+
+tresult PlugFrame::unregisterTimer(Linux::ITimerHandler* handler) {
+	bool any = false;
+	for (size_t i = 0; i < timers_.size();) {
+		if (timers_[i].handler.get() != handler) {
+			++i;
+			continue;
+		}
+		any = true;
+		const uint32_t id = timers_[i].id;
+		timers_.erase(timers_.begin() + static_cast<std::ptrdiff_t>(i));
+		if (impl_ != nullptr && impl_->roads.unregisterTimer != nullptr) {
+			impl_->roads.unregisterTimer(impl_->roads.ctx, id);
+		}
+	}
+	return any ? kResultTrue : kResultFalse;
+}
+
+void PlugFrame::fdReady(int fd) {
+	std::vector<IPtr<Linux::IEventHandler>> due; // copied first: a handler may unregister itself from its call
+	for (const FdEntry& e : fds_) {
+		if (e.fd == fd) {
+			due.push_back(e.handler);
+		}
+	}
+	for (const auto& h : due) {
+		h->onFDIsSet(fd);
+	}
+}
+
+void PlugFrame::timerFired(uint32_t id) {
+	IPtr<Linux::ITimerHandler> due;
+	for (const TimerEntry& e : timers_) {
+		if (e.id == id) {
+			due = e.handler;
+		}
+	}
+	if (due) {
+		due->onTimer();
+	}
+}
+
+void PlugFrame::unregisterAll() {
+	if (impl_ != nullptr) {
+		for (const FdEntry& e : fds_) {
+			if (impl_->roads.unregisterFd != nullptr) {
+				impl_->roads.unregisterFd(impl_->roads.ctx, e.fd);
+			}
+		}
+		for (const TimerEntry& e : timers_) {
+			if (impl_->roads.unregisterTimer != nullptr) {
+				impl_->roads.unregisterTimer(impl_->roads.ctx, e.id);
+			}
+		}
+	}
+	fds_.clear();
+	timers_.clear();
+}
 // ---- NOTES
 namespace {
 int16_t channelOf(int16_t c) { return static_cast<int16_t>(std::clamp<int>(c, 0, 15)); }

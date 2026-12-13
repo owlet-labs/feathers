@@ -11209,6 +11209,9 @@ TEST_CASE("a VST3 editor opens in the Plugin device's frame on a real window, it
 		}
 	};
 	const size_t fdsBefore = outer.fds.size();
+#if defined(__linux__)
+	const uint64_t xErrorsBefore = hosting::plainFrameXErrorsSeen();
+#endif
 	REQUIRE(fx::plugin::openEditor(storage, 0, 1.0));
 	const hosting::PluginFrame* frame = fx::plugin::frameForTest(storage);
 	REQUIRE(frame != nullptr);
@@ -11244,6 +11247,9 @@ TEST_CASE("a VST3 editor opens in the Plugin device's frame on a real window, it
 	CHECK(outer.fdsGone.size() >= 2); // the frame's own and the plugin's
 	CHECK(fx::plugin::frameForTest(storage) == nullptr);
 	(void)fdsOpen;
+#if defined(__linux__)
+	CHECK(hosting::plainFrameXErrorsSeen() == xErrorsBefore); // the tolerant handler hides what used to die: this case stays strict by reading its count
+#endif
 }
 
 // A REAL PLUGIN'S EDITOR (named by FEATHERS_VST3_REAL_EDITOR: the path of a .vst3 bundle; nothing is run without it): opened in the Plugin device's frame on the headless display, driven by the outer host's loop for a
@@ -11357,6 +11363,26 @@ TEST_CASE("a guest toolkit's refused X request ends a process that has no handle
 	}) == kSurvived);
 }
 
+TEST_CASE("the plain frame counts a refused request of another kind (a window that is not there) and goes on") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	CHECK(inChild([] {
+		std::unique_ptr<hosting::PluginFrame> frame = hosting::PluginFrame::create(0, "probe", 200, 120, 1.0);
+		if (frame == nullptr) {
+			return 3;
+		}
+		Display* other = XOpenDisplay(nullptr);
+		if (other == nullptr) {
+			return 5;
+		}
+		const uint64_t before = hosting::plainFrameXErrorsSeen();
+		XMapWindow(other, 0x1ffffff0); // BadWindow: no such window, on a connection that is not the frame's
+		XSync(other, 0);
+		XCloseDisplay(other);
+		return hosting::plainFrameXErrorsSeen() == before + 1 ? kSurvived : 4;
+	}) == kSurvived);
+}
+
 TEST_CASE("the plain frame never replaces a handler somebody installed, and gives Xlib's default back after its last frame") {
 	XClient x;
 	REQUIRE_DISPLAY(x);
@@ -11371,7 +11397,8 @@ TEST_CASE("the plain frame never replaces a handler somebody installed, and give
 		}
 		const int rc = provoke();
 		frame.reset();
-		return rc == 1 && gHostSaw == 1 && hosting::plainFrameXErrorsSeen() == 0 ? kSurvived : 4;
+		const int again = provoke(); // the frame is gone: the host's handler is still the one that stands, and hears this too
+		return rc == 1 && again == 1 && gHostSaw == 2 && hosting::plainFrameXErrorsSeen() == 0 ? kSurvived : 4;
 	}) == kSurvived);
 	// AFTER THE LAST FRAME the process is as it was: Xlib's default again (so the same request ends it)
 	CHECK(inChild([&] {

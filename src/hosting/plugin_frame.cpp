@@ -81,6 +81,12 @@ Window topLevelOf(Display* display, Window window) {
 // its thread (baseview: BadWindow). The editor of our own window kind sits under a visage window, and visage answers for the process then (it installs a tolerant handler when the process has none, and leaves a host's
 // alone). This frame is the one without a visage window under it (the plain frame: a tool's, a test's, a platform with no window kind of ours), so it takes the same policy: when the handler is still Xlib's default,
 // a tolerant one that counts and says the first few is in place for as long as a plain frame stands, and is given back after the last. A handler somebody else has installed is NEVER replaced.
+//
+// WHAT THIS DOES NOT PROMISE. (1) acquire and release are the calls of frame creation and destruction, which are UI-thread calls: the mutex protects the counters, not the X handler. Looking at the handler
+// means putting Xlib's default in place for an instant (XSetErrorHandler(nullptr) returns what stood and installs the default; setting it back returns the default), and a visage install or restore that
+// interleaves with that instant on another thread can be lost. (2) A handler installed over ours while a frame stands can later be undone by visage's restore, back to Xlib's default, under a frame still
+// standing (and the reverse: ours restoring over a visage handler that was installed meanwhile is avoided only by looking at what stands). (3) XSetIOErrorHandler is not touched: a lost connection (the X
+// server gone) still ends the process, which is Xlib's contract for it. (4) A test that must stay strict about X errors reads plainFrameXErrorsSeen(), because a tolerant handler hides what used to die loudly.
 namespace {
 std::mutex gErrorMutex;
 int gFrames = 0;

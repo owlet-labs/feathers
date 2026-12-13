@@ -11042,6 +11042,7 @@ struct Vst3ValueRig {
 	DeviceInstanceId ramp = kNoInstance;
 	void* storage = nullptr;
 	float base0 = 0.0f;
+	uint32_t beats = 0;
 	Vst3ValueRig() {
 		setGuestPath(FEATHERS_VST3_PROBE_PATH);
 		rampLog().clear();
@@ -11062,6 +11063,7 @@ struct Vst3ValueRig {
 		base0 = chain.bridge()->fieldAt(id, kBank0);
 	}
 	void beat() {
+		++beats; // not the same function as ValueRig::beat (the optimiser folds identical ones, and GCC 13 then warns of an out-of-bounds read through the folded one)
 		service(chain, lane);
 		chain.bridge()->drain();
 	}
@@ -11218,7 +11220,7 @@ TEST_CASE("a VST3 editor opens in the Plugin device's frame on a real window, it
 	void* storage = storageIn(chain, lane);
 	REQUIRE(fx::plugin::hostedForTest(storage) != nullptr);
 	const auto serve = [&] {
-		for (const auto fdFlags : std::vector<std::pair<int, uint32_t>>(outer.fds)) {
+		for (const auto& fdFlags : std::vector<std::pair<int, uint32_t>>(outer.fds)) {
 			(void)chain.bridge()->onOuterFd(fdFlags.first, fdFlags.second);
 		}
 	};

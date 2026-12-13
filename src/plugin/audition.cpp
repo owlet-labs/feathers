@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <memory>
 #include <cstring>
 #include <string_view>
 #include <cstdio>
@@ -1357,7 +1358,10 @@ bool loadSoundVariations(const clap_istream* stream, SoundVariations* out, bool*
 	// position right and this tag the last one the block ever needs.
 	const size_t writtenValues = legacy ? 0 : static_cast<size_t>(perStance);
 
-	SoundVariations variations;
+	// ON THE HEAP, NOT THE STACK: a SoundVariations is about 175 KB, and a host may load from a thread with a small stack (512 KB is
+	// a macOS secondary thread's). A load is never the audio thread's, so the allocation is allowed.
+	const auto variationsHeld = std::make_unique<SoundVariations>();
+	SoundVariations& variations = *variationsHeld;
 	for (size_t slot = 0; slot < writtenSlots; ++slot) {
 		float count = 0.0f;
 		float active = 0.0f;

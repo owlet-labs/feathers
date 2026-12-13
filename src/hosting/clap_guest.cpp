@@ -803,7 +803,7 @@ bool ClapGuest::queueNote(const HostNote& n) noexcept {
 	NoteEvent& slot = noteEvents_[noteCount_];
 	if (n.kind == HostNote::Kind::Expression) {
 		clap_event_note_expression e {};
-		e.header = { sizeof(e), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_EXPRESSION, 0 };
+		e.header = { sizeof(e), time, CLAP_CORE_EVENT_SPACE_ID, static_cast<uint16_t>(CLAP_EVENT_NOTE_EXPRESSION), 0 };
 		e.expression_id = n.expressionId;
 		e.note_id = n.noteId;
 		e.port_index = port;
@@ -814,7 +814,7 @@ bool ClapGuest::queueNote(const HostNote& n) noexcept {
 	}
 	else {
 		clap_event_note e {};
-		e.header = { sizeof(e), time, CLAP_CORE_EVENT_SPACE_ID, end ? (n.kind == HostNote::Kind::Choke ? CLAP_EVENT_NOTE_CHOKE : CLAP_EVENT_NOTE_OFF) : CLAP_EVENT_NOTE_ON, 0 };
+		e.header = { sizeof(e), time, CLAP_CORE_EVENT_SPACE_ID, static_cast<uint16_t>(end ? (n.kind == HostNote::Kind::Choke ? CLAP_EVENT_NOTE_CHOKE : CLAP_EVENT_NOTE_OFF) : CLAP_EVENT_NOTE_ON), 0 };
 		e.note_id = n.noteId;
 		e.port_index = port;
 		e.channel = n.channel;
@@ -882,7 +882,7 @@ void ClapGuest::releaseNotes() noexcept {
 			continue;
 		}
 		clap_event_note e {};
-		e.header = { sizeof(e), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_OFF, 0 };
+		e.header = { sizeof(e), 0, CLAP_CORE_EVENT_SPACE_ID, static_cast<uint16_t>(CLAP_EVENT_NOTE_OFF), 0 };
 		e.note_id = held_[i].id;
 		e.port_index = held_[i].port;
 		e.channel = held_[i].channel;

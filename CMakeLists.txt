@@ -1637,6 +1637,12 @@ if(TARGET base-sdk-vst3)
 	set(_vst3_hosting_common "${_vst3_root}/public.sdk/source/common")
 	add_library(feathers-vst3-sdk-hosting STATIC ${_vst3_hosting}/hostclasses.cpp ${_vst3_hosting}/pluginterfacesupport.cpp ${_vst3_hosting}/connectionproxy.cpp)
 	target_link_libraries(feathers-vst3-sdk-hosting PUBLIC base-sdk-vst3)
+	if(APPLE)
+		# THE SDK'S MACOS CODE (string and uuid helpers, the thread checker) is CoreFoundation's and Foundation's
+		find_library(_vst3_corefoundation CoreFoundation REQUIRED)
+		find_library(_vst3_foundation Foundation REQUIRED)
+		target_link_libraries(feathers-vst3-sdk-hosting PUBLIC ${_vst3_corefoundation} ${_vst3_foundation})
+	endif()
 	# THE SDK'S THREAD CHECKER (the connection proxy asks for one) has a source per platform: the Linux and Windows ones are in base-sdk-vst3's glob of the SDK's common sources, the macOS one is Objective-C++ and is not.
 	if(APPLE)
 		target_sources(feathers-vst3-sdk-hosting PRIVATE ${_vst3_hosting_common}/threadchecker_mac.mm)

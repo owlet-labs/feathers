@@ -79,6 +79,9 @@ void* operator new(std::size_t n, std::align_val_t al) {
 void operator delete(void* p, std::align_val_t) noexcept { feathers::test::heapFree(p); }
 void operator delete(void* p, std::size_t, std::align_val_t) noexcept { feathers::test::heapFree(p); }
 #pragma GCC diagnostic pop
+// THE NOTHROW FORMS, forwarded to the replacements above, so a nothrow allocation (std::stable_sort's buffer) is counted and
+// freed by its own pair under ASan too.
+#include "nothrow_new_forwarding.h"
 
 namespace {
 

@@ -172,6 +172,8 @@ constexpr uint32_t kMaxFrames = 512;
 /// malloc() from inside a C library. Nothing on this path has one, and if something acquires one
 /// this test will not notice; that is the limit of the claim, and it is worth having anyway.
 std::atomic<long> gAllocations{0};
+/// AND THE FREES, beside them: a block that destroys what an earlier one built is the other half of the heap on the audio thread.
+std::atomic<long> gFrees{0};
 
 } // namespace
 
@@ -221,27 +223,35 @@ void* operator new[](size_t size, std::align_val_t alignment) {
 }
 
 void operator delete(void* p) noexcept {
+	gFrees.fetch_add(1, std::memory_order_relaxed);
 	feathers::test::heapFree(p);
 }
 void operator delete[](void* p) noexcept {
+	gFrees.fetch_add(1, std::memory_order_relaxed);
 	feathers::test::heapFree(p);
 }
 void operator delete(void* p, size_t) noexcept {
+	gFrees.fetch_add(1, std::memory_order_relaxed);
 	feathers::test::heapFree(p);
 }
 void operator delete[](void* p, size_t) noexcept {
+	gFrees.fetch_add(1, std::memory_order_relaxed);
 	feathers::test::heapFree(p);
 }
 void operator delete(void* p, std::align_val_t) noexcept {
+	gFrees.fetch_add(1, std::memory_order_relaxed);
 	feathers::test::heapFree(p);
 }
 void operator delete[](void* p, std::align_val_t) noexcept {
+	gFrees.fetch_add(1, std::memory_order_relaxed);
 	feathers::test::heapFree(p);
 }
 void operator delete(void* p, size_t, std::align_val_t) noexcept {
+	gFrees.fetch_add(1, std::memory_order_relaxed);
 	feathers::test::heapFree(p);
 }
 void operator delete[](void* p, size_t, std::align_val_t) noexcept {
+	gFrees.fetch_add(1, std::memory_order_relaxed);
 	feathers::test::heapFree(p);
 }
 #if defined(__GNUC__) && !defined(__clang__)
@@ -588,8 +598,10 @@ public:
 		steadyTime_ += frames;
 
 		const long before = gAllocations.load(std::memory_order_relaxed);
+		const long freedBefore = gFrees.load(std::memory_order_relaxed);
 		const clap_process_status status = plugin_->process(plugin_, &process);
 		allocationsInLastProcess_ = gAllocations.load(std::memory_order_relaxed) - before;
+		freesInLastProcess_ = gFrees.load(std::memory_order_relaxed) - freedBefore;
 		return status;
 	}
 
@@ -646,6 +658,7 @@ public:
 	const std::vector<float>& left() const { return left_; }
 	const std::vector<float>& right() const { return right_; }
 	long allocationsInLastProcess() const { return allocationsInLastProcess_; }
+	long freesInLastProcess() const { return freesInLastProcess_; }
 	const clap_plugin* plugin() const { return plugin_; }
 
 private:
@@ -655,6 +668,7 @@ private:
 	float* channels_[2]{};
 	int64_t steadyTime_{0};
 	long allocationsInLastProcess_{0};
+	long freesInLastProcess_{0};
 	std::optional<clap_event_transport> transport_;
 	const clap_audio_buffer* inputs_ = nullptr;
 	uint32_t inputCount_ = 0;
@@ -11549,4 +11563,84 @@ TEST_CASE("a chorus's Retrigger restarts the bus sweep at each note-on the plugi
 			CHECK(nearStart <= 1);
 		}
 	}
+}
+
+namespace {
+
+/// **A NOTE DEVICE IN FEATHERS' MODULATOR LANE STEPPING UNDER THE COUNTER**: the device seated in the strip and `configure`d, a
+/// chord held from the first block, the transport playing at 120 BPM, `blocks` blocks of 256 frames. Returns the allocations and
+/// frees inside every process() call, summed, and how many note-ons the lane delivered to the voices over the run.
+struct SteppingRun {
+	long allocations = 0;
+	long frees = 0;
+	size_t ons = 0;
+};
+SteppingRun stepUnderCounter(const char* tag, bool (*configure)(const clap_plugin*, const clap_plugin_feathers_test_chain*, uint32_t),
+                             int blocks) {
+	static const char* seatedTag = nullptr;
+	static uint32_t seated = UINT32_MAX;
+	seatedTag = tag;
+	HostedPlugin host(&kHost, [](const clap_plugin* p, void*) {
+		const auto* c = static_cast<const clap_plugin_feathers_test_chain*>(p->get_extension(p, CLAP_EXT_FEATHERS_TEST_CHAIN));
+		REQUIRE(c != nullptr);
+		seated = c->add_mod_device(p, seatedTag);
+		REQUIRE(seated != UINT32_MAX);
+	});
+	const clap_plugin* p = host.plugin();
+	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(p->get_extension(p, CLAP_EXT_FEATHERS_TEST_CHAIN));
+	REQUIRE(chain != nullptr);
+	REQUIRE(configure(p, chain, CLAP_FEATHERS_TEST_STRIP | seated));
+	REQUIRE(chain->delivered_note(p, UINT32_MAX, nullptr, nullptr, nullptr));
+	constexpr uint32_t kFrames = 256;
+	constexpr double kBpm = 120.0;
+	SteppingRun run;
+	uint32_t kind = 0;
+	int32_t key = 0;
+	uint64_t sample = 0;
+	EventList events;
+	for (int b = 0; b < blocks; ++b) {
+		events.clear();
+		const double beats = static_cast<double>(b) * kFrames / kSampleRate * kBpm / 60.0;
+		host.setTransportEvent(songTransport(beats, kBpm, true));
+		if (b == 0) {
+			events.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+			events.pushNote(CLAP_EVENT_NOTE_ON, 0, 64, 2, 1.0);
+			events.pushNote(CLAP_EVENT_NOTE_ON, 0, 67, 3, 1.0);
+		}
+		host.run(kFrames, events);
+		run.allocations += host.allocationsInLastProcess();
+		run.frees += host.freesInLastProcess();
+		for (uint32_t i = 0; chain->delivered_note(p, i, &kind, &key, &sample); ++i) {
+			run.ons += kind == 0 ? 1u : 0u;
+		}
+		REQUIRE(chain->delivered_note(p, UINT32_MAX, nullptr, nullptr, nullptr));
+	}
+	return run;
+}
+
+} // namespace
+
+TEST_CASE("an Arp in Feathers' modulator lane, a chord held and the transport playing, steps for two seconds with nothing "
+          "allocated or freed on the audio thread") {
+	// THE SYNTH IN ITS DEFAULT ENGINE AND MODE, the Arp at its defaults (a sixteenth a step): every step builds its pattern on the
+	// audio thread (`arp::buildPattern`), which once took a std::stable_sort buffer from the heap at each one.
+	const auto configure = [](const clap_plugin*, const clap_plugin_feathers_test_chain*, uint32_t) { return true; };
+	const SteppingRun run = stepUnderCounter(feathers::mod::arp::kTraits.tag, configure, 400); // 2.1 s at 120 BPM
+	CHECK(run.allocations == 0);
+	CHECK(run.frees == 0);
+	// NOT VACUOUS: the Arp stepped, a note at each sixteenth (16 in two seconds; the first blocks seat the chord).
+	CHECK(run.ons >= 12);
+}
+
+TEST_CASE("a Pattern in Feathers' modulator lane, a chord held and the transport playing, steps for two seconds with nothing "
+          "allocated or freed on the audio thread") {
+	// EVERY STEP A NOTE: no rests (Density), no ties (Hold), no grace notes (Detail).
+	const auto configure = [](const clap_plugin* p, const clap_plugin_feathers_test_chain* c, uint32_t slot) {
+		return c->set_control(p, slot, "P1 Density", 0.0) && c->set_control(p, slot, "P1 Hold", 0.0)
+		       && c->set_control(p, slot, "P1 Detail", 0.0);
+	};
+	const SteppingRun run = stepUnderCounter(feathers::mod::arp::pat::kTraits.tag, configure, 400);
+	CHECK(run.allocations == 0);
+	CHECK(run.frees == 0);
+	CHECK(run.ons >= 12);
 }

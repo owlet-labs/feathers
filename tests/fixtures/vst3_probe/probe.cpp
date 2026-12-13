@@ -33,10 +33,16 @@
 #include "pluginterfaces/base/ustring.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
+#include "pluginterfaces/gui/iplugview.h"
+#include "pluginterfaces/gui/iplugviewcontentscalesupport.h"
+#if defined(__linux__)
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <atomic>
 #include <memory>
 
 #if defined(_WIN32)
@@ -238,6 +244,192 @@ private:
 	Core core_;
 };
 
+// THE EDITOR: a view with no window of its own (the host's cases hand it any number as a parent): it records what the host did (attached with which parent and platform type, a frame set and cleared, sizes, the scale
+// it was told) and, on Linux, what the host's run loop lends it (a pipe's descriptor and a timer): how many times each was called back. Hooks make it do what a plugin's own editor does (ask the frame for a size).
+struct ViewReport {
+	uint32_t created, attached, removed, frameSet, frameCleared, onSizeCalls, checkCalls, scaleCalls, timerTicks, fdEvents;
+	uint64_t parent;
+	int32_t typeX11, runLoopFound, w, h;
+	double scale;
+};
+ViewReport gView {};
+
+class ProbeView : public IPlugView, public IPlugViewContentScaleSupport {
+public:
+	ProbeView() {
+		++gView.created;
+		gViewObj() = this;
+	}
+	~ProbeView() { gViewObj() = nullptr; }
+	static ProbeView*& gViewObj() {
+		static ProbeView* v = nullptr;
+		return v;
+	}
+	tresult PLUGIN_API isPlatformTypeSupported(FIDString type) SMTG_OVERRIDE {
+#if defined(_WIN32)
+		return FIDStringsEqual(type, kPlatformTypeHWND) ? kResultTrue : kResultFalse;
+#elif defined(__APPLE__)
+		return FIDStringsEqual(type, kPlatformTypeNSView) ? kResultTrue : kResultFalse;
+#else
+		return FIDStringsEqual(type, kPlatformTypeX11EmbedWindowID) ? kResultTrue : kResultFalse;
+#endif
+	}
+	tresult PLUGIN_API attached(void* parent, FIDString type) SMTG_OVERRIDE {
+		++gView.attached;
+		gView.parent = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(parent));
+		gView.typeX11 = FIDStringsEqual(type, kPlatformTypeX11EmbedWindowID) ? 1 : 0;
+#if defined(__linux__)
+		if (frame_ != nullptr) {
+			Linux::IRunLoop* loop = nullptr;
+			if (frame_->queryInterface(Linux::IRunLoop::iid, reinterpret_cast<void**>(&loop)) == kResultOk && loop != nullptr) {
+				gView.runLoopFound = 1;
+				if (pipe(pipe_) == 0) {
+					loop->registerEventHandler(&fd_, pipe_[0]);
+				}
+				loop->registerTimer(&tick_, 10);
+				loop_ = loop;
+			}
+		}
+#endif
+		return kResultOk;
+	}
+	tresult PLUGIN_API removed() SMTG_OVERRIDE {
+		++gView.removed;
+#if defined(__linux__)
+		if (loop_ != nullptr) {
+			loop_->unregisterEventHandler(&fd_);
+			loop_->unregisterTimer(&tick_);
+			loop_->release();
+			loop_ = nullptr;
+			close(pipe_[0]);
+			close(pipe_[1]);
+		}
+#endif
+		return kResultOk;
+	}
+	tresult PLUGIN_API onWheel(float) SMTG_OVERRIDE { return kResultFalse; }
+	tresult PLUGIN_API onKeyDown(char16, int16, int16) SMTG_OVERRIDE { return kResultFalse; }
+	tresult PLUGIN_API onKeyUp(char16, int16, int16) SMTG_OVERRIDE { return kResultFalse; }
+	tresult PLUGIN_API getSize(ViewRect* size) SMTG_OVERRIDE {
+		*size = ViewRect(0, 0, w_, h_);
+		return kResultOk;
+	}
+	tresult PLUGIN_API onSize(ViewRect* size) SMTG_OVERRIDE {
+		++gView.onSizeCalls;
+		w_ = size->getWidth();
+		h_ = size->getHeight();
+		gView.w = w_;
+		gView.h = h_;
+		return kResultOk;
+	}
+	tresult PLUGIN_API onFocus(TBool) SMTG_OVERRIDE { return kResultOk; }
+	tresult PLUGIN_API setFrame(IPlugFrame* frame) SMTG_OVERRIDE {
+		frame_ = frame;
+		if (frame != nullptr) {
+			++gView.frameSet;
+		} else {
+			++gView.frameCleared;
+		}
+		return kResultOk;
+	}
+	tresult PLUGIN_API canResize() SMTG_OVERRIDE { return kResultTrue; }
+	tresult PLUGIN_API checkSizeConstraint(ViewRect* rect) SMTG_OVERRIDE {
+		++gView.checkCalls;
+		const int32 w = std::clamp(rect->getWidth(), 100, 800);
+		const int32 h = std::clamp(rect->getHeight(), 100, 600);
+		*rect = ViewRect(rect->left, rect->top, rect->left + w, rect->top + h);
+		return kResultTrue;
+	}
+	tresult PLUGIN_API setContentScaleFactor(ScaleFactor factor) SMTG_OVERRIDE {
+		++gView.scaleCalls;
+		gView.scale = factor;
+		w_ = static_cast<int32>(std::lround(320.0 * factor));
+		h_ = static_cast<int32>(std::lround(200.0 * factor));
+		return kResultOk;
+	}
+	int requestResize(int w, int h) {
+		if (frame_ == nullptr) {
+			return -1;
+		}
+		ViewRect r(0, 0, w, h);
+		return static_cast<int>(frame_->resizeView(this, &r));
+	}
+	int poke() {
+#if defined(__linux__)
+		const char c = 1;
+		return loop_ != nullptr && write(pipe_[1], &c, 1) == 1 ? 1 : 0;
+#else
+		return 0;
+#endif
+	}
+	tresult PLUGIN_API queryInterface(const TUID iid, void** obj) SMTG_OVERRIDE {
+		QUERY_INTERFACE(iid, obj, FUnknown::iid, IPlugView)
+		QUERY_INTERFACE(iid, obj, IPlugView::iid, IPlugView)
+		QUERY_INTERFACE(iid, obj, IPlugViewContentScaleSupport::iid, IPlugViewContentScaleSupport)
+		*obj = nullptr;
+		return kNoInterface;
+	}
+	uint32 PLUGIN_API addRef() SMTG_OVERRIDE { return static_cast<uint32>(++refs_); }
+	uint32 PLUGIN_API release() SMTG_OVERRIDE {
+		const int left = --refs_;
+		if (left == 0) {
+			delete this;
+		}
+		return static_cast<uint32>(left);
+	}
+
+private:
+#if defined(__linux__)
+	class Fd : public Linux::IEventHandler {
+	public:
+		void PLUGIN_API onFDIsSet(Linux::FileDescriptor fd) SMTG_OVERRIDE {
+			char c = 0;
+			if (read(fd, &c, 1) == 1) {
+				++gView.fdEvents;
+			}
+		}
+		tresult PLUGIN_API queryInterface(const TUID iid, void** obj) SMTG_OVERRIDE {
+			QUERY_INTERFACE(iid, obj, FUnknown::iid, Linux::IEventHandler)
+			QUERY_INTERFACE(iid, obj, Linux::IEventHandler::iid, Linux::IEventHandler)
+			*obj = nullptr;
+			return kNoInterface;
+		}
+		uint32 PLUGIN_API addRef() SMTG_OVERRIDE { return 1; }
+		uint32 PLUGIN_API release() SMTG_OVERRIDE { return 1; }
+	};
+	class Tick : public Linux::ITimerHandler {
+	public:
+		void PLUGIN_API onTimer() SMTG_OVERRIDE { ++gView.timerTicks; }
+		tresult PLUGIN_API queryInterface(const TUID iid, void** obj) SMTG_OVERRIDE {
+			QUERY_INTERFACE(iid, obj, FUnknown::iid, Linux::ITimerHandler)
+			QUERY_INTERFACE(iid, obj, Linux::ITimerHandler::iid, Linux::ITimerHandler)
+			*obj = nullptr;
+			return kNoInterface;
+		}
+		uint32 PLUGIN_API addRef() SMTG_OVERRIDE { return 1; }
+		uint32 PLUGIN_API release() SMTG_OVERRIDE { return 1; }
+	};
+	Fd fd_;
+	Tick tick_;
+	Linux::IRunLoop* loop_ = nullptr;
+	int pipe_[2] = {-1, -1};
+#endif
+	IPlugFrame* frame_ = nullptr;
+	int32 w_ = 320, h_ = 200;
+	std::atomic<int> refs_ {1};
+};
+
+PROBE_EXPORT void vst3_probe_view_report(ViewReport* out) { *out = gView; }
+PROBE_EXPORT void vst3_probe_view_reset() { gView = ViewReport {}; }
+PROBE_EXPORT int vst3_probe_view_resize(int w, int h) {
+	ProbeView* v = ProbeView::gViewObj();
+	return v != nullptr ? v->requestResize(w, h) : -2;
+}
+PROBE_EXPORT int vst3_probe_view_poke() {
+	ProbeView* v = ProbeView::gViewObj();
+	return v != nullptr ? v->poke() : -2;
+}
+
 class ProbeController : public EditController, public ProbeEdits {
 public:
 	static FUnknown* createInstance(void*) { return static_cast<IEditController*>(new ProbeController()); }
@@ -252,6 +444,9 @@ public:
 	tresult PLUGIN_API terminate() SMTG_OVERRIDE {
 		gEdits = nullptr;
 		return EditController::terminate();
+	}
+	IPlugView* PLUGIN_API createView(FIDString name) SMTG_OVERRIDE {
+		return FIDStringsEqual(name, ViewType::kEditor) ? new ProbeView() : nullptr;
 	}
 	tresult PLUGIN_API setComponentState(IBStream* s) SMTG_OVERRIDE {
 		Core c;

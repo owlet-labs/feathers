@@ -1340,3 +1340,251 @@ TEST_CASE("the note road allocates nothing, and keeps room for ends: starts stop
 	CHECK(j.g->notesDropped() == 108);
 	CHECK(j.g->queueNote(off(60, 0, 1, 0)));
 }
+
+// ---- THE EDITOR: the fixture's view has no window; the host's frame is exercised through a recording of the roads it uses (resize, a run loop's descriptors and timers)
+namespace {
+struct ViewReport {
+	uint32_t created, attached, removed, frameSet, frameCleared, onSizeCalls, checkCalls, scaleCalls, timerTicks, fdEvents;
+	uint64_t parent;
+	int32_t typeX11, runLoopFound, w, h;
+	double scale;
+};
+ViewReport viewReport() {
+	ViewReport r {};
+	hookAt<void (*)(ViewReport*)>(FEATHERS_VST3_PROBE_PATH, "vst3_probe_view_report")(&r);
+	return r;
+}
+void viewReset() { hookAt<void (*)()>(FEATHERS_VST3_PROBE_PATH, "vst3_probe_view_reset")(); }
+
+struct Loop {
+	std::vector<int> fdsAdded, fdsRemoved;
+	std::vector<uint32_t> timersAdded, timersRemoved, periods;
+	std::vector<std::pair<uint32_t, uint32_t>> resizes;
+	bool takeResize = true;
+	uint32_t nextTimer = 100;
+	HostRoads roads() {
+		HostRoads r;
+		r.ctx = this;
+		r.registerFd = [](void* c, int fd, uint32_t flags) {
+			static_cast<Loop*>(c)->fdsAdded.push_back(fd);
+			return flags == 1u;
+		};
+		r.unregisterFd = [](void* c, int fd) { static_cast<Loop*>(c)->fdsRemoved.push_back(fd); };
+		r.registerTimer = [](void* c, uint32_t period) {
+			auto* l = static_cast<Loop*>(c);
+			l->periods.push_back(period);
+			l->timersAdded.push_back(l->nextTimer);
+			return l->nextTimer++;
+		};
+		r.unregisterTimer = [](void* c, uint32_t id) { static_cast<Loop*>(c)->timersRemoved.push_back(id); };
+		r.guiRequestResize = [](void* c, uint32_t w, uint32_t h) {
+			auto* l = static_cast<Loop*>(c);
+			l->resizes.emplace_back(w, h);
+			return l->takeResize;
+		};
+		return r;
+	}
+};
+} // namespace
+
+TEST_CASE("an editor is offered when the plugin has a view for this platform, and not when it has none") {
+	Loop loop;
+	CHECK(openAt(FEATHERS_VST3_PROBE_PATH, loop.roads())->guiKind() == HostedPlugin::GuiKind::Embedded);
+	CHECK(openAt(FEATHERS_VST3_SINGLE_PATH)->guiKind() == HostedPlugin::GuiKind::None);
+	CHECK(openAt(FEATHERS_VST3_INSTRUMENT_PATH)->guiKind() == HostedPlugin::GuiKind::None);
+	CHECK(!openAt(FEATHERS_VST3_PROBE_PATH)->guiOpenFloating(0, 1.0)); // VST3 has no floating editor
+}
+
+TEST_CASE("an editor opens in the window it is given, at the scale it is told, with the host's frame and run loop; its size is the plugin's own") {
+	viewReset();
+	Loop loop;
+	auto g = openAt(FEATHERS_VST3_PROBE_PATH, loop.roads());
+	uint32_t w = 0, h = 0;
+	REQUIRE(g->guiOpen(0x4242, 1.5, &w, &h));
+	CHECK(g->guiOpen());
+	CHECK(w == 480); // 320 x 1.5: the scale reached it before it was attached
+	CHECK(h == 300);
+	const ViewReport r = viewReport();
+	CHECK(r.attached == 1);
+	CHECK(r.parent == 0x4242);
+	CHECK(r.typeX11 == 1);
+	CHECK(r.scale == doctest::Approx(1.5));
+	CHECK(r.frameSet == 1);
+#if defined(__linux__)
+	CHECK(r.runLoopFound == 1); // the frame the plugin was given is also the run loop
+	REQUIRE(loop.fdsAdded.size() == 1);
+	CHECK(loop.fdsAdded[0] >= 0);
+	REQUIRE(loop.timersAdded.size() == 1);
+	CHECK(loop.periods[0] == 10);
+#endif
+	// a second open of an open editor is refused
+	CHECK(!g->guiOpen(0x4343, 1.0, &w, &h));
+	g->guiClose();
+	CHECK(!g->guiOpen());
+}
+
+#if defined(__linux__)
+TEST_CASE("the plugin's descriptors and timers are called back through the host's loop, and given back when the editor closes") {
+	viewReset();
+	Loop loop;
+	auto g = openAt(FEATHERS_VST3_PROBE_PATH, loop.roads());
+	uint32_t w = 0, h = 0;
+	REQUIRE(g->guiOpen(1, 1.0, &w, &h));
+	REQUIRE(loop.fdsAdded.size() == 1);
+	REQUIRE(loop.timersAdded.size() == 1);
+	// the host's loop sees its descriptor ready and says so
+	CHECK(hookAt<int (*)()>(FEATHERS_VST3_PROBE_PATH, "vst3_probe_view_poke")() == 1);
+	g->onFd(loop.fdsAdded[0], 1);
+	CHECK(viewReport().fdEvents == 1);
+	g->onFd(loop.fdsAdded[0] + 1000, 1); // a descriptor nobody registered
+	CHECK(viewReport().fdEvents == 1);
+	g->onTimer(loop.timersAdded[0]);
+	g->onTimer(loop.timersAdded[0]);
+	g->onTimer(loop.timersAdded[0] + 50); // a timer nobody registered
+	CHECK(viewReport().timerTicks == 2);
+	// closing: the plugin unregistered in removed(), and the host's roads were told, once each
+	g->guiClose();
+	CHECK(viewReport().removed == 1);
+	CHECK(viewReport().frameCleared == 1);
+	CHECK(loop.fdsRemoved == loop.fdsAdded);
+	CHECK(loop.timersRemoved == loop.timersAdded);
+	// nothing is called after it
+	g->onFd(loop.fdsAdded[0], 1);
+	g->onTimer(loop.timersAdded[0]);
+	CHECK(viewReport().fdEvents == 1);
+	CHECK(viewReport().timerTicks == 2);
+}
+#endif
+
+TEST_CASE("a size the plugin asks for reaches the host's resize road and, when taken, the plugin's own onSize; a refusal leaves it as it was") {
+	viewReset();
+	Loop loop;
+	auto g = openAt(FEATHERS_VST3_PROBE_PATH, loop.roads());
+	uint32_t w = 0, h = 0;
+	REQUIRE(g->guiOpen(1, 1.0, &w, &h));
+	const auto resize = hookAt<int (*)(int, int)>(FEATHERS_VST3_PROBE_PATH, "vst3_probe_view_resize");
+	CHECK(resize(500, 300) == static_cast<int>(Steinberg::kResultTrue));
+	REQUIRE(loop.resizes.size() == 1);
+	CHECK(loop.resizes[0] == std::make_pair(500u, 300u));
+	CHECK(viewReport().w == 500);
+	CHECK(viewReport().h == 300);
+	CHECK(viewReport().onSizeCalls == 1);
+	loop.takeResize = false;
+	CHECK(resize(640, 480) == static_cast<int>(Steinberg::kResultFalse));
+	CHECK(loop.resizes.size() == 2);
+	CHECK(viewReport().w == 500); // not told, so not changed
+	CHECK(viewReport().onSizeCalls == 1);
+	g->guiClose();
+	CHECK(resize(300, 300) == -2); // the view is gone
+}
+
+TEST_CASE("the host's own size and scale changes go through the plugin's constraint and are answered with the size it took") {
+	viewReset();
+	Loop loop;
+	auto g = openAt(FEATHERS_VST3_PROBE_PATH, loop.roads());
+	uint32_t w = 0, h = 0;
+	REQUIRE(g->guiOpen(1, 1.0, &w, &h));
+	CHECK(g->guiCanResize());
+	uint32_t rw = 2000, rh = 2000; // more than it takes: the plugin's constraint is 800 x 600
+	REQUIRE(g->guiSetSize(&rw, &rh));
+	CHECK(rw == 800);
+	CHECK(rh == 600);
+	CHECK(viewReport().w == 800);
+	CHECK(viewReport().checkCalls == 1);
+	rw = 10;
+	rh = 10; // and less than it takes: 100 x 100
+	REQUIRE(g->guiSetSize(&rw, &rh));
+	CHECK(rw == 100);
+	CHECK(rh == 100);
+	uint32_t sw = 0, sh = 0;
+	REQUIRE(g->guiRescale(2.0, &sw, &sh));
+	CHECK(sw == 640);
+	CHECK(sh == 400);
+	CHECK(viewReport().scale == doctest::Approx(2.0));
+}
+
+TEST_CASE("a guest destroyed with its editor open takes the editor down first, and a frame the plugin kept does nothing") {
+	viewReset();
+	Loop loop;
+	{
+		auto g = openAt(FEATHERS_VST3_PROBE_PATH, loop.roads());
+		uint32_t w = 0, h = 0;
+		REQUIRE(g->guiOpen(1, 1.0, &w, &h));
+	}
+	CHECK(viewReport().removed == 1);
+	CHECK(viewReport().frameCleared == 1);
+#if defined(__linux__)
+	CHECK(loop.fdsRemoved.size() == 1);
+	CHECK(loop.timersRemoved.size() == 1);
+#endif
+}
+
+TEST_CASE("an editor reopens after it was closed, as a new view") {
+	viewReset();
+	Loop loop;
+	auto g = openAt(FEATHERS_VST3_PROBE_PATH, loop.roads());
+	uint32_t w = 0, h = 0;
+	REQUIRE(g->guiOpen(1, 1.0, &w, &h));
+	g->guiClose();
+	REQUIRE(g->guiOpen(2, 1.0, &w, &h));
+	const ViewReport r = viewReport();
+	CHECK(r.created >= 2);
+	CHECK(r.attached == 2);
+	CHECK(r.removed == 1);
+	CHECK(r.parent == 2);
+	g->guiClose();
+}
+
+// A REAL VST3 INSTRUMENT (named by FEATHERS_VST3_REAL_INSTRUMENT: the path of a .vst3 bundle; nothing is opened without it): what the fixture cannot tell, how a stranger's synth answers the note road and the state.
+TEST_CASE("a real VST3 instrument takes notes, sounds, releases, and keeps its state (FEATHERS_VST3_REAL_INSTRUMENT)") {
+	const char* path = std::getenv("FEATHERS_VST3_REAL_INSTRUMENT");
+	if (path == nullptr || *path == '\0') {
+		MESSAGE("FEATHERS_VST3_REAL_INSTRUMENT is not set: no real plugin was opened");
+		return;
+	}
+	auto g = openAt(path);
+	MESSAGE("opened " << g->displayName() << ": instrument class " << g->isInstrumentClass() << ", audio input " << g->hasAudioInput() << ", params " << g->params().size() << ", single component " << g->isSingleComponent());
+	CHECK(g->isInstrumentClass());
+	REQUIRE(g->activate(48000.0, 512));
+	REQUIRE(g->takesNotes());
+	std::vector<float> l(512), r(512);
+	const auto block = [&](bool* any) {
+		std::fill(l.begin(), l.end(), 0.0f);
+		std::fill(r.begin(), r.end(), 0.0f);
+		REQUIRE(g->processStereo(l.data(), r.data(), 512));
+		float peak = 0.0f;
+		for (size_t i = 0; i < l.size(); ++i) {
+			peak = std::max({peak, std::fabs(l[i]), std::fabs(r[i])});
+		}
+		if (any != nullptr) {
+			*any = peak > 1e-6f;
+		}
+		return peak;
+	};
+	bool sounding = false;
+	float peakWhileHeld = 0.0f;
+	REQUIRE(g->queueNote(on(60, 0.8, 100, 1, 0)));
+	for (int i = 0; i < 40; ++i) {
+		peakWhileHeld = std::max(peakWhileHeld, block(&sounding));
+	}
+	MESSAGE("peak while held: " << peakWhileHeld);
+	CHECK(peakWhileHeld > 1e-4f);
+	CHECK(g->heldNotes() == 1);
+	HostedPlugin::HostNote end = off(60, 0, 1, 0);
+	REQUIRE(g->queueNote(end));
+	float peakAfter = 1.0f;
+	for (int i = 0; i < 400 && peakAfter > 1e-6f; ++i) { // its release, however long it takes within about four seconds
+		peakAfter = block(&sounding);
+	}
+	MESSAGE("peak after the release: " << peakAfter);
+	CHECK(g->heldNotes() == 0);
+	std::vector<uint8_t> body;
+	REQUIRE(g->saveState(body));
+	MESSAGE("state: " << body.size() << " bytes");
+	CHECK(body.size() > 16);
+	auto h = openAt(path);
+	CHECK(h->loadState(body.data(), body.size()));
+	std::vector<uint8_t> again;
+	REQUIRE(h->saveState(again));
+	CHECK(again.size() > 16);
+}

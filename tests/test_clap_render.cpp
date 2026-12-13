@@ -202,7 +202,10 @@ std::atomic<long> gFrees{0};
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmismatched-new-delete"
 #endif
-void* operator new(size_t size) {
+// NOT INLINABLE (the shape every counting binary the sanitizer gate builds uses): a replacement inlined into a caller lets GCC see
+// the malloc inside it beside the replaced delete and report the pair as mismatched under -O2 -fsanitize=address. Every delete
+// form forwards to the one plain delete, which counts the free once.
+[[gnu::noinline]] void* operator new(size_t size) {
 	gAllocations.fetch_add(1, std::memory_order_relaxed);
 	void* p = feathers::test::heapAlloc(size == 0 ? 1 : size);
 	if (p == nullptr) {
@@ -211,11 +214,11 @@ void* operator new(size_t size) {
 	return p;
 }
 
-void* operator new[](size_t size) {
+[[gnu::noinline]] void* operator new[](size_t size) {
 	return ::operator new(size);
 }
 
-void* operator new(size_t size, std::align_val_t alignment) {
+[[gnu::noinline]] void* operator new(size_t size, std::align_val_t alignment) {
 	gAllocations.fetch_add(1, std::memory_order_relaxed);
 	// A float-only device's state asks for 4 — see portable_aligned_alloc.h for what macOS does with it.
 	void* p = feathers::test::portableAlignedAlloc(size, static_cast<size_t>(alignment));
@@ -225,42 +228,21 @@ void* operator new(size_t size, std::align_val_t alignment) {
 	return p;
 }
 
-void* operator new[](size_t size, std::align_val_t alignment) {
+[[gnu::noinline]] void* operator new[](size_t size, std::align_val_t alignment) {
 	return ::operator new(size, alignment);
 }
 
-void operator delete(void* p) noexcept {
+[[gnu::noinline]] void operator delete(void* p) noexcept {
 	gFrees.fetch_add(1, std::memory_order_relaxed);
 	feathers::test::heapFree(p);
 }
-void operator delete[](void* p) noexcept {
-	gFrees.fetch_add(1, std::memory_order_relaxed);
-	feathers::test::heapFree(p);
-}
-void operator delete(void* p, size_t) noexcept {
-	gFrees.fetch_add(1, std::memory_order_relaxed);
-	feathers::test::heapFree(p);
-}
-void operator delete[](void* p, size_t) noexcept {
-	gFrees.fetch_add(1, std::memory_order_relaxed);
-	feathers::test::heapFree(p);
-}
-void operator delete(void* p, std::align_val_t) noexcept {
-	gFrees.fetch_add(1, std::memory_order_relaxed);
-	feathers::test::heapFree(p);
-}
-void operator delete[](void* p, std::align_val_t) noexcept {
-	gFrees.fetch_add(1, std::memory_order_relaxed);
-	feathers::test::heapFree(p);
-}
-void operator delete(void* p, size_t, std::align_val_t) noexcept {
-	gFrees.fetch_add(1, std::memory_order_relaxed);
-	feathers::test::heapFree(p);
-}
-void operator delete[](void* p, size_t, std::align_val_t) noexcept {
-	gFrees.fetch_add(1, std::memory_order_relaxed);
-	feathers::test::heapFree(p);
-}
+void operator delete[](void* p) noexcept { ::operator delete(p); }
+void operator delete(void* p, size_t) noexcept { ::operator delete(p); }
+void operator delete[](void* p, size_t) noexcept { ::operator delete(p); }
+void operator delete(void* p, std::align_val_t) noexcept { ::operator delete(p); }
+void operator delete[](void* p, std::align_val_t) noexcept { ::operator delete(p); }
+void operator delete(void* p, size_t, std::align_val_t) noexcept { ::operator delete(p); }
+void operator delete[](void* p, size_t, std::align_val_t) noexcept { ::operator delete(p); }
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
 #endif

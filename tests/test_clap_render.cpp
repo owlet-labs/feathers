@@ -120,6 +120,9 @@
 #include <signal.h>
 #include <unistd.h>
 #endif
+#if defined(__linux__) && defined(__GLIBC__)
+#include <sys/ucontext.h>
+#endif
 #include <chrono>
 #include <filesystem>
 #include <map>
@@ -6092,7 +6095,9 @@ namespace {
 /// line and the stack (`backtrace_symbols_fd`, no allocation) to stderr, then put the previous action back and re-raise, so
 /// doctest's own handler still reports the case CRASHED. The previous actions come back when it dies. `backtrace` is called once
 /// at construction, so whatever it loads lazily is loaded outside the handler. On macOS it also says which thread the case runs on
-/// and that thread's stack size. Where <execinfo.h> is absent it does nothing.
+/// and that thread's stack size. The handler also writes the address the fault was at and, where the saved registers are known
+/// to it, the instruction that faulted and the one it would have returned to, each with its symbol: a frame walk leaves out the
+/// function that was running when the signal came. Where <execinfo.h> is absent it does nothing.
 class CrashBacktrace {
 public:
 	explicit CrashBacktrace(const char* label) {
@@ -6102,9 +6107,9 @@ public:
 		void* warm[4];
 		(void)backtrace(warm, 4);
 		struct sigaction act {};
-		act.sa_handler = &CrashBacktrace::onSignal;
+		act.sa_sigaction = &CrashBacktrace::onSignal;
 		sigemptyset(&act.sa_mask);
-		act.sa_flags = SA_ONSTACK; // on doctest's alternate stack, so an overflowed stack still reports
+		act.sa_flags = SA_ONSTACK | SA_SIGINFO; // on doctest's alternate stack, so an overflowed stack still reports
 		armed_ = sigaction(SIGSEGV, &act, &previousSegv_) == 0 && sigaction(SIGBUS, &act, &previousBus_) == 0;
 #endif
 #if defined(__APPLE__)
@@ -6125,11 +6130,54 @@ public:
 
 private:
 #if defined(__APPLE__) || (defined(__linux__) && defined(__GLIBC__))
-	static void onSignal(int sig) {
+	/// `what` and `value` in hex, with write(2) alone.
+	static void writeHex(const char* what, size_t whatBytes, uintptr_t value) {
+		char text[2 + 2 * sizeof(uintptr_t) + 1];
+		size_t n = 0;
+		text[n++] = '0';
+		text[n++] = 'x';
+		for (int shift = static_cast<int>(8 * sizeof(uintptr_t)) - 4; shift >= 0; shift -= 4) {
+			text[n++] = "0123456789abcdef"[(value >> shift) & 0xF];
+		}
+		text[n++] = '\n';
+		(void)!write(STDERR_FILENO, what, whatBytes);
+		(void)!write(STDERR_FILENO, text, n);
+	}
+	static void onSignal(int sig, siginfo_t* info, void* context) {
 		static const char kMarker[] = "[crash-backtrace] signal in ";
 		(void)!write(STDERR_FILENO, kMarker, sizeof(kMarker) - 1);
 		(void)!write(STDERR_FILENO, label_, labelBytes_);
 		(void)!write(STDERR_FILENO, "\n", 1);
+		static const char kAddress[] = "[crash-backtrace] fault address ";
+		writeHex(kAddress, sizeof(kAddress) - 1, info != nullptr ? reinterpret_cast<uintptr_t>(info->si_addr) : 0);
+		// THE INSTRUCTION THAT FAULTED AND ITS RETURN ADDRESS, from the saved registers where this build knows their names.
+		void* at[2] = { nullptr, nullptr };
+		int known = 0;
+		if (context != nullptr) {
+			const auto* uc = static_cast<const ucontext_t*>(context);
+#if defined(__APPLE__) && defined(__arm64__)
+			at[0] = reinterpret_cast<void*>(static_cast<uintptr_t>(__darwin_arm_thread_state64_get_pc(uc->uc_mcontext->__ss)));
+			at[1] = reinterpret_cast<void*>(static_cast<uintptr_t>(__darwin_arm_thread_state64_get_lr(uc->uc_mcontext->__ss)));
+			known = 2;
+#elif defined(__APPLE__) && defined(__x86_64__)
+			at[0] = reinterpret_cast<void*>(static_cast<uintptr_t>(uc->uc_mcontext->__ss.__rip));
+			known = 1;
+#elif defined(__linux__) && defined(__x86_64__)
+			at[0] = reinterpret_cast<void*>(static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RIP]));
+			known = 1;
+#else
+			(void)uc;
+#endif
+		}
+		if (known > 0) {
+			static const char kAt[] = "[crash-backtrace] faulting instruction, then (where known) its return address:\n";
+			(void)!write(STDERR_FILENO, kAt, sizeof(kAt) - 1);
+			static const char kPc[] = "[crash-backtrace] pc ";
+			writeHex(kPc, sizeof(kPc) - 1, reinterpret_cast<uintptr_t>(at[0]));
+			backtrace_symbols_fd(at, known, STDERR_FILENO);
+		}
+		static const char kWalk[] = "[crash-backtrace] frames:\n";
+		(void)!write(STDERR_FILENO, kWalk, sizeof(kWalk) - 1);
 		void* frames[64];
 		const int n = backtrace(frames, 64);
 		backtrace_symbols_fd(frames, n, STDERR_FILENO);
@@ -6186,6 +6234,10 @@ TEST_CASE("the state save's event log names each device that could not save itse
 	};
 	const std::string name = feathers::deviceForTag(fm::kTraits.tag)->traits.name;
 	StateBytes withTable;
+	// WHERE THE OSCILLATOR SITS IN THE LANE, kept for the second instance: the lane holds another device too, and the table's seams
+	// (`wt::hasImported`, `wt::setSaveFailsForTest`) read the storage they are handed as an Oscillator's, whatever it is.
+	uint32_t oscillatorAt = UINT32_MAX;
+	uint32_t heldAtSave = 0;
 	{
 		HostedPlugin host;
 		const auto* state = static_cast<const clap_plugin_state*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_STATE));
@@ -6194,6 +6246,8 @@ TEST_CASE("the state save's event log names each device that could not save itse
 		MESSAGE("state-save log case: first instance: adding the Oscillator");
 		const uint32_t slot = chain->add_device(host.plugin(), fm::kTraits.tag);
 		REQUIRE(slot != UINT32_MAX);
+		oscillatorAt = slot;
+		heldAtSave = chain->device_count(host.plugin());
 		const auto beat = [&] {
 			host.plugin()->on_main_thread(host.plugin());
 			REQUIRE(chain->provision(host.plugin()));
@@ -6242,14 +6296,16 @@ TEST_CASE("the state save's event log names each device that could not save itse
 			host.run(kMaxFrames, none);
 			MESSAGE("state-save log case: second instance: beat " << i << ": done");
 		}
-		uint32_t found = UINT32_MAX;
-		for (uint32_t position = 0; position < chain->device_count(host.plugin()) && found == UINT32_MAX; ++position) {
-			const void* storage = chain->device_storage(host.plugin(), position);
-			if (storage != nullptr && wt::hasImported(storage)) {
-				found = position;
-			}
-		}
-		REQUIRE(found != UINT32_MAX);
+		// THE OSCILLATOR IS WHERE IT WAS SAVED, and only its storage is read as an Oscillator's.
+		const uint32_t held = chain->device_count(host.plugin());
+		MESSAGE("state-save log case: second instance: the lane holds " << held << ", the Oscillator was saved at " << oscillatorAt);
+		REQUIRE(held == heldAtSave);
+		const uint32_t found = oscillatorAt;
+		MESSAGE("state-save log case: second instance: asking for the Oscillator's storage");
+		const void* loaded = chain->device_storage(host.plugin(), found);
+		REQUIRE(loaded != nullptr);
+		MESSAGE("state-save log case: second instance: asking for its table");
+		REQUIRE(wt::hasImported(loaded));
 		MESSAGE("state-save log case: second instance: the failing save of a loaded table");
 		void* storage = const_cast<void*>(chain->device_storage(host.plugin(), found));
 		wt::setSaveFailsForTest(storage, true);

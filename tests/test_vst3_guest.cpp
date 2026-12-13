@@ -1410,7 +1410,11 @@ TEST_CASE("an editor opens in the window it is given, at the scale it is told, w
 	const ViewReport r = viewReport();
 	CHECK(r.attached == 1);
 	CHECK(r.parent == 0x4242);
+#if defined(__linux__)
 	CHECK(r.typeX11 == 1);
+#else
+	CHECK(r.typeX11 == 0); // this platform's own parent type is the one it was attached with
+#endif
 	CHECK(r.scale == doctest::Approx(1.5));
 	CHECK(r.frameSet == 1);
 #if defined(__linux__)

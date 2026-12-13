@@ -336,15 +336,25 @@ private:
 // **THE HOST'S SIDE OF AN EDITOR**: the IPlugFrame a plugin's view is given (it asks the host to resize through it) and, on Linux, the Linux::IRunLoop the same object offers (the plugin lends the host its file
 // descriptors and timers: the host's own loop calls them back). The run loop is the multiplexing the CLAP guest's posix-fd-support and timer-support ride: each registration goes through HostRoads, and a call
 // comes back through onFd / onTimer. All MESSAGE THREAD. The frame points at its guest and the guest's close forgets it, so a plugin that keeps the frame past its editor finds a frame that does nothing.
-class PlugFrame final : public IPlugFrame, public Linux::IRunLoop {
+#if defined(__linux__) && !defined(FEATHERS_VST3_NO_RUN_LOOP) // (the second condition lets a Linux build compile the other platforms' road: -DFEATHERS_VST3_NO_RUN_LOOP)
+// THE RUN LOOP IS LINUX'S: Linux::IRunLoop (and its handlers' interface ids) are defined by the SDK on Linux only, so this class offers it, and refers to it, only there.
+#define FEATHERS_VST3_RUN_LOOP 1
+#endif
+class PlugFrame final : public IPlugFrame
+#if defined(FEATHERS_VST3_RUN_LOOP)
+    , public Linux::IRunLoop
+#endif
+{
 public:
 	explicit PlugFrame(Vst3Guest::Impl* owner) : impl_(owner) {}
 	void detach() { impl_ = nullptr; }
 	tresult PLUGIN_API resizeView(IPlugView* view, ViewRect* newSize) override;
+#if defined(FEATHERS_VST3_RUN_LOOP)
 	tresult PLUGIN_API registerEventHandler(Linux::IEventHandler* handler, Linux::FileDescriptor fd) override;
 	tresult PLUGIN_API unregisterEventHandler(Linux::IEventHandler* handler) override;
 	tresult PLUGIN_API registerTimer(Linux::ITimerHandler* handler, Linux::TimerInterval milliseconds) override;
 	tresult PLUGIN_API unregisterTimer(Linux::ITimerHandler* handler) override;
+#endif
 	/// A descriptor the host watches is ready / a timer the host runs fired: the plugin's handlers are called.
 	void fdReady(int fd);
 	void timerFired(uint32_t id);
@@ -353,7 +363,9 @@ public:
 	tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override {
 		QUERY_INTERFACE(iid, obj, FUnknown::iid, IPlugFrame)
 		QUERY_INTERFACE(iid, obj, IPlugFrame::iid, IPlugFrame)
+#if defined(FEATHERS_VST3_RUN_LOOP)
 		QUERY_INTERFACE(iid, obj, Linux::IRunLoop::iid, Linux::IRunLoop)
+#endif
 		*obj = nullptr;
 		return kNoInterface;
 	}
@@ -367,6 +379,7 @@ public:
 	}
 
 private:
+#if defined(FEATHERS_VST3_RUN_LOOP)
 	struct FdEntry {
 		IPtr<Linux::IEventHandler> handler;
 		int fd = -1;
@@ -375,10 +388,11 @@ private:
 		IPtr<Linux::ITimerHandler> handler;
 		uint32_t id = 0;
 	};
-	Vst3Guest::Impl* impl_;
-	std::atomic<int> refs_ {1};
 	std::vector<FdEntry> fds_;
 	std::vector<TimerEntry> timers_;
+#endif
+	Vst3Guest::Impl* impl_;
+	std::atomic<int> refs_ {1};
 	bool resizing_ = false;
 };
 
@@ -1293,6 +1307,7 @@ tresult PlugFrame::resizeView(IPlugView* view, ViewRect* newSize) {
 	return took ? kResultTrue : kResultFalse;
 }
 
+#if defined(FEATHERS_VST3_RUN_LOOP)
 tresult PlugFrame::registerEventHandler(Linux::IEventHandler* handler, Linux::FileDescriptor fd) {
 	if (impl_ == nullptr || handler == nullptr || fd < 0 || impl_->roads.registerFd == nullptr) {
 		return kResultFalse;
@@ -1375,8 +1390,13 @@ void PlugFrame::timerFired(uint32_t id) {
 		due->onTimer();
 	}
 }
+#else
+void PlugFrame::fdReady(int) {}
+void PlugFrame::timerFired(uint32_t) {}
+#endif
 
 void PlugFrame::unregisterAll() {
+#if defined(FEATHERS_VST3_RUN_LOOP)
 	if (impl_ != nullptr) {
 		for (const FdEntry& e : fds_) {
 			if (impl_->roads.unregisterFd != nullptr) {
@@ -1391,6 +1411,7 @@ void PlugFrame::unregisterAll() {
 	}
 	fds_.clear();
 	timers_.clear();
+#endif
 }
 // ---- NOTES
 namespace {

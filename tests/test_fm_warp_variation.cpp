@@ -43,6 +43,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -365,6 +366,82 @@ TEST_CASE("warp variation: it ramps per call like the amount: the applied value 
 		w.renderMono(moving.data() + at, fmx::kMaxHost);
 	}
 	CHECK(steps(moving, 2400) <= 1.05 * steady);
+}
+
+TEST_CASE("warp variation: the soft clip is never evaluated with a knee of 0 by any road, is finite and bounded down to the smallest Variation a float holds, and a knee of 0 handed to it directly is the plain clamp") {
+	wavetable::ensureBuiltins();
+	warmShapeTables();
+	const float tiny = std::numeric_limits<float>::denorm_min();
+	// THE SELECTION: Variation 0 (and anything not above 0: negative, negative zero, not a number) prepares the PLAIN clip; every Variation above 0, down to the smallest float, prepares the soft one with a knee above 0.
+	for (const float var : { 0.0f, -0.0f, -1.0f, -1e-30f, std::numeric_limits<float>::quiet_NaN() }) {
+		const fmwarp::Prepared p = fmwarp::prepare(fmwarp::PhaseWarp::Clip, 0.6f, var);
+		CHECK(p.type == fmwarp::PhaseWarp::Clip);
+		CHECK(p.k2 == 0.0);
+	}
+	for (const float var : { tiny, 1e-40f, 1e-30f, 1e-12f, 1e-6f, 0.001f, 0.5f, 1.0f, 7.0f }) {
+		INFO("var ", var);
+		const fmwarp::Prepared p = fmwarp::prepare(fmwarp::PhaseWarp::Clip, 0.6f, var);
+		CHECK(p.type == fmwarp::PhaseWarp::ClipSoft);
+		CHECK(p.k2 > 0.0);
+		CHECK(p.k2 <= 0.5);
+	}
+	// THE SMALLEST KNEE the control or a modulation can make is half the smallest float: 7e-46, and the expression there is finite and the plain clamp to the last bit that matters.
+	const fmwarp::Prepared smallest = fmwarp::prepare(fmwarp::PhaseWarp::Clip, 0.6f, tiny);
+	MESSAGE("smallest knee k2 = " << smallest.k2);
+	CHECK(smallest.k2 == doctest::Approx(0.5 * static_cast<double>(tiny)).epsilon(1e-6));
+	const fmwarp::Prepared plain = fmwarp::prepare(fmwarp::PhaseWarp::Clip, 0.6f, 0.0f);
+	// A SWEEP of knees (including the smallest and 0 handed straight to the soft case): every output a finite phase in [0, 1) and the gain 1; at a knee of 0 it is the plain clamp's
+	for (const double knee : { 0.0, smallest.k2, 1e-300, 1e-20, 1e-9, 1e-4, 0.01, 0.25, 0.5 }) {
+		for (int i = 0; i <= 1024; ++i) {
+			const double ph = static_cast<double>(i) / 1025.0;
+			fmwarp::Prepared soft = fmwarp::prepare(fmwarp::PhaseWarp::Clip, 0.6f, 1.0f);
+			soft.k2 = knee; // the kernel's own prepared value, with the knee set directly
+			const fmwarp::Warped r = fmwarp::apply(soft, ph);
+			INFO("knee ", knee, " p ", ph);
+			REQUIRE(std::isfinite(r.phase));
+			CHECK(r.phase >= 0.0);
+			CHECK(r.phase < 1.0);
+			CHECK(r.gain == 1.0f);
+			if (knee < 1e-15) {
+				CHECK(r.phase == fmwarp::apply(plain, ph).phase); // a knee that small is the hard clamp, to the bit
+			}
+		}
+	}
+	// THE VOICE: a Variation swinging through 0 and down to the smallest float, steady and moving, renders finite samples (a modulated Variation, the ear-apart road, the edge-loop road and the picture all go through `prepare`)
+	for (const float var : { 0.0f, tiny, 1e-20f, 1e-6f }) {
+		for (int ear = 0; ear < 2; ++ear) {
+			fmx::SlotControls s = basicSaw(fmwarp::PhaseWarp::Clip, 0.6f, var);
+			s.shapes = { 1.0f, 0.0f, 0.0f, 0.0f };
+			if (ear == 1) {
+				s.right.warpAmount = { 0.4f, -1.0f }; // ear-apart: the right ear renders its own pass
+			}
+			fmx::Voice v;
+			v.setSampleRate(kRate);
+			v.reset();
+			v.setControls(oneSlot(s));
+			v.noteOn(220.0, 7);
+			std::vector<float> l(fmx::kMaxHost), r(fmx::kMaxHost);
+			for (int b = 0; b < 200; ++b) {
+				s.warp[0].var = b % 2 == 0 ? var : 1e-3f; // moving: the applied value passes through the small ones
+				v.setControls(oneSlot(s));
+				v.renderStereo(l.data(), r.data(), fmx::kMaxHost);
+				for (int i = 0; i < fmx::kMaxHost; ++i) {
+					REQUIRE(std::isfinite(l[static_cast<size_t>(i)]));
+					REQUIRE(std::isfinite(r[static_cast<size_t>(i)]));
+				}
+			}
+		}
+	}
+	// AND THE EDGE LOOP ROAD (an edge warp beside a clip, the mode-3 instantiation), at the smallest Variation
+	{
+		fmx::SlotControls s = basicSaw(fmwarp::PhaseWarp::Clip, 0.6f, tiny);
+		s.shapes = { 1.0f, 0.0f, 0.0f, 0.0f };
+		s.warp[1] = { fmwarp::PhaseWarp::Sync, 0.4f, 0.3f };
+		const std::vector<float> x = render(oneSlot(s), 220.0, 9600);
+		for (const float v : x) {
+			REQUIRE(std::isfinite(v));
+		}
+	}
 }
 
 TEST_CASE("warp variation: the pictures follow: the picture function's first harmonic (what the card draws and the Remove Fundamental picture reads) is the fundamental the voice plays, at Variation 0, 0.5 and 1, for each of the four warps") {

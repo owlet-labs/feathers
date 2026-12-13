@@ -19,8 +19,8 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 #include <numbers>
 
@@ -80,7 +80,9 @@ const clap_plugin_descriptor kDescriptor {
 };
 
 // THE VARIANT WITH AN AUDIO INPUT (an instrument that also takes audio, as a vocoder or Six Sines' own "Audio In" does): declared when this variable is set when the plugin is made.
-bool withAudioInput() { return std::getenv("FEATHERS_PROBE_INSTRUMENT_AUDIO_IN") != nullptr; }
+// Set through an exported function, not the environment (a process's environment is not one thing on Windows: each C runtime keeps its own copy, and a probe with its own never sees the test's).
+std::atomic<bool> gWithAudioInput { false };
+bool withAudioInput() { return gWithAudioInput.load(); }
 uint32_t audioPortsCount(const clap_plugin*, bool isInput) { return isInput ? (withAudioInput() ? 1u : 0u) : 1u; }
 bool audioPortsGet(const clap_plugin*, uint32_t index, bool isInput, clap_audio_port_info* info) {
 	if (index != 0 || (isInput && !withAudioInput())) {
@@ -341,4 +343,6 @@ const void* entryFactory(const char* id) { return std::strcmp(id, CLAP_PLUGIN_FA
 
 } // namespace
 
+/// THE VARIANT WITH AN AUDIO INPUT (`feathers_probe_instrument_audio_in`): from the next plugin made on, an instrument that also declares one stereo audio input; 0 puts it back.
+extern "C" CLAP_EXPORT void feathers_probe_instrument_audio_in(uint32_t on) { gWithAudioInput.store(on != 0); }
 extern "C" CLAP_EXPORT const clap_plugin_entry clap_entry = { CLAP_VERSION_INIT, entryInit, entryDeinit, entryFactory };

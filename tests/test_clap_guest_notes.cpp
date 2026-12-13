@@ -24,6 +24,7 @@
 #include "fx/plugin/plugin_types.h"
 #include "hosting/clap_guest.h"
 #include "hosting/hosting_prefs.h"
+#include "hosting/module.h"
 #include "hosting/plugin_directory.h"
 #if defined(FEATHERS_VST3_INSTRUMENT_PATH)
 #include "hosting/vst3_module.h"
@@ -755,10 +756,17 @@ TEST_CASE("an all-notes-off that arrives as a wildcard end through the engine's 
 }
 
 TEST_CASE("an instrument that also declares an audio input is fed silence, its voice is added to the lane's audio, and the card says its input is not used") {
-	setenv("FEATHERS_PROBE_INSTRUMENT_AUDIO_IN", "1", 1);
-	struct Unset {
-		~Unset() { unsetenv("FEATHERS_PROBE_INSTRUMENT_AUDIO_IN"); }
-	} unset;
+	// THE VARIANT IS SET THROUGH THE PROBE'S OWN EXPORT (the same image the guest loads), never through the environment: on Windows each C runtime keeps its own copy of it.
+	hosting::Module module;
+	std::string moduleError;
+	REQUIRE_MESSAGE(module.open(kInstrumentPath, moduleError), moduleError);
+	const auto audioIn = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_instrument_audio_in"));
+	REQUIRE(audioIn != nullptr);
+	struct Reset {
+		void (*set)(uint32_t);
+		~Reset() { set(0); }
+	} reset { audioIn };
+	audioIn(1);
 	Seat seat(kInstrumentPath);
 	REQUIRE(seat.guest()->takesNotes());
 	REQUIRE(seat.guest()->hasAudioInput()); // the variant really declares one

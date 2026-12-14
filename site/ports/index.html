@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Feathers ports: Owlet Labs</title>
+<meta name="description" content="Modified builds of thirteen open-source CLAP effect plugins, made so that Feathers can show and assign their modulation. Not the authors' builds; not endorsed by them. GPL-3.0-or-later.">
+<meta name="color-scheme" content="dark light">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@300..600&display=swap">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body class="labs">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="libra" viewBox="800 135 109 143"><path fill="currentColor" stroke="currentColor" stroke-width="1" d="M 850.01,140.04 C 862.98,139.76 859.53,156.36 850.01,154.25 843.49,152.80 841.14,143.90 850.01,140.04 Z M 892.04,171.78 C 903.99,169.86 904.01,183.77 895.98,185.53 888.79,187.11 882.50,177.17 892.04,171.78 Z M 835.31,182.08 C 838.48,181.38 841.78,182.99 840.34,186.69 838.78,190.74 829.55,188.07 835.31,182.08 Z M 829.31,196.04 C 836.43,193.92 836.59,200.85 832.78,202.72 829.44,204.36 824.89,200.81 829.31,196.04 Z M 809.31,197.08 C 815.66,195.69 816.21,202.07 812.76,203.92 809.51,205.67 804.84,201.80 809.31,197.08 Z M 886.00,224.66 C 900.53,223.88 899.82,241.97 889.00,243.52 882.87,244.39 877.12,238.01 878.47,232.00 879.40,227.86 882.31,225.99 886.00,224.66 Z M 853.44,248.08 C 859.62,246.66 860.18,253.17 856.77,254.60 854.02,255.76 849.59,252.54 853.44,248.08 Z M 853.60,268.03 C 855.85,267.22 859.11,267.59 857.60,270.73 856.24,273.56 850.66,272.70 853.60,268.03 Z" /> </symbol></svg>
+<nav class="sitenav" aria-label="Owlet Labs"><div class="wrap"><a href="/">Owlet Labs</a><a href="/plugins/">Plugins</a><a href="https://github.com/owlet-labs">GitHub</a></div></nav>
+<header class="top">
+	<div class="wrap">
+		<a class="brand" href="#top"><svg class="libra" aria-hidden="true"><use href="#libra"/></svg>Feathers ports</a>
+		<nav aria-label="Sections">
+			<a href="#install">Install</a>
+			<a href="#what">What they are</a>
+			<a href="#plugins">The thirteen</a>
+			<a href="#platforms">Platforms</a>
+			<a href="https://github.com/owlet-labs/feathers-ports">Source</a>
+		</nav>
+	</div>
+</header>
+
+
+<main id="top">
+<div class="hero">
+	<div class="wrap">
+		<h1>Feathers ports</h1>
+		<p class="tag">Modified builds of thirteen open-source CLAP effect plugins, made so that Feathers can show and assign their modulation. <span>They are not the original authors' builds, and the authors have not endorsed them.</span></p>
+		<div class="ctas">
+			<a class="cta" href="#install">Install</a>
+			<a class="cta alt" href="https://github.com/owlet-labs/feathers-ports">Source on GitHub</a>
+		</div>
+	</div>
+</div>
+
+<section id="install">
+	<div class="wrap sec">
+		<h2>Install</h2>
+		<p>One line downloads the newest dated release, checks it against the release's checksums, shows you each plugin with its author and licence, and asks before it copies anything into your user CLAP folder. It can also remove exactly what it installed.</p>
+		<p class="oslabel">macOS and Linux (Terminal)</p>
+		<div class="cmd"><pre data-prompt="$"><code>curl -fsSL https://labs.owletrecords.com/ports/install.sh | bash</code></pre></div>
+		<p class="oslabel">Windows (PowerShell)</p>
+		<div class="cmd"><pre data-prompt="&gt;"><code>irm https://labs.owletrecords.com/ports/install.ps1 | iex</code></pre></div>
+		<p>Restart the DAW or rescan plugins. To remove them again, run the Terminal script with <code>--uninstall</code>; in PowerShell set <code>$env:FEATHERS_PORTS_UNINSTALL='1'</code> first and run the command again. Scripts: <a href="install.sh">install.sh</a>, <a href="install.ps1">install.ps1</a>. Manual download: the zip for each system is on the <a href="https://github.com/owlet-labs/feathers-ports/releases/latest">latest release</a>; <code>SHA256SUMS.txt</code> verifies it.</p>
+		<p class="note"><strong>Do not keep the official build beside a port.</strong> A port keeps the original plugin's CLAP id, so a host sees two plugins with one id. The installer skips a port when it finds an official build with the same id in a standard CLAP folder.</p>
+	</div>
+</section>
+
+<section id="what">
+	<div class="wrap sec">
+		<h2>What they are</h2>
+		<p>Each port is the original plugin with a small change, so that a host which offers the Feathers opt-in (parameter modulation display and assignment) can draw how far its modulation reaches on the plugin's dials and sliders, and take an assignment there. In any other host a port behaves as the original.</p>
+		<p>A port is named <code>&lt;Name&gt;-feathers</code>. It keeps the original CLAP id and every parameter id, so patches and automation made with the original load in it.</p>
+		<p>To be hosted in Feathers they need a Feathers newer than v0.3.0. In other hosts they are untested.</p>
+		<p class="note"><strong>Modified builds, not the authors' and not endorsed by them.</strong> Every port is GPL-3.0-or-later with no warranty. The notice, licence and source offer of each travel with it, and the complete corresponding source is a release asset.</p>
+	</div>
+</section>
+
+<section id="plugins">
+	<div class="wrap sec">
+		<h2>The thirteen</h2>
+		<div class="devtable" role="region" aria-labelledby="ports-title" tabindex="0">
+<table>
+<caption id="ports-title">Thirteen audio effects, each with the author of the original and the licence of the build.</caption>
+<thead><tr><th scope="col">Plugin</th><th scope="col">Original by (project)</th><th scope="col">Licence of the build</th></tr></thead>
+<tbody>
+<tr><th scope="row">Diopser</th><td>Robbert van der Helm (nih-plug)</td><td>GPL-3.0-or-later</td></tr>
+<tr><th scope="row">Gated</th><td>Michael Dungan (tract-plugin-pack)</td><td>GPL-3.0-or-later</td></tr>
+<tr><th scope="row">HD26</th><td>Michael Dungan (tract-plugin-pack)</td><td>GPL-3.0-or-later</td></tr>
+<tr><th scope="row">Lincoln</th><td>Michael Dungan (tract-plugin-pack)</td><td>GPL-3.0-or-later</td></tr>
+<tr><th scope="row">Miff</th><td>Michael Dungan (tract-plugin-pack)</td><td>GPL-3.0-or-later</td></tr>
+<tr><th scope="row">Minitosis</th><td>Michael Dungan (tract-plugin-pack)</td><td>GPL-3.0-or-later</td></tr>
+<tr><th scope="row">Nap</th><td>Michael Dungan (tract-plugin-pack)</td><td>GPL-3.0-or-later</td></tr>
+<tr><th scope="row">Satch</th><td>Michael Dungan (tract-plugin-pack)</td><td>GPL-3.0-or-later</td></tr>
+<tr><th scope="row">Six Pack</th><td>Michael Dungan (tract-plugin-pack)</td><td>GPL-3.0-or-later</td></tr>
+<tr><th scope="row">Spectral Compressor</th><td>Robbert van der Helm (nih-plug)</td><td>GPL-3.0-or-later</td></tr>
+<tr><th scope="row">Tinylimit</th><td>Michael Dungan (tract-plugin-pack)</td><td>GPL-3.0-or-later</td></tr>
+<tr><th scope="row">Warp Zone</th><td>Michael Dungan (tract-plugin-pack)</td><td>GPL-3.0-or-later</td></tr>
+<tr><th scope="row">Wavetable Filter</th><td>Michael Dungan (tract-plugin-pack)</td><td>GPL-3.0-or-later</td></tr>
+</tbody>
+</table>
+</div>
+		<p>Not covered: controls that are not a plain dial or slider (XY pads, buttons, switches, drop-downs, plots). The authors' own builds remain the way to get those plugins unmodified.</p>
+	</div>
+</section>
+
+<section id="platforms">
+	<div class="wrap sec">
+		<h2>Platforms</h2>
+		<div class="plat"><h3>Linux x86-64</h3><p>Built and run on one machine. The one-line install copies into <code>~/.clap</code>.</p></div>
+		<div class="plat"><h3>macOS (universal)</h3><p>Built and load-checked on a continuous-integration runner. <strong>Not yet run in a DAW by us.</strong> Signed ad hoc, not notarised. The one-line installer uses curl, which macOS does not quarantine, so nothing needs clearing. A download made in a browser is quarantined: run <code>xattr -dr com.apple.quarantine</code> on the <code>.clap</code> files, or allow them in System Settings, Privacy &amp; Security.</p></div>
+		<div class="plat"><h3>Windows x86-64</h3><p>Built and load-checked on a continuous-integration runner. <strong>Not yet run in a DAW by us.</strong> Not code-signed. A file downloaded in a browser carries the Mark of the Web, so Windows SmartScreen or Smart App Control may warn about it or block it; the PowerShell installer neither adds nor clears that mark and checks what it downloads against the release checksums; you can unblock a manual download with <code>Unblock-File</code>. If Smart App Control stays on and blocks it, these builds will not load.</p></div>
+	</div>
+</section>
+</main>
+
+<footer>
+	<div class="wrap">
+		<span>© Owlet Records</span>
+		<span><a href="https://github.com/owlet-labs/feathers-ports">Source</a></span>
+		<span>The ports are GPL-3.0-or-later modified builds; each plugin's authors are credited in its notice.</span>
+	</div>
+</footer>
+<script>
+(function () {
+	if (!navigator.clipboard) return;
+	document.querySelectorAll('.cmd').forEach(function (box) {
+		var b = document.createElement('button');
+		b.type = 'button'; b.className = 'copy'; b.textContent = 'Copy';
+		b.addEventListener('click', function () {
+			navigator.clipboard.writeText(box.querySelector('code').textContent).then(function () {
+				b.textContent = 'Copied';
+				setTimeout(function () { b.textContent = 'Copy'; }, 1800);
+			});
+		});
+		box.classList.add('js'); box.appendChild(b);
+	});
+})();
+</script>
+</body>
+</html>

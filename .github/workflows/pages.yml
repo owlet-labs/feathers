@@ -5,7 +5,7 @@
 # is set to "GitHub Actions", the deploy job has nothing to deploy to and fails;
 # the build job only assembles an artifact. Nothing here enables Pages itself.
 #
-# install.sh and install.ps1 are copied from scripts/ at publish time, so
+# install.sh and install.ps1 (and the ports' install-ports.sh and .ps1, published as /ports/install.sh and .ps1) are copied from scripts/ at publish time, so
 # scripts/ stays the single source of truth; do not add copies under site/.
 name: pages
 
@@ -15,6 +15,7 @@ on:
     paths:
       - 'site/**'
       - 'scripts/install.*'
+      - 'scripts/install-ports.*'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -38,6 +39,9 @@ jobs:
           cp -R site/. _site/
           mkdir -p _site/feathers
           cp scripts/install.sh scripts/install.ps1 _site/feathers/
+          mkdir -p _site/ports
+          cp scripts/install-ports.sh _site/ports/install.sh
+          cp scripts/install-ports.ps1 _site/ports/install.ps1
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

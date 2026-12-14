@@ -307,3 +307,33 @@ fn the_fallback_colours_are_the_headers() {
     assert_eq!(c.left, rgb("OPTIN_PMD_FALLBACK_LEFT_RGB"));
     assert_eq!(c.right, rgb("OPTIN_PMD_FALLBACK_RIGHT_RGB"));
 }
+
+
+#[test]
+fn the_vst3_binding_id_and_interface_identifier_are_the_headers() {
+    let header = strip_comments_keep_macros(&read("param_mod_display_vst3.h"));
+    let id = header
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("#define OPTIN_VST3_PARAM_MOD_DISPLAY_ID "))
+        .expect("the header defines the id")
+        .trim()
+        .trim_matches('"')
+        .to_string();
+    assert_eq!(optin_guest::vst3::ID, id);
+    // the bytes sit on the line after the macro's name: { 0x.., ... }
+    let at = header.find("OPTIN_VST3_PARAM_MOD_DISPLAY_IID_BYTES").expect("the header defines the bytes");
+    let rest = &header[at..];
+    let open = rest.find('{').unwrap();
+    let close = rest.find('}').unwrap();
+    let bytes: Vec<u8> = rest[open + 1..close]
+        .split(',')
+        .map(|b| u8::from_str_radix(b.trim().trim_start_matches("0x"), 16).unwrap())
+        .collect();
+    assert_eq!(bytes.len(), 16);
+    assert_eq!(optin_guest::vst3::IID.to_vec(), bytes);
+}
+
+/// The header's text with its comments removed, `#define` lines and continuation backslashes kept as lines.
+fn strip_comments_keep_macros(text: &str) -> String {
+    strip_comments(text).replace("\\\n", " ")
+}

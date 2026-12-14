@@ -363,3 +363,154 @@ fn the_reach_is_the_base_plus_each_normalised_end_clamped() {
     assert_eq!(d(0.25, -0.25).reach_span(0.5), Some((0.25, 0.75))); // either order
     assert_eq!(d(0.25, 0.5).reach_span(1.0), None); // clamped to nothing
 }
+
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// THE VST3 BINDING (DRAFT): a fake host context and table source as C-ABI vtables, the way a C++ object lays them out; and the safe call through them.
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+mod vst3_binding {
+    use super::*;
+    use core::sync::atomic::{AtomicI32, Ordering};
+    use optin_guest::vst3::{TableSource, TableSourceVtbl, Unknown, UnknownVtbl};
+
+    static REFS: AtomicI32 = AtomicI32::new(0);
+    static QUERIES: AtomicI32 = AtomicI32::new(0);
+    static mut ASKED: [u8; 16] = [0; 16];
+    static mut TABLE: Option<Table> = None;
+    static mut KNOWS: bool = true;
+    static mut HAS_TABLE: bool = true;
+    struct Shared<T>(T);
+    unsafe impl<T> Sync for Shared<T> {}
+    static SOURCE: Shared<TableSource> = Shared(TableSource { vtbl: &SOURCE_VTBL });
+    static SOURCE_VTBL: TableSourceVtbl = TableSourceVtbl {
+        query_interface: Some(source_query),
+        add_ref: Some(source_add_ref),
+        release: Some(source_release),
+        get_table: Some(source_get_table),
+    };
+    static CONTEXT: Shared<Unknown> = Shared(Unknown { vtbl: &CONTEXT_VTBL });
+    static CONTEXT_VTBL: UnknownVtbl = UnknownVtbl {
+        query_interface: Some(context_query),
+        add_ref: Some(context_add_ref),
+        release: Some(context_release),
+    };
+
+    unsafe extern "C" fn source_query(_: *mut c_void, _: *const c_void, obj: *mut *mut c_void) -> i32 {
+        unsafe { *obj = core::ptr::null_mut() };
+        -1
+    }
+    unsafe extern "C" fn source_add_ref(_: *mut c_void) -> u32 {
+        (REFS.fetch_add(1, Ordering::SeqCst) + 1) as u32
+    }
+    unsafe extern "C" fn source_release(_: *mut c_void) -> u32 {
+        (REFS.fetch_sub(1, Ordering::SeqCst) - 1) as u32
+    }
+    unsafe extern "C" fn source_get_table(_: *mut c_void) -> *const c_void {
+        unsafe {
+            if !HAS_TABLE {
+                return core::ptr::null();
+            }
+            let t = (&raw const TABLE).as_ref().unwrap().as_ref().unwrap();
+            t as *const Table as *const c_void
+        }
+    }
+    unsafe extern "C" fn context_query(_: *mut c_void, iid: *const c_void, obj: *mut *mut c_void) -> i32 {
+        QUERIES.fetch_add(1, Ordering::SeqCst);
+        unsafe {
+            core::ptr::copy_nonoverlapping(iid as *const u8, (&raw mut ASKED) as *mut u8, 16);
+            if KNOWS && core::slice::from_raw_parts(iid as *const u8, 16) == optin_guest::vst3::IID {
+                REFS.fetch_add(1, Ordering::SeqCst);
+                *obj = &SOURCE.0 as *const TableSource as *mut c_void;
+                return 0;
+            }
+            *obj = core::ptr::null_mut();
+        }
+        -1
+    }
+    unsafe extern "C" fn context_add_ref(_: *mut c_void) -> u32 {
+        1
+    }
+    unsafe extern "C" fn context_release(_: *mut c_void) -> u32 {
+        1
+    }
+    unsafe extern "C" fn gen(_: *mut c_void) -> u64 {
+        7
+    }
+    unsafe extern "C" fn get(_: *mut c_void, _: u32, out: *mut Record) -> bool {
+        unsafe { (*out).host_control = 4 };
+        true
+    }
+    unsafe extern "C" fn get_many(_: *mut c_void, _: *const u32, _: u32, _: *mut Record) -> bool {
+        true
+    }
+    unsafe extern "C" fn get_colors(_: *mut c_void, _: *mut Colors) -> bool {
+        true
+    }
+    unsafe extern "C" fn assign_click(_: *mut c_void, _: u32) -> bool {
+        false
+    }
+
+    fn context() -> *mut c_void {
+        &CONTEXT.0 as *const Unknown as *mut c_void
+    }
+
+    fn full_table(size: usize) -> Table {
+        Table {
+            size: size as u32,
+            ctx: core::ptr::null_mut(),
+            generation: Some(gen),
+            get: Some(get),
+            get_many: Some(get_many),
+            get_colors: Some(get_colors),
+            assign_click: Some(assign_click),
+            assign_drag: None,
+            draws_from_base: None,
+        }
+    }
+
+    #[test]
+    fn a_vst3_host_context_hands_over_the_table_and_the_reference_is_given_back() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        REFS.store(0, Ordering::SeqCst);
+        QUERIES.store(0, Ordering::SeqCst);
+        unsafe {
+            KNOWS = true;
+            HAS_TABLE = true;
+            TABLE = Some(full_table(size_of::<Table>()));
+        }
+        let (display, hold) = unsafe { HostDisplay::find_vst3(context()) }.expect("the host offers it");
+        assert_eq!(QUERIES.load(Ordering::SeqCst), 1);
+        assert_eq!(unsafe { ASKED }, optin_guest::vst3::IID); // asked with exactly the raw bytes
+        assert_eq!(REFS.load(Ordering::SeqCst), 1); // held while the table is used
+        assert_eq!(display.generation(), 7);
+        drop(hold);
+        assert_eq!(REFS.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn no_context_no_interface_no_table_or_a_short_table_is_no_extension_and_holds_nothing() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        REFS.store(0, Ordering::SeqCst);
+        unsafe {
+            TABLE = Some(full_table(size_of::<Table>()));
+            KNOWS = true;
+            HAS_TABLE = true;
+        }
+        assert!(unsafe { HostDisplay::find_vst3(core::ptr::null_mut()) }.is_none());
+        unsafe { KNOWS = false };
+        assert!(unsafe { HostDisplay::find_vst3(context()) }.is_none());
+        assert_eq!(REFS.load(Ordering::SeqCst), 0);
+        unsafe {
+            KNOWS = true;
+            HAS_TABLE = false;
+        }
+        assert!(unsafe { HostDisplay::find_vst3(context()) }.is_none());
+        assert_eq!(REFS.load(Ordering::SeqCst), 0); // asked, answered, found empty, and given back
+        unsafe {
+            HAS_TABLE = true;
+            TABLE = Some(full_table(offset_of!(Table, assign_click)));
+        }
+        assert!(unsafe { HostDisplay::find_vst3(context()) }.is_none());
+        assert_eq!(REFS.load(Ordering::SeqCst), 0);
+    }
+}

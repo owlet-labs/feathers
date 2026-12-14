@@ -64,6 +64,8 @@
 
 #include "clap/helpers/plugin.hxx"
 
+#include "hosting/plugin_directory.h"
+
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -763,6 +765,7 @@ public:
 	/// and, with no editor ticking, the one that tells the host a slot the visit NEWLY anchored made the patch
 	/// dirty (`RackBridge::serviceHostSlots` marks it; `markDirtyIfEdited` passes it on).
 	void onMainThread() noexcept override {
+		serveHostedPluginScan();
 		serviceSlots();
 		logBodyRefusals();
 		if (!loadingState_) {
@@ -1321,8 +1324,21 @@ public:
 			return; // a leaf device's descriptor, not the editor's
 		}
 		gui_.processEvents();
+		serveHostedPluginScan();
 		serviceSlots();
 		markDirtyIfEdited();
+	}
+
+	/// **THE PLUGIN SCAN'S ONE FILE PER BEAT, in the Chain as in Feathers** (`FeathersPlugin::serveHostedPluginScan`). The editor starts the scan (`RackGui::create`), and the scan thread hands
+	/// every file it must open to the MAIN thread (`PluginDirectory::service`); each .clap carries its own directory, so nobody else serves this one. Without this visit the scan waited for
+	/// ever: no new plugin found, no cache written. At most one file per visit; one atomic load when nothing waits.
+	static void serveHostedPluginScan() noexcept {
+		try {
+			(void)hosting::pluginDirectory().service();
+		}
+		catch (...) {
+			// a file that could not be read says so in the scan's own record
+		}
 	}
 
 	bool implementsTimerSupport() const noexcept override { return true; }
@@ -1339,6 +1355,7 @@ public:
 		(void)id;
 #endif
 		gui_.processEvents();
+		serveHostedPluginScan();
 		serviceSlots();
 		markDirtyIfEdited();
 	}

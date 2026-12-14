@@ -1024,6 +1024,13 @@ bool Vst3Guest::guiOpen(uint64_t parent, double scale, uint32_t* width, uint32_t
 		frame->detach();
 		return false;
 	}
+	// **THE VIEW IS TOLD THE SIZE IT REPORTED, ONCE ATTACHED.** A view that has been given a scale factor reports its size at that scale, but a toolkit that makes its own window at attach (Surge XT's, VSTGUI) leaves
+	// that window at the unscaled size until it is told a size: it sat in the corner of our frame's child window, the rest of the frame's content never painted (whatever the window showed there at its first draw). The frame
+	// is made for exactly this size, so this is the host saying what it holds, as every VST3 host does on attach. A view that already agrees takes it as a no-op.
+	{
+		ViewRect told = r;
+		(void)v->onSize(&told);
+	}
 	d.view = v;
 	d.frame = frame;
 	if (width != nullptr) {

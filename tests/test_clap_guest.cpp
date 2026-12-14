@@ -11276,6 +11276,35 @@ TEST_CASE("a VST3 editor opens in the Plugin device's frame on a real window, it
 #endif
 }
 
+// **A VIEW THAT SIZES ITS WINDOW AT ATTACH IS TOLD THE SIZE THE FRAME HOLDS** (Surge XT's editor at a scale above 1: its own window stayed at the unscaled size in the corner of the frame's child, the rest of it never painted). The fixture
+// view reports its size at the scale it was given and only takes a size from onSize, as such a view does. Opened at 1.5 the frame holds 480 x 300 and the view must have been told exactly that.
+TEST_CASE("a VST3 editor opened at a scale above 1 is told the size it reports, so its window fills the frame's content") {
+	XClient x;
+	REQUIRE_DISPLAY(x);
+	const RestoreGuestPath restore;
+	vst3Hook<void (*)()>("vst3_probe_view_reset")();
+	setGuestPath(FEATHERS_VST3_PROBE_PATH);
+	OuterRoads outer;
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.prepare(kRate, 4096);
+	chain.adopt(kPluginCatalogue);
+	chain.bridge()->setOuterTimerHooks(outer.hooks());
+	const size_t lane = seatPlugin(chain);
+	void* storage = storageIn(chain, lane);
+	REQUIRE(fx::plugin::hostedForTest(storage) != nullptr);
+	REQUIRE(fx::plugin::openEditor(storage, 0, 1.5));
+	const hosting::PluginFrame* frame = fx::plugin::frameForTest(storage);
+	REQUIRE(frame != nullptr);
+	CHECK(frame->contentRect().width == 480); // the plugin's own size at that scale
+	CHECK(frame->contentRect().height == 300);
+	const Vst3ViewReport r = vst3ViewReport();
+	CHECK(r.scaleCalls >= 1);
+	CHECK(r.onSizeCalls >= 1);
+	CHECK(r.w == 480); // what the view was last told: the size it reported, which is the frame's
+	CHECK(r.h == 300);
+	fx::plugin::closeEditor(storage);
+}
+
 // A REAL PLUGIN'S EDITOR (named by FEATHERS_VST3_REAL_EDITOR: the path of a .vst3 bundle; nothing is run without it): opened in the Plugin device's frame on the headless display, driven by the outer host's loop for a
 // while, and closed. What it proves is that a plugin that is not ours-by-fixture attaches into the frame, paints into it and lets go; the sizes and the pixels are the plugin's own and are read, not asserted.
 TEST_CASE("a real VST3 plugin's editor attaches in the Plugin device's frame, paints, and closes cleanly (FEATHERS_VST3_REAL_EDITOR)") {

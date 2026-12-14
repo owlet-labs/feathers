@@ -6162,7 +6162,7 @@ private:
 #elif defined(__APPLE__) && defined(__x86_64__)
 			at[0] = reinterpret_cast<void*>(static_cast<uintptr_t>(uc->uc_mcontext->__ss.__rip));
 			known = 1;
-#elif defined(__linux__) && defined(__x86_64__)
+#elif defined(__GLIBC__) && defined(__x86_64__) // glibc's name for the saved instruction pointer
 			at[0] = reinterpret_cast<void*>(static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RIP]));
 			known = 1;
 #else

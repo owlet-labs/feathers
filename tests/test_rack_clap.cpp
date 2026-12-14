@@ -9100,3 +9100,66 @@ TEST_CASE("old state d: the standalone Chain plugin, written by the old binary, 
 TEST_CASE("old state f: the standalone Note Rack plugin, written by the old binary, loads with host ids 0-7, macro names, types, polarity and routes on the bound Macros 8") {
 	runStandalone("f_note_rack_plugin", true);
 }
+
+
+TEST_CASE("a Chain plugin alone completes a scan of an uncached plugin file: its main-thread beats serve the scan's hand-offs") {
+	// THE DEFECT (v0.4.0): the scan thread hands each file it must open to the main thread, and only Feathers' own plugin served it. The Chain started the scan (its editor does) and never served it,
+	// so a scan with any uncached file waited for ever: the file was never found and the cache never written. This case is a host: it starts the scan on a directory of its own and then only
+	// calls the Chain's beats (timer, fd, on_main_thread), the way a host does; it never calls PluginDirectory::service itself.
+	namespace fs = std::filesystem;
+	static int counter = 0;
+	const fs::path root = fs::temp_directory_path() / ("feathers-chain-scan-" + std::to_string(static_cast<long>(::getpid())) + "-" + std::to_string(counter++));
+	fs::create_directories(root / "cache");
+	fs::create_directories(root / "config");
+	fs::create_directories(root / "search");
+	const fs::path file = root / "search" / "uncached.clap";
+	fs::copy_file(FEATHERS_CLAP_PROBE_PATH, file);
+	const bool hostingWas = hosting::hostingEnabled();
+	hosting::setHostingEnabled(true); // a scan opens nothing while hosting is off (the default build)
+	for (const char* road : { "timer", "fd", "main-thread" }) {
+		CAPTURE(road);
+		fs::remove(root / "cache" / "plugin-scan.cache");
+		hosting::DirectoryPaths paths;
+		paths.searchPaths = { root / "search" };
+		paths.cacheFile = root / "cache" / "plugin-scan.cache";
+		paths.sentinelFile = root / "cache" / "plugin-scan.sentinel";
+		paths.blocklistFile = root / "config" / "plugin-blocklist.txt";
+		auto directory = std::make_unique<hosting::PluginDirectory>(paths, hosting::makeInProcessScanner());
+		directory->load();
+		REQUIRE(directory->everything().empty()); // uncached: nothing is known of the file
+		hosting::setPluginDirectoryForTest(directory.get());
+		{
+			Venue v;
+			directory->scanInBackground();
+			const auto* timer = static_cast<const clap_plugin_timer_support*>(v.plugin->get_extension(v.plugin, CLAP_EXT_TIMER_SUPPORT));
+			const auto* fd = static_cast<const clap_plugin_posix_fd_support*>(v.plugin->get_extension(v.plugin, CLAP_EXT_POSIX_FD_SUPPORT));
+			REQUIRE(timer != nullptr);
+			REQUIRE(fd != nullptr);
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+			while (directory->scanning() && std::chrono::steady_clock::now() < deadline) {
+				if (std::strcmp(road, "timer") == 0) {
+					timer->on_timer(v.plugin, 0);
+				}
+				else if (std::strcmp(road, "fd") == 0) {
+					fd->on_fd(v.plugin, -1, CLAP_POSIX_FD_READ);
+				}
+				else {
+					v.plugin->on_main_thread(v.plugin);
+				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(2));
+			}
+			// THE VALUE: the file's own entry landed, and the cache holds it (a cache a scan never wrote is the symptom).
+			CHECK_FALSE(directory->scanning());
+			const std::vector<hosting::PluginInfo> all = directory->everything();
+			REQUIRE(all.size() == 1);
+			CHECK(all[0].path == file.string());
+			CHECK(all[0].name == "Feathers Test Probe");
+			CHECK(fs::exists(root / "cache" / "plugin-scan.cache"));
+			directory->waitForScan();
+		}
+		hosting::setPluginDirectoryForTest(nullptr);
+	}
+	hosting::setHostingEnabled(hostingWas);
+	std::error_code ec;
+	fs::remove_all(root, ec);
+}

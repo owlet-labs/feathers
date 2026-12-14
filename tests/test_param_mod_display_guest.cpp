@@ -22,9 +22,11 @@
 
 #include "guest/param_mod_display_draw.h"
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <utility>
 #include <vector>
 #include <numbers>
@@ -49,6 +51,7 @@ struct optin_pmd_c_answers {
 	int colors_fallback;
 	int click_refused;
 	uint32_t record_size;
+	int vst3_null;
 };
 void optin_pmd_c_check(optin_pmd_c_answers* out);
 }
@@ -511,5 +514,189 @@ TEST_CASE("guest header: compiled as C it gives the same answers") {
 	CHECK(a.read_quiet == 1);
 	CHECK(a.colors_fallback == 1);
 	CHECK(a.click_refused == 1);
+	CHECK(a.vst3_null == 1);
 	CHECK(a.record_size == sizeof(optin_param_mod_display));
+}
+
+
+// **THE VST3 BINDING (DRAFT), BY VALUE AND AS A REAL C++ OBJECT.** The interface a VST3 host answers is a C++ class (a vtable, `this` first), and the header describes it in plain C: so the host here is a real
+// class with virtual methods in the declared order, and the plugin's side is the header's C calls through it. The interface identifier is derived again from the id string by a SHA-256 of this file's own.
+#include "guest/param_mod_display_vst3.h"
+
+namespace {
+
+struct Sha256 {
+	uint32_t h[8] = { 0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au, 0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u };
+	static uint32_t rotr(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
+	void block(const uint8_t* p) {
+		static const uint32_t k[64] = {
+			0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+			0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+			0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+			0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2 };
+		uint32_t w[64];
+		for (int i = 0; i < 16; ++i) {
+			w[i] = static_cast<uint32_t>(p[4 * i]) << 24 | static_cast<uint32_t>(p[4 * i + 1]) << 16 | static_cast<uint32_t>(p[4 * i + 2]) << 8 | p[4 * i + 3];
+		}
+		for (int i = 16; i < 64; ++i) {
+			const uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+			const uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+			w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+		}
+		uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+		for (int i = 0; i < 64; ++i) {
+			const uint32_t t1 = hh + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + k[i] + w[i];
+			const uint32_t t2 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+			hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+		}
+		h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+	}
+	static std::array<uint8_t, 32> of(const std::string& text) {
+		Sha256 s;
+		std::vector<uint8_t> m(text.begin(), text.end());
+		const uint64_t bits = static_cast<uint64_t>(m.size()) * 8u;
+		m.push_back(0x80);
+		while (m.size() % 64 != 56) {
+			m.push_back(0);
+		}
+		for (int i = 7; i >= 0; --i) {
+			m.push_back(static_cast<uint8_t>(bits >> (8 * i)));
+		}
+		for (size_t at = 0; at < m.size(); at += 64) {
+			s.block(&m[at]);
+		}
+		std::array<uint8_t, 32> out {};
+		for (int i = 0; i < 8; ++i) {
+			for (int j = 0; j < 4; ++j) {
+				out[static_cast<size_t>(4 * i + j)] = static_cast<uint8_t>(s.h[i] >> (24 - 8 * j));
+			}
+		}
+		return out;
+	}
+};
+
+// A VST3 HOST'S CONTEXT AND THE INTERFACE IT ANSWERS, as the C++ classes the ABI is about (the SDK's FUnknown is these three virtuals).
+struct RealUnknown {
+	virtual int32_t queryInterface(const void* iid, void** obj) = 0;
+	virtual uint32_t addRef() = 0;
+	virtual uint32_t release() = 0;
+};
+struct RealSource : RealUnknown {
+	virtual const optin_host_param_mod_display* getTable() = 0;
+};
+struct FakeVst3Host;
+struct FakeSource final : RealSource {
+	FakeVst3Host* host;
+	explicit FakeSource(FakeVst3Host* h) : host(h) {}
+	int32_t queryInterface(const void*, void** obj) override { *obj = nullptr; return -1; }
+	uint32_t addRef() override;
+	uint32_t release() override;
+	const optin_host_param_mod_display* getTable() override;
+};
+struct FakeVst3Host final : RealUnknown {
+	FakeSource source { this };
+	optin_host_param_mod_display table {};
+	bool answers = true;      // whether the context knows the interface
+	bool hasTable = true;     // whether getTable gives one
+	int refs = 0;
+	std::array<uint8_t, 16> asked {};
+	int queries = 0;
+	int32_t queryInterface(const void* iid, void** obj) override {
+		++queries;
+		std::memcpy(asked.data(), iid, 16);
+		static const uint8_t mine[16] = OPTIN_VST3_PARAM_MOD_DISPLAY_IID_BYTES;
+		if (answers && std::memcmp(iid, mine, 16) == 0) {
+			source.addRef(); // what a successful queryInterface does
+			*obj = static_cast<RealSource*>(&source);
+			return 0;
+		}
+		*obj = nullptr;
+		return -1;
+	}
+	uint32_t addRef() override { return 1; }
+	uint32_t release() override { return 1; }
+};
+uint32_t FakeSource::addRef() { return static_cast<uint32_t>(++host->refs); }
+uint32_t FakeSource::release() { return static_cast<uint32_t>(--host->refs); }
+const optin_host_param_mod_display* FakeSource::getTable() { return host->hasTable ? &host->table : nullptr; }
+
+FakeVst3Host makeVst3Host() {
+	FakeVst3Host h;
+	h.table = gTable;
+	h.table.size = static_cast<uint32_t>(sizeof(optin_host_param_mod_display));
+	return h;
+}
+
+} // namespace
+
+TEST_CASE("vst3 binding: the interface identifier is the first 16 bytes of the SHA-256 of the binding's id, distinct from the CLAP id's") {
+	const std::array<uint8_t, 32> hash = Sha256::of(OPTIN_VST3_PARAM_MOD_DISPLAY_ID);
+	const uint8_t bytes[16] = OPTIN_VST3_PARAM_MOD_DISPLAY_IID_BYTES;
+	CHECK(std::memcmp(hash.data(), bytes, 16) == 0);
+	// the hash itself, against a published vector: SHA-256("abc")
+	const std::array<uint8_t, 32> abc = Sha256::of("abc");
+	CHECK(abc[0] == 0xba);
+	CHECK(abc[1] == 0x78);
+	CHECK(abc[31] == 0xad);
+	const std::array<uint8_t, 32> clap = Sha256::of("com.owletrecords.opt-in.param-mod-display.v1");
+	CHECK(std::memcmp(clap.data(), bytes, 16) != 0);
+	CHECK(std::string(OPTIN_VST3_PARAM_MOD_DISPLAY_ID).find("vst3") != std::string::npos);
+}
+
+TEST_CASE("vst3 binding: a real C++ context answers the interface, the plugin reads the host's table through it, and the reference is given back") {
+	FakeVst3Host host = makeVst3Host();
+	gFake.record = {};
+	gFake.record.flags = OPTIN_PARAM_MOD_DISPLAY_MAPPED;
+	gFake.record.reach_hi = 0.5;
+	gFake.record.host_control = 4;
+	optin_pmd_vst3_ref ref {};
+	const optin_host_param_mod_display* table = optin_param_mod_display_from_vst3(static_cast<RealUnknown*>(&host), &ref);
+	REQUIRE(table == &host.table);
+	CHECK(host.queries == 1);
+	const uint8_t mine[16] = OPTIN_VST3_PARAM_MOD_DISPLAY_IID_BYTES;
+	CHECK(std::memcmp(host.asked.data(), mine, 16) == 0); // asked with exactly the raw bytes
+	CHECK(host.refs == 1);                                // held while the table is used
+	optin_param_mod_display d;
+	REQUIRE(optin_pmd_read(table, 7u, &d));
+	CHECK(d.host_control == 4);
+	CHECK(d.reach_hi == 0.5);
+	optin_pmd_vst3_release(&ref);
+	CHECK(host.refs == 0);
+	CHECK(ref.source == nullptr);
+	optin_pmd_vst3_release(&ref); // idempotent
+	CHECK(host.refs == 0);
+}
+
+TEST_CASE("vst3 binding: no context, a context that does not know the interface, no table, or a table short of the click are no extension, and no reference is left held") {
+	optin_pmd_vst3_ref ref {};
+	CHECK(optin_param_mod_display_from_vst3(nullptr, &ref) == nullptr);
+	CHECK(ref.source == nullptr);
+	FakeVst3Host host = makeVst3Host();
+	CHECK(optin_param_mod_display_from_vst3(static_cast<RealUnknown*>(&host), nullptr) == nullptr);
+	host.answers = false;
+	CHECK(optin_param_mod_display_from_vst3(static_cast<RealUnknown*>(&host), &ref) == nullptr);
+	CHECK(ref.source == nullptr);
+	CHECK(host.refs == 0);
+	host.answers = true;
+	host.hasTable = false;
+	CHECK(optin_param_mod_display_from_vst3(static_cast<RealUnknown*>(&host), &ref) == nullptr);
+	CHECK(ref.source == nullptr);
+	CHECK(host.refs == 0); // asked, answered, found empty, and given back
+	host.hasTable = true;
+	host.table.size = static_cast<uint32_t>(offsetof(optin_host_param_mod_display, assign_click));
+	CHECK(optin_param_mod_display_from_vst3(static_cast<RealUnknown*>(&host), &ref) == nullptr);
+	CHECK(host.refs == 0);
+	CHECK(host.queries == 3);
+}
+
+TEST_CASE("vst3 binding: the vtable the header declares is laid out as the C++ interface it describes") {
+	static_assert(sizeof(void*) != 8 || sizeof(optin_vst3_unknown_vtbl) == 24, "FUnknown has three entries");
+	static_assert(sizeof(void*) != 8 || sizeof(optin_vst3_table_source_vtbl) == 32, "IOptInTable is those three and getTable");
+	static_assert(sizeof(void*) != 8 || offsetof(optin_vst3_table_source_vtbl, get_table) == 24, "getTable follows FUnknown");
+	// the real class's own vtable, read through the header's struct: slot order and the `this` first argument are what a C++ object does
+	FakeVst3Host host = makeVst3Host();
+	optin_vst3_table_source* as_c = reinterpret_cast<optin_vst3_table_source*>(static_cast<RealSource*>(&host.source));
+	CHECK(as_c->vtbl->add_ref(as_c) == 1u);
+	CHECK(as_c->vtbl->get_table(as_c) == &host.table);
+	CHECK(as_c->vtbl->release(as_c) == 0u);
 }

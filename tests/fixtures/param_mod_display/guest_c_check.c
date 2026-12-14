@@ -20,6 +20,7 @@
 
 #include "guest/declared_display.h"
 #include "guest/param_mod_display_draw.h"
+#include "guest/param_mod_display_vst3.h"
 
 #include <string.h>
 
@@ -37,6 +38,7 @@ typedef struct optin_pmd_c_answers {
 	int colors_fallback;
 	int click_refused;
 	uint32_t record_size;
+	int vst3_null;
 } optin_pmd_c_answers;
 
 void optin_pmd_c_check(optin_pmd_c_answers* out) {
@@ -58,4 +60,11 @@ void optin_pmd_c_check(optin_pmd_c_answers* out) {
 	optin_param_mod_display_colors c;
 	out->colors_fallback = !optin_pmd_colors(ext, &c) && c.mapped.red == 0x2A && c.modulated.blue == 0xF2;
 	out->click_refused = !optin_pmd_assign_click(ext, 7u);
-	(void)optin_pmd_generation(ext);}
+	(void)optin_pmd_generation(ext);
+	{
+		optin_pmd_vst3_ref ref;
+		ref.source = NULL;
+		out->vst3_null = optin_param_mod_display_from_vst3(NULL, &ref) == NULL && ref.source == NULL;
+		optin_pmd_vst3_release(&ref);
+	}
+}

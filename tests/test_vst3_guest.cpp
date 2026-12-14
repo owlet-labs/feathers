@@ -1483,18 +1483,20 @@ TEST_CASE("a size the plugin asks for reaches the host's resize road and, when t
 	auto g = openAt(FEATHERS_VST3_PROBE_PATH, loop.roads());
 	uint32_t w = 0, h = 0;
 	REQUIRE(g->guiOpen(1, 1.0, &w, &h));
+	const uint32_t told = viewReport().onSizeCalls; // opening tells the view the size it reported, once (a view that sizes its window at attach needs it)
+	CHECK(told == 1);
 	const auto resize = hookAt<int (*)(int, int)>(FEATHERS_VST3_PROBE_PATH, "vst3_probe_view_resize");
 	CHECK(resize(500, 300) == static_cast<int>(Steinberg::kResultTrue));
 	REQUIRE(loop.resizes.size() == 1);
 	CHECK(loop.resizes[0] == std::make_pair(500u, 300u));
 	CHECK(viewReport().w == 500);
 	CHECK(viewReport().h == 300);
-	CHECK(viewReport().onSizeCalls == 1);
+	CHECK(viewReport().onSizeCalls == told + 1);
 	loop.takeResize = false;
 	CHECK(resize(640, 480) == static_cast<int>(Steinberg::kResultFalse));
 	CHECK(loop.resizes.size() == 2);
 	CHECK(viewReport().w == 500); // not told, so not changed
-	CHECK(viewReport().onSizeCalls == 1);
+	CHECK(viewReport().onSizeCalls == told + 1);
 	g->guiClose();
 	CHECK(resize(300, 300) == -2); // the view is gone
 }

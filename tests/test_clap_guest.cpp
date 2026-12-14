@@ -10987,6 +10987,56 @@ TEST_CASE("a plugin that writes nothing gives silence, not the last block it wro
 	write(1); // and the probe is a probe again for whatever runs after
 }
 
+// **A LOAD OF A STATE SAVED WHILE A ROUTE WAS MOVING A VALUE-ROAD PARAMETER.** The plugin's own state holds the route's value at the instant of the save (the device does not take the audio thread out to write the base back first: a host saves
+// often and unprompted). What makes that harmless is that nothing hears it: the row's base is the stored one, and the first pieces send base plus the route's offset, which is what the plugin then plays. This pins both halves.
+TEST_CASE("a state saved while a route held a value-road parameter off its base loads with the stored base, and the plugin plays base plus the route from its first pieces, whatever its own state held") {
+	hosting::Module module;
+	std::string error;
+	REQUIRE_MESSAGE(module.open(kProbePath, error), error);
+	const auto stateMode = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_state_mode"));
+	REQUIRE(stateMode != nullptr);
+	struct Reset {
+		void (*mode)(uint32_t);
+		~Reset() { mode(0); }
+	} reset { stateMode };
+	stateMode(1); // the gain is part of the plugin's state, taken at once on load
+	std::vector<uint8_t> body;
+	DeviceInstanceId id = kNoInstance;
+	{
+		ValueRig rig(0.5f, 0.0);
+		for (int i = 0; i < 8; ++i) {
+			rig.piece();
+		}
+		REQUIRE(rig.said().gain != 0.5); // a route is holding it off its base (0.25 of 0..2 = 0.5)
+		id = rig.id;
+		body = saveChain(rig.chain);
+	}
+	rack::InnerChain fresh { rack::kRackAxes };
+	fresh.prepare(kRate, 4096);
+	fresh.adopt(kPluginCatalogue);
+	REQUIRE(fresh.loadState(body.data(), body.size()));
+	const size_t lane = fresh.engine().deviceAtPosition(1);
+	const clap_plugin* plugin = rawIn(fresh, lane);
+	CHECK(reportOf(plugin).gain != 0.5);                           // its own state held the route's value at the save...
+	CHECK(fresh.bridge()->fieldAt(id, kBank0) == 0.25f);           // ...and the row holds the stored base
+	// (a fresh probe starts its gain as modulatable; the live rig declared it automatable-only, so the route reaches it by value)
+	probeOf(plugin)->reuseGain(plugin, probe::kGainParamId, "Gain", 0.0, 2.0, 0.5, kOnlyAutomatable);
+	service(fresh, lane);
+	fresh.bridge()->drain();
+	bool followed = false;
+	for (int i = 0; i < 8; ++i) {
+		const float carried = rampLog().empty() ? 0.0f : rampLog().back();
+		runBlock(fresh, 64);
+		service(fresh, lane);
+		fresh.bridge()->drain();
+		const double gain = reportOf(plugin).gain;
+		CHECK(std::abs(gain - 0.5) <= 1.0 + 1e-9); // within the route's reach of the base
+		followed = followed || gain == doctest::Approx(ValueRig::summed(0.25f, 0.5f, carried)).epsilon(1e-6);
+	}
+	CHECK(followed);
+	CHECK(fresh.bridge()->fieldAt(id, kBank0) == 0.25f);
+}
+
 // THE VALUE ROAD'S SAVE: a plugin that keeps its gain in its state holds the MODULATED value when the patch is saved (the device sends it base plus offset). What the patch must come back with is the
 // BASE: the loaded plugin is given the base over what its state said, and the base the row holds is the stored one, never the state's.
 TEST_CASE("a modulated value-road parameter saved in the plugin's own state comes back with the base as its base, whatever value its state held") {

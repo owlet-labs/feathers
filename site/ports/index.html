@@ -60,6 +60,18 @@
 		<p>Each port is the original plugin with a small change, so that a host which offers the Feathers opt-in (parameter modulation display and assignment) can draw how far its modulation reaches on the plugin's dials and sliders, and take an assignment there. In any other host a port behaves as the original.</p>
 		<p>A port is named <code>&lt;Name&gt;-feathers</code>. It keeps the original CLAP id and every parameter id, so patches and automation made with the original load in it.</p>
 		<p>To be hosted in Feathers they need a Feathers newer than v0.3.0. In other hosts they are untested.</p>
+		<figure>
+			<img class="shot" src="img/ports-assign.webp" width="1600" height="1210" loading="lazy" alt="The Feathers editor with an LFO's output armed for assignment. Feathers' own dials and boxes are outlined as targets, and the hosted Satch plugin's window, with five dials (Gain 0.0 dB, Threshold 0.0 dB, Detail 0 %, Knee 100 %, Mix 100 %), has a pink assign border around it. No route exists yet.">
+			<figcaption>Assign mode armed in Feathers 0.4.0. The LFO's output is armed, Feathers' own controls light up as targets, and the editor of Satch, by Michael Dungan (tract-plugin-pack), takes the assign border too. This is our modified build of Satch, not the author's and not endorsed by them. Nothing is routed yet; a click on one of its dials makes the route.</figcaption>
+		</figure>
+		<figure>
+			<img class="shot" src="img/ports-modulated.webp" width="1600" height="1210" loading="lazy" alt="The same patch after five routes from the LFO were made onto the dials of the Satch editor, assign mode off. The route list on the left shows five routes with depths between 40 and 68 percent. The Satch dials read Gain 1.6 dB, Threshold minus 1.6 dB, Detail 12 percent, Knee 92 percent and Mix 94 percent, each with a pink arc for the route's reach and an orange mark at the modulated value.">
+			<figcaption>Five routes from that LFO (about 1 Hz) onto the dials of the same modified Satch, assign mode off. The dials draw the modulated value, not the base: this frame reads Gain 1.6 dB, Threshold -1.6 dB, Detail 12 %, Knee 92 % and Mix 94 %, where the base values in the picture above are 0.0 dB, 0.0 dB, 0 %, 100 % and 100 %. The pink arc is how far the route reaches.</figcaption>
+		</figure>
+		<figure>
+			<img class="shot" src="img/ports-modulated-window.webp" width="672" height="450" loading="lazy" alt="Two captures of the Satch editor side by side. Left: Gain 1.6 dB, Threshold minus 1.6 dB, Detail 12 percent, Knee 92 percent, Mix 94 percent. Right: Gain 20.2 dB, Threshold 0.0 dB, Detail 77 percent, Knee 100 percent, Mix 100 percent, with longer orange arcs.">
+			<figcaption>The same window in two frames a moment apart, as the LFO moves it. Unedited captures, placed side by side.</figcaption>
+		</figure>
 		<p class="note"><strong>Modified builds, not the authors' and not endorsed by them.</strong> Every port is GPL-3.0-or-later with no warranty. The notice, licence and source offer of each travel with it, and the complete corresponding source is a release asset.</p>
 	</div>
 </section>

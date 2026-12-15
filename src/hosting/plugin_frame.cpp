@@ -140,7 +140,18 @@ public:
 		XSelectInput(display_, frame_, ExposureMask | StructureNotifyMask | KeyPressMask);
 		gc_ = XCreateGC(display_, frame_, 0, nullptr);
 		deleteAtom_ = XInternAtom(display_, "WM_DELETE_WINDOW", False);
-		XSetWMProtocols(display_, frame_, &deleteAtom_, 1);
+		XSetWMProtocols(display_, frame_, &deleteAtom_, 1); // WM_DELETE_WINDOW ONLY: no WM_TAKE_FOCUS, which is half of the "no input" focus model below
+		// THE "NO INPUT" FOCUS MODEL (ICCCM 4.1.7): input = False and no WM_TAKE_FOCUS, so a window manager never gives this window the X focus, when it maps and
+		// when it is clicked. The DAW keeps its keys (Space is the transport) while a hosted editor is open: a hosted plugin's window is a foreign client's, and
+		// the focus on it takes every key the DAW would have had. A plugin that wants the focus for itself (a text field) still sets it on its own window; that
+		// is the plugin's call, not the window manager's, and the hint does not stand in its way.
+		XWMHints* hints = XAllocWMHints();
+		if (hints != nullptr) {
+			hints->flags = InputHint;
+			hints->input = False;
+			XSetWMHints(display_, frame_, hints);
+			XFree(hints);
+		}
 		if (transientFor != 0) {
 			XSetTransientForHint(display_, frame_, topLevelOf(display_, static_cast<Window>(transientFor)));
 		}

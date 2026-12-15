@@ -391,6 +391,12 @@ add_test(NAME event-log COMMAND test_event_log)
 # AN AUDIO ENGINE RESTART MUST NOT COST THE PATCH (seen on macOS): the restart sequences through the
 # real CLAP entries, by value, and a stress loop with process() on its own thread. The editor case needs a
 # display, so it runs under the private one.
+# THE FOCUS MODEL OF A HOSTED EDITOR'S FRAME (X11 window properties), under the private display
+add_executable(test_plugin_frame test_plugin_frame.cpp)
+target_link_libraries(test_plugin_frame PRIVATE feathers-hosting feathers-warnings)
+target_include_directories(test_plugin_frame PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME plugin-frame COMMAND ${CMAKE_SOURCE_DIR}/scripts/venue-xvfb.sh run -- $<TARGET_FILE:test_plugin_frame>)
+
 add_executable(test_engine_restart test_engine_restart.cpp ${CMAKE_SOURCE_DIR}/src/plugin/feathers_entry.cpp)
 target_link_libraries(test_engine_restart PRIVATE feathers-impl feathers-warnings)
 target_include_directories(test_engine_restart PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)

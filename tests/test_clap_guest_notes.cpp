@@ -16,6 +16,7 @@
  */
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <random>
 #include "doctest.h"
 
 #include "clap_probe/instrument_ext.h"
@@ -582,7 +583,9 @@ struct DirDesk {
 	std::filesystem::path root;
 	DirDesk() {
 		static int counter = 0;
-		root = std::filesystem::temp_directory_path() / ("feathers-s3-" + std::to_string(static_cast<long long>(std::chrono::steady_clock::now().time_since_epoch().count())) + "-" + std::to_string(counter++));
+		// UNIQUE ACROSS PROCESSES, not only within one: the clock alone repeated between two test processes started together (a gate runs several at once), they shared a root, and one's
+		// destructor deleted the other's plugin and cache mid-case (0 plugins, or the cache half-written). A random word of the OS's makes the name its own.
+		root = std::filesystem::temp_directory_path() / ("feathers-s3-" + std::to_string(static_cast<long long>(std::chrono::steady_clock::now().time_since_epoch().count())) + "-" + std::to_string(std::random_device {}()) + "-" + std::to_string(counter++));
 		std::filesystem::create_directories(root / "cache");
 		std::filesystem::create_directories(root / "config");
 		std::filesystem::create_directories(root / "search");

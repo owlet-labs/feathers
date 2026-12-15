@@ -16,6 +16,7 @@
  */
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <random>
 #include "doctest.h"
 
 #include "hosting/mpsc_ring.h"
@@ -879,7 +880,8 @@ struct DirRig {
 		// A ROOT OF ITS OWN PER RUN AND RIG: a Windows process cannot delete a DLL it still maps (the loaded fixture copy stays mapped for the process's life), so a leftover is never reused or removed by name,
 		// and nothing here throws (a destructor that throws ends the process).
 		static int counter = 0;
-		root = fs::temp_directory_path() / (std::string(name) + "_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "_" + std::to_string(counter++));
+		// the clock alone repeated between two test processes started together, which then shared a root (see test_clap_guest_notes' DirDesk): a random word of the OS's makes the name its own
+		root = fs::temp_directory_path() / (std::string(name) + "_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "_" + std::to_string(std::random_device {}()) + "_" + std::to_string(counter++));
 		std::error_code ec;
 		fs::remove_all(root, ec);
 		fs::create_directories(root / "plugins" / "vendor", ec);

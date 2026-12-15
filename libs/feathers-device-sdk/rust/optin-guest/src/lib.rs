@@ -211,6 +211,74 @@ pub struct HostDisplay {
 unsafe impl Send for HostDisplay {}
 unsafe impl Sync for HostDisplay {}
 
+/// **DRAFT (alpha): THE VST3 BINDING OF LEVEL 1** (`include/guest/param_mod_display_vst3.h` is the contract; this mirrors it). Its id and interface identifier are not the CLAP v1 id and may change until
+/// a real VST3 plugin has been verified on them; a change is a new id, never an edit of this one.
+pub mod vst3 {
+    use core::ffi::c_void;
+
+    /// The binding's id, the one string its interface identifier is derived from.
+    pub const ID: &str = "com.owletrecords.opt-in.param-mod-display.v1.vst3-draft1";
+    /// The interface identifier, 16 raw bytes: the first 16 of the SHA-256 of [`ID`].
+    pub const IID: [u8; 16] = [
+        0x36, 0xff, 0xdd, 0x35, 0x54, 0x21, 0x1a, 0x63, 0x82, 0xe5, 0xe2, 0x34, 0xab, 0xe1, 0xd7, 0xc8,
+    ];
+
+    /// FUnknown's C++ vtable (`this` first, `tresult` an int32, 0 is kResultOk). The VST3 ABI is the C++ vtable ABI: not 32-bit Windows' stdcall.
+    #[repr(C)]
+    pub struct UnknownVtbl {
+        pub query_interface:
+            Option<unsafe extern "C" fn(*mut c_void, *const c_void, *mut *mut c_void) -> i32>,
+        pub add_ref: Option<unsafe extern "C" fn(*mut c_void) -> u32>,
+        pub release: Option<unsafe extern "C" fn(*mut c_void) -> u32>,
+    }
+    #[repr(C)]
+    pub struct Unknown {
+        pub vtbl: *const UnknownVtbl,
+    }
+
+    /// IOptInTable : FUnknown, with one method after the three.
+    #[repr(C)]
+    pub struct TableSourceVtbl {
+        pub query_interface:
+            Option<unsafe extern "C" fn(*mut c_void, *const c_void, *mut *mut c_void) -> i32>,
+        pub add_ref: Option<unsafe extern "C" fn(*mut c_void) -> u32>,
+        pub release: Option<unsafe extern "C" fn(*mut c_void) -> u32>,
+        pub get_table: Option<unsafe extern "C" fn(*mut c_void) -> *const c_void>,
+    }
+    #[repr(C)]
+    pub struct TableSource {
+        pub vtbl: *const TableSourceVtbl,
+    }
+
+    /// The reference the host's block is kept alive by while the table is used; dropped, it is given back.
+    pub struct Hold {
+        pub(crate) source: *mut TableSource,
+    }
+
+    // The block's reference count is atomic on the host's side (the design's rule), so a reference may be given back from any thread.
+    unsafe impl Send for Hold {}
+    unsafe impl Sync for Hold {}
+
+    impl Drop for Hold {
+        fn drop(&mut self) {
+            unsafe { release(self.source) };
+        }
+    }
+
+    pub(crate) unsafe fn release(source: *mut TableSource) {
+        if source.is_null() {
+            return;
+        }
+        let vtbl = unsafe { (*source).vtbl };
+        if vtbl.is_null() {
+            return;
+        }
+        if let Some(release) = unsafe { (*vtbl).release } {
+            unsafe { release(source as *mut c_void) };
+        }
+    }
+}
+
 impl HostDisplay {
     /// The table the host offers, asking for v1 and then each draft before it in turn. `get_extension` is the host's own (CLAP: `clap_host.get_extension`, called with the host's
     /// pointer): it returns the host's table for an id, or null.
@@ -249,6 +317,48 @@ impl HostDisplay {
         Some(HostDisplay {
             table: table as *const Table,
         })
+    }
+
+    /// **DRAFT (alpha).** The table a VST3 host offers, asked of the host context (the `FUnknown` the plugin was given at `initialize`, or its editor's frame): one
+    /// `queryInterface` for [`vst3::IID`], then `getTable`. The [`vst3::Hold`] is the reference that keeps the host's block alive; keep it as long as the table is used.
+    /// `None`, with nothing held, for no context, no such interface, no table, or a table short of what every host of this draft has. Main thread.
+    ///
+    /// # Safety
+    /// `context` must be null or a live `FUnknown*` of the host (a C++ object with the VST3 vtable layout).
+    pub unsafe fn find_vst3(context: *mut c_void) -> Option<(Self, vst3::Hold)> {
+        if context.is_null() {
+            return None;
+        }
+        let vtbl = unsafe { (*(context as *mut vst3::Unknown)).vtbl };
+        if vtbl.is_null() {
+            return None;
+        }
+        let query = unsafe { (*vtbl).query_interface }?;
+        let mut obj: *mut c_void = core::ptr::null_mut();
+        let iid = vst3::IID;
+        if unsafe { query(context, iid.as_ptr() as *const c_void, &mut obj) } != 0 || obj.is_null() {
+            return None;
+        }
+        // a successful queryInterface has added a reference
+        let source = obj as *mut vst3::TableSource;
+        let table = unsafe {
+            let v = (*source).vtbl;
+            if v.is_null() {
+                core::ptr::null()
+            } else {
+                match (*v).get_table {
+                    Some(get) => get(obj),
+                    None => core::ptr::null(),
+                }
+            }
+        };
+        match unsafe { Self::from_table(table) } {
+            Some(found) => Some((found, vst3::Hold { source })),
+            None => {
+                unsafe { vst3::release(source) };
+                None
+            }
+        }
     }
 
     fn table(&self) -> &Table {

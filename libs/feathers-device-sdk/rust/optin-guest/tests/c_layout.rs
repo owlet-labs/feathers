@@ -164,3 +164,52 @@ fn a_c_compiler_lays_the_structs_out_as_rust_does() {
         assert_eq!(rust.get(k), Some(v), "{k}");
     }
 }
+
+
+#[test]
+#[cfg_attr(
+    target_env = "msvc",
+    ignore = "the compiler is driven with gcc-style flags"
+)]
+fn a_c_compiler_lays_the_vst3_vtables_out_as_rust_does() {
+    use optin_guest::vst3::{TableSource, TableSourceVtbl, Unknown, UnknownVtbl};
+    let include = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../include");
+    let src = "#include <stddef.h>\n#include <stdio.h>\n#include \"guest/param_mod_display_vst3.h\"\nint main(void) {\n\
+printf(\"unknown_vtbl %zu\\n\", sizeof(optin_vst3_unknown_vtbl));\n\
+printf(\"unknown %zu\\n\", sizeof(optin_vst3_unknown));\n\
+printf(\"source_vtbl %zu\\n\", sizeof(optin_vst3_table_source_vtbl));\n\
+printf(\"source %zu\\n\", sizeof(optin_vst3_table_source));\n\
+printf(\"get_table %zu\\n\", offsetof(optin_vst3_table_source_vtbl, get_table));\n\
+printf(\"release %zu\\n\", offsetof(optin_vst3_unknown_vtbl, release));\n\
+return 0;\n}\n";
+    let dir = std::env::temp_dir().join(format!("optin_guest_vst3_layout_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let c = dir.join("layout.c");
+    let exe = dir.join(if cfg!(windows) { "layout.exe" } else { "layout" });
+    std::fs::write(&c, src).unwrap();
+    let cc = compiler();
+    let built = Command::new(&cc)
+        .arg("-std=c99")
+        .arg("-I")
+        .arg(&include)
+        .arg(&c)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .expect("run the C compiler");
+    assert!(built.status.success(), "{cc} failed: {}", String::from_utf8_lossy(&built.stderr));
+    let out = Command::new(&exe).output().expect("run the layout program");
+    assert!(out.status.success());
+    let mut c_says: HashMap<String, usize> = HashMap::new();
+    for line in String::from_utf8(out.stdout).unwrap().lines() {
+        let (k, v) = line.rsplit_once(' ').unwrap();
+        c_says.insert(k.to_string(), v.parse().unwrap());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(c_says["unknown_vtbl"], size_of::<UnknownVtbl>());
+    assert_eq!(c_says["unknown"], size_of::<Unknown>());
+    assert_eq!(c_says["source_vtbl"], size_of::<TableSourceVtbl>());
+    assert_eq!(c_says["source"], size_of::<TableSource>());
+    assert_eq!(c_says["get_table"], offset_of!(TableSourceVtbl, get_table));
+    assert_eq!(c_says["release"], offset_of!(UnknownVtbl, release));
+}

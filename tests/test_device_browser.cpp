@@ -20,6 +20,7 @@
  */
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <random>
 #include "doctest.h"
 
 #include "plugin/device_registry.h"
@@ -433,7 +434,7 @@ hosting::PluginInfo effectNamed(const char* id, const char* name, const char* ve
 
 /// A DIRECTORY OF ITS OWN: a scratch search path holding one file the canned scanner "reads", and a cache that is the test's, never the user's.
 struct ScratchDirectory {
-	std::filesystem::path root = std::filesystem::temp_directory_path() / ("feathers-offer-" + std::to_string(reinterpret_cast<uintptr_t>(this)));
+	std::filesystem::path root = std::filesystem::temp_directory_path() / ("feathers-offer-" + std::to_string(reinterpret_cast<uintptr_t>(this)) + "-" + std::to_string(std::random_device {}()));
 	std::unique_ptr<hosting::PluginDirectory> directory;
 	CannedScanner* scanner = nullptr;
 	ScratchDirectory() {

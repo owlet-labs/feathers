@@ -19,6 +19,7 @@
 
 #include "hosting/mpsc_ring.h"
 #include "hosting/vst3_module.h"
+#include "hosting/vst3_optin.h"
 
 #include "public.sdk/source/common/memorystream.h"
 #include "public.sdk/source/vst/hosting/connectionproxy.h"
@@ -348,6 +349,8 @@ class PlugFrame final : public IPlugFrame
 public:
 	explicit PlugFrame(Vst3Guest::Impl* owner) : impl_(owner) {}
 	void detach() { impl_ = nullptr; }
+	/// THE EDITOR'S FRAME ANSWERS THE OPT-IN TABLE TOO (some controllers never keep the host context).
+	void offer(IPtr<OptInTable> table) { optin_ = std::move(table); }
 	tresult PLUGIN_API resizeView(IPlugView* view, ViewRect* newSize) override;
 #if defined(FEATHERS_VST3_RUN_LOOP)
 	tresult PLUGIN_API registerEventHandler(Linux::IEventHandler* handler, Linux::FileDescriptor fd) override;
@@ -363,6 +366,11 @@ public:
 	tresult PLUGIN_API queryInterface(const TUID iid, void** obj) override {
 		QUERY_INTERFACE(iid, obj, FUnknown::iid, IPlugFrame)
 		QUERY_INTERFACE(iid, obj, IPlugFrame::iid, IPlugFrame)
+		if (optin_ != nullptr && obj != nullptr && std::memcmp(iid, kOptInTableIid, 16) == 0) {
+			optin_->addRef();
+			*obj = static_cast<IOptInTable*>(optin_.get());
+			return kResultOk;
+		}
 #if defined(FEATHERS_VST3_RUN_LOOP)
 		QUERY_INTERFACE(iid, obj, Linux::IRunLoop::iid, Linux::IRunLoop)
 #endif
@@ -393,12 +401,14 @@ private:
 #endif
 	Vst3Guest::Impl* impl_;
 	std::atomic<int> refs_ {1};
+	IPtr<OptInTable> optin_;
 	bool resizing_ = false;
 };
 
 struct Vst3Guest::Impl {
 	std::shared_ptr<Vst3Library> module;
-	IPtr<HostApplication> host;
+	IPtr<FeathersHostContext> host;
+	IPtr<OptInTable> optin; // the param-mod-display offer (null when the roads do not make one)
 	IPtr<IComponent> component;
 	IPtr<IAudioProcessor> processor;
 	IPtr<IEditController> controller;
@@ -607,6 +617,12 @@ void Vst3Guest::Impl::teardown() {
 	if (controller) {
 		controller->setComponentHandler(nullptr);
 	}
+	if (host != nullptr) {
+		host->detach(); // the context may live on in the plugin: it hands out no table from here
+	}
+	if (optin != nullptr) {
+		optin->kill(); // a table a plugin kept answers nothing from here, and none of its calls is inside
+	}
 	shared->close(); // the handler may live on in the plugin: from here its calls do nothing, and none is inside
 	if (componentProxy && controllerProxy) {
 		componentProxy->disconnect(U::cast<IConnectionPoint>(controller));
@@ -622,6 +638,7 @@ void Vst3Guest::Impl::teardown() {
 			b->terminate();
 		}
 	}
+	optin.reset();
 	controller.reset();
 	processor.reset();
 	component.reset();
@@ -667,7 +684,8 @@ OpenResult openVst3Plugin(const std::string& path, const std::string& classId, c
 	d.path = path;
 	d.name = pick->name;
 	d.instrumentClass = hasToken(pick->subCategories, "Instrument") && !hasToken(pick->subCategories, "Fx");
-	d.host = owned(new HostApplication());
+	d.optin = owned(OptInTable::make(roads)); // (owned(nullptr) is a null pointer)
+	d.host = owned(new FeathersHostContext(d.optin));
 	if (auto f3 = U::cast<IPluginFactory3>(factory)) {
 		f3->setHostContext(d.host.get());
 	}
@@ -1006,6 +1024,7 @@ bool Vst3Guest::guiOpen(uint64_t parent, double scale, uint32_t* width, uint32_t
 		return false;
 	}
 	IPtr<PlugFrame> frame = owned(new PlugFrame(&d));
+	frame->offer(d.optin);
 	if (auto s = U::cast<IPlugViewContentScaleSupport>(v)) {
 		s->setContentScaleFactor(static_cast<float>(scale)); // before it is attached: it sizes itself once
 	}
@@ -1139,7 +1158,9 @@ bool Vst3Guest::Impl::runBlock(float* left, float* right, int frames, int chunkS
 	for (size_t i = 0; i < pendingCount; ++i) {
 		const uint32_t pid = pending[i].first;
 		const double to = std::clamp(pending[i].second, 0.0, 1.0);
-		if (mirror.push(Edit {Edit::Perform, pid, to}) && !mirrorAsked.exchange(true) && roads.requestMainThread != nullptr) {
+		// A PARAMETER THE PLUGIN DRAWS FROM THE RECORD'S BASE is not written to its controller with the modulated value: its editor draws the base, and a hand's performEdit becomes the base.
+		const bool drawnFromBase = optin != nullptr && optin->drawsFromBase(pid);
+		if (!drawnFromBase && mirror.push(Edit {Edit::Perform, pid, to}) && !mirrorAsked.exchange(true) && roads.requestMainThread != nullptr) {
 			roads.requestMainThread(roads.ctx);
 		}
 		// THE LAST VALUE THE PROCESSOR WAS GIVEN for this id, so a change can be a ramp of points across the block instead of one step at its start

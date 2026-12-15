@@ -2792,6 +2792,7 @@ if(TARGET feathers-vst3-guest)
 			set_target_properties(${target} PROPERTIES SUFFIX ".so")
 		endif()
 		target_link_libraries(${target} PRIVATE base-sdk-vst3)
+		target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR}/libs/feathers-device-sdk/include)
 		if(APPLE)
 			# the SDK's macOS module entry (macmain.cpp) and its string and uuid helpers are CoreFoundation's: a bundle that links the SDK links the framework
 			find_library(_probe_corefoundation CoreFoundation REQUIRED)

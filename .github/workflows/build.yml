@@ -47,7 +47,7 @@ env:
 jobs:
   build:
     name: ${{ matrix.leg }}
-    runs-on: ${{ fromJSON('{"linux-x86_64":"ubuntu-24.04","windows-x86_64":"windows-latest","macos-universal2":"macos-latest"}')[matrix.leg] }}
+    runs-on: ${{ fromJSON('{"linux-x86_64":"ubuntu-22.04","windows-x86_64":"windows-latest","macos-universal2":"macos-latest"}')[matrix.leg] }}
     # Windows is bounded so a hang costs at most this. 150 and not 90: its COLD build MEASURED 1 h 48 min (run
     # 42565871384, 804 of 815 compiles missed ccache), and tests took 22 min; a warm cache should allow less.
     timeout-minutes: ${{ matrix.leg == 'windows-x86_64' && 150 || 360 }}
@@ -96,6 +96,24 @@ jobs:
           # needs no secret. Fork PRs work again; they could not while a secret was required, because
           # forks do not receive them.
           submodules: recursive
+
+      # THE LINUX LEG BUILDS ON UBUNTU 22.04 (glibc 2.35), not 24.04 (2.39): a plugin links against the glibc of the machine that built it, and the v0.4.1 plugins,
+      # built on 24.04, needed GLIBC_2.38 and did not load on Ubuntu 22.04 or Debian 12. 22.04 is also the base of docker/Dockerfile, so CI builds with the compiler and
+      # the library the code is developed on. Its own g++ is 11, so g++-14 comes from the toolchain PPA the dev image uses (scripts/env.sh selects the same).
+      # The floor is checked after the build (the step "Check the glibc floor"): it is what must not move without being decided.
+      - name: Install the g++-14 toolchain
+        if: runner.os == 'Linux'
+        run: |
+          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          sudo apt-get update
+          sudo apt-get install -y gcc-14 g++-14
+          echo "CC=gcc-14" >> "$GITHUB_ENV"
+          echo "CXX=g++-14" >> "$GITHUB_ENV"
+          g++-14 --version | head -1
+          ldd --version | head -1
+          # the project's CMake floor is 3.24; the runner image carries a newer one, and this says so if that ever changes
+          cmake --version | head -1
+          cmake --version | awk 'NR==1 { split($3, v, "."); if (v[1] < 3 || (v[1] == 3 && v[2] < 24)) { print "cmake older than 3.24"; exit 1 } }'
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -198,6 +216,18 @@ jobs:
       # The golden-character capture used to be the third, and was the reason this flag was called
       # `golden`. It is gone: it was dropped with the firmware submodule, and the six fixed-point
       # operations it half-covered are pinned directly by test_fixedpoint instead.
+      # THE FLOOR: the oldest glibc the Linux plugins load on. Reads the dynamic symbol table of every ELF file the artefact will carry (objdump -T, so no old
+      # system is needed) and fails if one asks for a GLIBC_ version above the floor. Raising the floor is a decision about who can load the release: change it here,
+      # and say so in the README's Linux install section.
+      - name: Check the glibc floor
+        if: runner.os == 'Linux'
+        run: |
+          scripts/check-glibc-floor.sh "$GLIBC_FLOOR" \
+            build/feathers.clap build/feathers-chain.clap build/feathers.vst3 build/feathers-chain.vst3 \
+            build/feathers-standalone build/examples/guest_demo.clap build/examples/guest_demo_bare.clap
+        env:
+          GLIBC_FLOOR: "2.35"
+
       - name: Test
         shell: bash
         run: |

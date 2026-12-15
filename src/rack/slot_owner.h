@@ -129,6 +129,10 @@ public:
 	/// did not change.
 	[[nodiscard]] std::string labelOf(DeviceInstanceId device, size_t control) const;
 
+	/// **THE NAME A DEVICE'S OWN CAPTION GIVES ONE OF ITS CONTROLS** (a hosted plugin's parameter, on the control that stands for it), the same text the card shows for it; empty where the device gave none.
+	/// The route list names a target by it, so a route to a bound plugin control reads as the plugin's parameter and not as the bank's "Plugin A04".
+	[[nodiscard]] std::string captionedName(DeviceInstanceId device, size_t control) const;
+
 	/// **DOES THIS TARGET NAME A CONTROL THE RECORD HOLDS, AND WHAT IS IT SET TO.** The path's one id must be
 	/// a device the record holds whose tag matches the target's (ids are patch-scoped, so after a load the
 	/// same id may be a different device), and the key must be one of its controls. `*value` is the

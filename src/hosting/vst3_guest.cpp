@@ -210,7 +210,7 @@ private:
 };
 
 struct Edit {
-	enum Kind : uint8_t { Begin, Perform, End } kind = Perform;
+	enum Kind : uint8_t { Begin, Perform, End, Output } kind = Perform; // Output: a value the PROCESSOR wrote to its output queue (the controller is told it)
 	uint32_t id = 0;
 	double value = 0.0;
 };
@@ -438,6 +438,18 @@ struct Vst3Guest::Impl {
 	void drainMirror() {
 		mirrorAsked.store(false);
 		for (Edit e; mirror.pop(e);) {
+			if (e.kind == Edit::Output) {
+				// WHAT THE PROCESSOR TOLD THE HOST A PARAMETER NOW IS (its state at a load, its own automation) is the host's to hand to the controller, as the contract has it: a controller never given a value has no other way to know it.
+				// A control's value that this moved asks for a rescan of the values (a read-only output, a meter, does not).
+				const double was = controller->getParamNormalized(e.id);
+				controller->setParamNormalized(e.id, e.value);
+				if (std::abs(was - e.value) > 1e-9) {
+					if (const auto at = indexOfId.find(e.id); at != indexOfId.end() && !declared[static_cast<size_t>(at->second)].readOnly) {
+						rescanValues.store(true);
+					}
+				}
+				continue;
+			}
 			controller->setParamNormalized(e.id, e.value);
 		}
 	}
@@ -1275,7 +1287,11 @@ bool Vst3Guest::Impl::runBlock(float* left, float* right, int frames, int chunkS
 	for (size_t q = 0; q < outChanges.size(); ++q) {
 		const FixedQueue& qu = outChanges.at(q);
 		if (qu.count > 0) {
-			addEvent(GuestEvent::Kind::Value, qu.id, qu.points[static_cast<size_t>(qu.count - 1)].second);
+			const double last = qu.points[static_cast<size_t>(qu.count - 1)].second;
+			if (mirror.push(Edit {Edit::Output, qu.id, last}) && !mirrorAsked.exchange(true) && roads.requestMainThread != nullptr) {
+				roads.requestMainThread(roads.ctx);
+			}
+			addEvent(GuestEvent::Kind::Value, qu.id, last);
 		}
 	}
 	if (res != kResultOk && res != kResultTrue) {

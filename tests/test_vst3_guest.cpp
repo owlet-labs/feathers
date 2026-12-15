@@ -277,6 +277,32 @@ TEST_CASE("what the plugin writes to its output queue comes back as a value even
 	CHECK(g->takeEvents(ev, Vst3Guest::kMaxGuestEvents) == 0); // taken once
 }
 
+TEST_CASE("a value the processor writes to its output queue reaches its controller, and asks for a rescan of the values; a read-only output does not") {
+	auto g = open();
+	REQUIRE(g->activate(48000.0, 256));
+	const auto announce = hookAt<void (*)(double)>(FEATHERS_VST3_PROBE_PATH, "vst3_probe_announce_gain");
+	REQUIRE(announce != nullptr);
+	Block b;
+	bool values = false;
+	REQUIRE(b.run(*g)); // the meter is written every block, and it is read-only: no rescan for it
+	REQUIRE(b.run(*g));
+	CHECK_FALSE(g->paramsRescanPending(&values));
+	double v = 0.0;
+	REQUIRE(g->paramValue(kGain, &v));
+	CHECK(v == doctest::Approx(0.5).epsilon(1e-12)); // the controller's own default: nothing said otherwise yet
+	announce(0.9);
+	REQUIRE(b.run(*g));
+	REQUIRE(g->paramValue(kGain, &v));
+	CHECK(v == doctest::Approx(0.9).epsilon(1e-12)); // the controller was told
+	CHECK(g->paramsRescanPending(&values));
+	CHECK(values); // and the host is told it moved
+	g->paramsRescanHandled();
+	announce(0.9); // the same value again moves nothing
+	REQUIRE(b.run(*g));
+	REQUIRE(g->paramValue(kGain, &v));
+	CHECK_FALSE(g->paramsRescanPending(&values));
+}
+
 TEST_CASE("the controller's own value is set beside the processor's: the host keeps them together") {
 	auto g = open();
 	REQUIRE(g->setControllerValue(kGain, 0.75));

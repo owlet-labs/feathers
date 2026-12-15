@@ -446,7 +446,10 @@ std::string ParamBridge::destinationName(backplane::Destination destination) con
 	if (deviceDesc == nullptr || destination.index >= deviceDesc->params.size()) {
 		return "Route"; // an id nothing holds names nothing
 	}
-	std::string name = deviceDesc->params[destination.index].name;
+	std::string name = slots_.captionedName(destination.device, destination.index);
+	if (name.empty()) {
+		name = deviceDesc->params[destination.index].name; // a control its device gave no caption keeps the descriptor's name
+	}
 	size_t position = kNoPosition;
 	if (const size_t rack = rackSlotOf(destination.device); rack != kNoPosition) {
 		position = rack;

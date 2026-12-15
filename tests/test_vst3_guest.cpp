@@ -22,6 +22,7 @@
 #include "hosting/plugin_directory.h"
 #include "hosting/vst3_guest.h"
 #include "hosting/vst3_module.h"
+#include "hosting/vst3_optin.h"
 #include "hosting/vst3_scanner.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 
@@ -34,6 +35,9 @@
 #include <fstream>
 #include <new>
 #include <string>
+#include <mutex>
+#include <map>
+#include <array>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -1610,4 +1614,376 @@ TEST_CASE("a real VST3 instrument takes notes, sounds, releases, and keeps its s
 	std::vector<uint8_t> again;
 	REQUIRE(h->saveState(again));
 	CHECK(again.size() > 16);
+}
+
+
+// ================================================================================================================================================================================================
+// THE OPT-IN TABLE OVER VST3 (param-mod-display, DRAFT / ALPHA): the host context given to the component and the controller, and the editor's frame, answer one more interface by its raw id; the table is the host's
+// v1 table. The fixture asks the way a plugin would and calls through the table; each answer is compared with what the host's fake device published.
+// ================================================================================================================================================================================================
+namespace {
+struct OptInReport {
+	int32_t asked[3], found[3], wrongFound[3];
+	uint32_t tableSize[3];
+};
+constexpr int kComponent = 0, kController = 1, kFrameAsked = 2;
+OptInReport optinReport() {
+	OptInReport r {};
+	hookAt<void (*)(OptInReport*)>(FEATHERS_VST3_PROBE_PATH, "vst3_probe_optin_report")(&r);
+	return r;
+}
+void optinReset() { hookAt<void (*)()>(FEATHERS_VST3_PROBE_PATH, "vst3_probe_optin_reset")(); }
+
+/// THE HOST'S DEVICE, FAKED: what it published (a record per id, the colours, the generation), and what the plugin's calls did to it.
+struct Published : Loop { // (the editor roads of Loop, with the display roads of a fake device on top)
+	static Published* of(void* c) { return static_cast<Published*>(static_cast<Loop*>(c)); }
+	std::atomic<uint64_t> generation {5};
+	std::map<uint32_t, optin_param_mod_display> records;
+	optin_param_mod_display_colors colors {};
+	std::atomic<bool> assigning {false};
+	std::atomic<int> gets {0};
+	std::mutex mutex;
+	std::vector<uint32_t> clicks, draws;
+	std::vector<std::tuple<uint32_t, uint32_t, double>> drags;
+	Published() {
+		optin_param_mod_display gain {};
+		gain.size = sizeof(gain);
+		gain.flags = OPTIN_PARAM_MOD_DISPLAY_MAPPED | OPTIN_PARAM_MOD_DISPLAY_MODULATED;
+		gain.reach_lo = -0.25;
+		gain.reach_hi = 0.5;
+		gain.reach_lo_norm = -0.25;
+		gain.reach_hi_norm = 0.5;
+		gain.host_control = -1;
+		gain.value_flags = OPTIN_PARAM_MOD_DISPLAY_HAS_BASE | OPTIN_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET;
+		gain.base = 0.625;
+		gain.live_offset = 0.125;
+		records[kGain] = gain;
+		optin_param_mod_display mode {};
+		mode.size = sizeof(mode);
+		mode.flags = OPTIN_PARAM_MOD_DISPLAY_ASSIGNING | OPTIN_PARAM_MOD_DISPLAY_ASSIGNABLE;
+		mode.host_control = -1;
+		records[kMode] = mode;
+		colors.size = sizeof(colors);
+		colors.mapped = {1, 2, 3, 0};
+		colors.modulated = {4, 5, 6, 0};
+		colors.armed = {7, 8, 9, 0};
+		colors.left = {10, 11, 12, 0};
+		colors.right = {13, 14, 15, 0};
+	}
+	HostRoads roads(bool full = true) {
+		HostRoads r = Loop::roads();
+		if (!full) {
+			return r;
+		}
+		r.modDisplayGeneration = [](void* c) -> uint64_t { return of(c)->generation.load(); };
+		r.modDisplayGet = [](void* c, uint32_t id, optin_param_mod_display* out) { return of(c)->fill(id, out); };
+		r.modDisplayGetMany = [](void* c, const uint32_t* ids, size_t n, optin_param_mod_display* out) {
+			for (size_t i = 0; i < n; ++i) {
+				of(c)->fill(ids[i], &out[i]);
+			}
+			return true;
+		};
+		r.modDisplayColors = [](void* c, optin_param_mod_display_colors* out) {
+			*out = of(c)->colors;
+			return true;
+		};
+		r.modDisplayAssignClick = [](void* c, uint32_t id) {
+			auto* p = of(c);
+			if (!p->assigning.load()) {
+				return false;
+			}
+			const std::lock_guard<std::mutex> lock(p->mutex);
+			p->clicks.push_back(id);
+			return true;
+		};
+		r.modDisplayAssignDrag = [](void* c, uint32_t id, uint32_t phase, double travel) {
+			auto* p = of(c);
+			if (!p->assigning.load()) {
+				return false;
+			}
+			const std::lock_guard<std::mutex> lock(p->mutex);
+			p->drags.emplace_back(id, phase, travel);
+			return true;
+		};
+		r.modDisplayDrawsFromBase = [](void* c, uint32_t id) {
+			auto* p = of(c);
+			const std::lock_guard<std::mutex> lock(p->mutex);
+			p->draws.push_back(id);
+		};
+		return r;
+	}
+	bool fill(uint32_t id, optin_param_mod_display* out) {
+		++gets;
+		const auto it = records.find(id);
+		optin_param_mod_display full {};
+		if (it != records.end()) {
+			full = it->second;
+		} else {
+			full.host_control = -1; // a parameter the host does not drive: flags 0
+		}
+		full.size = sizeof(full);
+		*out = full;
+		return true;
+	}
+};
+bool sameRecord(const optin_param_mod_display& a, const optin_param_mod_display& b) {
+	return a.size == b.size && a.flags == b.flags && a.reach_lo == b.reach_lo && a.reach_hi == b.reach_hi && a.reach_lo_norm == b.reach_lo_norm && a.reach_hi_norm == b.reach_hi_norm && a.host_control == b.host_control
+	       && a.value_flags == b.value_flags && a.base == b.base && a.live_offset == b.live_offset && a.offset_left == b.offset_left && a.offset_right == b.offset_right;
+}
+using GetFn = int (*)(int, uint32_t, uint32_t, optin_param_mod_display*);
+using GetManyFn = int (*)(int, const uint32_t*, uint32_t, uint32_t, optin_param_mod_display*);
+using ColorsFn = int (*)(int, uint32_t, optin_param_mod_display_colors*);
+using GenFn = int64_t (*)(int);
+using ClickFn = int (*)(int, uint32_t);
+using DragFn = int (*)(int, uint32_t, uint32_t, double);
+template <class F>
+F optinHook(const char* name) {
+	return hookAt<F>(FEATHERS_VST3_PROBE_PATH, name);
+}
+} // namespace
+
+TEST_CASE("opt-in over VST3: the component's context, the controller's context and the editor's frame each answer the table, and an id one bit off answers nothing") {
+	optinReset();
+	Published pub;
+	auto g = openAt(FEATHERS_VST3_PROBE_PATH, pub.roads());
+	OptInReport r = optinReport();
+	for (int which : {kComponent, kController}) {
+		CHECK(r.asked[which] == 1);
+		CHECK(r.found[which] == 1);
+		CHECK(r.wrongFound[which] == 0);
+		CHECK(r.tableSize[which] == sizeof(optin_host_param_mod_display));
+	}
+	CHECK(r.asked[kFrameAsked] == 0); // no editor yet
+	uint32_t w = 0, h = 0;
+	REQUIRE(g->guiOpen(1, 1.0, &w, &h));
+	r = optinReport();
+	CHECK(r.asked[kFrameAsked] == 1);
+	CHECK(r.found[kFrameAsked] == 1);
+	CHECK(r.wrongFound[kFrameAsked] == 0);
+	CHECK(r.tableSize[kFrameAsked] == sizeof(optin_host_param_mod_display));
+	// all three are the one table: the generation read through each is the host's
+	for (int which = 0; which < 3; ++which) {
+		CHECK(optinHook<GenFn>("vst3_probe_optin_generation")(which) == 5);
+	}
+	g->guiClose();
+}
+
+TEST_CASE("opt-in over VST3: a record, many records, the colours, the generation and the clicks the plugin reads or makes through the table are what the host's device published and was told") {
+	optinReset();
+	Published pub;
+	auto g = openAt(FEATHERS_VST3_PROBE_PATH, pub.roads());
+	const auto get = optinHook<GetFn>("vst3_probe_optin_get");
+	const auto many = optinHook<GetManyFn>("vst3_probe_optin_get_many");
+	const auto colors = optinHook<ColorsFn>("vst3_probe_optin_colors");
+	const auto generation = optinHook<GenFn>("vst3_probe_optin_generation");
+	for (int which : {kComponent, kController}) {
+		optin_param_mod_display got {};
+		REQUIRE(get(which, kGain, sizeof(got), &got) == 1);
+		CHECK(sameRecord(got, pub.records[kGain]));
+		CHECK(got.base == 0.625); // the values themselves, restated
+		CHECK(got.live_offset == 0.125);
+		CHECK(got.flags == (OPTIN_PARAM_MOD_DISPLAY_MAPPED | OPTIN_PARAM_MOD_DISPLAY_MODULATED));
+		optin_param_mod_display unknown {};
+		REQUIRE(get(which, 4242, sizeof(unknown), &unknown) == 1); // a parameter the host does not drive: true, flags 0
+		CHECK(unknown.flags == 0);
+		CHECK(unknown.value_flags == 0);
+	}
+	const uint32_t ids[3] = {kGain, kMode, kMeter};
+	std::array<optin_param_mod_display, 3> three {};
+	REQUIRE(many(kComponent, ids, 3, sizeof(optin_param_mod_display), three.data()) == 1);
+	CHECK(sameRecord(three[0], pub.records[kGain]));
+	CHECK(sameRecord(three[1], pub.records[kMode]));
+	CHECK(three[2].flags == 0);
+	optin_param_mod_display_colors c {};
+	REQUIRE(colors(kComponent, sizeof(c), &c) == 1);
+	CHECK(c.armed.red == 7);
+	CHECK(c.left.green == 11);
+	CHECK(c.right.blue == 15);
+	// the generation is the host's, and moves when it moves
+	CHECK(generation(kComponent) == 5);
+	pub.generation = 9;
+	CHECK(generation(kController) == 9);
+	// the clicks and drags: not assigning, the host takes none; assigning, it takes them and is told which
+	CHECK(optinHook<ClickFn>("vst3_probe_optin_click")(kComponent, kGain) == 0);
+	pub.assigning = true;
+	CHECK(optinHook<ClickFn>("vst3_probe_optin_click")(kComponent, kGain) == 1);
+	CHECK(optinHook<DragFn>("vst3_probe_optin_drag")(kController, kMode, OPTIN_PMD_DRAG_BEGIN, 0.0) == 1);
+	CHECK(optinHook<DragFn>("vst3_probe_optin_drag")(kController, kMode, OPTIN_PMD_DRAG_MOVE, 0.375) == 1);
+	CHECK(optinHook<DragFn>("vst3_probe_optin_drag")(kController, kMode, OPTIN_PMD_DRAG_END, 0.5) == 1);
+	REQUIRE(pub.clicks.size() == 1);
+	CHECK(pub.clicks[0] == kGain);
+	REQUIRE(pub.drags.size() == 3);
+	CHECK(std::get<0>(pub.drags[1]) == kMode);
+	CHECK(std::get<1>(pub.drags[1]) == OPTIN_PMD_DRAG_MOVE);
+	CHECK(std::get<2>(pub.drags[1]) == 0.375);
+}
+
+TEST_CASE("opt-in over VST3: a plugin built against a shorter record is handed the prefix it asked for and nothing past it") {
+	optinReset();
+	Published pub;
+	auto g = openAt(FEATHERS_VST3_PROBE_PATH, pub.roads());
+	const uint32_t shortSize = static_cast<uint32_t>(offsetof(optin_param_mod_display, host_control)); // the first six fields only
+	std::array<unsigned char, sizeof(optin_param_mod_display)> bytes {};
+	bytes.fill(0xAB);
+	auto* got = reinterpret_cast<optin_param_mod_display*>(bytes.data());
+	REQUIRE(optinHook<GetFn>("vst3_probe_optin_get")(kComponent, kGain, shortSize, got) == 1);
+	CHECK(got->size == shortSize);
+	CHECK(got->flags == pub.records[kGain].flags);
+	CHECK(got->reach_hi_norm == 0.5);
+	for (size_t i = shortSize; i < bytes.size(); ++i) {
+		CHECK(bytes[i] == 0xAB); // untouched: a field past the plugin's size is absent, never garbage
+	}
+	// the host's table too is read by its size: a smaller table than the host's would simply lack the entry (the fixture's covers() check)
+	CHECK(optinReport().tableSize[kComponent] == sizeof(optin_host_param_mod_display));
+}
+
+TEST_CASE("opt-in over VST3: roads that do not make the whole offer give a plugin no table, and the plugin asks for nothing else") {
+	optinReset();
+	Published pub;
+	HostRoads partial = pub.roads();
+	partial.modDisplayColors = nullptr; // one missing: the CLAP binding's rule is the same (all of them or none)
+	auto g = openAt(FEATHERS_VST3_PROBE_PATH, partial);
+	OptInReport r = optinReport();
+	for (int which : {kComponent, kController}) {
+		CHECK(r.asked[which] == 1);
+		CHECK(r.found[which] == 0);
+		CHECK(r.tableSize[which] == 0);
+	}
+	CHECK(optinHook<GenFn>("vst3_probe_optin_generation")(kComponent) == -1);
+	g.reset();
+	optinReset();
+	auto none = openAt(FEATHERS_VST3_PROBE_PATH); // a host with no display roads at all
+	r = optinReport();
+	CHECK(r.asked[kComponent] == 1);
+	CHECK(r.found[kComponent] == 0);
+	// and the plugin keeps working as it always did
+	REQUIRE(none->activate(48000.0, 256));
+	Block b;
+	CHECK(b.run(*none));
+}
+
+TEST_CASE("opt-in over VST3: a plugin that kept the table past the instance gets 'the host has nothing to say' on any thread, and the device behind it is never called") {
+	optinReset();
+	Published pub;
+	auto g = openAt(FEATHERS_VST3_PROBE_PATH, pub.roads());
+	const auto get = optinHook<GetFn>("vst3_probe_optin_get");
+	const auto generation = optinHook<GenFn>("vst3_probe_optin_generation");
+	optin_param_mod_display got {};
+	REQUIRE(get(kComponent, kGain, sizeof(got), &got) == 1);
+	pub.generation = 11;
+	CHECK(generation(kComponent) == 11);
+	const int getsBefore = pub.gets.load();
+	pub.assigning = true;
+	g.reset(); // the instance is gone; the fixture still holds its references to the table
+	got = {};
+	CHECK(get(kComponent, kGain, sizeof(got), &got) == 0);
+	CHECK(got.flags == 0);
+	CHECK(generation(kComponent) == 11); // unchanged
+	pub.generation = 12;
+	CHECK(generation(kComponent) == 11); // the host's number is not read any more
+	CHECK(optinHook<ClickFn>("vst3_probe_optin_click")(kComponent, kGain) == 0);
+	CHECK(optinHook<DragFn>("vst3_probe_optin_drag")(kController, kGain, OPTIN_PMD_DRAG_BEGIN, 0.0) == 0);
+	const uint32_t ids[1] = {kGain};
+	std::array<optin_param_mod_display, 1> one {};
+	CHECK(optinHook<GetManyFn>("vst3_probe_optin_get_many")(kComponent, ids, 1, sizeof(optin_param_mod_display), one.data()) == 0);
+	optin_param_mod_display_colors c {};
+	CHECK(optinHook<ColorsFn>("vst3_probe_optin_colors")(kComponent, sizeof(c), &c) == 0);
+	CHECK(optinHook<GenFn>("vst3_probe_optin_generation")(kFrameAsked) == -1); // (no editor was opened: no table was ever asked of a frame)
+	std::vector<uint32_t> before;
+	{
+		const std::lock_guard<std::mutex> lock(pub.mutex);
+		before = pub.draws;
+	}
+	CHECK(optinHook<ClickFn>("vst3_probe_optin_draws_from_base")(kComponent, kGain) == 1); // a no-op: answered, not forwarded
+	CHECK(pub.draws == before);
+	CHECK(pub.gets.load() == getsBefore);
+	CHECK(pub.clicks.empty());
+	CHECK(pub.drags.empty());
+	optinReset(); // the plugin lets go of its references: the block is freed here (a leak or a double release is the sanitizer's)
+}
+
+TEST_CASE("opt-in over VST3: calls made from other threads while the instance is destroyed finish, and every call after the destructor answers nothing") {
+	optinReset();
+	Published pub;
+	auto g = openAt(FEATHERS_VST3_PROBE_PATH, pub.roads());
+	const auto get = optinHook<GetFn>("vst3_probe_optin_get");
+	const auto click = optinHook<ClickFn>("vst3_probe_optin_click");
+	pub.assigning = true;
+	std::atomic<bool> stop {false};
+	std::atomic<int> answered {0};
+	std::vector<std::thread> threads;
+	for (int t = 0; t < 4; ++t) {
+		threads.emplace_back([&] {
+			optin_param_mod_display got {};
+			while (!stop.load()) {
+				answered += get(kComponent, kGain, sizeof(got), &got) == 1 ? 1 : 0;
+				answered += click(kController, kGain) == 1 ? 1 : 0;
+			}
+		});
+	}
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (answered.load() < 200 && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::yield();
+	}
+	CHECK(answered.load() >= 200); // (bounded: a table that answers nothing must fail this case, not hang it)
+	g.reset();
+	const int gets = pub.gets.load();
+	size_t clicks = 0;
+	{
+		const std::lock_guard<std::mutex> lock(pub.mutex);
+		clicks = pub.clicks.size();
+	}
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	stop = true;
+	for (auto& t : threads) {
+		t.join();
+	}
+	CHECK(pub.gets.load() == gets); // nothing reached the device after the destructor returned
+	{
+		const std::lock_guard<std::mutex> lock(pub.mutex);
+		CHECK(pub.clicks.size() == clicks);
+	}
+	optinReset();
+}
+
+TEST_CASE("opt-in over VST3: a parameter the plugin draws from the base is not written to its controller with the modulated value; any other is, and the processor is given the value either way") {
+	optinReset();
+	Published pub;
+	auto g = openAt(FEATHERS_VST3_PROBE_PATH, pub.roads());
+	REQUIRE(g->activate(48000.0, 256));
+	Block b;
+	double held = 0.0;
+	// the usual road: the value reaches the processor and the controller
+	g->queueParamValue(kGain, 0.25);
+	REQUIRE(b.run(*g));
+	CHECK(b.worstError(0.5) < 1e-6); // Gain 0.25 is x0.5
+	REQUIRE(g->paramValue(kGain, &held));
+	CHECK(held == doctest::Approx(0.25));
+	// the plugin says it draws Gain from the base: the controller keeps what it had; the processor is given the value
+	CHECK(optinHook<ClickFn>("vst3_probe_optin_draws_from_base")(kComponent, kGain) == 1);
+	{
+		const std::lock_guard<std::mutex> lock(pub.mutex);
+		REQUIRE(pub.draws.size() == 1);
+		CHECK(pub.draws[0] == kGain);
+	}
+	g->queueParamValue(kGain, 0.75);
+	REQUIRE(b.run(*g));
+	CHECK(b.worstError(1.5) < 1e-6); // Gain 0.75 is x1.5: the processor has it
+	REQUIRE(g->paramValue(kGain, &held));
+	CHECK(held == doctest::Approx(0.25)); // the controller was not written
+	// another parameter is not affected
+	g->queueParamValue(kMode, 0.5);
+	REQUIRE(b.run(*g));
+	REQUIRE(g->paramValue(kMode, &held));
+	CHECK(held == doctest::Approx(0.5));
+}
+
+TEST_CASE("opt-in over VST3: the id the host answers is the first 16 bytes of the SHA-256 of the binding's id string, restated here from the digest and not from the header's own bytes") {
+	// sha256("com.owletrecords.opt-in.param-mod-display.v1.vst3-draft1") = 36ffdd3554211a6382e5e234abe1d7c8...
+	const uint8_t digest[16] = {0x36, 0xff, 0xdd, 0x35, 0x54, 0x21, 0x1a, 0x63, 0x82, 0xe5, 0xe2, 0x34, 0xab, 0xe1, 0xd7, 0xc8};
+	CHECK(std::string(OPTIN_VST3_PARAM_MOD_DISPLAY_ID) == "com.owletrecords.opt-in.param-mod-display.v1.vst3-draft1");
+	CHECK(std::memcmp(kOptInTableIid, digest, 16) == 0);
+	// the interface's layout is the guest header's: FUnknown's three methods, then getTable
+	static_assert(sizeof(optin_vst3_table_source_vtbl) == 4 * sizeof(void*));
+	static_assert(offsetof(optin_vst3_table_source_vtbl, get_table) == 3 * sizeof(void*));
 }

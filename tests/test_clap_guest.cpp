@@ -11179,6 +11179,41 @@ TEST_CASE("a VST3 plugin in the Plugin device: a modulated value-road parameter 
 	CHECK(fresh.bridge()->fieldAt(id, kBank0) == base0);
 }
 
+TEST_CASE("opt-in over VST3 through the Plugin device: a plugin reads, from the host's table, the record of a routed value-road parameter: mapped, modulated, its base and the modulation on it") {
+	const RestoreGuestPath restore;
+	std::string err;
+	const auto lib = hosting::Vst3Library::load(FEATHERS_VST3_PROBE_PATH, &err);
+	REQUIRE_MESSAGE(lib != nullptr, err);
+	using GetFn = int (*)(int, uint32_t, uint32_t, optin_param_mod_display*);
+	using ResetFn = void (*)();
+	reinterpret_cast<ResetFn>(lib->symbol("vst3_probe_optin_reset"))();
+	const auto get = reinterpret_cast<GetFn>(lib->symbol("vst3_probe_optin_get"));
+	REQUIRE(get != nullptr);
+	{
+		Vst3ValueRig rig; // (the fixture asked the context in initialize: the table is the device's own)
+		optin_param_mod_display before {};
+		REQUIRE(get(0, kVst3Gain, sizeof(before), &before) == 1);
+		CHECK(before.flags == 0); // nothing routes to it yet
+		rig.route(0.5f);
+		for (int i = 0; i < 8; ++i) {
+			rig.piece();
+		}
+		double held = 0.0;
+		REQUIRE(const_cast<hosting::HostedPlugin*>(fx::plugin::hostedForTest(rig.storage))->paramValue(kVst3Gain, &held));
+		optin_param_mod_display rec {};
+		REQUIRE(get(1, kVst3Gain, sizeof(rec), &rec) == 1); // through the controller's context: the same table
+		CHECK((rec.flags & OPTIN_PARAM_MOD_DISPLAY_MAPPED) != 0u);
+		CHECK((rec.flags & OPTIN_PARAM_MOD_DISPLAY_MODULATED) != 0u);
+		CHECK((rec.value_flags & OPTIN_PARAM_MOD_DISPLAY_HAS_BASE) != 0u);
+		CHECK((rec.value_flags & OPTIN_PARAM_MOD_DISPLAY_HAS_LIVE_OFFSET) != 0u);
+		CHECK(rec.base == doctest::Approx(static_cast<double>(rig.base0)).epsilon(1e-6)); // the device's base, not the modulated value the plugin holds
+		CHECK(rec.base + rec.live_offset == doctest::Approx(held).epsilon(1e-3));        // base plus the modulation on it is what the plugin was given
+		CHECK(rec.reach_hi_norm - rec.reach_lo_norm > 0.0);
+		CHECK(rec.host_control == -1);
+	}
+	reinterpret_cast<ResetFn>(lib->symbol("vst3_probe_optin_reset"))();
+}
+
 TEST_CASE("a pick of a scanned plugin makes a body that names the plugin's own format") {
 	for (const char* format : {"clap", "vst3"}) {
 		hosting::PluginInfo info;

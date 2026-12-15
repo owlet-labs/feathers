@@ -40,6 +40,8 @@
 #include <unistd.h>
 #endif
 
+#include "guest/param_mod_display_vst3.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -60,6 +62,47 @@
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
+
+// ---- THE OPT-IN TABLE, ASKED FOR THE WAY A NATIVE VST3 PLUGIN WOULD (DRAFT / ALPHA): through the guest header's own helper (optin_param_mod_display_from_vst3), on the host context given to initialize (the component's and the
+// controller's) and on the editor's frame. What comes back is the host's v1 table; the id the helper asks is the guest header's one definition.
+namespace optin_probe {
+const uint8_t kIid[16] = OPTIN_VST3_PARAM_MOD_DISPLAY_IID_BYTES; // the guest header's one definition
+struct Slot {
+	optin_pmd_vst3_ref ref {}; // the reference the guest helper took, kept while the table is used
+	std::atomic<const optin_host_param_mod_display*> table {nullptr};
+	std::atomic<int> asked {0}, found {0}, wrongFound {0};
+};
+Slot gSlot[3]; // 0 the component's context, 1 the controller's context, 2 the editor's frame
+void drop(int which) {
+	Slot& s = gSlot[which];
+	s.table.store(nullptr);
+	optin_pmd_vst3_release(&s.ref);
+}
+void ask(int which, FUnknown* from) {
+	Slot& s = gSlot[which];
+	++s.asked;
+	if (from == nullptr) {
+		return;
+	}
+	// an id one bit off: nothing answers it (asked through the plain-C view of FUnknown, as the guest helper does)
+	uint8_t wrong[16];
+	std::copy(kIid, kIid + 16, wrong);
+	wrong[15] = static_cast<uint8_t>(wrong[15] ^ 1);
+	void* w = nullptr;
+	auto* unknown = reinterpret_cast<optin_vst3_unknown*>(from);
+	if (unknown->vtbl->query_interface(from, wrong, &w) == 0 && w != nullptr) {
+		++s.wrongFound;
+		static_cast<FUnknown*>(w)->release();
+	}
+	drop(which);
+	if (const optin_host_param_mod_display* t = optin_param_mod_display_from_vst3(from, &s.ref)) {
+		++s.found;
+		s.table.store(t);
+	}
+}
+const optin_host_param_mod_display* table(int which) { return which >= 0 && which < 3 ? gSlot[which].table.load() : nullptr; }
+bool covers(const optin_host_param_mod_display* t, size_t offset) { return t != nullptr && offset + sizeof(void*) <= t->size; }
+} // namespace optin_probe
 
 class ProbeEdits; // what the hooks reach: a controller (or the single component) that can call its handler
 namespace {
@@ -218,6 +261,7 @@ public:
 	tresult PLUGIN_API initialize(FUnknown* context) SMTG_OVERRIDE {
 		const tresult r = AudioEffect::initialize(context);
 		if (r == kResultOk) {
+			optin_probe::ask(0, context);
 			addAudioInput(STR16("In"), PROBE_MAIN_ARRANGEMENT);
 			addAudioOutput(STR16("Out"), PROBE_MAIN_ARRANGEMENT);
 		}
@@ -327,6 +371,7 @@ public:
 	tresult PLUGIN_API setFrame(IPlugFrame* frame) SMTG_OVERRIDE {
 		frame_ = frame;
 		if (frame != nullptr) {
+			optin_probe::ask(2, frame);
 			++gView.frameSet;
 		} else {
 			++gView.frameCleared;
@@ -471,6 +516,7 @@ public:
 	tresult PLUGIN_API initialize(FUnknown* context) SMTG_OVERRIDE {
 		const tresult r = EditController::initialize(context);
 		if (r == kResultOk) {
+			optin_probe::ask(1, context);
 			addProbeParameters(parameters, false);
 			gEdits = this;
 		}
@@ -540,6 +586,8 @@ public:
 	tresult PLUGIN_API initialize(FUnknown* context) SMTG_OVERRIDE {
 		const tresult r = SingleComponentEffect::initialize(context);
 		if (r == kResultOk) {
+			optin_probe::ask(0, context);
+			optin_probe::ask(1, context);
 			addAudioInput(STR16("In"), PROBE_MAIN_ARRANGEMENT);
 			addAudioOutput(STR16("Out"), PROBE_MAIN_ARRANGEMENT);
 			addProbeParameters(parameters, false);
@@ -577,6 +625,83 @@ private:
 };
 
 #endif
+
+// THE OPT-IN HOOKS: what the plugin got from the host, and the calls it makes through the table (the test compares each answer with what the host published).
+struct ProbeOptInReport {
+	int32_t asked[3], found[3], wrongFound[3];
+	uint32_t tableSize[3];
+};
+PROBE_EXPORT void vst3_probe_optin_report(ProbeOptInReport* out) {
+	for (int i = 0; i < 3; ++i) {
+		out->asked[i] = optin_probe::gSlot[i].asked.load();
+		out->found[i] = optin_probe::gSlot[i].found.load();
+		out->wrongFound[i] = optin_probe::gSlot[i].wrongFound.load();
+		const optin_host_param_mod_display* t = optin_probe::table(i);
+		out->tableSize[i] = t != nullptr ? t->size : 0;
+	}
+}
+PROBE_EXPORT void vst3_probe_optin_reset() {
+	for (int i = 0; i < 3; ++i) {
+		optin_probe::drop(i);
+		optin_probe::gSlot[i].asked = 0;
+		optin_probe::gSlot[i].found = 0;
+		optin_probe::gSlot[i].wrongFound = 0;
+	}
+}
+PROBE_EXPORT void vst3_probe_optin_drop(int which) { optin_probe::drop(which); } // the plugin lets go of its reference
+// -1: no table, or the entry is outside what the host's `size` covers (a plugin calls an entry only within it)
+PROBE_EXPORT int64_t vst3_probe_optin_generation(int which) {
+	const auto* t = optin_probe::table(which);
+	return optin_probe::covers(t, offsetof(optin_host_param_mod_display, generation)) && t->generation != nullptr ? static_cast<int64_t>(t->generation(t->ctx)) : -1;
+}
+PROBE_EXPORT int vst3_probe_optin_get(int which, uint32_t id, uint32_t askedSize, optin_param_mod_display* out) {
+	const auto* t = optin_probe::table(which);
+	if (!optin_probe::covers(t, offsetof(optin_host_param_mod_display, get)) || t->get == nullptr) {
+		return -1;
+	}
+	out->size = askedSize;
+	return t->get(t->ctx, id, out) ? 1 : 0;
+}
+PROBE_EXPORT int vst3_probe_optin_get_many(int which, const uint32_t* ids, uint32_t n, uint32_t askedSize, optin_param_mod_display* out) {
+	const auto* t = optin_probe::table(which);
+	if (!optin_probe::covers(t, offsetof(optin_host_param_mod_display, get_many)) || t->get_many == nullptr) {
+		return -1;
+	}
+	for (uint32_t i = 0; i < n; ++i) {
+		out[i].size = askedSize;
+	}
+	return t->get_many(t->ctx, ids, n, out) ? 1 : 0;
+}
+PROBE_EXPORT int vst3_probe_optin_colors(int which, uint32_t askedSize, optin_param_mod_display_colors* out) {
+	const auto* t = optin_probe::table(which);
+	if (!optin_probe::covers(t, offsetof(optin_host_param_mod_display, get_colors)) || t->get_colors == nullptr) {
+		return -1;
+	}
+	out->size = askedSize;
+	return t->get_colors(t->ctx, out) ? 1 : 0;
+}
+PROBE_EXPORT int vst3_probe_optin_click(int which, uint32_t id) {
+	const auto* t = optin_probe::table(which);
+	if (!optin_probe::covers(t, offsetof(optin_host_param_mod_display, assign_click)) || t->assign_click == nullptr) {
+		return -1;
+	}
+	return t->assign_click(t->ctx, id) ? 1 : 0;
+}
+PROBE_EXPORT int vst3_probe_optin_drag(int which, uint32_t id, uint32_t phase, double travel) {
+	const auto* t = optin_probe::table(which);
+	if (!optin_probe::covers(t, offsetof(optin_host_param_mod_display, assign_drag)) || t->assign_drag == nullptr) {
+		return -1;
+	}
+	return t->assign_drag(t->ctx, id, phase, travel) ? 1 : 0;
+}
+PROBE_EXPORT int vst3_probe_optin_draws_from_base(int which, uint32_t id) {
+	const auto* t = optin_probe::table(which);
+	if (!optin_probe::covers(t, offsetof(optin_host_param_mod_display, draws_from_base)) || t->draws_from_base == nullptr) {
+		return -1;
+	}
+	t->draws_from_base(t->ctx, id);
+	return 1;
+}
 
 // the hooks the test finds by name: what the plugin's own editor does to its host
 PROBE_EXPORT bool vst3_probe_edit(unsigned id, double v) {

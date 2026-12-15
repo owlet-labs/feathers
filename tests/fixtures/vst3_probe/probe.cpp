@@ -104,6 +104,9 @@ const optin_host_param_mod_display* table(int which) { return which >= 0 && whic
 bool covers(const optin_host_param_mod_display* t, size_t offset) { return t != nullptr && offset + sizeof(void*) <= t->size; }
 } // namespace optin_probe
 
+// A VALUE THE PROCESSOR TELLS THE HOST ITS GAIN NOW IS (what a plugin whose controller learns its values only from the processor does): written to the output queue by the next block, once. Negative: none.
+std::atomic<double> gAnnounceGain {-1.0};
+
 class ProbeEdits; // what the hooks reach: a controller (or the single component) that can call its handler
 namespace {
 enum : ParamID { kGain = 10, kMode = 11, kMeter = 12, kBypass = 13, kProgram = 14, kBar = 15, kTempo = 16, kPoints = 17, kSecond = 18, kSecondAt = 19 };
@@ -194,6 +197,11 @@ struct Core {
 			}
 			if (IParamValueQueue* q = data.outputParameterChanges->addParameterData(kSecondAt, idx)) {
 				q->addPoint(0, secondAt / 1024.0, idx);
+			}
+			if (const double said = gAnnounceGain.exchange(-1.0); said >= 0.0) {
+				if (IParamValueQueue* q = data.outputParameterChanges->addParameterData(kGain, idx)) {
+					q->addPoint(0, said, idx);
+				}
 			}
 			points = 0; // a block without a Gain change reports none
 		}
@@ -640,6 +648,7 @@ PROBE_EXPORT void vst3_probe_optin_report(ProbeOptInReport* out) {
 		out->tableSize[i] = t != nullptr ? t->size : 0;
 	}
 }
+PROBE_EXPORT void vst3_probe_announce_gain(double v) { gAnnounceGain.store(v); }
 PROBE_EXPORT void vst3_probe_optin_reset() {
 	for (int i = 0; i < 3; ++i) {
 		optin_probe::drop(i);

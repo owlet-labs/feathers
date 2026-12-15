@@ -5779,6 +5779,25 @@ TEST_CASE("a touch on a bound bank control gives it a host slot named for the pl
 	CHECK(rig.owner().pool().target(status.slot).tag == std::string(fx::plugin::kTraits.tag));
 }
 
+TEST_CASE("a route's destination names a bound plugin control by the plugin's own parameter name, the text the card and the DAW show; an unbound control keeps the bank's name; the position stays") {
+	ScanOnly scanOnly;
+	Desk desk;
+	placeProbe(kProbePath, desk.search() / "found.clap");
+	Directory d(desk, { desk.search() });
+	d.directory->scan();
+	hosting::setPluginDirectoryForTest(d.directory.get());
+	SlotRig rig;
+	const std::string unbound = rig.top->destinationName(backplane::Destination::control(rig.dev, kBank0 + 5)); // control 5 is bound to nothing
+	REQUIRE(unbound.rfind("Plugin A06", 0) == 0);
+	const std::string tail = unbound.substr(std::string("Plugin A06").size()); // whatever the bridge adds for the device's place
+	const std::string bound = rig.top->destinationName(backplane::Destination::control(rig.dev, kBank0));
+	CHECK(bound == "Gain" + tail);
+	// the card's own text for the row is the same string
+	const fx::plugin::ParamRow* row = fx::plugin::paramRow(rig.storage(), 0);
+	REQUIRE(row != nullptr);
+	CHECK(bound == row->name + tail);
+}
+
 TEST_CASE("an unbound bank control takes no host slot and says why") {
 	ScanOnly scanOnly;
 	Desk desk;

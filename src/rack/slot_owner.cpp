@@ -85,6 +85,12 @@ std::string SlotOwner::labelOf(DeviceInstanceId device, size_t control) const {
 	return ownDeviceName(device) + " \xc2\xb7 " + captionAt(path, *desc, control);
 }
 
+std::string SlotOwner::captionedName(DeviceInstanceId device, size_t control) const {
+	const std::span<const DeviceInstanceId> path(&device, 1);
+	const Caption* c = captionRecordAt(path, control);
+	return c != nullptr ? c->caption.name : std::string {};
+}
+
 std::string SlotOwner::captionAt(std::span<const DeviceInstanceId> path, const device::Descriptor& desc,
                                  size_t control) const {
 	const Caption* c = captionRecordAt(path, control);

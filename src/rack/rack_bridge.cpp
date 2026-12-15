@@ -1324,7 +1324,10 @@ std::string RackBridge::destinationName(backplane::Destination destination) cons
 	if (d == nullptr || destination.index >= d->params.size()) {
 		return "Route"; // an id nothing holds names nothing
 	}
-	std::string name = d->params[destination.index].name;
+	std::string name = slots_ != nullptr ? slots_->captionedName(destination.device, destination.index) : std::string {};
+	if (name.empty()) {
+		name = d->params[destination.index].name; // a control its device gave no caption (or a bridge with no pool of its own) keeps the descriptor's name
+	}
 	if (const size_t position = positionOf(destination.device); position != kNoSlot) {
 		name += " ";
 		name += std::to_string(position + 1);

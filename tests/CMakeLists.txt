@@ -2854,6 +2854,12 @@ if(TARGET feathers-vst3-guest)
 		endif()
 		add_test(NAME vst3-editor-native COMMAND test_vst3_editor_native)
 		set_tests_properties(vst3-editor-native PROPERTIES SKIP_RETURN_CODE 77 LABELS "native-window-session")
+		# THE KNOWN-BADS OF THE ABOVE, RUN WITH IT: the same binary against a probe that does one thing wrong (FEATHERS_PROBE_NATIVE_BAD: 2 never takes its child down, 3 makes it under no parent, 4 ignores the size it is told, 5
+		# refuses the platform's own type string). Each must FAIL (WILL_FAIL), so a green vst3-editor-native is shown able to go red on the runner it ran on; where there is no window session they skip as it does.
+		foreach(_bad IN ITEMS 2 3 4 5)
+			add_test(NAME vst3-editor-native-bad${_bad} COMMAND test_vst3_editor_native)
+			set_tests_properties(vst3-editor-native-bad${_bad} PROPERTIES SKIP_RETURN_CODE 77 WILL_FAIL TRUE LABELS "native-window-session" ENVIRONMENT "FEATHERS_PROBE_NATIVE_BAD=${_bad}")
+		endforeach()
 	endif()
 	# THE PLUGIN DEVICE OVER A VST3 PLUGIN is a case of the Plugin device's own suite.
 	if(TARGET test_clap_guest_notes)

@@ -29,6 +29,7 @@
 #if defined(FEATHERS_GUI_VISAGE)
 
 #include "plugin/ui/alt_pause.h"
+#include "plugin/ui/assign_report.h"
 #include "plugin/ui/keyboard_claim.h"
 #include "plugin/ui/knob_tray.h"
 #include "plugin/ui/master_meter.h"
@@ -252,6 +253,7 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 	}
 	~Impl() {
 		ui::unbindOsClipboard();
+		assignReport.detach();
 		if (bridge.editHistory() == &history) {
 			bridge.setEditHistory(nullptr);
 		}
@@ -435,6 +437,8 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 	std::unique_ptr<SurfaceLayers> surfaces;
 	/// ASSIGN MODE ON THE LAYERS' ESC STACK (backlog NN) — after `surfaces`, so it comes off first.
 	ArmEscape armEscape;
+	/// WHERE ASSIGNING STANDS, TOLD TO THE BRIDGE FOR A HOSTED DEVICE THAT ASKS, and the history its route is recorded in. After `mod` and `history`, so it goes first.
+	ui::AssignReport<ParamBridge> assignReport;
 	/// THE SETTINGS SCREEN'S ENTRY on the same stack, while it shows.
 	EscapeTicket settingsEscape;
 	/// THE POPOUT WINDOW'S, while it is open (`popoutOpened`).
@@ -1464,6 +1468,7 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 		// (which reads its own event) still bypassed. That was macOS after the visage v1 port dropped the override.
 		// Where the platform cannot answer, the event feed is the only witness and the poll stays out of its way.
 		report.bypassFrames += ui::pollAltPause(mod, window.app(), modifierProbe);
+		(void)assignReport.sync();
 		// **ESC MUST HAVE SOMEWHERE TO GO WHILE ANYTHING ON THE ESC STACK IS OPEN.** visage's `handleKeyDown`
 		// returns at once when no frame holds the keyboard, so a close that takes the focused frame with it
 		// (a device window's ✕, a card deleted) leaves the focus on nobody and the next Esc never reaches the
@@ -2296,6 +2301,8 @@ bool Gui::create(const char* api, bool isFloating) noexcept {
 	// came after the arm — the overlay's old "nearest the hand" door (`onEscapeWhenClosed`) is no longer
 	// wired: every Esc handler in this editor asks the one stack.
 	impl_->armEscape.attach(impl_->mod, impl_->surfaces->escapeStack());
+	impl_->assignReport.attach(impl_->bridge, impl_->mod, impl_->history);
+	impl_->armEscape.setOnEscape([impl = impl_.get()] { impl->assignReport.cancelled(); });
 	// WITH A PLUGIN'S WINDOW OPEN, ESC OUTSIDE A MODE IS THE HOST'S: it must not close the panel the plugin's device sits in under a hand working in it.
 	impl_->surfaces->escapeStack().setLeaveStanding([impl = impl_.get()] { return !ui::pluginWindowIds(impl->window.app()).empty(); });
 	// THE FX LANE'S SELECTION OF TWO OR MORE IS AN ENTRY ON THE SAME STACK (backlog OA, D1): Esc clears it.

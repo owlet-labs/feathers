@@ -2880,3 +2880,9 @@ if(TARGET feathers-vst3-guest)
 		target_compile_definitions(test_clap_guest PRIVATE "FEATHERS_VST3_PROBE_PATH=\"${CMAKE_BINARY_DIR}/vst3_probe/vst3_probe.vst3\"")
 	endif()
 endif()
+
+# THE HOST HALF OF WIGGLE-TO-ASSIGN: `LeafServices::assignState` / `assignRoute` on both hosts' bridges (the route made as its own undo step, the refusals, the state).
+add_executable(test_assign_route test_assign_route.cpp)
+target_link_libraries(test_assign_route PRIVATE feathers-gui-bridge feathers-synth feathers-rack feathers-fx feathers-ui feathers-warnings)
+target_include_directories(test_assign_route PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME assign-route COMMAND test_assign_route)

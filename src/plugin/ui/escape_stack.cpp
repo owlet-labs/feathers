@@ -158,7 +158,15 @@ void ArmEscape::attach(ModState& root, EscapeStack& stack) {
 			return;
 		}
 		// ESC DISARMS THE WHOLE TREE — and the disarm is what takes this entry off, through the observer.
-		ticket_ = stack_->push([this] { return mod_->disarmTree() > 0; }, EscapeKind::Mode);
+		ticket_ = stack_->push(
+		    [this] {
+			    const bool went = mod_->disarmTree() > 0;
+			    if (went && onEscape_) {
+				    onEscape_();
+			    }
+			    return went;
+		    },
+		    EscapeKind::Mode);
 	};
 	root.setTreeArmObserver([this, open](bool byHand) {
 		if (byHand) {

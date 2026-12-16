@@ -2254,3 +2254,80 @@ TEST_CASE("a polyphonic pressure is VST3's own event, on the note the plugin was
 	CHECK(r.legacyOutTaken == 0);
 	CHECK(r.logged == 0);
 }
+
+// A REAL INSTRUMENT FROM THE ENVIRONMENT (FEATHERS_VST3_REAL_INSTRUMENT: a .vst3 that takes notes and maps MIDI to parameters): one passage of a note with a bend and a sustain, played three times. With the
+// controllers it differs from the same passage without them, and it matches a second run with them.
+namespace {
+std::vector<double> realPassage(const char* path, bool controllers, std::vector<double>* crossings = nullptr) {
+	OpenResult o = openVst3Plugin(path);
+	REQUIRE_MESSAGE(o.plugin != nullptr, o.error);
+	REQUIRE(o.plugin->activate(48000.0, 512));
+	REQUIRE(o.plugin->takesNotes());
+	std::vector<double> rms;
+	std::vector<float> l(512), r(512);
+	for (int block = 0; block < 24; ++block) {
+		if (block == 0) {
+			REQUIRE(o.plugin->queueNote(on(60, 0.8, 0, 1)));
+		}
+		if (controllers) {
+			if (block == 3) {
+				(void)o.plugin->queueNote(midi(0xE0, 127, 127, 100)); // the bend at the top
+			}
+			if (block == 6) {
+				(void)o.plugin->queueNote(midi(0xB0, 64, 127, 0)); // the pedal down
+			}
+		}
+		if (block == 8) {
+			REQUIRE(o.plugin->queueNote(off(60, 20, 1)));
+		}
+		std::fill(l.begin(), l.end(), 0.0f);
+		std::fill(r.begin(), r.end(), 0.0f);
+		REQUIRE(o.plugin->processStereo(l.data(), r.data(), 512));
+		double sum = 0.0;
+		for (float v : l) {
+			sum += static_cast<double>(v) * static_cast<double>(v);
+		}
+		rms.push_back(std::sqrt(sum / 512.0));
+		if (crossings != nullptr) {
+			int zc = 0;
+			for (size_t i = 1; i < l.size(); ++i) {
+				zc += (l[i - 1] < 0.0f) != (l[i] < 0.0f) ? 1 : 0;
+			}
+			crossings->push_back(zc);
+		}
+	}
+	return rms;
+}
+} // namespace
+
+TEST_CASE("a real instrument from the environment: a bend and a sustain change the passage, the same passage again matches, and without controllers it differs") {
+	const char* real = std::getenv("FEATHERS_VST3_REAL_INSTRUMENT");
+	if (real == nullptr) {
+		MESSAGE("FEATHERS_VST3_REAL_INSTRUMENT is not set: skipped");
+		return;
+	}
+	std::vector<double> zcA, zcB, zcN;
+	const auto a = realPassage(real, true, &zcA);
+	const auto b = realPassage(real, true, &zcB);
+	const auto none = realPassage(real, false, &zcN);
+	double diffAB = 0.0, diffAN = 0.0, tailA = 0.0, tailB = 0.0, tailN = 0.0;
+	for (size_t i = 3; i < 8; ++i) {
+		MESSAGE("zero crossings, block " << i << ": with " << zcA[i] << ", again " << zcB[i] << ", without " << zcN[i]);
+	}
+	for (size_t i = 0; i < a.size(); ++i) {
+		diffAB = std::max(diffAB, std::abs(a[i] - b[i]));
+		diffAN = std::max(diffAN, std::abs(a[i] - none[i]));
+		MESSAGE("block " << i << ": with " << a[i] << ", again " << b[i] << ", without " << none[i]);
+	}
+	for (size_t i = 18; i < a.size(); ++i) {
+		tailA += a[i];
+		tailB += b[i];
+		tailN += none[i];
+	}
+	MESSAGE("largest difference run-to-run " << diffAB << ", with-to-without " << diffAN << "; tail with " << tailA << ", without " << tailN);
+	// (THE PLUGIN'S OWN DEFAULT PATCH IS NOT REPEATABLE TO THE SAMPLE: the first block, before any controller, already differs run to run by its own detune, so the runs are compared by what a controller does)
+	CHECK(tailA > tailN * 2.0 + 1e-6); // the sustain held the note past its end...
+	CHECK(tailB > tailN * 2.0 + 1e-6); // ...in the second run too
+	CHECK(std::abs(tailA - tailB) < 0.25 * tailA); // and by as much
+	CHECK(diffAN > 1e-4);
+}

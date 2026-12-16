@@ -130,6 +130,8 @@ public:
 	void resetPlugin() override;
 	// NOTES: an instrument's (or an effect's) event input bus. The host's terms are turned into VST3's (see queueNote).
 	[[nodiscard]] bool takesNotes() const noexcept override;
+	// CONTROLLERS: CC, channel pressure, pitch bend and program change go to the parameters the plugin's IMidiMapping names, as points at the event's offset; polyphonic pressure is VST3's own event.
+	[[nodiscard]] bool takesControllers() const noexcept override;
 	[[nodiscard]] bool isInstrumentClass() const noexcept override;
 	[[nodiscard]] bool hasAudioInput() const noexcept override;
 	bool queueNote(const HostNote& note) noexcept override;

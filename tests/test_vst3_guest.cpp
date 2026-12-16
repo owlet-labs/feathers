@@ -2084,3 +2084,173 @@ TEST_CASE("opt-in over VST3: the id the host answers is the first 16 bytes of th
 	static_assert(sizeof(optin_vst3_table_source_vtbl) == 4 * sizeof(void*));
 	static_assert(offsetof(optin_vst3_table_source_vtbl, get_table) == 3 * sizeof(void*));
 }
+
+// ---- THE HOST'S CONTROLLERS (CC, channel pressure, pitch bend, program change, polyphonic pressure) reach an instrument through its own IMidiMapping (the fixture: channel 0 maps CC 1 to Mod (id 2), CC 64 to Sustain (3),
+// channel pressure to Pressure (5), the bend to Bend (4); channel 1 maps CC 1 to Mod2 (7); the program parameter (6, 8 steps) is flagged kIsProgramChange and mapped by nothing). Every expected value below is restated
+// from the MIDI bytes by the rule of the VST3 header (7-bit over 127, 14-bit over 16383, a program over the parameter's step count), not read back from the guest.
+namespace {
+struct CtlPointRec {
+	uint32_t id;
+	int32_t offset;
+	double value;
+};
+struct CtlReport {
+	uint32_t blocks, points, polyPressures, legacyOutTried, legacyOutTaken, outputEventsNull, logged;
+	int32_t polyNoteId, polyPitch, polyChannel, polyOffset;
+	double polyValue;
+	CtlPointRec log[48];
+};
+CtlReport ctlReport() {
+	CtlReport r {};
+	hookAt<void (*)(CtlReport*)>(FEATHERS_VST3_INSTRUMENT_PATH, "vst3_probe_ctl_report")(&r);
+	return r;
+}
+HostedPlugin::HostNote midi(int status, int d1, int d2, uint32_t offset = 0, int channel = 0) {
+	HostedPlugin::HostNote n;
+	n.kind = HostedPlugin::HostNote::Kind::Midi;
+	n.midiStatus = static_cast<uint8_t>(status);
+	n.midiData1 = static_cast<uint8_t>(d1);
+	n.midiData2 = static_cast<uint8_t>(d2);
+	n.offset = offset;
+	n.channel = static_cast<int16_t>(channel);
+	n.key = -1;
+	return n;
+}
+} // namespace
+
+TEST_CASE("a controller reaches the parameter the plugin's mapping names, at its offset, in the order queued, with the value the MIDI bytes say") {
+	Inst i;
+	CHECK(i.g->takesControllers());
+	REQUIRE(i.g->queueNote(midi(0xB0, 1, 64, 10)));   // CC 1 = 64
+	REQUIRE(i.g->queueNote(midi(0xE0, 0, 64, 20)));   // the bend's centre: (64 << 7 | 0) = 8192
+	REQUIRE(i.g->queueNote(midi(0xD0, 100, 0, 30)));  // channel pressure 100
+	REQUIRE(i.run());
+	const CtlReport r = ctlReport();
+	REQUIRE(r.logged == 3);
+	CHECK(r.log[0].id == 2);
+	CHECK(r.log[0].offset == 10);
+	CHECK(r.log[0].value == doctest::Approx(64.0 / 127.0));
+	CHECK(r.log[1].id == 4);
+	CHECK(r.log[1].offset == 20);
+	CHECK(r.log[1].value == doctest::Approx(8192.0 / 16383.0));
+	CHECK(r.log[2].id == 5);
+	CHECK(r.log[2].offset == 30);
+	CHECK(r.log[2].value == doctest::Approx(100.0 / 127.0));
+}
+
+TEST_CASE("a controller on a channel the plugin did not map, or a number it did not map, is not taken, and the channel it did map is read as its own") {
+	Inst i;
+	CHECK(!i.g->queueNote(midi(0xB0, 1, 127, 5, 2)));  // CC 1 on channel 2: nothing maps it
+	CHECK(!i.g->queueNote(midi(0xB0, 7, 127, 5, 0)));  // CC 7 on channel 0: nothing maps it
+	CHECK(!i.g->queueNote(midi(0xB0, 64, 127, 5, 1))); // CC 64 on channel 1: only channel 0 maps it
+	REQUIRE(i.g->queueNote(midi(0xB1, 1, 127, 5, 1))); // CC 1 on channel 1: Mod2
+	REQUIRE(i.run());
+	const CtlReport r = ctlReport();
+	REQUIRE(r.logged == 1);
+	CHECK(r.log[0].id == 7);
+	CHECK(r.log[0].value == doctest::Approx(1.0));
+}
+
+TEST_CASE("a program change goes to the parameter the plugin flagged as its program when its mapping gives it none, as a step of its list") {
+	Inst i;
+	REQUIRE(i.g->queueNote(midi(0xC0, 3, 0, 4)));
+	REQUIRE(i.g->queueNote(midi(0xC0, 100, 0, 8))); // beyond the list: its last entry
+	REQUIRE(i.run());
+	const CtlReport r = ctlReport();
+	REQUIRE(r.logged == 2);
+	CHECK(r.log[0].id == 6);
+	CHECK(r.log[0].value == doctest::Approx(3.0 / 8.0));
+	CHECK(r.log[1].id == 6);
+	CHECK(r.log[1].value == doctest::Approx(1.0));
+}
+
+TEST_CASE("a plugin with no event input is handed no controller, and is not said to take them") {
+	auto fx = open();
+	CHECK(!fx->takesControllers());
+	REQUIRE(fx->activate(48000.0, 256));
+	CHECK(!fx->takesControllers());
+	CHECK(!fx->queueNote(midi(0xB0, 1, 64)));
+	auto g = openAt(FEATHERS_VST3_INSTRUMENT_PATH);
+	CHECK(!g->takesControllers()); // known after activate, as the notes are
+	REQUIRE(g->activate(48000.0, 256));
+	CHECK(g->takesControllers());
+	g->deactivate();
+	CHECK(!g->takesControllers());
+}
+
+TEST_CASE("a controller that falls in the second block of a long call is placed at its offset inside that block") {
+	Inst i(256, 600);
+	REQUIRE(i.g->queueNote(midi(0xB0, 1, 127, 300)));
+	REQUIRE(i.run());
+	const CtlReport r = ctlReport();
+	REQUIRE(r.logged == 1);
+	CHECK(r.log[0].offset == 44); // 300 - 256
+	CHECK(r.log[0].value == doctest::Approx(1.0));
+}
+
+TEST_CASE("the bend changes what the plugin plays, and a note let go under the sustain pedal rings until the pedal is let up") {
+	Inst i;
+	REQUIRE(i.g->queueNote(on(60, 1.0, 0, 5)));
+	REQUIRE(i.run());
+	const float centre = i.l[255];
+	CHECK(centre == doctest::Approx(0.25f)); // 0.25 x velocity x (0.5 + the bend's centre)
+	REQUIRE(i.g->queueNote(midi(0xE0, 127, 127, 0))); // the bend at the top: 16383 / 16383
+	REQUIRE(i.run());
+	CHECK(i.l[255] == doctest::Approx(0.25f * 1.5f)); // (0.5 + 1.0)
+	REQUIRE(i.g->queueNote(midi(0xE0, 0, 64, 0)));    // back to the centre
+	REQUIRE(i.run());
+	CHECK(i.l[255] == doctest::Approx(centre));
+	// THE PEDAL DOWN, THEN THE NOTE LET GO: it keeps sounding
+	REQUIRE(i.g->queueNote(midi(0xB0, 64, 127, 10)));
+	REQUIRE(i.g->queueNote(off(60, 50, 5)));
+	REQUIRE(i.run());
+	CHECK(i.l[255] == doctest::Approx(0.25f));
+	REQUIRE(i.run());
+	CHECK(i.l[0] == doctest::Approx(0.25f)); // a block later, no event: still ringing
+	CHECK(i.l[255] == doctest::Approx(0.25f));
+	// THE PEDAL UP: it stops
+	REQUIRE(i.g->queueNote(midi(0xB0, 64, 0, 0)));
+	REQUIRE(i.run());
+	CHECK(i.l[255] == 0.0f);
+	CHECK(i.l[0] == 0.0f);
+}
+
+TEST_CASE("releasing the notes lets a pedal that was down up, so a note held by it is not left ringing") {
+	Inst i;
+	REQUIRE(i.g->queueNote(on(60, 1.0, 0, 5)));
+	REQUIRE(i.g->queueNote(midi(0xB0, 64, 127, 4)));
+	REQUIRE(i.run());
+	i.g->releaseNotes();
+	resetInstrumentReport();
+	REQUIRE(i.run());
+	const CtlReport r = ctlReport();
+	REQUIRE(r.logged == 1);
+	CHECK(r.log[0].id == 3);
+	CHECK(r.log[0].offset == 0);
+	CHECK(r.log[0].value == 0.0);
+	CHECK(i.l[255] == 0.0f); // the end of the note and the pedal's release both reached it
+	// and a pedal that was never down gets no release
+	resetInstrumentReport();
+	i.g->releaseNotes();
+	REQUIRE(i.run());
+	CHECK(ctlReport().logged == 0);
+}
+
+TEST_CASE("a polyphonic pressure is VST3's own event, on the note the plugin was told of; a legacy CC the plugin writes is answered no and acted on by nobody") {
+	Inst i;
+	REQUIRE(i.g->queueNote(on(60, 1.0, 0, 9)));
+	REQUIRE(i.g->queueNote(midi(0xA0, 60, 127, 40)));
+	REQUIRE(i.run());
+	const CtlReport r = ctlReport();
+	CHECK(r.polyPressures == 1);
+	CHECK(r.polyNoteId == 9);
+	CHECK(r.polyPitch == 60);
+	CHECK(r.polyOffset == 40);
+	CHECK(r.polyValue == doctest::Approx(1.0));
+	CHECK(reportOfInstrument().unsorted == 0);
+	// THE PLUGIN WROTE A LEGACY CC OUT IN EVERY BLOCK: it was handed an output list, which said no, and nothing of it came back as a parameter or a note
+	CHECK(r.outputEventsNull == 0);
+	CHECK(r.legacyOutTried >= 1);
+	CHECK(r.legacyOutTaken == 0);
+	CHECK(r.logged == 0);
+}

@@ -23,6 +23,7 @@
 #include "public.sdk/source/vst/vstsinglecomponenteffect.h"
 #include "pluginterfaces/base/ustring.h"
 #include "pluginterfaces/vst/ivstevents.h"
+#include "pluginterfaces/vst/ivstmidicontrollers.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 
 #include <algorithm>
@@ -39,7 +40,7 @@ using namespace Steinberg;
 using namespace Steinberg::Vst;
 
 namespace {
-enum : ParamID { kLevel = 1 };
+enum : ParamID { kLevel = 1, kMod = 2, kSustain = 3, kBend = 4, kPressure = 5, kProgram = 6, kMod2 = 7 };
 const FUID kInstrumentUid(0x7A3F9B41, 0x2C4D4E55, 0x91A7B0C3, 0x5E6F7081);
 
 struct NoteReport {
@@ -54,20 +55,66 @@ struct NoteReport {
 	int32_t eventsInBlock;
 };
 NoteReport gReport {};
+
+// WHAT THE PLUGIN'S PARAMETER QUEUES AND EVENTS CARRIED OF THE HOST'S CONTROLLERS (its IMidiMapping: channel 0 maps CC 1 to Mod, CC 64 to Sustain, pressure to Pressure and the bend to Bend; channel 1 maps CC 1 to Mod2; bus 1 maps
+// nothing; the program parameter is flagged kIsProgramChange and mapped by nothing). Every point of every queue is logged in the order it arrived.
+struct CtlPointRec {
+	uint32_t id;
+	int32_t offset;
+	double value;
+};
+struct CtlReport {
+	uint32_t blocks, points, polyPressures, legacyOutTried, legacyOutTaken, outputEventsNull, logged;
+	int32_t polyNoteId, polyPitch, polyChannel, polyOffset;
+	double polyValue;
+	CtlPointRec log[48];
+};
+CtlReport gCtl {};
 } // namespace
 
 PROBE_EXPORT void vst3_probe_note_report(NoteReport* out) { *out = gReport; }
-PROBE_EXPORT void vst3_probe_note_reset() { gReport = NoteReport {}; }
+PROBE_EXPORT void vst3_probe_note_reset() { gReport = NoteReport {}; gCtl = CtlReport {}; }
+PROBE_EXPORT void vst3_probe_ctl_report(CtlReport* out) { *out = gCtl; }
 
-class ProbeInstrument : public SingleComponentEffect {
+class ProbeInstrument : public SingleComponentEffect, public IMidiMapping {
 public:
 	static FUnknown* createInstance(void*) { return static_cast<IAudioProcessor*>(new ProbeInstrument()); }
+	OBJ_METHODS(ProbeInstrument, SingleComponentEffect)
+	DEFINE_INTERFACES
+	DEF_INTERFACE(IMidiMapping)
+	END_DEFINE_INTERFACES(SingleComponentEffect)
+	REFCOUNT_METHODS(SingleComponentEffect)
+	tresult PLUGIN_API getMidiControllerAssignment(int32 bus, int16 channel, CtrlNumber number, ParamID& id) SMTG_OVERRIDE {
+		if (bus != 0) {
+			return kResultFalse;
+		}
+		if (channel == 0) {
+			switch (number) {
+			case 1: id = kMod; return kResultTrue;
+			case 64: id = kSustain; return kResultTrue;
+			case kAfterTouch: id = kPressure; return kResultTrue;
+			case kPitchBend: id = kBend; return kResultTrue;
+			default: break;
+			}
+		}
+		if (channel == 1 && number == 1) {
+			id = kMod2;
+			return kResultTrue;
+		}
+		return kResultFalse;
+	}
 	tresult PLUGIN_API initialize(FUnknown* context) SMTG_OVERRIDE {
 		const tresult r = SingleComponentEffect::initialize(context);
 		if (r == kResultOk) {
 			addEventInput(STR16("Notes"), 1);
 			addAudioOutput(STR16("Out"), SpeakerArr::kStereo);
 			parameters.addParameter(STR16("Level"), nullptr, 0, 0.5, ParameterInfo::kCanAutomate, kLevel);
+			parameters.addParameter(STR16("Mod"), nullptr, 0, 0.0, ParameterInfo::kCanAutomate, kMod);
+			parameters.addParameter(STR16("Sustain"), nullptr, 1, 0.0, ParameterInfo::kCanAutomate, kSustain);
+			parameters.addParameter(STR16("Bend"), nullptr, 0, 0.5, ParameterInfo::kCanAutomate, kBend);
+			parameters.addParameter(STR16("Pressure"), nullptr, 0, 0.0, ParameterInfo::kCanAutomate, kPressure);
+			parameters.addParameter(STR16("Program"), nullptr, 8, 0.0, ParameterInfo::kCanAutomate | ParameterInfo::kIsProgramChange, kProgram);
+			parameters.addParameter(STR16("Mod2"), nullptr, 0, 0.0, ParameterInfo::kCanAutomate, kMod2);
 		}
 		return r;
 	}
@@ -80,6 +127,17 @@ public:
 	tresult PLUGIN_API setParamNormalized(ParamID id, ParamValue v) SMTG_OVERRIDE {
 		if (id == kLevel) {
 			level_ = v;
+		}
+		if (id == kSustain) {
+			sustain_ = v >= 0.5;
+			if (!sustain_) {
+				for (Note& n : held_) {
+					n.sustained = false;
+				}
+			}
+		}
+		if (id == kBend) {
+			bend_ = v;
 		}
 		return SingleComponentEffect::setParamNormalized(id, v);
 	}
@@ -103,12 +161,38 @@ public:
 				IParamValueQueue* q = data.inputParameterChanges->getParameterData(i);
 				int32 off = 0;
 				ParamValue v = 0.0;
-				if (q != nullptr && q->getParameterId() == kLevel && q->getPointCount() > 0 && q->getPoint(q->getPointCount() - 1, off, v) == kResultTrue) {
-					setParamNormalized(kLevel, v);
+				if (q == nullptr) {
+					continue;
+				}
+				for (int32 k = 0; k < q->getPointCount(); ++k) {
+					if (q->getPoint(k, off, v) == kResultTrue && q->getParameterId() != kLevel) {
+						++gCtl.points;
+						if (gCtl.logged < 48) {
+							gCtl.log[gCtl.logged++] = CtlPointRec {q->getParameterId(), off, v};
+						}
+					}
+				}
+				if (q->getPointCount() > 0 && q->getPoint(q->getPointCount() - 1, off, v) == kResultTrue) {
+					setParamNormalized(q->getParameterId(), v); // the last point of a block is what holds (the fixture is not sample-accurate: the log is)
 				}
 			}
 		}
 		++gReport.blocks;
+		++gCtl.blocks;
+		if (data.outputEvents == nullptr) {
+			++gCtl.outputEventsNull;
+		} else {
+			// a plugin that writes the legacy CC output: the host answers no, and must not act on it
+			Event legacy {};
+			legacy.type = Event::kLegacyMIDICCOutEvent;
+			legacy.midiCCOut.controlNumber = 1;
+			legacy.midiCCOut.channel = 0;
+			legacy.midiCCOut.value = 99;
+			++gCtl.legacyOutTried;
+			if (data.outputEvents->addEvent(legacy) == kResultTrue) {
+				++gCtl.legacyOutTaken;
+			}
+		}
 		gReport.numInputs = data.numInputs;
 		gReport.numSamples = data.numSamples;
 		const int32 count = data.inputEvents != nullptr ? data.inputEvents->getEventCount() : 0;
@@ -121,9 +205,9 @@ public:
 			}
 			double sum = 0.0;
 			for (const Note& n : held_) {
-				sum += n.on ? static_cast<double>(n.velocity) : 0.0;
+				sum += n.on || n.sustained ? static_cast<double>(n.velocity) : 0.0;
 			}
-			const auto level = static_cast<float>(0.25 * sum * 2.0 * level_);
+			const auto level = static_cast<float>(0.25 * sum * 2.0 * level_ * (0.5 + bend_));
 			for (int32 c = 0; c < out->numChannels; ++c) {
 				for (int32 i = cursor; i < to; ++i) {
 					out->channelBuffers32[c][i] = level;
@@ -150,7 +234,7 @@ public:
 				gReport.lastOnVelocity = e.noteOn.velocity;
 				for (Note& n : held_) {
 					if (!n.on) {
-						n = Note {true, e.noteOn.noteId, e.noteOn.pitch, e.noteOn.channel, e.noteOn.velocity};
+						n = Note {true, false, e.noteOn.noteId, e.noteOn.pitch, e.noteOn.channel, e.noteOn.velocity};
 						break;
 					}
 				}
@@ -163,9 +247,17 @@ public:
 				for (Note& n : held_) {
 					if (n.on && (e.noteOff.noteId >= 0 ? n.id == e.noteOff.noteId : (n.pitch == e.noteOff.pitch && n.channel == e.noteOff.channel))) {
 						n.on = false;
+						n.sustained = sustain_; // a note let go while the pedal is down rings on until it is let up
 						break;
 					}
 				}
+			} else if (e.type == Event::kPolyPressureEvent) {
+				++gCtl.polyPressures;
+				gCtl.polyNoteId = e.polyPressure.noteId;
+				gCtl.polyPitch = e.polyPressure.pitch;
+				gCtl.polyChannel = e.polyPressure.channel;
+				gCtl.polyOffset = e.sampleOffset;
+				gCtl.polyValue = e.polyPressure.pressure;
 			} else if (e.type == Event::kNoteExpressionValueEvent) {
 				++gReport.exprs;
 				gReport.lastExprType = static_cast<int32_t>(e.noteExpressionValue.typeId);
@@ -188,12 +280,15 @@ public:
 private:
 	struct Note {
 		bool on = false;
+		bool sustained = false;
 		int32 id = -1;
 		int16 pitch = 0, channel = 0;
 		float velocity = 0.0f;
 	};
 	Note held_[16] {};
 	double level_ = 0.5;
+	double bend_ = 0.5;
+	bool sustain_ = false;
 };
 
 BEGIN_FACTORY_DEF("Feathers Test", "https://example.invalid", "mailto:nobody@example.invalid")

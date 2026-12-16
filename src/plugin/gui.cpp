@@ -1427,8 +1427,13 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 		if (explore != nullptr && explore->isVisible()) {
 			explore->update();
 		}
-		if (fm != nullptr && fm->isVisible()) {
-			fm->update();
+		if (fm != nullptr) {
+			if (fm->isVisible()) {
+				fm->update();
+			}
+			else {
+				fm->reseat(); // hidden, it still stands over the rack's lanes: let go of them when they go (the engine left FM and took its body)
+			}
 		}
 		// THE SPECTRUM PANEL IS ADDITIVE'S ALONE (design R9): leaving the engine closes it, by its host's road — the content
 		// never closes itself. And the tab's caret follows whether it is open, whichever road closed it.

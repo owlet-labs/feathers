@@ -77,6 +77,8 @@ public:
 	/// A LANE'S OWN MODULATION STATE (its controls are routed by it, not by the editor's).
 	[[nodiscard]] ModState& laneModForTest(int slot) noexcept { return laneMod_[static_cast<size_t>(slot)]; }
 	/// THE OSCILLATOR IN FRONT (0..3, A..D): the chain tabs' choice, editor state.
+	/// THE STAGE FOLLOWS ITS RACK WHETHER OR NOT IT IS SHOWN (see the definition); `update()` begins with it.
+	void reseat();
 	void selectSlotForTest(int slot) { selectSlot(slot); }
 	[[nodiscard]] int selectedSlotForTest() const noexcept { return selected_; }
 	/// THE CHAIN TABS, the rack's own bar (a column down the left of the stage), and the rectangles of the oscillator's cell, of its chain and of the routing block.

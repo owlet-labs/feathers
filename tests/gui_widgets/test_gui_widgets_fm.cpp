@@ -37,6 +37,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <numbers>
+#include <optional>
 #include <set>
 
 namespace {
@@ -1697,6 +1698,56 @@ TEST_CASE("fm send: a generator in lane B is named as the sender; with its Poly 
 
 #include "plugin/ui/expanded_overlay.h"
 #include "rack/chain_expanded.cpp"
+
+// THE STAGE'S LANES ARE GONE WITH THE ENGINE THAT HELD THEM, AND THE STAGE MAY BE HIDDEN IN THE SAME BEAT: a card it built over a lane that no longer exists must not stay in the tree, because the editor's zoom (and any other
+// walk of the tree, hidden frames included) reaches it, and the card asks its host (the lane's bridge, freed) whether it shows outputs. Seen in the released editor: a crash in FxCard::ownFrame, from the header's zoom
+// button, on an FM source card, after the engine had moved off FM. The stage is only updated while it is shown, so it must drop what it was built over before it is hidden, or while it is.
+TEST_CASE("fm stage: the engine leaves FM and the stage is hidden in the beat the rack's body goes: the zoom then reaches no card over a freed lane") {
+	feathers::rack::registerChainExpandedView();
+	QuietGuiHost host;
+	ParamBridge bridge;
+	bridge.refresh();
+	(void)writeParamAsEdit(bridge, static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm), "Engine");
+	std::optional<Head> head;
+	head.emplace(bridge, false);
+	Gui gui { host, bridge };
+	REQUIRE(Gui::isAvailable());
+	REQUIRE(gui.create(CLAP_WINDOW_API_X11, false));
+	REQUIRE(gui.setSize(Gui::kLogicalWidth, Gui::kLogicalHeight));
+	const auto beat = [&] {
+		if (head.has_value()) {
+			for (size_t i = 0; i < fr::kLaneCount; ++i) {
+				head->lane(i)->drain();
+			}
+		}
+		(void)gui.tickForTest();
+	};
+	auto* header = firstOf<feathers::ui::HeaderBar>(gui.root());
+	REQUIRE(header != nullptr);
+	header->showSurfaceForTest(feathers::ui::StageMode::Surface::Explore);
+	beat();
+	feathers::ui::FmStage* stage = gui.fmForTest();
+	REQUIRE(stage != nullptr);
+	REQUIRE(stage->seatedForTest());
+	REQUIRE(stage->isVisible());
+	stage->selectSlotForTest(0);
+	beat();
+	REQUIRE(stage->columnForTest(0) != nullptr); // the oscillator's card stands over lane A's host
+	// THE ENGINE LEAVES FM and the body goes, in one beat: the stage is hidden by the same tick that would have told it
+	(void)writeParamAsEdit(bridge, static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::V5), "Engine");
+	bridge.fxBodies().detach(head->id);
+	beat();
+	CHECK_FALSE(stage->isVisible());
+	CHECK_FALSE(stage->seatedForTest());
+	CHECK(stage->columnForTest(0) == nullptr); // nothing is left standing over the freed lanes
+	head.reset(); // the lanes are freed
+	REQUIRE(header->onUiScaleStep != nullptr);
+	header->onUiScaleStep(1); // the header's zoom button
+	beat();
+	header->onUiScaleStep(-1);
+	beat();
+}
+
 
 TEST_CASE("fm window: an EQ's and a Harm's card in an FM lane carry the expand mark, a press on it opens that device's window and a second closes it, and each lane's windows are its own") {
 	namespace eq = feathers::fx::eq;

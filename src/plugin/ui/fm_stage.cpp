@@ -345,12 +345,18 @@ uint32_t FmStage::signature() const {
 	return out;
 }
 
-void FmStage::update() {
+// WHAT THE STAGE WAS BUILT OVER, CHECKED AGAINST WHAT IS THERE NOW: the lanes' cards hold their lane's host, so a structure that moved takes them down before anything can reach them. Cheap (a hash of the record), and called
+// by the editor's tick whether the stage is shown or not: a hidden stage is walked by the editor's zoom and every other walk of the tree as a shown one is, and a card over a freed lane crashes there.
+void FmStage::reseat() {
 	if (structure() != builtStructure_) {
 		tearDown();
 		build();
 		laidSignature_ = ~0u;
 	}
+}
+
+void FmStage::update() {
+	reseat();
 	const bool moved = signature() != laidSignature_;
 	if (const FmLaneSends sends = sendsNow(); moved || sends != told_) {
 		told_ = sends;

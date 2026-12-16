@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Feathers ports: Owlet Labs</title>
-<meta name="description" content="Modified builds of thirteen open-source CLAP effect plugins, made so that Feathers can show and assign their modulation. Not the authors' builds; not endorsed by them. GPL-3.0-or-later.">
+<meta name="description" content="Modified builds of fourteen open-source CLAP effect plugins, made so that Feathers can show and assign their modulation. Not the authors' builds; not endorsed by them. GPL-3.0-or-later (Surge XT Effects: GPL-3.0-only).">
 <meta name="color-scheme" content="dark light">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -21,7 +21,7 @@
 			<a href="#install">Install</a>
 			<a href="#what">What they are</a>
 			<a href="#unmodified">Unmodified plugins</a>
-			<a href="#plugins">The thirteen</a>
+			<a href="#plugins">The fourteen</a>
 			<a href="#platforms">Platforms</a>
 			<a href="https://github.com/owlet-labs/feathers-ports">Source</a>
 		</nav>
@@ -33,7 +33,7 @@
 <div class="hero">
 	<div class="wrap">
 		<h1>Feathers ports</h1>
-		<p class="tag">Modified builds of thirteen open-source CLAP effect plugins, made so that Feathers can show and assign their modulation. <span>They are not the original authors' builds, and the authors have not endorsed them.</span></p>
+		<p class="tag">Modified builds of fourteen open-source CLAP effect plugins, made so that Feathers can show and assign their modulation. <span>They are not the original authors' builds, and the authors have not endorsed them.</span></p>
 		<div class="ctas">
 			<a class="cta" href="#install">Install</a>
 			<a class="cta alt" href="https://github.com/owlet-labs/feathers-ports">Source on GitHub</a>
@@ -50,7 +50,7 @@
 		<p class="oslabel">Windows (PowerShell)</p>
 		<div class="cmd"><pre data-prompt="&gt;"><code>irm https://labs.owletrecords.com/ports/install.ps1 | iex</code></pre></div>
 		<p>Restart the DAW or rescan plugins. To remove them again, run the Terminal script with <code>--uninstall</code>; in PowerShell set <code>$env:FEATHERS_PORTS_UNINSTALL='1'</code> first and run the command again. Scripts: <a href="install.sh">install.sh</a>, <a href="install.ps1">install.ps1</a>. Manual download: the zip for each system is on the <a href="https://github.com/owlet-labs/feathers-ports/releases/latest">latest release</a>; <code>SHA256SUMS.txt</code> verifies it.</p>
-		<p class="note"><strong>Do not keep the official build beside a port.</strong> A port keeps the original plugin's CLAP id, so a host sees two plugins with one id. The installer skips a port when it finds an official build with the same id in a standard CLAP folder.</p>
+		<p class="note"><strong>Do not keep the official build beside a port.</strong> A port keeps the original plugin's CLAP id, so a host sees two plugins with one id. The installer skips a port when it finds an official build with the same id in a standard CLAP folder. The same holds for the VST3 of Surge XT Effects: it keeps the original's VST3 ids, so do not keep it beside the official Surge XT Effects VST3.</p>
 	</div>
 </section>
 
@@ -72,7 +72,7 @@
 			<img class="shot" src="img/ports-modulated-window.webp" width="672" height="450" loading="lazy" alt="Two captures of the Satch editor side by side. Left: Gain 1.6 dB, Threshold minus 1.6 dB, Detail 12 percent, Knee 92 percent, Mix 94 percent. Right: Gain 20.2 dB, Threshold 0.0 dB, Detail 77 percent, Knee 100 percent, Mix 100 percent, with longer orange arcs.">
 			<figcaption>The same window in two frames a moment apart, as the LFO moves it. Unedited captures, placed side by side.</figcaption>
 		</figure>
-		<p class="note"><strong>Modified builds, not the authors' and not endorsed by them.</strong> Every port is GPL-3.0-or-later with no warranty. The notice, licence and source offer of each travel with it, and the complete corresponding source is a release asset.</p>
+		<p class="note"><strong>Modified builds, not the authors' and not endorsed by them.</strong> Every port is GPL-3.0-or-later with no warranty, except Surge XT Effects, which is GPL-3.0-only. The notice, licence and source offer of each travel with it, and the complete corresponding source is a release asset.</p>
 	</div>
 </section>
 
@@ -87,10 +87,10 @@
 
 <section id="plugins">
 	<div class="wrap sec">
-		<h2>The thirteen</h2>
+		<h2>The fourteen</h2>
 		<div class="devtable" role="region" aria-labelledby="ports-title" tabindex="0">
 <table>
-<caption id="ports-title">Thirteen audio effects, each with the author of the original and the licence of the build.</caption>
+<caption id="ports-title">Fourteen audio effects, each with the author of the original and the licence of the build.</caption>
 <thead><tr><th scope="col">Plugin</th><th scope="col">Original by (project)</th><th scope="col">Licence of the build</th></tr></thead>
 <tbody>
 <tr><th scope="row">Diopser</th><td>Robbert van der Helm (nih-plug)</td><td>GPL-3.0-or-later</td></tr>
@@ -103,6 +103,7 @@
 <tr><th scope="row">Satch</th><td>Michael Dungan (tract-plugin-pack)</td><td>GPL-3.0-or-later</td></tr>
 <tr><th scope="row">Six Pack</th><td>Michael Dungan (tract-plugin-pack)</td><td>GPL-3.0-or-later</td></tr>
 <tr><th scope="row">Spectral Compressor</th><td>Robbert van der Helm (nih-plug)</td><td>GPL-3.0-or-later</td></tr>
+<tr><th scope="row">Surge XT Effects</th><td>Surge Synth Team (Surge XT)</td><td>GPL-3.0-only</td></tr>
 <tr><th scope="row">Tinylimit</th><td>Michael Dungan (tract-plugin-pack)</td><td>GPL-3.0-or-later</td></tr>
 <tr><th scope="row">Warp Zone</th><td>Michael Dungan (tract-plugin-pack)</td><td>GPL-3.0-or-later</td></tr>
 <tr><th scope="row">Wavetable Filter</th><td>Michael Dungan (tract-plugin-pack)</td><td>GPL-3.0-or-later</td></tr>
@@ -110,13 +111,14 @@
 </table>
 </div>
 		<p>Not covered: controls that are not a plain dial or slider (XY pads, buttons, switches, drop-downs, plots). The authors' own builds remain the way to get those plugins unmodified.</p>
+		<p>Surge XT Effects is the effects part of Surge XT. Its CLAP is the port, on Linux, macOS and Windows. Each system's zip also holds a <code>VST3 (draft)</code> folder with a VST3 of it; that one is a draft, is <strong>not</strong> installed by the one-line installers, and is for copying by hand into your VST3 folder.</p>
 	</div>
 </section>
 
 <section id="platforms">
 	<div class="wrap sec">
 		<h2>Platforms</h2>
-		<div class="plat"><h3>Linux x86-64</h3><p>Built and run on one machine. The one-line install copies into <code>~/.clap</code>.</p></div>
+		<div class="plat"><h3>Linux x86-64</h3><p>Built on a continuous-integration runner (Ubuntu 22.04, so it needs glibc 2.35 or newer) and run on one machine of ours. The one-line install copies into <code>~/.clap</code>.</p></div>
 		<div class="plat"><h3>macOS (universal)</h3><p>Built and load-checked on a continuous-integration runner. <strong>Not yet run in a DAW by us.</strong> Signed ad hoc, not notarised. The one-line installer uses curl, which macOS does not quarantine, so nothing needs clearing. A download made in a browser is quarantined: run <code>xattr -dr com.apple.quarantine</code> on the <code>.clap</code> files, or allow them in System Settings, Privacy &amp; Security.</p></div>
 		<div class="plat"><h3>Windows x86-64</h3><p>Built and load-checked on a continuous-integration runner. <strong>Not yet run in a DAW by us.</strong> Not code-signed. A file downloaded in a browser carries the Mark of the Web, so Windows SmartScreen or Smart App Control may warn about it or block it; the PowerShell installer neither adds nor clears that mark and checks what it downloads against the release checksums; you can unblock a manual download with <code>Unblock-File</code>. If Smart App Control stays on and blocks it, these builds will not load.</p></div>
 	</div>
@@ -127,7 +129,7 @@
 	<div class="wrap">
 		<span>© Owlet Records</span>
 		<span><a href="https://github.com/owlet-labs/feathers-ports">Source</a></span>
-		<span>The ports are GPL-3.0-or-later modified builds; each plugin's authors are credited in its notice.</span>
+		<span>The ports are GPL-3.0-or-later modified builds (Surge XT Effects: GPL-3.0-only); each plugin's authors are credited in its notice.</span>
 	</div>
 </footer>
 <script>

@@ -19,7 +19,7 @@
 #
 #   curl -fsSL https://labs.owletrecords.com/ports/install.sh | bash
 #
-# The ports are MODIFIED builds of thirteen open-source CLAP effect plugins (https://github.com/owlet-labs/feathers-ports). They are not the original authors' builds and are not
+# The ports are MODIFIED builds of fourteen open-source CLAP effect plugins (https://github.com/owlet-labs/feathers-ports). They are not the original authors' builds and are not
 # endorsed by them. Nothing is installed until you say yes. The script finds the newest dated release, downloads the zip, checks it against the release's SHA256SUMS.txt, UNPACKS IT
 # INTO A TEMPORARY FOLDER ONLY, shows you each plugin with its author and licence and what would be copied, and asks. On yes it copies the <Name>-feathers.clap files into YOUR user
 # CLAP folder (no administrator rights, nothing outside your home folder) and writes a receipt, so that --uninstall removes exactly what it installed and nothing else. It never runs,
@@ -229,8 +229,9 @@ holder_of() { grep -F "$1"$'\t' "$holders" 2>/dev/null | head -1 | cut -f2; }
 
 say ""
 say "These are MODIFIED builds of other people's plugins: not the authors' builds, not affiliated with and not endorsed by them."
-echo "A port keeps the original plugin's CLAP id and parameter ids, and in any other host it behaves as the original. Every one is GPL-3.0-or-later with no warranty;"
+echo "A port keeps the original plugin's CLAP id and parameter ids, and in any other host it behaves as the original. Every one is GPL-3.0-or-later with no warranty, except Surge XT Effects, which is GPL-3.0-only;"
 echo "the notice, licence and source offer of each are kept with the receipt, and the source is in the release (feathers-ports-source-*.tar.gz)."
+echo "This installs the CLAP files only. A release also carries a VST3 (draft) folder for Surge XT Effects; it is not installed here, copy it by hand if you want it."
 echo
 printf '%-22s %-34s %-24s %-17s %s\n' "PORT" "FILE" "AUTHOR" "LICENCE" "STATUS"
 plan=(); skipped=()

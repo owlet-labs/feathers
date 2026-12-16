@@ -39,6 +39,13 @@
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 
+// PROBE_NO_CATEGORY: only a style word ("Synth"), no "Instrument": a host has to decide it by its buses
+#if defined(PROBE_NO_CATEGORY)
+#define PROBE_SUBCATEGORIES "Synth"
+#else
+#define PROBE_SUBCATEGORIES "Instrument|Synth"
+#endif
+
 namespace {
 enum : ParamID { kLevel = 1, kMod = 2, kSustain = 3, kBend = 4, kPressure = 5, kProgram = 6, kMod2 = 7 };
 const FUID kInstrumentUid(0x7A3F9B41, 0x2C4D4E55, 0x91A7B0C3, 0x5E6F7081);
@@ -292,5 +299,5 @@ private:
 };
 
 BEGIN_FACTORY_DEF("Feathers Test", "https://example.invalid", "mailto:nobody@example.invalid")
-DEF_CLASS2(INLINE_UID_FROM_FUID(kInstrumentUid), PClassInfo::kManyInstances, kVstAudioEffectClass, "Vst3 Probe Instrument", Vst::kDistributable, "Instrument|Synth", "1.0.0", kVstVersionString, ProbeInstrument::createInstance)
+DEF_CLASS2(INLINE_UID_FROM_FUID(kInstrumentUid), PClassInfo::kManyInstances, kVstAudioEffectClass, "Vst3 Probe Instrument", Vst::kDistributable, PROBE_SUBCATEGORIES, "1.0.0", kVstVersionString, ProbeInstrument::createInstance)
 END_FACTORY

@@ -249,6 +249,39 @@ bool uidOfHex(const std::string& hex, TUID out) {
 
 IPtr<IPluginFactory> factoryOf(const Vst3Library& lib) { return IPtr<IPluginFactory>(static_cast<IPluginFactory*>(lib.factory())); }
 
+// A CLASS WHOSE SUB-CATEGORIES SAY NEITHER "Fx" NOR "Instrument" IS DECIDED BY ITS BUSES: audio in and out is an effect, an event in and an audio out with no audio in is an instrument. Plugins that
+// leave the category empty (or list only a style, "Reverb") are common enough that refusing them for it would turn working plugins away. The word is put first, so `isEffect` and the scanner read it as
+// they read a declared one; a plugin that declares neither bus shape stays as it was. The component is made, asked, and let go (a throwaway on the message thread, as a scan already is).
+void classifyByBuses(IPluginFactory* f, Vst3ClassInfo& c) {
+	if (!c.isAudioModule() || hasToken(c.subCategories, "Fx") || hasToken(c.subCategories, "Instrument")) {
+		return;
+	}
+	TUID cid {};
+	void* obj = nullptr;
+	if (!uidOfHex(c.classId, cid) || f->createInstance(cid, IComponent::iid, &obj) != kResultTrue || obj == nullptr) {
+		return;
+	}
+	IPtr<IComponent> comp = owned(static_cast<IComponent*>(obj));
+	IPtr<HostApplication> host = owned(new HostApplication());
+	if (comp->initialize(host.get()) != kResultOk) {
+		return;
+	}
+	const int32 audioIn = comp->getBusCount(kAudio, kInput);
+	const int32 audioOut = comp->getBusCount(kAudio, kOutput);
+	const int32 eventIn = comp->getBusCount(kEvent, kInput);
+	comp->terminate();
+	const char* word = nullptr;
+	if (audioIn > 0 && audioOut > 0) {
+		word = "Fx";
+	}
+	else if (eventIn > 0 && audioOut > 0 && audioIn == 0) {
+		word = "Instrument";
+	}
+	if (word != nullptr) {
+		c.subCategories = c.subCategories.empty() ? std::string(word) : std::string(word) + "|" + c.subCategories;
+	}
+}
+
 std::vector<Vst3ClassInfo> classesOf(IPluginFactory* f, std::string* vendor) {
 	std::vector<Vst3ClassInfo> r;
 	PFactoryInfo fi {};
@@ -271,6 +304,7 @@ std::vector<Vst3ClassInfo> classesOf(IPluginFactory* f, std::string* vendor) {
 				c.vendor = c2.vendor;
 			}
 		}
+		classifyByBuses(f, c);
 		r.push_back(std::move(c));
 	}
 	return r;

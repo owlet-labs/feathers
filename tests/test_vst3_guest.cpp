@@ -1562,10 +1562,15 @@ TEST_CASE("the host's own size and scale changes go through the plugin's constra
 	CHECK(rw == 100);
 	CHECK(rh == 100);
 	uint32_t sw = 0, sh = 0;
+#if defined(__APPLE__)
+	CHECK_FALSE(g->guiRescale(2.0, &sw, &sh)); // a Cocoa view is scaled by the system: nothing to tell the plugin
+	CHECK(viewReport().scaleCalls == 0);
+#else
 	REQUIRE(g->guiRescale(2.0, &sw, &sh));
 	CHECK(sw == 640);
 	CHECK(sh == 400);
 	CHECK(viewReport().scale == doctest::Approx(2.0));
+#endif
 }
 
 TEST_CASE("a guest destroyed with its editor open takes the editor down first, and a frame the plugin kept does nothing") {

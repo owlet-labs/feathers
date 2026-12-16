@@ -125,7 +125,9 @@ TEST_CASE("a VST3 editor is attached to the frame's content window as this platf
 	CHECK(v.parent == rig.frame->contentWindow()); // the content window, not the frame's own window
 	CHECK(v.parent != rig.frame->windowId());
 	CHECK(v.frameSet == 1);
-	CHECK(v.scale == doctest::Approx(1.0));
+#if !defined(__APPLE__)
+	CHECK(v.scale == doctest::Approx(1.0)); // told where the plugin cannot learn it; a Cocoa editor is told nothing
+#endif
 	const probe_native::Report n = native();
 	CHECK(n.typeOk == 1);       // kPlatformTypeHWND / kPlatformTypeNSView
 	CHECK(n.made == 1);
@@ -149,8 +151,6 @@ TEST_CASE("an editor opened at a scale is told it before it attaches, and sizes 
 	Rig rig(2.0);
 	uint32_t w = 0, h = 0;
 	REQUIRE(rig.open(2.0, &w, &h));
-	CHECK(w == 640);
-	CHECK(h == 400);
 	const ViewReport v = viewReport();
 	const probe_native::Report n = native();
 #if defined(__APPLE__)
@@ -167,6 +167,8 @@ TEST_CASE("an editor opened at a scale is told it before it attaches, and sizes 
 	CHECK(native().childW == 320);
 	rig.contentIs(320, 200);
 #else
+	CHECK(w == 640);
+	CHECK(h == 400);
 	CHECK(v.scaleCalls >= 1); // Windows: the plugin cannot learn the scale itself and is told it
 	CHECK(v.scale == doctest::Approx(2.0));
 	CHECK(n.childW == 640); // the plugin's own units, as it says them: never the frame's pixels handed back

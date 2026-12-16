@@ -18,7 +18,7 @@
 #
 #   irm https://labs.owletrecords.com/ports/install.ps1 | iex
 #
-# The ports are MODIFIED builds of thirteen open-source CLAP effect plugins (https://github.com/owlet-labs/feathers-ports). They are not the original authors' builds and are not
+# The ports are MODIFIED builds of fourteen open-source CLAP effect plugins (https://github.com/owlet-labs/feathers-ports). They are not the original authors' builds and are not
 # endorsed by them. Nothing is installed until you say yes. The script finds the newest dated release, downloads the Windows zip and the release's INDEX.txt, checks both against
 # SHA256SUMS.txt, unpacks into a temporary folder only, shows each plugin with its author and licence and what would be copied, and asks. On yes it copies the <Name>-feathers.clap
 # files into YOUR user CLAP folder (no administrator rights) and writes a receipt, so that uninstalling removes exactly what it installed. It never runs, loads or opens anything it
@@ -190,8 +190,9 @@
 
 		Write-Host ''
 		Write-Host "These are MODIFIED builds of other people's plugins: not the authors' builds, not affiliated with and not endorsed by them." -ForegroundColor Cyan
-		Write-Host "A port keeps the original plugin's CLAP id and parameter ids, and in any other host it behaves as the original. Every one is GPL-3.0-or-later with no warranty;"
+		Write-Host "A port keeps the original plugin's CLAP id and parameter ids, and in any other host it behaves as the original. Every one is GPL-3.0-or-later with no warranty, except Surge XT Effects, which is GPL-3.0-only;"
 		Write-Host 'the notice, licence and source offer of each are kept with the receipt, and the source is in the release (feathers-ports-source-*.tar.gz).'
+		Write-Host 'This installs the CLAP files only. A release also carries a VST3 (draft) folder for Surge XT Effects; it is not installed here, copy it by hand if you want it.'
 		Write-Host ''
 		'{0,-22} {1,-34} {2,-24} {3,-17} {4}' -f 'PORT', 'FILE', 'AUTHOR', 'LICENCE', 'STATUS' | Write-Host
 		$plan = @()

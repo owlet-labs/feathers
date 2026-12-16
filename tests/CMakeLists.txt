@@ -2825,15 +2825,19 @@ if(TARGET feathers-vst3-guest)
 	feathers_vst3_probe(vst3_probe_mono vst3_probe_mono PROBE_MONO)
 	feathers_vst3_probe(vst3_probe_single vst3_probe_single PROBE_SINGLE)
 	feathers_vst3_probe(vst3_probe_instrument vst3_probe_instrument PROBE_INSTRUMENT)
+	feathers_vst3_probe(vst3_probe_nocat vst3_probe_nocat PROBE_NO_CATEGORY)
+	feathers_vst3_probe(vst3_probe_instrument_nocat vst3_probe_instrument_nocat PROBE_INSTRUMENT PROBE_NO_CATEGORY)
 	add_executable(test_vst3_guest test_vst3_guest.cpp)
-	add_dependencies(test_vst3_guest vst3_probe vst3_probe_mono vst3_probe_single vst3_probe_instrument)
+	add_dependencies(test_vst3_guest vst3_probe vst3_probe_mono vst3_probe_single vst3_probe_instrument vst3_probe_nocat vst3_probe_instrument_nocat)
 	target_link_libraries(test_vst3_guest PRIVATE feathers-hosting feathers-vst3-guest feathers-warnings)
 	target_include_directories(test_vst3_guest PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 	target_compile_definitions(test_vst3_guest PRIVATE
 		"FEATHERS_VST3_PROBE_PATH=\"${CMAKE_BINARY_DIR}/vst3_probe/vst3_probe.vst3\""
 		"FEATHERS_VST3_MONO_PATH=\"${CMAKE_BINARY_DIR}/vst3_probe/vst3_probe_mono.vst3\""
 		"FEATHERS_VST3_SINGLE_PATH=\"${CMAKE_BINARY_DIR}/vst3_probe/vst3_probe_single.vst3\""
-		"FEATHERS_VST3_INSTRUMENT_PATH=\"${CMAKE_BINARY_DIR}/vst3_probe/vst3_probe_instrument.vst3\"")
+		"FEATHERS_VST3_INSTRUMENT_PATH=\"${CMAKE_BINARY_DIR}/vst3_probe/vst3_probe_instrument.vst3\""
+		"FEATHERS_VST3_NOCAT_PATH=\"${CMAKE_BINARY_DIR}/vst3_probe/vst3_probe_nocat.vst3\""
+		"FEATHERS_VST3_INSTRUMENT_NOCAT_PATH=\"${CMAKE_BINARY_DIR}/vst3_probe/vst3_probe_instrument_nocat.vst3\"")
 	add_test(NAME vst3-guest COMMAND test_vst3_guest)
 	# THE HOST'S SIDE OF A VST3 EDITOR IN A REAL NATIVE WINDOW (Windows, macOS): the probe's view makes a child window / subview under the frame the host made, and the test reads from the operating system what the host
 	# gave it. It RUNS on the CI runners (it is not headless-incompatible) and SKIPS visibly (exit 77, ctest's "Skipped") where there is no window session.

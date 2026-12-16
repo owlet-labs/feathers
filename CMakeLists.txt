@@ -1590,7 +1590,7 @@ endforeach()
 # list, which is the test fixtures and nothing else; any other module stops the configure, so a new plugin cannot ship with the static libstdc++'s
 # symbols exported because nobody remembered the list above. (A VST3 module also exports its wrapper's entry points.)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-	set(FEATHERS_EXPORT_EXEMPT_MODULES vst3_probe vst3_probe_mono vst3_probe_single vst3_probe_instrument clap_probe clap_probe_other clap_probe_thread clap_probe_abort clap_probe_mod clap_probe_pair clap_probe_instrument soak_bad runtime_isolation_probe)
+	set(FEATHERS_EXPORT_EXEMPT_MODULES vst3_probe vst3_probe_mono vst3_probe_single vst3_probe_instrument vst3_probe_nocat vst3_probe_instrument_nocat clap_probe clap_probe_other clap_probe_thread clap_probe_abort clap_probe_mod clap_probe_pair clap_probe_instrument soak_bad runtime_isolation_probe)
 	function(feathers_collect_targets dir out)
 		get_property(_targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
 		get_property(_subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)

@@ -844,7 +844,7 @@ TEST_CASE("collecting VST3 files finds each bundle once, in order, and skips a f
 	const fs::path probes = fs::path(FEATHERS_VST3_PROBE_PATH).parent_path();
 	std::vector<fs::path> found;
 	collectVst3(probes, &found);
-	REQUIRE(found.size() == 4); // the effect, its mono and single-component variants, and the instrument
+	REQUIRE(found.size() == 6); // the effect, its mono and single-component variants, the instrument, and the two with no declared category
 	CHECK(std::is_sorted(found.begin(), found.end(), [](const fs::path& a, const fs::path& b) { return a.string() < b.string(); }));
 	for (const fs::path& f : found) {
 		CHECK(f.extension() == ".vst3");
@@ -1193,6 +1193,72 @@ struct Inst {
 	}
 };
 } // namespace
+
+namespace {
+// what a factory that lists a class with no "Fx" and no "Instrument" is read as: from its buses
+PluginInfo scannedOnly(const char* path) {
+	std::vector<PluginInfo> found;
+	std::string err;
+	REQUIRE_MESSAGE(makeVst3Scanner()->scan(path, &found, &err), err);
+	REQUIRE(found.size() == 1);
+	return found[0];
+}
+bool hasFeature(const PluginInfo& p, const char* f) { return std::find(p.features.begin(), p.features.end(), f) != p.features.end(); }
+} // namespace
+
+TEST_CASE("a VST3 class whose sub-categories name neither Fx nor Instrument is decided by its buses: audio in and out is an effect") {
+	Vst3BundleInfo info;
+	std::string err;
+	REQUIRE_MESSAGE(scanVst3Bundle(FEATHERS_VST3_NOCAT_PATH, &info, &err), err);
+	const Vst3ClassInfo* proc = nullptr;
+	for (const auto& c : info.classes) {
+		if (c.isAudioModule()) {
+			proc = &c;
+		}
+	}
+	REQUIRE(proc != nullptr);
+	CHECK(proc->subCategories == "Fx"); // the factory said "": the word is the host's reading of the buses
+	CHECK(proc->isEffect());
+	const PluginInfo p = scannedOnly(FEATHERS_VST3_NOCAT_PATH);
+	CHECK(hasFeature(p, "audio-effect"));
+	CHECK_FALSE(hasFeature(p, "instrument"));
+	auto g = openAt(FEATHERS_VST3_NOCAT_PATH);
+	CHECK_FALSE(g->isInstrumentClass());
+	CHECK(g->hasAudioInput());
+}
+
+TEST_CASE("a VST3 class with only a style word and an event input, an audio output and no audio input is an instrument, the style word kept") {
+	Vst3BundleInfo info;
+	std::string err;
+	REQUIRE_MESSAGE(scanVst3Bundle(FEATHERS_VST3_INSTRUMENT_NOCAT_PATH, &info, &err), err);
+	const Vst3ClassInfo* proc = nullptr;
+	for (const auto& c : info.classes) {
+		if (c.isAudioModule()) {
+			proc = &c;
+		}
+	}
+	REQUIRE(proc != nullptr);
+	CHECK(proc->subCategories == "Instrument|Synth");
+	CHECK_FALSE(proc->isEffect());
+	const PluginInfo p = scannedOnly(FEATHERS_VST3_INSTRUMENT_NOCAT_PATH);
+	CHECK(hasFeature(p, "instrument"));
+	CHECK(hasFeature(p, "synth"));
+	CHECK_FALSE(hasFeature(p, "audio-effect"));
+	auto g = openAt(FEATHERS_VST3_INSTRUMENT_NOCAT_PATH);
+	CHECK(g->isInstrumentClass());
+	CHECK_FALSE(g->hasAudioInput());
+}
+
+TEST_CASE("a VST3 class that declares its category is read as declared, whatever its buses") {
+	Vst3BundleInfo info;
+	std::string err;
+	REQUIRE_MESSAGE(scanVst3Bundle(FEATHERS_VST3_INSTRUMENT_PATH, &info, &err), err);
+	for (const auto& c : info.classes) {
+		if (c.isAudioModule()) {
+			CHECK(c.subCategories == "Instrument|Synth"); // no word added in front of a declared one
+		}
+	}
+}
 
 TEST_CASE("a VST3 instrument says so, has no audio input, and takes notes once active") {
 	auto g = openAt(FEATHERS_VST3_INSTRUMENT_PATH);

@@ -55,6 +55,12 @@
 #define PROBE_EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
+// PROBE_NO_CATEGORY: the factory lists the class with no "Fx" and no "Instrument": a host has to decide it by its buses
+#if defined(PROBE_NO_CATEGORY)
+#define PROBE_SUBCATEGORIES ""
+#else
+#define PROBE_SUBCATEGORIES "Fx"
+#endif
 #if defined(PROBE_MONO)
 #define PROBE_MAIN_ARRANGEMENT SpeakerArr::kMono
 #else
@@ -815,9 +821,9 @@ PROBE_EXPORT bool vst3_probe_rename() {
 
 BEGIN_FACTORY_DEF("Feathers Test", "https://example.invalid", "mailto:nobody@example.invalid")
 #if defined(PROBE_SINGLE)
-DEF_CLASS2(INLINE_UID_FROM_FUID(kProcessorUid), PClassInfo::kManyInstances, kVstAudioEffectClass, "Vst3 Probe Single", Vst::kDistributable, "Fx", "1.0.0", kVstVersionString, ProbeSingle::createInstance)
+DEF_CLASS2(INLINE_UID_FROM_FUID(kProcessorUid), PClassInfo::kManyInstances, kVstAudioEffectClass, "Vst3 Probe Single", Vst::kDistributable, PROBE_SUBCATEGORIES, "1.0.0", kVstVersionString, ProbeSingle::createInstance)
 #else
-DEF_CLASS2(INLINE_UID_FROM_FUID(kProcessorUid), PClassInfo::kManyInstances, kVstAudioEffectClass, PROBE_MAIN_ARRANGEMENT == SpeakerArr::kMono ? "Vst3 Probe Mono" : "Vst3 Probe", Vst::kDistributable, "Fx", "1.0.0", kVstVersionString, ProbeProcessor::createInstance)
+DEF_CLASS2(INLINE_UID_FROM_FUID(kProcessorUid), PClassInfo::kManyInstances, kVstAudioEffectClass, PROBE_MAIN_ARRANGEMENT == SpeakerArr::kMono ? "Vst3 Probe Mono" : "Vst3 Probe", Vst::kDistributable, PROBE_SUBCATEGORIES, "1.0.0", kVstVersionString, ProbeProcessor::createInstance)
 DEF_CLASS2(INLINE_UID_FROM_FUID(kControllerUid), PClassInfo::kManyInstances, kVstComponentControllerClass, "Vst3 Probe Controller", 0, "", "1.0.0", kVstVersionString, ProbeController::createInstance)
 #endif
 END_FACTORY

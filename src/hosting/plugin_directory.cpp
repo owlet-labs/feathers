@@ -18,6 +18,8 @@
 #include "hosting/plugin_directory.h"
 
 #include "hosting/module.h"
+#include "hosting/process_scanner.h"
+#include "hosting/scan_core.h"
 #if defined(FEATHERS_HOST_VST3)
 #include "hosting/vst3_module.h"
 #include "hosting/vst3_scanner.h"
@@ -48,6 +50,7 @@ namespace fs = std::filesystem;
 namespace {
 
 /// THE REASON A SENTINEL LEFT BEHIND GIVES, and the generation of the sentinel and blocklist format that makes it honest (see `openGuarded`).
+constexpr const char* kFirstOpenReason = "[crash] the process ended while this plugin was being opened for the first time (created, initialised or activated)";
 constexpr const char* kCrashReason = "the process ended while this file was being scanned (it most likely crashed)";
 constexpr const char* kScanGeneration = "2";
 
@@ -165,49 +168,7 @@ void collect(const fs::path& root, std::vector<fs::path>* out) {
 
 class InProcessScanner final : public FileScanner {
 public:
-	bool scan(const std::string& path, std::vector<PluginInfo>* out, std::string* error) override {
-		Module module;
-		std::string why;
-		if (!module.open(path, why)) {
-			*error = "cannot open: " + why;
-			return false;
-		}
-		const auto* entry = static_cast<const clap_plugin_entry*>(module.symbol("clap_entry"));
-		if (entry == nullptr || entry->init == nullptr) {
-			*error = "not a CLAP plugin file (no clap_entry)";
-			return false;
-		}
-		if (!entry->init(path.c_str())) {
-			*error = "clap_entry.init refused";
-			return false;
-		}
-		const auto* factory = static_cast<const clap_plugin_factory*>(entry->get_factory(CLAP_PLUGIN_FACTORY_ID));
-		if (factory != nullptr) {
-			const uint32_t n = factory->get_plugin_count(factory);
-			for (uint32_t i = 0; i < n; ++i) {
-				const clap_plugin_descriptor* d = factory->get_plugin_descriptor(factory, i);
-				if (d == nullptr || d->id == nullptr) {
-					continue;
-				}
-				PluginInfo info;
-				info.id = d->id;
-				info.name = d->name != nullptr ? d->name : d->id;
-				info.vendor = d->vendor != nullptr ? d->vendor : "";
-				info.version = d->version != nullptr ? d->version : "";
-				for (const char* const* f = d->features; f != nullptr && *f != nullptr; ++f) {
-					info.features.emplace_back(*f);
-				}
-				info.path = path;
-				out->push_back(std::move(info));
-			}
-		}
-		entry->deinit();
-		if (factory == nullptr) {
-			*error = "the file offers no plugin factory";
-			return false;
-		}
-		return true;
-	}
+	bool scan(const std::string& path, std::vector<PluginInfo>* out, std::string* error) override { return readDescriptors(path, out, error, nullptr); }
 };
 
 } // namespace
@@ -310,6 +271,8 @@ DirectoryPaths defaultPaths() {
 	if (!cache.empty()) {
 		p.cacheFile = cache / "plugin-scan.cache";
 		p.sentinelFile = cache / "plugin-scan.sentinel";
+		p.firstOpenFile = cache / "plugin-first-open.sentinel";
+		p.openedFile = cache / "plugin-opened.txt";
 	}
 	if (!config.empty()) {
 		p.blocklistFile = config / "plugin-blocklist.txt";
@@ -347,6 +310,26 @@ bool PluginDirectory::setScannerFor(const std::string& extension, std::unique_pt
 	}
 	otherScanners_.emplace_back(extension, std::move(scanner));
 	return true;
+}
+
+FileScanner& PluginDirectory::inProcessFor(const std::string& path) {
+	FileScanner& chosen = scannerFor(path);
+	return chosen.isolated() ? *fallback_ : chosen;
+}
+
+std::string PluginDirectory::scanRoad() const {
+	const std::lock_guard lock(mutex_);
+	return roadNote_.empty() ? (scanner_ != nullptr ? scanner_->road() : std::string {}) : roadNote_;
+}
+
+ScanVerdict FileScanner::read(const std::string& path) {
+	ScanVerdict v;
+	std::string error;
+	if (!scan(path, &v.plugins, &error)) {
+		v.kind = ScanVerdict::Kind::Refused;
+	}
+	v.reason = error;
+	return v;
 }
 
 FileScanner& PluginDirectory::scannerFor(const std::string& path) {
@@ -420,6 +403,38 @@ void PluginDirectory::load() {
 			}
 		}
 	}
+	{
+		const std::lock_guard open(firstOpenMutex_);
+		opened_.clear();
+		firstOpenActive_ = false;
+		if (!paths_.openedFile.empty()) {
+			std::ifstream in(paths_.openedFile);
+			std::string line;
+			while (std::getline(in, line)) {
+				const std::vector<std::string> f = split(line, '\t');
+				if (f.size() >= 3 && f[0] == "opened") {
+					opened_.emplace_back(f[1], std::strtoll(f[2].c_str(), nullptr, 10));
+				}
+			}
+		}
+		// A FIRST-OPEN SENTINEL LEFT BEHIND names the file whose create, init or activate ended the process: blocklisted like a scan's crash, and no longer "opened".
+		if (!paths_.firstOpenFile.empty()) {
+			std::error_code ec;
+			if (fs::exists(paths_.firstOpenFile, ec)) {
+				std::ifstream in(paths_.firstOpenFile);
+				std::string line;
+				std::getline(in, line);
+				const std::vector<std::string> f = split(line, '\t');
+				in.close();
+				if (f.size() >= 2) {
+					std::erase_if(opened_, [&](const auto& o) { return o.first == f[0]; });
+					blockLocked(f[0], std::strtoll(f[1].c_str(), nullptr, 10), kFirstOpenReason);
+				}
+				fs::remove(paths_.firstOpenFile, ec);
+				saveOpened();
+			}
+		}
+	}
 	// A SENTINEL LEFT BEHIND IS A SCAN THAT NEVER FINISHED: the file it names took the process down, so it is blocklisted by path and mtime.
 	if (!paths_.sentinelFile.empty()) {
 		std::error_code ec;
@@ -434,6 +449,64 @@ void PluginDirectory::load() {
 			}
 			fs::remove(paths_.sentinelFile, ec);
 		}
+	}
+}
+
+void PluginDirectory::saveOpened() const {
+	if (paths_.openedFile.empty()) {
+		return;
+	}
+	std::error_code ec;
+	fs::create_directories(paths_.openedFile.parent_path(), ec);
+	std::ofstream out(paths_.openedFile, std::ios::trunc);
+	for (const auto& [path, mtime] : opened_) {
+		out << "opened\t" << clean(path) << '\t' << mtime << '\n';
+	}
+}
+
+bool PluginDirectory::openedBefore(const std::string& path) const {
+	const int64_t mtime = mtimeOf(pathOfUtf8(moduleFileOf(path)));
+	const std::lock_guard lock(firstOpenMutex_);
+	return std::any_of(opened_.begin(), opened_.end(), [&](const auto& o) { return o.first == path && o.second == mtime; });
+}
+
+bool PluginDirectory::beginFirstOpen(const std::string& path) {
+	if (paths_.firstOpenFile.empty() || path.empty() || !hostingEnabled()) {
+		return false;
+	}
+	const int64_t mtime = mtimeOf(pathOfUtf8(moduleFileOf(path)));
+	const std::lock_guard lock(firstOpenMutex_);
+	if (firstOpenActive_ || std::any_of(opened_.begin(), opened_.end(), [&](const auto& o) { return o.first == path && o.second == mtime; })) {
+		return false;
+	}
+	std::error_code mk;
+	fs::create_directories(paths_.firstOpenFile.parent_path(), mk);
+	std::ofstream(paths_.firstOpenFile, std::ios::trunc) << clean(path) << '\t' << mtime << '\n';
+	firstOpenActive_ = true;
+	return true;
+}
+
+void PluginDirectory::endFirstOpen(const std::string& path, bool markOpened) {
+	const int64_t mtime = mtimeOf(pathOfUtf8(moduleFileOf(path)));
+	const std::lock_guard lock(firstOpenMutex_);
+	if (!firstOpenActive_) {
+		return;
+	}
+	std::error_code rm;
+	fs::remove(paths_.firstOpenFile, rm);
+	firstOpenActive_ = false;
+	if (markOpened) {
+		std::erase_if(opened_, [&](const auto& o) { return o.first == path; });
+		opened_.emplace_back(path, mtime);
+		saveOpened();
+	}
+}
+
+FirstOpenScope::FirstOpenScope(const std::string& path, bool marksOpened) : path_(path), marksOpened_(marksOpened) { active_ = pluginDirectory().beginFirstOpen(path_); }
+
+FirstOpenScope::~FirstOpenScope() {
+	if (active_) {
+		pluginDirectory().endFirstOpen(path_, marksOpened_ && succeeded_);
 	}
 }
 
@@ -723,7 +796,7 @@ void PluginDirectory::openGuarded(const std::string& path, std::vector<PluginInf
 		fs::create_directories(paths_.sentinelFile.parent_path(), mk);
 		std::ofstream(paths_.sentinelFile, std::ios::trunc) << clean(path) << '\t' << mtimeOf(pathOfUtf8(moduleFileOf(path))) << '\t' << kScanGeneration << '\n';
 	}
-	(void)scannerFor(path).scan(path, out, error);
+	(void)inProcessFor(path).scan(path, out, error);
 	if (!paths_.sentinelFile.empty()) {
 		std::error_code rm;
 		fs::remove(paths_.sentinelFile, rm);
@@ -731,6 +804,34 @@ void PluginDirectory::openGuarded(const std::string& path, std::vector<PluginInf
 }
 
 void PluginDirectory::readFile(const std::string& path, std::vector<PluginInfo>* out, std::string* error) {
+	// A HELPER PROCESS READS THE FILE ON THIS THREAD, whichever it is: a plugin's code runs in the helper, so neither the sentinel nor the main thread is wanted. The verdict on a file that crashed, hung or
+	// was refused blocklists it, class first in the reason. A helper that could NOT BE STARTED is the one case that reads the file in this process, inside the sentinel, with the road named.
+	if (FileScanner& chosen = scannerFor(path); chosen.isolated() && !helperUnavailable_.load()) {
+		ScanVerdict v = chosen.read(path);
+		using Kind = ScanVerdict::Kind;
+		if (v.kind == Kind::Listed) {
+			*out = std::move(v.plugins);
+			return;
+		}
+		if (v.kind == Kind::NotAPlugin) {
+			*error = v.reason;
+			return;
+		}
+		if (v.kind != Kind::Unavailable) {
+			const int64_t mtime = mtimeOf(pathOfUtf8(moduleFileOf(path)));
+			{
+				const std::lock_guard lock(mutex_);
+				blockLocked(path, mtime, v.reason);
+			}
+			*error = v.reason;
+			return;
+		}
+		{
+			const std::lock_guard lock(mutex_);
+			roadNote_ = "this process (the scan helper could not be started: " + clean(v.reason).substr(0, 80) + ")";
+		}
+		helperUnavailable_.store(true);
+	}
 	if (!tOnScanThread) {
 		openGuarded(path, out, error); // a case's or a tool's own thread: it is the caller's to choose
 		return;
@@ -919,7 +1020,7 @@ PluginDirectory& pluginDirectory() {
 		return *test;
 	}
 	static PluginDirectory* const process = [] {
-		auto* d = new PluginDirectory(defaultPaths(), makeInProcessScanner()); // lives for the process
+		auto* d = new PluginDirectory(defaultPaths(), makeDefaultScanner()); // lives for the process
 		d->load();
 		return d;
 	}();

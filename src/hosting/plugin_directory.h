@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include "hosting/plugin_info.h"
+
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -41,25 +43,6 @@
 
 namespace feathers::hosting {
 
-/// ONE PLUGIN A FILE OFFERS, as its factory describes it.
-struct PluginInfo {
-	std::string id;
-	std::string name;
-	std::string vendor;
-	std::string version;
-	std::vector<std::string> features;
-	std::string path; ///< the file it came from
-	/// THE FORMAT OF THE FILE IT CAME FROM ("clap", "vst3"), as a saved body names it. Worked out from the file's extension each time an entry is made or read back (never stored in the cache),
-	/// so a cache written before a second format was hostable is still read, and its entries are CLAP.
-	std::string format = "clap";
-	/// WHETHER THE DEVICE CAN HOST IT: an audio effect, or an instrument (which is only OFFERED where the site has a note road: `offered(true)`). A note effect, or anything else,
-	/// is listed but unsupported. Worked out from `features` each time an entry is made or read back, never trusted from the cache, so a cache written before instruments were
-	/// hostable offers them without a rescan.
-	bool supported = false;
-	std::string note; ///< why not, when not
-	/// AN INSTRUMENT THAT IS NOT ALSO AN AUDIO EFFECT: it needs notes, and makes its sound from them.
-	[[nodiscard]] bool needsNotes() const;
-};
 
 /// A FILE THE SCAN WILL NOT OPEN, by path and mtime (a changed file is tried again), and why.
 struct BlockedFile {
@@ -68,12 +51,28 @@ struct BlockedFile {
 	std::string reason;
 };
 
+/// WHAT AN ISOLATED READ CAME TO. `Crash`, `Hang` and `Refused` are the FILE's fault and blocklist it (the class leads the reason: "[crash] ...", "[hang] ...", "[refused] ..."); `NotAPlugin` is benign (listed with its reason,
+/// not blocklisted); `Unavailable` is NOT the file's fault: the helper could not be started, and the directory reads the file in this process, inside the sentinel, and says so.
+struct ScanVerdict {
+	enum class Kind { Listed, NotAPlugin, Crash, Hang, Refused, Unavailable };
+	Kind kind = Kind::Listed;
+	std::string reason;
+	std::vector<PluginInfo> plugins;
+};
+
 /// **WHAT READING ONE FILE DOES**, the seam an out-of-process helper replaces: the plugins the file offers, or why it could not be read. Never creates a plugin.
 class FileScanner {
 public:
 	virtual ~FileScanner() = default;
 	[[nodiscard]] virtual bool scan(const std::string& path, std::vector<PluginInfo>* out, std::string* error) = 0;
+	/// TRUE WHEN THE FILE IS READ IN A PROCESS OF ITS OWN (`read` is then the road, and neither the sentinel nor the main thread is needed: a plugin that faults takes that process down, not this one).
+	[[nodiscard]] virtual bool isolated() const { return false; }
+	/// **READ ONE FILE AND JUDGE IT** (only an isolated scanner is asked): what it offers, or the verdict on the file.
+	[[nodiscard]] virtual ScanVerdict read(const std::string& path);
+	/// HOW THIS SCANNER READS, for a status line ("a helper process", "this process (...)" with why); empty when there is nothing to say (a case's own scanner).
+	[[nodiscard]] virtual std::string road() const { return {}; }
 };
+
 
 /// THE IN-PROCESS SCANNER: opens the module, `clap_entry.init`, reads the factory's descriptors, `deinit`.
 [[nodiscard]] std::unique_ptr<FileScanner> makeInProcessScanner();
@@ -83,6 +82,8 @@ struct DirectoryPaths {
 	std::filesystem::path cacheFile;
 	std::filesystem::path blocklistFile;
 	std::filesystem::path sentinelFile;
+	std::filesystem::path firstOpenFile; ///< the sentinel of a plugin's FIRST open (create, init, activate); empty = no first-open guard
+	std::filesystem::path openedFile;    ///< the files that have opened once without ending the process (path and mtime)
 	std::vector<std::filesystem::path> searchPaths;
 };
 [[nodiscard]] DirectoryPaths defaultPaths();
@@ -129,6 +130,16 @@ public:
 	[[nodiscard]] ScanProgress scanProgress() const noexcept { return { scanRunning_.load() || scanning_.load(), scanDone_.load(), scanTotal_.load() }; }
 	/// THE PROGRESS AS A USER READS IT ("Scanning plugins: 3 of 40 files"), empty when no scan runs.
 	[[nodiscard]] std::string statusLine() const;
+	/// **HOW PLUGIN FILES ARE READ**, for a status line: "a helper process, run from memory" (a plugin that faults takes that process down, not the host), or "this process" with the reason when the helper
+	/// could not be started or this build has none (the sentinel guards that road). Which road was taken is always said.
+	[[nodiscard]] std::string scanRoad() const;
+	/// **THE FIRST-OPEN GUARD.** What a scan cannot see is a plugin that dies when it is first CREATED, INITIALISED or ACTIVATED. A file that has never opened without ending the process (the `opened` list, by path
+	/// and mtime; a changed file is a new file) has a sentinel around each of those calls, one at a time: a sentinel left behind at the next start names the file, which is blocklisted like a scan's crash. A file's first
+	/// successful activation puts it on the list and the guard stops for it. Off unless hosting is on and the directory has a `firstOpenFile`. `beginFirstOpen` is true when a sentinel was written (the caller ends it).
+	[[nodiscard]] bool beginFirstOpen(const std::string& path);
+	void endFirstOpen(const std::string& path, bool markOpened);
+	/// WHETHER THIS FILE HAS OPENED WITHOUT ENDING THE PROCESS BEFORE (a case's way to see the list).
+	[[nodiscard]] bool openedBefore(const std::string& path) const;
 	/// WHETHER A SCAN HAS COMPLETED since this directory was made (its result is then what the directory lists).
 	[[nodiscard]] bool scanFinished() const noexcept { return scanFinished_.load(); }
 	/// BLOCKLIST A FILE NOW, by path and its current mtime, with the reason (the same entry a crash makes). A blocklisted file is never offered and never loaded until its entry is cleared (`unblock`).
@@ -195,8 +206,18 @@ private:
 
 	DirectoryPaths paths_;
 	std::unique_ptr<FileScanner> scanner_;
+	/// THE IN-PROCESS SCANNER a file is read with when the helper could not be started (inside the sentinel, on the main thread).
+	std::unique_ptr<FileScanner> fallback_ = makeInProcessScanner();
+	std::atomic<bool> helperUnavailable_ { false };
+	mutable std::mutex firstOpenMutex_;
+	std::vector<std::pair<std::string, int64_t>> opened_; ///< under `firstOpenMutex_`
+	bool firstOpenActive_ = false;                         ///< a sentinel is written (under `firstOpenMutex_`)
+	void saveOpened() const;
+	std::string roadNote_; ///< why files are read in this process, when the helper could not be started (under `mutex_`)
 	std::vector<std::pair<std::string, std::unique_ptr<FileScanner>>> otherScanners_; ///< by extension, lowercase
 	[[nodiscard]] FileScanner& scannerFor(const std::string& path);
+	/// THE SCANNER THAT RUNS PLUGIN CODE IN THIS PROCESS for `path`: the one chosen when it is not isolated, else the fallback.
+	[[nodiscard]] FileScanner& inProcessFor(const std::string& path);
 	mutable std::mutex mutex_;
 	std::vector<FileEntry> files_;
 	std::vector<std::filesystem::path> userFolders_;
@@ -226,6 +247,23 @@ private:
 	Handoff handoff_;
 	std::atomic<bool> handoffWaiting_ { false };
 	bool stopping_ = false;
+};
+
+/// **THE GUARD OF ONE CALL INTO A PLUGIN THAT HAS NEVER OPENED**: a sentinel while the scope lives (`PluginDirectory::beginFirstOpen`), gone when it ends. `succeeded()` on a scope made with `marksOpened` puts the
+/// file on the opened list. Does nothing for a file that has opened before, or where the guard is off.
+class FirstOpenScope {
+public:
+	FirstOpenScope(const std::string& path, bool marksOpened);
+	~FirstOpenScope();
+	FirstOpenScope(const FirstOpenScope&) = delete;
+	FirstOpenScope& operator=(const FirstOpenScope&) = delete;
+	void succeeded() noexcept { succeeded_ = true; }
+
+private:
+	std::string path_;
+	bool marksOpened_;
+	bool active_ = false;
+	bool succeeded_ = false;
 };
 
 /// THE PROCESS'S DIRECTORY, made on first use with the platform's paths and the in-process scanner and loaded from the cache (no plugin file is opened).

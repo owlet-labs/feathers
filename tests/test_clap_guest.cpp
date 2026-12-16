@@ -5380,6 +5380,31 @@ TEST_CASE("a scan of many files reports how far it has got and the status line s
 	CHECK(directory.statusLine().empty());
 }
 
+namespace {
+/// A SCANNER THAT READS IN THIS PROCESS AND SAYS WHICH ROAD IT TAKES, as the helper scanner does.
+class RoadScanner final : public hosting::FileScanner {
+public:
+	explicit RoadScanner(std::string road) : inner_(hosting::makeInProcessScanner()), road_(std::move(road)) {}
+	bool scan(const std::string& path, std::vector<hosting::PluginInfo>* out, std::string* error) override { return inner_->scan(path, out, error); }
+	std::string road() const override { return road_; }
+
+private:
+	std::unique_ptr<hosting::FileScanner> inner_;
+	std::string road_;
+};
+} // namespace
+
+TEST_CASE("the locations page's status line says which road the files were read by, when there is one to say") {
+	Desk desk;
+	placeProbe(kProbePath, desk.search() / "a.clap");
+	hosting::PluginDirectory directory(desk.paths({ desk.search() }), std::make_unique<RoadScanner>("a helper process"));
+	directory.load();
+	hosting::setPluginDirectoryForTest(&directory);
+	directory.scan();
+	CHECK(ui::SettingsScreen::locationStatusLine() == "Scan finished: 1 plugin in 1 file. Files read by a helper process.");
+	hosting::setPluginDirectoryForTest(nullptr);
+}
+
 TEST_CASE("the locations page's status line is the scan's progress while it runs and then what it found, and the page is told to redraw as it moves") {
 	Desk desk;
 	const std::string a = placeProbe(kProbePath, desk.search() / "a.clap");

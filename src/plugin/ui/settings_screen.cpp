@@ -742,7 +742,9 @@ std::string SettingsScreen::locationStatusLine() {
 		files += folder.files;
 	}
 	const size_t blocked = directory.blocked().size();
-	return "Scan finished: " + counted(directory.everything().size(), "plugin") + " in " + counted(files, "file") + (blocked > 0 ? "; " + counted(blocked, "file") + " blocked" : std::string()) + ".";
+	const std::string road = directory.scanRoad(); // WHICH ROAD THE FILES WERE READ BY, said when it is the product's (a helper process) or a fallback with its reason
+	return "Scan finished: " + counted(directory.everything().size(), "plugin") + " in " + counted(files, "file") + (blocked > 0 ? "; " + counted(blocked, "file") + " blocked" : std::string()) + "."
+	       + (road.empty() ? std::string() : " Files read by " + road + ".");
 }
 
 std::string SettingsScreen::locationsSignature() {

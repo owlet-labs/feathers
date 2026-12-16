@@ -41,6 +41,7 @@
 #endif
 
 #include "guest/param_mod_display_vst3.h"
+#include "native_view.h"
 
 #include <algorithm>
 #include <cmath>
@@ -307,6 +308,28 @@ struct ViewReport {
 };
 ViewReport gView {};
 
+// THE NATIVE CHILD (Windows, macOS): made at attach only when a test asks (a mode; the host cases that hand the view any number as a parent must not get a window made under it). Modes: 0 none, 1 as a plugin does,
+// and four wrong ones a test is shown to catch: 2 never takes its child down at removed(), 3 makes it under no parent, 4 ignores the size the host tells it, 5 refuses the platform's own type string.
+probe_native::Report gNative {};
+int gNativeMode = 0;
+void* gNativeChild = nullptr;
+void* gNativeParent = nullptr;
+#if defined(PROBE_NATIVE)
+#if defined(_WIN32)
+#define PROBE_NATIVE_TYPE kPlatformTypeHWND
+#else
+#define PROBE_NATIVE_TYPE kPlatformTypeNSView
+#endif
+void nativeForget() {
+	if (gNativeChild != nullptr) {
+		probe_native::release(gNativeChild);
+	}
+	gNativeChild = nullptr;
+	gNativeParent = nullptr;
+	gNative = probe_native::Report {};
+}
+#endif
+
 class ProbeView final : public IPlugView, public IPlugViewContentScaleSupport {
 public:
 	ProbeView() {
@@ -331,6 +354,17 @@ public:
 		++gView.attached;
 		gView.parent = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(parent));
 		gView.typeX11 = FIDStringsEqual(type, kPlatformTypeX11EmbedWindowID) ? 1 : 0;
+#if defined(PROBE_NATIVE)
+		if (gNativeMode != 0) {
+			gNative.typeOk = FIDStringsEqual(type, PROBE_NATIVE_TYPE) ? 1 : 0;
+			if (gNativeMode == 5) {
+				return kResultFalse;
+			}
+			gNativeParent = parent;
+			gNativeChild = probe_native::attach(gNativeMode == 3 ? nullptr : parent, w_, h_);
+			gNative.made = gNativeChild != nullptr ? 1 : 0;
+		}
+#endif
 #if defined(__linux__)
 		if (frame_ != nullptr) {
 			Linux::IRunLoop* loop = nullptr;
@@ -348,6 +382,15 @@ public:
 	}
 	tresult PLUGIN_API removed() SMTG_OVERRIDE {
 		++gView.removed;
+#if defined(PROBE_NATIVE)
+		if (gNativeMode != 0) {
+			gNative.removedCalled = 1;
+			gNative.parentAliveAtRemoved = probe_native::parentAlive(gNativeParent) ? 1 : 0;
+			if (gNativeMode != 2) {
+				probe_native::detach(gNativeChild);
+			}
+		}
+#endif
 #if defined(__linux__)
 		if (loop_ != nullptr) {
 			loop_->unregisterEventHandler(&fd_);
@@ -373,6 +416,11 @@ public:
 		h_ = size->getHeight();
 		gView.w = w_;
 		gView.h = h_;
+#if defined(PROBE_NATIVE)
+		if (gNativeChild != nullptr && gNativeMode != 4) {
+			probe_native::resize(gNativeChild, w_, h_);
+		}
+#endif
 		return kResultOk;
 	}
 	tresult PLUGIN_API onFocus(TBool) SMTG_OVERRIDE { return kResultOk; }
@@ -399,6 +447,11 @@ public:
 		gView.scale = factor;
 		w_ = static_cast<int32>(std::lround(320.0 * factor));
 		h_ = static_cast<int32>(std::lround(200.0 * factor));
+#if defined(PROBE_NATIVE)
+		if (gNativeChild != nullptr && gNativeMode != 4) {
+			probe_native::resize(gNativeChild, w_, h_); // a view moved to a new scale sizes its own window
+		}
+#endif
 		return kResultOk;
 	}
 	int requestResize(int w, int h) {
@@ -475,6 +528,31 @@ private:
 
 PROBE_EXPORT void vst3_probe_view_report(ViewReport* out) { *out = gView; }
 PROBE_EXPORT void vst3_probe_view_reset() { gView = ViewReport {}; }
+// THE NATIVE CHILD'S MODE (see gNativeMode) and what the operating system says of it now; a mode set forgets the last child.
+PROBE_EXPORT void vst3_probe_native_mode(int mode) {
+#if defined(PROBE_NATIVE)
+	nativeForget();
+	gNativeMode = mode;
+	gNative.enabled = mode;
+#else
+	(void)mode;
+#endif
+}
+PROBE_EXPORT void vst3_probe_native_report(probe_native::Report* out) {
+#if defined(PROBE_NATIVE)
+	probe_native::Report r = gNative;
+	r.childOfParent = probe_native::childOf(gNativeChild, gNativeParent) ? 1 : 0;
+	int w = 0, h = 0;
+	if (probe_native::size(gNativeChild, &w, &h)) {
+		r.childW = w;
+		r.childH = h;
+	}
+	r.childAlive = probe_native::alive(gNativeChild) ? 1 : 0;
+	*out = r;
+#else
+	*out = probe_native::Report {};
+#endif
+}
 PROBE_EXPORT int vst3_probe_view_resize(int w, int h) {
 	ProbeView* v = ProbeView::gViewObj();
 	return v != nullptr ? v->requestResize(w, h) : -2;

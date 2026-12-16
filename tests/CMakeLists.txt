@@ -396,6 +396,8 @@ add_executable(test_plugin_frame test_plugin_frame.cpp)
 target_link_libraries(test_plugin_frame PRIVATE feathers-hosting feathers-warnings)
 target_include_directories(test_plugin_frame PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME plugin-frame COMMAND ${CMAKE_SOURCE_DIR}/scripts/venue-xvfb.sh run -- $<TARGET_FILE:test_plugin_frame>)
+# It needs the private X display, which the CI runners do not have: excluded there like the other display-bound suites.
+set_tests_properties(plugin-frame PROPERTIES LABELS "headless-incompatible")
 
 add_executable(test_engine_restart test_engine_restart.cpp ${CMAKE_SOURCE_DIR}/src/plugin/feathers_entry.cpp)
 target_link_libraries(test_engine_restart PRIVATE feathers-impl feathers-warnings)

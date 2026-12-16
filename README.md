@@ -227,13 +227,15 @@ What is still open, and where we want help: extracting the contract into its own
 
 **Built today: exposing Feathers to the DAW ("host slots").** Every Feathers parameter can reach your DAW, at any depth of chains and racks. The synth's own parameters are host parameters, and device controls share a pool of 256 pre-declared host parameters ("slots"), in both CLAP and VST3: touch any control and it is automatically given a slot, so the DAW can record and automate it. When all 256 are in use, the least recently used slot is recycled; right-click a control and choose "Expose to host" to pin it so it is never recycled. Turning a knob records automation, DAW automation and modulation move the knob, and slots are saved with the project.
 
-**Planned, not built: hosting third-party plugins inside Feathers' chains and racks.** The design is a generic wrapper that lifts a third-party CLAP or VST3 plugin in as a device:
+**Built, experimental and off by default: hosting third-party CLAP and VST3 plugins inside Feathers' chains and racks.** Switch "Host third-party plugins" on in the settings, and a generic wrapper lifts a plugin in as a device:
 
-- its parameters are read from the plugin and become device controls;
-- modulation routes reach a CLAP plugin as its native parameter-modulation events, which use the same base-plus-offset model as ours, so the plugin never needs to know a modulator exists; VST3 has no modulation events, so a VST3 plugin receives the modulated value as ordinary parameter changes;
-- glow, arming and route editing come from our side.
+- an effect or an instrument with a stereo or mono main bus is listed after a scan, and its audio, parameters and saved state come with it; its parameters are read from the plugin and become device controls (the automatable, visible, writable ones, at most 240 bound at once), each of which takes modulation routes;
+- notes reach an instrument, with their per-note expressions;
+- the plugin's own editor opens in its own window (verified on Linux; the Windows and macOS builds exist but have not been tried against real plugins);
+- modulation reaches a CLAP plugin as its native parameter-modulation events, which use the same base-plus-offset model as ours, so the plugin never needs to know a modulator exists; VST3 has no modulation events, so a VST3 plugin receives the modulated value as ordinary parameter changes;
+- glow, arming and route editing come from our side, and the plugin runs in-process.
 
-This work is deferred, not dropped, and it is shaping the architecture now. Device descriptors must tolerate parameters known only at run time, and the latency design treats a hosted plugin's changing latency and its event stream as part of the graph's node contract rather than something special. The first version runs the plugin in-process, behind the generic card. Not yet in scope: showing the plugin's own GUI inside ours, and out-of-process sandboxing. The design so far covers CLAP plugins.
+Not supported yet: sidechain inputs, presets and programs, MIDI controllers and pitch bend, plugins with several outputs, note effects, running the plugin out of process, and a scan that survives a plugin that crashes. Treat it as a way to try plugins in a chain, not a promise that every plugin works, and expect a plugin to take the host down with it if it misbehaves. The deeper levels of the modulation opt-in (arming and glow on the plugin's own controls) are CLAP only, and the VST3 side of the first level is a draft.
 
 **Planned: native devices from third parties, open or closed.** Beyond wrapping any CLAP or VST3 plugin, the goal is for other people's devices to be first-class: their own cards and windows, docking, and the full modulation system (arming, glow, routes, transfer curves), exactly like the devices in these screenshots. To make that possible, the device vocabulary and modulation interface are to be published as a separate **device SDK under a permissive licence**. A device built on the SDK can be **open source or closed source**; Feathers itself stays GPL-3.0-or-later. So the roadmap for hosting is two roads:
 

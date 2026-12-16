@@ -41,6 +41,10 @@ bool contentSize(uint64_t handle, int* w, int* h) {
 	*h = static_cast<int>(v.frame.size.height + 0.5);
 	return true;
 }
+bool contentClips(uint64_t handle) {
+	NSView* v = (__bridge NSView*)reinterpret_cast<void*>(static_cast<uintptr_t>(handle));
+	return v != nil && v.clipsToBounds;
+}
 bool contentAlive(uint64_t handle) {
 	NSView* v = (__bridge NSView*)reinterpret_cast<void*>(static_cast<uintptr_t>(handle));
 	return v != nil && v.window != nil;

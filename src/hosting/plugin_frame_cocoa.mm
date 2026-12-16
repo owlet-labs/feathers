@@ -31,6 +31,7 @@
 #import <AppKit/AppKit.h>
 
 #include <algorithm>
+#include <cstdlib>
 
 @interface FeathersFrameView : NSView
 @property(nonatomic, assign) BOOL glow;
@@ -105,6 +106,8 @@ public:
 		window_.contentView = view_;
 		container_ = [[NSView alloc] initWithFrame:NSMakeRect(margin_, margin_, w, h)];
 		container_.autoresizingMask = NSViewNotSizable;
+		// THE PLUGIN'S VIEW IS CLIPPED TO THE CONTAINER: macOS 14 stopped clipping a view's children to its bounds by default, so a plugin view larger than the container painted over the margin we own.
+		container_.clipsToBounds = YES;
 		[view_ addSubview:container_];
 		setTitle(title);
 		// STAYS ABOVE THE HOST'S WINDOW when it was given one (the NSView of the host's editor).
@@ -136,7 +139,24 @@ public:
 		container_.frame = NSMakeRect(margin_, margin_, w, h);
 		view_.needsDisplay = YES;
 	}
-	void show() override { [window_ makeKeyAndOrderFront:nil]; }
+	void show() override {
+		[window_ makeKeyAndOrderFront:nil];
+		logGeometry();
+	}
+	// WHAT IS WHERE, for a report of a band the plugin does not fill: with FEATHERS_PLUGIN_FRAME_LOG set, the window's content size, the container's frame, and each of the plugin's views (frame, autoresizing mask, whether it
+	// is flipped) go to the system log, in points, with the display's backing scale. A plugin view shorter than the container shows as a gap at the container's TOP (a non-flipped container puts its child at the bottom left).
+	void logGeometry() const {
+		if (getenv("FEATHERS_PLUGIN_FRAME_LOG") == nullptr) {
+			return;
+		}
+		const NSSize c = window_.contentView.frame.size;
+		NSLog(@"feathers frame: content %.1f x %.1f, container (%.1f, %.1f) %.1f x %.1f, backing scale %.2f, margin %d", c.width, c.height, container_.frame.origin.x, container_.frame.origin.y,
+		      container_.frame.size.width, container_.frame.size.height, window_.backingScaleFactor, margin_);
+		for (NSView* sub in container_.subviews) {
+			NSLog(@"feathers frame:   plugin view (%.1f, %.1f) %.1f x %.1f, mask %lu, flipped %d, layer %d", sub.frame.origin.x, sub.frame.origin.y, sub.frame.size.width, sub.frame.size.height,
+			      static_cast<unsigned long>(sub.autoresizingMask), sub.isFlipped ? 1 : 0, sub.layer != nil ? 1 : 0);
+		}
+	}
 	void hide() override { [window_ orderOut:nil]; }
 	void setTitle(const std::string& title) override { window_.title = [NSString stringWithUTF8String:title.c_str()]; }
 

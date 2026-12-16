@@ -187,6 +187,9 @@ uint64_t makeChild(uint64_t window, int x, int y, int width, int height) {
 	}
 	NSView* child = [[NSView alloc] initWithFrame:inside(parent, x, y, width, height)];
 	child.autoresizingMask = NSViewMaxXMargin | NSViewMinYMargin;
+	// THE PLUGIN'S VIEW IS CLIPPED TO THIS ONE: macOS 14 stopped clipping a view's children to its bounds, and a plugin view taller than its place (a non-flipped parent puts the excess ABOVE it) painted over our head,
+	// while a click there still reached the head (hit-testing is by the child's frame, drawing was not).
+	child.clipsToBounds = YES;
 	[parent addSubview:child];
 	return static_cast<uint64_t>(reinterpret_cast<uintptr_t>((__bridge_retained void*)child)); // ours until `destroyChild`
 }

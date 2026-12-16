@@ -40,6 +40,11 @@ bool contentSize(uint64_t handle, int* w, int* h) {
 	*h = r.bottom - r.top;
 	return true;
 }
+bool contentClips(uint64_t handle) {
+	// the content window's own style clips its children; the FRAME's style also holds WS_CLIPCHILDREN, so it is the content window that is asked
+	const HWND hw = reinterpret_cast<HWND>(static_cast<uintptr_t>(handle));
+	return IsWindow(hw) && (GetWindowLongPtrW(hw, GWL_STYLE) & WS_CLIPCHILDREN) != 0;
+}
 bool contentAlive(uint64_t handle) { return IsWindow(reinterpret_cast<HWND>(static_cast<uintptr_t>(handle))) != FALSE; }
 
 } // namespace nativesession

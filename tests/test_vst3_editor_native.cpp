@@ -98,6 +98,7 @@ struct Rig {
 			return false;
 		}
 		frame->setContentSize(*w, *h);
+		guest->guiFrameSized(*w, *h);
 		frame->show();
 		guest->guiShow();
 		return true;
@@ -134,6 +135,13 @@ TEST_CASE("a VST3 editor is attached to the frame's content window as this platf
 	rig.contentIs(320, 200);
 	CHECK(v.w == 320); // the host told the view the size it reported once attached
 	CHECK(v.h == 200);
+	CHECK(v.onSizeCalls == 2); // at attach, and again once the frame reached that size
+#if defined(__APPLE__)
+	CHECK(v.scaleCalls == 0);
+#else
+	CHECK(v.scaleCalls == 1);
+#endif
+	CHECK(nativesession::contentClips(rig.frame->contentWindow())); // the plugin's view cannot paint over the margin we own
 }
 
 TEST_CASE("an editor opened at a scale is told it before it attaches, and sizes its child by it") {
@@ -144,9 +152,23 @@ TEST_CASE("an editor opened at a scale is told it before it attaches, and sizes 
 	CHECK(w == 640);
 	CHECK(h == 400);
 	const ViewReport v = viewReport();
-	CHECK(v.scaleCalls >= 1);
-	CHECK(v.scale == doctest::Approx(2.0));
 	const probe_native::Report n = native();
+#if defined(__APPLE__)
+	// A COCOA EDITOR IS SIZED IN POINTS AND THE SYSTEM SCALES IT: at the host's scale 2.0 the plugin is NOT told a scale, so it stays at its own size, and its view fills the container exactly
+	CHECK(v.scaleCalls == 0);
+	CHECK(w == 320);
+	CHECK(h == 200);
+	CHECK(n.childW == 320);
+	CHECK(n.childH == 200);
+	rig.contentIs(320, 200); // the child's frame is the container's bounds
+	// a scale that moves later has nothing to tell it: refused, and the plugin stays as it is
+	CHECK_FALSE(rig.guest->guiRescale(1.0, &w, &h));
+	CHECK(viewReport().scaleCalls == 0);
+	CHECK(native().childW == 320);
+	rig.contentIs(320, 200);
+#else
+	CHECK(v.scaleCalls >= 1); // Windows: the plugin cannot learn the scale itself and is told it
+	CHECK(v.scale == doctest::Approx(2.0));
 	CHECK(n.childW == 640); // the plugin's own units, as it says them: never the frame's pixels handed back
 	CHECK(n.childH == 400);
 	rig.contentIs(640, 400);
@@ -157,6 +179,7 @@ TEST_CASE("an editor opened at a scale is told it before it attaches, and sizes 
 	CHECK(h == 200);
 	CHECK(native().childW == 320);
 	rig.contentIs(320, 200);
+#endif
 }
 
 TEST_CASE("an editor is resized both ways: by the plugin through the frame's request, and by the host through the size constraint") {

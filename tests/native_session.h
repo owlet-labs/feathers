@@ -26,6 +26,8 @@ namespace nativesession {
 [[nodiscard]] bool available();
 /// The size of the frame's content window / view (pixels on Windows, points on macOS); false if it does not exist.
 [[nodiscard]] bool contentSize(uint64_t handle, int* w, int* h);
+/// The frame's content window / view clips its children (WS_CLIPCHILDREN / clipsToBounds): what is in it cannot paint outside it.
+[[nodiscard]] bool contentClips(uint64_t handle);
 /// The content window / view still exists (and, on macOS, is in a window).
 [[nodiscard]] bool contentAlive(uint64_t handle);
 

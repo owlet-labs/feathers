@@ -2880,3 +2880,8 @@ if(TARGET feathers-vst3-guest)
 		target_compile_definitions(test_clap_guest PRIVATE "FEATHERS_VST3_PROBE_PATH=\"${CMAKE_BINARY_DIR}/vst3_probe/vst3_probe.vst3\"")
 	endif()
 endif()
+
+add_executable(test_wiggle test_wiggle.cpp)
+target_link_libraries(test_wiggle PRIVATE feathers-warnings)
+target_include_directories(test_wiggle PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME wiggle COMMAND test_wiggle)

@@ -220,7 +220,7 @@ for dir in "${search[@]}"; do
 		case "$(basename "$f")" in *-feathers.clap) continue ;; esac
 		if [ -d "$f" ]; then target="$f/Contents/MacOS"; else target="$f"; fi    # a macOS bundle keeps its code under Contents/MacOS
 		[ -e "$target" ] || continue
-		grep -rhaoFf "$ids" "$target" 2>/dev/null | sort -u | while IFS= read -r hit; do
+		{ grep -rhaoFf "$ids" "$target" 2>/dev/null || true; } | sort -u | while IFS= read -r hit; do
 			[ -n "$hit" ] && printf '%s\t%s\n' "$hit" "$f" >> "$holders"
 		done
 	done

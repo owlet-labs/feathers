@@ -7669,6 +7669,38 @@ struct PanelVenue : EscapeVenue {
 
 } // namespace
 
+// THE EDITOR'S ZOOM REACHES EVERY FRAME IN THE TREE, ONE LEVEL AFTER ANOTHER, AND EACH CARD'S VEIL ASKS ITS CARD FOR ITS FRAME (FxCard::syncDisabledVeil): a card freed, retired or on its way out must not be reached.
+// A Plugin device's card is opened as a panel, the panel dismissed, the device removed, each followed by a zoom BEFORE the beat that frees what was retired; the sanitizer gate runs it (a freed card is still mapped and plausible).
+TEST_CASE("the editor's zoom changed with a Plugin device's panel open, just dismissed, and the device just removed reaches no freed card") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	EscapeVenue v;
+	for (int round = 0; round < 3; ++round) {
+		CAPTURE(round);
+		const DeviceInstanceId id = v.bridge.addDevice("plugin");
+		REQUIRE(id != kNoInstance);
+		v.bridge.drain();
+		v.gui.tick();
+		ui::FxCard* card = v.gui.editorForTest()->cardOfDeviceForTest(id);
+		REQUIRE(card != nullptr);
+		if (card->onExpand) {
+			card->onExpand();
+		}
+		v.gui.setUiScaleForTest(1.5);
+		v.gui.tick();
+		v.gui.editorForTest()->overlayForTest().dismiss(); // retired, not yet freed
+		v.gui.setUiScaleForTest(1.25);
+		v.gui.tick();
+		v.bridge.removeDevice(id);
+		v.gui.setUiScaleForTest(1.75); // before the beat that frees the card
+		v.bridge.drain();
+		v.gui.tick();
+		v.gui.setUiScaleForTest(1.0);
+		v.gui.tick();
+	}
+}
+
 TEST_CASE("a device's panel leaves for a window of its own on a beat and comes back with the same content at native widths") {
 	if (!rack::RackGui::isAvailable()) {
 		return;

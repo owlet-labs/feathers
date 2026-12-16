@@ -115,6 +115,10 @@ public:
 	[[nodiscard]] uint32_t heldNotesShown() const noexcept override { return heldShown_.load(std::memory_order_relaxed); }
 	void releaseNotes() noexcept override;
 	[[nodiscard]] uint32_t notesDropped() const noexcept override { return notesDropped_; }
+	/// THE CONTROLLERS: handed with the notes wherever the plugin has a note port (raw to a port that reads MIDI, as CLAP's expressions where CLAP has a form, otherwise dropped).
+	[[nodiscard]] bool takesControllers() const noexcept override { return takesNotes_; }
+	/// HOW MANY CONTROLLERS (and note expressions) WERE NOT DELIVERED FOR WANT OF A FORM the note port reads, since `activate`. Those dropped for want of room are `notesDropped`. AUDIO THREAD.
+	[[nodiscard]] uint32_t controllersDropped() const noexcept { return controllersDropped_; }
 	[[nodiscard]] bool nonDestructiveMod() const override { return true; }
 	void queueParamMod(uint32_t id, double amount) override;
 	void setParamIndication(uint32_t id, bool mapped, bool modulated, const char* label) override;
@@ -184,6 +188,8 @@ private:
 	size_t controlCount_ = 0;
 	/// The id the plugin was given for the control events' space, once it has asked (0: it has not).
 	std::atomic<uint16_t> controlSpace_ { 0 };
+	/// The MIDI-dialect half of `queueNote` (a port that reads no CLAP notes).
+	bool queueMidiNote(const HostNote& n, bool end, uint32_t time, int16_t port) noexcept;
 	/// **THE NOTES WAITING FOR THE NEXT BLOCK**, fixed like every list here, in the order queued (and by `queueNote` at offsets that never go back, which CLAP asks of an event list).
 	/// The last `kNoteReserve` places are for note ends: a start or an expression stops being taken before them.
 	static constexpr size_t kNoteCapacity = 256;
@@ -191,6 +197,7 @@ private:
 	union NoteEvent {
 		clap_event_note note;
 		clap_event_note_expression expression;
+		clap_event_midi midi; ///< the MIDI dialect: a port that reads no CLAP notes is handed note on and off as MIDI bytes
 	};
 	std::array<NoteEvent, kNoteCapacity> noteEvents_ {};
 	size_t noteCount_ = 0;
@@ -213,6 +220,26 @@ private:
 	bool hasAudioIn_ = true;
 	/// THE PLUGIN'S FIRST CLAP-dialect NOTE INPUT: the host's port 0 is delivered there.
 	uint16_t notePort_ = 0;
+	/// WHICH DIALECT THAT PORT IS FED IN: CLAP's own note events wherever the port reads them (even when it also reads MIDI), and MIDI note on / note off only for a port that offers nothing else.
+	bool noteMidi_ = false;
+	/// **THE CONTROLLERS** (`HostNote::Kind::Midi`). `noteMidiToo_`: the chosen note port reads the MIDI dialect (whichever dialect the notes go in), so a controller goes as its own bytes.
+	/// Otherwise channel pressure, poly pressure and pitch bend go as CLAP note expressions and the rest is dropped (`controllersDropped_`).
+	bool noteMidiToo_ = false;
+	uint32_t controllersDropped_ = 0;
+	/// **WHAT THE PLUGIN WAS LEFT HOLDING**, one bit per MIDI channel of the note port: a sustain or sostenuto pedal down, a bend off centre, a channel pressure above 0. Every
+	/// place the held notes are released also sends each its neutral value, once (`queueNeutrals`). Kept across a deactivation: the next activation sends them first.
+	uint16_t sustainHeld_ = 0;
+	uint16_t sostenutoHeld_ = 0;
+	uint16_t bendHeld_ = 0;
+	uint16_t pressureHeld_ = 0;
+	/// THE SAME RECORD AS THE PLUGIN HAS HAD IT (taken after each block): a controller still waiting when the list is forgotten never reached it, so it is never let go.
+	std::array<uint16_t, 4> heldDelivered_ {};
+	void forgetWaitingHolds() noexcept;
+	bool queueController(const HostNote& n, uint32_t time, int16_t port) noexcept;
+	bool queueMidiExpression(const HostNote& n, uint32_t time, int16_t port) noexcept;
+	void queueNeutrals(int16_t channel, uint32_t time) noexcept;
+	void putMidi(uint32_t time, int16_t port, uint8_t status, uint8_t data1, uint8_t data2) noexcept;
+	void putExpression(uint32_t time, int16_t port, int16_t channel, int16_t key, clap_note_expression id, double value) noexcept;
 	std::array<GuestEvent, kEventCapacity> outEvents_ {};
 	size_t outCount_ = 0;
 	friend struct ClapEventLists;

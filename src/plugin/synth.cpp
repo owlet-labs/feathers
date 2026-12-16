@@ -372,6 +372,21 @@ void Synth::noteOn(int16_t channel, int16_t key, int32_t noteId, double velocity
 	runLaneFor(&event, 1);
 }
 
+void Synth::midiMessage(int16_t channel, uint8_t status, uint8_t data1, uint8_t data2) {
+	device::NoteEvent event {};
+	event.kind = device::NoteEvent::Kind::Midi;
+	event.timeSamples = noteOffsetInTick();
+	event.noteId = -1;
+	event.port = kPort;
+	event.channel = channel;
+	event.key = -1;
+	event.velocity = 0.0;
+	event.midiStatus = status;
+	event.midiData1 = data1;
+	event.midiData2 = data2;
+	runLaneFor(&event, 1);
+}
+
 void Synth::noteOff(int16_t channel, int16_t key, int32_t noteId, double velocity) {
 	// CAPTURED AS THE HOST SENT IT, WILDCARDS AND ALL. The expansion below is how the VOICE MANAGER
 	// has to be addressed, not what the host said — and registry.h is explicit that the host does not
@@ -682,6 +697,10 @@ void Synth::deliverNotes(const device::NoteEvent* events, size_t count) {
 			// note that has ended.
 			voiceManager_->routeNoteExpression(e.port, e.channel, e.key, e.noteId, e.expressionId,
 			                                   e.expressionValue);
+			break;
+		case device::NoteEvent::Kind::Midi:
+			// A CONTROLLER THAT LEFT THE LANE plays no voice: the synth hears bends and the pedal on its own road (`pitchBend14`,
+			// `sustainPedal`), and a device in the lane that wants the raw message has read it on its way through.
 			break;
 		}
 	}

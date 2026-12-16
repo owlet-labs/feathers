@@ -605,8 +605,10 @@ bool ClapGuest::activate(double sampleRate, int maxFrames) {
 	discard_.reserve(static_cast<size_t>(outPorts) * 2);
 	port0In_ = inPorts == 0 ? 0u : channelsOf(0, true);
 	hasAudioIn_ = inPorts > 0;
-	// THE NOTE INPUT: the first port that reads CLAP's own note events. The host's port 0 is delivered there.
+	// THE NOTE INPUT: the first port that reads CLAP's own note events. The host's port 0 is delivered there. A plugin with no such port but one that reads MIDI is
+	// fed MIDI note on and off instead (the first such port); where a port reads both, CLAP's notes are kept.
 	takesNotes_ = false;
+	noteMidi_ = false;
 	notePort_ = 0;
 	noteCount_ = 0;
 	noteLastOffset_ = 0;
@@ -623,6 +625,24 @@ bool ClapGuest::activate(double sampleRate, int maxFrames) {
 				notePort_ = static_cast<uint16_t>(i);
 			}
 		}
+		for (uint32_t i = 0; i < nIn && !takesNotes_; ++i) {
+			clap_note_port_info info {};
+			if (notePorts->get(plugin_, i, true, &info) && (info.supported_dialects & CLAP_NOTE_DIALECT_MIDI) != 0) {
+				takesNotes_ = true;
+				noteMidi_ = true;
+				notePort_ = static_cast<uint16_t>(i);
+			}
+		}
+		clap_note_port_info chosen {};
+		noteMidiToo_ = takesNotes_ && notePorts->get(plugin_, notePort_, true, &chosen) && (chosen.supported_dialects & CLAP_NOTE_DIALECT_MIDI) != 0;
+	}
+	else {
+		noteMidiToo_ = false;
+	}
+	controllersDropped_ = 0;
+	// WHAT A PREVIOUS ACTIVATION LEFT HELD (a pedal down, a bend) is let go before anything else this one is told.
+	if (takesNotes_) {
+		queueNeutrals(-1, 0);
 	}
 	port0Out_ = channelsOf(0, false);
 	monoIn_.assign(port0In_ == 1 ? n : 0, 0.0f);
@@ -652,7 +672,9 @@ bool ClapGuest::activate(double sampleRate, int maxFrames) {
 
 void ClapGuest::deactivate() {
 	// WHAT WAS WAITING FOR A BLOCK THAT WILL NOT COME is forgotten with the activation (a plugin deactivated drops its voices).
+	forgetWaitingHolds();
 	takesNotes_ = false;
+	noteMidi_ = false;
 	noteCount_ = 0;
 	noteLastOffset_ = 0;
 	heldCount_ = 0;
@@ -736,6 +758,7 @@ bool ClapGuest::processStereo(float* left, float* right, int frames) {
 	inProcess_.store(false, std::memory_order_release);
 	notesInList_ = false;
 	noteCount_ = 0; // the plugin has had them too
+	heldDelivered_ = { sustainHeld_, sostenutoHeld_, bendHeld_, pressureHeld_ }; // what it has had of the controllers: the release record
 	noteLastOffset_ = 0;
 	inCount_ = 0; // the plugin has had them, whatever it answered
 	modCount_ = 0;
@@ -792,6 +815,16 @@ bool ClapGuest::queueNote(const HostNote& n) noexcept {
 	if (!active_ || !takesNotes_) {
 		return false;
 	}
+	if (n.kind == HostNote::Kind::Midi) {
+		return queueController(n, std::max(n.offset, noteLastOffset_), n.port == 0 ? static_cast<int16_t>(notePort_) : n.port);
+	}
+	// AN END FOR EVERY NOTE (CC123/120 arrive so) ALSO LETS GO OF WHAT THE CHANNELS IT NAMES WERE LEFT HOLDING: put ahead of the ends, at their time.
+	if ((n.kind == HostNote::Kind::Off || n.kind == HostNote::Kind::Choke) && n.key < 0 && n.noteId < 0) {
+		queueNeutrals(n.channel, std::max(n.offset, noteLastOffset_));
+	}
+	if (noteMidi_ && n.kind == HostNote::Kind::Expression) {
+		return queueMidiExpression(n, std::max(n.offset, noteLastOffset_), n.port == 0 ? static_cast<int16_t>(notePort_) : n.port);
+	}
 	const bool end = n.kind == HostNote::Kind::Off || n.kind == HostNote::Kind::Choke || (n.kind == HostNote::Kind::On && n.velocity <= 0.0);
 	// A START OR AN EXPRESSION STOPS BEING TAKEN BEFORE THE LIST IS FULL, so that the ends of the notes already sounding always have room.
 	if (noteCount_ >= (end ? kNoteCapacity : kNoteCapacity - kNoteReserve)) {
@@ -800,6 +833,9 @@ bool ClapGuest::queueNote(const HostNote& n) noexcept {
 	}
 	const uint32_t time = std::max(n.offset, noteLastOffset_);
 	const int16_t port = n.port == 0 ? static_cast<int16_t>(notePort_) : n.port;
+	if (noteMidi_) {
+		return queueMidiNote(n, end, time, port);
+	}
 	NoteEvent& slot = noteEvents_[noteCount_];
 	if (n.kind == HostNote::Kind::Expression) {
 		clap_event_note_expression e {};
@@ -853,12 +889,217 @@ bool ClapGuest::queueNote(const HostNote& n) noexcept {
 	return true;
 }
 
+// THE MIDI DIALECT: a note on is 0x9n key velocity (1..127: the velocity 0 that means "off" in MIDI is never sent for a start), a note off or a choke is 0x8n key 0, the channel and
+// key as the host gave them (a key past 127 or a channel past 15 is not a MIDI note: refused, counted). An expression has no MIDI form here and is refused. An end is matched as CLAP
+// matches it (-1 is any), and one MIDI note off goes for each distinct note it ends, so a wildcard end is expanded against what is held. The list room is the same as CLAP's.
+bool ClapGuest::queueMidiNote(const HostNote& n, bool end, uint32_t time, int16_t port) noexcept {
+	if (n.kind == HostNote::Kind::Expression) {
+		return false;
+	}
+	const auto put = [&](uint8_t status, int16_t channel, int16_t key, uint8_t velocity) {
+		clap_event_midi e {};
+		e.header = { sizeof(e), time, CLAP_CORE_EVENT_SPACE_ID, static_cast<uint16_t>(CLAP_EVENT_MIDI), 0 };
+		e.port_index = static_cast<uint16_t>(port < 0 ? notePort_ : port);
+		e.data[0] = static_cast<uint8_t>(status | (channel & 0x0f));
+		e.data[1] = static_cast<uint8_t>(key & 0x7f);
+		e.data[2] = velocity;
+		noteEvents_[noteCount_++].midi = e;
+	};
+	if (!end) {
+		if (n.channel < 0 || n.channel > 15 || n.key < 0 || n.key > 127) {
+			++notesDropped_;
+			return false;
+		}
+		bool known = false;
+		for (size_t i = 0; i < heldCount_ && !known; ++i) {
+			known = held_[i].id == n.noteId && held_[i].port == port && held_[i].channel == n.channel && held_[i].key == n.key;
+		}
+		if (!known) {
+			if (heldCount_ >= kHeldCapacity) {
+				++notesDropped_;
+				return false;
+			}
+			held_[heldCount_++] = HeldNote { n.noteId, port, n.channel, n.key };
+		}
+		put(0x90, n.channel, n.key, static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(n.velocity * 127.0)), 1, 127)));
+	}
+	else {
+		// ONE END PER (channel, key) AMONG WHAT IT MATCHES, and only while the list has room (the ends' reserve is what a start leaves).
+		bool any = false;
+		for (size_t i = 0; i < heldCount_;) {
+			const HeldNote& h = held_[i];
+			if ((n.noteId < 0 || h.id == n.noteId) && (port < 0 || h.port == port) && (n.channel < 0 || h.channel == n.channel) && (n.key < 0 || h.key == n.key)) {
+				const HeldNote gone = h;
+				held_[i] = held_[--heldCount_];
+				bool twin = false; // another note on the same channel and key is still held (its id differs): one MIDI note off would end it too, so wait for it
+				for (size_t j = 0; j < heldCount_ && !twin; ++j) {
+					twin = held_[j].port == gone.port && held_[j].channel == gone.channel && held_[j].key == gone.key;
+				}
+				if (!twin && noteCount_ < kNoteCapacity) {
+					put(0x80, gone.channel, gone.key, 0);
+					any = true;
+				}
+			}
+			else {
+				++i;
+			}
+		}
+		if (!any && n.channel >= 0 && n.channel <= 15 && n.key >= 0 && n.key <= 127 && noteCount_ < kNoteCapacity) {
+			put(0x80, n.channel, n.key, 0); // an end for a note the host never started: sent as asked, as CLAP's would be
+		}
+	}
+	noteLastOffset_ = time;
+	heldShown_.store(static_cast<uint32_t>(heldCount_), std::memory_order_relaxed);
+	return true;
+}
+
+void ClapGuest::putMidi(uint32_t time, int16_t port, uint8_t status, uint8_t data1, uint8_t data2) noexcept {
+	clap_event_midi e {};
+	e.header = { sizeof(e), time, CLAP_CORE_EVENT_SPACE_ID, static_cast<uint16_t>(CLAP_EVENT_MIDI), 0 };
+	e.port_index = static_cast<uint16_t>(port < 0 ? notePort_ : port);
+	e.data[0] = status;
+	e.data[1] = static_cast<uint8_t>(data1 & 0x7f);
+	e.data[2] = static_cast<uint8_t>(data2 & 0x7f);
+	noteEvents_[noteCount_++].midi = e;
+	noteLastOffset_ = time;
+}
+
+void ClapGuest::putExpression(uint32_t time, int16_t port, int16_t channel, int16_t key, clap_note_expression id, double value) noexcept {
+	clap_event_note_expression e {};
+	e.header = { sizeof(e), time, CLAP_CORE_EVENT_SPACE_ID, static_cast<uint16_t>(CLAP_EVENT_NOTE_EXPRESSION), 0 };
+	e.expression_id = id;
+	e.note_id = -1;
+	e.port_index = port;
+	e.channel = channel;
+	e.key = key;
+	e.value = value;
+	noteEvents_[noteCount_++].expression = e;
+	noteLastOffset_ = time;
+}
+
+// **A CONTROLLER, IN THE FORM THE NOTE PORT READS.** A port that reads MIDI (even one fed CLAP's notes) gets the bytes as they came. A CLAP-only port gets what CLAP declares a form
+// for: channel pressure as PRESSURE on every key of the channel (key -1), poly pressure as PRESSURE on its key, both 0..1 from 0..127; pitch bend as TUNING on every key of the
+// channel, in semitones at MIDI's default range of +-2 (the 14-bit value less 8192, over 8192, times 2). A CC or a program change has none (CLAP has no MIDI-to-parameter mapping
+// this host reads): dropped, counted in `controllersDropped_`. A controller that lets go of a hold has the ends' room; one that sets one has a start's.
+bool ClapGuest::queueController(const HostNote& n, uint32_t time, int16_t port) noexcept {
+	const uint8_t type = n.midiStatus & 0xf0;
+	const int16_t channel = static_cast<int16_t>(n.midiStatus & 0x0f);
+	const uint16_t bit = static_cast<uint16_t>(1u << channel);
+	const uint8_t d1 = n.midiData1 & 0x7f;
+	const uint8_t d2 = n.midiData2 & 0x7f;
+	if (type < 0xa0 || type > 0xe0) {
+		++controllersDropped_;
+		return false; // a note or a system message is not a controller
+	}
+	const bool lets = (type == 0xb0 && ((d1 == 64 && (sustainHeld_ & bit) != 0) || (d1 == 66 && (sostenutoHeld_ & bit) != 0)) && d2 < 64)
+	                  || (type == 0xe0 && d1 == 0 && d2 == 64) || (type == 0xd0 && d1 == 0);
+	if (noteCount_ >= (lets ? kNoteCapacity : kNoteCapacity - kNoteReserve)) {
+		++notesDropped_;
+		return false;
+	}
+	if (!noteMidiToo_) {
+		switch (type) {
+		case 0xd0: putExpression(time, port, channel, -1, CLAP_NOTE_EXPRESSION_PRESSURE, d1 / 127.0); break;
+		case 0xa0: putExpression(time, port, channel, static_cast<int16_t>(d1), CLAP_NOTE_EXPRESSION_PRESSURE, d2 / 127.0); break;
+		case 0xe0: putExpression(time, port, channel, -1, CLAP_NOTE_EXPRESSION_TUNING, 2.0 * (static_cast<double>((d2 << 7) | d1) - 8192.0) / 8192.0); break;
+		default: ++controllersDropped_; return false;
+		}
+	}
+	else {
+		putMidi(time, port, n.midiStatus, d1, type == 0xc0 || type == 0xd0 ? 0 : d2);
+	}
+	// THE RECORD OF WHAT IS HELD follows what was delivered.
+	const auto mark = [&](uint16_t& held, bool on) { held = static_cast<uint16_t>(on ? (held | bit) : (held & ~bit)); };
+	if (type == 0xb0 && d1 == 64) {
+		mark(sustainHeld_, d2 >= 64);
+	}
+	else if (type == 0xb0 && d1 == 66) {
+		mark(sostenutoHeld_, d2 >= 64);
+	}
+	else if (type == 0xe0) {
+		mark(bendHeld_, !(d1 == 0 && d2 == 64));
+	}
+	else if (type == 0xd0) {
+		mark(pressureHeld_, d1 != 0);
+	}
+	return true;
+}
+
+// **A NOTE EXPRESSION TO A PORT THAT READS ONLY MIDI**: a PRESSURE on a key is poly pressure on its channel (0..1 to 0..127, rounded); a PRESSURE on every key of a channel is
+// channel pressure. Nothing else has a MIDI form on one channel (a per-note tuning would bend every note on it): refused, counted in `controllersDropped_`.
+bool ClapGuest::queueMidiExpression(const HostNote& n, uint32_t time, int16_t port) noexcept {
+	if (n.expressionId != CLAP_NOTE_EXPRESSION_PRESSURE || n.channel < 0 || n.channel > 15 || n.key > 127) {
+		++controllersDropped_;
+		return false;
+	}
+	const auto amount = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(n.value * 127.0)), 0, 127));
+	if (n.key < 0) {
+		putMidi(time, port, static_cast<uint8_t>(0xd0 | n.channel), amount, 0);
+		const uint16_t bit = static_cast<uint16_t>(1u << n.channel);
+		pressureHeld_ = static_cast<uint16_t>(amount != 0 ? (pressureHeld_ | bit) : (pressureHeld_ & ~bit));
+	}
+	else {
+		putMidi(time, port, static_cast<uint8_t>(0xa0 | n.channel), static_cast<uint8_t>(n.key), amount);
+	}
+	return true;
+}
+
+// **LET GO OF WHAT THE PLUGIN WAS LEFT HOLDING** on `channel` (-1: every channel): sustain and sostenuto up, the bend centred, the pressure 0, each once, in the port's form, and the
+// record cleared. Ends' room: what does not fit stays recorded for the next release.
+void ClapGuest::queueNeutrals(int16_t channel, uint32_t time) noexcept {
+	for (int16_t c = 0; c < 16; ++c) {
+		if (channel >= 0 && channel != c) {
+			continue;
+		}
+		const auto bit = static_cast<uint16_t>(1u << c);
+		const int16_t port = static_cast<int16_t>(notePort_);
+		const auto let = [&](uint16_t& held, auto send) {
+			if ((held & bit) != 0 && noteCount_ < kNoteCapacity) {
+				send();
+				held = static_cast<uint16_t>(held & ~bit);
+			}
+		};
+		let(sustainHeld_, [&] { putMidi(time, port, static_cast<uint8_t>(0xb0 | c), 64, 0); });
+		let(sostenutoHeld_, [&] { putMidi(time, port, static_cast<uint8_t>(0xb0 | c), 66, 0); });
+		let(bendHeld_, [&] {
+			if (noteMidiToo_) {
+				putMidi(time, port, static_cast<uint8_t>(0xe0 | c), 0, 64);
+			}
+			else {
+				putExpression(time, port, c, -1, CLAP_NOTE_EXPRESSION_TUNING, 0.0);
+			}
+		});
+		let(pressureHeld_, [&] {
+			if (noteMidiToo_) {
+				putMidi(time, port, static_cast<uint8_t>(0xd0 | c), 0, 0);
+			}
+			else {
+				putExpression(time, port, c, -1, CLAP_NOTE_EXPRESSION_PRESSURE, 0.0);
+			}
+		});
+	}
+}
+
+void ClapGuest::forgetWaitingHolds() noexcept {
+	sustainHeld_ = heldDelivered_[0];
+	sostenutoHeld_ = heldDelivered_[1];
+	bendHeld_ = heldDelivered_[2];
+	pressureHeld_ = heldDelivered_[3];
+}
+
 void ClapGuest::releaseNotes() noexcept {
 	// WHAT WAITED IS FORGOTTEN (a start that never reached the plugin must not start now), AND AN END GOES FOR EVERY NOTE THE PLUGIN WAS TOLD OF.
 	// A NOTE WHOSE START IS AMONG WHAT WAITED WAS NEVER HEARD, so it gets no end either.
 	const auto waiting = [&](const HeldNote& h) {
 		for (size_t j = 0; j < noteCount_; ++j) {
 			const clap_event_header& hd = noteEvents_[j].note.header;
+			if (hd.type == CLAP_EVENT_MIDI) {
+				const clap_event_midi& m = noteEvents_[j].midi;
+				if ((m.data[0] & 0xf0) == 0x90 && m.data[1] == (h.key & 0x7f) && (m.data[0] & 0x0f) == (h.channel & 0x0f) && m.port_index == static_cast<uint16_t>(h.port)) {
+					return true;
+				}
+				continue;
+			}
 			if (hd.type == CLAP_EVENT_NOTE_ON && noteEvents_[j].note.note_id == h.id && noteEvents_[j].note.key == h.key
 			    && noteEvents_[j].note.channel == h.channel && noteEvents_[j].note.port_index == h.port) {
 				return true;
@@ -866,6 +1107,7 @@ void ClapGuest::releaseNotes() noexcept {
 		}
 		return false;
 	};
+	forgetWaitingHolds(); // only what the plugin received is let go
 	bool skip[kHeldCapacity] = {};
 	for (size_t i = 0; i < heldCount_ && i < kHeldCapacity; ++i) {
 		skip[i] = waiting(held_[i]);
@@ -875,10 +1117,20 @@ void ClapGuest::releaseNotes() noexcept {
 	if (!active_ || !takesNotes_) {
 		heldCount_ = 0;
 		heldShown_.store(0, std::memory_order_relaxed);
-		return;
+		return; // what the channels hold stays recorded: the next activation lets go of it
 	}
 	for (size_t i = 0; i < heldCount_ && noteCount_ < kNoteCapacity; ++i) {
 		if (skip[i]) {
+			continue;
+		}
+		if (noteMidi_) {
+			clap_event_midi m {};
+			m.header = { sizeof(m), 0, CLAP_CORE_EVENT_SPACE_ID, static_cast<uint16_t>(CLAP_EVENT_MIDI), 0 };
+			m.port_index = static_cast<uint16_t>(held_[i].port < 0 ? notePort_ : held_[i].port);
+			m.data[0] = static_cast<uint8_t>(0x80 | (held_[i].channel & 0x0f));
+			m.data[1] = static_cast<uint8_t>(held_[i].key & 0x7f);
+			m.data[2] = 0;
+			noteEvents_[noteCount_++].midi = m;
 			continue;
 		}
 		clap_event_note e {};
@@ -892,6 +1144,7 @@ void ClapGuest::releaseNotes() noexcept {
 	}
 	heldCount_ = 0;
 	heldShown_.store(0, std::memory_order_relaxed);
+	queueNeutrals(-1, 0); // the pedals, the bends and the pressures the plugin was left holding go with the notes
 }
 
 bool ClapGuest::saveState(std::vector<uint8_t>& out) {

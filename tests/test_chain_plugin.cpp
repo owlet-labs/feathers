@@ -29,11 +29,17 @@
 #include "rack/rack_clap.h"
 #include "rack/rack_engine.h"
 #include "rack/rack_test_ext.h"
+#include "rack/parallel_rack.h"
 #include "chain_effect_rig.h"
+#include "fixtures/clap_probe/instrument_ext.h"
+#include "fx/plugin/plugin_types.h"
+#include "hosting/hosting_prefs.h"
+#include "hosting/module.h"
 
 #include <clap/clap.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <set>
@@ -98,6 +104,16 @@ struct Venue {
 	const clap_plugin* plugin = nullptr;
 	std::vector<float> l, r, inL, inR;
 	std::vector<float> outL; ///< every block's left output, in order
+	/// WHAT THE PLUGIN SENT THE HOST on its note port, every block, at its absolute sample.
+	struct Heard {
+		int64_t sample = 0;
+		uint16_t type = 0;
+		int16_t key = 0;
+		int16_t channel = 0;
+		std::array<uint8_t, 3> bytes {};
+		friend bool operator==(const Heard&, const Heard&) = default;
+	};
+	std::vector<Heard> heard;
 	clap_audio_buffer out {}, in {};
 	float* outPtr[2] {};
 	float* inPtr[2] {};
@@ -166,7 +182,29 @@ struct Venue {
 		tp.song_pos_seconds = static_cast<clap_sectime>(std::llround(beats * 0.5 * static_cast<double>(CLAP_SECTIME_FACTOR)));
 		Events none;
 		clap_output_events sink {};
-		sink.try_push = [](const clap_output_events*, const clap_event_header*) { return true; };
+		sink.ctx = this;
+		sink.try_push = [](const clap_output_events* list, const clap_event_header* h) {
+			auto* self = static_cast<Venue*>(list->ctx);
+			Heard e;
+			e.sample = self->at + static_cast<int64_t>(h->time);
+			e.type = h->type;
+			if (h->type == CLAP_EVENT_MIDI) {
+				const auto* m = reinterpret_cast<const clap_event_midi*>(h);
+				e.bytes = { m->data[0], m->data[1], m->data[2] };
+				e.key = -1;
+				e.channel = static_cast<int16_t>(m->data[0] & 0x0F);
+			}
+			else if (h->type == CLAP_EVENT_NOTE_ON || h->type == CLAP_EVENT_NOTE_OFF || h->type == CLAP_EVENT_NOTE_CHOKE) {
+				const auto* n = reinterpret_cast<const clap_event_note*>(h);
+				e.key = n->key;
+				e.channel = n->channel;
+			}
+			else {
+				return true;
+			}
+			self->heard.push_back(e);
+			return true;
+		};
 		clap_process p {};
 		p.frames_count = kFrames;
 		p.transport = &tp;
@@ -1055,4 +1093,286 @@ TEST_CASE("chain plugin: a Poly envelope in the chain itself shapes each voice f
 	v.blocks(140);
 	CHECK(v.sounding() == 0);
 	CHECK(v.silentFor(20));
+}
+
+//--------------------------------------------------------------------------------------------------//
+// MIDI CONTROLLERS ON THE NOTE ROAD (`NoteEvent::Kind::Midi`): carried raw, in time order with the    //
+// notes, through every note device and container, never in a note's place.                         //
+//--------------------------------------------------------------------------------------------------//
+namespace {
+
+using Heard = Venue::Heard;
+
+Heard midiHeard(int64_t sample, uint8_t s0, uint8_t s1, uint8_t s2) {
+	Heard h;
+	h.sample = sample;
+	h.type = CLAP_EVENT_MIDI;
+	h.key = -1;
+	h.channel = static_cast<int16_t>(s0 & 0x0F);
+	h.bytes = { s0, s1, s2 };
+	return h;
+}
+
+Heard noteHeard(int64_t sample, uint16_t type, int16_t key, int16_t channel) {
+	Heard h;
+	h.sample = sample;
+	h.type = type;
+	h.key = key;
+	h.channel = channel;
+	return h;
+}
+
+/// THE CONTROLLER STREAM: a bend, the sustain pedal, channel pressure, poly pressure and a program change, at distinct samples of
+/// one block, on channel 2, around a note on and off on the same channel.
+void pushControllers(Midi& m, uint32_t base) {
+	m.push(base + 40, 0xE2, 0x00, 0x50);  // pitch bend
+	m.push(base + 80, 0xB2, 64, 127);     // sustain down
+	m.push(base + 120, 0xD2, 0x30, 0x00); // channel pressure
+	m.push(base + 160, 0xA2, 60, 0x20);   // poly pressure on key 60
+	m.push(base + 200, 0xC2, 5, 0x00);    // program change
+}
+
+std::vector<Heard> controllersOf(const std::vector<Heard>& heard) {
+	std::vector<Heard> out;
+	for (const Heard& h : heard) {
+		if (h.type == CLAP_EVENT_MIDI) {
+			out.push_back(h);
+		}
+	}
+	return out;
+}
+
+std::vector<Heard> notesOf(const std::vector<Heard>& heard) {
+	std::vector<Heard> out;
+	for (const Heard& h : heard) {
+		if (h.type != CLAP_EVENT_MIDI) {
+			out.push_back(h);
+		}
+	}
+	return out;
+}
+
+} // namespace
+
+TEST_CASE("chain plugin: MIDI controllers among notes reach the end of the chain's note road byte for byte, at their samples, in order") {
+	Venue v;
+	(void)v.add("flt1"); // an effect: no note device, the road is the engine's own
+	v.heard.clear();
+	const int64_t at = v.at;
+	Midi in;
+	in.push(10, 0x92, 60, 100); // note on, channel 2
+	pushControllers(in, 0);
+	in.push(300, 0x82, 60, 0);  // note off
+	v.block(&in.in);
+	const std::vector<Heard> want = {
+		noteHeard(at + 10, CLAP_EVENT_NOTE_ON, 60, 2), midiHeard(at + 40, 0xE2, 0x00, 0x50), midiHeard(at + 80, 0xB2, 64, 127),
+		midiHeard(at + 120, 0xD2, 0x30, 0), midiHeard(at + 160, 0xA2, 60, 0x20), midiHeard(at + 200, 0xC2, 5, 0),
+		noteHeard(at + 300, CLAP_EVENT_NOTE_OFF, 60, 2),
+	};
+	REQUIRE(v.heard.size() == want.size());
+	for (size_t i = 0; i < want.size(); ++i) {
+		CAPTURE(i);
+		CHECK(v.heard[i] == want[i]);
+	}
+}
+
+TEST_CASE("chain plugin: MIDI controllers pass through an Arp, a Chain and a two-chain Rack once each, and the Arp's own notes do not move") {
+	const auto run = [](bool withControllers, const char* container) {
+		Venue v;
+		const uint32_t arp = v.add(mod::arp::kTraits.tag);
+		v.bridge().setField(arp, static_cast<size_t>(mod::arp::Param::Gate), 0.5f);
+		if (container != nullptr) {
+			const uint32_t id = v.add(container);
+			if (std::strcmp(container, "RACK") == 0) {
+				auto* rack = rack::parallel::rackOf(v.bridge().containerSurfaceOf(id));
+				REQUIRE(rack != nullptr);
+				while (rack->chainCount() < 2) {
+					(void)rack->addChain();
+					v.blocks(1);
+				}
+				// A NOTE DEVICE IN EACH CHAIN, so the Rack merges what its chains let out (an empty chain is passed over).
+				for (size_t c = 0; c < 2; ++c) {
+					REQUIRE(rack->chainAt(c) != nullptr);
+					REQUIRE(rack->chainAt(c)->bridge() != nullptr);
+					REQUIRE(rack->chainAt(c)->bridge()->addDevice("NEXP") != kNoInstance);
+				}
+				v.blocks(2);
+			}
+		}
+		v.blocks(2);
+		v.heard.clear();
+		const int64_t at = v.at;
+		for (int b = 0; b < 96; ++b) { // the chord held across the blocks (a second: eight sixteenths), a controller stream in every one
+			Midi in;
+			if (b == 0) {
+				in.push(0, 0x92, 60, 100).push(0, 0x92, 64, 100);
+			}
+			if (withControllers) {
+				pushControllers(in, 0);
+			}
+			v.block(&in.in);
+		}
+		return std::make_pair(at, v.heard);
+	};
+	for (const char* container : { static_cast<const char*>(nullptr), "cmps", "RACK" }) {
+		CAPTURE(std::string(container == nullptr ? "none" : container));
+		const auto [at, with] = run(true, container);
+		const auto [atPlain, without] = run(false, container);
+		// THE ARP'S STEPS, sample for sample, with and without the stream beside them; and there are steps.
+		CHECK(notesOf(with) == notesOf(without));
+		CHECK(notesOf(with).size() >= 12);
+		// EVERY CONTROLLER ONCE, at its sample, in its order, byte for byte.
+		const std::vector<Heard> got = controllersOf(with);
+		REQUIRE(got.size() == 96u * 5u);
+		for (size_t b = 0; b < 96; ++b) {
+			const int64_t base = at + static_cast<int64_t>(b) * kFrames;
+			CHECK(got[b * 5 + 0] == midiHeard(base + 40, 0xE2, 0x00, 0x50));
+			CHECK(got[b * 5 + 1] == midiHeard(base + 80, 0xB2, 64, 127));
+			CHECK(got[b * 5 + 2] == midiHeard(base + 120, 0xD2, 0x30, 0));
+			CHECK(got[b * 5 + 3] == midiHeard(base + 160, 0xA2, 60, 0x20));
+			CHECK(got[b * 5 + 4] == midiHeard(base + 200, 0xC2, 5, 0));
+		}
+		(void)atPlain;
+	}
+}
+
+TEST_CASE("chain plugin: a full note list keeps every note on and off and gives up controllers") {
+	Venue v;
+	(void)v.add("flt1");
+	v.heard.clear();
+	const int64_t at = v.at;
+	Midi in;
+	// 250 CONTROLLERS FIRST, then 60 note events behind them: more than the 256 the list holds.
+	for (uint32_t i = 0; i < 250; ++i) {
+		in.push(i, 0xB0, 1, static_cast<uint8_t>(i & 0x7F)); // the mod wheel, densely
+	}
+	for (uint32_t i = 0; i < 30; ++i) {
+		in.push(260 + i * 4, 0x90, static_cast<uint8_t>(40 + i), 90);
+		in.push(262 + i * 4, 0x80, static_cast<uint8_t>(40 + i), 0);
+	}
+	v.block(&in.in);
+	std::vector<Heard> want;
+	for (uint32_t i = 0; i < 30; ++i) {
+		want.push_back(noteHeard(at + 260 + i * 4, CLAP_EVENT_NOTE_ON, static_cast<int16_t>(40 + i), 0));
+		want.push_back(noteHeard(at + 262 + i * 4, CLAP_EVENT_NOTE_OFF, static_cast<int16_t>(40 + i), 0));
+	}
+	CHECK(notesOf(v.heard) == want);
+	// THE CONTROLLERS THAT FIT, in order: the first ones, up to the room the notes left them.
+	const std::vector<Heard> got = controllersOf(v.heard);
+	CHECK(got.size() + want.size() <= 256u);
+	CHECK(got.size() < 250u);
+	CHECK(got.size() >= 128u);
+	for (size_t i = 0; i < got.size(); ++i) {
+		CAPTURE(i);
+		CHECK(got[i] == midiHeard(at + static_cast<int64_t>(i), 0xB0, 1, static_cast<uint8_t>(i & 0x7F)));
+	}
+}
+
+TEST_CASE("chain plugin: MIDI all-notes-off and all-sound-off each leave as one wildcard end, and not also as the raw CC") {
+	for (const uint8_t cc : { uint8_t { 123 }, uint8_t { 120 } }) {
+		CAPTURE(static_cast<int>(cc));
+		Venue v;
+		(void)v.add("flt1");
+		v.heard.clear();
+		const int64_t at = v.at;
+		Midi in;
+		in.push(30, 0xB3, cc, 0);
+		v.block(&in.in);
+		REQUIRE(v.heard.size() == 1);
+		CHECK(v.heard[0] == noteHeard(at + 30, cc == 123 ? CLAP_EVENT_NOTE_OFF : CLAP_EVENT_NOTE_CHOKE, -1, 3));
+	}
+}
+
+#if defined(__linux__)
+TEST_CASE("chain plugin: DAW MIDI into the chain reaches a hosted instrument with the same bytes at the same sample, and still leaves the chain") {
+	hosting::setHostingEnabled(true);
+	fx::plugin::setEnvOverrideAllowed(true);
+	::setenv(fx::plugin::kPathVariable, FEATHERS_CLAP_INSTRUMENT_PATH, 1);
+	// THE PROBE'S OWN EXPORTS: a note port that reads MIDI only, and its record read without the instance (`instrument_ext.h`).
+	hosting::Module probe;
+	std::string error;
+	REQUIRE_MESSAGE(probe.open(FEATHERS_CLAP_INSTRUMENT_PATH, error), error);
+	const auto dialect = reinterpret_cast<void (*)(uint32_t)>(probe.symbol("feathers_probe_instrument_dialect"));
+	const auto logged = reinterpret_cast<uint32_t (*)()>(probe.symbol("feathers_probe_instrument_logged"));
+	const auto event = reinterpret_cast<void (*)(uint32_t, test::instrument::Event*)>(probe.symbol("feathers_probe_instrument_event"));
+	REQUIRE(dialect != nullptr);
+	REQUIRE(logged != nullptr);
+	REQUIRE(event != nullptr);
+	dialect(1);
+	{
+		Venue v;
+		(void)v.add(fx::plugin::kTraits.tag);
+		v.blocks(2);
+		v.heard.clear();
+		const uint32_t before = logged();
+		Midi in;
+		in.push(10, 0x92, 60, 100);
+		pushControllers(in, 0);
+		in.push(300, 0x82, 60, 0);
+		v.block(&in.in);
+		const std::vector<std::pair<uint32_t, std::array<uint8_t, 3>>> want = {
+			{ 10, { 0x92, 60, 100 } }, { 40, { 0xE2, 0x00, 0x50 } }, { 80, { 0xB2, 64, 127 } }, { 120, { 0xD2, 0x30, 0 } },
+			{ 160, { 0xA2, 60, 0x20 } }, { 200, { 0xC2, 5, 0 } }, { 300, { 0x82, 60, 0 } },
+		};
+		REQUIRE(logged() - before == want.size());
+		test::instrument::Event first;
+		event(before, &first);
+		for (uint32_t i = 0; i < want.size(); ++i) {
+			CAPTURE(i);
+			test::instrument::Event e;
+			event(before + i, &e);
+			CHECK(e.type == CLAP_EVENT_MIDI);
+			CHECK(e.midi == want[i].second);
+			CHECK(e.frame - first.frame == want[i].first - want[0].first); // the same samples apart as the DAW put them (the chain runs its devices in sub-blocks)
+		}
+		CHECK(first.time == 10); // the first sub-block starts with the DAW's block
+		// THE HOSTED DEVICE ONLY LISTENS: the controllers leave the chain as they would without it.
+		CHECK(controllersOf(v.heard).size() == 5);
+		CHECK(notesOf(v.heard).size() == 2);
+	}
+	dialect(0);
+	::unsetenv(fx::plugin::kPathVariable);
+}
+#endif
+
+TEST_CASE("chain plugin: an emitter's room is made by giving up the latest controllers, never a note, and what is kept keeps its order") {
+	// 200 events: a note on every fourth place (50 notes), a controller in the others (150), each stamped with its place.
+	std::array<device::NoteEvent, 200> list {};
+	for (size_t i = 0; i < list.size(); ++i) {
+		device::NoteEvent& e = list[i];
+		e.timeSamples = static_cast<uint32_t>(i);
+		if (i % 4 == 0) {
+			e.kind = device::NoteEvent::Kind::On;
+			e.key = static_cast<int16_t>(i / 4);
+		}
+		else {
+			e.kind = device::NoteEvent::Kind::Midi;
+			e.key = -1;
+			e.midiStatus = 0xB0;
+			e.midiData1 = static_cast<uint8_t>(i & 0x7f);
+		}
+	}
+	const size_t kept = rack::RackEngine::dropControllersFor(list.data(), list.size(), 120);
+	REQUIRE(kept == 120);
+	// 80 controllers go, the latest: of the 150, the first 70 stay. Controller k (0-based, in order) sat at place k + k / 3 + 1.
+	size_t notes = 0;
+	size_t controllers = 0;
+	for (size_t i = 0; i < kept; ++i) {
+		CAPTURE(i);
+		if (i > 0) {
+			CHECK(list[i].timeSamples > list[i - 1].timeSamples);
+		}
+		if (device::isControllerEvent(list[i])) {
+			CHECK(list[i].timeSamples == controllers + controllers / 3 + 1);
+			++controllers;
+		}
+		else {
+			CHECK(list[i].timeSamples == notes * 4);
+			++notes;
+		}
+	}
+	CHECK(notes == 50);
+	CHECK(controllers == 70);
+	// A LIST THAT FITS is untouched.
+	CHECK(rack::RackEngine::dropControllersFor(list.data(), kept, 120) == 120);
 }

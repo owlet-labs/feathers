@@ -2084,3 +2084,250 @@ TEST_CASE("opt-in over VST3: the id the host answers is the first 16 bytes of th
 	static_assert(sizeof(optin_vst3_table_source_vtbl) == 4 * sizeof(void*));
 	static_assert(offsetof(optin_vst3_table_source_vtbl, get_table) == 3 * sizeof(void*));
 }
+
+// ---- THE HOST'S CONTROLLERS (CC, channel pressure, pitch bend, program change, polyphonic pressure) reach an instrument through its own IMidiMapping (the fixture: channel 0 maps CC 1 to Mod (id 2), CC 64 to Sustain (3),
+// channel pressure to Pressure (5), the bend to Bend (4); channel 1 maps CC 1 to Mod2 (7); the program parameter (6, 8 steps) is flagged kIsProgramChange and mapped by nothing). Every expected value below is restated
+// from the MIDI bytes by the rule of the VST3 header (7-bit over 127, 14-bit over 16383, a program over the parameter's step count), not read back from the guest.
+namespace {
+struct CtlPointRec {
+	uint32_t id;
+	int32_t offset;
+	double value;
+};
+struct CtlReport {
+	uint32_t blocks, points, polyPressures, legacyOutTried, legacyOutTaken, outputEventsNull, logged;
+	int32_t polyNoteId, polyPitch, polyChannel, polyOffset;
+	double polyValue;
+	CtlPointRec log[48];
+};
+CtlReport ctlReport() {
+	CtlReport r {};
+	hookAt<void (*)(CtlReport*)>(FEATHERS_VST3_INSTRUMENT_PATH, "vst3_probe_ctl_report")(&r);
+	return r;
+}
+HostedPlugin::HostNote midi(int status, int d1, int d2, uint32_t offset = 0, int channel = 0) {
+	HostedPlugin::HostNote n;
+	n.kind = HostedPlugin::HostNote::Kind::Midi;
+	n.midiStatus = static_cast<uint8_t>(status);
+	n.midiData1 = static_cast<uint8_t>(d1);
+	n.midiData2 = static_cast<uint8_t>(d2);
+	n.offset = offset;
+	n.channel = static_cast<int16_t>(channel);
+	n.key = -1;
+	return n;
+}
+} // namespace
+
+TEST_CASE("a controller reaches the parameter the plugin's mapping names, at its offset, in the order queued, with the value the MIDI bytes say") {
+	Inst i;
+	CHECK(i.g->takesControllers());
+	REQUIRE(i.g->queueNote(midi(0xB0, 1, 64, 10)));   // CC 1 = 64
+	REQUIRE(i.g->queueNote(midi(0xE0, 0, 64, 20)));   // the bend's centre: (64 << 7 | 0) = 8192
+	REQUIRE(i.g->queueNote(midi(0xD0, 100, 0, 30)));  // channel pressure 100
+	REQUIRE(i.run());
+	const CtlReport r = ctlReport();
+	REQUIRE(r.logged == 3);
+	CHECK(r.log[0].id == 2);
+	CHECK(r.log[0].offset == 10);
+	CHECK(r.log[0].value == doctest::Approx(64.0 / 127.0));
+	CHECK(r.log[1].id == 4);
+	CHECK(r.log[1].offset == 20);
+	CHECK(r.log[1].value == doctest::Approx(8192.0 / 16383.0));
+	CHECK(r.log[2].id == 5);
+	CHECK(r.log[2].offset == 30);
+	CHECK(r.log[2].value == doctest::Approx(100.0 / 127.0));
+}
+
+TEST_CASE("a controller on a channel the plugin did not map, or a number it did not map, is not taken, and the channel it did map is read as its own") {
+	Inst i;
+	CHECK(!i.g->queueNote(midi(0xB0, 1, 127, 5, 2)));  // CC 1 on channel 2: nothing maps it
+	CHECK(!i.g->queueNote(midi(0xB0, 7, 127, 5, 0)));  // CC 7 on channel 0: nothing maps it
+	CHECK(!i.g->queueNote(midi(0xB0, 64, 127, 5, 1))); // CC 64 on channel 1: only channel 0 maps it
+	REQUIRE(i.g->queueNote(midi(0xB1, 1, 127, 5, 1))); // CC 1 on channel 1: Mod2
+	REQUIRE(i.run());
+	const CtlReport r = ctlReport();
+	REQUIRE(r.logged == 1);
+	CHECK(r.log[0].id == 7);
+	CHECK(r.log[0].value == doctest::Approx(1.0));
+}
+
+TEST_CASE("a program change goes to the parameter the plugin flagged as its program when its mapping gives it none, as a step of its list") {
+	Inst i;
+	REQUIRE(i.g->queueNote(midi(0xC0, 3, 0, 4)));
+	REQUIRE(i.g->queueNote(midi(0xC0, 100, 0, 8))); // beyond the list: its last entry
+	REQUIRE(i.run());
+	const CtlReport r = ctlReport();
+	REQUIRE(r.logged == 2);
+	CHECK(r.log[0].id == 6);
+	CHECK(r.log[0].value == doctest::Approx(3.0 / 8.0));
+	CHECK(r.log[1].id == 6);
+	CHECK(r.log[1].value == doctest::Approx(1.0));
+}
+
+TEST_CASE("a plugin with no event input is handed no controller, and is not said to take them") {
+	auto fx = open();
+	CHECK(!fx->takesControllers());
+	REQUIRE(fx->activate(48000.0, 256));
+	CHECK(!fx->takesControllers());
+	CHECK(!fx->queueNote(midi(0xB0, 1, 64)));
+	auto g = openAt(FEATHERS_VST3_INSTRUMENT_PATH);
+	CHECK(!g->takesControllers()); // known after activate, as the notes are
+	REQUIRE(g->activate(48000.0, 256));
+	CHECK(g->takesControllers());
+	g->deactivate();
+	CHECK(!g->takesControllers());
+}
+
+TEST_CASE("a controller that falls in the second block of a long call is placed at its offset inside that block") {
+	Inst i(256, 600);
+	REQUIRE(i.g->queueNote(midi(0xB0, 1, 127, 300)));
+	REQUIRE(i.run());
+	const CtlReport r = ctlReport();
+	REQUIRE(r.logged == 1);
+	CHECK(r.log[0].offset == 44); // 300 - 256
+	CHECK(r.log[0].value == doctest::Approx(1.0));
+}
+
+TEST_CASE("the bend changes what the plugin plays, and a note let go under the sustain pedal rings until the pedal is let up") {
+	Inst i;
+	REQUIRE(i.g->queueNote(on(60, 1.0, 0, 5)));
+	REQUIRE(i.run());
+	const float centre = i.l[255];
+	CHECK(centre == doctest::Approx(0.25f)); // 0.25 x velocity x (0.5 + the bend's centre)
+	REQUIRE(i.g->queueNote(midi(0xE0, 127, 127, 0))); // the bend at the top: 16383 / 16383
+	REQUIRE(i.run());
+	CHECK(i.l[255] == doctest::Approx(0.25f * 1.5f)); // (0.5 + 1.0)
+	REQUIRE(i.g->queueNote(midi(0xE0, 0, 64, 0)));    // back to the centre
+	REQUIRE(i.run());
+	CHECK(i.l[255] == doctest::Approx(centre));
+	// THE PEDAL DOWN, THEN THE NOTE LET GO: it keeps sounding
+	REQUIRE(i.g->queueNote(midi(0xB0, 64, 127, 10)));
+	REQUIRE(i.g->queueNote(off(60, 50, 5)));
+	REQUIRE(i.run());
+	CHECK(i.l[255] == doctest::Approx(0.25f));
+	REQUIRE(i.run());
+	CHECK(i.l[0] == doctest::Approx(0.25f)); // a block later, no event: still ringing
+	CHECK(i.l[255] == doctest::Approx(0.25f));
+	// THE PEDAL UP: it stops
+	REQUIRE(i.g->queueNote(midi(0xB0, 64, 0, 0)));
+	REQUIRE(i.run());
+	CHECK(i.l[255] == 0.0f);
+	CHECK(i.l[0] == 0.0f);
+}
+
+TEST_CASE("releasing the notes lets a pedal that was down up, so a note held by it is not left ringing") {
+	Inst i;
+	REQUIRE(i.g->queueNote(on(60, 1.0, 0, 5)));
+	REQUIRE(i.g->queueNote(midi(0xB0, 64, 127, 4)));
+	REQUIRE(i.run());
+	i.g->releaseNotes();
+	resetInstrumentReport();
+	REQUIRE(i.run());
+	const CtlReport r = ctlReport();
+	REQUIRE(r.logged == 1);
+	CHECK(r.log[0].id == 3);
+	CHECK(r.log[0].offset == 0);
+	CHECK(r.log[0].value == 0.0);
+	CHECK(i.l[255] == 0.0f); // the end of the note and the pedal's release both reached it
+	// and a pedal that was never down gets no release
+	resetInstrumentReport();
+	i.g->releaseNotes();
+	REQUIRE(i.run());
+	CHECK(ctlReport().logged == 0);
+}
+
+TEST_CASE("a polyphonic pressure is VST3's own event, on the note the plugin was told of; a legacy CC the plugin writes is answered no and acted on by nobody") {
+	Inst i;
+	REQUIRE(i.g->queueNote(on(60, 1.0, 0, 9)));
+	REQUIRE(i.g->queueNote(midi(0xA0, 60, 127, 40)));
+	REQUIRE(i.run());
+	const CtlReport r = ctlReport();
+	CHECK(r.polyPressures == 1);
+	CHECK(r.polyNoteId == 9);
+	CHECK(r.polyPitch == 60);
+	CHECK(r.polyOffset == 40);
+	CHECK(r.polyValue == doctest::Approx(1.0));
+	CHECK(reportOfInstrument().unsorted == 0);
+	// THE PLUGIN WROTE A LEGACY CC OUT IN EVERY BLOCK: it was handed an output list, which said no, and nothing of it came back as a parameter or a note
+	CHECK(r.outputEventsNull == 0);
+	CHECK(r.legacyOutTried >= 1);
+	CHECK(r.legacyOutTaken == 0);
+	CHECK(r.logged == 0);
+}
+
+// A REAL INSTRUMENT FROM THE ENVIRONMENT (FEATHERS_VST3_REAL_INSTRUMENT: a .vst3 that takes notes and maps MIDI to parameters): one passage of a note with a bend and a sustain, played three times. With the
+// controllers it differs from the same passage without them, and it matches a second run with them.
+namespace {
+std::vector<double> realPassage(const char* path, bool controllers, std::vector<double>* crossings = nullptr) {
+	OpenResult o = openVst3Plugin(path);
+	REQUIRE_MESSAGE(o.plugin != nullptr, o.error);
+	REQUIRE(o.plugin->activate(48000.0, 512));
+	REQUIRE(o.plugin->takesNotes());
+	std::vector<double> rms;
+	std::vector<float> l(512), r(512);
+	for (int block = 0; block < 24; ++block) {
+		if (block == 0) {
+			REQUIRE(o.plugin->queueNote(on(60, 0.8, 0, 1)));
+		}
+		if (controllers) {
+			if (block == 3) {
+				(void)o.plugin->queueNote(midi(0xE0, 127, 127, 100)); // the bend at the top
+			}
+			if (block == 6) {
+				(void)o.plugin->queueNote(midi(0xB0, 64, 127, 0)); // the pedal down
+			}
+		}
+		if (block == 8) {
+			REQUIRE(o.plugin->queueNote(off(60, 20, 1)));
+		}
+		std::fill(l.begin(), l.end(), 0.0f);
+		std::fill(r.begin(), r.end(), 0.0f);
+		REQUIRE(o.plugin->processStereo(l.data(), r.data(), 512));
+		double sum = 0.0;
+		for (float v : l) {
+			sum += static_cast<double>(v) * static_cast<double>(v);
+		}
+		rms.push_back(std::sqrt(sum / 512.0));
+		if (crossings != nullptr) {
+			int zc = 0;
+			for (size_t i = 1; i < l.size(); ++i) {
+				zc += (l[i - 1] < 0.0f) != (l[i] < 0.0f) ? 1 : 0;
+			}
+			crossings->push_back(zc);
+		}
+	}
+	return rms;
+}
+} // namespace
+
+TEST_CASE("a real instrument from the environment: a bend and a sustain change the passage, the same passage again matches, and without controllers it differs") {
+	const char* real = std::getenv("FEATHERS_VST3_REAL_INSTRUMENT");
+	if (real == nullptr) {
+		MESSAGE("FEATHERS_VST3_REAL_INSTRUMENT is not set: skipped");
+		return;
+	}
+	std::vector<double> zcA, zcB, zcN;
+	const auto a = realPassage(real, true, &zcA);
+	const auto b = realPassage(real, true, &zcB);
+	const auto none = realPassage(real, false, &zcN);
+	double diffAB = 0.0, diffAN = 0.0, tailA = 0.0, tailB = 0.0, tailN = 0.0;
+	for (size_t i = 3; i < 8; ++i) {
+		MESSAGE("zero crossings, block " << i << ": with " << zcA[i] << ", again " << zcB[i] << ", without " << zcN[i]);
+	}
+	for (size_t i = 0; i < a.size(); ++i) {
+		diffAB = std::max(diffAB, std::abs(a[i] - b[i]));
+		diffAN = std::max(diffAN, std::abs(a[i] - none[i]));
+		MESSAGE("block " << i << ": with " << a[i] << ", again " << b[i] << ", without " << none[i]);
+	}
+	for (size_t i = 18; i < a.size(); ++i) {
+		tailA += a[i];
+		tailB += b[i];
+		tailN += none[i];
+	}
+	MESSAGE("largest difference run-to-run " << diffAB << ", with-to-without " << diffAN << "; tail with " << tailA << ", without " << tailN);
+	// (THE PLUGIN'S OWN DEFAULT PATCH IS NOT REPEATABLE TO THE SAMPLE: the first block, before any controller, already differs run to run by its own detune, so the runs are compared by what a controller does)
+	CHECK(tailA > tailN * 2.0 + 1e-6); // the sustain held the note past its end...
+	CHECK(tailB > tailN * 2.0 + 1e-6); // ...in the second run too
+	CHECK(std::abs(tailA - tailB) < 0.25 * tailA); // and by as much
+	CHECK(diffAN > 1e-4);
+}

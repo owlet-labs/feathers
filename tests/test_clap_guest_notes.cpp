@@ -35,6 +35,7 @@
 #include "rack/rack_engine.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -454,6 +455,41 @@ TEST_CASE("a Plugin device holding an instrument hears the host's notes on their
 			CHECK(out[0].key == 69);
 			CHECK(out[0].timeSamples == static_cast<uint32_t>(at0));
 		}
+	}
+}
+
+TEST_CASE("a Plugin device holding a CLAP instrument is handed the controllers, a CC with no CLAP form is counted and never taken for a note, and a plugin with no note port takes none; the chain's copy goes on") {
+	{
+		Seat seat(kInstrumentPath); // the probe's default: a CLAP-only note port
+		REQUIRE(seat.guest()->takesNotes());
+		CHECK(seat.guest()->takesControllers());
+		device::NoteEvent cc;
+		cc.kind = device::NoteEvent::Kind::Midi;
+		cc.midiStatus = 0xB0;
+		cc.midiData1 = 1;
+		cc.midiData2 = 64;
+		cc.key = -1;
+		cc.noteId = -1;
+		cc.timeSamples = 10;
+		Block b(256);
+		seat.run({ cc, onAt(69, 40, 5) }, b, 256);
+		const clap_plugin* p = seat.raw();
+		REQUIRE(p != nullptr);
+		REQUIRE(extOf(p).logged(p) == 1); // the note alone: a mod wheel has no CLAP form, and was not turned into a note
+		CHECK(eventAt(p, 0).type == CLAP_EVENT_NOTE_ON);
+		CHECK(eventAt(p, 0).key == 69);
+		CHECK(firstNonzero(b.l) == 40);
+		const auto* guest = dynamic_cast<const hosting::ClapGuest*>(seat.guest());
+		REQUIRE(guest != nullptr);
+		CHECK(guest->controllersDropped() == 1); // handed, and counted as having no form
+		const auto out = seat.engine.blockNotesOut();
+		REQUIRE(out.size() == 2);
+		CHECK(out[0].kind == device::NoteEvent::Kind::Midi); // on down the chain
+	}
+	{
+		Seat seat(kEffectPath); // no note port: no controller either
+		CHECK_FALSE(seat.guest()->takesNotes());
+		CHECK_FALSE(seat.guest()->takesControllers());
 	}
 }
 
@@ -878,4 +914,634 @@ TEST_CASE("a Plugin device holding a VST3 instrument hears the host's notes on t
 		}
 	}
 }
+
+namespace {
+struct Vst3CtlPoint {
+	uint32_t id;
+	int32_t offset;
+	double value;
+};
+struct Vst3CtlReport {
+	uint32_t blocks, points, polyPressures, legacyOutTried, legacyOutTaken, outputEventsNull, logged;
+	int32_t polyNoteId, polyPitch, polyChannel, polyOffset;
+	double polyValue;
+	Vst3CtlPoint log[48];
+};
+Vst3CtlReport vst3CtlReport() {
+	std::string err;
+	const auto lib = hosting::Vst3Library::load(FEATHERS_VST3_INSTRUMENT_PATH, &err);
+	REQUIRE_MESSAGE(lib != nullptr, err);
+	Vst3CtlReport r {};
+	reinterpret_cast<void (*)(Vst3CtlReport*)>(lib->symbol("vst3_probe_ctl_report"))(&r);
+	return r;
+}
+device::NoteEvent midiAt(int status, int d1, int d2, uint32_t at, int channel = 0) {
+	device::NoteEvent e;
+	e.kind = device::NoteEvent::Kind::Midi;
+	e.midiStatus = static_cast<uint8_t>(status);
+	e.midiData1 = static_cast<uint8_t>(d1);
+	e.midiData2 = static_cast<uint8_t>(d2);
+	e.channel = static_cast<int16_t>(channel);
+	e.key = -1;
+	e.noteId = -1;
+	e.timeSamples = at;
+	return e;
+}
+} // namespace
+
+TEST_CASE("a Plugin device holding a VST3 instrument is handed the host's controllers in time order with its notes, a bend and a sustain change what it plays, and the chain's copy goes on") {
+	vst3ReportReset();
+	Seat seat(FEATHERS_VST3_INSTRUMENT_PATH);
+	REQUIRE(seat.guest() != nullptr);
+	REQUIRE(seat.guest()->takesControllers());
+	// the note, a CC and the bend in one block, in the order the host had them
+	Block a(256);
+	const std::vector<device::NoteEvent> first { onAt(69, 0, 5), midiAt(0xB0, 1, 64, 10), midiAt(0xE0, 127, 127, 20) };
+	seat.run(first, a, 256);
+	const Vst3CtlReport r = vst3CtlReport();
+	REQUIRE(r.logged == 2);
+	CHECK(r.log[0].id == 2);
+	CHECK(r.log[0].offset == 10);
+	CHECK(r.log[0].value == doctest::Approx(64.0 / 127.0));
+	CHECK(r.log[1].id == 4);
+	CHECK(r.log[1].offset == 20);
+	CHECK(r.log[1].value == doctest::Approx(1.0));
+	CHECK(vst3Report().ons == 1);
+	// THE CHAIN'S COPY: every event, the controllers too, passes on to what is after the device
+	const auto out = seat.engine.blockNotesOut();
+	REQUIRE(out.size() == 3);
+	CHECK(out[1].kind == device::NoteEvent::Kind::Midi);
+	CHECK(out[1].midiStatus == 0xB0);
+	CHECK(out[2].midiStatus == 0xE0);
+	// THE BEND WAS HEARD (the fixture holds the bend's last value for the block that follows): 0.25 x velocity x (0.5 + 1.0)
+	Block b(256);
+	seat.run({}, b, 256);
+	const float voice = 0.25f * static_cast<float>(first[0].velocity);
+	CHECK(b.l[255] == doctest::Approx(voice * 1.5f).epsilon(1e-6));
+	// THE PEDAL: the note is let go under it and rings on; the pedal up ends it
+	Block c(256);
+	seat.run({ midiAt(0xB0, 64, 127, 5), offAt(69, 30, 5) }, c, 256);
+	Block d(256);
+	seat.run({}, d, 256);
+	CHECK(d.l[0] == doctest::Approx(voice * 1.5f).epsilon(1e-6));
+	Block e(256);
+	seat.run({ midiAt(0xB0, 64, 0, 0) }, e, 256);
+	CHECK(e.l[0] == 0.0f);
+	CHECK(e.l[255] == 0.0f);
+}
+
+TEST_CASE("a Plugin device holding a VST3 instrument is handed no controller when the notes' queue is nearly full of them, and no note is lost to them") {
+	vst3ReportReset();
+	Seat seat(FEATHERS_VST3_INSTRUMENT_PATH);
+	REQUIRE(seat.guest()->takesControllers());
+	std::vector<device::NoteEvent> notes;
+	for (int i = 0; i < 200; ++i) {
+		notes.push_back(midiAt(0xB0, 1, i % 128, 0)); // all on one sample: one call of the note road, the queue as full as it can be made
+	}
+	notes.push_back(onAt(69, 0, 5)); // after them, on the same sample
+	std::stable_sort(notes.begin(), notes.end(), [](const device::NoteEvent& x, const device::NoteEvent& y) { return x.timeSamples < y.timeSamples; });
+	Block a(256);
+	seat.run(notes, a, 256);
+	const Vst3CtlReport r = vst3CtlReport();
+	CHECK(r.points <= 128); // a controller stops being taken at the limit the notes' room is kept above
+	CHECK(r.points > 0);
+	CHECK(vst3Report().ons == 1); // the note was never turned away
+}
 #endif
+
+// THE MIDI DIALECT (S1): a plugin whose note port offers only MIDI is handed note on and off as CLAP_EVENT_MIDI built from the host's notes; where a port offers both,
+// CLAP's own events are kept. Every expected byte is computed from MIDI's own contract (0x9n / 0x8n, key, velocity 1..127), not from what the guest sent.
+namespace {
+struct Dialect {
+	hosting::Module module;
+	void (*set)(uint32_t) = nullptr;
+	explicit Dialect(uint32_t d) {
+		std::string moduleError;
+		REQUIRE_MESSAGE(module.open(kInstrumentPath, moduleError), moduleError);
+		set = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_instrument_dialect"));
+		REQUIRE(set != nullptr);
+		set(d);
+	}
+	~Dialect() { set(0); }
+};
+std::array<uint8_t, 3> midiBytes(const inst::Event& e, const clap_plugin* plugin, uint32_t) {
+	(void)plugin;
+	return { static_cast<uint8_t>(e.channel), static_cast<uint8_t>(e.key), static_cast<uint8_t>(std::lround(e.value * 127.0)) };
+}
+} // namespace
+
+TEST_CASE("a plugin whose note port offers only MIDI is fed MIDI notes, and it sounds on the sample the note names") {
+	Dialect dialect(1);
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	CHECK(guest->takesNotes());
+	HostNote on = note(HostNote::Kind::On, 60, 37, 5, 3);
+	on.velocity = 0.5;
+	REQUIRE(guest->queueNote(on));
+	CHECK(guest->heldNotes() == 1);
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	const clap_plugin* p = guest->raw();
+	REQUIRE(extOf(p).logged(p) == 1);
+	const inst::Event e = eventAt(p, 0);
+	CHECK(e.type == CLAP_EVENT_MIDI);
+	CHECK(e.time == 37);
+	CHECK(e.channel == 3);
+	CHECK(e.key == 60);
+	CHECK(midiBytes(e, p, 0)[2] == 64); // 0.5 * 127 = 63.5, rounded; MIDI velocity runs 1..127
+	CHECK(firstNonzero(b.l) == 37);
+	CHECK(b.l[37] == doctest::Approx(voiceAt(60, 0)).epsilon(1e-6));
+	CHECK(b.l[40] == doctest::Approx(voiceAt(60, 3)).epsilon(1e-6));
+	CHECK(extOf(p).sounding(p) == 1);
+	// THE END IS A MIDI NOTE OFF ON THE SAME CHANNEL AND KEY, and the voice fades out as the plugin's own declaration says.
+	REQUIRE(guest->queueNote(note(HostNote::Kind::Off, 60, 0, 5, 3)));
+	CHECK(guest->heldNotes() == 0);
+	Block c(256); // the fade is 480 samples: two blocks of the 256 the plugin was activated for
+	REQUIRE(guest->processStereo(c.l.data(), c.r.data(), 256));
+	REQUIRE(guest->processStereo(c.l.data(), c.r.data(), 256));
+	REQUIRE(extOf(p).logged(p) == 2);
+	CHECK(eventAt(p, 1).type == CLAP_EVENT_MIDI);
+	CHECK(eventAt(p, 1).channel == 3);
+	CHECK(eventAt(p, 1).key == 60);
+	CHECK(eventAt(p, 1).value == doctest::Approx(0.0).epsilon(1e-9));
+	CHECK(extOf(p).sounding(p) == 0);
+}
+
+TEST_CASE("a MIDI-only plugin: a tiny velocity is still a note, a choke is a note off, a wildcard end ends each held note once, and what MIDI cannot carry is refused") {
+	Dialect dialect(1);
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	HostNote quiet = note(HostNote::Kind::On, 60, 0, 1, 0);
+	quiet.velocity = 0.001; // MIDI note on with velocity 0 means off: it is sent as 1
+	REQUIRE(guest->queueNote(quiet));
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 64, 1, 2, 1)));
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 67, 2, 3, 2)));
+	CHECK(guest->heldNotes() == 3);
+	CHECK_FALSE(guest->queueNote(note(HostNote::Kind::On, 128, 3, 4, 0))); // no such key
+	CHECK_FALSE(guest->queueNote(note(HostNote::Kind::On, 60, 3, 4, 16))); // no such channel
+	HostNote expr = note(HostNote::Kind::Expression, 60, 3, 1, 0);
+	expr.expressionId = CLAP_NOTE_EXPRESSION_VOLUME;
+	CHECK_FALSE(guest->queueNote(expr));
+	CHECK(guest->heldNotes() == 3);
+	REQUIRE(guest->queueNote(note(HostNote::Kind::Choke, 64, 4, 2, 1)));
+	CHECK(guest->heldNotes() == 2);
+	HostNote all = note(HostNote::Kind::Off, -1, 5, -1, -1); // every note: the plugin has no wildcard, so each held note gets its own end
+	REQUIRE(guest->queueNote(all));
+	CHECK(guest->heldNotes() == 0);
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	const clap_plugin* p = guest->raw();
+	// 3 starts, the choke's end, and two ends for the two still held: 6 events, none with velocity byte 0 for a start.
+	REQUIRE(extOf(p).logged(p) == 6);
+	CHECK(eventAt(p, 0).value == doctest::Approx(1.0 / 127.0).epsilon(1e-9));
+	int ends = 0;
+	for (uint32_t i = 3; i < 6; ++i) {
+		const inst::Event e = eventAt(p, i);
+		CHECK(e.type == CLAP_EVENT_MIDI);
+		CHECK(e.value == doctest::Approx(0.0).epsilon(1e-9));
+		++ends;
+	}
+	CHECK(ends == 3);
+	CHECK(eventAt(p, 3).key == 64); // the choke's
+	CHECK(extOf(p).outOfOrder(p) == 0);
+}
+
+TEST_CASE("a plugin whose note port offers both dialects keeps CLAP's own note events") {
+	Dialect dialect(2);
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	CHECK(guest->takesNotes());
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 60, 3, 7, 0)));
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	const clap_plugin* p = guest->raw();
+	REQUIRE(extOf(p).logged(p) == 1);
+	CHECK(eventAt(p, 0).type == CLAP_EVENT_NOTE_ON);
+	CHECK(eventAt(p, 0).noteId == 7);
+}
+
+TEST_CASE("held MIDI notes are ended when the guest releases them, and a start still waiting is forgotten") {
+	Dialect dialect(1);
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 60, 0, 1, 4)));
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 62, 0, 2, 5))); // still waiting: never heard, so no end for it
+	guest->releaseNotes();
+	CHECK(guest->heldNotes() == 0);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	const clap_plugin* p = guest->raw();
+	REQUIRE(extOf(p).logged(p) == 2);
+	CHECK(eventAt(p, 1).type == CLAP_EVENT_MIDI);
+	CHECK(eventAt(p, 1).channel == 4);
+	CHECK(eventAt(p, 1).key == 60);
+	CHECK(eventAt(p, 1).value == doctest::Approx(0.0).epsilon(1e-9));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// CONTROLLERS: a MIDI channel voice message that is not a note (`HostNote::Kind::Midi`), in the form the guest's note port reads. Every expected value below is
+// MIDI's or CLAP's own (MIDI 1.0: pitch bend is 14 bits centred on 8192, default range +-2 semitones; pressure 0..127; CLAP: PRESSURE 0..1, TUNING in semitones,
+// key -1 is every key of the channel), never what the guest computed.
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+HostNote ctl(uint8_t status, uint8_t d1, uint8_t d2, uint32_t offset) {
+	HostNote n;
+	n.kind = HostNote::Kind::Midi;
+	n.offset = offset;
+	n.noteId = -1;
+	n.key = -1;
+	n.channel = static_cast<int16_t>(status & 0x0f);
+	n.midiStatus = status;
+	n.midiData1 = d1;
+	n.midiData2 = d2;
+	return n;
+}
+
+HostNote expression(clap_note_expression id, int key, int channel, double value, uint32_t offset) {
+	HostNote n = note(HostNote::Kind::Expression, key, offset, -1, channel);
+	n.expressionId = id;
+	n.value = value;
+	return n;
+}
+
+/// HOW MANY TIMES THE PROBE WAS HANDED EXACTLY THESE MIDI BYTES, from record `from` on.
+int countMidi(const clap_plugin* p, uint32_t from, std::array<uint8_t, 3> bytes) {
+	int n = 0;
+	for (uint32_t i = from; i < extOf(p).logged(p); ++i) {
+		const inst::Event e = eventAt(p, i);
+		n += e.type == CLAP_EVENT_MIDI && e.midi == bytes ? 1 : 0;
+	}
+	return n;
+}
+
+/// HOW MANY EXPRESSIONS OF `id` ON EVERY KEY OF `channel` WITH `value` the probe was handed, from record `from` on.
+int countExpression(const clap_plugin* p, uint32_t from, clap_note_expression id, int channel, double value) {
+	int n = 0;
+	for (uint32_t i = from; i < extOf(p).logged(p); ++i) {
+		const inst::Event e = eventAt(p, i);
+		n += e.type == CLAP_EVENT_NOTE_EXPRESSION && e.expressionId == id && e.channel == channel && e.key == -1 && e.value == value ? 1 : 0;
+	}
+	return n;
+}
+
+/// THE PASSAGE EVERY DIALECT CASE SENDS: a note, five kinds of controller between its start and its end, each at its own offset.
+void queuePassage(hosting::ClapGuest& guest, bool expectRefusals) {
+	REQUIRE(guest.queueNote(note(HostNote::Kind::On, 60, 2, 9, 2)));
+	REQUIRE(guest.queueNote(ctl(0xE2, 0x10, 0x50, 5)));  // bend: 0x50 * 128 + 0x10 = 10256, 2064 above centre
+	CHECK(guest.queueNote(ctl(0xB2, 64, 127, 7)) != expectRefusals); // sustain down
+	REQUIRE(guest.queueNote(ctl(0xD2, 0x30, 0, 9)));     // channel pressure 48
+	REQUIRE(guest.queueNote(ctl(0xA2, 60, 0x20, 11)));   // poly pressure 32 on key 60
+	CHECK(guest.queueNote(ctl(0xC2, 5, 0, 13)) != expectRefusals);   // program 5
+	CHECK(guest.queueNote(ctl(0xB2, 1, 0x40, 15)) != expectRefusals); // mod wheel
+	REQUIRE(guest.queueNote(note(HostNote::Kind::Off, 60, 20, 9, 2)));
+}
+
+} // namespace
+
+TEST_CASE("controllers to a MIDI-only port arrive as their own bytes, at their offsets, in time order with the notes") {
+	Dialect dialect(1);
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	queuePassage(*guest, false);
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	const clap_plugin* p = guest->raw();
+	const std::array<std::pair<uint32_t, std::array<uint8_t, 3>>, 8> want { {
+	    { 2, { 0x92, 60, 127 } },
+	    { 5, { 0xE2, 0x10, 0x50 } },
+	    { 7, { 0xB2, 64, 127 } },
+	    { 9, { 0xD2, 0x30, 0 } },
+	    { 11, { 0xA2, 60, 0x20 } },
+	    { 13, { 0xC2, 5, 0 } },
+	    { 15, { 0xB2, 1, 0x40 } },
+	    { 20, { 0x82, 60, 0 } },
+	} };
+	REQUIRE(extOf(p).logged(p) == want.size());
+	for (uint32_t i = 0; i < want.size(); ++i) {
+		CAPTURE(i);
+		const inst::Event e = eventAt(p, i);
+		CHECK(e.type == CLAP_EVENT_MIDI);
+		CHECK(e.time == want[i].first);
+		CHECK(e.midi == want[i].second);
+		CHECK(e.port == 0);
+	}
+	CHECK(extOf(p).outOfOrder(p) == 0);
+	CHECK(guest->controllersDropped() == 0);
+	CHECK(guest->notesDropped() == 0);
+}
+
+TEST_CASE("controllers to a port that reads both dialects go as MIDI bytes while its notes stay CLAP's own") {
+	Dialect dialect(2);
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	queuePassage(*guest, false);
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	const clap_plugin* p = guest->raw();
+	REQUIRE(extOf(p).logged(p) == 8);
+	CHECK(eventAt(p, 0).type == CLAP_EVENT_NOTE_ON);
+	CHECK(eventAt(p, 0).noteId == 9);
+	CHECK(eventAt(p, 7).type == CLAP_EVENT_NOTE_OFF);
+	const std::array<std::array<uint8_t, 3>, 6> bytes { { { 0xE2, 0x10, 0x50 }, { 0xB2, 64, 127 }, { 0xD2, 0x30, 0 }, { 0xA2, 60, 0x20 }, { 0xC2, 5, 0 }, { 0xB2, 1, 0x40 } } };
+	const std::array<uint32_t, 6> times { 5, 7, 9, 11, 13, 15 };
+	for (uint32_t i = 0; i < 6; ++i) {
+		CAPTURE(i);
+		CHECK(eventAt(p, i + 1).type == CLAP_EVENT_MIDI);
+		CHECK(eventAt(p, i + 1).midi == bytes[i]);
+		CHECK(eventAt(p, i + 1).time == times[i]);
+	}
+	CHECK(extOf(p).outOfOrder(p) == 0);
+	CHECK(guest->controllersDropped() == 0);
+}
+
+TEST_CASE("controllers to a CLAP-only port: pressure and bend become note expressions with MIDI's values, and a CC or a program change is dropped and counted") {
+	Dialect dialect(0);
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	queuePassage(*guest, true);
+	CHECK(guest->controllersDropped() == 3); // sustain, program, mod wheel: CLAP declares no form for them
+	CHECK(guest->notesDropped() == 0);
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	const clap_plugin* p = guest->raw();
+	REQUIRE(extOf(p).logged(p) == 5);
+	CHECK(eventAt(p, 0).type == CLAP_EVENT_NOTE_ON);
+	CHECK(eventAt(p, 4).type == CLAP_EVENT_NOTE_OFF);
+	// THE BEND: 2064 steps above centre, of 8192 to the top of a +-2 semitone range.
+	const inst::Event bend = eventAt(p, 1);
+	CHECK(bend.type == CLAP_EVENT_NOTE_EXPRESSION);
+	CHECK(bend.expressionId == CLAP_NOTE_EXPRESSION_TUNING);
+	CHECK(bend.time == 5);
+	CHECK(bend.channel == 2);
+	CHECK(bend.key == -1);
+	CHECK(bend.noteId == -1);
+	CHECK(bend.value == 0.50390625); // 2064 / 4096, exact in binary
+	// CHANNEL PRESSURE: every key of the channel, 48 of 127.
+	const inst::Event chan = eventAt(p, 2);
+	CHECK(chan.type == CLAP_EVENT_NOTE_EXPRESSION);
+	CHECK(chan.expressionId == CLAP_NOTE_EXPRESSION_PRESSURE);
+	CHECK(chan.time == 9);
+	CHECK(chan.channel == 2);
+	CHECK(chan.key == -1);
+	CHECK(chan.value == doctest::Approx(48.0 / 127.0).epsilon(1e-12));
+	// POLY PRESSURE: its own key, 32 of 127.
+	const inst::Event poly = eventAt(p, 3);
+	CHECK(poly.type == CLAP_EVENT_NOTE_EXPRESSION);
+	CHECK(poly.expressionId == CLAP_NOTE_EXPRESSION_PRESSURE);
+	CHECK(poly.time == 11);
+	CHECK(poly.channel == 2);
+	CHECK(poly.key == 60);
+	CHECK(poly.value == doctest::Approx(32.0 / 127.0).epsilon(1e-12));
+	CHECK(extOf(p).outOfOrder(p) == 0);
+	// THE BEND'S ENDS: all the way down is -2 semitones; all the way up is one step short of +2.
+	REQUIRE(guest->queueNote(ctl(0xE0, 0, 0, 0)));
+	REQUIRE(guest->queueNote(ctl(0xE0, 0x7f, 0x7f, 1)));
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	REQUIRE(extOf(p).logged(p) == 7);
+	CHECK(eventAt(p, 5).value == -2.0);
+	CHECK(eventAt(p, 6).value == 2.0 - 2.0 / 8192.0);
+}
+
+TEST_CASE("a pressure expression to a MIDI-only port becomes poly pressure on its key, and a per-note tuning is refused and counted") {
+	Dialect dialect(1);
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 64, 0, 3, 1)));
+	REQUIRE(guest->queueNote(expression(CLAP_NOTE_EXPRESSION_PRESSURE, 64, 1, 0.5, 4))); // 63.5 of 127, rounded: 64
+	REQUIRE(guest->queueNote(expression(CLAP_NOTE_EXPRESSION_PRESSURE, 64, 1, 1.0, 6)));
+	CHECK_FALSE(guest->queueNote(expression(CLAP_NOTE_EXPRESSION_TUNING, 64, 1, 0.25, 8)));
+	CHECK(guest->controllersDropped() == 1);
+	CHECK(guest->notesDropped() == 0);
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	const clap_plugin* p = guest->raw();
+	REQUIRE(extOf(p).logged(p) == 3);
+	CHECK(eventAt(p, 1).midi == std::array<uint8_t, 3> { 0xA1, 64, 64 });
+	CHECK(eventAt(p, 1).time == 4);
+	CHECK(eventAt(p, 2).midi == std::array<uint8_t, 3> { 0xA1, 64, 127 });
+	CHECK(eventAt(p, 2).time == 6);
+}
+
+TEST_CASE("a held pedal, sostenuto, bend and pressure are let go once by each release of the notes, and a mod wheel is not") {
+	// THE RELEASE SITES OF THE GUEST: releasing its notes (bypass, reset, patch load call it), an all-notes-off or all-sound-off end (CC123/120 arrive so), a reactivation.
+	const char* const kTriggers[] = { "release", "all notes off, every channel", "all sound off on channel 0", "deactivate and activate" };
+	for (int t = 0; t < 4; ++t) {
+		CAPTURE(std::string(kTriggers[t]));
+		Dialect dialect(1);
+		auto guest = openGuest(kInstrumentPath);
+		REQUIRE(guest->activate(kRate, 256));
+		REQUIRE(guest->queueNote(note(HostNote::Kind::On, 60, 0, 1, 0)));
+		REQUIRE(guest->queueNote(ctl(0xB0, 64, 127, 1)));
+		REQUIRE(guest->queueNote(ctl(0xB0, 66, 100, 2)));
+		REQUIRE(guest->queueNote(ctl(0xE0, 0, 0x60, 3)));
+		REQUIRE(guest->queueNote(ctl(0xD0, 0x20, 0, 4)));
+		REQUIRE(guest->queueNote(ctl(0xB0, 1, 0x50, 5)));
+		REQUIRE(guest->queueNote(ctl(0xB5, 64, 64, 6))); // a pedal down on another channel (64 is down)
+		REQUIRE(guest->queueNote(note(HostNote::Kind::Off, 60, 7, 1, 0))); // the note ends; the pedal holds it
+		Block b(64);
+		REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+		const clap_plugin* p = guest->raw();
+		REQUIRE(extOf(p).logged(p) == 8);
+		uint32_t from = 8;
+		switch (t) {
+		case 0: guest->releaseNotes(); break;
+		case 1: REQUIRE(guest->queueNote(note(HostNote::Kind::Off, -1, 9, -1, -1))); break;
+		case 2: REQUIRE(guest->queueNote(note(HostNote::Kind::Choke, -1, 9, -1, 0))); break;
+		case 3:
+			guest->deactivate();
+			REQUIRE(guest->activate(kRate, 256));
+			from = 0; // the probe begins a new record with each activation
+			break;
+		}
+		REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+		CHECK(countMidi(p, from, { 0xB0, 64, 0 }) == 1);
+		CHECK(countMidi(p, from, { 0xB0, 66, 0 }) == 1);
+		CHECK(countMidi(p, from, { 0xE0, 0, 64 }) == 1); // 8192: the centre
+		CHECK(countMidi(p, from, { 0xD0, 0, 0 }) == 1);
+		CHECK(countMidi(p, from, { 0xB5, 64, 0 }) == (t == 2 ? 0 : 1)); // an end on channel 0 lets go of channel 0 only
+		const uint32_t after = extOf(p).logged(p);
+		for (uint32_t i = from; i < after; ++i) {
+			CHECK(eventAt(p, i).midi[1] != 1); // the mod wheel is a position: not reset
+		}
+		// ONCE: a release after it sends nothing of what was already let go.
+		guest->releaseNotes();
+		REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+		CHECK(countMidi(p, after, { 0xB0, 64, 0 }) == 0);
+		CHECK(countMidi(p, after, { 0xE0, 0, 64 }) == 0);
+		CHECK(countMidi(p, after, { 0xB5, 64, 0 }) == (t == 2 ? 1 : 0)); // what the channel-0 end left is let go by the next release
+	}
+}
+
+TEST_CASE("on a CLAP-only port, a held bend and pressure are let go as expressions at their neutral values once, and a pedal it never got is not sent") {
+	Dialect dialect(0);
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	REQUIRE(guest->queueNote(ctl(0xE3, 0, 0x20, 0)));
+	REQUIRE(guest->queueNote(ctl(0xD3, 0x40, 0, 1)));
+	CHECK_FALSE(guest->queueNote(ctl(0xB3, 64, 127, 2)));
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	const clap_plugin* p = guest->raw();
+	REQUIRE(extOf(p).logged(p) == 2);
+	guest->releaseNotes();
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	CHECK(extOf(p).logged(p) == 4);
+	CHECK(countExpression(p, 2, CLAP_NOTE_EXPRESSION_TUNING, 3, 0.0) == 1);
+	CHECK(countExpression(p, 2, CLAP_NOTE_EXPRESSION_PRESSURE, 3, 0.0) == 1);
+	guest->releaseNotes();
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	CHECK(extOf(p).logged(p) == 4);
+}
+
+namespace {
+
+device::NoteEvent ctlAt(uint8_t status, uint8_t d1, uint8_t d2, uint32_t at) {
+	device::NoteEvent e;
+	e.kind = device::NoteEvent::Kind::Midi;
+	e.key = -1;
+	e.noteId = -1;
+	e.channel = static_cast<int16_t>(status & 0x0f);
+	e.timeSamples = at;
+	e.midiStatus = status;
+	e.midiData1 = d1;
+	e.midiData2 = d2;
+	return e;
+}
+
+} // namespace
+
+TEST_CASE("a Plugin device hands its instrument the controllers among the notes at their samples, and passes them on down the chain") {
+	Dialect dialect(1);
+	Seat seat(kInstrumentPath);
+	REQUIRE(fx::plugin::statusForTest(seat.storage()).active);
+	Block b(256);
+	seat.run({ onAt(60, 3, 1), ctlAt(0xB0, 64, 127, 10), ctlAt(0xE0, 0, 0x50, 40), offAt(60, 90, 1), ctlAt(0xB0, 64, 0, 200) }, b, 256);
+	const clap_plugin* p = seat.raw();
+	REQUIRE(p != nullptr);
+	REQUIRE(extOf(p).logged(p) == 5);
+	const std::array<std::pair<uint64_t, std::array<uint8_t, 3>>, 5> want { {
+	    { 3, { 0x90, 60, 127 } }, { 10, { 0xB0, 64, 127 } }, { 40, { 0xE0, 0, 0x50 } }, { 90, { 0x80, 60, 0 } }, { 200, { 0xB0, 64, 0 } },
+	} };
+	for (uint32_t i = 0; i < want.size(); ++i) {
+		CAPTURE(i);
+		CHECK(eventAt(p, i).frame == want[i].first);
+		CHECK(eventAt(p, i).midi == want[i].second);
+	}
+	// THE DEVICE ONLY LISTENS: every event, the controllers too, leaves as it arrived.
+	const auto out = seat.engine.blockNotesOut();
+	REQUIRE(out.size() == 5);
+	CHECK(device::isControllerEvent(out[1]));
+	CHECK(out[1].midiStatus == 0xB0);
+	CHECK(out[1].midiData1 == 64);
+	CHECK(out[1].midiData2 == 127);
+	CHECK(out[1].timeSamples == 10);
+	CHECK(device::isControllerEvent(out[4]));
+	CHECK(out[4].timeSamples == 200);
+}
+
+TEST_CASE("a Plugin device lets go of a held pedal once on each of its release triggers: bypass, an all-notes-off, a reactivation") {
+	const char* const kTriggers[] = { "bypass and back", "all notes off through the note road", "prepared again (deactivate, activate)" };
+	for (int t = 0; t < 3; ++t) {
+		CAPTURE(std::string(kTriggers[t]));
+		Dialect dialect(1);
+		Seat seat(kInstrumentPath);
+		REQUIRE(fx::plugin::statusForTest(seat.storage()).active);
+		Block b(128);
+		seat.run({ onAt(60, 0, 1), ctlAt(0xB0, 64, 127, 5), offAt(60, 20, 1) }, b, 128);
+		const clap_plugin* p = seat.raw();
+		REQUIRE(p != nullptr);
+		REQUIRE(extOf(p).logged(p) == 3);
+		uint32_t from = 3;
+		switch (t) {
+		case 0:
+			seat.engine.setField(seat.slot, fx::plugin::kEnableControl, 0.0f);
+			for (int k = 0; k < 4; ++k) {
+				seat.run({}, b, 128); // the switch fades: the device is off once the fade is done
+			}
+			seat.engine.setField(seat.slot, fx::plugin::kEnableControl, 1.0f);
+			seat.run({}, b, 128);
+			break;
+		case 1: {
+			device::NoteEvent all = offAt(-1, 10, -1);
+			all.channel = -1;
+			all.port = -1;
+			seat.run({ all }, b, 128);
+			break;
+		}
+		case 2:
+			seat.engine.prepare(kRate * 2.0, 4096);
+			p = seat.raw();
+			REQUIRE(p != nullptr);
+			from = 0; // a new activation: the probe's record starts again
+			seat.run({}, b, 128);
+			break;
+		}
+		CHECK(countMidi(p, from, { 0xB0, 64, 0 }) == 1);
+		const uint32_t after = extOf(p).logged(p);
+		seat.run({}, b, 128);
+		seat.run({}, b, 128);
+		CHECK(countMidi(p, after, { 0xB0, 64, 0 }) == 0);
+	}
+}
+
+TEST_CASE("a Plugin device holding a CLAP instrument stops taking controllers where the queue keeps the notes' room, and every note arrives") {
+	Dialect dialect(1); // MIDI only: every event the probe records carries its bytes
+	Seat seat(kInstrumentPath);
+	REQUIRE(seat.guest()->takesControllers());
+	std::vector<device::NoteEvent> in;
+	for (uint32_t t = 0; t < 150; ++t) {
+		in.push_back(ctlAt(0xB0, static_cast<uint8_t>(t / 128), static_cast<uint8_t>(t % 128), 0)); // all at sample 0: one queueing, its place in its bytes
+	}
+	for (uint32_t k = 0; k < 20; ++k) {
+		in.push_back(onAt(40 + static_cast<int>(k), 1 + k, static_cast<int32_t>(k + 1)));
+	}
+	for (uint32_t k = 0; k < 20; ++k) {
+		in.push_back(offAt(40 + static_cast<int>(k), 30 + k, static_cast<int32_t>(k + 1)));
+	}
+	Block b(256);
+	seat.run(in, b, 256);
+	const clap_plugin* p = seat.raw();
+	REQUIRE(p != nullptr);
+	uint32_t controllers = 0;
+	uint32_t ons = 0;
+	uint32_t offs = 0;
+	for (uint32_t i = 0; i < extOf(p).logged(p); ++i) {
+		const uint8_t type = eventAt(p, i).midi[0] & 0xf0;
+		controllers += type == 0xB0 ? 1u : 0u;
+		ons += type == 0x90 ? 1u : 0u;
+		offs += type == 0x80 ? 1u : 0u;
+		if (type == 0xB0) {
+			const inst::Event e = eventAt(p, i);
+			CHECK(e.midi[1] * 128u + e.midi[2] == controllers - 1); // the first ones, in order: the latest are the ones given up
+		}
+	}
+	CHECK(controllers == 128); // the device's queue of 256 takes controllers only below 256 - 2 * 64 (`OpsPlugin::kControllerLimit`)
+	CHECK(ons == 20);
+	CHECK(offs == 20);
+	CHECK(seat.engine.blockNotesOut().size() == in.size()); // the chain's copy carries all of them on
+}
+
+TEST_CASE("a pedal still waiting when the notes are released never reached the plugin, so nothing lets it go") {
+	Dialect dialect(1);
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	REQUIRE(guest->queueNote(ctl(0xB0, 64, 127, 3))); // waits for the next block
+	REQUIRE(guest->queueNote(ctl(0xE1, 0, 0x70, 4)));
+	guest->releaseNotes(); // forgets them: the plugin never had them
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	const clap_plugin* p = guest->raw();
+	CHECK(extOf(p).logged(p) == 0);
+	// AND ONE THAT WAS DELIVERED IS STILL LET GO, once, after a later controller of the same kind was forgotten.
+	REQUIRE(guest->queueNote(ctl(0xB0, 64, 127, 0)));
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	REQUIRE(guest->queueNote(ctl(0xB0, 64, 0, 5))); // a pedal up, still waiting
+	guest->releaseNotes();
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	CHECK(countMidi(p, 0, { 0xB0, 64, 127 }) == 1);
+	CHECK(countMidi(p, 0, { 0xB0, 64, 0 }) == 1);
+}

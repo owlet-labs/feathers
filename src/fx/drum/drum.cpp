@@ -286,6 +286,9 @@ void DrumDsp::queueNotes(const device::NoteEvent* in, size_t count) {
 		}
 		// ONLY THE KEY IT ANSWERS (a choke may be a wildcard). A dropped event is a later one: an off before an on is kept first.
 		// PITCHED answers every key (the key is the pitch); One Key only the one Note names.
+		if (device::isControllerEvent(e)) {
+			continue; // A CONTROLLER IS NOT QUEUED: it strikes nothing, and a queue full of them would cost a note
+		}
 		const bool mine = s_.answersEveryKey() || e.key == s_.index(Param::Note);
 		const bool wildcardChoke = e.kind == device::NoteEvent::Kind::Choke && e.key < 0;
 		if ((mine || wildcardChoke) && queued_ < queue_.size()) {
@@ -518,6 +521,7 @@ void DrumDsp::handle(const device::NoteEvent& e, int pos, int /*base*/) {
 		}
 		break;
 	case device::NoteEvent::Kind::Expression: break;
+	case device::NoteEvent::Kind::Midi: break; // a controller strikes nothing (`queueNotes` keeps it out of the queue)
 	}
 }
 

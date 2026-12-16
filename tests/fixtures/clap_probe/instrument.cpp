@@ -83,6 +83,8 @@ const clap_plugin_descriptor kDescriptor {
 // Set through an exported function, not the environment (a process's environment is not one thing on Windows: each C runtime keeps its own copy, and a probe with its own never sees the test's).
 std::atomic<bool> gWithAudioInput { false };
 bool withAudioInput() { return gWithAudioInput.load(); }
+/// WHICH NOTE DIALECT THE NOTE PORT OFFERS (`feathers_probe_instrument_dialect`): 0 CLAP only (default), 1 MIDI only, 2 both, preferring MIDI.
+std::atomic<uint32_t> gDialect { 0 };
 uint32_t audioPortsCount(const clap_plugin*, bool isInput) { return isInput ? (withAudioInput() ? 1u : 0u) : 1u; }
 bool audioPortsGet(const clap_plugin*, uint32_t index, bool isInput, clap_audio_port_info* info) {
 	if (index != 0 || (isInput && !withAudioInput())) {
@@ -106,8 +108,9 @@ bool notePortsGet(const clap_plugin*, uint32_t index, bool isInput, clap_note_po
 	}
 	*info = {};
 	info->id = 0;
-	info->supported_dialects = CLAP_NOTE_DIALECT_CLAP;
-	info->preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+	const uint32_t dialect = gDialect.load();
+	info->supported_dialects = dialect == 0 ? CLAP_NOTE_DIALECT_CLAP : dialect == 1 ? CLAP_NOTE_DIALECT_MIDI : (CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI);
+	info->preferred_dialect = dialect == 0 ? CLAP_NOTE_DIALECT_CLAP : CLAP_NOTE_DIALECT_MIDI;
 	std::strncpy(info->name, "notes", sizeof(info->name) - 1);
 	return true;
 }
@@ -173,14 +176,39 @@ void handle(const clap_event_header* h, uint32_t blockFrames) {
 	e.time = h->time;
 	e.frame = gFrames + h->time;
 	e.block = gBlocks;
-	if (h->type == CLAP_EVENT_NOTE_ON || h->type == CLAP_EVENT_NOTE_OFF || h->type == CLAP_EVENT_NOTE_CHOKE || h->type == CLAP_EVENT_NOTE_END) {
-		const auto* n = reinterpret_cast<const clap_event_note*>(h);
+	// A MIDI note on / off (a status of 0x9n with a velocity, 0x8n, or 0x9n with velocity 0) is read as the same note, with the key and channel its bytes carry and no id.
+	clap_event_note fromMidi {};
+	uint16_t noteType = h->type;
+	if (h->type == CLAP_EVENT_MIDI) {
+		const auto* m = reinterpret_cast<const clap_event_midi*>(h);
+		const uint8_t status = m->data[0] & 0xf0;
+		e.midi = { m->data[0], m->data[1], m->data[2] };
+		if (status != 0x80 && status != 0x90) {
+			// A CONTROLLER (or any MIDI message that is not a note): recorded with its bytes and time, and nothing else is done with it.
+			e.port = static_cast<int16_t>(m->port_index);
+			e.channel = static_cast<int16_t>(m->data[0] & 0x0f);
+			e.key = -1;
+			if (gLogged < kMaxLog) {
+				gLog[gLogged++] = e;
+			}
+			return;
+		}
+		noteType = (status == 0x90 && m->data[2] > 0) ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF;
+		fromMidi.header = *h;
+		fromMidi.note_id = -1;
+		fromMidi.port_index = static_cast<int16_t>(m->port_index);
+		fromMidi.channel = static_cast<int16_t>(m->data[0] & 0x0f);
+		fromMidi.key = static_cast<int16_t>(m->data[1]);
+		fromMidi.velocity = m->data[2] / 127.0;
+	}
+	if (noteType == CLAP_EVENT_NOTE_ON || noteType == CLAP_EVENT_NOTE_OFF || noteType == CLAP_EVENT_NOTE_CHOKE || noteType == CLAP_EVENT_NOTE_END) {
+		const auto* n = h->type == CLAP_EVENT_MIDI ? &fromMidi : reinterpret_cast<const clap_event_note*>(h);
 		e.noteId = n->note_id;
 		e.port = n->port_index;
 		e.channel = n->channel;
 		e.key = n->key;
 		e.value = n->velocity;
-		if (h->type == CLAP_EVENT_NOTE_ON) {
+		if (noteType == CLAP_EVENT_NOTE_ON) {
 			Voice* free = nullptr;
 			for (Voice& v : gVoices) {
 				if (!v.on) {
@@ -204,7 +232,7 @@ void handle(const clap_event_header* h, uint32_t blockFrames) {
 			for (Voice& v : gVoices) {
 				if (v.on && !v.releasing && (n->note_id < 0 || v.id == n->note_id) && (n->port_index < 0 || v.port == n->port_index)
 				    && (n->channel < 0 || v.channel == n->channel) && (n->key < 0 || v.key == n->key)) {
-					if (h->type == CLAP_EVENT_NOTE_CHOKE) {
+					if (noteType == CLAP_EVENT_NOTE_CHOKE) {
 						v.on = false;
 					}
 					else {
@@ -345,4 +373,13 @@ const void* entryFactory(const char* id) { return std::strcmp(id, CLAP_PLUGIN_FA
 
 /// THE VARIANT WITH AN AUDIO INPUT (`feathers_probe_instrument_audio_in`): from the next plugin made on, an instrument that also declares one stereo audio input; 0 puts it back.
 extern "C" CLAP_EXPORT void feathers_probe_instrument_audio_in(uint32_t on) { gWithAudioInput.store(on != 0); }
+/// THE NOTE DIALECT THE NOTE PORT OFFERS from the next activate on (0 CLAP, 1 MIDI only, 2 both preferring MIDI).
+extern "C" CLAP_EXPORT void feathers_probe_instrument_dialect(uint32_t dialect) { gDialect.store(dialect); }
 extern "C" CLAP_EXPORT const clap_plugin_entry clap_entry = { CLAP_VERSION_INIT, entryInit, entryDeinit, entryFactory };
+/// THE RECORD, READ WITHOUT THE PLUGIN'S POINTER (a probe hosted deep inside another plugin, where the test cannot reach the instance): the file-scope log the extension reads.
+extern "C" CLAP_EXPORT uint32_t feathers_probe_instrument_logged() { return gLogged; }
+extern "C" CLAP_EXPORT void feathers_probe_instrument_event(uint32_t index, inst::Event* out) {
+	if (out != nullptr) {
+		*out = index < gLogged ? gLog[index] : inst::Event {};
+	}
+}

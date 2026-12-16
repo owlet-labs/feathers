@@ -355,6 +355,8 @@ void ChainVoices::apply(const device::NoteEvent& e) noexcept {
 			}
 		}
 		break;
+	case device::NoteEvent::Kind::Midi:
+		break; // a controller starts, ends and retunes no voice
 	}
 }
 

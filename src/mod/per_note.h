@@ -262,6 +262,7 @@ struct PerNoteTable {
 				break;
 			}
 			case device::NoteEvent::Kind::Expression:
+			case device::NoteEvent::Kind::Midi:
 				break;
 			}
 			// **EVERY EVENT PASSES THROUGH** — the note lane's rule; this device only listens.

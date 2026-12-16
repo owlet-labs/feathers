@@ -251,19 +251,67 @@ public:
 		out.velocity = e->velocity;
 	}
 
+	/// **ROOM FOR ONE MORE EVENT, WHERE A CONTROLLER NEVER COSTS A NOTE**: a free slot; or, the list full, for a note event the
+	/// latest controller in the list is dropped to make room (the note is later than every event in it, so time order holds);
+	/// a controller arriving at a full list is the one dropped.
+	/// A controller is also refused while fewer than `kNoteReserve` slots are free, so a note that arrives through `collectNote`
+	/// (which drops at a full list and does not ask this) still finds room behind a dense controller stream.
+	static constexpr size_t kNoteReserve = 64;
+	bool roomFor(bool controller) noexcept {
+		if (controller) {
+			return noteCount_ + kNoteReserve < notesIn_.size();
+		}
+		if (noteCount_ < notesIn_.size()) {
+			return true;
+		}
+		for (size_t i = noteCount_; i-- > 0;) {
+			if (device::isControllerEvent(notesIn_[i])) {
+				for (size_t j = i; j + 1 < noteCount_; ++j) {
+					notesIn_[j] = notesIn_[j + 1];
+				}
+				--noteCount_;
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/// **A MIDI 1.0 NOTE, DECODED INTO THE SAME STREAM** as `collectNote`'s: note id -1 (MIDI has none), the
 	/// channel the status byte's low nibble, velocity the data byte over 127, and a note-on of velocity 0 a
-	/// note-off. NOTES, AND THE TWO CCs THAT END THEM (all notes off, all sound off): the rack has no pitch-bend or
-	/// sustain consumer, so those, the other CCs and the rest of MIDI are ignored rather than invented.
+	/// note-off. NOTES, THE TWO CCs THAT END THEM (all notes off, all sound off), AND EVERY OTHER CHANNEL VOICE MESSAGE AS A
+	/// RAW `Kind::Midi` EVENT (a CC, pitch bend, channel or poly pressure, a program change), carried in time order with the notes
+	/// for a device further on that reads it. System messages (0xF0 and up) are not channel messages and are not carried.
 	void collectMidi(const clap_event_midi* e, uint32_t time) noexcept {
 		const uint8_t status = e->data[0];
 		const uint8_t type = status & 0xF0;
-		if (noteCount_ >= notesIn_.size()) {
+		const bool controller = type >= 0xA0 && type <= 0xE0 && !(type == 0xB0 && (e->data[1] == 123 || e->data[1] == 120));
+		if (type < 0x80 || type > 0xE0) {
+			return; // not a channel voice message
+		}
+		if (!roomFor(controller)) {
+			return;
+		}
+		if (controller) {
+			// **A CONTROLLER, CARRIED RAW**: its own bytes, its channel and port, no key and no id, so nothing that reads keys or
+			// ids can take it for a note.
+			device::NoteEvent& out = notesIn_[noteCount_++];
+			out = device::NoteEvent {};
+			out.kind = device::NoteEvent::Kind::Midi;
+			out.timeSamples = time;
+			out.noteId = -1;
+			out.port = static_cast<int16_t>(e->port_index);
+			out.channel = static_cast<int16_t>(status & 0x0F);
+			out.key = -1;
+			out.velocity = 0.0;
+			out.midiStatus = status;
+			out.midiData1 = e->data[1] & 0x7F;
+			out.midiData2 = (type == 0xC0 || type == 0xD0) ? 0 : static_cast<uint8_t>(e->data[2] & 0x7F);
 			return;
 		}
 		// **ALL NOTES OFF (CC 123) AND ALL SOUND OFF (CC 120)**: one wildcard event for the channel, as CLAP spells "every note"
 		// (id, port and key -1) — an Off releases every held note, a Choke ends them at once. Every reader of the stream
-		// already takes the wildcard: the held stack, the chain's voices, a hosted plugin.
+		// already takes the wildcard: the held stack, the chain's voices, a hosted plugin (which is sent the wildcard end, so the
+		// raw CC is NOT carried as well: it would end the guest's notes twice).
 		if (type == 0xB0 && (e->data[1] == 123 || e->data[1] == 120)) {
 			device::NoteEvent& out = notesIn_[noteCount_++];
 			out = device::NoteEvent {};
@@ -378,6 +426,22 @@ public:
 				x.key = n.key;
 				x.value = n.expressionValue;
 				out->try_push(out, &x.header);
+				continue;
+			}
+			// **A CONTROLLER LEAVES AS THE MIDI MESSAGE IT CAME IN AS** — its three bytes, on its port. Read as a note it would go out
+			// as a CHOKE (the ternary below), which ends every note on its key in whatever follows: a wildcard, since its key is -1.
+			if (device::isControllerEvent(n)) {
+				clap_event_midi m {};
+				m.header.size = sizeof(m);
+				m.header.time = n.timeSamples;
+				m.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+				m.header.type = CLAP_EVENT_MIDI;
+				m.header.flags = 0;
+				m.port_index = static_cast<uint16_t>(std::max<int16_t>(n.port, 0));
+				m.data[0] = n.midiStatus;
+				m.data[1] = n.midiData1;
+				m.data[2] = n.midiData2;
+				out->try_push(out, &m.header);
 				continue;
 			}
 			clap_event_note e {};

@@ -19,6 +19,7 @@
 
 #include <clap/clap.h>
 
+#include <array>
 #include <cstdint>
 
 // THE INSTRUMENT PROBE'S OWN DECLARATION — what a test may assume about it without asking the code that hosts it. The probe is a polyphonic
@@ -46,6 +47,7 @@ struct Event {
 	uint32_t time = 0;  ///< the event's offset inside its block
 	uint64_t frame = 0; ///< the sample it fell on, counted from the first block this instance processed
 	uint32_t block = 0; ///< which block it came in
+	std::array<uint8_t, 3> midi {}; ///< a CLAP_EVENT_MIDI's bytes as handed (a note or not; any other MIDI message is recorded too, with `channel` from its status and no voice change)
 };
 
 struct Extension {

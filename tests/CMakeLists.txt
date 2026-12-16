@@ -2751,6 +2751,11 @@ target_link_libraries(test_clap_guest_notes PRIVATE feathers-rack feathers-fx fe
 target_include_directories(test_clap_guest_notes PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
 target_compile_definitions(test_clap_guest_notes PRIVATE "FEATHERS_CLAP_PROBE_PATH=\"$<TARGET_FILE:clap_probe>\"" "FEATHERS_CLAP_INSTRUMENT_PATH=\"$<TARGET_FILE:clap_probe_instrument>\"")
 add_test(NAME clap-guest-notes COMMAND test_clap_guest_notes)
+# THE CONTROLLERS' ROAD END TO END: the instrument probe hosted in the Synth's lane (test_clap_render) and in feathers-chain.clap (test_chain_plugin).
+add_dependencies(test_clap_render clap_probe_instrument)
+target_compile_definitions(test_clap_render PRIVATE "FEATHERS_CLAP_INSTRUMENT_PATH=\"$<TARGET_FILE:clap_probe_instrument>\"")
+add_dependencies(test_chain_plugin clap_probe_instrument)
+target_compile_definitions(test_chain_plugin PRIVATE "FEATHERS_CLAP_INSTRUMENT_PATH=\"$<TARGET_FILE:clap_probe_instrument>\"")
 
 # THE HOSTED PLUGIN'S EDITOR CASES NEED A DISPLAY: the same binary on the private one (they stand aside without), labelled as clap-render-display is.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

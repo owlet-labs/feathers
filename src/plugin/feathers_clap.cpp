@@ -2527,6 +2527,7 @@ private:
 			break;
 		case 0xE0:
 			synth_.pitchBend14(channel, d1 | (d2 << 7));
+			synth_.midiMessage(channel, status, d1, d2); // and on down the lane, for a device there that reads it
 			break;
 		case 0xB0:
 			if (d1 == 64) {
@@ -2536,6 +2537,17 @@ private:
 			} else if (d1 == 120) {
 				synth_.choke(channel, -1, -1);
 			}
+			// EVERY CC BUT THE TWO THAT END NOTES goes on down the lane raw (those two already went as a wildcard end).
+			if (d1 != 123 && d1 != 120) {
+				synth_.midiMessage(channel, status, d1, d2);
+			}
+			break;
+		case 0xA0:
+			synth_.midiMessage(channel, status, d1, d2); // poly pressure
+			break;
+		case 0xC0:
+		case 0xD0:
+			synth_.midiMessage(channel, status, d1, 0); // program change, channel pressure: one data byte
 			break;
 		default:
 			break;

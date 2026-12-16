@@ -458,3 +458,56 @@ TEST_CASE("chain voices: the voiced road allocates nothing on the audio thread, 
 	}
 	CHECK(newestAfter > newestBefore + 4);
 }
+
+TEST_CASE("chain voices: a dense MIDI controller stream through an Arp and the voices allocates nothing, and every controller arrives") {
+	Rig rig(true);
+	(void)rig.add("ARP");
+	(void)rig.add("fmsrc");
+	rig.run(4);
+	const auto clockAt = [&](uint64_t at) {
+		device::TransportClock clock = device::TransportClock::fromSecondsPerBeat(0.5);
+		clock.playing = true;
+		clock.songPositionSeconds = static_cast<double>(at) / kRate;
+		clock.songPositionBeats = clock.songPositionSeconds / 0.5;
+		return backplane::BlockContext { clock };
+	};
+	// EVERY BLOCK: 64 PITCH-BEND MESSAGES, one every four samples (a dense wheel), and a chord in the first.
+	std::vector<device::NoteEvent> first, rest;
+	for (uint32_t i = 0; i < 64; ++i) {
+		device::NoteEvent e {};
+		e.kind = device::NoteEvent::Kind::Midi;
+		e.timeSamples = i * 4;
+		e.noteId = -1;
+		e.key = -1;
+		e.channel = 0;
+		e.midiStatus = 0xE0;
+		e.midiData1 = static_cast<uint8_t>(i);
+		e.midiData2 = 0x40;
+		rest.push_back(e);
+	}
+	first = rest;
+	first.insert(first.begin(), note(device::NoteEvent::Kind::On, 64));
+	first.insert(first.begin(), note(device::NoteEvent::Kind::On, 60));
+	rig.l.reserve(kBlock);
+	rig.r.reserve(kBlock);
+	uint64_t allocs = 0;
+	size_t controllersOut = 0;
+	{
+		const AllocWindow window;
+		for (int b = 0; b < 128; ++b) {
+			const std::vector<device::NoteEvent>& in = b == 0 ? first : rest;
+			rig.engine.setBlockNotes(in.data(), in.size());
+			std::fill(rig.l.begin(), rig.l.end(), 0.0f);
+			std::fill(rig.r.begin(), rig.r.end(), 0.0f);
+			rig.engine.processStereo(rig.l.data(), rig.r.data(), kBlock, clockAt(rig.now));
+			rig.now += kBlock;
+			for (const device::NoteEvent& e : rig.engine.blockNotesOut()) {
+				controllersOut += device::isControllerEvent(e) ? 1u : 0u;
+			}
+		}
+		allocs = window.allocs();
+	}
+	CHECK(allocs == 0);
+	// NOT VACUOUS: every bend came out the far side of the Arp.
+	CHECK(controllersOut == 128u * 64u);
+}

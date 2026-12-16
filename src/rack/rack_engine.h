@@ -1579,6 +1579,11 @@ public:
 	/// records the rule a device must follow when it fills the buffer — drop LATER notes, never
 	/// earlier ones, because a dropped note-off is a stuck note.
 	static constexpr size_t kMaxNotes = 256;
+	/// THE ROOM A SELF-CLOCKED DEVICE IS GUARANTEED for the notes it makes in one call, controllers it passed on giving way.
+	static constexpr size_t kEmitRoom = 64;
+	/// DROP THE LATEST CONTROLLERS (`Kind::Midi`) FROM `list` until it holds at most `limit` events or none is left to drop; the
+	/// new count. Notes are never dropped, and the order of what stays is kept. AUDIO THREAD; allocates nothing.
+	[[nodiscard]] static size_t dropControllersFor(device::NoteEvent* list, size_t count, size_t limit) noexcept;
 
 	/// **THE HELD-NOTE STACK, AND THE CONTEXT DERIVED FROM IT.**
 	///

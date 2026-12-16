@@ -981,7 +981,14 @@ struct NoteEvent {
 	///
 	/// So an expression now transits with the notes it belongs to, and a device that wants to scale
 	/// pressure or remap brightness does it the way an arp changes a key.
-	enum class Kind : uint8_t { On, Off, Choke, Expression };
+	///
+	/// **A RAW MIDI CHANNEL MESSAGE TRANSITS THE SAME WAY** (`Midi`, APPENDED): a controller (CC, pitch bend, channel and poly
+	/// pressure, program change) that a device further on may want — a hosted instrument above all — in time order with the
+	/// notes. It is NOT a note: no device that does not read it may treat it as an On or an Off, a note device passes it on as it
+	/// passes a note it does not take, and a list that is full drops a `Midi` before it drops a note event (`isControllerEvent`).
+	/// Its three bytes are `midiStatus`/`midiData1`/`midiData2`, as on the wire; `channel` and `port` carry the channel and port;
+	/// `key` and `noteId` are -1.
+	enum class Kind : uint8_t { On, Off, Choke, Expression, Midi };
 
 	Kind kind = Kind::On;
 	/// Offset from the start of the block, in samples. Kept because a note's PLACE in a block is part
@@ -1011,7 +1018,18 @@ struct NoteEvent {
 	/// a steal's ends only the step a voice was playing, the key still down. Told apart by SOURCE, never by whether the
 	/// choke names a key (a steal can end a step while the transport is off and no notes are held). False for every other event.
 	bool fromSteal = false;
+
+	/// **THE MIDI MESSAGE'S OWN BYTES** — meaningful only for `Kind::Midi`, zero otherwise. The status byte as sent, channel nibble
+	/// included (0xB0..0xEF for the channel voice messages this carries), then its one or two data bytes (a program change and
+	/// channel pressure have one: `midiData2` is then 0). APPENDED, into the struct's tail padding.
+	uint8_t midiStatus = 0;
+	uint8_t midiData1 = 0;
+	uint8_t midiData2 = 0;
 };
+
+/// **A CONTROLLER RATHER THAN A NOTE** (`NoteEvent::Kind::Midi`): what a full list gives up first, so a stream of bends or a mod
+/// wheel can never push out an On, an Off or a Choke.
+[[nodiscard]] constexpr bool isControllerEvent(const NoteEvent& e) noexcept { return e.kind == NoteEvent::Kind::Midi; }
 
 /// HOW A HOST OFFERS NOTES TO A DEVICE — the note lane, which `registry.h` spent months declining to
 /// build.

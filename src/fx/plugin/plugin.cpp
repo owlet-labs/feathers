@@ -651,6 +651,7 @@ struct OpsPlugin {
 			return false;
 		}
 		made->setContentSize(width, height);
+		hosted->guiFrameSized(width, height); // the frame is at the plugin's size now: a view that lays itself out from its window is told
 		hosting::PluginFrame::Callbacks cb;
 		cb.ctx = this;
 		cb.closeRequested = [](void* c) { static_cast<OpsPlugin*>(c)->closeWanted = true; };
@@ -682,6 +683,7 @@ struct OpsPlugin {
 		uint32_t height = 0;
 		if (hosted->guiRescale(scale, &width, &height)) {
 			frame->setContentSize(width, height); // in the plugin's own units, as it says them: never the frame's pixels handed back
+			hosted->guiFrameSized(width, height);
 		}
 	}
 

@@ -109,6 +109,7 @@ public:
 	[[nodiscard]] bool guiCanResize() override;
 	[[nodiscard]] bool guiSetSize(uint32_t* width, uint32_t* height) override;
 	[[nodiscard]] bool guiRescale(double scale, uint32_t* width, uint32_t* height) override;
+	void guiFrameSized(uint32_t width, uint32_t height) override;
 	void guiShow() override;
 	void guiHide() override;
 	void guiClose() override;

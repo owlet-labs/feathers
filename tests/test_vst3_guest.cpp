@@ -1451,8 +1451,13 @@ TEST_CASE("an editor opens in the window it is given, at the scale it is told, w
 	uint32_t w = 0, h = 0;
 	REQUIRE(g->guiOpen(0x4242, 1.5, &w, &h));
 	CHECK(g->guiOpen());
+#if defined(__APPLE__)
+	CHECK(w == 320); // a macOS editor is sized in points and the system scales it: the plugin is NOT told the scale (the SDK's interface is for platforms where it cannot learn it)
+	CHECK(h == 200);
+#else
 	CHECK(w == 480); // 320 x 1.5: the scale reached it before it was attached
 	CHECK(h == 300);
+#endif
 	const ViewReport r = viewReport();
 	CHECK(r.attached == 1);
 	CHECK(r.parent == 0x4242);
@@ -1461,7 +1466,12 @@ TEST_CASE("an editor opens in the window it is given, at the scale it is told, w
 #else
 	CHECK(r.typeX11 == 0); // this platform's own parent type is the one it was attached with
 #endif
+#if defined(__APPLE__)
+	CHECK(r.scaleCalls == 0);
+#else
+	CHECK(r.scaleCalls == 1);
 	CHECK(r.scale == doctest::Approx(1.5));
+#endif
 	CHECK(r.frameSet == 1);
 #if defined(__linux__)
 	CHECK(r.runLoopFound == 1); // the frame the plugin was given is also the run loop
@@ -1572,6 +1582,60 @@ TEST_CASE("a guest destroyed with its editor open takes the editor down first, a
 	CHECK(loop.fdsRemoved.size() == 1);
 	CHECK(loop.timersRemoved.size() == 1);
 #endif
+}
+
+TEST_CASE("the host says the size of the window once the frame has reached it: the view's onSize again, with the size given; nothing with no editor open") {
+	viewReset();
+	auto g = openAt(FEATHERS_VST3_PROBE_PATH);
+	g->guiFrameSized(111, 99);
+	CHECK(viewReport().onSizeCalls == 0); // no editor: nothing to tell
+	uint32_t w = 0, h = 0;
+	REQUIRE(g->guiOpen(1, 1.0, &w, &h));
+	const uint32_t atOpen = viewReport().onSizeCalls;
+	g->guiFrameSized(w, h);
+	ViewReport r = viewReport();
+	CHECK(r.onSizeCalls == atOpen + 1);
+	CHECK(r.w == static_cast<int32_t>(w));
+	CHECK(r.h == static_cast<int32_t>(h));
+	g->guiFrameSized(333, 222);
+	r = viewReport();
+	CHECK(r.onSizeCalls == atOpen + 2);
+	CHECK(r.w == 333); // the size is the one given, not remembered
+	CHECK(r.h == 222);
+	g->guiClose();
+}
+
+TEST_CASE("the host's scale changed again and again with the editor open: where the platform has the call the plugin is told each time and its size follows; on macOS it is told nothing, nothing is resized, and the editor closes clean") {
+	viewReset();
+	auto g = openAt(FEATHERS_VST3_PROBE_PATH);
+	uint32_t w = 0, h = 0;
+	REQUIRE(g->guiOpen(1, 1.0, &w, &h));
+	const ViewReport open = viewReport();
+	for (const double scale : { 2.0, 1.0, 1.5, 2.0 }) {
+		CAPTURE(scale);
+		uint32_t rw = 7, rh = 7;
+#if defined(__APPLE__)
+		CHECK_FALSE(g->guiRescale(scale, &rw, &rh)); // nothing to tell it: the system scales a Cocoa view
+		CHECK(rw == 7); // and no size is given back for the frame to follow
+		CHECK(rh == 7);
+#else
+		REQUIRE(g->guiRescale(scale, &rw, &rh));
+		CHECK(rw == static_cast<uint32_t>(std::lround(320.0 * scale)));
+		CHECK(rh == static_cast<uint32_t>(std::lround(200.0 * scale)));
+#endif
+		const ViewReport r = viewReport();
+#if defined(__APPLE__)
+		CHECK(r.scaleCalls == open.scaleCalls);
+		CHECK(r.onSizeCalls == open.onSizeCalls); // not resized either
+		CHECK(r.checkCalls == open.checkCalls);
+#else
+		CHECK(r.scaleCalls > open.scaleCalls);
+#endif
+	}
+	CHECK(g->guiOpen());
+	g->guiClose();
+	CHECK(viewReport().removed == 1);
+	CHECK(viewReport().frameCleared == 1);
 }
 
 TEST_CASE("an editor reopens after it was closed, as a new view") {

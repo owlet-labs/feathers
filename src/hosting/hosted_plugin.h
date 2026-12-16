@@ -201,6 +201,12 @@ public:
 	[[nodiscard]] virtual bool guiSetSize(uint32_t* width, uint32_t* height) = 0;
 	/// THE HOST'S SCALE CHANGED WITH THE EDITOR OPEN: told to the plugin; true with its size when it took the scale and says how large it now is.
 	[[nodiscard]] virtual bool guiRescale(double scale, uint32_t* width, uint32_t* height) = 0;
+	/// THE HOST'S WINDOW HAS REACHED THE SIZE THE EDITOR SAID (the frame was made before the editor, at a placeholder size, and is set to the editor's own size after it is attached): a format whose editor must be told
+	/// the size of the window it lives in says it now. A no-op for an editor that needs no telling. MESSAGE THREAD, with the editor open.
+	virtual void guiFrameSized(uint32_t width, uint32_t height) {
+		(void)width;
+		(void)height;
+	}
 	virtual void guiShow() = 0;
 	virtual void guiHide() = 0;
 	/// DESTROY THE EDITOR. Always before the plugin is deactivated or destroyed, and the plugin's window is never touched after.

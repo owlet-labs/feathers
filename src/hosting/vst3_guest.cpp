@@ -1011,6 +1011,16 @@ const FIDString kHostPlatformType = kPlatformTypeNSView;
 #else
 const FIDString kHostPlatformType = kPlatformTypeX11EmbedWindowID;
 #endif
+
+// **THE SCALE IS TOLD WHERE THE PLATFORM GIVES A PLUG-IN NO WAY TO LEARN IT, AND NOT ON macOS.** The SDK's own words (pluginterfaces/gui/iplugviewcontentscalesupport.h): the interface "communicates the content scale factor from the host
+// to the plug-in view on systems where plug-ins cannot get this information directly like Microsoft Windows", and a plug-in that handles it "needs to scale the width and height of its view by the scale factor". A Cocoa view is sized in
+// points and the system scales it for the display (the frame is in points, plugin_frame_cocoa.mm), so a plug-in told the Retina factor there makes a view twice the size it draws, which is a window with a band the plug-in never paints
+// (and CLAP's set_scale is skipped on macOS for the same reason, clap_guest.cpp).
+#if defined(__APPLE__)
+constexpr bool kTellsScale = false;
+#else
+constexpr bool kTellsScale = true;
+#endif
 } // namespace
 
 // A VST3 EDITOR IS ONE KIND: a view that goes inside a window of ours (there is no floating one). Asked once and remembered: a plugin is asked to make a view only to say what it can do.
@@ -1037,8 +1047,10 @@ bool Vst3Guest::guiOpen(uint64_t parent, double scale, uint32_t* width, uint32_t
 	}
 	IPtr<PlugFrame> frame = owned(new PlugFrame(&d));
 	frame->offer(d.optin);
-	if (auto s = U::cast<IPlugViewContentScaleSupport>(v)) {
-		s->setContentScaleFactor(static_cast<float>(scale)); // before it is attached: it sizes itself once
+	if (kTellsScale) {
+		if (auto s = U::cast<IPlugViewContentScaleSupport>(v)) {
+			s->setContentScaleFactor(static_cast<float>(scale)); // before it is attached: it sizes itself once
+		}
 	}
 	v->setFrame(frame.get());
 	if (v->attached(reinterpret_cast<void*>(static_cast<uintptr_t>(parent)), kHostPlatformType) != kResultOk) {
@@ -1094,7 +1106,7 @@ bool Vst3Guest::guiSetSize(uint32_t* width, uint32_t* height) {
 
 bool Vst3Guest::guiRescale(double scale, uint32_t* width, uint32_t* height) {
 	Impl& d = *d_;
-	auto s = d.view ? U::cast<IPlugViewContentScaleSupport>(d.view) : nullptr;
+	auto s = d.view && kTellsScale ? U::cast<IPlugViewContentScaleSupport>(d.view) : nullptr;
 	if (!s) {
 		return false;
 	}
@@ -1114,6 +1126,15 @@ bool Vst3Guest::guiRescale(double scale, uint32_t* width, uint32_t* height) {
 	return true;
 }
 
+// THE FRAME HAS REACHED THE SIZE THE VIEW SAID: the view is told it, as a host tells it whenever its window is sized (IPlugView::onSize). It was told the same size at attach, when the frame was still at its placeholder size;
+// a view that lays itself out from the window it lives in (a toolkit that sizes its child from its parent) needs the word again once the window is the size it asked for. A view that already agrees takes it as a no-op.
+void Vst3Guest::guiFrameSized(uint32_t width, uint32_t height) {
+	if (!d_->view) {
+		return;
+	}
+	ViewRect r(0, 0, static_cast<int32>(width), static_cast<int32>(height));
+	(void)d_->view->onSize(&r);
+}
 void Vst3Guest::guiShow() {}  // an attached VST3 view is shown: there is no call for it
 void Vst3Guest::guiHide() {}
 void Vst3Guest::guiClose() { d_->closeView(); }

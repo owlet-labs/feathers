@@ -11402,8 +11402,8 @@ TEST_CASE("a VST3 editor opened at a scale above 1 is told the size it reports, 
 	CHECK(frame->contentRect().width == 480); // the plugin's own size at that scale
 	CHECK(frame->contentRect().height == 300);
 	const Vst3ViewReport r = vst3ViewReport();
-	CHECK(r.scaleCalls >= 1);
-	CHECK(r.onSizeCalls >= 1);
+	CHECK(r.scaleCalls == 1); // Linux: the platform has no way for the plugin to learn the scale, so it is told (macOS is not: see Vst3Guest)
+	CHECK(r.onSizeCalls == 2); // the attach's own, and the one the device sends once the frame has reached the plugin's size (Vst3Guest::guiFrameSized)
 	CHECK(r.w == 480); // what the view was last told: the size it reported, which is the frame's
 	CHECK(r.h == 300);
 	fx::plugin::closeEditor(storage);

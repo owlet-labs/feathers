@@ -282,6 +282,9 @@ public:
 	virtual void releaseNotes() noexcept {}
 	/// HOW MANY NOTE EVENTS WERE DROPPED FOR WANT OF ROOM since `activate`. AUDIO THREAD.
 	[[nodiscard]] virtual uint32_t notesDropped() const noexcept { return 0; }
+	/// **HOW MANY CONTROLLERS (`HostNote::Kind::Midi`) AND NOTE EXPRESSIONS WERE NOT DELIVERED FOR WANT OF A FORM** the plugin's note port reads, since `activate`. Those dropped for
+	/// want of ROOM are `notesDropped`. AUDIO THREAD.
+	[[nodiscard]] virtual uint32_t controllersDropped() const noexcept { return 0; }
 
 	/// THE TRANSPORT FOR THE NEXT `processStereo` (and every one after, until it is set again). AUDIO THREAD, no allocation.
 	virtual void setTransport(const HostTransport& transport) = 0;

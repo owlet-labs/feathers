@@ -223,6 +223,8 @@ struct OpsPlugin {
 	uint32_t wakeTimer = 0;
 	/// A bypass ended: the plugin is reset by the next block, before it processes.
 	std::atomic<bool> resetOwed { false };
+	/// A PATCH LOADED INTO THE SAME PLUGIN (`load`, message thread): the next block ends the notes it held and lets go of its pedals and bends (`HostedPlugin::releaseNotes`).
+	std::atomic<bool> releaseOwed { false };
 
 	// --- NOTES, for a plugin that takes them (an instrument): the device LISTENS (`kNoteOps`: every event leaves as it arrived) and hands what it heard to the plugin with the next block. ---
 	/// WHETHER NOTES ARE WANTED: the plugin is active and declared a note input. The note road reads only this, never the plugin.
@@ -2574,6 +2576,7 @@ struct OpsPlugin {
 		if (hosted != nullptr && hosted->format() == body.format && hosted->pluginId() == body.id) {
 			restoreBlob();
 			applyBindings();
+			releaseOwed.store(true, std::memory_order_release);
 			return true;
 		}
 		drop();
@@ -2605,6 +2608,7 @@ struct OpsPlugin {
 		if (hosted != nullptr && hosted->pluginId() == body.id) {
 			restoreBlob();
 			applyBindings();
+			releaseOwed.store(true, std::memory_order_release);
 			return true;
 		}
 		drop();
@@ -3273,6 +3277,9 @@ const device::AudioOps kAudioOps {
 			        s.hosted->resetPlugin();
 			        s.hosted->releaseNotes(); // the voices it held were reset: the keys it was told were down are forgotten with them
 			        s.gate.reset();
+		        }
+		        if (s.releaseOwed.exchange(false, std::memory_order_acq_rel)) {
+			        s.hosted->releaseNotes(); // a patch was loaded into it: what it was told was down is let go
 		        }
 		        s.processBlock(left, right, frames);
 		        s.guestBusy.store(false, std::memory_order_release);

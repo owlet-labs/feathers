@@ -1007,6 +1007,34 @@ TEST_CASE("a Plugin device holding a VST3 instrument is handed no controller whe
 	CHECK(r.points > 0);
 	CHECK(vst3Report().ons == 1); // the note was never turned away
 }
+
+TEST_CASE("a patch loaded into a Plugin device's live VST3 instrument lets go of the pedal that holds a note, and the note ends") {
+	vst3ReportReset();
+	Seat seat(FEATHERS_VST3_INSTRUMENT_PATH);
+	REQUIRE(seat.guest() != nullptr);
+	const auto* p = seat.raw();
+	// the note, the pedal down, the note let go under it: it rings on
+	Block a(256);
+	seat.run({ onAt(69, 0, 5), midiAt(0xB0, 64, 127, 10), offAt(69, 30, 5) }, a, 256);
+	Block b(256);
+	seat.run({}, b, 256);
+	REQUIRE(std::abs(b.l[255]) > 0.01f); // held by the pedal
+	// the patch is loaded into the same plugin
+	std::vector<uint8_t> body;
+	const device::ByteSink sink { &body, [](void* ctx, const uint8_t* d, size_t n) {
+		                             auto* v = static_cast<std::vector<uint8_t>*>(ctx);
+		                             v->insert(v->end(), d, d + n);
+	                             } };
+	REQUIRE(fx::plugin::kBodyOps.saveState(seat.storage(), sink));
+	REQUIRE(fx::plugin::kBodyOps.loadState(seat.storage(), body.data(), body.size()));
+	REQUIRE(seat.raw() == p); // the instance was kept
+	Block c(256);
+	seat.run({}, c, 256);
+	Block d(256);
+	seat.run({}, d, 256);
+	CHECK(d.l[255] == 0.0f); // the pedal was let go with the load: the note it held has ended
+	CHECK(d.l[0] == 0.0f);
+}
 #endif
 
 // THE MIDI DIALECT (S1): a plugin whose note port offers only MIDI is handed note on and off as CLAP_EVENT_MIDI built from the host's notes; where a port offers both,
@@ -1442,9 +1470,9 @@ TEST_CASE("a Plugin device hands its instrument the controllers among the notes 
 	CHECK(out[4].timeSamples == 200);
 }
 
-TEST_CASE("a Plugin device lets go of a held pedal once on each of its release triggers: bypass, an all-notes-off, a reactivation") {
-	const char* const kTriggers[] = { "bypass and back", "all notes off through the note road", "prepared again (deactivate, activate)" };
-	for (int t = 0; t < 3; ++t) {
+TEST_CASE("a Plugin device lets go of a held pedal once on each of its release triggers: bypass, patch load, an all-notes-off, a reactivation") {
+	const char* const kTriggers[] = { "bypass and back", "patch load into the same plugin", "all notes off through the note road", "prepared again (deactivate, activate)" };
+	for (int t = 0; t < 4; ++t) {
 		CAPTURE(std::string(kTriggers[t]));
 		Dialect dialect(1);
 		Seat seat(kInstrumentPath);
@@ -1465,13 +1493,25 @@ TEST_CASE("a Plugin device lets go of a held pedal once on each of its release t
 			seat.run({}, b, 128);
 			break;
 		case 1: {
+			std::vector<uint8_t> body;
+			const device::ByteSink sink { &body, [](void* ctx, const uint8_t* d, size_t n) {
+				                             auto* v = static_cast<std::vector<uint8_t>*>(ctx);
+				                             v->insert(v->end(), d, d + n);
+			                             } };
+			REQUIRE(fx::plugin::kBodyOps.saveState(seat.storage(), sink));
+			REQUIRE(fx::plugin::kBodyOps.loadState(seat.storage(), body.data(), body.size()));
+			REQUIRE(seat.raw() == p); // the same plugin: its state is put back, the instance kept
+			seat.run({}, b, 128);
+			break;
+		}
+		case 2: {
 			device::NoteEvent all = offAt(-1, 10, -1);
 			all.channel = -1;
 			all.port = -1;
 			seat.run({ all }, b, 128);
 			break;
 		}
-		case 2:
+		case 3:
 			seat.engine.prepare(kRate * 2.0, 4096);
 			p = seat.raw();
 			REQUIRE(p != nullptr);

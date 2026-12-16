@@ -43,7 +43,6 @@
 //
 // NOT HERE: the bank itself filled by the device (this tool hosts the plugin, not the rack).
 
-#include "hosting/clap_guest.h"
 #include "hosting/hosted_plugin.h"
 #include "hosting/plugin_directory.h"
 #include "hosting/silence_gate.h"
@@ -600,8 +599,7 @@ std::vector<float> renderScripted(Env& env, const std::vector<Scripted>& events,
 			out.insert(out.end(), l.begin(), l.end());
 		}
 		if (dropped != nullptr) {
-			const auto* clap = dynamic_cast<const ClapGuest*>(plugin.get());
-			*dropped = plugin->notesDropped() + (clap != nullptr ? clap->controllersDropped() : 0u);
+			*dropped = plugin->notesDropped() + plugin->controllersDropped();
 		}
 		if (heldAtEnd != nullptr) {
 			*heldAtEnd = plugin->heldNotes();

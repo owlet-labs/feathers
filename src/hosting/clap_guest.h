@@ -115,7 +115,10 @@ public:
 	[[nodiscard]] uint32_t heldNotesShown() const noexcept override { return heldShown_.load(std::memory_order_relaxed); }
 	void releaseNotes() noexcept override;
 	[[nodiscard]] uint32_t notesDropped() const noexcept override { return notesDropped_; }
-	[[nodiscard]] uint32_t controllersDropped() const noexcept override { return controllersDropped_; }
+	/// THE CONTROLLERS: handed with the notes wherever the plugin has a note port (raw to a port that reads MIDI, as CLAP's expressions where CLAP has a form, otherwise dropped).
+	[[nodiscard]] bool takesControllers() const noexcept override { return takesNotes_; }
+	/// HOW MANY CONTROLLERS (and note expressions) WERE NOT DELIVERED FOR WANT OF A FORM the note port reads, since `activate`. Those dropped for want of room are `notesDropped`. AUDIO THREAD.
+	[[nodiscard]] uint32_t controllersDropped() const noexcept { return controllersDropped_; }
 	[[nodiscard]] bool nonDestructiveMod() const override { return true; }
 	void queueParamMod(uint32_t id, double amount) override;
 	void setParamIndication(uint32_t id, bool mapped, bool modulated, const char* label) override;
@@ -229,6 +232,9 @@ private:
 	uint16_t sostenutoHeld_ = 0;
 	uint16_t bendHeld_ = 0;
 	uint16_t pressureHeld_ = 0;
+	/// THE SAME RECORD AS THE PLUGIN HAS HAD IT (taken after each block): a controller still waiting when the list is forgotten never reached it, so it is never let go.
+	std::array<uint16_t, 4> heldDelivered_ {};
+	void forgetWaitingHolds() noexcept;
 	bool queueController(const HostNote& n, uint32_t time, int16_t port) noexcept;
 	bool queueMidiExpression(const HostNote& n, uint32_t time, int16_t port) noexcept;
 	void queueNeutrals(int16_t channel, uint32_t time) noexcept;

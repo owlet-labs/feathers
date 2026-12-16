@@ -476,6 +476,30 @@ struct Vst3Guest::Impl {
 	std::atomic<uint32_t> heldShown {0};
 	uint32_t notesDropped = 0;
 	FixedEvents inEvents;
+	FixedEvents outEvents; // handed as the output events: a plugin that writes to it (a legacy CC out, which a host answering no output bus never reads) is told no, and nothing is kept
+	// CONTROLLERS (an instrument's CC, bend, pressure and program change): the plugin's IMidiMapping says which parameter each one is, read at activate (message thread); a controller then travels as one point
+	// of that parameter's queue at its event's offset, as a parameter change does. What is not mapped is dropped. The audio thread reads the table and never asks the plugin.
+	static constexpr int kCtlNumbers = 131; // 0..127 the CCs, 128 channel pressure (kAfterTouch), 129 pitch bend, 130 program change
+	static constexpr size_t kCtlCapacity = 256;
+	struct CtlSlot {
+		ParamID id = 0;
+		int32 steps = 0; // the parameter's step count, for a program change
+		bool mapped = false;
+	};
+	struct CtlPoint {
+		ParamID id = 0;
+		uint32_t offset = 0;
+		double value = 0.0;
+	};
+	std::array<CtlSlot, 16 * kCtlNumbers> ctlMap {};
+	std::array<CtlPoint, kCtlCapacity> ctlQueue {};
+	size_t ctlCount = 0;
+	bool hasProgramParam = false; // a parameter flagged kIsProgramChange: where a program change goes when the mapping gives it none
+	ParamID programParam = 0;
+	int32 programSteps = 0;
+	std::array<bool, 16> sustainDown {}; // a CC 64 at or above 64 was queued and not yet released, per channel: released when the notes are
+	void readMidiMap();
+	bool queueMidi(const HostedPlugin::HostNote& n, uint32_t time) noexcept;
 	// THE EDITOR (message thread)
 	IPtr<IPlugView> view;
 	IPtr<PlugFrame> frame;
@@ -575,6 +599,45 @@ bool scanVst3Bundle(const std::string& path, Vst3BundleInfo* out, std::string* e
 	}
 	out->classes = classesOf(factoryOf(*m), &out->vendor);
 	return true;
+}
+
+// THE CONTROLLER'S MAPPING OF MIDI TO ITS PARAMETERS (message thread): input event bus 0, every channel, every controller number the host forwards.
+void Vst3Guest::Impl::readMidiMap() {
+	ctlMap.fill(CtlSlot {});
+	hasProgramParam = false;
+	programParam = 0;
+	programSteps = 0;
+	ctlCount = 0;
+	sustainDown.fill(false);
+	if (!controller) {
+		return;
+	}
+	auto stepsOf = [&](ParamID id) -> int32 {
+		const auto at = indexOfId.find(id);
+		ParameterInfo pi {};
+		return at != indexOfId.end() && controller->getParameterInfo(at->second, pi) == kResultTrue ? pi.stepCount : 0;
+	};
+	if (auto map = U::cast<IMidiMapping>(controller)) {
+		for (int ch = 0; ch < 16; ++ch) {
+			for (int num = 0; num < kCtlNumbers; ++num) {
+				ParamID id = 0;
+				if (map->getMidiControllerAssignment(0, static_cast<int16>(ch), static_cast<CtrlNumber>(num), id) == kResultTrue) {
+					CtlSlot& slot = ctlMap[static_cast<size_t>(ch * kCtlNumbers + num)];
+					slot.id = id;
+					slot.mapped = true;
+					slot.steps = stepsOf(id);
+				}
+			}
+		}
+	}
+	for (int32 i = 0, n = controller->getParameterCount(); i < n && !hasProgramParam; ++i) {
+		ParameterInfo pi {};
+		if (controller->getParameterInfo(i, pi) == kResultTrue && (pi.flags & ParameterInfo::kIsProgramChange) != 0) {
+			hasProgramParam = true;
+			programParam = pi.id;
+			programSteps = pi.stepCount;
+		}
+	}
 }
 
 void Vst3Guest::Impl::readDeclared() {
@@ -815,6 +878,7 @@ bool Vst3Guest::activate(double sampleRate, int maxFrames) {
 	d.takesNotes = d.eventInBuses > 0;
 	if (d.takesNotes) {
 		d.component->activateBus(kEvent, kInput, 0, true);
+		d.readMidiMap();
 	}
 	if (d.component->setActive(true) != kResultOk) {
 		d.takesNotes = false;
@@ -832,6 +896,7 @@ bool Vst3Guest::activate(double sampleRate, int maxFrames) {
 	d.elapsed = 0;
 	d.noteCount = 0;
 	d.noteLastOffset = 0;
+	d.ctlCount = 0;
 	d.heldCount = 0;
 	d.heldShown.store(0, std::memory_order_relaxed);
 	d.notesDropped = 0;
@@ -1245,6 +1310,17 @@ bool Vst3Guest::Impl::runBlock(float* left, float* right, int frames, int chunkS
 			carried += inEvents.push(e) ? 1u : 0u;
 		}
 	}
+	// THE CONTROLLERS THAT FALL IN THIS BLOCK: one point each, at its offset, for the parameter the plugin mapped it to (in the order queued, which never goes back)
+	if (takesNotes && frames > 0) {
+		for (size_t i = 0; i < ctlCount; ++i) {
+			const CtlPoint& c = ctlQueue[i];
+			const auto t = static_cast<int32>(c.offset);
+			if (t < chunkStart || (t >= chunkStart + frames && !lastChunk)) {
+				continue;
+			}
+			carried += inChanges.add(c.id, c.value, std::clamp(t - chunkStart, 0, frames - 1)) ? 1u : 0u;
+		}
+	}
 	lastBlockEvents = carried;
 	if (!active) {
 		return false;
@@ -1301,6 +1377,8 @@ bool Vst3Guest::Impl::runBlock(float* left, float* right, int frames, int chunkS
 	data.inputs = inBus.data();
 	data.outputs = outBus.data();
 	data.inputEvents = takesNotes ? &inEvents : nullptr;
+	outEvents.clear();
+	data.outputEvents = &outEvents;
 	data.inputParameterChanges = &inChanges;
 	data.outputParameterChanges = &outChanges;
 	data.processContext = &context;
@@ -1343,6 +1421,7 @@ bool Vst3Guest::processStereo(float* left, float* right, int frames) {
 		ok = d.runBlock(left + at, right + at, std::min(d.maxFrames, frames - at), at, at + d.maxFrames >= frames) && ok;
 	}
 	d.noteCount = 0; // what was queued has been delivered
+	d.ctlCount = 0;
 	d.noteLastOffset = 0;
 	return ok;
 }
@@ -1509,6 +1588,7 @@ Event noteEvent(bool on, uint32_t time, int32_t noteId, int16_t channel, int16_t
 } // namespace
 
 bool Vst3Guest::takesNotes() const noexcept { return d_->takesNotes; }
+bool Vst3Guest::takesControllers() const noexcept { return d_->takesNotes; } // a plugin with an event input is handed what it mapped; the rest of a controller's road is its mapping
 bool Vst3Guest::isInstrumentClass() const noexcept { return d_->instrumentClass; }
 bool Vst3Guest::hasAudioInput() const noexcept { return d_->inBuses > 0; }
 uint32_t Vst3Guest::heldNotes() const noexcept { return static_cast<uint32_t>(d_->heldCount); }
@@ -1519,8 +1599,8 @@ uint32_t Vst3Guest::notesDropped() const noexcept { return d_->notesDropped; }
 // could not be tracked is not started (it could never be ended). A note expression is VST3's per note id, so an expression for a note with no id is found by its key and channel among the held, or dropped.
 bool Vst3Guest::queueNote(const HostNote& n) noexcept {
 	Impl& d = *d_;
-	if (!d.active || !d.takesNotes || n.kind == HostNote::Kind::Midi) {
-		return false; // a controller has no VST3 road here yet: refused, and never read as a note
+	if (!d.active || !d.takesNotes) {
+		return false;
 	}
 	const bool end = n.kind == HostNote::Kind::Off || n.kind == HostNote::Kind::Choke || (n.kind == HostNote::Kind::On && n.velocity <= 0.0);
 	if (d.noteCount >= (end ? kNoteCapacity : kNoteCapacity - kNoteReserve)) {
@@ -1529,6 +1609,13 @@ bool Vst3Guest::queueNote(const HostNote& n) noexcept {
 	}
 	const uint32_t time = std::max(n.offset, d.noteLastOffset);
 	const int16_t port = n.port;
+	if (n.kind == HostNote::Kind::Midi) {
+		if (!d.queueMidi(n, time)) {
+			return false;
+		}
+		d.noteLastOffset = time;
+		return true;
+	}
 	if (n.kind == HostNote::Kind::Expression) {
 		NoteExpressionTypeID type = 0;
 		double value = n.value;
@@ -1596,6 +1683,67 @@ bool Vst3Guest::queueNote(const HostNote& n) noexcept {
 	return true;
 }
 
+// A RAW MIDI CHANNEL MESSAGE, AS THE PLUGIN'S OWN MAPPING HAS IT (audio thread, no allocation): a CC, channel pressure, a bend or a program change becomes a value of the mapped parameter at the event's offset; a polyphonic
+// pressure is VST3's own event. A message the plugin did not map is not taken (false), as is one that finds the list full (counted).
+bool Vst3Guest::Impl::queueMidi(const HostedPlugin::HostNote& n, uint32_t time) noexcept {
+	const int type = n.midiStatus & 0xF0;
+	const int ch = n.channel >= 0 && n.channel < 16 ? n.channel : (n.midiStatus & 0x0F);
+	const int d1 = n.midiData1 & 0x7F;
+	const int d2 = n.midiData2 & 0x7F;
+	if (type == 0xA0) {
+		if (noteCount >= kNoteCapacity - kNoteReserve) {
+			++notesDropped;
+			return false;
+		}
+		Event e {};
+		e.type = Event::kPolyPressureEvent;
+		e.sampleOffset = static_cast<int32>(time);
+		e.flags = Event::kIsLive;
+		e.polyPressure.channel = static_cast<int16>(ch);
+		e.polyPressure.pitch = static_cast<int16>(d1);
+		e.polyPressure.pressure = static_cast<float>(d2) / 127.0f;
+		e.polyPressure.noteId = -1;
+		for (size_t i = 0; i < heldCount; ++i) {
+			if (held[i].channel == ch && held[i].key == d1) {
+				e.polyPressure.noteId = held[i].id;
+			}
+		}
+		noteQueue[noteCount++] = e;
+		return true;
+	}
+	int number = 0;
+	double value = 0.0;
+	switch (type) {
+	case 0xB0: number = d1; value = static_cast<double>(d2) / 127.0; break;
+	case 0xD0: number = 128; value = static_cast<double>(d1) / 127.0; break;
+	case 0xE0: number = 129; value = static_cast<double>((d2 << 7) | d1) / 16383.0; break;
+	case 0xC0: number = 130; break;
+	default: return false;
+	}
+	const CtlSlot& slot = ctlMap[static_cast<size_t>(ch * kCtlNumbers + number)];
+	ParamID id = slot.id;
+	int32 steps = slot.steps;
+	if (!slot.mapped) {
+		if (type != 0xC0 || !hasProgramParam) {
+			return false;
+		}
+		id = programParam;
+		steps = programSteps;
+	}
+	if (type == 0xC0) {
+		value = steps > 0 ? static_cast<double>(std::min(d1, static_cast<int>(steps))) / static_cast<double>(steps) : static_cast<double>(d1) / 127.0;
+	}
+	if (ctlCount >= kCtlCapacity) {
+		++notesDropped;
+		return false;
+	}
+	ctlQueue[ctlCount++] = CtlPoint {id, time, value};
+	if (type == 0xB0 && number == 64) {
+		sustainDown[static_cast<size_t>(ch)] = d2 >= 64;
+	}
+	return true;
+}
+
 // WHAT WAITED IS FORGOTTEN (a start that never reached the plugin must not start now), AND AN END GOES FOR EVERY NOTE THE PLUGIN WAS TOLD OF. A note whose start is among what waited was never heard: it gets no end.
 void Vst3Guest::releaseNotes() noexcept {
 	Impl& d = *d_;
@@ -1609,12 +1757,21 @@ void Vst3Guest::releaseNotes() noexcept {
 		}
 	}
 	d.noteCount = 0;
+	d.ctlCount = 0; // a controller that waited is forgotten with the notes that waited
 	d.noteLastOffset = 0;
 	if (d.active && d.takesNotes) {
 		for (size_t i = 0; i < d.heldCount && d.noteCount < kNoteCapacity; ++i) {
 			if (!skip[i]) {
 				d.noteQueue[d.noteCount++] = noteEvent(false, 0, d.held[i].id, d.held[i].channel, d.held[i].key, 0.0);
 			}
+		}
+		// A SUSTAIN THAT WAS DOWN IS LET UP (the notes it held would otherwise ring until a pedal that will never come)
+		for (size_t ch = 0; ch < 16; ++ch) {
+			const Impl::CtlSlot& pedal = d.ctlMap[ch * Impl::kCtlNumbers + 64];
+			if (d.sustainDown[ch] && pedal.mapped && d.ctlCount < Impl::kCtlCapacity) {
+				d.ctlQueue[d.ctlCount++] = Impl::CtlPoint {pedal.id, 0, 0.0};
+			}
+			d.sustainDown[ch] = false;
 		}
 	}
 	d.heldCount = 0;

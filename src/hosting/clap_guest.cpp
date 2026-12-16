@@ -672,6 +672,7 @@ bool ClapGuest::activate(double sampleRate, int maxFrames) {
 
 void ClapGuest::deactivate() {
 	// WHAT WAS WAITING FOR A BLOCK THAT WILL NOT COME is forgotten with the activation (a plugin deactivated drops its voices).
+	forgetWaitingHolds();
 	takesNotes_ = false;
 	noteMidi_ = false;
 	noteCount_ = 0;
@@ -757,6 +758,7 @@ bool ClapGuest::processStereo(float* left, float* right, int frames) {
 	inProcess_.store(false, std::memory_order_release);
 	notesInList_ = false;
 	noteCount_ = 0; // the plugin has had them too
+	heldDelivered_ = { sustainHeld_, sostenutoHeld_, bendHeld_, pressureHeld_ }; // what it has had of the controllers: the release record
 	noteLastOffset_ = 0;
 	inCount_ = 0; // the plugin has had them, whatever it answered
 	modCount_ = 0;
@@ -1078,6 +1080,13 @@ void ClapGuest::queueNeutrals(int16_t channel, uint32_t time) noexcept {
 	}
 }
 
+void ClapGuest::forgetWaitingHolds() noexcept {
+	sustainHeld_ = heldDelivered_[0];
+	sostenutoHeld_ = heldDelivered_[1];
+	bendHeld_ = heldDelivered_[2];
+	pressureHeld_ = heldDelivered_[3];
+}
+
 void ClapGuest::releaseNotes() noexcept {
 	// WHAT WAITED IS FORGOTTEN (a start that never reached the plugin must not start now), AND AN END GOES FOR EVERY NOTE THE PLUGIN WAS TOLD OF.
 	// A NOTE WHOSE START IS AMONG WHAT WAITED WAS NEVER HEARD, so it gets no end either.
@@ -1098,6 +1107,7 @@ void ClapGuest::releaseNotes() noexcept {
 		}
 		return false;
 	};
+	forgetWaitingHolds(); // only what the plugin received is let go
 	bool skip[kHeldCapacity] = {};
 	for (size_t i = 0; i < heldCount_ && i < kHeldCapacity; ++i) {
 		skip[i] = waiting(held_[i]);

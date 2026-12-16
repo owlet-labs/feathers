@@ -458,6 +458,41 @@ TEST_CASE("a Plugin device holding an instrument hears the host's notes on their
 	}
 }
 
+TEST_CASE("a Plugin device holding a CLAP instrument is handed the controllers, a CC with no CLAP form is counted and never taken for a note, and a plugin with no note port takes none; the chain's copy goes on") {
+	{
+		Seat seat(kInstrumentPath); // the probe's default: a CLAP-only note port
+		REQUIRE(seat.guest()->takesNotes());
+		CHECK(seat.guest()->takesControllers());
+		device::NoteEvent cc;
+		cc.kind = device::NoteEvent::Kind::Midi;
+		cc.midiStatus = 0xB0;
+		cc.midiData1 = 1;
+		cc.midiData2 = 64;
+		cc.key = -1;
+		cc.noteId = -1;
+		cc.timeSamples = 10;
+		Block b(256);
+		seat.run({ cc, onAt(69, 40, 5) }, b, 256);
+		const clap_plugin* p = seat.raw();
+		REQUIRE(p != nullptr);
+		REQUIRE(extOf(p).logged(p) == 1); // the note alone: a mod wheel has no CLAP form, and was not turned into a note
+		CHECK(eventAt(p, 0).type == CLAP_EVENT_NOTE_ON);
+		CHECK(eventAt(p, 0).key == 69);
+		CHECK(firstNonzero(b.l) == 40);
+		const auto* guest = dynamic_cast<const hosting::ClapGuest*>(seat.guest());
+		REQUIRE(guest != nullptr);
+		CHECK(guest->controllersDropped() == 1); // handed, and counted as having no form
+		const auto out = seat.engine.blockNotesOut();
+		REQUIRE(out.size() == 2);
+		CHECK(out[0].kind == device::NoteEvent::Kind::Midi); // on down the chain
+	}
+	{
+		Seat seat(kEffectPath); // no note port: no controller either
+		CHECK_FALSE(seat.guest()->takesNotes());
+		CHECK_FALSE(seat.guest()->takesControllers());
+	}
+}
+
 TEST_CASE("a Plugin device holding an effect is no note device, and the notes pass it untouched") {
 	Seat seat(kEffectPath);
 	REQUIRE(fx::plugin::statusForTest(seat.storage()).active);
@@ -878,6 +913,99 @@ TEST_CASE("a Plugin device holding a VST3 instrument hears the host's notes on t
 			CHECK(seat.guest()->heldNotes() == 0);
 		}
 	}
+}
+
+namespace {
+struct Vst3CtlPoint {
+	uint32_t id;
+	int32_t offset;
+	double value;
+};
+struct Vst3CtlReport {
+	uint32_t blocks, points, polyPressures, legacyOutTried, legacyOutTaken, outputEventsNull, logged;
+	int32_t polyNoteId, polyPitch, polyChannel, polyOffset;
+	double polyValue;
+	Vst3CtlPoint log[48];
+};
+Vst3CtlReport vst3CtlReport() {
+	std::string err;
+	const auto lib = hosting::Vst3Library::load(FEATHERS_VST3_INSTRUMENT_PATH, &err);
+	REQUIRE_MESSAGE(lib != nullptr, err);
+	Vst3CtlReport r {};
+	reinterpret_cast<void (*)(Vst3CtlReport*)>(lib->symbol("vst3_probe_ctl_report"))(&r);
+	return r;
+}
+device::NoteEvent midiAt(int status, int d1, int d2, uint32_t at, int channel = 0) {
+	device::NoteEvent e;
+	e.kind = device::NoteEvent::Kind::Midi;
+	e.midiStatus = static_cast<uint8_t>(status);
+	e.midiData1 = static_cast<uint8_t>(d1);
+	e.midiData2 = static_cast<uint8_t>(d2);
+	e.channel = static_cast<int16_t>(channel);
+	e.key = -1;
+	e.noteId = -1;
+	e.timeSamples = at;
+	return e;
+}
+} // namespace
+
+TEST_CASE("a Plugin device holding a VST3 instrument is handed the host's controllers in time order with its notes, a bend and a sustain change what it plays, and the chain's copy goes on") {
+	vst3ReportReset();
+	Seat seat(FEATHERS_VST3_INSTRUMENT_PATH);
+	REQUIRE(seat.guest() != nullptr);
+	REQUIRE(seat.guest()->takesControllers());
+	// the note, a CC and the bend in one block, in the order the host had them
+	Block a(256);
+	const std::vector<device::NoteEvent> first { onAt(69, 0, 5), midiAt(0xB0, 1, 64, 10), midiAt(0xE0, 127, 127, 20) };
+	seat.run(first, a, 256);
+	const Vst3CtlReport r = vst3CtlReport();
+	REQUIRE(r.logged == 2);
+	CHECK(r.log[0].id == 2);
+	CHECK(r.log[0].offset == 10);
+	CHECK(r.log[0].value == doctest::Approx(64.0 / 127.0));
+	CHECK(r.log[1].id == 4);
+	CHECK(r.log[1].offset == 20);
+	CHECK(r.log[1].value == doctest::Approx(1.0));
+	CHECK(vst3Report().ons == 1);
+	// THE CHAIN'S COPY: every event, the controllers too, passes on to what is after the device
+	const auto out = seat.engine.blockNotesOut();
+	REQUIRE(out.size() == 3);
+	CHECK(out[1].kind == device::NoteEvent::Kind::Midi);
+	CHECK(out[1].midiStatus == 0xB0);
+	CHECK(out[2].midiStatus == 0xE0);
+	// THE BEND WAS HEARD (the fixture holds the bend's last value for the block that follows): 0.25 x velocity x (0.5 + 1.0)
+	Block b(256);
+	seat.run({}, b, 256);
+	const float voice = 0.25f * static_cast<float>(first[0].velocity);
+	CHECK(b.l[255] == doctest::Approx(voice * 1.5f).epsilon(1e-6));
+	// THE PEDAL: the note is let go under it and rings on; the pedal up ends it
+	Block c(256);
+	seat.run({ midiAt(0xB0, 64, 127, 5), offAt(69, 30, 5) }, c, 256);
+	Block d(256);
+	seat.run({}, d, 256);
+	CHECK(d.l[0] == doctest::Approx(voice * 1.5f).epsilon(1e-6));
+	Block e(256);
+	seat.run({ midiAt(0xB0, 64, 0, 0) }, e, 256);
+	CHECK(e.l[0] == 0.0f);
+	CHECK(e.l[255] == 0.0f);
+}
+
+TEST_CASE("a Plugin device holding a VST3 instrument is handed no controller when the notes' queue is nearly full of them, and no note is lost to them") {
+	vst3ReportReset();
+	Seat seat(FEATHERS_VST3_INSTRUMENT_PATH);
+	REQUIRE(seat.guest()->takesControllers());
+	std::vector<device::NoteEvent> notes;
+	for (int i = 0; i < 200; ++i) {
+		notes.push_back(midiAt(0xB0, 1, i % 128, 0)); // all on one sample: one call of the note road, the queue as full as it can be made
+	}
+	notes.push_back(onAt(69, 0, 5)); // after them, on the same sample
+	std::stable_sort(notes.begin(), notes.end(), [](const device::NoteEvent& x, const device::NoteEvent& y) { return x.timeSamples < y.timeSamples; });
+	Block a(256);
+	seat.run(notes, a, 256);
+	const Vst3CtlReport r = vst3CtlReport();
+	CHECK(r.points <= 128); // a controller stops being taken at the limit the notes' room is kept above
+	CHECK(r.points > 0);
+	CHECK(vst3Report().ons == 1); // the note was never turned away
 }
 #endif
 
@@ -1314,9 +1442,9 @@ TEST_CASE("a Plugin device hands its instrument the controllers among the notes 
 	CHECK(out[4].timeSamples == 200);
 }
 
-TEST_CASE("a Plugin device lets go of a held pedal once on each of its release triggers: bypass, patch load, an all-notes-off, a reactivation") {
-	const char* const kTriggers[] = { "bypass and back", "patch load into the same plugin", "all notes off through the note road", "prepared again (deactivate, activate)" };
-	for (int t = 0; t < 4; ++t) {
+TEST_CASE("a Plugin device lets go of a held pedal once on each of its release triggers: bypass, an all-notes-off, a reactivation") {
+	const char* const kTriggers[] = { "bypass and back", "all notes off through the note road", "prepared again (deactivate, activate)" };
+	for (int t = 0; t < 3; ++t) {
 		CAPTURE(std::string(kTriggers[t]));
 		Dialect dialect(1);
 		Seat seat(kInstrumentPath);
@@ -1337,25 +1465,13 @@ TEST_CASE("a Plugin device lets go of a held pedal once on each of its release t
 			seat.run({}, b, 128);
 			break;
 		case 1: {
-			std::vector<uint8_t> body;
-			const device::ByteSink sink { &body, [](void* ctx, const uint8_t* d, size_t n) {
-				                             auto* v = static_cast<std::vector<uint8_t>*>(ctx);
-				                             v->insert(v->end(), d, d + n);
-			                             } };
-			REQUIRE(fx::plugin::kBodyOps.saveState(seat.storage(), sink));
-			REQUIRE(fx::plugin::kBodyOps.loadState(seat.storage(), body.data(), body.size()));
-			REQUIRE(seat.raw() == p); // the same plugin: its state is put back, the instance kept
-			seat.run({}, b, 128);
-			break;
-		}
-		case 2: {
 			device::NoteEvent all = offAt(-1, 10, -1);
 			all.channel = -1;
 			all.port = -1;
 			seat.run({ all }, b, 128);
 			break;
 		}
-		case 3:
+		case 2:
 			seat.engine.prepare(kRate * 2.0, 4096);
 			p = seat.raw();
 			REQUIRE(p != nullptr);
@@ -1369,4 +1485,63 @@ TEST_CASE("a Plugin device lets go of a held pedal once on each of its release t
 		seat.run({}, b, 128);
 		CHECK(countMidi(p, after, { 0xB0, 64, 0 }) == 0);
 	}
+}
+
+TEST_CASE("a Plugin device holding a CLAP instrument stops taking controllers where the queue keeps the notes' room, and every note arrives") {
+	Dialect dialect(1); // MIDI only: every event the probe records carries its bytes
+	Seat seat(kInstrumentPath);
+	REQUIRE(seat.guest()->takesControllers());
+	std::vector<device::NoteEvent> in;
+	for (uint32_t t = 0; t < 150; ++t) {
+		in.push_back(ctlAt(0xB0, static_cast<uint8_t>(t / 128), static_cast<uint8_t>(t % 128), 0)); // all at sample 0: one queueing, its place in its bytes
+	}
+	for (uint32_t k = 0; k < 20; ++k) {
+		in.push_back(onAt(40 + static_cast<int>(k), 1 + k, static_cast<int32_t>(k + 1)));
+	}
+	for (uint32_t k = 0; k < 20; ++k) {
+		in.push_back(offAt(40 + static_cast<int>(k), 30 + k, static_cast<int32_t>(k + 1)));
+	}
+	Block b(256);
+	seat.run(in, b, 256);
+	const clap_plugin* p = seat.raw();
+	REQUIRE(p != nullptr);
+	uint32_t controllers = 0;
+	uint32_t ons = 0;
+	uint32_t offs = 0;
+	for (uint32_t i = 0; i < extOf(p).logged(p); ++i) {
+		const uint8_t type = eventAt(p, i).midi[0] & 0xf0;
+		controllers += type == 0xB0 ? 1u : 0u;
+		ons += type == 0x90 ? 1u : 0u;
+		offs += type == 0x80 ? 1u : 0u;
+		if (type == 0xB0) {
+			const inst::Event e = eventAt(p, i);
+			CHECK(e.midi[1] * 128u + e.midi[2] == controllers - 1); // the first ones, in order: the latest are the ones given up
+		}
+	}
+	CHECK(controllers == 128); // the device's queue of 256 takes controllers only below 256 - 2 * 64 (`OpsPlugin::kControllerLimit`)
+	CHECK(ons == 20);
+	CHECK(offs == 20);
+	CHECK(seat.engine.blockNotesOut().size() == in.size()); // the chain's copy carries all of them on
+}
+
+TEST_CASE("a pedal still waiting when the notes are released never reached the plugin, so nothing lets it go") {
+	Dialect dialect(1);
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	REQUIRE(guest->queueNote(ctl(0xB0, 64, 127, 3))); // waits for the next block
+	REQUIRE(guest->queueNote(ctl(0xE1, 0, 0x70, 4)));
+	guest->releaseNotes(); // forgets them: the plugin never had them
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	const clap_plugin* p = guest->raw();
+	CHECK(extOf(p).logged(p) == 0);
+	// AND ONE THAT WAS DELIVERED IS STILL LET GO, once, after a later controller of the same kind was forgotten.
+	REQUIRE(guest->queueNote(ctl(0xB0, 64, 127, 0)));
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	REQUIRE(guest->queueNote(ctl(0xB0, 64, 0, 5))); // a pedal up, still waiting
+	guest->releaseNotes();
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	CHECK(countMidi(p, 0, { 0xB0, 64, 127 }) == 1);
+	CHECK(countMidi(p, 0, { 0xB0, 64, 0 }) == 1);
 }

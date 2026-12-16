@@ -245,7 +245,7 @@ public:
 	/// expression, at `offset` samples into the next `processStereo`. `port` and `channel` are the host's; -1 in `noteId`, `port`, `channel` or `key` of an end or a
 	/// choke is CLAP's wildcard (any).
 	struct HostNote {
-		enum class Kind : uint8_t { On, Off, Choke, Expression };
+		enum class Kind : uint8_t { On, Off, Choke, Expression, Midi };
 		Kind kind = Kind::On;
 		uint32_t offset = 0;
 		int32_t noteId = -1;
@@ -255,7 +255,11 @@ public:
 		double velocity = 1.0;
 		int32_t expressionId = -1;
 		double value = 0.0;
+		/// `Kind::Midi`: a raw channel message (a CC, a bend, a pressure, a program change), the three bytes as the host had them; `channel` and `port` are its MIDI channel and port, `key` and `noteId` are -1.
+		uint8_t midiStatus = 0, midiData1 = 0, midiData2 = 0;
 	};
+	/// WHETHER THE PLUGIN WANTS THE HOST'S CONTROLLERS (`HostNote::Kind::Midi`) ALONG WITH ITS NOTES: false by default, so a guest that does not read them is never handed one. Known after `activate`, like `takesNotes`.
+	[[nodiscard]] virtual bool takesControllers() const noexcept { return false; }
 	/// WHETHER THE PLUGIN DECLARED A NOTE INPUT IT CAN READ (a CLAP-dialect note port), known after `activate`; false before it, for a plugin with none, and after `deactivate`.
 	[[nodiscard]] virtual bool takesNotes() const noexcept { return false; }
 	/// WHETHER THE PLUGIN DECLARES ITSELF AN INSTRUMENT (the CLAP feature, without audio-effect): known once the plugin exists.

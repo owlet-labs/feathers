@@ -227,11 +227,16 @@ struct OpsPlugin {
 	// --- NOTES, for a plugin that takes them (an instrument): the device LISTENS (`kNoteOps`: every event leaves as it arrived) and hands what it heard to the plugin with the next block. ---
 	/// WHETHER NOTES ARE WANTED: the plugin is active and declared a note input. The note road reads only this, never the plugin.
 	std::atomic<bool> notesWanted { false };
+	/// WHETHER THE PLUGIN ALSO READS THE HOST'S CONTROLLERS (`takesControllers`): set with `notesWanted`. A device that does not read them still passes them on down the chain: this only decides what the guest is handed.
+	std::atomic<bool> controllersWanted { false };
 	/// WHETHER THE ROW SAYS THE DEVICE IS ON (`kNoteOps.setFields`, before the notes of each block): a device switched off takes no note, and the plugin is reset when it returns.
 	bool onNow = true;
 	static constexpr size_t kNoteQueue = 256;
 	/// The last `kNoteReserve` places are for ends.
 	static constexpr size_t kNoteReserve = 64;
+	/// A CONTROLLER IS TAKEN ONLY WHILE THE QUEUE IS BELOW THIS: a stream of bend or modulation never costs a note its place (a start stops at `kNoteQueue - kNoteReserve`, which is `kNoteReserve` above this).
+	static constexpr size_t kControllerLimit = kNoteQueue - 2 * kNoteReserve;
+	uint32_t controllersOverflowed = 0; ///< controllers not queued for want of room (the notes' own room is kept)
 	std::array<device::NoteEvent, kNoteQueue> noteQ {};
 	size_t noteQCount = 0;
 	/// WHERE THE CALL ABOUT TO RUN STARTS IN ITS TICK (`NoteContext::tickPhase`), -1 when the host did not say; read and cleared by the block that delivers.
@@ -246,8 +251,20 @@ struct OpsPlugin {
 		}
 		for (size_t i = 0; i < count; ++i) {
 			const device::NoteEvent& e = in[i];
-			if (e.fromSteal || device::isControllerEvent(e)) {
-				continue; // a controller is not sent to the guest yet: it passes on down the chain untouched
+			if (e.fromSteal) {
+				continue;
+			}
+			if (device::isControllerEvent(e)) {
+				// the chain's copy goes on untouched either way: this is only what the guest is handed, and only a guest that reads controllers is handed one
+				if (!controllersWanted.load(std::memory_order_relaxed)) {
+					continue;
+				}
+				if (noteQCount >= kControllerLimit) {
+					++controllersOverflowed;
+					continue;
+				}
+				noteQ[noteQCount++] = e;
+				continue;
 			}
 			const bool end = e.kind == device::NoteEvent::Kind::Off || e.kind == device::NoteEvent::Kind::Choke || (e.kind == device::NoteEvent::Kind::On && e.velocity <= 0.0);
 			if (noteQCount >= (end ? kNoteQueue : kNoteQueue - kNoteReserve)) {
@@ -284,7 +301,12 @@ struct OpsPlugin {
 				case device::NoteEvent::Kind::Off: h.kind = hosting::HostedPlugin::HostNote::Kind::Off; break;
 				case device::NoteEvent::Kind::Choke: h.kind = hosting::HostedPlugin::HostNote::Kind::Choke; break;
 				case device::NoteEvent::Kind::Expression: h.kind = hosting::HostedPlugin::HostNote::Kind::Expression; break;
-				case device::NoteEvent::Kind::Midi: continue; // never queued (`takeNotes`)
+				case device::NoteEvent::Kind::Midi:
+					h.kind = hosting::HostedPlugin::HostNote::Kind::Midi;
+					h.midiStatus = e.midiStatus;
+					h.midiData1 = e.midiData1;
+					h.midiData2 = e.midiData2;
+					break;
 				}
 				h.offset = rel < 0 ? 0u : static_cast<uint32_t>(rel);
 				h.noteId = e.noteId;
@@ -770,6 +792,7 @@ struct OpsPlugin {
 		written.store(writes.load(std::memory_order_relaxed), std::memory_order_release); // values for the plugin going away are nobody's
 		unapplied.clear();
 		notesWanted.store(false, std::memory_order_release);
+		controllersWanted.store(false, std::memory_order_release);
 		isInstrument = false;
 		if (hosted != nullptr) {
 			hosted->deactivate();
@@ -801,6 +824,7 @@ struct OpsPlugin {
 	void activateIfPrepared() {
 		active = false;
 		notesWanted.store(false, std::memory_order_release);
+		controllersWanted.store(false, std::memory_order_release);
 		noteQCount = 0;
 		if (hosted == nullptr || !prepared) {
 			return;
@@ -811,6 +835,7 @@ struct OpsPlugin {
 		}
 		active = true;
 		notesWanted.store(hosted->takesNotes(), std::memory_order_release);
+		controllersWanted.store(hosted->takesNotes() && hosted->takesControllers(), std::memory_order_release);
 		// AN INSTRUMENT: a guest that takes notes and either declares no audio input, or declares itself an instrument (the CLAP feature; a vocoder-style one has an input too).
 		// The latter is fed silence on that input, not the lane's audio, and its output is added to the bus like the former's.
 		isInstrument = hosted->takesNotes() && (!hosted->hasAudioInput() || hosted->isInstrumentClass());

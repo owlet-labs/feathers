@@ -33,6 +33,7 @@
 #include "plugin/device_row.h"
 #include "device/ears.h"
 #include "device/extra_state.h"
+#include "backplane/assign_board.h"
 #include "backplane/chunked_pool.h"
 #include "backplane/container_bodies.h"
 #include "backplane/device_host.h"
@@ -1111,6 +1112,12 @@ public:
 		// AND THE ROUTES' REACH INTO A DEVICE IN THE LANE, from this bridge, which owns the routes and every source's polarity.
 		gate.reachHost = b;
 		gate.routeReach = &ParamBridge::routeReachOver;
+		// AND MODULATION ASSIGNING, answered by this bridge, which owns the routes and hears the editor's arm.
+		gate.assignHost = const_cast<ParamBridge*>(b); // a bridge is never const-defined
+		gate.assignState = [](void* bridge, DeviceInstanceId, device::AssignState* out) { return static_cast<ParamBridge*>(bridge)->assignState(out); };
+		gate.assignRoute = [](void* bridge, DeviceInstanceId self, uint64_t source, size_t control, float depth) {
+			return static_cast<ParamBridge*>(bridge)->assignRoute(self, source, control, depth);
+		};
 		gate.captionHost = const_cast<ParamBridge*>(b); // a bridge is never const-defined
 		gate.setOutputCaptions = [](void* bridge, DeviceInstanceId self, std::span<const device::OutputCaption> captions) {
 			static_cast<ParamBridge*>(bridge)->setOutputCaptions(self, captions);
@@ -1739,6 +1746,16 @@ public:
 	void setRouteAmount(backplane::Source source, backplane::Destination destination, float amount) noexcept;
 	void endRouteGesture() noexcept;
 
+	/// **MODULATION ASSIGNING, TOLD TO A DEVICE THAT ASKS** (`LeafServices::assignState` and `assignRoute`). The editor tells the board where it stands: `armed` the source
+	/// armed for assigning (none for no assigning), `cancelled` true on the call that an Escape ended an assign, `paused` while a held Alt pauses it. A device asks
+	/// `assignState`, and makes its route with `assignRoute`, which is its own undo step in the editor's history and works whether or not a source is still armed.
+	/// Message thread.
+	void setAssignState(std::optional<backplane::Source> armed, bool cancelled, bool paused) noexcept { assign_.set(armed, cancelled, paused); }
+	bool assignState(device::AssignState* out) const noexcept { return assign_.read(out); }
+	bool assignRoute(DeviceInstanceId self, uint64_t source, size_t control, float depth) { return backplane::assignRouteOver(*this, self, source, control, depth); }
+	/// The board, for the editor's recorder (`AssignBoard::setRecorder`) and for `assignRouteOver`.
+	[[nodiscard]] backplane::AssignBoard& board() noexcept { return assign_; }
+
 	/// WHETHER `source` MAY REACH `destination` — the record's authority (the routing rule: a live source
 	/// upstream of a live modulatable destination, and Feathers' own weight-to-puck rule), the one gate a
 	/// gesture's glow and its write both ask.
@@ -2266,6 +2283,9 @@ private:
 
 	/// See `editHistory`. The editor's, never owned here.
 	ui::EditHistory* editHistory_ = nullptr;
+
+	/// See `setAssignState`.
+	backplane::AssignBoard assign_;
 
 	std::vector<uint32_t> changed_;
 	bool everRefreshed_ = false;

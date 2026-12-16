@@ -313,6 +313,17 @@ struct OutputCaption {
 	friend bool operator==(const OutputCaption&, const OutputCaption&) = default;
 };
 
+/// **WHAT A HOST SAYS OF MODULATION ASSIGNING** (`LeafServices::assignState`): `size` is `sizeof(AssignState)` as the caller built it, and a host writes no more than that.
+/// `source` is an opaque token naming the source armed for assigning, 0 for none: a device hands it back unchanged to `LeafServices::assignRoute` and compares it only for
+/// equality. `cancels` is a running count of assigns ended by Escape, so "the count moved" reads as a cancel and "only the source moved" as a finish. `paused` is 1 while the
+/// hand holds the key that pauses assigning, and 0 otherwise.
+struct AssignState {
+	uint32_t size = sizeof(AssignState);
+	uint64_t source = 0;
+	uint32_t cancels = 0;
+	uint32_t paused = 0;
+};
+
 struct OuterGate {
 	const void* host = nullptr;
 	DeviceInstanceId self = kNoInstance;
@@ -345,6 +356,11 @@ struct OuterGate {
 	void (*setOutputCaptions)(void* captionHost, DeviceInstanceId self, std::span<const OutputCaption> captions) = nullptr;
 	/// **A HAND TOOK, OR LET GO OF, `self`'s CONTROL `control`, or null**: what `LeafServices::ownControlGesture` asks. Its host is `dirtyHost`. Message thread.
 	void (*controlGesture)(void* dirtyHost, DeviceInstanceId self, size_t control, bool begin) = nullptr;
+	/// **MODULATION ASSIGNING, FOR A LEAF HELD HERE, or null** (`LeafServices::assignState` and `assignRoute`): the host that owns the routes and the assign mode answers, `assignHost`
+	/// being that host. A gate that cannot say leaves them null. Message thread.
+	void* assignHost = nullptr;
+	bool (*assignState)(void* assignHost, DeviceInstanceId self, AssignState* out) = nullptr;
+	bool (*assignRoute)(void* assignHost, DeviceInstanceId self, uint64_t source, size_t control, float depth) = nullptr;
 };
 
 //------------------------------------------------------------------------------------//
@@ -590,6 +606,14 @@ struct LeafServices {
 	/// whole bank each beat (a hosted plugin's) asks this once instead of `controlUse` a control, which walks the host's routes and slots each time. False when the host cannot say
 	/// (then ask `controlUse`). MESSAGE THREAD. APPENDED.
 	bool (*controlUses)(void* host, DeviceInstanceId self, size_t first, size_t count, uint32_t* out) = nullptr;
+	/// **WHICH SOURCE IS ARMED FOR ASSIGNING, WHETHER ESCAPE ENDED AN ASSIGN, AND WHETHER ASSIGNING IS PAUSED** (`AssignState`): `out->size` is set by the caller. False when the host
+	/// cannot say (then nothing is assigning). MESSAGE THREAD. APPENDED.
+	bool (*assignState)(void* host, DeviceInstanceId self, AssignState* out) = nullptr;
+	/// **MAKE, OR REPLACE, THE ROUTE FROM `source` (an `AssignState::source` token) TO THIS DEVICE'S CONTROL `control`**, `depth` being the signed amount as a fraction of the control's
+	/// route span (as `routeReach` counts). The edit is its own undo step: undoing a new route removes it, undoing a replaced one restores the amount it had. It works on the beat after
+	/// assigning ended. False, with nothing changed, for a source the host does not hold, a control that is not this device's, a route that is not allowed, a depth that is not finite, or
+	/// a depth of zero (which would make no route). True when the route stands at `depth`. MESSAGE THREAD. APPENDED.
+	bool (*assignRoute)(void* host, DeviceInstanceId self, uint64_t source, size_t control, float depth) = nullptr;
 
 	/// WHETHER THIS TABLE HOLDS ENTRY `member` — inside `size` and non-null. Ask it before every call: `if (services.offers(&LeafServices::requestRestart))`.
 	template <typename F>

@@ -184,6 +184,8 @@ private:
 	size_t controlCount_ = 0;
 	/// The id the plugin was given for the control events' space, once it has asked (0: it has not).
 	std::atomic<uint16_t> controlSpace_ { 0 };
+	/// The MIDI-dialect half of `queueNote` (a port that reads no CLAP notes).
+	bool queueMidiNote(const HostNote& n, bool end, uint32_t time, int16_t port) noexcept;
 	/// **THE NOTES WAITING FOR THE NEXT BLOCK**, fixed like every list here, in the order queued (and by `queueNote` at offsets that never go back, which CLAP asks of an event list).
 	/// The last `kNoteReserve` places are for note ends: a start or an expression stops being taken before them.
 	static constexpr size_t kNoteCapacity = 256;
@@ -191,6 +193,7 @@ private:
 	union NoteEvent {
 		clap_event_note note;
 		clap_event_note_expression expression;
+		clap_event_midi midi; ///< the MIDI dialect: a port that reads no CLAP notes is handed note on and off as MIDI bytes
 	};
 	std::array<NoteEvent, kNoteCapacity> noteEvents_ {};
 	size_t noteCount_ = 0;
@@ -213,6 +216,8 @@ private:
 	bool hasAudioIn_ = true;
 	/// THE PLUGIN'S FIRST CLAP-dialect NOTE INPUT: the host's port 0 is delivered there.
 	uint16_t notePort_ = 0;
+	/// WHICH DIALECT THAT PORT IS FED IN: CLAP's own note events wherever the port reads them (even when it also reads MIDI), and MIDI note on / note off only for a port that offers nothing else.
+	bool noteMidi_ = false;
 	std::array<GuestEvent, kEventCapacity> outEvents_ {};
 	size_t outCount_ = 0;
 	friend struct ClapEventLists;

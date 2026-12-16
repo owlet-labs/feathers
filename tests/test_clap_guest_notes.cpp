@@ -35,6 +35,7 @@
 #include "rack/rack_engine.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -879,3 +880,133 @@ TEST_CASE("a Plugin device holding a VST3 instrument hears the host's notes on t
 	}
 }
 #endif
+
+// THE MIDI DIALECT (S1): a plugin whose note port offers only MIDI is handed note on and off as CLAP_EVENT_MIDI built from the host's notes; where a port offers both,
+// CLAP's own events are kept. Every expected byte is computed from MIDI's own contract (0x9n / 0x8n, key, velocity 1..127), not from what the guest sent.
+namespace {
+struct Dialect {
+	hosting::Module module;
+	void (*set)(uint32_t) = nullptr;
+	explicit Dialect(uint32_t d) {
+		std::string moduleError;
+		REQUIRE_MESSAGE(module.open(kInstrumentPath, moduleError), moduleError);
+		set = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_instrument_dialect"));
+		REQUIRE(set != nullptr);
+		set(d);
+	}
+	~Dialect() { set(0); }
+};
+std::array<uint8_t, 3> midiBytes(const inst::Event& e, const clap_plugin* plugin, uint32_t) {
+	(void)plugin;
+	return { static_cast<uint8_t>(e.channel), static_cast<uint8_t>(e.key), static_cast<uint8_t>(std::lround(e.value * 127.0)) };
+}
+} // namespace
+
+TEST_CASE("a plugin whose note port offers only MIDI is fed MIDI notes, and it sounds on the sample the note names") {
+	Dialect dialect(1);
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	CHECK(guest->takesNotes());
+	HostNote on = note(HostNote::Kind::On, 60, 37, 5, 3);
+	on.velocity = 0.5;
+	REQUIRE(guest->queueNote(on));
+	CHECK(guest->heldNotes() == 1);
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	const clap_plugin* p = guest->raw();
+	REQUIRE(extOf(p).logged(p) == 1);
+	const inst::Event e = eventAt(p, 0);
+	CHECK(e.type == CLAP_EVENT_MIDI);
+	CHECK(e.time == 37);
+	CHECK(e.channel == 3);
+	CHECK(e.key == 60);
+	CHECK(midiBytes(e, p, 0)[2] == 64); // 0.5 * 127 = 63.5, rounded; MIDI velocity runs 1..127
+	CHECK(firstNonzero(b.l) == 37);
+	CHECK(b.l[37] == doctest::Approx(voiceAt(60, 0)).epsilon(1e-6));
+	CHECK(b.l[40] == doctest::Approx(voiceAt(60, 3)).epsilon(1e-6));
+	CHECK(extOf(p).sounding(p) == 1);
+	// THE END IS A MIDI NOTE OFF ON THE SAME CHANNEL AND KEY, and the voice fades out as the plugin's own declaration says.
+	REQUIRE(guest->queueNote(note(HostNote::Kind::Off, 60, 0, 5, 3)));
+	CHECK(guest->heldNotes() == 0);
+	Block c(256); // the fade is 480 samples: two blocks of the 256 the plugin was activated for
+	REQUIRE(guest->processStereo(c.l.data(), c.r.data(), 256));
+	REQUIRE(guest->processStereo(c.l.data(), c.r.data(), 256));
+	REQUIRE(extOf(p).logged(p) == 2);
+	CHECK(eventAt(p, 1).type == CLAP_EVENT_MIDI);
+	CHECK(eventAt(p, 1).channel == 3);
+	CHECK(eventAt(p, 1).key == 60);
+	CHECK(eventAt(p, 1).value == doctest::Approx(0.0).epsilon(1e-9));
+	CHECK(extOf(p).sounding(p) == 0);
+}
+
+TEST_CASE("a MIDI-only plugin: a tiny velocity is still a note, a choke is a note off, a wildcard end ends each held note once, and what MIDI cannot carry is refused") {
+	Dialect dialect(1);
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	HostNote quiet = note(HostNote::Kind::On, 60, 0, 1, 0);
+	quiet.velocity = 0.001; // MIDI note on with velocity 0 means off: it is sent as 1
+	REQUIRE(guest->queueNote(quiet));
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 64, 1, 2, 1)));
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 67, 2, 3, 2)));
+	CHECK(guest->heldNotes() == 3);
+	CHECK_FALSE(guest->queueNote(note(HostNote::Kind::On, 128, 3, 4, 0))); // no such key
+	CHECK_FALSE(guest->queueNote(note(HostNote::Kind::On, 60, 3, 4, 16))); // no such channel
+	HostNote expr = note(HostNote::Kind::Expression, 60, 3, 1, 0);
+	expr.expressionId = CLAP_NOTE_EXPRESSION_VOLUME;
+	CHECK_FALSE(guest->queueNote(expr));
+	CHECK(guest->heldNotes() == 3);
+	REQUIRE(guest->queueNote(note(HostNote::Kind::Choke, 64, 4, 2, 1)));
+	CHECK(guest->heldNotes() == 2);
+	HostNote all = note(HostNote::Kind::Off, -1, 5, -1, -1); // every note: the plugin has no wildcard, so each held note gets its own end
+	REQUIRE(guest->queueNote(all));
+	CHECK(guest->heldNotes() == 0);
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	const clap_plugin* p = guest->raw();
+	// 3 starts, the choke's end, and two ends for the two still held: 6 events, none with velocity byte 0 for a start.
+	REQUIRE(extOf(p).logged(p) == 6);
+	CHECK(eventAt(p, 0).value == doctest::Approx(1.0 / 127.0).epsilon(1e-9));
+	int ends = 0;
+	for (uint32_t i = 3; i < 6; ++i) {
+		const inst::Event e = eventAt(p, i);
+		CHECK(e.type == CLAP_EVENT_MIDI);
+		CHECK(e.value == doctest::Approx(0.0).epsilon(1e-9));
+		++ends;
+	}
+	CHECK(ends == 3);
+	CHECK(eventAt(p, 3).key == 64); // the choke's
+	CHECK(extOf(p).outOfOrder(p) == 0);
+}
+
+TEST_CASE("a plugin whose note port offers both dialects keeps CLAP's own note events") {
+	Dialect dialect(2);
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	CHECK(guest->takesNotes());
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 60, 3, 7, 0)));
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	const clap_plugin* p = guest->raw();
+	REQUIRE(extOf(p).logged(p) == 1);
+	CHECK(eventAt(p, 0).type == CLAP_EVENT_NOTE_ON);
+	CHECK(eventAt(p, 0).noteId == 7);
+}
+
+TEST_CASE("held MIDI notes are ended when the guest releases them, and a start still waiting is forgotten") {
+	Dialect dialect(1);
+	auto guest = openGuest(kInstrumentPath);
+	REQUIRE(guest->activate(kRate, 256));
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 60, 0, 1, 4)));
+	Block b(64);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	REQUIRE(guest->queueNote(note(HostNote::Kind::On, 62, 0, 2, 5))); // still waiting: never heard, so no end for it
+	guest->releaseNotes();
+	CHECK(guest->heldNotes() == 0);
+	REQUIRE(guest->processStereo(b.l.data(), b.r.data(), 64));
+	const clap_plugin* p = guest->raw();
+	REQUIRE(extOf(p).logged(p) == 2);
+	CHECK(eventAt(p, 1).type == CLAP_EVENT_MIDI);
+	CHECK(eventAt(p, 1).channel == 4);
+	CHECK(eventAt(p, 1).key == 60);
+	CHECK(eventAt(p, 1).value == doctest::Approx(0.0).epsilon(1e-9));
+}

@@ -605,8 +605,10 @@ bool ClapGuest::activate(double sampleRate, int maxFrames) {
 	discard_.reserve(static_cast<size_t>(outPorts) * 2);
 	port0In_ = inPorts == 0 ? 0u : channelsOf(0, true);
 	hasAudioIn_ = inPorts > 0;
-	// THE NOTE INPUT: the first port that reads CLAP's own note events. The host's port 0 is delivered there.
+	// THE NOTE INPUT: the first port that reads CLAP's own note events. The host's port 0 is delivered there. A plugin with no such port but one that reads MIDI is
+	// fed MIDI note on and off instead (the first such port); where a port reads both, CLAP's notes are kept.
 	takesNotes_ = false;
+	noteMidi_ = false;
 	notePort_ = 0;
 	noteCount_ = 0;
 	noteLastOffset_ = 0;
@@ -620,6 +622,14 @@ bool ClapGuest::activate(double sampleRate, int maxFrames) {
 			clap_note_port_info info {};
 			if (notePorts->get(plugin_, i, true, &info) && (info.supported_dialects & CLAP_NOTE_DIALECT_CLAP) != 0) {
 				takesNotes_ = true;
+				notePort_ = static_cast<uint16_t>(i);
+			}
+		}
+		for (uint32_t i = 0; i < nIn && !takesNotes_; ++i) {
+			clap_note_port_info info {};
+			if (notePorts->get(plugin_, i, true, &info) && (info.supported_dialects & CLAP_NOTE_DIALECT_MIDI) != 0) {
+				takesNotes_ = true;
+				noteMidi_ = true;
 				notePort_ = static_cast<uint16_t>(i);
 			}
 		}
@@ -653,6 +663,7 @@ bool ClapGuest::activate(double sampleRate, int maxFrames) {
 void ClapGuest::deactivate() {
 	// WHAT WAS WAITING FOR A BLOCK THAT WILL NOT COME is forgotten with the activation (a plugin deactivated drops its voices).
 	takesNotes_ = false;
+	noteMidi_ = false;
 	noteCount_ = 0;
 	noteLastOffset_ = 0;
 	heldCount_ = 0;
@@ -800,6 +811,9 @@ bool ClapGuest::queueNote(const HostNote& n) noexcept {
 	}
 	const uint32_t time = std::max(n.offset, noteLastOffset_);
 	const int16_t port = n.port == 0 ? static_cast<int16_t>(notePort_) : n.port;
+	if (noteMidi_) {
+		return queueMidiNote(n, end, time, port);
+	}
 	NoteEvent& slot = noteEvents_[noteCount_];
 	if (n.kind == HostNote::Kind::Expression) {
 		clap_event_note_expression e {};
@@ -853,12 +867,83 @@ bool ClapGuest::queueNote(const HostNote& n) noexcept {
 	return true;
 }
 
+// THE MIDI DIALECT: a note on is 0x9n key velocity (1..127: the velocity 0 that means "off" in MIDI is never sent for a start), a note off or a choke is 0x8n key 0, the channel and
+// key as the host gave them (a key past 127 or a channel past 15 is not a MIDI note: refused, counted). An expression has no MIDI form here and is refused. An end is matched as CLAP
+// matches it (-1 is any), and one MIDI note off goes for each distinct note it ends, so a wildcard end is expanded against what is held. The list room is the same as CLAP's.
+bool ClapGuest::queueMidiNote(const HostNote& n, bool end, uint32_t time, int16_t port) noexcept {
+	if (n.kind == HostNote::Kind::Expression) {
+		return false;
+	}
+	const auto put = [&](uint8_t status, int16_t channel, int16_t key, uint8_t velocity) {
+		clap_event_midi e {};
+		e.header = { sizeof(e), time, CLAP_CORE_EVENT_SPACE_ID, static_cast<uint16_t>(CLAP_EVENT_MIDI), 0 };
+		e.port_index = static_cast<uint16_t>(port < 0 ? notePort_ : port);
+		e.data[0] = static_cast<uint8_t>(status | (channel & 0x0f));
+		e.data[1] = static_cast<uint8_t>(key & 0x7f);
+		e.data[2] = velocity;
+		noteEvents_[noteCount_++].midi = e;
+	};
+	if (!end) {
+		if (n.channel < 0 || n.channel > 15 || n.key < 0 || n.key > 127) {
+			++notesDropped_;
+			return false;
+		}
+		bool known = false;
+		for (size_t i = 0; i < heldCount_ && !known; ++i) {
+			known = held_[i].id == n.noteId && held_[i].port == port && held_[i].channel == n.channel && held_[i].key == n.key;
+		}
+		if (!known) {
+			if (heldCount_ >= kHeldCapacity) {
+				++notesDropped_;
+				return false;
+			}
+			held_[heldCount_++] = HeldNote { n.noteId, port, n.channel, n.key };
+		}
+		put(0x90, n.channel, n.key, static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(n.velocity * 127.0)), 1, 127)));
+	}
+	else {
+		// ONE END PER (channel, key) AMONG WHAT IT MATCHES, and only while the list has room (the ends' reserve is what a start leaves).
+		bool any = false;
+		for (size_t i = 0; i < heldCount_;) {
+			const HeldNote& h = held_[i];
+			if ((n.noteId < 0 || h.id == n.noteId) && (port < 0 || h.port == port) && (n.channel < 0 || h.channel == n.channel) && (n.key < 0 || h.key == n.key)) {
+				const HeldNote gone = h;
+				held_[i] = held_[--heldCount_];
+				bool twin = false; // another note on the same channel and key is still held (its id differs): one MIDI note off would end it too, so wait for it
+				for (size_t j = 0; j < heldCount_ && !twin; ++j) {
+					twin = held_[j].port == gone.port && held_[j].channel == gone.channel && held_[j].key == gone.key;
+				}
+				if (!twin && noteCount_ < kNoteCapacity) {
+					put(0x80, gone.channel, gone.key, 0);
+					any = true;
+				}
+			}
+			else {
+				++i;
+			}
+		}
+		if (!any && n.channel >= 0 && n.channel <= 15 && n.key >= 0 && n.key <= 127 && noteCount_ < kNoteCapacity) {
+			put(0x80, n.channel, n.key, 0); // an end for a note the host never started: sent as asked, as CLAP's would be
+		}
+	}
+	noteLastOffset_ = time;
+	heldShown_.store(static_cast<uint32_t>(heldCount_), std::memory_order_relaxed);
+	return true;
+}
+
 void ClapGuest::releaseNotes() noexcept {
 	// WHAT WAITED IS FORGOTTEN (a start that never reached the plugin must not start now), AND AN END GOES FOR EVERY NOTE THE PLUGIN WAS TOLD OF.
 	// A NOTE WHOSE START IS AMONG WHAT WAITED WAS NEVER HEARD, so it gets no end either.
 	const auto waiting = [&](const HeldNote& h) {
 		for (size_t j = 0; j < noteCount_; ++j) {
 			const clap_event_header& hd = noteEvents_[j].note.header;
+			if (hd.type == CLAP_EVENT_MIDI) {
+				const clap_event_midi& m = noteEvents_[j].midi;
+				if ((m.data[0] & 0xf0) == 0x90 && m.data[1] == (h.key & 0x7f) && (m.data[0] & 0x0f) == (h.channel & 0x0f) && m.port_index == static_cast<uint16_t>(h.port)) {
+					return true;
+				}
+				continue;
+			}
 			if (hd.type == CLAP_EVENT_NOTE_ON && noteEvents_[j].note.note_id == h.id && noteEvents_[j].note.key == h.key
 			    && noteEvents_[j].note.channel == h.channel && noteEvents_[j].note.port_index == h.port) {
 				return true;
@@ -879,6 +964,16 @@ void ClapGuest::releaseNotes() noexcept {
 	}
 	for (size_t i = 0; i < heldCount_ && noteCount_ < kNoteCapacity; ++i) {
 		if (skip[i]) {
+			continue;
+		}
+		if (noteMidi_) {
+			clap_event_midi m {};
+			m.header = { sizeof(m), 0, CLAP_CORE_EVENT_SPACE_ID, static_cast<uint16_t>(CLAP_EVENT_MIDI), 0 };
+			m.port_index = static_cast<uint16_t>(held_[i].port < 0 ? notePort_ : held_[i].port);
+			m.data[0] = static_cast<uint8_t>(0x80 | (held_[i].channel & 0x0f));
+			m.data[1] = static_cast<uint8_t>(held_[i].key & 0x7f);
+			m.data[2] = 0;
+			noteEvents_[noteCount_++].midi = m;
 			continue;
 		}
 		clap_event_note e {};

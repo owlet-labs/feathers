@@ -118,7 +118,7 @@ public:
 	/// THE CONTROLLERS: handed with the notes wherever the plugin has a note port (raw to a port that reads MIDI, as CLAP's expressions where CLAP has a form, otherwise dropped).
 	[[nodiscard]] bool takesControllers() const noexcept override { return takesNotes_; }
 	/// HOW MANY CONTROLLERS (and note expressions) WERE NOT DELIVERED FOR WANT OF A FORM the note port reads, since `activate`. Those dropped for want of room are `notesDropped`. AUDIO THREAD.
-	[[nodiscard]] uint32_t controllersDropped() const noexcept { return controllersDropped_; }
+	[[nodiscard]] uint32_t controllersDropped() const noexcept override { return controllersDropped_; }
 	[[nodiscard]] bool nonDestructiveMod() const override { return true; }
 	void queueParamMod(uint32_t id, double amount) override;
 	void setParamIndication(uint32_t id, bool mapped, bool modulated, const char* label) override;

@@ -1442,9 +1442,9 @@ TEST_CASE("a Plugin device hands its instrument the controllers among the notes 
 	CHECK(out[4].timeSamples == 200);
 }
 
-TEST_CASE("a Plugin device lets go of a held pedal once on each of its release triggers: bypass, an all-notes-off, a reactivation") {
-	const char* const kTriggers[] = { "bypass and back", "all notes off through the note road", "prepared again (deactivate, activate)" };
-	for (int t = 0; t < 3; ++t) {
+TEST_CASE("a Plugin device lets go of a held pedal once on each of its release triggers: bypass, patch load, an all-notes-off, a reactivation") {
+	const char* const kTriggers[] = { "bypass and back", "patch load into the same plugin", "all notes off through the note road", "prepared again (deactivate, activate)" };
+	for (int t = 0; t < 4; ++t) {
 		CAPTURE(std::string(kTriggers[t]));
 		Dialect dialect(1);
 		Seat seat(kInstrumentPath);
@@ -1465,13 +1465,25 @@ TEST_CASE("a Plugin device lets go of a held pedal once on each of its release t
 			seat.run({}, b, 128);
 			break;
 		case 1: {
+			std::vector<uint8_t> body;
+			const device::ByteSink sink { &body, [](void* ctx, const uint8_t* d, size_t n) {
+				                             auto* v = static_cast<std::vector<uint8_t>*>(ctx);
+				                             v->insert(v->end(), d, d + n);
+			                             } };
+			REQUIRE(fx::plugin::kBodyOps.saveState(seat.storage(), sink));
+			REQUIRE(fx::plugin::kBodyOps.loadState(seat.storage(), body.data(), body.size()));
+			REQUIRE(seat.raw() == p); // the same plugin: its state is put back, the instance kept
+			seat.run({}, b, 128);
+			break;
+		}
+		case 2: {
 			device::NoteEvent all = offAt(-1, 10, -1);
 			all.channel = -1;
 			all.port = -1;
 			seat.run({ all }, b, 128);
 			break;
 		}
-		case 2:
+		case 3:
 			seat.engine.prepare(kRate * 2.0, 4096);
 			p = seat.raw();
 			REQUIRE(p != nullptr);

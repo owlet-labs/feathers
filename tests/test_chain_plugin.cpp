@@ -1376,3 +1376,105 @@ TEST_CASE("chain plugin: an emitter's room is made by giving up the latest contr
 	// A LIST THAT FITS is untouched.
 	CHECK(rack::RackEngine::dropControllersFor(list.data(), kept, 120) == 120);
 }
+
+#if defined(__linux__)
+TEST_CASE("chain plugin: a hosted MIDI-only instrument is let go of a held pedal, bend and pressure once, and its held notes are ended, by a bypass, a CC123 and a CC120 from the DAW") {
+	hosting::setHostingEnabled(true);
+	fx::plugin::setEnvOverrideAllowed(true);
+	::setenv(fx::plugin::kPathVariable, FEATHERS_CLAP_INSTRUMENT_PATH, 1);
+	hosting::Module probe;
+	std::string error;
+	REQUIRE_MESSAGE(probe.open(FEATHERS_CLAP_INSTRUMENT_PATH, error), error);
+	const auto dialect = reinterpret_cast<void (*)(uint32_t)>(probe.symbol("feathers_probe_instrument_dialect"));
+	const auto logged = reinterpret_cast<uint32_t (*)()>(probe.symbol("feathers_probe_instrument_logged"));
+	const auto event = reinterpret_cast<void (*)(uint32_t, test::instrument::Event*)>(probe.symbol("feathers_probe_instrument_event"));
+	REQUIRE(dialect != nullptr);
+	REQUIRE(logged != nullptr);
+	REQUIRE(event != nullptr);
+	using Bytes = std::array<uint8_t, 3>;
+	// WHAT THE PROBE WAS HANDED FROM RECORD `from` ON, as bytes in order (every event it records carries them: its port reads MIDI only).
+	const auto since = [&](uint32_t from) {
+		std::vector<Bytes> got;
+		for (uint32_t i = from; i < logged(); ++i) {
+			test::instrument::Event e;
+			event(i, &e);
+			got.push_back(e.midi);
+		}
+		return got;
+	};
+	const auto count = [](const std::vector<Bytes>& got, Bytes b) { return std::count(got.begin(), got.end(), b); };
+	const char* const kTriggers[] = { "bypass", "CC123 all notes off", "CC120 all sound off" };
+	dialect(1);
+	for (int t = 0; t < 3; ++t) {
+		CAPTURE(std::string(kTriggers[t]));
+		Venue v;
+		const uint32_t id = v.add(fx::plugin::kTraits.tag);
+		v.blocks(2);
+		const uint32_t before = logged();
+		// THE PASSAGE: two notes, the pedal down, a bend off centre, a channel pressure, and one note let up (the pedal would hold it); the other stays held.
+		Midi in;
+		in.push(10, 0x90, 60, 100);
+		in.push(12, 0x90, 64, 100);
+		in.push(20, 0xB0, 64, 127);
+		in.push(30, 0xE0, 0x00, 0x60);
+		in.push(40, 0xD0, 0x40, 0x00);
+		in.push(100, 0x80, 60, 0);
+		v.block(&in.in);
+		const std::vector<Bytes> passage = since(before);
+		const std::vector<Bytes> wantPassage = { { 0x90, 60, 100 }, { 0x90, 64, 100 }, { 0xB0, 64, 127 }, { 0xE0, 0x00, 0x60 }, { 0xD0, 0x40, 0 }, { 0x80, 60, 0 } };
+		REQUIRE(passage == wantPassage);
+		std::vector<uint64_t> frames;
+		for (uint32_t i = before; i < logged(); ++i) {
+			test::instrument::Event e;
+			event(i, &e);
+			frames.push_back(e.frame);
+		}
+		const std::vector<uint64_t> gaps = { 0, 2, 10, 20, 30, 90 }; // the DAW's samples, less the first
+		for (size_t i = 0; i < frames.size(); ++i) {
+			CAPTURE(i);
+			CHECK(frames[i] - frames[0] == gaps[i]);
+		}
+		// THE TRIGGER.
+		const uint32_t mark = logged();
+		const auto trigger = [&] {
+			if (t == 0) {
+				v.set(id, "enabled", 0.0f); // the user's bypass, through the bridge as the editor and the host set it
+				v.blocks(4);
+				v.set(id, "enabled", 1.0f);
+				v.blocks(2);
+			}
+			else {
+				Midi panic;
+				panic.push(5, 0xB0, t == 1 ? 123 : 120, 0);
+				v.block(&panic.in);
+				v.blocks(1);
+			}
+		};
+		trigger();
+		const std::vector<Bytes> released = since(mark);
+		CAPTURE(released.size());
+		CHECK(count(released, { 0xB0, 64, 0 }) == 1);    // the pedal up, once
+		CHECK(count(released, { 0xE0, 0x00, 0x40 }) == 1); // the bend centred (8192), once
+		CHECK(count(released, { 0xD0, 0x00, 0x00 }) == 1); // the pressure to 0, once
+		CHECK(count(released, { 0x80, 64, 0 }) == 1);    // the note still held, ended once
+		CHECK(count(released, { 0x80, 60, 0 }) == 0);    // the one already ended is not ended again
+		CHECK(released.size() == 4);                     // nothing else: no raw CC123/120, no mod wheel
+		// THE ORDER: a release ends the notes and then lets go of the channel; a panic lets go of the channel ahead of the ends it asks for.
+		const std::vector<Bytes> neutral = { { 0xB0, 64, 0 }, { 0xE0, 0x00, 0x40 }, { 0xD0, 0x00, 0x00 } };
+		std::vector<Bytes> wantReleased = neutral;
+		if (t == 0) {
+			wantReleased.insert(wantReleased.begin(), Bytes { 0x80, 64, 0 });
+		}
+		else {
+			wantReleased.push_back(Bytes { 0x80, 64, 0 });
+		}
+		CHECK(released == wantReleased);
+		// A SECOND TIME: nothing is left to let go.
+		const uint32_t again = logged();
+		trigger();
+		CHECK(since(again).empty());
+	}
+	dialect(0);
+	::unsetenv(fx::plugin::kPathVariable);
+}
+#endif

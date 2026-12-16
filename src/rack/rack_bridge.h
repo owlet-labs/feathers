@@ -18,6 +18,7 @@
 #pragma once
 
 #include "rack/device_captions.h"
+#include "backplane/assign_board.h"
 #include "backplane/route_reach.h"
 #include "backplane/device_host.h"
 #include "plugin/ui_note_ring.h"
@@ -330,6 +331,15 @@ public:
 			*hi = r.hi;
 			return true;
 		};
+		// AND MODULATION ASSIGNING, answered by this bridge, which owns the routes and hears the editor's arm.
+		// A chain that is itself inside a host has an arm that is its host's, not this level's: it offers none, and a leaf in it is told false.
+		if (!record_.hasOuterGate()) {
+			gate.assignHost = const_cast<RackBridge*>(this); // a bridge is never const-defined
+			gate.assignState = [](void* bridge, DeviceInstanceId, device::AssignState* out) { return static_cast<RackBridge*>(bridge)->assignState(out); };
+			gate.assignRoute = [](void* bridge, DeviceInstanceId self, uint64_t source, size_t control, float depth) {
+				return static_cast<RackBridge*>(bridge)->assignRoute(self, source, control, depth);
+			};
+		}
 		gate.captionHost = const_cast<RackBridge*>(this); // a bridge is never const-defined
 		gate.setOutputCaptions = [](void* host, DeviceInstanceId self, std::span<const device::OutputCaption> captions) {
 			static_cast<RackBridge*>(host)->setOutputCaptions(self, captions);
@@ -486,6 +496,11 @@ public:
 	}
 	void beginRouteGesture() override {}
 	void endRouteGesture() override {}
+	/// **MODULATION ASSIGNING, TOLD TO A DEVICE THAT ASKS** (`LeafServices::assignState` and `assignRoute`): see `ParamBridge::setAssignState`, whose twin this is.
+	void setAssignState(std::optional<backplane::Source> armed, bool cancelled, bool paused) noexcept { assign_.set(armed, cancelled, paused); }
+	bool assignState(device::AssignState* out) const noexcept { return assign_.read(out); }
+	bool assignRoute(DeviceInstanceId self, uint64_t source, size_t control, float depth) { return backplane::assignRouteOver(*this, self, source, control, depth); }
+	[[nodiscard]] backplane::AssignBoard& board() noexcept { return assign_; }
 	/// **A HAND ON A CARD'S KNOB, BRACKETED FOR THE DAW** (host slots, T10): with a pool, a control that holds
 	/// a slot sends the host Begin / End on it (`SlotOwner::beginGesture`), so a drag records into its lane
 	/// as one gesture. Without one there is no host parameter to tell.
@@ -1229,6 +1244,8 @@ private:
 	device::Subscribers<size_t> macroRenameSubscribers_;
 	/// See `takeStateDirty`. Message thread on both sides; atomic for `ParamBridge::stateDirty_`'s shape.
 	std::atomic<bool> stateDirty_ { false };
+	/// See `setAssignState`.
+	backplane::AssignBoard assign_;
 	/// Inside `loadPatch`, whose own verbs must not read as edits (`markStateDirty`).
 	bool loading_ = false;
 	/// How far `fragmentWithin` walks out: past any depth a chain may have.

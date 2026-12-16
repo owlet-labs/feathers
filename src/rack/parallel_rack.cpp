@@ -2159,7 +2159,8 @@ bool sameNote(int16_t channelA, int16_t keyA, int32_t idA, int16_t channelB, int
 bool sameEvent(const device::NoteEvent& a, const device::NoteEvent& b) noexcept {
 	return a.kind == b.kind && a.timeSamples == b.timeSamples && a.key == b.key && a.channel == b.channel
 	       && a.noteId == b.noteId && a.port == b.port && a.velocity == b.velocity && a.expressionId == b.expressionId
-	       && a.expressionValue == b.expressionValue;
+	       && a.expressionValue == b.expressionValue && a.midiStatus == b.midiStatus && a.midiData1 == b.midiData1
+	       && a.midiData2 == b.midiData2;
 }
 
 } // namespace
@@ -2236,6 +2237,9 @@ size_t keyFilter(std::array<uint64_t, 2>& held, int key, bool takesAll, const de
 			break;
 		case device::NoteEvent::Kind::Expression:
 			pass = any || e.key < 0 || mine || heldBit(held, e.key);
+			break;
+		case device::NoteEvent::Kind::Midi:
+			pass = true; // A CONTROLLER IS NO KEY'S: every chain is handed it (a hosted instrument in a keyed chain still bends)
 			break;
 		}
 		if (pass) {
@@ -2769,6 +2773,16 @@ size_t Rack::deliverNotes(const Lineup* live, device::NoteEvent* out, size_t cap
 			if (e.key < 0 || heard(e.channel, e.key, e.noteId) > 0) {
 				(void)put(e); // only on a note that is sounding
 			}
+			break;
+		}
+		case device::NoteEvent::Kind::Midi: {
+			// A CONTROLLER EVERY CHAIN PASSED ON is one controller: the group goes out once, whatever the chains' levels.
+			for (size_t j = i; j < stagedCount_ && staged_[j].e.timeSamples == e.timeSamples; ++j) {
+				if (!staged_[j].done && sameEvent(staged_[j].e, e)) {
+					staged_[j].done = true;
+				}
+			}
+			(void)put(e);
 			break;
 		}
 		}

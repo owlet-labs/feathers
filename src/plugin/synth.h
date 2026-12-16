@@ -382,6 +382,11 @@ public:
 
 	void sustainPedal(int16_t channel, bool down);
 
+	/// **A RAW MIDI CHANNEL MESSAGE THROUGH THE LANE'S NOTE ROAD** (`NoteEvent::Kind::Midi`): a CC, a bend, a pressure or a program
+	/// change, at its sample, for a device in the lane that reads it (a hosted instrument). It plays no voice and the strip does not
+	/// hear it (`captureNote` would spend the strip's note room on it); the synth's own bend and pedal roads are separate.
+	void midiMessage(int16_t channel, uint8_t status, uint8_t data1, uint8_t data2);
+
 	/// **A NOTE THE HOST ISSUED HAS ENDED** (CLAP_EVENT_NOTE_END): the port is ours, the channel, key and id are the
 	/// ones the host's note-on carried. Filled by the voice-end paths, drained by the plugin once per process call.
 	struct NoteEnd {

@@ -155,6 +155,9 @@ void ResonateDsp::reset() {
 
 void ResonateDsp::queueNotes(const device::NoteEvent* in, size_t count) {
 	for (size_t i = 0; i < count && queued_ < kMaxQueuedNotes; ++i) {
+		if (device::isControllerEvent(in[i])) {
+			continue; // A CONTROLLER MOVES NO HEAD, and a queue full of them would cost a note
+		}
 		queue_[queued_++] = in[i];
 	}
 }
@@ -638,6 +641,8 @@ void ResonateDsp::applyNotes() {
 		case device::NoteEvent::Kind::Choke:
 			physicalOff(e, true);
 			break;
+		case device::NoteEvent::Kind::Midi:
+			break; // never queued (`queueNotes`)
 		case device::NoteEvent::Kind::Expression:
 			// A KEY'S TUNING (CLAP_NOTE_EXPRESSION_TUNING, semitones, absolute): its heads bend toward it (glide); a negative
 			// key is CLAP's wildcard and tunes every key. The drone's strings are not played by keys and never bend.

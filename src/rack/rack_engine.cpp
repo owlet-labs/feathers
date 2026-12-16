@@ -440,6 +440,17 @@ size_t RackEngine::processNotesNow(const device::NoteEvent* in, size_t count, de
 	return delivered;
 }
 
+size_t RackEngine::dropControllersFor(device::NoteEvent* list, size_t count, size_t limit) noexcept {
+	// LATEST FIRST, keeping the rest in order: a controller is the one event a full list may lose (`device::isControllerEvent`).
+	for (size_t i = count; i-- > 0 && count > limit;) {
+		if (device::isControllerEvent(list[i])) {
+			std::copy(list + i + 1, list + count, list + i);
+			--count;
+		}
+	}
+	return count;
+}
+
 size_t RackEngine::emitNotesNow(const device::TransportClock& clock, uint64_t sampleNow, device::NoteEvent* out,
                                 size_t capacity, uint32_t* samplesUntilNext) noexcept {
 	uint32_t soonest = std::numeric_limits<uint32_t>::max();
@@ -486,6 +497,10 @@ size_t RackEngine::emitNotesNow(const device::TransportClock& clock, uint64_t sa
 				produced = std::min(produced, kMaxNotes);
 			}
 			if (emits) {
+				// **ROOM FOR ITS STEPS IS NEVER TAKEN BY CONTROLLERS**: what it passed on fills the list from the front, so a dense
+				// controller stream there would leave no room for the notes it makes. The latest controllers give way until
+				// `kEmitRoom` slots are free (or none is left to give way); a note it passed on is never dropped for one.
+				produced = dropControllersFor(next.data(), produced, kMaxNotes - std::min(kMaxNotes, kEmitRoom));
 				// ITS OWN EVENTS AFTER WHAT IT PASSED ON, in the room left. The count is clamped, as `advanceNotes`
 				// clamps one: a device's word is not trusted with the next device's buffer.
 				uint32_t until = std::numeric_limits<uint32_t>::max();

@@ -201,6 +201,9 @@ void StepEmitter::processNotes(const device::NoteEvent* in, size_t inCount, devi
 		case device::NoteEvent::Kind::Expression:
 			pass(e);
 			break;
+		case device::NoteEvent::Kind::Midi:
+			pass(e); // A CONTROLLER IS NOT THE ARP'S: on down the chain, in its place among the notes
+			break;
 		}
 	}
 	if (outCount != nullptr) {

@@ -215,6 +215,8 @@ void NoteExpressions::processNotes(const device::NoteEvent* in, size_t inCount,
 			}
 			break;
 		}
+		case device::NoteEvent::Kind::Midi:
+			break; // a controller is no note's expression: it passes below
 		}
 
 		// **EVERY EVENT PASSES THROUGH, WHATEVER WE DID WITH IT.** `NoteOps` states the rule that

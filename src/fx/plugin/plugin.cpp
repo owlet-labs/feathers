@@ -246,8 +246,8 @@ struct OpsPlugin {
 		}
 		for (size_t i = 0; i < count; ++i) {
 			const device::NoteEvent& e = in[i];
-			if (e.fromSteal) {
-				continue;
+			if (e.fromSteal || device::isControllerEvent(e)) {
+				continue; // a controller is not sent to the guest yet: it passes on down the chain untouched
 			}
 			const bool end = e.kind == device::NoteEvent::Kind::Off || e.kind == device::NoteEvent::Kind::Choke || (e.kind == device::NoteEvent::Kind::On && e.velocity <= 0.0);
 			if (noteQCount >= (end ? kNoteQueue : kNoteQueue - kNoteReserve)) {
@@ -284,6 +284,7 @@ struct OpsPlugin {
 				case device::NoteEvent::Kind::Off: h.kind = hosting::HostedPlugin::HostNote::Kind::Off; break;
 				case device::NoteEvent::Kind::Choke: h.kind = hosting::HostedPlugin::HostNote::Kind::Choke; break;
 				case device::NoteEvent::Kind::Expression: h.kind = hosting::HostedPlugin::HostNote::Kind::Expression; break;
+				case device::NoteEvent::Kind::Midi: continue; // never queued (`takeNotes`)
 				}
 				h.offset = rel < 0 ? 0u : static_cast<uint32_t>(rel);
 				h.noteId = e.noteId;

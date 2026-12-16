@@ -92,6 +92,7 @@
 #include "fx/harm/harm_types.h"
 #include "fx/plugin/plugin_types.h"
 #include "hosting/plugin_directory.h"
+#include "hosting/process_scanner.h"
 #include "plugin/ui/plugin_card.h"
 #include "mod/arp/pattern_types.h"
 #include "fx/automod/automod.h"
@@ -9195,3 +9196,70 @@ TEST_CASE("a Chain plugin alone completes a scan of an uncached plugin file: its
 	std::error_code ec;
 	fs::remove_all(root, ec);
 }
+
+TEST_CASE("a Chain plugin alone, with an empty cache, completes a scan through the helper to a written cache, and by the fallback road when the helper cannot start") {
+	// THE LAST SCAN CHANGE SHIPPED WITH THE CHAIN'S SCAN DEAD (only Feathers served the hand-offs): so each plugin stands ALONE on an empty cache. On the helper road nothing is handed to the main thread, and this case
+	// calls NO beat at all; on the fallback road (a helper that cannot be started) the file is read in this process and only the plugin's own main-thread beats serve it.
+	namespace fs = std::filesystem;
+	static int counter = 0;
+	const fs::path root = fs::temp_directory_path() / ("feathers-helper-scan-" + std::to_string(static_cast<long>(::getpid())) + "-" + std::to_string(counter++));
+	fs::create_directories(root / "cache");
+	fs::create_directories(root / "config");
+	fs::create_directories(root / "search");
+	const fs::path file = root / "search" / "uncached.clap";
+	fs::copy_file(FEATHERS_CLAP_PROBE_PATH, file);
+	const bool hostingWas = hosting::hostingEnabled();
+	hosting::setHostingEnabled(true);
+	for (const bool helper : { true, false }) {
+		CAPTURE(helper);
+		fs::remove(root / "cache" / "plugin-scan.cache");
+		hosting::DirectoryPaths paths;
+		paths.searchPaths = { root / "search" };
+		paths.cacheFile = root / "cache" / "plugin-scan.cache";
+		paths.sentinelFile = root / "cache" / "plugin-scan.sentinel";
+		paths.blocklistFile = root / "config" / "plugin-blocklist.txt";
+		hosting::ProcessScannerOptions options;
+		if (helper) {
+			options.image = hosting::embeddedScanHelper(&options.imageSize); // the helper THIS binary carries
+			options.extractDir = root / "extracted";
+			REQUIRE(options.image != nullptr);
+		}
+		else {
+			options.helperPath = "/nonexistent/feathers-plugin-scan";
+		}
+		auto directory = std::make_unique<hosting::PluginDirectory>(paths, hosting::makeProcessScanner(options));
+		directory->load();
+		REQUIRE(directory->everything().empty());
+		hosting::setPluginDirectoryForTest(directory.get());
+		{
+			Venue v;
+			directory->scanInBackground();
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+			while (directory->scanning() && std::chrono::steady_clock::now() < deadline) {
+				if (!helper) {
+					v.plugin->on_main_thread(v.plugin); // the Chain's own beat: the only thing that serves the hand-off
+				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(2));
+			}
+			CHECK_FALSE(directory->scanning());
+			const std::vector<hosting::PluginInfo> all = directory->everything();
+			REQUIRE(all.size() == 1);
+			CHECK(all[0].path == file.string());
+			CHECK(all[0].name == "Feathers Test Probe");
+			CHECK(fs::exists(root / "cache" / "plugin-scan.cache"));
+			CHECK(directory->filesReadForTest() == 1);
+			if (helper) {
+				CHECK(directory->scanRoad() == "a helper process");
+			}
+			else {
+				CHECK(directory->scanRoad().rfind("this process", 0) == 0);
+			}
+			directory->waitForScan();
+		}
+		hosting::setPluginDirectoryForTest(nullptr);
+	}
+	hosting::setHostingEnabled(hostingWas);
+	std::error_code ec;
+	fs::remove_all(root, ec);
+}
+

@@ -210,9 +210,10 @@ private:
 	std::unique_ptr<FileScanner> fallback_ = makeInProcessScanner();
 	std::atomic<bool> helperUnavailable_ { false };
 	mutable std::mutex firstOpenMutex_;
+	std::filesystem::path firstOpenOwn_; ///< THIS directory's own first-open sentinel: the configured name plus "<pid>-<n>", so two instances (Feathers and the Chain in one host, or two hosts) never share one
 	std::vector<std::pair<std::string, int64_t>> opened_; ///< under `firstOpenMutex_`
 	bool firstOpenActive_ = false;                         ///< a sentinel is written (under `firstOpenMutex_`)
-	void saveOpened() const;
+	void saveOpened(const std::string& dropPath = {}) const;
 	std::string roadNote_; ///< why files are read in this process, when the helper could not be started (under `mutex_`)
 	std::vector<std::pair<std::string, std::unique_ptr<FileScanner>>> otherScanners_; ///< by extension, lowercase
 	[[nodiscard]] FileScanner& scannerFor(const std::string& path);

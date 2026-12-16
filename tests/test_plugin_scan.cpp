@@ -32,6 +32,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -462,6 +463,15 @@ TEST_CASE("the answer's grammar: every deviation is a rejection and nothing read
 
 namespace {
 
+/// THE FIRST-OPEN SENTINELS IN A STATE DIRECTORY (each instance has one of its own: "first-open.sentinel.<pid>-<n>").
+int sentinelCount(const fs::path& dir) {
+	int n = 0;
+	for (const auto& e : fs::directory_iterator(dir)) {
+		n += e.path().filename().string().rfind("first-open.sentinel", 0) == 0 ? 1 : 0;
+	}
+	return n;
+}
+
 DirectoryPaths statePaths(const fs::path& dir) {
 	DirectoryPaths p;
 	p.cacheFile = dir / "cache.txt";
@@ -501,14 +511,14 @@ TEST_CASE("a plugin that ends the process when it is first initialised or activa
 		REQUIRE(r.started);
 		CHECK(r.signalled);
 		CHECK(r.signal == SIGABRT);
-		CHECK(fs::exists(d / "first-open.sentinel")); // what the process left behind
+		CHECK(sentinelCount(d.root) == 1); // what the process left behind
 		PluginDirectory next(statePaths(d.root), makeInProcessScanner());
 		next.load();
 		const std::string why = next.blockedReasonFor(file.string());
 		CHECK(why.rfind("[crash]", 0) == 0);
 		CHECK(why.find("first time") != std::string::npos);
 		CHECK_FALSE(next.openedBefore(file.string()));
-		CHECK_FALSE(fs::exists(d / "first-open.sentinel"));
+		CHECK(sentinelCount(d.root) == 0);
 	}
 }
 
@@ -522,19 +532,19 @@ TEST_CASE("a plugin that opens once is on the opened list and is no longer guard
 	const ProcessResult r = openInChild(d.root, file.string(), true);
 	REQUIRE(r.started);
 	CHECK(r.exitCode == 0);
-	CHECK_FALSE(fs::exists(d / "first-open.sentinel")); // gone: nothing ended the process
+	CHECK(sentinelCount(d.root) == 0); // gone: nothing ended the process
 	PluginDirectory again(statePaths(d.root), makeInProcessScanner());
 	again.load();
 	CHECK(again.blocked().empty());
 	CHECK(again.openedBefore(file.string()));
 	CHECK_FALSE(again.beginFirstOpen(file.string())); // opened before: no sentinel
-	CHECK_FALSE(fs::exists(d / "first-open.sentinel"));
+	CHECK(sentinelCount(d.root) == 0);
 	fs::last_write_time(file, fs::last_write_time(file) + 10s); // the file changed: it is a new file
 	CHECK_FALSE(again.openedBefore(file.string()));
 	CHECK(again.beginFirstOpen(file.string()));
-	CHECK(fs::exists(d / "first-open.sentinel"));
+	CHECK(sentinelCount(d.root) == 1);
 	again.endFirstOpen(file.string(), false);
-	CHECK_FALSE(fs::exists(d / "first-open.sentinel"));
+	CHECK(sentinelCount(d.root) == 0);
 	CHECK_FALSE(again.openedBefore(file.string()));
 }
 
@@ -546,7 +556,7 @@ TEST_CASE("a plugin that merely refuses is neither blocklisted nor counted as op
 	const ProcessResult r = openInChild(d.root, file.string(), true);
 	REQUIRE(r.started);
 	CHECK(r.exitCode == 3);
-	CHECK_FALSE(fs::exists(d / "first-open.sentinel"));
+	CHECK(sentinelCount(d.root) == 0);
 	PluginDirectory next(statePaths(d.root), makeInProcessScanner());
 	next.load();
 	CHECK(next.blocked().empty());
@@ -572,3 +582,86 @@ TEST_CASE("the first-open guard is off with hosting off, and with no state file"
 	CHECK(dir.beginFirstOpen(file.string()));
 	dir.endFirstOpen(file.string(), false);
 }
+
+TEST_CASE("two instances in one process, and two processes, first-opening files at once never blame a healthy plugin") {
+	const HostingOn on;
+	Dir d;
+	const fs::path a = d / "a.clap";
+	const fs::path b = d / "b.clap";
+	fs::copy_file(probe("ok"), a);
+	fs::copy_file(probe("ok"), b);
+	// FEATHERS AND THE CHAIN IN ONE HOST: two directories, one state directory, each with a sentinel of its own.
+	PluginDirectory feathers(statePaths(d.root), makeInProcessScanner());
+	PluginDirectory chain(statePaths(d.root), makeInProcessScanner());
+	feathers.load();
+	chain.load();
+	REQUIRE(feathers.beginFirstOpen(a.string()));
+	REQUIRE(chain.beginFirstOpen(b.string()));
+	CHECK(sentinelCount(d.root) == 2);
+	// A THIRD INSTANCE STARTING NOW (a new track) finds two sentinels of a LIVE process: not crashes.
+	PluginDirectory newcomer(statePaths(d.root), makeInProcessScanner());
+	newcomer.load();
+	CHECK(newcomer.blocked().empty());
+	CHECK(sentinelCount(d.root) == 2);
+	chain.endFirstOpen(b.string(), true);
+	CHECK(sentinelCount(d.root) == 1); // the other instance's sentinel is not the one that went
+	feathers.endFirstOpen(a.string(), true);
+	CHECK(sentinelCount(d.root) == 0);
+	PluginDirectory later(statePaths(d.root), makeInProcessScanner());
+	later.load();
+	CHECK(later.blocked().empty());
+	CHECK(later.openedBefore(a.string())); // both instances' entries are on the shared list: neither overwrote the other
+	CHECK(later.openedBefore(b.string()));
+
+	// TWO HOST PROCESSES OPENING THE SAME NEVER-OPENED FILE AT ONCE, four times over
+	const fs::path same = d / "same.clap";
+	fs::copy_file(probe("ok"), same);
+	std::vector<std::thread> threads;
+	std::vector<int> codes(4, -1);
+	for (size_t i = 0; i < codes.size(); ++i) {
+		threads.emplace_back([&, i] {
+			const ProcessResult r = openInChild(d.root, same.string(), true);
+			codes[i] = r.started && !r.signalled ? r.exitCode : -2;
+		});
+	}
+	for (std::thread& t : threads) {
+		t.join();
+	}
+	for (const int c : codes) {
+		CHECK(c == 0);
+	}
+	CHECK(sentinelCount(d.root) == 0);
+	PluginDirectory last(statePaths(d.root), makeInProcessScanner());
+	last.load();
+	CHECK(last.blocked().empty());
+	CHECK(last.openedBefore(same.string()));
+	CHECK(last.openedBefore(a.string())); // and nothing was lost from the list
+}
+
+TEST_CASE("a host killed in the middle of a first open is indistinguishable from a crash: the file is blocklisted, says why, and Retry gives it back") {
+	const HostingOn on;
+	Dir d;
+	const fs::path file = d / "slow-first-open.clap";
+	fs::copy_file(probe("hang"), file); // inside the plugin's own entry init when the host is killed
+	ProcessSpec spec;
+	spec.program = FEATHERS_FIRST_OPEN_CHILD_PATH;
+	spec.args = { d.root.string(), file.string(), "1" };
+	spec.timeout = 500ms; // the kill (a user's force-quit) lands while the plugin is still opening
+	spec.maxOutput = 1000;
+	const ProcessResult r = runProcess(spec);
+	REQUIRE(r.started);
+	REQUIRE(r.timedOut);
+	CHECK(sentinelCount(d.root) == 1);
+	PluginDirectory next(statePaths(d.root), makeInProcessScanner());
+	next.load();
+	const std::string why = next.blockedReasonFor(file.string());
+	CHECK(why.find("first time") != std::string::npos);
+	CHECK(why.find("Retry") != std::string::npos); // the reason names the way back
+	CHECK(sentinelCount(d.root) == 0);
+	CHECK(next.unblock(file.string()));
+	CHECK(next.blockedReasonFor(file.string()).empty());
+	PluginDirectory after(statePaths(d.root), makeInProcessScanner());
+	after.load();
+	CHECK(after.blocked().empty()); // Retry survives a restart
+}
+

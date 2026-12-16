@@ -29,8 +29,21 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdlib>
 #include <fstream>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <csignal>
+#include <unistd.h>
+#endif
 #include <map>
 #include <sstream>
 
@@ -50,7 +63,34 @@ namespace fs = std::filesystem;
 namespace {
 
 /// THE REASON A SENTINEL LEFT BEHIND GIVES, and the generation of the sentinel and blocklist format that makes it honest (see `openGuarded`).
-constexpr const char* kFirstOpenReason = "[crash] the process ended while this plugin was being opened for the first time (created, initialised or activated)";
+constexpr const char* kFirstOpenReason = "[crash] the process ended while this plugin was being opened for the first time (created, initialised or activated); if the host was only closed at that moment, Retry clears this";
+
+long currentProcessId() {
+#if defined(_WIN32)
+	return static_cast<long>(::GetCurrentProcessId());
+#else
+	return static_cast<long>(::getpid());
+#endif
+}
+
+/// WHETHER A PROCESS IS STILL RUNNING: a first-open sentinel of a live process is that process mid-open (another instance, another host), never a crash.
+bool processAlive(long pid) {
+	if (pid <= 0) {
+		return false;
+	}
+#if defined(_WIN32)
+	HANDLE h = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+	if (h == nullptr) {
+		return false;
+	}
+	DWORD code = 0;
+	const bool alive = ::GetExitCodeProcess(h, &code) != 0 && code == STILL_ACTIVE;
+	::CloseHandle(h);
+	return alive;
+#else
+	return ::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM;
+#endif
+}
 constexpr const char* kCrashReason = "the process ended while this file was being scanned (it most likely crashed)";
 constexpr const char* kScanGeneration = "2";
 
@@ -292,6 +332,11 @@ DirectoryPaths defaultPaths() {
 
 PluginDirectory::PluginDirectory(DirectoryPaths paths, std::unique_ptr<FileScanner> scanner)
     : paths_(std::move(paths)), scanner_(std::move(scanner)) {
+	if (!paths_.firstOpenFile.empty()) {
+		static std::atomic<unsigned> instances { 0 };
+		firstOpenOwn_ = paths_.firstOpenFile;
+		firstOpenOwn_ += "." + std::to_string(static_cast<long>(currentProcessId())) + "-" + std::to_string(instances.fetch_add(1));
+	}
 #if defined(FEATHERS_HOST_VST3)
 	otherScanners_.emplace_back(".vst3", makeVst3Scanner());
 #endif
@@ -417,21 +462,38 @@ void PluginDirectory::load() {
 				}
 			}
 		}
-		// A FIRST-OPEN SENTINEL LEFT BEHIND names the file whose create, init or activate ended the process: blocklisted like a scan's crash, and no longer "opened".
+		// A FIRST-OPEN SENTINEL LEFT BEHIND names the file whose create, init or activate ended its process: blocklisted like a scan's crash, and no longer "opened". Every instance has a sentinel of its
+		// own ("<name>.<pid>-<n>"), and one whose process is still running is that process mid-open, never a crash: it is left alone. (A host that was only closed during a first open looks the
+		// same as one that crashed: Retry is the way back.)
 		if (!paths_.firstOpenFile.empty()) {
 			std::error_code ec;
-			if (fs::exists(paths_.firstOpenFile, ec)) {
-				std::ifstream in(paths_.firstOpenFile);
+			const std::string base = paths_.firstOpenFile.filename().string();
+			std::vector<fs::path> found;
+			for (fs::directory_iterator it(paths_.firstOpenFile.parent_path(), ec), end; !ec && it != end; it.increment(ec)) {
+				const std::string name = it->path().filename().string();
+				if (name == base || name.rfind(base + ".", 0) == 0) {
+					found.push_back(it->path());
+				}
+			}
+			for (const fs::path& sentinel : found) {
+				const std::string name = sentinel.filename().string();
+				if (name.size() > base.size() + 1 && sentinel != firstOpenOwn_) {
+					const long pid = std::strtol(name.c_str() + base.size() + 1, nullptr, 10);
+					if (processAlive(pid)) {
+						continue;
+					}
+				}
+				std::ifstream in(sentinel);
 				std::string line;
 				std::getline(in, line);
 				const std::vector<std::string> f = split(line, '\t');
 				in.close();
+				fs::remove(sentinel, ec);
 				if (f.size() >= 2) {
-					std::erase_if(opened_, [&](const auto& o) { return o.first == f[0]; });
 					blockLocked(f[0], std::strtoll(f[1].c_str(), nullptr, 10), kFirstOpenReason);
+					std::erase_if(opened_, [&](const auto& o) { return o.first == f[0]; });
+					saveOpened(f[0]);
 				}
-				fs::remove(paths_.firstOpenFile, ec);
-				saveOpened();
 			}
 		}
 	}
@@ -452,14 +514,31 @@ void PluginDirectory::load() {
 	}
 }
 
-void PluginDirectory::saveOpened() const {
+void PluginDirectory::saveOpened(const std::string& dropPath) const {
 	if (paths_.openedFile.empty()) {
 		return;
+	}
+	// THE LIST IS SHARED BY EVERY INSTANCE (Feathers and the Chain in one host, two hosts): what another one added is kept, not overwritten from this one's memory.
+	std::vector<std::pair<std::string, int64_t>> all;
+	{
+		std::ifstream in(paths_.openedFile);
+		std::string line;
+		while (std::getline(in, line)) {
+			const std::vector<std::string> f = split(line, '\t');
+			if (f.size() >= 3 && f[0] == "opened" && f[1] != dropPath && std::none_of(opened_.begin(), opened_.end(), [&](const auto& o) { return o.first == f[1]; })) {
+				all.emplace_back(f[1], std::strtoll(f[2].c_str(), nullptr, 10));
+			}
+		}
+	}
+	for (const auto& o : opened_) {
+		if (o.first != dropPath) {
+			all.push_back(o);
+		}
 	}
 	std::error_code ec;
 	fs::create_directories(paths_.openedFile.parent_path(), ec);
 	std::ofstream out(paths_.openedFile, std::ios::trunc);
-	for (const auto& [path, mtime] : opened_) {
+	for (const auto& [path, mtime] : all) {
 		out << "opened\t" << clean(path) << '\t' << mtime << '\n';
 	}
 }
@@ -480,8 +559,8 @@ bool PluginDirectory::beginFirstOpen(const std::string& path) {
 		return false;
 	}
 	std::error_code mk;
-	fs::create_directories(paths_.firstOpenFile.parent_path(), mk);
-	std::ofstream(paths_.firstOpenFile, std::ios::trunc) << clean(path) << '\t' << mtime << '\n';
+	fs::create_directories(firstOpenOwn_.parent_path(), mk);
+	std::ofstream(firstOpenOwn_, std::ios::trunc) << clean(path) << '\t' << mtime << '\n';
 	firstOpenActive_ = true;
 	return true;
 }
@@ -493,7 +572,7 @@ void PluginDirectory::endFirstOpen(const std::string& path, bool markOpened) {
 		return;
 	}
 	std::error_code rm;
-	fs::remove(paths_.firstOpenFile, rm);
+	fs::remove(firstOpenOwn_, rm);
 	firstOpenActive_ = false;
 	if (markOpened) {
 		std::erase_if(opened_, [&](const auto& o) { return o.first == path; });

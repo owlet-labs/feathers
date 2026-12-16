@@ -1519,8 +1519,8 @@ uint32_t Vst3Guest::notesDropped() const noexcept { return d_->notesDropped; }
 // could not be tracked is not started (it could never be ended). A note expression is VST3's per note id, so an expression for a note with no id is found by its key and channel among the held, or dropped.
 bool Vst3Guest::queueNote(const HostNote& n) noexcept {
 	Impl& d = *d_;
-	if (!d.active || !d.takesNotes) {
-		return false;
+	if (!d.active || !d.takesNotes || n.kind == HostNote::Kind::Midi) {
+		return false; // a controller has no VST3 road here yet: refused, and never read as a note
 	}
 	const bool end = n.kind == HostNote::Kind::Off || n.kind == HostNote::Kind::Choke || (n.kind == HostNote::Kind::On && n.velocity <= 0.0);
 	if (d.noteCount >= (end ? kNoteCapacity : kNoteCapacity - kNoteReserve)) {

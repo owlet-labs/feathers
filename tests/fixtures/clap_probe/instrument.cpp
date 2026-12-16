@@ -182,8 +182,16 @@ void handle(const clap_event_header* h, uint32_t blockFrames) {
 	if (h->type == CLAP_EVENT_MIDI) {
 		const auto* m = reinterpret_cast<const clap_event_midi*>(h);
 		const uint8_t status = m->data[0] & 0xf0;
+		e.midi = { m->data[0], m->data[1], m->data[2] };
 		if (status != 0x80 && status != 0x90) {
-			return; // not a note: not recorded
+			// A CONTROLLER (or any MIDI message that is not a note): recorded with its bytes and time, and nothing else is done with it.
+			e.port = static_cast<int16_t>(m->port_index);
+			e.channel = static_cast<int16_t>(m->data[0] & 0x0f);
+			e.key = -1;
+			if (gLogged < kMaxLog) {
+				gLog[gLogged++] = e;
+			}
+			return;
 		}
 		noteType = (status == 0x90 && m->data[2] > 0) ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF;
 		fromMidi.header = *h;
@@ -368,3 +376,10 @@ extern "C" CLAP_EXPORT void feathers_probe_instrument_audio_in(uint32_t on) { gW
 /// THE NOTE DIALECT THE NOTE PORT OFFERS from the next activate on (0 CLAP, 1 MIDI only, 2 both preferring MIDI).
 extern "C" CLAP_EXPORT void feathers_probe_instrument_dialect(uint32_t dialect) { gDialect.store(dialect); }
 extern "C" CLAP_EXPORT const clap_plugin_entry clap_entry = { CLAP_VERSION_INIT, entryInit, entryDeinit, entryFactory };
+/// THE RECORD, READ WITHOUT THE PLUGIN'S POINTER (a probe hosted deep inside another plugin, where the test cannot reach the instance): the file-scope log the extension reads.
+extern "C" CLAP_EXPORT uint32_t feathers_probe_instrument_logged() { return gLogged; }
+extern "C" CLAP_EXPORT void feathers_probe_instrument_event(uint32_t index, inst::Event* out) {
+	if (out != nullptr) {
+		*out = index < gLogged ? gLog[index] : inst::Event {};
+	}
+}

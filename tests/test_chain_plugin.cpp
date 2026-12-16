@@ -31,6 +31,10 @@
 #include "rack/rack_test_ext.h"
 #include "rack/parallel_rack.h"
 #include "chain_effect_rig.h"
+#include "fixtures/clap_probe/instrument_ext.h"
+#include "fx/plugin/plugin_types.h"
+#include "hosting/hosting_prefs.h"
+#include "hosting/module.h"
 
 #include <clap/clap.h>
 
@@ -1277,4 +1281,98 @@ TEST_CASE("chain plugin: MIDI all-notes-off and all-sound-off each leave as one 
 		REQUIRE(v.heard.size() == 1);
 		CHECK(v.heard[0] == noteHeard(at + 30, cc == 123 ? CLAP_EVENT_NOTE_OFF : CLAP_EVENT_NOTE_CHOKE, -1, 3));
 	}
+}
+
+#if defined(__linux__)
+TEST_CASE("chain plugin: DAW MIDI into the chain reaches a hosted instrument with the same bytes at the same sample, and still leaves the chain") {
+	hosting::setHostingEnabled(true);
+	fx::plugin::setEnvOverrideAllowed(true);
+	::setenv(fx::plugin::kPathVariable, FEATHERS_CLAP_INSTRUMENT_PATH, 1);
+	// THE PROBE'S OWN EXPORTS: a note port that reads MIDI only, and its record read without the instance (`instrument_ext.h`).
+	hosting::Module probe;
+	std::string error;
+	REQUIRE_MESSAGE(probe.open(FEATHERS_CLAP_INSTRUMENT_PATH, error), error);
+	const auto dialect = reinterpret_cast<void (*)(uint32_t)>(probe.symbol("feathers_probe_instrument_dialect"));
+	const auto logged = reinterpret_cast<uint32_t (*)()>(probe.symbol("feathers_probe_instrument_logged"));
+	const auto event = reinterpret_cast<void (*)(uint32_t, test::instrument::Event*)>(probe.symbol("feathers_probe_instrument_event"));
+	REQUIRE(dialect != nullptr);
+	REQUIRE(logged != nullptr);
+	REQUIRE(event != nullptr);
+	dialect(1);
+	{
+		Venue v;
+		(void)v.add(fx::plugin::kTraits.tag);
+		v.blocks(2);
+		v.heard.clear();
+		const uint32_t before = logged();
+		Midi in;
+		in.push(10, 0x92, 60, 100);
+		pushControllers(in, 0);
+		in.push(300, 0x82, 60, 0);
+		v.block(&in.in);
+		const std::vector<std::pair<uint32_t, std::array<uint8_t, 3>>> want = {
+			{ 10, { 0x92, 60, 100 } }, { 40, { 0xE2, 0x00, 0x50 } }, { 80, { 0xB2, 64, 127 } }, { 120, { 0xD2, 0x30, 0 } },
+			{ 160, { 0xA2, 60, 0x20 } }, { 200, { 0xC2, 5, 0 } }, { 300, { 0x82, 60, 0 } },
+		};
+		REQUIRE(logged() - before == want.size());
+		test::instrument::Event first;
+		event(before, &first);
+		for (uint32_t i = 0; i < want.size(); ++i) {
+			CAPTURE(i);
+			test::instrument::Event e;
+			event(before + i, &e);
+			CHECK(e.type == CLAP_EVENT_MIDI);
+			CHECK(e.midi == want[i].second);
+			CHECK(e.frame - first.frame == want[i].first - want[0].first); // the same samples apart as the DAW put them (the chain runs its devices in sub-blocks)
+		}
+		CHECK(first.time == 10); // the first sub-block starts with the DAW's block
+		// THE HOSTED DEVICE ONLY LISTENS: the controllers leave the chain as they would without it.
+		CHECK(controllersOf(v.heard).size() == 5);
+		CHECK(notesOf(v.heard).size() == 2);
+	}
+	dialect(0);
+	::unsetenv(fx::plugin::kPathVariable);
+}
+#endif
+
+TEST_CASE("chain plugin: an emitter's room is made by giving up the latest controllers, never a note, and what is kept keeps its order") {
+	// 200 events: a note on every fourth place (50 notes), a controller in the others (150), each stamped with its place.
+	std::array<device::NoteEvent, 200> list {};
+	for (size_t i = 0; i < list.size(); ++i) {
+		device::NoteEvent& e = list[i];
+		e.timeSamples = static_cast<uint32_t>(i);
+		if (i % 4 == 0) {
+			e.kind = device::NoteEvent::Kind::On;
+			e.key = static_cast<int16_t>(i / 4);
+		}
+		else {
+			e.kind = device::NoteEvent::Kind::Midi;
+			e.key = -1;
+			e.midiStatus = 0xB0;
+			e.midiData1 = static_cast<uint8_t>(i & 0x7f);
+		}
+	}
+	const size_t kept = rack::RackEngine::dropControllersFor(list.data(), list.size(), 120);
+	REQUIRE(kept == 120);
+	// 80 controllers go, the latest: of the 150, the first 70 stay. Controller k (0-based, in order) sat at place k + k / 3 + 1.
+	size_t notes = 0;
+	size_t controllers = 0;
+	for (size_t i = 0; i < kept; ++i) {
+		CAPTURE(i);
+		if (i > 0) {
+			CHECK(list[i].timeSamples > list[i - 1].timeSamples);
+		}
+		if (device::isControllerEvent(list[i])) {
+			CHECK(list[i].timeSamples == controllers + controllers / 3 + 1);
+			++controllers;
+		}
+		else {
+			CHECK(list[i].timeSamples == notes * 4);
+			++notes;
+		}
+	}
+	CHECK(notes == 50);
+	CHECK(controllers == 70);
+	// A LIST THAT FITS is untouched.
+	CHECK(rack::RackEngine::dropControllersFor(list.data(), kept, 120) == 120);
 }

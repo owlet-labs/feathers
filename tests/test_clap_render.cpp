@@ -79,6 +79,7 @@
 #include "fx/plugin/plugin_types.h"
 #include "hosting/hosting_prefs.h"
 #include "hosting/module.h"
+#include "fixtures/clap_probe/instrument_ext.h"
 #include "fx/delay/delay_types.h"
 #include "fx/chorus/chorus_types.h"
 #include "fx/featherverb/featherverb_types.h"
@@ -1027,6 +1028,124 @@ TEST_CASE("a rack holding a hosted plugin that rings at a floor of -160 dBFS is 
 	CHECK(firstSleep >= 48000 / static_cast<int>(kFrames) - 1); // not before the hold
 	CHECK(firstSleep <= 48000 / static_cast<int>(kFrames) + 4);  // and then it does sleep
 	CHECK(soundingAfterSleep == 0);
+	::unsetenv(feathers::fx::plugin::kPathVariable);
+}
+#endif
+
+#if defined(__linux__)
+namespace {
+/// THE INSTRUMENT PROBE HOSTED IN THE SYNTH'S LANE, read through its own exports (the test cannot reach the instance the device made). Its note port offers MIDI
+/// only (`feathers_probe_instrument_dialect(1)`), so every event it records carries its bytes.
+struct LaneProbe {
+	feathers::hosting::Module module;
+	void (*dialect)(uint32_t) = nullptr;
+	uint32_t (*logged)() = nullptr;
+	void (*event)(uint32_t, feathers::test::instrument::Event*) = nullptr;
+	LaneProbe() {
+		std::string error;
+		REQUIRE_MESSAGE(module.open(FEATHERS_CLAP_INSTRUMENT_PATH, error), error);
+		dialect = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_instrument_dialect"));
+		logged = reinterpret_cast<uint32_t (*)()>(module.symbol("feathers_probe_instrument_logged"));
+		event = reinterpret_cast<void (*)(uint32_t, feathers::test::instrument::Event*)>(module.symbol("feathers_probe_instrument_event"));
+		REQUIRE(dialect != nullptr);
+		REQUIRE(logged != nullptr);
+		REQUIRE(event != nullptr);
+		dialect(1);
+	}
+	~LaneProbe() { dialect(0); }
+	feathers::test::instrument::Event at(uint32_t i) const {
+		feathers::test::instrument::Event e;
+		event(i, &e);
+		return e;
+	}
+};
+
+/// THE SYNTH WITH THE PROBE IN ITS LANE, activated after the device was added (the hosted plugin is opened and activated with it).
+void hostProbeInLane(HostedPlugin& host) {
+	feathers::hosting::setHostingEnabled(true);
+	feathers::fx::plugin::setEnvOverrideAllowed(true);
+	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_FEATHERS_TEST_CHAIN));
+	REQUIRE(chain != nullptr);
+	REQUIRE(chain->add_device(host.plugin(), feathers::fx::plugin::kTraits.tag) != UINT32_MAX);
+	const clap_plugin* p = host.plugin();
+	p->stop_processing(p);
+	p->deactivate(p);
+	REQUIRE(p->activate(p, 48000.0, 1, 4096));
+	REQUIRE(p->start_processing(p));
+}
+} // namespace
+
+TEST_CASE("the Synth carries a MIDI controller to an instrument hosted in its lane: its bytes, on its sample, in order with the notes") {
+	::setenv(feathers::fx::plugin::kPathVariable, FEATHERS_CLAP_INSTRUMENT_PATH, 1);
+	LaneProbe probe;
+	{
+		HostedPlugin host;
+		hostProbeInLane(host);
+		constexpr uint32_t kFrames = 256;
+		EventList events;
+		host.run(kFrames, events);
+		events.pushNote(CLAP_EVENT_NOTE_ON, 10, 60, 1, 1.0);
+		events.pushMidi(30, 0xB0, 64, 127);
+		events.pushMidi(50, 0xE0, 0x10, 0x50);
+		events.pushMidi(70, 0xD0, 0x30, 0);
+		events.pushMidi(80, 0xA0, 60, 0x20);
+		events.pushMidi(85, 0xB0, 1, 0x40);
+		events.pushNote(CLAP_EVENT_NOTE_OFF, 90, 60, 1, 0.0);
+		host.run(kFrames, events);
+		const std::array<std::pair<uint64_t, std::array<uint8_t, 3>>, 7> want { {
+		    { kFrames + 10, { 0x90, 60, 127 } },
+		    { kFrames + 30, { 0xB0, 64, 127 } },
+		    { kFrames + 50, { 0xE0, 0x10, 0x50 } },
+		    { kFrames + 70, { 0xD0, 0x30, 0 } },
+		    { kFrames + 80, { 0xA0, 60, 0x20 } },
+		    { kFrames + 85, { 0xB0, 1, 0x40 } },
+		    { kFrames + 90, { 0x80, 60, 0 } },
+		} };
+		REQUIRE(probe.logged() == want.size());
+		for (uint32_t i = 0; i < want.size(); ++i) {
+			CAPTURE(i);
+			CHECK(probe.at(i).type == CLAP_EVENT_MIDI);
+			CHECK(probe.at(i).frame == want[i].first);
+			CHECK(probe.at(i).midi == want[i].second);
+		}
+	}
+	::unsetenv(feathers::fx::plugin::kPathVariable);
+}
+
+TEST_CASE("a dense MIDI controller stream through the Synth to a hosted instrument allocates nothing, and every controller arrives") {
+	::setenv(feathers::fx::plugin::kPathVariable, FEATHERS_CLAP_INSTRUMENT_PATH, 1);
+	LaneProbe probe;
+	{
+		HostedPlugin host;
+		hostProbeInLane(host);
+		constexpr uint32_t kFrames = 256;
+		EventList events;
+		host.run(kFrames, events);
+		host.run(kFrames, events);
+		const uint32_t before = probe.logged();
+		uint32_t sent = 0;
+		for (int b = 0; b < 32; ++b) {
+			events.clear();
+			for (uint32_t t = 0; t < kFrames; t += 4) { // a controller every 4 samples, all five kinds in turn, and a note every 32
+				const uint8_t kinds[] = { 0xB0, 0xE0, 0xD0, 0xA0, 0xB0 };
+				const uint8_t kind = kinds[(t / 4) % 5];
+				events.pushMidi(t, static_cast<uint8_t>(kind | (b % 3)), kind == 0xB0 ? ((t / 4) % 2 == 0 ? 64 : 1) : static_cast<uint8_t>(t & 0x7f), static_cast<uint8_t>((t + b) & 0x7f));
+				++sent;
+				if (t % 32 == 0) {
+					events.pushNote(CLAP_EVENT_NOTE_ON, t, static_cast<int16_t>(48 + (t / 32)), static_cast<int32_t>(t), 0.8);
+					events.pushNote(CLAP_EVENT_NOTE_OFF, t + 2, static_cast<int16_t>(48 + (t / 32)), static_cast<int32_t>(t), 0.0);
+				}
+			}
+			host.run(kFrames, events);
+			CHECK(host.allocationsInLastProcess() == 0);
+		}
+		uint32_t controllers = 0;
+		for (uint32_t i = before; i < probe.logged(); ++i) {
+			const uint8_t type = probe.at(i).midi[0] & 0xf0;
+			controllers += type != 0x80 && type != 0x90 ? 1u : 0u;
+		}
+		CHECK(controllers == sent);
+	}
 	::unsetenv(feathers::fx::plugin::kPathVariable);
 }
 #endif

@@ -223,6 +223,8 @@ struct OpsPlugin {
 	uint32_t wakeTimer = 0;
 	/// A bypass ended: the plugin is reset by the next block, before it processes.
 	std::atomic<bool> resetOwed { false };
+	/// A PATCH LOADED INTO THE SAME PLUGIN (`load`, message thread): the next block ends the notes it held and lets go of its pedals and bends (`HostedPlugin::releaseNotes`).
+	std::atomic<bool> releaseOwed { false };
 
 	// --- NOTES, for a plugin that takes them (an instrument): the device LISTENS (`kNoteOps`: every event leaves as it arrived) and hands what it heard to the plugin with the next block. ---
 	/// WHETHER NOTES ARE WANTED: the plugin is active and declared a note input. The note road reads only this, never the plugin.
@@ -246,9 +248,10 @@ struct OpsPlugin {
 		}
 		for (size_t i = 0; i < count; ++i) {
 			const device::NoteEvent& e = in[i];
-			if (e.fromSteal || device::isControllerEvent(e)) {
-				continue; // a controller is not sent to the guest yet: it passes on down the chain untouched
+			if (e.fromSteal) {
+				continue;
 			}
+			// A CONTROLLER IS QUEUED AS A START IS (it never costs an end its room), in time order with the notes; it passes on down the chain as well (`processNotes` copies).
 			const bool end = e.kind == device::NoteEvent::Kind::Off || e.kind == device::NoteEvent::Kind::Choke || (e.kind == device::NoteEvent::Kind::On && e.velocity <= 0.0);
 			if (noteQCount >= (end ? kNoteQueue : kNoteQueue - kNoteReserve)) {
 				++notesOverflowed;
@@ -284,7 +287,12 @@ struct OpsPlugin {
 				case device::NoteEvent::Kind::Off: h.kind = hosting::HostedPlugin::HostNote::Kind::Off; break;
 				case device::NoteEvent::Kind::Choke: h.kind = hosting::HostedPlugin::HostNote::Kind::Choke; break;
 				case device::NoteEvent::Kind::Expression: h.kind = hosting::HostedPlugin::HostNote::Kind::Expression; break;
-				case device::NoteEvent::Kind::Midi: continue; // never queued (`takeNotes`)
+				case device::NoteEvent::Kind::Midi: // THE CONTROLLER DISPATCH: its bytes, for the guest to deliver in the form its note port reads (or refuse)
+					h.kind = hosting::HostedPlugin::HostNote::Kind::Midi;
+					h.midiStatus = e.midiStatus;
+					h.midiData1 = e.midiData1;
+					h.midiData2 = e.midiData2;
+					break;
 				}
 				h.offset = rel < 0 ? 0u : static_cast<uint32_t>(rel);
 				h.noteId = e.noteId;
@@ -2549,6 +2557,7 @@ struct OpsPlugin {
 		if (hosted != nullptr && hosted->format() == body.format && hosted->pluginId() == body.id) {
 			restoreBlob();
 			applyBindings();
+			releaseOwed.store(true, std::memory_order_release);
 			return true;
 		}
 		drop();
@@ -2580,6 +2589,7 @@ struct OpsPlugin {
 		if (hosted != nullptr && hosted->pluginId() == body.id) {
 			restoreBlob();
 			applyBindings();
+			releaseOwed.store(true, std::memory_order_release);
 			return true;
 		}
 		drop();
@@ -3248,6 +3258,9 @@ const device::AudioOps kAudioOps {
 			        s.hosted->resetPlugin();
 			        s.hosted->releaseNotes(); // the voices it held were reset: the keys it was told were down are forgotten with them
 			        s.gate.reset();
+		        }
+		        if (s.releaseOwed.exchange(false, std::memory_order_acq_rel)) {
+			        s.hosted->releaseNotes(); // a patch was loaded into it: what it was told was down is let go
 		        }
 		        s.processBlock(left, right, frames);
 		        s.guestBusy.store(false, std::memory_order_release);

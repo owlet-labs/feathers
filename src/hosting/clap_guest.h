@@ -115,6 +115,7 @@ public:
 	[[nodiscard]] uint32_t heldNotesShown() const noexcept override { return heldShown_.load(std::memory_order_relaxed); }
 	void releaseNotes() noexcept override;
 	[[nodiscard]] uint32_t notesDropped() const noexcept override { return notesDropped_; }
+	[[nodiscard]] uint32_t controllersDropped() const noexcept override { return controllersDropped_; }
 	[[nodiscard]] bool nonDestructiveMod() const override { return true; }
 	void queueParamMod(uint32_t id, double amount) override;
 	void setParamIndication(uint32_t id, bool mapped, bool modulated, const char* label) override;
@@ -218,6 +219,21 @@ private:
 	uint16_t notePort_ = 0;
 	/// WHICH DIALECT THAT PORT IS FED IN: CLAP's own note events wherever the port reads them (even when it also reads MIDI), and MIDI note on / note off only for a port that offers nothing else.
 	bool noteMidi_ = false;
+	/// **THE CONTROLLERS** (`HostNote::Kind::Midi`). `noteMidiToo_`: the chosen note port reads the MIDI dialect (whichever dialect the notes go in), so a controller goes as its own bytes.
+	/// Otherwise channel pressure, poly pressure and pitch bend go as CLAP note expressions and the rest is dropped (`controllersDropped_`).
+	bool noteMidiToo_ = false;
+	uint32_t controllersDropped_ = 0;
+	/// **WHAT THE PLUGIN WAS LEFT HOLDING**, one bit per MIDI channel of the note port: a sustain or sostenuto pedal down, a bend off centre, a channel pressure above 0. Every
+	/// place the held notes are released also sends each its neutral value, once (`queueNeutrals`). Kept across a deactivation: the next activation sends them first.
+	uint16_t sustainHeld_ = 0;
+	uint16_t sostenutoHeld_ = 0;
+	uint16_t bendHeld_ = 0;
+	uint16_t pressureHeld_ = 0;
+	bool queueController(const HostNote& n, uint32_t time, int16_t port) noexcept;
+	bool queueMidiExpression(const HostNote& n, uint32_t time, int16_t port) noexcept;
+	void queueNeutrals(int16_t channel, uint32_t time) noexcept;
+	void putMidi(uint32_t time, int16_t port, uint8_t status, uint8_t data1, uint8_t data2) noexcept;
+	void putExpression(uint32_t time, int16_t port, int16_t channel, int16_t key, clap_note_expression id, double value) noexcept;
 	std::array<GuestEvent, kEventCapacity> outEvents_ {};
 	size_t outCount_ = 0;
 	friend struct ClapEventLists;

@@ -37,8 +37,11 @@
 // device's 240-row bank against the parameter count), and four teardown orders. The audio thread is a thread of its own in every process check, so a plugin that asserts its
 // threads is held to them.
 //
-// NOT HERE: a note burst (HostedPlugin has no note road yet: an instrument is listed as unsupported by the scan too), and the bank itself filled by the device (this tool
-// hosts the plugin, not the rack).
+// For a plugin that takes notes: controller-passage (a note under a pitch-bend sweep and a sustain pedal held across its note-off, rendered with the controllers, without
+// them and with them again: how much they change, and whether the plugin renders the same passage the same way twice) and note-burst (dense notes with a controller every
+// four samples, through the guest's note send, then a release: finite, held notes all ended, and what was dropped counted).
+//
+// NOT HERE: the bank itself filled by the device (this tool hosts the plugin, not the rack).
 
 #include "hosting/hosted_plugin.h"
 #include "hosting/plugin_directory.h"
@@ -525,6 +528,246 @@ Result checkProcess(Env& env, double rate, int block) {
 	return pass(summary);
 }
 
+// ---- NOTES AND CONTROLLERS ------------------------------------------------------------------------------------------------------------------------------------------
+
+/// ONE EVENT OF A SCRIPTED PASSAGE, at its sample from the start.
+struct Scripted {
+	uint64_t at = 0;
+	HostedPlugin::HostNote note;
+};
+
+/// ONE MORE EVENT (out of line: GCC 14 at -O3 misreads an aggregate pushed into a vector inline as an overflow of its padding).
+[[gnu::noinline]] void add(std::vector<Scripted>& list, uint64_t at, const HostedPlugin::HostNote& note) {
+	Scripted s;
+	s.at = at;
+	s.note = note;
+	list.push_back(s);
+}
+
+HostedPlugin::HostNote hostNote(HostedPlugin::HostNote::Kind kind, int key, int32_t id, double velocity) {
+	HostedPlugin::HostNote n;
+	n.kind = kind;
+	n.key = static_cast<int16_t>(key);
+	n.noteId = id;
+	n.velocity = velocity;
+	return n;
+}
+
+HostedPlugin::HostNote controller(uint8_t status, uint8_t d1, uint8_t d2) {
+	HostedPlugin::HostNote n;
+	n.kind = HostedPlugin::HostNote::Kind::Midi;
+	n.key = -1;
+	n.noteId = -1;
+	n.channel = static_cast<int16_t>(status & 0x0f);
+	n.midiStatus = status;
+	n.midiData1 = d1;
+	n.midiData2 = d2;
+	return n;
+}
+
+/// THE PASSAGE, LEFT CHANNEL, rendered on an audio thread of its own from a fresh instance (`events` sorted by sample). Empty when the plugin would not open or activate.
+std::vector<float> renderScripted(Env& env, const std::vector<Scripted>& events, double rate, int block, double seconds, std::string* error, uint32_t* dropped = nullptr, uint32_t* heldAtEnd = nullptr) {
+	auto plugin = openPlugin(env, error);
+	if (!plugin || !plugin->activate(rate, block)) {
+		if (error->empty()) {
+			*error = "activate refused";
+		}
+		return {};
+	}
+	HostTransport transport;
+	transport.tempoBpm = 120.0;
+	transport.playing = true;
+	plugin->setTransport(transport);
+	std::vector<float> out;
+	std::thread audio([&] {
+		feathers::DenormalGuard guard;
+		std::vector<float> l(static_cast<size_t>(block)), r(static_cast<size_t>(block));
+		const auto total = static_cast<uint64_t>(std::llround(seconds * rate / block));
+		size_t next = 0;
+		for (uint64_t b = 0; b < total; ++b) {
+			const uint64_t start = b * static_cast<uint64_t>(block);
+			for (; next < events.size() && events[next].at < start + static_cast<uint64_t>(block); ++next) {
+				HostedPlugin::HostNote n = events[next].note;
+				n.offset = static_cast<uint32_t>(events[next].at - start);
+				(void)plugin->queueNote(n);
+			}
+			std::fill(l.begin(), l.end(), 0.0f);
+			std::fill(r.begin(), r.end(), 0.0f);
+			if (!plugin->processStereo(l.data(), r.data(), block)) {
+				std::fill(l.begin(), l.end(), 0.0f);
+			}
+			out.insert(out.end(), l.begin(), l.end());
+		}
+		if (dropped != nullptr) {
+			*dropped = plugin->notesDropped() + plugin->controllersDropped();
+		}
+		if (heldAtEnd != nullptr) {
+			*heldAtEnd = plugin->heldNotes();
+		}
+	});
+	audio.join();
+	env.pump(5);
+	plugin->deactivate();
+	plugin.reset();
+	env.plugin = nullptr;
+	return out;
+}
+
+Result checkControllerPassage(Env& env) {
+	std::string error;
+	{
+		auto probe = openPlugin(env, &error);
+		if (!probe) {
+			return fail(error);
+		}
+		if (!probe->activate(48000.0, 256)) {
+			return fail("activate refused");
+		}
+		const bool notes = probe->takesNotes();
+		probe->deactivate();
+		probe.reset();
+		env.plugin = nullptr;
+		if (!notes) {
+			return skip("no note input");
+		}
+	}
+	constexpr double kRate = 48000.0;
+	constexpr int kBlock = 256;
+	constexpr double kSeconds = 1.6;
+	const auto at = [](double seconds) { return static_cast<uint64_t>(std::llround(seconds * kRate)); };
+	// A NOTE AT 0, ENDED AT 0.5 s UNDER A PEDAL PUT DOWN AT 0.05 s AND LIFTED AT 1.2 s; a bend through one full cycle (up to the top, down to the bottom, back) from 0.1 to 0.9 s, one step a block.
+	const auto passage = [&](bool controllers) {
+		std::vector<Scripted> e;
+		add(e, 0, hostNote(HostedPlugin::HostNote::Kind::On, 60, 1, 0.8));
+		add(e, at(0.5), hostNote(HostedPlugin::HostNote::Kind::Off, 60, 1, 0.0));
+		if (controllers) {
+			add(e, at(0.05), controller(0xB0, 64, 127));
+			add(e, at(1.2), controller(0xB0, 64, 0));
+			const uint64_t from = at(0.1);
+			const uint64_t to = at(0.9);
+			for (uint64_t t = from; t <= to; t += kBlock) {
+				const double phase = static_cast<double>(t - from) / static_cast<double>(to - from);
+				const int v = std::clamp(8192 + static_cast<int>(std::lround(8191.0 * std::sin(2.0 * 3.14159265358979323846 * phase))), 0, 16383);
+				add(e, t, controller(0xE0, static_cast<uint8_t>(v & 0x7f), static_cast<uint8_t>(v >> 7)));
+			}
+		}
+		std::stable_sort(e.begin(), e.end(), [](const Scripted& a, const Scripted& b) { return a.at < b.at; });
+		return e;
+	};
+	const std::vector<float> with = renderScripted(env, passage(true), kRate, kBlock, kSeconds, &error);
+	const std::vector<float> without = renderScripted(env, passage(false), kRate, kBlock, kSeconds, &error);
+	const std::vector<float> again = renderScripted(env, passage(true), kRate, kBlock, kSeconds, &error);
+	const std::vector<float> without2 = renderScripted(env, passage(false), kRate, kBlock, kSeconds, &error); // the plugin's own run-to-run difference, for a plugin that is not deterministic
+	if (with.empty() || without.empty() || again.empty() || without2.empty() || with.size() != without.size() || with.size() != again.size() || with.size() != without2.size()) {
+		return fail("a render did not run: " + error);
+	}
+	double diff = 0.0;
+	double repeat = 0.0;
+	double level = 0.0;
+	double own = 0.0;
+	double ownRepeat = 0.0;
+	for (size_t i = 0; i < with.size(); ++i) {
+		own += static_cast<double>(without[i] - without2[i]) * static_cast<double>(without[i] - without2[i]);
+		ownRepeat += static_cast<double>(with[i] - again[i]) * static_cast<double>(with[i] - again[i]);
+		diff += static_cast<double>(with[i] - without[i]) * static_cast<double>(with[i] - without[i]);
+		repeat = std::max(repeat, static_cast<double>(std::fabs(with[i] - again[i])));
+		level += static_cast<double>(with[i]) * static_cast<double>(with[i]);
+	}
+	const auto energy = [&](const std::vector<float>& v, uint64_t a, uint64_t b) {
+		double sum = 0.0;
+		for (uint64_t i = a; i < b && i < v.size(); ++i) {
+			sum += static_cast<double>(v[i]) * static_cast<double>(v[i]);
+		}
+		return sum;
+	};
+	const double sustainWith = energy(with, at(0.5), at(1.2));
+	const double sustainWithout = energy(without, at(0.5), at(1.2));
+	const bool identical = std::memcmp(with.data(), again.data(), with.size() * sizeof(float)) == 0;
+	const std::string numbers = fmt("RMS of with-minus-without %.4g (RMS of with %.4g); ", std::sqrt(diff / static_cast<double>(with.size())), std::sqrt(level / static_cast<double>(with.size())))
+	                            + fmt("energy 0.5-1.2 s after the note-off: with %.4g, without %.4g; ", sustainWith, sustainWithout)
+	                            + (identical ? std::string("the two renders with controllers are bit-identical")
+	                                         : fmt("the two renders with controllers differ by up to %.3g (RMS %.4g), and two without them by RMS %.4g: the plugin does not render a passage the same way twice",
+	                                               repeat, std::sqrt(ownRepeat / static_cast<double>(with.size())), std::sqrt(own / static_cast<double>(with.size()))));
+	if (level == 0.0) {
+		return { "NOTE", "silent passage: " + numbers };
+	}
+	if (diff == 0.0) {
+		return fail("the controllers changed nothing: " + numbers);
+	}
+	return identical ? pass(numbers) : Result { "NOTE", numbers };
+}
+
+Result checkNoteBurst(Env& env) {
+	constexpr double kRate = 48000.0;
+	constexpr int kBlock = 64;
+	constexpr double kSeconds = 2.0;
+	// A NOTE EVERY 8 SAMPLES (each held for 40), A CONTROLLER EVERY 4: sustain, bend, channel and poly pressure, mod wheel and a program change in turn, on two channels.
+	std::vector<Scripted> e;
+	const auto total = static_cast<uint64_t>(kSeconds * kRate) - 4800;
+	for (uint64_t t = 0; t < total; t += 4) {
+		const auto k = static_cast<uint32_t>(t / 4);
+		const uint8_t ch = static_cast<uint8_t>(k % 2);
+		switch (k % 6) {
+		case 0: add(e, t, controller(static_cast<uint8_t>(0xB0 | ch), 64, (k / 6) % 2 == 0 ? 127 : 0)); break;
+		case 1: add(e, t, controller(static_cast<uint8_t>(0xE0 | ch), static_cast<uint8_t>(k & 0x7f), static_cast<uint8_t>((k >> 7) & 0x7f))); break;
+		case 2: add(e, t, controller(static_cast<uint8_t>(0xD0 | ch), static_cast<uint8_t>(k & 0x7f), 0)); break;
+		case 3: add(e, t, controller(static_cast<uint8_t>(0xA0 | ch), static_cast<uint8_t>(48 + k % 24), static_cast<uint8_t>(k & 0x7f))); break;
+		case 4: add(e, t, controller(static_cast<uint8_t>(0xB0 | ch), 1, static_cast<uint8_t>(k & 0x7f))); break;
+		default: add(e, t, controller(static_cast<uint8_t>(0xC0 | ch), static_cast<uint8_t>(k % 8), 0)); break;
+		}
+		if (t % 8 == 0) {
+			const int key = 48 + static_cast<int>((t / 8) % 24);
+			add(e, t, hostNote(HostedPlugin::HostNote::Kind::On, key, static_cast<int32_t>(t), 0.7));
+			add(e, t + 40, hostNote(HostedPlugin::HostNote::Kind::Off, key, static_cast<int32_t>(t), 0.0));
+		}
+	}
+	add(e, total, controller(0xB0, 64, 0));
+	add(e, total, controller(0xB1, 64, 0));
+	std::stable_sort(e.begin(), e.end(), [](const Scripted& a, const Scripted& b) { return a.at < b.at; });
+	std::string error;
+	{
+		auto probe = openPlugin(env, &error);
+		if (!probe) {
+			return fail(error);
+		}
+		const bool notes = probe->activate(kRate, kBlock) && probe->takesNotes();
+		probe->deactivate();
+		probe.reset();
+		env.plugin = nullptr;
+		if (!notes) {
+			return skip("no note input");
+		}
+	}
+	uint32_t dropped = 0;
+	uint32_t held = 0;
+	const std::vector<float> out = renderScripted(env, e, kRate, kBlock, kSeconds, &error, &dropped, &held);
+	if (out.empty()) {
+		return fail("the burst did not run: " + error);
+	}
+	uint64_t nonFinite = 0;
+	double peak = 0.0;
+	double lastPeak = 0.0;
+	for (size_t i = 0; i < out.size(); ++i) {
+		if (!std::isfinite(out[i])) {
+			++nonFinite;
+			continue;
+		}
+		peak = std::max(peak, static_cast<double>(std::fabs(out[i])));
+		if (i + 2400 >= out.size()) {
+			lastPeak = std::max(lastPeak, static_cast<double>(std::fabs(out[i])));
+		}
+	}
+	const auto controllers = std::count_if(e.begin(), e.end(), [](const Scripted& s) { return s.note.kind == HostedPlugin::HostNote::Kind::Midi; });
+	const std::string summary = std::to_string(e.size()) + " events (" + std::to_string(controllers) + " controllers) in " + fmt("%.1f", kSeconds) + " s, " + std::to_string(dropped) + " not delivered (room or form), peak " + fmt("%.3g", peak) + ", last 50 ms peak " + fmt("%.3g", lastPeak);
+	if (nonFinite > 0) {
+		return fail(std::to_string(nonFinite) + " NaN or infinite samples: " + summary);
+	}
+	if (held != 0) {
+		return fail(std::to_string(held) + " notes still held after every end was sent: " + summary);
+	}
+	return pass(summary);
+}
+
 Result checkParamSweep(Env& env) {
 	std::string error;
 	auto plugin = openPlugin(env, &error);
@@ -1004,6 +1247,8 @@ std::vector<Check> allChecks() {
 		}
 	}
 	checks.push_back({ "param-sweep", checkParamSweep });
+	checks.push_back({ "controller-passage", checkControllerPassage });
+	checks.push_back({ "note-burst", checkNoteBurst });
 	checks.push_back({ "state-roundtrip", checkState });
 	checks.push_back({ "restart-and-rescan", checkRestartRescan });
 	checks.push_back({ "latency-tail", checkLatencyTail });

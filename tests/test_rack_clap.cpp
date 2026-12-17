@@ -9574,3 +9574,160 @@ TEST_CASE("standalone Chain editor: with a Rack's chain-1 modulator armed in the
 	}
 	rackSecondChainReadsNone();
 }
+
+namespace {
+void chainRackPluginWiggle() {
+	namespace pl = fx::plugin;
+	pl::setEnvOverrideAllowed(true);
+	setenv(pl::kPathVariable, FEATHERS_CLAP_PROBE_PATH, 1);
+	clap_host host = makeHost();
+	const clap_plugin* plugin = rack::create(&host);
+	REQUIRE(plugin != nullptr);
+	REQUIRE(plugin->init(plugin));
+	REQUIRE(plugin->activate(plugin, 48000.0, 1, 512));
+	const auto* gui = static_cast<const clap_plugin_gui*>(plugin->get_extension(plugin, CLAP_EXT_GUI));
+	REQUIRE(gui != nullptr);
+#if defined(__APPLE__)
+	const char* api = CLAP_WINDOW_API_COCOA;
+#elif defined(_WIN32)
+	const char* api = CLAP_WINDOW_API_WIN32;
+#else
+	const char* api = CLAP_WINDOW_API_X11;
+#endif
+	REQUIRE(gui->create(plugin, api, false));
+	Display* display = XOpenDisplay(nullptr);
+	REQUIRE(display != nullptr);
+	uint32_t openW = 0, openH = 0;
+	REQUIRE(gui->get_size(plugin, &openW, &openH));
+	::Window parent = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, openW, openH, 0, 0, 0);
+	XMapWindow(display, parent);
+	XSync(display, False);
+	clap_window window {};
+	window.api = CLAP_WINDOW_API_X11;
+	window.x11 = parent;
+	REQUIRE(gui->set_parent(plugin, &window)); // the editor is SHOWN: its own beat runs, which is where it reports what it has armed
+	REQUIRE(gui->show(plugin));
+	const auto* ext = static_cast<const clap_plugin_feathers_rack_test*>(plugin->get_extension(plugin, CLAP_EXT_FEATHERS_RACK_TEST));
+	REQUIRE(ext != nullptr);
+	auto* editor = static_cast<rack::RackEditor*>(ext->editor(plugin));
+	REQUIRE(editor != nullptr);
+	editor->setBounds(0, 0, rack::RackEditor::kWidth, rack::RackEditor::kHeight);
+	(void)editor->syncLane();
+	ui::ModLaneColumn* column = editor->laneColumnForTest();
+	REQUIRE(column != nullptr);
+	REQUIRE(column->column() != nullptr);
+	REQUIRE(column->column()->deviceCount() >= 1);
+	(void)column->column()->deviceAt(0);
+	auto* bridge = static_cast<rack::RackBridge*>(ext->bridge(plugin));
+	REQUIRE(bridge != nullptr);
+	// THE PLUGIN DEVICE INSIDE A RACK (depth 1), the Rack held by the chain's own bridge: the real device, the real probe plugin.
+	feathers::hosting::setHostingEnabled(true); // after the editor: creating it reads the setting
+	const DeviceInstanceId rackId = ext->add_device(plugin, rack::parallel::kDescriptor.traits.tag);
+	REQUIRE(rackId != kNoInstance);
+	bridge->drain();
+	bridge->drain();
+	rack::parallel::Rack* theRack = rack::parallel::rackOf(bridge->containerSurfaceOf(rackId));
+	REQUIRE(theRack != nullptr);
+	REQUIRE(theRack->chainAt(0) != nullptr);
+	rack::RackBridge* inner = theRack->chainAt(0)->bridge();
+	REQUIRE(inner != nullptr);
+	const DeviceInstanceId id = inner->addDevice(pl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	inner->drain();
+	void* storage = inner->containerSurfaceOf(id);
+	REQUIRE(storage != nullptr);
+	REQUIRE(plugin->start_processing(plugin));
+	const auto beat = [&] {
+		clap_process p {};
+		std::vector<float> l(64), r(64), inL(64), inR(64);
+		float* outPtr[2] { l.data(), r.data() };
+		float* inPtr[2] { inL.data(), inR.data() };
+		clap_audio_buffer out {}, in {};
+		out.data32 = outPtr;
+		out.channel_count = 2;
+		in.data32 = inPtr;
+		in.channel_count = 2;
+		clap_input_events none = emptyEvents();
+		clap_output_events sink = sinkEvents();
+		p.frames_count = 64;
+		p.audio_inputs = &in;
+		p.audio_inputs_count = 1;
+		p.audio_outputs = &out;
+		p.audio_outputs_count = 1;
+		p.in_events = &none;
+		p.out_events = &sink;
+		(void)plugin->process(plugin, &p);
+		bridge->drain();
+		inner->drain();
+		pl::kAudioOps.service(storage); // the device's own main-thread visit
+		if (const auto* timer = static_cast<const clap_plugin_timer_support*>(plugin->get_extension(plugin, CLAP_EXT_TIMER_SUPPORT))) {
+			timer->on_timer(plugin, 0); // the plugin's own main-thread tick: the editor reports what it has armed
+		}
+		editor->syncMacros();
+		(void)editor->syncLane();
+		(void)editor->updateCards();
+	};
+	beat();
+	const auto* guest = dynamic_cast<const feathers::hosting::ClapGuest*>(pl::hostedForTest(storage));
+	REQUIRE(guest != nullptr); // the probe opened through the device (the env override), not a stand-in
+	const clap_plugin* hosted = guest->raw();
+	const auto* probeExt = static_cast<const feathers::test::probe::Extension*>(hosted->get_extension(hosted, feathers::test::probe::kExtensionId));
+	REQUIRE(probeExt != nullptr);
+	namespace probe = feathers::test::probe;
+	REQUIRE(pl::paramValueOf(storage, probe::kGainParamId) == doctest::Approx(probe::kGainDefault));
+	// A CHAIN-LEVEL SOURCE ON THE ROOT'S OWN STATE (what a hand on a chain modulator arms: the chain's Macro 1), read by the leaf one Rack down.
+	ui::ModState& armState = editor->modForTest();
+	const backplane::Source own = backplane::Source::core(0);
+	armState.focus(own);
+	(void)armState.arm(true);
+	for (int i = 0; i < 3; ++i) {
+		beat();
+	}
+	probeExt->emitGesture(hosted, probe::kGainParamId, true);
+	probeExt->emitValue(hosted, probe::kGainParamId, 1.5);
+	beat();
+	probeExt->emitGesture(hosted, probe::kGainParamId, false);
+	beat();
+	// THE ARM ENDS (the hand clicks off):
+	(void)armState.arm(false);
+	for (int i = 0; i < 4; ++i) {
+		beat();
+	}
+	const int k = pl::controlOf(storage, probe::kGainParamId);
+	REQUIRE(k >= 0);
+	const backplane::Destination dst = backplane::Destination::control(id, pl::kFirstBank + static_cast<size_t>(k));
+	const backplane::Source lent = own.asOuter(); // one host in, as any outer source is spelled inside the Rack
+	CHECK(inner->routeAmount(lent, dst) == doctest::Approx(0.5f).epsilon(0.02));
+	CHECK(editor->historyForTest().length() == 1); // one step, the route's
+	for (int i = 0; i < 3; ++i) {
+		beat();
+	}
+	CHECK(pl::paramValueOf(storage, probe::kGainParamId) == doctest::Approx(probe::kGainDefault).epsilon(1e-6));
+	CHECK(editor->historyForTest().length() == 1); // the put-back added none
+	editor->historyForTest().undo();
+	for (int i = 0; i < 3; ++i) {
+		beat();
+	}
+	CHECK(inner->routeAmount(lent, dst) == 0.0f);
+	CHECK(pl::paramValueOf(storage, probe::kGainParamId) == doctest::Approx(probe::kGainDefault).epsilon(1e-6));
+	editor->historyForTest().redo();
+	for (int i = 0; i < 3; ++i) {
+		beat();
+	}
+	CHECK(inner->routeAmount(lent, dst) == doctest::Approx(0.5f).epsilon(0.02));
+	CHECK(pl::paramValueOf(storage, probe::kGainParamId) == doctest::Approx(probe::kGainDefault).epsilon(1e-6));
+	gui->destroy(plugin);
+	XDestroyWindow(display, parent);
+	XCloseDisplay(display);
+	plugin->stop_processing(plugin);
+	plugin->deactivate(plugin);
+	plugin->destroy(plugin);
+}
+} // namespace
+
+TEST_CASE("standalone Chain editor: a wiggle of the Plugin device's hosted plugin INSIDE a Rack, with a chain-level source armed on the root, becomes one route from that source in the Rack's chain, one history step, and the knob goes back") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	chainRackPluginWiggle();
+}

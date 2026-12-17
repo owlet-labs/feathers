@@ -19,7 +19,7 @@
 
 #include "fx/plugin/wiggle.h"
 
-using fx::plugin::WiggleTracker;
+using feathers::fx::plugin::WiggleTracker;
 using Kind = WiggleTracker::Kind;
 
 namespace {

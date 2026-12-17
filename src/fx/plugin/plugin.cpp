@@ -20,6 +20,7 @@
 
 #include "fx/plugin/declared_device.h"
 #include "fx/plugin/plugin_body.h"
+#include "fx/plugin/wiggle.h"
 #include "hosting/silence_gate.h"
 
 #include <algorithm>
@@ -408,6 +409,9 @@ struct OpsPlugin {
 		return none;
 	}
 	TouchRing ring;
+	/// WHAT THE HAND MOVED IN THE PLUGIN'S OWN EDITOR WHILE A SOURCE WAS ARMED (see `wiggle.h`), and whether assigning was on at the last beat.
+	WiggleTracker wiggle;
+	bool wiggleArmed = false;
 	/// THE HOST'S CLOCK for the block (`setTransportClock`, audio thread), handed to the plugin on every block; and the plugin's own latency, read after each activate.
 	device::TransportClock clock {};
 	std::atomic<uint32_t> latency { 0 };
@@ -791,6 +795,8 @@ struct OpsPlugin {
 		wakeAsked.store(false, std::memory_order_release);
 		resetOwed.store(false, std::memory_order_release);
 		gestures = false;
+		wiggle.reset();
+		wiggleArmed = false;
 		written.store(writes.load(std::memory_order_relaxed), std::memory_order_release); // values for the plugin going away are nobody's
 		unapplied.clear();
 		notesWanted.store(false, std::memory_order_release);
@@ -1389,10 +1395,77 @@ struct OpsPlugin {
 				const Binding& b = table[static_cast<size_t>(k)];
 				services.setOwnField(services.host, services.self, kFirstBank + static_cast<size_t>(k), normalOf(e.value, b.min, b.max));
 			}
+			feedWiggle(e);
 			gestures = gestures || e.kind != Kind::Value;
 			if (e.kind == Kind::GestureBegin || (e.kind == Kind::Value && !gestures)) {
 				touch(e.id);
 			}
+		}
+	}
+
+	/// THE LISTED ROW OF PARAMETER `id`, or null.
+	[[nodiscard]] const ParamRow* rowOf(uint32_t id) const {
+		const auto it = std::find_if(listed.begin(), listed.end(), [id](const ParamRow& p) { return p.id == id; });
+		return it == listed.end() ? nullptr : &*it;
+	}
+
+	/// WHAT THE PLUGIN DID, TO THE WIGGLE: only a continuous parameter nothing automates or pins is the hand's to wiggle, and what the device itself sent is not the hand's.
+	void feedWiggle(const hosting::HostedPlugin::GuestEvent& e) {
+		using Kind = hosting::HostedPlugin::GuestEvent::Kind;
+		if (e.kind != Kind::Value && e.kind != Kind::GestureBegin && e.kind != Kind::GestureEnd) {
+			return;
+		}
+		const ParamRow* row = rowOf(e.id);
+		const int k = slotOfId(e.id);
+		const bool held = k >= 0 && (useOf(static_cast<size_t>(k)) & (device::kControlHostPinned | device::kControlHostAutomated)) != 0u;
+		const bool eligible = row != nullptr && !row->stepped && !row->unavailable && !held;
+		if (row == nullptr) {
+			return;
+		}
+		// WHAT THE DEVICE SENT COMING BACK is already left out on the audio thread (the value road's `echo`); what it put back itself is the tracker's own (`sent`).
+		const double normal = e.kind == Kind::Value ? normalOf(e.value, row->min, row->max) : 0.0;
+		const auto kind = e.kind == Kind::Value ? WiggleTracker::Kind::Value : e.kind == Kind::GestureBegin ? WiggleTracker::Kind::Begin : WiggleTracker::Kind::End;
+		wiggle.hand(e.id, kind, normal, eligible, normalOf(paramValue(e.id), row->min, row->max));
+	}
+
+	/// THE WIGGLES OF THIS BEAT: when assigning ends or the armed source changes, each parameter the hand moved becomes a route from that source (its signed displacement), and goes back
+	/// to where it started once the hand has let go; Escape puts them back and makes none. A host that cannot say what is armed is one where nothing is assigning.
+	void serviceWiggle() {
+		if (hosted == nullptr || !services.offers(&device::LeafServices::assignState)) {
+			return;
+		}
+		device::AssignState st {};
+		if (!services.assignState(services.host, services.self, &st)) {
+			st = device::AssignState {};
+		}
+		if (st.source != 0u && !wiggleArmed) {
+			for (const ParamRow& p : listed) { // what each parameter holds as assigning begins is where a wiggle of it starts
+				if (!p.stepped) {
+					wiggle.prime(p.id, normalOf(paramValue(p.id), p.min, p.max));
+				}
+			}
+		}
+		wiggleArmed = st.source != 0u;
+		for (const WiggleTracker::Commit& c : wiggle.beat({ st.source, st.cancels, st.paused != 0u })) {
+			bool ok = false;
+			if (const ParamRow* row = rowOf(c.id); row != nullptr && services.offers(&device::LeafServices::assignRoute)) {
+				if (const int k = acquire(c.id); k >= 0) { // a full bank is said on the card and skips this one
+					ok = services.assignRoute(services.host, services.self, c.source, kFirstBank + static_cast<size_t>(k), static_cast<float>(c.depth));
+				}
+			}
+			wiggle.committed(c.id, ok);
+		}
+		for (const WiggleTracker::Back& b : wiggle.takeBacks()) {
+			const ParamRow* row = rowOf(b.id);
+			if (row == nullptr) {
+				continue;
+			}
+			const double plain = valueOf(static_cast<float>(b.value), row->min, row->max, false);
+			if (const int k = slotOfId(b.id); k >= 0 && services.offers(&device::LeafServices::setOwnField)) {
+				services.setOwnField(services.host, services.self, kFirstBank + static_cast<size_t>(k), static_cast<float>(b.value)); // the control's base, which the hand's moves took along
+			}
+			writeParam(b.id, plain);
+			wiggle.sent(b.id, b.value);
 		}
 	}
 
@@ -1418,6 +1491,7 @@ struct OpsPlugin {
 			~UsesEnd() { self->usesFresh = false; }
 		} usesEnd { this };
 		takeTouches();
+		serviceWiggle();
 		assignRows();
 		takeRouted(); // before the masks and the captions below, which a taken control changes
 		followResting();
@@ -2272,8 +2346,8 @@ struct OpsPlugin {
 					break;
 				}
 			}
-			// A GESTURE'S BEGINNING OR A VALUE MAY BE A TOUCH: the message thread, which knows whether this plugin begins gestures, decides.
-			if (!echo && e.kind != hosting::HostedPlugin::GuestEvent::Kind::GestureEnd && ring.push(e)) {
+			// A GESTURE'S BEGINNING OR A VALUE MAY BE A TOUCH, and its end says the hand let go (the wiggle's put-back): the message thread, which knows whether this plugin begins gestures, decides.
+			if (!echo && ring.push(e)) {
 				pushed = true;
 			}
 		}

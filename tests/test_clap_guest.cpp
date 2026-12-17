@@ -2039,6 +2039,211 @@ void touchAndService(const device::LeafServices& services) {
 
 } // namespace
 
+// THE WIGGLE (wiggle-to-assign), through the device's own beat: a host that says a source is armed, a plugin whose own editor (emitGesture / emitValue) is moved by a hand, and a host that makes the route.
+namespace {
+struct AssignHost {
+	device::AssignState state {};
+	struct Made {
+		uint64_t source;
+		size_t control;
+		float depth;
+	};
+	std::vector<Made> routes;
+	std::vector<std::pair<size_t, float>> writes;
+	bool accept = true;
+	uint32_t use = 0; // what stands on every control (a pin, an automation)
+};
+
+device::LeafServices assignServices(AssignHost* h) {
+	device::LeafServices s;
+	s.host = h;
+	s.self = 7;
+	s.setOwnField = [](void* p, DeviceInstanceId, size_t control, float value) { static_cast<AssignHost*>(p)->writes.emplace_back(control, value); };
+	s.markDirty = [](void*, DeviceInstanceId) {};
+	s.controlUse = [](void* p, DeviceInstanceId, size_t) { return static_cast<AssignHost*>(p)->use; };
+	s.assignState = [](void* p, DeviceInstanceId, device::AssignState* out) {
+		*out = static_cast<AssignHost*>(p)->state;
+		return true;
+	};
+	s.assignRoute = [](void* p, DeviceInstanceId, uint64_t source, size_t control, float depth) {
+		auto* h = static_cast<AssignHost*>(p);
+		if (!h->accept) {
+			return false;
+		}
+		h->routes.push_back({ source, control, depth });
+		return true;
+	};
+	s.size = sizeof(device::LeafServices);
+	return s;
+}
+
+/// ONE BEAT: a block (what the plugin did leaves it), then the device's service.
+void beatOf(DeviceBox& device) {
+	std::array<float, 64> l {};
+	std::array<float, 64> r {};
+	device.process(l.data(), r.data(), 64);
+	fx::plugin::kAudioOps.service(device.storage());
+}
+
+struct ProbePath {
+	ProbePath() { setGuestPath(kProbePath); }
+};
+struct WiggleRig {
+	AssignHost host;
+	ProbePath path; // before the device: it opens the plugin as it is made
+	DeviceBox device;
+	WiggleRig() {
+		fx::plugin::kAudioOps.setHost(device.storage(), assignServices(&host));
+		beatOf(device);
+	}
+	/// ASSIGNING BEGINS with source 5 armed (a beat that primes what each parameter holds).
+	void arm(uint64_t source = 5) {
+		host.state.source = source;
+		beatOf(device);
+	}
+	[[nodiscard]] double gain() { return fx::plugin::paramValueOf(device.storage(), probe::kGainParamId); }
+};
+} // namespace
+
+TEST_CASE("a wiggle in the plugin's own editor while a source is armed becomes one route of its displacement when assigning ends, and the knob goes back") {
+	WiggleRig rig;
+	REQUIRE(rig.gain() == doctest::Approx(probe::kGainDefault));
+	rig.arm();
+	emitGesture(rig.device.raw(), probe::kGainParamId, true);
+	emitValue(rig.device.raw(), probe::kGainParamId, 1.5);
+	beatOf(rig.device);
+	emitGesture(rig.device.raw(), probe::kGainParamId, false);
+	beatOf(rig.device);
+	CHECK(rig.host.routes.empty()); // still assigning
+	rig.host.state.source = 0;
+	beatOf(rig.device);
+	REQUIRE(rig.host.routes.size() == 1);
+	CHECK(rig.host.routes[0].source == 5);
+	const int k = fx::plugin::controlOf(rig.device.storage(), probe::kGainParamId);
+	REQUIRE(k >= 0);
+	CHECK(rig.host.routes[0].control == fx::plugin::kFirstBank + static_cast<size_t>(k));
+	// (1.5 - 0.5) of a range of 2.0
+	CHECK(rig.host.routes[0].depth == doctest::Approx(0.5f).epsilon(1e-6));
+	beatOf(rig.device);
+	CHECK(rig.gain() == doctest::Approx(probe::kGainDefault).epsilon(1e-6)); // the knob is back
+	CHECK(rig.host.writes.back().second == doctest::Approx(0.25f).epsilon(1e-6)); // and the control's base with it
+}
+
+TEST_CASE("a wiggle down is a negative depth, and a source switch finishes the old source's wiggles and starts the new one's") {
+	WiggleRig rig;
+	rig.arm(5);
+	emitGesture(rig.device.raw(), probe::kGainParamId, true);
+	emitValue(rig.device.raw(), probe::kGainParamId, 0.1);
+	beatOf(rig.device);
+	emitGesture(rig.device.raw(), probe::kGainParamId, false);
+	beatOf(rig.device);
+	rig.host.state.source = 6; // another source armed: the wiggle so far belongs to the first
+	beatOf(rig.device);
+	REQUIRE(rig.host.routes.size() == 1);
+	CHECK(rig.host.routes[0].source == 5);
+	CHECK(rig.host.routes[0].depth == doctest::Approx(-0.2f).epsilon(1e-6));
+	beatOf(rig.device);
+	REQUIRE(rig.gain() == doctest::Approx(probe::kGainDefault).epsilon(1e-6));
+	emitGesture(rig.device.raw(), probe::kGainParamId, true);
+	emitValue(rig.device.raw(), probe::kGainParamId, 1.0);
+	beatOf(rig.device);
+	emitGesture(rig.device.raw(), probe::kGainParamId, false);
+	beatOf(rig.device);
+	rig.host.state.source = 0;
+	beatOf(rig.device);
+	REQUIRE(rig.host.routes.size() == 2);
+	CHECK(rig.host.routes[1].source == 6);
+	CHECK(rig.host.routes[1].depth == doctest::Approx(0.25f).epsilon(1e-6));
+}
+
+TEST_CASE("Escape puts the wiggled knob back and makes no route") {
+	WiggleRig rig;
+	rig.arm();
+	emitGesture(rig.device.raw(), probe::kGainParamId, true);
+	emitValue(rig.device.raw(), probe::kGainParamId, 1.5);
+	beatOf(rig.device);
+	emitGesture(rig.device.raw(), probe::kGainParamId, false);
+	beatOf(rig.device);
+	rig.host.state.source = 0;
+	rig.host.state.cancels = 1; // the host's Escape
+	beatOf(rig.device);
+	beatOf(rig.device);
+	CHECK(rig.host.routes.empty());
+	CHECK(rig.gain() == doctest::Approx(probe::kGainDefault).epsilon(1e-6));
+}
+
+TEST_CASE("a nudge under one percent, a stepped parameter and a parameter the DAW automates are no wiggle") {
+	{
+		WiggleRig rig;
+		rig.arm();
+		emitGesture(rig.device.raw(), probe::kGainParamId, true);
+		emitValue(rig.device.raw(), probe::kGainParamId, 0.51); // 0.5% of the range
+		beatOf(rig.device);
+		emitGesture(rig.device.raw(), probe::kGainParamId, false);
+		beatOf(rig.device);
+		rig.host.state.source = 0;
+		beatOf(rig.device);
+		CHECK(rig.host.routes.empty());
+		CHECK(rig.gain() == doctest::Approx(0.51).epsilon(1e-6)); // left where the hand left it
+	}
+	{
+		WiggleRig rig;
+		rig.arm();
+		emitGesture(rig.device.raw(), probe::kModeParamId, true);
+		emitValue(rig.device.raw(), probe::kModeParamId, 3.0);
+		beatOf(rig.device);
+		emitGesture(rig.device.raw(), probe::kModeParamId, false);
+		beatOf(rig.device);
+		rig.host.state.source = 0;
+		beatOf(rig.device);
+		CHECK(rig.host.routes.empty());
+	}
+	{
+		WiggleRig rig;
+		(void)fx::plugin::acquireControl(rig.device.storage(), probe::kGainParamId);
+		rig.host.use = device::kControlHostAutomated;
+		rig.arm();
+		emitGesture(rig.device.raw(), probe::kGainParamId, true);
+		emitValue(rig.device.raw(), probe::kGainParamId, 1.5);
+		beatOf(rig.device);
+		emitGesture(rig.device.raw(), probe::kGainParamId, false);
+		beatOf(rig.device);
+		rig.host.state.source = 0;
+		beatOf(rig.device);
+		CHECK(rig.host.routes.empty());
+	}
+}
+
+TEST_CASE("a plugin that sends no gestures: the change over the echo is the hand's, and the knob goes back once the value holds still") {
+	WiggleRig rig;
+	rig.arm();
+	emitValue(rig.device.raw(), probe::kGainParamId, 1.5);
+	rig.host.state.source = 0; // the hand moved it and assigning ended in the one beat
+	beatOf(rig.device);
+	REQUIRE(rig.host.routes.size() == 1);
+	CHECK(rig.host.routes[0].depth == doctest::Approx(0.5f).epsilon(1e-6));
+	CHECK(rig.gain() == doctest::Approx(1.5).epsilon(1e-6)); // not still yet
+	beatOf(rig.device);
+	beatOf(rig.device);
+	CHECK(rig.gain() == doctest::Approx(probe::kGainDefault).epsilon(1e-6));
+}
+
+TEST_CASE("a refused route leaves the knob where the hand left it") {
+	WiggleRig rig;
+	rig.host.accept = false;
+	rig.arm();
+	emitGesture(rig.device.raw(), probe::kGainParamId, true);
+	emitValue(rig.device.raw(), probe::kGainParamId, 1.5);
+	beatOf(rig.device);
+	emitGesture(rig.device.raw(), probe::kGainParamId, false);
+	beatOf(rig.device);
+	rig.host.state.source = 0;
+	beatOf(rig.device);
+	beatOf(rig.device);
+	CHECK(rig.host.routes.empty());
+	CHECK(rig.gain() == doctest::Approx(1.5).epsilon(1e-6));
+}
+
 TEST_CASE("a host handing a shorter services table leaves the device working, with the entries beyond it absent") {
 	// THE SDK'S OWN RULE, first: an entry is offered only inside `size` and non-null, and `taken` copies no more than was written.
 	const uint32_t beforeRestart = offsetOf(&device::LeafServices::requestRestart);

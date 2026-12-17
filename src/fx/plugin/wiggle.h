@@ -26,7 +26,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace fx::plugin {
+namespace feathers::fx::plugin {
 
 class WiggleTracker {
 public:
@@ -125,6 +125,12 @@ public:
 		sent_[id] = normal;
 		seen_[id] = normal;
 	}
+
+	/// THE VALUE THE DEVICE HOLDS SENT FOR `id`, as the plugin may say it back: what is within the echo of it is not the hand's. (Not what the parameter was before.)
+	void echo(uint32_t id, double normal) { sent_[id] = normal; }
+
+	/// WHAT A PARAMETER HOLDS (normalised), as assigning begins: where a wiggle of it starts.
+	void prime(uint32_t id, double normal) { seen_[id] = normal; }
 
 	/// ONE BEAT, after the events of it: the commits it asks for (answer each with `committed`).
 	[[nodiscard]] std::vector<Commit> beat(const Assign& now) {
@@ -261,4 +267,4 @@ private:
 	bool paused_ = false;
 };
 
-} // namespace fx::plugin
+} // namespace feathers::fx::plugin

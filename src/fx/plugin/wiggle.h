@@ -41,10 +41,10 @@ public:
 
 	enum class Kind : uint8_t { Begin, Value, End };
 
-	/// WHAT THE HOST SAYS THIS BEAT: the armed source (0: none), how many times Escape ended an assign, and whether a held Alt pauses it.
+	/// WHAT THE HOST SAYS THIS BEAT: the armed source (0: none) and whether a held Alt pauses it. Escape is no word of its own here: it ends assigning like any other exit (the source goes), and the host's count of
+	/// Escapes (`AssignState::cancels`) is kept for editors that want it and means nothing to a wiggle: undo is the way back.
 	struct Assign {
 		uint64_t source = 0;
-		uint32_t cancels = 0;
 		bool paused = false;
 	};
 	/// ONE PARAMETER TO MAKE A ROUTE OF: from `source`, signed `depth` (end - base, normalised). The device answers each with `committed`.
@@ -142,21 +142,9 @@ public:
 		}
 		fresh_ = 0;
 		freshIds_.clear();
-		cancelledNow_.clear();
 		paused_ = now.paused;
 		if (now.paused) {
 			return out; // neither recorded nor finalised while Alt holds it
-		}
-		if (now.cancels != cancels_) {
-			cancels_ = now.cancels;
-			for (auto& [id, r] : recs_) {
-				if (!r.backing) {
-					cancelledNow_.push_back(Back { id, r.base });
-				}
-			}
-			recs_.clear();
-			armed_ = now.source;
-			return out;
 		}
 		if (now.source != armed_) {
 			for (auto& [id, r] : recs_) {
@@ -192,10 +180,9 @@ public:
 		}
 	}
 
-	/// THE PARAMETERS TO PUT BACK NOW: a cancelled wiggle at once; a finalised one once the hand has let go (a plugin's gesture ended) or its value held still.
+	/// THE PARAMETERS TO PUT BACK NOW: a finalised wiggle once the hand has let go (a plugin's gesture ended) or its value held still.
 	[[nodiscard]] std::vector<Back> takeBacks() {
-		std::vector<Back> out = std::move(cancelledNow_);
-		cancelledNow_.clear();
+		std::vector<Back> out;
 		for (auto it = recs_.begin(); it != recs_.end();) {
 			Rec& r = it->second;
 			if (r.dead) {
@@ -226,7 +213,6 @@ public:
 		sent_.clear();
 		fresh_ = 0;
 		freshIds_.clear();
-		cancelledNow_.clear();
 		gestures_ = false;
 	}
 
@@ -259,10 +245,8 @@ private:
 	std::unordered_map<uint32_t, double> seen_;
 	std::unordered_map<uint32_t, double> sent_;
 	std::vector<uint32_t> freshIds_;
-	std::vector<Back> cancelledNow_;
 	size_t fresh_ = 0;
 	uint64_t armed_ = 0;
-	uint32_t cancels_ = 0;
 	bool gestures_ = false;
 	bool paused_ = false;
 };

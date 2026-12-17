@@ -24,7 +24,7 @@ using Kind = WiggleTracker::Kind;
 
 namespace {
 constexpr uint64_t kA = 11, kB = 22;
-WiggleTracker::Assign armed(uint64_t s, uint32_t cancels = 0, bool paused = false) { return { s, cancels, paused }; }
+WiggleTracker::Assign armed(uint64_t s, bool paused = false) { return { s, paused }; }
 // the hand takes parameter 7 from 0.2 up to 0.7 with gestures
 void gestureWiggle(WiggleTracker& t, bool end) {
 	t.hand(7, Kind::Begin, 0.2, true, 0.2);
@@ -113,15 +113,18 @@ TEST_CASE("a source switch finalises the old source's wiggles to it, and later o
 	CHECK(c2[0].depth == doctest::Approx(0.5).epsilon(1e-9));
 }
 
-TEST_CASE("Escape cancels every pending wiggle: the knobs go back, no route is asked for") {
+TEST_CASE("Escape is an ordinary end of assigning: the wiggle becomes a route and the knob goes back") {
 	WiggleTracker t;
 	(void)t.beat(armed(kA));
 	gestureWiggle(t, true);
-	CHECK(t.beat(armed(kA, 1)).empty()); // the cancel count moved (assign ended by Escape)
+	const auto c = t.beat(armed(0)); // Escape moves the host's cancel count and takes the source: the tracker sees only the source go
+	REQUIRE(c.size() == 1);
+	CHECK(c[0].source == kA);
+	CHECK(c[0].depth == doctest::Approx(0.5).epsilon(1e-9));
+	t.committed(c[0].id, true);
 	const auto b = t.takeBacks();
 	REQUIRE(b.size() == 1);
 	CHECK(b[0].value == doctest::Approx(0.2).epsilon(1e-9));
-	CHECK(t.beat(armed(0, 1)).empty()); // and leaving assign afterwards finds nothing
 	CHECK(t.pending() == 0);
 }
 
@@ -130,7 +133,7 @@ TEST_CASE("a held Alt pauses assign: nothing is recorded and nothing finalised")
 	(void)t.beat(armed(kA));
 	t.hand(7, Kind::Begin, 0.2, true, 0.2);
 	t.hand(7, Kind::Value, 0.7, true, 0.2);
-	CHECK(t.beat(armed(0, 0, true)).empty()); // paused: the source reads none, which is not an exit
+	CHECK(t.beat(armed(0, true)).empty()); // paused: the source reads none, which is not an exit
 	CHECK(t.pending() == 1);
 	// a hand during the pause is not recorded
 	t.hand(8, Kind::Begin, 0.1, true, 0.1);

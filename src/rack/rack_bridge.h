@@ -217,10 +217,21 @@ public:
 		outerDirtyHost_ = gate.dirtyHost;
 		outerMarkDirty_ = gate.markDirty;
 		perVoiceUnavailable_ = gate.perVoiceUnavailable;
-		outerSelf_ = gate.self;
-		outerAssignHost_ = gate.assignHost;
-		outerAssignState_ = gate.assignState;
-		outerAssignRecord_ = gate.assignRecord;
+		// **A GATE THAT CARRIES NO ASSIGN SERVICES DOES NOT TAKE THEM AWAY**: the chain plugin's own lane gives its chain a gate of its own (`EngineLane::ensure`:
+		// an upstream test and nothing else), and that is no host to ask. Only a gate that offers them replaces what is kept, and only an empty gate (a chain let go
+		// of its host) clears it.
+		if (gate.assignState != nullptr) {
+			outerSelf_ = gate.self;
+			outerAssignHost_ = gate.assignHost;
+			outerAssignState_ = gate.assignState;
+			outerAssignRecord_ = gate.assignRecord;
+		}
+		else if (gate.upstream == nullptr) {
+			outerSelf_ = kNoInstance;
+			outerAssignHost_ = nullptr;
+			outerAssignState_ = nullptr;
+			outerAssignRecord_ = nullptr;
+		}
 	}
 	/// **THIS RACK'S SERVICE AS A CHAIN, ON ITS HOST'S BEAT** (`ContainerOps::service`): the message-thread
 	/// service every rack has (`reapRetired`), then the hygiene across the boundary — routes whose outer
@@ -507,10 +518,10 @@ public:
 	/// bridge's record, with the reader, as every route from an outer source is (`InnerChain::setRouteFrom`). An outer host that cannot say makes this one say false.
 	void setAssignState(std::optional<backplane::Source> armed, bool cancelled, bool paused) noexcept { assign_.set(armed, cancelled, paused); }
 	bool assignState(device::AssignState* out) const noexcept {
-		if (!record_.hasOuterGate()) {
+		if (!nestedAssign()) {
 			return assign_.read(out);
 		}
-		if (outerAssignState_ == nullptr || !outerAssignState_(outerAssignHost_, kNoInstance, out)) {
+		if (!outerAssignState_(outerAssignHost_, kNoInstance, out)) {
 			return false;
 		}
 		if (unexportAssign(out)) {
@@ -523,11 +534,13 @@ public:
 	/// arm lent as the export) is, in here, that inner source itself — the inverse of the export, through the container's own table — so a leaf inside reads the source
 	/// the hand armed and a route made with it comes from it. False for any other token, which is then spelled one host in as an outer source.
 	[[nodiscard]] bool unexportAssign(device::AssignState* out) const noexcept;
+	/// **WHETHER THIS CHAIN SITS IN A HOST THAT ANSWERS ASSIGNING** — a gate that carries the services, not merely a gate (the plugin's own lane makes the top of the chain one).
+	[[nodiscard]] bool nestedAssign() const noexcept { return outerAssignState_ != nullptr; }
 	bool assignRoute(DeviceInstanceId self, uint64_t source, size_t control, float depth) { return backplane::assignRouteOver(*this, self, source, control, depth); }
 	[[nodiscard]] backplane::AssignBoard& board() noexcept { return assign_; }
 	/// The undo step of a route made here: into this bridge's own history when it has the arm, else handed outward to the host that has.
 	bool recordAssign(device::AssignWriter write, float before, float after) {
-		if (!record_.hasOuterGate()) {
+		if (!nestedAssign()) {
 			return assign_.record(std::move(write), before, after);
 		}
 		return outerAssignRecord_ != nullptr && outerAssignRecord_(outerAssignHost_, std::move(write), before, after);

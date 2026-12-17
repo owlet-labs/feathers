@@ -30,12 +30,16 @@
 #include "hosting/hosting_prefs.h"
 #include "mod/lfo/lfo_types.h"
 #include "plugin/device_registry.h"
+#include "plugin/editor_lanes.h"
 #include "plugin/gui_bridge.h"
 #include "plugin/params.h"
 #include "plugin/synth.h"
+#include "plugin/ui/alt_pause.h"
+#include "plugin/ui/arm_relay.h"
 #include "plugin/ui/assign_report.h"
 #include "plugin/ui/escape_stack.h"
 #include "rack/inner_chain.h"
+#include "rack/parallel_rack.h"
 #include "rack/rack_axes.h"
 #include "rack/rack_bridge.h"
 #include "rack/rack_engine.h"
@@ -129,7 +133,17 @@ struct FeathersRig final : Rig<ParamBridge> {
 		control = firstModulatable(bridge.descriptorOf(target));
 		attach();
 	}
-	~FeathersRig() override { report.detach(); }
+	~FeathersRig() override {
+		report.detach();
+		synth.unhookHostLinks(); // the lane lets go of the bridge before it goes
+	}
+	/// THE LANE'S OWN CONVERGER BUILDS WHAT THE RECORD HOLDS, as the plugin entry wires it: the gate maker over this bridge, then provision and publish.
+	void provision() {
+		synth.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge);
+		(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+		(void)publishEditorLanes(bridge, params, synth);
+		(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+	}
 	ParamBridge& host() override { return bridge; }
 	device::OuterGate gate() override { return ParamBridge::outerGateOver(&bridge, target); }
 };
@@ -461,6 +475,53 @@ void nestedScenario(int depth) {
 	rig.history.redo();
 }
 
+int gAltHeld = 0;
+int altProbe() { return gAltHeld; }
+
+/// THE CHECKS A LEAF'S OWN TABLE MUST PASS, whatever stands between it and the outermost host: the armed source read, the route made into `host` (the leaf's own),
+/// one step in the editor's history and its undo and redo, and the pause read as the editor's own Alt poll sets and clears it.
+template <typename R, typename Host>
+void realTableChecks(R& rig, const device::LeafServices& t, Host& host, backplane::Source key, DeviceInstanceId leaf) {
+	REQUIRE(t.host != nullptr);
+	REQUIRE(t.offers(&device::LeafServices::assignState));
+	REQUIRE(t.offers(&device::LeafServices::assignRoute));
+	const backplane::Destination dst = backplane::Destination::control(leaf, 0);
+	device::AssignState st;
+	REQUIRE(t.assignState(t.host, t.self, &st));
+	CHECK(st.source == 0);
+	rig.mod.focus(rig.source());
+	(void)rig.mod.arm(true);
+	REQUIRE(rig.report.sync());
+	st = device::AssignState {};
+	REQUIRE(t.assignState(t.host, t.self, &st));
+	CHECK(st.source == backplane::assignToken(key));
+	CHECK(st.paused == 0);
+	// THE ALT PAUSE, through the call the editor's tick makes.
+	gAltHeld = visage::kModifierAlt;
+	(void)ui::pollAltPause(rig.mod, nullptr, &altProbe);
+	REQUIRE(rig.report.sync());
+	REQUIRE(t.assignState(t.host, t.self, &st));
+	CHECK(st.paused == 1);
+	CHECK(st.source == backplane::assignToken(key));
+	gAltHeld = 0;
+	(void)ui::pollAltPause(rig.mod, nullptr, &altProbe);
+	REQUIRE(rig.report.sync());
+	REQUIRE(t.assignState(t.host, t.self, &st));
+	CHECK(st.paused == 0);
+	// ASSIGNING ENDS, and the route comes on the next beat.
+	(void)rig.mod.arm(false);
+	(void)rig.report.sync();
+	REQUIRE(t.assignState(t.host, t.self, &st));
+	CHECK(st.source == 0);
+	REQUIRE(t.assignRoute(t.host, t.self, backplane::assignToken(key), 0, -0.5f));
+	CHECK(host.routeAmount(key, dst) == doctest::Approx(-0.5f).epsilon(kRange));
+	CHECK(rig.history.length() == 1);
+	rig.history.undo();
+	CHECK(host.routeAmount(key, dst) == 0.0f);
+	rig.history.redo();
+	CHECK(host.routeAmount(key, dst) == doctest::Approx(-0.5f).epsilon(kRange));
+}
+
 } // namespace
 
 TEST_CASE("assignRoute makes a route at the signed depth; one undo removes it and redo restores it (Feathers bridge)") { newRouteScenario<FeathersRig>(); }
@@ -596,4 +657,298 @@ TEST_CASE("the Plugin device on a real bridge one chain down: a wiggle makes one
 	CHECK(inner->routeAmount(key, dst) == doctest::Approx(0.5f).epsilon(kRange));
 	CHECK(fx::plugin::paramValueOf(storage, test::probe::kGainParamId) == doctest::Approx(test::probe::kGainDefault).epsilon(1e-6));
 	rig.report.detach();
+}
+
+TEST_CASE("a leaf inside the registered Rack, built by the chain plugin's own bridge, reads the armed source and assigns through the table it was handed") {
+	SeatedLeaf seated;
+	RackRig rig;
+	const DeviceInstanceId rackId = rig.bridge.addDevice(rack::parallel::kDescriptor.traits.tag);
+	REQUIRE(rackId != kNoInstance);
+	rig.bridge.drain();
+	rig.bridge.drain();
+	rack::parallel::Rack* rack = rack::parallel::rackOf(rig.bridge.containerSurfaceOf(rackId));
+	REQUIRE(rack != nullptr);
+	rack::InnerChain* chain = rack->chainAt(0);
+	REQUIRE(chain != nullptr);
+	rack::RackBridge* inner = chain->bridge();
+	REQUIRE(inner != nullptr);
+	const DeviceInstanceId leaf = inner->addDevice(kLeafDesc.traits.tag);
+	REQUIRE(leaf != kNoInstance);
+	inner->drain();
+	inner->drain();
+	const device::LeafServices table = gHanded;
+	realTableChecks(rig, table, *inner, rig.source().asOuter(), leaf);
+	rig.report.detach();
+}
+
+TEST_CASE("a leaf inside the registered Rack in the Feathers lane, built by the synth's own converger, reads the armed source and assigns through the table it was handed") {
+	SeatedLeaf seated;
+	FeathersRig rig;
+	const size_t at = rig.bridge.addFxDevice(rack::parallel::kDescriptor.traits.tag);
+	REQUIRE(at != kNoPosition);
+	const DeviceInstanceId rackId = rig.bridge.fxDeviceAt(at);
+	rig.provision();
+	rack::parallel::Rack* rack = rack::parallel::rackOf(rig.bridge.fxBodies().surfaceOf(rackId));
+	REQUIRE(rack != nullptr);
+	rack::InnerChain* chain = rack->chainAt(0);
+	REQUIRE(chain != nullptr);
+	rack::RackBridge* inner = chain->bridge();
+	REQUIRE(inner != nullptr);
+	const DeviceInstanceId leaf = inner->addDevice(kLeafDesc.traits.tag);
+	REQUIRE(leaf != kNoInstance);
+	inner->drain();
+	inner->drain();
+	const device::LeafServices table = gHanded;
+	realTableChecks(rig, table, *inner, rig.source().asOuter(), leaf);
+}
+
+//------------------------------------------------------------------------------------------------//
+// ONE ARM ACROSS THE EDITOR TREE — the exact calls an inner panel makes (`ChainExpanded::modulationBound`,   //
+// `BorrowedArmRelay::relay`), over the states a panel has.                                                   //
+//------------------------------------------------------------------------------------------------//
+
+TEST_CASE("one arm: a hand arm in the host, then a hand arm in an inner panel's own state, leaves the host's hand arm off") {
+	ui::ModState host;
+	ui::ModState inner;
+	inner.setParent(&host); // as a panel's `modulationBound` does
+	ui::BorrowedArmRelay relay;
+	relay.setTarget(&host);
+	const backplane::Source s1 = backplane::Source::output(5, 0);
+	const backplane::Source s2 = backplane::Source::output(7, 0);
+	const backplane::Source exported = backplane::Source::containerExported(9, 0);
+	host.focus(s1);
+	(void)host.arm(true);
+	REQUIRE(host.armedLocally());
+	inner.focus(s2);
+	(void)inner.arm(true);
+	CHECK_FALSE(host.armedLocally()); // before the panel's tick relays
+	CHECK(inner.armedLocally());
+	// THE PANEL'S TICK: the inner arm is lent to the host, spelled as the container's export.
+	(void)relay.relay(exported);
+	CHECK(inner.armedLocally());
+	CHECK(host.armedLocally());
+	CHECK(host.source() == exported); // the host holds the borrowed spelling, not its own hand's source
+	CHECK(host.source() != s1);
+}
+
+TEST_CASE("one arm: a hand arm in an inner panel's own state, then a hand arm in the host, leaves the inner arm off") {
+	ui::ModState host;
+	ui::ModState inner;
+	inner.setParent(&host);
+	ui::BorrowedArmRelay relay;
+	relay.setTarget(&host);
+	const backplane::Source s1 = backplane::Source::output(5, 0);
+	const backplane::Source s2 = backplane::Source::output(7, 0);
+	const backplane::Source exported = backplane::Source::containerExported(9, 0);
+	inner.focus(s2);
+	(void)inner.arm(true);
+	(void)relay.relay(exported); // the panel's tick has lent it
+	REQUIRE(host.armedLocally());
+	// THE HAND ARMS A SOURCE IN THE HOST
+	host.focus(s1);
+	(void)host.arm(true);
+	CHECK(host.source() == s1);
+	CHECK_FALSE(inner.armedLocally()); // one hand, one arm
+}
+
+/// A REAL RACK IN THE CHAIN PLUGIN'S BRIDGE WITH ONE OF ITS OWN MODULATORS AND A LEAF BESIDE IT, and the inner panel's own state armed on the modulator and lent to the host as the
+/// panel's tick lends it (`BorrowedArmRelay`), with the editor's report told.
+struct RackWithInnerArm {
+	SeatedLeaf seated;
+	RackRig rig;
+	DeviceInstanceId rackId = kNoInstance;
+	rack::RackBridge* inner = nullptr;
+	DeviceInstanceId lfo = kNoInstance;
+	DeviceInstanceId leaf = kNoInstance;
+	device::LeafServices table {};
+	ui::ModState panel;
+	ui::BorrowedArmRelay relay;
+
+	RackWithInnerArm() {
+		rackId = rig.bridge.addDevice(rack::parallel::kDescriptor.traits.tag);
+		REQUIRE(rackId != kNoInstance);
+		rig.bridge.drain();
+		rig.bridge.drain();
+		rack::parallel::Rack* rack = rack::parallel::rackOf(rig.bridge.containerSurfaceOf(rackId));
+		REQUIRE(rack != nullptr);
+		REQUIRE(rack->chainAt(0) != nullptr);
+		inner = rack->chainAt(0)->bridge();
+		REQUIRE(inner != nullptr);
+		lfo = inner->addDevice(mod::lfo::kTraits.tag); // the Rack's own modulator
+		REQUIRE(lfo != kNoInstance);
+		panel.setParent(&rig.mod);
+		relay.setTarget(&rig.mod);
+	}
+	~RackWithInnerArm() { rig.report.detach(); }
+	void addLeaf() {
+		leaf = inner->addDevice(kLeafDesc.traits.tag);
+		REQUIRE(leaf != kNoInstance);
+		inner->drain();
+		inner->drain();
+		table = gHanded;
+		REQUIRE(table.host != nullptr);
+	}
+	/// THE HAND ARMS `source` IN THE INNER PANEL, and the panel's tick lends it to the host.
+	void armInner(backplane::Source source) {
+		panel.focus(source);
+		(void)panel.arm(true);
+		const backplane::Source exported = rig.bridge.containerExport(rackId, source);
+		REQUIRE(exported != backplane::Source::nobody());
+		(void)relay.relay(exported);
+		(void)rig.report.sync();
+	}
+	device::AssignState read(const device::LeafServices& t) {
+		device::AssignState st;
+		REQUIRE(t.assignState(t.host, t.self, &st));
+		return st;
+	}
+};
+
+TEST_CASE("one arm: with only an inner panel's source armed, a leaf in the Rack reads that source's token, and its route comes from that source, one undo step") {
+	RackWithInnerArm w;
+	w.addLeaf();
+	const backplane::Source own = backplane::Source::output(w.lfo, 0);
+	const backplane::Destination dst = backplane::Destination::control(w.leaf, 0);
+	w.armInner(own);
+	const device::AssignState st = w.read(w.table);
+	CHECK(st.source == backplane::assignToken(own)); // the inner source itself, the inverse of the export
+	REQUIRE(w.table.assignRoute(w.table.host, w.table.self, st.source, 0, -0.25f));
+	CHECK(w.inner->routeAmount(own, dst) == doctest::Approx(-0.25f).epsilon(kRange));
+	CHECK(w.rig.history.length() == 1);
+	w.rig.history.undo();
+	CHECK(w.inner->routeAmount(own, dst) == 0.0f);
+	w.rig.history.redo();
+	CHECK(w.inner->routeAmount(own, dst) == doctest::Approx(-0.25f).epsilon(kRange));
+}
+
+TEST_CASE("one arm: arming a different inner source is a source switch for the leaf, the token changes and the cancels do not") {
+	RackWithInnerArm w;
+	const DeviceInstanceId second = w.inner->addDevice(mod::lfo::kTraits.tag);
+	REQUIRE(second != kNoInstance);
+	w.addLeaf();
+	const backplane::Source one = backplane::Source::output(w.lfo, 0);
+	const backplane::Source two = backplane::Source::output(second, 0);
+	w.armInner(one);
+	const device::AssignState a = w.read(w.table);
+	REQUIRE(a.source == backplane::assignToken(one));
+	// THE HAND ARMS THE OTHER ONE: the panel's state moves, and its tick lends the new export.
+	w.panel.focus(two);
+	(void)w.relay.relay(w.rig.bridge.containerExport(w.rackId, two));
+	(void)w.rig.report.sync();
+	const device::AssignState b = w.read(w.table);
+	CHECK(b.source == backplane::assignToken(two));
+	CHECK(b.source != a.source);
+	CHECK(b.cancels == a.cancels);
+}
+
+TEST_CASE("one arm: a leaf OUTSIDE the Rack, while an inner source is armed, reads the Rack's export and its route comes from the export") {
+	RackWithInnerArm w;
+	const DeviceInstanceId outside = w.rig.bridge.addDevice(kLeafDesc.traits.tag); // after the Rack, in the host
+	REQUIRE(outside != kNoInstance);
+	w.rig.bridge.drain();
+	w.rig.bridge.drain();
+	const device::LeafServices t = gHanded;
+	REQUIRE(t.host != nullptr);
+	const backplane::Source own = backplane::Source::output(w.lfo, 0);
+	w.armInner(own);
+	const backplane::Source exported = w.rig.bridge.containerExport(w.rackId, own);
+	const device::AssignState st = w.read(t);
+	CHECK(st.source == backplane::assignToken(exported));
+	REQUIRE(t.assignRoute(t.host, t.self, st.source, 0, 0.5f));
+	CHECK(w.rig.bridge.routeAmount(exported, backplane::Destination::control(outside, 0)) == doctest::Approx(0.5f).epsilon(kRange));
+	CHECK(w.rig.history.length() == 1);
+}
+
+TEST_CASE("one arm: an inner source one Rack down, with the leaf two down inside a further Rack, reads that source spelled one host out") {
+	RackWithInnerArm w;
+	// a further Rack inside the first chain, after the modulator, and a leaf in ITS first chain
+	const DeviceInstanceId innerRack = w.inner->addDevice(rack::parallel::kDescriptor.traits.tag);
+	REQUIRE(innerRack != kNoInstance);
+	w.inner->drain();
+	w.inner->drain();
+	rack::parallel::Rack* deeper = rack::parallel::rackOf(w.inner->containerSurfaceOf(innerRack));
+	REQUIRE(deeper != nullptr);
+	REQUIRE(deeper->chainAt(0) != nullptr);
+	rack::RackBridge* deepest = deeper->chainAt(0)->bridge();
+	REQUIRE(deepest != nullptr);
+	const DeviceInstanceId leaf = deepest->addDevice(kLeafDesc.traits.tag);
+	REQUIRE(leaf != kNoInstance);
+	deepest->drain();
+	deepest->drain();
+	const device::LeafServices t = gHanded;
+	REQUIRE(t.host != nullptr);
+	const backplane::Source own = backplane::Source::output(w.lfo, 0);
+	w.armInner(own);
+	const device::AssignState st = w.read(t);
+	CHECK(st.source == backplane::assignToken(own.asOuter())); // one hop, from the first Rack's level in
+	REQUIRE(t.assignRoute(t.host, t.self, st.source, 0, 0.5f));
+	CHECK(deepest->routeAmount(own.asOuter(), backplane::Destination::control(leaf, 0)) == doctest::Approx(0.5f).epsilon(kRange));
+	CHECK(w.rig.history.length() == 1);
+	w.rig.history.undo();
+	CHECK(deepest->routeAmount(own.asOuter(), backplane::Destination::control(leaf, 0)) == 0.0f);
+}
+
+// THE REAL PLUGIN DEVICE AT THE TOP OF THE FEATHERS LANE, with the probe plugin, through the synth's own converger and the editor's own history: the same wiggle as one chain down.
+TEST_CASE("the Plugin device at the top of the Feathers lane: a wiggle makes one route and one undo step, the put-back adds none, undo and redo move only the route") {
+	hosting::setHostingEnabled(true);
+	fx::plugin::setEnvOverrideAllowed(true);
+#if defined(_WIN32)
+	_putenv_s(fx::plugin::kPathVariable, FEATHERS_CLAP_PROBE_PATH);
+#else
+	setenv(fx::plugin::kPathVariable, FEATHERS_CLAP_PROBE_PATH, 1);
+#endif
+	FeathersRig rig;
+	const size_t at = rig.bridge.addFxDevice(fx::plugin::kDescriptor.traits.tag);
+	REQUIRE(at != kNoPosition);
+	const DeviceInstanceId id = rig.bridge.fxDeviceAt(at);
+	rig.provision();
+	rig.synth.activate(48000.0, 4096); // the plugin is opened when the device is prepared
+	rig.provision();
+	std::array<float, 256> l {};
+	std::array<float, 256> r {};
+	for (int i = 0; i < 4; ++i) { // the bus runs a device only once a block has gone through it
+		rig.synth.render(l.data(), r.data(), 64);
+		rig.provision();
+	}
+	void* storage = const_cast<void*>(rig.synth.fxStorageForTagForTest(fx::plugin::kDescriptor.traits.tag));
+	REQUIRE(storage != nullptr);
+	const auto beat = [&] {
+		rig.synth.render(l.data(), r.data(), 64);
+		rig.provision();
+		fx::plugin::kAudioOps.service(storage);
+	};
+	beat();
+	const auto* guest = dynamic_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(storage));
+	REQUIRE(guest != nullptr);
+	const clap_plugin* plugin = guest->raw();
+	const auto* ext = static_cast<const test::probe::Extension*>(plugin->get_extension(plugin, test::probe::kExtensionId));
+	REQUIRE(ext != nullptr);
+	rig.mod.focus(rig.source());
+	(void)rig.mod.arm(true);
+	REQUIRE(rig.report.sync());
+	beat();
+	ext->emitGesture(plugin, test::probe::kGainParamId, true);
+	ext->emitValue(plugin, test::probe::kGainParamId, 1.5);
+	beat();
+	ext->emitGesture(plugin, test::probe::kGainParamId, false);
+	beat();
+	CHECK(rig.history.length() == 0);
+	(void)rig.mod.arm(false);
+	(void)rig.report.sync();
+	beat();
+	const int k = fx::plugin::controlOf(storage, test::probe::kGainParamId);
+	REQUIRE(k >= 0);
+	const backplane::Destination dst = backplane::Destination::control(id, fx::plugin::kFirstBank + static_cast<size_t>(k));
+	CHECK(rig.bridge.routeAmount(rig.source(), dst) == doctest::Approx(0.5f).epsilon(kRange));
+	REQUIRE(rig.history.length() == 1);
+	beat();
+	beat();
+	CHECK(fx::plugin::paramValueOf(storage, test::probe::kGainParamId) == doctest::Approx(test::probe::kGainDefault).epsilon(1e-6));
+	CHECK(rig.history.length() == 1);
+	rig.history.undo();
+	beat();
+	CHECK(rig.bridge.routeAmount(rig.source(), dst) == 0.0f);
+	rig.history.redo();
+	beat();
+	CHECK(rig.bridge.routeAmount(rig.source(), dst) == doctest::Approx(0.5f).epsilon(kRange));
 }

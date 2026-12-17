@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <bit>
 #include <cmath>
 #include <utility>
@@ -302,6 +303,23 @@ void RackBridge::reapRetired() {
 	// WHAT THE CHAINS INSIDE DROPPED AT THEIR SERVICE, kept to be said by this rack's surface (§7 hygiene).
 	noteRefusedRoutes(converger_.takeOuterDrops());
 	(void)sweepExports(); // AND THE EXPORT ROWS NO ROUTE READS ANY MORE (backlog NZ), once the audio thread has caught up
+}
+
+bool RackBridge::unexportAssign(device::AssignState* out) const noexcept {
+	if (ownerExports_ == nullptr || outerSelf_ == kNoInstance || out == nullptr
+	    || out->size < offsetof(device::AssignState, source) + sizeof(uint64_t)) {
+		return false;
+	}
+	const std::optional<backplane::Source> held = backplane::assignSource(out->source);
+	if (!held.has_value() || held->isOuter() || !held->isExport() || held->device != outerSelf_) {
+		return false;
+	}
+	const backplane::Source inner = ownerExports_->source(held->exportRow());
+	if (inner == backplane::Source::nobody()) {
+		return false;
+	}
+	out->source = backplane::assignToken(inner);
+	return true;
 }
 
 bool RackBridge::namesLiveExport(backplane::Source source) const {

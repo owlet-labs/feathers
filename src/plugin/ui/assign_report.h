@@ -41,6 +41,27 @@
 // so the host never calls a recorder whose editor has gone.
 namespace feathers::ui {
 
+/// **ONE ROUTE A DEVICE ASKED FOR, AS ONE UNDO STEP** — over a writer and values, capturing no widget (`edit_history.h`'s rule), so it is the same step for a route
+/// in the host itself and for one in a chain inside it: the writer names whichever bridge owns the route, and does nothing once that bridge is gone.
+class AssignedRouteEdit final : public EditRecord {
+public:
+	AssignedRouteEdit(device::AssignWriter write, ModState& mod, float before, float after)
+	    : write_(std::move(write)), mod_(mod), before_(before), after_(after) {}
+	void undo() const override { put(before_); }
+	void redo() const override { put(after_); }
+	const char* verb() const override { return "Route"; }
+
+private:
+	void put(float amount) const {
+		write_(amount);
+		(void)mod_.touched();
+	}
+	device::AssignWriter write_;
+	ModState& mod_;
+	float before_ = 0.0f;
+	float after_ = 0.0f;
+};
+
 template <typename Bridge>
 class AssignReport {
 public:
@@ -56,8 +77,8 @@ public:
 		mod_ = &root;
 		history_ = &history;
 		told_ = false;
-		bridge.board().setRecorder([this](backplane::Source s, backplane::Destination d, float before, float after) {
-			history_->record(std::make_unique<RouteEditOver<Bridge>>(*bridge_, *mod_, s, d, before, after));
+		bridge.board().setRecorder([this](device::AssignWriter write, float before, float after) {
+			history_->record(std::make_unique<AssignedRouteEdit>(std::move(write), *mod_, before, after));
 			(void)mod_->touched(); // the route list and the knob rings draw this route now
 		});
 		(void)push(false);

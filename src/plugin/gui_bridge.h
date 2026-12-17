@@ -1118,6 +1118,9 @@ public:
 		gate.assignRoute = [](void* bridge, DeviceInstanceId self, uint64_t source, size_t control, float depth) {
 			return static_cast<ParamBridge*>(bridge)->assignRoute(self, source, control, depth);
 		};
+		gate.assignRecord = [](void* bridge, device::AssignWriter write, float before, float after) {
+			return static_cast<ParamBridge*>(bridge)->recordAssign(std::move(write), before, after);
+		};
 		gate.captionHost = const_cast<ParamBridge*>(b); // a bridge is never const-defined
 		gate.setOutputCaptions = [](void* bridge, DeviceInstanceId self, std::span<const device::OutputCaption> captions) {
 			static_cast<ParamBridge*>(bridge)->setOutputCaptions(self, captions);
@@ -1755,6 +1758,8 @@ public:
 	bool assignRoute(DeviceInstanceId self, uint64_t source, size_t control, float depth) { return backplane::assignRouteOver(*this, self, source, control, depth); }
 	/// The board, for the editor's recorder (`AssignBoard::setRecorder`) and for `assignRouteOver`.
 	[[nodiscard]] backplane::AssignBoard& board() noexcept { return assign_; }
+	/// The undo step of a route made for a device: into the editor's history, when one is open.
+	bool recordAssign(device::AssignWriter write, float before, float after) { return assign_.record(std::move(write), before, after); }
 
 	/// WHETHER `source` MAY REACH `destination` — the record's authority (the routing rule: a live source
 	/// upstream of a live modulatable destination, and Feathers' own weight-to-puck rule), the one gate a

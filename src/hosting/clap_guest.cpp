@@ -16,6 +16,7 @@
  */
 
 #include "hosting/clap_guest.h"
+#include "hosting/plugin_directory.h"
 
 #if defined(FEATHERS_HOST_VST3)
 #include "hosting/vst3_guest.h"
@@ -479,6 +480,8 @@ std::unique_ptr<ClapGuest> ClapGuest::open(const std::string& path, const std::s
 	g->declaredDisplayTable_ = optin_host_declared_display { sizeof(optin_host_declared_display), &g->host_, ClapHostExtensions::modGetControl,
 		                                                   ClapHostExtensions::modAssignClickControl, ClapHostExtensions::modAssignDragControl };
 
+	// A FILE THAT HAS NEVER OPENED is guarded while its code runs (load, entry init, create, init): see FirstOpenScope.
+	const FirstOpenScope firstOpen(path, false);
 	std::string why;
 	if (!g->module_.open(path, why)) {
 		error = "cannot load the plugin file: " + why;
@@ -662,9 +665,11 @@ bool ClapGuest::activate(double sampleRate, int maxFrames) {
 			outPtrs_[static_cast<size_t>(i) * 2 + c] = discard_.back().data();
 		}
 	}
+	FirstOpenScope firstActivation(path_, true); // the first activation of a file that has never opened ends the guard for it
 	if (!plugin_->activate(plugin_, sampleRate, 1, static_cast<uint32_t>(maxFrames))) {
 		return false;
 	}
+	firstActivation.succeeded();
 	maxFrames_ = maxFrames;
 	active_ = true;
 	return true;

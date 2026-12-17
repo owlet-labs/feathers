@@ -346,10 +346,28 @@ target_link_libraries(feathers-params PUBLIC feathers-clap-sdk feathers-device P
 # THIRD-PARTY PLUGINS HOSTED IN-PROCESS (src/hosting): the format-neutral HostedPlugin seam, the CLAP implementation
 # of it, and the one file that loads a shared library for the platform. Needs the CLAP headers and the platform's
 # loader (libdl, which the static-link posture allows) and nothing of the rest of the plugin.
+# THE SCAN'S CORE (loading a plugin file, reading its factory, the helper's text protocol) is its own library with no window system in it: the scan helper links this and nothing else.
+add_library(feathers-scan-core STATIC src/hosting/module.cpp src/hosting/scan_core.cpp src/hosting/scan_protocol.cpp)
+target_include_directories(feathers-scan-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(feathers-scan-core PUBLIC feathers-clap-sdk ${CMAKE_DL_LIBS} PRIVATE feathers-warnings)
 add_library(feathers-hosting STATIC
-	src/hosting/declared.cpp src/hosting/module.cpp src/hosting/clap_guest.cpp src/hosting/plugin_frame.cpp src/hosting/plugin_directory.cpp)
+	src/hosting/declared.cpp src/hosting/clap_guest.cpp src/hosting/plugin_frame.cpp src/hosting/plugin_directory.cpp
+	src/hosting/process_run.cpp src/hosting/process_scanner.cpp src/hosting/scan_embed.cpp)
 target_include_directories(feathers-hosting PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(feathers-hosting PUBLIC feathers-clap-sdk feathers-device-sdk ${CMAKE_DL_LIBS} PRIVATE feathers-warnings)
+target_link_libraries(feathers-hosting PUBLIC feathers-scan-core feathers-clap-sdk feathers-device-sdk ${CMAKE_DL_LIBS} PRIVATE feathers-warnings)
+# THE PLUGIN SCAN HELPER (Linux), CARRIED BY EVERY BINARY THAT LINKS feathers-hosting: the process a faulty plugin may take down instead of the host (src/hosting/scan_helper_main.cpp). It is built first and
+# its executable is linked into scan_embed.cpp as data (`.incbin`), so a plugin copied alone still has it. Stripped to keep the copy small. GNU toolchain only (the assembler directive); every other platform
+# scans in-process.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	set(FEATHERS_SCAN_HELPER_FILE "${CMAKE_BINARY_DIR}/scan-helper/feathers-plugin-scan")
+	add_executable(feathers-plugin-scan src/hosting/scan_helper_main.cpp)
+	target_link_libraries(feathers-plugin-scan PRIVATE feathers-scan-core feathers-warnings)
+	target_link_options(feathers-plugin-scan PRIVATE -s -static-libstdc++ -static-libgcc)
+	set_target_properties(feathers-plugin-scan PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/scan-helper")
+	add_dependencies(feathers-hosting feathers-plugin-scan)
+	set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/hosting/scan_embed.cpp PROPERTIES
+		COMPILE_DEFINITIONS "FEATHERS_SCAN_HELPER_IMAGE=\"${FEATHERS_SCAN_HELPER_FILE}\"" OBJECT_DEPENDS "${FEATHERS_SCAN_HELPER_FILE}")
+endif()
 # THE DEFAULT OF THE HOSTING PREFERENCE FOLLOWS THE BUILD, in this one translation unit (`hostingDefault`): on in a diagnostic build, off otherwise.
 if(FEATHERS_DIAGNOSTIC)
 	set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/hosting/plugin_directory.cpp PROPERTIES COMPILE_DEFINITIONS FEATHERS_DIAGNOSTIC)
@@ -1590,7 +1608,7 @@ endforeach()
 # list, which is the test fixtures and nothing else; any other module stops the configure, so a new plugin cannot ship with the static libstdc++'s
 # symbols exported because nobody remembered the list above. (A VST3 module also exports its wrapper's entry points.)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-	set(FEATHERS_EXPORT_EXEMPT_MODULES vst3_probe vst3_probe_mono vst3_probe_single vst3_probe_instrument vst3_probe_nocat vst3_probe_instrument_nocat clap_probe clap_probe_other clap_probe_thread clap_probe_abort clap_probe_mod clap_probe_pair clap_probe_instrument soak_bad runtime_isolation_probe)
+	set(FEATHERS_EXPORT_EXEMPT_MODULES vst3_probe vst3_probe_mono vst3_probe_single vst3_probe_instrument vst3_probe_nocat vst3_probe_instrument_nocat clap_probe clap_probe_other clap_probe_thread clap_probe_abort clap_probe_mod clap_probe_pair clap_probe_instrument soak_bad runtime_isolation_probe scan_probe_ok scan_probe_abort scan_probe_segv scan_probe_exitnow scan_probe_hang scan_probe_slow scan_probe_refuse scan_probe_spam scan_probe_long scan_probe_many scan_probe_abortinit scan_probe_abortactivate)
 	function(feathers_collect_targets dir out)
 		get_property(_targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
 		get_property(_subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)

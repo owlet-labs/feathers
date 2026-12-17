@@ -873,6 +873,13 @@ void emitGesture(const clap_plugin* plugin, clap_id id, bool begin) {
 	ext->emitGesture(plugin, id, begin);
 }
 
+/// THE PLUGIN'S WINDOW'S WHOLE GESTURE (begin, the state's value, end), sent by the flush it asks for.
+void touchFromWindow(const clap_plugin* plugin, clap_id id) {
+	const auto* ext = static_cast<const probe::Extension*>(plugin->get_extension(plugin, probe::kExtensionId));
+	REQUIRE(ext != nullptr);
+	ext->touchFromGui(plugin, id);
+}
+
 } // namespace
 
 TEST_CASE("a base on a bound control reaches the probe as the parameter's own value at time 0") {
@@ -2127,6 +2134,28 @@ TEST_CASE("a wiggle in the plugin's own editor while a source is armed becomes o
 	beatOf(rig.device);
 	CHECK(rig.gain() == doctest::Approx(probe::kGainDefault).epsilon(1e-6)); // the knob is back
 	CHECK(rig.host.writes.back().second == doctest::Approx(0.25f).epsilon(1e-6)); // and the control's base with it
+}
+
+// NOBODY IS PROCESSING THE PLUGIN (the DAW's engine stopped, the device asleep): what its own window did comes through the main thread's flush after `kFlushAfter`, and the wiggle is the same.
+TEST_CASE("a wiggle made while no block runs reaches the device through the flush: one route, and the knob goes back") {
+	WiggleRig rig;
+	rig.arm();
+	const auto idle = [&] { // no block: only the main thread's beat, after the time the flush waits
+		std::this_thread::sleep_for(std::chrono::milliseconds(130));
+		fx::plugin::kAudioOps.service(rig.device.storage());
+	};
+	emitValue(rig.device.raw(), probe::kGainParamId, 1.5); // the plugin's own state; its window's gesture is sent whole by the flush it asks for
+	touchFromWindow(rig.device.raw(), probe::kGainParamId);
+	idle();
+	idle();
+	CHECK(rig.host.routes.empty()); // still assigning
+	rig.host.state.source = 0;
+	idle();
+	REQUIRE(rig.host.routes.size() == 1);
+	CHECK(rig.host.routes[0].depth == doctest::Approx(0.5f).epsilon(1e-6));
+	idle();
+	idle();
+	CHECK(rig.gain() == doctest::Approx(probe::kGainDefault).epsilon(1e-6));
 }
 
 TEST_CASE("a wiggle down is a negative depth, and a source switch finishes the old source's wiggles and starts the new one's") {

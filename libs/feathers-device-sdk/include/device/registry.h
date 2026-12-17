@@ -316,7 +316,7 @@ struct OutputCaption {
 
 /// **WHAT A HOST SAYS OF MODULATION ASSIGNING** (`LeafServices::assignState`): `size` is `sizeof(AssignState)` as the caller built it, and a host writes no more than that.
 /// `source` is an opaque token naming the source armed for assigning, 0 for none: a device hands it back unchanged to `LeafServices::assignRoute` and compares it only for
-/// equality. `cancels` is a running count of assigns ended by Escape, so "the count moved" reads as a cancel and "only the source moved" as a finish. `paused` is 1 while the
+/// equality. `cancels` is a running count of assigns ended by Escape. Escape ends assigning like any other exit and is no cancel: a device that acts on the end of an assign (a route made from what the hand did) acts on it whichever way it ended, and the count is for a device that wants to know how. `paused` is 1 while the
 /// hand holds the key that pauses assigning, and 0 otherwise.
 struct AssignState {
 	uint32_t size = sizeof(AssignState);

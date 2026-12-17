@@ -1441,7 +1441,7 @@ struct OpsPlugin {
 	}
 
 	/// THE WIGGLES OF THIS BEAT: when assigning ends or the armed source changes, each parameter the hand moved becomes a route from that source (its signed displacement), and goes back
-	/// to where it started once the hand has let go; Escape puts them back and makes none. A host that cannot say what is armed is one where nothing is assigning.
+	/// to where it started once the hand has let go. Escape ends assigning like any other exit (`st.cancels` moves with it and is no word to a wiggle): the routes are made, undo is the way back. A host that cannot say what is armed is one where nothing is assigning.
 	void serviceWiggle() {
 		if (hosted == nullptr || !services.offers(&device::LeafServices::assignState)) {
 			return;
@@ -1456,7 +1456,7 @@ struct OpsPlugin {
 			}
 		}
 		wiggleArmed = st.source != 0u;
-		for (const WiggleTracker::Commit& c : wiggle.beat({ st.source, st.cancels, st.paused != 0u })) {
+		for (const WiggleTracker::Commit& c : wiggle.beat({ st.source, st.paused != 0u })) {
 			bool ok = false;
 			if (const ParamRow* row = rowOf(c.id); row != nullptr && services.offers(&device::LeafServices::assignRoute)) {
 				if (const int k = acquire(c.id); k >= 0) { // a full bank is said on the card and skips this one

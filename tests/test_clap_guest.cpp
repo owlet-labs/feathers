@@ -2156,7 +2156,7 @@ TEST_CASE("a wiggle down is a negative depth, and a source switch finishes the o
 	CHECK(rig.host.routes[1].depth == doctest::Approx(0.25f).epsilon(1e-6));
 }
 
-TEST_CASE("Escape puts the wiggled knob back and makes no route") {
+TEST_CASE("Escape ends assigning like any other exit: the wiggle becomes a route and the knob goes back") {
 	WiggleRig rig;
 	rig.arm();
 	emitGesture(rig.device.raw(), probe::kGainParamId, true);
@@ -2168,7 +2168,8 @@ TEST_CASE("Escape puts the wiggled knob back and makes no route") {
 	rig.host.state.cancels = 1; // the host's Escape
 	beatOf(rig.device);
 	beatOf(rig.device);
-	CHECK(rig.host.routes.empty());
+	REQUIRE(rig.host.routes.size() == 1);
+	CHECK(rig.host.routes[0].depth == doctest::Approx(0.5f).epsilon(1e-6));
 	CHECK(rig.gain() == doctest::Approx(probe::kGainDefault).epsilon(1e-6));
 }
 

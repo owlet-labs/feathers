@@ -79,6 +79,12 @@ public:
 				r->down = true; // the hand took hold again before the knob was put back: it stays where it is put back to
 				return;
 			}
+			if (r != nullptr) {
+				r->down = true; // a value that came before the gesture's beginning (a flush sends them so) already made the record: its base is where the parameter stood before it
+				r->gesture = true;
+				r->still = 0;
+				return;
+			}
 			if (!eligible || !recording()) {
 				return;
 			}

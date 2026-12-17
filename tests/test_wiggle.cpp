@@ -113,6 +113,20 @@ TEST_CASE("a source switch finalises the old source's wiggles to it, and later o
 	CHECK(c2[0].depth == doctest::Approx(0.5).epsilon(1e-9));
 }
 
+TEST_CASE("a value that comes just before its gesture's beginning keeps the base it began from") {
+	WiggleTracker t;
+	t.prime(7, 0.2);
+	(void)t.beat(armed(kA));
+	t.hand(7, Kind::Value, 0.7, true, 0.2); // a flush sends the plugin's value ahead of its gesture
+	t.hand(7, Kind::Begin, 0.0, true, 0.2);
+	t.hand(7, Kind::Value, 0.7, true, 0.2);
+	t.hand(7, Kind::End, 0.0, true, 0.2);
+	const auto c = t.beat(armed(0));
+	REQUIRE(c.size() == 1);
+	CHECK(c[0].base == doctest::Approx(0.2).epsilon(1e-9));
+	CHECK(c[0].depth == doctest::Approx(0.5).epsilon(1e-9));
+}
+
 TEST_CASE("Escape is an ordinary end of assigning: the wiggle becomes a route and the knob goes back") {
 	WiggleTracker t;
 	(void)t.beat(armed(kA));

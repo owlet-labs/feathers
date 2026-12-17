@@ -460,6 +460,8 @@ struct OpsPlugin {
 		friend bool operator==(const DisplayEntry&, const DisplayEntry&) = default;
 	};
 	mutable std::mutex displayMutex;
+	/// THE PARAMETERS THE PLUGIN'S EDITOR HAS READ THE HOST'S RECORD OF (the opt-in): it draws their modulation, so assigning them is its own; guarded by `displayMutex`.
+	mutable std::vector<uint32_t> readIds;
 	/// One entry per bank control, or per control of a declared device that something stands on.
 	std::vector<DisplayEntry> displayed;
 	/// WHAT THE MESSAGE THREAD LAST PUBLISHED, its own copy (no lock): a publish that changes nothing compares against it and returns.
@@ -797,6 +799,10 @@ struct OpsPlugin {
 		gestures = false;
 		wiggle.reset();
 		wiggleArmed = false;
+		{
+			const std::lock_guard<std::mutex> lock(displayMutex);
+			readIds.clear();
+		}
 		written.store(writes.load(std::memory_order_relaxed), std::memory_order_release); // values for the plugin going away are nobody's
 		unapplied.clear();
 		notesWanted.store(false, std::memory_order_release);
@@ -1403,6 +1409,12 @@ struct OpsPlugin {
 		}
 	}
 
+	/// WHETHER THE PLUGIN'S EDITOR READS THE HOST'S RECORD OF PARAMETER `id` (it is modulation-aware: assigning it is the plugin's own).
+	[[nodiscard]] bool editorReads(uint32_t id) const {
+		const std::lock_guard<std::mutex> lock(displayMutex);
+		return std::find(readIds.begin(), readIds.end(), id) != readIds.end();
+	}
+
 	/// THE LISTED ROW OF PARAMETER `id`, or null.
 	[[nodiscard]] const ParamRow* rowOf(uint32_t id) const {
 		const auto it = std::find_if(listed.begin(), listed.end(), [id](const ParamRow& p) { return p.id == id; });
@@ -1418,7 +1430,7 @@ struct OpsPlugin {
 		const ParamRow* row = rowOf(e.id);
 		const int k = slotOfId(e.id);
 		const bool held = k >= 0 && (useOf(static_cast<size_t>(k)) & (device::kControlHostPinned | device::kControlHostAutomated)) != 0u;
-		const bool eligible = row != nullptr && !row->stepped && !row->unavailable && !held;
+		const bool eligible = row != nullptr && !row->stepped && !row->unavailable && !held && !editorReads(e.id);
 		if (row == nullptr) {
 			return;
 		}
@@ -1781,6 +1793,9 @@ struct OpsPlugin {
 		return true;
 	}
 	void sawRead(uint32_t id, const optin_param_mod_display& record) const {
+		if (std::find(readIds.begin(), readIds.end(), id) == readIds.end()) {
+			readIds.push_back(id);
+		}
 		if (watch.read) {
 			watch.read(id, record);
 		}

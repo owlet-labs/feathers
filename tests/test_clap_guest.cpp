@@ -2228,6 +2228,87 @@ TEST_CASE("a plugin that sends no gestures: the change over the echo is the hand
 	CHECK(rig.gain() == doctest::Approx(probe::kGainDefault).epsilon(1e-6));
 }
 
+namespace {
+/// THE PROBE LISTS `n` FURTHER PARAMETERS (ids 1000 + i, 0..1, default 0.25) while this stands.
+struct ExtraParams {
+	hosting::Module module;
+	void (*say)(uint32_t) = nullptr;
+	explicit ExtraParams(uint32_t n) {
+		std::string error;
+		REQUIRE_MESSAGE(module.open(kProbePath, error), error);
+		say = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_extra_params"));
+		REQUIRE(say != nullptr);
+		say(n);
+	}
+	~ExtraParams() { say(0); }
+};
+} // namespace
+
+TEST_CASE("a parameter the plugin's own editor reads the host's record of (the opt-in's) is its own to assign, and is not wiggle-assigned; one it does not read is") {
+	ExtraParams extra(2);
+	WiggleRig rig;
+	const auto* ext = static_cast<const probe::Extension*>(rig.device.raw()->get_extension(rig.device.raw(), probe::kExtensionId));
+	REQUIRE(ext != nullptr);
+	REQUIRE(ext->queryModDisplay(rig.device.raw(), probe::kGainParamId)); // the editor draws the gain's modulation: it is aware of it
+	rig.arm();
+	for (const clap_id id : { probe::kGainParamId, probe::kExtraParamId }) {
+		emitGesture(rig.device.raw(), id, true);
+		emitValue(rig.device.raw(), id, id == probe::kGainParamId ? 1.5 : 0.75);
+		beatOf(rig.device);
+		emitGesture(rig.device.raw(), id, false);
+		beatOf(rig.device);
+	}
+	rig.host.state.source = 0;
+	beatOf(rig.device);
+	REQUIRE(rig.host.routes.size() == 1); // the extra one only
+	const int k = fx::plugin::controlOf(rig.device.storage(), probe::kExtraParamId);
+	REQUIRE(k >= 0);
+	CHECK(rig.host.routes[0].control == fx::plugin::kFirstBank + static_cast<size_t>(k));
+	CHECK(rig.host.routes[0].depth == doctest::Approx(0.5f).epsilon(1e-6));
+}
+
+TEST_CASE("more than eight parameters moving in one beat with no gesture is a preset load: no route; eight are wiggles") {
+	for (const size_t moved : { size_t { 9 }, size_t { 8 } }) {
+		CAPTURE(moved);
+		ExtraParams extra(12);
+		WiggleRig rig;
+		rig.arm();
+		size_t n = 0;
+		for (uint32_t i = 0; i < 12 && n < moved; ++i) {
+			if (i % 10 == 3 || i % 10 == 5) {
+				continue; // the probe hides or does not automate these
+			}
+			emitValue(rig.device.raw(), probe::kExtraParamId + i, 0.9);
+			++n;
+		}
+		REQUIRE(n == moved);
+		beatOf(rig.device);
+		rig.host.state.source = 0;
+		beatOf(rig.device);
+		CHECK(rig.host.routes.size() == (moved > 8 ? 0u : moved));
+	}
+}
+
+TEST_CASE("the hand still on the knob when assigning ends: the route is made at once, and the knob goes back when the gesture ends") {
+	WiggleRig rig;
+	rig.arm();
+	emitGesture(rig.device.raw(), probe::kGainParamId, true);
+	emitValue(rig.device.raw(), probe::kGainParamId, 1.5);
+	beatOf(rig.device);
+	rig.host.state.source = 0;
+	beatOf(rig.device);
+	REQUIRE(rig.host.routes.size() == 1);
+	CHECK(rig.host.routes[0].depth == doctest::Approx(0.5f).epsilon(1e-6));
+	beatOf(rig.device);
+	beatOf(rig.device);
+	CHECK(rig.gain() == doctest::Approx(1.5).epsilon(1e-6)); // the hand is down: nothing is put back under it
+	emitGesture(rig.device.raw(), probe::kGainParamId, false);
+	beatOf(rig.device);
+	beatOf(rig.device);
+	CHECK(rig.gain() == doctest::Approx(probe::kGainDefault).epsilon(1e-6));
+	CHECK(rig.host.routes.size() == 1);
+}
+
 TEST_CASE("a refused route leaves the knob where the hand left it") {
 	WiggleRig rig;
 	rig.host.accept = false;

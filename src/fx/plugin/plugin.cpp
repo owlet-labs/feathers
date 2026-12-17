@@ -1440,9 +1440,7 @@ struct OpsPlugin {
 		}
 		if (st.source != 0u && !wiggleArmed) {
 			for (const ParamRow& p : listed) { // what each parameter holds as assigning begins is where a wiggle of it starts
-				if (!p.stepped) {
-					wiggle.prime(p.id, normalOf(paramValue(p.id), p.min, p.max));
-				}
+				wiggle.prime(p.id, normalOf(paramValue(p.id), p.min, p.max));
 			}
 		}
 		wiggleArmed = st.source != 0u;

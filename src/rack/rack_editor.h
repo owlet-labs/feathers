@@ -656,6 +656,8 @@ public:
 	/// The macros pane's ground, so a case can ask what stands over it (the lane must: an opaque ground over a card hides it and a hit test cannot tell).
 	[[nodiscard]] visage::Frame* macrosBackdropForTest() const noexcept;
 	[[nodiscard]] ui::ModState& laneModForTest() noexcept { return laneMod_; }
+	/// The root state this editor arms its own sources on (the chain's macros, a chain-level modulator's card), for a case that arms as a hand does. TEST ONLY.
+	[[nodiscard]] ui::ModState& modForTest() noexcept { return mod_; }
 
 	/// HOW MANY TIMES A MACRO HAS BEEN MARKED STALE — a count produced BY the redrawing, so a road
 	/// that quietly stops redrawing cannot look like one that had nothing to do. `Gui::notify()`

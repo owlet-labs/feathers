@@ -80,6 +80,10 @@
 #include "hosting/hosting_prefs.h"
 #include "hosting/process_scanner.h"
 #include "hosting/module.h"
+#include "fixtures/clap_probe/probe_ext.h"
+#include "hosting/clap_guest.h"
+#include "plugin/ui/mod_state.h"
+#include "mod/macro1/macro1_types.h"
 #include "fixtures/clap_probe/instrument_ext.h"
 #include "fx/delay/delay_types.h"
 #include "fx/chorus/chorus_types.h"
@@ -12055,3 +12059,101 @@ TEST_CASE("a Feathers plugin alone, with an empty cache, completes a scan throug
 	fs::remove_all(root, ec);
 }
 
+
+
+// THE FEATHERS PLUGIN ITSELF (the synth's CLAP entry, its real editor shown in an X parent): the real Plugin device hosting the probe stands in the FX lane, a modulator of the strip (the chain-level source) is armed on the editor's own modulation state as a hand arms
+// it, the probe's hand moves its gain, and the arm ends: one route of the right depth from that source, and the knob goes back. Read BY VALUE through the road a route has, not by asking the record: the modulator driven to its top moves the hosted gain by that depth.
+TEST_CASE("a wiggle of a hosted plugin in the Feathers lane, with a strip modulator armed in the editor, becomes a route from that modulator and the knob goes back") {
+	namespace pl = feathers::fx::plugin;
+	namespace probe = feathers::test::probe;
+	pl::setEnvOverrideAllowed(true);
+	::setenv(pl::kPathVariable, FEATHERS_CLAP_PROBE_PATH, 1);
+	HostedPlugin host(&BitwigOrderHost::host());
+	const clap_plugin* p = host.plugin();
+	const auto* gui = static_cast<const clap_plugin_gui*>(p->get_extension(p, CLAP_EXT_GUI));
+	REQUIRE(gui != nullptr);
+	REQUIRE(gui->create(p, CLAP_WINDOW_API_X11, false));
+	Display* display = XOpenDisplay(nullptr);
+	REQUIRE(display != nullptr);
+	uint32_t openW = 0, openH = 0;
+	REQUIRE(gui->get_size(p, &openW, &openH));
+	::Window parent = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, openW, openH, 0, 0, 0);
+	XMapWindow(display, parent);
+	XSync(display, False);
+	clap_window window {};
+	window.api = CLAP_WINDOW_API_X11;
+	window.x11 = parent;
+	REQUIRE(gui->set_parent(p, &window)); // SHOWN: the editor's own beat runs, which is where it tells the plugin what is armed
+	REQUIRE(gui->show(p));
+	feathers::hosting::setHostingEnabled(true); // after the editor: creating it reads the setting
+	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(p->get_extension(p, CLAP_EXT_FEATHERS_TEST_CHAIN));
+	REQUIRE(chain != nullptr);
+	REQUIRE(chain->editor_mod != nullptr);
+	const uint32_t position = chain->add_device(p, pl::kTraits.tag);
+	REQUIRE(position != UINT32_MAX);
+	p->stop_processing(p);
+	p->deactivate(p);
+	REQUIRE(p->activate(p, kSampleRate, 1, kMaxFrames)); // the hosted plugin is opened and activated here
+	REQUIRE(p->start_processing(p));
+	const auto* timer = static_cast<const clap_plugin_timer_support*>(p->get_extension(p, CLAP_EXT_TIMER_SUPPORT));
+	REQUIRE(timer != nullptr);
+	EventList none;
+	const auto beat = [&] {
+		(void)host.run(256, none);
+		(void)chain->provision(p);
+		timer->on_timer(p, 7); // the host's editor timer (id 7, as this host hands it out): the plugin's own main-thread tick: the editor reports what it has armed, the device is visited
+	};
+	for (int i = 0; i < 4; ++i) {
+		beat();
+	}
+	void* storage = const_cast<void*>(chain->device_storage(p, position));
+	REQUIRE(storage != nullptr);
+	const auto* guest = dynamic_cast<const feathers::hosting::ClapGuest*>(pl::hostedForTest(storage));
+	REQUIRE(guest != nullptr); // the probe opened through the device, not a stand-in
+	const clap_plugin* hosted = guest->raw();
+	const auto* probeExt = static_cast<const probe::Extension*>(hosted->get_extension(hosted, probe::kExtensionId));
+	REQUIRE(probeExt != nullptr);
+	REQUIRE(pl::paramValueOf(storage, probe::kGainParamId) == doctest::Approx(probe::kGainDefault));
+	auto* mod = static_cast<feathers::ui::ModState*>(chain->editor_mod(p));
+	REQUIRE(mod != nullptr);
+	// THE SOURCE IS A MODULATOR OF THE STRIP (the host's own Macro 1 is a dead placeholder: the macros are a Macros device's outputs now), a Macro 1 device whose knob a case can drive.
+	const uint32_t slot = chain->add_mod_device(p, feathers::mod::macro1::kTraits.tag);
+	REQUIRE(slot != UINT32_MAX);
+	for (int i = 0; i < 3; ++i) {
+		beat();
+	}
+	const uint32_t macroId = chain->device_id(p, CLAP_FEATHERS_TEST_STRIP | slot);
+	REQUIRE(macroId != UINT32_MAX);
+	const feathers::backplane::Source macro = feathers::backplane::Source::output(static_cast<feathers::DeviceInstanceId>(macroId), 0);
+	mod->focus(macro);
+	(void)mod->arm(true);
+	for (int i = 0; i < 3; ++i) {
+		beat();
+	}
+	probeExt->emitGesture(hosted, probe::kGainParamId, true);
+	probeExt->emitValue(hosted, probe::kGainParamId, 1.5); // 0.25 -> 0.75 of the range: a depth of 0.5
+	beat();
+	probeExt->emitGesture(hosted, probe::kGainParamId, false);
+	beat();
+	(void)mod->arm(false); // THE ARM ENDS
+	for (int i = 0; i < 8; ++i) {
+		beat();
+	}
+	// THE KNOB IS BACK where it started, with the macro at rest.
+	CHECK(pl::paramValueOf(storage, probe::kGainParamId) == doctest::Approx(probe::kGainDefault).epsilon(1e-6));
+	// AND THE ROUTE IS THERE: the macro at its top carries the gain up by the depth, 0.5 of the range.
+	probe::Report rest {};
+	probeExt->report(hosted, &rest);
+	CHECK(rest.gainMod == 0.0); // at rest the route carries nothing: the offset below is the route's own
+	REQUIRE(chain->set_control(p, CLAP_FEATHERS_TEST_STRIP | slot, "Macro 1", 1.0));
+	for (int i = 0; i < 8; ++i) {
+		beat();
+	}
+	probe::Report rep {};
+	probeExt->report(hosted, &rep);
+	CHECK(rep.gainMod == doctest::Approx(0.5 * (probe::kGainMax - probe::kGainMin)).epsilon(0.02)); // the offset the plugin was handed: the depth of the range, the modulator at its top
+	gui->destroy(p);
+	XDestroyWindow(display, parent);
+	XCloseDisplay(display);
+	::unsetenv(pl::kPathVariable);
+}

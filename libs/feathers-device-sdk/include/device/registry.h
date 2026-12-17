@@ -327,6 +327,8 @@ struct AssignState {
 
 /// **ONE ASSIGNED ROUTE'S WRITE, FOR AN UNDO STEP**: puts that route's amount to `amount` (the amount before it, or the amount after), and does nothing once the host that
 /// owns the route is gone. A host that owns the history is handed one beside the amounts (`OuterGate::assignRecord`).
+/// NOT BINARY-STABLE: a `std::function` has no fixed layout across standard libraries. Before this interface is frozen as a binary one it must become a plain function
+/// pointer with a context pointer, like every other entry here.
 using AssignWriter = std::function<void(float amount)>;
 
 struct OuterGate {

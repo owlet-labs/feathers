@@ -23,7 +23,11 @@
 #include "doctest.h"
 
 #include "backplane/assign_board.h"
+#include "clap_probe/probe_ext.h"
 #include "fx/comp/comp_types.h"
+#include "fx/plugin/plugin_types.h"
+#include "hosting/clap_guest.h"
+#include "hosting/hosting_prefs.h"
 #include "mod/lfo/lfo_types.h"
 #include "plugin/device_registry.h"
 #include "plugin/gui_bridge.h"
@@ -36,7 +40,9 @@
 #include "rack/rack_bridge.h"
 #include "rack/rack_engine.h"
 
+#include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -512,4 +518,82 @@ TEST_CASE("a chain whose host cannot say assigning tells its leaves false") {
 	chain.adopt(hostCatalogue());
 	device::AssignState st;
 	CHECK_FALSE(chain.bridge()->assignState(&st));
+}
+
+// THE DEVICE ON A REAL BRIDGE (not the stub host), one chain down, with the editor's own history: a hand moves the hosted plugin's knob while a source is armed, assigning ends, the route stands
+// in the leaf's own host as ONE undo step, the knob goes back without a step of its own, and one undo takes the route away (the knob where it began) and redo brings it back.
+TEST_CASE("the Plugin device on a real bridge one chain down: a wiggle makes one route and one undo step, the put-back adds none, undo and redo move only the route") {
+	hosting::setHostingEnabled(true); // the plugin is opened only where hosting is on
+	fx::plugin::setEnvOverrideAllowed(true); // and the probe is named by the environment
+#if defined(_WIN32)
+	_putenv_s(fx::plugin::kPathVariable, FEATHERS_CLAP_PROBE_PATH);
+#else
+	setenv(fx::plugin::kPathVariable, FEATHERS_CLAP_PROBE_PATH, 1);
+#endif
+	RackRig rig;
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.setOuterGate(rig.gate());
+	chain.prepare(48000.0, 4096);
+	chain.adopt(hostCatalogue());
+	rack::RackBridge* inner = chain.bridge();
+	REQUIRE(inner != nullptr);
+	const DeviceInstanceId id = inner->addDevice(fx::plugin::kDescriptor.traits.tag);
+	REQUIRE(id != kNoInstance);
+	inner->drain();
+	chain.prepare(48000.0, 4096); // the plugin is opened when the device is prepared with the chain
+	const size_t lane = chain.engine().slotOf(id);
+	REQUIRE(lane != rack::RackEngine::kNoSlot);
+	void* storage = chain.engine().slotAtLane(lane).storage.get();
+	const auto beat = [&] {
+		std::array<float, 64> l {};
+		std::array<float, 64> r {};
+		chain.engine().processStereo(l.data(), r.data(), 64, backplane::unknownBlock());
+		inner->drain();
+		fx::plugin::kAudioOps.service(storage);
+	};
+	beat();
+	const auto* guest = dynamic_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(storage));
+	REQUIRE(guest != nullptr);
+	const clap_plugin* plugin = guest->raw();
+	const auto* ext = static_cast<const test::probe::Extension*>(plugin->get_extension(plugin, test::probe::kExtensionId));
+	REQUIRE(ext != nullptr);
+	REQUIRE(fx::plugin::paramValueOf(storage, test::probe::kGainParamId) == doctest::Approx(test::probe::kGainDefault));
+
+	// THE OUTERMOST EDITOR ARMS A SOURCE; the device reads it through the converger's table
+	rig.mod.focus(rig.source());
+	(void)rig.mod.arm(true);
+	REQUIRE(rig.report.sync());
+	beat();
+	// THE HAND, IN THE PLUGIN'S OWN WINDOW: the gain from 0.5 to 1.5
+	ext->emitGesture(plugin, test::probe::kGainParamId, true);
+	ext->emitValue(plugin, test::probe::kGainParamId, 1.5);
+	beat();
+	ext->emitGesture(plugin, test::probe::kGainParamId, false);
+	beat();
+	CHECK(rig.history.length() == 0); // the hand's own moves are no step of the editor's history
+	// ASSIGNING ENDS: the route comes on the next beat
+	(void)rig.mod.arm(false);
+	(void)rig.report.sync();
+	beat();
+	const int k = fx::plugin::controlOf(storage, test::probe::kGainParamId);
+	REQUIRE(k >= 0);
+	const backplane::Source key = rig.source().asOuter();
+	const backplane::Destination dst = backplane::Destination::control(id, fx::plugin::kFirstBank + static_cast<size_t>(k));
+	CHECK(inner->routeAmount(key, dst) == doctest::Approx(0.5f).epsilon(kRange)); // (1.5 - 0.5) of a range of 2
+	REQUIRE(rig.history.length() == 1);
+	// THE KNOB GOES BACK, and that is no step
+	beat();
+	beat();
+	CHECK(fx::plugin::paramValueOf(storage, test::probe::kGainParamId) == doctest::Approx(test::probe::kGainDefault).epsilon(1e-6));
+	CHECK(rig.history.length() == 1);
+	// ONE UNDO: the route goes, the knob stays where it began
+	rig.history.undo();
+	beat();
+	CHECK(inner->routeAmount(key, dst) == 0.0f);
+	CHECK(fx::plugin::paramValueOf(storage, test::probe::kGainParamId) == doctest::Approx(test::probe::kGainDefault).epsilon(1e-6));
+	rig.history.redo();
+	beat();
+	CHECK(inner->routeAmount(key, dst) == doctest::Approx(0.5f).epsilon(kRange));
+	CHECK(fx::plugin::paramValueOf(storage, test::probe::kGainParamId) == doctest::Approx(test::probe::kGainDefault).epsilon(1e-6));
+	rig.report.detach();
 }

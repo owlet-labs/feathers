@@ -2888,6 +2888,8 @@ add_test(NAME wiggle COMMAND test_wiggle)
 
 # THE HOST HALF OF WIGGLE-TO-ASSIGN: `LeafServices::assignState` / `assignRoute` on both hosts' bridges (the route made as its own undo step, the refusals, the state).
 add_executable(test_assign_route test_assign_route.cpp)
-target_link_libraries(test_assign_route PRIVATE feathers-gui-bridge feathers-synth feathers-rack feathers-fx feathers-ui feathers-warnings)
-target_include_directories(test_assign_route PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_dependencies(test_assign_route clap_probe)
+target_link_libraries(test_assign_route PRIVATE feathers-gui-bridge feathers-synth feathers-rack feathers-fx feathers-hosting feathers-ui feathers-warnings)
+target_include_directories(test_assign_route PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
+target_compile_definitions(test_assign_route PRIVATE "FEATHERS_CLAP_PROBE_PATH=\"$<TARGET_FILE:clap_probe>\"")
 add_test(NAME assign-route COMMAND test_assign_route)

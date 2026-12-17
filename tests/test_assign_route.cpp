@@ -38,6 +38,7 @@
 #include "plugin/ui/arm_relay.h"
 #include "plugin/ui/assign_report.h"
 #include "plugin/ui/escape_stack.h"
+#include "rack/engine_lane.h"
 #include "rack/inner_chain.h"
 #include "rack/parallel_rack.h"
 #include "rack/rack_axes.h"
@@ -568,7 +569,7 @@ TEST_CASE("a leaf two chains down reads the outermost arm and its route lives in
 TEST_CASE("a leaf one chain down reads the outermost arm and its route lives in its own host, one undo step in the editor's history (Feathers bridge host)") { nestedScenario<FeathersRig>(1); }
 TEST_CASE("a leaf two chains down reads the outermost arm and its route lives in its own host, one undo step in the editor's history (Feathers bridge host)") { nestedScenario<FeathersRig>(2); }
 
-TEST_CASE("a chain whose host cannot say assigning tells its leaves false") {
+TEST_CASE("a chain whose host's gate offers no assign services answers from its own board: nothing armed, and it does not ask") {
 	rack::RackEngine engine { rack::kRackAxes, hostCatalogue() };
 	rack::RackBridge top { engine };
 	device::OuterGate gate = top.outerGateFor(top.addDevice(fx::comp::kTraits.tag));
@@ -578,7 +579,44 @@ TEST_CASE("a chain whose host cannot say assigning tells its leaves false") {
 	chain.prepare(48000.0, 4096);
 	chain.adopt(hostCatalogue());
 	device::AssignState st;
-	CHECK_FALSE(chain.bridge()->assignState(&st));
+	REQUIRE(chain.bridge()->assignState(&st));
+	CHECK(st.source == 0);
+}
+
+TEST_CASE("a chain's assign services follow the gate that carries them, in either order with a bare gate, and an empty gate lets go") {
+	RackRig rig;
+	rig.mod.focus(rig.source());
+	(void)rig.mod.arm(true);
+	REQUIRE(rig.report.sync());
+	const device::OuterGate capable = rig.gate();
+	device::OuterGate bare; // what the chain plugin's own lane hands its chain: an upstream test and nothing else
+	bare.upstream = [](const void*, DeviceInstanceId, backplane::Source) { return false; };
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.prepare(48000.0, 4096);
+	chain.adopt(hostCatalogue());
+	rack::RackBridge& b = *chain.bridge();
+	const uint64_t want = backplane::assignToken(rig.source().asOuter());
+	device::AssignState st;
+	// A CAPABLE GATE, THEN A BARE ONE: the services stay.
+	b.setOuterGate(capable);
+	b.setOuterGate(bare);
+	REQUIRE(b.assignState(&st));
+	CHECK(st.source == want);
+	// A BARE ONE, THEN A CAPABLE: the services arrive.
+	b.setOuterGate(device::OuterGate {});
+	b.setOuterGate(bare);
+	st = device::AssignState {};
+	REQUIRE(b.assignState(&st));
+	CHECK(st.source == 0); // its own board, where nothing is armed
+	b.setOuterGate(capable);
+	REQUIRE(b.assignState(&st));
+	CHECK(st.source == want);
+	// AN EMPTY GATE (the chain let go of its host) CLEARS THEM.
+	b.setOuterGate(device::OuterGate {});
+	st = device::AssignState {};
+	REQUIRE(b.assignState(&st));
+	CHECK(st.source == 0);
+	rig.report.detach();
 }
 
 // THE DEVICE ON A REAL BRIDGE (not the stub host), one chain down, with the editor's own history: a hand moves the hosted plugin's knob while a source is armed, assigning ends, the route stands
@@ -951,4 +989,69 @@ TEST_CASE("the Plugin device at the top of the Feathers lane: a wiggle makes one
 	rig.history.redo();
 	beat();
 	CHECK(rig.bridge.routeAmount(rig.source(), dst) == doctest::Approx(0.5f).epsilon(kRange));
+}
+
+//------------------------------------------------------------------------------------------------//
+// THE CHAIN PLUGIN'S OWN MODULATOR LANE (`EngineLane`, built at the plugin's start): the lane sets the chain's bridge an outer gate of its own,                //
+// and a lane device armed in the editor is lent to the root state as `Source::laneOutput` (`RackEditor::laneRelay_`).                                        //
+//------------------------------------------------------------------------------------------------//
+
+TEST_CASE("the chain plugin with its lane: a leaf at the top of the chain reads assigning, and a lane device armed reads as its laneOutput token and routes") {
+	SeatedLeaf seated;
+	RackRig rig;
+	rack::EngineLane lane { rig.engine, rig.bridge };
+	lane.prepare(48000.0, 4096);
+	rack::InnerChain* laneChain = lane.ensure();
+	REQUIRE(laneChain != nullptr);
+	REQUIRE(laneChain->bridge() != nullptr);
+	const DeviceInstanceId lfo = laneChain->bridge()->addDevice(mod::lfo::kTraits.tag);
+	REQUIRE(lfo != kNoInstance);
+	laneChain->bridge()->drain();
+	const DeviceInstanceId leaf = rig.bridge.addDevice(kLeafDesc.traits.tag);
+	REQUIRE(leaf != kNoInstance);
+	rig.bridge.drain();
+	rig.bridge.drain();
+	const device::LeafServices t = gHanded;
+	REQUIRE(t.host != nullptr);
+	CHECK(rig.bridge.hasOuterGate()); // the lane gave the chain a gate of its own
+	// PLAIN ASSIGNING OF A SOURCE IN THE CHAIN ITSELF
+	rig.mod.focus(rig.source());
+	(void)rig.mod.arm(true);
+	(void)rig.report.sync();
+	device::AssignState st;
+	const bool says = t.assignState(t.host, t.self, &st);
+	CHECK(says); // the chain plugin's leaf must be told what is armed
+	CHECK(st.source == rig.token());
+	const backplane::Destination own = backplane::Destination::control(leaf, 0);
+	REQUIRE(t.assignRoute(t.host, t.self, st.source, 0, -0.25f));
+	CHECK(rig.bridge.routeAmount(rig.source(), own) == doctest::Approx(-0.25f).epsilon(kRange));
+	CHECK(rig.history.length() == 1);
+	rig.history.undo();
+	CHECK(rig.bridge.routeAmount(rig.source(), own) == 0.0f);
+	rig.history.redo();
+	CHECK(rig.bridge.routeAmount(rig.source(), own) == doctest::Approx(-0.25f).epsilon(kRange));
+	rig.history.undo();
+	(void)rig.mod.arm(false);
+	(void)rig.report.sync();
+	// A LANE DEVICE ARMED, LENT TO THE ROOT AS THE LANE RELAY DOES
+	const backplane::Source laneSource = backplane::Source::laneOutput(lfo, 0);
+	const backplane::Destination dst = backplane::Destination::control(leaf, 0);
+	ui::BorrowedArmRelay relay;
+	relay.setTarget(&rig.mod);
+	(void)relay.relay(laneSource);
+	(void)rig.report.sync();
+	CHECK(rig.bridge.mayRoute(laneSource, dst)); // plain assigning: the knob glows for it
+	st = device::AssignState {};
+	const bool saysLane = t.assignState(t.host, t.self, &st);
+	CHECK(saysLane);
+	CHECK(st.source == backplane::assignToken(laneSource));
+	const bool made = t.assignRoute(t.host, t.self, backplane::assignToken(laneSource), 0, 0.5f);
+	CHECK(made);
+	CHECK(rig.bridge.routeAmount(laneSource, dst) == doctest::Approx(0.5f).epsilon(kRange));
+	CHECK(rig.history.length() == 1);
+	rig.history.undo();
+	CHECK(rig.bridge.routeAmount(laneSource, dst) == 0.0f);
+	rig.history.redo();
+	CHECK(rig.bridge.routeAmount(laneSource, dst) == doctest::Approx(0.5f).epsilon(kRange));
+	rig.report.detach();
 }

@@ -196,6 +196,8 @@ struct Report {
 	uint32_t guiHeight = 0;
 	double guiScale = 0.0;
 	uint32_t guiClicks = 0;
+	/// KEY PRESSES THE EDITOR WINDOW RECEIVED (it takes keys only while it holds the X focus, as a text field being typed in does).
+	uint32_t guiKeys = 0;
 	/// `param_mod` EVENTS HANDED TO THE PLUGIN (also in `events`, with `type` CLAP_EVENT_PARAM_MOD and the amount as `value`), and the offset it now holds on each parameter.
 	uint32_t modEvents = 0;
 	double gainMod = 0.0;
@@ -330,6 +332,9 @@ struct Extension {
 	/// THE PLUGIN ADDS `level` TO EVERY OUTPUT SAMPLE ON ITS OWN after `afterBlocks` blocks, whatever its input, multiplying it by `decayPerBlock` after each block (1 holds it, 0
 	/// ends it): a floor, a decaying tail, a self-oscillation, a wake-up. Level 0 is nothing.
 	void (*ring)(const clap_plugin* plugin, double level, double decayPerBlock, uint32_t afterBlocks);
+	/// THE PLUGIN'S EDITOR WINDOW TAKES THE X INPUT FOCUS, as a JUCE editor does on a click (and as a plugin does that implements no XEMBED focus protocol): from then on X
+	/// delivers every key to it, wherever the pointer is, until somebody sets the focus elsewhere. False when the editor has no window.
+	bool (*takeKeyboard)(const clap_plugin* plugin);
 };
 
 } // namespace feathers::test::probe

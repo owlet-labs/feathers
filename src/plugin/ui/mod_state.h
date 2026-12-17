@@ -207,14 +207,25 @@ public:
 		if (armed == armed_) {
 			// A HAND ARMING WHAT IS ARMED — another source's arrow pressed while in the mode — tells nobody
 			// (nothing to repaint), but it is the newest thing the hand did, so the Esc stack hears it (NN).
+			size_t told = 0;
 			if (armed && by == Arm::Hand) {
+				// **A HAND ARM ARRIVING ON A BORROWED ONE IS A NEW HAND ARM**: an inner panel's arm lent to this state (`BorrowedArmRelay`) is not the
+				// hand's here, so the hand arming here must clear the other hand arms of the tree — the inner one the borrow mirrors included, whose
+				// relay then lets go — or two sources are armed at once. From here on the arm is the hand's.
+				if (!armedByHand_) {
+					armedByHand_ = true;
+					(void)root()->disarmOthers(this);
+					told = watchers_.notify();
+					tellChildren();
+				}
 				if (ModState* top = root(); top->onTreeArm_) {
 					top->onTreeArm_(true);
 				}
 			}
-			return 0;
+			return told;
 		}
 		armed_ = armed;
+		armedByHand_ = armed && by == Arm::Hand;
 		// **ONE HAND, ONE ARM — AN ARM ANYWHERE IN THIS TREE CLEARS EVERY OTHER** (backlog HM,
 		// 2026-09-21: a modulator in the fx lane and one on Perform could be assigning at once). Two glowing surfaces for one gesture is incoherent to a player: the
 		// next press routes from ONE source, and nothing on screen says which.
@@ -434,6 +445,8 @@ private:
 	/// THE FIRST OF THE HOST'S OWN SOURCES until something is focused — there is no "no source" state.
 	device::Source source_ = device::Source::core(0);
 	bool armed_ = false;
+	/// Whether the present arm is the hand's (`Arm::Hand`) and not one lent to this state (`Arm::Borrowed`). Meaningful only while armed.
+	bool armedByHand_ = false;
 	bool bypass_ = false;
 	/// See `arm` and `setArmListener`.
 	std::function<void(device::Source)> onArmed_;

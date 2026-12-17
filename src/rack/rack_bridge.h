@@ -217,6 +217,7 @@ public:
 		outerDirtyHost_ = gate.dirtyHost;
 		outerMarkDirty_ = gate.markDirty;
 		perVoiceUnavailable_ = gate.perVoiceUnavailable;
+		outerSelf_ = gate.self;
 		outerAssignHost_ = gate.assignHost;
 		outerAssignState_ = gate.assignState;
 		outerAssignRecord_ = gate.assignRecord;
@@ -512,9 +513,16 @@ public:
 		if (outerAssignState_ == nullptr || !outerAssignState_(outerAssignHost_, kNoInstance, out)) {
 			return false;
 		}
+		if (unexportAssign(out)) {
+			return true;
+		}
 		backplane::AssignBoard::respellOneIn(out);
 		return true;
 	}
+	/// **THE ARMED SOURCE, WHEN IT IS THIS CONTAINER'S OWN EXPORT OF ONE OF ITS INNER SOURCES**: what the host holds while an inner panel's source is armed (the borrowed
+	/// arm lent as the export) is, in here, that inner source itself — the inverse of the export, through the container's own table — so a leaf inside reads the source
+	/// the hand armed and a route made with it comes from it. False for any other token, which is then spelled one host in as an outer source.
+	[[nodiscard]] bool unexportAssign(device::AssignState* out) const noexcept;
 	bool assignRoute(DeviceInstanceId self, uint64_t source, size_t control, float depth) { return backplane::assignRouteOver(*this, self, source, control, depth); }
 	[[nodiscard]] backplane::AssignBoard& board() noexcept { return assign_; }
 	/// The undo step of a route made here: into this bridge's own history when it has the arm, else handed outward to the host that has.
@@ -1277,6 +1285,8 @@ private:
 	void* outerDirtyHost_ = nullptr;
 	void (*outerMarkDirty_)(void*) = nullptr;
 	/// THE HOST THIS CHAIN SITS IN, AS IT ANSWERS ASSIGNING (`setOuterGate`); null where it cannot say.
+	/// THE ID THIS CHAIN'S CONTAINER HAS IN THE HOST IT SITS IN (`setOuterGate`): whose exports are this chain's own sources, seen from outside.
+	DeviceInstanceId outerSelf_ = kNoInstance;
 	void* outerAssignHost_ = nullptr;
 	bool (*outerAssignState_)(void*, DeviceInstanceId, device::AssignState*) = nullptr;
 	bool (*outerAssignRecord_)(void*, device::AssignWriter, float, float) = nullptr;

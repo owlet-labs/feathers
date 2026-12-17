@@ -20,6 +20,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <span>
 #include <string>
 
@@ -324,6 +325,10 @@ struct AssignState {
 	uint32_t paused = 0;
 };
 
+/// **ONE ASSIGNED ROUTE'S WRITE, FOR AN UNDO STEP**: puts that route's amount to `amount` (the amount before it, or the amount after), and does nothing once the host that
+/// owns the route is gone. A host that owns the history is handed one beside the amounts (`OuterGate::assignRecord`).
+using AssignWriter = std::function<void(float amount)>;
+
 struct OuterGate {
 	const void* host = nullptr;
 	DeviceInstanceId self = kNoInstance;
@@ -361,6 +366,9 @@ struct OuterGate {
 	void* assignHost = nullptr;
 	bool (*assignState)(void* assignHost, DeviceInstanceId self, AssignState* out) = nullptr;
 	bool (*assignRoute)(void* assignHost, DeviceInstanceId self, uint64_t source, size_t control, float depth) = nullptr;
+	/// **WHERE THE UNDO STEP OF A ROUTE MADE FOR A LEAF HELD HERE IS KEPT, or null**: a container's host takes the step of a route its inner host made, into the one history
+	/// the editor has. Returns whether a history took it. Message thread.
+	bool (*assignRecord)(void* assignHost, AssignWriter write, float before, float after) = nullptr;
 };
 
 //------------------------------------------------------------------------------------//

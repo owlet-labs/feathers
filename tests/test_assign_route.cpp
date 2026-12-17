@@ -31,6 +31,7 @@
 #include "plugin/synth.h"
 #include "plugin/ui/assign_report.h"
 #include "plugin/ui/escape_stack.h"
+#include "rack/inner_chain.h"
 #include "rack/rack_axes.h"
 #include "rack/rack_bridge.h"
 #include "rack/rack_engine.h"
@@ -38,6 +39,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <new>
+#include <vector>
 #include <limits>
 #include <optional>
 
@@ -305,6 +309,152 @@ void stateScenario() {
 	CHECK(big.size == static_cast<uint32_t>(offsetof(device::AssignState, paused)));
 }
 
+//------------------------------------------------------------------------------------------------//
+// A LEAF THAT KEEPS THE TABLE IT WAS HANDED — the services a device really reads, as the converger made them.   //
+//------------------------------------------------------------------------------------------------//
+
+struct Leaf {
+	int unused = 0;
+};
+device::LeafServices gHanded {}; // the last non-empty table a probe was handed
+
+constexpr device::AudioOps kLeafOps {
+	.stateBytes = sizeof(Leaf),
+	.stateAlign = alignof(Leaf),
+	.construct = [](void* s) { new (s) Leaf {}; },
+	.destruct = [](void* s) { static_cast<Leaf*>(s)->~Leaf(); },
+	.prepare = [](void*, double, int) {},
+	.reset = [](void*) {},
+	.setSlot = nullptr,
+	.setFields = [](void*, const float*, size_t) {},
+	.processStereo = [](void*, float*, float*, int) {},
+	.setHost = [](void*, const device::LeafServices& services) {
+		if (services.host != nullptr) {
+			gHanded = device::LeafServices::taken(services);
+		}
+	},
+};
+constexpr std::array<device::ParamDesc, 1> kLeafParams { {
+	{ "amt", "Amount", 0.0, 1.0, 0.5, false, device::Unit::Number, {}, /*modulatable=*/true },
+} };
+const device::Descriptor kLeafDesc {
+	.traits = { .tag = "asgL", .name = "Assign Leaf", .hasCard = false, .hasExpanded = false, .perVoiceControl = -1 },
+	.params = kLeafParams,
+	.outputs = {},
+	.audio = &kLeafOps,
+};
+
+/// THE LEAF SEATED IN THE CATALOGUE FOR ONE CASE.
+struct SeatedLeaf {
+	SeatedLeaf() {
+		gHanded = {};
+		seatedDeviceForTest() = &kLeafDesc;
+	}
+	~SeatedLeaf() { seatedDeviceForTest() = nullptr; }
+};
+
+/// A LEAF `depth` CHAINS DOWN FROM `rig`'S HOST, handed its services by the converger of the chain it stands in, and the chains between: each holds a device (the "container" the next
+/// one's gate is made for) and is given the gate its host makes for it.
+template <typename R>
+struct Nest {
+	R rig;
+	SeatedLeaf seated;
+	std::vector<std::unique_ptr<rack::InnerChain>> chains;
+	rack::RackBridge* inner = nullptr;
+	DeviceInstanceId leaf = kNoInstance;
+	device::LeafServices table {};
+
+	explicit Nest(int depth) {
+		device::OuterGate gate = rig.gate();
+		for (int d = 0; d < depth; ++d) {
+			auto chain = std::make_unique<rack::InnerChain>(rack::kRackAxes);
+			chain->setOuterGate(gate);
+			chain->prepare(48000.0, 4096);
+			chain->adopt(hostCatalogue());
+			REQUIRE(chain->bridge() != nullptr);
+			const DeviceInstanceId anchor = chain->bridge()->addDevice(fx::comp::kTraits.tag);
+			REQUIRE(anchor != kNoInstance);
+			gate = chain->bridge()->outerGateFor(anchor);
+			chains.push_back(std::move(chain));
+		}
+		if (depth > 0) {
+			inner = chains.back()->bridge();
+			leaf = inner->addDevice(kLeafDesc.traits.tag);
+			REQUIRE(leaf != kNoInstance);
+			inner->drain();
+			inner->drain();
+		}
+		table = gHanded;
+	}
+	~Nest() {
+		chains.clear();
+		rig.report.detach();
+	}
+	/// THE ARMED SOURCE AS A LEAF `depth` CHAINS IN SPELLS IT.
+	[[nodiscard]] backplane::Source spelled(int depth) const {
+		backplane::Source s = rig.source();
+		for (int d = 0; d < depth; ++d) {
+			s = s.asOuter();
+		}
+		return s;
+	}
+};
+
+template <typename R>
+void nestedScenario(int depth) {
+	Nest<R> nest(depth);
+	R& rig = nest.rig;
+	REQUIRE(nest.table.host != nullptr); // the converger handed the leaf its table
+	const device::LeafServices& t = nest.table;
+	REQUIRE(t.offers(&device::LeafServices::assignState));
+	REQUIRE(t.offers(&device::LeafServices::assignRoute));
+	const DeviceInstanceId leaf = nest.leaf;
+	const backplane::Source key = nest.spelled(depth);
+	const backplane::Destination dst = backplane::Destination::control(leaf, 0);
+
+	// NOTHING ARMED: the leaf is told so, truthfully.
+	device::AssignState st;
+	REQUIRE(t.assignState(t.host, t.self, &st));
+	CHECK(st.source == 0);
+
+	rig.mod.focus(rig.source());
+	(void)rig.mod.arm(true);
+	REQUIRE(rig.report.sync());
+	st = device::AssignState {};
+	REQUIRE(t.assignState(t.host, t.self, &st));
+	CHECK(st.source == backplane::assignToken(key)); // the outermost arm, spelled as this level spells an outer source
+	CHECK(st.source != 0);
+
+	// ASSIGN ENDS; THE ROUTE COMES ON THE NEXT BEAT, into the leaf's own host, where every route from an outer source lives.
+	(void)rig.mod.arm(false);
+	(void)rig.report.sync();
+	REQUIRE(t.assignRoute(t.host, t.self, backplane::assignToken(key), 0, -0.5f));
+	rack::RackBridge& host = *nest.inner;
+	CHECK(host.routeAmount(key, dst) == doctest::Approx(-0.5f).epsilon(kRange));
+	CHECK(rig.history.length() == 1); // in the OUTERMOST editor's one history
+	rig.history.undo();
+	CHECK(host.routeAmount(key, dst) == 0.0f);
+	rig.history.redo();
+	CHECK(host.routeAmount(key, dst) == doctest::Approx(-0.5f).epsilon(kRange));
+	// REPLACE: undo puts the amount back, not nothing.
+	REQUIRE(t.assignRoute(t.host, t.self, backplane::assignToken(key), 0, 0.75f));
+	CHECK(host.routeAmount(key, dst) == doctest::Approx(0.75f).epsilon(kRange));
+	rig.history.undo();
+	CHECK(host.routeAmount(key, dst) == doctest::Approx(-0.5f).epsilon(kRange));
+	// A REFUSAL AT DEPTH: a control the leaf does not have.
+	const size_t steps = rig.history.length();
+	CHECK_FALSE(t.assignRoute(t.host, t.self, backplane::assignToken(key), 77, 0.3f));
+	CHECK(rig.history.length() == steps);
+	// AN ESCAPE AT THE OUTERMOST EDITOR REACHES THE LEAF.
+	rig.report.cancelled();
+	REQUIRE(t.assignState(t.host, t.self, &st));
+	CHECK(st.cancels == 1);
+	// THE STEP DOES NOT OUTLIVE ITS HOST: an undo after the chain is gone does nothing and does not crash.
+	nest.chains.clear();
+	rig.history.undo();
+	rig.history.redo();
+}
+
 } // namespace
 
 TEST_CASE("assignRoute makes a route at the signed depth; one undo removes it and redo restores it (Feathers bridge)") { newRouteScenario<FeathersRig>(); }
@@ -322,17 +472,44 @@ TEST_CASE("assignRoute still works on the beat after assigning ended (rack bridg
 TEST_CASE("assignState reads the armed source's token, counts Escape cancels, and shows Alt's pause only while held (Feathers bridge)") { stateScenario<FeathersRig>(); }
 TEST_CASE("assignState reads the armed source's token, counts Escape cancels, and shows Alt's pause only while held (rack bridge)") { stateScenario<RackRig>(); }
 
-TEST_CASE("a chain inside a host offers no assign services: its leaves are told false") {
+TEST_CASE("a leaf at depth 0 reads and assigns through the services table the converger handed it (rack bridge)") {
+	SeatedLeaf seated;
 	RackRig rig;
-	rack::RackEngine innerEngine { rack::kRackAxes, hostCatalogue() };
-	rack::RackBridge inner { innerEngine };
-	device::OuterGate outer = rig.bridge.outerGateFor(rig.target);
-	inner.setOuterGate(outer);
-	REQUIRE(inner.hasOuterGate());
-	const device::OuterGate g = inner.outerGateFor(1);
-	CHECK(g.assignState == nullptr);
-	CHECK(g.assignRoute == nullptr);
-	// and the top-level host does offer them
-	CHECK(rig.gate().assignState != nullptr);
-	CHECK(rig.gate().assignRoute != nullptr);
+	const DeviceInstanceId leaf = rig.bridge.addDevice(kLeafDesc.traits.tag);
+	REQUIRE(leaf != kNoInstance);
+	rig.bridge.drain();
+	rig.bridge.drain();
+	const device::LeafServices t = gHanded;
+	REQUIRE(t.host != nullptr);
+	rig.mod.focus(rig.source());
+	(void)rig.mod.arm(true);
+	REQUIRE(rig.report.sync());
+	device::AssignState st;
+	REQUIRE(t.offers(&device::LeafServices::assignState));
+	REQUIRE(t.assignState(t.host, t.self, &st));
+	CHECK(st.source == rig.token());
+	REQUIRE(t.assignRoute(t.host, t.self, st.source, 0, 0.25f));
+	CHECK(rig.amount() == 0.0f); // (the comp's control; the route is onto the leaf)
+	CHECK(rig.bridge.routeAmount(rig.source(), backplane::Destination::control(leaf, 0)) == doctest::Approx(0.25f).epsilon(kRange));
+	CHECK(rig.history.length() == 1);
+	rig.history.undo();
+	CHECK(rig.bridge.routeAmount(rig.source(), backplane::Destination::control(leaf, 0)) == 0.0f);
+}
+
+TEST_CASE("a leaf one chain down reads the outermost arm and its route lives in its own host, one undo step in the editor's history (rack bridge host)") { nestedScenario<RackRig>(1); }
+TEST_CASE("a leaf two chains down reads the outermost arm and its route lives in its own host, one undo step in the editor's history (rack bridge host)") { nestedScenario<RackRig>(2); }
+TEST_CASE("a leaf one chain down reads the outermost arm and its route lives in its own host, one undo step in the editor's history (Feathers bridge host)") { nestedScenario<FeathersRig>(1); }
+TEST_CASE("a leaf two chains down reads the outermost arm and its route lives in its own host, one undo step in the editor's history (Feathers bridge host)") { nestedScenario<FeathersRig>(2); }
+
+TEST_CASE("a chain whose host cannot say assigning tells its leaves false") {
+	rack::RackEngine engine { rack::kRackAxes, hostCatalogue() };
+	rack::RackBridge top { engine };
+	device::OuterGate gate = top.outerGateFor(top.addDevice(fx::comp::kTraits.tag));
+	gate.assignState = nullptr; // a host with no word on it
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.setOuterGate(gate);
+	chain.prepare(48000.0, 4096);
+	chain.adopt(hostCatalogue());
+	device::AssignState st;
+	CHECK_FALSE(chain.bridge()->assignState(&st));
 }

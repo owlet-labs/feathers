@@ -314,8 +314,7 @@ device::LeafServices Converger::servicesFor(LeafContext* ctx) {
 		const device::OuterGate g = c->conv->makeGate_(c->conv->gateHost_, id);
 		return g.outputRouted != nullptr && g.outputRouted(g.reachHost, id, output);
 	};
-	// MODULATION ASSIGNING, from the gate this host makes for the id: the host that owns the routes and hears the editor answers. A gate with none (a chain
-	// inside a container, whose outer host's arm is not this level's) answers false and refuses, so a nested leaf is told nothing is assigning.
+	// MODULATION ASSIGNING, from the gate this host makes for the id: this host's bridge answers, from its own arm at the top or its host's, one host in, below.
 	s.assignState = [](void* host, DeviceInstanceId id, device::AssignState* out) -> bool {
 		auto* c = static_cast<LeafContext*>(host);
 		if (c->conv->makeGate_ == nullptr) {

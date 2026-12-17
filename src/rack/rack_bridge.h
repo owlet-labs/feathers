@@ -217,6 +217,9 @@ public:
 		outerDirtyHost_ = gate.dirtyHost;
 		outerMarkDirty_ = gate.markDirty;
 		perVoiceUnavailable_ = gate.perVoiceUnavailable;
+		outerAssignHost_ = gate.assignHost;
+		outerAssignState_ = gate.assignState;
+		outerAssignRecord_ = gate.assignRecord;
 	}
 	/// **THIS RACK'S SERVICE AS A CHAIN, ON ITS HOST'S BEAT** (`ContainerOps::service`): the message-thread
 	/// service every rack has (`reapRetired`), then the hygiene across the boundary — routes whose outer
@@ -332,14 +335,15 @@ public:
 			return true;
 		};
 		// AND MODULATION ASSIGNING, answered by this bridge, which owns the routes and hears the editor's arm.
-		// A chain that is itself inside a host has an arm that is its host's, not this level's: it offers none, and a leaf in it is told false.
-		if (!record_.hasOuterGate()) {
-			gate.assignHost = const_cast<RackBridge*>(this); // a bridge is never const-defined
-			gate.assignState = [](void* bridge, DeviceInstanceId, device::AssignState* out) { return static_cast<RackBridge*>(bridge)->assignState(out); };
-			gate.assignRoute = [](void* bridge, DeviceInstanceId self, uint64_t source, size_t control, float depth) {
-				return static_cast<RackBridge*>(bridge)->assignRoute(self, source, control, depth);
-			};
-		}
+		// AND MODULATION ASSIGNING, answered by this bridge: its own arm at the top, else its host's, one host in (`assignState`).
+		gate.assignHost = const_cast<RackBridge*>(this); // a bridge is never const-defined
+		gate.assignState = [](void* bridge, DeviceInstanceId, device::AssignState* out) { return static_cast<RackBridge*>(bridge)->assignState(out); };
+		gate.assignRoute = [](void* bridge, DeviceInstanceId self, uint64_t source, size_t control, float depth) {
+			return static_cast<RackBridge*>(bridge)->assignRoute(self, source, control, depth);
+		};
+		gate.assignRecord = [](void* bridge, device::AssignWriter write, float before, float after) {
+			return static_cast<RackBridge*>(bridge)->recordAssign(std::move(write), before, after);
+		};
 		gate.captionHost = const_cast<RackBridge*>(this); // a bridge is never const-defined
 		gate.setOutputCaptions = [](void* host, DeviceInstanceId self, std::span<const device::OutputCaption> captions) {
 			static_cast<RackBridge*>(host)->setOutputCaptions(self, captions);
@@ -497,10 +501,29 @@ public:
 	void beginRouteGesture() override {}
 	void endRouteGesture() override {}
 	/// **MODULATION ASSIGNING, TOLD TO A DEVICE THAT ASKS** (`LeafServices::assignState` and `assignRoute`): see `ParamBridge::setAssignState`, whose twin this is.
+	/// **A CHAIN INSIDE A HOST HAS NO ARM OF ITS OWN TO REPORT: it asks the host it sits in** (its outer gate) and says what that host says, the armed source
+	/// spelled one host in (`AssignBoard::respellOneIn`) so that the route a leaf here makes names it the way any outer source is named inside. The route is made in THIS
+	/// bridge's record, with the reader, as every route from an outer source is (`InnerChain::setRouteFrom`). An outer host that cannot say makes this one say false.
 	void setAssignState(std::optional<backplane::Source> armed, bool cancelled, bool paused) noexcept { assign_.set(armed, cancelled, paused); }
-	bool assignState(device::AssignState* out) const noexcept { return assign_.read(out); }
+	bool assignState(device::AssignState* out) const noexcept {
+		if (!record_.hasOuterGate()) {
+			return assign_.read(out);
+		}
+		if (outerAssignState_ == nullptr || !outerAssignState_(outerAssignHost_, kNoInstance, out)) {
+			return false;
+		}
+		backplane::AssignBoard::respellOneIn(out);
+		return true;
+	}
 	bool assignRoute(DeviceInstanceId self, uint64_t source, size_t control, float depth) { return backplane::assignRouteOver(*this, self, source, control, depth); }
 	[[nodiscard]] backplane::AssignBoard& board() noexcept { return assign_; }
+	/// The undo step of a route made here: into this bridge's own history when it has the arm, else handed outward to the host that has.
+	bool recordAssign(device::AssignWriter write, float before, float after) {
+		if (!record_.hasOuterGate()) {
+			return assign_.record(std::move(write), before, after);
+		}
+		return outerAssignRecord_ != nullptr && outerAssignRecord_(outerAssignHost_, std::move(write), before, after);
+	}
 	/// **A HAND ON A CARD'S KNOB, BRACKETED FOR THE DAW** (host slots, T10): with a pool, a control that holds
 	/// a slot sends the host Begin / End on it (`SlotOwner::beginGesture`), so a drag records into its lane
 	/// as one gesture. Without one there is no host parameter to tell.
@@ -1253,6 +1276,10 @@ private:
 	/// The host outside this rack, when it is a chain in one — `device::OuterGate::markDirty`.
 	void* outerDirtyHost_ = nullptr;
 	void (*outerMarkDirty_)(void*) = nullptr;
+	/// THE HOST THIS CHAIN SITS IN, AS IT ANSWERS ASSIGNING (`setOuterGate`); null where it cannot say.
+	void* outerAssignHost_ = nullptr;
+	bool (*outerAssignState_)(void*, DeviceInstanceId, device::AssignState*) = nullptr;
+	bool (*outerAssignRecord_)(void*, device::AssignWriter, float, float) = nullptr;
 	size_t controlStride_ = 0;
 	/// See `setOwnerExports`.
 	const ExportTable* ownerExports_ = nullptr;

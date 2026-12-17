@@ -2086,13 +2086,13 @@ void beatOf(DeviceBox& device) {
 }
 
 struct ProbePath {
-	ProbePath() { setGuestPath(kProbePath); }
+	explicit ProbePath(const std::string& path) { setGuestPath(path); }
 };
 struct WiggleRig {
 	AssignHost host;
 	ProbePath path; // before the device: it opens the plugin as it is made
 	DeviceBox device;
-	WiggleRig() {
+	explicit WiggleRig(const std::string& guest = kProbePath) : path(guest) {
 		fx::plugin::kAudioOps.setHost(device.storage(), assignServices(&host));
 		beatOf(device);
 	}
@@ -11401,6 +11401,34 @@ TEST_CASE("a VST3 plugin in the Plugin device: a modulated value-road parameter 
 		fresh.bridge()->drain();
 	}
 	CHECK(fresh.bridge()->fieldAt(id, kBank0) == base0);
+}
+
+TEST_CASE("a VST3 plugin's own editor moved while a source is armed: one route of the displacement, and the knob goes back (the same wiggle over the second format)") {
+	const RestoreGuestPath restore;
+	std::string err;
+	const auto lib = hosting::Vst3Library::load(FEATHERS_VST3_PROBE_PATH, &err);
+	REQUIRE_MESSAGE(lib != nullptr, err);
+	using EditFn = bool (*)(unsigned, double);
+	const auto edit = reinterpret_cast<EditFn>(lib->symbol("vst3_probe_edit"));
+	REQUIRE(edit != nullptr);
+	WiggleRig rig(FEATHERS_VST3_PROBE_PATH);
+	REQUIRE(fx::plugin::hostedForTest(rig.device.storage()) != nullptr);
+	CHECK(fx::plugin::hostedForTest(rig.device.storage())->format() == "vst3");
+	const double before = fx::plugin::paramValueOf(rig.device.storage(), kVst3Gain);
+	REQUIRE(before == doctest::Approx(0.5));
+	rig.arm();
+	REQUIRE(edit(kVst3Gain, 0.9)); // the editor's own gesture: begin, the value, end
+	beatOf(rig.device);
+	beatOf(rig.device);
+	CHECK(rig.host.routes.empty()); // still assigning
+	rig.host.state.source = 0;
+	beatOf(rig.device);
+	REQUIRE(rig.host.routes.size() == 1);
+	CHECK(rig.host.routes[0].source == 5);
+	CHECK(rig.host.routes[0].depth == doctest::Approx(0.4f).epsilon(1e-5));
+	beatOf(rig.device);
+	beatOf(rig.device);
+	CHECK(fx::plugin::paramValueOf(rig.device.storage(), kVst3Gain) == doctest::Approx(before).epsilon(1e-6));
 }
 
 TEST_CASE("opt-in over VST3 through the Plugin device: a plugin reads, from the host's table, the record of a routed value-road parameter: mapped, modulated, its base and the modulation on it") {

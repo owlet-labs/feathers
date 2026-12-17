@@ -23,8 +23,10 @@
 #include "doctest.h"
 
 #include "backplane/assign_board.h"
+#include "backplane/block_context.h"
 #include "clap_probe/probe_ext.h"
 #include "fx/comp/comp_types.h"
+#include "fx/filter/filter_types.h"
 #include "fx/plugin/plugin_types.h"
 #include "hosting/clap_guest.h"
 #include "hosting/hosting_prefs.h"
@@ -42,6 +44,8 @@
 #include "rack/inner_chain.h"
 #include "rack/parallel_rack.h"
 #include "rack/rack_axes.h"
+#include "rack/rack_device.h"
+#include "rack/site_chains.h"
 #include "rack/rack_bridge.h"
 #include "rack/rack_engine.h"
 
@@ -579,7 +583,7 @@ TEST_CASE("a chain whose host's gate offers no assign services answers from its 
 	chain.prepare(48000.0, 4096);
 	chain.adopt(hostCatalogue());
 	device::AssignState st;
-	REQUIRE(chain.bridge()->assignState(&st));
+	REQUIRE(chain.bridge()->assignState(kNoInstance, &st));
 	CHECK(st.source == 0);
 }
 
@@ -600,21 +604,21 @@ TEST_CASE("a chain's assign services follow the gate that carries them, in eithe
 	// A CAPABLE GATE, THEN A BARE ONE: the services stay.
 	b.setOuterGate(capable);
 	b.setOuterGate(bare);
-	REQUIRE(b.assignState(&st));
+	REQUIRE(b.assignState(kNoInstance, &st));
 	CHECK(st.source == want);
 	// A BARE ONE, THEN A CAPABLE: the services arrive.
 	b.setOuterGate(device::OuterGate {});
 	b.setOuterGate(bare);
 	st = device::AssignState {};
-	REQUIRE(b.assignState(&st));
+	REQUIRE(b.assignState(kNoInstance, &st));
 	CHECK(st.source == 0); // its own board, where nothing is armed
 	b.setOuterGate(capable);
-	REQUIRE(b.assignState(&st));
+	REQUIRE(b.assignState(kNoInstance, &st));
 	CHECK(st.source == want);
 	// AN EMPTY GATE (the chain let go of its host) CLEARS THEM.
 	b.setOuterGate(device::OuterGate {});
 	st = device::AssignState {};
-	REQUIRE(b.assignState(&st));
+	REQUIRE(b.assignState(kNoInstance, &st));
 	CHECK(st.source == 0);
 	rig.report.detach();
 }
@@ -1121,4 +1125,244 @@ TEST_CASE("the Plugin device in a Rack's chain, a source armed in the inner pane
 	w.rig.history.redo();
 	beat();
 	CHECK(w.inner->routeAmount(own, dst) == doctest::Approx(0.5f).epsilon(kRange));
+}
+
+//------------------------------------------------------------------------------------------------//
+// (a) A SOURCE THE LEAF'S OWN CHAIN CANNOT ROUTE FROM IS NONE TO IT.                                  //
+//------------------------------------------------------------------------------------------------//
+
+TEST_CASE("one arm: an inner source armed in chain 1 of a Rack is none to a leaf in chain 2, and still the token to a leaf in chain 1") {
+	RackWithInnerArm w;
+	w.addLeaf(); // in chain 1
+	const device::LeafServices one = w.table;
+	rack::parallel::Rack* rack = rack::parallel::rackOf(w.rig.bridge.containerSurfaceOf(w.rackId));
+	REQUIRE(rack != nullptr);
+	const size_t k = rack->addChain();
+	REQUIRE(rack->chainAt(k) != nullptr);
+	rack::RackBridge* second = rack->chainAt(k)->bridge();
+	REQUIRE(second != nullptr);
+	const DeviceInstanceId other = second->addDevice(kLeafDesc.traits.tag);
+	REQUIRE(other != kNoInstance);
+	second->drain();
+	second->drain();
+	const device::LeafServices two = gHanded;
+	REQUIRE(two.host != nullptr);
+	REQUIRE(two.host != one.host);
+	const backplane::Source own = backplane::Source::output(w.lfo, 0);
+	w.armInner(own);
+	CHECK(w.read(one).source == backplane::assignToken(own));
+	CHECK(w.read(two).source == 0); // plain assigning does not glow those knobs either
+	// THE SAME TEST THE ROUTE MAKES: a route from that source onto chain 2's leaf is refused
+	CHECK_FALSE(two.assignRoute(two.host, two.self, backplane::assignToken(own), 0, 0.5f));
+}
+
+//------------------------------------------------------------------------------------------------//
+// (b) THE OTHER PANELS' ARMS: a site's PRE, a Chain device, and the chain plugin's lane device.        //
+//------------------------------------------------------------------------------------------------//
+
+namespace {
+
+void settle(RackRig& rig) {
+	std::array<float, 64> l {};
+	std::array<float, 64> r {};
+	rig.engine.processStereo(l.data(), r.data(), 64, backplane::unknownBlock());
+	rig.bridge.drain();
+	rig.bridge.publish(rig.engine);
+}
+
+} // namespace
+
+TEST_CASE("one arm: a site's PRE modulator armed in the site panel — a leaf in PRE reads it and routes from it, a leaf in POST reads the export, and so does a leaf after the holder") {
+	SeatedLeaf seated;
+	RackRig rig;
+	const DeviceInstanceId filter = rig.bridge.addDevice(fx::filter::kTraits.tag);
+	REQUIRE(filter != kNoInstance);
+	REQUIRE(rig.bridge.openSite(filter));
+	settle(rig);
+	auto* site = static_cast<rack::SiteChains*>(rig.bridge.containerSurfaceOf(siteKeyOf(filter)));
+	REQUIRE(site != nullptr);
+	rack::RackBridge* pre = site->pre().bridge();
+	rack::RackBridge* post = site->post().bridge();
+	REQUIRE(pre != nullptr);
+	REQUIRE(post != nullptr);
+	const DeviceInstanceId lfo = pre->addDevice(mod::lfo::kTraits.tag);
+	const DeviceInstanceId preLeaf = pre->addDevice(kLeafDesc.traits.tag);
+	REQUIRE(lfo != kNoInstance);
+	REQUIRE(preLeaf != kNoInstance);
+	pre->drain();
+	pre->drain();
+	const device::LeafServices inPre = gHanded;
+	const DeviceInstanceId postLeaf = post->addDevice(kLeafDesc.traits.tag);
+	REQUIRE(postLeaf != kNoInstance);
+	post->drain();
+	post->drain();
+	const device::LeafServices inPost = gHanded;
+	const DeviceInstanceId after = rig.bridge.addDevice(kLeafDesc.traits.tag); // after the holder, in the host
+	REQUIRE(after != kNoInstance);
+	settle(rig);
+	settle(rig);
+	const device::LeafServices inHost = gHanded;
+	REQUIRE(inPre.host != nullptr);
+	REQUIRE(inPost.host != nullptr);
+	REQUIRE(inHost.host != nullptr);
+	// THE SITE PANEL'S OWN STATE, hand-armed on the PRE modulator and lent as the device's export (`SiteExpanded::relayArm`)
+	ui::ModState panel;
+	panel.setParent(&rig.mod);
+	ui::BorrowedArmRelay relay;
+	relay.setTarget(&rig.mod);
+	const backplane::Source own = backplane::Source::output(lfo, 0);
+	panel.focus(own);
+	(void)panel.arm(true);
+	const backplane::Source exported = rig.bridge.siteExport(filter, own);
+	REQUIRE(exported.isExport());
+	(void)relay.relay(exported);
+	(void)rig.report.sync();
+	device::AssignState st;
+	// IN PRE: the source itself, and the route comes from it
+	REQUIRE(inPre.assignState(inPre.host, inPre.self, &st));
+	CHECK(st.source == backplane::assignToken(own));
+	REQUIRE(inPre.assignRoute(inPre.host, inPre.self, st.source, 0, 0.5f));
+	CHECK(pre->routeAmount(own, backplane::Destination::control(preLeaf, 0)) == doctest::Approx(0.5f).epsilon(kRange));
+	// IN POST: the export, one host out, the road POST reads PRE by
+	st = device::AssignState {};
+	REQUIRE(inPost.assignState(inPost.host, inPost.self, &st));
+	CHECK(st.source == backplane::assignToken(exported.asOuter()));
+	const bool madePost = inPost.assignRoute(inPost.host, inPost.self, st.source, 0, 0.25f);
+	CHECK(madePost);
+	CHECK(post->routeAmount(exported.asOuter(), backplane::Destination::control(postLeaf, 0)) == doctest::Approx(0.25f).epsilon(kRange));
+	// AFTER THE HOLDER, IN THE HOST: the export itself
+	st = device::AssignState {};
+	REQUIRE(inHost.assignState(inHost.host, inHost.self, &st));
+	CHECK(st.source == backplane::assignToken(exported));
+	REQUIRE(inHost.assignRoute(inHost.host, inHost.self, st.source, 0, 0.75f));
+	CHECK(rig.bridge.routeAmount(exported, backplane::Destination::control(after, 0)) == doctest::Approx(0.75f).epsilon(kRange));
+	CHECK(rig.history.length() == 3);
+	rig.report.detach();
+}
+
+TEST_CASE("one arm: a Chain device's inner modulator armed in its panel — a leaf beside it reads that source and routes from it") {
+	SeatedLeaf seated;
+	RackRig rig;
+	const DeviceInstanceId chainId = rig.bridge.addDevice(rack::kDeviceDescriptor.traits.tag);
+	REQUIRE(chainId != kNoInstance);
+	settle(rig);
+	settle(rig);
+	rack::RackBridge* inner = rack::bridgeOf(rig.bridge.containerSurfaceOf(chainId));
+	REQUIRE(inner != nullptr);
+	const DeviceInstanceId lfo = inner->addDevice(mod::lfo::kTraits.tag);
+	const DeviceInstanceId leaf = inner->addDevice(kLeafDesc.traits.tag);
+	REQUIRE(lfo != kNoInstance);
+	REQUIRE(leaf != kNoInstance);
+	inner->drain();
+	inner->drain();
+	const device::LeafServices t = gHanded;
+	REQUIRE(t.host != nullptr);
+	ui::ModState panel;
+	panel.setParent(&rig.mod);
+	ui::BorrowedArmRelay relay;
+	relay.setTarget(&rig.mod);
+	const backplane::Source own = backplane::Source::output(lfo, 0);
+	panel.focus(own);
+	(void)panel.arm(true);
+	const backplane::Source exported = rig.bridge.containerExport(chainId, own);
+	REQUIRE(exported != backplane::Source::nobody());
+	(void)relay.relay(exported);
+	(void)rig.report.sync();
+	device::AssignState st;
+	REQUIRE(t.assignState(t.host, t.self, &st));
+	CHECK(st.source == backplane::assignToken(own));
+	REQUIRE(t.assignRoute(t.host, t.self, st.source, 0, -0.5f));
+	CHECK(inner->routeAmount(own, backplane::Destination::control(leaf, 0)) == doctest::Approx(-0.5f).epsilon(kRange));
+	CHECK(rig.history.length() == 1);
+	rig.history.undo();
+	CHECK(inner->routeAmount(own, backplane::Destination::control(leaf, 0)) == 0.0f);
+	rig.report.detach();
+}
+
+TEST_CASE("one arm: the chain plugin's lane device armed, with the leaf inside a Rack in the chain — what the leaf reads and whether the route is made") {
+	SeatedLeaf seated;
+	RackRig rig;
+	rack::EngineLane lane { rig.engine, rig.bridge };
+	lane.prepare(48000.0, 4096);
+	rack::InnerChain* laneChain = lane.ensure();
+	REQUIRE(laneChain != nullptr);
+	const DeviceInstanceId lfo = laneChain->bridge()->addDevice(mod::lfo::kTraits.tag);
+	REQUIRE(lfo != kNoInstance);
+	laneChain->bridge()->drain();
+	const DeviceInstanceId rackId = rig.bridge.addDevice(rack::parallel::kDescriptor.traits.tag);
+	REQUIRE(rackId != kNoInstance);
+	rig.bridge.drain();
+	rig.bridge.drain();
+	rack::parallel::Rack* rack = rack::parallel::rackOf(rig.bridge.containerSurfaceOf(rackId));
+	REQUIRE(rack != nullptr);
+	REQUIRE(rack->chainAt(0) != nullptr);
+	rack::RackBridge* inner = rack->chainAt(0)->bridge();
+	REQUIRE(inner != nullptr);
+	const DeviceInstanceId leaf = inner->addDevice(kLeafDesc.traits.tag);
+	REQUIRE(leaf != kNoInstance);
+	inner->drain();
+	inner->drain();
+	const device::LeafServices t = gHanded;
+	REQUIRE(t.host != nullptr);
+	const backplane::Source laneSource = backplane::Source::laneOutput(lfo, 0);
+	ui::BorrowedArmRelay relay;
+	relay.setTarget(&rig.mod);
+	(void)relay.relay(laneSource);
+	(void)rig.report.sync();
+	device::AssignState st;
+	REQUIRE(t.assignState(t.host, t.self, &st));
+	CAPTURE(st.source);
+	CHECK(st.source == backplane::assignToken(laneSource.asOuter()));
+	const backplane::Destination dst = backplane::Destination::control(leaf, 0);
+	CAPTURE(inner->mayRoute(laneSource.asOuter(), dst));
+	const bool made = t.assignRoute(t.host, t.self, st.source, 0, 0.5f);
+	CHECK(made);
+	CHECK(inner->routeAmount(laneSource.asOuter(), dst) == doctest::Approx(0.5f).epsilon(kRange));
+	rig.report.detach();
+}
+
+//------------------------------------------------------------------------------------------------//
+// (c) A SECOND ARM ELSEWHERE TELLS THE FIRST SOURCE'S STATE'S FRAMES, in each shape the panels' states make.   //
+//------------------------------------------------------------------------------------------------//
+
+TEST_CASE("one arm: arming a second source elsewhere puts the first panel state off and tells its frames, for every shape of panel state") {
+	struct Shape {
+		const char* panel;
+		int depth; // how many states between this one and the host's
+	};
+	// FxLaneRail::mod_, RackFrontColumn::mod_, ChainExpanded::mod_, ParallelRackExpanded::macroMod_, RackEditor::laneMod_ under the editor's state: one under the host.
+	// SiteExpanded::mod_ is one under it too; its centreMod_ is two and its postMod_ three. The FM stage lanes are one under, while seated.
+	const Shape shapes[] = { { "FxLaneRail / RackFrontColumn / ChainExpanded / ParallelRackExpanded macro / SiteExpanded mod_ / FM lane", 1 },
+		                     { "SiteExpanded centreMod_", 2 },
+		                     { "SiteExpanded postMod_", 3 } };
+	for (const Shape& shape : shapes) {
+		CAPTURE(shape.panel);
+		for (const bool hostSecond : { true, false }) {
+			CAPTURE(hostSecond);
+			ui::ModState host;
+			std::vector<std::unique_ptr<ui::ModState>> chain;
+			ui::ModState* parent = &host;
+			for (int d = 0; d < shape.depth; ++d) {
+				chain.push_back(std::make_unique<ui::ModState>());
+				chain.back()->setParent(parent);
+				parent = chain.back().get();
+			}
+			ui::ModState& panel = *chain.back();
+			ui::ModState& elsewhere = hostSecond ? host : *chain.front();
+			ui::ModState& first = hostSecond ? panel : host;
+			visage::Frame firstFrame;
+			const ui::Watch w = first.watch(&firstFrame);
+			const backplane::Source s1 = backplane::Source::output(5, 0);
+			const backplane::Source s2 = backplane::Source::output(7, 0);
+			first.focus(s1);
+			(void)first.arm(true);
+			REQUIRE(first.armedLocally());
+			const size_t before = first.armFramesToldForTest();
+			elsewhere.focus(s2);
+			(void)elsewhere.arm(true);
+			CHECK_FALSE(first.armedLocally()); // reads not armed
+			CHECK(first.armFramesToldForTest() > before); // and its frames were told
+			CHECK(elsewhere.armedLocally());
+		}
+	}
 }

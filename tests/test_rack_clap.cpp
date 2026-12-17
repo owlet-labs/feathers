@@ -50,6 +50,7 @@
 #include "plugin/ui/window_kind.h"
 #include "plugin/ui/macro_slot.h"
 #include "plugin/ui/tooltip.h"
+#include "plugin/ui/arm_relay.h"
 #include "plugin/ui/mod_state.h"
 #include "plugin/ui/source_arm.h"
 #include "plugin/ui/switch_chip.h"
@@ -92,6 +93,9 @@
 #include "fx/harm/harm_types.h"
 #include "fx/plugin/plugin_types.h"
 #include "hosting/plugin_directory.h"
+#include "clap_probe/probe_ext.h"
+#include "hosting/clap_guest.h"
+#include "hosting/hosting_prefs.h"
 #include "hosting/process_scanner.h"
 #include "plugin/ui/plugin_card.h"
 #include "mod/arp/pattern_types.h"
@@ -111,6 +115,7 @@
 #include "plugin/ui/theme.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <functional>
 #include <limits>
@@ -9263,3 +9268,309 @@ TEST_CASE("a Chain plugin alone, with an empty cache, completes a scan through t
 	fs::remove_all(root, ec);
 }
 
+
+// (shared by the two cases below)
+namespace {
+// THE SHAPE A HAND USED IN THE FIELD (Bitwig, the Chain plugin): the real Plugin device hosting the probe CLAP stands at the TOP of the chain, a source of the chain's own lane is armed in the editor as a hand arms it, the plugin's
+// hand moves a parameter, and the arm ends: one route from that lane source at the right depth, in the chain's own host, and the knob goes back. Through the plugin's CLAP entry, its own preloaded lane and its real RackGui.
+void chainTopWiggle(bool direct) {
+	namespace pl = fx::plugin;
+	pl::setEnvOverrideAllowed(true);
+	setenv(pl::kPathVariable, FEATHERS_CLAP_PROBE_PATH, 1);
+	clap_host host = makeHost();
+	const clap_plugin* plugin = rack::create(&host);
+	REQUIRE(plugin != nullptr);
+	REQUIRE(plugin->init(plugin));
+	REQUIRE(plugin->activate(plugin, 48000.0, 1, 512));
+	const auto* gui = static_cast<const clap_plugin_gui*>(plugin->get_extension(plugin, CLAP_EXT_GUI));
+	REQUIRE(gui != nullptr);
+#if defined(__APPLE__)
+	const char* api = CLAP_WINDOW_API_COCOA;
+#elif defined(_WIN32)
+	const char* api = CLAP_WINDOW_API_WIN32;
+#else
+	const char* api = CLAP_WINDOW_API_X11;
+#endif
+	REQUIRE(gui->create(plugin, api, false));
+	Display* display = XOpenDisplay(nullptr);
+	REQUIRE(display != nullptr);
+	uint32_t openW = 0, openH = 0;
+	REQUIRE(gui->get_size(plugin, &openW, &openH));
+	::Window parent = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, openW, openH, 0, 0, 0);
+	XMapWindow(display, parent);
+	XSync(display, False);
+	clap_window window {};
+	window.api = CLAP_WINDOW_API_X11;
+	window.x11 = parent;
+	REQUIRE(gui->set_parent(plugin, &window)); // the editor is SHOWN: its own beat runs, which is where it reports what it has armed
+	REQUIRE(gui->show(plugin));
+	const auto* ext = static_cast<const clap_plugin_feathers_rack_test*>(plugin->get_extension(plugin, CLAP_EXT_FEATHERS_RACK_TEST));
+	REQUIRE(ext != nullptr);
+	auto* editor = static_cast<rack::RackEditor*>(ext->editor(plugin));
+	REQUIRE(editor != nullptr);
+	editor->setBounds(0, 0, rack::RackEditor::kWidth, rack::RackEditor::kHeight);
+	(void)editor->syncLane();
+	ui::ModLaneColumn* column = editor->laneColumnForTest();
+	REQUIRE(column != nullptr);
+	REQUIRE(column->column() != nullptr);
+	REQUIRE(column->column()->deviceCount() >= 1);
+	const DeviceInstanceId macros = column->column()->deviceAt(0);
+	auto* bridge = static_cast<rack::RackBridge*>(ext->bridge(plugin));
+	REQUIRE(bridge != nullptr);
+	// THE PLUGIN DEVICE AT THE TOP OF THE CHAIN, not in a container: the chain's own bridge holds it.
+	feathers::hosting::setHostingEnabled(true); // after the editor: creating it reads the setting
+	const DeviceInstanceId id = ext->add_device(plugin, pl::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	void* storage = bridge->containerSurfaceOf(id);
+	REQUIRE(storage != nullptr);
+	REQUIRE(plugin->start_processing(plugin));
+	const auto beat = [&] {
+		clap_process p {};
+		std::vector<float> l(64), r(64), inL(64), inR(64);
+		float* outPtr[2] { l.data(), r.data() };
+		float* inPtr[2] { inL.data(), inR.data() };
+		clap_audio_buffer out {}, in {};
+		out.data32 = outPtr;
+		out.channel_count = 2;
+		in.data32 = inPtr;
+		in.channel_count = 2;
+		clap_input_events none = emptyEvents();
+		clap_output_events sink = sinkEvents();
+		p.frames_count = 64;
+		p.audio_inputs = &in;
+		p.audio_inputs_count = 1;
+		p.audio_outputs = &out;
+		p.audio_outputs_count = 1;
+		p.in_events = &none;
+		p.out_events = &sink;
+		(void)plugin->process(plugin, &p);
+		bridge->drain();
+		pl::kAudioOps.service(storage); // the device's own main-thread visit
+		if (const auto* timer = static_cast<const clap_plugin_timer_support*>(plugin->get_extension(plugin, CLAP_EXT_TIMER_SUPPORT))) {
+			timer->on_timer(plugin, 0); // the plugin's own main-thread tick: the editor reports what it has armed
+		}
+		editor->syncMacros();
+		(void)editor->syncLane();
+		(void)editor->updateCards();
+	};
+	beat();
+	const auto* guest = dynamic_cast<const feathers::hosting::ClapGuest*>(pl::hostedForTest(storage));
+	REQUIRE(guest != nullptr); // the probe opened through the device (the env override), not a stand-in
+	const clap_plugin* hosted = guest->raw();
+	const auto* probeExt = static_cast<const feathers::test::probe::Extension*>(hosted->get_extension(hosted, feathers::test::probe::kExtensionId));
+	REQUIRE(probeExt != nullptr);
+	namespace probe = feathers::test::probe;
+	REQUIRE(pl::paramValueOf(storage, probe::kGainParamId) == doctest::Approx(probe::kGainDefault));
+	// THE HAND ARMS A LANE SOURCE IN THE EDITOR: the lane's own state, lent to the chain's by the lane's tick.
+	// direct: A CHAIN-LEVEL SOURCE ON THE ROOT'S OWN STATE (what a hand on a chain modulator arms: the chain's Macro 1); else a lane source on the lane's.
+	ui::ModState& armState = direct ? editor->modForTest() : editor->laneModForTest();
+	const backplane::Source own = direct ? backplane::Source::core(0) : backplane::Source::output(macros, 0);
+	armState.focus(own);
+	(void)armState.arm(true);
+	for (int i = 0; i < 3; ++i) {
+		beat();
+	}
+	probeExt->emitGesture(hosted, probe::kGainParamId, true);
+	probeExt->emitValue(hosted, probe::kGainParamId, 1.5);
+	beat();
+	probeExt->emitGesture(hosted, probe::kGainParamId, false);
+	beat();
+	// THE ARM ENDS (the hand clicks off):
+	(void)armState.arm(false);
+	for (int i = 0; i < 4; ++i) {
+		beat();
+	}
+	const int k = pl::controlOf(storage, probe::kGainParamId);
+	REQUIRE(k >= 0);
+	const backplane::Destination dst = backplane::Destination::control(id, pl::kFirstBank + static_cast<size_t>(k));
+	const backplane::Source lent = direct ? own : backplane::Source::laneOutput(macros, 0);
+	CHECK(bridge->routeAmount(lent, dst) == doctest::Approx(0.5f).epsilon(0.02));
+	for (int i = 0; i < 3; ++i) {
+		beat();
+	}
+	CHECK(pl::paramValueOf(storage, probe::kGainParamId) == doctest::Approx(probe::kGainDefault).epsilon(1e-6));
+	gui->destroy(plugin);
+	XDestroyWindow(display, parent);
+	XCloseDisplay(display);
+	plugin->stop_processing(plugin);
+	plugin->deactivate(plugin);
+	plugin->destroy(plugin);
+}
+} // namespace
+
+TEST_CASE("standalone Chain editor: a wiggle of the Plugin device's hosted plugin at the top of the chain, with a lane source armed in the editor, becomes one route from that source and the knob goes back") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	chainTopWiggle(false);
+}
+
+TEST_CASE("standalone Chain editor: the same wiggle with a chain-level source armed on the root's own state becomes one route from that source and the knob goes back") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	chainTopWiggle(true);
+}
+
+namespace {
+// A LEAF THAT KEEPS THE TABLE THE HOST'S CONVERGER HANDED IT (seated in the catalogue for one case): what a hosted device reads of assigning, with nothing else about it.
+device::LeafServices gAsgHanded {};
+struct AsgLeafState {
+	int unused = 0;
+};
+constexpr device::AudioOps kAsgLeafOps {
+	.stateBytes = sizeof(AsgLeafState),
+	.stateAlign = alignof(AsgLeafState),
+	.construct = [](void* s) { new (s) AsgLeafState {}; },
+	.destruct = [](void* s) { static_cast<AsgLeafState*>(s)->~AsgLeafState(); },
+	.prepare = [](void*, double, int) {},
+	.reset = [](void*) {},
+	.setSlot = nullptr,
+	.setFields = [](void*, const float*, size_t) {},
+	.processStereo = [](void*, float*, float*, int) {},
+	.setHost = [](void*, const device::LeafServices& services) {
+		if (services.host != nullptr) {
+			gAsgHanded = device::LeafServices::taken(services);
+		}
+	},
+};
+constexpr std::array<device::ParamDesc, 1> kAsgLeafParams { {
+	{ "amt", "Amount", 0.0, 1.0, 0.5, false, device::Unit::Number, {}, /*modulatable=*/true },
+} };
+const device::Descriptor kAsgLeafDesc {
+	.traits = { .tag = "asgL", .name = "Assign Leaf", .hasCard = false, .hasExpanded = false, .perVoiceControl = -1 },
+	.params = kAsgLeafParams,
+	.outputs = {},
+	.audio = &kAsgLeafOps,
+};
+
+// THE (a) RULE AT DEPTH 1 IN THE REAL CHAIN PLUGIN: a Rack with two chains; chain 1's own modulator armed in a panel's state (the editor's, parented under the root and lent as the Rack's export,
+// as the Rack window's relay does); a leaf in chain 1 reads that source, a leaf in chain 2 reads none. Through the plugin's CLAP entry, its own editor and its own timer tick.
+void rackSecondChainReadsNone() {
+	clap_host host = makeHost();
+	const clap_plugin* plugin = rack::create(&host);
+	REQUIRE(plugin != nullptr);
+	REQUIRE(plugin->init(plugin));
+	REQUIRE(plugin->activate(plugin, 48000.0, 1, 512));
+	const auto* gui = static_cast<const clap_plugin_gui*>(plugin->get_extension(plugin, CLAP_EXT_GUI));
+	REQUIRE(gui != nullptr);
+	REQUIRE(gui->create(plugin, CLAP_WINDOW_API_X11, false));
+	Display* display = XOpenDisplay(nullptr);
+	REQUIRE(display != nullptr);
+	uint32_t openW = 0, openH = 0;
+	REQUIRE(gui->get_size(plugin, &openW, &openH));
+	::Window parent = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, openW, openH, 0, 0, 0);
+	XMapWindow(display, parent);
+	XSync(display, False);
+	clap_window window {};
+	window.api = CLAP_WINDOW_API_X11;
+	window.x11 = parent;
+	REQUIRE(gui->set_parent(plugin, &window));
+	REQUIRE(gui->show(plugin));
+	const auto* ext = static_cast<const clap_plugin_feathers_rack_test*>(plugin->get_extension(plugin, CLAP_EXT_FEATHERS_RACK_TEST));
+	REQUIRE(ext != nullptr);
+	auto* editor = static_cast<rack::RackEditor*>(ext->editor(plugin));
+	REQUIRE(editor != nullptr);
+	editor->setBounds(0, 0, rack::RackEditor::kWidth, rack::RackEditor::kHeight);
+	auto* bridge = static_cast<rack::RackBridge*>(ext->bridge(plugin));
+	REQUIRE(bridge != nullptr);
+	gAsgHanded = {};
+	seatedDeviceForTest() = &kAsgLeafDesc;
+	REQUIRE(plugin->start_processing(plugin));
+	const auto beat = [&] {
+		clap_process p {};
+		std::vector<float> l(64), r(64), inL(64), inR(64);
+		float* outPtr[2] { l.data(), r.data() };
+		float* inPtr[2] { inL.data(), inR.data() };
+		clap_audio_buffer out {}, in {};
+		out.data32 = outPtr;
+		out.channel_count = 2;
+		in.data32 = inPtr;
+		in.channel_count = 2;
+		clap_input_events none = emptyEvents();
+		clap_output_events sink = sinkEvents();
+		p.frames_count = 64;
+		p.audio_inputs = &in;
+		p.audio_inputs_count = 1;
+		p.audio_outputs = &out;
+		p.audio_outputs_count = 1;
+		p.in_events = &none;
+		p.out_events = &sink;
+		(void)plugin->process(plugin, &p);
+		bridge->drain();
+		if (const auto* timer = static_cast<const clap_plugin_timer_support*>(plugin->get_extension(plugin, CLAP_EXT_TIMER_SUPPORT))) {
+			timer->on_timer(plugin, 0);
+		}
+		editor->syncMacros();
+		(void)editor->syncLane();
+		(void)editor->updateCards();
+	};
+	beat();
+	const DeviceInstanceId rackId = ext->add_device(plugin, rack::parallel::kDescriptor.traits.tag);
+	REQUIRE(rackId != kNoInstance);
+	beat();
+	beat();
+	rack::parallel::Rack* theRack = rack::parallel::rackOf(bridge->containerSurfaceOf(rackId));
+	REQUIRE(theRack != nullptr);
+	REQUIRE(theRack->chainAt(0) != nullptr);
+	rack::RackBridge* first = theRack->chainAt(0)->bridge();
+	REQUIRE(first != nullptr);
+	const size_t k = theRack->addChain();
+	REQUIRE(theRack->chainAt(k) != nullptr);
+	rack::RackBridge* second = theRack->chainAt(k)->bridge();
+	REQUIRE(second != nullptr);
+	const DeviceInstanceId lfo = first->addDevice(mod::lfo::kTraits.tag);
+	const DeviceInstanceId leafOne = first->addDevice(kAsgLeafDesc.traits.tag);
+	REQUIRE(lfo != kNoInstance);
+	REQUIRE(leafOne != kNoInstance);
+	first->drain();
+	first->drain();
+	const device::LeafServices inFirst = gAsgHanded;
+	const DeviceInstanceId leafTwo = second->addDevice(kAsgLeafDesc.traits.tag);
+	REQUIRE(leafTwo != kNoInstance);
+	second->drain();
+	second->drain();
+	const device::LeafServices inSecond = gAsgHanded;
+	REQUIRE(inFirst.host != nullptr);
+	REQUIRE(inSecond.host != nullptr);
+	REQUIRE(inFirst.host != inSecond.host);
+	{
+		// A PANEL'S STATE UNDER THE EDITOR'S ROOT, hand-armed on the Rack's own modulator and lent to the root as the Rack's export (`ParallelRackExpanded::relayArm`).
+		ui::ModState panel;
+		panel.setParent(&editor->modForTest());
+		ui::BorrowedArmRelay relay;
+		relay.setTarget(&editor->modForTest());
+		const backplane::Source own = backplane::Source::output(lfo, 0);
+		panel.focus(own);
+		(void)panel.arm(true);
+		const backplane::Source exported = bridge->containerExport(rackId, own);
+		REQUIRE(exported != backplane::Source::nobody());
+		(void)relay.relay(exported);
+		for (int i = 0; i < 3; ++i) {
+			beat(); // the plugin's own tick reports what the editor has armed
+		}
+		device::AssignState st;
+		REQUIRE(inFirst.assignState(inFirst.host, inFirst.self, &st));
+		CHECK(st.source == backplane::assignToken(own));
+		st = device::AssignState {};
+		REQUIRE(inSecond.assignState(inSecond.host, inSecond.self, &st));
+		CHECK(st.source == 0);
+		(void)panel.arm(false);
+		(void)relay.release();
+	}
+	seatedDeviceForTest() = nullptr;
+	gui->destroy(plugin);
+	XDestroyWindow(display, parent);
+	XCloseDisplay(display);
+	plugin->stop_processing(plugin);
+	plugin->deactivate(plugin);
+	plugin->destroy(plugin);
+}
+} // namespace
+
+TEST_CASE("standalone Chain editor: with a Rack's chain-1 modulator armed in the real plugin, a leaf in chain 1 reads that source and a leaf in chain 2 reads none") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	rackSecondChainReadsNone();
+}

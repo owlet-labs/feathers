@@ -398,8 +398,16 @@ void handKeyboardBack(uint64_t window, uint64_t child) {
 	::Window focus = 0;
 	int revert = 0;
 	XGetInputFocus(d, &focus, &revert);
+	// A DRAG IN THE PLUGIN'S WINDOW, seen by polling: the press's place, and whether the pointer has gone further from it than a click wanders. Kept while the plugin holds the keyboard.
+	static bool down = false;
+	static bool dragged = false;
+	static int downX = 0;
+	static int downY = 0;
+	constexpr int kDragPixels = 4;
 	if (!isWithin(focus, w)) {
 		before = focus;
+		down = false;
+		dragged = false;
 		return;
 	}
 	::Window root = 0;
@@ -414,7 +422,27 @@ void handKeyboardBack(uint64_t window, uint64_t child) {
 		return;
 	}
 	const bool out = x < 0 || y < 0 || x >= a.width || y >= a.height;
-	if (!out || (mask & (Button1Mask | Button2Mask | Button3Mask)) != 0 || before == 0 || before == PointerRoot) {
+	const bool buttons = (mask & (Button1Mask | Button2Mask | Button3Mask)) != 0;
+	bool dragEnded = false;
+	if (buttons) {
+		if (!down) {
+			down = true;
+			dragged = false;
+			downX = rx;
+			downY = ry;
+		}
+		else if (std::abs(rx - downX) > kDragPixels || std::abs(ry - downY) > kDragPixels) {
+			dragged = true;
+		}
+	}
+	else if (down) {
+		// THE BUTTON IS UP: a gesture that moved (a knob dragged, a slider) is over and has no use for the keyboard; a click that stayed where it was (a text field) keeps it
+		// until the pointer leaves, which is when a field being typed in is done with.
+		dragEnded = dragged;
+		down = false;
+		dragged = false;
+	}
+	if (buttons || (!out && !dragEnded) || before == 0 || before == PointerRoot) {
 		return;
 	}
 	// A WINDOW OF THE PLUGIN'S UNDER THE POINTER: the top-level there, by the root's own children.

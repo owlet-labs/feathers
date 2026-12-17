@@ -717,7 +717,7 @@ bool guiSetParent(const clap_plugin* p, const clap_window* parent) {
 		return false;
 	}
 	g.window = XCreateSimpleWindow(g.display, static_cast<Window>(parent->x11), 0, 0, g.width, g.height, 0, 0, probe::kGuiColor);
-	XSelectInput(g.display, g.window, ButtonPressMask | ExposureMask);
+	XSelectInput(g.display, g.window, ButtonPressMask | KeyPressMask | ExposureMask);
 	s.report.guiParent = static_cast<uint64_t>(parent->x11);
 	XFlush(g.display);
 	g.fd = ConnectionNumber(g.display);
@@ -759,6 +759,9 @@ void guiPump(const clap_plugin* p) {
 	while (g.display != nullptr && XPending(g.display) > 0) {
 		XEvent e;
 		XNextEvent(g.display, &e);
+		if (e.type == KeyPress) {
+			++s.report.guiKeys;
+		}
 		if (e.type == ButtonPress) {
 			++s.report.guiClicks;
 			queuePending(s, CLAP_EVENT_PARAM_GESTURE_BEGIN, probe::kModeParamId, 0.0);

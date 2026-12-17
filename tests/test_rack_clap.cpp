@@ -9462,64 +9462,104 @@ clap_host makeFdHost() {
 	};
 	return h;
 }
-} // namespace
 
-// THE SHAPE A HAND USED IN THE FIELD (Bitwig, the Chain plugin, a stock editor that takes the X focus as JUCE does): a hosted plugin's window is opened from its card, the plugin
-// takes the keyboard, and the pointer leaves. The DAW's keys (the transport, the computer keyboard as notes) must come back to the DAW's window; while the pointer is on the
-// plugin they stay with it. Read by who holds the X input focus, which is where every key goes.
-TEST_CASE("standalone Chain plugin: the keyboard a hosted plugin's window took goes back to the DAW's window when the pointer leaves it") {
-	if (!rack::RackGui::isAvailable()) {
-		return;
-	}
-	if (std::getenv("DISPLAY") == nullptr) {
-		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
-		return;
-	}
-	namespace pl = fx::plugin;
-	namespace probe = feathers::test::probe;
-	pl::setEnvOverrideAllowed(true);
-	setenv(pl::kPathVariable, FEATHERS_CLAP_PROBE_PATH, 1);
+struct KeyRig {
 	clap_host host = makeFdHost();
-	const clap_plugin* plugin = rack::create(&host);
-	REQUIRE(plugin != nullptr);
-	REQUIRE(plugin->init(plugin));
-	REQUIRE(plugin->activate(plugin, 48000.0, 1, 512));
-	const auto* gui = static_cast<const clap_plugin_gui*>(plugin->get_extension(plugin, CLAP_EXT_GUI));
-	REQUIRE(gui != nullptr);
-	REQUIRE(gui->create(plugin, CLAP_WINDOW_API_X11, false));
-	Display* display = XOpenDisplay(nullptr);
-	REQUIRE(display != nullptr);
-	uint32_t openW = 0, openH = 0;
-	REQUIRE(gui->get_size(plugin, &openW, &openH));
-	// THE DAW'S WINDOW: the editor sits in it, and it holds the keyboard.
-	::Window parent = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, openW, openH, 0, 0, 0);
-	XMapWindow(display, parent);
-	XSync(display, False);
-	clap_window window {};
-	window.api = CLAP_WINDOW_API_X11;
-	window.x11 = parent;
-	REQUIRE(gui->set_parent(plugin, &window));
-	REQUIRE(gui->show(plugin));
-	const auto* ext = static_cast<const clap_plugin_feathers_rack_test*>(plugin->get_extension(plugin, CLAP_EXT_FEATHERS_RACK_TEST));
-	REQUIRE(ext != nullptr);
-	auto* editor = static_cast<rack::RackEditor*>(ext->editor(plugin));
-	REQUIRE(editor != nullptr);
-	editor->setBounds(0, 0, rack::RackEditor::kWidth, rack::RackEditor::kHeight);
-	(void)editor->syncLane();
-	auto* bridge = static_cast<rack::RackBridge*>(ext->bridge(plugin));
-	REQUIRE(bridge != nullptr);
-	feathers::hosting::setHostingEnabled(true); // after the editor: creating it reads the setting
-	const DeviceInstanceId id = ext->add_device(plugin, pl::kTraits.tag);
-	REQUIRE(id != kNoInstance);
-	void* storage = bridge->containerSurfaceOf(id);
-	REQUIRE(storage != nullptr);
-	REQUIRE(plugin->start_processing(plugin));
-	const auto* timer = static_cast<const clap_plugin_timer_support*>(plugin->get_extension(plugin, CLAP_EXT_TIMER_SUPPORT));
-	const auto* fdSupport = static_cast<const clap_plugin_posix_fd_support*>(plugin->get_extension(plugin, CLAP_EXT_POSIX_FD_SUPPORT));
-	REQUIRE(timer != nullptr);
-	REQUIRE(fdSupport != nullptr);
-	// A BEAT OF THE HOST: a block, the editor's and the device's visit, every timer it was given, and each descriptor it watches that is readable.
-	const auto beat = [&] {
+	const clap_plugin* plugin = nullptr;
+	const clap_plugin_gui* gui = nullptr;
+	Display* display = nullptr;
+	::Window parent = 0;
+	rack::RackEditor* editor = nullptr;
+	rack::RackBridge* bridge = nullptr;
+	void* storage = nullptr;
+	DeviceInstanceId id = kNoInstance;
+	const clap_plugin_timer_support* timer = nullptr;
+	const clap_plugin_posix_fd_support* fdSupport = nullptr;
+	ui::PluginCard* card = nullptr;
+	const clap_plugin* hosted = nullptr;
+	const feathers::test::probe::Extension* probeExt = nullptr;
+	::Window pluginWindow = 0;
+
+	KeyRig() {
+		fx::plugin::setEnvOverrideAllowed(true);
+		setenv(fx::plugin::kPathVariable, FEATHERS_CLAP_PROBE_PATH, 1);
+		plugin = rack::create(&host);
+		REQUIRE(plugin != nullptr);
+		REQUIRE(plugin->init(plugin));
+		REQUIRE(plugin->activate(plugin, 48000.0, 1, 512));
+		gui = static_cast<const clap_plugin_gui*>(plugin->get_extension(plugin, CLAP_EXT_GUI));
+		REQUIRE(gui != nullptr);
+		REQUIRE(gui->create(plugin, CLAP_WINDOW_API_X11, false));
+		display = XOpenDisplay(nullptr);
+		REQUIRE(display != nullptr);
+		uint32_t openW = 0, openH = 0;
+		REQUIRE(gui->get_size(plugin, &openW, &openH));
+		// THE DAW'S WINDOW: the editor sits in it, and it holds the keyboard.
+		parent = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, openW, openH, 0, 0, 0);
+		XMapWindow(display, parent);
+		XSync(display, False);
+		clap_window window {};
+		window.api = CLAP_WINDOW_API_X11;
+		window.x11 = parent;
+		REQUIRE(gui->set_parent(plugin, &window));
+		REQUIRE(gui->show(plugin));
+		const auto* ext = static_cast<const clap_plugin_feathers_rack_test*>(plugin->get_extension(plugin, CLAP_EXT_FEATHERS_RACK_TEST));
+		REQUIRE(ext != nullptr);
+		editor = static_cast<rack::RackEditor*>(ext->editor(plugin));
+		REQUIRE(editor != nullptr);
+		editor->setBounds(0, 0, rack::RackEditor::kWidth, rack::RackEditor::kHeight);
+		(void)editor->syncLane();
+		bridge = static_cast<rack::RackBridge*>(ext->bridge(plugin));
+		REQUIRE(bridge != nullptr);
+		feathers::hosting::setHostingEnabled(true); // after the editor: creating it reads the setting
+		id = ext->add_device(plugin, fx::plugin::kTraits.tag);
+		REQUIRE(id != kNoInstance);
+		storage = bridge->containerSurfaceOf(id);
+		REQUIRE(storage != nullptr);
+		REQUIRE(plugin->start_processing(plugin));
+		timer = static_cast<const clap_plugin_timer_support*>(plugin->get_extension(plugin, CLAP_EXT_TIMER_SUPPORT));
+		fdSupport = static_cast<const clap_plugin_posix_fd_support*>(plugin->get_extension(plugin, CLAP_EXT_POSIX_FD_SUPPORT));
+		REQUIRE(timer != nullptr);
+		REQUIRE(fdSupport != nullptr);
+		for (int i = 0; i < 6; ++i) {
+			beat();
+		}
+		const auto* guest = dynamic_cast<const feathers::hosting::ClapGuest*>(fx::plugin::hostedForTest(storage));
+		REQUIRE(guest != nullptr);
+		hosted = guest->raw();
+		// THE EDITOR IS OPENED FROM THE DEVICE'S CARD, as a hand does.
+		card = dynamic_cast<ui::PluginCard*>(editor->cardOfDeviceForTest(id));
+		REQUIRE(card != nullptr);
+		REQUIRE(card->openButtonShown());
+		card->pressOpenForTest();
+		for (int i = 0; i < 6; ++i) {
+			beat();
+		}
+		REQUIRE(fx::plugin::frameForTest(storage) != nullptr);
+		probeExt = static_cast<const feathers::test::probe::Extension*>(hosted->get_extension(hosted, feathers::test::probe::kExtensionId));
+		REQUIRE(probeExt != nullptr);
+		REQUIRE(probeExt->takeKeyboard != nullptr);
+		pluginWindow = static_cast<::Window>(probeExt->guiWindow(hosted));
+		REQUIRE(pluginWindow != 0);
+		giveToDaw();
+	}
+	~KeyRig() {
+		card->pressOpenForTest(); // closed again
+		for (int i = 0; i < 3; ++i) {
+			beat();
+		}
+		ui::releaseRetiredPluginWindows();
+		gui->destroy(plugin);
+		XDestroyWindow(display, parent);
+		XCloseDisplay(display);
+		plugin->stop_processing(plugin);
+		plugin->deactivate(plugin);
+		plugin->destroy(plugin);
+		unsetenv(fx::plugin::kPathVariable);
+		feathers::hosting::setHostingEnabled(false);
+	}
+	/// A BEAT OF THE HOST: a block, the editor's and the device's visit, every timer it was given, and each descriptor it watches that is readable.
+	void beat() {
 		clap_process p {};
 		std::vector<float> l(64), r(64), inL(64), inR(64);
 		float* outPtr[2] { l.data(), r.data() };
@@ -9540,7 +9580,7 @@ TEST_CASE("standalone Chain plugin: the keyboard a hosted plugin's window took g
 		p.out_events = &sink;
 		(void)plugin->process(plugin, &p);
 		bridge->drain();
-		pl::kAudioOps.service(storage);
+		fx::plugin::kAudioOps.service(storage);
 		for (const clap_id t : std::vector<clap_id>(gFdHostLog.timers)) {
 			timer->on_timer(plugin, t);
 		}
@@ -9554,76 +9594,141 @@ TEST_CASE("standalone Chain plugin: the keyboard a hosted plugin's window took g
 		(void)editor->syncLane();
 		editor->updateCards();
 		std::this_thread::sleep_for(std::chrono::milliseconds(3));
-	};
-	for (int i = 0; i < 6; ++i) {
-		beat();
 	}
-	void* guest = storage;
-	const auto* probeGuest = dynamic_cast<const feathers::hosting::ClapGuest*>(pl::hostedForTest(guest));
-	REQUIRE(probeGuest != nullptr);
-	const clap_plugin* hosted = probeGuest->raw();
-	// THE EDITOR IS OPENED FROM THE DEVICE'S CARD, as a hand does.
-	auto* card = dynamic_cast<ui::PluginCard*>(editor->cardOfDeviceForTest(id));
-	REQUIRE(card != nullptr);
-	REQUIRE(card->openButtonShown());
-	card->pressOpenForTest();
-	for (int i = 0; i < 6; ++i) {
-		beat();
+	void beats(int n) {
+		for (int i = 0; i < n; ++i) {
+			beat();
+		}
 	}
-	const feathers::hosting::PluginFrame* frame = pl::frameForTest(storage);
-	REQUIRE(frame != nullptr);
-	const auto* probeExt = static_cast<const probe::Extension*>(hosted->get_extension(hosted, probe::kExtensionId));
-	REQUIRE(probeExt != nullptr);
-	REQUIRE(probeExt->takeKeyboard != nullptr);
-	const auto focus = [&] {
+	::Window focus() const {
 		::Window at = 0;
 		int revert = 0;
 		XGetInputFocus(display, &at, &revert);
 		return at;
-	};
-	const ::Window pluginWindow = static_cast<::Window>(probeExt->guiWindow(hosted));
-	REQUIRE(pluginWindow != 0);
-	// THE DAW HOLDS THE KEYBOARD, the pointer is away from the plugin; a beat lets the window see who has it.
-	XSetInputFocus(display, parent, RevertToParent, CurrentTime);
-	XWarpPointer(display, 0, DefaultRootWindow(display), 0, 0, 0, 0, 3, 3);
-	XSync(display, False);
-	for (int i = 0; i < 3; ++i) {
-		beat();
 	}
-	REQUIRE(focus() == parent);
-	// THE POINTER IS ON THE PLUGIN'S WINDOW and the plugin takes the keyboard (a click, in a JUCE editor).
-	::Window root = 0, child = 0;
-	int rx = 0, ry = 0;
-	XTranslateCoordinates(display, pluginWindow, DefaultRootWindow(display), 20, 20, &rx, &ry, &child);
-	XWarpPointer(display, 0, DefaultRootWindow(display), 0, 0, 0, 0, rx, ry);
-	XSync(display, False);
-	REQUIRE(probeExt->takeKeyboard(hosted));
-	for (int i = 0; i < 4; ++i) {
-		beat();
+	void pointerTo(int x, int y) {
+		XWarpPointer(display, 0, DefaultRootWindow(display), 0, 0, 0, 0, x, y);
+		XSync(display, False);
 	}
-	CHECK(focus() == pluginWindow); // the pointer is on it: the plugin keeps the keyboard (a text field being typed in)
-	// THE POINTER LEAVES: the keys are the DAW's again.
-	XWarpPointer(display, 0, DefaultRootWindow(display), 0, 0, 0, 0, 3, 3);
-	XSync(display, False);
-	for (int i = 0; i < 6; ++i) {
-		beat();
+	/// THE DAW HOLDS THE KEYBOARD, the pointer is away from the plugin; a few beats let the window see who has it.
+	void giveToDaw() {
+		XSetInputFocus(display, parent, RevertToParent, CurrentTime);
+		pointerTo(3, 3);
+		beats(3);
+		REQUIRE(focus() == parent);
 	}
-	CHECK(focus() == parent);
-	(void)root;
-	card->pressOpenForTest(); // closed again
-	for (int i = 0; i < 3; ++i) {
-		beat();
+	/// The pointer on the plugin's window (at its (20, 20)), as a hand over it.
+	void pointerOnPlugin(int dx = 0, int dy = 0) {
+		::Window child = 0;
+		int rx = 0, ry = 0;
+		XTranslateCoordinates(display, pluginWindow, DefaultRootWindow(display), 20 + dx, 20 + dy, &rx, &ry, &child);
+		pointerTo(rx, ry);
 	}
-	ui::releaseRetiredPluginWindows();
-	gui->destroy(plugin);
-	XDestroyWindow(display, parent);
-	XCloseDisplay(display);
-	plugin->stop_processing(plugin);
-	plugin->deactivate(plugin);
-	plugin->destroy(plugin);
-	unsetenv(pl::kPathVariable);
-	feathers::hosting::setHostingEnabled(false);
+};
+} // namespace
+
+TEST_CASE("standalone Chain plugin: the keyboard a hosted plugin's window took goes back to the DAW's window when the pointer leaves it") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	KeyRig r;
+	r.pointerOnPlugin();
+	REQUIRE(r.probeExt->takeKeyboard(r.hosted)); // the plugin takes the keyboard (a click, in a JUCE editor)
+	r.beats(4);
+	CHECK(r.focus() == r.pluginWindow); // the pointer is on it: the plugin keeps the keyboard (a text field being typed in)
+	r.pointerTo(3, 3); // THE POINTER LEAVES: the keys are the DAW's again
+	r.beats(6);
+	CHECK(r.focus() == r.parent);
 }
+
+#if defined(FEATHERS_HAVE_XTEST)
+#include <X11/extensions/XTest.h>
+#include <X11/keysym.h>
+namespace {
+/// A HAND ON THE PLUGIN'S WINDOW AT THE SERVER (XTest, so the pointer's button state is the server's own): the press, with the plugin taking the keyboard as a JUCE editor does on its mouse down.
+void pressOnPlugin(KeyRig& r) {
+	r.pointerOnPlugin();
+	r.beats(2);
+	XTestFakeButtonEvent(r.display, 1, True, CurrentTime);
+	XSync(r.display, False);
+	REQUIRE(r.probeExt->takeKeyboard(r.hosted));
+	r.beats(3);
+}
+void releaseOnPlugin(KeyRig& r) {
+	XTestFakeButtonEvent(r.display, 1, False, CurrentTime);
+	XSync(r.display, False);
+	r.beats(5);
+}
+uint32_t keysSeen(const KeyRig& r) {
+	feathers::test::probe::Report rep {};
+	r.probeExt->report(r.hosted, &rep);
+	return rep.guiKeys;
+}
+} // namespace
+
+// A DRAG ON A KNOB (the common case that lost the transport): the plugin took the keyboard on the press, the pointer moved under the button, and at the release the DAW has the keyboard again, with the pointer still on the plugin.
+TEST_CASE("standalone Chain plugin: a drag in a hosted plugin's window hands the keyboard back to the DAW at the release, with the pointer still on the plugin") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	KeyRig r;
+	pressOnPlugin(r);
+	CHECK(r.focus() == r.pluginWindow); // a button is down: the plugin has it for the whole gesture
+	::Window child = 0;
+	int rx = 0, ry = 0;
+	XTranslateCoordinates(r.display, r.pluginWindow, DefaultRootWindow(r.display), 20, 20, &rx, &ry, &child);
+	for (int step = 1; step <= 4; ++step) {
+		XTestFakeMotionEvent(r.display, -1, rx, ry - 8 * step, CurrentTime); // up the knob
+		XSync(r.display, False);
+		r.beats(2);
+	}
+	CHECK(r.focus() == r.pluginWindow);
+	releaseOnPlugin(r);
+	CHECK(r.focus() == r.parent); // the transport keys are the DAW's again
+	// AND THE NOTE KEYS: a key pressed now reaches the DAW's window, not the plugin's.
+	const KeyCode a = XKeysymToKeycode(r.display, XK_a);
+	XTestFakeKeyEvent(r.display, a, True, CurrentTime);
+	XTestFakeKeyEvent(r.display, a, False, CurrentTime);
+	XSync(r.display, False);
+	r.beats(3);
+	CHECK(keysSeen(r) == 0u);
+}
+
+// A STATIONARY CLICK (a text field being clicked into): the plugin keeps the keyboard until the pointer leaves, and what is typed reaches it.
+TEST_CASE("standalone Chain plugin: a stationary click in a hosted plugin's window keeps the keyboard with the plugin, which receives what is typed, until the pointer leaves") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	KeyRig r;
+	pressOnPlugin(r);
+	releaseOnPlugin(r);
+	CHECK(r.focus() == r.pluginWindow);
+	const KeyCode a = XKeysymToKeycode(r.display, XK_a);
+	const KeyCode space = XKeysymToKeycode(r.display, XK_space);
+	for (const KeyCode code : { a, space }) {
+		XTestFakeKeyEvent(r.display, code, True, CurrentTime);
+		XTestFakeKeyEvent(r.display, code, False, CurrentTime);
+	}
+	XSync(r.display, False);
+	r.beats(4);
+	CHECK(keysSeen(r) == 2u); // typed into the plugin's own window, both of them
+	r.pointerTo(3, 3);
+	r.beats(6);
+	CHECK(r.focus() == r.parent); // and the pointer leaving still hands it back
+}
+#endif // FEATHERS_HAVE_XTEST
 #endif // __linux__
 
 namespace {

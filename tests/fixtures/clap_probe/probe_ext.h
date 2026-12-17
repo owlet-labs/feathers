@@ -196,6 +196,8 @@ struct Report {
 	uint32_t guiHeight = 0;
 	double guiScale = 0.0;
 	uint32_t guiClicks = 0;
+	/// KEY PRESSES THE EDITOR WINDOW RECEIVED (it takes keys only while it holds the X focus, as a text field being typed in does).
+	uint32_t guiKeys = 0;
 	/// `param_mod` EVENTS HANDED TO THE PLUGIN (also in `events`, with `type` CLAP_EVENT_PARAM_MOD and the amount as `value`), and the offset it now holds on each parameter.
 	uint32_t modEvents = 0;
 	double gainMod = 0.0;

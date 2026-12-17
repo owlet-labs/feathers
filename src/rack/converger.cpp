@@ -314,6 +314,23 @@ device::LeafServices Converger::servicesFor(LeafContext* ctx) {
 		const device::OuterGate g = c->conv->makeGate_(c->conv->gateHost_, id);
 		return g.outputRouted != nullptr && g.outputRouted(g.reachHost, id, output);
 	};
+	// MODULATION ASSIGNING, from the gate this host makes for the id: this host's bridge answers, from its own arm at the top or its host's, one host in, below.
+	s.assignState = [](void* host, DeviceInstanceId id, device::AssignState* out) -> bool {
+		auto* c = static_cast<LeafContext*>(host);
+		if (c->conv->makeGate_ == nullptr) {
+			return false;
+		}
+		const device::OuterGate g = c->conv->makeGate_(c->conv->gateHost_, id);
+		return g.assignState != nullptr && g.assignState(g.assignHost, id, out);
+	};
+	s.assignRoute = [](void* host, DeviceInstanceId id, uint64_t source, size_t control, float depth) -> bool {
+		auto* c = static_cast<LeafContext*>(host);
+		if (c->conv->makeGate_ == nullptr) {
+			return false;
+		}
+		const device::OuterGate g = c->conv->makeGate_(c->conv->gateHost_, id);
+		return g.assignRoute != nullptr && g.assignRoute(g.assignHost, id, source, control, depth);
+	};
 	s.setOutputCaptions = [](void* host, DeviceInstanceId id, std::span<const device::OutputCaption> captions) {
 		auto* c = static_cast<LeafContext*>(host);
 		if (c->conv->makeGate_ == nullptr) {

@@ -135,11 +135,14 @@ public:
 	/// `root` must be the top of its follow-tree: it is the root's observer that every state's arm tells.
 	void attach(ModState& root, EscapeStack& stack);
 	void detach();
+	/// TOLD WHEN AN ESC DISARMED THE TREE (and only then: a disarm by any other road says nothing), after the disarm.
+	void setOnEscape(std::function<void()> onEscape) { onEscape_ = std::move(onEscape); }
 
 private:
 	ModState* mod_ = nullptr;
 	EscapeStack* stack_ = nullptr;
 	EscapeTicket ticket_;
+	std::function<void()> onEscape_;
 };
 
 } // namespace feathers::ui

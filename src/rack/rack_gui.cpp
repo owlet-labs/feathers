@@ -207,6 +207,8 @@ bool RackGui::create(const char* api, bool isFloating) noexcept {
 	}
 	// ASSIGN MODE ON THE EDITOR'S ESC STACK (backlog NN) — the rack's whole follow-tree, nested chains included.
 	armEscape_.attach(mod_, editor_->escapeStack());
+	assignReport_.attach(bridge_, mod_, history_);
+	armEscape_.setOnEscape([this] { assignReport_.cancelled(); });
 	// WITH A PLUGIN'S WINDOW OPEN, ESC OUTSIDE A MODE IS THE HOST'S: it must not close the panel the plugin's device sits in under a hand working in it.
 	editor_->escapeStack().setLeaveStanding([this] { return !ui::pluginWindowIds(window_.app()).empty(); });
 	// THE CANVAS OPENING OR CLOSING IS THE ONE MOMENT THIS EDITOR'S PREFERRED SIZE CHANGES — so it
@@ -560,6 +562,7 @@ void RackGui::tick() {
 	// window, a menu), and it is one shared helper (`ui::pollAltPause`) with the synth's tick. Before the early-outs:
 	// the Rack and Drum windows have no editor and still glow.
 	altPauseFrames_ = ui::pollAltPause(mod_, window_.app(), modifierProbe_);
+	(void)assignReport_.sync();
 #endif
 	// **THE MESSAGE THREAD'S SERVICE, ON THE BEAT** (backlog CF): the drain parks what it removes and
 	// never frees; this is where the parked devices are destroyed, and where a lane the engine could not

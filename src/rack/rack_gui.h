@@ -30,6 +30,7 @@
 #include "plugin/ui/libra_door.h"
 #include "plugin/ui/escape_grab.h"
 #include "plugin/ui/notify_tray.h"
+#include "plugin/ui/assign_report.h"
 #include "plugin/ui/escape_stack.h"
 #include "plugin/ui/mod_state.h"
 #include "plugin/ui/plugin_window.h"
@@ -239,6 +240,8 @@ private:
 	/// ASSIGN MODE ON THE EDITOR'S ESC STACK (backlog NN). After `editor_`, whose layers hold the stack, so it
 	/// comes off first.
 	ui::ArmEscape armEscape_;
+	/// WHERE ASSIGNING STANDS, TOLD TO THE BRIDGE for a hosted device that asks, and the history its route is recorded in.
+	ui::AssignReport<RackBridge> assignReport_;
 	/// THE SETTINGS SCREEN'S ENTRY on the same stack, while it shows.
 	ui::EscapeTicket settingsEscape_;
 	ui::PluginWindow window_ { *this };

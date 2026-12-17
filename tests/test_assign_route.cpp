@@ -1,0 +1,599 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the
+ * terms of the GNU General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with this program.
+ * If not, see <https://www.gnu.org/licenses/>.
+ *
+ * --- Additional terms under GNU GPL version 3 section 7 ---
+ * This file requires preservation of the above copyright notice and author attribution
+ * in all copies or substantial portions of this file.
+ */
+
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "doctest.h"
+
+#include "backplane/assign_board.h"
+#include "clap_probe/probe_ext.h"
+#include "fx/comp/comp_types.h"
+#include "fx/plugin/plugin_types.h"
+#include "hosting/clap_guest.h"
+#include "hosting/hosting_prefs.h"
+#include "mod/lfo/lfo_types.h"
+#include "plugin/device_registry.h"
+#include "plugin/gui_bridge.h"
+#include "plugin/params.h"
+#include "plugin/synth.h"
+#include "plugin/ui/assign_report.h"
+#include "plugin/ui/escape_stack.h"
+#include "rack/inner_chain.h"
+#include "rack/rack_axes.h"
+#include "rack/rack_bridge.h"
+#include "rack/rack_engine.h"
+
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <new>
+#include <vector>
+#include <limits>
+#include <optional>
+
+// THE HOST HALF OF WIGGLE-TO-ASSIGN: `LeafServices::assignState` and `assignRoute`, through the gate each host hands a leaf, on BOTH hosts
+// (Feathers' bridge and the rack's). A device that wants a route from the armed source to a control it watched move asks the host to make it,
+// as its own undo step, on the beat after assigning ended; these cases hold the host's side of that: the stored amount by value, the history
+// by its length and by walking it, the refusals by what they leave behind, and the state a device reads by the editor's own arm and Escape.
+
+using namespace feathers;
+
+namespace {
+
+constexpr float kRange = 0.001f;
+
+/// ONE HOST UNDER TEST: an LFO and, after it, a device with a modulatable control, a mod state and history standing as an editor's do, and the
+/// leaf gate the host hands the target. Each host fills in what it spells differently.
+template <typename Bridge>
+struct Rig {
+	DeviceInstanceId lfo = kNoInstance;
+	DeviceInstanceId target = kNoInstance;
+	size_t control = 0;
+	ui::ModState mod;
+	ui::EditHistory history;
+	ui::AssignReport<Bridge> report;
+
+	[[nodiscard]] backplane::Source source() const { return backplane::Source::output(lfo, 0); }
+	[[nodiscard]] backplane::Destination destination() const { return backplane::Destination::control(target, control); }
+	[[nodiscard]] uint64_t token() const { return backplane::assignToken(source()); }
+	virtual ~Rig() = default;
+	virtual Bridge& host() = 0;
+	virtual device::OuterGate gate() = 0;
+
+	bool assign(uint64_t source, size_t atControl, float depth) {
+		const device::OuterGate g = gate();
+		return g.assignRoute != nullptr && g.assignRoute(g.assignHost, target, source, atControl, depth);
+	}
+	bool assign(float depth) { return assign(token(), control, depth); }
+	[[nodiscard]] float amount() { return host().routeAmount(source(), destination()); }
+	[[nodiscard]] size_t routes() {
+		size_t n = 0;
+		host().forEachRoute([&](const backplane::Route& r) { n += (r.amount != 0.0f && r.source == source()) ? 1u : 0u; }); // the LFO's own (the lane holds others)
+		return n;
+	}
+	bool state(device::AssignState* out) {
+		const device::OuterGate g = gate();
+		return g.assignState != nullptr && g.assignState(g.assignHost, target, out);
+	}
+	device::AssignState read() {
+		device::AssignState s;
+		REQUIRE(state(&s));
+		return s;
+	}
+	void attach() { report.attach(host(), mod, history); }
+};
+
+size_t firstModulatable(const device::Descriptor* d) {
+	REQUIRE(d != nullptr);
+	for (size_t i = 0; i < d->params.size(); ++i) {
+		if (d->params[i].modulatable) {
+			return i;
+		}
+	}
+	FAIL("no modulatable control");
+	return 0;
+}
+
+struct FeathersRig final : Rig<ParamBridge> {
+	ParamSet params;
+	Synth synth { params };
+	ParamBridge bridge;
+	FeathersRig() {
+		synth.activate(48000.0, 4096);
+		const size_t a = bridge.addFxDevice(mod::lfo::kTraits.tag);
+		REQUIRE(a != kNoPosition);
+		lfo = bridge.fxDeviceAt(a);
+		const size_t b = bridge.addFxDevice(fx::comp::kTraits.tag);
+		REQUIRE(b != kNoPosition);
+		target = bridge.fxDeviceAt(b);
+		control = firstModulatable(bridge.descriptorOf(target));
+		attach();
+	}
+	~FeathersRig() override { report.detach(); }
+	ParamBridge& host() override { return bridge; }
+	device::OuterGate gate() override { return ParamBridge::outerGateOver(&bridge, target); }
+};
+
+struct RackRig final : Rig<rack::RackBridge> {
+	rack::RackEngine engine { rack::kRackAxes, hostCatalogue() };
+	rack::RackBridge bridge { engine };
+	RackRig() {
+		engine.prepare(48000.0, 4096);
+		bridge.prepare(48000.0, 4096);
+		lfo = bridge.addDevice(mod::lfo::kTraits.tag);
+		target = bridge.addDevice(fx::comp::kTraits.tag);
+		REQUIRE(lfo != kNoInstance);
+		REQUIRE(target != kNoInstance);
+		control = firstModulatable(bridge.descriptorOf(target));
+		attach();
+	}
+	~RackRig() override { report.detach(); }
+	rack::RackBridge& host() override { return bridge; }
+	device::OuterGate gate() override { return bridge.outerGateFor(target); }
+};
+
+template <typename R>
+void newRouteScenario() {
+	R rig;
+	REQUIRE(rig.routes() == 0);
+	REQUIRE(rig.assign(-0.375f));
+	CHECK(rig.amount() == doctest::Approx(-0.375f).epsilon(kRange)); // the stored amount, negative
+	CHECK(rig.routes() == 1);
+	CHECK(rig.history.length() == 1);
+	rig.history.undo();
+	CHECK(rig.amount() == 0.0f); // one undo removes it
+	CHECK(rig.routes() == 0);
+	rig.history.redo();
+	CHECK(rig.amount() == doctest::Approx(-0.375f).epsilon(kRange)); // redo restores it
+	CHECK(rig.routes() == 1);
+	// A POSITIVE DEPTH TOO, on a fresh pair: the sign is the device's, not the host's.
+	rig.history.undo();
+	REQUIRE(rig.assign(0.625f));
+	CHECK(rig.amount() == doctest::Approx(0.625f).epsilon(kRange));
+}
+
+template <typename R>
+void replaceScenario() {
+	R rig;
+	REQUIRE(rig.assign(0.25f));
+	REQUIRE(rig.history.length() == 1);
+	REQUIRE(rig.assign(-0.75f));
+	CHECK(rig.amount() == doctest::Approx(-0.75f).epsilon(kRange));
+	CHECK(rig.routes() == 1); // still one route
+	CHECK(rig.history.length() == 2);
+	rig.history.undo();
+	CHECK(rig.amount() == doctest::Approx(0.25f).epsilon(kRange)); // the previous amount, and the route is still there
+	CHECK(rig.routes() == 1);
+	rig.history.redo();
+	CHECK(rig.amount() == doctest::Approx(-0.75f).epsilon(kRange));
+	CHECK(rig.routes() == 1);
+	// THE AMOUNT ALREADY HELD IS NO EDIT.
+	const size_t steps = rig.history.length();
+	CHECK(rig.assign(-0.75f));
+	CHECK(rig.history.length() == steps);
+}
+
+template <typename R>
+void refusalScenario() {
+	R rig;
+	REQUIRE(rig.assign(0.5f)); // a route that stands, so "unchanged" is something
+	const size_t steps = rig.history.length();
+	const float held = rig.amount();
+	const auto unchanged = [&] {
+		CHECK(rig.routes() == 1);
+		CHECK(rig.amount() == held);
+		CHECK(rig.history.length() == steps);
+	};
+	SUBCASE("no source") {
+		CHECK_FALSE(rig.assign(0, rig.control, 0.3f));
+		unchanged();
+	}
+	SUBCASE("a source the host does not hold") {
+		CHECK_FALSE(rig.assign(backplane::assignToken(backplane::Source::output(rig.lfo + 100, 0)), rig.control, 0.3f));
+		unchanged();
+	}
+	SUBCASE("a control that is not the device's") {
+		CHECK_FALSE(rig.assign(rig.token(), 100000, 0.3f));
+		unchanged();
+	}
+	SUBCASE("a route that is not allowed: the target's own output cannot be read upstream of it") {
+		// the comp reads nothing it makes: a source from a device DOWNSTREAM of the destination is refused by the rule
+		CHECK_FALSE(rig.assign(backplane::assignToken(backplane::Source::output(rig.target, 0)), rig.control, 0.3f));
+		unchanged();
+	}
+	SUBCASE("a depth that is not finite") {
+		CHECK_FALSE(rig.assign(std::numeric_limits<float>::quiet_NaN()));
+		CHECK_FALSE(rig.assign(std::numeric_limits<float>::infinity()));
+		unchanged();
+	}
+	SUBCASE("a depth of zero makes no route") {
+		CHECK_FALSE(rig.assign(0.0f));
+		unchanged();
+	}
+}
+
+template <typename R>
+void afterAssignScenario() {
+	R rig;
+	rig.mod.focus(rig.source());
+	(void)rig.mod.arm(true);
+	REQUIRE(rig.report.sync());
+	REQUIRE(rig.read().source == rig.token());
+	// ASSIGNING ENDS (the hand disarms), and the device's request comes on the next beat.
+	(void)rig.mod.arm(false);
+	REQUIRE(rig.report.sync());
+	CHECK(rig.read().source == 0);
+	CHECK(rig.assign(0.4f));
+	CHECK(rig.amount() == doctest::Approx(0.4f).epsilon(kRange));
+	CHECK(rig.history.length() == 1);
+}
+
+template <typename R>
+void stateScenario() {
+	R rig;
+	device::AssignState s = rig.read();
+	CHECK(s.source == 0);
+	CHECK(s.cancels == 0);
+	CHECK(s.paused == 0);
+
+	rig.mod.focus(rig.source());
+	(void)rig.mod.arm(true);
+	(void)rig.report.sync();
+	s = rig.read();
+	CHECK(s.source == backplane::assignToken(rig.source())); // the packed token of the armed source
+	CHECK(s.source != 0);
+	CHECK(s.cancels == 0);
+
+	// SWITCHING THE ARMED SOURCE CHANGES THE TOKEN AND MOVES NO CANCEL.
+	const backplane::Source other = backplane::Source::output(rig.target, 0);
+	rig.mod.focus(other);
+	(void)rig.report.sync();
+	const device::AssignState moved = rig.read();
+	CHECK(moved.source == backplane::assignToken(other));
+	CHECK(moved.source != s.source);
+	CHECK(moved.cancels == 0);
+	rig.mod.focus(rig.source());
+	(void)rig.report.sync();
+
+	// A HELD ALT PAUSES: paused reads 1 only while it is held, and the source stays.
+	(void)rig.mod.setBypass(true);
+	(void)rig.report.sync();
+	s = rig.read();
+	CHECK(s.paused == 1);
+	CHECK(s.source == rig.token());
+	(void)rig.mod.setBypass(false);
+	(void)rig.report.sync();
+	CHECK(rig.read().paused == 0);
+
+	// ESCAPE, THROUGH THE EDITOR'S OWN ESC STACK: the cancels count moves by one and the source goes.
+	ui::EscapeStack stack;
+	ui::ArmEscape armEscape;
+	armEscape.attach(rig.mod, stack);
+	armEscape.setOnEscape([&] { rig.report.cancelled(); });
+	(void)rig.mod.arm(true); // re-arm so the entry is on the stack
+	(void)rig.report.sync();
+	REQUIRE(rig.read().source == rig.token());
+	const uint32_t before = rig.read().cancels;
+	REQUIRE(stack.closeTop());
+	s = rig.read();
+	CHECK(s.cancels == before + 1);
+	CHECK(s.source == 0);
+	// A DISARM BY ANY OTHER ROAD IS NOT A CANCEL.
+	(void)rig.mod.arm(true);
+	(void)rig.report.sync();
+	(void)rig.mod.arm(false);
+	(void)rig.report.sync();
+	CHECK(rig.read().cancels == before + 1);
+	armEscape.detach();
+
+	// THE CALLER'S SIZE IS HONOURED: a table built before `paused` existed is not written past.
+	device::AssignState big;
+	big.size = static_cast<uint32_t>(offsetof(device::AssignState, paused));
+	big.paused = 77;
+	REQUIRE(rig.state(&big));
+	CHECK(big.paused == 77);
+	CHECK(big.size == static_cast<uint32_t>(offsetof(device::AssignState, paused)));
+}
+
+//------------------------------------------------------------------------------------------------//
+// A LEAF THAT KEEPS THE TABLE IT WAS HANDED — the services a device really reads, as the converger made them.   //
+//------------------------------------------------------------------------------------------------//
+
+struct Leaf {
+	int unused = 0;
+};
+device::LeafServices gHanded {}; // the last non-empty table a probe was handed
+
+constexpr device::AudioOps kLeafOps {
+	.stateBytes = sizeof(Leaf),
+	.stateAlign = alignof(Leaf),
+	.construct = [](void* s) { new (s) Leaf {}; },
+	.destruct = [](void* s) { static_cast<Leaf*>(s)->~Leaf(); },
+	.prepare = [](void*, double, int) {},
+	.reset = [](void*) {},
+	.setSlot = nullptr,
+	.setFields = [](void*, const float*, size_t) {},
+	.processStereo = [](void*, float*, float*, int) {},
+	.setHost = [](void*, const device::LeafServices& services) {
+		if (services.host != nullptr) {
+			gHanded = device::LeafServices::taken(services);
+		}
+	},
+};
+constexpr std::array<device::ParamDesc, 1> kLeafParams { {
+	{ "amt", "Amount", 0.0, 1.0, 0.5, false, device::Unit::Number, {}, /*modulatable=*/true },
+} };
+const device::Descriptor kLeafDesc {
+	.traits = { .tag = "asgL", .name = "Assign Leaf", .hasCard = false, .hasExpanded = false, .perVoiceControl = -1 },
+	.params = kLeafParams,
+	.outputs = {},
+	.audio = &kLeafOps,
+};
+
+/// THE LEAF SEATED IN THE CATALOGUE FOR ONE CASE.
+struct SeatedLeaf {
+	SeatedLeaf() {
+		gHanded = {};
+		seatedDeviceForTest() = &kLeafDesc;
+	}
+	~SeatedLeaf() { seatedDeviceForTest() = nullptr; }
+};
+
+/// A LEAF `depth` CHAINS DOWN FROM `rig`'S HOST, handed its services by the converger of the chain it stands in, and the chains between: each holds a device (the "container" the next
+/// one's gate is made for) and is given the gate its host makes for it.
+template <typename R>
+struct Nest {
+	R rig;
+	SeatedLeaf seated;
+	std::vector<std::unique_ptr<rack::InnerChain>> chains;
+	rack::RackBridge* inner = nullptr;
+	DeviceInstanceId leaf = kNoInstance;
+	device::LeafServices table {};
+
+	explicit Nest(int depth) {
+		device::OuterGate gate = rig.gate();
+		for (int d = 0; d < depth; ++d) {
+			auto chain = std::make_unique<rack::InnerChain>(rack::kRackAxes);
+			chain->setOuterGate(gate);
+			chain->prepare(48000.0, 4096);
+			chain->adopt(hostCatalogue());
+			REQUIRE(chain->bridge() != nullptr);
+			const DeviceInstanceId anchor = chain->bridge()->addDevice(fx::comp::kTraits.tag);
+			REQUIRE(anchor != kNoInstance);
+			gate = chain->bridge()->outerGateFor(anchor);
+			chains.push_back(std::move(chain));
+		}
+		if (depth > 0) {
+			inner = chains.back()->bridge();
+			leaf = inner->addDevice(kLeafDesc.traits.tag);
+			REQUIRE(leaf != kNoInstance);
+			inner->drain();
+			inner->drain();
+		}
+		table = gHanded;
+	}
+	~Nest() {
+		chains.clear();
+		rig.report.detach();
+	}
+	/// THE ARMED SOURCE AS A LEAF `depth` CHAINS IN SPELLS IT.
+	[[nodiscard]] backplane::Source spelled(int depth) const {
+		backplane::Source s = rig.source();
+		for (int d = 0; d < depth; ++d) {
+			s = s.asOuter();
+		}
+		return s;
+	}
+};
+
+template <typename R>
+void nestedScenario(int depth) {
+	Nest<R> nest(depth);
+	R& rig = nest.rig;
+	REQUIRE(nest.table.host != nullptr); // the converger handed the leaf its table
+	const device::LeafServices& t = nest.table;
+	REQUIRE(t.offers(&device::LeafServices::assignState));
+	REQUIRE(t.offers(&device::LeafServices::assignRoute));
+	const DeviceInstanceId leaf = nest.leaf;
+	const backplane::Source key = nest.spelled(depth);
+	const backplane::Destination dst = backplane::Destination::control(leaf, 0);
+
+	// NOTHING ARMED: the leaf is told so, truthfully.
+	device::AssignState st;
+	REQUIRE(t.assignState(t.host, t.self, &st));
+	CHECK(st.source == 0);
+
+	rig.mod.focus(rig.source());
+	(void)rig.mod.arm(true);
+	REQUIRE(rig.report.sync());
+	st = device::AssignState {};
+	REQUIRE(t.assignState(t.host, t.self, &st));
+	CHECK(st.source == backplane::assignToken(key)); // the outermost arm, spelled as this level spells an outer source
+	CHECK(st.source != 0);
+
+	// ASSIGN ENDS; THE ROUTE COMES ON THE NEXT BEAT, into the leaf's own host, where every route from an outer source lives.
+	(void)rig.mod.arm(false);
+	(void)rig.report.sync();
+	REQUIRE(t.assignRoute(t.host, t.self, backplane::assignToken(key), 0, -0.5f));
+	rack::RackBridge& host = *nest.inner;
+	CHECK(host.routeAmount(key, dst) == doctest::Approx(-0.5f).epsilon(kRange));
+	CHECK(rig.history.length() == 1); // in the OUTERMOST editor's one history
+	rig.history.undo();
+	CHECK(host.routeAmount(key, dst) == 0.0f);
+	rig.history.redo();
+	CHECK(host.routeAmount(key, dst) == doctest::Approx(-0.5f).epsilon(kRange));
+	// REPLACE: undo puts the amount back, not nothing.
+	REQUIRE(t.assignRoute(t.host, t.self, backplane::assignToken(key), 0, 0.75f));
+	CHECK(host.routeAmount(key, dst) == doctest::Approx(0.75f).epsilon(kRange));
+	rig.history.undo();
+	CHECK(host.routeAmount(key, dst) == doctest::Approx(-0.5f).epsilon(kRange));
+	// A REFUSAL AT DEPTH: a control the leaf does not have.
+	const size_t steps = rig.history.length();
+	CHECK_FALSE(t.assignRoute(t.host, t.self, backplane::assignToken(key), 77, 0.3f));
+	CHECK(rig.history.length() == steps);
+	// AN ESCAPE AT THE OUTERMOST EDITOR REACHES THE LEAF.
+	rig.report.cancelled();
+	REQUIRE(t.assignState(t.host, t.self, &st));
+	CHECK(st.cancels == 1);
+	// THE STEP DOES NOT OUTLIVE ITS HOST: an undo after the chain is gone does nothing and does not crash.
+	nest.chains.clear();
+	rig.history.undo();
+	rig.history.redo();
+}
+
+} // namespace
+
+TEST_CASE("assignRoute makes a route at the signed depth; one undo removes it and redo restores it (Feathers bridge)") { newRouteScenario<FeathersRig>(); }
+TEST_CASE("assignRoute makes a route at the signed depth; one undo removes it and redo restores it (rack bridge)") { newRouteScenario<RackRig>(); }
+
+TEST_CASE("assignRoute on an existing route replaces its amount; undo restores the previous amount, redo the new one (Feathers bridge)") { replaceScenario<FeathersRig>(); }
+TEST_CASE("assignRoute on an existing route replaces its amount; undo restores the previous amount, redo the new one (rack bridge)") { replaceScenario<RackRig>(); }
+
+TEST_CASE("every assignRoute refusal returns false and changes no route and no undo step (Feathers bridge)") { refusalScenario<FeathersRig>(); }
+TEST_CASE("every assignRoute refusal returns false and changes no route and no undo step (rack bridge)") { refusalScenario<RackRig>(); }
+
+TEST_CASE("assignRoute still works on the beat after assigning ended (Feathers bridge)") { afterAssignScenario<FeathersRig>(); }
+TEST_CASE("assignRoute still works on the beat after assigning ended (rack bridge)") { afterAssignScenario<RackRig>(); }
+
+TEST_CASE("assignState reads the armed source's token, counts Escape cancels, and shows Alt's pause only while held (Feathers bridge)") { stateScenario<FeathersRig>(); }
+TEST_CASE("assignState reads the armed source's token, counts Escape cancels, and shows Alt's pause only while held (rack bridge)") { stateScenario<RackRig>(); }
+
+TEST_CASE("a leaf at depth 0 reads and assigns through the services table the converger handed it (rack bridge)") {
+	SeatedLeaf seated;
+	RackRig rig;
+	const DeviceInstanceId leaf = rig.bridge.addDevice(kLeafDesc.traits.tag);
+	REQUIRE(leaf != kNoInstance);
+	rig.bridge.drain();
+	rig.bridge.drain();
+	const device::LeafServices t = gHanded;
+	REQUIRE(t.host != nullptr);
+	rig.mod.focus(rig.source());
+	(void)rig.mod.arm(true);
+	REQUIRE(rig.report.sync());
+	device::AssignState st;
+	REQUIRE(t.offers(&device::LeafServices::assignState));
+	REQUIRE(t.assignState(t.host, t.self, &st));
+	CHECK(st.source == rig.token());
+	REQUIRE(t.assignRoute(t.host, t.self, st.source, 0, 0.25f));
+	CHECK(rig.amount() == 0.0f); // (the comp's control; the route is onto the leaf)
+	CHECK(rig.bridge.routeAmount(rig.source(), backplane::Destination::control(leaf, 0)) == doctest::Approx(0.25f).epsilon(kRange));
+	CHECK(rig.history.length() == 1);
+	rig.history.undo();
+	CHECK(rig.bridge.routeAmount(rig.source(), backplane::Destination::control(leaf, 0)) == 0.0f);
+}
+
+TEST_CASE("a leaf one chain down reads the outermost arm and its route lives in its own host, one undo step in the editor's history (rack bridge host)") { nestedScenario<RackRig>(1); }
+TEST_CASE("a leaf two chains down reads the outermost arm and its route lives in its own host, one undo step in the editor's history (rack bridge host)") { nestedScenario<RackRig>(2); }
+TEST_CASE("a leaf one chain down reads the outermost arm and its route lives in its own host, one undo step in the editor's history (Feathers bridge host)") { nestedScenario<FeathersRig>(1); }
+TEST_CASE("a leaf two chains down reads the outermost arm and its route lives in its own host, one undo step in the editor's history (Feathers bridge host)") { nestedScenario<FeathersRig>(2); }
+
+TEST_CASE("a chain whose host cannot say assigning tells its leaves false") {
+	rack::RackEngine engine { rack::kRackAxes, hostCatalogue() };
+	rack::RackBridge top { engine };
+	device::OuterGate gate = top.outerGateFor(top.addDevice(fx::comp::kTraits.tag));
+	gate.assignState = nullptr; // a host with no word on it
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.setOuterGate(gate);
+	chain.prepare(48000.0, 4096);
+	chain.adopt(hostCatalogue());
+	device::AssignState st;
+	CHECK_FALSE(chain.bridge()->assignState(&st));
+}
+
+// THE DEVICE ON A REAL BRIDGE (not the stub host), one chain down, with the editor's own history: a hand moves the hosted plugin's knob while a source is armed, assigning ends, the route stands
+// in the leaf's own host as ONE undo step, the knob goes back without a step of its own, and one undo takes the route away (the knob where it began) and redo brings it back.
+TEST_CASE("the Plugin device on a real bridge one chain down: a wiggle makes one route and one undo step, the put-back adds none, undo and redo move only the route") {
+	hosting::setHostingEnabled(true); // the plugin is opened only where hosting is on
+	fx::plugin::setEnvOverrideAllowed(true); // and the probe is named by the environment
+#if defined(_WIN32)
+	_putenv_s(fx::plugin::kPathVariable, FEATHERS_CLAP_PROBE_PATH);
+#else
+	setenv(fx::plugin::kPathVariable, FEATHERS_CLAP_PROBE_PATH, 1);
+#endif
+	RackRig rig;
+	rack::InnerChain chain { rack::kRackAxes };
+	chain.setOuterGate(rig.gate());
+	chain.prepare(48000.0, 4096);
+	chain.adopt(hostCatalogue());
+	rack::RackBridge* inner = chain.bridge();
+	REQUIRE(inner != nullptr);
+	const DeviceInstanceId id = inner->addDevice(fx::plugin::kDescriptor.traits.tag);
+	REQUIRE(id != kNoInstance);
+	inner->drain();
+	chain.prepare(48000.0, 4096); // the plugin is opened when the device is prepared with the chain
+	const size_t lane = chain.engine().slotOf(id);
+	REQUIRE(lane != rack::RackEngine::kNoSlot);
+	void* storage = chain.engine().slotAtLane(lane).storage.get();
+	const auto beat = [&] {
+		std::array<float, 64> l {};
+		std::array<float, 64> r {};
+		chain.engine().processStereo(l.data(), r.data(), 64, backplane::unknownBlock());
+		inner->drain();
+		fx::plugin::kAudioOps.service(storage);
+	};
+	beat();
+	const auto* guest = dynamic_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(storage));
+	REQUIRE(guest != nullptr);
+	const clap_plugin* plugin = guest->raw();
+	const auto* ext = static_cast<const test::probe::Extension*>(plugin->get_extension(plugin, test::probe::kExtensionId));
+	REQUIRE(ext != nullptr);
+	REQUIRE(fx::plugin::paramValueOf(storage, test::probe::kGainParamId) == doctest::Approx(test::probe::kGainDefault));
+
+	// THE OUTERMOST EDITOR ARMS A SOURCE; the device reads it through the converger's table
+	rig.mod.focus(rig.source());
+	(void)rig.mod.arm(true);
+	REQUIRE(rig.report.sync());
+	beat();
+	// THE HAND, IN THE PLUGIN'S OWN WINDOW: the gain from 0.5 to 1.5
+	ext->emitGesture(plugin, test::probe::kGainParamId, true);
+	ext->emitValue(plugin, test::probe::kGainParamId, 1.5);
+	beat();
+	ext->emitGesture(plugin, test::probe::kGainParamId, false);
+	beat();
+	CHECK(rig.history.length() == 0); // the hand's own moves are no step of the editor's history
+	// ASSIGNING ENDS: the route comes on the next beat
+	(void)rig.mod.arm(false);
+	(void)rig.report.sync();
+	beat();
+	const int k = fx::plugin::controlOf(storage, test::probe::kGainParamId);
+	REQUIRE(k >= 0);
+	const backplane::Source key = rig.source().asOuter();
+	const backplane::Destination dst = backplane::Destination::control(id, fx::plugin::kFirstBank + static_cast<size_t>(k));
+	CHECK(inner->routeAmount(key, dst) == doctest::Approx(0.5f).epsilon(kRange)); // (1.5 - 0.5) of a range of 2
+	REQUIRE(rig.history.length() == 1);
+	// THE KNOB GOES BACK, and that is no step
+	beat();
+	beat();
+	CHECK(fx::plugin::paramValueOf(storage, test::probe::kGainParamId) == doctest::Approx(test::probe::kGainDefault).epsilon(1e-6));
+	CHECK(rig.history.length() == 1);
+	// ONE UNDO: the route goes, the knob stays where it began
+	rig.history.undo();
+	beat();
+	CHECK(inner->routeAmount(key, dst) == 0.0f);
+	CHECK(fx::plugin::paramValueOf(storage, test::probe::kGainParamId) == doctest::Approx(test::probe::kGainDefault).epsilon(1e-6));
+	rig.history.redo();
+	beat();
+	CHECK(inner->routeAmount(key, dst) == doctest::Approx(0.5f).epsilon(kRange));
+	CHECK(fx::plugin::paramValueOf(storage, test::probe::kGainParamId) == doctest::Approx(test::probe::kGainDefault).epsilon(1e-6));
+	rig.report.detach();
+}

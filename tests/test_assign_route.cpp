@@ -30,12 +30,15 @@
 #include "hosting/hosting_prefs.h"
 #include "mod/lfo/lfo_types.h"
 #include "plugin/device_registry.h"
+#include "plugin/editor_lanes.h"
 #include "plugin/gui_bridge.h"
 #include "plugin/params.h"
 #include "plugin/synth.h"
+#include "plugin/ui/alt_pause.h"
 #include "plugin/ui/assign_report.h"
 #include "plugin/ui/escape_stack.h"
 #include "rack/inner_chain.h"
+#include "rack/parallel_rack.h"
 #include "rack/rack_axes.h"
 #include "rack/rack_bridge.h"
 #include "rack/rack_engine.h"
@@ -129,7 +132,17 @@ struct FeathersRig final : Rig<ParamBridge> {
 		control = firstModulatable(bridge.descriptorOf(target));
 		attach();
 	}
-	~FeathersRig() override { report.detach(); }
+	~FeathersRig() override {
+		report.detach();
+		synth.unhookHostLinks(); // the lane lets go of the bridge before it goes
+	}
+	/// THE LANE'S OWN CONVERGER BUILDS WHAT THE RECORD HOLDS, as the plugin entry wires it: the gate maker over this bridge, then provision and publish.
+	void provision() {
+		synth.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge);
+		(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+		(void)publishEditorLanes(bridge, params, synth);
+		(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+	}
 	ParamBridge& host() override { return bridge; }
 	device::OuterGate gate() override { return ParamBridge::outerGateOver(&bridge, target); }
 };
@@ -461,6 +474,53 @@ void nestedScenario(int depth) {
 	rig.history.redo();
 }
 
+int gAltHeld = 0;
+int altProbe() { return gAltHeld; }
+
+/// THE CHECKS A LEAF'S OWN TABLE MUST PASS, whatever stands between it and the outermost host: the armed source read, the route made into `host` (the leaf's own),
+/// one step in the editor's history and its undo and redo, and the pause read as the editor's own Alt poll sets and clears it.
+template <typename R, typename Host>
+void realTableChecks(R& rig, const device::LeafServices& t, Host& host, backplane::Source key, DeviceInstanceId leaf) {
+	REQUIRE(t.host != nullptr);
+	REQUIRE(t.offers(&device::LeafServices::assignState));
+	REQUIRE(t.offers(&device::LeafServices::assignRoute));
+	const backplane::Destination dst = backplane::Destination::control(leaf, 0);
+	device::AssignState st;
+	REQUIRE(t.assignState(t.host, t.self, &st));
+	CHECK(st.source == 0);
+	rig.mod.focus(rig.source());
+	(void)rig.mod.arm(true);
+	REQUIRE(rig.report.sync());
+	st = device::AssignState {};
+	REQUIRE(t.assignState(t.host, t.self, &st));
+	CHECK(st.source == backplane::assignToken(key));
+	CHECK(st.paused == 0);
+	// THE ALT PAUSE, through the call the editor's tick makes.
+	gAltHeld = visage::kModifierAlt;
+	(void)ui::pollAltPause(rig.mod, nullptr, &altProbe);
+	REQUIRE(rig.report.sync());
+	REQUIRE(t.assignState(t.host, t.self, &st));
+	CHECK(st.paused == 1);
+	CHECK(st.source == backplane::assignToken(key));
+	gAltHeld = 0;
+	(void)ui::pollAltPause(rig.mod, nullptr, &altProbe);
+	REQUIRE(rig.report.sync());
+	REQUIRE(t.assignState(t.host, t.self, &st));
+	CHECK(st.paused == 0);
+	// ASSIGNING ENDS, and the route comes on the next beat.
+	(void)rig.mod.arm(false);
+	(void)rig.report.sync();
+	REQUIRE(t.assignState(t.host, t.self, &st));
+	CHECK(st.source == 0);
+	REQUIRE(t.assignRoute(t.host, t.self, backplane::assignToken(key), 0, -0.5f));
+	CHECK(host.routeAmount(key, dst) == doctest::Approx(-0.5f).epsilon(kRange));
+	CHECK(rig.history.length() == 1);
+	rig.history.undo();
+	CHECK(host.routeAmount(key, dst) == 0.0f);
+	rig.history.redo();
+	CHECK(host.routeAmount(key, dst) == doctest::Approx(-0.5f).epsilon(kRange));
+}
+
 } // namespace
 
 TEST_CASE("assignRoute makes a route at the signed depth; one undo removes it and redo restores it (Feathers bridge)") { newRouteScenario<FeathersRig>(); }
@@ -596,4 +656,47 @@ TEST_CASE("the Plugin device on a real bridge one chain down: a wiggle makes one
 	CHECK(inner->routeAmount(key, dst) == doctest::Approx(0.5f).epsilon(kRange));
 	CHECK(fx::plugin::paramValueOf(storage, test::probe::kGainParamId) == doctest::Approx(test::probe::kGainDefault).epsilon(1e-6));
 	rig.report.detach();
+}
+
+TEST_CASE("a leaf inside the registered Rack, built by the chain plugin's own bridge, reads the armed source and assigns through the table it was handed") {
+	SeatedLeaf seated;
+	RackRig rig;
+	const DeviceInstanceId rackId = rig.bridge.addDevice(rack::parallel::kDescriptor.traits.tag);
+	REQUIRE(rackId != kNoInstance);
+	rig.bridge.drain();
+	rig.bridge.drain();
+	rack::parallel::Rack* rack = rack::parallel::rackOf(rig.bridge.containerSurfaceOf(rackId));
+	REQUIRE(rack != nullptr);
+	rack::InnerChain* chain = rack->chainAt(0);
+	REQUIRE(chain != nullptr);
+	rack::RackBridge* inner = chain->bridge();
+	REQUIRE(inner != nullptr);
+	const DeviceInstanceId leaf = inner->addDevice(kLeafDesc.traits.tag);
+	REQUIRE(leaf != kNoInstance);
+	inner->drain();
+	inner->drain();
+	const device::LeafServices table = gHanded;
+	realTableChecks(rig, table, *inner, rig.source().asOuter(), leaf);
+	rig.report.detach();
+}
+
+TEST_CASE("a leaf inside the registered Rack in the Feathers lane, built by the synth's own converger, reads the armed source and assigns through the table it was handed") {
+	SeatedLeaf seated;
+	FeathersRig rig;
+	const size_t at = rig.bridge.addFxDevice(rack::parallel::kDescriptor.traits.tag);
+	REQUIRE(at != kNoPosition);
+	const DeviceInstanceId rackId = rig.bridge.fxDeviceAt(at);
+	rig.provision();
+	rack::parallel::Rack* rack = rack::parallel::rackOf(rig.bridge.fxBodies().surfaceOf(rackId));
+	REQUIRE(rack != nullptr);
+	rack::InnerChain* chain = rack->chainAt(0);
+	REQUIRE(chain != nullptr);
+	rack::RackBridge* inner = chain->bridge();
+	REQUIRE(inner != nullptr);
+	const DeviceInstanceId leaf = inner->addDevice(kLeafDesc.traits.tag);
+	REQUIRE(leaf != kNoInstance);
+	inner->drain();
+	inner->drain();
+	const device::LeafServices table = gHanded;
+	realTableChecks(rig, table, *inner, rig.source().asOuter(), leaf);
 }

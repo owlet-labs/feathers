@@ -3097,6 +3097,21 @@ private:
 		return true;
 	}
 
+	static uint32_t testChainDeviceId(const clap_plugin* plugin, uint32_t position) noexcept {
+		if (plugin == nullptr || plugin->plugin_data == nullptr) {
+			return UINT32_MAX;
+		}
+		const DeviceInstanceId device = fromClap(plugin)->deviceAtForTest(position);
+		return device == kNoInstance ? UINT32_MAX : static_cast<uint32_t>(device);
+	}
+
+	static void* testChainEditorMod(const clap_plugin* plugin) noexcept {
+		if (plugin == nullptr || plugin->plugin_data == nullptr) {
+			return nullptr;
+		}
+		return fromClap(plugin)->gui_.modForTest();
+	}
+
 	static const void* testChainDeviceStorage(const clap_plugin* plugin, uint32_t position) noexcept {
 		if (plugin == nullptr || plugin->plugin_data == nullptr) {
 			return nullptr;
@@ -3426,6 +3441,8 @@ private:
 			&FeathersPlugin::testChainProvision,
 			&FeathersPlugin::testChainSetDeviceName,
 			&FeathersPlugin::testChainDeviceStorage,
+			&FeathersPlugin::testChainEditorMod,
+			&FeathersPlugin::testChainDeviceId,
 		};
 		if (id != nullptr && std::strcmp(id, CLAP_EXT_FEATHERS_TEST_CHAIN) == 0) {
 			return &kTestChain;

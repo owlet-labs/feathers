@@ -2345,6 +2345,8 @@ private:
 			nullptr, // provision: the rack has no editor beat to model
 			nullptr, // set_device_name: the rack's naming is asked of its bridge directly
 			nullptr, // device_storage: the rack's cases read its engine directly
+			nullptr, // editor_mod: the rack's cases reach the editor's state through `RackEditor::modForTest`
+			nullptr, // device_id: the rack's cases ask its bridge
 		};
 		if (id != nullptr && std::strcmp(id, CLAP_EXT_FEATHERS_RACK_TEST) == 0) {
 			return &kTest;

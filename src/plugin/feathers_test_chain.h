@@ -337,6 +337,12 @@ struct clap_plugin_feathers_test_chain {
 	/// **THE RUNNING INSTANCE OF THE DEVICE AT `position`** (appended; a strip slot or a lane position): the engine's own storage for it, which
 	/// a case reads through the device's seams (a Drum's strike count, `ModOps::trigFires`). Null where no device runs there, and in the rack.
 	const void* (*device_storage)(const clap_plugin* plugin, uint32_t position);
+	/// **THE OPEN EDITOR'S MODULATION STATE** (appended; `ui::ModState*`): the state a hand arms a source on, so a case arms as a hand does and the editor's own beat tells the
+	/// plugin what is armed. Null with no editor, and in the rack (its cases reach it through `RackEditor::modForTest`). MAIN THREAD.
+	void* (*editor_mod)(const clap_plugin* plugin);
+	/// **THE INSTANCE ID OF THE DEVICE AT `position`** (appended; a lane position, or a strip slot with CLAP_FEATHERS_TEST_STRIP): what a source or a destination names it by.
+	/// UINT32_MAX where no device is there, and in the rack.
+	uint32_t (*device_id)(const clap_plugin* plugin, uint32_t position);
 };
 
 } // extern "C"

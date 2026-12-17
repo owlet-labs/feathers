@@ -349,7 +349,7 @@ public:
 		// AND MODULATION ASSIGNING, answered by this bridge, which owns the routes and hears the editor's arm.
 		// AND MODULATION ASSIGNING, answered by this bridge: its own arm at the top, else its host's, one host in (`assignState`).
 		gate.assignHost = const_cast<RackBridge*>(this); // a bridge is never const-defined
-		gate.assignState = [](void* bridge, DeviceInstanceId, device::AssignState* out) { return static_cast<RackBridge*>(bridge)->assignState(out); };
+		gate.assignState = [](void* bridge, DeviceInstanceId self, device::AssignState* out) { return static_cast<RackBridge*>(bridge)->assignState(self, out); };
 		gate.assignRoute = [](void* bridge, DeviceInstanceId self, uint64_t source, size_t control, float depth) {
 			return static_cast<RackBridge*>(bridge)->assignRoute(self, source, control, depth);
 		};
@@ -517,14 +517,16 @@ public:
 	/// spelled one host in (`AssignBoard::respellOneIn`) so that the route a leaf here makes names it the way any outer source is named inside. The route is made in THIS
 	/// bridge's record, with the reader, as every route from an outer source is (`InnerChain::setRouteFrom`). An outer host that cannot say makes this one say false.
 	void setAssignState(std::optional<backplane::Source> armed, bool cancelled, bool paused) noexcept { assign_.set(armed, cancelled, paused); }
-	bool assignState(device::AssignState* out) const noexcept {
+	/// `self` is the device in THIS chain that asks (a leaf, or the container a chain further in sits as): what it is told is what a route onto it could come from.
+	bool assignState(DeviceInstanceId self, device::AssignState* out) const noexcept {
 		if (!nestedAssign()) {
 			return assign_.read(out);
 		}
-		if (!outerAssignState_(outerAssignHost_, kNoInstance, out)) {
+		// A CHAIN ASKS ITS HOST AS THE CONTAINER IT SITS AS THERE, so the host tells it what a route onto that container could come from.
+		if (!outerAssignState_(outerAssignHost_, outerSelf_, out)) {
 			return false;
 		}
-		if (unexportAssign(out)) {
+		if (unexportAssign(self, out)) {
 			return true;
 		}
 		backplane::AssignBoard::respellOneIn(out);
@@ -533,7 +535,7 @@ public:
 	/// **THE ARMED SOURCE, WHEN IT IS THIS CONTAINER'S OWN EXPORT OF ONE OF ITS INNER SOURCES**: what the host holds while an inner panel's source is armed (the borrowed
 	/// arm lent as the export) is, in here, that inner source itself — the inverse of the export, through the container's own table — so a leaf inside reads the source
 	/// the hand armed and a route made with it comes from it. False for any other token, which is then spelled one host in as an outer source.
-	[[nodiscard]] bool unexportAssign(device::AssignState* out) const noexcept;
+	[[nodiscard]] bool unexportAssign(DeviceInstanceId self, device::AssignState* out) const noexcept;
 	/// **WHETHER THIS CHAIN SITS IN A HOST THAT ANSWERS ASSIGNING** — a gate that carries the services, not merely a gate (the plugin's own lane makes the top of the chain one).
 	[[nodiscard]] bool nestedAssign() const noexcept { return outerAssignState_ != nullptr; }
 	bool assignRoute(DeviceInstanceId self, uint64_t source, size_t control, float depth) { return backplane::assignRouteOver(*this, self, source, control, depth); }

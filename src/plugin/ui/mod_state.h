@@ -216,6 +216,7 @@ public:
 					armedByHand_ = true;
 					(void)root()->disarmOthers(this);
 					told = watchers_.notify();
+					armTold_ += told;
 					tellChildren();
 				}
 				if (ModState* top = root(); top->onTreeArm_) {
@@ -254,6 +255,7 @@ public:
 			onArmed_(source_);
 		}
 		const size_t told = watchers_.notify();
+		armTold_ += told;
 		tellChildren();
 		// **AND THE ROOT'S EDITOR IS TOLD, FOR ITS ESC STACK** (backlog NN) — from any state in the tree, so an
 		// arm in a nested chain is the editor's one arm too. `byHand` false for a disarm or a borrow.
@@ -271,6 +273,8 @@ public:
 	/// armed something (it is then the most recently opened thing, backlog NN), `false` for any disarm or a
 	/// borrowed arm. Set on the root; one observer, the editor's `ArmEscape`.
 	void setTreeArmObserver(std::function<void(bool byHand)> observer) { onTreeArm_ = std::move(observer); }
+
+	[[nodiscard]] size_t armFramesToldForTest() const noexcept { return armTold_; }
 
 	/// Whether ANY state in this follow-tree is armed, root and every nest below it.
 	[[nodiscard]] bool armedInTree() { return root()->anyArmedBelow(); }
@@ -448,6 +452,8 @@ private:
 	/// Whether the present arm is the hand's (`Arm::Hand`) and not one lent to this state (`Arm::Borrowed`). Meaningful only while armed.
 	bool armedByHand_ = false;
 	bool bypass_ = false;
+	/// HOW MANY FRAMES THIS STATE'S OWN ARM CHANGES HAVE TOLD (an arm, a disarm, a hand taking over a lent arm), summed: a repaint is unobservable headlessly, so the line that delivers one reports it.
+	size_t armTold_ = 0;
 	/// See `arm` and `setArmListener`.
 	std::function<void(device::Source)> onArmed_;
 	/// See `setTreeArmObserver`.

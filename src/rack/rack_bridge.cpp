@@ -305,7 +305,7 @@ void RackBridge::reapRetired() {
 	(void)sweepExports(); // AND THE EXPORT ROWS NO ROUTE READS ANY MORE (backlog NZ), once the audio thread has caught up
 }
 
-bool RackBridge::unexportAssign(device::AssignState* out) const noexcept {
+bool RackBridge::unexportAssign(DeviceInstanceId self, device::AssignState* out) const noexcept {
 	if (ownerExports_ == nullptr || outerSelf_ == kNoInstance || out == nullptr
 	    || out->size < offsetof(device::AssignState, source) + sizeof(uint64_t)) {
 		return false;
@@ -318,7 +318,9 @@ bool RackBridge::unexportAssign(device::AssignState* out) const noexcept {
 	if (inner == backplane::Source::nobody()) {
 		return false;
 	}
-	out->source = backplane::assignToken(inner);
+	// **A SOURCE THE ASKER'S OWN CHAIN CANNOT ROUTE FROM IS NO SOURCE TO IT** (a modulator in another chain of the same Rack, or one placed after it): said by the very test a route
+	// makes of its source (`sourceUpstreamOf`, the ordering half of `mayRoute`), so a knob that does not glow for it is not offered a wiggle either.
+	out->source = self != kNoInstance && !record_.sourceUpstreamOf(inner, self) ? 0 : backplane::assignToken(inner);
 	return true;
 }
 

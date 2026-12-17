@@ -330,6 +330,9 @@ struct Extension {
 	/// THE PLUGIN ADDS `level` TO EVERY OUTPUT SAMPLE ON ITS OWN after `afterBlocks` blocks, whatever its input, multiplying it by `decayPerBlock` after each block (1 holds it, 0
 	/// ends it): a floor, a decaying tail, a self-oscillation, a wake-up. Level 0 is nothing.
 	void (*ring)(const clap_plugin* plugin, double level, double decayPerBlock, uint32_t afterBlocks);
+	/// THE PLUGIN'S EDITOR WINDOW TAKES THE X INPUT FOCUS, as a JUCE editor does on a click (and as a plugin does that implements no XEMBED focus protocol): from then on X
+	/// delivers every key to it, wherever the pointer is, until somebody sets the focus elsewhere. False when the editor has no window.
+	bool (*takeKeyboard)(const clap_plugin* plugin);
 };
 
 } // namespace feathers::test::probe

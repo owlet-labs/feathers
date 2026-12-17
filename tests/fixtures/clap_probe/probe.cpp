@@ -852,6 +852,20 @@ void reuseGain(const clap_plugin* p, clap_id id, const char* name, double min, d
 	}
 }
 void setEcho(const clap_plugin* p, double quantum) { self(p).echoQuantum = quantum; }
+bool takeKeyboard(const clap_plugin* p) {
+#if defined(__linux__)
+	ProbeGui& g = guiOf(p);
+	if (g.display == nullptr || g.window == 0) {
+		return false;
+	}
+	XSetInputFocus(g.display, g.window, RevertToParent, CurrentTime);
+	XSync(g.display, False);
+	return true;
+#else
+	(void)p;
+	return false;
+#endif
+}
 void setRing(const clap_plugin* p, double level, double decayPerBlock, uint32_t afterBlocks) {
 	self(p).ring = level;
 	self(p).ringDecay = decayPerBlock;
@@ -1050,7 +1064,7 @@ int assignDrag(const clap_plugin* p, clap_id id, uint32_t phase, double travel) 
 	}
 	return ext->assign_drag(ext->ctx, id, phase, travel) ? 1 : 0;
 }
-const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture, askCallbackInProcess, markDirtyNow, registerTimer, registerFd, guiWindowId, guiRequestResize, guiViolations, guiDestroyedTotal, setLatency, changeLatency, setTail, renameGain, touchFromGui, askProcessEveryBlock, queryModDisplay, assignClick, dropSwing, queryModDisplayMany, reuseGain, setEcho, assignDrag, drawsFromBase, controlEdit, queryControlDisplay, assignClickControl, assignDragControl, stereoSwing, setRing };
+const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture, askCallbackInProcess, markDirtyNow, registerTimer, registerFd, guiWindowId, guiRequestResize, guiViolations, guiDestroyedTotal, setLatency, changeLatency, setTail, renameGain, touchFromGui, askProcessEveryBlock, queryModDisplay, assignClick, dropSwing, queryModDisplayMany, reuseGain, setEcho, assignDrag, drawsFromBase, controlEdit, queryControlDisplay, assignClickControl, assignDragControl, stereoSwing, setRing, takeKeyboard };
 
 // --- the plugin ---
 bool init(const clap_plugin* p) {

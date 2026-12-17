@@ -952,3 +952,70 @@ TEST_CASE("the Plugin device at the top of the Feathers lane: a wiggle makes one
 	beat();
 	CHECK(rig.bridge.routeAmount(rig.source(), dst) == doctest::Approx(0.5f).epsilon(kRange));
 }
+
+// THE REAL PLUGIN DEVICE IN A RACK'S CHAIN, THE SOURCE ARMED IN THE INNER PANEL (not the host's editor): the leaf reads the inner source's own token, a wiggle of the hosted plugin's knob becomes one route from that
+// source in the chain's own host, one undo step in the outermost editor's history, the put-back adds none, and undo and redo move only the route.
+TEST_CASE("the Plugin device in a Rack's chain, a source armed in the inner panel: a wiggle makes one route from that source and one undo step") {
+	hosting::setHostingEnabled(true);
+	fx::plugin::setEnvOverrideAllowed(true);
+#if defined(_WIN32)
+	_putenv_s(fx::plugin::kPathVariable, FEATHERS_CLAP_PROBE_PATH);
+#else
+	setenv(fx::plugin::kPathVariable, FEATHERS_CLAP_PROBE_PATH, 1);
+#endif
+	RackWithInnerArm w;
+	rack::parallel::Rack* rack = rack::parallel::rackOf(w.rig.bridge.containerSurfaceOf(w.rackId));
+	REQUIRE(rack != nullptr);
+	rack::InnerChain* chain = rack->chainAt(0);
+	REQUIRE(chain != nullptr);
+	const DeviceInstanceId id = w.inner->addDevice(fx::plugin::kDescriptor.traits.tag);
+	REQUIRE(id != kNoInstance);
+	w.inner->drain();
+	chain->prepare(48000.0, 4096); // the plugin is opened when the device is prepared with the chain
+	const size_t lane = chain->engine().slotOf(id);
+	REQUIRE(lane != rack::RackEngine::kNoSlot);
+	void* storage = chain->engine().slotAtLane(lane).storage.get();
+	const auto* guest = dynamic_cast<const hosting::ClapGuest*>(fx::plugin::hostedForTest(storage));
+	REQUIRE(guest != nullptr);
+	const clap_plugin* plugin = guest->raw();
+	const auto* ext = static_cast<const test::probe::Extension*>(plugin->get_extension(plugin, test::probe::kExtensionId));
+	REQUIRE(ext != nullptr);
+	const auto beat = [&] {
+		std::array<float, 64> l {};
+		std::array<float, 64> r {};
+		chain->engine().processStereo(l.data(), r.data(), 64, backplane::unknownBlock());
+		w.inner->drain();
+		fx::plugin::kAudioOps.service(storage);
+	};
+	beat();
+	REQUIRE(fx::plugin::paramValueOf(storage, test::probe::kGainParamId) == doctest::Approx(test::probe::kGainDefault));
+	const backplane::Source own = backplane::Source::output(w.lfo, 0);
+	w.armInner(own);
+	beat();
+	ext->emitGesture(plugin, test::probe::kGainParamId, true);
+	ext->emitValue(plugin, test::probe::kGainParamId, 1.5);
+	beat();
+	ext->emitGesture(plugin, test::probe::kGainParamId, false);
+	beat();
+	CHECK(w.rig.history.length() == 0);
+	// THE HAND LEAVES THE INNER ARM: the panel's state goes off and the lending is withdrawn
+	(void)w.panel.arm(false);
+	(void)w.relay.relay(backplane::Source::nobody());
+	(void)w.rig.report.sync();
+	beat();
+	const int k = fx::plugin::controlOf(storage, test::probe::kGainParamId);
+	REQUIRE(k >= 0);
+	const backplane::Destination dst = backplane::Destination::control(id, fx::plugin::kFirstBank + static_cast<size_t>(k));
+	CHECK(w.inner->routeAmount(own, dst) == doctest::Approx(0.5f).epsilon(kRange));
+	REQUIRE(w.rig.history.length() == 1);
+	beat();
+	beat();
+	CHECK(fx::plugin::paramValueOf(storage, test::probe::kGainParamId) == doctest::Approx(test::probe::kGainDefault).epsilon(1e-6));
+	CHECK(w.rig.history.length() == 1);
+	w.rig.history.undo();
+	beat();
+	CHECK(w.inner->routeAmount(own, dst) == 0.0f);
+	w.rig.history.redo();
+	beat();
+	CHECK(w.inner->routeAmount(own, dst) == doctest::Approx(0.5f).epsilon(kRange));
+}

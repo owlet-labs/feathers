@@ -12061,9 +12061,14 @@ TEST_CASE("a Feathers plugin alone, with an empty cache, completes a scan throug
 
 
 
+#if defined(__linux__) // the real editor is shown in an X parent window
 // THE FEATHERS PLUGIN ITSELF (the synth's CLAP entry, its real editor shown in an X parent): the real Plugin device hosting the probe stands in the FX lane, a modulator of the strip (the chain-level source) is armed on the editor's own modulation state as a hand arms
 // it, the probe's hand moves its gain, and the arm ends: one route of the right depth from that source, and the knob goes back. Read BY VALUE through the road a route has, not by asking the record: the modulator driven to its top moves the hosted gain by that depth.
 TEST_CASE("a wiggle of a hosted plugin in the Feathers lane, with a strip modulator armed in the editor, becomes a route from that modulator and the knob goes back") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
 	namespace pl = feathers::fx::plugin;
 	namespace probe = feathers::test::probe;
 	pl::setEnvOverrideAllowed(true);
@@ -12157,3 +12162,4 @@ TEST_CASE("a wiggle of a hosted plugin in the Feathers lane, with a strip modula
 	XCloseDisplay(display);
 	::unsetenv(pl::kPathVariable);
 }
+#endif // __linux__

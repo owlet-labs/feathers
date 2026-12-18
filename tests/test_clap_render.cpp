@@ -12581,4 +12581,64 @@ TEST_CASE("a hosted instrument after an Arp INSIDE a Rack in the Feathers lane i
 		CHECK(ons[i].second == arpKeys[i]);
 	}
 }
+
+TEST_CASE("a hosted instrument after an Arp in the Feathers lane still gets every step on its sample after the plugin was reset part-way, in blocks that are not multiples of the tick") {
+	// WHAT THIS HOLDS: the tick grid (the Synth's motion) is zeroed by a reset while the count of samples rendered is not, and block sizes of 480 and 512 keep the host's blocks off the 64-sample grid, so
+	// a stamp derived from the one count would be wrong here and a stamp kept with the engine is not.
+	::setenv(feathers::fx::plugin::kPathVariable, FEATHERS_CLAP_INSTRUMENT_PATH, 1);
+	std::vector<std::pair<int64_t, int>> ons;
+	{
+		ProbeKnobs knobs;
+		LaneProbe probe;
+		HostedPlugin host;
+		feathers::hosting::setHostingEnabled(true);
+		feathers::fx::plugin::setEnvOverrideAllowed(true);
+		const clap_plugin* p = host.plugin();
+		const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(p->get_extension(p, CLAP_EXT_FEATHERS_TEST_CHAIN));
+		REQUIRE(chain != nullptr);
+		REQUIRE(chain->add_device(p, feathers::mod::arp::kTraits.tag) != UINT32_MAX);
+		REQUIRE(chain->add_device(p, feathers::fx::plugin::kTraits.tag) != UINT32_MAX);
+		p->stop_processing(p);
+		p->deactivate(p);
+		REQUIRE(p->activate(p, kSampleRate, 1, kMaxFrames));
+		REQUIRE(p->start_processing(p));
+		EventList none;
+		host.setTransport(0.0, false, false);
+		for (int i = 0; i < 3; ++i) {
+			host.run(480, none); // 1440 samples: not a whole number of ticks
+		}
+		p->reset(p); // the host's reset: the tick grid starts again, the count of samples rendered does not
+		host.run(480, none);
+		host.run(480, none);
+		int64_t at = 0; // the song's beat 0 stands at the next block's start
+		EventList chord;
+		chord.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+		chord.pushNote(CLAP_EVENT_NOTE_ON, 0, 64, 2, 1.0);
+		chord.pushNote(CLAP_EVENT_NOTE_ON, 0, 67, 3, 1.0);
+		bool firstBlock = true;
+		bool wide = false;
+		while (at < 6000 * 4 + 1000) {
+			const uint32_t frames = wide ? 512u : 480u;
+			host.setTransport(static_cast<double>(at) / kSampleRate, true, false);
+			host.run(frames, firstBlock ? chord : none);
+			firstBlock = false;
+			wide = !wide;
+			at += frames;
+		}
+		for (uint32_t i = 0; i < probe.logged(); ++i) {
+			const auto e = probe.at(i);
+			if (e.type == CLAP_EVENT_MIDI && (e.midi[0] & 0xf0) == 0x90 && e.midi[2] > 0) {
+				ons.emplace_back(static_cast<int64_t>(e.frame), static_cast<int>(e.midi[1]));
+			}
+		}
+	}
+	::unsetenv(feathers::fx::plugin::kPathVariable);
+	REQUIRE(ons.size() == 5);
+	const int arpKeys[5] = { 60, 64, 67, 60, 64 };
+	for (size_t i = 0; i < ons.size(); ++i) {
+		CAPTURE(i);
+		CHECK(ons[i].first - ons[0].first == static_cast<int64_t>(i) * 6000); // the first step is the chord's own sample, on beat 0
+		CHECK(ons[i].second == arpKeys[i]);
+	}
+}
 #endif // __linux__

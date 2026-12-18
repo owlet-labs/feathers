@@ -335,6 +335,8 @@ struct Extension {
 	/// THE PLUGIN'S EDITOR WINDOW TAKES THE X INPUT FOCUS, as a JUCE editor does on a click (and as a plugin does that implements no XEMBED focus protocol): from then on X
 	/// delivers every key to it, wherever the pointer is, until somebody sets the focus elsewhere. False when the editor has no window.
 	bool (*takeKeyboard)(const clap_plugin* plugin);
+	/// THE POINTER OVER THE PLUGIN'S EDITOR WINDOW IS A TEXT CURSOR (XC_xterm, which JUCE's IBeamCursor is) or the window's own default, as a JUCE editor sets it over a text field. False when the editor has no window.
+	bool (*setTextCursor)(const clap_plugin* plugin, bool on);
 };
 
 } // namespace feathers::test::probe

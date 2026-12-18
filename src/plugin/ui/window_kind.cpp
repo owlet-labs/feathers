@@ -20,11 +20,18 @@
 #include <visage_windowing/windowing.h>
 
 #include <atomic>
+#include <string>
+#include <cctype>
+#include <chrono>
 #include <cstdlib>
+#include <cstring>
+#include <vector>
 
 #if defined(__linux__)
 // (after visage: Xlib's macros collide with its names)
 #include <X11/Xatom.h>
+#include <X11/cursorfont.h>
+#include <dlfcn.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #endif
@@ -375,6 +382,75 @@ bool isWithin(::Window w, ::Window ancestor) {
 	return found;
 }
 
+/// THE SHAPE OF THE POINTER NOW, as the server shows it: asked of XFixes, which is opened by name when first wanted and not linked (the plugin's NEEDED list stays as it is, and a
+/// machine with no libXfixes, or a server with no XFIXES, answers Unknown, which the caller treats as the rule it had before).
+enum class CursorKind { Unknown, Text, Other };
+
+struct FixesImage { // XFixesCursorImage of Xfixes.h, which the build does not need to have
+	short x, y;
+	unsigned short width, height, xhot, yhot;
+	unsigned long serial;
+	unsigned long* pixels;
+	Atom atom;
+	const char* name;
+};
+
+FixesImage* fixesImage(::Display* d) {
+	using Get = FixesImage* (*)(::Display*);
+	static Get get = [] {
+		void* lib = dlopen("libXfixes.so.3", RTLD_LAZY | RTLD_LOCAL);
+		return lib != nullptr ? reinterpret_cast<Get>(dlsym(lib, "XFixesGetCursorImage")) : nullptr;
+	}();
+	return get != nullptr ? get(d) : nullptr;
+}
+
+bool sameGlyph(const FixesImage& a, const std::vector<unsigned long>& pixels, unsigned w, unsigned h) {
+	return a.width == w && a.height == h && std::memcmp(a.pixels, pixels.data(), pixels.size() * sizeof(unsigned long)) == 0;
+}
+
+/// IS THE CURSOR OVER THE POINTER A TEXT CURSOR? By its name where the server's theme gives one ("xterm", "text", "ibeam"), else by its pixels against the server's own XC_xterm, which is
+/// what JUCE's IBeamCursor maps to (juce_XWindowSystem_linux.cpp: XCreateFontCursor(XC_xterm)); the reference is shown by a pointer grab of ours, once, and read back.
+CursorKind cursorKind(::Display* d, ::Window w) {
+	FixesImage* now = fixesImage(d);
+	if (now == nullptr) {
+		return CursorKind::Unknown;
+	}
+	CursorKind kind = CursorKind::Unknown;
+	if (now->name != nullptr && now->name[0] != '\0') {
+		std::string name = now->name;
+		for (char& c : name) {
+			c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		}
+		kind = (name == "xterm" || name == "text" || name == "ibeam" || name == "i-beam") ? CursorKind::Text : CursorKind::Other;
+	}
+	else {
+		static bool made = false;
+		static unsigned refW = 0;
+		static unsigned refH = 0;
+		static std::vector<unsigned long> ref;
+		if (!made) {
+			Cursor ibeam = XCreateFontCursor(d, XC_xterm);
+			if (XGrabPointer(d, w, False, 0, GrabModeAsync, GrabModeAsync, 0, ibeam, CurrentTime) == GrabSuccess) {
+				XSync(d, False);
+				if (FixesImage* shown = fixesImage(d); shown != nullptr) {
+					refW = shown->width;
+					refH = shown->height;
+					ref.assign(shown->pixels, shown->pixels + static_cast<size_t>(refW) * refH);
+					made = true;
+					XFree(shown);
+				}
+				XUngrabPointer(d, CurrentTime);
+			}
+			XFreeCursor(d, ibeam);
+		}
+		if (made) {
+			kind = sameGlyph(*now, ref, refW, refH) ? CursorKind::Text : CursorKind::Other;
+		}
+	}
+	XFree(now);
+	return kind;
+}
+
 /// TWO WINDOWS OF ONE X CLIENT share their ids' high bits (the server hands each client a range).
 bool oneClient(::Window a, ::Window b) {
 	constexpr unsigned long kOwnBits = 0x001FFFFFul; // the server's per-client id mask
@@ -404,10 +480,16 @@ void handKeyboardBack(uint64_t window, uint64_t child) {
 	static int downX = 0;
 	static int downY = 0;
 	constexpr int kDragPixels = 4;
+	// THE DECISION AFTER A RELEASE waits a moment: a double-click on a knob puts a value editor under the pointer a beat after the press, and its cursor with it.
+	static bool pending = false;
+	static bool wasDrag = false;
+	static std::chrono::steady_clock::time_point releasedAt;
+	constexpr auto kSettle = std::chrono::milliseconds(120);
 	if (!isWithin(focus, w)) {
 		before = focus;
 		down = false;
 		dragged = false;
+		pending = false;
 		return;
 	}
 	::Window root = 0;
@@ -423,8 +505,8 @@ void handKeyboardBack(uint64_t window, uint64_t child) {
 	}
 	const bool out = x < 0 || y < 0 || x >= a.width || y >= a.height;
 	const bool buttons = (mask & (Button1Mask | Button2Mask | Button3Mask)) != 0;
-	bool dragEnded = false;
 	if (buttons) {
+		pending = false;
 		if (!down) {
 			down = true;
 			dragged = false;
@@ -436,13 +518,25 @@ void handKeyboardBack(uint64_t window, uint64_t child) {
 		}
 	}
 	else if (down) {
-		// THE BUTTON IS UP: a gesture that moved (a knob dragged, a slider) is over and has no use for the keyboard; a click that stayed where it was (a text field) keeps it
-		// until the pointer leaves, which is when a field being typed in is done with.
-		dragEnded = dragged;
+		// THE BUTTON IS UP: a click or a drag is over, and whether the plugin still wants the keyboard is told by the pointer it shows once things settle.
+		wasDrag = dragged;
 		down = false;
 		dragged = false;
+		pending = true;
+		releasedAt = std::chrono::steady_clock::now();
 	}
-	if (buttons || (!out && !dragEnded) || before == 0 || before == PointerRoot) {
+	bool handBack = out;
+	if (pending && !buttons && !out && std::chrono::steady_clock::now() - releasedAt >= kSettle) {
+		// A TEXT CURSOR over the pointer: a field is being typed in, and keeps the keyboard until the pointer leaves or a later click lands on something that is not text. Where the
+		// pointer cannot be read, a drag hands back and a click does not, as before.
+		pending = false;
+		const CursorKind kind = cursorKind(d, w);
+		handBack = kind == CursorKind::Other || (kind == CursorKind::Unknown && wasDrag);
+	}
+	if (out) {
+		pending = false;
+	}
+	if (buttons || !handBack || before == 0 || before == PointerRoot) {
 		return;
 	}
 	// A WINDOW OF THE PLUGIN'S UNDER THE POINTER: the top-level there, by the root's own children.

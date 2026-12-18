@@ -96,7 +96,9 @@ void destroyChild(uint64_t child);
 /// **THE KEYBOARD, HANDED BACK.** A window of ours asks for no focus, but what sits in it (a plugin's editor) may take it. Called on a beat with the window and
 /// the child the plugin was given: once the pointer has left the window with no button held, the focus returns to whoever had it before. NOT while the pointer
 /// is on a window of the plugin's own (transient for the window or the child, or an override-redirect popup of the same client as what it put in the child), nor
-/// while anybody holds the pointer grabbed: a menu or a second window of the plugin's keeps the keyboard it needs.
+/// while anybody holds the pointer grabbed: a menu or a second window of the plugin's keeps the keyboard it needs. X11 also hands it back a moment after any click or
+/// drag is released over the plugin, unless the pointer there is a text cursor (the plugin's field is being typed in); the shape is read through XFixes opened at run
+/// time, and where that is absent a drag hands back and a click does not.
 void handKeyboardBack(uint64_t window, uint64_t child);
 
 /// TEST ONLY — the colour (0xRRGGBB) the server shows at a point of the window.

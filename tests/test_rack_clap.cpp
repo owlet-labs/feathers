@@ -9661,7 +9661,11 @@ void pressOnPlugin(KeyRig& r) {
 void releaseOnPlugin(KeyRig& r) {
 	XTestFakeButtonEvent(r.display, 1, False, CurrentTime);
 	XSync(r.display, False);
-	r.beats(5);
+	// THE WINDOW DECIDES A BEAT AFTER THE RELEASE (a value editor may be coming up under the pointer): beats to cover it, by the clock.
+	const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+	while (std::chrono::steady_clock::now() < until) {
+		r.beat();
+	}
 }
 uint32_t keysSeen(const KeyRig& r) {
 	feathers::test::probe::Report rep {};
@@ -9702,8 +9706,8 @@ TEST_CASE("standalone Chain plugin: a drag in a hosted plugin's window hands the
 	CHECK(keysSeen(r) == 0u);
 }
 
-// A STATIONARY CLICK (a text field being clicked into): the plugin keeps the keyboard until the pointer leaves, and what is typed reaches it.
-TEST_CASE("standalone Chain plugin: a stationary click in a hosted plugin's window keeps the keyboard with the plugin, which receives what is typed, until the pointer leaves") {
+// A STATIONARY CLICK ON A KNOB OR A BUTTON (no text cursor under the pointer): the click is over at the release, and the keys are the DAW's, note keys as well as the transport.
+TEST_CASE("standalone Chain plugin: a click in a hosted plugin's window that is not on text hands the keyboard back to the DAW, which gets the next key") {
 	if (!rack::RackGui::isAvailable()) {
 		return;
 	}
@@ -9712,6 +9716,32 @@ TEST_CASE("standalone Chain plugin: a stationary click in a hosted plugin's wind
 		return;
 	}
 	KeyRig r;
+	pressOnPlugin(r);
+	CHECK(r.focus() == r.pluginWindow); // the button is down: the plugin has it
+	releaseOnPlugin(r);
+	CHECK(r.focus() == r.parent);
+	const KeyCode a = XKeysymToKeycode(r.display, XK_a);
+	const KeyCode space = XKeysymToKeycode(r.display, XK_space);
+	for (const KeyCode code : { a, space }) {
+		XTestFakeKeyEvent(r.display, code, True, CurrentTime);
+		XTestFakeKeyEvent(r.display, code, False, CurrentTime);
+	}
+	XSync(r.display, False);
+	r.beats(4);
+	CHECK(keysSeen(r) == 0u);
+}
+
+// A CLICK INTO A TEXT FIELD (the pointer there is the plugin's text cursor): the plugin keeps the keyboard and receives what is typed, until the pointer leaves.
+TEST_CASE("standalone Chain plugin: a click in a hosted plugin's window on a text cursor keeps the keyboard with the plugin, which receives what is typed, until the pointer leaves") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	KeyRig r;
+	REQUIRE(r.probeExt->setTextCursor(r.hosted, true));
 	pressOnPlugin(r);
 	releaseOnPlugin(r);
 	CHECK(r.focus() == r.pluginWindow);
@@ -9727,6 +9757,48 @@ TEST_CASE("standalone Chain plugin: a stationary click in a hosted plugin's wind
 	r.pointerTo(3, 3);
 	r.beats(6);
 	CHECK(r.focus() == r.parent); // and the pointer leaving still hands it back
+}
+
+// THE VALUE EDITOR OF A DOUBLE-CLICKED KNOB comes up under the pointer after the release, and its text cursor with it: the decision waits for that, so what is typed reaches it.
+TEST_CASE("standalone Chain plugin: a text cursor that appears just after a click's release, under the pointer, still keeps the keyboard with the plugin") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	KeyRig r;
+	pressOnPlugin(r);
+	XTestFakeButtonEvent(r.display, 1, False, CurrentTime);
+	XSync(r.display, False);
+	r.beats(8); // inside the settling time: the editor has not answered yet
+	REQUIRE(r.probeExt->setTextCursor(r.hosted, true));
+	const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+	while (std::chrono::steady_clock::now() < until) {
+		r.beat();
+	}
+	CHECK(r.focus() == r.pluginWindow);
+}
+
+// A LATER CLICK THAT IS NOT ON TEXT ends it: the field was left by clicking away inside the plugin.
+TEST_CASE("standalone Chain plugin: after a text click, a click that is not on text hands the keyboard back to the DAW") {
+	if (!rack::RackGui::isAvailable()) {
+		return;
+	}
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	KeyRig r;
+	REQUIRE(r.probeExt->setTextCursor(r.hosted, true));
+	pressOnPlugin(r);
+	releaseOnPlugin(r);
+	REQUIRE(r.focus() == r.pluginWindow);
+	REQUIRE(r.probeExt->setTextCursor(r.hosted, false));
+	pressOnPlugin(r);
+	releaseOnPlugin(r);
+	CHECK(r.focus() == r.parent);
 }
 #endif // FEATHERS_HAVE_XTEST
 #endif // __linux__

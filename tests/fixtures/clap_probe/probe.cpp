@@ -32,6 +32,7 @@
 
 #if defined(__linux__)
 #include <pthread.h>
+#include <X11/cursorfont.h>
 #include <X11/Xlib.h> // after the CLAP headers: its macros (None, Status, Bool) collide with names above them
 #endif
 
@@ -855,6 +856,28 @@ void reuseGain(const clap_plugin* p, clap_id id, const char* name, double min, d
 	}
 }
 void setEcho(const clap_plugin* p, double quantum) { self(p).echoQuantum = quantum; }
+bool setTextCursor(const clap_plugin* p, bool on) {
+#if defined(__linux__)
+	ProbeGui& g = guiOf(p);
+	if (g.display == nullptr || g.window == 0) {
+		return false;
+	}
+	if (on) {
+		Cursor c = XCreateFontCursor(g.display, XC_xterm);
+		XDefineCursor(g.display, g.window, c);
+		XFreeCursor(g.display, c);
+	}
+	else {
+		XUndefineCursor(g.display, g.window);
+	}
+	XSync(g.display, False);
+	return true;
+#else
+	(void)p;
+	(void)on;
+	return false;
+#endif
+}
 bool takeKeyboard(const clap_plugin* p) {
 #if defined(__linux__)
 	ProbeGui& g = guiOf(p);
@@ -1067,7 +1090,7 @@ int assignDrag(const clap_plugin* p, clap_id id, uint32_t phase, double travel) 
 	}
 	return ext->assign_drag(ext->ctx, id, phase, travel) ? 1 : 0;
 }
-const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture, askCallbackInProcess, markDirtyNow, registerTimer, registerFd, guiWindowId, guiRequestResize, guiViolations, guiDestroyedTotal, setLatency, changeLatency, setTail, renameGain, touchFromGui, askProcessEveryBlock, queryModDisplay, assignClick, dropSwing, queryModDisplayMany, reuseGain, setEcho, assignDrag, drawsFromBase, controlEdit, queryControlDisplay, assignClickControl, assignDragControl, stereoSwing, setRing, takeKeyboard };
+const probe::Extension kProbeExt { reportOut, setCounter, emitValue, emitGesture, askCallbackInProcess, markDirtyNow, registerTimer, registerFd, guiWindowId, guiRequestResize, guiViolations, guiDestroyedTotal, setLatency, changeLatency, setTail, renameGain, touchFromGui, askProcessEveryBlock, queryModDisplay, assignClick, dropSwing, queryModDisplayMany, reuseGain, setEcho, assignDrag, drawsFromBase, controlEdit, queryControlDisplay, assignClickControl, assignDragControl, stereoSwing, setRing, takeKeyboard, setTextCursor };
 
 // --- the plugin ---
 bool init(const clap_plugin* p) {

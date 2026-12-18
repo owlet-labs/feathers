@@ -740,6 +740,9 @@ uint32_t Synth::emitLaneNotes() {
 	// chunk stops there. Nothing in the chain emits → nothing delivered and no limit, so the chunking (and the render)
 	// of every patch without an arp is the one it always was.
 	uint32_t until = std::numeric_limits<uint32_t>::max();
+	// WHERE IN THE TICK THESE NOTES FALL, told to the lane BEFORE it asks its emitters: a device after an Arp is handed what the Arp made on the way down the lane,
+	// and reads its time against the tick phase of the chunk it runs in (a hosted plugin drops a start that reads as late). The voices are handed the same time below.
+	lane_.setEmitTime(noteOffsetInTick());
 	const size_t made = lane_.emitNotes(rackClock(), samplesRendered_, emittedNotes_.data(), emittedNotes_.size(),
 	                                    &until);
 	if (made == 0) {

@@ -2505,6 +2505,18 @@ size_t Rack::routeNotes(const device::NoteEvent* in, size_t count, device::NoteE
 	return deliverNotes(live, out, capacity);
 }
 
+void Rack::setEmitTime(uint32_t tick) noexcept {
+	if (laneRunning_ != nullptr) {
+		laneRunning_->engine().setEmitTime(tick);
+	}
+	const Lineup* live = live_.load(std::memory_order_acquire);
+	if (live != nullptr) {
+		for (Branch* b : live->branches) {
+			b->chain.engine().setEmitTime(tick);
+		}
+	}
+}
+
 size_t Rack::emitNotes(const device::TransportClock& clock, uint64_t sampleNow, device::NoteEvent* out,
                        size_t capacity, uint32_t* until) noexcept {
 	// THE PADS' KEYS FIRST: routed as notes arriving at this rack's input, at offset 0, whether or not a host note came this block (a rack

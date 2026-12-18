@@ -1346,6 +1346,17 @@ const device::ContainerOps kDeviceContainerOps {
 
 RackEngine& engineForTest(void* storage) { return stateOf(storage).engine; }
 RackBridge* bridgeOf(void* storage) { return storage != nullptr ? stateOf(storage).bridge.get() : nullptr; }
+
+void setEmitTimeOf(void* storage, uint32_t tick) noexcept {
+	if (storage == nullptr) {
+		return;
+	}
+	State& s = stateOf(storage);
+	s.engine.setEmitTime(tick);
+	if (s.laneRunning != nullptr) {
+		s.laneRunning->engine().setEmitTime(tick);
+	}
+}
 RackEngine* engineOf(void* storage) { return storage != nullptr ? &stateOf(storage).engine : nullptr; }
 
 Reading readingForTest(const void* storage) {

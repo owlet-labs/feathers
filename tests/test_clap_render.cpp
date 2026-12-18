@@ -12582,7 +12582,7 @@ TEST_CASE("a hosted instrument after an Arp INSIDE a Rack in the Feathers lane i
 	}
 }
 
-TEST_CASE("a hosted instrument after an Arp in the Feathers lane still gets every step on its sample after the plugin was reset part-way, in blocks that are not multiples of the tick") {
+TEST_CASE("a hosted instrument after an Arp in the Feathers lane still gets every step on its sample after the plugin was reset part-way, in blocks that are not multiples of the tick (480, 512, 333)") {
 	// WHAT THIS HOLDS: the tick grid (the Synth's motion) is zeroed by a reset while the count of samples rendered is not, and block sizes of 480 and 512 keep the host's blocks off the 64-sample grid, so
 	// a stamp derived from the one count would be wrong here and a stamp kept with the engine is not.
 	::setenv(feathers::fx::plugin::kPathVariable, FEATHERS_CLAP_INSTRUMENT_PATH, 1);
@@ -12616,13 +12616,13 @@ TEST_CASE("a hosted instrument after an Arp in the Feathers lane still gets ever
 		chord.pushNote(CLAP_EVENT_NOTE_ON, 0, 64, 2, 1.0);
 		chord.pushNote(CLAP_EVENT_NOTE_ON, 0, 67, 3, 1.0);
 		bool firstBlock = true;
-		bool wide = false;
+		const uint32_t sizes[3] = { 480u, 512u, 333u }; // none a multiple of the tick, and an odd one
+		size_t which = 0;
 		while (at < 6000 * 4 + 1000) {
-			const uint32_t frames = wide ? 512u : 480u;
+			const uint32_t frames = sizes[which++ % 3];
 			host.setTransport(static_cast<double>(at) / kSampleRate, true, false);
 			host.run(frames, firstBlock ? chord : none);
 			firstBlock = false;
-			wide = !wide;
 			at += frames;
 		}
 		for (uint32_t i = 0; i < probe.logged(); ++i) {

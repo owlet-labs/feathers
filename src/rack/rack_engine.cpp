@@ -509,17 +509,23 @@ size_t RackEngine::emitNotesNow(const device::TransportClock& clock, uint64_t sa
 				uint32_t until = std::numeric_limits<uint32_t>::max();
 				// A CONTAINER RUNS ITS OWN ENGINES' EMIT FROM INSIDE THIS ONE (its entry carries no time), so it is told the time first: the engines inside stamp what they make the same way,
 				// and a device after an emitter in there reads it as it would a host's note. Our own two containers, by tag (the registry holds copies of their descriptors, so an address would not match); any other holds no emitter.
+				bool holdsEngines = false; // what a container hands back was stamped by the engines inside it already, in the same time
 				if (device::sameTag(d->traits.tag, kDeviceDescriptor.traits.tag)) {
 					setEmitTimeOf(slot.storage.get(), stampTime);
+					holdsEngines = true;
 				}
 				else if (device::sameTag(d->traits.tag, parallel::kTraits.tag)) {
 					parallel::rackOf(slot.storage.get())->setEmitTime(stampTime);
+					holdsEngines = true;
 				}
 				const size_t made = d->notes->emitNotes(slot.storage.get(), clock, sampleNow, next.data() + produced,
 				                                        kMaxNotes - produced, &until);
-				// **STAMPED AT ONCE, BEFORE THE NEXT DEVICE IS HANDED THEM**: they fall now, in the tick (`setEmitTime`), as a host's note does.
-				for (size_t m = 0; m < std::min(made, kMaxNotes - produced); ++m) {
-					next[produced + m].timeSamples = emitTime_;
+				// **STAMPED AT ONCE, BEFORE THE NEXT DEVICE IS HANDED THEM**: they fall now, in the tick (`setEmitTime`), as a host's note does. An emitter's own offset is within THIS CALL (a
+				// pulse that makes a note 5 samples in says 5), so it is added to the time of the call: a note an Arp makes with none says 0 and falls at the call's time.
+				if (!holdsEngines) {
+					for (size_t m = 0; m < std::min(made, kMaxNotes - produced); ++m) {
+						next[produced + m].timeSamples += emitTime_;
+					}
 				}
 				produced += std::min(made, kMaxNotes - produced);
 				soonest = std::min(soonest, std::max<uint32_t>(until, 1));

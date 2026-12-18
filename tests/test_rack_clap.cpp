@@ -98,6 +98,8 @@
 #include "fx/plugin/plugin_types.h"
 #include "hosting/plugin_directory.h"
 #include "clap_probe/probe_ext.h"
+#include "fixtures/clap_probe/instrument_ext.h"
+#include "mod/arp/arp_types.h"
 #include "hosting/clap_guest.h"
 #include "hosting/hosting_prefs.h"
 #include "hosting/module.h"
@@ -10316,3 +10318,73 @@ TEST_CASE("the chain plugin: a hosted instrument at the top of the chain is LAYE
 TEST_CASE("the chain plugin: a hosted instrument with an audio input at the top of the chain is in SERIES, not the chain's audio plus its own") { chainGuestSeries(0); }
 TEST_CASE("the chain plugin: a hosted instrument inside a Rack is LAYERED over the chain's own audio, sample by sample") { chainGuestLayered(1); }
 TEST_CASE("the chain plugin: a hosted instrument with an audio input inside a Rack is in SERIES, not the chain's audio plus its own") { chainGuestSeries(1); }
+
+namespace {
+
+/// THE NOTE-ONS A HOSTED INSTRUMENT IS HANDED IN THE CHAIN PLUGIN WHEN A CHORD IS HELD AND AN ARP STANDS IN THE SAME CHAIN, BEFORE IT (`arpFirst`) OR AFTER IT: (sample as the probe counts them, MIDI key), in the order they
+/// arrived. The probe is read through its own log (the MIDI dialect: every event carries its bytes). 120 bpm from beat 0, the Arp's default 1/16: a step every 6000 samples.
+std::vector<std::pair<int64_t, int>> chainGuestOnsUnderArp(bool arpFirst) {
+	namespace pl = fx::plugin;
+	pl::setEnvOverrideAllowed(true);
+	::setenv(pl::kPathVariable, FEATHERS_CLAP_INSTRUMENT_PATH, 1);
+	hosting::setHostingEnabled(true);
+	ChainProbeKnobs knobs;
+	const auto dialect = reinterpret_cast<void (*)(uint32_t)>(knobs.module.symbol("feathers_probe_instrument_dialect"));
+	const auto logged = reinterpret_cast<uint32_t (*)()>(knobs.module.symbol("feathers_probe_instrument_logged"));
+	const auto eventAt = reinterpret_cast<void (*)(uint32_t, feathers::test::instrument::Event*)>(knobs.module.symbol("feathers_probe_instrument_event"));
+	REQUIRE(dialect != nullptr);
+	REQUIRE(logged != nullptr);
+	REQUIRE(eventAt != nullptr);
+	dialect(1);
+	std::vector<std::pair<int64_t, int>> ons;
+	{
+		Venue v(512);
+		const auto* ext = v.test();
+		REQUIRE(ext != nullptr);
+		REQUIRE(ext->add_device(v.plugin, arpFirst ? mod::arp::kTraits.tag : pl::kTraits.tag) != kNoInstance);
+		REQUIRE(ext->add_device(v.plugin, arpFirst ? pl::kTraits.tag : mod::arp::kTraits.tag) != kNoInstance);
+		for (int i = 0; i < 4; ++i) {
+			v.settle(); // the device opens the plugin
+		}
+		NoteHost h { v };
+		NoteStream chord;
+		chord.on(60).on(64).on(67);
+		(void)h.block(&chord);
+		while (h.at < 6000 * 4 + 2000) {
+			(void)h.block();
+		}
+		for (uint32_t i = 0; i < logged(); ++i) {
+			feathers::test::instrument::Event e;
+			eventAt(i, &e);
+			if (e.type == CLAP_EVENT_MIDI && (e.midi[0] & 0xf0) == 0x90 && e.midi[2] > 0) {
+				ons.emplace_back(static_cast<int64_t>(e.frame), static_cast<int>(e.midi[1]));
+			}
+		}
+	}
+	dialect(0);
+	::unsetenv(pl::kPathVariable);
+	return ons;
+}
+
+} // namespace
+
+TEST_CASE("the chain plugin: a hosted instrument AFTER an Arp is handed the arpeggio, not the chord; BEFORE the Arp it is handed the chord and no steps") {
+	// EACH ARRANGEMENT IS THE OTHER'S CONTROL, and the chord's own sample is the zero both are read from (the instrument counts frames from its own start).
+	const std::vector<std::pair<int64_t, int>> before = chainGuestOnsUnderArp(false); // instrument, then Arp
+	const std::vector<std::pair<int64_t, int>> after = chainGuestOnsUnderArp(true);   // Arp, then instrument
+	REQUIRE(before.size() == 3);
+	const int64_t zero = before[0].first;
+	const int chordKeys[3] = { 60, 64, 67 };
+	for (size_t i = 0; i < before.size(); ++i) {
+		CAPTURE(i);
+		CHECK(before[i].first == zero);
+		CHECK(before[i].second == chordKeys[i]);
+	}
+	REQUIRE(after.size() == 5);
+	const int arpKeys[5] = { 60, 64, 67, 60, 64 };
+	for (size_t i = 0; i < after.size(); ++i) {
+		CAPTURE(i);
+		CHECK(after[i].first - zero == static_cast<int64_t>(i) * 6000);
+		CHECK(after[i].second == arpKeys[i]);
+	}
+}

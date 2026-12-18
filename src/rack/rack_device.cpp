@@ -1282,6 +1282,12 @@ const device::AudioOps kDeviceAudioOps {
 	.setSidechain = [](void* storage, const float* left, const float* right, int, bool sounding) {
 		stateOf(storage).engine.setSidechain(left, right, sounding);
 	},
+	// A DEVICE INSIDE STILL PLAYING THE OUTER VOICE (a one-shot sample) holds it, as it would at the top (`RackEngine::voicePlaying`).
+	// Not while the chain is switched off: its voices are not run then.
+	.voicePlaying = [](const void* storage, size_t voice) {
+		const State& s = stateOf(storage);
+		return s.enabled && s.engine.voicePlaying(voice);
+	},
 };
 
 /// **THE NOTE ROAD**. The storage is the audio road's (a device declaring several capabilities shares one, built by

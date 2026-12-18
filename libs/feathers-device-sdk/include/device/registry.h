@@ -932,6 +932,13 @@ struct AudioOps {
 	/// answers true for as long as its ears differ, and for as long again afterwards as its own ramps need to bring them together, because a chunk that
 	/// turned mono before they met would step the right channel. NULL: the container needs none. APPENDED.
 	bool (*wantsStereoVoices)(void* storage) = nullptr;
+	/// **WHETHER THIS DEVICE STILL HAS SOUND OF ITS OWN TO MAKE FOR A VOICE WHOSE NOTE HAS BEEN RELEASED** (a one-shot sample
+	/// playing on to its end). Asked of a leaf's VOICE instance (`voice` is its own slot, and may be ignored), or of a two-stage
+	/// container's one instance for outer voice `voice` (it answers for the devices inside). While it answers true the host holds
+	/// the released voice as it holds one a per-voice envelope still shapes: the voice keeps sounding at the host's own level,
+	/// is still stolen and choked as any voice is, and a device answers false again by itself once its sound has ended (no
+	/// timeout). NULL IS THE DECLARATION that a released voice ends as the host's edge says. AUDIO THREAD, allocates nothing. APPENDED.
+	bool (*voicePlaying)(const void* storage, size_t voice) = nullptr;
 };
 
 /// WHAT A HOST TELLS A MODULATOR AT THE MOMENT IT ADVANCES IT.

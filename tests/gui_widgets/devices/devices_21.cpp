@@ -281,3 +281,103 @@ TEST_CASE("CHORUS: Retrig is a value box on the card and the window, and Off gre
 	(void)d.card->updateContent();
 	CHECK(tip(chr::Param::Rate) == std::string(chr::kParamDescs[static_cast<size_t>(chr::Param::Rate)].tooltip));
 }
+
+//==================================================================================================//
+// THE SAMPLER'S CARD: its picture's markers and its file road                                       //
+//==================================================================================================//
+
+#include "fx/sampler/sampler_types.h"
+#include "plugin/ui/sampler_card.h"
+
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+
+namespace {
+
+namespace smpw = feathers::fx::sampler;
+
+float samplerField(DynCardFixture<ui::SamplerCard>& d, smpw::Param p) { return d.f.deviceHost.fieldAt(d.device, static_cast<size_t>(p)); }
+
+} // namespace
+
+TEST_CASE("Sampler card: dragging a marker on the picture writes its control, by value, and the loop's markers show only while Loop is on") {
+	DynCardFixture<ui::SamplerCard> d(smpw::kTraits.tag);
+	ui::SampleStrip& strip = d.card->stripForTest();
+	REQUIRE(strip.width() > 40);
+	CHECK_FALSE(strip.loopShownForTest());
+	// START, FROM ITS PLACE AT 0 TO A QUARTER: the control reads the fraction of the picture the hand stopped at.
+	const float to = strip.xOf(0.25);
+	strip.dragForTest(0, strip.xOf(0.0), to);
+	CHECK(samplerField(d, smpw::Param::Start) == doctest::Approx(strip.fractionOf(to)).epsilon(1e-6));
+	CHECK(samplerField(d, smpw::Param::Start) == doctest::Approx(0.25).epsilon(2.0 / strip.width()));
+	strip.dragForTest(1, strip.xOf(1.0), strip.xOf(0.75));
+	CHECK(samplerField(d, smpw::Param::End) == doctest::Approx(0.75).epsilon(2.0 / strip.width()));
+	// THE LOOP'S MARKERS ARE NOT THERE TO CATCH WHILE LOOP IS OFF: a press at Loop End's place (1.0) catches nothing.
+	CHECK(strip.markerAt(strip.xOf(1.0)) == -1);
+	d.set(static_cast<size_t>(smpw::Param::Loop), 1.0f);
+	CHECK(strip.loopShownForTest());
+	CHECK(strip.markerAt(strip.xOf(1.0)) == 3);
+}
+
+TEST_CASE("Sampler card: a file loaded through the card names itself on the picture, and a refused one leaves the card as it was") {
+	const std::filesystem::path root = std::filesystem::temp_directory_path() / ("feathers-card-samples-" + std::to_string(::getpid()));
+	std::filesystem::remove_all(root);
+	std::filesystem::create_directories(root);
+	::setenv("FEATHERS_SAMPLE_ROOT", root.string().c_str(), 1);
+	{
+		// A MONO FLOAT WAV OF 480 FRAMES, written from the format's own layout.
+		std::vector<uint8_t> b;
+		const auto put = [&b](uint64_t v, int n) {
+			for (int i = 0; i < n; ++i) {
+				b.push_back(static_cast<uint8_t>(v >> (8 * i)));
+			}
+		};
+		const auto tag = [&b](const char* t) { b.insert(b.end(), t, t + 4); };
+		tag("RIFF");
+		put(36 + 480 * 4, 4);
+		tag("WAVE");
+		tag("fmt ");
+		put(16, 4);
+		put(3, 2);
+		put(1, 2);
+		put(48000, 4);
+		put(48000 * 4, 4);
+		put(4, 2);
+		put(32, 2);
+		tag("data");
+		put(480 * 4, 4);
+		for (int i = 0; i < 480; ++i) {
+			const float v = 0.5f;
+			uint32_t bits = 0;
+			std::memcpy(&bits, &v, 4);
+			put(bits, 4);
+		}
+		std::ofstream out(root / "kick.wav", std::ios::binary);
+		out.write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
+		std::ofstream(root / "notes.txt") << "not audio";
+	}
+	{
+		DynCardFixture<ui::SamplerCard> d(smpw::kTraits.tag);
+		CHECK_FALSE(d.card->loadSample((root / "kick.wav").string())); // no instance on file yet: nothing to load into, and no crash
+		// AN INSTANCE, FILED THE WAY THE CONVERGER FILES ONE.
+		feathers::rack::RackEngine outer { feathers::rack::kRackAxes, feathers::hostCatalogue() };
+		outer.prepare(48000.0, 4096);
+		const size_t lane = outer.addDevice(smpw::kTraits.tag);
+		REQUIRE(lane != feathers::rack::RackEngine::kNoSlot);
+		void* storage = outer.slotAtLane(lane).storage.get();
+		REQUIRE(storage != nullptr);
+		d.f.bridge.fxBodies().attach(d.device, storage);
+		REQUIRE(d.f.deviceHost.containerSurfaceOf(d.device) == storage);
+		CHECK(d.card->labelForTest().empty());
+		REQUIRE(d.card->loadSample((root / "kick.wav").string()));
+		CHECK(d.card->labelForTest() == "kick.wav");
+		CHECK_FALSE(d.card->loadSample((root / "notes.txt").string()));
+		CHECK(d.card->labelForTest() == "kick.wav"); // the refusal changed nothing
+		CHECK(smpw::sampleFrames(storage) == 480);
+		d.f.bridge.fxBodies().attach(d.device, nullptr);
+	}
+	::unsetenv("FEATHERS_SAMPLE_ROOT");
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+}

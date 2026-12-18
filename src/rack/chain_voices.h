@@ -98,6 +98,8 @@ public:
 		/// SAMPLES SPENT IN THE TAIL, and the run of exact zeros its stage has put out up to its last sample.
 		uint64_t tailAge = 0;
 		uint32_t zeroRun = 0;
+		/// A DEVICE STILL PLAYS ITS TAIL (`holdTail`): an edge the release caught in its rise goes on rising to 1.
+		bool tailRises = false;
 	};
 
 	ChainVoices();
@@ -125,6 +127,10 @@ public:
 	void setTails(bool tails) noexcept;
 	/// SLOT `slot`'S TAIL HAS NOTHING LEFT SHAPING IT: its edge falls from here. Nothing for a voice not in its tail.
 	void endTail(size_t slot) noexcept;
+	/// SLOT `slot`'S TAIL IS STILL BEING PLAYED BY A DEVICE OF ITS OWN (`AudioOps::voicePlaying`, a one-shot sample): its age goes back
+	/// to zero, so `kTailCapSeconds` (the bound on what an envelope can still shape) never cuts a sound the device ends by itself,
+	/// and an edge the release caught in its rise finishes rising. Nothing for a voice not in its tail.
+	void holdTail(size_t slot) noexcept;
 	/// WHAT SLOT `slot`'S STAGE PUT OUT OVER ITS LAST `n` SAMPLES: `trailingZeros` of them exact zero at the end (`n` all).
 	/// A tail that has been exactly silent `kSilentSamples` in a row is freed.
 	void heard(size_t slot, int n, int trailingZeros) noexcept;

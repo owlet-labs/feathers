@@ -12642,3 +12642,420 @@ TEST_CASE("a hosted instrument after an Arp in the Feathers lane still gets ever
 	}
 }
 #endif // __linux__
+
+//==================================================================================================//
+// THE SAMPLER IN THE SYNTH'S LANE, THROUGH THE REAL PLUGIN OBJECT                                    //
+//==================================================================================================//
+
+#include "fx/sampler/sample_data.h"
+#include "fx/sampler/sample_file.h"
+#include "fx/sampler/sampler_types.h"
+
+#include <filesystem>
+#include <fstream>
+
+namespace {
+
+namespace smp = feathers::fx::sampler;
+
+/// A SCRATCH SAMPLE FOLDER, named by `FEATHERS_SAMPLE_ROOT` for the case's length (never a real home).
+struct SamplerFolder {
+	std::filesystem::path root;
+	SamplerFolder() {
+		static int n = 0;
+		root = std::filesystem::temp_directory_path() / ("feathers-render-samples-" + std::to_string(::getpid()) + "-" + std::to_string(++n));
+		std::filesystem::remove_all(root);
+		std::filesystem::create_directories(root);
+		::setenv("FEATHERS_SAMPLE_ROOT", root.string().c_str(), 1);
+	}
+	~SamplerFolder() {
+		::unsetenv("FEATHERS_SAMPLE_ROOT");
+		std::error_code ec;
+		std::filesystem::remove_all(root, ec);
+	}
+	/// A MONO IEEE-float WAV at 48 kHz holding `x`, written from the format's own layout; its path.
+	[[nodiscard]] std::string write(const char* name, const std::vector<float>& x) const {
+		std::vector<uint8_t> b;
+		const auto put = [&b](uint64_t v, int n) {
+			for (int i = 0; i < n; ++i) {
+				b.push_back(static_cast<uint8_t>(v >> (8 * i)));
+			}
+		};
+		const auto tag = [&b](const char* t) { b.insert(b.end(), t, t + 4); };
+		tag("RIFF");
+		put(36 + x.size() * 4, 4);
+		tag("WAVE");
+		tag("fmt ");
+		put(16, 4);
+		put(3, 2);
+		put(1, 2);
+		put(48000, 4);
+		put(48000 * 4, 4);
+		put(4, 2);
+		put(32, 2);
+		tag("data");
+		put(x.size() * 4, 4);
+		for (const float v : x) {
+			uint32_t bits = 0;
+			std::memcpy(&bits, &v, 4);
+			put(bits, 4);
+		}
+		const std::filesystem::path p = root / name;
+		std::ofstream out(p, std::ios::binary | std::ios::trunc);
+		out.write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
+		return p.string();
+	}
+	/// THE BODY AN EDITOR'S LOAD OF `path` LEAVES: the pointer, its size and FNV-1a 64 over the bytes, restated here.
+	[[nodiscard]] std::vector<uint8_t> bodyFor(const std::string& path) const {
+		std::ifstream in(path, std::ios::binary);
+		const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		const smp::SamplePointer ptr = smp::pointerFor(std::filesystem::canonical(path).string(), bytes.size(), smp::fnv1a64(bytes.data(), bytes.size()), root.string());
+		return smp::encodePointer(true, ptr);
+	}
+};
+
+constexpr double kSamplerTone = 375.0; // 128 samples a period at 48 kHz
+constexpr uint32_t kSamplerBlock = 256;
+
+std::vector<float> samplerSine(size_t frames, float amp = 0.5f) {
+	std::vector<float> v(frames);
+	for (size_t i = 0; i < frames; ++i) {
+		v[i] = amp * static_cast<float>(std::sin(2.0 * 3.14159265358979323846 * kSamplerTone * static_cast<double>(i) / 48000.0));
+	}
+	return v;
+}
+
+/// ONE RUN OF THE SYNTH: a Sampler in its lane (none when `body` is empty, depth 0) or inside a Chain in its lane (depth 1), with
+/// its controls set by name, `keys` on at frame `kOn` of the second block and off `hold` samples later; the left output of `blocks`.
+struct SamplerLaneRun {
+	std::vector<float> left;
+	std::vector<double> sounding; ///< voices sounding after each block
+	int sleptAt = -1;             ///< the first block that returned SLEEP, -1 none
+	int soundAfterSleep = 0;      ///< blocks with sound after that SLEEP
+	long allocations = 0;         ///< allocations inside process() over the run
+	long buffers = 0;             ///< sample buffers alive in the process at the run's end, its plugin still up
+};
+constexpr uint32_t kOn = 16;
+
+SamplerLaneRun samplerLaneRun(const SamplerFolder& folder, const std::string& file, int depth, const std::vector<std::pair<const char*, double>>& controls,
+                              const std::vector<int16_t>& keys, uint32_t hold, int blocks, bool untilSleep = false) {
+	SamplerLaneRun run;
+	HostedPlugin host;
+	const clap_plugin* p = host.plugin();
+	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(p->get_extension(p, CLAP_EXT_FEATHERS_TEST_CHAIN));
+	REQUIRE(chain != nullptr);
+	EventList events;
+	if (!file.empty()) {
+		if (depth == 0) {
+			const uint32_t slot = chain->add_device(p, smp::kTraits.tag);
+			REQUIRE(slot != UINT32_MAX);
+			for (const auto& [name, value] : controls) {
+				REQUIRE(chain->set_control(p, slot, name, value));
+			}
+			p->stop_processing(p);
+			p->deactivate(p);
+			REQUIRE(p->activate(p, kSampleRate, 1, kMaxFrames));
+			REQUIRE(p->start_processing(p));
+			(void)host.run(kSamplerBlock, events);
+			// THE EDITOR'S ROAD: the pointer body loaded into the running instance, as a drop or an open does.
+			const std::vector<uint8_t> body = folder.bodyFor(file);
+			REQUIRE(chain->edit_device_body(p, slot, body.data(), body.size()));
+		}
+		else {
+			// DEPTH 1: inside a Chain device; DEPTH 2: inside the first chain of a Rack (the hosted-instrument cases' seat).
+			const uint32_t slot = chain->add_device(p, depth == 1 ? feathers::rack::kDeviceDescriptor.traits.tag : feathers::rack::parallel::kTraits.tag);
+			REQUIRE(slot != UINT32_MAX);
+			for (int i = 0; i < 3; ++i) {
+				p->on_main_thread(p);
+				REQUIRE(chain->provision(p));
+				(void)host.run(kSamplerBlock, events);
+			}
+			void* storage = const_cast<void*>(chain->device_storage(p, slot));
+			REQUIRE(storage != nullptr);
+			feathers::rack::RackBridge* inner = nullptr;
+			if (depth == 1) {
+				inner = feathers::rack::bridgeOf(storage);
+			}
+			else {
+				feathers::rack::parallel::Rack* rack = feathers::rack::parallel::rackOf(storage);
+				REQUIRE(rack != nullptr);
+				REQUIRE(rack->chainAt(0) != nullptr);
+				inner = rack->chainAt(0)->bridge();
+			}
+			REQUIRE(inner != nullptr);
+			const feathers::DeviceInstanceId leaf = inner->addDevice(smp::kTraits.tag);
+			REQUIRE(leaf != feathers::kNoInstance);
+			inner->drain();
+			const feathers::device::Descriptor& d = smp::kDescriptor;
+			for (const auto& [name, value] : controls) {
+				size_t at = d.params.size();
+				for (size_t i = 0; i < d.params.size(); ++i) {
+					if (std::strcmp(d.params[i].name, name) == 0) {
+						at = i;
+					}
+				}
+				REQUIRE(at < d.params.size());
+				inner->setField(leaf, at, static_cast<float>(value)); // the Chain's own editing road
+			}
+			inner->drain();
+			void* leafStorage = inner->containerSurfaceOf(leaf);
+			REQUIRE(leafStorage != nullptr);
+			REQUIRE(smp::loadFile(leafStorage, file).ok); // the leaf's own editor road inside the Chain
+		}
+		(void)host.run(kSamplerBlock, events);
+	}
+	else {
+		(void)host.run(kSamplerBlock, events);
+		(void)host.run(kSamplerBlock, events);
+	}
+	events.clear();
+	for (const int16_t k : keys) {
+		events.pushNote(CLAP_EVENT_NOTE_ON, kOn, k, k, 1.0);
+	}
+	uint32_t offLeft = kOn + hold; // frames from this block's start to the off
+	bool offSent = false;
+	for (int b = 0; b < blocks; ++b) {
+		if (!offSent && offLeft < kSamplerBlock) {
+			for (const int16_t k : keys) {
+				events.pushNote(CLAP_EVENT_NOTE_OFF, offLeft, k, k, 0.0);
+			}
+			offSent = true;
+		}
+		const clap_process_status status = host.run(kSamplerBlock, events);
+		run.allocations += host.allocationsInLastProcess();
+		events.clear();
+		if (!offSent) {
+			offLeft -= kSamplerBlock;
+		}
+		run.left.insert(run.left.end(), host.left().begin(), host.left().begin() + kSamplerBlock);
+		run.sounding.push_back(synthValue(p, CLAP_FEATHERS_SYNTH_SOUNDING_VOICES));
+		if (run.sleptAt < 0 && status == CLAP_PROCESS_SLEEP) {
+			run.sleptAt = b;
+		}
+		else if (run.sleptAt >= 0) {
+			run.soundAfterSleep += peakOf(host.left(), kSamplerBlock) > 0.0f ? 1 : 0;
+		}
+		if (untilSleep && run.sleptAt >= 0 && b > run.sleptAt + 2) {
+			break;
+		}
+	}
+	run.buffers = smp::liveSampleBuffersForTest();
+	return run;
+}
+
+/// THE SAMPLER'S SHARE OF A RUN: what it added over the same run without it.
+std::vector<float> minus(const std::vector<float>& a, const std::vector<float>& b) {
+	REQUIRE(a.size() == b.size());
+	std::vector<float> d(a.size());
+	for (size_t i = 0; i < a.size(); ++i) {
+		d[i] = a[i] - b[i];
+	}
+	return d;
+}
+
+/// TWO NOTES (60, root, and 67) IN THE SYNTH'S LANE AT `depth`: each voice's sampler adds the file read at its own pitch, times the
+/// voice's own gain, which a DC file (0.25) measures by value in the same run shape. One buffer in the process for the two voices.
+void samplerTwoVoices(int depth) {
+	const SamplerFolder folder;
+	const std::string tone = folder.write("tone.wav", samplerSine(96000));
+	const std::string dc = folder.write("dc.wav", std::vector<float>(96000, 0.25f));
+	constexpr int kBlocks = 40;
+	const std::vector<int16_t> keys { 60, 67 };
+	const SamplerLaneRun none = samplerLaneRun(folder, "", depth, {}, keys, 1u << 30, kBlocks);
+	const long buffersBefore = smp::liveSampleBuffersForTest();
+	const SamplerLaneRun withTone = samplerLaneRun(folder, tone, depth, {}, keys, 1u << 30, kBlocks);
+	const SamplerLaneRun withDc = samplerLaneRun(folder, dc, depth, {}, keys, 1u << 30, kBlocks);
+	CHECK(withTone.buffers == buffersBefore + 1); // ONE buffer for the two voices while the plugin plays
+	CHECK(smp::liveSampleBuffersForTest() == buffersBefore); // and gone with the plugin
+	CHECK(withTone.allocations == 0);
+	const std::vector<float> part = minus(withTone.left, none.left);
+	const std::vector<float> gain = minus(withDc.left, none.left); // 0.25 x (g60 + g67), the two voices' gains alike
+	const double r = std::pow(2.0, 7.0 / 12.0);
+	float worst = 0.0f;
+	float peak = 0.0f;
+	for (size_t i = kOn + 400; i < part.size(); ++i) {
+		const double n = static_cast<double>(i) - kOn;
+		const double g = static_cast<double>(gain[i]) / 0.5; // one voice's gain
+		const double want = g * (0.5 * std::sin(2.0 * 3.14159265358979323846 * kSamplerTone * n / 48000.0)
+		                         + 0.5 * std::sin(2.0 * 3.14159265358979323846 * kSamplerTone * n * r / 48000.0));
+		worst = std::max(worst, static_cast<float>(std::fabs(static_cast<double>(part[i]) - want)));
+		peak = std::max(peak, std::fabs(part[i]));
+	}
+	CAPTURE(worst);
+	CAPTURE(peak);
+	CHECK(peak > 0.1f); // not vacuous: the sampler is heard
+	CHECK(worst < 3.0e-3f);
+	CHECK(withTone.sounding.back() == 2.0);
+}
+
+/// A ONE-SHOT OF A QUARTER SECOND AFTER A 64-SAMPLE KEY at `depth`: its voice sounds on past the key until the sample's end (the
+/// envelope on Voice Level still shapes what is heard), and the plugin sleeps only after it; a gated one ends with the default release.
+void samplerOneShotOutlivesKey(int depth) {
+	const SamplerFolder folder;
+	// TWO SECONDS: longer than the default patch's own release (a gated note's voice ends about a second after a short key), so the
+	// hold is the sample's and not the envelope's.
+	const std::string dc = folder.write("dc.wav", std::vector<float>(96000, 0.25f));
+	constexpr int kBlocks = 600;
+	const SamplerLaneRun gated = samplerLaneRun(folder, dc, depth, {}, { 60 }, 64, kBlocks, true);
+	const SamplerLaneRun shot = samplerLaneRun(folder, dc, depth, { { "Sampler Mode", 1.0 } }, { 60 }, 64, kBlocks, true);
+	const SamplerLaneRun none = samplerLaneRun(folder, "", depth, {}, { 60 }, 64, kBlocks, true);
+	const auto lastSounding = [](const SamplerLaneRun& r) {
+		int last = -1;
+		for (size_t b = 0; b < r.sounding.size(); ++b) {
+			if (r.sounding[b] > 0.0) {
+				last = static_cast<int>(b);
+			}
+		}
+		return last;
+	};
+	const int endBlock = static_cast<int>((kOn + 96000) / kSamplerBlock); // the block the sample ends in
+	CAPTURE(lastSounding(gated));
+	CAPTURE(lastSounding(shot));
+	CAPTURE(lastSounding(none));
+	CHECK(lastSounding(shot) >= endBlock - 1); // held to the sample's end (it ends 16 samples into block `endBlock`)
+	CHECK(lastSounding(shot) <= endBlock + 2); // and freed with it
+	CHECK(lastSounding(gated) == lastSounding(none)); // a gated note ends as the synth's own voice does
+	CHECK(lastSounding(none) < endBlock - 100);        // and that is well before the sample's end: the hold is the sample's
+	// SLEEP AFTER SILENCE AND NOT BEFORE (the reverb case's shape).
+	CHECK(shot.sleptAt >= 0);
+	CHECK(shot.sleptAt >= lastSounding(shot));
+	CHECK(shot.soundAfterSleep == 0);
+	CHECK(shot.allocations == 0);
+	// WHAT THE DEFAULT PATCH DOES TO IT, for the record: the one-shot's gain (its DC over 0.25) where the key went up, and how long after
+	// the key it falls below -60 dB of that.
+	if (depth == 0) {
+		const SamplerLaneRun shotLong = samplerLaneRun(folder, dc, depth, { { "Sampler Mode", 1.0 } }, { 60 }, 64, 300);
+		const SamplerLaneRun noneLong = samplerLaneRun(folder, "", depth, {}, { 60 }, 64, 300);
+		const std::vector<float> g = minus(shotLong.left, noneLong.left);
+		const size_t key = kOn + 64;
+		const float atKey = g[key] / 0.25f;
+		size_t below = g.size();
+		for (size_t i = key; i < g.size(); ++i) {
+			if (std::fabs(g[i] / 0.25f) < 1.0e-3f * std::max(atKey, 1.0e-9f)) {
+				below = i;
+				break;
+			}
+		}
+		float peakAfter = 0.0f;
+		size_t peakAt = key;
+		for (size_t i = key; i < g.size(); ++i) {
+			if (std::fabs(g[i] / 0.25f) > peakAfter) {
+				peakAfter = std::fabs(g[i] / 0.25f);
+				peakAt = i;
+			}
+		}
+		MESSAGE("default patch, one-shot after a 64-sample key: gain at the key " << atKey << ", its peak after the key " << peakAfter << " at "
+		        << static_cast<double>(peakAt - key) / 48.0 << " ms, below -60 dB of the key's gain "
+		        << (below < g.size() ? static_cast<double>(below - key) / 48.0 : -1.0) << " ms after the key");
+	}
+}
+
+} // namespace
+
+TEST_CASE("a Sampler in the Synth's lane plays two notes at their own pitches from one sample, by value against each voice's gain") { samplerTwoVoices(0); }
+TEST_CASE("a Sampler inside a Chain in the Synth's lane plays two notes at their own pitches from one sample, by value against each voice's gain") { samplerTwoVoices(1); }
+TEST_CASE("a one-shot Sampler in the Synth's lane holds its voice past a short key to the sample's end, and the plugin sleeps only after it") { samplerOneShotOutlivesKey(0); }
+TEST_CASE("a one-shot Sampler inside a Chain in the Synth's lane holds its voice past a short key to the sample's end, and the plugin sleeps only after it") { samplerOneShotOutlivesKey(1); }
+
+TEST_CASE("what a Sampler inside a Rack in the Synth's lane does with two notes today, measured against the same Sampler at the top") {
+	// A FINDING, NOT A PROMISE: the Rack has no voice stage (its chains fan out), so this records how a Sampler inside one sounds, by the
+	// two pitches' amplitudes in what it adds over the synth alone, beside the same at the top of the lane.
+	const SamplerFolder folder;
+	const std::string tone = folder.write("tone.wav", samplerSine(96000));
+	const std::vector<int16_t> keys { 60, 67 };
+	const SamplerLaneRun none = samplerLaneRun(folder, "", 0, {}, keys, 1u << 30, 40);
+	const SamplerLaneRun top = samplerLaneRun(folder, tone, 0, {}, keys, 1u << 30, 40);
+	const SamplerLaneRun inRack = samplerLaneRun(folder, tone, 2, {}, keys, 1u << 30, 40);
+	const std::vector<float> topPart = minus(top.left, none.left);
+	const std::vector<float> rackPart = minus(inRack.left, none.left);
+	const auto amp = [](const std::vector<float>& x, double hz) {
+		double re = 0.0, im = 0.0, win = 0.0;
+		const size_t from = 2048, n = 4096;
+		for (size_t i = 0; i < n; ++i) {
+			const double hann = 0.5 - 0.5 * std::cos(2.0 * 3.14159265358979323846 * static_cast<double>(i) / static_cast<double>(n - 1));
+			const double w = 2.0 * 3.14159265358979323846 * hz / 48000.0;
+			re += hann * x[from + i] * std::cos(w * static_cast<double>(i));
+			im -= hann * x[from + i] * std::sin(w * static_cast<double>(i));
+			win += hann;
+		}
+		return 2.0 * std::sqrt(re * re + im * im) / win;
+	};
+	const double r = std::pow(2.0, 7.0 / 12.0);
+	MESSAGE("Sampler at the top of the lane adds " << amp(topPart, kSamplerTone) << " at the root's pitch and " << amp(topPart, kSamplerTone * r)
+	        << " a fifth up; inside a Rack " << amp(rackPart, kSamplerTone) << " and " << amp(rackPart, kSamplerTone * r));
+	CHECK(amp(topPart, kSamplerTone) > 0.05); // the reference is there
+}
+
+namespace {
+
+/// THE SAME RUN WITH THE OSCILLATOR (its defaults: a unit sine at the note) in place of the Sampler: at the top of the lane, or inside
+/// the first chain of a Rack. The control for the Sampler's Rack finding.
+std::vector<float> oscillatorLaneRun(bool inRack, const std::vector<int16_t>& keys, int blocks) {
+	HostedPlugin host;
+	const clap_plugin* p = host.plugin();
+	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(p->get_extension(p, CLAP_EXT_FEATHERS_TEST_CHAIN));
+	REQUIRE(chain != nullptr);
+	EventList events;
+	if (!inRack) {
+		REQUIRE(chain->add_device(p, feathers::fx::fmsource::kTraits.tag) != UINT32_MAX);
+		p->stop_processing(p);
+		p->deactivate(p);
+		REQUIRE(p->activate(p, kSampleRate, 1, kMaxFrames));
+		REQUIRE(p->start_processing(p));
+	}
+	else {
+		const uint32_t slot = chain->add_device(p, feathers::rack::parallel::kTraits.tag);
+		REQUIRE(slot != UINT32_MAX);
+		for (int i = 0; i < 3; ++i) {
+			p->on_main_thread(p);
+			REQUIRE(chain->provision(p));
+			(void)host.run(kSamplerBlock, events);
+		}
+		feathers::rack::parallel::Rack* rack = feathers::rack::parallel::rackOf(const_cast<void*>(chain->device_storage(p, slot)));
+		REQUIRE(rack != nullptr);
+		REQUIRE(rack->chainAt(0) != nullptr);
+		feathers::rack::RackBridge* inner = rack->chainAt(0)->bridge();
+		REQUIRE(inner != nullptr);
+		REQUIRE(inner->addDevice(feathers::fx::fmsource::kTraits.tag) != feathers::kNoInstance);
+		inner->drain();
+	}
+	(void)host.run(kSamplerBlock, events);
+	(void)host.run(kSamplerBlock, events);
+	for (const int16_t k : keys) {
+		events.pushNote(CLAP_EVENT_NOTE_ON, kOn, k, k, 1.0);
+	}
+	std::vector<float> out;
+	for (int b = 0; b < blocks; ++b) {
+		(void)host.run(kSamplerBlock, events);
+		events.clear();
+		out.insert(out.end(), host.left().begin(), host.left().begin() + kSamplerBlock);
+	}
+	return out;
+}
+
+} // namespace
+
+TEST_CASE("the Oscillator inside a Rack in the Synth's lane, against the same Oscillator at the top: the control for the Sampler's Rack finding") {
+	const SamplerFolder folder; // only for the synth-alone run's shape
+	const std::vector<int16_t> keys { 60, 67 };
+	const SamplerLaneRun none = samplerLaneRun(folder, "", 0, {}, keys, 1u << 30, 40);
+	const std::vector<float> top = minus(oscillatorLaneRun(false, keys, 40), none.left);
+	const std::vector<float> inRack = minus(oscillatorLaneRun(true, keys, 40), none.left);
+	const auto amp = [](const std::vector<float>& x, double hz) {
+		double re = 0.0, im = 0.0, win = 0.0;
+		const size_t from = 2048, n = 4096;
+		for (size_t i = 0; i < n; ++i) {
+			const double hann = 0.5 - 0.5 * std::cos(2.0 * 3.14159265358979323846 * static_cast<double>(i) / static_cast<double>(n - 1));
+			const double w = 2.0 * 3.14159265358979323846 * hz / 48000.0;
+			re += hann * x[from + i] * std::cos(w * static_cast<double>(i));
+			im -= hann * x[from + i] * std::sin(w * static_cast<double>(i));
+			win += hann;
+		}
+		return 2.0 * std::sqrt(re * re + im * im) / win;
+	};
+	const double f60 = 440.0 * std::pow(2.0, (60.0 - 69.0) / 12.0);
+	const double f67 = 440.0 * std::pow(2.0, (67.0 - 69.0) / 12.0);
+	MESSAGE("Oscillator at the top of the lane adds " << amp(top, f60) << " at key 60 and " << amp(top, f67) << " at key 67; inside a Rack "
+	        << amp(inRack, f60) << " and " << amp(inRack, f67));
+	CHECK(amp(top, f60) > 0.05);
+}

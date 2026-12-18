@@ -1,0 +1,379 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the terms of the GNU
+ * General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * Feathers is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with Feathers. If not, see
+ * <https://www.gnu.org/licenses/>.
+ */
+
+#include "plugin/ui/sampler_card.h"
+
+#include "device/utf8_path.h"
+#include "plugin/ui/notify_tray.h"
+#include "plugin/ui/theme.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace feathers::ui {
+
+namespace smp = fx::sampler;
+
+//--------------------------------------------------------------------------------------------------//
+// THE PICTURE                                                                                       //
+//--------------------------------------------------------------------------------------------------//
+
+SampleStrip::SampleStrip(Roads roads, DeviceControl& start, DeviceControl& end, DeviceControl& loopStart, DeviceControl& loopEnd,
+                         DeviceControl& loop)
+    : roads_(std::move(roads)), start_(&start), end_(&end), loopStart_(&loopStart), loopEnd_(&loopEnd), loop_(&loop) {
+	onMouseDown() = [this](const visage::MouseEvent& e) { press(e.position.x); };
+	onMouseDrag() = [this](const visage::MouseEvent& e) { move(e.position.x); };
+	onMouseUp() = [this](const visage::MouseEvent&) { release(); };
+}
+
+bool SampleStrip::loopShown() const { return loop_->value() >= 0.5; }
+
+DeviceControl& SampleStrip::marker(int m) const {
+	switch (m) {
+	case 0: return *start_;
+	case 1: return *end_;
+	case 2: return *loopStart_;
+	default: return *loopEnd_;
+	}
+}
+
+float SampleStrip::xOf(double fraction) const {
+	const float w = std::max(1.0f, static_cast<float>(width()) - 2.0f * kInset);
+	return kInset + static_cast<float>(std::clamp(fraction, 0.0, 1.0)) * w;
+}
+
+double SampleStrip::fractionOf(float x) const {
+	const float w = std::max(1.0f, static_cast<float>(width()) - 2.0f * kInset);
+	return std::clamp(static_cast<double>((x - kInset) / w), 0.0, 1.0);
+}
+
+int SampleStrip::markerAt(float x) const {
+	int best = -1;
+	float bestDistance = kGrabPixels;
+	const int count = loopShown() ? 4 : 2;
+	for (int m = 0; m < count; ++m) {
+		const float d = std::fabs(x - xOf(marker(m).value()));
+		if (d <= bestDistance) {
+			best = m;
+			bestDistance = d;
+		}
+	}
+	return best;
+}
+
+void SampleStrip::press(float x) {
+	dragging_ = markerAt(x);
+	if (dragging_ < 0) {
+		if (roads_.open) {
+			roads_.open();
+		}
+		return;
+	}
+	marker(dragging_).beginGesture();
+	marker(dragging_).setValue(fractionOf(x));
+	redraw();
+}
+
+void SampleStrip::move(float x) {
+	if (dragging_ < 0) {
+		return;
+	}
+	marker(dragging_).setValue(fractionOf(x));
+	redraw();
+}
+
+void SampleStrip::release() {
+	if (dragging_ >= 0) {
+		marker(dragging_).endGesture();
+	}
+	dragging_ = -1;
+}
+
+void SampleStrip::dragForTest(int m, float fromX, float toX) {
+	dragging_ = -1;
+	press(fromX);
+	if (dragging_ != m) {
+		release();
+		return;
+	}
+	move(toX);
+	release();
+}
+
+void SampleStrip::dropFiles(const std::vector<std::string>& paths) {
+	if (!paths.empty() && roads_.load) {
+		roads_.load(paths.front());
+	}
+}
+
+void SampleStrip::offeredControls(std::vector<Offered>& out) const {
+	for (DeviceControl* c : { start_, end_, loopStart_, loopEnd_ }) {
+		out.push_back({ c, Road::Gesture });
+	}
+}
+
+void SampleStrip::draw(visage::Canvas& canvas) {
+	const auto w = static_cast<float>(width());
+	const auto h = static_cast<float>(height());
+	canvas.setColor(withAlpha(kVoid, 0.6f));
+	canvas.roundedRectangle(0.0f, 0.0f, w, h, 3.0f);
+	const float top = kLabelHeight + 2.0f;
+	const float wave = std::max(1.0f, h - top - kInset);
+	const float mid = top + 0.5f * wave;
+	const std::vector<float> peaks = roads_.peaks ? roads_.peaks() : std::vector<float> {};
+	const float x0 = xOf(std::min(start_->value(), end_->value()));
+	const float x1 = xOf(std::max(start_->value(), end_->value()));
+	if (!peaks.empty()) {
+		const float span = std::max(1.0f, w - 2.0f * kInset);
+		const int columns = static_cast<int>(span);
+		for (int c = 0; c < columns; ++c) {
+			const size_t from = static_cast<size_t>(c) * peaks.size() / static_cast<size_t>(columns);
+			const size_t to = std::max(from + 1, static_cast<size_t>(c + 1) * peaks.size() / static_cast<size_t>(columns));
+			float peak = 0.0f;
+			for (size_t i = from; i < to && i < peaks.size(); ++i) {
+				peak = std::max(peak, peaks[i]);
+			}
+			const float x = kInset + static_cast<float>(c) + 0.5f;
+			const bool inside = x >= x0 && x <= x1;
+			canvas.setColor(withAlpha(kValue, inside ? 0.6f : 0.18f));
+			const float half = std::min(1.0f, peak) * 0.5f * wave;
+			canvas.segment(x, mid - half, x, std::max(mid + half, mid - half + 1.0f), 1.0f, false);
+		}
+	}
+	else {
+		canvas.setColor(withAlpha(kMuted, 0.9f));
+		canvas.text("drop a WAV, AIFF or FLAC here, or click to open one", font(kKnobReadoutSize), visage::Font::kCenter, 0.0f, mid - 6.0f, w, 12.0f);
+	}
+	// THE LOOP, while it is on: a band between its two markers.
+	if (loopShown()) {
+		const float l0 = xOf(std::min(loopStart_->value(), loopEnd_->value()));
+		const float l1 = xOf(std::max(loopStart_->value(), loopEnd_->value()));
+		canvas.setColor(withAlpha(kAccent, 0.15f));
+		canvas.rectangle(l0, top, std::max(1.0f, l1 - l0), wave);
+		canvas.setColor(withAlpha(kAccent, 0.7f));
+		for (const float x : { l0, l1 }) {
+			canvas.segment(x, top, x, top + wave, 1.0f, true);
+		}
+	}
+	canvas.setColor(kAccent);
+	for (const float x : { x0, x1 }) {
+		canvas.segment(x, top, x, top + wave, 1.2f, true);
+		canvas.rectangle(x - 3.0f, top - 3.0f, 6.0f, 3.0f);
+	}
+	canvas.setColor(withAlpha(kInk, 0.85f));
+	canvas.text(roads_.label ? roads_.label() : std::string(), font(kKnobReadoutSize), visage::Font::kLeft, kInset, 1.0f, w - 2.0f * kInset,
+	            kLabelHeight);
+}
+
+//--------------------------------------------------------------------------------------------------//
+// THE CARD                                                                                          //
+//--------------------------------------------------------------------------------------------------//
+
+SamplerCard::SamplerCard(backplane::DeviceHost& host, DeviceInstanceId id, Notifier* notifier)
+    : GenericCard(host, id, smp::kDescriptor, notifier), notifier_(notifier) {
+	SampleStrip::Roads roads;
+	roads.peaks = [this] {
+		void* s = sampleStorage();
+		return s != nullptr ? smp::samplePeaks(s) : std::vector<float> {};
+	};
+	roads.label = [this] { return label(); };
+	roads.load = [this](const std::string& path) { (void)loadSample(path); };
+	roads.open = [this] { chooseFile(); };
+	const auto at = [this](smp::Param p) -> DeviceControl& { return control(static_cast<size_t>(p)); };
+	strip_ = std::make_unique<SampleStrip>(std::move(roads), at(smp::Param::Start), at(smp::Param::End), at(smp::Param::LoopStart),
+	                                       at(smp::Param::LoopEnd), at(smp::Param::Loop));
+	addChild(strip_.get());
+}
+
+SamplerCard::~SamplerCard() = default;
+
+visage::Bounds SamplerCard::stripBounds() const {
+	const float left = bodyLeft() + kPad;
+	const float top = kHeadHeight + kRowGap - bodyScroll();
+	return { left, top, std::max(0.0f, bodyWidth() - 2.0f * kPad), kStripHeight };
+}
+
+void SamplerCard::resized() {
+	GenericCard::resized();
+	const visage::Bounds b = stripBounds();
+	strip_->setBounds(b.x(), b.y(), b.width(), b.height());
+	strip_->setVisible(!folded());
+}
+
+std::string sampleLabel(backplane::DeviceHost& host, DeviceInstanceId id) {
+	void* s = host.containerSurfaceOf(id);
+	if (s == nullptr) {
+		return {};
+	}
+	std::string text = smp::sampleName(s);
+	if (const std::string why = smp::unavailableReason(s); !why.empty()) {
+		text += text.empty() ? why : " · " + why;
+	}
+	if (const std::string note = smp::locationNote(s); !note.empty()) {
+		text += text.empty() ? note : " · " + note;
+	}
+	return text;
+}
+
+bool loadSampleInto(backplane::DeviceHost& host, DeviceInstanceId id, Notifier* notifier, const std::string& path) {
+	void* s = host.containerSurfaceOf(id);
+	if (s == nullptr) {
+		return false;
+	}
+	const smp::LoadResult r = smp::loadFile(s, path);
+	if (!r.ok) {
+		if (notifier != nullptr) {
+			notifier->say("Could not load the sample: " + r.reason);
+		}
+		return false;
+	}
+	host.bodyEdited(id);
+	if (notifier != nullptr) {
+		const std::string note = smp::locationNote(s);
+		notifier->say("Loaded " + smp::sampleName(s) + (note.empty() ? std::string() : " (" + note + ")"));
+	}
+	return true;
+}
+
+std::string SamplerCard::label() const { return sampleLabel(ownHost(), deviceId()); }
+
+bool SamplerCard::loadSample(const std::string& path) {
+	if (!loadSampleInto(ownHost(), deviceId(), notifier_, path)) {
+		return false;
+	}
+	(void)updateContent();
+	return true;
+}
+
+void SamplerCard::chooseFile() {
+	FileDialogOptions o;
+	o.mode = FileDialogOptions::Mode::OpenFile;
+	o.title = "Open sample";
+	o.filters = { { "Audio", { "wav", "aif", "aiff", "flac" } } };
+	o.parent = nativeWindowOf(this);
+	(void)dialog_.open(o, [this](const FileDialogResult& r) {
+		if (r.chosen()) {
+			(void)loadSample(feathers::utf8Of(r.path));
+		}
+		else if (r.status == FileDialogResult::Status::Failed && notifier_ != nullptr) {
+			notifier_->say(r.error);
+		}
+	});
+}
+
+bool SamplerCard::updateContent() {
+	bool moved = GenericCard::updateContent();
+	// WHAT THE PICTURE DRAWS, COMPARED RATHER THAN ASSUMED: a new sample (its serial), or a new word about it.
+	void* s = sampleStorage();
+	const uint64_t serial = s != nullptr ? smp::sampleSerial(s) : 0;
+	std::string text = label();
+	if (serial != drawnSerial_ || text != drawnLabel_) {
+		drawnSerial_ = serial;
+		drawnLabel_ = std::move(text);
+		moved = true;
+	}
+	if (s != nullptr) {
+		smp::collect(s); // what the audio thread retired, freed on this thread's beat
+	}
+	const visage::Bounds b = stripBounds();
+	strip_->setBounds(b.x(), b.y(), b.width(), b.height()); // the scroll moves it; setBounds de-duplicates
+	if (moved) {
+		strip_->redraw();
+		redraw();
+	}
+	return moved;
+}
+
+//--------------------------------------------------------------------------------------------------//
+// THE WINDOW                                                                                        //
+//--------------------------------------------------------------------------------------------------//
+
+namespace {
+
+void openSampleDialog(FileDialog& dialog, const visage::Frame* parent, std::function<void(const std::string&)> load, Notifier* notifier) {
+	FileDialogOptions o;
+	o.mode = FileDialogOptions::Mode::OpenFile;
+	o.title = "Open sample";
+	o.filters = { { "Audio", { "wav", "aif", "aiff", "flac" } } };
+	o.parent = nativeWindowOf(parent);
+	(void)dialog.open(o, [load = std::move(load), notifier](const FileDialogResult& r) {
+		if (r.chosen()) {
+			load(feathers::utf8Of(r.path));
+		}
+		else if (r.status == FileDialogResult::Status::Failed && notifier != nullptr) {
+			notifier->say(r.error);
+		}
+	});
+}
+
+} // namespace
+
+SamplerExpanded::SamplerExpanded(backplane::DeviceHost& host, WidgetRegistry& registry, DeviceInstanceId id, Notifier* notifier)
+    : GenericExpanded(host, registry, id, smp::kDescriptor, notifier), notifier_(notifier) {
+	SampleStrip::Roads roads;
+	roads.peaks = [this] {
+		void* s = sampleStorage();
+		return s != nullptr ? smp::samplePeaks(s) : std::vector<float> {};
+	};
+	roads.label = [this] { return sampleLabel(ownHost(), deviceId()); };
+	roads.load = [this](const std::string& path) {
+		if (loadSampleInto(ownHost(), deviceId(), notifier_, path)) {
+			(void)updateContent();
+		}
+	};
+	roads.open = [this] {
+		openSampleDialog(dialog_, this, [this](const std::string& path) {
+			if (loadSampleInto(ownHost(), deviceId(), notifier_, path)) {
+				(void)updateContent();
+			}
+		}, notifier_);
+	};
+	const auto at = [this](smp::Param p) -> DeviceControl& { return controlFor(static_cast<size_t>(p)); };
+	strip_ = std::make_unique<SampleStrip>(std::move(roads), at(smp::Param::Start), at(smp::Param::End), at(smp::Param::LoopStart),
+	                                       at(smp::Param::LoopEnd), at(smp::Param::Loop));
+	addChild(strip_.get());
+}
+
+SamplerExpanded::~SamplerExpanded() = default;
+
+void SamplerExpanded::resized() {
+	GenericExpanded::resized();
+	const float w = std::max(0.0f, static_cast<float>(width()) - 2.0f * kPad - bodyRightInset());
+	strip_->setBounds(kPad, kPad, w, kStripHeight);
+	strip_->setVisible(!bodyCollapsed());
+}
+
+bool SamplerExpanded::updateContent() {
+	bool moved = GenericExpanded::updateContent();
+	void* s = sampleStorage();
+	const uint64_t serial = s != nullptr ? smp::sampleSerial(s) : 0;
+	std::string text = sampleLabel(ownHost(), deviceId());
+	if (serial != drawnSerial_ || text != drawnLabel_) {
+		drawnSerial_ = serial;
+		drawnLabel_ = std::move(text);
+		moved = true;
+	}
+	if (s != nullptr) {
+		smp::collect(s);
+	}
+	if (moved) {
+		strip_->redraw();
+	}
+	return moved;
+}
+
+} // namespace feathers::ui

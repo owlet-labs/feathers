@@ -24,6 +24,8 @@
 #include "rack/rack_engine.h"
 #include <cstdio>
 #include "mod/macros8/macros8_types.h"
+#include "rack/parallel_rack.h"
+#include "rack/rack_device.h"
 #include "rack/site_chains.h"
 
 #include "device/modulatable.h"
@@ -453,6 +455,7 @@ size_t RackEngine::dropControllersFor(device::NoteEvent* list, size_t count, siz
 
 size_t RackEngine::emitNotesNow(const device::TransportClock& clock, uint64_t sampleNow, device::NoteEvent* out,
                                 size_t capacity, uint32_t* samplesUntilNext) noexcept {
+	const uint32_t stampTime = emitTime_;
 	uint32_t soonest = std::numeric_limits<uint32_t>::max();
 	bool scheduled = false; // an emitter named a next call (`notesScheduled`)
 	size_t emitters = 0; // how many stand in the chain — `emitPiece` ends their notes when one leaves
@@ -504,8 +507,20 @@ size_t RackEngine::emitNotesNow(const device::TransportClock& clock, uint64_t sa
 				// ITS OWN EVENTS AFTER WHAT IT PASSED ON, in the room left. The count is clamped, as `advanceNotes`
 				// clamps one: a device's word is not trusted with the next device's buffer.
 				uint32_t until = std::numeric_limits<uint32_t>::max();
+				// A CONTAINER RUNS ITS OWN ENGINES' EMIT FROM INSIDE THIS ONE (its entry carries no time), so it is told the time first: the engines inside stamp what they make the same way,
+				// and a device after an emitter in there reads it as it would a host's note. Our own two containers, by tag (the registry holds copies of their descriptors, so an address would not match); any other holds no emitter.
+				if (device::sameTag(d->traits.tag, kDeviceDescriptor.traits.tag)) {
+					setEmitTimeOf(slot.storage.get(), stampTime);
+				}
+				else if (device::sameTag(d->traits.tag, parallel::kTraits.tag)) {
+					parallel::rackOf(slot.storage.get())->setEmitTime(stampTime);
+				}
 				const size_t made = d->notes->emitNotes(slot.storage.get(), clock, sampleNow, next.data() + produced,
 				                                        kMaxNotes - produced, &until);
+				// **STAMPED AT ONCE, BEFORE THE NEXT DEVICE IS HANDED THEM**: they fall now, in the tick (`setEmitTime`), as a host's note does.
+				for (size_t m = 0; m < std::min(made, kMaxNotes - produced); ++m) {
+					next[produced + m].timeSamples = emitTime_;
+				}
 				produced += std::min(made, kMaxNotes - produced);
 				soonest = std::min(soonest, std::max<uint32_t>(until, 1));
 				scheduled = scheduled || until != std::numeric_limits<uint32_t>::max();
@@ -3598,7 +3613,7 @@ void RackEngine::processStereo(float* left, float* right, int frames,
 			}
 			// AND WHAT THE SELF-CLOCKED DEVICES MAKE IN THIS PIECE, after its host notes reached them (an arp hears a chord
 			// change in the piece it falls in, before it is asked for a step there).
-			emitPiece(piece.clock, at, len, leftCount);
+			emitPiece(piece.clock, at, len, partPhase, leftCount);
 			tickPhase_ = partPhase;
 			sideL_ = sideL != nullptr ? sideL + at : nullptr;
 			sideR_ = sideR != nullptr ? sideR + at : nullptr;
@@ -3850,7 +3865,7 @@ void RackEngine::appendInventedOffs(uint32_t at, size_t& leftCount) noexcept {
 	leftCount += inventedOffsInto(blockNotesLeft_.data() + leftCount, kMaxNotes - std::min(leftCount, kMaxNotes), at);
 }
 
-void RackEngine::emitPiece(const device::TransportClock& clock, int pieceStart, int frames, size_t& leftCount) noexcept {
+void RackEngine::emitPiece(const device::TransportClock& clock, int pieceStart, int frames, int tickAtStart, size_t& leftCount) noexcept {
 	// AN ACTIVATE RESET THE ARP, which forgot what it sounded; the instrument downstream did not. Ended first.
 	if (flushInvented_) {
 		appendInventedOffs(static_cast<uint32_t>(pieceStart), leftCount);
@@ -3860,6 +3875,7 @@ void RackEngine::emitPiece(const device::TransportClock& clock, int pieceStart, 
 	while (at < frames) {
 		const device::TransportClock now = at == 0 ? clock : advanced(clock, static_cast<double>(at) / sampleRate_);
 		uint32_t until = std::numeric_limits<uint32_t>::max();
+		emitTime_ = static_cast<uint32_t>(tickAtStart + at); // where in the tick this emit falls: what a device after an emitter reads its notes against
 		// AT MOST THE ROOM LEFT, so every event `emitNotesNow` counts as sounding (or ended) is one the host is handed.
 		const size_t made = emitNotesNow(now, emitSample_ + static_cast<uint64_t>(at), emitScratch_.data(),
 		                                 std::min(emitScratch_.size(), kMaxNotes - leftCount), &until);

@@ -151,6 +151,8 @@ RackEngine& engineForTest(void* storage);
 /// files for the instance (`ContainerBodies::attach`, `DeviceHost::containerSurfaceOf`). Null before the
 /// device has adopted a catalogue.
 RackBridge* bridgeOf(void* storage);
+/// Tell the engines inside the Chain device at `storage` where in the tick the notes their emitters make now fall (`RackEngine::setEmitTime`). Message or audio thread, from the engine that holds this device.
+void setEmitTimeOf(void* storage, uint32_t tick) noexcept;
 /// THE ENGINE INSIDE — for a case reaching a voice instance, which has no bridge (rack roadmap §8).
 RackEngine* engineOf(void* storage);
 

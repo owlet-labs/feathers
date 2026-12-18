@@ -891,6 +891,8 @@ public:
 	}
 	/// What the chains' self-clocked devices (an Arp, a Pattern) emit now, through the same mix; `*until` the soonest any
 	/// wants its next call. A chain whose last emitter leaves has the notes it invented ended.
+	/// Tell the engines inside this Rack (its lane and every chain) where in the tick the notes their emitters make now fall (`RackEngine::setEmitTime`).
+	void setEmitTime(uint32_t tick) noexcept;
 	size_t emitNotes(const device::TransportClock& clock, uint64_t sampleNow, device::NoteEvent* out, size_t capacity,
 	                 uint32_t* until) noexcept;
 	/// What the chains' own emitters made (`emitNotes` is this, after the pads' keys).

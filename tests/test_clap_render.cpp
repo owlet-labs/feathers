@@ -12400,4 +12400,245 @@ void guestNotesReach(int depth) {
 TEST_CASE("a hosted instrument holding a pedal with nothing sounding keeps the Feathers plugin awake over silent blocks, and lets it sleep once the pedal is up") { guestPedalKeepsAwake(0); }
 TEST_CASE("a hosted instrument inside a Rack in the Feathers lane holding a pedal with nothing sounding keeps the plugin awake, and lets it sleep once the pedal is up") { guestPedalKeepsAwake(1); }
 TEST_CASE("a hosted instrument inside a Rack in the Feathers lane is handed the note on, the pedal and the note off on their samples") { guestNotesReach(1); }
+
+namespace {
+
+/// WHAT A HOSTED INSTRUMENT IS HANDED WHEN A CHORD IS HELD AND AN ARP STANDS IN THE SAME LANE, BEFORE IT (`arpFirst`) OR AFTER IT: its note-ons as (sample from the song's beat 0, MIDI key), in the order
+/// they arrived. The probe is read through its own log (the MIDI dialect, so every event carries its bytes). 120 bpm, the default 1/16: a step every 6000 samples from beat 0, as the Arp's own case has it.
+std::vector<std::pair<int64_t, int>> guestNoteOnsUnderArp(bool arpFirst, const char* emitterTag = feathers::mod::arp::kTraits.tag,
+                                                          bool (*configure)(const clap_plugin*, const clap_plugin_feathers_test_chain*, uint32_t) = nullptr) {
+	::setenv(feathers::fx::plugin::kPathVariable, FEATHERS_CLAP_INSTRUMENT_PATH, 1);
+	std::vector<std::pair<int64_t, int>> ons;
+	{
+		ProbeKnobs knobs;
+		LaneProbe probe;
+		HostedPlugin host;
+		feathers::hosting::setHostingEnabled(true);
+		feathers::fx::plugin::setEnvOverrideAllowed(true);
+		const clap_plugin* p = host.plugin();
+		const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(p->get_extension(p, CLAP_EXT_FEATHERS_TEST_CHAIN));
+		REQUIRE(chain != nullptr);
+		const char* first = arpFirst ? emitterTag : feathers::fx::plugin::kTraits.tag;
+		const char* second = arpFirst ? feathers::fx::plugin::kTraits.tag : emitterTag;
+		const uint32_t firstSlot = chain->add_device(p, first);
+		const uint32_t secondSlot = chain->add_device(p, second);
+		REQUIRE(firstSlot != UINT32_MAX);
+		REQUIRE(secondSlot != UINT32_MAX);
+		if (configure != nullptr) {
+			REQUIRE(configure(p, chain, arpFirst ? firstSlot : secondSlot));
+		}
+		p->stop_processing(p);
+		p->deactivate(p);
+		REQUIRE(p->activate(p, kSampleRate, 1, kMaxFrames)); // the hosted plugin is opened and activated with the devices seated
+		REQUIRE(p->start_processing(p));
+		EventList none;
+		host.setTransport(0.0, false, false);
+		host.run(kMaxFrames, none); // the lane adopts its devices at a block
+		int64_t at = kMaxFrames;
+		const int64_t zero = at; // the song's beat 0 stands here, in the probe's own count of frames too (it was made at the activate above)
+		EventList chord;
+		chord.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+		chord.pushNote(CLAP_EVENT_NOTE_ON, 0, 64, 2, 1.0);
+		chord.pushNote(CLAP_EVENT_NOTE_ON, 0, 67, 3, 1.0);
+		bool firstBlock = true;
+		long allocations = 0; // what the audio thread allocated in any block of the run: the emit road is held to none
+		while (at < zero + 6000 * 4 + 1000) {
+			host.setTransport(static_cast<double>(at - zero) / kSampleRate, true, false);
+			host.run(kMaxFrames, firstBlock ? chord : none);
+			allocations += host.allocationsInLastProcess();
+			firstBlock = false;
+			at += kMaxFrames;
+		}
+		CHECK(allocations == 0);
+		for (uint32_t i = 0; i < probe.logged(); ++i) {
+			const auto e = probe.at(i);
+			if (e.type == CLAP_EVENT_MIDI && (e.midi[0] & 0xf0) == 0x90 && e.midi[2] > 0) {
+				ons.emplace_back(static_cast<int64_t>(e.frame) - zero, static_cast<int>(e.midi[1]));
+			}
+		}
+	}
+	::unsetenv(feathers::fx::plugin::kPathVariable);
+	return ons;
+}
+
+} // namespace
+
+TEST_CASE("a hosted instrument AFTER an Arp in the Feathers lane is handed the arpeggio, not the chord; BEFORE the Arp it is handed the chord and no steps") {
+	// EACH ARRANGEMENT IS THE OTHER'S CONTROL: the two streams differ in count, in keys and in samples, so neither can pass by the instrument hearing something else.
+	const std::vector<std::pair<int64_t, int>> after = guestNoteOnsUnderArp(true);  // Arp, then instrument
+	const std::vector<std::pair<int64_t, int>> before = guestNoteOnsUnderArp(false); // instrument, then Arp
+	// AFTER THE ARP: single notes in sequence, one a step (6000 samples), the chord's keys in turn: never three at once.
+	REQUIRE(after.size() == 5);
+	const int arpKeys[5] = { 60, 64, 67, 60, 64 };
+	for (size_t i = 0; i < after.size(); ++i) {
+		CAPTURE(i);
+		CHECK(after[i].first == static_cast<int64_t>(i) * 6000);
+		CHECK(after[i].second == arpKeys[i]);
+	}
+	// BEFORE THE ARP: the chord as played, three note-ons on the sample they were played on, in the order played, and not one step.
+	REQUIRE(before.size() == 3);
+	const int chordKeys[3] = { 60, 64, 67 };
+	for (size_t i = 0; i < before.size(); ++i) {
+		CAPTURE(i);
+		CHECK(before[i].first == 0);
+		CHECK(before[i].second == chordKeys[i]);
+	}
+}
+
+TEST_CASE("a hosted instrument AFTER a Pattern in the Feathers lane is handed the pattern's steps, not the chord; BEFORE the Pattern it is handed the chord and no steps") {
+	// every step a note, as the Pattern's own sweep configures it
+	const auto configure = [](const clap_plugin* p, const clap_plugin_feathers_test_chain* c, uint32_t slot) {
+		return c->set_control(p, slot, "P1 Density", 0.0) && c->set_control(p, slot, "P1 Hold", 0.0) && c->set_control(p, slot, "P1 Detail", 0.0);
+	};
+	const auto after = guestNoteOnsUnderArp(true, feathers::mod::arp::pat::kTraits.tag, configure);
+	const auto before = guestNoteOnsUnderArp(false, feathers::mod::arp::pat::kTraits.tag, configure);
+	REQUIRE(before.size() == 3);
+	const int chordKeys[3] = { 60, 64, 67 };
+	for (size_t i = 0; i < before.size(); ++i) {
+		CAPTURE(i);
+		CHECK(before[i].first == 0);
+		CHECK(before[i].second == chordKeys[i]);
+	}
+	// AFTER: one note on a step, 6000 samples apart from the song's beat 0, never two at once
+	REQUIRE(after.size() >= 5);
+	for (size_t i = 0; i < 5; ++i) {
+		CAPTURE(i);
+		CHECK(after[i].first == static_cast<int64_t>(i) * 6000);
+	}
+}
+
+namespace {
+
+/// THE SAME CHORD AND ARP, WITH BOTH IN THE FIRST CHAIN OF A RACK IN THE LANE, the Arp before the instrument: what the instrument is handed, as (sample from the song's beat 0, MIDI key).
+std::vector<std::pair<int64_t, int>> guestNoteOnsUnderArpInRack() {
+	::setenv(feathers::fx::plugin::kPathVariable, FEATHERS_CLAP_INSTRUMENT_PATH, 1);
+	std::vector<std::pair<int64_t, int>> ons;
+	{
+		ProbeKnobs knobs;
+		LaneProbe probe;
+		HostedPlugin host;
+		feathers::hosting::setHostingEnabled(true);
+		feathers::fx::plugin::setEnvOverrideAllowed(true);
+		const clap_plugin* p = host.plugin();
+		const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(p->get_extension(p, CLAP_EXT_FEATHERS_TEST_CHAIN));
+		REQUIRE(chain != nullptr);
+		const uint32_t rackSlot = chain->add_device(p, feathers::rack::parallel::kTraits.tag);
+		REQUIRE(rackSlot != UINT32_MAX);
+		const auto restart = [&] {
+			p->stop_processing(p);
+			p->deactivate(p);
+			REQUIRE(p->activate(p, kSampleRate, 1, kMaxFrames));
+			REQUIRE(p->start_processing(p));
+		};
+		restart();
+		EventList none;
+		(void)host.run(kGuestBlock, none);
+		(void)chain->provision(p);
+		feathers::rack::parallel::Rack* rack = feathers::rack::parallel::rackOf(const_cast<void*>(chain->device_storage(p, rackSlot)));
+		REQUIRE(rack != nullptr);
+		REQUIRE(rack->chainAt(0) != nullptr);
+		feathers::rack::RackBridge* inner = rack->chainAt(0)->bridge();
+		REQUIRE(inner != nullptr);
+		REQUIRE(inner->addDevice(feathers::mod::arp::kTraits.tag) != feathers::kNoInstance);
+		REQUIRE(inner->addDevice(feathers::fx::plugin::kTraits.tag) != feathers::kNoInstance);
+		inner->drain();
+		restart(); // the hosted plugin is opened and activated with the devices seated
+		host.setTransport(0.0, false, false);
+		host.run(kMaxFrames, none);
+		int64_t at = kMaxFrames;
+		const int64_t zero = at;
+		EventList chord;
+		chord.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+		chord.pushNote(CLAP_EVENT_NOTE_ON, 0, 64, 2, 1.0);
+		chord.pushNote(CLAP_EVENT_NOTE_ON, 0, 67, 3, 1.0);
+		bool firstBlock = true;
+		while (at < zero + 6000 * 4 + 1000) {
+			host.setTransport(static_cast<double>(at - zero) / kSampleRate, true, false);
+			host.run(kMaxFrames, firstBlock ? chord : none);
+			firstBlock = false;
+			at += kMaxFrames;
+		}
+		for (uint32_t i = 0; i < probe.logged(); ++i) {
+			const auto e = probe.at(i);
+			if (e.type == CLAP_EVENT_MIDI && (e.midi[0] & 0xf0) == 0x90 && e.midi[2] > 0) {
+				ons.emplace_back(static_cast<int64_t>(e.frame) - zero, static_cast<int>(e.midi[1]));
+			}
+		}
+	}
+	::unsetenv(feathers::fx::plugin::kPathVariable);
+	return ons;
+}
+
+} // namespace
+
+TEST_CASE("a hosted instrument after an Arp INSIDE a Rack in the Feathers lane is handed the arpeggio, one step at a time") {
+	const std::vector<std::pair<int64_t, int>> ons = guestNoteOnsUnderArpInRack();
+	REQUIRE(ons.size() == 5);
+	const int arpKeys[5] = { 60, 64, 67, 60, 64 };
+	for (size_t i = 0; i < ons.size(); ++i) {
+		CAPTURE(i);
+		CHECK(ons[i].first == static_cast<int64_t>(i) * 6000);
+		CHECK(ons[i].second == arpKeys[i]);
+	}
+}
+
+TEST_CASE("a hosted instrument after an Arp in the Feathers lane still gets every step on its sample after the plugin was reset part-way, in blocks that are not multiples of the tick") {
+	// WHAT THIS HOLDS: the tick grid (the Synth's motion) is zeroed by a reset while the count of samples rendered is not, and block sizes of 480 and 512 keep the host's blocks off the 64-sample grid, so
+	// a stamp derived from the one count would be wrong here and a stamp kept with the engine is not.
+	::setenv(feathers::fx::plugin::kPathVariable, FEATHERS_CLAP_INSTRUMENT_PATH, 1);
+	std::vector<std::pair<int64_t, int>> ons;
+	{
+		ProbeKnobs knobs;
+		LaneProbe probe;
+		HostedPlugin host;
+		feathers::hosting::setHostingEnabled(true);
+		feathers::fx::plugin::setEnvOverrideAllowed(true);
+		const clap_plugin* p = host.plugin();
+		const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(p->get_extension(p, CLAP_EXT_FEATHERS_TEST_CHAIN));
+		REQUIRE(chain != nullptr);
+		REQUIRE(chain->add_device(p, feathers::mod::arp::kTraits.tag) != UINT32_MAX);
+		REQUIRE(chain->add_device(p, feathers::fx::plugin::kTraits.tag) != UINT32_MAX);
+		p->stop_processing(p);
+		p->deactivate(p);
+		REQUIRE(p->activate(p, kSampleRate, 1, kMaxFrames));
+		REQUIRE(p->start_processing(p));
+		EventList none;
+		host.setTransport(0.0, false, false);
+		for (int i = 0; i < 3; ++i) {
+			host.run(480, none); // 1440 samples: not a whole number of ticks
+		}
+		p->reset(p); // the host's reset: the tick grid starts again, the count of samples rendered does not
+		host.run(480, none);
+		host.run(480, none);
+		int64_t at = 0; // the song's beat 0 stands at the next block's start
+		EventList chord;
+		chord.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+		chord.pushNote(CLAP_EVENT_NOTE_ON, 0, 64, 2, 1.0);
+		chord.pushNote(CLAP_EVENT_NOTE_ON, 0, 67, 3, 1.0);
+		bool firstBlock = true;
+		bool wide = false;
+		while (at < 6000 * 4 + 1000) {
+			const uint32_t frames = wide ? 512u : 480u;
+			host.setTransport(static_cast<double>(at) / kSampleRate, true, false);
+			host.run(frames, firstBlock ? chord : none);
+			firstBlock = false;
+			wide = !wide;
+			at += frames;
+		}
+		for (uint32_t i = 0; i < probe.logged(); ++i) {
+			const auto e = probe.at(i);
+			if (e.type == CLAP_EVENT_MIDI && (e.midi[0] & 0xf0) == 0x90 && e.midi[2] > 0) {
+				ons.emplace_back(static_cast<int64_t>(e.frame), static_cast<int>(e.midi[1]));
+			}
+		}
+	}
+	::unsetenv(feathers::fx::plugin::kPathVariable);
+	REQUIRE(ons.size() == 5);
+	const int arpKeys[5] = { 60, 64, 67, 60, 64 };
+	for (size_t i = 0; i < ons.size(); ++i) {
+		CAPTURE(i);
+		CHECK(ons[i].first - ons[0].first == static_cast<int64_t>(i) * 6000); // the first step is the chord's own sample, on beat 0
+		CHECK(ons[i].second == arpKeys[i]);
+	}
+}
 #endif // __linux__

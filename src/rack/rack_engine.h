@@ -1173,6 +1173,10 @@ public:
 	/// WHERE THE NEXT `processBus` STARTS INSIDE THE CONTROL TICK, 0..kTickWindow-1, or -1 when the host
 	/// does not render on the tick grid (the standalone rack): a device is then handed no windows at all.
 	void setTickPhase(int phase) noexcept { tickPhase_ = phase; }
+	/// **WHERE IN THE TICK THE NOTES AN EMITTER MAKES NOW FALL** — the time they are stamped with BEFORE a device after the emitter is handed them (`emitNotesNow`), in the convention host notes
+	/// reach a device by (an offset inside the control tick, the one `setTickPhase` counts from). An emitter makes its notes with no time of their own; a hosted plugin after an Arp reads that
+	/// time against the tick phase of its block, and a note stamped 0 at a later phase reads as already late and is dropped. Set by the host before each `emitNotesNow`.
+	void setEmitTime(uint32_t tick) noexcept { emitTime_ = tick; }
 	/// **WHAT TIME IT IS AT THE START OF THE NEXT `processBus` / `processVoice`** — for a host that cuts a
 	/// segment into chunks between two `beginBlock`s (Feathers renders its lane in ≤32-frame chunks). The
 	/// standalone rack's own host path advances `piece.clock` per piece; a host that calls `processBus`
@@ -1949,7 +1953,7 @@ private:
 	/// the piece's first sample and at every sample an emitter names after it (`emitNotesNow`), the clock advanced to
 	/// that sample; what leaves the chain is appended to `blockNotesLeft_` at `pieceStart` + the sample. Nothing at all
 	/// with no emitter in the chain, so a pass-through block is the one it always was.
-	void emitPiece(const device::TransportClock& clock, int pieceStart, int frames, size_t& leftCount) noexcept;
+	void emitPiece(const device::TransportClock& clock, int pieceStart, int frames, int tickAtStart, size_t& leftCount) noexcept;
 	/// `beginBlock`, with the note pass only when `notes` — a host block cut into tick pieces runs its notes once.
 	void beginPiece(int frames, const backplane::BlockContext& block, bool notes);
 	/// `writeOutputForVoice` and `startOutputForVoice`: a tick's ramp into `value`, or a start flat at it.
@@ -2140,6 +2144,7 @@ private:
 	uint64_t routesSerial_ = 1;
 	uint64_t inputRebuilds_ = 0;
 	int tickPhase_ = -1; // see `setTickPhase`
+	uint32_t emitTime_ = 0; // see `setEmitTime`
 	/// WHERE `processStereo` STANDS INSIDE THE CONTROL TICK, across host blocks — the standalone rack's own tick grid.
 	int hostTickPhase_ = 0;
 	void (*tickHook_)(void* ctx, int frames, const backplane::BlockContext& block) = nullptr;

@@ -348,6 +348,8 @@ public:
 	void setSidechain(const float* left, const float* right, bool sounding) noexcept { engine_.setSidechain(left, right, sounding); }
 	void processBus(float* left, float* right, int frames) { engine_.processBus(left, right, frames); }
 	void setTickPhase(int phase) noexcept { engine_.setTickPhase(phase); }
+	/// Where in the tick the notes a self-clocked device makes now fall — `RackEngine::setEmitTime`.
+	void setEmitTime(uint32_t tick) noexcept { engine_.setEmitTime(tick); }
 	/// The song's clock at the next chunk's first sample — see `RackEngine::setClock`.
 	void setClock(const device::TransportClock& clock) noexcept { engine_.setClock(clock); }
 	void resetVoice(size_t voice) noexcept { engine_.resetVoice(voice); }

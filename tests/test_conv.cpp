@@ -560,6 +560,8 @@ TEST_CASE("an IR whose file name is not ASCII loads, and is listed beside its ne
 
 #if !defined(_WIN32)
 #include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <chrono>
@@ -600,6 +602,12 @@ TEST_CASE("an impulse path that names a FIFO with a writer streaming into it rea
 	REQUIRE(::mkfifo(path.c_str(), 0600) == 0);
 	std::atomic<bool> stop { false };
 	std::thread writer([&] {
+		// A READER THAT HAS GONE (the loader refuses without reading, and closes) MAKES A WRITE RAISE SIGPIPE, which would end the whole TEST process
+		// when this thread's write is the first to notice: block it on this thread, so the write returns EPIPE, which is this writer's normal end.
+		sigset_t pipeSignal;
+		sigemptyset(&pipeSignal);
+		sigaddset(&pipeSignal, SIGPIPE);
+		pthread_sigmask(SIG_BLOCK, &pipeSignal, nullptr);
 		const int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC); // blocks until a reader opens
 		if (fd < 0) {
 			return;

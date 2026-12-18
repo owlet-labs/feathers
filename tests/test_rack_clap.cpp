@@ -29,6 +29,7 @@
 #include <thread>
 #if defined(__linux__)
 #include <poll.h>
+#include "x_turn.h"
 #endif
 #include <atomic>
 #include <cstddef>
@@ -9464,6 +9465,7 @@ clap_host makeFdHost() {
 }
 
 struct KeyRig {
+	const feathers::test::XTurn turn; // first in, last out: these cases move the focus and the pointer and press keys at the server, one display having one of each
 	clap_host host = makeFdHost();
 	const clap_plugin* plugin = nullptr;
 	const clap_plugin_gui* gui = nullptr;
@@ -9593,6 +9595,7 @@ struct KeyRig {
 		}
 		(void)editor->syncLane();
 		editor->updateCards();
+		watch();
 		std::this_thread::sleep_for(std::chrono::milliseconds(3));
 	}
 	void beats(int n) {
@@ -9606,7 +9609,24 @@ struct KeyRig {
 		XGetInputFocus(display, &at, &revert);
 		return at;
 	}
+	/// SET WHEN A WINDOW OF ANOTHER PROCESS WAS ON TOP OF THE PLUGIN'S where the pointer was meant to be on it (cases run side by side on one display, and only the ones that press keys
+	/// take the turn): the cursor and the click are then that window's, and what the case saw says nothing of the plugin. The case is run again.
+	bool watching = false;
+	bool occluded = false;
+	void watch() {
+		if (!watching) {
+			return;
+		}
+		const ::Window mine = static_cast<::Window>(ui::window_kind::topLevel(pluginWindow));
+		::Window root = 0, top = 0;
+		int x = 0, y = 0, wx = 0, wy = 0;
+		unsigned mask = 0;
+		if (mine != 0 && XQueryPointer(display, DefaultRootWindow(display), &root, &top, &x, &y, &wx, &wy, &mask) != 0 && top != mine) {
+			occluded = true;
+		}
+	}
 	void pointerTo(int x, int y) {
+		watching = false;
 		XWarpPointer(display, 0, DefaultRootWindow(display), 0, 0, 0, 0, x, y);
 		XSync(display, False);
 	}
@@ -9623,6 +9643,7 @@ struct KeyRig {
 		int rx = 0, ry = 0;
 		XTranslateCoordinates(display, pluginWindow, DefaultRootWindow(display), 20 + dx, 20 + dy, &rx, &ry, &child);
 		pointerTo(rx, ry);
+		watching = true; // from here to the next move away, a window on top of the plugin's is noticed
 	}
 };
 } // namespace
@@ -9658,147 +9679,145 @@ void pressOnPlugin(KeyRig& r) {
 	REQUIRE(r.probeExt->takeKeyboard(r.hosted));
 	r.beats(3);
 }
-void releaseOnPlugin(KeyRig& r) {
-	XTestFakeButtonEvent(r.display, 1, False, CurrentTime);
-	XSync(r.display, False);
+void settle(KeyRig& r) {
 	// THE WINDOW DECIDES A BEAT AFTER THE RELEASE (a value editor may be coming up under the pointer): beats to cover it, by the clock.
 	const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
 	while (std::chrono::steady_clock::now() < until) {
 		r.beat();
 	}
 }
+void releaseOnPlugin(KeyRig& r) {
+	XTestFakeButtonEvent(r.display, 1, False, CurrentTime);
+	XSync(r.display, False);
+	settle(r);
+}
 uint32_t keysSeen(const KeyRig& r) {
 	feathers::test::probe::Report rep {};
 	r.probeExt->report(r.hosted, &rep);
 	return rep.guiKeys;
 }
+void typeAAndSpace(KeyRig& r) {
+	const KeyCode a = XKeysymToKeycode(r.display, XK_a);
+	const KeyCode space = XKeysymToKeycode(r.display, XK_space);
+	for (const KeyCode code : { a, space }) {
+		XTestFakeKeyEvent(r.display, code, True, CurrentTime);
+		XTestFakeKeyEvent(r.display, code, False, CurrentTime);
+	}
+	XSync(r.display, False);
+	r.beats(4);
+}
+
+/// WHAT A CASE FOUND, kept until it is known the venue was fair: a window of another process on top of the plugin's (cases of one binary run side by side on one display) makes a
+/// run say nothing of the plugin, so the case is run again, up to ten times, and only a run that was not interfered with is reported (the last one, if every one was).
+struct Findings {
+	std::vector<std::pair<bool, const char*>> checks;
+	void check(bool ok, const char* what) { checks.emplace_back(ok, what); }
+};
+template <class Body>
+void inFairVenue(Body body) {
+	Findings f;
+	for (int attempt = 0; attempt < 10; ++attempt) {
+		f.checks.clear();
+		KeyRig r;
+		body(r, f);
+		if (!r.occluded) {
+			break;
+		}
+		MESSAGE("another process's window was on top of the plugin's: run again");
+	}
+	for (const auto& [ok, what] : f.checks) {
+		CHECK_MESSAGE(ok, what);
+	}
+}
 } // namespace
+
+#define FEATHERS_NEED_DISPLAY() \
+	if (!rack::RackGui::isAvailable()) { \
+		return; \
+	} \
+	if (std::getenv("DISPLAY") == nullptr) { \
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)"); \
+		return; \
+	}
 
 // A DRAG ON A KNOB (the common case that lost the transport): the plugin took the keyboard on the press, the pointer moved under the button, and at the release the DAW has the keyboard again, with the pointer still on the plugin.
 TEST_CASE("standalone Chain plugin: a drag in a hosted plugin's window hands the keyboard back to the DAW at the release, with the pointer still on the plugin") {
-	if (!rack::RackGui::isAvailable()) {
-		return;
-	}
-	if (std::getenv("DISPLAY") == nullptr) {
-		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
-		return;
-	}
-	KeyRig r;
-	pressOnPlugin(r);
-	CHECK(r.focus() == r.pluginWindow); // a button is down: the plugin has it for the whole gesture
-	::Window child = 0;
-	int rx = 0, ry = 0;
-	XTranslateCoordinates(r.display, r.pluginWindow, DefaultRootWindow(r.display), 20, 20, &rx, &ry, &child);
-	for (int step = 1; step <= 4; ++step) {
-		XTestFakeMotionEvent(r.display, -1, rx, ry - 8 * step, CurrentTime); // up the knob
-		XSync(r.display, False);
-		r.beats(2);
-	}
-	CHECK(r.focus() == r.pluginWindow);
-	releaseOnPlugin(r);
-	CHECK(r.focus() == r.parent); // the transport keys are the DAW's again
-	// AND THE NOTE KEYS: a key pressed now reaches the DAW's window, not the plugin's.
-	const KeyCode a = XKeysymToKeycode(r.display, XK_a);
-	XTestFakeKeyEvent(r.display, a, True, CurrentTime);
-	XTestFakeKeyEvent(r.display, a, False, CurrentTime);
-	XSync(r.display, False);
-	r.beats(3);
-	CHECK(keysSeen(r) == 0u);
+	FEATHERS_NEED_DISPLAY();
+	inFairVenue([](KeyRig& r, Findings& f) {
+		pressOnPlugin(r);
+		f.check(r.focus() == r.pluginWindow, "a button is down: the plugin has the keyboard for the whole gesture");
+		::Window child = 0;
+		int rx = 0, ry = 0;
+		XTranslateCoordinates(r.display, r.pluginWindow, DefaultRootWindow(r.display), 20, 20, &rx, &ry, &child);
+		for (int step = 1; step <= 4; ++step) {
+			XTestFakeMotionEvent(r.display, -1, rx, ry - 8 * step, CurrentTime); // up the knob
+			XSync(r.display, False);
+			r.beats(2);
+		}
+		f.check(r.focus() == r.pluginWindow, "still the plugin's while the button is down");
+		releaseOnPlugin(r);
+		f.check(r.focus() == r.parent, "the transport keys are the DAW's again after the release");
+		typeAAndSpace(r); // AND THE NOTE KEYS: keys pressed now reach the DAW's window, not the plugin's
+		f.check(keysSeen(r) == 0u, "the plugin saw none of the keys typed after the release");
+	});
 }
 
 // A STATIONARY CLICK ON A KNOB OR A BUTTON (no text cursor under the pointer): the click is over at the release, and the keys are the DAW's, note keys as well as the transport.
 TEST_CASE("standalone Chain plugin: a click in a hosted plugin's window that is not on text hands the keyboard back to the DAW, which gets the next key") {
-	if (!rack::RackGui::isAvailable()) {
-		return;
-	}
-	if (std::getenv("DISPLAY") == nullptr) {
-		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
-		return;
-	}
-	KeyRig r;
-	pressOnPlugin(r);
-	CHECK(r.focus() == r.pluginWindow); // the button is down: the plugin has it
-	releaseOnPlugin(r);
-	CHECK(r.focus() == r.parent);
-	const KeyCode a = XKeysymToKeycode(r.display, XK_a);
-	const KeyCode space = XKeysymToKeycode(r.display, XK_space);
-	for (const KeyCode code : { a, space }) {
-		XTestFakeKeyEvent(r.display, code, True, CurrentTime);
-		XTestFakeKeyEvent(r.display, code, False, CurrentTime);
-	}
-	XSync(r.display, False);
-	r.beats(4);
-	CHECK(keysSeen(r) == 0u);
+	FEATHERS_NEED_DISPLAY();
+	inFairVenue([](KeyRig& r, Findings& f) {
+		pressOnPlugin(r);
+		f.check(r.focus() == r.pluginWindow, "the button is down: the plugin has the keyboard");
+		releaseOnPlugin(r);
+		f.check(r.focus() == r.parent, "the DAW has the keyboard after the click");
+		typeAAndSpace(r);
+		f.check(keysSeen(r) == 0u, "the plugin saw none of the keys typed after the click");
+	});
 }
 
 // A CLICK INTO A TEXT FIELD (the pointer there is the plugin's text cursor): the plugin keeps the keyboard and receives what is typed, until the pointer leaves.
 TEST_CASE("standalone Chain plugin: a click in a hosted plugin's window on a text cursor keeps the keyboard with the plugin, which receives what is typed, until the pointer leaves") {
-	if (!rack::RackGui::isAvailable()) {
-		return;
-	}
-	if (std::getenv("DISPLAY") == nullptr) {
-		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
-		return;
-	}
-	KeyRig r;
-	REQUIRE(r.probeExt->setTextCursor(r.hosted, true));
-	pressOnPlugin(r);
-	releaseOnPlugin(r);
-	CHECK(r.focus() == r.pluginWindow);
-	const KeyCode a = XKeysymToKeycode(r.display, XK_a);
-	const KeyCode space = XKeysymToKeycode(r.display, XK_space);
-	for (const KeyCode code : { a, space }) {
-		XTestFakeKeyEvent(r.display, code, True, CurrentTime);
-		XTestFakeKeyEvent(r.display, code, False, CurrentTime);
-	}
-	XSync(r.display, False);
-	r.beats(4);
-	CHECK(keysSeen(r) == 2u); // typed into the plugin's own window, both of them
-	r.pointerTo(3, 3);
-	r.beats(6);
-	CHECK(r.focus() == r.parent); // and the pointer leaving still hands it back
+	FEATHERS_NEED_DISPLAY();
+	inFairVenue([](KeyRig& r, Findings& f) {
+		REQUIRE(r.probeExt->setTextCursor(r.hosted, true));
+		pressOnPlugin(r);
+		releaseOnPlugin(r);
+		f.check(r.focus() == r.pluginWindow, "the plugin keeps the keyboard after a click on a text cursor");
+		typeAAndSpace(r);
+		f.check(keysSeen(r) == 2u, "both keys typed reached the plugin's own window");
+		r.pointerTo(3, 3);
+		r.beats(6);
+		f.check(r.focus() == r.parent, "the pointer leaving hands it back");
+	});
 }
 
 // THE VALUE EDITOR OF A DOUBLE-CLICKED KNOB comes up under the pointer after the release, and its text cursor with it: the decision waits for that, so what is typed reaches it.
 TEST_CASE("standalone Chain plugin: a text cursor that appears just after a click's release, under the pointer, still keeps the keyboard with the plugin") {
-	if (!rack::RackGui::isAvailable()) {
-		return;
-	}
-	if (std::getenv("DISPLAY") == nullptr) {
-		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
-		return;
-	}
-	KeyRig r;
-	pressOnPlugin(r);
-	XTestFakeButtonEvent(r.display, 1, False, CurrentTime);
-	XSync(r.display, False);
-	r.beats(8); // inside the settling time: the editor has not answered yet
-	REQUIRE(r.probeExt->setTextCursor(r.hosted, true));
-	const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
-	while (std::chrono::steady_clock::now() < until) {
-		r.beat();
-	}
-	CHECK(r.focus() == r.pluginWindow);
+	FEATHERS_NEED_DISPLAY();
+	inFairVenue([](KeyRig& r, Findings& f) {
+		pressOnPlugin(r);
+		XTestFakeButtonEvent(r.display, 1, False, CurrentTime);
+		XSync(r.display, False);
+		r.beats(8); // inside the settling time: the editor has not answered yet
+		REQUIRE(r.probeExt->setTextCursor(r.hosted, true));
+		settle(r);
+		f.check(r.focus() == r.pluginWindow, "the plugin keeps the keyboard once its text cursor has come up");
+	});
 }
 
 // A LATER CLICK THAT IS NOT ON TEXT ends it: the field was left by clicking away inside the plugin.
 TEST_CASE("standalone Chain plugin: after a text click, a click that is not on text hands the keyboard back to the DAW") {
-	if (!rack::RackGui::isAvailable()) {
-		return;
-	}
-	if (std::getenv("DISPLAY") == nullptr) {
-		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
-		return;
-	}
-	KeyRig r;
-	REQUIRE(r.probeExt->setTextCursor(r.hosted, true));
-	pressOnPlugin(r);
-	releaseOnPlugin(r);
-	REQUIRE(r.focus() == r.pluginWindow);
-	REQUIRE(r.probeExt->setTextCursor(r.hosted, false));
-	pressOnPlugin(r);
-	releaseOnPlugin(r);
-	CHECK(r.focus() == r.parent);
+	FEATHERS_NEED_DISPLAY();
+	inFairVenue([](KeyRig& r, Findings& f) {
+		REQUIRE(r.probeExt->setTextCursor(r.hosted, true));
+		pressOnPlugin(r);
+		releaseOnPlugin(r);
+		REQUIRE(r.focus() == r.pluginWindow);
+		REQUIRE(r.probeExt->setTextCursor(r.hosted, false));
+		pressOnPlugin(r);
+		releaseOnPlugin(r);
+		f.check(r.focus() == r.parent, "a click that is not on text hands the keyboard back");
+	});
 }
 #endif // FEATHERS_HAVE_XTEST
 #endif // __linux__

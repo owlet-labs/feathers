@@ -4120,6 +4120,8 @@ void Synth::renderChunk(float* mix, int n) {
 		bool heldByRoute = false;
 		if (v.stage == Voice::Stage::Release && !v.superseded) {
 			heldByRoute = params_.routedOffset(ParamId::VoiceLevel, v.slot) > kRouteHeldFloor;
+			// AND WHILE A LANE DEVICE STILL PLAYS IT (`AudioOps::voicePlaying`: a one-shot sample), at the level Voice Level gives it.
+			heldByRoute = heldByRoute || lane_.voicePlaying(static_cast<size_t>(v.slot));
 		}
 
 		// THE PER-VOICE ROAD'S GAIN DELAY (`gainDelay_`): null at 0, and the loop below is today's to the bit.
@@ -4286,6 +4288,8 @@ void Synth::renderChunkStereo(float* left, float* right, int n, bool earsLive) {
 		bool heldByRoute = false;
 		if (v.stage == Voice::Stage::Release && !v.superseded) {
 			heldByRoute = params_.routedOffset(ParamId::VoiceLevel, v.slot) > kRouteHeldFloor;
+			// AND WHILE A LANE DEVICE STILL PLAYS IT (`AudioOps::voicePlaying`: a one-shot sample), at the level Voice Level gives it.
+			heldByRoute = heldByRoute || lane_.voicePlaying(static_cast<size_t>(v.slot));
 		}
 
 		// THE PER-VOICE ROAD'S GAIN DELAY (`gainDelay_`): null at 0, and the loop below is today's to the bit.

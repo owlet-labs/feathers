@@ -2921,3 +2921,10 @@ target_link_libraries(test_assign_route PRIVATE feathers-gui-bridge feathers-syn
 target_include_directories(test_assign_route PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
 target_compile_definitions(test_assign_route PRIVATE "FEATHERS_CLAP_PROBE_PATH=\"$<TARGET_FILE:clap_probe>\"")
 add_test(NAME assign-route COMMAND test_assign_route)
+
+# THE SAMPLER (src/fx/sampler): its read head by value, its file road's refusals, the pointer a patch stores, and the device in a chain
+# that owns its voices (one shared sample, a one-shot outliving its key, the engine's promises about voices nothing holds).
+add_executable(test_sampler test_sampler.cpp)
+target_link_libraries(test_sampler PRIVATE feathers-rack feathers-fx-sklitter feathers-warnings)
+target_include_directories(test_sampler PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME sampler COMMAND test_sampler)

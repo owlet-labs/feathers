@@ -382,6 +382,9 @@ public:
 	void setLatentPerVoiceCap(uint32_t samples) noexcept { engine_.setLatentPerVoiceCap(samples); }
 	/// WHETHER A DEVICE ON THE LANE STILL HOLDS SOUND TO COME — `RackEngine::holdsTail` (backlog MC).
 	[[nodiscard]] bool holdsTail() const noexcept { return engine_.holdsTail(); }
+	/// WHETHER A DEVICE ON THE LANE STILL PLAYS VOICE `voice` after its note's release (`RackEngine::voicePlaying`: a
+	/// one-shot sample), so the synth holds the released voice as it holds one its envelope still sounds. AUDIO THREAD.
+	[[nodiscard]] bool voicePlaying(size_t voice) const noexcept { return engine_.voicePlaying(voice); }
 	/// WHETHER A SELF-CLOCKED DEVICE ON THE LANE HAS A STEP STILL TO COME — `RackEngine::notesScheduled`.
 	[[nodiscard]] bool notesScheduled() const noexcept { return engine_.notesScheduled(); }
 	/// THE CLOCK THE LANE WAS LAST HANDED.

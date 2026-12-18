@@ -81,6 +81,7 @@ struct ChainVoices::Impl {
 				v->gain = 0.0f;
 				v->tailAge = 0;
 				v->zeroRun = 0;
+				v->tailRises = false;
 				v->noteId = noteId;
 				v->channel = static_cast<int16_t>(channel);
 				v->key = static_cast<int16_t>(key);
@@ -228,6 +229,19 @@ void ChainVoices::gains(size_t slot, float* out, int n) noexcept {
 			}
 			return;
 		case Stage::Tail: {
+			// A TAIL A DEVICE STILL PLAYS FINISHES ITS ATTACK (`holdTail`): a note shorter than the edge's rise is heard at full
+			// level, as the device's own sound is, not at wherever the key left the rise.
+			if (v.tailRises && v.gain < 1.0f) {
+				const float step = 1.0f / static_cast<float>(attack_);
+				while (i < n && v.gain < 1.0f) {
+					v.gain = std::min(1.0f, v.gain + step);
+					if (out != nullptr) {
+						out[i] = v.gain;
+					}
+					++i;
+				}
+				break;
+			}
 			// THE EDGE HOLDS WHERE IT STANDS (1, or where a release in the attack caught it) until the tail ends or reaches its cap.
 			const uint64_t left = v.tailAge < tailCap_ ? tailCap_ - v.tailAge : 0;
 			const int hold = static_cast<int>(std::min<uint64_t>(left, static_cast<uint64_t>(n - i)));
@@ -290,6 +304,13 @@ void ChainVoices::setTails(bool tails) noexcept {
 void ChainVoices::endTail(size_t slot) noexcept {
 	if (slot < pool_.size() && pool_[slot].stage == Stage::Tail) {
 		pool_[slot].stage = Stage::Release;
+	}
+}
+
+void ChainVoices::holdTail(size_t slot) noexcept {
+	if (slot < pool_.size() && pool_[slot].stage == Stage::Tail) {
+		pool_[slot].tailAge = 0;
+		pool_[slot].tailRises = true;
 	}
 }
 

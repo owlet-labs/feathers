@@ -3752,6 +3752,31 @@ bool RackEngine::anyNotePlaying(int32_t noteId, int16_t channel, int16_t key) co
 	return false;
 }
 
+bool RackEngine::voicePlaying(size_t voice) const noexcept {
+	if (!voicePlayers_) {
+		return false;
+	}
+	for (const Slot& slot : slots_) {
+		if (!slot.polyThisBlock && !slot.fanThisBlock) {
+			continue;
+		}
+		const device::Descriptor* d = slot.live_desc();
+		if (d == nullptr || d->audio == nullptr || d->audio->voicePlaying == nullptr || slot.furniture.parked) {
+			continue;
+		}
+		if (!slot.voices.empty()) {
+			// A LEAF: its instance for this voice answers for itself.
+			if (voice < slot.voices.size() && slot.voices[voice] != nullptr && d->audio->voicePlaying(slot.voices[voice].get(), voice)) {
+				return true;
+			}
+		}
+		else if (slot.storage != nullptr && d->audio->processVoice != nullptr && d->audio->voicePlaying(slot.storage.get(), voice)) {
+			return true; // a container, for the devices inside it
+		}
+	}
+	return false;
+}
+
 void RackEngine::syncChainVoiceNotes(const ChainVoices& voices) noexcept {
 	for (size_t slot = 0; slot < ChainVoices::kSlots && slot < voiceNotes_.size(); ++slot) {
 		const ChainVoices::Voice& v = voices.voice(slot);
@@ -3785,7 +3810,10 @@ void RackEngine::runChainVoices(int partPhase, int len) noexcept {
 	ChainVoices& voices = *chainVoices_;
 	// **A RELEASE WAITS IN THE TAIL ONLY WHILE PER-VOICE MODULATION REACHES THE STAGE** — and a tail for whose note nothing in the
 	// chain or its lane still plays falls over its edge from here (`ChainVoices`, the Tail).
-	const bool tails = render && voiceStageModulated_;
+	// **AND WHILE A DEVICE THAT RUNS PER VOICE CAN STILL BE PLAYING ONE** (`AudioOps::voicePlaying`, a one-shot sample): a
+	// released voice that device still plays waits in the tail, and one it does not is sent on to its edge at the event's own
+	// frame (`endPlayerlessTails`, below), so a voice nothing holds ends exactly as it would without the tail.
+	const bool tails = render && (voiceStageModulated_ || voicePlayers_);
 	voices.setTails(tails);
 	if (tails) {
 		for (size_t slot = 0; slot < ChainVoices::kSlots; ++slot) {
@@ -3793,13 +3821,23 @@ void RackEngine::runChainVoices(int partPhase, int len) noexcept {
 			if (v.stage != ChainVoices::Stage::Tail) {
 				continue;
 			}
-			const bool playing = anyNotePlaying(v.noteId, v.channel, v.key)
-			                     || (chainLaneHook_.playing != nullptr && chainLaneHook_.playing(chainLaneHook_.context, v.noteId, v.channel, v.key));
-			if (!playing) {
+			const bool shaped = voiceStageModulated_
+			                    && (anyNotePlaying(v.noteId, v.channel, v.key)
+			                        || (chainLaneHook_.playing != nullptr && chainLaneHook_.playing(chainLaneHook_.context, v.noteId, v.channel, v.key)));
+			if (!shaped && !voicePlaying(slot)) {
 				voices.endTail(slot);
 			}
 		}
 	}
+	// A TAIL ENTERED ONLY BECAUSE A PLAYER MIGHT HOLD IT (no per-voice modulation in the stage) ends at once when none does.
+	const bool playerTailsOnly = tails && !voiceStageModulated_;
+	const auto endPlayerlessTails = [&] {
+		for (size_t slot = 0; slot < ChainVoices::kSlots; ++slot) {
+			if (voices.voice(slot).stage == ChainVoices::Stage::Tail && !voicePlaying(slot)) {
+				voices.endTail(slot);
+			}
+		}
+	};
 	const auto tell = [&] {
 		if (render) {
 			syncChainVoiceNotes(voices);
@@ -3820,6 +3858,9 @@ void RackEngine::runChainVoices(int partPhase, int len) noexcept {
 			++k;
 		}
 		if (k > from) {
+			if (playerTailsOnly) {
+				endPlayerlessTails();
+			}
 			tell();
 		}
 		// A VOICE THAT TOOK A NOTE FORGETS THE NOTE BEFORE (a filter must not open on the last note's ringing).
@@ -3845,6 +3886,11 @@ void RackEngine::runChainVoices(int partPhase, int len) noexcept {
 			std::fill_n(voiceR_.begin(), n, 0.0f);
 			tickPhase_ = (partPhase + pos) % device::kTickWindow;
 			processVoice(slot, voiceL_.data(), voiceR_.data(), n, voices.noteOf(slot));
+			// A TAIL A DEVICE STILL PLAYS IS NOT AGED toward the envelope cap: the device ends it, not a timeout.
+			const bool played = voicePlayers_ && voicePlaying(slot);
+			if (played) {
+				voices.holdTail(slot);
+			}
 			// THE VOICE'S EDGE, PER SAMPLE, ON WHAT ITS STAGE MADE, before it joins the sum.
 			voices.gains(slot, voiceGain_.data(), n);
 			for (int f = 0; f < n; ++f) {
@@ -3857,7 +3903,9 @@ void RackEngine::runChainVoices(int partPhase, int len) noexcept {
 			while (zeros < n && voiceL_[static_cast<size_t>(n - 1 - zeros)] == 0.0f && voiceR_[static_cast<size_t>(n - 1 - zeros)] == 0.0f) {
 				++zeros;
 			}
-			voices.heard(slot, n, zeros);
+			// A VOICE A DEVICE STILL PLAYS IS NOT SILENT FOR GOOD, however long a quiet run it has (a sample's own gap of digital
+			// silence): its tail is not freed by the run while the device says so.
+			voices.heard(slot, n, played ? 0 : zeros);
 		}
 		// A VOICE WHOSE EDGE REACHED EXACT ZERO IN THIS SEGMENT IS FREED, so it is not run in the next.
 		voices.reap();
@@ -3914,6 +3962,7 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 	blockEpoch_.fetch_add(1, std::memory_order_seq_cst);
 	blockContext_ = block;
 	anyPerVoice_ = false;
+	voicePlayers_ = false;
 	anyFanOut_ = false;
 	anyVoiceStage_ = false;
 	perVoiceLatency_ = 0;
@@ -4077,6 +4126,8 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 			slot.polyThisBlock = inside;
 			slot.polyLastBlock = inside;
 			anyPerVoice_ = anyPerVoice_ || inside || fanIn;
+			// A CONTAINER WITH A VOICE STAGE answers for the devices inside it (`AudioOps::voicePlaying`).
+			voicePlayers_ = voicePlayers_ || ((inside || fanIn) && ops.voicePlaying != nullptr && ops.processVoice != nullptr);
 			anyVoiceStage_ = anyVoiceStage_ || inside;
 			anyFanOut_ = anyFanOut_ || fanIn;
 			continue;
@@ -4162,6 +4213,7 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 			continue;
 		}
 		anyPerVoice_ = true;
+		voicePlayers_ = voicePlayers_ || ops.voicePlaying != nullptr;
 		voiceStageModulated_ = voiceStageModulated_ || (inRun && slot.anyPerVoiceInput);
 		// **WHAT THE VOICES SHARE, KEPT BY THE BUS INSTANCE** (`AudioOps::beginSharedBlock`, backlog OM): the collapsed row and
 		// the block's frames, before any voice reads it this block through `pullHandBlocks`.

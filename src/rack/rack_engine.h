@@ -1263,6 +1263,12 @@ public:
 	void syncChainVoiceNotes(const ChainVoices& voices) noexcept;
 	/// WHETHER A MODULATOR OF THIS ENGINE STILL PLAYS FOR A NOTE (`ModOps::notePlaying`). AUDIO THREAD.
 	[[nodiscard]] bool anyNotePlaying(int32_t noteId, int16_t channel, int16_t key) const noexcept;
+	/// **WHETHER A DEVICE OF THIS ENGINE STILL HAS SOUND OF ITS OWN FOR VOICE `voice`** after its note's release
+	/// (`AudioOps::voicePlaying`: a one-shot sample playing on), asked of the devices that ran per voice this block. False at
+	/// once, asking nobody, while no such device offers the question (`offersVoicePlaying`). AUDIO THREAD; allocates nothing.
+	[[nodiscard]] bool voicePlaying(size_t voice) const noexcept;
+	/// Whether a device that ran per voice this block offers `AudioOps::voicePlaying`.
+	[[nodiscard]] bool offersVoicePlaying() const noexcept { return voicePlayers_; }
 	/// TEST ONLY — whether per-voice modulation reached the voice stage in the last piece.
 	[[nodiscard]] bool voiceStageModulatedForTest() const noexcept { return voiceStageModulated_; }
 	/// TEST ONLY — the slot the voices joined the bus after in the last piece, `kNoSlot` for none.
@@ -2379,6 +2385,9 @@ private:
 	ChainLaneHook chainLaneHook_ {};
 	/// Per-voice modulation reaches the voice stage this piece (a slot in it has a per-voice input).
 	bool voiceStageModulated_ = false;
+	/// A device that runs per voice this block offers `AudioOps::voicePlaying` (a Sampler): a released voice may then wait in
+	/// the Tail while that device still plays it. False for every chain without one, which then runs as it always did.
+	bool voicePlayers_ = false;
 	/// The last piece ran a voice stage: its per-voice cells are written after the next tick (`beginPiece`).
 	bool voiceStageLastPiece_ = false;
 	void collectVoiceEvents(size_t from, size_t to, int partStart, int len) noexcept;

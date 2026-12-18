@@ -100,6 +100,7 @@
 #include "clap_probe/probe_ext.h"
 #include "hosting/clap_guest.h"
 #include "hosting/hosting_prefs.h"
+#include "hosting/module.h"
 #include "hosting/process_scanner.h"
 #include "plugin/ui/plugin_card.h"
 #include "mod/arp/pattern_types.h"
@@ -10141,3 +10142,177 @@ TEST_CASE("standalone Chain editor: a wiggle of the Plugin device's hosted plugi
 	}
 	chainRackPluginWiggle();
 }
+
+//------------------------------------------------------------------------------------------------//
+// A HOSTED INSTRUMENT IN THE CHAIN PLUGIN, THROUGH THE REAL PLUGIN OBJECT: how its audio meets the chain's, and whether a pedal it holds keeps the plugin awake.     //
+//------------------------------------------------------------------------------------------------//
+namespace {
+
+/// THE INSTRUMENT PROBE'S LIVE KNOBS (`feathers_probe_instrument_audio_in`, `_input_gain`, `_mute`), process-wide, put back off.
+struct ChainProbeKnobs {
+	hosting::Module module;
+	void (*audioIn)(uint32_t) = nullptr;
+	void (*inputGain)(float) = nullptr;
+	void (*mute)(uint32_t) = nullptr;
+	ChainProbeKnobs() {
+		std::string error;
+		REQUIRE_MESSAGE(module.open(FEATHERS_CLAP_INSTRUMENT_PATH, error), error);
+		audioIn = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_instrument_audio_in"));
+		inputGain = reinterpret_cast<void (*)(float)>(module.symbol("feathers_probe_instrument_input_gain"));
+		mute = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_instrument_mute"));
+		REQUIRE(audioIn != nullptr);
+		REQUIRE(inputGain != nullptr);
+		REQUIRE(mute != nullptr);
+		set(false, 0.0f, false);
+	}
+	~ChainProbeKnobs() { set(false, 0.0f, false); }
+	void set(bool withInput, float gain, bool muted) const {
+		audioIn(withInput ? 1u : 0u);
+		inputGain(gain);
+		mute(muted ? 1u : 0u);
+	}
+};
+
+/// ONE CLAP EVENT LIST OF NOTES AND CONTROLLERS, in the order given (times ascending).
+struct ChainEvents {
+	std::vector<std::vector<uint8_t>> events;
+	clap_input_events in {};
+	ChainEvents() {
+		in.ctx = this;
+		in.size = [](const clap_input_events* l) -> uint32_t { return static_cast<uint32_t>(static_cast<const ChainEvents*>(l->ctx)->events.size()); };
+		in.get = [](const clap_input_events* l, uint32_t i) -> const clap_event_header* {
+			return reinterpret_cast<const clap_event_header*>(static_cast<const ChainEvents*>(l->ctx)->events[i].data());
+		};
+	}
+	ChainEvents(const ChainEvents&) = delete;
+	ChainEvents& operator=(const ChainEvents&) = delete;
+	void note(uint16_t type, uint32_t time, int16_t key, int32_t id) {
+		clap_event_note e {};
+		e.header = { sizeof(e), time, CLAP_CORE_EVENT_SPACE_ID, type, 0 };
+		e.note_id = id;
+		e.port_index = 0;
+		e.channel = 0;
+		e.key = key;
+		e.velocity = type == CLAP_EVENT_NOTE_ON ? 1.0 : 0.0;
+		events.emplace_back(reinterpret_cast<const uint8_t*>(&e), reinterpret_cast<const uint8_t*>(&e) + sizeof(e));
+	}
+	void midi(uint32_t time, uint8_t status, uint8_t d1, uint8_t d2) {
+		clap_event_midi e {};
+		e.header = { sizeof(e), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, 0 };
+		e.port_index = 0;
+		e.data[0] = status;
+		e.data[1] = d1;
+		e.data[2] = d2;
+		events.emplace_back(reinterpret_cast<const uint8_t*>(&e), reinterpret_cast<const uint8_t*>(&e) + sizeof(e));
+	}
+	void clear() { events.clear(); }
+};
+
+constexpr uint32_t kChainBlock = 256;
+constexpr uint32_t kChainNoteAt = 10;
+constexpr float kChainInput = 0.2f;
+
+float chainProbeSine(int64_t n) {
+	return n < 0 ? 0.0f : static_cast<float>(0.25 * std::cos(2.0 * 3.14159265358979323846 * 440.0 * static_cast<double>(n) / 48000.0));
+}
+
+/// THE CHAIN PLUGIN WITH THE INSTRUMENT PROBE SEATED `depth` DOWN (the top of the chain, or the first chain of a Rack in it), a steady input of `kChainInput`, and a note (key 69) let in at
+/// `kChainNoteAt` of its second block. `mode` 0 holds no instrument, 1 an instrument with no audio input, 2 one with an audio input at `gain`. Returns the left output of two blocks.
+std::vector<float> chainGuestRender(int mode, float gain, int depth) {
+	namespace pl = fx::plugin;
+	pl::setEnvOverrideAllowed(true);
+	::setenv(pl::kPathVariable, FEATHERS_CLAP_INSTRUMENT_PATH, 1);
+	hosting::setHostingEnabled(true);
+	ChainProbeKnobs knobs;
+	knobs.set(mode == 2, gain, false);
+	std::vector<float> out;
+	{
+		Venue v(static_cast<int>(kChainBlock));
+		std::fill(v.inL.begin(), v.inL.end(), kChainInput);
+		std::fill(v.inR.begin(), v.inR.end(), kChainInput);
+		if (mode != 0) {
+			const auto* ext = v.test();
+			REQUIRE(ext != nullptr);
+			auto* bridge = static_cast<rack::RackBridge*>(ext->bridge(v.plugin));
+			REQUIRE(bridge != nullptr);
+			if (depth == 0) {
+				REQUIRE(ext->add_device(v.plugin, pl::kTraits.tag) != kNoInstance);
+			}
+			else {
+				const DeviceInstanceId rackId = ext->add_device(v.plugin, rack::parallel::kDescriptor.traits.tag);
+				REQUIRE(rackId != kNoInstance);
+				for (int i = 0; i < 3; ++i) {
+					v.settle();
+				}
+				rack::parallel::Rack* theRack = rack::parallel::rackOf(bridge->containerSurfaceOf(rackId));
+				REQUIRE(theRack != nullptr);
+				REQUIRE(theRack->chainAt(0) != nullptr);
+				rack::RackBridge* inner = theRack->chainAt(0)->bridge();
+				REQUIRE(inner != nullptr);
+				REQUIRE(inner->addDevice(pl::kTraits.tag) != kNoInstance);
+				inner->drain();
+			}
+			for (int i = 0; i < 4; ++i) {
+				v.settle(); // the device opens the plugin
+			}
+		}
+		ChainEvents events;
+		(void)v.run(&events.in);
+		events.note(CLAP_EVENT_NOTE_ON, kChainNoteAt, 69, 1);
+		(void)v.run(&events.in);
+		out.insert(out.end(), v.l.begin(), v.l.begin() + kChainBlock);
+		events.clear();
+		(void)v.run(&events.in);
+		out.insert(out.end(), v.l.begin(), v.l.begin() + kChainBlock);
+	}
+	::unsetenv(pl::kPathVariable);
+	return out;
+}
+
+float chainPeakOf(const std::vector<float>& x) {
+	float peak = 0.0f;
+	for (const float f : x) {
+		peak = std::max(peak, std::fabs(f));
+	}
+	return peak;
+}
+
+void chainGuestLayered(int depth) {
+	const std::vector<float> chain = chainGuestRender(0, 0.0f, 0);
+	const std::vector<float> both = chainGuestRender(1, 0.0f, depth);
+	REQUIRE(both.size() == chain.size());
+	REQUIRE(chainPeakOf(chain) > 0.1f); // the chain's own audio is the steady input
+	float worst = 0.0f;
+	for (size_t i = 0; i < both.size(); ++i) {
+		const float want = chain[i] + chainProbeSine(static_cast<int64_t>(i) - static_cast<int64_t>(kChainNoteAt));
+		worst = std::max(worst, std::fabs(both[i] - want));
+	}
+	CAPTURE(worst);
+	CHECK(worst < 2.0e-5f);
+}
+
+void chainGuestSeries(int depth) {
+	constexpr float kGain = 0.5f;
+	const std::vector<float> chain = chainGuestRender(0, 0.0f, 0);
+	const std::vector<float> layered = chainGuestRender(1, 0.0f, depth);
+	const std::vector<float> series = chainGuestRender(2, kGain, depth);
+	REQUIRE(series.size() == chain.size());
+	float worst = 0.0f;
+	float apart = 0.0f;
+	for (size_t i = 0; i < series.size(); ++i) {
+		const float want = kGain * chain[i] + chainProbeSine(static_cast<int64_t>(i) - static_cast<int64_t>(kChainNoteAt));
+		worst = std::max(worst, std::fabs(series[i] - want));
+		apart = std::max(apart, std::fabs(series[i] - layered[i]));
+	}
+	CAPTURE(worst);
+	CAPTURE(apart);
+	CHECK(worst < 2.0e-5f);
+	CHECK(apart > 0.25f * kGain * chainPeakOf(chain));
+}
+
+} // namespace
+
+TEST_CASE("the chain plugin: a hosted instrument at the top of the chain is LAYERED over the chain's own audio, sample by sample") { chainGuestLayered(0); }
+TEST_CASE("the chain plugin: a hosted instrument with an audio input at the top of the chain is in SERIES, not the chain's audio plus its own") { chainGuestSeries(0); }
+TEST_CASE("the chain plugin: a hosted instrument inside a Rack is LAYERED over the chain's own audio, sample by sample") { chainGuestLayered(1); }
+TEST_CASE("the chain plugin: a hosted instrument with an audio input inside a Rack is in SERIES, not the chain's audio plus its own") { chainGuestSeries(1); }

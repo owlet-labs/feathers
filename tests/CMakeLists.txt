@@ -2780,6 +2780,8 @@ add_test(NAME clap-guest-notes COMMAND test_clap_guest_notes)
 # THE CONTROLLERS' ROAD END TO END: the instrument probe hosted in the Synth's lane (test_clap_render) and in feathers-chain.clap (test_chain_plugin).
 add_dependencies(test_clap_render clap_probe_instrument)
 target_compile_definitions(test_clap_render PRIVATE "FEATHERS_CLAP_INSTRUMENT_PATH=\"$<TARGET_FILE:clap_probe_instrument>\"")
+add_dependencies(test_rack_clap clap_probe_instrument)
+target_compile_definitions(test_rack_clap PRIVATE "FEATHERS_CLAP_INSTRUMENT_PATH=\"$<TARGET_FILE:clap_probe_instrument>\"")
 add_dependencies(test_chain_plugin clap_probe_instrument)
 target_compile_definitions(test_chain_plugin PRIVATE "FEATHERS_CLAP_INSTRUMENT_PATH=\"$<TARGET_FILE:clap_probe_instrument>\"")
 

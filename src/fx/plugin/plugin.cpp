@@ -421,6 +421,8 @@ struct OpsPlugin {
 	uint64_t samplesSinceInput = kNeverHeard;
 	/// A PLUGIN THAT TAKES NOTES AND DECLARED NO AUDIO INPUT (set at activate): its output is summed onto the bus, and its "input" is the notes held for it.
 	bool isInstrument = false;
+	/// AN INSTRUMENT WITH NO AUDIO INPUT: its output is summed onto the bus (the other kind is in series, as an effect is).
+	bool layered = false;
 	std::vector<float> dryL;
 	std::vector<float> dryR;
 	/// WHETHER THE PLUGIN'S OUTPUT IS WRITTEN AS EXACT ZEROS this block (`hosting/silence_gate.h`): audio thread only, beside `samplesSinceInput`.
@@ -779,6 +781,11 @@ struct OpsPlugin {
 			return true;
 		}
 		uint32_t tail = 0;
+		// A GUEST THAT HOLDS A NOTE (or a pedal over one) is not finished, however quiet it is just now and whatever it says of its tail: a release may be longer than any tail it reports,
+		// and a note held with its output muted (a sustained note, a patch that is silent for a while) is still a sound that is coming.
+		if (isInstrument && (hosted->heldNotes() != 0 || hosted->pedalsHeld())) {
+			return true;
+		}
 		if (!hosted->tailSamples(&tail)) {
 			return false;
 		}
@@ -808,6 +815,7 @@ struct OpsPlugin {
 		notesWanted.store(false, std::memory_order_release);
 		controllersWanted.store(false, std::memory_order_release);
 		isInstrument = false;
+		layered = false;
 		if (hosted != nullptr) {
 			hosted->deactivate();
 			hosted.reset();
@@ -851,9 +859,11 @@ struct OpsPlugin {
 		notesWanted.store(hosted->takesNotes(), std::memory_order_release);
 		controllersWanted.store(hosted->takesNotes() && hosted->takesControllers(), std::memory_order_release);
 		// AN INSTRUMENT: a guest that takes notes and either declares no audio input, or declares itself an instrument (the CLAP feature; a vocoder-style one has an input too).
-		// The latter is fed silence on that input, not the lane's audio, and its output is added to the bus like the former's.
+		// WITHOUT AN AUDIO INPUT its output is LAYERED: added to the bus that passes by. WITH ONE it is IN SERIES, like an effect: the bus goes in and what the plugin makes of it
+		// (its voices, and whatever it does with the input) is what continues.
 		isInstrument = hosted->takesNotes() && (!hosted->hasAudioInput() || hosted->isInstrumentClass());
-		dryL.assign(isInstrument ? static_cast<size_t>(maxFrames) : 0u, 0.0f); // the bus kept beside an instrument's output: sized here, never on the audio thread
+		layered = isInstrument && !hosted->hasAudioInput();
+		dryL.assign(layered ? static_cast<size_t>(maxFrames) : 0u, 0.0f); // the bus kept beside a layered instrument's output: sized here, never on the audio thread
 		dryR.assign(dryL.size(), 0.0f);
 		gate.configure(rate);
 		sayAll.store(true, std::memory_order_release);
@@ -2392,34 +2402,27 @@ struct OpsPlugin {
 		t.looping = clock.looping;
 		hosted->setTransport(t);
 		deliverNotes(frames);
-		// **AN INSTRUMENT ADDS TO THE BUS** (it declared no audio input, so what arrives is not its to rewrite): the bus is kept, the plugin runs, and its output is summed onto the
-		// kept bus below. What the gate and the tail call "input" is the notes held for it, not the bus.
-		const bool adds = isInstrument && static_cast<size_t>(frames) <= dryL.size();
+		// **AN INSTRUMENT WITH NO AUDIO INPUT ADDS TO THE BUS** (what arrives is not its to rewrite): the bus is kept, the plugin runs, and its output is summed onto the kept bus below.
+		// One WITH an audio input is in series, as an effect is: the bus is its input and its output is what continues (what it does with the input is its own business).
+		// What the gate and the tail call "input" is, for an instrument, the notes it holds (a pedal's too), and for one in series the bus as well.
+		const bool adds = layered && static_cast<size_t>(frames) <= dryL.size();
 		if (adds) {
 			std::copy(left, left + frames, dryL.begin());
 			std::copy(right, right + frames, dryR.begin());
-			if (hosted->hasAudioInput()) {
-				// ITS AUDIO INPUT GETS SILENCE (in this version): the bus is the lane's, kept above and added back below.
-				std::fill(left, left + frames, 0.0f);
-				std::fill(right, right + frames, 0.0f);
-			}
 		}
 		// THE INPUT'S LAST SOUND, for the tail (before the plugin rewrites the buffers in place).
 		bool heard = false;
 		if (isInstrument) {
-			heard = hosted->heldNotes() != 0;
+			heard = hosted->heldNotes() != 0 || hosted->pedalsHeld();
 		}
-		else {
+		if (!heard && !layered) {
 			for (int i = 0; i < frames && !heard; ++i) {
 				heard = left[i] != 0.0f || right[i] != 0.0f;
 			}
 		}
 		samplesSinceInput = heard ? 0 : std::min(kNeverHeard, samplesSinceInput + static_cast<uint64_t>(frames));
 		if (!hosted->processStereo(left, right, frames)) {
-			if (adds && hosted->hasAudioInput()) {
-				std::copy(dryL.begin(), dryL.begin() + frames, left); // not processed: the bus is exactly as it came
-				std::copy(dryR.begin(), dryR.begin() + frames, right);
-			}
+			// not processed: the bus is exactly as it came (a layered instrument's output is not added, an instrument in series passes what it was given)
 		}
 		else {
 			// THE SILENCE GATE, decided after the plugin has run the block (so a block that opens it is passed whole, onset and all): a third-party plugin that rings on below
@@ -3687,10 +3690,9 @@ FaceInfo faceInfo(const void* storage) {
 	if (s.hosted != nullptr && s.isInstrument) {
 		f.instrument = true;
 		f.heldNotes = s.hosted->heldNotesShown();
-		f.audioInputUnused = s.hosted->hasAudioInput();
 		// THE INSTRUMENT LINE LEADS, and whatever else the face says follows it (a full bank and a plugin that is not read keep the line to themselves).
 		if (!s.full && !f.deaf) {
-			f.status = f.status.empty() ? instrumentStatus(f.heldNotes, f.audioInputUnused) : instrumentStatus(f.heldNotes, f.audioInputUnused) + "; " + f.status;
+			f.status = f.status.empty() ? instrumentStatus(f.heldNotes) : instrumentStatus(f.heldNotes) + "; " + f.status;
 		}
 	}
 	return f;

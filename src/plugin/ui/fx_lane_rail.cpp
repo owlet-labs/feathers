@@ -172,6 +172,7 @@ bool FxLaneRail::follow(void* surface) {
 	// where its panels go. It would then draw no expand mark — the same silence that was reported, back
 	// again by a different road and only after a patch load.
 	column_->setPresentedOn(presenter_);
+	column_->setNoteRoad(true); // the synth's effects lane hears the notes in lane order: a hosted instrument may be added here (an FM lane's source road is not offered one)
 	column_->setNest(nest_);
 	// **AND WHAT THIS CHAIN'S CORE SOURCES ARE CALLED, WHICH ONLY THE HOLDER'S SURFACE KNOWS** (backlog
 	// HF). SKLITTER's are its own seven, published inward by `publishCoreSource(n, performOutput(n))`,

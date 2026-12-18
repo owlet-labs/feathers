@@ -136,6 +136,7 @@ public:
 	[[nodiscard]] bool hasAudioInput() const noexcept override;
 	bool queueNote(const HostNote& note) noexcept override;
 	[[nodiscard]] uint32_t heldNotes() const noexcept override;
+	[[nodiscard]] bool pedalsHeld() const noexcept override;
 	[[nodiscard]] uint32_t heldNotesShown() const noexcept override;
 	void releaseNotes() noexcept override;
 	[[nodiscard]] uint32_t notesDropped() const noexcept override;

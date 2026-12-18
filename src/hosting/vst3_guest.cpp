@@ -1626,6 +1626,14 @@ bool Vst3Guest::takesControllers() const noexcept { return d_->takesNotes; } // 
 bool Vst3Guest::isInstrumentClass() const noexcept { return d_->instrumentClass; }
 bool Vst3Guest::hasAudioInput() const noexcept { return d_->inBuses > 0; }
 uint32_t Vst3Guest::heldNotes() const noexcept { return static_cast<uint32_t>(d_->heldCount); }
+bool Vst3Guest::pedalsHeld() const noexcept {
+	for (const bool down : d_->sustainDown) {
+		if (down) {
+			return true;
+		}
+	}
+	return false;
+}
 uint32_t Vst3Guest::heldNotesShown() const noexcept { return d_->heldShown.load(std::memory_order_relaxed); }
 uint32_t Vst3Guest::notesDropped() const noexcept { return d_->notesDropped; }
 

@@ -794,43 +794,111 @@ TEST_CASE("an all-notes-off that arrives as a wildcard end through the engine's 
 	CHECK(e.noteId == -1);
 }
 
-TEST_CASE("an instrument that also declares an audio input is fed silence, its voice is added to the lane's audio, and the card says its input is not used") {
-	// THE VARIANT IS SET THROUGH THE PROBE'S OWN EXPORT (the same image the guest loads), never through the environment: on Windows each C runtime keeps its own copy of it.
+// AN INSTRUMENT THAT ALSO DECLARES AN AUDIO INPUT IS IN SERIES, as an effect is: the lane's audio is its input and what it makes of it (its voice, and what it does with the input) is what continues.
+namespace {
+/// A SETTING OF THE INSTRUMENT PROBE, made through its own exports (the same image the guest loads) and put back at the end.
+struct ProbeSetting {
 	hosting::Module module;
-	std::string moduleError;
-	REQUIRE_MESSAGE(module.open(kInstrumentPath, moduleError), moduleError);
-	const auto audioIn = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_instrument_audio_in"));
-	REQUIRE(audioIn != nullptr);
-	struct Reset {
-		void (*set)(uint32_t);
-		~Reset() { set(0); }
-	} reset { audioIn };
-	audioIn(1);
+	void (*setU)(uint32_t) = nullptr;
+	void (*setF)(float) = nullptr;
+	ProbeSetting(const char* symbol, bool isFloat) {
+		std::string moduleError;
+		REQUIRE_MESSAGE(module.open(kInstrumentPath, moduleError), moduleError);
+		if (isFloat) {
+			setF = reinterpret_cast<void (*)(float)>(module.symbol(symbol));
+			REQUIRE(setF != nullptr);
+		}
+		else {
+			setU = reinterpret_cast<void (*)(uint32_t)>(module.symbol(symbol));
+			REQUIRE(setU != nullptr);
+		}
+	}
+	~ProbeSetting() {
+		if (setF != nullptr) {
+			setF(0.0f);
+		}
+		if (setU != nullptr) {
+			setU(0);
+		}
+	}
+};
+} // namespace
+
+TEST_CASE("an instrument that also declares an audio input is in series: the lane's audio is what it is handed, what it makes of it replaces the lane's, and the card does not call the input unused") {
+	for (const float gain : { 0.0f, 0.5f }) {
+		CAPTURE(gain);
+		ProbeSetting audioIn("feathers_probe_instrument_audio_in", false);
+		ProbeSetting inputGain("feathers_probe_instrument_input_gain", true);
+		audioIn.setU(1);
+		inputGain.setF(gain);
+		Seat seat(kInstrumentPath);
+		REQUIRE(seat.guest()->takesNotes());
+		REQUIRE(seat.guest()->hasAudioInput()); // the variant really declares one
+		REQUIRE(seat.guest()->isInstrumentClass());
+		const fx::plugin::FaceInfo face = fx::plugin::faceInfo(seat.storage());
+		CHECK(face.instrument);
+		CHECK(face.status == fx::plugin::instrumentStatus(0) + "; this plugin has no editor");
+		// THE LANE'S AUDIO: a constant 0.1 on both channels, with a note on at sample 20 of the block.
+		Block b(128);
+		std::fill(b.l.begin(), b.l.end(), 0.1f);
+		std::fill(b.r.begin(), b.r.end(), 0.1f);
+		seat.run({ onAt(69, 20, 1) }, b, 128);
+		const clap_plugin* p = seat.raw();
+		REQUIRE(p != nullptr);
+		// WHAT THE PLUGIN WAS HANDED ON ITS INPUT: the lane's audio.
+		CHECK(extOf(p).audioInputsSeen(p) == 1);
+		CHECK(extOf(p).inputPeak(p) == 0.1f);
+		// WHAT THE LANE GOT: the plugin's own output and nothing else. The lane's 0.1 is not added back: it is there only as far as the plugin passes it (gain times it; none at gain 0).
+		for (int i = 0; i < 128; ++i) {
+			const float expected = gain * 0.1f + (i >= 20 ? voiceAt(69, i - 20) : 0.0f);
+			CHECK(std::fabs(b.l[static_cast<size_t>(i)] - expected) < 1e-6f);
+			CHECK(b.r[static_cast<size_t>(i)] == b.l[static_cast<size_t>(i)]);
+		}
+	}
+}
+
+// A HOSTED INSTRUMENT THAT HOLDS A NOTE KEEPS THE LANE AWAKE, however quiet it is and whatever it says of its tail (the probe says zero): held notes and a pedal are a sound that is coming.
+TEST_CASE("a Plugin device holding an instrument that holds a note keeps holding its tail while its output is silent, and lets go once the note has ended and rung out") {
+	ProbeSetting mute("feathers_probe_instrument_mute", false);
+	mute.setU(1);
 	Seat seat(kInstrumentPath);
 	REQUIRE(seat.guest()->takesNotes());
-	REQUIRE(seat.guest()->hasAudioInput()); // the variant really declares one
-	REQUIRE(seat.guest()->isInstrumentClass());
-	const fx::plugin::FaceInfo face = fx::plugin::faceInfo(seat.storage());
-	CHECK(face.instrument);
-	CHECK(face.audioInputUnused);
-	CHECK(face.status == fx::plugin::instrumentStatus(0, true) + "; this plugin has no editor");
-	// THE LANE'S AUDIO: a constant 0.1 on both channels, with a note on at sample 20 of the block.
-	Block b(128);
-	std::fill(b.l.begin(), b.l.end(), 0.1f);
-	std::fill(b.r.begin(), b.r.end(), 0.1f);
-	seat.run({ onAt(69, 20, 1) }, b, 128);
-	// WHAT THE PLUGIN WAS HANDED ON ITS INPUT: silence, whatever the lane carried.
-	const clap_plugin* p = seat.raw();
-	REQUIRE(p != nullptr);
-	CHECK(extOf(p).audioInputsSeen(p) == 1);
-	CHECK(extOf(p).inputPeak(p) == 0.0f);
-	// WHAT THE LANE GOT: its own audio, untouched before the note, and on top of it the voice from the note's sample on (the declared cosine).
-	for (int i = 0; i < 20; ++i) {
-		CHECK(b.l[static_cast<size_t>(i)] == 0.1f);
+	Block b(256);
+	seat.run({}, b, 256);
+	CHECK_FALSE(seat.engine.holdsTail()); // nothing held: it sleeps (this is what the cases below are against)
+	seat.run({ onAt(69, 0, 1) }, b, 256);
+	for (int k = 0; k < 12; ++k) {
+		seat.run({}, b, 256);
 	}
-	for (int i = 20; i < 128; ++i) {
-		CHECK(std::fabs(b.l[static_cast<size_t>(i)] - (0.1f + voiceAt(69, i - 20))) < 1e-6f);
-		CHECK(b.r[static_cast<size_t>(i)] == b.l[static_cast<size_t>(i)]);
+	CHECK(extOf(seat.raw()).sounding(seat.raw()) == 1); // the plugin's voice is held and silent
+	CHECK(std::fabs(b.l[100]) == 0.0f);
+	CHECK(seat.engine.holdsTail());
+	seat.run({ offAt(69, 0, 1) }, b, 256);
+	bool let = false;
+	for (int k = 0; k < 400 && !let; ++k) {
+		seat.run({}, b, 256);
+		let = !seat.engine.holdsTail();
+	}
+	CHECK(let);
+	CHECK(extOf(seat.raw()).sounding(seat.raw()) == 0);
+}
+
+// A STEAL THE SYNTH MADE OF ONE OF ITS OWN VOICES is not the plugin's to be told of (it has voices of its own); a choke from the DAW is.
+TEST_CASE("a Plugin device holding an instrument is not handed the synth's own steal-chokes, and is handed a real choke") {
+	for (const bool steal : { true, false }) {
+		CAPTURE(steal);
+		Seat seat(kInstrumentPath);
+		device::NoteEvent choke = offAt(69, 40, 1);
+		choke.kind = device::NoteEvent::Kind::Choke;
+		choke.fromSteal = steal;
+		Block b(128);
+		seat.run({ onAt(69, 0, 1), choke }, b, 128);
+		const clap_plugin* p = seat.raw();
+		REQUIRE(p != nullptr);
+		CHECK(extOf(p).logged(p) == (steal ? 1u : 2u));
+		if (!steal) {
+			CHECK(eventAt(p, 1).type == CLAP_EVENT_NOTE_CHOKE);
+		}
 	}
 }
 
@@ -1585,3 +1653,27 @@ TEST_CASE("a pedal still waiting when the notes are released never reached the p
 	CHECK(countMidi(p, 0, { 0xB0, 64, 127 }) == 1);
 	CHECK(countMidi(p, 0, { 0xB0, 64, 0 }) == 1);
 }
+
+TEST_CASE("a Plugin device holding an instrument whose pedal is down keeps holding its tail after the note was ended, until the pedal is let up") {
+	Dialect dialect(1);
+	ProbeSetting mute("feathers_probe_instrument_mute", false);
+	mute.setU(1);
+	Seat seat(kInstrumentPath);
+	REQUIRE(seat.guest()->takesNotes());
+	Block b(256);
+	seat.run({ midiAt(0xB0, 64, 127, 0), onAt(69, 4, 1), offAt(69, 40, 1) }, b, 256);
+	for (int k = 0; k < 12; ++k) {
+		seat.run({}, b, 256);
+	}
+	REQUIRE(seat.guest()->heldNotes() == 0); // the note is over, as the host knows it
+	CHECK(seat.guest()->pedalsHeld());
+	CHECK(seat.engine.holdsTail());
+	seat.run({ midiAt(0xB0, 64, 0, 0) }, b, 256);
+	bool let = false;
+	for (int k = 0; k < 400 && !let; ++k) {
+		seat.run({}, b, 256);
+		let = !seat.engine.holdsTail();
+	}
+	CHECK(let);
+}
+

@@ -28,6 +28,7 @@
 #include "fx/conv/ir_file.h"
 #include "fx/conv/test_ir.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -550,6 +551,165 @@ TEST_CASE("an IR whose file name is not ASCII loads, and is listed beside its ne
 	REQUIRE(beside.size() == 1);
 	CHECK(beside[0] == utf8Path);
 	std::filesystem::remove_all(folder, ec);
+}
+
+
+//------------------------------------------------------------------------------------------------//
+// A PATCH NAMES THE IMPULSE FILE, AND A PATCH IS UNTRUSTED: the loader opens only a regular audio file, within caps //
+//------------------------------------------------------------------------------------------------//
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <chrono>
+#include <future>
+#include <thread>
+
+namespace {
+/// A FIFO'S WRITE END, opened without blocking, so a loader stuck waiting for a writer (or for data) is released at the end of a case whatever it did.
+void releaseFifo(const std::string& path) {
+	for (int i = 0; i < 50; ++i) {
+		const int fd = ::open(path.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+		if (fd >= 0) {
+			::close(fd);
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(2));
+	}
+}
+} // namespace
+
+TEST_CASE("an impulse path that names a FIFO is refused at once, as a missing file is, and never waited on") {
+	const std::string path = "test_conv_ir_fifo_" + std::to_string(static_cast<long>(::getpid())) + ".wav";
+	std::remove(path.c_str());
+	REQUIRE(::mkfifo(path.c_str(), 0600) == 0);
+	// On a worker thread behind a timeout: a loader that waits for a writer is a red here, not a test that never ends.
+	auto done = std::async(std::launch::async, [&] { return loadIrFile(path, 48000.0); });
+	const bool returned = done.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+	releaseFifo(path); // lets a stuck loader go so the future can be joined
+	const LoadedIr ir = done.get();
+	std::remove(path.c_str());
+	REQUIRE(returned);
+	CHECK_FALSE(ir.ok);
+	CHECK(ir.error == "cannot read file");
+}
+
+TEST_CASE("an impulse path that names a FIFO with a writer streaming into it reads none of it") {
+	const std::string path = "test_conv_ir_fifo2_" + std::to_string(static_cast<long>(::getpid())) + ".wav";
+	std::remove(path.c_str());
+	REQUIRE(::mkfifo(path.c_str(), 0600) == 0);
+	std::atomic<bool> stop { false };
+	std::thread writer([&] {
+		const int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC); // blocks until a reader opens
+		if (fd < 0) {
+			return;
+		}
+		const std::vector<char> junk(1 << 16, 'x');
+		while (!stop.load()) {
+			if (::write(fd, junk.data(), junk.size()) < 0) {
+				break;
+			}
+		}
+		::close(fd);
+	});
+	IrReadReport report;
+	auto done = std::async(std::launch::async, [&] { return loadIrFile(path, 48000.0, {}, &report); });
+	const bool returned = done.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+	stop = true;
+	// open a reader that drains, so the writer thread can end whatever the loader did
+	const int rd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	if (rd >= 0) {
+		char sink[4096];
+		for (int i = 0; i < 100 && ::read(rd, sink, sizeof sink) != 0; ++i) {
+		}
+		::close(rd);
+	}
+	releaseFifo(path);
+	writer.join();
+	const LoadedIr ir = done.get();
+	std::remove(path.c_str());
+	REQUIRE(returned);
+	CHECK_FALSE(ir.ok);
+	CHECK(report.bytesRead == 0);
+}
+
+TEST_CASE("an impulse path that names a directory is refused") {
+	const std::string dir = "test_conv_ir_dir_" + std::to_string(static_cast<long>(::getpid())) + ".wav";
+	std::filesystem::create_directory(dir);
+	const LoadedIr ir = loadIrFile(dir, 48000.0);
+	std::filesystem::remove(dir);
+	CHECK_FALSE(ir.ok);
+	CHECK(ir.error == "cannot read file");
+}
+#endif
+
+TEST_CASE("an impulse file over the byte cap is refused before a byte of it is read, and one at the cap is read") {
+	std::vector<float> data(2 * 4410, 0.0f);
+	data[0] = 1.0f;
+	const std::string path = "test_conv_ir_cap.wav";
+	REQUIRE(writeFloatWav(path, data, 2, 44100));
+	const uint64_t size = std::filesystem::file_size(path);
+	IrReadReport over;
+	IrLimits tight;
+	tight.maxFileBytes = size - 1;
+	const LoadedIr refused = loadIrFile(path, 48000.0, tight, &over);
+	CHECK_FALSE(refused.ok);
+	CHECK(refused.error == "cannot read file");
+	CHECK(over.bytesRead == 0);
+	IrReadReport at;
+	IrLimits exact;
+	exact.maxFileBytes = size;
+	const LoadedIr accepted = loadIrFile(path, 48000.0, exact, &at);
+	std::remove(path.c_str());
+	CHECK(accepted.ok);
+	CHECK(at.bytesRead == size);
+}
+
+TEST_CASE("an impulse file whose header asks for more memory than the decoded cap is refused before decoding") {
+	// Eight channels at 192 kHz for 30 s is 184 MB of floats, the most that is read; the same file under a cap one float short is refused.
+	std::vector<float> data(8 * 1000, 0.25f);
+	const std::string path = "test_conv_ir_decodecap.wav";
+	REQUIRE(writeFloatWav(path, data, 8, 192000));
+	IrLimits tight;
+	tight.maxDecodedBytes = static_cast<uint64_t>(std::ceil(kIrMaxFileSeconds * 192000.0)) * 8 * sizeof(float) - 1;
+	const LoadedIr refused = loadIrFile(path, 48000.0, tight);
+	CHECK_FALSE(refused.ok);
+	CHECK(refused.error == "cannot read file");
+	const LoadedIr fine = loadIrFile(path, 48000.0);
+	std::remove(path.c_str());
+	CHECK(fine.ok);
+	CHECK(fine.fileChannels == 8);
+}
+
+TEST_CASE("an impulse file longer than 30 s is still read to 30 s and says it was cut") {
+	std::vector<float> data(static_cast<size_t>(48000 * 31), 0.0f);
+	data[0] = 1.0f;
+	const std::string path = "test_conv_ir_long.wav";
+	REQUIRE(writeFloatWav(path, data, 1, 48000));
+	IrReadReport report;
+	const LoadedIr ir = loadIrFile(path, 48000.0, {}, &report);
+	std::remove(path.c_str());
+	REQUIRE(ir.ok);
+	// the DECODE stopped at the cut (plus the one frame that says it was cut), it did not take all 31 s and cut afterwards
+	CHECK(report.framesDecoded == static_cast<uint64_t>(std::ceil(kIrMaxFileSeconds * 48000.0)) + 1);
+	CHECK(ir.truncated);
+	CHECK(ir.left.size() == static_cast<size_t>(std::ceil(kIrMaxFileSeconds * 48000.0)));
+}
+
+TEST_CASE("an impulse file without an audio extension is refused") {
+	std::vector<float> data(441, 0.0f);
+	data[0] = 1.0f;
+	const std::string wav = "test_conv_ir_ext.wav";
+	const std::string odd = "test_conv_ir_ext.txt";
+	REQUIRE(writeFloatWav(wav, data, 1, 48000));
+	std::filesystem::copy_file(wav, odd, std::filesystem::copy_options::overwrite_existing);
+	const LoadedIr ok = loadIrFile(wav, 48000.0);
+	const LoadedIr refused = loadIrFile(odd, 48000.0);
+	std::remove(wav.c_str());
+	std::remove(odd.c_str());
+	CHECK(ok.ok);
+	CHECK_FALSE(refused.ok);
+	CHECK(refused.error == "cannot read file");
 }
 
 //------------------------------------------------------------------------------------------------//

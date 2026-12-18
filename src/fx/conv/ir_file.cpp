@@ -25,11 +25,25 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
-#include <fstream>
-#include <iterator>
+#include <filesystem>
 #include <vector>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
@@ -265,44 +279,163 @@ LoadedIr trimIr(const LoadedIr& whole, IrTrim trim, double maxSeconds) {
 	return shapeIr(whole, trim.begin, trim.end, 1.0f, {}, maxSeconds);
 }
 
-LoadedIr loadIrFile(const std::string& path, double hostRate) {
-	unsigned channels = 0;
-	unsigned rate = 0;
-	uint64_t frames = 0;
-	float* data = nullptr;
-	// READ THROUGH A UTF-8 PATH, DECODE FROM MEMORY: the decoders' own file openers take a narrow `fopen` name, which on Windows
-	// is the ANSI code page and cannot name a file with a non-ASCII letter. A stream opened on a real path can.
-	std::vector<char> file;
-	{
-		std::ifstream in(feathers::pathFromUtf8(path), std::ios::binary);
-		if (in) {
-			file.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+namespace {
+
+/// THE FILE'S BYTES, OR NOTHING. Opened read-only and without blocking, then judged on the DESCRIPTOR (no stat-then-open gap): only a
+/// regular file is read, its size is checked against the cap before the first read, and the read stops at the cap even if the file grows.
+/// A FIFO, a device, a directory or a socket is refused without a read, and without waiting for a writer.
+bool readRegularFile(const std::string& path, uint64_t maxBytes, std::vector<char>& out, uint64_t& bytesRead) {
+	const std::filesystem::path native = feathers::pathFromUtf8(path);
+#if defined(_WIN32)
+	const HANDLE h = CreateFileW(native.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+	                             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+	if (h == INVALID_HANDLE_VALUE) {
+		return false;
+	}
+	bool ok = false;
+	LARGE_INTEGER size {};
+	if (GetFileType(h) == FILE_TYPE_DISK && GetFileSizeEx(h, &size) != 0 && size.QuadPart > 0
+	    && static_cast<uint64_t>(size.QuadPart) <= maxBytes) {
+		out.resize(static_cast<size_t>(size.QuadPart));
+		size_t have = 0;
+		ok = true;
+		while (have < out.size()) {
+			DWORD got = 0;
+			const DWORD want = static_cast<DWORD>(std::min<size_t>(out.size() - have, 1u << 24));
+			if (ReadFile(h, out.data() + have, want, &got, nullptr) == 0 || got == 0) {
+				break;
+			}
+			have += got;
 		}
+		out.resize(have);
+		bytesRead = have;
+		ok = ok && have > 0;
 	}
-	const bool flac = endsWithNoCase(path, ".flac");
-	if (file.empty()) {
-		data = nullptr;
-	} else if (flac) {
-		drflac_uint64 n = 0;
-		data = drflac_open_memory_and_read_pcm_frames_f32(file.data(), file.size(), &channels, &rate, &n, nullptr);
-		frames = n;
-	} else {
-		drwav_uint64 n = 0;
-		data = drwav_open_memory_and_read_pcm_frames_f32(file.data(), file.size(), &channels, &rate, &n, nullptr);
-		frames = n;
+	CloseHandle(h);
+	return ok;
+#else
+	const int fd = ::open(native.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
+	if (fd < 0) {
+		return false;
 	}
-	if (data == nullptr) {
+	bool ok = false;
+	struct stat st {};
+	if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && static_cast<uint64_t>(st.st_size) <= maxBytes) {
+		out.resize(static_cast<size_t>(st.st_size));
+		size_t have = 0;
+		while (have < out.size()) {
+			const ssize_t got = ::read(fd, out.data() + have, out.size() - have);
+			if (got < 0 && errno == EINTR) {
+				continue;
+			}
+			if (got <= 0) {
+				break;
+			}
+			have += static_cast<size_t>(got);
+		}
+		out.resize(have);
+		bytesRead = have;
+		ok = have > 0;
+	}
+	::close(fd);
+	return ok;
+#endif
+}
+
+bool hasAudioExtension(const std::string& path) {
+	return endsWithNoCase(path, ".wav") || endsWithNoCase(path, ".aif") || endsWithNoCase(path, ".aiff") || endsWithNoCase(path, ".flac");
+}
+
+/// WHETHER A HEADER'S CLAIMS ARE WITHIN THE LIMITS, and how many frames to take: the 30 s cut plus one (so a longer file still says it was cut).
+bool framesToRead(unsigned channels, unsigned rate, const IrLimits& limits, uint64_t& frames) {
+	if (channels == 0 || channels > limits.maxChannels || rate == 0 || rate > limits.maxSampleRate) {
+		return false;
+	}
+	frames = static_cast<uint64_t>(std::ceil(kIrMaxFileSeconds * static_cast<double>(rate))) + 1;
+	return frames * channels * sizeof(float) <= limits.maxDecodedBytes;
+}
+
+} // namespace
+
+LoadedIr loadIrFile(const std::string& path, double hostRate, const IrLimits& limits, IrReadReport* report) {
+	const auto refuse = [] {
 		LoadedIr ir;
 		ir.error = "cannot read file";
 		return ir;
+	};
+	uint64_t bytes = 0;
+	// READ THROUGH A UTF-8 PATH, DECODE FROM MEMORY: the decoders' own file openers take a narrow `fopen` name, which on Windows
+	// is the ANSI code page and cannot name a file with a non-ASCII letter. A stream opened on a real path can.
+	std::vector<char> file;
+	if (!hasAudioExtension(path) || !readRegularFile(path, limits.maxFileBytes, file, bytes)) {
+		if (report != nullptr) {
+			report->bytesRead = bytes;
+		}
+		return refuse();
 	}
-	LoadedIr ir = resampleIr(data, static_cast<size_t>(frames), channels, static_cast<double>(rate), hostRate);
-	if (flac) {
-		drflac_free(data, nullptr);
+	if (report != nullptr) {
+		report->bytesRead = bytes;
+	}
+	// DECODE IN CHUNKS UP TO THE CAP: a header that promises more frames than the file holds (or than the cut keeps) costs only what is read.
+	std::vector<float> pcm;
+	unsigned channels = 0;
+	unsigned rate = 0;
+	constexpr uint64_t kChunk = 1 << 16;
+	if (endsWithNoCase(path, ".flac")) {
+		drflac* f = drflac_open_memory(file.data(), file.size(), nullptr);
+		uint64_t cap = 0;
+		if (f == nullptr || !framesToRead(f->channels, f->sampleRate, limits, cap)) {
+			if (f != nullptr) {
+				drflac_close(f);
+			}
+			return refuse();
+		}
+		channels = f->channels;
+		rate = f->sampleRate;
+		uint64_t have = 0;
+		while (have < cap) {
+			const uint64_t want = std::min(kChunk, cap - have);
+			pcm.resize(static_cast<size_t>((have + want) * channels));
+			const uint64_t got = drflac_read_pcm_frames_f32(f, want, pcm.data() + have * channels);
+			have += got;
+			if (got < want) {
+				break;
+			}
+		}
+		pcm.resize(static_cast<size_t>(have * channels));
+		drflac_close(f);
 	} else {
-		drwav_free(data, nullptr);
+		drwav w;
+		uint64_t cap = 0;
+		if (!drwav_init_memory(&w, file.data(), file.size(), nullptr)) {
+			return refuse();
+		}
+		if (!framesToRead(w.channels, w.sampleRate, limits, cap)) {
+			drwav_uninit(&w);
+			return refuse();
+		}
+		channels = w.channels;
+		rate = w.sampleRate;
+		uint64_t have = 0;
+		while (have < cap) {
+			const uint64_t want = std::min(kChunk, cap - have);
+			pcm.resize(static_cast<size_t>((have + want) * channels));
+			const uint64_t got = drwav_read_pcm_frames_f32(&w, want, pcm.data() + have * channels);
+			have += got;
+			if (got < want) {
+				break;
+			}
+		}
+		pcm.resize(static_cast<size_t>(have * channels));
+		drwav_uninit(&w);
 	}
-	return ir;
+	if (report != nullptr) {
+		report->framesDecoded = pcm.size() / std::max(channels, 1u);
+	}
+	if (pcm.empty()) {
+		return refuse();
+	}
+	return resampleIr(pcm.data(), pcm.size() / channels, channels, static_cast<double>(rate), hostRate);
 }
 
 } // namespace feathers::fx::conv

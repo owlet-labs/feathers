@@ -22,6 +22,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -69,7 +70,24 @@ inline constexpr double kIrMaxFileSeconds = 30.0;
 inline constexpr double kIrCutFadeSeconds = 0.05;
 inline constexpr double kIrBeginFadeSeconds = 0.001;
 
-[[nodiscard]] LoadedIr loadIrFile(const std::string& path, double hostRate);
+/// **WHAT THE LOADER WILL READ.** A patch names the file and a patch is untrusted, so the file is only read when it is a REGULAR file
+/// (decided on the opened descriptor, not on a path looked at first), small enough, and its header asks for no more memory than a
+/// real impulse needs. The defaults are the largest real case: 30 s (`kIrMaxFileSeconds`) of 8 channels at 192 kHz in floats is 184 MB.
+struct IrLimits {
+	uint64_t maxFileBytes = 256ull << 20;    ///< the file's size, checked before any of it is read
+	uint64_t maxDecodedBytes = 256ull << 20; ///< the decoded floats (the 30 s cut, all channels), checked from the header before decoding
+	unsigned maxChannels = 32;               ///< a header that claims more is refused
+	unsigned maxSampleRate = 768000;         ///< a header that claims more (or none) is refused
+};
+
+/// WHAT A LOAD DID, for the cases: the bytes taken from the file (0 when it was refused before reading).
+struct IrReadReport {
+	uint64_t bytesRead = 0;
+	uint64_t framesDecoded = 0; ///< the frames decoded (at most the 30 s cut plus one, whatever the header promised)
+};
+
+/// A refusal of any kind (missing, not a regular file, no audio extension, over a cap, undecodable) is `error == "cannot read file"`.
+[[nodiscard]] LoadedIr loadIrFile(const std::string& path, double hostRate, const IrLimits& limits = {}, IrReadReport* report = nullptr);
 
 /// STAGE 1 FROM DECODED FRAMES — the seam the file road and the tests share. `interleaved` holds
 /// `frames * channels` samples.

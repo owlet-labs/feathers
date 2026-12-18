@@ -64,7 +64,7 @@ namespace fs = std::filesystem;
 
 const char* reasonText(LoadError e) noexcept {
 	switch (e) {
-	case LoadError::None: return "";
+	case LoadError::Ok: return "";
 	case LoadError::Missing: return "missing";
 	case LoadError::NotRegular: return "not a file";
 	case LoadError::BadExtension: return "not a WAV, AIFF or FLAC file";
@@ -210,7 +210,7 @@ LoadError readFileBounded(const std::string& path, std::vector<uint8_t>& out) {
 	}
 #endif
 	out = std::move(bytes);
-	return LoadError::None;
+	return LoadError::Ok;
 }
 
 namespace {
@@ -239,7 +239,7 @@ LoadError admit(unsigned channels, uint64_t rate, uint64_t frames) noexcept {
 	if (frames > kMaxDecodedSamples / channels) {
 		return LoadError::TooLong;
 	}
-	return LoadError::None;
+	return LoadError::Ok;
 }
 
 /// READ IN CHUNKS, DE-INTERLEAVED AS IT GOES: the decode never holds a second, interleaved copy of the file.
@@ -275,7 +275,7 @@ LoadError pull(Decoded& d, uint64_t frames, ReadFn&& read) {
 		return LoadError::Truncated;
 	}
 	d.frames = static_cast<size_t>(frames);
-	return LoadError::None;
+	return LoadError::Ok;
 }
 
 /// **WHETHER THE AUDIO CHUNK RUNS PAST THE FILE'S END** (RIFF/WAVE's `data`, AIFF's `SSND`). The WAV reader takes a
@@ -316,7 +316,7 @@ Decoded decodeBytes(const uint8_t* data, size_t bytes) {
 			return d;
 		}
 		d.error = admit(flac->channels, flac->sampleRate, flac->totalPCMFrameCount);
-		if (d.error == LoadError::None) {
+		if (d.error == LoadError::Ok) {
 			d.channels = flac->channels;
 			d.rate = static_cast<double>(flac->sampleRate);
 			d.error = pull(d, flac->totalPCMFrameCount,
@@ -335,7 +335,7 @@ Decoded decodeBytes(const uint8_t* data, size_t bytes) {
 		return d;
 	}
 	d.error = admit(wav.channels, wav.sampleRate, wav.totalPCMFrameCount);
-	if (d.error == LoadError::None) {
+	if (d.error == LoadError::Ok) {
 		d.channels = wav.channels;
 		d.rate = static_cast<double>(wav.sampleRate);
 		d.error = pull(d, wav.totalPCMFrameCount,

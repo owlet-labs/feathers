@@ -105,7 +105,7 @@ SampleLevel halve(const SampleLevel& in, unsigned channels, const std::array<flo
 } // namespace
 
 std::shared_ptr<const SampleBuffers> buildSampleBuffers(const Decoded& d) {
-	if (d.error != LoadError::None || d.frames == 0 || d.left.size() < d.frames || (d.channels == 2 && d.right.size() < d.frames)) {
+	if (d.error != LoadError::Ok || d.frames == 0 || d.left.size() < d.frames || (d.channels == 2 && d.right.size() < d.frames)) {
 		return nullptr;
 	}
 	auto data = std::shared_ptr<SampleBuffers>(new SampleBuffers(), [](SampleBuffers* p) {

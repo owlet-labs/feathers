@@ -50,7 +50,7 @@ struct OpsSampler {
 	SampleSlot slot;
 	bool hasPointer = false;
 	SamplePointer pointer;
-	LoadError status = LoadError::None;
+	LoadError status = LoadError::Ok;
 	bool outside = false;
 
 	// THE AUDIO THREAD'S: what this instance plays from (its own slot's, or its bus instance's), and where it is.
@@ -66,6 +66,10 @@ struct OpsSampler {
 	bool startPending = true;
 	/// TOLD BY `setVoice`: a voice instance. The bus instance is never told.
 	bool isVoice = false;
+	/// A NEW SAMPLE UNDER A PLAYING HEAD: the samples of fade left, and the value each ear falls from.
+	int swapFade = 0;
+	float swapLeft = 0.0f;
+	float swapRight = 0.0f;
 	/// THE HOST RAN THE SHARED BLOCK (Poly, voices running): the bus instance adopted there, and its own `process` must not
 	/// adopt again in the block its voices read the sample in.
 	bool sharedThisBlock = false;
@@ -74,12 +78,37 @@ struct OpsSampler {
 	void take(const SampleData* d) noexcept {
 		const uint64_t s = d != nullptr ? d->serial : 0;
 		if (s != serial) {
-			if (!startPending) {
-				head.stop();
+			if (!startPending && head.playing()) {
+				// THE OLD SAMPLE MAY NOT BE READ PAST THIS DRAIN (it is retired here), so the fade starts from what the head added
+				// last and falls to zero over the head's own stop fade: no step, and nothing read from a sample that is going.
+				swapLeft = head.lastLeft();
+				swapRight = head.lastRight();
+				swapFade = swapFadeSamples();
 			}
+			head.stop();
 			serial = s;
 		}
 		data = d;
+	}
+
+	[[nodiscard]] int swapFadeSamples() const noexcept {
+		return std::max(1, static_cast<int>(std::lround(ReadHead::kFadeSeconds * hostRate)));
+	}
+
+	/// THE SWAP'S FADE: the last value each ear had, falling linearly to zero.
+	void renderSwapFade(float* left, float* right, int frames) noexcept {
+		const int total = swapFadeSamples();
+		for (int i = 0; i < frames && swapFade > 0; ++i) {
+			--swapFade;
+			const float g = static_cast<float>(swapFade) / static_cast<float>(total);
+			if (right != nullptr) {
+				left[i] += g * swapLeft;
+				right[i] += g * swapRight;
+			}
+			else {
+				left[i] += g * 0.5f * (swapLeft + swapRight);
+			}
+		}
 	}
 
 	[[nodiscard]] Region regionOf(const SampleBuffers& b) const noexcept {
@@ -87,14 +116,17 @@ struct OpsSampler {
 		Region r;
 		r.start = f * static_cast<double>(std::min(state.start, state.end));
 		r.end = f * static_cast<double>(std::max(state.start, state.end));
-		// LOOP IN GATED MODE ONLY: a one-shot plays to its end.
-		r.loop = state.loop && state.mode == static_cast<int>(Mode::Gated);
+		// THE LOOP: for as long as a gated note sounds; a one-shot's only while its key is held, after which it plays on to End.
+		r.loop = state.loop && (state.mode == static_cast<int>(Mode::Gated) || gate);
 		r.loopStart = f * static_cast<double>(std::min(state.loopStart, state.loopEnd));
 		r.loopEnd = f * static_cast<double>(std::max(state.loopStart, state.loopEnd));
 		return r;
 	}
 
 	void render(float* left, float* right, int frames) noexcept {
+		if (swapFade > 0) {
+			renderSwapFade(left, right, frames);
+		}
 		if (data == nullptr || data->empty()) {
 			return;
 		}
@@ -127,7 +159,7 @@ struct OpsSampler {
 	/// A ONE-SHOT STILL TO BE HEARD. Not while switched off or at Level 0: the head does not move then, so holding the voice
 	/// for it would hold it for as long as the control stays there.
 	[[nodiscard]] bool oneShotPlaying() const noexcept {
-		return state.enabled && state.level > 0.0f && state.mode == static_cast<int>(Mode::OneShot) && head.playing();
+		return swapFade > 0 || (state.enabled && state.level > 0.0f && state.mode == static_cast<int>(Mode::OneShot) && head.playing());
 	}
 };
 
@@ -181,7 +213,7 @@ FileFacts factsOf(const std::string& path) {
 	f.mtime = ec ? 0 : static_cast<long long>(when.time_since_epoch().count());
 	f.resolved = feathers::utf8Of(real);
 	f.bytes = static_cast<uint64_t>(size);
-	f.error = LoadError::None;
+	f.error = LoadError::Ok;
 	return f;
 }
 
@@ -201,7 +233,7 @@ struct Taken {
 Taken readSample(const std::string& path, const SamplePointer* expect) {
 	Taken t;
 	t.facts = factsOf(path);
-	if (t.facts.error != LoadError::None) {
+	if (t.facts.error != LoadError::Ok) {
 		t.error = t.facts.error;
 		return t;
 	}
@@ -213,13 +245,13 @@ Taken readSample(const std::string& path, const SamplePointer* expect) {
 		if (auto hit = cachedBuffers(cacheKey(t.facts, expect->hash)); hit != nullptr) {
 			t.buffers = std::move(hit);
 			t.hash = expect->hash;
-			t.error = LoadError::None;
+			t.error = LoadError::Ok;
 			return t;
 		}
 	}
 	std::vector<uint8_t> bytes;
 	t.error = readFileBounded(t.facts.resolved, bytes);
-	if (t.error != LoadError::None) {
+	if (t.error != LoadError::Ok) {
 		return t;
 	}
 	t.hash = fnv1a64(bytes.data(), bytes.size());
@@ -231,7 +263,7 @@ Taken readSample(const std::string& path, const SamplePointer* expect) {
 	const Decoded d = decodeBytes(bytes.data(), bytes.size());
 	bytes.clear();
 	bytes.shrink_to_fit();
-	if (d.error != LoadError::None) {
+	if (d.error != LoadError::Ok) {
 		t.error = d.error;
 		return t;
 	}
@@ -241,7 +273,7 @@ Taken readSample(const std::string& path, const SamplePointer* expect) {
 		return t;
 	}
 	rememberBuffers(cacheKey(t.facts, t.hash), t.buffers);
-	t.error = LoadError::None;
+	t.error = LoadError::Ok;
 	return t;
 }
 
@@ -259,8 +291,8 @@ void follow(OpsSampler& ops, const SamplePointer& p) {
 	}
 	Taken t = readSample(where, &p);
 	ops.status = t.error;
-	ops.outside = t.error == LoadError::None && !isUnderRoot(t.facts.resolved, root);
-	ops.slot.post(makeSampleData(t.error == LoadError::None ? std::move(t.buffers) : nullptr, displayName(where)));
+	ops.outside = t.error == LoadError::Ok && !isUnderRoot(t.facts.resolved, root);
+	ops.slot.post(makeSampleData(t.error == LoadError::Ok ? std::move(t.buffers) : nullptr, displayName(where)));
 }
 
 } // namespace
@@ -268,13 +300,13 @@ void follow(OpsSampler& ops, const SamplePointer& p) {
 LoadResult loadFile(void* storage, const std::string& path) {
 	OpsSampler& ops = asOps(storage);
 	Taken t = readSample(path, nullptr);
-	if (t.error != LoadError::None) {
+	if (t.error != LoadError::Ok) {
 		return LoadResult { false, reasonText(t.error) }; // the sample that was there stays
 	}
 	const std::string root = sampleRoot();
 	ops.hasPointer = true;
 	ops.pointer = pointerFor(t.facts.resolved, t.facts.bytes, t.hash, root);
-	ops.status = LoadError::None;
+	ops.status = LoadError::Ok;
 	ops.outside = !isUnderRoot(t.facts.resolved, root);
 	ops.slot.post(makeSampleData(std::move(t.buffers), displayName(t.facts.resolved)));
 	return LoadResult { true, {} };
@@ -284,7 +316,7 @@ void clearSample(void* storage) {
 	OpsSampler& ops = asOps(storage);
 	ops.hasPointer = false;
 	ops.pointer = {};
-	ops.status = LoadError::None;
+	ops.status = LoadError::Ok;
 	ops.outside = false;
 	ops.slot.post(makeSampleData(nullptr, {}));
 }
@@ -325,6 +357,11 @@ double sampleRate(const void* storage) {
 	return d != nullptr ? d->buffers->rate : 0.0;
 }
 
+uint64_t sampleSerial(const void* storage) {
+	const SampleData* d = asOps(storage).slot.current();
+	return d != nullptr ? d->serial : 0;
+}
+
 void collect(void* storage) noexcept { asOps(storage).slot.collect(); }
 
 HeadReading headForTest(const void* storage) noexcept {
@@ -354,6 +391,7 @@ const device::AudioOps kAudioOps {
         [](void* storage) {
 	        OpsSampler& ops = asOps(storage);
 	        ops.head.stop();
+	        ops.swapFade = 0;
 	        ops.startPending = true;
 	        ops.lastGate = false;
         },
@@ -386,7 +424,7 @@ const device::AudioOps kAudioOps {
     .holdsTail =
         [](const void* storage) {
 	        const OpsSampler& ops = asOps(storage);
-	        return ops.state.enabled && ops.state.level > 0.0f && ops.head.playing();
+	        return ops.swapFade > 0 || (ops.state.enabled && ops.state.level > 0.0f && ops.head.playing());
         },
     .setSidechain = nullptr,
     // A VOICE READS ITS BUS INSTANCE'S SAMPLE, at the drain, after the bus adopted (`beginSharedBlock`).

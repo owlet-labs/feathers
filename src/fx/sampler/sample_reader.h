@@ -106,6 +106,9 @@ public:
 	[[nodiscard]] double position() const noexcept { return pos_; }
 	[[nodiscard]] int levelForTest() const noexcept { return level_; }
 	[[nodiscard]] int bandForTest() const noexcept { return band_; }
+	/// WHAT THE HEAD ADDED AT ITS LAST SAMPLE, each ear (0 before any): where a fade that cannot read the sample any more starts from.
+	[[nodiscard]] float lastLeft() const noexcept { return lastLeft_; }
+	[[nodiscard]] float lastRight() const noexcept { return lastRight_; }
 	/// How many times the head wrapped in its loop.
 	[[nodiscard]] uint64_t wrapsForTest() const noexcept { return wraps_; }
 
@@ -119,6 +122,8 @@ private:
 	int level_ = 0;
 	int band_ = 0;
 	uint64_t wraps_ = 0;
+	float lastLeft_ = 0.0f;
+	float lastRight_ = 0.0f;
 };
 
 } // namespace feathers::fx::sampler

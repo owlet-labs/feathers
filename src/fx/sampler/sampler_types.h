@@ -101,16 +101,14 @@ Row rowOf(const Settings& settings);
 
 inline constexpr const char* kTags[] = { "generator", "sampler", "sample" };
 
-inline constexpr int16_t kModeControl = static_cast<int16_t>(Param::Mode);
 inline constexpr int16_t kLoopControl = static_cast<int16_t>(Param::Loop);
-inline constexpr uint32_t kGatedOnly = 1u << static_cast<unsigned>(Mode::Gated);
 inline constexpr uint32_t kOnOnly = 1u << 1u;
 
 inline constexpr device::Traits kTraits {
 	.tag = "sampler",
 	.name = "Sampler",
 	.hasCard = true,
-	.hasExpanded = false,
+	.hasExpanded = true,
 	.perVoiceControl = static_cast<int>(Param::Poly),
 	.enableControl = static_cast<int>(Param::Enabled),
 	.tags = kTags,
@@ -144,8 +142,7 @@ inline constexpr device::ParamDesc kParamDescs[] = {
      .tooltip = "Where in the file playing stops, as a share of its length. Played in reverse, a note starts here and plays back to Start."},
     {.key = "smp_loop", .name = "Sampler Loop", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true,
      .unit = device::Unit::Choice, .names = kOffOnNames,
-     .tooltip = "Gated mode only: while the key is held, playing repeats between Loop Start and Loop End instead of stopping at End.",
-     .gateControl = kModeControl, .gateMask = kGatedOnly},
+     .tooltip = "Playing repeats between Loop Start and Loop End instead of running on to End. Gated: it loops for as long as the note sounds. One-shot: it loops while the key is held, and once the key is let go it plays on from the loop to End."},
     {.key = "smp_loop_start", .name = "Sampler Loop Start", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
      .unit = device::Unit::Percent, .names = {}, .modulatable = true,
      .tooltip = "Where the loop begins, as a share of the file's length; held inside Start and End.",
@@ -207,6 +204,8 @@ void clearSample(void* storage);
 /// The loaded sample's length in frames and its rate (0 when none).
 [[nodiscard]] size_t sampleFrames(const void* storage);
 [[nodiscard]] double sampleRate(const void* storage);
+/// WHICH SAMPLE THE DEVICE HOLDS NOW, as a serial an editor compares (0 none): a new load is a new serial, never a reused one.
+[[nodiscard]] uint64_t sampleSerial(const void* storage);
 /// Frees what the audio thread has retired (also done by the device's `service`).
 void collect(void* storage) noexcept;
 

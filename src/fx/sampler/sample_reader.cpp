@@ -132,6 +132,8 @@ void ReadHead::begin(const Region& region, bool reverse) noexcept {
 	stopped_ = false;
 	fade_ = 1.0f;
 	wraps_ = 0;
+	lastLeft_ = 0.0f;
+	lastRight_ = 0.0f;
 }
 
 void ReadHead::stop() noexcept { playing_ = false; }
@@ -231,6 +233,8 @@ void ReadHead::render(const SampleBuffers& data, const Region& regionIn, double 
 			}
 		}
 		const float g = gain * fade_ * edge;
+		lastLeft_ = g * s0;
+		lastRight_ = g * s1;
 		if (right != nullptr) {
 			left[i] += g * s0;
 			right[i] += g * s1;

@@ -51,9 +51,9 @@ inline constexpr float kMaxSampleMagnitude = 8.0f;
 /// A path longer than this is not a path.
 inline constexpr size_t kMaxPathBytes = 4096;
 
-/// WHY A FILE WAS NOT TAKEN. `None` is a file taken.
+/// WHY A FILE WAS NOT TAKEN. `Ok` is a file taken.
 enum class LoadError : uint8_t {
-	None,
+	Ok, ///< a file taken (not `None`: X11 defines that name as a macro)
 	Missing,        ///< nothing at the path, or it could not be resolved
 	NotRegular,     ///< a directory, a device, a FIFO, a socket (after symlinks)
 	BadExtension,   ///< not .wav, .aif, .aiff or .flac
@@ -80,7 +80,7 @@ inline constexpr uint64_t kFnvOffset = 0xcbf29ce484222325ull;
 
 /// **THE FILE'S BYTES, BOUNDED.** Resolves `path` (symlinks followed), refuses anything but a regular file with an audio
 /// extension, checks the size against `kMaxFileBytes` before reading, opens read-only, and reads it whole (refusing a
-/// file that changed size under it). `out` is filled only on `None`.
+/// file that changed size under it). `out` is filled only on `Ok`.
 [[nodiscard]] LoadError readFileBounded(const std::string& path, std::vector<uint8_t>& out);
 
 /// A FILE, DECODED: one or two channels of float at the file's own rate, no padding.

@@ -18,6 +18,7 @@
 #include "plugin/ui/widget_registry.h"
 #include "plugin/ui/expanded_views.h"
 #include "plugin/ui/generic_expanded.h"
+#include "plugin/ui/sampler_card.h"
 #include "plugin/ui/sklitter_expanded.h"
 #include "fx/sklitter/sklitter_types.h"
 
@@ -232,6 +233,12 @@ const Entry* entryFor(const device::Descriptor& desc) {
 		  [](backplane::DeviceHost& h, ParamBridge*, WidgetRegistry& r, DeviceInstanceId s, Notifier* n)
 		      -> std::unique_ptr<ExpandedView> {
 			  return std::make_unique<ArpExpanded>(h, r, s, n);
+		  } },
+		// THE SAMPLER'S WINDOW (`SamplerExpanded`): the sample's picture with its markers over `GenericExpanded`'s grid of every control.
+		{ fx::sampler::kTraits.tag,
+		  [](backplane::DeviceHost& h, ParamBridge*, WidgetRegistry& r, DeviceInstanceId s, Notifier* n)
+		      -> std::unique_ptr<ExpandedView> {
+			  return std::make_unique<SamplerExpanded>(h, r, s, n);
 		  } },
 		// THE PATTERN DEVICE'S WINDOW (`PatternExpanded`): the tabs, the focused pattern's terrain and lane, over
 		// `GenericExpanded`'s grid of every control — so the window ⊇ the card at every focus by construction.

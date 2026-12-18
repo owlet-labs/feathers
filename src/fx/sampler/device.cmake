@@ -15,6 +15,8 @@ feathers_register_device(
 	DESCRIPTOR fx::sampler::kDescriptor
 	CODEC_INCLUDE device_codecs/sampler.h
 	CODEC_REG feathers::codecs::kSamplerCodec
+	CARD_INCLUDE plugin/ui/cards/sampler.h
+	CARD_REG feathers::ui::cards::kSamplerCard
 	INCLUDES fx/sampler/sampler_types.h
 	TARGET feathers-fx
 	SOURCES src/fx/sampler/sampler_types.cpp

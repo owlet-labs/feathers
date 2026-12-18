@@ -243,6 +243,62 @@ std::vector<uint8_t> aiff16(const std::vector<int16_t>& s) {
 	return b;
 }
 
+/// FLAC, from the format's own layout: a STREAMINFO block, then frames of 4096 samples, one mono channel, 16-bit, each a single
+/// VERBATIM subframe (no prediction), every header closed by its CRC-8 and every frame by its CRC-16. `s.size()` a multiple of 4096.
+std::vector<uint8_t> flac16(const std::vector<int16_t>& s) {
+	const auto crc8 = [](const std::vector<uint8_t>& b, size_t from, size_t to) {
+		uint8_t c = 0;
+		for (size_t i = from; i < to; ++i) {
+			c ^= b[i];
+			for (int k = 0; k < 8; ++k) {
+				c = static_cast<uint8_t>((c & 0x80) != 0 ? (c << 1) ^ 0x07 : c << 1);
+			}
+		}
+		return c;
+	};
+	const auto crc16 = [](const std::vector<uint8_t>& b, size_t from, size_t to) {
+		uint16_t c = 0;
+		for (size_t i = from; i < to; ++i) {
+			c ^= static_cast<uint16_t>(b[i] << 8);
+			for (int k = 0; k < 8; ++k) {
+				c = static_cast<uint16_t>((c & 0x8000) != 0 ? (c << 1) ^ 0x8005 : c << 1);
+			}
+		}
+		return c;
+	};
+	constexpr size_t kBlockSize = 4096;
+	std::vector<uint8_t> b;
+	tag(b, "fLaC");
+	b.push_back(0x80); // last metadata block, type 0 (STREAMINFO)
+	putBE(b, 34, 3);
+	putBE(b, kBlockSize, 2);
+	putBE(b, kBlockSize, 2);
+	putBE(b, 0, 3);
+	putBE(b, 0, 3);
+	// sample rate (20 bits) 48000, channels - 1 (3 bits) 0, bits - 1 (5 bits) 15, total samples (36 bits)
+	const uint64_t packed = (static_cast<uint64_t>(48000) << 44) | (static_cast<uint64_t>(0) << 41) | (static_cast<uint64_t>(15) << 36)
+	                        | static_cast<uint64_t>(s.size());
+	putBE(b, packed, 8);
+	for (int i = 0; i < 16; ++i) {
+		b.push_back(0); // no MD5
+	}
+	for (size_t f = 0; f * kBlockSize < s.size(); ++f) {
+		const size_t start = b.size();
+		b.push_back(0xFF);
+		b.push_back(0xF8);         // sync, fixed block size
+		b.push_back(0xCA);         // 4096 samples (1100), 48 kHz (1010)
+		b.push_back(0x08);         // mono (0000), 16 bits (100), reserved 0
+		b.push_back(static_cast<uint8_t>(f)); // the frame number, one byte while it is under 128
+		b.push_back(crc8(b, start, b.size()));
+		b.push_back(0x02);         // subframe: VERBATIM, no wasted bits
+		for (size_t i = 0; i < kBlockSize; ++i) {
+			putBE(b, static_cast<uint16_t>(s[f * kBlockSize + i]), 2);
+		}
+		putBE(b, crc16(b, start, b.size()), 2);
+	}
+	return b;
+}
+
 void writeFile(const fs::path& p, const std::vector<uint8_t>& bytes) {
 	fs::create_directories(p.parent_path());
 	std::ofstream out(p, std::ios::binary | std::ios::trunc);
@@ -297,7 +353,7 @@ struct Scratch {
 
 std::shared_ptr<const smp::SampleBuffers> buffersOf(const std::vector<float>& left, double rate, const std::vector<float>* right = nullptr) {
 	smp::Decoded d;
-	d.error = smp::LoadError::None;
+	d.error = smp::LoadError::Ok;
 	d.channels = right != nullptr ? 2u : 1u;
 	d.rate = rate;
 	d.frames = left.size();
@@ -587,9 +643,9 @@ TEST_CASE("sampler file: a float WAV and a 16-bit AIFF are taken, at their rate 
 	const std::vector<float> right = sineFrames(1000, 2.0 * kToneHz, 44100.0);
 	writeFile(s.root / "two.wav", wavF32({ left, right }, 44100));
 	std::vector<uint8_t> bytes;
-	REQUIRE(smp::readFileBounded((s.root / "two.wav").string(), bytes) == smp::LoadError::None);
+	REQUIRE(smp::readFileBounded((s.root / "two.wav").string(), bytes) == smp::LoadError::Ok);
 	const smp::Decoded d = smp::decodeBytes(bytes.data(), bytes.size());
-	REQUIRE(d.error == smp::LoadError::None);
+	REQUIRE(d.error == smp::LoadError::Ok);
 	CHECK(d.channels == 2);
 	CHECK(d.rate == 44100.0);
 	CHECK(d.frames == 1000);
@@ -601,9 +657,9 @@ TEST_CASE("sampler file: a float WAV and a 16-bit AIFF are taken, at their rate 
 		pcm[i] = static_cast<int16_t>(static_cast<int>(i * 61) % 30000 - 15000);
 	}
 	writeFile(s.root / "one.aiff", aiff16(pcm));
-	REQUIRE(smp::readFileBounded((s.root / "one.aiff").string(), bytes) == smp::LoadError::None);
+	REQUIRE(smp::readFileBounded((s.root / "one.aiff").string(), bytes) == smp::LoadError::Ok);
 	const smp::Decoded a = smp::decodeBytes(bytes.data(), bytes.size());
-	REQUIRE(a.error == smp::LoadError::None);
+	REQUIRE(a.error == smp::LoadError::Ok);
 	CHECK(a.channels == 1);
 	CHECK(a.rate == 48000.0);
 	REQUIRE(a.frames == pcm.size());
@@ -630,7 +686,7 @@ TEST_CASE("sampler file: a FIFO, a device, a directory and a link to a FIFO are 
 	// A LINK TO A REAL WAV is the WAV.
 	writeFile(s.dir / "real.wav", wavF32({ sineFrames(100, kToneHz, kRate) }, 48000));
 	fs::create_symlink(s.dir / "real.wav", s.dir / "link.wav");
-	CHECK(smp::readFileBounded((s.dir / "link.wav").string(), bytes) == smp::LoadError::None);
+	CHECK(smp::readFileBounded((s.dir / "link.wav").string(), bytes) == smp::LoadError::Ok);
 	CHECK(bytes.size() == fs::file_size(s.dir / "real.wav"));
 	CHECK(smp::readFileBounded((s.dir / "absent.wav").string(), bytes) == smp::LoadError::Missing);
 }
@@ -676,7 +732,7 @@ TEST_CASE("sampler file: malformed, cut short, too long, three channels and a 4 
 	CHECK(smp::decodeBytes(slow.data(), slow.size()).error == smp::LoadError::BadRate);
 	// NOT VACUOUS: the same writer's ordinary file is taken.
 	const std::vector<uint8_t> fine = wavF32({ t }, 48000);
-	CHECK(smp::decodeBytes(fine.data(), fine.size()).error == smp::LoadError::None);
+	CHECK(smp::decodeBytes(fine.data(), fine.size()).error == smp::LoadError::Ok);
 	// AND A FLOAT FILE'S NON-FINITE SAMPLES are silence, its huge ones held to +18 dB.
 	std::vector<float> wild = t;
 	wild[3] = std::numeric_limits<float>::quiet_NaN();
@@ -684,7 +740,7 @@ TEST_CASE("sampler file: malformed, cut short, too long, three channels and a 4 
 	wild[5] = 1.0e30f;
 	const std::vector<uint8_t> w = wavF32({ wild }, 48000);
 	const smp::Decoded dw = smp::decodeBytes(w.data(), w.size());
-	REQUIRE(dw.error == smp::LoadError::None);
+	REQUIRE(dw.error == smp::LoadError::Ok);
 	CHECK(dw.left[3] == 0.0f);
 	CHECK(dw.left[4] == 0.0f);
 	CHECK(dw.left[5] == smp::kMaxSampleMagnitude);
@@ -1101,4 +1157,139 @@ TEST_CASE("sampler engine: adopting and retiring samples allocates and frees not
 	CHECK(loads.load() > 4);
 	CHECK(serialsSeen > 4);
 	smp::collect(rig.bus(sm));
+}
+
+TEST_CASE("sampler engine: a one-shot with Loop on loops while its key is held, then plays on from the loop to End") {
+	const Scratch s;
+	const fs::path file = s.root / "ramp.wav";
+	std::vector<float> ramp(48000);
+	for (size_t i = 0; i < ramp.size(); ++i) {
+		ramp[i] = 0.5f * static_cast<float>(i) / 48000.0f;
+	}
+	writeFile(file, wavF32({ ramp }, 48000));
+	Rig rig;
+	const size_t sm = addSamplerWith(rig, file);
+	rig.set(sm, "smp_mode", 1.0f);
+	rig.set(sm, "smp_loop", 1.0f);
+	rig.set(sm, "smp_loop_start", 0.1f);
+	rig.set(sm, "smp_loop_end", 0.2f);
+	rig.run(60, { note(device::NoteEvent::Kind::On, 60) }); // 15360 frames held: past the loop's end (9600) once
+	const auto playingHead = [&] {
+		for (size_t v = 0; v < rack::ChainVoices::kSlots; ++v) {
+			const smp::HeadReading h = smp::headForTest(rig.voice(sm, v));
+			if (h.running) {
+				return h;
+			}
+		}
+		return smp::HeadReading {};
+	};
+	smp::HeadReading held = playingHead();
+	REQUIRE(held.running);
+	// RESTATED: 15360 frames from 0 with a loop over 4800 .. 9600 stands at 4800 + (15360 - 4800) mod 4800.
+	CHECK(held.wraps == 2);
+	CHECK(held.position == doctest::Approx(4800.0 + std::fmod(15360.0 - 4800.0, 4800.0)));
+	rig.run(40, { note(device::NoteEvent::Kind::Off, 60) }); // let go: 10240 frames more, straight on
+	const smp::HeadReading after = playingHead();
+	REQUIRE(after.running);
+	CHECK(after.wraps == 2);
+	CHECK(after.position == doctest::Approx(held.position + 10240.0));
+	CHECK(rig.soundingKeys().size() == 1);
+}
+
+TEST_CASE("sampler engine: a one-shot released inside its voice's 2 ms rise finishes the rise, by value, then plays to its own end") {
+	const Scratch s;
+	const fs::path file = s.root / "dc.wav";
+	writeFile(file, wavF32({ std::vector<float>(4800, 0.25f) }, 48000)); // 100 ms
+	Rig rig;
+	const size_t sm = addSamplerWith(rig, file);
+	rig.set(sm, "smp_mode", 1.0f);
+	rig.block({ note(device::NoteEvent::Kind::On, 60), note(device::NoteEvent::Kind::Off, 60, 20) });
+	rig.run(24);
+	// RESTATED: the edge rises by 1/96 a sample from the note's first sample, as if the key were still down, to 1 at sample 95 (from
+	// sample 32 on, past the read kernel's reach into the zeros before the file's first sample).
+	for (size_t k = 32; k < kEdge; ++k) {
+		CAPTURE(k);
+		REQUIRE(std::abs(rig.outL[k] - 0.25f * static_cast<float>(k + 1) / 96.0f) < 1.0e-5f);
+	}
+	// THEN THE SAMPLE AT FULL LEVEL, to the last 2 ms before its End, and nothing after it.
+	for (size_t k = kEdge; k < 4800 - kEdge; ++k) {
+		REQUIRE(std::abs(rig.outL[k] - 0.25f) < 1.0e-5f);
+	}
+	for (size_t k = 4800; k < rig.outL.size(); ++k) {
+		REQUIRE(rig.outL[k] == 0.0f);
+	}
+	CHECK(rig.soundingKeys().empty());
+}
+
+TEST_CASE("sampler engine: a new sample under a playing note fades the voice out over 2 ms, by value, and the next note plays the new one") {
+	const Scratch s;
+	writeFile(s.root / "a.wav", wavF32({ std::vector<float>(96000, 0.25f) }, 48000));
+	writeFile(s.root / "b.wav", wavF32({ std::vector<float>(96000, 0.125f) }, 48000));
+	Rig rig;
+	const size_t sm = addSamplerWith(rig, s.root / "a.wav");
+	rig.run(4, { note(device::NoteEvent::Kind::On, 60) });
+	REQUIRE(std::abs(rig.outL.back() - 0.25f) < 1.0e-5f);
+	REQUIRE(smp::loadFile(rig.bus(sm), (s.root / "b.wav").string()).ok);
+	const size_t at = rig.outL.size();
+	rig.block(); // its drain adopts b.wav
+	// RESTATED: from 0.25 down by 1/96 a sample, starting at once (95/96 at the first), and silent from the 96th on.
+	for (size_t k = 0; k < kEdge; ++k) {
+		CAPTURE(k);
+		REQUIRE(std::abs(rig.outL[at + k] - 0.25f * static_cast<float>(95 - k) / 96.0f) < 1.0e-5f);
+	}
+	for (size_t k = kEdge; k < static_cast<size_t>(kBlock); ++k) {
+		REQUIRE(rig.outL[at + k] == 0.0f);
+	}
+	rig.block({ note(device::NoteEvent::Kind::Off, 60), note(device::NoteEvent::Kind::On, 62, 10) });
+	rig.run(4);
+	CHECK(std::abs(rig.outL.back() - 0.125f) < 1.0e-5f);
+	smp::collect(rig.bus(sm));
+}
+
+TEST_CASE("sampler pointer: two devices loading one unchanged file share one buffer, which goes only with the last of them") {
+	const Scratch s;
+	const fs::path file = s.root / "tone.wav";
+	writeFile(file, wavF32({ sineFrames(4800, kToneHz, kRate) }, 48000));
+	const long before = smp::liveSampleBuffersForTest();
+	Rig a;
+	const size_t sa = addSamplerWith(a, file);
+	const std::vector<uint8_t> body = bodyOf(a.bus(sa));
+	{
+		Rig b;
+		const size_t sb = b.add("sampler");
+		REQUIRE(smp::kBodyOps.loadState(b.bus(sb), body.data(), body.size())); // a patch's pointer: the cache's road
+		CHECK(smp::hasSample(b.bus(sb)));
+		CHECK(smp::liveSampleBuffersForTest() == before + 1);
+	}
+	CHECK(smp::liveSampleBuffersForTest() == before + 1); // the first still holds it
+	smp::clearSample(a.bus(sa));
+	a.run(2); // the drain retires it
+	smp::collect(a.bus(sa));
+	CHECK(smp::liveSampleBuffersForTest() == before);
+}
+
+TEST_CASE("sampler engine: a FLAC file and an AIFF file load through the device and play their samples, by value") {
+	const Scratch s;
+	std::vector<int16_t> pcm(8192);
+	for (size_t i = 0; i < pcm.size(); ++i) {
+		pcm[i] = static_cast<int16_t>(std::lround(16000.0 * std::sin(2.0 * kPi * kToneHz * static_cast<double>(i) / kRate)));
+	}
+	writeFile(s.root / "tone.flac", flac16(pcm));
+	writeFile(s.root / "tone.aiff", aiff16(pcm));
+	for (const char* name : { "tone.flac", "tone.aiff" }) {
+		CAPTURE(name);
+		Rig rig;
+		const size_t sm = rig.add("sampler");
+		const smp::LoadResult lr = smp::loadFile(rig.bus(sm), (s.root / name).string());
+		REQUIRE_MESSAGE(lr.ok, lr.reason);
+		CHECK(smp::sampleFrames(rig.bus(sm)) == pcm.size());
+		CHECK(smp::sampleRate(rig.bus(sm)) == kRate);
+		rig.run(24, { note(device::NoteEvent::Kind::On, 60) });
+		// RESTATED: the file's own 16-bit samples over 32768, at the root's pitch, past the voice's rise and the kernel's reach.
+		double worst = 0.0;
+		for (size_t i = 200; i < 6000; ++i) {
+			worst = std::max(worst, std::abs(static_cast<double>(rig.outL[i]) - static_cast<double>(pcm[i]) / 32768.0));
+		}
+		CHECK(worst < 2.0e-3);
+	}
 }

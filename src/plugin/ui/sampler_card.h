@@ -1,0 +1,166 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the terms of the GNU
+ * General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * Feathers is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with Feathers. If not, see
+ * <https://www.gnu.org/licenses/>.
+ */
+
+#pragma once
+
+#include "backplane/device_host.h"
+#include "fx/sampler/sampler_types.h"
+#include "plugin/ui/control_face.h"
+#include "plugin/ui/device_control.h"
+#include "plugin/ui/file_dialog.h"
+#include "plugin/ui/generic_card.h"
+#include "plugin/ui/generic_expanded.h"
+
+#include <visage/ui.h>
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+// THE SAMPLER'S CARD — the sample as a picture, and the controls on it.
+//
+//   ┌──────────────────────────────────────┐
+//   │ name               reason · note     │  the file: drop one on it, or click the picture to open one
+//   │ |▁▃▇█▇▅▃▂▁▂▃▅▇█▇▅▃▂▁|                │  the waveform; outside Start..End dimmed
+//   │ S     [ loop ]                    E  │  Start and End markers, the loop's two inside them while Loop is on
+//   └──────────────────────────────────────┘
+//   the rest as the generic rows: Mode (segmented), Loop, Key Follow and Poly (switches), Root, Coarse, Fine, Speed, Level
+//
+// **THE MARKERS ARE A GESTURE ROAD, THE ROWS ARE THE FACES**: Start, End and the loop's two points are rows too, so each has a face
+// a hand can type into and arm for modulation; dragging a marker writes the same control.
+
+namespace feathers::ui {
+
+class Notifier;
+
+/// THE PICTURE: the file's peaks, the four markers, and the file road (a drop, a click to open).
+class SampleStrip final : public visage::Frame, public ControlFace {
+public:
+	struct Roads {
+		std::function<std::vector<float>()> peaks;     ///< the picture's peaks (empty: no sample)
+		std::function<std::string()> label;            ///< the file's name and what is wrong with it
+		std::function<void(const std::string&)> load;  ///< a dropped file
+		std::function<void()> open;                    ///< a click away from every marker
+	};
+	SampleStrip(Roads roads, DeviceControl& start, DeviceControl& end, DeviceControl& loopStart, DeviceControl& loopEnd, DeviceControl& loop);
+
+	void draw(visage::Canvas& canvas) override;
+	bool receivesDragDropFiles() override { return true; }
+	std::string dragDropFileExtensionRegex() override { return R"(.*\.([wW][aA][vV]|[aA][iI][fF][fF]?|[fF][lL][aA][cC]))"; }
+	void dropFiles(const std::vector<std::string>& paths) override;
+	void offeredControls(std::vector<Offered>& out) const override;
+
+	/// WHICH MARKER A PRESS AT `x` CATCHES (0 Start, 1 End, 2 Loop Start, 3 Loop End), or -1: the nearest within reach, the loop's
+	/// only while Loop is on.
+	[[nodiscard]] int markerAt(float x) const;
+	/// THE X A FRACTION OF THE FILE IS DRAWN AT, and back.
+	[[nodiscard]] float xOf(double fraction) const;
+	[[nodiscard]] double fractionOf(float x) const;
+	/// TEST SEAMS: drive a marker as a hand does (press, move, release), and whether the loop's markers show.
+	void dragForTest(int marker, float fromX, float toX);
+	[[nodiscard]] bool loopShownForTest() const { return loopShown(); }
+
+	static constexpr float kInset = 4.0f;
+	static constexpr float kLabelHeight = 12.0f;
+	static constexpr float kGrabPixels = 7.0f;
+
+private:
+	[[nodiscard]] bool loopShown() const;
+	[[nodiscard]] DeviceControl& marker(int m) const;
+	void press(float x);
+	void move(float x);
+	void release();
+
+	Roads roads_;
+	DeviceControl* start_;
+	DeviceControl* end_;
+	DeviceControl* loopStart_;
+	DeviceControl* loopEnd_;
+	DeviceControl* loop_;
+	int dragging_ = -1;
+};
+
+class SamplerCard final : public GenericCard {
+public:
+	SamplerCard(backplane::DeviceHost& host, DeviceInstanceId id, Notifier* notifier = nullptr);
+	/// **A LANE OR A SLOT IS NOT AN ID** — see `GenericCard`.
+	SamplerCard(backplane::DeviceHost&, size_t, Notifier* = nullptr) = delete;
+	~SamplerCard() override;
+
+	static constexpr float kStripHeight = 64.0f;
+	static constexpr float kStripGap = 8.0f;
+
+	bool updateContent() override;
+	void resized() override;
+
+	/// **LOAD THE FILE AT `path`** (what a drop and the dialog's answer do): on success the patch's body moved and the host is told;
+	/// either way the notice says what happened. Whether it took.
+	bool loadSample(const std::string& path);
+	/// THE PICTURE, for a case.
+	[[nodiscard]] SampleStrip& stripForTest() const { return *strip_; }
+	/// WHAT THE PICTURE'S LABEL SAYS.
+	[[nodiscard]] std::string labelForTest() const { return label(); }
+
+protected:
+	float bodyTopInset() const override { return kStripHeight + kStripGap; }
+
+private:
+	[[nodiscard]] visage::Bounds stripBounds() const;
+	[[nodiscard]] std::string label() const;
+	[[nodiscard]] void* sampleStorage() const { return ownHost().containerSurfaceOf(deviceId()); }
+	void chooseFile();
+
+	Notifier* notifier_ = nullptr;
+	FileDialog dialog_; ///< the card's own: gone with it, so an answer never reaches a card that has gone
+	std::unique_ptr<SampleStrip> strip_;
+	std::string drawnLabel_;
+	uint64_t drawnSerial_ = 0;
+};
+
+/// **THE WINDOW: THE SAME PICTURE, OVER EVERY CONTROL** (`GenericExpanded`'s grid), so the window offers all the card does.
+class SamplerExpanded final : public GenericExpanded {
+public:
+	SamplerExpanded(backplane::DeviceHost& host, WidgetRegistry& registry, DeviceInstanceId id, Notifier* notifier = nullptr);
+	~SamplerExpanded() override;
+
+	static constexpr float kStripHeight = 96.0f;
+	static constexpr float kStripGap = 10.0f;
+
+	void resized() override;
+	bool updateContent() override;
+	[[nodiscard]] SampleStrip& stripForTest() const { return *strip_; }
+
+protected:
+	[[nodiscard]] float bodyTopInset() const override { return kStripHeight + kStripGap; }
+
+private:
+	[[nodiscard]] void* sampleStorage() const { return ownHost().containerSurfaceOf(deviceId()); }
+	Notifier* notifier_ = nullptr;
+	FileDialog dialog_;
+	std::unique_ptr<SampleStrip> strip_;
+	uint64_t drawnSerial_ = 0;
+	std::string drawnLabel_;
+};
+
+/// THE FILE ROAD BOTH SURFACES TAKE: load `path` into the device's running instance, tell the host its body moved, and say what
+/// happened. Whether it took.
+bool loadSampleInto(backplane::DeviceHost& host, DeviceInstanceId id, Notifier* notifier, const std::string& path);
+/// WHAT THE PICTURE'S LABEL SAYS for the device's running instance: its file, what is wrong with it, and where it lives.
+std::string sampleLabel(backplane::DeviceHost& host, DeviceInstanceId id);
+
+} // namespace feathers::ui

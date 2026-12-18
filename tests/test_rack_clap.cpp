@@ -10388,3 +10388,302 @@ TEST_CASE("the chain plugin: a hosted instrument AFTER an Arp is handed the arpe
 		CHECK(after[i].second == arpKeys[i]);
 	}
 }
+
+//==================================================================================================//
+// THE SAMPLER IN THE CHAIN PLUGIN, THROUGH THE REAL PLUGIN OBJECT                                    //
+//==================================================================================================//
+
+#include "fx/fmsource/fm_source_types.h"
+#include "fx/sampler/sample_data.h"
+#include "fx/sampler/sample_file.h"
+#include "fx/sampler/sampler_types.h"
+
+#include <fstream>
+
+namespace {
+
+namespace smpc = feathers::fx::sampler;
+
+/// A SCRATCH SAMPLE FOLDER for one case (never a real home), and a mono float WAV written from the format's layout.
+struct ChainSampleFolder {
+	std::filesystem::path root;
+	ChainSampleFolder() {
+		static int n = 0;
+		root = std::filesystem::temp_directory_path() / ("feathers-chain-samples-" + std::to_string(::getpid()) + "-" + std::to_string(++n));
+		std::filesystem::remove_all(root);
+		std::filesystem::create_directories(root);
+		::setenv("FEATHERS_SAMPLE_ROOT", root.string().c_str(), 1);
+	}
+	~ChainSampleFolder() {
+		::unsetenv("FEATHERS_SAMPLE_ROOT");
+		std::error_code ec;
+		std::filesystem::remove_all(root, ec);
+	}
+	[[nodiscard]] std::string write(const char* name, const std::vector<float>& x) const {
+		std::vector<uint8_t> b;
+		const auto put = [&b](uint64_t v, int n) {
+			for (int i = 0; i < n; ++i) {
+				b.push_back(static_cast<uint8_t>(v >> (8 * i)));
+			}
+		};
+		const auto tag = [&b](const char* t) { b.insert(b.end(), t, t + 4); };
+		tag("RIFF");
+		put(36 + x.size() * 4, 4);
+		tag("WAVE");
+		tag("fmt ");
+		put(16, 4);
+		put(3, 2);
+		put(1, 2);
+		put(48000, 4);
+		put(48000 * 4, 4);
+		put(4, 2);
+		put(32, 2);
+		tag("data");
+		put(x.size() * 4, 4);
+		for (const float v : x) {
+			uint32_t bits = 0;
+			std::memcpy(&bits, &v, 4);
+			put(bits, 4);
+		}
+		const std::filesystem::path p = root / name;
+		std::ofstream out(p, std::ios::binary | std::ios::trunc);
+		out.write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
+		return p.string();
+	}
+};
+
+constexpr double kChainTone = 375.0;
+constexpr uint32_t kChainSamplerOn = 16;
+constexpr size_t kChainEdge = 96; // the chain voice's 2 ms attack edge at 48 kHz
+
+double chainSine(double pos, double amp = 0.5) { return amp * std::sin(2.0 * 3.14159265358979323846 * kChainTone * pos / 48000.0); }
+
+/// THE CHAIN PLUGIN WITH A SAMPLER AT THE TOP, the file loaded by its editor's road (the instance the bridge files for it), its controls set
+/// through the bridge, `keys` on at `kChainSamplerOn` of the first played block and off `hold` samples later; the left output.
+struct ChainSamplerRun {
+	std::vector<float> left;
+	int sleptAt = -1;
+	int soundAfterSleep = 0;
+	long buffers = 0;
+};
+
+ChainSamplerRun chainSamplerRun(const std::string& file, const std::vector<std::pair<smpc::Param, float>>& controls, const std::vector<int16_t>& keys,
+                                uint32_t hold, int blocks, int depth = 0) {
+	ChainSamplerRun run;
+	Venue v(static_cast<int>(kChainBlock));
+	const auto* ext = v.test();
+	REQUIRE(ext != nullptr);
+	auto* bridge = static_cast<rack::RackBridge*>(ext->bridge(v.plugin));
+	REQUIRE(bridge != nullptr);
+	rack::RackBridge* owner = bridge;
+	DeviceInstanceId id = kNoInstance;
+	if (depth == 0) {
+		id = ext->add_device(v.plugin, smpc::kTraits.tag);
+	}
+	else if (depth == 2) {
+		// INSIDE A CHAIN DEVICE at the top: its own bridge.
+		const DeviceInstanceId chainId = ext->add_device(v.plugin, rack::kDeviceDescriptor.traits.tag);
+		REQUIRE(chainId != kNoInstance);
+		for (int i = 0; i < 3; ++i) {
+			v.settle();
+		}
+		owner = rack::bridgeOf(bridge->containerSurfaceOf(chainId));
+		REQUIRE(owner != nullptr);
+		id = owner->addDevice(smpc::kTraits.tag);
+		owner->drain();
+	}
+	else {
+		// INSIDE A RACK: the first chain of a Rack at the top, as the hosted-instrument cases seat theirs.
+		const DeviceInstanceId rackId = ext->add_device(v.plugin, rack::parallel::kDescriptor.traits.tag);
+		REQUIRE(rackId != kNoInstance);
+		for (int i = 0; i < 3; ++i) {
+			v.settle();
+		}
+		rack::parallel::Rack* theRack = rack::parallel::rackOf(bridge->containerSurfaceOf(rackId));
+		REQUIRE(theRack != nullptr);
+		REQUIRE(theRack->chainAt(0) != nullptr);
+		owner = theRack->chainAt(0)->bridge();
+		REQUIRE(owner != nullptr);
+		id = owner->addDevice(smpc::kTraits.tag);
+		owner->drain();
+	}
+	REQUIRE(id != kNoInstance);
+	for (const auto& [param, value] : controls) {
+		owner->setField(id, static_cast<size_t>(param), value);
+	}
+	for (int i = 0; i < 3; ++i) {
+		v.settle();
+	}
+	void* storage = owner->containerSurfaceOf(id);
+	REQUIRE(storage != nullptr);
+	REQUIRE(smpc::loadFile(storage, file).ok);
+	ChainEvents events;
+	(void)v.run(&events.in);
+	for (const int16_t k : keys) {
+		events.note(CLAP_EVENT_NOTE_ON, kChainSamplerOn, k, k);
+	}
+	uint32_t offLeft = kChainSamplerOn + hold;
+	bool offSent = false;
+	for (int b = 0; b < blocks; ++b) {
+		if (!offSent && offLeft < kChainBlock) {
+			for (const int16_t k : keys) {
+				events.note(CLAP_EVENT_NOTE_OFF, offLeft, k, k);
+			}
+			offSent = true;
+		}
+		const clap_process_status status = v.run(&events.in);
+		events.clear();
+		if (!offSent) {
+			offLeft -= kChainBlock;
+		}
+		run.left.insert(run.left.end(), v.l.begin(), v.l.begin() + kChainBlock);
+		if (run.sleptAt < 0 && status == CLAP_PROCESS_SLEEP) {
+			run.sleptAt = b;
+		}
+		else if (run.sleptAt >= 0) {
+			run.soundAfterSleep += chainPeakOf(std::vector<float>(v.l.begin(), v.l.begin() + kChainBlock)) > 0.0f ? 1 : 0;
+		}
+	}
+	run.buffers = smpc::liveSampleBuffersForTest();
+	return run;
+}
+
+} // namespace
+
+TEST_CASE("the chain plugin: a Sampler plays two notes at their own pitches from one shared sample, sample by sample") {
+	const ChainSampleFolder folder;
+	std::vector<float> tone(96000);
+	for (size_t i = 0; i < tone.size(); ++i) {
+		tone[i] = static_cast<float>(chainSine(static_cast<double>(i)));
+	}
+	const std::string file = folder.write("tone.wav", tone);
+	const long before = smpc::liveSampleBuffersForTest();
+	const ChainSamplerRun run = chainSamplerRun(file, {}, { 60, 67 }, 1u << 30, 40);
+	CHECK(run.buffers == before + 1); // one buffer for both voices
+	const double r = std::pow(2.0, 7.0 / 12.0);
+	float worst = 0.0f;
+	for (size_t i = kChainSamplerOn + kChainEdge; i < run.left.size(); ++i) {
+		const double n = static_cast<double>(i - kChainSamplerOn);
+		worst = std::max(worst, static_cast<float>(std::fabs(static_cast<double>(run.left[i]) - (chainSine(n) + chainSine(n * r)))));
+	}
+	CAPTURE(worst);
+	CHECK(worst < 3.0e-3f);
+	CHECK(chainPeakOf(run.left) > 0.5f); // not vacuous: both voices are there
+}
+
+TEST_CASE("the chain plugin: a one-shot Sampler outlives a short note to the sample's end at full level, then exact silence, and no SLEEP while it sounds") {
+	const ChainSampleFolder folder;
+	const std::string file = folder.write("dc.wav", std::vector<float>(12000, 0.25f)); // 250 ms
+	const ChainSamplerRun shot = chainSamplerRun(file, { { smpc::Param::Mode, 1.0f } }, { 60 }, 32, 120);
+	// BY VALUE: past its edge's rise the one-shot is its sample, 0.25, long after the key went up at 48 samples in.
+	for (size_t i = kChainSamplerOn + kChainEdge + 2; i < kChainSamplerOn + 12000 - 200; ++i) {
+		REQUIRE(shot.left[i] == doctest::Approx(0.25).epsilon(1e-3));
+	}
+	// AND EXACTLY NOTHING AFTER ITS END.
+	for (size_t i = kChainSamplerOn + 12000; i < shot.left.size(); ++i) {
+		REQUIRE(shot.left[i] == 0.0f);
+	}
+	// THE CHAIN PLUGIN OUTSIDE ITS DRUM FORM NEVER ASKS TO SLEEP (`drumStatus` is the only road to SLEEP), so what holds here is the promise's
+	// other half: no SLEEP while anything sounds.
+	CHECK((shot.sleptAt < 0 || shot.sleptAt >= static_cast<int>((kChainSamplerOn + 12000) / kChainBlock)));
+	CHECK(shot.soundAfterSleep == 0);
+	// A GATED ONE ENDS WITH ITS KEY (the 2 ms edge after it).
+	const ChainSamplerRun gated = chainSamplerRun(file, {}, { 60 }, 300, 20);
+	for (size_t i = kChainSamplerOn + 300 + kChainEdge + 1; i < gated.left.size(); ++i) {
+		REQUIRE(gated.left[i] == 0.0f);
+	}
+}
+
+TEST_CASE("the chain plugin: what a Sampler inside a Rack and inside a Chain device does with two notes today, measured against the same Sampler at the top") {
+	// A FINDING, NOT A PROMISE: the Rack has no voice stage of its own (its chains fan out), so this records how a Sampler inside one
+	// sounds — per voice at each note's pitch, collapsed onto one instance, or silent — by the two pitches' amplitudes beside the top's.
+	const ChainSampleFolder folder;
+	std::vector<float> tone(96000);
+	for (size_t i = 0; i < tone.size(); ++i) {
+		tone[i] = static_cast<float>(chainSine(static_cast<double>(i)));
+	}
+	const std::string file = folder.write("tone.wav", tone);
+	const ChainSamplerRun top = chainSamplerRun(file, {}, { 60, 67 }, 1u << 30, 40, 0);
+	const ChainSamplerRun inRack = chainSamplerRun(file, {}, { 60, 67 }, 1u << 30, 40, 1);
+	const ChainSamplerRun inChain = chainSamplerRun(file, {}, { 60, 67 }, 1u << 30, 40, 2);
+	const auto amp = [](const std::vector<float>& x, double hz) {
+		double re = 0.0, im = 0.0, win = 0.0;
+		const size_t from = 2048, n = 8192;
+		for (size_t i = 0; i < n; ++i) {
+			const double hann = 0.5 - 0.5 * std::cos(2.0 * 3.14159265358979323846 * static_cast<double>(i) / static_cast<double>(n - 1));
+			const double w = 2.0 * 3.14159265358979323846 * hz / 48000.0;
+			re += hann * x[from + i] * std::cos(w * static_cast<double>(i));
+			im -= hann * x[from + i] * std::sin(w * static_cast<double>(i));
+			win += hann;
+		}
+		return 2.0 * std::sqrt(re * re + im * im) / win;
+	};
+	const double r = std::pow(2.0, 7.0 / 12.0);
+	MESSAGE("Sampler at the top: " << amp(top.left, kChainTone) << " at the root's pitch, " << amp(top.left, kChainTone * r) << " a fifth up; "
+	        << "inside a Rack: " << amp(inRack.left, kChainTone) << " and " << amp(inRack.left, kChainTone * r) << ", peak " << chainPeakOf(inRack.left)
+	        << "; inside a Chain: " << amp(inChain.left, kChainTone) << " and " << amp(inChain.left, kChainTone * r) << ", peak " << chainPeakOf(inChain.left));
+	CHECK(amp(top.left, kChainTone) > 0.4); // the reference is there
+}
+
+TEST_CASE("the chain plugin: the Oscillator inside a Rack and inside a Chain device, against the same Oscillator at the top: the control for the Sampler's finding") {
+	const auto render = [](int depth) {
+		Venue v(static_cast<int>(kChainBlock));
+		const auto* ext = v.test();
+		REQUIRE(ext != nullptr);
+		auto* bridge = static_cast<rack::RackBridge*>(ext->bridge(v.plugin));
+		REQUIRE(bridge != nullptr);
+		if (depth == 0) {
+			REQUIRE(ext->add_device(v.plugin, fx::fmsource::kTraits.tag) != kNoInstance);
+		}
+		else {
+			const DeviceInstanceId holder = ext->add_device(v.plugin, depth == 1 ? rack::parallel::kDescriptor.traits.tag : rack::kDeviceDescriptor.traits.tag);
+			REQUIRE(holder != kNoInstance);
+			for (int i = 0; i < 3; ++i) {
+				v.settle();
+			}
+			rack::RackBridge* inner = nullptr;
+			if (depth == 1) {
+				rack::parallel::Rack* theRack = rack::parallel::rackOf(bridge->containerSurfaceOf(holder));
+				REQUIRE(theRack != nullptr);
+				inner = theRack->chainAt(0)->bridge();
+			}
+			else {
+				inner = rack::bridgeOf(bridge->containerSurfaceOf(holder));
+			}
+			REQUIRE(inner != nullptr);
+			REQUIRE(inner->addDevice(fx::fmsource::kTraits.tag) != kNoInstance);
+			inner->drain();
+		}
+		for (int i = 0; i < 3; ++i) {
+			v.settle();
+		}
+		ChainEvents events;
+		events.note(CLAP_EVENT_NOTE_ON, kChainSamplerOn, 60, 60);
+		events.note(CLAP_EVENT_NOTE_ON, kChainSamplerOn, 67, 67);
+		std::vector<float> out;
+		for (int b = 0; b < 40; ++b) {
+			(void)v.run(&events.in);
+			events.clear();
+			out.insert(out.end(), v.l.begin(), v.l.begin() + kChainBlock);
+		}
+		return out;
+	};
+	const auto amp = [](const std::vector<float>& x, double hz) {
+		double re = 0.0, im = 0.0, win = 0.0;
+		const size_t from = 2048, n = 8192;
+		for (size_t i = 0; i < n; ++i) {
+			const double hann = 0.5 - 0.5 * std::cos(2.0 * 3.14159265358979323846 * static_cast<double>(i) / static_cast<double>(n - 1));
+			const double w = 2.0 * 3.14159265358979323846 * hz / 48000.0;
+			re += hann * x[from + i] * std::cos(w * static_cast<double>(i));
+			im -= hann * x[from + i] * std::sin(w * static_cast<double>(i));
+			win += hann;
+		}
+		return 2.0 * std::sqrt(re * re + im * im) / win;
+	};
+	const double f60 = 440.0 * std::pow(2.0, (60.0 - 69.0) / 12.0);
+	const double f67 = 440.0 * std::pow(2.0, (67.0 - 69.0) / 12.0);
+	const std::vector<float> top = render(0), inRack = render(1), inChain = render(2);
+	MESSAGE("Oscillator at the top: " << amp(top, f60) << " at key 60, " << amp(top, f67) << " at key 67; inside a Rack: " << amp(inRack, f60) << " and "
+	        << amp(inRack, f67) << "; inside a Chain: " << amp(inChain, f60) << " and " << amp(inChain, f67));
+	CHECK(amp(top, f60) > 0.4);
+}

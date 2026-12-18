@@ -12163,3 +12163,241 @@ TEST_CASE("a wiggle of a hosted plugin in the Feathers lane, with a strip modula
 	::unsetenv(pl::kPathVariable);
 }
 #endif // __linux__
+
+#if defined(__linux__)
+//------------------------------------------------------------------------------------------------//
+// A HOSTED INSTRUMENT IN THE SYNTH'S LANE, THROUGH THE REAL PLUGIN OBJECT: how its audio meets the lane's, and whether it keeps the plugin awake.   //
+//------------------------------------------------------------------------------------------------//
+namespace {
+
+/// THE INSTRUMENT PROBE'S LIVE KNOBS (`feathers_probe_instrument_audio_in`, `_input_gain`, `_mute`): process-wide, read when the plugin is made or each block; put back off.
+struct ProbeKnobs {
+	feathers::hosting::Module module;
+	void (*audioIn)(uint32_t) = nullptr;
+	void (*inputGain)(float) = nullptr;
+	void (*mute)(uint32_t) = nullptr;
+	ProbeKnobs() {
+		std::string error;
+		REQUIRE_MESSAGE(module.open(FEATHERS_CLAP_INSTRUMENT_PATH, error), error);
+		audioIn = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_instrument_audio_in"));
+		inputGain = reinterpret_cast<void (*)(float)>(module.symbol("feathers_probe_instrument_input_gain"));
+		mute = reinterpret_cast<void (*)(uint32_t)>(module.symbol("feathers_probe_instrument_mute"));
+		REQUIRE(audioIn != nullptr);
+		REQUIRE(inputGain != nullptr);
+		REQUIRE(mute != nullptr);
+		set(false, 0.0f, false);
+	}
+	~ProbeKnobs() { set(false, 0.0f, false); }
+	void set(bool withInput, float gain, bool muted) const {
+		audioIn(withInput ? 1u : 0u);
+		inputGain(gain);
+		mute(muted ? 1u : 0u);
+	}
+};
+
+constexpr uint32_t kGuestBlock = 256;
+constexpr uint32_t kGuestNoteAt = 10;
+constexpr double kProbeAmplitude = 0.25;
+
+/// THE INSTRUMENT PROBE'S VOICE, RESTATED: `kAmplitude * cos(2 pi f n / rate)` from the sample its note started on, f = 440 Hz for key 69.
+float probeSine(int64_t n) {
+	if (n < 0) {
+		return 0.0f;
+	}
+	return static_cast<float>(kProbeAmplitude * std::cos(2.0 * 3.14159265358979323846 * 440.0 * static_cast<double>(n) / kSampleRate));
+}
+
+/// SEAT THE INSTRUMENT PROBE `depth` DOWN IN THE SYNTH'S LANE: at the top, or inside the first chain of a Rack in the lane. The plugin is activated after, as the device wants.
+void seatGuest(HostedPlugin& host, int depth) {
+	if (depth == 0) {
+		hostProbeInLane(host);
+		return;
+	}
+	feathers::hosting::setHostingEnabled(true);
+	feathers::fx::plugin::setEnvOverrideAllowed(true);
+	const clap_plugin* p = host.plugin();
+	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(p->get_extension(p, CLAP_EXT_FEATHERS_TEST_CHAIN));
+	REQUIRE(chain != nullptr);
+	const uint32_t rackSlot = chain->add_device(p, feathers::rack::parallel::kTraits.tag);
+	REQUIRE(rackSlot != UINT32_MAX);
+	p->stop_processing(p);
+	p->deactivate(p);
+	REQUIRE(p->activate(p, kSampleRate, 1, kMaxFrames));
+	REQUIRE(p->start_processing(p));
+	EventList none;
+	(void)host.run(kGuestBlock, none);
+	(void)chain->provision(p);
+	feathers::rack::parallel::Rack* rack = feathers::rack::parallel::rackOf(const_cast<void*>(chain->device_storage(p, rackSlot)));
+	REQUIRE(rack != nullptr);
+	REQUIRE(rack->chainAt(0) != nullptr);
+	feathers::rack::RackBridge* inner = rack->chainAt(0)->bridge();
+	REQUIRE(inner != nullptr);
+	REQUIRE(inner->addDevice(feathers::fx::plugin::kTraits.tag) != feathers::kNoInstance);
+	inner->drain();
+	p->stop_processing(p);
+	p->deactivate(p);
+	REQUIRE(p->activate(p, kSampleRate, 1, kMaxFrames));
+	REQUIRE(p->start_processing(p));
+}
+
+/// THE LEFT OUTPUT OF TWO BLOCKS WITH ONE NOTE (key 69, on at `kGuestNoteAt` of the first, never released): `mode` 0 no instrument, 1 an instrument with no audio input, 2 one with an audio input at `gain`.
+std::vector<float> guestRender(int mode, float gain, int depth) {
+	::setenv(feathers::fx::plugin::kPathVariable, FEATHERS_CLAP_INSTRUMENT_PATH, 1);
+	ProbeKnobs knobs;
+	knobs.set(mode == 2, gain, false);
+	std::vector<float> out;
+	{
+		HostedPlugin host;
+		if (mode != 0) {
+			seatGuest(host, depth);
+		}
+		EventList events;
+		(void)host.run(kGuestBlock, events); // settled
+		events.pushNote(CLAP_EVENT_NOTE_ON, kGuestNoteAt, 69, 1, 1.0);
+		(void)host.run(kGuestBlock, events);
+		out.insert(out.end(), host.left().begin(), host.left().begin() + kGuestBlock);
+		events.clear();
+		(void)host.run(kGuestBlock, events);
+		out.insert(out.end(), host.left().begin(), host.left().begin() + kGuestBlock);
+	}
+	::unsetenv(feathers::fx::plugin::kPathVariable);
+	return out;
+}
+
+float peakOfVector(const std::vector<float>& x) {
+	float peak = 0.0f;
+	for (const float v : x) {
+		peak = std::max(peak, std::fabs(v));
+	}
+	return peak;
+}
+
+void guestLayered(int depth) {
+	const std::vector<float> lane = guestRender(0, 0.0f, 0);
+	const std::vector<float> both = guestRender(1, 0.0f, depth);
+	REQUIRE(lane.size() == both.size());
+	REQUIRE(peakOfVector(lane) > 1.0e-3f); // the lane has audio of its own, or "summed onto it" proves nothing
+	float worst = 0.0f;
+	for (size_t i = 0; i < both.size(); ++i) {
+		const float want = lane[i] + probeSine(static_cast<int64_t>(i) - static_cast<int64_t>(kGuestNoteAt));
+		worst = std::max(worst, std::fabs(both[i] - want));
+	}
+	CAPTURE(worst);
+	CHECK(worst < 2.0e-5f);
+}
+
+void guestSeries(int depth) {
+	constexpr float kGain = 0.5f;
+	const std::vector<float> lane = guestRender(0, 0.0f, 0);
+	const std::vector<float> layered = guestRender(1, 0.0f, depth);
+	const std::vector<float> series = guestRender(2, kGain, depth);
+	REQUIRE(series.size() == lane.size());
+	REQUIRE(peakOfVector(lane) > 1.0e-3f);
+	float worst = 0.0f;
+	float apart = 0.0f;
+	for (size_t i = 0; i < series.size(); ++i) {
+		const float want = kGain * lane[i] + probeSine(static_cast<int64_t>(i) - static_cast<int64_t>(kGuestNoteAt));
+		worst = std::max(worst, std::fabs(series[i] - want));
+		apart = std::max(apart, std::fabs(series[i] - layered[i]));
+	}
+	CAPTURE(worst);
+	CAPTURE(apart);
+	CHECK(worst < 2.0e-5f); // what the probe makes of its input: gain times the lane's audio, plus its own voice
+	CHECK(apart > 0.25f * kGain * peakOfVector(lane)); // and that is clearly not the layered sum
+}
+
+} // namespace
+
+TEST_CASE("a hosted instrument at the top of the Feathers lane is LAYERED: its output is the lane's own audio plus its own voice, sample by sample") { guestLayered(0); }
+TEST_CASE("a hosted instrument inside a Rack in the Feathers lane is LAYERED over the lane's own audio, sample by sample") { guestLayered(1); }
+TEST_CASE("a hosted instrument with an audio input inside a Rack in the Feathers lane is in SERIES") { guestSeries(1); }
+TEST_CASE("a hosted instrument with an audio input at the top of the Feathers lane is in SERIES: its output is what the probe makes of the lane's audio, not the lane's plus its own") { guestSeries(0); }
+
+namespace {
+
+/// A HOSTED INSTRUMENT HOLDING A PEDAL, WITH NOTHING SOUNDING: a pedal down on a channel Feathers' own notes do not use (the guest counts a pedal on any channel as held) and its output
+/// muted; one note on channel 0 is played and let go, and Feathers' own voice ends in its release. The plugin must not be told it may SLEEP while the pedal is down, over any number of
+/// silent blocks, and may once it is up. A note held alone cannot be isolated this way: Feathers' voice lasts as long as the key does.
+void guestPedalKeepsAwake(int depth) {
+	::setenv(feathers::fx::plugin::kPathVariable, FEATHERS_CLAP_INSTRUMENT_PATH, 1);
+	ProbeKnobs knobs;
+	knobs.set(false, 0.0f, true);
+	{
+		LaneProbe probe; // the MIDI dialect: the pedal reaches the guest as the controller it is
+		HostedPlugin host;
+		seatGuest(host, depth);
+		EventList events;
+		(void)host.run(kGuestBlock, events);
+		events.pushMidi(2, 0xB5, 64, 127); // the pedal, down, on channel 5
+		events.pushNote(CLAP_EVENT_NOTE_ON, 10, 69, 1, 1.0);
+		events.pushNote(CLAP_EVENT_NOTE_OFF, 100, 69, 1, 0.0);
+		int lastSound = -1;
+		int slept = 0;
+		constexpr int kBlocks = 300;
+		constexpr int kPedalUpAt = 260;
+		int firstSleepAfterUp = -1;
+		for (int b = 0; b < kBlocks; ++b) {
+			if (b == kPedalUpAt) {
+				events.clear();
+				events.pushMidi(2, 0xB5, 64, 0);
+			}
+			const clap_process_status status = host.run(kGuestBlock, events);
+			events.clear();
+			if (peakOf(host.left(), kGuestBlock) > 0.0f) {
+				lastSound = b;
+			}
+			if (status == CLAP_PROCESS_SLEEP) {
+				if (b < kPedalUpAt) {
+					++slept;
+				}
+				else if (firstSleepAfterUp < 0) {
+					firstSleepAfterUp = b;
+				}
+			}
+		}
+		CAPTURE(lastSound);
+		REQUIRE(lastSound >= 0);
+		REQUIRE(lastSound < kPedalUpAt - 40); // Feathers' own voice ended well before the pedal came up: the silent stretch is real
+		CHECK(slept == 0); // never promised SLEEP while the guest held the pedal
+		CAPTURE(firstSleepAfterUp);
+		CHECK(firstSleepAfterUp >= kPedalUpAt);
+		CHECK(firstSleepAfterUp <= kPedalUpAt + 8); // and may once it is up
+	}
+	::unsetenv(feathers::fx::plugin::kPathVariable);
+}
+
+/// THE NOTES AND THE PEDAL ON THEIR SAMPLES, at `depth` (the MIDI dialect, as the case above the controllers' own).
+void guestNotesReach(int depth) {
+	::setenv(feathers::fx::plugin::kPathVariable, FEATHERS_CLAP_INSTRUMENT_PATH, 1);
+	ProbeKnobs knobs;
+	LaneProbe probe;
+	{
+		HostedPlugin host;
+		seatGuest(host, depth);
+		EventList events;
+		(void)host.run(kGuestBlock, events);
+		events.pushNote(CLAP_EVENT_NOTE_ON, 10, 60, 1, 1.0);
+		events.pushMidi(30, 0xB0, 64, 127);
+		events.pushNote(CLAP_EVENT_NOTE_OFF, 90, 60, 1, 0.0);
+		(void)host.run(kGuestBlock, events);
+		const std::array<std::pair<uint64_t, std::array<uint8_t, 3>>, 3> want { {
+		    { kGuestBlock + 10, { 0x90, 60, 127 } },
+		    { kGuestBlock + 30, { 0xB0, 64, 127 } },
+		    { kGuestBlock + 90, { 0x80, 60, 0 } },
+		} };
+		REQUIRE(probe.logged() == want.size());
+		for (uint32_t i = 0; i < want.size(); ++i) {
+			CAPTURE(i);
+			CHECK(probe.at(i).frame == want[i].first);
+			CHECK(probe.at(i).midi == want[i].second);
+		}
+	}
+	::unsetenv(feathers::fx::plugin::kPathVariable);
+}
+
+} // namespace
+
+TEST_CASE("a hosted instrument holding a pedal with nothing sounding keeps the Feathers plugin awake over silent blocks, and lets it sleep once the pedal is up") { guestPedalKeepsAwake(0); }
+TEST_CASE("a hosted instrument inside a Rack in the Feathers lane holding a pedal with nothing sounding keeps the plugin awake, and lets it sleep once the pedal is up") { guestPedalKeepsAwake(1); }
+TEST_CASE("a hosted instrument inside a Rack in the Feathers lane is handed the note on, the pedal and the note off on their samples") { guestNotesReach(1); }
+#endif // __linux__

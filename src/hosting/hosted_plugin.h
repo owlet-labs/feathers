@@ -275,6 +275,8 @@ public:
 	}
 	/// HOW MANY NOTES THE HOST HAS STARTED AND NOT ENDED, as tracked from what was queued (a start with velocity 0 is an end). AUDIO THREAD.
 	[[nodiscard]] virtual uint32_t heldNotes() const noexcept { return 0; }
+	/// WHETHER A SUSTAIN OR SOSTENUTO PEDAL IS DOWN on any channel, as the host has told the plugin (a note it ended may still sound under one). AUDIO THREAD.
+	[[nodiscard]] virtual bool pedalsHeld() const noexcept { return false; }
 	/// THE SAME COUNT AS THE CARD MAY READ IT, from the message thread: published by the audio thread when the list changes (a relaxed atomic), so it can trail by a block.
 	[[nodiscard]] virtual uint32_t heldNotesShown() const noexcept { return 0; }
 	/// **END EVERY NOTE HELD**: forget what waits, and queue an end for each held note at the start of the next `processStereo`. AUDIO THREAD, no allocation. For a device

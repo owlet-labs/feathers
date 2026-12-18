@@ -85,6 +85,10 @@ std::atomic<bool> gWithAudioInput { false };
 bool withAudioInput() { return gWithAudioInput.load(); }
 /// WHICH NOTE DIALECT THE NOTE PORT OFFERS (`feathers_probe_instrument_dialect`): 0 CLAP only (default), 1 MIDI only, 2 both, preferring MIDI.
 std::atomic<uint32_t> gDialect { 0 };
+/// WHAT THE INSTRUMENT DOES WITH AN AUDIO INPUT IT DECLARES (`feathers_probe_instrument_input_gain`): its output gets the input times this added, 0 (default) being a plugin that ignores it.
+std::atomic<float> gInputGain { 0.0f };
+/// THE OUTPUT IS EXACT SILENCE while notes are held (`feathers_probe_instrument_mute`): a held note under a closed filter, a sustained note nobody can hear. Its tail extension still says zero.
+std::atomic<bool> gMute { false };
 uint32_t audioPortsCount(const clap_plugin*, bool isInput) { return isInput ? (withAudioInput() ? 1u : 0u) : 1u; }
 bool audioPortsGet(const clap_plugin*, uint32_t index, bool isInput, clap_audio_port_info* info) {
 	if (index != 0 || (isInput && !withAudioInput())) {
@@ -321,6 +325,17 @@ clap_process_status pluginProcess(const clap_plugin*, const clap_process* p) {
 			r[i] += static_cast<float>(gFloor);
 		}
 	}
+	const float gain = gInputGain.load();
+	if (gain != 0.0f && p->audio_inputs_count > 0 && p->audio_inputs[0].channel_count >= 2) {
+		for (uint32_t i = 0; i < p->frames_count; ++i) {
+			l[i] += gain * p->audio_inputs[0].data32[0][i];
+			r[i] += gain * p->audio_inputs[0].data32[1][i];
+		}
+	}
+	if (gMute.load()) {
+		std::fill(l, l + p->frames_count, 0.0f);
+		std::fill(r, r + p->frames_count, 0.0f);
+	}
 	gFrames += p->frames_count;
 	++gBlocks;
 	return CLAP_PROCESS_CONTINUE;
@@ -373,6 +388,9 @@ const void* entryFactory(const char* id) { return std::strcmp(id, CLAP_PLUGIN_FA
 
 /// THE VARIANT WITH AN AUDIO INPUT (`feathers_probe_instrument_audio_in`): from the next plugin made on, an instrument that also declares one stereo audio input; 0 puts it back.
 extern "C" CLAP_EXPORT void feathers_probe_instrument_audio_in(uint32_t on) { gWithAudioInput.store(on != 0); }
+/// THE INPUT GAIN (`feathers_probe_instrument_input_gain`) and THE MUTE (`feathers_probe_instrument_mute`), each live from the next block; 0 puts them back.
+extern "C" CLAP_EXPORT void feathers_probe_instrument_input_gain(float gain) { gInputGain.store(gain); }
+extern "C" CLAP_EXPORT void feathers_probe_instrument_mute(uint32_t on) { gMute.store(on != 0); }
 /// THE NOTE DIALECT THE NOTE PORT OFFERS from the next activate on (0 CLAP, 1 MIDI only, 2 both preferring MIDI).
 extern "C" CLAP_EXPORT void feathers_probe_instrument_dialect(uint32_t dialect) { gDialect.store(dialect); }
 extern "C" CLAP_EXPORT const clap_plugin_entry clap_entry = { CLAP_VERSION_INIT, entryInit, entryDeinit, entryFactory };

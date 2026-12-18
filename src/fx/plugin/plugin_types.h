@@ -376,17 +376,14 @@ struct FaceInfo {
 	/// A HOSTED INSTRUMENT (it takes notes and has no audio input of its own to be fed): the card says so, with how many notes it holds now.
 	bool instrument = false;
 	uint32_t heldNotes = 0;
-	/// A guest that is an instrument AND declares an audio input: that input is fed silence in this version, and the card says so.
-	bool audioInputUnused = false;
 };
 
 /// WHAT THE FACE SAYS OF A DECLARED DEVICE WHOSE RUNNING PLUGIN DECLARES NOTHING THIS VERSION CAN READ.
 /// WHAT THE FACE SAYS OF A HOSTED INSTRUMENT (the status line, when nothing more pressing is said): what it is and what it is playing, or what is not used.
-inline constexpr const char* kInstrumentMessage = "an instrument: it plays the notes this chain gets";
-inline constexpr const char* kAudioInputUnusedSuffix = ", its audio input is not used in this version";
-[[nodiscard]] inline std::string instrumentStatus(uint32_t held, bool audioInputUnused = false) {
-	std::string s = held == 0 ? std::string(kInstrumentMessage) : std::string(kInstrumentMessage) + " (" + std::to_string(held) + " held)";
-	return audioInputUnused ? s + kAudioInputUnusedSuffix : s;
+/// It has voices of its own: Poly, Mono, Legato, stealing and per-voice modulation are the plugin's, not Feathers'.
+inline constexpr const char* kInstrumentMessage = "an instrument with voices of its own: it plays the notes this chain gets";
+[[nodiscard]] inline std::string instrumentStatus(uint32_t held) {
+	return held == 0 ? std::string(kInstrumentMessage) : std::string(kInstrumentMessage) + " (" + std::to_string(held) + " held)";
 }
 inline constexpr const char* kUnreadDeclarationMessage = "this version can't read its declaration";
 

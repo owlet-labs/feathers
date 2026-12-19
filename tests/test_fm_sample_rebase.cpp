@@ -179,6 +179,9 @@ std::string judge(double travel, const SampleGate& gate, const SampleRegion& pre
 		}
 		// A released read whose place before the release the new loop cannot hold keeps its frame, not its time since.
 		if (g2.loops && (u2 - since) >= g2.u1 - 1e-9) {
+			if (u2 >= g2.span - 1e-9) {
+				return head.finished ? std::string() : "a released read past the new end is not finished";
+			}
 			// THE FADE IS BY POSITION: the gain is that of a release made at the head, with no jump.
 			const SampleRead now = sampleRegionRead(got.travel, next, kFile, got.gate);
 			const SampleRead fresh = sampleRegionRead(got.travel, next, kFile, SampleGate {true, got.travel});

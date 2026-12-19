@@ -30,6 +30,7 @@
 #include <visage/ui.h>
 
 #include <functional>
+#include <utility>
 #include <memory>
 #include <string>
 #include <vector>
@@ -62,6 +63,12 @@ public:
 		std::function<std::string()> label;            ///< the file's name and what is wrong with it
 		std::function<void(const std::string&)> load;  ///< a dropped file
 		std::function<void()> open;                    ///< a click away from every marker
+		/// THE LOOP'S MARKERS AS SHARES OF START .. END (the FM Oscillator's Sample kind), not of the file (the Sampler's): drawn and dragged against the live Start .. End.
+		bool loopOfRegion = false;
+		/// WITH NO FILE, NO START AND END HANDLES (nothing to point at); the plot stays a drop target. Off: the Sampler's strip draws them always.
+		bool pointsNeedFile = false;
+		/// THE LOOP'S SEAM, while it has one: the crossfade as a share of the loop (0 with none, or when the loop has no seam). Drawn as a window before the loop's end.
+		std::function<double()> seam;
 	};
 	SampleStrip(Roads roads, DeviceControl& start, DeviceControl& end, DeviceControl& loopStart, DeviceControl& loopEnd, DeviceControl& loop);
 
@@ -79,6 +86,14 @@ public:
 	/// THE X A FRACTION OF THE FILE IS DRAWN AT, and back.
 	[[nodiscard]] float xOf(double fraction) const;
 	[[nodiscard]] double fractionOf(float x) const;
+	/// WHERE MARKER `m` STANDS AS A FRACTION OF THE FILE (its control's base value, or for a loop marker of a region-relative strip, that share of the live Start .. End), and the
+	/// control value a marker at file fraction `f` writes (the inverse: frame to share).
+	[[nodiscard]] double markerFraction(int m) const;
+	[[nodiscard]] double valueAt(int m, double f) const;
+	/// THE SEAM WINDOW AS DRAWN NOW (file fractions, from .. to; empty when none is drawn), for a case.
+	[[nodiscard]] std::pair<double, double> seamSpan() const;
+	/// THE PICTURE'S PEAKS NOW (a copy), for a case.
+	[[nodiscard]] std::vector<float> peaksForTest() const { return roads_.peaks ? roads_.peaks() : std::vector<float> {}; }
 	/// TEST SEAMS: drive a marker as a hand does (press, move, release), and whether the loop's markers show.
 	void dragForTest(int marker, float fromX, float toX);
 	[[nodiscard]] bool loopShownForTest() const { return loopShown(); }

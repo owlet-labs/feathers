@@ -63,12 +63,46 @@ double SampleStrip::fractionOf(float x) const {
 	return std::clamp(static_cast<double>((x - kInset) / w), 0.0, 1.0);
 }
 
+double SampleStrip::markerFraction(int m) const {
+	const double v = marker(m).value();
+	if (m < 2 || !roads_.loopOfRegion) {
+		return v;
+	}
+	const double s = std::clamp(start_->value(), 0.0, 1.0);
+	const double e = end_->value() > s ? std::min(end_->value(), 1.0) : 1.0; // an End at or before Start: the file's end
+	return s + std::clamp(v, 0.0, 1.0) * (e - s);
+}
+
+double SampleStrip::valueAt(int m, double f) const {
+	if (m < 2 || !roads_.loopOfRegion) {
+		return f;
+	}
+	const double s = std::clamp(start_->value(), 0.0, 1.0);
+	const double e = end_->value() > s ? std::min(end_->value(), 1.0) : 1.0;
+	return e - s > 0.0 ? std::clamp((f - s) / (e - s), 0.0, 1.0) : 0.0;
+}
+
+std::pair<double, double> SampleStrip::seamSpan() const {
+	if (!roads_.seam || !loopShown()) {
+		return { 0.0, 0.0 };
+	}
+	const double share = std::clamp(roads_.seam(), 0.0, 0.5);
+	const double l0 = std::min(markerFraction(2), markerFraction(3));
+	const double l1 = std::max(markerFraction(2), markerFraction(3));
+	const double w = std::min(share * (l1 - l0), l0); // never more than half the loop, nor more than the file holds before the loop (the partner's room)
+	return w > 0.0 ? std::pair { l1 - w, l1 } : std::pair { 0.0, 0.0 };
+}
+
 int SampleStrip::markerAt(float x) const {
 	int best = -1;
 	float bestDistance = kGrabPixels;
 	const int count = loopShown() ? 4 : 2;
+	const bool points = !roads_.pointsNeedFile || (roads_.peaks && !roads_.peaks().empty());
 	for (int m = 0; m < count; ++m) {
-		const float d = std::fabs(x - xOf(marker(m).value()));
+		if (m < 2 && !points) {
+			continue; // no file: Start and End are not there to catch
+		}
+		const float d = std::fabs(x - xOf(markerFraction(m)));
 		if (d <= bestDistance) {
 			best = m;
 			bestDistance = d;
@@ -86,7 +120,7 @@ void SampleStrip::press(float x) {
 		return;
 	}
 	marker(dragging_).beginGesture();
-	marker(dragging_).setValue(fractionOf(x));
+	marker(dragging_).setValue(valueAt(dragging_, fractionOf(x)));
 	redraw();
 }
 
@@ -94,7 +128,7 @@ void SampleStrip::move(float x) {
 	if (dragging_ < 0) {
 		return;
 	}
-	marker(dragging_).setValue(fractionOf(x));
+	marker(dragging_).setValue(valueAt(dragging_, fractionOf(x)));
 	redraw();
 }
 
@@ -170,8 +204,8 @@ void SampleStrip::draw(visage::Canvas& canvas) {
 	}
 	// THE LOOP, while it is on: a band between its two markers.
 	if (loopShown()) {
-		const float l0 = xOf(std::min(loopStart_->value(), loopEnd_->value()));
-		const float l1 = xOf(std::max(loopStart_->value(), loopEnd_->value()));
+		const float l0 = xOf(std::min(markerFraction(2), markerFraction(3)));
+		const float l1 = xOf(std::max(markerFraction(2), markerFraction(3)));
 		canvas.setColor(withAlpha(kAccent, 0.15f));
 		canvas.rectangle(l0, top, std::max(1.0f, l1 - l0), wave);
 		canvas.setColor(withAlpha(kAccent, 0.7f));
@@ -179,10 +213,17 @@ void SampleStrip::draw(visage::Canvas& canvas) {
 			canvas.segment(x, top, x, top + wave, 1.0f, true);
 		}
 	}
-	canvas.setColor(kAccent);
-	for (const float x : { x0, x1 }) {
-		canvas.segment(x, top, x, top + wave, 1.2f, true);
-		canvas.rectangle(x - 3.0f, top - 3.0f, 6.0f, 3.0f);
+	// THE SEAM, a Forward loop's crossfade window before its end.
+	if (const auto [s0, s1] = seamSpan(); s1 > s0) {
+		canvas.setColor(withAlpha(kAccent, 0.35f));
+		canvas.rectangle(xOf(s0), top, std::max(1.0f, xOf(s1) - xOf(s0)), wave);
+	}
+	if (!roads_.pointsNeedFile || !peaks.empty()) {
+		canvas.setColor(kAccent);
+		for (const float x : { x0, x1 }) {
+			canvas.segment(x, top, x, top + wave, 1.2f, true);
+			canvas.rectangle(x - 3.0f, top - 3.0f, 6.0f, 3.0f);
+		}
 	}
 	canvas.setColor(withAlpha(kInk, 0.85f));
 	canvas.text(roads_.label ? roads_.label() : std::string(), font(kKnobReadoutSize), visage::Font::kLeft, kInset, 1.0f, w - 2.0f * kInset,

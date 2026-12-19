@@ -173,12 +173,49 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 		    controlAt(smpStartAt_), controlAt(smpEndAt_), controlAt(smpLoopAt_));
 		addChild(samplePicture_.get());
 		portal::installHostPathMapper();
-		sampleStart_ = makeKnob(smpStartAt_, "Start");
-		sampleEnd_ = makeKnob(smpEndAt_, "End");
+		// THE PLOT: the file, Start and End, and the loop's two handles (shares of the live Start .. End) while Loop is on; a drop or a click away from the handles is the file road.
+		SampleStrip::Roads roads;
+		roads.peaks = [this] {
+			const void* s = tableStorage();
+			return s != nullptr ? fsrc::samplePeaks(s) : std::vector<float> {};
+		};
+		roads.label = [] { return std::string(); }; // the name line above says the file
+		roads.load = [this](const std::string& path) { (void)loadSampleFile(path); };
+		roads.open = [this] { chooseSample(); };
+		roads.loopOfRegion = true;
+		roads.pointsNeedFile = true;
+		roads.seam = [this] {
+			const int loop = static_cast<int>(std::lround(control(fsrc::Param::SampleLoop).value()));
+			return loop == 1 ? control(fsrc::Param::SampleCrossfade).value() : 0.0; // a Forward loop's seam; Ping-pong has none
+		};
+		sampleStrip_ = std::make_unique<SampleStrip>(std::move(roads), control(fsrc::Param::SampleStart), control(fsrc::Param::SampleEnd), control(fsrc::Param::SampleLoopStart),
+		                                             control(fsrc::Param::SampleLoopEnd), control(fsrc::Param::SampleLoop));
+		addChild(sampleStrip_.get());
+		const auto box = [this](fsrc::Param p, const char* label) {
+			auto b = std::make_unique<ValueBox>(control(p), label);
+			b->setCompact(true);
+			addChild(b.get());
+			return b;
+		};
+		// SHORT CAPTIONS, so the quarter-width boxes hold caption and value whole in a rack's row (the tooltip and the caption's own hover name each in full).
+		sampleStart_ = box(fsrc::Param::SampleStart, "S");
+		sampleLoopStart_ = box(fsrc::Param::SampleLoopStart, "LS");
+		sampleLoopEnd_ = box(fsrc::Param::SampleLoopEnd, "LE");
+		sampleEnd_ = box(fsrc::Param::SampleEnd, "E");
+		sampleFadeIn_ = box(fsrc::Param::SampleFadeIn, "FI");
+		sampleXfade_ = box(fsrc::Param::SampleCrossfade, "XF");
+		sampleFadeOut_ = box(fsrc::Param::SampleFadeOut, "FO");
+		sampleSpeed_ = box(fsrc::Param::SampleSpeed, "Speed");
+		sampleKeyFollow_ = box(fsrc::Param::SampleKeyFollow, "Key");
+		samplePlay_ = std::make_unique<SwitchChip>(control(fsrc::Param::SamplePlay), "One-shot"); // two states: lit is One-shot, dark is Gated
+		addChild(samplePlay_.get());
+		sampleReverse_ = std::make_unique<SwitchChip>(control(fsrc::Param::SampleReverse), "Reverse");
+		addChild(sampleReverse_.get());
 		sampleRoot_ = std::make_unique<ValueBox>(controlAt(smpRootAt_), "Root");
 		sampleRoot_->setCompact(true);
 		addChild(sampleRoot_.get());
-		sampleLoop_ = std::make_unique<SwitchChip>(controlAt(smpLoopAt_), "Loop");
+		sampleLoop_ = std::make_unique<ValueBox>(controlAt(smpLoopAt_), "Loop");
+		sampleLoop_->setCompact(true);
 		addChild(sampleLoop_.get());
 	}
 	if (polyAt_ != npos) {
@@ -195,6 +232,9 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 		warpCell_[w] = std::make_unique<FmWarpCell>(*warpBox_[w], *warpVar_[w], *warpAmount_[w]);
 		addChild(warpCell_[w].get());
 	}
+
+	// A SCALE CHANGE MOVES NOTHING LOGICAL: the card lays itself out again (every `setBounds` in `layOut` is unconditional), so every frame takes its native size at the new scale.
+	onDpiChange() += [this] { layOut(); };
 
 	// THE HEAD'S OCCUPANTS — `BalanceCard`'s, word for word.
 	onMouseDown() = [this](const visage::MouseEvent& e) {
@@ -262,7 +302,7 @@ int FmSourceCard::kindNow() const {
 void FmSourceCard::setModulation(ModState* mod, EditHistory* history) {
 	mod_ = mod;
 	history_ = history;
-	for (std::unique_ptr<Knob>* knob : { &level_, &phase_, &color_, &position_, &warpAmount_[0], &warpAmount_[1], &sampleStart_, &sampleEnd_ }) {
+	for (std::unique_ptr<Knob>* knob : { &level_, &phase_, &color_, &position_, &warpAmount_[0], &warpAmount_[1] }) {
 		if (*knob != nullptr) {
 			(*knob)->setModulation(mod, history);
 		}
@@ -274,7 +314,8 @@ void FmSourceCard::setModulation(ModState* mod, EditHistory* history) {
 
 float FmSourceCard::laneHeightAt(float) const {
 	if (folded()) {
-		return foldedHeight();
+		// A FOLDED SAMPLE CARD STILL SHOWS ITS SAMPLE: a mini wave under the head.
+		return foldedHeight() + (kindNow() == kSampleKind && samplePicture_ != nullptr ? kMiniWaveHeight + kMiniWaveGap : 0.0f);
 	}
 	return openHeightFor(kindNow()); // one form everywhere: the warps stand under the controls
 }
@@ -367,6 +408,44 @@ void FmSourceCard::layOutWarps(bool open, float rackY) {
 }
 
 void FmSourceCard::resized() { layOut(); }
+
+void FmSourceCard::placeSampleBoxes() {
+	if (sampleStrip_ == nullptr || !sampleStrip_->isVisible()) {
+		return;
+	}
+	// EACH BOX UNDER ITS HANDLE'S X, its width the row's equal share, clamped in order so none overlaps another or leaves the plot's span (a forward pass pushes right, a backward
+	// pass pulls left). The fades' row stands under the points they belong to: Fade In under Start, the Crossfade under the loop's end (its seam), Fade Out under End.
+	const visage::Bounds plot = sampleStrip_->bounds();
+	const float left = plot.x();
+	const float right = plot.x() + plot.width();
+	const auto place = [&](std::initializer_list<std::pair<ValueBox*, int>> boxes, float y) {
+		const float n = static_cast<float>(boxes.size());
+		const float w = std::floor((plot.width() - 3.0f * kBoxGap) / 4.0f); // a quarter of the row whatever the row's count: the fades' boxes as wide as the points'
+		std::vector<float> xs;
+		for (const auto& [b, marker] : boxes) {
+			(void)b;
+			xs.push_back(left + sampleStrip_->xOf(sampleStrip_->markerFraction(marker)) - 0.5f * w);
+		}
+		float lo = left;
+		for (float& x : xs) {
+			x = std::max(x, lo);
+			lo = x + w + kBoxGap;
+		}
+		float hi = right - w;
+		for (size_t i = xs.size(); i-- > 0;) {
+			xs[i] = std::min(xs[i], hi);
+			hi = xs[i] - w - kBoxGap;
+		}
+		size_t i = 0;
+		for (const auto& [b, marker] : boxes) {
+			(void)marker;
+			b->setBounds(xs[i++], y, w, kBoxHeight);
+		}
+		(void)n;
+	};
+	place({ { sampleStart_.get(), 0 }, { sampleLoopStart_.get(), 2 }, { sampleLoopEnd_.get(), 3 }, { sampleEnd_.get(), 1 } }, sampleRowsY_);
+	place({ { sampleFadeIn_.get(), 0 }, { sampleXfade_.get(), 3 }, { sampleFadeOut_.get(), 1 } }, sampleRowsY_ + kBoxHeight + kRowGap);
+}
 void FmSourceCard::foldedChanged() { layOut(); }
 
 
@@ -385,7 +464,8 @@ float FmSourceCard::openHeightFor(int kind) const {
 	}
 	else if (kind == kSampleKind) {
 		h += kBoxHeight + kRowGap;                                  // the file's name, under Kind (before the knobs: added here, the knob row is counted above)
-		h += FmSamplePicture::kHeight + kRowGap;                    // the file's picture
+		h += samplePlotHeight() + kRowGap;                          // the plot
+		h += 2.0f * (kBoxHeight + kRowGap);                         // [Start | Loop Start | Loop End | End], [Fade In | Crossfade | Fade Out]
 		h += kRowGap + kBoxHeight;                                  // [Root | Loop | Poly]
 		h += kRowGap + 2.0f * kBoxHeight + kBoxGap;                 // [Oct | Semi | n : d], [Coarse | Fine]
 	}
@@ -448,13 +528,35 @@ void FmSourceCard::layOut() {
 	if (sample) {
 		y += kBoxHeight + kRowGap;
 	}
-	// AND THE FILE'S PICTURE under it.
+	// AND THE PLOT under it: the file with its four handles; under it the four points' boxes, then the three fades' (each a modulation target: a handle is not one).
 	if (samplePicture_ != nullptr) {
-		samplePicture_->setBounds(left, y, width, FmSamplePicture::kHeight);
-		samplePicture_->setVisible(open && sample);
+		// THE FOLDED CARD'S MINI WAVE, under the head (the open card has the plot); every state shows a picture.
+		samplePicture_->setBounds(left, foldedHeight() + 0.5f * kMiniWaveGap, width, kMiniWaveHeight);
+		samplePicture_->setVisible(!open && sample);
 	}
-	if (sample) {
-		y += FmSamplePicture::kHeight + kRowGap;
+	if (sampleStrip_ != nullptr) {
+		sampleStrip_->setBounds(left, y, width, samplePlotHeight());
+		sampleStrip_->setVisible(open && sample);
+		if (sample) {
+			y += samplePlotHeight() + kRowGap;
+		}
+		const auto row = [&](std::initializer_list<ValueBox*> boxes) {
+			const float n = static_cast<float>(boxes.size());
+			const float each = std::floor((width - (n - 1.0f) * kBoxGap) / n);
+			float x = left;
+			for (ValueBox* b : boxes) {
+				b->setBounds(x, y, each, kBoxHeight);
+				b->setVisible(open && sample);
+				x += each + kBoxGap;
+			}
+			if (sample) {
+				y += kBoxHeight + kRowGap;
+			}
+		};
+		sampleRowsY_ = y;
+		row({ sampleStart_.get(), sampleLoopStart_.get(), sampleLoopEnd_.get(), sampleEnd_.get() });
+		row({ sampleFadeIn_.get(), sampleXfade_.get(), sampleFadeOut_.get() });
+		placeSampleBoxes();
 	}
 	// THE KNOB ROW: three columns. Level and the kind's second knob, then the chips stacked (Remove fundamental and Normalize for the table, and Poly for every kind).
 	const float third = width / 3.0f;
@@ -466,9 +568,18 @@ void FmSourceCard::layOut() {
 	place(*phase_, 1, kind == 0);
 	place(*position_, 1, table);
 	place(*color_, 0, kind == 1);
-	if (sampleStart_ != nullptr) {
-		place(*sampleStart_, 1, sample);
-		place(*sampleEnd_, 2, sample);
+	if (sampleSpeed_ != nullptr) {
+		// A SAMPLE'S READ AND PLAY beside Level: Speed over Key Follow, then Play over Reverse, each a compact row's height, the pair centred in the knob's column.
+		const float top0 = y + std::max(0.0f, std::floor((kCellHeight - 2.0f * kBoxHeight - kBoxGap) * 0.5f));
+		const auto stack = [&](visage::Frame& top, visage::Frame& bottom, int column) {
+			const float x = left + third * static_cast<float>(column) + 2.0f;
+			top.setBounds(x, top0, third - 4.0f, kBoxHeight);
+			bottom.setBounds(x, top0 + kBoxHeight + kBoxGap, third - 4.0f, kBoxHeight);
+			top.setVisible(open && sample);
+			bottom.setVisible(open && sample);
+		};
+		stack(*sampleSpeed_, *sampleKeyFollow_, 1);
+		stack(*samplePlay_, *sampleReverse_, 2);
 	}
 	{
 		std::vector<visage::Frame*> chips;
@@ -497,11 +608,13 @@ void FmSourceCard::layOut() {
 		sampleRoot_->setVisible(open && sample);
 		sampleLoop_->setVisible(open && sample);
 		if (sample) {
-			const float each = std::floor((width - 2.0f * kBoxGap) / 3.0f);
-			sampleRoot_->setBounds(left, y, each, kBoxHeight);
-			sampleLoop_->setBounds(left + each + kBoxGap, y, each, kBoxHeight);
+			// LOOP THE WIDEST: its longest value ("Ping-pong") beside its caption.
+			const float root = std::floor((width - 2.0f * kBoxGap) * 0.28f);
+			const float loop = std::floor((width - 2.0f * kBoxGap) * 0.44f);
+			sampleRoot_->setBounds(left, y, root, kBoxHeight);
+			sampleLoop_->setBounds(left + root + kBoxGap, y, loop, kBoxHeight);
 			if (poly_ != nullptr) {
-				poly_->setBounds(left + 2.0f * (each + kBoxGap), y, width - 2.0f * (each + kBoxGap), kBoxHeight);
+				poly_->setBounds(left + root + loop + 2.0f * kBoxGap, y, width - root - loop - 2.0f * kBoxGap, kBoxHeight);
 				poly_->setVisible(open);
 			}
 			y += kBoxHeight + kRowGap;
@@ -568,6 +681,20 @@ bool FmSourceCard::updateContent() {
 			const bool shaping = type > 0 && type < fsrc::kWarpTypeCount && fsrc::kWarpTypes[type].route == fsrc::WarpRoute::Phase;
 			controlAt(warpAt_ + 4 * w + 1).setStereoAllowed(ears && shaping);
 		}
+	}
+	// THE LOOP'S OWN CONTROLS ARE LIVE WITH THE LOOP (a sibling's state, so greyed, not hidden): Loop Start and Loop End while Loop is on (their handles show exactly then), the Crossfade
+	// only for a Forward loop (a Ping-pong turns round at its ends: no seam). The boxes follow their handles as they move.
+	if (sampleLoopStart_ != nullptr) {
+		const int loop = static_cast<int>(std::lround(control(fsrc::Param::SampleLoop).value()));
+		static constexpr const char* kLoopOff = "Loop is Off: the loop's points are used once Loop is Forward or Ping-pong.";
+		static constexpr const char* kNoSeam = "A Ping-pong loop turns round at its ends and has no seam to fade: the crossfade is for a Forward loop.";
+		for (ValueBox* b : { sampleLoopStart_.get(), sampleLoopEnd_.get() }) {
+			b->setEnabled(loop != 0);
+			b->setDisabledReason(kLoopOff);
+		}
+		sampleXfade_->setEnabled(loop == 1);
+		sampleXfade_->setDisabledReason(loop == 0 ? kLoopOff : kNoSeam);
+		placeSampleBoxes();
 	}
 	// THE STACK IS PLAYED ONLY PER NOTE: with Poly off the voice plays one part, so the three knobs grey and say so.
 	if (stack_[0] != nullptr && polyAt_ != npos) {
@@ -761,7 +888,7 @@ FmSampleChip::FmSampleChip(std::function<void()> press) : press_(std::move(press
 
 const char* FmSampleChip::tooltipAt(visage::Point) const {
 	if (!available_) {
-		return "Load is not available: this desktop offers no file dialog.";
+		return "No file dialog available here; drop a file onto the plot.";
 	}
 	tip_ = "Load a sample: a WAV, AIFF or FLAC file the oscillator plays a period of per cycle at its root key. The patch keeps a pointer to the file, not its audio.";
 	if (!says_.empty()) {
@@ -801,7 +928,7 @@ void FmSourceCard::tellSample() {
 		sampleLineFrame_->setLine(line, plays);
 	}
 	load_->setSays(line);
-	load_->setAvailable(storage != nullptr && FileDialog::available());
+	load_->setAvailable(storage != nullptr && FileDialog::available()); // live wherever a file dialog can be opened, with a file or without; elsewhere a drop on the plot loads
 }
 
 bool FmSourceCard::loadSampleFile(const std::string& path) {
@@ -858,7 +985,8 @@ void FmSourceCard::sampleDialogAnsweredForTest(const FileDialogResult& r) {
 std::vector<fsrc::Param> FmSourceCard::addressedParamsForTest() const {
 	return { fsrc::Param::Enabled, fsrc::Param::Kind, fsrc::Param::Sine, fsrc::Param::Triangle, fsrc::Param::Saw, fsrc::Param::Square, fsrc::Param::PitchOct, fsrc::Param::PitchSemi,
 		     fsrc::Param::Coarse, fsrc::Param::Fine, fsrc::Param::Level, fsrc::Param::Phase, fsrc::Param::Color, fsrc::Param::Octave, fsrc::Param::Warp1Type, fsrc::Param::Warp1Amount, fsrc::Param::Warp1Var, fsrc::Param::Warp1In, fsrc::Param::Warp2Type, fsrc::Param::Warp2Var, fsrc::Param::Warp2Amount, fsrc::Param::Warp2In, fsrc::Param::RatioNum, fsrc::Param::RatioDen, fsrc::Param::StackCount, fsrc::Param::StackDetune, fsrc::Param::StackSpread, fsrc::Param::Table, fsrc::Param::Position, fsrc::Param::RemoveFund, fsrc::Param::FrameNorm, fsrc::Param::Poly,
-		     fsrc::Param::SampleRoot, fsrc::Param::SampleStart, fsrc::Param::SampleEnd, fsrc::Param::SampleLoop };
+		     fsrc::Param::SampleRoot, fsrc::Param::SampleStart, fsrc::Param::SampleEnd, fsrc::Param::SampleLoop, fsrc::Param::SamplePlay, fsrc::Param::SampleLoopStart, fsrc::Param::SampleLoopEnd,
+		     fsrc::Param::SampleCrossfade, fsrc::Param::SampleFadeIn, fsrc::Param::SampleFadeOut, fsrc::Param::SampleSpeed, fsrc::Param::SampleReverse, fsrc::Param::SampleKeyFollow };
 }
 
 visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
@@ -901,12 +1029,35 @@ visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
 			return warpCell_[w].get(); // the type, the Amount, the input and the variation: one cell
 		}
 	}
-	for (const std::unique_ptr<Knob>* k : { &level_, &phase_, &color_, &position_, &sampleStart_, &sampleEnd_ }) {
+	for (const fsrc::Param p : { fsrc::Param::SampleStart, fsrc::Param::SampleEnd, fsrc::Param::SamplePlay, fsrc::Param::SampleLoopStart, fsrc::Param::SampleLoopEnd, fsrc::Param::SampleCrossfade,
+	                             fsrc::Param::SampleFadeIn, fsrc::Param::SampleFadeOut, fsrc::Param::SampleSpeed, fsrc::Param::SampleReverse, fsrc::Param::SampleKeyFollow }) {
+		if (index == static_cast<size_t>(p) && sampleBoxForTest(p) != nullptr) {
+			return sampleBoxForTest(p);
+		}
+	}
+	for (const std::unique_ptr<Knob>* k : { &level_, &phase_, &color_, &position_ }) {
 		if (drives(*k)) {
 			return k->get();
 		}
 	}
 	return nullptr;
+}
+
+visage::Frame* FmSourceCard::sampleBoxForTest(fsrc::Param p) const {
+	switch (p) {
+	case fsrc::Param::SampleStart: return sampleStart_.get();
+	case fsrc::Param::SampleEnd: return sampleEnd_.get();
+	case fsrc::Param::SamplePlay: return samplePlay_.get();
+	case fsrc::Param::SampleLoopStart: return sampleLoopStart_.get();
+	case fsrc::Param::SampleLoopEnd: return sampleLoopEnd_.get();
+	case fsrc::Param::SampleCrossfade: return sampleXfade_.get();
+	case fsrc::Param::SampleFadeIn: return sampleFadeIn_.get();
+	case fsrc::Param::SampleFadeOut: return sampleFadeOut_.get();
+	case fsrc::Param::SampleSpeed: return sampleSpeed_.get();
+	case fsrc::Param::SampleReverse: return sampleReverse_.get();
+	case fsrc::Param::SampleKeyFollow: return sampleKeyFollow_.get();
+	default: return nullptr;
+	}
 }
 
 visage::Frame* FmSourceCard::widgetForTest(fsrc::Param p) const {
@@ -938,6 +1089,15 @@ visage::Frame* FmSourceCard::widgetForTest(fsrc::Param p) const {
 	case fsrc::Param::SampleRoot: return sampleRoot_.get();
 	case fsrc::Param::SampleStart: return sampleStart_.get();
 	case fsrc::Param::SampleEnd: return sampleEnd_.get();
+	case fsrc::Param::SamplePlay: return samplePlay_.get();
+	case fsrc::Param::SampleLoopStart: return sampleLoopStart_.get();
+	case fsrc::Param::SampleLoopEnd: return sampleLoopEnd_.get();
+	case fsrc::Param::SampleCrossfade: return sampleXfade_.get();
+	case fsrc::Param::SampleFadeIn: return sampleFadeIn_.get();
+	case fsrc::Param::SampleFadeOut: return sampleFadeOut_.get();
+	case fsrc::Param::SampleSpeed: return sampleSpeed_.get();
+	case fsrc::Param::SampleReverse: return sampleReverse_.get();
+	case fsrc::Param::SampleKeyFollow: return sampleKeyFollow_.get();
 	case fsrc::Param::SampleLoop: return sampleLoop_.get();
 	case fsrc::Param::Warp1Type:
 	case fsrc::Param::Warp1Var:

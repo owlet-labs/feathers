@@ -28,6 +28,7 @@
 #include "fx/fmsource/fm_source_slot.h"
 #include "fx/fmsource/fm_source_types.h"
 #include "fx/wavetable/wavetable_user.h"
+#include "fx/sampler/sample_file.h"
 #include "mod/stereo/stereo_types.h"
 #include "platform_pin.h"
 #include "plugin/audition.h"
@@ -446,8 +447,13 @@ TEST_CASE("wavetable kind: the Oscillator's new keys are appended after the stac
 		CHECK(pd.gateControl == fs::kKindControl);
 		CHECK(pd.gateMask == fs::kWavetableOnly);
 	}
+	// THE PITCH BOXES act in every kind whose pitch is the oscillator's own: Basic Shapes, Wavetable and Sample (a Sample's read is one period at its root per cycle, so Coarse, Fine, the
+	// octaves and the semitones move it as they move a Basic slot); not Noise (no pitch) nor Sub (its Octave switch). Stated kind by kind, not through the device's own mask names.
+	const auto bitOf = [](fs::Kind k) { return 1u << static_cast<unsigned>(k); };
+	const uint32_t pitchKinds = bitOf(fs::Kind::Basic) | bitOf(fs::Kind::Wavetable) | bitOf(fs::Kind::Sample);
 	for (const fs::Param p : { fs::Param::Coarse, fs::Param::Fine, fs::Param::PitchOct, fs::Param::PitchSemi }) {
-		CHECK(fs::kParamDescs[static_cast<size_t>(p)].gateMask == (fs::kBasicOnly | fs::kWavetableOnly));
+		CAPTURE(fs::kParamDescs[static_cast<size_t>(p)].key);
+		CHECK(fs::kParamDescs[static_cast<size_t>(p)].gateMask == pitchKinds);
 	}
 }
 
@@ -729,8 +735,18 @@ TEST_CASE("wavetable kind: an Oscillator with no table saves no body, so a patch
 	REQUIRE(wtd::kBodyOps.saveState(h.deviceStorage(), sink));
 	CHECK(body.empty());
 	CHECK_FALSE(wtd::hasImported(h.deviceStorage()));
-	CHECK(fs::kDescriptor.body != nullptr);
-	CHECK(fs::kDescriptor.body->maxBodyBytes == wtd::kMaxBodyBytes);
+	CHECK_FALSE(fs::hasSample(h.deviceStorage())); // no table and no sample: still no body
+	// THROUGH THE OSCILLATOR'S OWN BODY ROAD too (the one its descriptor names): nothing.
+	std::vector<uint8_t> own;
+	const dev::ByteSink ownSink { &own, [](void* ctx, const uint8_t* data, size_t n) {
+		                             auto* v = static_cast<std::vector<uint8_t>*>(ctx);
+		                             v->insert(v->end(), data, data + n);
+		                         } };
+	REQUIRE(fs::kDescriptor.body != nullptr);
+	REQUIRE(fs::kDescriptor.body->saveState(h.deviceStorage(), ownSink));
+	CHECK(own.empty());
+	// THE CAP: the table's own, the header that leads a body holding a sample, and the sample pointer's own (the Sampler's body bound).
+	CHECK(fs::kDescriptor.body->maxBodyBytes == wtd::kMaxBodyBytes + fs::kSampleBodyHeaderBytes + feathers::fx::sampler::kMaxBodyBytes);
 }
 
 TEST_CASE("wavetable kind: the instance's state starts with its table holder, so one body serves both devices (the storage cast is an identity)") {

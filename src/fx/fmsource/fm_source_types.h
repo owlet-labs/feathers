@@ -369,7 +369,9 @@ void clearSample(void* storage);
 void adoptSample(void* storage) noexcept;
 [[nodiscard]] fmx::SampleView adoptedSample(const void* storage, uint64_t* serial) noexcept;
 
-/// THE OSCILLATOR'S BODY: the imported table's bytes exactly as before when it holds no sample (so a patch without one is unchanged), and with a sample both, behind a small header.
+/// THE OSCILLATOR'S BODY: the imported table's bytes exactly as before when it holds no sample (so a patch without one is unchanged), and with a sample both, behind a small header:
+/// a 4-byte magic, then each half led by its u32 length.
+inline constexpr size_t kSampleBodyHeaderBytes = 4 + 4 + 4;
 extern const device::BodyOps kBodyOps;
 
 inline constexpr device::Descriptor kDescriptor {

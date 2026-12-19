@@ -198,7 +198,8 @@ const device::BodyOps kBodyOps {
 	        }
 	        return sampler::holderLoadBody(ops.sample, pointerAt, pointerBytes);
         },
-    .maxBodyBytes = wavetable::kMaxBodyBytes + 12 + 2 * sampler::kMaxPathBytes,
+    // THE LARGEST BODY: the table's own cap, the header, and the sample pointer's own cap (the Sampler's body bound).
+    .maxBodyBytes = wavetable::kMaxBodyBytes + kSampleBodyHeaderBytes + sampler::kMaxBodyBytes,
 };
 
 const Settings& settingsOf(const void* storage) noexcept { return asOps(storage).state; }

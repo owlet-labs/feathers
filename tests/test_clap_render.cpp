@@ -14223,9 +14223,32 @@ TEST_CASE("a note through an Oscillator and a driven Poly Shaper inside a Rack i
 	CHECK(ratioChord > 0.8 * ratioAlone);
 }
 
+#if defined(__linux__)
 // A HOST PIN ALONE TAKES A HOSTED PLUGIN'S RESTING BINDING IN AN FM LANE (`Plugin::takeRouted`: a route or a host pin made on a resting control takes it).
 // The host's write to the pinned slot then drives the guest's parameter. Reported by the Sampler arc as not so in an FM lane, before any engine switch.
 namespace {
+
+/// A SHOWN EDITOR, put away as a host does before it lets the plugin go (hide, destroy, its window and its display closed): left standing, the next plugin made in the process starts beside it.
+struct ShownEditor {
+	const clap_plugin* p = nullptr;
+	const clap_plugin_gui* gui = nullptr;
+	Display* display = nullptr;
+	::Window parent = 0;
+	ShownEditor() = default;
+	ShownEditor(const ShownEditor&) = delete;
+	ShownEditor& operator=(const ShownEditor&) = delete;
+	~ShownEditor() {
+		if (gui != nullptr) {
+			gui->hide(p);
+			gui->destroy(p);
+		}
+		if (display != nullptr) {
+			XDestroyWindow(display, parent);
+			XSync(display, False);
+			XCloseDisplay(display);
+		}
+	}
+};
 
 /// THE GUEST'S GAIN as the plugin holds it, and the value a host slot written to `normal` of the gain's range should give it.
 double hostedGain(void* guest) { return feathers::fx::plugin::paramValueOf(guest, feathers::test::probe::kGainParamId); }
@@ -14257,17 +14280,20 @@ TEST_CASE("a host pin on a hosted plugin's resting bank control takes it in an F
 		// THE EDITOR, SHOWN: its own beat is the plugin's main-thread tick, where its devices are visited.
 		const auto* gui = static_cast<const clap_plugin_gui*>(p->get_extension(p, CLAP_EXT_GUI));
 		REQUIRE(gui != nullptr);
+		ShownEditor editor; // after the host: put away first
+		editor.p = p;
 		REQUIRE(gui->create(p, CLAP_WINDOW_API_X11, false));
-		Display* display = XOpenDisplay(nullptr);
-		REQUIRE(display != nullptr);
+		editor.gui = gui;
+		editor.display = XOpenDisplay(nullptr);
+		REQUIRE(editor.display != nullptr);
 		uint32_t openW = 0, openH = 0;
 		REQUIRE(gui->get_size(p, &openW, &openH));
-		::Window parent = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, openW, openH, 0, 0, 0);
-		XMapWindow(display, parent);
-		XSync(display, False);
+		editor.parent = XCreateSimpleWindow(editor.display, DefaultRootWindow(editor.display), 0, 0, openW, openH, 0, 0, 0);
+		XMapWindow(editor.display, editor.parent);
+		XSync(editor.display, False);
 		clap_window window {};
 		window.api = CLAP_WINDOW_API_X11;
-		window.x11 = parent;
+		window.x11 = editor.parent;
 		REQUIRE(gui->set_parent(p, &window));
 		REQUIRE(gui->show(p));
 		feathers::hosting::setHostingEnabled(true); // after the editor: creating it reads the setting
@@ -14368,7 +14394,7 @@ TEST_CASE("a hosted plugin's taken, pinned control in the Synth's lane is still 
 		HostedPlugin host { &BitwigOrderHost::host() };
 		const clap_plugin* p = host.plugin();
 		const clap_plugin_timer_support* timer = nullptr;
-		Display* display = nullptr;
+		ShownEditor editor; // after the host: put away first
 		uint32_t laneSlot = UINT32_MAX;
 		EventList none;
 		void beat(int n, const EventList& events = EventList {}) {
@@ -14384,17 +14410,19 @@ TEST_CASE("a hosted plugin's taken, pinned control in the Synth's lane is still 
 			REQUIRE(timer != nullptr);
 			const auto* gui = static_cast<const clap_plugin_gui*>(p->get_extension(p, CLAP_EXT_GUI));
 			REQUIRE(gui != nullptr);
+			editor.p = p;
 			REQUIRE(gui->create(p, CLAP_WINDOW_API_X11, false));
-			display = XOpenDisplay(nullptr);
-			REQUIRE(display != nullptr);
+			editor.gui = gui;
+			editor.display = XOpenDisplay(nullptr);
+			REQUIRE(editor.display != nullptr);
 			uint32_t w = 0, h = 0;
 			REQUIRE(gui->get_size(p, &w, &h));
-			::Window parent = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, w, h, 0, 0, 0);
-			XMapWindow(display, parent);
-			XSync(display, False);
+			editor.parent = XCreateSimpleWindow(editor.display, DefaultRootWindow(editor.display), 0, 0, w, h, 0, 0, 0);
+			XMapWindow(editor.display, editor.parent);
+			XSync(editor.display, False);
 			clap_window window {};
 			window.api = CLAP_WINDOW_API_X11;
-			window.x11 = parent;
+			window.x11 = editor.parent;
 			REQUIRE(gui->set_parent(p, &window));
 			REQUIRE(gui->show(p));
 			feathers::hosting::setHostingEnabled(true); // after the editor: creating it reads the setting
@@ -14420,6 +14448,8 @@ TEST_CASE("a hosted plugin's taken, pinned control in the Synth's lane is still 
 	};
 	std::vector<uint8_t> saved;
 	uint32_t slot = UINT32_MAX;
+	uint32_t guestPosition = UINT32_MAX;
+	uint32_t laneCount = 0;
 	{
 		Seat a;
 		a.show();
@@ -14441,6 +14471,8 @@ TEST_CASE("a hosted plugin's taken, pinned control in the Synth's lane is still 
 		a.beat(4, write);
 		CHECK_FALSE(restingOf(guest));
 		CHECK(hostedGain(guest) == doctest::Approx(gainAtNormal(0.7)).epsilon(1e-5));
+		guestPosition = a.laneSlot; // not the first: the default lane holds a device already
+		laneCount = chainExt(a.p)->device_count(a.p);
 		saved = saveState(a.host);
 	}
 	{
@@ -14449,10 +14481,13 @@ TEST_CASE("a hosted plugin's taken, pinned control in the Synth's lane is still 
 		loadState(b.host, saved);
 		b.restart();
 		b.beat(6);
-		// THE GUEST WAS RE-MADE BY THE LOAD: its device sits where it sat (the lane's first).
-		b.laneSlot = 0;
+		// THE GUEST WAS RE-MADE BY THE LOAD: its device sits where it sat, in a lane of as many devices.
+		REQUIRE(chainExt(b.p)->device_count(b.p) == laneCount);
+		b.laneSlot = guestPosition;
 		void* guest = b.guest();
 		REQUIRE(guest != nullptr);
+		const auto status = pl::statusForTest(guest);
+		REQUIRE_MESSAGE(status.active, status.error);
 		CHECK_FALSE(restingOf(guest)); // taken as it was saved, no hand
 		CHECK(chainExt(b.p)->slot_state(b.p, slot) != kSlotEmpty); // and the pool's slot is where it was
 		EventList write;
@@ -14461,3 +14496,4 @@ TEST_CASE("a hosted plugin's taken, pinned control in the Synth's lane is still 
 		CHECK(hostedGain(guest) == doctest::Approx(gainAtNormal(0.3)).epsilon(1e-5));
 	}
 }
+#endif // __linux__

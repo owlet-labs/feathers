@@ -476,6 +476,12 @@ target_link_libraries(test_fm_sample_rebase PRIVATE feathers-dsp feathers-warnin
 target_include_directories(test_fm_sample_rebase PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME fm-sample-rebase COMMAND test_fm_sample_rebase)
 
+# THE FM VOICE'S SAMPLE UNDER A SOUNDING NOTE: a loop point, the direction, the speed, the key follow, and the latch, each stated by the head's frame.
+add_executable(test_fm_sample_voice_continuity test_fm_sample_voice_continuity.cpp)
+target_link_libraries(test_fm_sample_voice_continuity PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(test_fm_sample_voice_continuity PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME fm-sample-voice-continuity COMMAND test_fm_sample_voice_continuity)
+
 add_executable(test_fm_stack test_fm_stack.cpp)
 target_link_libraries(test_fm_stack PRIVATE feathers-dsp feathers-warnings)
 target_include_directories(test_fm_stack PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)

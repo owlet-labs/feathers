@@ -21,6 +21,8 @@
 
 // PIECE 3 OF 12 of the dahdsr suite: its cases in their original order, with the helpers only they use. See dahdsr_common.h.
 
+#include "fx/sampler/sampler_types.h"
+#include "plugin/ui/sampler_card.h"
 #include "dahdsr/dahdsr_common.h"
 
 namespace {
@@ -1036,6 +1038,33 @@ TEST_CASE("every control a DEVICE declares has something on one of its surfaces 
 		if (generic->traits.enableControl >= 0) {
 			e.reached.insert(static_cast<size_t>(generic->traits.enableControl));
 		}
+		table.push_back(std::move(e));
+		REQUIRE(f.bridge.removeFxDevice(slot));
+		f.lane->resized();
+	}
+
+	// THE SAMPLER, BY ITS OWN CARD THROUGH THE LANE (the `dynamic_cast` fails if the factory entry is lost) AND ITS WINDOW: every control the grid of
+	// each draws, the markers on the picture writing four of them, and the enable the head draws.
+	{
+		const size_t slot = f.bridge.addFxDevice(feathers::fx::sampler::kTraits.tag);
+		REQUIRE(slot < feathers::kMaxFxSlots);
+		f.lane->resized();
+		auto* card = dynamic_cast<ui::SamplerCard*>(f.lane->cardAt(slot));
+		REQUIRE(card != nullptr);
+		Entry e { feathers::fx::sampler::kTraits.tag, {}, {}, false };
+		for (const size_t index : card->paramIndicesForTest()) {
+			e.reached.insert(index);
+		}
+		ui::WidgetRegistry smpRegistry;
+		auto smpView = ui::makeExpandedView(f.deviceHost, &f.bridge, smpRegistry, f.bridge.fxDeviceAt(slot), feathers::fx::sampler::kDescriptor);
+		REQUIRE(smpView != nullptr);
+		auto* smpPanel = dynamic_cast<ui::SamplerExpanded*>(smpView.get());
+		REQUIRE(smpPanel != nullptr);
+		for (const size_t index : smpPanel->paramIndicesForTest()) {
+			e.reached.insert(index);
+		}
+		e.reached.insert(static_cast<size_t>(feathers::fx::sampler::kTraits.enableControl));
+		smpView.reset(); // before its device goes
 		table.push_back(std::move(e));
 		REQUIRE(f.bridge.removeFxDevice(slot));
 		f.lane->resized();

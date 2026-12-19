@@ -416,7 +416,8 @@ const device::AudioOps kAudioOps {
 	        ops.lastGate = note.gate;
         },
     .processStereo = [](void* storage, float* left, float* right, int frames) { asOps(storage).process(left, right, frames); },
-    .processMono = [](void* storage, float* mono, int frames) { asOps(storage).process(mono, nullptr, frames); },
+    // NO MONO ROAD: a stereo file's two ears are not one channel, and a host holding a mono buffer hands a device without one two channels instead.
+    .processMono = nullptr,
     .windowedControls = {},
     .setFieldWindows = nullptr,
     // ON THE BUS (Poly off) IT HOLDS SOUND WHILE ITS HEAD PLAYS — a loop held, a one-shot running on. A voice instance ends

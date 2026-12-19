@@ -120,6 +120,11 @@ void SampleStrip::dropFiles(const std::vector<std::string>& paths) {
 	}
 }
 
+const char* SampleStrip::tooltipAt(visage::Point local) const {
+	const int m = markerAt(local.x);
+	return m >= 0 ? marker(m).desc().tooltip : nullptr;
+}
+
 void SampleStrip::offeredControls(std::vector<Offered>& out) const {
 	for (DeviceControl* c : { start_, end_, loopStart_, loopEnd_ }) {
 		out.push_back({ c, Road::Gesture });

@@ -1263,3 +1263,62 @@ TEST_CASE("wavetable kind: the removed device in lane A of an FM rack body is on
 	REQUIRE(twice.load(old));
 	CHECK(fr::takeLoadNotes(twice.storage).size() == 1);
 }
+
+// THE LARGEST REAL BODY FITS THE CAP: the restated cap above repeats the expression, so it cannot see a wrong header constant or a wrong layout;
+// this builds the largest body the two halves allow (a table of every frame, a sample pointer at the Sampler's longest path) and saves it.
+#include "fx/sampler/sample_holder.h"
+
+TEST_CASE("wavetable kind: an Oscillator holding the largest table and a sample pointer at the longest path saves a body within its cap, and it loads back to the same table and pointer") {
+	Holder h;
+	const fs::Row row = fs::rowOf(oscillatorOf(Cfg {}));
+	(void)h.seat(fs::kTraits.tag, row.data(), row.size());
+	void* storage = h.deviceStorage();
+	// THE LARGEST TABLE: every frame the import takes.
+	std::vector<float> frames(static_cast<size_t>(wtd::kUserMaxFrames) * 2048);
+	for (size_t i = 0; i < frames.size(); ++i) {
+		frames[i] = static_cast<float>(std::sin(static_cast<double>(i) * 0.0123));
+	}
+	REQUIRE(wtd::importFrames(storage, frames.data(), wtd::kUserMaxFrames, "the largest table").ok);
+	const auto bytesOf = [](const dev::BodyOps& ops, const void* s) {
+		std::vector<uint8_t> out;
+		const dev::ByteSink sink { &out, [](void* ctx, const uint8_t* data, size_t n) {
+			                          auto* v = static_cast<std::vector<uint8_t>*>(ctx);
+			                          v->insert(v->end(), data, data + n);
+		                          } };
+		REQUIRE(ops.saveState(s, sink));
+		return out;
+	};
+	const std::vector<uint8_t> table = bytesOf(wtd::kBodyOps, storage);
+	REQUIRE(table.size() == wtd::kMaxBodyBytes); // not vacuous: the table half is at its own cap
+	// THE LONGEST POINTER: an absolute path of the Sampler's longest, taken by the body road (no such file: silent, the pointer kept).
+	feathers::fx::sampler::SamplePointer longest;
+	longest.relative = false;
+	longest.path = "/" + std::string(feathers::fx::sampler::kMaxPathBytes - 1, 'a');
+	longest.bytes = 12345;
+	longest.hash = 678;
+	const std::vector<uint8_t> pointer = feathers::fx::sampler::encodePointer(true, longest);
+	REQUIRE(pointer.size() == feathers::fx::sampler::kMaxBodyBytes); // the pointer half at its own cap
+	std::vector<uint8_t> composed { 'F', 'O', 'S', '1' };
+	const auto put32 = [&](size_t v) {
+		for (int i = 0; i < 4; ++i) {
+			composed.push_back(static_cast<uint8_t>(v >> (8 * i)));
+		}
+	};
+	put32(table.size());
+	composed.insert(composed.end(), table.begin(), table.end());
+	put32(pointer.size());
+	composed.insert(composed.end(), pointer.begin(), pointer.end());
+	REQUIRE(fs::kDescriptor.body->loadState(storage, composed.data(), composed.size()));
+	// SAVED THROUGH THE OSCILLATOR'S OWN ROAD: within the cap the descriptor declares, and the bytes it was given.
+	const std::vector<uint8_t> saved = bytesOf(*fs::kDescriptor.body, storage);
+	CAPTURE(saved.size());
+	CHECK(saved.size() <= fs::kDescriptor.body->maxBodyBytes);
+	CHECK(saved == composed);
+	// INTO A FRESH ONE: the same table (its frames) and the same pointer (saved again to the byte).
+	Holder fresh;
+	(void)fresh.seat(fs::kTraits.tag, row.data(), row.size());
+	REQUIRE(fs::kDescriptor.body->loadState(fresh.deviceStorage(), saved.data(), saved.size()));
+	CHECK(bytesOf(wtd::kBodyOps, fresh.deviceStorage()) == table);
+	CHECK(bytesOf(*fs::kDescriptor.body, fresh.deviceStorage()) == saved);
+	CHECK(fs::sampleName(fresh.deviceStorage()) == feathers::fx::sampler::displayName(longest.path));
+}

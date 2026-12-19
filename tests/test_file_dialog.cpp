@@ -1126,3 +1126,71 @@ TEST_CASE("document portal: GetHostPaths asks the Documents portal for the ids g
 	// A PATH THAT IS NO PORTAL DOCUMENT IS NOT ASKED ABOUT: no bus is touched, the answer is empty.
 	CHECK(portal::hostPathOf("/home/someone/Music/kick.wav").empty());
 }
+
+namespace {
+int gPortalAsks = 0;
+bool gLastWantedMount = false;
+feathers::ui::portal::PortalAnswer gPortalAnswer;
+feathers::ui::portal::PortalAnswer countingAsk(const std::string&, bool wantMount) {
+	++gPortalAsks;
+	gLastWantedMount = wantMount;
+	feathers::ui::portal::PortalAnswer a = gPortalAnswer;
+	if (!wantMount) {
+		a.mount.clear();
+	}
+	return a;
+}
+} // namespace
+
+TEST_CASE("document portal: a recalled host path is asked about only in a sandbox and only where the portal could hold it, the mount point once a session, and nothing more once the bus did not answer") {
+	namespace portal = feathers::ui::portal;
+	portal::resetPortalSessionForTest();
+	portal::setPortalAskForTest(&countingAsk);
+	gPortalAsks = 0;
+	gPortalAnswer = { true, "9f3a", "/run/user/1000/doc" };
+	const std::string host = "/home/someone/Samples/kick.wav";
+	// OUTSIDE A SANDBOX: every host path is readable as it is, so nothing is asked.
+	portal::setSandboxedForTest(false);
+	CHECK_FALSE(portal::sandboxed());
+	CHECK(portal::documentPathOf(host).empty());
+	CHECK(gPortalAsks == 0);
+	// IN ONE: asked once, the mount point with it; the path is `<mount>/<id>/<name>`.
+	portal::setSandboxedForTest(true);
+	CHECK(portal::documentPathOf(host) == "/run/user/1000/doc/9f3a/kick.wav");
+	CHECK(gPortalAsks == 1);
+	CHECK(gLastWantedMount);
+	// THE MOUNT POINT IS KEPT: the next ask does not want it, and the path is built from the one already said.
+	gPortalAnswer.id = "77";
+	CHECK(portal::documentPathOf("/home/someone/Samples/snare.wav") == "/run/user/1000/doc/77/snare.wav");
+	CHECK(gPortalAsks == 2);
+	CHECK_FALSE(gLastWantedMount);
+	// PATHS THE PORTAL CANNOT HOLD: not asked about.
+	for (const char* p : { "", "kick.wav", "relative/kick.wav", "/run/user/1000/doc/9f3a/kick.wav", "/run/flatpak/doc/77/kick.wav", "/app/share/kick.wav",
+	                       "/usr/share/sounds/kick.wav", "/proc/self/fd/3", "/dev/null" }) {
+		CAPTURE(p);
+		CHECK_FALSE(portal::portalMayHold(p));
+		CHECK(portal::documentPathOf(p).empty());
+	}
+	CHECK(gPortalAsks == 2);
+	CHECK(portal::portalMayHold(host));
+	CHECK(portal::portalMayHold("/run/media/someone/Drive/kick.wav")); // a removable drive: the host's, not the sandbox's
+	// NOT EXPORTED: asked, nothing.
+	gPortalAnswer.id.clear();
+	CHECK(portal::documentPathOf(host).empty());
+	CHECK(gPortalAsks == 3);
+	// THE BUS DID NOT ANSWER ONCE: nothing is asked again this session, whatever the path.
+	gPortalAnswer.reached = false;
+	CHECK(portal::documentPathOf(host).empty());
+	CHECK(gPortalAsks == 4);
+	gPortalAnswer = { true, "9f3a", "/run/user/1000/doc" };
+	CHECK(portal::documentPathOf(host).empty());
+	CHECK(portal::documentPathOf("/home/someone/Samples/snare.wav").empty());
+	CHECK(gPortalAsks == 4);
+	// A NEW SESSION asks again (the seam's own check that the latch, not the answer, kept it quiet).
+	portal::resetPortalSessionForTest();
+	CHECK(portal::documentPathOf(host) == "/run/user/1000/doc/9f3a/kick.wav");
+	CHECK(gPortalAsks == 5);
+	portal::setPortalAskForTest(nullptr);
+	portal::setSandboxedForTest(std::nullopt);
+	portal::resetPortalSessionForTest();
+}

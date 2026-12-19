@@ -208,6 +208,7 @@ LoadResult loadFile(void* storage, const std::string& path) {
 	ops.outside = !isUnderRoot(place.path, root);
 	ops.sessionOnly = !place.survives;
 	ops.failure.clear();
+	forgetUnreachableRecalls(); // a file just picked may be one the portal now holds for a recalled pointer
 	ops.slot.post(makeSampleData(std::move(t.buffers), displayName(t.facts.resolved)));
 	return LoadResult { true, {} };
 }

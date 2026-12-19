@@ -5062,8 +5062,8 @@ void RackEngine::sizeFan() {
 	fanR_.assign(v * fanCap_, 0.0f);
 	fanRestL_.assign(fanCap_, 0.0f);
 	fanRestR_.assign(fanCap_, 0.0f);
-	fanKeepL_.assign(fanCap_, 0.0f);
-	fanKeepR_.assign(fanCap_, 0.0f);
+	fanRaw_.assign(v, 0.0f);
+	fanRawPrev_.assign(v, 0.0f);
 	fanRestPrev_ = 1.0f;
 	fanRestTarget_ = 1.0f;
 	fanPlanned_ = false;
@@ -5083,11 +5083,11 @@ void RackEngine::planFan() noexcept {
 		const float e = fanShare_[v];
 		const float target = sum > 0.0f && e > 0.0f && std::isfinite(e) ? e / sum : 0.0f;
 		fanTarget_[v] = target;
+		fanRaw_[v] = e > 0.0f && std::isfinite(e) ? e : 0.0f;
 		if (target > 0.0f || fanPrev_[v] > 0.0f) {
 			fanActive_[fanActiveCount_++] = static_cast<uint32_t>(v);
 		}
 	}
-	fanSum_ = sum;
 	fanRestTarget_ = sum > 0.0f ? 0.0f : 1.0f;
 	fanRestStart_ = fanRestTarget_ > 0.0f && fanRestPrev_ <= 0.0f;
 	fanRestAlone_ = fanActiveCount_ == 0;
@@ -5098,9 +5098,11 @@ void RackEngine::openFanRun(float* left, float* right, int frames) noexcept {
 		planFan();
 	}
 	fanRunOpen_ = true;
+	fanScaled_ = false;
 	if (static_cast<size_t>(frames) > fanCap_ && !fanRestAlone_) {
 		// A CALL LONGER THAN THE SCRATCH (the synth's pieces never are): the rest instance alone, weights back to rest.
 		std::fill(fanTarget_.begin(), fanTarget_.end(), 0.0f);
+		std::fill(fanRaw_.begin(), fanRaw_.end(), 0.0f);
 		fanRestTarget_ = 1.0f;
 		fanRestStart_ = false;
 		fanRestAlone_ = true;
@@ -5125,26 +5127,32 @@ void RackEngine::runFanDevice(Slot& slot, size_t i, const device::Descriptor& d,
 		runBusSlot(slot, i, d, left, right, frames, true);
 		return;
 	}
-	for (size_t k = 0; k < fanActiveCount_; ++k) {
-		const size_t v = fanActive_[k];
+	// A GENERATOR TAKES THE RUN'S SIGNAL TO THE NOTES' OWN SHARES, ONCE (the first one: a later one adds to what is already there).
+	const bool scale = d.traits.generator && !fanScaled_;
+	fanScaled_ = fanScaled_ || scale;
+	for (size_t note = 0; note < fanActiveCount_; ++note) {
+		const size_t v = fanActive_[note];
 		float* yl = fanL_.data() + v * fanCap_;
 		float* yr = fanR_.data() + v * fanCap_;
-		// A GENERATOR ADDS A NOTE'S OWN SOUND to the signal it is handed, and the collapse below weights each note by its share of the sum — right for what
-		// the notes share (the signal, whose weights sum to one), but it would leave each of N notes' sound at 1/N of what the same generator makes at
-		// the top of the lane. So what it ADDS is carried at the note's own share instead (the share is divided by the sum in the weight, and multiplied by it here).
-		const bool generates = d.traits.generator && fanSum_ > 0.0f && fanSum_ != 1.0f;
-		const auto n = static_cast<size_t>(frames);
-		if (generates) {
-			std::copy_n(yl, n, fanKeepL_.data());
-			std::copy_n(yr, n, fanKeepR_.data());
-		}
-		runVoiceInstance(slot, i, d, v, yl, yr, frames, fanNote_[v]);
-		if (generates) {
-			for (size_t k = 0; k < n; ++k) {
-				yl[k] = fanKeepL_[k] + fanSum_ * (yl[k] - fanKeepL_[k]);
-				yr[k] = fanKeepR_[k] + fanSum_ * (yr[k] - fanKeepR_[k]);
+		if (scale) {
+			// THE SIGNAL THE NOTE'S GENERATOR IS HANDED is what the note's weight would have made of it: the collapse weights this run's notes by their raw shares
+			// (`closeFanRun`), so the shared part is scaled by (the weight it would have had) over (the raw share), sample by sample. What the generator adds then
+			// reaches the sum at the note's own share, and the shared part at the weight it always had. Whatever follows in the run sees the generated sound at its natural level.
+			const float inv = 1.0f / static_cast<float>(frames);
+			const float w0 = fanPrev_[v];
+			const float w1 = fanTarget_[v];
+			const float e0 = fanRawPrev_[v];
+			const float e1 = fanRaw_[v];
+			const float limit = e1 > 0.0f ? w1 / e1 : e0 > 0.0f ? w0 / e0 : 1.0f; // where a share is gone (0 over 0): the ratio the note had at the nearer end
+			for (int j = 0; j < frames; ++j) {
+				const float t = static_cast<float>(j + 1) * inv;
+				const float raw = e0 + (e1 - e0) * t;
+				const float a = raw > 1e-9f ? (w0 + (w1 - w0) * t) / raw : limit;
+				yl[j] *= a;
+				yr[j] *= a;
 			}
 		}
+		runVoiceInstance(slot, i, d, v, yl, yr, frames, fanNote_[v]);
 	}
 	if (fanRestTarget_ > 0.0f || fanRestPrev_ > 0.0f) {
 		if (fanRestStart_ && d.audio->reset != nullptr) {
@@ -5188,7 +5196,8 @@ void RackEngine::closeFanRun(float* left, float* right, int frames) noexcept {
 	};
 	for (size_t k = 0; k < fanActiveCount_; ++k) {
 		const size_t v = fanActive_[k];
-		mix(fanL_.data() + v * fanCap_, fanR_.data() + v * fanCap_, fanPrev_[v], fanTarget_[v]);
+		// A RUN THAT HOLDS A GENERATOR weights its notes by their raw shares (`runFanDevice` scaled the signal to them); any other by each note's share of the sum.
+		mix(fanL_.data() + v * fanCap_, fanR_.data() + v * fanCap_, fanScaled_ ? fanRawPrev_[v] : fanPrev_[v], fanScaled_ ? fanRaw_[v] : fanTarget_[v]);
 	}
 	if (fanRestTarget_ > 0.0f || fanRestPrev_ > 0.0f) {
 		mix(fanRestL_.data(), fanRestR_.data(), fanRestPrev_, fanRestTarget_);
@@ -5198,6 +5207,7 @@ void RackEngine::closeFanRun(float* left, float* right, int frames) noexcept {
 void RackEngine::commitFan() noexcept {
 	if (fanPlanned_) {
 		fanPrev_ = fanTarget_; // no allocation: same size
+		fanRawPrev_ = fanRaw_;
 		fanRestPrev_ = fanRestTarget_;
 	}
 	if (!fanPersist_) {

@@ -20,6 +20,8 @@
 #include "device/utf8_path.h"
 
 #include <filesystem>
+#include <map>
+#include <mutex>
 #include <system_error>
 #include <utility>
 
@@ -125,18 +127,61 @@ Taken readSample(const std::string& path, const SamplePointer* expect) {
 	return t;
 }
 
+namespace {
+// THE RECALLS THE FINDER COULD NOT RESCUE, this session: host path to the portal path it gave ("" for none). A recall of one of them
+// asks the finder nothing (a patch reloaded, an undo, an edit that reloads a body would each cost a bounded bus round trip
+// otherwise). An entry goes when its host path is read, or when a hand load clears them all (a file just picked may be one the
+// portal now holds). Message thread; the lock is for a host that loads state from another non-audio thread.
+std::mutex gUnreachableMutex;
+std::map<std::string, std::string>& unreachableRecalls() {
+	static std::map<std::string, std::string> m;
+	return m;
+}
+void forgetUnreachable(const std::string& where) {
+	const std::lock_guard<std::mutex> lock(gUnreachableMutex);
+	unreachableRecalls().erase(where);
+}
+} // namespace
+
+void forgetUnreachableRecalls() {
+	const std::lock_guard<std::mutex> lock(gUnreachableMutex);
+	unreachableRecalls().clear();
+}
+
 Taken readRecalled(const std::string& where, const SamplePointer& p, std::string* failure) {
 	Taken t = readSample(where, &p);
 	std::string tried = where;
 	const bool unreachable = t.error == LoadError::Missing || t.error == LoadError::Unreadable || t.error == LoadError::NotRegular;
-	if (unreachable) {
+	if (t.error == LoadError::Ok) {
+		forgetUnreachable(where);
+	}
+	else if (unreachable) {
 		if (const DocumentPathFinder find = documentPathFinder(); find != nullptr) {
-			if (const std::string doc = find(where); !doc.empty() && doc != where) {
+			std::string doc;
+			bool known = false;
+			{
+				const std::lock_guard<std::mutex> lock(gUnreachableMutex);
+				if (const auto at = unreachableRecalls().find(where); at != unreachableRecalls().end()) {
+					known = true;
+					doc = at->second;
+				}
+			}
+			if (!known) {
+				doc = find(where);
+			}
+			if (!doc.empty() && doc != where) {
 				Taken viaPortal = readSample(doc, &p);
 				tried += ", then " + doc;
 				if (viaPortal.error == LoadError::Ok) {
 					t = std::move(viaPortal);
 				}
+			}
+			if (t.error == LoadError::Ok) {
+				forgetUnreachable(where);
+			}
+			else if (!known) {
+				const std::lock_guard<std::mutex> lock(gUnreachableMutex);
+				unreachableRecalls()[where] = doc;
 			}
 		}
 	}
@@ -160,6 +205,7 @@ LoadResult holderLoadFile(SampleHolder& h, const std::string& path) {
 	h.outside = !isUnderRoot(place.path, root);
 	h.sessionOnly = !place.survives;
 	h.failure.clear();
+	forgetUnreachableRecalls();
 	h.slot.post(makeSampleData(std::move(t.buffers), displayName(t.facts.resolved)));
 	return LoadResult { true, {} };
 }

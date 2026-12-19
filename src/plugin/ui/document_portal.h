@@ -47,7 +47,29 @@ inline constexpr int kHostPathTimeoutMs = 500;
 [[nodiscard]] std::optional<std::string> parseByteString(const dbus::Message& reply);
 /// **THE PORTAL PATH OF A HOST FILE THIS SANDBOX WAS GIVEN** (`<mount>/<id>/<name>`), or empty when the portal does not have it. MESSAGE
 /// THREAD, bounded. The `fx::sampler::DocumentPathFinder` the editor installs: a recalled pointer's road when its host path cannot be read.
+/// IT ASKS ONLY WHERE AN ANSWER CAN EXIST: in a sandbox (`sandboxed`), for a path the portal could hold (`portalMayHold`), and never
+/// again in this session once the bus could not be reached. One bus connection per ask; the mount point is asked once per session.
 [[nodiscard]] std::string documentPathOf(const std::string& hostPath);
+/// WHETHER THIS PROCESS RUNS IN A SANDBOX: a flatpak's `/.flatpak-info` exists. Read once; outside a sandbox every path the host has
+/// is readable as it is, so there is no portal path to find.
+[[nodiscard]] bool sandboxed();
+/// A HOST PATH THE PORTAL COULD HOLD: absolute, not itself a portal document, and not under the trees a sandbox has of its own
+/// (`/app`, `/usr`, `/proc`, `/sys`, `/dev`), where the sandbox's copy shadows the host's.
+[[nodiscard]] bool portalMayHold(const std::string& hostPath);
+
+/// ONE ASK OF THE DOCUMENTS PORTAL over one connection: `Lookup`, then `GetMountPoint` when `wantMount` and the file is exported.
+/// `reached` is false when the bus or the portal did not answer (no connection, no reply, a reply of another shape).
+struct PortalAnswer {
+	bool reached = false;
+	std::string id;
+	std::string mount;
+};
+using PortalAsk = PortalAnswer (*)(const std::string& hostPath, bool wantMount);
+/// TEST SEAMS: the ask replaced (null restores the bus), the sandbox decided (nullopt: the file decides), and the session's memory
+/// (the unreachable latch and the mount point) forgotten.
+void setPortalAskForTest(PortalAsk ask);
+void setSandboxedForTest(std::optional<bool> sandboxed);
+void resetPortalSessionForTest();
 /// INSTALL `hostPathOf` and `documentPathOf` into the sample loader (idempotent): what every sample surface calls as it is built.
 void installHostPathMapper();
 

@@ -59,7 +59,11 @@ struct Taken {
 /// **A RECALLED POINTER'S FILE**: `where` (the pointer resolved), and when that cannot be read here (missing, unreadable, not a file) the
 /// portal's path for it (`documentPathFinder`), before giving up. `failure` gets the "Not loaded" line naming every path tried, or is
 /// cleared when one was read.
+/// The finder is asked once per host path this session: a path it could not rescue is remembered until the path is read or a hand
+/// load (`forgetUnreachableRecalls`), and a recall of it asks nothing.
 [[nodiscard]] Taken readRecalled(const std::string& where, const SamplePointer& p, std::string* failure);
+/// FORGET THE RECALLS THE FINDER COULD NOT RESCUE: every hand load that takes a file calls it.
+void forgetUnreachableRecalls();
 
 /// A SAMPLE A DEVICE HOLDS: the slot it publishes through (the audio thread adopts at its drain), the pointer the patch stores,
 /// and why it is silent (`status`; `Ok` with a pointer is a sample that plays). `outside`: the file is outside the sample folder.

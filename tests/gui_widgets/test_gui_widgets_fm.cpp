@@ -3410,3 +3410,132 @@ TEST_CASE("fm card: a file dropped on a Sample oscillator's line loads by the Sa
 	card = f.card(0);
 	CHECK_FALSE(card->samplePictureForTest()->isVisible());
 }
+
+#include "fx/sampler/sample_holder.h"
+#include "plugin/ui/document_portal.h"
+
+namespace {
+int gRecallAsks = 0;
+feathers::ui::portal::PortalAnswer notExported(const std::string&, bool) {
+	++gRecallAsks;
+	return { true, {}, {} };
+}
+std::string noHostPath(const std::string&) { return {}; }
+/// A SCRATCH FOLDER of this process's own, removed with it.
+struct RecallScratch {
+	std::filesystem::path dir = std::filesystem::temp_directory_path() / ("feathers-fm-recall-" + std::to_string(static_cast<int>(::getpid())));
+	RecallScratch() { std::filesystem::create_directories(dir); }
+	~RecallScratch() {
+		std::error_code ec;
+		std::filesystem::remove_all(dir, ec);
+	}
+};
+std::vector<uint8_t> fmSourceBody(const void* storage) {
+	std::vector<uint8_t> out;
+	const feathers::device::ByteSink sink { &out, [](void* ctx, const uint8_t* data, size_t bytes) {
+		                                       auto* v = static_cast<std::vector<uint8_t>*>(ctx);
+		                                       v->insert(v->end(), data, data + bytes);
+	                                       } };
+	REQUIRE(fs::kBodyOps.saveState(storage, sink));
+	return out;
+}
+} // namespace
+
+TEST_CASE("fm card: a Sample oscillator whose recalled file cannot be read asks the portal once: editor edits and the same body loaded again ask nothing more, and a hand load lets the next recall ask again") {
+	namespace portal = feathers::ui::portal;
+	namespace smp = feathers::fx::sampler;
+	const RecallScratch s;
+	const std::filesystem::path gone = s.dir / "host-only" / "tone.wav";
+	std::filesystem::create_directories(gone.parent_path());
+	std::filesystem::copy_file(feathers::test::fixtureSamplePath(), gone);
+	portal::resetPortalSessionForTest();
+	smp::forgetUnreachableRecalls();
+	portal::setSandboxedForTest(true);
+	portal::setPortalAskForTest(&notExported);
+	gRecallAsks = 0;
+	{
+		FmFixture f;
+		f.kind(0, static_cast<int>(fs::Kind::Sample) + 1);
+		f.head.lane(0)->drain();
+		f.stage.update();
+		feathers::ui::FmSourceCard* card = f.card(0); // the card installs the editor's portal roads
+		REQUIRE(smp::documentPathFinder() == &portal::documentPathOf);
+		void* storage = f.head.lane(0)->containerSurfaceOf(f.head.source(0));
+		REQUIRE(storage != nullptr);
+		// A BODY NAMING A HOST FILE THAT IS THEN GONE: its recall cannot read it, and asks the portal once.
+		REQUIRE(card->loadSampleFile(gone.string()));
+		const std::vector<uint8_t> body = fmSourceBody(storage);
+		std::filesystem::remove(gone);
+		CHECK(gRecallAsks == 0); // a hand load asks nothing of the Documents portal
+		REQUIRE(fs::kBodyOps.loadState(storage, body.data(), body.size()));
+		CHECK_FALSE(fs::sampleLoadFailure(storage).empty()); // the recall's "Not loaded" line
+		CHECK(gRecallAsks == 1);
+		// EDITOR EDITS: the oscillator's own controls, the rack's, a re-lay of the stage and the card. No new ask.
+		f.head.setSource(0, fs::Param::Level, 0.5);
+		f.head.setSource(0, fs::Param::SampleStart, 0.25);
+		f.head.lane(0)->drain();
+		f.stage.update();
+		card = f.card(0);
+		(void)card->updateContent();
+		CHECK(gRecallAsks == 1);
+		// THE SAME BODY AGAIN (a reload, an undo): read from the host path, and the portal not asked.
+		REQUIRE(fs::kBodyOps.loadState(storage, body.data(), body.size()));
+		CHECK_FALSE(fs::sampleLoadFailure(storage).empty()); // the recall's "Not loaded" line
+		CHECK(gRecallAsks == 1);
+		// A HAND LOAD forgets what was unreachable: the next recall of it asks again.
+		REQUIRE(card->loadSampleFile(feathers::test::fixtureSamplePath()));
+		REQUIRE(fs::kBodyOps.loadState(storage, body.data(), body.size()));
+		CHECK(gRecallAsks == 2);
+	}
+	// OUTSIDE A SANDBOX the same recall asks nothing at all.
+	smp::forgetUnreachableRecalls();
+	portal::setSandboxedForTest(false);
+	{
+		FmFixture f;
+		f.kind(0, static_cast<int>(fs::Kind::Sample) + 1);
+		f.head.lane(0)->drain();
+		f.stage.update();
+		(void)f.card(0);
+		void* storage = f.head.lane(0)->containerSurfaceOf(f.head.source(0));
+		REQUIRE(storage != nullptr);
+		std::filesystem::copy_file(feathers::test::fixtureSamplePath(), gone);
+		REQUIRE(fs::loadSample(storage, gone.string()).ok);
+		const std::vector<uint8_t> body = fmSourceBody(storage);
+		std::filesystem::remove(gone);
+		REQUIRE(fs::kBodyOps.loadState(storage, body.data(), body.size()));
+		CHECK_FALSE(fs::sampleLoadFailure(storage).empty()); // the recall's "Not loaded" line
+		CHECK(gRecallAsks == 2);
+	}
+	portal::setPortalAskForTest(nullptr);
+	portal::setSandboxedForTest(std::nullopt);
+	portal::resetPortalSessionForTest();
+	smp::forgetUnreachableRecalls();
+}
+
+TEST_CASE("fm card: a portal document the host's path cannot be had for loads, and the Sample row says its place is good for this session only") {
+	namespace smp = feathers::fx::sampler;
+	const RecallScratch s;
+	const std::filesystem::path docRoot = s.dir / "doc";
+	const std::filesystem::path handed = docRoot / "a1b2c3" / "tone.wav";
+	std::filesystem::create_directories(handed.parent_path());
+	std::filesystem::copy_file(feathers::test::fixtureSamplePath(), handed);
+	smp::setDocumentPortalRootsForTest({ docRoot.string() });
+	REQUIRE(smp::documentPortalId(handed.string()) == std::optional<std::string>("a1b2c3"));
+	FmFixture f;
+	f.kind(0, static_cast<int>(fs::Kind::Sample) + 1);
+	f.head.lane(0)->drain();
+	f.stage.update();
+	feathers::ui::FmSourceCard* card = f.card(0);
+	smp::setHostPathMapper(&noHostPath); // after the card installed the editor's: the portal does not say the host's path
+	REQUIRE(card->loadSampleFile(handed.string()));
+	(void)card->updateContent();
+	const void* storage = f.head.lane(0)->containerSurfaceOf(f.head.source(0));
+	REQUIRE(storage != nullptr);
+	CHECK(fs::hasSample(storage));
+	const std::string expected = smp::displayName(handed.string()) + " · " + smp::kSessionOnlyNote;
+	CHECK(card->sampleLineForTest() == expected);
+	REQUIRE(card->sampleLineFrameForTest() != nullptr);
+	CHECK(card->sampleLineFrameForTest()->line() == expected);
+	smp::setHostPathMapper(nullptr);
+	smp::setDocumentPortalRootsForTest({});
+}

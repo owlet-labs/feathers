@@ -19,8 +19,13 @@
 
 #include "fx/sampler/sample_file.h"
 
+#include <atomic>
+#include <mutex>
+
 #if defined(__linux__)
 #include "plugin/ui/file_dialog_bus.h"
+
+#include <unistd.h>
 #endif
 
 namespace feathers::ui::portal {
@@ -143,11 +148,12 @@ std::string hostPathOf(const std::string& path) {
 #endif
 }
 
-std::string documentPathOf(const std::string& hostPath) {
+namespace {
+
+/// THE BUS'S OWN ASK: one connection, `Lookup`, and `GetMountPoint` on the same connection when asked for.
+PortalAnswer askPortal(const std::string& hostPath, bool wantMount) {
+	PortalAnswer a;
 #if defined(__linux__)
-	if (hostPath.empty() || hostPath.front() != '/') {
-		return {};
-	}
 	BusConnection bus;
 	bool connected = false;
 	for (const BusAddress& address : sessionBusAddresses()) {
@@ -157,24 +163,99 @@ std::string documentPathOf(const std::string& hostPath) {
 		}
 	}
 	if (!connected || !bus.authenticate(-1, kHostPathTimeoutMs) || bus.hello(-1, kHostPathTimeoutMs).empty()) {
-		return {};
+		return a;
 	}
 	const std::optional<dbus::Message> found = bus.call(lookupCall(hostPath, 0), -1, kHostPathTimeoutMs);
 	const std::optional<std::string> id = found.has_value() ? parseString(*found) : std::nullopt;
-	if (!id.has_value() || id->empty()) {
+	if (!id.has_value()) {
+		return a; // no reply, or an error: the portal is not there to ask
+	}
+	a.reached = true;
+	a.id = *id;
+	if (wantMount && !a.id.empty()) {
+		const std::optional<dbus::Message> mounted = bus.call(getMountPointCall(0), -1, kHostPathTimeoutMs);
+		const std::optional<std::string> mount = mounted.has_value() ? parseByteString(*mounted) : std::nullopt;
+		a.mount = mount.value_or(std::string {});
+	}
+#else
+	(void)hostPath;
+	(void)wantMount;
+#endif
+	return a;
+}
+
+std::atomic<PortalAsk> gAskForTest { nullptr };
+std::atomic<int> gSandboxedForTest { -1 }; // -1: the file decides
+std::atomic<bool> gBusGone { false };      // the bus or the portal did not answer once: not asked again this session
+std::mutex gMountMutex;
+std::string gMount; // the documents' mount point, once the portal has said it
+
+} // namespace
+
+bool sandboxed() {
+	if (const int forced = gSandboxedForTest.load(std::memory_order_acquire); forced >= 0) {
+		return forced != 0;
+	}
+#if defined(__linux__)
+	static const bool inFlatpak = ::access("/.flatpak-info", F_OK) == 0; // message thread
+	return inFlatpak;
+#else
+	return false;
+#endif
+}
+
+bool portalMayHold(const std::string& hostPath) {
+	if (hostPath.empty() || hostPath.front() != '/' || fx::sampler::documentPortalId(hostPath).has_value()) {
+		return false;
+	}
+	for (const char* own : { "/app/", "/usr/", "/proc/", "/sys/", "/dev/" }) {
+		if (hostPath.rfind(own, 0) == 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
+std::string documentPathOf(const std::string& hostPath) {
+	if (!sandboxed() || !portalMayHold(hostPath) || gBusGone.load(std::memory_order_acquire)) {
+		return {};
+	}
+	std::string mount;
+	{
+		const std::lock_guard<std::mutex> lock(gMountMutex);
+		mount = gMount;
+	}
+	const PortalAsk test = gAskForTest.load(std::memory_order_acquire);
+	const PortalAnswer a = test != nullptr ? test(hostPath, mount.empty()) : askPortal(hostPath, mount.empty());
+	if (!a.reached) {
+		gBusGone.store(true, std::memory_order_release);
+		return {};
+	}
+	if (a.id.empty()) {
 		return {}; // not exported to this sandbox
 	}
-	const std::optional<dbus::Message> mounted = bus.call(getMountPointCall(0), -1, kHostPathTimeoutMs);
-	const std::optional<std::string> mount = mounted.has_value() ? parseByteString(*mounted) : std::nullopt;
-	if (!mount.has_value() || mount->empty()) {
+	if (mount.empty() && !a.mount.empty()) {
+		mount = a.mount;
+		const std::lock_guard<std::mutex> lock(gMountMutex);
+		gMount = mount;
+	}
+	if (mount.empty()) {
 		return {};
 	}
 	const size_t slash = hostPath.find_last_of('/');
-	return *mount + "/" + *id + "/" + hostPath.substr(slash + 1);
-#else
-	(void)hostPath;
-	return {};
-#endif
+	return mount + "/" + a.id + "/" + hostPath.substr(slash + 1);
+}
+
+void setPortalAskForTest(PortalAsk ask) { gAskForTest.store(ask, std::memory_order_release); }
+
+void setSandboxedForTest(std::optional<bool> sandboxed) {
+	gSandboxedForTest.store(sandboxed.has_value() ? (*sandboxed ? 1 : 0) : -1, std::memory_order_release);
+}
+
+void resetPortalSessionForTest() {
+	gBusGone.store(false, std::memory_order_release);
+	const std::lock_guard<std::mutex> lock(gMountMutex);
+	gMount.clear();
 }
 
 void installHostPathMapper() {

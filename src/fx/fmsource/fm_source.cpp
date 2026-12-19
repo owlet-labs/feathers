@@ -130,6 +130,20 @@ std::string sampleUnavailableReason(const void* storage) {
 	return h.status == sampler::LoadError::Ok ? std::string {} : std::string(sampler::reasonText(h.status));
 }
 
+std::string sampleLoadFailure(const void* storage) { return asOps(storage).sample.failure; }
+
+void noteSampleLoadFailure(void* storage, const std::string& line) { asOps(storage).sample.failure = line; }
+
+std::string sampleSessionNote(const void* storage) {
+	const sampler::SampleHolder& h = asOps(storage).sample;
+	return h.hasPointer && h.sessionOnly ? std::string(sampler::kSessionOnlyNote) : std::string();
+}
+
+std::vector<float> samplePeaks(const void* storage) {
+	const sampler::SampleData* d = asOps(storage).sample.slot.current();
+	return d != nullptr ? d->buffers->peaks : std::vector<float> {};
+}
+
 void adoptSample(void* storage) noexcept { asOps(storage).sample.slot.adopt(); }
 
 fmx::SampleView adoptedSample(const void* storage, uint64_t* serial) noexcept {

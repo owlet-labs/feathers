@@ -33,6 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 // FM SOURCE — one slot's oscillator as a rack device: a Basic Shapes oscillator, a Noise or a Sub sine (the three kinds of an FM slot), added to what passes.
 //
@@ -364,6 +365,13 @@ void clearSample(void* storage);
 [[nodiscard]] std::string sampleName(const void* storage);
 [[nodiscard]] bool hasSample(const void* storage);
 [[nodiscard]] std::string sampleUnavailableReason(const void* storage);
+/// THE LAST HAND LOAD'S FAILURE ("Not loaded: <reason> (<path>)"), "" after a good one; the road to set it for a failure before the file was reached
+/// (the file dialog's); and the note a pointer good for this session only carries ("" otherwise). MESSAGE THREAD.
+[[nodiscard]] std::string sampleLoadFailure(const void* storage);
+void noteSampleLoadFailure(void* storage, const std::string& line);
+[[nodiscard]] std::string sampleSessionNote(const void* storage);
+/// THE SAMPLE'S PICTURE: its peaks (the Sampler's buckets), empty with none. MESSAGE THREAD, a copy.
+[[nodiscard]] std::vector<float> samplePeaks(const void* storage);
 /// THE AUDIO THREAD'S: take a posted sample into use (at the drain, before any voice renders: the FM Rack's holder calls it beside the table's), and the sample in use as the voice reads it, with its build
 /// serial (0 with none). Outside an FM lane a sample is silent, as an imported table is.
 void adoptSample(void* storage) noexcept;

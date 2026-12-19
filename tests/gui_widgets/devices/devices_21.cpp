@@ -373,8 +373,39 @@ TEST_CASE("Sampler card: a file loaded through the card names itself on the pict
 		REQUIRE(d.card->loadSample((root / "kick.wav").string()));
 		CHECK(d.card->labelForTest() == "kick.wav");
 		CHECK_FALSE(d.card->loadSample((root / "notes.txt").string()));
-		CHECK(d.card->labelForTest() == "kick.wav"); // the refusal changed nothing
+		// THE REFUSAL LEAVES ITS LINE (the reason and the path handed over) until the next good load; the sample is as it was.
+		CHECK(d.card->labelForTest() == std::string("Not loaded: ") + smpw::reasonText(smpw::LoadError::BadExtension) + " (" + (root / "notes.txt").string() + ")");
 		CHECK(smpw::sampleFrames(storage) == 480);
+		// THE WINDOW SAYS THE SAME, and the Load button is on both.
+		ui::WidgetRegistry windowRegistry;
+		ui::SamplerExpanded window(d.f.deviceHost, windowRegistry, d.device, nullptr);
+		window.setBounds(0, 0, 640, 480);
+		(void)window.updateContent();
+		CHECK(window.labelForTest() == d.card->labelForTest());
+		CHECK(d.card->loadButtonForTest().isVisible());
+		CHECK(window.loadButtonForTest().isVisible());
+		// EACH DIALOG-ROAD FAILURE leaves its line too, on the card and in the window; a cancel leaves what was there.
+		for (const char* why : { "The desktop portal did not answer", "No file dialog is available: no desktop portal, zenity or kdialog",
+		                         "Not a local file: content://media/external/audio/7", "The file dialog closed without an answer" }) {
+			CAPTURE(why);
+			ui::FileDialogResult failed;
+			failed.status = ui::FileDialogResult::Status::Failed;
+			failed.error = why;
+			d.card->dialogAnsweredForTest(failed);
+			CHECK(d.card->labelForTest() == std::string("Not loaded: ") + why);
+			CHECK(window.labelForTest() == std::string("Not loaded: ") + why);
+		}
+		ui::FileDialogResult cancelled;
+		cancelled.status = ui::FileDialogResult::Status::Cancelled;
+		window.dialogAnsweredForTest(cancelled);
+		CHECK(d.card->labelForTest() == "Not loaded: The file dialog closed without an answer");
+		// THE NEXT GOOD LOAD, from the window's dialog road, clears it.
+		ui::FileDialogResult chosen;
+		chosen.status = ui::FileDialogResult::Status::Chosen;
+		chosen.path = root / "kick.wav";
+		window.dialogAnsweredForTest(chosen);
+		CHECK(d.card->labelForTest() == "kick.wav");
+		CHECK(window.labelForTest() == "kick.wav");
 		d.f.bridge.fxBodies().attach(d.device, nullptr);
 	}
 	::unsetenv("FEATHERS_SAMPLE_ROOT");

@@ -92,6 +92,51 @@ private:
 	mutable std::string tip_;
 };
 
+/// **THE SAMPLE KIND'S LINE**: the file's name, or (until the next good load) "Not loaded: <reason> (<path>)", or why the oscillator is silent;
+/// and a file DROPPED on it is loaded, by the same rule the Sampler's picture takes one (`fx::sampler::kAudioDropRegex`).
+class FmSampleLine : public visage::Frame, public TooltipSource {
+public:
+	explicit FmSampleLine(std::function<void(const std::string&)> load);
+	void setLine(std::string line, bool plays) {
+		if (line != line_ || plays != plays_) {
+			line_ = std::move(line);
+			plays_ = plays;
+			redraw();
+		}
+	}
+	[[nodiscard]] const std::string& line() const noexcept { return line_; }
+	void draw(visage::Canvas& canvas) override;
+	bool receivesDragDropFiles() override { return true; }
+	std::string dragDropFileExtensionRegex() override;
+	void dropFiles(const std::vector<std::string>& paths) override;
+	const char* tooltipAt(visage::Point) const override { return line_.c_str(); }
+	void offeredControls(std::vector<Offered>&) const override {}
+
+private:
+	std::function<void(const std::string&)> load_;
+	std::string line_;
+	bool plays_ = false;
+};
+
+/// **THE SAMPLE KIND'S PICTURE**, read-only: the file's peaks (the Sampler's picture), the part Start and End play brighter, their two markers,
+/// and the span shaded while Loop is on. It edits nothing (the knobs beside it do), so it offers no control.
+class FmSamplePicture : public visage::Frame, public TooltipSource {
+public:
+	FmSamplePicture(std::function<std::vector<float>()> peaks, DeviceControl& start, DeviceControl& end, DeviceControl& loop);
+	void draw(visage::Canvas& canvas) override;
+	const char* tooltipAt(visage::Point) const override;
+	void offeredControls(std::vector<Offered>&) const override {}
+	/// THE PEAKS IT DRAWS NOW (a copy), for a case.
+	[[nodiscard]] std::vector<float> peaksForTest() const { return peaks_ ? peaks_() : std::vector<float> {}; }
+	static constexpr float kHeight = 40.0f;
+
+private:
+	std::function<std::vector<float>()> peaks_;
+	DeviceControl* start_;
+	DeviceControl* end_;
+	DeviceControl* loop_;
+};
+
 class FmSourceCard final : public FxCard {
 public:
 	FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry, DeviceInstanceId id, Notifier* notifier = nullptr);
@@ -175,6 +220,10 @@ public:
 	[[nodiscard]] SwitchChip* sampleLoopForTest() const { return sampleLoop_.get(); }
 	/// WHAT THE SAMPLE LINE READS: the file's name, or why there is no sound.
 	[[nodiscard]] const std::string& sampleLineForTest() const noexcept { return sampleLine_; }
+	[[nodiscard]] FmSampleLine* sampleLineFrameForTest() const { return sampleLineFrame_.get(); }
+	[[nodiscard]] FmSamplePicture* samplePictureForTest() const { return samplePicture_.get(); }
+	/// WHAT THE FILE DIALOG'S ANSWER DOES (`chooseSample`'s callback), for a case that cannot open a dialog.
+	void sampleDialogAnsweredForTest(const FileDialogResult& r);
 	/// THE FRAME THAT DRIVES THE DEVICE'S CONTROL `index`, on either card, or null.
 	[[nodiscard]] visage::Frame* frameOfForTest(size_t index) const;
 
@@ -218,6 +267,8 @@ private:
 	size_t smpRootAt_ = static_cast<size_t>(-1), smpStartAt_ = static_cast<size_t>(-1), smpEndAt_ = static_cast<size_t>(-1), smpLoopAt_ = static_cast<size_t>(-1);
 	std::string sampleLine_;
 	visage::Bounds sampleLineBox_ {};
+	std::unique_ptr<FmSampleLine> sampleLineFrame_;
+	std::unique_ptr<FmSamplePicture> samplePicture_;
 	/// THE OSCILLATOR'S DESCRIPTOR, and where its controls stand in its list.
 	const device::Descriptor* desc_ = nullptr;
 	size_t enabledAt_ = 0, levelAt_ = 0, warpAt_ = 0;

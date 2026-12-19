@@ -767,6 +767,7 @@ add_library(feathers-ui STATIC
 	src/plugin/ui/file_dialog_linux.cpp
 	src/plugin/ui/file_dialog_win.cpp
 	src/plugin/ui/dbus_wire.cpp
+	src/plugin/ui/document_portal.cpp
 	src/plugin/ui/wave_display.cpp
 	src/plugin/ui/busutil_card.cpp
 	src/plugin/ui/comp_card.cpp

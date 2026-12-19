@@ -223,6 +223,10 @@ struct LoadResult {
 LoadResult loadFile(void* storage, const std::string& path);
 /// Remove the sample: silent, no pointer.
 void clearSample(void* storage);
+/// **THE LAST HAND LOAD'S FAILURE** ("Not loaded: <reason> (<path>)"), "" after a good one or a clear; and the editor's road to set it for a failure
+/// before the file was reached (the file dialog's). MESSAGE THREAD.
+[[nodiscard]] std::string loadFailure(const void* storage);
+void noteLoadFailure(void* storage, const std::string& line);
 /// The loaded file's name ("" when none), whether a pointer is held, and whether a sample is there to play.
 [[nodiscard]] std::string sampleName(const void* storage);
 [[nodiscard]] bool hasPointer(const void* storage);

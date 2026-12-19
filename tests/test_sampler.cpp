@@ -1293,3 +1293,225 @@ TEST_CASE("sampler engine: a FLAC file and an AIFF file load through the device 
 		CHECK(worst < 2.0e-3);
 	}
 }
+
+//==================================================================================================//
+// A HAND LOAD'S FAILURE, SAID AND KEPT; A PORTAL DOCUMENT'S POINTER                                  //
+//==================================================================================================//
+
+#include "fx/fmsource/fm_source_types.h"
+#include "fx/sampler/sample_holder.h"
+
+namespace {
+
+/// THE TWO SURFACES' INSTANCES THE CASE LOADS INTO: a Sampler and an FM Oscillator, each in storage of its own.
+struct TwoHolders {
+	void* sampler = nullptr;
+	void* oscillator = nullptr;
+	TwoHolders() {
+		sampler = make(smp::kAudioOps);
+		oscillator = make(feathers::fx::fmsource::kAudioOps);
+	}
+	~TwoHolders() {
+		drop(smp::kAudioOps, sampler);
+		drop(feathers::fx::fmsource::kAudioOps, oscillator);
+	}
+	TwoHolders(const TwoHolders&) = delete;
+	TwoHolders& operator=(const TwoHolders&) = delete;
+	static void* make(const device::AudioOps& ops) {
+		void* s = ::operator new(ops.stateBytes, std::align_val_t(ops.stateAlign));
+		ops.construct(s);
+		ops.prepare(s, 48000.0, 256);
+		return s;
+	}
+	static void drop(const device::AudioOps& ops, void* s) {
+		ops.destruct(s);
+		::operator delete(s, std::align_val_t(ops.stateAlign));
+	}
+	/// A hand load into each; whether each took.
+	std::pair<bool, bool> load(const std::string& path) const {
+		const bool a = smp::loadFile(sampler, path).ok;
+		const bool b = feathers::fx::fmsource::loadSample(oscillator, path).ok;
+		return { a, b };
+	}
+	[[nodiscard]] std::string samplerLine() const { return smp::loadFailure(sampler); }
+	[[nodiscard]] std::string oscillatorLine() const { return feathers::fx::fmsource::sampleLoadFailure(oscillator); }
+};
+
+/// THE LINE, RESTATED: the words the contract names, the reason's phrase and the path handed over.
+std::string expectedLine(smp::LoadError e, const std::string& path) { return std::string("Not loaded: ") + smp::reasonText(e) + " (" + path + ")"; }
+
+std::string gMappedTo;
+std::string fakeMapper(const std::string&) { return gMappedTo; }
+
+} // namespace
+
+TEST_CASE("sampler load: every refusal of a hand load leaves the line 'Not loaded: <reason> (<path>)' on the Sampler and on the FM Oscillator, until the next good load clears it") {
+	const Scratch s;
+	const std::vector<float> t = sineFrames(1000, kToneHz, kRate);
+	struct Refusal {
+		smp::LoadError error;
+		std::string path;
+	};
+	std::vector<Refusal> refusals;
+	refusals.push_back({ smp::LoadError::Missing, (s.dir / "nowhere.wav").string() });
+	fs::create_directories(s.dir / "folder.wav");
+	refusals.push_back({ smp::LoadError::NotRegular, (s.dir / "folder.wav").string() });
+	writeFile(s.dir / "tone.txt", wavF32({ t }, 48000));
+	refusals.push_back({ smp::LoadError::BadExtension, (s.dir / "tone.txt").string() });
+	writeFile(s.dir / "big.wav", wav8Header(16, 48000));
+	fs::resize_file(s.dir / "big.wav", smp::kMaxFileBytes + 1); // sparse
+	refusals.push_back({ smp::LoadError::TooLarge, (s.dir / "big.wav").string() });
+	std::vector<uint8_t> junk(4096);
+	for (size_t i = 0; i < junk.size(); ++i) {
+		junk[i] = static_cast<uint8_t>(i * 37 + 11);
+	}
+	writeFile(s.dir / "junk.wav", junk);
+	refusals.push_back({ smp::LoadError::Malformed, (s.dir / "junk.wav").string() });
+	writeFile(s.dir / "cut.wav", wavF32({ t }, 48000, 2000));
+	refusals.push_back({ smp::LoadError::Truncated, (s.dir / "cut.wav").string() });
+	writeFile(s.dir / "three.wav", wavF32({ t, t, t }, 48000));
+	refusals.push_back({ smp::LoadError::TooManyChannels, (s.dir / "three.wav").string() });
+	writeFile(s.dir / "slow.wav", wavF32({ t }, 4000));
+	refusals.push_back({ smp::LoadError::BadRate, (s.dir / "slow.wav").string() });
+	writeFile(s.dir / "empty.wav", wavF32({ std::vector<float> {} }, 48000));
+	refusals.push_back({ smp::LoadError::Empty, (s.dir / "empty.wav").string() });
+	refusals.push_back({ smp::LoadError::BadPath, std::string(smp::kMaxPathBytes + 1, 'a') + ".wav" });
+#if !defined(_WIN32)
+	if (::geteuid() != 0) { // root reads anything
+		writeFile(s.dir / "locked.wav", wavF32({ t }, 48000));
+		fs::permissions(s.dir / "locked.wav", fs::perms::none);
+		refusals.push_back({ smp::LoadError::Unreadable, (s.dir / "locked.wav").string() });
+	}
+#endif
+	TwoHolders h;
+	for (const Refusal& r : refusals) {
+		CAPTURE(smp::reasonText(r.error));
+		CAPTURE(r.path.size() > 200 ? r.path.substr(0, 40) + "..." : r.path);
+		const auto [a, b] = h.load(r.path);
+		CHECK_FALSE(a);
+		CHECK_FALSE(b);
+		CHECK(h.samplerLine() == expectedLine(r.error, r.path));
+		CHECK(h.oscillatorLine() == expectedLine(r.error, r.path));
+	}
+	// AND EVERY REASON THE LINE CAN CARRY HAS WORDS (the ones only a patch's pointer meets included).
+	for (int e = static_cast<int>(smp::LoadError::Missing); e <= static_cast<int>(smp::LoadError::BadPath); ++e) {
+		CAPTURE(e);
+		CHECK(std::string(smp::reasonText(static_cast<smp::LoadError>(e))).size() > 2);
+	}
+	// A GOOD LOAD CLEARS IT, on both.
+	writeFile(s.root / "tone.wav", wavF32({ t }, 48000));
+	const auto [a, b] = h.load((s.root / "tone.wav").string());
+	CHECK(a);
+	CHECK(b);
+	CHECK(h.samplerLine().empty());
+	CHECK(h.oscillatorLine().empty());
+	// AND A FAILURE BEFORE THE FILE WAS REACHED (the dialog's) IS SET ON THE SAME LINE by the editor's road.
+	smp::noteLoadFailure(h.sampler, smp::notLoadedLine("The desktop portal did not answer", {}));
+	CHECK(h.samplerLine() == "Not loaded: The desktop portal did not answer");
+}
+
+TEST_CASE("sampler load: a file handed over at a portal-shaped path, through a bind-like folder outside home, loads; its pointer is the host path the portal names, and without an answer it is the handed path, said to be good for this session only") {
+	const Scratch s;
+	const std::vector<float> t = sineFrames(2000, kToneHz, kRate);
+	// THE FILE WHERE THE HOST KEEPS IT, and a portal-like mount of its folder: `<scratch>/doc/<id>` linked to it (never the user's real folders).
+	const fs::path host = s.dir / "host-files";
+	writeFile(host / "tone.wav", wavF32({ t }, 48000));
+	const fs::path docRoot = s.dir / "doc";
+	fs::create_directories(docRoot);
+	fs::create_directory_symlink(host, docRoot / "a1b2c3");
+	const std::string handed = (docRoot / "a1b2c3" / "tone.wav").string();
+	smp::setDocumentPortalRootsForTest({ docRoot.string() });
+	CHECK(smp::documentPortalId(handed) == std::optional<std::string>("a1b2c3"));
+	CHECK_FALSE(smp::documentPortalId((host / "tone.wav").string()).has_value());
+	const auto pointerOf = [](const void* storage) {
+		const std::vector<uint8_t> body = bodyOf(storage);
+		bool has = false;
+		smp::SamplePointer p;
+		REQUIRE(smp::decodePointer(body.data(), body.size(), has, p));
+		REQUIRE(has);
+		return p;
+	};
+	// THE PORTAL ANSWERS: the pointer is the host's own path (absolute: outside the sample folder), and nothing is said about the session.
+	gMappedTo = (host / "tone.wav").string();
+	smp::setHostPathMapper(&fakeMapper);
+	{
+		TwoHolders h;
+		const auto [a, b] = h.load(handed);
+		CHECK(a);
+		CHECK(b);
+		const smp::SamplePointer p = pointerOf(h.sampler);
+		CHECK_FALSE(p.relative);
+		CHECK(p.path == gMappedTo);
+		CHECK(smp::locationNote(h.sampler).find(smp::kSessionOnlyNote) == std::string::npos);
+		CHECK(feathers::fx::fmsource::sampleSessionNote(h.oscillator).empty());
+	}
+	// NO ANSWER: the handed path is kept, and the note says it is good for this session only; the sample loaded all the same.
+	gMappedTo.clear();
+	{
+		TwoHolders h;
+		const auto [a, b] = h.load(handed);
+		CHECK(a);
+		CHECK(b);
+		CHECK(pointerOf(h.sampler).path == handed);
+		CHECK(smp::locationNote(h.sampler).find(smp::kSessionOnlyNote) != std::string::npos);
+		CHECK(feathers::fx::fmsource::sampleSessionNote(h.oscillator) == smp::kSessionOnlyNote);
+		CHECK(smp::hasSample(h.sampler));
+	}
+	smp::setHostPathMapper(nullptr);
+	smp::setDocumentPortalRootsForTest({});
+	// THE REAL SHAPES, by their strings.
+	CHECK(smp::documentPortalId("/run/user/1000/doc/9f3a/kick.wav") == std::optional<std::string>("9f3a"));
+	CHECK(smp::documentPortalId("/run/flatpak/doc/77/kick.wav") == std::optional<std::string>("77"));
+	CHECK_FALSE(smp::documentPortalId("/run/user/abc/doc/9f3a/kick.wav").has_value());
+	CHECK_FALSE(smp::documentPortalId("/run/user/1000/doc/9f3a").has_value()); // no file under the id
+	CHECK_FALSE(smp::documentPortalId("/home/someone/doc/9f3a/kick.wav").has_value());
+}
+
+namespace {
+std::string gDocumentPath;
+std::string fakeFinder(const std::string&) { return gDocumentPath; }
+} // namespace
+
+TEST_CASE("sampler load: a recalled pointer whose host path cannot be read here is tried through the portal's path before the line says Not loaded, and the line names every path tried") {
+	const Scratch s;
+	const std::vector<float> t = sineFrames(2000, kToneHz, kRate);
+	// THE FILE THE SANDBOX CAN READ, at a portal-like path; the pointer names a host path that is not there.
+	const fs::path real = s.dir / "exported";
+	writeFile(real / "tone.wav", wavF32({ t }, 48000));
+	const std::string reachable = (real / "tone.wav").string();
+	const std::string hostPath = (s.dir / "host-only" / "tone.wav").string();
+	std::vector<uint8_t> fileBytes;
+	REQUIRE(smp::readFileBounded(reachable, fileBytes) == smp::LoadError::Ok);
+	smp::SamplePointer p;
+	p.relative = false;
+	p.path = hostPath;
+	p.bytes = fileBytes.size();
+	p.hash = smp::fnv1a64(fileBytes.data(), fileBytes.size());
+	const std::vector<uint8_t> body = smp::encodePointer(true, p);
+	// THE PORTAL HAS IT: it loads from there, nothing is said, and the pointer stays the host's.
+	gDocumentPath = reachable;
+	smp::setDocumentPathFinder(&fakeFinder);
+	{
+		TwoHolders h;
+		REQUIRE(smp::kBodyOps.loadState(h.sampler, body.data(), body.size()));
+		CHECK(smp::hasSample(h.sampler));
+		CHECK(smp::loadFailure(h.sampler).empty());
+		CHECK(smp::unavailableReason(h.sampler).empty());
+		CHECK(bodyOf(h.sampler) == body); // the same pointer saved again
+	}
+	// THE PORTAL NAMES A PATH THAT IS NOT THERE EITHER: the line names both.
+	gDocumentPath = (s.dir / "gone" / "tone.wav").string();
+	{
+		TwoHolders h;
+		REQUIRE(smp::kBodyOps.loadState(h.sampler, body.data(), body.size()));
+		CHECK_FALSE(smp::hasSample(h.sampler));
+		CHECK(smp::loadFailure(h.sampler) == std::string("Not loaded: ") + smp::reasonText(smp::LoadError::Missing) + " (" + hostPath + ", then " + gDocumentPath + ")");
+	}
+	// NO PORTAL ROAD: the line names the host path alone.
+	smp::setDocumentPathFinder(nullptr);
+	{
+		TwoHolders h;
+		REQUIRE(smp::kBodyOps.loadState(h.sampler, body.data(), body.size()));
+		CHECK(smp::loadFailure(h.sampler) == std::string("Not loaded: ") + smp::reasonText(smp::LoadError::Missing) + " (" + hostPath + ")");
+	}
+}

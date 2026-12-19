@@ -1306,8 +1306,8 @@ TEST_CASE("a second source device is refused with its reason, and a source devic
 // A GENERATOR IN A FAN-OUT ADDS EACH NOTE'S SOUND AT THAT NOTE'S OWN SHARE: the collapse weights the notes' signals by their shares of the sum, which is right for the signal they
 // share (the weights sum to one) and would leave each note's own sound at 1/N of what it is at the top of the lane. What the generator makes is carried at the note's own share, ramped
 // as the share ramps (so a held note stays where it is while another joins and leaves), and the shared signal keeps the weight it always had.
-TEST_CASE("fan-out: a generator after a bus device adds each note's sound at that note's own share, through a note joining and leaving, whether it adds to what it is handed or makes the sound itself") {
-	for (const float gain : { 1.0f, 0.0f }) {
+TEST_CASE("fan-out: a generator after a bus device adds each note's sound at that note's own share, through a note joining and leaving and a lone note's release") {
+	for (const float gain : { 1.0f }) { // a generator ADDS what it makes to what it is handed (`Traits::generator`)
 		CAPTURE(gain);
 		RackEngine e { rack::kRackAxes, kProbes };
 		e.enableFanOut(true);
@@ -1340,13 +1340,21 @@ TEST_CASE("fan-out: a generator after a bus device adds each note's sound at tha
 		expect(runFan(e, 3.0f, { { 0, 0.5f } }), [](float) { return 0.5f; });
 		(void)runFan(e, 3.0f, { { 0, 1.0f }, { 1, 3.0f } });
 		expect(runFan(e, 3.0f, { { 0, 1.0f }, { 1, 3.0f } }), [](float) { return 4.0f; });
+		// A LONE NOTE THROUGH ITS RELEASE, its share falling to nothing: the sound falls with it, chunk by chunk, to the last.
+		float held = 1.0f;
+		(void)runFan(e, 3.0f, { { 0, held } });
+		for (const float next : { 0.5f, 0.1f, 0.01f, 1e-5f }) {
+			const float from = held;
+			expect(runFan(e, 3.0f, { { 0, next } }), [&](float t) { return from + (next - from) * t; });
+			held = next;
+		}
 	}
 }
 
 // WHAT FOLLOWS THE GENERATOR IN THE SAME RUN HEARS ITS SOUND AT THE LEVEL IT HAS AT THE TOP OF THE LANE: the note's instance is handed the shared signal as the weight would have
 // made of it (the weight over the note's own share), so a driven shaper behind the generator is not driven by the number of notes or by the note's gain.
-TEST_CASE("fan-out: the device after a generator in the run is handed the generator's sound at its natural level, and the shared signal at its weight over the note's share") {
-	for (const float gain : { 1.0f, 0.0f }) {
+TEST_CASE("fan-out: the device after a generator in the run is handed the shared signal at its weight over the collapse weight and the generator's sound at its share over it, never amplified") {
+	for (const float gain : { 1.0f }) {
 		CAPTURE(gain);
 		RackEngine e { rack::kRackAxes, kProbes };
 		e.enableFanOut(true);
@@ -1363,7 +1371,7 @@ TEST_CASE("fan-out: the device after a generator in the run is handed the genera
 		e.setField(p, 0, 1.0f);
 		const struct {
 			float first, second;
-		} sets[] = { { 1.0f, 0.0f }, { 0.5f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 3.0f } };
+		} sets[] = { { 1.0f, 0.0f }, { 0.5f, 0.0f }, { 1.0f, 1.0f }, { 1.0f, 3.0f }, { 0.2f, 0.0f }, { 0.01f, 0.0f }, { 1e-5f, 0.0f }, { 0.2f, 0.1f } };
 		for (const auto& set : sets) {
 			CAPTURE(set.first);
 			CAPTURE(set.second);
@@ -1373,10 +1381,19 @@ TEST_CASE("fan-out: the device after a generator in the run is handed the genera
 			};
 			(void)notes();
 			(void)notes(); // settled
-			// THE SIGNAL EACH NOTE WAS HANDED BY THE DEVICE AFTER THE GENERATOR: the shared signal the generator passes, times (the note's weight over its share), plus what it makes.
-			CHECK(voiceOf(e, p, 0).tail == doctest::Approx(gain * 4.0f * (set.first / sum) / set.first + 1.0f).epsilon(1e-5));
+			// THE SIGNAL EACH NOTE WAS HANDED BY THE DEVICE AFTER THE GENERATOR, NEVER LOUDER THAN THE BUS'S OWN: the shared signal the generator passes times (the note's weight over
+			// its collapse weight c = the larger of its weight and its share), plus what it makes times (its share over c). Where the shares sum to under one (a note in its release) c is the
+			// weight, so nothing is amplified and the generated sound is the note's share of it.
+			const auto handed = [&](float share) {
+				const float weight = share / sum;
+				const float c = std::max(share, weight);
+				return gain * 4.0f * (weight / c) + share / c;
+			};
+			CHECK(voiceOf(e, p, 0).tail == doctest::Approx(handed(set.first)).epsilon(1e-5));
+			CHECK(voiceOf(e, p, 0).tail <= gain * 4.0f + 1.0f + 1e-4f);
 			if (set.second > 0.0f) {
-				CHECK(voiceOf(e, p, 1).tail == doctest::Approx(gain * 4.0f * (set.second / sum) / set.second + 1.0f).epsilon(1e-5));
+				CHECK(voiceOf(e, p, 1).tail == doctest::Approx(handed(set.second)).epsilon(1e-5));
+				CHECK(voiceOf(e, p, 1).tail <= gain * 4.0f + 1.0f + 1e-4f);
 			}
 		}
 	}

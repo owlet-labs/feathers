@@ -5064,6 +5064,8 @@ void RackEngine::sizeFan() {
 	fanRestR_.assign(fanCap_, 0.0f);
 	fanRaw_.assign(v, 0.0f);
 	fanRawPrev_.assign(v, 0.0f);
+	fanKeepL_.assign(fanCap_, 0.0f);
+	fanKeepR_.assign(fanCap_, 0.0f);
 	fanRestPrev_ = 1.0f;
 	fanRestTarget_ = 1.0f;
 	fanPlanned_ = false;
@@ -5135,22 +5137,37 @@ void RackEngine::runFanDevice(Slot& slot, size_t i, const device::Descriptor& d,
 		float* yl = fanL_.data() + v * fanCap_;
 		float* yr = fanR_.data() + v * fanCap_;
 		if (scale) {
-			// THE SIGNAL THE NOTE'S GENERATOR IS HANDED is what the note's weight would have made of it: the collapse weights this run's notes by their raw shares
-			// (`closeFanRun`), so the shared part is scaled by (the weight it would have had) over (the raw share), sample by sample. What the generator adds then
-			// reaches the sum at the note's own share, and the shared part at the weight it always had. Whatever follows in the run sees the generated sound at its natural level.
+			// A GENERATOR ADDS WHAT IT MAKES to the signal it is handed (`Traits::generator`), so it is run on silence and what it made is joined to the shared signal here, each at
+			// its own measure. The run's notes are collapsed at c, the larger of the note's weight (its share of the sum) and its own share, ramped chunk to chunk (`closeFanRun`):
+			// the shared signal is carried at (weight / c), the sound at (share / c), so after the collapse they reach the sum at the weight and the share. Neither is ever
+			// above one: where the shares sum to over one it is the share that is the collapse weight and the shared signal is scaled down, where they sum to under one (a note in its
+			// release) the weight is, the shared signal passes as it is and the sound is the share of it, never the shared signal amplified by one over a vanishing share.
+			// Whatever follows in the run is handed the signal as it is here.
+			const auto n = static_cast<size_t>(frames);
+			std::copy_n(yl, n, fanKeepL_.data());
+			std::copy_n(yr, n, fanKeepR_.data());
+			std::fill_n(yl, n, 0.0f);
+			std::fill_n(yr, n, 0.0f);
+			runVoiceInstance(slot, i, d, v, yl, yr, frames, fanNote_[v]);
 			const float inv = 1.0f / static_cast<float>(frames);
 			const float w0 = fanPrev_[v];
 			const float w1 = fanTarget_[v];
 			const float e0 = fanRawPrev_[v];
 			const float e1 = fanRaw_[v];
-			const float limit = e1 > 0.0f ? w1 / e1 : e0 > 0.0f ? w0 / e0 : 1.0f; // where a share is gone (0 over 0): the ratio the note had at the nearer end
+			const float c0 = std::max(w0, e0);
+			const float c1 = std::max(w1, e1);
+			// WHERE THE COLLAPSE WEIGHT IS NOTHING (0 over 0) the ratios are the ones the note had at the nearer end, or none.
+			const float aEnd = c0 > 1e-9f ? w0 / c0 : c1 > 1e-9f ? w1 / c1 : 0.0f;
+			const float rEnd = c0 > 1e-9f ? e0 / c0 : c1 > 1e-9f ? e1 / c1 : 0.0f;
 			for (int j = 0; j < frames; ++j) {
 				const float t = static_cast<float>(j + 1) * inv;
-				const float raw = e0 + (e1 - e0) * t;
-				const float a = raw > 1e-9f ? (w0 + (w1 - w0) * t) / raw : limit;
-				yl[j] *= a;
-				yr[j] *= a;
+				const float c = c0 + (c1 - c0) * t;
+				const float a = c > 1e-9f ? (w0 + (w1 - w0) * t) / c : aEnd;
+				const float r = c > 1e-9f ? (e0 + (e1 - e0) * t) / c : rEnd;
+				yl[j] = a * fanKeepL_[static_cast<size_t>(j)] + r * yl[j];
+				yr[j] = a * fanKeepR_[static_cast<size_t>(j)] + r * yr[j];
 			}
+			continue;
 		}
 		runVoiceInstance(slot, i, d, v, yl, yr, frames, fanNote_[v]);
 	}
@@ -5196,8 +5213,9 @@ void RackEngine::closeFanRun(float* left, float* right, int frames) noexcept {
 	};
 	for (size_t k = 0; k < fanActiveCount_; ++k) {
 		const size_t v = fanActive_[k];
-		// A RUN THAT HOLDS A GENERATOR weights its notes by their raw shares (`runFanDevice` scaled the signal to them); any other by each note's share of the sum.
-		mix(fanL_.data() + v * fanCap_, fanR_.data() + v * fanCap_, fanScaled_ ? fanRawPrev_[v] : fanPrev_[v], fanScaled_ ? fanRaw_[v] : fanTarget_[v]);
+		// A RUN THAT HOLDS A GENERATOR collapses its notes at the larger of weight and share (`runFanDevice` carried the signal and the sound at their ratios to it); any other at each note's share of the sum.
+		mix(fanL_.data() + v * fanCap_, fanR_.data() + v * fanCap_, fanScaled_ ? std::max(fanRawPrev_[v], fanPrev_[v]) : fanPrev_[v],
+		    fanScaled_ ? std::max(fanRaw_[v], fanTarget_[v]) : fanTarget_[v]);
 	}
 	if (fanRestTarget_ > 0.0f || fanRestPrev_ > 0.0f) {
 		mix(fanRestL_.data(), fanRestR_.data(), fanRestPrev_, fanRestTarget_);

@@ -219,6 +219,23 @@ public:
 	/// were restored.
 	uint32_t restoreUnder(std::span<const DeviceInstanceId> prefix);
 
+	/// What `putBack` did with one record.
+	struct PutBack {
+		enum class Kind : uint8_t {
+			Same,     ///< Back at its own index.
+			Moved,    ///< Its own index was taken or past the capacity: on another Empty slot. The host's lane on the old id now drives something else, or nothing, so the caller SAYS this.
+			Existing, ///< The control already has a slot. Nothing changed.
+			None,     ///< No Empty slot anywhere. Nothing changed; the caller says this too.
+		};
+		Kind kind = Kind::None;
+		SlotIndex slot = kNoSlot;
+	};
+	/// **A RECORD TAKEN OUT OF THE POOL, PUT BACK** — what a device set aside and brought back carries, and what
+	/// survives a save where a `freeUnder` note does not. Its own index when that slot is Empty (a note on it is
+	/// spent); otherwise an Empty slot as `touch` takes one, never another control's. State, recency (clamped to
+	/// the clock) and label come with it. An Empty record changes nothing (`None`).
+	PutBack putBack(const SlotRecord& record);
+
 	/// Names a target at its new path. The label is path-qualified ("Rack 2 · Delay · Mix"), so a move
 	/// changes it, and only the caller knows the names of the devices along the path.
 	using LabelFor = std::function<std::string(const Target&)>;

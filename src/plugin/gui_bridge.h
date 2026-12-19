@@ -1583,6 +1583,8 @@ public:
 		loadReport_.note(rack::LoadReport::Kind::BodyRefused, where, name, why);
 	}
 	rack::LoadReport takeLoadReport();
+	/// What is latched, read and not taken (a case's view of what the next frame would say).
+	[[nodiscard]] const rack::LoadReport& loadReportForTest() const noexcept { return loadReport_; }
 	/// **WHAT THE LAST LOAD NOTED INSIDE THE FM RACK'S LANES, TAKEN ONCE**: a device a lane's patch holds that this build lacks is noted in the lane's own bridge, which no surface reads; the FM rack hands those notes up, one per lane, each led by
 	/// its lane's letter ("Lane B: Loaded with changes: ..."). Empty when the root holds no FM rack or nothing was noted. MESSAGE THREAD, as `takeLoadReport`.
 	[[nodiscard]] std::vector<std::string> takeLaneLoadNotes();

@@ -2353,6 +2353,9 @@ private:
 			nullptr, // root_stash_tag
 			nullptr, // set_root_control
 			nullptr, // engine_count_of
+			nullptr, // load_report: the rack's cases read its bridge's report directly
+			nullptr, // device_route_amount
+			nullptr, // slot_target: the rack's cases read its pool directly
 		};
 		if (id != nullptr && std::strcmp(id, CLAP_EXT_FEATHERS_RACK_TEST) == 0) {
 			return &kTest;

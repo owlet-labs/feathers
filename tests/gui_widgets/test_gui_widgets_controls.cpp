@@ -127,7 +127,7 @@ TEST_CASE("QH: the Engine rail's engine dropdown sets OscType, and the header no
 	rail.setBounds(0.0f, 0.0f, EngineRail::kWidth, 700.0f);
 	bridge.refresh();
 
-	// IT IS THE RAIL'S FIRST CONTROL, over OscType, and its press opens the descriptor's list: all eight engines are on the
+	// IT IS THE RAIL'S FIRST CONTROL, over OscType, and its press opens the descriptor's list: all nine engines are on the
 	// face of the menu before one is applied.
 	ValueBox* box = rail.engineBoxForTest();
 	REQUIRE(box != nullptr);
@@ -453,19 +453,36 @@ TEST_CASE("Engine rail: the engine menu offers Resonate and choosing it sets Osc
 	rail.setBounds(0.0f, 0.0f, EngineRail::kWidth, 700.0f);
 	bridge.refresh();
 
-	// The fourth engine is a real choice now, the menu's last entry, and it is written as one edit.
-	REQUIRE(feathers::kOscTypeNames.size() == 8);
-	CHECK(std::string(feathers::kOscTypeNames[4]) == "Basic Shapes");
-	CHECK(std::string(feathers::kOscTypeNames[5]) == "Additive");
-	CHECK(std::string(feathers::kOscTypeNames[6]) == "Pluck");
-	CHECK(std::string(feathers::kOscTypeNames[7]) == "FM");
-	// The φ engines wear the prefix on the selector; Basic Shapes, Additive, Pluck and FM do not.
+	// THE MENU'S OWN ROWS, read from the menu the engine box opens — not from the names table, which a
+	// row count could only restate. Written out here, in the order a hand sees them, Sampler last.
+	static constexpr std::array<const char*, 9> kMenu { "Morph", "Stair", "Forge", "Resonate", "Basic Shapes",
+	                                                    "Additive", "Pluck", "FM", "Sampler" };
+	ValueBox* box = rail.engineBoxForTest();
+	REQUIRE(box != nullptr);
+	REQUIRE(box->choiceMenuAvailable());
+	REQUIRE(box->entryCount() == kMenu.size());
+	const auto current = static_cast<size_t>(std::lround(bridge.value(static_cast<clap_id>(ParamId::OscType))));
+	for (size_t i = 0; i < kMenu.size(); ++i) {
+		CAPTURE(i);
+		CHECK(box->choiceLabelAt(i) == ui::markedChoiceLabel(kMenu[i], i == current));
+	}
+	CHECK(box->choiceLabelAt(kMenu.size()) == ui::markedChoiceLabel("", false)); // no tenth row
+	// The φ engines wear the prefix on the selector; Basic Shapes, Additive, Pluck, FM and Sampler do not.
 	CHECK(EngineRail::engineDisplayName(2) == "PhiForge");
 	CHECK(EngineRail::engineDisplayName(4) == "Basic Shapes");
 	CHECK(EngineRail::engineDisplayName(5) == "Additive");
 	CHECK(EngineRail::engineDisplayName(6) == "Pluck");
 	CHECK(EngineRail::engineDisplayName(7) == "FM");
-	CHECK(std::string(feathers::kOscTypeNames[3]) == "Resonate");
+	CHECK(EngineRail::engineDisplayName(8) == "Sampler");
+	// THE SAMPLER ROW IS A PICK LIKE ANY OTHER: through the menu's own selection, one bracketed edit to index 8.
+	box->choiceMenu().onSelection().callback(8);
+	{
+		const std::vector<UiParamEvent> picked = drain(bridge);
+		REQUIRE(picked.size() == 3);
+		CHECK(picked[1].kind == UiParamEvent::Kind::Value);
+		CHECK(picked[1].id == static_cast<clap_id>(ParamId::OscType));
+		CHECK(picked[1].value == 8.0);
+	}
 	rail.selectEngine(3);
 	const std::vector<UiParamEvent> posted = drain(bridge);
 	REQUIRE(posted.size() == 3);

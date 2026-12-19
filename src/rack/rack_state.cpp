@@ -1072,6 +1072,9 @@ std::string loadReportLine(const LoadReport& report, const std::string& routePhr
 			       + (n > 1 ? ", +" + std::to_string(n - 1) + " more" : std::string {});
 		case Kind::SlotsDropped:
 			return "the host slot map could not be read (" + f.why + "); the host's lanes may drive other controls";
+		case Kind::SlotMoved:
+			return "the host slot for " + f.where + " " + f.why + "; the host's lane on the old slot drives another control"
+			       + (n > 1 ? " (+" + std::to_string(n - 1) + " more)" : std::string {});
 		case Kind::DeviceUnknown: return "'" + f.what + "' is not a device this build has (kept in its place)";
 		case Kind::BodyRefused: return f.where + " would not take its contents" + (f.why.empty() ? "" : " (" + f.why + ")");
 		case Kind::NewerSchema: return f.where + " was saved by a newer build" + (f.why.empty() ? "" : " (" + f.why + ")");
@@ -1091,6 +1094,7 @@ std::string loadReportLine(const LoadReport& report, const std::string& routePhr
 		switch (k) {
 		case Kind::RouteDropped: return c + (n == 1 ? " route dropped" : " routes dropped");
 		case Kind::SlotsDropped: return "the host slot map dropped";
+		case Kind::SlotMoved: return c + (n == 1 ? " host slot moved" : " host slots moved");
 		case Kind::DeviceUnknown: return c + (n == 1 ? " unknown device" : " unknown devices");
 		case Kind::BodyRefused: return c + (n == 1 ? " device's contents refused" : " devices' contents refused");
 		case Kind::NewerSchema: return c + (n == 1 ? " device from a newer build" : " devices from a newer build");
@@ -1128,7 +1132,7 @@ std::string loadReportLine(const LoadReport& report, const std::string& routePhr
 
 std::string loadReportDetail(const LoadReport& report) {
 	static constexpr std::array<const char*, LoadReport::kKinds> kNames = {
-		"not-loaded", "route-dropped", "slots-dropped", "device-unknown", "body-refused", "newer-schema",
+		"not-loaded", "route-dropped", "slots-dropped", "slot-moved", "device-unknown", "body-refused", "newer-schema",
 		"key-unknown", "key-retired", "label-unknown", "value-coerced", "key-missing",
 	};
 	std::string out;

@@ -49,6 +49,13 @@ inline constexpr double kGainMin = 0.0;
 inline constexpr double kGainMax = 2.0;
 inline constexpr double kGainDefault = 0.5;
 
+/// **THE LIFE JOURNAL'S EVENTS** (`feathers_probe_journal`, an export of the module: `serial << 8 | event`), in the order they happened, process-wide.
+inline constexpr uint32_t kJournalStopProcessing = 1;
+inline constexpr uint32_t kJournalDeactivate = 2;
+inline constexpr uint32_t kJournalDestroy = 3;
+inline constexpr uint32_t kJournalEditorCreate = 4;
+inline constexpr uint32_t kJournalEditorDestroy = 5;
+
 
 // THE SECOND PARAMETER: a stepped "Mode", 0..3, default 0, that changes no sound (its state is what a test reads).
 inline constexpr clap_id kModeParamId = 8;

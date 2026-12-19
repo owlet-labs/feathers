@@ -3134,3 +3134,99 @@ TEST_CASE("fm card: the picture follows a warp's Variation: Fold bias, Clip knee
 	}
 	CHECK(wave(sync, a, 0.0) != wave(sync, a, 1.0));
 }
+
+#include "fx/plugin/plugin_body.h"
+#include "fx/plugin/plugin_types.h"
+#include "hosting/hosting_prefs.h"
+#include "hosting/plugin_directory.h"
+#include "plugin/ui/plugin_offer.h"
+
+#include <fstream>
+#include <unistd.h>
+
+namespace {
+/// A SCANNER THAT READS NO FILE: `fx.clap` holds an audio effect, `inst.clap` an instrument.
+class EffectAndInstrumentScanner final : public feathers::hosting::FileScanner {
+public:
+	bool scan(const std::string& path, std::vector<feathers::hosting::PluginInfo>* out, std::string*) override {
+		feathers::hosting::PluginInfo p;
+		const bool instrument = path.find("inst.clap") != std::string::npos;
+		p.id = instrument ? "test.fm.instrument" : "test.fm.effect";
+		p.name = instrument ? "Fm Instrument" : "Fm Effect";
+		p.vendor = "Maker";
+		p.features = { instrument ? "instrument" : "audio-effect" };
+		p.path = path;
+		out->push_back(std::move(p));
+		return true;
+	}
+};
+} // namespace
+
+TEST_CASE("fm stage: an FM lane's add menu offers a scanned effect plugin under Third Party and not a scanned instrument, and the pick adds a plugin device to that lane whose body names the effect") {
+	feathers::hosting::setHostingEnabled(true);
+	namespace sfs = std::filesystem;
+	const sfs::path root = sfs::temp_directory_path() / ("feathers-fm-lane-offer-" + std::to_string(::getpid()));
+	sfs::create_directories(root / "search");
+	std::ofstream(root / "search" / "fx.clap") << "not a plugin";
+	std::ofstream(root / "search" / "inst.clap") << "not a plugin";
+	feathers::hosting::DirectoryPaths paths;
+	paths.searchPaths = { root / "search" };
+	paths.cacheFile = root / "cache" / "scan.cache";
+	paths.sentinelFile = root / "cache" / "scan.sentinel";
+	paths.blocklistFile = root / "config" / "blocklist.txt";
+	feathers::hosting::PluginDirectory directory(paths, std::make_unique<EffectAndInstrumentScanner>());
+	directory.load();
+	directory.scan();
+	feathers::hosting::setPluginDirectoryForTest(&directory);
+	{
+		REQUIRE(directory.offered(true).size() == 2); // not vacuous: a site with notes would be offered both
+		FmFixture f;
+		feathers::hosting::setHostingEnabled(true);
+		f.stage.selectSlotForTest(0);
+		f.stage.update();
+		ChainColumn* column = f.stage.columnForTest(0);
+		REQUIRE(column != nullptr);
+		const size_t before = f.head.lane(0)->chainLength();
+		const visage::PopupMenu menu = column->addMenuForTest();
+		const auto offered = column->addable();
+		// THE "Third Party" SECTION holds one row: the effect, by name; the instrument is not drawn.
+		const auto section = std::find_if(menu.options().begin(), menu.options().end(),
+		                                  [](const visage::PopupMenu& o) { return o.name().toUtf8() == "Third Party"; });
+		REQUIRE(section != menu.options().end());
+		std::vector<std::string> rows;
+		const std::function<void(const visage::PopupMenu&)> walk = [&](const visage::PopupMenu& m) {
+			for (const visage::PopupMenu& o : m.options()) {
+				if (o.options().empty() && !o.isBreak()) {
+					rows.push_back(o.name().toUtf8());
+				}
+				walk(o);
+			}
+		};
+		walk(*section);
+		CHECK(std::count_if(rows.begin(), rows.end(), [](const std::string& r) { return r.find("Fm Effect") != std::string::npos; }) == 1);
+		CHECK(std::none_of(rows.begin(), rows.end(), [](const std::string& r) { return r.find("Fm Instrument") != std::string::npos; }));
+		// THE PICK: the first plugin row, which is the effect.
+		const feathers::ui::PluginOffer offer = feathers::ui::currentPluginOffer(false);
+		REQUIRE(offer.plugins.size() == 1);
+		menu.onSelection().callback(static_cast<int>(feathers::ui::pluginRowBase(offered.size())));
+		f.head.lane(0)->drain();
+		REQUIRE(f.head.lane(0)->chainLength() == before + 1);
+		feathers::DeviceInstanceId made = kNoInstance;
+		for (size_t i = 0; i < f.head.lane(0)->chainLength(); ++i) {
+			const feathers::DeviceInstanceId id = f.head.lane(0)->deviceAtPosition(i);
+			const feathers::device::Descriptor* d = f.head.lane(0)->descriptorOf(id);
+			if (d != nullptr && feathers::device::sameTag(d->traits.tag, feathers::fx::plugin::kTraits.tag)) {
+				made = id;
+			}
+		}
+		REQUIRE(made != kNoInstance);
+		const std::span<const uint8_t> bytes = f.head.lane(0)->containerBodyOf(made);
+		feathers::fx::plugin::Body body;
+		REQUIRE(feathers::fx::plugin::parseBody(bytes.data(), bytes.size(), &body));
+		CHECK(body.id == "test.fm.effect");
+	}
+	feathers::hosting::setPluginDirectoryForTest(nullptr);
+	feathers::hosting::setHostingEnabled(false);
+	std::error_code ec;
+	sfs::remove_all(root, ec);
+}

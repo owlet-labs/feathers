@@ -2764,7 +2764,7 @@ private:
 	/// The slot target for the lane device at `position`'s control called `control` (by NAME, `set_control`'s
 	/// rule), or nullopt.
 	std::optional<hostslots::Target> laneTargetForTest(uint32_t position, const char* control) const {
-		const DeviceInstanceId device = bridge_.fxDeviceAt(position);
+		const DeviceInstanceId device = deviceAtForTest(position);
 		const device::Descriptor* desc = bridge_.descriptorOf(device);
 		if (desc == nullptr || control == nullptr) {
 			return std::nullopt;
@@ -2879,6 +2879,9 @@ private:
 
 	/// A TEST POSITION'S DEVICE: the lane's, or — with `CLAP_FEATHERS_TEST_STRIP` set — the modulator strip's.
 	DeviceInstanceId deviceAtForTest(uint32_t position) const {
+		if ((position & CLAP_FEATHERS_TEST_ROOT) != 0) {
+			return bridge_.rootDevice();
+		}
 		return (position & CLAP_FEATHERS_TEST_STRIP) != 0 ? bridge_.rackDeviceAt(position & ~CLAP_FEATHERS_TEST_STRIP)
 		                                                  : bridge_.fxDeviceAt(position);
 	}
@@ -3217,6 +3220,58 @@ private:
 		return n;
 	}
 
+	static uint32_t testChainLoadReport(const clap_plugin* plugin, uint32_t kind, char* whyOut, uint32_t capacity) noexcept {
+		if (plugin == nullptr || plugin->plugin_data == nullptr || kind >= rack::LoadReport::kKinds) {
+			return 0;
+		}
+		const rack::LoadReport& report = fromClap(plugin)->bridge_.loadReportForTest();
+		if (whyOut != nullptr && capacity > 0) {
+			const std::string& why = report.first[kind].why;
+			const size_t n = std::min<size_t>(why.size(), capacity - 1);
+			std::memcpy(whyOut, why.data(), n);
+			whyOut[n] = '\0';
+		}
+		return report.count[kind];
+	}
+
+	static bool testChainDeviceRouteAmount(const clap_plugin* plugin, uint32_t stripSlot, uint32_t output, uint32_t position,
+	                                       const char* control, double* amount) noexcept {
+		if (plugin == nullptr || plugin->plugin_data == nullptr || control == nullptr || amount == nullptr || stripSlot >= kMaxRackSlots) {
+			return false;
+		}
+		FeathersPlugin* self = fromClap(plugin);
+		DeviceInstanceId target = kNoInstance;
+		size_t index = 0;
+		const device::Descriptor* desc = nullptr;
+		const DeviceInstanceId source = self->bridge_.rackDeviceAt(stripSlot);
+		if (source == kNoInstance || !self->laneControlForTest(position, control, &target, &index, &desc)) {
+			return false;
+		}
+		*amount = self->bridge_.routeAmount(backplane::Source::output(source, output), backplane::Destination::control(target, index));
+		return true;
+	}
+
+	static uint32_t testChainSlotTarget(const clap_plugin* plugin, uint32_t slot, uint32_t* path, uint32_t pathCapacity, char* keyOut,
+	                                    uint32_t keyCapacity) noexcept {
+		if (plugin == nullptr || plugin->plugin_data == nullptr) {
+			return 0;
+		}
+		const hostslots::SlotPool& pool = fromClap(plugin)->bridge_.slotPool();
+		if (slot >= pool.capacity() || pool.state(slot) == hostslots::SlotState::Empty) {
+			return 0;
+		}
+		const hostslots::Target& t = pool.target(slot);
+		for (size_t i = 0; i < t.path.size() && i < pathCapacity && path != nullptr; ++i) {
+			path[i] = t.path[i];
+		}
+		if (keyOut != nullptr && keyCapacity > 0) {
+			const size_t n = std::min<size_t>(t.key.size(), keyCapacity - 1);
+			std::memcpy(keyOut, t.key.data(), n);
+			keyOut[n] = '\0';
+		}
+		return static_cast<uint32_t>(t.path.size());
+	}
+
 	static bool testChainProvision(const clap_plugin* plugin) noexcept {
 		if (plugin == nullptr || plugin->plugin_data == nullptr) {
 			return false;
@@ -3537,6 +3592,9 @@ private:
 			&FeathersPlugin::testChainRootStashTag,
 			&FeathersPlugin::testChainSetRootControl,
 			&FeathersPlugin::testChainEngineCountOf,
+			&FeathersPlugin::testChainLoadReport,
+			&FeathersPlugin::testChainDeviceRouteAmount,
+			&FeathersPlugin::testChainSlotTarget,
 		};
 		if (id != nullptr && std::strcmp(id, CLAP_EXT_FEATHERS_TEST_CHAIN) == 0) {
 			return &kTestChain;

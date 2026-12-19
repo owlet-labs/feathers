@@ -1263,6 +1263,17 @@ void RackBridge::controlUsesOf(DeviceInstanceId device, size_t first, size_t cou
 	if (slots_ != nullptr) {
 		slots_->usesOf(device, first, count, out);
 	}
+	else if (nested_ != nullptr) {
+		// A NESTED RACK'S SLOTS ARE THE OUTERMOST PLUGIN'S, named by path up its link (`hostSlotOf`, which `controlUseOf` asks): the run is asked the same way, a control at a time,
+		// or a lane's pinned or automated control reads as nothing standing on it (taken by another parameter, and a pin on a resting one never takes it).
+		for (size_t c = first; c < first + count; ++c) {
+			switch (nested_->statusOf(device, c).state) {
+			case device::HostSlotStatus::State::Pinned: out[c - first] |= device::kControlHostPinned; break;
+			case device::HostSlotStatus::State::Anchored: out[c - first] |= device::kControlHostAutomated; break;
+			default: break;
+			}
+		}
+	}
 }
 
 size_t& RackBridge::beatCountForTest_() noexcept {

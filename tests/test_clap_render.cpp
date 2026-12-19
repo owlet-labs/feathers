@@ -14057,3 +14057,132 @@ TEST_CASE("the Sampler engine: with the editor open, switches between FM and Sam
 	XCloseDisplay(display);
 }
 #endif // __linux__
+
+// A HOST PIN ALONE TAKES A HOSTED PLUGIN'S RESTING BINDING IN AN FM LANE (`Plugin::takeRouted`: a route or a host pin made on a resting control takes it).
+// The host's write to the pinned slot then drives the guest's parameter. Reported by the Sampler arc as not so in an FM lane, before any engine switch.
+namespace {
+
+/// THE GUEST'S GAIN as the plugin holds it, and the value a host slot written to `normal` of the gain's range should give it.
+double hostedGain(void* guest) { return feathers::fx::plugin::paramValueOf(guest, feathers::test::probe::kGainParamId); }
+double gainAtNormal(double normal) {
+	return feathers::test::probe::kGainMin + normal * (feathers::test::probe::kGainMax - feathers::test::probe::kGainMin);
+}
+
+} // namespace
+
+TEST_CASE("a host pin on a hosted plugin's resting bank control takes it in an FM Rack lane: the host's write drives the plugin's parameter") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	namespace pl = feathers::fx::plugin;
+	namespace probe = feathers::test::probe;
+	pl::setEnvOverrideAllowed(true);
+	::setenv(pl::kPathVariable, FEATHERS_CLAP_PROBE_PATH, 1);
+	// THE FM LANE ONLY: the Synth's own lane is handed no `controlUse` by its host (a pin or a route there takes its control by the hand's `acquire`, in the card), so a
+	// pin alone is not a take there, by that design; the FM Rack's lanes are RackBridges, which answer, and a lane's slots are the outermost plugin's, by path.
+	for (const bool fmLane : { true }) {
+		CAPTURE(fmLane);
+		HostedPlugin host(&BitwigOrderHost::host());
+		const clap_plugin* p = host.plugin();
+		const auto* params = static_cast<const clap_plugin_params*>(p->get_extension(p, CLAP_EXT_PARAMS));
+		REQUIRE(params != nullptr);
+		const auto* timer = static_cast<const clap_plugin_timer_support*>(p->get_extension(p, CLAP_EXT_TIMER_SUPPORT));
+		REQUIRE(timer != nullptr);
+		// THE EDITOR, SHOWN: its own beat is the plugin's main-thread tick, where its devices are visited.
+		const auto* gui = static_cast<const clap_plugin_gui*>(p->get_extension(p, CLAP_EXT_GUI));
+		REQUIRE(gui != nullptr);
+		REQUIRE(gui->create(p, CLAP_WINDOW_API_X11, false));
+		Display* display = XOpenDisplay(nullptr);
+		REQUIRE(display != nullptr);
+		uint32_t openW = 0, openH = 0;
+		REQUIRE(gui->get_size(p, &openW, &openH));
+		::Window parent = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, openW, openH, 0, 0, 0);
+		XMapWindow(display, parent);
+		XSync(display, False);
+		clap_window window {};
+		window.api = CLAP_WINDOW_API_X11;
+		window.x11 = parent;
+		REQUIRE(gui->set_parent(p, &window));
+		REQUIRE(gui->show(p));
+		feathers::hosting::setHostingEnabled(true); // after the editor: creating it reads the setting
+		feathers::DeviceInstanceId guestId = feathers::kNoInstance;
+		uint32_t laneSlot = UINT32_MAX;
+		if (fmLane) {
+			REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+			guestId = fmLaneBridge(host, 0)->addDevice(pl::kTraits.tag);
+			REQUIRE(guestId != feathers::kNoInstance);
+		}
+		else {
+			laneSlot = chainExt(p)->add_device(p, pl::kTraits.tag);
+			REQUIRE(laneSlot != UINT32_MAX);
+			guestId = static_cast<feathers::DeviceInstanceId>(chainExt(p)->device_id(p, laneSlot));
+		}
+		p->stop_processing(p);
+		p->deactivate(p);
+		REQUIRE(p->activate(p, kSampleRate, 1, kMaxFrames));
+		REQUIRE(p->start_processing(p));
+		EventList none;
+		const auto beat = [&](int n, const EventList& events = EventList {}) {
+			for (int i = 0; i < n; ++i) {
+				(void)host.run(kSamplerBlock, i == 0 ? events : none);
+				mainThreadVisit(p);
+				(void)chainExt(p)->provision(p);
+				timer->on_timer(p, 7);
+			}
+		};
+		beat(4);
+		// THE GUEST, as the lane runs it: in the FM lane by the lane's engine, in the Synth's lane by its slot.
+		void* guest = nullptr;
+		if (fmLane) {
+			const std::vector<void*> guests = laneGuests(host);
+			REQUIRE_FALSE(guests.empty());
+			guest = guests.front();
+		}
+		else {
+			guest = const_cast<void*>(chainExt(p)->device_storage(p, laneSlot));
+		}
+		REQUIRE(guest != nullptr);
+		const auto st = pl::statusForTest(guest);
+		REQUIRE_MESSAGE(st.active, st.error);
+		// ITS BANK CONTROL FOR THE GAIN rests: it drives nothing, and the plugin's own gain is where the plugin left it.
+		pl::Binding b;
+		bool restingGain = false;
+		for (size_t k = 0; pl::bindingOf(guest, k, &b); ++k) {
+			if (b.id == probe::kGainParamId) {
+				restingGain = b.resting;
+			}
+		}
+		REQUIRE(restingGain);
+		const double before = hostedGain(guest);
+		// THE HOST PIN: the lane's own road exposes the gain's control to the host (a resting control is the card's row for it, the first of the bank), then the host writes the slot.
+		uint32_t slot = UINT32_MAX;
+		if (fmLane) {
+			REQUIRE(fmLaneBridge(host, 0)->exposeToHost(guestId, pl::kFirstBank, nullptr));
+			beat(2);
+			const feathers::device::HostSlotStatus pinned = fmLaneBridge(host, 0)->hostSlotOf(guestId, pl::kFirstBank);
+			REQUIRE(pinned.state == feathers::device::HostSlotStatus::State::Pinned);
+			slot = pinned.slot;
+		}
+		else {
+			slot = chainExt(p)->pin_slot(p, laneSlot, pl::kDescriptor.params[pl::kFirstBank].name);
+			REQUIRE(slot != UINT32_MAX);
+			beat(2);
+		}
+		{
+			EventList write;
+			write.pushParam(0, feathers::hostslots::kFirstSlotId + slot, 0.7);
+			beat(4, write);
+		}
+		// THE PIN TOOK THE RESTING CONTROL, AND THE HOST'S VALUE DRIVES THE PARAMETER.
+		restingGain = true;
+		for (size_t k = 0; pl::bindingOf(guest, k, &b); ++k) {
+			if (b.id == probe::kGainParamId) {
+				restingGain = b.resting;
+			}
+		}
+		CHECK_FALSE(restingGain);
+		CHECK(hostedGain(guest) == doctest::Approx(gainAtNormal(0.7)).epsilon(1e-5));
+		CHECK(hostedGain(guest) != doctest::Approx(before));
+	}
+}

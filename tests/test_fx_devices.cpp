@@ -3155,6 +3155,8 @@ std::vector<std::string> honestyExpected() {
 	// a gate the code could drop. Asserted by value in test_sampler ("a one-shot outlives a short note, plays to its end by value, then frees its voice
 	// to exact silence", "a one-shot with Loop on loops while its key is held, then plays on from the loop to End").
 	expected.push_back("Sampler :: Sampler Mode");
+	// AND THE SAMPLER ENGINE'S, the same device in the synth's root chain, for the same reason.
+	expected.push_back("Sampler Engine :: Sampler Mode");
 	// **COMP'S STEREO MODE, OWLTT'S STEREO MODE (backlog LQ) AND OWLTT'S FOUR WIDTHS (backlog LR) WERE LISTED HERE,
 	// FOR ONE REASON: THE PROBE WAS MONO**, so M/S encoded to Side = 0 and read exactly what L/R does, and a width had
 	// no Side to scale. The probe is stereo now (see `probeRight`) and all six are heard — measured by deleting their

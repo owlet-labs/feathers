@@ -189,9 +189,11 @@ inline constexpr size_t kEngineParamCount = static_cast<size_t>(Param::Poly);
 inline constexpr const char* kEngineTags[] = { "generator", "sampler", "sample", "engine" };
 inline constexpr device::Traits kEngineTraits {
 	.tag = "smpeng",
-	.name = "Sampler",
-	.hasCard = true,
-	.hasExpanded = true,
+	// ITS OWN NAME, NOT THE LANE DEVICE'S: a name is what every sweep and the browser's taxonomy tell devices apart by.
+	.name = "Sampler Engine",
+	// NO CARD AND NO WINDOW OF ITS OWN: it sits in no lane; the engine's stage shows it (`SamplerStage`), as FM's shows the FM Rack.
+	.hasCard = false,
+	.hasExpanded = false,
 	.perVoiceControl = -1,
 	.enableControl = static_cast<int>(Param::Enabled),
 	.tags = kEngineTags,

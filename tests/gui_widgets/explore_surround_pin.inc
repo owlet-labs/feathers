@@ -169,3 +169,7 @@
 "FM s0 866x534 knob 'Theta' = travel live11 [626 471 74 63]",
 "FM s2 374x539 knob 'Radius' = travel live11 [214 249.5 74 63]",
 "FM s2 374x539 knob 'Theta' = travel live11 [214 316.5 74 63]",
+"Sampler s0 866x534 knob 'Radius' = travel live11 [626 404 74 63]",
+"Sampler s0 866x534 knob 'Theta' = travel live11 [626 471 74 63]",
+"Sampler s2 374x539 knob 'Radius' = travel live11 [214 249.5 74 63]",
+"Sampler s2 374x539 knob 'Theta' = travel live11 [214 316.5 74 63]",

@@ -263,6 +263,8 @@ TEST_CASE("every registered device files under the category it was assigned") {
 		{ "FM", device::Category::Oscillators },
 		// ONE AUDIO FILE PLAYED PER VOICE AT THE NOTE'S PITCH: a sound-maker, the Oscillator's neighbour.
 		{ "Sampler", device::Category::Oscillators },
+		// THE SAMPLER AS THE SYNTH'S ENGINE: the root chain's source the Engine menu seats, the FM Rack's sibling.
+		{ "Sampler Engine", device::Category::Oscillators },
 		// ONE FM SLOT'S SOUND-MAKER READING A BUILT-IN TABLE: the Oscillator's sibling.
 	};
 	size_t matched = 0;
@@ -333,7 +335,7 @@ TEST_CASE("groupByCategory files every offered device exactly once, headings in 
 	CHECK(namesOf(device::Category::Modulators)
 	      == std::vector<std::string> { "DAHDSR", "Follower", "LFO", "Macro 1", "Macros", "Macros 8", "Math", "MSEG", "Note Expressions", "Random Trigger", "Sample & Hold", "Step Seq", "Stereo Tool", "Tracker", "Twin Field" });
 	CHECK(namesOf(device::Category::Notes) == std::vector<std::string> { "Arp", "Pattern" });
-	CHECK(namesOf(device::Category::Oscillators) == std::vector<std::string> { "Drum", "FM", "Harm", "Oscillator", "Sampler" });
+	CHECK(namesOf(device::Category::Oscillators) == std::vector<std::string> { "Drum", "FM", "Harm", "Oscillator", "Sampler", "Sampler Engine" });
 	CHECK(namesOf(device::Category::Utility) == std::vector<std::string> { "Bus Utility", "Noise", "Sidechain Inject" });
 	CHECK(namesOf(device::Category::FilterEq) == std::vector<std::string> { "Drawn", "EQ", "Filter", "Resonate", "Spectral", "Waypoint" });
 }

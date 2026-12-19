@@ -460,8 +460,9 @@ TEST_CASE("backlog LJ: on every engine each slot holds at most one drawn control
 			CHECK(claims[s] <= 1);
 		}
 		// Not vacuous: every engine but Stair draws something on its flanks.
-		// (FM has no Explore surround at all: its stage is FmStage.)
-		CHECK((drawn > 0) == (static_cast<OscType>(e) != OscType::Stair && static_cast<OscType>(e) != OscType::Fm));
+		// (FM has no Explore surround at all: its stage is FmStage; nor has the Sampler engine: its stage is SamplerStage.)
+		CHECK((drawn > 0)
+		      == (static_cast<OscType>(e) != OscType::Stair && static_cast<OscType>(e) != OscType::Fm && static_cast<OscType>(e) != OscType::Sampler));
 	}
 }
 TEST_CASE("every OWLTT handle ring is inside the graph and grabs its own control") {

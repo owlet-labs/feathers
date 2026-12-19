@@ -80,6 +80,12 @@ struct Region {
 	double loopEnd = 0.0;
 };
 
+/// **ONE CHANNEL AT ONE FRACTIONAL FRAME** (level-0 frames), band-limited for a read that moves `step` file frames per
+/// output sample: the level and the band `ReadHead::render` takes for that step, and the same kernel. 0 outside the file
+/// and for a channel the file does not have (a mono file reads its one channel for both). AUDIO THREAD: allocates nothing.
+/// The bank must have been warmed (`warmSincBank`).
+[[nodiscard]] float readPoint(const SampleBuffers& data, int channel, double frame, double step) noexcept;
+
 class ReadHead {
 public:
 	/// THE HEAD'S DE-CLICKS: a stop (a step near 0) fades over this long, and a play that ends at a boundary fades

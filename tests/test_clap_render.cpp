@@ -14497,3 +14497,251 @@ TEST_CASE("a hosted plugin's taken, pinned control in the Synth's lane is still 
 	}
 }
 #endif // __linux__
+
+
+//==================================================================================================//
+// AN FM OSCILLATOR'S SAMPLE IN THE REAL PLUGIN: taken at the FM Rack's drain, read by the voices, swapped under sounding notes //
+//==================================================================================================//
+
+TEST_CASE("the FM engine: an Oscillator of kind Sample in an FM lane plays its file, and a new file swapped in under sounding notes is taken at the drain with no allocation or free on the audio thread") {
+	namespace fsrc = feathers::fx::fmsource;
+	const SamplerFolder folder;
+	const std::string up = folder.write("up.wav", std::vector<float>(96000, 0.25f));
+	const std::string down = folder.write("down.wav", std::vector<float>(96000, -0.25f));
+	HostedPlugin host;
+	const clap_plugin* p = host.plugin();
+	REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+	// LANE A'S OSCILLATOR TO THE SAMPLE KIND, its root on the note played, and its file loaded on the card's road (the instance's own storage).
+	feathers::rack::RackBridge* laneA = fmLaneBridge(host, 0);
+	const feathers::DeviceInstanceId osc = laneA->deviceAtPosition(0);
+	REQUIRE(osc != feathers::kNoInstance);
+	laneA->setField(osc, static_cast<size_t>(fsrc::Param::Kind), static_cast<float>(fsrc::Kind::Sample));
+	laneA->setField(osc, static_cast<size_t>(fsrc::Param::SampleRoot), 60.0f);
+	void* storage = laneA->containerSurfaceOf(osc);
+	REQUIRE(storage != nullptr);
+	REQUIRE(fsrc::loadSample(storage, up).ok);
+	EventList none;
+	(void)host.run(kSamplerBlock, none);
+	REQUIRE(chainExt(p)->provision(p));
+	(void)host.run(kSamplerBlock, none);
+	// TWO NOTES SOUNDING.
+	EventList on;
+	on.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+	on.pushNote(CLAP_EVENT_NOTE_ON, 0, 64, 2, 1.0);
+	(void)host.run(kSamplerBlock, on);
+	float before = 0.0f;
+	for (int b = 0; b < 8; ++b) {
+		(void)host.run(kSamplerBlock, none);
+		CHECK(host.allocationsInLastProcess() == 0);
+		CHECK(host.freesInLastProcess() == 0);
+	}
+	before = host.left()[kSamplerBlock / 2];
+	CHECK(before > 0.02f); // the DC file, through the voices: positive
+	// THE SWAP, on the message thread, the notes held: the drain at the next block takes it; no block allocates or frees.
+	REQUIRE(fsrc::loadSample(storage, down).ok);
+	for (int b = 0; b < 8; ++b) {
+		(void)host.run(kSamplerBlock, none);
+		CAPTURE(b);
+		CHECK(host.allocationsInLastProcess() == 0);
+		CHECK(host.freesInLastProcess() == 0);
+	}
+	const float after = host.left()[kSamplerBlock / 2];
+	CAPTURE(before);
+	CAPTURE(after);
+	CHECK(after < -0.02f); // the new file: the same level, the other sign
+	CHECK(after == doctest::Approx(-before).epsilon(0.05));
+	// THE ONE IT REPLACED IS FREED ON THE MESSAGE THREAD, at its beat, never in a block: alive (parked) until then, gone after.
+	const long parked = feathers::fx::sampler::liveSampleDataForTest();
+	for (int b = 0; b < 4; ++b) {
+		mainThreadVisit(p);
+		(void)chainExt(p)->provision(p);
+		(void)host.run(kSamplerBlock, none);
+		CHECK(host.freesInLastProcess() == 0);
+	}
+	const long collected = feathers::fx::sampler::liveSampleDataForTest();
+	CAPTURE(parked);
+	CAPTURE(collected);
+	CHECK(collected == parked - 1); // exactly the replaced one, freed by the message thread's beat
+	CHECK(host.left()[kSamplerBlock / 2] == doctest::Approx(after).epsilon(1e-6)); // the new one still plays
+}
+
+#if defined(__linux__)
+namespace {
+
+/// THE EDITOR, OPEN AND SHOWN over a window of the host's, for a case's life (its beat runs from the host's timer).
+struct OpenEditor {
+	const clap_plugin* p = nullptr;
+	const clap_plugin_gui* gui = nullptr;
+	Display* display = nullptr;
+	::Window parent = 0;
+	explicit OpenEditor(const clap_plugin* plugin) : p(plugin) {
+		gui = static_cast<const clap_plugin_gui*>(p->get_extension(p, CLAP_EXT_GUI));
+		REQUIRE(gui != nullptr);
+		REQUIRE(gui->create(p, CLAP_WINDOW_API_X11, false));
+		display = XOpenDisplay(nullptr);
+		REQUIRE(display != nullptr);
+		uint32_t w = 0, h = 0;
+		REQUIRE(gui->get_size(p, &w, &h));
+		parent = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, w, h, 0, 0, 0);
+		XMapWindow(display, parent);
+		XSync(display, False);
+		clap_window window {};
+		window.api = CLAP_WINDOW_API_X11;
+		window.x11 = parent;
+		REQUIRE(gui->set_parent(p, &window));
+		REQUIRE(gui->show(p));
+	}
+	~OpenEditor() {
+		gui->destroy(p);
+		XDestroyWindow(display, parent);
+		XCloseDisplay(display);
+	}
+	OpenEditor(const OpenEditor&) = delete;
+	OpenEditor& operator=(const OpenEditor&) = delete;
+};
+
+/// THE PLUGIN'S BEAT WITH ITS EDITOR OPEN: a block, the main-thread visit, the editor's provisioning and its timer.
+void editorBeat(HostedPlugin& host, int n, const EventList& first = EventList {}) {
+	const clap_plugin* p = host.plugin();
+	const auto* timer = static_cast<const clap_plugin_timer_support*>(p->get_extension(p, CLAP_EXT_TIMER_SUPPORT));
+	REQUIRE(timer != nullptr);
+	EventList none;
+	for (int i = 0; i < n; ++i) {
+		(void)host.run(kSamplerBlock, i == 0 ? first : none);
+		mainThreadVisit(p);
+		(void)chainExt(p)->provision(p);
+		timer->on_timer(p, 7);
+	}
+}
+
+/// A SINE FILE whose period is one period at middle C (MIDI 60), 4 s at 48 kHz, written to the case's sample folder: at root 60 it is, read per cycle, the Basic sine.
+std::string middleCSine(const SamplerFolder& folder) {
+	const double period = 48000.0 / (440.0 * std::exp2((60.0 - 69.0) / 12.0));
+	std::vector<float> x(192000);
+	for (size_t i = 0; i < x.size(); ++i) {
+		x[i] = static_cast<float>(std::sin(2.0 * 3.14159265358979323846 * static_cast<double>(i) / period));
+	}
+	return folder.write("middle-c.wav", x);
+}
+
+namespace fsrc = feathers::fx::fmsource;
+
+/// LANE `lane`'S OSCILLATOR (its first device) as kind `kind`; a Sample one gets `file` (on the card's road) and root 60. Its id.
+feathers::DeviceInstanceId setOscillator(HostedPlugin& host, size_t lane, fsrc::Kind kind, const std::string& file, float level) {
+	feathers::rack::RackBridge* bridge = fmLaneBridge(host, lane);
+	const feathers::DeviceInstanceId osc = bridge->deviceAtPosition(0);
+	REQUIRE(osc != feathers::kNoInstance);
+	bridge->setField(osc, static_cast<size_t>(fsrc::Param::Kind), static_cast<float>(kind));
+	bridge->setField(osc, static_cast<size_t>(fsrc::Param::Level), level);
+	bridge->setField(osc, static_cast<size_t>(fsrc::Param::Sine), 1.0f);
+	for (const fsrc::Param shape : { fsrc::Param::Triangle, fsrc::Param::Saw, fsrc::Param::Square }) {
+		bridge->setField(osc, static_cast<size_t>(shape), 0.0f);
+	}
+	if (kind == fsrc::Kind::Sample) {
+		bridge->setField(osc, static_cast<size_t>(fsrc::Param::SampleRoot), 60.0f);
+		void* storage = bridge->containerSurfaceOf(osc);
+		REQUIRE(storage != nullptr);
+		REQUIRE(fsrc::loadSample(storage, file).ok);
+	}
+	return osc;
+}
+
+/// LANE A TAKES PM FROM THE NEXT LANE (B) at `amount` of the type's full scale.
+void pmFromNext(HostedPlugin& host, float amount) {
+	feathers::rack::RackBridge* a = fmLaneBridge(host, 0);
+	const feathers::DeviceInstanceId osc = a->deviceAtPosition(0);
+	a->setField(osc, static_cast<size_t>(fsrc::Param::Warp1Type), 1.0f);
+	a->setField(osc, static_cast<size_t>(fsrc::Param::Warp1Amount), amount);
+	a->setField(osc, static_cast<size_t>(fsrc::Param::Warp1In), static_cast<float>(fsrc::kWarpSourceNormal));
+}
+
+/// MIDDLE C HELD, `blocks` blocks of the left output from the note, the editor's beat running.
+std::vector<float> middleC(HostedPlugin& host, int blocks) {
+	EventList on;
+	on.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+	std::vector<float> out;
+	for (int b = 0; b < blocks; ++b) {
+		editorBeat(host, 1, b == 0 ? on : EventList {});
+		out.insert(out.end(), host.left().begin(), host.left().begin() + kSamplerBlock);
+	}
+	return out;
+}
+
+float rowLevel(const std::vector<float>& x) {
+	float peak = 0.0f;
+	for (float v : x) {
+		peak = std::max(peak, std::fabs(v));
+	}
+	return peak;
+}
+
+float worstDiff(const std::vector<float>& a, const std::vector<float>& b, size_t from) {
+	float w = 0.0f;
+	for (size_t i = from; i < a.size() && i < b.size(); ++i) {
+		w = std::max(w, std::fabs(a[i] - b[i]));
+	}
+	return w;
+}
+
+/// ONE PLUGIN ON THE FM ENGINE, EDITOR OPEN, lane A and B set as the case says; what middle C sounds like, and its state.
+struct FmRun {
+	std::vector<float> heard;
+	std::vector<uint8_t> state;
+};
+FmRun fmRun(fsrc::Kind a, fsrc::Kind b, float pm, const std::string& file) {
+	HostedPlugin host(&BitwigOrderHost::host());
+	OpenEditor editor(host.plugin());
+	REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+	editorBeat(host, 2);
+	(void)setOscillator(host, 0, a, file, 1.0f);
+	(void)setOscillator(host, 1, b, file, 0.0f); // B a modulator only
+	if (pm > 0.0f) {
+		pmFromNext(host, pm);
+	}
+	editorBeat(host, 4);
+	FmRun r;
+	r.heard = middleC(host, 24);
+	r.state = saveState(host);
+	return r;
+}
+
+} // namespace
+
+TEST_CASE("the FM engine with its editor open: a Sample oscillator of a middle-C sine file is, as the carrier, the Basic sine carrier by value, and as the modulator the Basic sine modulator; a save loads into a fresh instance that plays it the same") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	const SamplerFolder folder;
+	const std::string file = middleCSine(folder);
+	// AS THE CARRIER: lane A a Sample, against lane A a Basic sine; B silent and unrouted.
+	const FmRun basicCarrier = fmRun(fsrc::Kind::Basic, fsrc::Kind::Basic, 0.0f, file);
+	const FmRun sampleCarrier = fmRun(fsrc::Kind::Sample, fsrc::Kind::Basic, 0.0f, file);
+	CAPTURE(worstDiff(basicCarrier.heard, sampleCarrier.heard, 512));
+	CHECK(worstDiff(basicCarrier.heard, sampleCarrier.heard, 512) < 5.0e-3f);
+	CHECK(rowLevel(sampleCarrier.heard) > 0.05f);
+	// AS THE MODULATOR: lane B a Sample PM-ing lane A's Basic sine, against lane B a Basic sine doing the same.
+	const FmRun basicMod = fmRun(fsrc::Kind::Basic, fsrc::Kind::Basic, 0.3f, file);
+	const FmRun sampleMod = fmRun(fsrc::Kind::Basic, fsrc::Kind::Sample, 0.3f, file);
+	CAPTURE(worstDiff(basicMod.heard, sampleMod.heard, 512));
+	CHECK(worstDiff(basicMod.heard, sampleMod.heard, 512) < 5.0e-3f);
+	CHECK(worstDiff(basicMod.heard, basicCarrier.heard, 512) > 0.05f); // not vacuous: the PM is heard
+	// SAVED AND LOADED INTO A FRESH INSTANCE (editor open): the pointer is back, the sample is taken, and middle C sounds as it did.
+	for (const FmRun* run : { &sampleCarrier, &sampleMod }) {
+		HostedPlugin fresh(&BitwigOrderHost::host());
+		OpenEditor editor(fresh.plugin());
+		loadState(fresh, run->state);
+		editorBeat(fresh, 4);
+		const size_t lane = run == &sampleCarrier ? 0 : 1;
+		feathers::rack::RackBridge* bridge = fmLaneBridge(fresh, lane);
+		const void* storage = bridge->containerSurfaceOf(bridge->deviceAtPosition(0));
+		REQUIRE(storage != nullptr);
+		CHECK(fsrc::hasSample(storage));
+		CHECK(fsrc::sampleName(storage) == feathers::fx::sampler::displayName(file));
+		const std::vector<float> again = middleC(fresh, 24);
+		CAPTURE(lane);
+		CAPTURE(worstDiff(again, run->heard, 512));
+		CHECK(worstDiff(again, run->heard, 512) < 1.0e-6f);
+	}
+}
+#endif // __linux__

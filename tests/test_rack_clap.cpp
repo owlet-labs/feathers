@@ -10414,6 +10414,7 @@ TEST_CASE("the chain plugin: a hosted instrument AFTER an Arp is handed the arpe
 //==================================================================================================//
 
 #include "fx/fmsource/fm_source_types.h"
+#include "platform_pin.h"
 #include "fx/sampler/sample_data.h"
 #include "fx/sampler/sample_file.h"
 #include "fx/sampler/sampler_types.h"
@@ -10783,7 +10784,7 @@ TEST_CASE("the chain plugin: a patch with no stash saves the very bytes a build 
 	CAPTURE(fnvOfBytes(saved));
 	CAPTURE(saved.size());
 	// A BIT-EXACT PIN, SO ON THE PLATFORM IT WAS CAPTURED ON: a number's printed digits are the platform's; the checks after it hold everywhere.
-#if defined(__linux__) && defined(__x86_64__)
+#if FEATHERS_PINNED_PLATFORM
 	CHECK(saved.size() == kTodayBytes);
 	CHECK(fnvOfBytes(saved) == kTodayHash);
 #else

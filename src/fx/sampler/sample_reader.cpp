@@ -138,6 +138,39 @@ void ReadHead::begin(const Region& region, bool reverse) noexcept {
 
 void ReadHead::stop() noexcept { playing_ = false; }
 
+float readPoint(const SampleBuffers& data, int channel, double frame, double step) noexcept {
+	if (data.levels.empty() || data.frames == 0 || !(frame >= 0.0) || frame >= static_cast<double>(data.frames)) {
+		return 0.0f;
+	}
+	// THE LEVEL AND THE BAND, as `render` takes them: k = floor(log2 r) within the levels there are, and the step left inside it.
+	double rEff = std::abs(step);
+	int k = 0;
+	const int maxLevel = static_cast<int>(data.levels.size()) - 1;
+	while (rEff >= 2.0 && k < maxLevel) {
+		rEff *= 0.5;
+		++k;
+	}
+	const int band = SincBank::bandFor(rEff);
+	const SampleLevel& lv = data.levels[static_cast<size_t>(k)];
+	const bool second = channel == 1 && data.channels == 2 && !lv.ch[1].empty();
+	const float* c = second ? lv.ch[1].data() : lv.ch[0].data();
+	const auto size = static_cast<long long>(lv.ch[0].size());
+	const double p = frame / static_cast<double>(1LL << k);
+	const double base = std::floor(p);
+	const long long first = static_cast<long long>(kPad) + static_cast<long long>(base) - SincBank::kHalf + 1;
+	if (first < 0 || first + SincBank::kTaps > size) {
+		return 0.0f;
+	}
+	std::array<float, SincBank::kTaps> taps {};
+	sincBank().kernel(band, static_cast<float>(p - base), taps.data());
+	const float* a = c + first;
+	float s = 0.0f;
+	for (int j = 0; j < SincBank::kTaps; ++j) {
+		s += taps[static_cast<size_t>(j)] * a[j];
+	}
+	return s;
+}
+
 void ReadHead::render(const SampleBuffers& data, const Region& regionIn, double step, float gain, float* left, float* right, int n) noexcept {
 	if (!playing_ || data.levels.empty() || data.frames == 0 || n <= 0) {
 		return;

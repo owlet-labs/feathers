@@ -25,6 +25,7 @@
 #include "dsp/halfband.h"
 #include "dsp/wavetable_builtin.h"
 #include "fx/fmsource/fm_source_types.h"
+#include "fx/wavetable/wavetable_user.h"
 
 #include <algorithm>
 #include <array>
@@ -37,7 +38,11 @@
 namespace feathers::fx::fmsource {
 
 [[nodiscard]] inline fmx::Kind voiceKindOf(int kind) {
-	return kind == static_cast<int>(Kind::Noise) ? fmx::Kind::Noise : kind == static_cast<int>(Kind::Sub) ? fmx::Kind::Sub : kind == static_cast<int>(Kind::Wavetable) ? fmx::Kind::Table : fmx::Kind::Basic;
+	return kind == static_cast<int>(Kind::Noise)       ? fmx::Kind::Noise
+	       : kind == static_cast<int>(Kind::Sub)       ? fmx::Kind::Sub
+	       : kind == static_cast<int>(Kind::Wavetable) ? fmx::Kind::Table
+	       : kind == static_cast<int>(Kind::Sample)    ? fmx::Kind::Sample
+	                                                   : fmx::Kind::Basic;
 }
 
 /// ONE SLOT'S CONTROLS FROM A ROW. A Wavetable-kind row reads as a table slot: the chosen built-in, or `imported` for "Imported" (null reads as silence, as a table not built yet does).
@@ -73,6 +78,36 @@ namespace feathers::fx::fmsource {
 		a.position = s.position;
 		a.removeFundamental = s.removeFund;
 		a.frameNormalize = s.frameNorm;
+	}
+	if (s.kind == static_cast<int>(Kind::Sample)) {
+		// THE KIND'S OWN CONTROLS ONLY, as for a table: and ONE PART (the stack's controls are hidden for it), and NO PHASE WARP (a warp bends a cycle, and a sample's read is not one; a routed warp still
+		// reaches it, as the route `addWarpRoutes` makes). The audio is the holder's (`slotControlsOfOscillator`); here it is none, which is silence, the phase going on.
+		const fmx::SlotControls own;
+		a.shapes = own.shapes;
+		a.phaseTurns = own.phaseTurns;
+		a.color = own.color;
+		a.octave = own.octave;
+		a.parts = 1;
+		a.detuneCents = 0.0f;
+		a.spread = 0.0f;
+		a.warp = own.warp;
+		a.sampleRootKey = static_cast<float>(s.sampleRoot);
+		a.sampleLoop = s.sampleLoop;
+	}
+	return a;
+}
+
+/// **ONE SLOT'S CONTROLS FROM A ROW AND THE OSCILLATOR'S OWN STORAGE** (an FM Rack's lane, at its drain or in its block): the table its holder adopted and, for the Sample kind, the sample it adopted, with the
+/// frames Start and End name in it (`slotControlsOf` with a table alone is what a holder without storage asks). For any kind but Sample, and for a Sample with no sample, it is exactly that table-only call.
+/// THE SAMPLE IS THE ADOPTED ONE (`adoptedSample`: the slot's running sample, taken at the holder's drain), never one still posted or already parked for the message thread to free: a voice can only
+/// hold a sample that the drain made current, and the one it replaces stays alive in the retire list until the message thread collects it, after the drain that let go of it. AUDIO THREAD for a lane's render; nothing here allocates.
+[[nodiscard]] inline fmx::SlotControls slotControlsOfOscillator(const Settings& s, const void* oscStorage) {
+	fmx::SlotControls a = slotControlsOf(s, oscStorage != nullptr ? ::feathers::fx::wavetable::adoptedTable(oscStorage) : nullptr);
+	if (s.kind == static_cast<int>(Kind::Sample) && oscStorage != nullptr) {
+		a.sample = adoptedSample(oscStorage, &a.sampleSerial);
+		const double frames = a.sample.frames;
+		a.sampleStart = static_cast<double>(s.sampleStart) * frames;
+		a.sampleEnd = static_cast<double>(s.sampleEnd) * frames; // at or before the start: the voice plays to the file's end
 	}
 	return a;
 }

@@ -2064,3 +2064,714 @@ TEST_CASE("ear-apart slot: a right-ear value moved mid-note ramps with no step, 
 	MESSAGE("max step before " << steady << ", during the ramp " << ramp << ", after " << after);
 	CHECK(ramp <= 1.05 * std::max(steady, after)); // the wave the ramp crosses is between the two, and so are its steps
 }
+
+// THE GENERAL LOOP, PINNED FOR OFF, BASIC AND TABLE SLOTS: every configuration below is given no lean loop (a route, a warp, ears apart or a stack),
+// so each renders through the general per-slot loop that a new slot kind joins. Hashed bit for bit on the pinned platform, from the voice before
+// any such kind existed; a kind added there must leave these sounds alone.
+namespace {
+
+std::shared_ptr<const TableSet> generalPinTable() {
+	std::vector<float> src(static_cast<size_t>(3) * TableSet::kSourceLength);
+	uint32_t z = 777u;
+	for (float& x : src) {
+		z = z * 1664525u + 1013904223u;
+		x = static_cast<float>(static_cast<double>(z >> 8) / 16777216.0 - 0.5);
+	}
+	return TableSet::build(src.data(), 3);
+}
+
+/// OFF EVERYWHERE, then the slots a configuration names.
+fmx::Controls allOff() {
+	fmx::Controls c;
+	for (fmx::SlotControls& s : c.slot) {
+		s.kind = fmx::Kind::Off;
+		s.level = 0.0f;
+	}
+	return c;
+}
+
+std::vector<std::vector<float>> generalLoopRenders() {
+	const std::shared_ptr<const TableSet> set = generalPinTable();
+	const auto table = [&](fmx::SlotControls& s, float position) {
+		s.kind = fmx::Kind::Table;
+		s.table = set.get();
+		s.tableSerial = set->buildSerial();
+		s.position = position;
+	};
+	const auto basicSlot = [](fmx::SlotControls& s, const ShapesMix& shapes, float coarse, float level) {
+		s.kind = fmx::Kind::Basic;
+		s.shapes = shapes;
+		s.coarseSemitones = coarse;
+		s.level = level;
+	};
+	const auto stereo = [](fmx::Voice& v, int host, std::vector<std::vector<float>>* into) {
+		std::vector<float> l(static_cast<size_t>(host)), r(static_cast<size_t>(host));
+		for (int at = 0; at < host; at += 32) {
+			v.renderStereo(l.data() + at, r.data() + at, std::min(32, host - at));
+		}
+		into->push_back(std::move(l));
+		into->push_back(std::move(r));
+	};
+	std::vector<std::vector<float>> all;
+	{
+		// 0 BASIC CARRIER, BASIC MODULATOR: B a sine an octave up into A's saw by FM; C and D Off.
+		fmx::Controls c = allOff();
+		basicSlot(c.slot[0], { 0.0f, 0.0f, 1.0f, 0.0f }, 0.0f, 1.0f);
+		basicSlot(c.slot[1], { 1.0f, 0.0f, 0.0f, 0.0f }, 12.0f, 0.5f);
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.6f;
+		fmx::Voice v = makeVoice(c, 220.0, 4);
+		all.push_back(monoOf(v, 2048));
+	}
+	{
+		// 1 TABLE CARRIER, BASIC MODULATOR by FM and AM, the table at Position 0.6 with its levelling and the fundamental out.
+		fmx::Controls c = allOff();
+		table(c.slot[0], 0.6f);
+		c.slot[0].level = 1.0f;
+		c.slot[0].frameNormalize = true;
+		c.slot[0].removeFundamental = true;
+		basicSlot(c.slot[1], { 0.0f, 1.0f, 0.0f, 0.0f }, 7.0f, 0.4f);
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.3f;
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].am = 0.2f;
+		fmx::Voice v = makeVoice(c, 164.8, 6);
+		all.push_back(monoOf(v, 2048));
+	}
+	{
+		// 2 TABLE MODULATOR INTO A BASIC CARRIER with a phase warp, both ears at Width 0.5.
+		fmx::Controls c = allOff();
+		basicSlot(c.slot[0], { 1.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.9f);
+		c.slot[0].warp[0] = { fmwarp::PhaseWarp::Bend, 0.5f, 0.0f };
+		table(c.slot[2], 0.25f);
+		c.slot[2].level = 0.3f;
+		c.slot[2].coarseSemitones = 5.0f;
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 2))].fm = 0.45f;
+		c.width = 0.5f;
+		fmx::Voice v = makeVoice(c, 293.7, 8);
+		stereo(v, 2048, &all);
+	}
+	{
+		// 3 A TABLE WITH ITS EARS APART (the right at its own Position) and an Off slot between it and a ring from D.
+		fmx::Controls c = allOff();
+		table(c.slot[0], 0.8f);
+		c.slot[0].level = 0.8f;
+		c.slot[0].right.position = 0.1f;
+		basicSlot(c.slot[3], { 0.0f, 0.0f, 0.0f, 1.0f }, -5.0f, 0.2f);
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 3))].ring = 0.5f;
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.9f; // from an Off slot: nothing
+		fmx::Voice v = makeVoice(c, 110.0, 12);
+		stereo(v, 2048, &all);
+	}
+	{
+		// 4 A STACKED BASIC CARRIER (three parts, detuned and spread) with FM from a Table, both ears.
+		fmx::Controls c = allOff();
+		basicSlot(c.slot[0], { 0.2f, 0.3f, 0.5f, 0.0f }, 0.0f, 1.0f);
+		c.slot[0].parts = 3;
+		c.slot[0].detuneCents = 25.0f;
+		c.slot[0].spread = 0.6f;
+		table(c.slot[1], 0.4f);
+		c.slot[1].level = 0.0f; // a modulator only
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.35f;
+		fmx::Voice v = makeVoice(c, 196.0, 3);
+		stereo(v, 2048, &all);
+	}
+	{
+		// 5 SLOTS KEPT APART, through the general loop: A Basic modulated by C (Table), B Off, C also in the mix and kept apart.
+		fmx::Controls c = allOff();
+		basicSlot(c.slot[0], { 0.0f, 0.0f, 1.0f, 0.0f }, 0.0f, 0.7f);
+		table(c.slot[2], 0.5f);
+		c.slot[2].level = 0.5f;
+		c.slot[2].coarseSemitones = -12.0f;
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 2))].fm = 0.25f;
+		fmx::Voice v = makeVoice(c, 246.9, 5);
+		v.setSplit(0b0100);
+		std::vector<float> mix(1024), cc(1024);
+		for (int at = 0; at < 1024; at += 32) {
+			float* outs[fmx::kSlots] = { nullptr, nullptr, cc.data() + at, nullptr };
+			v.renderSplitMono(mix.data() + at, outs, 32);
+		}
+		all.push_back(mix);
+		all.push_back(cc);
+	}
+	{
+		// 6 A CHANGE UNDER A RAMP in the general loop: the table's Position and the FM index move half way through.
+		fmx::Controls c = allOff();
+		table(c.slot[0], 0.1f);
+		c.slot[0].level = 1.0f;
+		basicSlot(c.slot[1], { 1.0f, 0.0f, 0.0f, 0.0f }, 19.0f, 0.2f);
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.2f;
+		fmx::Voice v = makeVoice(c, 130.8, 9);
+		std::vector<float> out(2048);
+		for (int at = 0; at < 2048; at += 32) {
+			if (at == 1024) {
+				fmx::Controls d = c;
+				d.slot[0].position = 0.9f;
+				d.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.7f;
+				v.setControls(d);
+			}
+			v.renderMono(out.data() + at, 32);
+		}
+		all.push_back(out);
+	}
+	return all;
+}
+
+} // namespace
+
+TEST_CASE("the general loop, pinned: Off, Basic and Table slot sets sound (the pin is not on silence)") {
+	const auto renders = generalLoopRenders();
+	REQUIRE(renders.size() == 11); // seven configurations, eleven buffers
+	for (size_t i = 0; i < renders.size(); ++i) {
+		INFO("buffer ", i);
+		CHECK(rms(renders[i], 0, static_cast<int>(renders[i].size())) > 0.0f);
+	}
+}
+
+#if FEATHERS_PINNED_PLATFORM
+TEST_CASE("the general loop, pinned: Off, Basic and Table slot sets through the general per-slot loop hash to what the voice made before a sample kind existed") {
+	uint64_t h = 1469598103934665603ull;
+	for (const std::vector<float>& x : generalLoopRenders()) {
+		h = fnvOf(x, h);
+	}
+	CHECK(h == 10697625241948288415ull);
+}
+#endif
+
+// THE SECOND PIN: five more roads of the kernel, each hashed bit for bit on the pinned platform from the voice as it is before a new slot kind joins it,
+// and each paired with a value its road must hold everywhere (the hash alone could pin a wrong sound; the value cannot).
+#include "fx/fmsource/fm_source_slot.h"
+
+namespace {
+
+fmx::Controls pin2Off() {
+	fmx::Controls c;
+	for (fmx::SlotControls& s : c.slot) {
+		s.kind = fmx::Kind::Off;
+		s.level = 0.0f;
+	}
+	return c;
+}
+
+void pin2Basic(fmx::SlotControls& s, const ShapesMix& shapes, float coarse, float level) {
+	s.kind = fmx::Kind::Basic;
+	s.shapes = shapes;
+	s.coarseSemitones = coarse;
+	s.level = level;
+}
+
+std::vector<float> cutMono(fmx::Voice& v, int host, int cut) {
+	std::vector<float> out(static_cast<size_t>(host));
+	for (int at = 0; at < host; at += cut) {
+		v.renderMono(out.data() + at, std::min(cut, host - at));
+	}
+	return out;
+}
+
+/// (a) RENDER-ADD ONTO A BUFFER THAT ALREADY HOLDS SOUND, in odd cuts (the grouped voice's samples rendered ahead), both ears; and the same voice onto silence.
+struct AddRoad {
+	std::vector<float> pre, l, r, zl, zr;
+};
+AddRoad addRoad() {
+	fmx::Controls c = pin2Off();
+	pin2Basic(c.slot[0], { 0.0f, 0.3f, 0.7f, 0.0f }, 0.0f, 0.8f);
+	pin2Basic(c.slot[1], { 1.0f, 0.0f, 0.0f, 0.0f }, 12.0f, 0.2f);
+	c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.4f;
+	c.width = 0.4f;
+	AddRoad a;
+	a.pre.resize(2048);
+	for (size_t i = 0; i < a.pre.size(); ++i) {
+		a.pre[i] = 0.001f * static_cast<float>(i % 700) - 0.3f;
+	}
+	a.l = a.pre;
+	a.r = a.pre;
+	a.zl.assign(2048, 0.0f);
+	a.zr.assign(2048, 0.0f);
+	fx::fmsource::GroupedVoice g, z;
+	g.begin(c, kRate, 233.0, 4);
+	z.begin(c, kRate, 233.0, 4);
+	for (int at = 0; at < 2048; at += 37) {
+		const int n = std::min(37, 2048 - at);
+		g.renderAdd(a.l.data() + at, a.r.data() + at, n, true);
+		z.renderAdd(a.zl.data() + at, a.zr.data() + at, n, true);
+	}
+	return a;
+}
+
+/// (b) OFF SLOTS SWITCHED ON MID-NOTE: B to a Table modulating A, C to a Basic sine in the mix, at host sample 1024.
+std::vector<float> switchOnRoad(std::vector<float>* aloneFirst) {
+	std::vector<float> src(static_cast<size_t>(3) * TableSet::kSourceLength);
+	uint32_t z = 4242u;
+	for (float& x : src) {
+		z = z * 1664525u + 1013904223u;
+		x = static_cast<float>(static_cast<double>(z >> 8) / 16777216.0 - 0.5);
+	}
+	static const auto set = TableSet::build(src.data(), 3);
+	fmx::Controls c = pin2Off();
+	pin2Basic(c.slot[0], { 0.0f, 0.0f, 1.0f, 0.0f }, 0.0f, 0.8f);
+	fmx::Voice v = makeVoice(c, 196.0, 3);
+	fmx::Voice alone = makeVoice(c, 196.0, 3);
+	*aloneFirst = cutMono(alone, 1024, 32);
+	std::vector<float> out(2048);
+	for (int at = 0; at < 2048; at += 32) {
+		if (at == 1024) {
+			fmx::Controls d = c;
+			d.slot[1].kind = fmx::Kind::Table;
+			d.slot[1].table = set.get();
+			d.slot[1].tableSerial = set->buildSerial();
+			d.slot[1].position = 0.4f;
+			d.slot[1].level = 0.5f;
+			d.slot[1].coarseSemitones = 7.0f;
+			d.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.3f;
+			pin2Basic(d.slot[2], { 1.0f, 0.0f, 0.0f, 0.0f }, -12.0f, 0.4f);
+			v.setControls(d);
+		}
+		v.renderMono(out.data() + at, 32);
+	}
+	return out;
+}
+
+/// (c) A NOISE CARRIER TAKING AM AND RING FROM A SUB (and an FM that a Noise cannot take), and a SUB MODULATING A BASIC SLOT; `noiseFm` the FM index into the Noise.
+std::vector<float> noiseSubRoad(float noiseFm, float subFm = 0.6f) {
+	fmx::Controls c = pin2Off();
+	c.slot[0].kind = fmx::Kind::Noise;
+	c.slot[0].level = 0.6f;
+	c.slot[0].color = 0.5f;
+	c.slot[1].kind = fmx::Kind::Sub;
+	c.slot[1].octave = -1;
+	c.slot[1].level = 0.3f;
+	pin2Basic(c.slot[2], { 1.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.5f);
+	c.slot[3].kind = fmx::Kind::Sub;
+	c.slot[3].octave = 0;
+	c.slot[3].level = 0.0f;
+	c.route[static_cast<size_t>(fmx::routeIndex(0, 1))] = { noiseFm, 0.4f, 0.3f };
+	c.route[static_cast<size_t>(fmx::routeIndex(2, 3))].fm = subFm;
+	fmx::Voice v = makeVoice(c, 174.6, 21);
+	return cutMono(v, 2048, 32);
+}
+
+/// (d) A TABLE WITH THE VARIATIONS: Fold biased and Clip softened, then hard sync with its reset phase and a long Sync window; `cut` the call size.
+std::vector<float> variationRoad(int cut) {
+	const std::shared_ptr<const TableSet> set = generalPinTable();
+	std::vector<float> all;
+	for (int which = 0; which < 2; ++which) {
+		fmx::Controls c = pin2Off();
+		c.slot[0].kind = fmx::Kind::Table;
+		c.slot[0].table = set.get();
+		c.slot[0].tableSerial = set->buildSerial();
+		c.slot[0].position = 0.55f;
+		c.slot[0].level = 0.9f;
+		if (which == 0) {
+			c.slot[0].warp[0] = { fmwarp::PhaseWarp::Fold, 0.6f, 0.3f };
+			c.slot[0].warp[1] = { fmwarp::PhaseWarp::Clip, 0.5f, 0.4f };
+		}
+		else {
+			c.slot[0].warp[0] = { fmedge::kSync, 0.5f, 0.2f };
+			c.slot[0].warp[1] = { fmwarp::PhaseWarp::SyncWindow, 0.4f, 0.5f };
+		}
+		fmx::Voice v = makeVoice(c, 155.6, 6);
+		const std::vector<float> out = cutMono(v, 2048, cut);
+		all.insert(all.end(), out.begin(), out.end());
+	}
+	return all;
+}
+
+/// (e) A FOUR-SLOT CHAIN, D INTO C INTO B INTO A by FM, Width up, both ears; `cut` the call size.
+std::vector<float> chainRoad(int cut) {
+	fmx::Controls c = pin2Off();
+	pin2Basic(c.slot[0], { 1.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 1.0f);
+	pin2Basic(c.slot[1], { 1.0f, 0.0f, 0.0f, 0.0f }, 7.0f, 0.0f);
+	pin2Basic(c.slot[2], { 0.0f, 1.0f, 0.0f, 0.0f }, 12.0f, 0.0f);
+	pin2Basic(c.slot[3], { 1.0f, 0.0f, 0.0f, 0.0f }, -5.0f, 0.0f);
+	c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.5f;
+	c.route[static_cast<size_t>(fmx::routeIndex(1, 2))].fm = 0.4f;
+	c.route[static_cast<size_t>(fmx::routeIndex(2, 3))].fm = 0.3f;
+	c.width = 0.3f;
+	fmx::Voice v = makeVoice(c, 261.6, 2);
+	std::vector<float> l(2048), r(2048);
+	for (int at = 0; at < 2048; at += cut) {
+		const int n = std::min(cut, 2048 - at);
+		v.renderStereo(l.data() + at, r.data() + at, n);
+	}
+	l.insert(l.end(), r.begin(), r.end());
+	return l;
+}
+
+float worstPin2(const std::vector<float>& a, const std::vector<float>& b) {
+	float w = 0.0f;
+	for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
+		w = std::max(w, std::fabs(a[i] - b[i]));
+	}
+	return w;
+}
+
+#if FEATHERS_PINNED_PLATFORM
+uint64_t pin2Hash(const std::vector<float>& x) { return fnvOf(x, 1469598103934665603ull); }
+#endif
+
+} // namespace
+
+TEST_CASE("the second pin, (a) render-add: a grouped voice added onto a buffer that already sounds is that buffer plus its render onto silence, sample for sample, in odd cuts and both ears") {
+	const AddRoad a = addRoad();
+	for (size_t i = 0; i < a.pre.size(); ++i) {
+		CAPTURE(i);
+		REQUIRE(a.l[i] == a.pre[i] + a.zl[i]);
+		REQUIRE(a.r[i] == a.pre[i] + a.zr[i]);
+	}
+	CHECK(rms(a.zl, 0, 2048) > 0.1);
+	CHECK(worstPin2(a.zl, a.zr) > 0.0f); // Width up: the ears differ
+#if FEATHERS_PINNED_PLATFORM
+	CHECK(fnvOf(a.r, pin2Hash(a.l)) == 3671702473778936818ull);
+#endif
+}
+
+TEST_CASE("the second pin, (b) Off slots switched on mid-note: until the switch the voice is the carrier alone to the bit, and after it the new slots are heard") {
+	std::vector<float> alone;
+	const std::vector<float> out = switchOnRoad(&alone);
+	for (size_t i = 0; i < alone.size(); ++i) {
+		CAPTURE(i);
+		REQUIRE(out[i] == alone[i]);
+	}
+	fmx::Controls c = pin2Off();
+	pin2Basic(c.slot[0], { 0.0f, 0.0f, 1.0f, 0.0f }, 0.0f, 0.8f);
+	fmx::Voice v = makeVoice(c, 196.0, 3);
+	const std::vector<float> carrierOnly = cutMono(v, 2048, 32);
+	float late = 0.0f;
+	for (size_t i = 1200; i < 2048; ++i) {
+		late = std::max(late, std::fabs(out[i] - carrierOnly[i]));
+	}
+	CHECK(late > 0.05f);
+#if FEATHERS_PINNED_PLATFORM
+	CHECK(pin2Hash(out) == 2374417364418928424ull);
+#endif
+}
+
+TEST_CASE("the second pin, (c) a Noise carrier modulated by a Sub, and a Sub into a Basic slot: an FM into the Noise is nothing, to the bit") {
+	const std::vector<float> withFm = noiseSubRoad(0.7f);
+	const std::vector<float> withoutFm = noiseSubRoad(0.0f);
+	CHECK(withFm == withoutFm);
+	CHECK(rms(withFm, 0, 2048) > 0.1);
+	// AND THE SUB INTO THE BASIC SLOT IS HEARD: the same road with that FM at 0 is another sound.
+	CHECK(worstPin2(withFm, noiseSubRoad(0.7f, 0.0f)) > 0.05f);
+#if FEATHERS_PINNED_PLATFORM
+	CHECK(pin2Hash(withFm) == 17279470160721098557ull);
+#endif
+}
+
+TEST_CASE("the second pin, (d) a Table with warp Variations (Fold biased, Clip softened, hard sync's reset phase, a long Sync window) is the same whatever the call cuts") {
+	const std::vector<float> a = variationRoad(32);
+	const std::vector<float> b = variationRoad(8); // a call is cut to a multiple of four (the raw voice's `beginCall` renders whole groups of four and refuses fewer); the grouped voice in (a) takes any cut
+	CHECK(a == b);
+	CAPTURE(rms(a, 0, 2048));
+	CAPTURE(rms(a, 2048, 2048));
+	CHECK(rms(a, 0, 2048) > 0.05);
+	CHECK(rms(a, 2048, 2048) > 0.01); // the synced read of a noise table at Position 0.55 is quiet, and not silent
+#if FEATHERS_PINNED_PLATFORM
+	CHECK(pin2Hash(a) == 8753969093048112212ull);
+#endif
+}
+
+TEST_CASE("the second pin, (e) a four-slot chain A from B from C from D, Width up, is the same whatever the call cuts") {
+	const std::vector<float> a = chainRoad(32);
+	const std::vector<float> b = chainRoad(8); // a call is cut to a multiple of four (the raw voice's `beginCall` renders whole groups of four and refuses fewer); the grouped voice in (a) takes any cut
+	CHECK(a == b);
+	CHECK(rms(a, 0, 2048) > 0.3);
+#if FEATHERS_PINNED_PLATFORM
+	CHECK(pin2Hash(a) == 1636419862558640051ull);
+#endif
+}
+
+// THE SAMPLE KIND: one cycle of the slot's phase is one period at its root key. A sine file whose period is that period is,
+// read so, the Basic sine slot: the cases restate the read in closed form (the file's own contract) and compare by value.
+namespace {
+
+/// A SINE (channel 0) AND A COSINE (channel 1) FILE in closed form: `period` frames a cycle, `frames` long, silent outside.
+struct ClosedFormFile {
+	double period = 0.0;
+	double frames = 0.0;
+	double phase = 0.0; ///< channel 1's lead, in cycles
+	static float read(const void* data, int channel, double frame, double) noexcept {
+		const auto* f = static_cast<const ClosedFormFile*>(data);
+		if (!(frame >= 0.0) || frame >= f->frames) {
+			return 0.0f;
+		}
+		const double c = frame / f->period + (channel == 1 ? f->phase : 0.0);
+		return static_cast<float>(std::sin(2.0 * kPi * c));
+	}
+};
+
+fmx::SampleView viewOf(const ClosedFormFile& f, int channels = 1) {
+	fmx::SampleView v;
+	v.data = &f;
+	v.read = &ClosedFormFile::read;
+	v.frames = f.frames;
+	v.rate = kRate;
+	v.channels = channels;
+	return v;
+}
+
+constexpr double kA4 = 440.0;
+constexpr float kA4Key = 69.0f;
+
+fmx::Controls allOffSlots() {
+	fmx::Controls c;
+	for (fmx::SlotControls& s : c.slot) {
+		s.kind = fmx::Kind::Off;
+		s.level = 0.0f;
+	}
+	return c;
+}
+
+void asSineSample(fmx::SlotControls& s, const ClosedFormFile& f, uint64_t serial, int channels = 1) {
+	s.kind = fmx::Kind::Sample;
+	s.sample = viewOf(f, channels);
+	s.sampleSerial = serial;
+	s.sampleRootKey = kA4Key;
+	s.level = 1.0f;
+}
+
+void asBasicSine(fmx::SlotControls& s) {
+	s.kind = fmx::Kind::Basic;
+	s.shapes = { 1.0f, 0.0f, 0.0f, 0.0f };
+	s.level = 1.0f;
+}
+
+float worstOf(const std::vector<float>& a, const std::vector<float>& b) {
+	float w = 0.0f;
+	for (size_t i = 0; i < a.size(); ++i) {
+		w = std::max(w, std::fabs(a[i] - b[i]));
+	}
+	return w;
+}
+
+} // namespace
+
+TEST_CASE("sample slot: a sine file at its root key, the note on the root, is the Basic sine slot sample for sample") {
+	const ClosedFormFile file { kRate / kA4, 4.0 * kRate };
+	fmx::Controls basic = allOffSlots();
+	asBasicSine(basic.slot[0]);
+	fmx::Controls sample = allOffSlots();
+	asSineSample(sample.slot[0], file, 1);
+	fmx::Voice vb = makeVoice(basic, kA4, 7);
+	fmx::Voice vs = makeVoice(sample, kA4, 7);
+	const std::vector<float> b = monoOf(vb, 4096);
+	const std::vector<float> s = monoOf(vs, 4096);
+	CAPTURE(worstOf(b, s));
+	CHECK(worstOf(b, s) < 2.0e-3f);
+	CHECK(rms(s, 1024, 3072) > 0.5); // not vacuous: it sounds
+	// AND THE READ, BY VALUE: 4096 host samples at 440 Hz are 4096 x 440 / 48000 cycles, each a period of the file.
+	CHECK(vs.samplePosForTest(0) == doctest::Approx(4096.0 * kA4 / kRate * file.period).epsilon(1e-9));
+}
+
+TEST_CASE("sample slot: as a carrier, a routed phase modulation of c cycles moves the read by c periods, as it moves a Basic slot by c cycles") {
+	const ClosedFormFile file { kRate / kA4, 4.0 * kRate };
+	const auto withModulator = [](fmx::Controls c) {
+		asBasicSine(c.slot[1]);
+		c.slot[1].coarseSemitones = 7.0f;
+		c.slot[1].level = 0.0f; // a modulator only
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.8f;
+		return c;
+	};
+	fmx::Controls basic = allOffSlots();
+	asBasicSine(basic.slot[0]);
+	fmx::Controls sample = allOffSlots();
+	asSineSample(sample.slot[0], file, 2);
+	sample.slot[0].sampleStart = 100.0 * file.period; // whole periods in, so a modulation that reads back from the start still reads the file
+	fmx::Voice vb = makeVoice(withModulator(basic), kA4, 3);
+	fmx::Voice vs = makeVoice(withModulator(sample), kA4, 3);
+	const std::vector<float> b = monoOf(vb, 4096);
+	const std::vector<float> s = monoOf(vs, 4096);
+	CAPTURE(worstOf(b, s));
+	CHECK(worstOf(b, s) < 3.0e-3f);
+	// NOT VACUOUS: the modulation moved the sound (the unmodulated sample is another signal).
+	fmx::Voice plain = makeVoice(sample, kA4, 3);
+	CHECK(worstOf(monoOf(plain, 4096), s) > 0.2f);
+}
+
+TEST_CASE("sample slot: as a modulator, a sine file at its root drives a Basic carrier as the Basic sine modulator does") {
+	const ClosedFormFile file { kRate / kA4, 4.0 * kRate };
+	const auto withCarrier = [](fmx::Controls c) {
+		asBasicSine(c.slot[0]);
+		c.slot[1].level = 0.0f;
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.6f;
+		return c;
+	};
+	fmx::Controls basic = allOffSlots();
+	asBasicSine(basic.slot[1]);
+	fmx::Controls sample = allOffSlots();
+	asSineSample(sample.slot[1], file, 3);
+	fmx::Voice vb = makeVoice(withCarrier(basic), kA4, 5);
+	fmx::Voice vs = makeVoice(withCarrier(sample), kA4, 5);
+	const std::vector<float> b = monoOf(vb, 4096);
+	const std::vector<float> s = monoOf(vs, 4096);
+	CAPTURE(worstOf(b, s));
+	CHECK(worstOf(b, s) < 3.0e-3f);
+	CHECK(rms(s, 1024, 3072) > 0.3);
+}
+
+TEST_CASE("sample slot: its pitch is a Basic slot's: Coarse and Fine give it the same ratio, and its read moves by that ratio") {
+	const ClosedFormFile file { kRate / kA4, 8.0 * kRate };
+	fmx::Controls basic = allOffSlots();
+	asBasicSine(basic.slot[0]);
+	basic.slot[0].coarseSemitones = 7.0f;
+	basic.slot[0].fineCents = 23.0f;
+	fmx::Controls sample = allOffSlots();
+	asSineSample(sample.slot[0], file, 4);
+	sample.slot[0].coarseSemitones = 7.0f;
+	sample.slot[0].fineCents = 23.0f;
+	fmx::Voice vb = makeVoice(basic, kA4, 7);
+	fmx::Voice vs = makeVoice(sample, kA4, 7);
+	CHECK(vs.ratioForTest(0) == vb.ratioForTest(0));
+	const double ratio = std::exp2((7.0 + 23.0 / 100.0) / 12.0);
+	CHECK(static_cast<double>(vs.ratioForTest(0)) == doctest::Approx(ratio).epsilon(1e-6));
+	const std::vector<float> b = monoOf(vb, 2048);
+	const std::vector<float> s = monoOf(vs, 2048);
+	CHECK(worstOf(b, s) < 3.0e-3f);
+	CHECK(vs.samplePosForTest(0) == doctest::Approx(2048.0 * kA4 * static_cast<double>(vs.ratioForTest(0)) / kRate * file.period).epsilon(1e-6));
+}
+
+TEST_CASE("sample slot: a one-shot is silent past its end while its read goes on with its phase, and Loop plays the span again; a note starts it at its start") {
+	const ClosedFormFile file { kRate / kA4, 4.0 * kRate }; // a long file of which End lets 600 frames play (about 5.5 periods): past End there is still audio to (wrongly) read
+	fmx::Controls once = allOffSlots();
+	asSineSample(once.slot[0], file, 5);
+	once.slot[0].sampleEnd = 600.0;
+	fmx::Voice v = makeVoice(once, kA4, 7);
+	const std::vector<float> out = monoOf(v, 4096);
+	CHECK(rms(out, 0, 400) > 0.3); // it sounds while the file lasts
+	// PAST THE END (600 frames at the file's speed): the slot reads nothing, and what is left is the decimators' ringing out (the slot is still in the mix, so they still run: below -180 dB here).
+	for (size_t i = 2048; i < out.size(); ++i) {
+		CAPTURE(i);
+		REQUIRE(std::fabs(out[i]) < 1.0e-9f);
+	}
+	// THE READ WENT ON: where the phase is, in periods, every one of them.
+	CHECK(v.samplePosForTest(0) == doctest::Approx(4096.0 * kA4 / kRate * file.period).epsilon(1e-9));
+	// AND WHAT THE SLOT ITSELF MAKES PAST THE END IS EXACTLY NOTHING (its peak, before the decimators).
+	(void)v.takeSlotPeak(0);
+	(void)monoOf(v, 512);
+	CHECK(v.takeSlotPeak(0) == 0.0f);
+	// LOOP: the span again and again.
+	fmx::Controls looped = once;
+	looped.slot[0].sampleLoop = true;
+	fmx::Voice vl = makeVoice(looped, kA4, 7);
+	const std::vector<float> l = monoOf(vl, 4096);
+	CHECK(rms(l, 2048, 2048) > 0.3);
+	// A NOTE STARTS IT AT ITS START.
+	v.noteOn(kA4, 7);
+	CHECK(v.samplePosForTest(0) == 0.0);
+	const std::vector<float> again = monoOf(v, 512);
+	CHECK(rms(again, 0, 400) > 0.3);
+}
+
+TEST_CASE("sample slot: a one-shot modulator past its end leaves its carrier as the carrier alone, in phase") {
+	const ClosedFormFile file { kRate / kA4, 4.0 * kRate };
+	fmx::Controls c = allOffSlots();
+	asBasicSine(c.slot[0]);
+	asSineSample(c.slot[1], file, 6);
+	c.slot[1].sampleEnd = 600.0; // 600 frames play; the file goes on past End
+	c.slot[1].level = 0.0f;
+	c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.6f;
+	fmx::Controls alone = allOffSlots();
+	asBasicSine(alone.slot[0]);
+	fmx::Voice v = makeVoice(c, kA4, 9);
+	fmx::Voice a = makeVoice(alone, kA4, 9);
+	const std::vector<float> withMod = monoOf(v, 4096);
+	const std::vector<float> plain = monoOf(a, 4096);
+	CHECK(worstOf(std::vector<float>(withMod.begin(), withMod.begin() + 256), std::vector<float>(plain.begin(), plain.begin() + 256)) > 0.05f); // modulated while the file lasts
+	float late = 0.0f;
+	for (size_t i = 1024; i < withMod.size(); ++i) {
+		late = std::max(late, std::fabs(withMod[i] - plain[i]));
+	}
+	CAPTURE(late);
+	CHECK(late < 1.0e-6f);
+}
+
+TEST_CASE("sample slot: a stereo file plays its second channel in the right ear (the slot's ears apart), the left as the mono call") {
+	ClosedFormFile file { kRate / kA4, 4.0 * kRate };
+	file.phase = 0.25; // channel 1 a cosine
+	fmx::Controls stereo = allOffSlots();
+	asSineSample(stereo.slot[0], file, 7, 2);
+	fmx::Voice v = makeVoice(stereo, kA4, 7);
+	std::vector<float> l(2048), r(2048);
+	for (int at = 0; at < 2048; at += 32) {
+		v.renderStereo(l.data() + at, r.data() + at, 32);
+	}
+	// EACH EAR AGAINST A MONO RENDER OF THAT CHANNEL ALONE: the sine left, the cosine right (a file whose channel 0 is the cosine).
+	fmx::Controls mono = allOffSlots();
+	asSineSample(mono.slot[0], file, 8, 1);
+	fmx::Voice vl = makeVoice(mono, kA4, 7);
+	ClosedFormFile shifted = file;
+	shifted.phase = 0.0;
+	const double lead = 0.25 * shifted.period;
+	struct Lead {
+		const ClosedFormFile* f;
+		double by;
+		static float read(const void* d, int, double frame, double step) noexcept {
+			const auto* x = static_cast<const Lead*>(d);
+			return frame >= 0.0 && frame < x->f->frames ? ClosedFormFile::read(x->f, 0, frame + x->by, step) : 0.0f;
+		}
+	} cosine { &shifted, lead };
+	fmx::Controls monoR = allOffSlots();
+	asSineSample(monoR.slot[0], file, 9, 1);
+	monoR.slot[0].sample.data = &cosine;
+	monoR.slot[0].sample.read = &Lead::read;
+	fmx::Voice vr = makeVoice(monoR, kA4, 7);
+	CHECK(worstOf(l, monoOf(vl, 2048)) < 1.0e-6f);
+	CHECK(worstOf(r, monoOf(vr, 2048)) < 1.0e-6f);
+	CHECK(worstOf(l, r) > 0.5f); // not vacuous: the ears differ
+}
+
+TEST_CASE("sample slot: a Sample slot that stands idle (out of the mix, reaching nothing) moves its read with its phase, steady or ramping, and sounds in place when it is brought in") {
+	const ClosedFormFile file { kRate / kA4, 8.0 * kRate };
+	fmx::Controls idle = allOffSlots();
+	asBasicSine(idle.slot[0]);
+	asSineSample(idle.slot[1], file, 10);
+	idle.slot[1].level = 0.0f; // not in the mix, and no route: not rendered
+	fmx::Voice v = makeVoice(idle, kA4, 7);
+	(void)monoOf(v, 1024);
+	CHECK_FALSE(v.renderedForTest(1));
+	CHECK(v.samplePosForTest(1) == doctest::Approx(1024.0 * kA4 / kRate * file.period).epsilon(1e-9));
+	// A RAMP (Coarse moved): the idle slot steps host sample by host sample, and its read with it.
+	fmx::Controls moved = idle;
+	moved.slot[1].coarseSemitones = 12.0f;
+	v.setControls(moved);
+	(void)monoOf(v, 1024);
+	CHECK_FALSE(v.renderedForTest(1));
+	const double after = v.samplePosForTest(1);
+	CHECK(after > 1024.0 * kA4 / kRate * file.period * 1.5); // past 1.5 x: the octave up took hold over the ramp
+	CHECK(after < 1024.0 * kA4 / kRate * file.period * 3.0);
+	// THE SAME STEPS AS A SLOT THAT SOUNDED ALL ALONG (the same controls, the slot in the mix): the read is where the idle one's is.
+	fmx::Controls sounding = idle;
+	sounding.slot[1].level = 1.0f;
+	fmx::Voice all = makeVoice(sounding, kA4, 7);
+	(void)monoOf(all, 1024);
+	CHECK(all.renderedForTest(1));
+	fmx::Controls soundingMoved = sounding;
+	soundingMoved.slot[1].coarseSemitones = 12.0f;
+	all.setControls(soundingMoved);
+	(void)monoOf(all, 1024);
+	CHECK(v.samplePosForTest(1) == doctest::Approx(all.samplePosForTest(1)).epsilon(1e-9));
+}
+
+TEST_CASE("sample slot: as a carrier, AM and ring modulation from a later slot act on a Sample's read as on a Basic slot's, by value") {
+	const ClosedFormFile file { kRate / kA4, 4.0 * kRate };
+	for (const bool ring : { false, true }) {
+		CAPTURE(ring);
+		const auto withModulator = [&](fmx::Controls c) {
+			asBasicSine(c.slot[1]);
+			c.slot[1].coarseSemitones = 5.0f;
+			c.slot[1].level = 0.0f;
+			fmx::Route& r = c.route[static_cast<size_t>(fmx::routeIndex(0, 1))];
+			(ring ? r.ring : r.am) = 0.7f;
+			return c;
+		};
+		fmx::Controls basic = allOffSlots();
+		asBasicSine(basic.slot[0]);
+		fmx::Controls sample = allOffSlots();
+		asSineSample(sample.slot[0], file, ring ? 12u : 11u);
+		fmx::Voice vb = makeVoice(withModulator(basic), kA4, 3);
+		fmx::Voice vs = makeVoice(withModulator(sample), kA4, 3);
+		const std::vector<float> b = monoOf(vb, 4096);
+		const std::vector<float> s = monoOf(vs, 4096);
+		CAPTURE(worstOf(b, s));
+		CHECK(worstOf(b, s) < 2.0e-3f);
+		fmx::Voice plain = makeVoice(sample, kA4, 3);
+		CHECK(worstOf(monoOf(plain, 4096), s) > 0.2f); // not vacuous: the modulation is heard
+	}
+}

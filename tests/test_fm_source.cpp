@@ -289,7 +289,8 @@ TEST_CASE("fm source: the row decodes to the descriptor's defaults, round-trips,
 	const fs::Settings clamped = fs::stateOf(wild, wild.size());
 	CHECK(clamped.level == 1.0f);
 	CHECK(clamped.coarse == -48.0f);
-	CHECK(clamped.kind == 3); // the last kind (Wavetable)
+	CHECK(clamped.kind == static_cast<int>(fs::Kind::Sample)); // the last kind
+	CHECK(clamped.kind == static_cast<int>(fs::Kind::kCount) - 1);
 	CHECK(clamped.fine == 0.0f);
 }
 
@@ -827,4 +828,217 @@ TEST_CASE("fm source: in the rack a shaping warp bends the oscillator's own read
 	INFO("flip error " << flipError);
 	CHECK(flipError < 0.05);
 	CHECK(error(flipOut, sineOf, delay) > 0.2);
+}
+
+// THE SAMPLE KIND'S FILE, SAVED AS A POINTER: the body round-trips into a fresh instance, and an Oscillator with no sample saves the table's
+// body alone (byte for byte what it saved before the Sample kind existed: nothing, with no table either).
+#include "fx/wavetable/wavetable_user.h"
+#include "fx/sampler/sample_file.h"
+#include "sampler_fixture.h"
+
+namespace {
+
+std::vector<uint8_t> bodyOf(const void* storage) {
+	std::vector<uint8_t> out;
+	feathers::device::ByteSink sink { &out, [](void* ctx, const uint8_t* data, size_t bytes) {
+		                                 auto* v = static_cast<std::vector<uint8_t>*>(ctx);
+		                                 v->insert(v->end(), data, data + bytes);
+	                                 } };
+	REQUIRE(fs::kBodyOps.saveState(storage, sink));
+	return out;
+}
+
+} // namespace
+
+TEST_CASE("fm source: a sample loaded into an Oscillator is saved as a pointer and is back in a fresh instance, adopted and read; with no sample the body is the table's alone") {
+	Instance a;
+	CHECK(bodyOf(a.storage).empty()); // no table, no sample: no body, as before
+	const std::string path = feathers::test::fixtureSamplePath();
+	const fs::SampleLoad took = fs::loadSample(a.storage, path);
+	REQUIRE_MESSAGE(took.ok, took.reason);
+	CHECK(fs::hasSample(a.storage));
+	CHECK(fs::sampleName(a.storage) == feathers::fx::sampler::displayName(path));
+	const std::vector<uint8_t> body = bodyOf(a.storage);
+	REQUIRE(body.size() > 12);
+	Instance b;
+	REQUIRE(fs::kBodyOps.loadState(b.storage, body.data(), body.size()));
+	CHECK(fs::hasSample(b.storage));
+	CHECK(fs::sampleName(b.storage) == fs::sampleName(a.storage));
+	CHECK(fs::sampleUnavailableReason(b.storage).empty());
+	CHECK(bodyOf(b.storage) == body); // the same pointer saved again
+	// THE AUDIO THREAD'S VIEW: nothing until the drain adopts it, then the file's frames and rate.
+	uint64_t serial = 1;
+	CHECK_FALSE(fs::adoptedSample(b.storage, &serial).usable());
+	CHECK(serial == 0);
+	fs::adoptSample(b.storage);
+	const feathers::fmx::SampleView v = fs::adoptedSample(b.storage, &serial);
+	REQUIRE(v.usable());
+	CHECK(serial != 0);
+	CHECK(v.frames == static_cast<double>(feathers::test::kFixtureSampleFrames));
+	CHECK(v.rate == 48000.0);
+	CHECK(v.channels == 2);
+	// A CLEARED SAMPLE SAVES THE TABLE'S BODY ALONE again: empty here.
+	fs::clearSample(b.storage);
+	CHECK(bodyOf(b.storage).empty());
+	// A BODY SAVED BEFORE THE SAMPLE KIND (a bare table's) still loads, with no sample.
+	Instance c;
+	REQUIRE(fs::kBodyOps.loadState(c.storage, nullptr, 0));
+	CHECK_FALSE(fs::hasSample(c.storage));
+	// TRUNCATED BYTES WITH THE HEADER ARE REFUSED.
+	Instance d;
+	CHECK_FALSE(fs::kBodyOps.loadState(d.storage, body.data(), 10));
+}
+
+TEST_CASE("fm source: a Sample row reaches the voice as a Sample slot of one part with no phase warp, its pitch a Basic slot's, its file and span from the Oscillator's own storage") {
+	Instance a;
+	REQUIRE(fs::loadSample(a.storage, feathers::test::fixtureSamplePath()).ok);
+	fs::adoptSample(a.storage);
+	fs::Settings s;
+	s.kind = static_cast<int>(fs::Kind::Sample);
+	s.coarse = 5.0f;
+	s.stackCount = 4;
+	s.stackDetune = 20.0f;
+	s.warp[0].type = 4; // Bend: a phase warp, which a Sample does not take
+	s.warp[0].amount = 0.7f;
+	s.sampleRoot = 57;
+	s.sampleStart = 0.25f;
+	s.sampleEnd = 0.75f;
+	s.sampleLoop = true;
+	const feathers::fmx::SlotControls c = fs::slotControlsOfOscillator(s, a.storage);
+	CHECK(c.kind == feathers::fmx::Kind::Sample);
+	CHECK(c.parts == 1);
+	CHECK(c.detuneCents == 0.0f);
+	CHECK(c.warp[0].type == feathers::fmwarp::PhaseWarp::None);
+	CHECK(c.coarseSemitones == doctest::Approx(5.0f)); // the pitch as a Basic slot's
+	fs::Settings basic = s;
+	basic.kind = static_cast<int>(fs::Kind::Basic);
+	CHECK(c.coarseSemitones == fs::slotControlsOf(basic).coarseSemitones);
+	CHECK(c.sampleRootKey == 57.0f);
+	CHECK(c.sampleLoop);
+	REQUIRE(c.sample.usable());
+	const double frames = static_cast<double>(feathers::test::kFixtureSampleFrames);
+	CHECK(c.sampleStart == doctest::Approx(0.25 * frames));
+	CHECK(c.sampleEnd == doctest::Approx(0.75 * frames));
+	CHECK(c.sampleSerial != 0);
+	// WITHOUT THE STORAGE (an Oscillator outside an FM lane): a Sample slot with no audio, silent.
+	CHECK_FALSE(fs::slotControlsOf(s).sample.usable());
+}
+
+// THE SAMPLE KIND AND THE WARP SLOTS: a route reaches a Sample as it reaches a Basic slot; a phase warp stored on a Sample is inert and kept.
+namespace {
+
+fs::Settings withWarp(fs::Settings s, int type, float amount, int input) {
+	s.warp[0] = { type, amount, input, 0.0f };
+	return s;
+}
+
+double rowRms(const std::vector<float>& x) {
+	double e = 0.0;
+	for (float v : x) {
+		e += static_cast<double>(v) * static_cast<double>(v);
+	}
+	return x.empty() ? 0.0 : std::sqrt(e / static_cast<double>(x.size()));
+}
+
+constexpr int kBendType = 4; // fm_warp.h's table: Off, PM, AM, RM, Bend, ...
+constexpr int kPmType = 1;
+
+/// A GROUPED VOICE RENDER of the slot a row makes (slot A, the rest Off), mono, 1024 samples in cuts of 37.
+std::vector<float> renderRow(const fs::Settings& s) {
+	fmx::Controls c;
+	for (fmx::SlotControls& x : c.slot) {
+		x = fs::offSlot();
+	}
+	c.slot[0] = fs::slotControlsOf(s);
+	fs::GroupedVoice g;
+	g.begin(c, kRate, 220.0, 5);
+	std::vector<float> l(1024, 0.0f), r(1024, 0.0f);
+	for (int at = 0; at < 1024; at += 37) {
+		g.renderAdd(l.data() + at, r.data() + at, std::min(37, 1024 - at), false);
+	}
+	return l;
+}
+
+} // namespace
+
+TEST_CASE("fm source: with no storage the Oscillator overload is the table-only call, for every kind, so a slot without its instance reads as it always did") {
+	for (int kind = 0; kind < static_cast<int>(fs::Kind::kCount); ++kind) {
+		CAPTURE(kind);
+		fs::Settings s = withWarp(fs::Settings {}, kBendType, 0.4f, fs::kWarpSourceNormal);
+		s.kind = kind;
+		s.coarse = 3.0f;
+		CHECK(fs::slotControlsOfOscillator(s, nullptr) == fs::slotControlsOf(s, nullptr));
+	}
+}
+
+TEST_CASE("fm source: a phase warp stored on a Sample oscillator is inert to the voice and to the routes, and it is kept in the row") {
+	fs::Settings s = withWarp(fs::Settings {}, kBendType, 0.8f, fs::kWarpSourceNormal);
+	s.kind = static_cast<int>(fs::Kind::Sample);
+	const fmx::SlotControls c = fs::slotControlsOf(s);
+	CHECK(c.warp[0].type == feathers::fmwarp::PhaseWarp::None);
+	CHECK(c.warp[1].type == feathers::fmwarp::PhaseWarp::None);
+	for (size_t lane = 0; lane < 4; ++lane) {
+		CAPTURE(lane);
+		fmx::Controls routes;
+		fs::addWarpRoutes(routes, lane, s);
+		CHECK(routes.route == fmx::Controls {}.route); // no route made of it
+	}
+	// KEPT: the row says Bend still, at its amount.
+	const fs::Settings back = fs::stateOf(fs::rowOf(s), fs::rowOf(s).size());
+	CHECK(back.warp[0].type == kBendType);
+	CHECK(back.warp[0].amount == doctest::Approx(0.8f));
+}
+
+TEST_CASE("fm source: Basic with Bend, then Sample, then Basic again renders bit for bit as Basic with Bend did") {
+	fs::Settings basic = withWarp(fs::Settings {}, kBendType, 0.6f, fs::kWarpSourceNormal);
+	basic.saw = 0.7f;
+	const std::vector<float> before = renderRow(basic);
+	fs::Row row = fs::rowOf(basic);
+	row[static_cast<size_t>(fs::Param::Kind)] = static_cast<float>(fs::Kind::Sample);
+	const fs::Settings asSample = fs::stateOf(row, row.size());
+	CHECK(fs::slotControlsOf(asSample).warp[0].type == feathers::fmwarp::PhaseWarp::None); // inert while a Sample
+	fs::Row again = fs::rowOf(asSample);
+	again[static_cast<size_t>(fs::Param::Kind)] = static_cast<float>(fs::Kind::Basic);
+	const fs::Settings backToBasic = fs::stateOf(again, again.size());
+	CHECK(backToBasic == basic);
+	CHECK(fs::slotControlsOf(backToBasic).warp[0].type == feathers::fmwarp::PhaseWarp::Bend); // the Bend is back
+	CHECK(renderRow(backToBasic) == before);
+	CHECK(rowRms(before) > 0.1); // not vacuous
+}
+
+TEST_CASE("fm source: a PM warp on a Sample oscillator makes the route a Basic oscillator's PM makes, at the same amount from the same lane, and the same pitch") {
+	for (size_t lane = 0; lane < 3; ++lane) {
+		CAPTURE(lane);
+		fs::Settings basic = withWarp(fs::Settings {}, kPmType, 0.35f, fs::kWarpSourceNormal);
+		basic.coarse = 4.0f;
+		fs::Settings sample = basic;
+		sample.kind = static_cast<int>(fs::Kind::Sample);
+		fmx::Controls rb, rs;
+		fs::addWarpRoutes(rb, lane, basic);
+		fs::addWarpRoutes(rs, lane, sample);
+		CHECK(rs.route == rb.route);
+		const fmx::Route& made = rs.route[static_cast<size_t>(fmx::routeIndex(static_cast<int>(lane), static_cast<int>(lane) + 1))];
+		CHECK(made.fm == doctest::Approx(0.35f * fs::kWarpTypes[kPmType].fullScale)); // the type's full scale at the amount
+		CHECK(fs::slotControlsOf(sample).coarseSemitones == fs::slotControlsOf(basic).coarseSemitones);
+	}
+	// AND IN THE VOICE THE ROUTE MOVES A SAMPLE'S READ BY c PERIODS AS IT MOVES A BASIC SLOT BY c CYCLES: test_fm_voice's "sample slot: as a carrier, ..." (same inc, the same offset times the frames a cycle is).
+}
+
+TEST_CASE("fm source: an AM or an RM warp on a Sample oscillator makes the route a Basic oscillator's makes, at the same amount from the same lane") {
+	for (const int type : { 2, 3 }) { // AM, RM
+		for (size_t lane = 0; lane < 3; ++lane) {
+			CAPTURE(type);
+			CAPTURE(lane);
+			fs::Settings basic = withWarp(fs::Settings {}, type, 0.45f, fs::kWarpSourceNormal);
+			fs::Settings sample = basic;
+			sample.kind = static_cast<int>(fs::Kind::Sample);
+			fmx::Controls rb, rs;
+			fs::addWarpRoutes(rb, lane, basic);
+			fs::addWarpRoutes(rs, lane, sample);
+			CHECK(rs.route == rb.route);
+			const fmx::Route& made = rs.route[static_cast<size_t>(fmx::routeIndex(static_cast<int>(lane), static_cast<int>(lane) + 1))];
+			CHECK((type == 2 ? made.am : made.ring) == doctest::Approx(0.45f * fs::kWarpTypes[type].fullScale));
+		}
+	}
+	// IN THE VOICE: test_fm_voice's "sample slot: as a carrier, AM and ring modulation ..." compares the Sample's render with the Basic's by value.
 }

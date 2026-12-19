@@ -135,7 +135,7 @@ struct FmFixture {
 
 constexpr double kPi = std::numbers::pi;
 
-/// THE OSCILLATOR'S CONTROLS THE CARD SHOWS BY THE SOURCE'S KIND (0 Basic Shapes, 1 Noise, 2 Sub), restated from what the engine reads: the kind always; Basic Shapes the four shapes (the picture), Oct, Semi, Coarse, Fine, Level and
+/// THE OSCILLATOR'S CONTROLS THE CARD SHOWS BY THE SOURCE'S KIND (0 Basic Shapes, 1 Noise, 2 Sub, 4 Sample), restated from what the engine reads: the kind always; Basic Shapes the four shapes (the picture), Oct, Semi, Coarse, Fine, Level and
 /// Phase; Noise the colour and the level; Sub the octave and the level. The on switch is the card head's.
 std::set<fs::Param> cardShows(int kind) {
 	std::set<fs::Param> out { fs::Param::Kind };
@@ -148,6 +148,12 @@ std::set<fs::Param> cardShows(int kind) {
 		out.insert(fs::Param::Color);
 		out.insert(fs::Param::Level);
 	}
+	else if (kind == static_cast<int>(fs::Kind::Sample)) {
+		// A SAMPLE: its file's controls and a Basic slot's pitch; one part (no stack), no start phase, no shapes.
+		for (const fs::Param p : { fs::Param::Level, fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine, fs::Param::RatioNum, fs::Param::RatioDen, fs::Param::SampleRoot, fs::Param::SampleStart, fs::Param::SampleEnd, fs::Param::SampleLoop }) {
+			out.insert(p);
+		}
+	}
 	else {
 		out.insert(fs::Param::Octave);
 		out.insert(fs::Param::Level);
@@ -158,8 +164,11 @@ std::set<fs::Param> cardShows(int kind) {
 	return out;
 }
 
-constexpr std::array<fs::Param, 24> kCardParams { fs::Param::Warp1Type, fs::Param::Warp1Amount, fs::Param::Warp1In, fs::Param::Warp2Type, fs::Param::Warp2Amount, fs::Param::Warp2In, fs::Param::Kind, fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine,
-	                                               fs::Param::Level, fs::Param::Phase, fs::Param::Color, fs::Param::Octave, fs::Param::RatioNum, fs::Param::RatioDen, fs::Param::StackCount, fs::Param::StackDetune, fs::Param::StackSpread };
+constexpr std::array<fs::Param, 28> kCardParams { fs::Param::Warp1Type, fs::Param::Warp1Amount, fs::Param::Warp1In, fs::Param::Warp2Type, fs::Param::Warp2Amount, fs::Param::Warp2In, fs::Param::Kind, fs::Param::Sine, fs::Param::Triangle, fs::Param::Saw, fs::Param::Square, fs::Param::PitchOct, fs::Param::PitchSemi, fs::Param::Coarse, fs::Param::Fine,
+	                                               fs::Param::Level, fs::Param::Phase, fs::Param::Color, fs::Param::Octave, fs::Param::RatioNum, fs::Param::RatioDen, fs::Param::StackCount, fs::Param::StackDetune, fs::Param::StackSpread,
+	                                               fs::Param::SampleRoot, fs::Param::SampleStart, fs::Param::SampleEnd, fs::Param::SampleLoop };
+/// THE KINDS THE CARD CASES WALK (the Wavetable has its own cases): Basic Shapes, Noise, Sub and Sample.
+constexpr std::array<int, 4> kCardKinds { 0, 1, 2, static_cast<int>(fs::Kind::Sample) };
 
 std::set<std::string> mixKeys() {
 	std::set<std::string> out;
@@ -230,7 +239,7 @@ TEST_CASE("fm stage: the oscillator in front is an ordinary card that shows its 
 		CAPTURE(w);
 		FmFixture f(w, h);
 		for (int front = 0; front < 4; ++front) {
-			for (int kind = 0; kind < 3; ++kind) {
+			for (const int kind : kCardKinds) {
 				f.kind(front, kind + 1);
 				feathers::ui::FmSourceCard* card = f.card(front);
 				std::set<fs::Param> got;
@@ -263,7 +272,7 @@ TEST_CASE("fm stage: the card's controls sit inside it and clear of one another,
 		FmFixture f(w, h);
 		CHECK(f.stage.compactForTest() == (w < 700.0f));
 		for (int front = 0; front < 4; ++front) {
-			for (int kind = 0; kind < 3; ++kind) {
+			for (const int kind : kCardKinds) {
 				f.kind(front, kind + 1);
 				feathers::ui::FmSourceCard* card = f.card(front);
 				std::set<visage::Frame*> frames;
@@ -345,7 +354,7 @@ TEST_CASE("fm stage: a warp's amount is greyed exactly where the engine hears no
 		f.head.setSource(lane, static_cast<fs::Param>(at + 2), input);
 	};
 	for (int receiver = 0; receiver < 4; ++receiver) {
-		for (int kind = 1; kind <= 3; ++kind) {
+		for (const int kind : { 1, 2, 3, static_cast<int>(fs::Kind::Sample) + 1 }) { // setKind's numbering: the kind plus one
 			for (const bool nextThere : { true, false }) {
 				for (int k = 0; k < 4; ++k) {
 					f.kind(k, k == receiver ? kind : 1);
@@ -359,14 +368,16 @@ TEST_CASE("fm stage: a warp's amount is greyed exactly where the engine hears no
 					f.stage.update();
 					feathers::ui::FmSourceCard* card = f.card(receiver);
 					const bool bends = fs::kWarpTypes[type].route == fs::WarpRoute::Phase;
-					const bool live = bends ? kind != 2 : type != 0 && receiver < 3 && nextThere && !(kind == 2 && type == 1);
+					// A PHASE WARP BENDS A CYCLE: a Noise (setKind 2) has none, and a Sample's read is not one. A route reaches a Sample as it reaches a Basic slot.
+					const bool sampleKind = kind == static_cast<int>(fs::Kind::Sample) + 1;
+					const bool live = bends ? kind != 2 && !sampleKind : type != 0 && receiver < 3 && nextThere && !(kind == 2 && type == 1);
 					CAPTURE(receiver);
 					CAPTURE(kind);
 					CAPTURE(nextThere);
 					CAPTURE(type);
 					CHECK(card->warpAmountLiveForTest(0) == live);
 					CHECK(card->warpAmountForTest(0)->enabled() == live);
-					CHECK(card->warpAmountLiveForTest(1) == (bends && kind != 2)); // no input: only a warp that needs none is heard
+					CHECK(card->warpAmountLiveForTest(1) == (bends && kind != 2 && !sampleKind)); // no input: only a warp that needs none is heard
 				}
 			}
 		}
@@ -3229,4 +3240,127 @@ TEST_CASE("fm stage: an FM lane's add menu offers a scanned effect plugin under 
 	feathers::hosting::setHostingEnabled(false);
 	std::error_code ec;
 	sfs::remove_all(root, ec);
+}
+
+#include "sampler_fixture.h"
+
+TEST_CASE("fm card: a Sample oscillator loads a file on the card's road, names it on its line, says why it is silent when it is, and dirties the patch only for a file it took") {
+	FmFixture f;
+	f.kind(0, static_cast<int>(fs::Kind::Sample) + 1);
+	f.head.lane(0)->drain(); // the instance is built: its storage holds the sample
+	f.stage.update();
+	feathers::ui::FmSourceCard* card = f.card(0);
+	REQUIRE(card->loadChipForTest() != nullptr);
+	CHECK(card->loadChipForTest()->isVisible());
+	CHECK(card->sampleLineForTest() == "No sample loaded.");
+	// A FILE THAT IS NOT THERE: refused, said, the line unchanged.
+	CHECK_FALSE(card->loadSampleFile("/nonexistent/feathers-no-such.wav"));
+	CHECK(card->sampleLineForTest() == "No sample loaded.");
+	// THE FIXTURE FILE: taken, named.
+	const std::string path = feathers::test::fixtureSamplePath();
+	REQUIRE(card->loadSampleFile(path));
+	(void)card->updateContent();
+	CHECK(card->sampleLineForTest() == feathers::fx::sampler::displayName(path));
+	const void* storage = f.head.lane(0)->containerSurfaceOf(f.head.source(0));
+	REQUIRE(storage != nullptr);
+	CHECK(fs::hasSample(storage));
+	CHECK(fs::sampleUnavailableReason(storage).empty());
+	// IN EVERY OTHER KIND THE CHIP AND THE FILE'S CONTROLS ARE NOT DRAWN (the file is kept: user data).
+	f.kind(0, 1);
+	card = f.card(0);
+	CHECK_FALSE(card->loadChipForTest()->isVisible());
+	CHECK_FALSE(card->sampleStartForTest()->isVisible());
+	CHECK(fs::hasSample(storage));
+}
+
+namespace {
+/// EVERY ROW OF A WARP BOX'S MENU: its id and its text, submenus walked.
+std::vector<std::pair<int, std::string>> warpRows(const visage::PopupMenu& m) {
+	std::vector<std::pair<int, std::string>> out;
+	for (const visage::PopupMenu& o : m.options()) {
+		if (!o.options().empty()) {
+			for (const auto& r : warpRows(o)) {
+				out.emplace_back(r.first, o.name().toUtf8() + " / " + r.second);
+			}
+		}
+		else if (!o.isBreak()) {
+			out.emplace_back(o.id(), o.name().toUtf8());
+		}
+	}
+	return out;
+}
+} // namespace
+
+TEST_CASE("fm card: a Sample oscillator's warp menu is the routes alone, a VIEW of the same ids and labels a Basic oscillator's menu has, and a pick stores what the Basic one stores") {
+	FmFixture f;
+	f.kind(0, 1); // Basic Shapes in lane A, which hears B, C and D
+	feathers::ui::FmSourceCard* card = f.card(0);
+	const auto basic = warpRows(card->warpBoxForTest(0)->menu());
+	f.kind(0, static_cast<int>(fs::Kind::Sample) + 1);
+	card = f.card(0);
+	const auto sample = warpRows(card->warpBoxForTest(0)->menu());
+	// THE SAMPLE'S ROWS ARE THE BASIC'S WITHOUT THE PHASE TYPES: every row identical, id and text, none renumbered.
+	std::vector<std::pair<int, std::string>> expected;
+	for (const auto& r : basic) {
+		const int type = r.first / feathers::ui::FmWarpBox::kStride;
+		if (type == 0 || fs::kWarpTypes[type].route != fs::WarpRoute::Phase) {
+			expected.push_back(r);
+		}
+	}
+	CHECK(sample == expected);
+	CHECK(sample.size() < basic.size()); // not vacuous: phase types were offered to the Basic
+	// A PICK OF PM FROM LANE C stores type 1 and input "Lane C", as on the Basic.
+	const int pm = 1 * feathers::ui::FmWarpBox::kStride + fs::kWarpSourceLaneA + 2;
+	REQUIRE(std::any_of(sample.begin(), sample.end(), [&](const auto& r) { return r.first == pm; }));
+	card->warpBoxForTest(0)->pick(pm);
+	f.head.lane(0)->drain();
+	CHECK(f.head.lane(0)->fieldAt(f.head.source(0), static_cast<size_t>(fs::Param::Warp1Type)) == 1.0f);
+	CHECK(f.head.lane(0)->fieldAt(f.head.source(0), static_cast<size_t>(fs::Param::Warp1In)) == static_cast<float>(fs::kWarpSourceLaneA + 2));
+}
+
+TEST_CASE("fm card: on a Sample oscillator a warp drawn Off (none, or a stored phase warp) has its Amount and Variation hidden, not greyed; a route shows its Amount") {
+	FmFixture f;
+	f.kind(0, static_cast<int>(fs::Kind::Sample) + 1);
+	const auto setType = [&](int type) {
+		f.head.setSource(0, fs::Param::Warp1Type, type);
+		f.stage.update();
+	};
+	setType(0);
+	feathers::ui::FmSourceCard* card = f.card(0);
+	CHECK(card->warpBoxForTest(0)->readout() == "Off");
+	CHECK_FALSE(card->warpAmountForTest(0)->isVisible());
+	setType(11); // Fold, a phase warp that reads a Variation: stored, inert on a Sample
+	card = f.card(0);
+	CHECK(card->warpBoxForTest(0)->readout() == "Off");
+	CHECK_FALSE(card->warpAmountForTest(0)->isVisible());
+	CHECK_FALSE(card->warpVariationForTest(0)->isVisible());
+	setType(1); // PM: a route a Sample takes
+	card = f.card(0);
+	CHECK(card->warpBoxForTest(0)->readout() != "Off");
+	CHECK(card->warpAmountForTest(0)->isVisible());
+	// THE SAME STORED FOLD ON A BASIC SLOT IS A LIVE WARP, drawn by name with its Amount and Variation.
+	setType(11);
+	f.kind(0, 1);
+	card = f.card(0);
+	CHECK(card->warpBoxForTest(0)->readout() == "Fold");
+	CHECK(card->warpAmountForTest(0)->isVisible());
+	CHECK(card->warpVariationForTest(0)->isVisible());
+}
+
+TEST_CASE("fm warp box: a Sample oscillator's box is live where it has a lane to hear (A), and not in lane D or in the rack, where it has nothing to hear and no cycle to bend") {
+	FmFixture f;
+	feathers::ui::FmSourceCard* card = f.card(0);
+	feathers::ui::FmWarpBox* box = card->warpBoxForTest(0);
+	REQUIRE(box != nullptr);
+	box->setPlace(0, true, false);
+	CHECK(box->live());
+	box->setPlace(3, true, false);
+	CHECK_FALSE(box->live());
+	box->setPlace(-1, true, false);
+	CHECK_FALSE(box->live());
+	// A BASIC SLOT IN THE SAME PLACES: lane D and the rack bend its own cycle, so they are live (not vacuous).
+	box->setPlace(3, true, true);
+	CHECK(box->live());
+	box->setPlace(-1, true, true);
+	CHECK(box->live());
 }

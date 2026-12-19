@@ -625,6 +625,11 @@ struct RackPatch {
 	std::string label;
 	/// Chain by chain, each in its order.
 	std::vector<Device> device;
+	/// **WHAT THE HOST PARKED, NOT RUN** — Feathers' root engines that are not the chosen one (the FM Rack while the Sampler engine plays, and the other
+	/// way round: `ParamBridge`'s stash), each as a patch of its own holding the one device and the routes that touched it, exactly as a chain holds them.
+	/// Written under "stash" only when it holds one, so a document with none is byte for byte what it was; a reader that does not know the member reads
+	/// everything else and drops only this.
+	std::vector<RackPatch> stash;
 	std::vector<Route> route;
 	/// **WHAT THIS CHAIN EXPORTS TO THE HOST OUTSIDE** (backlog NZ (b)) — a Chain container's export table, row by row:
 	/// the inner source each row names (`device` kNoInstance for one of this chain's macros, `index` its number). An

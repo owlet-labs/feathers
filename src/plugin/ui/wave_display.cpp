@@ -397,6 +397,7 @@ bool WaveDisplay::drawsWhatPlays(OscType engine) noexcept {
 	case OscType::Additive:
 	case OscType::Pluck:
 	case OscType::Fm:
+	case OscType::Sampler:
 	case OscType::kCount: break;
 	}
 	return false;

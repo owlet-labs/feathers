@@ -1173,6 +1173,14 @@ public:
 	/// default body of four sources, and switched on. With the engine on anything else it is switched OFF, not removed, so the sources and routes the hand made are still there when FM returns. Returns whether the record changed. Each
 	/// engine that becomes a root device will name its own seat the same way; the root's mechanics (`seatRoot`) are engine-neutral.
 	bool provisionRoot(bool fmEngine);
+	/// **THE ROOT FOR ANY ENGINE** (message thread): the engine that is a root device (FM: the FM Rack; the Sampler: `fx::sampler::kEngineDescriptor`) is seated
+	/// and switched on; any other engine leaves the root where it is, switched off. A root of ANOTHER engine's kind is not destroyed: it is PARKED in the
+	/// stash (its row, body, labels and the routes that touched it, `rack::RackPatch::stash`), saved with the patch, and put back when its engine returns —
+	/// so FM to Sampler and back keeps the FM patch, and the other way round the sample. With nothing parked for it the engine's device starts fresh (FM: the
+	/// default body). `provisionRoot(bool)` is this with FM or with no root engine. Returns whether the record changed.
+	bool provisionRootFor(OscType engine);
+	/// TEST SEAM: what the stash holds, one patch per parked engine device.
+	[[nodiscard]] const std::vector<rack::RackPatch>& rootStashForTest() const noexcept { return rootStash_; }
 	/// **THE ROOT CHAIN'S SEAT** (message thread). `seatRoot(tag, body)` puts the oscillator-type source `tag` names in the root chain — replacing what was there, or keeping it when it is the same kind (its settings stand) — filing `body` under it when one is
 	/// given, and returns its id, or `kNoInstance` when `tag` is not a source the root takes (`maySitInRoot`). `clearRoot()` empties it. These are the only roads in: the structural verbs (remove, move, insert) refuse the root chain, so no
 	/// hand-driven surface can reach it. Both return what changed through the record's ordinary publish.
@@ -1989,6 +1997,12 @@ private:
 	/// `nextInstanceId` fields are TRANSPORT: `fxChain()` and `modRack()` report this, a restore takes the
 	/// MAXIMUM of what it is handed and what is here. Declared before the record, which holds a reference.
 	backplane::InstanceCounter ids_;
+	/// **THE PARKED ROOT ENGINES** (`provisionRootFor`): message thread only, never in the record, so never built, run or published to the audio thread.
+	std::vector<rack::RackPatch> rootStash_;
+	/// Parks the root device (and the routes that touch it) and empties the root; false when there is none.
+	bool stashRoot();
+	/// Puts back the parked device of kind `tag` at the root; its id, or none when nothing of that kind is parked.
+	DeviceInstanceId unstashRoot(const char* tag);
 
 	/// **THE RECORD — WHAT FEATHERS' CHAINS ARE** (chain-as-a-
 	/// device 5b, C4). Two chains in rank order — the strip, then the fx lane (`feathers_chains.h`) — every

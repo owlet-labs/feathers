@@ -1624,6 +1624,20 @@ bool rackToText(const RackPatch& patch, std::string* out, bool indented) {
 		w.string(device::clampMacroName(name)); // clamped here, so no name a caller hands in reads back longer
 	}
 	w.endArray();
+	// WHAT THE HOST PARKED (`RackPatch::stash`), only when it holds something: each a whole patch document of its own.
+	if (!patch.stash.empty()) {
+		w.key("stash");
+		w.beginArray();
+		for (const RackPatch& parked : patch.stash) {
+			std::string text;
+			json::Value document;
+			if (!rackToText(parked, &text, false) || !json::parse(text, &document, documentLimits())) {
+				return false;
+			}
+			w.value(document);
+		}
+		w.endArray();
+	}
 	// THE CHAIN'S OWN NAME, only when it has one (a Rack's chain; see `RackPatch::label`).
 	if (!patch.label.empty()) {
 		w.key("label");
@@ -1776,6 +1790,19 @@ bool parseRackText(std::string_view text, RackPatch* out, LoadReport* report) {
 				device.hasSite = true;
 			}
 			out->device.push_back(std::move(device)); // a tag this build cannot run is still recorded
+		}
+	}
+	// WHAT THE HOST PARKED (`RackPatch::stash`): absent from every patch that never parked a device; each entry a patch document read on this same road.
+	if (const json::Value* stash = doc.find("stash"); stash != nullptr) {
+		if (!stash->isArray() || stash->items.size() > kMaxCount) {
+			return notLoaded(report, "what the patch parked is not a list");
+		}
+		for (const json::Value& node : stash->items) {
+			RackPatch parked;
+			if (!node.isObject() || !parseRackText(json::toCompactText(node), &parked, report)) {
+				return notLoaded(report, "what the patch parked could not be read");
+			}
+			out->stash.push_back(std::move(parked));
 		}
 	}
 	if (const json::Value* routes = doc.find("routes"); routes != nullptr) {

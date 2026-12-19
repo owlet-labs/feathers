@@ -232,7 +232,8 @@ void EngineRail::refreshEnablement() {
 	// on a Weave side), so it greys there — the honesty rule, read from the engine's own skip.
 	// AND PLUCK READS NONE EITHER: its string has no cycle to read at an offset (the String road never reads the phase).
 	const OscType engine = oscTypeFromValue(bridge_.value(static_cast<clap_id>(ParamId::OscType)));
-	const bool phaseReads = engine != OscType::Resonate && engine != OscType::Pluck && engine != OscType::Fm;
+	// NOR THE SAMPLER: the root Sampler reads its file from Start, and no oscillator cycle sounds under it.
+	const bool phaseReads = engine != OscType::Resonate && engine != OscType::Pluck && engine != OscType::Fm && engine != OscType::Sampler;
 	phase_->setEnabled(phaseReads);
 	// PHASE WIDTH MIRRORS WHAT THE ROUTES ADD (Synth's `phaseSpreadLive_`): with nothing routed into Phase there is
 	// nothing to mirror, and it changes nothing.
@@ -332,7 +333,8 @@ std::string EngineRail::engineDisplayName(int index) {
 	// partial bank, Pluck a Karplus-Strong string), so they keep the bare name.
 	const char* name = kOscTypeNames[static_cast<size_t>(index)];
 	const bool bare = index == static_cast<int>(OscType::BasicShapes) || index == static_cast<int>(OscType::Additive)
-	                  || index == static_cast<int>(OscType::Pluck) || index == static_cast<int>(OscType::Fm);
+	                  || index == static_cast<int>(OscType::Pluck) || index == static_cast<int>(OscType::Fm)
+	                  || index == static_cast<int>(OscType::Sampler);
 	return bare ? std::string(name) : std::string("Phi") + name;
 }
 
@@ -361,7 +363,8 @@ void EngineRail::applyEngineVisibility() {
 	const OscType engineNow = oscTypeFromValue(bridge_.value(static_cast<clap_id>(ParamId::OscType)));
 	// AND FM DRAWS NONE OF THEM EITHER: its oscillators have a start phase each (on the FM stage) and no read offset, and a note-on always starts them at it, so
 	// the mode would change nothing (hidden, not greyed).
-	const bool pluck = engineNow == OscType::Pluck || engineNow == OscType::Fm;
+	// NOR THE SAMPLER: no oscillator cycle sounds under it, so no phase for a mode to reset or an offset to move.
+	const bool pluck = engineNow == OscType::Pluck || engineNow == OscType::Fm || engineNow == OscType::Sampler;
 	show(phaseWidth_.get(), page_ == Page::Pitch && !pluck);
 	show(phase_.get(), page_ == Page::Pitch && !pluck);
 	// OSC MODE IS DRAWN ON ADDITIVE AGAIN (backlog LY: phase drift in detune): the bank now starts each
@@ -379,7 +382,9 @@ void EngineRail::applyEngineVisibility() {
 }
 
 bool EngineRail::stackLive() const {
-	return oscTypeFromValue(bridge_.value(static_cast<clap_id>(ParamId::OscType))) != OscType::Fm;
+	// A ROOT ENGINE (FM, the Sampler) plays its own sound per note: the synth-wide stack stacks only a silent oscillator under it.
+	const OscType engine = oscTypeFromValue(bridge_.value(static_cast<clap_id>(ParamId::OscType)));
+	return engine != OscType::Fm && engine != OscType::Sampler;
 }
 
 void EngineRail::applyPageVisibility() {

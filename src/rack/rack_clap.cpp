@@ -2347,6 +2347,12 @@ private:
 			nullptr, // device_storage: the rack's cases read its engine directly
 			nullptr, // editor_mod: the rack's cases reach the editor's state through `RackEditor::modForTest`
 			nullptr, // device_id: the rack's cases ask its bridge
+			nullptr, // root_storage: the rack has no root chain
+			nullptr, // root_device
+			nullptr, // root_stash_count
+			nullptr, // root_stash_tag
+			nullptr, // set_root_control
+			nullptr, // engine_count_of
 		};
 		if (id != nullptr && std::strcmp(id, CLAP_EXT_FEATHERS_RACK_TEST) == 0) {
 			return &kTest;

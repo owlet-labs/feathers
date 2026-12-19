@@ -23,9 +23,24 @@
 #include "codec.h"
 #include "fx/sampler/sampler_types.h"
 
+#include <algorithm>
+#include <cstddef>
+
 namespace feathers::codecs {
 
 /// This device's row codec for tests/test_device_ranges.cpp, registered from its own file (backlog NY.1).
 inline constexpr Codec kSamplerCodec { fx::sampler::kTraits.tag, &tripSized<fx::sampler::Row, fx::sampler::Settings, &fx::sampler::stateOf, &fx::sampler::rowOf> };
+
+/// THE ENGINE'S ROW: the device's first `kEngineParamCount` controls (no Poly), decoded with those present and Poly at its default.
+inline RowVec tripSamplerEngine(const RowVec& in) {
+	fx::sampler::Row row {};
+	const size_t n = std::min(in.size(), fx::sampler::kEngineParamCount);
+	for (size_t i = 0; i < n; ++i) {
+		row[i] = in[i];
+	}
+	const fx::sampler::Row out = fx::sampler::rowOf(fx::sampler::stateOf(row, fx::sampler::kEngineParamCount));
+	return RowVec(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(fx::sampler::kEngineParamCount));
+}
+inline constexpr Codec kSamplerEngineCodec { fx::sampler::kEngineTraits.tag, &tripSamplerEngine };
 
 } // namespace feathers::codecs

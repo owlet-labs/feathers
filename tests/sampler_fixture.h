@@ -112,8 +112,10 @@ inline std::vector<uint8_t> fixtureSampleBody() {
 	return fx::sampler::encodePointer(true, p);
 }
 
-/// WHETHER `d` IS A SAMPLER.
-inline bool isSampler(const device::Descriptor& d) { return device::sameTag(d.traits.tag, fx::sampler::kTraits.tag); }
+/// WHETHER `d` IS A SAMPLER (the lane's, or the engine's root source).
+inline bool isSampler(const device::Descriptor& d) {
+	return device::sameTag(d.traits.tag, fx::sampler::kTraits.tag) || device::sameTag(d.traits.tag, fx::sampler::kEngineTraits.tag);
+}
 
 /// HAND A SAMPLER INSTANCE (a bus instance: the one that owns the sample) THE FIXTURE FILE, on the patch road (its body: the pointer, which the device
 /// follows to the file and checks by size and hash); nothing for any other device. True if it took. The road a loaded patch takes, and the one a sweep

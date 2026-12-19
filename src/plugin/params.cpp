@@ -2438,6 +2438,9 @@ bool ParamSet::save(const clap_ostream* stream) const {
 		if (kParams[i].id == ParamId::OscType && std::llround(stored) == static_cast<long long>(OscType::Fm)) {
 			stored = kStoredOscTypeFm; // see kStoredOscTypeFm: the file never holds the retired Drum's 7 for it
 		}
+		else if (kParams[i].id == ParamId::OscType && std::llround(stored) == static_cast<long long>(OscType::Sampler)) {
+			stored = kStoredOscTypeSampler; // its index, 8, is FM's stored value
+		}
 		if (!writeDouble(stream, stored)) {
 			return false;
 		}
@@ -2511,6 +2514,9 @@ bool ParamSet::read(const clap_istream* stream, Staged* staged, ReadFailure* why
 		}
 		if (kParams[static_cast<size_t>(index)].id == ParamId::OscType && std::llround(value) == std::llround(kStoredOscTypeFm)) {
 			value = static_cast<double>(OscType::Fm);
+		}
+		else if (kParams[static_cast<size_t>(index)].id == ParamId::OscType && std::llround(value) == std::llround(kStoredOscTypeSampler)) {
+			value = static_cast<double>(OscType::Sampler);
 		}
 		double sanitized = 0.0;
 		if (sanitizeValue(kParams[static_cast<size_t>(index)], value, &sanitized)) {

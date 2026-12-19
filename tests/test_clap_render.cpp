@@ -13059,3 +13059,439 @@ TEST_CASE("the Oscillator inside a Rack in the Synth's lane, against the same Os
 	        << amp(inRack, f60) << " and " << amp(inRack, f67));
 	CHECK(amp(top, f60) > 0.05);
 }
+
+//==================================================================================================//
+// THE SAMPLER ENGINE: the Engine menu's "Sampler", its root device, and the stash an engine switch keeps//
+//==================================================================================================//
+
+#include "fx/fmrack/fm_rack_types.h"
+
+namespace {
+
+const clap_plugin_feathers_test_chain* chainExt(const clap_plugin* p) {
+	return static_cast<const clap_plugin_feathers_test_chain*>(p->get_extension(p, CLAP_EXT_FEATHERS_TEST_CHAIN));
+}
+
+/// THE ENGINE WRITTEN AS A HOST WRITES IT, then the main-thread visit and the editor's beat that seat, park and build the root. The allocations the
+/// two blocks' process() calls made, for the switch's no-allocation promise.
+long engineTo(HostedPlugin& host, feathers::OscType engine) {
+	EventList events;
+	events.pushParam(0, static_cast<clap_id>(feathers::ParamId::OscType), static_cast<double>(engine));
+	(void)host.run(kSamplerBlock, events);
+	long allocations = host.allocationsInLastProcess();
+	events.clear();
+	mainThreadVisit(host.plugin());
+	REQUIRE(chainExt(host.plugin())->provision(host.plugin()));
+	(void)host.run(kSamplerBlock, events); // the new root is adopted at this block
+	allocations += host.allocationsInLastProcess();
+	(void)host.run(kSamplerBlock, events);
+	allocations += host.allocationsInLastProcess();
+	return allocations;
+}
+
+/// THE FIRST DEVICE RECORD OF KIND `tag` IN A SAVE, as the chains document writes it (the object's text, braces matched), or empty: a device's whole
+/// stored state, its body included, compared as bytes.
+std::string deviceRecordOf(const std::vector<uint8_t>& bytes, const char* tag) {
+	const std::string text(bytes.begin(), bytes.end());
+	const std::string needle = std::string("\"") + tag + "\"";
+	size_t at = text.find(needle);
+	while (at != std::string::npos) {
+		const size_t open = text.rfind('{', at);
+		if (open != std::string::npos && text.find("\"tag\"", open) < at) {
+			int depth = 0;
+			for (size_t k = open; k < text.size(); ++k) {
+				depth += text[k] == '{' ? 1 : text[k] == '}' ? -1 : 0;
+				if (depth == 0) {
+					return text.substr(open, k - open + 1);
+				}
+			}
+		}
+		at = text.find(needle, at + 1);
+	}
+	return {};
+}
+
+/// THE SAME RECORD WITHOUT ITS INSTANCE ID (the first `"id"` member): two plugins mint ids in their own order, and an id is an address, not content.
+std::string withoutId(std::string record) {
+	const size_t at = record.find("\"id\"");
+	if (at == std::string::npos) {
+		return record;
+	}
+	size_t end = record.find_first_of(",}", at);
+	return record.erase(at, end == std::string::npos ? std::string::npos : end - at);
+}
+
+std::vector<std::string> stashTags(const clap_plugin* p) {
+	std::vector<std::string> out;
+	const auto* chain = chainExt(p);
+	for (uint32_t i = 0; i < chain->root_stash_count(p); ++i) {
+		char tag[16] = {};
+		if (chain->root_stash_tag(p, i, tag, sizeof(tag))) {
+			out.emplace_back(tag);
+		}
+	}
+	return out;
+}
+
+/// THE ROOT'S SAMPLE, LOADED AS THE STAGE'S EDITOR LOADS IT (the running instance's own road; the save asks it for its pointer).
+void loadRootSample(HostedPlugin& host, const std::string& file) {
+	void* storage = const_cast<void*>(chainExt(host.plugin())->root_storage(host.plugin()));
+	REQUIRE(storage != nullptr);
+	REQUIRE(smp::loadFile(storage, file).ok);
+	EventList none;
+	(void)host.run(kSamplerBlock, none);
+}
+
+std::vector<uint8_t> saveState(HostedPlugin& host) {
+	const auto* state = static_cast<const clap_plugin_state*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_STATE));
+	REQUIRE(state != nullptr);
+	StateBytes saved;
+	clap_ostream out = saved.out();
+	REQUIRE(state->save(host.plugin(), &out));
+	return saved.bytes;
+}
+
+void loadState(HostedPlugin& host, const std::vector<uint8_t>& bytes) {
+	const auto* state = static_cast<const clap_plugin_state*>(host.plugin()->get_extension(host.plugin(), CLAP_EXT_STATE));
+	REQUIRE(state != nullptr);
+	StateBytes in;
+	in.bytes = bytes;
+	clap_istream stream = in.in();
+	REQUIRE(state->load(host.plugin(), &stream));
+	EventList none;
+	(void)host.run(kSamplerBlock, none);
+	mainThreadVisit(host.plugin());
+	REQUIRE(chainExt(host.plugin())->provision(host.plugin()));
+	(void)host.run(kSamplerBlock, none);
+	(void)host.run(kSamplerBlock, none);
+}
+
+/// TWO NOTES (60 and 67) ON THE PLUGIN AS IT STANDS: the left output of `blocks` blocks from the note.
+std::vector<float> twoNotes(HostedPlugin& host, int blocks) {
+	EventList events;
+	events.pushNote(CLAP_EVENT_NOTE_ON, kOn, 60, 60, 1.0);
+	events.pushNote(CLAP_EVENT_NOTE_ON, kOn, 67, 67, 1.0);
+	std::vector<float> out;
+	for (int b = 0; b < blocks; ++b) {
+		(void)host.run(kSamplerBlock, events);
+		events.clear();
+		out.insert(out.end(), host.left().begin(), host.left().begin() + kSamplerBlock);
+	}
+	return out;
+}
+
+/// WHAT THE ROOT'S FILE PLAYS AT TWO NOTES, against the same notes over a DC file (the voices' gain, measured): the worst difference from the
+/// restatement `g * (x(n) + x(n * r))`, past the first 400 samples.
+float twoNotesWorst(const std::vector<float>& tone, const std::vector<float>& dc) {
+	const double r = std::pow(2.0, 7.0 / 12.0);
+	float worst = 0.0f;
+	for (size_t i = kOn + 400; i < tone.size() && i < dc.size(); ++i) {
+		const double n = static_cast<double>(i) - kOn;
+		const double g = static_cast<double>(dc[i]) / 0.5;
+		const double want = g * (0.5 * std::sin(2.0 * 3.14159265358979323846 * kSamplerTone * n / 48000.0)
+		                         + 0.5 * std::sin(2.0 * 3.14159265358979323846 * kSamplerTone * n * r / 48000.0));
+		worst = std::max(worst, static_cast<float>(std::fabs(static_cast<double>(tone[i]) - want)));
+	}
+	return worst;
+}
+
+std::vector<float> samplerEngineTwoNotes(const std::string& file) {
+	HostedPlugin host;
+	REQUIRE(engineTo(host, feathers::OscType::Sampler) == 0);
+	loadRootSample(host, file);
+	return twoNotes(host, 40);
+}
+
+} // namespace
+
+TEST_CASE("the Sampler engine: choosing it seats a Sampler at the root, the synth's own oscillator adds nothing, and a loaded file plays two notes at their pitches, by value") {
+	const SamplerFolder folder;
+	const std::string tone = folder.write("tone.wav", samplerSine(96000));
+	const std::string dc = folder.write("dc.wav", std::vector<float>(96000, 0.25f));
+	{
+		HostedPlugin host;
+		CHECK(chainExt(host.plugin())->root_device(host.plugin()) == UINT32_MAX); // no root on the default engine
+		REQUIRE(engineTo(host, feathers::OscType::Sampler) == 0);
+		CHECK(chainExt(host.plugin())->root_device(host.plugin()) != UINT32_MAX);
+		CHECK(chainExt(host.plugin())->root_storage(host.plugin()) != nullptr);
+		// NO FILE YET: the engine is silent, the synth's own oscillator included.
+		const std::vector<float> silent = twoNotes(host, 20);
+		CHECK(std::all_of(silent.begin(), silent.end(), [](float x) { return x == 0.0f; }));
+	}
+	const std::vector<float> withTone = samplerEngineTwoNotes(tone);
+	const std::vector<float> withDc = samplerEngineTwoNotes(dc);
+	const float worst = twoNotesWorst(withTone, withDc);
+	CAPTURE(worst);
+	CHECK(worst < 3.0e-3f);
+	CHECK(*std::max_element(withDc.begin(), withDc.end()) > 0.1f); // not vacuous: the voices are heard
+}
+
+TEST_CASE("the Sampler engine: Sampler to Additive and back keeps the sample and its settings, through a save and a load into a fresh plugin in the middle and at the end") {
+	const SamplerFolder folder;
+	const std::string dc = folder.write("dc.wav", std::vector<float>(96000, 0.25f));
+	std::vector<uint8_t> middle;
+	{
+		HostedPlugin host;
+		REQUIRE(engineTo(host, feathers::OscType::Sampler) == 0);
+		loadRootSample(host, dc);
+		REQUIRE(chainExt(host.plugin())->set_root_control(host.plugin(), "Sampler Level", 0.5));
+		REQUIRE(engineTo(host, feathers::OscType::Additive) == 0);
+		// ANOTHER ENGINE: the root Sampler stays, switched off (nothing parked: Additive needs no root).
+		CHECK(chainExt(host.plugin())->root_device(host.plugin()) != UINT32_MAX);
+		CHECK(stashTags(host.plugin()).empty());
+		middle = saveState(host);
+	}
+	std::vector<uint8_t> end;
+	std::vector<float> heard;
+	{
+		HostedPlugin fresh;
+		loadState(fresh, middle);
+		REQUIRE(engineTo(fresh, feathers::OscType::Sampler) == 0);
+		const void* storage = chainExt(fresh.plugin())->root_storage(fresh.plugin());
+		REQUIRE(storage != nullptr);
+		CHECK(smp::hasSample(storage));
+		heard = twoNotes(fresh, 30);
+		end = saveState(fresh);
+	}
+	HostedPlugin last;
+	loadState(last, end);
+	const std::vector<float> again = twoNotes(last, 30);
+	CHECK(again == heard);
+	// BY VALUE: Level 0.5 of a DC 0.25 file, two voices: twice 0.125 times the voices' gain — against the same run at Level 1.
+	HostedPlugin full;
+	REQUIRE(engineTo(full, feathers::OscType::Sampler) == 0);
+	loadRootSample(full, dc);
+	const std::vector<float> unity = twoNotes(full, 30);
+	float worst = 0.0f;
+	for (size_t i = 400; i < unity.size(); ++i) {
+		worst = std::max(worst, std::fabs(heard[i] - 0.5f * unity[i]));
+	}
+	CAPTURE(worst);
+	CHECK(worst < 1.0e-6f);
+	CHECK(*std::max_element(unity.begin(), unity.end()) > 0.1f);
+}
+
+TEST_CASE("the Sampler engine: FM to Sampler to FM keeps the FM Rack's body byte for byte, and Sampler to FM to Sampler the sample, through fresh plugins in the middle and at the end") {
+	const SamplerFolder folder;
+	const std::string dc = folder.write("dc.wav", std::vector<float>(48000, 0.25f));
+	const auto* fmTag = feathers::fx::fmrack::kTraits.tag;
+	// FM FIRST: its whole record (row, body, everything stored) as the save writes it, before it is ever parked.
+	std::string fmRecord;
+	std::vector<uint8_t> middle;
+	{
+		HostedPlugin host;
+		REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+		fmRecord = deviceRecordOf(saveState(host), fmTag);
+		REQUIRE_FALSE(fmRecord.empty());
+		REQUIRE(engineTo(host, feathers::OscType::Sampler) == 0);
+		CHECK(stashTags(host.plugin()) == std::vector<std::string> { fmTag });
+		loadRootSample(host, dc);
+		middle = saveState(host);
+	}
+	std::vector<uint8_t> afterFm;
+	{
+		HostedPlugin fresh;
+		loadState(fresh, middle);
+		CHECK(stashTags(fresh.plugin()) == std::vector<std::string> { fmTag }); // the parked FM Rack came with the patch
+		REQUIRE(engineTo(fresh, feathers::OscType::Fm) == 0);
+		CHECK(stashTags(fresh.plugin()) == std::vector<std::string> { smp::kEngineTraits.tag });
+		afterFm = saveState(fresh);
+		// THE FM RACK BACK AT THE ROOT IS THE ONE PARKED, BYTE FOR BYTE: its record in the chains, not a fresh default.
+		CHECK(deviceRecordOf(afterFm, fmTag) == fmRecord);
+	}
+	{
+		HostedPlugin last;
+		loadState(last, afterFm);
+		REQUIRE(engineTo(last, feathers::OscType::Sampler) == 0);
+		const void* storage = chainExt(last.plugin())->root_storage(last.plugin());
+		REQUIRE(storage != nullptr);
+		CHECK(smp::hasSample(storage)); // the sample came back from the stash
+		CHECK(stashTags(last.plugin()) == std::vector<std::string> { fmTag });
+		// AND FM AGAIN: the FM Rack's patch is the one first parked, byte for byte (the chains block's text of the root, before and after).
+		const std::vector<uint8_t> beforeBack = saveState(last);
+		REQUIRE(engineTo(last, feathers::OscType::Fm) == 0);
+		REQUIRE(engineTo(last, feathers::OscType::Sampler) == 0);
+		CHECK(saveState(last) == beforeBack); // a round trip through the stash changes nothing that is saved
+	}
+}
+
+TEST_CASE("the Sampler engine: a patch that never chose it saves without a stash, and an old patch loads and re-saves byte for byte") {
+	std::vector<uint8_t> plain;
+	{
+		HostedPlugin host;
+		plain = saveState(host);
+		CHECK_FALSE(containsTag(plain, "\"stash\""));
+	}
+	{
+		HostedPlugin fresh;
+		loadState(fresh, plain);
+		CHECK(saveState(fresh) == plain);
+	}
+	// AN FM PATCH THAT NEVER CHOSE THE SAMPLER: no stash either, and it re-saves as it was.
+	std::vector<uint8_t> fm;
+	{
+		HostedPlugin host;
+		REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+		fm = saveState(host);
+		CHECK_FALSE(containsTag(fm, "\"stash\""));
+	}
+	HostedPlugin fresh;
+	loadState(fresh, fm);
+	CHECK(saveState(fresh) == fm);
+}
+
+TEST_CASE("the Sampler engine: its stored value is 9, FM's 8 still loads FM, and the retired Drum's 7 still loads the default engine") {
+	HostedPlugin host;
+	REQUIRE(engineTo(host, feathers::OscType::Sampler) == 0);
+	const std::vector<uint8_t> saved = saveState(host);
+	// THE ENGINE'S STORED DOUBLE, read where the parameter road writes it: after its id.
+	const auto storedOf = [](const std::vector<uint8_t>& bytes) {
+		const auto id = static_cast<uint32_t>(feathers::ParamId::OscType);
+		for (size_t i = 0; i + 12 <= bytes.size(); ++i) {
+			uint32_t at = 0;
+			std::memcpy(&at, bytes.data() + i, 4);
+			if (at == id) {
+				double v = 0.0;
+				std::memcpy(&v, bytes.data() + i + 4, 8);
+				if (v >= 0.0 && v <= 16.0 && v == std::floor(v)) {
+					return v;
+				}
+			}
+		}
+		return -1.0;
+	};
+	CHECK(storedOf(saved) == feathers::kStoredOscTypeSampler);
+	HostedPlugin fresh;
+	loadState(fresh, saved);
+	const auto* params = static_cast<const clap_plugin_params*>(fresh.plugin()->get_extension(fresh.plugin(), CLAP_EXT_PARAMS));
+	REQUIRE(params != nullptr);
+	double v = -1.0;
+	REQUIRE(params->get_value(fresh.plugin(), static_cast<clap_id>(feathers::ParamId::OscType), &v));
+	CHECK(v == static_cast<double>(feathers::OscType::Sampler));
+	// THE OTHER TWO STORED VALUES, written into the same stream where the engine's double stands (the end marker made again over the new bytes):
+	// 8 is FM's and loads FM; 7 was the retired Drum's and loads the default engine.
+	const auto withStored = [&](double stored) {
+		size_t payload = 0;
+		REQUIRE(feathers::state::checkTrailer(saved, &payload) == feathers::state::TrailerCheck::Ok);
+		std::vector<uint8_t> bytes(saved.begin(), saved.begin() + static_cast<std::ptrdiff_t>(payload));
+		const auto id = static_cast<uint32_t>(feathers::ParamId::OscType);
+		bool written = false;
+		for (size_t i = 0; i + 12 <= bytes.size() && !written; ++i) {
+			uint32_t at = 0;
+			std::memcpy(&at, bytes.data() + i, 4);
+			double was = 0.0;
+			std::memcpy(&was, bytes.data() + i + 4, 8);
+			if (at == id && was == feathers::kStoredOscTypeSampler) {
+				std::memcpy(bytes.data() + i + 4, &stored, 8);
+				written = true;
+			}
+		}
+		REQUIRE(written);
+		feathers::state::appendTrailer(bytes);
+		return bytes;
+	};
+	const auto engineAfterLoading = [&](const std::vector<uint8_t>& bytes) {
+		HostedPlugin other;
+		loadState(other, bytes);
+		const auto* p = static_cast<const clap_plugin_params*>(other.plugin()->get_extension(other.plugin(), CLAP_EXT_PARAMS));
+		double e = -1.0;
+		REQUIRE(p->get_value(other.plugin(), static_cast<clap_id>(feathers::ParamId::OscType), &e));
+		return e;
+	};
+	CHECK(engineAfterLoading(withStored(feathers::kStoredOscTypeFm)) == static_cast<double>(feathers::OscType::Fm));
+	HostedPlugin plain;
+	const auto* plainParams = static_cast<const clap_plugin_params*>(plain.plugin()->get_extension(plain.plugin(), CLAP_EXT_PARAMS));
+	double defaultEngine = -1.0;
+	REQUIRE(plainParams->get_value(plain.plugin(), static_cast<clap_id>(feathers::ParamId::OscType), &defaultEngine));
+	CHECK(engineAfterLoading(withStored(feathers::kRetiredOscTypeDrum)) == defaultEngine);
+}
+
+TEST_CASE("the Sampler engine: a parked engine device never runs, and the switch allocates nothing on the audio thread") {
+	const SamplerFolder folder;
+	const std::string dc = folder.write("dc.wav", std::vector<float>(48000, 0.25f));
+	HostedPlugin host;
+	CHECK(engineTo(host, feathers::OscType::Fm) == 0);
+	CHECK(engineTo(host, feathers::OscType::Sampler) == 0);
+	loadRootSample(host, dc);
+	CHECK(engineTo(host, feathers::OscType::Fm) == 0);
+	CHECK(engineTo(host, feathers::OscType::Sampler) == 0);
+	// THE PARKED FM RACK RUNS NOTHING: it is in no engine, only in the stash; the one source the engine holds is the Sampler, playing its file.
+	CHECK(chainExt(host.plugin())->engine_count_of(host.plugin(), feathers::fx::fmrack::kTraits.tag) == 0);
+	CHECK(chainExt(host.plugin())->engine_count_of(host.plugin(), smp::kEngineTraits.tag) == 1);
+	const void* storage = chainExt(host.plugin())->root_storage(host.plugin());
+	REQUIRE(storage != nullptr);
+	CHECK(smp::adoptedSerialForTest(storage) != 0);
+	CHECK(smp::hasSample(storage));
+	CHECK(stashTags(host.plugin()) == std::vector<std::string> { feathers::fx::fmrack::kTraits.tag });
+}
+
+TEST_CASE("the Sampler engine: on a loaded patch with nothing parked, the Sampler starts empty and FM starts as a fresh FM Rack, nothing invented") {
+	std::vector<uint8_t> plain;
+	{
+		HostedPlugin host;
+		plain = saveState(host);
+	}
+	// THE FRESH FM RACK, as a plugin that never saw the Sampler seats it.
+	std::string freshFm;
+	{
+		HostedPlugin host;
+		REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+		freshFm = deviceRecordOf(saveState(host), feathers::fx::fmrack::kTraits.tag);
+		REQUIRE_FALSE(freshFm.empty());
+		// FRESH IS THE FM RACK WITH ITS DEFAULT BODY, as the engine has always seated it (`fmrack::defaultBody`: the lanes and their Oscillators, as bytes),
+		// not an empty one.
+		CHECK(freshFm.find("\"$bin\"") != std::string::npos);
+		CHECK(freshFm.find("\"body\": null") == std::string::npos);
+	}
+	HostedPlugin host;
+	loadState(host, plain);
+	REQUIRE(engineTo(host, feathers::OscType::Sampler) == 0);
+	const void* storage = chainExt(host.plugin())->root_storage(host.plugin());
+	REQUIRE(storage != nullptr);
+	CHECK_FALSE(smp::hasPointer(storage)); // no file is invented
+	CHECK(stashTags(host.plugin()).empty());
+	REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+	CHECK(withoutId(deviceRecordOf(saveState(host), feathers::fx::fmrack::kTraits.tag)) == withoutId(freshFm));
+	CHECK(stashTags(host.plugin()) == std::vector<std::string> { smp::kEngineTraits.tag });
+}
+
+TEST_CASE("the Sampler engine: Sampler to FM to Sampler keeps the sample pointer and the settings, through a save and a load into a fresh plugin in the middle and at the end") {
+	const SamplerFolder folder;
+	const std::string dc = folder.write("dc.wav", std::vector<float>(96000, 0.25f));
+	std::vector<uint8_t> middle;
+	std::vector<float> before;
+	std::string pointerBefore;
+	{
+		HostedPlugin host;
+		REQUIRE(engineTo(host, feathers::OscType::Sampler) == 0);
+		loadRootSample(host, dc);
+		REQUIRE(chainExt(host.plugin())->set_root_control(host.plugin(), "Sampler Level", 0.5));
+		REQUIRE(chainExt(host.plugin())->set_root_control(host.plugin(), "Sampler Coarse", 7.0));
+		(void)engineTo(host, feathers::OscType::Sampler); // the edits reach the running instance
+		pointerBefore = withoutId(deviceRecordOf(saveState(host), smp::kEngineTraits.tag));
+		REQUIRE_FALSE(pointerBefore.empty());
+		before = twoNotes(host, 30);
+		REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+		CHECK(stashTags(host.plugin()) == std::vector<std::string> { smp::kEngineTraits.tag });
+		middle = saveState(host);
+	}
+	std::vector<uint8_t> end;
+	{
+		HostedPlugin fresh;
+		loadState(fresh, middle);
+		CHECK(stashTags(fresh.plugin()) == std::vector<std::string> { smp::kEngineTraits.tag });
+		REQUIRE(engineTo(fresh, feathers::OscType::Sampler) == 0);
+		// THE RECORD THAT CAME BACK IS THE ONE PARKED: its pointer (path, size, hash), Level and Coarse, by its saved text.
+		CHECK(withoutId(deviceRecordOf(saveState(fresh), smp::kEngineTraits.tag)) == pointerBefore);
+		end = saveState(fresh);
+	}
+	HostedPlugin last;
+	loadState(last, end);
+	CHECK(withoutId(deviceRecordOf(saveState(last), smp::kEngineTraits.tag)) == pointerBefore);
+	const void* storage = chainExt(last.plugin())->root_storage(last.plugin());
+	REQUIRE(storage != nullptr);
+	CHECK(smp::hasSample(storage));
+	// AND IT SOUNDS AS IT DID BEFORE THE SWITCH, sample for sample.
+	CHECK(twoNotes(last, 30) == before);
+	CHECK(*std::max_element(before.begin(), before.end()) > 0.05f);
+}

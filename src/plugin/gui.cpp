@@ -37,6 +37,7 @@
 #include "plugin/ui/edit_history.h"
 #include "plugin/ui/explore_stage.h"
 #include "plugin/ui/fm_stage.h"
+#include "plugin/ui/sampler_stage.h"
 #include "plugin/ui/filter_card.h"
 #include "plugin/ui/owltt_expanded.h"
 #include "plugin/ui/expanded_canvas.h"
@@ -581,6 +582,8 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 	std::unique_ptr<ExploreStage> explore;
 	/// THE FM ENGINE'S STAGE, in Explore's place and rectangle while the engine is FM (it has no terrain): `showSurface` picks which of the two is up.
 	std::unique_ptr<FmStage> fm;
+	/// THE SAMPLER ENGINE'S STAGE: Explore's rectangle while the engine is the Sampler (`SamplerStage`).
+	std::unique_ptr<SamplerStage> sampler;
 	std::unique_ptr<WaveDisplay> wave;
 	/// THE MASTER METER, at the tray's far right (backlog DN). A readout on the tick, like the tray.
 	std::unique_ptr<MasterMeter> meter;
@@ -1127,6 +1130,9 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 			if (fm != nullptr) {
 				fm->setBounds(stage);
 			}
+			if (sampler != nullptr) {
+				sampler->setBounds(stage);
+			}
 			// THE SAME RECTANGLE, so the two frames share coordinates and the ground needs no geometry of
 			// its own — everything it paints is drawn in the stage's numbers.
 			if (ground != nullptr) {
@@ -1439,6 +1445,9 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 				fm->reseat(); // hidden, it still stands over the rack's lanes: let go of them when they go (the engine left FM and took its body)
 			}
 		}
+		if (sampler != nullptr && sampler->isVisible()) {
+			sampler->update();
+		}
 		// THE SPECTRUM PANEL IS ADDITIVE'S ALONE (design R9): leaving the engine closes it, by its host's road — the content
 		// never closes itself. And the tab's caret follows whether it is open, whichever road closed it.
 		if (spectrumPanel != nullptr
@@ -1519,17 +1528,24 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 		const bool exploring = mode.exploring();
 		const bool open = !stageCollapsed();
 		const bool fmUp = fmEngineNow();
+		const bool samplerUp = samplerEngineNow();
 		if (perform != nullptr) {
 			perform->setVisible(open && !exploring);
 		}
 		if (explore != nullptr) {
-			explore->setVisible(open && exploring && !fmUp);
+			explore->setVisible(open && exploring && !fmUp && !samplerUp);
 		}
 		if (fm != nullptr) {
 			fm->setVisible(open && exploring && fmUp);
 		}
+		if (sampler != nullptr) {
+			sampler->setVisible(open && exploring && samplerUp);
+			if (sampler->isVisible()) {
+				sampler->update(); // built over the root's Sampler the moment it shows
+			}
+		}
 		if (ground != nullptr) {
-			ground->setVisible(open && exploring && !fmUp);
+			ground->setVisible(open && exploring && !fmUp && !samplerUp);
 		}
 		if (stageRail != nullptr) {
 			stageRail->setRailLabel(exploring ? StageRail::kExploreLabel : StageRail::kPerformLabel);
@@ -1554,11 +1570,13 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 	bool surfaceStale() const {
 		const bool open = !stageCollapsed();
 		const bool fmUp = fmEngineNow();
+		const bool samplerUp = samplerEngineNow();
 		return (wave != nullptr && wave->isVisible() != scopeWanted())
 		       || (tray != nullptr && tray->characterShown() != characterWanted())
 		       || (perform != nullptr && perform->isVisible() != (open && !mode.exploring()))
-		       || (explore != nullptr && explore->isVisible() != (open && mode.exploring() && !fmUp))
-		       || (fm != nullptr && fm->isVisible() != (open && mode.exploring() && fmUp));
+		       || (explore != nullptr && explore->isVisible() != (open && mode.exploring() && !fmUp && !samplerUp))
+		       || (fm != nullptr && fm->isVisible() != (open && mode.exploring() && fmUp))
+		       || (sampler != nullptr && sampler->isVisible() != (open && mode.exploring() && samplerUp));
 	}
 
 	/// Whether the footer shows its wave scope: only under an engine whose cycle it draws.
@@ -1566,10 +1584,12 @@ struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
 
 	/// Whether the footer shows the knobs that act through the terrain's character. FM builds nothing from it, so on FM's own page (Explore) they are gone; Perform
 	/// keeps its row.
-	bool characterWanted() const { return !(fmEngineNow() && mode.exploring()); }
+	bool characterWanted() const { return !((fmEngineNow() || samplerEngineNow()) && mode.exploring()); }
 
 	/// Whether the engine is FM, whose stage is its own four panels rather than the terrain.
 	bool fmEngineNow() const { return oscTypeFromValue(bridge.value(static_cast<clap_id>(ParamId::OscType))) == OscType::Fm; }
+	/// THE SAMPLER ENGINE: like FM, a root device makes the sound, and the terrain's character builds nothing for it.
+	bool samplerEngineNow() const { return oscTypeFromValue(bridge.value(static_cast<clap_id>(ParamId::OscType))) == OscType::Sampler; }
 
 	//----------------------------------------------//
 	// Preset capture / restore, to an in-memory buffer
@@ -2050,6 +2070,11 @@ bool Gui::create(const char* api, bool isFloating) noexcept {
 	impl_->fm = std::make_unique<FmStage>(impl_->bridge, impl_->registry, notify.get());
 	app->addChild(impl_->fm.get());
 	impl_->fm->setModulation(&impl_->mod, &impl_->history);
+	// THE SAMPLER ENGINE'S STAGE, the same rectangle, the same rule (hidden until the engine is the Sampler).
+	impl_->sampler = std::make_unique<SamplerStage>(impl_->bridge, impl_->registry, notify.get());
+	app->addChild(impl_->sampler.get());
+	impl_->sampler->setModulation(&impl_->mod, &impl_->history);
+	impl_->sampler->setVisible(false);
 	// THE SPECTRUM TAB ASKS THIS EDITOR FOR THE PANEL — Explore holds none (Impl::toggleSpectrumPanel).
 	impl_->explore->onSpectrumTab = [this] { impl_->toggleSpectrumPanel(); };
 	// THE STAGE'S COLLAPSE (backlog NF), AFTER BOTH SURFACES so its corner paints over them and takes the press.
@@ -2728,6 +2753,10 @@ ui::StageRail* Gui::stageRailForTest() noexcept {
 
 ui::FmStage* Gui::fmForTest() noexcept {
 	return impl_ == nullptr ? nullptr : impl_->fm.get();
+}
+
+ui::SamplerStage* Gui::samplerStageForTest() noexcept {
+	return impl_ == nullptr ? nullptr : impl_->sampler.get();
 }
 
 ui::ExploreStage* Gui::exploreForTest() noexcept {

@@ -1601,13 +1601,18 @@ protected:
 	/// it is: the editor's beat, or the host's own `on_main_thread` (below), which is the only visit a host with no editor open makes.
 	/// Allocates and frees, so MESSAGE THREAD only.
 	void provisionLane() noexcept {
-		// THE FM ENGINE'S HEAD DEVICE (S4), BEFORE THE BUILD SO THE SAME VISIT BUILDS IT: made while the engine is FM, switched off on leaving it. On the beat, not in an editor, so a host that never opens the window gets it too.
+		// THE ROOT ENGINE'S HEAD DEVICE (S4: FM; the Sampler), BEFORE THE BUILD SO THE SAME VISIT BUILDS IT: made (or put back from the stash) while the engine
+		// is one, switched off on leaving it, parked when another root engine takes the seat. On the beat, not in an editor, so a host that never opens the
+		// window gets it too. Asked only while a root engine is or just was chosen, so every other engine's visit costs one comparison.
 		try {
-			const bool fm = params_.oscType() == OscType::Fm;
-			if (fm || fmWas_) {
-				(void)bridge_.provisionRoot(fm);
+			const OscType engine = params_.oscType();
+			const bool rootEngine = engine == OscType::Fm || engine == OscType::Sampler;
+			if (rootEngine || engine != rootEngineWas_) {
+				if (rootEngine || rootEngineWas_ == OscType::Fm || rootEngineWas_ == OscType::Sampler) {
+					(void)bridge_.provisionRootFor(engine);
+				}
 			}
-			fmWas_ = fm;
+			rootEngineWas_ = engine;
 		}
 		catch (...) {
 			// Out of memory on the main thread: the head is made at the next visit.
@@ -3129,6 +3134,89 @@ private:
 		return lane.engineForTest().slotAtLane(slot).storage.get();
 	}
 
+	static const void* testChainRootStorage(const clap_plugin* plugin) noexcept {
+		if (plugin == nullptr || plugin->plugin_data == nullptr) {
+			return nullptr;
+		}
+		const FeathersPlugin* self = fromClap(plugin);
+		const DeviceInstanceId device = self->bridge_.rootDevice();
+		if (device == kNoInstance) {
+			return nullptr;
+		}
+		const LaneRack& lane = self->synth_.laneForTest();
+		const size_t slot = lane.slotOf(device);
+		if (slot == rack::RackEngine::kNoSlot) {
+			return nullptr;
+		}
+		return lane.engineForTest().slotAtLane(slot).storage.get();
+	}
+
+	static uint32_t testChainRootDevice(const clap_plugin* plugin) noexcept {
+		if (plugin == nullptr || plugin->plugin_data == nullptr) {
+			return UINT32_MAX;
+		}
+		const DeviceInstanceId device = fromClap(plugin)->bridge_.rootDevice();
+		return device == kNoInstance ? UINT32_MAX : static_cast<uint32_t>(device);
+	}
+
+	static uint32_t testChainRootStashCount(const clap_plugin* plugin) noexcept {
+		if (plugin == nullptr || plugin->plugin_data == nullptr) {
+			return 0;
+		}
+		return static_cast<uint32_t>(fromClap(plugin)->bridge_.rootStashForTest().size());
+	}
+
+	static bool testChainRootStashTag(const clap_plugin* plugin, uint32_t index, char* tagOut, uint32_t capacity) noexcept {
+		if (plugin == nullptr || plugin->plugin_data == nullptr || tagOut == nullptr || capacity == 0) {
+			return false;
+		}
+		const auto& stash = fromClap(plugin)->bridge_.rootStashForTest();
+		if (index >= stash.size() || stash[index].device.empty()) {
+			tagOut[0] = '\0';
+			return false;
+		}
+		const auto& tag = stash[index].device.front().tag;
+		const size_t n = std::min<size_t>(capacity - 1, strnlen(tag.data(), tag.size()));
+		std::memcpy(tagOut, tag.data(), n);
+		tagOut[n] = '\0';
+		return true;
+	}
+
+	static bool testChainSetRootControl(const clap_plugin* plugin, const char* control, double value) noexcept {
+		if (plugin == nullptr || plugin->plugin_data == nullptr || control == nullptr) {
+			return false;
+		}
+		FeathersPlugin* self = fromClap(plugin);
+		const DeviceInstanceId root = self->bridge_.rootDevice();
+		if (root == kNoInstance) {
+			return false;
+		}
+		const device::Descriptor* desc = deviceForTag(self->bridge_.chainRecord().rowOf(root).tag.data());
+		if (desc == nullptr) {
+			return false;
+		}
+		for (size_t i = 0; i < desc->params.size(); ++i) {
+			if (desc->params[i].name != nullptr && std::strcmp(desc->params[i].name, control) == 0) {
+				self->bridge_.setDeviceControl(root, i, static_cast<float>(value));
+				return true;
+			}
+		}
+		return false;
+	}
+
+	static uint32_t testChainEngineCountOf(const clap_plugin* plugin, const char* tag) noexcept {
+		if (plugin == nullptr || plugin->plugin_data == nullptr || tag == nullptr) {
+			return 0;
+		}
+		const rack::RackEngine& engine = fromClap(plugin)->synth_.laneForTest().engineForTest();
+		uint32_t n = 0;
+		for (size_t s = 0; s < engine.slotCount(); ++s) {
+			const device::Descriptor* d = engine.slotAtLane(s).desc.load(std::memory_order_acquire);
+			n += d != nullptr && device::sameTag(d->traits.tag, tag) ? 1u : 0u;
+		}
+		return n;
+	}
+
 	static bool testChainProvision(const clap_plugin* plugin) noexcept {
 		if (plugin == nullptr || plugin->plugin_data == nullptr) {
 			return false;
@@ -3443,6 +3531,12 @@ private:
 			&FeathersPlugin::testChainDeviceStorage,
 			&FeathersPlugin::testChainEditorMod,
 			&FeathersPlugin::testChainDeviceId,
+			&FeathersPlugin::testChainRootStorage,
+			&FeathersPlugin::testChainRootDevice,
+			&FeathersPlugin::testChainRootStashCount,
+			&FeathersPlugin::testChainRootStashTag,
+			&FeathersPlugin::testChainSetRootControl,
+			&FeathersPlugin::testChainEngineCountOf,
 		};
 		if (id != nullptr && std::strcmp(id, CLAP_EXT_FEATHERS_TEST_CHAIN) == 0) {
 			return &kTestChain;
@@ -3494,7 +3588,9 @@ private:
 	/// The slots as CLAP sees them (`hostslots/slot_host.h`), over the bridge's pool. After `bridge_`.
 	hostslots::SlotHost slotHost_ { bridge_.slotPool(), slotLookup_ };
 	/// WHETHER THE ENGINE WAS FM at the last visit: leaving it is what switches the FM head off.
-	bool fmWas_ = false;
+	/// THE ENGINE THE LAST VISIT SAW (`provisionLane`): a root engine's device is switched off on the visit that leaves it. Starts as no engine, so a
+	/// loaded patch on a root engine is provisioned at once.
+	OscType rootEngineWas_ = OscType::kCount;
 	/// What the pool's renames owe the host, folded into the next `rescanParams` (`serviceSlots`).
 	clap_param_rescan_flags slotRescanOwed_ = 0;
 	/// Every `paramsInfo` call, counted for the test seam's `param_info_builds`. Main thread, as `paramsInfo` is.

@@ -4608,7 +4608,7 @@ void Synth::render(float* left, float* right, int n) {
 		}
 		// THE FM ENGINE'S OWN ROAD IS SILENT (S4): the sound of the FM engine is the FM Rack in the root chain (`ParamBridge::provisionRoot`), which adds it per voice through the lane. The
 		// oscillator still starts and ends notes (envelopes, glide and the note context are the voice's), and renders nothing: every slot Off, master 0.
-		if (params_.oscType() == OscType::Fm) {
+		if (params_.oscType() == OscType::Fm || params_.oscType() == OscType::Sampler) {
 			fmx::Controls silent;
 			for (fmx::SlotControls& slot : silent.slot) {
 				slot = fx::fmsource::offSlot();

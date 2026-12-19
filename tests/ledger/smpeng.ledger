@@ -1,0 +1,16 @@
+# Schema ledger for smpeng (backlog JF, split per device by NY.1). Checked by tests/test_state_ledger.cpp, whose banner says what each
+# difference means: a new line is pasted, a harmless change is refreshed (FEATHERS_LEDGER_WRITE=1), a MEANING change is a new key or a schema bump.
+device smpeng - schema=1
+param smpeng smp_enabled unit=choice choice=Off|On
+param smpeng smp_root unit=number min=0 max=127 stepped=1
+param smpeng smp_coarse unit=number min=-48 max=48 stepped=0
+param smpeng smp_fine unit=number min=-100 max=100 stepped=0
+param smpeng smp_start unit=percent min=0 max=1 stepped=0
+param smpeng smp_end unit=percent min=0 max=1 stepped=0
+param smpeng smp_loop unit=choice choice=Off|On
+param smpeng smp_loop_start unit=percent min=0 max=1 stepped=0
+param smpeng smp_loop_end unit=percent min=0 max=1 stepped=0
+param smpeng smp_mode unit=choice choice=Gated|One-shot
+param smpeng smp_speed unit=number min=-4 max=4 stepped=0
+param smpeng smp_keyfollow unit=choice choice=Off|On
+param smpeng smp_level unit=percent min=0 max=1 stepped=0

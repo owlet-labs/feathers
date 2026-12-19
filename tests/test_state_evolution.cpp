@@ -917,3 +917,18 @@ TEST_CASE("The DC amount's keys, shipped as eroder_dc and clip_dc, are retired w
 		}
 	}
 }
+
+#include "fx/fmsource/fm_source_types.h"
+
+TEST_CASE("FM Oscillator: a patch saved with the Sample Loop switch On loads as Forward, Off as Off, and the new labels load as themselves") {
+	namespace fsrc = fx::fmsource;
+	using Kind = rack::LoadReport::Kind;
+	const device::Descriptor& d = fsrc::kDescriptor;
+	rack::LoadReport report;
+	CHECK(loadedLabel(d, "fmsrc_smp_loop", "On", &report) == 1.0f);  // Forward
+	CHECK(loadedLabel(d, "fmsrc_smp_loop", "Off", &report) == 0.0f);
+	CHECK(loadedLabel(d, "fmsrc_smp_loop", "Forward", &report) == 1.0f);
+	CHECK(loadedLabel(d, "fmsrc_smp_loop", "Ping-pong", &report) == 2.0f);
+	CHECK(report.countOf(Kind::LabelUnknown) == 0);
+	CHECK(std::string(fsrc::kSampleLoopNames[1]) == "Forward");
+}

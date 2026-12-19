@@ -143,6 +143,7 @@ std::shared_ptr<const SampleBuffers> buildSampleBuffers(const Decoded& d) {
 			}
 		}
 		data->peaks[b] = peak;
+		data->peak = std::max(data->peak, peak); // the buckets cover every frame
 	}
 	return data;
 }

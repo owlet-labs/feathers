@@ -27,6 +27,7 @@
 #include <array>
 #include <cstdint>
 #include <utility>
+#include <limits>
 #include <vector>
 
 // THE FM ENGINE'S VOICE: four general slots, A to D, each a kind (Off, Basic Shapes, Noise or Sub) with a place in the mix, and routing between them: a slot may be modulated by any
@@ -52,6 +53,8 @@ inline constexpr int kRampHost = 32;
 inline constexpr int kRampMaxHost = 1024;
 /// HOST SAMPLES OF SILENCE AFTER WHICH THE DECIMATORS' RING-OUT IS CUT TO EXACT ZERO (the allpass tails are far below audibility long before).
 inline constexpr int kSilentTail = 256;
+/// A SAMPLE SLOT'S TRAVEL UNIT: 2^-32 file frames (`Voice::sampleTravel_`).
+inline constexpr double kSampleTravelUnit = 1.0 / 4294967296.0;
 /// The highest instantaneous frequency FM may drive a slot to, Hz: the single-modulator rule's cap.
 inline constexpr double kFmTopCapHz = 70000.0;
 
@@ -92,13 +95,28 @@ struct SlotControls {
 	float position = 0.0f;           ///< Table: 0..1 along the frames; with one frame it does nothing
 	uint64_t tableSerial = 0;         ///< Table: the set's build serial, so a different set at a reused address is a different control
 	/// SAMPLE: the audio, its build serial (a different sample at a reused address is a different control), the frames it plays (`sampleStart` .. `sampleEnd`, in file frames; an end at or before the
-	/// start is the file's end), whether it loops over them (else it plays once and is silent past the end, its phase still moving), and the root key it plays at its own speed on (MIDI note number).
+	/// start is the file's end), the loop below (with none it plays once and is silent past the end, its phase still moving), and the root key it plays at its own speed on (MIDI note number).
 	SampleView sample {};
 	uint64_t sampleSerial = 0;
 	double sampleStart = 0.0;
 	double sampleEnd = 0.0;
-	bool sampleLoop = false;
 	float sampleRootKey = 60.0f;
+	/// SAMPLE: Gated plays while the voice lives and ignores the key (every patch's sound so far); One-shot holds the voice past the key until the read has run off the region and its tail has rung out
+	/// (`sampleHolding`). Read by the region (`sampleRegionRead`); the FM Source's Play control.
+	SamplePlay samplePlay = SamplePlay::Gated;
+	/// THE LOOP'S MODE AND POINTS (shares of the note's latched Start .. the live End: 0 and 1 are the whole region, the loop the Loop switch played), the seam
+	/// crossfade (share of the loop, 0..0.5), the fades (file frames; a negative fade out is today's 2 ms end fade), the speed (signed: below 0 reads backwards; 0 holds the read still) and Reverse
+	/// (the read's direction is the speed's sign turned round by it), and Key Follow (0..1: how far the slot's pitch follows the note for the read; 1 is today's). START is latched at the note-on;
+	/// End, the loop points, the crossfade, the fades, the direction and the speed are LIVE (a geometry change is rebased: `sampleRebase`).
+	SampleLoop sampleLoopMode = SampleLoop::Off;
+	double sampleLoopStart = 0.0; ///< a SHARE (0..1) of the note's latched Start .. the live End, not file frames: 0 is the Start
+	double sampleLoopEnd = 1.0;   ///< a SHARE of the same span: 1 is the region's end (End, or the file's end where End is at or before the Start)
+	double sampleCrossfade = 0.0;
+	double sampleFadeIn = 0.0;
+	double sampleFadeOut = -1.0;
+	double sampleSpeed = 1.0;
+	bool sampleReverse = false;
+	float sampleKeyFollow = 1.0f;
 	int parts = 1;                    ///< THE PART COUNT: how many detuned copies of the slot play (read at a note's start). The kernel renders one whatever this says, until the parts are built; a count of 1 is the slot as it was
 	float detuneCents = 0.0f;         ///< Parts: the whole fan's width in cents (the lowest part is half of it below the note, the highest half above)
 	float spread = 0.0f;              ///< Parts: 0..1, how far the parts are panned apart (the synth's own stack law)
@@ -166,6 +184,24 @@ enum class Probe : uint8_t { RouteFm, RouteAm, RouteRing, Master, Width, Level, 
 class Voice {
 public:
 	/// TEST ONLY: from here on, the value of `what` AS APPLIED at each host sample rendered is appended to `out` (null stops).
+	/// TEST ONLY: one read of a Sample slot (left ear): the travel, the routed modulation's move in frames, the frame read, and the region's start as the read made it sane.
+	struct SampleReadTrace {
+		double travel = 0.0;
+		double moved = 0.0;
+		double frame = 0.0;
+		double start = 0.0;
+		/// STEP (iii) API, for the continuity cases: the unmodulated head (`sampleHeadAt` of the travel: its frame and which way it moves), the seam's partner and both weights, and the fades' gain.
+		SampleHead head {};
+		double partner = 0.0;
+		float weight = 1.0f;
+		float partnerWeight = 0.0f;
+		float gain = 1.0f;
+	};
+	/// TEST ONLY: from here on each read of slot `slot`'s sample is appended to `out` while it has room reserved (null stops); nothing is allocated on the road.
+	void traceSampleReadsForTest(int slot, std::vector<SampleReadTrace>* out) {
+		sampleTraceSlot_ = slot;
+		sampleTrace_ = out;
+	}
 	void traceForTest(Probe what, int index, std::vector<float>* out) {
 		probe_ = what;
 		probeIndex_ = index;
@@ -176,7 +212,23 @@ public:
 	void reset();
 	/// A NOTE STARTS at `hz`: phases to each slot's own start (`phaseTurns`), each noise slot's stream to one derived from `seed` and its place, the controls taken whole (no ramp).
 	void noteOn(double hz, uint32_t seed);
+	/// A HELD NOTE'S NEW PITCH (glide, bend, a legato note: this is the whole of legato): the phases and a Sample slot's read go on from where they are. THE LATCH IS TAKEN AT A NOTE-ON, NEVER AT
+	/// A PITCH CHANGE.
 	void setFrequency(double hz) { noteHz_ = hz; }
+	/// THE KEY IS RELEASED: each Sample slot latches the travel it has reached (`SampleGate`), which a One-shot read follows from then on (Gated ignores it). Once per note; a second call changes nothing.
+	void release();
+	/// A RETRIGGER AND A STEAL are a `noteOn`: the Start is latched again and the read restarts from it. `noteOn` is the only latch.
+	/// **THE SAMPLE GEOMETRY'S REBASE**, made inside `setControls` and at a re-latch: when a Sample slot's region geometry changes under a sounding note (`sampleGeometryDiffers`: End, a loop
+	/// point, the loop mode, the direction), the slot's travel BIAS and its latched key are moved by `sampleRebase`, so the head does not jump. The bias is in the travel's
+	/// fixed point (`kSampleTravelUnit`), added to the travel the steps make: the read is `sampleRegionRead(travel + bias, ...)`, and an idle skip still adds whole steps only.
+	/// A sample swapped under the note keeps its travel, bias and latch (the region is clamped to the new file). AUDIO THREAD, no allocation.
+	/// TEST ONLY: a slot's head as the read stands (`sampleHeadAt` of the biased travel), its bias, and the travel the steps alone have made (units of `kSampleTravelUnit`).
+	[[nodiscard]] SampleHead sampleHeadForTest(int slot) const;
+	[[nodiscard]] int64_t sampleBiasForTest(int slot) const { return sampleBias_[static_cast<size_t>(slot)]; }
+	[[nodiscard]] uint64_t sampleStepsForTest(int slot) const { return sampleTravel_[static_cast<size_t>(slot)]; }
+	/// **A ONE-SHOT SAMPLE STILL SOUNDS IN THIS VOICE**: some Sample slot in One-shot has not run off its region, or ran off it fewer than `kSilentTail` host samples ago (its tail is still in the
+	/// decimators), whatever its frames are (a leading silence holds as the rest does). False with no One-shot slot, and for an all-zero file (`SampleView::peak`, stamped at the file's build). A Sample slot that has run off is out of the mix, so with no other slot sounding the voice's output is then exactly zero. AUDIO THREAD.
+	[[nodiscard]] bool sampleHolding() const noexcept;
 	/// TEST ONLY: switch the edge warps' band-limited residual off (the one-sample delay they run with stays), to measure what it buys.
 	void setEdgeStepForTest(bool on) { edgeStep_ = on; }
 	/// TEST ONLY: start every part of a slot at the same phase (the parts are normally spread), so a stack of equal parts can be told from one part.
@@ -198,7 +250,13 @@ public:
 	[[nodiscard]] float ratioForTest(int slot) const { return to_.s[static_cast<size_t>(slot)].ratio; }
 	[[nodiscard]] bool renderedForTest(int slot) const { return lastLive_[static_cast<size_t>(slot)]; }
 	/// A SAMPLE SLOT'S READ, in file frames since its start (the phase in periods at the root, unwrapped).
-	[[nodiscard]] double samplePosForTest(int slot) const { return samplePos_[static_cast<size_t>(slot)]; }
+	[[nodiscard]] double samplePosForTest(int slot) const { return static_cast<double>(sampleTravelOf(static_cast<size_t>(slot))) * kSampleTravelUnit; }
+	/// TEST ONLY: the Start a Sample slot's note latched (file frames), and whether its read has run off its region.
+	[[nodiscard]] double sampleStartForTest(int slot) const { return sampleStartAt_[static_cast<size_t>(slot)]; }
+	[[nodiscard]] bool sampleDoneForTest(int slot) const { return sampleDoneHost_[static_cast<size_t>(slot)] >= 0; }
+	/// TEST ONLY: whether a Sample slot's key has been released this note, and the travel it latched at the release (file frames).
+	[[nodiscard]] bool sampleReleasedForTest(int slot) const { return sampleReleased_[static_cast<size_t>(slot)]; }
+	[[nodiscard]] double sampleReleasedAtForTest(int slot) const { return static_cast<double>(sampleReleasedAt_[static_cast<size_t>(slot)]) * kSampleTravelUnit; }
 
 	/// **SLOTS DECIMATED APART**: those in `mask` (bit i = slot i) are kept out of the mix and come out as signals of their own (level and master applied), so a chain of devices can process one slot before it is summed.
 	/// Their buffers are given per call (`n` host samples each; a slot not rendered, or silent, is written as zeros); the rest of the slots are the mix, as `renderMono`/`renderStereo` give it.
@@ -369,6 +427,8 @@ private:
 	double noteHz_ = 440.0;
 	Controls target_ {};
 	std::vector<float>* trace_ = nullptr;
+	std::vector<SampleReadTrace>* sampleTrace_ = nullptr; ///< test only (null in the plugin)
+	int sampleTraceSlot_ = -1;
 	Probe probe_ = Probe::RouteFm;
 	int probeIndex_ = 0;
 	Live from_ {};
@@ -386,9 +446,33 @@ private:
 	/// THE NOISE IS A FUNCTION OF A SEED AND THE SAMPLE COUNT (not a running generator): an idle noise slot only counts.
 	std::array<uint64_t, kSlots> noiseSeed_ {};
 	std::array<uint64_t, kSlots> noiseCount_ {};
-	/// A SAMPLE SLOT'S READ, in file frames since its start (the slot's phase in periods at the root, unwrapped): set to 0 at a note's start, moved by the same steps as the phase, the idle ones included.
+	/// A SAMPLE SLOT'S TRAVEL, in file frames since its start (the slot's phase in periods at the root, unwrapped), FIXED POINT (`kSampleTravelUnit` a unit): set to 0 at a note's start, moved by the same
+	/// steps as the phase, the idle ones included. Adding is exact and associative, so an idle skip of any length lands where a rendered run lands, however the calls were cut.
 	/// ONE PART ONLY: a later parts mode must restart each part at the start at a note-on, as part 0 is here.
-	std::array<double, kSlots> samplePos_ {};
+	std::array<uint64_t, kSlots> sampleTravel_ {};
+	/// THE NOTE'S LATCHED START (file frames): the slot's Start as it stood at the note's first rendered sample (`sampleLatchPending_`); a Start moved mid-note moves the next note.
+	std::array<double, kSlots> sampleStartAt_ {};
+	bool sampleLatchPending_ = true;
+	/// THE BIAS THE REBASES HAVE ADDED to each Sample slot's travel (units of `kSampleTravelUnit`, signed): the read is at `sampleTravel_ + sampleBias_`.
+	std::array<int64_t, kSlots> sampleBias_ {};
+	/// THE KEY AS EACH SAMPLE SLOT LATCHED IT (`release`), its `releasedAt` in the travel's fixed point (rebased with the bias).
+	std::array<bool, kSlots> sampleReleased_ {};
+	std::array<uint64_t, kSlots> sampleReleasedAt_ {};
+	/// THE REGION EACH SAMPLE SLOT LAST READ UNDER: a change of its geometry is rebased against it.
+	std::array<SampleRegion, kSlots> sampleRegion_ {};
+	std::array<bool, kSlots> sampleRegionValid_ {};
+	std::array<uint64_t, kSlots> sampleRegionSerial_ {}; ///< the sample's serial the region was last read under: a swap is no geometry change
+	/// A SAMPLE SLOT'S READ POSITION, the steps plus the bias (units of `kSampleTravelUnit`), and its key as `sampleRegionRead` takes it.
+	[[nodiscard]] uint64_t sampleTravelOf(size_t slot) const noexcept { return sampleTravel_[slot] + static_cast<uint64_t>(sampleBias_[slot]); }
+	[[nodiscard]] SampleGate sampleGateOf(size_t slot) const noexcept;
+	/// THE SLOT'S REGION FOR THIS CALL from the controls and its latched Start; a geometry change under the sounding note is rebased (`sampleRebase`) into the bias and the key.
+	void refreshSampleRegion(size_t slot);
+	/// HOST SAMPLES SINCE A SAMPLE SLOT RAN OFF ITS REGION (-1: it has not; Gated or One-shot). IT STAYS RUN OFF UNTIL THE NEXT `noteOn`: a swap, the loop turned on, End moved past the head
+	/// do not bring it back (a rebase that leaves a free read past the edge sets it too): from then it is out of the mix, and `sampleHolding` lets a One-shot's
+	/// voice go once its tail has rung out.
+	std::array<int, kSlots> sampleDoneHost_ { -1, -1, -1, -1 };
+	/// A SAMPLE SLOT WHOSE TRAVEL HAS RUN OFF ITS REGION is marked so (`sampleDoneHost_` from -1 to 0), rendered or idle.
+	void noteSampleRunOff(size_t slot);
 	std::array<float, kSlots> noiseState_ {};
 	Halfband4x decL_ {};
 	Halfband4x decR_ {};

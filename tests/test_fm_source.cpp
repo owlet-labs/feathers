@@ -903,7 +903,7 @@ TEST_CASE("fm source: a Sample row reaches the voice as a Sample slot of one par
 	s.sampleRoot = 57;
 	s.sampleStart = 0.25f;
 	s.sampleEnd = 0.75f;
-	s.sampleLoop = true;
+	s.sampleLoopMode = 1; // Forward
 	const feathers::fmx::SlotControls c = fs::slotControlsOfOscillator(s, a.storage);
 	CHECK(c.kind == feathers::fmx::Kind::Sample);
 	CHECK(c.parts == 1);
@@ -914,7 +914,7 @@ TEST_CASE("fm source: a Sample row reaches the voice as a Sample slot of one par
 	basic.kind = static_cast<int>(fs::Kind::Basic);
 	CHECK(c.coarseSemitones == fs::slotControlsOf(basic).coarseSemitones);
 	CHECK(c.sampleRootKey == 57.0f);
-	CHECK(c.sampleLoop);
+	CHECK(c.sampleLoopMode == feathers::fmx::SampleLoop::Forward);
 	REQUIRE(c.sample.usable());
 	const double frames = static_cast<double>(feathers::test::kFixtureSampleFrames);
 	CHECK(c.sampleStart == doctest::Approx(0.25 * frames));

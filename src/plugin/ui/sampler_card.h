@@ -24,6 +24,7 @@
 #include "plugin/ui/file_dialog.h"
 #include "plugin/ui/generic_card.h"
 #include "plugin/ui/generic_expanded.h"
+#include "plugin/ui/tooltip.h"
 
 #include <visage/ui.h>
 
@@ -49,7 +50,7 @@ namespace feathers::ui {
 class Notifier;
 
 /// THE PICTURE: the file's peaks, the four markers, and the file road (a drop, a click to open).
-class SampleStrip final : public visage::Frame, public ControlFace {
+class SampleStrip final : public visage::Frame, public TooltipSource {
 public:
 	struct Roads {
 		std::function<std::vector<float>()> peaks;     ///< the picture's peaks (empty: no sample)
@@ -64,6 +65,8 @@ public:
 	std::string dragDropFileExtensionRegex() override { return R"(.*\.([wW][aA][vV]|[aA][iI][fF][fF]?|[fF][lL][aA][cC]))"; }
 	void dropFiles(const std::vector<std::string>& paths) override;
 	void offeredControls(std::vector<Offered>& out) const override;
+	/// OVER A MARKER, ITS CONTROL'S OWN DECLARATION; elsewhere nothing (a picture says nothing at a point).
+	const char* tooltipAt(visage::Point local) const override;
 
 	/// WHICH MARKER A PRESS AT `x` CATCHES (0 Start, 1 End, 2 Loop Start, 3 Loop End), or -1: the nearest within reach, the loop's
 	/// only while Loop is on.

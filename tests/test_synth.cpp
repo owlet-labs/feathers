@@ -30,6 +30,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "platform_pin.h"
 #include "doctest.h"
+#include "sampler_fixture.h"
 
 #include "plugin/rotate_sound.h"
 #include "plugin/synth.h"
@@ -219,8 +220,21 @@ struct Rig {
 		// at an index is the device drawn there.
 		chain.device[0].row = row;
 		chain.count = 1;
+		// A SAMPLER IS GIVEN A SAMPLE ON THE PATCH ROAD: its body (the pointer to the fixture file) filed under its id, which the provision hands
+		// its instance as a loaded patch does. Silent with none, it would read as a wire here. Under an id of its own: the callers' rows name 1, which
+		// the default modulator strip's devices also wear, and a body filed under a shared id is handed to whichever device answers it.
+		if (row.tag == feathers::device::tagOf(feathers::fx::sampler::kTraits.tag)) {
+			chain.device[0].row.instanceId = kFixtureSamplerId;
+			const std::vector<uint8_t> body = feathers::test::fixtureSampleBody();
+			REQUIRE(bodies.store(kFixtureSamplerId, body.data(), body.size()));
+			synth.provisionDevices(chain, feathers::defaultModRack(), &bodies);
+			synth.setFxChain(chain);
+			return;
+		}
 		publishChain();
 	}
+	feathers::ContainerBodies bodies;
+	static constexpr feathers::DeviceInstanceId kFixtureSamplerId = 4000;
 
 	void publishChain() {
 		// **THERE IS NO LANE PASS ANY MORE (kill-lanes step 3c).** This called `assignDenseFxLanes`

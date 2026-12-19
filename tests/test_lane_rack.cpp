@@ -26,6 +26,7 @@
 #include "rack/rack_device.h"
 #include "test_heap.h"
 #include "doctest.h"
+#include "sampler_fixture.h"
 #include "portable_aligned_alloc.h"
 
 #include "fx/automod/automod.h"
@@ -858,6 +859,10 @@ TEST_CASE("EVERY device with a POLY switch: flipping it away and back does not r
 			lane.prepare(kSampleRate, 2, 4096);
 			lane.provision(onBus);
 			syncGuarded(lane, onBus);
+			// A SAMPLER IS GIVEN A SAMPLE through its editor's road: with none it holds nothing for the burst to leave behind.
+			if (feathers::test::isSampler(*desc)) {
+				REQUIRE(feathers::test::giveFixtureSampleIn(lane, onBus.device[0].row.instanceId));
+			}
 			std::vector<float> l(static_cast<size_t>(observeFrames), 0.0f);
 			std::vector<float> r(static_cast<size_t>(observeFrames), 0.0f);
 			if (withBurst) {

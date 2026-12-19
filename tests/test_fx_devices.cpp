@@ -21,6 +21,7 @@
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "test_heap.h"
+#include "sampler_fixture.h"
 #include "doctest.h"
 
 #include "fx/automod/automod.h"
@@ -162,6 +163,8 @@ struct Raw {
 		if (desc.container != nullptr && desc.container->adopt != nullptr) {
 			desc.container->adopt(mem, hostCatalogue());
 		}
+		// A SAMPLER IS GIVEN A SAMPLE, the way its editor gives it one: with no file it is silent, and every sweep would read a wire.
+		(void)feathers::test::giveFixtureSample(desc, mem);
 		fields(row);
 	}
 	~Raw() {
@@ -355,6 +358,11 @@ int framesFor(const device::Descriptor& desc, int base) {
 	}
 	if (device::sameTag(desc.traits.tag, fx::sklitter::kTraits.tag)) {
 		return std::max(base, 96000 + 9600);
+	}
+	// **THE SAMPLER'S LOOP IS HEARD ONLY WHERE THE HEAD REACHES ITS END** (the fixture sample's 3000 frames, `sampler_fixture.h`): 1024 frames at the
+	// sweeps' note two octaves above the root read 4096 of them, so the head wraps (Loop on) or stops (off) inside the probe.
+	if (feathers::test::isSampler(desc)) {
+		return std::max(base, 1024);
 	}
 	// **THE DELAY NEEDS TWO TAPS IN THE WINDOW, NOT ONE, AND THE SECOND IS WHAT FEEDBACK MEANS.**
 	// The first tap is the same sample whatever `Delay Feedback` is set to — feedback only decides
@@ -3142,6 +3150,11 @@ std::vector<std::string> honestyExpected() {
 			expected.push_back(std::string("Oscillator :: Oscillator Warp ") + warp + " " + what);
 		}
 	}
+	// **THE SAMPLER'S MODE IS HEARD ONLY AT A NOTE'S RELEASE, WHICH THIS SWEEP NEVER MAKES**: Gated and One-shot read the same while the note is
+	// held (a One-shot loops while the key is down, as a Gated note does), and the fixture holds its one note for the whole probe. A fixture limit, not
+	// a gate the code could drop. Asserted by value in test_sampler ("a one-shot outlives a short note, plays to its end by value, then frees its voice
+	// to exact silence", "a one-shot with Loop on loops while its key is held, then plays on from the loop to End").
+	expected.push_back("Sampler :: Sampler Mode");
 	// **COMP'S STEREO MODE, OWLTT'S STEREO MODE (backlog LQ) AND OWLTT'S FOUR WIDTHS (backlog LR) WERE LISTED HERE,
 	// FOR ONE REASON: THE PROBE WAS MONO**, so M/S encoded to Side = 0 and read exactly what L/R does, and a width had
 	// no Side to scale. The probe is stereo now (see `probeRight`) and all six are heard — measured by deleting their

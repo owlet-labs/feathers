@@ -458,6 +458,30 @@ target_link_libraries(test_fm_voice PRIVATE feathers-dsp feathers-warnings)
 target_include_directories(test_fm_voice PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME fm-voice COMMAND test_fm_voice)
 
+# THE SAMPLE REGION READ against a head-walking oracle written apart from it (the closed-form function is in src/dsp/fm_sample_view.h).
+add_executable(test_fm_sample_region test_fm_sample_region.cpp)
+target_link_libraries(test_fm_sample_region PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(test_fm_sample_region PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME fm-sample-region COMMAND test_fm_sample_region)
+
+# THE FM VOICE'S SAMPLE STATE: the travel (idle and cut invariant), the Start latched at the note, a One-shot's hold on its voice, no allocation.
+add_executable(test_fm_sample_voice test_fm_sample_voice.cpp)
+target_link_libraries(test_fm_sample_voice PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(test_fm_sample_voice PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME fm-sample-voice COMMAND test_fm_sample_voice)
+
+# THE SAMPLE REGION'S REBASE (a geometry change under a sounding note keeps the head) against the same kind of oracle.
+add_executable(test_fm_sample_rebase test_fm_sample_rebase.cpp)
+target_link_libraries(test_fm_sample_rebase PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(test_fm_sample_rebase PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME fm-sample-rebase COMMAND test_fm_sample_rebase)
+
+# THE FM VOICE'S SAMPLE UNDER A SOUNDING NOTE: a loop point, the direction, the speed, the key follow, and the latch, each stated by the head's frame.
+add_executable(test_fm_sample_voice_continuity test_fm_sample_voice_continuity.cpp)
+target_link_libraries(test_fm_sample_voice_continuity PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(test_fm_sample_voice_continuity PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME fm-sample-voice-continuity COMMAND test_fm_sample_voice_continuity)
+
 add_executable(test_fm_stack test_fm_stack.cpp)
 target_link_libraries(test_fm_stack PRIVATE feathers-dsp feathers-warnings)
 target_include_directories(test_fm_stack PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)

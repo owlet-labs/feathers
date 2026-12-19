@@ -903,7 +903,7 @@ TEST_CASE("fm source: a Sample row reaches the voice as a Sample slot of one par
 	s.sampleRoot = 57;
 	s.sampleStart = 0.25f;
 	s.sampleEnd = 0.75f;
-	s.sampleLoop = true;
+	s.sampleLoopMode = 1; // Forward
 	const feathers::fmx::SlotControls c = fs::slotControlsOfOscillator(s, a.storage);
 	CHECK(c.kind == feathers::fmx::Kind::Sample);
 	CHECK(c.parts == 1);
@@ -914,7 +914,7 @@ TEST_CASE("fm source: a Sample row reaches the voice as a Sample slot of one par
 	basic.kind = static_cast<int>(fs::Kind::Basic);
 	CHECK(c.coarseSemitones == fs::slotControlsOf(basic).coarseSemitones);
 	CHECK(c.sampleRootKey == 57.0f);
-	CHECK(c.sampleLoop);
+	CHECK(c.sampleLoopMode == feathers::fmx::SampleLoop::Forward);
 	REQUIRE(c.sample.usable());
 	const double frames = static_cast<double>(feathers::test::kFixtureSampleFrames);
 	CHECK(c.sampleStart == doctest::Approx(0.25 * frames));
@@ -1041,4 +1041,61 @@ TEST_CASE("fm source: an AM or an RM warp on a Sample oscillator makes the route
 		}
 	}
 	// IN THE VOICE: test_fm_voice's "sample slot: as a carrier, AM and ring modulation ..." compares the Sample's render with the Basic's by value.
+}
+
+#include "platform_pin.h"
+
+namespace {
+/// A RENDER'S BITS, FNV-1a over its floats' bytes.
+uint64_t hashOf(const std::vector<float>& x) {
+	uint64_t h = 1469598103934665603ull;
+	for (const float f : x) {
+		uint32_t u = 0;
+		std::memcpy(&u, &f, sizeof u);
+		for (int b = 0; b < 4; ++b) {
+			h ^= static_cast<uint8_t>(u >> (8 * b));
+			h *= 1099511628211ull;
+		}
+	}
+	return h;
+}
+/// THE OSCILLATOR'S SAMPLE SLOT FROM A ROW, as a lane's holder builds it, rendered alone: `blocks` calls of 32 at A4.
+std::vector<float> renderSampleRow(const fs::Row& row, const void* storage, int blocks) {
+	feathers::fmx::Controls c;
+	for (feathers::fmx::SlotControls& s : c.slot) {
+		s.kind = feathers::fmx::Kind::Off;
+		s.level = 0.0f;
+	}
+	c.slot[0] = fs::slotControlsOfOscillator(fs::stateOf(row, row.size()), storage);
+	feathers::fmx::Voice v;
+	v.setSampleRate(48000.0);
+	v.setControls(c);
+	v.noteOn(440.0, 7);
+	std::vector<float> out(static_cast<size_t>(32 * blocks));
+	for (int b = 0; b < blocks; ++b) {
+		v.renderMono(out.data() + 32 * b, 32);
+	}
+	return out;
+}
+} // namespace
+
+TEST_CASE("fm source: Loop on with its points at their defaults (the whole of Start..End, Forward) sounds as the Loop switch did, to the bit on the pinned platform") {
+	Instance a;
+	REQUIRE(fs::loadSample(a.storage, feathers::test::fixtureSamplePath()).ok);
+	fs::adoptSample(a.storage);
+	fs::Settings s;
+	s.kind = static_cast<int>(fs::Kind::Sample);
+	s.sampleStart = 0.1f;
+	s.sampleEnd = 0.8f;
+	fs::Row row = fs::rowOf(s);
+	row[static_cast<size_t>(fs::Param::SampleLoop)] = 1.0f; // the switch's On, which the choice reads as Forward
+	const std::vector<float> out = renderSampleRow(row, a.storage, 256);
+	double e = 0.0;
+	for (size_t i = 4096; i < out.size(); ++i) {
+		e += static_cast<double>(out[i]) * static_cast<double>(out[i]);
+	}
+	CHECK(e > 10.0); // not vacuous: it loops on long past the 2100 frames it would play once
+#if FEATHERS_PINNED_PLATFORM
+	CHECK(hashOf(out) == 8282425777711331751ull); // measured on the Loop switch, before it grew into a choice
+#endif
 }

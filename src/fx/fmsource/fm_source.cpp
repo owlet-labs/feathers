@@ -58,6 +58,8 @@ struct OpsFmSource : wavetable::UserHolder {
 	bool startPending = true;
 	/// THE HOLDER RENDERS THIS SLOT (an FM Rack's lane): the device is its row and adds nothing.
 	bool slaved = false;
+	/// THE KEY AS THE LAST NOTE CONTEXT SAID IT: its fall is the release a One-shot sample follows (`GroupedVoice::release`).
+	bool gateHeld = false;
 
 	[[nodiscard]] fmx::Controls controlsOf() const {
 		fmx::Controls c;
@@ -158,6 +160,7 @@ fmx::SampleView adoptedSample(const void* storage, uint64_t* serial) noexcept {
 	v.data = d->buffers.get();
 	v.read = &readSampleAt;
 	v.frames = static_cast<double>(d->buffers->frames);
+	v.peak = d->buffers->peak;
 	v.rate = d->buffers->rate;
 	v.channels = static_cast<int>(d->buffers->channels);
 	return v;
@@ -262,8 +265,12 @@ const device::AudioOps kAudioOps {
 		        ops.begin();
 	        }
 	        else {
-		        ops.voice.setFrequency(ops.noteHz);
+		        ops.voice.setFrequency(ops.noteHz); // a legato note or a glide: the read goes on, nothing latched again
+		        if (ops.gateHeld && !note.gate) {
+			        ops.voice.release();
+		        }
 	        }
+	        ops.gateHeld = note.gate;
         },
     .processStereo = [](void* storage, float* left, float* right, int frames) { asOps(storage).process(left, right, frames); },
     .processMono = [](void* storage, float* mono, int frames) { asOps(storage).process(mono, nullptr, frames); },
@@ -279,6 +286,13 @@ const device::AudioOps kAudioOps {
     .setVoice = [](void* storage, size_t voice) { asOps(storage).voiceSlot = voice; },
     // THE MESSAGE THREAD'S BEAT: the samples the audio thread retired are freed here (and at the next post).
     .service = [](void* storage) { asOps(storage).sample.slot.collect(); },
+    // **A ONE-SHOT SAMPLE HOLDS ITS VOICE PAST THE KEY** until the read has run off its region and its tail has rung out (`fmx::Voice::sampleHolding`), never at the read's end alone.
+    // LIFETIME: this keeps a released voice alive; the host asks it on the AUDIO THREAD, after the block that rendered it. Inside an FM Rack the holder renders and the device holds nothing.
+    .voicePlaying =
+        [](const void* storage, size_t) {
+	        const OpsFmSource& ops = asOps(storage);
+	        return ops.state.enabled && !ops.slaved && ops.voice.sampleHolding();
+        },
 };
 
 } // namespace feathers::fx::fmsource

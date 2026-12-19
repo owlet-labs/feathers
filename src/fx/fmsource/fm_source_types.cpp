@@ -77,7 +77,16 @@ Settings stateOf(const Row& row, size_t fieldsPresent) {
 	s.sampleRoot = choiceOr(row, fieldsPresent, Param::SampleRoot);
 	s.sampleStart = rangedOr(row, fieldsPresent, Param::SampleStart);
 	s.sampleEnd = rangedOr(row, fieldsPresent, Param::SampleEnd);
-	s.sampleLoop = fieldOr(row, fieldsPresent, Param::SampleLoop) >= 0.5f;
+	s.sampleLoopMode = choiceOr(row, fieldsPresent, Param::SampleLoop);
+	s.samplePlay = choiceOr(row, fieldsPresent, Param::SamplePlay);
+	s.sampleLoopStart = rangedOr(row, fieldsPresent, Param::SampleLoopStart);
+	s.sampleLoopEnd = rangedOr(row, fieldsPresent, Param::SampleLoopEnd);
+	s.sampleCrossfade = rangedOr(row, fieldsPresent, Param::SampleCrossfade);
+	s.sampleFadeIn = rangedOr(row, fieldsPresent, Param::SampleFadeIn);
+	s.sampleFadeOut = rangedOr(row, fieldsPresent, Param::SampleFadeOut);
+	s.sampleSpeed = rangedOr(row, fieldsPresent, Param::SampleSpeed);
+	s.sampleReverse = fieldOr(row, fieldsPresent, Param::SampleReverse) >= 0.5f;
+	s.sampleKeyFollow = rangedOr(row, fieldsPresent, Param::SampleKeyFollow);
 	for (size_t w = 0; w < kWarpSlots; ++w) {
 		const size_t at = static_cast<size_t>(Param::Warp1Type) + 4 * w;
 		s.warp[w].type = choiceOr(row, fieldsPresent, static_cast<Param>(at));
@@ -117,7 +126,16 @@ Row rowOf(const Settings& s) {
 	row[static_cast<size_t>(Param::SampleRoot)] = static_cast<float>(s.sampleRoot);
 	row[static_cast<size_t>(Param::SampleStart)] = s.sampleStart;
 	row[static_cast<size_t>(Param::SampleEnd)] = s.sampleEnd;
-	row[static_cast<size_t>(Param::SampleLoop)] = s.sampleLoop ? 1.0f : 0.0f;
+	row[static_cast<size_t>(Param::SampleLoop)] = static_cast<float>(s.sampleLoopMode);
+	row[static_cast<size_t>(Param::SamplePlay)] = static_cast<float>(s.samplePlay);
+	row[static_cast<size_t>(Param::SampleLoopStart)] = s.sampleLoopStart;
+	row[static_cast<size_t>(Param::SampleLoopEnd)] = s.sampleLoopEnd;
+	row[static_cast<size_t>(Param::SampleCrossfade)] = s.sampleCrossfade;
+	row[static_cast<size_t>(Param::SampleFadeIn)] = s.sampleFadeIn;
+	row[static_cast<size_t>(Param::SampleFadeOut)] = s.sampleFadeOut;
+	row[static_cast<size_t>(Param::SampleSpeed)] = s.sampleSpeed;
+	row[static_cast<size_t>(Param::SampleReverse)] = s.sampleReverse ? 1.0f : 0.0f;
+	row[static_cast<size_t>(Param::SampleKeyFollow)] = s.sampleKeyFollow;
 	for (size_t w = 0; w < kWarpSlots; ++w) {
 		const size_t at = static_cast<size_t>(Param::Warp1Type) + 4 * w;
 		row[at] = static_cast<float>(s.warp[w].type);

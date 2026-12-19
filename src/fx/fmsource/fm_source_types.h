@@ -99,6 +99,17 @@ enum class Param : int {
 	SampleStart,
 	SampleEnd,
 	SampleLoop,
+	/// SAMPLE PLAYBACK (appended; step (iii)): Gated or One-shot; the loop's two points as shares of the region (Start..End); the seam crossfade as a share of the loop; the fades in and out;
+	/// the speed (signed: below 0 reads backwards) and Reverse (turns the direction round); how far the pitch follows the key.
+	SamplePlay,
+	SampleLoopStart,
+	SampleLoopEnd,
+	SampleCrossfade,
+	SampleFadeIn,
+	SampleFadeOut,
+	SampleSpeed,
+	SampleReverse,
+	SampleKeyFollow,
 	kCount,
 };
 
@@ -113,6 +124,10 @@ inline constexpr const char* kTableNames[kImportedTable + 1] = {
 };
 inline constexpr const char* kOctaveNames[] = { "Unison", "-1 oct", "-2 oct" };
 inline constexpr const char* kOffOnNames[] = { "Off", "On" };
+/// THE SAMPLE'S LOOP, stored by label: "On" (the switch it grew from) is Forward, so every patch saved with Loop on loops as it did.
+inline constexpr const char* kSampleLoopNames[] = { "Off", "Forward", "Ping-pong" };
+inline constexpr device::ChoiceAlias kSampleLoopAliases[] = { { "On", "Forward" } };
+inline constexpr const char* kSamplePlayNames[] = { "Gated", "One-shot" };
 
 /// THE RANGES, NAMED ONCE (the same numbers as the FM engine's slot controls).
 inline constexpr double kCoarseMaxSemitones = 48.0;
@@ -175,7 +190,18 @@ struct Settings {
 	int sampleRoot = 60;
 	float sampleStart = 0.0f;
 	float sampleEnd = 1.0f;
-	bool sampleLoop = false;
+	/// THE PLAY AND THE LOOP: 0 Gated, 1 One-shot; the loop 0 Off, 1 Forward, 2 Ping-pong (its key the switch's, "On" read as Forward); the loop's points as shares of the note's latched Start .. End (0 and 1: the whole region, as Loop on plays today); the crossfade as a share of
+	/// the loop (0..0.5); the fades as log2 seconds (the range's bottom is none; Fade Out's default is 2 ms, today's end fade); the speed (x, signed); Reverse; Key Follow 0..1 (1: today's).
+	int samplePlay = 0;
+	int sampleLoopMode = 0;
+	float sampleLoopStart = 0.0f;
+	float sampleLoopEnd = 1.0f;
+	float sampleCrossfade = 0.0f;
+	float sampleFadeIn = -11.0f;
+	float sampleFadeOut = -8.965784284662087f;
+	float sampleSpeed = 1.0f;
+	bool sampleReverse = false;
+	float sampleKeyFollow = 1.0f;
 	std::array<Warp, kWarpSlots> warp {};
 
 	friend bool operator==(const Settings&, const Settings&) = default;
@@ -334,16 +360,52 @@ inline constexpr device::ParamDesc kParamDescs[] = {
      .tooltip = "The key the sample plays at its own speed: one cycle of the oscillator is one period at this key's pitch, so a note an octave up plays it twice as fast, and a phase modulation of one cycle moves the read by one period.",
      .gateControl = kKindControl, .gateMask = kSampleOnly},
     {.key = "fmsrc_smp_start", .name = "Oscillator Sample Start", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
-     .unit = device::Unit::Percent, .names = {}, .modulatable = false,
+     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
      .tooltip = "Where in the file each note starts, as a share of its length.",
      .gateControl = kKindControl, .gateMask = kSampleOnly},
     {.key = "fmsrc_smp_end", .name = "Oscillator Sample End", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = false,
-     .unit = device::Unit::Percent, .names = {}, .modulatable = false,
+     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
      .tooltip = "Where in the file the sample stops, or turns back to the start when Loop is on. An end at or before the start plays to the end of the file.",
      .gateControl = kKindControl, .gateMask = kSampleOnly},
-    {.key = "fmsrc_smp_loop", .name = "Oscillator Sample Loop", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true,
+    {.key = "fmsrc_smp_loop", .name = "Oscillator Sample Loop", .min = 0.0, .max = 2.0, .def = 0.0, .stepped = true,
+     .unit = device::Unit::Choice, .names = kSampleLoopNames, .modulatable = false,
+     .tooltip = "Off: the part between Start and End plays once and is then silent, its phase going on, so as a modulator it stays in step. Forward: the loop between Loop Start and Loop End plays over and over. Ping-pong: it plays there and back.",
+     .gateControl = kKindControl, .gateMask = kSampleOnly, .choiceAliases = kSampleLoopAliases},
+    {.key = "fmsrc_smp_play", .name = "Oscillator Sample Play", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true,
+     .unit = device::Unit::Choice, .names = kSamplePlayNames, .modulatable = false,
+     .tooltip = "Gated: the sample plays while the note is held, and the note's envelope ends it. One-shot: it plays to its end whatever the key does; a loop in it then holds only while the key is down.",
+     .gateControl = kKindControl, .gateMask = kSampleOnly},
+    {.key = "fmsrc_smp_loop_start", .name = "Oscillator Sample Loop Start", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
+     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
+     .tooltip = "Where the loop begins, as a share of the part between the note's Start (as it was when the note began) and End. Moving it, or End, under a held note does not move what is playing.",
+     .gateControl = kKindControl, .gateMask = kSampleOnly},
+    {.key = "fmsrc_smp_loop_end", .name = "Oscillator Sample Loop End", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = false,
+     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
+     .tooltip = "Where the loop turns back, as a share of the part between the note's Start (as it was when the note began) and End. Moving it, or End, under a held note does not move what is playing.",
+     .gateControl = kKindControl, .gateMask = kSampleOnly},
+    {.key = "fmsrc_smp_xfade", .name = "Oscillator Sample Loop Crossfade", .min = 0.0, .max = 0.5, .def = 0.0, .stepped = false,
+     .unit = device::Unit::Percent, .names = {}, .modulatable = true,
+     .tooltip = "A Forward loop's seam: the end of the loop fades into its start over up to this share of the loop, at equal power, so the wrap has no click. It is a most: never more than half the loop, and only as much as the file has before the loop to fade from.",
+     .gateControl = kKindControl, .gateMask = kSampleOnly},
+    {.key = "fmsrc_smp_fade_in", .name = "Oscillator Sample Fade In", .min = -11.0, .max = 1.0, .def = -11.0, .stepped = false,
+     .unit = device::Unit::LogSeconds, .names = {}, .modulatable = false,
+     .tooltip = "A fade over the first moments each note plays. At its lowest there is none.",
+     .gateControl = kKindControl, .gateMask = kSampleOnly},
+    {.key = "fmsrc_smp_fade_out", .name = "Oscillator Sample Fade Out", .min = -11.0, .max = 1.0, .def = -8.965784284662087, .stepped = false,
+     .unit = device::Unit::LogSeconds, .names = {}, .modulatable = false,
+     .tooltip = "A fade over the last moments before the sample stops (2 ms unless set). At its lowest there is none.",
+     .gateControl = kKindControl, .gateMask = kSampleOnly},
+    {.key = "fmsrc_smp_speed", .name = "Oscillator Sample Speed", .min = -4.0, .max = 4.0, .def = 1.0, .stepped = false,
+     .unit = device::Unit::Number, .names = {}, .modulatable = true,
+     .tooltip = "How fast the sample is read against its pitch: 1 is the note's speed, 2 twice as fast, 0 holds still, and below 0 it reads backwards (Reverse turns that round again). Crossing 0 under a held note turns the read round where it is.",
+     .gateControl = kKindControl, .gateMask = kSampleOnly},
+    {.key = "fmsrc_smp_reverse", .name = "Oscillator Sample Reverse", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true,
      .unit = device::Unit::Choice, .names = kOffOnNames, .modulatable = false,
-     .tooltip = "On: the part between Start and End plays over and over while the note lasts. Off: it plays once and is then silent, its phase going on, so as a modulator it stays in step.",
+     .tooltip = "Turns the read's direction round: forward reads from End back to Start (the loop and the fades mirrored), and with a speed below 0 it reads forward again. Turning it under a held note turns the read round where it is.",
+     .gateControl = kKindControl, .gateMask = kSampleOnly},
+    {.key = "fmsrc_smp_key_follow", .name = "Oscillator Sample Key Follow", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = false,
+     .unit = device::Unit::Percent, .names = {}, .modulatable = false,
+     .tooltip = "How far the sample's pitch follows the key: all the way, so an octave up plays it twice as fast, or less, down to none, where every key plays it at the root's speed.",
      .gateControl = kKindControl, .gateMask = kSampleOnly},
 };
 static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));

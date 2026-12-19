@@ -71,6 +71,8 @@ struct SampleBuffers {
 	std::vector<SampleLevel> levels;
 	/// THE CARD'S PICTURE: peak magnitude per bucket over `frames` (max of the channels), `kPeakBuckets` of them.
 	std::vector<float> peaks;
+	/// THE FILE'S LARGEST MAGNITUDE over every frame and channel, stamped here at the build (message thread): 0 is an all-zero file, which a One-shot does not hold a voice for.
+	float peak = 0.0f;
 };
 inline constexpr size_t kPeakBuckets = 1024;
 

@@ -2648,7 +2648,7 @@ TEST_CASE("sample slot: a one-shot is silent past its end while its read goes on
 	CHECK(v.takeSlotPeak(0) == 0.0f);
 	// LOOP: the span again and again.
 	fmx::Controls looped = once;
-	looped.slot[0].sampleLoop = true;
+	looped.slot[0].sampleLoopMode = fmx::SampleLoop::Forward;
 	fmx::Voice vl = makeVoice(looped, kA4, 7);
 	const std::vector<float> l = monoOf(vl, 4096);
 	CHECK(rms(l, 2048, 2048) > 0.3);

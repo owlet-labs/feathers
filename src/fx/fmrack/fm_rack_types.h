@@ -33,6 +33,7 @@
 
 namespace feathers::fmx {
 enum class Probe : uint8_t;
+class Voice;
 }
 
 namespace feathers::rack {
@@ -205,5 +206,7 @@ struct CanSend {
 
 /// TEST ONLY: record outer voice `voice`'s joint render's applied value of `what` at every host sample into `out` (null stops). See `fmx::Voice::traceForTest`.
 void traceForTest(void* storage, size_t voice, fmx::Probe what, int index, std::vector<float>* out);
+/// TEST ONLY: outer voice `voice`'s joint FM voice, read (null past the voice count).
+[[nodiscard]] const fmx::Voice* jointVoiceForTest(const void* storage, size_t voice) noexcept;
 
 } // namespace feathers::fx::fmrack

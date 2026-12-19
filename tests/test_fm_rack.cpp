@@ -1063,3 +1063,141 @@ TEST_CASE("fm rack: two sound-makers in one lane: the Oscillator if there is one
 	CHECK(same(twoGenerators(0.5f, 0.25f), want));
 	CHECK(!close(twoGenerators(0.25f, 0.5f), want, 0.02f, 1024)); // and it is the first that counts
 }
+
+#include "fx/fmsource/fm_source_slot.h"
+#include "sampler_fixture.h"
+
+
+TEST_CASE("fm rack: no kind but a One-shot Sample holds a voice: Basic, Noise, Sub and Wavetable in a lane, and alone, say voicePlaying false at every block, key down and key up") {
+	// A MISSING HOOK IS "NOT PLAYING", as the host reads it: so a holder without one reaches the One-shot's assertion below and shows its tail cut.
+	const auto rackPlaying = [](const void* storage, size_t voice) { return fr::kAudioOps.voicePlaying != nullptr && fr::kAudioOps.voicePlaying(storage, voice); };
+	REQUIRE(fs::kAudioOps.voicePlaying != nullptr);
+	for (const fs::Kind kind : { fs::Kind::Basic, fs::Kind::Noise, fs::Kind::Sub, fs::Kind::Wavetable }) {
+		CAPTURE(static_cast<int>(kind));
+		fs::Settings s = sawMix();
+		s.kind = static_cast<int>(kind);
+		// IN A LANE: the holder's answer, voice by voice.
+		Holder h;
+		h.seat(0, s);
+		fr::kAudioOps.resetVoice(h.storage, 0);
+		std::vector<float> l(64), r(64);
+		feathers::device::NoteContext note;
+		note.pitchSemitones = 60.0f;
+		note.gate = true;
+		bool sounded = false;
+		for (int block = 0; block < 64; ++block) {
+			note.gate = block < 16; // the key up a quarter of the way in
+			fr::kAudioOps.beginPerVoiceBlock(h.storage);
+			fr::kAudioOps.processVoice(h.storage, 0, l.data(), r.data(), 64, note);
+			REQUIRE_FALSE(rackPlaying(h.storage, 0));
+			sounded = sounded || std::any_of(l.begin(), l.end(), [](float v) { return v != 0.0f; });
+		}
+		CHECK(sounded); // not vacuous: the lane played
+		// ALONE (outside a holder): the device's own answer.
+		const feathers::device::AudioOps& ops = fs::kAudioOps;
+		void* storage = ::operator new(ops.stateBytes, std::align_val_t(ops.stateAlign));
+		ops.construct(storage);
+		ops.prepare(storage, kRate, 256);
+		const fs::Row row = fs::rowOf(s);
+		ops.setFields(storage, row.data(), row.size());
+		for (int block = 0; block < 64; ++block) {
+			note.gate = block < 16;
+			ops.setNoteContext(storage, note);
+			std::fill(l.begin(), l.end(), 0.0f);
+			std::fill(r.begin(), r.end(), 0.0f);
+			ops.processStereo(storage, l.data(), r.data(), 64);
+			REQUIRE_FALSE(ops.voicePlaying(storage, 0));
+		}
+		ops.destruct(storage);
+		::operator delete(storage, std::align_val_t(ops.stateAlign));
+	}
+	// AND A ONE-SHOT SAMPLE (its Play control): after its key falls the voice plays on while the read runs off the
+	// file (3000 frames, one a host sample at its root), and is let go once the run-off and its tail are over.
+	{
+		Holder h;
+		fs::Settings s;
+		s.kind = static_cast<int>(fs::Kind::Sample);
+		s.level = 0.7f;
+		s.samplePlay = 1; // One-shot
+		const DeviceInstanceId id = h.seat(0, s);
+		feathers::rack::RackBridge* b = fr::laneOf(h.storage, 0)->bridge();
+		REQUIRE(fs::loadSample(b->containerSurfaceOf(id), feathers::test::fixtureSamplePath()).ok);
+		b->drain();
+		fr::kAudioOps.resetVoice(h.storage, 0);
+		std::vector<float> l(64), r(64);
+		feathers::device::NoteContext note;
+		note.pitchSemitones = 60.0f;
+		int lastPlaying = -1;
+		for (int block = 0; block < 80; ++block) {
+			note.gate = block < 4; // a short key
+			fr::kAudioOps.beginPerVoiceBlock(h.storage);
+			fr::kAudioOps.processVoice(h.storage, 0, l.data(), r.data(), 64, note);
+			if (rackPlaying(h.storage, 0)) {
+				lastPlaying = block;
+			}
+			if (block >= 4 && block < 46) {
+				CAPTURE(block);
+				CHECK(rackPlaying(h.storage, 0)); // past the key, still running off the file
+			}
+		}
+		CAPTURE(lastPlaying);
+		CHECK(lastPlaying >= 46);              // through the run-off (3000 frames: block 47) and into its tail
+		CHECK(lastPlaying <= 47 + 256 / 64 + 1); // and let go once the tail is over
+	}
+}
+
+
+TEST_CASE("fm rack: a key up releases that voice's joint voice once, at the travel it has reached; the other voice is untouched; a fall and rise in one block, and a retrigger, end not released and latched at the new note") {
+	Holder h(2);
+	fs::Settings s;
+	s.kind = static_cast<int>(fs::Kind::Sample);
+	s.level = 0.7f;
+	const DeviceInstanceId id = h.seat(0, s);
+	feathers::rack::RackBridge* b = fr::laneOf(h.storage, 0)->bridge();
+	void* osc = b->containerSurfaceOf(id);
+	REQUIRE(osc != nullptr);
+	REQUIRE(fs::loadSample(osc, feathers::test::fixtureSamplePath()).ok);
+	b->drain();
+	fr::kAudioOps.resetVoice(h.storage, 0);
+	fr::kAudioOps.resetVoice(h.storage, 1);
+	std::vector<float> l(64), r(64);
+	feathers::device::NoteContext down;
+	down.pitchSemitones = 60.0f;
+	down.gate = true;
+	feathers::device::NoteContext up = down;
+	up.gate = false;
+	const auto block = [&](const feathers::device::NoteContext& n0, const feathers::device::NoteContext& n1) {
+		fr::kAudioOps.beginPerVoiceBlock(h.storage);
+		fr::kAudioOps.processVoice(h.storage, 0, l.data(), r.data(), 64, n0);
+		fr::kAudioOps.processVoice(h.storage, 1, l.data(), r.data(), 64, n1);
+	};
+	for (int i = 0; i < 8; ++i) {
+		block(down, down);
+	}
+	const fmx::Voice* v0 = fr::jointVoiceForTest(h.storage, 0);
+	const fmx::Voice* v1 = fr::jointVoiceForTest(h.storage, 1);
+	REQUIRE(v0 != nullptr);
+	REQUIRE(v1 != nullptr);
+	CHECK(v0->samplePosForTest(0) > 0.0); // not vacuous: the read travels
+	CHECK_FALSE(v0->sampleReleasedForTest(0));
+	// KEY UP ON VOICE 0: released, at the travel it had reached when the key fell (the block's start), once.
+	const double travelAtFall = v0->samplePosForTest(0);
+	block(up, down);
+	CHECK(v0->sampleReleasedForTest(0));
+	CHECK(std::fabs(v0->sampleReleasedAtForTest(0) - travelAtFall) <= 64.0 * 4.0); // within the block the fall landed in
+	const double at = v0->sampleReleasedAtForTest(0);
+	for (int i = 0; i < 4; ++i) {
+		block(up, down);
+	}
+	CHECK(v0->sampleReleasedAtForTest(0) == at); // once: later key-up blocks change nothing
+	CHECK_FALSE(v1->sampleReleasedForTest(0));  // the other voice is untouched
+	// A RETRIGGER clears it, and latches the new note.
+	fr::kAudioOps.resetVoice(h.storage, 0);
+	block(down, down);
+	CHECK_FALSE(v0->sampleReleasedForTest(0));
+	// A FALL AND A RISE IN ONE BLOCK (the release delivered, then the new note): not released, at the new note's start.
+	fr::kAudioOps.resetVoice(h.storage, 1);
+	block(down, down);
+	CHECK_FALSE(v1->sampleReleasedForTest(0));
+	CHECK(v1->samplePosForTest(0) <= 64.0 * 4.0);
+}

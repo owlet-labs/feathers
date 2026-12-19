@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <type_traits>
 
 namespace feathers::fmx {
@@ -47,6 +48,56 @@ inline double framesPerCycle(const SlotControls& sc) {
 }
 /// THE FRAMES A PHASE STEP MOVES A SAMPLE SLOT'S READ: the step's cycles times the frames a cycle is.
 inline double framesOf(uint64_t step, double perCycle) { return static_cast<double>(step) * (1.0 / kTwoTo64) * perCycle; }
+/// THE SAME STEP IN THE TRAVEL'S FIXED POINT (`kSampleTravelUnit` a unit), rounded once per step: the travel is then a sum of integers, so an idle skip of k equal steps is k times the step, exactly.
+inline uint64_t travelStep(uint64_t step, double perCycle) {
+	const double units = framesOf(step, perCycle) * (1.0 / kSampleTravelUnit);
+	return units > 0.0 ? static_cast<uint64_t>(units + 0.5) : 0;
+}
+inline double travelFrames(uint64_t travel) { return static_cast<double>(travel) * kSampleTravelUnit; }
+/// **A SAMPLE SLOT'S REGION FROM ITS CONTROLS**, as the controls play today: from the note's latched Start to End (an End at or before it is the file's end); Loop on is a Forward loop over that
+/// whole span with no crossfade; a fade out of `fadeOut` frames before the edge a one-shot runs off; no fade in; forward; the slot's play mode.
+/// THE VALUES ARE TAKEN AS SET, not clamped to the file: `sampleRegionRead` makes them sane against the file it reads, so a sample swapped under a note changes no geometry (the travel and the
+/// latch are kept; the region is clamped to the new file). The loop's end is End, or the file's end where End is at or before the start (an infinite `loopEnd`, which the read takes as the region's end).
+inline SampleRegion regionOf(const SlotControls& sc, double startAt, double frames, double fadeOut) {
+	SampleRegion r;
+	const double s = std::isfinite(startAt) ? startAt : 0.0;
+	r.start = s;
+	r.end = sc.sampleEnd;
+	r.loop = sc.sampleLoopMode;
+	// THE LOOP'S POINTS AS SHARES OF THE LATCHED START .. THE LIVE END (an End at or before the Start is the file's end); at their defaults exactly the region's own ends, as the Loop switch played.
+	const double s0 = std::clamp(s, 0.0, std::max(frames, 0.0));
+	const double e0 = sc.sampleEnd > s0 ? std::min(sc.sampleEnd, frames) : frames;
+	const double share = e0 - s0;
+	r.loopStart = sc.sampleLoopStart <= 0.0 ? s : s0 + sc.sampleLoopStart * share;
+	r.loopEnd = sc.sampleLoopEnd >= 1.0 ? (sc.sampleEnd > s ? sc.sampleEnd : std::numeric_limits<double>::infinity()) : s0 + sc.sampleLoopEnd * share;
+	r.crossfade = sc.sampleCrossfade;
+	r.fadeIn = sc.sampleFadeIn;
+	r.fadeOut = fadeOut;
+	// THE DIRECTION: the speed's sign, turned round by Reverse (so Reverse with a speed below 0 reads forward).
+	r.reverse = (sc.sampleSpeed < 0.0) != sc.sampleReverse;
+	r.play = sc.samplePlay;
+	return r;
+}
+/// THE READ'S RATE AGAINST THE PHASE: the speed's size, and Key Follow below 1 taking back part of the note's distance from the root (1 at the defaults, exactly).
+inline double sampleReadScale(const SlotControls& sc, double noteHz) {
+	const double speed = std::fabs(sc.sampleSpeed);
+	if (sc.sampleKeyFollow >= 1.0f) {
+		return speed;
+	}
+	const double rootHz = 440.0 * std::exp2((static_cast<double>(sc.sampleRootKey) - 69.0) / 12.0);
+	const double k = std::clamp(static_cast<double>(sc.sampleKeyFollow), 0.0, 1.0);
+	return noteHz > 0.0 ? speed * std::pow(noteHz / rootHz, k - 1.0) : speed;
+}
+/// THE FRAMES A CYCLE OF THE PHASE MOVES THE READ: a period at the root, times the read's rate.
+inline double travelPerCycleOf(const SlotControls& sc, double noteHz) {
+	const double perCycle = framesPerCycle(sc);
+	const double scale = sampleReadScale(sc, noteHz);
+	return scale == 1.0 ? perCycle : perCycle * scale;
+}
+/// A travel in frames as the travel's fixed point (rounded; never below 0).
+inline uint64_t travelUnits(double frames) { return frames > 0.0 && std::isfinite(frames) ? static_cast<uint64_t>(frames / kSampleTravelUnit + 0.5) : 0; }
+/// A ONE-SHOT'S END FADE: 2 ms of the file (at least a frame).
+inline double sampleFadeOf(const SlotControls& sc) { return std::max(1.0, 0.002 * sc.sample.rate); }
 
 
 /// WHERE PART `part` OF `count` STANDS IN THE FAN, -1/2 .. +1/2 of the detune, evenly spaced, lowest first (the synth's own stack's fan, `fanPosition` in plugin/synth.cpp): the middle part of an odd stack is on the note.
@@ -240,7 +291,14 @@ void Voice::reset() {
 	partCount_.fill(1);
 	noiseSeed_.fill(1);
 	noiseCount_.fill(0);
-	samplePos_.fill(0.0);
+	sampleTravel_.fill(0);
+	sampleStartAt_.fill(0.0);
+	sampleLatchPending_ = true;
+	sampleBias_.fill(0);
+	sampleReleased_.fill(false);
+	sampleReleasedAt_.fill(0);
+	sampleRegionValid_.fill(false);
+	sampleDoneHost_.fill(-1);
 	noiseState_.fill(0.0f);
 	decL_.reset();
 	decR_.reset();
@@ -266,7 +324,12 @@ void Voice::noteOn(double hz, uint32_t seed) {
 	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
 		phase_[i] = fixedStep(static_cast<double>(target_.slot[i].phaseTurns));
 		// A SAMPLE SLOT STARTS AT ITS START at every note (its one part; a later parts mode must restart each part here too).
-		samplePos_[i] = 0.0;
+		sampleTravel_[i] = 0;
+		sampleBias_[i] = 0;
+		sampleReleased_[i] = false;
+		sampleReleasedAt_[i] = 0;
+		sampleRegionValid_[i] = false; // the first call's region is the note's own: nothing to rebase against
+		sampleDoneHost_[i] = -1;
 		// THE PARTS, taken from the controls as they stand: Noise, Off and Sample play one (uncorrelated copies of noise are one noise); part 0 starts where a lone slot does, the rest a golden-ratio step apart.
 		const Kind kind = target_.slot[i].kind;
 		partCount_[i] = kind == Kind::Noise || kind == Kind::Off || kind == Kind::Sample ? 1 : std::clamp(target_.slot[i].parts, 1, kMaxParts);
@@ -298,6 +361,75 @@ void Voice::noteOn(double hz, uint32_t seed) {
 	from_ = to_ = liveOf(target_);
 	rampDone_ = rampLength_ = kRampHost;
 	sinceChange_ = 0;
+	sampleLatchPending_ = true; // the Start is latched at the note's first rendered sample, as it is then applied (a retrigger and a steal come through here too)
+}
+
+SampleGate Voice::sampleGateOf(size_t i) const noexcept { return SampleGate { sampleReleased_[i], travelFrames(sampleReleasedAt_[i]) }; }
+
+void Voice::refreshSampleRegion(size_t i) {
+	const SlotControls& sc = target_.slot[i];
+	if (sc.kind != Kind::Sample) {
+		return;
+	}
+	const double frames = sc.sample.usable() ? sc.sample.frames : 0.0;
+	const double fadeOut = sc.sampleFadeOut < 0.0 ? (sc.sample.usable() ? sampleFadeOf(sc) : 1.0) : sc.sampleFadeOut; // below 0: the end fade as it always was, 2 ms of the file
+	const SampleRegion next = regionOf(sc, sampleStartAt_[i], frames, fadeOut);
+	// A SAMPLE SWAPPED UNDER THE NOTE (a new serial) keeps the travel and the latch: nothing is rebased, the region is read against the new file.
+	const bool swapped = sampleRegionSerial_[i] != sc.sampleSerial;
+	sampleRegionSerial_[i] = sc.sampleSerial;
+	if (sampleRegionValid_[i] && !swapped && frames >= 1.0 && sampleDoneHost_[i] < 0 && sampleGeometryDiffers(sampleRegion_[i], next)) {
+		// THE HEAD STAYS WHERE IT IS: the travel the new geometry puts it at, kept as a bias over the steps (fixed point), and the key moved with it.
+		const SampleRebase r = sampleRebase(travelFrames(sampleTravelOf(i)), sampleGateOf(i), sampleRegion_[i], next, frames);
+		sampleBias_[i] = static_cast<int64_t>(travelUnits(r.travel)) - static_cast<int64_t>(sampleTravel_[i]);
+		if (sampleReleased_[i]) {
+			sampleReleasedAt_[i] = travelUnits(r.gate.releasedAt);
+		}
+		sampleRegion_[i] = next;
+		noteSampleRunOff(i); // a free read the new geometry leaves past its edge has run off, as the read would say
+		return;
+	}
+	sampleRegion_[i] = next;
+	sampleRegionValid_[i] = true;
+}
+
+SampleHead Voice::sampleHeadForTest(int slot) const {
+	const size_t i = static_cast<size_t>(slot);
+	const SlotControls& sc = target_.slot[i];
+	return sampleHeadAt(travelFrames(sampleTravelOf(i)), sampleRegion_[i], sc.sample.usable() ? sc.sample.frames : 0.0, sampleGateOf(i));
+}
+
+void Voice::release() {
+	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
+		if (!sampleReleased_[i]) {
+			sampleReleased_[i] = true;
+			sampleReleasedAt_[i] = sampleTravelOf(i);
+		}
+	}
+}
+
+bool Voice::sampleHolding() const noexcept {
+	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
+		const SlotControls& sc = target_.slot[i];
+		// FROM THE OUTPUT: a read that has not rung out (run off, then its tail through the decimators), whatever its frames; an all-zero file (its stamped peak) holds nothing. This is the SAMPLE SLOT'S hold
+		// only: it ends while other slots may still sound, which is correct (they end by the voice's own rules, as they did before there was a hold).
+		if (sc.kind == Kind::Sample && sc.samplePlay == SamplePlay::OneShot && sc.sample.usable() && sc.sample.peak > 0.0f && sampleDoneHost_[i] <= kSilentTail) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void Voice::noteSampleRunOff(size_t i) {
+	const SlotControls& sc = target_.slot[i];
+	if (sc.kind != Kind::Sample || !sc.sample.usable() || sampleDoneHost_[i] >= 0) {
+		return;
+	}
+	if (!sampleRegionValid_[i]) {
+		return;
+	}
+	if (sampleRegionRead(travelFrames(sampleTravelOf(i)), sampleRegion_[i], sc.sample.frames, sampleGateOf(i)).finished) {
+		sampleDoneHost_[i] = 0; // monotone: a read nothing holds only travels further past the edge
+	}
 }
 
 void Voice::setControls(const Controls& c) {
@@ -414,6 +546,19 @@ bool Voice::beginCall(float* left, float* right, int n, bool stereo, bool split)
 	rampDone_ = std::min(rampLength_, rampDone_ + n);
 	sinceChange_ = std::min(kRampMaxHost, sinceChange_ + n);
 
+	// THE NOTE'S FIRST RENDERED SAMPLE latches each Sample slot's Start as it is applied now.
+	// Then each Sample slot's region for this call, any geometry change rebased.
+	if (sampleLatchPending_) {
+		for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
+			sampleStartAt_[i] = target_.slot[i].sampleStart;
+		}
+		sampleLatchPending_ = false;
+	}
+	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
+		if (target_.slot[i].kind == Kind::Sample) {
+			refreshSampleRegion(i);
+		}
+	}
 	// WHAT EACH SLOT IS THIS CALL: the target's kind, or while it fades out to Off the kind it was.
 	std::array<Kind, kSlots> kind {};
 	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
@@ -433,6 +578,12 @@ bool Voice::beginCall(float* left, float* right, int n, bool stereo, bool split)
 	for (int i = 0; i < kSlots; ++i) {
 		const size_t si = static_cast<size_t>(i);
 		if (kind[si] == Kind::Off) {
+			continue;
+		}
+		if (kind[si] == Kind::Sample && sampleDoneHost_[si] >= 0) {
+			// A READ THAT RAN OFF ITS REGION (Gated or One-shot; for the rest of the note) adds exact zero to the mix and to every slot it reaches: out of both (its travel goes on as an idle
+			// slot's), its tail ringing out, so a voice with nothing else to say reaches exact zero and can be let go.
+			sampleDoneHost_[si] = std::min(sampleDoneHost_[si] + n, 2 * kSilentTail);
 			continue;
 		}
 		bool u = ((levelMask >> i) & 1u) != 0;
@@ -714,18 +865,21 @@ void Voice::renderSlots(int hi, int lo) {
 			else if (steady) {
 				phase_[si] += static_cast<uint64_t>(4 * n) * fixedStep(noteHz_ * static_cast<double>(to_.s[si].ratio) * innerHz); // the same sum, exactly
 				if (kind[si] == Kind::Sample) {
-					samplePos_[si] += static_cast<double>(4 * n) * framesOf(fixedStep(noteHz_ * static_cast<double>(to_.s[si].ratio) * innerHz), framesPerCycle(target_.slot[si]));
+					sampleTravel_[si] += static_cast<uint64_t>(4 * n) * travelStep(fixedStep(noteHz_ * static_cast<double>(to_.s[si].ratio) * innerHz), travelPerCycleOf(target_.slot[si], noteHz_)); // the same sum, exactly
 				}
 			}
 			else {
-				const double perCycle = kind[si] == Kind::Sample ? framesPerCycle(target_.slot[si]) : 0.0;
+				const double perCycle = kind[si] == Kind::Sample ? travelPerCycleOf(target_.slot[si], noteHz_) : 0.0;
 				for (int h = 0; h < n; ++h) {
 					const uint64_t step = fixedStep(noteHz_ * static_cast<double>(at(h).s[si].ratio) * innerHz);
 					phase_[si] += 4 * step;
 					if (perCycle != 0.0) {
-						samplePos_[si] += 4.0 * framesOf(step, perCycle); // A SAMPLE SLOT'S READ MOVES WITH ITS PHASE, idle or not
+						sampleTravel_[si] += 4 * travelStep(step, perCycle); // A SAMPLE SLOT'S READ MOVES WITH ITS PHASE, idle or not
 					}
 				}
+			}
+			if (kind[si] == Kind::Sample) {
+				noteSampleRunOff(si); // a One-shot can run off while it stands idle
 			}
 			continue;
 		}
@@ -743,15 +897,20 @@ void Voice::renderSlots(int hi, int lo) {
 		// A SAMPLE SLOT'S READ, every ear from where the call found it (the left ear's end is kept, as its phase's is), and what it plays: the frames, the loop, and a short fade at a one-shot's end.
 		const bool isSampleSlot = kind[si] == Kind::Sample;
 		const SlotControls& sampleSc = target_.slot[si];
-		const double perCycle = isSampleSlot ? framesPerCycle(sampleSc) : 0.0;
-		const double posStart = samplePos_[si];
-		double posEnd = posStart;
+		const double perCycle = isSampleSlot ? framesPerCycle(sampleSc) : 0.0; // a cycle of phase modulation moves the read a period at the root
+		const double travelPerCycle = isSampleSlot ? travelPerCycleOf(sampleSc, noteHz_) : 0.0; // the read's own travel: that, times its rate (speed, key follow)
+		const uint64_t travelStart = sampleTravel_[si];
+		uint64_t travelEnd = travelStart;
 		const double sampleFrames = perCycle != 0.0 ? sampleSc.sample.frames : 0.0;
-		const double sampleFrom = std::clamp(sampleSc.sampleStart, 0.0, sampleFrames);
-		const double sampleTo = sampleSc.sampleEnd > sampleFrom ? std::min(sampleSc.sampleEnd, sampleFrames) : sampleFrames;
-		const double sampleLen = sampleTo - sampleFrom;
-		const bool sampleLoops = sampleSc.sampleLoop && sampleLen >= 1.0;
-		const double sampleFade = perCycle != 0.0 ? std::max(1.0, 0.002 * sampleSc.sample.rate) : 1.0;
+		// THE REGION (the note's latched Start, End, the loop, the end fade, the play mode) and the key as the slot latched it: `sampleRegionRead` turns the travel into the frame to read.
+		const SampleRegion& sampleRegion = sampleRegion_[si]; // made for this call by `refreshSampleRegion`
+		const SampleGate sampleGate = sampleGateOf(si);
+		const uint64_t sampleBias = static_cast<uint64_t>(sampleBias_[si]); // two's complement: steps + bias is the read's travel
+		// A MODULATED READ IN A LOOP is wrapped into the loop's frames, as the unmodulated one is.
+		const detail::SampleGeom sampleGeom = detail::sampleGeomOf(sampleRegion, sampleFrames);
+		const double loopFrom = sampleGeom.rev ? sampleGeom.e - sampleGeom.uEnd : sampleGeom.s + sampleGeom.uStart;
+		const double loopLen = sampleGeom.len;
+		const bool sampleLoops = sampleGeom.ok && sampleGeom.looped;
 		const std::array<uint64_t, kMaxParts> partStart = partPhase_[si]; // every ear starts its parts from here
 		uint64_t phEnd = phStart;
 		for (int ear = 0; ear < ears; ++ear) {
@@ -858,7 +1017,8 @@ void Voice::renderSlots(int hi, int lo) {
 			const bool isNoise = kLean == 0 && kind[si] == Kind::Noise;
 			const bool isSub = kLean == 0 && kind[si] == Kind::Sub;
 			const bool isSample = kLean == 0 && isSampleSlot; // never lean: the lean loops have no code for it
-			[[maybe_unused]] double spos = posStart;
+			[[maybe_unused]] uint64_t stravel = travelStart;
+			[[maybe_unused]] double spos = travelFrames(travelStart + sampleBias);
 			const bool tableK = kLean == 0 ? isTable : kLean == 2;
 			const bool anyFmK = kLean == 0 && anyFm;
 			const bool anyArK = kLean == 0 && anyAr;
@@ -994,7 +1154,8 @@ void Voice::renderSlots(int hi, int lo) {
 					else {
 						ph += inc;
 						if (isSample) {
-							spos += framesOf(inc, perCycle); // THE READ MOVES WITH THE PHASE, a period at the root per cycle
+							stravel += travelStep(inc, travelPerCycle); // THE READ MOVES WITH THE PHASE, a period at the root per cycle, times its rate
+							spos = travelFrames(stravel + sampleBias);
 						}
 						if constexpr (kEdge) {
 							// THE EDGE WARP'S SAMPLE. The master phase is the slot's own, un-warped and un-modulated; the edge map reads from it, the phase warps bend what it made, the routed modulation is added after them.
@@ -1109,19 +1270,36 @@ void Voice::renderSlots(int hi, int lo) {
 							p += fmCycles;
 						}
 						if (isSample) {
-							// THE SAMPLE AT ITS READ, moved by the routed modulation: c cycles of phase are c periods at the root, wherever in the file that lands (before Start too: the file is the signal,
-							// Start is where a note begins). A one-shot is silent once its own read (unmodulated) has passed the end, the phase going on; a loop wraps the read into the span. Silent with no sample.
+							// THE SAMPLE AT ITS READ (`sampleRegionRead` of the unmodulated travel: the frame, a seam's partner, the fades, and whether it has run off), moved by the routed modulation:
+							// c cycles of phase are c periods at the root, wherever in the file that lands (before Start too: the file is the signal, Start is where a note begins); inside a loop the
+							// moved read is wrapped into the loop. A read that has run off is silent, the phase going on. Silent with no sample.
 							a = 0.0f;
-							if (perCycle != 0.0 && (sampleLoops || spos < sampleLen)) {
-								double at = spos + fmCycles * perCycle;
-								if (sampleLoops) {
-									at = std::fmod(at, sampleLen);
-									at = at < 0.0 ? at + sampleLen : at;
-								}
-								const int channel = ear == 1 && sampleSc.sample.channels == 2 ? 1 : 0;
-								a = sampleSc.sample.read(sampleSc.sample.data, channel, sampleFrom + at, framesOf(inc, perCycle));
-								if (!sampleLoops && sampleLen - spos < sampleFade) {
-									a *= static_cast<float>((sampleLen - spos) / sampleFade); // a one-shot's end fades over 2 ms of the file
+							if (perCycle != 0.0) {
+								const SampleRead r = sampleRegionRead(spos, sampleRegion, sampleFrames, sampleGate);
+								if (!r.finished) {
+									const double moved = fmCycles * perCycle;
+									const auto wrap = [&](double at) {
+										if (sampleLoops && moved != 0.0 && (at < loopFrom || at >= loopFrom + loopLen)) {
+											double v = std::fmod(at - loopFrom, loopLen);
+											v = v < 0.0 ? v + loopLen : v;
+											return loopFrom + v;
+										}
+										return at;
+									};
+									const int channel = ear == 1 && sampleSc.sample.channels == 2 ? 1 : 0;
+									const double step = framesOf(inc, travelPerCycle);
+									const double readAt = wrap(r.frame + moved);
+									if (sampleTrace_ != nullptr && sampleTraceSlot_ == i && ear == 0 && sampleTrace_->size() < sampleTrace_->capacity()) { // test only
+										sampleTrace_->push_back(SampleReadTrace { spos, moved, readAt, sampleGeom.s, sampleHeadAt(spos, sampleRegion, sampleFrames, sampleGate), wrap(r.partner + moved), r.weight, r.partnerWeight, r.gain });
+									}
+									float v = sampleSc.sample.read(sampleSc.sample.data, channel, readAt, step);
+									if (r.partnerWeight > 0.0f) {
+										v = v * r.weight + sampleSc.sample.read(sampleSc.sample.data, channel, wrap(r.partner + moved), step) * r.partnerWeight;
+									}
+									if (r.gain != 1.0f) {
+										v *= r.gain; // the fades: a one-shot's end over 2 ms of the file
+									}
+									a = v;
 								}
 							}
 						}
@@ -1256,7 +1434,7 @@ void Voice::renderSlots(int hi, int lo) {
 				}
 			}
 			if (isSample && ear == 0) {
-				posEnd = spos; // the left ear's read is the slot's, as its phase is
+				travelEnd = stravel; // the left ear's read is the slot's, as its phase is
 			}
 			return ph;
 			};
@@ -1412,7 +1590,8 @@ void Voice::renderSlots(int hi, int lo) {
 			phase_[si] = phEnd;
 		}
 		if (isSampleSlot) {
-			samplePos_[si] = posEnd;
+			sampleTravel_[si] = travelEnd;
+			noteSampleRunOff(si);
 		}
 	}
 }

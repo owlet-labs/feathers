@@ -92,7 +92,14 @@ namespace feathers::fx::fmsource {
 		a.spread = 0.0f;
 		a.warp = own.warp;
 		a.sampleRootKey = static_cast<float>(s.sampleRoot);
-		a.sampleLoop = s.sampleLoop;
+		a.sampleLoopMode = static_cast<fmx::SampleLoop>(std::clamp(s.sampleLoopMode, 0, 2));
+		a.samplePlay = s.samplePlay == 1 ? fmx::SamplePlay::OneShot : fmx::SamplePlay::Gated;
+		a.sampleLoopStart = static_cast<double>(s.sampleLoopStart);
+		a.sampleLoopEnd = static_cast<double>(s.sampleLoopEnd);
+		a.sampleCrossfade = static_cast<double>(s.sampleCrossfade);
+		a.sampleSpeed = static_cast<double>(s.sampleSpeed);
+		a.sampleReverse = s.sampleReverse;
+		a.sampleKeyFollow = s.sampleKeyFollow;
 	}
 	return a;
 }
@@ -101,6 +108,19 @@ namespace feathers::fx::fmsource {
 /// frames Start and End name in it (`slotControlsOf` with a table alone is what a holder without storage asks). For any kind but Sample, and for a Sample with no sample, it is exactly that table-only call.
 /// THE SAMPLE IS THE ADOPTED ONE (`adoptedSample`: the slot's running sample, taken at the holder's drain), never one still posted or already parked for the message thread to free: a voice can only
 /// hold a sample that the drain made current, and the one it replaces stays alive in the retire list until the message thread collects it, after the drain that let go of it. AUDIO THREAD for a lane's render; nothing here allocates.
+/// A FADE'S LENGTH IN FILE FRAMES from its control (log2 seconds; the range's bottom is none), at the file's rate. Fade Out at its default is -1: the voice's own end fade, 2 ms of the file, exactly
+/// as it was before the fades were controls.
+[[nodiscard]] inline double sampleFadeFrames(float log2Seconds, double rate, bool isFadeOut) {
+	const device::ParamDesc& d = kParamDescs[static_cast<size_t>(isFadeOut ? Param::SampleFadeOut : Param::SampleFadeIn)];
+	if (isFadeOut && log2Seconds == static_cast<float>(d.def)) {
+		return -1.0;
+	}
+	if (!(log2Seconds > static_cast<float>(d.min))) {
+		return 0.0;
+	}
+	return std::max(1.0, std::exp2(static_cast<double>(log2Seconds)) * rate);
+}
+
 [[nodiscard]] inline fmx::SlotControls slotControlsOfOscillator(const Settings& s, const void* oscStorage) {
 	fmx::SlotControls a = slotControlsOf(s, oscStorage != nullptr ? ::feathers::fx::wavetable::adoptedTable(oscStorage) : nullptr);
 	if (s.kind == static_cast<int>(Kind::Sample) && oscStorage != nullptr) {
@@ -108,6 +128,8 @@ namespace feathers::fx::fmsource {
 		const double frames = a.sample.frames;
 		a.sampleStart = static_cast<double>(s.sampleStart) * frames;
 		a.sampleEnd = static_cast<double>(s.sampleEnd) * frames; // at or before the start: the voice plays to the file's end
+		a.sampleFadeIn = sampleFadeFrames(s.sampleFadeIn, a.sample.rate, false);
+		a.sampleFadeOut = sampleFadeFrames(s.sampleFadeOut, a.sample.rate, true);
 	}
 	return a;
 }
@@ -180,6 +202,11 @@ public:
 	void traceForTest(fmx::Probe what, int index, std::vector<float>* out) { voice_.traceForTest(what, index, out); }
 	void setControls(const fmx::Controls& controls) { voice_.setControls(controls); }
 	void setFrequency(double hz) { voice_.setFrequency(hz); }
+	/// THE KEY IS RELEASED (`fmx::Voice::release`), and whether a One-shot sample still holds the voice (`fmx::Voice::sampleHolding`). AUDIO THREAD.
+	void release() { voice_.release(); }
+	[[nodiscard]] bool sampleHolding() const noexcept { return started_ && voice_.sampleHolding(); }
+	/// TEST ONLY: the voice, read (its Sample slots' release, travel and head).
+	[[nodiscard]] const fmx::Voice& voiceForTest() const noexcept { return voice_; }
 	/// THE SLOTS IN `mask` KEPT APART (see `fmx::Voice::setSplit`).
 	void setSplit(uint8_t mask) { voice_.setSplit(mask); }
 	[[nodiscard]] float takeSlotPeak(int slot) noexcept { return voice_.takeSlotPeak(slot); }

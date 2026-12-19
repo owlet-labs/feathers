@@ -88,6 +88,7 @@
 #include "fx/delay/delay_types.h"
 #include "fx/chorus/chorus_types.h"
 #include "fx/featherverb/featherverb_types.h"
+#include "fx/busutil/busutil_types.h"
 #include "fx/fmsource/fm_source_types.h"
 #include "fx/wavetable/wavetable_user.h"
 #include "fx/resonate/resonate_types.h"
@@ -12990,14 +12991,37 @@ namespace {
 
 /// THE SAME RUN WITH THE OSCILLATOR (its defaults: a unit sine at the note) in place of the Sampler: at the top of the lane, or inside
 /// the first chain of a Rack. The control for the Sampler's Rack finding.
-std::vector<float> oscillatorLaneRun(bool inRack, const std::vector<int16_t>& keys, int blocks) {
+/// WHAT ELSE A RUN MAY BE ASKED FOR. `busFirst`: a utility device at its defaults (a bus device that changes nothing) ahead of what is under test. `shaper`: a Poly Shaper,
+/// driven, right after the Oscillator (inside the Rack's chain, or beside it in the lane).
+/// `script`: notes struck and ended at given blocks instead of all at the start.
+struct OscRun {
+	struct NoteAt {
+		int block = 0;
+		bool on = true;
+		int16_t key = 60;
+	};
+	bool busFirst = false;
+	bool shaper = false;
+	std::vector<NoteAt> script;
+};
+
+std::vector<float> oscillatorLaneRun(bool inRack, const std::vector<int16_t>& keys, int blocks, const OscRun& o = {}) {
 	HostedPlugin host;
 	const clap_plugin* p = host.plugin();
 	const auto* chain = static_cast<const clap_plugin_feathers_test_chain*>(p->get_extension(p, CLAP_EXT_FEATHERS_TEST_CHAIN));
 	REQUIRE(chain != nullptr);
 	EventList events;
+	if (o.busFirst) {
+		REQUIRE(chain->add_device(p, feathers::fx::busutil::kTraits.tag) != UINT32_MAX);
+	}
 	if (!inRack) {
 		REQUIRE(chain->add_device(p, feathers::fx::fmsource::kTraits.tag) != UINT32_MAX);
+		if (o.shaper) {
+			const uint32_t shaperSlot = chain->add_device(p, feathers::fx::shaper::kTraits.tag);
+			REQUIRE(shaperSlot != UINT32_MAX);
+			REQUIRE(chain->set_control(p, shaperSlot, "Shaper Poly", 1.0));
+			REQUIRE(chain->set_control(p, shaperSlot, "Shaper Drive", 0.8));
+		}
 		p->stop_processing(p);
 		p->deactivate(p);
 		REQUIRE(p->activate(p, kSampleRate, 1, kMaxFrames));
@@ -13017,15 +13041,26 @@ std::vector<float> oscillatorLaneRun(bool inRack, const std::vector<int16_t>& ke
 		feathers::rack::RackBridge* inner = rack->chainAt(0)->bridge();
 		REQUIRE(inner != nullptr);
 		REQUIRE(inner->addDevice(feathers::fx::fmsource::kTraits.tag) != feathers::kNoInstance);
+		if (o.shaper) {
+			const feathers::DeviceInstanceId shaperId = inner->addDevice(feathers::fx::shaper::kTraits.tag);
+			REQUIRE(shaperId != feathers::kNoInstance);
+			inner->setField(shaperId, static_cast<size_t>(feathers::fx::shaper::Param::Poly), 1.0f);
+			inner->setField(shaperId, static_cast<size_t>(feathers::fx::shaper::Param::Drive), 0.8f);
+		}
 		inner->drain();
 	}
 	(void)host.run(kSamplerBlock, events);
 	(void)host.run(kSamplerBlock, events);
-	for (const int16_t k : keys) {
-		events.pushNote(CLAP_EVENT_NOTE_ON, kOn, k, k, 1.0);
+	for (const int16_t key : keys) {
+		events.pushNote(CLAP_EVENT_NOTE_ON, kOn, key, key, 1.0);
 	}
 	std::vector<float> out;
 	for (int b = 0; b < blocks; ++b) {
+		for (const OscRun::NoteAt& at : o.script) {
+			if (at.block == b) {
+				events.pushNote(at.on ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF, kOn, at.key, at.key, at.on ? 1.0 : 0.0);
+			}
+		}
 		(void)host.run(kSamplerBlock, events);
 		events.clear();
 		out.insert(out.end(), host.left().begin(), host.left().begin() + kSamplerBlock);
@@ -14057,3 +14092,133 @@ TEST_CASE("the Sampler engine: with the editor open, switches between FM and Sam
 	XCloseDisplay(display);
 }
 #endif // __linux__
+
+// A SOURCE IN A RACK IS HEARD AT ITS OWN LEVEL, WHATEVER CHORD IS PLAYED: the Rack's chains fan out over one shared signal, and the share each note
+// gets there sums to one so that an EFFECT stays the effect of the sum. A source has no input to share — it makes the note's sound — so a note's own
+// level is the note's: a chord through a Rack in the lane sounds each of its notes as the same source at the top of the lane sounds it.
+TEST_CASE("a chord's notes through an Oscillator inside a Rack in the Synth's lane sound at the level they have at the top of the lane, not at their share of it") {
+	const SamplerFolder folder; // only for the synth-alone run's shape
+	const auto amp = [](const std::vector<float>& x, double hz) {
+		double re = 0.0, im = 0.0, win = 0.0;
+		const size_t from = 2048, n = 4096;
+		for (size_t i = 0; i < n; ++i) {
+			const double hann = 0.5 - 0.5 * std::cos(2.0 * 3.14159265358979323846 * static_cast<double>(i) / static_cast<double>(n - 1));
+			const double w = 2.0 * 3.14159265358979323846 * hz / 48000.0;
+			re += hann * x[from + i] * std::cos(w * static_cast<double>(i));
+			im -= hann * x[from + i] * std::sin(w * static_cast<double>(i));
+			win += hann;
+		}
+		return 2.0 * std::sqrt(re * re + im * im) / win;
+	};
+	const auto hz = [](int key) { return 440.0 * std::pow(2.0, (key - 69.0) / 12.0); };
+	for (const std::vector<int16_t>& keys : { std::vector<int16_t> { 60 }, std::vector<int16_t> { 60, 67 }, std::vector<int16_t> { 60, 64, 67 } }) {
+		CAPTURE(keys.size());
+		const SamplerLaneRun none = samplerLaneRun(folder, "", 0, {}, keys, 1u << 30, 40);
+		const std::vector<float> top = minus(oscillatorLaneRun(false, keys, 40), none.left);
+		const std::vector<float> inRack = minus(oscillatorLaneRun(true, keys, 40), none.left);
+		for (const int16_t key : keys) {
+			CAPTURE(key);
+			const double atTop = amp(top, hz(key));
+			const double inside = amp(inRack, hz(key));
+			CHECK(atTop > 0.05); // the reference is there
+			CHECK(std::fabs(inside - atTop) < 0.05 * atTop); // an absolute bound: Approx adds a scale of 1.0, which would let a half through
+		}
+	}
+}
+
+namespace {
+
+/// THE AMPLITUDE OF A SINE AT `hz` in x[from, from + n) (a Hann window), and the pitch of a key.
+double laneAmp(const std::vector<float>& x, double hz, size_t from = 2048, size_t n = 4096) {
+	double re = 0.0, im = 0.0, win = 0.0;
+	for (size_t i = 0; i < n; ++i) {
+		const double hann = 0.5 - 0.5 * std::cos(2.0 * 3.14159265358979323846 * static_cast<double>(i) / static_cast<double>(n - 1));
+		const double w = 2.0 * 3.14159265358979323846 * hz / 48000.0;
+		re += hann * x[from + i] * std::cos(w * static_cast<double>(i));
+		im -= hann * x[from + i] * std::sin(w * static_cast<double>(i));
+		win += hann;
+	}
+	return 2.0 * std::sqrt(re * re + im * im) / win;
+}
+double laneHz(int key) { return 440.0 * std::pow(2.0, (key - 69.0) / 12.0); }
+
+} // namespace
+
+// THROUGH EVERY CHANGE OF THE CHORD a note sounds as the top of the lane sounds it: a second note joining and leaving, one ended, a chord ended note by note. The same Oscillator at the
+// top of the lane, inside a Rack, behind a bus device in the lane itself and in a Rack behind one, each note's amplitude over windows of 2048 samples (a window that long cannot see one
+// chunk's swell: the by-value case for that is in test_rack_voices, "a generator after a bus device adds each note's sound at that note's own share").
+TEST_CASE("an Oscillator inside a Rack, or behind a bus device, in the Synth's lane sounds a chord's notes and their releases at the levels the top of the lane has them") {
+	const SamplerFolder folder; // only for the synth-alone run's shape
+	const int blocks = 60;
+	struct Scene {
+		const char* what;
+		std::vector<int16_t> start;
+		std::vector<OscRun::NoteAt> script;
+	};
+	const std::vector<Scene> scenes {
+		{ "a held note, a second joining at block 20 and leaving at block 40", { 60 }, { { 20, true, 72 }, { 40, false, 72 } } },
+		{ "one note ended at block 20", { 60 }, { { 20, false, 60 } } },
+		{ "a chord of three octaves, two ended at block 20 and the last at block 40", { 48, 60, 72 }, { { 20, false, 60 }, { 20, false, 72 }, { 40, false, 48 } } },
+	};
+	for (const Scene& scene : scenes) {
+		CAPTURE(std::string(scene.what));
+		OscRun asked;
+		asked.script = scene.script;
+		const SamplerLaneRun none = samplerLaneRun(folder, "", 0, {}, scene.start, 1u << 30, blocks);
+		const std::vector<float> top = minus(oscillatorLaneRun(false, scene.start, blocks, asked), none.left);
+		REQUIRE(laneAmp(top, laneHz(scene.start.front()), 1024, 2048) > 0.5); // the reference is there
+		for (const bool inRack : { true, false }) {
+			for (const bool behindBus : { false, true }) {
+				if (!inRack && !behindBus) {
+					continue; // that is the reference itself
+				}
+				CAPTURE(inRack);
+				CAPTURE(behindBus);
+				OscRun here = asked;
+				here.busFirst = behindBus;
+				const std::vector<float> run = minus(oscillatorLaneRun(inRack, scene.start, blocks, here), none.left);
+				REQUIRE(run.size() == top.size());
+				// EACH NOTE'S AMPLITUDE, WINDOW BY WINDOW (a note's phase at its start is its own in each run, so the waves are not compared): through the changes and the releases.
+				std::vector<int16_t> keys = scene.start;
+				for (const OscRun::NoteAt& at : scene.script) {
+					if (std::find(keys.begin(), keys.end(), at.key) == keys.end()) {
+						keys.push_back(at.key);
+					}
+				}
+				for (const int16_t key : keys) {
+					CAPTURE(key);
+					double worst = 0.0;
+					for (size_t at = 0; at + 2048 <= top.size(); at += 256) {
+						worst = std::max(worst, std::fabs(laneAmp(run, laneHz(key), at, 2048) - laneAmp(top, laneHz(key), at, 2048)));
+					}
+					CHECK(worst < 0.06);
+				}
+			}
+		}
+	}
+}
+
+// WHAT FOLLOWS THE OSCILLATOR IN THE SAME FAN RUN IS NOT DRIVEN HARDER BY THE NUMBER OF NOTES: a driven Poly Shaper after the Oscillator in a Rack shapes a note's sound at the
+// note's level, so the share of a note's third harmonic to its first is the same whether it is struck alone or in a chord (the synth's own oscillators reach the Shaper in either, so
+// the bound is a band, not an equality: three notes drive it `sum` times harder, which is far outside it).
+TEST_CASE("a note through an Oscillator and a driven Poly Shaper inside a Rack in the Synth's lane has the same share of third harmonic alone and in a chord") {
+	const SamplerFolder folder; // only for the synth-alone run's shape
+	OscRun shaped;
+	shaped.shaper = true;
+	const auto thirdOverFirst = [&](const std::vector<int16_t>& keys) {
+		const SamplerLaneRun none = samplerLaneRun(folder, "", 0, {}, keys, 1u << 30, 40);
+		const std::vector<float> run = minus(oscillatorLaneRun(true, keys, 40, shaped), none.left);
+		const double first = laneAmp(run, laneHz(60));
+		const double third = laneAmp(run, laneHz(60) * 3.0);
+		MESSAGE(keys.size() << " notes: first " << first << ", third " << third);
+		return std::pair<double, double> { first, third };
+	};
+	const auto alone = thirdOverFirst({ 60 });
+	const auto chord = thirdOverFirst({ 60, 64, 67 });
+	REQUIRE(alone.first > 0.05);
+	REQUIRE(alone.second > 0.005); // the Shaper really makes a third
+	const double ratioAlone = alone.second / alone.first;
+	const double ratioChord = chord.second / chord.first;
+	CHECK(ratioChord < 1.25 * ratioAlone);
+	CHECK(ratioChord > 0.8 * ratioAlone);
+}

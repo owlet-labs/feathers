@@ -2344,6 +2344,9 @@ private:
 	std::vector<device::NoteContext> fanNote_;  ///< per voice: the note the voice pass last handed it
 	std::vector<float> fanL_, fanR_;            ///< voices x fanCap_: each note's signal through the run
 	std::vector<float> fanRestL_, fanRestR_;    ///< the rest instance's signal through the run
+	std::vector<float> fanRaw_, fanRawPrev_;    ///< per voice: its share as the host gave it (not divided by the sum), this chunk's and the last chunk's (`planFan`, `commitFan`)
+	std::vector<float> fanKeepL_, fanKeepR_;    ///< a note's signal as the first generator in a run was handed it, while the generator makes its own (`runFanDevice`)
+	bool fanScaled_ = false;                    ///< a generator in this run joined the signal and the sound at their ratios to the collapse weight: the run collapses at the larger of weight and share (`runFanDevice`)
 	float fanRestPrev_ = 1.0f;                  ///< the rest instance's weight at the end of the last chunk (1 while no note has sounded)
 	float fanRestTarget_ = 1.0f;
 	size_t fanActiveCount_ = 0;

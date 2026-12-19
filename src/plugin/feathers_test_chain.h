@@ -134,6 +134,9 @@ enum clap_feathers_synth_reading : uint32_t {
 
 /// A POSITION WITH THIS BIT SET NAMES THE MODULATOR STRIP'S SLOT (`position & ~bit`), not the lane's.
 static constexpr uint32_t CLAP_FEATHERS_TEST_STRIP = 0x10000u;
+/// A POSITION WITH THIS BIT SET NAMES THE ROOT CHAIN'S DEVICE (the engine's FM Rack or Sampler), whatever the rest says — for the slot
+/// verbs, `set_device_route` and `device_route_amount`.
+static constexpr uint32_t CLAP_FEATHERS_TEST_ROOT = 0x20000u;
 
 extern "C" {
 
@@ -354,6 +357,17 @@ struct clap_plugin_feathers_test_chain {
 	bool (*set_root_control)(const clap_plugin* plugin, const char* control, double value);
 	/// **HOW MANY DEVICES OF KIND `tag` THE LANE'S ENGINE HOLDS** (appended): what is built and run, as against what the record or a stash names.
 	uint32_t (*engine_count_of)(const clap_plugin* plugin, const char* tag);
+	/// **WHAT THE LATCHED LOAD REPORT SAYS OF ONE KIND** (appended; `rack::LoadReport::Kind` as a number), read and not taken: its count, and the first
+	/// item's `why` into `why_out` (a NUL-terminated prefix of it; may be null). 0 past the kinds, and in the rack.
+	uint32_t (*load_report)(const clap_plugin* plugin, uint32_t kind, char* why_out, uint32_t capacity);
+	/// **THE AMOUNT OF A ROUTE FROM A STRIP MODULATOR'S OUTPUT TO A DEVICE CONTROL** (appended): `set_device_route`'s addressing, read back. False when
+	/// either end cannot be named; an absent route reads 0. Null in the rack.
+	bool (*device_route_amount)(const clap_plugin* plugin, uint32_t stripSlot, uint32_t output, uint32_t position, const char* control,
+	                            double* amount);
+	/// **WHAT HOST SLOT `slot` NAMES** (appended): its target's path of instance ids into `path` (the first `path_capacity`) and its control key into
+	/// `key_out` (NUL-terminated prefix; may be null). Returns the path's length, 0 for an Empty slot or one past the pool. Null in the rack.
+	uint32_t (*slot_target)(const clap_plugin* plugin, uint32_t slot, uint32_t* path, uint32_t path_capacity, char* key_out,
+	                        uint32_t key_capacity);
 };
 
 } // extern "C"

@@ -13495,3 +13495,565 @@ TEST_CASE("the Sampler engine: Sampler to FM to Sampler keeps the sample pointer
 	CHECK(twoNotes(last, 30) == before);
 	CHECK(*std::max_element(before.begin(), before.end()) > 0.05f);
 }
+
+//==================================================================================================//
+// THE STASH KEEPS WHAT HANGS OFF THE PARKED DEVICE: its host slots, its routes, a guest in one of its lanes          //
+//==================================================================================================//
+
+#include "rack/rack_state.h"
+
+namespace {
+
+constexpr uint32_t kSlotPinned = 3; // `hostslots::SlotState::Pinned`, as `slot_state` reads it
+constexpr uint32_t kSlotEmpty = 0;
+
+uint32_t reportCount(const clap_plugin* p, feathers::rack::LoadReport::Kind kind, std::string* why = nullptr) {
+	char text[256] = {};
+	const uint32_t n = chainExt(p)->load_report(p, static_cast<uint32_t>(kind), text, sizeof(text));
+	if (why != nullptr) {
+		*why = text;
+	}
+	return n;
+}
+
+/// EVERY KIND OF THE LATCHED REPORT AT ZERO: nothing the load or a switch did differs from what was saved.
+void requireCleanReport(const clap_plugin* p) {
+	for (size_t k = 0; k < feathers::rack::LoadReport::kKinds; ++k) {
+		CAPTURE(k);
+		CHECK(chainExt(p)->load_report(p, static_cast<uint32_t>(k), nullptr, 0) == 0u);
+	}
+}
+
+/// FM LANE `lane`'S OWN BRIDGE, on the running FM Rack at the root.
+feathers::rack::RackBridge* fmLaneBridge(HostedPlugin& host, size_t lane) {
+	void* storage = const_cast<void*>(chainExt(host.plugin())->root_storage(host.plugin()));
+	REQUIRE(storage != nullptr);
+	feathers::rack::InnerChain* chain = feathers::fx::fmrack::laneOf(storage, lane);
+	REQUIRE(chain != nullptr);
+	REQUIRE(chain->bridge() != nullptr);
+	return chain->bridge();
+}
+
+} // namespace
+
+TEST_CASE("the Sampler engine: an FM Rack control pinned to a host slot is parked with it and is back on its own slot after FM returns, in the same session and through a save and a load into a fresh plugin") {
+	const auto* fmTag = feathers::fx::fmrack::kTraits.tag;
+	using Kind = feathers::rack::LoadReport::Kind;
+	uint32_t slot = UINT32_MAX;
+	std::vector<uint8_t> middle;
+	{
+		HostedPlugin host;
+		const clap_plugin* p = host.plugin();
+		REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+		slot = chainExt(p)->pin_slot(p, CLAP_FEATHERS_TEST_ROOT, "FM Master");
+		REQUIRE(slot != UINT32_MAX);
+		CHECK(chainExt(p)->slot_state(p, slot) == kSlotPinned);
+		// PARKED: the slot is given up while the FM Rack does not run (nothing it names exists to drive).
+		REQUIRE(engineTo(host, feathers::OscType::Sampler) == 0);
+		CHECK(stashTags(p) == std::vector<std::string> { fmTag });
+		CHECK(chainExt(p)->slot_state(p, slot) == kSlotEmpty);
+		// BACK, SAME SESSION: the same slot, pinned, naming the same control (a pin of it finds the slot it has).
+		REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+		CHECK(chainExt(p)->slot_state(p, slot) == kSlotPinned);
+		CHECK(chainExt(p)->pin_slot(p, CLAP_FEATHERS_TEST_ROOT, "FM Master") == slot);
+		CHECK(reportCount(p, Kind::SlotMoved) == 0u);
+		REQUIRE(engineTo(host, feathers::OscType::Sampler) == 0);
+		CHECK(chainExt(p)->slot_state(p, slot) == kSlotEmpty);
+		middle = saveState(host);
+	}
+	// THROUGH A SAVE WITH THE FM RACK PARKED: the freed slot's note is not saved, so only the parked record can bring it back.
+	HostedPlugin fresh;
+	const clap_plugin* p = fresh.plugin();
+	loadState(fresh, middle);
+	CHECK(chainExt(p)->slot_state(p, slot) == kSlotEmpty);
+	REQUIRE(engineTo(fresh, feathers::OscType::Fm) == 0);
+	CHECK(chainExt(p)->slot_state(p, slot) == kSlotPinned);
+	CHECK(chainExt(p)->pin_slot(p, CLAP_FEATHERS_TEST_ROOT, "FM Master") == slot);
+	requireCleanReport(p);
+}
+
+TEST_CASE("the Sampler engine: an FM Rack slot whose index another control took while FM was parked comes back on another slot, and the load report says which") {
+	using Kind = feathers::rack::LoadReport::Kind;
+	uint32_t slot = UINT32_MAX;
+	uint32_t lfo = UINT32_MAX;
+	std::vector<uint8_t> middle;
+	{
+		HostedPlugin host;
+		const clap_plugin* p = host.plugin();
+		lfo = chainExt(p)->add_mod_device(p, feathers::mod::lfo::kTraits.tag);
+		REQUIRE(lfo != UINT32_MAX);
+		REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+		slot = chainExt(p)->pin_slot(p, CLAP_FEATHERS_TEST_ROOT, "FM Master");
+		REQUIRE(slot != UINT32_MAX);
+		REQUIRE(engineTo(host, feathers::OscType::Sampler) == 0);
+		middle = saveState(host);
+	}
+	HostedPlugin fresh;
+	const clap_plugin* p = fresh.plugin();
+	loadState(fresh, middle);
+	// ANOTHER CONTROL TAKES THE INDEX: in a fresh plugin the freed slot carries no note, so it is the first Empty slot a pin finds.
+	const uint32_t taker = chainExt(p)->pin_slot(p, CLAP_FEATHERS_TEST_STRIP | lfo, "Rate");
+	REQUIRE(taker == slot); // the construction: the LFO's Rate now holds the FM Rack's old slot
+	REQUIRE(engineTo(fresh, feathers::OscType::Fm) == 0);
+	// THE FM RACK'S CONTROL IS ON ANOTHER SLOT, still pinned; the LFO keeps the one it took.
+	const uint32_t back = chainExt(p)->pin_slot(p, CLAP_FEATHERS_TEST_ROOT, "FM Master");
+	REQUIRE(back != UINT32_MAX);
+	CHECK(back != slot);
+	CHECK(chainExt(p)->slot_state(p, back) == kSlotPinned);
+	CHECK(chainExt(p)->pin_slot(p, CLAP_FEATHERS_TEST_STRIP | lfo, "Rate") == slot);
+	// SAID: one move, from the old slot to the new, on the road a refused route is said.
+	std::string why;
+	CHECK(reportCount(p, Kind::SlotMoved, &why) == 1u);
+	CHECK(why == "moved from slot " + std::to_string(slot + 1) + " to slot " + std::to_string(back + 1));
+	CHECK(reportCount(p, Kind::RouteDropped) == 0u);
+}
+
+TEST_CASE("the Sampler engine: an edited FM Rack body and a strip LFO's route to an FM Rack control are back after FM to Sampler, a save, a load into a fresh plugin and back to FM, with nothing in the load report") {
+	const auto* fmTag = feathers::fx::fmrack::kTraits.tag;
+	const auto* chorusTag = feathers::fx::chorus::kTraits.tag;
+	uint32_t lfo = UINT32_MAX;
+	std::string fmRecord;
+	std::vector<uint8_t> middle;
+	{
+		HostedPlugin host;
+		const clap_plugin* p = host.plugin();
+		lfo = chainExt(p)->add_mod_device(p, feathers::mod::lfo::kTraits.tag);
+		REQUIRE(lfo != UINT32_MAX);
+		REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+		const std::string untouched = deviceRecordOf(saveState(host), fmTag);
+		// THE BODY EDITED as the FM stage's lane column edits it: a Chorus added to lane B through the lane's own bridge.
+		feathers::rack::RackBridge* laneB = fmLaneBridge(host, 1);
+		const size_t before = laneB->chainLength();
+		REQUIRE(laneB->addDevice(chorusTag) != feathers::kNoInstance);
+		REQUIRE(laneB->chainLength() == before + 1);
+		REQUIRE(chainExt(p)->provision(p));
+		EventList none;
+		(void)host.run(kSamplerBlock, none);
+		REQUIRE(chainExt(p)->set_device_route(p, lfo, 0, CLAP_FEATHERS_TEST_ROOT, "FM Width", 0.4));
+		(void)host.run(kSamplerBlock, none);
+		fmRecord = deviceRecordOf(saveState(host), fmTag);
+		REQUIRE(fmRecord != untouched); // not vacuous: the edit is in the record the save writes (its body is opaque bytes)
+		REQUIRE(engineTo(host, feathers::OscType::Sampler) == 0);
+		double parked = -1.0;
+		CHECK_FALSE(chainExt(p)->device_route_amount(p, lfo, 0, CLAP_FEATHERS_TEST_ROOT, "FM Width", &parked)); // no FM Width while parked
+		middle = saveState(host);
+	}
+	HostedPlugin fresh;
+	const clap_plugin* p = fresh.plugin();
+	loadState(fresh, middle);
+	REQUIRE(engineTo(fresh, feathers::OscType::Fm) == 0);
+	// THE BODY: lane B holds the Chorus, and the whole FM Rack record is the one parked, byte for byte.
+	feathers::rack::RackBridge* laneB = fmLaneBridge(fresh, 1);
+	bool chorus = false;
+	for (size_t i = 0; i < laneB->chainLength(); ++i) {
+		const feathers::device::Tag tag = laneB->heldTagOf(laneB->deviceAtPosition(i));
+		chorus = chorus || feathers::device::sameTag(tag.data(), chorusTag);
+	}
+	CHECK(chorus);
+	CHECK(deviceRecordOf(saveState(fresh), fmTag) == fmRecord);
+	// THE ROUTE, BY VALUE.
+	double amount = 0.0;
+	REQUIRE(chainExt(p)->device_route_amount(p, lfo, 0, CLAP_FEATHERS_TEST_ROOT, "FM Width", &amount));
+	CHECK(amount == doctest::Approx(0.4).epsilon(1e-6));
+	requireCleanReport(p);
+}
+
+#if defined(__linux__)
+namespace {
+
+/// THE PROBE MODULE'S PROCESS-WIDE COUNTS (`feathers_probe_live`, `_editors_live`, `_journal`): what is left to read once a guest is destroyed.
+struct ProbeLife {
+	feathers::hosting::Module module;
+	int32_t (*live)() = nullptr;
+	int32_t (*editorsLive)() = nullptr;
+	uint32_t (*journal)(uint32_t*, uint32_t) = nullptr;
+	ProbeLife() {
+		std::string error;
+		REQUIRE_MESSAGE(module.open(FEATHERS_CLAP_PROBE_PATH, error), error);
+		live = reinterpret_cast<int32_t (*)()>(module.symbol("feathers_probe_live"));
+		editorsLive = reinterpret_cast<int32_t (*)()>(module.symbol("feathers_probe_editors_live"));
+		journal = reinterpret_cast<uint32_t (*)(uint32_t*, uint32_t)>(module.symbol("feathers_probe_journal"));
+		REQUIRE(live != nullptr);
+		REQUIRE(editorsLive != nullptr);
+		REQUIRE(journal != nullptr);
+	}
+	std::vector<uint32_t> events() const {
+		std::vector<uint32_t> out(4096);
+		const uint32_t n = journal(out.data(), static_cast<uint32_t>(out.size()));
+		REQUIRE(n <= out.size());
+		out.resize(n);
+		return out;
+	}
+};
+
+/// THE GUESTS IN FM LANE A (every Plugin device there, by its storage on the lane's engine), as the lane runs them.
+std::vector<void*> laneGuests(HostedPlugin& host) {
+	namespace pl = feathers::fx::plugin;
+	void* storage = const_cast<void*>(chainExt(host.plugin())->root_storage(host.plugin()));
+	REQUIRE(storage != nullptr);
+	feathers::rack::InnerChain* lane = feathers::fx::fmrack::laneOf(storage, 0);
+	REQUIRE(lane != nullptr);
+	std::vector<void*> out;
+	const feathers::rack::RackEngine& e = lane->engine();
+	for (size_t s = 0; s < e.slotCount(); ++s) {
+		const feathers::device::Descriptor* d = e.slotAtLane(s).desc.load(std::memory_order_acquire);
+		if (d != nullptr && feathers::device::sameTag(d->traits.tag, pl::kTraits.tag) && e.slotAtLane(s).storage != nullptr) {
+			out.push_back(e.slotAtLane(s).storage.get());
+		}
+	}
+	return out;
+}
+
+} // namespace
+
+namespace {
+/// THE ROUTES LANE A'S RECORD HOLDS INTO `device`, in the record's order: what a wiggle on its guest made.
+std::vector<feathers::backplane::Route> routesInto(feathers::rack::RackBridge& lane, feathers::DeviceInstanceId device) {
+	std::vector<feathers::backplane::Route> out;
+	lane.forEachRoute([&](const feathers::backplane::Route& r) {
+		if (r.destination.device == device) {
+			out.push_back(r);
+		}
+	});
+	return out;
+}
+} // namespace
+
+TEST_CASE("the Sampler engine: a hosted plugin in an FM Rack lane is stopped, deactivated and destroyed in that order with its editor gone at each switch to Sampler, and comes back with its body, host slot and binding at each switch to FM") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	namespace pl = feathers::fx::plugin;
+	namespace probe = feathers::test::probe;
+	using feathers::test::probe::kJournalDeactivate;
+	using feathers::test::probe::kJournalDestroy;
+	using feathers::test::probe::kJournalEditorDestroy;
+	using feathers::test::probe::kJournalStopProcessing;
+	pl::setEnvOverrideAllowed(true);
+	::setenv(pl::kPathVariable, FEATHERS_CLAP_PROBE_PATH, 1);
+	const ProbeLife life;
+	const int32_t liveBefore = life.live();
+	HostedPlugin host(&BitwigOrderHost::host());
+	const clap_plugin* p = host.plugin();
+	// THE EDITOR, SHOWN: its own beat is where it tells the plugin what is armed (the wiggle below needs that).
+	const auto* gui = static_cast<const clap_plugin_gui*>(p->get_extension(p, CLAP_EXT_GUI));
+	REQUIRE(gui != nullptr);
+	REQUIRE(gui->create(p, CLAP_WINDOW_API_X11, false));
+	Display* display = XOpenDisplay(nullptr);
+	REQUIRE(display != nullptr);
+	uint32_t openW = 0, openH = 0;
+	REQUIRE(gui->get_size(p, &openW, &openH));
+	::Window parent = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, openW, openH, 0, 0, 0);
+	XMapWindow(display, parent);
+	XSync(display, False);
+	clap_window window {};
+	window.api = CLAP_WINDOW_API_X11;
+	window.x11 = parent;
+	REQUIRE(gui->set_parent(p, &window));
+	REQUIRE(gui->show(p));
+	feathers::hosting::setHostingEnabled(true); // after the editor: creating it reads the setting
+	const auto* params = static_cast<const clap_plugin_params*>(p->get_extension(p, CLAP_EXT_PARAMS));
+	REQUIRE(params != nullptr);
+	REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+	const uint32_t macroSlot = chainExt(p)->add_mod_device(p, feathers::mod::macro1::kTraits.tag);
+	REQUIRE(macroSlot != UINT32_MAX);
+	// THE GUEST, IN LANE A, on the lane column's road (its bridge's add), opened at the next activate as a lane device's guest is.
+	feathers::rack::RackBridge* laneA = fmLaneBridge(host, 0);
+	const feathers::DeviceInstanceId guestId = laneA->addDevice(pl::kTraits.tag);
+	REQUIRE(guestId != feathers::kNoInstance);
+	p->stop_processing(p);
+	p->deactivate(p);
+	REQUIRE(p->activate(p, kSampleRate, 1, kMaxFrames));
+	REQUIRE(p->start_processing(p));
+	EventList none;
+	const auto* timer = static_cast<const clap_plugin_timer_support*>(p->get_extension(p, CLAP_EXT_TIMER_SUPPORT));
+	REQUIRE(timer != nullptr);
+	const auto beat = [&](int n, const EventList& events = EventList {}) {
+		for (int i = 0; i < n; ++i) {
+			(void)host.run(kSamplerBlock, i == 0 ? events : none);
+			mainThreadVisit(p);
+			(void)chainExt(p)->provision(p);
+			timer->on_timer(p, 7); // the editor's timer (this host's id 7): the plugin's main-thread tick, where its devices are visited
+		}
+	};
+	beat(4);
+	std::vector<void*> guests = laneGuests(host);
+	REQUIRE_FALSE(guests.empty());
+	const size_t perSwitch = guests.size(); // one per voice where the lane runs per voice: counted, not assumed
+	CHECK(life.live() - liveBefore == static_cast<int32_t>(perSwitch));
+	for (void* g : guests) {
+		const auto st = pl::statusForTest(g); // not `Status`: X11 defines it
+		CHECK_MESSAGE(st.active, st.error);
+	}
+	laneA = fmLaneBridge(host, 0); // the restart rebuilt the FM Rack: its lanes are new objects
+
+	// THE WIGGLE: the strip's Macro 1 armed in the editor, the probe's gain moved by its own editor from 0.5 to 1.5 (0.25 -> 0.75 of its range).
+	const clap_plugin* hosted = dynamic_cast<const feathers::hosting::ClapGuest*>(pl::hostedForTest(guests.front()))->raw();
+	const auto* probeExt = static_cast<const probe::Extension*>(hosted->get_extension(hosted, probe::kExtensionId));
+	REQUIRE(probeExt != nullptr);
+	auto* mod = static_cast<feathers::ui::ModState*>(chainExt(p)->editor_mod(p));
+	REQUIRE(mod != nullptr);
+	const uint32_t macroId = chainExt(p)->device_id(p, CLAP_FEATHERS_TEST_STRIP | macroSlot);
+	REQUIRE(macroId != UINT32_MAX);
+	mod->focus(feathers::backplane::Source::output(static_cast<feathers::DeviceInstanceId>(macroId), 0));
+	(void)mod->arm(true);
+	beat(3);
+	probeExt->emitGesture(hosted, probe::kGainParamId, true);
+	probeExt->emitValue(hosted, probe::kGainParamId, 1.5);
+	beat(1);
+	probeExt->emitGesture(hosted, probe::kGainParamId, false);
+	beat(1);
+	(void)mod->arm(false);
+	beat(8);
+	// THE BINDING TABLE, BY VALUE against the probe's declaration: one entry, the gain, taken (the wiggle stood a route on it).
+	const auto bindingTable = [&](void* storage) {
+		std::vector<pl::Binding> table;
+		pl::Binding b;
+		for (size_t k = 0; pl::bindingOf(storage, k, &b); ++k) {
+			table.push_back(b);
+		}
+		return table;
+	};
+	const std::vector<pl::Binding> table = bindingTable(guests.front());
+	REQUIRE_FALSE(table.empty());
+	CHECK(table[0].id == probe::kGainParamId);
+	CHECK(table[0].min == probe::kGainMin);
+	CHECK(table[0].max == probe::kGainMax);
+	CHECK_FALSE(table[0].resting);
+	// THE ROUTE THE WIGGLE MADE, BY VALUE: in lane A's record (the leaf's own host), into bank control 0, at the wiggle's depth (0.5 of the range),
+	// from the strip's Macro 1 as the lane spells an outer source.
+	const std::vector<feathers::backplane::Route> wiggled = routesInto(*laneA, guestId);
+	REQUIRE(wiggled.size() == 1);
+	CHECK(wiggled[0].destination.index == pl::kFirstBank);
+	CHECK(wiggled[0].amount == doctest::Approx(0.5).epsilon(1e-4));
+	// THE SOURCE: the strip's Macro 1, output 0, one host out (the FM Rack's lane reads its host's strip).
+	CHECK(wiggled[0].source == feathers::backplane::Source::outerOutput(static_cast<feathers::DeviceInstanceId>(macroId), 0));
+	// ITS HOST SLOT: bank control 0 exposed through the lane's road, then written by the host to 0.7 (which anchors it).
+	REQUIRE(laneA->exposeToHost(guestId, pl::kFirstBank, nullptr));
+	beat(2);
+	const feathers::device::HostSlotStatus pinned = laneA->hostSlotOf(guestId, pl::kFirstBank);
+	REQUIRE(pinned.state == feathers::device::HostSlotStatus::State::Pinned);
+	const uint32_t slot = pinned.slot;
+	{
+		EventList write;
+		write.pushParam(0, feathers::hostslots::kFirstSlotId + slot, 0.7);
+		beat(4, write);
+	}
+	const auto slotValue = [&] {
+		double v = -1.0;
+		REQUIRE(params->get_value(p, feathers::hostslots::kFirstSlotId + slot, &v));
+		return v;
+	};
+	const std::string bankKey = pl::kDescriptor.params[pl::kFirstBank].key; // the declaration's key, not the pool's word for it
+	const auto slotTarget = [&](std::vector<uint32_t>* path, std::string* key) {
+		uint32_t ids[8] = {};
+		char k[64] = {};
+		const uint32_t n = chainExt(p)->slot_target(p, slot, ids, 8, k, sizeof(k));
+		path->assign(ids, ids + std::min<uint32_t>(n, 8));
+		*key = k;
+	};
+	std::vector<uint32_t> targetPath;
+	std::string targetKey;
+	slotTarget(&targetPath, &targetKey);
+	const uint32_t fmId = chainExt(p)->root_device(p);
+	REQUIRE(targetPath.size() >= 2);
+	CHECK(targetPath.front() == fmId);
+	CHECK(targetPath.back() == guestId);
+	CHECK(targetKey == bankKey);
+	CHECK(slotValue() == doctest::Approx(0.7));
+	// AND THE HOST'S VALUE DRIVES THE GUEST: 0.7 of the gain's range, the macro at rest adding nothing.
+	const double hostGain = probe::kGainMin + 0.7 * (probe::kGainMax - probe::kGainMin);
+	CHECK(pl::paramValueOf(guests.front(), probe::kGainParamId) == doctest::Approx(hostGain).epsilon(1e-5));
+	const uint32_t slotStateBefore = chainExt(p)->slot_state(p, slot);
+	CHECK(slotStateBefore == 4u); // Anchored: the host wrote it
+	const std::string fmRecord = deviceRecordOf(saveState(host), feathers::fx::fmrack::kTraits.tag);
+	REQUIRE_FALSE(fmRecord.empty());
+
+	for (int round = 0; round < 3; ++round) {
+		CAPTURE(round);
+		// AN EDITOR OPEN on the first guest, as its card's button opens it.
+		guests = laneGuests(host);
+		REQUIRE(guests.size() == perSwitch);
+		REQUIRE(pl::openEditor(guests.front(), 0, 1.0));
+		beat(1);
+		REQUIRE(life.editorsLive() == 1);
+		const size_t mark = life.events().size();
+		// TO SAMPLER: every guest goes, its editor first, then stop, deactivate, destroy.
+		REQUIRE(engineTo(host, feathers::OscType::Sampler) == 0);
+		beat(3);
+		CHECK(life.live() == liveBefore);
+		CHECK(life.editorsLive() == 0);
+		CHECK(chainExt(p)->slot_state(p, slot) == kSlotEmpty);
+		const std::vector<uint32_t> all = life.events();
+		std::vector<uint32_t> since(all.begin() + static_cast<std::ptrdiff_t>(mark), all.end());
+		std::map<uint32_t, std::vector<uint32_t>> bySerial;
+		for (const uint32_t e : since) {
+			bySerial[e >> 8].push_back(e & 0xFFu);
+		}
+		CHECK(bySerial.size() == perSwitch);
+		size_t withEditor = 0;
+		for (const auto& [serial, seq] : bySerial) {
+			CAPTURE(serial);
+			const bool editor = !seq.empty() && seq.front() == kJournalEditorDestroy;
+			withEditor += editor ? 1 : 0;
+			const std::vector<uint32_t> lifeOnly(seq.begin() + (editor ? 1 : 0), seq.end());
+			CHECK(lifeOnly == std::vector<uint32_t> { kJournalStopProcessing, kJournalDeactivate, kJournalDestroy });
+		}
+		CHECK(withEditor == 1);
+		// BACK TO FM: as many guests as before, active.
+		REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+		beat(4);
+		guests = laneGuests(host);
+		CHECK(guests.size() == perSwitch);
+		CHECK(life.live() - liveBefore == static_cast<int32_t>(perSwitch));
+		CHECK(life.editorsLive() == 0);
+		for (void* g : guests) {
+			const auto st = pl::statusForTest(g);
+			CHECK_MESSAGE(st.active, st.error);
+		}
+		REQUIRE_FALSE(guests.empty());
+		// THE BINDING TABLE, entry for entry; THE WIGGLE'S ROUTE, source, target and depth.
+		CHECK(bindingTable(guests.front()) == table);
+		laneA = fmLaneBridge(host, 0);
+		const std::vector<feathers::backplane::Route> routes = routesInto(*laneA, guestId);
+		REQUIRE(routes.size() == 1);
+		CHECK(routes[0].source == wiggled[0].source);
+		CHECK(routes[0].destination == wiggled[0].destination);
+		CHECK(routes[0].amount == wiggled[0].amount);
+		// THE HOST SLOT: the same index, naming the same control, in the same state, holding the host's value.
+		const feathers::device::HostSlotStatus back = laneA->hostSlotOf(guestId, pl::kFirstBank);
+		CHECK(back.slot == slot);
+		CHECK(chainExt(p)->slot_state(p, slot) == slotStateBefore);
+		std::vector<uint32_t> pathNow;
+		std::string keyNow;
+		slotTarget(&pathNow, &keyNow);
+		CHECK(pathNow == targetPath);
+		CHECK(keyNow == targetKey);
+		CHECK(slotValue() == doctest::Approx(0.7));
+		CHECK(pl::paramValueOf(guests.front(), probe::kGainParamId) == doctest::Approx(hostGain).epsilon(1e-5));
+		CHECK(deviceRecordOf(saveState(host), feathers::fx::fmrack::kTraits.tag) == fmRecord);
+		requireCleanReport(p);
+	}
+	// AND THROUGH A SAVE WITH FM PARKED, into a fresh plugin: only the parked patch carries the guest's body and the slot's record there.
+	REQUIRE(engineTo(host, feathers::OscType::Sampler) == 0);
+	beat(2);
+	const std::vector<uint8_t> parkedState = saveState(host);
+	{
+		HostedPlugin fresh(&BitwigOrderHost::host());
+		const clap_plugin* q = fresh.plugin();
+		loadState(fresh, parkedState);
+		REQUIRE(engineTo(fresh, feathers::OscType::Fm) == 0);
+		q->stop_processing(q);
+		q->deactivate(q);
+		REQUIRE(q->activate(q, kSampleRate, 1, kMaxFrames));
+		REQUIRE(q->start_processing(q));
+		for (int i = 0; i < 4; ++i) {
+			(void)fresh.run(kSamplerBlock, none);
+			mainThreadVisit(q);
+			(void)chainExt(q)->provision(q);
+		}
+		const std::vector<void*> again = laneGuests(fresh);
+		REQUIRE(again.size() == perSwitch);
+		CHECK(bindingTable(again.front()) == table);
+		feathers::rack::RackBridge* lane = fmLaneBridge(fresh, 0);
+		const std::vector<feathers::backplane::Route> routes = routesInto(*lane, guestId);
+		REQUIRE(routes.size() == 1);
+		CHECK(routes[0] == wiggled[0]);
+		CHECK(lane->hostSlotOf(guestId, pl::kFirstBank).slot == slot);
+		CHECK(chainExt(q)->slot_state(q, slot) == slotStateBefore);
+		uint32_t ids[8] = {};
+		char k[64] = {};
+		const uint32_t n = chainExt(q)->slot_target(q, slot, ids, 8, k, sizeof(k));
+		CHECK(std::vector<uint32_t>(ids, ids + std::min<uint32_t>(n, 8)) == targetPath);
+		CHECK(std::string(k) == targetKey);
+		const auto* freshParams = static_cast<const clap_plugin_params*>(q->get_extension(q, CLAP_EXT_PARAMS));
+		double v = -1.0;
+		REQUIRE(freshParams->get_value(q, feathers::hostslots::kFirstSlotId + slot, &v));
+		CHECK(v == doctest::Approx(0.7));
+		CHECK(pl::paramValueOf(again.front(), probe::kGainParamId) == doctest::Approx(hostGain).epsilon(1e-5));
+		requireCleanReport(q);
+	}
+	gui->destroy(p);
+	XDestroyWindow(display, parent);
+	XCloseDisplay(display);
+	::unsetenv(pl::kPathVariable);
+}
+#endif // __linux__
+
+#if defined(__linux__)
+TEST_CASE("the Sampler engine: with the editor open, switches between FM and Sampler, a patch loaded each way and a reopened editor all run the editor's beat, which never reads the Sampler as an FM Rack") {
+	// THE EDITOR'S LOAD LINE ASKS THE ROOT'S FM RACK FOR ITS LANES' NOTES on every beat; with the Sampler at the root that read took the
+	// Sampler's storage for an FM Rack's and the first beat after the switch faulted.
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	const CrashBacktrace trace("the editor's beat after FM to Sampler");
+	HostedPlugin host(&BitwigOrderHost::host());
+	const clap_plugin* p = host.plugin();
+	const auto* gui = static_cast<const clap_plugin_gui*>(p->get_extension(p, CLAP_EXT_GUI));
+	REQUIRE(gui != nullptr);
+	REQUIRE(gui->create(p, CLAP_WINDOW_API_X11, false));
+	Display* display = XOpenDisplay(nullptr);
+	REQUIRE(display != nullptr);
+	uint32_t openW = 0, openH = 0;
+	REQUIRE(gui->get_size(p, &openW, &openH));
+	::Window parent = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, openW, openH, 0, 0, 0);
+	XMapWindow(display, parent);
+	XSync(display, False);
+	clap_window window {};
+	window.api = CLAP_WINDOW_API_X11;
+	window.x11 = parent;
+	REQUIRE(gui->set_parent(p, &window));
+	REQUIRE(gui->show(p));
+	const auto* timer = static_cast<const clap_plugin_timer_support*>(p->get_extension(p, CLAP_EXT_TIMER_SUPPORT));
+	REQUIRE(timer != nullptr);
+	EventList none;
+	const auto beat = [&](int n) {
+		for (int i = 0; i < n; ++i) {
+			(void)host.run(kSamplerBlock, none);
+			mainThreadVisit(p);
+			(void)chainExt(p)->provision(p);
+			timer->on_timer(p, 7);
+		}
+	};
+	const auto show = [&] {
+		REQUIRE(gui->create(p, CLAP_WINDOW_API_X11, false));
+		REQUIRE(gui->set_parent(p, &window));
+		REQUIRE(gui->show(p));
+	};
+	std::vector<uint8_t> onFm;
+	std::vector<uint8_t> onSampler;
+	for (int round = 0; round < 2; ++round) {
+		REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+		beat(4);
+		CHECK(chainExt(p)->engine_count_of(p, feathers::fx::fmrack::kTraits.tag) == 1u);
+		onFm = saveState(host);
+		REQUIRE(engineTo(host, feathers::OscType::Sampler) == 0);
+		beat(4);
+		CHECK(chainExt(p)->engine_count_of(p, smp::kEngineTraits.tag) == 1u);
+		onSampler = saveState(host);
+	}
+	// A PATCH LOADED UNDER THE OPEN EDITOR, each way: the FM one over the Sampler root, then the Sampler one over the FM root.
+	loadState(host, onFm);
+	beat(4);
+	CHECK(chainExt(p)->engine_count_of(p, feathers::fx::fmrack::kTraits.tag) == 1u);
+	loadState(host, onSampler);
+	beat(4);
+	CHECK(chainExt(p)->engine_count_of(p, smp::kEngineTraits.tag) == 1u);
+	// THE EDITOR CLOSED AND OPENED AGAIN on the Sampler root, then the switch to FM and back under the new editor.
+	gui->destroy(p);
+	beat(2);
+	show();
+	beat(4);
+	REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+	beat(4);
+	REQUIRE(engineTo(host, feathers::OscType::Sampler) == 0);
+	beat(4);
+	CHECK(chainExt(p)->engine_count_of(p, smp::kEngineTraits.tag) == 1u);
+	gui->destroy(p);
+	XDestroyWindow(display, parent);
+	XCloseDisplay(display);
+}
+#endif // __linux__

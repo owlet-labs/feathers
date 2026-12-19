@@ -2054,6 +2054,8 @@ bool ParamBridge::stashRoot() {
 	if (root == kNoInstance) {
 		return false;
 	}
+	// THE RECORD CATCHES UP FIRST, as a save's does: what the running device changed itself is parked with it.
+	harvestExtraState();
 	const rack::DeviceState& row = chains_.rowOf(root);
 	rack::RackPatch parked;
 	parked.present = true;
@@ -2067,6 +2069,24 @@ bool ParamBridge::stashRoot() {
 			parked.route.push_back(out);
 		}
 	});
+	// AND ITS HOST SLOTS, as records (every slot whose path starts at the root: the FM rack's lanes and a guest in
+	// one included). `clearRoot`'s free leaves notes too, but a note is spent when its slot is reused and is not
+	// saved, so a reload with the device parked would lose them; a record rides the parked patch's own optional
+	// `hostSlots` member and is put back by `unstashRoot` at its own index.
+	{
+		const hostslots::PoolSnapshot all = slots_.pool().snapshot();
+		hostslots::PoolSnapshot mine;
+		mine.capacity = all.capacity;
+		mine.clock = all.clock;
+		for (const hostslots::SlotRecord& rec : all.slots) {
+			if (!rec.target.path.empty() && rec.target.path.front() == root) {
+				mine.slots.push_back(rec);
+			}
+		}
+		if (!mine.slots.empty()) {
+			parked.hostSlots = std::move(mine);
+		}
+	}
 	// ONE PARKED DEVICE PER KIND: a newer one of the same kind replaces the older.
 	std::erase_if(rootStash_, [&](const rack::RackPatch& p) {
 		return !p.device.empty() && device::sameTag(p.device.front().tag.data(), row.tag.data());
@@ -2090,9 +2110,42 @@ DeviceInstanceId ParamBridge::unstashRoot(const char* tag) {
 	where.position = 0;
 	where.idsOrFresh = &ids_;
 	where.outsideEnds = true; // its routes' other ends are the record's own devices (a modulator in the strip)
+	std::vector<std::pair<DeviceInstanceId, DeviceInstanceId>> worn;
+	where.worn = &worn;
 	rack::LoadReport report;
 	if (rack::placePatchInRecord(parked, &chains_, &fxBodies_, feathersCoreCodec(), &cardViews_, &outputLabels_, where, &report) == 0) {
 		return kNoInstance;
+	}
+	// ITS HOST SLOTS BACK, each at its own index when that is free. One that cannot be is SAID (`SlotMoved`), on the
+	// road a refused route takes: the host's lane on the old index would otherwise drive another control unannounced.
+	if (parked.hostSlots.has_value()) {
+		const DeviceInstanceId named = parked.device.front().instanceId;
+		DeviceInstanceId wears = named;
+		for (const auto& [was, now] : worn) {
+			if (was == named) {
+				wears = now;
+			}
+		}
+		for (hostslots::SlotRecord rec : parked.hostSlots->slots) {
+			if (rec.target.path.empty() || rec.target.path.front() != named) {
+				continue;
+			}
+			rec.target.path.front() = wears;
+			const hostslots::SlotPool::PutBack back = slots_.pool().putBack(rec);
+			using Put = hostslots::SlotPool::PutBack::Kind;
+			if (back.kind == Put::Moved) {
+				report.note(rack::LoadReport::Kind::SlotMoved, rec.target.label, rec.target.key,
+				            "moved from slot " + std::to_string(rec.index + 1) + " to slot " + std::to_string(back.slot + 1));
+			}
+			else if (back.kind == Put::None) {
+				report.note(rack::LoadReport::Kind::SlotMoved, rec.target.label, rec.target.key,
+				            "lost slot " + std::to_string(rec.index + 1) + " (no free slot)");
+			}
+		}
+	}
+	// SAID WHERE A LOAD'S REPORT IS SAID, added to what is latched (a switch made inside a load must not replace that load's report).
+	if (!report.empty()) {
+		loadReport_.merge(report);
 	}
 	publishRoutes();
 	publishChains();
@@ -2644,7 +2697,11 @@ void ParamBridge::noteLoadReport(const rack::LoadReport& report) {
 
 std::vector<std::string> ParamBridge::takeLaneLoadNotes() {
 	const DeviceInstanceId root = rootDevice();
-	void* surface = root != kNoInstance ? fxBodies_.surfaceOf(root) : nullptr;
+	// ONLY AN FM RACK HAS LANES TO ASK: the root may be another engine's device (the Sampler), whose surface is not an FM Rack's storage.
+	if (root == kNoInstance || !device::sameTag(chains_.rowOf(root).tag.data(), fr::kTraits.tag)) {
+		return {};
+	}
+	void* surface = fxBodies_.surfaceOf(root);
 	return surface != nullptr ? fr::takeLoadNotes(surface) : std::vector<std::string> {};
 }
 

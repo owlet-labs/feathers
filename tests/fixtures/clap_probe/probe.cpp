@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
@@ -63,6 +64,22 @@ std::atomic<uint32_t> gCreated { 0 };
 /// The plugin created last, while it lives: what the module's own exports act on, for a case that cannot reach the instance through its host.
 const clap_plugin* gLast = nullptr;
 
+/// **THE LIFE JOURNAL** (`feathers_probe_journal`): every instance's `stop_processing`, `deactivate`, `destroy` and editor create and destroy,
+/// process-wide and in the order they happened, each as `serial << 8 | event` (the serial is the instance's creation count, from 1). What a
+/// case reads once the instance is gone, which its own `Report` cannot be. The first `kJournal` events are kept; the count is all of them.
+constexpr uint32_t kJournal = 4096;
+std::array<std::atomic<uint32_t>, kJournal> gJournal {};
+std::atomic<uint32_t> gJournalCount { 0 };
+/// Instances made and not yet destroyed (`feathers_probe_live`), and editors created and not yet destroyed (`feathers_probe_editors_live`).
+std::atomic<int32_t> gLive { 0 };
+std::atomic<int32_t> gEditorsLive { 0 };
+void journal(uint32_t serial, uint32_t event) {
+	const uint32_t at = gJournalCount.fetch_add(1);
+	if (at < kJournal) {
+		gJournal[at].store(serial << 8 | event);
+	}
+}
+
 constexpr uint32_t kPending = 16;
 struct Pending {
 	uint16_t type = 0;
@@ -77,6 +94,8 @@ struct Probe {
 	const clap_host* host = nullptr;
 	bool active = false;
 	bool processing = false;
+	/// Its creation count, from 1: how the journal names it.
+	uint32_t serial = 0;
 	double gain = probe::kGainDefault;
 	char gainName[CLAP_NAME_SIZE] = "Gain"; ///< what the plugin calls its gain parameter (a test renames it)
 	double mode = probe::kModeDefault;
@@ -638,6 +657,8 @@ bool guiCreate(const clap_plugin* p, const char* api, bool floating) {
 	}
 	guiOf(p).created = true;
 	++self(p).report.guiCreates;
+	journal(self(p).serial, feathers::test::probe::kJournalEditorCreate);
+	++gEditorsLive;
 	return true;
 }
 void guiClose(const clap_plugin* p) {
@@ -665,6 +686,8 @@ void guiClose(const clap_plugin* p) {
 	g = ProbeGui {};
 	++s.report.guiDestroys;
 	++gDestroyedTotal;
+	journal(s.serial, feathers::test::probe::kJournalEditorDestroy);
+	--gEditorsLive;
 	s.report.guiShown = false;
 }
 void guiDestroy(const clap_plugin* p) { guiClose(p); }
@@ -1114,6 +1137,8 @@ void destroy(const clap_plugin* p) {
 	}
 	Probe* s = &self(p);
 	++s->report.destroy;
+	journal(s->serial, feathers::test::probe::kJournalDestroy);
+	--gLive;
 	delete s;
 }
 bool activate(const clap_plugin* p, double rate, uint32_t minFrames, uint32_t maxFrames) {
@@ -1134,6 +1159,7 @@ void deactivate(const clap_plugin* p) {
 	Probe& s = self(p);
 	s.active = false;
 	++s.report.deactivate;
+	journal(s.serial, feathers::test::probe::kJournalDeactivate);
 	s.report.deactivateThread = probe::thisThread();
 }
 bool startProcessing(const clap_plugin* p) {
@@ -1147,6 +1173,7 @@ void stopProcessing(const clap_plugin* p) {
 	Probe& s = self(p);
 	s.processing = false;
 	++s.report.stopProcessing;
+	journal(s.serial, feathers::test::probe::kJournalStopProcessing);
 	s.report.stopProcessingThread = probe::thisThread();
 }
 void reset(const clap_plugin*) {}
@@ -1375,8 +1402,10 @@ const clap_plugin* factoryCreate(const clap_plugin_factory*, const clap_host* ho
 	if (chosen == nullptr) {
 		return nullptr;
 	}
-	++gCreated;
+	const uint32_t serial = ++gCreated;
 	auto* s = new Probe();
+	s->serial = serial;
+	++gLive;
 	s->host = host;
 	s->plugin.desc = chosen;
 	s->plugin.plugin_data = s;
@@ -1439,6 +1468,16 @@ CLAP_EXPORT uint32_t feathers_probe_entry_inits() { return gEntryInits.load(); }
 CLAP_EXPORT uint64_t feathers_probe_entry_thread() { return gEntryThread.load(); }
 #endif
 CLAP_EXPORT uint32_t feathers_probe_plugins_created() { return gCreated.load(); }
+CLAP_EXPORT int32_t feathers_probe_live() { return gLive.load(); }
+CLAP_EXPORT int32_t feathers_probe_editors_live() { return gEditorsLive.load(); }
+/// The journal's events so far (all of them), with the first `capacity` written to `out`.
+CLAP_EXPORT uint32_t feathers_probe_journal(uint32_t* out, uint32_t capacity) {
+	const uint32_t n = gJournalCount.load();
+	for (uint32_t i = 0; i < n && i < capacity && i < kJournal; ++i) {
+		out[i] = gJournal[i].load();
+	}
+	return n;
+}
 // THE LAST PLUGIN CREATED, DRIVEN FROM OUTSIDE ITS HOST: a touch in its window (`touchFromGui`), the ask-in-every-block switch, and how many events still wait.
 CLAP_EXPORT void feathers_probe_ring_last(double level, double decayPerBlock, uint32_t afterBlocks) {
 	if (gLast != nullptr) {

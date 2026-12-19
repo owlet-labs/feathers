@@ -171,6 +171,10 @@ struct LoadReport {
 		/// sounds different when it is lost — while its loss re-points the host's lanes. So it must be said
 		/// loudly, or it is not said at all.
 		SlotsDropped,
+		/// A host slot a device set aside brought back that could not have its own index again (another control holds it), so it
+		/// came back on another, or on none. Beside `SlotsDropped` for its reason: the host's lane on the old id now drives
+		/// something else, or nothing, and no card shows that.
+		SlotMoved,
 		DeviceUnknown, ///< a device this build lacks: a placeholder keeps its place and its values
 		BodyRefused,   ///< a body the device would not take
 		NewerSchema,   ///< a device saved by a newer build: known values applied, the rest carried

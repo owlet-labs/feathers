@@ -333,6 +333,45 @@ uint32_t SlotPool::restoreUnder(std::span<const DeviceInstanceId> prefix) {
 	return restored;
 }
 
+SlotPool::PutBack SlotPool::putBack(const SlotRecord& record) {
+	PutBack out;
+	if (record.state == SlotState::Empty || record.target.path.empty() || record.target.key.empty())
+		return out;
+	if (const SlotIndex had = slotOf(record.target); had != kNoSlot) {
+		out.kind = PutBack::Kind::Existing;
+		out.slot = had;
+		return out;
+	}
+	SlotIndex at = kNoSlot;
+	if (record.index < slots_.size() && slots_[record.index].rec.state == SlotState::Empty) {
+		at = record.index;
+		out.kind = PutBack::Kind::Same;
+	}
+	else {
+		// AN EMPTY SLOT ONLY, in `touch`'s order (unmarked before host-marked, unnoted before noted): putting one
+		// control back never takes another's slot.
+		for (const bool marked : { false, true })
+			for (int pass = 0; pass < 2 && at == kNoSlot; ++pass)
+				for (const Slot& s : slots_)
+					if (s.hostMarked == marked && s.rec.state == SlotState::Empty && s.note.has_value() == (pass == 1)) {
+						at = s.rec.index;
+						break;
+					}
+		if (at == kNoSlot)
+			return out;
+		out.kind = PutBack::Kind::Moved;
+	}
+	Slot& s = slots_[at];
+	s.rec = record;
+	s.rec.index = at;
+	s.rec.recency = std::min(record.recency, clock_);
+	s.note.reset();
+	markRenamed(at);
+	bump();
+	out.slot = at;
+	return out;
+}
+
 std::optional<uint32_t> SlotPool::rebase(std::span<const DeviceInstanceId> oldPrefix,
                                          std::span<const DeviceInstanceId> newPrefix, const LabelFor& labelFor) {
 	if (oldPrefix.empty() || newPrefix.empty())

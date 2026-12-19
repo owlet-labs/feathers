@@ -487,7 +487,7 @@ TEST_CASE("the param table is what it was") {
 		// And each pad's Bend 0..1 default 1 (the whole Bend range).
 		// And the layer: Kind 0..5 default Off, Level -60..6 dB default 0, Delay 0..10 ms default 0, High Pass log2 20 Hz..2048 Hz
 		// default 20 Hz, Lock 0..1 default 1, Offset X and Y -1..1 default 0.
-		constexpr uint64_t kRecordedRanges =  0xd93dba8b17f4d971ull; // (2026-12-06: the FM engine's host rows left the table; the engine choice's range keeps its FM entry) // (+ Macro 5..8 at the end, 2026-11-30; before: the synth's Drum engine retired: every drum pad and kit-trim row left the table; no other id or range moved)
+		constexpr uint64_t kRecordedRanges =  0xb477bedd7a89c25dull; // (the engine choice gained Sampler, its ninth; no other id or range moved) // (2026-12-06: the FM engine's host rows left the table; the engine choice's range keeps its FM entry) // (+ Macro 5..8 at the end, 2026-11-30; before: the synth's Drum engine retired: every drum pad and kit-trim row left the table; no other id or range moved)
 		CHECK(paramRangeFingerprint() == kRecordedRanges);
 	}
 }

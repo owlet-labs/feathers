@@ -343,6 +343,17 @@ struct clap_plugin_feathers_test_chain {
 	/// **THE INSTANCE ID OF THE DEVICE AT `position`** (appended; a lane position, or a strip slot with CLAP_FEATHERS_TEST_STRIP): what a source or a destination names it by.
 	/// UINT32_MAX where no device is there, and in the rack.
 	uint32_t (*device_id)(const clap_plugin* plugin, uint32_t position);
+	/// **THE ROOT CHAIN'S DEVICE** (appended): the running instance of the engine's root device (the FM Rack, the Sampler engine) and its instance id, for a
+	/// case that reads it through the device's seams or loads it as its editor does. Null and UINT32_MAX where there is none, and in the rack.
+	const void* (*root_storage)(const clap_plugin* plugin);
+	uint32_t (*root_device)(const clap_plugin* plugin);
+	/// **WHAT THE ENGINE SWITCH PARKED** (appended): how many devices the root's stash holds, and the tag of the `index`th (empty past the end).
+	uint32_t (*root_stash_count)(const clap_plugin* plugin);
+	bool (*root_stash_tag)(const clap_plugin* plugin, uint32_t index, char* tag_out, uint32_t capacity);
+	/// **SET A CONTROL OF THE ROOT'S DEVICE BY ITS NAME** (appended), as its stage's widget does; false where there is no root or no such control.
+	bool (*set_root_control)(const clap_plugin* plugin, const char* control, double value);
+	/// **HOW MANY DEVICES OF KIND `tag` THE LANE'S ENGINE HOLDS** (appended): what is built and run, as against what the record or a stash names.
+	uint32_t (*engine_count_of)(const clap_plugin* plugin, const char* tag);
 };
 
 } // extern "C"

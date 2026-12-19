@@ -1613,6 +1613,8 @@ TEST_CASE("explore: on every engine a control only another engine could wake is 
 		{ OscType::Pluck,       "---L-----L-LL----LL" },
 		// FM (2026-12): no terrain and no Explore surround: its stage is its own four panels (FmStage), so none of this table's controls is drawn.
 		{ OscType::Fm,          "-----------LL------" }, // the polar pair only, as Stair: the (hidden) Explore stage still holds them
+		// THE SAMPLER ENGINE: FM's road (a root device makes the sound; its stage is SamplerStage), so the same hidden polar pair.
+		{ OscType::Sampler,     "-----------LL------" },
 	};
 	REQUIRE(std::size(kTable) == static_cast<size_t>(OscType::kCount));
 	// PER-SOUND controls grey when the selected sound is parked (its switch is on this face); the engine-wide

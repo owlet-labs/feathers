@@ -726,6 +726,7 @@ ColourMap colourMapFor(OscType engine) {
 	case OscType::Additive: return kAdditiveMap;
 	case OscType::Pluck: return kPluckMap;
 	case OscType::Fm: return kShippedMap; // the FM engine has no terrain: its stage is four panels, not a plane
+	case OscType::Sampler: return kShippedMap; // nor has the Sampler: its stage is the sample
 	case OscType::kCount: break;
 	}
 	return kShippedMap;
@@ -1389,6 +1390,7 @@ void forEachPlaneFrame(OscType engine, const TerrainFrames& frames, Each&& each)
 	case OscType::Additive: each(frames.partials); break;
 	case OscType::Pluck: each(frames.partials); break; // the pluck's tone and the string's material read one frame
 	case OscType::Fm: break; // no terrain: nothing to read
+	case OscType::Sampler: break;
 	case OscType::kCount: break;
 	}
 }

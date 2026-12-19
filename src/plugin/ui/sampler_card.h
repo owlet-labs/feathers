@@ -138,7 +138,9 @@ private:
 /// **THE WINDOW: THE SAME PICTURE, OVER EVERY CONTROL** (`GenericExpanded`'s grid), so the window offers all the card does.
 class SamplerExpanded final : public GenericExpanded {
 public:
-	SamplerExpanded(backplane::DeviceHost& host, WidgetRegistry& registry, DeviceInstanceId id, Notifier* notifier = nullptr);
+	/// `desc`: the lane's Sampler, or the engine's (`fx::sampler::kEngineDescriptor`, every control but Poly).
+	SamplerExpanded(backplane::DeviceHost& host, WidgetRegistry& registry, DeviceInstanceId id, Notifier* notifier = nullptr,
+	                const device::Descriptor& desc = fx::sampler::kDescriptor);
 	~SamplerExpanded() override;
 
 	static constexpr float kStripHeight = 96.0f;

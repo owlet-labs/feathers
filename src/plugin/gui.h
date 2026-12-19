@@ -79,6 +79,7 @@ class FxLane;
 class StageRail;
 class ExploreStage;
 class FmStage;
+class SamplerStage;
 class PresetBrowser;
 class NotifyTray;
 }
@@ -315,6 +316,8 @@ public:
 	ui::ExploreStage* exploreForTest() noexcept;
 	/// TEST ONLY: the FM engine's stage (hidden unless the engine is FM).
 	ui::FmStage* fmForTest() noexcept;
+	/// The Sampler engine's stage (`SamplerStage`), or null without an editor.
+	ui::SamplerStage* samplerStageForTest() noexcept;
 
 	/// WHAT ONE FRAME OF EDITOR BOOKKEEPING ACTUALLY DELIVERED — how many watching frames each of the
 	/// two roads told. Returned by the tick and ignored by its real caller; it exists so a test can

@@ -327,8 +327,9 @@ void openSampleDialog(FileDialog& dialog, const visage::Frame* parent, std::func
 
 } // namespace
 
-SamplerExpanded::SamplerExpanded(backplane::DeviceHost& host, WidgetRegistry& registry, DeviceInstanceId id, Notifier* notifier)
-    : GenericExpanded(host, registry, id, smp::kDescriptor, notifier), notifier_(notifier) {
+SamplerExpanded::SamplerExpanded(backplane::DeviceHost& host, WidgetRegistry& registry, DeviceInstanceId id, Notifier* notifier,
+                                 const device::Descriptor& desc)
+    : GenericExpanded(host, registry, id, desc, notifier), notifier_(notifier) {
 	SampleStrip::Roads roads;
 	roads.peaks = [this] {
 		void* s = sampleStorage();

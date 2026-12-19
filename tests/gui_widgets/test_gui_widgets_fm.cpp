@@ -1193,7 +1193,7 @@ using feathers::OscType;
 /// Which engines the scope may be drawn for, said here apart from the code that decides it; the render case below holds the list to the sound.
 constexpr std::pair<OscType, bool> kScopeShown[] = { { OscType::Morph, true },        { OscType::Stair, true },     { OscType::V5, true },
 	                                                 { OscType::Resonate, true },     { OscType::BasicShapes, true }, { OscType::Additive, false },
-	                                                 { OscType::Pluck, false },       { OscType::Fm, false } };
+	                                                 { OscType::Pluck, false },       { OscType::Fm, false },       { OscType::Sampler, false } };
 static_assert(std::size(kScopeShown) == static_cast<size_t>(OscType::kCount));
 
 template <class T>
@@ -1304,8 +1304,8 @@ TEST_CASE("footer: at the default patch the engines the scope is shown for play 
 	constexpr int harmonics = 40;
 	const double f0 = 440.0 * std::pow(2.0, (key - 69) / 12.0);
 	for (const auto& [engine, shown] : kScopeShown) {
-		if (engine == OscType::Fm) {
-			continue; // the FM voice sounds through the FM Rack, and the scope has no branch for it
+		if (engine == OscType::Fm || engine == OscType::Sampler) {
+			continue; // the FM voice sounds through the FM Rack and the Sampler's through the root Sampler, and the scope has no branch for either
 		}
 		CAPTURE(static_cast<int>(engine));
 		feathers::ParamSet params;
@@ -1565,8 +1565,10 @@ TEST_CASE("footer: on FM's page only Voice Level and Level are drawn, where they
 		CAPTURE(static_cast<int>(engine));
 		rig.pick(engine);
 		(void)rig.gui.tickForTest();
-		CHECK(drawn() == (engine == OscType::Fm ? cut : whole));
-		rig.check(scope, engine != OscType::Fm);
+		// THE SAMPLER'S PAGE IS CUT AS FM'S IS: a root device makes its sound, and the terrain's character builds nothing for it.
+		const bool rootEngine = engine == OscType::Fm || engine == OscType::Sampler;
+		CHECK(drawn() == (rootEngine ? cut : whole));
+		rig.check(scope, !rootEngine);
 	}
 	// WITH THE STAGE CLOSED the page is still Explore's and no stage frame moves with the engine; from Additive the scope does not move either. The row has to notice for itself.
 	rig.pick(OscType::Additive);

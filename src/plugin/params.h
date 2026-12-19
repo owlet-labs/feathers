@@ -561,7 +561,9 @@ enum class ParamId : uint32_t {
 /// pluck's tone the Additive spectrum at the same place and the string's material five fields beside it
 /// (OscEngine::String; dsp/ks_string.h). A working name.
 ///
-enum class OscType : uint8_t { Morph, Stair, V5, Resonate, BasicShapes, Additive, Pluck, Fm, kCount };
+/// SAMPLER (2026-12-19) is the ninth: one audio file played per voice by a Sampler device in the root chain (the FM engine's road: the
+/// synth's own oscillator renders nothing, the root source makes the sound).
+enum class OscType : uint8_t { Morph, Stair, V5, Resonate, BasicShapes, Additive, Pluck, Fm, Sampler, kCount };
 /// A stepped param value as an index into a list of `count` entries.
 ///
 /// Rounds and then clamps, in that order and both unconditionally. setBase already rounds and clamps
@@ -574,11 +576,13 @@ enum class OscType : uint8_t { Morph, Stair, V5, Resonate, BasicShapes, Additive
 /// three copies of this arithmetic before it was hoisted.
 size_t steppedIndex(double value, size_t count);
 
-inline constexpr std::array<const char* const, 8> kOscTypeNames{"Morph", "Stair", "Forge", "Resonate", "Basic Shapes",
-                                                                "Additive", "Pluck", "FM"};
+inline constexpr std::array<const char* const, 9> kOscTypeNames{"Morph", "Stair", "Forge", "Resonate", "Basic Shapes",
+                                                                "Additive", "Pluck", "FM", "Sampler"};
 /// THE FM ENGINE'S STORED VALUE. In the editor and in a host's parameter the engines are an index into the names above, so FM is 7; a saved patch holds 8 for it,
 /// because 7 was the Drum engine's and is never reused (it is read as the default engine). `ParamSet::write` and `read` are the only places the two meet.
 inline constexpr double kStoredOscTypeFm = 8.0;
+/// THE SAMPLER ENGINE'S STORED VALUE: its index is 8, which a saved patch already holds for FM (`kStoredOscTypeFm`), so a patch holds 9 for it.
+inline constexpr double kStoredOscTypeSampler = 9.0;
 /// THE RETIRED DRUM ENGINE'S STORED VALUE: a patch saved while the synth had a Drum engine holds this in `OscType`. It is read as
 /// the default engine (`ParamSet::read`), never as an index into the names above. Never reused for another engine.
 inline constexpr double kRetiredOscTypeDrum = 7.0;
@@ -2038,7 +2042,8 @@ constexpr int oscillatorBudgetFor(OscType engine) { return engine == OscType::Fm
 /// **THE STACK THAT COSTS NOTES.** Under the FM engine the synth's own oscillators are silent (one joint FM voice per
 /// note sounds at the note's pitch), so the synth-wide stack makes no sound there and must not lower polyphony: the
 /// FM limit is the one for a stack of one. Every other engine counts the stack as set.
-constexpr int stackCostingNotes(OscType engine, int stack) { return engine == OscType::Fm ? 1 : stack; }
+/// A ROOT ENGINE (FM, the Sampler) plays one part per note: the synth's own stack is not what sounds.
+constexpr int stackCostingNotes(OscType engine, int stack) { return engine == OscType::Fm || engine == OscType::Sampler ? 1 : stack; }
 
 /// **THE FM ENGINE'S NOTE LIMIT, IN PARTS.** Each lane's Oscillator plays `Count` parts per note, and the notes that may sound are the budget over the sum of the lanes' parts (`partsPerNote`, which the FM Rack
 /// publishes at each drain), at most the Voice Count: four lanes of one part give 24, which Voice Count's own maximum caps, so a patch with no stack is limited as it was.

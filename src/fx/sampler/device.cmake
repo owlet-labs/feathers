@@ -28,3 +28,11 @@ feathers_register_device(
 # **SAMPLER** — one audio file played per voice at the note's pitch, added to what passes. The sample is held once by the
 # bus instance and read by every voice (`AudioOps::beginSharedBlock` / `pullHandBlocks`); the patch stores a pointer to the
 # file (sample_file.h). A one-shot holds its voice past the key (`AudioOps::voicePlaying`).
+
+# **THE SAMPLER ENGINE** — the same device as the root chain's oscillator-type source, seated by the synth's Engine menu ("Sampler").
+feathers_register_device(
+	ORDER 621
+	DESCRIPTOR fx::sampler::kEngineDescriptor
+	CODEC_INCLUDE device_codecs/sampler.h
+	CODEC_REG feathers::codecs::kSamplerEngineCodec
+	INCLUDES fx/sampler/sampler_types.h)

@@ -26,6 +26,7 @@
 #include "plugin/device_registry.h"
 #include "plugin/gui_bridge.h"
 #include "fx/fmrack/fm_rack_types.h"
+#include "fx/sampler/sampler_types.h"
 #include "mod/macro1/macro1_types.h"
 #include "mod/macros8/macros8_types.h"
 #include "rack/container_local_routes.h"
@@ -1987,25 +1988,56 @@ void ParamBridge::publishModulatedRoot(const DeviceRow& row) noexcept {
 	rootTelemetry_.modulatedFieldsPresent.store(present, std::memory_order_relaxed);
 }
 
-bool ParamBridge::provisionRoot(bool fmEngine) {
-	const size_t enabled = static_cast<size_t>(fr::Param::Enabled);
+bool ParamBridge::provisionRoot(bool fmEngine) { return provisionRootFor(fmEngine ? OscType::Fm : OscType::Morph); }
+
+namespace {
+
+/// THE ROOT DEVICE AN ENGINE IS, or null for an engine whose sound is the synth's own oscillator.
+const char* rootTagOf(OscType engine) noexcept {
+	return engine == OscType::Fm ? fr::kTraits.tag : engine == OscType::Sampler ? fx::sampler::kEngineTraits.tag : nullptr;
+}
+
+/// WHICH CONTROL SWITCHES A ROOT DEVICE OF THIS KIND, or npos for a kind this table does not manage.
+size_t rootEnableOf(const char* tag) noexcept {
+	if (device::sameTag(tag, fr::kTraits.tag)) {
+		return static_cast<size_t>(fr::Param::Enabled);
+	}
+	if (device::sameTag(tag, fx::sampler::kEngineTraits.tag)) {
+		return static_cast<size_t>(fx::sampler::Param::Enabled);
+	}
+	return static_cast<size_t>(-1);
+}
+
+} // namespace
+
+bool ParamBridge::provisionRootFor(OscType engine) {
+	const char* want = rootTagOf(engine);
 	DeviceInstanceId root = rootDevice();
 	bool changed = false;
-	if (root == kNoInstance) {
-		if (!fmEngine) {
-			return false; // nothing to switch off, and nothing is made for another engine
+	if (want != nullptr && (root == kNoInstance || !device::sameTag(chains_.rowOf(root).tag.data(), want))) {
+		// ANOTHER ENGINE'S DEVICE IS PARKED, NOT DESTROYED, and this engine's own comes back from the stash — or starts fresh, as it always did.
+		if (root != kNoInstance) {
+			changed = stashRoot() || changed;
 		}
-		root = seatRoot(fr::kTraits.tag, fr::defaultBody(hostCatalogue()));
+		root = unstashRoot(want);
 		if (root == kNoInstance) {
-			return false;
+			const std::vector<uint8_t> body = engine == OscType::Fm ? fr::defaultBody(hostCatalogue()) : std::vector<uint8_t> {};
+			root = seatRoot(want, body);
+		}
+		if (root == kNoInstance) {
+			return changed;
 		}
 		changed = true;
 	}
-	// ONLY THE FM RACK'S OWN SWITCH IS WRITTEN HERE: a root of another kind is that engine's to manage (each engine will name its own).
-	if (device::sameTag(chains_.rowOf(root).tag.data(), fr::kTraits.tag)) {
-		const float want = fmEngine ? 1.0f : 0.0f;
-		if (!chains_.storesField(root, enabled, want)) {
-			changed = chains_.setField(root, enabled, want) || changed;
+	if (root == kNoInstance) {
+		return changed; // nothing to switch off, and nothing is made for another engine
+	}
+	// THE SWITCH OF A ROOT KIND THIS TABLE KNOWS: on while it is the chosen engine's, off under any other.
+	const char* tag = chains_.rowOf(root).tag.data();
+	if (const size_t enabled = rootEnableOf(tag); enabled != static_cast<size_t>(-1)) {
+		const float on = want != nullptr && device::sameTag(tag, want) ? 1.0f : 0.0f;
+		if (!chains_.storesField(root, enabled, on)) {
+			changed = chains_.setField(root, enabled, on) || changed;
 		}
 	}
 	if (changed) {
@@ -2015,6 +2047,58 @@ bool ParamBridge::provisionRoot(bool fmEngine) {
 		repaintDirty_.store(true, std::memory_order_relaxed);
 	}
 	return changed;
+}
+
+bool ParamBridge::stashRoot() {
+	const DeviceInstanceId root = rootDevice();
+	if (root == kNoInstance) {
+		return false;
+	}
+	const rack::DeviceState& row = chains_.rowOf(root);
+	rack::RackPatch parked;
+	parked.present = true;
+	parked.device.push_back(rack::patchDeviceOfRow(chains_, &fxBodies_, &cardViews_, &outputLabels_, row, kRootChain));
+	routeList_.forEach([&](const device::Route& r) {
+		if (r.source.device != root && r.destination.device != root) {
+			return;
+		}
+		rack::RackPatch::Route out;
+		if (rack::patchRouteOfRecord(chains_, feathersCoreCodec(), r, &out)) {
+			parked.route.push_back(out);
+		}
+	});
+	// ONE PARKED DEVICE PER KIND: a newer one of the same kind replaces the older.
+	std::erase_if(rootStash_, [&](const rack::RackPatch& p) {
+		return !p.device.empty() && device::sameTag(p.device.front().tag.data(), row.tag.data());
+	});
+	rootStash_.push_back(std::move(parked));
+	(void)clearRoot();
+	return true;
+}
+
+DeviceInstanceId ParamBridge::unstashRoot(const char* tag) {
+	const auto it = std::find_if(rootStash_.begin(), rootStash_.end(), [&](const rack::RackPatch& p) {
+		return !p.device.empty() && device::sameTag(p.device.front().tag.data(), tag);
+	});
+	if (it == rootStash_.end()) {
+		return kNoInstance;
+	}
+	rack::RackPatch parked = std::move(*it);
+	rootStash_.erase(it);
+	rack::PatchPlacement where;
+	where.chain = kRootChain;
+	where.position = 0;
+	where.idsOrFresh = &ids_;
+	where.outsideEnds = true; // its routes' other ends are the record's own devices (a modulator in the strip)
+	rack::LoadReport report;
+	if (rack::placePatchInRecord(parked, &chains_, &fxBodies_, feathersCoreCodec(), &cardViews_, &outputLabels_, where, &report) == 0) {
+		return kNoInstance;
+	}
+	publishRoutes();
+	publishChains();
+	stateDirty_.store(true, std::memory_order_relaxed);
+	repaintDirty_.store(true, std::memory_order_relaxed);
+	return rootDevice();
 }
 
 DeviceInstanceId ParamBridge::rootDevice() const noexcept {
@@ -2434,6 +2518,7 @@ rack::RackPatch ParamBridge::chainsPatch(bool withSlots) const {
 	rack::RackPatch out =
 	    rack::patchOfRecord(chains_, &fxBodies_, {}, routeList_, feathersCoreCodec(), &cardViews_, {}, &outputLabels_, &saveNotes_);
 	out.canvas = canvasView_;
+	out.stash = rootStash_; // what the engine switch parked (empty: no member written)
 	// ONLY WHEN SOMETHING IS MAPPED, so a patch that never exposed a control is byte-for-byte what it was
 	// before slots existed; an absent member restores an empty pool, which is the same thing.
 	if (withSlots) {
@@ -2482,6 +2567,8 @@ rack::LoadReport ParamBridge::restoreChainRecord(const rack::RackPatch& patch) {
 			}
 		});
 	};
+	// WHAT THE PATCH PARKED comes with it; a patch that parked nothing parks nothing here.
+	rootStash_ = patch.present ? patch.stash : std::vector<rack::RackPatch> {};
 	if (!patch.present) {
 		// A STREAM FROM BEFORE THIS BLOCK — the chains a fresh instance has, not empty ones (fx_chain.h and
 		// mod_rack.h argue it: with no add-a-device affordance an empty chain would be permanent), nothing

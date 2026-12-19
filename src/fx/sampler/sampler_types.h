@@ -27,6 +27,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -49,7 +50,6 @@ namespace feathers::fx::sampler {
 
 enum class Param : int {
 	Enabled,
-	Poly,
 	Root,
 	Coarse,
 	Fine,
@@ -62,6 +62,9 @@ enum class Param : int {
 	Speed,
 	KeyFollow,
 	Level,
+	/// THE ARCHITECTURE SWITCH, LAST: the engine's Sampler (`kEngineDescriptor`) declares every control but this one, since a source is
+	/// per voice whatever a switch says. A key names a control, so its place in this list is not stored.
+	Poly,
 	kCount,
 };
 
@@ -122,9 +125,6 @@ inline constexpr device::Traits kTraits {
 inline constexpr device::ParamDesc kParamDescs[] = {
     {.key = "smp_enabled", .name = "Sampler Enabled", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true,
      .unit = device::Unit::Choice, .names = kOffOnNames, .modulatable = true, .tooltip = "Whether the sampler sounds"},
-    {.key = "smp_poly", .name = "Sampler Poly", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true,
-     .unit = device::Unit::Choice, .names = kOffOnNames,
-     .tooltip = "On: one player per voice, each note playing the sample at its own pitch. Off: one player on the mix, restarted by each new note at its pitch.", .shortName = "Poly"},
     {.key = "smp_root", .name = "Sampler Root Key", .min = 0.0, .max = 127.0, .def = 60.0, .stepped = true,
      .unit = device::Unit::Number, .names = {},
      .tooltip = "The key at which the sample plays at its recorded pitch (60 is middle C). Other keys play it higher or lower by the distance from here.", .shortName = "Root"},
@@ -164,6 +164,9 @@ inline constexpr device::ParamDesc kParamDescs[] = {
     {.key = "smp_level", .name = "Sampler Level", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = false,
      .unit = device::Unit::Percent, .names = {}, .modulatable = true,
      .tooltip = "How loud the sample is in what it adds (linear gain). At 0 nothing is added.", .shortName = "Level"},
+    {.key = "smp_poly", .name = "Sampler Poly", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true,
+     .unit = device::Unit::Choice, .names = kOffOnNames,
+     .tooltip = "On: one player per voice, each note playing the sample at its own pitch. Off: one player on the mix, restarted by each new note at its pitch.", .shortName = "Poly"},
 };
 static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 
@@ -173,6 +176,35 @@ extern const device::BodyOps kBodyOps;
 inline constexpr device::Descriptor kDescriptor {
 	.traits = kTraits,
 	.params = kParamDescs,
+	.outputs = {},
+	.audio = &kAudioOps,
+	.body = &kBodyOps,
+	.category = device::Category::Oscillators,
+};
+
+/// **THE SYNTH'S SAMPLER ENGINE** — the same device as an oscillator-type SOURCE in the root chain, where the Engine menu's "Sampler"
+/// seats it (`ParamBridge::provisionRoot`). The same code, body and keys; every control but Poly (a source is per voice whatever a switch
+/// says, so a Poly switch there would change nothing). Never offered to the lane: a source sits in the root and nowhere else.
+inline constexpr size_t kEngineParamCount = static_cast<size_t>(Param::Poly);
+inline constexpr const char* kEngineTags[] = { "generator", "sampler", "sample", "engine" };
+inline constexpr device::Traits kEngineTraits {
+	.tag = "smpeng",
+	// ITS OWN NAME, NOT THE LANE DEVICE'S: a name is what every sweep and the browser's taxonomy tell devices apart by.
+	.name = "Sampler Engine",
+	// NO CARD AND NO WINDOW OF ITS OWN: it sits in no lane; the engine's stage shows it (`SamplerStage`), as FM's shows the FM Rack.
+	.hasCard = false,
+	.hasExpanded = false,
+	.perVoiceControl = -1,
+	.enableControl = static_cast<int>(Param::Enabled),
+	.tags = kEngineTags,
+	// AN OSCILLATOR-TYPE SOURCE: it sits in the root chain and nowhere else, and runs first, per voice.
+	.source = true,
+	.siteLanes = device::Traits::SiteLanes::None,
+	.perVoiceStereoOut = true,
+};
+inline constexpr device::Descriptor kEngineDescriptor {
+	.traits = kEngineTraits,
+	.params = std::span<const device::ParamDesc>(kParamDescs, kEngineParamCount),
 	.outputs = {},
 	.audio = &kAudioOps,
 	.body = &kBodyOps,

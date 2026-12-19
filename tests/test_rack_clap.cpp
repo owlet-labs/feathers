@@ -10687,3 +10687,125 @@ TEST_CASE("the chain plugin: the Oscillator inside a Rack and inside a Chain dev
 	        << amp(inRack, f67) << "; inside a Chain: " << amp(inChain, f60) << " and " << amp(inChain, f67));
 	CHECK(amp(top, f60) > 0.4);
 }
+
+//==================================================================================================//
+// THE CHAINS DOCUMENT'S OPTIONAL "stash" (Feathers' parked root engines), SEEN FROM THE CHAIN PLUGIN  //
+//==================================================================================================//
+
+#include "fx/delay/delay_types.h"
+
+namespace {
+
+/// THE CHAIN PLUGIN'S SAVE, WHOLE (its JSON document and the end marker).
+std::vector<uint8_t> chainSave(Venue& v) {
+	const auto* state = static_cast<const clap_plugin_state*>(v.plugin->get_extension(v.plugin, CLAP_EXT_STATE));
+	REQUIRE(state != nullptr);
+	std::vector<char> saved;
+	clap_ostream out {};
+	out.ctx = &saved;
+	out.write = [](const clap_ostream* s, const void* buf, uint64_t n) -> int64_t {
+		auto* bytes = static_cast<std::vector<char>*>(s->ctx);
+		bytes->insert(bytes->end(), static_cast<const char*>(buf), static_cast<const char*>(buf) + n);
+		return static_cast<int64_t>(n);
+	};
+	REQUIRE(state->save(v.plugin, &out));
+	return std::vector<uint8_t>(saved.begin(), saved.end());
+}
+
+void chainLoad(Venue& v, const std::vector<uint8_t>& bytes) {
+	const auto* state = static_cast<const clap_plugin_state*>(v.plugin->get_extension(v.plugin, CLAP_EXT_STATE));
+	REQUIRE(state != nullptr);
+	ReadStream in(std::vector<char>(bytes.begin(), bytes.end()));
+	REQUIRE(state->load(v.plugin, &in.in));
+	for (int i = 0; i < 3; ++i) {
+		v.settle();
+	}
+}
+
+/// A CHAIN WITH SOMETHING IN IT: a Filter and a Delay, one control of each moved off its default.
+void chainWithDevices(Venue& v) {
+	const auto* ext = v.test();
+	REQUIRE(ext != nullptr);
+	auto* bridge = static_cast<rack::RackBridge*>(ext->bridge(v.plugin));
+	REQUIRE(bridge != nullptr);
+	const DeviceInstanceId filter = ext->add_device(v.plugin, fx::filter::kTraits.tag);
+	const DeviceInstanceId delay = ext->add_device(v.plugin, fx::delay::kTraits.tag);
+	REQUIRE(filter != kNoInstance);
+	REQUIRE(delay != kNoInstance);
+	bridge->setField(filter, 1, 0.37f);
+	bridge->setField(delay, 1, 0.61f);
+	for (int i = 0; i < 3; ++i) {
+		v.settle();
+	}
+}
+
+uint64_t fnvOfBytes(const std::vector<uint8_t>& b) {
+	uint64_t h = 0xcbf29ce484222325ull;
+	for (const uint8_t c : b) {
+		h = (h ^ c) * 0x100000001b3ull;
+	}
+	return h;
+}
+
+} // namespace
+
+TEST_CASE("the chain plugin: a patch with no stash saves the very bytes a build without the stash member saved, and re-saves them unchanged") {
+	// TODAY'S BYTES, PINNED: the FNV-1a 64 and length of this patch's save, captured from this case's build with src/rack/rack_state.{h,cpp} put back as they
+	// were before the "stash" member (the same tree otherwise), so the pin is the old writer's output, not this one's.
+	constexpr uint64_t kTodayHash = 699854321282911825ull;
+	constexpr size_t kTodayBytes = 2884;
+	std::vector<uint8_t> saved;
+	{
+		Venue v;
+		chainWithDevices(v);
+		saved = chainSave(v);
+	}
+	CAPTURE(fnvOfBytes(saved));
+	CAPTURE(saved.size());
+	// A BIT-EXACT PIN, SO ON THE PLATFORM IT WAS CAPTURED ON: a number's printed digits are the platform's; the checks after it hold everywhere.
+#if defined(__linux__) && defined(__x86_64__)
+	CHECK(saved.size() == kTodayBytes);
+	CHECK(fnvOfBytes(saved) == kTodayHash);
+#else
+	(void)kTodayBytes;
+	(void)kTodayHash;
+#endif
+	const std::string text(saved.begin(), saved.end());
+	CHECK(text.find("\"stash\"") == std::string::npos);
+	Venue fresh;
+	chainLoad(fresh, saved);
+	CHECK(chainSave(fresh) == saved);
+}
+
+TEST_CASE("the chain plugin: a document carrying a stash loads everything else as saved and drops the stash, as a reader that ignores the member would") {
+	std::vector<uint8_t> saved;
+	{
+		Venue v;
+		chainWithDevices(v);
+		saved = chainSave(v);
+	}
+	// THE SAME DOCUMENT WITH A "stash" MEMBER SPLICED IN (one parked Sampler engine), its end marker made again over the new bytes.
+	size_t payload = 0;
+	REQUIRE(state::checkTrailer(saved, &payload) == state::TrailerCheck::Ok);
+	std::string text(saved.begin(), saved.begin() + static_cast<std::ptrdiff_t>(payload));
+	const size_t routes = text.find("\"routes\"");
+	REQUIRE(routes != std::string::npos);
+	const std::string parked = "\"stash\": [ { \"format\": \"feathers.rack\", \"major\": " + std::to_string(rack::kRackMajor)
+	                           + ", \"chains\": [ [ { \"tag\": \"smpeng\", \"id\": 900, \"schema\": 1, \"view\": 0, \"values\": { \"smp_level\": 0.5 }, \"body\": null } ] ], \"routes\": [] } ], ";
+	text.insert(routes, parked);
+	std::vector<uint8_t> withStash(text.begin(), text.end());
+	state::appendTrailer(withStash);
+	// THE DOCUMENT IS READ WHOLE: the stash is there to a reader that knows it...
+	rack::RackPatch patch;
+	REQUIRE(rack::parseRackText(text, &patch));
+	REQUIRE(patch.stash.size() == 1);
+	// ...and everything else is what the document without it reads as.
+	rack::RackPatch plain;
+	REQUIRE(rack::parseRackText(std::string(saved.begin(), saved.begin() + static_cast<std::ptrdiff_t>(payload)), &plain));
+	patch.stash.clear();
+	CHECK(patch == plain);
+	// THE CHAIN PLUGIN, WHICH PARKS NOTHING, LOADS IT: the same chain, and its save is the save without the stash.
+	Venue fresh;
+	chainLoad(fresh, withStash);
+	CHECK(chainSave(fresh) == saved);
+}

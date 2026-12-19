@@ -14186,3 +14186,113 @@ TEST_CASE("a host pin on a hosted plugin's resting bank control takes it in an F
 		CHECK(hostedGain(guest) != doctest::Approx(before));
 	}
 }
+
+// A PIN ON A TAKEN CONTROL OF A HOSTED PLUGIN IN THE SYNTH'S LANE SURVIVES A SAVE AND A FRESH LOAD, with no hand: the taken binding is saved as taken (not resting), the pool's slot is saved
+// pinned, and the host's write to that slot drives the plugin's parameter in the new instance — the only thing the Synth's lane has for it, as it takes no control on a pin alone.
+TEST_CASE("a hosted plugin's taken, pinned control in the Synth's lane is still taken and pinned after a save and a load into a fresh plugin: the host's write drives the plugin with no hand") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	namespace pl = feathers::fx::plugin;
+	namespace probe = feathers::test::probe;
+	pl::setEnvOverrideAllowed(true);
+	::setenv(pl::kPathVariable, FEATHERS_CLAP_PROBE_PATH, 1);
+	// ONE INSTANCE, SHOWN, with a guest in the Synth's lane: what both halves need.
+	struct Seat {
+		HostedPlugin host { &BitwigOrderHost::host() };
+		const clap_plugin* p = host.plugin();
+		const clap_plugin_timer_support* timer = nullptr;
+		Display* display = nullptr;
+		uint32_t laneSlot = UINT32_MAX;
+		EventList none;
+		void beat(int n, const EventList& events = EventList {}) {
+			for (int i = 0; i < n; ++i) {
+				(void)host.run(kSamplerBlock, i == 0 ? events : none);
+				mainThreadVisit(p);
+				(void)chainExt(p)->provision(p);
+				timer->on_timer(p, 7);
+			}
+		}
+		void show() {
+			timer = static_cast<const clap_plugin_timer_support*>(p->get_extension(p, CLAP_EXT_TIMER_SUPPORT));
+			REQUIRE(timer != nullptr);
+			const auto* gui = static_cast<const clap_plugin_gui*>(p->get_extension(p, CLAP_EXT_GUI));
+			REQUIRE(gui != nullptr);
+			REQUIRE(gui->create(p, CLAP_WINDOW_API_X11, false));
+			display = XOpenDisplay(nullptr);
+			REQUIRE(display != nullptr);
+			uint32_t w = 0, h = 0;
+			REQUIRE(gui->get_size(p, &w, &h));
+			::Window parent = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, w, h, 0, 0, 0);
+			XMapWindow(display, parent);
+			XSync(display, False);
+			clap_window window {};
+			window.api = CLAP_WINDOW_API_X11;
+			window.x11 = parent;
+			REQUIRE(gui->set_parent(p, &window));
+			REQUIRE(gui->show(p));
+			feathers::hosting::setHostingEnabled(true); // after the editor: creating it reads the setting
+		}
+		void restart() {
+			p->stop_processing(p);
+			p->deactivate(p);
+			REQUIRE(p->activate(p, kSampleRate, 1, kMaxFrames));
+			REQUIRE(p->start_processing(p));
+		}
+		void* guest() const { return const_cast<void*>(chainExt(p)->device_storage(p, laneSlot)); }
+	};
+	const std::string bankName = pl::kDescriptor.params[pl::kFirstBank].name;
+	const auto restingOf = [&](void* guest) {
+		pl::Binding b;
+		bool resting = true;
+		for (size_t k = 0; pl::bindingOf(guest, k, &b); ++k) {
+			if (b.id == probe::kGainParamId) {
+				resting = b.resting;
+			}
+		}
+		return resting;
+	};
+	std::vector<uint8_t> saved;
+	uint32_t slot = UINT32_MAX;
+	{
+		Seat a;
+		a.show();
+		a.laneSlot = chainExt(a.p)->add_device(a.p, pl::kTraits.tag);
+		REQUIRE(a.laneSlot != UINT32_MAX);
+		a.restart();
+		a.beat(4);
+		void* guest = a.guest();
+		REQUIRE(guest != nullptr);
+		REQUIRE(restingOf(guest)); // nothing has taken it
+		// THE HAND (the card's row): takes the gain's control; then the pin; then the host writes.
+		REQUIRE(pl::acquireControl(guest, probe::kGainParamId) == 0);
+		a.beat(2);
+		slot = chainExt(a.p)->pin_slot(a.p, a.laneSlot, bankName.c_str());
+		REQUIRE(slot != UINT32_MAX);
+		a.beat(2);
+		EventList write;
+		write.pushParam(0, feathers::hostslots::kFirstSlotId + slot, 0.7);
+		a.beat(4, write);
+		CHECK_FALSE(restingOf(guest));
+		CHECK(hostedGain(guest) == doctest::Approx(gainAtNormal(0.7)).epsilon(1e-5));
+		saved = saveState(a.host);
+	}
+	{
+		Seat b;
+		b.show();
+		loadState(b.host, saved);
+		b.restart();
+		b.beat(6);
+		// THE GUEST WAS RE-MADE BY THE LOAD: its device sits where it sat (the lane's first).
+		b.laneSlot = 0;
+		void* guest = b.guest();
+		REQUIRE(guest != nullptr);
+		CHECK_FALSE(restingOf(guest)); // taken as it was saved, no hand
+		CHECK(chainExt(b.p)->slot_state(b.p, slot) != kSlotEmpty); // and the pool's slot is where it was
+		EventList write;
+		write.pushParam(0, feathers::hostslots::kFirstSlotId + slot, 0.3);
+		b.beat(4, write);
+		CHECK(hostedGain(guest) == doctest::Approx(gainAtNormal(0.3)).epsilon(1e-5));
+	}
+}

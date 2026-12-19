@@ -13059,3 +13059,36 @@ TEST_CASE("the Oscillator inside a Rack in the Synth's lane, against the same Os
 	        << amp(inRack, f60) << " and " << amp(inRack, f67));
 	CHECK(amp(top, f60) > 0.05);
 }
+
+// A SOURCE IN A RACK IS HEARD AT ITS OWN LEVEL, WHATEVER CHORD IS PLAYED: the Rack's chains fan out over one shared signal, and the share each note
+// gets there sums to one so that an EFFECT stays the effect of the sum. A source has no input to share — it makes the note's sound — so a note's own
+// level is the note's: a chord through a Rack in the lane sounds each of its notes as the same source at the top of the lane sounds it.
+TEST_CASE("a chord's notes through an Oscillator inside a Rack in the Synth's lane sound at the level they have at the top of the lane, not at their share of it") {
+	const SamplerFolder folder; // only for the synth-alone run's shape
+	const auto amp = [](const std::vector<float>& x, double hz) {
+		double re = 0.0, im = 0.0, win = 0.0;
+		const size_t from = 2048, n = 4096;
+		for (size_t i = 0; i < n; ++i) {
+			const double hann = 0.5 - 0.5 * std::cos(2.0 * 3.14159265358979323846 * static_cast<double>(i) / static_cast<double>(n - 1));
+			const double w = 2.0 * 3.14159265358979323846 * hz / 48000.0;
+			re += hann * x[from + i] * std::cos(w * static_cast<double>(i));
+			im -= hann * x[from + i] * std::sin(w * static_cast<double>(i));
+			win += hann;
+		}
+		return 2.0 * std::sqrt(re * re + im * im) / win;
+	};
+	const auto hz = [](int key) { return 440.0 * std::pow(2.0, (key - 69.0) / 12.0); };
+	for (const std::vector<int16_t>& keys : { std::vector<int16_t> { 60 }, std::vector<int16_t> { 60, 67 }, std::vector<int16_t> { 60, 64, 67 } }) {
+		CAPTURE(keys.size());
+		const SamplerLaneRun none = samplerLaneRun(folder, "", 0, {}, keys, 1u << 30, 40);
+		const std::vector<float> top = minus(oscillatorLaneRun(false, keys, 40), none.left);
+		const std::vector<float> inRack = minus(oscillatorLaneRun(true, keys, 40), none.left);
+		for (const int16_t key : keys) {
+			CAPTURE(key);
+			const double atTop = amp(top, hz(key));
+			const double inside = amp(inRack, hz(key));
+			CHECK(atTop > 0.05); // the reference is there
+			CHECK(std::fabs(inside - atTop) < 0.05 * atTop); // an absolute bound: Approx adds a scale of 1.0, which would let a half through
+		}
+	}
+}

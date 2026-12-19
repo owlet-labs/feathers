@@ -5062,6 +5062,8 @@ void RackEngine::sizeFan() {
 	fanR_.assign(v * fanCap_, 0.0f);
 	fanRestL_.assign(fanCap_, 0.0f);
 	fanRestR_.assign(fanCap_, 0.0f);
+	fanKeepL_.assign(fanCap_, 0.0f);
+	fanKeepR_.assign(fanCap_, 0.0f);
 	fanRestPrev_ = 1.0f;
 	fanRestTarget_ = 1.0f;
 	fanPlanned_ = false;
@@ -5085,6 +5087,7 @@ void RackEngine::planFan() noexcept {
 			fanActive_[fanActiveCount_++] = static_cast<uint32_t>(v);
 		}
 	}
+	fanSum_ = sum;
 	fanRestTarget_ = sum > 0.0f ? 0.0f : 1.0f;
 	fanRestStart_ = fanRestTarget_ > 0.0f && fanRestPrev_ <= 0.0f;
 	fanRestAlone_ = fanActiveCount_ == 0;
@@ -5124,7 +5127,24 @@ void RackEngine::runFanDevice(Slot& slot, size_t i, const device::Descriptor& d,
 	}
 	for (size_t k = 0; k < fanActiveCount_; ++k) {
 		const size_t v = fanActive_[k];
-		runVoiceInstance(slot, i, d, v, fanL_.data() + v * fanCap_, fanR_.data() + v * fanCap_, frames, fanNote_[v]);
+		float* yl = fanL_.data() + v * fanCap_;
+		float* yr = fanR_.data() + v * fanCap_;
+		// A GENERATOR ADDS A NOTE'S OWN SOUND to the signal it is handed, and the collapse below weights each note by its share of the sum — right for what
+		// the notes share (the signal, whose weights sum to one), but it would leave each of N notes' sound at 1/N of what the same generator makes at
+		// the top of the lane. So what it ADDS is carried at the note's own share instead (the share is divided by the sum in the weight, and multiplied by it here).
+		const bool generates = d.traits.generator && fanSum_ > 0.0f && fanSum_ != 1.0f;
+		const auto n = static_cast<size_t>(frames);
+		if (generates) {
+			std::copy_n(yl, n, fanKeepL_.data());
+			std::copy_n(yr, n, fanKeepR_.data());
+		}
+		runVoiceInstance(slot, i, d, v, yl, yr, frames, fanNote_[v]);
+		if (generates) {
+			for (size_t k = 0; k < n; ++k) {
+				yl[k] = fanKeepL_[k] + fanSum_ * (yl[k] - fanKeepL_[k]);
+				yr[k] = fanKeepR_[k] + fanSum_ * (yr[k] - fanKeepR_[k]);
+			}
+		}
 	}
 	if (fanRestTarget_ > 0.0f || fanRestPrev_ > 0.0f) {
 		if (fanRestStart_ && d.audio->reset != nullptr) {

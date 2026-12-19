@@ -1262,6 +1262,10 @@ struct Traits {
 	/// processing what it is handed. A host whose input sits beside its voices (a chain that owns its voices) begins its voice
 	/// stage at the first one whose Poly is on: a Poly device ahead of it would run on a silent voice. It declares a per-voice
 	/// road (`perVoiceControl`). APPENDED.
+	///
+	/// **A GENERATOR ADDS WHAT IT MAKES to the signal it is handed, and never reads that signal**: a host may hand it silence, run it on silence to get what it made, and join
+	/// that to the signal at a weight of its own (`RackEngine`'s fan-out does, so that a chord's notes sound each at its own share). A device that replaces its input, or
+	/// makes its sound out of it, is not a generator in this sense.
 	bool generator = false;
 };
 

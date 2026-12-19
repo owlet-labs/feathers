@@ -14744,4 +14744,140 @@ TEST_CASE("the FM engine with its editor open: a Sample oscillator of a middle-C
 		CHECK(worstDiff(again, run->heard, 512) < 1.0e-6f);
 	}
 }
+
+namespace {
+
+/// A PLUGIN ON THE FM ENGINE, EDITOR OPEN, lane A a One-shot Sample of the middle-C sine (4 s, root 60: a frame a host sample at middle C) looping Forward over 0.05 .. 0.1 of it
+/// (frames 9600 .. 19200) while the key is down; lane B a silent Basic.
+struct OneShotLoopPlugin {
+	HostedPlugin host { &BitwigOrderHost::host() };
+	OpenEditor editor { host.plugin() };
+	explicit OneShotLoopPlugin(const std::string& file) {
+		REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+		editorBeat(host, 2);
+		const feathers::DeviceInstanceId osc = setOscillator(host, 0, fsrc::Kind::Sample, file, 1.0f);
+		(void)setOscillator(host, 1, fsrc::Kind::Basic, file, 0.0f);
+		feathers::rack::RackBridge* a = fmLaneBridge(host, 0);
+		a->setField(osc, static_cast<size_t>(fsrc::Param::SamplePlay), 1.0f);      // One-shot
+		a->setField(osc, static_cast<size_t>(fsrc::Param::SampleLoop), 1.0f);      // Forward
+		a->setField(osc, static_cast<size_t>(fsrc::Param::SampleLoopStart), 0.05f); // of Start .. End (the whole file)
+		a->setField(osc, static_cast<size_t>(fsrc::Param::SampleLoopEnd), 0.1f);
+		editorBeat(host, 4);
+	}
+	/// THE OUTER VOICES' JOINT FM VOICES whose Sample slot (lane A) is reading.
+	[[nodiscard]] std::vector<const feathers::fmx::Voice*> reading() {
+		const void* root = chainExt(host.plugin())->root_storage(host.plugin());
+		std::vector<const feathers::fmx::Voice*> out;
+		for (size_t v = 0; v < 64; ++v) {
+			const feathers::fmx::Voice* jv = feathers::fx::fmrack::jointVoiceForTest(root, v);
+			if (jv == nullptr) {
+				break;
+			}
+			if (jv->samplePosForTest(0) > 0.0) {
+				out.push_back(jv);
+			}
+		}
+		return out;
+	}
+	[[nodiscard]] double sounding() const { return synthValue(host.plugin(), CLAP_FEATHERS_SYNTH_SOUNDING_VOICES); }
+	/// `n` blocks with no events; the last block that still had a voice sounding, -1 none.
+	int runUntilQuiet(int n, int from) {
+		EventList none;
+		int last = -1;
+		for (int b = 0; b < n; ++b) {
+			(void)host.run(kSamplerBlock, none);
+			if (sounding() > 0.0) {
+				last = from + b;
+			}
+		}
+		return last;
+	}
+};
+
+} // namespace
+
+TEST_CASE("the FM engine with its editor open: a One-shot looping Sample holds its loop while the key is down, plays on to its End after the release and is reclaimed there; a short key inside one block is released all the same") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	const SamplerFolder folder;
+	const std::string file = middleCSine(folder);
+	// THE BOUNDS, from the file: released at a head in the loop (frames 9600 .. 19200), the read plays the rest of the 192000 frames, one a host sample.
+	constexpr int kLo = (192000 - 19200) / static_cast<int>(kSamplerBlock) - 2;
+	constexpr int kHi = (192000 - 9600) / static_cast<int>(kSamplerBlock) + 6; // and the tail
+	{
+		// A HELD KEY: 60 blocks in the loop (15360 frames: past the loop's start, never past the file's End), then the key up.
+		OneShotLoopPlugin r(file);
+		EventList on;
+		on.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+		(void)r.host.run(kSamplerBlock, on);
+		(void)r.runUntilQuiet(59, 1);
+		const std::vector<const feathers::fmx::Voice*> held = r.reading();
+		REQUIRE(held.size() == 1);
+		CHECK_FALSE(held[0]->sampleReleasedForTest(0));
+		const double head = held[0]->sampleHeadForTest(0).frame;
+		CHECK(head >= 9600.0);
+		CHECK(head < 19200.0); // looping
+		EventList off;
+		off.pushNote(CLAP_EVENT_NOTE_OFF, 0, 60, 1, 0.0);
+		(void)r.host.run(kSamplerBlock, off);
+		CHECK(held[0]->sampleReleasedForTest(0));
+		const double at = held[0]->sampleReleasedAtForTest(0);
+		const int last = r.runUntilQuiet(kHi + 200, 0);
+		CAPTURE(last);
+		CHECK(last >= kLo); // the voice is kept past the envelope's own release while the read plays on
+		CHECK(last <= kHi); // and reclaimed at the file's end: not held for ever
+		CHECK(held[0]->sampleReleasedAtForTest(0) == at); // released once
+	}
+	{
+		// A NOTE THAT BEGINS AND ENDS INSIDE ONE BLOCK: the rack sees the note-on, and the gate already down in that same block (no block boundary between): released at once.
+		OneShotLoopPlugin r(file);
+		EventList shortKey;
+		shortKey.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+		shortKey.pushNote(CLAP_EVENT_NOTE_OFF, 100, 60, 1, 0.0);
+		(void)r.host.run(kSamplerBlock, shortKey);
+		(void)r.runUntilQuiet(1, 1);
+		const std::vector<const feathers::fmx::Voice*> v = r.reading();
+		REQUIRE(v.size() == 1);
+		CHECK(v[0]->sampleReleasedForTest(0));
+		const int last = r.runUntilQuiet(192000 / static_cast<int>(kSamplerBlock) + 200, 2);
+		CAPTURE(last);
+		CHECK(last >= 192000 / static_cast<int>(kSamplerBlock) - 4); // a release before the loop: the whole file, then reclaimed
+		CHECK(last <= 192000 / static_cast<int>(kSamplerBlock) + 6);
+	}
+	{
+		// A FALL AND A RISE IN ONE BLOCK ON THE SAME KEY, and a second key held: the new note is not released and holds its loop; the other voice is untouched.
+		OneShotLoopPlugin r(file);
+		EventList on;
+		on.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+		on.pushNote(CLAP_EVENT_NOTE_ON, 0, 67, 2, 1.0);
+		(void)r.host.run(kSamplerBlock, on);
+		(void)r.runUntilQuiet(40, 1);
+		EventList again;
+		again.pushNote(CLAP_EVENT_NOTE_OFF, 50, 60, 1, 0.0);
+		again.pushNote(CLAP_EVENT_NOTE_ON, 120, 60, 3, 1.0);
+		(void)r.host.run(kSamplerBlock, again);
+		(void)r.runUntilQuiet(2, 42);
+		// WHAT THE RACK SEES: the old 60's outer voice has its key fall (released, once); the new 60 is a note-on, on an outer voice of its own (the synth gives the new note a
+		// voice while the old one releases), which begins held; the 67 is untouched. A FALL AND A RISE ON THE SAME OUTER VOICE CANNOT ARISE THROUGH THE SYNTH: a new note is always a new outer
+		// voice plus its resetVoice, so the rack's same-voice case is the retrigger, which begins the voice again and clears any release.
+		const std::vector<const feathers::fmx::Voice*> v = r.reading();
+		CAPTURE(v.size());
+		REQUIRE(v.size() == 3);
+		int released = 0;
+		for (const feathers::fmx::Voice* jv : v) {
+			released += jv->sampleReleasedForTest(0) ? 1 : 0;
+		}
+		CHECK(released == 1);
+		// HELD PAST WHERE A RELEASED READ WOULD HAVE ENDED: the new 60 and the 67 still loop, not released; the old 60 played on to its End.
+		(void)r.runUntilQuiet(kHi + 40, 44);
+		CHECK(r.sounding() >= 2.0);
+		int looping = 0;
+		for (const feathers::fmx::Voice* jv : r.reading()) {
+			looping += !jv->sampleReleasedForTest(0) && jv->sampleHeadForTest(0).frame < 19200.0 ? 1 : 0;
+		}
+		CHECK(looping == 2); // counted only over voices with NO release: the new 60 and the 67
+	}
+}
 #endif // __linux__

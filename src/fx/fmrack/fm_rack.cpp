@@ -128,6 +128,7 @@ public:
 	void setVoices(size_t voices) {
 		joint_.resize(voices);
 		startPending_.assign(voices, 1);
+		gateHeld_.assign(voices, 0);
 		forEachLane([&](rack::InnerChain& c) { c.setVoices(voices); });
 	}
 	void noteOn(size_t voice) {
@@ -587,11 +588,18 @@ public:
 			gv.begin(c, rate_, hz, fmsource::noiseSeedFor(voice, note.pitchSemitones));
 			recordVoiceCost(voice); // what the kernel took at this start
 			startPending_[voice] = 0;
+			gateHeld_[voice] = 1; // a note begins with its key down: a key already up releases it below, before it renders
 		}
 		else {
 			gv.setControls(c);
 			gv.setFrequency(hz);
 		}
+		// THE KEY'S FALL RELEASES THIS VOICE'S SAMPLE SLOTS, once per note (a One-shot's loop holds only while the key is down). A retrigger begins the voice again, which clears it; a fall and
+		// a new note within one block arrive as the note-on, so the new note is not released. Audio thread; nothing allocated.
+		if (gateHeld_[voice] != 0 && !note.gate) {
+			gv.release();
+		}
+		gateHeld_[voice] = note.gate ? 1 : 0;
 		gv.setSplit(split);
 		// THE KERNEL RENDERS TWO EARS while Width is up and through the hangover after it (the ramp that brings them together), so a Width taken to zero meets at the left ear's value instead of stepping to it.
 		const bool stereo = right != nullptr && (state.width > 0.0f || stackWide_ || stereoNeeded_ || stereoHangover_ > 0);
@@ -857,11 +865,14 @@ public:
 			joint_[voice].traceForTest(what, index, out);
 		}
 	}
+	[[nodiscard]] const fmx::Voice* jointVoiceForTest(size_t voice) const noexcept { return voice < joint_.size() ? &joint_[voice].voiceForTest() : nullptr; }
 
 	Settings state {};
 	std::array<bool, kLaneCount> perVoice {};
 	/// WHICH LANES' SLOTS THE LAST `renderJoint` KEPT APART (their devices ran on the slot's own signal).
 	std::array<bool, kLaneCount> splitLane_ {};
+	/// WHETHER VOICE `voice`'S JOINT VOICE HAS A ONE-SHOT SAMPLE STILL SOUNDING (`fmx::Voice::sampleHolding`). AUDIO THREAD, reads only.
+	[[nodiscard]] bool sampleHolding(size_t voice) const noexcept { return voice < joint_.size() && joint_[voice].sampleHolding(); }
 
 private:
 	std::unique_ptr<backplane::InstanceCounter> ids_;
@@ -898,6 +909,8 @@ private:
 	size_t pendVoice_ = 0;
 	std::array<bool, kLaneCount> slotBus_ {};
 	std::vector<uint8_t> startPending_;
+	/// EACH OUTER VOICE'S KEY AS ITS LAST BLOCK SAID IT: its fall is the release (`renderJoint`).
+	std::vector<uint8_t> gateHeld_;
 	std::array<std::atomic<uint8_t>, kLaneCount> sendClass_ {}; ///< `CanSend` of each lane, packed (path, reason << 4), refreshed at the drain
 	std::array<std::atomic<uint8_t>, kLaneCount> senderPosition_ {}; ///< the lane position of each lane's sound-maker
 	std::array<size_t, kLaneCount> generatorSlot_ {};               ///< the engine slot of a post lane's generator (the tap follows it)
@@ -954,6 +967,8 @@ long postTapForTest(const void* storage, size_t lane) noexcept {
 void traceForTest(void* storage, size_t voice, fmx::Probe what, int index, std::vector<float>* out) {
 	at(storage).traceVoice(voice, what, index, out);
 }
+
+const fmx::Voice* jointVoiceForTest(const void* storage, size_t voice) noexcept { return storage != nullptr ? at(storage).jointVoiceForTest(voice) : nullptr; }
 
 std::vector<uint8_t> defaultBody(const device::Catalogue& catalogue) {
 	std::vector<uint8_t> body;
@@ -1078,6 +1093,13 @@ const device::AudioOps kAudioOps {
         },
     // WIDTH NEEDS TWO EARS: the host renders the voices in stereo while it is up (and through the hangover after it).
     .wantsStereoVoices = [](void* storage) { return at(storage).wantsStereo(); },
+    // **A ONE-SHOT SAMPLE IN A LANE HOLDS THE OUTER VOICE** past the key until it has run off and its tail has rung out (`fmx::Voice::sampleHolding`), as a device at the top would
+    // (`RackEngine::voicePlaying`). LIFETIME: this keeps a released voice alive. AUDIO THREAD; reads only, allocates nothing. Not while the holder is switched off.
+    .voicePlaying =
+        [](const void* storage, size_t voice) {
+	        const FmRack& h = at(storage);
+	        return h.state.enabled && h.sampleHolding(voice);
+        },
 };
 
 //--------------------------------------------------------------------------------------------------//

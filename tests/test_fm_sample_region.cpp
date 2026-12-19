@@ -26,6 +26,7 @@
 //   - the crossfade is 0 .. half the loop, and no further than frame 0 behind the loop's start (reversed: than the file's end past its end), none for ping-pong;
 //   - the fade in is by TRAVEL (the read's first frames, not again at a wrap); the fade out is by the distance left to the region's edge, and only on the
 //     run to the edge: while a loop holds the read there is no fade out;
+//   - a release (One-shot) from a loop fades out over no more than the way left from where it was released (min(fadeOut, span - u at the release)), so the gain does not step;
 //   - a release (One-shot) plays on from the frame being read, in the region's direction, with no loop and no crossfade, to the edge.
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
@@ -121,13 +122,16 @@ Want oracle(double travel, const SampleRegion& r, double fileFrames, const Sampl
 	const bool released = r.play == SamplePlay::OneShot && gate.released && t >= std::max(0.0, gate.releasedAt); // at the release instant itself the read is already the released one (the frame is the same either way)
 	bool holding = false;
 	double u = t;
+	double foNow = fo; // the fade out's length now: after a release from a loop it is no longer than the way left from where the release was (so the gain is continuous there)
 	if (loops && !released) {
 		holding = true;
 		u = headInLoop(t, r.loop, u0, u1);
 	}
 	else if (loops && released) {
 		const double at = std::max(0.0, gate.releasedAt);
-		u = headInLoop(at, r.loop, u0, u1) + (t - at); // continuous from the frame at the release, in the region's direction
+		const double uAt = headInLoop(at, r.loop, u0, u1);
+		u = uAt + (t - at); // continuous from the frame at the release, in the region's direction
+		foNow = std::min(fo, span - uAt);
 	}
 	if (!holding && u >= span) {
 		Want w = finishedNothing;
@@ -141,8 +145,8 @@ Want oracle(double travel, const SampleRegion& r, double fileFrames, const Sampl
 	if (fi > 0.0) {
 		w.gain *= std::min(1.0, t / fi);
 	}
-	if (!holding && fo > 0.0) {
-		w.gain *= std::clamp((span - u) / fo, 0.0, 1.0); // the two fades multiply (they never overlap but at a point)
+	if (!holding && foNow > 0.0) {
+		w.gain *= std::clamp((span - u) / foNow, 0.0, 1.0); // the two fades multiply (they never overlap but at a point)
 	}
 	if (holding && xf > 0.0 && u >= u1 - xf && u < u1) {
 		const double x = (u - (u1 - xf)) / xf;
@@ -370,6 +374,28 @@ TEST_CASE("the region read, by hand: the fades are linear, the fade in is by tra
 	held.play = SamplePlay::OneShot;
 	expectRead(1500.0, held, releasedAt(1500.0), 700.0, 1.0);
 	expectRead(1700.0, held, releasedAt(1500.0), 900.0, 0.5); // 100 frames left of a 200-frame fade out
+}
+
+TEST_CASE("the region read, by hand: a release from a loop inside the fade-out zone fades out over the way left, so the gain does not step at the release") {
+	// A 400-frame region (100..500), a ping-pong 200..400 (u 100..300), a fade out of 200 (the zone starts at u = 200: the loop's far half lies in it).
+	SampleRegion r = region(100.0, 500.0, 200.0, 400.0, SampleLoop::PingPong);
+	r.play = SamplePlay::OneShot;
+	r.fadeOut = 200.0;
+	expectRead(300.0, r, unreleased(), 400.0, 1.0); // held on the loop's far end: no fade out while the key is down
+	// RELEASED AT 300 (u = 300, 100 frames from the edge): the fade out is 100 frames, not 200, so it starts at 1.
+	expectRead(300.0, r, releasedAt(300.0), 400.0, 1.0);   // no step at the release
+	expectRead(350.0, r, releasedAt(300.0), 450.0, 0.5);
+	expectRead(399.0, r, releasedAt(300.0), 499.0, 0.01);
+	expectFinished(400.0, r, releasedAt(300.0));
+	// RELEASED OUTSIDE THE ZONE (before u = 200): the fade out is the whole 200 frames, as without the rule.
+	expectRead(150.0, r, releasedAt(150.0), 250.0, 1.0);   // u = 150: 250 left, more than the fade
+	expectRead(300.0, r, releasedAt(150.0), 400.0, 0.5);   // u = 300: 100 left of 200
+	// A READ WITH NO LOOP is faded the same before and after a release: the rule belongs to a release FROM a loop.
+	SampleRegion plain = region(100.0, 500.0, 0.0, 0.0, SampleLoop::Off);
+	plain.play = SamplePlay::OneShot;
+	plain.fadeOut = 200.0;
+	expectRead(250.0, plain, unreleased(), 350.0, 0.75);   // u = 250: 150 left of 200
+	expectRead(250.0, plain, releasedAt(220.0), 350.0, 0.75);
 }
 
 TEST_CASE("the region read, by hand: every degenerate input has an answer") {

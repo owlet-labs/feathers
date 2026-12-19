@@ -2234,3 +2234,244 @@ TEST_CASE("the general loop, pinned: Off, Basic and Table slot sets through the 
 	CHECK(h == 10697625241948288415ull);
 }
 #endif
+
+// THE SECOND PIN: five more roads of the kernel, each hashed bit for bit on the pinned platform from the voice as it is before a new slot kind joins it,
+// and each paired with a value its road must hold everywhere (the hash alone could pin a wrong sound; the value cannot).
+#include "fx/fmsource/fm_source_slot.h"
+
+namespace {
+
+fmx::Controls pin2Off() {
+	fmx::Controls c;
+	for (fmx::SlotControls& s : c.slot) {
+		s.kind = fmx::Kind::Off;
+		s.level = 0.0f;
+	}
+	return c;
+}
+
+void pin2Basic(fmx::SlotControls& s, const ShapesMix& shapes, float coarse, float level) {
+	s.kind = fmx::Kind::Basic;
+	s.shapes = shapes;
+	s.coarseSemitones = coarse;
+	s.level = level;
+}
+
+std::vector<float> cutMono(fmx::Voice& v, int host, int cut) {
+	std::vector<float> out(static_cast<size_t>(host));
+	for (int at = 0; at < host; at += cut) {
+		v.renderMono(out.data() + at, std::min(cut, host - at));
+	}
+	return out;
+}
+
+/// (a) RENDER-ADD ONTO A BUFFER THAT ALREADY HOLDS SOUND, in odd cuts (the grouped voice's samples rendered ahead), both ears; and the same voice onto silence.
+struct AddRoad {
+	std::vector<float> pre, l, r, zl, zr;
+};
+AddRoad addRoad() {
+	fmx::Controls c = pin2Off();
+	pin2Basic(c.slot[0], { 0.0f, 0.3f, 0.7f, 0.0f }, 0.0f, 0.8f);
+	pin2Basic(c.slot[1], { 1.0f, 0.0f, 0.0f, 0.0f }, 12.0f, 0.2f);
+	c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.4f;
+	c.width = 0.4f;
+	AddRoad a;
+	a.pre.resize(2048);
+	for (size_t i = 0; i < a.pre.size(); ++i) {
+		a.pre[i] = 0.001f * static_cast<float>(i % 700) - 0.3f;
+	}
+	a.l = a.pre;
+	a.r = a.pre;
+	a.zl.assign(2048, 0.0f);
+	a.zr.assign(2048, 0.0f);
+	fx::fmsource::GroupedVoice g, z;
+	g.begin(c, kRate, 233.0, 4);
+	z.begin(c, kRate, 233.0, 4);
+	for (int at = 0; at < 2048; at += 37) {
+		const int n = std::min(37, 2048 - at);
+		g.renderAdd(a.l.data() + at, a.r.data() + at, n, true);
+		z.renderAdd(a.zl.data() + at, a.zr.data() + at, n, true);
+	}
+	return a;
+}
+
+/// (b) OFF SLOTS SWITCHED ON MID-NOTE: B to a Table modulating A, C to a Basic sine in the mix, at host sample 1024.
+std::vector<float> switchOnRoad(std::vector<float>* aloneFirst) {
+	std::vector<float> src(static_cast<size_t>(3) * TableSet::kSourceLength);
+	uint32_t z = 4242u;
+	for (float& x : src) {
+		z = z * 1664525u + 1013904223u;
+		x = static_cast<float>(static_cast<double>(z >> 8) / 16777216.0 - 0.5);
+	}
+	static const auto set = TableSet::build(src.data(), 3);
+	fmx::Controls c = pin2Off();
+	pin2Basic(c.slot[0], { 0.0f, 0.0f, 1.0f, 0.0f }, 0.0f, 0.8f);
+	fmx::Voice v = makeVoice(c, 196.0, 3);
+	fmx::Voice alone = makeVoice(c, 196.0, 3);
+	*aloneFirst = cutMono(alone, 1024, 32);
+	std::vector<float> out(2048);
+	for (int at = 0; at < 2048; at += 32) {
+		if (at == 1024) {
+			fmx::Controls d = c;
+			d.slot[1].kind = fmx::Kind::Table;
+			d.slot[1].table = set.get();
+			d.slot[1].tableSerial = set->buildSerial();
+			d.slot[1].position = 0.4f;
+			d.slot[1].level = 0.5f;
+			d.slot[1].coarseSemitones = 7.0f;
+			d.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.3f;
+			pin2Basic(d.slot[2], { 1.0f, 0.0f, 0.0f, 0.0f }, -12.0f, 0.4f);
+			v.setControls(d);
+		}
+		v.renderMono(out.data() + at, 32);
+	}
+	return out;
+}
+
+/// (c) A NOISE CARRIER TAKING AM AND RING FROM A SUB (and an FM that a Noise cannot take), and a SUB MODULATING A BASIC SLOT; `noiseFm` the FM index into the Noise.
+std::vector<float> noiseSubRoad(float noiseFm) {
+	fmx::Controls c = pin2Off();
+	c.slot[0].kind = fmx::Kind::Noise;
+	c.slot[0].level = 0.6f;
+	c.slot[0].color = 0.5f;
+	c.slot[1].kind = fmx::Kind::Sub;
+	c.slot[1].octave = -1;
+	c.slot[1].level = 0.3f;
+	pin2Basic(c.slot[2], { 1.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.5f);
+	c.slot[3].kind = fmx::Kind::Sub;
+	c.slot[3].octave = 0;
+	c.slot[3].level = 0.0f;
+	c.route[static_cast<size_t>(fmx::routeIndex(0, 1))] = { noiseFm, 0.4f, 0.3f };
+	c.route[static_cast<size_t>(fmx::routeIndex(2, 3))].fm = 0.6f;
+	fmx::Voice v = makeVoice(c, 174.6, 21);
+	return cutMono(v, 2048, 32);
+}
+
+/// (d) A TABLE WITH THE VARIATIONS: Fold biased and Clip softened, then hard sync with its reset phase and a long Sync window; `cut` the call size.
+std::vector<float> variationRoad(int cut) {
+	const std::shared_ptr<const TableSet> set = generalPinTable();
+	std::vector<float> all;
+	for (int which = 0; which < 2; ++which) {
+		fmx::Controls c = pin2Off();
+		c.slot[0].kind = fmx::Kind::Table;
+		c.slot[0].table = set.get();
+		c.slot[0].tableSerial = set->buildSerial();
+		c.slot[0].position = 0.55f;
+		c.slot[0].level = 0.9f;
+		if (which == 0) {
+			c.slot[0].warp[0] = { fmwarp::PhaseWarp::Fold, 0.6f, 0.3f };
+			c.slot[0].warp[1] = { fmwarp::PhaseWarp::Clip, 0.5f, 0.4f };
+		}
+		else {
+			c.slot[0].warp[0] = { fmedge::kSync, 0.5f, 0.2f };
+			c.slot[0].warp[1] = { fmwarp::PhaseWarp::SyncWindow, 0.4f, 0.5f };
+		}
+		fmx::Voice v = makeVoice(c, 155.6, 6);
+		const std::vector<float> out = cutMono(v, 2048, cut);
+		all.insert(all.end(), out.begin(), out.end());
+	}
+	return all;
+}
+
+/// (e) A FOUR-SLOT CHAIN, D INTO C INTO B INTO A by FM, Width up, both ears; `cut` the call size.
+std::vector<float> chainRoad(int cut) {
+	fmx::Controls c = pin2Off();
+	pin2Basic(c.slot[0], { 1.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 1.0f);
+	pin2Basic(c.slot[1], { 1.0f, 0.0f, 0.0f, 0.0f }, 7.0f, 0.0f);
+	pin2Basic(c.slot[2], { 0.0f, 1.0f, 0.0f, 0.0f }, 12.0f, 0.0f);
+	pin2Basic(c.slot[3], { 1.0f, 0.0f, 0.0f, 0.0f }, -5.0f, 0.0f);
+	c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.5f;
+	c.route[static_cast<size_t>(fmx::routeIndex(1, 2))].fm = 0.4f;
+	c.route[static_cast<size_t>(fmx::routeIndex(2, 3))].fm = 0.3f;
+	c.width = 0.3f;
+	fmx::Voice v = makeVoice(c, 261.6, 2);
+	std::vector<float> l(2048), r(2048);
+	for (int at = 0; at < 2048; at += cut) {
+		const int n = std::min(cut, 2048 - at);
+		v.renderStereo(l.data() + at, r.data() + at, n);
+	}
+	l.insert(l.end(), r.begin(), r.end());
+	return l;
+}
+
+float worstPin2(const std::vector<float>& a, const std::vector<float>& b) {
+	float w = 0.0f;
+	for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
+		w = std::max(w, std::fabs(a[i] - b[i]));
+	}
+	return w;
+}
+
+#if FEATHERS_PINNED_PLATFORM
+uint64_t pin2Hash(const std::vector<float>& x) { return fnvOf(x, 1469598103934665603ull); }
+#endif
+
+} // namespace
+
+TEST_CASE("the second pin, (a) render-add: a grouped voice added onto a buffer that already sounds is that buffer plus its render onto silence, sample for sample, in odd cuts and both ears") {
+	const AddRoad a = addRoad();
+	for (size_t i = 0; i < a.pre.size(); ++i) {
+		CAPTURE(i);
+		REQUIRE(a.l[i] == a.pre[i] + a.zl[i]);
+		REQUIRE(a.r[i] == a.pre[i] + a.zr[i]);
+	}
+	CHECK(rms(a.zl, 0, 2048) > 0.1);
+	CHECK(worstPin2(a.zl, a.zr) > 0.0f); // Width up: the ears differ
+#if FEATHERS_PINNED_PLATFORM
+	CHECK(fnvOf(a.r, pin2Hash(a.l)) == 3671702473778936818ull);
+#endif
+}
+
+TEST_CASE("the second pin, (b) Off slots switched on mid-note: until the switch the voice is the carrier alone to the bit, and after it the new slots are heard") {
+	std::vector<float> alone;
+	const std::vector<float> out = switchOnRoad(&alone);
+	for (size_t i = 0; i < alone.size(); ++i) {
+		CAPTURE(i);
+		REQUIRE(out[i] == alone[i]);
+	}
+	fmx::Controls c = pin2Off();
+	pin2Basic(c.slot[0], { 0.0f, 0.0f, 1.0f, 0.0f }, 0.0f, 0.8f);
+	fmx::Voice v = makeVoice(c, 196.0, 3);
+	const std::vector<float> carrierOnly = cutMono(v, 2048, 32);
+	float late = 0.0f;
+	for (size_t i = 1200; i < 2048; ++i) {
+		late = std::max(late, std::fabs(out[i] - carrierOnly[i]));
+	}
+	CHECK(late > 0.05f);
+#if FEATHERS_PINNED_PLATFORM
+	CHECK(pin2Hash(out) == 2374417364418928424ull);
+#endif
+}
+
+TEST_CASE("the second pin, (c) a Noise carrier modulated by a Sub, and a Sub into a Basic slot: an FM into the Noise is nothing, to the bit") {
+	const std::vector<float> withFm = noiseSubRoad(0.7f);
+	const std::vector<float> withoutFm = noiseSubRoad(0.0f);
+	CHECK(withFm == withoutFm);
+	CHECK(rms(withFm, 0, 2048) > 0.1);
+#if FEATHERS_PINNED_PLATFORM
+	CHECK(pin2Hash(withFm) == 17279470160721098557ull);
+#endif
+}
+
+TEST_CASE("the second pin, (d) a Table with warp Variations (Fold biased, Clip softened, hard sync's reset phase, a long Sync window) is the same whatever the call cuts") {
+	const std::vector<float> a = variationRoad(32);
+	const std::vector<float> b = variationRoad(8); // multiples of four host samples, the raw voice's calls
+	CHECK(a == b);
+	CAPTURE(rms(a, 0, 2048));
+	CAPTURE(rms(a, 2048, 2048));
+	CHECK(rms(a, 0, 2048) > 0.05);
+	CHECK(rms(a, 2048, 2048) > 0.01); // the synced read of a noise table at Position 0.55 is quiet, and not silent
+#if FEATHERS_PINNED_PLATFORM
+	CHECK(pin2Hash(a) == 8753969093048112212ull);
+#endif
+}
+
+TEST_CASE("the second pin, (e) a four-slot chain A from B from C from D, Width up, is the same whatever the call cuts") {
+	const std::vector<float> a = chainRoad(32);
+	const std::vector<float> b = chainRoad(8); // the raw voice is called in multiples of four host samples (the grouped voice above covers any cut)
+	CHECK(a == b);
+	CHECK(rms(a, 0, 2048) > 0.3);
+#if FEATHERS_PINNED_PLATFORM
+	CHECK(pin2Hash(a) == 1636419862558640051ull);
+#endif
+}

@@ -20,6 +20,7 @@
 #include "dsp/basic_shapes.h"
 #include "dsp/fm_edge_warps.h"
 #include "dsp/fm_phase_warps.h"
+#include "dsp/fm_sample_view.h"
 #include "dsp/halfband.h"
 #include "dsp/wavetable.h"
 
@@ -61,7 +62,9 @@ inline constexpr int kMaxParts = 8;
 inline constexpr double kPartPhaseStep = 0.6180339887498949;
 
 /// Table is a wavetable read: the slot holds a `TableSet` it does not own (the owner outlives every render that can see it) and a Position, 0..1, along its frames.
-enum class Kind : uint8_t { Off, Basic, Noise, Sub, Table };
+/// SAMPLE plays a sample (`SampleView`, not owned) with ONE CYCLE OF THE SLOT'S PHASE = ONE PERIOD AT THE ROOT KEY: at the root, with the slot's pitch at the note, it plays at the file's own speed; a routed phase
+/// modulation of c cycles moves the read by c periods, exactly as it moves a Basic slot by c cycles. Never given a lean loop; the warps and the parts do not apply to it (the controls hide them).
+enum class Kind : uint8_t { Off, Basic, Noise, Sub, Table, Sample };
 
 /// ONE PHASE WARP of a slot (`dsp/fm_phase_warps.h`): its type and the amount and variation it is ramped with.
 struct PhaseWarpSpec {
@@ -88,6 +91,14 @@ struct SlotControls {
 	const TableSet* table = nullptr; ///< Table: the frames to read (null: the slot is silent, its phase still moves)
 	float position = 0.0f;           ///< Table: 0..1 along the frames; with one frame it does nothing
 	uint64_t tableSerial = 0;         ///< Table: the set's build serial, so a different set at a reused address is a different control
+	/// SAMPLE: the audio, its build serial (a different sample at a reused address is a different control), the frames it plays (`sampleStart` .. `sampleEnd`, in file frames; an end at or before the
+	/// start is the file's end), whether it loops over them (else it plays once and is silent past the end, its phase still moving), and the root key it plays at its own speed on (MIDI note number).
+	SampleView sample {};
+	uint64_t sampleSerial = 0;
+	double sampleStart = 0.0;
+	double sampleEnd = 0.0;
+	bool sampleLoop = false;
+	float sampleRootKey = 60.0f;
 	int parts = 1;                    ///< THE PART COUNT: how many detuned copies of the slot play (read at a note's start). The kernel renders one whatever this says, until the parts are built; a count of 1 is the slot as it was
 	float detuneCents = 0.0f;         ///< Parts: the whole fan's width in cents (the lowest part is half of it below the note, the highest half above)
 	float spread = 0.0f;              ///< Parts: 0..1, how far the parts are panned apart (the synth's own stack law)
@@ -186,6 +197,8 @@ public:
 	[[nodiscard]] float fmScaleForTest(int slot) const { return lastFmScale_[static_cast<size_t>(slot)]; }
 	[[nodiscard]] float ratioForTest(int slot) const { return to_.s[static_cast<size_t>(slot)].ratio; }
 	[[nodiscard]] bool renderedForTest(int slot) const { return lastLive_[static_cast<size_t>(slot)]; }
+	/// A SAMPLE SLOT'S READ, in file frames since its start (the phase in periods at the root, unwrapped).
+	[[nodiscard]] double samplePosForTest(int slot) const { return samplePos_[static_cast<size_t>(slot)]; }
 
 	/// **SLOTS DECIMATED APART**: those in `mask` (bit i = slot i) are kept out of the mix and come out as signals of their own (level and master applied), so a chain of devices can process one slot before it is summed.
 	/// Their buffers are given per call (`n` host samples each; a slot not rendered, or silent, is written as zeros); the rest of the slots are the mix, as `renderMono`/`renderStereo` give it.
@@ -373,6 +386,9 @@ private:
 	/// THE NOISE IS A FUNCTION OF A SEED AND THE SAMPLE COUNT (not a running generator): an idle noise slot only counts.
 	std::array<uint64_t, kSlots> noiseSeed_ {};
 	std::array<uint64_t, kSlots> noiseCount_ {};
+	/// A SAMPLE SLOT'S READ, in file frames since its start (the slot's phase in periods at the root, unwrapped): set to 0 at a note's start, moved by the same steps as the phase, the idle ones included.
+	/// ONE PART ONLY: a later parts mode must restart each part at the start at a note-on, as part 0 is here.
+	std::array<double, kSlots> samplePos_ {};
 	std::array<float, kSlots> noiseState_ {};
 	Halfband4x decL_ {};
 	Halfband4x decR_ {};

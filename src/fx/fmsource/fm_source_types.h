@@ -26,11 +26,13 @@
 
 #include "device/device.h"
 #include "device/registry.h"
+#include "dsp/fm_sample_view.h"
 
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 // FM SOURCE — one slot's oscillator as a rack device: a Basic Shapes oscillator, a Noise or a Sub sine (the three kinds of an FM slot), added to what passes.
 //
@@ -91,11 +93,17 @@ enum class Param : int {
 	Position,
 	RemoveFund,
 	FrameNorm,
+	/// SAMPLE ONLY (appended): the key the file plays at its own speed on, the part of it that plays (0..1 of the file) and whether it loops over that part. The file itself is the device's body (a pointer).
+	SampleRoot,
+	SampleStart,
+	SampleEnd,
+	SampleLoop,
 	kCount,
 };
 
-enum class Kind : int { Basic, Noise, Sub, Wavetable, kCount };
-inline constexpr const char* kKindNames[] = { "Basic Shapes", "Noise", "Sub", "Wavetable" };
+enum class Kind : int { Basic, Noise, Sub, Wavetable, Sample, kCount };
+inline constexpr const char* kKindNames[] = { "Basic Shapes", "Noise", "Sub", "Wavetable", "Sample" };
+static_assert(std::size(kKindNames) == static_cast<size_t>(Kind::kCount));
 /// THE TABLE CHOICE: the sixteen built-ins, then the table the user imported (stored by label, so the built-ins keep their places and a patch names its table).
 inline constexpr int kImportedTable = ::feathers::wavetable::kBuiltinCount;
 inline constexpr const char* kTableNames[kImportedTable + 1] = {
@@ -122,10 +130,15 @@ inline constexpr uint32_t kBasicOnly = kBit(static_cast<int>(Kind::Basic));
 inline constexpr uint32_t kNoiseOnly = kBit(static_cast<int>(Kind::Noise));
 inline constexpr uint32_t kSubOnly = kBit(static_cast<int>(Kind::Sub));
 inline constexpr uint32_t kWavetableOnly = kBit(static_cast<int>(Kind::Wavetable));
+inline constexpr uint32_t kSampleOnly = kBit(static_cast<int>(Kind::Sample));
+/// EVERY KIND BUT SAMPLE: a Sample oscillator plays one part (the stack's controls are hidden for it).
+inline constexpr uint32_t kNotSample = kBit(static_cast<int>(Kind::Basic)) | kBit(static_cast<int>(Kind::Noise)) | kBit(static_cast<int>(Kind::Sub)) | kWavetableOnly;
 /// The pitch boxes read in the two kinds that have a pitch of their own.
 /// The warp types that read the Variation, as the gate mask of its choice (`kVariationTypes`).
 inline constexpr uint32_t kWarpVariationTypes = kVariationTypes;
 inline constexpr uint32_t kBasicOrWavetable = kBasicOnly | kWavetableOnly;
+/// THE KINDS WITH A PITCH OF THEIR OWN (octaves, semitones, Coarse, Fine): a Sample's pitch is a Basic slot's, moved the same way.
+inline constexpr uint32_t kPitchKinds = kBasicOrWavetable | kSampleOnly;
 
 struct Settings {
 	bool enabled = true;
@@ -157,6 +170,11 @@ struct Settings {
 	float position = 0.0f;
 	bool removeFund = false;
 	bool frameNorm = true;
+	/// THE SAMPLE KIND: the root key (MIDI note), the part that plays (0..1 of the file, an end at or before the start is the file's end) and Loop.
+	int sampleRoot = 60;
+	float sampleStart = 0.0f;
+	float sampleEnd = 1.0f;
+	bool sampleLoop = false;
 	std::array<Warp, kWarpSlots> warp {};
 
 	friend bool operator==(const Settings&, const Settings&) = default;
@@ -190,9 +208,9 @@ inline constexpr device::Traits kTraits {
 inline constexpr device::ParamDesc kParamDescs[] = {
     {.key = "fmsrc_enabled", .name = "Oscillator Enabled", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = true,
      .unit = device::Unit::Choice, .names = kOffOnNames, .modulatable = true, .tooltip = "Whether the oscillator sounds"},
-    {.key = "fmsrc_kind", .name = "Oscillator Kind", .min = 0.0, .max = 3.0, .def = 0.0, .stepped = true,
+    {.key = "fmsrc_kind", .name = "Oscillator Kind", .min = 0.0, .max = static_cast<double>(Kind::kCount) - 1.0, .def = 0.0, .stepped = true,
      .unit = device::Unit::Choice, .names = kKindNames,
-     .tooltip = "What this slot is: a Basic Shapes oscillator, Noise, a Sub sine or a Wavetable. The controls that do not belong to the kind are hidden; their values are kept."},
+     .tooltip = "What this slot is: a Basic Shapes oscillator, Noise, a Sub sine, a Wavetable or a Sample. The controls that do not belong to the kind are hidden; their values are kept."},
     {.key = "fmsrc_sine", .name = "Oscillator Sine", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = false,
      .unit = device::Unit::Percent, .names = {}, .modulatable = true,
      .tooltip = "How much sine is in the mix. The four shape knobs are proportions: each is its share of their total. In an FM lane with Poly on, a stereo modulation gives each ear its own mix, and the oscillator then counts as two in the note limit (the Stack box sets how many notes fit); a lane that is not per note reads the left one.",
@@ -216,11 +234,11 @@ inline constexpr device::ParamDesc kParamDescs[] = {
     {.key = "fmsrc_coarse", .name = "Oscillator Coarse", .min = -kCoarseMaxSemitones, .max = kCoarseMaxSemitones, .def = 0.0, .stepped = false,
      .unit = device::Unit::Number, .names = {}, .modulatable = true,
      .tooltip = "The oscillator's pitch against the note, in semitones. Whole ratios (12, 19 or 24 semitones are 2:1, 3:1 and 4:1) keep FM harmonic.",
-     .gateControl = kKindControl, .gateMask = kBasicOrWavetable, .centred = true},
+     .gateControl = kKindControl, .gateMask = kPitchKinds, .centred = true},
     {.key = "fmsrc_fine", .name = "Oscillator Fine", .min = -kFineMaxCents, .max = kFineMaxCents, .def = 0.0, .stepped = false,
      .unit = device::Unit::Number, .names = {}, .modulatable = true,
      .tooltip = "A fine offset of the oscillator's pitch in cents, for detune and slow beating.",
-     .gateControl = kKindControl, .gateMask = kBasicOrWavetable, .centred = true},
+     .gateControl = kKindControl, .gateMask = kPitchKinds, .centred = true},
     {.key = "fmsrc_level", .name = "Oscillator Level", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = false,
      .unit = device::Unit::Percent, .names = {}, .modulatable = true,
      .tooltip = "How loud the oscillator is in what it adds (linear gain). At 0 nothing is added. In an FM lane with Poly on, a stereo modulation gives each ear its own level; a lane that is not per note reads the left one.",
@@ -243,11 +261,11 @@ inline constexpr device::ParamDesc kParamDescs[] = {
     {.key = "fmsrc_pitch_oct", .name = "Oscillator Octave Shift", .min = -kPitchOctMax, .max = kPitchOctMax, .def = 0.0, .stepped = true,
      .unit = device::Unit::Number, .names = {}, .modulatable = true,
      .tooltip = "The oscillator's pitch against the note in whole octaves. It adds to the semitones, Coarse and Fine: 12 semitones per octave.",
-     .gateControl = kKindControl, .gateMask = kBasicOrWavetable, .centred = true},
+     .gateControl = kKindControl, .gateMask = kPitchKinds, .centred = true},
     {.key = "fmsrc_pitch_semi", .name = "Oscillator Semitones", .min = -kPitchSemiMax, .max = kPitchSemiMax, .def = 0.0, .stepped = true,
      .unit = device::Unit::Number, .names = {}, .modulatable = true,
      .tooltip = "The oscillator's pitch against the note in whole semitones. It adds to the octaves, Coarse and Fine; whole ratios (12, 19 or 24 semitones are 2:1, 3:1 and 4:1) keep FM harmonic.",
-     .gateControl = kKindControl, .gateMask = kBasicOrWavetable, .centred = true},
+     .gateControl = kKindControl, .gateMask = kPitchKinds, .centred = true},
     {.key = "fmsrc_warp1_type", .name = "Oscillator Warp 1 Type", .min = 0.0, .max = kWarpTypeCount - 1, .def = 0.0, .stepped = true,
      .unit = device::Unit::Choice, .names = kWarpTypeNames,
      .tooltip = "What warp 1 does to this oscillator: Off, PM (the heard lane moves its phase), AM or RM (the heard lane scales or multiplies it)."},
@@ -284,13 +302,16 @@ inline constexpr device::ParamDesc kParamDescs[] = {
      .tooltip = "The oscillator's frequency is divided by this, after the numerator multiplies it: 1 over 2 is an octave below, 2 over 3 a fifth below."},
     {.key = "fmsrc_stack_count", .name = "Oscillator Stack", .min = 1.0, .max = static_cast<double>(kStackMax), .def = 1.0, .stepped = true,
      .unit = device::Unit::Number, .names = {}, .modulatable = false,
-     .tooltip = "How many detuned copies of the oscillator each note plays. The note limit follows the parts a note plays across all the lanes: 96 divided by their total (four lanes of one part allow 24 notes), so more parts, fewer notes. The Voice Count on the Engine rail shows the ceiling."},
+     .tooltip = "How many detuned copies of the oscillator each note plays. The note limit follows the parts a note plays across all the lanes: 96 divided by their total (four lanes of one part allow 24 notes), so more parts, fewer notes. The Voice Count on the Engine rail shows the ceiling.",
+     .gateControl = kKindControl, .gateMask = kNotSample},
     {.key = "fmsrc_stack_detune", .name = "Oscillator Stack Detune", .min = 0.0, .max = kStackDetuneMaxCents, .def = 10.0, .stepped = false,
      .unit = device::Unit::Number, .names = {}, .modulatable = true,
-     .tooltip = "How far apart in pitch the stacked copies are, from the lowest to the highest, in cents."},
+     .tooltip = "How far apart in pitch the stacked copies are, from the lowest to the highest, in cents.",
+     .gateControl = kKindControl, .gateMask = kNotSample},
     {.key = "fmsrc_stack_spread", .name = "Oscillator Stack Spread", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
      .unit = device::Unit::Percent, .names = {}, .modulatable = true,
-     .tooltip = "How wide the stacked copies are spread across the stereo field."},
+     .tooltip = "How wide the stacked copies are spread across the stereo field.",
+     .gateControl = kKindControl, .gateMask = kNotSample},
     {.key = "fmsrc_table", .name = "Oscillator Table", .min = 0.0, .max = kImportedTable, .def = 0.0, .stepped = true,
      .unit = device::Unit::Choice, .names = kTableNames,
      .tooltip = "Which table the wavetable reads: sixteen built in, each of 64 frames, or the table imported from a WAV file (silent until one is imported). Changing it under a held note jumps to the new table.",
@@ -307,6 +328,22 @@ inline constexpr device::ParamDesc kParamDescs[] = {
      .unit = device::Unit::Choice, .names = kOffOnNames, .modulatable = true,
      .tooltip = "Brings each frame of the table to the table's typical loudness, so sweeping Position does not swing the level (a frame is never boosted past full scale, and a nearly silent frame stays quiet). Off plays the table as it was made.",
      .gateControl = kKindControl, .gateMask = kWavetableOnly},
+    {.key = "fmsrc_smp_root", .name = "Oscillator Sample Root", .min = 0.0, .max = 127.0, .def = 60.0, .stepped = true,
+     .unit = device::Unit::Number, .names = {}, .modulatable = false,
+     .tooltip = "The key the sample plays at its own speed: one cycle of the oscillator is one period at this key's pitch, so a note an octave up plays it twice as fast, and a phase modulation of one cycle moves the read by one period.",
+     .gateControl = kKindControl, .gateMask = kSampleOnly},
+    {.key = "fmsrc_smp_start", .name = "Oscillator Sample Start", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false,
+     .unit = device::Unit::Percent, .names = {}, .modulatable = false,
+     .tooltip = "Where in the file each note starts, as a share of its length.",
+     .gateControl = kKindControl, .gateMask = kSampleOnly},
+    {.key = "fmsrc_smp_end", .name = "Oscillator Sample End", .min = 0.0, .max = 1.0, .def = 1.0, .stepped = false,
+     .unit = device::Unit::Percent, .names = {}, .modulatable = false,
+     .tooltip = "Where in the file the sample stops, or turns back to the start when Loop is on. An end at or before the start plays to the end of the file.",
+     .gateControl = kKindControl, .gateMask = kSampleOnly},
+    {.key = "fmsrc_smp_loop", .name = "Oscillator Sample Loop", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true,
+     .unit = device::Unit::Choice, .names = kOffOnNames, .modulatable = false,
+     .tooltip = "On: the part between Start and End plays over and over while the note lasts. Off: it plays once and is then silent, its phase going on, so as a modulator it stays in step.",
+     .gateControl = kKindControl, .gateMask = kSampleOnly},
 };
 static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 
@@ -316,12 +353,31 @@ extern const device::AudioOps kAudioOps;
 [[nodiscard]] const Settings& settingsOf(const void* storage) noexcept;
 void setSlaved(void* storage, bool slaved) noexcept;
 
+/// **THE SAMPLE KIND'S FILE** (MESSAGE THREAD, on the device's own storage): load one (a refusal leaves what was there, and says why in plain words), clear it, its name, whether it plays, and why it is
+/// silent ("" when it plays). The patch stores a pointer to the file (the Sampler's format), never its audio. An Oscillator carries it whatever its kind, as it carries an imported table.
+struct SampleLoad {
+	bool ok = false;
+	std::string reason;
+};
+SampleLoad loadSample(void* storage, const std::string& path);
+void clearSample(void* storage);
+[[nodiscard]] std::string sampleName(const void* storage);
+[[nodiscard]] bool hasSample(const void* storage);
+[[nodiscard]] std::string sampleUnavailableReason(const void* storage);
+/// THE AUDIO THREAD'S: take a posted sample into use (at the drain, before any voice renders: the FM Rack's holder calls it beside the table's), and the sample in use as the voice reads it, with its build
+/// serial (0 with none). Outside an FM lane a sample is silent, as an imported table is.
+void adoptSample(void* storage) noexcept;
+[[nodiscard]] fmx::SampleView adoptedSample(const void* storage, uint64_t* serial) noexcept;
+
+/// THE OSCILLATOR'S BODY: the imported table's bytes exactly as before when it holds no sample (so a patch without one is unchanged), and with a sample both, behind a small header.
+extern const device::BodyOps kBodyOps;
+
 inline constexpr device::Descriptor kDescriptor {
 	.traits = kTraits,
 	.params = kParamDescs,
 	.outputs = {},
 	.audio = &kAudioOps,
-	.body = &::feathers::fx::wavetable::kBodyOps,
+	.body = &kBodyOps,
 	.category = device::Category::Oscillators,
 };
 

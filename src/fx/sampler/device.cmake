@@ -23,7 +23,8 @@ feathers_register_device(
 		src/fx/sampler/sampler.cpp
 		src/fx/sampler/sample_file.cpp
 		src/fx/sampler/sample_data.cpp
-		src/fx/sampler/sample_reader.cpp)
+		src/fx/sampler/sample_reader.cpp
+		src/fx/sampler/sample_holder.cpp)
 
 # **SAMPLER** — one audio file played per voice at the note's pitch, added to what passes. The sample is held once by the
 # bus instance and read by every voice (`AudioOps::beginSharedBlock` / `pullHandBlocks`); the patch stores a pointer to the

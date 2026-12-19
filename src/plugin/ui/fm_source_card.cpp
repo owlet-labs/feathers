@@ -35,6 +35,7 @@ namespace {
 namespace wt = fx::wavetable;
 constexpr std::array<fsrc::Param, 4> kPitch { fsrc::Param::PitchOct, fsrc::Param::PitchSemi, fsrc::Param::Coarse, fsrc::Param::Fine };
 constexpr std::array<const char*, 4> kPitchLabels { "Oct", "Semi", "Coarse", "Fine" };
+constexpr int kSampleKind = static_cast<int>(fsrc::Kind::Sample);
 
 } // namespace
 
@@ -151,6 +152,22 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 	normalize_ = std::make_unique<SwitchChip>(controlAt(normAt_), "Normalize");
 	addChild(normalize_.get());
 	position_ = makeKnob(positionAt_, "Position");
+	// THE SAMPLE KIND (kind 4): the Load chip beside Kind, the file's name under it, Start and End beside Level, the root key and Loop on the chip row. Hidden in the other kinds.
+	smpRootAt_ = indexOfKey(prefix + "smp_root");
+	smpStartAt_ = indexOfKey(prefix + "smp_start");
+	smpEndAt_ = indexOfKey(prefix + "smp_end");
+	smpLoopAt_ = indexOfKey(prefix + "smp_loop");
+	if (smpRootAt_ != npos && smpStartAt_ != npos && smpEndAt_ != npos && smpLoopAt_ != npos) {
+		load_ = std::make_unique<FmSampleChip>([this] { chooseSample(); });
+		addChild(load_.get());
+		sampleStart_ = makeKnob(smpStartAt_, "Start");
+		sampleEnd_ = makeKnob(smpEndAt_, "End");
+		sampleRoot_ = std::make_unique<ValueBox>(controlAt(smpRootAt_), "Root");
+		sampleRoot_->setCompact(true);
+		addChild(sampleRoot_.get());
+		sampleLoop_ = std::make_unique<SwitchChip>(controlAt(smpLoopAt_), "Loop");
+		addChild(sampleLoop_.get());
+	}
 	if (polyAt_ != npos) {
 		poly_ = std::make_unique<SwitchChip>(controlAt(polyAt_), "Poly");
 		addChild(poly_.get());
@@ -226,13 +243,13 @@ device::Modulatable* FmSourceCard::enableModulatable() { return &controlAt(enabl
 bool FmSourceCard::headEnabled() const { return controlAt(enabledAt_).value() >= 0.5; }
 
 int FmSourceCard::kindNow() const {
-	return std::clamp(static_cast<int>(std::lround(host_.fieldAt(device_, static_cast<size_t>(fsrc::Param::Kind)))), 0, 3);
+	return std::clamp(static_cast<int>(std::lround(host_.fieldAt(device_, static_cast<size_t>(fsrc::Param::Kind)))), 0, static_cast<int>(fsrc::Kind::kCount) - 1);
 }
 
 void FmSourceCard::setModulation(ModState* mod, EditHistory* history) {
 	mod_ = mod;
 	history_ = history;
-	for (std::unique_ptr<Knob>* knob : { &level_, &phase_, &color_, &position_, &warpAmount_[0], &warpAmount_[1] }) {
+	for (std::unique_ptr<Knob>* knob : { &level_, &phase_, &color_, &position_, &warpAmount_[0], &warpAmount_[1], &sampleStart_, &sampleEnd_ }) {
 		if (*knob != nullptr) {
 			(*knob)->setModulation(mod, history);
 		}
@@ -301,11 +318,14 @@ void FmSourceCard::layOutWarps(bool open, float rackY) {
 		const auto at = warpAt_ + 4 * w;
 		const int type = std::clamp(static_cast<int>(std::lround(host_.fieldAt(device_, at))), 0, fsrc::kWarpTypeCount - 1);
 		const int input = static_cast<int>(std::lround(host_.fieldAt(device_, at + 2)));
-		warpBox_[w]->setPlace(lane_, kind != 1);
+		warpBox_[w]->setPlace(lane_, kind != 1, kind != kSampleKind); // a Sample's read is no cycle to bend: its box offers the routes alone
 		// THE VARIATION IS SHOWN WHERE THE SLOT'S WARP READS ONE, and says what it does for that warp (a hidden control, not a greyed one: which types read it is the engine's).
 		const char* help = fsrc::warpVariationHelp(type);
 		varSays_[w] = help != nullptr ? std::string(help) + " " + desc_->params[at + 3].tooltip : std::string();
-		warpCell_[w]->setVariationShown(help != nullptr && type != 0);
+		// ON A SAMPLE A PHASE WARP IS INERT AND DRAWN OFF: its Variation is not drawn, nor, while the box reads Off, the Amount (hidden, not greyed).
+		const bool drawnOff = type == 0 || (kind == kSampleKind && fsrc::kWarpTypes[type].route == fsrc::WarpRoute::Phase);
+		warpCell_[w]->setVariationShown(help != nullptr && !drawnOff);
+		warpAmount_[w]->setVisible(!(kind == kSampleKind && drawnOff));
 		warpCell_[w]->setBounds(rackX, y, rackW, kWarpCellHeight);
 		warpCell_[w]->setVisible(open);
 		y += kWarpCellHeight + kBoxGap;
@@ -316,7 +336,7 @@ void FmSourceCard::layOutWarps(bool open, float rackY) {
 		if (bends) {
 			send = nullptr; // a phase warp hears no lane
 		}
-		amountLive_[w] = bends ? kind != 1
+		amountLive_[w] = bends ? kind != 1 && kind != kSampleKind // a phase warp bends a cycle: Noise has none, and a Sample's read is not one
 		                       : send != nullptr && send->state == FmLaneSend::State::Sends && !(kind == 1 && fsrc::kWarpTypes[type].route == fsrc::WarpRoute::Pm);
 		// WHAT ITS TOOLTIP ADDS. First, because a short tooltip stops at the first full stop.
 		amountSays_[w].clear();
@@ -350,6 +370,11 @@ float FmSourceCard::openHeightFor(int kind) const {
 	else if (kind == 2) {
 		h += kRowGap + kSwitchHeight; // the octave switch
 	}
+	else if (kind == kSampleKind) {
+		h += kBoxHeight + kRowGap;                                  // the file's name, under Kind (before the knobs: added here, the knob row is counted above)
+		h += kRowGap + kBoxHeight;                                  // [Root | Loop | Poly]
+		h += kRowGap + 2.0f * kBoxHeight + kBoxGap;                 // [Oct | Semi | n : d], [Coarse | Fine]
+	}
 	{
 		h += kRowGap + static_cast<float>(fsrc::kWarpSlots) * kWarpCellHeight + static_cast<float>(fsrc::kWarpSlots - 1) * kBoxGap; // the warps, under the controls
 	}
@@ -361,6 +386,7 @@ void FmSourceCard::layOut() {
 	const int kind = kindNow();
 	laidOutKind_ = kind;
 	const bool table = kind == 3;
+	const bool sample = kind == kSampleKind && load_ != nullptr;
 	const bool surface = kind == 0 || table; // the kinds with a picture and a pitch
 	const float left = bodyLeft() + kPad;
 	const float width = std::max(0.0f, bodyWidth() - 2.0f * kPad);
@@ -375,9 +401,17 @@ void FmSourceCard::layOut() {
 		kind_->setBounds(left, y, kindWidth, kKindHeight);
 		table_->setBounds(left + kindWidth + kBoxGap, y, std::max(0.0f, room - kindWidth), kKindHeight);
 	}
+	else if (sample) {
+		kind_->setBounds(left, y, std::max(0.0f, width - FmSampleChip::kWidth - kBoxGap), kKindHeight);
+		table_->setBounds(left, y, 0.0f, kKindHeight);
+	}
 	else {
 		kind_->setBounds(left, y, width, kKindHeight);
 		table_->setBounds(left, y, 0.0f, kKindHeight);
+	}
+	if (load_ != nullptr) {
+		load_->setBounds(left + width - FmSampleChip::kWidth, y, FmSampleChip::kWidth, kKindHeight);
+		load_->setVisible(open && sample);
 	}
 	kind_->setVisible(open);
 	table_->setVisible(open && table);
@@ -391,6 +425,11 @@ void FmSourceCard::layOut() {
 	if (surface) {
 		y += pictureHeight() + kRowGap;
 	}
+	// THE SAMPLE'S NAME LINE: drawn in `drawContent` (the file, or why it is silent).
+	sampleLineBox_ = sample ? visage::Bounds(left, y, width, kBoxHeight) : visage::Bounds {};
+	if (sample) {
+		y += kBoxHeight + kRowGap;
+	}
 	// THE KNOB ROW: three columns. Level and the kind's second knob, then the chips stacked (Remove fundamental and Normalize for the table, and Poly for every kind).
 	const float third = width / 3.0f;
 	const auto place = [&](Knob& knob, int column, bool show) {
@@ -401,12 +440,16 @@ void FmSourceCard::layOut() {
 	place(*phase_, 1, kind == 0);
 	place(*position_, 1, table);
 	place(*color_, 0, kind == 1);
+	if (sampleStart_ != nullptr) {
+		place(*sampleStart_, 1, sample);
+		place(*sampleEnd_, 2, sample);
+	}
 	{
 		std::vector<visage::Frame*> chips;
 		if (table) {
 			chips = { remove_.get(), normalize_.get() };
 		}
-		if (poly_ != nullptr) {
+		if (poly_ != nullptr && !sample) { // a Sample's Poly sits on its own row, beside Root and Loop
 			chips.push_back(poly_.get());
 		}
 		for (visage::Frame* f : { static_cast<visage::Frame*>(remove_.get()), static_cast<visage::Frame*>(normalize_.get()), static_cast<visage::Frame*>(poly_.get()) }) {
@@ -423,12 +466,27 @@ void FmSourceCard::layOut() {
 		}
 	}
 	y += kCellHeight + kRowGap;
-	// THE PITCH, THE RATIO AND THE STACK: three rows of compact cells.
+	// THE SAMPLE'S ROW: [Root | Loop | Poly].
+	if (sampleRoot_ != nullptr) {
+		sampleRoot_->setVisible(open && sample);
+		sampleLoop_->setVisible(open && sample);
+		if (sample) {
+			const float each = std::floor((width - 2.0f * kBoxGap) / 3.0f);
+			sampleRoot_->setBounds(left, y, each, kBoxHeight);
+			sampleLoop_->setBounds(left + each + kBoxGap, y, each, kBoxHeight);
+			if (poly_ != nullptr) {
+				poly_->setBounds(left + 2.0f * (each + kBoxGap), y, width - 2.0f * (each + kBoxGap), kBoxHeight);
+				poly_->setVisible(open);
+			}
+			y += kBoxHeight + kRowGap;
+		}
+	}
+	// THE PITCH, THE RATIO AND THE STACK: three rows of compact cells (a Sample has the pitch and the ratio, and no stack: it plays one part).
 	for (std::unique_ptr<FmJoinedCell>& cell : pitchCell_) {
-		cell->setVisible(open && surface);
+		cell->setVisible(open && (surface || sample));
 	}
 	if (ratioCell_ != nullptr) {
-		ratioCell_->setVisible(open && surface);
+		ratioCell_->setVisible(open && (surface || sample));
 	}
 	if (stackCell_ != nullptr) {
 		stackCell_->setVisible(open && surface);
@@ -451,6 +509,16 @@ void FmSourceCard::layOut() {
 	else if (kind == 2) {
 		octave_->setBounds(left, y, width, kSwitchHeight);
 		y += kSwitchHeight;
+	}
+	else if (sample) {
+		const float each = std::floor((width - 2.0f * kBoxGap) / 3.0f);
+		pitchCell_[0]->setBounds(left, y, 2.0f * each + kBoxGap, kBoxHeight);
+		if (ratioCell_ != nullptr) {
+			ratioCell_->setBounds(left + 2.0f * (each + kBoxGap), y, width - 2.0f * (each + kBoxGap), kBoxHeight);
+		}
+		y += kBoxHeight + kBoxGap;
+		pitchCell_[1]->setBounds(left, y, width, kBoxHeight);
+		y += kBoxHeight;
 	}
 	layOutWarps(open, y + kRowGap);
 }
@@ -499,6 +567,11 @@ bool FmSourceCard::updateContent() {
 		const int shown = perNote ? parts : 1;
 		picture_->setStack(shown, cents);
 		tablePicture_->setStack(shown, cents);
+	}
+	if (kindNow() == kSampleKind && load_ != nullptr) {
+		const std::string before = sampleLine_;
+		tellSample();
+		changed = changed || sampleLine_ != before;
 	}
 	if (kindNow() == 3) {
 		tellTable();
@@ -588,11 +661,103 @@ void FmSourceCard::chooseTable() {
 
 void FmSourceCard::drawHeadExtras(visage::Canvas& canvas) { drawSlotMenu(canvas, kMuted); }
 
-void FmSourceCard::drawContent(visage::Canvas&) {}
+void FmSourceCard::drawContent(visage::Canvas& canvas) {
+	if (sampleLineBox_.width() <= 0.0f || folded() || kindNow() != kSampleKind) {
+		return;
+	}
+	// THE SAMPLE'S LINE: the file's name in ink, or why there is no sound, muted.
+	const bool plays = load_ != nullptr && fsrc::hasSample(tableStorage()) && fsrc::sampleUnavailableReason(tableStorage()).empty();
+	canvas.setColor(kSurface);
+	canvas.roundedRectangle(sampleLineBox_.x(), sampleLineBox_.y(), sampleLineBox_.width(), sampleLineBox_.height(), 4.0f);
+	canvas.setColor(plays ? kInk : kMuted);
+	canvas.text(sampleLine_, font(kKnobReadoutSize), visage::Font::kCenter, sampleLineBox_.x() + 4.0f, sampleLineBox_.y(), sampleLineBox_.width() - 8.0f, sampleLineBox_.height());
+}
+
+FmSampleChip::FmSampleChip(std::function<void()> press) : press_(std::move(press)) {
+	onMouseDown() = [this](const visage::MouseEvent&) {
+		if (available_ && press_) {
+			press_();
+		}
+	};
+	installTooltipHover(*this, *this);
+}
+
+const char* FmSampleChip::tooltipAt(visage::Point) const {
+	if (!available_) {
+		return "Load is not available: this desktop offers no file dialog.";
+	}
+	tip_ = "Load a sample: a WAV, AIFF or FLAC file the oscillator plays a period of per cycle at its root key. The patch keeps a pointer to the file, not its audio.";
+	if (!says_.empty()) {
+		tip_ += " " + says_;
+	}
+	return tip_.c_str();
+}
+
+void FmSampleChip::draw(visage::Canvas& canvas) {
+	canvas.setColor(kSurface);
+	canvas.roundedRectangle(0.0f, 0.0f, width(), height(), 4.0f);
+	canvas.setColor(available_ ? kInk : withAlpha(kMuted, 0.5f));
+	canvas.text("Load", font(kKnobReadoutSize), visage::Font::kCenter, 0.0f, 0.0f, width(), height());
+}
+
+void FmSourceCard::tellSample() {
+	const void* storage = tableStorage();
+	std::string line;
+	if (storage == nullptr) {
+		line = "No sample loaded";
+	}
+	else if (const std::string why = fsrc::sampleUnavailableReason(storage); !why.empty()) {
+		line = fsrc::sampleName(storage).empty() ? why : fsrc::sampleName(storage) + ": " + why;
+	}
+	else {
+		line = fsrc::sampleName(storage);
+	}
+	sampleLine_ = line;
+	load_->setSays(line);
+	load_->setAvailable(storage != nullptr && FileDialog::available());
+}
+
+bool FmSourceCard::loadSampleFile(const std::string& path) {
+	void* storage = tableStorage();
+	if (storage == nullptr) {
+		return false;
+	}
+	const fsrc::SampleLoad result = fsrc::loadSample(storage, path);
+	if (!result.ok) {
+		if (notifier_ != nullptr) {
+			notifier_->say("Not loaded: " + result.reason);
+		}
+		return false;
+	}
+	host_.bodyEdited(device_);
+	if (notifier_ != nullptr) {
+		notifier_->say("Loaded " + fsrc::sampleName(storage));
+	}
+	(void)updateContent();
+	redraw();
+	return true;
+}
+
+void FmSourceCard::chooseSample() {
+	FileDialogOptions o;
+	o.mode = FileDialogOptions::Mode::OpenFile;
+	o.title = "Load sample";
+	o.filters = { { "Audio", { "wav", "aif", "aiff", "flac" } } };
+	o.parent = nativeWindowOf(this);
+	(void)dialog_.open(o, [this](const FileDialogResult& r) {
+		if (r.chosen()) {
+			(void)loadSampleFile(feathers::utf8Of(r.path));
+		}
+		else if (r.status == FileDialogResult::Status::Failed && notifier_ != nullptr) {
+			notifier_->say(r.error);
+		}
+	});
+}
 
 std::vector<fsrc::Param> FmSourceCard::addressedParamsForTest() const {
 	return { fsrc::Param::Enabled, fsrc::Param::Kind, fsrc::Param::Sine, fsrc::Param::Triangle, fsrc::Param::Saw, fsrc::Param::Square, fsrc::Param::PitchOct, fsrc::Param::PitchSemi,
-		     fsrc::Param::Coarse, fsrc::Param::Fine, fsrc::Param::Level, fsrc::Param::Phase, fsrc::Param::Color, fsrc::Param::Octave, fsrc::Param::Warp1Type, fsrc::Param::Warp1Amount, fsrc::Param::Warp1Var, fsrc::Param::Warp1In, fsrc::Param::Warp2Type, fsrc::Param::Warp2Var, fsrc::Param::Warp2Amount, fsrc::Param::Warp2In, fsrc::Param::RatioNum, fsrc::Param::RatioDen, fsrc::Param::StackCount, fsrc::Param::StackDetune, fsrc::Param::StackSpread, fsrc::Param::Table, fsrc::Param::Position, fsrc::Param::RemoveFund, fsrc::Param::FrameNorm, fsrc::Param::Poly };
+		     fsrc::Param::Coarse, fsrc::Param::Fine, fsrc::Param::Level, fsrc::Param::Phase, fsrc::Param::Color, fsrc::Param::Octave, fsrc::Param::Warp1Type, fsrc::Param::Warp1Amount, fsrc::Param::Warp1Var, fsrc::Param::Warp1In, fsrc::Param::Warp2Type, fsrc::Param::Warp2Var, fsrc::Param::Warp2Amount, fsrc::Param::Warp2In, fsrc::Param::RatioNum, fsrc::Param::RatioDen, fsrc::Param::StackCount, fsrc::Param::StackDetune, fsrc::Param::StackSpread, fsrc::Param::Table, fsrc::Param::Position, fsrc::Param::RemoveFund, fsrc::Param::FrameNorm, fsrc::Param::Poly,
+		     fsrc::Param::SampleRoot, fsrc::Param::SampleStart, fsrc::Param::SampleEnd, fsrc::Param::SampleLoop };
 }
 
 visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
@@ -624,12 +789,18 @@ visage::Frame* FmSourceCard::frameOfForTest(size_t index) const {
 	if (normAt_ != npos && index == normAt_) {
 		return normalize_.get();
 	}
+	if (index == smpRootAt_ && sampleRoot_ != nullptr) {
+		return sampleRoot_.get();
+	}
+	if (index == smpLoopAt_ && sampleLoop_ != nullptr) {
+		return sampleLoop_.get();
+	}
 	for (size_t w = 0; w < fsrc::kWarpSlots; ++w) {
 		if (index >= warpAt_ + 4 * w && index <= warpAt_ + 4 * w + 3) {
 			return warpCell_[w].get(); // the type, the Amount, the input and the variation: one cell
 		}
 	}
-	for (const std::unique_ptr<Knob>* k : { &level_, &phase_, &color_, &position_ }) {
+	for (const std::unique_ptr<Knob>* k : { &level_, &phase_, &color_, &position_, &sampleStart_, &sampleEnd_ }) {
 		if (drives(*k)) {
 			return k->get();
 		}
@@ -663,6 +834,10 @@ visage::Frame* FmSourceCard::widgetForTest(fsrc::Param p) const {
 	case fsrc::Param::StackDetune:
 	case fsrc::Param::StackSpread: return stackCell_.get();
 	case fsrc::Param::Poly: return poly_.get();
+	case fsrc::Param::SampleRoot: return sampleRoot_.get();
+	case fsrc::Param::SampleStart: return sampleStart_.get();
+	case fsrc::Param::SampleEnd: return sampleEnd_.get();
+	case fsrc::Param::SampleLoop: return sampleLoop_.get();
 	case fsrc::Param::Warp1Type:
 	case fsrc::Param::Warp1Var:
 	case fsrc::Param::Warp1In:

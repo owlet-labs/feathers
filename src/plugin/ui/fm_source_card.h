@@ -69,6 +69,29 @@ struct FmLaneSend {
 };
 using FmLaneSends = std::array<FmLaneSend, 4>;
 
+/// THE SAMPLE KIND'S LOAD CHIP: a press opens the file dialog; its tooltip says what it loads and, when the oscillator is silent, why.
+class FmSampleChip : public visage::Frame, public TooltipSource {
+public:
+	explicit FmSampleChip(std::function<void()> press);
+	void setAvailable(bool available) {
+		available_ = available;
+		redraw();
+	}
+	[[nodiscard]] bool available() const noexcept { return available_; }
+	/// WHAT THE TOOLTIP ADDS: the file's name, or why there is no sound.
+	void setSays(std::string says) { says_ = std::move(says); }
+	const char* tooltipAt(visage::Point) const override;
+	void offeredControls(std::vector<Offered>&) const override {}
+	void draw(visage::Canvas& canvas) override;
+	static constexpr float kWidth = 50.0f;
+
+private:
+	std::function<void()> press_;
+	bool available_ = true;
+	std::string says_;
+	mutable std::string tip_;
+};
+
 class FmSourceCard final : public FxCard {
 public:
 	FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry, DeviceInstanceId id, Notifier* notifier = nullptr);
@@ -106,7 +129,7 @@ public:
 	static constexpr float kCellHeight = Knob::columnHeight(kKnobDiameter);
 	static constexpr float kSwitchHeight = 22.0f;
 
-	/// THE OPEN HEIGHT FOR A KIND (0 Basic Shapes, 1 Noise, 2 Sub, 3 Wavetable): the kind box, then what that kind shows, and the two warp cells under it (one form in an FM lane and in the rack).
+	/// THE OPEN HEIGHT FOR A KIND (0 Basic Shapes, 1 Noise, 2 Sub, 3 Wavetable, 4 Sample): the kind box, then what that kind shows, and the two warp cells under it (one form in an FM lane and in the rack).
 	[[nodiscard]] float openHeightFor(int kind) const;
 	[[nodiscard]] float pictureHeight() const { return kindNow() == 3 ? kTableHeight : kPictureHeight; }
 	[[nodiscard]] static constexpr float foldedHeight() { return kSlotHeadHeight; }
@@ -143,6 +166,15 @@ public:
 	/// THE RATIO CELL'S TWO FIELDS: the numerator (0) and the denominator (1).
 	[[nodiscard]] ValueBox* ratioBoxForTest(size_t i) const { return ratio_[i].get(); }
 	[[nodiscard]] Knob* positionKnobForTest() const { return position_.get(); }
+	/// **LOAD THE FILE AT `path`** as this oscillator's sample (what the dialog's answer does): the patch is dirty on success; either way the notice says what happened. Whether it took.
+	bool loadSampleFile(const std::string& path);
+	[[nodiscard]] FmSampleChip* loadChipForTest() const { return load_.get(); }
+	[[nodiscard]] Knob* sampleStartForTest() const { return sampleStart_.get(); }
+	[[nodiscard]] Knob* sampleEndForTest() const { return sampleEnd_.get(); }
+	[[nodiscard]] ValueBox* sampleRootForTest() const { return sampleRoot_.get(); }
+	[[nodiscard]] SwitchChip* sampleLoopForTest() const { return sampleLoop_.get(); }
+	/// WHAT THE SAMPLE LINE READS: the file's name, or why there is no sound.
+	[[nodiscard]] const std::string& sampleLineForTest() const noexcept { return sampleLine_; }
 	/// THE FRAME THAT DRIVES THE DEVICE'S CONTROL `index`, on either card, or null.
 	[[nodiscard]] visage::Frame* frameOfForTest(size_t index) const;
 
@@ -176,6 +208,16 @@ private:
 
 	void chooseTable();
 	void tellTable();
+	void chooseSample();
+	void tellSample();
+	/// THE SAMPLE KIND'S CONTROLS: the Load chip, the name line (drawn in `drawContent`), Start and End, the root key and Loop; found by key, npos on a device without them.
+	std::unique_ptr<FmSampleChip> load_;
+	std::unique_ptr<Knob> sampleStart_, sampleEnd_;
+	std::unique_ptr<ValueBox> sampleRoot_;
+	std::unique_ptr<SwitchChip> sampleLoop_;
+	size_t smpRootAt_ = static_cast<size_t>(-1), smpStartAt_ = static_cast<size_t>(-1), smpEndAt_ = static_cast<size_t>(-1), smpLoopAt_ = static_cast<size_t>(-1);
+	std::string sampleLine_;
+	visage::Bounds sampleLineBox_ {};
 	/// THE OSCILLATOR'S DESCRIPTOR, and where its controls stand in its list.
 	const device::Descriptor* desc_ = nullptr;
 	size_t enabledAt_ = 0, levelAt_ = 0, warpAt_ = 0;

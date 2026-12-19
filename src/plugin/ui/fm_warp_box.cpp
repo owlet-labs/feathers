@@ -43,9 +43,10 @@ FmWarpBox::FmWarpBox(device::Modulatable& type, device::Modulatable& input, Noti
 	installTooltipHover(*this, *this);
 }
 
-void FmWarpBox::setPlace(int lane, bool hasPhase) {
+void FmWarpBox::setPlace(int lane, bool hasPhase, bool bends) {
 	lane_ = lane;
 	hasPhase_ = hasPhase;
+	bends_ = bends;
 	redraw();
 }
 
@@ -54,8 +55,8 @@ int FmWarpBox::inputNow() const { return std::clamp(static_cast<int>(std::lround
 
 std::string FmWarpBox::readout() const {
 	const int type = typeNow();
-	if (type == 0) {
-		return "Off";
+	if (type == 0 || (!bends_ && fsrc::kWarpTypes[type].route == fsrc::WarpRoute::Phase)) {
+		return "Off"; // none, or a phase warp where there is no cycle to bend (stored, inert)
 	}
 	const std::string name = fsrc::kWarpTypes[type].name;
 	if (fsrc::kWarpTypes[type].route == fsrc::WarpRoute::Phase) {
@@ -77,9 +78,12 @@ visage::PopupMenu FmWarpBox::menu() {
 	const int type = typeNow();
 	const int input = inputNow();
 	visage::PopupMenu menu;
-	addChoiceRow(menu, 0, fsrc::kWarpTypes[0].name, type == 0);
+	addChoiceRow(menu, 0, fsrc::kWarpTypes[0].name, type == 0 || (!bends_ && fsrc::kWarpTypes[type].route == fsrc::WarpRoute::Phase));
 	for (int t = 1; t < fsrc::kWarpTypeCount; ++t) {
 		const fsrc::WarpRoute route = fsrc::kWarpTypes[t].route;
+		if (!bends_ && route == fsrc::WarpRoute::Phase) {
+			continue; // a VIEW: the row is skipped, the ids (type * kStride + input) and the stored labels are as they were
+		}
 		if (!hasPhase_ && (route == fsrc::WarpRoute::Pm || route == fsrc::WarpRoute::Phase)) {
 			continue; // a Noise oscillator has no phase for it to move
 		}

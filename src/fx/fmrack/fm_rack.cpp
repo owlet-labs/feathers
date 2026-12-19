@@ -315,6 +315,7 @@ public:
 				// THE DRAIN IS WHERE A TABLE THE EDITOR IMPORTED IS TAKEN INTO USE: before any voice of this block renders, never inside one.
 				// An Oscillator carries a table (its Wavetable kind reads it), whatever its kind now is.
 				wavetable::adoptPending(slot.storage.get());
+				fmsource::adoptSample(slot.storage.get()); // and a sample it was posted (its Sample kind reads it): taken here, the one it replaces parked for the message thread
 			}
 			for (const auto& voice : slot.voices) {
 				slave(voice.get());
@@ -384,7 +385,7 @@ public:
 		}
 		const rack::Slot& heldOsc = lane(laneIndex)->engine().slotAtLane(at);
 		// An Oscillator of kind Wavetable reads its table exactly as the Wavetable device does: the built-in, or what its holder adopted at the drain.
-		c.slot[laneIndex] = fmsource::slotControlsOf(s, heldOsc.storage != nullptr ? wavetable::adoptedTable(heldOsc.storage.get()) : nullptr);
+		c.slot[laneIndex] = fmsource::slotControlsOfOscillator(s, heldOsc.storage.get());
 		rightEars(laneIndex, at, voice, c.slot[laneIndex]);
 		if (!s.poly) {
 			c.slot[laneIndex].parts = 1; // Poly off plays no stack

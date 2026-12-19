@@ -21,6 +21,7 @@
 
 #include "fx/sampler/sample_data.h"
 #include "fx/sampler/sample_file.h"
+#include "fx/sampler/sample_holder.h"
 #include "fx/sampler/sample_reader.h"
 #include "fx/sampler/sampler_types.h"
 
@@ -166,116 +167,6 @@ struct OpsSampler {
 OpsSampler& asOps(void* storage) { return *static_cast<OpsSampler*>(storage); }
 const OpsSampler& asOps(const void* storage) { return *static_cast<const OpsSampler*>(storage); }
 
-/// WHAT A FILE IS WITHOUT READING IT: refused by the same rules as a read (extension, a regular file after links, the byte
-/// cap), and named by its resolved path, size and modification time, for the cache.
-struct FileFacts {
-	LoadError error = LoadError::Missing;
-	std::string resolved;
-	uint64_t bytes = 0;
-	long long mtime = 0;
-};
-
-FileFacts factsOf(const std::string& path) {
-	FileFacts f;
-	if (path.empty() || path.size() > kMaxPathBytes) {
-		f.error = LoadError::BadPath;
-		return f;
-	}
-	if (!hasAudioExtension(path)) {
-		f.error = LoadError::BadExtension;
-		return f;
-	}
-	std::error_code ec;
-	const fs::path real = fs::canonical(feathers::pathFromUtf8(path), ec);
-	if (ec) {
-		f.error = LoadError::Missing;
-		return f;
-	}
-	const fs::file_status st = fs::status(real, ec);
-	if (ec || !fs::exists(st)) {
-		f.error = LoadError::Missing;
-		return f;
-	}
-	if (!fs::is_regular_file(st)) {
-		f.error = LoadError::NotRegular;
-		return f;
-	}
-	const uintmax_t size = fs::file_size(real, ec);
-	if (ec) {
-		f.error = LoadError::Unreadable;
-		return f;
-	}
-	if (size > kMaxFileBytes) {
-		f.error = LoadError::TooLarge;
-		return f;
-	}
-	const auto when = fs::last_write_time(real, ec);
-	f.mtime = ec ? 0 : static_cast<long long>(when.time_since_epoch().count());
-	f.resolved = feathers::utf8Of(real);
-	f.bytes = static_cast<uint64_t>(size);
-	f.error = LoadError::Ok;
-	return f;
-}
-
-std::string cacheKey(const FileFacts& f, uint64_t hash) {
-	return f.resolved + '\n' + std::to_string(f.bytes) + '\n' + std::to_string(f.mtime) + '\n' + std::to_string(hash);
-}
-
-struct Taken {
-	LoadError error = LoadError::Unreadable;
-	std::shared_ptr<const SampleBuffers> buffers;
-	FileFacts facts;
-	uint64_t hash = 0;
-};
-
-/// **THE FILE AT `path`, CHECKED, READ, HASHED AND DECODED** — or, when `expect` names it and an unchanged copy is alive, the
-/// copy. `expect` (a patch's pointer): a size or hash that does not match is `DifferentFile`, and nothing else is taken.
-Taken readSample(const std::string& path, const SamplePointer* expect) {
-	Taken t;
-	t.facts = factsOf(path);
-	if (t.facts.error != LoadError::Ok) {
-		t.error = t.facts.error;
-		return t;
-	}
-	if (expect != nullptr) {
-		if (t.facts.bytes != expect->bytes) {
-			t.error = LoadError::DifferentFile;
-			return t;
-		}
-		if (auto hit = cachedBuffers(cacheKey(t.facts, expect->hash)); hit != nullptr) {
-			t.buffers = std::move(hit);
-			t.hash = expect->hash;
-			t.error = LoadError::Ok;
-			return t;
-		}
-	}
-	std::vector<uint8_t> bytes;
-	t.error = readFileBounded(t.facts.resolved, bytes);
-	if (t.error != LoadError::Ok) {
-		return t;
-	}
-	t.hash = fnv1a64(bytes.data(), bytes.size());
-	if (expect != nullptr && (t.hash != expect->hash || bytes.size() != expect->bytes)) {
-		t.error = LoadError::DifferentFile;
-		return t;
-	}
-	t.facts.bytes = bytes.size();
-	const Decoded d = decodeBytes(bytes.data(), bytes.size());
-	bytes.clear();
-	bytes.shrink_to_fit();
-	if (d.error != LoadError::Ok) {
-		t.error = d.error;
-		return t;
-	}
-	t.buffers = buildSampleBuffers(d);
-	if (t.buffers == nullptr) {
-		t.error = LoadError::Empty;
-		return t;
-	}
-	rememberBuffers(cacheKey(t.facts, t.hash), t.buffers);
-	t.error = LoadError::Ok;
-	return t;
-}
 
 /// A PATCH'S POINTER, FOLLOWED: the sample if it is the same file; else silence, the pointer kept as it was, and why.
 void follow(OpsSampler& ops, const SamplePointer& p) {

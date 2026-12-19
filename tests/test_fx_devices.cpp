@@ -1409,7 +1409,9 @@ TEST_CASE("EVERY device with a NOTE road: fields and notes may arrive in either 
 			row.field[static_cast<size_t>(fx::noise::Param::Source)] = static_cast<float>(fx::noise::Source::Noise);
 		}
 		if (device::sameTag(desc->traits.tag, fx::fmsource::kTraits.tag)) {
-			// **AND THE OSCILLATOR'S TABLE BACK ON A BUILT-IN** (Kind at its ceiling is Wavetable, and Table at its ceiling is "Imported": silence until a table is imported).
+			// **AND THE OSCILLATOR BACK ON A BUILT-IN TABLE**: Kind at its ceiling is Sample, which outside an FM lane has no sample to play (as an imported table is silent there), so it goes back to
+			// Wavetable; and Table at its ceiling is "Imported": silence until a table is imported.
+			row.field[static_cast<size_t>(fx::fmsource::Param::Kind)] = static_cast<float>(fx::fmsource::Kind::Wavetable);
 			row.field[static_cast<size_t>(fx::fmsource::Param::Table)] = 0.0f;
 		}
 		CAPTURE(amplitude);
@@ -3149,6 +3151,12 @@ std::vector<std::string> honestyExpected() {
 		for (const char* what : { "Input", "Variation" }) {
 			expected.push_back(std::string("Oscillator :: Oscillator Warp ") + warp + " " + what);
 		}
+	}
+	// **AN OSCILLATOR'S SAMPLE PLAYS ONLY IN AN FM LANE, AND THIS SWEEP RUNS THE DEVICE ALONE**: the FM Rack's holder adopts the sample and hands it to the voice, as it does an imported table (which is
+	// silent here too), so Root, Start, End and Loop have nothing to act on. Asserted by value in test_fm_voice ("sample slot: ..." cases: the root's speed, the read by phase, the one-shot's end and Loop) and
+	// test_fm_source (a Sample row reaches the voice with its span and root, from the Oscillator's own storage).
+	for (const char* what : { "Root", "Start", "End", "Loop" }) {
+		expected.push_back(std::string("Oscillator :: Oscillator Sample ") + what);
 	}
 	// **THE SAMPLER'S MODE IS HEARD ONLY AT A NOTE'S RELEASE, WHICH THIS SWEEP NEVER MAKES**: Gated and One-shot read the same while the note is
 	// held (a One-shot loops while the key is down, as a Gated note does), and the fixture holds its one note for the whole probe. A fixture limit, not

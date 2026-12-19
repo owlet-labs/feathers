@@ -37,6 +37,17 @@ inline uint64_t fixedStep(double cyclesPerSample) { return static_cast<uint64_t>
 /// A fixed-point phase as cycles, 0 up to 1.
 inline double phaseOf(uint64_t p) { return static_cast<double>(p) * (1.0 / kTwoTo64); }
 
+/// A SAMPLE SLOT'S FILE FRAMES PER CYCLE OF ITS PHASE: one period at its root key, so a cycle at the root's frequency plays the file at its own speed. 0 with no usable sample.
+inline double framesPerCycle(const SlotControls& sc) {
+	if (sc.kind != Kind::Sample || !sc.sample.usable()) {
+		return 0.0;
+	}
+	const double rootHz = 440.0 * std::exp2((static_cast<double>(sc.sampleRootKey) - 69.0) / 12.0);
+	return sc.sample.rate / rootHz;
+}
+/// THE FRAMES A PHASE STEP MOVES A SAMPLE SLOT'S READ: the step's cycles times the frames a cycle is.
+inline double framesOf(uint64_t step, double perCycle) { return static_cast<double>(step) * (1.0 / kTwoTo64) * perCycle; }
+
 
 /// WHERE PART `part` OF `count` STANDS IN THE FAN, -1/2 .. +1/2 of the detune, evenly spaced, lowest first (the synth's own stack's fan, `fanPosition` in plugin/synth.cpp): the middle part of an odd stack is on the note.
 inline double partFan(int part, int count) { return count <= 1 ? 0.0 : static_cast<double>(part) / static_cast<double>(count - 1) - 0.5; }
@@ -109,7 +120,7 @@ Voice::Live Voice::liveOf(const Controls& c) const {
 		s.kind = sc.kind;
 		s.level = sc.kind == Kind::Off ? 0.0f : sc.level;
 		s.w = normaliseShapes(sc.shapes);
-		if (sc.kind == Kind::Basic || sc.kind == Kind::Table) {
+		if (sc.kind == Kind::Basic || sc.kind == Kind::Table || sc.kind == Kind::Sample) { // a Sample slot's pitch is a Basic slot's, so a ratio, Coarse and Fine move it alike
 			const double coarse = c.snap ? snapSemitones(static_cast<double>(sc.coarseSemitones)) : static_cast<double>(sc.coarseSemitones);
 			s.ratio = static_cast<float>(std::exp2((coarse + static_cast<double>(sc.fineCents) / 100.0) / 12.0));
 		}
@@ -136,7 +147,9 @@ Voice::Live Voice::liveOf(const Controls& c) const {
 				warpDiffers = warpDiffers || er.amount[w] != sc.warp[w].amount;
 			}
 			// ONLY WHAT THE KIND READS COUNTS: a Basic slot its shape mix, a Table its position, either and a Sub their warp amounts; a Noise slot none.
-			const bool differs = (sc.kind == Kind::Basic && !(er.w == s.w)) || (sc.kind == Kind::Table && er.position != s.position) || (sc.kind != Kind::Noise && sc.kind != Kind::Off && warpDiffers);
+			// A STEREO SAMPLE is ear-apart by its nature: the right ear reads the file's second channel.
+			const bool stereoSample = sc.kind == Kind::Sample && sc.sample.usable() && sc.sample.channels == 2;
+			const bool differs = (sc.kind == Kind::Basic && !(er.w == s.w)) || (sc.kind == Kind::Table && er.position != s.position) || (sc.kind != Kind::Noise && sc.kind != Kind::Off && sc.kind != Kind::Sample && warpDiffers) || stereoSample;
 			l.rrMask = static_cast<uint8_t>(l.rrMask | (differs ? 1u << i : 0u));
 		}
 		l.levelR[i] = sc.kind == Kind::Off ? 0.0f : sc.levelRight >= 0.0f ? sc.levelRight : sc.level;
@@ -227,6 +240,7 @@ void Voice::reset() {
 	partCount_.fill(1);
 	noiseSeed_.fill(1);
 	noiseCount_.fill(0);
+	samplePos_.fill(0.0);
 	noiseState_.fill(0.0f);
 	decL_.reset();
 	decR_.reset();
@@ -251,9 +265,11 @@ void Voice::noteOn(double hz, uint32_t seed) {
 	noteHz_ = hz;
 	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
 		phase_[i] = fixedStep(static_cast<double>(target_.slot[i].phaseTurns));
-		// THE PARTS, taken from the controls as they stand: Noise and Off play one (uncorrelated copies of noise are one noise); part 0 starts where a lone slot does, the rest a golden-ratio step apart.
+		// A SAMPLE SLOT STARTS AT ITS START at every note (its one part; a later parts mode must restart each part here too).
+		samplePos_[i] = 0.0;
+		// THE PARTS, taken from the controls as they stand: Noise, Off and Sample play one (uncorrelated copies of noise are one noise); part 0 starts where a lone slot does, the rest a golden-ratio step apart.
 		const Kind kind = target_.slot[i].kind;
-		partCount_[i] = kind == Kind::Noise || kind == Kind::Off ? 1 : std::clamp(target_.slot[i].parts, 1, kMaxParts);
+		partCount_[i] = kind == Kind::Noise || kind == Kind::Off || kind == Kind::Sample ? 1 : std::clamp(target_.slot[i].parts, 1, kMaxParts);
 		for (int p = 1; p < kMaxParts; ++p) {
 			partPhase_[i][static_cast<size_t>(p)] = fixedStep(static_cast<double>(target_.slot[i].phaseTurns) + (alignPartsForTest_ ? 0.0 : static_cast<double>(p) * kPartPhaseStep));
 		}
@@ -697,10 +713,18 @@ void Voice::renderSlots(int hi, int lo) {
 			}
 			else if (steady) {
 				phase_[si] += static_cast<uint64_t>(4 * n) * fixedStep(noteHz_ * static_cast<double>(to_.s[si].ratio) * innerHz); // the same sum, exactly
+				if (kind[si] == Kind::Sample) {
+					samplePos_[si] += static_cast<double>(4 * n) * framesOf(fixedStep(noteHz_ * static_cast<double>(to_.s[si].ratio) * innerHz), framesPerCycle(target_.slot[si]));
+				}
 			}
 			else {
+				const double perCycle = kind[si] == Kind::Sample ? framesPerCycle(target_.slot[si]) : 0.0;
 				for (int h = 0; h < n; ++h) {
-					phase_[si] += 4 * fixedStep(noteHz_ * static_cast<double>(at(h).s[si].ratio) * innerHz);
+					const uint64_t step = fixedStep(noteHz_ * static_cast<double>(at(h).s[si].ratio) * innerHz);
+					phase_[si] += 4 * step;
+					if (perCycle != 0.0) {
+						samplePos_[si] += 4.0 * framesOf(step, perCycle); // A SAMPLE SLOT'S READ MOVES WITH ITS PHASE, idle or not
+					}
 				}
 			}
 			continue;
@@ -716,6 +740,18 @@ void Voice::renderSlots(int hi, int lo) {
 		}
 		const int ears = dep[si] ? 2 : 1;
 		const uint64_t phStart = phase_[si];
+		// A SAMPLE SLOT'S READ, every ear from where the call found it (the left ear's end is kept, as its phase's is), and what it plays: the frames, the loop, and a short fade at a one-shot's end.
+		const bool isSampleSlot = kind[si] == Kind::Sample;
+		const SlotControls& sampleSc = target_.slot[si];
+		const double perCycle = isSampleSlot ? framesPerCycle(sampleSc) : 0.0;
+		const double posStart = samplePos_[si];
+		double posEnd = posStart;
+		const double sampleFrames = perCycle != 0.0 ? sampleSc.sample.frames : 0.0;
+		const double sampleFrom = std::clamp(sampleSc.sampleStart, 0.0, sampleFrames);
+		const double sampleTo = sampleSc.sampleEnd > sampleFrom ? std::min(sampleSc.sampleEnd, sampleFrames) : sampleFrames;
+		const double sampleLen = sampleTo - sampleFrom;
+		const bool sampleLoops = sampleSc.sampleLoop && sampleLen >= 1.0;
+		const double sampleFade = perCycle != 0.0 ? std::max(1.0, 0.002 * sampleSc.sample.rate) : 1.0;
 		const std::array<uint64_t, kMaxParts> partStart = partPhase_[si]; // every ear starts its parts from here
 		uint64_t phEnd = phStart;
 		for (int ear = 0; ear < ears; ++ear) {
@@ -752,7 +788,7 @@ void Voice::renderSlots(int hi, int lo) {
 				}
 				return w;
 			};
-			const bool edgeOn = kind[si] != Kind::Noise && (edgesOf(warpOfEar(to_)) || (!steady && edgesOf(warpOfEar(from_))));
+			const bool edgeOn = kind[si] != Kind::Noise && kind[si] != Kind::Sample && (edgesOf(warpOfEar(to_)) || (!steady && edgesOf(warpOfEar(from_))));
 			// HARD SYNC'S RESET PHASE (its Variation above 0, at either end of a ramp) takes a fourth instantiation of the edge loop; at 0 the slot runs the edge loop it always ran.
 			const auto phiOf = [](const WarpLive& s) {
 				for (size_t w = 0; w < 2; ++w) {
@@ -763,7 +799,7 @@ void Voice::renderSlots(int hi, int lo) {
 				return false;
 			};
 			const bool phiOn = edgeOn && (phiOf(warpOfEar(to_)) || (!steady && phiOf(warpOfEar(from_))));
-			const bool warpOn = kind[si] != Kind::Noise && (warpsOf(to_.warp[si]) || (!steady && warpsOf(from_.warp[si])));
+			const bool warpOn = kind[si] != Kind::Noise && kind[si] != Kind::Sample && (warpsOf(to_.warp[si]) || (!steady && warpsOf(from_.warp[si])));
 			fmwarp::Prepared wp0, wp1;
 			const bool isTable = kind[si] == Kind::Table;
 			const TableSet* const tab = isTable ? target_.slot[si].table : nullptr;
@@ -821,6 +857,8 @@ void Voice::renderSlots(int hi, int lo) {
 			constexpr bool kEarCapable = kLean == 0; // the loops that can mix a slot's two ears at different levels
 			const bool isNoise = kLean == 0 && kind[si] == Kind::Noise;
 			const bool isSub = kLean == 0 && kind[si] == Kind::Sub;
+			const bool isSample = kLean == 0 && isSampleSlot; // never lean: the lean loops have no code for it
+			[[maybe_unused]] double spos = posStart;
 			const bool tableK = kLean == 0 ? isTable : kLean == 2;
 			const bool anyFmK = kLean == 0 && anyFm;
 			const bool anyArK = kLean == 0 && anyAr;
@@ -955,6 +993,9 @@ void Voice::renderSlots(int hi, int lo) {
 					}
 					else {
 						ph += inc;
+						if (isSample) {
+							spos += framesOf(inc, perCycle); // THE READ MOVES WITH THE PHASE, a period at the root per cycle
+						}
 						if constexpr (kEdge) {
 							// THE EDGE WARP'S SAMPLE. The master phase is the slot's own, un-warped and un-modulated; the edge map reads from it, the phase warps bend what it made, the routed modulation is added after them.
 							const double d = static_cast<double>(inc) * (1.0 / kTwoTo64);
@@ -1056,6 +1097,7 @@ void Voice::renderSlots(int hi, int lo) {
 							p = w2.phase;
 							warpGain = w1.gain * w2.gain;
 						}
+						[[maybe_unused]] double fmCycles = 0.0;
 						if (anyFmK) {
 							float m = 0.0f;
 							for (int from = i + 1; from < kSlots; ++from) {
@@ -1063,9 +1105,27 @@ void Voice::renderSlots(int hi, int lo) {
 									m += l.route[static_cast<size_t>(routeIndex(i, from))].fm * src(from)[j];
 								}
 							}
-							p += static_cast<double>(polarity * scale[si] * m);
+							fmCycles = static_cast<double>(polarity * scale[si] * m);
+							p += fmCycles;
 						}
-						if (tableK) {
+						if (isSample) {
+							// THE SAMPLE AT ITS READ, moved by the routed modulation: c cycles of phase are c periods at the root, wherever in the file that lands (before Start too: the file is the signal,
+							// Start is where a note begins). A one-shot is silent once its own read (unmodulated) has passed the end, the phase going on; a loop wraps the read into the span. Silent with no sample.
+							a = 0.0f;
+							if (perCycle != 0.0 && (sampleLoops || spos < sampleLen)) {
+								double at = spos + fmCycles * perCycle;
+								if (sampleLoops) {
+									at = std::fmod(at, sampleLen);
+									at = at < 0.0 ? at + sampleLen : at;
+								}
+								const int channel = ear == 1 && sampleSc.sample.channels == 2 ? 1 : 0;
+								a = sampleSc.sample.read(sampleSc.sample.data, channel, sampleFrom + at, framesOf(inc, perCycle));
+								if (!sampleLoops && sampleLen - spos < sampleFade) {
+									a *= static_cast<float>((sampleLen - spos) / sampleFade); // a one-shot's end fades over 2 ms of the file
+								}
+							}
+						}
+						else if (tableK) {
 							if (tabFramesK > 0) {
 								const double wrapped = anyFmK ? p - std::floor(p) : p;
 								const float x = lerpInl(rowA, tabLen, wrapped);
@@ -1194,6 +1254,9 @@ void Voice::renderSlots(int hi, int lo) {
 					edgePend_[si][static_cast<size_t>(ear)] = edgePend;
 					edgeValid_[si][static_cast<size_t>(ear)] = edgePendValid;
 				}
+			}
+			if (isSample && ear == 0) {
+				posEnd = spos; // the left ear's read is the slot's, as its phase is
 			}
 			return ph;
 			};
@@ -1347,6 +1410,9 @@ void Voice::renderSlots(int hi, int lo) {
 		}
 		else {
 			phase_[si] = phEnd;
+		}
+		if (isSampleSlot) {
+			samplePos_[si] = posEnd;
 		}
 	}
 }

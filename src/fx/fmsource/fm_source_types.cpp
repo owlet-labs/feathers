@@ -74,6 +74,10 @@ Settings stateOf(const Row& row, size_t fieldsPresent) {
 	s.position = rangedOr(row, fieldsPresent, Param::Position);
 	s.removeFund = fieldOr(row, fieldsPresent, Param::RemoveFund) >= 0.5f;
 	s.frameNorm = fieldOr(row, fieldsPresent, Param::FrameNorm) >= 0.5f;
+	s.sampleRoot = choiceOr(row, fieldsPresent, Param::SampleRoot);
+	s.sampleStart = rangedOr(row, fieldsPresent, Param::SampleStart);
+	s.sampleEnd = rangedOr(row, fieldsPresent, Param::SampleEnd);
+	s.sampleLoop = fieldOr(row, fieldsPresent, Param::SampleLoop) >= 0.5f;
 	for (size_t w = 0; w < kWarpSlots; ++w) {
 		const size_t at = static_cast<size_t>(Param::Warp1Type) + 4 * w;
 		s.warp[w].type = choiceOr(row, fieldsPresent, static_cast<Param>(at));
@@ -110,6 +114,10 @@ Row rowOf(const Settings& s) {
 	row[static_cast<size_t>(Param::Position)] = s.position;
 	row[static_cast<size_t>(Param::RemoveFund)] = s.removeFund ? 1.0f : 0.0f;
 	row[static_cast<size_t>(Param::FrameNorm)] = s.frameNorm ? 1.0f : 0.0f;
+	row[static_cast<size_t>(Param::SampleRoot)] = static_cast<float>(s.sampleRoot);
+	row[static_cast<size_t>(Param::SampleStart)] = s.sampleStart;
+	row[static_cast<size_t>(Param::SampleEnd)] = s.sampleEnd;
+	row[static_cast<size_t>(Param::SampleLoop)] = s.sampleLoop ? 1.0f : 0.0f;
 	for (size_t w = 0; w < kWarpSlots; ++w) {
 		const size_t at = static_cast<size_t>(Param::Warp1Type) + 4 * w;
 		row[at] = static_cast<float>(s.warp[w].type);

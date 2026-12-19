@@ -23,10 +23,14 @@
 #include "fx/fmsource/fm_source_slot.h"
 #include "fx/fmsource/fm_source_types.h"
 #include "fx/wavetable/wavetable_user.h"
+#include "fx/sampler/sample_holder.h"
+#include "fx/sampler/sample_reader.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <new>
+#include <vector>
 
 // FM SOURCE'S RENDER PATH — one slot of the FM voice, added to the buffer.
 //
@@ -42,6 +46,8 @@ namespace {
 
 /// The state starts with the imported table's holder (`wavetable::UserHolder`), so the body and import roads of the Wavetable kind find it at the instance's start.
 struct OpsFmSource : wavetable::UserHolder {
+	/// THE SAMPLE KIND'S FILE (`sampler::SampleHolder`): posted on the message thread, adopted at the FM Rack's drain, read by the voice through `adoptedSample`. After the table's holder, which must stay first.
+	sampler::SampleHolder sample;
 	Settings state {};
 	GroupedVoice voice;
 	double sampleRate = 48000.0;
@@ -58,7 +64,7 @@ struct OpsFmSource : wavetable::UserHolder {
 		for (fmx::SlotControls& s : c.slot) {
 			s = offSlot();
 		}
-		c.slot[0] = slotControlsOf(state, nullptr); // outside an FM lane an imported table is silent, as the Wavetable device's is
+		c.slot[0] = slotControlsOf(state, nullptr); // outside an FM lane an imported table is silent, as the Wavetable device's is, and so is a sample
 		c.master = 1.0f;
 		c.width = 0.0f;
 		c.snap = false;
@@ -84,7 +90,116 @@ struct OpsFmSource : wavetable::UserHolder {
 OpsFmSource& asOps(void* storage) { return *static_cast<OpsFmSource*>(storage); }
 const OpsFmSource& asOps(const void* storage) { return *static_cast<const OpsFmSource*>(storage); }
 
+/// THE VOICE'S READ OF A SAMPLE: the Sampler's own band-limited point read.
+float readSampleAt(const void* data, int channel, double frame, double step) noexcept {
+	return sampler::readPoint(*static_cast<const sampler::SampleBuffers*>(data), channel, frame, step);
+}
+
+/// THE BODY'S HEADER when a sample is held: a magic, then the table's bytes and the sample's pointer, each led by its length. Without a sample the body is the table's alone, as it always was.
+constexpr uint8_t kBodyMagic[4] = { 'F', 'O', 'S', '1' };
+void putLe32(std::vector<uint8_t>& out, uint32_t v) {
+	for (int i = 0; i < 4; ++i) {
+		out.push_back(static_cast<uint8_t>(v >> (8 * i)));
+	}
+}
+uint32_t le32At(const uint8_t* p) {
+	return static_cast<uint32_t>(p[0]) | static_cast<uint32_t>(p[1]) << 8 | static_cast<uint32_t>(p[2]) << 16 | static_cast<uint32_t>(p[3]) << 24;
+}
+
 } // namespace
+
+SampleLoad loadSample(void* storage, const std::string& path) {
+	const sampler::LoadResult r = sampler::holderLoadFile(asOps(storage).sample, path);
+	return SampleLoad { r.ok, r.reason };
+}
+
+void clearSample(void* storage) { sampler::holderClear(asOps(storage).sample); }
+
+std::string sampleName(const void* storage) {
+	const sampler::SampleHolder& h = asOps(storage).sample;
+	return h.hasPointer ? sampler::displayName(h.pointer.path) : std::string {};
+}
+
+bool hasSample(const void* storage) { return asOps(storage).sample.slot.current() != nullptr; }
+
+std::string sampleUnavailableReason(const void* storage) {
+	const sampler::SampleHolder& h = asOps(storage).sample;
+	if (!h.hasPointer) {
+		return "No sample loaded.";
+	}
+	return h.status == sampler::LoadError::Ok ? std::string {} : std::string(sampler::reasonText(h.status));
+}
+
+void adoptSample(void* storage) noexcept { asOps(storage).sample.slot.adopt(); }
+
+fmx::SampleView adoptedSample(const void* storage, uint64_t* serial) noexcept {
+	const sampler::SampleData* d = asOps(storage).sample.slot.running();
+	if (serial != nullptr) {
+		*serial = d != nullptr ? d->serial : 0;
+	}
+	fmx::SampleView v;
+	if (d == nullptr) {
+		return v;
+	}
+	v.data = d->buffers.get();
+	v.read = &readSampleAt;
+	v.frames = static_cast<double>(d->buffers->frames);
+	v.rate = d->buffers->rate;
+	v.channels = static_cast<int>(d->buffers->channels);
+	return v;
+}
+
+const device::BodyOps kBodyOps {
+    .saveState =
+        [](const void* storage, const device::ByteSink& sink) {
+	        std::vector<uint8_t> table;
+	        device::ByteSink toTable { &table, [](void* ctx, const uint8_t* data, size_t bytes) {
+		                                  auto* out = static_cast<std::vector<uint8_t>*>(ctx);
+		                                  out->insert(out->end(), data, data + bytes);
+	                                  } };
+	        if (!wavetable::kBodyOps.saveState(storage, toTable)) {
+		        return false;
+	        }
+	        const std::vector<uint8_t> pointer = sampler::holderBody(asOps(storage).sample);
+	        if (pointer.empty()) {
+		        sink(table.data(), table.size()); // no sample: the table's body alone, byte for byte as before
+		        return true;
+	        }
+	        std::vector<uint8_t> out(kBodyMagic, kBodyMagic + 4);
+	        putLe32(out, static_cast<uint32_t>(table.size()));
+	        out.insert(out.end(), table.begin(), table.end());
+	        putLe32(out, static_cast<uint32_t>(pointer.size()));
+	        out.insert(out.end(), pointer.begin(), pointer.end());
+	        sink(out.data(), out.size());
+	        return true;
+        },
+    // A BODY WITHOUT THE HEADER IS A TABLE'S (every patch saved before the Sample kind): the sample is cleared. One with it is split, each half to its own reader.
+    .loadState =
+        [](void* storage, const uint8_t* data, size_t bytes) {
+	        OpsFmSource& ops = asOps(storage);
+	        if (bytes < 4 || data == nullptr || std::memcmp(data, kBodyMagic, 4) != 0) {
+		        sampler::holderClear(ops.sample);
+		        return wavetable::kBodyOps.loadState(storage, data, bytes);
+	        }
+	        if (bytes < 8) {
+		        return false;
+	        }
+	        const size_t tableBytes = le32At(data + 4);
+	        if (tableBytes > bytes - 8 || bytes - 8 - tableBytes < 4) {
+		        return false;
+	        }
+	        const uint8_t* pointerAt = data + 8 + tableBytes + 4;
+	        const size_t pointerBytes = le32At(data + 8 + tableBytes);
+	        if (pointerBytes != bytes - 12 - tableBytes) {
+		        return false;
+	        }
+	        if (!wavetable::kBodyOps.loadState(storage, data + 8, tableBytes)) {
+		        return false;
+	        }
+	        return sampler::holderLoadBody(ops.sample, pointerAt, pointerBytes);
+        },
+    .maxBodyBytes = wavetable::kMaxBodyBytes + 12 + 2 * sampler::kMaxPathBytes,
+};
 
 const Settings& settingsOf(const void* storage) noexcept { return asOps(storage).state; }
 
@@ -99,6 +214,7 @@ const device::AudioOps kAudioOps {
         [](void* storage, double sampleRate, int) {
 	        OpsFmSource& ops = asOps(storage);
 	        warmShapeTables(); // built once here on the message thread, never lazily on the audio thread
+	        sampler::warmSincBank(); // the sample read's kernels, likewise
 	        ::feathers::wavetable::ensureBuiltins(); // the sixteen built-in tables: once per process, here, so the Wavetable kind finds them built
 	        ops.sampleRate = std::max(sampleRate, 1.0);
 	        ops.startPending = true;
@@ -146,6 +262,8 @@ const device::AudioOps kAudioOps {
         },
     .setSidechain = nullptr,
     .setVoice = [](void* storage, size_t voice) { asOps(storage).voiceSlot = voice; },
+    // THE MESSAGE THREAD'S BEAT: the samples the audio thread retired are freed here (and at the next post).
+    .service = [](void* storage) { asOps(storage).sample.slot.collect(); },
 };
 
 } // namespace feathers::fx::fmsource

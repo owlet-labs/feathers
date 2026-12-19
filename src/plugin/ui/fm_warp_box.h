@@ -35,9 +35,10 @@ public:
 	FmWarpBox(device::Modulatable& type, device::Modulatable& input, Notifier* notifier = nullptr);
 
 	/// THE OSCILLATOR'S LANE (0..3), and whether it has a phase to modulate (a Noise oscillator has none, so PM is not offered). Lane D hears nobody: the box is dim and opens nothing.
-	void setPlace(int lane, bool hasPhase);
+	/// `bends`: the oscillator's read is a cycle a phase warp can bend (a Sample's is not): false offers the routes alone and draws a stored phase warp as Off (it is inert there), its value kept.
+	void setPlace(int lane, bool hasPhase, bool bends = true);
 	/// A box has something to offer: a later lane to hear, or a phase of its own to bend (the last lane's Noise has neither). In the rack (lane -1) there is no lane to hear, and the shaping warps bend the oscillator's own read.
-	[[nodiscard]] bool live() const noexcept { return lane_ < 0 ? hasPhase_ : (lane_ < 3 || hasPhase_); }
+	[[nodiscard]] bool live() const noexcept { return lane_ < 0 ? hasPhase_ && bends_ : (lane_ < 3 || (hasPhase_ && bends_)); }
 
 	[[nodiscard]] std::string readout() const;
 	[[nodiscard]] visage::PopupMenu menu();
@@ -60,6 +61,7 @@ private:
 	Notifier* notifier_ = nullptr;
 	int lane_ = -1;
 	bool hasPhase_ = true;
+	bool bends_ = true;
 };
 
 } // namespace feathers::ui

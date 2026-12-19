@@ -470,6 +470,12 @@ target_link_libraries(test_fm_sample_voice PRIVATE feathers-dsp feathers-warning
 target_include_directories(test_fm_sample_voice PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
 add_test(NAME fm-sample-voice COMMAND test_fm_sample_voice)
 
+# THE SAMPLE REGION'S REBASE (a geometry change under a sounding note keeps the head) against the same kind of oracle.
+add_executable(test_fm_sample_rebase test_fm_sample_rebase.cpp)
+target_link_libraries(test_fm_sample_rebase PRIVATE feathers-dsp feathers-warnings)
+target_include_directories(test_fm_sample_rebase PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME fm-sample-rebase COMMAND test_fm_sample_rebase)
+
 add_executable(test_fm_stack test_fm_stack.cpp)
 target_link_libraries(test_fm_stack PRIVATE feathers-dsp feathers-warnings)
 target_include_directories(test_fm_stack PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_SOURCE_DIR}/src)

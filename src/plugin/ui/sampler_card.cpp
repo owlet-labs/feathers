@@ -18,6 +18,8 @@
 #include "plugin/ui/sampler_card.h"
 
 #include "device/utf8_path.h"
+#include "fx/sampler/sample_file.h"
+#include "plugin/ui/document_portal.h"
 #include "plugin/ui/notify_tray.h"
 #include "plugin/ui/theme.h"
 
@@ -131,6 +133,23 @@ void SampleStrip::offeredControls(std::vector<Offered>& out) const {
 	}
 }
 
+void drawSamplePeaks(visage::Canvas& canvas, const std::vector<float>& peaks, float left, float span, float mid, float wave, float x0, float x1) {
+	const int columns = static_cast<int>(span);
+	for (int c = 0; c < columns && !peaks.empty(); ++c) {
+		const size_t from = static_cast<size_t>(c) * peaks.size() / static_cast<size_t>(columns);
+		const size_t to = std::max(from + 1, static_cast<size_t>(c + 1) * peaks.size() / static_cast<size_t>(columns));
+		float peak = 0.0f;
+		for (size_t i = from; i < to && i < peaks.size(); ++i) {
+			peak = std::max(peak, peaks[i]);
+		}
+		const float x = left + static_cast<float>(c) + 0.5f;
+		const bool inside = x >= x0 && x <= x1;
+		canvas.setColor(withAlpha(kValue, inside ? 0.6f : 0.18f));
+		const float half = std::min(1.0f, peak) * 0.5f * wave;
+		canvas.segment(x, mid - half, x, std::max(mid + half, mid - half + 1.0f), 1.0f, false);
+	}
+}
+
 void SampleStrip::draw(visage::Canvas& canvas) {
 	const auto w = static_cast<float>(width());
 	const auto h = static_cast<float>(height());
@@ -143,21 +162,7 @@ void SampleStrip::draw(visage::Canvas& canvas) {
 	const float x0 = xOf(std::min(start_->value(), end_->value()));
 	const float x1 = xOf(std::max(start_->value(), end_->value()));
 	if (!peaks.empty()) {
-		const float span = std::max(1.0f, w - 2.0f * kInset);
-		const int columns = static_cast<int>(span);
-		for (int c = 0; c < columns; ++c) {
-			const size_t from = static_cast<size_t>(c) * peaks.size() / static_cast<size_t>(columns);
-			const size_t to = std::max(from + 1, static_cast<size_t>(c + 1) * peaks.size() / static_cast<size_t>(columns));
-			float peak = 0.0f;
-			for (size_t i = from; i < to && i < peaks.size(); ++i) {
-				peak = std::max(peak, peaks[i]);
-			}
-			const float x = kInset + static_cast<float>(c) + 0.5f;
-			const bool inside = x >= x0 && x <= x1;
-			canvas.setColor(withAlpha(kValue, inside ? 0.6f : 0.18f));
-			const float half = std::min(1.0f, peak) * 0.5f * wave;
-			canvas.segment(x, mid - half, x, std::max(mid + half, mid - half + 1.0f), 1.0f, false);
-		}
+		drawSamplePeaks(canvas, peaks, kInset, std::max(1.0f, w - 2.0f * kInset), mid, wave, x0, x1);
 	}
 	else {
 		canvas.setColor(withAlpha(kMuted, 0.9f));
@@ -185,6 +190,26 @@ void SampleStrip::draw(visage::Canvas& canvas) {
 }
 
 //--------------------------------------------------------------------------------------------------//
+// THE LOAD BUTTON                                                                                   //
+//--------------------------------------------------------------------------------------------------//
+
+SampleLoadButton::SampleLoadButton(std::function<void()> press) : press_(std::move(press)) {
+	onMouseDown() = [this](const visage::MouseEvent&) { pressForTest(); };
+	installTooltipHover(*this, *this);
+}
+
+void SampleLoadButton::draw(visage::Canvas& canvas) {
+	canvas.setColor(kSurface);
+	canvas.roundedRectangle(0.0f, 0.0f, width(), height(), 3.0f);
+	canvas.setColor(kInk);
+	canvas.text("Load", font(kKnobReadoutSize), visage::Font::kCenter, 0.0f, 0.0f, width(), height());
+}
+
+const char* SampleLoadButton::tooltipAt(visage::Point) const {
+	return "Load a sample: a WAV, AIFF or FLAC file (or drop one on the picture). The patch keeps a pointer to the file, not its audio.";
+}
+
+//--------------------------------------------------------------------------------------------------//
 // THE CARD                                                                                          //
 //--------------------------------------------------------------------------------------------------//
 
@@ -202,6 +227,9 @@ SamplerCard::SamplerCard(backplane::DeviceHost& host, DeviceInstanceId id, Notif
 	strip_ = std::make_unique<SampleStrip>(std::move(roads), at(smp::Param::Start), at(smp::Param::End), at(smp::Param::LoopStart),
 	                                       at(smp::Param::LoopEnd), at(smp::Param::Loop));
 	addChild(strip_.get());
+	load_ = std::make_unique<SampleLoadButton>([this] { chooseFile(); });
+	addChild(load_.get()); // after the picture: on top of its label row's right end
+	portal::installHostPathMapper();
 }
 
 SamplerCard::~SamplerCard() = default;
@@ -217,12 +245,17 @@ void SamplerCard::resized() {
 	const visage::Bounds b = stripBounds();
 	strip_->setBounds(b.x(), b.y(), b.width(), b.height());
 	strip_->setVisible(!folded());
+	load_->setBounds(b.right() - SampleLoadButton::kWidth - 2.0f, b.y() + 1.0f, SampleLoadButton::kWidth, SampleLoadButton::kHeight);
+	load_->setVisible(!folded());
 }
 
 std::string sampleLabel(backplane::DeviceHost& host, DeviceInstanceId id) {
 	void* s = host.containerSurfaceOf(id);
 	if (s == nullptr) {
 		return {};
+	}
+	if (std::string failed = smp::loadFailure(s); !failed.empty()) {
+		return failed; // until the next good load: what was handed over and why it was not taken
 	}
 	std::string text = smp::sampleName(s);
 	if (const std::string why = smp::unavailableReason(s); !why.empty()) {
@@ -270,14 +303,28 @@ void SamplerCard::chooseFile() {
 	o.title = "Open sample";
 	o.filters = { { "Audio", { "wav", "aif", "aiff", "flac" } } };
 	o.parent = nativeWindowOf(this);
-	(void)dialog_.open(o, [this](const FileDialogResult& r) {
-		if (r.chosen()) {
-			(void)loadSample(feathers::utf8Of(r.path));
-		}
-		else if (r.status == FileDialogResult::Status::Failed && notifier_ != nullptr) {
-			notifier_->say(r.error);
-		}
-	});
+	(void)dialog_.open(o, [this](const FileDialogResult& r) { dialogAnsweredForTest(r); });
+}
+
+void SamplerCard::dialogAnsweredForTest(const FileDialogResult& r) {
+	sampleDialogAnswered(ownHost(), deviceId(), notifier_, r);
+	(void)updateContent();
+}
+
+void sampleDialogAnswered(backplane::DeviceHost& host, DeviceInstanceId id, Notifier* notifier, const FileDialogResult& r) {
+	if (r.chosen()) {
+		(void)loadSampleInto(host, id, notifier, feathers::utf8Of(r.path));
+		return;
+	}
+	if (r.status != FileDialogResult::Status::Failed) {
+		return; // a cancel is not a failure
+	}
+	if (void* s = host.containerSurfaceOf(id); s != nullptr) {
+		smp::noteLoadFailure(s, smp::notLoadedLine(r.error, {}));
+	}
+	if (notifier != nullptr) {
+		notifier->say(r.error);
+	}
 }
 
 bool SamplerCard::updateContent() {
@@ -309,20 +356,13 @@ bool SamplerCard::updateContent() {
 
 namespace {
 
-void openSampleDialog(FileDialog& dialog, const visage::Frame* parent, std::function<void(const std::string&)> load, Notifier* notifier) {
+void openSampleDialog(FileDialog& dialog, const visage::Frame* parent, std::function<void(const FileDialogResult&)> answered) {
 	FileDialogOptions o;
 	o.mode = FileDialogOptions::Mode::OpenFile;
 	o.title = "Open sample";
 	o.filters = { { "Audio", { "wav", "aif", "aiff", "flac" } } };
 	o.parent = nativeWindowOf(parent);
-	(void)dialog.open(o, [load = std::move(load), notifier](const FileDialogResult& r) {
-		if (r.chosen()) {
-			load(feathers::utf8Of(r.path));
-		}
-		else if (r.status == FileDialogResult::Status::Failed && notifier != nullptr) {
-			notifier->say(r.error);
-		}
-	});
+	(void)dialog.open(o, std::move(answered));
 }
 
 } // namespace
@@ -341,18 +381,24 @@ SamplerExpanded::SamplerExpanded(backplane::DeviceHost& host, WidgetRegistry& re
 			(void)updateContent();
 		}
 	};
-	roads.open = [this] {
-		openSampleDialog(dialog_, this, [this](const std::string& path) {
-			if (loadSampleInto(ownHost(), deviceId(), notifier_, path)) {
-				(void)updateContent();
-			}
-		}, notifier_);
-	};
+	roads.open = [this] { openSampleDialog(dialog_, this, [this](const FileDialogResult& r) { answered(r); }); };
 	const auto at = [this](smp::Param p) -> DeviceControl& { return controlFor(static_cast<size_t>(p)); };
 	strip_ = std::make_unique<SampleStrip>(std::move(roads), at(smp::Param::Start), at(smp::Param::End), at(smp::Param::LoopStart),
 	                                       at(smp::Param::LoopEnd), at(smp::Param::Loop));
 	addChild(strip_.get());
+	load_ = std::make_unique<SampleLoadButton>([this] { openSampleDialog(dialog_, this, [this](const FileDialogResult& r) { answered(r); }); });
+	addChild(load_.get());
+	portal::installHostPathMapper();
 }
+
+void SamplerExpanded::answered(const FileDialogResult& r) {
+	sampleDialogAnswered(ownHost(), deviceId(), notifier_, r);
+	(void)updateContent();
+}
+
+void SamplerExpanded::dialogAnsweredForTest(const FileDialogResult& r) { answered(r); }
+
+std::string SamplerExpanded::labelForTest() const { return sampleLabel(ownHost(), deviceId()); }
 
 SamplerExpanded::~SamplerExpanded() = default;
 
@@ -361,6 +407,8 @@ void SamplerExpanded::resized() {
 	const float w = std::max(0.0f, static_cast<float>(width()) - 2.0f * kPad - bodyRightInset());
 	strip_->setBounds(kPad, kPad, w, kStripHeight);
 	strip_->setVisible(!bodyCollapsed());
+	load_->setBounds(kPad + w - SampleLoadButton::kWidth - 2.0f, kPad + 1.0f, SampleLoadButton::kWidth, SampleLoadButton::kHeight);
+	load_->setVisible(!bodyCollapsed());
 }
 
 bool SamplerExpanded::updateContent() {

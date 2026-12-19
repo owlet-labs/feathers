@@ -125,16 +125,41 @@ Taken readSample(const std::string& path, const SamplePointer* expect) {
 	return t;
 }
 
+Taken readRecalled(const std::string& where, const SamplePointer& p, std::string* failure) {
+	Taken t = readSample(where, &p);
+	std::string tried = where;
+	const bool unreachable = t.error == LoadError::Missing || t.error == LoadError::Unreadable || t.error == LoadError::NotRegular;
+	if (unreachable) {
+		if (const DocumentPathFinder find = documentPathFinder(); find != nullptr) {
+			if (const std::string doc = find(where); !doc.empty() && doc != where) {
+				Taken viaPortal = readSample(doc, &p);
+				tried += ", then " + doc;
+				if (viaPortal.error == LoadError::Ok) {
+					t = std::move(viaPortal);
+				}
+			}
+		}
+	}
+	if (failure != nullptr) {
+		*failure = t.error == LoadError::Ok ? std::string {} : notLoadedLine(reasonText(t.error), tried);
+	}
+	return t;
+}
+
 LoadResult holderLoadFile(SampleHolder& h, const std::string& path) {
 	Taken t = readSample(path, nullptr);
 	if (t.error != LoadError::Ok) {
+		h.failure = notLoadedLine(reasonText(t.error), path);
 		return LoadResult { false, reasonText(t.error) };
 	}
 	const std::string root = sampleRoot();
+	const PointerPlace place = pointerPlaceFor(path, t.facts.resolved); // a portal document by the host's own path, when the portal says it
 	h.hasPointer = true;
-	h.pointer = pointerFor(t.facts.resolved, t.facts.bytes, t.hash, root);
+	h.pointer = pointerFor(place.path, t.facts.bytes, t.hash, root);
 	h.status = LoadError::Ok;
-	h.outside = !isUnderRoot(t.facts.resolved, root);
+	h.outside = !isUnderRoot(place.path, root);
+	h.sessionOnly = !place.survives;
+	h.failure.clear();
 	h.slot.post(makeSampleData(std::move(t.buffers), displayName(t.facts.resolved)));
 	return LoadResult { true, {} };
 }
@@ -144,6 +169,8 @@ void holderClear(SampleHolder& h) {
 	h.pointer = {};
 	h.status = LoadError::Ok;
 	h.outside = false;
+	h.sessionOnly = false;
+	h.failure.clear();
 	h.slot.post(makeSampleData(nullptr, {}));
 }
 
@@ -152,15 +179,16 @@ void holderFollow(SampleHolder& h, const SamplePointer& p) {
 	h.pointer = p;
 	const std::string root = sampleRoot();
 	const std::string where = resolvePointer(p, root);
+	h.sessionOnly = documentPortalId(where).has_value();
 	if (where.empty()) {
 		h.status = LoadError::BadPath;
 		h.outside = false;
 		h.slot.post(makeSampleData(nullptr, {}));
 		return;
 	}
-	Taken t = readSample(where, &p);
+	Taken t = readRecalled(where, p, &h.failure);
 	h.status = t.error;
-	h.outside = t.error == LoadError::Ok && !isUnderRoot(t.facts.resolved, root);
+	h.outside = t.error == LoadError::Ok && !isUnderRoot(where, root);
 	h.slot.post(makeSampleData(t.error == LoadError::Ok ? std::move(t.buffers) : nullptr, displayName(where)));
 }
 

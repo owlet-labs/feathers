@@ -56,6 +56,10 @@ struct Taken {
 /// **THE FILE AT `path`, CHECKED, READ, HASHED AND DECODED** — or, when `expect` names it and an unchanged copy is alive, the
 /// copy. `expect` (a patch's pointer): a size or hash that does not match is `DifferentFile`, and nothing else is taken.
 [[nodiscard]] Taken readSample(const std::string& path, const SamplePointer* expect);
+/// **A RECALLED POINTER'S FILE**: `where` (the pointer resolved), and when that cannot be read here (missing, unreadable, not a file) the
+/// portal's path for it (`documentPathFinder`), before giving up. `failure` gets the "Not loaded" line naming every path tried, or is
+/// cleared when one was read.
+[[nodiscard]] Taken readRecalled(const std::string& where, const SamplePointer& p, std::string* failure);
 
 /// A SAMPLE A DEVICE HOLDS: the slot it publishes through (the audio thread adopts at its drain), the pointer the patch stores,
 /// and why it is silent (`status`; `Ok` with a pointer is a sample that plays). `outside`: the file is outside the sample folder.
@@ -65,6 +69,9 @@ struct SampleHolder {
 	SamplePointer pointer;
 	LoadError status = LoadError::Ok;
 	bool outside = false;
+	/// THE LAST HAND LOAD'S FAILURE, as its persistent line (`notLoadedLine`), until the next good load or a clear; and whether the pointer is good for this session only.
+	std::string failure;
+	bool sessionOnly = false;
 };
 
 /// A FILE CHOSEN BY HAND: a refusal leaves the sample that was there.

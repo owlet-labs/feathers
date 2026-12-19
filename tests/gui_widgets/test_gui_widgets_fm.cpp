@@ -3253,9 +3253,9 @@ TEST_CASE("fm card: a Sample oscillator loads a file on the card's road, names i
 	REQUIRE(card->loadChipForTest() != nullptr);
 	CHECK(card->loadChipForTest()->isVisible());
 	CHECK(card->sampleLineForTest() == "No sample loaded.");
-	// A FILE THAT IS NOT THERE: refused, said, the line unchanged.
+	// A FILE THAT IS NOT THERE: refused, and the line says so with the path handed over (until the next good load).
 	CHECK_FALSE(card->loadSampleFile("/nonexistent/feathers-no-such.wav"));
-	CHECK(card->sampleLineForTest() == "No sample loaded.");
+	CHECK(card->sampleLineForTest() == std::string("Not loaded: ") + feathers::fx::sampler::reasonText(feathers::fx::sampler::LoadError::Missing) + " (/nonexistent/feathers-no-such.wav)");
 	// THE FIXTURE FILE: taken, named.
 	const std::string path = feathers::test::fixtureSamplePath();
 	REQUIRE(card->loadSampleFile(path));
@@ -3363,4 +3363,50 @@ TEST_CASE("fm warp box: a Sample oscillator's box is live where it has a lane to
 	CHECK(box->live());
 	box->setPlace(-1, true, true);
 	CHECK(box->live());
+}
+
+TEST_CASE("fm card: a file dropped on a Sample oscillator's line loads by the Sampler's rule, a refused drop and each dialog-road failure leave the line with what was handed over, and a good load clears it") {
+	FmFixture f;
+	f.kind(0, static_cast<int>(fs::Kind::Sample) + 1);
+	f.head.lane(0)->drain();
+	f.stage.update();
+	feathers::ui::FmSourceCard* card = f.card(0);
+	feathers::ui::FmSampleLine* line = card->sampleLineFrameForTest();
+	REQUIRE(line != nullptr);
+	CHECK(line->isVisible());
+	CHECK(line->receivesDragDropFiles());
+	CHECK(line->dragDropFileExtensionRegex() == std::string(feathers::fx::sampler::kAudioDropRegex));
+	const void* storage = f.head.lane(0)->containerSurfaceOf(f.head.source(0));
+	REQUIRE(storage != nullptr);
+	// A DROPPED FILE THAT IS NOT THERE.
+	line->dropFiles({ "/nonexistent/dropped.wav" });
+	(void)card->updateContent();
+	CHECK(line->line() == std::string("Not loaded: ") + feathers::fx::sampler::reasonText(feathers::fx::sampler::LoadError::Missing) + " (/nonexistent/dropped.wav)");
+	// THE DIALOG ROAD'S FAILURES.
+	for (const char* why : { "The desktop portal did not answer", "No file dialog is available: no desktop portal, zenity or kdialog",
+	                         "Not a local file: content://media/external/audio/7", "The file dialog closed without an answer" }) {
+		CAPTURE(why);
+		feathers::ui::FileDialogResult failed;
+		failed.status = feathers::ui::FileDialogResult::Status::Failed;
+		failed.error = why;
+		card->sampleDialogAnsweredForTest(failed);
+		CHECK(card->sampleLineForTest() == std::string("Not loaded: ") + why);
+		CHECK(line->line() == card->sampleLineForTest());
+	}
+	// A GOOD DROP: loaded, named, the failure gone.
+	const std::string path = feathers::test::fixtureSamplePath();
+	line->dropFiles({ path });
+	(void)card->updateContent();
+	CHECK(fs::hasSample(storage));
+	CHECK(fs::sampleLoadFailure(storage).empty());
+	CHECK(line->line() == feathers::fx::sampler::displayName(path));
+	// AND ITS PICTURE: the file's peaks, the ones the Oscillator holds; shown in the Sample kind and in no other.
+	feathers::ui::FmSamplePicture* picture = card->samplePictureForTest();
+	REQUIRE(picture != nullptr);
+	CHECK(picture->isVisible());
+	CHECK_FALSE(picture->peaksForTest().empty());
+	CHECK(picture->peaksForTest() == fs::samplePeaks(storage));
+	f.kind(0, 1);
+	card = f.card(0);
+	CHECK_FALSE(card->samplePictureForTest()->isVisible());
 }

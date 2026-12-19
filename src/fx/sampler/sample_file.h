@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -77,6 +78,8 @@ inline constexpr uint64_t kFnvOffset = 0xcbf29ce484222325ull;
 
 /// Whether the name ends with an audio extension this road reads (case-insensitive).
 [[nodiscard]] bool hasAudioExtension(std::string_view path) noexcept;
+/// THE FILES A SAMPLE SURFACE TAKES BY A DROP, as the host's drag-and-drop regex (the extensions `hasAudioExtension` takes).
+inline constexpr const char* kAudioDropRegex = R"(.*\.([wW][aA][vV]|[aA][iI][fF][fF]?|[fF][lL][aA][cC]))";
 
 /// **THE FILE'S BYTES, BOUNDED.** Resolves `path` (symlinks followed), refuses anything but a regular file with an audio
 /// extension, checks the size against `kMaxFileBytes` before reading, opens read-only, and reads it whole (refusing a
@@ -118,6 +121,37 @@ struct SamplePointer {
 [[nodiscard]] bool isUnderRoot(const std::string& absolute, const std::string& root);
 /// The file's name without its folders, for a label.
 [[nodiscard]] std::string displayName(const std::string& path);
+
+/// **A FILE HANDED OVER BY THE DOCUMENT PORTAL** (a sandboxed host's file chooser: `/run/user/<uid>/doc/<id>/<name>`, or
+/// `/run/flatpak/doc/<id>/<name>` inside the sandbox): its document id, or nothing for any other path. Such a path is good
+/// for this session only, so the pointer a patch stores is the host's own path, when it can be had (`setHostPathMapper`).
+[[nodiscard]] std::optional<std::string> documentPortalId(std::string_view path);
+/// TEST ONLY: the folders that hold portal documents (each a `.../doc`), in place of the two real ones; empty restores them.
+void setDocumentPortalRootsForTest(std::vector<std::string> roots);
+/// **THE HOST PATH OF A PORTAL DOCUMENT** (`path` its portal path), or empty when it cannot be had. The plugin installs the
+/// one that asks the Documents portal (MESSAGE THREAD, bounded); none installed maps nothing.
+using HostPathMapper = std::string (*)(const std::string& path);
+void setHostPathMapper(HostPathMapper mapper);
+[[nodiscard]] HostPathMapper hostPathMapper();
+/// **THE PORTAL'S PATH FOR A HOST FILE ALREADY EXPORTED TO THIS SANDBOX** (`hostPath` a pointer's path that cannot be read here), or empty: the
+/// road a recalled pointer tries before it says "Not loaded". The plugin installs the one that asks the Documents portal; none installed finds nothing.
+using DocumentPathFinder = std::string (*)(const std::string& hostPath);
+void setDocumentPathFinder(DocumentPathFinder finder);
+[[nodiscard]] DocumentPathFinder documentPathFinder();
+/// **WHERE A TAKEN FILE IS REMEMBERED**: `handed` is the path the editor was given, `resolved` the file it reached. A portal document
+/// (named by the HANDED path: the portal's mount resolves to itself) is remembered by the host's own path when the mapper says it, else
+/// by the handed path with `survives` false (a place that is gone after this session; the audio loaded is unaffected). Any other file by
+/// its resolved path.
+struct PointerPlace {
+	std::string path;
+	bool survives = true;
+};
+[[nodiscard]] PointerPlace pointerPlaceFor(const std::string& handed, const std::string& resolved);
+/// **THE PERSISTENT LINE A FAILED LOAD LEAVES**: "Not loaded: <reason>", and the path (or URI) the editor was handed, so one look
+/// says what the host gave. `where` empty: no path to show.
+[[nodiscard]] std::string notLoadedLine(std::string_view reason, std::string_view where);
+/// THE NOTE A SESSION-ONLY POINTER CARRIES (`PointerPlace::survives` false).
+inline constexpr const char* kSessionOnlyNote = "its place is good for this session only (the portal path could not be mapped to the file's own)";
 
 /// **THE BODY** (`device::BodyOps`), little-endian:
 ///

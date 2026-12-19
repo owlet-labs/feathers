@@ -18,6 +18,7 @@
 #pragma once
 
 #include "backplane/device_host.h"
+#include "fx/sampler/sample_file.h"
 #include "fx/sampler/sampler_types.h"
 #include "plugin/ui/control_face.h"
 #include "plugin/ui/device_control.h"
@@ -49,6 +50,10 @@ namespace feathers::ui {
 
 class Notifier;
 
+/// **THE FILE'S PEAKS AS COLUMNS** (one a pixel over `span` from `left`, centred on `mid`, `wave` tall at full scale), brighter between x0 and
+/// x1 (the part that plays): the Sampler's picture, and the FM Oscillator's Sample row's.
+void drawSamplePeaks(visage::Canvas& canvas, const std::vector<float>& peaks, float left, float span, float mid, float wave, float x0, float x1);
+
 /// THE PICTURE: the file's peaks, the four markers, and the file road (a drop, a click to open).
 class SampleStrip final : public visage::Frame, public TooltipSource {
 public:
@@ -62,7 +67,7 @@ public:
 
 	void draw(visage::Canvas& canvas) override;
 	bool receivesDragDropFiles() override { return true; }
-	std::string dragDropFileExtensionRegex() override { return R"(.*\.([wW][aA][vV]|[aA][iI][fF][fF]?|[fF][lL][aA][cC]))"; }
+	std::string dragDropFileExtensionRegex() override { return fx::sampler::kAudioDropRegex; }
 	void dropFiles(const std::vector<std::string>& paths) override;
 	void offeredControls(std::vector<Offered>& out) const override;
 	/// OVER A MARKER, ITS CONTROL'S OWN DECLARATION; elsewhere nothing (a picture says nothing at a point).
@@ -98,6 +103,27 @@ private:
 	int dragging_ = -1;
 };
 
+/// **THE LOAD BUTTON** on the card and in its window (the window holds all the card does): a press opens the file dialog. It edits no
+/// control of the device, so it offers none (`ControlFace`); the file it loads is the body's.
+class SampleLoadButton final : public visage::Frame, public TooltipSource {
+public:
+	explicit SampleLoadButton(std::function<void()> press);
+	void draw(visage::Canvas& canvas) override;
+	const char* tooltipAt(visage::Point) const override;
+	void offeredControls(std::vector<Offered>&) const override {}
+	/// THE PRESS, as a click delivers it (a case presses without a window).
+	void pressForTest() const {
+		if (press_) {
+			press_();
+		}
+	}
+	static constexpr float kWidth = 40.0f;
+	static constexpr float kHeight = 14.0f;
+
+private:
+	std::function<void()> press_;
+};
+
 class SamplerCard final : public GenericCard {
 public:
 	SamplerCard(backplane::DeviceHost& host, DeviceInstanceId id, Notifier* notifier = nullptr);
@@ -118,6 +144,9 @@ public:
 	[[nodiscard]] SampleStrip& stripForTest() const { return *strip_; }
 	/// WHAT THE PICTURE'S LABEL SAYS.
 	[[nodiscard]] std::string labelForTest() const { return label(); }
+	[[nodiscard]] SampleLoadButton& loadButtonForTest() const { return *load_; }
+	/// WHAT THE FILE DIALOG'S ANSWER DOES (`chooseFile`'s callback), for a case that cannot open a dialog.
+	void dialogAnsweredForTest(const FileDialogResult& r);
 
 protected:
 	float bodyTopInset() const override { return kStripHeight + kStripGap; }
@@ -131,6 +160,7 @@ private:
 	Notifier* notifier_ = nullptr;
 	FileDialog dialog_; ///< the card's own: gone with it, so an answer never reaches a card that has gone
 	std::unique_ptr<SampleStrip> strip_;
+	std::unique_ptr<SampleLoadButton> load_;
 	std::string drawnLabel_;
 	uint64_t drawnSerial_ = 0;
 };
@@ -149,15 +179,21 @@ public:
 	void resized() override;
 	bool updateContent() override;
 	[[nodiscard]] SampleStrip& stripForTest() const { return *strip_; }
+	[[nodiscard]] SampleLoadButton& loadButtonForTest() const { return *load_; }
+	void dialogAnsweredForTest(const FileDialogResult& r);
+	/// WHAT THE WINDOW'S PICTURE'S LABEL SAYS.
+	[[nodiscard]] std::string labelForTest() const;
 
 protected:
 	[[nodiscard]] float bodyTopInset() const override { return kStripHeight + kStripGap; }
 
 private:
 	[[nodiscard]] void* sampleStorage() const { return ownHost().containerSurfaceOf(deviceId()); }
+	void answered(const FileDialogResult& r);
 	Notifier* notifier_ = nullptr;
 	FileDialog dialog_;
 	std::unique_ptr<SampleStrip> strip_;
+	std::unique_ptr<SampleLoadButton> load_;
 	uint64_t drawnSerial_ = 0;
 	std::string drawnLabel_;
 };
@@ -165,7 +201,11 @@ private:
 /// THE FILE ROAD BOTH SURFACES TAKE: load `path` into the device's running instance, tell the host its body moved, and say what
 /// happened. Whether it took.
 bool loadSampleInto(backplane::DeviceHost& host, DeviceInstanceId id, Notifier* notifier, const std::string& path);
-/// WHAT THE PICTURE'S LABEL SAYS for the device's running instance: its file, what is wrong with it, and where it lives.
+/// WHAT THE PICTURE'S LABEL SAYS for the device's running instance: the last hand load's failure while there is one (it stays until a good
+/// load), else its file, what is wrong with it, and where it lives.
 std::string sampleLabel(backplane::DeviceHost& host, DeviceInstanceId id);
+/// THE FILE DIALOG'S ANSWER, ON EITHER SURFACE: a file is loaded; a failure of the dialog road leaves the persistent line (the reason
+/// names the URI where there was one) and the notice; a cancel does nothing.
+void sampleDialogAnswered(backplane::DeviceHost& host, DeviceInstanceId id, Notifier* notifier, const FileDialogResult& r);
 
 } // namespace feathers::ui

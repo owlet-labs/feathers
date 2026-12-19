@@ -53,6 +53,9 @@ struct OpsSampler {
 	SamplePointer pointer;
 	LoadError status = LoadError::Ok;
 	bool outside = false;
+	/// THE LAST HAND LOAD'S FAILURE, as its persistent line (`notLoadedLine`), until the next good load; and whether the pointer held is good for this session only.
+	std::string failure;
+	bool sessionOnly = false;
 
 	// THE AUDIO THREAD'S: what this instance plays from (its own slot's, or its bus instance's), and where it is.
 	const SampleData* data = nullptr;
@@ -174,15 +177,16 @@ void follow(OpsSampler& ops, const SamplePointer& p) {
 	ops.pointer = p;
 	const std::string root = sampleRoot();
 	const std::string where = resolvePointer(p, root);
+	ops.sessionOnly = documentPortalId(where).has_value(); // a patch that stored a portal path: it reads now, and the note says for how long
 	if (where.empty()) {
 		ops.status = LoadError::BadPath;
 		ops.outside = false;
 		ops.slot.post(makeSampleData(nullptr, {}));
 		return;
 	}
-	Taken t = readSample(where, &p);
+	Taken t = readRecalled(where, p, &ops.failure); // the host's path, then the portal's for it, before the line says "Not loaded"
 	ops.status = t.error;
-	ops.outside = t.error == LoadError::Ok && !isUnderRoot(t.facts.resolved, root);
+	ops.outside = t.error == LoadError::Ok && !isUnderRoot(where, root);
 	ops.slot.post(makeSampleData(t.error == LoadError::Ok ? std::move(t.buffers) : nullptr, displayName(where)));
 }
 
@@ -192,13 +196,18 @@ LoadResult loadFile(void* storage, const std::string& path) {
 	OpsSampler& ops = asOps(storage);
 	Taken t = readSample(path, nullptr);
 	if (t.error != LoadError::Ok) {
-		return LoadResult { false, reasonText(t.error) }; // the sample that was there stays
+		ops.failure = notLoadedLine(reasonText(t.error), path); // the sample that was there stays, and the line says what was handed over
+		return LoadResult { false, reasonText(t.error) };
 	}
 	const std::string root = sampleRoot();
+	// A PORTAL DOCUMENT IS REMEMBERED BY THE HOST'S OWN PATH, when the portal says it; else by the portal path, said to be for this session only.
+	const PointerPlace place = pointerPlaceFor(path, t.facts.resolved);
 	ops.hasPointer = true;
-	ops.pointer = pointerFor(t.facts.resolved, t.facts.bytes, t.hash, root);
+	ops.pointer = pointerFor(place.path, t.facts.bytes, t.hash, root);
 	ops.status = LoadError::Ok;
-	ops.outside = !isUnderRoot(t.facts.resolved, root);
+	ops.outside = !isUnderRoot(place.path, root);
+	ops.sessionOnly = !place.survives;
+	ops.failure.clear();
 	ops.slot.post(makeSampleData(std::move(t.buffers), displayName(t.facts.resolved)));
 	return LoadResult { true, {} };
 }
@@ -209,8 +218,14 @@ void clearSample(void* storage) {
 	ops.pointer = {};
 	ops.status = LoadError::Ok;
 	ops.outside = false;
+	ops.sessionOnly = false;
+	ops.failure.clear();
 	ops.slot.post(makeSampleData(nullptr, {}));
 }
+
+std::string loadFailure(const void* storage) { return asOps(storage).failure; }
+
+void noteLoadFailure(void* storage, const std::string& line) { asOps(storage).failure = line; }
 
 std::string sampleName(const void* storage) {
 	const OpsSampler& ops = asOps(storage);
@@ -230,7 +245,12 @@ std::string unavailableReason(const void* storage) {
 }
 
 std::string locationNote(const void* storage) {
-	return asOps(storage).outside ? std::string("outside the sample folder") : std::string();
+	const OpsSampler& ops = asOps(storage);
+	std::string note = ops.outside ? std::string("outside the sample folder") : std::string();
+	if (ops.hasPointer && ops.sessionOnly) {
+		note += (note.empty() ? "" : "; ") + std::string(kSessionOnlyNote);
+	}
+	return note;
 }
 
 std::vector<float> samplePeaks(const void* storage) {

@@ -20,7 +20,10 @@
 #include "plugin/ui/theme.h"
 
 #include "device/utf8_path.h"
+#include "fx/sampler/sample_file.h"
 #include "fx/wavetable/wavetable_user.h"
+#include "plugin/ui/document_portal.h"
+#include "plugin/ui/sampler_card.h"
 #include "plugin/ui/fm_joined_cell.h"
 
 #include <algorithm>
@@ -160,6 +163,16 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 	if (smpRootAt_ != npos && smpStartAt_ != npos && smpEndAt_ != npos && smpLoopAt_ != npos) {
 		load_ = std::make_unique<FmSampleChip>([this] { chooseSample(); });
 		addChild(load_.get());
+		sampleLineFrame_ = std::make_unique<FmSampleLine>([this](const std::string& path) { (void)loadSampleFile(path); }); // the picker's own road
+		addChild(sampleLineFrame_.get());
+		samplePicture_ = std::make_unique<FmSamplePicture>(
+		    [this] {
+			    const void* s = tableStorage();
+			    return s != nullptr ? fsrc::samplePeaks(s) : std::vector<float> {};
+		    },
+		    controlAt(smpStartAt_), controlAt(smpEndAt_), controlAt(smpLoopAt_));
+		addChild(samplePicture_.get());
+		portal::installHostPathMapper();
 		sampleStart_ = makeKnob(smpStartAt_, "Start");
 		sampleEnd_ = makeKnob(smpEndAt_, "End");
 		sampleRoot_ = std::make_unique<ValueBox>(controlAt(smpRootAt_), "Root");
@@ -372,6 +385,7 @@ float FmSourceCard::openHeightFor(int kind) const {
 	}
 	else if (kind == kSampleKind) {
 		h += kBoxHeight + kRowGap;                                  // the file's name, under Kind (before the knobs: added here, the knob row is counted above)
+		h += FmSamplePicture::kHeight + kRowGap;                    // the file's picture
 		h += kRowGap + kBoxHeight;                                  // [Root | Loop | Poly]
 		h += kRowGap + 2.0f * kBoxHeight + kBoxGap;                 // [Oct | Semi | n : d], [Coarse | Fine]
 	}
@@ -427,8 +441,20 @@ void FmSourceCard::layOut() {
 	}
 	// THE SAMPLE'S NAME LINE: drawn in `drawContent` (the file, or why it is silent).
 	sampleLineBox_ = sample ? visage::Bounds(left, y, width, kBoxHeight) : visage::Bounds {};
+	if (sampleLineFrame_ != nullptr) {
+		sampleLineFrame_->setBounds(left, y, width, kBoxHeight);
+		sampleLineFrame_->setVisible(open && sample);
+	}
 	if (sample) {
 		y += kBoxHeight + kRowGap;
+	}
+	// AND THE FILE'S PICTURE under it.
+	if (samplePicture_ != nullptr) {
+		samplePicture_->setBounds(left, y, width, FmSamplePicture::kHeight);
+		samplePicture_->setVisible(open && sample);
+	}
+	if (sample) {
+		y += FmSamplePicture::kHeight + kRowGap;
 	}
 	// THE KNOB ROW: three columns. Level and the kind's second knob, then the chips stacked (Remove fundamental and Normalize for the table, and Poly for every kind).
 	const float third = width / 3.0f;
@@ -571,6 +597,9 @@ bool FmSourceCard::updateContent() {
 	if (kindNow() == kSampleKind && load_ != nullptr) {
 		const std::string before = sampleLine_;
 		tellSample();
+		if (sampleLine_ != before && samplePicture_ != nullptr) {
+			samplePicture_->redraw(); // a new file, or none: a new picture
+		}
 		changed = changed || sampleLine_ != before;
 	}
 	if (kindNow() == 3) {
@@ -661,16 +690,64 @@ void FmSourceCard::chooseTable() {
 
 void FmSourceCard::drawHeadExtras(visage::Canvas& canvas) { drawSlotMenu(canvas, kMuted); }
 
-void FmSourceCard::drawContent(visage::Canvas& canvas) {
-	if (sampleLineBox_.width() <= 0.0f || folded() || kindNow() != kSampleKind) {
+void FmSourceCard::drawContent(visage::Canvas&) {}
+
+FmSamplePicture::FmSamplePicture(std::function<std::vector<float>()> peaks, DeviceControl& start, DeviceControl& end, DeviceControl& loop)
+    : peaks_(std::move(peaks)), start_(&start), end_(&end), loop_(&loop) {
+	installTooltipHover(*this, *this);
+}
+
+const char* FmSamplePicture::tooltipAt(visage::Point) const {
+	return "The sample: the part Start and End play is bright, shaded while Loop is on. Drop a file on the line above, or press Load.";
+}
+
+void FmSamplePicture::draw(visage::Canvas& canvas) {
+	const auto w = static_cast<float>(width());
+	const auto h = static_cast<float>(height());
+	canvas.setColor(withAlpha(kVoid, 0.6f));
+	canvas.roundedRectangle(0.0f, 0.0f, w, h, 3.0f);
+	constexpr float kInset = 3.0f;
+	const float span = std::max(1.0f, w - 2.0f * kInset);
+	const auto xOf = [&](double f) { return kInset + static_cast<float>(std::clamp(f, 0.0, 1.0)) * span; };
+	const double a = start_->value();
+	const double b = end_->value() > a ? end_->value() : 1.0; // an end at or before the start plays to the file's end
+	const float x0 = xOf(a);
+	const float x1 = xOf(b);
+	const std::vector<float> peaks = peaks_ ? peaks_() : std::vector<float> {};
+	const float wave = std::max(1.0f, h - 2.0f * kInset);
+	const float mid = 0.5f * h;
+	if (peaks.empty()) {
+		canvas.setColor(withAlpha(kMuted, 0.9f));
+		canvas.text("no sample", font(kKnobReadoutSize), visage::Font::kCenter, 0.0f, 0.0f, w, h);
 		return;
 	}
-	// THE SAMPLE'S LINE: the file's name in ink, or why there is no sound, muted.
-	const bool plays = load_ != nullptr && fsrc::hasSample(tableStorage()) && fsrc::sampleUnavailableReason(tableStorage()).empty();
+	if (loop_->value() >= 0.5) {
+		canvas.setColor(withAlpha(kAccent, 0.12f));
+		canvas.rectangle(x0, kInset, std::max(1.0f, x1 - x0), wave);
+	}
+	drawSamplePeaks(canvas, peaks, kInset, span, mid, wave, x0, x1);
+	canvas.setColor(kAccent);
+	for (const float x : { x0, x1 }) {
+		canvas.segment(x, kInset, x, kInset + wave, 1.2f, true);
+	}
+}
+
+FmSampleLine::FmSampleLine(std::function<void(const std::string&)> load) : load_(std::move(load)) { installTooltipHover(*this, *this); }
+
+void FmSampleLine::draw(visage::Canvas& canvas) {
+	// THE SAMPLE'S LINE: the file's name in ink; a failure, or why there is no sound, muted.
 	canvas.setColor(kSurface);
-	canvas.roundedRectangle(sampleLineBox_.x(), sampleLineBox_.y(), sampleLineBox_.width(), sampleLineBox_.height(), 4.0f);
-	canvas.setColor(plays ? kInk : kMuted);
-	canvas.text(sampleLine_, font(kKnobReadoutSize), visage::Font::kCenter, sampleLineBox_.x() + 4.0f, sampleLineBox_.y(), sampleLineBox_.width() - 8.0f, sampleLineBox_.height());
+	canvas.roundedRectangle(0.0f, 0.0f, width(), height(), 4.0f);
+	canvas.setColor(plays_ ? kInk : kMuted);
+	canvas.text(line_, font(kKnobReadoutSize), visage::Font::kCenter, 4.0f, 0.0f, std::max(0.0f, width() - 8.0f), height());
+}
+
+std::string FmSampleLine::dragDropFileExtensionRegex() { return fx::sampler::kAudioDropRegex; }
+
+void FmSampleLine::dropFiles(const std::vector<std::string>& paths) {
+	if (!paths.empty() && load_) {
+		load_(paths.front());
+	}
 }
 
 FmSampleChip::FmSampleChip(std::function<void()> press) : press_(std::move(press)) {
@@ -706,13 +783,23 @@ void FmSourceCard::tellSample() {
 	if (storage == nullptr) {
 		line = "No sample loaded";
 	}
+	else if (std::string failed = fsrc::sampleLoadFailure(storage); !failed.empty()) {
+		line = std::move(failed); // until the next good load: what was handed over and why it was not taken
+	}
 	else if (const std::string why = fsrc::sampleUnavailableReason(storage); !why.empty()) {
 		line = fsrc::sampleName(storage).empty() ? why : fsrc::sampleName(storage) + ": " + why;
 	}
 	else {
 		line = fsrc::sampleName(storage);
+		if (const std::string note = fsrc::sampleSessionNote(storage); !note.empty()) {
+			line += " · " + note;
+		}
 	}
 	sampleLine_ = line;
+	const bool plays = storage != nullptr && fsrc::hasSample(storage) && fsrc::sampleUnavailableReason(storage).empty() && fsrc::sampleLoadFailure(storage).empty();
+	if (sampleLineFrame_ != nullptr) {
+		sampleLineFrame_->setLine(line, plays);
+	}
 	load_->setSays(line);
 	load_->setAvailable(storage != nullptr && FileDialog::available());
 }
@@ -727,6 +814,8 @@ bool FmSourceCard::loadSampleFile(const std::string& path) {
 		if (notifier_ != nullptr) {
 			notifier_->say("Not loaded: " + result.reason);
 		}
+		(void)updateContent(); // the line shows what was handed over and why, at once
+		redraw();
 		return false;
 	}
 	host_.bodyEdited(device_);
@@ -744,14 +833,26 @@ void FmSourceCard::chooseSample() {
 	o.title = "Load sample";
 	o.filters = { { "Audio", { "wav", "aif", "aiff", "flac" } } };
 	o.parent = nativeWindowOf(this);
-	(void)dialog_.open(o, [this](const FileDialogResult& r) {
-		if (r.chosen()) {
-			(void)loadSampleFile(feathers::utf8Of(r.path));
-		}
-		else if (r.status == FileDialogResult::Status::Failed && notifier_ != nullptr) {
-			notifier_->say(r.error);
-		}
-	});
+	(void)dialog_.open(o, [this](const FileDialogResult& r) { sampleDialogAnsweredForTest(r); });
+}
+
+void FmSourceCard::sampleDialogAnsweredForTest(const FileDialogResult& r) {
+	if (r.chosen()) {
+		(void)loadSampleFile(feathers::utf8Of(r.path));
+		return;
+	}
+	if (r.status != FileDialogResult::Status::Failed) {
+		return; // a cancel is not a failure
+	}
+	// THE DIALOG ROAD FAILED (no portal answer, no dialog, not a local file, closed without an answer): the line says so, with the URI where there was one.
+	if (void* storage = tableStorage(); storage != nullptr) {
+		fsrc::noteSampleLoadFailure(storage, fx::sampler::notLoadedLine(r.error, {}));
+	}
+	if (notifier_ != nullptr) {
+		notifier_->say(r.error);
+	}
+	(void)updateContent();
+	redraw();
 }
 
 std::vector<fsrc::Param> FmSourceCard::addressedParamsForTest() const {

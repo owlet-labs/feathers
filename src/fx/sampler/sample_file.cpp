@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <cmath>
@@ -393,6 +394,95 @@ fs::path under(const fs::path& child, const fs::path& base) {
 
 bool isUnderRoot(const std::string& absolute, const std::string& root) {
 	return !under(feathers::pathFromUtf8(absolute).lexically_normal(), rootPath(root)).empty();
+}
+
+namespace {
+
+std::vector<std::string>& portalRootsForTest() {
+	static std::vector<std::string> roots;
+	return roots;
+}
+
+std::atomic<HostPathMapper> gHostPathMapper { nullptr };
+
+/// THE ID AFTER `root/` in `path` (its first component, a document directory), when there is one and a name after it.
+std::optional<std::string> idUnder(std::string_view path, std::string_view root) {
+	if (root.empty() || path.size() <= root.size() + 1 || path.substr(0, root.size()) != root || path[root.size()] != '/') {
+		return std::nullopt;
+	}
+	const std::string_view rest = path.substr(root.size() + 1);
+	const size_t slash = rest.find('/');
+	if (slash == 0 || slash == std::string_view::npos || slash + 1 >= rest.size()) {
+		return std::nullopt;
+	}
+	return std::string(rest.substr(0, slash));
+}
+
+} // namespace
+
+std::optional<std::string> documentPortalId(std::string_view path) {
+	const std::vector<std::string>& test = portalRootsForTest();
+	if (!test.empty()) {
+		for (const std::string& root : test) {
+			if (auto id = idUnder(path, root)) {
+				return id;
+			}
+		}
+		return std::nullopt;
+	}
+	// `/run/flatpak/doc/<id>/...`, and `/run/user/<digits>/doc/<id>/...`.
+	if (auto id = idUnder(path, "/run/flatpak/doc")) {
+		return id;
+	}
+	constexpr std::string_view kUser = "/run/user/";
+	if (path.substr(0, kUser.size()) != kUser) {
+		return std::nullopt;
+	}
+	size_t at = kUser.size();
+	while (at < path.size() && std::isdigit(static_cast<unsigned char>(path[at])) != 0) {
+		++at;
+	}
+	if (at == kUser.size()) {
+		return std::nullopt;
+	}
+	return idUnder(path, std::string(path.substr(0, at)) + "/doc");
+}
+
+void setDocumentPortalRootsForTest(std::vector<std::string> roots) { portalRootsForTest() = std::move(roots); }
+
+void setHostPathMapper(HostPathMapper mapper) { gHostPathMapper.store(mapper, std::memory_order_release); }
+
+namespace {
+std::atomic<DocumentPathFinder> gDocumentPathFinder { nullptr };
+} // namespace
+
+void setDocumentPathFinder(DocumentPathFinder finder) { gDocumentPathFinder.store(finder, std::memory_order_release); }
+
+DocumentPathFinder documentPathFinder() { return gDocumentPathFinder.load(std::memory_order_acquire); }
+
+HostPathMapper hostPathMapper() { return gHostPathMapper.load(std::memory_order_acquire); }
+
+PointerPlace pointerPlaceFor(const std::string& handed, const std::string& resolved) {
+	if (!documentPortalId(handed).has_value()) {
+		return { resolved, true };
+	}
+	const HostPathMapper map = hostPathMapper();
+	const std::string host = map != nullptr ? map(handed) : std::string {};
+	if (host.empty()) {
+		return { handed, false };
+	}
+	return { host, true };
+}
+
+std::string notLoadedLine(std::string_view reason, std::string_view where) {
+	std::string line = "Not loaded: ";
+	line += reason.empty() ? std::string_view("the file could not be read") : reason;
+	if (!where.empty()) {
+		line += " (";
+		line += where;
+		line += ")";
+	}
+	return line;
 }
 
 SamplePointer pointerFor(const std::string& absolute, uint64_t bytes, uint64_t hash, const std::string& root) {

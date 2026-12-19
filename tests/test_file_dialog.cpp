@@ -1052,3 +1052,77 @@ TEST_CASE("file dialog: available() asks the backend open() would use — the sc
 		CHECK(FileDialog::available());
 	}
 }
+
+// THE DOCUMENTS PORTAL'S QUESTION AND A FAKE ANSWER: where on the host a sandbox's document is. The reply is built here from the
+// method's declared signature (`a{say}`: id to a NUL-terminated byte string), not from the code that reads it.
+#include "plugin/ui/document_portal.h"
+
+namespace {
+
+feathers::ui::dbus::Message hostPathsReply(const std::vector<std::pair<std::string, std::string>>& entries, bool terminate = true) {
+	namespace dbus = feathers::ui::dbus;
+	dbus::Message m;
+	m.type = dbus::Type::MethodReturn;
+	m.serial = 9;
+	m.replySerial = 4;
+	m.signature = "a{say}";
+	dbus::Writer w;
+	const dbus::Writer::ArrayMark outer = w.beginArray(8);
+	for (const auto& [id, path] : entries) {
+		w.beginStruct();
+		w.string(id);
+		const dbus::Writer::ArrayMark bytes = w.beginArray(1);
+		for (const char c : path) {
+			w.byte(static_cast<uint8_t>(c));
+		}
+		if (terminate) {
+			w.byte(0);
+		}
+		w.endArray(bytes);
+	}
+	w.endArray(outer);
+	m.body = w.take();
+	return m;
+}
+
+} // namespace
+
+TEST_CASE("document portal: GetHostPaths asks the Documents portal for the ids given, and its a{say} reply maps each id to the host path, the NUL dropped") {
+	namespace dbus = feathers::ui::dbus;
+	namespace portal = feathers::ui::portal;
+	const dbus::Message call = portal::getHostPathsCall({ "9f3a", "b7" }, 4);
+	CHECK(call.type == dbus::Type::MethodCall);
+	CHECK(call.destination == "org.freedesktop.portal.Documents");
+	CHECK(call.path == "/org/freedesktop/portal/documents");
+	CHECK(call.interface == "org.freedesktop.portal.Documents");
+	CHECK(call.member == "GetHostPaths");
+	CHECK(call.signature == "as");
+	{
+		dbus::Reader r(call);
+		const size_t end = r.beginArray(4);
+		std::vector<std::string> ids;
+		while (r.ok() && r.pos() < end) {
+			ids.push_back(r.string());
+		}
+		CHECK(r.ok());
+		CHECK(ids == std::vector<std::string> { "9f3a", "b7" });
+	}
+	// THE FAKE ANSWER: two documents.
+	const auto got = portal::parseHostPaths(hostPathsReply({ { "9f3a", "/home/someone/Music/kick.wav" }, { "b7", "/media/disk/snare.flac" } }));
+	REQUIRE(got.has_value());
+	CHECK(got->size() == 2);
+	CHECK(got->at("9f3a") == "/home/someone/Music/kick.wav");
+	CHECK(got->at("b7") == "/media/disk/snare.flac");
+	// AN UNTERMINATED BYTE STRING READS THE SAME; an empty reply is an empty map.
+	CHECK(portal::parseHostPaths(hostPathsReply({ { "c", "/x/y.wav" } }, false))->at("c") == "/x/y.wav");
+	CHECK(portal::parseHostPaths(hostPathsReply({}))->empty());
+	// AN ERROR, OR A REPLY OF ANOTHER SHAPE, IS NO ANSWER.
+	dbus::Message error = hostPathsReply({ { "c", "/x" } });
+	error.type = dbus::Type::Error;
+	CHECK_FALSE(portal::parseHostPaths(error).has_value());
+	dbus::Message wrong = hostPathsReply({ { "c", "/x" } });
+	wrong.signature = "a{ss}";
+	CHECK_FALSE(portal::parseHostPaths(wrong).has_value());
+	// A PATH THAT IS NO PORTAL DOCUMENT IS NOT ASKED ABOUT: no bus is touched, the answer is empty.
+	CHECK(portal::hostPathOf("/home/someone/Music/kick.wav").empty());
+}

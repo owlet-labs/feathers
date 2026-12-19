@@ -9616,6 +9616,8 @@ struct KeyRig {
 	/// take the turn): the cursor and the click are then that window's, and what the case saw says nothing of the plugin. The case is run again.
 	bool watching = false;
 	bool occluded = false;
+	/// A CASE THAT NEEDS TO ACT INSIDE THE SETTLING TIME says here that the venue was too slow for it to have done so (a run under a sanitizer, or beside other builds): not a finding.
+	bool slow = false;
 	void watch() {
 		if (!watching) {
 			return;
@@ -9723,10 +9725,22 @@ void inFairVenue(Body body) {
 		f.checks.clear();
 		KeyRig r;
 		body(r, f);
-		if (!r.occluded) {
+		if (!r.occluded && !r.slow) {
 			break;
 		}
-		MESSAGE("another process's window was on top of the plugin's: run again");
+		const char* const why = r.occluded ? "another process's window was on top of the plugin's: run again"
+		                                  : "the venue was too slow to act inside the settling time: run again";
+		MESSAGE(why);
+		if (attempt == 9 && !r.occluded) {
+#if defined(__SANITIZE_ADDRESS__)
+			// NEVER FAST ENOUGH IN TEN TRIES, UNDER A SANITIZER: the case could not have shown the other outcome, so it says nothing, and says that it said nothing.
+			MESSAGE("SKIPPED: the sanitized venue was too slow to act inside the settling time in ten runs");
+			f.checks.clear();
+#else
+			// IN A PLAIN BUILD THAT IS A FINDING, not a skip: the venue is loaded past what the case can be run in, and a green here would mean nothing.
+			f.check(false, "the venue was too slow to act inside the settling time in ten runs");
+#endif
+		}
 	}
 	for (const auto& [ok, what] : f.checks) {
 		CHECK_MESSAGE(ok, what);
@@ -9801,8 +9815,14 @@ TEST_CASE("standalone Chain plugin: a text cursor that appears just after a clic
 		pressOnPlugin(r);
 		XTestFakeButtonEvent(r.display, 1, False, CurrentTime);
 		XSync(r.display, False);
-		r.beats(8); // inside the settling time: the editor has not answered yet
+		const auto released = std::chrono::steady_clock::now();
+		// INSIDE THE SETTLING TIME (120 ms): the editor has not answered yet. Beats until 15 ms have passed, at most eight, and the clock decides whether the venue allowed it:
+		// a beat under a sanitizer, or beside other builds, takes long enough for the time to be over before the cursor is set, and then the case shows nothing.
+		for (int beat = 0; beat < 8 && std::chrono::steady_clock::now() - released < std::chrono::milliseconds(15); ++beat) {
+			r.beats(1);
+		}
 		REQUIRE(r.probeExt->setTextCursor(r.hosted, true));
+		r.slow = std::chrono::steady_clock::now() - released > std::chrono::milliseconds(80);
 		settle(r);
 		f.check(r.focus() == r.pluginWindow, "the plugin keeps the keyboard once its text cursor has come up");
 	});

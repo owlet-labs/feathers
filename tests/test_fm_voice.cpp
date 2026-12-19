@@ -2329,7 +2329,7 @@ std::vector<float> switchOnRoad(std::vector<float>* aloneFirst) {
 }
 
 /// (c) A NOISE CARRIER TAKING AM AND RING FROM A SUB (and an FM that a Noise cannot take), and a SUB MODULATING A BASIC SLOT; `noiseFm` the FM index into the Noise.
-std::vector<float> noiseSubRoad(float noiseFm) {
+std::vector<float> noiseSubRoad(float noiseFm, float subFm = 0.6f) {
 	fmx::Controls c = pin2Off();
 	c.slot[0].kind = fmx::Kind::Noise;
 	c.slot[0].level = 0.6f;
@@ -2342,7 +2342,7 @@ std::vector<float> noiseSubRoad(float noiseFm) {
 	c.slot[3].octave = 0;
 	c.slot[3].level = 0.0f;
 	c.route[static_cast<size_t>(fmx::routeIndex(0, 1))] = { noiseFm, 0.4f, 0.3f };
-	c.route[static_cast<size_t>(fmx::routeIndex(2, 3))].fm = 0.6f;
+	c.route[static_cast<size_t>(fmx::routeIndex(2, 3))].fm = subFm;
 	fmx::Voice v = makeVoice(c, 174.6, 21);
 	return cutMono(v, 2048, 32);
 }
@@ -2448,6 +2448,8 @@ TEST_CASE("the second pin, (c) a Noise carrier modulated by a Sub, and a Sub int
 	const std::vector<float> withoutFm = noiseSubRoad(0.0f);
 	CHECK(withFm == withoutFm);
 	CHECK(rms(withFm, 0, 2048) > 0.1);
+	// AND THE SUB INTO THE BASIC SLOT IS HEARD: the same road with that FM at 0 is another sound.
+	CHECK(worstPin2(withFm, noiseSubRoad(0.7f, 0.0f)) > 0.05f);
 #if FEATHERS_PINNED_PLATFORM
 	CHECK(pin2Hash(withFm) == 17279470160721098557ull);
 #endif
@@ -2455,7 +2457,7 @@ TEST_CASE("the second pin, (c) a Noise carrier modulated by a Sub, and a Sub int
 
 TEST_CASE("the second pin, (d) a Table with warp Variations (Fold biased, Clip softened, hard sync's reset phase, a long Sync window) is the same whatever the call cuts") {
 	const std::vector<float> a = variationRoad(32);
-	const std::vector<float> b = variationRoad(8); // multiples of four host samples, the raw voice's calls
+	const std::vector<float> b = variationRoad(8); // a call is cut to a multiple of four (the raw voice's `beginCall` renders whole groups of four and refuses fewer); the grouped voice in (a) takes any cut
 	CHECK(a == b);
 	CAPTURE(rms(a, 0, 2048));
 	CAPTURE(rms(a, 2048, 2048));
@@ -2468,7 +2470,7 @@ TEST_CASE("the second pin, (d) a Table with warp Variations (Fold biased, Clip s
 
 TEST_CASE("the second pin, (e) a four-slot chain A from B from C from D, Width up, is the same whatever the call cuts") {
 	const std::vector<float> a = chainRoad(32);
-	const std::vector<float> b = chainRoad(8); // the raw voice is called in multiples of four host samples (the grouped voice above covers any cut)
+	const std::vector<float> b = chainRoad(8); // a call is cut to a multiple of four (the raw voice's `beginCall` renders whole groups of four and refuses fewer); the grouped voice in (a) takes any cut
 	CHECK(a == b);
 	CHECK(rms(a, 0, 2048) > 0.3);
 #if FEATHERS_PINNED_PLATFORM

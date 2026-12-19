@@ -20,7 +20,8 @@
 // move grows with the loops already played. The rebase gives the travel under the new geometry at which the head is where it was. These cases state
 // what that means from the rules alone, by walking the head the long way:
 //   - the SAME FRAME, and the same way through the file where the new region lets it (a ping-pong's leg is kept);
-//   - a released read continues from the same frame: the travel since the release is unchanged;
+//   - a released read continues from the same frame: the travel since the release is unchanged, EXCEPT where the new loop cannot hold
+//     the place it was released at (loop end moved earlier, loop turned on): the frame is kept, the fade is that of a release at the head;
 //   - not a geometry change (fades, crossfade, play): nothing moves;
 //   - a head the new loop cannot hold (the loop end moved behind it): a FORWARD loop wraps it to the loop's start; a PING-PONG turns it at the new far end;
 //   - a head past the new region's end, on a read nothing holds, is finished.
@@ -127,8 +128,7 @@ Walk walk(double travel, const SampleRegion& r, const SampleGate& gate) {
 	if (g.loops && !released) {
 		return walkLoop(t, g);
 	}
-	if (g.loops && released) {
-		const double at = std::max(0.0, gate.releasedAt);
+	if (g.loops && released) {		const double at = std::max(0.0, gate.releasedAt);
 		w.u = walkLoop(at, g).u + (t - at);
 	}
 	else {
@@ -174,7 +174,19 @@ std::string judge(double travel, const SampleGate& gate, const SampleRegion& pre
 	// THE KEY MOVES WITH THE TRAVEL.
 	if (releasedNow) {
 		const double since = travel - gate.releasedAt;
-		if (!got.gate.released || std::fabs((got.travel - got.gate.releasedAt) - since) > 1e-6) {
+		if (!got.gate.released) {
+			return "the key changed";
+		}
+		// A released read whose place before the release the new loop cannot hold keeps its frame, not its time since.
+		if (g2.loops && (u2 - since) >= g2.u1 - 1e-9) {
+			// THE FADE IS BY POSITION: the gain is that of a release made at the head, with no jump.
+			const SampleRead now = sampleRegionRead(got.travel, next, kFile, got.gate);
+			const SampleRead fresh = sampleRegionRead(got.travel, next, kFile, SampleGate {true, got.travel});
+			if (!(now.gain >= 0.0f && now.gain <= 1.0f) || std::fabs(now.gain - fresh.gain) > 1e-6f) {
+				return "unholdable release: the fade is not that of a release at the head: " + std::to_string(now.gain) + " want " + std::to_string(fresh.gain);
+			}
+		}
+		else if (std::fabs((got.travel - got.gate.releasedAt) - since) > 1e-6) {
 			return "the release moved relative to the head: since " + std::to_string(since) + " now " + std::to_string(got.travel - got.gate.releasedAt);
 		}
 	}
@@ -257,8 +269,7 @@ TEST_CASE("the rebase, by hand: a flip turns the head round about the same frame
 	CHECK(sampleHeadAt(turned.travel, flipped, kFile, turned.gate).frame == doctest::Approx(250.0));
 }
 
-TEST_CASE("the rebase, by hand: a loop end moved behind the head wraps a forward loop to its start and turns a ping-pong at its new far end") {
-	SampleRegion f = region(0.0, 1000.0, 200.0, 400.0, SampleLoop::Forward);
+TEST_CASE("the rebase, by hand: a loop end moved behind the head wraps a forward loop to its start and turns a ping-pong at its new far end") {	SampleRegion f = region(0.0, 1000.0, 200.0, 400.0, SampleLoop::Forward);
 	SampleRegion fNext = f;
 	fNext.loopEnd = 300.0; // the head is at 350 (T = 550): behind the new end
 	const SampleRebase fr = sampleRebase(550.0, {}, f, fNext, kFile);

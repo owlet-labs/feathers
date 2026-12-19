@@ -96,8 +96,8 @@ TEST_CASE("sample voice, continuity: a loop's end moved after twenty loops leave
 		CAPTURE(behind);
 		fmx::Controls c = sampleSlot();
 		c.slot[0].sampleLoopMode = fmx::SampleLoop::Forward;
-		c.slot[0].sampleLoopStart = 1200.0;
-		c.slot[0].sampleLoopEnd = 1300.0; // a loop of 100 frames
+		c.slot[0].sampleLoopStart = 0.1; // THE LOOP POINTS ARE SHARES of the latched Start .. the live End (1000 .. 3000 here): 1200 and 1300
+		c.slot[0].sampleLoopEnd = 0.15;  // a loop of 100 frames
 		fmx::Voice v = makeVoice(c);
 		render(v, 2048); // twenty loops and a bit
 		const double f0 = v.sampleHeadForTest(0).frame;
@@ -105,7 +105,7 @@ TEST_CASE("sample voice, continuity: a loop's end moved after twenty loops leave
 		REQUIRE(f0 < 1300.0);
 		const double newEnd = behind ? f0 - 10.0 : f0 + 40.0;
 		REQUIRE(newEnd > 1200.0);
-		c.slot[0].sampleLoopEnd = newEnd;
+		c.slot[0].sampleLoopEnd = (newEnd - 1000.0) / 2000.0;
 		v.setControls(c);
 		render(v, 32);
 		const double f1 = v.sampleHeadForTest(0).frame;
@@ -173,12 +173,12 @@ TEST_CASE("sample voice, continuity: Reverse turns round the direction the speed
 	const fmx::SampleHead h = v.sampleHeadForTest(0);
 	CHECK(h.direction == 1);
 	CHECK(std::fabs(h.frame - (1000.0 + 64.0)) < kTol); // forward from Start
-	// and without Reverse the same speed reads from the end, backwards
+	// and without Reverse the same speed reads from the end (its last frame, End - 1), backwards
 	c.slot[0].sampleReverse = false;
 	fmx::Voice w = makeVoice(c);
 	render(w, 64);
 	CHECK(w.sampleHeadForTest(0).direction == -1);
-	CHECK(std::fabs(w.sampleHeadForTest(0).frame - (3000.0 - 64.0)) < kTol);
+	CHECK(std::fabs(w.sampleHeadForTest(0).frame - ((3000.0 - 1.0) - 64.0)) < kTol); // the mirror: frame = (End - 1) - travel
 }
 
 TEST_CASE("sample voice, continuity: Start is latched by a note and by nothing else: a Start moved mid-note and a legato pitch change keep it, a retrigger and a steal take the new one, and a retrigger clears the release") {

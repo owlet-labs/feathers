@@ -2064,3 +2064,173 @@ TEST_CASE("ear-apart slot: a right-ear value moved mid-note ramps with no step, 
 	MESSAGE("max step before " << steady << ", during the ramp " << ramp << ", after " << after);
 	CHECK(ramp <= 1.05 * std::max(steady, after)); // the wave the ramp crosses is between the two, and so are its steps
 }
+
+// THE GENERAL LOOP, PINNED FOR OFF, BASIC AND TABLE SLOTS: every configuration below is given no lean loop (a route, a warp, ears apart or a stack),
+// so each renders through the general per-slot loop that a new slot kind joins. Hashed bit for bit on the pinned platform, from the voice before
+// any such kind existed; a kind added there must leave these sounds alone.
+namespace {
+
+std::shared_ptr<const TableSet> generalPinTable() {
+	std::vector<float> src(static_cast<size_t>(3) * TableSet::kSourceLength);
+	uint32_t z = 777u;
+	for (float& x : src) {
+		z = z * 1664525u + 1013904223u;
+		x = static_cast<float>(static_cast<double>(z >> 8) / 16777216.0 - 0.5);
+	}
+	return TableSet::build(src.data(), 3);
+}
+
+/// OFF EVERYWHERE, then the slots a configuration names.
+fmx::Controls allOff() {
+	fmx::Controls c;
+	for (fmx::SlotControls& s : c.slot) {
+		s.kind = fmx::Kind::Off;
+		s.level = 0.0f;
+	}
+	return c;
+}
+
+std::vector<std::vector<float>> generalLoopRenders() {
+	const std::shared_ptr<const TableSet> set = generalPinTable();
+	const auto table = [&](fmx::SlotControls& s, float position) {
+		s.kind = fmx::Kind::Table;
+		s.table = set.get();
+		s.tableSerial = set->buildSerial();
+		s.position = position;
+	};
+	const auto basicSlot = [](fmx::SlotControls& s, const ShapesMix& shapes, float coarse, float level) {
+		s.kind = fmx::Kind::Basic;
+		s.shapes = shapes;
+		s.coarseSemitones = coarse;
+		s.level = level;
+	};
+	const auto stereo = [](fmx::Voice& v, int host, std::vector<std::vector<float>>* into) {
+		std::vector<float> l(static_cast<size_t>(host)), r(static_cast<size_t>(host));
+		for (int at = 0; at < host; at += 32) {
+			v.renderStereo(l.data() + at, r.data() + at, std::min(32, host - at));
+		}
+		into->push_back(std::move(l));
+		into->push_back(std::move(r));
+	};
+	std::vector<std::vector<float>> all;
+	{
+		// 0 BASIC CARRIER, BASIC MODULATOR: B a sine an octave up into A's saw by FM; C and D Off.
+		fmx::Controls c = allOff();
+		basicSlot(c.slot[0], { 0.0f, 0.0f, 1.0f, 0.0f }, 0.0f, 1.0f);
+		basicSlot(c.slot[1], { 1.0f, 0.0f, 0.0f, 0.0f }, 12.0f, 0.5f);
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.6f;
+		fmx::Voice v = makeVoice(c, 220.0, 4);
+		all.push_back(monoOf(v, 2048));
+	}
+	{
+		// 1 TABLE CARRIER, BASIC MODULATOR by FM and AM, the table at Position 0.6 with its levelling and the fundamental out.
+		fmx::Controls c = allOff();
+		table(c.slot[0], 0.6f);
+		c.slot[0].level = 1.0f;
+		c.slot[0].frameNormalize = true;
+		c.slot[0].removeFundamental = true;
+		basicSlot(c.slot[1], { 0.0f, 1.0f, 0.0f, 0.0f }, 7.0f, 0.4f);
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.3f;
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].am = 0.2f;
+		fmx::Voice v = makeVoice(c, 164.8, 6);
+		all.push_back(monoOf(v, 2048));
+	}
+	{
+		// 2 TABLE MODULATOR INTO A BASIC CARRIER with a phase warp, both ears at Width 0.5.
+		fmx::Controls c = allOff();
+		basicSlot(c.slot[0], { 1.0f, 0.0f, 0.0f, 0.0f }, 0.0f, 0.9f);
+		c.slot[0].warp[0] = { fmwarp::PhaseWarp::Bend, 0.5f, 0.0f };
+		table(c.slot[2], 0.25f);
+		c.slot[2].level = 0.3f;
+		c.slot[2].coarseSemitones = 5.0f;
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 2))].fm = 0.45f;
+		c.width = 0.5f;
+		fmx::Voice v = makeVoice(c, 293.7, 8);
+		stereo(v, 2048, &all);
+	}
+	{
+		// 3 A TABLE WITH ITS EARS APART (the right at its own Position) and an Off slot between it and a ring from D.
+		fmx::Controls c = allOff();
+		table(c.slot[0], 0.8f);
+		c.slot[0].level = 0.8f;
+		c.slot[0].right.position = 0.1f;
+		basicSlot(c.slot[3], { 0.0f, 0.0f, 0.0f, 1.0f }, -5.0f, 0.2f);
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 3))].ring = 0.5f;
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.9f; // from an Off slot: nothing
+		fmx::Voice v = makeVoice(c, 110.0, 12);
+		stereo(v, 2048, &all);
+	}
+	{
+		// 4 A STACKED BASIC CARRIER (three parts, detuned and spread) with FM from a Table, both ears.
+		fmx::Controls c = allOff();
+		basicSlot(c.slot[0], { 0.2f, 0.3f, 0.5f, 0.0f }, 0.0f, 1.0f);
+		c.slot[0].parts = 3;
+		c.slot[0].detuneCents = 25.0f;
+		c.slot[0].spread = 0.6f;
+		table(c.slot[1], 0.4f);
+		c.slot[1].level = 0.0f; // a modulator only
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.35f;
+		fmx::Voice v = makeVoice(c, 196.0, 3);
+		stereo(v, 2048, &all);
+	}
+	{
+		// 5 SLOTS KEPT APART, through the general loop: A Basic modulated by C (Table), B Off, C also in the mix and kept apart.
+		fmx::Controls c = allOff();
+		basicSlot(c.slot[0], { 0.0f, 0.0f, 1.0f, 0.0f }, 0.0f, 0.7f);
+		table(c.slot[2], 0.5f);
+		c.slot[2].level = 0.5f;
+		c.slot[2].coarseSemitones = -12.0f;
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 2))].fm = 0.25f;
+		fmx::Voice v = makeVoice(c, 246.9, 5);
+		v.setSplit(0b0100);
+		std::vector<float> mix(1024), cc(1024);
+		for (int at = 0; at < 1024; at += 32) {
+			float* outs[fmx::kSlots] = { nullptr, nullptr, cc.data() + at, nullptr };
+			v.renderSplitMono(mix.data() + at, outs, 32);
+		}
+		all.push_back(mix);
+		all.push_back(cc);
+	}
+	{
+		// 6 A CHANGE UNDER A RAMP in the general loop: the table's Position and the FM index move half way through.
+		fmx::Controls c = allOff();
+		table(c.slot[0], 0.1f);
+		c.slot[0].level = 1.0f;
+		basicSlot(c.slot[1], { 1.0f, 0.0f, 0.0f, 0.0f }, 19.0f, 0.2f);
+		c.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.2f;
+		fmx::Voice v = makeVoice(c, 130.8, 9);
+		std::vector<float> out(2048);
+		for (int at = 0; at < 2048; at += 32) {
+			if (at == 1024) {
+				fmx::Controls d = c;
+				d.slot[0].position = 0.9f;
+				d.route[static_cast<size_t>(fmx::routeIndex(0, 1))].fm = 0.7f;
+				v.setControls(d);
+			}
+			v.renderMono(out.data() + at, 32);
+		}
+		all.push_back(out);
+	}
+	return all;
+}
+
+} // namespace
+
+TEST_CASE("the general loop, pinned: Off, Basic and Table slot sets sound (the pin is not on silence)") {
+	const auto renders = generalLoopRenders();
+	REQUIRE(renders.size() == 11); // seven configurations, eleven buffers
+	for (size_t i = 0; i < renders.size(); ++i) {
+		INFO("buffer ", i);
+		CHECK(rms(renders[i], 0, static_cast<int>(renders[i].size())) > 0.0f);
+	}
+}
+
+#if FEATHERS_PINNED_PLATFORM
+TEST_CASE("the general loop, pinned: Off, Basic and Table slot sets through the general per-slot loop hash to what the voice made before a sample kind existed") {
+	uint64_t h = 1469598103934665603ull;
+	for (const std::vector<float>& x : generalLoopRenders()) {
+		h = fnvOf(x, h);
+	}
+	CHECK(h == 10697625241948288415ull);
+}
+#endif

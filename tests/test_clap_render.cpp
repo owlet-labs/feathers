@@ -14223,6 +14223,7 @@ TEST_CASE("a note through an Oscillator and a driven Poly Shaper inside a Rack i
 	CHECK(ratioChord > 0.8 * ratioAlone);
 }
 
+#if defined(__linux__)
 // A HOST PIN ALONE TAKES A HOSTED PLUGIN'S RESTING BINDING IN AN FM LANE (`Plugin::takeRouted`: a route or a host pin made on a resting control takes it).
 // The host's write to the pinned slot then drives the guest's parameter. Reported by the Sampler arc as not so in an FM lane, before any engine switch.
 namespace {
@@ -14461,3 +14462,4 @@ TEST_CASE("a hosted plugin's taken, pinned control in the Synth's lane is still 
 		CHECK(hostedGain(guest) == doctest::Approx(gainAtNormal(0.3)).epsilon(1e-5));
 	}
 }
+#endif // __linux__

@@ -170,7 +170,7 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 			    const void* s = tableStorage();
 			    return s != nullptr ? fsrc::samplePeaks(s) : std::vector<float> {};
 		    },
-		    controlAt(smpStartAt_), controlAt(smpEndAt_), controlAt(smpLoopAt_));
+		    controlAt(smpStartAt_), controlAt(smpEndAt_), controlAt(smpLoopAt_), [this](const std::string& path) { (void)loadSampleFile(path); });
 		addChild(samplePicture_.get());
 		portal::installHostPathMapper();
 		// THE PLOT: the file, Start and End, and the loop's two handles (shares of the live Start .. End) while Loop is on; a drop or a click away from the handles is the file road.
@@ -819,13 +819,14 @@ void FmSourceCard::drawHeadExtras(visage::Canvas& canvas) { drawSlotMenu(canvas,
 
 void FmSourceCard::drawContent(visage::Canvas&) {}
 
-FmSamplePicture::FmSamplePicture(std::function<std::vector<float>()> peaks, DeviceControl& start, DeviceControl& end, DeviceControl& loop)
-    : peaks_(std::move(peaks)), start_(&start), end_(&end), loop_(&loop) {
+FmSamplePicture::FmSamplePicture(std::function<std::vector<float>()> peaks, DeviceControl& start, DeviceControl& end, DeviceControl& loop,
+                                 std::function<void(const std::string&)> load)
+    : FmSampleDropFrame(std::move(load)), peaks_(std::move(peaks)), start_(&start), end_(&end), loop_(&loop) {
 	installTooltipHover(*this, *this);
 }
 
 const char* FmSamplePicture::tooltipAt(visage::Point) const {
-	return "The sample: the part Start and End play is bright, shaded while Loop is on. Drop a file on the line above, or press Load.";
+	return "The sample: the part Start and End play is bright, shaded while Loop is on. Drop a WAV, AIFF or FLAC file here, or press Load.";
 }
 
 void FmSamplePicture::draw(visage::Canvas& canvas) {
@@ -859,7 +860,15 @@ void FmSamplePicture::draw(visage::Canvas& canvas) {
 	}
 }
 
-FmSampleLine::FmSampleLine(std::function<void(const std::string&)> load) : load_(std::move(load)) { installTooltipHover(*this, *this); }
+std::string FmSampleDropFrame::dragDropFileExtensionRegex() { return fx::sampler::kAudioDropRegex; }
+
+void FmSampleDropFrame::dropFiles(const std::vector<std::string>& paths) {
+	if (!paths.empty() && load_) {
+		load_(paths.front());
+	}
+}
+
+FmSampleLine::FmSampleLine(std::function<void(const std::string&)> load) : FmSampleDropFrame(std::move(load)) { installTooltipHover(*this, *this); }
 
 void FmSampleLine::draw(visage::Canvas& canvas) {
 	// THE SAMPLE'S LINE: the file's name in ink; a failure, or why there is no sound, muted.
@@ -869,13 +878,6 @@ void FmSampleLine::draw(visage::Canvas& canvas) {
 	canvas.text(line_, font(kKnobReadoutSize), visage::Font::kCenter, 4.0f, 0.0f, std::max(0.0f, width() - 8.0f), height());
 }
 
-std::string FmSampleLine::dragDropFileExtensionRegex() { return fx::sampler::kAudioDropRegex; }
-
-void FmSampleLine::dropFiles(const std::vector<std::string>& paths) {
-	if (!paths.empty() && load_) {
-		load_(paths.front());
-	}
-}
 
 FmSampleChip::FmSampleChip(std::function<void()> press) : press_(std::move(press)) {
 	onMouseDown() = [this](const visage::MouseEvent&) {

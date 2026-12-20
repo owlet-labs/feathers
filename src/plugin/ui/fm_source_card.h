@@ -92,12 +92,26 @@ private:
 	mutable std::string tip_;
 };
 
-/// **THE SAMPLE KIND'S LINE**: the file's name, or (until the next good load) "Not loaded: <reason> (<path>)", or why the oscillator is silent;
-/// and a file DROPPED on it is loaded, by the same rule the Sampler's picture takes one (`fx::sampler::kAudioDropRegex`).
 class SampleStrip;
 class SwitchChip;
 
-class FmSampleLine : public visage::Frame, public TooltipSource {
+/// **A FRAME A SAMPLE FILE IS DROPPED ON**: the first dropped file whose name is audio (`fx::sampler::kAudioDropRegex`, the rule the open plot takes
+/// one by) goes to `load` (the card's `loadSampleFile`, the picker's own road). The Sample kind's name line and its folded mini wave are both one, so
+/// every state of the card has a drop target.
+class FmSampleDropFrame : public visage::Frame {
+public:
+	explicit FmSampleDropFrame(std::function<void(const std::string&)> load) : load_(std::move(load)) {}
+	bool receivesDragDropFiles() override { return true; }
+	std::string dragDropFileExtensionRegex() override;
+	void dropFiles(const std::vector<std::string>& paths) override;
+
+private:
+	std::function<void(const std::string&)> load_;
+};
+
+/// **THE SAMPLE KIND'S LINE**: the file's name, or (until the next good load) "Not loaded: <reason> (<path>)", or why the oscillator is silent;
+/// a file dropped on it is loaded (`FmSampleDropFrame`).
+class FmSampleLine : public FmSampleDropFrame, public TooltipSource {
 public:
 	explicit FmSampleLine(std::function<void(const std::string&)> load);
 	void setLine(std::string line, bool plays) {
@@ -109,23 +123,21 @@ public:
 	}
 	[[nodiscard]] const std::string& line() const noexcept { return line_; }
 	void draw(visage::Canvas& canvas) override;
-	bool receivesDragDropFiles() override { return true; }
-	std::string dragDropFileExtensionRegex() override;
-	void dropFiles(const std::vector<std::string>& paths) override;
 	const char* tooltipAt(visage::Point) const override { return line_.c_str(); }
 	void offeredControls(std::vector<Offered>&) const override {}
 
 private:
-	std::function<void(const std::string&)> load_;
 	std::string line_;
 	bool plays_ = false;
 };
 
 /// **THE SAMPLE KIND'S PICTURE**, read-only: the file's peaks (the Sampler's picture), the part Start and End play brighter, their two markers,
-/// and the span shaded while Loop is on. It edits nothing (the knobs beside it do), so it offers no control.
-class FmSamplePicture : public visage::Frame, public TooltipSource {
+/// and the span shaded while Loop is on. It edits nothing (the knobs beside it do), so it offers no control. The folded card's only picture of the
+/// sample, so a file dropped on it is loaded (`FmSampleDropFrame`): the folded card shows no name line to drop on.
+class FmSamplePicture : public FmSampleDropFrame, public TooltipSource {
 public:
-	FmSamplePicture(std::function<std::vector<float>()> peaks, DeviceControl& start, DeviceControl& end, DeviceControl& loop);
+	FmSamplePicture(std::function<std::vector<float>()> peaks, DeviceControl& start, DeviceControl& end, DeviceControl& loop,
+	                std::function<void(const std::string&)> load);
 	void draw(visage::Canvas& canvas) override;
 	const char* tooltipAt(visage::Point) const override;
 	void offeredControls(std::vector<Offered>&) const override {}

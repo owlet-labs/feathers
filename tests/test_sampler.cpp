@@ -964,7 +964,7 @@ TEST_CASE("sampler engine: a one-shot outlives a short note, plays to its end by
 	CHECK(firstAfter == 0);
 }
 
-TEST_CASE("sampler engine: a gated note ends at its release edge on the same frame an Oscillator's does, and an Oscillator offers no player") {
+TEST_CASE("sampler engine: a gated note ends at its release edge on the same frame an Oscillator's does, and both offer a player (the Oscillator's Sample kind can hold a One-shot's voice)") {
 	const Scratch s;
 	const fs::path file = s.root / "tone.wav";
 	writeFile(file, wavF32({ sineFrames(96000, kToneHz, kRate) }, 48000));
@@ -984,7 +984,12 @@ TEST_CASE("sampler engine: a gated note ends at its release edge on the same fra
 	Rig osc;
 	(void)osc.add("fmsrc");
 	const size_t oscLast = lastSound(osc);
-	CHECK_FALSE(osc.engine.offersVoicePlaying());
+	// THE FM OSCILLATOR OFFERS voicePlaying WHATEVER ITS KIND (the hook is on its descriptor, so any chain holding one offers a player); it answers true only while a One-shot Sample
+	// slot still sounds, so a gated Basic note is not held by it. A device without the hook offers none: a Noise generator.
+	CHECK(osc.engine.offersVoicePlaying());
+	Rig noise;
+	(void)noise.add("noise");
+	CHECK_FALSE(noise.engine.offersVoicePlaying());
 	Rig sampler;
 	(void)addSamplerWith(sampler, file);
 	const size_t smpLast = lastSound(sampler);

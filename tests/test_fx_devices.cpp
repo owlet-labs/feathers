@@ -165,6 +165,21 @@ struct Raw {
 		}
 		// A SAMPLER IS GIVEN A SAMPLE, the way its editor gives it one: with no file it is silent, and every sweep would read a wire.
 		(void)feathers::test::giveFixtureSample(desc, mem);
+		// AND SO IS AN OSCILLATOR, for its Sample kind (alone it plays its own sample now): on the patch road, its body (the table's, empty, and the pointer behind the header), so an unchanged
+		// file is decoded once for the thousands of instances a sweep builds.
+		if (device::sameTag(desc.traits.tag, fx::fmsource::kTraits.tag) && desc.body != nullptr && desc.body->loadState != nullptr) {
+			static const std::vector<uint8_t> body = [] {
+				const std::vector<uint8_t> pointer = feathers::test::fixtureSampleBody();
+				std::vector<uint8_t> b { 'F', 'O', 'S', '1', 0, 0, 0, 0 }; // the magic, then a table of no bytes
+				const auto n = static_cast<uint32_t>(pointer.size());
+				for (int i = 0; i < 4; ++i) {
+					b.push_back(static_cast<uint8_t>(n >> (8 * i)));
+				}
+				b.insert(b.end(), pointer.begin(), pointer.end());
+				return b;
+			}();
+			REQUIRE(desc.body->loadState(mem, body.data(), body.size()));
+		}
 		fields(row);
 	}
 	~Raw() {
@@ -362,6 +377,11 @@ int framesFor(const device::Descriptor& desc, int base) {
 	// **THE SAMPLER'S LOOP IS HEARD ONLY WHERE THE HEAD REACHES ITS END** (the fixture sample's 3000 frames, `sampler_fixture.h`): 1024 frames at the
 	// sweeps' note two octaves above the root read 4096 of them, so the head wraps (Loop on) or stops (off) inside the probe.
 	if (feathers::test::isSampler(desc)) {
+		return std::max(base, 1024);
+	}
+	// **AND THE OSCILLATOR'S SAMPLE KIND, FOR THE SAME REASON**: at the sweeps' note two octaves above its root it reads four frames a sample, so 1024 frames run off the fixture's 3000
+	// (End, Fade Out and the loop's wrap are heard).
+	if (device::sameTag(desc.traits.tag, fx::fmsource::kTraits.tag)) {
 		return std::max(base, 1024);
 	}
 	// **THE DELAY NEEDS TWO TAPS IN THE WINDOW, NOT ONE, AND THE SECOND IS WHAT FEEDBACK MEANS.**
@@ -2434,6 +2454,21 @@ HonestySweep honestySweep(const std::function<bool(const device::Descriptor&)>& 
 			etch.field[static_cast<size_t>(fx::eroder::Param::SlotBAmount)] = 0.7f;
 			arrangements.push_back(etch);
 		}
+		// **THE OSCILLATOR'S SAMPLE KIND** reads its sample controls only with Kind = Sample, and the loop's (its two points and the Crossfade) only with a loop running: one control
+		// moved per arrangement never pairs them. So the OSCILLATOR gets two bases in the Sample kind: a Forward loop over the middle half with a crossfade (the head wraps inside
+		// the probe), and the same loop as Ping-pong.
+		if (device::sameTag(desc->traits.tag, fx::fmsource::kTraits.tag)) {
+			namespace fsrc = fx::fmsource;
+			for (const float loop : { 1.0f, 2.0f }) {
+				DeviceRow sampled = enabledRowFor(*desc);
+				sampled.field[static_cast<size_t>(fsrc::Param::Kind)] = static_cast<float>(fsrc::Kind::Sample);
+				sampled.field[static_cast<size_t>(fsrc::Param::SampleLoop)] = loop;
+				sampled.field[static_cast<size_t>(fsrc::Param::SampleLoopStart)] = 0.25f;
+				sampled.field[static_cast<size_t>(fsrc::Param::SampleLoopEnd)] = 0.75f;
+				sampled.field[static_cast<size_t>(fsrc::Param::SampleCrossfade)] = 0.2f;
+				arrangements.push_back(sampled);
+			}
+		}
 		arrangementsBuilt += static_cast<int>(arrangements.size());
 
 		const auto renderWith = [&](const DeviceRow& row, std::vector<float>& left,
@@ -3152,12 +3187,11 @@ std::vector<std::string> honestyExpected() {
 			expected.push_back(std::string("Oscillator :: Oscillator Warp ") + warp + " " + what);
 		}
 	}
-	// **AN OSCILLATOR'S SAMPLE PLAYS ONLY IN AN FM LANE, AND THIS SWEEP RUNS THE DEVICE ALONE**: the FM Rack's holder adopts the sample and hands it to the voice, as it does an imported table (which is
-	// silent here too), so Root, Start, End and Loop have nothing to act on. Asserted by value in test_fm_voice ("sample slot: ..." cases: the root's speed, the read by phase, the one-shot's end and Loop) and
-	// test_fm_source (a Sample row reaches the voice with its span and root, from the Oscillator's own storage).
-	for (const char* what : { "Root", "Start", "End", "Loop" }) {
-		expected.push_back(std::string("Oscillator :: Oscillator Sample ") + what);
-	}
+	// **THE OSCILLATOR'S SAMPLE PLAY (Gated or One-shot) IS HEARD ONLY AT A NOTE'S RELEASE, WHICH THIS SWEEP NEVER MAKES**, as the Sampler's Mode below: while the key is held a One-shot
+	// plays as a Gated note does (its loop holds with the key). Every other Sample control is heard here (the Oscillator plays the fixture sample alone, and gets Sample-kind bases with
+	// a loop running). Asserted by value in test_fm_sample_voice ("a One-shot holds its voice past the key until it has run off End…") and through the real plugin in test_clap_render
+	// ("the FM engine with its editor open: a One-shot looping Sample holds its loop while the key is down, plays on to its End after the release…").
+	expected.push_back("Oscillator :: Oscillator Sample Play");
 	// **THE SAMPLER'S MODE IS HEARD ONLY AT A NOTE'S RELEASE, WHICH THIS SWEEP NEVER MAKES**: Gated and One-shot read the same while the note is
 	// held (a One-shot loops while the key is down, as a Gated note does), and the fixture holds its one note for the whole probe. A fixture limit, not
 	// a gate the code could drop. Asserted by value in test_sampler ("a one-shot outlives a short note, plays to its end by value, then frees its voice
@@ -3930,5 +3964,95 @@ TEST_CASE("every fx device: a one-sided input gives a finite, non-silent output"
 	}
 	for (const std::string& line : reds) {
 		MESSAGE("ONE-SIDED: " << line);
+	}
+}
+
+TEST_CASE("the Oscillator's Sample kind alone: One-shot, Ping-pong, a speed below 0, a speed of 0 and Reverse each give a finite output, and each ends as its rule says") {
+	namespace fsrc = fx::fmsource;
+	const device::Descriptor* desc = nullptr;
+	for (const device::Descriptor* d : audioDevices()) {
+		if (device::sameTag(d->traits.tag, fsrc::kTraits.tag)) {
+			desc = d;
+		}
+	}
+	REQUIRE(desc != nullptr);
+	constexpr int kFrames = 256;
+	constexpr int kBlocks = 24; // 6144 frames: at the note two octaves above the root (four frames a sample) the 3000-frame fixture runs off by frame 750
+	const device::NoteContext note { 84.0f, true };
+	struct Arrangement {
+		const char* name;
+		fsrc::Param control;
+		float value;
+		bool endsSilent; // the read runs off and the output reaches exact zero; else it sounds to the end
+	};
+	// FROM THE DEFAULTS (Kind = Sample, everything else at its declared default: Loop Off, Gated, speed 1, forward), one control moved to a value in its declared range.
+	for (const Arrangement a : { Arrangement { "Play One-shot", fsrc::Param::SamplePlay, 1.0f, true }, Arrangement { "Loop Ping-pong", fsrc::Param::SampleLoop, 2.0f, false },
+	                             Arrangement { "Speed -1", fsrc::Param::SampleSpeed, -1.0f, true }, Arrangement { "Speed -4", fsrc::Param::SampleSpeed, -4.0f, true },
+	                             Arrangement { "Reverse", fsrc::Param::SampleReverse, 1.0f, true } }) {
+		CAPTURE(a.name);
+		const device::ParamDesc& pd = desc->params[static_cast<size_t>(a.control)];
+		REQUIRE(a.value >= pd.min);
+		REQUIRE(a.value <= pd.max);
+		DeviceRow row = enabledRowFor(*desc);
+		row.field[static_cast<size_t>(fsrc::Param::Kind)] = static_cast<float>(fsrc::Kind::Sample);
+		row.field[static_cast<size_t>(a.control)] = a.value;
+		Raw dev(*desc, 48000.0, row);
+		desc->audio->setNoteContext(dev.mem, note);
+		std::vector<float> l(kFrames), r(kFrames);
+		int lastNonZero = -1;
+		bool finite = true;
+		for (int b = 0; b < kBlocks; ++b) {
+			std::fill(l.begin(), l.end(), 0.0f);
+			std::fill(r.begin(), r.end(), 0.0f);
+			dev.process(l.data(), r.data(), kFrames);
+			for (int i = 0; i < kFrames; ++i) {
+				finite = finite && std::isfinite(l[i]) && std::isfinite(r[i]);
+				if (l[i] != 0.0f || r[i] != 0.0f) {
+					lastNonZero = b;
+				}
+			}
+		}
+		CHECK(finite);
+		CHECK(lastNonZero >= 0); // not vacuous: it sounded
+		if (a.endsSilent) {
+			CHECK(lastNonZero <= 8); // run off by frame 750, then the decimators' tail: exact zero well before the end
+		}
+		else {
+			CHECK(lastNonZero == kBlocks - 1);
+		}
+	}
+	// SPEED 0: the read holds still at the note's Start (frame 0), so the slot reads that one frame for ever. WHICH OUTCOME, by value: the fixture's frame 0 is not zero (its channels carry
+	// a small offset), so the output HOLDS a constant level by rule (a held read of a constant frame; nothing runs off, as no End is ever reached) and never reaches exact zero; the
+	// Oscillator generates, so it says it holds sound. A Gated note holds no voice by rule.
+	{
+		DeviceRow row = enabledRowFor(*desc);
+		row.field[static_cast<size_t>(fsrc::Param::Kind)] = static_cast<float>(fsrc::Kind::Sample);
+		row.field[static_cast<size_t>(fsrc::Param::SampleSpeed)] = 0.0f;
+		Raw dev(*desc, 48000.0, row);
+		desc->audio->setNoteContext(dev.mem, note);
+		std::vector<float> l(kFrames), r(kFrames);
+		bool finite = true;
+		int lastNonZero = -1;
+		for (int b = 0; b < kBlocks; ++b) {
+			std::fill(l.begin(), l.end(), 0.0f);
+			std::fill(r.begin(), r.end(), 0.0f);
+			dev.process(l.data(), r.data(), kFrames);
+			for (int i = 0; i < kFrames; ++i) {
+				finite = finite && std::isfinite(l[i]) && std::isfinite(r[i]);
+				if (l[i] != 0.0f || r[i] != 0.0f) {
+					lastNonZero = b;
+				}
+			}
+		}
+		CHECK(finite);
+		MESSAGE("Speed 0: last non-zero block " << lastNonZero << " of " << kBlocks << ", the last block's first sample " << l[0]);
+		CHECK(lastNonZero == kBlocks - 1); // it holds: a constant level, not silence
+		float spread = 0.0f;
+		for (int i = 1; i < kFrames; ++i) {
+			spread = std::max(spread, std::fabs(l[i] - l[0]));
+		}
+		CHECK(spread < 1.0e-6f); // and it is constant: the held frame, nothing moving
+		CHECK(desc->audio->holdsTail(dev.mem));
+		CHECK_FALSE(desc->audio->voicePlaying(dev.mem, 0)); // Gated: no voice held by rule
 	}
 }

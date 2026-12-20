@@ -53,6 +53,8 @@ inline constexpr int kRampHost = 32;
 inline constexpr int kRampMaxHost = 1024;
 /// HOST SAMPLES OF SILENCE AFTER WHICH THE DECIMATORS' RING-OUT IS CUT TO EXACT ZERO (the allpass tails are far below audibility long before).
 inline constexpr int kSilentTail = 256;
+/// A READ THAT ADVANCES LESS THAN THIS A HOST SAMPLE AT THE RELEASE IS HELD STILL (1/256 frame: a second of it moves under 200 frames), so it does not hold past the key: it fades out.
+inline constexpr double kHaltedAdvance = 1.0 / 256.0;
 /// A SAMPLE SLOT'S TRAVEL UNIT: 2^-32 file frames (`Voice::sampleTravel_`).
 inline constexpr double kSampleTravelUnit = 1.0 / 4294967296.0;
 /// The highest instantaneous frequency FM may drive a slot to, Hz: the single-modulator rule's cap.
@@ -477,6 +479,8 @@ private:
 	std::array<int, kSlots> sampleHaltHost_ { -1, -1, -1, -1 };
 	std::array<int, kSlots> sampleHaltLength_ {};
 	void advanceSampleHalt(size_t slot, int n);
+	/// THE FRAMES SLOT `slot`'S READ ADVANCES A HOST SAMPLE NOW (signed by the speed), the test of a held-still read at the release.
+	[[nodiscard]] double sampleAdvancePerHost(size_t slot) const;
 	/// A SAMPLE SLOT WHOSE TRAVEL HAS RUN OFF ITS REGION is marked so (`sampleDoneHost_` from -1 to 0), rendered or idle.
 	void noteSampleRunOff(size_t slot);
 	std::array<float, kSlots> noiseState_ {};

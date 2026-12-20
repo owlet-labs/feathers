@@ -1168,3 +1168,19 @@ TEST_CASE("fm source alone: a sample swapped under a sounding note is taken at t
 	std::error_code ec;
 	std::filesystem::remove(pathB, ec);
 }
+
+TEST_CASE("fm source alone: a Basic or Noise oscillator sounds for ever and says it holds sound; only a quiet Sample kind lets go") {
+	for (const fs::Kind kind : { fs::Kind::Basic, fs::Kind::Noise }) {
+		CAPTURE(static_cast<int>(kind));
+		Instance a;
+		fs::Settings s;
+		s.kind = static_cast<int>(kind);
+		s.level = 0.8f;
+		a.setRow(s);
+		a.note(60.0f);
+		std::vector<float> l(8192, 0.0f), r(8192, 0.0f);
+		a.render(l, r, 256);
+		CHECK(std::any_of(l.end() - 256, l.end(), [](float v) { return v != 0.0f; }));
+		CHECK(fs::kAudioOps.holdsTail(a.storage)); // enabled and level above 0: awake
+	}
+}

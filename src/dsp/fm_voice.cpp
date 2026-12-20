@@ -405,16 +405,24 @@ void Voice::release() {
 		if (!sampleReleased_[i]) {
 			sampleReleased_[i] = true;
 			sampleReleasedAt_[i] = sampleTravelOf(i);
-			// A READ HELD STILL AT THE RELEASE (Speed 0: its travel is frozen) NEVER RUNS OFF, so nothing would end it: it fades out instead, Gated or One-shot, over Fade Out (its 2 ms
+			// A READ HELD STILL AT THE RELEASE (it advances under `kHaltedAdvance` a host sample: Speed 0, or so slow it would never run off) NEVER RUNS OFF, so nothing would end it: it fades out instead, Gated or One-shot, over Fade Out (its 2 ms
 			// default when none is set) in HOST time (a fade by travel would stall with the travel), then leaves the mix. LATCHED HERE: a speed moved off 0 afterwards changes neither.
 			const SlotControls& sc = target_.slot[i];
-			if (sc.kind == Kind::Sample && sc.sample.usable() && sc.sampleSpeed == 0.0 && sampleHaltHost_[i] < 0) {
+			if (sc.kind == Kind::Sample && sc.sample.usable() && std::fabs(sampleAdvancePerHost(i)) < kHaltedAdvance && sampleHaltHost_[i] < 0) {
 				const double fadeFrames = sc.sampleFadeOut > 0.0 ? sc.sampleFadeOut : sampleFadeOf(sc);
 				sampleHaltHost_[i] = 0;
 				sampleHaltLength_[i] = std::max(1, static_cast<int>(std::lround(fadeFrames / sc.sample.rate * hostRate_)));
 			}
 		}
 	}
+}
+
+double Voice::sampleAdvancePerHost(size_t i) const {
+	// THE EFFECTIVE ADVANCE: the frames the read moves a host sample now, as the controls stand (the speed as modulated, Key Follow, the slot's pitch against the note, the rates):
+	// cycles a host sample times the frames a cycle moves the read.
+	const SlotControls& sc = target_.slot[i];
+	const double cyclesPerHost = noteHz_ * static_cast<double>(to_.s[i].ratio) / hostRate_;
+	return cyclesPerHost * travelPerCycleOf(sc, noteHz_) * (sc.sampleSpeed < 0.0 ? -1.0 : 1.0);
 }
 
 void Voice::advanceSampleHalt(size_t i, int n) {
@@ -616,7 +624,10 @@ bool Voice::beginCall(float* left, float* right, int n, bool stereo, bool split)
 			continue;
 		}
 		if (kind[si] == Kind::Sample && !target_.slot[si].sample.usable()) {
-			continue; // A SAMPLE SLOT WITH NO SAMPLE adds exact zero: out of the mix and reaching nothing, so a voice with nothing else reaches exact zero (its travel goes on, idle)
+			// A SAMPLE SLOT WITH NO SAMPLE adds exact zero: out of the mix and reaching nothing, so a voice with nothing else reaches exact zero (its travel goes on, idle). NOTE: a sample
+			// cleared (or swapped to none) WHILE IT SOUNDS steps the output, because the sample itself vanishes at the drain; this only takes the silent slot out of the mix. A crossfade
+			// on a swap is an open item (it would need the outgoing buffers kept past the drain).
+			continue;
 		}
 		if (kind[si] == Kind::Sample && sampleDoneHost_[si] >= 0) {
 			// A READ THAT RAN OFF ITS REGION (Gated or One-shot; for the rest of the note) adds exact zero to the mix and to every slot it reaches: out of both (its travel goes on as an idle

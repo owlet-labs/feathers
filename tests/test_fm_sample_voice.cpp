@@ -844,3 +844,46 @@ TEST_CASE("sample voice: a sample cleared under a sounding note: the step it mak
 	v.noteOn(kA4, 7);
 	CHECK(peakFrom(render(v, 512), 256) > 0.3f);
 }
+
+TEST_CASE("sample voice: a read is held still at the release by its effective advance, under 1/256 frame a host sample: just above it holds and runs off, just below, at 0, through 0 and at a tiny negative speed it fades out as Gated") {
+	const ClosedFormFile file { kRate / kA4 * 3.3, 4.0 * kRate };
+	// AT A4 ON A ROOT OF A4 THE READ ADVANCES `speed` FRAMES A HOST SAMPLE: the speeds below put it either side of the line.
+	const auto released = [&](double speed, double speedAfter) {
+		fmx::Controls c = allOffSlots();
+		asSample(c.slot[0], file, 50);
+		c.slot[0].sampleStart = 1234.0;
+		c.slot[0].sampleEnd = 1236.0; // two frames: a read just above the line runs off them in a few hundred host samples
+		c.slot[0].sampleSpeed = speed;
+		c.slot[0].samplePlay = fmx::SamplePlay::OneShot;
+		fmx::Voice v = makeVoice(c);
+		(void)render(v, 64);
+		v.release();
+		if (speedAfter != speed) {
+			c.slot[0].sampleSpeed = speedAfter; // the modulation moves on after the key's fall: latched at the fall
+			v.setControls(c);
+		}
+		return v;
+	};
+	// JUST ABOVE: held past the key (a One-shot), and then it runs off its two frames.
+	{
+		fmx::Voice v = released(1.5 * fmx::kHaltedAdvance, 1.5 * fmx::kHaltedAdvance);
+		(void)render(v, 128); // past a fade's 96 host samples
+		CHECK(v.sampleHolding());
+		(void)render(v, 2048);
+		CHECK(v.sampleDoneForTest(0));
+		(void)render(v, fmx::kSilentTail + 64);
+		CHECK_FALSE(v.sampleHolding());
+	}
+	// UNDER THE LINE: Gated (the fade, then out of the mix): no hold once the fade and the tail are past.
+	for (const auto& [speed, after] : { std::pair { 0.5 * fmx::kHaltedAdvance, 0.5 * fmx::kHaltedAdvance }, std::pair { 0.0, 0.0 }, std::pair { 1.0e-6, 1.0e-6 }, std::pair { 1.0e-6, 1.0 },
+	                                    std::pair { -1.0e-6, -1.0e-6 } }) {
+		CAPTURE(speed);
+		CAPTURE(after);
+		fmx::Voice v = released(speed, after);
+		(void)render(v, 128);
+		CHECK(v.sampleDoneForTest(0)); // faded out in its 96 host samples
+		const std::vector<float> tail = render(v, fmx::kSilentTail + 64);
+		CHECK(peakFrom(tail, static_cast<size_t>(fmx::kSilentTail) + 32) == 0.0f); // exact zero (a CHECK, so every speed here is reported)
+		CHECK_FALSE(v.sampleHolding());
+	}
+}

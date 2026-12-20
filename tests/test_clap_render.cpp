@@ -16726,4 +16726,32 @@ TEST_CASE("XDND owner gate across a detach: a foreign drag marks the container, 
 	CHECK(another.isAware(second.parent));
 	XCloseDisplay(spacer);
 }
+
+TEST_CASE("XDND owner gate reads the pid through the window manager's client list: an owner window with no _NET_WM_PID whose client lists another window that carries one is read by that window, and the trace names the owner, the client window, the pid and the decision") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	OwnerGateRig g;
+	XdndSource src(XdndSource::kNoPid); // its owner window carries no pid
+	const ::Window listed = XCreateSimpleWindow(src.d, DefaultRootWindow(src.d), 0, 0, 1, 1, 0, 0, 0); // the same client's toplevel, as a WM lists it
+	const unsigned long pid = static_cast<unsigned long>(foreignPid());
+	XChangeProperty(src.d, listed, XInternAtom(src.d, "_NET_WM_PID", False), XA_CARDINAL, 32, PropModeReplace, reinterpret_cast<const unsigned char*>(&pid), 1);
+	const Atom clientList = XInternAtom(src.d, "_NET_CLIENT_LIST", False);
+	XChangeProperty(src.d, DefaultRootWindow(src.d), clientList, XA_WINDOW, 32, PropModeReplace, reinterpret_cast<const unsigned char*>(&listed), 1);
+	src.takeSelection(); // the owner change, now that the list says where its pid is
+	for (int i = 0; i < 3; ++i) {
+		g.onePump();
+	}
+	char want[96];
+	std::snprintf(want, sizeof want, "client window 0x%lx pid %lu: a foreign process", static_cast<unsigned long>(listed), pid);
+	const std::string text = g.rig.logText();
+	CAPTURE(want);
+	CHECK(text.find(want) != std::string::npos); // the owner's client window and pid, read through the list
+	CHECK(text.find("xdnd drag owner owner 0x") != std::string::npos);
+	CHECK(src.isAware(g.editor->parent)); // and the decision: foreign, marked
+	XDeleteProperty(src.d, DefaultRootWindow(src.d), clientList);
+	XDestroyWindow(src.d, listed);
+	XSync(src.d, False);
+}
 #endif // __linux__

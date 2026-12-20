@@ -580,6 +580,9 @@ bool Voice::beginCall(float* left, float* right, int n, bool stereo, bool split)
 		if (kind[si] == Kind::Off) {
 			continue;
 		}
+		if (kind[si] == Kind::Sample && !target_.slot[si].sample.usable()) {
+			continue; // A SAMPLE SLOT WITH NO SAMPLE adds exact zero: out of the mix and reaching nothing, so a voice with nothing else reaches exact zero (its travel goes on, idle)
+		}
 		if (kind[si] == Kind::Sample && sampleDoneHost_[si] >= 0) {
 			// A READ THAT RAN OFF ITS REGION (Gated or One-shot; for the rest of the note) adds exact zero to the mix and to every slot it reaches: out of both (its travel goes on as an idle
 			// slot's), its tail ringing out, so a voice with nothing else to say reaches exact zero and can be let go.

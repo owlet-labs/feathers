@@ -137,12 +137,14 @@
 #include <filesystem>
 #include <map>
 #include <span>
+#include <functional>
 #include <fstream>
 #include <iterator>
 #include <unistd.h>
 
 #if defined(__linux__)
 #include <X11/Xlib.h>
+#include <X11/Xatom.h>
 // Xlib's `None` macro would rewrite this file's `Placed::None`.
 #undef None
 #endif
@@ -15794,5 +15796,373 @@ TEST_CASE("the FM engine: an editor closed, the engine stopped and started twice
 		bounceReopen(fsrc::Kind::Sample, std::string {}, beats); // an empty Sample slot
 		bounceReopen(fsrc::Kind::Basic, file, beats);
 	}
+}
+
+//==================================================================================================
+// A REAL XDND DRAG INTO THE EDITOR, FROM A SECOND X CLIENT                                          //
+//==================================================================================================
+
+namespace {
+
+/// **A FAKE XDND SOURCE**, as a real one behaves (the XDND protocol, version 5): its own Display connection and window, the owner of XdndSelection,
+/// serving `text/uri-list` for one file at a time; it finds the target from the root down (the first window under the point that is XdndAware), reads
+/// that window's XdndProxy, and sends each message to the proxy with `xclient.window` set to the aware window, as the spec has it (or, for a source
+/// that targets the deepest aware window, to a window it is told). Every wait is bounded; `pump` runs the plugin's editor between rounds.
+struct XdndSource {
+	struct Answer {
+		bool gotStatus = false;
+		bool accept = false;
+		bool copy = false;
+		bool gotFinished = false;
+		bool success = false;
+	};
+	Display* d = nullptr;
+	::Window self = 0;
+	Atom selection = 0L, uriList = 0L, aware = 0L, proxyAtom = 0L, enter = 0L, position = 0L, status = 0L, drop = 0L, finished = 0L,
+	     leave = 0L, actionCopy = 0L;
+	std::string uris;
+	XdndSource() {
+		d = XOpenDisplay(nullptr);
+		REQUIRE(d != nullptr);
+		self = XCreateSimpleWindow(d, DefaultRootWindow(d), -10, -10, 1, 1, 0, 0, 0);
+		const auto atom = [&](const char* n) { return XInternAtom(d, n, False); };
+		selection = atom("XdndSelection");
+		uriList = atom("text/uri-list");
+		aware = atom("XdndAware");
+		proxyAtom = atom("XdndProxy");
+		enter = atom("XdndEnter");
+		position = atom("XdndPosition");
+		status = atom("XdndStatus");
+		drop = atom("XdndDrop");
+		finished = atom("XdndFinished");
+		leave = atom("XdndLeave");
+		actionCopy = atom("XdndActionCopy");
+		XSetSelectionOwner(d, selection, self, CurrentTime);
+		XSync(d, False);
+	}
+	~XdndSource() {
+		XDestroyWindow(d, self);
+		XCloseDisplay(d);
+	}
+	XdndSource(const XdndSource&) = delete;
+	XdndSource& operator=(const XdndSource&) = delete;
+	bool isAware(::Window w) const {
+		Atom type = 0L;
+		int format = 0;
+		unsigned long n = 0, after = 0;
+		unsigned char* data = nullptr;
+		const bool yes = XGetWindowProperty(d, w, aware, 0, 1, False, XA_ATOM, &type, &format, &n, &after, &data) == Success && data != nullptr && n == 1;
+		if (data != nullptr) {
+			XFree(data);
+		}
+		return yes;
+	}
+	::Window proxyOf(::Window w) const {
+		Atom type = 0L;
+		int format = 0;
+		unsigned long n = 0, after = 0;
+		unsigned char* data = nullptr;
+		::Window out = w;
+		if (XGetWindowProperty(d, w, proxyAtom, 0, 1, False, XA_WINDOW, &type, &format, &n, &after, &data) == Success && data != nullptr && n == 1) {
+			out = *reinterpret_cast<const ::Window*>(data);
+		}
+		if (data != nullptr) {
+			XFree(data);
+		}
+		return out;
+	}
+	/// THE TARGET UNDER (x, y) on the root, from the root down: the first XdndAware window met. 0 for none.
+	::Window findTarget(int x, int y) const {
+		::Window at = DefaultRootWindow(d);
+		for (int depth = 0; depth < 16; ++depth) {
+			int cx = 0, cy = 0;
+			::Window child = 0;
+			if (XTranslateCoordinates(d, DefaultRootWindow(d), at, x, y, &cx, &cy, &child) == 0 || child == 0) {
+				return 0;
+			}
+			if (isAware(child)) {
+				return child;
+			}
+			at = child;
+		}
+		return 0;
+	}
+	void send(::Window to, ::Window windowField, Atom type, long l1, long l2, long l3, long l4) const {
+		XEvent e {};
+		e.xclient.type = ClientMessage;
+		e.xclient.display = d;
+		e.xclient.window = windowField;
+		e.xclient.message_type = type;
+		e.xclient.format = 32;
+		e.xclient.data.l[0] = static_cast<long>(self);
+		e.xclient.data.l[1] = l1;
+		e.xclient.data.l[2] = l2;
+		e.xclient.data.l[3] = l3;
+		e.xclient.data.l[4] = l4;
+		XSendEvent(d, to, False, NoEventMask, &e);
+		XFlush(d);
+	}
+	/// ONE ROUND: the editor pumped, then the source's own events — a request for the data answered, a Status or a Finished noted.
+	void serve(const std::function<void()>& pump, Answer& got) {
+		pump();
+		while (XPending(d) > 0) {
+			XEvent e;
+			XNextEvent(d, &e);
+			if (e.type == SelectionRequest) {
+				XSelectionEvent reply {};
+				reply.type = SelectionNotify;
+				reply.display = d;
+				reply.requestor = e.xselectionrequest.requestor;
+				reply.selection = e.xselectionrequest.selection;
+				reply.target = e.xselectionrequest.target;
+				reply.time = e.xselectionrequest.time;
+				reply.property = 0L;
+				if (e.xselectionrequest.target == uriList) {
+					XChangeProperty(d, reply.requestor, e.xselectionrequest.property, uriList, 8, PropModeReplace, reinterpret_cast<const unsigned char*>(uris.data()),
+					                static_cast<int>(uris.size()));
+					reply.property = e.xselectionrequest.property;
+				}
+				XSendEvent(d, reply.requestor, False, NoEventMask, reinterpret_cast<XEvent*>(&reply));
+				XFlush(d);
+			}
+			else if (e.type == ClientMessage && e.xclient.message_type == status) {
+				got.gotStatus = true;
+				got.accept = (e.xclient.data.l[1] & 1) != 0;
+				got.copy = static_cast<Atom>(e.xclient.data.l[4]) == actionCopy;
+			}
+			else if (e.type == ClientMessage && e.xclient.message_type == finished) {
+				got.gotFinished = true;
+				got.success = (e.xclient.data.l[1] & 1) != 0;
+			}
+		}
+		::usleep(2000);
+	}
+	/// A STATUS FOR A POSITION AT (x, y), within `rounds` rounds; the answer as it stands.
+	Answer positionAndWait(::Window to, ::Window windowField, int x, int y, const std::function<void()>& pump, int rounds = 150) {
+		Answer got;
+		send(to, windowField, position, 0, (static_cast<long>(x) << 16) | (y & 0xffff), CurrentTime, static_cast<long>(actionCopy));
+		for (int r = 0; r < rounds && !got.gotStatus; ++r) {
+			serve(pump, got);
+		}
+		return got;
+	}
+	/// **ONE WHOLE DRAG OF `file`** at (x, y): Enter, then Positions until a Status that accepts (the data has to arrive first; at most `tries`), then
+	/// Drop, then the Finished; every wait bounded. `windowField` is what each message names as its target (the aware window, per the spec).
+	Answer drag(::Window target, ::Window windowField, const std::string& file, int x, int y, const std::function<void()>& pump, int tries = 6) {
+		uris = "file://" + file + "\r\n";
+		const ::Window to = proxyOf(target);
+		send(to, windowField, enter, 5L << 24, static_cast<long>(uriList), 0, 0);
+		Answer got;
+		for (int r = 0; r < 20; ++r) {
+			serve(pump, got);
+		}
+		Answer status;
+		for (int t = 0; t < tries && !status.accept; ++t) {
+			status = positionAndWait(to, windowField, x, y, pump);
+		}
+		if (!status.accept) {
+			send(to, windowField, leave, 0, 0, 0, 0);
+			for (int r = 0; r < 10; ++r) {
+				serve(pump, got);
+			}
+			return status;
+		}
+		send(to, windowField, drop, 0, CurrentTime, 0, 0);
+		Answer end = status;
+		for (int r = 0; r < 300 && !end.gotFinished; ++r) {
+			serve(pump, end);
+		}
+		return end;
+	}
+};
+
+/// THE FM ENGINE WITH AN EMPTY SAMPLE OSCILLATOR IN LANE A, and the editor's pump the source runs between its rounds.
+struct DropRig {
+	SamplerFolder folder;
+	std::filesystem::path log;
+	std::string keptLog;
+	bool hadLog = false;
+	std::string keptSurface;
+	bool hadSurface = false;
+	std::unique_ptr<HostedPlugin> host;
+	feathers::DeviceInstanceId osc = feathers::kNoInstance;
+	DropRig() {
+		log = folder.root / "events.log"; // the case's own file, in its own temp folder
+		const char* before = std::getenv(feathers::eventlog::kEnvVar);
+		hadLog = before != nullptr;
+		keptLog = hadLog ? before : "";
+		::setenv(feathers::eventlog::kEnvVar, log.c_str(), 1);
+		// THE EXPLORE SURFACE, which the FM stage (and its Sample card) takes the place of; an editor opens on Perform otherwise (Gui::create).
+		const char* surface = std::getenv("FEATHERS_SURFACE");
+		hadSurface = surface != nullptr;
+		keptSurface = hadSurface ? surface : "";
+		::setenv("FEATHERS_SURFACE", "explore", 1);
+		host = std::make_unique<HostedPlugin>(&BitwigOrderHost::host()); // a host with timer support: the editor needs one
+		REQUIRE(engineTo(*host, feathers::OscType::Fm) == 0);
+		osc = setOscillator(*host, 0, fsrc::Kind::Sample, std::string {}, 1.0f); // a Sample slot with no sample: the drop fills it
+	}
+	~DropRig() {
+		host.reset();
+		if (hadSurface) {
+			::setenv("FEATHERS_SURFACE", keptSurface.c_str(), 1);
+		}
+		else {
+			::unsetenv("FEATHERS_SURFACE");
+		}
+		if (hadLog) {
+			::setenv(feathers::eventlog::kEnvVar, keptLog.c_str(), 1);
+		}
+		else {
+			::unsetenv(feathers::eventlog::kEnvVar);
+		}
+	}
+	void pump() {
+		const clap_plugin* p = host->plugin();
+		const auto* timer = static_cast<const clap_plugin_timer_support*>(p->get_extension(p, CLAP_EXT_TIMER_SUPPORT));
+		timer->on_timer(p, 7);
+		mainThreadVisit(p);
+	}
+	[[nodiscard]] std::string loaded() { return fsrc::sampleName(fmLaneBridge(*host, 0)->containerSurfaceOf(osc)); }
+	[[nodiscard]] std::string logText() const {
+		std::ifstream in(log);
+		return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	}
+	/// THE POINT ON THE EDITOR (root coordinates; the container sits at the root's origin) WHERE A DRAG OF `file` IS ACCEPTED, found as a source finds
+	/// it: one Enter, then Positions across the editor until a Status accepts. (-1, -1) for none.
+	std::pair<int, int> findAcceptingPoint(XdndSource& src, ::Window target, const std::string& file, int w, int h) {
+		src.uris = "file://" + file + "\r\n";
+		const ::Window to = src.proxyOf(target);
+		XdndSource::Answer got;
+		src.send(to, target, src.enter, 5L << 24, static_cast<long>(src.uriList), 0, 0);
+		for (int r = 0; r < 20; ++r) {
+			src.serve([this] { pump(); }, got);
+		}
+		std::pair<int, int> at { -1, -1 };
+		for (int y = 10; y < h && at.first < 0; y += 24) {
+			for (int x = 10; x < w && at.first < 0; x += 40) {
+				if (src.positionAndWait(to, target, x, y, [this] { pump(); }, 40).accept) {
+					at = { x + 4, y + 4 }; // a little inside the frame that took it
+				}
+			}
+		}
+		src.send(to, target, src.leave, 0, 0, 0, 0);
+		for (int r = 0; r < 10; ++r) {
+			src.serve([this] { pump(); }, got);
+		}
+		return at;
+	}
+};
+
+} // namespace
+
+TEST_CASE("XDND from a second X client into the real editor: a drag of a .wav over the FM Sample card is accepted with action copy and finished with success, the card loads that file, the event log traces it, a second drag right after is taken too, and a source that targets our own window is taken") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	DropRig rig;
+	const std::string a = rig.folder.write("first.wav", samplerSine(9600));
+	const std::string b = rig.folder.write("second.wav", samplerSine(9600));
+	const std::string c = rig.folder.write("third.wav", samplerSine(9600));
+	OpenEditor editor(rig.host->plugin());
+	for (int i = 0; i < 12; ++i) {
+		editorBeat(*rig.host, 1);
+		rig.pump();
+	}
+	uint32_t w = 0, h = 0;
+	REQUIRE(editor.gui->get_size(rig.host->plugin(), &w, &h));
+	XdndSource src;
+	const ::Window target = src.findTarget(static_cast<int>(w / 2), static_cast<int>(h / 2));
+	REQUIRE(target == editor.parent); // from the root down, the first aware window is the host's container
+	const auto [x, y] = rig.findAcceptingPoint(src, target, a, static_cast<int>(w), static_cast<int>(h));
+	REQUIRE(x >= 0); // somewhere on the editor takes a .wav: the FM Sample card
+	CAPTURE(x);
+	CAPTURE(y);
+	CHECK(rig.loaded().empty()); // nothing yet
+	const auto pump = [&] { rig.pump(); };
+	// (1) + (2): THE FIRST DRAG.
+	const XdndSource::Answer first = src.drag(target, target, a, x, y, pump);
+	CHECK(first.gotStatus);
+	CHECK(first.accept);
+	CHECK(first.copy);
+	CHECK(first.gotFinished);
+	CHECK(first.success);
+	CHECK(rig.loaded() == feathers::fx::sampler::displayName(a));
+	// (4): A SECOND DRAG RIGHT AFTER.
+	const XdndSource::Answer second = src.drag(target, target, b, x, y, pump);
+	CHECK(second.accept);
+	CHECK(second.copy);
+	CHECK(second.gotFinished);
+	CHECK(second.success);
+	CHECK(rig.loaded() == feathers::fx::sampler::displayName(b));
+	// (6): A SOURCE THAT TARGETS THE DEEPEST AWARE WINDOW: ours (it carries XdndAware and an XdndProxy naming itself).
+	const ::Window ours = src.proxyOf(target);
+	REQUIRE(ours != target);
+	REQUIRE(src.isAware(ours));
+	const XdndSource::Answer third = src.drag(ours, ours, c, x, y, pump);
+	CHECK(third.accept);
+	CHECK(third.gotFinished);
+	CHECK(third.success);
+	CHECK(rig.loaded() == feathers::fx::sampler::displayName(c));
+	// (3): THE EVENT LOG TRACED THEM (the plugin arms the trace into it at gui-create).
+	const std::string text = rig.logText();
+	CAPTURE(text.size());
+	CHECK(text.find("xdnd armed") != std::string::npos);
+	CHECK(text.find("xdnd enter") != std::string::npos);
+	CHECK(text.find("xdnd position") != std::string::npos);
+	CHECK(text.find("xdnd data type=text/uri-list") != std::string::npos);
+	CHECK(text.find("xdnd drop") != std::string::npos);
+	CHECK(text.find("taken") != std::string::npos);
+}
+
+TEST_CASE("XDND from a second X client after the editor is closed and opened again into a NEW container: the new container is the target found from the root, a drag over the FM Sample card is accepted and finished with success, and the card loads the file") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	DropRig rig;
+	const std::string a = rig.folder.write("before.wav", samplerSine(9600));
+	const std::string b = rig.folder.write("after-reopen.wav", samplerSine(9600));
+	const auto pump = [&] { rig.pump(); };
+	uint32_t w = 0, h = 0;
+	std::pair<int, int> at { -1, -1 };
+	::Window firstContainer = 0;
+	{
+		OpenEditor first(rig.host->plugin());
+		firstContainer = first.parent;
+		for (int i = 0; i < 12; ++i) {
+			editorBeat(*rig.host, 1);
+			rig.pump();
+		}
+		REQUIRE(first.gui->get_size(rig.host->plugin(), &w, &h));
+		XdndSource src;
+		const ::Window target = src.findTarget(static_cast<int>(w / 2), static_cast<int>(h / 2));
+		REQUIRE(target == first.parent);
+		at = rig.findAcceptingPoint(src, target, a, static_cast<int>(w), static_cast<int>(h));
+		REQUIRE(at.first >= 0);
+		CHECK(src.drag(target, target, a, at.first, at.second, pump).success);
+		CHECK(rig.loaded() == feathers::fx::sampler::displayName(a));
+	} // gui-destroy, and the first container goes
+	// A SPACER CONNECTION, held across the reopen: the server hands a new client the lowest free id range, so without it the next container would get
+	// the FIRST one's id back, and a parent remembered by address would still match it (CLAUDE.md's ABA rule, in X ids).
+	Display* spacer = XOpenDisplay(nullptr);
+	REQUIRE(spacer != nullptr);
+	OpenEditor second(rig.host->plugin()); // gui-create and set_parent into a NEW container: the kept window is moved there (WindowX11::reparent)
+	REQUIRE(second.parent != firstContainer); // a different window, not the first one's id reused
+	for (int i = 0; i < 12; ++i) {
+		editorBeat(*rig.host, 1);
+		rig.pump();
+	}
+	XdndSource src;
+	const ::Window target = src.findTarget(static_cast<int>(w / 2), static_cast<int>(h / 2));
+	REQUIRE(target == second.parent); // the NEW container is the aware window found from the root
+	const XdndSource::Answer got = src.drag(target, target, b, at.first, at.second, pump);
+	CHECK(got.gotStatus);
+	CHECK(got.accept);
+	CHECK(got.copy);
+	CHECK(got.gotFinished);
+	CHECK(got.success);
+	CHECK(rig.loaded() == feathers::fx::sampler::displayName(b));
+	XCloseDisplay(spacer);
 }
 #endif // __linux__

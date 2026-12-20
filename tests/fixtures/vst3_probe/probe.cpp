@@ -116,6 +116,11 @@ std::atomic<double> gAnnounceGain {-1.0};
 
 class ProbeEdits; // what the hooks reach: a controller (or the single component) that can call its handler
 namespace {
+/// WHAT THE LAST `setupProcessing` WAS TOLD, and how often it was called, process-wide (`vst3_probe_setup`): a case reads that a guest was set up at
+/// the host's new rate and block, as the CLAP probe's report says of its `activate`.
+std::atomic<double> gSetupRate { 0.0 };
+std::atomic<int32_t> gSetupMaxFrames { 0 };
+std::atomic<uint32_t> gSetupCount { 0 };
 enum : ParamID { kGain = 10, kMode = 11, kMeter = 12, kBypass = 13, kProgram = 14, kBar = 15, kTempo = 16, kPoints = 17, kSecond = 18, kSecondAt = 19 };
 #if defined(PROBE_MONO)
 const FUID kProcessorUid(0x7A3F9B21, 0x2C4D4E55, 0x91A7B0C3, 0x5E6F7081);
@@ -287,6 +292,12 @@ public:
 			return AudioEffect::setBusArrangements(in, nIn, out, nOut);
 		}
 		return kResultFalse;
+	}
+	tresult PLUGIN_API setupProcessing(ProcessSetup& setup) SMTG_OVERRIDE {
+		gSetupRate.store(setup.sampleRate);
+		gSetupMaxFrames.store(setup.maxSamplesPerBlock);
+		gSetupCount.fetch_add(1);
+		return AudioEffect::setupProcessing(setup);
 	}
 	tresult PLUGIN_API process(ProcessData& data) SMTG_OVERRIDE {
 		core_.process(data);
@@ -827,3 +838,10 @@ DEF_CLASS2(INLINE_UID_FROM_FUID(kProcessorUid), PClassInfo::kManyInstances, kVst
 DEF_CLASS2(INLINE_UID_FROM_FUID(kControllerUid), PClassInfo::kManyInstances, kVstComponentControllerClass, "Vst3 Probe Controller", 0, "", "1.0.0", kVstVersionString, ProbeController::createInstance)
 #endif
 END_FACTORY
+
+// THE LAST SETUP (see `gSetupRate`): its sample rate, its largest block, and how many setups there were.
+PROBE_EXPORT void vst3_probe_setup(double* rate, int32_t* maxFrames, uint32_t* count) {
+	*rate = gSetupRate.load();
+	*maxFrames = gSetupMaxFrames.load();
+	*count = gSetupCount.load();
+}

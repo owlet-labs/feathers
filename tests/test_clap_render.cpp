@@ -82,9 +82,11 @@
 #include "hosting/module.h"
 #include "fixtures/clap_probe/probe_ext.h"
 #include "hosting/clap_guest.h"
+#include "hosting/vst3_module.h"
 #include "plugin/ui/mod_state.h"
 #include "mod/macro1/macro1_types.h"
 #include "fixtures/clap_probe/instrument_ext.h"
+#include "fx/delay/delay.h"
 #include "fx/delay/delay_types.h"
 #include "fx/chorus/chorus_types.h"
 #include "fx/featherverb/featherverb_types.h"
@@ -14797,6 +14799,144 @@ struct OneShotLoopPlugin {
 };
 
 } // namespace
+
+#if defined(FEATHERS_VST3_PROBE_PATH)
+namespace {
+/// THE CLAP PROBE'S REPORT (probe_ext.h) of the guest hosted in a Plugin device's `storage`.
+feathers::test::probe::Report clapProbeReport(const void* storage) {
+	REQUIRE(storage != nullptr);
+	const auto* guest = dynamic_cast<const feathers::hosting::ClapGuest*>(feathers::fx::plugin::hostedForTest(storage));
+	REQUIRE(guest != nullptr);
+	const clap_plugin* plugin = guest->raw();
+	const auto* ext = static_cast<const feathers::test::probe::Extension*>(plugin->get_extension(plugin, feathers::test::probe::kExtensionId));
+	REQUIRE(ext != nullptr);
+	feathers::test::probe::Report r;
+	ext->report(plugin, &r);
+	return r;
+}
+struct Vst3Setup {
+	double rate = 0.0;
+	int32_t maxFrames = 0;
+	uint32_t count = 0;
+};
+/// WHAT THE VST3 PROBE'S LAST `setupProcessing` WAS TOLD, process-wide (fixtures/vst3_probe/probe.cpp, `vst3_probe_setup`).
+Vst3Setup vst3ProbeSetup() {
+	std::string err;
+	const auto lib = feathers::hosting::Vst3Library::load(FEATHERS_VST3_PROBE_PATH, &err);
+	REQUIRE_MESSAGE(lib != nullptr, err);
+	const auto read = reinterpret_cast<void (*)(double*, int32_t*, uint32_t*)>(lib->symbol("vst3_probe_setup"));
+	REQUIRE(read != nullptr);
+	Vst3Setup s;
+	read(&s.rate, &s.maxFrames, &s.count);
+	return s;
+}
+/// THE FUNDAMENTAL OF `x` by its rising zero crossings (a sine through gains and an FM Sample at its own key), in Hz.
+double risingCrossingHz(const float* x, size_t n, double rate) {
+	size_t first = SIZE_MAX, last = 0, count = 0;
+	for (size_t i = 1; i < n; ++i) {
+		if (x[i - 1] < 0.0f && x[i] >= 0.0f) {
+			if (first == SIZE_MAX) {
+				first = i;
+			}
+			last = i;
+			++count;
+		}
+	}
+	return count > 1 ? (static_cast<double>(count - 1) * rate) / static_cast<double>(last - first) : 0.0;
+}
+} // namespace
+
+TEST_CASE("the engine re-prepared at a new rate and a larger block (48 kHz/512 to 96 kHz/4096) by the record's road: an FM Sample keeps its pitch, a Delay keeps its time in seconds at the new rate, and CLAP and VST3 guests in the effects lane and in an FM lane are set up at the new rate and block (run under ASan)") {
+	feathers::hosting::setHostingEnabled(true);
+	feathers::fx::plugin::setEnvOverrideAllowed(true);
+	std::string err;
+	REQUIRE_MESSAGE(feathers::hosting::Vst3Library::load(FEATHERS_VST3_PROBE_PATH, &err) != nullptr, err);
+	const SamplerFolder folder;
+	const std::string file = middleCSine(folder);
+	HostedPlugin host; // activated at kSampleRate (48 kHz) and kMaxFrames (512)
+	const clap_plugin* p = host.plugin();
+	const auto* chain = chainExt(p);
+	EventList none;
+	const auto beat = [&](uint32_t frames) {
+		(void)host.run(frames, none);
+		mainThreadVisit(p);
+		(void)chain->provision(p);
+	};
+	// THE FM ENGINE: a Sample in lane A.
+	REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+	(void)setOscillator(host, 0, fsrc::Kind::Sample, file, 1.0f);
+	// THE GUESTS, ONE FORMAT AT A TIME: a Plugin device reads the guest's path when it opens (at its prepare), so each is opened before the path moves.
+	// The effects lane: the CLAP probe, the VST3 probe, a Delay. Lane B of the FM Rack: the same two after its Oscillator.
+	::setenv(feathers::fx::plugin::kPathVariable, FEATHERS_CLAP_PROBE_PATH, 1);
+	const uint32_t clapAt = chain->add_device(p, feathers::fx::plugin::kTraits.tag);
+	const feathers::DeviceInstanceId clapInB = fmLaneBridge(host, 1)->addDevice(feathers::fx::plugin::kTraits.tag);
+	for (int b = 0; b < 6; ++b) {
+		beat(kMaxFrames);
+	}
+	::setenv(feathers::fx::plugin::kPathVariable, FEATHERS_VST3_PROBE_PATH, 1);
+	const uint32_t vst3At = chain->add_device(p, feathers::fx::plugin::kTraits.tag);
+	const feathers::DeviceInstanceId vst3InB = fmLaneBridge(host, 1)->addDevice(feathers::fx::plugin::kTraits.tag);
+	const uint32_t delayAt = chain->add_device(p, feathers::fx::delay::kTraits.tag);
+	REQUIRE(clapAt != UINT32_MAX);
+	REQUIRE(vst3At != UINT32_MAX);
+	REQUIRE(delayAt != UINT32_MAX);
+	REQUIRE(clapInB != feathers::kNoInstance);
+	REQUIRE(vst3InB != feathers::kNoInstance);
+	for (int b = 0; b < 6; ++b) {
+		beat(kMaxFrames);
+	}
+	// AT 48 kHz/512 FIRST, so the second reading can be seen to move.
+	CHECK(clapProbeReport(chain->device_storage(p, clapAt)).sampleRate == 48000.0);
+	CHECK(clapProbeReport(fmLaneBridge(host, 1)->containerSurfaceOf(clapInB)).sampleRate == 48000.0);
+	const Vst3Setup vst3Before = vst3ProbeSetup();
+	CHECK(vst3Before.rate == 48000.0);
+	const double tapBefore = reinterpret_cast<const feathers::fx::delay::Delay*>(chain->device_storage(p, delayAt))->tapSecondsForTest(); // OpsDelay's first member is its Delay
+	CAPTURE(tapBefore);
+	// THE RESTART AT A NEW RATE AND A LARGER BLOCK, as a host makes it.
+	p->stop_processing(p);
+	p->deactivate(p);
+	REQUIRE(p->activate(p, 96000.0, 1, 4096));
+	REQUIRE(p->start_processing(p));
+	host.growBuffers(4096);
+	for (int b = 0; b < 6; ++b) {
+		beat(4096);
+	}
+	EventList on;
+	on.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+	(void)host.run(4096, on);
+	for (int b = 0; b < 4; ++b) {
+		beat(4096);
+	}
+	// THE GUESTS, SET UP AT THE NEW RATE AND BLOCK, in both lanes.
+	const feathers::test::probe::Report clapFx = clapProbeReport(chain->device_storage(p, clapAt));
+	const feathers::test::probe::Report clapFm = clapProbeReport(fmLaneBridge(host, 1)->containerSurfaceOf(clapInB));
+	CHECK(clapFx.sampleRate == 96000.0);
+	CHECK(clapFx.maxFrames >= 4096u);
+	CHECK(clapFm.sampleRate == 96000.0);
+	CHECK(clapFm.maxFrames >= 4096u);
+	CAPTURE(clapFx.maxFrames);
+	CAPTURE(clapFm.maxFrames);
+	const Vst3Setup vst3After = vst3ProbeSetup();
+	CHECK(vst3After.count >= vst3Before.count + 2); // both VST3 guests set up again
+	CHECK(vst3After.rate == 96000.0);
+	CHECK(vst3After.maxFrames >= 4096);
+	// THE DELAY: at the new rate, its time the same in seconds.
+	const auto* delay = reinterpret_cast<const feathers::fx::delay::Delay*>(chain->device_storage(p, delayAt));
+	CHECK(delay->sampleRateForTest() == 96000.0);
+	CHECK(std::abs(delay->tapSecondsForTest() - tapBefore) < 1e-9);
+	// THE SAMPLE'S PITCH through it all: middle C at 96 kHz.
+	(void)host.run(4096, none);
+	bool finite = true;
+	for (uint32_t i = 0; i < 4096; ++i) {
+		finite = finite && std::isfinite(host.left()[i]);
+	}
+	CHECK(finite);
+	const double hz = risingCrossingHz(host.left().data(), 4096, 96000.0);
+	CAPTURE(hz);
+	CHECK(std::abs(hz - 261.6256) < 261.6256 * 0.01);
+	::unsetenv(feathers::fx::plugin::kPathVariable);
+}
+#endif // FEATHERS_VST3_PROBE_PATH
 
 TEST_CASE("the FM engine with its editor open: a Sample note sounding through a latency restart (the same rate and block) keeps its voice, its head's travel and its key state") {
 	if (std::getenv("DISPLAY") == nullptr) {

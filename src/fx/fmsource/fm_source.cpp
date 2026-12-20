@@ -295,7 +295,8 @@ const device::AudioOps kAudioOps {
     .holdsTail =
         [](const void* storage) {
 	        const OpsFmSource& ops = asOps(storage);
-	        return ops.state.enabled && ops.state.level > 0.0f;
+	        // A SAMPLE KIND THAT HAS RUN OFF, FADED OUT OR HAS NO SAMPLE, ITS TAIL RUNG OUT, holds nothing: done is decided by the output (`fmx::Voice::sampleQuiet`).
+	        return ops.state.enabled && ops.state.level > 0.0f && !(ops.state.kind == static_cast<int>(Kind::Sample) && ops.voice.sampleQuiet());
         },
     .setSidechain = nullptr,
     .setVoice = [](void* storage, size_t voice) { asOps(storage).voiceSlot = voice; },

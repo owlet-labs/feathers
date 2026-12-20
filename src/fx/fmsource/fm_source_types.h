@@ -397,7 +397,7 @@ inline constexpr device::ParamDesc kParamDescs[] = {
      .gateControl = kKindControl, .gateMask = kSampleOnly},
     {.key = "fmsrc_smp_speed", .name = "Oscillator Sample Speed", .min = -4.0, .max = 4.0, .def = 1.0, .stepped = false,
      .unit = device::Unit::Number, .names = {}, .modulatable = true,
-     .tooltip = "How fast the sample is read against its pitch: 1 is the note's speed, 2 twice as fast, 0 holds still, and below 0 it reads backwards (Reverse turns that round again). Crossing 0 under a held note turns the read round where it is.",
+     .tooltip = "How fast the sample is read against its pitch: 1 is the note's speed, 2 twice as fast, 0 holds still, and below 0 it reads backwards (Reverse turns that round again). Crossing 0 under a held note turns the read round where it is. At 0 when the key is released, the held read fades out (a One-shot too).",
      .gateControl = kKindControl, .gateMask = kSampleOnly},
     {.key = "fmsrc_smp_reverse", .name = "Oscillator Sample Reverse", .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true,
      .unit = device::Unit::Choice, .names = kOffOnNames, .modulatable = false,

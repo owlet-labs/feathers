@@ -4054,21 +4054,25 @@ TEST_CASE("the Oscillator's Sample kind alone: One-shot, Ping-pong, a speed belo
 		CHECK(spread < 1.0e-6f); // and it is constant: the held frame, nothing moving
 		CHECK(desc->audio->holdsTail(dev.mem));
 		CHECK_FALSE(desc->audio->voicePlaying(dev.mem, 0)); // Gated: no voice held by rule
-		// AFTER THE NOTE'S RELEASE: Gated ignores the key, so the held read goes on and the level stays; no Fade Out applies (nothing runs off) and the device has no envelope of its
-		// own. So the device never calls itself done: it says it holds sound for as long as it does (a generator), holds no voice, and it is the host's own release (the voice's
-		// edge and envelope) that ends the note. The output decides: it is not silent, and the instance says so.
+		// AFTER THE NOTE'S RELEASE: a read held still never runs off, so at the release it fades out over Fade Out (2 ms of the file by default) in host time, then leaves the mix:
+		// the output reaches exact zero once the decimators have rung out, and the instance says it holds nothing (done is decided by the output). Gated here; a One-shot alike.
 		const device::NoteContext released { 84.0f, false };
 		desc->audio->setNoteContext(dev.mem, released);
-		float last = 0.0f;
+		int lastSound = -1;
 		for (int b = 0; b < 8; ++b) {
 			std::fill(l.begin(), l.end(), 0.0f);
 			std::fill(r.begin(), r.end(), 0.0f);
 			dev.process(l.data(), r.data(), kFrames);
-			last = l[kFrames - 1];
+			for (int i = 0; i < kFrames; ++i) {
+				if (l[i] != 0.0f || r[i] != 0.0f) {
+					lastSound = b;
+				}
+			}
 		}
-		CHECK(last == doctest::Approx(l[0]).epsilon(1e-6));
-		CHECK(last != 0.0f);
-		CHECK(desc->audio->holdsTail(dev.mem));            // not done, by the output
-		CHECK_FALSE(desc->audio->voicePlaying(dev.mem, 0)); // and holds no voice: the host's release ends it
+		CAPTURE(lastSound);
+		CHECK(lastSound >= 0);       // it was still sounding as the fade began
+		CHECK(lastSound <= 2);       // 96 host samples of fade, then 256 of tail: silent from the third block after the release
+		CHECK_FALSE(desc->audio->holdsTail(dev.mem)); // and says so
+		CHECK_FALSE(desc->audio->voicePlaying(dev.mem, 0));
 	}
 }

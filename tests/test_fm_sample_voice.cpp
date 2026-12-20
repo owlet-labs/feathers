@@ -748,3 +748,99 @@ TEST_CASE("sample voice: Reverse turns round the direction the speed's sign give
 	CHECK(v.sampleHeadForTest(0).frame == doctest::Approx(frame + (held - travel)));
 	CHECK(v.sampleBiasForTest(0) == 0); // a speed's size alone never rebases
 }
+
+namespace {
+/// THE LARGEST MAGNITUDE OF `x` from `from` on.
+float peakFrom(const std::vector<float>& x, size_t from) {
+	float p = 0.0f;
+	for (size_t i = from; i < x.size(); ++i) {
+		p = std::max(p, std::fabs(x[i]));
+	}
+	return p;
+}
+} // namespace
+
+TEST_CASE("sample voice: a read held still (Speed 0) at the release fades out over Fade Out in host time, then is exactly silent and holds no voice, One-shot or Gated; the choice is latched at the release") {
+	const ClosedFormFile file { kRate / kA4 * 3.3, 4.0 * kRate };
+	for (const fmx::SamplePlay play : { fmx::SamplePlay::OneShot, fmx::SamplePlay::Gated }) {
+		for (const bool speedBack : { false, true }) {
+			CAPTURE(static_cast<int>(play));
+			CAPTURE(speedBack);
+			fmx::Controls c = allOffSlots();
+			asSample(c.slot[0], file, 30);
+			c.slot[0].sampleStart = 1234.0; // a frame where the file is far from zero: the held read is a steady level
+			c.slot[0].sampleSpeed = 0.0;
+			c.slot[0].samplePlay = play;
+			fmx::Voice v = makeVoice(c);
+			const std::vector<float> held = render(v, 1024);
+			const float level = std::fabs(held.back());
+			REQUIRE(level > 0.1f);
+			CHECK(v.sampleHolding() == (play == fmx::SamplePlay::OneShot)); // held while the key is down, as before
+			v.release();
+			if (speedBack) {
+				c.slot[0].sampleSpeed = 1.0; // moved off 0 during the fade: latched, so the note still ends on the same schedule
+				v.setControls(c);
+			}
+			// THE FADE, IN HOST TIME: 2 ms of the file (96 frames) at the host's 48 kHz is 96 host samples. Half way through it the level is about half (the decimators' delay a few samples).
+			const std::vector<float> fade = render(v, 96 + 32);
+			CHECK(std::fabs(fade[48]) < 0.75f * level);
+			CHECK(std::fabs(fade[48]) > 0.25f * level);
+			CHECK(peakFrom(fade, 104) < 0.05f * level); // faded out
+			// THEN OUT OF THE MIX: exact zero once the tail has rung out, and no voice held.
+			const std::vector<float> after = render(v, fmx::kSilentTail + 64);
+			for (size_t i = static_cast<size_t>(fmx::kSilentTail) + 32; i < after.size(); ++i) {
+				REQUIRE(after[i] == 0.0f);
+			}
+			CHECK_FALSE(v.sampleHolding());
+			CHECK(v.sampleQuiet());
+		}
+	}
+	// SPEED 0 BEFORE A RELEASE, WITH A LOOP, ONE-SHOT: held while the key is down, unchanged.
+	fmx::Controls c = allOffSlots();
+	asSample(c.slot[0], file, 31);
+	c.slot[0].sampleStart = 1234.0;
+	c.slot[0].sampleSpeed = 0.0;
+	c.slot[0].sampleLoopMode = fmx::SampleLoop::Forward;
+	c.slot[0].samplePlay = fmx::SamplePlay::OneShot;
+	fmx::Voice v = makeVoice(c);
+	const std::vector<float> out = render(v, 8192);
+	CHECK(std::fabs(out.back()) > 0.1f);
+	CHECK(v.sampleHolding());
+	CHECK_FALSE(v.sampleQuiet());
+}
+
+TEST_CASE("sample voice: a sample cleared under a sounding note: the step it makes against the note's own, exact zero once the tail has rung out, and a sample loaded again plays in the same note and the next") {
+	const ClosedFormFile file { kRate / kA4, 4.0 * kRate };
+	fmx::Controls c = allOffSlots();
+	asSample(c.slot[0], file, 40);
+	c.slot[0].sampleLoopMode = fmx::SampleLoop::Forward;
+	c.slot[0].samplePlay = fmx::SamplePlay::OneShot;
+	fmx::Voice v = makeVoice(c);
+	const std::vector<float> before = render(v, 1024);
+	float noteStep = 0.0f;
+	for (size_t i = 513; i < before.size(); ++i) {
+		noteStep = std::max(noteStep, std::fabs(before[i] - before[i - 1]));
+	}
+	// THE CLEAR (the view gone, as an adopted empty sample leaves it).
+	fmx::Controls cleared = c;
+	cleared.slot[0].sample = fmx::SampleView {};
+	v.setControls(cleared);
+	const std::vector<float> clearBlock = render(v, 32);
+	float clearStep = std::fabs(clearBlock[0] - before.back());
+	for (size_t i = 1; i < clearBlock.size(); ++i) {
+		clearStep = std::max(clearStep, std::fabs(clearBlock[i] - clearBlock[i - 1]));
+	}
+	MESSAGE("note's largest step " << noteStep << ", largest step in the block of the clear " << clearStep << ", ratio " << clearStep / noteStep);
+	// (b) THEN EXACT ZERO once the tail has rung out, and nothing held.
+	const std::vector<float> after = render(v, fmx::kSilentTail + 64);
+	for (size_t i = static_cast<size_t>(fmx::kSilentTail) + 32; i < after.size(); ++i) {
+		REQUIRE(after[i] == 0.0f);
+	}
+	CHECK_FALSE(v.sampleHolding());
+	// (c) LOADED AGAIN, IN THE SAME NOTE: it plays; and in a new note.
+	v.setControls(c);
+	const std::vector<float> again = render(v, 512);
+	CHECK(peakFrom(again, 256) > 0.3f);
+	v.noteOn(kA4, 7);
+	CHECK(peakFrom(render(v, 512), 256) > 0.3f);
+}

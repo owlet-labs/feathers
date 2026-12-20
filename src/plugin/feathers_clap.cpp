@@ -1779,10 +1779,12 @@ protected:
 		synth_.activate(sampleRate, static_cast<int>(maxFrames));
 		sidechainRate_ = sampleRate;
 		sidechain_.reset(sampleRate);
-		// THE LANE THE EDITOR IS HOLDING, not the one the engine happens to have been handed. activate
-		// is main-thread and it is where the runners are emptied and re-rated, so this is where the
-		// chain's devices get rebuilt at the new sample rate — an instance is PREPARED at a rate, so
-		// one built at 44.1k is not one to keep when the host reactivates at 96k.
+		// THE LANE THE EDITOR IS HOLDING, not the one the engine happens to have been handed. The instances
+		// the lane already holds are KEPT across the activate: at a new rate or a larger block,
+		// `Synth::activate` re-prepares them in place (`lane_.prepare`, synth.cpp:239), the FM Rack's lanes
+		// and their hosted guests included. What this provision builds is only what is missing: a post the
+		// prepare's drop threw away (it was built at the old rate) and anything the record gained. It is
+		// the only provision a record-driven synth gets at an activate (`Synth::recordDriven_`).
 		readingsHops_.grow(bridge_.chainState().capacity()); // a hop for every position the lane can reach
 		synth_.provisionDevices(bridge_.chainState(), bridge_.publishedChains().sequence(), &bridge_.fxBodies());
 		bridge_.noteRefusedRoutes(synth_.takeOuterDrops()); // what a chain dropped inside, said by the tray

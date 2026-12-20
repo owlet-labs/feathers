@@ -15081,6 +15081,76 @@ void bounceOpen(fsrc::Kind kind, const std::string& file, bool resize) {
 
 } // namespace
 
+namespace {
+
+/// **A HOST STATE LOAD OF AN FM PATCH WITH ANOTHER BODY**, the rebuild that happens whether or not an activate rebuilds: patch A is saved, the
+/// lane's Oscillator is changed (another body), and A is loaded back, which replaces the FM Rack and frees the lanes the stage stood over.
+/// Closed: the load lands while the editor is shut and the editor is opened again Bitwig's way. Open: the load and the main thread's visits
+/// land with the editor shown, and the host sets a size before the editor's next tick.
+void stateLoadRebuild(fsrc::Kind kind, const std::string& file, bool editorOpen) {
+	CAPTURE(static_cast<int>(kind));
+	CAPTURE(file.empty());
+	CAPTURE(editorOpen);
+	HostedPlugin host(&SyncResizeHost::host());
+	SyncResizeHost::plugin = host.plugin();
+	SyncResizeHost::answered = 0;
+	const clap_plugin* p = host.plugin();
+	std::vector<uint8_t> patchA;
+	auto editor = std::make_unique<OpenEditor>(p);
+	REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+	editorBeat(host, 2);
+	(void)setOscillator(host, 0, kind, file, 1.0f);
+	editorBeat(host, 4);
+	patchA = saveState(host);
+	(void)setOscillator(host, 0, kind, file, 0.5f); // another body: the Level moved
+	(void)setOscillator(host, 1, fsrc::Kind::Basic, file, 0.25f);
+	EventList on;
+	on.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+	editorBeat(host, 4, on);
+	if (!editorOpen) {
+		editor.reset(); // gui-destroy
+	}
+	loadState(host, patchA); // a block, the main thread's visit and its provision, a block: the rack replaced and the old one reaped
+	EventList none;
+	for (int b = 0; b < 4; ++b) {
+		(void)host.run(kSamplerBlock, none);
+		mainThreadVisit(p);
+	}
+	if (editorOpen) { // the host resizes the editor before its next tick
+		uint32_t w = 0, h = 0;
+		REQUIRE(editor->gui->get_size(p, &w, &h));
+		uint32_t rw = w + 160, rh = h + 90;
+		REQUIRE(editor->gui->adjust_size(p, &rw, &rh));
+		(void)editor->gui->set_size(p, rw, rh);
+		editorBeat(host, 4);
+		editor.reset();
+	}
+	else {
+		const SyncResizedEditor reopened(p);
+		editorBeat(host, 4);
+		CHECK(SyncResizeHost::answered > 0); // not vacuous: the host answered a resize from inside the plugin's call
+	}
+	(void)host.run(kSamplerBlock, none);
+	CHECK(std::isfinite(host.left()[0]));
+	SyncResizeHost::plugin = nullptr;
+}
+
+} // namespace
+
+TEST_CASE("the FM engine: a host state load of an FM patch with another body, with the editor closed (opened again inside set_parent) and with it open (a size set before its tick), with a loaded Sample, an empty Sample slot and a Basic Oscillator (run under ASan)") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	const SamplerFolder folder;
+	const std::string file = middleCSine(folder);
+	for (const bool open : { false, true }) {
+		stateLoadRebuild(fsrc::Kind::Sample, file, open);
+		stateLoadRebuild(fsrc::Kind::Sample, std::string {}, open);
+		stateLoadRebuild(fsrc::Kind::Basic, file, open);
+	}
+}
+
 TEST_CASE("the FM engine: the FIRST open of an editor over an Oscillator set up with no editor, its resize answered inside set_parent, with a loaded Sample, an empty Sample slot and a Basic one (run under ASan)") {
 	if (std::getenv("DISPLAY") == nullptr) {
 		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");

@@ -33,6 +33,7 @@
 
 #include "plugin/ui/rack_views.h"
 
+#include <regex>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -3373,6 +3374,67 @@ TEST_CASE("fm warp box: a Sample oscillator's box is live where it has a lane to
 	CHECK(box->live());
 	box->setPlace(-1, true, true);
 	CHECK(box->live());
+}
+
+namespace {
+/// **THE FRAME A DROP OF `files` AT `point` (the card's coordinates) LANDS ON**, by visage's own rule restated (WindowEventHandler::dragDropFrame): the
+/// frame under the point, or the nearest ancestor, that takes files, one unless it takes several, each file's extension matched by its regex. Null for none.
+visage::Frame* dropTargetAt(visage::Frame& top, visage::Point point, const std::vector<std::string>& files) {
+	for (visage::Frame* f = top.frameAtPoint(point); f != nullptr; f = f->parent()) {
+		if (!f->receivesDragDropFiles() || (files.size() > 1 && !f->receivesMultipleDragDropFiles())) {
+			continue;
+		}
+		const std::regex rule(f->dragDropFileExtensionRegex());
+		bool all = true;
+		for (const std::string& path : files) {
+			const size_t dot = path.find_last_of('.');
+			all = all && std::regex_search(dot == std::string::npos ? std::string {} : path.substr(dot), rule);
+		}
+		if (all) {
+			return f;
+		}
+	}
+	return nullptr;
+}
+} // namespace
+
+TEST_CASE("fm card: a FOLDED Sample oscillator's mini wave takes a dropped sample file by the line's rule and loads it (the folded card shows no line); a file that is not audio finds no target; the open card's line still takes one") {
+	FmFixture f;
+	f.kind(0, static_cast<int>(fs::Kind::Sample) + 1);
+	f.head.lane(0)->drain();
+	f.stage.update();
+	feathers::ui::FmSourceCard* card = f.card(0);
+	const void* storage = f.head.lane(0)->containerSurfaceOf(f.head.source(0));
+	REQUIRE(storage != nullptr);
+	const std::string path = feathers::test::fixtureSamplePath();
+	card->setFolded(true);
+	// AS A VERTICAL LANE LAYS A FOLDED CARD (a rack's column): full width, the mini wave under the head. (The FM stage's horizontal row folds a card to a
+	// narrow strip, where the mini wave has no width; there the open card's line and plot take the drop.)
+	card->setBounds(card->x(), card->y(), 300.0f, card->laneHeightAt(300.0f));
+	feathers::ui::FmSamplePicture* mini = card->samplePictureForTest();
+	REQUIRE(mini != nullptr);
+	REQUIRE(mini->isVisible());
+	REQUIRE(mini->width() > 100.0f);
+	CHECK_FALSE(card->sampleLineFrameForTest()->isVisible()); // nothing else on the folded card to drop on
+	const visage::Point onMini { mini->x() + 0.5f * mini->width(), mini->y() + 0.5f * mini->height() };
+	// NOT AUDIO: no frame on the folded card takes it.
+	CHECK(dropTargetAt(*card, onMini, { "/tmp/notes.txt" }) == nullptr);
+	// AUDIO: the mini wave takes it, and it loads by the card's own road.
+	visage::Frame* target = dropTargetAt(*card, onMini, { path });
+	CHECK(target == mini);
+	REQUIRE(target != nullptr);
+	CHECK_FALSE(fs::hasSample(storage));
+	target->dropFiles({ path });
+	(void)card->updateContent();
+	CHECK(fs::hasSample(storage));
+	CHECK(card->sampleLineForTest() == feathers::fx::sampler::displayName(path)); // the value: the slot's sample is the file
+	// AND OPEN, THE LINE STILL TAKES ONE (by the same rule, the same road).
+	card->setFolded(false);
+	feathers::ui::FmSampleLine* line = card->sampleLineFrameForTest();
+	REQUIRE(line->isVisible());
+	const visage::Point onLine { line->x() + 0.5f * line->width(), line->y() + 0.5f * line->height() };
+	CHECK(dropTargetAt(*card, onLine, { path }) == line);
+	CHECK(dropTargetAt(*card, onLine, { "/tmp/notes.txt" }) == nullptr);
 }
 
 TEST_CASE("fm card: a file dropped on a Sample oscillator's line loads by the Sampler's rule, a refused drop and each dialog-road failure leave the line with what was handed over, and a good load clears it") {

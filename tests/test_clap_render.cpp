@@ -16689,4 +16689,41 @@ TEST_CASE("XDND owner gate keeps a host's own marks: a container the host marked
 	XDestroyWindow(host, hostTarget);
 	XSync(host, False);
 }
+
+TEST_CASE("XDND owner gate across a detach: a foreign drag marks the container, the editor closes mid-drag, the drag ends while it is closed, and the editor reopened into a NEW container finds it UNMARKED until a new foreign drag") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	DropRig rig;
+	std::optional<XdndSource> foreign;
+	::Window firstContainer = 0;
+	{
+		OpenEditor first(rig.host->plugin());
+		openAndSettle(rig);
+		firstContainer = first.parent;
+		foreign.emplace(foreignPid());
+		for (int i = 0; i < 3; ++i) {
+			rig.pump();
+		}
+		REQUIRE(foreign->isAware(first.parent)); // marked for the foreign drag (not vacuous)
+	} // the editor closes mid-drag
+	foreign.reset(); // and the drag ends while it is closed (nobody pumps the editor)
+	Display* spacer = XOpenDisplay(nullptr); // a fresh container id, not the first one's reused (X's ABA)
+	REQUIRE(spacer != nullptr);
+	OpenEditor second(rig.host->plugin()); // gui-create and set_parent: the move into the new container
+	REQUIRE(second.parent != firstContainer);
+	XdndSource look;
+	CHECK_FALSE(look.isAware(second.parent)); // at once, before any pump: no mark carried over from the old drag
+	for (int i = 0; i < 3; ++i) {
+		rig.pump();
+	}
+	CHECK_FALSE(look.isAware(second.parent));
+	XdndSource another(foreignPid()); // a new foreign drag marks it
+	for (int i = 0; i < 3; ++i) {
+		rig.pump();
+	}
+	CHECK(another.isAware(second.parent));
+	XCloseDisplay(spacer);
+}
 #endif // __linux__

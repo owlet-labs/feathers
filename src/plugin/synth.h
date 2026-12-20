@@ -2095,6 +2095,11 @@ private:
 	/// **`modulated_` IS COPIED FROM `rack_` ONLY WHEN THIS KEY MOVED** (`tickEnvelopes`): `rack_`'s writes
 	/// (`rackRevision_`), the lane's structure and the row count. `modulatedCopies_` counts the copies.
 	uint64_t rackRevision_ = 0;
+	/// **WHETHER A RECORD HAS PROVISIONED THIS SYNTH** (`provisionDevices(state, …)`): from then on the record is what it builds from, and
+	/// `activate`'s by-value provision (for a synth no record drives) is not made. That state holds no root chain, so it told the converger
+	/// the root was no longer wanted: every activate (a latency restart) forgot the FM Rack, the record's next provision posted it again,
+	/// and the drain took it as new contents — the running rack, its joint voices and a sounding Sample's head, rebuilt from the start.
+	bool recordDriven_ = false;
 	uint64_t modulatedRackAt_ = ~uint64_t { 0 };
 	uint64_t modulatedStructureAt_ = ~uint64_t { 0 };
 	size_t modulatedCountAt_ = SIZE_MAX;

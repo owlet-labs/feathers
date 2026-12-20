@@ -14798,6 +14798,40 @@ struct OneShotLoopPlugin {
 
 } // namespace
 
+TEST_CASE("the FM engine with its editor open: a Sample note sounding through a latency restart (the same rate and block) keeps its voice, its head's travel and its key state") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	const SamplerFolder folder;
+	const std::string file = middleCSine(folder);
+	OneShotLoopPlugin r(file);
+	EventList on;
+	on.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+	(void)r.host.run(kSamplerBlock, on);
+	(void)r.runUntilQuiet(19, 1); // 20 blocks: 5120 frames, before the loop (9600)
+	double before = 0.0;
+	{
+		const std::vector<const feathers::fmx::Voice*> v = r.reading();
+		REQUIRE(v.size() == 1);
+		CHECK_FALSE(v[0]->sampleReleasedForTest(0));
+		before = v[0]->sampleHeadForTest(0).frame;
+	}
+	CHECK(std::abs(before - 20.0 * kSamplerBlock) < 0.5); // one frame a host sample at the file's own key: the travel is countable
+	// THE LATENCY RESTART: the host stops, deactivates and activates at the SAME rate and block (no voice is reset by the activate itself).
+	const clap_plugin* p = r.host.plugin();
+	p->stop_processing(p);
+	p->deactivate(p);
+	REQUIRE(p->activate(p, kSampleRate, 1, kMaxFrames));
+	REQUIRE(p->start_processing(p));
+	editorBeat(r.host, 4); // the main thread's visits and the editor's beat: whatever the restart provisions is drained and reaped here
+	const std::vector<const feathers::fmx::Voice*> w = r.reading(); // read again: a rebuilt rack has new joint voices
+	REQUIRE(w.size() == 1);
+	CHECK_FALSE(w[0]->sampleReleasedForTest(0));
+	CHECK(std::abs(w[0]->sampleHeadForTest(0).frame - (before + 4.0 * kSamplerBlock)) < 0.5); // travelled on, not restarted
+	CHECK(r.sounding() > 0.0);
+}
+
 TEST_CASE("the FM engine with its editor open: a One-shot looping Sample holds its loop while the key is down, plays on to its End after the release and is reclaimed there; a short key inside one block is released all the same") {
 	if (std::getenv("DISPLAY") == nullptr) {
 		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");

@@ -119,6 +119,7 @@
 #include <visage_app/window_event_handler.h> // backlog MF: the real hover road, driven
 
 #include <algorithm>
+#include <functional>
 #include <chrono>
 #include <cxxabi.h>
 #include <cmath>
@@ -6936,5 +6937,146 @@ TEST_CASE("fm engine: the Explore surface on the FM engine, photographed (FEATHE
 	}
 	XDestroyWindow(display, parent);
 	XCloseDisplay(display);
+}
+
+namespace {
+/// **A FAKE XDND SOURCE** (the protocol's source side, as small as it can be): its own window owns XdndSelection, offers `types`, answers a request
+/// for `text/uri-list` with `uriList` (and any other with no property), and sends Enter, Position over (x, y) on the root, and Drop to the target's
+/// proxy. `pump` runs the editor between steps. Returns the XdndStatus answers it was sent (1 accept, 0 refuse), in order.
+std::vector<int> fakeXdndDrag(Display* display, ::Window target, const std::vector<std::string>& types, const std::string& uriList, int x, int y,
+                              const std::function<void()>& pump) {
+	const auto atom = [&](const char* name) { return XInternAtom(display, name, False); };
+	const Atom selection = atom("XdndSelection"), uri = atom("text/uri-list"), status = atom("XdndStatus");
+	const ::Window source = XCreateSimpleWindow(display, DefaultRootWindow(display), -10, -10, 1, 1, 0, 0, 0);
+	XSetSelectionOwner(display, selection, source, CurrentTime);
+	::Window proxy = target;
+	{
+		Atom type = None;
+		int format = 0;
+		unsigned long n = 0, after = 0;
+		unsigned char* data = nullptr;
+		if (XGetWindowProperty(display, target, atom("XdndProxy"), 0, 1, False, XA_WINDOW, &type, &format, &n, &after, &data) == Success && data && n == 1) {
+			proxy = *reinterpret_cast<::Window*>(data);
+		}
+		if (data) {
+			XFree(data);
+		}
+	}
+	const auto send = [&](const char* message, long l1, long l2, long l3, long l4) {
+		XEvent e {};
+		e.xclient.type = ClientMessage;
+		e.xclient.display = display;
+		e.xclient.window = target;
+		e.xclient.message_type = atom(message);
+		e.xclient.format = 32;
+		e.xclient.data.l[0] = static_cast<long>(source);
+		e.xclient.data.l[1] = l1;
+		e.xclient.data.l[2] = l2;
+		e.xclient.data.l[3] = l3;
+		e.xclient.data.l[4] = l4;
+		XSendEvent(display, proxy, False, NoEventMask, &e);
+		XFlush(display);
+	};
+	std::vector<int> answers;
+	const auto serve = [&] { // the source's own events: the data asked for, and the target's answers
+		for (int round = 0; round < 40; ++round) {
+			pump();
+			while (XPending(display) > 0) {
+				XEvent e;
+				XNextEvent(display, &e);
+				if (e.type == SelectionRequest) {
+					XSelectionEvent reply {};
+					reply.type = SelectionNotify;
+					reply.display = display;
+					reply.requestor = e.xselectionrequest.requestor;
+					reply.selection = e.xselectionrequest.selection;
+					reply.target = e.xselectionrequest.target;
+					reply.time = e.xselectionrequest.time;
+					reply.property = None;
+					const bool offered = std::find(types.begin(), types.end(), "text/uri-list") != types.end();
+					if (e.xselectionrequest.target == uri && offered) {
+						XChangeProperty(display, reply.requestor, e.xselectionrequest.property, uri, 8, PropModeReplace,
+						                reinterpret_cast<const unsigned char*>(uriList.data()), static_cast<int>(uriList.size()));
+						reply.property = e.xselectionrequest.property;
+					}
+					XSendEvent(display, reply.requestor, False, NoEventMask, reinterpret_cast<XEvent*>(&reply));
+					XFlush(display);
+				}
+				else if (e.type == ClientMessage && e.xclient.message_type == status) {
+					answers.push_back(static_cast<int>(e.xclient.data.l[1] & 1));
+				}
+			}
+			::usleep(2000);
+		}
+	};
+	std::vector<Atom> typeAtoms;
+	for (const std::string& t : types) {
+		typeAtoms.push_back(atom(t.c_str()));
+	}
+	while (typeAtoms.size() < 3) {
+		typeAtoms.push_back(None);
+	}
+	send("XdndEnter", 5L << 24, static_cast<long>(typeAtoms[0]), static_cast<long>(typeAtoms[1]), static_cast<long>(typeAtoms[2]));
+	serve();
+	for (int k = 0; k < 3; ++k) { // a few motions: the data may arrive after the first
+		send("XdndPosition", 0, (static_cast<long>(x + k) << 16) | y, CurrentTime, static_cast<long>(atom("XdndActionCopy")));
+		serve();
+	}
+	send("XdndDrop", 0, CurrentTime, 0, 0);
+	serve();
+	XDestroyWindow(display, source);
+	XFlush(display);
+	return answers;
+}
+} // namespace
+
+TEST_CASE("the editor's XDND trace: a file drag over the embedded editor logs the source's offered types, our answer at each change and the data that arrived, for a source offering text/uri-list and for one offering only a private type") {
+	for (const bool uriOffered : { true, false }) {
+		CAPTURE(uriOffered);
+		EditorFixture f;
+		std::vector<std::string> lines;
+		f.gui.setDragDropTrace([&](const std::string& line) { lines.push_back(line); });
+		Display* display = XOpenDisplay(nullptr);
+		REQUIRE(display != nullptr);
+		uint32_t w = 0, h = 0;
+		REQUIRE(f.gui.getSize(&w, &h));
+		const ::Window parent = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, w, h, 0, 0, 0);
+		XMapWindow(display, parent);
+		XFlush(display);
+		clap_window window {};
+		window.api = CLAP_WINDOW_API_X11;
+		window.x11 = parent;
+		REQUIRE(f.gui.setParent(&window));
+		// (the embedded window is mapped by set_parent; this fixture has no separate show)
+		const auto pump = [&] { f.gui.processEvents(); };
+		for (int i = 0; i < 20; ++i) {
+			pump();
+			::usleep(4000);
+		}
+		const std::vector<std::string> types = uriOffered ? std::vector<std::string> { "text/uri-list", "text/plain" } : std::vector<std::string> { "application/x-private-drag" };
+		const std::vector<int> answers = fakeXdndDrag(display, parent, types, "file:///tmp/a%20b.wav\r\n", static_cast<int>(w / 2), static_cast<int>(h / 2), pump);
+		std::string all;
+		for (const std::string& l : lines) {
+			all += l + "\n";
+		}
+		CAPTURE(all);
+		MESSAGE("the trace:\n" << all);
+		CHECK_FALSE(answers.empty()); // the editor answered the source
+		CHECK(all.find("xdnd enter") != std::string::npos);
+		CHECK(all.find(uriOffered ? "types=text/uri-list,text/plain" : "types=application/x-private-drag") != std::string::npos);
+		CHECK(all.find("xdnd position") != std::string::npos);
+		CHECK(all.find("xdnd drop") != std::string::npos);
+		if (uriOffered) {
+			CHECK(all.find("xdnd data type=text/uri-list") != std::string::npos);
+			CHECK(all.find("first=/tmp/a b.wav") != std::string::npos); // percent-decoded, the CRLF end taken off
+		}
+		else {
+			CHECK(all.find("xdnd data refused") != std::string::npos);
+			CHECK(all.find("no file list has arrived") != std::string::npos);
+		}
+		f.gui.destroy();
+		XDestroyWindow(display, parent);
+		XCloseDisplay(display);
+	}
 }
 #endif // defined(__linux__)

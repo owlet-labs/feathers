@@ -244,6 +244,8 @@ struct WatcherHolder {
 };
 
 struct Gui::Impl : ModStateHolder, WatcherHolder, PluginWindow::Client {
+	/// Where the drag-and-drop trace's lines go (`Gui::setDragDropTrace`); empty when nobody listens.
+	std::function<void(const std::string&)> dragDropSay;
 	/// THE PARAMETER ROAD RECORDS INTO THIS EDITOR'S HISTORY (backlog JB) — see `ParamBridge::editHistory` —
 	/// for exactly as long as the history exists. Taken back in the destructor's body, which runs before any
 	/// member is destroyed, and only if it is still ours.
@@ -2572,7 +2574,35 @@ bool Gui::create(const char* api, bool isFloating) noexcept {
 	return true;
 }
 
+namespace {
+/// THE EDITOR WHOSE `dragDropSay` the process-wide visage trace calls now (main thread), so a destroy clears only its own.
+const void* gDragDropTracer = nullptr;
+} // namespace
+
+void Gui::setDragDropTrace(std::function<void(const std::string&)> say) noexcept {
+	impl_->dragDropSay = std::move(say);
+	if (impl_->dragDropSay) {
+		gDragDropTracer = impl_.get();
+		visage::setDragDropTrace([](void* context, const char* line) {
+			auto* impl = static_cast<Impl*>(context);
+			if (impl->dragDropSay) {
+				try {
+					impl->dragDropSay(line);
+				}
+				catch (...) {
+				}
+			}
+		}, impl_.get());
+	}
+}
+
 void Gui::destroy() noexcept {
+	// THE DRAG TRACE GOES WITH THE EDITOR (only if it is still this one's: another instance's editor may have set it since).
+	impl_->dragDropSay = nullptr;
+	if (gDragDropTracer == impl_.get()) {
+		visage::setDragDropTrace(nullptr, nullptr);
+		gDragDropTracer = nullptr;
+	}
 	// THE HOSTED PLUGINS' WINDOWS GO WITH THE EDITOR, still open: this object outlives the destroy, and `setParent` brings them back.
 	hideHostedWindows();
 	// NO ORPHANED PREVIEW, and it happens here rather than in the window — a latched preview is a
@@ -2857,6 +2887,7 @@ ui::EditHistory* Gui::history() noexcept {
 #else // no editor backend on this platform
 
 struct Gui::Impl {};
+void Gui::setDragDropTrace(std::function<void(const std::string&)>) noexcept {}
 
 Gui::Gui(GuiHost&, ParamBridge&) noexcept {}
 Gui::~Gui() = default;

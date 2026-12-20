@@ -53,6 +53,7 @@
 #include "plugin/preset_store.h"
 #include "state/state_trailer.h"
 #include "plugin/feathers_test_chain.h"
+#include "plugin/event_log.h"
 #include "mod/arp/arp_types.h"
 #include "fx/drum/drum.h"
 #include "fx/drum/drum_types.h"
@@ -15744,6 +15745,40 @@ TEST_CASE("the FM engine with its editor open: the engine stopped and started tw
 		bounceOpen(fsrc::Kind::Sample, std::string {}, resize); // an empty Sample slot
 		bounceOpen(fsrc::Kind::Basic, file, resize);
 	}
+}
+
+TEST_CASE("the event log says the editor's own resize request and the size the host set: gui-request-resize and gui-set-size lines, read from the log file") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	const std::filesystem::path logFile = std::filesystem::temp_directory_path() / ("feathers-resize-log-" + std::to_string(::getpid()) + ".log");
+	std::filesystem::remove(logFile);
+	const char* before = std::getenv(feathers::eventlog::kEnvVar);
+	const std::string kept = before != nullptr ? before : "";
+	::setenv(feathers::eventlog::kEnvVar, logFile.c_str(), 1); // this case's own file (tests write none by default)
+	{
+		HostedPlugin host(&SyncResizeHost::host());
+		SyncResizeHost::plugin = host.plugin();
+		SyncResizeHost::answered = 0;
+		{
+			const SyncResizedEditor editor(host.plugin()); // set_parent asks for its preferred size, and the host answers inside it
+		}
+		CHECK(SyncResizeHost::answered > 0);
+		SyncResizeHost::plugin = nullptr;
+	}
+	if (before != nullptr) {
+		::setenv(feathers::eventlog::kEnvVar, kept.c_str(), 1);
+	}
+	else {
+		::unsetenv(feathers::eventlog::kEnvVar);
+	}
+	std::ifstream in(logFile);
+	const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	CAPTURE(text);
+	CHECK(text.find(" gui-request-resize ") != std::string::npos); // the editor's own request, with its size
+	CHECK(text.find(" gui-set-size ") != std::string::npos); // and what the host set
+	std::filesystem::remove(logFile);
 }
 
 TEST_CASE("the FM engine: an editor closed, the engine stopped and started twice, and the editor opened again with its resize answered inside set_parent, with a Sample Oscillator and with a Basic one (run under ASan)") {

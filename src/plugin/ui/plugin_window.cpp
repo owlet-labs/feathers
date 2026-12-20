@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <iterator>
 #include <cstring>
@@ -558,6 +559,55 @@ struct PluginWindow::Impl {
 		app->window()->handleResized(nativeW, nativeH);
 	}
 
+#if defined(__linux__)
+	/// THE CONTAINER `setParent` PUT THE EDITOR IN (0 while detached), and the beat count `watchParent` runs on.
+	uintptr_t attachedParent = 0;
+	int watchTicks = 0;
+
+	/// **A HOST THAT MOVES THE EDITOR WITHOUT TELLING US** (an embedder re-embedding its client in a container of its own making, say across a bounce or
+	/// a maximize): the editor's real parent, read every few beats, against the one `setParent` named. A move is logged (the drag trace's road, which is
+	/// the event log) and the drop target follows it, so a file drag toward the new container is not sent to marks left on a container that is gone.
+	/// (visage still filters its events by the parent it was built into; that is its own fix.) One round trip a quarter second, main thread.
+	void watchParent() {
+		static Display* display = XOpenDisplay(nullptr); // the watch's own connection, made once and kept (main thread)
+		const ::Window self = nativeWindow();
+		if (display == nullptr || self == 0 || attachedParent == 0) {
+			return;
+		}
+		::Window now = 0;
+		{
+			XErrorTrap trap(display);
+			now = parentOf(display, self);
+			(void)trap.sync(self);
+		}
+		if (now == 0 || now == static_cast<::Window>(attachedParent)) {
+			return;
+		}
+		char line[160];
+		std::snprintf(line, sizeof line, "gui reparented by the host, no set_parent: container 0x%lx -> 0x%lx", static_cast<unsigned long>(attachedParent),
+		              static_cast<unsigned long>(now));
+		visage::traceDragDrop(line);
+		if (app != nullptr && app->window() != nullptr) {
+			app->window()->reparent(reinterpret_cast<void*>(now)); // visage follows: its event filter, its StructureNotify, and the drop target
+		}
+		attachedParent = static_cast<uintptr_t>(now);
+	}
+
+	/// The window the editor sits in now (0 at the root or unknown).
+	static ::Window parentOf(Display* display, ::Window self) {
+		::Window root = 0, parent = 0;
+		::Window* children = nullptr;
+		unsigned int n = 0;
+		if (XQueryTree(display, self, &root, &parent, &children, &n) == 0) {
+			return 0;
+		}
+		if (children != nullptr) {
+			XFree(children);
+		}
+		return parent == root ? 0 : parent;
+	}
+#endif
+
 	/// Move the editor into a host container it has not been in before.
 	///
 	/// Plain X, deliberately: XReparentWindow moves an existing window between parents without
@@ -583,6 +633,14 @@ struct PluginWindow::Impl {
 		}
 		XCloseDisplay(display);
 		windowGone = windowGone || lastX.selfGone;
+		// AND VISAGE IS TOLD (WindowX11::reparent): the parent it filters its events by, and the drop target, follow the editor into the new
+		// container. Without it, every XDND message addressed to the new container was dropped unseen and no XdndStatus ever sent.
+		if (!windowGone && app != nullptr && app->window() != nullptr) {
+			app->window()->reparent(parentHandle);
+			char line[120];
+			std::snprintf(line, sizeof line, "gui moved into container 0x%lx (XdndAware and XdndProxy set on it)", static_cast<unsigned long>(parent));
+			visage::traceDragDrop(line);
+		}
 		return lastX.errors == 0;
 #elif defined(__APPLE__)
 		// THE COCOA TWIN, routed through visage rather than raw Cocoa — this file is C++, and the
@@ -706,6 +764,16 @@ struct PluginWindow::Impl {
 		}
 		XCloseDisplay(display);
 		windowGone = windowGone || lastX.selfGone;
+		// AND VISAGE LEAVES THE CONTAINER TOO (WindowX11::reparent(nullptr)): it clears the container's XdndAware and XdndProxy while they still
+		// name this window, so no source is sent to a window that, kept and unpumped, would never answer it. (Errors from a container the host
+		// destroyed first are ignored there.)
+		if (!windowGone && app != nullptr && app->window() != nullptr) {
+			char line[120];
+			std::snprintf(line, sizeof line, "gui detached from container 0x%lx (its XdndAware and XdndProxy cleared)", static_cast<unsigned long>(attachedParent));
+			visage::traceDragDrop(line);
+			app->window()->reparent(nullptr);
+		}
+		attachedParent = 0; // detached: nothing to watch
 #elif defined(__APPLE__)
 		// THE COCOA TWIN of the same rule: our view leaves the host's container so the container
 		// can die without taking anything of ours with it. Before this branch existed the X11 body
@@ -895,11 +963,21 @@ void PluginWindow::processEvents() noexcept {
 #else
 	impl_->client.tick();
 #endif
+	watchParentBeat();
 	pollKeyboardClaims();
 	impl_->app->window()->processPluginFdEvents();
 }
 
 void PluginWindow::startTicking() { impl_->startTicking(); }
+
+void PluginWindow::watchParentBeat() noexcept {
+#if defined(__linux__)
+	if (impl_ != nullptr && impl_->attachedParent != 0 && ++impl_->watchTicks >= 15) {
+		impl_->watchTicks = 0;
+		impl_->watchParent();
+	}
+#endif
+}
 void PluginWindow::stopTicking() { impl_->stopTicking(); }
 
 
@@ -1031,6 +1109,10 @@ bool PluginWindow::setParent(const clap_window* window) noexcept {
 	// TickTimer: this is what makes the engine->editor road independent of the host offering a timer
 	// or an fd, which two shipping paths do not.
 	impl_->startTicking();
+#if defined(__linux__)
+	impl_->attachedParent = reinterpret_cast<uintptr_t>(window->ptr); // what `watchParent` holds the editor's real parent to
+	impl_->watchTicks = 0;
+#endif
 
 	// What we can answer: visage gave us a native window. What we must NOT answer with is visage's
 	// isShowing(), which asks X for the window's map_state and demands IsViewable — true only once
@@ -1308,6 +1390,7 @@ double PluginWindow::contentScale() const noexcept { return 0.0; }
 int PluginWindow::posixFd() const noexcept { return -1; }
 void PluginWindow::processEvents() noexcept {}
 void PluginWindow::startTicking() {}
+void PluginWindow::watchParentBeat() noexcept {}
 void PluginWindow::stopTicking() {}
 void PluginWindow::setUsableScreenForTest(uint32_t, uint32_t) noexcept {}
 

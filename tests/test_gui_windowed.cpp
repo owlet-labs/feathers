@@ -7080,4 +7080,152 @@ TEST_CASE("the editor's XDND trace: a file drag over the embedded editor logs th
 		XCloseDisplay(display);
 	}
 }
+
+namespace {
+/// WHAT AN XDND SOURCE READS ON A WINDOW: whether it is marked XdndAware, and the window its XdndProxy names (0 for none).
+std::pair<bool, ::Window> dropMarksOn(Display* display, ::Window window) {
+	const auto read = [&](const char* name, Atom type) -> std::pair<bool, unsigned long> {
+		Atom actual = None;
+		int format = 0;
+		unsigned long n = 0, after = 0;
+		unsigned char* data = nullptr;
+		const bool got = XGetWindowProperty(display, window, XInternAtom(display, name, False), 0, 1, False, type, &actual, &format, &n, &after, &data) == Success &&
+		                 data != nullptr && n == 1;
+		const unsigned long value = got ? *reinterpret_cast<const unsigned long*>(data) : 0;
+		if (data != nullptr) {
+			XFree(data);
+		}
+		return { got, value };
+	};
+	return { read("XdndAware", XA_ATOM).first, static_cast<::Window>(read("XdndProxy", XA_WINDOW).second) };
+}
+} // namespace
+
+TEST_CASE("the editor's drop target follows the editor: the host's container is marked XdndAware with our proxy while the editor is in it, unmarked at gui-destroy (the window is kept but nobody pumps it, so a drag there would wait on an XdndStatus that never comes), and a reopen marks the new container") {
+	EditorFixture f;
+	std::vector<std::string> lines;
+	f.gui.setDragDropTrace([&](const std::string& line) { lines.push_back(line); });
+	Display* display = XOpenDisplay(nullptr);
+	REQUIRE(display != nullptr);
+	uint32_t w = 0, h = 0;
+	REQUIRE(f.gui.getSize(&w, &h));
+	const auto container = [&] {
+		const ::Window c = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, w, h, 0, 0, 0);
+		XMapWindow(display, c);
+		XFlush(display);
+		return c;
+	};
+	const auto pump = [&] { f.gui.processEvents(); };
+	const auto embed = [&](::Window parent) {
+		clap_window window {};
+		window.api = CLAP_WINDOW_API_X11;
+		window.x11 = parent;
+		REQUIRE(f.gui.setParent(&window));
+		for (int i = 0; i < 20; ++i) {
+			pump();
+			::usleep(4000);
+		}
+	};
+	const std::vector<std::string> uri { "text/uri-list" };
+	// OPEN: the container says "drop here", at our window, and a drag over it is answered.
+	const ::Window first = container();
+	embed(first);
+	const auto [awareOpen, proxyOpen] = dropMarksOn(display, first);
+	CHECK(awareOpen);
+	REQUIRE(proxyOpen != 0);
+	CHECK(proxyOpen != first);
+	CHECK_FALSE(fakeXdndDrag(display, first, uri, "file:///tmp/a.wav\r\n", static_cast<int>(w / 2), static_cast<int>(h / 2), pump).empty());
+	// CLOSED (the Gui object lives on, as a host keeps it): the container is unmarked, so no source is sent to the kept window nobody pumps.
+	f.gui.destroy();
+	const auto [awareClosed, proxyClosed] = dropMarksOn(display, first);
+	CHECK_FALSE(awareClosed);
+	CHECK(proxyClosed == 0);
+	// THE HANG SHAPE, for the record: a source that is sent to the kept window anyway (as one would be, through marks left behind) gets no XdndStatus.
+	CHECK(fakeXdndDrag(display, proxyOpen, uri, "file:///tmp/a.wav\r\n", static_cast<int>(w / 2), static_cast<int>(h / 2), [] {}).empty());
+	// REOPENED INTO ANOTHER CONTAINER: that one is marked, and a drag over it is answered again.
+	REQUIRE(f.gui.create(CLAP_WINDOW_API_X11, false)); // as a host reopens: create, then set_parent
+	lines.clear();
+	f.gui.setDragDropTrace([&](const std::string& line) { lines.push_back(line); }); // the plugin arms it after every create
+	const ::Window second = container();
+	embed(second);
+	const auto [awareAgain, proxyAgain] = dropMarksOn(display, second);
+	CHECK(awareAgain);
+	CHECK(proxyAgain == proxyOpen); // the same kept window
+	// A DRAG TOWARD THE NEW CONTAINER (a source addresses the container, per the spec) is answered: visage filters by the container it is in now.
+	const bool answered = !fakeXdndDrag(display, second, uri, "file:///tmp/a.wav\r\n", static_cast<int>(w / 2), static_cast<int>(h / 2), pump).empty();
+	CHECK(answered); // answered: visage's event filter follows the editor into its new container (WindowX11::reparent)
+	f.gui.destroy();
+	CHECK_FALSE(dropMarksOn(display, second).first);
+	XDestroyWindow(display, first);
+	XDestroyWindow(display, second);
+	XCloseDisplay(display);
+}
+
+TEST_CASE("the editor across a bounce and a silent re-embed: what an activate tells an open editor (the bridge's rate, twice) leaves its size and its drop target as they were, and a drag is answered; a host that moves the editor into a new container without set_parent is logged and the drop target follows") {
+	EditorFixture f;
+	std::vector<std::string> lines;
+	f.gui.setDragDropTrace([&](const std::string& line) { lines.push_back(line); });
+	Display* display = XOpenDisplay(nullptr);
+	REQUIRE(display != nullptr);
+	uint32_t w = 0, h = 0;
+	REQUIRE(f.gui.getSize(&w, &h));
+	const ::Window container = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, w, h, 0, 0, 0);
+	XMapWindow(display, container);
+	XFlush(display);
+	clap_window window {};
+	window.api = CLAP_WINDOW_API_X11;
+	window.x11 = container;
+	REQUIRE(f.gui.setParent(&window));
+	const auto pump = [&] { f.gui.processEvents(); };
+	const auto settle = [&] {
+		for (int i = 0; i < 30; ++i) {
+			pump();
+			::usleep(4000);
+		}
+	};
+	settle();
+	const auto [aware0, proxy0] = dropMarksOn(display, container);
+	REQUIRE(aware0);
+	REQUIRE(proxy0 != 0);
+	uint32_t w0 = 0, h0 = 0;
+	REQUIRE(f.gui.getSize(&w0, &h0));
+	// THE BOUNCE, as the editor sees it: an activate tells it the rate (ParamBridge::setSampleRate), twice, and the editor goes on beating.
+	for (const double rate : { 48000.0, 48000.0 }) {
+		f.bridge.setSampleRate(rate);
+		f.bridge.refresh();
+		settle();
+	}
+	uint32_t w1 = 0, h1 = 0;
+	REQUIRE(f.gui.getSize(&w1, &h1));
+	CHECK(w1 == w0); // no resize nobody asked for
+	CHECK(h1 == h0);
+	const auto [aware1, proxy1] = dropMarksOn(display, container);
+	CHECK(aware1);
+	CHECK(proxy1 == proxy0);
+	const std::vector<std::string> uri { "text/uri-list" };
+	CHECK_FALSE(fakeXdndDrag(display, container, uri, "file:///tmp/a.wav\r\n", static_cast<int>(w / 2), static_cast<int>(h / 2), pump).empty());
+	// A HOST RE-EMBEDS THE EDITOR ITSELF (an XEmbed embedder moving its client into a fresh container), with no set_parent.
+	const ::Window fresh = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, w, h, 0, 0, 0);
+	XMapWindow(display, fresh);
+	XReparentWindow(display, proxy0, fresh, 0, 0);
+	XSync(display, False);
+	lines.clear();
+	settle();
+	std::string all;
+	for (const std::string& l : lines) {
+		all += l + "\n";
+	}
+	CAPTURE(all);
+	CHECK(all.find("gui reparented by the host, no set_parent") != std::string::npos); // said in the event log
+	CHECK(dropMarksOn(display, fresh).first); // the drop target follows the editor
+	CHECK(dropMarksOn(display, fresh).second == proxy0);
+	CHECK_FALSE(dropMarksOn(display, container).first); // and leaves the container it left
+	// AND A DRAG TOWARD THE FRESH CONTAINER is answered: the watch told visage, whose event filter follows.
+	const bool answered = !fakeXdndDrag(display, fresh, uri, "file:///tmp/a.wav\r\n", static_cast<int>(w / 2), static_cast<int>(h / 2), pump).empty();
+	CHECK(answered); // answered: visage's event filter follows the editor into its new container (WindowX11::reparent)
+	f.gui.destroy();
+	XDestroyWindow(display, fresh);
+	XDestroyWindow(display, container);
+	XCloseDisplay(display);
+}
 #endif // defined(__linux__)

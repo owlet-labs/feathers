@@ -16671,6 +16671,30 @@ TEST_CASE("XDND owner gate keeps a host's own marks: a container the host marked
 	XChangeProperty(host, g.editor->parent, proxy, XA_WINDOW, 32, PropModeReplace, reinterpret_cast<const unsigned char*>(&hostTarget), 1);
 	XChangeProperty(host, hostTarget, proxy, XA_WINDOW, 32, PropModeReplace, reinterpret_cast<const unsigned char*>(&hostTarget), 1);
 	XSync(host, False);
+	// THE HOST'S MARKS AS BYTES (type, format, data), to compare after the drag has come and gone.
+	const auto bytesOf = [&](Atom property) {
+		Atom type = 0L;
+		int format = 0;
+		unsigned long n = 0, after = 0;
+		unsigned char* data = nullptr;
+		std::vector<unsigned char> out;
+		if (XGetWindowProperty(host, g.editor->parent, property, 0, 16, False, AnyPropertyType, &type, &format, &n, &after, &data) == Success && data != nullptr) {
+			const size_t width = format == 32 ? sizeof(long) : static_cast<size_t>(format / 8);
+			out.assign(data, data + n * width);
+			out.push_back(static_cast<unsigned char>(format));
+			for (size_t k = 0; k < sizeof(type); ++k) {
+				out.push_back(static_cast<unsigned char>(type >> (8 * k)));
+			}
+		}
+		if (data != nullptr) {
+			XFree(data);
+		}
+		return out;
+	};
+	const std::vector<unsigned char> awareBefore = bytesOf(aware);
+	const std::vector<unsigned char> proxyBefore = bytesOf(proxy);
+	REQUIRE_FALSE(awareBefore.empty());
+	REQUIRE_FALSE(proxyBefore.empty());
 	{
 		XdndSource foreign(foreignPid()); // a foreign drag begins
 		for (int i = 0; i < 3; ++i) {
@@ -16686,6 +16710,8 @@ TEST_CASE("XDND owner gate keeps a host's own marks: a container the host marked
 	CHECK(look.isAware(g.editor->parent)); // still the host's marks
 	CHECK(look.proxyOf(g.editor->parent) == hostTarget);
 	CHECK(g.rig.logText().find("carries its own marks") != std::string::npos);
+	CHECK(bytesOf(aware) == awareBefore); // the host's XdndAware, byte for byte
+	CHECK(bytesOf(proxy) == proxyBefore); // and its XdndProxy target
 	XDestroyWindow(host, hostTarget);
 	XSync(host, False);
 }
@@ -16753,5 +16779,58 @@ TEST_CASE("XDND owner gate reads the pid through the window manager's client lis
 	XDeleteProperty(src.d, DefaultRootWindow(src.d), clientList);
 	XDestroyWindow(src.d, listed);
 	XSync(src.d, False);
+}
+
+TEST_CASE("XDND owner gate, an UNKNOWN pid: an owner whose client has no _NET_WM_PID anywhere (not in _NET_CLIENT_LIST, none in the tree) leaves the host's container unmarked, so a toplevel-only source finds nothing aware") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	OwnerGateRig g;
+	XdndSource foreign(foreignPid()); // first, a known foreign drag marks it (not vacuous)
+	for (int i = 0; i < 3; ++i) {
+		g.onePump();
+	}
+	REQUIRE(foreign.isAware(g.editor->parent));
+	XdndSource unknown(XdndSource::kNoPid); // its client carries no pid on any window, and there is no client list
+	for (int i = 0; i < 3; ++i) {
+		g.onePump();
+	}
+	CHECK_FALSE(unknown.isAware(g.editor->parent)); // unknown: unmarked
+	CHECK(unknown.findClientWindow(g.at.first, g.at.second) == g.editor->parent);
+	CHECK(g.rig.logText().find("pid unknown: unknown pid: left unmarked") != std::string::npos);
+}
+
+TEST_CASE("XDND owner gate matches by CLIENT: an owner that is a non-toplevel child window of a client whose listed toplevel carries an ancestor's pid resolves to that pid, and the container is unmarked") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	OwnerGateRig g;
+	XdndSource foreign(foreignPid()); // a foreign drag marks it first (not vacuous)
+	for (int i = 0; i < 3; ++i) {
+		g.onePump();
+	}
+	REQUIRE(foreign.isAware(g.editor->parent));
+	Display* client = XOpenDisplay(nullptr); // the ancestor's client: a toplevel with its pid, and a child window that owns the drag
+	REQUIRE(client != nullptr);
+	const ::Window top = XCreateSimpleWindow(client, DefaultRootWindow(client), 0, 0, 8, 8, 0, 0, 0);
+	const ::Window child = XCreateSimpleWindow(client, top, 0, 0, 2, 2, 0, 0, 0);
+	const unsigned long pid = static_cast<unsigned long>(::getppid());
+	XChangeProperty(client, top, XInternAtom(client, "_NET_WM_PID", False), XA_CARDINAL, 32, PropModeReplace, reinterpret_cast<const unsigned char*>(&pid), 1);
+	const Atom clientList = XInternAtom(client, "_NET_CLIENT_LIST", False);
+	XChangeProperty(client, DefaultRootWindow(client), clientList, XA_WINDOW, 32, PropModeReplace, reinterpret_cast<const unsigned char*>(&top), 1);
+	XSetSelectionOwner(client, XInternAtom(client, "XdndSelection", False), child, CurrentTime);
+	XSync(client, False);
+	for (int i = 0; i < 3; ++i) {
+		g.onePump();
+	}
+	char want[96];
+	std::snprintf(want, sizeof want, "owner 0x%lx client window 0x%lx pid %lu:", static_cast<unsigned long>(child), static_cast<unsigned long>(top), pid);
+	CAPTURE(want);
+	CHECK(g.rig.logText().find(want) != std::string::npos); // the child resolved to the toplevel's pid, by client
+	CHECK_FALSE(foreign.isAware(g.editor->parent)); // the host's own drag: unmarked
+	XDeleteProperty(client, DefaultRootWindow(client), clientList);
+	XCloseDisplay(client);
 }
 #endif // __linux__

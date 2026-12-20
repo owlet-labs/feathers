@@ -7062,6 +7062,7 @@ TEST_CASE("the editor's XDND trace: a file drag over the embedded editor logs th
 		CAPTURE(all);
 		MESSAGE("the trace:\n" << all);
 		CHECK_FALSE(answers.empty()); // the editor answered the source
+		CHECK(all.find("xdnd armed: file drags toward host window 0x") != std::string::npos); // the one line that says the trace listens
 		CHECK(all.find("xdnd enter") != std::string::npos);
 		CHECK(all.find(uriOffered ? "types=text/uri-list,text/plain" : "types=application/x-private-drag") != std::string::npos);
 		CHECK(all.find("xdnd position") != std::string::npos);

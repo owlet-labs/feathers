@@ -2630,6 +2630,17 @@ bool Gui::setParent(const clap_window* window) noexcept {
 	if (!impl_->window.setParent(window)) {
 		return false;
 	}
+	// THE TRACE SAYS ONCE THAT IT IS LISTENING, AND WHERE: then a drag that leaves no "xdnd enter" after this line is a drag the host never sent
+	// toward this window (an in-app drag), not one we refused. (X11 only: the window is the host's, a number.)
+	if (impl_->dragDropSay && window != nullptr && window->api != nullptr && std::strcmp(window->api, CLAP_WINDOW_API_X11) == 0) {
+		char hex[32];
+		std::snprintf(hex, sizeof hex, "%lx", static_cast<unsigned long>(window->x11));
+		try {
+			impl_->dragDropSay(std::string("xdnd armed: file drags toward host window 0x") + hex + " (XdndAware and XdndProxy set on it) reach this editor");
+		}
+		catch (...) {
+		}
+	}
 	showHostedWindows();
 	return true;
 }

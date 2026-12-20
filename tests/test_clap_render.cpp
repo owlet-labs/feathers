@@ -15815,12 +15815,15 @@ struct XdndSource {
 		bool copy = false;
 		bool gotFinished = false;
 		bool success = false;
+		int statuses = 0;
 	};
 	Display* d = nullptr;
 	::Window self = 0;
 	Atom selection = 0L, uriList = 0L, aware = 0L, proxyAtom = 0L, enter = 0L, position = 0L, status = 0L, drop = 0L, finished = 0L,
 	     leave = 0L, actionCopy = 0L;
 	std::string uris;
+	std::vector<Atom> offered; ///< the types the next Enter offers (empty: text/uri-list alone); more than three go in XdndTypeList
+	std::vector<std::string> seen; ///< every message this source received, in order: "Status(accept=1,copy)", "Finished(success=1)", "SelectionRequest"
 	XdndSource() {
 		d = XOpenDisplay(nullptr);
 		REQUIRE(d != nullptr);
@@ -15871,6 +15874,63 @@ struct XdndSource {
 		}
 		return out;
 	}
+	/// THE DEEPEST XdndAware WINDOW UNDER (x, y) (a source that descends to the deepest aware window: down to the bottom, the last aware window met). 0 for none.
+	::Window findDeepestAware(int x, int y) const {
+		::Window at = DefaultRootWindow(d);
+		::Window found = 0;
+		for (int depth = 0; depth < 16; ++depth) {
+			int cx = 0, cy = 0;
+			::Window child = 0;
+			if (XTranslateCoordinates(d, DefaultRootWindow(d), at, x, y, &cx, &cy, &child) == 0 || child == 0) {
+				break;
+			}
+			if (isAware(child)) {
+				found = child;
+			}
+			at = child;
+		}
+		return found;
+	}
+	/// THE CLIENT WINDOW UNDER (x, y): the first, from the root down, that carries WM_STATE (a source that checks the WM_STATE client window only). 0 for none.
+	::Window findClientWindow(int x, int y) const {
+		const Atom wmState = XInternAtom(d, "WM_STATE", False);
+		::Window at = DefaultRootWindow(d);
+		for (int depth = 0; depth < 16; ++depth) {
+			int cx = 0, cy = 0;
+			::Window child = 0;
+			if (XTranslateCoordinates(d, DefaultRootWindow(d), at, x, y, &cx, &cy, &child) == 0 || child == 0) {
+				return 0;
+			}
+			Atom type = 0L;
+			int format = 0;
+			unsigned long n = 0, after = 0;
+			unsigned char* data = nullptr;
+			const bool has = XGetWindowProperty(d, child, wmState, 0, 2, False, AnyPropertyType, &type, &format, &n, &after, &data) == Success && data != nullptr && n > 0;
+			if (data != nullptr) {
+				XFree(data);
+			}
+			if (has) {
+				return child;
+			}
+			at = child;
+		}
+		return 0;
+	}
+	/// THE VERSION A WINDOW'S XdndAware ADVERTISES, or -1 for none.
+	long awareVersion(::Window w) const {
+		Atom type = 0L;
+		int format = 0;
+		unsigned long n = 0, after = 0;
+		unsigned char* data = nullptr;
+		long v = -1;
+		if (XGetWindowProperty(d, w, aware, 0, 1, False, XA_ATOM, &type, &format, &n, &after, &data) == Success && data != nullptr && n == 1) {
+			v = static_cast<long>(*reinterpret_cast<const unsigned long*>(data));
+		}
+		if (data != nullptr) {
+			XFree(data);
+		}
+		return v;
+	}
 	/// THE TARGET UNDER (x, y) on the root, from the root down: the first XdndAware window met. 0 for none.
 	::Window findTarget(int x, int y) const {
 		::Window at = DefaultRootWindow(d);
@@ -15909,6 +15969,7 @@ struct XdndSource {
 			XEvent e;
 			XNextEvent(d, &e);
 			if (e.type == SelectionRequest) {
+				seen.push_back("SelectionRequest");
 				XSelectionEvent reply {};
 				reply.type = SelectionNotify;
 				reply.display = d;
@@ -15929,10 +15990,16 @@ struct XdndSource {
 				got.gotStatus = true;
 				got.accept = (e.xclient.data.l[1] & 1) != 0;
 				got.copy = static_cast<Atom>(e.xclient.data.l[4]) == actionCopy;
+				++got.statuses;
+				seen.push_back(std::string("Status(accept=") + (got.accept ? "1" : "0") + (got.copy ? ",copy)" : ",none)"));
 			}
 			else if (e.type == ClientMessage && e.xclient.message_type == finished) {
 				got.gotFinished = true;
 				got.success = (e.xclient.data.l[1] & 1) != 0;
+				seen.push_back(std::string("Finished(success=") + (got.success ? "1)" : "0)"));
+			}
+			else if (e.type == ClientMessage) {
+				seen.push_back("ClientMessage(other)");
 			}
 		}
 		::usleep(2000);
@@ -15946,12 +16013,48 @@ struct XdndSource {
 		}
 		return got;
 	}
+	/// THE ENTER THIS SOURCE SENDS: `offered` (text/uri-list when empty), three in the message or, with more, the whole list in XdndTypeList.
+	void sendEnter(::Window to, ::Window windowField) const {
+		std::vector<Atom> types = offered.empty() ? std::vector<Atom> { uriList } : offered;
+		if (types.size() > 3) {
+			XChangeProperty(d, self, XInternAtom(d, "XdndTypeList", False), XA_ATOM, 32, PropModeReplace, reinterpret_cast<const unsigned char*>(types.data()),
+			                static_cast<int>(types.size()));
+			XFlush(d);
+			send(to, windowField, enter, (5L << 24) | 1L, static_cast<long>(types[0]), static_cast<long>(types[1]), static_cast<long>(types[2]));
+			return;
+		}
+		types.resize(3, 0L);
+		send(to, windowField, enter, 5L << 24, static_cast<long>(types[0]), static_cast<long>(types[1]), static_cast<long>(types[2]));
+	}
+	/// **AN EXCHANGE WITH NO SEARCH AND NO RETRY**: Enter sent to `to` naming `windowField`, then one Position at each point, each waited for (bounded),
+	/// then the ending (a Drop or a Leave) and `after` rounds of listening. What arrived is in `seen`; the answer to the last Position and any Finished
+	/// in the result. `rounds` bounds each wait.
+	Answer exchange(::Window to, ::Window windowField, const std::vector<std::pair<int, int>>& points, bool dropAtEnd, const std::function<void()>& pump,
+	                int rounds = 80) {
+		Answer total;
+		sendEnter(to, windowField);
+		for (int r = 0; r < 20; ++r) {
+			serve(pump, total);
+		}
+		for (const auto& [x, y] : points) {
+			const int before = total.statuses;
+			send(to, windowField, position, 0, (static_cast<long>(x) << 16) | (y & 0xffff), CurrentTime, static_cast<long>(actionCopy));
+			for (int r = 0; r < rounds && total.statuses == before; ++r) {
+				serve(pump, total);
+			}
+		}
+		send(to, windowField, dropAtEnd ? drop : leave, 0, dropAtEnd ? CurrentTime : 0, 0, 0);
+		for (int r = 0; r < rounds && !total.gotFinished; ++r) {
+			serve(pump, total);
+		}
+		return total;
+	}
 	/// **ONE WHOLE DRAG OF `file`** at (x, y): Enter, then Positions until a Status that accepts (the data has to arrive first; at most `tries`), then
 	/// Drop, then the Finished; every wait bounded. `windowField` is what each message names as its target (the aware window, per the spec).
 	Answer drag(::Window target, ::Window windowField, const std::string& file, int x, int y, const std::function<void()>& pump, int tries = 6) {
 		uris = "file://" + file + "\r\n";
 		const ::Window to = proxyOf(target);
-		send(to, windowField, enter, 5L << 24, static_cast<long>(uriList), 0, 0);
+		sendEnter(to, windowField);
 		Answer got;
 		for (int r = 0; r < 20; ++r) {
 			serve(pump, got);
@@ -16164,5 +16267,146 @@ TEST_CASE("XDND from a second X client after the editor is closed and opened aga
 	CHECK(got.success);
 	CHECK(rig.loaded() == feathers::fx::sampler::displayName(b));
 	XCloseDisplay(spacer);
+}
+
+namespace {
+/// HOW MANY TIMES `needle` IS IN `text`.
+size_t countOf(const std::string& text, const std::string& needle) {
+	size_t n = 0;
+	for (size_t at = text.find(needle); at != std::string::npos; at = text.find(needle, at + needle.size())) {
+		++n;
+	}
+	return n;
+}
+/// THE SEQUENCE A SOURCE SAW, one line, for the case's output.
+std::string sequenceOf(const std::vector<std::string>& seen) {
+	std::string out;
+	for (const std::string& m : seen) {
+		out += (out.empty() ? "" : " ") + m;
+	}
+	return out.empty() ? std::string("(nothing)") : out;
+}
+/// THE HOST'S CONTAINER AS A WINDOW MANAGER LEAVES A CLIENT WINDOW: WM_STATE on it (Normal), so a toplevel-only lookup finds it. Set by the container's
+/// own connection (the "host" client, a third connection: not the editor's, not the source's).
+void markAsClientWindow(Display* host, ::Window container) {
+	const Atom wmState = XInternAtom(host, "WM_STATE", False);
+	const long state[2] = { 1, 0 };
+	XChangeProperty(host, container, wmState, wmState, 32, PropModeReplace, reinterpret_cast<const unsigned char*>(state), 2);
+	XSync(host, False);
+}
+/// THE EDITOR OPEN OVER THE FM ENGINE, laid out.
+void openAndSettle(DropRig& rig) {
+	for (int i = 0; i < 12; ++i) {
+		editorBeat(*rig.host, 1);
+		rig.pump();
+	}
+}
+} // namespace
+
+TEST_CASE("XDND from a second X client: a refused drag (over a spot that takes no file) gets one XdndStatus at Enter and one per Position, and nothing after its Leave; the drop marks as a source reads them") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	DropRig rig;
+	const std::string a = rig.folder.write("refused.wav", samplerSine(9600));
+	OpenEditor editor(rig.host->plugin());
+	openAndSettle(rig);
+	XdndSource src;
+	const auto pump = [&] { rig.pump(); };
+	// (8) THE MARKS, FROM THE SOURCE'S SIDE.
+	const ::Window container = editor.parent;
+	const ::Window proxy = src.proxyOf(container);
+	MESSAGE("marks: container aware=" << src.isAware(container) << " version=" << src.awareVersion(container) << " proxy=" << std::string(proxy != container ? "set" : "none")
+	                                  << "; proxy target aware=" << src.isAware(proxy) << " version=" << src.awareVersion(proxy)
+	                                  << " its proxy names itself=" << (src.proxyOf(proxy) == proxy));
+	CHECK(src.isAware(proxy)); // our window carries XdndAware
+	CHECK(src.proxyOf(proxy) == proxy); // and an XdndProxy naming itself, as the spec asks of a proxy target
+	CHECK(src.awareVersion(proxy) == 5);
+	// (7) A REFUSED DRAG: Enter, two Positions over (2, 2), then Leave.
+	src.uris = "file://" + a + "\r\n";
+	const XdndSource::Answer got = src.exchange(src.proxyOf(container), container, { { 2, 2 }, { 3, 2 } }, false, pump);
+	const std::string sequence = sequenceOf(src.seen);
+	MESSAGE("refused drag, what the source saw: " << sequence);
+	CHECK_FALSE(got.accept);
+	CHECK(got.statuses == 3); // one Status at Enter (visage answers Enter with a refusal) and one per Position
+	CHECK_FALSE(got.gotFinished); // nothing after the Leave
+	const size_t afterLeave = src.seen.size();
+	for (int r = 0; r < 40; ++r) {
+		XdndSource::Answer late;
+		src.serve(pump, late);
+	}
+	CHECK(src.seen.size() == afterLeave); // and still nothing
+	CHECK(rig.loaded().empty());
+}
+
+TEST_CASE("XDND from a second X client: a source that ignores XdndProxy and sends to the host's container itself (created by a third connection) gets no answer, ending with a Drop (no Finished) or with a Leave (nothing), and the editor's trace logs no enter (current behaviour)") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	DropRig rig;
+	const std::string a = rig.folder.write("ignored.wav", samplerSine(9600));
+	OpenEditor editor(rig.host->plugin()); // its container is made on OpenEditor's own connection: the host client, a third one
+	openAndSettle(rig);
+	markAsClientWindow(editor.display, editor.parent);
+	const auto pump = [&] { rig.pump(); };
+	uint32_t w = 0, h = 0;
+	REQUIRE(editor.gui->get_size(rig.host->plugin(), &w, &h));
+	for (const bool dropAtEnd : { true, false }) {
+		CAPTURE(dropAtEnd);
+		XdndSource src;
+		src.uris = "file://" + a + "\r\n";
+		const ::Window toplevel = src.findClientWindow(static_cast<int>(w / 2), static_cast<int>(h / 2));
+		REQUIRE(toplevel == editor.parent);
+		const size_t entersBefore = countOf(rig.logText(), "xdnd enter");
+		const XdndSource::Answer got = src.exchange(toplevel, toplevel, { { static_cast<int>(w / 2), static_cast<int>(h / 2) } }, dropAtEnd, pump);
+		MESSAGE("proxy-ignoring source, " << std::string(dropAtEnd ? "Drop" : "Leave") << " ending, what it saw: " << sequenceOf(src.seen));
+		CHECK(got.statuses == 0); // no Status: the container's creator (the host client) never answers, and nothing of ours sees the message
+		CHECK_FALSE(got.gotFinished); // a Drop waits for a Finished that never comes
+		CHECK(src.seen.empty());
+		CHECK(countOf(rig.logText(), "xdnd enter") == entersBefore); // the editor's trace saw no enter
+	}
+}
+
+TEST_CASE("XDND from a second X client, by lookup: a DESCENDING source (a source that descends to the deepest aware window) and a TOPLEVEL-ONLY source (a source that checks the WM_STATE client window only, honouring its XdndProxy) each drop a .wav on the FM Sample card (current behaviour)") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	DropRig rig;
+	const std::string a = rig.folder.write("descending.wav", samplerSine(9600));
+	const std::string b = rig.folder.write("toplevel.wav", samplerSine(9600));
+	OpenEditor editor(rig.host->plugin());
+	openAndSettle(rig);
+	markAsClientWindow(editor.display, editor.parent);
+	const auto pump = [&] { rig.pump(); };
+	uint32_t w = 0, h = 0;
+	REQUIRE(editor.gui->get_size(rig.host->plugin(), &w, &h));
+	XdndSource src;
+	const ::Window first = src.findTarget(static_cast<int>(w / 2), static_cast<int>(h / 2));
+	REQUIRE(first != 0);
+	const auto [x, y] = rig.findAcceptingPoint(src, first, a, static_cast<int>(w), static_cast<int>(h));
+	REQUIRE(x >= 0);
+	// DESCENDING: the deepest aware window is ours, and it is its own proxy.
+	const ::Window deepest = src.findDeepestAware(x, y);
+	REQUIRE(deepest != 0);
+	const XdndSource::Answer down = src.drag(deepest, deepest, a, x, y, pump);
+	MESSAGE("descending source: " << sequenceOf(src.seen));
+	CHECK(down.accept);
+	CHECK(down.success);
+	CHECK(rig.loaded() == feathers::fx::sampler::displayName(a));
+	// TOPLEVEL-ONLY: the client window, its XdndAware, its XdndProxy.
+	src.seen.clear();
+	const ::Window client = src.findClientWindow(x, y);
+	REQUIRE(client == editor.parent);
+	const bool clientAware = src.isAware(client);
+	MESSAGE("toplevel-only source: the client window is " << std::string(clientAware ? "XdndAware" : "NOT XdndAware"));
+	REQUIRE(clientAware);
+	const XdndSource::Answer top = src.drag(client, client, b, x, y, pump);
+	MESSAGE("toplevel-only source: " << sequenceOf(src.seen));
+	CHECK(top.accept);
+	CHECK(top.success);
+	CHECK(rig.loaded() == feathers::fx::sampler::displayName(b));
 }
 #endif // __linux__

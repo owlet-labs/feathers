@@ -1141,10 +1141,16 @@ void destroy(const clap_plugin* p) {
 	--gLive;
 	delete s;
 }
+/// `feathers_probe_refuse_activate_above`: an `activate` at a rate above this is refused (0 refuses none), as a plugin that cannot run at a host's new rate.
+std::atomic<double> gRefuseActivateAbove { 0.0 };
+
 bool activate(const clap_plugin* p, double rate, uint32_t minFrames, uint32_t maxFrames) {
 	Probe& s = self(p);
 	if (s.active) {
 		return false; // activating twice is a host fault
+	}
+	if (const double above = gRefuseActivateAbove.load(); above > 0.0 && rate > above) {
+		return false;
 	}
 	s.active = true;
 	++s.report.activate;
@@ -1511,6 +1517,7 @@ CLAP_EXPORT bool feathers_probe_control(uint32_t index, feathers::test::probe::C
 }
 #if defined(__linux__) && !defined(FEATHERS_PROBE_NO_GUI)
 CLAP_EXPORT void feathers_probe_refuse_scale(bool refuse) { gRefuseScale.store(refuse); }
+CLAP_EXPORT void feathers_probe_refuse_activate_above(double rate) { gRefuseActivateAbove.store(rate); }
 #endif
 CLAP_EXPORT uint32_t feathers_probe_pending() { return gLast != nullptr ? self(gLast).pendingCount : 0u; }
 }

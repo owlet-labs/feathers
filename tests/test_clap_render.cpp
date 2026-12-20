@@ -14938,6 +14938,378 @@ TEST_CASE("the engine re-prepared at a new rate and a larger block (48 kHz/512 t
 }
 #endif // FEATHERS_VST3_PROBE_PATH
 
+TEST_CASE("the FM engine through two activates (a latency restart, then a new rate) keeps its FM Rack: the same build serial, a sounding Sample's travel, One-shot hold and key state across the restart, and a CLAP guest in an FM lane the same instance throughout (run under ASan)") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	feathers::hosting::setHostingEnabled(true);
+	feathers::fx::plugin::setEnvOverrideAllowed(true);
+	::setenv(feathers::fx::plugin::kPathVariable, FEATHERS_CLAP_PROBE_PATH, 1);
+	feathers::hosting::Module probe;
+	std::string error;
+	REQUIRE_MESSAGE(probe.open(FEATHERS_CLAP_PROBE_PATH, error), error);
+	const auto created = reinterpret_cast<uint32_t (*)()>(probe.symbol("feathers_probe_plugins_created"));
+	const auto live = reinterpret_cast<int32_t (*)()>(probe.symbol("feathers_probe_live"));
+	REQUIRE(created != nullptr);
+	REQUIRE(live != nullptr);
+	const SamplerFolder folder;
+	const std::string file = middleCSine(folder);
+	OneShotLoopPlugin r(file); // lane A: a One-shot looping Sample at the file's key; the editor open
+	feathers::hosting::setHostingEnabled(true); // AFTER the editor's open, which applies the saved hosting preference (Gui::create)
+	const clap_plugin* p = r.host.plugin();
+	const auto* chain = chainExt(p);
+	const feathers::DeviceInstanceId guestId = fmLaneBridge(r.host, 1)->addDevice(feathers::fx::plugin::kTraits.tag);
+	REQUIRE(guestId != feathers::kNoInstance);
+	editorBeat(r.host, 6);
+	const auto restart = [&](double rate) {
+		p->stop_processing(p);
+		p->deactivate(p);
+		REQUIRE(p->activate(p, rate, 1, kMaxFrames));
+		REQUIRE(p->start_processing(p));
+	};
+	restart(kSampleRate); // the guest is opened and activated at an activate
+	editorBeat(r.host, 4);
+	REQUIRE(feathers::fx::plugin::hostedForTest(fmLaneBridge(r.host, 1)->containerSurfaceOf(guestId)) != nullptr);
+	const uint64_t serial = chain->root_surface_serial(p);
+	REQUIRE(serial != 0);
+	const uint32_t madeBefore = created();
+	const int32_t liveBefore = live();
+	EventList on;
+	on.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+	(void)r.host.run(kSamplerBlock, on);
+	(void)r.runUntilQuiet(19, 1); // 20 blocks: 5120 frames, before the loop (9600)
+	double before = 0.0;
+	{
+		const std::vector<const feathers::fmx::Voice*> v = r.reading();
+		REQUIRE(v.size() == 1);
+		before = v[0]->sampleHeadForTest(0).frame;
+	}
+	// THE LATENCY RESTART: the same rate and block.
+	restart(kSampleRate);
+	editorBeat(r.host, 4);
+	CHECK(chain->root_surface_serial(p) == serial); // the same FM Rack: not rebuilt
+	{
+		const std::vector<const feathers::fmx::Voice*> w = r.reading();
+		REQUIRE(w.size() == 1);
+		CHECK_FALSE(w[0]->sampleReleasedForTest(0)); // the key is still down
+		CHECK(std::abs(w[0]->sampleHeadForTest(0).frame - (before + 4.0 * kSamplerBlock)) < 0.5); // travelled on
+		CHECK(w[0]->sampleHeadForTest(0).frame < 9600.0 + 4.0 * kSamplerBlock); // the One-shot is still before its loop
+	}
+	CHECK(r.sounding() > 0.0);
+	// AND A NEW RATE: the voices are cleared by design (a reactivation at a changed rate), but the rack and its guest stay.
+	restart(96000.0);
+	editorBeat(r.host, 4);
+	CHECK(chain->root_surface_serial(p) == serial);
+	CHECK(created() == madeBefore); // no destroy and create: the same guest instance
+	CHECK(live() == liveBefore);
+	const auto* guest = dynamic_cast<const feathers::hosting::ClapGuest*>(feathers::fx::plugin::hostedForTest(fmLaneBridge(r.host, 1)->containerSurfaceOf(guestId)));
+	REQUIRE(guest != nullptr);
+	const clap_plugin* g = guest->raw();
+	const auto* ext = static_cast<const feathers::test::probe::Extension*>(g->get_extension(g, feathers::test::probe::kExtensionId));
+	REQUIRE(ext != nullptr);
+	feathers::test::probe::Report report;
+	ext->report(g, &report);
+	CHECK(report.sampleRate == 96000.0); // re-activated in place at the new rate
+	::unsetenv(feathers::fx::plugin::kPathVariable);
+}
+
+namespace {
+/// THE CLAP PROBE hosted in a Plugin device's `storage`, and its test extension.
+const clap_plugin* probeGuestIn(const void* storage, const feathers::test::probe::Extension** ext) {
+	REQUIRE(storage != nullptr);
+	const auto* guest = dynamic_cast<const feathers::hosting::ClapGuest*>(feathers::fx::plugin::hostedForTest(storage));
+	REQUIRE(guest != nullptr);
+	const clap_plugin* g = guest->raw();
+	*ext = static_cast<const feathers::test::probe::Extension*>(g->get_extension(g, feathers::test::probe::kExtensionId));
+	REQUIRE(*ext != nullptr);
+	return g;
+}
+/// THE FM ENGINE (a Basic Oscillator in lane A) with the CLAP probe after lane B's Oscillator, opened by an activate; the host as given.
+feathers::DeviceInstanceId fmWithProbeInLaneB(HostedPlugin& host) {
+	feathers::hosting::setHostingEnabled(true);
+	feathers::fx::plugin::setEnvOverrideAllowed(true);
+	::setenv(feathers::fx::plugin::kPathVariable, FEATHERS_CLAP_PROBE_PATH, 1);
+	REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+	(void)setOscillator(host, 0, fsrc::Kind::Basic, std::string {}, 1.0f);
+	const feathers::DeviceInstanceId id = fmLaneBridge(host, 1)->addDevice(feathers::fx::plugin::kTraits.tag);
+	REQUIRE(id != feathers::kNoInstance);
+	const clap_plugin* p = host.plugin();
+	EventList none;
+	for (int b = 0; b < 6; ++b) {
+		(void)host.run(kSamplerBlock, none);
+		mainThreadVisit(p);
+		(void)chainExt(p)->provision(p);
+	}
+	p->stop_processing(p);
+	p->deactivate(p);
+	REQUIRE(p->activate(p, kSampleRate, 1, kMaxFrames));
+	REQUIRE(p->start_processing(p));
+	for (int b = 0; b < 4; ++b) {
+		(void)host.run(kSamplerBlock, none);
+		mainThreadVisit(p);
+		(void)chainExt(p)->provision(p);
+	}
+	return id;
+}
+} // namespace
+
+TEST_CASE("a guest in an FM lane whose latency changes once after an activate makes one restart, not a loop: the restart keeps the FM Rack, and no further restart is asked for") {
+	RestartingHost rh;
+	HostedPlugin host(&rh.host);
+	const feathers::DeviceInstanceId id = fmWithProbeInLaneB(host);
+	const clap_plugin* p = host.plugin();
+	const uint64_t serial = chainExt(p)->root_surface_serial(p);
+	const feathers::test::probe::Extension* ext = nullptr;
+	const clap_plugin* g = probeGuestIn(fmLaneBridge(host, 1)->containerSurfaceOf(id), &ext);
+	rh.restarts = 0;
+	rh.honoured = 0;
+	ext->setLatency(g, 64);
+	ext->changeLatency(g);
+	EventList none;
+	for (int b = 0; b < 40; ++b) {
+		(void)rh.block(host, none, kSamplerBlock);
+		mainThreadVisit(p);
+		(void)chainExt(p)->provision(p);
+	}
+	CAPTURE(rh.restarts);
+	CHECK(rh.restarts >= 1); // not vacuous: the guest's change reached the host as a restart
+	const int settled = rh.restarts;
+	for (int b = 0; b < 40; ++b) {
+		(void)rh.block(host, none, kSamplerBlock);
+		mainThreadVisit(p);
+		(void)chainExt(p)->provision(p);
+	}
+	CHECK(rh.restarts == settled); // no restart, rebuild, new latency, restart again
+	CHECK(rh.restarts <= 1);
+	CHECK(chainExt(p)->root_surface_serial(p) == serial); // the restart did not rebuild the rack
+	::unsetenv(feathers::fx::plugin::kPathVariable);
+}
+
+TEST_CASE("a guest in an FM lane that refuses to activate at a host's new rate stays in its lane and says it is not running, and runs again once the rate is one it takes") {
+	HostedPlugin host;
+	const feathers::DeviceInstanceId id = fmWithProbeInLaneB(host);
+	const clap_plugin* p = host.plugin();
+	feathers::hosting::Module probe;
+	std::string error;
+	REQUIRE_MESSAGE(probe.open(FEATHERS_CLAP_PROBE_PATH, error), error);
+	const auto refuseAbove = reinterpret_cast<void (*)(double)>(probe.symbol("feathers_probe_refuse_activate_above"));
+	REQUIRE(refuseAbove != nullptr);
+	const size_t length = fmLaneBridge(host, 1)->chainLength();
+	CHECK(feathers::fx::plugin::statusForTest(fmLaneBridge(host, 1)->containerSurfaceOf(id)).active);
+	refuseAbove(48000.0);
+	EventList none;
+	const auto restartAt = [&](double rate) {
+		p->stop_processing(p);
+		p->deactivate(p);
+		REQUIRE(p->activate(p, rate, 1, kMaxFrames));
+		REQUIRE(p->start_processing(p));
+		for (int b = 0; b < 4; ++b) {
+			(void)host.run(kSamplerBlock, none);
+			mainThreadVisit(p);
+			(void)chainExt(p)->provision(p);
+		}
+	};
+	restartAt(96000.0);
+	{
+		const auto st = feathers::fx::plugin::statusForTest(fmLaneBridge(host, 1)->containerSurfaceOf(id));
+		CHECK_FALSE(st.active);
+		CHECK_FALSE(st.error.empty()); // what its card shows: why it is not running
+		CAPTURE(std::string(st.error));
+	}
+	CHECK(fmLaneBridge(host, 1)->chainLength() == length); // not dropped from its lane
+	refuseAbove(0.0);
+	restartAt(kSampleRate);
+	CHECK(feathers::fx::plugin::statusForTest(fmLaneBridge(host, 1)->containerSurfaceOf(id)).active);
+	::unsetenv(feathers::fx::plugin::kPathVariable);
+}
+
+TEST_CASE("a note held by the sustain pedal across a latency restart is KEPT (it sounds on after the restart), and the pedal coming up releases it") {
+	HostedPlugin host;
+	REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+	(void)setOscillator(host, 0, fsrc::Kind::Basic, std::string {}, 1.0f);
+	const clap_plugin* p = host.plugin();
+	EventList none;
+	const auto beat = [&] {
+		(void)host.run(kSamplerBlock, none);
+		mainThreadVisit(p);
+		(void)chainExt(p)->provision(p);
+	};
+	EventList down;
+	down.pushMidi(0, 0xB0, 64, 127); // the pedal down
+	down.pushMidi(0, 0x90, 60, 100);
+	(void)host.run(kSamplerBlock, down);
+	beat();
+	EventList keyUp;
+	keyUp.pushMidi(10, 0x80, 60, 0); // the key up, the pedal still down
+	(void)host.run(kSamplerBlock, keyUp);
+	for (int b = 0; b < 4; ++b) {
+		beat();
+	}
+	REQUIRE(synthValue(p, CLAP_FEATHERS_SYNTH_SOUNDING_VOICES) >= 1.0);
+	p->stop_processing(p); // the latency restart: the same rate and block
+	p->deactivate(p);
+	REQUIRE(p->activate(p, kSampleRate, 1, kMaxFrames));
+	REQUIRE(p->start_processing(p));
+	for (int b = 0; b < 8; ++b) {
+		beat();
+	}
+	CHECK(synthValue(p, CLAP_FEATHERS_SYNTH_SOUNDING_VOICES) >= 1.0); // kept: still held by the pedal
+	EventList up;
+	up.pushMidi(0, 0xB0, 64, 0); // the pedal up
+	(void)host.run(kSamplerBlock, up);
+	bool ended = false;
+	for (int b = 0; b < 2000 && !ended; ++b) {
+		beat();
+		ended = synthValue(p, CLAP_FEATHERS_SYNTH_SOUNDING_VOICES) == 0.0;
+	}
+	CHECK(ended); // released, once, by the pedal
+}
+
+namespace {
+/// **A LOAD WHILE INACTIVE, THEN AN ACTIVATE AND ONE BLOCK, with no main-thread visit between** (a project opening before the engine starts): what
+/// that block runs is what the activate built, so a case reads the engine before anything else could build. Returns whether the load took it.
+bool loadInactiveThenActivate(HostedPlugin& host, const std::vector<uint8_t>& bytes, double rate) {
+	const clap_plugin* p = host.plugin();
+	p->stop_processing(p);
+	p->deactivate(p);
+	const auto* state = static_cast<const clap_plugin_state*>(p->get_extension(p, CLAP_EXT_STATE));
+	REQUIRE(state != nullptr);
+	StateBytes in;
+	in.bytes = bytes;
+	clap_istream stream = in.in();
+	const bool loaded = state->load(p, &stream);
+	REQUIRE(p->activate(p, rate, 1, kMaxFrames));
+	REQUIRE(p->start_processing(p));
+	EventList none;
+	(void)host.run(kSamplerBlock, none); // the one block: it adopts what the activate posted
+	return loaded;
+}
+/// HOW MANY OF THE LANE'S POSITIONS (0 .. `positions`) THE ENGINE RUNS a device at: the engine's answer, not the record's.
+uint32_t runningInLane(const clap_plugin* p, uint32_t positions) {
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < positions; ++i) {
+		n += chainExt(p)->device_storage(p, i) != nullptr ? 1u : 0u;
+	}
+	return n;
+}
+/// A PATCH WITH THE FM ENGINE (a Basic Oscillator) AND THE DEFAULT LANE PLUS A DELAY, saved; its lane's length in `devices`.
+std::vector<uint8_t> fmPatchWithDelay(uint32_t* devices) {
+	HostedPlugin a;
+	const clap_plugin* p = a.plugin();
+	REQUIRE(engineTo(a, feathers::OscType::Fm) == 0);
+	(void)setOscillator(a, 0, fsrc::Kind::Basic, std::string {}, 1.0f);
+	REQUIRE(chainExt(p)->add_device(p, feathers::fx::delay::kTraits.tag) != UINT32_MAX);
+	EventList none;
+	for (int b = 0; b < 4; ++b) {
+		(void)a.run(kSamplerBlock, none);
+		mainThreadVisit(p);
+		(void)chainExt(p)->provision(p);
+	}
+	*devices = chainExt(p)->device_count(p);
+	return saveState(a);
+}
+} // namespace
+
+TEST_CASE("a load while inactive, then an activate, builds exactly what the record holds before any main-thread visit: a patch with devices (at the new rate), a patch whose lane is empty, and a v49 stream whose later blocks take their defaults") {
+	SUBCASE("a record holding devices") {
+		uint32_t devices = 0;
+		const std::vector<uint8_t> patch = fmPatchWithDelay(&devices);
+		REQUIRE(devices >= 2);
+		HostedPlugin b;
+		const clap_plugin* p = b.plugin();
+		REQUIRE(loadInactiveThenActivate(b, patch, 96000.0));
+		CHECK(chainExt(p)->device_count(p) == devices);
+		CHECK(runningInLane(p, devices) == devices); // every one built by the activate itself
+		const auto* delay = reinterpret_cast<const feathers::fx::delay::Delay*>(chainExt(p)->device_storage(p, devices - 1)); // OpsDelay's first member is its Delay
+		REQUIRE(delay != nullptr);
+		CHECK(delay->sampleRateForTest() == 96000.0);
+		CHECK(chainExt(p)->root_surface_serial(p) != 0); // the FM Rack the patch names is running
+	}
+	SUBCASE("a record holding nothing (an undo to an empty lane, covered through the record: the rig has no editor undo road)") {
+		std::vector<uint8_t> empty;
+		{
+			HostedPlugin a;
+			const clap_plugin* p = a.plugin();
+			while (chainExt(p)->device_count(p) > 0) {
+				REQUIRE(chainExt(p)->remove_device(p, 0));
+			}
+			EventList none;
+			(void)a.run(kSamplerBlock, none);
+			mainThreadVisit(p);
+			(void)chainExt(p)->provision(p);
+			empty = saveState(a);
+		}
+		HostedPlugin b; // its own default lane (a filter) is running before the load
+		const clap_plugin* p = b.plugin();
+		REQUIRE(chainExt(p)->device_count(p) >= 1);
+		REQUIRE(loadInactiveThenActivate(b, empty, kSampleRate));
+		CHECK(chainExt(p)->device_count(p) == 0);
+		CHECK(runningInLane(p, 4) == 0); // the by-value default (the filter) is not brought back
+		EventList none;
+		for (int k = 0; k < 4; ++k) { // nor by the visits after
+			(void)b.run(kSamplerBlock, none);
+			mainThreadVisit(p);
+			(void)chainExt(p)->provision(p);
+		}
+		CHECK(runningInLane(p, 4) == 0);
+	}
+	SUBCASE("a v49 stream (its later blocks absent: each takes its default)") {
+		std::vector<uint8_t> payload;
+		REQUIRE(feathers::PresetStore::decode(oldSavedPatch().file, nullptr, &payload));
+		uint32_t reference = 0; // THE SAME STREAM LOADED WHILE ACTIVE, the main road, as the independent restatement of what it holds
+		{
+			HostedPlugin r;
+			loadState(r, payload);
+			reference = chainExt(r.plugin())->device_count(r.plugin());
+		}
+		REQUIRE(reference == 4); // Filter, Featherverb, Compressor, SKLITTER (oldSavedPatch)
+		HostedPlugin b;
+		const clap_plugin* p = b.plugin();
+		REQUIRE(loadInactiveThenActivate(b, payload, kSampleRate));
+		CHECK(chainExt(p)->device_count(p) == reference);
+		CHECK(runningInLane(p, reference) == reference);
+	}
+}
+
+TEST_CASE("a load that fails (a truncated stream, a stream with a bad end marker) while inactive, then an activate, leaves the lane and the FM Rack as they were, and later activates still keep the rack") {
+	uint32_t devices = 0;
+	const std::vector<uint8_t> patch = fmPatchWithDelay(&devices);
+	for (const bool truncated : { true, false }) {
+		CAPTURE(truncated);
+		HostedPlugin b;
+		const clap_plugin* p = b.plugin();
+		loadState(b, patch); // the patch, loaded and running
+		const uint64_t serial = chainExt(p)->root_surface_serial(p);
+		REQUIRE(serial != 0);
+		std::vector<uint8_t> bad = patch;
+		if (truncated) {
+			bad.resize(bad.size() / 2);
+		}
+		else {
+			REQUIRE(bad.size() > 4);
+			for (size_t k = bad.size() - 4; k < bad.size(); ++k) {
+				bad[k] ^= 0x5Au; // the end marker, spoiled
+			}
+		}
+		CHECK_FALSE(loadInactiveThenActivate(b, bad, kSampleRate));
+		CHECK(chainExt(p)->device_count(p) == devices);
+		CHECK(runningInLane(p, devices) == devices);
+		CHECK(chainExt(p)->root_surface_serial(p) == serial); // the rack as it was
+		p->stop_processing(p); // and the record still drives: a later activate keeps it
+		p->deactivate(p);
+		REQUIRE(p->activate(p, kSampleRate, 1, kMaxFrames));
+		REQUIRE(p->start_processing(p));
+		EventList none;
+		for (int k = 0; k < 4; ++k) {
+			(void)b.run(kSamplerBlock, none);
+			mainThreadVisit(p);
+			(void)chainExt(p)->provision(p);
+		}
+		CHECK(chainExt(p)->root_surface_serial(p) == serial);
+	}
+}
+
 TEST_CASE("the FM engine with its editor open: a Sample note sounding through a latency restart (the same rate and block) keeps its voice, its head's travel and its key state") {
 	if (std::getenv("DISPLAY") == nullptr) {
 		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");

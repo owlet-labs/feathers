@@ -3137,6 +3137,15 @@ private:
 		return lane.engineForTest().slotAtLane(slot).storage.get();
 	}
 
+	static uint64_t testChainRootSurfaceSerial(const clap_plugin* plugin) noexcept {
+		if (plugin == nullptr || plugin->plugin_data == nullptr) {
+			return 0;
+		}
+		const FeathersPlugin* self = fromClap(plugin);
+		const DeviceInstanceId device = self->bridge_.rootDevice();
+		return device == kNoInstance ? 0 : self->bridge_.fxBodies().surfaceSerialOf(device);
+	}
+
 	static const void* testChainRootStorage(const clap_plugin* plugin) noexcept {
 		if (plugin == nullptr || plugin->plugin_data == nullptr) {
 			return nullptr;
@@ -3595,6 +3604,7 @@ private:
 			&FeathersPlugin::testChainLoadReport,
 			&FeathersPlugin::testChainDeviceRouteAmount,
 			&FeathersPlugin::testChainSlotTarget,
+			&FeathersPlugin::testChainRootSurfaceSerial,
 		};
 		if (id != nullptr && std::strcmp(id, CLAP_EXT_FEATHERS_TEST_CHAIN) == 0) {
 			return &kTestChain;

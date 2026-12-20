@@ -65,6 +65,10 @@ public:
 	void setPresentedOn(SurfaceLayers* host);
 	void update();
 
+	/// **THE EDITOR CLOSED: LET GO OF EVERY LANE.** The stage outlives a close (the editor reopens as the same object) and no tick reseats it while the
+	/// editor is shut, so a rack rebuilt then (an engine restart that reprovisions the FM Rack) frees the lane bridges its cards hold, and the reopen's
+	/// first layout, inside set_parent before any tick, reached one. Torn down at the close, it holds nothing; the reopen's layout builds over what runs then.
+	void releaseForClose();
 	/// WHETHER THE HEAD (and so the stage's controls) is there.
 	[[nodiscard]] bool seatedForTest() const noexcept { return seated_; }
 	/// THE KEY OF EACH CONTROL ON THE STAGE, in build order: "<lane letter>.<source key>" for a lane's source, the rack's own key otherwise.

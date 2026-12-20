@@ -412,17 +412,23 @@ public:
 	/// **THE ABA RULE APPLIES TO THIS POINTER AS TO ANY ADDRESS**: it is a contemporaneous handle, not an
 	/// identity. A reader re-asks by id every tick and treats a different answer — or none — as a
 	/// different instance, because a rebuilt device is one.
+	///
+	/// **EVERY ATTACH STAMPS A NEW SERIAL** (`surfaceSerialOf`), even of the pointer already filed: each one files an instance just built (a
+	/// post, or the engine's own after the handle went), and an instance built where a freed one was has its address. A holder that keys on the
+	/// serial sees the rebuild; one that keys on the address does not.
 	void attach(DeviceInstanceId id, void* surface) {
 		if (id == kNoInstance) {
 			return;
 		}
+		const uint64_t serial = nextGeneration();
 		for (auto& entry : bodies_) {
 			if (entry.id == id) {
 				entry.surface = surface;
+				entry.surfaceSerial = serial;
 				return;
 			}
 		}
-		bodies_.push_back({ id, {}, 0, surface });
+		bodies_.push_back({ id, {}, 0, surface, serial });
 	}
 
 	/// CLEAR THE HANDLE, BUT ONLY IF IT IS STILL THIS ONE — a device replaced under its own id has a newer
@@ -431,6 +437,7 @@ public:
 		for (auto& entry : bodies_) {
 			if (entry.id == id && entry.surface == surface) {
 				entry.surface = nullptr;
+				entry.surfaceSerial = nextGeneration();
 				return;
 			}
 		}
@@ -439,10 +446,24 @@ public:
 	void detach(DeviceInstanceId id) {
 		for (auto& entry : bodies_) {
 			if (entry.id == id) {
+				if (entry.surface != nullptr) {
+					entry.surfaceSerial = nextGeneration();
+				}
 				entry.surface = nullptr;
 				return;
 			}
 		}
+	}
+
+	/// **THE SERIAL OF THE HANDLE FILED UNDER `id`** — a process-wide monotonic stamp taken at each attach and at each detach that cleared one: the
+	/// identity of "the instance filed now", which an address is not (CLAUDE.md's ABA rule). 0 where nothing was ever filed under `id`.
+	[[nodiscard]] uint64_t surfaceSerialOf(DeviceInstanceId id) const {
+		for (const auto& entry : bodies_) {
+			if (entry.id == id) {
+				return entry.surfaceSerial;
+			}
+		}
+		return 0;
 	}
 
 	[[nodiscard]] void* surfaceOf(DeviceInstanceId id) const {
@@ -523,6 +544,8 @@ private:
 		uint64_t generation = 0;
 		/// THE RUNNING INSTANCE'S HANDLE — see `attach`. Not a body; never saved; cleared when the instance goes.
 		void* surface = nullptr;
+		/// AND ITS SERIAL — see `surfaceSerialOf`.
+		uint64_t surfaceSerial = 0;
 	};
 
 	std::vector<Entry> bodies_;

@@ -368,6 +368,9 @@ struct clap_plugin_feathers_test_chain {
 	/// `key_out` (NUL-terminated prefix; may be null). Returns the path's length, 0 for an Empty slot or one past the pool. Null in the rack.
 	uint32_t (*slot_target)(const clap_plugin* plugin, uint32_t slot, uint32_t* path, uint32_t path_capacity, char* key_out,
 	                        uint32_t key_capacity);
+	/// **THE SERIAL OF THE ROOT DEVICE'S FILED INSTANCE** (appended; `ContainerBodies::surfaceSerialOf`): what the editor's stages key a rebuilt root on, so a
+	/// case can see a rebuild that an address cannot (a rack rebuilt where the freed one was). 0 where there is no root, and in the rack.
+	uint64_t (*root_surface_serial)(const clap_plugin* plugin);
 };
 
 } // extern "C"

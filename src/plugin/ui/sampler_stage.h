@@ -64,7 +64,7 @@ private:
 	BridgeDeviceHost host_;
 	std::unique_ptr<SamplerExpanded> window_;
 	DeviceInstanceId device_ = kNoInstance;
-	const void* surface_ = nullptr;
+	uint64_t surface_ = 0; ///< the filed instance's serial (`ContainerBodies::surfaceSerialOf`), 0 for none
 	ModState* mod_ = nullptr;
 	EditHistory* history_ = nullptr;
 };

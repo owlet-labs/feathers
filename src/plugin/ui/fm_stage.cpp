@@ -158,6 +158,12 @@ void FmStage::followLanes() {
 	}
 }
 
+void FmStage::releaseForClose() {
+	tearDown();
+	builtStructure_ = 0; // whatever is there at the reopen is built then: 0 is "nothing", which a seated structure never is
+	laidSignature_ = ~0u;
+}
+
 void FmStage::tearDown() {
 	for (std::unique_ptr<ChainColumn>& column : columns_) {
 		if (column != nullptr) {
@@ -207,11 +213,14 @@ uint64_t FmStage::structure() const {
 	uint64_t h = 1469598103934665603ull;
 	const auto mixIn = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
 	mixIn(head);
-	mixIn(reinterpret_cast<uintptr_t>(surface));
+	// **THE INSTANCE BY ITS SERIAL, NOT ITS ADDRESS** (`ContainerBodies::surfaceSerialOf`): a rack rebuilt where the freed one was has its address,
+	// and a structure that mixed in the address saw "no change" and kept its cards over the freed lanes. The lanes are the instance's own, so the
+	// serial names them too; whether each lane has a host is still mixed in.
+	mixIn(bridge_.fxBodies().surfaceSerialOf(head));
 	for (size_t lane = 0; lane < fmrack::kLaneCount; ++lane) {
 		rack::InnerChain* chain = fmrack::laneOf(surface, lane);
 		rack::RackBridge* host = chain != nullptr ? chain->bridge() : nullptr;
-		mixIn(reinterpret_cast<uintptr_t>(host));
+		mixIn(host != nullptr ? 1u : 0u);
 		if (host == nullptr) {
 			continue;
 		}
@@ -401,6 +410,8 @@ void FmStage::place(visage::Frame* frame, float x, float y, float w, float h) {
 void FmStage::resized() { layoutAll(); }
 
 void FmStage::layoutAll() {
+	// A LAYOUT CAN COME BEFORE ANY TICK — the reopen's set_parent lays the editor out (and a host answers its resize inside it): so it lays out what is there now.
+	reseat();
 	// ONE CHAIN VIEW, as a rack's h-flow chain view, at every width: the chain tabs (A..D, the rack's own bar) down the left, and beside them the oscillator in front as its chain: the source's own CARD first, then the devices after it, a
 	// row of cards as tall as a lane's (what does not fit the width scrolls in the chain); the routing and master block BELOW. Nothing is hidden.
 	for (visage::Frame* frame : frames_) {

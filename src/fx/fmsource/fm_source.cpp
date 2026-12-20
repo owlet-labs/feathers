@@ -60,13 +60,17 @@ struct OpsFmSource : wavetable::UserHolder {
 	bool slaved = false;
 	/// THE KEY AS THE LAST NOTE CONTEXT SAID IT: its fall is the release a One-shot sample follows (`GroupedVoice::release`).
 	bool gateHeld = false;
+	/// THE SERIAL OF THE SAMPLE THE VOICE WAS LAST HANDED (alone, outside an FM lane).
+	uint64_t adoptedSerial = 0;
 
 	[[nodiscard]] fmx::Controls controlsOf() const {
 		fmx::Controls c;
 		for (fmx::SlotControls& s : c.slot) {
 			s = offSlot();
 		}
-		c.slot[0] = slotControlsOf(state, nullptr); // outside an FM lane an imported table is silent, as the Wavetable device's is, and so is a sample
+		// ALONE (outside an FM lane) THE OSCILLATOR PLAYS ITS OWN SAMPLE, adopted at its block's start (`process`); an imported table is still silent here, as the Wavetable device's is (no
+		// table is adopted outside a holder, so the adopted table is none).
+		c.slot[0] = slotControlsOfOscillator(state, this);
 		c.master = 1.0f;
 		c.width = 0.0f;
 		c.snap = false;
@@ -81,6 +85,17 @@ struct OpsFmSource : wavetable::UserHolder {
 	void process(float* left, float* right, int frames) {
 		if (!state.enabled || slaved) {
 			return;
+		}
+		// THE BLOCK'S START IS THIS INSTANCE'S DRAIN: a sample posted on the message thread is taken here (the one it replaces parked for the message thread to free: `service`), and the voice is
+		// handed its view when the serial moved. Audio thread; nothing allocated.
+		sample.slot.adopt();
+		uint64_t serial = 0;
+		(void)adoptedSample(this, &serial);
+		if (serial != adoptedSerial) {
+			adoptedSerial = serial;
+			if (voice.started()) {
+				voice.setControls(controlsOf());
+			}
 		}
 		if (startPending || !voice.started()) {
 			begin();
@@ -280,7 +295,8 @@ const device::AudioOps kAudioOps {
     .holdsTail =
         [](const void* storage) {
 	        const OpsFmSource& ops = asOps(storage);
-	        return ops.state.enabled && ops.state.level > 0.0f;
+	        // A SAMPLE KIND THAT HAS RUN OFF, FADED OUT OR HAS NO SAMPLE, ITS TAIL RUNG OUT, holds nothing: done is decided by the output (`fmx::Voice::sampleQuiet`).
+	        return ops.state.enabled && ops.state.level > 0.0f && !(ops.state.kind == static_cast<int>(Kind::Sample) && ops.voice.sampleQuiet());
         },
     .setSidechain = nullptr,
     .setVoice = [](void* storage, size_t voice) { asOps(storage).voiceSlot = voice; },

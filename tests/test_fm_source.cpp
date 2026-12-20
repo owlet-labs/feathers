@@ -1099,3 +1099,88 @@ TEST_CASE("fm source: Loop on with its points at their defaults (the whole of St
 	CHECK(hashOf(out) == 8282425777711331751ull); // measured on the Loop switch, before it grew into a choice
 #endif
 }
+
+TEST_CASE("fm source alone: an imported table is silent outside an FM lane, exactly, and is never adopted there") {
+	Instance a;
+	std::vector<float> frame(2048);
+	for (size_t i = 0; i < frame.size(); ++i) {
+		frame[i] = static_cast<float>(std::sin(2.0 * 3.14159265358979323846 * static_cast<double>(i) / 2048.0));
+	}
+	REQUIRE(feathers::fx::wavetable::importFrames(a.storage, frame.data(), 1, "probe").ok);
+	REQUIRE(feathers::fx::wavetable::hasImported(a.storage));
+	fs::Settings s;
+	s.kind = static_cast<int>(fs::Kind::Wavetable);
+	s.table = fs::kImportedTable;
+	s.level = 1.0f;
+	a.setRow(s);
+	a.note(60.0f);
+	std::vector<float> l(4096, 0.0f), r(4096, 0.0f);
+	a.render(l, r, 256);
+	CHECK(std::all_of(l.begin(), l.end(), [](float v) { return v == 0.0f; }));
+	CHECK(std::all_of(r.begin(), r.end(), [](float v) { return v == 0.0f; }));
+	CHECK(feathers::fx::wavetable::adoptedTable(a.storage) == nullptr); // posted, never taken outside a holder
+}
+
+TEST_CASE("fm source alone: a sample swapped under a sounding note is taken at the next block, the old one freed only after it (run under ASan), and a clear goes the same way") {
+	const std::string pathA = feathers::test::fixtureSamplePath();
+	const std::filesystem::path pathB = std::filesystem::temp_directory_path() / ("feathers-fm-swap-b-" + std::to_string(static_cast<int>(::getpid())) + ".wav");
+	std::filesystem::copy_file(pathA, pathB, std::filesystem::copy_options::overwrite_existing);
+	Instance a;
+	REQUIRE(fs::loadSample(a.storage, pathA).ok);
+	fs::Settings s;
+	s.kind = static_cast<int>(fs::Kind::Sample);
+	s.level = 1.0f;
+	s.sampleLoopMode = 1; // Forward: the read never runs off, so every block reads the sample
+	a.setRow(s);
+	a.note(60.0f);
+	std::vector<float> l(256, 0.0f), r(256, 0.0f);
+	const auto block = [&] {
+		std::fill(l.begin(), l.end(), 0.0f);
+		std::fill(r.begin(), r.end(), 0.0f);
+		a.render(l, r, 256);
+		return std::any_of(l.begin(), l.end(), [](float v) { return v != 0.0f; });
+	};
+	CHECK(block());
+	uint64_t serialA = 0;
+	(void)fs::adoptedSample(a.storage, &serialA);
+	REQUIRE(serialA != 0);
+	// B POSTED BETWEEN BLOCKS (the message thread's road): A is still the running one until the next block takes B; the message thread's beat (`service`) then frees A.
+	REQUIRE(fs::loadSample(a.storage, pathB.string()).ok);
+	uint64_t serial = 0;
+	(void)fs::adoptedSample(a.storage, &serial);
+	CHECK(serial == serialA); // not taken yet
+	CHECK(block());           // the swap block: B adopted at its start, A parked
+	(void)fs::adoptedSample(a.storage, &serial);
+	CHECK(serial != serialA);
+	fs::kAudioOps.service(a.storage); // A freed: any read of it after here is a use after free (ASan)
+	for (int i = 0; i < 4; ++i) {
+		CHECK(block());
+	}
+	// A CLEAR, the same road: posted empty, taken at the next block (silence), the replaced sample freed by the next beat.
+	fs::clearSample(a.storage);
+	(void)block();
+	fs::kAudioOps.service(a.storage);
+	bool quiet = true;
+	for (int i = 0; i < 8; ++i) {
+		quiet = !block();
+	}
+	CHECK(quiet); // the decimators' tail rung out: no sample, exact zero
+	std::error_code ec;
+	std::filesystem::remove(pathB, ec);
+}
+
+TEST_CASE("fm source alone: a Basic or Noise oscillator sounds for ever and says it holds sound; only a quiet Sample kind lets go") {
+	for (const fs::Kind kind : { fs::Kind::Basic, fs::Kind::Noise }) {
+		CAPTURE(static_cast<int>(kind));
+		Instance a;
+		fs::Settings s;
+		s.kind = static_cast<int>(kind);
+		s.level = 0.8f;
+		a.setRow(s);
+		a.note(60.0f);
+		std::vector<float> l(8192, 0.0f), r(8192, 0.0f);
+		a.render(l, r, 256);
+		CHECK(std::any_of(l.end() - 256, l.end(), [](float v) { return v != 0.0f; }));
+		CHECK(fs::kAudioOps.holdsTail(a.storage)); // enabled and level above 0: awake
+	}
+}

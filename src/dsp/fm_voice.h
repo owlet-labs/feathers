@@ -53,6 +53,8 @@ inline constexpr int kRampHost = 32;
 inline constexpr int kRampMaxHost = 1024;
 /// HOST SAMPLES OF SILENCE AFTER WHICH THE DECIMATORS' RING-OUT IS CUT TO EXACT ZERO (the allpass tails are far below audibility long before).
 inline constexpr int kSilentTail = 256;
+/// A READ THAT ADVANCES LESS THAN THIS A HOST SAMPLE AT THE RELEASE IS HELD STILL (1/256 frame: a second of it moves under 200 frames), so it does not hold past the key: it fades out.
+inline constexpr double kHaltedAdvance = 1.0 / 256.0;
 /// A SAMPLE SLOT'S TRAVEL UNIT: 2^-32 file frames (`Voice::sampleTravel_`).
 inline constexpr double kSampleTravelUnit = 1.0 / 4294967296.0;
 /// The highest instantaneous frequency FM may drive a slot to, Hz: the single-modulator rule's cap.
@@ -229,6 +231,8 @@ public:
 	/// **A ONE-SHOT SAMPLE STILL SOUNDS IN THIS VOICE**: some Sample slot in One-shot has not run off its region, or ran off it fewer than `kSilentTail` host samples ago (its tail is still in the
 	/// decimators), whatever its frames are (a leading silence holds as the rest does). False with no One-shot slot, and for an all-zero file (`SampleView::peak`, stamped at the file's build). A Sample slot that has run off is out of the mix, so with no other slot sounding the voice's output is then exactly zero. AUDIO THREAD.
 	[[nodiscard]] bool sampleHolding() const noexcept;
+	/// **THE SAMPLE KIND HAS NOTHING MORE TO SAY**: every Sample slot has no sample, or has run off (or faded out) and its tail has rung out. False with no Sample slot. AUDIO THREAD.
+	[[nodiscard]] bool sampleQuiet() const noexcept;
 	/// TEST ONLY: switch the edge warps' band-limited residual off (the one-sample delay they run with stays), to measure what it buys.
 	void setEdgeStepForTest(bool on) { edgeStep_ = on; }
 	/// TEST ONLY: start every part of a slot at the same phase (the parts are normally spread), so a stack of equal parts can be told from one part.
@@ -471,6 +475,12 @@ private:
 	/// do not bring it back (a rebase that leaves a free read past the edge sets it too): from then it is out of the mix, and `sampleHolding` lets a One-shot's
 	/// voice go once its tail has rung out.
 	std::array<int, kSlots> sampleDoneHost_ { -1, -1, -1, -1 };
+	/// A READ HELD STILL (Speed 0) AT THE RELEASE fades out in host time: host samples into the fade (-1: none) and its length; latched at the release.
+	std::array<int, kSlots> sampleHaltHost_ { -1, -1, -1, -1 };
+	std::array<int, kSlots> sampleHaltLength_ {};
+	void advanceSampleHalt(size_t slot, int n);
+	/// THE FRAMES SLOT `slot`'S READ ADVANCES A HOST SAMPLE NOW (signed by the speed), the test of a held-still read at the release.
+	[[nodiscard]] double sampleAdvancePerHost(size_t slot) const;
 	/// A SAMPLE SLOT WHOSE TRAVEL HAS RUN OFF ITS REGION is marked so (`sampleDoneHost_` from -1 to 0), rendered or idle.
 	void noteSampleRunOff(size_t slot);
 	std::array<float, kSlots> noiseState_ {};

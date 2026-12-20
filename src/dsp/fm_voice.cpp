@@ -299,6 +299,7 @@ void Voice::reset() {
 	sampleReleasedAt_.fill(0);
 	sampleRegionValid_.fill(false);
 	sampleDoneHost_.fill(-1);
+	sampleHaltHost_.fill(-1);
 	noiseState_.fill(0.0f);
 	decL_.reset();
 	decR_.reset();
@@ -330,6 +331,7 @@ void Voice::noteOn(double hz, uint32_t seed) {
 		sampleReleasedAt_[i] = 0;
 		sampleRegionValid_[i] = false; // the first call's region is the note's own: nothing to rebase against
 		sampleDoneHost_[i] = -1;
+		sampleHaltHost_[i] = -1;
 		// THE PARTS, taken from the controls as they stand: Noise, Off and Sample play one (uncorrelated copies of noise are one noise); part 0 starts where a lone slot does, the rest a golden-ratio step apart.
 		const Kind kind = target_.slot[i].kind;
 		partCount_[i] = kind == Kind::Noise || kind == Kind::Off || kind == Kind::Sample ? 1 : std::clamp(target_.slot[i].parts, 1, kMaxParts);
@@ -403,8 +405,49 @@ void Voice::release() {
 		if (!sampleReleased_[i]) {
 			sampleReleased_[i] = true;
 			sampleReleasedAt_[i] = sampleTravelOf(i);
+			// A READ HELD STILL AT THE RELEASE (it advances under `kHaltedAdvance` a host sample: Speed 0, or so slow it would never run off) NEVER RUNS OFF, so nothing would end it: it fades out instead, Gated or One-shot, over Fade Out (its 2 ms
+			// default when none is set) in HOST time (a fade by travel would stall with the travel), then leaves the mix. LATCHED HERE: a speed moved off 0 afterwards changes neither.
+			const SlotControls& sc = target_.slot[i];
+			if (sc.kind == Kind::Sample && sc.sample.usable() && std::fabs(sampleAdvancePerHost(i)) < kHaltedAdvance && sampleHaltHost_[i] < 0) {
+				const double fadeFrames = sc.sampleFadeOut > 0.0 ? sc.sampleFadeOut : sampleFadeOf(sc);
+				sampleHaltHost_[i] = 0;
+				sampleHaltLength_[i] = std::max(1, static_cast<int>(std::lround(fadeFrames / sc.sample.rate * hostRate_)));
+			}
 		}
 	}
+}
+
+double Voice::sampleAdvancePerHost(size_t i) const {
+	// THE EFFECTIVE ADVANCE: the frames the read moves a host sample now, as the controls stand (the speed as modulated, Key Follow, the slot's pitch against the note, the rates):
+	// cycles a host sample times the frames a cycle moves the read.
+	const SlotControls& sc = target_.slot[i];
+	const double cyclesPerHost = noteHz_ * static_cast<double>(to_.s[i].ratio) / hostRate_;
+	return cyclesPerHost * travelPerCycleOf(sc, noteHz_) * (sc.sampleSpeed < 0.0 ? -1.0 : 1.0);
+}
+
+void Voice::advanceSampleHalt(size_t i, int n) {
+	if (sampleHaltHost_[i] < 0) {
+		return;
+	}
+	sampleHaltHost_[i] = std::min(sampleHaltHost_[i] + n, sampleHaltLength_[i]);
+	if (sampleHaltHost_[i] >= sampleHaltLength_[i] && sampleDoneHost_[i] < 0) {
+		sampleDoneHost_[i] = 0; // faded out: out of the mix from the next call, its tail ringing out
+	}
+}
+
+bool Voice::sampleQuiet() const noexcept {
+	bool any = false;
+	for (size_t i = 0; i < static_cast<size_t>(kSlots); ++i) {
+		const SlotControls& sc = target_.slot[i];
+		if (sc.kind != Kind::Sample) {
+			continue;
+		}
+		any = true;
+		if (sc.sample.usable() && sampleDoneHost_[i] <= kSilentTail) {
+			return false;
+		}
+	}
+	return any;
 }
 
 bool Voice::sampleHolding() const noexcept {
@@ -578,6 +621,12 @@ bool Voice::beginCall(float* left, float* right, int n, bool stereo, bool split)
 	for (int i = 0; i < kSlots; ++i) {
 		const size_t si = static_cast<size_t>(i);
 		if (kind[si] == Kind::Off) {
+			continue;
+		}
+		if (kind[si] == Kind::Sample && !target_.slot[si].sample.usable()) {
+			// A SAMPLE SLOT WITH NO SAMPLE adds exact zero: out of the mix and reaching nothing, so a voice with nothing else reaches exact zero (its travel goes on, idle). NOTE: a sample
+			// cleared (or swapped to none) WHILE IT SOUNDS steps the output, because the sample itself vanishes at the drain; this only takes the silent slot out of the mix. A crossfade
+			// on a swap is an open item (it would need the outgoing buffers kept past the drain).
 			continue;
 		}
 		if (kind[si] == Kind::Sample && sampleDoneHost_[si] >= 0) {
@@ -880,6 +929,7 @@ void Voice::renderSlots(int hi, int lo) {
 			}
 			if (kind[si] == Kind::Sample) {
 				noteSampleRunOff(si); // a One-shot can run off while it stands idle
+				advanceSampleHalt(si, n);
 			}
 			continue;
 		}
@@ -905,6 +955,8 @@ void Voice::renderSlots(int hi, int lo) {
 		// THE REGION (the note's latched Start, End, the loop, the end fade, the play mode) and the key as the slot latched it: `sampleRegionRead` turns the travel into the frame to read.
 		const SampleRegion& sampleRegion = sampleRegion_[si]; // made for this call by `refreshSampleRegion`
 		const SampleGate sampleGate = sampleGateOf(si);
+		const int haltStart = sampleHaltHost_[si];                                        // host samples into a frozen read's release fade (-1: none)
+		const double haltInner = 4.0 * static_cast<double>(std::max(1, sampleHaltLength_[si])); // its length in inner samples
 		const uint64_t sampleBias = static_cast<uint64_t>(sampleBias_[si]); // two's complement: steps + bias is the read's travel
 		// A MODULATED READ IN A LOOP is wrapped into the loop's frames, as the unmodulated one is.
 		const detail::SampleGeom sampleGeom = detail::sampleGeomOf(sampleRegion, sampleFrames);
@@ -1299,6 +1351,9 @@ void Voice::renderSlots(int hi, int lo) {
 									if (r.gain != 1.0f) {
 										v *= r.gain; // the fades: a one-shot's end over 2 ms of the file
 									}
+									if (haltStart >= 0) {
+										v *= static_cast<float>(std::clamp(1.0 - (4.0 * static_cast<double>(haltStart) + static_cast<double>(j)) / haltInner, 0.0, 1.0)); // a frozen read's release fade, in host time
+									}
 									a = v;
 								}
 							}
@@ -1592,6 +1647,7 @@ void Voice::renderSlots(int hi, int lo) {
 		if (isSampleSlot) {
 			sampleTravel_[si] = travelEnd;
 			noteSampleRunOff(si);
+			advanceSampleHalt(si, n);
 		}
 	}
 }

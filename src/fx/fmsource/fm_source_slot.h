@@ -205,6 +205,7 @@ public:
 	/// THE KEY IS RELEASED (`fmx::Voice::release`), and whether a One-shot sample still holds the voice (`fmx::Voice::sampleHolding`). AUDIO THREAD.
 	void release() { voice_.release(); }
 	[[nodiscard]] bool sampleHolding() const noexcept { return started_ && voice_.sampleHolding(); }
+	[[nodiscard]] bool sampleQuiet() const noexcept { return started_ && voice_.sampleQuiet(); }
 	/// TEST ONLY: the voice, read (its Sample slots' release, travel and head).
 	[[nodiscard]] const fmx::Voice& voiceForTest() const noexcept { return voice_; }
 	/// THE SLOTS IN `mask` KEPT APART (see `fmx::Voice::setSplit`).

@@ -3989,7 +3989,7 @@ TEST_CASE("the Oscillator's Sample kind alone: One-shot, Ping-pong, a speed belo
 	for (const Arrangement a : { Arrangement { "Play One-shot", fsrc::Param::SamplePlay, 1.0f, true }, Arrangement { "Loop Ping-pong", fsrc::Param::SampleLoop, 2.0f, false },
 	                             Arrangement { "Speed -1", fsrc::Param::SampleSpeed, -1.0f, true }, Arrangement { "Speed -4", fsrc::Param::SampleSpeed, -4.0f, true },
 	                             Arrangement { "Reverse", fsrc::Param::SampleReverse, 1.0f, true } }) {
-		CAPTURE(a.name);
+		CAPTURE(std::string(a.name));
 		const device::ParamDesc& pd = desc->params[static_cast<size_t>(a.control)];
 		REQUIRE(a.value >= pd.min);
 		REQUIRE(a.value <= pd.max);
@@ -4054,5 +4054,21 @@ TEST_CASE("the Oscillator's Sample kind alone: One-shot, Ping-pong, a speed belo
 		CHECK(spread < 1.0e-6f); // and it is constant: the held frame, nothing moving
 		CHECK(desc->audio->holdsTail(dev.mem));
 		CHECK_FALSE(desc->audio->voicePlaying(dev.mem, 0)); // Gated: no voice held by rule
+		// AFTER THE NOTE'S RELEASE: Gated ignores the key, so the held read goes on and the level stays; no Fade Out applies (nothing runs off) and the device has no envelope of its
+		// own. So the device never calls itself done: it says it holds sound for as long as it does (a generator), holds no voice, and it is the host's own release (the voice's
+		// edge and envelope) that ends the note. The output decides: it is not silent, and the instance says so.
+		const device::NoteContext released { 84.0f, false };
+		desc->audio->setNoteContext(dev.mem, released);
+		float last = 0.0f;
+		for (int b = 0; b < 8; ++b) {
+			std::fill(l.begin(), l.end(), 0.0f);
+			std::fill(r.begin(), r.end(), 0.0f);
+			dev.process(l.data(), r.data(), kFrames);
+			last = l[kFrames - 1];
+		}
+		CHECK(last == doctest::Approx(l[0]).epsilon(1e-6));
+		CHECK(last != 0.0f);
+		CHECK(desc->audio->holdsTail(dev.mem));            // not done, by the output
+		CHECK_FALSE(desc->audio->voicePlaying(dev.mem, 0)); // and holds no voice: the host's release ends it
 	}
 }

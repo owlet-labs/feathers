@@ -16655,4 +16655,38 @@ TEST_CASE("XDND owner gate without XFixes (the injected seam): the host's contai
 	CHECK(foreign.drag(ours, ours, a, at.first, at.second, [&] { rig.pump(); }).success);
 	CHECK(rig.loaded() == feathers::fx::sampler::displayName(a));
 }
+
+TEST_CASE("XDND owner gate keeps a host's own marks: a container the host marked itself (its XdndAware, a proxy to a window of its own) keeps both through a foreign drag and the drag's end, and the trace says it was left") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	OwnerGateRig g;
+	Display* host = g.editor->display; // the host client: it made the container and marks it itself
+	const ::Window hostTarget = XCreateSimpleWindow(host, DefaultRootWindow(host), 0, 0, 4, 4, 0, 0, 0);
+	const Atom aware = XInternAtom(host, "XdndAware", False);
+	const Atom proxy = XInternAtom(host, "XdndProxy", False);
+	const Atom version = 5;
+	XChangeProperty(host, g.editor->parent, aware, XA_ATOM, 32, PropModeReplace, reinterpret_cast<const unsigned char*>(&version), 1);
+	XChangeProperty(host, g.editor->parent, proxy, XA_WINDOW, 32, PropModeReplace, reinterpret_cast<const unsigned char*>(&hostTarget), 1);
+	XChangeProperty(host, hostTarget, proxy, XA_WINDOW, 32, PropModeReplace, reinterpret_cast<const unsigned char*>(&hostTarget), 1);
+	XSync(host, False);
+	{
+		XdndSource foreign(foreignPid()); // a foreign drag begins
+		for (int i = 0; i < 3; ++i) {
+			g.onePump();
+		}
+		CHECK(foreign.isAware(g.editor->parent));
+		CHECK(foreign.proxyOf(g.editor->parent) == hostTarget); // the host's proxy, not ours
+	} // and ends (its window goes)
+	for (int i = 0; i < 3; ++i) {
+		g.onePump();
+	}
+	XdndSource look;
+	CHECK(look.isAware(g.editor->parent)); // still the host's marks
+	CHECK(look.proxyOf(g.editor->parent) == hostTarget);
+	CHECK(g.rig.logText().find("carries its own marks") != std::string::npos);
+	XDestroyWindow(host, hostTarget);
+	XSync(host, False);
+}
 #endif // __linux__

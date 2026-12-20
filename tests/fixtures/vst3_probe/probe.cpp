@@ -121,6 +121,16 @@ namespace {
 std::atomic<double> gSetupRate { 0.0 };
 std::atomic<int32_t> gSetupMaxFrames { 0 };
 std::atomic<uint32_t> gSetupCount { 0 };
+/// AND EACH INSTANCE'S OWN LAST SETUP (`vst3_probe_setups`), keyed by the processor, since the last `vst3_probe_setups_reset`: so a case tells "both
+/// guests set up again" from "one guest set up twice". Main thread (setupProcessing is), a few instances at most.
+struct InstanceSetup {
+	const void* who = nullptr;
+	double rate = 0.0;
+	int32_t maxFrames = 0;
+	uint32_t count = 0;
+};
+constexpr size_t kSetupInstances = 8;
+InstanceSetup gSetups[kSetupInstances];
 enum : ParamID { kGain = 10, kMode = 11, kMeter = 12, kBypass = 13, kProgram = 14, kBar = 15, kTempo = 16, kPoints = 17, kSecond = 18, kSecondAt = 19 };
 #if defined(PROBE_MONO)
 const FUID kProcessorUid(0x7A3F9B21, 0x2C4D4E55, 0x91A7B0C3, 0x5E6F7081);
@@ -297,6 +307,15 @@ public:
 		gSetupRate.store(setup.sampleRate);
 		gSetupMaxFrames.store(setup.maxSamplesPerBlock);
 		gSetupCount.fetch_add(1);
+		for (InstanceSetup& slot : gSetups) {
+			if (slot.who == this || slot.who == nullptr) {
+				slot.who = this;
+				slot.rate = setup.sampleRate;
+				slot.maxFrames = setup.maxSamplesPerBlock;
+				++slot.count;
+				break;
+			}
+		}
 		return AudioEffect::setupProcessing(setup);
 	}
 	tresult PLUGIN_API process(ProcessData& data) SMTG_OVERRIDE {
@@ -844,4 +863,25 @@ PROBE_EXPORT void vst3_probe_setup(double* rate, int32_t* maxFrames, uint32_t* c
 	*rate = gSetupRate.load();
 	*maxFrames = gSetupMaxFrames.load();
 	*count = gSetupCount.load();
+}
+// EACH INSTANCE'S LAST SETUP SINCE THE RESET (see `gSetups`): up to `capacity` of them into `rate`/`maxFrames`/`count`; returns how many instances.
+PROBE_EXPORT uint32_t vst3_probe_setups(double* rate, int32_t* maxFrames, uint32_t* count, uint32_t capacity) {
+	uint32_t n = 0;
+	for (const InstanceSetup& slot : gSetups) {
+		if (slot.who == nullptr) {
+			break;
+		}
+		if (n < capacity) {
+			rate[n] = slot.rate;
+			maxFrames[n] = slot.maxFrames;
+			count[n] = slot.count;
+		}
+		++n;
+	}
+	return n;
+}
+PROBE_EXPORT void vst3_probe_setups_reset() {
+	for (InstanceSetup& slot : gSetups) {
+		slot = InstanceSetup {};
+	}
 }

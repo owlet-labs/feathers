@@ -14890,6 +14890,15 @@ TEST_CASE("the engine re-prepared at a new rate and a larger block (48 kHz/512 t
 	CHECK(clapProbeReport(fmLaneBridge(host, 1)->containerSurfaceOf(clapInB)).sampleRate == 48000.0);
 	const Vst3Setup vst3Before = vst3ProbeSetup();
 	CHECK(vst3Before.rate == 48000.0);
+	// EACH VST3 GUEST'S OWN SETUP FROM HERE ON (vst3_probe_setups, keyed by instance), so the second reading tells both guests from one set up twice.
+	std::string vst3Err;
+	const auto vst3Lib = feathers::hosting::Vst3Library::load(FEATHERS_VST3_PROBE_PATH, &vst3Err);
+	REQUIRE_MESSAGE(vst3Lib != nullptr, vst3Err);
+	const auto setupsReset = reinterpret_cast<void (*)()>(vst3Lib->symbol("vst3_probe_setups_reset"));
+	const auto setupsRead = reinterpret_cast<uint32_t (*)(double*, int32_t*, uint32_t*, uint32_t)>(vst3Lib->symbol("vst3_probe_setups"));
+	REQUIRE(setupsReset != nullptr);
+	REQUIRE(setupsRead != nullptr);
+	setupsReset();
 	const double tapBefore = reinterpret_cast<const feathers::fx::delay::Delay*>(chain->device_storage(p, delayAt))->tapSecondsForTest(); // OpsDelay's first member is its Delay
 	CAPTURE(tapBefore);
 	// THE RESTART AT A NEW RATE AND A LARGER BLOCK, as a host makes it.
@@ -14917,9 +14926,20 @@ TEST_CASE("the engine re-prepared at a new rate and a larger block (48 kHz/512 t
 	CAPTURE(clapFx.maxFrames);
 	CAPTURE(clapFm.maxFrames);
 	const Vst3Setup vst3After = vst3ProbeSetup();
-	CHECK(vst3After.count >= vst3Before.count + 2); // both VST3 guests set up again
-	CHECK(vst3After.rate == 96000.0);
-	CHECK(vst3After.maxFrames >= 4096);
+	CHECK(vst3After.count >= vst3Before.count + 2); // setups were made (the per-instance reading below says by whom)
+	{
+		std::array<double, 8> rates {};
+		std::array<int32_t, 8> blocks {};
+		std::array<uint32_t, 8> counts {};
+		const uint32_t instances = setupsRead(rates.data(), blocks.data(), counts.data(), 8);
+		CHECK(instances == 2); // BOTH VST3 guests (the effects lane's and lane B's) were set up again, each its own instance
+		for (uint32_t k = 0; k < std::min<uint32_t>(instances, 8); ++k) {
+			CAPTURE(k);
+			CHECK(rates[k] == 96000.0); // each at the new rate
+			CHECK(blocks[k] >= 4096); // and the new block
+			CHECK(counts[k] >= 1);
+		}
+	}
 	// THE DELAY: at the new rate, its time the same in seconds.
 	const auto* delay = reinterpret_cast<const feathers::fx::delay::Delay*>(chain->device_storage(p, delayAt));
 	CHECK(delay->sampleRateForTest() == 96000.0);

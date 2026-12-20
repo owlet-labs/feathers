@@ -14951,8 +14951,10 @@ void bounceReopen(fsrc::Kind kind, const std::string& file, bool beatsBetween) {
 		}
 	}
 	host.growBuffers(1024);
-	// (With a Sample Oscillator the restarts with the main thread visited rebuild the FM Rack while no editor is open, and a Basic one does not; that
-	// is what reaches the freed lanes. Not asserted by address: the allocator may build the new rack where the old one was. The known-bad is the proof.)
+	// (Every activate rebuilds the FM Rack, whatever the Oscillator's kind: its by-value provision (Synth::activate) holds no root chain, so the converger
+	// forgets the root and the record's next provision posts it again as new contents. The main thread's visits let the drain swap it in and the reap
+	// free the old one while no editor is open; that is what reaches the freed lanes. Not asserted by address: the allocator may build the new rack
+	// where the old one was. The known-bad is the proof.)
 	{
 		// gui-create AT THE HOST'S REMEMBERED SIZE (set before the embed, as Bitwig restores one), so set_parent asks for its preferred size, and the host answers inside it.
 		const auto* gui = static_cast<const clap_plugin_gui*>(p->get_extension(p, CLAP_EXT_GUI));
@@ -14986,7 +14988,62 @@ void bounceReopen(fsrc::Kind kind, const std::string& file, bool beatsBetween) {
 	SyncResizeHost::plugin = nullptr;
 }
 
+/// THE SAME RESTARTS WITH THE EDITOR OPEN: the main thread's visits between them rebuild the FM Rack (with a Sample Oscillator) and free the lanes the
+/// stage's cards stand over, and the host then sets a size (or only pumps the editor) before any tick of the editor has reseated the stage.
+void bounceOpen(fsrc::Kind kind, const std::string& file, bool resize) {
+	CAPTURE(static_cast<int>(kind));
+	CAPTURE(resize);
+	HostedPlugin host(&SyncResizeHost::host());
+	SyncResizeHost::plugin = host.plugin();
+	OpenEditor editor(host.plugin());
+	REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+	editorBeat(host, 2);
+	(void)setOscillator(host, 0, kind, file, 1.0f);
+	editorBeat(host, 4);
+	EventList on;
+	on.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+	editorBeat(host, 4, on);
+	const clap_plugin* p = host.plugin();
+	for (int i = 0; i < 2; ++i) { // the latency/IO restart a bounce makes, twice, with the audio and main thread going on between (no editor tick)
+		p->stop_processing(p);
+		p->deactivate(p);
+		REQUIRE(p->activate(p, 48000.0, 1, 1024));
+		REQUIRE(p->start_processing(p));
+		host.growBuffers(1024);
+		EventList none;
+		for (int b = 0; b < 8; ++b) {
+			(void)host.run(1024, none);
+			mainThreadVisit(p);
+		}
+	}
+	if (resize) { // the host resizes the editor before its next tick
+		uint32_t w = 0, h = 0;
+		REQUIRE(editor.gui->get_size(p, &w, &h));
+		uint32_t rw = w + 160, rh = h + 90;
+		REQUIRE(editor.gui->adjust_size(p, &rw, &rh));
+		(void)editor.gui->set_size(p, rw, rh);
+	}
+	editorBeat(host, 4); // and the editor's pump: its tick, its paint
+	EventList none;
+	(void)host.run(1024, none);
+	CHECK(std::isfinite(host.left()[0]));
+	SyncResizeHost::plugin = nullptr;
+}
+
 } // namespace
+
+TEST_CASE("the FM engine with its editor open: the engine stopped and started twice with the main thread visited between, then the host sets a size or only pumps the editor before its tick, with a Sample Oscillator and with a Basic one (run under ASan)") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	const SamplerFolder folder;
+	const std::string file = middleCSine(folder);
+	for (const bool resize : { true, false }) {
+		bounceOpen(fsrc::Kind::Sample, file, resize);
+		bounceOpen(fsrc::Kind::Basic, file, resize);
+	}
+}
 
 TEST_CASE("the FM engine: an editor closed, the engine stopped and started twice, and the editor opened again with its resize answered inside set_parent, with a Sample Oscillator and with a Basic one (run under ASan)") {
 	if (std::getenv("DISPLAY") == nullptr) {

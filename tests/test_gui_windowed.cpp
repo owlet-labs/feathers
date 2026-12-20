@@ -6950,6 +6950,10 @@ std::vector<int> fakeXdndDrag(Display* display, ::Window target, const std::vect
 	const auto atom = [&](const char* name) { return XInternAtom(display, name, False); };
 	const Atom selection = atom("XdndSelection"), uri = atom("text/uri-list"), status = atom("XdndStatus");
 	const ::Window source = XCreateSimpleWindow(display, DefaultRootWindow(display), -10, -10, 1, 1, 0, 0, 0);
+	{ // THIS PROCESS'S PID on the source's window: a fake source runs in the case's own process, as a host's own drag runs in the host
+		const unsigned long pid = static_cast<unsigned long>(::getpid());
+		XChangeProperty(display, source, atom("_NET_WM_PID"), XA_CARDINAL, 32, PropModeReplace, reinterpret_cast<const unsigned char*>(&pid), 1);
+	}
 	XSetSelectionOwner(display, selection, source, CurrentTime);
 	::Window proxy = target;
 	{

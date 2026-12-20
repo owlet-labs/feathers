@@ -33,7 +33,7 @@
 
 #include "plugin/ui/rack_views.h"
 
-#include <regex>
+#include <cctype>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -3377,18 +3377,32 @@ TEST_CASE("fm warp box: a Sample oscillator's box is live where it has a lane to
 }
 
 namespace {
+/// **WHETHER A SAMPLE FILE'S NAME IS ONE THE CARD SAYS IT TAKES** (its tooltips: "a WAV, AIFF or FLAC file"), restated as a plain compare of the
+/// extension, in any case. Not by evaluating the frame's regex: std::regex under -fsanitize=address with g++-14 trips -Werror=maybe-uninitialized
+/// inside libstdc++, and the sanitize gate builds this file. The frame's rule is tied to this one by name below (its regex IS kAudioDropRegex).
+bool namesAudio(const std::string& path) {
+	const size_t dot = path.find_last_of('.');
+	if (dot == std::string::npos) {
+		return false;
+	}
+	std::string ext = path.substr(dot + 1);
+	for (char& c : ext) {
+		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	}
+	return ext == "wav" || ext == "aif" || ext == "aiff" || ext == "flac";
+}
+
 /// **THE FRAME A DROP OF `files` AT `point` (the card's coordinates) LANDS ON**, by visage's own rule restated (WindowEventHandler::dragDropFrame): the
-/// frame under the point, or the nearest ancestor, that takes files, one unless it takes several, each file's extension matched by its regex. Null for none.
+/// frame under the point, or the nearest ancestor, that takes files, one unless it takes several, each file's name one it takes. Null for none.
 visage::Frame* dropTargetAt(visage::Frame& top, visage::Point point, const std::vector<std::string>& files) {
 	for (visage::Frame* f = top.frameAtPoint(point); f != nullptr; f = f->parent()) {
 		if (!f->receivesDragDropFiles() || (files.size() > 1 && !f->receivesMultipleDragDropFiles())) {
 			continue;
 		}
-		const std::regex rule(f->dragDropFileExtensionRegex());
+		REQUIRE(f->dragDropFileExtensionRegex() == std::string(feathers::fx::sampler::kAudioDropRegex)); // the only rule this card's frames carry
 		bool all = true;
 		for (const std::string& path : files) {
-			const size_t dot = path.find_last_of('.');
-			all = all && std::regex_search(dot == std::string::npos ? std::string {} : path.substr(dot), rule);
+			all = all && namesAudio(path);
 		}
 		if (all) {
 			return f;

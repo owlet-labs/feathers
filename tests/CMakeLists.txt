@@ -2282,8 +2282,15 @@ if(FEATHERS_SANITIZE)
 	# instrument: its plugin owns a rack engine, a bridge and the slot pool a host's writes land in, and opens the drum's editor.
 	foreach(_suite rack-clap clap-render drum-plugin rack-plugin clap-guest)
 		string(REPLACE "-" "_" _target "test_${_suite}")
+		# clap-render's XDND cases drive drags from a second X client: XdndSelection and the root walks belong to the display, so
+		# two of them at once on this one venue take each other's drag. That suite runs one case at a time (the flag beats
+		# RUN_CASES_JOBS); the others keep the parallel jobs.
+		set(_feathers_jobs)
+		if(_suite STREQUAL "clap-render")
+			set(_feathers_jobs --jobs 1)
+		endif()
 		add_test(NAME sanitize-${_suite} COMMAND ${CMAKE_SOURCE_DIR}/scripts/venue-xvfb.sh run --
-			${_feathers_each} $<TARGET_FILE:${_target}>)
+			${_feathers_each} ${_feathers_jobs} $<TARGET_FILE:${_target}>)
 		set_tests_properties(sanitize-${_suite} PROPERTIES LABELS "sanitize" TIMEOUT 5400
 			ENVIRONMENT "${_feathers_asan_env};RUN_CASES_TIMEOUT=2400"
 			FAIL_REGULAR_EXPRESSION "ERROR: AddressSanitizer")

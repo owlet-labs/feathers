@@ -16079,6 +16079,8 @@ struct XdndSource {
 	}
 };
 
+::Window parentWindowOf(Display* d, ::Window w);
+
 /// THE FM ENGINE WITH AN EMPTY SAMPLE OSCILLATOR IN LANE A, and the editor's pump the source runs between its rounds.
 struct DropRig {
 	SamplerFolder folder;
@@ -16176,7 +16178,9 @@ TEST_CASE("XDND from a second X client into the real editor: a drag of a .wav ov
 	REQUIRE(editor.gui->get_size(rig.host->plugin(), &w, &h));
 	XdndSource src;
 	const ::Window target = src.findTarget(static_cast<int>(w / 2), static_cast<int>(h / 2));
-	REQUIRE(target == editor.parent); // from the root down, the first aware window is the host's container
+	REQUIRE(target != 0);
+	CHECK_FALSE(src.isAware(editor.parent)); // the host's container is not marked
+	CHECK(parentWindowOf(src.d, target) == editor.parent); // from the root down, the first aware window is the editor's own, in the container
 	const auto [x, y] = rig.findAcceptingPoint(src, target, a, static_cast<int>(w), static_cast<int>(h));
 	REQUIRE(x >= 0); // somewhere on the editor takes a .wav: the FM Sample card
 	CAPTURE(x);
@@ -16198,10 +16202,11 @@ TEST_CASE("XDND from a second X client into the real editor: a drag of a .wav ov
 	CHECK(second.gotFinished);
 	CHECK(second.success);
 	CHECK(rig.loaded() == feathers::fx::sampler::displayName(b));
-	// (6): A SOURCE THAT TARGETS THE DEEPEST AWARE WINDOW: ours (it carries XdndAware and an XdndProxy naming itself).
-	const ::Window ours = src.proxyOf(target);
-	REQUIRE(ours != target);
-	REQUIRE(src.isAware(ours));
+	// (6): A SOURCE THAT TARGETS THE DEEPEST AWARE WINDOW: ours (it carries XdndAware and an XdndProxy naming itself), the same window a top-down
+	// lookup meets first now that the container is not marked.
+	const ::Window ours = src.findDeepestAware(x, y);
+	REQUIRE(ours == target);
+	REQUIRE(src.proxyOf(ours) == ours);
 	const XdndSource::Answer third = src.drag(ours, ours, c, x, y, pump);
 	CHECK(third.accept);
 	CHECK(third.gotFinished);
@@ -16218,7 +16223,7 @@ TEST_CASE("XDND from a second X client into the real editor: a drag of a .wav ov
 	CHECK(text.find("taken") != std::string::npos);
 }
 
-TEST_CASE("XDND from a second X client after the editor is closed and opened again into a NEW container: the new container is the target found from the root, a drag over the FM Sample card is accepted and finished with success, and the card loads the file") {
+TEST_CASE("XDND from a second X client after the editor is closed and opened again into a NEW container: the editor's window found from the root sits in the new container, a drag over the FM Sample card is accepted and finished with success, and the card loads the file") {
 	if (std::getenv("DISPLAY") == nullptr) {
 		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
 		return;
@@ -16240,7 +16245,8 @@ TEST_CASE("XDND from a second X client after the editor is closed and opened aga
 		REQUIRE(first.gui->get_size(rig.host->plugin(), &w, &h));
 		XdndSource src;
 		const ::Window target = src.findTarget(static_cast<int>(w / 2), static_cast<int>(h / 2));
-		REQUIRE(target == first.parent);
+		REQUIRE(target != 0);
+		REQUIRE(parentWindowOf(src.d, target) == first.parent);
 		at = rig.findAcceptingPoint(src, target, a, static_cast<int>(w), static_cast<int>(h));
 		REQUIRE(at.first >= 0);
 		CHECK(src.drag(target, target, a, at.first, at.second, pump).success);
@@ -16258,7 +16264,9 @@ TEST_CASE("XDND from a second X client after the editor is closed and opened aga
 	}
 	XdndSource src;
 	const ::Window target = src.findTarget(static_cast<int>(w / 2), static_cast<int>(h / 2));
-	REQUIRE(target == second.parent); // the NEW container is the aware window found from the root
+	REQUIRE(target != 0);
+	CHECK(parentWindowOf(src.d, target) == second.parent); // the editor's own window, found from the root, sits in the NEW container
+	CHECK_FALSE(src.isAware(second.parent)); // which is not marked
 	const XdndSource::Answer got = src.drag(target, target, b, at.first, at.second, pump);
 	CHECK(got.gotStatus);
 	CHECK(got.accept);
@@ -16270,6 +16278,20 @@ TEST_CASE("XDND from a second X client after the editor is closed and opened aga
 }
 
 namespace {
+/// THE WINDOW `w` SITS IN (0 for the root or unknown), read on `d`.
+::Window parentWindowOf(Display* d, ::Window w) {
+	::Window root = 0, parent = 0;
+	::Window* kids = nullptr;
+	unsigned int n = 0;
+	if (XQueryTree(d, w, &root, &parent, &kids, &n) == 0) {
+		return 0;
+	}
+	if (kids != nullptr) {
+		XFree(kids);
+	}
+	return parent == root ? 0 : parent;
+}
+
 /// HOW MANY TIMES `needle` IS IN `text`.
 size_t countOf(const std::string& text, const std::string& needle) {
 	size_t n = 0;
@@ -16316,7 +16338,12 @@ TEST_CASE("XDND from a second X client: a refused drag (over a spot that takes n
 	const auto pump = [&] { rig.pump(); };
 	// (8) THE MARKS, FROM THE SOURCE'S SIDE.
 	const ::Window container = editor.parent;
-	const ::Window proxy = src.proxyOf(container);
+	uint32_t w = 0, h = 0;
+	REQUIRE(editor.gui->get_size(rig.host->plugin(), &w, &h));
+	const ::Window proxy = src.findDeepestAware(static_cast<int>(w / 2), static_cast<int>(h / 2)); // the editor's own window
+	REQUIRE(proxy != 0);
+	CHECK_FALSE(src.isAware(container)); // the host's container is not marked
+	CHECK(src.proxyOf(container) == container); // nor given a proxy
 	MESSAGE("marks: container aware=" << src.isAware(container) << " version=" << src.awareVersion(container) << " proxy=" << std::string(proxy != container ? "set" : "none")
 	                                  << "; proxy target aware=" << src.isAware(proxy) << " version=" << src.awareVersion(proxy)
 	                                  << " its proxy names itself=" << (src.proxyOf(proxy) == proxy));
@@ -16325,7 +16352,7 @@ TEST_CASE("XDND from a second X client: a refused drag (over a spot that takes n
 	CHECK(src.awareVersion(proxy) == 5);
 	// (7) A REFUSED DRAG: Enter, two Positions over (2, 2), then Leave.
 	src.uris = "file://" + a + "\r\n";
-	const XdndSource::Answer got = src.exchange(src.proxyOf(container), container, { { 2, 2 }, { 3, 2 } }, false, pump);
+	const XdndSource::Answer got = src.exchange(proxy, proxy, { { 2, 2 }, { 3, 2 } }, false, pump);
 	const std::string sequence = sequenceOf(src.seen);
 	MESSAGE("refused drag, what the source saw: " << sequence);
 	CHECK_FALSE(got.accept);
@@ -16340,7 +16367,7 @@ TEST_CASE("XDND from a second X client: a refused drag (over a spot that takes n
 	CHECK(rig.loaded().empty());
 }
 
-TEST_CASE("XDND from a second X client: a source that ignores XdndProxy and sends to the host's container itself (created by a third connection) gets no answer, ending with a Drop (no Finished) or with a Leave (nothing), and the editor's trace logs no enter (current behaviour)") {
+TEST_CASE("XDND from a second X client: a source that ignores XdndProxy finds the host's container (created by a third connection) not XdndAware and sends nothing, whether it would have ended with a Drop or a Leave, and the editor's trace logs no enter") {
 	if (std::getenv("DISPLAY") == nullptr) {
 		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
 		return;
@@ -16360,7 +16387,16 @@ TEST_CASE("XDND from a second X client: a source that ignores XdndProxy and send
 		const ::Window toplevel = src.findClientWindow(static_cast<int>(w / 2), static_cast<int>(h / 2));
 		REQUIRE(toplevel == editor.parent);
 		const size_t entersBefore = countOf(rig.logText(), "xdnd enter");
-		const XdndSource::Answer got = src.exchange(toplevel, toplevel, { { static_cast<int>(w / 2), static_cast<int>(h / 2) } }, dropAtEnd, pump);
+		// A REAL SOURCE SENDS ONLY TO AN AWARE WINDOW: the container is not one, so there is no exchange (and so nothing to wait on).
+		XdndSource::Answer got;
+		const bool aware = src.isAware(toplevel);
+		CHECK_FALSE(aware);
+		if (aware) {
+			got = src.exchange(toplevel, toplevel, { { static_cast<int>(w / 2), static_cast<int>(h / 2) } }, dropAtEnd, pump);
+		}
+		for (int r = 0; r < 40; ++r) {
+			src.serve(pump, got);
+		}
 		MESSAGE("proxy-ignoring source, " << std::string(dropAtEnd ? "Drop" : "Leave") << " ending, what it saw: " << sequenceOf(src.seen));
 		CHECK(got.statuses == 0); // no Status: the container's creator (the host client) never answers, and nothing of ours sees the message
 		CHECK_FALSE(got.gotFinished); // a Drop waits for a Finished that never comes
@@ -16369,7 +16405,7 @@ TEST_CASE("XDND from a second X client: a source that ignores XdndProxy and send
 	}
 }
 
-TEST_CASE("XDND from a second X client, by lookup: a DESCENDING source (a source that descends to the deepest aware window) and a TOPLEVEL-ONLY source (a source that checks the WM_STATE client window only, honouring its XdndProxy) each drop a .wav on the FM Sample card (current behaviour)") {
+TEST_CASE("XDND from a second X client, by lookup: a DESCENDING source (a source that descends to the deepest aware window) drops a .wav on the FM Sample card, offering more than three types (one unknown) and traced so; a TOPLEVEL-ONLY source (a source that checks the WM_STATE client window only) finds that window not XdndAware and does not drop") {
 	if (std::getenv("DISPLAY") == nullptr) {
 		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
 		return;
@@ -16391,22 +16427,25 @@ TEST_CASE("XDND from a second X client, by lookup: a DESCENDING source (a source
 	// DESCENDING: the deepest aware window is ours, and it is its own proxy.
 	const ::Window deepest = src.findDeepestAware(x, y);
 	REQUIRE(deepest != 0);
+	src.offered = { src.uriList, XInternAtom(src.d, "text/plain", False), XInternAtom(src.d, "application/x-fake-private", False), XInternAtom(src.d, "UTF8_STRING", False) };
 	const XdndSource::Answer down = src.drag(deepest, deepest, a, x, y, pump);
 	MESSAGE("descending source: " << sequenceOf(src.seen));
 	CHECK(down.accept);
 	CHECK(down.success);
 	CHECK(rig.loaded() == feathers::fx::sampler::displayName(a));
+	// THE TRACE OF IT: the whole offered list (four, so XdndTypeList), and the answer at the position.
+	const std::string text = rig.logText();
+	CHECK(text.find("types=text/uri-list,text/plain,application/x-fake-private,UTF8_STRING") != std::string::npos);
+	CHECK(text.find("status=accept(copy)") != std::string::npos);
+	src.offered.clear();
 	// TOPLEVEL-ONLY: the client window, its XdndAware, its XdndProxy.
 	src.seen.clear();
 	const ::Window client = src.findClientWindow(x, y);
 	REQUIRE(client == editor.parent);
 	const bool clientAware = src.isAware(client);
 	MESSAGE("toplevel-only source: the client window is " << std::string(clientAware ? "XdndAware" : "NOT XdndAware"));
-	REQUIRE(clientAware);
-	const XdndSource::Answer top = src.drag(client, client, b, x, y, pump);
-	MESSAGE("toplevel-only source: " << sequenceOf(src.seen));
-	CHECK(top.accept);
-	CHECK(top.success);
-	CHECK(rig.loaded() == feathers::fx::sampler::displayName(b));
+	CHECK_FALSE(clientAware); // so a source that checks the WM_STATE client window only drops nothing here
+	CHECK(rig.loaded() == feathers::fx::sampler::displayName(a)); // still the descending drop's file
+	(void)b;
 }
 #endif // __linux__

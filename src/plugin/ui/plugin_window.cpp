@@ -638,7 +638,7 @@ struct PluginWindow::Impl {
 		if (!windowGone && app != nullptr && app->window() != nullptr) {
 			app->window()->reparent(parentHandle);
 			char line[120];
-			std::snprintf(line, sizeof line, "gui moved into container 0x%lx (XdndAware and XdndProxy set on it)", static_cast<unsigned long>(parent));
+			std::snprintf(line, sizeof line, "gui moved into container 0x%lx (the container is not marked; an old mark naming this window is cleared)", static_cast<unsigned long>(parent));
 			visage::traceDragDrop(line);
 		}
 		return lastX.errors == 0;
@@ -769,7 +769,7 @@ struct PluginWindow::Impl {
 		// destroyed first are ignored there.)
 		if (!windowGone && app != nullptr && app->window() != nullptr) {
 			char line[120];
-			std::snprintf(line, sizeof line, "gui detached from container 0x%lx (its XdndAware and XdndProxy cleared)", static_cast<unsigned long>(attachedParent));
+			std::snprintf(line, sizeof line, "gui detached from container 0x%lx (an old mark naming this window cleared)", static_cast<unsigned long>(attachedParent));
 			visage::traceDragDrop(line);
 			app->window()->reparent(nullptr);
 		}

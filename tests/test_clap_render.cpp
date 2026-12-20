@@ -14641,7 +14641,9 @@ feathers::DeviceInstanceId setOscillator(HostedPlugin& host, size_t lane, fsrc::
 		bridge->setField(osc, static_cast<size_t>(fsrc::Param::SampleRoot), 60.0f);
 		void* storage = bridge->containerSurfaceOf(osc);
 		REQUIRE(storage != nullptr);
-		REQUIRE(fsrc::loadSample(storage, file).ok);
+		if (!file.empty()) { // an empty name leaves the Sample slot with no sample
+			REQUIRE(fsrc::loadSample(storage, file).ok);
+		}
 	}
 	return osc;
 }
@@ -14920,8 +14922,76 @@ struct SyncResizeHost {
 
 /// THE BOUNCE'S ORDER ON ONE INSTANCE: the FM engine, lane A's Oscillator of `kind` (a Sample of `file`), the editor open and closed, the engine stopped and started twice,
 /// then the editor created again and embedded with the host answering its resize from inside `set_parent`.
+/// **AN EDITOR OPENED AS BITWIG OPENS ONE, ITS RESIZE ANSWERED INSIDE `set_parent`:** created and set to the host's remembered size (adjusted, as a host
+/// must), then the usable screen moves under it (a different display, or a panel), so `set_parent` asks for its preferred size and `SyncResizeHost`
+/// answers it from inside the call. Destroyed with its parent at the end of the scope.
+struct SyncResizedEditor {
+	const clap_plugin* p = nullptr;
+	const clap_plugin_gui* gui = nullptr;
+	Display* display = nullptr;
+	::Window parent = 0;
+	explicit SyncResizedEditor(const clap_plugin* plugin) : p(plugin) {
+		gui = static_cast<const clap_plugin_gui*>(p->get_extension(p, CLAP_EXT_GUI));
+		REQUIRE(gui != nullptr);
+		feathers::ui::PluginWindow::setUsableScreenForTest(2560, 1400);
+		REQUIRE(gui->create(p, CLAP_WINDOW_API_X11, false));
+		uint32_t rw = 1400, rh = 820;
+		REQUIRE(gui->adjust_size(p, &rw, &rh));
+		(void)gui->set_size(p, rw, rh);
+		feathers::ui::PluginWindow::setUsableScreenForTest(1000, 600);
+		display = XOpenDisplay(nullptr);
+		REQUIRE(display != nullptr);
+		parent = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, rw, rh, 0, 0, 0);
+		XMapWindow(display, parent);
+		XSync(display, False);
+		clap_window window {};
+		window.api = CLAP_WINDOW_API_X11;
+		window.x11 = parent;
+		REQUIRE(gui->set_parent(p, &window));
+		REQUIRE(gui->show(p));
+	}
+	SyncResizedEditor(const SyncResizedEditor&) = delete;
+	SyncResizedEditor& operator=(const SyncResizedEditor&) = delete;
+	~SyncResizedEditor() {
+		gui->destroy(p);
+		XDestroyWindow(display, parent);
+		XCloseDisplay(display);
+		feathers::ui::PluginWindow::setUsableScreenForTest(0, 0);
+	}
+};
+
+/// **THE FIRST OPEN**, Bitwig's way, over an FM engine whose Oscillator was set up with no editor (a project loaded with the editor shut): the
+/// first layout runs inside `set_parent` (and inside `show`), before any tick of the editor, over a stage built at that moment.
+void firstOpen(fsrc::Kind kind, const std::string& file) {
+	CAPTURE(static_cast<int>(kind));
+	CAPTURE(file.empty());
+	HostedPlugin host(&SyncResizeHost::host());
+	SyncResizeHost::plugin = host.plugin();
+	SyncResizeHost::answered = 0;
+	REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+	(void)setOscillator(host, 0, kind, file, 1.0f);
+	const clap_plugin* p = host.plugin();
+	EventList on;
+	on.pushNote(CLAP_EVENT_NOTE_ON, 0, 60, 1, 1.0);
+	(void)host.run(kSamplerBlock, on);
+	for (int b = 0; b < 4; ++b) {
+		mainThreadVisit(p);
+		(void)chainExt(p)->provision(p);
+		EventList none;
+		(void)host.run(kSamplerBlock, none);
+	}
+	{
+		const SyncResizedEditor editor(p);
+		editorBeat(host, 4);
+		CHECK(std::isfinite(host.left()[0]));
+	}
+	CHECK(SyncResizeHost::answered > 0); // not vacuous: the host answered a resize from inside the plugin's call
+	SyncResizeHost::plugin = nullptr;
+}
+
 void bounceReopen(fsrc::Kind kind, const std::string& file, bool beatsBetween) {
 	CAPTURE(static_cast<int>(kind));
+	CAPTURE(file.empty());
 	HostedPlugin host(&SyncResizeHost::host());
 	SyncResizeHost::plugin = host.plugin();
 	SyncResizeHost::answered = 0;
@@ -14956,33 +15026,11 @@ void bounceReopen(fsrc::Kind kind, const std::string& file, bool beatsBetween) {
 	// free the old one while no editor is open; that is what reaches the freed lanes. Not asserted by address: the allocator may build the new rack
 	// where the old one was. The known-bad is the proof.)
 	{
-		// gui-create AT THE HOST'S REMEMBERED SIZE (set before the embed, as Bitwig restores one), so set_parent asks for its preferred size, and the host answers inside it.
-		const auto* gui = static_cast<const clap_plugin_gui*>(p->get_extension(p, CLAP_EXT_GUI));
-		feathers::ui::PluginWindow::setUsableScreenForTest(2560, 1400);
-		REQUIRE(gui->create(p, CLAP_WINDOW_API_X11, false));
-		uint32_t rw = 1400, rh = 820; // the size it had, adjusted as a host must before setting one
-		REQUIRE(gui->adjust_size(p, &rw, &rh));
-		(void)gui->set_size(p, rw, rh);
-		// THE SCREEN IS SMALLER BY THE EMBED (a different display, or a panel): the editor's preferred size moves under it, so set_parent asks the host for the new one.
-		feathers::ui::PluginWindow::setUsableScreenForTest(1000, 600);
-		Display* display = XOpenDisplay(nullptr);
-		REQUIRE(display != nullptr);
-		const ::Window parent = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, rw, rh, 0, 0, 0);
-		XMapWindow(display, parent);
-		XSync(display, False);
-		clap_window window {};
-		window.api = CLAP_WINDOW_API_X11;
-		window.x11 = parent;
-		REQUIRE(gui->set_parent(p, &window));
-		REQUIRE(gui->show(p));
+		const SyncResizedEditor editor(p); // gui-create at a remembered size, set_parent asking for another, the host answering inside it
 		editorBeat(host, 4);
 		EventList none;
 		(void)host.run(1024, none);
 		CHECK(std::isfinite(host.left()[0]));
-		gui->destroy(p);
-		XDestroyWindow(display, parent);
-		XCloseDisplay(display);
-		feathers::ui::PluginWindow::setUsableScreenForTest(0, 0);
 	}
 	CHECK(SyncResizeHost::answered > 0); // not vacuous: the host answered a resize from inside the plugin's call
 	SyncResizeHost::plugin = nullptr;
@@ -14992,6 +15040,7 @@ void bounceReopen(fsrc::Kind kind, const std::string& file, bool beatsBetween) {
 /// stage's cards stand over, and the host then sets a size (or only pumps the editor) before any tick of the editor has reseated the stage.
 void bounceOpen(fsrc::Kind kind, const std::string& file, bool resize) {
 	CAPTURE(static_cast<int>(kind));
+	CAPTURE(file.empty());
 	CAPTURE(resize);
 	HostedPlugin host(&SyncResizeHost::host());
 	SyncResizeHost::plugin = host.plugin();
@@ -15032,6 +15081,18 @@ void bounceOpen(fsrc::Kind kind, const std::string& file, bool resize) {
 
 } // namespace
 
+TEST_CASE("the FM engine: the FIRST open of an editor over an Oscillator set up with no editor, its resize answered inside set_parent, with a loaded Sample, an empty Sample slot and a Basic one (run under ASan)") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
+		return;
+	}
+	const SamplerFolder folder;
+	const std::string file = middleCSine(folder);
+	firstOpen(fsrc::Kind::Sample, file);
+	firstOpen(fsrc::Kind::Sample, std::string {});
+	firstOpen(fsrc::Kind::Basic, file);
+}
+
 TEST_CASE("the FM engine with its editor open: the engine stopped and started twice with the main thread visited between, then the host sets a size or only pumps the editor before its tick, with a Sample Oscillator and with a Basic one (run under ASan)") {
 	if (std::getenv("DISPLAY") == nullptr) {
 		MESSAGE("skipped: no DISPLAY — run under scripts/venue-xvfb.sh (ctest -R clap-render-display)");
@@ -15041,6 +15102,7 @@ TEST_CASE("the FM engine with its editor open: the engine stopped and started tw
 	const std::string file = middleCSine(folder);
 	for (const bool resize : { true, false }) {
 		bounceOpen(fsrc::Kind::Sample, file, resize);
+		bounceOpen(fsrc::Kind::Sample, std::string {}, resize); // an empty Sample slot
 		bounceOpen(fsrc::Kind::Basic, file, resize);
 	}
 }
@@ -15055,6 +15117,7 @@ TEST_CASE("the FM engine: an editor closed, the engine stopped and started twice
 	for (const bool beats : { false, true }) {
 		CAPTURE(beats);
 		bounceReopen(fsrc::Kind::Sample, file, beats);
+		bounceReopen(fsrc::Kind::Sample, std::string {}, beats); // an empty Sample slot
 		bounceReopen(fsrc::Kind::Basic, file, beats);
 	}
 }

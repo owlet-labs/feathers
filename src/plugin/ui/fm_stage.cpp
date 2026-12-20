@@ -158,6 +158,12 @@ void FmStage::followLanes() {
 	}
 }
 
+void FmStage::releaseForClose() {
+	tearDown();
+	builtStructure_ = 0; // whatever is there at the reopen is built then: 0 is "nothing", which a seated structure never is
+	laidSignature_ = ~0u;
+}
+
 void FmStage::tearDown() {
 	for (std::unique_ptr<ChainColumn>& column : columns_) {
 		if (column != nullptr) {
@@ -401,6 +407,8 @@ void FmStage::place(visage::Frame* frame, float x, float y, float w, float h) {
 void FmStage::resized() { layoutAll(); }
 
 void FmStage::layoutAll() {
+	// A LAYOUT CAN COME BEFORE ANY TICK — the reopen's set_parent lays the editor out (and a host answers its resize inside it): so it lays out what is there now.
+	reseat();
 	// ONE CHAIN VIEW, as a rack's h-flow chain view, at every width: the chain tabs (A..D, the rack's own bar) down the left, and beside them the oscillator in front as its chain: the source's own CARD first, then the devices after it, a
 	// row of cards as tall as a lane's (what does not fit the width scrolls in the chain); the routing and master block BELOW. Nothing is hidden.
 	for (visage::Frame* frame : frames_) {

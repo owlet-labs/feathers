@@ -2590,6 +2590,10 @@ void Gui::destroy() noexcept {
 		(void)ui::PresetBrowser::closePromptsUnder(*top);
 	}
 	impl_->window.destroy();
+	// AND THE FM STAGE HOLDS NO LANE ACROSS THE CLOSE (FmStage::releaseForClose): a restart while it is shut may free the rack it was built over.
+	if (impl_->fm != nullptr) {
+		impl_->fm->releaseForClose();
+	}
 }
 
 bool Gui::setParent(const clap_window* window) noexcept {

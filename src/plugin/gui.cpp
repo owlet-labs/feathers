@@ -2597,12 +2597,6 @@ void Gui::setDragDropTrace(std::function<void(const std::string&)> say) noexcept
 }
 
 void Gui::destroy() noexcept {
-	// THE DRAG TRACE GOES WITH THE EDITOR (only if it is still this one's: another instance's editor may have set it since).
-	impl_->dragDropSay = nullptr;
-	if (gDragDropTracer == impl_.get()) {
-		visage::setDragDropTrace(nullptr, nullptr);
-		gDragDropTracer = nullptr;
-	}
 	// THE HOSTED PLUGINS' WINDOWS GO WITH THE EDITOR, still open: this object outlives the destroy, and `setParent` brings them back.
 	hideHostedWindows();
 	// NO ORPHANED PREVIEW, and it happens here rather than in the window — a latched preview is a
@@ -2620,6 +2614,13 @@ void Gui::destroy() noexcept {
 		(void)ui::PresetBrowser::closePromptsUnder(*top);
 	}
 	impl_->window.destroy();
+	// THE DRAG TRACE GOES WITH THE EDITOR, AFTER the window's detach (so its "detached" line is said), and only if it is still this one's: another
+	// instance's editor may have set it since.
+	impl_->dragDropSay = nullptr;
+	if (gDragDropTracer == impl_.get()) {
+		visage::setDragDropTrace(nullptr, nullptr);
+		gDragDropTracer = nullptr;
+	}
 	// AND THE FM STAGE HOLDS NO LANE ACROSS THE CLOSE (FmStage::releaseForClose): a restart while it is shut may free the rack it was built over.
 	if (impl_->fm != nullptr) {
 		impl_->fm->releaseForClose();
@@ -2716,6 +2717,7 @@ void Gui::processEvents() noexcept {
 	// to dirty the window, such as a resize. Here it runs on every callback the host makes, and the
 	// rows the diff names are the ones that get marked stale for the pump below to redraw.
 	impl_->tickOnce();
+	impl_->window.watchParentBeat(); // a host that re-embedded the editor without set_parent is logged, and the drop target follows it
 	ui::pollKeyboardClaims(); // a click outside the editor ends a text entry's keyboard grab
 	// ESCAPE FROM OUTSIDE THE EDITOR'S WINDOW, while a mode is open (a hosted plugin's window takes no keyboard).
 	std::vector<uint64_t> own = ui::pluginWindowIds(impl_->window.app());

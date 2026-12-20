@@ -300,6 +300,8 @@ public:
 	void guiRequestProcess() noexcept override { _host.requestProcess(); }
 
 	void guiRequestResize(uint32_t width, uint32_t height) noexcept override {
+		// SAID, because a host answers it by resizing its window: an editor that grew under a player's eyes ("it maximized") is read here afterwards.
+		log_.say("gui-request-resize " + std::to_string(width) + "x" + std::to_string(height) + (_host.canUseGui() ? "" : " (the host has no gui extension: not sent)"));
 		if (_host.canUseGui()) {
 			_host.guiRequestResize(width, height);
 		}
@@ -1412,7 +1414,11 @@ protected:
 		return gui_.hasWindow();
 	}
 
-	bool guiSetScale(double scale) noexcept override { return gui_.setScale(scale); }
+	bool guiSetScale(double scale) noexcept override {
+		const bool took = gui_.setScale(scale);
+		log_.say("gui-set-scale " + std::to_string(scale) + (took ? "" : " refused"));
+		return took;
+	}
 
 	// Without this, clap-helpers' default answers every question with the size we already are
 	// (plugin.hh:309, `return guiGetSize(...)`), whatever was asked — which told every host that
@@ -1420,12 +1426,35 @@ protected:
 	// settle. adjust_size is the authority in the resize conversation; clap-helpers even checks
 	// set_size against it. So it has to answer about the size it was ASKED about.
 	bool guiAdjustSize(uint32_t* width, uint32_t* height) noexcept override {
-		return gui_.adjustSize(width, height);
+		const uint32_t askedW = width != nullptr ? *width : 0;
+		const uint32_t askedH = height != nullptr ? *height : 0;
+		const bool took = gui_.adjustSize(width, height);
+		// ONE LINE PER NEW QUESTION (a host resizing its window asks per motion): what it asked and what we answered.
+		if (askedW != loggedAdjustW_ || askedH != loggedAdjustH_) {
+			loggedAdjustW_ = askedW;
+			loggedAdjustH_ = askedH;
+			log_.say("gui-adjust-size " + std::to_string(askedW) + "x" + std::to_string(askedH) + " -> " +
+			         (took && width != nullptr && height != nullptr ? std::to_string(*width) + "x" + std::to_string(*height) : std::string("refused")));
+		}
+		return took;
 	}
+	uint32_t loggedAdjustW_ = 0; ///< the last question `guiAdjustSize` logged
+	uint32_t loggedAdjustH_ = 0;
 
 	bool guiSetSize(uint32_t width, uint32_t height) noexcept override {
-		return gui_.setSize(width, height);
+		const bool took = gui_.setSize(width, height);
+		// ONE LINE PER NEW SIZE (a host dragging its window's corner calls this per motion): what the host set us to, the other half of the resize road.
+		if (width != loggedSetW_ || height != loggedSetH_ || took != loggedSetTook_) {
+			loggedSetW_ = width;
+			loggedSetH_ = height;
+			loggedSetTook_ = took;
+			log_.say("gui-set-size " + std::to_string(width) + "x" + std::to_string(height) + (took ? "" : " refused"));
+		}
+		return took;
 	}
+	uint32_t loggedSetW_ = 0; ///< the last size `guiSetSize` logged (one line per new size)
+	uint32_t loggedSetH_ = 0;
+	bool loggedSetTook_ = true;
 	bool guiGetSize(uint32_t* width, uint32_t* height) noexcept override {
 		return gui_.getSize(width, height);
 	}

@@ -291,6 +291,9 @@ public:
 	void processEvents() noexcept;
 
 	void startTicking();
+	/// ONE BEAT OF THE PARENT WATCH (Linux): every fifteenth beat, the editor's real parent is read and, if a host moved it without a set_parent, the
+	/// move is logged and the XDND drop target follows it. Called from the editor's pump.
+	void watchParentBeat() noexcept;
 	void stopTicking();
 
 private:

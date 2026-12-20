@@ -213,11 +213,14 @@ uint64_t FmStage::structure() const {
 	uint64_t h = 1469598103934665603ull;
 	const auto mixIn = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
 	mixIn(head);
-	mixIn(reinterpret_cast<uintptr_t>(surface));
+	// **THE INSTANCE BY ITS SERIAL, NOT ITS ADDRESS** (`ContainerBodies::surfaceSerialOf`): a rack rebuilt where the freed one was has its address,
+	// and a structure that mixed in the address saw "no change" and kept its cards over the freed lanes. The lanes are the instance's own, so the
+	// serial names them too; whether each lane has a host is still mixed in.
+	mixIn(bridge_.fxBodies().surfaceSerialOf(head));
 	for (size_t lane = 0; lane < fmrack::kLaneCount; ++lane) {
 		rack::InnerChain* chain = fmrack::laneOf(surface, lane);
 		rack::RackBridge* host = chain != nullptr ? chain->bridge() : nullptr;
-		mixIn(reinterpret_cast<uintptr_t>(host));
+		mixIn(host != nullptr ? 1u : 0u);
 		if (host == nullptr) {
 			continue;
 		}

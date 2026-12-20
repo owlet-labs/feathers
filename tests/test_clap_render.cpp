@@ -15110,7 +15110,10 @@ void stateLoadRebuild(fsrc::Kind kind, const std::string& file, bool editorOpen)
 	if (!editorOpen) {
 		editor.reset(); // gui-destroy
 	}
+	const uint64_t serialBefore = chainExt(p)->root_surface_serial(p);
+	CHECK(serialBefore != 0);
 	loadState(host, patchA); // a block, the main thread's visit and its provision, a block: the rack replaced and the old one reaped
+	CHECK(chainExt(p)->root_surface_serial(p) > serialBefore); // the value: the load filed another instance of the FM Rack (the address may be the freed one's)
 	EventList none;
 	for (int b = 0; b < 4; ++b) {
 		(void)host.run(kSamplerBlock, none);

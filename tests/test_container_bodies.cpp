@@ -216,3 +216,24 @@ TEST_CASE("a body's generation is never reused, across stores or across objects 
 	// AND NO BODY IS GENERATION ZERO, which is reserved for "none held".
 	CHECK(first.generationOf(41) == 0);
 }
+
+TEST_CASE("a handle filed in ContainerBodies has a serial that moves at every attach, even of the same address, and at a detach that clears it") {
+	feathers::ContainerBodies bodies;
+	int instance = 0;
+	CHECK(bodies.surfaceSerialOf(7) == 0); // nothing filed
+	bodies.attach(7, &instance);
+	const uint64_t first = bodies.surfaceSerialOf(7);
+	CHECK(first != 0);
+	bodies.attach(7, &instance); // an instance built where the freed one was: the same address, another instance
+	const uint64_t second = bodies.surfaceSerialOf(7);
+	CHECK(second > first);
+	bodies.detach(7, &instance);
+	CHECK(bodies.surfaceOf(7) == nullptr);
+	const uint64_t cleared = bodies.surfaceSerialOf(7);
+	CHECK(cleared > second);
+	bodies.detach(7); // nothing filed: nothing moves
+	CHECK(bodies.surfaceSerialOf(7) == cleared);
+	bodies.attach(7, &instance);
+	CHECK(bodies.surfaceSerialOf(7) > cleared);
+	CHECK(bodies.surfaceSerialOf(8) == 0); // another id is untouched
+}

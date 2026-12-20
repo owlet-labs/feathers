@@ -38,7 +38,8 @@ void SamplerStage::follow() {
 	if (root != kNoInstance && !device::sameTag(bridge_.chainRecord().rowOf(root).tag.data(), smp::kEngineTraits.tag)) {
 		root = kNoInstance;
 	}
-	const void* surface = root != kNoInstance ? bridge_.fxBodies().surfaceOf(root) : nullptr;
+	// THE INSTANCE BY ITS SERIAL, NOT ITS ADDRESS (`ContainerBodies::surfaceSerialOf`): one rebuilt where the freed one was has its address.
+	const uint64_t surface = root != kNoInstance ? bridge_.fxBodies().surfaceSerialOf(root) : 0;
 	if (root == device_ && surface == surface_ && (window_ != nullptr) == (root != kNoInstance)) {
 		return;
 	}

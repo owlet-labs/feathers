@@ -173,6 +173,10 @@ public:
 
 	bool create(const char* api, bool isFloating) noexcept;
 	void destroy() noexcept;
+	/// **THE DRAG-AND-DROP TRACE** (diagnostics): each step of a file drag over this editor (X11's XDND: what the source offered, what we answered,
+	/// what data arrived) said through `say`, one line each, main thread. Set by the plugin to its event log after a create; cleared at destroy.
+	/// Process-wide in visage (`visage::setDragDropTrace`), so the editor that set it last is the one that speaks.
+	void setDragDropTrace(std::function<void(const std::string&)> say) noexcept;
 	/// The windows this editor opened (hosted plugins' editors) go out of sight with it and come back with it.
 	void hideHostedWindows() noexcept;
 	void showHostedWindows() noexcept;

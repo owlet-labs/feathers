@@ -1343,6 +1343,9 @@ protected:
 		// with the real thing before the first frame is drawn.
 		guiRequestFlush();
 		log_.say(std::string("gui-create api=") + (api != nullptr ? api : "?") + (isFloating ? " floating" : " embedded"));
+		// EVERY FILE DRAG OVER THE EDITOR IS LOGGED, step by step (what the source offered, what we answered, what arrived): always on, because a
+		// drop that fails in a host is only ever seen after the fact, drags are rare, and a drag's positions are logged only when the answer changes.
+		gui_.setDragDropTrace([this](const std::string& line) { log_.say(line); });
 		return true;
 	}
 

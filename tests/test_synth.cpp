@@ -10775,3 +10775,20 @@ TEST_CASE("CHORUS Poly in a stereo voice chunk: Wide's wet is the same in opposi
 	CHECK(fan.fanOut == 1u);
 	CHECK_FALSE(fan.stereoChunk);
 }
+
+TEST_CASE("a synth no record has provisioned builds its own lane at activate (the by-value fallback), and a second activate still does") {
+	ParamSet params;
+	Synth synth { params };
+	feathers::FxChain chain {};
+	(void)feathers::addFxDevice(&chain, feathers::fx::filter::kTraits.tag); // the chain handed by value, as a bridgeless caller hands it, never provisioned
+	synth.setFxChain(chain);
+	CHECK(synth.laneForTest().slotOfStatePosition(feathers::kLaneChain, 0) == feathers::rack::RackEngine::kNoSlot); // nothing built before an activate
+	std::vector<float> l(256), r(256);
+	synth.activate(kSampleRate, 4096);
+	synth.render(l.data(), r.data(), 256); // a block adopts what the activate built
+	CHECK(synth.laneForTest().slotOfStatePosition(feathers::kLaneChain, 0) != feathers::rack::RackEngine::kNoSlot); // the chain's filter, built by the activate's by-value provision
+	synth.deactivate();
+	synth.activate(kSampleRate * 2.0, 4096); // and again: still no record, still the fallback
+	synth.render(l.data(), r.data(), 256);
+	CHECK(synth.laneForTest().slotOfStatePosition(feathers::kLaneChain, 0) != feathers::rack::RackEngine::kNoSlot);
+}

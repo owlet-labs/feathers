@@ -267,7 +267,10 @@ void Synth::activate(double sampleRate, int maxFrames) {
 	// AND THE DEVICES THE LANE DOES NOT HOLD YET. The lane re-prepares what it holds in place; the
 	// default lane has a filter in it, so a synth that never got another main-thread visit would
 	// otherwise render through an empty chain. Main thread, which is where activate is.
-	provisionDevices(fxChain_, rack_);
+	// NOT FOR A SYNTH A RECORD DRIVES (see `recordDriven_`): its caller provisions from the record next, and this state, holding no root, would forget it.
+	if (!recordDriven_) {
+		provisionDevices(fxChain_, rack_);
+	}
 	++rackRevision_; // the lane's devices may have been provisioned: `modulated_` is copied again at the next tick
 	drainRetiredDevices();
 }
@@ -1740,6 +1743,7 @@ size_t Synth::provisionDevices(const rack::ChainState& state, uint32_t forPublis
 	// **AND ROOM FOR IT, ASKED HERE, WHERE ALLOCATION IS ALLOWED** (unbounded devices step 5): the chains this
 	// synth copies on the audio thread grow to the state's shape before the drain is asked to take it. A
 	// growth still waiting for its drain refuses a second; the next provision asks again.
+	recordDriven_ = true;
 	(void)requestChainCapacity(std::max(state.length(kLaneChain), kMaxFxSlots),
 	                           std::max(state.length(kStripChain), kMaxRackSlots), state.capacity());
 	return lane_.provision(state, forPublish, bodies);

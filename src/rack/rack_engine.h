@@ -36,6 +36,7 @@
 #include "mod/tracker/tracker.h"
 #include "rack/chain_state.h"
 #include "rack/chain_voices.h"
+#include "rack/scene_table.h"
 #include "rack/segment_plan.h"
 
 #include <algorithm>
@@ -309,6 +310,11 @@ struct Slot {
 	uint64_t resolvedBase = 0;
 	uint64_t resolvedHostMod = 0;
 	uint64_t resolvedRoutes = 0;
+	/// **THE SCENE ROWS THIS SLOT HOLDS** — a range of the installed snapshot's rows (`RackEngine::installScenes`), and the install the last whole
+	/// resolve was built from. A scened control resolves like a routed one: its weights move between calls.
+	uint32_t sceneFirst = 0;
+	uint32_t sceneCount = 0;
+	uint64_t resolvedScenes = 0;
 	uint32_t routedControls = 0; ///< controls an input reaches, counted by the last whole resolve
 	/// **THE NODE'S OUTPUTS PER VOICE — "voices within an edge"**. Laid out
 	/// `[output * voices + voice]`, so an input that varies per voice holds ONE pointer, at
@@ -1475,6 +1481,22 @@ public:
 	/// TAKE THE READER the outer host hands this chain at seating. An inner route whose source is
 	/// `Source::isOuter()` resolves through it; the gate asks it whether that source is upstream.
 	void setOuterSources(const device::OuterSources& outer) noexcept;
+	/// **WHERE THE EIGHT SCENE WEIGHTS ARE READ FROM** (see `scene_table.h`): eight consecutive core cells from `first` in THIS engine's own
+	/// sources (the root's, where the host's weights are written), or, when `first` is `kNoSceneWeights`, from the host outside through the
+	/// reader `setOuterSources` handed if that host named one (`OuterSources::sceneWeights`). None: no scene term. Drain only.
+	static constexpr size_t kNoSceneWeights = device::OuterSources::kNoSceneWeights;
+	void setSceneWeightSource(size_t first) noexcept;
+	/// **HAND OVER A SNAPSHOT OF THE SCENE TABLE** (`SceneTable::snapshotFor`). DRAIN ONLY, like every other publish: it must not happen
+	/// while a block is inside a reader. The engine keeps the pointer and never frees it; the caller keeps the snapshot alive until it has
+	/// installed the next one (or null, for no scenes) and a block has passed. Every slot's next resolve is a whole one.
+	void installScenes(const SceneSnapshot* snapshot) noexcept;
+	/// The descriptor and the build serial of the device in slot `slot`, for the message thread resolving a table against this engine.
+	[[nodiscard]] const device::Descriptor* descriptorAt(size_t slot) const noexcept {
+		return slot < slots_.size() ? slots_[slot].live_desc() : nullptr;
+	}
+	[[nodiscard]] uint64_t builtAt(size_t slot) const noexcept { return slot < slots_.size() ? slots_[slot].built : 0; }
+	/// TEST SEAM: the weights as the engine reads them this instant (null cell: 0), and the scene term of a control in span units.
+	[[nodiscard]] SceneWeights sceneWeightsForTest() const noexcept;
 	[[nodiscard]] bool hasOuterSources() const noexcept { return outer_.cell != nullptr; }
 	/// THE CELL A SOURCE OF THIS ENGINE WRITES — a macro (or the host's core cell), a device output,
 	/// or an outer source through the reader. Null for one this engine cannot read. What `rebuildInputs`
@@ -1938,6 +1960,14 @@ private:
 	/// input's right-ear cell (`Input::valueR`/`perVoiceR`).
 	template <bool kRight>
 	[[nodiscard]] float resolveEar(const Slot& slot, const device::Descriptor& desc, size_t control, size_t voice) const;
+	/// **THE SCENE TERM OF A CONTROL, in span units**: `sum_k weight_k * offset_k` over the scenes, summed in double in scene order. False
+	/// (and `term` untouched) when the control has no row, so a control with none adds nothing at all and resolves as it always did.
+	[[nodiscard]] bool sceneTerm(const Slot& slot, size_t control, double& term) const noexcept;
+	/// Whether a scene row names this control, so the resolve treats it as routed.
+	[[nodiscard]] bool sceneTouches(const Slot& slot, size_t control) const noexcept;
+	[[nodiscard]] const SceneRow* sceneRowOf(const Slot& slot, size_t control) const noexcept;
+	/// The eight weight cells, taken at every rebuild of the inputs (a pointer lives to the next one).
+	void refreshSceneCells() noexcept;
 	/// `slot.resolvedVoice` for `voice` — the collapsed row except where a per-voice source reaches a control.
 	void resolveVoiceInto(Slot& slot, const device::Descriptor& desc, size_t voice);
 	/// **WHETHER A SLOT PUBLISHES FROM ITS VOICE INSTANCES** (backlog NA (b)): an audio device that is also a modulator,
@@ -2425,6 +2455,11 @@ private:
 	/// `cellOf` hands out; `macroRaw_` is the 0..1 value underneath and `macroBipolar_` says how each
 	/// cell is derived from it (backlog EG). Sized once, never moved: the pointers depend on it.
 	std::vector<float> macros_;
+	/// THE SCENES (see `installScenes`, `setSceneWeightSource`). Null snapshot: none, and no resolve does anything about them.
+	const SceneSnapshot* scenes_ = nullptr;
+	uint64_t scenesSerial_ = 1;
+	size_t sceneWeightFirst_ = kNoSceneWeights;
+	std::array<const float*, kSceneCount> sceneCells_ {};
 	std::vector<float> macroRaw_;
 	std::array<float, 8> boundMacro_ {}; ///< `setBoundMacro`'s store (a bound Macros 8's knobs, from a host that keeps its macros elsewhere)
 	bool boundMacroOwn_ = false;        ///< `bindHostMacros` reads `boundMacro_` rather than `macroRaw_`

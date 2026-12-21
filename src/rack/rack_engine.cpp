@@ -1197,6 +1197,9 @@ size_t RackEngine::adoptDevice(size_t at, Provision&& p, DeviceInstanceId wanted
 	// AND NO HOST MODULATION until a binding resolved to it says so (host slots, T5): the last device's
 	// offset belonged to the last device.
 	slot.hostMod.fill(0.0f);
+	// AND NO SCENE ROWS: they named the last device's build, and the next snapshot names this one's.
+	slot.sceneFirst = 0;
+	slot.sceneCount = 0;
 	// A NEW DEVICE HAS NO ARRANGEMENT YET. Left standing, the last device's `polyLastBlock` would make
 	// this one's first block look like a flip and reset instances that were just prepared — harmless —
 	// or, worse, look like no flip when there was one.
@@ -2504,6 +2507,8 @@ device::OuterSources RackEngine::outerSourcesFor(DeviceInstanceId self) const no
 		return static_cast<const RackEngine*>(host)->sourcePerVoiceRun(s);
 	};
 	outer.voices = voices_;
+	// THE SCENE WEIGHTS REACH ONE LEVEL IN: named only by an engine that holds them in its own cells.
+	outer.sceneWeights = sceneWeightFirst_;
 	outer.arrival = [](const void* host, DeviceInstanceId who) -> uint32_t {
 		const auto* e = static_cast<const RackEngine*>(host);
 		const size_t lane = e->slotOf(who);
@@ -2623,6 +2628,7 @@ void RackEngine::rebuildInputs() noexcept {
 	// THE STORES' DIRECTORIES, TAKEN ONCE HERE (backlog OJ): whatever room the message thread has added by now, and
 	// every index below bounded by it. `inputs_` is the view every resolve reads until the next rebuild.
 	inputs_ = inputPool_.view();
+	refreshSceneCells();
 	// EVERY SLOT'S NEXT RESOLVE IS A WHOLE ONE: which controls an input reaches, and what it reads, may have moved.
 	++routesSerial_;
 	const auto scratch = routeScratch_.view();
@@ -2985,6 +2991,92 @@ float RackEngine::resolveControl(const Slot& slot, const device::Descriptor& des
 	return resolveEar<false>(slot, desc, control, voice);
 }
 
+const SceneRow* RackEngine::sceneRowOf(const Slot& slot, size_t control) const noexcept {
+	if (slot.sceneCount == 0 || scenes_ == nullptr || slot.sceneFirst + static_cast<size_t>(slot.sceneCount) > scenes_->rows.size()) {
+		return nullptr;
+	}
+	const SceneRow* first = scenes_->rows.data() + slot.sceneFirst;
+	const SceneRow* last = first + slot.sceneCount;
+	const SceneRow* at = std::lower_bound(first, last, control, [](const SceneRow& r, size_t c) { return r.control < c; });
+	return at != last && at->control == control ? at : nullptr;
+}
+
+bool RackEngine::sceneTouches(const Slot& slot, size_t control) const noexcept {
+	return slot.sceneCount != 0 && sceneRowOf(slot, control) != nullptr;
+}
+
+bool RackEngine::sceneTerm(const Slot& slot, size_t control, double& term) const noexcept {
+	if (slot.sceneCount == 0) {
+		return false; // the common case: one load and out
+	}
+	const SceneRow* row = sceneRowOf(slot, control);
+	if (row == nullptr) {
+		return false;
+	}
+	double sum = 0.0;
+	for (size_t k = 0; k < kSceneCount; ++k) {
+		if (sceneCells_[k] != nullptr) {
+			sum += static_cast<double>(relaxedLoadCell(*sceneCells_[k])) * static_cast<double>(row->offset[k]);
+		}
+	}
+	term = sum;
+	return true;
+}
+
+void RackEngine::refreshSceneCells() noexcept {
+	sceneCells_.fill(nullptr);
+	if (sceneWeightFirst_ != kNoSceneWeights) {
+		for (size_t k = 0; k < kSceneCount; ++k) {
+			sceneCells_[k] = sceneWeightFirst_ + k < macros_.size() ? &macros_[sceneWeightFirst_ + k] : nullptr;
+		}
+	}
+	else if (outer_.sceneWeights != device::OuterSources::kNoSceneWeights && outer_.cell != nullptr) {
+		for (size_t k = 0; k < kSceneCount; ++k) {
+			sceneCells_[k] = outer_.cell(outer_.host, backplane::Source::core(outer_.sceneWeights + k));
+		}
+	}
+}
+
+void RackEngine::setSceneWeightSource(size_t first) noexcept {
+	sceneWeightFirst_ = first;
+	routesDirty_ = true; // the cells are taken where the inputs' pointers are
+	refreshSceneCells();
+}
+
+void RackEngine::installScenes(const SceneSnapshot* snapshot) noexcept {
+	scenes_ = snapshot;
+	++scenesSerial_; // every slot's next resolve is a whole one: a control that lost its row reads its base again
+	for (Slot& slot : slots_) {
+		slot.sceneFirst = 0;
+		slot.sceneCount = 0;
+	}
+	if (snapshot == nullptr) {
+		return;
+	}
+	for (size_t i = 0; i < snapshot->rows.size(); ++i) {
+		const SceneRow& r = snapshot->rows[i];
+		if (r.slot >= slots_.size() || slots_[r.slot].built != r.built || !slots_[r.slot].live()) {
+			continue; // a slot reused since the snapshot was resolved is not this row's
+		}
+		Slot& slot = slots_[r.slot];
+		if (slot.sceneCount == 0) {
+			slot.sceneFirst = static_cast<uint32_t>(i);
+		}
+		else if (slot.sceneFirst + slot.sceneCount != i) {
+			continue; // rows of one slot are contiguous in a sorted snapshot; a stray one is not taken
+		}
+		++slot.sceneCount;
+	}
+}
+
+SceneWeights RackEngine::sceneWeightsForTest() const noexcept {
+	SceneWeights w {};
+	for (size_t k = 0; k < kSceneCount; ++k) {
+		w[k] = sceneCells_[k] != nullptr ? relaxedLoadCell(*sceneCells_[k]) : 0.0f;
+	}
+	return w;
+}
+
 bool RackEngine::probeRoute(DeviceInstanceId device, size_t control, backplane::Source source,
                             backplane::RouteProbe& out) const noexcept {
 	// `resolveEar`'s walk with one input set aside (backlog PU): the readout adds that one back with the amount
@@ -3017,6 +3109,10 @@ bool RackEngine::probeRoute(DeviceInstanceId device, size_t control, backplane::
 	// THE HOST'S MODULATION LAST, as `resolveEar` adds it — after every route, the watched one included (a route
 	// not seated yet is read as the last input, where a new one lands).
 	p.after += static_cast<double>(slot.hostMod[control]) * span;
+	// AND THE SCENES' TERM AFTER THAT, in `resolveEar`'s order, so the readout's sum is the engine's.
+	if (double scene = 0.0; sceneTerm(slot, control, scene)) {
+		p.after += scene * span;
+	}
 	out = p;
 	return true;
 }
@@ -3075,6 +3171,11 @@ float RackEngine::resolveEar(const Slot& slot, const device::Descriptor& desc, s
 	// times the same span, so the ring draws it through the same `resolved` as any route. Added AFTER the
 	// routes so a rack with no host mod sums exactly what it always did. Zero for an unbound control.
 	offset += static_cast<double>(slot.hostMod[control]) * span;
+	// **THE SCENES' TERM, LAST** (see `scene_table.h`): `sum_k weight_k * offset_k` in span units, added like the host's modulation. A control
+	// with no scene row adds nothing, so it sums exactly what it always did.
+	if (double scene = 0.0; sceneTerm(slot, control, scene)) {
+		offset += scene * span;
+	}
 	// A STEPPED CONTROL LANDS ON A STEP, AND THE RANGE STOPS IT UNLESS THE CONTROL SAYS OTHERWISE —
 	// `device::withRouteOffset`, the rule every host shares. Only when something actually reached it, as
 	// Feathers has always done: an unrouted control is its base.
@@ -3088,15 +3189,17 @@ void RackEngine::resolveInto(Slot& slot, const device::Descriptor& desc) {
 	// resolve its `resolved` already holds the number this would compute; only a control an input reaches reads cells
 	// that move between calls, and only those are resolved again. The same function either way, so the same bits.
 	const bool whole = slot.resolvedBase != slot.baseSerial || slot.resolvedHostMod != slot.hostModSerial
-	                   || slot.resolvedRoutes != routesSerial_;
-	const auto routed = [&slot](size_t control) {
-		return control < slot.inputs.size() && slot.inputs[control].count > 0;
+	                   || slot.resolvedRoutes != routesSerial_ || slot.resolvedScenes != scenesSerial_;
+	// A SCENED CONTROL IS ROUTED for this purpose: its weights move between calls like a source's cell, so it is resolved every call.
+	const auto routed = [this, &slot](size_t control) {
+		return (control < slot.inputs.size() && slot.inputs[control].count > 0) || sceneTouches(slot, control);
 	};
 	if (whole) {
 		++fullResolves_;
 		slot.resolvedBase = slot.baseSerial;
 		slot.resolvedHostMod = slot.hostModSerial;
 		slot.resolvedRoutes = routesSerial_;
+		slot.resolvedScenes = scenesSerial_;
 		// AND HOW MANY OF ITS CONTROLS AN INPUT REACHES — fixed until the routes rebuild or the row is reinstalled, both of
 		// which make the next resolve a whole one again. None (a Pattern's row, usually): nothing below runs at all.
 		uint32_t n = 0;
@@ -3182,6 +3285,8 @@ void RackEngine::resolveWindowInto(Slot& slot, const device::Descriptor& desc, s
 	}
 	const device::ParamDesc& p = desc.params[control];
 	const InputRange range = slot.inputs[control];
+	double scene = 0.0;
+	const bool sceneOn = sceneTerm(slot, control, scene);
 	for (int s = 0; s < device::kTickWindow; ++s) {
 		double offset = 0.0;
 		for (size_t i = range.first; i < static_cast<size_t>(range.first) + range.count && i < inputs_.size(); ++i) {
@@ -3194,6 +3299,9 @@ void RackEngine::resolveWindowInto(Slot& slot, const device::Descriptor& desc, s
 		}
 		// THE HOST'S MODULATION, held for the tick — the scalar resolve's rule (`resolveControl`).
 		offset += static_cast<double>(slot.hostMod[control]) * span;
+		if (sceneOn) {
+			offset += scene * span; // held for the tick, as the host's modulation is
+		}
 		out[s] = static_cast<float>(device::resolveRouted(p, static_cast<double>(slot.base[control]), offset));
 	}
 	out[device::kTickWindow] = 0.0f;

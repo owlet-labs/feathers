@@ -288,6 +288,11 @@ struct OuterSources {
 	const float* (*perVoice)(const void* host, Source s) = nullptr;
 	/// How many voices the outer host runs — the run's length.
 	size_t voices = 0;
+	/// **WHERE THE HOST'S EIGHT SCENE WEIGHTS ARE**: the index of the first of eight consecutive core sources (spelled the host's way,
+	/// read through `cell`), or `kNoSceneWeights`. A host that reads weights from its own cells says so; one that read them from a
+	/// further host does not, so the weights reach one level in and no deeper.
+	static constexpr size_t kNoSceneWeights = static_cast<size_t>(-1);
+	size_t sceneWeights = kNoSceneWeights;
 };
 
 /// **THE HOST OUTSIDE, FOR THE GATE INSIDE** — rack roadmap §7's message-thread half. A chain's inner

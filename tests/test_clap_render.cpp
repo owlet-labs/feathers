@@ -114,6 +114,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <complex>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -17657,6 +17658,97 @@ TEST_CASE("glide, a reset mid-glide (the host's reset, and an activate at a new 
 		}
 		CHECK(found); // C at once: nothing glides from the pitch held before the reset
 		CHECK(std::abs(synthValue(p, CLAP_FEATHERS_SYNTH_MOD_NOTE_PITCH) - kNoteC) < 1e-4);
+	}
+}
+
+namespace {
+/// THE STEP SIDEBAND OF A GLIDING SINE, dBc: `x` demodulated by the ideal per-sample glide's own phase (`hz`, a frequency per sample), then
+/// a Hann-windowed DFT over `len` samples from `from`: the largest bin within ±40 Hz of +`offsetHz` against the largest within ±100 Hz of 0.
+double sidebandDbc(const std::vector<float>& x, const std::vector<double>& hz, size_t from, size_t len, double offsetHz, double rate) {
+	std::vector<std::complex<double>> z(len);
+	double phase = 0.0;
+	for (size_t n = 0; n < from; ++n) {
+		phase += 2.0 * M_PI * hz[n] / rate;
+	}
+	for (size_t n = 0; n < len; ++n) {
+		const double w = 0.5 - 0.5 * std::cos(2.0 * M_PI * static_cast<double>(n) / static_cast<double>(len - 1));
+		z[n] = static_cast<double>(x[from + n]) * w * std::exp(std::complex<double>(0.0, -phase));
+		phase += 2.0 * M_PI * hz[from + n] / rate;
+	}
+	const auto bin = [&](double f) {
+		std::complex<double> acc {};
+		for (size_t n = 0; n < len; ++n) {
+			acc += z[n] * std::exp(std::complex<double>(0.0, -2.0 * M_PI * f * static_cast<double>(n) / rate));
+		}
+		return std::abs(acc);
+	};
+	double carrier = 0.0;
+	for (double f = -100.0; f <= 100.0; f += 2.0) {
+		carrier = std::max(carrier, bin(f));
+	}
+	double side = 0.0;
+	for (double f = offsetHz - 40.0; f <= offsetHz + 40.0; f += 2.0) {
+		side = std::max(side, bin(f)); // the upper sideband only: the real signal's image sits at -2f(t), on the negative side, and sweeps
+		                                 // through -750 Hz in a wide glide
+	}
+	return 20.0 * std::log10(side / carrier);
+}
+
+struct ZipperReading {
+	double render = 0.0;    ///< the FM engine's render
+	double stepped = 0.0;   ///< a sine whose frequency is held for each 64-sample tick at the law's tick-start value (the model of the render)
+	double perSample = 0.0; ///< the classic road: the law every sample
+};
+
+/// A SINE GLIDING FROM `from` TO `to` WITH τ = `tau`, LEGATO, the retarget mid-tick: the FM engine's render (lane A a sine) and two models,
+/// each measured for its first step sideband (the tick rate, 750 Hz at 48 kHz) over the glide's first `window` samples.
+ZipperReading measureZipper(double from, double to, double tau, size_t window) {
+	const double taper = std::cbrt(tau / feathers::kGlideMaxSeconds);
+	REQUIRE(std::abs(feathers::glideSeconds(taper) - tau) < 1e-9);
+	GlideSetup setup;
+	setup.taper = taper;
+	constexpr uint32_t kAt = 8192 + 40;
+	const std::vector<ScriptEvent> script { ScriptEvent { 0, Ev::On, static_cast<int>(from), 1 }, ScriptEvent { kAt, Ev::On, static_cast<int>(to), 2 } };
+	const GlideRun run = runScript(setup, 64, script, kAt + static_cast<uint32_t>(window) + 64, 0);
+	const double rate = kSampleRate;
+	std::vector<double> ideal(run.left.size());
+	std::vector<double> held(run.left.size());
+	const auto law = [&](size_t n) { return n < kAt ? from : to - (to - from) * std::exp(-static_cast<double>(n - kAt) / (tau * rate)); };
+	const auto toHz = [](double semis) { return 440.0 * std::exp2((semis - 69.0) / 12.0); };
+	for (size_t n = 0; n < ideal.size(); ++n) {
+		ideal[n] = toHz(law(n));
+		held[n] = toHz(law(std::max<size_t>(n - n % 64, n >= kAt ? kAt : 0)));
+	}
+	std::vector<float> stepped(run.left.size());
+	std::vector<float> smooth(run.left.size());
+	double ps = 0.0;
+	double pi = 0.0;
+	for (size_t n = 0; n < stepped.size(); ++n) {
+		stepped[n] = static_cast<float>(std::sin(ps));
+		smooth[n] = static_cast<float>(std::sin(pi));
+		ps += 2.0 * M_PI * held[n] / rate;
+		pi += 2.0 * M_PI * ideal[n] / rate;
+	}
+	const double step = rate / 64.0;
+	return ZipperReading { sidebandDbc(run.left, ideal, kAt, window, step, rate), sidebandDbc(stepped, ideal, kAt, window, step, rate),
+		                   sidebandDbc(smooth, ideal, kAt, window, step, rate) };
+}
+} // namespace
+
+TEST_CASE("glide, the zipper: the FM render's tick-rate sideband is the one a sine held per 64-sample tick has, and the per-sample glide has none, for 5 octaves at τ 50 ms and 1 octave at τ 100 ms") {
+	struct Glide {
+		double from;
+		double to;
+		double tau;
+	};
+	for (const Glide g : { Glide { 36.0, 96.0, 0.050 }, Glide { 60.0, 72.0, 0.100 } }) {
+		CAPTURE(g.to - g.from);
+		CAPTURE(g.tau);
+		const ZipperReading r = measureZipper(g.from, g.to, g.tau, 2400);
+		MESSAGE("glide " << g.to - g.from << " st, tau " << g.tau * 1000.0 << " ms: first step " << (g.to - g.from) * (1.0 - std::exp(-64.0 / (g.tau * kSampleRate)))
+		                 << " st; 750 Hz sideband: render " << r.render << " dBc, held-per-tick model " << r.stepped << " dBc, per-sample " << r.perSample << " dBc");
+		CHECK(std::abs(r.render - r.stepped) < 3.0); // the render steps as the model says: the measure sees the mechanism
+		CHECK(r.perSample < r.stepped - 20.0);        // and the per-sample glide is far below it: the measure can tell the two apart
 	}
 }
 #endif // __linux__

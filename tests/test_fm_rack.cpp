@@ -32,6 +32,7 @@
 #include "fx/delay/delay_types.h"
 #include "fx/harm/harm_types.h"
 #include "fx/fmsource/fm_source_types.h"
+#include "fx/busutil/busutil_types.h"
 #include "rack/inner_chain.h"
 #include "rack/rack_bridge.h"
 #include "rack/scene_table.h"
@@ -60,6 +61,9 @@ constexpr double kRate = 48000.0;
 constexpr int kTotal = 1024;
 
 const feathers::device::Descriptor* findFmSource(void*, const char* tag) {
+	if (feathers::device::sameTag(tag, feathers::fx::busutil::kTraits.tag)) {
+		return &feathers::fx::busutil::kDescriptor; // a device with windowed controls, for the scene cases
+	}
 	return feathers::device::sameTag(tag, fs::kTraits.tag) ? &fs::kDescriptor : nullptr;
 }
 const feathers::device::Catalogue kCatalogue { nullptr, &findFmSource };
@@ -1214,23 +1218,33 @@ namespace {
 namespace rk = feathers::rack;
 namespace bp = feathers::backplane;
 
-/// A HOLDER WHOSE LANES READ EIGHT SCENE WEIGHTS FROM A HOST OF THEIR OWN: core cells 4..11 of `core`, and a macro at cell 0.
+/// THE HOST OUTSIDE THE LANES, as a test stands it: core cells (4..11 are the eight scene weights, 0 a macro) and the tick window of core source 1.
+struct SceneHost {
+	std::array<float, 16> core {};
+	std::array<float, feathers::device::kTickWindowStride> ramp {};
+};
+
+/// A HOLDER WHOSE LANES READ EIGHT SCENE WEIGHTS FROM A HOST OF THEIR OWN.
 struct SceneRig {
 	static constexpr size_t kFirstWeight = 4;
-	std::array<float, 16> core {};
+	SceneHost host;
+	std::array<float, 16>& core = host.core;
 	Holder h;
 	SceneRig() {
 		feathers::device::OuterSources outer;
-		outer.host = &core;
-		outer.cell = [](const void* host, bp::Source s) -> const float* {
-			const auto* c = static_cast<const std::array<float, 16>*>(host);
+		outer.host = &host;
+		outer.cell = [](const void* hp, bp::Source s) -> const float* {
+			const auto* c = &static_cast<const SceneHost*>(hp)->core;
 			return !s.isDevice() && s.index < c->size() ? &(*c)[s.index] : nullptr;
 		};
 		outer.upstream = [](const void*, DeviceInstanceId, bp::Source) { return true; };
 		outer.sceneWeights = kFirstWeight;
+		outer.window = [](const void* hp, bp::Source s) -> const float* {
+			return !s.isDevice() && s.index == 1 ? static_cast<const SceneHost*>(hp)->ramp.data() : nullptr;
+		};
 		fr::kAudioOps.setOuterSources(h.storage, outer);
 		feathers::device::OuterGate gate;
-		gate.host = &core;
+		gate.host = &host;
 		gate.upstream = [](const void*, DeviceInstanceId, bp::Source) { return true; };
 		fr::kContainerOps.setOuterGate(h.storage, gate);
 	}
@@ -1475,4 +1489,52 @@ TEST_CASE("scenes: the three writes read back by value, a clear takes the entry 
 	const auto snap = bad.snapshotFor(rig.engine(0));
 	CHECK(snap->rows.empty());
 	CHECK(snap->refused == 3);
+}
+
+TEST_CASE("scenes: a windowed control's per-sample window carries the scene term, held for the tick, after the moving route") {
+	namespace bu = feathers::fx::busutil;
+	SceneRig rig;
+	rk::RackBridge* b = fr::laneOf(rig.h.storage, 0)->bridge();
+	const DeviceInstanceId bus = b->addDevice(bu::kTraits.tag);
+	REQUIRE(bus != kNoInstance);
+	b->drain();
+	const size_t gain = static_cast<size_t>(bu::Param::Gain);
+	const auto& pd = bu::kDescriptor.params[gain];
+	const double span = feathers::device::routeSpanOf(pd);
+	const double base = rig.engine(0).fieldAt(rig.engine(0).slotOf(bus), gain);
+	const bp::Source moving = bp::Source::outerCore(1);
+	const bp::Destination dest = bp::Destination::control(bus, gain);
+	REQUIRE(b->mayRoute(moving, dest));
+	b->setRouteAmount(moving, dest, 0.5f);
+	b->drain();
+	// THE SOURCE MOVES ACROSS THE TICK: a straight ramp from 0.1 to 0.5, flat flag clear.
+	for (int i = 0; i < feathers::device::kTickWindow; ++i) {
+		rig.host.ramp[static_cast<size_t>(i)] = 0.1f + 0.4f * static_cast<float>(i + 1) / 64.0f;
+	}
+	rig.host.ramp[feathers::device::kTickWindow] = 0.0f;
+	rig.core[1] = rig.host.ramp[63];
+
+	rk::SceneTable table;
+	table.setOffset(bus, "bus_gain", 4, -0.2f);
+	rig.install(0, table);
+	REQUIRE(rig.kept.back()->rows.size() == 1);
+	rk::SceneWeights w {};
+	w[4] = 0.5f;
+	rig.weights(w);
+
+	std::vector<float> l(64, 0.0f), r(64, 0.0f);
+	fr::kAudioOps.processStereo(rig.h.storage, l.data(), r.data(), 64);
+	rk::RackEngine& e = rig.engine(0);
+	const float* win = e.controlWindowForTest(e.slotOf(bus), gain);
+	REQUIRE(win != nullptr);
+	REQUIRE_FALSE(feathers::device::tickWindowFlat(win));
+	const double sceneTerm = 0.5 * -0.2 * span;
+	for (const int i : { 0, 17, 63 }) {
+		CAPTURE(i);
+		const double routeTerm = 0.5 * static_cast<double>(rig.host.ramp[static_cast<size_t>(i)]) * span;
+		const float want = static_cast<float>(std::clamp(base + routeTerm + sceneTerm, pd.min, pd.max));
+		CHECK(win[i] == doctest::Approx(want).epsilon(1e-6));
+	}
+	// and a window without the scene is not the same number (the first assertion is not vacuous)
+	CHECK(win[63] != doctest::Approx(static_cast<float>(std::clamp(base + 0.5 * static_cast<double>(rig.host.ramp[63]) * span, pd.min, pd.max))).epsilon(1e-4));
 }

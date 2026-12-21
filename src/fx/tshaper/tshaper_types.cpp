@@ -66,6 +66,9 @@ Row rowOf(const State& state) {
 	row[static_cast<size_t>(Param::Sustain)] = s.sustain;
 	row[static_cast<size_t>(Param::Clip)] = s.clip ? 1.0f : 0.0f;
 	row[static_cast<size_t>(Param::Mix)] = s.mix;
+	row[static_cast<size_t>(Param::AttackTime)] = s.attackTime;
+	row[static_cast<size_t>(Param::PumpTime)] = s.pumpTime;
+	row[static_cast<size_t>(Param::SustainTime)] = s.sustainTime;
 	return row;
 }
 
@@ -86,6 +89,9 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.sustain = read(Param::Sustain);
 	s.clip = read(Param::Clip) >= 0.5f;
 	s.mix = read(Param::Mix);
+	s.attackTime = read(Param::AttackTime);
+	s.pumpTime = read(Param::PumpTime);
+	s.sustainTime = read(Param::SustainTime);
 	return out;
 }
 

@@ -28,13 +28,13 @@
 #include <vector>
 
 // THE TRANSIENT SHAPER'S CARD — the whole device, and its card is all there is: no expanded view exists for this
-// device (`hasExpanded = false`), so every control lives here. Four amount knobs (Attack, Pump, Sustain, Mix) and
-// beside them the ENVELOPE GRAPH, which is what the classic transient shapers put front and centre — Kilohearts'
-// reasoning: "we chose to instead put this control front and center, quite literally, showing exactly how the
-// envelope will be shaped". The graph draws the shaping law the DSP runs (`fx::tshaper::gainOf`, the same function),
-// so what is drawn is what is heard, by construction rather than by agreement. Attack and Sustain are bipolar
-// around unity; Pump runs one way only (it takes gain away), so its curve leaves the unity line downward and no
-// other.
+// device (`hasExpanded = false`), so every control lives here. Two rows of knobs beside the ENVELOPE GRAPH — the
+// three TIMES on top (how fast each follower runs; log2 seconds, bottom of travel means instant), their AMOUNTS
+// below (how hard each shapes) — with Mix spanning both rows as one knob of its own. The graph draws what the DSP
+// runs (`fx::tshaper::gainOf`, the same function): a symmetric dB axis about unity so boost draws above the line and
+// cut below, and ONE COMPOSITE WAVEFORM — the product of the three laws, which is exactly the gain the device
+// applies per sample — over the three faint component traces. Attack and Sustain are bipolar around unity; Pump runs
+// one way only (it takes gain away), so its curve leaves the unity line downward and no other.
 //
 // THE GRAPH IS A PICTURE OF THE LAWS, NOT A CONTROL: it offers no gestures of its own; every control is a knob on
 // the card, and the enable is the square in the head, drawn by `FxCard`.
@@ -66,8 +66,16 @@ public:
 
 	static constexpr size_t kCurvePoints = 64;
 
+	/// **THE VERTICAL AXIS SPANS ±kAxisDb dB ABOUT UNITY**, the same travel as `tsh::kShapingOctaves` in dB: a
+	/// shaping amount at its extreme takes or gives exactly that much, so a curve pinned to an end of the axis is
+	/// saying "the knob is all the way over there", not being clipped arbitrarily. Unity sits at dead centre and
+	/// boost draws above it — the old one-sided -60..0 dBFS axis made every boost invisible (it drew AT the top).
+	static constexpr float kAxisDb = 12.0f;
+
 private:
 	Laws laws_;
+	/// THE COMPOSITE'S BUFFER, ALLOCATED ONCE IN `setLaws` — drawing allocates nothing (`draw` runs per frame).
+	std::vector<float> composite_;
 };
 
 class TshaperCard final : public FxCard {
@@ -121,6 +129,9 @@ private:
 	Notifier* notifier_ = nullptr;
 
 	mutable std::vector<std::unique_ptr<DeviceControl>> controls_;
+	std::unique_ptr<Knob> attackTime_;
+	std::unique_ptr<Knob> pumpTime_;
+	std::unique_ptr<Knob> sustainTime_;
 	std::unique_ptr<Knob> attack_;
 	std::unique_ptr<Knob> pump_;
 	std::unique_ptr<Knob> sustain_;

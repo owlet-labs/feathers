@@ -25,6 +25,7 @@
 #include "fx/fx_tenant.h"
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 
 //--------------------------------------------------------------------------------------------------//
@@ -80,6 +81,9 @@ enum class Param : int {
 	Sustain, ///< bipolar amount around unity: the slow follower's gain exponent
 	Clip,    ///< soft-clip the output to ±1 (Off/On)
 	Mix,     ///< dry to shaped, 0..1
+	AttackTime,  ///< log2(seconds): the fast follower's time constant
+	PumpTime,    ///< log2(seconds): the pump follower's release
+	SustainTime, ///< log2(seconds): the slow follower's time constant
 	kCount,
 };
 
@@ -94,11 +98,42 @@ inline constexpr double kShapingOctaves = 2.0;
 /// the denormals (`dsp::compander`'s discipline, -100 dBFS).
 inline constexpr float kEnvelopeFloor = 1.0e-5f;
 
-/// THE FOLLOWERS' TIME CONSTANTS, in seconds — fixed, see the header. The fast one tracks an onset's shape;
-/// the slow one rides the body; the pump one snaps open on a hit and droops closed between hits.
+/// THE FOLLOWERS' TIME CONSTANTS, in seconds — the DEFAULTS of the three timing knobs below. The fast one tracks
+/// an onset's shape; the slow one rides the body; the pump one snaps open on a hit and droops closed between hits.
 inline constexpr double kFastSeconds = 0.003;
 inline constexpr double kSlowSeconds = 0.150;
 inline constexpr double kPumpReleaseSeconds = 0.080;
+
+/// THE TIMING KNOBS' TRAVEL, in log2(seconds) — Comp's convention (`comp_types.h`): the control's value IS
+/// log2 of the time, and **THE BOTTOM OF THE RANGE MEANS NO TIME AT ALL** (device.h's LogSeconds rule: the card
+/// prints "off" there and the DSP must be instant there too). Each follower's travel is one decade below and one
+/// above its default, so the default sits at the centre of the knob: Attack 0.3 ms..30 ms (default 3 ms), Pump
+/// 8 ms..800 ms (default 80 ms), Sustain 15 ms..1.5 s (default 150 ms).
+inline constexpr double kFastLog2Min = -11.702749878828293; // log2(0.0003)
+inline constexpr double kFastLog2Max = -5.058893689053568;  // log2(0.03)
+inline constexpr double kPumpLog2Min = -6.965784284662087;  // log2(0.008)
+inline constexpr double kPumpLog2Max = -0.3219280948873623; // log2(0.8)
+inline constexpr double kSustainLog2Min = -6.058893689053568; // log2(0.015)
+inline constexpr double kSustainLog2Max = 0.5849625007211562; // log2(1.5)
+
+/// A LOG2-SECONDS CONTROL'S VALUE AS A TIME, WITH ITS MINIMUM MEANING NONE — `comp_types.h`'s `timeSeconds`,
+/// the same rule: at or under the minimum the follower is instant (its step is 1, it rides the level exactly).
+[[nodiscard]] inline double timeSeconds(float log2Seconds, double minSeconds) noexcept {
+	const double s = std::exp2(static_cast<double>(log2Seconds));
+	return s <= minSeconds * (1.0 + 1e-6) ? 0.0 : s;
+}
+
+/// THE THREE FOLLOWER TIMES A SETTINGS TRIPLE MEANS, in seconds — the pure claim about what the timing knobs
+/// do, out here where a test can restate it. 0 means instant.
+struct Times {
+	double fast = kFastSeconds;
+	double pumpRelease = kPumpReleaseSeconds;
+	double slow = kSlowSeconds;
+};
+[[nodiscard]] inline Times timesOf(float attackTime, float pumpTime, float sustainTime) noexcept {
+	return { timeSeconds(attackTime, std::exp2(kFastLog2Min)), timeSeconds(pumpTime, std::exp2(kPumpLog2Min)),
+	         timeSeconds(sustainTime, std::exp2(kSustainLog2Min)) };
+}
 
 /// THE CLIP STAGE'S KNEE: the house soft-clip curve's (`fx/dyn/clip_curve.h`) — identity below 1-knee, a tanh
 /// shoulder to ±1 above it. A knee of a quarter keeps a bus carrying this stage honest until it nears the ceiling.
@@ -199,6 +234,36 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .modulatable = true,
 	 .offsetsMayLeaveRange = false,
 	 .tooltip = "Dry to shaped. At the neutral patch every Mix is exactly the dry signal"},
+	{.key = "tshp_attack_time", .name = "Transient Shaper Attack Time",
+	 .min = kFastLog2Min,
+	 .max = kFastLog2Max,
+	 .def = -8.380821783940931, // log2(0.003): the centre of its own travel
+	 .stepped = false,
+	 .unit = fx::ParamUnit::LogSeconds,
+	 .names = {},
+	 .modulatable = true,
+	 .offsetsMayLeaveRange = false,
+	 .tooltip = "How fast the transient detector rides the input — off at the bottom is instant"},
+	{.key = "tshp_pump_time", .name = "Transient Shaper Pump Time",
+	 .min = kPumpLog2Min,
+	 .max = kPumpLog2Max,
+	 .def = -3.643856189774725, // log2(0.08): the centre of its own travel
+	 .stepped = false,
+	 .unit = fx::ParamUnit::LogSeconds,
+	 .names = {},
+	 .modulatable = true,
+	 .offsetsMayLeaveRange = false,
+	 .tooltip = "How long the pump's dip lasts after each transient — off at the bottom is instant"},
+	{.key = "tshp_sustain_time", .name = "Transient Shaper Sustain Time",
+	 .min = kSustainLog2Min,
+	 .max = kSustainLog2Max,
+	 .def = -2.736965594166206, // log2(0.15): the centre of its own travel
+	 .stepped = false,
+	 .unit = fx::ParamUnit::LogSeconds,
+	 .names = {},
+	 .modulatable = true,
+	 .offsetsMayLeaveRange = false,
+	 .tooltip = "How fast the body detector rides the sustained level — off at the bottom is instant"},
 };
 
 static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
@@ -214,6 +279,11 @@ struct Settings {
 	float sustain = 0.5f; ///< bipolar amount, centre of travel: unity
 	bool clip = false;
 	float mix = 1.0f;
+	/// log2(seconds), as the control stores it — `timeSeconds` turns each into a time; the bottom of each
+	/// range is instant (device.h's LogSeconds rule). The defaults are the constants above.
+	float attackTime = static_cast<float>(std::log2(static_cast<double>(kFastSeconds)));
+	float pumpTime = static_cast<float>(std::log2(static_cast<double>(kPumpReleaseSeconds)));
+	float sustainTime = static_cast<float>(std::log2(static_cast<double>(kSlowSeconds)));
 
 	friend bool operator==(const Settings&, const Settings&) = default;
 };
@@ -230,6 +300,12 @@ Row rowOf(const State& state);
 State stateOf(const Row& row, size_t fieldsPresent);
 float valueOf(const State& state, Param param);
 void setValueOf(State* state, Param param, float value);
+
+/// THE SETTINGS' THREE TIMES AS SECONDS — `timesOf` over the stored log2 values. The engine reads this; a test
+/// restates it from the knob positions without going through the render.
+[[nodiscard]] inline Times timesOf(const Settings& s) noexcept {
+	return timesOf(s.attackTime, s.pumpTime, s.sustainTime);
+}
 
 /// THE THREE EXPONENTS A SETTINGS TRIPLE MEANS — the pure claim about what the numbers do, out here where a
 /// test can restate it independently of the render.

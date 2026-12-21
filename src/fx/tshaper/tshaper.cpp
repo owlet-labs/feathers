@@ -50,6 +50,9 @@ namespace {
 /// THE FOLLOWER'S ONE-POLE STEP FOR A TIME CONSTANT, `1 - e^(-1/(t·sr))`, never under one sample —
 /// `dsp::compander::coefFor`'s form, so the three followers here and the companders elsewhere read alike.
 [[nodiscard]] inline float stepFor(double seconds, double sampleRate) noexcept {
+	if (seconds <= 0.0) {
+		return 1.0f; // instant: the follower rides the level exactly (a LogSeconds minimum means no time at all)
+	}
 	return static_cast<float>(1.0 - std::exp(-1.0 / std::max(1.0, seconds * sampleRate)));
 }
 
@@ -66,11 +69,18 @@ namespace {
 
 } // namespace
 
+void Tshaper::refreshSteps() noexcept {
+	// THE THREE FOLLOWER TIMES FROM THE ROW — `timesOf` turns each log2 control into seconds, its minimum meaning
+	// instant. A time of 0 gives a step of exactly 1: the follower rides the level sample for sample.
+	const Times t = timesOf(target_);
+	steps_[0] = stepFor(t.fast, sampleRate_);
+	steps_[1] = stepFor(t.slow, sampleRate_);
+	steps_[2] = stepFor(t.pumpRelease, sampleRate_);
+}
+
 void Tshaper::prepare(double sampleRate) noexcept {
 	sampleRate_ = sampleRate > 0.0 ? sampleRate : 48000.0;
-	steps_[0] = stepFor(kFastSeconds, sampleRate_);
-	steps_[1] = stepFor(kSlowSeconds, sampleRate_);
-	steps_[2] = stepFor(kPumpReleaseSeconds, sampleRate_);
+	refreshSteps(); // THE STEPS FOLLOW THE ROW'S TIMES, not the constants: a timing knob is live from the first block
 	// THE AMOUNT RAMPS ARE SIZED HERE AND NOWHERE ELSE — Comp's `forEachRamp` in one line: a ramp prepared at
 	// the old rate would carry its old length into the new one. ONE SET PER CHANNEL (see tshaper.h): sharing one
 	// set between the two roads let whichever road read first run ahead by a block per call.

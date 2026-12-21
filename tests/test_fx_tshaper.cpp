@@ -157,6 +157,39 @@ TEST_CASE("each amount's exponent is what its declaration says: bipolar around u
 	CHECK(tsh::pumpExponent(9.0f) == -tsh::kShapingOctaves);
 }
 
+TEST_CASE("the timing knobs are log2 seconds whose bottom means NO TIME AT ALL, and timesOf restates them") {
+	// THE LAW, restated from Comp's `timeSeconds` convention (comp_types.h): the control's value IS log2 of the
+	// time; at or under its declared minimum there is no time at all — 0 seconds, an instant follower. Above it,
+	// exp2(value) to within float rounding.
+	const double fastMin = std::exp2(static_cast<double>(tsh::kParamDescs[static_cast<size_t>(tsh::Param::AttackTime)].min));
+	CHECK(fastMin == doctest::Approx(0.0003).epsilon(1e-9)); // 0.3 ms: the bottom of Attack Time's travel
+	// The defaults sit at each knob's centre — one decade below, one above (the header says so; this checks it).
+	CHECK(tsh::timesOf(static_cast<float>(tsh::kParamDescs[static_cast<size_t>(tsh::Param::AttackTime)].def),
+	                   static_cast<float>(tsh::kParamDescs[static_cast<size_t>(tsh::Param::PumpTime)].def),
+	                   static_cast<float>(tsh::kParamDescs[static_cast<size_t>(tsh::Param::SustainTime)].def))
+	          .fast == doctest::Approx(tsh::kFastSeconds).epsilon(1e-6));
+
+	// The law at three points per knob: the minimum is exactly 0 (instant), a mid-travel value exp2's back to its
+	// time, and every stored value in range stays finite.
+	const tsh::Times zeroed = tsh::timesOf(static_cast<float>(tsh::kParamDescs[static_cast<size_t>(tsh::Param::AttackTime)].min),
+	                                       static_cast<float>(tsh::kParamDescs[static_cast<size_t>(tsh::Param::PumpTime)].min),
+	                                       static_cast<float>(tsh::kParamDescs[static_cast<size_t>(tsh::Param::SustainTime)].min));
+	CHECK(zeroed.fast == 0.0); // THE BOTTOM MEANS NONE — not "very fast": none, exactly
+	CHECK(zeroed.pumpRelease == 0.0);
+	CHECK(zeroed.slow == 0.0);
+
+	const float mid = static_cast<float>((tsh::kParamDescs[static_cast<size_t>(tsh::Param::AttackTime)].min +
+	                                      tsh::kParamDescs[static_cast<size_t>(tsh::Param::AttackTime)].max) * 0.5);
+	CHECK(tsh::timesOf(mid, mid, mid).fast == doctest::Approx(std::exp2(static_cast<double>(mid))).epsilon(1e-6));
+
+	// Settings' defaults agree with `timesOf` over the stored log2 values: the same claim from both ends.
+	const tsh::Settings s {};
+	const tsh::Times fromSettings = tsh::timesOf(s);
+	CHECK(fromSettings.fast == doctest::Approx(tsh::kFastSeconds).epsilon(1e-6));
+	CHECK(fromSettings.pumpRelease == doctest::Approx(tsh::kPumpReleaseSeconds).epsilon(1e-6));
+	CHECK(fromSettings.slow == doctest::Approx(tsh::kSlowSeconds).epsilon(1e-6));
+}
+
 TEST_CASE("gainOf is the power the envelope earns, floored so silence is exactly silent") {
 	// An exponent of +2 squares the envelope; -2 raises an envelope below unity (its reciprocal, floored).
 	CHECK(tsh::gainOf(0.5f, 2.0) == doctest::Approx(0.25));
@@ -635,5 +668,85 @@ TEST_CASE("every amount that scales audio TRAVELS: a mid-flight change ramps ove
 		// only re-state those. What THIS case owns is that the amount MOVES between the ends at all — a ramp aimed
 		// but never read (`.value()`) freezes at its post-reset snap and lands as a step, which is the regression
 		// this case exists to catch.
+	}
+}
+
+TEST_CASE("each timing knob moves ITS follower's step: faster time, faster climb — and the bottom means instant") {
+	// THE CLAIM: the three timing knobs are not decoration — each one sets its own follower's step, and the steps
+	// follow the row live (Comp's `refresh()` on `setFields`, not frozen at prepare). A constant level makes every
+	// follower climb toward it by its own step per sample, so after n samples env = level * (1 - (1-step)^n): a
+	// shorter time is measurably higher. The steps are restated here from the knob values via exp2 — the same law
+	// `timeSeconds` states, written independently of the engine.
+	struct Probe {
+		int which;    // 0 = Attack Time (fast), 1 = Pump Time, 2 = Sustain Time (slow)
+		double seconds; // the time this probe sets that knob to — one decade above each default
+	};
+	for (const Probe p : { Probe { 0, 0.03 }, Probe { 1, 0.8 }, Probe { 2, 1.5 } }) {
+		CAPTURE(p.which);
+		const float log2Seconds = static_cast<float>(std::log2(p.seconds));
+
+		Engine e;
+		e.prepare();
+		tsh::Settings s = neutral();
+		if (p.which == 0) { s.attackTime = log2Seconds; }
+		if (p.which == 1) { s.pumpTime = log2Seconds; }
+		if (p.which == 2) { s.sustainTime = log2Seconds; }
+		e.set(s);
+
+		const float level = 0.5f;
+		std::vector<float> ioL(kBlock, level), ioR(kBlock, level);
+		e.process(ioL.data(), ioR.data(), kBlock);
+
+		// THE VALUE PIN: the follower this probe moves sits at exactly its one-pole journey of step = 1-exp(-1/(T*rate)).
+		// The PUMP's rise is instant BY DESIGN (its snap-open on a transient), so what its time knob sets is the FALL —
+		// restated here with up=1, down=step rather than up=down=step for the other two.
+		const float step = Restatement::step(p.seconds, kSampleRate);
+		float expected = 0.0f;
+		for (int i = 0; i < kBlock; ++i) {
+			if (p.which == 1) {
+				Restatement::follow(expected, level, 1.0f, step, tsh::kEnvelopeFloor);
+			}
+			else {
+				Restatement::follow(expected, level, step, step, tsh::kEnvelopeFloor);
+			}
+		}
+		const int idx = p.which == 0 ? 0 : (p.which == 1 ? 2 : 1); // levels: fast=0, slow=1, pump=2
+		CHECK(e.leftLevels()[static_cast<size_t>(idx)] == doctest::Approx(expected).epsilon(1e-5));
+
+		if (p.which != 1) {
+			// AND THE KNOB MEANS ITS DIRECTION: this probe's time is one decade above its default (3 ms / 150 ms), so
+			// its follower has climbed LESS than the default patch's after the same block. A knob wired to the wrong
+			// follower, or ignored entirely, fails here rather than passing on a shared constant. (The pump's rise is
+			// instant at EVERY time — its direction lives in the fall, pinned by value above.)
+			Engine def;
+			def.prepare();
+			tsh::Settings ds = neutral(); // defaults: 3 ms / 80 ms / 150 ms
+			def.set(ds);
+			std::vector<float> dl(kBlock, level), dr(kBlock, level);
+			def.process(dl.data(), dr.data(), kBlock);
+			CHECK(e.leftLevels()[static_cast<size_t>(idx)] < def.leftLevels()[static_cast<size_t>(idx)]);
+		}
+	}
+
+	// THE BOTTOM OF EACH RANGE MEANS NO TIME AT ALL — the follower rides the level EXACTLY (its step is 1). This
+	// is device.h's LogSeconds rule, and it only holds if `timeSeconds`' minimum test reaches the engine.
+	for (const int which : { 0, 1, 2 }) {
+		CAPTURE(which);
+		Engine e;
+		e.prepare();
+		tsh::Settings s = neutral();
+		const auto& desc = tsh::kParamDescs[static_cast<size_t>(which == 0   ? tsh::Param::AttackTime :
+		                                                         which == 1   ? tsh::Param::PumpTime :
+		                                                                      tsh::Param::SustainTime)];
+		if (which == 0) { s.attackTime = static_cast<float>(desc.min); }
+		if (which == 1) { s.pumpTime = static_cast<float>(desc.min); }
+		if (which == 2) { s.sustainTime = static_cast<float>(desc.min); }
+		e.set(s);
+
+		const float level = 0.5f;
+		std::vector<float> ioL(kBlock, level), ioR(kBlock, level);
+		e.process(ioL.data(), ioR.data(), kBlock);
+		const int idx = which == 0 ? 0 : (which == 1 ? 2 : 1); // levels: fast=0, slow=1, pump=2
+		CHECK(e.leftLevels()[static_cast<size_t>(idx)] == doctest::Approx(level).epsilon(1e-6)); // EXACTLY the level: step 1
 	}
 }

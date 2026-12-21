@@ -46,7 +46,10 @@ public:
 	/// bypass, and the host re-sends fields after it anyway (`AudioOps::reset`'s contract).
 	void reset() noexcept;
 
-	void setTarget(const Settings& settings) noexcept { target_ = settings; }
+	void setTarget(const Settings& settings) noexcept {
+		target_ = settings;
+		refreshSteps(); // THE TIMING KNOBS ARE LIVE: the steps follow the row, Comp's `refresh()` on `setFields`
+	}
 	[[nodiscard]] const Settings& target() const noexcept { return target_; }
 
 	void processStereo(float* left, float* right, int frames) noexcept;
@@ -100,6 +103,11 @@ private:
 	};
 
 	void processChannel(float* io, int frames, std::array<float, 3>& env, Amounts& amounts) noexcept;
+
+	/// THE FOLLOWERS' ONE-POLE STEPS FROM THE SETTINGS' TIMES — Comp's `refresh()`, recomputed whenever the row
+	/// arrives (`setTarget`), not frozen at prepare: a timing knob is live. A time of 0 means instant, and its step
+	/// is exactly 1 (the follower rides the level); `stepFor` never goes under one sample whatever it is given.
+	void refreshSteps() noexcept;
 
 	Settings target_ {};
 	double sampleRate_ = 48000.0;

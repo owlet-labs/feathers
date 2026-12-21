@@ -1036,6 +1036,11 @@ if(UNIX AND NOT APPLE)
 	find_package(X11 REQUIRED)
 	target_link_libraries(test_clap_render PRIVATE ${X11_LIBRARIES})
 	target_include_directories(test_clap_render PRIVATE ${X11_INCLUDE_DIR})
+	# XTest for the XDND catcher cases: a real button held over the editor, and a real click after the catcher goes.
+	if(X11_Xtst_FOUND)
+		target_link_libraries(test_clap_render PRIVATE ${X11_Xtst_LIB})
+		target_compile_definitions(test_clap_render PRIVATE FEATHERS_HAVE_XTEST)
+	endif()
 endif()
 target_compile_definitions(test_clap_render PRIVATE FEATHERS_OLD_STATE_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/old_states")
 # THE OLD-STATE FIXTURE GENERATORS (tests/fixtures/old_states/generate_*.inc): off by default; configure with -DFEATHERS_OLD_STATE_GEN=ON on the code the

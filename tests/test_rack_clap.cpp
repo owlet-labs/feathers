@@ -9276,6 +9276,8 @@ TEST_CASE("a Chain plugin alone, with an empty cache, completes a scan through t
 }
 
 
+// THE CASES FROM HERE TO THE MATCHING #endif OPEN A HOST WINDOW WITH XLIB: Linux only (their own Apple/Windows branches are dead).
+#if defined(__linux__)
 // (shared by the two cases below)
 namespace {
 // THE SHAPE A HAND USED IN THE FIELD (Bitwig, the Chain plugin): the real Plugin device hosting the probe CLAP stands at the TOP of the chain, a source of the chain's own lane is armed in the editor as a hand arms it, the plugin's
@@ -9419,7 +9421,6 @@ TEST_CASE("standalone Chain editor: the same wiggle with a chain-level source ar
 	chainTopWiggle(true);
 }
 
-#if defined(__linux__)
 namespace {
 // A HOST THAT OFFERS WHAT BITWIG DOES FOR AN EDITOR ON LINUX: a timer and the posix-fd road, remembering what was registered, so a case delivers a descriptor's
 // events only when the descriptor is readable, as the host's own loop does.
@@ -9843,7 +9844,6 @@ TEST_CASE("standalone Chain plugin: after a text click, a click that is not on t
 	});
 }
 #endif // FEATHERS_HAVE_XTEST
-#endif // __linux__
 
 namespace {
 // A LEAF THAT KEEPS THE TABLE THE HOST'S CONVERGER HANDED IT (seated in the catalogue for one case): what a hosted device reads of assigning, with nothing else about it.
@@ -10164,6 +10164,7 @@ TEST_CASE("standalone Chain editor: a wiggle of the Plugin device's hosted plugi
 	}
 	chainRackPluginWiggle();
 }
+#endif // __linux__
 
 //------------------------------------------------------------------------------------------------//
 // A HOSTED INSTRUMENT IN THE CHAIN PLUGIN, THROUGH THE REAL PLUGIN OBJECT: how its audio meets the chain's, and whether a pedal it holds keeps the plugin awake.     //

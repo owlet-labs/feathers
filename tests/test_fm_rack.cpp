@@ -32,8 +32,11 @@
 #include "fx/delay/delay_types.h"
 #include "fx/harm/harm_types.h"
 #include "fx/fmsource/fm_source_types.h"
+#include "fx/busutil/busutil_types.h"
 #include "rack/inner_chain.h"
 #include "rack/rack_bridge.h"
+#include "rack/scene_table.h"
+#include "device/route_resolve.h"
 
 #include <algorithm>
 #include <array>
@@ -58,6 +61,9 @@ constexpr double kRate = 48000.0;
 constexpr int kTotal = 1024;
 
 const feathers::device::Descriptor* findFmSource(void*, const char* tag) {
+	if (feathers::device::sameTag(tag, feathers::fx::busutil::kTraits.tag)) {
+		return &feathers::fx::busutil::kDescriptor; // a device with windowed controls, for the scene cases
+	}
 	return feathers::device::sameTag(tag, fs::kTraits.tag) ? &fs::kDescriptor : nullptr;
 }
 const feathers::device::Catalogue kCatalogue { nullptr, &findFmSource };
@@ -1200,4 +1206,382 @@ TEST_CASE("fm rack: a key up releases that voice's joint voice once, at the trav
 	block(down, down);
 	CHECK_FALSE(v1->sampleReleasedForTest(0));
 	CHECK(v1->samplePosForTest(0) <= 64.0 * 4.0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// SCENES, ENGINE STAGE: a scene stores an offset from the base in span units, and the lane's engine adds `sum_k weight_k * offset_k * span`
+// as one more offset term. The weights are read through the host outside (here a test array standing in for the root's core cells).
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+
+namespace rk = feathers::rack;
+namespace bp = feathers::backplane;
+
+/// THE HOST OUTSIDE THE LANES, as a test stands it: core cells (4..11 are the eight scene weights, 0 a macro) and the tick window of core source 1.
+struct SceneHost {
+	std::array<float, 16> core {};
+	std::array<float, feathers::device::kTickWindowStride> ramp {};
+};
+
+/// A HOLDER WHOSE LANES READ EIGHT SCENE WEIGHTS FROM A HOST OF THEIR OWN.
+struct SceneRig {
+	static constexpr size_t kFirstWeight = 4;
+	SceneHost host;
+	std::array<float, 16>& core = host.core;
+	Holder h;
+	explicit SceneRig(bool publishWeights = true) {
+		feathers::device::OuterSources outer;
+		outer.host = &host;
+		outer.cell = [](const void* hp, bp::Source s) -> const float* {
+			const auto* c = &static_cast<const SceneHost*>(hp)->core;
+			return !s.isDevice() && s.index < c->size() ? &(*c)[s.index] : nullptr;
+		};
+		outer.upstream = [](const void*, DeviceInstanceId, bp::Source) { return true; };
+		outer.sceneWeights = publishWeights ? kFirstWeight : feathers::device::OuterSources::kNoSceneWeights;
+		outer.sceneWeightCount = publishWeights ? rk::kSceneCount : 0;
+		outer.window = [](const void* hp, bp::Source s) -> const float* {
+			return !s.isDevice() && s.index == 1 ? static_cast<const SceneHost*>(hp)->ramp.data() : nullptr;
+		};
+		fr::kAudioOps.setOuterSources(h.storage, outer);
+		feathers::device::OuterGate gate;
+		gate.host = &host;
+		gate.upstream = [](const void*, DeviceInstanceId, bp::Source) { return true; };
+		fr::kContainerOps.setOuterGate(h.storage, gate);
+	}
+	void weights(const rk::SceneWeights& w) {
+		for (size_t k = 0; k < rk::kSceneCount; ++k) {
+			core[kFirstWeight + k] = w[k];
+		}
+	}
+	rk::RackEngine& engine(size_t lane) { return fr::laneOf(h.storage, lane)->engine(); }
+	/// THE VALUE THE KERNEL IS HANDED for control `key` of the source in `lane`, after a block under the present weights.
+	float landed(size_t lane, DeviceInstanceId id, size_t control) {
+		h.play(0, 57.0f, 64, 64);
+		rk::RackEngine& e = engine(lane);
+		size_t count = 0;
+		const float* row = e.voiceRow(e.slotOf(id), 0, &count);
+		REQUIRE(row != nullptr);
+		REQUIRE(control < count);
+		return row[control];
+	}
+	/// The table resolved against the lane's engine and installed at a drain point (no block is running here). The snapshot is kept.
+	void install(size_t lane, const rk::SceneTable& table) {
+		kept.push_back(table.snapshotFor(engine(lane)));
+		engine(lane).installScenes(kept.back().get());
+	}
+	std::vector<std::unique_ptr<rk::SceneSnapshot>> kept;
+};
+
+size_t controlOfKey(const char* key) {
+	for (size_t i = 0; i < fs::kDescriptor.params.size(); ++i) {
+		if (std::strcmp(fs::kDescriptor.params[i].key, key) == 0) {
+			return i;
+		}
+	}
+	FAIL("no such key");
+	return 0;
+}
+
+double spanOfKey(const char* key) { return feathers::device::routeSpanOf(fs::kDescriptor.params[controlOfKey(key)]); }
+
+/// THE RESTATEMENT: base plus the weighted offsets in span units, clamped to the declared range, as float.
+float blendOf(const char* key, double base, const rk::SceneWeights& w, const rk::SceneOffsets& o, double modOffset = 0.0) {
+	const auto& p = fs::kDescriptor.params[controlOfKey(key)];
+	double sum = 0.0;
+	for (size_t k = 0; k < rk::kSceneCount; ++k) {
+		sum += static_cast<double>(w[k]) * static_cast<double>(o[k]);
+	}
+	return static_cast<float>(std::clamp(base + modOffset + sum * spanOfKey(key), p.min, p.max));
+}
+
+fs::Settings levelAt(float level) {
+	fs::Settings s = sawMix();
+	s.level = level;
+	return s;
+}
+
+} // namespace
+
+TEST_CASE("scenes: the blend is base plus the weighted offsets in span units, by value, on a continuous control of an FM Source") {
+	SceneRig rig;
+	const DeviceInstanceId id = rig.h.seat(0, levelAt(0.5f));
+	const size_t level = controlOfKey("fmsrc_level"), fine = controlOfKey("fmsrc_fine");
+	const float fineBase = rig.landed(0, id, fine);
+	REQUIRE(rig.landed(0, id, level) == 0.5f);
+
+	rk::SceneTable table;
+	REQUIRE(table.setOffset(id, "fmsrc_level", 0, 0.2f));
+	REQUIRE(table.setOffset(id, "fmsrc_level", 1, -0.4f));
+	REQUIRE(table.setOffset(id, "fmsrc_fine", 1, 0.25f)); // a control with a wide span: the offset is in ITS span
+	rig.install(0, table);
+
+	rk::SceneWeights w {};
+	w[0] = 0.25f;
+	w[1] = 0.75f;
+	rig.weights(w);
+	rk::SceneOffsets levelOffsets {}, fineOffsets {};
+	levelOffsets[0] = 0.2f;
+	levelOffsets[1] = -0.4f;
+	fineOffsets[1] = 0.25f;
+	const float wantLevel = blendOf("fmsrc_level", 0.5, w, levelOffsets);
+	const float wantFine = blendOf("fmsrc_fine", fineBase, w, fineOffsets);
+	CHECK(rig.landed(0, id, level) == wantLevel);
+	CHECK(wantLevel == doctest::Approx(0.25f).epsilon(1e-6)); // the number a person would work out: 0.5 + 0.25*0.2 - 0.75*0.4
+	CHECK(rig.landed(0, id, fine) == wantFine);
+	CHECK(wantFine != fineBase); // the second assertion: the first is not vacuous
+	CHECK(rig.engine(0).sceneWeightsForTest() == w);
+
+	// WEIGHTS MOVE, THE VALUE FOLLOWS at the next block; weight 0 everywhere is the base.
+	w = {};
+	w[0] = 1.0f;
+	rig.weights(w);
+	CHECK(rig.landed(0, id, level) == blendOf("fmsrc_level", 0.5, w, levelOffsets));
+	rig.weights({});
+	CHECK(rig.landed(0, id, level) == 0.5f);
+	CHECK(rig.landed(0, id, fine) == fineBase);
+}
+
+TEST_CASE("scenes: a route on top of a scened control adds after the blend, and the readout's probe sums the same") {
+	SceneRig rig;
+	const DeviceInstanceId id = rig.h.seat(0, levelAt(0.4f));
+	const size_t level = controlOfKey("fmsrc_level");
+	rk::RackBridge* b = fr::laneOf(rig.h.storage, 0)->bridge();
+	const bp::Source macro = bp::Source::outerCore(0);
+	const bp::Destination dest = bp::Destination::control(id, level);
+	REQUIRE(b->mayRoute(macro, dest));
+	b->setRouteAmount(macro, dest, 0.5f);
+	b->drain();
+	rig.core[0] = 0.5f;
+
+	rk::SceneTable table;
+	table.setOffset(id, "fmsrc_level", 2, 0.3f);
+	rig.install(0, table);
+	rk::SceneWeights w {};
+	w[2] = 0.5f;
+	rig.weights(w);
+	rk::SceneOffsets o {};
+	o[2] = 0.3f;
+	const double route = 0.5 * 0.5 * spanOfKey("fmsrc_level"); // amount x source x span, the linear transfer
+	const float got = rig.landed(0, id, level);
+	CHECK(got == doctest::Approx(blendOf("fmsrc_level", 0.4, w, o, route)).epsilon(1e-6));
+	// The route alone and the scene alone are each not the sum.
+	CHECK(got != doctest::Approx(0.4f + 0.25f).epsilon(1e-4));
+	CHECK(got != doctest::Approx(0.4f + 0.15f).epsilon(1e-4));
+	// THE AS-MODULATED READOUT'S PROBE: the scene's term sits in the part after the watched route, as the host's modulation does.
+	bp::RouteProbe probe;
+	REQUIRE(rig.engine(0).probeRoute(id, level, macro, probe));
+	CHECK(probe.before == 0.0);
+	CHECK(probe.after == doctest::Approx(0.5 * 0.3 * spanOfKey("fmsrc_level")).epsilon(1e-6));
+}
+
+TEST_CASE("scenes: the range clamps the landed value and never the stored offset, so Base moved back restores the scene") {
+	SceneRig rig;
+	const DeviceInstanceId id = rig.h.seat(0, levelAt(0.9f));
+	const size_t level = controlOfKey("fmsrc_level");
+	rk::SceneTable table;
+	table.setOffset(id, "fmsrc_level", 0, 0.3f);
+	rig.install(0, table);
+	rk::SceneWeights w {};
+	w[0] = 1.0f;
+	rig.weights(w);
+	rk::SceneOffsets o {};
+	o[0] = 0.3f;
+	rk::RackBridge* b = fr::laneOf(rig.h.storage, 0)->bridge();
+
+	CHECK(rig.landed(0, id, level) == 1.0f); // 0.9 + 0.3 clamps at the top of the range
+	CHECK(table.offsetOf(id, "fmsrc_level", 0) == 0.3f);
+	b->setField(id, level, 0.5f); // Base moved down: the scene is still 0.3 from it
+	b->drain();
+	CHECK(rig.landed(0, id, level) == blendOf("fmsrc_level", 0.5, w, o));
+	CHECK(rig.landed(0, id, level) == doctest::Approx(0.8f).epsilon(1e-6));
+	b->setField(id, level, 0.9f); // and back: the clamp took nothing from it
+	b->drain();
+	CHECK(rig.landed(0, id, level) == 1.0f);
+	b->setField(id, level, 0.2f);
+	b->drain();
+	CHECK(rig.landed(0, id, level) == doctest::Approx(0.5f).epsilon(1e-6));
+	CHECK(table.offsetOf(id, "fmsrc_level", 0) == 0.3f);
+	// The offset the AUDIO THREAD holds is the stored one too, whatever the base did.
+	const rk::SceneSnapshot& snap = *rig.kept.back();
+	REQUIRE(snap.rows.size() == 1);
+	CHECK(snap.rows[0].offset[0] == 0.3f);
+}
+
+TEST_CASE("scenes: an empty table, a null snapshot and an all-zero entry leave the render bit for bit what the reference voice plays") {
+	const fs::Settings a = sawMix();
+	const fs::Settings d = sub();
+	Joint j;
+	j.slot = { &a, nullptr, nullptr, &d };
+	j.holder.master = 1.0f;
+	const auto want = referenceJoint(j, 60.0f, 2).first;
+	REQUIRE(*std::max_element(want.begin(), want.end()) > 0.05f);
+	for (const int mode : { 0, 1, 2, 3 }) {
+		CAPTURE(mode);
+		SceneRig rig;
+		const DeviceInstanceId ida = rig.h.seat(0, a);
+		const DeviceInstanceId idd = rig.h.seat(3, d);
+		rig.weights({ 0.5f, 0.25f, 0.25f }); // weights are up, so a zero offset is what keeps the base
+		rk::SceneTable table;
+		if (mode == 2) {
+			table.setOffset(ida, "fmsrc_level", 1, 0.0f); // an entry, every scene 0
+			table.setOffset(idd, "fmsrc_coarse", 0, 0.0f);
+			table.setOffset(idd, "fmsrc_fine", 3, -0.0f);
+		}
+		if (mode == 1 || mode == 2) {
+			rig.install(0, table);
+			rig.install(3, table);
+		}
+		if (mode == 3) {
+			rig.engine(0).installScenes(nullptr);
+		}
+		CHECK(same(rig.h.play(2, 60.0f, kTotal, 64), want));
+	}
+}
+
+TEST_CASE("scenes: the three writes read back by value, a clear takes the entry out of the engine, and a refused control is counted") {
+	SceneRig rig;
+	const DeviceInstanceId id = rig.h.seat(0, levelAt(0.5f));
+	const size_t level = controlOfKey("fmsrc_level");
+	const double span = spanOfKey("fmsrc_level");
+	rk::SceneTable t;
+
+	// (1) EDIT with scene 3 as the target: offset = hand - base, in span units; the base is not an argument that moves.
+	REQUIRE(t.setFromHand(id, "fmsrc_level", 3, 0.8, 0.5, span));
+	CHECK(t.offsetOf(id, "fmsrc_level", 3) == static_cast<float>((0.8 - 0.5) / span));
+	CHECK_FALSE(t.setFromHand(id, "fmsrc_level", 8, 0.8, 0.5, span)); // no such scene
+	CHECK_FALSE(t.setFromHand(id, "fmsrc_level", 0, 0.8, 0.5, 0.0));  // no span
+	REQUIRE(t.setOffset(id, "fmsrc_level", 5, -0.1f));
+
+	// (2) SET SCENE 0 FROM THE PRESENT BLEND: offset_0 = sum_j w_j offset_j, taken before the write.
+	rk::SceneWeights w {};
+	w[3] = 0.5f;
+	w[5] = 0.5f;
+	REQUIRE(t.setFromBlend(0, w));
+	CHECK(t.offsetOf(id, "fmsrc_level", 0) == static_cast<float>(0.5 * static_cast<double>(t.offsetOf(id, "fmsrc_level", 3)) + 0.5 * -0.1));
+
+	// (3) COPY scene 5 to scene 6.
+	REQUIRE(t.copyScene(5, 6));
+	CHECK(t.offsetOf(id, "fmsrc_level", 6) == -0.1f);
+	CHECK(t.offsetOf(id, "fmsrc_level", 5) == -0.1f);
+	CHECK_FALSE(t.copyScene(5, 9));
+
+	// The engine plays what the table says, scene 0 alone at full weight.
+	rig.install(0, t);
+	rk::SceneWeights only0 {};
+	only0[0] = 1.0f;
+	rig.weights(only0);
+	const float want = static_cast<float>(0.5 + static_cast<double>(t.offsetOf(id, "fmsrc_level", 0)) * span);
+	CHECK(rig.landed(0, id, level) == want);
+	CHECK(want != 0.5f);
+
+	// CLEAR: the entry goes, and the control is its base again at the very next block.
+	REQUIRE(t.clear(id, "fmsrc_level"));
+	CHECK_FALSE(t.clear(id, "fmsrc_level"));
+	CHECK(t.size() == 0);
+	rig.install(0, t);
+	CHECK(rig.landed(0, id, level) == 0.5f);
+
+	// WHAT A SCENE MAY NOT HOLD: a stepped control, a control that is no destination, and a device this engine does not run.
+	rk::SceneTable bad;
+	bad.setOffset(id, "fmsrc_enabled", 0, 1.0f);
+	bad.setOffset(id, "fmsrc_nosuchkey", 0, 1.0f);
+	bad.setOffset(id + 100, "fmsrc_level", 0, 1.0f);
+	const auto snap = bad.snapshotFor(rig.engine(0));
+	CHECK(snap->rows.empty());
+	CHECK(snap->refused == 3);
+}
+
+TEST_CASE("scenes: a windowed control's per-sample window carries the scene term, held for the tick, after the moving route") {
+	namespace bu = feathers::fx::busutil;
+	SceneRig rig;
+	rk::RackBridge* b = fr::laneOf(rig.h.storage, 0)->bridge();
+	const DeviceInstanceId bus = b->addDevice(bu::kTraits.tag);
+	REQUIRE(bus != kNoInstance);
+	b->drain();
+	const size_t gain = static_cast<size_t>(bu::Param::Gain);
+	const auto& pd = bu::kDescriptor.params[gain];
+	const double span = feathers::device::routeSpanOf(pd);
+	const double base = rig.engine(0).fieldAt(rig.engine(0).slotOf(bus), gain);
+	const bp::Source moving = bp::Source::outerCore(1);
+	const bp::Destination dest = bp::Destination::control(bus, gain);
+	REQUIRE(b->mayRoute(moving, dest));
+	b->setRouteAmount(moving, dest, 0.5f);
+	b->drain();
+	// THE SOURCE MOVES ACROSS THE TICK: a straight ramp from 0.1 to 0.5, flat flag clear.
+	for (int i = 0; i < feathers::device::kTickWindow; ++i) {
+		rig.host.ramp[static_cast<size_t>(i)] = 0.1f + 0.4f * static_cast<float>(i + 1) / 64.0f;
+	}
+	rig.host.ramp[feathers::device::kTickWindow] = 0.0f;
+	rig.core[1] = rig.host.ramp[63];
+
+	rk::SceneTable table;
+	table.setOffset(bus, "bus_gain", 4, -0.2f);
+	rig.install(0, table);
+	REQUIRE(rig.kept.back()->rows.size() == 1);
+	rk::SceneWeights w {};
+	w[4] = 0.5f;
+	rig.weights(w);
+
+	std::vector<float> l(64, 0.0f), r(64, 0.0f);
+	fr::kAudioOps.processStereo(rig.h.storage, l.data(), r.data(), 64);
+	rk::RackEngine& e = rig.engine(0);
+	const float* win = e.controlWindowForTest(e.slotOf(bus), gain);
+	REQUIRE(win != nullptr);
+	REQUIRE_FALSE(feathers::device::tickWindowFlat(win));
+	const double sceneTerm = 0.5 * -0.2 * span;
+	for (const int i : { 0, 17, 63 }) {
+		CAPTURE(i);
+		const double routeTerm = 0.5 * static_cast<double>(rig.host.ramp[static_cast<size_t>(i)]) * span;
+		const float want = static_cast<float>(std::clamp(base + routeTerm + sceneTerm, pd.min, pd.max));
+		CHECK(win[i] == doctest::Approx(want).epsilon(1e-6));
+	}
+	// and a window without the scene is not the same number (the first assertion is not vacuous)
+	CHECK(win[63] != doctest::Approx(static_cast<float>(std::clamp(base + 0.5 * static_cast<double>(rig.host.ramp[63]) * span, pd.min, pd.max))).epsilon(1e-4));
+}
+
+TEST_CASE("scenes: one reach predicate: no weights here, or a chain the scenes do not cover, refuses the write and the install") {
+	SceneRig rig;
+	const DeviceInstanceId id = rig.h.seat(0, levelAt(0.5f));
+	rk::RackEngine& e = rig.engine(0);
+	const size_t slot = e.slotOf(id);
+	rk::SceneTable table;
+	table.setOffset(id, "fmsrc_level", 0, 0.2f);
+	rk::SceneWeights w {};
+	w[0] = 1.0f;
+	rig.weights(w);
+	const size_t level = controlOfKey("fmsrc_level");
+
+	CHECK(e.sceneReaches(slot)); // weights named by the host, no chain restriction
+	const size_t chain = e.chainOfForTest(id);
+	REQUIRE(chain != bp::Graph::kNoChain);
+	e.setSceneChain(chain + 1); // scenes cover another chain: this device is outside
+	CHECK_FALSE(e.sceneReaches(slot));
+	const auto outside = table.snapshotFor(e);
+	CHECK(outside->rows.empty());
+	CHECK(outside->refused == 1);
+	e.installScenes(outside.get());
+	CHECK(rig.landed(0, id, level) == 0.5f);
+	e.setSceneChain(chain);
+	CHECK(e.sceneReaches(slot));
+	rig.install(0, table);
+	CHECK(rig.landed(0, id, level) == doctest::Approx(0.7f).epsilon(1e-6));
+	CHECK_FALSE(e.sceneReaches(e.slotCount() + 1)); // no such slot
+}
+
+TEST_CASE("scenes: a host that never publishes weights resolves bit for bit as before, and takes no entries") {
+	const fs::Settings a = sawMix();
+	const auto want = reference(a, 57.0f, 0);
+	SceneRig rig(false);
+	const DeviceInstanceId id = rig.h.seat(0, a);
+	rk::SceneTable table;
+	table.setOffset(id, "fmsrc_level", 0, -0.5f);
+	rig.weights({ 1.0f }); // cells exist in the host, but it does not name them
+	const auto snap = table.snapshotFor(rig.engine(0));
+	CHECK(snap->rows.empty());
+	CHECK(snap->refused == 1);
+	rig.engine(0).installScenes(snap.get());
+	CHECK(rig.landed(0, id, controlOfKey("fmsrc_level")) == a.level);
+	CHECK(rig.engine(0).sceneWeightsForTest() == rk::SceneWeights {});
+	CHECK(same(rig.h.play(0, 57.0f, kTotal, 64), want));
 }

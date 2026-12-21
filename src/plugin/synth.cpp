@@ -1454,6 +1454,8 @@ static_assert(mod::dahdsr::kBlockSamples == PuckMotion::kTickSamples,
               "samples, or the render loop is capped on one grid and stepping on another");
 static_assert(device::kTickWindow == PuckMotion::kTickSamples && device::kTickWindow == mod::kBlockSamples,
               "a tick window is one control tick: device/tick_window.h, the puck and the modulators must agree");
+static_assert(rack::kSceneCount == kWeightSourceCount,
+              "a scene is a sound: the engine's scene count and the puck's weight sources must be the same number");
 
 void Synth::setModRack(const ModRack& rack) {
 	rack_ = rack;

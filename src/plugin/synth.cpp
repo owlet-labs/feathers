@@ -183,6 +183,9 @@ void Synth::deactivate() {
 }
 
 void Synth::activate(double sampleRate, int maxFrames) {
+	// EVERY ACTIVATE FORGETS WHERE THE LAST MONO NOTE WAS, the same rate included (voices that survive a same-rate activate still sound,
+	// but the next Mono note starts at its own pitch: an activate is not a musical event to glide across).
+	haveLastMonoPitch_ = false;
 	// A REACTIVATION AT THE RATE ALREADY RUNNING KEEPS THE VOICES (see the header): no reset, and nothing that holds
 	// state is re-prepared — the string, the oscillators, the lane's devices and modulators. What is re-derived below
 	// is idempotent at an unchanged rate, and the provision at the end still adopts what the chain has gained.
@@ -277,6 +280,7 @@ void Synth::activate(double sampleRate, int maxFrames) {
 
 void Synth::reset() {
 	voiceManager_->allSoundsOff();
+	haveLastMonoPitch_ = false; // a reset forgets where the last Mono note was: the next starts at its own pitch
 	outputLevelPrimed_ = false; // the Level fader's ramp starts over at its value, as the voices do from silence
 	for (Voice& v : voices_) {
 		// allSoundsOff terminates what the manager knows about, which leaves the steal fades it just
@@ -392,6 +396,9 @@ void Synth::midiMessage(int16_t channel, uint8_t status, uint8_t data1, uint8_t 
 }
 
 void Synth::noteOff(int16_t channel, int16_t key, int32_t noteId, double velocity) {
+	if (key < 0) {
+		haveLastMonoPitch_ = false; // A PANIC (all notes off, a wildcard note-off) forgets where the last Mono note was
+	}
 	// CAPTURED AS THE HOST SENT IT, WILDCARDS AND ALL. The expansion below is how the VOICE MANAGER
 	// has to be addressed, not what the host said — and registry.h is explicit that the host does not
 	// interpret: every device is given every note and decides for itself what to do with it. A device
@@ -460,6 +467,9 @@ void Synth::hostNoteEnded(int16_t channel, int16_t key, int32_t noteId, const Vo
 }
 
 void Synth::choke(int16_t channel, int16_t key, int32_t noteId) {
+	if (key < 0) {
+		haveLastMonoPitch_ = false; // A PANIC (all sound off, a wildcard choke) forgets where the last Mono note was
+	}
 	const device::NoteEvent event { device::NoteEvent::Kind::Choke, noteOffsetInTick(),   noteId, kPort,
 	                                channel,                       key, 0.0 };
 	captureNote(event);
@@ -2811,6 +2821,24 @@ double Synth::glideSemitonesForChunk(const Voice& voice) const {
 	return glideSemitonesAt(voice, std::max(tickStart, voice.glideFrom));
 }
 
+double Synth::lastMonoPitchNow() const {
+	if (lastMonoTau_ <= 0.0 || samplesRendered_ <= lastMonoFrom_) {
+		return lastMonoTau_ <= 0.0 ? lastMonoTarget_ : lastMonoStart_;
+	}
+	const double t = static_cast<double>(samplesRendered_ - lastMonoFrom_) / (lastMonoTau_ * sampleRate_);
+	const double p = lastMonoTarget_ - (lastMonoTarget_ - lastMonoStart_) * std::exp(-t);
+	return std::abs(lastMonoTarget_ - p) <= 1e-5 ? lastMonoTarget_ : p; // the oscillator's own done test
+}
+
+void Synth::recordMonoGlide(const Voice& voice) {
+	lastMonoStart_ = voice.glideStart;
+	lastMonoTarget_ = voice.glideTarget;
+	lastMonoTau_ = voice.glideTau;
+	lastMonoFrom_ = voice.glideFrom;
+	lastMonoSlot_ = voice.slot;
+	haveLastMonoPitch_ = true;
+}
+
 void Synth::setGlide(Voice& voice, double from, double target, double seconds) const {
 	voice.glideStart = seconds > 0.0 ? from : target;
 	voice.glideTarget = target;
@@ -2851,6 +2879,10 @@ void Synth::applyPitches(bool onTick) {
 		if (!v.glideSet || target != v.glideTarget || glide != v.glideTau) {
 			const bool glides = glide > 0.0 && (wasTargeted || v.glideSet);
 			setGlide(v, glides ? glideSemitonesAt(v, samplesRendered_) : target, target, glides ? glide : 0.0);
+			// THE LAST MONO NOTE MOVED (a bend, a routed pitch): where it stands is followed for the next note.
+			if (haveLastMonoPitch_ && v.slot == lastMonoSlot_ && v.stage != Voice::Stage::Stealing && params_.voiceMode() == VoiceMode::Mono) {
+				recordMonoGlide(v);
+			}
 		}
 		// A MOVED TUNING EXPRESSION RAMPS, ON ANY ROAD: a host's MPE slide or TB-Glide's bend writes it every few dozen
 		// samples, and jumping to each value made a staircase (T10 in test_pattern_device).
@@ -5338,16 +5370,30 @@ int32_t Synth::Responder::initializeMultipleVoices(
 
 		const double target = synth.targetSemitonesFor(*voice);
 		const double glide = synth.glideSecondsNow();
-		// THE NOTE CONTEXT'S GLIDE, AS THE OSCILLATOR'S: a mono retrigger from a playing voice glides from the previous key's resting pitch;
-		// any other note starts at its own pitch (a note after a full release, every Poly note).
-		if (glide > 0.0 && instructions[index].fromPlayingVoice) {
-			synth.setGlide(*voice,
-			               synth.semitonesForKey(static_cast<int16_t>(instructions[index].continuationData), voice->channel, voice->retuneSemitones),
-			               target, glide);
+		// **WHERE A NOTE GLIDES FROM** (the oscillator and the note context alike): a mono retrigger from a playing voice, from the key the
+		// manager hands over, at its resting pitch; and IN MONO, ALWAYS FROM THE LAST PLAYED KEY, EVEN AFTER SILENCE (by design: Mono glides
+		// from the last pitch played, whether or not a voice still sounds; Legato glides only on an overlap, so a Legato note after a full
+		// release, and every Poly note, starts at its own pitch).
+		// MONO: ONE RULE ON BOTH ROADS — from where the last Mono note's pitch IS at this sample (the synth's record of it), whether its
+		// voice is still playing (a retrigger) or not (after silence); with no record (the first note, or after a reset, an activate, a
+		// load or a panic) at its own pitch.
+		const bool monoMode = synth.params_.voiceMode() == VoiceMode::Mono;
+		if (synth.forgetLastMono_.exchange(false, std::memory_order_relaxed)) {
+			synth.haveLastMonoPitch_ = false;
 		}
-		else {
-			synth.setGlide(*voice, target, target, 0.0);
+		bool glides = false;
+		double from = target;
+		if (glide > 0.0 && monoMode) {
+			if (synth.haveLastMonoPitch_) {
+				glides = true;
+				from = synth.lastMonoPitchNow();
+			}
 		}
+		else if (glide > 0.0 && instructions[index].fromPlayingVoice) {
+			glides = true;
+			from = synth.semitonesForKey(static_cast<int16_t>(instructions[index].continuationData), voice->channel, voice->retuneSemitones);
+		}
+		synth.setGlide(*voice, glides ? from : target, target, glides ? glide : 0.0);
 		// EVERY PART THE SAME WAY, EACH AT ITS PLACE IN THE FAN (backlog KE): the offset is added to both ends of
 		// a retrigger's glide, so the whole stack slides as one. Part 0 of a stack of one is the voice exactly.
 		for (int part = 0; part < voice->stackCount; ++part) {
@@ -5355,15 +5401,11 @@ int32_t Synth::Responder::initializeMultipleVoices(
 			Voice::StackPart& p = voice->parts[static_cast<size_t>(part)];
 			const double partTarget = synth.partTargetFor(*voice, target, part);
 			osc.setGlideSeconds(glide);
-			if (glide > 0.0 && instructions[index].fromPlayingVoice) {
-				// A mono retrigger: this voice is replacing one that was already sounding, and the manager
-				// hands over the key it was on. Starting there and gliding to the new note is what makes
+			if (glides) {
+				// A mono retrigger: this voice is replacing one that was already sounding (the manager hands over the key it was on),
+				// or in Mono the last played key's pitch after silence. Starting there and gliding to the new note is what makes
 				// portamento work across a retrigger — starting at the new note would glide from nowhere.
-				osc.setPitch(synth.partTargetFor(*voice,
-				                                 synth.semitonesForKey(
-				                                     static_cast<int16_t>(instructions[index].continuationData),
-				                                     voice->channel, voice->retuneSemitones),
-				                                 part));
+				osc.setPitch(synth.partTargetFor(*voice, from, part));
 				osc.glideToPitch(partTarget);
 			}
 			else {
@@ -5374,6 +5416,11 @@ int32_t Synth::Responder::initializeMultipleVoices(
 		}
 		voice->lastTargetSemitones = target;
 		voice->haveTarget = true;
+		// THE LAST MONO NOTE IS THIS ONE, for the next to glide from: every Mono voice start (a note-on, and a return to a held key, which is
+		// the pitch then heard). Its record, the synth's copy, follows it from here (`applyPitches`).
+		if (monoMode) {
+			synth.recordMonoGlide(*voice);
+		}
 
 		// ANALOG, AND IT IS THE SONG'S PHASE NOW RATHER THAN THIS SLOT'S (V27). Placed here rather
 		// than beside the reset because it needs the note's TARGET pitch, which is settled just

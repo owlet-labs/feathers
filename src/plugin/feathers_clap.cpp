@@ -1254,6 +1254,7 @@ protected:
 	}
 
 	bool stateLoad(const clap_istream* stream) noexcept override {
+		synth_.forgetLastMonoPitch(); // a load (a patch change) is a fresh performance: the next Mono note starts at its own pitch
 		// RENAMES ARE RECORDED DURING THE WALK AND SENT ONCE, WITH THE VALUES, below. The rescan is sent
 		// from inside this call, as the values' always was: `state.load` and `params.rescan` are both
 		// `[main-thread]`, and neither CLAP header asks for it to wait.

@@ -129,6 +129,10 @@ enum clap_feathers_synth_reading : uint32_t {
 	/// How many takes there have been, and how long the last one took, in nanoseconds (a case reads them between blocks).
 	CLAP_FEATHERS_SYNTH_CHAIN_TAKES = 22,
 	CLAP_FEATHERS_SYNTH_CHAIN_LAST_TAKE_NS = 23,
+	CLAP_FEATHERS_SYNTH_MOD_NOTE_PITCH = 24, ///< the note pitch the modulators' last tick context carried (semitones)
+	CLAP_FEATHERS_SYNTH_SAMPLES_RENDERED = 25, ///< the render clock: samples rendered since construction
+	CLAP_FEATHERS_SYNTH_OSC_PITCH = 26,     ///< the newest sounding voice's oscillator (part 0): its glided pitch now (semitones)
+	CLAP_FEATHERS_SYNTH_CONTEXT_PITCH = 27, ///< the newest sounding voice: the note context pitch a chunk starting now is handed
 	CLAP_FEATHERS_SYNTH_READING_COUNT
 };
 
@@ -371,6 +375,9 @@ struct clap_plugin_feathers_test_chain {
 	/// **THE SERIAL OF THE ROOT DEVICE'S FILED INSTANCE** (appended; `ContainerBodies::surfaceSerialOf`): what the editor's stages key a rebuilt root on, so a
 	/// case can see a rebuild that an address cannot (a rack rebuilt where the freed one was). 0 where there is no root, and in the rack.
 	uint64_t (*root_surface_serial)(const clap_plugin* plugin);
+	/// **THE ROOT DEVICE'S INSTANCE FOR VOICE `voice`** (appended): a per-voice device's own storage for that voice (the Sampler engine's
+	/// playback head, read through its seams). Null where there is none, and in the rack.
+	const void* (*root_voice_storage)(const clap_plugin* plugin, uint32_t voice);
 };
 
 } // extern "C"

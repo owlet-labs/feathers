@@ -3180,6 +3180,24 @@ private:
 		return device == kNoInstance ? 0 : self->bridge_.fxBodies().surfaceSerialOf(device);
 	}
 
+	static const void* testChainRootVoiceStorage(const clap_plugin* plugin, uint32_t voice) noexcept {
+		if (plugin == nullptr || plugin->plugin_data == nullptr) {
+			return nullptr;
+		}
+		const FeathersPlugin* self = fromClap(plugin);
+		const DeviceInstanceId device = self->bridge_.rootDevice();
+		if (device == kNoInstance) {
+			return nullptr;
+		}
+		const LaneRack& lane = self->synth_.laneForTest();
+		const size_t slot = lane.slotOf(device);
+		if (slot == rack::RackEngine::kNoSlot) {
+			return nullptr;
+		}
+		const auto& voices = lane.engineForTest().slotAtLane(slot).voices;
+		return voice < voices.size() ? voices[voice].get() : nullptr;
+	}
+
 	static const void* testChainRootStorage(const clap_plugin* plugin) noexcept {
 		if (plugin == nullptr || plugin->plugin_data == nullptr) {
 			return nullptr;
@@ -3639,6 +3657,7 @@ private:
 			&FeathersPlugin::testChainDeviceRouteAmount,
 			&FeathersPlugin::testChainSlotTarget,
 			&FeathersPlugin::testChainRootSurfaceSerial,
+			&FeathersPlugin::testChainRootVoiceStorage,
 		};
 		if (id != nullptr && std::strcmp(id, CLAP_EXT_FEATHERS_TEST_CHAIN) == 0) {
 			return &kTestChain;

@@ -4893,8 +4893,10 @@ bool Synth::soakReadingForTest(uint32_t what, double* out) const {
 				newest = &v;
 			}
 		}
+		// NO VOICE SOUNDING READS 0 (a defined, finite value, not a refusal: a reader that walks every reading, the soak, asks in any state).
 		if (newest == nullptr) {
-			return false;
+			*out = 0.0;
+			return true;
 		}
 		*out = what == CLAP_FEATHERS_SYNTH_OSC_PITCH ? newest->osc.pitchForTest() : glideSemitonesForChunk(*newest);
 		return true;

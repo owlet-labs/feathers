@@ -330,8 +330,10 @@ private:
 
 constexpr std::array<const char*, CLAP_FEATHERS_SYNTH_READING_COUNT> kReadingNames {
 	"managed", "sounding", "attack", "sustain", "release", "stealing", "keysDown", "laneInvented", "modRings", "retired",
-	"pending", "patHeld", "patSounding", "patLowest", "patNewest",
+	"pending", "patHeld", "patSounding", "patLowest", "patNewest", "starts", "refused", "retriggers", "releases", "adoptRefused",
+	"adoptMaxNs", "takeMaxNs", "takes", "lastTakeNs", "modPitch", "rendered", "oscPitch", "ctxPitch",
 };
+static_assert(kReadingNames[CLAP_FEATHERS_SYNTH_READING_COUNT - 1] != nullptr, "every synth reading has a name here");
 
 /// One window's readings: the MAXIMUM of each count over the window, the median block CPU, the allocations in process().
 struct Window {

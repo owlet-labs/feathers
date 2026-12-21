@@ -79,11 +79,17 @@ struct SceneCell {
 	friend bool operator==(const SceneCell&, const SceneCell&) = default;
 };
 
-/// ONE ROW OF A SNAPSHOT, as the message thread builds it: which device, which control (by key hash), and its offsets.
+/// **HOW FAR A CHALLENGER MUST LEAD THE INCUMBENT** for a stepped control to change sound: the weights are shares of one (they sum to 1 over the live
+/// sounds), so 0.05 is a dead band of five points of the puck's travel between two sounds. A fresh pick (no incumbent, or the incumbent gone dark)
+/// is the plain strongest, ties to the lower slot.
+inline constexpr float kSceneStepHysteresis = 0.05f;
+
+/// ONE ROW OF A SNAPSHOT, as the message thread builds it: which device, which control (by key hash), its offsets, and the flag the user set.
 struct SceneRow {
 	DeviceInstanceId device = kNoInstance;
 	uint64_t keyHash = 0;
 	SceneOffsets offset {};
+	SceneFlag flag = SceneFlag::Default;
 };
 
 /// A ROW AS THE ENGINE PLACED IT: the slot it found the device in and the control it found the key at, sorted by (slot, control).
@@ -91,6 +97,8 @@ struct ScenePlaced {
 	uint32_t slot = 0;
 	uint32_t control = 0;
 	SceneOffsets offset {};
+	/// A STEPPED CONTROL takes the offset of the strongest live sound, not the blend (`RackEngine::sceneTerm`).
+	bool stepped = false;
 };
 
 /// WHAT THE AUDIO THREAD READS. `rows` is immutable once published; `placed` is the one engine's own working storage, reserved to
@@ -309,7 +317,7 @@ public:
 			if (e.flag == SceneFlag::Shared) {
 				continue;
 			}
-			out->rows.push_back(SceneRow { e.device, sceneKeyHash(e.key), e.offset });
+			out->rows.push_back(SceneRow { e.device, sceneKeyHash(e.key), e.offset, e.flag });
 		}
 		out->placed.reserve(out->rows.size());
 		return out;

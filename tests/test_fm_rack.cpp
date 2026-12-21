@@ -1702,3 +1702,115 @@ TEST_CASE("scenes: an FM Rack's lanes carry their scenes through the body's save
 	CHECK(std::search(plainBody.begin(), plainBody.end(), std::begin("scenes"), std::end("scenes") - 1) == plainBody.end());
 	CHECK(std::search(body.begin(), body.end(), std::begin("scenes"), std::end("scenes") - 1) != body.end());
 }
+
+// ---------------------------------------------------------------------------------------------
+// SCENES, STEPPED DESTINATIONS: a stepped control takes the offset of the STRONGEST live sound, not a blend; ties go to the lower slot; a challenger
+// must lead the incumbent by `kSceneStepHysteresis`. A switch or a Choice is shared until it is opted in.
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+
+/// A RIG WITH ONE FM SOURCE WHOSE OCTAVE SHIFT (a stepped number, range -4..4) IS +1 IN SOUND A, +3 IN SOUND B, and nothing in sound C.
+struct StepRig {
+	SceneRig rig;
+	DeviceInstanceId id = kNoInstance;
+	size_t oct = 0;
+	double span = 0.0;
+	StepRig() {
+		id = rig.h.seat(0, levelAt(0.5f));
+		oct = controlOfKey("fmsrc_pitch_oct");
+		span = feathers::device::routeSpanOf(fs::kDescriptor.params[oct]);
+		rk::SceneTable t;
+		t.setOffset(id, "fmsrc_pitch_oct", 0, static_cast<float>(1.0 / span));
+		t.setOffset(id, "fmsrc_pitch_oct", 1, static_cast<float>(3.0 / span));
+		rig.install(0, t);
+	}
+	/// What the control lands on under `w`, after one block.
+	float at(const rk::SceneWeights& w) {
+		rig.weights(w);
+		return rig.landed(0, id, oct);
+	}
+};
+
+} // namespace
+
+TEST_CASE("scenes stepped: the strongest live sound's offset wins by value, never a blend, and a sound with no entry wins as the base") {
+	StepRig s;
+	CHECK(s.at({ 0.6f, 0.4f }) == 1.0f); // sound A leads: +1 (a blend would be 1.8, rounded 2)
+	CHECK(s.rig.engine(0).sceneWinnerForTest() == 0);
+	CHECK(s.at({ 0.4f, 0.6f }) == 3.0f); // B leads by 0.2, past the dead band: +3
+	CHECK(s.rig.engine(0).sceneWinnerForTest() == 1);
+	CHECK(s.at({ 0.1f, 0.1f, 0.8f }) == 0.0f); // C has no entry: the base, not a blend of A and B
+	CHECK(s.rig.engine(0).sceneWinnerForTest() == 2);
+	CHECK(s.at({}) == 0.0f); // nothing live: the base
+	CHECK(s.rig.engine(0).sceneWinnerForTest() == 255);
+}
+
+TEST_CASE("scenes stepped: a tie goes to the lower slot, and a dead band holds the incumbent on both sides") {
+	{
+		StepRig s; // a fresh pick: equal weights, the lower slot
+		CHECK(s.at({ 0.5f, 0.5f }) == 1.0f);
+		CHECK(s.rig.engine(0).sceneWinnerForTest() == 0);
+	}
+	StepRig s;
+	CHECK(s.at({ 0.7f, 0.3f }) == 1.0f);
+	CHECK(s.at({ 0.48f, 0.52f }) == 1.0f); // B leads by 0.04, inside the band: A stays
+	CHECK(s.at({ 0.44f, 0.56f }) == 3.0f); // B leads by 0.12: B takes over
+	CHECK(s.at({ 0.52f, 0.48f }) == 3.0f); // A leads by 0.04, inside the band: B stays
+	CHECK(s.at({ 0.56f, 0.44f }) == 1.0f); // A leads by 0.12: A takes back
+	// AN INCUMBENT THAT WENT DARK DOES NOT HOLD: the next pick is fresh.
+	CHECK(s.at({ 0.0f, 1.0f }) == 3.0f);
+	CHECK(s.at({ 0.5f, 0.5f }) == 3.0f); // B incumbent, A level: B stays (dead band)
+}
+
+TEST_CASE("scenes stepped: a switch or a Choice is shared by default, opts in through the flag, and the opt-in is carried by the body") {
+	std::vector<uint8_t> body;
+	DeviceInstanceId id = kNoInstance;
+	const size_t enabled = controlOfKey("fmsrc_enabled");
+	{
+		SceneRig rig;
+		id = rig.h.seat(0, levelAt(0.5f));
+		rk::SceneOwner& owner = fr::laneOf(rig.h.storage, 0)->bridge()->sceneOwner();
+		// SHARED BY DEFAULT: the write is refused, nothing is stored.
+		CHECK_FALSE(owner.setOffset(id, "fmsrc_enabled", 1, -1.0f));
+		CHECK_FALSE(fr::laneOf(rig.h.storage, 0)->bridge()->sceneTable().has(id, "fmsrc_enabled"));
+		// OPTED IN: B switches the oscillator off.
+		REQUIRE(owner.setFlag(id, "fmsrc_enabled", rk::SceneFlag::PerSound));
+		REQUIRE(owner.setOffset(id, "fmsrc_enabled", 1, -1.0f));
+		rig.weights({ 0.3f, 0.7f });
+		CHECK(rig.landed(0, id, enabled) == 0.0f);
+		rig.weights({ 0.7f, 0.3f });
+		CHECK(rig.landed(0, id, enabled) == 1.0f);
+		// AND OPTED OUT AGAIN: the flag drops its offsets and refuses new ones.
+		REQUIRE(owner.setFlag(id, "fmsrc_enabled", rk::SceneFlag::Shared));
+		CHECK_FALSE(owner.setOffset(id, "fmsrc_enabled", 1, -1.0f));
+		CHECK(fr::laneOf(rig.h.storage, 0)->bridge()->sceneTable().offsetOf(id, "fmsrc_enabled", 1) == 0.0f);
+		rig.weights({ 0.3f, 0.7f });
+		CHECK(rig.landed(0, id, enabled) == 1.0f);
+		// BACK IN, then saved.
+		REQUIRE(owner.setFlag(id, "fmsrc_enabled", rk::SceneFlag::PerSound));
+		REQUIRE(owner.setOffset(id, "fmsrc_enabled", 1, -1.0f));
+		// A CONTINUOUS CONTROL OPTED OUT takes no offset either.
+		REQUIRE(owner.setFlag(id, "fmsrc_level", rk::SceneFlag::Shared));
+		CHECK_FALSE(owner.setOffset(id, "fmsrc_level", 1, 0.1f));
+		const feathers::device::ByteSink sink { &body, [](void* ctx, const uint8_t* data, size_t n) {
+			                                       auto* v = static_cast<std::vector<uint8_t>*>(ctx);
+			                                       v->insert(v->end(), data, data + n);
+		                                       } };
+		REQUIRE(fr::kContainerOps.saveState(rig.h.storage, sink));
+	}
+	SceneRig fresh;
+	REQUIRE(fr::kContainerOps.loadState(fresh.h.storage, body.data(), body.size()));
+	for (size_t lane = 0; lane < 4; ++lane) {
+		fr::laneOf(fresh.h.storage, lane)->bridge()->drain();
+	}
+	rk::RackBridge* b = fr::laneOf(fresh.h.storage, 0)->bridge();
+	CHECK(b->sceneTable().flagOf(id, "fmsrc_enabled") == rk::SceneFlag::PerSound);
+	CHECK(b->sceneTable().offsetOf(id, "fmsrc_enabled", 1) == -1.0f);
+	CHECK(b->sceneTable().flagOf(id, "fmsrc_level") == rk::SceneFlag::Shared);
+	// THE LOADED PLUGIN PLAYS IT: the same pick at the same weights.
+	fresh.weights({ 0.3f, 0.7f });
+	CHECK(fresh.landed(0, id, enabled) == 0.0f);
+	fresh.weights({ 0.7f, 0.3f });
+	CHECK(fresh.landed(0, id, enabled) == 1.0f);
+}

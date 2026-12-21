@@ -344,6 +344,13 @@ struct AssignState {
 /// pointer with a context pointer, like every other entry here.
 using AssignWriter = std::function<void(float amount)>;
 
+/// **THE SOUND AN EDIT GOES TO, when the host edits per sound** (`OuterGate::soundEdit`): `sound` is its slot (0 to 7) and `liveCount` how many sounds
+/// are live. Plain data, copied out: never a pointer to something the host mutates.
+struct SoundEdit {
+	uint32_t sound = 0;
+	uint32_t liveCount = 0;
+};
+
 struct OuterGate {
 	const void* host = nullptr;
 	DeviceInstanceId self = kNoInstance;
@@ -384,6 +391,12 @@ struct OuterGate {
 	/// **WHERE THE UNDO STEP OF A ROUTE MADE FOR A LEAF HELD HERE IS KEPT, or null**: a container's host takes the step of a route its inner host made, into the one history
 	/// the editor has. Returns whether a history took it. Message thread.
 	bool (*assignRecord)(void* assignHost, AssignWriter write, float before, float after) = nullptr;
+	/// **THE SOUND AN EDIT OF A DEVICE HELD HERE GOES TO, or null**: asked on the message thread only. Null, or returning false, means "no per-sound
+	/// editing here": an edit writes the base. A reader that gets a sound still asks the one reach predicate before it writes an offset; the context
+	/// being present is not permission. `soundHost` is the host that answers. A gate hands both on to every container it provisions, as it does
+	/// `perVoiceUnavailable`.
+	const void* soundHost = nullptr;
+	bool (*soundEdit)(const void* soundHost, SoundEdit* out) = nullptr;
 };
 
 //------------------------------------------------------------------------------------//

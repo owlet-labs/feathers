@@ -479,6 +479,10 @@ void RackBridge::setField(DeviceInstanceId device, size_t control, float value) 
 		boundMacros_.write(control, value); // a hand's turn of a bound knob is the container's parameter being written
 		return;
 	}
+	// A PER-SOUND EDIT: with two or more live sounds, a control the scenes' writer takes has the named sound's offset written and the base left alone.
+	if (soundEdit_ != nullptr && routeSceneEdit(sceneSite(), record_.descriptorOf(device), device, control, value, fieldAt(device, control))) {
+		return;
+	}
 	// COERCED AS THE ENGINE WILL COERCE IT (`device::coerceControl`), so the record holds — and the
 	// editor draws — the number the engine uses.
 	const device::Descriptor* d = record_.descriptorOf(device);

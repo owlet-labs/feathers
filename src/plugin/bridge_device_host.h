@@ -140,6 +140,10 @@ public:
 			bridge_.setDeviceState(device, control - desc->params.size(), value);
 			return;
 		}
+		// A PER-SOUND EDIT: two or more live sounds, and a control the scenes' writer takes: the named sound's offset is written, the base is not.
+		if (rack::routeSceneEdit(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, value, fieldAt(device, control))) {
+			return;
+		}
 		bridge_.setDeviceControl(device, control, value);
 	}
 	void releaseField(DeviceInstanceId device, size_t control, float value) override {
@@ -148,7 +152,24 @@ public:
 			setField(device, control, value); // extra state: no engine reads a rise of it
 			return;
 		}
+		if (rack::routeSceneEdit(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, value, fieldAt(device, control))) {
+			return;
+		}
 		bridge_.releaseDeviceControl(device, control, value);
+	}
+	/// SCENES: whether a control is per sound here, the opt in or out, and what it shows (`rack/scene_edit.h`).
+	[[nodiscard]] SceneControl sceneControlOf(DeviceInstanceId device, size_t control) const override {
+		const rack::SceneControlState s = rack::sceneStateOf(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control);
+		return SceneControl { s.capable, s.perSound };
+	}
+	bool setScenePerSound(DeviceInstanceId device, size_t control, bool perSound) override {
+		const device::Descriptor* desc = bridge_.descriptorOf(device);
+		rack::SceneOwner* owner = bridge_.sceneSite().owner;
+		return owner != nullptr && desc != nullptr && control < desc->params.size()
+		       && owner->setFlag(device, desc->params[control].key, perSound ? rack::SceneFlag::PerSound : rack::SceneFlag::Shared);
+	}
+	[[nodiscard]] float sceneShownAt(DeviceInstanceId device, size_t control) const override {
+		return rack::sceneShown(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, fieldAt(device, control));
 	}
 	std::vector<backplane::Route> takePrunedRoutes() override { return bridge_.fragmentRecord().takePrunedRoutes(); }
 	/// THE HOST SLOTS' GESTURE ROAD (T6b) — the bridge owns the pool and the outbox.

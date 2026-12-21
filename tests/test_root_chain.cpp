@@ -3600,6 +3600,7 @@ struct SceneStand {
 		params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);
 		params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
 		synth.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge);
+		bridge.setSceneOwner(&synth.sceneOwner()); // as the plugin hands it
 		if (seat) {
 			REQUIRE(bridge.provisionRoot(true));
 			adopt();
@@ -3626,6 +3627,7 @@ struct SceneStand {
 	}
 	/// A BLOCK AS THE PLUGIN RUNS ONE: the weights the synth measured go back to the parameters (one block old), then the render.
 	void block() {
+		bridge.publishSoundWeights(synth.soundWeights());
 		params.setWeightSources(synth.soundWeights());
 		(void)publishEditorLanes(bridge, params, synth);
 		synth.render(l.data(), r.data(), 256);

@@ -34,6 +34,7 @@
 #include "rack/held_falls.h"
 #include "rack/published_chain.h"
 #include "rack/rack_engine.h"
+#include "rack/scene_edit.h"
 #include "rack/scene_owner.h"
 #include "rack/rack_state.h"
 #include "rack/nested_slots.h"
@@ -218,6 +219,8 @@ public:
 		outerDirtyHost_ = gate.dirtyHost;
 		outerMarkDirty_ = gate.markDirty;
 		perVoiceUnavailable_ = gate.perVoiceUnavailable;
+		soundHost_ = gate.soundHost;
+		soundEdit_ = gate.soundEdit;
 		// **A GATE THAT CARRIES NO ASSIGN SERVICES DOES NOT TAKE THEM AWAY**: the chain plugin's own lane gives its chain a gate of its own (`EngineLane::ensure`:
 		// an upstream test and nothing else), and that is no host to ask. Only a gate that offers them replaces what is kept, and only an empty gate (a chain let go
 		// of its host) clears it.
@@ -345,6 +348,9 @@ public:
 		};
 		// AND WHAT THIS CHAIN WAS TOLD ABOUT VOICES, handed on: a Chain inside a Rack has none either (backlog NO).
 		gate.perVoiceUnavailable = perVoiceUnavailable_;
+		// AND THE SOUND AN EDIT GOES TO, the same way: a chain inside this rack is edited per sound exactly when this rack is.
+		gate.soundHost = soundHost_;
+		gate.soundEdit = soundEdit_;
 		// AND THE ROUTES' REACH INTO A DEVICE HELD HERE, from this bridge, which owns the routes and every source's polarity (a macro's too).
 		gate.reachHost = this;
 		gate.routeReach = [](const void* host, DeviceInstanceId self, size_t control, float* lo, float* hi) {
@@ -403,6 +409,19 @@ public:
 
 	/// THE RECORD'S ROW. Absent is the declared default, never zero (`device_row.h`'s rule).
 	float fieldAt(DeviceInstanceId device, size_t control) const override;
+	/// SCENES: where an edit here goes and what a control shows (`rack/scene_edit.h`).
+	[[nodiscard]] SceneControl sceneControlOf(DeviceInstanceId device, size_t control) const override {
+		const SceneControlState s = sceneStateOf(sceneSite(), record_.descriptorOf(device), device, control);
+		return SceneControl { s.capable, s.perSound };
+	}
+	bool setScenePerSound(DeviceInstanceId device, size_t control, bool perSound) override {
+		const device::Descriptor* d = record_.descriptorOf(device);
+		return d != nullptr && control < d->params.size()
+		       && scenes_.setFlag(device, d->params[control].key, perSound ? SceneFlag::PerSound : SceneFlag::Shared);
+	}
+	[[nodiscard]] float sceneShownAt(DeviceInstanceId device, size_t control) const override {
+		return sceneShown(sceneSite(), record_.descriptorOf(device), device, control, fieldAt(device, control));
+	}
 	/// INTO THE RECORD, at once; the engine has it after the next drain.
 	void setField(DeviceInstanceId device, size_t control, float value) override;
 	/// A MOMENTARY'S RELEASE: held until a drain has the rise (`HeldFalls`).
@@ -1196,6 +1215,10 @@ private:
 	ContainerBodies bodies_;
 	/// THIS RACK'S SCENES (`scene_owner.h`): the table lives in `bodies_`; the owner publishes it to `engine_`.
 	SceneOwner scenes_;
+	/// WHAT THIS RACK'S HOLDER SAID ABOUT THE SOUND AN EDIT GOES TO (its gate's `soundEdit`), handed on to the chains inside it. Null: no per-sound editing.
+	const void* soundHost_ = nullptr;
+	bool (*soundEdit_)(const void*, device::SoundEdit*) = nullptr;
+	[[nodiscard]] SceneEditSite sceneSite() const noexcept { return SceneEditSite { const_cast<SceneOwner*>(&scenes_), soundHost_, soundEdit_ }; }
 	/// HOW EACH DEVICE'S CARD IS SHOWN — see `deviceFolded`. Message thread only, beside the bodies and for
 	/// the same reason: written by a load, read by a save, never published.
 	DeviceViews cardViews_;

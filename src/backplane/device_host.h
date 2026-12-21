@@ -149,6 +149,19 @@ public:
 	/// default writes at once, for a host with no engine behind it.
 	virtual void releaseField(DeviceInstanceId device, size_t control, float value) { setField(device, control, value); }
 
+	/// **WHETHER A CONTROL IS PER SOUND HERE** (scenes): `capable` says a "per sound / shared" choice may be offered on it (a modulation destination the
+	/// sound weights reach, not driven by a DAW slot); `perSound` says an edit with two or more live sounds goes to the edited sound's offset. A host
+	/// that edits no sound answers neither, and every edit writes the base.
+	struct SceneControl {
+		bool capable = false;
+		bool perSound = false;
+	};
+	[[nodiscard]] virtual SceneControl sceneControlOf(DeviceInstanceId, size_t) const { return {}; }
+	/// Opt a control in or out of per-sound editing (the flag a switch or a Choice needs to join in). False for a control that is not `capable`.
+	virtual bool setScenePerSound(DeviceInstanceId, size_t, bool) { return false; }
+	/// **WHAT THE CONTROL SHOWS**: `fieldAt`, the base, unless an edit would go to a sound's offset, then that sound's value (base + its offset).
+	[[nodiscard]] virtual float sceneShownAt(DeviceInstanceId device, size_t control) const { return fieldAt(device, control); }
+
 	/// HOW MANY FIELDS THAT DEVICE'S ROW ACTUALLY CARRIES.
 	///
 	/// IT IS NOT THE DEVICE'S CONTROL COUNT AND MUST NOT BE ASSUMED TO BE. `device_row.h`'s rule is

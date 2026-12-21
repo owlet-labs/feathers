@@ -17482,8 +17482,8 @@ TEST_CASE("glide, Sampler engine, Mono and Legato: the playback step follows the
 	}
 }
 
-TEST_CASE("glide, FM engine: Poly does not glide (an overlapped note is at its own pitch at once), and in Mono a note after a full release starts at its own pitch") {
-	for (const auto mode : { feathers::VoiceMode::Poly, feathers::VoiceMode::Mono }) {
+TEST_CASE("glide, FM engine: Poly does not glide (an overlapped note is at its own pitch at once); after a full release a Legato note starts at its own pitch and a Mono note glides from the last played key") {
+	for (const auto mode : { feathers::VoiceMode::Poly, feathers::VoiceMode::Legato, feathers::VoiceMode::Mono }) {
 		CAPTURE(static_cast<int>(mode));
 		HostedPlugin host;
 		host.growBuffers(512);
@@ -17498,7 +17498,7 @@ TEST_CASE("glide, FM engine: Poly does not glide (an overlapped note is at its o
 		EventList a;
 		a.pushNote(CLAP_EVENT_NOTE_ON, 0, static_cast<int16_t>(kNoteA), 1, 1.0);
 		(void)host.run(512, a);
-		if (mode == feathers::VoiceMode::Mono) { // a FULL release first: the key up and the voice gone
+		if (mode != feathers::VoiceMode::Poly) { // a FULL release first: the key up and the voice gone
 			EventList off;
 			off.pushNote(CLAP_EVENT_NOTE_OFF, 0, static_cast<int16_t>(kNoteA), 1, 0.0);
 			(void)host.run(512, off);
@@ -17510,7 +17510,14 @@ TEST_CASE("glide, FM engine: Poly does not glide (an overlapped note is at its o
 		EventList b;
 		b.pushNote(CLAP_EVENT_NOTE_ON, 0, static_cast<int16_t>(kNoteB), 2, 1.0);
 		(void)host.run(512, b);
-		CHECK(std::abs(enginePitch(host, feathers::OscType::Fm, 1.0) - kNoteB) < 1e-4); // at its own pitch, at once
+		const double pitch = enginePitch(host, feathers::OscType::Fm, 1.0);
+		if (mode == feathers::VoiceMode::Mono) {
+			CHECK(pitch < kNoteB - 1.0); // MONO: from the last played key (A), through the silence
+			CHECK(pitch > kNoteA);
+		}
+		else {
+			CHECK(std::abs(pitch - kNoteB) < 1e-4); // at its own pitch, at once
+		}
 	}
 }
 
@@ -17958,13 +17965,15 @@ struct RunNote {
 	double ctx = 0.0;      ///< the note context's
 	char road = '?';       ///< N: a new voice started; R: the playing voice moved and retriggered; M: moved only (legato)
 	double soundingBefore = 0.0; ///< voices sounding at the start of the block the note-on is in
+	double modPitchAfter = 0.0;  ///< the modulators' note pitch for the tick that starts there
 };
 
 /// A MONO RUN: `events` (note-ons on the 16-sample grid, inside a 64-sample block) in blocks of 64; each note-on's first tick read, and the
 /// road its note took told by the voice counters around it (a new voice counts a start; moveAndRetriggerVoice counts a retrigger; a plain
 /// move counts neither).
 std::vector<RunNote> runMonoRun(std::optional<feathers::OscType> engine, const std::string& file, const std::vector<ScriptEvent>& script, uint32_t total,
-                                int fmLanes = 1, int fmStackChoice = -1, double envReleaseSeconds = 0.0) {
+                                int fmLanes = 1, int fmStackChoice = -1, double envReleaseSeconds = 0.0,
+                                feathers::VoiceMode mode = feathers::VoiceMode::Mono) {
 	HostedPlugin host;
 	host.growBuffers(512);
 	const clap_plugin* p = host.plugin();
@@ -18010,7 +18019,7 @@ std::vector<RunNote> runMonoRun(std::optional<feathers::OscType> engine, const s
 		}
 	}
 	EventList params;
-	params.pushParam(0, static_cast<clap_id>(feathers::ParamId::VoiceMode), static_cast<double>(static_cast<int>(feathers::VoiceMode::Mono)));
+	params.pushParam(0, static_cast<clap_id>(feathers::ParamId::VoiceMode), static_cast<double>(static_cast<int>(mode)));
 	params.pushParam(0, static_cast<clap_id>(feathers::ParamId::GlideTime), kGlideTaper);
 	(void)host.run(512, params);
 	EventList none;
@@ -18042,6 +18051,7 @@ std::vector<RunNote> runMonoRun(std::optional<feathers::OscType> engine, const s
 			n.soundingBefore = soundingBefore;
 			n.osc = synthValue(p, CLAP_FEATHERS_SYNTH_OSC_PITCH);
 			n.ctx = synthValue(p, CLAP_FEATHERS_SYNTH_CONTEXT_PITCH);
+			n.modPitchAfter = synthValue(p, CLAP_FEATHERS_SYNTH_MOD_NOTE_PITCH);
 			n.road = synthValue(p, CLAP_FEATHERS_SYNTH_VOICE_STARTS) > starts ? 'N'
 			         : synthValue(p, CLAP_FEATHERS_SYNTH_VOICE_RETRIGGERS) > retriggers ? 'R'
 			                                                                             : 'M';
@@ -18110,30 +18120,48 @@ TEST_CASE("glide, a Mono run of 64 notes (overlapped, staccato in the tail, mixe
 	}
 }
 
-TEST_CASE("glide, Mono, short notes: a gap sweep from inside the tail to after the voice has gone idle, FM beside the classic: where the second note snaps, and whether a voice was still sounding") {
+TEST_CASE("glide, short notes: a gap sweep from inside the tail to after the voice has gone idle, classic, FM and Sampler: in Mono every second note glides from the last played key, in Legato none does (not an overlap)") {
 	const SamplerFolder folder;
+	const std::string file = folder.write("glide.wav", samplerSine(96000));
 	const std::vector<uint32_t> gaps { 32, 480, 2400, 4800, 9600, 14400, 19200, 24000, 28800, 33600, 38400, 48000, 72000, 96000, 144000 };
-	for (const uint32_t length : { 2400u, 9600u }) { // a short note: 50 ms and 200 ms held
-		for (const auto engine : { std::optional<feathers::OscType> {}, std::optional<feathers::OscType> { feathers::OscType::Fm } }) {
-			const std::string engineName = engine.has_value() ? "FM" : "classic";
-			std::string line;
-			for (const uint32_t gap : gaps) {
-				const uint32_t aOn = 16;
-				const uint32_t aOff = aOn + length;
-				const uint32_t bOn = ((aOff + gap) / 64) * 64 + 16;
-				const std::vector<ScriptEvent> script { ScriptEvent { aOn, Ev::On, 48, 1 }, ScriptEvent { aOff, Ev::Off, 48, 1 }, ScriptEvent { bOn, Ev::On, 72, 2 } };
-				const std::vector<RunNote> notes = runMonoRun(engine, std::string {}, script, bOn + 512);
-				REQUIRE(notes.size() == 2);
-				const RunNote& b = notes[1];
-				CAPTURE(gap);
-				CHECK(std::abs(b.ctx - b.osc) <= 1e-5);
-				line += " " + std::to_string(gap * 1000 / 48000) + "ms:" + (std::abs(b.osc - b.key) < 1e-6 ? "S" : "G") + (std::abs(b.ctx - b.key) < 1e-6 ? "S" : "G") + b.road
-				        + (b.soundingBefore > 0.0 ? "+" : "0");
+	for (const auto mode : { feathers::VoiceMode::Mono, feathers::VoiceMode::Legato }) {
+		for (const uint32_t length : { 2400u, 9600u }) { // a short note: 50 ms and 200 ms held
+			for (const auto engine : { std::optional<feathers::OscType> {}, std::optional<feathers::OscType> { feathers::OscType::Fm },
+			                           std::optional<feathers::OscType> { feathers::OscType::Sampler } }) {
+				const std::string engineName = engine.has_value() ? (*engine == feathers::OscType::Fm ? "FM" : "Sampler") : "classic";
+				const std::string modeName = mode == feathers::VoiceMode::Mono ? "Mono" : "Legato";
+				CAPTURE(engineName);
+				CAPTURE(modeName);
+				CAPTURE(length);
+				std::string line;
+				bool snapped = false;
+				for (const uint32_t gap : gaps) {
+					const uint32_t aOn = 16;
+					const uint32_t aOff = aOn + length;
+					const uint32_t bOn = ((aOff + gap) / 64) * 64 + 16;
+					const std::vector<ScriptEvent> script { ScriptEvent { aOn, Ev::On, 48, 1 }, ScriptEvent { aOff, Ev::Off, 48, 1 }, ScriptEvent { bOn, Ev::On, 72, 2 } };
+					const std::vector<RunNote> notes = runMonoRun(engine, file, script, bOn + 512, 1, -1, 0.0, mode);
+					REQUIRE(notes.size() == 2);
+					const RunNote& b = notes[1];
+					CAPTURE(gap);
+					const bool glided = std::abs(b.osc - b.key) > 1e-6;
+					CHECK(std::abs(b.ctx - b.osc) <= 1e-5);
+					if (mode == feathers::VoiceMode::Mono) {
+						CHECK(glided); // MONO: from the last played key, sounding or not
+					}
+					else {
+						CHECK_FALSE(glided); // LEGATO: only an overlap glides; a note after the key was let go starts at its own pitch, tail or none
+					}
+					snapped = snapped || !glided;
+					line += " " + std::to_string(gap * 1000 / 48000) + "ms:" + (glided ? "G" : "S") + (b.soundingBefore > 0.0 ? "+" : "0");
+				}
+				if (mode == feathers::VoiceMode::Legato) {
+					CHECK(snapped); // not vacuous: the sweep reaches past the tail, where Legato snaps
+				}
+				MESSAGE(modeName << ", held " << (length * 1000 / 48000) << " ms / " << engineName << " (gap:glide, sounding-before):" << line);
 			}
-			MESSAGE("held " << length * 1000 / 48000 << " ms / " << engineName << " (gap:osc ctx road sounding-before):" << line);
 		}
 	}
-	(void)folder;
 }
 
 TEST_CASE("glide, Mono, short notes on a heavy FM patch (four lanes, each a stack of eight): per note, glide or snap, against the classic and a light FM patch") {
@@ -18178,7 +18206,7 @@ TEST_CASE("glide, Mono, short notes on a heavy FM patch (four lanes, each a stac
 
 namespace {
 /// HOW LONG A NOTE HELD 50 ms SOUNDS AFTER ITS KEY IS LET GO, in samples, to the 64-sample block: until no voice is sounding (Idle).
-uint32_t samplesToIdle(std::optional<feathers::OscType> engine, double envRelease) {
+uint32_t samplesToIdle(std::optional<feathers::OscType> engine, double envRelease, const std::string& file) {
 	constexpr uint32_t kHeld = 2400;
 	uint32_t idleAt = 0;
 	// one note, then read the sounding count after every block: runMonoRun reads only at note-ons, so a second key far away is the probe's
@@ -18186,7 +18214,7 @@ uint32_t samplesToIdle(std::optional<feathers::OscType> engine, double envReleas
 	for (uint32_t gap = 64; gap < 48000 * 4; gap += (gap < 14400 ? 64 : 960)) {
 		const uint32_t bOn = ((16 + kHeld + gap) / 64) * 64 + 16;
 		const std::vector<ScriptEvent> script { ScriptEvent { 16, Ev::On, 48, 1 }, ScriptEvent { 16 + kHeld, Ev::Off, 48, 1 }, ScriptEvent { bOn, Ev::On, 72, 2 } };
-		const std::vector<RunNote> notes = runMonoRun(engine, std::string {}, script, bOn + 128, 1, -1, envRelease);
+		const std::vector<RunNote> notes = runMonoRun(engine, file, script, bOn + 128, 1, -1, envRelease);
 		if (notes.size() == 2 && notes[1].soundingBefore == 0.0) {
 			idleAt = bOn - (16 + kHeld);
 			break;
@@ -18196,32 +18224,44 @@ uint32_t samplesToIdle(std::optional<feathers::OscType> engine, double envReleas
 }
 } // namespace
 
-TEST_CASE("glide, Mono, the amp Release at 10, 50 and 200 ms: a staccato note glides while the previous voice is sounding and snaps once it is Idle, at the same gap in FM and the classic") {
+TEST_CASE("glide, the amp Release at 10, 50 and 200 ms: a staccato note in Mono always glides from the last played key, in Legato never (not an overlap), in the tail and after it, in the classic, FM and Sampler alike") {
 	// WHAT DECIDES IT: the manager's mono retrigger counts the previous voice as playing while it holds an active voice (`fromPlayingVoice`,
 	// sst voicemanager_impl.h ~1056); the synth hands the voice back only when it goes Idle (`voiceEnded_`, synth.cpp ~4263), which is when its
 	// level — the edge times what the strip's envelope routes into Voice Level — has reached 0 and the late road's delay has drained.
 	constexpr uint32_t kHeld = 2400;
+	const SamplerFolder folder;
+	const std::string file = folder.write("glide.wav", samplerSine(96000));
+	for (const auto mode : { feathers::VoiceMode::Mono, feathers::VoiceMode::Legato })
 	for (const double release : { 0.010, 0.050, 0.200 }) {
-		for (const auto engine : { std::optional<feathers::OscType> {}, std::optional<feathers::OscType> { feathers::OscType::Fm } }) {
-			const std::string engineName = engine.has_value() ? "FM" : "classic";
+		for (const auto engine : { std::optional<feathers::OscType> {}, std::optional<feathers::OscType> { feathers::OscType::Fm },
+		                           std::optional<feathers::OscType> { feathers::OscType::Sampler } }) {
+			const std::string engineName = engine.has_value() ? (*engine == feathers::OscType::Fm ? "FM" : "Sampler") : "classic";
+			const std::string modeName = mode == feathers::VoiceMode::Mono ? "Mono" : "Legato";
 			CAPTURE(release);
 			CAPTURE(engineName);
-			const uint32_t idle = samplesToIdle(engine, release);
+			CAPTURE(modeName);
+			const uint32_t idle = samplesToIdle(engine, release, file);
 			REQUIRE(idle > 0);
 			std::string line;
 			for (const double k : { 0.5, 0.9, 1.1, 2.0 }) {
 				const uint32_t gap = static_cast<uint32_t>(k * idle);
 				const uint32_t bOn = ((16 + kHeld + gap) / 64) * 64 + 16;
 				const std::vector<ScriptEvent> script { ScriptEvent { 16, Ev::On, 48, 1 }, ScriptEvent { 16 + kHeld, Ev::Off, 48, 1 }, ScriptEvent { bOn, Ev::On, 72, 2 } };
-				const std::vector<RunNote> notes = runMonoRun(engine, std::string {}, script, bOn + 512, 1, -1, release);
+				const std::vector<RunNote> notes = runMonoRun(engine, file, script, bOn + 512, 1, -1, release, mode);
 				REQUIRE(notes.size() == 2);
 				const RunNote& b = notes[1];
 				const bool glided = std::abs(b.osc - b.key) > 1e-6;
 				CHECK(std::abs(b.ctx - b.osc) <= 1e-5);
-				CHECK(glided == (b.soundingBefore > 0.0)); // glide exactly while a voice still sounds
+				CHECK(std::abs(b.modPitchAfter - b.ctx) <= 1e-4); // the modulators' note pitch follows it
+				if (mode == feathers::VoiceMode::Mono) {
+					CHECK(glided); // MONO: always, from the last played key
+				}
+				else {
+					CHECK_FALSE(glided); // LEGATO: not an overlap, so its own pitch, in the tail or after it
+				}
 				line += " " + std::to_string(k).substr(0, 3) + "x:" + (glided ? "G" : "S");
 			}
-			MESSAGE("release " << release * 1000.0 << " ms / " << engineName << ": idle " << (idle * 1000.0 / 48000.0) << " ms after the key;" << line);
+			MESSAGE(modeName << ", release " << release * 1000.0 << " ms / " << engineName << ": idle " << (idle * 1000.0 / 48000.0) << " ms after the key;" << line);
 		}
 	}
 }

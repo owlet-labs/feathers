@@ -1809,6 +1809,12 @@ private:
 	uint64_t deliveredCount_ = 0;
 	uint64_t samplesRendered_ = 0;
 	float modNotePitchSeen_ = 0.0f; ///< TEST ONLY: the modulators' last tick context's note pitch
+	/// **THE LAST PLAYED KEY'S RESTING PITCH IN MONO** (semitones), which the next Mono note glides from even after silence. ONE for the
+	/// instance, as the voice manager's mono group is (`kGroup`: every channel and port share it). Forgotten by `reset` (a host's reset, an
+	/// activate at a new rate). NOT SAVED WITH THE PATCH, by design: a reload is a fresh performance, and its first note has no predecessor,
+	/// as a held note does not survive a reload either.
+	double lastMonoPitch_ = 0.0;
+	bool haveLastMonoPitch_ = false;
 
 	/// End this control tick's record of what the lane saw. Returns how many notes that was.
 	size_t runNoteLane();

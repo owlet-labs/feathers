@@ -277,6 +277,7 @@ void Synth::activate(double sampleRate, int maxFrames) {
 
 void Synth::reset() {
 	voiceManager_->allSoundsOff();
+	haveLastMonoPitch_ = false; // a reset forgets the last played key: the next Mono note starts at its own pitch
 	outputLevelPrimed_ = false; // the Level fader's ramp starts over at its value, as the voices do from silence
 	for (Voice& v : voices_) {
 		// allSoundsOff terminates what the manager knows about, which leaves the steal fades it just
@@ -5338,16 +5339,22 @@ int32_t Synth::Responder::initializeMultipleVoices(
 
 		const double target = synth.targetSemitonesFor(*voice);
 		const double glide = synth.glideSecondsNow();
-		// THE NOTE CONTEXT'S GLIDE, AS THE OSCILLATOR'S: a mono retrigger from a playing voice glides from the previous key's resting pitch;
-		// any other note starts at its own pitch (a note after a full release, every Poly note).
+		// **WHERE A NOTE GLIDES FROM** (the oscillator and the note context alike): a mono retrigger from a playing voice, from the key the
+		// manager hands over, at its resting pitch; and IN MONO, ALWAYS FROM THE LAST PLAYED KEY, EVEN AFTER SILENCE (by design: Mono glides
+		// from the last pitch played, whether or not a voice still sounds; Legato glides only on an overlap, so a Legato note after a full
+		// release, and every Poly note, starts at its own pitch).
+		const bool monoMode = synth.params_.voiceMode() == VoiceMode::Mono;
+		bool glides = false;
+		double from = target;
 		if (glide > 0.0 && instructions[index].fromPlayingVoice) {
-			synth.setGlide(*voice,
-			               synth.semitonesForKey(static_cast<int16_t>(instructions[index].continuationData), voice->channel, voice->retuneSemitones),
-			               target, glide);
+			glides = true;
+			from = synth.semitonesForKey(static_cast<int16_t>(instructions[index].continuationData), voice->channel, voice->retuneSemitones);
 		}
-		else {
-			synth.setGlide(*voice, target, target, 0.0);
+		else if (glide > 0.0 && monoMode && synth.haveLastMonoPitch_) {
+			glides = true;
+			from = synth.lastMonoPitch_;
 		}
+		synth.setGlide(*voice, glides ? from : target, target, glides ? glide : 0.0);
 		// EVERY PART THE SAME WAY, EACH AT ITS PLACE IN THE FAN (backlog KE): the offset is added to both ends of
 		// a retrigger's glide, so the whole stack slides as one. Part 0 of a stack of one is the voice exactly.
 		for (int part = 0; part < voice->stackCount; ++part) {
@@ -5355,15 +5362,11 @@ int32_t Synth::Responder::initializeMultipleVoices(
 			Voice::StackPart& p = voice->parts[static_cast<size_t>(part)];
 			const double partTarget = synth.partTargetFor(*voice, target, part);
 			osc.setGlideSeconds(glide);
-			if (glide > 0.0 && instructions[index].fromPlayingVoice) {
-				// A mono retrigger: this voice is replacing one that was already sounding, and the manager
-				// hands over the key it was on. Starting there and gliding to the new note is what makes
+			if (glides) {
+				// A mono retrigger: this voice is replacing one that was already sounding (the manager hands over the key it was on),
+				// or in Mono the last played key's pitch after silence. Starting there and gliding to the new note is what makes
 				// portamento work across a retrigger — starting at the new note would glide from nowhere.
-				osc.setPitch(synth.partTargetFor(*voice,
-				                                 synth.semitonesForKey(
-				                                     static_cast<int16_t>(instructions[index].continuationData),
-				                                     voice->channel, voice->retuneSemitones),
-				                                 part));
+				osc.setPitch(synth.partTargetFor(*voice, from, part));
 				osc.glideToPitch(partTarget);
 			}
 			else {
@@ -5374,6 +5377,12 @@ int32_t Synth::Responder::initializeMultipleVoices(
 		}
 		voice->lastTargetSemitones = target;
 		voice->haveTarget = true;
+		// THE LAST PLAYED KEY, for the next Mono note to glide from: every Mono voice start (a note-on, and a return to a held key, which is
+		// the pitch then heard), at its resting pitch.
+		if (monoMode) {
+			synth.lastMonoPitch_ = synth.semitonesForKey(voice->key, voice->channel, voice->retuneSemitones);
+			synth.haveLastMonoPitch_ = true;
+		}
 
 		// ANALOG, AND IT IS THE SONG'S PHASE NOW RATHER THAN THIS SLOT'S (V27). Placed here rather
 		// than beside the reset because it needs the note's TARGET pitch, which is settled just

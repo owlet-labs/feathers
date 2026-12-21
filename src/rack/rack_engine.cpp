@@ -2509,6 +2509,7 @@ device::OuterSources RackEngine::outerSourcesFor(DeviceInstanceId self) const no
 	outer.voices = voices_;
 	// THE SCENE WEIGHTS REACH ONE LEVEL IN: named only by an engine that holds them in its own cells.
 	outer.sceneWeights = sceneWeightFirst_;
+	outer.sceneWeightCount = sceneWeightFirst_ == kNoSceneWeights ? 0 : kSceneCount;
 	outer.arrival = [](const void* host, DeviceInstanceId who) -> uint32_t {
 		const auto* e = static_cast<const RackEngine*>(host);
 		const size_t lane = e->slotOf(who);
@@ -3031,7 +3032,7 @@ void RackEngine::refreshSceneCells() noexcept {
 		}
 	}
 	else if (outer_.sceneWeights != device::OuterSources::kNoSceneWeights && outer_.cell != nullptr) {
-		for (size_t k = 0; k < kSceneCount; ++k) {
+		for (size_t k = 0; k < kSceneCount && k < outer_.sceneWeightCount; ++k) { // a null cell is read as 0 (`sceneTerm`)
 			sceneCells_[k] = outer_.cell(outer_.host, backplane::Source::core(outer_.sceneWeights + k));
 		}
 	}

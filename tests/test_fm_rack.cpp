@@ -1230,7 +1230,7 @@ struct SceneRig {
 	SceneHost host;
 	std::array<float, 16>& core = host.core;
 	Holder h;
-	SceneRig() {
+	explicit SceneRig(bool publishWeights = true) {
 		feathers::device::OuterSources outer;
 		outer.host = &host;
 		outer.cell = [](const void* hp, bp::Source s) -> const float* {
@@ -1238,7 +1238,8 @@ struct SceneRig {
 			return !s.isDevice() && s.index < c->size() ? &(*c)[s.index] : nullptr;
 		};
 		outer.upstream = [](const void*, DeviceInstanceId, bp::Source) { return true; };
-		outer.sceneWeights = kFirstWeight;
+		outer.sceneWeights = publishWeights ? kFirstWeight : feathers::device::OuterSources::kNoSceneWeights;
+		outer.sceneWeightCount = publishWeights ? rk::kSceneCount : 0;
 		outer.window = [](const void* hp, bp::Source s) -> const float* {
 			return !s.isDevice() && s.index == 1 ? static_cast<const SceneHost*>(hp)->ramp.data() : nullptr;
 		};
@@ -1566,4 +1567,21 @@ TEST_CASE("scenes: one reach predicate: no weights here, or a chain the scenes d
 	rig.install(0, table);
 	CHECK(rig.landed(0, id, level) == doctest::Approx(0.7f).epsilon(1e-6));
 	CHECK_FALSE(e.sceneReaches(e.slotCount() + 1)); // no such slot
+}
+
+TEST_CASE("scenes: a host that never publishes weights resolves bit for bit as before, and takes no entries") {
+	const fs::Settings a = sawMix();
+	const auto want = reference(a, 57.0f, 0);
+	SceneRig rig(false);
+	const DeviceInstanceId id = rig.h.seat(0, a);
+	rk::SceneTable table;
+	table.setOffset(id, "fmsrc_level", 0, -0.5f);
+	rig.weights({ 1.0f }); // cells exist in the host, but it does not name them
+	const auto snap = table.snapshotFor(rig.engine(0));
+	CHECK(snap->rows.empty());
+	CHECK(snap->refused == 1);
+	rig.engine(0).installScenes(snap.get());
+	CHECK(rig.landed(0, id, controlOfKey("fmsrc_level")) == a.level);
+	CHECK(rig.engine(0).sceneWeightsForTest() == rk::SceneWeights {});
+	CHECK(same(rig.h.play(0, 57.0f, kTotal, 64), want));
 }

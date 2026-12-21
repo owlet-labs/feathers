@@ -17964,7 +17964,7 @@ struct RunNote {
 /// road its note took told by the voice counters around it (a new voice counts a start; moveAndRetriggerVoice counts a retrigger; a plain
 /// move counts neither).
 std::vector<RunNote> runMonoRun(std::optional<feathers::OscType> engine, const std::string& file, const std::vector<ScriptEvent>& script, uint32_t total,
-                                int fmLanes = 1, int fmStackChoice = -1) {
+                                int fmLanes = 1, int fmStackChoice = -1, double envReleaseSeconds = 0.0) {
 	HostedPlugin host;
 	host.growBuffers(512);
 	const clap_plugin* p = host.plugin();
@@ -17987,6 +17987,23 @@ std::vector<RunNote> runMonoRun(std::optional<feathers::OscType> engine, const s
 		}
 		EventList quiet;
 		for (int b = 0; b < 4; ++b) {
+			mainThreadVisit(p);
+			(void)chainExt(p)->provision(p);
+			(void)host.run(512, quiet);
+		}
+	}
+	if (envReleaseSeconds > 0.0) { // THE AMP ENVELOPE'S RELEASE: the strip's DAHDSR, the one the default patch routes into Voice Level
+		EventList first;
+		mainThreadVisit(p);
+		(void)chainExt(p)->provision(p);
+		(void)host.run(512, first);
+		bool set = false; // the first strip slot with an Env Release (a fresh instance's strip may open with its bound macros)
+		for (uint32_t slot = 0; slot < 4 && !set; ++slot) {
+			set = chainExt(p)->set_control(p, CLAP_FEATHERS_TEST_STRIP | slot, "Env Release", std::log2(envReleaseSeconds));
+		}
+		REQUIRE(set);
+		EventList quiet;
+		for (int b = 0; b < 2; ++b) {
 			mainThreadVisit(p);
 			(void)chainExt(p)->provision(p);
 			(void)host.run(512, quiet);
@@ -18155,6 +18172,56 @@ TEST_CASE("glide, Mono, short notes on a heavy FM patch (four lanes, each a stac
 				sounding += static_cast<char>('0' + std::min(9, static_cast<int>(n.soundingBefore)));
 			}
 			MESSAGE((period * 1000 / 48000) << " ms apart / " << run.name << ": osc " << osc << "  ctx " << ctx << "  road " << road << "  sounding-before " << sounding);
+		}
+	}
+}
+
+namespace {
+/// HOW LONG A NOTE HELD 50 ms SOUNDS AFTER ITS KEY IS LET GO, in samples, to the 64-sample block: until no voice is sounding (Idle).
+uint32_t samplesToIdle(std::optional<feathers::OscType> engine, double envRelease) {
+	constexpr uint32_t kHeld = 2400;
+	uint32_t idleAt = 0;
+	// one note, then read the sounding count after every block: runMonoRun reads only at note-ons, so a second key far away is the probe's
+	// end; the count is read through a run of single-note scripts at growing gaps instead (the first gap at which B finds nothing sounding)
+	for (uint32_t gap = 64; gap < 48000 * 4; gap += (gap < 14400 ? 64 : 960)) {
+		const uint32_t bOn = ((16 + kHeld + gap) / 64) * 64 + 16;
+		const std::vector<ScriptEvent> script { ScriptEvent { 16, Ev::On, 48, 1 }, ScriptEvent { 16 + kHeld, Ev::Off, 48, 1 }, ScriptEvent { bOn, Ev::On, 72, 2 } };
+		const std::vector<RunNote> notes = runMonoRun(engine, std::string {}, script, bOn + 128, 1, -1, envRelease);
+		if (notes.size() == 2 && notes[1].soundingBefore == 0.0) {
+			idleAt = bOn - (16 + kHeld);
+			break;
+		}
+	}
+	return idleAt;
+}
+} // namespace
+
+TEST_CASE("glide, Mono, the amp Release at 10, 50 and 200 ms: a staccato note glides while the previous voice is sounding and snaps once it is Idle, at the same gap in FM and the classic") {
+	// WHAT DECIDES IT: the manager's mono retrigger counts the previous voice as playing while it holds an active voice (`fromPlayingVoice`,
+	// sst voicemanager_impl.h ~1056); the synth hands the voice back only when it goes Idle (`voiceEnded_`, synth.cpp ~4263), which is when its
+	// level — the edge times what the strip's envelope routes into Voice Level — has reached 0 and the late road's delay has drained.
+	constexpr uint32_t kHeld = 2400;
+	for (const double release : { 0.010, 0.050, 0.200 }) {
+		for (const auto engine : { std::optional<feathers::OscType> {}, std::optional<feathers::OscType> { feathers::OscType::Fm } }) {
+			const std::string engineName = engine.has_value() ? "FM" : "classic";
+			CAPTURE(release);
+			CAPTURE(engineName);
+			const uint32_t idle = samplesToIdle(engine, release);
+			REQUIRE(idle > 0);
+			std::string line;
+			for (const double k : { 0.5, 0.9, 1.1, 2.0 }) {
+				const uint32_t gap = static_cast<uint32_t>(k * idle);
+				const uint32_t bOn = ((16 + kHeld + gap) / 64) * 64 + 16;
+				const std::vector<ScriptEvent> script { ScriptEvent { 16, Ev::On, 48, 1 }, ScriptEvent { 16 + kHeld, Ev::Off, 48, 1 }, ScriptEvent { bOn, Ev::On, 72, 2 } };
+				const std::vector<RunNote> notes = runMonoRun(engine, std::string {}, script, bOn + 512, 1, -1, release);
+				REQUIRE(notes.size() == 2);
+				const RunNote& b = notes[1];
+				const bool glided = std::abs(b.osc - b.key) > 1e-6;
+				CHECK(std::abs(b.ctx - b.osc) <= 1e-5);
+				CHECK(glided == (b.soundingBefore > 0.0)); // glide exactly while a voice still sounds
+				line += " " + std::to_string(k).substr(0, 3) + "x:" + (glided ? "G" : "S");
+			}
+			MESSAGE("release " << release * 1000.0 << " ms / " << engineName << ": idle " << (idle * 1000.0 / 48000.0) << " ms after the key;" << line);
 		}
 	}
 }

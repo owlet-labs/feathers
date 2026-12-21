@@ -17179,7 +17179,7 @@ constexpr double kNoteB = 72.0;
 constexpr double kNoteC = 60.0;
 constexpr uint32_t kRetargetAfter = 1000; // note B, overlapped (A still held), this many samples after note A: sample 40 of its tick
 
-enum class Ev { On, Off, Bend };
+enum class Ev { On, Off, Bend, GlideTime };
 /// ONE EVENT OF A SCRIPT, at a sample counted from the script's start (a multiple of 512 of the render clock). A bend is 14-bit, 8192 centre.
 struct ScriptEvent {
 	uint32_t at = 0;
@@ -17187,6 +17187,7 @@ struct ScriptEvent {
 	int key = 0;
 	int id = 0;
 	int bend = 8192;
+	double value = 0.0; ///< GlideTime: the control value
 };
 
 /// WHERE A GLIDE GOES AND WHEN: from `from` (a script sample), towards `target`, from `start`, the pitch the closed form had there.
@@ -17351,6 +17352,9 @@ GlideRun runScript(const GlideSetup& setup, uint32_t block, const std::vector<Sc
 			}
 			else if (e.kind == Ev::Off) {
 				events.pushNote(CLAP_EVENT_NOTE_OFF, t, static_cast<int16_t>(e.key), e.id, 0.0);
+			}
+			else if (e.kind == Ev::GlideTime) {
+				events.pushParam(t, static_cast<clap_id>(feathers::ParamId::GlideTime), e.value);
 			}
 			else {
 				events.pushMidi(t, 0xE0, static_cast<uint8_t>(e.bend & 0x7f), static_cast<uint8_t>((e.bend >> 7) & 0x7f));
@@ -17609,10 +17613,12 @@ TEST_CASE("glide, the Sampler and the FM voice play the same pitch at the same s
 	}
 }
 
-TEST_CASE("glide, a reset mid-glide (the host's reset, and an activate at a new rate): the next note starts at its own pitch, and so does the modulators' note pitch, in Legato") {
+TEST_CASE("glide, a reset mid-glide (the host's reset, and an activate at a new rate): the next note starts at its own pitch, and so does the modulators' note pitch, in Legato and Mono") {
 	// AN ACTIVATE AT THE SAME RATE KEEPS THE VOICES SOUNDING (a processing restart is not a musical event), so a glide in progress goes on
 	// through it; these are the two roads that end the voices.
+	for (const auto mode : { feathers::VoiceMode::Legato, feathers::VoiceMode::Mono })
 	for (const bool newRate : { false, true }) {
+		CAPTURE(static_cast<int>(mode));
 		CAPTURE(newRate);
 		HostedPlugin host;
 		host.growBuffers(512);
@@ -17620,7 +17626,7 @@ TEST_CASE("glide, a reset mid-glide (the host's reset, and an activate at a new 
 		REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
 		(void)setOscillator(host, 0, fsrc::Kind::Basic, std::string {}, 1.0f);
 		EventList params;
-		params.pushParam(0, static_cast<clap_id>(feathers::ParamId::VoiceMode), static_cast<double>(static_cast<int>(feathers::VoiceMode::Legato)));
+		params.pushParam(0, static_cast<clap_id>(feathers::ParamId::VoiceMode), static_cast<double>(static_cast<int>(mode)));
 		params.pushParam(0, static_cast<clap_id>(feathers::ParamId::GlideTime), kGlideTaper);
 		(void)host.run(512, params);
 		EventList a;
@@ -17735,13 +17741,13 @@ ZipperReading measureZipper(double from, double to, double tau, size_t window) {
 }
 } // namespace
 
-TEST_CASE("glide, the zipper: the FM render's tick-rate sideband is the one a sine held per 64-sample tick has, and the per-sample glide has none, for 5 octaves at τ 50 ms and 1 octave at τ 100 ms") {
+TEST_CASE("glide, the zipper: the FM render's tick-rate sideband is the one a sine held per 64-sample tick has, and the per-sample glide has none, for 5 octaves at τ 10 ms and 50 ms and 1 octave at τ 100 ms") {
 	struct Glide {
 		double from;
 		double to;
 		double tau;
 	};
-	for (const Glide g : { Glide { 36.0, 96.0, 0.050 }, Glide { 60.0, 72.0, 0.100 } }) {
+	for (const Glide g : { Glide { 36.0, 96.0, 0.010 }, Glide { 36.0, 96.0, 0.050 }, Glide { 60.0, 72.0, 0.100 } }) {
 		CAPTURE(g.to - g.from);
 		CAPTURE(g.tau);
 		const ZipperReading r = measureZipper(g.from, g.to, g.tau, 2400);
@@ -17749,6 +17755,121 @@ TEST_CASE("glide, the zipper: the FM render's tick-rate sideband is the one a si
 		                 << " st; 750 Hz sideband: render " << r.render << " dBc, held-per-tick model " << r.stepped << " dBc, per-sample " << r.perSample << " dBc");
 		CHECK(std::abs(r.render - r.stepped) < 3.0); // the render steps as the model says: the measure sees the mechanism
 		CHECK(r.perSample < r.stepped - 20.0);        // and the per-sample glide is far below it: the measure can tell the two apart
+	}
+}
+
+namespace {
+struct ParityRead {
+	uint32_t at = 0;   ///< the script sample the next chunk starts on
+	double osc = 0.0;  ///< the newest voice's oscillator: its glided pitch there
+	double ctx = 0.0;  ///< the note context a chunk starting there is handed
+	double mod = 0.0;  ///< the modulators' note pitch
+};
+
+/// THE CLASSIC ENGINE (the default, V5) IN `mode`, `script` played in host blocks cycling through `blocks`, every reading taken after each.
+std::vector<ParityRead> runParity(feathers::VoiceMode mode, const std::vector<ScriptEvent>& script, const std::vector<uint32_t>& blocks, uint32_t total) {
+	HostedPlugin host;
+	host.growBuffers(512);
+	const clap_plugin* p = host.plugin();
+	EventList params;
+	params.pushParam(0, static_cast<clap_id>(feathers::ParamId::VoiceMode), static_cast<double>(static_cast<int>(mode)));
+	params.pushParam(0, static_cast<clap_id>(feathers::ParamId::GlideTime), kGlideTaper);
+	(void)host.run(512, params);
+	EventList none;
+	(void)host.run(512, none);
+	REQUIRE(static_cast<uint64_t>(synthValue(p, CLAP_FEATHERS_SYNTH_SAMPLES_RENDERED)) % 64 == 0);
+	std::vector<ParityRead> out;
+	size_t next = 0;
+	size_t b = 0;
+	for (uint32_t done = 0; done < total;) {
+		const uint32_t n = blocks[b++ % blocks.size()];
+		EventList events;
+		for (; next < script.size() && script[next].at < done + n; ++next) {
+			const ScriptEvent& e = script[next];
+			const uint32_t t = e.at - done;
+			if (e.kind == Ev::On) {
+				events.pushNote(CLAP_EVENT_NOTE_ON, t, static_cast<int16_t>(e.key), e.id, 1.0);
+			}
+			else if (e.kind == Ev::Off) {
+				events.pushNote(CLAP_EVENT_NOTE_OFF, t, static_cast<int16_t>(e.key), e.id, 0.0);
+			}
+			else if (e.kind == Ev::GlideTime) {
+				events.pushParam(t, static_cast<clap_id>(feathers::ParamId::GlideTime), e.value);
+			}
+		}
+		(void)host.run(n, events);
+		done += n;
+		if (synthValue(p, CLAP_FEATHERS_SYNTH_SOUNDING_VOICES) > 0.0) {
+			out.push_back(ParityRead { done, synthValue(p, CLAP_FEATHERS_SYNTH_OSC_PITCH), synthValue(p, CLAP_FEATHERS_SYNTH_CONTEXT_PITCH),
+			                           synthValue(p, CLAP_FEATHERS_SYNTH_MOD_NOTE_PITCH) });
+		}
+	}
+	return out;
+}
+
+/// A FAST RUN: A; B overlapped (in Mono a retrigger from a playing voice); C overlapped while B's glide is well under way (B's ends mid-glide);
+/// Glide Time moved mid-way through C's glide, its target unchanged. `onGrid` puts every event on a multiple of 16 samples.
+std::vector<ScriptEvent> parityScript(bool onGrid = false) {
+	return { ScriptEvent { 0, Ev::On, static_cast<int>(kNoteA), 1 }, ScriptEvent { onGrid ? 1008u : 1000u, Ev::On, static_cast<int>(kNoteB), 2 },
+		     ScriptEvent { onGrid ? 2720u : 2717u, Ev::On, static_cast<int>(kNoteC), 3 },
+		     ScriptEvent { onGrid ? 4112u : 4100u, Ev::GlideTime, 0, 0, 8192, 0.2 } };
+}
+} // namespace
+
+TEST_CASE("glide, parity with the classic oscillator: at every tick start of a fast Mono and Legato run (a retrigger from a playing voice, a glide cut short mid-way, Glide Time moved mid-glide) the note context's pitch is the oscillator's glided pitch, within 1e-5 st with the events on its control grid") {
+	// THE CLASSIC OSCILLATOR GLIDES AT CONTROL RATE: each 16-sample control block takes the glide at its start, on a grid of the voice's own
+	// (a slot's grid goes on from its last note). So it meets an event between two of its control points up to one control block late, and
+	// the note context — the law exactly, at the event's own sample — differs from it by up to 16 samples of glide from then on. With every
+	// event on a multiple of 16 the two grids agree and so do the pitches; off it, the difference is bounded by those 16 samples.
+	// BOTH START A MONO RETRIGGER FROM THE PREVIOUS KEY'S RESTING PITCH (the oscillator is set there, `setPitch`, and glides to the new key),
+	// not from where the glide had got to: the third note here jumps back to B and glides down from it, in both.
+	for (const bool onGrid : { true, false }) {
+		for (const auto mode : { feathers::VoiceMode::Mono, feathers::VoiceMode::Legato }) {
+			CAPTURE(onGrid);
+			CAPTURE(static_cast<int>(mode));
+			const std::vector<ParityRead> reads = runParity(mode, parityScript(onGrid), { 64 }, 512 * 16);
+			REQUIRE(reads.size() > 100);
+			bool moving = false;
+			for (const ParityRead& r : reads) {
+				CAPTURE(r.at);
+				// off the grid: 16 samples at the steepest slope this run reaches (24 st over τ at the fastest Glide Time, 0.2's)
+				const double bound = onGrid ? 1e-5 + 1e-9 : 16.0 * 24.0 / (feathers::glideSeconds(0.2) * kSampleRate);
+				CHECK(std::abs(r.ctx - r.osc) <= bound);
+				moving = moving || (r.osc > kNoteA + 0.5 && r.osc < kNoteB - 0.5 && r.at < 2700);
+			}
+			CHECK(moving); // not vacuous: the reads caught the oscillator gliding
+		}
+	}
+}
+
+TEST_CASE("glide, the modulators' note pitch is the note context's at the same tick: read at a tick start and again inside the tick, in the next chunk") {
+	const std::vector<ScriptEvent> script = parityScript();
+	const auto tickHasEvent = [&](uint32_t at) { // a retarget inside the tick moves the context and not the tick's modulators: by design
+		const uint32_t start = (at - 1) - (at - 1) % 64;
+		for (const ScriptEvent& e : script) {
+			if (e.at > start && e.at < at) {
+				return true;
+			}
+		}
+		return false;
+	};
+	for (const auto mode : { feathers::VoiceMode::Mono, feathers::VoiceMode::Legato }) {
+		CAPTURE(static_cast<int>(mode));
+		const std::vector<ParityRead> reads = runParity(mode, script, { 13, 51 }, 512 * 16);
+		size_t compared = 0;
+		for (const ParityRead& r : reads) {
+			CAPTURE(r.at);
+			if (r.at % 64 == 0) {
+				// AT A TICK START: the modulators ran this tick at this sample, and so does a chunk starting here.
+				CHECK(r.mod == static_cast<float>(r.ctx));
+				++compared;
+			}
+			else if (!tickHasEvent(r.at)) {
+				CHECK(r.mod == static_cast<float>(r.ctx)); // INSIDE THE TICK: the chunk still carries the tick's value
+				++compared;
+			}
+		}
+		CHECK(compared > 100);
 	}
 }
 #endif // __linux__

@@ -338,6 +338,8 @@ public:
 	/// TEST ONLY. The read offset (cycles, unwrapped) the Partials bank's phases carry after the last control block began: the
 	/// Phase run's value at that block's last sample (what the 4x path's read offset has reached there).
 	double partialsOffsetForTest() const { return partialsOffset_; }
+	/// TEST ONLY: the glided pitch now, semitones.
+	double pitchForTest() const { return pitch_; }
 	/// TEST ONLY. The right ear's offset and read phase at the last stereo evaluation.
 	double readOffsetRightForTest() const { return readOffsetR_; }
 	double lastReadPhaseRightForTest() const { return lastReadPhaseR_; }

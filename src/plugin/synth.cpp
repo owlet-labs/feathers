@@ -4885,6 +4885,20 @@ bool Synth::soakReadingForTest(uint32_t what, double* out) const {
 	case CLAP_FEATHERS_SYNTH_SOUNDING_VOICES: *out = soundingVoiceCount(); return true;
 	case CLAP_FEATHERS_SYNTH_MOD_NOTE_PITCH: *out = static_cast<double>(modNotePitchSeen_); return true;
 	case CLAP_FEATHERS_SYNTH_SAMPLES_RENDERED: *out = static_cast<double>(samplesRendered_); return true;
+	case CLAP_FEATHERS_SYNTH_OSC_PITCH:
+	case CLAP_FEATHERS_SYNTH_CONTEXT_PITCH: {
+		const Voice* newest = nullptr;
+		for (const Voice& v : voices_) {
+			if (v.isSounding() && (newest == nullptr || v.startSerial > newest->startSerial)) {
+				newest = &v;
+			}
+		}
+		if (newest == nullptr) {
+			return false;
+		}
+		*out = what == CLAP_FEATHERS_SYNTH_OSC_PITCH ? newest->osc.pitchForTest() : glideSemitonesForChunk(*newest);
+		return true;
+	}
 	case CLAP_FEATHERS_SYNTH_ATTACK: *out = stageCount(Voice::Stage::Attack); return true;
 	case CLAP_FEATHERS_SYNTH_SUSTAIN: *out = stageCount(Voice::Stage::Sustain); return true;
 	case CLAP_FEATHERS_SYNTH_RELEASE: *out = stageCount(Voice::Stage::Release); return true;

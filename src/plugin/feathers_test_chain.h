@@ -131,6 +131,8 @@ enum clap_feathers_synth_reading : uint32_t {
 	CLAP_FEATHERS_SYNTH_CHAIN_LAST_TAKE_NS = 23,
 	CLAP_FEATHERS_SYNTH_MOD_NOTE_PITCH = 24, ///< the note pitch the modulators' last tick context carried (semitones)
 	CLAP_FEATHERS_SYNTH_SAMPLES_RENDERED = 25, ///< the render clock: samples rendered since construction
+	CLAP_FEATHERS_SYNTH_OSC_PITCH = 26,     ///< the newest sounding voice's oscillator (part 0): its glided pitch now (semitones)
+	CLAP_FEATHERS_SYNTH_CONTEXT_PITCH = 27, ///< the newest sounding voice: the note context pitch a chunk starting now is handed
 	CLAP_FEATHERS_SYNTH_READING_COUNT
 };
 

@@ -109,9 +109,11 @@ size_t LaneRack::provision(const rack::ChainState& state, uint32_t forPublish, C
 void LaneRack::bindScenes(ContainerBodies* bodies) {
 	// THE TABLE THE BODIES CARRY, published at each provision (a load, an undo or an edit moved it): the one message-thread beat the lane has.
 	if (bodies == nullptr) {
+		scenes_.unbindTable(); // no carrier now: the owner must not keep pointing at the last one
 		return;
 	}
-	scenes_.bind(engine_, bodies->scenes());
+	// THE CARRIER'S LIFE TOKEN guards the table: a local carrier handed to a by-value provision dies with its caller, and the owner then reads as unbound.
+	scenes_.bind(engine_, bodies->scenes(), bodies->life());
 	scenes_.service();
 }
 

@@ -1493,6 +1493,18 @@ public:
 	/// **THE ATOMIC THE OWNER PUBLISHES THROUGH**, polled at the head of every block (`beginPiece`): a pointer that differs from the one
 	/// installed is installed. Message thread, once, before blocks run. Null: no source.
 	void setSceneSource(const std::atomic<const SceneSnapshot*>* source) noexcept { sceneSource_ = source; }
+	/// **TAKE BACK WHAT AN OWNER HANDED THIS ENGINE**, when that owner (the one whose published pointer is `source`) goes first: the source is
+	/// forgotten and the installed snapshot dropped, so the next block neither reads a dead atomic nor a freed row. Message thread, no block
+	/// running. A different owner's source is left alone.
+	void detachScenes(const std::atomic<const SceneSnapshot*>* source) noexcept {
+		if (sceneSource_ != source) {
+			return;
+		}
+		sceneSource_ = nullptr;
+		installScenes(nullptr);
+	}
+	/// TEST SEAM: the source this engine polls.
+	[[nodiscard]] const std::atomic<const SceneSnapshot*>* sceneSourceForTest() const noexcept { return sceneSource_; }
 	/// **THE SERIAL OF THE SNAPSHOT INSTALLED** (0: none), for the owner to know a retired one is no longer read: once this is the published
 	/// snapshot's serial, no block holds an older one. Acquire load, any thread.
 	[[nodiscard]] uint64_t installedSceneSerial() const noexcept { return sceneInstalled_.load(std::memory_order_acquire); }

@@ -3782,3 +3782,39 @@ TEST_CASE("scenes: reach follows the engine: the Sampler engine's root device ta
 	CHECK_FALSE(s.synth.sceneOwner().setOffset(s.bridge.fxDeviceAt(clipPos), "clip_drive", 2, 0.1f));
 	CHECK_FALSE(engine.sceneReaches(engine.slotOf(s.bridge.fxDeviceAt(clipPos))));
 }
+
+TEST_CASE("scenes lifetime: a carrier that goes away leaves the lane's owner unbound, not pointing at freed memory; an empty root chain scopes the scenes to nothing") {
+	LaneRack lane;
+	FxChain fx = defaultFxChain();
+	ModRack strip = defaultModRack();
+	{
+		ContainerBodies local;
+		(void)lane.provision(fx, strip, &local);
+		CHECK(lane.sceneOwner().bound());
+	} // the carrier dies with its caller
+	CHECK_FALSE(lane.sceneOwner().bound()); // the owner reads as unbound: it never touches the dead table
+	CHECK_FALSE(lane.sceneOwner().setOffset(1, "x", 0, 0.1f));
+	lane.sceneOwner().service(); // and its beat is a no-op
+	// NO CARRIER AT ALL: the previous one is forgotten.
+	{
+		ContainerBodies again;
+		(void)lane.provision(fx, strip, &again);
+		CHECK(lane.sceneOwner().bound());
+		(void)lane.provision(fx, strip, nullptr);
+		CHECK_FALSE(lane.sceneOwner().bound());
+	}
+}
+
+TEST_CASE("scenes reach: an engine with no root device (classic, Additive, Pluck, Drum) scopes the scenes to nothing, and the fx lane's devices are not reached") {
+	SceneStand s(false);
+	s.sync();
+	const size_t pos = s.bridge.addFxDevice("clip");
+	REQUIRE(pos != kNoPosition);
+	s.sync();
+	s.blocks(3);
+	const rack::RackEngine& engine = s.synth.laneForTest().engineForTest();
+	const DeviceInstanceId clip = s.bridge.fxDeviceAt(pos);
+	REQUIRE(engine.slotOf(clip) != rack::RackEngine::kNoSlot);
+	CHECK_FALSE(engine.sceneReaches(engine.slotOf(clip)));
+	CHECK_FALSE(s.synth.sceneOwner().setOffset(clip, "clip_drive", 0, 0.1f));
+}

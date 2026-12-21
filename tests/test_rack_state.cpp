@@ -2335,3 +2335,26 @@ TEST_CASE("scenes state: a duplicated device carries its scenes under its own id
 	}
 	CHECK(withScenes == 2);
 }
+
+TEST_CASE("scenes lifetime: a bridge destroyed before the engine it was handed leaves the engine with no source and no snapshot, and the engine goes on") {
+	auto engine = std::make_unique<rack::RackEngine>(kAxes, hostCatalogue());
+	engine->setSceneWeightSource(0); // weights are read from the engine's own cells, so a scene write is taken
+	const char* cutoff = fx::filter::kDescriptor.params[controlNamed(fx::filter::kDescriptor, "Cutoff")].key;
+	std::vector<float> l(64, 0.1f), r(64, 0.1f);
+	{
+		auto bridge = std::make_unique<rack::RackBridge>(*engine);
+		const DeviceInstanceId id = bridge->addDevice(fx::filter::kTraits.tag);
+		REQUIRE(id != kNoInstance);
+		bridge->drain();
+		REQUIRE(bridge->sceneOwner().setOffset(id, cutoff, 1, 0.25f));
+		engine->processStereo(l.data(), r.data(), 64, backplane::unknownBlock()); // the head of this block installs the snapshot
+		CHECK(engine->sceneSourceForTest() != nullptr);
+		CHECK(engine->installedSceneSerial() == bridge->sceneOwner().current()->serial);
+		bridge.reset(); // the owner and its snapshot go first
+	}
+	// THE ENGINE HOLDS NOTHING OF THE DEAD OWNER, and its next block neither polls a dead atomic nor reads a freed row.
+	CHECK(engine->sceneSourceForTest() == nullptr);
+	CHECK(engine->installedSceneSerial() == 0);
+	engine->processStereo(l.data(), r.data(), 64, backplane::unknownBlock());
+	engine.reset();
+}

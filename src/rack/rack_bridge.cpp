@@ -72,7 +72,7 @@ RackBridge::RackBridge(RackEngine& engine, backplane::InstanceCounter* shared, H
       drained_(record_.state().capacity(), record_.state().chainCount()),
       drainStaging_(record_.state().capacity(), record_.state().chainCount()),
       routeStaging_(engine.routeRoom()) {
-	scenes_.bind(engine_, bodies_.scenes()); // the engine polls what this owner publishes
+	scenes_.bind(engine_, bodies_.scenes()); // the engine polls what this owner publishes; THE OWNER UNHOOKS IT AT ITS DESTRUCTION (`~SceneOwner`), before the engine this bridge was handed can outlive it
 	scenes_.setBoundProbe([this](DeviceInstanceId device, size_t control) {
 		return nested_ != nullptr && nested_->boundTo(device, control) != hostslots::kNoSlot;
 	});

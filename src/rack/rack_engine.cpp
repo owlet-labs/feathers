@@ -3135,8 +3135,10 @@ bool RackEngine::sceneReaches(size_t slot) const noexcept {
 		return false; // no weights to read here
 	}
 	const device::Descriptor* d = slots_[slot].live_desc();
+	// DEVICE KNOWLEDGE IN THE ENGINE, accepted for this cut: the hosted Plugin's rows are never per sound. The follow-up is a defaulted `Traits` bit
+	// ("controls are not per-sound capable") read here instead of a tag.
 	if (d == nullptr || device::sameTag(d->traits.tag, "plugin")) {
-		return false; // the hosted Plugin's rows are never per sound
+		return false;
 	}
 	if (sceneScoped_) {
 		return sceneScope_ != kNoInstance && slots_[slot].id == sceneScope_;

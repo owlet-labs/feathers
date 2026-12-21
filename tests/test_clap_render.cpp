@@ -12019,10 +12019,14 @@ TEST_CASE("a Feathers plugin alone, with an empty cache, completes a scan throug
 		CAPTURE(helper);
 		if (helper) {
 			std::size_t imageBytes = 0;
+#if defined(__linux__)
+			REQUIRE(feathers::hosting::embeddedScanHelper(&imageBytes) != nullptr); // Linux always embeds the helper: a missing one is a red, not a skip
+#else
 			if (feathers::hosting::embeddedScanHelper(&imageBytes) == nullptr) {
 				MESSAGE("helper half skipped: this build embeds no scan helper (it exists on Linux only); the fallback half below runs everywhere");
 				continue;
 			}
+#endif
 		}
 		fs::remove(root / "cache" / "plugin-scan.cache");
 		feathers::hosting::DirectoryPaths paths;
@@ -12039,7 +12043,14 @@ TEST_CASE("a Feathers plugin alone, with an empty cache, completes a scan throug
 		else {
 			options.helperPath = "/nonexistent/feathers-plugin-scan";
 		}
-		auto directory = std::make_unique<feathers::hosting::PluginDirectory>(paths, feathers::hosting::makeProcessScanner(options));
+#if defined(__linux__)
+		auto scanner = feathers::hosting::makeProcessScanner(options);
+#else
+		// makeProcessScanner is the Linux road and answers nullptr elsewhere; the fallback road THERE is the in-process default the plugin itself uses.
+		auto scanner = feathers::hosting::makeDefaultScanner();
+#endif
+		REQUIRE(scanner != nullptr);
+		auto directory = std::make_unique<feathers::hosting::PluginDirectory>(paths, std::move(scanner));
 		directory->load();
 		REQUIRE(directory->everything().empty());
 		feathers::hosting::setPluginDirectoryForTest(directory.get());

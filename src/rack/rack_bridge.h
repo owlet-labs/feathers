@@ -34,6 +34,7 @@
 #include "rack/held_falls.h"
 #include "rack/published_chain.h"
 #include "rack/rack_engine.h"
+#include "rack/scene_owner.h"
 #include "rack/rack_state.h"
 #include "rack/nested_slots.h"
 #include "rack/slot_owner.h"
@@ -233,6 +234,11 @@ public:
 			outerAssignRecord_ = nullptr;
 		}
 	}
+	/// THE SCENES' WRITER AND PUBLISHER for this rack's own devices (a write is refused for a control the engine's weights do not reach).
+	[[nodiscard]] SceneOwner& sceneOwner() noexcept { return scenes_; }
+	[[nodiscard]] SceneTable& sceneTable() noexcept { return bodies_.scenes(); }
+	[[nodiscard]] const SceneTable& sceneTable() const noexcept { return bodies_.scenes(); }
+
 	/// **THIS RACK'S SERVICE AS A CHAIN, ON ITS HOST'S BEAT** (`ContainerOps::service`): the message-thread
 	/// service every rack has (`reapRetired`), then the hygiene across the boundary — routes whose outer
 	/// source is gone or downstream are dropped, committed, and returned to be said.
@@ -245,6 +251,7 @@ public:
 
 	device::RouteDrop service() {
 		reapRetired();
+		scenes_.service(); // the scenes' beat: republish a table a load or an undo moved, free what the engine no longer reads
 		// THE CONTAINERS' OWN CONTROLS (backlog NO): released ones pruned before anything may take them again, a mirror a load owes written.
 		(void)serviceOwnControls(record_, bodies_, [this](backplane::Source s, backplane::Destination d) {
 			setRouteAmount(s, d, 0.0f);
@@ -1187,6 +1194,8 @@ private:
 	/// CONTAINER CONTENTS BY INSTANCE ID — a rack in a slot, loaded from a patch. Built into the device
 	/// on this thread at provision; saved back out from here.
 	ContainerBodies bodies_;
+	/// THIS RACK'S SCENES (`scene_owner.h`): the table lives in `bodies_`; the owner publishes it to `engine_`.
+	SceneOwner scenes_;
 	/// HOW EACH DEVICE'S CARD IS SHOWN — see `deviceFolded`. Message thread only, beside the bodies and for
 	/// the same reason: written by a load, read by a save, never published.
 	DeviceViews cardViews_;

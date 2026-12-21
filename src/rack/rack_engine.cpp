@@ -2630,6 +2630,9 @@ void RackEngine::rebuildInputs() noexcept {
 	// every index below bounded by it. `inputs_` is the view every resolve reads until the next rebuild.
 	inputs_ = inputPool_.view();
 	refreshSceneCells();
+	if (scenes_ != nullptr) {
+		placeScenes(); // the slots may hold other devices than the last placement saw
+	}
 	// EVERY SLOT'S NEXT RESOLVE IS A WHOLE ONE: which controls an input reaches, and what it reads, may have moved.
 	++routesSerial_;
 	const auto scratch = routeScratch_.view();
@@ -2992,13 +2995,13 @@ float RackEngine::resolveControl(const Slot& slot, const device::Descriptor& des
 	return resolveEar<false>(slot, desc, control, voice);
 }
 
-const SceneRow* RackEngine::sceneRowOf(const Slot& slot, size_t control) const noexcept {
-	if (slot.sceneCount == 0 || scenes_ == nullptr || slot.sceneFirst + static_cast<size_t>(slot.sceneCount) > scenes_->rows.size()) {
+const ScenePlaced* RackEngine::sceneRowOf(const Slot& slot, size_t control) const noexcept {
+	if (slot.sceneCount == 0 || scenes_ == nullptr || slot.sceneFirst + static_cast<size_t>(slot.sceneCount) > scenes_->placed.size()) {
 		return nullptr;
 	}
-	const SceneRow* first = scenes_->rows.data() + slot.sceneFirst;
-	const SceneRow* last = first + slot.sceneCount;
-	const SceneRow* at = std::lower_bound(first, last, control, [](const SceneRow& r, size_t c) { return r.control < c; });
+	const ScenePlaced* first = scenes_->placed.data() + slot.sceneFirst;
+	const ScenePlaced* last = first + slot.sceneCount;
+	const ScenePlaced* at = std::lower_bound(first, last, control, [](const ScenePlaced& r, size_t c) { return r.control < c; });
 	return at != last && at->control == control ? at : nullptr;
 }
 
@@ -3010,7 +3013,7 @@ bool RackEngine::sceneTerm(const Slot& slot, size_t control, double& term) const
 	if (slot.sceneCount == 0) {
 		return false; // the common case: one load and out
 	}
-	const SceneRow* row = sceneRowOf(slot, control);
+	const ScenePlaced* row = sceneRowOf(slot, control);
 	if (row == nullptr) {
 		return false;
 	}
@@ -3046,28 +3049,81 @@ void RackEngine::setSceneWeightSource(size_t first) noexcept {
 
 void RackEngine::installScenes(const SceneSnapshot* snapshot) noexcept {
 	scenes_ = snapshot;
+	placeScenes();
+	sceneInstalled_.store(snapshot != nullptr ? snapshot->serial : 0, std::memory_order_release);
+}
+
+void RackEngine::placeScenes() noexcept {
 	++scenesSerial_; // every slot's next resolve is a whole one: a control that lost its row reads its base again
 	for (Slot& slot : slots_) {
 		slot.sceneFirst = 0;
 		slot.sceneCount = 0;
 	}
-	if (snapshot == nullptr) {
+	if (scenes_ == nullptr) {
 		return;
 	}
-	for (size_t i = 0; i < snapshot->rows.size(); ++i) {
-		const SceneRow& r = snapshot->rows[i];
-		if (r.slot >= slots_.size() || slots_[r.slot].built != r.built || !sceneReaches(r.slot)) {
-			continue; // a slot reused since the snapshot was resolved is not this row's
+	const SceneSnapshot& snap = *scenes_;
+	snap.placed.clear(); // reserved to rows.size() when the table made the snapshot: nothing here allocates
+	uint32_t refused = 0;
+	for (size_t s = 0; s < slots_.size(); ++s) {
+		if (!sceneReaches(s)) {
+			continue;
 		}
-		Slot& slot = slots_[r.slot];
-		if (slot.sceneCount == 0) {
-			slot.sceneFirst = static_cast<uint32_t>(i);
+		const device::Descriptor* desc = slots_[s].live_desc();
+		const size_t begin = snap.placed.size();
+		for (const SceneRow& row : snap.rows) {
+			if (row.device != slots_[s].id) {
+				continue;
+			}
+			size_t control = desc->params.size();
+			for (size_t i = 0; i < desc->params.size(); ++i) {
+				if (desc->params[i].key != nullptr && sceneKeyHash(desc->params[i].key) == row.keyHash) {
+					control = i;
+					break;
+				}
+			}
+			const bool takes = control < desc->params.size() && desc->params[control].modulatable && !desc->params[control].stepped
+			                   && control < slots_[s].routeSpan.size() && slots_[s].routeSpan[control] >= 0.0
+			                   && snap.placed.size() < snap.placed.capacity();
+			if (!takes) {
+				continue;
+			}
+			ScenePlaced placed;
+			placed.slot = static_cast<uint32_t>(s);
+			placed.control = static_cast<uint32_t>(control);
+			placed.offset = row.offset;
+			snap.placed.push_back(placed);
 		}
-		else if (slot.sceneFirst + slot.sceneCount != i) {
-			continue; // rows of one slot are contiguous in a sorted snapshot; a stray one is not taken
+		if (snap.placed.size() != begin) {
+			std::sort(snap.placed.begin() + static_cast<std::ptrdiff_t>(begin), snap.placed.end(),
+			          [](const ScenePlaced& a, const ScenePlaced& b) { return a.control < b.control; });
+			slots_[s].sceneFirst = static_cast<uint32_t>(begin);
+			slots_[s].sceneCount = static_cast<uint32_t>(snap.placed.size() - begin);
 		}
-		++slot.sceneCount;
 	}
+	for (const SceneRow& row : snap.rows) {
+		// A ROW NO SLOT TOOK (counted, so a case can say a refusal happened): the device is not here, or not reached, or the key is no destination.
+		const bool taken = std::any_of(snap.placed.begin(), snap.placed.end(), [&](const ScenePlaced& p) {
+			return slots_[p.slot].id == row.device && sceneKeyHash(slots_[p.slot].live_desc()->params[p.control].key) == row.keyHash;
+		});
+		refused += taken ? 0u : 1u;
+	}
+	snap.refused.store(refused, std::memory_order_relaxed);
+}
+
+bool RackEngine::sceneAccepts(DeviceInstanceId device, std::string_view key) const noexcept {
+	const size_t at = slotOf(device);
+	if (at == kNoSlot || !sceneReaches(at)) {
+		return false;
+	}
+	const device::Descriptor* desc = slots_[at].live_desc();
+	for (size_t i = 0; i < desc->params.size(); ++i) {
+		if (desc->params[i].key != nullptr && key == desc->params[i].key) {
+			return desc->params[i].modulatable && !desc->params[i].stepped && i < slots_[at].routeSpan.size()
+			       && slots_[at].routeSpan[i] >= 0.0;
+		}
+	}
+	return false;
 }
 
 bool RackEngine::sceneReaches(size_t slot) const noexcept {
@@ -4096,6 +4152,13 @@ void RackEngine::beginPiece(int frames, const backplane::BlockContext& block, bo
 	anyPerVoiceStereo_ = false;
 	// THE WRITES WHOSE TURN HAS COME (backlog LW step 3), before anything below reads a row.
 	landDueFields(false);
+	// THE SCENES THE OWNER PUBLISHED, installed at the head of the block (a drain point: nothing below has read them yet).
+	if (sceneSource_ != nullptr) {
+		const SceneSnapshot* published = sceneSource_->load(std::memory_order_acquire);
+		if ((published != nullptr ? published->serial : 0) != sceneInstalled_.load(std::memory_order_relaxed)) {
+			installScenes(published); // by serial: a freed snapshot's address comes back, a serial does not
+		}
+	}
 	// THE ROUTES, REPUBLISHED ONLY IF THE DRAIN MOVED THEM — before anything below resolves a row.
 	if (routesDirty_) {
 		rebuildInputs();

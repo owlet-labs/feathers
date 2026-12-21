@@ -1265,12 +1265,16 @@ struct SceneRig {
 		REQUIRE(control < count);
 		return row[control];
 	}
-	/// The table resolved against the lane's engine and installed at a drain point (no block is running here). The snapshot is kept.
+	/// THE TABLE THE LANE'S BRIDGE CARRIES, replaced by `table` and published by its owner; the engine installs it at the head of its next block.
 	void install(size_t lane, const rk::SceneTable& table) {
-		kept.push_back(table.snapshotFor(engine(lane)));
-		engine(lane).installScenes(kept.back().get());
+		rk::RackBridge* b = fr::laneOf(h.storage, lane)->bridge();
+		b->sceneTable() = table;
+		b->sceneOwner().service();
 	}
-	std::vector<std::unique_ptr<rk::SceneSnapshot>> kept;
+	/// The snapshot the lane's owner last published.
+	const rk::SceneSnapshot* published(size_t lane) { return fr::laneOf(h.storage, lane)->bridge()->sceneOwner().current(); }
+	/// One block, so the engine installs what was published.
+	void block() { h.play(0, 57.0f, 64, 64); }
 };
 
 size_t controlOfKey(const char* key) {
@@ -1403,7 +1407,7 @@ TEST_CASE("scenes: the range clamps the landed value and never the stored offset
 	CHECK(rig.landed(0, id, level) == doctest::Approx(0.5f).epsilon(1e-6));
 	CHECK(table.offsetOf(id, "fmsrc_level", 0) == 0.3f);
 	// The offset the AUDIO THREAD holds is the stored one too, whatever the base did.
-	const rk::SceneSnapshot& snap = *rig.kept.back();
+	const rk::SceneSnapshot& snap = *rig.published(0);
 	REQUIRE(snap.rows.size() == 1);
 	CHECK(snap.rows[0].offset[0] == 0.3f);
 }
@@ -1433,7 +1437,7 @@ TEST_CASE("scenes: an empty table, a null snapshot and an all-zero entry leave t
 			rig.install(3, table);
 		}
 		if (mode == 3) {
-			rig.engine(0).installScenes(nullptr);
+			rig.install(0, rk::SceneTable {}); // an empty table publishes nothing
 		}
 		CHECK(same(rig.h.play(2, 60.0f, kTotal, 64), want));
 	}
@@ -1487,9 +1491,17 @@ TEST_CASE("scenes: the three writes read back by value, a clear takes the entry 
 	bad.setOffset(id, "fmsrc_enabled", 0, 1.0f);
 	bad.setOffset(id, "fmsrc_nosuchkey", 0, 1.0f);
 	bad.setOffset(id + 100, "fmsrc_level", 0, 1.0f);
-	const auto snap = bad.snapshotFor(rig.engine(0));
-	CHECK(snap->rows.empty());
-	CHECK(snap->refused == 3);
+	rig.install(0, bad);
+	rig.block();
+	const rk::SceneSnapshot* snap = rig.published(0);
+	REQUIRE(snap != nullptr);
+	CHECK(snap->placed.empty());
+	CHECK(snap->refused.load() == 3);
+	// AND THE WRITER'S REFUSAL, by the same rules.
+	CHECK(rig.engine(0).sceneAccepts(id, "fmsrc_level"));
+	CHECK_FALSE(rig.engine(0).sceneAccepts(id, "fmsrc_enabled"));
+	CHECK_FALSE(rig.engine(0).sceneAccepts(id, "fmsrc_nosuchkey"));
+	CHECK_FALSE(rig.engine(0).sceneAccepts(id + 100, "fmsrc_level"));
 }
 
 TEST_CASE("scenes: a windowed control's per-sample window carries the scene term, held for the tick, after the moving route") {
@@ -1518,7 +1530,7 @@ TEST_CASE("scenes: a windowed control's per-sample window carries the scene term
 	rk::SceneTable table;
 	table.setOffset(bus, "bus_gain", 4, -0.2f);
 	rig.install(0, table);
-	REQUIRE(rig.kept.back()->rows.size() == 1);
+	REQUIRE(rig.published(0)->rows.size() == 1);
 	rk::SceneWeights w {};
 	w[4] = 0.5f;
 	rig.weights(w);
@@ -1557,10 +1569,13 @@ TEST_CASE("scenes: one reach predicate: no weights here, or a chain the scenes d
 	REQUIRE(chain != bp::Graph::kNoChain);
 	e.setSceneChain(chain + 1); // scenes cover another chain: this device is outside
 	CHECK_FALSE(e.sceneReaches(slot));
-	const auto outside = table.snapshotFor(e);
-	CHECK(outside->rows.empty());
-	CHECK(outside->refused == 1);
-	e.installScenes(outside.get());
+	rig.install(0, table);
+	rig.block();
+	const rk::SceneSnapshot* outside = rig.published(0);
+	REQUIRE(outside != nullptr);
+	CHECK(outside->placed.empty());
+	CHECK(outside->refused.load() == 1);
+	CHECK_FALSE(e.sceneAccepts(id, "fmsrc_level"));
 	CHECK(rig.landed(0, id, level) == 0.5f);
 	e.setSceneChain(chain);
 	CHECK(e.sceneReaches(slot));
@@ -1577,10 +1592,12 @@ TEST_CASE("scenes: a host that never publishes weights resolves bit for bit as b
 	rk::SceneTable table;
 	table.setOffset(id, "fmsrc_level", 0, -0.5f);
 	rig.weights({ 1.0f }); // cells exist in the host, but it does not name them
-	const auto snap = table.snapshotFor(rig.engine(0));
-	CHECK(snap->rows.empty());
-	CHECK(snap->refused == 1);
-	rig.engine(0).installScenes(snap.get());
+	rig.install(0, table);
+	rig.block();
+	const rk::SceneSnapshot* snap = rig.published(0);
+	REQUIRE(snap != nullptr);
+	CHECK(snap->placed.empty());
+	CHECK(snap->refused.load() == 1);
 	CHECK(rig.landed(0, id, controlOfKey("fmsrc_level")) == a.level);
 	CHECK(rig.engine(0).sceneWeightsForTest() == rk::SceneWeights {});
 	CHECK(same(rig.h.play(0, 57.0f, kTotal, 64), want));

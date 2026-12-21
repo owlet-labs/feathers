@@ -81,10 +81,17 @@ public:
 			return 0.0;
 		}
 		// ABSENT IS THE DECLARED DEFAULT, NEVER ZERO — see the note above.
+		// A PER-SOUND CONTROL SHOWS THE EDITED SOUND'S VALUE (base + its offset) while an edit would go there; every other control shows the base.
 		return control_ < host_.fieldsPresentAt(device_)
-		           ? static_cast<double>(host_.fieldAt(device_, control_))
+		           ? static_cast<double>(host_.sceneShownAt(device_, control_))
 		           : desc_->params[control_].def;
 	}
+
+	/// **SCENES**: whether this control is per sound here (a "per sound / shared" choice may be offered; `perSound`: an edit with two or more live
+	/// sounds goes to a sound's offset), whether an edit would go to a sound NOW, and the opt in or out. All asked of the host.
+	[[nodiscard]] backplane::DeviceHost::SceneControl sceneState() const { return host_.sceneControlOf(device_, control_); }
+	[[nodiscard]] bool editsSound() const { return host_.editSoundOf(device_, control_).has_value(); }
+	bool setPerSound(bool perSound) { return host_.setScenePerSound(device_, control_, perSound); }
 
 	void setValue(double value) override {
 		host_.setField(device_, control_, static_cast<float>(value));
@@ -237,9 +244,11 @@ private:
 /// declaration exactly as the value that got recorded was.
 class DeviceValueEdit : public EditRecord {
 public:
+	/// **THE SOUND THE EDIT WENT TO IS TAKEN AT THE MOMENT IT IS RECORDED** (the host's answer for this control now), so an undo or a redo writes that
+	/// sound's offset, or the base, whichever sound is named when it is pressed.
 	DeviceValueEdit(backplane::DeviceHost& host, DeviceInstanceId device, size_t control, double before,
 	                double after)
-	    : host_(host), device_(device), control_(control), before_(before), after_(after) {}
+	    : host_(host), device_(device), control_(control), before_(before), after_(after), sound_(host.editSoundOf(device, control)) {}
 
 	void undo() const override { write(before_); }
 	void redo() const override { write(after_); }
@@ -254,7 +263,7 @@ private:
 	/// owner sends nothing between the Begin and the End: an empty gesture, which a host ignores.)
 	void write(double value) const {
 		host_.beginControlGesture(device_, control_);
-		host_.setField(device_, control_, static_cast<float>(value));
+		host_.setFieldAs(device_, control_, static_cast<float>(value), sound_);
 		host_.endControlGesture(device_, control_);
 	}
 
@@ -264,6 +273,7 @@ private:
 	size_t control_ = 0;
 	double before_ = 0.0;
 	double after_ = 0.0;
+	std::optional<uint32_t> sound_;
 };
 
 /// ONE ROUTE AMOUNT, CHANGED — the undo record for the amount road.

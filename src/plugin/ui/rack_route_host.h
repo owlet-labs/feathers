@@ -53,6 +53,8 @@ public:
 	[[nodiscard]] SceneControl sceneControlOf(DeviceInstanceId device, size_t control) const override { return host_.sceneControlOf(device, control); }
 	bool setScenePerSound(DeviceInstanceId device, size_t control, bool perSound) override { return host_.setScenePerSound(device, control, perSound); }
 	[[nodiscard]] float sceneShownAt(DeviceInstanceId device, size_t control) const override { return host_.sceneShownAt(device, control); }
+	[[nodiscard]] std::optional<uint32_t> editSoundOf(DeviceInstanceId device, size_t control) const override { return host_.editSoundOf(device, control); }
+	void setFieldAs(DeviceInstanceId device, size_t control, float value, std::optional<uint32_t> sound) override { host_.setFieldAs(device, control, value, sound); }
 	size_t fieldsPresentAt(DeviceInstanceId device) const override { return host_.fieldsPresentAt(device); }
 	double sampleRate() const noexcept override { return host_.sampleRate(); }
 	size_t readingCountAt(DeviceInstanceId device) const noexcept override { return host_.readingCountAt(device); }

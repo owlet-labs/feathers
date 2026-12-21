@@ -36,6 +36,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <functional>
 #include <span>
 #include <string>
@@ -159,6 +160,11 @@ public:
 	[[nodiscard]] virtual SceneControl sceneControlOf(DeviceInstanceId, size_t) const { return {}; }
 	/// Opt a control in or out of per-sound editing (the flag a switch or a Choice needs to join in). False for a control that is not `capable`.
 	virtual bool setScenePerSound(DeviceInstanceId, size_t, bool) { return false; }
+	/// **THE SOUND AN EDIT OF THIS CONTROL GOES TO NOW**, or none when it writes the base (one live sound, no sound named, or the control is shared).
+	[[nodiscard]] virtual std::optional<uint32_t> editSoundOf(DeviceInstanceId, size_t) const { return std::nullopt; }
+	/// **A WRITE TO A NAMED DESTINATION, for an undo**: `sound` set writes that sound's offset (whichever sound is named now, and even with one live
+	/// sound); unset writes the base (even when a sound is named now). A host that edits no sound writes as `setField` does.
+	virtual void setFieldAs(DeviceInstanceId device, size_t control, float value, std::optional<uint32_t> /*sound*/) { setField(device, control, value); }
 	/// **WHAT THE CONTROL SHOWS**: `fieldAt`, the base, unless an edit would go to a sound's offset, then that sound's value (base + its offset).
 	[[nodiscard]] virtual float sceneShownAt(DeviceInstanceId device, size_t control) const { return fieldAt(device, control); }
 

@@ -78,6 +78,8 @@ public:
 		bool drawn = false;      ///< the widget draws modulation for this control at all (false: it never glows, never rings)
 		bool armedGlow = false;  ///< lit NOW for the armed source
 		bool routedMark = false; ///< a routed indication drawn NOW (a ring, a bar, an arc)
+		/// SCENES: the face marks the control as PER SOUND NOW (an edit goes to the named sound's offset). A control the writer refuses never carries it.
+		bool perSoundMark = false;
 	};
 	/// The default draws nothing: a face that should glow and does not is what the sweep catches
 	/// (`test_gui_widgets_tooltips`, "every modulatable face ...").

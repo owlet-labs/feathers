@@ -475,12 +475,25 @@ float RackBridge::fieldAt(DeviceInstanceId device, size_t control) const {
 }
 
 void RackBridge::setField(DeviceInstanceId device, size_t control, float value) {
-	if (boundMacros_.write != nullptr && isBoundMacroKnob(device, control)) {
-		boundMacros_.write(control, value); // a hand's turn of a bound knob is the container's parameter being written
+	// A PER-SOUND EDIT: with two or more live sounds, a control the scenes' writer takes has the named sound's offset written and the base left alone.
+	if (soundEdit_ != nullptr && !(boundMacros_.write != nullptr && isBoundMacroKnob(device, control))
+	    && routeSceneEdit(sceneSite(), record_.descriptorOf(device), device, control, value, fieldAt(device, control))) {
 		return;
 	}
-	// A PER-SOUND EDIT: with two or more live sounds, a control the scenes' writer takes has the named sound's offset written and the base left alone.
-	if (soundEdit_ != nullptr && routeSceneEdit(sceneSite(), record_.descriptorOf(device), device, control, value, fieldAt(device, control))) {
+	setFieldBase(device, control, value);
+}
+
+void RackBridge::setFieldAs(DeviceInstanceId device, size_t control, float value, std::optional<uint32_t> sound) {
+	if (!sound.has_value()) {
+		setFieldBase(device, control, value); // an undo of a base edit writes the base, whatever sound is named now
+		return;
+	}
+	(void)writeSceneOffset(sceneSite(), record_.descriptorOf(device), device, control, value, fieldAt(device, control), *sound);
+}
+
+void RackBridge::setFieldBase(DeviceInstanceId device, size_t control, float value) {
+	if (boundMacros_.write != nullptr && isBoundMacroKnob(device, control)) {
+		boundMacros_.write(control, value); // a hand's turn of a bound knob is the container's parameter being written
 		return;
 	}
 	// COERCED AS THE ENGINE WILL COERCE IT (`device::coerceControl`), so the record holds — and the

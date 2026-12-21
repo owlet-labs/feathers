@@ -1948,7 +1948,10 @@ bool Gui::create(const char* api, bool isFloating) noexcept {
 		if (impl_->bridge.preview().active()) {
 			impl_->bridge.setPreview(slot);
 		}
+		// AND THE SELECTED CARD IS THE SOUND AN EDIT GOES TO (scenes): with two or more live sounds a control edit writes that sound's offset.
+		impl_->bridge.setSoundEditTarget(slot);
 	});
+	impl_->bridge.setSoundEditTarget(impl_->selection.slot());
 
 	// THE MODULATOR STRIP, between the Engine rail and the sound rail — the mock's own column order.
 	auto modPanel = std::make_unique<ModPanel>(impl_->bridge, impl_->deviceHost, impl_->registry, impl_->mod,

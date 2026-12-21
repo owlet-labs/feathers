@@ -146,6 +146,17 @@ public:
 		}
 		bridge_.setDeviceControl(device, control, value);
 	}
+	/// AN UNDO'S WRITE: the sound the edit went to (or the base), whatever is named now.
+	void setFieldAs(DeviceInstanceId device, size_t control, float value, std::optional<uint32_t> sound) override {
+		if (!sound.has_value()) {
+			bridge_.setDeviceControl(device, control, value);
+			return;
+		}
+		(void)rack::writeSceneOffset(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, value, fieldAt(device, control), *sound);
+	}
+	[[nodiscard]] std::optional<uint32_t> editSoundOf(DeviceInstanceId device, size_t control) const override {
+		return rack::editSoundFor(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control);
+	}
 	void releaseField(DeviceInstanceId device, size_t control, float value) override {
 		if (const device::Descriptor* desc = bridge_.descriptorOf(device);
 		    desc != nullptr && desc->traits.extraState > 0 && control >= desc->params.size()) {

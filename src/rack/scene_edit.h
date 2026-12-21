@@ -68,6 +68,25 @@ struct SceneControlState {
 	return out;
 }
 
+/// THE SOUND AN EDIT OF THIS CONTROL GOES TO NOW (none: it writes the base).
+[[nodiscard]] inline std::optional<uint32_t> editSoundFor(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control) {
+	const std::optional<device::SoundEdit> sound = editedSound(site);
+	if (!sound.has_value() || !sceneStateOf(site, desc, device, control).perSound) {
+		return std::nullopt;
+	}
+	return sound->sound;
+}
+
+/// WRITE `value` AS SOUND `sound`'S OFFSET, whatever sound is named now and however many are live (an undo's write). False for a control the writer
+/// no longer takes per sound.
+[[nodiscard]] inline bool writeSceneOffset(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control,
+                                           float value, float base, uint32_t sound) {
+	if (!sceneStateOf(site, desc, device, control).perSound) {
+		return false;
+	}
+	return site.owner->setFromHand(device, desc->params[control].key, sound, value, base, device::routeSpanOf(desc->params[control]));
+}
+
 /// THE EDIT, ROUTED: true when `value` (the hand's, in the control's own units) was written as the named sound's offset from `base`.
 [[nodiscard]] inline bool routeSceneEdit(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control,
                                          float value, float base) {

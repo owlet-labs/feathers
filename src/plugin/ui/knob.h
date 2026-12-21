@@ -232,13 +232,16 @@ public:
 			out.push_back({ control_, Road::Face });
 		}
 	}
+	/// **THE PER-SOUND MARK** (scenes): drawn at the face's upper left, where the host-slot dot has the upper right, when an edit of this control goes
+	/// to a sound's offset now — and for no control the writer refuses.
+	[[nodiscard]] bool perSoundMarked() const;
 	/// THE HALO AND THE RING (`haloLit`, `modRing`), for the glow-honesty sweep (`ui::ControlFace::modLookFor`).
 	[[nodiscard]] ModLook modLookFor(const device::Modulatable& c) const override {
 		if (&c != control_ || !isModDestination()) {
 			return {};
 		}
 		const ModRing ring = modRing();
-		return { true, haloLit(), ring.hi > ring.lo || ring.hasMark || ring.routedDot };
+		return { true, haloLit(), ring.hi > ring.lo || ring.hasMark || ring.routedDot, perSoundMarked() };
 	}
 
 	/// **THE NAME THE CAPTION STANDS FOR** — what a hover says when the caption is shortened or cut. The control's

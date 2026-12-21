@@ -16,6 +16,7 @@
  */
 
 #include "plugin/ui/mod_route_menu.h"
+#include "plugin/ui/device_control.h"
 #include "plugin/ui/menu_anchor.h"
 
 #include "plugin/ui/mod_state.h"
@@ -209,7 +210,10 @@ const char* stateName(device::HostSlotStatus::State state) {
 
 } // namespace
 
-std::vector<ControlMenuRow> hostMenuRows(const device::Modulatable& control) {
+namespace {
+
+/// THE HOST-SLOT ROWS ALONE (see `hostMenuRows`, which adds the scenes' row after them).
+std::vector<ControlMenuRow> hostSlotRows(const device::Modulatable& control) {
 	using State = device::HostSlotStatus::State;
 	const device::HostSlotStatus status = control.hostSlot();
 	std::vector<ControlMenuRow> rows;
@@ -247,9 +251,25 @@ std::vector<ControlMenuRow> hostMenuRows(const device::Modulatable& control) {
 	return rows;
 }
 
+} // namespace
+
+std::vector<ControlMenuRow> hostMenuRows(const device::Modulatable& control) {
+	std::vector<ControlMenuRow> rows = hostSlotRows(control);
+	// **PER SOUND, OFFERED ONLY WHERE THE HOST SAYS A CONTROL CAN BE** (the honesty rule: nothing on a control the writer refuses): the row names what
+	// it would do, so the menu shows the choice before it is applied.
+	if (const auto* device = dynamic_cast<const DeviceControl*>(&control); device != nullptr && device->sceneState().capable) {
+		rows.push_back({ kControlMenuPerSound, device->sceneState().perSound ? "Shared by all sounds" : "Per sound", true });
+	}
+	return rows;
+}
+
 bool chooseHostMenuEntry(device::Modulatable& control, int id, std::string* displaced) {
 	if (displaced != nullptr) {
 		displaced->clear();
+	}
+	if (id == kControlMenuPerSound) {
+		auto* device = dynamic_cast<DeviceControl*>(&control);
+		return device != nullptr && device->setPerSound(!device->sceneState().perSound);
 	}
 	switch (id) {
 		case kControlMenuExpose: return control.exposeToHost(displaced);

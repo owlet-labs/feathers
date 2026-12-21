@@ -35,6 +35,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <string>
 #include <cmath>
 #include <optional>
 #include <vector>
@@ -376,4 +377,150 @@ TEST_CASE("scenes editing: a lane card inside the FM Rack follows the same rule 
 	s.bridge.setSoundEditTarget(std::nullopt);
 	s.lane->setField(s.source, level, 0.55f);
 	CHECK(s.lane->fieldAt(s.source, level) == 0.55f);
+}
+
+// ---------------------------------------------------------------------------------------------
+// SCENES, THE WIDGETS: the value a control shows, the undo of a per-sound edit, the mark, and the menu row.
+// ---------------------------------------------------------------------------------------------
+
+#include "plugin/ui/knob.h"
+#include "plugin/ui/mod_route_menu.h"
+
+TEST_CASE("scenes widgets: a per-sound edit's undo and redo write that sound's offset, whichever sound is named when they are pressed") {
+	SceneStand s;
+	BridgeDeviceHost host { s.bridge };
+	const size_t master = static_cast<size_t>(fr::Param::Master);
+	ui::ModState mod;
+	ui::EditHistory history;
+	ui::DeviceControl c(host, s.root, fr::kDescriptor, master, &mod, &history);
+	s.block();
+	REQUIRE(std::popcount(s.bridge.soundWeights().live) >= 2);
+	const float base = host.fieldAt(s.root, master);
+	const double span = device::routeSpanOf(fr::kDescriptor.params[master]);
+	const auto offsetOf = [&](size_t sound) { return s.bridge.fxBodies().scenes().offsetOf(s.root, "fmrack_master", sound); };
+	const auto edit = [&](double v) {
+		c.beginGesture();
+		c.setValue(v);
+		c.endGesture();
+	};
+
+	s.bridge.setSoundEditTarget(0);
+	edit(0.7);
+	CHECK(c.value() == doctest::Approx(0.7).epsilon(1e-6)); // the control shows the edited sound's value
+	s.bridge.setSoundEditTarget(1);
+	CHECK(c.value() == base); // another sound shows the base: it has no offset of its own
+	edit(0.4);
+	edit(0.3);
+	const float onB = offsetOf(1);
+	REQUIRE(onB == static_cast<float>((0.3 - static_cast<double>(base)) / span));
+	CHECK(host.fieldAt(s.root, master) == base); // the base never moved
+
+	// A IS NAMED NOW: undoing B's last edit restores B's earlier offset and leaves A untouched.
+	s.bridge.setSoundEditTarget(0);
+	const float onA = offsetOf(0);
+	REQUIRE(history.canUndo());
+	history.undo();
+	CHECK(offsetOf(1) == doctest::Approx(static_cast<float>((0.4 - static_cast<double>(base)) / span)).epsilon(1e-5));
+	CHECK(offsetOf(0) == onA);
+	history.redo();
+	CHECK(offsetOf(1) == onB);
+	CHECK(offsetOf(0) == onA);
+	CHECK(host.fieldAt(s.root, master) == base);
+
+	// A BASE EDIT'S UNDO WRITES THE BASE even with a sound named: one live sound, an edit, then two sounds and a sound named.
+	s.params.setBase(static_cast<clap_id>(ParamId::BEnable), 0.0);
+	s.blocks(4);
+	REQUIRE(std::popcount(s.bridge.soundWeights().live) == 1);
+	edit(0.55);
+	CHECK(host.fieldAt(s.root, master) == 0.55f);
+	s.params.setBase(static_cast<clap_id>(ParamId::BEnable), 1.0);
+	s.blocks(4);
+	REQUIRE(std::popcount(s.bridge.soundWeights().live) >= 2);
+	s.bridge.setSoundEditTarget(1);
+	history.undo();
+	CHECK(host.fieldAt(s.root, master) == base); // the base came back; B's offset was not touched by it
+	CHECK(offsetOf(1) == onB);
+}
+
+TEST_CASE("scenes widgets: the face marks a control as per sound exactly while an edit would go to a sound, and never a control the writer refuses") {
+	SceneStand s;
+	BridgeDeviceHost host { s.bridge };
+	const size_t master = static_cast<size_t>(fr::Param::Master);
+	ui::DeviceControl c(host, s.root, fr::kDescriptor, master);
+	ui::Knob knob(c, "Master", nullptr);
+	s.block();
+	CHECK_FALSE(knob.modLookFor(c).perSoundMark); // no sound named
+	s.bridge.setSoundEditTarget(1);
+	REQUIRE(std::popcount(s.bridge.soundWeights().live) >= 2);
+	CHECK(knob.modLookFor(c).perSoundMark);
+	// SHARED BY FLAG: no mark.
+	CHECK(host.setScenePerSound(s.root, master, false));
+	CHECK_FALSE(knob.modLookFor(c).perSoundMark);
+	CHECK(host.setScenePerSound(s.root, master, true));
+	CHECK(knob.modLookFor(c).perSoundMark);
+	// ONE LIVE SOUND: an edit writes the base, so nothing is marked.
+	s.params.setBase(static_cast<clap_id>(ParamId::BEnable), 0.0);
+	s.blocks(4);
+	CHECK_FALSE(knob.modLookFor(c).perSoundMark);
+	s.params.setBase(static_cast<clap_id>(ParamId::BEnable), 1.0);
+	s.blocks(4);
+	// OUT OF REACH (a post-fx device) and DAW-BOUND: never marked.
+	const size_t pos = s.bridge.addFxDevice("clip");
+	REQUIRE(pos != kNoPosition);
+	s.sync();
+	s.blocks(3);
+	const DeviceInstanceId clip = s.bridge.fxDeviceAt(pos);
+	size_t clipControl = 0;
+	while (!feathers::fx::clip::kDescriptor.params[clipControl].modulatable) {
+		++clipControl;
+	}
+	ui::DeviceControl clipCtl(host, clip, feathers::fx::clip::kDescriptor, clipControl);
+	ui::Knob clipKnob(clipCtl, "Clip", nullptr);
+	CHECK_FALSE(clipKnob.modLookFor(clipCtl).perSoundMark);
+	s.synth.sceneOwner().setBoundProbe([&](DeviceInstanceId d, size_t control) { return d == s.root && control == master; });
+	CHECK_FALSE(knob.modLookFor(c).perSoundMark);
+}
+
+TEST_CASE("scenes widgets: the right-click offers per sound only on a control that can be, names what it would do, and one pick flips it") {
+	SceneStand s;
+	BridgeDeviceHost host { s.bridge };
+	const size_t enabled = static_cast<size_t>(fr::Param::Enabled);
+	ui::DeviceControl sw(host, s.root, fr::kDescriptor, enabled); // a switch: shared by default
+	const auto perSoundRow = [](const device::Modulatable& m) -> std::optional<ui::ControlMenuRow> {
+		for (const ui::ControlMenuRow& row : ui::hostMenuRows(m)) {
+			if (row.id == ui::kControlMenuPerSound) {
+				return row;
+			}
+		}
+		return std::nullopt;
+	};
+	REQUIRE(perSoundRow(sw).has_value());
+	CHECK(perSoundRow(sw)->label == "Per sound");
+	CHECK(perSoundRow(sw)->enabled);
+	CHECK_FALSE(sw.sceneState().perSound);
+	std::string displaced;
+	CHECK(ui::chooseHostMenuEntry(sw, ui::kControlMenuPerSound, &displaced));
+	CHECK(sw.sceneState().perSound);
+	CHECK(perSoundRow(sw)->label == "Shared by all sounds");
+	CHECK(ui::chooseHostMenuEntry(sw, ui::kControlMenuPerSound, &displaced));
+	CHECK_FALSE(sw.sceneState().perSound);
+	// A CONTINUOUS CONTROL IS PER SOUND BY DEFAULT, so the row offers to share it.
+	ui::DeviceControl master(host, s.root, fr::kDescriptor, static_cast<size_t>(fr::Param::Master));
+	REQUIRE(perSoundRow(master).has_value());
+	CHECK(perSoundRow(master)->label == "Shared by all sounds");
+	// NOTHING ON A CONTROL THE WRITER REFUSES: a post-fx device, and a DAW-bound control.
+	const size_t pos = s.bridge.addFxDevice("clip");
+	REQUIRE(pos != kNoPosition);
+	s.sync();
+	s.blocks(3);
+	const DeviceInstanceId clip = s.bridge.fxDeviceAt(pos);
+	size_t clipControl = 0;
+	while (!feathers::fx::clip::kDescriptor.params[clipControl].modulatable) {
+		++clipControl;
+	}
+	ui::DeviceControl clipCtl(host, clip, feathers::fx::clip::kDescriptor, clipControl);
+	CHECK_FALSE(perSoundRow(clipCtl).has_value());
+	CHECK_FALSE(ui::chooseHostMenuEntry(clipCtl, ui::kControlMenuPerSound, &displaced));
+	s.synth.sceneOwner().setBoundProbe([&](DeviceInstanceId d, size_t control) { return d == s.root && control == static_cast<size_t>(fr::Param::Master); });
+	CHECK_FALSE(perSoundRow(master).has_value());
 }

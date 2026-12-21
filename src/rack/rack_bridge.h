@@ -409,6 +409,12 @@ public:
 
 	/// THE RECORD'S ROW. Absent is the declared default, never zero (`device_row.h`'s rule).
 	float fieldAt(DeviceInstanceId device, size_t control) const override;
+	/// THE BASE WRITE `setField` always was, with no per-sound routing in front of it.
+	void setFieldBase(DeviceInstanceId device, size_t control, float value);
+	void setFieldAs(DeviceInstanceId device, size_t control, float value, std::optional<uint32_t> sound) override;
+	[[nodiscard]] std::optional<uint32_t> editSoundOf(DeviceInstanceId device, size_t control) const override {
+		return editSoundFor(sceneSite(), record_.descriptorOf(device), device, control);
+	}
 	/// SCENES: where an edit here goes and what a control shows (`rack/scene_edit.h`).
 	[[nodiscard]] SceneControl sceneControlOf(DeviceInstanceId device, size_t control) const override {
 		const SceneControlState s = sceneStateOf(sceneSite(), record_.descriptorOf(device), device, control);

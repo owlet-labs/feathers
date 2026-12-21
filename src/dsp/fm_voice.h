@@ -217,6 +217,8 @@ public:
 	/// A HELD NOTE'S NEW PITCH (glide, bend, a legato note: this is the whole of legato): the phases and a Sample slot's read go on from where they are. THE LATCH IS TAKEN AT A NOTE-ON, NEVER AT
 	/// A PITCH CHANGE.
 	void setFrequency(double hz) { noteHz_ = hz; }
+	/// TEST ONLY: the note frequency every ratio slot runs at now.
+	[[nodiscard]] double noteHzForTest() const noexcept { return noteHz_; }
 	/// THE KEY IS RELEASED: each Sample slot latches the travel it has reached (`SampleGate`), which a One-shot read follows from then on (Gated ignores it). Once per note; a second call changes nothing.
 	void release();
 	/// A RETRIGGER AND A STEAL are a `noteOn`: the Start is latched again and the read restarts from it. `noteOn` is the only latch.

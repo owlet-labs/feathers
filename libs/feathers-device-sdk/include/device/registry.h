@@ -211,11 +211,12 @@ struct SourceDesc {
 /// a check that the chain renders passes either way.
 ///
 /// ONE PITCH, NOT A NOTE AND A BEND. The sounding pitch is the sum of note, glide and bend, and every
-/// caller already has it as one number (Synth::renderVoices reads voice.lastTargetSemitones). Handing
+/// caller already has it as one number (the synth hands each voice's gliding pitch). Handing
 /// over the parts would invite a device to add what the host had already added — and a device that
 /// wants its own detune has it in its row, where it is patch state.
 struct NoteContext {
-	/// The full sounding pitch in semitones, A4 = 69. Glide and pitch bend are already folded in.
+	/// The full sounding pitch in semitones, A4 = 69. Pitch bend and per-note tuning are folded in, and a Mono or Legato glide is:
+	/// the host's portamento value, held for each 64-sample control tick (it is block-size independent, and steps once a tick).
 	float pitchSemitones = 60.0f;
 	/// Whether a note is being held. Derived by the caller from the voices' own stages.
 	bool gate = false;

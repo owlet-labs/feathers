@@ -2186,6 +2186,20 @@ bool Synth::tickEnvelopes() {
 	context.gate = gate;
 	context.retrigger = retrigger;
 	context.notePitch = envNotePitch_;
+	// THE NOTE PITCH A TRACKING MODULATOR FOLLOWS GLIDES WITH THE NEWEST VOICE (Mono/Legato), on the same 64-sample grid: the played key is
+	// where it goes, and the newest voice's glide is where it is.
+	{
+		const Voice* newest = nullptr;
+		for (const Voice& v : voices_) {
+			if (v.isSounding() && v.glideSet && v.glideTau > 0.0 && (newest == nullptr || v.startSerial > newest->startSerial)) {
+				newest = &v;
+			}
+		}
+		if (newest != nullptr) {
+			context.notePitch = static_cast<float>(glideSemitonesForChunk(*newest));
+		}
+	}
+	modNotePitchSeen_ = context.notePitch; // TEST ONLY reader: CLAP_FEATHERS_SYNTH_MOD_NOTE_PITCH
 	context.clock = rackClock();
 	// **WHICH NOTE EACH VOICE HOLDS, BEFORE THE TICK** (backlog MV, B): a per-voice source routed into a Poly modulator's
 	// Trig fires that note's shape alone, and only the synth knows which voice plays which note. By the whole note, as
@@ -2773,6 +2787,34 @@ double Synth::glideSecondsNow() const {
 	return params_.voiceMode() == VoiceMode::Poly ? 0.0 : params_.glideTimeSeconds();
 }
 
+double Synth::glideSemitonesAt(const Voice& voice, uint64_t at) const {
+	if (!voice.glideSet) {
+		return voice.haveTarget ? voice.lastTargetSemitones : static_cast<double>(voice.key);
+	}
+	if (voice.glideTau <= 0.0 || at <= voice.glideFrom) {
+		return voice.glideTau <= 0.0 ? voice.glideTarget : voice.glideStart;
+	}
+	const double t = static_cast<double>(at - voice.glideFrom) / (voice.glideTau * sampleRate_);
+	const double p = voice.glideTarget - (voice.glideTarget - voice.glideStart) * std::exp(-t);
+	return std::abs(voice.glideTarget - p) <= 1e-5 ? voice.glideTarget : p; // the oscillator's own done test (osc_voice.cpp)
+}
+
+double Synth::glideSemitonesForChunk(const Voice& voice) const {
+	// THE GRID CHUNKS ARE CUT ON: the motion clock's 64-sample tick (the render loop never lets a chunk cross one), so the chunk's tick start
+	// is the render clock less how far into its tick the motion clock is. A host block's edge inside a tick leaves this unchanged.
+	const auto into = static_cast<uint64_t>((PuckMotion::kTickSamples - motion_.samplesUntilTick()) % PuckMotion::kTickSamples);
+	const uint64_t tickStart = samplesRendered_ >= into ? samplesRendered_ - into : 0;
+	return glideSemitonesAt(voice, std::max(tickStart, voice.glideFrom));
+}
+
+void Synth::setGlide(Voice& voice, double from, double target, double seconds) const {
+	voice.glideStart = seconds > 0.0 ? from : target;
+	voice.glideTarget = target;
+	voice.glideTau = seconds > 0.0 ? seconds : 0.0;
+	voice.glideFrom = samplesRendered_;
+	voice.glideSet = true;
+}
+
 void Synth::applyPitches(bool onTick) {
 	const rack::StageScope stage(rack::Stage::Params); // the spike recorder's (backlog SR): inert unless one is bound
 	const double glide = glideSecondsNow();
@@ -2800,6 +2842,12 @@ void Synth::applyPitches(bool onTick) {
 		const bool wasTargeted = v.haveTarget;
 		v.lastTargetSemitones = target;
 		v.haveTarget = true;
+		// THE NOTE CONTEXT'S GLIDE FOLLOWS THE OSCILLATOR'S RETARGET: a moved target glides from where the pitch is NOW (the closed form at
+		// this sample) when Glide is on and the voice was already going somewhere; with no glide, or a first target, it is the target.
+		if (!v.glideSet || target != v.glideTarget || glide != v.glideTau) {
+			const bool glides = glide > 0.0 && (wasTargeted || v.glideSet);
+			setGlide(v, glides ? glideSemitonesAt(v, samplesRendered_) : target, target, glides ? glide : 0.0);
+		}
 		// A MOVED TUNING EXPRESSION RAMPS, ON ANY ROAD: a host's MPE slide or TB-Glide's bend writes it every few dozen
 		// samples, and jumping to each value made a staircase (T10 in test_pattern_device).
 		const bool tuningMoved = v.expressionSemitones != v.appliedExpressionSemitones;
@@ -4042,7 +4090,7 @@ void Synth::applyVoiceFx(Voice& voice, float* left, float* right, int n) {
 	// The key is the fallback rather than a zero: a voice is given its target at the top of every
 	// slice it sounds in, so this should never be reached, and reading zero semitones would put a
 	// tracked corner five octaves below where it belongs if it ever were.
-	const double pitch = voice.haveTarget ? voice.lastTargetSemitones : static_cast<double>(voice.key);
+	const double pitch = glideSemitonesForChunk(voice); // the target with no glide; the glide's closed form on the 64-sample grid with one
 
 	// ONE PITCH AND A GATE, AND NO DEVICE NAMED. This used to compute the filter's key offset here —
 	// `pitch - kKeytrackReferenceKey` gated on the keytrack flag — which is device knowledge sitting
@@ -4829,6 +4877,8 @@ bool Synth::soakReadingForTest(uint32_t what, double* out) const {
 	switch (what) {
 	case CLAP_FEATHERS_SYNTH_MANAGED_VOICES: *out = managedVoiceCount(); return true;
 	case CLAP_FEATHERS_SYNTH_SOUNDING_VOICES: *out = soundingVoiceCount(); return true;
+	case CLAP_FEATHERS_SYNTH_MOD_NOTE_PITCH: *out = static_cast<double>(modNotePitchSeen_); return true;
+	case CLAP_FEATHERS_SYNTH_SAMPLES_RENDERED: *out = static_cast<double>(samplesRendered_); return true;
 	case CLAP_FEATHERS_SYNTH_ATTACK: *out = stageCount(Voice::Stage::Attack); return true;
 	case CLAP_FEATHERS_SYNTH_SUSTAIN: *out = stageCount(Voice::Stage::Sustain); return true;
 	case CLAP_FEATHERS_SYNTH_RELEASE: *out = stageCount(Voice::Stage::Release); return true;
@@ -5266,6 +5316,16 @@ int32_t Synth::Responder::initializeMultipleVoices(
 
 		const double target = synth.targetSemitonesFor(*voice);
 		const double glide = synth.glideSecondsNow();
+		// THE NOTE CONTEXT'S GLIDE, AS THE OSCILLATOR'S: a mono retrigger from a playing voice glides from the previous key's resting pitch;
+		// any other note starts at its own pitch (a note after a full release, every Poly note).
+		if (glide > 0.0 && instructions[index].fromPlayingVoice) {
+			synth.setGlide(*voice,
+			               synth.semitonesForKey(static_cast<int16_t>(instructions[index].continuationData), voice->channel, voice->retuneSemitones),
+			               target, glide);
+		}
+		else {
+			synth.setGlide(*voice, target, target, 0.0);
+		}
 		// EVERY PART THE SAME WAY, EACH AT ITS PLACE IN THE FAN (backlog KE): the offset is added to both ends of
 		// a retrigger's glide, so the whole stack slides as one. Part 0 of a stack of one is the voice exactly.
 		for (int part = 0; part < voice->stackCount; ++part) {

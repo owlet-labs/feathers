@@ -237,6 +237,18 @@ struct Voice {
 	double lastTargetSemitones{0.0};
 	bool haveTarget{false};
 
+	/// **THE GLIDE THE NOTE CONTEXT CARRIES** (Mono/Legato portamento for the per-voice devices: the FM Rack, the Sampler, a tracked
+	/// filter): the classic oscillator's law in closed form, p(t) = target − (target − start)·e^(−t/τ), from `glideFrom` (the render
+	/// clock, `samplesRendered_`), snapped to the target within 1e-5 st. Set exactly where the oscillator is retargeted (a note's
+	/// start, a moved target in `applyPitches`); read on the absolute 64-sample grid (`glideSemitonesForChunk`), so the pitch a
+	/// device is handed does not depend on the host's block size. Performance state, not patch state: nothing here is saved, as a
+	/// held glide is not.
+	double glideStart{0.0};
+	double glideTarget{0.0};
+	double glideTau{0.0}; ///< seconds; 0 is no glide (Poly, or Glide at zero)
+	uint64_t glideFrom{0};
+	bool glideSet{false};
+
 	/// **ONE OSCILLATOR OF A STACK — backlog KE (voice stacking).**
 	///
 	/// Part 0 is `osc` above and parts 1.. live in `Synth::partOscs_`, indexed by this voice's slot; this is
@@ -1340,6 +1352,13 @@ private:
 
 	/// The semitone a voice should be playing.
 	double targetSemitonesFor(const Voice& voice) const;
+	/// THE GLIDE'S CLOSED FORM for `voice` at render-clock sample `at` (see `Voice::glideStart`).
+	double glideSemitonesAt(const Voice& voice, uint64_t at) const;
+	/// WHAT A CHUNK STARTING NOW IS HANDED: the closed form on the absolute 64-sample grid, at the later of the chunk's tick start and the
+	/// glide's own start, so a retarget between ticks is met at its own sample and a host block's edge inside a tick changes nothing.
+	double glideSemitonesForChunk(const Voice& voice) const;
+	/// A GLIDE RESTARTS (or snaps, with no glide time): from `from` semitones, to `target`, at the render clock's now.
+	void setGlide(Voice& voice, double from, double target, double seconds) const;
 
 	/// Glide time as it applies right now: zero in Poly, which is the v1 rule — a portamento between
 	/// two notes only means something when there is one note at a time, and poly glide is deferred.
@@ -1789,6 +1808,7 @@ private:
 	std::vector<DeliveredNote> deliveredLog_ = std::vector<DeliveredNote>(kDeliveredLog);
 	uint64_t deliveredCount_ = 0;
 	uint64_t samplesRendered_ = 0;
+	float modNotePitchSeen_ = 0.0f; ///< TEST ONLY: the modulators' last tick context's note pitch
 
 	/// End this control tick's record of what the lane saw. Returns how many notes that was.
 	size_t runNoteLane();

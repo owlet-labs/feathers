@@ -3895,3 +3895,76 @@ TEST_CASE("scenes stepped: one winner per instance: two lanes holding stepped ro
 	CHECK(s.lane->modulatedFieldAt(s.source, oct) == 1.0f);
 	CHECK(laneB->modulatedFieldAt(sourceB, oct) == 1.0f);
 }
+
+TEST_CASE("scenes stepped: the one winner survives an activate, a new rate and an engine rebuild without re-picking while the puck is still") {
+	SceneStand s;
+	const size_t oct = fmSourceKey("fmsrc_pitch_oct");
+	REQUIRE(s.lane->sceneOwner().setOffset(s.source, "fmsrc_pitch_oct", 0, 1.0f / 8.0f));
+	REQUIRE(s.lane->sceneOwner().setOffset(s.source, "fmsrc_pitch_oct", 1, 3.0f / 8.0f));
+	const auto weights = [](double a, double b) {
+		SoundWeights w;
+		w.set(0, a);
+		w.set(1, b);
+		return w;
+	};
+	const auto run = [&](const SoundWeights& w, int blocks) {
+		for (int i = 0; i < blocks; ++i) {
+			s.params.setWeightSources(w);
+			(void)publishEditorLanes(s.bridge, s.params, s.synth);
+			s.synth.render(s.l.data(), s.r.data(), 256);
+		}
+	};
+	s.synth.noteOn(0, 57, 57, 1.0);
+	run(weights(0.3, 0.7), 20); // B takes over
+	const SoundWeights still = weights(0.52, 0.48); // inside the dead band: only the incumbent says B
+	run(still, 20);
+	REQUIRE(s.lane->modulatedFieldAt(s.source, oct) == 3.0f);
+	// A REACTIVATION AT THE SAME RATE, and at a new one (which re-prepares the engine and its devices).
+	for (const double rate : { 48000.0, 44100.0 }) {
+		CAPTURE(rate);
+		s.synth.activate(rate, 4096);
+		s.sync();
+		run(still, 20);
+		CHECK(s.lane->modulatedFieldAt(s.source, oct) == 3.0f);
+	}
+	// AN ENGINE REBUILD: the FM Rack is parked for the Sampler and comes back with fresh lane engines, which read the root's incumbent.
+	(void)s.bridge.provisionRootFor(OscType::Sampler);
+	s.sync();
+	run(still, 10);
+	(void)s.bridge.provisionRootFor(OscType::Fm);
+	s.root = s.bridge.rootDevice(); // (not `adopt`: its settling blocks run the synth's own puck, which stands on sound A)
+	s.sync();
+	s.bind();
+	REQUIRE(s.source != kNoInstance);
+	run(still, 20);
+	CHECK(s.lane->modulatedFieldAt(s.source, oct) == 3.0f); // still B: nothing re-picked while the puck stood still
+}
+
+TEST_CASE("scenes stepped: every two-state switch a route can reach carries Unit::Choice, so shared-by-default covers it, and the stepped destinations are listed by unit") {
+	size_t byUnit[8] = {};
+	size_t switches = 0;
+	std::string wrong;
+	for (const feathers::device::Descriptor& d : feathers::kDevices) {
+		for (const feathers::device::ParamDesc& p : d.params) {
+			if (!p.stepped || !p.modulatable) {
+				continue;
+			}
+			++byUnit[std::min<size_t>(static_cast<size_t>(p.unit), 7)];
+			// A SWITCH IS A STEPPED 0..1 (two states); whatever carries another unit would be per sound by default.
+			if (p.max - p.min == 1.0) {
+				++switches;
+				if (p.unit != feathers::device::Unit::Choice) {
+					wrong += std::string(d.traits.tag) + "." + p.key + " ";
+				}
+			}
+		}
+	}
+	CAPTURE(wrong);
+	CHECK(wrong.empty());
+	CHECK(switches > 10); // the sweep saw switches at all
+	size_t total = 0;
+	for (const size_t n : byUnit) {
+		total += n;
+	}
+	CHECK(total > switches); // and stepped numbers too, which are per sound by default
+}

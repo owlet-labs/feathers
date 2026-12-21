@@ -2016,6 +2016,9 @@ private:
 	void placeScenes() noexcept;
 	/// The eight weight cells, taken at every rebuild of the inputs (a pointer lives to the next one).
 	void refreshSceneCells() noexcept;
+	/// THE WEIGHT CELLS ARE WRITTEN AT EVERY CONTROL TICK (every 64 samples: `Synth::tickEnvelopes` pushes them through `LaneRack::setCoreSources`),
+	/// NOT ONLY AT THE HEAD OF A BLOCK, so this runs at the head of every whole-row resolve and every resolve sees the weights as they stand. It is
+	/// idempotent for unchanged weights, and the root alone keeps the incumbent (the engines inside read its cell), so one extra call changes nothing.
 	/// **THE SOUND A STEPPED CONTROL TAKES** — the strongest live weight, a challenger needing `kSceneStepHysteresis` more than the incumbent to take over,
 	/// ties to the lower slot. One number for the engine (it depends on the weights alone), updated at the head of every whole-row resolve and idempotent
 	/// for unchanged weights. NOT PERSISTED, and deliberately: it is derived from the weights, so a reload recomputes the plain strongest, which is the

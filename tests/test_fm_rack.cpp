@@ -1814,3 +1814,16 @@ TEST_CASE("scenes stepped: a switch or a Choice is shared by default, opts in th
 	fresh.weights({ 0.7f, 0.3f });
 	CHECK(fresh.landed(0, id, enabled) == 1.0f);
 }
+
+TEST_CASE("scenes stepped: when only the weights move (base, span and host offset unchanged) the stepped control follows at the next block, and a held weight changes nothing") {
+	StepRig s;
+	CHECK(s.at({ 0.9f, 0.1f }) == 1.0f);
+	const uint64_t resolvesBefore = s.rig.engine(0).fullResolvesForTest();
+	for (int i = 0; i < 3; ++i) {
+		CHECK(s.at({ 0.9f, 0.1f }) == 1.0f); // the same weights: the same value, with nothing else touched
+	}
+	CHECK(s.at({ 0.1f, 0.9f }) == 3.0f); // only the weights moved
+	CHECK(s.at({ 0.9f, 0.1f }) == 1.0f);
+	// THE ROW WAS NOT RE-RESOLVED WHOLE to see it: the scened control counts as routed, so the cheap pass reads the new winner.
+	CHECK(s.rig.engine(0).fullResolvesForTest() == resolvesBefore);
+}

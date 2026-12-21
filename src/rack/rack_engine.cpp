@@ -3115,7 +3115,6 @@ void RackEngine::placeScenes() noexcept {
 		return;
 	}
 	const SceneSnapshot& snap = *scenes_;
-	sceneAnyStepped_ = false;
 	snap.placed.clear(); // reserved to rows.size() when the table made the snapshot: nothing here allocates
 	uint32_t refused = 0;
 	for (size_t s = 0; s < slots_.size(); ++s) {
@@ -3139,7 +3138,9 @@ void RackEngine::placeScenes() noexcept {
 			                         && control < slots_[s].routeSpan.size() && slots_[s].routeSpan[control] >= 0.0
 			                         && snap.placed.size() < snap.placed.capacity();
 			// A SWITCH OR A CHOICE IS SHARED UNTIL IT IS OPTED IN; anything else a route reaches is per sound until it is opted out (a
-			// `Shared` row never reaches the snapshot).
+			// `Shared` row never reaches the snapshot). A LOADED DEFAULT-FLAG ROW ON A CHOICE THAT HOLDS OFFSETS (a patch edited by hand, or written by a
+			// build whose default differed) is neither applied nor deleted here: it stays in the table, saved back as it came, and takes effect the
+			// day its control is opted in.
 			const bool takes = destination && (desc->params[control].unit != device::Unit::Choice || row.flag == SceneFlag::PerSound);
 			if (!takes) {
 				continue;

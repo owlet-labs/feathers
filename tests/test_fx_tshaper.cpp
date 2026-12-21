@@ -134,19 +134,21 @@ TEST_CASE("the neutral patch's exponents are exactly zero, and an exponent of ze
 }
 
 TEST_CASE("each amount's exponent is what its declaration says: ALL FOUR read bipolar around unity, the master scales them") {
-	// Every phase amount reads the same way now — including Pump: -2 octaves at the bottom, 0 at centre, +2 at the
-	// top. Up boosts its phase, down presses it; there is no one-ended control left on this device.
+	// Every phase amount reads the same way now — including Pump. The sign is NEGATED on purpose: the gain law is
+	// env^exponent and a real signal's envelope sits BELOW unity, where a positive exponent attenuates — so "up
+	// boosts" for an audible signal means up drives the exponent toward MINUS kShapingOctaves. Down presses (its
+	// exponent goes positive and presses sub-unity envelopes further); centre does nothing.
 	for (const float amount : { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f }) {
-		const double expected = tsh::kShapingOctaves * (2.0 * static_cast<double>(amount) - 1.0);
+		const double expected = -tsh::kShapingOctaves * (2.0 * static_cast<double>(amount) - 1.0);
 		CHECK(tsh::bipolarExponent(amount) == doctest::Approx(expected));
 	}
-	CHECK(tsh::bipolarExponent(0.0) == -tsh::kShapingOctaves);
-	CHECK(tsh::bipolarExponent(0.5) == 0.0);
-	CHECK(tsh::bipolarExponent(1.0) == tsh::kShapingOctaves);
+	CHECK(tsh::bipolarExponent(0.0) == tsh::kShapingOctaves);   // bottom of travel: down cuts, so the exponent is +2
+	CHECK(tsh::bipolarExponent(0.5) == 0.0);                   // centre: no shaping
+	CHECK(tsh::bipolarExponent(1.0) == -tsh::kShapingOctaves);  // top: up = boost, exponent -2
 
 	// Out-of-range amounts clamp rather than run away: a route's offset cannot invent an exponent.
-	CHECK(tsh::bipolarExponent(-3.0f) == -tsh::kShapingOctaves);
-	CHECK(tsh::bipolarExponent(9.0f) == tsh::kShapingOctaves);
+	CHECK(tsh::bipolarExponent(-3.0f) == tsh::kShapingOctaves);
+	CHECK(tsh::bipolarExponent(9.0f) == -tsh::kShapingOctaves);
 
 	// THE MASTER AMOUNT scales every exponent toward unity: at 0 all three are exactly 0 (the patch is dry),
 	// at 1 they are the full travel of their own knobs.
@@ -155,14 +157,14 @@ TEST_CASE("each amount's exponent is what its declaration says: ALL FOUR read bi
 	CHECK(zeroed.pumpExponent == 0.0);
 	CHECK(zeroed.sustainExponent == 0.0);
 	const tsh::Shaping full = tsh::shapingOf(1.0f, 1.0f, 1.0f, 1.0f);
-	CHECK(full.attackExponent == doctest::Approx(tsh::kShapingOctaves));
-	CHECK(full.pumpExponent == doctest::Approx(tsh::kShapingOctaves));
-	CHECK(full.sustainExponent == doctest::Approx(tsh::kShapingOctaves));
+	CHECK(full.attackExponent == doctest::Approx(-tsh::kShapingOctaves));
+	CHECK(full.pumpExponent == doctest::Approx(-tsh::kShapingOctaves));
+	CHECK(full.sustainExponent == doctest::Approx(-tsh::kShapingOctaves));
 	const tsh::Shaping half = tsh::shapingOf(0.5f, 1.0f, 1.0f, 1.0f);
-	CHECK(half.attackExponent == doctest::Approx(0.5 * tsh::kShapingOctaves));
+	CHECK(half.attackExponent == doctest::Approx(-0.5 * tsh::kShapingOctaves));
 	// An out-of-range master clamps like every other control: it cannot scale past its declared travel.
 	const tsh::Shaping over = tsh::shapingOf(9.0f, 1.0f, 1.0f, 1.0f);
-	CHECK(over.attackExponent == doctest::Approx(tsh::kShapingOctaves));
+	CHECK(over.attackExponent == doctest::Approx(-tsh::kShapingOctaves));
 }
 
 TEST_CASE("the timing knobs are log2 seconds whose bottom means NO TIME AT ALL, and timesOf restates them") {
@@ -284,7 +286,7 @@ TEST_CASE("the fast and slow followers track the level with their own steps, and
 	Engine e;
 	e.prepare();
 	tsh::Settings s = neutral();
-	s.attack = 1.0f; // top: exponent +2 — but the LEVELS are what is asserted here, not the gain
+	s.attack = 1.0f; // top: exponent -2 (up boosts) — but the LEVELS are what is asserted here, not the gain
 	s.pump = 1.0f;
 	s.sustain = 0.0f;
 	e.set(s);
@@ -321,7 +323,7 @@ TEST_CASE("a burst's followers decay to exact silence and stay there") {
 	Engine e;
 	e.prepare();
 	tsh::Settings s = neutral();
-	s.attack = 0.0f; // bottom: exponent -2, the harshest press — the gain law is exercised too
+	s.attack = 0.0f; // bottom: exponent +2 (down presses), the harshest cut — the gain law is exercised too
 	s.pump = 1.0f;
 	s.sustain = 0.0f;
 	e.set(s);
@@ -347,31 +349,18 @@ TEST_CASE("a burst's followers decay to exact silence and stay there") {
 // THE GAIN LAWS IN THE RENDER — asserted as values, not as "the output changed".                             //
 //--------------------------------------------------------------------------------------------------//
 
-TEST_CASE("Attack shapes a sustained level by its exponent: up lifts an envelope above unity, down presses one below") {
+TEST_CASE("Attack shapes a sustained level by its exponent: up lifts an envelope below unity, down presses one above") {
 	// A constant level: after the fast follower has arrived (many time constants in 2048 samples at 48 kHz),
-	// the gain is level^exponent. An exponent of +2 RAISES an envelope above 1 and PRESSES one below it; -2 is
-	// the other way. At level 0.5 (below unity) a +2 exponent presses further — that is the law as written.
+	// the gain is level^exponent. The sign is NEGATED so that UP boosts for an audible signal: up drives the
+	// exponent toward -2, which RAISES env^exponent for env < 1 (0.5^-2 = 4); down drives it toward +2, which
+	// PRESSES one below unity and raises one above. At level 0.5 (below unity) up lifts — that is the law as written.
 	const float level = 0.5f;
 	const int frames = kBlock * 8;
 	{
 		Engine e;
 		e.prepare();
 		tsh::Settings s = neutral();
-		s.attack = 1.0f; // exponent +2
-		s.mix = 1.0f;
-		e.set(s);
-		std::vector<float> io(frames, level);
-		for (int i = 0; i < frames; i += kBlock) {
-			e.process(io.data() + i, io.data() + i, kBlock);
-		}
-		const float expectedGain = std::pow(level, 2.0f);
-		CHECK(io.back() == doctest::Approx(level * expectedGain).epsilon(1e-4));
-	}
-	{
-		Engine e;
-		e.prepare();
-		tsh::Settings s = neutral();
-		s.attack = 0.0f; // exponent -2: an envelope below unity is RAISED by it
+		s.attack = 1.0f; // top of travel: exponent -2 — an envelope below unity is RAISED by it (up boosts)
 		s.mix = 1.0f;
 		e.set(s);
 		std::vector<float> io(frames, level);
@@ -381,22 +370,37 @@ TEST_CASE("Attack shapes a sustained level by its exponent: up lifts an envelope
 		const float expectedGain = std::pow(level, -2.0f);
 		CHECK(io.back() == doctest::Approx(level * expectedGain).epsilon(1e-3));
 	}
+	{
+		Engine e;
+		e.prepare();
+		tsh::Settings s = neutral();
+		s.attack = 0.0f; // bottom of travel: exponent +2 — an envelope below unity is PRESSED by it (down cuts)
+		s.mix = 1.0f;
+		e.set(s);
+		std::vector<float> io(frames, level);
+		for (int i = 0; i < frames; i += kBlock) {
+			e.process(io.data() + i, io.data() + i, kBlock);
+		}
+		const float expectedGain = std::pow(level, 2.0f);
+		CHECK(io.back() == doctest::Approx(level * expectedGain).epsilon(1e-4));
+	}
 }
 
 TEST_CASE("Pump's law is bipolar like its siblings now: up lifts, down presses, centre does nothing") {
 	// The old one-ended law (exponent always <= 0) meant the pump RAISED every envelope below unity — the
-	// opposite of "takes gain away from what follows a hit". All three amounts read the same way now: the
-	// exponent is bipolar around unity, so up boosts its phase and down presses it.
+	// opposite of "takes gain away from what follows a hit". All three amounts read the same way now, and the
+	// sign is negated so that UP boosts for an audible (sub-unity) signal: up drives the exponent toward -2,
+	// which RAISES env^exponent for env < 1; down drives it toward +2, which presses. Centre does nothing.
 	for (const float amount : { 0.0f, 0.1f, 0.5f, 0.9f, 1.0f }) {
 		const double e = tsh::bipolarExponent(amount); // the one law every phase amount reads now
 		// At an envelope of exactly 1 the gain is 1 whatever the exponent — unity is the fixed point.
 		CHECK(tsh::gainOf(1.0f, e) == doctest::Approx(1.0));
 	}
 	CHECK(tsh::bipolarExponent(0.5) == 0.0); // centre: no pump at all
-	// The exponent's sign is what reads: +2 RAISES an envelope above unity and PRESSES one below it (the power of a
-	// number under 1 goes down as the exponent grows), so "up boosts" means up lifts the loud part of its phase.
-	CHECK(tsh::gainOf(2.0f, tsh::bipolarExponent(1.0f)) > 2.0f); // an envelope above unity is raised by +2 octaves
-	CHECK(tsh::gainOf(0.5f, tsh::bipolarExponent(1.0f)) < 0.5f); // one below it is pressed
+	// The exponent's sign is what reads: -2 RAISES an envelope below unity and PRESSES one above it, so "up boosts"
+	// means up lifts the audible (sub-unity) part of its phase — the direction a hand expects.
+	CHECK(tsh::gainOf(0.5f, tsh::bipolarExponent(1.0f)) > 0.5f); // an envelope below unity is RAISED by up
+	CHECK(tsh::gainOf(2.0f, tsh::bipolarExponent(1.0f)) < 2.0f); // one above it is pressed
 }
 
 TEST_CASE("Clip caps the output at ±1 through the house soft-clip curve") {
@@ -530,8 +534,12 @@ TEST_CASE("reset means as if just switched on: the followers go back to silence"
 }
 
 TEST_CASE("the sample rate reaches the engine, and prepare is what carries it") {
-	// THE FOLLOWERS' STEPS ARE RATE-DERIVED: at half the rate the same time constant is twice as many samples, so
-	// the follower moves half as far per sample. Asserted through the levels seam after an identical burst.
+	// THE FOLLOWERS' STEPS ARE RATE-DERIVED: at half the rate the same time constant covers HALF as many samples, so
+	// after a fixed number of SAMPLES the slower-rate engine's follower has taken MORE of the level (its per-sample
+	// step is twice as large). Asserted through the levels seam after an identical burst — and each engine gets its
+	// OWN fresh copy: the followers track |input|, so sharing one buffer would feed an engine the other's GAIN-SHAPED
+	// output instead of the burst (with a negative exponent that contamination amplifies sub-unity envelopes without
+	// bound — measured: env reached 201 where the honest value is ~0.3).
 	Engine fast;
 	fast.prepare(48000.0);
 	Engine slowEngine;
@@ -544,19 +552,21 @@ TEST_CASE("the sample rate reaches the engine, and prepare is what carries it") 
 
 	std::vector<float> io = burst(kBlock, 0.5f);
 	fast.process(io.data(), io.data(), kBlock);
-	std::vector<float> io2 = io;
-	slowEngine.process(io2.data(), io.data(), kBlock);
+	std::vector<float> io2 = burst(kBlock, 0.5f); // a fresh copy: each engine detects the same unshaped burst
+	slowEngine.process(io2.data(), io2.data(), kBlock);
 
-	// The fast engine's follower has taken more of the level in the same number of samples.
-	CHECK(fast.leftLevels()[0] > slowEngine.leftLevels()[0]);
-	CHECK(fast.leftLevels()[0] <= 0.5f + 1e-6);
+	// THE SLOWER-RATE ENGINE'S FOLLOWER HAS TAKEN MORE OF THE LEVEL in the same number of samples — its step per
+	// sample is twice as large, so 1-(1-step)^n grows faster. That IS the rate reaching the engine: half the rate,
+	// twice the step, more level taken per sample.
+	CHECK(slowEngine.leftLevels()[0] > fast.leftLevels()[0]);
+	CHECK(fast.leftLevels()[0] <= 0.5f + 1e-6); // and neither overshoots the level it tracks
 }
 
 TEST_CASE("a hot signal through extreme settings stays finite") {
 	Engine e;
 	e.prepare();
 	tsh::Settings s = neutral();
-	s.attack = 0.0f; // exponent -2: the harshest press
+	s.attack = 0.0f; // exponent +2: the harshest press (down cuts)
 	s.pump = 1.0f;
 	s.sustain = 0.0f;
 	s.clip = false;
@@ -612,7 +622,7 @@ TEST_CASE("every amount that scales audio TRAVELS: a mid-flight change ramps ove
 			p.start = neutral();
 			p.end = neutral();
 			if (which == 0) {
-				p.end.pump = 1.0f; // the pump's exponent at its top: +2 octaves, up boosts like every phase now
+				p.end.pump = 1.0f; // the pump's exponent at its top: -2 octaves, up boosts like every phase now
 			}
 			else {
 				p.start.attack = 0.0f; // exponent -2: the wet end is a real curve, so Mix has somewhere to travel

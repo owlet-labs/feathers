@@ -30,7 +30,11 @@ float gainOf(float envelope, double exponent) noexcept {
 		return 1.0f; // the neutral patch's claim, exactly: no power is taken of anything
 	}
 	const float env = std::max(envelope, kEnvelopeFloor);
-	return std::pow(env, static_cast<float>(exponent));
+	// THE UPPER CLAMP IS THE SAFETY HALF OF THE FLOOR'S STORY: a negative exponent on the floor amplifies without
+	// bound ((1e-5)^-2 = 1e10 per law), so the law's gain never passes kGainCeiling — see its declaration for the
+	// arithmetic. The lower end is NOT clamped: an attenuating law stays exactly env^exponent, and silence ends in
+	// exact zero through the floor, as always.
+	return std::min(std::pow(env, static_cast<float>(exponent)), kGainCeiling);
 }
 
 //--------------------------------------------------------------------------------------------------//

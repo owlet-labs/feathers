@@ -31,13 +31,8 @@ namespace tsh = fx::tshaper;
 //--------------------------------------------------------------------------------------------------//
 
 void TshaperGraph::setLaws(Laws laws) {
-	const bool same = laws.attack == laws_.attack && laws.pump == laws_.pump && laws.sustain == laws_.sustain;
 	laws_ = std::move(laws);
-	// THE COMPOSITE BUFFER follows the laws' length, sized here rather than in `draw` — drawing allocates nothing.
-	composite_.assign(laws_.attack.size(), 1.0f);
-	if (!same) {
-		redraw();
-	}
+	redraw();
 }
 
 visage::Bounds TshaperGraph::plotBounds() const {
@@ -69,33 +64,21 @@ void TshaperGraph::draw(visage::Canvas& canvas) {
 	const float unityY = yOf(1.0f);
 	canvas.segment(plot.x(), unityY, plot.right(), unityY, 1.0f, true);
 
-	// THE THREE PHASES AS FAINT TRACES behind the composite — each law on its own, so a hand can see which phase
-	// puts a bend where it does. Thin and muted: they are context, not the claim.
-	const auto drawCurve = [&](const std::vector<float>& curve, uint32_t colour, float width) {
-		if (curve.size() < 2) {
-			return;
-		}
-		canvas.setColor(colour);
+	// **ONE WAVEFORM — THE COMPOSITE.** The device applies its three laws as a PRODUCT per sample
+	// (`out = x · g_attack · g_pump · g_sustain`), so the picture of what the device DOES is that product: one
+	// line, boost above unity and cut below it. Kilohearts draws exactly this — one curve, no component traces
+	// behind it; the card's knobs are how a hand finds out which phase bent what. `gainOf` already floors its
+	// envelope input at kEnvelopeFloor, so the law's own zero reads as -kAxisDb on the axis — the bottom end,
+	// exactly where "no gain" belongs.
+	const std::vector<float>& curve = laws_.composite;
+	if (curve.size() >= 2) {
+		canvas.setColor(tokens::kValue);
 		for (size_t i = 1; i < curve.size(); ++i) {
 			const float x0 = plot.x() + static_cast<float>(i - 1) / static_cast<float>(curve.size() - 1) * plot.width();
 			const float x1 = plot.x() + static_cast<float>(i) / static_cast<float>(curve.size() - 1) * plot.width();
-			canvas.segment(x0, yOf(curve[i - 1]), x1, yOf(curve[i]), width, true);
+			canvas.segment(x0, yOf(curve[i - 1]), x1, yOf(curve[i]), 2.0f, true);
 		}
-	};
-	drawCurve(laws_.sustain, kMuted, 1.0f);
-	drawCurve(laws_.pump, tokens::kModR, 1.0f);
-	drawCurve(laws_.attack, tokens::kAccent, 1.0f);
-
-	// **THE COMPOSITE — ONE WAVEFORM, NOT THREE.** The device applies the three laws as a PRODUCT per sample
-	// (`out = x · g_attack · g_pump · g_sustain`), so the picture of what the device DOES is the product of the
-	// three curves: one line in linear gain, and on this symmetric dB axis it reads additively — boost above unity,
-	// cut below. This is the claim the graph exists to make; the faint traces behind it are how a hand finds out
-	// which phase bent what. `gainOf` already floors its envelope input at kEnvelopeFloor, so each law's own zero
-	// reads as -kAxisDb on the axis — the bottom end, exactly where "no gain" belongs.
-	for (size_t i = 0; i < composite_.size(); ++i) {
-		composite_[i] = laws_.attack[i] * laws_.pump[i] * laws_.sustain[i];
 	}
-	drawCurve(composite_, tokens::kValue, 2.0f);
 
 	canvas.setColor(kDisabled);
 	canvas.text("envelope", font(dyn_meter::kCaptionSize), visage::Font::kCenter, plot.x(), plot.bottom() + 1.0f,
@@ -222,18 +205,14 @@ void TshaperCard::refreshGraph() {
 		return;
 	}
 	TshaperGraph::Laws laws;
-	laws.attack.resize(TshaperGraph::kCurvePoints);
-	laws.pump.resize(TshaperGraph::kCurvePoints);
-	laws.sustain.resize(TshaperGraph::kCurvePoints);
+	laws.composite.resize(TshaperGraph::kCurvePoints);
 	const double master = std::clamp(static_cast<double>(control(tsh::Param::Amount).value()), 0.0, 1.0);
 	const double a = master * tsh::bipolarExponent(control(tsh::Param::Attack).value());
 	const double p = master * tsh::bipolarExponent(control(tsh::Param::Pump).value());
 	const double s = master * tsh::bipolarExponent(control(tsh::Param::Sustain).value());
 	for (size_t i = 0; i < TshaperGraph::kCurvePoints; ++i) {
 		const float env = static_cast<float>(i) / static_cast<float>(TshaperGraph::kCurvePoints - 1);
-		laws.attack[i] = tsh::gainOf(env, a);
-		laws.pump[i] = tsh::gainOf(env, p);
-		laws.sustain[i] = tsh::gainOf(env, s);
+		laws.composite[i] = tsh::gainOf(env, a) * tsh::gainOf(env, p) * tsh::gainOf(env, s);
 	}
 	graph_->setLaws(std::move(laws));
 }
@@ -243,7 +222,7 @@ bool TshaperCard::updateContent() {
 	refreshGraph();
 	const auto after = drawnLaws();
 	// **ASK FOR THE FRAME HERE — returning true is the report, not the delivery** (`InjectCard::updateContent`).
-	const bool changed = before.attack != after.attack || before.pump != after.pump || before.sustain != after.sustain;
+	const bool changed = before.composite != after.composite;
 	if (changed) {
 		redraw();
 	}

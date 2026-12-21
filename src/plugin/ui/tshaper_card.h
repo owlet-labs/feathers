@@ -40,20 +40,21 @@
 
 namespace feathers::ui {
 
-/// THE ENVELOPE GRAPH — three gain laws over one envelope axis (0..1), drawn as lines. A frame, not a
-/// `ControlFace`: it draws and offers nothing; the card's knobs are the controls.
+/// THE ENVELOPE GRAPH — ONE curve: the composite gain the device applies (the product of its three laws) over an
+/// envelope axis, drawn as a single line. A frame, not a `ControlFace`: it draws and offers nothing; the card's
+/// knobs are the controls. Kilohearts' Transient Shaper draws exactly one waveform here — the picture of what the
+/// device DOES, not three component curves behind it.
 class TshaperGraph final : public visage::Frame {
 public:
 	TshaperGraph() = default;
 
 	void draw(visage::Canvas& canvas) override;
 
-	/// WHAT THE GRAPH DRAWS — the three laws as point lists over one envelope axis (0..1). Set by the card from
-	/// the device's current values every frame it updates; a test reads them back to assert the picture's numbers.
+	/// WHAT THE GRAPH DRAWS — ONE point list over one envelope axis (0..1): the composite gain per envelope level.
+	/// Set by the card from the device's current values every frame it updates; a test reads it back to assert the
+	/// picture's numbers.
 	struct Laws {
-		std::vector<float> attack {};  ///< gainOf(fast, a) at fast = 0..1
-		std::vector<float> pump {};    ///< gainOf(pumpEnv, p), same axis
-		std::vector<float> sustain {}; ///< gainOf(slow, s), same axis
+		std::vector<float> composite {}; ///< product of the three laws at env = 0..1 — the one curve drawn
 	};
 
 	[[nodiscard]] const Laws& laws() const noexcept { return laws_; }
@@ -73,8 +74,6 @@ public:
 
 private:
 	Laws laws_;
-	/// THE COMPOSITE'S BUFFER, ALLOCATED ONCE IN `setLaws` — drawing allocates nothing (`draw` runs per frame).
-	std::vector<float> composite_;
 };
 
 class TshaperCard final : public FxCard {

@@ -99,6 +99,15 @@ inline constexpr double kShapingOctaves = 2.0;
 /// the denormals (`dsp::compander`'s discipline, -100 dBFS).
 inline constexpr float kEnvelopeFloor = 1.0e-5f;
 
+/// THE PER-LAW GAIN CEILING: a NEGATIVE exponent on the floor amplifies without bound — (1e-5)^-2 is 1e10 per law,
+/// and three laws multiply past any sane output. The house contract (test_fx_devices.cpp's extreme-settings sweep)
+/// requires |out| < 1e6 with an input peaking at 4.0: C³ · 4 < 1e6 needs C ≤ 62, so the ceiling is 32 (+30 dB per
+/// law, product ≤ 3.3e4, output ≤ 1.3e5 — seven-fold headroom under the bound). It bites ONLY in the divergent
+/// regime (an envelope far below unity under a negative exponent); at and above unity the laws are untouched, so
+/// the musical claim — ±kShapingOctaves of travel around the knobs' centres — is unchanged. The clamp is on the
+/// UPPER end only: an attenuating law (a positive exponent pressing a sub-unity envelope) stays exactly as written.
+inline constexpr float kGainCeiling = 32.0f;
+
 /// THE FOLLOWERS' TIME CONSTANTS, in seconds — the DEFAULTS of the three timing knobs below. The fast one tracks
 /// an onset's shape; the slow one rides the body; the pump one snaps open on a hit and droops closed between hits.
 inline constexpr double kFastSeconds = 0.003;
@@ -140,12 +149,15 @@ struct Times {
 /// shoulder to ±1 above it. A knee of a quarter keeps a bus carrying this stage honest until it nears the ceiling.
 inline constexpr float kClipKnee = 0.25f;
 
-/// THE GAIN EXPONENT A BIPOLAR AMOUNT MEANS: -kShapingOctaves at the bottom, +kShapingOctaves at the top,
+/// THE GAIN EXPONENT A BIPOLAR AMOUNT MEANS: +kShapingOctaves at the bottom, -kShapingOctaves at the top,
 /// exactly 0 at centre — linear in the control's own units. ALL THREE amounts read this way now (Pump included):
-/// up boosts its phase, down presses it, centre does nothing. The MASTER amount scales every exponent toward
-/// unity: at 0 all exponents are exactly 0 (the patch is dry), at 1 they travel the full ±kShapingOctaves.
+/// up boosts its phase, down presses it, centre does nothing. The sign is NEGATED on purpose: the gain law is
+/// env^exponent and a real signal's envelope sits BELOW unity, where a positive exponent ATTENUATES (0.5² = 0.25) —
+/// so "up boosts" for an audible signal means up drives the exponent toward MINUS kShapingOctaves. The MASTER
+/// amount scales every exponent toward unity: at 0 all exponents are exactly 0 (the patch is dry), at 1 they travel
+/// the full ±kShapingOctaves.
 [[nodiscard]] constexpr double bipolarExponent(double amount) noexcept {
-	return kShapingOctaves * (2.0 * std::clamp(amount, 0.0, 1.0) - 1.0);
+	return -kShapingOctaves * (2.0 * std::clamp(amount, 0.0, 1.0) - 1.0);
 }
 
 /// THE GAIN A FOLLOWER'S ENVELOPE EARNS: env^exponent, with the envelope floored so silence is exactly silent

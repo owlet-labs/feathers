@@ -37,7 +37,7 @@ namespace feathers::ui {
 
 class Notifier;
 class WidgetRegistry;
-struct ModState;
+class ModState;
 class EditHistory;
 
 class SamplerStage final : public visage::Frame {

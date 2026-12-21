@@ -45,7 +45,8 @@ namespace fs = std::filesystem;
 
 using GetFactoryFn = Steinberg::IPluginFactory* (*)();
 
-std::string stemOf(const std::string& bundle) {
+// (Every caller sits under a platform guard, so a build for a platform with none of them would leave it unused.)
+[[maybe_unused]] std::string stemOf(const std::string& bundle) {
 	fs::path p(bundle);
 	if (p.filename().empty()) {
 		p = p.parent_path(); // a trailing separator

@@ -3111,19 +3111,20 @@ void RackEngine::placeScenes() noexcept {
 	snap.refused.store(refused, std::memory_order_relaxed);
 }
 
-bool RackEngine::sceneAccepts(DeviceInstanceId device, std::string_view key) const noexcept {
+size_t RackEngine::sceneControlOf(DeviceInstanceId device, std::string_view key) const noexcept {
 	const size_t at = slotOf(device);
 	if (at == kNoSlot || !sceneReaches(at)) {
-		return false;
+		return SIZE_MAX;
 	}
 	const device::Descriptor* desc = slots_[at].live_desc();
 	for (size_t i = 0; i < desc->params.size(); ++i) {
 		if (desc->params[i].key != nullptr && key == desc->params[i].key) {
-			return desc->params[i].modulatable && !desc->params[i].stepped && i < slots_[at].routeSpan.size()
-			       && slots_[at].routeSpan[i] >= 0.0;
+			const bool capable = desc->params[i].modulatable && !desc->params[i].stepped && i < slots_[at].routeSpan.size()
+			                     && slots_[at].routeSpan[i] >= 0.0;
+			return capable ? i : SIZE_MAX;
 		}
 	}
-	return false;
+	return SIZE_MAX;
 }
 
 bool RackEngine::sceneReaches(size_t slot) const noexcept {

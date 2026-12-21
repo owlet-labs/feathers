@@ -784,10 +784,29 @@ public:
 	/// body only for a row that is present, and instance ids are never reissued, so a stale entry
 	/// cannot come back attached to a different device. It costs memory until the next load replaces
 	/// the set.
+	/// **EVERY SCENE TABLE OF THE ENGINE LANE**, in a stable order: index 0 the root chain's (the bodies' own), then each lane of the FM Rack when that is
+	/// the root device (its devices carry their scenes in the lane's bridge). `fn(index, table)`. Message thread.
+	template <typename F>
+	void forEachSceneTable(F&& fn) const {
+		fn(uint32_t { 0 }, fxBodies_.scenes());
+		forEachFmLaneTable([&](uint32_t index, const rack::SceneTable& table) { fn(index, table); });
+	}
+	template <typename F>
+	void forEachSceneTable(F&& fn) {
+		fn(uint32_t { 0 }, fxBodies_.scenes());
+		forEachFmLaneTable([&](uint32_t index, const rack::SceneTable& table) { fn(index, const_cast<rack::SceneTable&>(table)); });
+	}
+	/// **ONE SOUND'S COLUMN** — every offset any table holds for sound `scene`, and the same put back (replacing the column: an offset not named
+	/// goes to zero). What a sound's clone, delete, reorder and undo carry (`SlotState::scenes`). Publishing follows at each table's own beat.
+	[[nodiscard]] std::vector<rack::SceneCell> sceneColumn(size_t scene) const;
+	void setSceneColumn(size_t scene, const std::vector<rack::SceneCell>& cells);
+
 	[[nodiscard]] const ContainerBodies& fxBodies() const noexcept { return fxBodies_; }
 	/// THE SAME, FOR THE PARTY THAT PROVISIONS: the converger files each running container's handle here
 	/// (`ContainerBodies::attach`), on the message thread, beside the body it was built from.
 	[[nodiscard]] ContainerBodies& fxBodies() noexcept { return fxBodies_; }
+	/// The FM Rack's lane tables, when the FM Rack is the root device. `fn(1 + lane, table)`.
+	void forEachFmLaneTable(const std::function<void(uint32_t, const rack::SceneTable&)>& fn) const;
 
 	/// Replace every container's contents at once — what a patch load does, beside `restoreFxChain`.
 	void restoreFxBodies(ContainerBodies bodies) { fxBodies_ = std::move(bodies); }

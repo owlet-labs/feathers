@@ -33,6 +33,7 @@
 #include "fx/harm/harm_types.h"
 #include "fx/fmsource/fm_source_types.h"
 #include "fx/busutil/busutil_types.h"
+#include "fx/plugin/plugin_types.h"
 #include "rack/inner_chain.h"
 #include "rack/rack_bridge.h"
 #include "rack/scene_table.h"
@@ -61,6 +62,9 @@ constexpr double kRate = 48000.0;
 constexpr int kTotal = 1024;
 
 const feathers::device::Descriptor* findFmSource(void*, const char* tag) {
+	if (feathers::device::sameTag(tag, feathers::fx::plugin::kTraits.tag)) {
+		return &feathers::fx::plugin::kDescriptor; // the hosted Plugin, which is never per sound
+	}
 	if (feathers::device::sameTag(tag, feathers::fx::busutil::kTraits.tag)) {
 		return &feathers::fx::busutil::kDescriptor; // a device with windowed controls, for the scene cases
 	}
@@ -1601,4 +1605,100 @@ TEST_CASE("scenes: a host that never publishes weights resolves bit for bit as b
 	CHECK(rig.landed(0, id, controlOfKey("fmsrc_level")) == a.level);
 	CHECK(rig.engine(0).sceneWeightsForTest() == rk::SceneWeights {});
 	CHECK(same(rig.h.play(0, 57.0f, kTotal, 64), want));
+}
+
+TEST_CASE("scenes: the writer refuses the hosted Plugin device, a control a DAW slot drives, and a control no route reaches; nothing is stored for them") {
+	SceneRig rig;
+	rk::RackBridge* b = fr::laneOf(rig.h.storage, 0)->bridge();
+	const DeviceInstanceId id = rig.h.seat(0, levelAt(0.5f));
+	const DeviceInstanceId plug = b->addDevice(feathers::fx::plugin::kTraits.tag);
+	REQUIRE(plug != kNoInstance);
+	b->drain();
+	rk::SceneOwner& owner = b->sceneOwner();
+	const char* bank = feathers::fx::plugin::kDescriptor.params[feathers::fx::plugin::kFirstBank].key;
+
+	CHECK(owner.setOffset(id, "fmsrc_level", 0, 0.1f)); // the ordinary case first, so the refusals below are not a dead writer
+	CHECK_FALSE(owner.setOffset(plug, bank, 0, 0.1f)); // the Plugin device: every row of it is shared
+	CHECK_FALSE(owner.setOffset(plug, "enabled", 0, 0.1f));
+	CHECK_FALSE(owner.setFlag(plug, bank, rk::SceneFlag::PerSound));
+	CHECK_FALSE(rig.engine(0).sceneReaches(rig.engine(0).slotOf(plug)));
+	CHECK_FALSE(b->sceneTable().has(plug, bank));
+
+	// A CONTROL A DAW SLOT DRIVES: the host's automation moves the base for every sound, so it takes no entry.
+	const size_t fine = controlOfKey("fmsrc_fine");
+	owner.setBoundProbe([&](DeviceInstanceId device, size_t control) { return device == id && control == fine; });
+	CHECK_FALSE(owner.setOffset(id, "fmsrc_fine", 0, 0.1f));
+	CHECK_FALSE(b->sceneTable().has(id, "fmsrc_fine"));
+	CHECK(owner.setOffset(id, "fmsrc_level", 1, 0.1f)); // its neighbour is not bound
+
+	// A CONTROL NO ROUTE CAN REACH, and a stepped one.
+	CHECK_FALSE(owner.setOffset(id, "fmsrc_enabled", 0, 1.0f));
+	CHECK_FALSE(owner.setOffset(id, "fmsrc_nosuchkey", 0, 1.0f));
+}
+
+TEST_CASE("scenes: the owner frees a replaced snapshot only once the engine has installed its successor") {
+	SceneRig rig;
+	const DeviceInstanceId id = rig.h.seat(0, levelAt(0.5f));
+	rk::SceneOwner& owner = fr::laneOf(rig.h.storage, 0)->bridge()->sceneOwner();
+	REQUIRE(owner.setOffset(id, "fmsrc_level", 0, 0.1f));
+	const rk::SceneSnapshot* first = owner.current();
+	REQUIRE(first != nullptr);
+	CHECK(owner.retiredCount() == 0);
+	CHECK(rig.engine(0).installedSceneSerial() == 0); // no block has run: the engine holds nothing yet
+	REQUIRE(owner.setOffset(id, "fmsrc_level", 1, 0.2f)); // a second publish before any block: the first is held back, not freed
+	CHECK(owner.retiredCount() == 1);
+	rig.block(); // the head of this block installs the CURRENT snapshot
+	CHECK(rig.engine(0).installedSceneSerial() == owner.current()->serial);
+	owner.service(); // the owner's beat sees it installed and lets the retired one go
+	CHECK(owner.retiredCount() == 0);
+	// And a table the engine never saw published through a bridge's own beat (a load) is published by that beat.
+	rk::RackBridge* b = fr::laneOf(rig.h.storage, 0)->bridge();
+	const uint64_t before = owner.current()->serial;
+	b->sceneTable().setOffset(id, "fmsrc_level", 2, 0.3f);
+	(void)b->service();
+	CHECK(owner.current()->serial != before);
+	rig.block();
+	CHECK(rig.engine(0).installedSceneSerial() == owner.current()->serial);
+}
+
+TEST_CASE("scenes: an FM Rack's lanes carry their scenes through the body's save and load into a fresh holder, by value, and a device-less body carries none") {
+	std::vector<uint8_t> body;
+	DeviceInstanceId id = kNoInstance;
+	{
+		SceneRig rig;
+		id = rig.h.seat(0, levelAt(0.5f));
+		rk::SceneTable& t = fr::laneOf(rig.h.storage, 0)->bridge()->sceneTable();
+		t.setOffset(id, "fmsrc_level", 3, 0.25f);
+		t.setFlag(id, "fmsrc_fine", rk::SceneFlag::Shared);
+		const feathers::device::ByteSink sink { &body, [](void* ctx, const uint8_t* data, size_t n) {
+			                                       auto* v = static_cast<std::vector<uint8_t>*>(ctx);
+			                                       v->insert(v->end(), data, data + n);
+		                                       } };
+		REQUIRE(fr::kContainerOps.saveState(rig.h.storage, sink));
+	}
+	{
+		SceneRig fresh;
+		REQUIRE(fr::kContainerOps.loadState(fresh.h.storage, body.data(), body.size()));
+		for (size_t lane = 0; lane < 4; ++lane) {
+			fr::laneOf(fresh.h.storage, lane)->bridge()->drain();
+		}
+		const rk::SceneTable& t = fr::laneOf(fresh.h.storage, 0)->bridge()->sceneTable();
+		CHECK(t.offsetOf(id, "fmsrc_level", 3) == 0.25f);
+		CHECK(t.offsetOf(id, "fmsrc_level", 0) == 0.0f);
+		CHECK(t.flagOf(id, "fmsrc_fine") == rk::SceneFlag::Shared);
+		for (size_t lane = 1; lane < 4; ++lane) {
+			CHECK(fr::laneOf(fresh.h.storage, lane)->bridge()->sceneTable().empty());
+		}
+	}
+	// A BODY WITH NO SCENES HAS NO SCENES MEMBER: the bytes a plain holder writes do not name the word.
+	SceneRig plain;
+	plain.h.seat(0, levelAt(0.5f));
+	std::vector<uint8_t> plainBody;
+	const feathers::device::ByteSink sink { &plainBody, [](void* ctx, const uint8_t* data, size_t n) {
+		                                       auto* v = static_cast<std::vector<uint8_t>*>(ctx);
+		                                       v->insert(v->end(), data, data + n);
+	                                       } };
+	REQUIRE(fr::kContainerOps.saveState(plain.h.storage, sink));
+	CHECK(std::search(plainBody.begin(), plainBody.end(), std::begin("scenes"), std::end("scenes") - 1) == plainBody.end());
+	CHECK(std::search(body.begin(), body.end(), std::begin("scenes"), std::end("scenes") - 1) != body.end());
 }

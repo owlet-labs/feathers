@@ -1499,7 +1499,11 @@ public:
 	/// **WHETHER A WRITE MAY NAME THIS CONTROL** — the writer's refusal, by the same rules the placement applies: the device is here and the
 	/// weights reach it (`sceneReaches`), the key is one of its controls, and the control is a continuous modulation destination.
 	/// Message thread; reads what the drain published.
-	[[nodiscard]] bool sceneAccepts(DeviceInstanceId device, std::string_view key) const noexcept;
+	[[nodiscard]] bool sceneAccepts(DeviceInstanceId device, std::string_view key) const noexcept {
+		return sceneControlOf(device, key) != SIZE_MAX;
+	}
+	/// The control index `key` names on `device` when `sceneAccepts` says yes, else SIZE_MAX. Message thread.
+	[[nodiscard]] size_t sceneControlOf(DeviceInstanceId device, std::string_view key) const noexcept;
 	/// **THE ONE REACH PREDICATE: do the sound weights reach the device in slot `slot`?** Every scene write and every install asks it. True when
 	/// the weights are readable here (`setSceneWeightSource`, or a host outside that named them), the device is not the hosted Plugin
 	/// (its parameters are never per sound), and, when `setSceneChain` named a chain, the device sits in that chain (Feathers: the engine lane,

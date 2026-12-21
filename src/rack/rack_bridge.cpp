@@ -73,6 +73,9 @@ RackBridge::RackBridge(RackEngine& engine, backplane::InstanceCounter* shared, H
       drainStaging_(record_.state().capacity(), record_.state().chainCount()),
       routeStaging_(engine.routeRoom()) {
 	scenes_.bind(engine_, bodies_.scenes()); // the engine polls what this owner publishes
+	scenes_.setBoundProbe([this](DeviceInstanceId device, size_t control) {
+		return nested_ != nullptr && nested_->boundTo(device, control) != hostslots::kNoSlot;
+	});
 	// THE DRAIN'S STAGE AND THE ENGINE'S STORES GROW WITH THE LIST, BEFORE IT PUBLISHES A COUNT THAT NEEDS THEM
 	// (backlog OJ): the drain then always has room for a whole snapshot.
 	publishedRoutes_.setGrowthHook(

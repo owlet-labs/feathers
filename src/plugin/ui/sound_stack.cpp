@@ -1346,7 +1346,8 @@ void SoundStack::clone(size_t slot) {
 	// why the hue stands OUTSIDE the RideAlong family the arrival copies whole (V18).
 	const uint8_t colour = lowestUnusedHue(bridge_.soundHues(), occupiedLane());
 	// AND ITS KNOBS, from the source: per-sound settings follow a cloned sound, as independent copies.
-	const SlotState arrival { source.identity, true, source.rideAlong, spent.place, colour, source.knobs, source.curve };
+	// AND ITS COLUMN OF PER-SOUND OFFSETS, the source's: the copy starts out sounding as its source does.
+	const SlotState arrival { source.identity, true, source.rideAlong, spent.place, colour, source.knobs, source.curve, source.scenes };
 
 	// The sequence: every sound in list order, with the copy inserted straight after its original.
 	std::vector<SlotState> states;

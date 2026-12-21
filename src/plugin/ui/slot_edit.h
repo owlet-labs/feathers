@@ -105,6 +105,9 @@ struct SlotState {
 	std::array<double, kPerSoundKnobCount> knobs {};
 	/// AND ITS DRAWN SPECTRAL CURVE (stored state, per sound since 2026-10-10), on the knobs' rules.
 	spectral::DrawnCurve curve {};
+	/// AND ITS COLUMN OF PER-SOUND OFFSETS (`ParamBridge::sceneColumn`): what every control of the engine lane says for this sound. It follows the
+	/// sound as the knobs do: a clone copies it, a reorder carries it, a delete clears it, an undo restores it.
+	std::vector<rack::SceneCell> scenes;
 
 	friend bool operator==(const SlotState&, const SlotState&) = default;
 };

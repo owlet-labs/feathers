@@ -69,6 +69,16 @@ using SceneOffsets = std::array<float, kSceneCount>;
 /// switch destinations: shared). Stored only where it differs.
 enum class SceneFlag : uint8_t { Default, Shared, PerSound };
 
+/// ONE SOUND'S OFFSET FOR ONE CONTROL, named across every table of a host: `table` is the host's own index of the table (the engine lane's, a
+/// lane of the FM Rack's), so a sound's whole column can be read, copied to another sound, and put back.
+struct SceneCell {
+	uint32_t table = 0;
+	DeviceInstanceId device = kNoInstance;
+	std::string key;
+	float offset = 0.0f;
+	friend bool operator==(const SceneCell&, const SceneCell&) = default;
+};
+
 /// ONE ROW OF A SNAPSHOT, as the message thread builds it: which device, which control (by key hash), and its offsets.
 struct SceneRow {
 	DeviceInstanceId device = kNoInstance;

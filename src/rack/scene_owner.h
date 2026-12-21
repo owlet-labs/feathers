@@ -31,6 +31,7 @@
 #include "rack/scene_table.h"
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <string_view>
 #include <vector>
@@ -46,6 +47,8 @@ public:
 		engine.setSceneSource(&published_);
 	}
 	[[nodiscard]] bool bound() const noexcept { return engine_ != nullptr; }
+	/// Whether a DAW (host) slot drives control `control` of `device`: such a control is always shared and takes no entry.
+	void setBoundProbe(std::function<bool(DeviceInstanceId, size_t)> probe) { bound_ = std::move(probe); }
 
 	/// THE WRITES, each refused for a control the engine would not take, each republishing at once. Message thread.
 	bool setOffset(DeviceInstanceId device, std::string_view key, size_t scene, float offset) {
@@ -75,8 +78,13 @@ public:
 	[[nodiscard]] const SceneSnapshot* current() const noexcept { return current_.get(); }
 
 private:
-	bool accepted(DeviceInstanceId device, std::string_view key) const noexcept {
-		return table_ != nullptr && engine_ != nullptr && engine_->sceneAccepts(device, key);
+	bool accepted(DeviceInstanceId device, std::string_view key) const {
+		if (table_ == nullptr || engine_ == nullptr) {
+			return false;
+		}
+		const size_t control = engine_->sceneControlOf(device, key);
+		// A CONTROL A HOST SLOT DRIVES IS SHARED: the host's automation moves the base for every sound, so a per-sound offset on it has no hand.
+		return control != SIZE_MAX && !(bound_ && bound_(device, control));
 	}
 	bool republish() {
 		if (table_ == nullptr) {
@@ -105,6 +113,7 @@ private:
 	RackEngine* engine_ = nullptr;
 	SceneTable* table_ = nullptr;
 	std::atomic<const SceneSnapshot*> published_ { nullptr };
+	std::function<bool(DeviceInstanceId, size_t)> bound_;
 	std::unique_ptr<SceneSnapshot> current_;
 	std::vector<std::unique_ptr<SceneSnapshot>> retired_;
 	uint64_t publishedRevision_ = ~uint64_t { 0 };

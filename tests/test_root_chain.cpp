@@ -3818,3 +3818,41 @@ TEST_CASE("scenes reach: an engine with no root device (classic, Additive, Pluck
 	CHECK_FALSE(engine.sceneReaches(engine.slotOf(clip)));
 	CHECK_FALSE(s.synth.sceneOwner().setOffset(clip, "clip_drive", 0, 0.1f));
 }
+
+TEST_CASE("scenes reach: a Poly effect at the head of the fx lane (the voice stage) is refused by the writer and reaches nothing in the engine") {
+	SceneStand s;
+	const size_t pos = s.bridge.addFxDevice(feathers::fx::filter::kTraits.tag);
+	REQUIRE(pos != kNoPosition);
+	const DeviceInstanceId filter = s.bridge.fxDeviceAt(pos);
+	s.bridge.setDeviceControl(filter, static_cast<size_t>(feathers::fx::filter::Param::Poly), 1.0f);
+	s.sync();
+	s.blocks(4);
+	const rack::RackEngine& engine = s.synth.laneForTest().engineForTest();
+	const size_t slot = engine.slotOf(filter);
+	REQUIRE(slot != rack::RackEngine::kNoSlot);
+	// IT REALLY IS A VOICE-STAGE DEVICE: Poly on, running per voice this block.
+	REQUIRE(engine.slotAtLane(slot).polyThisBlock);
+	CHECK_FALSE(engine.sceneReaches(slot));
+	for (const auto& p : feathers::fx::filter::kDescriptor.params) {
+		if (p.modulatable && !p.stepped) {
+			CHECK_FALSE(s.synth.sceneOwner().setOffset(filter, p.key, 0, 0.1f));
+			CHECK_FALSE(s.synth.sceneOwner().setFlag(filter, p.key, rack::SceneFlag::PerSound));
+		}
+	}
+	// AND THE ROOT STILL IS (the case is about the filter, not a dead writer).
+	CHECK(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 0, 0.1f));
+}
+
+TEST_CASE("scenes: a carrier assigned over the bridge's keeps the owner bound to the same table, so the next write still publishes") {
+	SceneStand s;
+	REQUIRE(s.synth.sceneOwner().bound());
+	ContainerBodies other;
+	other.scenes().setOffset(1234, "somewhere", 0, 0.5f); // what the incoming carrier brings is the new table's content
+	s.bridge.restoreFxBodies(std::move(other));
+	CHECK(s.synth.sceneOwner().bound()); // the token a carrier wears is its own: an assignment never hands it the source's
+	REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 2, 0.1f));
+	CHECK(s.bridge.fxBodies().scenes().offsetOf(s.root, "fmrack_master", 2) == 0.1f);
+	CHECK(s.bridge.fxBodies().scenes().offsetOf(1234, "somewhere", 0) == 0.5f);
+	REQUIRE(s.synth.sceneOwner().current() != nullptr);
+	CHECK(s.synth.sceneOwner().current()->rows.size() == 2); // published from the table it was assigned
+}

@@ -2547,6 +2547,9 @@ const float* RackEngine::sourceCell(backplane::Source s) const noexcept {
 	if (s.isDevice()) {
 		return outputCellOf(s.device, s.index);
 	}
+	if (!s.isDevice() && s.index == kSceneWinnerSource) {
+		return &sceneWinnerCell_; // the one stepped winner this engine serves to the engines inside it
+	}
 	// A CORE SOURCE IS THIS ENGINE'S OWN CELL, whoever fills it — the hand on a standalone rack, the
 	// chain device nested, Feathers' synth on its lane — read through the macro's polarity at the write.
 	return s.index < macros_.size() ? &macros_[s.index] : nullptr;
@@ -3040,7 +3043,14 @@ void RackEngine::loadSceneWeights(std::array<float, kSceneCount>& w) const noexc
 }
 
 void RackEngine::updateSceneWinner() noexcept {
-	if (!sceneAnyStepped_) {
+	const bool holdsWeights = sceneWeightFirst_ != kNoSceneWeights;
+	if (!holdsWeights && sceneAnyStepped_ && sceneWinnerSrc_ != nullptr) {
+		// AN ENGINE INSIDE FOLLOWS THE HOST'S ONE WINNER: separate engines picking for themselves would split inside the dead band.
+		const float v = relaxedLoadCell(*sceneWinnerSrc_);
+		sceneWinner_.store(v >= 0.0f && v < static_cast<float>(kSceneCount) ? static_cast<uint8_t>(v) : uint8_t { 255 }, std::memory_order_relaxed);
+		return;
+	}
+	if (!holdsWeights && !sceneAnyStepped_) {
 		return;
 	}
 	std::array<float, kSceneCount> w {};
@@ -3060,10 +3070,14 @@ void RackEngine::updateSceneWinner() noexcept {
 		next = incumbent; // inside the dead band, and the incumbent is still live: it stays
 	}
 	sceneWinner_.store(next, std::memory_order_relaxed);
+	if (holdsWeights) {
+		std::atomic_ref<float>(sceneWinnerCell_).store(next < kSceneCount ? static_cast<float>(next) : 255.0f, std::memory_order_relaxed);
+	}
 }
 
 void RackEngine::refreshSceneCells() noexcept {
 	sceneCells_.fill(nullptr);
+	sceneWinnerSrc_ = nullptr;
 	if (sceneWeightFirst_ != kNoSceneWeights) {
 		for (size_t k = 0; k < kSceneCount; ++k) {
 			sceneCells_[k] = sceneWeightFirst_ + k < macros_.size() ? &macros_[sceneWeightFirst_ + k] : nullptr;
@@ -3073,6 +3087,8 @@ void RackEngine::refreshSceneCells() noexcept {
 		for (size_t k = 0; k < kSceneCount && k < outer_.sceneWeightCount; ++k) { // a null cell is read as 0 (`sceneTerm`)
 			sceneCells_[k] = outer_.cell(outer_.host, backplane::Source::core(outer_.sceneWeights + k));
 		}
+		sceneWinnerSrc_ = outer_.cell(outer_.host, backplane::Source::core(kSceneWinnerSource)); // null when the host serves none
+
 	}
 }
 

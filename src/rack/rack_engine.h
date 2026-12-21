@@ -2021,6 +2021,13 @@ private:
 	/// for unchanged weights. NOT PERSISTED, and deliberately: it is derived from the weights, so a reload recomputes the plain strongest, which is the
 	/// same answer anywhere outside the dead band; inside it the incumbent is history, not state of the patch (nothing the user set or captured).
 	void updateSceneWinner() noexcept;
+public:
+	/// **THE ONE STEPPED WINNER, READ THROUGH THE HOST'S OWN READER**: the engine that holds the weights (the root) keeps the incumbent and serves its
+	/// winner as a core cell under this reserved index (below the outer-scope bits, above every real core source), and every engine inside reads
+	/// it, so an Octave in one FM lane and an Octave in another follow the same sound inside the dead band. A host that serves no such cell
+	/// leaves an engine to its own pick.
+	static constexpr size_t kSceneWinnerSource = size_t { 1 } << 22;
+private:
 	void loadSceneWeights(std::array<float, kSceneCount>& w) const noexcept;
 	/// `slot.resolvedVoice` for `voice` — the collapsed row except where a per-voice source reaches a control.
 	void resolveVoiceInto(Slot& slot, const device::Descriptor& desc, size_t voice);
@@ -2519,6 +2526,8 @@ private:
 	DeviceInstanceId sceneScope_ = kNoInstance;
 	std::array<const float*, kSceneCount> sceneCells_ {};
 	std::atomic<uint8_t> sceneWinner_ { 255 };
+	float sceneWinnerCell_ = 255.0f;               ///< what this engine serves under `kSceneWinnerSource` (the root's incumbent)
+	const float* sceneWinnerSrc_ = nullptr;        ///< the host's, when this engine reads its weights from outside
 	bool sceneAnyStepped_ = false;
 	std::vector<float> macroRaw_;
 	std::array<float, 8> boundMacro_ {}; ///< `setBoundMacro`'s store (a bound Macros 8's knobs, from a host that keeps its macros elsewhere)

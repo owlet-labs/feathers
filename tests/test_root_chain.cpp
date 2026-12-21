@@ -3856,3 +3856,42 @@ TEST_CASE("scenes: a carrier assigned over the bridge's keeps the owner bound to
 	REQUIRE(s.synth.sceneOwner().current() != nullptr);
 	CHECK(s.synth.sceneOwner().current()->rows.size() == 2); // published from the table it was assigned
 }
+
+TEST_CASE("scenes stepped: one winner per instance: two lanes holding stepped rows follow the same sound inside the dead band, whatever each has seen") {
+	namespace fsrc = feathers::fx::fmsource;
+	SceneStand s;
+	const size_t oct = fmSourceKey("fmsrc_pitch_oct");
+	const auto rows = [](rack::RackBridge* b, DeviceInstanceId id) {
+		REQUIRE(b->sceneOwner().setOffset(id, "fmsrc_pitch_oct", 0, 1.0f / 8.0f)); // sound A: +1 octave (the span is 8)
+		REQUIRE(b->sceneOwner().setOffset(id, "fmsrc_pitch_oct", 1, 3.0f / 8.0f)); // sound B: +3
+	};
+	const auto weights = [](double a, double b) {
+		SoundWeights w;
+		w.set(0, a);
+		w.set(1, b);
+		return w;
+	};
+	const auto run = [&](const SoundWeights& w, int blocks) {
+		for (int i = 0; i < blocks; ++i) {
+			s.params.setWeightSources(w);
+			(void)publishEditorLanes(s.bridge, s.params, s.synth);
+			s.synth.render(s.l.data(), s.r.data(), 256);
+		}
+	};
+	rows(s.lane, s.source);
+	s.synth.noteOn(0, 57, 57, 1.0);
+	run(weights(0.3, 0.7), 20); // B leads: lane A has seen B take over
+	// LANE B'S ROW ARRIVES LATE: it has seen none of that.
+	rack::RackBridge* laneB = fr::laneOf(s.surface, 1)->bridge();
+	const DeviceInstanceId sourceB = laneB->addDevice(fsrc::kTraits.tag);
+	REQUIRE(sourceB != kNoInstance);
+	laneB->drain();
+	rows(laneB, sourceB);
+	run(weights(0.52, 0.48), 20); // inside the dead band: the incumbent (B) holds
+	CHECK(s.lane->modulatedFieldAt(s.source, oct) == 3.0f);
+	CHECK(laneB->modulatedFieldAt(sourceB, oct) == 3.0f); // a lane of its own would have picked A (+1) here: it is fresh
+	// AND PAST THE BAND BOTH FOLLOW TOGETHER.
+	run(weights(0.7, 0.3), 20);
+	CHECK(s.lane->modulatedFieldAt(s.source, oct) == 1.0f);
+	CHECK(laneB->modulatedFieldAt(sourceB, oct) == 1.0f);
+}

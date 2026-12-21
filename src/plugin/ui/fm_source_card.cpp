@@ -16,6 +16,7 @@
  */
 
 #include "plugin/ui/fm_source_card.h"
+#include "visage_windowing/windowing.h"
 
 #include "plugin/ui/theme.h"
 
@@ -163,14 +164,14 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 	if (smpRootAt_ != npos && smpStartAt_ != npos && smpEndAt_ != npos && smpLoopAt_ != npos) {
 		load_ = std::make_unique<FmSampleChip>([this] { chooseSample(); });
 		addChild(load_.get());
-		sampleLineFrame_ = std::make_unique<FmSampleLine>([this](const std::string& path) { (void)loadSampleFile(path); }); // the picker's own road
+		sampleLineFrame_ = std::make_unique<FmSampleLine>([this](const std::string& path) { loadDroppedSample(path); }); // the picker's own road
 		addChild(sampleLineFrame_.get());
 		samplePicture_ = std::make_unique<FmSamplePicture>(
 		    [this] {
 			    const void* s = tableStorage();
 			    return s != nullptr ? fsrc::samplePeaks(s) : std::vector<float> {};
 		    },
-		    controlAt(smpStartAt_), controlAt(smpEndAt_), controlAt(smpLoopAt_), [this](const std::string& path) { (void)loadSampleFile(path); });
+		    controlAt(smpStartAt_), controlAt(smpEndAt_), controlAt(smpLoopAt_), [this](const std::string& path) { loadDroppedSample(path); });
 		addChild(samplePicture_.get());
 		portal::installHostPathMapper();
 		// THE PLOT: the file, Start and End, and the loop's two handles (shares of the live Start .. End) while Loop is on; a drop or a click away from the handles is the file road.
@@ -180,7 +181,7 @@ FmSourceCard::FmSourceCard(backplane::DeviceHost& host, WidgetRegistry& registry
 			return s != nullptr ? fsrc::samplePeaks(s) : std::vector<float> {};
 		};
 		roads.label = [] { return std::string(); }; // the name line above says the file
-		roads.load = [this](const std::string& path) { (void)loadSampleFile(path); };
+		roads.load = [this](const std::string& path) { loadDroppedSample(path); };
 		roads.open = [this] { chooseSample(); };
 		roads.loopOfRegion = true;
 		roads.pointsNeedFile = true;
@@ -931,6 +932,21 @@ void FmSourceCard::tellSample() {
 	}
 	load_->setSays(line);
 	load_->setAvailable(storage != nullptr && FileDialog::available()); // live wherever a file dialog can be opened, with a file or without; elsewhere a drop on the plot loads
+}
+
+void FmSourceCard::loadDroppedSample(const std::string& path) {
+	const bool loaded = loadSampleFile(path);
+	// THE DROP'S OUTCOME IN THE DRAG TRACE (the event log while an editor is open): the path as decoded from the drag's URI, and whether the
+	// slot took it, with the reason when it did not, so a drop that lands but does not load says why.
+	std::string line = "xdnd dropped file " + path + ": ";
+	if (loaded) {
+		line += "loaded";
+	}
+	else {
+		const void* storage = tableStorage();
+		line += "not loaded: " + (storage != nullptr ? fsrc::sampleLoadFailure(storage) : std::string("no sample slot"));
+	}
+	visage::traceDragDrop(line.c_str());
 }
 
 bool FmSourceCard::loadSampleFile(const std::string& path) {

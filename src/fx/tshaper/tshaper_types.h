@@ -76,8 +76,9 @@ namespace feathers::fx::tshaper {
 
 enum class Param : int {
 	Enabled,
+	Amount,  ///< master scale on ALL three exponents: 0 = exactly dry at any Mix, 1 = full travel
 	Attack,  ///< bipolar amount around unity: the fast follower's gain exponent
-	Pump,    ///< one-ended amount: how much gain the pump takes after a transient
+	Pump,    ///< bipolar amount around unity: the pump follower's gain exponent
 	Sustain, ///< bipolar amount around unity: the slow follower's gain exponent
 	Clip,    ///< soft-clip the output to ±1 (Off/On)
 	Mix,     ///< dry to shaped, 0..1
@@ -140,13 +141,11 @@ struct Times {
 inline constexpr float kClipKnee = 0.25f;
 
 /// THE GAIN EXPONENT A BIPOLAR AMOUNT MEANS: -kShapingOctaves at the bottom, +kShapingOctaves at the top,
-/// exactly 0 at centre — linear in the control's own units. The exponent a PUMP amount means runs one way only:
-/// 0 at its bottom (no pump), -kShapingOctaves at its top.
+/// exactly 0 at centre — linear in the control's own units. ALL THREE amounts read this way now (Pump included):
+/// up boosts its phase, down presses it, centre does nothing. The MASTER amount scales every exponent toward
+/// unity: at 0 all exponents are exactly 0 (the patch is dry), at 1 they travel the full ±kShapingOctaves.
 [[nodiscard]] constexpr double bipolarExponent(double amount) noexcept {
 	return kShapingOctaves * (2.0 * std::clamp(amount, 0.0, 1.0) - 1.0);
-}
-[[nodiscard]] constexpr double pumpExponent(double amount) noexcept {
-	return -kShapingOctaves * std::clamp(amount, 0.0, 1.0);
 }
 
 /// THE GAIN A FOLLOWER'S ENVELOPE EARNS: env^exponent, with the envelope floored so silence is exactly silent
@@ -182,6 +181,16 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .modulatable = true,
 	 .offsetsMayLeaveRange = false,
 	 .tooltip = "Bypass — off removes the transient shaper from the chain"},
+	{.key = "tshp_amount", .name = "Transient Shaper Amount",
+	 .min = 0.0,
+	 .max = 1.0,
+	 .def = 1.0, // full travel: the master does not hold anything back by default
+	 .stepped = false,
+	 .unit = fx::ParamUnit::Percent,
+	 .names = {},
+	 .modulatable = true,
+	 .offsetsMayLeaveRange = false,
+	 .tooltip = "Scales all three shaping amounts: at 0 every exponent is unity (exactly dry), at 1 they travel the full range"},
 	{.key = "tshp_attack", .name = "Transient Shaper Attack",
 	 .min = 0.0,
 	 .max = 1.0,
@@ -196,13 +205,14 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	{.key = "tshp_pump", .name = "Transient Shaper Pump",
 	 .min = 0.0,
 	 .max = 1.0,
-	 .def = 0.0,
+	 .def = 0.5, // centre of travel: exactly unity — pump is bipolar like its siblings now
 	 .stepped = false,
 	 .unit = fx::ParamUnit::Percent,
 	 .names = {},
 	 .modulatable = true,
 	 .offsetsMayLeaveRange = false,
-	 .tooltip = "The dip right after each transient: takes gain away from what follows a hit so the hit stands out, without raising the peak"},
+	 .centred = true,
+	 .tooltip = "The dip right after each transient: up lifts what follows a hit, down presses it, centre does nothing"},
 	{.key = "tshp_sustain", .name = "Transient Shaper Sustain",
 	 .min = 0.0,
 	 .max = 1.0,
@@ -274,8 +284,9 @@ static_assert(std::size(kParamDescs) == static_cast<size_t>(Param::kCount));
 
 struct Settings {
 	bool enabled = true;
+	float amount = 1.0f; ///< master scale on all exponents: 0 = dry, 1 = full travel
 	float attack = 0.5f; ///< bipolar amount, centre of travel: unity
-	float pump = 0.0f;   ///< one-ended amount: no pump at the bottom
+	float pump = 0.5f;   ///< bipolar amount, centre of travel: unity (was one-ended; the key is unchanged)
 	float sustain = 0.5f; ///< bipolar amount, centre of travel: unity
 	bool clip = false;
 	float mix = 1.0f;
@@ -308,14 +319,16 @@ void setValueOf(State* state, Param param, float value);
 }
 
 /// THE THREE EXPONENTS A SETTINGS TRIPLE MEANS — the pure claim about what the numbers do, out here where a
-/// test can restate it independently of the render.
+/// test can restate it independently of the render. The master AMOUNT scales all three exponents toward unity:
+/// at 0 every exponent is exactly 0 (dry), at 1 they are the full ±kShapingOctaves from their own knobs.
 struct Shaping {
 	double attackExponent = 0.0;
 	double pumpExponent = 0.0;
 	double sustainExponent = 0.0;
 };
-[[nodiscard]] constexpr Shaping shapingOf(float attack, float pump, float sustain) noexcept {
-	return { bipolarExponent(attack), pumpExponent(pump), bipolarExponent(sustain) };
+[[nodiscard]] constexpr Shaping shapingOf(float amount, float attack, float pump, float sustain) noexcept {
+	const double master = std::clamp(static_cast<double>(amount), 0.0, 1.0);
+	return { master * bipolarExponent(attack), master * bipolarExponent(pump), master * bipolarExponent(sustain) };
 }
 
 extern const device::AudioOps kAudioOps;

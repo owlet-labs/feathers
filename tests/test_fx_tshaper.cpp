@@ -96,8 +96,9 @@ private:
 tsh::Settings neutral() {
 	tsh::Settings s {};
 	s.enabled = true;
+	s.amount = 1.0f; // master full: the exponents are their knobs' own travel
 	s.attack = 0.5f;  // centre: exponent 0, gain exactly 1
-	s.pump = 0.0f;    // bottom: no pump
+	s.pump = 0.5f;    // centre: exponent 0, gain exactly 1 — pump is bipolar like its siblings now
 	s.sustain = 0.5f; // centre: exponent 0, gain exactly 1
 	s.clip = false;
 	s.mix = 1.0f;
@@ -120,7 +121,7 @@ std::vector<float> burst(int frames, float level = 0.8f) {
 //--------------------------------------------------------------------------------------------------//
 
 TEST_CASE("the neutral patch's exponents are exactly zero, and an exponent of zero gains exactly unity") {
-	const tsh::Shaping s = tsh::shapingOf(0.5f, 0.0f, 0.5f);
+	const tsh::Shaping s = tsh::shapingOf(1.0f, 0.5f, 0.5f, 0.5f); // master full, all three amounts centred
 	CHECK(s.attackExponent == 0.0);
 	CHECK(s.pumpExponent == 0.0);
 	CHECK(s.sustainExponent == 0.0);
@@ -132,8 +133,9 @@ TEST_CASE("the neutral patch's exponents are exactly zero, and an exponent of ze
 	}
 }
 
-TEST_CASE("each amount's exponent is what its declaration says: bipolar around unity for Attack and Sustain, one-way for Pump") {
-	// Attack and Sustain: -2 octaves at the bottom, 0 at centre, +2 at the top — linear in the control.
+TEST_CASE("each amount's exponent is what its declaration says: ALL FOUR read bipolar around unity, the master scales them") {
+	// Every phase amount reads the same way now — including Pump: -2 octaves at the bottom, 0 at centre, +2 at the
+	// top. Up boosts its phase, down presses it; there is no one-ended control left on this device.
 	for (const float amount : { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f }) {
 		const double expected = tsh::kShapingOctaves * (2.0 * static_cast<double>(amount) - 1.0);
 		CHECK(tsh::bipolarExponent(amount) == doctest::Approx(expected));
@@ -142,19 +144,25 @@ TEST_CASE("each amount's exponent is what its declaration says: bipolar around u
 	CHECK(tsh::bipolarExponent(0.5) == 0.0);
 	CHECK(tsh::bipolarExponent(1.0) == tsh::kShapingOctaves);
 
-	// Pump: one way only — 0 at the bottom (no pump), -2 octaves at the top. It never lifts.
-	for (const float amount : { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f }) {
-		const double expected = -tsh::kShapingOctaves * static_cast<double>(amount);
-		CHECK(tsh::pumpExponent(amount) == doctest::Approx(expected));
-	}
-	CHECK(tsh::pumpExponent(0.0) == 0.0);
-	CHECK(tsh::pumpExponent(1.0) == -tsh::kShapingOctaves);
-
 	// Out-of-range amounts clamp rather than run away: a route's offset cannot invent an exponent.
 	CHECK(tsh::bipolarExponent(-3.0f) == -tsh::kShapingOctaves);
 	CHECK(tsh::bipolarExponent(9.0f) == tsh::kShapingOctaves);
-	CHECK(tsh::pumpExponent(-3.0f) == 0.0);
-	CHECK(tsh::pumpExponent(9.0f) == -tsh::kShapingOctaves);
+
+	// THE MASTER AMOUNT scales every exponent toward unity: at 0 all three are exactly 0 (the patch is dry),
+	// at 1 they are the full travel of their own knobs.
+	const tsh::Shaping zeroed = tsh::shapingOf(0.0f, 0.0f, 1.0f, 1.0f);
+	CHECK(zeroed.attackExponent == 0.0);
+	CHECK(zeroed.pumpExponent == 0.0);
+	CHECK(zeroed.sustainExponent == 0.0);
+	const tsh::Shaping full = tsh::shapingOf(1.0f, 1.0f, 1.0f, 1.0f);
+	CHECK(full.attackExponent == doctest::Approx(tsh::kShapingOctaves));
+	CHECK(full.pumpExponent == doctest::Approx(tsh::kShapingOctaves));
+	CHECK(full.sustainExponent == doctest::Approx(tsh::kShapingOctaves));
+	const tsh::Shaping half = tsh::shapingOf(0.5f, 1.0f, 1.0f, 1.0f);
+	CHECK(half.attackExponent == doctest::Approx(0.5 * tsh::kShapingOctaves));
+	// An out-of-range master clamps like every other control: it cannot scale past its declared travel.
+	const tsh::Shaping over = tsh::shapingOf(9.0f, 1.0f, 1.0f, 1.0f);
+	CHECK(over.attackExponent == doctest::Approx(tsh::kShapingOctaves));
 }
 
 TEST_CASE("the timing knobs are log2 seconds whose bottom means NO TIME AT ALL, and timesOf restates them") {
@@ -375,19 +383,20 @@ TEST_CASE("Attack shapes a sustained level by its exponent: up lifts an envelope
 	}
 }
 
-TEST_CASE("Pump's law is one-way: its exponent is never positive, so it never lifts an envelope above unity") {
-	// The control's MEANING (a dip after a hit) comes from the follower's droop, which the levels case above
-	// pins; this case pins the LAW's direction at every amount: pumpExponent(amount) <= 0, so the pump's gain
-	// is env^negative — it raises an envelope below unity and presses one above, and never the reverse.
+TEST_CASE("Pump's law is bipolar like its siblings now: up lifts, down presses, centre does nothing") {
+	// The old one-ended law (exponent always <= 0) meant the pump RAISED every envelope below unity — the
+	// opposite of "takes gain away from what follows a hit". All three amounts read the same way now: the
+	// exponent is bipolar around unity, so up boosts its phase and down presses it.
 	for (const float amount : { 0.0f, 0.1f, 0.5f, 0.9f, 1.0f }) {
-		const double e = tsh::pumpExponent(amount);
-		CHECK(e <= 0.0);
+		const double e = tsh::bipolarExponent(amount); // the one law every phase amount reads now
 		// At an envelope of exactly 1 the gain is 1 whatever the exponent — unity is the fixed point.
 		CHECK(tsh::gainOf(1.0f, e) == doctest::Approx(1.0));
 	}
-	// And at the top's exponent, an envelope below unity is raised: the pump's own hit sample. The DROOP after
-	// it is what presses; that is the follower's shape, pinned in the levels case.
-	CHECK(tsh::gainOf(0.5f, tsh::pumpExponent(1.0f)) > 1.0f);
+	CHECK(tsh::bipolarExponent(0.5) == 0.0); // centre: no pump at all
+	// The exponent's sign is what reads: +2 RAISES an envelope above unity and PRESSES one below it (the power of a
+	// number under 1 goes down as the exponent grows), so "up boosts" means up lifts the loud part of its phase.
+	CHECK(tsh::gainOf(2.0f, tsh::bipolarExponent(1.0f)) > 2.0f); // an envelope above unity is raised by +2 octaves
+	CHECK(tsh::gainOf(0.5f, tsh::bipolarExponent(1.0f)) < 0.5f); // one below it is pressed
 }
 
 TEST_CASE("Clip caps the output at ±1 through the house soft-clip curve") {
@@ -576,8 +585,8 @@ TEST_CASE("a hot signal through extreme settings stays finite") {
 }
 
 TEST_CASE("every amount that scales audio TRAVELS: a mid-flight change ramps over dyn::kRampSeconds, it does not step") {
-	// THE HOUSE RULE (comp_dsp.h: "EVERY CONTROL THAT SCALES AUDIO MOVES OVER kRampSeconds"), asked of all four:
-	// Attack, Pump, Sustain and Mix. A ramp only moves when it is READ — `.value()` freezes it at whatever it last
+	// THE HOUSE RULE (comp_dsp.h: "EVERY CONTROL THAT SCALES AUDIO MOVES OVER kRampSeconds"), asked of all FIVE:
+	// Amount, Attack, Pump, Sustain and Mix. A ramp only moves when it is READ — `.value()` freezes it at whatever it last
 	// landed on — so this case drives a change mid-stream and measures the output's journey: the samples between the
 	// change and its landing must differ from BOTH ends, because the gain is in flight. A step would show nothing
 	// between them. Each amount is driven against an input whose envelope makes its exponent OBSERVABLE (the neutral
@@ -591,8 +600,8 @@ TEST_CASE("every amount that scales audio TRAVELS: a mid-flight change ramps ove
 	};
 	std::vector<Probe> probes;
 	{
-		// PUMP AND MIX against a constant level. The pump's journey is read off a neutral patch (its exponent is
-		// one-way: 0 at the bottom, negative above centre — the press is visible against any envelope). Mix needs a
+		// PUMP AND MIX against a constant level. The pump's journey is read off a neutral patch: its exponent is
+		// +2 at the top, and an envelope of 0.5 pressed by it moves visibly against any input. Mix needs a
 		// patch whose WET end differs from dry or its journey is invisible by design (the neutral patch gains unity
 		// at every envelope, so both of its mix ends are the dry signal): attack pressed to its harshest makes the
 		// wet end a real curve, and Mix 0 -> 1 then crosses between two different signals.
@@ -603,7 +612,7 @@ TEST_CASE("every amount that scales audio TRAVELS: a mid-flight change ramps ove
 			p.start = neutral();
 			p.end = neutral();
 			if (which == 0) {
-				p.end.pump = 1.0f; // the pump's exponent: one-way, 0 at the bottom, negative above centre
+				p.end.pump = 1.0f; // the pump's exponent at its top: +2 octaves, up boosts like every phase now
 			}
 			else {
 				p.start.attack = 0.0f; // exponent -2: the wet end is a real curve, so Mix has somewhere to travel
@@ -613,15 +622,15 @@ TEST_CASE("every amount that scales audio TRAVELS: a mid-flight change ramps ove
 		}
 	}
 	{
-		// ATTACK AND SUSTAIN against a swell: the envelope rises through the change, so the exponent's pull on it is
-		// visible sample by sample. Each is driven from its neutral centre (exponent 0) to its top (exponent +2).
+		// ATTACK AND SUSTAIN against a CONSTANT level ABOVE unity: at level L > 1 the gain is L^exponent, so an
+		// exponent travelling 0 -> +2 moves the output by a factor of L^2 — visible at EVERY sample of the ramp. An
+		// input under 1 hides the journey instead (a positive exponent presses an envelope toward the floor and float
+		// rounding makes mid-flight equal to both ends), and a swell starting AT unity hides it too: the slow follower
+		// has not opened yet in the first samples, so mid-flight equals the parked end there as well.
 		for (const int which : { 1, 2 }) {
 			Probe p {};
 			p.which = which;
-			p.in.resize(kBlock * 8);
-			for (size_t i = 0; i < p.in.size(); ++i) {
-				p.in[i] = 0.5f * static_cast<float>(static_cast<double>(i) / static_cast<double>(p.in.size()));
-			}
+			p.in.assign(kBlock * 8, 2.0f); // constant 2.0: above unity, so the exponent's pull is unmistakable
 			p.start = neutral();
 			p.end = neutral();
 			if (which == 1) {
@@ -633,31 +642,50 @@ TEST_CASE("every amount that scales audio TRAVELS: a mid-flight change ramps ove
 			probes.push_back(p);
 		}
 	}
+	{
+		// THE MASTER AMOUNT against a SHAPEd patch at a constant level above unity: the master scales the three
+		// exponents, so its journey is only observable when there ARE exponents to scale — on the neutral patch every
+		// exponent is already 0 and 1·0 = 0 moves nothing BY DESIGN (measured: bit-identical renders). The phase
+		// amounts are driven off centre here so the master has something to scale, and the level sits above unity so
+		// L^e differs visibly as e travels.
+		Probe p {};
+		p.which = 4;
+		p.in.assign(kBlock * 8, 4.0f); // constant 4.0: the gain product is 4^(sum of exponents)
+		p.start = neutral();
+		p.start.attack = 1.0f; // exponent +2 each: the patch being shaped has real exponents to scale
+		p.start.pump = 1.0f;
+		p.start.sustain = 1.0f;
+		p.end = p.start;
+		p.end.amount = 0.0f; // every exponent to exactly zero: the wet end is dry
+		probes.push_back(p);
+	}
 	for (const Probe& p : probes) {
 		CAPTURE(p.which);
-		Engine e;
-		e.prepare();
-		e.set(p.start);
-		// THE FIRST BLOCK SETTLES THE AMOUNT AT ITS START VALUE (the first `set` after prepare snaps), so the change
-		// below is a genuine mid-flight one and not the snap.
-		std::vector<float> io = p.in;
-		e.process(io.data(), io.data(), kBlock);
-		e.set(p.end);
-		std::vector<float> mid = p.in;
-		e.process(mid.data(), mid.data(), static_cast<int>(mid.size()));
+		// THE JOURNEY, measured as two renders of ONE input that differ only in whether the amount moved mid-flight:
+		// `mid` starts at the start setting and changes to the end setting partway; `parked` never moves. A frozen
+		// amount makes them identical (the change landed as a step); a ramping one differs through the travel window.
+		// Comparing against the DRY input instead degenerates for a slow follower: its gain collapses toward zero and
+		// float rounding makes mid-flight equal to dry at every sample of the window — measured, not assumed.
+		auto render = [](const tsh::Settings& start, const tsh::Settings& end, bool changeMidway,
+		                 const std::vector<float>& in) {
+			Engine e;
+			e.prepare();
+			e.set(start);
+			std::vector<float> out = in;
+			e.process(out.data(), out.data(), kBlock); // block 0 settles the amount at its start value (the snap)
+			if (changeMidway) {
+				e.set(end);
+			}
+			e.process(out.data(), out.data(), static_cast<int>(out.size()) - kBlock);
+			return out;
+		};
+		const std::vector<float> mid = render(p.start, p.end, true, p.in);
+		const std::vector<float> parked = render(p.end, p.end, false, p.in);
 
-		// THE JOURNEY IS VISIBLE: inside the travel window some sample differs from BOTH ends of the change — the
-		// start setting's output and the end setting's output. A frozen amount shows nothing between them; a ramping
-		// one shows the gain in flight.
-		Engine parkedEngine;
-		parkedEngine.prepare();
-		parkedEngine.set(p.end);
-		std::vector<float> parked = p.in;
-		parkedEngine.process(parked.data(), parked.data(), static_cast<int>(parked.size()));
 		bool anyBetween = false;
 		for (int i = 1; i < travelSamples && i < static_cast<int>(mid.size()); ++i) {
 			const size_t k = static_cast<size_t>(i);
-			if (mid[k] != p.in[k] && mid[k] != parked[k]) {
+			if (mid[k] != parked[k]) {
 				anyBetween = true;
 				break;
 			}

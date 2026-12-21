@@ -87,14 +87,16 @@ private:
 	/// because its render is ONE loop over the sample index; a stereo device here must give each road its own
 	/// copy so both roads see the same journey at the same samples.
 	struct Amounts {
-		dyn::LinearRamp attack, pump, sustain, mix;
+		dyn::LinearRamp amount, attack, pump, sustain, mix;
 		void prepare(double sampleRate) noexcept {
+			amount.prepare(sampleRate);
 			attack.prepare(sampleRate);
 			pump.prepare(sampleRate);
 			sustain.prepare(sampleRate);
 			mix.prepare(sampleRate);
 		}
 		void reset() noexcept {
+			amount.reset();
 			attack.reset();
 			pump.reset();
 			sustain.reset();

@@ -61,6 +61,7 @@ Row rowOf(const State& state) {
 	Row row {};
 	const Settings& s = state.settings;
 	row[static_cast<size_t>(Param::Enabled)] = s.enabled ? 1.0f : 0.0f;
+	row[static_cast<size_t>(Param::Amount)] = s.amount;
 	row[static_cast<size_t>(Param::Attack)] = s.attack;
 	row[static_cast<size_t>(Param::Pump)] = s.pump;
 	row[static_cast<size_t>(Param::Sustain)] = s.sustain;
@@ -84,6 +85,7 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	};
 	Settings& s = out.settings;
 	s.enabled = read(Param::Enabled) >= 0.5f;
+	s.amount = read(Param::Amount);
 	s.attack = read(Param::Attack);
 	s.pump = read(Param::Pump);
 	s.sustain = read(Param::Sustain);

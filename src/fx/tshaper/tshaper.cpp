@@ -110,6 +110,7 @@ void Tshaper::processChannel(float* io, int frames, std::array<float, 3>& env, A
 	// of the four is CONSUMED with `.next()` here, once per sample: a ramp that is aimed but never read never
 	// moves (its `value` stays at whatever it last landed on), which froze attack/pump/sustain at their post-reset
 	// snap and left mid-flight changes inaudible until the next reset.
+	amounts.amount.set(target_.amount);
 	amounts.attack.set(target_.attack);
 	amounts.pump.set(target_.pump);
 	amounts.sustain.set(target_.sustain);
@@ -127,7 +128,8 @@ void Tshaper::processChannel(float* io, int frames, std::array<float, 3>& env, A
 		env[0] = follow(env[0], level, steps_[0], steps_[0]);
 		env[1] = follow(env[1], level, steps_[1], steps_[1]);
 		env[2] = follow(env[2], level, 1.0f, steps_[2]);
-		const Shaping shaping = shapingOf(amounts.attack.next(), amounts.pump.next(), amounts.sustain.next());
+		const Shaping shaping = shapingOf(amounts.amount.next(), amounts.attack.next(), amounts.pump.next(),
+		                                amounts.sustain.next());
 		// THE GAIN LAW: each follower's envelope raised to its exponent — unity at the neutral patch, because an
 		// exponent of 0 gives exactly 1 for every envelope (`gainOf`'s claim) — then mixed toward dry. The mix is
 		// read in the two-ended form Comp uses (`(1-m)*x + m*wet`), exact at both ends: at m == 0 it is 1*x + 0*finite = x,

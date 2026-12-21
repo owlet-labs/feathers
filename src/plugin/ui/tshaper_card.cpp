@@ -109,6 +109,7 @@ void TshaperGraph::draw(visage::Canvas& canvas) {
 TshaperCard::TshaperCard(backplane::DeviceHost& host, WidgetRegistry&, DeviceInstanceId id, Notifier* notifier)
     : host_(host), device_(id), notifier_(notifier) {
 	controls_.resize(static_cast<size_t>(tsh::Param::kCount));
+	amount_ = std::make_unique<Knob>(control(tsh::Param::Amount), "Amount", notifier_);
 	attackTime_ = std::make_unique<Knob>(control(tsh::Param::AttackTime), "Attack Time", notifier_);
 	pumpTime_ = std::make_unique<Knob>(control(tsh::Param::PumpTime), "Pump Time", notifier_);
 	sustainTime_ = std::make_unique<Knob>(control(tsh::Param::SustainTime), "Sustain Time", notifier_);
@@ -116,8 +117,8 @@ TshaperCard::TshaperCard(backplane::DeviceHost& host, WidgetRegistry&, DeviceIns
 	pump_ = std::make_unique<Knob>(control(tsh::Param::Pump), "Pump", notifier_);
 	sustain_ = std::make_unique<Knob>(control(tsh::Param::Sustain), "Sustain", notifier_);
 	mix_ = std::make_unique<Knob>(control(tsh::Param::Mix), "Mix", notifier_);
-	for (Knob* knob : { attackTime_.get(), pumpTime_.get(), sustainTime_.get(), attack_.get(), pump_.get(),
-	                    sustain_.get(), mix_.get() }) {
+	for (Knob* knob : { amount_.get(), attackTime_.get(), pumpTime_.get(), sustainTime_.get(), attack_.get(),
+	                    pump_.get(), sustain_.get(), mix_.get() }) {
 		knob->setFaceDiameter(kKnobDiameter);
 		addChild(knob);
 	}
@@ -157,8 +158,8 @@ device::Modulatable* TshaperCard::enableModulatable() {
 void TshaperCard::setModulation(ModState* mod, EditHistory* history) {
 	mod_ = mod;
 	history_ = history;
-	for (Knob* knob : { attackTime_.get(), pumpTime_.get(), sustainTime_.get(), attack_.get(), pump_.get(),
-	                    sustain_.get(), mix_.get() }) {
+	for (Knob* knob : { amount_.get(), attackTime_.get(), pumpTime_.get(), sustainTime_.get(), attack_.get(),
+	                    pump_.get(), sustain_.get(), mix_.get() }) {
 		knob->setModulation(mod, history);
 	}
 	for (size_t i = 0; i < static_cast<size_t>(tsh::Param::kCount); ++i) {
@@ -183,30 +184,35 @@ void TshaperCard::layOut() {
 	const bool open = !folded();
 	const float left = bodyLeft() + kPad;
 	const float width = std::max(0.0f, bodyWidth() - 2.0f * kPad);
-	const float graphW = open ? std::min(kGraphWidth, width) : 0.0f;
-	const float knobsW = std::max(0.0f, width - graphW - (open ? kGraphGap : 0.0f));
-	// TWO ROWS OF KNOBS beside the graph: the three TIMES under their AMOUNTS, so each pair reads as one column —
-	// how fast a phase runs above how hard it shapes. The graph spans both rows' height on the right.
+	// THE GRAPH SPANS THE FULL WIDTH AS THE TOP ROW — a picture of the laws above every knob that draws it, so
+	// the eye moves down from the claim to the controls. Below it: one row of AMOUNTS (Amount first, then the
+	// three phases), and under them the three TIMES aligned with their amounts' columns.
 	const float y = kSlotHeadHeight + 4.0f;
-	const float cell = knobsW / 3.5f; // four amount cells fit the top row with room to spare; times use three
-	attackTime_->setBounds(left, y, cell, kCellHeight);
-	pumpTime_->setBounds(left + cell, y, cell, kCellHeight);
-	sustainTime_->setBounds(left + 2.0f * cell, y, cell, kCellHeight);
-	const float amountY = y + kCellHeight;
-	attack_->setBounds(left, amountY, cell, kCellHeight);
-	pump_->setBounds(left + cell, amountY, cell, kCellHeight);
-	sustain_->setBounds(left + 2.0f * cell, amountY, cell, kCellHeight);
-	mix_->setBounds(left + 3.0f * cell, y, cell, 2.0f * kCellHeight + kRowGap); // Mix spans both rows: one knob of its own
-	for (Knob* knob : { attackTime_.get(), pumpTime_.get(), sustainTime_.get(), attack_.get(), pump_.get(),
-	                    sustain_.get(), mix_.get() }) {
+	const float graphH = open ? std::max(0.0f, kGraphRowHeight) : 0.0f;
+	graph_->setBounds(left, y, width, graphH);
+	graph_->setVisible(open);
+	const float knobsY = y + (open ? graphH + kRowGap : 0.0f);
+	// FIVE equal cells — Amount, Attack, Pump, Sustain, Mix — each exactly width/5 so the row fits the body to the
+	// pixel (the four-cell layout overflowed the card's right edge by a cell, which test_rack_editor's bounds sweep
+	// caught: a child whose right() passed the card's width).
+	const float cell = std::max(1.0f, width / 5.0f);
+	amount_->setBounds(left, knobsY, cell, kCellHeight);
+	attack_->setBounds(left + cell, knobsY, cell, kCellHeight);
+	pump_->setBounds(left + 2.0f * cell, knobsY, cell, kCellHeight);
+	sustain_->setBounds(left + 3.0f * cell, knobsY, cell, kCellHeight);
+	mix_->setBounds(left + 4.0f * cell, knobsY, cell, kCellHeight);
+	const float timesY = knobsY + (open ? kCellHeight + kRowGap : 0.0f);
+	attackTime_->setBounds(left, timesY, cell, kCellHeight);
+	pumpTime_->setBounds(left + cell, timesY, cell, kCellHeight);
+	sustainTime_->setBounds(left + 2.0f * cell, timesY, cell, kCellHeight);
+	for (Knob* knob : { amount_.get(), attackTime_.get(), pumpTime_.get(), sustainTime_.get(), attack_.get(),
+	                    pump_.get(), sustain_.get(), mix_.get() }) {
 		knob->setVisible(open);
 	}
-	graph_->setBounds(bodyLeft() + bodyWidth() - kPad - graphW, y, graphW, 2.0f * kCellHeight + kRowGap);
-	graph_->setVisible(open);
 }
 
 float TshaperCard::openHeight() {
-	return kSlotHeadHeight + 4.0f + 2.0f * kCellHeight + kRowGap + kPad;
+	return kSlotHeadHeight + 4.0f + kGraphRowHeight + kRowGap + 2.0f * kCellHeight + kRowGap + kPad;
 }
 
 void TshaperCard::foldedChanged() { layOut(); }
@@ -219,9 +225,10 @@ void TshaperCard::refreshGraph() {
 	laws.attack.resize(TshaperGraph::kCurvePoints);
 	laws.pump.resize(TshaperGraph::kCurvePoints);
 	laws.sustain.resize(TshaperGraph::kCurvePoints);
-	const double a = tsh::bipolarExponent(control(tsh::Param::Attack).value());
-	const double p = tsh::pumpExponent(control(tsh::Param::Pump).value());
-	const double s = tsh::bipolarExponent(control(tsh::Param::Sustain).value());
+	const double master = std::clamp(static_cast<double>(control(tsh::Param::Amount).value()), 0.0, 1.0);
+	const double a = master * tsh::bipolarExponent(control(tsh::Param::Attack).value());
+	const double p = master * tsh::bipolarExponent(control(tsh::Param::Pump).value());
+	const double s = master * tsh::bipolarExponent(control(tsh::Param::Sustain).value());
 	for (size_t i = 0; i < TshaperGraph::kCurvePoints; ++i) {
 		const float env = static_cast<float>(i) / static_cast<float>(TshaperGraph::kCurvePoints - 1);
 		laws.attack[i] = tsh::gainOf(env, a);
@@ -251,6 +258,7 @@ void TshaperCard::drawContent(visage::Canvas&) {}
 
 Knob* TshaperCard::knobForTest(tsh::Param p) const {
 	switch (p) {
+	case tsh::Param::Amount: return amount_.get();
 	case tsh::Param::AttackTime: return attackTime_.get();
 	case tsh::Param::PumpTime: return pumpTime_.get();
 	case tsh::Param::SustainTime: return sustainTime_.get();

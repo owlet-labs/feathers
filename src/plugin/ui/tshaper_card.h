@@ -28,13 +28,12 @@
 #include <vector>
 
 // THE TRANSIENT SHAPER'S CARD — the whole device, and its card is all there is: no expanded view exists for this
-// device (`hasExpanded = false`), so every control lives here. Two rows of knobs beside the ENVELOPE GRAPH — the
-// three TIMES on top (how fast each follower runs; log2 seconds, bottom of travel means instant), their AMOUNTS
-// below (how hard each shapes) — with Mix spanning both rows as one knob of its own. The graph draws what the DSP
-// runs (`fx::tshaper::gainOf`, the same function): a symmetric dB axis about unity so boost draws above the line and
-// cut below, and ONE COMPOSITE WAVEFORM — the product of the three laws, which is exactly the gain the device
-// applies per sample — over the three faint component traces. Attack and Sustain are bipolar around unity; Pump runs
-// one way only (it takes gain away), so its curve leaves the unity line downward and no other.
+// device (`hasExpanded = false`), so every control lives here. The ENVELOPE GRAPH spans the full width as the top
+// row; BELOW it sit the knobs — Amount (the master scale on all three exponents) beside the three TIMES, with the
+// three AMOUNTS under them. All four amounts read the same way: up boosts their phase, down presses it, centre does
+// nothing. The graph draws what the DSP runs (`fx::tshaper::gainOf`, the same function): a symmetric dB axis about
+// unity so boost draws above the line and cut below, and ONE COMPOSITE WAVEFORM — the product of the three laws,
+// which is exactly the gain the device applies per sample — over the three faint component traces.
 //
 // THE GRAPH IS A PICTURE OF THE LAWS, NOT A CONTROL: it offers no gestures of its own; every control is a knob on
 // the card, and the enable is the square in the head, drawn by `FxCard`.
@@ -106,9 +105,9 @@ public:
 	static constexpr float kRowGap = 8.0f;
 	static constexpr float kKnobDiameter = Knob::kEngineRailDiameter;
 	static constexpr float kCellHeight = Knob::columnHeight(kKnobDiameter);
-	/// THE GRAPH'S COLUMN, on the right: wide enough for three curves and their caption to read.
-	static constexpr float kGraphWidth = 96.0f;
-	static constexpr float kGraphGap = 8.0f;
+	/// THE GRAPH'S ROW: the picture spans the full width above every knob, so its height is a design number of
+	/// its own rather than a multiple of the knob cells.
+	static constexpr float kGraphRowHeight = 84.0f;
 
 	[[nodiscard]] static float openHeight();
 	[[nodiscard]] static constexpr float foldedHeight() { return kSlotHeadHeight; }
@@ -129,6 +128,7 @@ private:
 	Notifier* notifier_ = nullptr;
 
 	mutable std::vector<std::unique_ptr<DeviceControl>> controls_;
+	std::unique_ptr<Knob> amount_;
 	std::unique_ptr<Knob> attackTime_;
 	std::unique_ptr<Knob> pumpTime_;
 	std::unique_ptr<Knob> sustainTime_;

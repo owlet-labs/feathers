@@ -1256,8 +1256,18 @@ struct SceneRig {
 	void weights(const rk::SceneWeights& w) {
 		for (size_t k = 0; k < rk::kSceneCount; ++k) {
 			core[kFirstWeight + k] = w[k];
+			if (holds) {
+				engine(0).setCoreSource(k, w[k]);
+			}
 		}
 	}
+	/// THIS LANE'S ENGINE HOLDS THE WEIGHTS ITSELF (the role the root plays in the plugin): it keeps the one stepped incumbent. A host that only
+	/// publishes weights serves no winner, and a stepped control inside it plays its base.
+	void hold() {
+		engine(0).setSceneWeightSource(0);
+		holds = true;
+	}
+	bool holds = false;
 	rk::RackEngine& engine(size_t lane) { return fr::laneOf(h.storage, lane)->engine(); }
 	/// THE VALUE THE KERNEL IS HANDED for control `key` of the source in `lane`, after a block under the present weights.
 	float landed(size_t lane, DeviceInstanceId id, size_t control) {
@@ -1717,6 +1727,7 @@ struct StepRig {
 	size_t oct = 0;
 	double span = 0.0;
 	StepRig() {
+		rig.hold();
 		id = rig.h.seat(0, levelAt(0.5f));
 		oct = controlOfKey("fmsrc_pitch_oct");
 		span = feathers::device::routeSpanOf(fs::kDescriptor.params[oct]);
@@ -1769,6 +1780,7 @@ TEST_CASE("scenes stepped: a switch or a Choice is shared by default, opts in th
 	const size_t enabled = controlOfKey("fmsrc_enabled");
 	{
 		SceneRig rig;
+		rig.hold();
 		id = rig.h.seat(0, levelAt(0.5f));
 		rk::SceneOwner& owner = fr::laneOf(rig.h.storage, 0)->bridge()->sceneOwner();
 		// SHARED BY DEFAULT: the write is refused, nothing is stored.
@@ -1800,6 +1812,7 @@ TEST_CASE("scenes stepped: a switch or a Choice is shared by default, opts in th
 		REQUIRE(fr::kContainerOps.saveState(rig.h.storage, sink));
 	}
 	SceneRig fresh;
+	fresh.hold();
 	REQUIRE(fr::kContainerOps.loadState(fresh.h.storage, body.data(), body.size()));
 	for (size_t lane = 0; lane < 4; ++lane) {
 		fr::laneOf(fresh.h.storage, lane)->bridge()->drain();
@@ -1826,4 +1839,18 @@ TEST_CASE("scenes stepped: when only the weights move (base, span and host offse
 	CHECK(s.at({ 0.9f, 0.1f }) == 1.0f);
 	// THE ROW WAS NOT RE-RESOLVED WHOLE to see it: the scened control counts as routed, so the cheap pass reads the new winner.
 	CHECK(s.rig.engine(0).fullResolvesForTest() == resolvesBefore);
+}
+
+TEST_CASE("scenes stepped: a host that publishes weights but serves no winner leaves a stepped control at its base, and the continuous blend is unaffected") {
+	SceneRig rig; // publishes weights; `OuterSources::sceneWinner` is unset
+	const DeviceInstanceId id = rig.h.seat(0, levelAt(0.5f));
+	const size_t oct = controlOfKey("fmsrc_pitch_oct");
+	rk::SceneTable t;
+	t.setOffset(id, "fmsrc_pitch_oct", 0, 1.0f / 8.0f);
+	t.setOffset(id, "fmsrc_level", 0, 0.25f);
+	rig.install(0, t);
+	rig.weights({ 1.0f });
+	CHECK(rig.landed(0, id, oct) == 0.0f); // no winner served: the base, not a pick of the engine's own
+	CHECK(rig.landed(0, id, controlOfKey("fmsrc_level")) == 0.75f); // the blend still lands
+	CHECK(rig.engine(0).sceneWinnerForTest() == 255);
 }

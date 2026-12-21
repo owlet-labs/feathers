@@ -2024,13 +2024,10 @@ private:
 	/// for unchanged weights. NOT PERSISTED, and deliberately: it is derived from the weights, so a reload recomputes the plain strongest, which is the
 	/// same answer anywhere outside the dead band; inside it the incumbent is history, not state of the patch (nothing the user set or captured).
 	void updateSceneWinner() noexcept;
-public:
-	/// **THE ONE STEPPED WINNER, READ THROUGH THE HOST'S OWN READER**: the engine that holds the weights (the root) keeps the incumbent and serves its
-	/// winner as a core cell under this reserved index (below the outer-scope bits, above every real core source), and every engine inside reads
-	/// it, so an Octave in one FM lane and an Octave in another follow the same sound inside the dead band. A host that serves no such cell
-	/// leaves an engine to its own pick.
-	static constexpr size_t kSceneWinnerSource = size_t { 1 } << 22;
-private:
+	/// **THE ONE STEPPED WINNER**: the engine that holds the weights (the root) keeps the incumbent and serves its winner as a core cell at this index,
+	/// naming it to the engines inside through `OuterSources::sceneWinner`; they read it and never pick for themselves, so an Octave in one FM lane and
+	/// one in another follow the same sound inside the dead band. The index is private to the engine that serves it (the field carries it).
+	static constexpr size_t kSceneWinnerCell = size_t { 1 } << 22;
 	void loadSceneWeights(std::array<float, kSceneCount>& w) const noexcept;
 	/// `slot.resolvedVoice` for `voice` — the collapsed row except where a per-voice source reaches a control.
 	void resolveVoiceInto(Slot& slot, const device::Descriptor& desc, size_t voice);
@@ -2529,7 +2526,7 @@ private:
 	DeviceInstanceId sceneScope_ = kNoInstance;
 	std::array<const float*, kSceneCount> sceneCells_ {};
 	std::atomic<uint8_t> sceneWinner_ { 255 };
-	float sceneWinnerCell_ = 255.0f;               ///< what this engine serves under `kSceneWinnerSource` (the root's incumbent)
+	float sceneWinnerCell_ = 255.0f;               ///< what this engine serves at `kSceneWinnerCell` (the root's incumbent)
 	const float* sceneWinnerSrc_ = nullptr;        ///< the host's, when this engine reads its weights from outside
 	bool sceneAnyStepped_ = false;
 	std::vector<float> macroRaw_;

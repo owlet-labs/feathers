@@ -2510,6 +2510,7 @@ device::OuterSources RackEngine::outerSourcesFor(DeviceInstanceId self) const no
 	// THE SCENE WEIGHTS REACH ONE LEVEL IN: named only by an engine that holds them in its own cells.
 	outer.sceneWeights = sceneWeightFirst_;
 	outer.sceneWeightCount = sceneWeightFirst_ == kNoSceneWeights ? 0 : kSceneCount;
+	outer.sceneWinner = sceneWeightFirst_ == kNoSceneWeights ? device::OuterSources::kNoSceneWeights : kSceneWinnerCell;
 	outer.arrival = [](const void* host, DeviceInstanceId who) -> uint32_t {
 		const auto* e = static_cast<const RackEngine*>(host);
 		const size_t lane = e->slotOf(who);
@@ -2547,7 +2548,7 @@ const float* RackEngine::sourceCell(backplane::Source s) const noexcept {
 	if (s.isDevice()) {
 		return outputCellOf(s.device, s.index);
 	}
-	if (!s.isDevice() && s.index == kSceneWinnerSource) {
+	if (!s.isDevice() && s.index == kSceneWinnerCell) {
 		return &sceneWinnerCell_; // the one stepped winner this engine serves to the engines inside it
 	}
 	// A CORE SOURCE IS THIS ENGINE'S OWN CELL, whoever fills it — the hand on a standalone rack, the
@@ -3044,13 +3045,14 @@ void RackEngine::loadSceneWeights(std::array<float, kSceneCount>& w) const noexc
 
 void RackEngine::updateSceneWinner() noexcept {
 	const bool holdsWeights = sceneWeightFirst_ != kNoSceneWeights;
-	if (!holdsWeights && sceneAnyStepped_ && sceneWinnerSrc_ != nullptr) {
-		// AN ENGINE INSIDE FOLLOWS THE HOST'S ONE WINNER: separate engines picking for themselves would split inside the dead band.
-		const float v = relaxedLoadCell(*sceneWinnerSrc_);
+	if (!holdsWeights) {
+		if (!sceneAnyStepped_) {
+			return;
+		}
+		// AN ENGINE INSIDE FOLLOWS THE HOST'S ONE WINNER and never picks for itself (separate engines would split inside the dead band). With
+		// none served, a stepped control plays its base.
+		const float v = sceneWinnerSrc_ != nullptr ? relaxedLoadCell(*sceneWinnerSrc_) : -1.0f;
 		sceneWinner_.store(v >= 0.0f && v < static_cast<float>(kSceneCount) ? static_cast<uint8_t>(v) : uint8_t { 255 }, std::memory_order_relaxed);
-		return;
-	}
-	if (!holdsWeights && !sceneAnyStepped_) {
 		return;
 	}
 	std::array<float, kSceneCount> w {};
@@ -3087,7 +3089,9 @@ void RackEngine::refreshSceneCells() noexcept {
 		for (size_t k = 0; k < kSceneCount && k < outer_.sceneWeightCount; ++k) { // a null cell is read as 0 (`sceneTerm`)
 			sceneCells_[k] = outer_.cell(outer_.host, backplane::Source::core(outer_.sceneWeights + k));
 		}
-		sceneWinnerSrc_ = outer_.cell(outer_.host, backplane::Source::core(kSceneWinnerSource)); // null when the host serves none
+		if (outer_.sceneWinner != device::OuterSources::kNoSceneWeights) {
+			sceneWinnerSrc_ = outer_.cell(outer_.host, backplane::Source::core(outer_.sceneWinner)); // null when the host serves none
+		}
 
 	}
 }

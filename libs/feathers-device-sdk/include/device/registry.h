@@ -294,6 +294,12 @@ struct OuterSources {
 	static constexpr size_t kNoSceneWeights = static_cast<size_t>(-1);
 	size_t sceneWeights = kNoSceneWeights;
 	size_t sceneWeightCount = 0;
+	/// **WHERE THE HOST'S ONE STEPPED WINNER IS**: the index of the core cell (read through `cell`, spelled the host's way) that holds the sound a
+	/// stepped per-sound control follows. The cell holds the winning sound's slot as a float, 0 to 7, and any value outside that range means no
+	/// sound is live. THE HOST DECIDES IT ONCE (the strongest weight, ties to the lower slot, with a dead band so a sound is not swapped for a
+	/// near equal one) so every engine inside agrees; a reader never picks for itself. A null cell, or this field left `kNoSceneWeights`, means a
+	/// stepped control plays its base. A host that itself reads the winner from a further host leaves this unset UNLESS it relays it.
+	size_t sceneWinner = kNoSceneWeights;
 };
 
 /// **THE HOST OUTSIDE, FOR THE GATE INSIDE** — rack roadmap §7's message-thread half. A chain's inner

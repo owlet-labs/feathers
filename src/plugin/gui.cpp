@@ -2637,7 +2637,9 @@ bool Gui::setParent(const clap_window* window) noexcept {
 		char hex[32];
 		std::snprintf(hex, sizeof hex, "%lx", static_cast<unsigned long>(window->x11));
 		try {
-			impl_->dragDropSay(std::string("xdnd armed: file drags toward host window 0x") + hex + " reach this editor through its own window (XdndAware, its own XdndProxy; the host's window is not marked)");
+			impl_->dragDropSay(std::string("xdnd armed: file drags toward host window 0x") + hex + " reach this editor through its own window (XdndAware, its own XdndProxy; the host's window is not marked); catcher " +
+			                     (visage::catcherDisabledByEnvironment() ? std::string("DISABLED (") + visage::kCatcherOffVariable + " is set)"
+			                                                             : std::string("enabled (set ") + visage::kCatcherOffVariable + " to disable it)"));
 		}
 		catch (...) {
 		}

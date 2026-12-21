@@ -16833,4 +16833,271 @@ TEST_CASE("XDND owner gate matches by CLIENT: an owner that is a non-toplevel ch
 	XDeleteProperty(client, DefaultRootWindow(client), clientList);
 	XCloseDisplay(client);
 }
+
+//==================================================================================================
+// THE XDND CATCHER, AGAINST A SOURCE MODELLED ON A HOST'S OWN IN-APP DRAG
+// These cases run SERIALLY (run-cases --jobs 1): XdndSelection, the pointer and the root's children are display-global, so
+// two at once would see each other's drags. The source model: an ancestor's pid (the host's own drag), a WM_STATE-toplevel-only
+// lookup that ignores any proxy and never descends, and the host's toplevel made by a THIRD connection (OpenEditor's own).
+//==================================================================================================
+#if defined(FEATHERS_HAVE_XTEST)
+#include <X11/extensions/XTest.h>
+namespace {
+
+/// THE POINTER AND BUTTON 1, for real (XTEST on the venue's private server).
+struct RealPointer {
+	Display* d = XOpenDisplay(nullptr);
+	RealPointer() { REQUIRE(d != nullptr); }
+	~RealPointer() {
+		XTestFakeButtonEvent(d, 1, False, CurrentTime);
+		XSync(d, False);
+		XCloseDisplay(d);
+	}
+	void moveTo(int x, int y) {
+		XTestFakeMotionEvent(d, -1, x, y, CurrentTime);
+		XSync(d, False);
+	}
+	void button(bool down) {
+		XTestFakeButtonEvent(d, 1, down ? True : False, CurrentTime);
+		XSync(d, False);
+	}
+};
+
+/// THE ROOT'S CHILD UNDER (x, y): the topmost toplevel there (what a toplevel-only source starts from).
+::Window topmostAt(Display* d, int x, int y) {
+	int cx = 0, cy = 0;
+	::Window child = 0;
+	XTranslateCoordinates(d, DefaultRootWindow(d), DefaultRootWindow(d), x, y, &cx, &cy, &child);
+	return child;
+}
+
+/// WHETHER `w` IS A MAPPED WINDOW (false when unmapped or gone).
+bool mappedWindow(Display* d, ::Window w) {
+	XWindowAttributes a {};
+	XErrorHandler previous = XSetErrorHandler([](Display*, XErrorEvent*) { return 0; });
+	const bool got = XGetWindowAttributes(d, w, &a) != 0;
+	XSync(d, False);
+	XSetErrorHandler(previous);
+	return got && a.map_state != IsUnmapped;
+}
+
+/// WHETHER `w` STILL EXISTS (a child of the root).
+bool rootHasChild(Display* d, ::Window w) {
+	::Window root = 0, parent = 0;
+	::Window* kids = nullptr;
+	unsigned int n = 0;
+	bool found = false;
+	if (XQueryTree(d, DefaultRootWindow(d), &root, &parent, &kids, &n) != 0 && kids != nullptr) {
+		for (unsigned int i = 0; i < n; ++i) {
+			found = found || kids[i] == w;
+		}
+	}
+	if (kids != nullptr) {
+		XFree(kids);
+	}
+	return found;
+}
+
+/// THE CATCHER RIG: the FM editor in a WM_STATE container made by a third connection, the card's point, a real pointer held there.
+struct CatcherRig {
+	OwnerGateRig g;
+	RealPointer pointer;
+	/// A HOST'S OWN DRAG BEGINS over the card: the button goes down there, then the drag's owner (an ancestor's pid) takes the selection.
+	std::unique_ptr<XdndSource> beginOwnDrag() {
+		pressOutsideAndCome();
+		auto src = std::make_unique<XdndSource>(static_cast<int>(::getppid()));
+		return src;
+	}
+	/// THE BUTTON GOES DOWN OUTSIDE THE EDITOR (in the host's own window, where its drag starts), then the pointer comes over the card, held. A
+	/// press on the card itself would make the card the press's frame, and a drop onto the frame a press began on is refused (a drag out of
+	/// our own window).
+	void pressOutsideAndCome() {
+		uint32_t w = 0, h = 0;
+		REQUIRE(g.editor->gui->get_size(g.rig.host->plugin(), &w, &h));
+		pointer.moveTo(static_cast<int>(w) + 40, 10);
+		pointer.button(true);
+		pointer.moveTo(g.at.first, g.at.second);
+	}
+	void pumps(int n) {
+		for (int i = 0; i < n; ++i) {
+			g.onePump();
+		}
+	}
+	/// THE TOPLEVEL-ONLY, PROXY-IGNORING LOOKUP: the topmost WM_STATE client window under the point, if it is XdndAware; 0 otherwise.
+	::Window lookUp(XdndSource& src) const {
+		const ::Window client = src.findClientWindow(g.at.first, g.at.second);
+		return client != 0 && src.isAware(client) ? client : 0;
+	}
+};
+} // namespace
+
+TEST_CASE("XDND catcher: with its kill switch set in the environment, a host's own drag held over the editor creates no catcher window at all, and the armed trace line says the catcher is disabled and names the variable") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY");
+		return;
+	}
+	::setenv(visage::kCatcherOffVariable, "1", 1); // before the editor's window is built, where it is read
+	struct Restore {
+		~Restore() { ::unsetenv(visage::kCatcherOffVariable); }
+	} restore;
+	const int createdBefore = visage::catchersCreatedForTest();
+	CatcherRig c;
+	auto src = c.beginOwnDrag(); // the host's own drag, the button held over the card
+	c.pumps(10);
+	CHECK(visage::catchersCreatedForTest() == createdBefore); // no catcher window was created
+	CHECK(c.lookUp(*src) == 0); // and nothing aware stands under the pointer for a toplevel-only source
+	CHECK(c.g.rig.logText().find(std::string("catcher DISABLED (") + visage::kCatcherOffVariable + " is set)") != std::string::npos);
+	c.pointer.button(false);
+}
+
+TEST_CASE("XDND catcher: a host's own drag (an ancestor's pid, a WM_STATE-toplevel-only source that ignores the proxy) drops a .wav on the FM Sample card through the catcher, the types are traced, and the source gets accept and a Finished with success") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY");
+		return;
+	}
+	CatcherRig c;
+	auto src = c.beginOwnDrag();
+	c.pumps(3);
+	const ::Window target = c.lookUp(*src);
+	REQUIRE(target != 0); // something aware is the topmost client window under the pointer
+	CHECK(target != c.g.editor->parent); // not the host's container (unmarked for its own drag): the catcher
+	CHECK(c.g.rig.logText().find("xdnd catcher 0x") != std::string::npos);
+	src->offered = { src->uriList, XInternAtom(src->d, "text/plain", False), XInternAtom(src->d, "application/x-fake-private", False), XInternAtom(src->d, "UTF8_STRING", False) };
+	const XdndSource::Answer got = src->drag(target, target, c.g.file, c.g.at.first, c.g.at.second, [&] { c.g.onePump(); });
+	CHECK(got.accept);
+	CHECK(got.copy);
+	CHECK(got.success);
+	CHECK(c.g.rig.loaded() == feathers::fx::sampler::displayName(c.g.file));
+	CHECK(c.g.rig.logText().find("types=text/uri-list,text/plain,application/x-fake-private,UTF8_STRING") != std::string::npos);
+	c.pointer.button(false);
+}
+
+TEST_CASE("XDND catcher: after a Drop, and separately after a Leave, the catcher is unmapped within one pump, and a real click over the editor then lands on the editor's own window") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY");
+		return;
+	}
+	for (const bool dropAtEnd : { true, false }) {
+		CAPTURE(dropAtEnd);
+		CatcherRig c;
+		auto src = c.beginOwnDrag();
+		c.pumps(3);
+		const ::Window catcher = c.lookUp(*src);
+		REQUIRE(catcher != 0);
+		REQUIRE(mappedWindow(src->d, catcher));
+		src->uris = "file://" + c.g.file + "\r\n";
+		(void)src->exchange(catcher, catcher, { c.g.at }, dropAtEnd, [] {}, 1); // the ending is sent; the editor has not been pumped yet
+		c.g.onePump(); // ONE pump
+		CHECK_FALSE(mappedWindow(src->d, catcher));
+		c.pointer.button(false);
+		// A REAL CLICK NOW: the topmost window under the pointer is the host's toplevel again, and the deepest window there is the editor's.
+		c.pointer.button(true);
+		c.pointer.button(false);
+		c.g.onePump();
+		CHECK(topmostAt(src->d, c.g.at.first, c.g.at.second) == c.g.editor->parent);
+		CHECK(src->findDeepestAware(c.g.at.first, c.g.at.second) != catcher);
+	}
+}
+
+TEST_CASE("XDND catcher: a button released with no Leave (a source that died mid-drag) unmaps the catcher within one pump") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY");
+		return;
+	}
+	CatcherRig c;
+	auto src = c.beginOwnDrag();
+	c.pumps(3);
+	const ::Window catcher = c.lookUp(*src);
+	REQUIRE(catcher != 0);
+	REQUIRE(mappedWindow(src->d, catcher));
+	c.pointer.button(false); // the button comes up, and no Leave ever comes
+	c.g.onePump();
+	CHECK_FALSE(mappedWindow(src->d, catcher));
+	CHECK(c.g.rig.logText().find("xdnd catcher unmapped: no button held") != std::string::npos);
+}
+
+TEST_CASE("XDND catcher: a FOREIGN drag never maps the catcher, and a foreign toplevel-only source still drops through the host container's marks") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY");
+		return;
+	}
+	CatcherRig c;
+	c.pressOutsideAndCome();
+	XdndSource foreign(foreignPid());
+	c.pumps(3);
+	CHECK(topmostAt(foreign.d, c.g.at.first, c.g.at.second) == c.g.editor->parent); // no catcher over it
+	CHECK(c.g.rig.logText().find("mapped over the editor") == std::string::npos);
+	const ::Window client = foreign.findClientWindow(c.g.at.first, c.g.at.second);
+	REQUIRE(client == c.g.editor->parent);
+	REQUIRE(foreign.isAware(client));
+	const XdndSource::Answer got = foreign.drag(client, client, c.g.file, c.g.at.first, c.g.at.second, [&] { c.g.onePump(); });
+	CHECK(got.success);
+	CHECK(c.g.rig.loaded() == feathers::fx::sampler::displayName(c.g.file));
+	c.pointer.button(false);
+}
+
+TEST_CASE("XDND catcher: another application's window covering the editor under the pointer means no catcher, though the host's own drag is held there") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY");
+		return;
+	}
+	CatcherRig c;
+	Display* other = XOpenDisplay(nullptr); // another application, over the editor
+	REQUIRE(other != nullptr);
+	uint32_t w = 0, h = 0;
+	REQUIRE(c.g.editor->gui->get_size(c.g.rig.host->plugin(), &w, &h));
+	const ::Window cover = XCreateSimpleWindow(other, DefaultRootWindow(other), 0, 0, w, h, 0, 0, 0);
+	XMapRaised(other, cover);
+	XSync(other, False);
+	auto src = c.beginOwnDrag();
+	c.pumps(3);
+	CHECK(topmostAt(src->d, c.g.at.first, c.g.at.second) == cover);
+	CHECK(c.g.rig.logText().find("mapped over the editor") == std::string::npos);
+	const std::string text = c.g.rig.logText();
+	const bool noCatcherSaid = text.find("xdnd catcher 0x") == std::string::npos;
+	CHECK(noCatcherSaid); // no catcher was even made
+	c.pointer.button(false);
+	XDestroyWindow(other, cover);
+	XCloseDisplay(other);
+}
+
+TEST_CASE("XDND catcher: the editor closed mid-drag destroys the catcher (it is gone from the root's children)") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY");
+		return;
+	}
+	CatcherRig c;
+	auto src = c.beginOwnDrag();
+	c.pumps(3);
+	const ::Window catcher = c.lookUp(*src);
+	REQUIRE(catcher != 0);
+	REQUIRE(rootHasChild(src->d, catcher));
+	c.g.editor.reset(); // gui-destroy mid-drag: the detach
+	CHECK_FALSE(rootHasChild(src->d, catcher));
+	CHECK_FALSE(mappedWindow(src->d, catcher));
+	c.pointer.button(false);
+}
+
+TEST_CASE("XDND catcher: the hard timeout unmaps it (shortened through the test seam)") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY");
+		return;
+	}
+	visage::setCatcherTimeoutForTest(0.2);
+	struct Restore {
+		~Restore() { visage::setCatcherTimeoutForTest(20.0); }
+	} restore;
+	CatcherRig c;
+	auto src = c.beginOwnDrag();
+	c.pumps(3);
+	const ::Window catcher = c.lookUp(*src);
+	REQUIRE(catcher != 0);
+	REQUIRE(mappedWindow(src->d, catcher));
+	::usleep(300000);
+	c.g.onePump();
+	CHECK_FALSE(mappedWindow(src->d, catcher));
+	CHECK(c.g.rig.logText().find("xdnd catcher unmapped: timeout") != std::string::npos);
+	c.pointer.button(false);
+}
+#endif // FEATHERS_HAVE_XTEST
 #endif // __linux__

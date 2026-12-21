@@ -3760,3 +3760,25 @@ TEST_CASE("scenes: a patch saved with scenes loads into a FRESH plugin, value by
 	REQUIRE(fresh.lane->sceneOwner().current() != nullptr);
 	CHECK(fresh.lane->sceneOwner().current()->placed.size() == 1);
 }
+
+TEST_CASE("scenes: reach follows the engine: the Sampler engine's root device takes part, the parked FM Rack no longer does, and the post-fx lane never does") {
+	SceneStand s;
+	const rack::RackEngine& engine = s.synth.laneForTest().engineForTest();
+	const DeviceInstanceId fmRoot = s.root;
+	CHECK(engine.sceneReaches(engine.slotOf(fmRoot)));
+	const size_t clipPos = s.bridge.addFxDevice("clip");
+	// THE ENGINE SWITCH: the Sampler's device becomes the root, and the scenes' scope follows it at the next converge.
+	s.params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Sampler));
+	(void)s.bridge.provisionRootFor(OscType::Sampler);
+	const DeviceInstanceId sampler = s.bridge.rootDevice();
+	REQUIRE(sampler != kNoInstance);
+	REQUIRE(sampler != fmRoot);
+	s.sync();
+	s.blocks(3);
+	REQUIRE(engine.slotOf(sampler) != rack::RackEngine::kNoSlot);
+	CHECK(engine.sceneReaches(engine.slotOf(sampler)));
+	CHECK(s.synth.sceneOwner().setOffset(sampler, "smp_fine", 2, 0.1f)); // a continuous destination of the Sampler device
+	CHECK_FALSE(s.synth.sceneOwner().setOffset(sampler, "smp_root", 2, 0.1f)); // a stepped one is not per sound in this cut
+	CHECK_FALSE(s.synth.sceneOwner().setOffset(s.bridge.fxDeviceAt(clipPos), "clip_drive", 2, 0.1f));
+	CHECK_FALSE(engine.sceneReaches(engine.slotOf(s.bridge.fxDeviceAt(clipPos))));
+}

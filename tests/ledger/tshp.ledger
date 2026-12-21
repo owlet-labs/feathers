@@ -1,0 +1,9 @@
+# Schema ledger for tshp (backlog JF, split per device by NY.1). Checked by tests/test_state_ledger.cpp, whose banner says what each
+# difference means: a new line is pasted, a harmless change is refreshed (FEATHERS_LEDGER_WRITE=1), a MEANING change is a new key or a schema bump.
+device tshp - schema=1
+param tshp tshp_enabled unit=choice choice=Off|On
+param tshp tshp_attack unit=percent min=0 max=1 stepped=0
+param tshp tshp_pump unit=percent min=0 max=1 stepped=0
+param tshp tshp_sustain unit=percent min=0 max=1 stepped=0
+param tshp tshp_clip unit=choice choice=Off|On
+param tshp tshp_mix unit=percent min=0 max=1 stepped=0

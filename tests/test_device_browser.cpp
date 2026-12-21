@@ -213,6 +213,8 @@ TEST_CASE("every registered device files under the category it was assigned") {
 		{ "Note Expressions", device::Category::Modulators },
 		// Decided 2026-09-25: COMP under Dynamics, CLIP under Drive & Colour.
 		{ "Compressor", device::Category::Dynamics },   { "Clipper", device::Category::DriveColour },
+		// THE TRANSIENT SHAPER (dubstep-fx): a dynamics tool on the signal's own envelope, beside OWLTT and the Compressor.
+		{ "Transient Shaper", device::Category::Dynamics },
 		// MACRO MODULATION (2026-09-25, at the macro-mod merge): both are
 		// modulators — MACROS is four hand-set sources, MATH combines two.
 		{ "Macros", device::Category::Modulators },     { "Math", device::Category::Modulators },
@@ -367,7 +369,7 @@ TEST_CASE("kDevices keeps the order the registry had when devices began to regis
 	// (every other test walks kDevices itself).
 	static constexpr const char* kPinned[] = {
 		"flt1", "HARM", "OWLTT", "SKLITTER", "wayp", "drwn", "SHPR", "AMOD", "DHDS", "MSEG", "TRAK",
-		"NEXP", "busu", "cmps", "LFO", "DELAY", "PITCH", "ERODER", "FVERB", "comp", "clip", "RESONATE",
+		"NEXP", "busu", "cmps", "LFO", "DELAY", "PITCH", "ERODER", "FVERB", "comp", "clip", "tshp", "RESONATE",
 		"MACROS", "MATH", "smth", "eq", "DISPERSE", "PHFL", "STEREO", "spectral", "noise", "rtrig",
 		"SNH", "STEPSEQ", "FOLLOWER", "RACK",
 	};

@@ -1380,6 +1380,14 @@ target_link_libraries(test_fx_clip PRIVATE feathers-fx feathers-warnings)
 target_include_directories(test_fx_clip PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest)
 add_test(NAME fx-clip COMMAND test_fx_clip)
 
+# THE TRANSIENT SHAPER — the neutral patch's exact dryness, the exponents' laws, the followers against an
+# independent restatement, and the tail's exact silence.
+add_executable(test_fx_tshaper test_fx_tshaper.cpp)
+target_link_libraries(test_fx_tshaper PRIVATE feathers-fx feathers-warnings)
+target_include_directories(test_fx_tshaper PRIVATE ${CMAKE_SOURCE_DIR}/libs/doctest ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(test_fx_tshaper PRIVATE ${FEATHERS_FP_EXACT})
+add_test(NAME fx-tshaper COMMAND test_fx_tshaper)
+
 # NOISE (backlog MZ) — the tilt's slope per octave against the target, the impulses' rate by count (the shared
 # random-event core and the device), the seed's determinism, the filter's corner, the bit-exact pass-through.
 add_executable(test_fx_noise test_fx_noise.cpp)

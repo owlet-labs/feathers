@@ -18265,4 +18265,99 @@ TEST_CASE("glide, the amp Release at 10, 50 and 200 ms: a staccato note in Mono 
 		}
 	}
 }
+
+TEST_CASE("glide, Mono, a fast overlapped run: a note played mid-glide glides on from where the pitch WAS (the closed form at its sample), not from the previous key's resting pitch, in the classic, FM and Sampler alike") {
+	// BEFORE (b142): the retrigger from a playing voice started at the previous key's resting pitch, so C, played while A→B was at ~59.6,
+	// jumped back to B (72) and glided down from there. NOW: from ~59.6 on, by the same law, in all three engines.
+	const SamplerFolder folder;
+	const std::string file = folder.write("glide.wav", samplerSine(96000));
+	const double tau = feathers::glideSeconds(kGlideTaper);
+	constexpr uint32_t kThird = 3488; // on the classic oscillator's 16-sample grid, mid-tick (3488 % 64 == 32)
+	const std::vector<ScriptEvent> script { ScriptEvent { 0, Ev::On, 48, 1 }, ScriptEvent { 1008, Ev::On, 72, 2 }, ScriptEvent { kThird, Ev::On, 60, 3 } };
+	const std::vector<Segment> segs = segmentsOf(kNoteA, { { 1008, kNoteB }, { kThird, kNoteC } }, tau, kSampleRate);
+	REQUIRE(segs.back().start > kNoteC + 1.0); // C meets the glide above its own pitch: a jump back to B would be 72, this is the cut-short point
+	REQUIRE(segs.back().start < kNoteB - 5.0);
+	for (const auto engine : { std::optional<feathers::OscType> {}, std::optional<feathers::OscType> { feathers::OscType::Fm },
+	                           std::optional<feathers::OscType> { feathers::OscType::Sampler } }) {
+		CAPTURE(engine.has_value() ? static_cast<int>(*engine) : -1);
+		const std::vector<ParityRead> reads = runParity(feathers::VoiceMode::Mono, script, { 64 }, 512 * 12, engine, file);
+		size_t checked = 0;
+		for (const ParityRead& r : reads) {
+			CAPTURE(r.at);
+			CHECK(std::abs(r.ctx - r.osc) <= 1e-5); // classic, FM and Sampler glide identically from it
+			if (r.at > kThird) {
+				CHECK(std::abs(r.ctx - lawOf(segs, r.at, tau, kSampleRate)) < 1e-4); // by value: on from the cut-short point
+				++checked;
+			}
+		}
+		CHECK(checked > 30);
+	}
+}
+
+TEST_CASE("glide, Mono: a state load, a panic (all notes off, all sound off) and an activate forget where the last note was, so the next note starts at its own pitch; with none of them it glides from it") {
+	enum class Act { None, Load, AllNotesOff, AllSoundOff, Activate };
+	for (const Act act : { Act::None, Act::Load, Act::AllNotesOff, Act::AllSoundOff, Act::Activate }) {
+		for (const auto engine : { std::optional<feathers::OscType> {}, std::optional<feathers::OscType> { feathers::OscType::Fm } }) {
+			CAPTURE(static_cast<int>(act));
+			CAPTURE(engine.has_value());
+			HostedPlugin host;
+			host.growBuffers(512);
+			const clap_plugin* p = host.plugin();
+			EventList quiet;
+			if (engine.has_value()) {
+				REQUIRE(engineTo(host, *engine) == 0);
+				(void)setOscillator(host, 0, fsrc::Kind::Basic, std::string {}, 1.0f);
+				for (int b = 0; b < 4; ++b) {
+					mainThreadVisit(p);
+					(void)chainExt(p)->provision(p);
+					(void)host.run(512, quiet);
+				}
+			}
+			EventList params;
+			params.pushParam(0, static_cast<clap_id>(feathers::ParamId::VoiceMode), static_cast<double>(static_cast<int>(feathers::VoiceMode::Mono)));
+			params.pushParam(0, static_cast<clap_id>(feathers::ParamId::GlideTime), kGlideTaper);
+			(void)host.run(512, params);
+			(void)host.run(512, quiet);
+			const std::vector<uint8_t> patch = saveState(host); // Mono, Glide on: what the load puts back
+			EventList a;
+			a.pushNote(CLAP_EVENT_NOTE_ON, 16, 48, 1, 1.0);
+			(void)host.run(512, a);
+			EventList aOff;
+			aOff.pushNote(CLAP_EVENT_NOTE_OFF, 16, 48, 1, 0.0);
+			(void)host.run(512, aOff);
+			EventList action;
+			if (act == Act::Load) {
+				loadState(host, patch);
+				mainThreadVisit(p);
+			}
+			else if (act == Act::AllNotesOff) {
+				action.pushMidi(0, 0xB0, 123, 0);
+			}
+			else if (act == Act::AllSoundOff) {
+				action.pushMidi(0, 0xB0, 120, 0);
+			}
+			else if (act == Act::Activate) {
+				p->stop_processing(p);
+				p->deactivate(p);
+				REQUIRE(p->activate(p, kSampleRate, 1, 4096)); // the same rate
+				REQUIRE(p->start_processing(p));
+			}
+			(void)host.run(512, action);
+			REQUIRE(static_cast<uint64_t>(synthValue(p, CLAP_FEATHERS_SYNTH_SAMPLES_RENDERED)) % 64 == 0);
+			EventList b;
+			b.pushNote(CLAP_EVENT_NOTE_ON, 16, 72, 2, 1.0);
+			(void)host.run(64, b); // to the first tick start after B
+			const double osc = synthValue(p, CLAP_FEATHERS_SYNTH_OSC_PITCH);
+			const double ctx = synthValue(p, CLAP_FEATHERS_SYNTH_CONTEXT_PITCH);
+			CHECK(std::abs(ctx - osc) <= 1e-5);
+			if (act == Act::None) {
+				CHECK(osc < kNoteB - 1.0); // glides from A (the note before), through the silence
+			}
+			else {
+				CHECK(std::abs(osc - kNoteB) < 1e-9); // at its own pitch: nothing to glide from
+				CHECK(std::abs(ctx - kNoteB) < 1e-9);
+			}
+		}
+	}
+}
 #endif // __linux__

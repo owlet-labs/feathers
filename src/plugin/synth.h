@@ -1359,6 +1359,10 @@ private:
 	double glideSemitonesForChunk(const Voice& voice) const;
 	/// A GLIDE RESTARTS (or snaps, with no glide time): from `from` semitones, to `target`, at the render clock's now.
 	void setGlide(Voice& voice, double from, double target, double seconds) const;
+public:
+	/// **FORGET WHERE THE LAST MONO NOTE WAS** — any thread (a state load on the main thread): the audio thread forgets at the next note start.
+	void forgetLastMonoPitch() noexcept { forgetLastMono_.store(true, std::memory_order_relaxed); }
+private:
 
 	/// Glide time as it applies right now: zero in Poly, which is the v1 rule — a portamento between
 	/// two notes only means something when there is one note at a time, and poly glide is deferred.
@@ -1809,12 +1813,25 @@ private:
 	uint64_t deliveredCount_ = 0;
 	uint64_t samplesRendered_ = 0;
 	float modNotePitchSeen_ = 0.0f; ///< TEST ONLY: the modulators' last tick context's note pitch
-	/// **THE LAST PLAYED KEY'S RESTING PITCH IN MONO** (semitones), which the next Mono note glides from even after silence. ONE for the
-	/// instance, as the voice manager's mono group is (`kGroup`: every channel and port share it). Forgotten by `reset` (a host's reset, an
-	/// activate at a new rate). NOT SAVED WITH THE PATCH, by design: a reload is a fresh performance, and its first note has no predecessor,
-	/// as a held note does not survive a reload either.
-	double lastMonoPitch_ = 0.0;
+	/// **WHERE THE LAST MONO NOTE'S PITCH IS** — the glide record of the last Mono voice started, copied here (a voice may be freed or
+	/// stolen, so the record is the synth's, not the voice's), so the next Mono note glides from where the pitch WAS at its note-on (the
+	/// closed form at that sample: a cut-short glide's current point; a finished one's target), on either road — a retrigger from a playing
+	/// voice, or after silence. ONE for the instance, as the voice manager's mono group is (`kGroup`: every channel and port share it).
+	/// FORGOTTEN (the next note starts at its own pitch) by a reset, every activate, a state load, a patch change (a load), and a panic (a
+	/// wildcard note-off or choke: all notes off, all sound off). NOT SAVED WITH THE PATCH, by design: a reload is a fresh performance, and
+	/// its first note has no predecessor, as a held note does not survive a reload either.
+	double lastMonoStart_ = 0.0;
+	double lastMonoTarget_ = 0.0;
+	double lastMonoTau_ = 0.0;
+	uint64_t lastMonoFrom_ = 0;
+	int lastMonoSlot_ = -1;
 	bool haveLastMonoPitch_ = false;
+	/// A STATE LOAD (main thread) ASKS THE AUDIO THREAD TO FORGET IT: consumed at the next note start.
+	std::atomic<bool> forgetLastMono_ { false };
+	/// The pitch the last Mono note stands at now (semitones): its record's closed form at the render clock.
+	double lastMonoPitchNow() const;
+	/// Copy `voice`'s glide record as the last Mono note's.
+	void recordMonoGlide(const Voice& voice);
 
 	/// End this control tick's record of what the lane saw. Returns how many notes that was.
 	size_t runNoteLane();

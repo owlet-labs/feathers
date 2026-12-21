@@ -17957,19 +17957,30 @@ struct RunNote {
 	double osc = 0.0;      ///< the classic oscillator's glided pitch there (the newest sounding voice's)
 	double ctx = 0.0;      ///< the note context's
 	char road = '?';       ///< N: a new voice started; R: the playing voice moved and retriggered; M: moved only (legato)
+	double soundingBefore = 0.0; ///< voices sounding at the start of the block the note-on is in
 };
 
 /// A MONO RUN: `events` (note-ons on the 16-sample grid, inside a 64-sample block) in blocks of 64; each note-on's first tick read, and the
 /// road its note took told by the voice counters around it (a new voice counts a start; moveAndRetriggerVoice counts a retrigger; a plain
 /// move counts neither).
-std::vector<RunNote> runMonoRun(std::optional<feathers::OscType> engine, const std::string& file, const std::vector<ScriptEvent>& script, uint32_t total) {
+std::vector<RunNote> runMonoRun(std::optional<feathers::OscType> engine, const std::string& file, const std::vector<ScriptEvent>& script, uint32_t total,
+                                int fmLanes = 1, int fmStackChoice = -1) {
 	HostedPlugin host;
 	host.growBuffers(512);
 	const clap_plugin* p = host.plugin();
 	if (engine.has_value()) {
 		REQUIRE(engineTo(host, *engine) == 0);
 		if (*engine == feathers::OscType::Fm) {
-			(void)setOscillator(host, 0, fsrc::Kind::Basic, std::string {}, 1.0f);
+			// THE FM PATCH'S WEIGHT: `fmLanes` lanes of a sine, each with its own stack at `fmStackChoice` (-1: none). A heavy patch costs more
+			// of the FM part budget per note, so fewer tails fit beside a new note.
+			for (int lane = 0; lane < fmLanes; ++lane) {
+				const feathers::DeviceInstanceId osc = setOscillator(host, static_cast<size_t>(lane), fsrc::Kind::Basic, std::string {}, 1.0f);
+				if (fmStackChoice >= 0) {
+					feathers::rack::RackBridge* bridge = fmLaneBridge(host, static_cast<size_t>(lane));
+					bridge->setField(osc, static_cast<size_t>(fsrc::Param::Poly), 1.0f);
+					bridge->setField(osc, static_cast<size_t>(fsrc::Param::StackCount), static_cast<float>(fmStackChoice));
+				}
+			}
 		}
 		else {
 			loadRootSample(host, file);
@@ -18004,12 +18015,14 @@ std::vector<RunNote> runMonoRun(std::optional<feathers::OscType> engine, const s
 				events.pushNote(CLAP_EVENT_NOTE_OFF, t, static_cast<int16_t>(e.key), e.id, 0.0);
 			}
 		}
+		const double soundingBefore = synthValue(p, CLAP_FEATHERS_SYNTH_SOUNDING_VOICES);
 		const double starts = synthValue(p, CLAP_FEATHERS_SYNTH_VOICE_STARTS);
 		const double retriggers = synthValue(p, CLAP_FEATHERS_SYNTH_VOICE_RETRIGGERS);
 		(void)host.run(64, events);
 		if (onKey >= 0) {
 			RunNote n;
 			n.key = onKey;
+			n.soundingBefore = soundingBefore;
 			n.osc = synthValue(p, CLAP_FEATHERS_SYNTH_OSC_PITCH);
 			n.ctx = synthValue(p, CLAP_FEATHERS_SYNTH_CONTEXT_PITCH);
 			n.road = synthValue(p, CLAP_FEATHERS_SYNTH_VOICE_STARTS) > starts ? 'N'
@@ -18076,6 +18089,72 @@ TEST_CASE("glide, a Mono run of 64 notes (overlapped, staccato in the tail, mixe
 			const std::string engineName = engine.has_value() ? (*engine == feathers::OscType::Fm ? "FM" : "Sampler") : "classic";
 			MESSAGE(std::string(sc.name) << " / " << engineName << ": osc " << osc << "  ctx " << ctx
 			                << "  road " << road);
+		}
+	}
+}
+
+TEST_CASE("glide, Mono, short notes: a gap sweep from inside the tail to after the voice has gone idle, FM beside the classic: where the second note snaps, and whether a voice was still sounding") {
+	const SamplerFolder folder;
+	const std::vector<uint32_t> gaps { 32, 480, 2400, 4800, 9600, 14400, 19200, 24000, 28800, 33600, 38400, 48000, 72000, 96000, 144000 };
+	for (const uint32_t length : { 2400u, 9600u }) { // a short note: 50 ms and 200 ms held
+		for (const auto engine : { std::optional<feathers::OscType> {}, std::optional<feathers::OscType> { feathers::OscType::Fm } }) {
+			const std::string engineName = engine.has_value() ? "FM" : "classic";
+			std::string line;
+			for (const uint32_t gap : gaps) {
+				const uint32_t aOn = 16;
+				const uint32_t aOff = aOn + length;
+				const uint32_t bOn = ((aOff + gap) / 64) * 64 + 16;
+				const std::vector<ScriptEvent> script { ScriptEvent { aOn, Ev::On, 48, 1 }, ScriptEvent { aOff, Ev::Off, 48, 1 }, ScriptEvent { bOn, Ev::On, 72, 2 } };
+				const std::vector<RunNote> notes = runMonoRun(engine, std::string {}, script, bOn + 512);
+				REQUIRE(notes.size() == 2);
+				const RunNote& b = notes[1];
+				CAPTURE(gap);
+				CHECK(std::abs(b.ctx - b.osc) <= 1e-5);
+				line += " " + std::to_string(gap * 1000 / 48000) + "ms:" + (std::abs(b.osc - b.key) < 1e-6 ? "S" : "G") + (std::abs(b.ctx - b.key) < 1e-6 ? "S" : "G") + b.road
+				        + (b.soundingBefore > 0.0 ? "+" : "0");
+			}
+			MESSAGE("held " << length * 1000 / 48000 << " ms / " << engineName << " (gap:osc ctx road sounding-before):" << line);
+		}
+	}
+	(void)folder;
+}
+
+TEST_CASE("glide, Mono, short notes on a heavy FM patch (four lanes, each a stack of eight): per note, glide or snap, against the classic and a light FM patch") {
+	std::vector<int> keys;
+	for (int k = 0; k < 24; ++k) {
+		keys.push_back(48 + (k * 7) % 25);
+	}
+	for (const uint32_t period : { 9600u - 9600u % 64, 4800u - 4800u % 64, 19200u }) { // a note every 200, 100 and 400 ms, each held 50 ms
+		std::vector<ScriptEvent> script;
+		for (size_t k = 0; k < keys.size(); ++k) {
+			const uint32_t on = static_cast<uint32_t>(k) * period + 16;
+			script.push_back(ScriptEvent { on, Ev::On, keys[k], static_cast<int>(k + 1) });
+			script.push_back(ScriptEvent { on + 2400, Ev::Off, keys[k], static_cast<int>(k + 1) });
+		}
+		std::stable_sort(script.begin(), script.end(), [](const ScriptEvent& a, const ScriptEvent& b) { return a.at < b.at; });
+		const uint32_t total = static_cast<uint32_t>(keys.size()) * period + 512;
+		struct Run {
+			const char* name;
+			std::optional<feathers::OscType> engine;
+			int lanes;
+			int stack;
+		};
+		for (const Run& run : { Run { "classic", std::nullopt, 1, -1 }, Run { "FM light", feathers::OscType::Fm, 1, -1 }, Run { "FM heavy", feathers::OscType::Fm, 4, 7 } }) {
+			CAPTURE(period);
+			CAPTURE(std::string(run.name));
+			const std::vector<RunNote> notes = runMonoRun(run.engine, std::string {}, script, total, run.lanes, run.stack);
+			REQUIRE(notes.size() == keys.size());
+			std::string osc;
+			std::string ctx;
+			std::string road;
+			std::string sounding;
+			for (const RunNote& n : notes) {
+				osc += std::abs(n.osc - n.key) < 1e-6 ? 'S' : 'G';
+				ctx += std::abs(n.ctx - n.key) < 1e-6 ? 'S' : 'G';
+				road += n.road;
+				sounding += static_cast<char>('0' + std::min(9, static_cast<int>(n.soundingBefore)));
+			}
+			MESSAGE((period * 1000 / 48000) << " ms apart / " << run.name << ": osc " << osc << "  ctx " << ctx << "  road " << road << "  sounding-before " << sounding);
 		}
 	}
 }

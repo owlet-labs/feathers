@@ -54,6 +54,8 @@ inline constexpr int kRampMaxHost = 1024;
 /// HOST SAMPLES OF SILENCE AFTER WHICH THE DECIMATORS' RING-OUT IS CUT TO EXACT ZERO (the allpass tails are far below audibility long before).
 inline constexpr int kSilentTail = 256;
 /// A READ THAT ADVANCES LESS THAN THIS A HOST SAMPLE AT THE RELEASE IS HELD STILL (1/256 frame: a second of it moves under 200 frames), so it does not hold past the key: it fades out.
+/// The advance is the EFFECTIVE one, the pitch ratio included, so a note gliding at the release is judged at the pitch it has then. It is
+/// latched once at the release, and only a read near speed 0 comes near the line, so a glide moving the ratio afterwards changes nothing.
 inline constexpr double kHaltedAdvance = 1.0 / 256.0;
 /// A SAMPLE SLOT'S TRAVEL UNIT: 2^-32 file frames (`Voice::sampleTravel_`).
 inline constexpr double kSampleTravelUnit = 1.0 / 4294967296.0;

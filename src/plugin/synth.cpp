@@ -285,6 +285,7 @@ void Synth::reset() {
 		v.level = 0.0f;
 		v.levelMod = 0.0;
 		v.haveTarget = false;
+		v.glideSet = false; // nothing glides from a pitch held before the reset
 		v.noteId = -1;
 		for (int part = 0; part < kMaxStack; ++part) {
 			partOsc(v, part).reset();
@@ -2799,6 +2800,9 @@ double Synth::glideSemitonesAt(const Voice& voice, uint64_t at) const {
 	return std::abs(voice.glideTarget - p) <= 1e-5 ? voice.glideTarget : p; // the oscillator's own done test (osc_voice.cpp)
 }
 
+// THE NOTE CONTEXT'S GLIDE LAGS THE CLASSIC OSCILLATOR'S BY UP TO ONE TICK: the oscillator moves every sample, this holds the value at the
+// tick's start for the whole tick. The same law, not the same numbers: a comparison of the two is a tolerance, never an equality, and nothing
+// compared bit for bit with an iterated value is fed from the closed form.
 double Synth::glideSemitonesForChunk(const Voice& voice) const {
 	// THE GRID CHUNKS ARE CUT ON: the motion clock's 64-sample tick (the render loop never lets a chunk cross one), so the chunk's tick start
 	// is the render clock less how far into its tick the motion clock is. A host block's edge inside a tick leaves this unchanged.
@@ -4251,6 +4255,7 @@ void Synth::renderChunk(float* mix, int n) {
 			v.draining = false;
 			v.stage = Voice::Stage::Idle;
 			v.haveTarget = false;
+			v.glideSet = false;
 			v.levelMod = 0.0;
 			if (wasReleasing && voiceEnded_) {
 				// A stolen voice was handed back the moment it was stolen; a released one is only free
@@ -4414,6 +4419,7 @@ void Synth::renderChunkStereo(float* left, float* right, int n, bool earsLive) {
 			v.draining = false;
 			v.stage = Voice::Stage::Idle;
 			v.haveTarget = false;
+			v.glideSet = false;
 			v.levelMod = 0.0;
 			if (wasReleasing && voiceEnded_) {
 				voiceEnded_(&v);

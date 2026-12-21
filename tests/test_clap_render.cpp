@@ -17175,27 +17175,81 @@ namespace {
 constexpr double kGlideTaper = 0.3; // Glide Time's control value; τ = feathers::glideSeconds(kGlideTaper)
 constexpr double kNoteA = 48.0;
 constexpr double kNoteB = 72.0;
-constexpr uint32_t kRetargetAfter = 1000; // note B, overlapped (A still held), this many samples after note A
+constexpr double kNoteC = 60.0;
+constexpr uint32_t kRetargetAfter = 1000; // note B, overlapped (A still held), this many samples after note A: sample 40 of its tick
 
-/// THE LAW AT RENDER-CLOCK SAMPLE `at` for a glide retargeted at `from` (note B's sample), from A to B: the tick start of `at`, or
-/// `from` if later, is where the closed form is read; snapped within 1e-5 st as the oscillator snaps.
-double lawAt(uint64_t at, uint64_t from, double tau, double rate) {
-	const uint64_t tick = at - at % 64;
-	const uint64_t eval = std::max(tick, from);
-	const double p = kNoteB - (kNoteB - kNoteA) * std::exp(-static_cast<double>(eval - from) / (tau * rate));
-	return std::abs(kNoteB - p) <= 1e-5 ? kNoteB : p;
-}
-
-struct GlideTrace {
-	std::vector<uint64_t> at;        ///< the render clock's last sample of each read block
-	std::vector<double> pitch;       ///< what the engine plays then (semitones)
-	std::vector<double> modPitch;    ///< the modulators' note pitch then
-	uint64_t retargetAt = 0;
+enum class Ev { On, Off, Bend };
+/// ONE EVENT OF A SCRIPT, at a sample counted from the script's start (a multiple of 512 of the render clock). A bend is 14-bit, 8192 centre.
+struct ScriptEvent {
+	uint32_t at = 0;
+	Ev kind = Ev::On;
+	int key = 0;
+	int id = 0;
+	int bend = 8192;
 };
 
-/// THE ENGINE'S PITCH NOW: FM — every joint voice's note frequency (the one gliding, if any is off its key); Sampler — the playback step of
-/// every playing per-voice head, as a pitch relative to `refStep` at `refPitch`.
-double enginePitch(HostedPlugin& host, feathers::OscType engine, double refStep, double refPitch) {
+/// WHERE A GLIDE GOES AND WHEN: from `from` (a script sample), towards `target`, from `start`, the pitch the closed form had there.
+struct Segment {
+	uint64_t from = 0;
+	double start = 0.0;
+	double target = 0.0;
+};
+
+/// THE LAW, RESTATED: a run of retargets, each one starting from the closed form of the one before AT ITS OWN SAMPLE; read at script sample
+/// `at` on the 64-sample grid (the tick start of `at`, or the newest retarget's sample if later); snapped within 1e-5 st as the oscillator snaps.
+/// `segs` begins with the note's own pitch (a segment whose start is its target).
+double lawOf(const std::vector<Segment>& segs, uint64_t at, double tau, double rate) {
+	const uint64_t tick = at - at % 64;
+	const auto closed = [&](const Segment& g, uint64_t t) {
+		const double p = g.target - (g.target - g.start) * std::exp(-static_cast<double>(t - g.from) / (tau * rate));
+		return std::abs(g.target - p) <= 1e-5 ? g.target : p;
+	};
+	const Segment* live = &segs.front();
+	for (const Segment& g : segs) {
+		if (g.from <= at) {
+			live = &g;
+		}
+	}
+	return closed(*live, std::max(tick, live->from));
+}
+
+/// THE SEGMENTS A LIST OF RETARGETS MAKES: note `first` at 0, then each (sample, pitch) a retarget, its start the closed form there exactly.
+std::vector<Segment> segmentsOf(double first, const std::vector<std::pair<uint64_t, double>>& retargets, double tau, double rate) {
+	std::vector<Segment> segs { Segment { 0, first, first } };
+	for (const auto& [at, pitch] : retargets) {
+		const Segment& g = segs.back();
+		double p = g.target - (g.target - g.start) * std::exp(-static_cast<double>(at - g.from) / (tau * rate));
+		p = std::abs(g.target - p) <= 1e-5 ? g.target : p;
+		segs.push_back(Segment { at, p, pitch });
+	}
+	return segs;
+}
+
+struct GlideSetup {
+	feathers::OscType engine = feathers::OscType::Fm;
+	feathers::VoiceMode mode = feathers::VoiceMode::Legato;
+	double taper = kGlideTaper;
+	int synthStack = 1;          ///< the synth-wide Stack
+	int fmStackChoice = -1;      ///< the FM oscillator's own stack (Poly on, StackCount at this choice); -1 leaves it alone
+	std::string file;            ///< the Sampler's file, or the FM Sample slot's
+	bool fmSample = false;       ///< FM lane A is a Sample slot playing `file`
+	float keyFollow = 1.0f;      ///< that Sample slot's Key Follow
+	double refStep = 1.0;        ///< the Sampler's step at note B, no glide
+};
+
+struct GlideRun {
+	std::vector<float> left;
+	std::vector<float> right;
+	std::vector<uint64_t> at;       ///< the script sample of the last sample of each read block
+	std::vector<double> pitch;      ///< what the engine plays then (semitones)
+	std::vector<double> modPitch;   ///< the modulators' note pitch then
+	std::vector<double> headFrame;  ///< FM Sample slot: the furthest joint voice's head frame then
+	int fmParts = 0;                ///< FM: the most parts any joint voice's slot A plays
+};
+
+/// THE ENGINE'S PITCH NOW: FM — the joint voice off note A (the one gliding); Sampler — the playing per-voice head's step, as a pitch
+/// against `refStep` at note B. A pitch exactly on A reads as A.
+double enginePitch(HostedPlugin& host, feathers::OscType engine, double refStep) {
 	const clap_plugin* p = host.plugin();
 	double best = kNoteA;
 	if (engine == feathers::OscType::Fm) {
@@ -17206,11 +17260,11 @@ double enginePitch(HostedPlugin& host, feathers::OscType engine, double refStep,
 				break;
 			}
 			const double hz = jv->noteHzForTest();
-			// A joint voice never started holds the kernel's 440 Hz default; neither note here is 69, so 440 exactly is "not playing".
+			// A joint voice never started holds the kernel's 440 Hz default; no note here is 69, so 440 exactly is "not playing".
 			if (hz > 0.0 && hz != 440.0) {
 				const double semis = 69.0 + 12.0 * std::log2(hz / 440.0);
 				if (std::abs(semis - kNoteA) > 1e-6) {
-					best = semis; // the voice playing note B (the one A was retriggered from stays on A while it fades)
+					best = semis;
 				}
 			}
 		}
@@ -17223,7 +17277,7 @@ double enginePitch(HostedPlugin& host, feathers::OscType engine, double refStep,
 		}
 		const smp::HeadReading head = smp::headForTest(storage);
 		if (head.playing && head.step > 0.0) {
-			const double semis = refPitch + 12.0 * std::log2(head.step / refStep);
+			const double semis = kNoteB + 12.0 * std::log2(head.step / refStep);
 			if (std::abs(semis - kNoteA) > 1e-6) {
 				best = semis;
 			}
@@ -17232,50 +17286,93 @@ double enginePitch(HostedPlugin& host, feathers::OscType engine, double refStep,
 	return best;
 }
 
-/// THE RUN: `engine` in `mode`, Glide at kGlideTaper (and Stack at `stack`); note A at the first block's start, note B overlapped kRetargetAfter
-/// samples later; then blocks of `block` frames, the engine's pitch read after each one that ends on a multiple of 512 of the run.
-GlideTrace runGlide(feathers::OscType engine, feathers::VoiceMode mode, uint32_t block, int stack, const std::string& sampleFile, double refStep) {
+void readFmSample(HostedPlugin& host, GlideRun& out) {
+	const clap_plugin* p = host.plugin();
+	const void* root = chainExt(p)->root_storage(p);
+	double frame = -1.0;
+	for (size_t v = 0; v < 64; ++v) {
+		const feathers::fmx::Voice* jv = feathers::fx::fmrack::jointVoiceForTest(root, v);
+		if (jv == nullptr) {
+			break;
+		}
+		frame = std::max(frame, jv->sampleHeadForTest(0).frame);
+		out.fmParts = std::max(out.fmParts, jv->partsForTest(0));
+	}
+	out.headFrame.push_back(frame);
+}
+
+/// THE RUN: the engine as `setup` says, then `script` over `total` samples in host blocks of `block`, the events at their own samples. The
+/// engine's pitch is read after each block that ends on a multiple of `readEvery` script samples (0: never).
+GlideRun runScript(const GlideSetup& setup, uint32_t block, const std::vector<ScriptEvent>& script, uint32_t total, uint32_t readEvery = 512) {
 	HostedPlugin host;
 	host.growBuffers(512);
 	const clap_plugin* p = host.plugin();
-	REQUIRE(engineTo(host, engine) == 0);
-	if (engine == feathers::OscType::Fm) {
-		(void)setOscillator(host, 0, fsrc::Kind::Basic, std::string {}, 1.0f);
+	REQUIRE(engineTo(host, setup.engine) == 0);
+	if (setup.engine == feathers::OscType::Fm) {
+		const feathers::DeviceInstanceId osc
+		    = setOscillator(host, 0, setup.fmSample ? fsrc::Kind::Sample : fsrc::Kind::Basic, setup.fmSample ? setup.file : std::string {}, 1.0f);
+		feathers::rack::RackBridge* bridge = fmLaneBridge(host, 0);
+		if (setup.fmSample) {
+			bridge->setField(osc, static_cast<size_t>(fsrc::Param::SampleKeyFollow), setup.keyFollow);
+		}
+		if (setup.fmStackChoice >= 0) {
+			bridge->setField(osc, static_cast<size_t>(fsrc::Param::Poly), 1.0f);
+			bridge->setField(osc, static_cast<size_t>(fsrc::Param::StackCount), static_cast<float>(setup.fmStackChoice));
+		}
 	}
 	else {
-		loadRootSample(host, sampleFile);
+		loadRootSample(host, setup.file);
 	}
-	EventList setup;
-	setup.pushParam(0, static_cast<clap_id>(feathers::ParamId::VoiceMode), static_cast<double>(static_cast<int>(mode)));
-	setup.pushParam(0, static_cast<clap_id>(feathers::ParamId::GlideTime), kGlideTaper);
-	setup.pushParam(0, static_cast<clap_id>(feathers::ParamId::StackCount), static_cast<double>(stack));
-	(void)host.run(512, setup);
+	EventList params;
+	params.pushParam(0, static_cast<clap_id>(feathers::ParamId::VoiceMode), static_cast<double>(static_cast<int>(setup.mode)));
+	params.pushParam(0, static_cast<clap_id>(feathers::ParamId::GlideTime), setup.taper);
+	params.pushParam(0, static_cast<clap_id>(feathers::ParamId::StackCount), static_cast<double>(setup.synthStack));
+	(void)host.run(512, params);
 	EventList none;
 	for (int b = 0; b < 4; ++b) {
 		mainThreadVisit(p);
 		(void)chainExt(p)->provision(p);
 		(void)host.run(512, none);
 	}
-	GlideTrace out;
-	const auto base = static_cast<uint64_t>(synthValue(p, CLAP_FEATHERS_SYNTH_SAMPLES_RENDERED));
-	out.retargetAt = base + kRetargetAfter;
-	const uint32_t total = 512 * 24;
+	REQUIRE(static_cast<uint64_t>(synthValue(p, CLAP_FEATHERS_SYNTH_SAMPLES_RENDERED)) % 64 == 0); // the script starts on the tick grid
+	GlideRun out;
+	out.left.reserve(total);
+	out.right.reserve(total);
+	size_t next = 0;
 	for (uint32_t done = 0; done < total; done += block) {
+		const uint32_t n = std::min(block, total - done);
 		EventList events;
-		if (done == 0) {
-			events.pushNote(CLAP_EVENT_NOTE_ON, 0, static_cast<int16_t>(kNoteA), 1, 1.0);
+		for (; next < script.size() && script[next].at < done + n; ++next) {
+			const ScriptEvent& e = script[next];
+			const uint32_t t = e.at - done;
+			if (e.kind == Ev::On) {
+				events.pushNote(CLAP_EVENT_NOTE_ON, t, static_cast<int16_t>(e.key), e.id, 1.0);
+			}
+			else if (e.kind == Ev::Off) {
+				events.pushNote(CLAP_EVENT_NOTE_OFF, t, static_cast<int16_t>(e.key), e.id, 0.0);
+			}
+			else {
+				events.pushMidi(t, 0xE0, static_cast<uint8_t>(e.bend & 0x7f), static_cast<uint8_t>((e.bend >> 7) & 0x7f));
+			}
 		}
-		if (done <= kRetargetAfter && kRetargetAfter < done + block) {
-			events.pushNote(CLAP_EVENT_NOTE_ON, kRetargetAfter - done, static_cast<int16_t>(kNoteB), 2, 1.0);
-		}
-		(void)host.run(block, events);
-		if ((done + block) % 512 == 0) {
-			out.at.push_back(base + done + block - 1);
-			out.pitch.push_back(enginePitch(host, engine, refStep, kNoteB));
+		(void)host.run(n, events);
+		out.left.insert(out.left.end(), host.left().begin(), host.left().begin() + n);
+		out.right.insert(out.right.end(), host.right().begin(), host.right().begin() + n);
+		if (readEvery != 0 && (done + n) % readEvery == 0) {
+			out.at.push_back(done + n - 1);
+			out.pitch.push_back(enginePitch(host, setup.engine, setup.refStep));
 			out.modPitch.push_back(synthValue(p, CLAP_FEATHERS_SYNTH_MOD_NOTE_PITCH));
+			if (setup.engine == feathers::OscType::Fm) {
+				readFmSample(host, out);
+			}
 		}
 	}
 	return out;
+}
+
+/// A HELD, then an overlapped B at kRetargetAfter: the glide of the first cases.
+std::vector<ScriptEvent> overlapScript() {
+	return { ScriptEvent { 0, Ev::On, static_cast<int>(kNoteA), 1 }, ScriptEvent { kRetargetAfter, Ev::On, static_cast<int>(kNoteB), 2 } };
 }
 
 /// THE SAMPLER'S STEP AT NOTE B, with no glide (Poly): the reference a step is read against.
@@ -17302,47 +17399,63 @@ double samplerStepAtB(const std::string& file) {
 	return 0.0;
 }
 
-void checkGlide(feathers::OscType engine, feathers::VoiceMode mode, int stack, const std::string& file, double refStep) {
-	CAPTURE(static_cast<int>(engine));
-	CAPTURE(static_cast<int>(mode));
-	CAPTURE(stack);
-	const GlideTrace small = runGlide(engine, mode, 32, stack, file, refStep);
-	const GlideTrace large = runGlide(engine, mode, 512, stack, file, refStep);
+/// BY VALUE AGAINST THE LAW, AND THE SAME AT HOST BLOCKS OF 32 AND 512: the engine's pitch, and the modulators' note pitch (default 6).
+void checkAgainstLaw(const GlideSetup& setup, const std::vector<ScriptEvent>& script, const std::vector<Segment>& segs, double tol = 1e-4) {
+	CAPTURE(static_cast<int>(setup.engine));
+	CAPTURE(static_cast<int>(setup.mode));
+	const GlideRun small = runScript(setup, 32, script, 512 * 24);
+	const GlideRun large = runScript(setup, 512, script, 512 * 24);
 	REQUIRE(small.pitch.size() == large.pitch.size());
-	const double tau = feathers::glideSeconds(kGlideTaper);
+	const double tau = feathers::glideSeconds(setup.taper);
 	REQUIRE(tau > 0.0);
 	bool moved = false;
 	for (size_t k = 0; k < small.pitch.size(); ++k) {
 		CAPTURE(k);
 		CHECK(small.pitch[k] == large.pitch[k]); // IDENTICAL at host blocks of 32 and 512
 		CHECK(small.modPitch[k] == large.modPitch[k]);
-		const double want = lawAt(small.at[k], small.retargetAt, tau, kSampleRate);
-		CHECK(std::abs(small.pitch[k] - want) < 1e-4); // by value: the law at this sample's tick
+		const double want = lawOf(segs, small.at[k], tau, kSampleRate);
+		CHECK(std::abs(small.pitch[k] - want) < tol); // by value: the law at this sample's tick
 		// THE MODULATORS' NOTE PITCH FOLLOWS IT ON THE SAME GRID (default 6): the tick context read after a block is the one the NEXT tick runs
 		// with, computed at that tick's first sample, the one after this block's last.
-		CHECK(std::abs(small.modPitch[k] - lawAt(small.at[k] + 1, small.retargetAt, tau, kSampleRate)) < 1e-4);
+		CHECK(std::abs(small.modPitch[k] - lawOf(segs, small.at[k] + 1, tau, kSampleRate)) < tol);
 		moved = moved || (want > kNoteA + 0.5 && want < kNoteB - 0.5);
 	}
 	CHECK(moved); // not vacuous: the reads caught the glide under way
+}
+
+std::vector<Segment> overlapSegments() {
+	return segmentsOf(kNoteA, { { kRetargetAfter, kNoteB } }, feathers::glideSeconds(kGlideTaper), kSampleRate);
 }
 } // namespace
 
 TEST_CASE("glide, FM engine, Mono and Legato: an overlapped note glides by the oscillator's law in closed form on the 64-sample grid, by value, identical at host blocks of 32 and 512, and the modulators' note pitch follows") {
 	for (const auto mode : { feathers::VoiceMode::Mono, feathers::VoiceMode::Legato }) {
-		checkGlide(feathers::OscType::Fm, mode, 1, std::string {}, 1.0);
+		GlideSetup setup;
+		setup.mode = mode;
+		checkAgainstLaw(setup, overlapScript(), overlapSegments());
 	}
 }
 
 TEST_CASE("glide, FM engine with a stack of three: the stack slides as one, by the same law, identical at host blocks of 32 and 512") {
-	checkGlide(feathers::OscType::Fm, feathers::VoiceMode::Legato, 3, std::string {}, 1.0);
+	// THE FM OSCILLATOR'S OWN STACK: its parts are copies inside the one joint voice a note plays, each at a ratio of that voice's note frequency,
+	// so the one glide record reaching the voice is what every part plays from. The synth-wide Stack is set too (its parts are the classic road's).
+	GlideSetup setup;
+	setup.synthStack = 3;
+	setup.fmStackChoice = 2;
+	checkAgainstLaw(setup, overlapScript(), overlapSegments());
+	const GlideRun run = runScript(setup, 512, overlapScript(), 512 * 4);
+	CHECK(run.fmParts >= 2); // not vacuous: slot A really plays a stack
 }
 
 TEST_CASE("glide, Sampler engine, Mono and Legato: the playback step follows the glide by value against the law, identical at host blocks of 32 and 512") {
 	const SamplerFolder folder;
-	const std::string file = folder.write("glide.wav", samplerSine(96000));
-	const double refStep = samplerStepAtB(file);
+	GlideSetup setup;
+	setup.engine = feathers::OscType::Sampler;
+	setup.file = folder.write("glide.wav", samplerSine(96000));
+	setup.refStep = samplerStepAtB(setup.file);
 	for (const auto mode : { feathers::VoiceMode::Mono, feathers::VoiceMode::Legato }) {
-		checkGlide(feathers::OscType::Sampler, mode, 1, file, refStep);
+		setup.mode = mode;
+		checkAgainstLaw(setup, overlapScript(), overlapSegments());
 	}
 }
 
@@ -17374,7 +17487,176 @@ TEST_CASE("glide, FM engine: Poly does not glide (an overlapped note is at its o
 		EventList b;
 		b.pushNote(CLAP_EVENT_NOTE_ON, 0, static_cast<int16_t>(kNoteB), 2, 1.0);
 		(void)host.run(512, b);
-		CHECK(std::abs(enginePitch(host, feathers::OscType::Fm, 1.0, kNoteB) - kNoteB) < 1e-4); // at its own pitch, at once
+		CHECK(std::abs(enginePitch(host, feathers::OscType::Fm, 1.0) - kNoteB) < 1e-4); // at its own pitch, at once
+	}
+}
+
+TEST_CASE("glide, block identity: note-ons, legato retargets, releases and bends at odd samples render bit-identically at host blocks of 1, 7, 64, 100 and 512, in the FM and Sampler engines, Mono and Legato") {
+	const SamplerFolder folder;
+	const std::string file = folder.write("glide.wav", samplerSine(96000));
+	const std::vector<ScriptEvent> script {
+		ScriptEvent { 0, Ev::On, 48, 1 },           ScriptEvent { 1013, Ev::On, 72, 2 },         ScriptEvent { 2777, Ev::Bend, 0, 0, 8192 + 3001 },
+		ScriptEvent { 4099, Ev::On, 60, 3 },        ScriptEvent { 5003, Ev::Off, 72, 2 },        ScriptEvent { 6011, Ev::Bend, 0, 0, 8192 - 1777 },
+		ScriptEvent { 7777, Ev::Off, 60, 3 },       ScriptEvent { 9001, Ev::Off, 48, 1 },
+	};
+	for (const auto engine : { feathers::OscType::Fm, feathers::OscType::Sampler }) {
+		for (const auto mode : { feathers::VoiceMode::Mono, feathers::VoiceMode::Legato }) {
+			CAPTURE(static_cast<int>(engine));
+			CAPTURE(static_cast<int>(mode));
+			GlideSetup setup;
+			setup.engine = engine;
+			setup.mode = mode;
+			setup.file = file;
+			const GlideRun ref = runScript(setup, 512, script, 512 * 24, 0);
+			CHECK(peakOf(ref.left, static_cast<uint32_t>(ref.left.size())) > 0.01f); // not vacuous: it sounds
+			for (const uint32_t block : { 1u, 7u, 64u, 100u }) {
+				CAPTURE(block);
+				const GlideRun run = runScript(setup, block, script, 512 * 24, 0);
+				REQUIRE(run.left.size() == ref.left.size());
+				size_t firstDiff = ref.left.size();
+				for (size_t i = 0; i < ref.left.size(); ++i) {
+					if (std::memcmp(&run.left[i], &ref.left[i], sizeof(float)) != 0 || std::memcmp(&run.right[i], &ref.right[i], sizeof(float)) != 0) {
+						firstDiff = i;
+						break;
+					}
+				}
+				CHECK(firstDiff == ref.left.size()); // BIT-identical: the first sample that differs, if any
+			}
+		}
+	}
+}
+
+TEST_CASE("glide, a retarget inside a tick: a third note mid-glide (sample 29 of its tick) glides on from the closed form at its own sample, in the FM and Sampler engines, by value, identical at host blocks of 32 and 512") {
+	const SamplerFolder folder;
+	const std::string file = folder.write("glide.wav", samplerSine(96000));
+	const double tau = feathers::glideSeconds(kGlideTaper);
+	constexpr uint32_t kThird = 3485; // 3485 % 64 == 29
+	const std::vector<ScriptEvent> script { ScriptEvent { 0, Ev::On, 48, 1 }, ScriptEvent { kRetargetAfter, Ev::On, 72, 2 }, ScriptEvent { kThird, Ev::On, 60, 3 } };
+	const std::vector<Segment> segs = segmentsOf(kNoteA, { { kRetargetAfter, kNoteB }, { kThird, kNoteC } }, tau, kSampleRate);
+	REQUIRE(segs.back().start > kNoteC + 1.0); // the third note met the glide well above its own pitch: the start is the closed form, not a key
+	for (const auto engine : { feathers::OscType::Fm, feathers::OscType::Sampler }) {
+		GlideSetup setup;
+		setup.engine = engine;
+		setup.file = file;
+		setup.refStep = engine == feathers::OscType::Sampler ? samplerStepAtB(file) : 1.0;
+		checkAgainstLaw(setup, script, segs);
+	}
+}
+
+TEST_CASE("glide, a retarget every 7 samples: a bend nudged by one step every 7 samples through the glide (each a retarget) keeps to the one continuous glide, in the FM and Sampler engines") {
+	const SamplerFolder folder;
+	const std::string file = folder.write("glide.wav", samplerSine(96000));
+	std::vector<ScriptEvent> script { ScriptEvent { 0, Ev::On, 48, 1 }, ScriptEvent { kRetargetAfter, Ev::On, 72, 2 } };
+	// THE CONTINUOUS GLIDE, READ WHERE THE RETARGETS PUT IT: each retarget starts from the closed form at its own sample, so a run of them to
+	// (nearly) the same target composes to the one curve; what moves is only where the chunk after each reads it (the retarget's sample).
+	std::vector<std::pair<uint64_t, double>> retargets { { kRetargetAfter, kNoteB } };
+	for (uint32_t at = kRetargetAfter + 7, k = 0; at < 512 * 20; at += 7, ++k) {
+		script.push_back(ScriptEvent { at, Ev::Bend, 0, 0, (k % 2 == 0) ? 8193 : 8192 }); // one bend step up, then back: B and B + one step
+		retargets.emplace_back(at, kNoteB);
+	}
+	const std::vector<Segment> continuous = segmentsOf(kNoteA, retargets, feathers::glideSeconds(kGlideTaper), kSampleRate);
+	for (const auto engine : { feathers::OscType::Fm, feathers::OscType::Sampler }) {
+		GlideSetup setup;
+		setup.engine = engine;
+		setup.file = file;
+		setup.refStep = engine == feathers::OscType::Sampler ? samplerStepAtB(file) : 1.0;
+		// within a bend step (bend range / 8192: under 0.01 st at any Bend Range) of the glide that was never retargeted
+		checkAgainstLaw(setup, script, continuous, 0.01);
+	}
+}
+
+TEST_CASE("glide, FM Sample slot: at Key Follow 0 a glide moves the read not at all (the head is where it is with no glide), and at Key Follow 1 it does") {
+	const SamplerFolder folder;
+	const std::string file = folder.write("glide.wav", samplerSine(96000));
+	for (const float keyFollow : { 0.0f, 1.0f }) {
+		CAPTURE(keyFollow);
+		GlideSetup setup;
+		setup.fmSample = true;
+		setup.file = file;
+		setup.keyFollow = keyFollow;
+		const GlideRun glided = runScript(setup, 32, overlapScript(), 512 * 24);
+		setup.taper = 0.0; // Glide off: B at once
+		const GlideRun plain = runScript(setup, 32, overlapScript(), 512 * 24);
+		REQUIRE(glided.headFrame.size() == plain.headFrame.size());
+		REQUIRE(!glided.headFrame.empty());
+		bool apart = false;
+		for (size_t k = 0; k < glided.headFrame.size(); ++k) {
+			CAPTURE(k);
+			if (keyFollow == 0.0f) {
+				CHECK(glided.headFrame[k] == plain.headFrame[k]);
+			}
+			apart = apart || glided.headFrame[k] != plain.headFrame[k];
+		}
+		CHECK(apart == (keyFollow != 0.0f)); // at Key Follow 1 the glide is seen in the read: the case can tell
+	}
+}
+
+TEST_CASE("glide, the Sampler and the FM voice play the same pitch at the same sample through one glide") {
+	const SamplerFolder folder;
+	GlideSetup fm;
+	GlideSetup sampler;
+	sampler.engine = feathers::OscType::Sampler;
+	sampler.file = folder.write("glide.wav", samplerSine(96000));
+	sampler.refStep = samplerStepAtB(sampler.file);
+	const GlideRun a = runScript(fm, 32, overlapScript(), 512 * 24);
+	const GlideRun b = runScript(sampler, 32, overlapScript(), 512 * 24);
+	REQUIRE(a.pitch.size() == b.pitch.size());
+	for (size_t k = 0; k < a.pitch.size(); ++k) {
+		CAPTURE(k);
+		CHECK(std::abs(a.pitch[k] - b.pitch[k]) < 1e-4); // the Sampler's is read off its step, a ratio in double
+		CHECK(a.modPitch[k] == b.modPitch[k]);
+	}
+}
+
+TEST_CASE("glide, a reset mid-glide (the host's reset, and an activate at a new rate): the next note starts at its own pitch, and so does the modulators' note pitch, in Legato") {
+	// AN ACTIVATE AT THE SAME RATE KEEPS THE VOICES SOUNDING (a processing restart is not a musical event), so a glide in progress goes on
+	// through it; these are the two roads that end the voices.
+	for (const bool newRate : { false, true }) {
+		CAPTURE(newRate);
+		HostedPlugin host;
+		host.growBuffers(512);
+		const clap_plugin* p = host.plugin();
+		REQUIRE(engineTo(host, feathers::OscType::Fm) == 0);
+		(void)setOscillator(host, 0, fsrc::Kind::Basic, std::string {}, 1.0f);
+		EventList params;
+		params.pushParam(0, static_cast<clap_id>(feathers::ParamId::VoiceMode), static_cast<double>(static_cast<int>(feathers::VoiceMode::Legato)));
+		params.pushParam(0, static_cast<clap_id>(feathers::ParamId::GlideTime), kGlideTaper);
+		(void)host.run(512, params);
+		EventList a;
+		a.pushNote(CLAP_EVENT_NOTE_ON, 0, static_cast<int16_t>(kNoteA), 1, 1.0);
+		(void)host.run(512, a);
+		EventList b;
+		b.pushNote(CLAP_EVENT_NOTE_ON, 100, static_cast<int16_t>(kNoteB), 2, 1.0);
+		(void)host.run(512, b);
+		EventList none;
+		(void)host.run(512, none);
+		const double mid = enginePitch(host, feathers::OscType::Fm, 1.0);
+		REQUIRE(mid > kNoteA + 1.0);
+		REQUIRE(mid < kNoteB - 1.0); // mid-glide
+		if (newRate) {
+			p->stop_processing(p);
+			p->deactivate(p);
+			REQUIRE(p->activate(p, 44100.0, 1, 4096));
+			REQUIRE(p->start_processing(p));
+		}
+		else {
+			p->reset(p);
+		}
+		EventList c;
+		c.pushNote(CLAP_EVENT_NOTE_ON, 0, static_cast<int16_t>(kNoteC), 3, 1.0);
+		(void)host.run(512, c);
+		(void)host.run(512, none);
+		bool found = false;
+		const void* root = chainExt(p)->root_storage(p);
+		for (size_t v = 0; v < 64; ++v) {
+			const feathers::fmx::Voice* jv = feathers::fx::fmrack::jointVoiceForTest(root, v);
+			if (jv == nullptr) {
+				break;
+			}
+			found = found || std::abs(69.0 + 12.0 * std::log2(jv->noteHzForTest() / 440.0) - kNoteC) < 1e-4;
+		}
+		CHECK(found); // C at once: nothing glides from the pitch held before the reset
+		CHECK(std::abs(synthValue(p, CLAP_FEATHERS_SYNTH_MOD_NOTE_PITCH) - kNoteC) < 1e-4);
 	}
 }
 #endif // __linux__

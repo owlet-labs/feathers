@@ -218,3 +218,34 @@ TEST_CASE("sample voice, continuity: Key Follow 0 reads the file at its own spee
 		CHECK(std::fabs(w.sampleHeadForTest(0).frame - (1000.0 + 128.0 * hz / kA4)) < kTol);
 	}
 }
+TEST_CASE("sample voice, continuity: a glide (the frequency moved every 64 samples, as the synth's tick hands it) latches no Start, and at Key Follow 0 moves the read not at all, while at Key Follow 1 the read follows the summed ratios") {
+	const auto glideHz = [](int tick) { return kA4 * std::exp2((24.0 * (1.0 - std::exp(-tick / 4.0))) / 12.0); }; // two octaves up
+	fmx::Controls c = sampleSlot();
+	c.slot[0].sampleKeyFollow = 0.0f;
+	c.slot[0].sampleEnd = 8000.0;
+	fmx::Voice v = makeVoice(c);
+	render(v, 64); // Start latched at the note's first rendered sample
+	c.slot[0].sampleStart = 2000.0; // moved under the note: a glide must not take it up
+	v.setControls(c);
+	for (int tick = 1; tick <= 24; ++tick) {
+		v.setFrequency(glideHz(tick)); // setFrequency is not a noteOn
+		render(v, 64);
+	}
+	CHECK(v.sampleStartForTest(0) == 1000.0);
+	CHECK(std::fabs(v.sampleHeadForTest(0).frame - (1000.0 + 25.0 * 64.0)) < kTol);
+
+	c = sampleSlot();
+	c.slot[0].sampleKeyFollow = 1.0f;
+	c.slot[0].sampleEnd = 8000.0;
+	fmx::Voice w = makeVoice(c);
+	render(w, 64);
+	double want = 1000.0 + 64.0;
+	for (int tick = 1; tick <= 24; ++tick) {
+		w.setFrequency(glideHz(tick));
+		render(w, 64);
+		want += 64.0 * glideHz(tick) / kA4;
+	}
+	CHECK(w.sampleStartForTest(0) == 1000.0);
+	CHECK(std::fabs(w.sampleHeadForTest(0).frame - want) < kTol);
+	CHECK(want > 1000.0 + 25.0 * 64.0 * 2.0); // not vacuous: the glide moved this read well past the Key Follow 0 one
+}

@@ -5566,6 +5566,7 @@ void Synth::Responder::moveAndRetriggerVoice(Voice* voice, uint16_t port, uint16
 		}
 		voice->lastTargetSemitones = target;
 		voice->haveTarget = true;
+		synth.setGlide(*voice, target, target, 0.0); // and the note context with it: at the new note, not gliding from the released one
 		switch (synth.oscMode()) {
 		case OscMode::Digi: synth.forEachLivePart(*voice, [](OscVoice& osc) { osc.restartPhase(); }); break;
 		case OscMode::Catchup: synth.forEachLivePart(*voice, [](OscVoice& osc) { osc.retriggerPhase(); }); break;

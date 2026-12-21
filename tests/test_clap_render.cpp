@@ -17785,10 +17785,26 @@ struct ParityRead {
 };
 
 /// THE CLASSIC ENGINE (the default, V5) IN `mode`, `script` played in host blocks cycling through `blocks`, every reading taken after each.
-std::vector<ParityRead> runParity(feathers::VoiceMode mode, const std::vector<ScriptEvent>& script, const std::vector<uint32_t>& blocks, uint32_t total) {
+std::vector<ParityRead> runParity(feathers::VoiceMode mode, const std::vector<ScriptEvent>& script, const std::vector<uint32_t>& blocks, uint32_t total,
+                                  std::optional<feathers::OscType> engine = std::nullopt, const std::string& file = {}) {
 	HostedPlugin host;
 	host.growBuffers(512);
 	const clap_plugin* p = host.plugin();
+	if (engine.has_value()) { // the FM engine (lane A a sine) or the Sampler (playing `file`); otherwise the default engine, the classic road
+		REQUIRE(engineTo(host, *engine) == 0);
+		if (*engine == feathers::OscType::Fm) {
+			(void)setOscillator(host, 0, fsrc::Kind::Basic, std::string {}, 1.0f);
+		}
+		else {
+			loadRootSample(host, file);
+		}
+		EventList quiet;
+		for (int b = 0; b < 4; ++b) {
+			mainThreadVisit(p);
+			(void)chainExt(p)->provision(p);
+			(void)host.run(512, quiet);
+		}
+	}
 	EventList params;
 	params.pushParam(0, static_cast<clap_id>(feathers::ParamId::VoiceMode), static_cast<double>(static_cast<int>(mode)));
 	params.pushParam(0, static_cast<clap_id>(feathers::ParamId::GlideTime), kGlideTaper);
@@ -17888,6 +17904,49 @@ TEST_CASE("glide, the modulators' note pitch is the note context's at the same t
 			}
 		}
 		CHECK(compared > 100);
+	}
+}
+
+TEST_CASE("glide, a note played in the previous note's release tail (staccato, not overlapped): the FM and Sampler note context does what the classic oscillator does, in Legato starting at its own pitch, in Mono gliding from the tail's key") {
+	// LEGATO: THE MANAGER MOVES THE RELEASED VOICE AND RETRIGGERS IT (`moveAndRetriggerVoice`): the oscillator is set to the new note at once,
+	// since a released key was not overlapped. The note context's glide record must be set there too, or the next slice glides it from the old
+	// note. MONO: the tail is a playing voice, so the new note is a retrigger from it and the oscillator glides from the tail's key; so does
+	// the note context.
+	const SamplerFolder folder;
+	const std::string file = folder.write("glide.wav", samplerSine(96000));
+	constexpr uint32_t kOff = 1500;
+	constexpr uint32_t kB = 1808;       // inside A's release tail; on the oscillator's 16-sample control grid, mid-tick
+	constexpr uint32_t kFirstTick = 1856; // the first tick start after B
+	const std::vector<ScriptEvent> script { ScriptEvent { 0, Ev::On, static_cast<int>(kNoteA), 1 }, ScriptEvent { kOff, Ev::Off, static_cast<int>(kNoteA), 1 },
+		                                    ScriptEvent { kB, Ev::On, static_cast<int>(kNoteB), 2 } };
+	for (const auto engine : { feathers::OscType::Fm, feathers::OscType::Sampler }) {
+		for (const auto mode : { feathers::VoiceMode::Mono, feathers::VoiceMode::Legato }) {
+			CAPTURE(static_cast<int>(engine));
+			CAPTURE(static_cast<int>(mode));
+			const std::vector<ParityRead> reads = runParity(mode, script, { 64 }, 512 * 8, engine, file);
+			bool tail = false;
+			bool first = false;
+			for (const ParityRead& r : reads) {
+				CAPTURE(r.at);
+				tail = tail || (r.at > kOff && r.at <= kB); // A still sounding (its tail) when B arrives: the road under test
+				if (r.at < kFirstTick) {
+					continue;
+				}
+				CHECK(std::abs(r.ctx - r.osc) <= 1e-5);
+				if (r.at == kFirstTick) {
+					first = true;
+					if (mode == feathers::VoiceMode::Legato) {
+						CHECK(std::abs(r.ctx - kNoteB) <= 1e-9); // at its own pitch at once: nothing glides from A
+						CHECK(std::abs(r.osc - kNoteB) <= 1e-9);
+					}
+					else {
+						CHECK(r.osc < kNoteB - 1.0); // Mono: the classic oscillator glides from A's tail, and the case can tell the two roads apart
+					}
+				}
+			}
+			CHECK(tail);
+			CHECK(first);
+		}
 	}
 }
 #endif // __linux__

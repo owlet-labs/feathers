@@ -17949,4 +17949,134 @@ TEST_CASE("glide, a note played in the previous note's release tail (staccato, n
 		}
 	}
 }
+
+namespace {
+/// ONE NOTE OF A MONO RUN, read at the first tick start after its note-on.
+struct RunNote {
+	int key = 0;
+	double osc = 0.0;      ///< the classic oscillator's glided pitch there (the newest sounding voice's)
+	double ctx = 0.0;      ///< the note context's
+	char road = '?';       ///< N: a new voice started; R: the playing voice moved and retriggered; M: moved only (legato)
+};
+
+/// A MONO RUN: `events` (note-ons on the 16-sample grid, inside a 64-sample block) in blocks of 64; each note-on's first tick read, and the
+/// road its note took told by the voice counters around it (a new voice counts a start; moveAndRetriggerVoice counts a retrigger; a plain
+/// move counts neither).
+std::vector<RunNote> runMonoRun(std::optional<feathers::OscType> engine, const std::string& file, const std::vector<ScriptEvent>& script, uint32_t total) {
+	HostedPlugin host;
+	host.growBuffers(512);
+	const clap_plugin* p = host.plugin();
+	if (engine.has_value()) {
+		REQUIRE(engineTo(host, *engine) == 0);
+		if (*engine == feathers::OscType::Fm) {
+			(void)setOscillator(host, 0, fsrc::Kind::Basic, std::string {}, 1.0f);
+		}
+		else {
+			loadRootSample(host, file);
+		}
+		EventList quiet;
+		for (int b = 0; b < 4; ++b) {
+			mainThreadVisit(p);
+			(void)chainExt(p)->provision(p);
+			(void)host.run(512, quiet);
+		}
+	}
+	EventList params;
+	params.pushParam(0, static_cast<clap_id>(feathers::ParamId::VoiceMode), static_cast<double>(static_cast<int>(feathers::VoiceMode::Mono)));
+	params.pushParam(0, static_cast<clap_id>(feathers::ParamId::GlideTime), kGlideTaper);
+	(void)host.run(512, params);
+	EventList none;
+	(void)host.run(512, none);
+	REQUIRE(static_cast<uint64_t>(synthValue(p, CLAP_FEATHERS_SYNTH_SAMPLES_RENDERED)) % 64 == 0);
+	std::vector<RunNote> out;
+	size_t next = 0;
+	for (uint32_t done = 0; done < total; done += 64) {
+		EventList events;
+		int onKey = -1;
+		for (; next < script.size() && script[next].at < done + 64; ++next) {
+			const ScriptEvent& e = script[next];
+			const uint32_t t = e.at - done;
+			if (e.kind == Ev::On) {
+				events.pushNote(CLAP_EVENT_NOTE_ON, t, static_cast<int16_t>(e.key), e.id, 1.0);
+				onKey = e.key;
+			}
+			else if (e.kind == Ev::Off) {
+				events.pushNote(CLAP_EVENT_NOTE_OFF, t, static_cast<int16_t>(e.key), e.id, 0.0);
+			}
+		}
+		const double starts = synthValue(p, CLAP_FEATHERS_SYNTH_VOICE_STARTS);
+		const double retriggers = synthValue(p, CLAP_FEATHERS_SYNTH_VOICE_RETRIGGERS);
+		(void)host.run(64, events);
+		if (onKey >= 0) {
+			RunNote n;
+			n.key = onKey;
+			n.osc = synthValue(p, CLAP_FEATHERS_SYNTH_OSC_PITCH);
+			n.ctx = synthValue(p, CLAP_FEATHERS_SYNTH_CONTEXT_PITCH);
+			n.road = synthValue(p, CLAP_FEATHERS_SYNTH_VOICE_STARTS) > starts ? 'N'
+			         : synthValue(p, CLAP_FEATHERS_SYNTH_VOICE_RETRIGGERS) > retriggers ? 'R'
+			                                                                             : 'M';
+			out.push_back(n);
+		}
+	}
+	return out;
+}
+} // namespace
+
+TEST_CASE("glide, a Mono run of 64 notes (overlapped, staccato in the tail, mixed, and fast): per note, glide or snap at its first tick, and the road, for the FM, Sampler and classic engines; the note context agrees with the oscillator") {
+	const SamplerFolder folder;
+	const std::string file = folder.write("glide.wav", samplerSine(96000));
+	std::vector<int> kKeys;
+	for (int k = 0; k < 64; ++k) {
+		kKeys.push_back(48 + (k * 7) % 25); // a walk over two octaves, never the same key twice running
+	}
+	struct Scenario {
+		const char* name;
+		uint32_t period;  ///< note-on to note-on, a multiple of 64
+		int shape;        ///< 0 overlapped, 1 staccato (off `gap` samples before the next on), 2 alternate
+		uint32_t gap = 32;
+		size_t notes = 64;
+	};
+	const Scenario scenarios[] {
+		{ "overlap 100ms", 4800 - 4800 % 64, 0 }, { "overlap 25ms", 1216, 0 }, { "overlap 6ms", 320, 0 }, { "overlap 2ms (fast)", 128, 0 },
+		{ "staccato 100ms", 4800 - 4800 % 64, 1 }, { "staccato 25ms", 1216, 1 }, { "staccato 6ms", 320, 1 }, { "staccato 2ms (fast)", 128, 1 },
+		{ "mixed 25ms", 1216, 2 }, { "mixed 2ms (fast)", 128, 2 },
+		{ "sequencer: off on the next on's sample, off first", 1216, 1, 0 }, { "sequencer fast: off on the next on's sample", 128, 1, 0 },
+		{ "staccato 1.25s, 1s gap (the tail rung out)", 60032, 1, 48000, 8 }, { "staccato 250ms, 100ms gap", 12032, 1, 4800 }, { "staccato 250ms, 10ms gap", 12032, 1, 480 }, { "staccato 100ms, 50ms gap", 4800 - 4800 % 64, 1, 2400 },
+	};
+	for (const Scenario& sc : scenarios) {
+		std::vector<ScriptEvent> script;
+		const std::vector<int> keys(kKeys.begin(), kKeys.begin() + static_cast<long>(sc.notes));
+		for (size_t k = 0; k < keys.size(); ++k) {
+			const uint32_t on = static_cast<uint32_t>(k) * sc.period + 16;
+			const bool staccato = sc.shape == 1 || (sc.shape == 2 && k % 2 == 1);
+			const uint32_t off = staccato ? on + sc.period - sc.gap : on + sc.period + 32;
+			script.push_back(ScriptEvent { on, Ev::On, keys[k], static_cast<int>(k + 1) });
+			script.push_back(ScriptEvent { off, Ev::Off, keys[k], static_cast<int>(k + 1) });
+		}
+		// a stable sort: an off on the same sample as the next on stays before it, as a sequencer sends them
+		std::stable_sort(script.begin(), script.end(), [](const ScriptEvent& a, const ScriptEvent& b) { return a.at < b.at; });
+		const uint32_t total = static_cast<uint32_t>(keys.size()) * sc.period + 512;
+		for (const auto engine : { std::optional<feathers::OscType> {}, std::optional<feathers::OscType> { feathers::OscType::Fm },
+		                           std::optional<feathers::OscType> { feathers::OscType::Sampler } }) {
+			CAPTURE(sc.name);
+			CAPTURE(engine.has_value() ? static_cast<int>(*engine) : -1);
+			const std::vector<RunNote> notes = runMonoRun(engine, file, script, total);
+			REQUIRE(notes.size() == keys.size());
+			std::string osc;
+			std::string ctx;
+			std::string road;
+			for (size_t k = 0; k < notes.size(); ++k) {
+				const RunNote& n = notes[k];
+				CAPTURE(k);
+				osc += std::abs(n.osc - n.key) < 1e-6 ? 'S' : 'G';
+				ctx += std::abs(n.ctx - n.key) < 1e-6 ? 'S' : 'G';
+				road += n.road;
+				CHECK(std::abs(n.ctx - n.osc) <= 1e-5); // the note context does what the oscillator does
+			}
+			const std::string engineName = engine.has_value() ? (*engine == feathers::OscType::Fm ? "FM" : "Sampler") : "classic";
+			MESSAGE(std::string(sc.name) << " / " << engineName << ": osc " << osc << "  ctx " << ctx
+			                << "  road " << road);
+		}
+	}
+}
 #endif // __linux__

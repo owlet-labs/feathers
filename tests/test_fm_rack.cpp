@@ -1569,9 +1569,7 @@ TEST_CASE("scenes: one reach predicate: no weights here, or a chain the scenes d
 	const size_t level = controlOfKey("fmsrc_level");
 
 	CHECK(e.sceneReaches(slot)); // weights named by the host, no chain restriction
-	const size_t chain = e.chainOfForTest(id);
-	REQUIRE(chain != bp::Graph::kNoChain);
-	e.setSceneChain(chain + 1); // scenes cover another chain: this device is outside
+	e.setSceneScope(id + 1000); // scenes cover another device: this one is outside
 	CHECK_FALSE(e.sceneReaches(slot));
 	rig.install(0, table);
 	rig.block();
@@ -1581,7 +1579,9 @@ TEST_CASE("scenes: one reach predicate: no weights here, or a chain the scenes d
 	CHECK(outside->refused.load() == 1);
 	CHECK_FALSE(e.sceneAccepts(id, "fmsrc_level"));
 	CHECK(rig.landed(0, id, level) == 0.5f);
-	e.setSceneChain(chain);
+	e.setSceneScope(kNoInstance); // and a scope that names nothing reaches nothing
+	CHECK_FALSE(e.sceneReaches(slot));
+	e.setSceneScope(id);
 	CHECK(e.sceneReaches(slot));
 	rig.install(0, table);
 	CHECK(rig.landed(0, id, level) == doctest::Approx(0.7f).epsilon(1e-6));

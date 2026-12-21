@@ -65,7 +65,6 @@ LaneRack::LaneRack() : engine_(feathersAxes(), hostCatalogue()), converger_(engi
 	(void)noStrip();
 	// THE SOUND WEIGHTS ARE THE PUCK'S, in the engine's own core cells; THE SCENES COVER THE ENGINE LANE (the root chain) ONLY.
 	engine_.setSceneWeightSource(kFirstWeightSource);
-	engine_.setSceneChain(kRootChain);
 }
 
 // THE CONVERGER DIES FIRST (declared after the engine): what is in flight goes, then the engine.
@@ -148,6 +147,9 @@ bool LaneRack::converge(const rack::ChainState& state, uint32_t published) {
 	const uint32_t before = engine_.layoutRevision();
 	converger_.converge(state, published);
 	converged_ = &state; // what names each device now — see `slotOfStateLane`
+	// THE SCENES COVER THE ROOT DEVICE (the engine's sound) AND WHAT IS INSIDE IT, never the fx lane or the strip: the engine's graph keeps no
+	// chains apart, so the state's root chain names the one device (none when the engine has no root device).
+	engine_.setSceneScope(state.at(kRootChain, 0).instanceId);
 	const bool moved = engine_.layoutRevision() != before;
 
 	// THE METER CONNECTOR, by POSITION in the fx chain — see `setDspConnector`. Each device found where the

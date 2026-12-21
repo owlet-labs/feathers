@@ -108,7 +108,7 @@ public:
 	/// control tick, for one road instead of two to "where does a rack's macro come from".
 	/// **THE SCENES OF THE ENGINE LANE** (`rack/scene_owner.h`): the table is the fx bodies' (`ContainerBodies::scenes`), bound at each provision, and
 	/// the writer refuses a control the sound weights do not reach (the engine's reach predicate). The weights are the puck's eight sound weights,
-	/// read from the engine's own core cells; the scenes cover the root chain only (the engine lane), never the post-fx lane or the strip.
+	/// read from the engine's own core cells; the scenes cover the root device only (the engine lane), never the post-fx lane or the strip.
 	[[nodiscard]] rack::SceneOwner& sceneOwner() noexcept { return scenes_; }
 
 	void setCoreSources(std::span<const float> cells) noexcept {

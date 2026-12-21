@@ -3138,9 +3138,8 @@ bool RackEngine::sceneReaches(size_t slot) const noexcept {
 	if (d == nullptr || device::sameTag(d->traits.tag, "plugin")) {
 		return false; // the hosted Plugin's rows are never per sound
 	}
-	if (sceneChain_ != backplane::Graph::kNoChain) {
-		const DeviceInstanceId id = slots_[slot].id;
-		return id != kNoInstance && graph().chainOf(id) == sceneChain_;
+	if (sceneScoped_) {
+		return sceneScope_ != kNoInstance && slots_[slot].id == sceneScope_;
 	}
 	return true;
 }

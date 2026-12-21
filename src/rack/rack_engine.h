@@ -1509,13 +1509,17 @@ public:
 	/// (its parameters are never per sound), and, when `setSceneChain` named a chain, the device sits in that chain (Feathers: the engine lane,
 	/// not the post-fx lane or the strip). Whether the CONTROL is capable (a modulation destination) is the table's half, from the descriptor.
 	[[nodiscard]] bool sceneReaches(size_t slot) const noexcept;
-	/// Restrict scenes to the devices of one chain of this engine (`backplane::Graph::kNoChain`: every chain, the default). Drain only.
-	void setSceneChain(size_t chain) noexcept {
-		sceneChain_ = chain;
+	/// **RESTRICT SCENES TO ONE DEVICE OF THIS ENGINE** (Feathers: the root device, the one the engine's sound is, which the host's own chain
+	/// state names; the engine's graph does not keep the host's chains apart). Once called, only that device is reached, and `kNoInstance` reaches
+	/// none; never called, every device is. Drain only.
+	void setSceneScope(DeviceInstanceId device) noexcept {
+		if (sceneScoped_ && sceneScope_ == device) {
+			return;
+		}
+		sceneScoped_ = true;
+		sceneScope_ = device;
 		routesDirty_ = true; // the rows are placed where the inputs are rebuilt
 	}
-	/// TEST SEAM: which chain holds a device (`backplane::Graph::kNoChain`: none).
-	[[nodiscard]] size_t chainOfForTest(DeviceInstanceId id) const noexcept { return graph().chainOf(id); }
 	/// TEST SEAM: the weights as the engine reads them this instant (null cell: 0), and the scene term of a control in span units.
 	[[nodiscard]] SceneWeights sceneWeightsForTest() const noexcept;
 	[[nodiscard]] bool hasOuterSources() const noexcept { return outer_.cell != nullptr; }
@@ -2486,7 +2490,8 @@ private:
 	const std::atomic<const SceneSnapshot*>* sceneSource_ = nullptr;
 	std::atomic<uint64_t> sceneInstalled_ { 0 };
 	size_t sceneWeightFirst_ = kNoSceneWeights;
-	size_t sceneChain_ = backplane::Graph::kNoChain;
+	bool sceneScoped_ = false;
+	DeviceInstanceId sceneScope_ = kNoInstance;
 	std::array<const float*, kSceneCount> sceneCells_ {};
 	std::vector<float> macroRaw_;
 	std::array<float, 8> boundMacro_ {}; ///< `setBoundMacro`'s store (a bound Macros 8's knobs, from a host that keeps its macros elsewhere)

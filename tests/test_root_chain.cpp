@@ -3574,3 +3574,139 @@ TEST_CASE("stereo re-render with the first harmonic removed: a Wavetable with a 
 	REQUIRE(warpIndexOf("Fold") > 0);
 	checkEarsByValue("remove fundamental, fold", build(0.5f, true, 0.3f), build(l, false, 0.0f), build(r, false, 0.0f));
 }
+
+// ---------------------------------------------------------------------------------------------
+// SCENES, THE ENGINE LANE: the puck's sound weights reach the FM Rack's lanes, a sound's offset lands as base + the blend, and a parked FM Rack
+// keeps its scenes.
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+
+/// THE FM ENGINE ON A SYNTH AND A BRIDGE, as the FM-lane cases above stand them: the head built, a note held, lane A's Oscillator in `source`.
+struct SceneStand {
+	ParamSet params;
+	Synth synth { params };
+	ParamBridge bridge;
+	DeviceInstanceId root = kNoInstance;
+	void* surface = nullptr;
+	rack::RackBridge* lane = nullptr;
+	DeviceInstanceId source = kNoInstance;
+	std::vector<float> l = std::vector<float>(256), r = std::vector<float>(256);
+
+	SceneStand() {
+		synth.activate(48000.0, 4096);
+		params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm));
+		params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);
+		params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
+		synth.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge);
+		REQUIRE(bridge.provisionRoot(true));
+		root = bridge.rootDevice();
+		sync();
+		bind();
+		blocks(2); // the audio thread adopts what the provision built at the head of a block
+	}
+	void sync() {
+		(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+		(void)publishEditorLanes(bridge, params, synth);
+	}
+	void bind() {
+		surface = bridge.fxBodies().surfaceOf(root);
+		REQUIRE(surface != nullptr);
+		lane = fr::laneOf(surface, 0)->bridge();
+		source = lane->deviceAtPosition(0);
+		REQUIRE(source != kNoInstance);
+	}
+	/// A BLOCK AS THE PLUGIN RUNS ONE: the weights the synth measured go back to the parameters (one block old), then the render.
+	void block() {
+		params.setWeightSources(synth.soundWeights());
+		(void)publishEditorLanes(bridge, params, synth);
+		synth.render(l.data(), r.data(), 256);
+	}
+	void blocks(int n) {
+		for (int i = 0; i < n; ++i) {
+			block();
+		}
+	}
+	rack::RackEngine& engine() { return fr::laneOf(surface, 0)->engine(); }
+};
+
+size_t fmSourceKey(const char* key) {
+	namespace fsrc = feathers::fx::fmsource;
+	for (size_t i = 0; i < fsrc::kDescriptor.params.size(); ++i) {
+		if (std::string(fsrc::kDescriptor.params[i].key) == key) {
+			return i;
+		}
+	}
+	FAIL("no such key");
+	return 0;
+}
+
+} // namespace
+
+TEST_CASE("scenes, end to end: the puck moves from sound A to sound B and lane A's Level lands at base + the blend of the sounds' offsets, by value, at three positions") {
+	SceneStand s;
+	const size_t level = fmSourceKey("fmsrc_level");
+	const float base = s.lane->fieldAt(s.source, level);
+	REQUIRE(base > 0.3f); // room to move down
+	// A SOUND'S OFFSET, written through the lane's owner, which only takes a control the weights reach: sound B is 0.25 of the span down.
+	REQUIRE(s.lane->sceneOwner().setOffset(s.source, "fmsrc_level", 1, -0.25f));
+	s.synth.noteOn(0, 57, 57, 1.0);
+	float seenB = 0.0f;
+	std::vector<float> landed;
+	for (const double path : { 0.0, 0.5, 1.0 }) {
+		s.params.setBase(static_cast<clap_id>(ParamId::Path), path);
+		s.blocks(40);
+		const SoundWeights w = s.synth.soundWeights();
+		CAPTURE(path);
+		REQUIRE(w.isLive(0));
+		REQUIRE(w.isLive(1));
+		// THE ENGINE READS THE WEIGHTS THE SYNTH MEASURED, scene k = sound k.
+		const rack::SceneWeights read = s.engine().sceneWeightsForTest();
+		CHECK(read[0] == doctest::Approx(w.at(0)).epsilon(1e-5));
+		CHECK(read[1] == doctest::Approx(w.at(1)).epsilon(1e-5));
+		// THE RESTATEMENT: base + (sum of weight x offset) x span (the span of Level is its 0..1 range), clamped.
+		const double want = std::clamp(static_cast<double>(base) + static_cast<double>(w.at(1)) * -0.25, 0.0, 1.0);
+		const float got = s.lane->modulatedFieldAt(s.source, level);
+		CHECK(got == doctest::Approx(static_cast<float>(want)).epsilon(1e-5));
+		landed.push_back(got);
+		seenB = std::max(seenB, static_cast<float>(w.at(1)));
+	}
+	// NOT VACUOUS: the puck really moved between the sounds, and the landed value moved with it, from the base at A to a lower value at B.
+	CHECK(seenB > 0.5f);
+	CHECK(landed[0] == doctest::Approx(base).epsilon(1e-5));
+	CHECK(landed[2] < landed[0] - 0.05f);
+	CHECK(landed[1] < landed[0]);
+	CHECK(landed[1] > landed[2]);
+}
+
+TEST_CASE("scenes: a parked FM Rack keeps its scenes, its own and its lanes', and brings them back under the id it wears") {
+	SceneStand s;
+	CHECK(s.synth.sceneOwner().bound());
+	{
+		const rack::RackEngine& rootEngine = s.synth.laneForTest().engineForTest();
+		const size_t at = rootEngine.slotOf(s.root);
+		CHECK(at != rack::RackEngine::kNoSlot);
+		// A DEVICE OF THE POST-FX LANE IS NOT REACHED: the scope is the root device alone.
+		const size_t clipPos = s.bridge.addFxDevice("clip");
+		s.sync();
+		s.blocks(2);
+		CHECK_FALSE(rootEngine.sceneReaches(rootEngine.slotOf(s.bridge.fxDeviceAt(clipPos))));
+		CHECK(rootEngine.sceneReaches(at));
+		CHECK(rootEngine.sceneAccepts(s.root, "fmrack_master"));
+	}
+	REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 2, 0.1f));
+	REQUIRE(s.lane->sceneOwner().setOffset(s.source, "fmsrc_level", 1, -0.25f));
+	// THE ENGINE SWITCH PARKS THE FM RACK (the Sampler engine takes the root), and switching back unparks it.
+	(void)s.bridge.provisionRootFor(OscType::Sampler);
+	REQUIRE(s.bridge.rootDevice() != s.root);
+	(void)s.bridge.provisionRootFor(OscType::Fm);
+	const DeviceInstanceId back = s.bridge.rootDevice();
+	REQUIRE(back != kNoInstance);
+	REQUIRE(device::sameTag(s.bridge.chainRecord().rowOf(back).tag.data(), fr::kTraits.tag));
+	CHECK(s.bridge.fxBodies().scenes().offsetOf(back, "fmrack_master", 2) == 0.1f);
+	s.root = back;
+	s.sync();
+	s.bind();
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == -0.25f);
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 0) == 0.0f);
+}

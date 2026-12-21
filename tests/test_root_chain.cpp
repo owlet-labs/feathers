@@ -3593,14 +3593,22 @@ struct SceneStand {
 	DeviceInstanceId source = kNoInstance;
 	std::vector<float> l = std::vector<float>(256), r = std::vector<float>(256);
 
-	SceneStand() {
+	/// `seat` false: a fresh plugin whose chains a patch will fill (`adopt`), not one that seats its own FM Rack.
+	explicit SceneStand(bool seat = true) {
 		synth.activate(48000.0, 4096);
 		params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm));
 		params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);
 		params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
 		synth.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge);
-		REQUIRE(bridge.provisionRoot(true));
+		if (seat) {
+			REQUIRE(bridge.provisionRoot(true));
+			adopt();
+		}
+	}
+	/// THE ROOT THE BRIDGE HOLDS, built and adopted (after a patch put it there, or the seat above).
+	void adopt() {
 		root = bridge.rootDevice();
+		REQUIRE(root != kNoInstance);
 		sync();
 		bind();
 		blocks(2); // the audio thread adopts what the provision built at the head of a block
@@ -3709,4 +3717,46 @@ TEST_CASE("scenes: a parked FM Rack keeps its scenes, its own and its lanes', an
 	s.bind();
 	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == -0.25f);
 	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 0) == 0.0f);
+}
+
+TEST_CASE("scenes: a patch saved with scenes loads into a FRESH plugin, value by value: the root device's, and every lane's inside the FM Rack") {
+	std::vector<uint8_t> saved;
+	DeviceInstanceId source = kNoInstance;
+	DeviceInstanceId root = kNoInstance;
+	{
+		SceneStand s;
+		root = s.root;
+		source = s.source;
+		REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 3, 0.2f));
+		REQUIRE(s.synth.sceneOwner().setFlag(s.root, "fmrack_width", rack::SceneFlag::Shared));
+		REQUIRE(s.lane->sceneOwner().setOffset(s.source, "fmsrc_level", 1, -0.25f));
+		REQUIRE(s.lane->sceneOwner().setFlag(s.source, "fmsrc_fine", rack::SceneFlag::Shared));
+		MemoryStream stream;
+		clap_ostream out = stream.out();
+		REQUIRE(saveChainsBlock(&out, s.bridge.chainsPatch()));
+		saved = stream.bytes;
+	}
+	SceneStand fresh(false);
+	MemoryStream stream;
+	stream.bytes = saved;
+	clap_istream in = stream.in();
+	rack::RackPatch patch;
+	bool present = false;
+	REQUIRE(loadChainsBlock(&in, &patch, &present));
+	REQUIRE(present);
+	(void)fresh.bridge.restoreChains(patch);
+	fresh.adopt();
+	REQUIRE(fresh.root == root);
+	const rack::SceneTable& own = fresh.bridge.fxBodies().scenes();
+	CHECK(own.offsetOf(root, "fmrack_master", 3) == 0.2f);
+	CHECK(own.offsetOf(root, "fmrack_master", 0) == 0.0f);
+	CHECK(own.flagOf(root, "fmrack_width") == rack::SceneFlag::Shared);
+	REQUIRE(fresh.source == source);
+	const rack::SceneTable& inner = fresh.lane->sceneTable();
+	CHECK(inner.offsetOf(source, "fmsrc_level", 1) == -0.25f);
+	CHECK(inner.flagOf(source, "fmsrc_fine") == rack::SceneFlag::Shared);
+	// AND THE AUDIO THREAD HOLDS THEM: the lane's snapshot placed the row on the rebuilt device.
+	fresh.blocks(2);
+	REQUIRE(fresh.lane->sceneOwner().current() != nullptr);
+	CHECK(fresh.lane->sceneOwner().current()->placed.size() == 1);
 }

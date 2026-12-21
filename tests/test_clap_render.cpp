@@ -16931,6 +16931,25 @@ struct CatcherRig {
 };
 } // namespace
 
+TEST_CASE("XDND catcher: with its kill switch set in the environment, a host's own drag held over the editor creates no catcher window at all, and the armed trace line says the catcher is disabled and names the variable") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY");
+		return;
+	}
+	::setenv(visage::kCatcherOffVariable, "1", 1); // before the editor's window is built, where it is read
+	struct Restore {
+		~Restore() { ::unsetenv(visage::kCatcherOffVariable); }
+	} restore;
+	const int createdBefore = visage::catchersCreatedForTest();
+	CatcherRig c;
+	auto src = c.beginOwnDrag(); // the host's own drag, the button held over the card
+	c.pumps(10);
+	CHECK(visage::catchersCreatedForTest() == createdBefore); // no catcher window was created
+	CHECK(c.lookUp(*src) == 0); // and nothing aware stands under the pointer for a toplevel-only source
+	CHECK(c.g.rig.logText().find(std::string("catcher DISABLED (") + visage::kCatcherOffVariable + " is set)") != std::string::npos);
+	c.pointer.button(false);
+}
+
 TEST_CASE("XDND catcher: a host's own drag (an ancestor's pid, a WM_STATE-toplevel-only source that ignores the proxy) drops a .wav on the FM Sample card through the catcher, the types are traced, and the source gets accept and a Finished with success") {
 	if (std::getenv("DISPLAY") == nullptr) {
 		MESSAGE("skipped: no DISPLAY");

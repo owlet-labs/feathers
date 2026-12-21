@@ -1046,7 +1046,8 @@ TEST_CASE("fm source: an AM or an RM warp on a Sample oscillator makes the route
 #include "platform_pin.h"
 
 namespace {
-/// A RENDER'S BITS, FNV-1a over its floats' bytes.
+#if FEATHERS_PINNED_PLATFORM
+/// A RENDER'S BITS, FNV-1a over its floats' bytes. (Only the pinned platform compares a hash, so only it defines one.)
 uint64_t hashOf(const std::vector<float>& x) {
 	uint64_t h = 1469598103934665603ull;
 	for (const float f : x) {
@@ -1059,6 +1060,7 @@ uint64_t hashOf(const std::vector<float>& x) {
 	}
 	return h;
 }
+#endif
 /// THE OSCILLATOR'S SAMPLE SLOT FROM A ROW, as a lane's holder builds it, rendered alone: `blocks` calls of 32 at A4.
 std::vector<float> renderSampleRow(const fs::Row& row, const void* storage, int blocks) {
 	feathers::fmx::Controls c;

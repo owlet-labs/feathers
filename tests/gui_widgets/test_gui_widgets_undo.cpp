@@ -970,3 +970,59 @@ TEST_CASE("bound Macros 8 in the synth's strip: knob n IS host parameter Macro n
 	f.bridge.setDeviceControl(bound, m8::kBoundField, 0.0f);
 	CHECK_FALSE(f.bridge.isBoundMacroKnob(bound, 0));
 }
+
+// ---------------------------------------------------------------------------------------------
+// SCENES: A SOUND'S COLUMN OF PER-SOUND OFFSETS FOLLOWS THE SOUND, as its knobs do: a clone copies it, a delete clears it (and an undo brings it
+// back), a reorder carries it. The table is the engine lane's (the bridge's bodies carry it); the entry names a device the case does not
+// build, because the column is about which sound an offset belongs to, not about the device.
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+
+constexpr feathers::DeviceInstanceId kSceneDevice = 77;
+
+float sceneOffsetOf(StackFixture& f, size_t sound) { return f.bridge.fxBodies().scenes().offsetOf(kSceneDevice, "x", sound); }
+
+} // namespace
+
+TEST_CASE("scenes: a cloned sound starts with its source's offsets, and the sounds that shifted along keep theirs") {
+	StackFixture f;
+	REQUIRE(f.stack.visibleCount() == 2);
+	f.bridge.fxBodies().scenes().setOffset(kSceneDevice, "x", 0, 0.3f); // sound A
+	f.bridge.fxBodies().scenes().setOffset(kSceneDevice, "x", 1, -0.2f); // sound B
+	f.stack.clone(0);
+	f.settle();
+	// THE COPY LANDS BESIDE ITS ORIGINAL (slot 1), and B is shifted along to slot 2 with what it had.
+	CHECK(sceneOffsetOf(f, 0) == 0.3f);
+	CHECK(sceneOffsetOf(f, 1) == 0.3f);
+	CHECK(sceneOffsetOf(f, 2) == -0.2f);
+	// ONE UNDO STEP TAKES THE COPY AND ITS COLUMN BACK.
+	REQUIRE(f.history.canUndo());
+	f.history.undo();
+	f.settle();
+	CHECK(sceneOffsetOf(f, 0) == 0.3f);
+	CHECK(sceneOffsetOf(f, 1) == -0.2f);
+	CHECK(sceneOffsetOf(f, 2) == 0.0f);
+}
+
+TEST_CASE("scenes: a deleted sound's column is cleared, an undo brings it back, and a reorder carries each column with its sound") {
+	StackFixture f;
+	f.bridge.fxBodies().scenes().setOffset(kSceneDevice, "x", 0, 0.3f);
+	f.bridge.fxBodies().scenes().setOffset(kSceneDevice, "x", 1, -0.2f);
+	f.stack.reorder(0, 1);
+	f.settle();
+	CHECK(sceneOffsetOf(f, 0) == -0.2f);
+	CHECK(sceneOffsetOf(f, 1) == 0.3f);
+	f.history.undo();
+	f.settle();
+	CHECK(sceneOffsetOf(f, 0) == 0.3f);
+	CHECK(sceneOffsetOf(f, 1) == -0.2f);
+
+	f.stack.deleteSound(1);
+	f.settle();
+	CHECK(sceneOffsetOf(f, 1) == 0.0f);
+	CHECK(sceneOffsetOf(f, 0) == 0.3f); // the other sound's column is not touched
+	f.history.undo();
+	f.settle();
+	CHECK(sceneOffsetOf(f, 1) == -0.2f);
+}

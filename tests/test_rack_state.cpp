@@ -2233,3 +2233,128 @@ TEST_CASE("device names: an instance's user name saves with it, follows it throu
 		}
 	}
 }
+
+// ---------------------------------------------------------------------------------------------
+// SCENES, STATE: a device's per-sound offsets and flags are a keyed per-device member of the patch, carried by the record's carrier, written
+// only where something is held. A patch with none is byte for byte what it was.
+// ---------------------------------------------------------------------------------------------
+
+TEST_CASE("scenes state: a patch with no scenes writes no member and re-saves byte for byte") {
+	rack::RackEngine a(kAxes, hostCatalogue());
+	rack::RackBridge bridge(a);
+	const DeviceInstanceId id = bridge.addDevice(fx::filter::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	bridge.drain();
+	// An entry that says nothing (every offset 0, the default flag) is not written either.
+	bridge.sceneTable().setOffset(id, fx::filter::kDescriptor.params[controlNamed(fx::filter::kDescriptor, "Cutoff")].key, 2, 0.0f);
+
+	std::string first;
+	REQUIRE(rack::rackToText(bridge.patch(), &first));
+	CHECK(first.find("scenes") == std::string::npos);
+
+	rack::RackPatch parsed;
+	REQUIRE(rack::parseRackText(first, &parsed));
+	rack::RackEngine b(kAxes, hostCatalogue());
+	rack::RackBridge fresh(b);
+	(void)fresh.loadPatch(parsed);
+	fresh.drain();
+	std::string second;
+	REQUIRE(rack::rackToText(fresh.patch(), &second));
+	CHECK(second == first);
+}
+
+TEST_CASE("scenes state: offsets and flags round trip into a fresh bridge, value by value, under the id the device ends up wearing") {
+	rack::RackEngine a(kAxes, hostCatalogue());
+	rack::RackBridge bridge(a);
+	const DeviceInstanceId id = bridge.addDevice(fx::filter::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	bridge.drain();
+	const device::Descriptor& d = fx::filter::kDescriptor;
+	const char* cutoff = d.params[controlNamed(d, "Cutoff")].key;
+	const char* other = d.params[controlNamed(d, "Resonance")].key;
+	REQUIRE(bridge.sceneTable().setOffset(id, cutoff, 0, 0.125f));
+	REQUIRE(bridge.sceneTable().setOffset(id, cutoff, 5, -0.375f));
+	REQUIRE(bridge.sceneTable().setFlag(id, other, rack::SceneFlag::Shared));
+
+	std::string text;
+	REQUIRE(rack::rackToText(bridge.patch(), &text));
+	CHECK(text.find("scenes") != std::string::npos);
+	rack::RackPatch parsed;
+	REQUIRE(rack::parseRackText(text, &parsed));
+
+	rack::RackEngine b(kAxes, hostCatalogue());
+	rack::RackBridge fresh(b);
+	(void)fresh.loadPatch(parsed);
+	fresh.drain();
+	const DeviceInstanceId worn = fresh.deviceAtPosition(0);
+	REQUIRE(worn != kNoInstance);
+	const rack::SceneTable& t = fresh.sceneTable();
+	CHECK(t.offsetOf(worn, cutoff, 0) == 0.125f);
+	CHECK(t.offsetOf(worn, cutoff, 5) == -0.375f);
+	CHECK(t.offsetOf(worn, cutoff, 1) == 0.0f);
+	CHECK(t.flagOf(worn, other) == rack::SceneFlag::Shared);
+	CHECK(t.flagOf(worn, cutoff) == rack::SceneFlag::Default);
+	// A SECOND SAVE IS THE FIRST.
+	std::string again;
+	REQUIRE(rack::rackToText(fresh.patch(), &again));
+	CHECK(again == text);
+}
+
+TEST_CASE("scenes state: a duplicated device carries its scenes under its own id, the original keeps its own, and deleting the original leaves the copy's") {
+	rack::RackEngine a(kAxes, hostCatalogue());
+	rack::RackBridge bridge(a);
+	const DeviceInstanceId id = bridge.addDevice(fx::filter::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	bridge.drain();
+	const device::Descriptor& d = fx::filter::kDescriptor;
+	const char* cutoff = d.params[controlNamed(d, "Cutoff")].key;
+	REQUIRE(bridge.sceneTable().setOffset(id, cutoff, 2, 0.5f));
+	REQUIRE(bridge.sceneTable().setFlag(id, d.params[controlNamed(d, "Resonance")].key, rack::SceneFlag::Shared));
+
+	const DeviceInstanceId ids[] = { id };
+	const rack::Fragment fragment = rack::liftFragment(bridge, ids);
+	REQUIRE(fragment.size() == 1);
+	const rack::PlaceResult placed = rack::placeFragment(bridge, fragment, 1, rack::PlaceIds::Fresh, false);
+	REQUIRE(placed.placed.size() == 1);
+	const DeviceInstanceId copy = placed.placed.front();
+	REQUIRE(copy != id);
+
+	const rack::SceneTable& t = bridge.sceneTable();
+	CHECK(t.offsetOf(copy, cutoff, 2) == 0.5f);
+	CHECK(t.flagOf(copy, d.params[controlNamed(d, "Resonance")].key) == rack::SceneFlag::Shared);
+	CHECK(t.offsetOf(id, cutoff, 2) == 0.5f);
+	// INDEPENDENT: moving the copy's offset leaves the original's.
+	REQUIRE(bridge.sceneTable().setOffset(copy, cutoff, 2, -0.25f));
+	CHECK(t.offsetOf(id, cutoff, 2) == 0.5f);
+	CHECK(t.offsetOf(copy, cutoff, 2) == -0.25f);
+	// THE SAVED PATCH NAMES BOTH, under their own ids.
+	const rack::RackPatch patch = bridge.patch();
+	size_t withScenes = 0;
+	for (const rack::RackPatch::Device& dev : patch.device) {
+		withScenes += dev.scenes.empty() ? 0 : 1;
+	}
+	CHECK(withScenes == 2);
+}
+
+TEST_CASE("scenes lifetime: a bridge destroyed before the engine it was handed leaves the engine with no source and no snapshot, and the engine goes on") {
+	auto engine = std::make_unique<rack::RackEngine>(kAxes, hostCatalogue());
+	engine->setSceneWeightSource(0); // weights are read from the engine's own cells, so a scene write is taken
+	const char* cutoff = fx::filter::kDescriptor.params[controlNamed(fx::filter::kDescriptor, "Cutoff")].key;
+	std::vector<float> l(64, 0.1f), r(64, 0.1f);
+	{
+		auto bridge = std::make_unique<rack::RackBridge>(*engine);
+		const DeviceInstanceId id = bridge->addDevice(fx::filter::kTraits.tag);
+		REQUIRE(id != kNoInstance);
+		bridge->drain();
+		REQUIRE(bridge->sceneOwner().setOffset(id, cutoff, 1, 0.25f));
+		engine->processStereo(l.data(), r.data(), 64, backplane::unknownBlock()); // the head of this block installs the snapshot
+		CHECK(engine->sceneSourceForTest() != nullptr);
+		CHECK(engine->installedSceneSerial() == bridge->sceneOwner().current()->serial);
+		bridge.reset(); // the owner and its snapshot go first
+	}
+	// THE ENGINE HOLDS NOTHING OF THE DEAD OWNER, and its next block neither polls a dead atomic nor reads a freed row.
+	CHECK(engine->sceneSourceForTest() == nullptr);
+	CHECK(engine->installedSceneSerial() == 0);
+	engine->processStereo(l.data(), r.data(), 64, backplane::unknownBlock());
+	engine.reset();
+}

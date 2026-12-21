@@ -107,11 +107,12 @@ SlotState readSlotState(const ParamBridge& bridge, size_t slot) {
 		                 bridge.soundVariations().sound[at] },
 		               { bridge.value(static_cast<clap_id>(soundParam(at, SoundField::PlaceX))),
 		                 bridge.value(static_cast<clap_id>(soundParam(at, SoundField::PlaceY))) },
-		               bridge.soundHues().index[at] };
+		               bridge.soundHues().index[at], {}, {}, {} };
 	for (size_t k = 0; k < kPerSoundKnobCount; ++k) {
 		state.knobs[k] = bridge.value(static_cast<clap_id>(perSoundKnobParam(at, k)));
 	}
 	state.curve = bridge.spectralCurve(at);
+	state.scenes = bridge.sceneColumn(at);
 	return state;
 }
 
@@ -155,6 +156,10 @@ void writeSlotState(ParamBridge& bridge, size_t slot, const SlotState& state) {
 			bridge.setValue(id, state.knobs[k]);
 			bridge.endGesture(id);
 		}
+	}
+	// AND ITS COLUMN OF PER-SOUND OFFSETS, when it moved (a restore that never touched one writes none).
+	if (bridge.sceneColumn(at) != state.scenes) {
+		bridge.setSceneColumn(at, state.scenes);
 	}
 	// AND ITS CURVE, when it moved (setSpectralCurve is not an edit for a curve that did not).
 	bridge.setSpectralCurve(at, state.curve);

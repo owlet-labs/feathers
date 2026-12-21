@@ -3574,3 +3574,247 @@ TEST_CASE("stereo re-render with the first harmonic removed: a Wavetable with a 
 	REQUIRE(warpIndexOf("Fold") > 0);
 	checkEarsByValue("remove fundamental, fold", build(0.5f, true, 0.3f), build(l, false, 0.0f), build(r, false, 0.0f));
 }
+
+// ---------------------------------------------------------------------------------------------
+// SCENES, THE ENGINE LANE: the puck's sound weights reach the FM Rack's lanes, a sound's offset lands as base + the blend, and a parked FM Rack
+// keeps its scenes.
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+
+/// THE FM ENGINE ON A SYNTH AND A BRIDGE, as the FM-lane cases above stand them: the head built, a note held, lane A's Oscillator in `source`.
+struct SceneStand {
+	ParamSet params;
+	Synth synth { params };
+	ParamBridge bridge;
+	DeviceInstanceId root = kNoInstance;
+	void* surface = nullptr;
+	rack::RackBridge* lane = nullptr;
+	DeviceInstanceId source = kNoInstance;
+	std::vector<float> l = std::vector<float>(256), r = std::vector<float>(256);
+
+	/// `seat` false: a fresh plugin whose chains a patch will fill (`adopt`), not one that seats its own FM Rack.
+	explicit SceneStand(bool seat = true) {
+		synth.activate(48000.0, 4096);
+		params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Fm));
+		params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);
+		params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
+		synth.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge);
+		if (seat) {
+			REQUIRE(bridge.provisionRoot(true));
+			adopt();
+		}
+	}
+	/// THE ROOT THE BRIDGE HOLDS, built and adopted (after a patch put it there, or the seat above).
+	void adopt() {
+		root = bridge.rootDevice();
+		REQUIRE(root != kNoInstance);
+		sync();
+		bind();
+		blocks(2); // the audio thread adopts what the provision built at the head of a block
+	}
+	void sync() {
+		(void)synth.provisionDevices(bridge.chainState(), bridge.publishedChains().sequence(), &bridge.fxBodies());
+		(void)publishEditorLanes(bridge, params, synth);
+	}
+	void bind() {
+		surface = bridge.fxBodies().surfaceOf(root);
+		REQUIRE(surface != nullptr);
+		lane = fr::laneOf(surface, 0)->bridge();
+		source = lane->deviceAtPosition(0);
+		REQUIRE(source != kNoInstance);
+	}
+	/// A BLOCK AS THE PLUGIN RUNS ONE: the weights the synth measured go back to the parameters (one block old), then the render.
+	void block() {
+		params.setWeightSources(synth.soundWeights());
+		(void)publishEditorLanes(bridge, params, synth);
+		synth.render(l.data(), r.data(), 256);
+	}
+	void blocks(int n) {
+		for (int i = 0; i < n; ++i) {
+			block();
+		}
+	}
+	rack::RackEngine& engine() { return fr::laneOf(surface, 0)->engine(); }
+};
+
+size_t fmSourceKey(const char* key) {
+	namespace fsrc = feathers::fx::fmsource;
+	for (size_t i = 0; i < fsrc::kDescriptor.params.size(); ++i) {
+		if (std::string(fsrc::kDescriptor.params[i].key) == key) {
+			return i;
+		}
+	}
+	FAIL("no such key");
+	return 0;
+}
+
+} // namespace
+
+TEST_CASE("scenes, end to end: the puck moves from sound A to sound B and lane A's Level lands at base + the blend of the sounds' offsets, by value, at three positions") {
+	SceneStand s;
+	const size_t level = fmSourceKey("fmsrc_level");
+	const float base = s.lane->fieldAt(s.source, level);
+	REQUIRE(base > 0.3f); // room to move down
+	// A SOUND'S OFFSET, written through the lane's owner, which only takes a control the weights reach: sound B is 0.25 of the span down.
+	REQUIRE(s.lane->sceneOwner().setOffset(s.source, "fmsrc_level", 1, -0.25f));
+	s.synth.noteOn(0, 57, 57, 1.0);
+	float seenB = 0.0f;
+	std::vector<float> landed;
+	for (const double path : { 0.0, 0.5, 1.0 }) {
+		s.params.setBase(static_cast<clap_id>(ParamId::Path), path);
+		s.blocks(40);
+		const SoundWeights w = s.synth.soundWeights();
+		CAPTURE(path);
+		REQUIRE(w.isLive(0));
+		REQUIRE(w.isLive(1));
+		// THE ENGINE READS THE WEIGHTS THE SYNTH MEASURED, scene k = sound k.
+		const rack::SceneWeights read = s.engine().sceneWeightsForTest();
+		CHECK(read[0] == doctest::Approx(w.at(0)).epsilon(1e-5));
+		CHECK(read[1] == doctest::Approx(w.at(1)).epsilon(1e-5));
+		// THE RESTATEMENT: base + (sum of weight x offset) x span (the span of Level is its 0..1 range), clamped.
+		const double want = std::clamp(static_cast<double>(base) + static_cast<double>(w.at(1)) * -0.25, 0.0, 1.0);
+		const float got = s.lane->modulatedFieldAt(s.source, level);
+		CHECK(got == doctest::Approx(static_cast<float>(want)).epsilon(1e-5));
+		landed.push_back(got);
+		seenB = std::max(seenB, static_cast<float>(w.at(1)));
+	}
+	// NOT VACUOUS: the puck really moved between the sounds, and the landed value moved with it, from the base at A to a lower value at B.
+	CHECK(seenB > 0.5f);
+	CHECK(landed[0] == doctest::Approx(base).epsilon(1e-5));
+	CHECK(landed[2] < landed[0] - 0.05f);
+	CHECK(landed[1] < landed[0]);
+	CHECK(landed[1] > landed[2]);
+}
+
+TEST_CASE("scenes: a parked FM Rack keeps its scenes, its own and its lanes', and brings them back under the id it wears") {
+	SceneStand s;
+	CHECK(s.synth.sceneOwner().bound());
+	{
+		const rack::RackEngine& rootEngine = s.synth.laneForTest().engineForTest();
+		const size_t at = rootEngine.slotOf(s.root);
+		CHECK(at != rack::RackEngine::kNoSlot);
+		// A DEVICE OF THE POST-FX LANE IS NOT REACHED: the scope is the root device alone.
+		const size_t clipPos = s.bridge.addFxDevice("clip");
+		s.sync();
+		s.blocks(2);
+		CHECK_FALSE(rootEngine.sceneReaches(rootEngine.slotOf(s.bridge.fxDeviceAt(clipPos))));
+		CHECK(rootEngine.sceneReaches(at));
+		CHECK(rootEngine.sceneAccepts(s.root, "fmrack_master"));
+	}
+	REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 2, 0.1f));
+	REQUIRE(s.lane->sceneOwner().setOffset(s.source, "fmsrc_level", 1, -0.25f));
+	// THE ENGINE SWITCH PARKS THE FM RACK (the Sampler engine takes the root), and switching back unparks it.
+	(void)s.bridge.provisionRootFor(OscType::Sampler);
+	REQUIRE(s.bridge.rootDevice() != s.root);
+	(void)s.bridge.provisionRootFor(OscType::Fm);
+	const DeviceInstanceId back = s.bridge.rootDevice();
+	REQUIRE(back != kNoInstance);
+	REQUIRE(device::sameTag(s.bridge.chainRecord().rowOf(back).tag.data(), fr::kTraits.tag));
+	CHECK(s.bridge.fxBodies().scenes().offsetOf(back, "fmrack_master", 2) == 0.1f);
+	s.root = back;
+	s.sync();
+	s.bind();
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == -0.25f);
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 0) == 0.0f);
+}
+
+TEST_CASE("scenes: a patch saved with scenes loads into a FRESH plugin, value by value: the root device's, and every lane's inside the FM Rack") {
+	std::vector<uint8_t> saved;
+	DeviceInstanceId source = kNoInstance;
+	DeviceInstanceId root = kNoInstance;
+	{
+		SceneStand s;
+		root = s.root;
+		source = s.source;
+		REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 3, 0.2f));
+		REQUIRE(s.synth.sceneOwner().setFlag(s.root, "fmrack_width", rack::SceneFlag::Shared));
+		REQUIRE(s.lane->sceneOwner().setOffset(s.source, "fmsrc_level", 1, -0.25f));
+		REQUIRE(s.lane->sceneOwner().setFlag(s.source, "fmsrc_fine", rack::SceneFlag::Shared));
+		MemoryStream stream;
+		clap_ostream out = stream.out();
+		REQUIRE(saveChainsBlock(&out, s.bridge.chainsPatch()));
+		saved = stream.bytes;
+	}
+	SceneStand fresh(false);
+	MemoryStream stream;
+	stream.bytes = saved;
+	clap_istream in = stream.in();
+	rack::RackPatch patch;
+	bool present = false;
+	REQUIRE(loadChainsBlock(&in, &patch, &present));
+	REQUIRE(present);
+	(void)fresh.bridge.restoreChains(patch);
+	fresh.adopt();
+	REQUIRE(fresh.root == root);
+	const rack::SceneTable& own = fresh.bridge.fxBodies().scenes();
+	CHECK(own.offsetOf(root, "fmrack_master", 3) == 0.2f);
+	CHECK(own.offsetOf(root, "fmrack_master", 0) == 0.0f);
+	CHECK(own.flagOf(root, "fmrack_width") == rack::SceneFlag::Shared);
+	REQUIRE(fresh.source == source);
+	const rack::SceneTable& inner = fresh.lane->sceneTable();
+	CHECK(inner.offsetOf(source, "fmsrc_level", 1) == -0.25f);
+	CHECK(inner.flagOf(source, "fmsrc_fine") == rack::SceneFlag::Shared);
+	// AND THE AUDIO THREAD HOLDS THEM: the lane's snapshot placed the row on the rebuilt device.
+	fresh.blocks(2);
+	REQUIRE(fresh.lane->sceneOwner().current() != nullptr);
+	CHECK(fresh.lane->sceneOwner().current()->placed.size() == 1);
+}
+
+TEST_CASE("scenes: reach follows the engine: the Sampler engine's root device takes part, the parked FM Rack no longer does, and the post-fx lane never does") {
+	SceneStand s;
+	const rack::RackEngine& engine = s.synth.laneForTest().engineForTest();
+	const DeviceInstanceId fmRoot = s.root;
+	CHECK(engine.sceneReaches(engine.slotOf(fmRoot)));
+	const size_t clipPos = s.bridge.addFxDevice("clip");
+	// THE ENGINE SWITCH: the Sampler's device becomes the root, and the scenes' scope follows it at the next converge.
+	s.params.setBase(static_cast<clap_id>(ParamId::OscType), static_cast<double>(OscType::Sampler));
+	(void)s.bridge.provisionRootFor(OscType::Sampler);
+	const DeviceInstanceId sampler = s.bridge.rootDevice();
+	REQUIRE(sampler != kNoInstance);
+	REQUIRE(sampler != fmRoot);
+	s.sync();
+	s.blocks(3);
+	REQUIRE(engine.slotOf(sampler) != rack::RackEngine::kNoSlot);
+	CHECK(engine.sceneReaches(engine.slotOf(sampler)));
+	CHECK(s.synth.sceneOwner().setOffset(sampler, "smp_fine", 2, 0.1f)); // a continuous destination of the Sampler device
+	CHECK_FALSE(s.synth.sceneOwner().setOffset(sampler, "smp_root", 2, 0.1f)); // a stepped one is not per sound in this cut
+	CHECK_FALSE(s.synth.sceneOwner().setOffset(s.bridge.fxDeviceAt(clipPos), "clip_drive", 2, 0.1f));
+	CHECK_FALSE(engine.sceneReaches(engine.slotOf(s.bridge.fxDeviceAt(clipPos))));
+}
+
+TEST_CASE("scenes lifetime: a carrier that goes away leaves the lane's owner unbound, not pointing at freed memory; an empty root chain scopes the scenes to nothing") {
+	LaneRack lane;
+	FxChain fx = defaultFxChain();
+	ModRack strip = defaultModRack();
+	{
+		ContainerBodies local;
+		(void)lane.provision(fx, strip, &local);
+		CHECK(lane.sceneOwner().bound());
+	} // the carrier dies with its caller
+	CHECK_FALSE(lane.sceneOwner().bound()); // the owner reads as unbound: it never touches the dead table
+	CHECK_FALSE(lane.sceneOwner().setOffset(1, "x", 0, 0.1f));
+	lane.sceneOwner().service(); // and its beat is a no-op
+	// NO CARRIER AT ALL: the previous one is forgotten.
+	{
+		ContainerBodies again;
+		(void)lane.provision(fx, strip, &again);
+		CHECK(lane.sceneOwner().bound());
+		(void)lane.provision(fx, strip, nullptr);
+		CHECK_FALSE(lane.sceneOwner().bound());
+	}
+}
+
+TEST_CASE("scenes reach: an engine with no root device (classic, Additive, Pluck, Drum) scopes the scenes to nothing, and the fx lane's devices are not reached") {
+	SceneStand s(false);
+	s.sync();
+	const size_t pos = s.bridge.addFxDevice("clip");
+	REQUIRE(pos != kNoPosition);
+	s.sync();
+	s.blocks(3);
+	const rack::RackEngine& engine = s.synth.laneForTest().engineForTest();
+	const DeviceInstanceId clip = s.bridge.fxDeviceAt(pos);
+	REQUIRE(engine.slotOf(clip) != rack::RackEngine::kNoSlot);
+	CHECK_FALSE(engine.sceneReaches(engine.slotOf(clip)));
+	CHECK_FALSE(s.synth.sceneOwner().setOffset(clip, "clip_drive", 0, 0.1f));
+}

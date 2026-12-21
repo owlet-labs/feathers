@@ -361,6 +361,8 @@ public:
 	/// **HOW LATE THE LANE LEAVES THE OUTPUT, IN SAMPLES** (backlog JM) — the serial sum of what its devices
 	/// declare, at the rate `activate` was handed. The voices add none (a latent device never runs per
 	/// voice), so this is the plugin's whole latency. AUDIO THREAD, or while nothing renders.
+	/// **THE SCENES OF THE ENGINE LANE** — the writer and publisher of per-sound offsets for the root chain's devices (see `LaneRack::sceneOwner`).
+	[[nodiscard]] rack::SceneOwner& sceneOwner() noexcept { return lane_.sceneOwner(); }
 	[[nodiscard]] uint32_t latencySamples() const noexcept { return lane_.latencySamples(sampleRate_); }
 	/// TEST ONLY: the per-voice road's gain delay the last block used (0 without a latent per-voice device).
 	[[nodiscard]] uint32_t perVoiceGainDelayForTest() const noexcept { return gainDelay_; }

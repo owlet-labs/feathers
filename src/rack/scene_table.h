@@ -26,22 +26,27 @@
 // host's modulation, so the blend is `clamp(base + that)` and a control with no entry, or with offset 0 in every scene, resolves to its
 // base to the bit. A stored offset is never rewritten when the base moves: the base is a live trim under every scene.
 //
-// TWO HALVES. `SceneTable` is the message thread's: keyed by device instance id and control key, sparse, edited by the three
-// operations a UI needs. `SceneSnapshot` is what the audio thread reads: the table resolved against one engine's slots into a flat sorted
-// array, built on the message thread and handed over at a drain (`RackEngine::installScenes`), so no block allocates and a reader is never
-// inside a block that a publish changes. The snapshot names each row's slot AND the build that stood there (`Slot::built`), because an
-// address is not an identity under a pool that reuses slots.
+// TWO HALVES. `SceneTable` is the message thread's: keyed by device instance id and control key, sparse, edited by the operations a UI
+// needs, and CARRIED BY `ContainerBodies` beside each device's body so every road that carries a body (load, save, undo, a fragment, a
+// parked engine) carries its scenes. `SceneSnapshot` is what the audio thread reads: rows keyed by instance id and key hash, built on the
+// message thread and handed over through an atomic pointer the engine polls at its drain (`RackEngine::installScenes`), so no block
+// allocates and a reader is never inside a block that a publish changes. THE ENGINE PLACES THE ROWS ITSELF (slot, control index) at the
+// install and at every rebuild of its inputs, into storage the snapshot reserved, so a device replaced under one id is handled by
+// construction: an address is not an identity under a pool that reuses slots.
 
 #include "device/registry.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace feathers::rack {
@@ -51,19 +56,54 @@ inline constexpr size_t kSceneCount = 8;
 using SceneWeights = std::array<float, kSceneCount>;
 using SceneOffsets = std::array<float, kSceneCount>;
 
-/// ONE CONTROL'S ROW IN A SNAPSHOT, as the audio thread reads it.
+/// FNV-1a over a control key (`device::keyHash`'s function), for a string the caller holds as a view.
+[[nodiscard]] constexpr uint64_t sceneKeyHash(std::string_view key) noexcept {
+	uint64_t h = 14695981039346656037ull;
+	for (const char c : key) {
+		h = (h ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+	}
+	return h;
+}
+
+/// WHETHER A CONTROL IS PER SOUND, when the user has said otherwise than the default (continuous destinations: per sound; stepped, Choice and
+/// switch destinations: shared). Stored only where it differs.
+enum class SceneFlag : uint8_t { Default, Shared, PerSound };
+
+/// ONE SOUND'S OFFSET FOR ONE CONTROL, named across every table of a host: `table` is the host's own index of the table (the engine lane's, a
+/// lane of the FM Rack's), so a sound's whole column can be read, copied to another sound, and put back.
+struct SceneCell {
+	uint32_t table = 0;
+	DeviceInstanceId device = kNoInstance;
+	std::string key;
+	float offset = 0.0f;
+	friend bool operator==(const SceneCell&, const SceneCell&) = default;
+};
+
+/// ONE ROW OF A SNAPSHOT, as the message thread builds it: which device, which control (by key hash), and its offsets.
 struct SceneRow {
-	uint32_t slot = 0;
-	uint32_t control = 0;
-	uint64_t built = 0; ///< `Slot::built` when the row was resolved: a slot reused since is not this row's
+	DeviceInstanceId device = kNoInstance;
+	uint64_t keyHash = 0;
 	SceneOffsets offset {};
 };
 
-/// WHAT THE AUDIO THREAD READS: rows sorted by (slot, control). Immutable once handed to an engine.
+/// A ROW AS THE ENGINE PLACED IT: the slot it found the device in and the control it found the key at, sorted by (slot, control).
+struct ScenePlaced {
+	uint32_t slot = 0;
+	uint32_t control = 0;
+	SceneOffsets offset {};
+};
+
+/// WHAT THE AUDIO THREAD READS. `rows` is immutable once published; `placed` is the one engine's own working storage, reserved to
+/// `rows.size()` here so the engine fills it without allocating. A snapshot is therefore handed to ONE engine.
 struct SceneSnapshot {
+	/// A MONOTONIC STAMP, from one counter, set where the snapshot is made: an engine tells "the one I hold" from "the one published" by it,
+	/// never by address (a freed snapshot's address comes back).
+	uint64_t serial = 0;
 	std::vector<SceneRow> rows;
-	/// Entries the table held that this engine could not take: no such device or key here, or a control a route cannot reach.
-	size_t refused = 0;
+	mutable std::vector<ScenePlaced> placed;
+	/// How many rows the engine's last placement could not take (no such device or key here, a control a route cannot reach, a device the
+	/// weights do not reach). Written by the engine at a placement.
+	mutable std::atomic<uint32_t> refused { 0 };
 };
 
 /// THE MESSAGE THREAD'S TABLE. Every method is for the main thread; none is called from a block.
@@ -73,7 +113,18 @@ public:
 		DeviceInstanceId device = kNoInstance;
 		std::string key;
 		SceneOffsets offset {};
+		SceneFlag flag = SceneFlag::Default;
+		/// WHETHER THIS ENTRY SAYS ANYTHING: an offset off zero, or a flag off its default. An entry that does not is not written.
+		[[nodiscard]] bool carries() const noexcept {
+			return flag != SceneFlag::Default || std::any_of(offset.begin(), offset.end(), [](float f) { return f != 0.0f; });
+		}
+		friend bool operator==(const Entry&, const Entry&) = default;
 	};
+
+	SceneTable() = default;
+	// A table copied or assigned takes the other's revision: the same content has the same stamp, and a different one a fresh one.
+	SceneTable(const SceneTable&) = default;
+	SceneTable& operator=(const SceneTable&) = default;
 
 	/// (1) EDIT, with scene `scene` as the target: its offset is the hand's value less the base, in span units. The base is not touched.
 	/// `span` is the control's `device::routeSpanOf`. Refused for a zero span or a scene out of range.
@@ -90,11 +141,12 @@ public:
 			return false;
 		}
 		entryFor(device, key).offset[scene] = offset;
+		touch();
 		return true;
 	}
 
 	/// (2) SET SCENE `scene` FROM THE PRESENT BLEND: for every entry, `offset[scene] = sum_j weights[j] * offset[j]`, taken from the offsets as
-	/// they stand before the write. It freezes what the puck is playing into one scene; an entry that never held an offset contributes 0.
+	/// they stand before the write.
 	bool setFromBlend(size_t scene, const SceneWeights& weights) {
 		if (scene >= kSceneCount) {
 			return false;
@@ -106,10 +158,11 @@ public:
 			}
 			e.offset[scene] = static_cast<float>(sum);
 		}
+		touch();
 		return true;
 	}
 
-	/// (3) COPY scene `from` to scene `to`, for every entry.
+	/// (3) COPY scene `from` to scene `to`, for every entry. A SOUND'S CLONE is this: the new sound starts as a copy of its source's column.
 	bool copyScene(size_t from, size_t to) {
 		if (from >= kSceneCount || to >= kSceneCount) {
 			return false;
@@ -117,7 +170,63 @@ public:
 		for (Entry& e : entries_) {
 			e.offset[to] = e.offset[from];
 		}
+		touch();
 		return true;
+	}
+
+	/// One sound's whole column to zero (a deleted sound's).
+	void clearScene(size_t scene) {
+		if (scene >= kSceneCount) {
+			return;
+		}
+		for (Entry& e : entries_) {
+			e.offset[scene] = 0.0f;
+		}
+		touch();
+	}
+
+	/// **THE COLUMNS FOLLOW THEIR SOUNDS** (`rekeyLikes`' rule): a column of a sound in `movedTo` goes to where that sound now stands, a column of
+	/// `drop` (a deleted sound's) is zeroed, and every other column stays. Destinations are written after every source is lifted.
+	void remapScenes(const std::array<std::optional<size_t>, kSceneCount>& movedTo, std::optional<size_t> drop) {
+		for (Entry& e : entries_) {
+			const SceneOffsets was = e.offset;
+			for (size_t k = 0; k < kSceneCount; ++k) {
+				if (movedTo[k].has_value() || (drop.has_value() && *drop == k)) {
+					e.offset[k] = 0.0f;
+				}
+			}
+			for (size_t k = 0; k < kSceneCount; ++k) {
+				if (movedTo[k].has_value() && *movedTo[k] < kSceneCount) {
+					e.offset[*movedTo[k]] = was[k];
+				}
+			}
+		}
+		touch();
+	}
+
+	/// One sound's column as it stands, entry by entry in table order, and a way to put one back (for an undo).
+	[[nodiscard]] std::vector<float> columnOf(size_t scene) const {
+		std::vector<float> out;
+		out.reserve(entries_.size());
+		for (const Entry& e : entries_) {
+			out.push_back(scene < kSceneCount ? e.offset[scene] : 0.0f);
+		}
+		return out;
+	}
+
+	/// THE FLAG. `Shared` on a control drops its offsets (an opt-out stores no offset for it in any scene); `PerSound` or `Default` leave them.
+	bool setFlag(DeviceInstanceId device, std::string_view key, SceneFlag flag) {
+		Entry& e = entryFor(device, key);
+		e.flag = flag;
+		if (flag == SceneFlag::Shared) {
+			e.offset = {};
+		}
+		touch();
+		return true;
+	}
+	[[nodiscard]] SceneFlag flagOf(DeviceInstanceId device, std::string_view key) const {
+		const Entry* e = find(device, key);
+		return e != nullptr ? e->flag : SceneFlag::Default;
 	}
 
 	/// Drop a control's entry (every scene), or every entry of a device. Returns whether anything went.
@@ -127,12 +236,49 @@ public:
 			return false;
 		}
 		entries_.erase(it);
+		touch();
 		return true;
 	}
 	bool clearDevice(DeviceInstanceId device) {
 		const size_t before = entries_.size();
 		entries_.erase(std::remove_if(entries_.begin(), entries_.end(), [&](const Entry& e) { return e.device == device; }), entries_.end());
-		return entries_.size() != before;
+		if (entries_.size() == before) {
+			return false;
+		}
+		touch();
+		return true;
+	}
+	void clear() {
+		if (!entries_.empty()) {
+			entries_.clear();
+			touch();
+		}
+	}
+
+	/// WHAT A DEVICE SAYS, to save or to carry: its entries that carry something, without the id. And the same put under another id (a load, a
+	/// duplicate, an engine parked and brought back), replacing whatever that id held.
+	[[nodiscard]] std::vector<Entry> entriesOf(DeviceInstanceId device) const {
+		std::vector<Entry> out;
+		for (const Entry& e : entries_) {
+			if (e.device == device && e.carries()) {
+				out.push_back(e);
+			}
+		}
+		return out;
+	}
+	void replaceDevice(DeviceInstanceId device, const std::vector<Entry>& entries) {
+		const bool had = std::any_of(entries_.begin(), entries_.end(), [&](const Entry& e) { return e.device == device; });
+		if (!had && entries.empty()) {
+			return;
+		}
+		entries_.erase(std::remove_if(entries_.begin(), entries_.end(), [&](const Entry& e) { return e.device == device; }), entries_.end());
+		for (const Entry& e : entries) {
+			if (e.carries()) {
+				entries_.push_back(e);
+				entries_.back().device = device;
+			}
+		}
+		touch();
 	}
 
 	/// What the table holds for a control, by value; 0 for no entry.
@@ -145,47 +291,35 @@ public:
 	}
 	[[nodiscard]] bool has(DeviceInstanceId device, std::string_view key) const { return find(device, key) != nullptr; }
 	[[nodiscard]] size_t size() const noexcept { return entries_.size(); }
+	[[nodiscard]] bool empty() const noexcept { return entries_.empty(); }
 	[[nodiscard]] const std::vector<Entry>& entries() const noexcept { return entries_; }
 
-	/// RESOLVE AGAINST ONE ENGINE (`Engine` is a `RackEngine`; a template so this header stays free of the engine's): each entry's device to
-	/// its slot, its key to the control index, and keep the continuous, route-reachable ones. Message thread.
-	template <class Engine>
-	[[nodiscard]] std::unique_ptr<SceneSnapshot> snapshotFor(const Engine& engine) const {
+	/// **A STAMP THAT MOVES WITH EVERY CHANGE**, from one process-wide counter, so two tables never share a stamp unless one is a copy of the
+	/// other. A fresh, empty table is 0. The owner republishes a snapshot when it differs from what it last published.
+	[[nodiscard]] uint64_t revision() const noexcept { return revision_; }
+
+	/// THE AUDIO THREAD'S VIEW: a row per entry that is not opted out (`Shared`), keyed by id and key hash, with room reserved for the
+	/// engine to place them in. Message thread.
+	[[nodiscard]] std::unique_ptr<SceneSnapshot> snapshot() const {
 		auto out = std::make_unique<SceneSnapshot>();
+		static std::atomic<uint64_t> serials { 0 };
+		out->serial = serials.fetch_add(1, std::memory_order_relaxed) + 1;
 		out->rows.reserve(entries_.size());
 		for (const Entry& e : entries_) {
-			const size_t slot = engine.slotOf(e.device);
-			const device::Descriptor* desc = slot == Engine::kNoSlot ? nullptr : engine.descriptorAt(slot);
-			if (desc == nullptr || !engine.sceneReaches(slot)) {
-				++out->refused;
+			if (e.flag == SceneFlag::Shared) {
 				continue;
 			}
-			size_t control = desc->params.size();
-			for (size_t i = 0; i < desc->params.size(); ++i) {
-				if (desc->params[i].key != nullptr && e.key == desc->params[i].key) {
-					control = i;
-					break;
-				}
-			}
-			// WHAT A SCENE MAY HOLD IS WHAT A ROUTE MAY REACH, continuous only in this stage: a stepped or Choice control has no blend.
-			if (control >= desc->params.size() || !desc->params[control].modulatable || desc->params[control].stepped) {
-				++out->refused;
-				continue;
-			}
-			SceneRow row;
-			row.slot = static_cast<uint32_t>(slot);
-			row.control = static_cast<uint32_t>(control);
-			row.built = engine.builtAt(slot);
-			row.offset = e.offset;
-			out->rows.push_back(row);
+			out->rows.push_back(SceneRow { e.device, sceneKeyHash(e.key), e.offset });
 		}
-		std::sort(out->rows.begin(), out->rows.end(), [](const SceneRow& a, const SceneRow& b) {
-			return a.slot != b.slot ? a.slot < b.slot : a.control < b.control;
-		});
+		out->placed.reserve(out->rows.size());
 		return out;
 	}
 
 private:
+	void touch() noexcept {
+		static std::atomic<uint64_t> counter { 0 };
+		revision_ = counter.fetch_add(1, std::memory_order_relaxed) + 1;
+	}
 	[[nodiscard]] const Entry* find(DeviceInstanceId device, std::string_view key) const {
 		const auto it = std::find_if(entries_.begin(), entries_.end(), [&](const Entry& e) { return e.device == device && e.key == key; });
 		return it == entries_.end() ? nullptr : &*it;
@@ -195,11 +329,12 @@ private:
 		if (it != entries_.end()) {
 			return *it;
 		}
-		entries_.push_back(Entry { device, std::string(key), {} });
+		entries_.push_back(Entry { device, std::string(key), {}, SceneFlag::Default });
 		return entries_.back();
 	}
 
 	std::vector<Entry> entries_;
+	uint64_t revision_ = 0;
 };
 
 } // namespace feathers::rack

@@ -1490,20 +1490,48 @@ public:
 	/// while a block is inside a reader. The engine keeps the pointer and never frees it; the caller keeps the snapshot alive until it has
 	/// installed the next one (or null, for no scenes) and a block has passed. Every slot's next resolve is a whole one.
 	void installScenes(const SceneSnapshot* snapshot) noexcept;
+	/// **THE ATOMIC THE OWNER PUBLISHES THROUGH**, polled at the head of every block (`beginPiece`): a pointer that differs from the one
+	/// installed is installed. Message thread, once, before blocks run. Null: no source.
+	void setSceneSource(const std::atomic<const SceneSnapshot*>* source) noexcept { sceneSource_ = source; }
+	/// **TAKE BACK WHAT AN OWNER HANDED THIS ENGINE**, when that owner (the one whose published pointer is `source`) goes first: the source is
+	/// forgotten and the installed snapshot dropped, so the next block neither reads a dead atomic nor a freed row. Message thread, no block
+	/// running. A different owner's source is left alone.
+	void detachScenes(const std::atomic<const SceneSnapshot*>* source) noexcept {
+		if (sceneSource_ != source) {
+			return;
+		}
+		sceneSource_ = nullptr;
+		installScenes(nullptr);
+	}
+	/// TEST SEAM: the source this engine polls.
+	[[nodiscard]] const std::atomic<const SceneSnapshot*>* sceneSourceForTest() const noexcept { return sceneSource_; }
+	/// **THE SERIAL OF THE SNAPSHOT INSTALLED** (0: none), for the owner to know a retired one is no longer read: once this is the published
+	/// snapshot's serial, no block holds an older one. Acquire load, any thread.
+	[[nodiscard]] uint64_t installedSceneSerial() const noexcept { return sceneInstalled_.load(std::memory_order_acquire); }
+	/// **WHETHER A WRITE MAY NAME THIS CONTROL** — the writer's refusal, by the same rules the placement applies: the device is here and the
+	/// weights reach it (`sceneReaches`), the key is one of its controls, and the control is a continuous modulation destination.
+	/// Message thread; reads what the drain published.
+	[[nodiscard]] bool sceneAccepts(DeviceInstanceId device, std::string_view key) const noexcept {
+		return sceneControlOf(device, key) != SIZE_MAX;
+	}
+	/// The control index `key` names on `device` when `sceneAccepts` says yes, else SIZE_MAX. Message thread.
+	[[nodiscard]] size_t sceneControlOf(DeviceInstanceId device, std::string_view key) const noexcept;
 	/// **THE ONE REACH PREDICATE: do the sound weights reach the device in slot `slot`?** Every scene write and every install asks it. True when
 	/// the weights are readable here (`setSceneWeightSource`, or a host outside that named them), the device is not the hosted Plugin
 	/// (its parameters are never per sound), and, when `setSceneChain` named a chain, the device sits in that chain (Feathers: the engine lane,
 	/// not the post-fx lane or the strip). Whether the CONTROL is capable (a modulation destination) is the table's half, from the descriptor.
 	[[nodiscard]] bool sceneReaches(size_t slot) const noexcept;
-	/// Restrict scenes to the devices of one chain of this engine (`backplane::Graph::kNoChain`: every chain, the default). Drain only.
-	void setSceneChain(size_t chain) noexcept { sceneChain_ = chain; }
-	/// TEST SEAM: which chain holds a device (`backplane::Graph::kNoChain`: none).
-	[[nodiscard]] size_t chainOfForTest(DeviceInstanceId id) const noexcept { return graph().chainOf(id); }
-	/// The descriptor and the build serial of the device in slot `slot`, for the message thread resolving a table against this engine.
-	[[nodiscard]] const device::Descriptor* descriptorAt(size_t slot) const noexcept {
-		return slot < slots_.size() ? slots_[slot].live_desc() : nullptr;
+	/// **RESTRICT SCENES TO ONE DEVICE OF THIS ENGINE** (Feathers: the root device, the one the engine's sound is, which the host's own chain
+	/// state names; the engine's graph does not keep the host's chains apart). Once called, only that device is reached, and `kNoInstance` reaches
+	/// none; never called, every device is. Drain only.
+	void setSceneScope(DeviceInstanceId device) noexcept {
+		if (sceneScoped_ && sceneScope_ == device) {
+			return;
+		}
+		sceneScoped_ = true;
+		sceneScope_ = device;
+		routesDirty_ = true; // the rows are placed where the inputs are rebuilt
 	}
-	[[nodiscard]] uint64_t builtAt(size_t slot) const noexcept { return slot < slots_.size() ? slots_[slot].built : 0; }
 	/// TEST SEAM: the weights as the engine reads them this instant (null cell: 0), and the scene term of a control in span units.
 	[[nodiscard]] SceneWeights sceneWeightsForTest() const noexcept;
 	[[nodiscard]] bool hasOuterSources() const noexcept { return outer_.cell != nullptr; }
@@ -1974,7 +2002,11 @@ private:
 	[[nodiscard]] bool sceneTerm(const Slot& slot, size_t control, double& term) const noexcept;
 	/// Whether a scene row names this control, so the resolve treats it as routed.
 	[[nodiscard]] bool sceneTouches(const Slot& slot, size_t control) const noexcept;
-	[[nodiscard]] const SceneRow* sceneRowOf(const Slot& slot, size_t control) const noexcept;
+	[[nodiscard]] const ScenePlaced* sceneRowOf(const Slot& slot, size_t control) const noexcept;
+	/// **PLACE THE SNAPSHOT'S ROWS IN THIS ENGINE'S SLOTS** — each row's device to its slot, its key hash to a control index, kept when the
+	/// weights reach the device and the control is a continuous modulation destination. Alloc-free (into the storage the snapshot reserved),
+	/// run at every install and every rebuild of the inputs, so a device replaced under one id is placed afresh. Audio thread.
+	void placeScenes() noexcept;
 	/// The eight weight cells, taken at every rebuild of the inputs (a pointer lives to the next one).
 	void refreshSceneCells() noexcept;
 	/// `slot.resolvedVoice` for `voice` — the collapsed row except where a per-voice source reaches a control.
@@ -2467,8 +2499,11 @@ private:
 	/// THE SCENES (see `installScenes`, `setSceneWeightSource`). Null snapshot: none, and no resolve does anything about them.
 	const SceneSnapshot* scenes_ = nullptr;
 	uint64_t scenesSerial_ = 1;
+	const std::atomic<const SceneSnapshot*>* sceneSource_ = nullptr;
+	std::atomic<uint64_t> sceneInstalled_ { 0 };
 	size_t sceneWeightFirst_ = kNoSceneWeights;
-	size_t sceneChain_ = backplane::Graph::kNoChain;
+	bool sceneScoped_ = false;
+	DeviceInstanceId sceneScope_ = kNoInstance;
 	std::array<const float*, kSceneCount> sceneCells_ {};
 	std::vector<float> macroRaw_;
 	std::array<float, 8> boundMacro_ {}; ///< `setBoundMacro`'s store (a bound Macros 8's knobs, from a host that keeps its macros elsewhere)

@@ -1545,6 +1545,27 @@ bool rackToText(const RackPatch& patch, std::string* out, bool indented) {
 				w.key("site");
 				w.bytes(device.site);
 			}
+			// ITS SCENES, only when it holds some: by control key, eight offsets (the sounds' columns) and a flag where it is not the default.
+			if (!device.scenes.empty()) {
+				w.key("scenes");
+				w.beginObject();
+				for (const SceneTable::Entry& e : device.scenes) {
+					w.key(e.key);
+					w.beginObject();
+					w.key("o");
+					w.beginArray();
+					for (const float f : e.offset) {
+						w.number(f);
+					}
+					w.endArray();
+					if (e.flag != SceneFlag::Default) {
+						w.key("flag");
+						w.string(e.flag == SceneFlag::Shared ? "shared" : "sound");
+					}
+					w.endObject();
+				}
+				w.endObject();
+			}
 			w.endObject();
 		}
 		w.endArray();
@@ -1793,6 +1814,32 @@ bool parseRackText(std::string_view text, RackPatch* out, LoadReport* report) {
 				}
 				device.hasSite = true;
 			}
+			// ITS SCENES: an entry with no readable offsets is dropped, not guessed at; a flag it does not know is the default.
+			if (const json::Value* scenes = node.find("scenes"); scenes != nullptr && scenes->isObject() && scenes->members.size() <= kMaxCount) {
+				for (const json::Member& m : scenes->members) {
+					SceneTable::Entry e;
+					e.key = m.key;
+					const json::Value* o = m.value.isObject() ? m.value.find("o") : nullptr;
+					if (o == nullptr || !o->isArray() || o->items.size() != kSceneCount) {
+						continue;
+					}
+					bool whole = true;
+					for (size_t k = 0; whole && k < kSceneCount; ++k) {
+						float f = 0.0f;
+						whole = o->items[k].asFloat(&f) && std::isfinite(f);
+						e.offset[k] = f;
+					}
+					if (!whole) {
+						continue;
+					}
+					if (const json::Value* flag = m.value.find("flag"); flag != nullptr && flag->isString()) {
+						e.flag = flag->text == "shared" ? SceneFlag::Shared : flag->text == "sound" ? SceneFlag::PerSound : SceneFlag::Default;
+					}
+					if (e.carries()) {
+						device.scenes.push_back(std::move(e));
+					}
+				}
+			}
 			out->device.push_back(std::move(device)); // a tag this build cannot run is still recorded
 		}
 	}
@@ -1991,6 +2038,10 @@ RackPatch::Device patchDeviceOfRow(const ChainRecord& record, const ContainerBod
 	// AND WHAT THE USER CALLS IT, under the same id.
 	if (labels != nullptr) {
 		device.name = std::string(labels->nameOf(row.instanceId));
+	}
+	// AND ITS SCENES, only those that say something: a device with none writes no member.
+	if (bodies != nullptr) {
+		device.scenes = bodies->scenes().entriesOf(row.instanceId);
 	}
 	// AND WHICH PRESET ITS PANEL CAME FROM (backlog QC), under the same id.
 	if (labels != nullptr) {
@@ -2280,6 +2331,10 @@ size_t placePatchInRecord(const RackPatch& patch, ChainRecord* record, Container
 		// ITS SITE UNDER THE ID IT ENDED UP WEARING (backlog NR) — filed even when empty, which is "it has one".
 		if (bodies != nullptr && device.hasSite) {
 			(void)bodies->store(siteKeyOf(row.instanceId), device.site.data(), device.site.size());
+		}
+		// ITS SCENES UNDER THE ID IT ENDED UP WEARING (replacing what that id held, so a load never keeps another patch's).
+		if (bodies != nullptr) {
+			bodies->scenes().replaceDevice(row.instanceId, device.scenes);
 		}
 		if (bodies != nullptr) {
 			bodies->carry(row.instanceId, carriedText(leftovers));

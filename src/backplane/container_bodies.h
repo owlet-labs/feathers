@@ -18,6 +18,7 @@
 #pragma once
 
 #include "backplane/device_instance_id.h"
+#include "rack/scene_table.h"
 
 #include <algorithm>
 #include <atomic>
@@ -223,7 +224,15 @@ public:
 		return false;
 	}
 
+	/// **THE DEVICES' SCENES, CARRIED HERE** (`rack/scene_table.h`): per-sound offsets by instance id and control key, kept beside the bodies because
+	/// every road that carries a body (a load, a save, an undo of the record, a fragment, a parked engine) already reaches this object. Entries of a
+	/// device that is gone stay until a load replaces the table: an undo that brings the device back finds its sounds as they were, and a save
+	/// writes only the devices the record holds.
+	[[nodiscard]] rack::SceneTable& scenes() noexcept { return scenes_; }
+	[[nodiscard]] const rack::SceneTable& scenes() const noexcept { return scenes_; }
+
 	void clear() {
+		scenes_.clear();
 		bodies_.clear();
 		carried_.clear();
 		refused_.clear();
@@ -549,6 +558,7 @@ private:
 	};
 
 	std::vector<Entry> bodies_;
+	rack::SceneTable scenes_;
 	std::vector<std::pair<DeviceInstanceId, std::string>> carried_;
 	/// The devices that would not take their stored body, with the reason (`refuse`).
 	std::vector<std::pair<DeviceInstanceId, std::string>> refused_;

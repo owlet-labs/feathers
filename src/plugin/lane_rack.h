@@ -25,6 +25,7 @@
 #include "device/registry.h"
 #include "backplane/container_bodies.h"
 #include "plugin/feathers_chains.h"
+#include "rack/scene_owner.h"
 #include "plugin/fx_chain.h"
 #include "plugin/mod_rack.h"
 #include "rack/chain_state.h"
@@ -105,6 +106,11 @@ public:
 	/// macro reads this block's value with no delay. This replaced a span of `ParamSet`'s cells that the
 	/// engine's inputs pointed straight into: twelve float copies per
 	/// control tick, for one road instead of two to "where does a rack's macro come from".
+	/// **THE SCENES OF THE ENGINE LANE** (`rack/scene_owner.h`): the table is the fx bodies' (`ContainerBodies::scenes`), bound at each provision, and
+	/// the writer refuses a control the sound weights do not reach (the engine's reach predicate). The weights are the puck's eight sound weights,
+	/// read from the engine's own core cells; the scenes cover the root device only (the engine lane), never the post-fx lane or the strip.
+	[[nodiscard]] rack::SceneOwner& sceneOwner() noexcept { return scenes_; }
+
 	void setCoreSources(std::span<const float> cells) noexcept {
 		for (size_t i = 0; i < cells.size(); ++i) {
 			engine_.setCoreSource(i, cells[i]);
@@ -416,7 +422,9 @@ public:
 
 private:
 
+	void bindScenes(ContainerBodies* bodies);
 	rack::RackEngine engine_;
+	rack::SceneOwner scenes_;
 	/// THE ROAD FROM THE STATE TO THE ENGINE — declared after the engine it holds a reference to.
 	rack::Converger converger_;
 	/// THE STATE EACH HALF LAST BUILT — one per thread, so neither side ever reads the other's.

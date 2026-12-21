@@ -595,6 +595,11 @@ struct RackPatch {
 		/// `hasSite` with no bytes is a site holding nothing — still a site, so its chip stays as it was left.
 		bool hasSite = false;
 		std::vector<uint8_t> site;
+		/// **THIS DEVICE'S SCENES** (`rack/scene_table.h`): per control, an offset from the base for each of the eight sounds, and the per-sound /
+		/// shared flag where it differs from the default. Written under "scenes" ONLY when something is held, so a patch with no scenes is byte for
+		/// byte what it was, and a reader that does not know the member reads everything else and drops only this. The entries' `device` is not
+		/// stored here; the loader files them under the id the device ends up wearing.
+		std::vector<SceneTable::Entry> scenes;
 
 		friend bool operator==(const Device&, const Device&) = default;
 	};

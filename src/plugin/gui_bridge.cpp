@@ -2049,6 +2049,66 @@ bool ParamBridge::provisionRootFor(OscType engine) {
 	return changed;
 }
 
+void ParamBridge::forEachFmLaneTable(const std::function<void(uint32_t, const rack::SceneTable&)>& fn) const {
+	const DeviceInstanceId root = rootDevice();
+	if (root == kNoInstance || !device::sameTag(chains_.rowOf(root).tag.data(), fr::kTraits.tag)) {
+		return;
+	}
+	void* surface = fxBodies_.surfaceOf(root);
+	if (surface == nullptr) {
+		return;
+	}
+	for (size_t lane = 0; lane < fr::kLaneCount; ++lane) {
+		const rack::InnerChain* chain = fr::laneOf(surface, lane);
+		const rack::RackBridge* bridge = chain != nullptr ? chain->bridge() : nullptr;
+		if (bridge != nullptr) {
+			fn(static_cast<uint32_t>(1 + lane), bridge->sceneTable());
+		}
+	}
+}
+
+std::vector<rack::SceneCell> ParamBridge::sceneColumn(size_t scene) const {
+	std::vector<rack::SceneCell> out;
+	if (scene >= rack::kSceneCount) {
+		return out;
+	}
+	forEachSceneTable([&](uint32_t index, const rack::SceneTable& table) {
+		for (const rack::SceneTable::Entry& e : table.entries()) {
+			if (e.flag != rack::SceneFlag::Shared && e.offset[scene] != 0.0f) {
+				out.push_back({ index, e.device, e.key, e.offset[scene] });
+			}
+		}
+	});
+	return out;
+}
+
+void ParamBridge::setSceneColumn(size_t scene, const std::vector<rack::SceneCell>& cells) {
+	if (scene >= rack::kSceneCount) {
+		return;
+	}
+	forEachSceneTable([&](uint32_t index, rack::SceneTable& table) {
+		// WHAT THE TABLE HOLDS FOR THIS SOUND BECOMES EXACTLY THE CELLS: an offset not named goes to zero, one named is written.
+		const std::vector<rack::SceneTable::Entry> held = table.entries();
+		for (const rack::SceneTable::Entry& e : held) {
+			float want = 0.0f;
+			for (const rack::SceneCell& c : cells) {
+				if (c.table == index && c.device == e.device && c.key == e.key) {
+					want = c.offset;
+				}
+			}
+			if (e.offset[scene] != want) {
+				(void)table.setOffset(e.device, e.key, scene, want);
+			}
+		}
+		for (const rack::SceneCell& c : cells) {
+			if (c.table == index && c.offset != 0.0f && !table.has(c.device, c.key)) {
+				(void)table.setOffset(c.device, c.key, scene, c.offset);
+			}
+		}
+	});
+	stateDirty_.store(true, std::memory_order_relaxed);
+}
+
 bool ParamBridge::stashRoot() {
 	const DeviceInstanceId root = rootDevice();
 	if (root == kNoInstance) {

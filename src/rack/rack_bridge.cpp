@@ -72,6 +72,10 @@ RackBridge::RackBridge(RackEngine& engine, backplane::InstanceCounter* shared, H
       drained_(record_.state().capacity(), record_.state().chainCount()),
       drainStaging_(record_.state().capacity(), record_.state().chainCount()),
       routeStaging_(engine.routeRoom()) {
+	scenes_.bind(engine_, bodies_.scenes()); // the engine polls what this owner publishes; THE OWNER UNHOOKS IT AT ITS DESTRUCTION (`~SceneOwner`), before the engine this bridge was handed can outlive it
+	scenes_.setBoundProbe([this](DeviceInstanceId device, size_t control) {
+		return nested_ != nullptr && nested_->boundTo(device, control) != hostslots::kNoSlot;
+	});
 	// THE DRAIN'S STAGE AND THE ENGINE'S STORES GROW WITH THE LIST, BEFORE IT PUBLISHES A COUNT THAT NEEDS THEM
 	// (backlog OJ): the drain then always has room for a whole snapshot.
 	publishedRoutes_.setGrowthHook(
@@ -1189,6 +1193,7 @@ LoadReport RackBridge::loadPatch(const RackPatch& patch) {
 	DeviceLabels::forEachDifference(labelsBefore, outputLabels_, [this](DeviceInstanceId id, size_t output) {
 		outputLabelSubscribers_.notify(id, output);
 	});
+	scenes_.service(); // what the patch carried is published now, not at the next beat
 	canvasView_ = patch.canvas;
 	macrosCollapsed_ = patch.macrosCollapsed; // backlog QN
 	inspectorCollapsed_ = patch.inspectorCollapsed;

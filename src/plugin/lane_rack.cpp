@@ -20,6 +20,7 @@
  */
 
 #include "plugin/lane_rack.h"
+#include "plugin/params.h"
 
 #include "device/latency.h"
 
@@ -62,6 +63,8 @@ LaneRack::LaneRack() : engine_(feathersAxes(), hostCatalogue()), converger_(engi
 	// function-local static behind `noStrip()` allocates when it is first constructed — and its first use is a
 	// `sync`, on the audio thread. Measured: a case that ran it first counted one allocation there.
 	(void)noStrip();
+	// THE SOUND WEIGHTS ARE THE PUCK'S, in the engine's own core cells; THE SCENES COVER THE ENGINE LANE (the root chain) ONLY.
+	engine_.setSceneWeightSource(kFirstWeightSource);
 }
 
 // THE CONVERGER DIES FIRST (declared after the engine): what is in flight goes, then the engine.
@@ -92,13 +95,26 @@ size_t LaneRack::provision(const FxChain& chain, const ModRack& strip, Container
 	stateOfChains(chain, strip, &provisionState_);
 	// NO PUBLISH TO NAME — chains handed in as values (a case, a synth with no bridge) are not a
 	// published state, so an unmatched arrival goes back and the reap has it rebuilt.
+	bindScenes(bodies);
 	return converger_.provision(provisionState_, bodies, 0);
 }
 
 size_t LaneRack::provision(const rack::ChainState& state, uint32_t forPublish, ContainerBodies* bodies) {
 	// THE RECORD'S STATE, NAMING THE PUBLISH IT WENT OUT AS — so a sync still on an older one keeps
 	// what this builds rather than handing it back (see `Converger::provision`).
+	bindScenes(bodies);
 	return converger_.provision(state, bodies, forPublish);
+}
+
+void LaneRack::bindScenes(ContainerBodies* bodies) {
+	// THE TABLE THE BODIES CARRY, published at each provision (a load, an undo or an edit moved it): the one message-thread beat the lane has.
+	if (bodies == nullptr) {
+		scenes_.unbindTable(); // no carrier now: the owner must not keep pointing at the last one
+		return;
+	}
+	// THE CARRIER'S LIFE TOKEN guards the table: a local carrier handed to a by-value provision dies with its caller, and the owner then reads as unbound.
+	scenes_.bind(engine_, bodies->scenes(), bodies->life());
+	scenes_.service();
 }
 
 void LaneRack::reap() noexcept {
@@ -133,6 +149,9 @@ bool LaneRack::converge(const rack::ChainState& state, uint32_t published) {
 	const uint32_t before = engine_.layoutRevision();
 	converger_.converge(state, published);
 	converged_ = &state; // what names each device now — see `slotOfStateLane`
+	// THE SCENES COVER THE ROOT DEVICE (the engine's sound) AND WHAT IS INSIDE IT, never the fx lane or the strip: the engine's graph keeps no
+	// chains apart, so the state's root chain names the one device (none when the engine has no root device).
+	engine_.setSceneScope(state.at(kRootChain, 0).instanceId);
 	const bool moved = engine_.layoutRevision() != before;
 
 	// THE METER CONNECTOR, by POSITION in the fx chain — see `setDspConnector`. Each device found where the

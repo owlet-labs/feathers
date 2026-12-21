@@ -1490,6 +1490,15 @@ public:
 	/// while a block is inside a reader. The engine keeps the pointer and never frees it; the caller keeps the snapshot alive until it has
 	/// installed the next one (or null, for no scenes) and a block has passed. Every slot's next resolve is a whole one.
 	void installScenes(const SceneSnapshot* snapshot) noexcept;
+	/// **THE ONE REACH PREDICATE: do the sound weights reach the device in slot `slot`?** Every scene write and every install asks it. True when
+	/// the weights are readable here (`setSceneWeightSource`, or a host outside that named them), the device is not the hosted Plugin
+	/// (its parameters are never per sound), and, when `setSceneChain` named a chain, the device sits in that chain (Feathers: the engine lane,
+	/// not the post-fx lane or the strip). Whether the CONTROL is capable (a modulation destination) is the table's half, from the descriptor.
+	[[nodiscard]] bool sceneReaches(size_t slot) const noexcept;
+	/// Restrict scenes to the devices of one chain of this engine (`backplane::Graph::kNoChain`: every chain, the default). Drain only.
+	void setSceneChain(size_t chain) noexcept { sceneChain_ = chain; }
+	/// TEST SEAM: which chain holds a device (`backplane::Graph::kNoChain`: none).
+	[[nodiscard]] size_t chainOfForTest(DeviceInstanceId id) const noexcept { return graph().chainOf(id); }
 	/// The descriptor and the build serial of the device in slot `slot`, for the message thread resolving a table against this engine.
 	[[nodiscard]] const device::Descriptor* descriptorAt(size_t slot) const noexcept {
 		return slot < slots_.size() ? slots_[slot].live_desc() : nullptr;
@@ -2459,6 +2468,7 @@ private:
 	const SceneSnapshot* scenes_ = nullptr;
 	uint64_t scenesSerial_ = 1;
 	size_t sceneWeightFirst_ = kNoSceneWeights;
+	size_t sceneChain_ = backplane::Graph::kNoChain;
 	std::array<const float*, kSceneCount> sceneCells_ {};
 	std::vector<float> macroRaw_;
 	std::array<float, 8> boundMacro_ {}; ///< `setBoundMacro`'s store (a bound Macros 8's knobs, from a host that keeps its macros elsewhere)

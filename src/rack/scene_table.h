@@ -156,7 +156,7 @@ public:
 		for (const Entry& e : entries_) {
 			const size_t slot = engine.slotOf(e.device);
 			const device::Descriptor* desc = slot == Engine::kNoSlot ? nullptr : engine.descriptorAt(slot);
-			if (desc == nullptr) {
+			if (desc == nullptr || !engine.sceneReaches(slot)) {
 				++out->refused;
 				continue;
 			}

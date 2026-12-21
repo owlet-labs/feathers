@@ -3055,7 +3055,7 @@ void RackEngine::installScenes(const SceneSnapshot* snapshot) noexcept {
 	}
 	for (size_t i = 0; i < snapshot->rows.size(); ++i) {
 		const SceneRow& r = snapshot->rows[i];
-		if (r.slot >= slots_.size() || slots_[r.slot].built != r.built || !slots_[r.slot].live()) {
+		if (r.slot >= slots_.size() || slots_[r.slot].built != r.built || !sceneReaches(r.slot)) {
 			continue; // a slot reused since the snapshot was resolved is not this row's
 		}
 		Slot& slot = slots_[r.slot];
@@ -3067,6 +3067,24 @@ void RackEngine::installScenes(const SceneSnapshot* snapshot) noexcept {
 		}
 		++slot.sceneCount;
 	}
+}
+
+bool RackEngine::sceneReaches(size_t slot) const noexcept {
+	if (slot >= slots_.size() || !slots_[slot].live()) {
+		return false;
+	}
+	if (sceneWeightFirst_ == kNoSceneWeights && outer_.sceneWeights == device::OuterSources::kNoSceneWeights) {
+		return false; // no weights to read here
+	}
+	const device::Descriptor* d = slots_[slot].live_desc();
+	if (d == nullptr || device::sameTag(d->traits.tag, "plugin")) {
+		return false; // the hosted Plugin's rows are never per sound
+	}
+	if (sceneChain_ != backplane::Graph::kNoChain) {
+		const DeviceInstanceId id = slots_[slot].id;
+		return id != kNoInstance && graph().chainOf(id) == sceneChain_;
+	}
+	return true;
 }
 
 SceneWeights RackEngine::sceneWeightsForTest() const noexcept {

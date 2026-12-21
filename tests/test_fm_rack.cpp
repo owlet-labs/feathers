@@ -1538,3 +1538,32 @@ TEST_CASE("scenes: a windowed control's per-sample window carries the scene term
 	// and a window without the scene is not the same number (the first assertion is not vacuous)
 	CHECK(win[63] != doctest::Approx(static_cast<float>(std::clamp(base + 0.5 * static_cast<double>(rig.host.ramp[63]) * span, pd.min, pd.max))).epsilon(1e-4));
 }
+
+TEST_CASE("scenes: one reach predicate: no weights here, or a chain the scenes do not cover, refuses the write and the install") {
+	SceneRig rig;
+	const DeviceInstanceId id = rig.h.seat(0, levelAt(0.5f));
+	rk::RackEngine& e = rig.engine(0);
+	const size_t slot = e.slotOf(id);
+	rk::SceneTable table;
+	table.setOffset(id, "fmsrc_level", 0, 0.2f);
+	rk::SceneWeights w {};
+	w[0] = 1.0f;
+	rig.weights(w);
+	const size_t level = controlOfKey("fmsrc_level");
+
+	CHECK(e.sceneReaches(slot)); // weights named by the host, no chain restriction
+	const size_t chain = e.chainOfForTest(id);
+	REQUIRE(chain != bp::Graph::kNoChain);
+	e.setSceneChain(chain + 1); // scenes cover another chain: this device is outside
+	CHECK_FALSE(e.sceneReaches(slot));
+	const auto outside = table.snapshotFor(e);
+	CHECK(outside->rows.empty());
+	CHECK(outside->refused == 1);
+	e.installScenes(outside.get());
+	CHECK(rig.landed(0, id, level) == 0.5f);
+	e.setSceneChain(chain);
+	CHECK(e.sceneReaches(slot));
+	rig.install(0, table);
+	CHECK(rig.landed(0, id, level) == doctest::Approx(0.7f).epsilon(1e-6));
+	CHECK_FALSE(e.sceneReaches(e.slotCount() + 1)); // no such slot
+}

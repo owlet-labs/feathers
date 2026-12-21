@@ -600,6 +600,12 @@ TEST_CASE("an impulse path that names a FIFO with a writer streaming into it rea
 	const std::string path = "test_conv_ir_fifo2_" + std::to_string(static_cast<long>(::getpid())) + ".wav";
 	std::remove(path.c_str());
 	REQUIRE(::mkfifo(path.c_str(), 0600) == 0);
+	// SIGPIPE IS POSTED TO THE PROCESS on macOS and the BSDs (a thread's mask does not keep it from the main thread), so the signal is ignored process-wide for this case and restored after.
+	struct sigaction ignorePipe {};
+	ignorePipe.sa_handler = SIG_IGN;
+	sigemptyset(&ignorePipe.sa_mask);
+	struct sigaction pipeWas {};
+	::sigaction(SIGPIPE, &ignorePipe, &pipeWas);
 	std::atomic<bool> stop { false };
 	std::thread writer([&] {
 		// A READER THAT HAS GONE (the loader refuses without reading, and closes) MAKES A WRITE RAISE SIGPIPE, which would end the whole TEST process
@@ -612,6 +618,9 @@ TEST_CASE("an impulse path that names a FIFO with a writer streaming into it rea
 		if (fd < 0) {
 			return;
 		}
+#if defined(__APPLE__)
+		::fcntl(fd, F_SETNOSIGPIPE, 1);
+#endif
 		const std::vector<char> junk(1 << 16, 'x');
 		while (!stop.load()) {
 			if (::write(fd, junk.data(), junk.size()) < 0) {
@@ -634,6 +643,7 @@ TEST_CASE("an impulse path that names a FIFO with a writer streaming into it rea
 	}
 	releaseFifo(path);
 	writer.join();
+	::sigaction(SIGPIPE, &pipeWas, nullptr);
 	const LoadedIr ir = done.get();
 	std::remove(path.c_str());
 	REQUIRE(returned);

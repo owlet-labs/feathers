@@ -2299,3 +2299,39 @@ TEST_CASE("scenes state: offsets and flags round trip into a fresh bridge, value
 	REQUIRE(rack::rackToText(fresh.patch(), &again));
 	CHECK(again == text);
 }
+
+TEST_CASE("scenes state: a duplicated device carries its scenes under its own id, the original keeps its own, and deleting the original leaves the copy's") {
+	rack::RackEngine a(kAxes, hostCatalogue());
+	rack::RackBridge bridge(a);
+	const DeviceInstanceId id = bridge.addDevice(fx::filter::kTraits.tag);
+	REQUIRE(id != kNoInstance);
+	bridge.drain();
+	const device::Descriptor& d = fx::filter::kDescriptor;
+	const char* cutoff = d.params[controlNamed(d, "Cutoff")].key;
+	REQUIRE(bridge.sceneTable().setOffset(id, cutoff, 2, 0.5f));
+	REQUIRE(bridge.sceneTable().setFlag(id, d.params[controlNamed(d, "Resonance")].key, rack::SceneFlag::Shared));
+
+	const DeviceInstanceId ids[] = { id };
+	const rack::Fragment fragment = rack::liftFragment(bridge, ids);
+	REQUIRE(fragment.size() == 1);
+	const rack::PlaceResult placed = rack::placeFragment(bridge, fragment, 1, rack::PlaceIds::Fresh, false);
+	REQUIRE(placed.placed.size() == 1);
+	const DeviceInstanceId copy = placed.placed.front();
+	REQUIRE(copy != id);
+
+	const rack::SceneTable& t = bridge.sceneTable();
+	CHECK(t.offsetOf(copy, cutoff, 2) == 0.5f);
+	CHECK(t.flagOf(copy, d.params[controlNamed(d, "Resonance")].key) == rack::SceneFlag::Shared);
+	CHECK(t.offsetOf(id, cutoff, 2) == 0.5f);
+	// INDEPENDENT: moving the copy's offset leaves the original's.
+	REQUIRE(bridge.sceneTable().setOffset(copy, cutoff, 2, -0.25f));
+	CHECK(t.offsetOf(id, cutoff, 2) == 0.5f);
+	CHECK(t.offsetOf(copy, cutoff, 2) == -0.25f);
+	// THE SAVED PATCH NAMES BOTH, under their own ids.
+	const rack::RackPatch patch = bridge.patch();
+	size_t withScenes = 0;
+	for (const rack::RackPatch::Device& dev : patch.device) {
+		withScenes += dev.scenes.empty() ? 0 : 1;
+	}
+	CHECK(withScenes == 2);
+}

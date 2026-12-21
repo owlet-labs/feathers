@@ -1345,8 +1345,10 @@ struct TwoHolders {
 /// THE LINE, RESTATED: the words the contract names, the reason's phrase and the path handed over.
 std::string expectedLine(smp::LoadError e, const std::string& path) { return std::string("Not loaded: ") + smp::reasonText(e) + " (" + path + ")"; }
 
+#if !defined(_WIN32) // only the portal case's scratch half uses them
 std::string gMappedTo;
 std::string fakeMapper(const std::string&) { return gMappedTo; }
+#endif
 
 } // namespace
 
@@ -1416,6 +1418,10 @@ TEST_CASE("sampler load: every refusal of a hand load leaves the line 'Not loade
 }
 
 TEST_CASE("sampler load: a file handed over at a portal-shaped path, through a bind-like folder outside home, loads; its pointer is the host path the portal names, and without an answer it is the handed path, said to be good for this session only") {
+	// The document portal is a POSIX desktop's: it hands out '/'-separated paths under a mount like `/run/user/<uid>/doc`.
+	// The scratch half below builds such a path from the platform's own separators and a directory symlink, so it runs
+	// where those are the portal's shape; the string shapes at the end are platform-free and run everywhere.
+#if !defined(_WIN32)
 	const Scratch s;
 	const std::vector<float> t = sineFrames(2000, kToneHz, kRate);
 	// THE FILE WHERE THE HOST KEEPS IT, and a portal-like mount of its folder: `<scratch>/doc/<id>` linked to it (never the user's real folders).
@@ -1464,6 +1470,7 @@ TEST_CASE("sampler load: a file handed over at a portal-shaped path, through a b
 	}
 	smp::setHostPathMapper(nullptr);
 	smp::setDocumentPortalRootsForTest({});
+#endif
 	// THE REAL SHAPES, by their strings.
 	CHECK(smp::documentPortalId("/run/user/1000/doc/9f3a/kick.wav") == std::optional<std::string>("9f3a"));
 	CHECK(smp::documentPortalId("/run/flatpak/doc/77/kick.wav") == std::optional<std::string>("77"));

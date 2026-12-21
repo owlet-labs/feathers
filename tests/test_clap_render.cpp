@@ -16962,6 +16962,23 @@ TEST_CASE("XDND catcher: a host's own drag (an ancestor's pid, a WM_STATE-toplev
 	REQUIRE(target != 0); // something aware is the topmost client window under the pointer
 	CHECK(target != c.g.editor->parent); // not the host's container (unmarked for its own drag): the catcher
 	CHECK(c.g.rig.logText().find("xdnd catcher 0x") != std::string::npos);
+	{ // THE MAP LINE NAMES WHAT IS UNDER THE POINTER: the deepest window there is the catcher itself, XdndAware with WM_STATE
+		std::istringstream lines(c.g.rig.logText());
+		std::string l, mapLine;
+		while (std::getline(lines, l)) {
+			if (l.find("mapped over the editor") != std::string::npos) {
+				mapLine = l;
+			}
+		}
+		REQUIRE_FALSE(mapLine.empty());
+		CAPTURE(mapLine);
+		char want[96];
+		std::snprintf(want, sizeof want, " deepest 0x%lx aware=yes wm_state=yes configure_age=", static_cast<unsigned long>(target));
+		CHECK(mapLine.find(want) != std::string::npos);
+		char pointerAt[48];
+		std::snprintf(pointerAt, sizeof pointerAt, "pointer %d,%d ", c.g.at.first, c.g.at.second);
+		CHECK(mapLine.find(pointerAt) != std::string::npos);
+	}
 	src->offered = { src->uriList, XInternAtom(src->d, "text/plain", False), XInternAtom(src->d, "application/x-fake-private", False), XInternAtom(src->d, "UTF8_STRING", False) };
 	const XdndSource::Answer got = src->drag(target, target, c.g.file, c.g.at.first, c.g.at.second, [&] { c.g.onePump(); });
 	CHECK(got.accept);
@@ -17013,7 +17030,9 @@ TEST_CASE("XDND catcher: a button released with no Leave (a source that died mid
 	c.pointer.button(false); // the button comes up, and no Leave ever comes
 	c.g.onePump();
 	CHECK_FALSE(mappedWindow(src->d, catcher));
-	CHECK(c.g.rig.logText().find("xdnd catcher unmapped: no button held") != std::string::npos);
+	const std::string text = c.g.rig.logText();
+	CHECK(text.find("xdnd catcher unmapped with no Enter after ") != std::string::npos); // no Enter came while it stood
+	CHECK(text.find(" ms: no button held; pointer ") != std::string::npos);
 }
 
 TEST_CASE("XDND catcher: a FOREIGN drag never maps the catcher, and a foreign toplevel-only source still drops through the host container's marks") {
@@ -17096,7 +17115,7 @@ TEST_CASE("XDND catcher: the hard timeout unmaps it (shortened through the test 
 	::usleep(300000);
 	c.g.onePump();
 	CHECK_FALSE(mappedWindow(src->d, catcher));
-	CHECK(c.g.rig.logText().find("xdnd catcher unmapped: timeout") != std::string::npos);
+	CHECK(c.g.rig.logText().find(" ms: timeout; pointer ") != std::string::npos); // "unmapped with no Enter after N ms: timeout; pointer …"
 	c.pointer.button(false);
 }
 #endif // FEATHERS_HAVE_XTEST

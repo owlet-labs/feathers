@@ -15824,6 +15824,7 @@ struct XdndSource {
 	Atom selection = 0L, uriList = 0L, aware = 0L, proxyAtom = 0L, enter = 0L, position = 0L, status = 0L, drop = 0L, finished = 0L,
 	     leave = 0L, actionCopy = 0L;
 	std::string uris;
+	std::string uriText; ///< when set, the exact text/uri-list a drag serves (in place of "file://<file>\r\n")
 	std::vector<Atom> offered; ///< the types the next Enter offers (empty: text/uri-list alone); more than three go in XdndTypeList
 	std::vector<std::string> seen; ///< every message this source received, in order: "Status(accept=1,copy)", "Finished(success=1)", "SelectionRequest"
 	/// THE PID IT STAMPS ON ITS OWN WINDOW (_NET_WM_PID), before it takes XdndSelection: by default this process's (a fake source runs in the
@@ -16066,7 +16067,7 @@ struct XdndSource {
 	/// **ONE WHOLE DRAG OF `file`** at (x, y): Enter, then Positions until a Status that accepts (the data has to arrive first; at most `tries`), then
 	/// Drop, then the Finished; every wait bounded. `windowField` is what each message names as its target (the aware window, per the spec).
 	Answer drag(::Window target, ::Window windowField, const std::string& file, int x, int y, const std::function<void()>& pump, int tries = 6) {
-		uris = "file://" + file + "\r\n";
+		uris = uriText.empty() ? "file://" + file + "\r\n" : uriText;
 		const ::Window to = proxyOf(target);
 		sendEnter(to, windowField);
 		Answer got;
@@ -16950,7 +16951,7 @@ TEST_CASE("XDND catcher: with its kill switch set in the environment, a host's o
 	c.pointer.button(false);
 }
 
-TEST_CASE("XDND catcher: a host's own drag (an ancestor's pid, a WM_STATE-toplevel-only source that ignores the proxy) drops a .wav on the FM Sample card through the catcher, the types are traced, and the source gets accept and a Finished with success") {
+TEST_CASE("XDND catcher: a host's own drag (an ancestor's pid, a WM_STATE-toplevel-only source that ignores the proxy) drops a .wav named by a single-slash, percent-encoded file: URI with a space in its path on the FM Sample card through the catcher, the card LOADS it, the types are traced, and the source gets accept and a Finished with success") {
 	if (std::getenv("DISPLAY") == nullptr) {
 		MESSAGE("skipped: no DISPLAY");
 		return;
@@ -16980,11 +16981,19 @@ TEST_CASE("XDND catcher: a host's own drag (an ancestor's pid, a WM_STATE-toplev
 		CHECK(mapLine.find(pointerAt) != std::string::npos);
 	}
 	src->offered = { src->uriList, XInternAtom(src->d, "text/plain", False), XInternAtom(src->d, "application/x-fake-private", False), XInternAtom(src->d, "UTF8_STRING", False) };
-	const XdndSource::Answer got = src->drag(target, target, c.g.file, c.g.at.first, c.g.at.second, [&] { c.g.onePump(); });
+	// THE URI AS A HOST SENDS IT: RFC 8089's single-slash form, percent-encoded, a space in the path.
+	const std::string spaced = c.g.rig.folder.write("with space.wav", samplerSine(9600));
+	std::string encoded;
+	for (const char ch : spaced) {
+		encoded += ch == ' ' ? std::string("%20") : std::string(1, ch);
+	}
+	src->uriText = "file:" + encoded + "\r\n";
+	const XdndSource::Answer got = src->drag(target, target, spaced, c.g.at.first, c.g.at.second, [&] { c.g.onePump(); });
 	CHECK(got.accept);
 	CHECK(got.copy);
 	CHECK(got.success);
-	CHECK(c.g.rig.loaded() == feathers::fx::sampler::displayName(c.g.file));
+	CHECK(c.g.rig.loaded() == feathers::fx::sampler::displayName(spaced)); // LOADED: the slot holds the decoded file
+	CHECK(c.g.rig.logText().find("xdnd dropped file " + spaced + ": loaded") != std::string::npos);
 	CHECK(c.g.rig.logText().find("types=text/uri-list,text/plain,application/x-fake-private,UTF8_STRING") != std::string::npos);
 	c.pointer.button(false);
 }
@@ -17118,5 +17127,43 @@ TEST_CASE("XDND catcher: the hard timeout unmaps it (shortened through the test 
 	CHECK(c.g.rig.logText().find(" ms: timeout; pointer ") != std::string::npos); // "unmapped with no Enter after N ms: timeout; pointer …"
 	c.pointer.button(false);
 }
+TEST_CASE("XDND catcher: an Enter that comes before the catcher maps (the drag's first, sent to the editor's own window) counts as the drag's Enter, so the catcher's unmap is not logged as one with no Enter") {
+	if (std::getenv("DISPLAY") == nullptr) {
+		MESSAGE("skipped: no DISPLAY");
+		return;
+	}
+	CatcherRig c;
+	c.pointer.moveTo(c.g.at.first, c.g.at.second); // over the card, no button yet
+	XdndSource src(static_cast<int>(::getppid())); // the host's own drag owns the selection
+	c.pumps(2);
+	const ::Window ours = src.findDeepestAware(c.g.at.first, c.g.at.second);
+	REQUIRE(ours != 0);
+	src.sendEnter(ours, ours); // the Enter, before any catcher
+	c.pumps(2);
+	c.pointer.button(true); // now the catcher maps
+	c.pumps(2);
+	REQUIRE(c.g.rig.logText().find("mapped over the editor") != std::string::npos);
+	c.pointer.button(false); // and goes
+	c.pumps(2);
+	const std::string text = c.g.rig.logText();
+	CHECK(text.find("xdnd catcher unmapped: no button held") != std::string::npos);
+	CHECK(text.find("unmapped with no Enter") == std::string::npos);
+}
 #endif // FEATHERS_HAVE_XTEST
+
+TEST_CASE("a dropped file URI as a local path: file:/, file:///, file://localhost/ and file://<this host>/ forms are percent-decoded, a plain path passes as it is, and another host's file is refused with its name") {
+	const std::string host = "this-machine";
+	const std::string want = "/tmp/feathers drops/a b.wav";
+	for (const char* uri : { "file:/tmp/feathers%20drops/a%20b.wav", "file:///tmp/feathers%20drops/a%20b.wav", "file://localhost/tmp/feathers%20drops/a%20b.wav",
+	                         "file://this-machine/tmp/feathers%20drops/a%20b.wav" }) {
+		CAPTURE(uri);
+		std::string refusal = "x";
+		CHECK(visage::fileUriToPath(uri, host, &refusal) == want);
+		CHECK(refusal.empty());
+	}
+	CHECK(visage::fileUriToPath("/tmp/plain.wav", host) == "/tmp/plain.wav");
+	std::string refusal;
+	CHECK(visage::fileUriToPath("file://elsewhere/tmp/a.wav", host, &refusal).empty());
+	CHECK(refusal.find("elsewhere") != std::string::npos);
+}
 #endif // __linux__

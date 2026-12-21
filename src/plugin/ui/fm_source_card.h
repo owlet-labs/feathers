@@ -228,6 +228,8 @@ public:
 	[[nodiscard]] Knob* positionKnobForTest() const { return position_.get(); }
 	/// **LOAD THE FILE AT `path`** as this oscillator's sample (what the dialog's answer does): the patch is dirty on success; either way the notice says what happened. Whether it took.
 	bool loadSampleFile(const std::string& path);
+	/// A FILE DROPPED ON THE CARD (its name line, its mini wave, its plot): loaded by `loadSampleFile`, the outcome said in the drag trace.
+	void loadDroppedSample(const std::string& path);
 	[[nodiscard]] FmSampleChip* loadChipForTest() const { return load_.get(); }
 	[[nodiscard]] ValueBox* sampleStartForTest() const { return sampleStart_.get(); }
 	[[nodiscard]] ValueBox* sampleEndForTest() const { return sampleEnd_.get(); }

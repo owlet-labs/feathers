@@ -12017,6 +12017,13 @@ TEST_CASE("a Feathers plugin alone, with an empty cache, completes a scan throug
 	feathers::hosting::setHostingEnabled(true);
 	for (const bool helper : { true, false }) {
 		CAPTURE(helper);
+		if (helper) {
+			std::size_t imageBytes = 0;
+			if (feathers::hosting::embeddedScanHelper(&imageBytes) == nullptr) {
+				MESSAGE("helper half skipped: this build embeds no scan helper (it exists on Linux only); the fallback half below runs everywhere");
+				continue;
+			}
+		}
 		fs::remove(root / "cache" / "plugin-scan.cache");
 		feathers::hosting::DirectoryPaths paths;
 		paths.searchPaths = { root / "search" };

@@ -3289,6 +3289,23 @@ private:
 					return false;
 				}
 				break;
+			case CLAP_FEATHERS_SCENE_HAND_BEGIN:
+				self->probeKnob_ = std::make_unique<ui::DeviceControl>(*lane, source, desc, control);
+				self->probeKnob_->beginGesture();
+				break;
+			case CLAP_FEATHERS_SCENE_HAND_SET:
+				if (self->probeKnob_ == nullptr) {
+					return false;
+				}
+				self->probeKnob_->setValue(value);
+				break;
+			case CLAP_FEATHERS_SCENE_HAND_END:
+				if (self->probeKnob_ == nullptr) {
+					return false;
+				}
+				self->probeKnob_->endGesture();
+				self->probeKnob_.reset();
+				break;
 			case CLAP_FEATHERS_SCENE_PIN: {
 				std::string displaced;
 				if (!lane->exposeToHost(source, control, &displaced)) {
@@ -3799,6 +3816,7 @@ private:
 		return nullptr;
 	}
 
+	std::unique_ptr<ui::DeviceControl> probeKnob_; // the scene probe's open gesture (a case's), main thread
 	ParamSet params_;
 	Synth synth_{params_};
 	// Outlives the window: the editor can be closed and reopened, and anything queued in between is

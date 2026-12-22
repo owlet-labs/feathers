@@ -394,6 +394,9 @@ enum clap_feathers_scene_probe : uint32_t {
 	CLAP_FEATHERS_SCENE_SHOWN = 5,      ///< read what a hand sees (base + the edited sound's offset)
 	CLAP_FEATHERS_SCENE_RESOLVED = 6,   ///< read what the engine lands for the control now (the puck's blend)
 	CLAP_FEATHERS_SCENE_PIN = 7,        ///< "Expose to host" on the control, as its right-click does
+	CLAP_FEATHERS_SCENE_HAND_BEGIN = 8, ///< a gesture begins on the control (the card's own DeviceControl, kept open until HAND_END)
+	CLAP_FEATHERS_SCENE_HAND_SET = 9,   ///< `value` is set inside the open gesture
+	CLAP_FEATHERS_SCENE_HAND_END = 10,  ///< the open gesture ends
 };
 
 } // extern "C"

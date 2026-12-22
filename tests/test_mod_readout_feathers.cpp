@@ -974,7 +974,11 @@ TEST_CASE("scenes gesture: a drag's writes all go where its first step decided, 
 	const size_t level = fmSourceKey("fmsrc_level");
 	std::vector<std::string> lines;
 	// THE ROAD THE PLUGIN USES: its log is found by the bridge pointer the lane's gate carries, so the FM Rack's own cards reach it.
-	rack::setSceneLog(&s.bridge, [&](const std::string& line) { lines.push_back(line); });
+	rack::setSceneLog(&s.bridge, [&](const std::string& line) {
+		if (line.rfind("scene-edit", 0) == 0) { // the end lines; the begin lines have a case of their own
+			lines.push_back(line);
+		}
+	});
 	struct Unset {
 		const void* host;
 		~Unset() { rack::setSceneLog(host, {}); }
@@ -1020,7 +1024,11 @@ TEST_CASE("scenes gesture: the log road is looked up when a line is written: a p
 	}
 	SceneStand s;
 	std::vector<std::string> lines;
-	rack::setSceneLog(&s.bridge, [&](const std::string& line) { lines.push_back(line); });
+	rack::setSceneLog(&s.bridge, [&](const std::string& line) {
+		if (line.rfind("scene-edit", 0) == 0) { // the end lines; the begin lines have a case of their own
+			lines.push_back(line);
+		}
+	});
 	struct Unset {
 		const void* host;
 		~Unset() { rack::setSceneLog(host, {}); }
@@ -1124,7 +1132,11 @@ TEST_CASE("scenes recording: a gesture that begins while the host records goes t
 	SceneStand s;
 	const size_t level = fmSourceKey("fmsrc_level");
 	std::vector<std::string> lines;
-	rack::setSceneLog(&s.bridge, [&](const std::string& line) { lines.push_back(line); });
+	rack::setSceneLog(&s.bridge, [&](const std::string& line) {
+		if (line.rfind("scene-edit", 0) == 0) { // the end lines; the begin lines have a case of their own
+			lines.push_back(line);
+		}
+	});
 	struct Unset {
 		const void* host;
 		~Unset() { rack::setSceneLog(host, {}); }
@@ -1175,7 +1187,11 @@ TEST_CASE("scenes recording: the flag is read at a gesture's begin and held to i
 	SceneStand s;
 	const size_t level = fmSourceKey("fmsrc_level");
 	std::vector<std::string> lines;
-	rack::setSceneLog(&s.bridge, [&](const std::string& line) { lines.push_back(line); });
+	rack::setSceneLog(&s.bridge, [&](const std::string& line) {
+		if (line.rfind("scene-edit", 0) == 0) { // the end lines; the begin lines have a case of their own
+			lines.push_back(line);
+		}
+	});
 	struct Unset {
 		const void* host;
 		~Unset() { rack::setSceneLog(host, {}); }
@@ -1362,7 +1378,11 @@ TEST_CASE("scenes gesture: with one sound held a drag writes the base and its li
 	const size_t level = fmSourceKey("fmsrc_level");
 	std::vector<std::string> lines;
 	// THE ROAD THE PLUGIN USES: its log is found by the bridge pointer the lane's gate carries, so the FM Rack's own cards reach it.
-	rack::setSceneLog(&s.bridge, [&](const std::string& line) { lines.push_back(line); });
+	rack::setSceneLog(&s.bridge, [&](const std::string& line) {
+		if (line.rfind("scene-edit", 0) == 0) { // the end lines; the begin lines have a case of their own
+			lines.push_back(line);
+		}
+	});
 	struct Unset {
 		const void* host;
 		~Unset() { rack::setSceneLog(host, {}); }

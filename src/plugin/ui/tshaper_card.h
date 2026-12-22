@@ -41,8 +41,8 @@
 
 namespace feathers::ui {
 
-/// THE GAIN GRAPH — ONE curve: the gain the device applies over the course of a reference hit, on a log time axis
-/// (`fx::tshaper::plotTimeAt`). A frame, not a `ControlFace`: it draws and offers nothing; the card's knobs are the
+/// THE GAIN GRAPH — ONE curve: the gain the device applies over the course of a reference hit, on a LINEAR time
+/// axis fitted to the time knobs (`fx::tshaper::plotWindowSeconds`), with labelled time ticks. A frame, not a `ControlFace`: it draws and offers nothing; the card's knobs are the
 /// controls. One curve, as Kilohearts draws it: the picture of what the device DOES, onset at the left and the
 /// tails to the right, so a knob visibly bends only its own stretch of the line.
 class TshaperGraph final : public visage::Frame {
@@ -55,7 +55,9 @@ public:
 	/// hit. Set by the card from the device's current values when they change; a test reads it back to assert the
 	/// picture's numbers.
 	struct Laws {
-		std::vector<float> composite {}; ///< the device's gain at plotTimeAt(i, kCurvePoints) — the one curve drawn
+		std::vector<float> composite {}; ///< the device's gain at plotTimeAt(i, kCurvePoints, windowSeconds) — the one curve drawn
+		float windowSeconds = 0.0f;      ///< the time axis's length, from plotWindowSeconds
+		friend bool operator==(const Laws&, const Laws&) = default;
 	};
 
 	[[nodiscard]] const Laws& laws() const noexcept { return laws_; }
@@ -65,13 +67,19 @@ public:
 	/// graph's lesson: one number, not two that must agree).
 	[[nodiscard]] visage::Bounds plotBounds() const;
 
-	static constexpr size_t kCurvePoints = 128;
+	static constexpr size_t kCurvePoints = 256;
 
-	/// **THE VERTICAL AXIS SPANS ±kAxisDb dB ABOUT UNITY**, one phase's full travel (`tsh::kMaxRatio`, 4 = +12 dB):
-	/// a phase amount at its extreme takes or gives exactly that much, so a curve pinned to an end of the axis is
-	/// saying "the knob is all the way over there", not being clipped arbitrarily. Unity sits at dead centre and
-	/// boost draws above it — the old one-sided -60..0 dBFS axis made every boost invisible (it drew AT the top).
-	static constexpr float kAxisDb = 12.0f;
+	/// **THE VERTICAL AXIS IS NORMALISED TO THE CURVE**: it spans ±axisDbFor(curve) dB about unity, the smallest
+	/// step of kAxisSteps that holds the curve's largest excursion either way. Unity stays at dead centre so boost
+	/// still draws above the line and cut below it; a gentle setting fills the plot instead of drawing a ripple on
+	/// a flat line, and a big one (two tail phases stacked reach +24 dB) is not clipped. The current range is printed
+	/// in the plot's corner, so a curve that fills the plot is never mistaken for a large one.
+	static constexpr float kAxisSteps[] = { 3.0f, 6.0f, 12.0f, 18.0f, 24.0f, 36.0f };
+	[[nodiscard]] static float axisDbFor(const std::vector<float>& curve) noexcept;
+
+	/// THE TIME TICKS' SPACING for a window: the 1-2-5 step that gives at most kMaxTimeTicks ticks after zero.
+	static constexpr int kMaxTimeTicks = 5;
+	[[nodiscard]] static double tickStepFor(double windowSeconds) noexcept;
 
 private:
 	Laws laws_;

@@ -23,7 +23,9 @@
 #include "plugin/ui/theme.h"
 
 #include <algorithm>
+#include <string>
 #include <cmath>
+#include <cstdio>
 
 namespace feathers::ui {
 
@@ -52,26 +54,21 @@ void TshaperGraph::draw(visage::Canvas& canvas) {
 	canvas.setColor(kSurfaceRaised);
 	canvas.roundedRectangle(plot.x(), plot.y(), plot.width(), plot.height(), 2.0f);
 
-	// **THE VERTICAL AXIS IS LOGARITHMIC — dB, SYMMETRIC ABOUT UNITY.** The axis spans ±kAxisDb dB (±12 dB at the
-	// defaults' extremes), so a BOOST draws above the unity line and a CUT below it, on equal travel: doubling is
-	// always the same number of pixels, which is what makes the curve read as gain rather than as a shape. The old
-	// linear-amplitude axis made every boost look small and every cut look dramatic — the same decibels drew
-	// differently at different levels. Gain is clamped to the axis, not to zero: a graph that lies about how far a
-	// knob travels is worse than no graph.
+	// **THE VERTICAL AXIS IS LOGARITHMIC — dB, SYMMETRIC ABOUT UNITY, NORMALISED TO THE CURVE** (`axisDbFor`): a BOOST
+	// draws above the unity line and a CUT below it, on equal travel, and the range is the smallest step that holds
+	// the curve, so the shape always fills the plot. The range is printed in the corner: the picture is honest about
+	// its own scale.
+	const float axisDb = axisDbFor(laws_.composite);
 	const auto yOf = [&](float gain) {
-		const float db = gain > 0.0f ? 20.0f * std::log10(gain) : -kAxisDb;
-		const float t = (db + kAxisDb) / (2.0f * kAxisDb); // 0 at -kAxisDb, 0.5 at unity, 1 at +kAxisDb
+		const float db = gain > 0.0f ? 20.0f * std::log10(gain) : -axisDb;
+		const float t = (db + axisDb) / (2.0f * axisDb); // 0 at -axisDb, 0.5 at unity, 1 at +axisDb
 		return plot.bottom() - std::clamp(t, 0.0f, 1.0f) * plot.height();
 	};
 
-	// THE GRID: a line every 6 dB (half the axis's half-range), fainter between — the house plot discipline
-	// (`plot_grid.h`: one pixel wide, alpha carries the faintness). The unity line is the bright one; the gridlines
-	// are where a hand reads "+6 dB" without counting pixels.
+	// THE GRID: faint lines at half the range either way — the house plot discipline (`plot_grid.h`: one pixel wide,
+	// alpha carries the faintness). The unity line is the bright one.
 	canvas.setColor(withAlpha(kLine, plot::kFineAlpha));
-	for (float db = -kAxisDb + 6.0f; db < kAxisDb; db += 6.0f) {
-		if (std::fabs(db) < 1e-3f) {
-			continue; // unity gets the bright line below, not a faint one here
-		}
+	for (const float db : { -0.5f * axisDb, 0.5f * axisDb }) {
 		const float y = yOf(std::pow(10.0f, db / 20.0f));
 		canvas.segment(plot.x() + 1.0f, y, plot.right() - 1.0f, y, plot::kLineWidth, true);
 	}
@@ -80,17 +77,40 @@ void TshaperGraph::draw(visage::Canvas& canvas) {
 	const float unityY = yOf(1.0f);
 	canvas.segment(plot.x(), unityY, plot.right(), unityY, 1.0f, true);
 
-	// THE TIME GRID: faint verticals at 1, 10 and 100 ms on the log axis, so a hand can tell the onset (left of
-	// 10 ms) from the tails without counting pixels.
+	// THE TIME GRID: LINEAR from the hit's first sample to the fitted window's end, a faint vertical at every
+	// 1-2-5 step (`tickStepFor`), each labelled in the caption row under the plot — so a curve that fills the width
+	// is read against real milliseconds, not mistaken for a fixed span.
+	const double window = laws_.windowSeconds > 0.0f ? static_cast<double>(laws_.windowSeconds) : 1.0;
 	const auto xOfSeconds = [&](double seconds) {
-		const double t = std::log(seconds / tsh::kPlotStartSeconds) / std::log(tsh::kPlotEndSeconds / tsh::kPlotStartSeconds);
-		return plot.x() + static_cast<float>(std::clamp(t, 0.0, 1.0)) * plot.width();
+		return plot.x() + static_cast<float>(std::clamp(seconds / window, 0.0, 1.0)) * plot.width();
 	};
-	canvas.setColor(withAlpha(kLine, plot::kFineAlpha));
-	for (const double seconds : { 0.001, 0.010, 0.100 }) {
+	const double step = tickStepFor(window);
+	const visage::Font caption = font(dyn_meter::kCaptionSize);
+	constexpr float kTickLabelWidth = 40.0f;
+	for (int k = 1; k * step < window * 0.999; ++k) {
+		const double seconds = k * step;
 		const float x = xOfSeconds(seconds);
+		canvas.setColor(withAlpha(kLine, plot::kFineAlpha));
 		canvas.segment(x, plot.y() + 1.0f, x, plot.bottom() - 1.0f, plot::kLineWidth, true);
+		char label[16];
+		if (seconds >= 1.0 - 1e-9) {
+			std::snprintf(label, sizeof(label), "%g s", seconds);
+		}
+		else {
+			std::snprintf(label, sizeof(label), "%g ms", std::round(seconds * 1e4) / 10.0);
+		}
+		canvas.setColor(kDisabled);
+		canvas.text(label, caption, visage::Font::kCenter, x - 0.5f * kTickLabelWidth, plot.bottom() + 1.0f,
+		            kTickLabelWidth, dyn_meter::kCaptionHeight);
 	}
+	canvas.setColor(kDisabled);
+	// THE RANGE, top-left inside the plot and its mirror bottom-left.
+	const std::string top = "+" + std::to_string(static_cast<int>(axisDb)) + " dB";
+	const std::string bottom = "-" + std::to_string(static_cast<int>(axisDb)) + " dB";
+	canvas.text(top, caption, visage::Font::kTopLeft, plot.x() + 3.0f, plot.y() + 2.0f, kTickLabelWidth,
+	            dyn_meter::kCaptionHeight);
+	canvas.text(bottom, caption, visage::Font::kBottomLeft, plot.x() + 3.0f,
+	            plot.bottom() - 2.0f - dyn_meter::kCaptionHeight, kTickLabelWidth, dyn_meter::kCaptionHeight);
 
 	// **ONE CURVE — THE GAIN OVER A HIT.** The card fills `composite` from the engine itself run over the reference
 	// hit, so this line is what the device applies at each moment of a hit: onset at the left, early and late tail
@@ -99,15 +119,41 @@ void TshaperGraph::draw(visage::Canvas& canvas) {
 	if (curve.size() >= 2) {
 		canvas.setColor(tokens::kValue);
 		for (size_t i = 1; i < curve.size(); ++i) {
-			const float x0 = xOfSeconds(tsh::plotTimeAt(i - 1, curve.size()));
-			const float x1 = xOfSeconds(tsh::plotTimeAt(i, curve.size()));
+			const float x0 = xOfSeconds(tsh::plotTimeAt(i - 1, curve.size(), window));
+			const float x1 = xOfSeconds(tsh::plotTimeAt(i, curve.size(), window));
 			canvas.segment(x0, yOf(curve[i - 1]), x1, yOf(curve[i]), 2.0f, true);
 		}
 	}
 
-	canvas.setColor(kDisabled);
-	canvas.text("time after the hit", font(dyn_meter::kCaptionSize), visage::Font::kCenter, plot.x(), plot.bottom() + 1.0f,
-	            plot.width(), dyn_meter::kCaptionHeight);
+}
+
+double TshaperGraph::tickStepFor(double windowSeconds) noexcept {
+	if (!(windowSeconds > 0.0)) {
+		return 1.0;
+	}
+	const double raw = windowSeconds / static_cast<double>(kMaxTimeTicks);
+	const double decade = std::pow(10.0, std::ceil(std::log10(raw)) - 1.0);
+	for (const double m : { 1.0, 2.0, 5.0, 10.0 }) {
+		if (m * decade >= raw) {
+			return m * decade;
+		}
+	}
+	return 10.0 * decade;
+}
+
+float TshaperGraph::axisDbFor(const std::vector<float>& curve) noexcept {
+	float worst = 0.0f;
+	for (const float gain : curve) {
+		if (gain > 0.0f) {
+			worst = std::max(worst, std::fabs(20.0f * std::log10(gain)));
+		}
+	}
+	for (const float step : kAxisSteps) {
+		if (worst <= step) {
+			return step;
+		}
+	}
+	return kAxisSteps[std::size(kAxisSteps) - 1]; // past the last step the curve clamps to the axis, as before
 }
 
 //--------------------------------------------------------------------------------------------------//
@@ -245,6 +291,7 @@ void TshaperCard::refreshGraph() {
 	TshaperGraph::Laws laws;
 	laws.composite.resize(TshaperGraph::kCurvePoints);
 	tsh::gainOverReferenceHit(s, laws.composite);
+	laws.windowSeconds = static_cast<float>(tsh::plotWindowSeconds(s));
 	graph_->setLaws(std::move(laws));
 }
 
@@ -253,7 +300,7 @@ bool TshaperCard::updateContent() {
 	refreshGraph();
 	const auto after = drawnLaws();
 	// **ASK FOR THE FRAME HERE — returning true is the report, not the delivery** (`InjectCard::updateContent`).
-	const bool changed = before.composite != after.composite;
+	const bool changed = before != after;
 	if (changed) {
 		redraw();
 	}

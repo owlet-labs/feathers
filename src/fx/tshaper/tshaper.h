@@ -38,27 +38,34 @@ namespace feathers::fx::tshaper {
 /// the gain law is applied per sample, so a host that cuts a block anywhere gets the same bits — CLIP's and COMP's
 /// partition lesson, applied from the start. Every rate-derived constant is computed in `prepare` or `setTarget`,
 /// and nothing is allocated after it (CLAUDE.md's engine rule).
-/// THE GRAPH'S REFERENCE HIT — what the card draws the gain over. A hit out of silence that decays like a drum
-/// (an exponential of kPlotHitDecaySeconds), a positive level so the gain is exactly out/in at every sample. The
-/// time axis is LOGARITHMIC from kPlotStartSeconds to kPlotEndSeconds: the attack phase lives in the first few
-/// milliseconds and the tails in the hundreds, and a linear axis long enough for the tails draws the attack four
-/// pixels wide. A hit decaying faster than the pump and sustain releases is what gives those phases a tail to
-/// shape — a slower one would show them doing nothing, which is what they do on it. THE WINDOW ENDS while the hit
-/// is still far above kEnvelopeFloor (0.25·e^(-0.3/0.04) ≈ -77 dBFS): past the floor every ratio is 1 by
-/// definition, and the curve would snap back to unity there for a reason that is the plot's, not the device's.
-inline constexpr double kPlotHitDecaySeconds = 0.040;
+/// THE GRAPH'S REFERENCE HIT — what the card draws the gain over: a hit out of silence that decays exponentially,
+/// a positive level so the gain is exactly out/in at every sample.
+///
+/// **THE TIME AXIS IS LINEAR AND FITTED TO THE TIME KNOBS** (`plotWindowSeconds`): it runs from the hit's first
+/// sample to kHoldSeconds plus kPlotWindowPerTime times the longest of the three times, so the stretch where the
+/// shaping happens fills the width whatever the knobs say. THE HIT'S DECAY SCALES WITH THE WINDOW (an eighth of it):
+/// faster than the pump and body releases, so they have a tail to shape, and still far above kEnvelopeFloor at
+/// the window's end (0.25·e^-8 ≈ -82 dBFS) — past the floor every ratio is 1 by definition, and the curve would snap
+/// back to unity for a reason that is the plot's, not the device's.
 inline constexpr float kPlotHitLevel = 0.25f;
-inline constexpr double kPlotStartSeconds = 0.0002;
-inline constexpr double kPlotEndSeconds = 0.3;
-inline constexpr double kPlotSampleRate = 48000.0;
+inline constexpr double kPlotWindowPerTime = 3.0;
+inline constexpr double kPlotMinWindowSeconds = 0.030;
+inline constexpr double kPlotDecaysPerWindow = 8.0;
+/// THE PLOT'S RENDER RATE: half the usual, because the window can be seconds long and the render runs on the UI
+/// thread whenever a knob moves. The shortest time any follower takes (0.3 ms) is still seven samples here.
+inline constexpr double kPlotSampleRate = 24000.0;
 
-/// THE TIME OF PLOT POINT `i` OF `n`, in seconds after the hit's first sample — log-spaced over the axis.
-[[nodiscard]] double plotTimeAt(size_t i, size_t n) noexcept;
+/// THE TIME AXIS'S LENGTH FOR THESE SETTINGS, in seconds.
+[[nodiscard]] double plotWindowSeconds(const Settings& settings) noexcept;
 
-/// THE GAIN THE DEVICE APPLIES AT EACH PLOT POINT OF THE REFERENCE HIT, written to `out` (one value per point,
-/// `out.size()` points). It runs THE ENGINE ITSELF — a fresh `Tshaper` at kPlotSampleRate with these settings —
-/// so the picture cannot drift from the render: there is no second copy of the law to keep in step. Clip is left
-/// out (it is a ceiling on the output's level, not a shape over time, and the reference hit's level is arbitrary).
+/// THE TIME AT THE CENTRE OF PLOT POINT `i` OF `n` over a window of `windowSeconds`.
+[[nodiscard]] double plotTimeAt(size_t i, size_t n, double windowSeconds) noexcept;
+
+/// THE GAIN THE DEVICE APPLIES OVER THE REFERENCE HIT, one value per plot point (`out.size()` points over
+/// `plotWindowSeconds(settings)`). Each point is the gain FURTHEST FROM UNITY (in dB) among the samples of its slice
+/// of the window, so a phase shorter than a point — a 3 ms attack on a second-long axis — still draws at its full
+/// height. It runs THE ENGINE ITSELF, a fresh `Tshaper` with these settings, so the picture cannot drift from the
+/// render. Clip is left out (a ceiling on level, not a shape over time; the reference hit's level is arbitrary).
 /// No allocation: the hit is rendered in blocks on the stack.
 void gainOverReferenceHit(const Settings& settings, std::span<float> out) noexcept;
 

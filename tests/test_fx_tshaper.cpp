@@ -935,9 +935,9 @@ TEST_CASE("each timing knob moves ITS follower's step — and the bottom means i
 	}
 }
 
-TEST_CASE("the graph's curve is the engine's gain over the reference hit") {
+TEST_CASE("the graph's curve is the engine's gain over the reference hit, each point its slice's peak") {
 	// THE PICTURE IS THE RENDER: `gainOverReferenceHit` runs the engine, so its points are checked against the
-	// restatement run over the same hit, at the same samples the plot axis names.
+	// restatement run over the same hit, each point the gain furthest from unity among the samples of its slice.
 	tsh::Settings s = neutral();
 	s.attack = 1.0f;
 	s.pump = 0.25f;
@@ -947,24 +947,44 @@ TEST_CASE("the graph's curve is the engine's gain over the reference hit") {
 	std::array<float, 96> curve {};
 	tsh::gainOverReferenceHit(s, curve);
 
+	const double window = tsh::plotWindowSeconds(s);
+	const long total = std::lround(window * tsh::kPlotSampleRate);
 	Restatement r(s, tsh::kPlotSampleRate);
-	const double decay = std::exp(-1.0 / (tsh::kPlotHitDecaySeconds * tsh::kPlotSampleRate));
+	const double decay = std::exp(-tsh::kPlotDecaysPerWindow / (window * tsh::kPlotSampleRate));
 	double level = tsh::kPlotHitLevel;
-	long sample = 0;
-	double g = 1.0;
-	for (size_t point = 0; point < curve.size(); ++point) {
-		const long target = std::lround(tsh::plotTimeAt(point, curve.size()) * tsh::kPlotSampleRate);
-		while (sample <= target) {
-			g = r.advance(static_cast<float>(level));
-			level *= decay;
-			++sample;
+	std::array<double, 96> expected {};
+	expected.fill(1.0);
+	for (long sample = 0; sample < total; ++sample) {
+		const double g = 1.0 - s.mix + s.mix * r.advance(static_cast<float>(level));
+		level *= decay;
+		const size_t point = static_cast<size_t>(std::min<long>(95, sample * 96 / total));
+		if (std::fabs(std::log(g)) > std::fabs(std::log(expected[point]))) {
+			expected[point] = g;
 		}
-		CAPTURE(point);
-		CHECK(curve[point] == doctest::Approx(1.0 - s.mix + s.mix * g).epsilon(1e-4));
 	}
-	// THE AXIS: log-spaced from start to end.
-	CHECK(tsh::plotTimeAt(0, 96) == doctest::Approx(tsh::kPlotStartSeconds));
-	CHECK(tsh::plotTimeAt(95, 96) == doctest::Approx(tsh::kPlotEndSeconds));
+	for (size_t point = 0; point < curve.size(); ++point) {
+		CAPTURE(point);
+		CHECK(curve[point] == doctest::Approx(expected[point]).epsilon(1e-4));
+	}
+	// THE ATTACK SPIKE SURVIVES THE BINNING: a 3 ms attack on this window is far narrower than one point, and the
+	// first point still carries its full +12 dB (mixed at 80%).
+	CHECK(curve[0] == doctest::Approx(1.0 - s.mix + s.mix * tsh::kMaxRatio).epsilon(1e-4));
+	CHECK(window > 0.3); // the window really is long here (3 × the 150 ms Sustain Time), so the binning is tested
+
+	// THE WINDOW FOLLOWS THE TIME KNOBS: the hold plus three times the longest time, never under its floor.
+	CHECK(tsh::plotWindowSeconds(neutral()) == doctest::Approx(tsh::kHoldSeconds + 3.0 * tsh::kSlowSeconds).epsilon(1e-5));
+	tsh::Settings longPump = neutral();
+	longPump.pumpTime = static_cast<float>(std::log2(0.8));
+	CHECK(tsh::plotWindowSeconds(longPump) == doctest::Approx(tsh::kHoldSeconds + 3.0 * 0.8).epsilon(1e-5));
+	tsh::Settings allOff = neutral();
+	allOff.attackTime = static_cast<float>(tsh::kParamDescs[static_cast<size_t>(tsh::Param::AttackTime)].min);
+	allOff.pumpTime = static_cast<float>(tsh::kParamDescs[static_cast<size_t>(tsh::Param::PumpTime)].min);
+	allOff.sustainTime = static_cast<float>(tsh::kParamDescs[static_cast<size_t>(tsh::Param::SustainTime)].min);
+	CHECK(tsh::plotWindowSeconds(allOff) == doctest::Approx(tsh::kPlotMinWindowSeconds));
+	// THE AXIS: point centres, linear over the window.
+	CHECK(tsh::plotTimeAt(0, 96, window) == doctest::Approx(0.5 / 96.0 * window));
+	CHECK(tsh::plotTimeAt(95, 96, window) == doctest::Approx(95.5 / 96.0 * window));
+
 	// AND THE NEUTRAL PATCH DRAWS FLAT UNITY.
 	std::array<float, 32> flat {};
 	tsh::gainOverReferenceHit(neutral(), flat);

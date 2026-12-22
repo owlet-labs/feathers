@@ -184,12 +184,17 @@ void Tshaper::processMono(float* mono, int frames) noexcept {
 	processStereo(mono, mono, frames);
 }
 
-double plotTimeAt(size_t i, size_t n) noexcept {
-	if (n < 2) {
-		return kPlotStartSeconds;
+double plotWindowSeconds(const Settings& settings) noexcept {
+	const Times t = timesOf(settings);
+	const double longest = std::max({ t.fast, t.pumpRelease, t.slow });
+	return std::max(kPlotMinWindowSeconds, kHoldSeconds + kPlotWindowPerTime * longest);
+}
+
+double plotTimeAt(size_t i, size_t n, double windowSeconds) noexcept {
+	if (n == 0) {
+		return 0.0;
 	}
-	const double t = static_cast<double>(i) / static_cast<double>(n - 1);
-	return kPlotStartSeconds * std::pow(kPlotEndSeconds / kPlotStartSeconds, t);
+	return (static_cast<double>(i) + 0.5) / static_cast<double>(n) * windowSeconds;
 }
 
 void gainOverReferenceHit(const Settings& settings, std::span<float> out) noexcept {
@@ -202,34 +207,37 @@ void gainOverReferenceHit(const Settings& settings, std::span<float> out) noexce
 	Tshaper engine;
 	engine.prepare(kPlotSampleRate);
 	engine.setTarget(s);
+	const double window = plotWindowSeconds(s);
+	const auto total = static_cast<long>(std::lround(window * kPlotSampleRate));
+	const double decayPerSample = std::exp(-kPlotDecaysPerWindow / (window * kPlotSampleRate));
+	const auto n = static_cast<long>(out.size());
+	// POINT i COVERS SAMPLES [i·total/n, (i+1)·total/n): every sample lands in exactly one point.
+	const auto pointOf = [&](long sample) { return static_cast<size_t>(std::min(n - 1, sample * n / std::max(1L, total))); };
+	std::fill(out.begin(), out.end(), 1.0f);
 	constexpr int kBlockFrames = 256;
 	std::array<float, kBlockFrames> in {};
 	std::array<float, kBlockFrames> io {};
-	const double decayPerSample = std::exp(-1.0 / (kPlotHitDecaySeconds * kPlotSampleRate));
-	const auto lastSample = static_cast<long>(std::lround(kPlotEndSeconds * kPlotSampleRate));
-	size_t point = 0;
-	long pointSample = std::lround(plotTimeAt(0, out.size()) * kPlotSampleRate);
 	double level = kPlotHitLevel;
-	for (long start = 0; start <= lastSample && point < out.size(); start += kBlockFrames) {
-		for (int i = 0; i < kBlockFrames; ++i) {
+	for (long start = 0; start < total; start += kBlockFrames) {
+		const int frames = static_cast<int>(std::min<long>(kBlockFrames, total - start));
+		for (int i = 0; i < frames; ++i) {
 			in[static_cast<size_t>(i)] = static_cast<float>(level);
 			io[static_cast<size_t>(i)] = in[static_cast<size_t>(i)];
 			level *= decayPerSample;
 		}
-		engine.processMono(io.data(), kBlockFrames);
-		// EVERY PLOT POINT WHOSE SAMPLE FELL IN THIS BLOCK takes its gain; several points share a sample near the
-		// start of the log axis, where the points are closer together than one sample.
-		while (point < out.size() && pointSample < start + kBlockFrames) {
-			const auto k = static_cast<size_t>(pointSample - start);
-			out[point] = in[k] > 0.0f ? io[k] / in[k] : 1.0f;
-			++point;
-			if (point < out.size()) {
-				pointSample = std::lround(plotTimeAt(point, out.size()) * kPlotSampleRate);
+		engine.processMono(io.data(), frames);
+		for (int i = 0; i < frames; ++i) {
+			const float x = in[static_cast<size_t>(i)];
+			if (!(x > 0.0f)) {
+				continue;
+			}
+			const float g = io[static_cast<size_t>(i)] / x;
+			float& slot = out[pointOf(start + i)];
+			// FURTHEST FROM UNITY IN dB: |log g| compared, so a cut and a boost of the same decibels weigh the same.
+			if (g > 0.0f && std::fabs(std::log(g)) > std::fabs(std::log(slot))) {
+				slot = g;
 			}
 		}
-	}
-	for (; point < out.size(); ++point) {
-		out[point] = 1.0f; // past the rendered window (unreachable for a sane axis): unity, the honest default
 	}
 }
 

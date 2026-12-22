@@ -40,6 +40,7 @@
 #include "clap/clap.h"
 
 #include "fx/conv/ir_ref.h"
+#include "hostslots/slot_host.h"
 #include "fx/featherverb/featherverb_types.h"
 #include "fx/filter/filter_types.h"
 #include "fx/resonate/resonate_lanes.h"
@@ -55,10 +56,14 @@
 #include "mod/lfo/lfo_types.h"
 #include "plugin/device_registry.h"
 #include "plugin/feathers_test_chain.h"
+#include "plugin/params.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -68,6 +73,9 @@
 #include <thread>
 #include <tuple>
 #include <vector>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 extern "C" const clap_plugin_entry clap_entry;
 
@@ -2050,5 +2058,148 @@ TEST_CASE(PLUGIN_NAME "QC: the rack plugin's editor opens on its patch's preset,
 	REQUIRE(fresh.chain()->preset_face(fresh.plugin(), face, sizeof(face)));
 	CHECK(std::string(face) == "Init");
 	fresh.closeEditor();
+}
+#endif
+
+#if !FEATHERS_RESTART_RACK
+namespace {
+
+/// Every host parameter's own value written back as a host event, the way a host restores a project: ids it knows, each set once.
+void hostRestoresEveryParam(Instance& inst) {
+	const clap_plugin_params* params = inst.params();
+	ParamEvents events;
+	const uint32_t count = params->count(inst.plugin());
+	for (uint32_t i = 0; i < count; ++i) {
+		clap_param_info info {};
+		REQUIRE(params->get_info(inst.plugin(), i, &info));
+		double value = 0.0;
+		if (params->get_value(inst.plugin(), info.id, &value)) {
+			events.set(info.id, value);
+		}
+	}
+	(void)inst.run(&events);
+}
+
+double sceneRead(const Instance& inst, uint32_t what, int32_t sound = 0) {
+	double out = -999.0;
+	REQUIRE(inst.chain()->scene_probe(inst.plugin(), what, "fmsrc_level", sound, 0.0, &out));
+	return out;
+}
+
+} // namespace
+
+TEST_CASE("scenes through the whole plugin: a saved state with offsets, restored while the host writes every parameter back, still takes an edit on B as B's offset, and the full travel is reachable with another sound at -0.7") {
+	Bytes saved;
+	double baseBefore = 0.0;
+	{
+		Instance inst;
+		ParamEvents setup;
+		setup.set(static_cast<clap_id>(feathers::ParamId::OscType), static_cast<double>(feathers::OscType::Fm));
+		inst.activate(48000.0, 256);
+		inst.start();
+		(void)inst.run(&setup);
+		for (int i = 0; i < 8; ++i) {
+			(void)inst.run();
+			inst.pumpMainThread();
+		}
+		REQUIRE(inst.chain()->scene_probe != nullptr);
+		double probe = 0.0;
+		REQUIRE(inst.chain()->scene_probe(inst.plugin(), CLAP_FEATHERS_SCENE_BASE, "fmsrc_level", 0, 0.0, &probe));
+		baseBefore = probe;
+		REQUIRE(inst.chain()->scene_probe(inst.plugin(), CLAP_FEATHERS_SCENE_SELECT, "fmsrc_level", 1, 0.0, nullptr));
+		// ANOTHER SOUND HOLDS -0.7, and B holds an edit.
+		REQUIRE(inst.chain()->scene_probe(inst.plugin(), CLAP_FEATHERS_SCENE_SEED_OFFSET, "fmsrc_level", 0, -0.7, nullptr));
+		REQUIRE(inst.chain()->scene_probe(inst.plugin(), CLAP_FEATHERS_SCENE_HAND_EDIT, "fmsrc_level", 1, 0.3, nullptr));
+		CHECK(sceneRead(inst, CLAP_FEATHERS_SCENE_BASE) == doctest::Approx(baseBefore).epsilon(1e-6));
+		CHECK(sceneRead(inst, CLAP_FEATHERS_SCENE_OFFSET, 1) == doctest::Approx(0.3 - baseBefore).epsilon(1e-5));
+		// THE PROJECT AS IT WAS SAVED: offsets held first, then the control handed to the DAW (a state saved by an older build looks so).
+		// THE DAW HOLDS THE CONTROL: exposed to the host, so the restore below makes the host write it.
+		REQUIRE(inst.chain()->scene_probe(inst.plugin(), CLAP_FEATHERS_SCENE_PIN, "fmsrc_level", 0, 0.0, nullptr));
+		for (int i = 0; i < 4; ++i) {
+			(void)inst.run();
+			inst.pumpMainThread();
+		}
+		saved = inst.save();
+	}
+	Instance fresh;
+	REQUIRE(fresh.load(saved));
+	fresh.activate(48000.0, 256);
+	fresh.start();
+	for (int i = 0; i < 8; ++i) {
+		(void)fresh.run();
+		fresh.pumpMainThread();
+	}
+	hostRestoresEveryParam(fresh); // THE HOST WRITES EVERY SLOTTED VALUE
+	for (int i = 0; i < 8; ++i) {
+		(void)fresh.run();
+		fresh.pumpMainThread();
+	}
+	// WHAT THE STATE CARRIED SURVIVED THE RESTORE.
+	CHECK(sceneRead(fresh, CLAP_FEATHERS_SCENE_BASE) == doctest::Approx(baseBefore).epsilon(1e-6));
+	CHECK(sceneRead(fresh, CLAP_FEATHERS_SCENE_OFFSET, 0) == doctest::Approx(-0.7).epsilon(1e-5));
+	CHECK(sceneRead(fresh, CLAP_FEATHERS_SCENE_OFFSET, 1) == doctest::Approx(0.3 - baseBefore).epsilon(1e-5));
+	// AN EDIT ON B LANDS IN B'S OFFSET, over the whole travel; the base stays the host's.
+	REQUIRE(fresh.chain()->scene_probe(fresh.plugin(), CLAP_FEATHERS_SCENE_SELECT, "fmsrc_level", 1, 0.0, nullptr));
+	for (const double v : { 1.0, 0.0, 0.55 }) {
+		REQUIRE(fresh.chain()->scene_probe(fresh.plugin(), CLAP_FEATHERS_SCENE_HAND_EDIT, "fmsrc_level", 1, v, nullptr));
+		(void)fresh.run();
+		fresh.pumpMainThread();
+		CHECK(sceneRead(fresh, CLAP_FEATHERS_SCENE_BASE) == doctest::Approx(baseBefore).epsilon(1e-6));
+		CHECK(sceneRead(fresh, CLAP_FEATHERS_SCENE_SHOWN) == doctest::Approx(v).epsilon(1e-5));
+		CHECK(sceneRead(fresh, CLAP_FEATHERS_SCENE_OFFSET, 1) == doctest::Approx(v - baseBefore).epsilon(1e-5));
+		CHECK(sceneRead(fresh, CLAP_FEATHERS_SCENE_OFFSET, 0) == doctest::Approx(-0.7).epsilon(1e-5));
+	}
+	// BY WHAT PLAYS: the puck on B lands B's value, the puck on A lands the base less 0.7 (clamped at the range's end).
+	ParamEvents puckB;
+	puckB.set(static_cast<clap_id>(feathers::ParamId::Path), 1.0);
+	(void)fresh.run(&puckB);
+	for (int i = 0; i < 40; ++i) {
+		(void)fresh.run();
+	}
+	CHECK(sceneRead(fresh, CLAP_FEATHERS_SCENE_RESOLVED) == doctest::Approx(0.55).epsilon(1e-3));
+	ParamEvents puckA;
+	puckA.set(static_cast<clap_id>(feathers::ParamId::Path), 0.0);
+	(void)fresh.run(&puckA);
+	for (int i = 0; i < 40; ++i) {
+		(void)fresh.run();
+	}
+	CHECK(sceneRead(fresh, CLAP_FEATHERS_SCENE_RESOLVED) == doctest::Approx(std::max(0.0, baseBefore - 0.7)).epsilon(1e-3));
+}
+
+TEST_CASE("param indication, log only: the plugin offers the extension through get_extension, and a host's set_mapping and set_automation each leave one event-log line with the id, the key, the state and the label") {
+	const std::string path = (std::filesystem::temp_directory_path() / ("feathers-indication-" + std::to_string(::getpid()) + ".log")).string();
+	std::filesystem::remove(path);
+	::setenv("FEATHERS_EVENT_LOG", path.c_str(), 1);
+	struct Restore {
+		~Restore() { ::setenv("FEATHERS_EVENT_LOG", "off", 1); }
+	} restore;
+	{
+		Instance inst;
+		const auto* ext = static_cast<const clap_plugin_param_indication*>(inst.plugin()->get_extension(inst.plugin(), CLAP_EXT_PARAM_INDICATION));
+		REQUIRE(ext != nullptr);
+		REQUIRE(ext->set_mapping != nullptr);
+		REQUIRE(ext->set_automation != nullptr);
+		// A CORE PARAMETER (its key resolves), then a slot's id (no control mapped: "-").
+		const clap_id core = static_cast<clap_id>(feathers::ParamId::Path);
+		const clap_color_t color { 10, 20, 30, 255 };
+		ext->set_mapping(inst.plugin(), core, true, &color, "Knob 3", "the puck's Path");
+		ext->set_automation(inst.plugin(), core, CLAP_PARAM_INDICATION_AUTOMATION_PLAYING, nullptr);
+		ext->set_mapping(inst.plugin(), feathers::hostslots::kFirstSlotId, false, nullptr, nullptr, nullptr);
+	}
+	std::ifstream in(path);
+	std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	const auto count = [&](const std::string& needle) {
+		size_t n = 0;
+		for (size_t at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) {
+			++n;
+		}
+		return n;
+	};
+	const std::string id = std::to_string(static_cast<uint32_t>(feathers::ParamId::Path));
+	CHECK(count("param-indication mapping id=" + id + " key=Path has_mapping=1 color=1 label=\"Knob 3\" description=\"the puck's Path\"") == 1);
+	CHECK(count("param-indication automation id=" + id + " key=Path state=playing color=0") == 1);
+	CHECK(count("param-indication mapping id=" + std::to_string(feathers::hostslots::kFirstSlotId) + " key=- has_mapping=0 color=0") == 1);
+	CHECK(count("param-indication") == 3);
+	std::filesystem::remove(path);
 }
 #endif

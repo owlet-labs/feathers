@@ -1634,12 +1634,9 @@ TEST_CASE("scenes: the writer refuses the hosted Plugin device, a control a DAW 
 	CHECK_FALSE(rig.engine(0).sceneReaches(rig.engine(0).slotOf(plug)));
 	CHECK_FALSE(b->sceneTable().has(plug, bank));
 
-	// A CONTROL A DAW SLOT DRIVES: the host's automation moves the base for every sound, so it takes no entry.
-	const size_t fine = controlOfKey("fmsrc_fine");
-	owner.setBoundProbe([&](DeviceInstanceId device, size_t control) { return device == id && control == fine; });
-	CHECK_FALSE(owner.setOffset(id, "fmsrc_fine", 0, 0.1f));
-	CHECK_FALSE(b->sceneTable().has(id, "fmsrc_fine"));
-	CHECK(owner.setOffset(id, "fmsrc_level", 1, 0.1f)); // its neighbour is not bound
+	// THE HOST'S BINDING PLAYS NO PART: a control a DAW slot drives takes an offset like any other (the DAW moves the base).
+	CHECK(owner.setOffset(id, "fmsrc_fine", 0, 0.1f));
+	CHECK(owner.setOffset(id, "fmsrc_level", 1, 0.1f));
 
 	// A CONTROL NO ROUTE CAN REACH, and a stepped one.
 	CHECK_FALSE(owner.setOffset(id, "fmsrc_enabled", 0, 1.0f));

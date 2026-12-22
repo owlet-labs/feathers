@@ -2358,6 +2358,7 @@ private:
 			nullptr, // slot_target: the rack's cases read its pool directly
 			nullptr, // root_surface_serial: the rack has no root chain
 			nullptr, // root_voice_storage
+			nullptr, // scene_probe (the rack has no sounds)
 		};
 		if (id != nullptr && std::strcmp(id, CLAP_EXT_FEATHERS_RACK_TEST) == 0) {
 			return &kTest;

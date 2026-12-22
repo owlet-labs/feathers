@@ -27,6 +27,11 @@
 #include "device/sidechain.h"
 #include "device/transport_snap.h" // the host's position put on its sample (`device::onSample`)
 #include "device/chain_tail.h"
+#include "fx/fmrack/fm_rack_types.h"
+#include "fx/fmsource/fm_source_types.h"
+#include "rack/inner_chain.h"
+#include "plugin/param_indication.h"
+#include "rack/scene_log.h"
 #include "plugin/audition.h"
 #include "plugin/clap_checking.h"
 #include "plugin/feathers_entry.h"
@@ -150,6 +155,12 @@ public:
 		synth_.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge_);
 		// THE ENGINE LANE'S SCENE WRITER, for the bridge's edits: a control it takes is edited per sound, the rest write the base.
 		bridge_.setSceneOwner(&synth_.sceneOwner());
+		// ONE LINE PER FINISHED SCENE GESTURE goes to the instance's event log: where the write went and why (main thread, as the owner's writer is).
+		synth_.sceneOwner().setGestureSink([this](const std::string& line) { log_.say(line); });
+		// AND THE FM RACK'S OWN CARDS: their lane bridges find this log by the bridge pointer their gate carries (`rack/scene_log.h`).
+		rack::setSceneLog(&bridge_, [this](const std::string& line) { log_.say(line); });
+		// AND WHETHER THE HOST IS RECORDING, which they ask at a gesture's begin (a recorded turn is for every sound; see `rack/scene_edit.h`).
+		rack::setSceneRecording(&bridge_, [this]() { return bridge_.hostRecording(); });
 		// AND ITS CONTROLS TAKE THEIR HOST SLOTS FROM THIS PLUGIN'S POOL (host slots T11, design §7): the bridge
 		// owns it, and its address is fixed for the plugin's life.
 		synth_.setSlotLinkMaker(&ParamBridge::slotLinkOver, &bridge_);
@@ -312,6 +323,8 @@ public:
 	/// A HOST THAT DESTROYS US SAYS SO; a process that dies says so by this line's absence.
 	~FeathersPlugin() override {
 		log_.say("destroy");
+		rack::setSceneLog(&bridge_, {}); // before the bridge goes: a lane bridge looks it up by pointer
+		rack::setSceneRecording(&bridge_, {});
 		// **THE LANE LETS GO OF THE BRIDGE BEFORE THE BRIDGE GOES** (rack-teardown-uaf). `bridge_` is declared after
 		// `synth_`, so it is destroyed FIRST — and every chain in the lane holds an outer gate and a host-slot link
 		// pointing at it (`setOuterGateMaker`/`setSlotLinkMaker` in the constructor). The synth's teardown destroys
@@ -420,6 +433,42 @@ protected:
 	//--------//
 
 	bool implementsParams() const noexcept override { return true; }
+
+	//-----------------//
+	// Param indication //
+	//-----------------//
+
+	/// **PARAM INDICATION, LOG ONLY** (`clap.param-indication/4`): a host that supports it says which of our parameters it has mapped to a hardware control
+	/// (`set_mapping`) and what automation state each carries (`set_automation`). Each call is written to the event log as one line and nothing more: no
+	/// behaviour changes and nothing is stored. It is here to learn whether a host sends it at all. MAIN THREAD, as the extension's contract says.
+	bool implementsParamIndication() const noexcept override { return true; }
+	void paramIndicationSetMapping(clap_id paramId, bool hasMapping, const clap_color_t* color, const char* label, const char* description) noexcept override {
+		try {
+			log_.say(paramIndicationMappingLine(indicationKeyOf(paramId), paramId, hasMapping, color != nullptr, label, description));
+		}
+		catch (...) {
+		}
+	}
+	void paramIndicationSetAutomation(clap_id paramId, uint32_t automationState, const clap_color_t* color) noexcept override {
+		try {
+			log_.say(paramIndicationAutomationLine(indicationKeyOf(paramId), paramId, automationState, color != nullptr));
+		}
+		catch (...) {
+		}
+	}
+	/// The control key a parameter id stands for: the host slot's mapped control, or the core parameter's own name (its table holds no key); "-" when nothing resolves.
+	std::string indicationKeyOf(clap_id paramId) const {
+		if (hostslots::isSlotId(paramId)) {
+			const hostslots::SlotIndex slot = hostslots::slotOfId(paramId);
+			const hostslots::SlotPool& pool = bridge_.slotPool();
+			if (slot < pool.capacity() && pool.state(slot) != hostslots::SlotState::Empty) {
+				return std::string(pool.target(slot).key);
+			}
+			return "-";
+		}
+		const ParamDesc* desc = findParam(paramId);
+		return desc != nullptr && desc->name != nullptr ? std::string(desc->name) : std::string("-");
+	}
 
 	/// THE CORE PARAMETERS, THEN THE 64 HOST SLOTS (backlog JU, plan T6a). Fixed while active, as every count
 	/// must be: the slots are declared whether or not anything is mapped to them, and a mapping only renames.
@@ -3183,6 +3232,72 @@ private:
 		return device == kNoInstance ? 0 : self->bridge_.fxBodies().surfaceSerialOf(device);
 	}
 
+	/// `scene_probe` (see feathers_test_chain.h): the FM Rack's first lane's first device, edited the way its card edits.
+	static bool testChainSceneProbe(const clap_plugin* plugin, uint32_t what, const char* key, int32_t sound, double value, double* out) noexcept {
+		if (plugin == nullptr || plugin->plugin_data == nullptr || key == nullptr) {
+			return false;
+		}
+		try {
+			FeathersPlugin* self = fromClap(plugin);
+			const DeviceInstanceId root = self->bridge_.rootDevice();
+			void* surface = root == kNoInstance ? nullptr : self->bridge_.fxBodies().surfaceOf(root);
+			rack::InnerChain* inner = surface == nullptr ? nullptr : fx::fmrack::laneOf(surface, 0);
+			rack::RackBridge* lane = inner == nullptr ? nullptr : inner->bridge();
+			const DeviceInstanceId source = lane == nullptr ? kNoInstance : lane->deviceAtPosition(0);
+			if (source == kNoInstance) {
+				return false;
+			}
+			const device::Descriptor& desc = fx::fmsource::kDescriptor;
+			size_t control = desc.params.size();
+			for (size_t i = 0; i < desc.params.size(); ++i) {
+				if (desc.params[i].key != nullptr && std::strcmp(desc.params[i].key, key) == 0) {
+					control = i;
+				}
+			}
+			if (control == desc.params.size()) {
+				return false;
+			}
+			double reading = 0.0;
+			switch (what) {
+			case CLAP_FEATHERS_SCENE_SELECT:
+				self->bridge_.setSoundEditTarget(sound < 0 ? std::nullopt : std::optional<size_t> { static_cast<size_t>(sound) });
+				break;
+			case CLAP_FEATHERS_SCENE_HAND_EDIT: {
+				ui::DeviceControl knob(*lane, source, desc, control);
+				knob.beginGesture();
+				knob.setValue(value);
+				knob.endGesture();
+				break;
+			}
+			case CLAP_FEATHERS_SCENE_SEED_OFFSET:
+				if (!lane->sceneOwner().setOffset(source, key, static_cast<size_t>(sound), static_cast<float>(value))) {
+					return false;
+				}
+				break;
+			case CLAP_FEATHERS_SCENE_PIN: {
+				std::string displaced;
+				if (!lane->exposeToHost(source, control, &displaced)) {
+					return false;
+				}
+				self->requestSlotService();
+				break;
+			}
+			case CLAP_FEATHERS_SCENE_BASE: reading = lane->baseFieldAt(source, control); break;
+			case CLAP_FEATHERS_SCENE_OFFSET: reading = lane->sceneTable().offsetOf(source, key, static_cast<size_t>(sound)); break;
+			case CLAP_FEATHERS_SCENE_SHOWN: reading = lane->fieldAt(source, control); break;
+			case CLAP_FEATHERS_SCENE_RESOLVED: reading = lane->modulatedFieldAt(source, control); break;
+			default: return false;
+			}
+			if (out != nullptr) {
+				*out = reading;
+			}
+			return true;
+		}
+		catch (...) {
+			return false;
+		}
+	}
+
 	static const void* testChainRootVoiceStorage(const clap_plugin* plugin, uint32_t voice) noexcept {
 		if (plugin == nullptr || plugin->plugin_data == nullptr) {
 			return nullptr;
@@ -3661,6 +3776,7 @@ private:
 			&FeathersPlugin::testChainSlotTarget,
 			&FeathersPlugin::testChainRootSurfaceSerial,
 			&FeathersPlugin::testChainRootVoiceStorage,
+			&FeathersPlugin::testChainSceneProbe,
 		};
 		if (id != nullptr && std::strcmp(id, CLAP_EXT_FEATHERS_TEST_CHAIN) == 0) {
 			return &kTestChain;

@@ -64,6 +64,10 @@ struct SoundWeights {
 	/// no sound switched on, which is a patch making silence.
 	uint8_t live { 0 };
 
+	/// **WHICH SOUNDS THE STACK HOLDS**: the slots switched on, whatever a solo (preview) or the puck makes live. Scenes ask it: per-sound editing applies
+	/// while the stack holds two or more, and a solo, which leaves one sound live, does not change that. Zero when nothing set it (a hand-built value).
+	uint8_t held { 0 };
+
 	bool isLive(size_t slot) const {
 		return slot < kMaxSounds && (live & (uint8_t { 1 } << slot)) != 0;
 	}

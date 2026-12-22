@@ -378,6 +378,22 @@ struct clap_plugin_feathers_test_chain {
 	/// **THE ROOT DEVICE'S INSTANCE FOR VOICE `voice`** (appended): a per-voice device's own storage for that voice (the Sampler engine's
 	/// playback head, read through its seams). Null where there is none, and in the rack.
 	const void* (*root_voice_storage)(const clap_plugin* plugin, uint32_t voice);
+	/// **THE SCENES' EDIT ROAD ON THE FM RACK'S FIRST SOURCE** (appended; the oscillator card's own controls, addressed by KEY): `what` is a
+	/// `clap_feathers_scene_probe`. `sound` is the sound named or read; `value` the hand's value or the offset to seed; `out` the reading.
+	/// MAIN THREAD. False where there is no FM Rack lane or no such control, and in the rack.
+	bool (*scene_probe)(const clap_plugin* plugin, uint32_t what, const char* key, int32_t sound, double value, double* out);
+};
+
+/// What `scene_probe` does.
+enum clap_feathers_scene_probe : uint32_t {
+	CLAP_FEATHERS_SCENE_SELECT = 0,     ///< name `sound` as the one an edit goes to (-1: none), as the editor's sound selection does
+	CLAP_FEATHERS_SCENE_HAND_EDIT = 1,  ///< a hand's gesture on the control: begin, set `value`, end, through the card's own `DeviceControl`
+	CLAP_FEATHERS_SCENE_SEED_OFFSET = 2, ///< write `value` (span units) as `sound`'s offset directly
+	CLAP_FEATHERS_SCENE_BASE = 3,       ///< read the stored base
+	CLAP_FEATHERS_SCENE_OFFSET = 4,     ///< read `sound`'s offset, in span units
+	CLAP_FEATHERS_SCENE_SHOWN = 5,      ///< read what a hand sees (base + the edited sound's offset)
+	CLAP_FEATHERS_SCENE_RESOLVED = 6,   ///< read what the engine lands for the control now (the puck's blend)
+	CLAP_FEATHERS_SCENE_PIN = 7,        ///< "Expose to host" on the control, as its right-click does
 };
 
 } // extern "C"

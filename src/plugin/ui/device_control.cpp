@@ -44,15 +44,23 @@ void DeviceControl::beginHostGesture() {
 		hostGesture_ = true;
 		// A HAND, so the recent ring hears it FIRST (host slots, T9): an unslotted control gets its slot here,
 		// and the Begin below then finds the control the pool now names.
-		host_.touchControl(device_, control_);
-		host_.beginControlGesture(device_, control_);
+		// WHERE THE WRITES GO IS DECIDED HERE, once (scenes). A per-sound gesture edits an offset and leaves the base alone, so it is no host
+		// parameter's gesture: no touch, no Begin, no End, and the DAW hears nothing.
+		gestureSound_ = host_.beginSceneGesture(device_, control_);
+		if (!gestureSound_.has_value()) {
+			host_.touchControl(device_, control_);
+			host_.beginControlGesture(device_, control_);
+		}
 	}
 }
 
 void DeviceControl::endHostGesture() {
 	if (hostGesture_) {
 		hostGesture_ = false;
-		host_.endControlGesture(device_, control_);
+		host_.endSceneGesture(device_, control_);
+		if (!gestureSound_.has_value()) {
+			host_.endControlGesture(device_, control_);
+		}
 	}
 }
 
@@ -66,7 +74,7 @@ void DeviceControl::endGesture() {
 	// ONE STEP PER GESTURE, AND NONE FOR A GESTURE THAT CHANGED NOTHING.
 	if (after != valueBefore_) {
 		history_->record(
-		    std::make_unique<DeviceValueEdit>(host_, device_, control_, valueBefore_, after));
+		    std::make_unique<DeviceValueEdit>(host_, device_, control_, valueBefore_, after, gestureSound_)); // the sound the gesture LATCHED
 	}
 }
 

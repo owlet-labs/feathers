@@ -1113,6 +1113,7 @@ void Synth::updateCharacter() {
 		// reading; a wide patch's meter sits between what each ear has, which is what a single number
 		// about a stereo image can honestly be.
 		weights_ = meanSoundWeights(soundWeightsOf(l), soundWeightsOf(r));
+		weights_.held = heldSoundsOf(read);
 		// AND EACH EAR'S OWN, for each ear's drawer (Synth::drawerFor): the blend each ear's spectrum is.
 		earWeights_ = { soundWeightsOf(l), soundWeightsOf(r) };
 		bank_.setCharacterStereo(l, r);
@@ -1129,6 +1130,7 @@ void Synth::updateCharacter() {
 	// READ OFF THE CHARACTER THAT IS ABOUT TO BE PLAYED, not recomputed beside it. The blend is the
 	// one quantity here that a second reading could get wrong without sounding wrong.
 	weights_ = soundWeightsOf(c);
+	weights_.held = heldSoundsOf(read);
 	earWeights_ = { weights_, weights_ };
 	bank_.setCharacter(c);
 	requestStands(false);

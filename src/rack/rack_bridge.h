@@ -35,6 +35,7 @@
 #include "rack/published_chain.h"
 #include "rack/rack_engine.h"
 #include "rack/scene_edit.h"
+#include "rack/scene_log.h"
 #include "rack/scene_owner.h"
 #include "rack/rack_state.h"
 #include "rack/nested_slots.h"
@@ -221,6 +222,8 @@ public:
 		perVoiceUnavailable_ = gate.perVoiceUnavailable;
 		soundHost_ = gate.soundHost;
 		soundEdit_ = gate.soundEdit;
+		// A FINISHED SCENE GESTURE IS SAID TO THE LOG OF THE PLUGIN THIS RACK SITS IN, found by the pointer its gate carries (`rack/scene_log.h`).
+		scenes_.setGestureSink(soundHost_ != nullptr ? SceneLogSink([host = soundHost_](const std::string& line) { sayScene(host, line); }) : SceneLogSink {});
 		// **A GATE THAT CARRIES NO ASSIGN SERVICES DOES NOT TAKE THEM AWAY**: the chain plugin's own lane gives its chain a gate of its own (`EngineLane::ensure`:
 		// an upstream test and nothing else), and that is no host to ask. Only a gate that offers them replaces what is kept, and only an empty gate (a chain let go
 		// of its host) clears it.
@@ -413,6 +416,15 @@ public:
 	/// THE BASE WRITE `setField` always was, with no per-sound routing in front of it.
 	void setFieldBase(DeviceInstanceId device, size_t control, float value);
 	void setFieldAs(DeviceInstanceId device, size_t control, float value, std::optional<uint32_t> sound) override;
+	[[nodiscard]] std::optional<uint32_t> beginSceneGesture(DeviceInstanceId device, size_t control) override {
+		if (soundEdit_ == nullptr || (boundMacros_.write != nullptr && isBoundMacroKnob(device, control))) {
+			return std::nullopt; // a macro's bound knob writes the macro: the base road, whatever sounds are held
+		}
+		return ::feathers::rack::beginSceneGesture(sceneSite(), record_.descriptorOf(device), device, control);
+	}
+	void endSceneGesture(DeviceInstanceId device, size_t control) override {
+		::feathers::rack::endSceneGesture(sceneSite(), record_.descriptorOf(device), device, control);
+	}
 	[[nodiscard]] std::optional<uint32_t> editSoundOf(DeviceInstanceId device, size_t control) const override {
 		return editSoundFor(sceneSite(), record_.descriptorOf(device), device, control);
 	}

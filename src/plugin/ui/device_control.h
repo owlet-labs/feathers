@@ -120,16 +120,25 @@ public:
 	/// said where the control already speaks, its tooltip, and solo (the sound card's S) is one click away. It never gates or redirects the write.
 	[[nodiscard]] bool inaudibleHint() const { return editsSound() && !host_.editSoundAudible(device_, control_); }
 	const char* tooltipOverride() const override {
+		// **A PER-SOUND CONTROL THE DAW COULD HOLD SAYS WHEN IT IS RECORDED**: a turn made while the DAW records is the DAW's, for every sound; any other turn is this sound's offset.
+		const bool perSoundHost = sceneState().perSound && host_.hostSlotOf(device_, control_).state != device::HostSlotStatus::State::Unavailable;
+		if (!inaudibleHint() && !perSoundHost) {
+			return tooltipOverride_.empty() ? nullptr : tooltipOverride_.c_str();
+		}
+		hintText_.clear();
 		if (inaudibleHint()) {
 			hintText_ = "Inaudible: this sound has no weight where the puck is (or is off). Solo it with S to hear this edit.";
-			const char* declared = !tooltipOverride_.empty() ? tooltipOverride_.c_str() : desc().tooltip;
-			if (declared != nullptr && declared[0] != '\0') {
-				hintText_ += "\n";
-				hintText_ += declared;
-			}
-			return hintText_.c_str();
 		}
-		return tooltipOverride_.empty() ? nullptr : tooltipOverride_.c_str();
+		const char* declared = !tooltipOverride_.empty() ? tooltipOverride_.c_str() : desc().tooltip;
+		if (declared != nullptr && declared[0] != '\0') {
+			hintText_ += hintText_.empty() ? "" : "\n";
+			hintText_ += declared;
+		}
+		if (perSoundHost) {
+			hintText_ += hintText_.empty() ? "" : "\n";
+			hintText_ += "Per sound. A turn made while the DAW records is recorded for all sounds. To record every turn, make it Shared (right-click).";
+		}
+		return hintText_.c_str();
 	}
 	bool hidden() const override { return host_.perVoiceHidden() && backplane::isPolySwitch(*desc_, control_); }
 	/// THE HOST'S REASON FOR REFUSING THE ARMED SOURCE HERE, while one is armed.
@@ -250,6 +259,8 @@ private:
 	float amountBefore_ = 0.0f;
 	/// A host Begin has gone out and its End has not (`beginHostGesture`).
 	bool hostGesture_ = false;
+	/// The sound this gesture's writes go to, latched at its begin (none: the base).
+	std::optional<uint32_t> gestureSound_;
 };
 
 /// ONE OF A DOCKED DEVICE'S VALUES, CHANGED — the undo record for the value road.
@@ -264,6 +275,10 @@ public:
 	DeviceValueEdit(backplane::DeviceHost& host, DeviceInstanceId device, size_t control, double before,
 	                double after)
 	    : host_(host), device_(device), control_(control), before_(before), after_(after), sound_(host.editSoundOf(device, control)) {}
+	/// `latched` is the sound a gesture's writes went to (its begin decided it, and it held to the end).
+	DeviceValueEdit(backplane::DeviceHost& host, DeviceInstanceId device, size_t control, double before,
+	                double after, std::optional<uint32_t> latched)
+	    : host_(host), device_(device), control_(control), before_(before), after_(after), sound_(latched) {}
 
 	void undo() const override { write(before_); }
 	void redo() const override { write(after_); }
@@ -277,6 +292,10 @@ private:
 	/// holds while the host's newer one sits unmirrored on the bus. (When the bus has not moved either, the
 	/// owner sends nothing between the Begin and the End: an empty gesture, which a host ignores.)
 	void write(double value) const {
+		if (sound_.has_value()) {
+			host_.setFieldAs(device_, control_, static_cast<float>(value), sound_); // a per-sound edit is an offset: the DAW hears nothing of it
+			return;
+		}
 		host_.beginControlGesture(device_, control_);
 		host_.setFieldAs(device_, control_, static_cast<float>(value), sound_);
 		host_.endControlGesture(device_, control_);

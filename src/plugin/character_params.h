@@ -546,6 +546,18 @@ Character characterFromParamsAtSide(Read&& read, OscType type, const AuditionTun
 /// The mask comes from the packing, not from a count: `set` lights the bit for every slot that took a
 /// place, so a live sound sitting at a share of exactly zero is LIT AT ZERO rather than dark. That
 /// distinction is the readout's whole reason for having a mask — see sound_weights.h.
+/// THE SOUNDS THE STACK HOLDS (their Enable switches on), as a mask, whatever preview makes live: `read` is the parameter reader `characterFromParams` takes.
+template <class Read>
+[[nodiscard]] inline uint8_t heldSoundsOf(const Read& read) {
+	uint8_t held = 0;
+	for (size_t slot = 0; slot < kMaxSounds; ++slot) {
+		if (steppedIndex(read(soundParam(slot, SoundField::Enable)), kEnableNames.size()) != 0) {
+			held = static_cast<uint8_t>(held | (uint8_t { 1 } << slot));
+		}
+	}
+	return held;
+}
+
 inline SoundWeights soundWeightsOf(const Character& c) {
 	SoundWeights out;
 	const size_t count = std::min<size_t>(c.count, kMaxSounds);

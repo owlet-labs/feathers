@@ -990,7 +990,7 @@ TEST_CASE("scenes gesture: a drag's writes all go where its first step decided, 
 	REQUIRE(lines.size() == 1);
 	CHECK(lines[0].find("control=fmsrc_level") != std::string::npos);
 	CHECK(lines[0].find("sound=2 ") != std::string::npos);
-	CHECK(lines[0].find("to=offset why=ok seat=") != std::string::npos);
+	CHECK(lines[0].find("to=offset why=ok rec=0 seat=") != std::string::npos);
 }
 
 TEST_CASE("scenes gesture: the log road is looked up when a line is written: a plugin that is gone is never called, and a later one logs to itself alone") {
@@ -1119,6 +1119,12 @@ TEST_CASE("scenes recording: a gesture that begins while the host records goes t
 	REQUIRE(std::popcount(s.bridge.soundWeights().held) >= 2);
 	s.bridge.setSoundEditTarget(1);
 	const float base = s.lane->baseFieldAt(s.source, level);
+	// THE DAW HOLDS THE CONTROL (a slot to record into), so a gesture that is the host's has somewhere to go.
+	std::string displaced;
+	REQUIRE(s.lane->exposeToHost(s.source, level, &displaced));
+	(void)s.bridge.serviceSlotRoads();
+	(void)s.lane->service();
+	s.blocks(4);
 	// NOT RECORDING: B's offset takes it and the host hears nothing, by count.
 	(void)outboxKinds(s);
 	knob.beginGesture();

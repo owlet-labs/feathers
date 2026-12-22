@@ -38,13 +38,13 @@ namespace {
 /// could be told from the others; the travel runs on from there to the plot's edge. The value is still the place:
 /// the map is a line, just not one through the centre.
 constexpr float kNearest = 12.0f;
-constexpr float kDiagonal = 0.70710678f; ///< the Fear handle sits on the circle's upper-right, at 45°
+constexpr float kDiagonal = 0.70710678f; ///< the Reaction handle sits on the circle's upper-right, at 45°
 
 } // namespace
 
 FlockView::FlockView(const backplane::DeviceHost& host, DeviceInstanceId device, device::Modulatable& wingspan,
-                     device::Modulatable& altitude, device::Modulatable& fear)
-    : host_(host), device_(device), wingspan_(wingspan), altitude_(altitude), fear_(fear) {
+                     device::Modulatable& altitude, device::Modulatable& reaction)
+    : host_(host), device_(device), wingspan_(wingspan), altitude_(altitude), reaction_(reaction) {
 	// EVERY HANDLE IS A `ModHandle`, its axis the coordinate the handle moves along.
 	mods_[0] = ModHandle({ ModHandleAxis { &wingspan_, true, [this](double v) {
 		                     return plotBounds().x() + 0.5f * plotBounds().width() + kNearest +
@@ -54,9 +54,9 @@ FlockView::FlockView(const backplane::DeviceHost& host, DeviceInstanceId device,
 		                     return plotBounds().y() + 0.5f * plotBounds().height() - kNearest -
 		                            (halfHeight() - kNearest) * static_cast<float>(v);
 	                     } } });
-	mods_[2] = ModHandle({ ModHandleAxis { &fear_, true, [this](double v) {
+	mods_[2] = ModHandle({ ModHandleAxis { &reaction_, true, [this](double v) {
 		                     return plotBounds().x() + 0.5f * plotBounds().width() +
-		                            (kNearest + (fearReach() - kNearest) * static_cast<float>(v)) * kDiagonal;
+		                            (kNearest + (reactionReach() - kNearest) * static_cast<float>(v)) * kDiagonal;
 	                     } } });
 
 	onMouseDown() = [this](const visage::MouseEvent& e) {
@@ -155,7 +155,7 @@ float FlockView::halfHeight() const {
 	return std::max(kNearest + 1.0f, 0.5f * plotBounds().height() - kHandleRadius - 2.0f);
 }
 
-float FlockView::fearReach() const {
+float FlockView::reactionReach() const {
 	return std::max(kNearest + 1.0f, std::min(halfWidth(), halfHeight()));
 }
 
@@ -174,9 +174,9 @@ visage::Point FlockView::handleCentre(int which) const {
 		const float off = kNearest + (halfHeight() - kNearest) * static_cast<float>(altitude_.value());
 		return { cx, which == AltitudeTop ? cy - off : cy + off };
 	}
-	case FearRim:
+	case ReactionRim:
 	default: {
-		const float r = kNearest + (fearReach() - kNearest) * static_cast<float>(fear_.value());
+		const float r = kNearest + (reactionReach() - kNearest) * static_cast<float>(reaction_.value());
 		return { cx + r * kDiagonal, cy - r * kDiagonal };
 	}
 	}
@@ -202,7 +202,7 @@ device::Modulatable& FlockView::controlOf(int handle) const {
 	case WingspanLeft: return wingspan_;
 	case AltitudeTop:
 	case AltitudeBottom: return altitude_;
-	default: return fear_;
+	default: return reaction_;
 	}
 }
 
@@ -227,7 +227,7 @@ double FlockView::valueAt(int handle, visage::Point p) const {
 	case WingspanLeft: v = (std::fabs(p.x - cx) - kNearest) / (halfWidth() - kNearest); break;
 	case AltitudeTop:
 	case AltitudeBottom: v = (std::fabs(p.y - cy) - kNearest) / (halfHeight() - kNearest); break;
-	default: v = (std::hypot(p.x - cx, p.y - cy) - kNearest) / (fearReach() - kNearest); break;
+	default: v = (std::hypot(p.x - cx, p.y - cy) - kNearest) / (reactionReach() - kNearest); break;
 	}
 	return std::clamp(v, 0.0, 1.0);
 }
@@ -262,7 +262,7 @@ void FlockView::offeredControls(std::vector<Offered>& out) const {
 	if (altitudeLive_) {
 		out.push_back({ &altitude_, Road::Gesture });
 	}
-	out.push_back({ &fear_, Road::Gesture });
+	out.push_back({ &reaction_, Road::Gesture });
 }
 
 const char* FlockView::tooltipAt(visage::Point local) const {
@@ -343,7 +343,7 @@ void FlockView::draw(visage::Canvas& canvas) {
 	canvas.segment(plot.x() + 1.0f, cy, plot.right() - 1.0f, cy, plot::kLineWidth, true);
 	canvas.segment(cx, plot.y() + 1.0f, cx, plot.bottom() - 1.0f, plot::kLineWidth, true);
 
-	// THE SPACE THE HANDLES SET: Wingspan's verticals, Altitude's horizontals (Grains only), Fear's circle.
+	// THE SPACE THE HANDLES SET: Wingspan's verticals, Altitude's horizontals (Grains only), Reaction's circle.
 	canvas.setColor(withAlpha(kLine, 0.55f));
 	for (const int h : { WingspanLeft, WingspanRight }) {
 		const float x = handleCentre(h).x;
@@ -355,7 +355,7 @@ void FlockView::draw(visage::Canvas& canvas) {
 			canvas.segment(plot.x() + 1.0f, y, plot.right() - 1.0f, y, 1.0f, true);
 		}
 	}
-	const visage::Point rim = handleCentre(FearRim);
+	const visage::Point rim = handleCentre(ReactionRim);
 	const float r = std::hypot(rim.x - cx, rim.y - cy);
 	canvas.setColor(withAlpha(kAccent, 0.45f));
 	canvas.ring(cx - r, cy - r, 2.0f * r, 1.0f);
@@ -385,7 +385,7 @@ void FlockView::draw(visage::Canvas& canvas) {
 		const visage::Point at = handleCentre(h);
 		const ModHandle& mod = mods_[modOf(h)];
 		mod.drawUnder(canvas, at.x, at.y, kHandleRadius);
-		canvas.setColor(h == FearRim ? kAccent : kValue);
+		canvas.setColor(h == ReactionRim ? kAccent : kValue);
 		canvas.circle(at.x - kHandleRadius, at.y - kHandleRadius, 2.0f * kHandleRadius);
 		mod.drawOver(canvas, at.x, at.y, kHandleRadius);
 	}
@@ -396,7 +396,7 @@ void FlockView::draw(visage::Canvas& canvas) {
 		const visage::Font label = font(kKnobLabelSize);
 		constexpr float kW = 90.0f;
 		constexpr float kH = 11.0f;
-		for (const int h : { static_cast<int>(WingspanRight), static_cast<int>(AltitudeTop), static_cast<int>(FearRim) }) {
+		for (const int h : { static_cast<int>(WingspanRight), static_cast<int>(AltitudeTop), static_cast<int>(ReactionRim) }) {
 			if (h == AltitudeTop && !altitudeLive_) {
 				continue;
 			}

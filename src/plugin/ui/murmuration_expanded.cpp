@@ -39,7 +39,7 @@ MurmurationExpanded::MurmurationExpanded(backplane::DeviceHost& host, WidgetRegi
 	controls_.resize(static_cast<size_t>(mur::Param::kCount));
 	mode_ = std::make_unique<SegmentedControl>(control(mur::Param::Mode), registry, mur::kModeNames, notifier_);
 	view_ = std::make_unique<FlockView>(host_, device_, control(mur::Param::Wingspan), control(mur::Param::Altitude),
-	                                    control(mur::Param::Fear));
+	                                    control(mur::Param::Reaction));
 	const auto knob = [&](mur::Param p, const char* caption) {
 		auto k = std::make_unique<Knob>(control(p), caption, notifier_);
 		k->setFaceDiameter(kKnobDiameter);
@@ -253,7 +253,7 @@ visage::Frame* MurmurationExpanded::widgetForTest(mur::Param p) const {
 	case mur::Param::Mode: return mode_.get();
 	case mur::Param::Wingspan:
 	case mur::Param::Altitude:
-	case mur::Param::Fear: return view_.get();
+	case mur::Param::Reaction: return view_.get();
 	case mur::Param::Flock: return flock_.get();
 	case mur::Param::Cohesion: return cohesion_.get();
 	case mur::Param::Regroup: return regroup_.get();

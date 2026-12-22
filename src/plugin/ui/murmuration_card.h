@@ -41,7 +41,7 @@
 //   [ Grains | Taps ]               [Roost]    how the birds play, and the freeze
 //   ┌──────────────▲─────────────────┐
 //   ◀   · ·  ╭──○──╮   ·   ·         ▶          THE HERO (`FlockView`): Wingspan ◀ ▶, Altitude ▲ ▼ (Grains only) and
-//   │  ·     │  +  │     ·           │          Fear's circle ○ are handles on it — each a ModHandle, so it takes
+//   │  ·     │  +  │     ·           │          Reaction's circle ○ are handles on it — each a ModHandle, so it takes
 //   └──────────────▼─────────────────┘          modulation and needs no knob beside it
 //   (◯) COHESION (◯) DEPTH (◯) LINGER (◯) MIX   what the flock does, how far back it plays, how long it lives, how much
 //   [Regroup 600ms] [Grain 60ms]  (◯) ENVELOPE  the times you aim for as boxes; the grain controls Grains only
@@ -50,7 +50,7 @@
 // the room. Flock and Seed are the window's (`MurmurationExpanded`), which offers every control here and those.
 //
 // WHAT REACHES WHAT, because the reachability guard takes this card's word: Mode — a segmented control; Roost — a
-// chip; Wingspan, Altitude, Fear — gestures on the picture; Regroup and Grain Size — value boxes; the rest knobs;
+// chip; Wingspan, Altitude, Reaction — gestures on the picture; Regroup and Grain Size — value boxes; the rest knobs;
 // Enabled — the square in the head, drawn by `FxCard` and answered here.
 
 namespace feathers::ui {

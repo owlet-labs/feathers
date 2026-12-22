@@ -42,7 +42,7 @@
 // a loose one smears it into a moving chorus cloud.
 //
 // THE PREDATOR: an onset detector on the input. Each hit it detects gives every bird a kick outward, scaled by
-// Fear, so a snare scatters the flock across stereo, pitch and time — and the spring brings the birds home over
+// Reaction, so a snare scatters the flock across stereo, pitch and time — and the spring brings the birds home over
 // Regroup. The motion has momentum, so the cloud answers the music instead of wobbling on its own clock.
 //
 // GRAINS OR TAPS (Mode): in Grains each bird plays overlapping grains of Grain Size, shaped by Envelope and pitched by
@@ -98,7 +98,7 @@ enum class Param : int {
 	Steps,    ///< how a bird's height becomes pitch: Free, Semitones, Fifths & Octaves; Grains only
 	Reverse,  ///< the share of grains played backwards, 0..1; Grains only
 	Cohesion, ///< 0 = a loose, wandering cloud; 1 = the flock gathers exactly at the centre
-	Fear,     ///< how hard a detected hit kicks the birds outward
+	Reaction,     ///< how hard a detected hit kicks the birds outward
 	Regroup,  ///< log2(seconds): how long the spring takes to bring them home; the bottom is instant
 	Altitude, ///< how far height maps to pitch, 0..1 of ±kMaxPitchSemitones
 	Wingspan, ///< how far across maps to pan, 0..1 of hard left/right
@@ -191,9 +191,9 @@ inline constexpr float kRearmRatio = 1.25f;
 inline constexpr float kOnsetFloor = 3.16e-3f;
 inline constexpr double kMinHitSeconds = 0.030;
 
-/// HOW FAR A HIT THROWS THE BIRDS at full Fear, in cube-units: to the wall. The kick is a VELOCITY sized so that the
-/// spring home stops the bird at Fear·kScatterReach whatever Regroup says — a critically damped spring of ω kicked at
-/// v peaks at v/(ω·e) — so Fear is how far and Regroup is how long, two knobs that do not trade against each other.
+/// HOW FAR A HIT THROWS THE BIRDS at full Reaction, in cube-units: to the wall. The kick is a VELOCITY sized so that the
+/// spring home stops the bird at Reaction·kScatterReach whatever Regroup says — a critically damped spring of ω kicked at
+/// v peaks at v/(ω·e) — so Reaction is how far and Regroup is how long, two knobs that do not trade against each other.
 inline constexpr float kScatterReach = 1.0f;
 inline constexpr float kEuler = 2.718281828459045f;
 
@@ -758,7 +758,7 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .min = 0.0, .max = 1.0, .def = 0.6, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How tightly the birds keep together — low is a wide, wandering cloud, full gathers them at the centre"},
-	// SHOWN AS "REACTION" (renamed 2026-12-22; the key keeps its meaning, so it stays). The code still says Fear.
+	// REACTION WAS NAMED FEAR UNTIL 2026-12-22 (hence the key): the key keeps its meaning, so it keeps its name.
 	{.key = "murm_fear", .name = "Murmuration Reaction",
 	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -946,7 +946,7 @@ struct Settings {
 	int steps = static_cast<int>(Steps::Free);
 	float reverse = 0.0f;
 	float cohesion = 0.6f;
-	float fear = 0.5f;
+	float reaction = 0.5f;
 	float regroup = static_cast<float>(kRegroupLog2Default);
 	float altitude = 0.25f;
 	float wingspan = 0.7f;

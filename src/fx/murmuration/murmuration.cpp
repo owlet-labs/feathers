@@ -284,7 +284,7 @@ double Murmuration::loopRead(const std::vector<float>& line) const noexcept {
 
 void Murmuration::scatter() noexcept {
 	// THE PREDATOR STRIKES: every bird is thrown outward from the flock's centre (a bird AT the centre, in a direction
-	// drawn from the stream), as far as Fear says. The kick is a velocity; the spring brings it home over Regroup.
+	// drawn from the stream), as far as Reaction says. The kick is a velocity; the spring brings it home over Regroup.
 	std::array<float, 3> centre {};
 	for (int k = 0; k < birdCount_; ++k) {
 		for (size_t a = 0; a < 3; ++a) {
@@ -296,7 +296,7 @@ void Murmuration::scatter() noexcept {
 	}
 	// THE KICK FOR A REACH (see kScatterReach): v = reach·ω·e stops at reach. No spring (Regroup off) is no kick.
 	const auto omega = static_cast<float>(springFor(regroupSeconds(target_.regroup)));
-	const float kick = std::clamp(target_.fear, 0.0f, 1.0f) * kScatterReach * omega * kEuler;
+	const float kick = std::clamp(target_.reaction, 0.0f, 1.0f) * kScatterReach * omega * kEuler;
 	// THE ARP STARTS AGAIN AT ITS ROOT on every hit, so each hit's lingering cloud climbs from where it was played. The
 	// passes' timing runs on (a synced step stays on its grid).
 	pass_ = 0;

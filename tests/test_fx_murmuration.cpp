@@ -48,7 +48,7 @@ constexpr double kPi = 3.14159265358979323846;
 
 mur::Settings quiet() {
 	mur::Settings s {};
-	s.fear = 0.0f; // no kicks: the flock is left to its own motion
+	s.reaction = 0.0f; // no kicks: the flock is left to its own motion
 	return s;
 }
 
@@ -197,7 +197,7 @@ TEST_CASE("the row round-trips every control, and an absent field lands at its d
 //--------------------------------------------------------------------------------------------------//
 
 TEST_CASE("a gathered flock gives back exactly the input, so any Mix of it is the dry signal") {
-	// Cohesion 1, no Fear, and time to gather: every bird ends exactly at the centre (the snap), so every grain reads the
+	// Cohesion 1, no Reaction, and time to gather: every bird ends exactly at the centre (the snap), so every grain reads the
 	// newest sample at unity pitch and pan and the reads are normalised to their windows — whatever Altitude, Wingspan,
 	// Depth, Envelope and Grain Size say; and every tap has glided to lag 0. Both modes.
 	struct Case {
@@ -252,7 +252,7 @@ TEST_CASE("Taps ignores what it hides: Grain Size, Envelope and Altitude change 
 		mur::Settings s {};
 		s.mode = mode;
 		s.cohesion = 0.2f;
-		s.fear = 1.0f;
+		s.reaction = 1.0f;
 		s.mix = 1.0f;
 		if (moved == mur::Param::GrainSize) { s.grainSize = static_cast<float>(mur::kGrainLog2Max); }
 		if (moved == mur::Param::Envelope) { s.envelope = 1.0f; }
@@ -297,7 +297,7 @@ TEST_CASE("in Taps a bird's read head glides after it: a scatter bends the delay
 	mur::Settings s {};
 	s.mode = 1;
 	s.cohesion = 1.0f;
-	s.fear = 1.0f;
+	s.reaction = 1.0f;
 	s.depth = 1.0f;
 	s.regroup = static_cast<float>(std::log2(0.3));
 	mur::Murmuration e;
@@ -344,7 +344,7 @@ TEST_CASE("the engine publishes the flock for the card: the count, a hit counter
 	mur::Settings s {};
 	s.flock = 9;
 	s.cohesion = 0.1f;
-	s.fear = 1.0f;
+	s.reaction = 1.0f;
 	mur::Murmuration e;
 	e.prepare(kSampleRate);
 	e.setTarget(s);
@@ -403,7 +403,7 @@ TEST_CASE("the cloud's level does not fall with the flock's size: unrelated read
 			s.mode = mode;
 			s.flock = birds;
 			s.cohesion = 0.0f;
-			s.fear = 0.0f;
+			s.reaction = 0.0f;
 			s.mix = 1.0f;
 			s.linger = 0.0f;
 			s.depth = 0.6f;
@@ -425,7 +425,7 @@ TEST_CASE("Linger at full keeps a scattered cloud near its playing level for a s
 	// second of tail is within 8 dB of the playing level, and it then decays (it does not hold or grow).
 	mur::Settings s {};
 	s.cohesion = 0.2f;
-	s.fear = 1.0f;
+	s.reaction = 1.0f;
 	s.mix = 1.0f;
 	s.linger = 1.0f;
 	std::vector<float> in(static_cast<size_t>(0.5 * kSampleRate));
@@ -477,7 +477,7 @@ TEST_CASE("Distance makes a scattered cloud darker and quieter, and changes noth
 	const auto play = [&](float distance) {
 		mur::Settings s {};
 		s.cohesion = 0.0f;
-		s.fear = 0.0f;
+		s.reaction = 0.0f;
 		s.mix = 1.0f;
 		s.linger = 0.0f;
 		s.depth = 1.0f;
@@ -585,7 +585,7 @@ namespace {
 std::vector<std::array<double, 4>> arpPasses(mur::ArpKind kind, float value) {
 	mur::Settings s {};
 	s.cohesion = 0.0f;
-	s.fear = 1.0f;
+	s.reaction = 1.0f;
 	s.altitude = 0.0f;
 	s.depth = 0.1f;
 	s.mix = 1.0f;
@@ -696,7 +696,7 @@ TEST_CASE("in the render, Steps puts every grain of a scattered flock on its int
 	const auto ratiosAfter = [](int steps) {
 		mur::Settings s {};
 		s.cohesion = 0.0f;
-		s.fear = 1.0f;
+		s.reaction = 1.0f;
 		s.altitude = 1.0f;
 		s.steps = steps;
 		mur::Murmuration e;
@@ -825,7 +825,7 @@ TEST_CASE("with Startle on, Regen's echoes startle the flock again; off, they en
 	const auto hitsFor = [](float regen, bool startle) {
 		mur::Settings s {};
 		s.cohesion = 1.0f;
-		s.fear = 0.5f;
+		s.reaction = 0.5f;
 		s.mix = 1.0f;
 		s.linger = 0.0f;
 		s.regen = regen;
@@ -873,7 +873,7 @@ TEST_CASE("max Linger and max Regen sustain: the cloud is still sounding, near i
 		CAPTURE(gathered);
 		mur::Settings s {};
 		s.cohesion = gathered ? 1.0f : 0.3f;
-		s.fear = gathered ? 0.0f : 0.8f;
+		s.reaction = gathered ? 0.0f : 0.8f;
 		s.mix = 1.0f;
 		s.linger = 1.0f;
 		s.regen = 1.0f;
@@ -1223,7 +1223,7 @@ TEST_CASE("Mix 0 is the dry signal to the bit, whatever the flock is doing") {
 	mur::Settings s {};
 	s.mix = 0.0f;
 	s.cohesion = 0.0f;
-	s.fear = 1.0f;
+	s.reaction = 1.0f;
 	mur::Murmuration e;
 	e.prepare(kSampleRate);
 	e.setTarget(s);
@@ -1262,10 +1262,10 @@ TEST_CASE("the predator counts one hit per burst, not one per cycle of a held to
 	CHECK(held.hitsForTest() == 1);
 }
 
-TEST_CASE("a hit scatters a gathered flock by Fear, and Regroup brings it home") {
+TEST_CASE("a hit scatters a gathered flock by Reaction, and Regroup brings it home") {
 	mur::Settings s {};
 	s.cohesion = 1.0f;
-	s.fear = 1.0f;
+	s.reaction = 1.0f;
 	s.regroup = static_cast<float>(std::log2(0.2));
 	mur::Murmuration e;
 	e.prepare(kSampleRate);
@@ -1286,14 +1286,14 @@ TEST_CASE("a hit scatters a gathered flock by Fear, and Regroup brings it home")
 	click[10] = 0.9f;
 	(void)render(e, click, 64);
 	REQUIRE(e.hitsForTest() == 1);
-	CHECK(spread() > 0.2f); // scattered: 50 ms after a full-Fear kick the birds are well away from home
+	CHECK(spread() > 0.2f); // scattered: 50 ms after a full-Reaction kick the birds are well away from home
 	// FIVE REGROUP TIMES LATER they are home again.
 	settle(e, 5.0 * 0.2 + 0.5);
 	CHECK(spread() < 0.01f);
 
-	// AND FEAR 0 DOES NOTHING: the same click leaves a gathered flock exactly where it was.
+	// AND REACTION 0 DOES NOTHING: the same click leaves a gathered flock exactly where it was.
 	mur::Settings calm = s;
-	calm.fear = 0.0f;
+	calm.reaction = 0.0f;
 	mur::Murmuration c;
 	c.prepare(kSampleRate);
 	c.setTarget(calm);
@@ -1310,7 +1310,7 @@ TEST_CASE("a hit scatters a gathered flock by Fear, and Regroup brings it home")
 TEST_CASE("Regroup at its bottom holds the flock home: hits and wandering move nothing") {
 	mur::Settings s {};
 	s.cohesion = 0.0f; // the loosest flock, which would otherwise wander
-	s.fear = 1.0f;
+	s.reaction = 1.0f;
 	s.regroup = static_cast<float>(mur::kParamDescs[static_cast<size_t>(mur::Param::Regroup)].min);
 	mur::Murmuration e;
 	e.prepare(kSampleRate);
@@ -1335,7 +1335,7 @@ TEST_CASE("Regroup at its bottom holds the flock home: hits and wandering move n
 TEST_CASE("the same samples in any partition are the same samples out") {
 	mur::Settings s {};
 	s.cohesion = 0.3f;
-	s.fear = 0.8f;
+	s.reaction = 0.8f;
 	s.altitude = 0.5f;
 	s.depth = 0.6f;
 	std::vector<float> in = sine(static_cast<size_t>(1.0 * kSampleRate), 180.0, 0.4f, 300);
@@ -1397,7 +1397,7 @@ TEST_CASE("the tail reaches exact silence once the buffer has played out, and Ro
 	mur::Settings s {};
 	s.linger = 0.0f; // no feedback: the tail is the buffer's length and no more (Linger's own cases follow)
 	s.cohesion = 0.0f;
-	s.fear = 1.0f;
+	s.reaction = 1.0f;
 	s.altitude = 1.0f;
 	s.depth = 1.0f;
 	s.mix = 1.0f;
@@ -1451,7 +1451,7 @@ TEST_CASE("Linger's feedback follows how unsettled the flock is: none when gathe
 	// IN THE RENDER: a gathered flock at full Linger gives no feedback at all — and so is still exactly the input.
 	mur::Settings s {};
 	s.cohesion = 1.0f;
-	s.fear = 0.0f;
+	s.reaction = 0.0f;
 	s.linger = 1.0f;
 	s.mix = 1.0f;
 	mur::Murmuration e;
@@ -1474,7 +1474,7 @@ TEST_CASE("Linger keeps a scattered cloud alive past the buffer, and lets it die
 	const auto tailAfter = [](float linger) {
 		mur::Settings s {};
 		s.cohesion = 1.0f;
-		s.fear = 1.0f;
+		s.reaction = 1.0f;
 		s.depth = 0.8f;
 		s.mix = 1.0f;
 		s.linger = linger;
@@ -1510,7 +1510,7 @@ TEST_CASE("Linger keeps a scattered cloud alive past the buffer, and lets it die
 TEST_CASE("Linger at its loosest never runs away: a flock that never settles decays, and stays finite") {
 	mur::Settings s {};
 	s.cohesion = 0.0f; // never settles: the feedback stays up for as long as the birds wander
-	s.fear = 1.0f;
+	s.reaction = 1.0f;
 	s.linger = 1.0f;
 	s.mix = 1.0f;
 	s.depth = 0.3f;
@@ -1542,7 +1542,7 @@ TEST_CASE("Linger at its loosest never runs away: a flock that never settles dec
 TEST_CASE("the mono road is the stereo road's left channel, sample for sample") {
 	mur::Settings s {};
 	s.cohesion = 0.1f;
-	s.fear = 1.0f;
+	s.reaction = 1.0f;
 	s.altitude = 0.7f;
 	std::vector<float> in = sine(static_cast<size_t>(0.5 * kSampleRate), 150.0, 0.5f, 200);
 	in[9000] = 0.9f;
@@ -1565,7 +1565,7 @@ TEST_CASE("the mono road is the stereo road's left channel, sample for sample") 
 TEST_CASE("a non-finite input sample becomes silence and does not latch; output stays within the coherence boost's cap") {
 	mur::Settings s {};
 	s.cohesion = 0.0f;
-	s.fear = 1.0f;
+	s.reaction = 1.0f;
 	s.altitude = 1.0f;
 	s.wingspan = 1.0f;
 	s.depth = 1.0f;

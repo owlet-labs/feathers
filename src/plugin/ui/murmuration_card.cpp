@@ -36,7 +36,7 @@ MurmurationCard::MurmurationCard(backplane::DeviceHost& host, WidgetRegistry& re
 	mode_ = std::make_unique<SegmentedControl>(control(mur::Param::Mode), registry, mur::kModeNames, notifier_);
 	roost_ = std::make_unique<SwitchChip>(control(mur::Param::Roost), "Roost");
 	view_ = std::make_unique<FlockView>(host_, device_, control(mur::Param::Wingspan), control(mur::Param::Altitude),
-	                                    control(mur::Param::Fear));
+	                                    control(mur::Param::Reaction));
 	const auto knob = [&](mur::Param p, const char* caption) {
 		auto k = std::make_unique<Knob>(control(p), caption, notifier_);
 		k->setFaceDiameter(kKnobDiameter);
@@ -196,7 +196,7 @@ visage::Frame* MurmurationCard::widgetForTest(mur::Param p) const {
 	case mur::Param::Roost: return roost_.get();
 	case mur::Param::Wingspan:
 	case mur::Param::Altitude:
-	case mur::Param::Fear: return view_.get();
+	case mur::Param::Reaction: return view_.get();
 	case mur::Param::Cohesion: return cohesion_.get();
 	case mur::Param::Depth: return depth_.get();
 	case mur::Param::Linger: return linger_.get();

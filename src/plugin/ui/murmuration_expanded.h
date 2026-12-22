@@ -42,7 +42,7 @@
 //
 //   [ Grains | Taps ]
 //   ┌───────────────────────────────────────────────────────────────┐
-//   │  the flock, large — Wingspan ◀ ▶, Altitude ▲ ▼, Fear ○        │
+//   │  the flock, large — Wingspan ◀ ▶, Altitude ▲ ▼, Reaction ○        │
 //   └───────────────────────────────────────────────────────────────┘
 //   FLOCK                                 SPACE                  GRAINS
 //   [Flock] (◯)Cohesion [Regroup] [Seed]   (◯)Depth (◯)Distance   [Grain] (◯)Envelope [Steps ▾] (◯)Reverse
@@ -53,7 +53,7 @@
 //   ─────────────────────────────────────────────────────────────────
 //   [Roost]                                                    (◯)Mix
 //
-// Every control the card offers is here (Wingspan, Altitude and Fear as the same handles), and Flock and Seed besides.
+// Every control the card offers is here (Wingspan, Altitude and Reaction as the same handles), and Flock and Seed besides.
 // The grain group is hidden in Taps. The window is clamped, not scrolled: its minimum size holds every control.
 
 namespace feathers::ui {

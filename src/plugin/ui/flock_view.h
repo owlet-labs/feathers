@@ -41,7 +41,7 @@
 //   │         │     │         │   so a bird is never mistaken for one); the sky flashes when the predator strikes.
 //   ◀  ·  ·   │  +  │    ·    ▶   WINGSPAN — ◀ ▶ on two faint verticals: how far across the flock pans.
 //   │    ·    ╰─────╯  ·      │   ALTITUDE — ▲ ▼ on two faint horizontals: how far up and down it pitches (Grains only).
-//   └────────────▼────────────┘   FEAR — the circle round home: roughly how far a hit throws the birds; its handle ○.
+//   └────────────▼────────────┘   REACTION — the circle round home: roughly how far a hit throws the birds; its handle ○.
 //
 // Every handle is a `ModHandle`: dragged it edits the control's base, armed it routes a source, right-clicked on a route
 // it opens the sources menu — the knob's whole road, so no knob need stand beside it. The picture reaches those three
@@ -52,7 +52,7 @@ namespace feathers::ui {
 class FlockView final : public visage::Frame, public TooltipSource {
 public:
 	FlockView(const backplane::DeviceHost& host, DeviceInstanceId device, device::Modulatable& wingspan,
-	          device::Modulatable& altitude, device::Modulatable& fear);
+	          device::Modulatable& altitude, device::Modulatable& reaction);
 
 	/// READ THE LATEST READINGS. Answers whether anything drawn moved (`updateContent`'s contract).
 	bool refresh();
@@ -86,7 +86,7 @@ public:
 	[[nodiscard]] const Model& modelForTest() const noexcept { return model_; }
 
 	//-- geometry, in the view's own coordinates, shared by the drawing, the hit tests and the cases ------------//
-	enum Handle : int { WingspanRight, WingspanLeft, AltitudeTop, AltitudeBottom, FearRim, kHandles };
+	enum Handle : int { WingspanRight, WingspanLeft, AltitudeTop, AltitudeBottom, ReactionRim, kHandles };
 	[[nodiscard]] visage::Bounds plotBounds() const;
 	[[nodiscard]] visage::Point handleCentre(int which) const;
 	/// WHICH HANDLE A PRESS AT `p` TAKES, or -1: the nearest centre within its grab radius (`ModHandle::nearest`).
@@ -105,14 +105,14 @@ private:
 	[[nodiscard]] double valueAt(int handle, visage::Point p) const;
 	[[nodiscard]] float halfWidth() const;
 	[[nodiscard]] float halfHeight() const;
-	[[nodiscard]] float fearReach() const; ///< the circle's radius at full Fear
+	[[nodiscard]] float reactionReach() const; ///< the circle's radius at full Reaction
 
 	const backplane::DeviceHost& host_;
 	DeviceInstanceId device_ = kNoInstance;
 	device::Modulatable& wingspan_;
 	device::Modulatable& altitude_;
-	device::Modulatable& fear_;
-	std::array<ModHandle, 3> mods_ {}; ///< wingspan, altitude, fear
+	device::Modulatable& reaction_;
+	std::array<ModHandle, 3> mods_ {}; ///< wingspan, altitude, reaction
 	bool altitudeLive_ = true;
 	int dragging_ = -1;
 	bool hovering_ = false; ///< the pointer is over the picture: the handles say their names

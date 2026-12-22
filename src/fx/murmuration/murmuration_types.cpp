@@ -57,7 +57,7 @@ Row rowOf(const State& state) {
 	row[static_cast<size_t>(Param::Steps)] = static_cast<float>(s.steps);
 	row[static_cast<size_t>(Param::Reverse)] = s.reverse;
 	row[static_cast<size_t>(Param::Cohesion)] = s.cohesion;
-	row[static_cast<size_t>(Param::Fear)] = s.fear;
+	row[static_cast<size_t>(Param::Reaction)] = s.reaction;
 	row[static_cast<size_t>(Param::Regroup)] = s.regroup;
 	row[static_cast<size_t>(Param::Altitude)] = s.altitude;
 	row[static_cast<size_t>(Param::Wingspan)] = s.wingspan;
@@ -104,7 +104,7 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.steps = static_cast<int>(std::lround(read(Param::Steps)));
 	s.reverse = read(Param::Reverse);
 	s.cohesion = read(Param::Cohesion);
-	s.fear = read(Param::Fear);
+	s.reaction = read(Param::Reaction);
 	s.regroup = read(Param::Regroup);
 	s.altitude = read(Param::Altitude);
 	s.wingspan = read(Param::Wingspan);

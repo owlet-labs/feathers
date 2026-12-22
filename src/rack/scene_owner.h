@@ -67,20 +67,19 @@ public:
 		tracksLife_ = false;
 	}
 	[[nodiscard]] bool bound() const noexcept { return engine_ != nullptr && tableLive(); }
-	/// Whether a DAW (host) slot drives control `control` of `device`: such a control is always shared and takes no entry.
-	void setBoundProbe(std::function<bool(DeviceInstanceId, size_t)> probe) { bound_ = std::move(probe); }
-	/// The pool's status of a control's slot, asked at write time, for the log's reason (Pinned, Anchored) and nothing else.
+	/// The pool's status of a control's slot, asked at the gesture's begin, for the event log's `seat=` word and nothing else: THE HOST'S BINDING PLAYS NO
+	/// PART IN WHERE AN EDIT GOES (the DAW owns and moves the base; a per-sound edit is an offset from it and tells the host nothing).
 	void setStatusProbe(std::function<device::HostSlotStatus(DeviceInstanceId, size_t)> probe) { status_ = std::move(probe); }
 
 	/// WHY A WRITE FOR THIS CONTROL, RIGHT NOW, DOES OR DOES NOT GO TO A SOUND'S OFFSET (a log's reason, and a gesture's classification). Ok: it goes to
 	/// the named sound's offset. Anything else: it goes to the base, and this says why.
-	enum class Why : uint8_t { Ok, NoTarget, OneLive, OutOfReach, NotDestination, SharedFlag, Pinned, Anchored };
+	enum class Why : uint8_t { Ok, NoTarget, OneHeld, OutOfReach, NotDestination, SharedFlag };
 	[[nodiscard]] Why whyNot(DeviceInstanceId device, std::string_view key, bool targetNamed, uint32_t liveCount) const {
 		if (!targetNamed) {
 			return Why::NoTarget;
 		}
 		if (liveCount < 2) {
-			return Why::OneLive;
+			return Why::OneHeld;
 		}
 		if (!bound()) {
 			return Why::OutOfReach;
@@ -90,31 +89,44 @@ public:
 			const size_t at = engine_->slotOf(device);
 			return at == RackEngine::kNoSlot || !engine_->sceneReaches(at) ? Why::OutOfReach : Why::NotDestination;
 		}
-		if (bound_ && bound_(device, control)) {
-			const device::HostSlotStatus st = status_ ? status_(device, control) : device::HostSlotStatus {};
-			return st.state == device::HostSlotStatus::State::Anchored ? Why::Anchored : Why::Pinned;
-		}
 		const SceneFlag flag = table_->flagOf(device, key);
 		return flag == SceneFlag::PerSound || (flag == SceneFlag::Default && engine_->sceneDefaultPerSound(device, control)) ? Why::Ok : Why::SharedFlag;
+	}
+	/// THE SEAT'S STATE AS A WORD for the log (unslotted, default, recent, pinned, anchored; none when nothing is asked).
+	[[nodiscard]] const char* seatName(DeviceInstanceId device, std::string_view key) const {
+		if (!bound() || !status_) {
+			return "none";
+		}
+		const size_t control = engine_->sceneControlOf(device, key);
+		if (control == SIZE_MAX) {
+			return "none";
+		}
+		using State = device::HostSlotStatus::State;
+		switch (status_(device, control).state) {
+		case State::Pinned: return "pinned";
+		case State::Anchored: return "anchored";
+		case State::Recent: return "recent";
+		case State::Default: return "default";
+		case State::Unslotted: return "unslotted";
+		case State::Unavailable: return "none";
+		}
 	}
 	static constexpr const char* whyName(Why w) noexcept {
 		switch (w) {
 		case Why::Ok: return "ok";
 		case Why::NoTarget: return "no-target";
-		case Why::OneLive: return "one-live";
+		case Why::OneHeld: return "one-held";
 		case Why::OutOfReach: return "out-of-reach";
 		case Why::NotDestination: return "not-destination";
 		case Why::SharedFlag: return "shared-flag";
-		case Why::Pinned: return "pinned";
-		case Why::Anchored: return "anchored";
 		}
 		return "?";
 	}
 
-	/// **THE GESTURE'S LATCH**: where a hand's writes for one control go, decided at the gesture's BEGIN and held to its END, so a drag that crosses a seat
-	/// change (Default, Recent, Anchored), a solo or a selection move writes every step to the same place. A one-shot write (a wheel step, a typed value) has
+	/// **THE GESTURE'S LATCH**: where a hand's writes for one control go, decided at the gesture's BEGIN and held to its END, so a drag that crosses a
+	/// selection move, a solo or a stack change writes every step to the same place. A one-shot write (a wheel step, a typed value) has
 	/// no gesture and decides once, itself. Message thread.
-	enum class Mode : uint8_t { Base, Offset, BoundBase };
+	enum class Mode : uint8_t { Base, Offset };
 	/// Where one finished gesture's log line goes (the plugin's event log), set by whoever owns the instance's log. Main thread.
 	void setGestureSink(std::function<void(const std::string&)> sink) { sink_ = std::move(sink); }
 	void sayGesture(const std::string& line) const {
@@ -129,8 +141,9 @@ public:
 		Mode mode = Mode::Base;
 		Why why = Why::NoTarget;
 		uint32_t sound = 0;
-		uint32_t live = 0;
+		uint32_t held = 0; ///< sounds held in the stack
 		uint32_t writes = 0;
+		char seat[12] = "none"; ///< the control's host slot, for the log
 	};
 	void beginLatch(Latch latch) {
 		latch.on = true;
@@ -147,14 +160,13 @@ public:
 
 	/// THE WRITES, each refused for a control the engine would not take, each republishing at once. Message thread.
 	/// WHAT THE WRITER WOULD DO, asked without writing (the UI's affordances use these): `capable` is a control a flag may be set on (a modulation
-	/// destination the weights reach, not driven by a DAW slot); `perSound` is a control an offset write is taken for now.
+	/// destination the weights reach); `perSound` is a control an offset write is taken for now.
 	[[nodiscard]] bool capable(DeviceInstanceId device, std::string_view key) const {
 		if (!bound()) {
 			return false;
 		}
 		const size_t control = engine_->sceneControlOf(device, key);
-		// A CONTROL A HOST SLOT DRIVES IS SHARED: the host's automation moves the base for every sound, so a per-sound offset on it has no hand.
-		return control != SIZE_MAX && !(bound_ && bound_(device, control));
+		return control != SIZE_MAX;
 	}
 	[[nodiscard]] bool perSound(DeviceInstanceId device, std::string_view key) const {
 		if (!capable(device, key)) {
@@ -164,21 +176,6 @@ public:
 		return flag == SceneFlag::PerSound || (flag == SceneFlag::Default && engine_->sceneDefaultPerSound(device, engine_->sceneControlOf(device, key)));
 	}
 	[[nodiscard]] const SceneTable* table() const noexcept { return tableLive() ? table_ : nullptr; }
-	/// **A CONTROL THE HOST IS DRIVING THAT STILL CARRIES OFFSETS**: per sound by flag or default, but a DAW slot (Pinned or Anchored) now drives its base. It
-	/// takes no new offset, and the ones it holds are kept and keep blending (nothing is cleared when a slot binds or unbinds, so no step is heard); a
-	/// hand's edit goes to the base, corrected by the edited sound's offset (see `rack/scene_edit.h`).
-	[[nodiscard]] bool heldWhileBound(DeviceInstanceId device, std::string_view key) const {
-		if (!bound() || !bound_) {
-			return false;
-		}
-		const size_t control = engine_->sceneControlOf(device, key);
-		if (control == SIZE_MAX || !bound_(device, control)) {
-			return false;
-		}
-		const SceneFlag flag = table_->flagOf(device, key);
-		return flag == SceneFlag::PerSound || (flag == SceneFlag::Default && engine_->sceneDefaultPerSound(device, control));
-	}
-
 	/// An offset is taken for a control that is per sound: continuous or a stepped number by default, a switch or a Choice only once opted in
 	/// (`setFlag(..., PerSound)`). Otherwise the edit belongs to the base and nothing is written here.
 	bool setOffset(DeviceInstanceId device, std::string_view key, size_t scene, float offset) {
@@ -245,7 +242,6 @@ private:
 	std::weak_ptr<const char> life_;
 	bool tracksLife_ = false;
 	std::atomic<const SceneSnapshot*> published_ { nullptr };
-	std::function<bool(DeviceInstanceId, size_t)> bound_;
 	std::function<device::HostSlotStatus(DeviceInstanceId, size_t)> status_;
 	Latch latch_;
 	std::function<void(const std::string&)> sink_;

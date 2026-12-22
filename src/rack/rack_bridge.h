@@ -413,6 +413,15 @@ public:
 	/// THE BASE WRITE `setField` always was, with no per-sound routing in front of it.
 	void setFieldBase(DeviceInstanceId device, size_t control, float value);
 	void setFieldAs(DeviceInstanceId device, size_t control, float value, std::optional<uint32_t> sound) override;
+	[[nodiscard]] std::optional<uint32_t> beginSceneGesture(DeviceInstanceId device, size_t control) override {
+		if (soundEdit_ == nullptr || (boundMacros_.write != nullptr && isBoundMacroKnob(device, control))) {
+			return std::nullopt; // a macro's bound knob writes the macro: the base road, whatever sounds are held
+		}
+		return ::feathers::rack::beginSceneGesture(sceneSite(), record_.descriptorOf(device), device, control);
+	}
+	void endSceneGesture(DeviceInstanceId device, size_t control) override {
+		::feathers::rack::endSceneGesture(sceneSite(), record_.descriptorOf(device), device, control);
+	}
 	[[nodiscard]] std::optional<uint32_t> editSoundOf(DeviceInstanceId device, size_t control) const override {
 		return editSoundFor(sceneSite(), record_.descriptorOf(device), device, control);
 	}
@@ -587,7 +596,6 @@ public:
 	/// A NESTED RACK (T11) sends its gestures UP, by path, to the pool that owns the slot (`NestedSlots`).
 	/// A FIRST GRAB IS SERVICED HERE, for `ParamBridge::beginControlGesture`'s reason (`setFirstGrabService`).
 	void beginControlGesture(DeviceInstanceId device, size_t control) override {
-		beginSceneGesture(sceneSite(), record_.descriptorOf(device), device, control); // the destination, decided once for the whole gesture
 		if (slots_ != nullptr) {
 			slots_->beginGesture(device, control);
 			if (std::exchange(firstGrab_, false) && firstGrabService_) {
@@ -599,7 +607,6 @@ public:
 		}
 	}
 	void endControlGesture(DeviceInstanceId device, size_t control) override {
-		endSceneGesture(sceneSite(), record_.descriptorOf(device), device, control);
 		if (slots_ != nullptr) {
 			slots_->endGesture(device, control);
 		}

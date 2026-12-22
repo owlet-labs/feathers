@@ -308,7 +308,7 @@ TEST_CASE("scenes editing: with two live sounds a card's edit writes the edited 
 	CHECK(s.bridge.fxBodies().scenes().offsetOf(s.root, "fmrack_master", 1) == static_cast<float>((0.4 - static_cast<double>(base)) / span)); // not moved
 }
 
-TEST_CASE("scenes editing: a control out of reach, bound to a DAW slot, or shared by flag writes the base and reads as shared") {
+TEST_CASE("scenes editing: a control out of reach or shared by flag writes the base and reads as shared") {
 	SceneStand s;
 	BridgeDeviceHost host(s.bridge);
 	const size_t master = static_cast<size_t>(fr::Param::Master);
@@ -331,13 +331,6 @@ TEST_CASE("scenes editing: a control out of reach, bound to a DAW slot, or share
 	host.setField(clip, clipControl, static_cast<float>(clipMid));
 	CHECK(host.baseFieldAt(clip, clipControl) == static_cast<float>(clipMid)); // the base
 	CHECK(host.baseFieldAt(clip, clipControl) != clipBefore);
-	// BOUND TO A DAW SLOT: shared.
-	s.synth.sceneOwner().setBoundProbe([&](DeviceInstanceId device, size_t control) { return device == s.root && control == master; });
-	CHECK_FALSE(host.sceneControlOf(s.root, master).capable);
-	host.setField(s.root, master, 0.3f);
-	CHECK(host.baseFieldAt(s.root, master) == 0.3f);
-	CHECK_FALSE(s.bridge.fxBodies().scenes().has(s.root, "fmrack_master"));
-	s.synth.sceneOwner().setBoundProbe({});
 	// SHARED BY FLAG: the same control, opted out.
 	CHECK(host.setScenePerSound(s.root, master, false));
 	CHECK(host.sceneControlOf(s.root, master).capable);
@@ -467,7 +460,7 @@ TEST_CASE("scenes widgets: the face marks a control as per sound exactly while a
 	CHECK_FALSE(knob.modLookFor(c).perSoundMark);
 	s.params.setBase(static_cast<clap_id>(ParamId::BEnable), 1.0);
 	s.blocks(4);
-	// OUT OF REACH (a post-fx device) and DAW-BOUND: never marked.
+	// OUT OF REACH (a post-fx device): never marked.
 	const size_t pos = s.bridge.addFxDevice("clip");
 	REQUIRE(pos != kNoPosition);
 	s.sync();
@@ -480,8 +473,6 @@ TEST_CASE("scenes widgets: the face marks a control as per sound exactly while a
 	ui::DeviceControl clipCtl(host, clip, feathers::fx::clip::kDescriptor, clipControl);
 	ui::Knob clipKnob(clipCtl, "Clip", nullptr);
 	CHECK_FALSE(clipKnob.modLookFor(clipCtl).perSoundMark);
-	s.synth.sceneOwner().setBoundProbe([&](DeviceInstanceId d, size_t control) { return d == s.root && control == master; });
-	CHECK_FALSE(knob.modLookFor(c).perSoundMark);
 }
 
 TEST_CASE("scenes widgets: the right-click offers per sound only on a control that can be, names what it would do, and one pick flips it") {
@@ -511,7 +502,7 @@ TEST_CASE("scenes widgets: the right-click offers per sound only on a control th
 	ui::DeviceControl master(host, s.root, fr::kDescriptor, static_cast<size_t>(fr::Param::Master));
 	REQUIRE(perSoundRow(master).has_value());
 	CHECK(perSoundRow(master)->label == "Shared by all sounds");
-	// NOTHING ON A CONTROL THE WRITER REFUSES: a post-fx device, and a DAW-bound control.
+	// NOTHING ON A CONTROL THE WRITER REFUSES: a post-fx device.
 	const size_t pos = s.bridge.addFxDevice("clip");
 	REQUIRE(pos != kNoPosition);
 	s.sync();
@@ -524,8 +515,6 @@ TEST_CASE("scenes widgets: the right-click offers per sound only on a control th
 	ui::DeviceControl clipCtl(host, clip, feathers::fx::clip::kDescriptor, clipControl);
 	CHECK_FALSE(perSoundRow(clipCtl).has_value());
 	CHECK_FALSE(ui::chooseHostMenuEntry(clipCtl, ui::kControlMenuPerSound, &displaced));
-	s.synth.sceneOwner().setBoundProbe([&](DeviceInstanceId d, size_t control) { return d == s.root && control == static_cast<size_t>(fr::Param::Master); });
-	CHECK_FALSE(perSoundRow(master).has_value());
 }
 
 TEST_CASE("scenes widgets: what a hand reads is the edited sound's value everywhere, so a custom-drawn card's plot, its fields-edit undo and its reads agree with where an edit goes") {
@@ -592,17 +581,13 @@ TEST_CASE("scenes widgets: every face that drives a per-sound control marks it, 
 	CHECK(chip.modLookFor(sw).perSoundMark);
 	REQUIRE(host.setScenePerSound(s.root, enabled, false));
 	CHECK_FALSE(chip.modLookFor(sw).perSoundMark);
-	// NO SOUND NAMED, SHARED BY FLAG, DAW-BOUND: no face marks.
+	// NO SOUND NAMED, SHARED BY FLAG: no face marks.
 	s.bridge.setSoundEditTarget(std::nullopt);
 	CHECK_FALSE(box.modLookFor(level).perSoundMark);
 	s.bridge.setSoundEditTarget(1);
 	REQUIRE(host.setScenePerSound(s.root, master, false));
 	CHECK_FALSE(box.modLookFor(level).perSoundMark);
 	CHECK_FALSE(fader.modLookFor(level).perSoundMark);
-	CHECK_FALSE(pill.modLookFor(level).perSoundMark);
-	REQUIRE(host.setScenePerSound(s.root, master, true));
-	s.synth.sceneOwner().setBoundProbe([&](DeviceInstanceId d, size_t control) { return d == s.root && control == master; });
-	CHECK_FALSE(box.modLookFor(level).perSoundMark);
 	CHECK_FALSE(pill.modLookFor(level).perSoundMark);
 }
 
@@ -845,55 +830,102 @@ TEST_CASE("scenes reach, by sweep: in reach every destination takes an offset th
 	CHECK(stripTried > 20);
 }
 
-TEST_CASE("scenes reach: a control a DAW slot drives, bound through the plugin's real host-slot pool, takes no offset and edits the base; the root's and a lane card's alike") {
+TEST_CASE("scenes host: a control the DAW holds (Pinned or Anchored) is edited per sound like any other: B's offset takes the hand, the base and the host's outbox are untouched, the whole knob travel is reachable, and the root's and a lane card's alike") {
+	namespace hs = feathers::hostslots;
 	SceneStand s;
 	BridgeDeviceHost host { s.bridge };
-	s.block();
-	REQUIRE(std::popcount(s.bridge.soundWeights().live) >= 2);
-	s.bridge.setSoundEditTarget(1);
 	const size_t master = static_cast<size_t>(fr::Param::Master);
 	const size_t level = fmSourceKey("fmsrc_level");
-	// UNBOUND: both take an offset.
-	REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 1, 0.1f));
-	REQUIRE(s.lane->sceneOwner().setOffset(s.source, "fmsrc_level", 1, 0.1f));
-	CHECK(s.bridge.slotBoundTo(s.root, master) == hostslots::kNoSlot);
-	// EXPOSED TO THE HOST: the real pool binds each, and the writer refuses it from then on. (A bound control's edits are the host's: the base.)
+	ui::DeviceControl card(host, s.root, fr::kDescriptor, master);
+	ui::DeviceControl laneCard(*s.lane, s.source, feathers::fx::fmsource::kDescriptor, level);
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	REQUIRE(std::popcount(s.bridge.soundWeights().live) >= 2);
+	s.bridge.setSoundEditTarget(1);
+	const auto drain = [&] {
+		size_t n = 0;
+		s.bridge.slotOutbox().drain([&n](hs::SlotEventKind, uint16_t, float) noexcept { ++n; return true; });
+		return n;
+	};
+	// THE DAW HOLDS BOTH: the root's is pinned, then written by the host (Anchored); the lane's is pinned.
 	std::string displaced;
-	// ASKED AT WRITE TIME: no service beat, no block between the pin and the refusal (the pool is asked, not a mirror).
+	host.setField(s.root, master, 0.5f);
 	REQUIRE(host.exposeToHost(s.root, master, &displaced));
-	CHECK_FALSE(host.sceneControlOf(s.root, master).capable);
-	CHECK_FALSE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 2, 0.2f));
-	host.setField(s.root, master, 0.4f); // B holds +0.1 on it: a bound control's edit writes the base LESS the held offset
-	CHECK(host.baseFieldAt(s.root, master) == doctest::Approx(0.3f).epsilon(1e-5));
-	REQUIRE(s.lane->exposeToHost(s.source, level, &displaced)); // and the lane's, with no beat of its own in between
-	CHECK_FALSE(s.lane->sceneControlOf(s.source, level).capable);
-	CHECK_FALSE(s.lane->sceneOwner().setOffset(s.source, "fmsrc_level", 2, 0.2f));
-	s.lane->setField(s.source, level, 0.45f);
-	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.35f).epsilon(1e-5)); // 0.45 less B's +0.1
-	// A control NOT exposed beside it is still per sound.
-	CHECK(s.lane->sceneControlOf(s.source, fmSourceKey("fmsrc_fine")).perSound);
-	// A HAND-TOUCHED CONTROL sits on a recyclable Recent slot that drives nothing until the host writes: it stays per sound, root and lane.
-	const size_t width = static_cast<size_t>(fr::Param::Width);
-	ui::DeviceControl touched(host, s.root, fr::kDescriptor, width);
-	touched.beginGesture();
-	touched.setValue(0.3);
-	touched.endGesture();
-	ui::DeviceControl laneTouched(*s.lane, s.source, feathers::fx::fmsource::kDescriptor, fmSourceKey("fmsrc_fine"));
-	laneTouched.beginGesture();
-	laneTouched.setValue(5.0);
-	laneTouched.endGesture();
+	(void)s.bridge.serviceSlotRoads();
+	s.blocks(4);
+	const uint32_t slot = s.bridge.hostSlotStatusOf(s.root, master).slot;
+	REQUIRE(slot != hs::kNoSlot);
+	s.bridge.slotBus().onHostTouched(slot);
+	s.bridge.slotBus().onHostValue(slot, 0.5f);
+	(void)s.bridge.serviceSlotRoads();
+	s.blocks(8);
+	(void)s.bridge.serviceSlotRoads();
+	REQUIRE(s.bridge.hostSlotStatusOf(s.root, master).state == device::HostSlotStatus::State::Anchored);
+	REQUIRE(s.lane->exposeToHost(s.source, level, &displaced));
 	(void)s.bridge.serviceSlotRoads();
 	(void)s.lane->service();
-	s.blocks(2);
-	const auto state = s.bridge.hostSlotStatusOf(s.root, width).state;
-	CHECK(state != device::HostSlotStatus::State::Pinned);
-	CHECK(state != device::HostSlotStatus::State::Anchored);
-	CHECK(host.sceneControlOf(s.root, width).perSound);
-	CHECK(s.lane->sceneControlOf(s.source, fmSourceKey("fmsrc_fine")).perSound);
-	CHECK(s.synth.sceneOwner().setOffset(s.root, "fmrack_width", 1, 0.1f));
+	s.blocks(4);
+	CHECK(host.sceneControlOf(s.root, master).perSound);
+	CHECK(s.lane->sceneControlOf(s.source, level).perSound);
+	// ANOTHER SOUND HOLDS -0.7 ON THE ROOT'S, so the hand's reach to the ends is not limited by it.
+	REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 0, -0.7f));
+	const float laneBase = s.lane->baseFieldAt(s.source, level);
+	(void)drain();
+	for (const double v : { 1.0, 0.0, 0.35 }) {
+		card.beginGesture();
+		card.setValue(v);
+		card.endGesture();
+		CHECK(card.value() == doctest::Approx(v).epsilon(1e-5));
+		CHECK(host.baseFieldAt(s.root, master) == doctest::Approx(0.5f).epsilon(1e-6));
+		CHECK(s.bridge.fxBodies().scenes().offsetOf(s.root, "fmrack_master", 1) == doctest::Approx(static_cast<float>(v - 0.5)).epsilon(1e-5));
+	}
+	laneCard.beginGesture();
+	laneCard.setValue(0.3);
+	laneCard.endGesture();
+	CHECK(s.lane->baseFieldAt(s.source, level) == laneBase);
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.3 - static_cast<double>(laneBase))).epsilon(1e-5));
+	// THE HOST HEARD NOTHING: no Begin, no Value, no End, by count.
+	CHECK(drain() == 0);
+	// AND THE PUCK ON B PLAYS THE HAND'S VALUE; THE PUCK ON A PLAYS BASE + A'S OFFSET, clamped at the range's end.
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 1.0);
+	s.blocks(40);
+	REQUIRE(s.synth.soundWeights().at(1) > 0.99);
+	CHECK(static_cast<double>(s.bridge.rootModulatedFieldAt(master)) == doctest::Approx(0.35).epsilon(1e-4));
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	REQUIRE(s.synth.soundWeights().at(0) > 0.99);
+	CHECK(static_cast<double>(s.bridge.rootModulatedFieldAt(master)) == doctest::Approx(0.0).margin(1e-4)); // 0.5 - 0.7 clamps at the bottom
 }
 
-TEST_CASE("scenes gesture: a drag's writes all go where its first step decided, however the selection or the live count moves meanwhile, and the finished gesture says where they went in one log line") {
+TEST_CASE("scenes host: a Shared control sends the host a gesture and a value, as any host parameter does") {
+	namespace hs = feathers::hostslots;
+	SceneStand s;
+	BridgeDeviceHost host { s.bridge };
+	const size_t master = static_cast<size_t>(fr::Param::Master);
+	ui::DeviceControl card(host, s.root, fr::kDescriptor, master);
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	s.bridge.setSoundEditTarget(1);
+	REQUIRE(host.setScenePerSound(s.root, master, false));
+	std::string displaced;
+	REQUIRE(host.exposeToHost(s.root, master, &displaced));
+	(void)s.bridge.serviceSlotRoads();
+	s.blocks(4);
+	s.bridge.slotOutbox().drain([](hs::SlotEventKind, uint16_t, float) noexcept { return true; });
+	card.beginGesture();
+	card.setValue(0.8);
+	card.endGesture();
+	std::vector<hs::SlotEventKind> kinds;
+	s.bridge.slotOutbox().drain([&kinds](hs::SlotEventKind k, uint16_t, float) noexcept { kinds.push_back(k); return true; });
+	REQUIRE(kinds.size() >= 3);
+	CHECK(kinds.front() == hs::SlotEventKind::Begin);
+	CHECK(kinds.back() == hs::SlotEventKind::End);
+	CHECK(std::count(kinds.begin(), kinds.end(), hs::SlotEventKind::Value) >= 1);
+	CHECK(host.baseFieldAt(s.root, master) == doctest::Approx(0.8f).epsilon(1e-5)); // the base, for every sound
+	CHECK_FALSE(s.bridge.fxBodies().scenes().has(s.root, "fmrack_master"));
+}
+
+TEST_CASE("scenes gesture: a drag's writes all go where its first step decided, however the selection, a solo or the stack moves meanwhile, and the finished gesture says where they went in one log line") {
 	namespace fsrc = feathers::fx::fmsource;
 	SceneStand s;
 	const size_t level = fmSourceKey("fmsrc_level");
@@ -910,8 +942,12 @@ TEST_CASE("scenes gesture: a drag's writes all go where its first step decided, 
 	knob.setValue(0.5);
 	s.bridge.setSoundEditTarget(0); // the selection moves mid drag
 	knob.setValue(0.4);
-	s.bridge.setPreview(0); // and a solo takes the live count to one
+	s.bridge.setPreview(0); // a solo of the other sound
 	s.blocks(40);
+	knob.setValue(0.35);
+	s.params.setBase(static_cast<clap_id>(ParamId::AEnable), 0.0); // and the stack drops to one sound held
+	s.blocks(40);
+	REQUIRE(std::popcount(s.bridge.soundWeights().held) == 1);
 	knob.setValue(0.3);
 	knob.endGesture();
 
@@ -922,10 +958,10 @@ TEST_CASE("scenes gesture: a drag's writes all go where its first step decided, 
 	REQUIRE(lines.size() == 1);
 	CHECK(lines[0].find("control=fmsrc_level") != std::string::npos);
 	CHECK(lines[0].find("sound=2 ") != std::string::npos);
-	CHECK(lines[0].find("to=offset why=ok writes=3") != std::string::npos);
+	CHECK(lines[0].find("to=offset why=ok seat=") != std::string::npos);
 }
 
-TEST_CASE("scenes gesture: with one sound live a drag writes the base and its line says why; a one-shot write needs no gesture") {
+TEST_CASE("scenes gesture: with one sound held a drag writes the base and its line says why; a solo of two held sounds does not; a one-shot write needs no gesture") {
 	namespace fsrc = feathers::fx::fmsource;
 	SceneStand s;
 	const size_t level = fmSourceKey("fmsrc_level");
@@ -935,30 +971,47 @@ TEST_CASE("scenes gesture: with one sound live a drag writes the base and its li
 	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
 	s.blocks(40);
 	s.bridge.setSoundEditTarget(1);
-	s.bridge.setPreview(0); // solo A: one live
+	// A SOLO OF ONE OF TWO HELD SOUNDS: the edit still goes to the selected sound's offset (solo exists to hear it).
+	s.bridge.setPreview(1);
 	s.blocks(40);
+	REQUIRE(std::popcount(s.bridge.soundWeights().live) == 1);
+	REQUIRE(std::popcount(s.bridge.soundWeights().held) >= 2);
+	const float base = s.lane->baseFieldAt(s.source, level);
+	knob.beginGesture();
+	knob.setValue(0.2);
+	knob.endGesture();
+	CHECK(s.lane->baseFieldAt(s.source, level) == base);
+	CHECK(knob.value() == doctest::Approx(0.2).epsilon(1e-5)); // the knob shows base + B's offset
+	CHECK(s.lane->modulatedFieldAt(s.source, level) == doctest::Approx(0.2).epsilon(1e-4)); // and B alone plays it
+	REQUIRE(lines.size() == 1);
+	CHECK(lines[0].find("to=offset why=ok") != std::string::npos);
+	// ONE SOUND HELD: the base.
+	s.bridge.clearPreview();
+	s.params.setBase(static_cast<clap_id>(ParamId::BEnable), 0.0);
+	s.bridge.setSoundEditTarget(0);
+	s.blocks(40);
+	REQUIRE(std::popcount(s.bridge.soundWeights().held) == 1);
 	knob.beginGesture();
 	knob.setValue(0.4);
 	knob.endGesture();
 	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.4).epsilon(1e-5));
-	REQUIRE(lines.size() == 1);
-	CHECK(lines[0].find("to=base why=one-live") != std::string::npos);
+	REQUIRE(lines.size() == 2);
+	CHECK(lines[1].find("to=base why=one-held") != std::string::npos);
 	knob.setValue(0.6); // no gesture: no line
-	CHECK(lines.size() == 1);
+	CHECK(lines.size() == 2);
 }
 
-TEST_CASE("scenes reach: becoming DAW-bound changes only where an edit goes: held offsets are kept and keep blending with no step, the host moves the base, a card edit writes the base less the offset, and unpinning restores per-sound editing with the offsets intact") {
+TEST_CASE("scenes host: the host moving the base under held offsets steps nothing but the base: every sound moves together, and the offsets stay") {
+	namespace hs = feathers::hostslots;
 	SceneStand s;
 	BridgeDeviceHost host { s.bridge };
 	const size_t master = static_cast<size_t>(fr::Param::Master);
-	ui::DeviceControl card(host, s.root, fr::kDescriptor, master);
 	s.block();
 	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.5);
 	s.blocks(40);
 	REQUIRE(std::popcount(s.bridge.soundWeights().live) >= 2);
 	const auto offsetOf = [&](size_t sound) { return s.bridge.fxBodies().scenes().offsetOf(s.root, "fmrack_master", sound); };
 	const auto resolved = [&] { return static_cast<double>(s.bridge.rootModulatedFieldAt(master)); };
-	// OFFSETS ON TWO SOUNDS over a base of 0.5 (the range is 0..1, so a span unit is one).
 	host.setField(s.root, master, 0.5f);
 	REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 0, 0.1f));
 	REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 1, -0.2f));
@@ -969,55 +1022,38 @@ TEST_CASE("scenes reach: becoming DAW-bound changes only where an edit goes: hel
 	REQUIRE(w.at(1) > 0.2);
 	const double r0 = resolved();
 	CHECK(r0 == doctest::Approx(0.5 + w.at(0) * 0.1 - w.at(1) * 0.2).epsilon(1e-3));
-
-	// PINNED: nothing steps, the offsets stay, and the writer takes no new one. (The slot's binding reaches the engine at the owner's beat.)
+	// PINNED: nothing steps.
 	std::string displaced;
 	REQUIRE(host.exposeToHost(s.root, master, &displaced));
 	(void)s.bridge.serviceSlotRoads();
 	s.blocks(6);
 	CHECK(resolved() == doctest::Approx(r0).epsilon(1e-5));
-	CHECK(offsetOf(0) == 0.1f);
-	CHECK(offsetOf(1) == -0.2f);
-	CHECK_FALSE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 1, -0.3f));
-	CHECK(offsetOf(1) == -0.2f);
-	// THE HOST WRITES THE SLOT ONCE: the resolved value moves by the base's move alone, and the offsets still blend.
+	// THE HOST WRITES THE SLOT: the resolved value moves by the base's move alone, the offsets still blend, and the knob shows base + B's offset.
 	const uint32_t slot = s.bridge.hostSlotStatusOf(s.root, master).slot;
-	REQUIRE(slot != hostslots::kNoSlot);
+	REQUIRE(slot != hs::kNoSlot);
 	s.bridge.slotBus().onHostTouched(slot);
-	s.bridge.slotBus().onHostValue(slot, 0.7f); // in the control's own units, as the plugin's event road hands it
+	s.bridge.slotBus().onHostValue(slot, 0.7f);
 	(void)s.bridge.serviceSlotRoads();
 	s.blocks(8);
-	(void)s.bridge.serviceSlotRoads(); // the host's write anchors the slot
+	(void)s.bridge.serviceSlotRoads();
 	CHECK(host.baseFieldAt(s.root, master) == doctest::Approx(0.7f).epsilon(1e-5));
 	CHECK(resolved() - r0 == doctest::Approx(0.7 - 0.5).epsilon(1e-4));
 	CHECK(resolved() == doctest::Approx(0.7 + w.at(0) * 0.1 - w.at(1) * 0.2).epsilon(1e-3));
 	CHECK(offsetOf(0) == 0.1f);
 	CHECK(offsetOf(1) == -0.2f);
-	// WHILE BOUND the card shows base + the edited sound's offset, and a hand's value writes the base less it: the DAW's value and the knob's differ by that offset.
-	CHECK(card.value() == doctest::Approx(0.7 - 0.2).epsilon(1e-5));
+	CHECK(host.fieldAt(s.root, master) == doctest::Approx(0.7 - 0.2).epsilon(1e-5));
+	// A HAND'S EDIT NOW: B's offset is the hand's value less the base, the base stays the DAW's.
+	ui::DeviceControl card(host, s.root, fr::kDescriptor, master);
 	card.beginGesture();
 	card.setValue(0.6);
 	card.endGesture();
-	CHECK(host.baseFieldAt(s.root, master) == doctest::Approx(0.8f).epsilon(1e-5)); // 0.6 less B's -0.2
-	CHECK(card.value() == doctest::Approx(0.6).epsilon(1e-5));
+	CHECK(host.baseFieldAt(s.root, master) == doctest::Approx(0.7f).epsilon(1e-5));
+	CHECK(offsetOf(1) == doctest::Approx(-0.1f).epsilon(1e-5));
 	CHECK(offsetOf(0) == 0.1f);
-	CHECK(offsetOf(1) == -0.2f);
-	// AN ANCHORED SLOT (the host wrote to it) is released only by the host: it stays bound and stays shared.
-	CHECK(s.bridge.hostSlotStatusOf(s.root, master).state == device::HostSlotStatus::State::Anchored);
-	CHECK_FALSE(host.sceneControlOf(s.root, master).perSound);
-	// A PINNED, NEVER-WRITTEN CONTROL, UNPINNED: per-sound editing is back and the offsets are intact (nothing was cleared on the way).
-	const size_t width = static_cast<size_t>(fr::Param::Width);
-	REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_width", 0, 0.05f));
-	REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_width", 1, 0.15f));
-	REQUIRE(host.exposeToHost(s.root, width, &displaced));
-	CHECK_FALSE(host.sceneControlOf(s.root, width).perSound);
-	CHECK_FALSE(s.synth.sceneOwner().setOffset(s.root, "fmrack_width", 1, 0.25f));
-	REQUIRE(host.unpinFromHost(s.root, width));
-	CHECK(host.sceneControlOf(s.root, width).perSound);
-	CHECK(s.bridge.fxBodies().scenes().offsetOf(s.root, "fmrack_width", 0) == 0.05f);
-	CHECK(s.bridge.fxBodies().scenes().offsetOf(s.root, "fmrack_width", 1) == 0.15f);
-	CHECK(s.synth.sceneOwner().setOffset(s.root, "fmrack_width", 1, 0.25f));
-	CHECK(s.bridge.fxBodies().scenes().offsetOf(s.root, "fmrack_width", 0) == 0.05f);
+	// AND THE NEXT BLOCK'S DRAIN DOES NOT HAND THE BASE BACK: the host's last value is the base it already is.
+	s.blocks(8);
+	CHECK(host.baseFieldAt(s.root, master) == doctest::Approx(0.7f).epsilon(1e-5));
+	CHECK(offsetOf(1) == doctest::Approx(-0.1f).epsilon(1e-5));
 }
 
 TEST_CASE("scenes, a reported repro: B is selected, a hand turns FM oscillator A's Level the way a knob does (touch, gesture, the host's service beats in between), and B holds the edit: the base is unchanged, the puck on A plays the old value, the puck on B the new one, and solo B plays the new one") {
@@ -1093,7 +1129,9 @@ TEST_CASE("scenes widgets: the inaudible hint shows on a root card and on a lane
 	REQUIRE(s.synth.soundWeights().at(1) > 0.1);
 	CHECK_FALSE(rootCard.inaudibleHint());
 	CHECK_FALSE(laneCard.inaudibleHint());
-	CHECK(laneCard.tooltipOverride() == nullptr);
+	REQUIRE(laneCard.tooltipOverride() != nullptr); // the per-sound control says how to record it into the DAW, and no more
+	CHECK(std::string(laneCard.tooltipOverride()).find("Solo it with S") == std::string::npos);
+	CHECK(std::string(laneCard.tooltipOverride()).find("make it Shared") != std::string::npos);
 	// THE EDITED SOUND IS A, WHICH WEIGHS 1 AT PATH 0: no hint.
 	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
 	s.blocks(40);

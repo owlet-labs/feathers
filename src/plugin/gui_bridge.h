@@ -1119,18 +1119,18 @@ public:
 		}
 		const SoundWeights weights = b->soundWeights();
 		out->sound = static_cast<uint32_t>(b->soundEditTarget_);
-		out->liveCount = static_cast<uint32_t>(std::popcount(weights.live));
+		// THE SOUNDS THE STACK HOLDS, not those a solo leaves live: a solo exists to hear the sound being edited, and does not turn per-sound editing off.
+		out->liveCount = static_cast<uint32_t>(std::popcount(weights.held != 0 ? weights.held : weights.live));
 		// AUDIBLE: switched on and carrying weight. The threshold is this host's business (the puck's weights are shares of one).
 		out->audible = weights.isLive(out->sound) && weights.at(out->sound) > kInaudibleWeight;
 		return true;
 	}
 	/// THE OWNER OF THE ENGINE LANE'S SCENES (the synth's), handed once by the plugin; null where there is none (a fixture): every edit writes the base.
-	/// **AND A CONTROL A DAW SLOT DRIVES IS SHARED BY EVERY SOUND**: handing the owner over installs the probe that asks this bridge's real slot pool, so the
-	/// owner's writer refuses such a control (the host moves its base) and no caller can seat an owner without it.
+	/// THE HOST'S BINDING PLAYS NO PART IN WHERE AN EDIT GOES (the DAW moves the base; a per-sound edit is an offset from it): the pool is asked only for the
+	/// event log's `seat=` word.
 	void setSceneOwner(rack::SceneOwner* owner) {
 		sceneOwner_ = owner;
 		if (owner != nullptr) {
-			owner->setBoundProbe([this](DeviceInstanceId device, size_t control) { return rack::slotDrivesControl(hostSlotStatusOf(device, control)); });
 			owner->setStatusProbe([this](DeviceInstanceId device, size_t control) { return hostSlotStatusOf(device, control); });
 		}
 	}
@@ -2156,6 +2156,7 @@ private:
 	/// reading on this bridge; the ordering that matters is stated on publishSoundWeights.
 	std::array<std::atomic<double>, kMaxSounds> soundWeight_ {};
 	std::atomic<uint8_t> soundWeightLive_ { 0 };
+	std::atomic<uint8_t> soundWeightHeld_ { 0 }; ///< the sounds the stack holds (`SoundWeights::held`)
 	/// EVERY ROUTE, BY IDENTITY, AS PUBLISHED FROM THE RECORD — see `routeList()`. The record (`chains_`)
 	/// holds the routes since 5b C5; this is what it publishes for the engine and what the editor's reads
 	/// walk. UNBOUNDED (backlog OJ): it grows, and tells `routeGrowth_` first.

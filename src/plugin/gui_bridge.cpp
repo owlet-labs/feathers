@@ -3008,12 +3008,14 @@ void ParamBridge::publishSoundWeights(const SoundWeights& weights) noexcept {
 	// THE MASK LAST. A reader that catches this mid-write should see the shares it is about to have or
 	// the shares it just had — never a slot lit with a share from before it was switched on.
 	soundWeightLive_.store(weights.live, std::memory_order_relaxed);
+	soundWeightHeld_.store(weights.held, std::memory_order_relaxed);
 }
 
 SoundWeights ParamBridge::soundWeights() const noexcept {
 	SoundWeights out;
 	// AND THE MASK FIRST on the way back, which is the other half of the same argument.
 	out.live = soundWeightLive_.load(std::memory_order_relaxed);
+	out.held = soundWeightHeld_.load(std::memory_order_relaxed);
 	for (size_t slot = 0; slot < kMaxSounds; ++slot) {
 		out.weight[slot] = soundWeight_[slot].load(std::memory_order_relaxed);
 	}

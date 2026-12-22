@@ -73,6 +73,7 @@ void Murmuration::prepare(double sampleRate) {
 	feedbackGlide_ = 1.0 - std::exp(-1.0 / std::max(1.0, kFeedbackGlideSeconds * sampleRate_));
 	dampStep_ = 1.0 - std::exp(-1.0 / std::max(1.0, kLoopDampSeconds * sampleRate_));
 	loopHighPassStep_ = 1.0 - std::exp(-2.0 * 3.141592653589793 * kLoopHighPassHz / sampleRate_);
+	toneStep_ = 1.0 - std::exp(-2.0 * 3.141592653589793 * kToneCornerHz / sampleRate_);
 	coherenceStep_ = 1.0 - std::exp(-1.0 / std::max(1.0, kCoherenceSeconds * sampleRate_));
 	loopRelease_ = std::exp(-1.0 / std::max(1.0, kLoopLimiterReleaseSeconds * sampleRate_));
 	mix_.prepare(sampleRate_);
@@ -99,6 +100,7 @@ void Murmuration::reset() noexcept {
 	loopPeak_ = 0.0;
 	loopL_ = loopR_ = 0.0;
 	loopLowL_ = loopLowR_ = 0.0;
+	toneLowL_ = toneLowR_ = 0.0;
 	std::fill(loopLineL_.begin(), loopLineL_.end(), 0.0f);
 	std::fill(loopLineR_.begin(), loopLineR_.end(), 0.0f);
 	loopHead_ = 0;
@@ -138,6 +140,10 @@ void Murmuration::seedFlock() noexcept {
 	if (rng_ == 0) {
 		rng_ = 1;
 	}
+	grainRng_ = 0x85ebca6bu ^ (static_cast<uint32_t>(target_.seed) * 2246822519u);
+	if (grainRng_ == 0) {
+		grainRng_ = 1;
+	}
 	for (Bird& b : birds_) {
 		for (int a = 0; a < 3; ++a) {
 			b.pos[static_cast<size_t>(a)] = 0.5f * nextUniform();
@@ -156,7 +162,7 @@ void Murmuration::respace() noexcept {
 		startGrain(k);
 		Grain& g = grains_[static_cast<size_t>(k)];
 		g.phase = static_cast<int>(static_cast<long>(g.length) * k / birdCount_);
-		g.startLag += (g.ratio - 1.0) * static_cast<double>(g.phase);
+		g.startLag += (g.reversed ? -(1.0 + g.ratio) : (g.ratio - 1.0)) * static_cast<double>(g.phase);
 		// TAPS start where their birds are: no glide in from somewhere else.
 		Tap& t = taps_[static_cast<size_t>(k)];
 		const Bird& b = birds_[static_cast<size_t>(k)];
@@ -176,12 +182,24 @@ void Murmuration::startGrain(int bird) noexcept {
 	const PanGains pan = panGains(b.pos[0], target_.wingspan);
 	g.gainL = pan.left;
 	g.gainR = pan.right;
-	g.ratio = pitchRatio(b.pos[1], target_.altitude);
+	g.ratio = pitchRatio(b.pos[1], target_.altitude, target_.steps);
 	const double seconds = grainSeconds(target_.grainSize);
 	g.length = std::max(2, static_cast<int>(std::lround(seconds * sampleRate_)));
 	// THE LAG IS A WHOLE NUMBER OF SAMPLES: at the centre (ratio 1, lag 0) every read lands on the newest sample exactly,
 	// which is what makes a gathered flock the input itself.
-	g.startLag = std::round(delaySeconds(b.pos[1], b.pos[2], target_.depth, target_.altitude, seconds) * sampleRate_);
+	// REVERSE: a share of grains, drawn from the grains' own stream (nothing is drawn at 0). A reversed grain starts at its
+	// bird's depth and reads back into the past at its pitch while the buffer moves on: its lag grows by (1 + ratio) a
+	// sample. A forward grain starts its read-ahead back and closes on the newest sample.
+	g.reversed = false;
+	if (target_.reverse > 0.0f) {
+		grainRng_ ^= grainRng_ << 13;
+		grainRng_ ^= grainRng_ >> 17;
+		grainRng_ ^= grainRng_ << 5;
+		g.reversed = static_cast<double>(grainRng_) / 4294967296.0 < static_cast<double>(target_.reverse);
+	}
+	g.startLag = g.reversed ? std::round(tapDelaySeconds(b.pos[2], target_.depth) * sampleRate_)
+	                        : std::round(delaySeconds(b.pos[1], b.pos[2], target_.depth, target_.altitude, seconds,
+	                                                  target_.steps) * sampleRate_);
 	g.phase = 0;
 	const double far = distanceAmount(b.pos[2], target_.distance);
 	g.distGain = distanceGain(far);
@@ -411,21 +429,6 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 			tick();
 		}
 
-		// THE PREDATOR LISTENS to max(|L|, |R|): fast against slow, armed, not within kMinHitSeconds of the last.
-		const float level = std::max(std::fabs(xl), std::fabs(xr));
-		onsetFast_ = floored(onsetFast_ + (level - onsetFast_) * (level > onsetFast_ ? fastUp_ : fastDown_));
-		onsetSlow_ = floored(onsetSlow_ + (level - onsetSlow_) * slowStep_);
-		++sinceHit_;
-		if (armed_ && sinceHit_ >= minHitSamples_ && onsetFast_ > kOnsetFloor && onsetFast_ > kOnsetRatio * onsetSlow_) {
-			armed_ = false;
-			sinceHit_ = 0;
-			++hits_;
-			scatter();
-		}
-		else if (!armed_ && onsetFast_ < kRearmRatio * onsetSlow_) {
-			armed_ = true;
-		}
-
 		// LINGER: the feedback glides after the flock's agitation (exactly 0 for a settled flock, where it is put out),
 		// and the cloud of kLoopSeconds ago, damped, is written back with the input.
 		const double fbTarget = feedbackFor(target_.linger, agitation_);
@@ -458,9 +461,41 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 		// THE LIMITER: the fed-back cloud held under kLoopCeiling, whatever the coherence estimate missed.
 		loopPeak_ = std::max(std::max(std::fabs(fedL), std::fabs(fedR)), loopPeak_ * loopRelease_);
 		const double limit = loopPeak_ > kLoopCeiling ? kLoopCeiling / loopPeak_ : 1.0;
-		const float writeL = feedback_ > 0.0 ? fedBack(static_cast<double>(xl) + feedback_ * limit * fedL) : xl;
-		const float writeR =
-		    mono ? writeL : (feedback_ > 0.0 ? fedBack(static_cast<double>(xr) + feedback_ * limit * fedR) : xr);
+		// REGEN: the same return at a constant gain (held with Linger's under kMaxTotalFeedback), through Tone's tilt.
+		const double regen = regenGain(target_.regen, feedback_);
+		const double tilt = toneTilt(target_.tone);
+		toneLowL_ += (fedL - toneLowL_) * toneStep_;
+		toneLowR_ += (fedR - toneLowR_) * toneStep_;
+		if (std::fabs(toneLowL_) < 1.0e-12) {
+			toneLowL_ = 0.0;
+		}
+		if (std::fabs(toneLowR_) < 1.0e-12) {
+			toneLowR_ = 0.0;
+		}
+		const double echoL = regen > 0.0 ? regen * limit * tilted(fedL, toneLowL_, tilt) : 0.0;
+		const double echoR = regen > 0.0 ? regen * limit * tilted(fedR, toneLowR_, tilt) : 0.0;
+
+		// THE PREDATOR LISTENS to max(|L|, |R|) of the input AND Regen's echo — so a loud echo startles the flock again —
+		// fast against slow, armed, not within kMinHitSeconds of the last. (Linger's own return does not reach it: Linger
+		// keeps a cloud alive; only Regen is an echo of what was played.)
+		const float level = static_cast<float>(std::max(std::fabs(static_cast<double>(xl) + echoL),
+		                                                std::fabs(static_cast<double>(xr) + (mono ? echoL : echoR))));
+		onsetFast_ = floored(onsetFast_ + (level - onsetFast_) * (level > onsetFast_ ? fastUp_ : fastDown_));
+		onsetSlow_ = floored(onsetSlow_ + (level - onsetSlow_) * slowStep_);
+		++sinceHit_;
+		if (armed_ && sinceHit_ >= minHitSamples_ && onsetFast_ > kOnsetFloor && onsetFast_ > kOnsetRatio * onsetSlow_) {
+			armed_ = false;
+			sinceHit_ = 0;
+			++hits_;
+			scatter();
+		}
+		else if (!armed_ && onsetFast_ < kRearmRatio * onsetSlow_) {
+			armed_ = true;
+		}
+
+		const bool fed = feedback_ > 0.0 || regen > 0.0;
+		const float writeL = fed ? fedBack(static_cast<double>(xl) + feedback_ * limit * fedL + echoL) : xl;
+		const float writeR = mono ? writeL : (fed ? fedBack(static_cast<double>(xr) + feedback_ * limit * fedR + echoR) : xr);
 
 		// THE BUFFER: written unless Roost holds it.
 		if (!roost) {
@@ -551,7 +586,8 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 				if (g.phase >= g.length) {
 					startGrain(k);
 				}
-				const double lag = g.startLag - (g.ratio - 1.0) * static_cast<double>(g.phase);
+				const double lag = g.reversed ? g.startLag + (1.0 + g.ratio) * static_cast<double>(g.phase)
+				                              : g.startLag - (g.ratio - 1.0) * static_cast<double>(g.phase);
 				const double w = grainEnvelope(static_cast<double>(g.phase) / static_cast<double>(g.length), target_.envelope);
 				windows += w;
 				// DISTANCE: the bird's read through its own one-pole, at its own gain (both exactly 1 at home).

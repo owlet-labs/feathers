@@ -125,8 +125,10 @@ TEST_CASE("height is pitch, distance in depth is delay, and a pitched-up grain r
 	CHECK(mur::tapDelaySeconds(-0.5f, 1.0f) == doctest::Approx(0.5 * mur::kMaxDepthSeconds));
 	CHECK(mur::tapDelaySeconds(0.0f, 1.0f) == 0.0);
 	// AND THE LONGEST LAG FITS THE BUFFER: an octave-up grain at full depth, or an octave-down one drifting half a grain.
-	const double longest = std::max(mur::delaySeconds(1.0f, 1.0f, 1.0f, 1.0f, mur::kMaxGrainSeconds),
-	                                mur::delaySeconds(-1.0f, 1.0f, 1.0f, 1.0f, mur::kMaxGrainSeconds) + 0.5 * mur::kMaxGrainSeconds);
+	const double longest = std::max({ mur::delaySeconds(1.0f, 1.0f, 1.0f, 1.0f, mur::kMaxGrainSeconds),
+	                                  mur::delaySeconds(-1.0f, 1.0f, 1.0f, 1.0f, mur::kMaxGrainSeconds) + 0.5 * mur::kMaxGrainSeconds,
+	                                  // a REVERSED grain an octave up: its depth, then (1 + 2) grain-lengths back
+	                                  mur::tapDelaySeconds(1.0f, 1.0f) + 3.0 * mur::kMaxGrainSeconds });
 	CHECK(longest < mur::kBufferSeconds);
 }
 
@@ -649,6 +651,190 @@ TEST_CASE("an Octaves arp takes a hit's lingering cloud up an octave and back on
 	CHECK(shares[0][2] > 0.8);          // pass 1: up an octave, at 440
 	CHECK(shares[1][1] > shares[1][2]); // pass 2: back at the hit's pitch, more 220 than 440
 	CHECK(shares[1][1] > 0.6);
+}
+
+TEST_CASE("Steps snaps height's pitch to semitones, or to fifths and octaves; Free leaves it") {
+	CHECK(mur::steppedSemitones(3.4, static_cast<int>(mur::Steps::Free)) == 3.4);
+	CHECK(mur::steppedSemitones(3.4, static_cast<int>(mur::Steps::Semitones)) == 3.0);
+	CHECK(mur::steppedSemitones(-6.6, static_cast<int>(mur::Steps::Semitones)) == -7.0);
+	CHECK(mur::steppedSemitones(3.4, static_cast<int>(mur::Steps::FifthsOctaves)) == 0.0);
+	CHECK(mur::steppedSemitones(4.0, static_cast<int>(mur::Steps::FifthsOctaves)) == 7.0);
+	CHECK(mur::steppedSemitones(10.0, static_cast<int>(mur::Steps::FifthsOctaves)) == 12.0);
+	CHECK(mur::steppedSemitones(-3.0, static_cast<int>(mur::Steps::FifthsOctaves)) == -5.0);
+	CHECK(mur::steppedSemitones(-9.0, static_cast<int>(mur::Steps::FifthsOctaves)) == -12.0);
+	// INTO THE RATIO: a bird at the top at full Altitude is an octave up in every mode; halfway it is a tritone free,
+	// six semitones snapped, a fifth in fifths and octaves.
+	CHECK(mur::pitchRatio(1.0f, 1.0f, 2) == doctest::Approx(2.0));
+	CHECK(mur::pitchRatio(0.5f, 1.0f, 0) == doctest::Approx(std::exp2(0.5)));
+	CHECK(mur::pitchRatio(0.5f, 1.0f, 2) == doctest::Approx(std::exp2(7.0 / 12.0)));
+}
+
+TEST_CASE("in the render, Steps puts every grain of a scattered flock on its intervals") {
+	// A loose, scattered flock at full Altitude: birds at every height. Snapped to fifths and octaves, every bird's grain
+	// is one of five ratios; free, the heights spread across the octave and most are not.
+	const auto ratiosAfter = [](int steps) {
+		mur::Settings s {};
+		s.cohesion = 0.0f;
+		s.fear = 1.0f;
+		s.altitude = 1.0f;
+		s.steps = steps;
+		mur::Murmuration e;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		std::vector<float> clicks(static_cast<size_t>(1.0 * kSampleRate), 0.0f);
+		for (size_t i = 100; i < clicks.size(); i += 12000) {
+			clicks[i] = 0.9f;
+		}
+		(void)render(e, clicks, 256);
+		std::vector<double> ratios;
+		for (int k = 0; k < e.birdCount(); ++k) {
+			ratios.push_back(e.grainRatioForTest(k));
+		}
+		return ratios;
+	};
+	const auto onInterval = [](double ratio) {
+		for (const double semis : { -12.0, -5.0, 0.0, 7.0, 12.0 }) {
+			if (std::fabs(ratio - std::exp2(semis / 12.0)) < 1e-9) {
+				return true;
+			}
+		}
+		return false;
+	};
+	for (const double r : ratiosAfter(static_cast<int>(mur::Steps::FifthsOctaves))) {
+		CAPTURE(r);
+		CHECK(onInterval(r));
+	}
+	int off = 0;
+	for (const double r : ratiosAfter(static_cast<int>(mur::Steps::Free))) {
+		off += onInterval(r) ? 0 : 1;
+	}
+	CHECK(off > 8); // free, most of the sixteen birds sit between the intervals
+}
+
+TEST_CASE("Reverse plays a grain backwards into the past; at 0 nothing is drawn and the device is what it was") {
+	// A gathered flock (every grain at the newest sample, unity pitch) over a rising ramp. Forward, each grain reads the
+	// newest sample: the cloud IS the ramp. Reversed, each grain reads further back as it plays (two samples a sample at
+	// unity), so the cloud is always behind the ramp — below it everywhere past the first grain.
+	std::vector<float> ramp(static_cast<size_t>(1.0 * kSampleRate));
+	for (size_t i = 0; i < ramp.size(); ++i) {
+		ramp[i] = static_cast<float>(i) / static_cast<float>(ramp.size());
+	}
+	const auto play = [&](float reverse) {
+		mur::Settings s = quiet();
+		s.cohesion = 1.0f;
+		s.mix = 1.0f;
+		s.linger = 0.0f;
+		s.reverse = reverse;
+		mur::Murmuration e;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		settle(e, 6.0);
+		return render(e, ramp, 256, &ramp).left;
+	};
+	const auto forward = play(0.0f);
+	const auto backward = play(1.0f);
+	for (size_t i = 0; i < ramp.size(); ++i) {
+		CHECK(forward[i] == doctest::Approx(ramp[i]).epsilon(1e-5).scale(1e-6));
+	}
+	const size_t pastFirstGrain = static_cast<size_t>(0.1 * kSampleRate);
+	bool allBehind = true;
+	double behindMost = 0.0;
+	for (size_t i = pastFirstGrain; i < ramp.size(); ++i) {
+		allBehind = allBehind && backward[i] < ramp[i];
+		behindMost = std::max(behindMost, static_cast<double>(ramp[i] - backward[i]));
+	}
+	CHECK(allBehind);
+	// THE FURTHEST BACK a unity grain reaches is two grain-lengths (0.12 s of a 1 s ramp) — the restatement's bound.
+	CHECK(behindMost <= 2.0 * 0.06 + 1e-3);
+	CHECK(behindMost > 0.03);
+}
+
+TEST_CASE("Regen on a gathered flock is a clean echo every step, at its gain; Tone darkens or brightens it") {
+	// A gathered flock (no Linger feedback: it is settled) and one click: Regen feeds the loop's return back at a constant
+	// gain, so the click comes back once a step (0.1 s here), each echo Regen's gain of the last. The loop's damping
+	// and high-pass take a little; the echoes land on the step.
+	const auto play = [](float regen, float tone) {
+		mur::Settings s = quiet();
+		s.cohesion = 1.0f;
+		s.mix = 1.0f;
+		s.linger = 0.0f;
+		s.regen = regen;
+		s.tone = tone;
+		s.rate = static_cast<float>(std::log2(0.1));
+		mur::Murmuration e;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		settle(e, 6.0);
+		std::vector<float> in(static_cast<size_t>(0.55 * kSampleRate), 0.0f);
+		for (size_t i = 0; i < 48; ++i) {
+			in[i] = static_cast<float>(0.5 * std::sin(2.0 * kPi * 3000.0 * static_cast<double>(i) / kSampleRate)); // a bright click
+		}
+		return render(e, in, 256, &in).left;
+	};
+	const auto echoes = play(0.8f, 0.5f);
+	const auto peakNear = [&](const std::vector<float>& v, double at) {
+		float peak = 0.0f;
+		const auto c = static_cast<size_t>(at * kSampleRate);
+		for (size_t i = c - 200; i < c + 400; ++i) {
+			peak = std::max(peak, std::fabs(v[i]));
+		}
+		return peak;
+	};
+	const float first = peakNear(echoes, 0.1);
+	const float second = peakNear(echoes, 0.2);
+	const float third = peakNear(echoes, 0.3);
+	CHECK(first > 0.15f);                     // the first echo, a step after the click
+	CHECK(second / first == doctest::Approx(0.8 * 0.9).epsilon(0.25)); // each echo Regen's gain (0.9 x 0.8) of the last
+	CHECK(third / second == doctest::Approx(0.8 * 0.9).epsilon(0.25));
+	// AND BETWEEN THE ECHOES, SILENCE: a clean echo, not a smear (the gathered flock reads the newest sample).
+	float between = 0.0f;
+	for (size_t i = static_cast<size_t>(0.13 * kSampleRate); i < static_cast<size_t>(0.19 * kSampleRate); ++i) {
+		between = std::max(between, std::fabs(echoes[i]));
+	}
+	CHECK(between < 0.02f * first);
+	// REGEN 0 IS NO ECHO AT ALL.
+	const auto none = play(0.0f, 0.5f);
+	CHECK(peakNear(none, 0.1) == 0.0f);
+	// TONE: the bright click's echo is quieter darkened, louder kept bright.
+	CHECK(peakNear(play(0.8f, 0.0f), 0.2) < 0.7f * second);
+	CHECK(peakNear(play(0.8f, 1.0f), 0.2) > peakNear(play(0.8f, 0.0f), 0.2));
+}
+
+TEST_CASE("Regen's echoes startle the flock again; Linger and Regen together stay under the cap") {
+	// ONE CLICK, a loud Regen: the echoes pass the predator, so the flock is startled more than once.
+	mur::Settings s {};
+	s.cohesion = 1.0f;
+	s.fear = 0.5f;
+	s.mix = 1.0f;
+	s.linger = 0.0f;
+	s.regen = 1.0f;
+	s.rate = static_cast<float>(std::log2(0.15));
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	settle(e, 6.0);
+	std::vector<float> in(static_cast<size_t>(1.0 * kSampleRate), 0.0f);
+	in[10] = 0.9f;
+	(void)render(e, in, 256);
+	CHECK(e.hitsForTest() >= 2);
+	// AND WITHOUT REGEN THAT CLICK IS ONE HIT.
+	mur::Settings quietRegen = s;
+	quietRegen.regen = 0.0f;
+	mur::Murmuration q;
+	q.prepare(kSampleRate);
+	q.setTarget(quietRegen);
+	settle(q, 6.0);
+	(void)render(q, in, 256);
+	CHECK(q.hitsForTest() == 1);
+	// THE CAP: Regen gives only what Linger leaves under kMaxTotalFeedback.
+	CHECK(mur::regenGain(1.0f, 0.0) == doctest::Approx(mur::kMaxRegen));
+	CHECK(mur::regenGain(1.0f, 0.9) == doctest::Approx(mur::kMaxTotalFeedback - 0.9));
+	CHECK(mur::regenGain(0.0f, 0.5) == 0.0);
+	CHECK(mur::regenGain(1.0f, 0.97) == 0.0);
+	// TONE'S TILT is a convex mix: flat exactly at the centre, never more than the larger of signal and copy.
+	CHECK(mur::tilted(0.7, 0.2, mur::toneTilt(0.5f)) == 0.7);
+	CHECK(mur::tilted(0.7, 0.2, -1.0) == doctest::Approx(0.2));
+	CHECK(mur::tilted(0.7, 0.2, 1.0) == doctest::Approx(0.5));
 }
 
 TEST_CASE("Mix 0 is the dry signal to the bit, whatever the flock is doing") {

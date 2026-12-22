@@ -52,6 +52,10 @@ MurmurationExpanded::MurmurationExpanded(backplane::DeviceHost& host, WidgetRegi
 	distance_ = knob(mur::Param::Distance, "Distance");
 	grain_ = std::make_unique<ValueBox>(control(mur::Param::GrainSize), "Grain Size");
 	envelope_ = knob(mur::Param::Envelope, "Envelope");
+	steps_ = std::make_unique<ValueBox>(control(mur::Param::Steps), "Steps");
+	reverse_ = knob(mur::Param::Reverse, "Reverse");
+	regen_ = knob(mur::Param::Regen, "Regen");
+	tone_ = knob(mur::Param::Tone, "Tone");
 	roost_ = std::make_unique<SwitchChip>(control(mur::Param::Roost), "Roost");
 	linger_ = knob(mur::Param::Linger, "Linger");
 	arp_ = std::make_unique<ZoneCoordCell>(control(mur::Param::Arp), "Arp",
@@ -63,7 +67,7 @@ MurmurationExpanded::MurmurationExpanded(backplane::DeviceHost& host, WidgetRegi
 	mix_ = knob(mur::Param::Mix, "Mix");
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> { mode_.get(), view_.get(), flock_.get(), cohesion_.get(),
 	                                                                regroup_.get(), seed_.get(), depth_.get(), distance_.get(), grain_.get(),
-	                                                                envelope_.get(), roost_.get(), linger_.get(), arp_.get(), sync_.get(), rate_.get(),
+	                                                                envelope_.get(), steps_.get(), reverse_.get(), regen_.get(), tone_.get(), roost_.get(), linger_.get(), arp_.get(), sync_.get(), rate_.get(),
 	                                                                mix_.get() }) {
 		addChild(f);
 	}
@@ -86,7 +90,8 @@ bool MurmurationExpanded::isLive(mur::Param p) const {
 }
 
 void MurmurationExpanded::modulationBound(ModState* mod, EditHistory* history) {
-	for (Knob* k : { cohesion_.get(), depth_.get(), distance_.get(), envelope_.get(), linger_.get(), rate_.get(), mix_.get() }) {
+	for (Knob* k : { cohesion_.get(), depth_.get(), distance_.get(), envelope_.get(), reverse_.get(), linger_.get(),
+	                 rate_.get(), regen_.get(), tone_.get(), mix_.get() }) {
 		k->setModulation(mod, history);
 	}
 	for (size_t i = 0; i < static_cast<size_t>(mur::Param::kCount); ++i) {
@@ -143,8 +148,11 @@ void MurmurationExpanded::layOut() {
 	x += 2.0f * kCell + kGroupGap;
 	grain_->setBounds(x, boxY, kCell - 6.0f, ValueBox::kHeight);
 	envelope_->setBounds(x + kCell, y, kCell, kCellHeight);
-	grain_->setVisible(grainsShown_);
-	envelope_->setVisible(grainsShown_);
+	steps_->setBounds(x + 2.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
+	reverse_->setBounds(x + 3.0f * kCell, y, kCell, kCellHeight);
+	for (visage::Frame* f : std::initializer_list<visage::Frame*> { grain_.get(), envelope_.get(), steps_.get(), reverse_.get() }) {
+		f->setVisible(grainsShown_);
+	}
 	y += kCellHeight + kRowGap;
 
 	// THE LINGER GROUP: how long the cloud lives on, what each pass round the loop does to its pitch, and the pass's
@@ -157,6 +165,9 @@ void MurmurationExpanded::layOut() {
 	sync_->setBounds(left + 2.0f * kCell, lingerBoxY, kCell - 6.0f, ValueBox::kHeight);
 	rate_->setBounds(left + 3.0f * kCell, y, kCell, kCellHeight);
 	rate_->setVisible(isLive(mur::Param::Rate));
+	regenX_ = left + 4.0f * kCell + kGroupGap;
+	regen_->setBounds(regenX_, y, kCell, kCellHeight);
+	tone_->setBounds(regenX_ + kCell, y, kCell, kCellHeight);
 	y += kCellHeight + kRowGap;
 
 	// THE MASTER STRIP: Roost on the left; Mix — the one reached for most — last.
@@ -192,9 +203,10 @@ void MurmurationExpanded::draw(visage::Canvas& canvas) {
 	canvas.text("SPACE", label, visage::Font::kLeft, x, groupsY_, 2.0f * kCell, kLabelHeight);
 	x += 2.0f * kCell + kGroupGap;
 	if (grainsShown_) {
-		canvas.text("GRAINS", label, visage::Font::kLeft, x, groupsY_, 2.0f * kCell, kLabelHeight);
+		canvas.text("GRAINS", label, visage::Font::kLeft, x, groupsY_, 4.0f * kCell, kLabelHeight);
 	}
 	canvas.text("LINGER", label, visage::Font::kLeft, kPad, lingerY_, 4.0f * kCell, kLabelHeight);
+	canvas.text("REGEN", label, visage::Font::kLeft, regenX_, lingerY_, 2.0f * kCell, kLabelHeight);
 	canvas.setColor(withAlpha(kLine, plot::kCoarseAlpha));
 	canvas.segment(kPad, stripY_, width() - kPad, stripY_, plot::kLineWidth, true);
 }
@@ -213,6 +225,10 @@ visage::Frame* MurmurationExpanded::widgetForTest(mur::Param p) const {
 	case mur::Param::Distance: return distance_.get();
 	case mur::Param::GrainSize: return grain_.get();
 	case mur::Param::Envelope: return envelope_.get();
+	case mur::Param::Steps: return steps_.get();
+	case mur::Param::Reverse: return reverse_.get();
+	case mur::Param::Regen: return regen_.get();
+	case mur::Param::Tone: return tone_.get();
 	case mur::Param::Roost: return roost_.get();
 	case mur::Param::Linger: return linger_.get();
 	case mur::Param::Arp: return arp_.get();

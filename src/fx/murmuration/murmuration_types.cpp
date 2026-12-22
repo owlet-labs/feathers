@@ -54,6 +54,8 @@ Row rowOf(const State& state) {
 	row[static_cast<size_t>(Param::Mode)] = static_cast<float>(s.mode);
 	row[static_cast<size_t>(Param::GrainSize)] = s.grainSize;
 	row[static_cast<size_t>(Param::Envelope)] = s.envelope;
+	row[static_cast<size_t>(Param::Steps)] = static_cast<float>(s.steps);
+	row[static_cast<size_t>(Param::Reverse)] = s.reverse;
 	row[static_cast<size_t>(Param::Cohesion)] = s.cohesion;
 	row[static_cast<size_t>(Param::Fear)] = s.fear;
 	row[static_cast<size_t>(Param::Regroup)] = s.regroup;
@@ -65,6 +67,8 @@ Row rowOf(const State& state) {
 	row[static_cast<size_t>(Param::Arp)] = s.arp;
 	row[static_cast<size_t>(Param::Sync)] = static_cast<float>(s.sync);
 	row[static_cast<size_t>(Param::Rate)] = s.rate;
+	row[static_cast<size_t>(Param::Regen)] = s.regen;
+	row[static_cast<size_t>(Param::Tone)] = s.tone;
 	row[static_cast<size_t>(Param::Roost)] = s.roost ? 1.0f : 0.0f;
 	row[static_cast<size_t>(Param::Mix)] = s.mix;
 	row[static_cast<size_t>(Param::Seed)] = static_cast<float>(s.seed);
@@ -87,6 +91,8 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.mode = static_cast<int>(std::lround(read(Param::Mode)));
 	s.grainSize = read(Param::GrainSize);
 	s.envelope = read(Param::Envelope);
+	s.steps = static_cast<int>(std::lround(read(Param::Steps)));
+	s.reverse = read(Param::Reverse);
 	s.cohesion = read(Param::Cohesion);
 	s.fear = read(Param::Fear);
 	s.regroup = read(Param::Regroup);
@@ -98,6 +104,8 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.arp = read(Param::Arp);
 	s.sync = static_cast<int>(std::lround(read(Param::Sync)));
 	s.rate = read(Param::Rate);
+	s.regen = read(Param::Regen);
+	s.tone = read(Param::Tone);
 	s.roost = read(Param::Roost) >= 0.5f;
 	s.mix = read(Param::Mix);
 	s.seed = static_cast<int>(std::lround(read(Param::Seed)));

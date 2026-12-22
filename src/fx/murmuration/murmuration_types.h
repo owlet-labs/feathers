@@ -95,6 +95,8 @@ enum class Param : int {
 	Mode,     ///< Grains or Taps (`Mode`)
 	GrainSize, ///< log2(seconds): each grain's length, Grains only
 	Envelope, ///< a grain's shape, 0..1 centred: swell, bell, pluck; Grains only
+	Steps,    ///< how a bird's height becomes pitch: Free, Semitones, Fifths & Octaves; Grains only
+	Reverse,  ///< the share of grains played backwards, 0..1; Grains only
 	Cohesion, ///< 0 = a loose, wandering cloud; 1 = the flock gathers exactly at the centre
 	Fear,     ///< how hard a detected hit kicks the birds outward
 	Regroup,  ///< log2(seconds): how long the spring takes to bring them home; the bottom is instant
@@ -106,6 +108,8 @@ enum class Param : int {
 	Arp,      ///< a zoned coordinate: what each pass round Linger's loop does to the pitch (`decodeArp`)
 	Sync,     ///< the loop's step: Free, or a division of the host's beat (`kSyncNames`)
 	Rate,     ///< log2(seconds): the loop's step in Free
+	Regen,    ///< a constant feedback round the same loop, ungated by the flock, 0..1
+	Tone,     ///< Regen's tilt, 0..1 centred: darker below, brighter above
 	Roost,    ///< freeze the buffer (Off/On)
 	Mix,      ///< dry to flock, 0..1
 	Seed,     ///< the flock's random stream
@@ -141,10 +145,9 @@ inline constexpr double kTapGlideSeconds = 0.020;
 inline constexpr double kMaxPitchSemitones = 12.0;
 inline constexpr double kMaxDepthSeconds = 0.250;
 
-/// THE BUFFER: long enough for the longest grain pitched an octave up (it starts a whole grain behind so as to end at
-/// the newest sample) plus the full depth, or the full depth plus the half grain an octave-down one drifts back —
-/// 250 + 250 ms, rounded up.
-inline constexpr double kBufferSeconds = 0.75;
+/// THE BUFFER: long enough for the longest grain read BACKWARDS an octave up — it starts at its bird's depth and travels
+/// (1 + ratio) grain-lengths into the past, 250 + 3 x 250 ms — the longest of every grain's journeys, rounded up.
+inline constexpr double kBufferSeconds = 1.1;
 
 /// THE FLOCK MOVES ON A FIXED GRID OF kTickSamples, counted from the last reset — never per host block — so the
 /// same samples in any partition give the same flock (the partition lesson, CLAUDE.md).
@@ -318,6 +321,40 @@ inline constexpr double kMaxLoopSeconds = 2.0;
 /// sin² — the classic delay-line shifter. 40 ms keeps a tone's period inside it down to 25 Hz.
 inline constexpr double kShifterWindowSeconds = 0.040;
 
+//--------------------------------------------------------------------------------------------------//
+// REGEN AND TONE — a constant feedback round Linger's loop.                                          //
+//--------------------------------------------------------------------------------------------------//
+//
+// REGEN takes the same loop return Linger does (one step behind, through the arp's shift, damped and high-passed) and
+// adds it to the input at a constant gain — not gated by the flock, so a gathered flock under Regen is a clean echo
+// every step, and a scattered one an echoing cloud. UNLIKE LINGER IT ENTERS BEFORE THE PREDATOR: a loud enough echo
+// startles the flock again, so the cloud can keep re-scattering itself. TONE tilts what Regen feeds back — darker
+// below the centre (toward a one-pole low-pass at kToneCornerHz), brighter above (toward what that low-pass leaves) —
+// both a convex mix of the signal and a filtered copy, so no setting gains; flat, exactly, at the centre. Linger and
+// Regen together are held under kMaxTotalFeedback.
+inline constexpr double kMaxRegen = 0.9;
+inline constexpr double kMaxTotalFeedback = 0.95;
+inline constexpr double kToneCornerHz = 1200.0;
+
+/// THE GAIN REGEN GIVES, given what Linger already gives: Regen's own, and no more than leaves the pair under the cap.
+[[nodiscard]] inline double regenGain(float regen, double lingerFeedback) noexcept {
+	const double r = kMaxRegen * static_cast<double>(std::clamp(regen, 0.0f, 1.0f));
+	return std::clamp(std::min(r, kMaxTotalFeedback - lingerFeedback), 0.0, kMaxRegen);
+}
+
+/// TONE'S TILT, -1 (dark) .. +1 (bright), from the 0..1 knob; exactly 0 at the centre.
+[[nodiscard]] inline double toneTilt(float tone) noexcept {
+	return 2.0 * static_cast<double>(std::clamp(tone, 0.0f, 1.0f)) - 1.0;
+}
+/// THE TILTED SAMPLE from the signal and its low-passed copy: a convex mix toward the low-pass (dark) or toward what
+/// it leaves (bright). At tilt 0 it is the signal, exactly.
+[[nodiscard]] inline double tilted(double x, double low, double tilt) noexcept {
+	if (tilt == 0.0) {
+		return x;
+	}
+	return tilt < 0.0 ? (1.0 + tilt) * x - tilt * low : (1.0 - tilt) * x + tilt * (x - low);
+}
+
 /// THE GRAINS' NORMALISATION FLOOR: the reads are divided by the windows' sum, but never by less than this, so a
 /// moment where every window is near zero fades instead of dividing by nothing. With the starts spread it never bites.
 inline constexpr double kMinWindowSum = 0.05;
@@ -379,11 +416,34 @@ struct PanGains {
 	return { p > 0.0f ? 1.0f - p : 1.0f, p < 0.0f ? 1.0f + p : 1.0f };
 }
 
-/// A BIRD'S PITCH, as a playback ratio: height y in -1..1 times Altitude of ±kMaxPitchSemitones.
-[[nodiscard]] inline double pitchRatio(float y, float altitude) noexcept {
+/// HOW HEIGHT BECOMES PITCH (Steps): continuously, or snapped to the nearest semitone, or to the nearest fifth or
+/// octave (-12, -5, 0, +7, +12) — a scatter then throws harmonised pitch spray rather than detune.
+enum class Steps : int { Free, Semitones, FifthsOctaves, kCount };
+inline constexpr const char* kStepsNames[] = { "Free", "Semitones", "5ths & 8ves" };
+static_assert(std::size(kStepsNames) == static_cast<size_t>(Steps::kCount));
+[[nodiscard]] inline double steppedSemitones(double semis, int steps) noexcept {
+	switch (static_cast<Steps>(std::clamp(steps, 0, static_cast<int>(Steps::kCount) - 1))) {
+	case Steps::Semitones: return std::round(semis);
+	case Steps::FifthsOctaves: {
+		constexpr double kSet[] = { -12.0, -5.0, 0.0, 7.0, 12.0 };
+		double best = 0.0;
+		for (const double v : kSet) {
+			if (std::fabs(v - semis) < std::fabs(best - semis)) {
+				best = v;
+			}
+		}
+		return best;
+	}
+	case Steps::Free:
+	default: return semis;
+	}
+}
+
+/// A BIRD'S PITCH, as a playback ratio: height y in -1..1 times Altitude of ±kMaxPitchSemitones, through Steps.
+[[nodiscard]] inline double pitchRatio(float y, float altitude, int steps = 0) noexcept {
 	const double semis = static_cast<double>(std::clamp(y, -1.0f, 1.0f)) *
 	                     static_cast<double>(std::clamp(altitude, 0.0f, 1.0f)) * kMaxPitchSemitones;
-	return std::exp2(semis / 12.0);
+	return std::exp2(steppedSemitones(semis, steps) / 12.0);
 }
 
 /// THE READ-AHEAD A GRAIN NEEDS FOR ITS OWN PITCH: a grain read faster than the buffer fills gains (ratio - 1) samples
@@ -396,9 +456,10 @@ struct PanGains {
 /// A BIRD'S DELAY: its own read-ahead, plus how far the bird is from the centre in depth — |z| in 0..1 — mapped onto
 /// 0..Depth·kMaxDepthSeconds. Distance either way delays, so the centre is the nearest place; a scatter throws birds
 /// back in time in both directions alike. A bird exactly at the centre has no delay at all.
-[[nodiscard]] inline double delaySeconds(float y, float z, float depth, float altitude, double grainSeconds) noexcept {
+[[nodiscard]] inline double delaySeconds(float y, float z, float depth, float altitude, double grainSeconds,
+                                         int steps = 0) noexcept {
 	const double d01 = std::fabs(static_cast<double>(std::clamp(z, -1.0f, 1.0f)));
-	return readAheadSeconds(pitchRatio(y, altitude), grainSeconds) +
+	return readAheadSeconds(pitchRatio(y, altitude, steps), grainSeconds) +
 	       d01 * static_cast<double>(std::clamp(depth, 0.0f, 1.0f)) * kMaxDepthSeconds;
 }
 
@@ -512,6 +573,18 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Each grain's shape: down swells in like a reversed grain, centre is a smooth bell, up is a plucked grain",
 	 .gateControl = kModeControl, .gateMask = kGrainsOnly, .centred = true},
+	{.key = "murm_steps", .name = "Murmuration Steps",
+	 .min = 0.0, .max = static_cast<double>(static_cast<int>(Steps::kCount) - 1), .def = 0.0, .stepped = true,
+	 .unit = fx::ParamUnit::Choice, .names = kStepsNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "How a bird's height becomes pitch: freely, snapped to semitones, or to fifths and octaves — "
+	            "harmonised pitch spray instead of detune",
+	 .gateControl = kModeControl, .gateMask = kGrainsOnly},
+	{.key = "murm_reverse", .name = "Murmuration Reverse",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How many grains play backwards — each grain chooses as it starts, the same way every time for a seed",
+	 .gateControl = kModeControl, .gateMask = kGrainsOnly},
 	{.key = "murm_cohesion", .name = "Murmuration Cohesion",
 	 .min = 0.0, .max = 1.0, .def = 0.6, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -565,6 +638,16 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How long one pass round the loop takes, in Free — the arp's step",
 	 .gateControl = kSyncControl, .gateMask = kFreeOnly},
+	{.key = "murm_regen", .name = "Murmuration Regen",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "A constant echo round the loop, every step: clean when the flock is gathered, a cloud when it is "
+	            "scattered — and loud echoes startle the flock again"},
+	{.key = "murm_tone", .name = "Murmuration Tone",
+	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Regen's colour: each echo darker below the centre, brighter above it",
+	 .centred = true},
 	{.key = "murm_roost", .name = "Murmuration Roost",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -591,6 +674,8 @@ struct Settings {
 	int mode = static_cast<int>(Mode::Grains);
 	float grainSize = static_cast<float>(kGrainLog2Default);
 	float envelope = 0.5f;
+	int steps = static_cast<int>(Steps::Free);
+	float reverse = 0.0f;
 	float cohesion = 0.6f;
 	float fear = 0.5f;
 	float regroup = static_cast<float>(kRegroupLog2Default);
@@ -602,6 +687,8 @@ struct Settings {
 	float arp = kArpCoordDefault;
 	int sync = static_cast<int>(Sync::Free);
 	float rate = static_cast<float>(kRateLog2Default);
+	float regen = 0.0f;
+	float tone = 0.5f;
 	bool roost = false;
 	float mix = 0.5f;
 	int seed = 1;

@@ -464,13 +464,13 @@ int silentBlocksFor(const device::Descriptor& desc, int base) {
 	}
 	// **MURMURATION'S LINGER IS A LOOP TOO**, and ends the same way: the cloud feeds itself while the flock is unsettled,
 	// and a fed-back sample under -120 dBFS is written as exact zero. MEASURED at `variedRowFor`'s settings (a flock that
-	// never quite settles, so the feedback stays up): the last non-zero block is **1106** (336 at first; 510 once the
-	// cloud's level was kept by measured coherence; 1106 once the loop took the cloud before Distance, which had been
-	// shortening every tail it darkened), and `holdsTail` is false once it has gone. 3800 puts halfway at 1900, a 42%
-	// margin. Its own cases bound the tail at full Linger (`test_fx_murmuration.cpp`, "Linger at its loosest never runs
-	// away").
+	// never quite settles, so the feedback stays up, and with Regen's constant echo on top): the last non-zero block is
+	// **2800** (336 at first; 510 once the cloud's level was kept by measured coherence; 1106 once the loop took the
+	// cloud before Distance; 2800 with Regen, a feedback delay's tail — Delay's own window above is 9000), and
+	// `holdsTail` is false once it has gone. 9600 puts halfway at 4800, a 42% margin. Its own cases bound the tail at
+	// full Linger (`test_fx_murmuration.cpp`, "Linger at its loosest never runs away").
 	if (device::sameTag(desc.traits.tag, fx::murmuration::kTraits.tag)) {
-		return std::max(base, 3800);
+		return std::max(base, 9600);
 	}
 	// **FEATHERVERB ENDS BY THE REFERENCE'S OWN GATE, AT 12 s** (`featherverb_types.h`, `kGateSeconds`): the
 	// engine stops a reverb 12 s after anything was last sent to it, once its level is under e^9. Its Owl
@@ -3155,7 +3155,8 @@ std::vector<std::string> honestyExpected() {
 	// nothing they do can come out within this 5 ms probe either. Asserted by value in `test_fx_murmuration.cpp`'s "the arp's
 	// laws", "the loop's step follows Rate in Free and the host's tempo when synced", "Shimmer up climbs..." and "an Octaves arp
 	// takes a hit's lingering cloud up an octave and back on its first steps".
-	for (const char* control : { "Arp", "Sync", "Rate" }) {
+	// REGEN AND TONE feed the same loop back, so the same holds for them (Regen's first echo is a whole step after the sound).
+	for (const char* control : { "Arp", "Sync", "Rate", "Regen", "Tone" }) {
 		expected.push_back(std::string("Murmuration :: Murmuration ") + control);
 	}
 	// **SIDECHAIN INJECT'S GAIN (backlog NW) SCALES THE SIDECHAIN, WHICH THIS SWEEP NEVER HANDS IT**: the fixture runs devices

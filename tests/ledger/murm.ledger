@@ -6,6 +6,8 @@ param murm murm_flock unit=number min=4 max=32 stepped=1
 param murm murm_mode unit=choice choice=Grains|Taps
 param murm murm_grain_size unit=log_seconds min=-7.643856189774724 max=-2 stepped=0
 param murm murm_envelope unit=percent min=0 max=1 stepped=0
+param murm murm_steps unit=choice choice=Free|Semitones|5ths & 8ves
+param murm murm_reverse unit=percent min=0 max=1 stepped=0
 param murm murm_cohesion unit=percent min=0 max=1 stepped=0
 param murm murm_fear unit=percent min=0 max=1 stepped=0
 param murm murm_regroup unit=log_seconds min=-4.321928094887363 max=2 stepped=0
@@ -17,6 +19,8 @@ param murm murm_linger unit=percent min=0 max=1 stepped=0
 param murm murm_arp unit=number min=-8388608 max=8388608 stepped=0 zones=5
 param murm murm_sync unit=choice choice=Free|1/32|1/16T|1/16|1/8T|1/8|1/4
 param murm murm_rate unit=log_seconds min=-5.643856189774724 max=0 stepped=0
+param murm murm_regen unit=percent min=0 max=1 stepped=0
+param murm murm_tone unit=percent min=0 max=1 stepped=0
 param murm murm_roost unit=choice choice=Off|On
 param murm murm_mix unit=percent min=0 max=1 stepped=0
 param murm murm_seed unit=number min=0 max=9999 stepped=1

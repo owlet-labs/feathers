@@ -81,6 +81,8 @@ public:
 	[[nodiscard]] uint64_t hitsForTest() const noexcept { return hits_; }
 	/// THE LENGTH OF BIRD k's CURRENT GRAIN, in samples.
 	[[nodiscard]] int grainLengthForTest(int bird) const noexcept { return grains_[static_cast<size_t>(bird)].length; }
+	/// BIRD k's CURRENT GRAIN's pitch ratio.
+	[[nodiscard]] double grainRatioForTest(int bird) const noexcept { return grains_[static_cast<size_t>(bird)].ratio; }
 	/// BIRD k's TAP: where its read head is (samples behind the newest), and its pan.
 	[[nodiscard]] double tapLagForTest(int bird) const noexcept { return taps_[static_cast<size_t>(bird)].lag; }
 	/// THE FEEDBACK LINGER IS GIVING right now, and how unsettled the flock was at the last tick.
@@ -104,6 +106,7 @@ private:
 		float gainR = 1.0f;
 		int length = 1;
 		int phase = 0;
+		bool reversed = false;  ///< played backwards (Reverse): the read head runs into the past
 		double distGain = 1.0; ///< Distance's gain for this grain (its bird's depth at the start)
 		double distStep = 1.0; ///< Distance's one-pole step for this grain: 1 is no filter
 	};
@@ -202,6 +205,13 @@ private:
 	uint64_t sinceSound_ = UINT64_MAX / 2;
 
 	uint32_t rng_ = 1;
+	/// THE GRAINS' OWN STREAM (Reverse's draws), seeded with the flock's: drawing from the flock's would move every bird
+	/// whenever Reverse changed, and Reverse at 0 draws nothing, so it is the device it was, to the bit.
+	uint32_t grainRng_ = 1;
+	/// REGEN: its tone filter's low-pass per channel.
+	double toneLowL_ = 0.0;
+	double toneLowR_ = 0.0;
+	double toneStep_ = 1.0;
 	dyn::LinearRamp mix_;
 	device::ReadingsSink sink_ {};
 };

@@ -8102,7 +8102,8 @@ TEST_CASE("Murmuration's window: every control the card offers and Flock and See
 			CAPTURE(p);
 			visage::Frame* w = window.widgetForTest(param);
 			REQUIRE(w != nullptr);
-			const bool gated = param == mur::Param::GrainSize || param == mur::Param::Envelope;
+			const bool gated = param == mur::Param::GrainSize || param == mur::Param::Envelope ||
+			                   param == mur::Param::Steps || param == mur::Param::Reverse;
 			CHECK(w->isVisible() == (!gated || grains)); // Rate is shown: Sync's default is Free
 		}
 		// MIX IS THE LAST SLOT of the master strip: the strip is the bottom row, and Mix is right of everything in it.

@@ -45,9 +45,9 @@
 //   │  the flock, large — Wingspan ◀ ▶, Altitude ▲ ▼, Fear ○        │
 //   └───────────────────────────────────────────────────────────────┘
 //   FLOCK                                 SPACE                  GRAINS
-//   [Flock] (◯)Cohesion [Regroup] [Seed]   (◯)Depth (◯)Distance   [Grain] (◯)Envelope
-//   LINGER
-//   (◯)Linger [Arp ▾] [Sync ▾] (◯)Rate                                   Rate in Free only
+//   [Flock] (◯)Cohesion [Regroup] [Seed]   (◯)Depth (◯)Distance   [Grain] (◯)Envelope [Steps ▾] (◯)Reverse
+//   LINGER                                  REGEN
+//   (◯)Linger [Arp ▾] [Sync ▾] (◯)Rate      (◯)Regen (◯)Tone          Rate in Free only
 //   ─────────────────────────────────────────────────────────────────
 //   [Roost]                                                    (◯)Mix
 //
@@ -79,8 +79,9 @@ public:
 	static constexpr float kSwitchHeight = 18.0f;
 	static constexpr float kChipWidth = 64.0f;
 	static constexpr float kPictureHeight = 240.0f;
-	/// THE GROUPS' CELLS: Flock 4 (Flock, Cohesion, Regroup, Seed), Space 2 (Depth, Distance), Grains 2.
-	static constexpr float kContentWidth = 8.0f * kCell + 2.0f * kGroupGap;
+	/// THE GROUPS' CELLS: Flock 4 (Flock, Cohesion, Regroup, Seed), Space 2 (Depth, Distance), Grains 4 (Grain Size,
+	/// Envelope, Steps, Reverse); under them Linger 4 (Linger, Arp, Sync, Rate) and Regen 2 (Regen, Tone).
+	static constexpr float kContentWidth = 10.0f * kCell + 2.0f * kGroupGap;
 
 	//-- test seams ---------------------------------------------------------------------------------//
 	[[nodiscard]] visage::Frame* widgetForTest(fx::murmuration::Param p) const;
@@ -111,6 +112,10 @@ private:
 	std::unique_ptr<Knob> distance_;
 	std::unique_ptr<ValueBox> grain_;
 	std::unique_ptr<Knob> envelope_;
+	std::unique_ptr<ValueBox> steps_;
+	std::unique_ptr<Knob> reverse_;
+	std::unique_ptr<Knob> regen_;
+	std::unique_ptr<Knob> tone_;
 	std::unique_ptr<SwitchChip> roost_;
 	std::unique_ptr<Knob> linger_;
 	std::unique_ptr<ZoneCoordCell> arp_;
@@ -118,6 +123,7 @@ private:
 	std::unique_ptr<Knob> rate_;
 	std::unique_ptr<Knob> mix_;
 	float lingerY_ = 0.0f; ///< where the Linger group's label sits
+	float regenX_ = 0.0f;  ///< where the Regen group starts
 };
 
 } // namespace feathers::ui

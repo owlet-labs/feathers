@@ -141,6 +141,8 @@ private:
 	struct Detector {
 		std::array<float, kFollowers> env {};
 		int holdLeft = 0;
+		float pumpGain = 1.0f;    ///< Pump's gain after kTailSmoothSeconds of smoothing
+		float sustainGain = 1.0f; ///< Sustain's, likewise
 	};
 
 	void processChannel(float* io, int frames, Detector& det, Amounts& amounts) noexcept;
@@ -161,6 +163,7 @@ private:
 	float onsetStep_ = 1.0f;
 	float pumpStep_ = 1.0f;
 	float bodyStep_ = 1.0f;
+	float tailSmoothStep_ = 1.0f;
 	int holdSamples_ = 0;
 	Amounts amountsL_, amountsR_;
 };

@@ -43,8 +43,8 @@ constexpr int kBlock = 256;
 
 /// THE INDEPENDENT RESTATEMENT of the detector and its gain — written out from the header's description, not read
 /// from the device: `held` takes a peak at once, re-arms its hold on a peak within kRearmFraction, and releases
-/// after kHoldSeconds; `onset` climbs toward `held` and drops with it; `pump` and `body` snap up to `held` and
-/// release toward it. One-pole steps are recomputed here from seconds, the way `dsp::compander::coefFor` defines them.
+/// after kHoldSeconds, decaying from its own value; `onset` climbs toward `held` and drops with it; `pump` and `body`
+/// snap up to `held` and release toward it; the two tail gains pass a kTailSmoothSeconds one-pole. One-pole steps are recomputed here from seconds, the way `dsp::compander::coefFor` defines them.
 struct Restatement {
 	static float step(double seconds, double rate) {
 		if (seconds <= 0.0) {
@@ -70,6 +70,7 @@ struct Restatement {
 		pumpStep = step(t.pumpRelease, rate);
 		bodyStep = step(t.slow, rate);
 		peakStep = step(tsh::kPeakReleaseSeconds, rate);
+		smoothStep = step(tsh::kTailSmoothSeconds, rate);
 		holdSamples = static_cast<int>(std::lround(tsh::kHoldSeconds * rate));
 		const double master = std::min(std::max(static_cast<double>(s.amount), 0.0), 1.0);
 		attackExp = master * (2.0 * s.attack - 1.0);
@@ -90,17 +91,19 @@ struct Restatement {
 			--holdLeft;
 		}
 		else {
-			held = toward(held, level, peakStep);
+			held = std::max(level, toward(held, 0.0f, peakStep));
 		}
 		onset = held < onset ? held : toward(onset, held, onsetStep);
 		pump = held >= pump ? held : toward(pump, held, pumpStep);
 		body = held >= body ? held : toward(body, held, bodyStep);
-		return phaseGain(ratio(held, onset), attackExp) * phaseGain(ratio(pump, held), pumpExp) *
-		       phaseGain(ratio(body, pump), sustainExp);
+		pumpGain += (static_cast<float>(phaseGain(ratio(pump, held), pumpExp)) - pumpGain) * smoothStep;
+		sustainGain += (static_cast<float>(phaseGain(ratio(body, pump), sustainExp)) - sustainGain) * smoothStep;
+		return phaseGain(ratio(held, onset), attackExp) * pumpGain * sustainGain;
 	}
 	[[nodiscard]] std::array<float, 4> levels() const { return { held, onset, pump, body }; }
 
-	float onsetStep = 1.0f, pumpStep = 1.0f, bodyStep = 1.0f, peakStep = 1.0f;
+	float onsetStep = 1.0f, pumpStep = 1.0f, bodyStep = 1.0f, peakStep = 1.0f, smoothStep = 1.0f;
+	float pumpGain = 1.0f, sustainGain = 1.0f;
 	int holdSamples = 0;
 	double attackExp = 0.0, pumpExp = 0.0, sustainExp = 0.0;
 	float held = 0.0f, onset = 0.0f, pump = 0.0f, body = 0.0f;
@@ -579,6 +582,47 @@ TEST_CASE("the shaping does not depend on the input's level: a hit at -6 dBFS an
 	CHECK(shaped); // and the patch really shapes: equal gains of 1 would prove nothing
 }
 
+TEST_CASE("the tail gains move smoothly: no sample-to-sample jump on a decaying chord under full Pump and Sustain") {
+	// THE CRACKLE CLAIM: a beating chord's peaks wander from cycle to cycle, and a peak detector released toward |x|
+	// dived into each trough and snapped back, stepping the tail gains at the waveform's own rate (0.28 dB per sample
+	// on this signal, measured on a model). `held` decaying from its own value and the tails' 3 ms smoothing keep every
+	// step under 0.05 dB. Read on a DC-free signal, so the gain is out/in wherever the input is clear of zero.
+	std::vector<float> in(static_cast<size_t>(0.4 * kSampleRate), 0.0f);
+	for (size_t i = 0; i < in.size(); ++i) {
+		const double t = static_cast<double>(i) / kSampleRate;
+		double sum = 0.0;
+		for (const double hz : { 110.0, 138.6, 164.8, 220.5 }) {
+			sum += std::sin(2.0 * 3.14159265358979323846 * hz * t);
+		}
+		in[i] = static_cast<float>(0.2 * std::exp(-t / 0.1) * sum);
+	}
+	tsh::Settings s = neutral();
+	s.pump = 1.0f;
+	s.sustain = 1.0f;
+	Engine e;
+	e.prepare();
+	e.set(s);
+	Restatement r(s);
+	double worst = 0.0;
+	double previous = 0.0;
+	for (size_t i = 0; i < in.size(); ++i) {
+		const double g = r.advance(in[i]); // the restatement's gain IS the engine's (pinned sample for sample above)
+		const double db = 20.0 * std::log10(g);
+		if (i > static_cast<size_t>(0.02 * kSampleRate)) {
+			worst = std::max(worst, std::fabs(db - previous));
+		}
+		previous = db;
+	}
+	// AND THE ENGINE AGREES WITH THE RESTATEMENT ON THIS SIGNAL, so the bound is the device's, not the model's.
+	std::vector<float> out = in;
+	e.run(out);
+	Restatement check(s);
+	for (size_t i = 0; i < in.size(); ++i) {
+		CHECK(out[i] == doctest::Approx(in[i] * check.advance(in[i])).epsilon(1e-4).scale(1e-6));
+	}
+	CHECK(worst < 0.05);
+}
+
 TEST_CASE("a burst's followers decay to exact silence and stay there") {
 	Engine e;
 	e.prepare();
@@ -866,8 +910,11 @@ TEST_CASE("every amount that scales audio TRAVELS: a mid-flight change ramps ove
 			}
 		}
 		CHECK_MESSAGE(anyBetween, "amount ", p.which, " did not travel: the change landed as a step");
-		// AND IT LANDS: one ramp later the two renders agree (`LinearRamp::next`'s last step IS the target).
-		const size_t landed = static_cast<size_t>(changeAt + 2 * travelSamples);
+		// AND IT LANDS: once the ramp is over (`LinearRamp::next`'s last step IS the target) and the tail gains'
+		// smoother has had ten of its time constants to forget the journey, the two renders agree.
+		const size_t landed = static_cast<size_t>(changeAt + travelSamples) +
+		                      static_cast<size_t>(10.0 * tsh::kTailSmoothSeconds * kSampleRate);
+		REQUIRE(landed < mid.size());
 		CHECK(mid[landed] == doctest::Approx(parked[landed]).epsilon(1e-5));
 	}
 }

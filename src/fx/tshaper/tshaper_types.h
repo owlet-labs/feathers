@@ -118,8 +118,17 @@ inline constexpr double kHoldSeconds = 0.012;
 inline constexpr float kRearmFraction = 0.95f;
 
 /// THE PEAK DETECTOR'S RELEASE once the hold has run out: short, so `held` follows a decaying hit closely and the
-/// tail ratios measure how far the slower followers trail it.
+/// tail ratios measure how far the slower followers trail it. It decays FROM ITS OWN VALUE, never toward the
+/// instantaneous |x|: released toward |x| it dived into every trough of the waveform and snapped back at the next
+/// peak, which wobbled the tail ratios at the waveform's own rate (measured on a model: 0.28 dB per sample on a
+/// decaying chord under full Pump; 0.03 dB decaying from itself, with the tail smoothing below).
 inline constexpr double kPeakReleaseSeconds = 0.005;
+
+/// THE TAIL PHASES' GAIN SMOOTHING: Pump's and Sustain's gains each pass a one-pole of this time before they reach
+/// the audio. A tail is tens of milliseconds long at the least, so 3 ms costs it nothing, and it irons out what is
+/// left of the detector's cycle-to-cycle stepping. Attack is NOT smoothed: its whole phase is a few milliseconds.
+/// A gain of exactly 1 smooths to exactly 1, so the neutral patch and a steady tone are untouched by it.
+inline constexpr double kTailSmoothSeconds = 0.003;
 
 /// THE FOLLOWERS' TIME CONSTANTS, in seconds — the DEFAULTS of the three timing knobs below: how long `onset` takes
 /// to catch a rising hit (the length of the attack phase), and how fast `pump` and `body` release after one.

@@ -70,6 +70,7 @@ void Tshaper::refreshSteps() noexcept {
 	pumpStep_ = stepFor(t.pumpRelease, sampleRate_);
 	bodyStep_ = stepFor(t.slow, sampleRate_);
 	peakStep_ = stepFor(kPeakReleaseSeconds, sampleRate_);
+	tailSmoothStep_ = stepFor(kTailSmoothSeconds, sampleRate_);
 	holdSamples_ = static_cast<int>(std::lround(kHoldSeconds * sampleRate_));
 }
 
@@ -131,7 +132,8 @@ void Tshaper::processChannel(float* io, int frames, Detector& det, Amounts& amou
 			--det.holdLeft;
 		}
 		else {
-			env[Held] = approach(env[Held], level, peakStep_);
+			// RELEASED FROM ITS OWN VALUE, never toward |x| (see kPeakReleaseSeconds): never below the level itself.
+			env[Held] = std::max(level, approach(env[Held], 0.0f, peakStep_));
 		}
 		const float held = env[Held];
 		// ONSET lags `held` on the way up (the attack phase is the lag) and drops with it at once, so a falling
@@ -147,9 +149,11 @@ void Tshaper::processChannel(float* io, int frames, Detector& det, Amounts& amou
 		const float mix = amounts.mix.next();
 		// THE GAIN LAW: each phase's ratio raised to its exponent — exactly 1 at the neutral patch (exponent 0) and on
 		// any steady signal (ratio 1) — then mixed toward dry in the two-ended form Comp uses, exact at both ends.
-		const float g = gainOf(ratioOf(held, env[Onset]), shaping.attackExponent) *
-		                gainOf(ratioOf(env[Pump], held), shaping.pumpExponent) *
-		                gainOf(ratioOf(env[Body], env[Pump]), shaping.sustainExponent);
+		// THE TAIL GAINS ARE SMOOTHED (kTailSmoothSeconds), each on its own so their product stays the product of
+		// what each would be alone; a gain of exactly 1 stays exactly 1 through the smoother.
+		det.pumpGain += (gainOf(ratioOf(env[Pump], held), shaping.pumpExponent) - det.pumpGain) * tailSmoothStep_;
+		det.sustainGain += (gainOf(ratioOf(env[Body], env[Pump]), shaping.sustainExponent) - det.sustainGain) * tailSmoothStep_;
+		const float g = gainOf(ratioOf(held, env[Onset]), shaping.attackExponent) * det.pumpGain * det.sustainGain;
 		float y = x * (1.0f - mix + mix * g);
 		if (clipOn) {
 			y = dyn::softClip(y, kClipKnee);

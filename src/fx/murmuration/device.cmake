@@ -25,5 +25,5 @@ feathers_register_device(
 # ORDER 620, APPENDED AT THE END: the browser lists in this order and test_device_browser pins the prefix, so a new
 # device goes after every existing one. A Time & Space device beside Delay and Featherverb: underneath it is a
 # granular delay, each bird reading the buffer at its own lag, pitch and pan. The card is hand-written
-# (`murmuration_card.h`): the flock with Wingspan, Altitude and Fear as handles, and the main story's controls. The window
+# (`murmuration_card.h`): the flock with Wingspan, Altitude and Reaction as handles, and the main story's controls. The window
 # (`murmuration_expanded.h`, registered in `expanded_views.cpp`) offers every control.

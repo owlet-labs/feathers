@@ -47,7 +47,7 @@
 //   FLOCK                                 SPACE                  GRAINS
 //   [Flock] (◯)Cohesion [Regroup] [Seed]   (◯)Depth (◯)Distance   [Grain] (◯)Envelope [Steps ▾] (◯)Reverse
 //   LINGER                                  REGEN                        MOTION
-//   (◯)Linger [Arp ▾] [Sync ▾] (◯)Rate      (◯)Regen (◯)Tone [Startle]   [Motion ▾] (◯)Rate
+//   (◯)Linger [Arp ▾] [Sync ▾] (◯)Rate      (◯)Regen (◯)Tone [Startle]   [Motion ▾] (◯)Rate (◯)Depth
 //   (Linger's Rate in Free only. Arp and Motion are mode cells: the dropdown is the kind, and each kind keeps a value of
 //   its own — an arp's -1..1, a motion's unbounded coordinate.)
 //   ─────────────────────────────────────────────────────────────────
@@ -83,7 +83,7 @@ public:
 	static constexpr float kPictureHeight = 240.0f;
 	/// THE GROUPS' CELLS: Flock 4 (Flock, Cohesion, Regroup, Seed), Space 2 (Depth, Distance), Grains 4 (Grain Size,
 	/// Envelope, Steps, Reverse); under them Linger 4 (Linger, Arp, Sync, Rate), Regen 3 (Regen, Tone, Startle) and
-	/// Motion 2 (Motion, Rate) — nine cells and two gaps, inside the first row's ten.
+	/// Motion 3 (Motion, Rate, Depth) — ten cells and two gaps, the first row's width exactly.
 	static constexpr float kContentWidth = 10.0f * kCell + 2.0f * kGroupGap; // the wider of the two rows of groups
 
 	//-- test seams ---------------------------------------------------------------------------------//
@@ -122,6 +122,7 @@ private:
 	std::unique_ptr<SwitchChip> startle_;
 	std::unique_ptr<ModeValueCell> motion_;
 	std::unique_ptr<Knob> motionRate_;
+	std::unique_ptr<Knob> motionDepth_;
 	float motionX_ = 0.0f; ///< where the Motion group starts
 	std::unique_ptr<SwitchChip> roost_;
 	std::unique_ptr<Knob> linger_;

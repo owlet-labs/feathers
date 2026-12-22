@@ -7,7 +7,7 @@ pitch, distance in depth is delay. A gathered flock is the dry sound; a scattere
 
 - **The source** is the input, written to a short buffer the birds read. Roost freezes it.
 - **What moves the flock** (the hero's behaviour): Cohesion (how tightly the birds keep together, and how loose a
-  cloud they make when left alone), Fear (how far a hit throws them), Regroup (how long they take to come home).
+  cloud they make when left alone), Reaction (how far a hit throws them), Regroup (how long they take to come home).
   The predator — an onset detector on the input — is what throws them; it has no control of its own.
 - **What the flock's position means**: Wingspan (how far across becomes pan), Altitude (how far up becomes
   pitch), Depth (how far back becomes delay), Distance (how much further back also sounds further away).
@@ -30,7 +30,7 @@ The flock itself, drawn live from the engine, is the card's hero: what the playe
 1. Put Murmuration on a drum bus or a lead, around half Mix.
 2. Play: each hit scatters the flock — the sound blooms out across stereo, pitch and time — and folds back into
    the dry sound as the birds regroup. The picture shows the scatter and the return.
-3. Set how big the explosion is with **Fear**, how long it takes to come back with **Regroup**, and how long the
+3. Set how big the explosion is with **Reaction**, how long it takes to come back with **Regroup**, and how long the
    cloud keeps sounding while the birds are in the air with **Linger**.
 4. Shape what the scatter sounds like with **Altitude**, **Wingspan** and **Depth** (pitch spray, stereo spread,
    smear in time) and **Distance** (how far away the late birds sound), and the grain's character with
@@ -43,4 +43,4 @@ The flock itself, drawn live from the engine, is the card's hero: what the playe
    on, one that keeps startling itself. Regen at the top sustains like a delay past 100%. **Tone** darkens or brightens each echo. For harmonised spray, set **Steps** to fifths and octaves; for
    reverse swells, raise **Reverse**.
 8. To tell the birds apart, pick a **Motion** and turn its value up from 0: a flock that tremolos, wavers, swirls,
-   flutters or glints, every bird out of step with the rest — and keep turning to find other flocks of it.
+   flutters or glints, every bird out of step with the rest; **Depth** sets how much of it you hear — and keep turning to find other flocks of it.

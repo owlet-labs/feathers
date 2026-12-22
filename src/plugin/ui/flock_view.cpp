@@ -241,7 +241,7 @@ FlockView::Dot FlockView::dotOf(float across, float height, float depth) noexcep
 
 std::string FlockView::labelOf(int handle, bool withValue) const {
 	const size_t m = modOf(handle);
-	const char* name = m == 0 ? "Wingspan" : (m == 1 ? "Altitude" : "Fear");
+	const char* name = m == 0 ? "Wingspan" : (m == 1 ? "Altitude" : "Reaction");
 	return withValue ? std::string(name) + " " + controlOf(handle).text() : std::string(name);
 }
 
@@ -271,7 +271,7 @@ const char* FlockView::tooltipAt(visage::Point local) const {
 		return tooltipOf(&controlOf(which));
 	}
 	return "The flock: each bird is a dot — across is pan, up is pitch, smaller and dimmer is further back in time. "
-	       "A hit throws them about as far as the circle; drag the handles to set Wingspan, Altitude and Fear";
+	       "A hit throws them about as far as the circle; drag the handles to set Wingspan, Altitude and Reaction";
 }
 
 //--------------------------------------------------------------------------------------------------//

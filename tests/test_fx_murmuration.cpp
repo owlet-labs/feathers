@@ -1096,6 +1096,41 @@ TEST_CASE("Motion at 0 in any kind is no motion; a moving Tremolo puts the birds
 	CHECK(hi <= 1.0);
 }
 
+TEST_CASE("Motion's Depth scales every bird's movement: half Depth is half the excursion, 0 is still") {
+	std::vector<float> in = sine(static_cast<size_t>(0.7 * kSampleRate), 330.0, 0.4f, 0);
+	const auto run = [&](mur::MotionKind kind, float depth, mur::Murmuration& e) {
+		mur::Settings s {};
+		s.cohesion = 0.2f;
+		s.mix = 1.0f;
+		setMotion(s, kind, kMoving);
+		s.motionDepth = depth;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		return render(e, in, 256, &in);
+	};
+	// TREMOLO's level is 1 - d·(…): the LFOs run the same at any depth, so each bird's dip halves exactly.
+	mur::Murmuration full, half, none, still;
+	(void)run(mur::MotionKind::Tremolo, 1.0f, full);
+	(void)run(mur::MotionKind::Tremolo, 0.5f, half);
+	double dips = 0.0;
+	for (int k = 0; k < full.birdCount(); ++k) {
+		CAPTURE(k);
+		CHECK(1.0 - half.motionLevelForTest(k) == doctest::Approx(0.5 * (1.0 - full.motionLevelForTest(k))));
+		dips += 1.0 - full.motionLevelForTest(k);
+	}
+	CHECK(dips > 0.5); // not vacuous: the birds really dip at full
+	// DEPTH 0 IS THE STILL FLOCK TO THE BIT, in a kind that moves the most.
+	const Run zero = run(mur::MotionKind::Swirl, 0.0f, none);
+	mur::Settings s {};
+	s.cohesion = 0.2f;
+	s.mix = 1.0f;
+	still.prepare(kSampleRate);
+	still.setTarget(s);
+	const Run plain = render(still, in, 256, &in);
+	CHECK(zero.left == plain.left);
+	CHECK(zero.right == plain.right);
+}
+
 TEST_CASE("Swirl moves a gathered flock across the field; Vibrato keeps its level; Glint darkens it") {
 	// A GATHERED FLOCK reads one sample at unity pan: left and right are the same signal. Swirl pans each bird away from
 	// the centre on its own LFO, so left and right part.

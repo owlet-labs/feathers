@@ -123,6 +123,7 @@ enum class Param : int {
 	Flutter,
 	Glint,
 	MotionRate, ///< log2(Hz): the Motion's base rate; each bird runs a little off it
+	MotionDepth, ///< 0..1: how much of the Motion is heard — every bird's movement scaled, whatever the kind
 	Roost,    ///< freeze the buffer (Off/On)
 	Mix,      ///< dry to flock, 0..1
 	Seed,     ///< the flock's random stream
@@ -757,7 +758,8 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .min = 0.0, .max = 1.0, .def = 0.6, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How tightly the birds keep together — low is a wide, wandering cloud, full gathers them at the centre"},
-	{.key = "murm_fear", .name = "Murmuration Fear",
+	// SHOWN AS "REACTION" (renamed 2026-12-22; the key keeps its meaning, so it stays). The code still says Fear.
+	{.key = "murm_fear", .name = "Murmuration Reaction",
 	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How hard each hit scatters the flock across stereo, pitch and time"},
@@ -910,6 +912,11 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .unit = fx::ParamUnit::LogHertz, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How fast the birds move — each one a little faster or slower than this, so they drift apart"},
+	{.key = "murm_motion_depth", .name = "Murmuration Motion Depth",
+	 .min = 0.0, .max = 1.0, .def = 1.0, .stepped = false,
+	 .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "How much the birds move: the Motion's value picks the flock, this how much of it you hear", .shortName = "Depth"},
 	{.key = "murm_roost", .name = "Murmuration Roost",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -956,6 +963,7 @@ struct Settings {
 	int motionKind = static_cast<int>(MotionKind::Tremolo);
 	std::array<float, kMotionKinds> motionValue {};
 	float motionRate = static_cast<float>(kMotionRateLog2Default);
+	float motionDepth = 1.0f;
 	bool roost = false;
 	float mix = 0.5f;
 	int seed = 1;

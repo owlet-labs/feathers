@@ -426,7 +426,9 @@ void Murmuration::advanceMotion() noexcept {
 	// once — the samples between glide to it. At amount 0 nothing is done at all.
 	const int kind = std::clamp(target_.motionKind, 0, static_cast<int>(kMotionKinds) - 1);
 	const MotionShape shape = motionShape(static_cast<double>(target_.motionValue[static_cast<size_t>(kind)]));
-	motionOn_ = shape.depth > 0.0;
+	// DEPTH SCALES EVERY BIRD'S MOVEMENT; at 0 nothing moves, exactly as at a still coordinate.
+	const double depth = shape.depth * static_cast<double>(std::clamp(target_.motionDepth, 0.0f, 1.0f));
+	motionOn_ = depth > 0.0;
 	motionZone_ = static_cast<MotionKind>(kind);
 	// VIBRATO KEEPS THE PLAIN SINE: a squared wave's steep crossing would be a pitch jump, not a waver.
 	const double waveShape = motionZone_ == MotionKind::Vibrato ? 1.0 : shape.shape;
@@ -443,7 +445,7 @@ void Murmuration::advanceMotion() noexcept {
 		m.phase -= std::floor(m.phase);
 		const double sv = shapedWave(std::sin(6.283185307179586 * (m.phase + bm.phase)), waveShape);
 		m.from = m.to;
-		m.to = motionEffect(motionZone_, sv, shape.depth * bm.depth);
+		m.to = motionEffect(motionZone_, sv, depth * bm.depth);
 		// VIBRATO'S SWING: a head rocking by A samples at f Hz moves at up to 2πfA samples a second, a pitch of
 		// 1 ± 2πfA/sr — so ±kVibratoSemitones asks A = (2^(V/12) - 1)·sr / (2πf).
 		m.lagScale = (std::exp2(kVibratoSemitones / 12.0) - 1.0) * sampleRate_ / (6.283185307179586 * std::max(f, 0.01));

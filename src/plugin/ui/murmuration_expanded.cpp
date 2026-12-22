@@ -55,6 +55,7 @@ MurmurationExpanded::MurmurationExpanded(backplane::DeviceHost& host, WidgetRegi
 	envelope_ = knob(mur::Param::Envelope, "Envelope");
 	steps_ = std::make_unique<ValueBox>(control(mur::Param::Steps), "Steps");
 	reverse_ = knob(mur::Param::Reverse, "Reverse");
+	harmonics_ = knob(mur::Param::Harmonics, "Harmonics");
 	regen_ = knob(mur::Param::Regen, "Regen");
 	tone_ = knob(mur::Param::Tone, "Tone");
 	startle_ = std::make_unique<SwitchChip>(control(mur::Param::Startle), "Startle");
@@ -92,12 +93,15 @@ MurmurationExpanded::MurmurationExpanded(backplane::DeviceHost& host, WidgetRegi
 	sync_ = std::make_unique<ValueBox>(control(mur::Param::Sync), "Sync");
 	rate_ = knob(mur::Param::Rate, "Rate");
 	mix_ = knob(mur::Param::Mix, "Mix");
+	hp_ = std::make_unique<WetHighpassControl>(control(mur::Param::HpWet), nullptr, control(mur::Param::SubThru), notifier_,
+	                                           kKnobDiameter);
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> { mode_.get(), view_.get(), flock_.get(), cohesion_.get(),
 	                                                                regroup_.get(), seed_.get(), depth_.get(), distance_.get(), grain_.get(),
-	                                                                envelope_.get(), steps_.get(), reverse_.get(), regen_.get(), tone_.get(), startle_.get(), motion_.get(), motionRate_.get(), motionDepth_.get(), twin_.get(), twinPitch_.get(), twinSpread_.get(), roost_.get(), linger_.get(), arp_.get(), sync_.get(), rate_.get(),
+	                                                                envelope_.get(), steps_.get(), reverse_.get(), harmonics_.get(), regen_.get(), tone_.get(), startle_.get(), motion_.get(), motionRate_.get(), motionDepth_.get(), twin_.get(), twinPitch_.get(), twinSpread_.get(), roost_.get(), linger_.get(), arp_.get(), sync_.get(), rate_.get(),
 	                                                                mix_.get() }) {
 		addChild(f);
 	}
+	hp_->addTo(*this);
 }
 
 DeviceControl& MurmurationExpanded::control(mur::Param p) const {
@@ -117,10 +121,11 @@ bool MurmurationExpanded::isLive(mur::Param p) const {
 }
 
 void MurmurationExpanded::modulationBound(ModState* mod, EditHistory* history) {
-	for (Knob* k : { cohesion_.get(), depth_.get(), distance_.get(), envelope_.get(), reverse_.get(), linger_.get(),
+	for (Knob* k : { cohesion_.get(), depth_.get(), distance_.get(), envelope_.get(), reverse_.get(), harmonics_.get(), linger_.get(),
 	                 rate_.get(), regen_.get(), tone_.get(), motionRate_.get(), motionDepth_.get(), twin_.get(), twinPitch_.get(), twinSpread_.get(), mix_.get() }) {
 		k->setModulation(mod, history);
 	}
+	hp_->setModulation(mod, history);
 	for (size_t i = 0; i < static_cast<size_t>(mur::Param::kCount); ++i) {
 		control(static_cast<mur::Param>(i)).setModulation(mod, history);
 	}
@@ -160,7 +165,7 @@ void MurmurationExpanded::layOut() {
 	view_->setAltitudeLive(isLive(mur::Param::Altitude));
 	y += pictureHeight + kRowGap;
 
-	// THE GROUPS, labelled: Flock, Space, Grains (the last hidden in Taps).
+	// THE GROUPS, labelled: Flock, Space, Grains (the last hidden in Taps, Harmonics with it).
 	groupsY_ = y;
 	y += kLabelHeight;
 	const float boxY = y + (kCellHeight - ValueBox::kHeight) * 0.5f;
@@ -177,7 +182,9 @@ void MurmurationExpanded::layOut() {
 	envelope_->setBounds(x + kCell, y, kCell, kCellHeight);
 	steps_->setBounds(x + 2.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
 	reverse_->setBounds(x + 3.0f * kCell, y, kCell, kCellHeight);
-	for (visage::Frame* f : std::initializer_list<visage::Frame*> { grain_.get(), envelope_.get(), steps_.get(), reverse_.get() }) {
+	harmonics_->setBounds(x + 4.0f * kCell, y, kCell, kCellHeight);
+	for (visage::Frame* f : std::initializer_list<visage::Frame*> { grain_.get(), envelope_.get(), steps_.get(), reverse_.get(),
+	                                                                harmonics_.get() }) {
 		f->setVisible(grainsShown_);
 	}
 	y += kCellHeight + kRowGap;
@@ -215,6 +222,18 @@ void MurmurationExpanded::layOut() {
 	stripY_ = y - 0.5f * kRowGap;
 	roost_->setBounds(left, y + (kCellHeight - SwitchChip::kHeight) * 0.5f, kChipWidth, SwitchChip::kHeight);
 	mix_->setBounds(left + width - kCell, y, kCell, kCellHeight);
+	// HP WET AND SUB THRU beside Mix: the filter is inside the mix, after the flock.
+	const float hpX = left + width - 3.0f * kCell - kChipWidth - kRowGap;
+	hp_->hertz()->setBounds(hpX, y, kCell, kCellHeight);
+	hp_->subThru()->setBounds(hpX + kCell + kRowGap, y + (kCellHeight - SwitchChip::kHeight) * 0.5f, kChipWidth,
+	                          SwitchChip::kHeight);
+	hp_->showFaces(true, false);
+	refreshHp();
+}
+
+void MurmurationExpanded::refreshHp() {
+	hp_->refresh(host_.fieldAt(device_, static_cast<size_t>(mur::Param::HpWet)) > static_cast<float>(fx::kWetHighpassLog2Min),
+	             host_.fieldAt(device_, static_cast<size_t>(mur::Param::Mix)) > 0.0f);
 }
 
 bool MurmurationExpanded::updateContent() {
@@ -226,6 +245,7 @@ bool MurmurationExpanded::updateContent() {
 	if (!isVisible()) {
 		return false;
 	}
+	refreshHp(); // Sub Thru greyed while there is no filter or no dry
 	// THE MODE CELLS SHOW THE CHOSEN KIND'S OWN BOX.
 	const bool arpShown = arp_->refresh();
 	const bool kinds = motion_->refresh() || arpShown; // both refreshed, every time
@@ -250,7 +270,7 @@ void MurmurationExpanded::draw(visage::Canvas& canvas) {
 	canvas.text("SPACE", label, visage::Font::kLeft, x, groupsY_, 2.0f * kCell, kLabelHeight);
 	x += 2.0f * kCell + kGroupGap;
 	if (grainsShown_) {
-		canvas.text("GRAINS", label, visage::Font::kLeft, x, groupsY_, 4.0f * kCell, kLabelHeight);
+		canvas.text("GRAINS", label, visage::Font::kLeft, x, groupsY_, 5.0f * kCell, kLabelHeight);
 	}
 	canvas.text("LINGER", label, visage::Font::kLeft, kPad, lingerY_, 4.0f * kCell, kLabelHeight);
 	canvas.text("REGEN", label, visage::Font::kLeft, regenX_, lingerY_, 3.0f * kCell, kLabelHeight);
@@ -276,6 +296,7 @@ visage::Frame* MurmurationExpanded::widgetForTest(mur::Param p) const {
 	case mur::Param::Envelope: return envelope_.get();
 	case mur::Param::Steps: return steps_.get();
 	case mur::Param::Reverse: return reverse_.get();
+	case mur::Param::Harmonics: return harmonics_.get();
 	case mur::Param::Regen: return regen_.get();
 	case mur::Param::Tone: return tone_.get();
 	case mur::Param::Startle: return startle_.get();
@@ -300,6 +321,8 @@ visage::Frame* MurmurationExpanded::widgetForTest(mur::Param p) const {
 	case mur::Param::ArpMinor: return arp_.get();
 	case mur::Param::Sync: return sync_.get();
 	case mur::Param::Rate: return rate_.get();
+	case mur::Param::HpWet: return hp_->hertz();
+	case mur::Param::SubThru: return hp_->subThru();
 	case mur::Param::Mix: return mix_.get();
 	default: return nullptr;
 	}

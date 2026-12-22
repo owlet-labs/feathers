@@ -31,6 +31,7 @@
 #include "plugin/ui/mode_value_cell.h"
 #include "plugin/ui/switch_chip.h"
 #include "plugin/ui/value_box.h"
+#include "plugin/ui/wet_highpass_control.h"
 #include "plugin/ui/widget_registry.h"
 
 #include <memory>
@@ -45,7 +46,7 @@
 //   │  the flock, large — Wingspan ◀ ▶, Altitude ▲ ▼, Reaction ○        │
 //   └───────────────────────────────────────────────────────────────┘
 //   FLOCK                                 SPACE                  GRAINS
-//   [Flock] (◯)Cohesion [Regroup] [Seed]   (◯)Depth (◯)Distance   [Grain] (◯)Envelope [Steps ▾] (◯)Reverse
+//   [Flock] (◯)Cohesion [Regroup] [Seed]   (◯)Depth (◯)Distance   [Grain] (◯)Envelope [Steps ▾] (◯)Reverse (◯)Harmonics
 //   LINGER                                  REGEN                        MOTION
 //   (◯)Linger [Arp ▾] [Sync ▾] (◯)Rate      (◯)Regen (◯)Tone [Startle]   [Motion ▾] (◯)Rate (◯)Depth
 //   TWIN
@@ -53,7 +54,7 @@
 //   (Linger's Rate in Free only. Arp and Motion are mode cells: the dropdown is the kind, and each kind keeps a value of
 //   its own — an arp's -1..1, a motion's unbounded coordinate.)
 //   ─────────────────────────────────────────────────────────────────
-//   [Roost]                                                    (◯)Mix
+//   [Roost]                                   (◯)HP Wet [Sub Thru]   (◯)Mix
 //
 // Every control the card offers is here (Wingspan, Altitude and Reaction as the same handles), and Flock and Seed besides.
 // The grain group is hidden in Taps. The window is clamped, not scrolled: its minimum size holds every control.
@@ -83,11 +84,11 @@ public:
 	static constexpr float kSwitchHeight = 18.0f;
 	static constexpr float kChipWidth = 64.0f;
 	static constexpr float kPictureHeight = 240.0f;
-	/// THE GROUPS' CELLS: Flock 4 (Flock, Cohesion, Regroup, Seed), Space 2 (Depth, Distance), Grains 4 (Grain Size,
-	/// Envelope, Steps, Reverse); under them Linger 4 (Linger, Arp, Sync, Rate), Regen 3 (Regen, Tone, Startle) and
-	/// Motion 3 (Motion, Rate, Depth) — ten cells and two gaps, the first row's width exactly; under those Twin 3 (Twin,
-	/// Pitch, Spread).
-	static constexpr float kContentWidth = 10.0f * kCell + 2.0f * kGroupGap; // the wider of the two rows of groups
+	/// THE GROUPS' CELLS: Flock 4 (Flock, Cohesion, Regroup, Seed), Space 2 (Depth, Distance), Grains 5 (Grain Size,
+	/// Envelope, Steps, Reverse, Harmonics) — eleven cells and two gaps, the widest row; under them Linger 4 (Linger, Arp,
+	/// Sync, Rate), Regen 3 (Regen, Tone, Startle) and Motion 3 (Motion, Rate, Depth); under those Twin 3 (Twin, Pitch,
+	/// Spread).
+	static constexpr float kContentWidth = 11.0f * kCell + 2.0f * kGroupGap; // the first row, the widest
 
 	//-- test seams ---------------------------------------------------------------------------------//
 	[[nodiscard]] visage::Frame* widgetForTest(fx::murmuration::Param p) const;
@@ -97,6 +98,7 @@ private:
 	[[nodiscard]] DeviceControl& control(fx::murmuration::Param p) const;
 	[[nodiscard]] bool isLive(fx::murmuration::Param p) const;
 	void layOut();
+	void refreshHp();
 
 	backplane::DeviceHost& host_;
 	DeviceInstanceId device_ = kNoInstance;
@@ -120,6 +122,7 @@ private:
 	std::unique_ptr<Knob> envelope_;
 	std::unique_ptr<ValueBox> steps_;
 	std::unique_ptr<Knob> reverse_;
+	std::unique_ptr<Knob> harmonics_;
 	std::unique_ptr<Knob> regen_;
 	std::unique_ptr<Knob> tone_;
 	std::unique_ptr<SwitchChip> startle_;
@@ -136,6 +139,7 @@ private:
 	std::unique_ptr<ModeValueCell> arp_;
 	std::unique_ptr<ValueBox> sync_;
 	std::unique_ptr<Knob> rate_;
+	std::unique_ptr<WetHighpassControl> hp_; ///< HP Wet and Sub Thru, the house element
 	std::unique_ptr<Knob> mix_;
 	float lingerY_ = 0.0f; ///< where the Linger group's label sits
 	float regenX_ = 0.0f;  ///< where the Regen group starts

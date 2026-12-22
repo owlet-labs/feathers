@@ -8,6 +8,7 @@ param murm murm_grain_size unit=log_seconds min=-7.643856189774724 max=-2 steppe
 param murm murm_envelope unit=percent min=0 max=1 stepped=0
 param murm murm_steps unit=choice choice=Free|Semitones|5ths & 8ves
 param murm murm_reverse unit=percent min=0 max=1 stepped=0
+param murm murm_harmonics unit=percent min=0 max=1 stepped=0
 param murm murm_cohesion unit=percent min=0 max=1 stepped=0
 param murm murm_fear unit=percent min=0 max=1 stepped=0
 param murm murm_regroup unit=log_seconds min=-4.321928094887363 max=2 stepped=0
@@ -39,6 +40,8 @@ param murm murm_twin unit=percent min=0 max=1 stepped=0
 param murm murm_twin_pitch unit=log_hertz min=5.321928094887363 max=11 stepped=0
 param murm murm_twin_spread unit=percent min=0 max=1 stepped=0
 param murm murm_roost unit=choice choice=Off|On
+param murm murm_hp_wet unit=log_hertz min=4.321928094887362 max=12.965784284662087 stepped=0
+param murm murm_sub_thru unit=choice choice=Off|On
 param murm murm_mix unit=percent min=0 max=1 stepped=0
 param murm murm_seed unit=number min=0 max=9999 stepped=1
 retired murm murm_arp 2026-12-22 split into a family (murm_arp_kind) and a value of each family's own

@@ -12,7 +12,9 @@ pitch, distance in depth is delay. A gathered flock is the dry sound; a scattere
 - **What the flock's position means**: Wingspan (how far across becomes pan), Altitude (how far up becomes
   pitch), Depth (how far back becomes delay), Distance (how much further back also sounds further away).
 - **How each bird plays**: Mode (Grains or Taps), and in Grains, Grain Size, Envelope, Steps (height's pitch
-  free, in semitones, or in fifths and octaves) and Reverse (how many grains play backwards).
+  free, in semitones, or in fifths and octaves), Reverse (how many grains play backwards) and Harmonics (each grain
+  heated through a saturator of its own — every grain a different drive and odd/even tilt, so the cloud glitters
+  rather than distorts as one).
 - **What only shapes the result**: Linger (how long the cloud lives on while the flock is in the air — it feeds
   itself until the birds settle) and what each pass round that loop does to the pitch: Arp (a Shimmer interval, or a
   little arpeggio climbing or falling from each hit — each family keeping its own value) at Sync's division of the
@@ -24,7 +26,8 @@ pitch, distance in depth is delay. A gathered flock is the dry sound; a scattere
   bird at its own golden-ratio place in that, so no two sound alike) and its Rate and Depth; Twin (every bird's twin,
   a moment behind it and singing back into itself — a comb, so each bird rings at a note of its own) with its Pitch
   (the twins' note) and Spread (how far apart the birds' notes are tuned, each at its golden-ratio place within an
-  octave either side); Mix, Flock
+  octave either side); HP Wet and Sub Thru (the house's highpass on the flock, after it and inside the mix — Sub
+  Thru gives the dry's own low end back, so the kick stays whole at any Mix); Mix, Flock
   (how many birds), Seed (which flock).
 
 The flock itself, drawn live from the engine, is the card's hero: what the player watches is what they hear.
@@ -44,8 +47,10 @@ The flock itself, drawn live from the engine, is the card's hero: what the playe
    climbs a few notes of it as it lingers.
 7. For echoes, raise **Regen**: gathered, a clean synced delay; scattered, an echoing cloud — and with **Startle**
    on, one that keeps startling itself. Regen at the top sustains like a delay past 100%. **Tone** darkens or brightens each echo. For harmonised spray, set **Steps** to fifths and octaves; for
-   reverse swells, raise **Reverse**.
+   reverse swells, raise **Reverse**; for grit that differs grain to grain, raise **Harmonics**.
 8. To tell the birds apart, pick a **Motion** and turn its value up from 0: a flock that tremolos, wavers, swirls,
    flutters or glints, every bird out of step with the rest; **Depth** sets how much of it you hear — and keep turning to find other flocks of it.
 9. For a ringing, pitched flock, raise **Twin**: every bird sings through its own comb, tuned round **Pitch** and
    spread apart by **Spread** — a chord-cluster shimmer on the scatter, a single resonant note with Spread at 0.
+10. On a drum bus, raise **HP Wet** to keep the flock out of the low end, and turn **Sub Thru** on so the kick's sub
+   comes through whole at any Mix.

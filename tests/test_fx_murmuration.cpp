@@ -1841,3 +1841,196 @@ TEST_CASE("a hit-scattered flock at full Wingspan is wide: its side within 6 dB 
 		CHECK(10.0 * std::log10(side / mid) > -6.0);
 	}
 }
+
+//--------------------------------------------------------------------------------------------------//
+// HARMONICS.                                                                                         //
+//--------------------------------------------------------------------------------------------------//
+
+namespace {
+
+/// THE AMPLITUDE OF ONE FREQUENCY over a span (a Goertzel over a Hann window, scaled so a full sine reads its peak).
+double toneAt(const std::vector<float>& x, size_t from, size_t to, double hz) {
+	const double w = 2.0 * kPi * hz / kSampleRate;
+	double re = 0.0;
+	double im = 0.0;
+	double win = 0.0;
+	for (size_t i = from; i < to; ++i) {
+		const double h = 0.5 - 0.5 * std::cos(2.0 * kPi * static_cast<double>(i - from) / static_cast<double>(to - from));
+		re += h * x[i] * std::cos(w * static_cast<double>(i));
+		im += h * x[i] * std::sin(w * static_cast<double>(i));
+		win += h;
+	}
+	return 2.0 * std::hypot(re, im) / win;
+}
+
+} // namespace
+
+TEST_CASE("Harmonics' laws: unity for a small signal, silence kept silent, the reference held, every grain its own heat") {
+	CHECK(mur::grainHeat(3, 7, 0.0f).drive == 0.0);
+	for (const float h : { 0.2f, 0.6f, 1.0f }) {
+		CAPTURE(h);
+		std::vector<double> drives;
+		for (uint32_t n = 0; n < 64; ++n) {
+			const mur::GrainHeat g = mur::grainHeat(5, n, h);
+			CAPTURE(n);
+			CHECK(mur::heatShape(g, 0.0) == doctest::Approx(0.0).scale(1e-12));
+			const double e = 1.0e-6;
+			CHECK((mur::heatShape(g, e) - mur::heatShape(g, -e)) / (2.0 * e) == doctest::Approx(1.0).epsilon(1e-4));
+			CHECK(g.makeup * (mur::heatShape(g, mur::kHeatReference) - mur::heatShape(g, -mur::kHeatReference)) ==
+			      doctest::Approx(2.0 * mur::kHeatReference));
+			CHECK(g.drive >= 0.25 * h * mur::kHeatMaxDrive - 1e-9);
+			CHECK(g.drive <= h * mur::kHeatMaxDrive + 1e-9);
+			CHECK(g.bias >= 0.0); // one-signed: see `grainHeat`
+			CHECK(g.bias <= h * mur::kHeatMaxBias + 1e-9);
+			drives.push_back(g.drive);
+			// THE SAME GRAIN HEATS THE SAME WAY every time; the bird's NEXT grain does not.
+			CHECK(mur::grainHeat(5, n, h).drive == g.drive);
+			const mur::GrainHeat next = mur::grainHeat(5, n + 1, h);
+			CHECK(std::hypot(next.drive - g.drive, next.bias - g.bias) > 0.05 * h);
+		}
+		// AND THE DRAWS COVER THE RANGE: some grains near the gentle end, some near the hot one.
+		CHECK(*std::min_element(drives.begin(), drives.end()) < 0.35 * h * mur::kHeatMaxDrive);
+		CHECK(*std::max_element(drives.begin(), drives.end()) > 0.9 * h * mur::kHeatMaxDrive);
+	}
+	// BIRDS DIFFER TOO, grain for grain.
+	CHECK(mur::grainHeat(0, 3, 1.0f).drive != mur::grainHeat(1, 3, 1.0f).drive);
+}
+
+TEST_CASE("Harmonics heats a gathered flock's grains into harmonics, even and odd, at about the level it was") {
+	// A GATHERED FLOCK reads the input exactly, so the heard spectrum is the grains' heat alone.
+	const auto play = [](float harmonics, int mode) {
+		mur::Settings s = quiet();
+		s.mode = mode;
+		s.cohesion = 1.0f;
+		s.mix = 1.0f;
+		s.harmonics = harmonics;
+		mur::Murmuration e;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		settle(e, 6.0);
+		const std::vector<float> in = sine(static_cast<size_t>(1.0 * kSampleRate), 440.0, 0.25f);
+		return render(e, in, 256, &in);
+	};
+	const size_t from = static_cast<size_t>(0.2 * kSampleRate);
+	const size_t to = static_cast<size_t>(1.0 * kSampleRate);
+	const Run clean = play(0.0f, 0);
+	const Run hot = play(1.0f, 0);
+	const double f1 = toneAt(hot.left, from, to, 440.0);
+	const double f2 = toneAt(hot.left, from, to, 880.0);
+	const double f3 = toneAt(hot.left, from, to, 1320.0);
+	CHECK(toneAt(clean.left, from, to, 880.0) < 1.0e-4);
+	CHECK(toneAt(clean.left, from, to, 1320.0) < 1.0e-4);
+	CHECK(f2 > 0.03 * f1); // even, from the grains' bias
+	CHECK(f3 > 0.05 * f1); // odd, from the drive
+	// THE LEVEL: the reference sine's level held, within 3 dB.
+	double pc = 0.0;
+	double ph = 0.0;
+	for (size_t i = from; i < to; ++i) {
+		pc += clean.left[i] * clean.left[i];
+		ph += hot.left[i] * hot.left[i];
+	}
+	CHECK(std::fabs(10.0 * std::log10(ph / pc)) < 3.0);
+	// AND NO THUMP: what the even harmonics carry at DC is taken away (the mean of the hot read near zero).
+	double mean = 0.0;
+	for (size_t i = from; i < to; ++i) {
+		mean += hot.left[i];
+	}
+	CHECK(std::fabs(mean / static_cast<double>(to - from)) < 0.005);
+	// TAPS IGNORES IT, to the bit (Grains only, as the window shows).
+	const Run tapsClean = play(0.0f, 1);
+	const Run tapsHot = play(1.0f, 1);
+	CHECK(tapsClean.left == tapsHot.left);
+}
+
+TEST_CASE("Harmonics at 0 is no heat, to the bit, and the loop takes the plain reads at any heat") {
+	std::vector<float> in = sine(static_cast<size_t>(0.6 * kSampleRate), 330.0, 0.4f, 0);
+	mur::Settings s {};
+	s.cohesion = 0.2f;
+	s.mix = 1.0f;
+	mur::Murmuration a;
+	a.prepare(kSampleRate);
+	a.setTarget(s);
+	const Run plain = render(a, in, 256, &in);
+	mur::Settings z = s;
+	z.harmonics = 0.0f; // the default, set: the same device
+	mur::Murmuration b;
+	b.prepare(kSampleRate);
+	b.setTarget(z);
+	CHECK(render(b, in, 256, &in).left == plain.left);
+	// HEAT ONLY COLOURS WHAT IS HEARD: with Mix 0 the device is the dry signal either way, and the flock moves the same.
+	mur::Settings hot = s;
+	hot.harmonics = 1.0f;
+	mur::Murmuration c;
+	c.prepare(kSampleRate);
+	c.setTarget(hot);
+	(void)render(c, in, 256, &in);
+	for (int k = 0; k < a.birdCount(); ++k) {
+		for (size_t ax = 0; ax < 3; ++ax) {
+			CHECK(c.birdsForTest()[static_cast<size_t>(k)].pos[ax] == a.birdsForTest()[static_cast<size_t>(k)].pos[ax]);
+		}
+		CHECK(c.grainHeatForTest(k).drive > 0.0);
+	}
+}
+
+//--------------------------------------------------------------------------------------------------//
+// HP WET AND SUB THRU.                                                                               //
+//--------------------------------------------------------------------------------------------------//
+
+TEST_CASE("HP Wet cuts the flock's lows after the effect, inside the mix; Sub Thru gives the dry's back") {
+	// A SUB AND A TOP: 45 Hz and 2.5 kHz, a scattered pitched flock at full Mix, HP Wet at 400 Hz. Without Sub Thru the
+	// 45 Hz is gone (the two-pole's 12 dB an octave over 3 octaves, and the flock's own) and the top is the flock's as
+	// it was; with it, the 45 Hz is the dry's own again.
+	const size_t n = static_cast<size_t>(1.5 * kSampleRate);
+	std::vector<float> in(n);
+	for (size_t i = 0; i < n; ++i) {
+		const double t = static_cast<double>(i) / kSampleRate;
+		in[i] = static_cast<float>(0.3 * std::sin(2.0 * kPi * 45.0 * t) + 0.2 * std::sin(2.0 * kPi * 2500.0 * t));
+	}
+	const auto play = [&](float hp, bool subThru, float mix) {
+		mur::Settings s {};
+		s.cohesion = 0.0f;
+		s.altitude = 0.6f;
+		s.mix = mix;
+		s.hpWet = hp;
+		s.subThru = subThru;
+		mur::Murmuration e;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		return render(e, in, 256, &in);
+	};
+	const auto cut = static_cast<float>(std::log2(400.0));
+	const size_t from = static_cast<size_t>(0.4 * kSampleRate);
+	const Run plain = play(static_cast<float>(feathers::fx::kWetHighpassLog2Min), false, 1.0f);
+	const Run hp = play(cut, false, 1.0f);
+	const Run thru = play(cut, true, 1.0f);
+	const double subPlain = toneAt(plain.left, from, n, 45.0);
+	CHECK(subPlain > 0.05); // not vacuous: the flock has a sub of its own to cut
+	CHECK(toneAt(hp.left, from, n, 45.0) < 0.03 * subPlain);
+	CHECK(std::fabs(20.0 * std::log10(toneAt(hp.left, from, n, 2500.0) / toneAt(plain.left, from, n, 2500.0))) < 0.5);
+	CHECK(toneAt(thru.left, from, n, 45.0) == doctest::Approx(0.3).epsilon(0.03));
+	// MIX 0 IS THE DRY, to the sample, filter or not.
+	const Run dry = play(cut, true, 0.0f);
+	for (size_t i = 0; i < n; ++i) {
+		REQUIRE(dry.left[i] == in[i]);
+	}
+}
+
+TEST_CASE("HP Wet's bottom is no filter, to the bit — Sub Thru with it changes nothing") {
+	std::vector<float> in = sine(static_cast<size_t>(0.5 * kSampleRate), 60.0, 0.4f, 0);
+	const auto play = [&](bool subThru) {
+		mur::Settings s {};
+		s.cohesion = 0.2f;
+		s.mix = 0.7f;
+		s.subThru = subThru;
+		mur::Murmuration e;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		Run r = render(e, in, 256, &in);
+		CHECK_FALSE(e.hpWetOnForTest());
+		return r;
+	};
+	const Run off = play(false);
+	const Run thru = play(true);
+	CHECK(off.left == thru.left);
+	CHECK(off.right == thru.right);
+}

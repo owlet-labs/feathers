@@ -75,6 +75,7 @@ void Murmuration::prepare(double sampleRate) {
 	loopLineL_.assign(loopFrames, 0.0f);
 	loopLineR_.assign(loopFrames, 0.0f);
 	shifterWindow_ = std::max(2.0, kShifterWindowSeconds * sampleRate_);
+	heatDcStep_ = 1.0 - std::exp(-2.0 * 3.141592653589793 * kHeatDcHz / sampleRate_);
 	// THE TWINS' LINES, sized from the lowest note any twin can take — never from a setting.
 	twinLen_ = static_cast<size_t>(std::ceil(sampleRate_ / kTwinLowestHz)) + 4u;
 	twinL_.assign(twinLen_ * static_cast<size_t>(kMaxBirds), 0.0f);
@@ -112,6 +113,10 @@ void Murmuration::reset() noexcept {
 	distance_ = {};
 	motion_ = {};
 	motionOn_ = false;
+	heatDc_ = {};
+	grainCount_ = {};
+	hp_.reset();
+	latchHpWet();
 	twins_ = {};
 	twinFrom_ = twinTo_ = 0.0;
 	std::fill(twinL_.begin(), twinL_.end(), 0.0f);
@@ -215,6 +220,9 @@ void Murmuration::startGrain(int bird) noexcept {
 	g.gainR = pan.right;
 	g.x = b.pos[0];
 	g.ratio = pitchRatio(b.pos[1], target_.altitude, target_.steps);
+	// HARMONICS: this grain's own heat, from its bird's grain count (nothing at 0; the count moves on regardless, so
+	// turning Harmonics up later heats the same grains the same way however long it sat at 0).
+	g.heat = grainHeat(bird, grainCount_[static_cast<size_t>(bird)]++, target_.harmonics);
 	const double seconds = grainSeconds(target_.grainSize);
 	g.length = std::max(2, static_cast<int>(std::lround(seconds * sampleRate_)));
 	// THE LAG IS A WHOLE NUMBER OF SAMPLES: at the centre (ratio 1, lag 0) every read lands on the newest sample exactly,
@@ -468,6 +476,18 @@ void Murmuration::advanceMotion() noexcept {
 	}
 }
 
+void Murmuration::latchHpWet() noexcept {
+	// HP WET, LATCHED ON THE TICK (the house's discipline: the device's own control grid). Off at the bottom; a filter
+	// going off holds no past, so it comes back in clean.
+	const double log2Hz = std::clamp(static_cast<double>(target_.hpWet), fx::kWetHighpassLog2Min, fx::kWetHighpassLog2Max);
+	const bool on = log2Hz > fx::kWetHighpassLog2Min;
+	if (!on && hp_.on()) {
+		hp_.reset();
+	}
+	hp_.set(fx::highpassAt(on, std::exp2(log2Hz), sampleRate_, kHpNyquistFraction));
+	subThru_ = target_.subThru;
+}
+
 void Murmuration::advanceTwin() noexcept {
 	// ONE TICK OF THE TWINS: the amount and every bird's note at the tick's end. A twin coming in from 0 starts on its
 	// note rather than gliding from wherever it last was.
@@ -576,6 +596,7 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 			tick();
 			advanceMotion();
 			advanceTwin();
+			latchHpWet();
 			// THE MAKE-UP'S MEASURE: this tick's returned energy against the energy written one pass before it. A tick
 			// with too little of either says nothing and leaves the estimate where it was.
 			const size_t back = std::min(writtenHistory_.size() - 1, loopLength_ / static_cast<size_t>(kTickSamples));
@@ -800,7 +821,20 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 				const double gain = (mo.glint ? mo.distGain : g.distGain) * mo.amp;
 				DistanceState& d = distance_[static_cast<size_t>(k)];
 				const double xlRead = readAt(bufL_, lag);
-				d.l = step >= 1.0 ? xlRead : d.l + (xlRead - d.l) * step; // step 1 IS the read, exactly
+				// HARMONICS on the grain: what is heard is the read through the grain's saturator, DC-blocked; the
+				// loop and the coherence take the plain read.
+				const bool hot = g.heat.drive > 0.0;
+				HeatDc& dc = heatDc_[static_cast<size_t>(k)];
+				if (!hot) {
+					dc = {};
+				}
+				const auto heated = [&](double x, double& low) {
+					const double y = g.heat.makeup * heatShape(g.heat, x);
+					low += (y - low) * heatDcStep_;
+					return y - low;
+				};
+				const double heardL = hot ? heated(xlRead, dc.l) : xlRead;
+				d.l = step >= 1.0 ? heardL : d.l + (heardL - d.l) * step; // step 1 IS the read, exactly
 				// TWIN on the grain: the windowed read rings through the bird's comb, so the twin sings on across the
 				// bird's grains rather than being cut with each one. The loop takes the plain read.
 				const double delay = twinOn ? twinDelay(k) : 0.0;
@@ -810,7 +844,8 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 				readsPower += w * xlRead * xlRead;
 				if (!mono) {
 					const double xr2 = readAt(bufR_, lag);
-					d.r = step >= 1.0 ? xr2 : d.r + (xr2 - d.r) * step;
+					const double heardR = hot ? heated(xr2, dc.r) : xr2;
+					d.r = step >= 1.0 ? heardR : d.r + (heardR - d.r) * step;
 					wetR += swirled.right * gain * (twinOn ? twinned(twinR_, k, w * d.r, twinAmt, delay) : w * d.r);
 					loopWetR += w * xr2;
 				}
@@ -874,6 +909,19 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 			passRatio_ = std::exp2(arpShift(target_.arpKind, arpValueNow(), pass_) / 12.0);
 		}
 		const float m = mix_.next();
+		// HP WET, AFTER THE EFFECT AND BEFORE MIX; Sub Thru gives back what the same filter takes from the dry.
+		if (hp_.on()) {
+			wetL = static_cast<double>(hp_.wet(0, static_cast<float>(wetL)));
+			if (subThru_) {
+				wetL += static_cast<double>(hp_.taken(0, xl));
+			}
+			if (!mono) {
+				wetR = static_cast<double>(hp_.wet(1, static_cast<float>(wetR)));
+				if (subThru_) {
+					wetR += static_cast<double>(hp_.taken(1, xr));
+				}
+			}
+		}
 		left[i] = static_cast<float>((1.0 - m) * xl + m * wetL);
 		if (!mono) {
 			right[i] = static_cast<float>((1.0 - m) * xr + m * wetR);

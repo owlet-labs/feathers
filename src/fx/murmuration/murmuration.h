@@ -95,6 +95,10 @@ public:
 	[[nodiscard]] uint64_t passForTest() const noexcept { return pass_; }
 	/// BIRD k's LEVEL UNDER MOTION right now (1 with no Tremolo or Flutter).
 	[[nodiscard]] double motionLevelForTest(int bird) const noexcept { return motion_[static_cast<size_t>(bird)].to.amp; }
+	/// WHETHER HP WET IS IN THE SIGNAL right now.
+	[[nodiscard]] bool hpWetOnForTest() const noexcept { return hp_.on(); }
+	/// BIRD k's CURRENT GRAIN's heat (drive 0: none).
+	[[nodiscard]] const GrainHeat& grainHeatForTest(int bird) const noexcept { return grains_[static_cast<size_t>(bird)].heat; }
 	/// BIRD k's TWIN NOTE right now, in Hz (sample rate over its comb's delay), and Twin's amount at the tick's end.
 	[[nodiscard]] double twinHzForTest(int bird) const noexcept { return sampleRate_ / twins_[static_cast<size_t>(bird)].delayTo; }
 	[[nodiscard]] double twinForTest() const noexcept { return twinTo_; }
@@ -117,7 +121,16 @@ private:
 		float x = 0.0f;         ///< its bird's across at the start, for Swirl's moving pan
 		double distGain = 1.0; ///< Distance's gain for this grain (its bird's depth at the start)
 		double distStep = 1.0; ///< Distance's one-pole step for this grain: 1 is no filter
+		GrainHeat heat {};     ///< Harmonics: this grain's own saturator (drive 0: none)
 	};
+	/// EACH BIRD'S HEAT DC BLOCKER, per channel: the low end the heated read carries, followed and taken away.
+	struct HeatDc {
+		double l = 0.0;
+		double r = 0.0;
+	};
+	std::array<HeatDc, kMaxBirds> heatDc_ {};
+	std::array<uint32_t, kMaxBirds> grainCount_ {}; ///< grains each bird has started since reset: its heat's index
+	double heatDcStep_ = 0.0;
 	/// ONE BIRD'S TAP (Taps): a read head and a pan that glide toward where the bird is. IN DOUBLE: a float one-pole
 	/// with a 20 ms step stalls ~6e-5 short of its target (the step falls under half an ulp), which left a gathered
 	/// flock's taps at 0.99998 rather than unity.
@@ -204,6 +217,10 @@ private:
 	void advanceTwin() noexcept;
 	/// BIRD k's READ x THROUGH ITS TWIN, at amount t and delay D: the comb's state written, what is heard returned.
 	[[nodiscard]] double twinned(std::vector<float>& line, int bird, double x, double t, double delay) noexcept;
+	/// HP WET: the house's highpass on the flock (`fx/wet_highpass.h`), latched on the tick.
+	void latchHpWet() noexcept;
+	fx::WetHighpass hp_ {};
+	bool subThru_ = false;
 	/// THE CHOSEN ARP FAMILY'S OWN VALUE.
 	[[nodiscard]] float arpValueNow() const noexcept {
 		return target_.arpValue[static_cast<size_t>(std::clamp(target_.arpKind, 0, static_cast<int>(kArpKinds) - 1))];

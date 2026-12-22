@@ -23,6 +23,7 @@
 
 #include "device/registry.h"
 #include "fx/fx_tenant.h"
+#include "fx/wet_highpass.h"
 
 #include <algorithm>
 #include <array>
@@ -97,6 +98,7 @@ enum class Param : int {
 	Envelope, ///< a grain's shape, 0..1 centred: swell, bell, pluck; Grains only
 	Steps,    ///< how a bird's height becomes pitch: Free, Semitones, Fifths & Octaves; Grains only
 	Reverse,  ///< the share of grains played backwards, 0..1; Grains only
+	Harmonics, ///< 0..1: how hard each grain is driven into its own saturator — every grain a different heat; Grains only
 	Cohesion, ///< 0 = a loose, wandering cloud; 1 = the flock gathers exactly at the centre
 	Reaction,     ///< how hard a detected hit kicks the birds outward
 	Regroup,  ///< log2(seconds): how long the spring takes to bring them home; the bottom is instant
@@ -128,6 +130,8 @@ enum class Param : int {
 	TwinPitch, ///< log2(Hz): the twins' note, the comb's fundamental
 	TwinSpread, ///< 0..1: how far apart the birds' twins are tuned, up to ±kTwinSpreadOctaves (golden sequence)
 	Roost,    ///< freeze the buffer (Off/On)
+	HpWet,    ///< log2(Hz): the flock's highpass, after the effect and inside the mix (`fx/wet_highpass.h`); bottom off
+	SubThru,  ///< give back from the dry what HP Wet took (Off/On), so the low end stays whole at any Mix
 	Mix,      ///< dry to flock, 0..1
 	Seed,     ///< the flock's random stream
 	kCount,
@@ -542,6 +546,67 @@ inline constexpr double kTwinLowestHz = 20.0;
 	return std::sqrt(1.0 - feedback * feedback);
 }
 
+//--------------------------------------------------------------------------------------------------//
+// HARMONICS — every grain its own heat.                                                             //
+//--------------------------------------------------------------------------------------------------//
+// Each grain's read goes through a soft saturator of its own: a drive and a bias (the bias tilts it from odd harmonics
+// toward even) drawn, as the grain starts, from a low-discrepancy sequence over that bird's grain count — so
+// neighbouring grains are never alike, and the same flock heats the same way every time. The shape passes a small
+// signal at exactly unity, and a make-up holds a kHeatReference sine at its level, so turning Harmonics up adds
+// harmonics rather than level. Each bird's heated read is then DC-blocked (even harmonics carry a DC of their own,
+// which a grain's window would turn into a thump at the grain rate). What is heard only; Linger's loop takes the plain
+// reads. AT 0 THERE IS NO HEAT AT ALL, exactly: nothing is computed into the render.
+inline constexpr double kHeatMaxDrive = 12.0;
+inline constexpr double kHeatMaxBias = 0.6;
+inline constexpr double kHeatReference = 0.25; ///< the sine peak (-12 dBFS) whose level the make-up holds
+inline constexpr double kHeatDcHz = 20.0;
+/// THE SEQUENCE: the plastic number's two-dimensional golden sequence (R2) — the generalised golden ratio's, so every
+/// pair of grain draws covers the square evenly.
+inline constexpr double kR2a = 0.7548776662466927;
+inline constexpr double kR2b = 0.5698402909980532;
+/// ONE GRAIN'S HEAT: its drive (0 is none), its bias, and the make-up for both.
+struct GrainHeat {
+	double drive = 0.0;
+	double bias = 0.0;
+	double makeup = 1.0;
+	double offset = 0.0; ///< tanh(drive·bias): what the shape takes away so silence stays silence
+	double slope = 1.0;  ///< drive·sech²(drive·bias): the shape's slope at 0, divided out
+};
+[[nodiscard]] inline double heatShape(const GrainHeat& h, double x) noexcept {
+	return (std::tanh(h.drive * (x + h.bias)) - h.offset) / h.slope;
+}
+/// THE HEAT OF BIRD k's n-th GRAIN at a Harmonics amount: a drive from a quarter to all of h·kHeatMaxDrive, and a bias
+/// from none (odd harmonics only) up to h·kHeatMaxBias — the grain's own point in R2.
+[[nodiscard]] inline GrainHeat grainHeat(int bird, uint32_t grain, float harmonics) noexcept {
+	GrainHeat g;
+	const double h = static_cast<double>(std::clamp(harmonics, 0.0f, 1.0f));
+	if (h <= 0.0) {
+		return g;
+	}
+	const double m = static_cast<double>(grain) * 32.0 + static_cast<double>(bird) + 1.0;
+	const double u1 = 0.5 + m * kR2a - std::floor(0.5 + m * kR2a);
+	const double u2 = 0.5 + m * kR2b - std::floor(0.5 + m * kR2b);
+	g.drive = h * kHeatMaxDrive * (0.25 + 0.75 * u1);
+	// ONE-SIGNED: a bias's sign flips its even harmonics' polarity, so grains biased either way, overlapping on the same
+	// read, cancelled them (measured: a gathered flock's second harmonic 39 dB under the fundamental). Its SIZE varies.
+	g.bias = h * kHeatMaxBias * u2;
+	g.offset = std::tanh(g.drive * g.bias);
+	g.slope = g.drive * (1.0 - g.offset * g.offset);
+	// THE MAKE-UP: the reference sine's peak-to-peak through the shape, back to its own.
+	const double span = heatShape(g, kHeatReference) - heatShape(g, -kHeatReference);
+	g.makeup = span > 1.0e-9 ? 2.0 * kHeatReference / span : 1.0;
+	return g;
+}
+
+//--------------------------------------------------------------------------------------------------//
+// HP WET AND SUB THRU — the house's (`fx/wet_highpass.h`: the Smooth Shaper's, the Eroder's).                //
+//--------------------------------------------------------------------------------------------------//
+// AFTER THE EFFECT, INSIDE THE MIX: the flock's heard cloud through the shared two-pole highpass, then crossfaded with
+// the dry by Mix. Sub Thru adds back what the same filter takes from the dry, so the kick's sub stays whole at any Mix
+// while the flock's own lows — its pitched-down rumble, Linger's low build-up — are cut. What is heard only: Linger's
+// loop takes the cloud before it. At the bottom there is no filter at all, to the bit. Latched on the tick.
+inline constexpr double kHpNyquistFraction = 0.45;
+
 /// THE GRAINS' NORMALISATION FLOOR: the reads are divided by the windows' sum, but never by less than this, so a
 /// moment where every window is near zero fades instead of dividing by nothing. With the starts spread it never bites.
 inline constexpr double kMinWindowSum = 0.05;
@@ -805,6 +870,12 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "How many grains play backwards — each grain chooses as it starts, the same way every time for a seed",
 	 .gateControl = kModeControl, .gateMask = kGrainsOnly},
+	{.key = "murm_harmonics", .name = "Murmuration Harmonics",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Heat each grain into harmonics — every grain driven differently, some brighter, some buzzier, some "
+	            "hollow. 0 is clean",
+	 .gateControl = kModeControl, .gateMask = kGrainsOnly, .shortName = "Harmonics"},
 	{.key = "murm_cohesion", .name = "Murmuration Cohesion",
 	 .min = 0.0, .max = 1.0, .def = 0.6, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -988,6 +1059,16 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Freeze what the flock is playing: the birds keep flying over a held texture"},
+	{.key = "murm_hp_wet", .name = "Murmuration HP Wet",
+	 .min = fx::kWetHighpassLog2Min, .max = fx::kWetHighpassLog2Max, .def = fx::kWetHighpassLog2Min, .stepped = false,
+	 .unit = fx::ParamUnit::LogHertz, .names = {},
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Takes the low end out of the flock, before Mix. At the bottom there is no filter", .shortName = "HP Wet"},
+	{.key = "murm_sub_thru", .name = "Murmuration Sub Thru",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = false, .offsetsMayLeaveRange = false,
+	 .tooltip = "Gives back from the dry signal what HP Wet took away, so the low end stays whole at any Mix; inactive while HP "
+	            "Wet is at its bottom, where there is no filter, and at Mix 0", .shortName = "Sub Thru"},
 	{.key = "murm_mix", .name = "Murmuration Mix",
 	 .min = 0.0, .max = 1.0, .def = 0.5, .stepped = false, .unit = fx::ParamUnit::Percent, .names = {},
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -1012,6 +1093,7 @@ struct Settings {
 	float envelope = 0.5f;
 	int steps = static_cast<int>(Steps::Free);
 	float reverse = 0.0f;
+	float harmonics = 0.0f;
 	float cohesion = 0.6f;
 	float reaction = 0.5f;
 	float regroup = static_cast<float>(kRegroupLog2Default);
@@ -1035,6 +1117,8 @@ struct Settings {
 	float twinPitch = static_cast<float>(kTwinHzLog2Default);
 	float twinSpread = 0.5f;
 	bool roost = false;
+	float hpWet = static_cast<float>(fx::kWetHighpassLog2Min);
+	bool subThru = false;
 	float mix = 0.5f;
 	int seed = 1;
 

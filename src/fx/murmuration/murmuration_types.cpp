@@ -56,6 +56,7 @@ Row rowOf(const State& state) {
 	row[static_cast<size_t>(Param::Envelope)] = s.envelope;
 	row[static_cast<size_t>(Param::Steps)] = static_cast<float>(s.steps);
 	row[static_cast<size_t>(Param::Reverse)] = s.reverse;
+	row[static_cast<size_t>(Param::Harmonics)] = s.harmonics;
 	row[static_cast<size_t>(Param::Cohesion)] = s.cohesion;
 	row[static_cast<size_t>(Param::Reaction)] = s.reaction;
 	row[static_cast<size_t>(Param::Regroup)] = s.regroup;
@@ -83,6 +84,8 @@ Row rowOf(const State& state) {
 	row[static_cast<size_t>(Param::TwinPitch)] = s.twinPitch;
 	row[static_cast<size_t>(Param::TwinSpread)] = s.twinSpread;
 	row[static_cast<size_t>(Param::Roost)] = s.roost ? 1.0f : 0.0f;
+	row[static_cast<size_t>(Param::HpWet)] = s.hpWet;
+	row[static_cast<size_t>(Param::SubThru)] = s.subThru ? 1.0f : 0.0f;
 	row[static_cast<size_t>(Param::Mix)] = s.mix;
 	row[static_cast<size_t>(Param::Seed)] = static_cast<float>(s.seed);
 	return row;
@@ -106,6 +109,7 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.envelope = read(Param::Envelope);
 	s.steps = static_cast<int>(std::lround(read(Param::Steps)));
 	s.reverse = read(Param::Reverse);
+	s.harmonics = read(Param::Harmonics);
 	s.cohesion = read(Param::Cohesion);
 	s.reaction = read(Param::Reaction);
 	s.regroup = read(Param::Regroup);
@@ -133,6 +137,8 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.twinPitch = read(Param::TwinPitch);
 	s.twinSpread = read(Param::TwinSpread);
 	s.roost = read(Param::Roost) >= 0.5f;
+	s.hpWet = read(Param::HpWet);
+	s.subThru = read(Param::SubThru) >= 0.5f;
 	s.mix = read(Param::Mix);
 	s.seed = static_cast<int>(std::lround(read(Param::Seed)));
 	return out;

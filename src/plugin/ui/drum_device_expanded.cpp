@@ -349,10 +349,10 @@ void DrumDeviceExpanded::layOut() {
 	// TERRAIN PITCH AND THE SETTLED READOUT, under the traits that move it.
 	const float pitchY = terrainY + TerrainCluster::kHeaderHeight + 3.0f * (kTraitH + 2.0f) + 4.0f;
 	Flow pitch { rightX, rightX + rightW, pitchY, kPillH, 6.0f };
-	seat(pitch, dd::Param::PitchMode, 174.0f, kPillH);
+	seat(pitch, dd::Param::PitchMode, 190.0f, kPillH);
 	readout_->setVisible(settled.defined);
 	if (settled.defined) {
-		pitch.place(readout_.get(), rightW - 174.0f - 6.0f, kPillH);
+		pitch.place(readout_.get(), rightW - 190.0f - 6.0f, kPillH);
 	}
 	// VELOCITY: ONE ROW OF DEPTHS, velocity to each destination the hit has. Each stops at its end: nothing wraps into another mode.
 	const float velocityY = pitchY + kPillH + 4.0f;

@@ -118,6 +118,22 @@ FlockView::FlockView(const backplane::DeviceHost& host, DeviceInstanceId device,
 		dragging_ = -1;
 		redraw();
 	};
+	// THE HOVER: over the picture the handles say their names, and the one under the pointer its value.
+	const auto hover = [this](const visage::MouseEvent& e) {
+		const int under = handleAt(e.position);
+		if (!hovering_ || under != hovered_) {
+			hovering_ = true;
+			hovered_ = under;
+			redraw();
+		}
+	};
+	onMouseEnter() = hover;
+	onMouseMove() = hover;
+	onMouseExit() = [this](const visage::MouseEvent&) {
+		hovering_ = false;
+		hovered_ = -1;
+		redraw();
+	};
 	// AFTER THE HANDLERS: the hover hook wraps the press road (a later assignment would drop it).
 	installTooltipHover(*this, *this);
 }
@@ -221,6 +237,17 @@ FlockView::Dot FlockView::dotOf(float across, float height, float depth) noexcep
 	// far back in time is far away in the picture.
 	return { 0.5f * (std::clamp(across, -1.0f, 1.0f) + 1.0f), 0.5f * (std::clamp(height, -1.0f, 1.0f) + 1.0f),
 		     std::fabs(std::clamp(depth, -1.0f, 1.0f)) };
+}
+
+std::string FlockView::labelOf(int handle, bool withValue) const {
+	const size_t m = modOf(handle);
+	const char* name = m == 0 ? "Wingspan" : (m == 1 ? "Altitude" : "Fear");
+	return withValue ? std::string(name) + " " + controlOf(handle).text() : std::string(name);
+}
+
+bool FlockView::isActive(int handle) const {
+	const int ref = dragging_ >= 0 ? dragging_ : hovered_;
+	return ref >= 0 && modOf(ref) == modOf(handle);
 }
 
 void FlockView::setAltitudeLive(bool live) {
@@ -332,19 +359,19 @@ void FlockView::draw(visage::Canvas& canvas) {
 	canvas.setColor(withAlpha(kAccent, 0.45f));
 	canvas.ring(cx - r, cy - r, 2.0f * r, 1.0f);
 
-	// THE BIRDS, each with its trail; nearer in depth is larger and brighter.
+	// THE BIRDS, each with its trail; nearer in depth is larger and brighter. INK, not the handles' colours.
 	const auto px = [&](const Dot& d) { return plot.x() + d.x * plot.width(); };
 	const auto py = [&](const Dot& d) { return plot.bottom() - d.y * plot.height(); };
 	for (int k = 0; k < model_.birds; ++k) {
 		const auto& trail = model_.trails[static_cast<size_t>(k)];
 		for (size_t age = 1; age < model_.filled; ++age) {
 			const float fade = 0.35f * (1.0f - static_cast<float>(age) / static_cast<float>(kTrail));
-			canvas.setColor(withAlpha(tokens::kValue, fade * (1.0f - 0.6f * trail[age].depth)));
+			canvas.setColor(withAlpha(kInk, fade * (1.0f - 0.6f * trail[age].depth)));
 			canvas.segment(px(trail[age - 1]), py(trail[age - 1]), px(trail[age]), py(trail[age]), 1.0f, true);
 		}
 		const Dot& d = trail[0];
 		const float diameter = 6.0f - 3.5f * d.depth;
-		canvas.setColor(withAlpha(tokens::kValue, 1.0f - 0.6f * d.depth));
+		canvas.setColor(withAlpha(kInk, 0.85f - 0.55f * d.depth));
 		canvas.circle(px(d) - 0.5f * diameter, py(d) - 0.5f * diameter, diameter);
 	}
 
@@ -359,6 +386,28 @@ void FlockView::draw(visage::Canvas& canvas) {
 		canvas.setColor(h == FearRim ? kAccent : kValue);
 		canvas.circle(at.x - kHandleRadius, at.y - kHandleRadius, 2.0f * kHandleRadius);
 		mod.drawOver(canvas, at.x, at.y, kHandleRadius);
+	}
+
+	// THE LABELS, while the picture is hovered or a handle is in the hand: each handle's name beside it (the mirrored
+	// left and bottom ones stay quiet, their partners speak for the pair), the active one in ink with its value.
+	if (hovering_ || dragging_ >= 0) {
+		const visage::Font label = font(kKnobLabelSize);
+		constexpr float kW = 90.0f;
+		constexpr float kH = 11.0f;
+		for (const int h : { static_cast<int>(WingspanRight), static_cast<int>(AltitudeTop), static_cast<int>(FearRim) }) {
+			if (h == AltitudeTop && !altitudeLive_) {
+				continue;
+			}
+			const visage::Point at = handleCentre(h);
+			const bool active = isActive(h);
+			// Beside the handle and inside the plot: left of the right edge's handle and under it, right of the others.
+			float x = h == WingspanRight ? at.x - kHandleRadius - 4.0f - kW : at.x + kHandleRadius + 4.0f;
+			float y = h == WingspanRight ? at.y + kHandleRadius + 2.0f : at.y - 0.5f * kH;
+			x = std::clamp(x, plot.x() + 2.0f, std::max(plot.x() + 2.0f, plot.right() - kW - 2.0f));
+			y = std::clamp(y, plot.y() + 2.0f, std::max(plot.y() + 2.0f, plot.bottom() - kH - 2.0f));
+			canvas.setColor(active ? kInk : withAlpha(kMuted, 0.9f));
+			canvas.text(labelOf(h, active), label, h == WingspanRight ? visage::Font::kRight : visage::Font::kLeft, x, y, kW, kH);
+		}
 	}
 }
 

@@ -69,6 +69,7 @@ Row rowOf(const State& state) {
 	row[static_cast<size_t>(Param::Rate)] = s.rate;
 	row[static_cast<size_t>(Param::Regen)] = s.regen;
 	row[static_cast<size_t>(Param::Tone)] = s.tone;
+	row[static_cast<size_t>(Param::Startle)] = s.startle ? 1.0f : 0.0f;
 	row[static_cast<size_t>(Param::Roost)] = s.roost ? 1.0f : 0.0f;
 	row[static_cast<size_t>(Param::Mix)] = s.mix;
 	row[static_cast<size_t>(Param::Seed)] = static_cast<float>(s.seed);
@@ -106,6 +107,7 @@ State stateOf(const Row& row, size_t fieldsPresent) {
 	s.rate = read(Param::Rate);
 	s.regen = read(Param::Regen);
 	s.tone = read(Param::Tone);
+	s.startle = read(Param::Startle) >= 0.5f;
 	s.roost = read(Param::Roost) >= 0.5f;
 	s.mix = read(Param::Mix);
 	s.seed = static_cast<int>(std::lround(read(Param::Seed)));

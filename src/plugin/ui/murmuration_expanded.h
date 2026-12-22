@@ -47,7 +47,7 @@
 //   FLOCK                                 SPACE                  GRAINS
 //   [Flock] (◯)Cohesion [Regroup] [Seed]   (◯)Depth (◯)Distance   [Grain] (◯)Envelope [Steps ▾] (◯)Reverse
 //   LINGER                                  REGEN
-//   (◯)Linger [Arp ▾] [Sync ▾] (◯)Rate      (◯)Regen (◯)Tone          Rate in Free only
+//   (◯)Linger [Arp ▾] [Sync ▾] (◯)Rate      (◯)Regen (◯)Tone [Startle]   Rate in Free only
 //   ─────────────────────────────────────────────────────────────────
 //   [Roost]                                                    (◯)Mix
 //
@@ -116,6 +116,7 @@ private:
 	std::unique_ptr<Knob> reverse_;
 	std::unique_ptr<Knob> regen_;
 	std::unique_ptr<Knob> tone_;
+	std::unique_ptr<SwitchChip> startle_;
 	std::unique_ptr<SwitchChip> roost_;
 	std::unique_ptr<Knob> linger_;
 	std::unique_ptr<ZoneCoordCell> arp_;

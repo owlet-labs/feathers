@@ -37,6 +37,16 @@ namespace feathers::fx::murmuration {
 
 namespace {
 
+/// A 4-POINT HERMITE READ between b (at 0) and c (at 1), with a and d either side — cubic, through the samples, with
+/// continuous slope. Linear interpolation dulled every pitched read and folded its top end back down (heard as lo-fi);
+/// this keeps a pitched grain's top. At frac 0 it is b exactly, so an unpitched read is the sample.
+[[nodiscard]] inline double hermite(double a, double b, double c, double d, double frac) noexcept {
+	const double c1 = 0.5 * (c - a);
+	const double c2 = a - 2.5 * b + 2.0 * c - 0.5 * d;
+	const double c3 = 0.5 * (d - a) + 1.5 * (b - c);
+	return ((c3 * frac + c2) * frac + c1) * frac + b;
+}
+
 /// A ONE-POLE STEP FOR A TIME CONSTANT, `1 - e^(-1/(t·sr))`, never under one sample.
 [[nodiscard]] float stepFor(double seconds, double sampleRate) noexcept {
 	if (seconds <= 0.0) {
@@ -65,7 +75,9 @@ void Murmuration::prepare(double sampleRate) {
 	loopLineL_.assign(loopFrames, 0.0f);
 	loopLineR_.assign(loopFrames, 0.0f);
 	shifterWindow_ = std::max(2.0, kShifterWindowSeconds * sampleRate_);
+	writtenHistory_.assign(loopFrames / static_cast<size_t>(kTickSamples) + 4u, 0.0);
 	fastUp_ = stepFor(kOnsetFastSeconds, sampleRate_);
+	onsetHighPassStep_ = 1.0 - std::exp(-2.0 * 3.141592653589793 * kOnsetHighPassHz / sampleRate_);
 	fastDown_ = stepFor(0.020, sampleRate_);
 	slowStep_ = stepFor(kOnsetSlowSeconds, sampleRate_);
 	minHitSamples_ = static_cast<uint64_t>(std::max(1L, std::lround(kMinHitSeconds * sampleRate_)));
@@ -74,6 +86,7 @@ void Murmuration::prepare(double sampleRate) {
 	dampStep_ = 1.0 - std::exp(-1.0 / std::max(1.0, kLoopDampSeconds * sampleRate_));
 	loopHighPassStep_ = 1.0 - std::exp(-2.0 * 3.141592653589793 * kLoopHighPassHz / sampleRate_);
 	toneStep_ = 1.0 - std::exp(-2.0 * 3.141592653589793 * kToneCornerHz / sampleRate_);
+	keptStep_ = 1.0 - std::exp(-static_cast<double>(kTickSamples) / std::max(1.0, kLoopMakeupSeconds * sampleRate_));
 	coherenceStep_ = 1.0 - std::exp(-1.0 / std::max(1.0, kCoherenceSeconds * sampleRate_));
 	loopRelease_ = std::exp(-1.0 / std::max(1.0, kLoopLimiterReleaseSeconds * sampleRate_));
 	mix_.prepare(sampleRate_);
@@ -87,6 +100,7 @@ void Murmuration::reset() noexcept {
 	sampleCount_ = 0;
 	onsetFast_ = 0.0f;
 	onsetSlow_ = 0.0f;
+	onsetLowL_ = onsetLowR_ = 0.0;
 	armed_ = true;
 	sinceHit_ = minHitSamples_; // a hit at the very first sample is allowed
 	hits_ = 0;
@@ -101,6 +115,11 @@ void Murmuration::reset() noexcept {
 	loopL_ = loopR_ = 0.0;
 	loopLowL_ = loopLowR_ = 0.0;
 	toneLowL_ = toneLowR_ = 0.0;
+	tickWritten_ = tickReturned_ = 0.0;
+	keptLog_ = 0.0;
+	makeup_ = 1.0;
+	std::fill(writtenHistory_.begin(), writtenHistory_.end(), 0.0);
+	historyHead_ = 0;
 	std::fill(loopLineL_.begin(), loopLineL_.end(), 0.0f);
 	std::fill(loopLineR_.begin(), loopLineR_.end(), 0.0f);
 	loopHead_ = 0;
@@ -208,30 +227,43 @@ void Murmuration::startGrain(int bird) noexcept {
 
 float Murmuration::readAt(const std::vector<float>& buf, double lag) const noexcept {
 	// LAG 0 IS THE NEWEST SAMPLE, the one just behind the write head, so a lag of L samples is the input L samples
-	// ago exactly. Fractional lags interpolate linearly.
-	const double size = static_cast<double>(buf.size());
+	// ago exactly. Fractional lags interpolate on a 4-point Hermite (`hermite`).
+	const size_t n = buf.size();
+	const double size = static_cast<double>(n);
 	double pos = static_cast<double>(writeHead_) - 1.0 - lag;
 	pos -= std::floor(pos / size) * size;
-	const auto i0 = static_cast<size_t>(pos);
-	const double frac = pos - static_cast<double>(i0);
-	const size_t i1 = i0 + 1 < buf.size() ? i0 + 1 : 0;
-	const float a = buf[i0 < buf.size() ? i0 : 0];
-	if (frac == 0.0) {
-		return a;
+	size_t i0 = static_cast<size_t>(pos);
+	if (i0 >= n) {
+		i0 = 0;
 	}
-	return static_cast<float>(static_cast<double>(a) + (static_cast<double>(buf[i1]) - static_cast<double>(a)) * frac);
+	const double frac = pos - static_cast<double>(i0);
+	if (frac == 0.0) {
+		return buf[i0];
+	}
+	const size_t im = i0 == 0 ? n - 1 : i0 - 1;
+	const size_t i1 = i0 + 1 < n ? i0 + 1 : 0;
+	const size_t i2 = i1 + 1 < n ? i1 + 1 : 0;
+	return static_cast<float>(hermite(buf[im], buf[i0], buf[i1], buf[i2], frac));
 }
 
 double Murmuration::lineAt(const std::vector<float>& line, double lag) const noexcept {
-	// LAG 0 IS THE NEWEST SAMPLE, as in the buffer; fractional lags interpolate linearly.
-	const double size = static_cast<double>(line.size());
+	// LAG 0 IS THE NEWEST SAMPLE, as in the buffer; fractional lags interpolate on the same 4-point Hermite.
+	const size_t n = line.size();
+	const double size = static_cast<double>(n);
 	double pos = static_cast<double>(loopHead_) - 1.0 - lag;
 	pos -= std::floor(pos / size) * size;
-	const auto i0 = static_cast<size_t>(pos);
+	size_t i0 = static_cast<size_t>(pos);
+	if (i0 >= n) {
+		i0 = 0;
+	}
 	const double frac = pos - static_cast<double>(i0);
-	const size_t i1 = i0 + 1 < line.size() ? i0 + 1 : 0;
-	const double a = line[i0 < line.size() ? i0 : 0];
-	return frac == 0.0 ? a : a + (static_cast<double>(line[i1]) - a) * frac;
+	if (frac == 0.0) {
+		return line[i0];
+	}
+	const size_t im = i0 == 0 ? n - 1 : i0 - 1;
+	const size_t i1 = i0 + 1 < n ? i0 + 1 : 0;
+	const size_t i2 = i1 + 1 < n ? i1 + 1 : 0;
+	return hermite(line[im], line[i0], line[i1], line[i2], frac);
 }
 
 double Murmuration::loopRead(const std::vector<float>& line) const noexcept {
@@ -424,9 +456,21 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 			xr = 0.0f;
 		}
 
-		// THE FLOCK MOVES ON THE FIXED GRID.
+		// THE FLOCK MOVES ON THE FIXED GRID — and the written power's history takes its entry for this tick.
 		if (sampleCount_ % static_cast<uint64_t>(kTickSamples) == 0) {
 			tick();
+			// THE MAKE-UP'S MEASURE: this tick's returned energy against the energy written one pass before it. A tick
+			// with too little of either says nothing and leaves the estimate where it was.
+			const size_t back = std::min(writtenHistory_.size() - 1, loopLength_ / static_cast<size_t>(kTickSamples));
+			const double passAgo = writtenHistory_[(historyHead_ + writtenHistory_.size() - back + 1) % writtenHistory_.size()];
+			if (passAgo > 1.0e-14 && tickReturned_ > 1.0e-14) {
+				keptLog_ += (std::log(tickReturned_ / passAgo) - keptLog_) * keptStep_;
+			}
+			makeup_ = loopMakeup(keptLog_);
+			historyHead_ = (historyHead_ + 1) % writtenHistory_.size();
+			writtenHistory_[historyHead_] = tickWritten_;
+			tickWritten_ = 0.0;
+			tickReturned_ = 0.0;
 		}
 
 		// LINGER: the feedback glides after the flock's agitation (exactly 0 for a settled flock, where it is put out),
@@ -447,8 +491,11 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 		if (std::fabs(loopLowR_) < 1.0e-12) {
 			loopLowR_ = 0.0;
 		}
-		const double fedL = loopL_ - loopLowL_;
-		const double fedR = loopR_ - loopLowR_;
+		// THE MAKE-UP: the return brought back to the power that was written a pass before it (followed slowly, so the
+		// ratio is the loop's own gain, not one moment's), only while something is fed back at all.
+		tickReturned_ += (loopL_ - loopLowL_) * (loopL_ - loopLowL_);
+		const double fedL = (loopL_ - loopLowL_) * makeup_;
+		const double fedR = (loopR_ - loopLowR_) * makeup_;
 		if (std::fabs(loopL_) < 1.0e-12) {
 			loopL_ = 0.0; // a damped loop decaying toward silence lands ON it, not in the denormals
 		}
@@ -461,8 +508,9 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 		// THE LIMITER: the fed-back cloud held under kLoopCeiling, whatever the coherence estimate missed.
 		loopPeak_ = std::max(std::max(std::fabs(fedL), std::fabs(fedR)), loopPeak_ * loopRelease_);
 		const double limit = loopPeak_ > kLoopCeiling ? kLoopCeiling / loopPeak_ : 1.0;
-		// REGEN: the same return at a constant gain (held with Linger's under kMaxTotalFeedback), through Tone's tilt.
-		const double regen = regenGain(target_.regen, feedback_);
+		// REGEN: the same return at a constant gain, held with Linger's to the pair's cap together, through Tone's tilt.
+		const LoopGains gains = loopGains(feedback_, target_.regen);
+		const double regen = gains.regen;
 		const double tilt = toneTilt(target_.tone);
 		toneLowL_ += (fedL - toneLowL_) * toneStep_;
 		toneLowR_ += (fedR - toneLowR_) * toneStep_;
@@ -475,11 +523,22 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 		const double echoL = regen > 0.0 ? regen * limit * tilted(fedL, toneLowL_, tilt) : 0.0;
 		const double echoR = regen > 0.0 ? regen * limit * tilted(fedR, toneLowR_, tilt) : 0.0;
 
-		// THE PREDATOR LISTENS to max(|L|, |R|) of the input AND Regen's echo — so a loud echo startles the flock again —
-		// fast against slow, armed, not within kMinHitSeconds of the last. (Linger's own return does not reach it: Linger
-		// keeps a cloud alive; only Regen is an echo of what was played.)
-		const float level = static_cast<float>(std::max(std::fabs(static_cast<double>(xl) + echoL),
-		                                                std::fabs(static_cast<double>(xr) + (mono ? echoL : echoR))));
+		// THE PREDATOR LISTENS to max(|L|, |R|) of the input — and of Regen's echo too while Startle is on, so a loud echo
+		// startles the flock again — fast against slow, armed, not within kMinHitSeconds of the last. (Linger's return
+		// never reaches it: Linger keeps a cloud alive; only Regen is an echo of what was played.)
+		const double heardL = target_.startle ? echoL : 0.0;
+		const double heardR = target_.startle ? (mono ? echoL : echoR) : 0.0;
+		const double hearL = static_cast<double>(xl) + heardL;
+		const double hearR = static_cast<double>(xr) + heardR;
+		onsetLowL_ += (hearL - onsetLowL_) * onsetHighPassStep_;
+		onsetLowR_ += (hearR - onsetLowR_) * onsetHighPassStep_;
+		if (std::fabs(onsetLowL_) < 1.0e-12) {
+			onsetLowL_ = 0.0;
+		}
+		if (std::fabs(onsetLowR_) < 1.0e-12) {
+			onsetLowR_ = 0.0;
+		}
+		const float level = static_cast<float>(std::max(std::fabs(hearL - onsetLowL_), std::fabs(hearR - onsetLowR_)));
 		onsetFast_ = floored(onsetFast_ + (level - onsetFast_) * (level > onsetFast_ ? fastUp_ : fastDown_));
 		onsetSlow_ = floored(onsetSlow_ + (level - onsetSlow_) * slowStep_);
 		++sinceHit_;
@@ -493,9 +552,14 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 			armed_ = true;
 		}
 
-		const bool fed = feedback_ > 0.0 || regen > 0.0;
-		const float writeL = fed ? fedBack(static_cast<double>(xl) + feedback_ * limit * fedL + echoL) : xl;
-		const float writeR = mono ? writeL : (fed ? fedBack(static_cast<double>(xr) + feedback_ * limit * fedR + echoR) : xr);
+		const bool fed = gains.linger > 0.0 || regen > 0.0;
+		// WHAT WAS WRITTEN, followed for the make-up: the buffer's whole input, the fed-back part included.
+		{
+			const double wl = static_cast<double>(xl) + (fed ? gains.linger * limit * fedL + echoL : 0.0);
+			tickWritten_ += wl * wl;
+		}
+		const float writeL = fed ? fedBack(static_cast<double>(xl) + gains.linger * limit * fedL + echoL) : xl;
+		const float writeR = mono ? writeL : (fed ? fedBack(static_cast<double>(xr) + gains.linger * limit * fedR + echoR) : xr);
 
 		// THE BUFFER: written unless Roost holds it.
 		if (!roost) {
@@ -519,8 +583,10 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 		// (measured: pooling both panned channels let the two roads' boosts differ).
 		double readsPower = 0.0; ///< the windows' mean of the left reads' own power
 		double plainMix = 0.0;   ///< the windows' mix of the left reads, unpanned
-		// WHAT LINGER'S LOOP TAKES: the same cloud before Distance — Distance colours what is heard, and fed round the
-		// loop it would compound (measured: a full-Linger tail -11 dB in its first second, against -4 without it).
+		// WHAT LINGER'S LOOP TAKES: the same reads before Distance AND BEFORE PAN — both colour what is heard, and fed
+		// round the loop each would compound. Measured: Distance cost a full-Linger tail 7 dB in its first second; the
+		// balance pan cost each channel ~1.2 dB a pass at the default Wingspan, so even a Regen past unity died at
+		// -15 dB a second. Every bird pans what it reads on the next pass anyway.
 		double loopWetL = 0.0;
 		double loopWetR = 0.0;
 		if (tapsMode_) {
@@ -558,14 +624,14 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 				const double xlRead = readAt(bufL_, t.lag);
 				d.l = t.distStep >= 1.0 ? xlRead : d.l + (xlRead - d.l) * t.distStep; // step 1 IS the read, exactly
 				wetL += t.gainL * t.distGain * d.l;
-				loopWetL += t.gainL * xlRead;
+				loopWetL += xlRead;
 				plainMix += xlRead;
 				readsPower += xlRead * xlRead;
 				if (!mono) {
 					const double xr2 = readAt(bufR_, t.lag);
 					d.r = t.distStep >= 1.0 ? xr2 : d.r + (xr2 - d.r) * t.distStep;
 					wetR += t.gainR * t.distGain * d.r;
-					loopWetR += t.gainR * xr2;
+					loopWetR += xr2;
 				}
 			}
 			wetL /= static_cast<double>(birdCount_);
@@ -595,14 +661,14 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 				const double xlRead = readAt(bufL_, lag);
 				d.l = g.distStep >= 1.0 ? xlRead : d.l + (xlRead - d.l) * g.distStep; // step 1 IS the read, exactly
 				wetL += w * g.gainL * g.distGain * d.l;
-				loopWetL += w * g.gainL * xlRead;
+				loopWetL += w * xlRead;
 				plainMix += w * xlRead;
 				readsPower += w * xlRead * xlRead;
 				if (!mono) {
 					const double xr2 = readAt(bufR_, lag);
 					d.r = g.distStep >= 1.0 ? xr2 : d.r + (xr2 - d.r) * g.distStep;
 					wetR += w * g.gainR * g.distGain * d.r;
-					loopWetR += w * g.gainR * xr2;
+					loopWetR += w * xr2;
 				}
 				++g.phase;
 			}

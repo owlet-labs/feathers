@@ -56,6 +56,7 @@ MurmurationExpanded::MurmurationExpanded(backplane::DeviceHost& host, WidgetRegi
 	reverse_ = knob(mur::Param::Reverse, "Reverse");
 	regen_ = knob(mur::Param::Regen, "Regen");
 	tone_ = knob(mur::Param::Tone, "Tone");
+	startle_ = std::make_unique<SwitchChip>(control(mur::Param::Startle), "Startle");
 	roost_ = std::make_unique<SwitchChip>(control(mur::Param::Roost), "Roost");
 	linger_ = knob(mur::Param::Linger, "Linger");
 	arp_ = std::make_unique<ZoneCoordCell>(control(mur::Param::Arp), "Arp",
@@ -67,7 +68,7 @@ MurmurationExpanded::MurmurationExpanded(backplane::DeviceHost& host, WidgetRegi
 	mix_ = knob(mur::Param::Mix, "Mix");
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> { mode_.get(), view_.get(), flock_.get(), cohesion_.get(),
 	                                                                regroup_.get(), seed_.get(), depth_.get(), distance_.get(), grain_.get(),
-	                                                                envelope_.get(), steps_.get(), reverse_.get(), regen_.get(), tone_.get(), roost_.get(), linger_.get(), arp_.get(), sync_.get(), rate_.get(),
+	                                                                envelope_.get(), steps_.get(), reverse_.get(), regen_.get(), tone_.get(), startle_.get(), roost_.get(), linger_.get(), arp_.get(), sync_.get(), rate_.get(),
 	                                                                mix_.get() }) {
 		addChild(f);
 	}
@@ -168,6 +169,8 @@ void MurmurationExpanded::layOut() {
 	regenX_ = left + 4.0f * kCell + kGroupGap;
 	regen_->setBounds(regenX_, y, kCell, kCellHeight);
 	tone_->setBounds(regenX_ + kCell, y, kCell, kCellHeight);
+	startle_->setBounds(regenX_ + 2.0f * kCell + 4.0f, y + (kCellHeight - SwitchChip::kHeight) * 0.5f, kChipWidth,
+	                    SwitchChip::kHeight);
 	y += kCellHeight + kRowGap;
 
 	// THE MASTER STRIP: Roost on the left; Mix — the one reached for most — last.
@@ -206,7 +209,7 @@ void MurmurationExpanded::draw(visage::Canvas& canvas) {
 		canvas.text("GRAINS", label, visage::Font::kLeft, x, groupsY_, 4.0f * kCell, kLabelHeight);
 	}
 	canvas.text("LINGER", label, visage::Font::kLeft, kPad, lingerY_, 4.0f * kCell, kLabelHeight);
-	canvas.text("REGEN", label, visage::Font::kLeft, regenX_, lingerY_, 2.0f * kCell, kLabelHeight);
+	canvas.text("REGEN", label, visage::Font::kLeft, regenX_, lingerY_, 3.0f * kCell, kLabelHeight);
 	canvas.setColor(withAlpha(kLine, plot::kCoarseAlpha));
 	canvas.segment(kPad, stripY_, width() - kPad, stripY_, plot::kLineWidth, true);
 }
@@ -229,6 +232,7 @@ visage::Frame* MurmurationExpanded::widgetForTest(mur::Param p) const {
 	case mur::Param::Reverse: return reverse_.get();
 	case mur::Param::Regen: return regen_.get();
 	case mur::Param::Tone: return tone_.get();
+	case mur::Param::Startle: return startle_.get();
 	case mur::Param::Roost: return roost_.get();
 	case mur::Param::Linger: return linger_.get();
 	case mur::Param::Arp: return arp_.get();

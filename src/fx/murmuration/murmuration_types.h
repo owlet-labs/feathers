@@ -110,6 +110,7 @@ enum class Param : int {
 	Rate,     ///< log2(seconds): the loop's step in Free
 	Regen,    ///< a constant feedback round the same loop, ungated by the flock, 0..1
 	Tone,     ///< Regen's tilt, 0..1 centred: darker below, brighter above
+	Startle,  ///< whether Regen's echoes reach the predator (Off/On): Off, they enter after it
 	Roost,    ///< freeze the buffer (Off/On)
 	Mix,      ///< dry to flock, 0..1
 	Seed,     ///< the flock's random stream
@@ -164,6 +165,9 @@ inline constexpr double kRegroupLog2Default = -0.736965594166206; // log2(0.6)
 /// never fires twice within kMinHitSeconds. max(|L|,|R|) rather than the sum so a mono call (both channels the same
 /// buffer) and a stereo call with the right channel silent see the same detector — the mono road is the stereo
 /// road's left (CLAUDE.md).
+/// THE PREDATOR HEARS THROUGH A HIGH-PASS at kOnsetHighPassHz, so DC and rumble — and a loop's low end, with Startle
+/// on — cannot keep it firing; a hit is a transient, and transients live above it.
+inline constexpr double kOnsetHighPassHz = 30.0;
 inline constexpr double kOnsetFastSeconds = 0.001;
 inline constexpr double kOnsetSlowSeconds = 0.100;
 inline constexpr float kOnsetRatio = 2.0f;  // +6 dB over the slow level
@@ -327,19 +331,35 @@ inline constexpr double kShifterWindowSeconds = 0.040;
 //
 // REGEN takes the same loop return Linger does (one step behind, through the arp's shift, damped and high-passed) and
 // adds it to the input at a constant gain — not gated by the flock, so a gathered flock under Regen is a clean echo
-// every step, and a scattered one an echoing cloud. UNLIKE LINGER IT ENTERS BEFORE THE PREDATOR: a loud enough echo
-// startles the flock again, so the cloud can keep re-scattering itself. TONE tilts what Regen feeds back — darker
-// below the centre (toward a one-pole low-pass at kToneCornerHz), brighter above (toward what that low-pass leaves) —
-// both a convex mix of the signal and a filtered copy, so no setting gains; flat, exactly, at the centre. Linger and
-// Regen together are held under kMaxTotalFeedback.
-inline constexpr double kMaxRegen = 0.9;
-inline constexpr double kMaxTotalFeedback = 0.95;
+// every step, and a scattered one an echoing cloud. It enters AFTER the predator unless STARTLE is on, when a loud
+// enough echo startles the flock again and the cloud can keep re-scattering itself. TONE tilts what Regen feeds back
+// — darker below the centre (toward a one-pole low-pass at kToneCornerHz), brighter above (toward what that low-pass
+// leaves) — a convex mix of the signal and a filtered copy, so no setting gains; flat, exactly, at the centre.
+//
+// **THE TOP OF REGEN IS JUST PAST UNITY, AND THE LOOP SUSTAINS THERE** — Delay's feedback over 100%, which is a delay's
+// oldest instrument: the loop's own losses (its damping, its high-pass) would otherwise end even a full Regen, and the
+// loop limiter holds what grows at 0 dBFS. A device that sustains by design stays awake (CLAUDE.md). LINGER AND REGEN
+// SHARE kMaxTotalFeedback: past it BOTH are scaled down together, so neither crowds the other out (measured, before:
+// with the pair capped at 0.95 and Linger taking 0.93 at full agitation, a full Regen was left 0.02 — off).
+inline constexpr double kMaxRegen = 1.02;
+inline constexpr double kMaxTotalFeedback = 1.02;
 inline constexpr double kToneCornerHz = 1200.0;
 
-/// THE GAIN REGEN GIVES, given what Linger already gives: Regen's own, and no more than leaves the pair under the cap.
-[[nodiscard]] inline double regenGain(float regen, double lingerFeedback) noexcept {
+/// LINGER'S AND REGEN'S GAINS, held to the pair's cap together: each is what it asks while the pair fits, and both are
+/// scaled by the same factor when it does not.
+struct LoopGains {
+	double linger = 0.0;
+	double regen = 0.0;
+};
+[[nodiscard]] inline LoopGains loopGains(double lingerFeedback, float regen) noexcept {
 	const double r = kMaxRegen * static_cast<double>(std::clamp(regen, 0.0f, 1.0f));
-	return std::clamp(std::min(r, kMaxTotalFeedback - lingerFeedback), 0.0, kMaxRegen);
+	const double l = std::max(lingerFeedback, 0.0);
+	const double total = l + r;
+	if (total <= kMaxTotalFeedback) {
+		return { l, r };
+	}
+	const double scale = kMaxTotalFeedback / total;
+	return { l * scale, r * scale };
 }
 
 /// TONE'S TILT, -1 (dark) .. +1 (bright), from the 0..1 knob; exactly 0 at the centre.
@@ -375,6 +395,22 @@ inline constexpr double kLoopDampSeconds = 0.000033;
 /// crossfade modulates what it reads, each pass resamples that again, and the debris recirculates (measured with the
 /// arp on: 20 ms windows of the tail whose mean swung ±0.15). A gentle one-pole under the music keeps it out.
 inline constexpr double kLoopHighPassHz = 40.0;
+
+/// THE LOOP KEEPS THE GAIN IT IS ASKED FOR: each tick, the energy coming back round the loop is compared with the
+/// energy written exactly one pass before it — what a pass really keeps — and that ratio, smoothed in the log domain
+/// over kLoopMakeupSeconds, is made up to what Linger and Regen ask, by at most kMaxLoopMakeup. A scattered flock's
+/// spread of delays recirculated pass after pass is a repeated comb, and on balance it drains the loop: measured with
+/// Regen past unity, a gathered flock held its tail at the limiter and a scattered one fell 15 dB a second. THE RATIO
+/// IS SMOOTHED, NOT THE ENERGIES: smoothed energies lag a decaying loop, so the pass-ago one read high and the make-up
+/// over-corrected (measured: a full Linger, meant to fall 15 dB over two seconds, held level). Make-up only (never
+/// below 1), with the loop limiter behind it.
+inline constexpr double kLoopMakeupSeconds = 0.3;
+inline constexpr double kMaxLoopMakeup = 4.0;
+/// THE MAKE-UP FOR A PASS THAT KEEPS `keptLog` (the natural log of returned over written energy): what restores the
+/// loss, between 1 and kMaxLoopMakeup.
+[[nodiscard]] inline double loopMakeup(double keptLog) noexcept {
+	return std::clamp(std::exp(-0.5 * keptLog), 1.0, kMaxLoopMakeup);
+}
 /// A FED-BACK SAMPLE UNDER THIS (-120 dBFS) IS WRITTEN AS EXACT ZERO, so a lingering tail ends in exact silence
 /// rather than decaying through the denormals forever (the tail-reaches-zero rule, CLAUDE.md). -120 dB is under any
 /// listener's floor and ends a full-Linger tail 2× its decay time after the input, not 2.7× at -160.
@@ -648,6 +684,10 @@ inline constexpr fx::ParamDesc kParamDescs[] = {
 	 .modulatable = true, .offsetsMayLeaveRange = false,
 	 .tooltip = "Regen's colour: each echo darker below the centre, brighter above it",
 	 .centred = true},
+	{.key = "murm_startle", .name = "Murmuration Startle",
+	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
+	 .modulatable = true, .offsetsMayLeaveRange = false,
+	 .tooltip = "Whether Regen's echoes startle the flock again — on, a loud echo scatters the birds like a new hit"},
 	{.key = "murm_roost", .name = "Murmuration Roost",
 	 .min = 0.0, .max = 1.0, .def = 0.0, .stepped = true, .unit = fx::ParamUnit::Choice, .names = kOffOnNames,
 	 .modulatable = true, .offsetsMayLeaveRange = false,
@@ -689,6 +729,7 @@ struct Settings {
 	float rate = static_cast<float>(kRateLog2Default);
 	float regen = 0.0f;
 	float tone = 0.5f;
+	bool startle = false;
 	bool roost = false;
 	float mix = 0.5f;
 	int seed = 1;

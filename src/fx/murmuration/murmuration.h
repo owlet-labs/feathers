@@ -88,6 +88,8 @@ public:
 	/// THE FEEDBACK LINGER IS GIVING right now, and how unsettled the flock was at the last tick.
 	[[nodiscard]] double feedbackForTest() const noexcept { return feedback_; }
 	[[nodiscard]] float agitationForTest() const noexcept { return agitation_; }
+	/// THE LOOP'S MAKE-UP right now (1: the loop keeps what it is asked to on its own).
+	[[nodiscard]] double makeupForTest() const noexcept { return makeup_; }
 	/// THE LOOP'S STEP IN SAMPLES, and how many passes it has made since the cloud began (the arp's note index).
 	[[nodiscard]] size_t loopLengthForTest() const noexcept { return loopLength_; }
 	[[nodiscard]] uint64_t passForTest() const noexcept { return pass_; }
@@ -159,6 +161,9 @@ private:
 
 	/// THE PREDATOR'S STATE: a fast and a slow follower of max(|L|,|R|), whether it is armed, and how long since
 	/// its last hit.
+	double onsetLowL_ = 0.0; ///< the predator's high-pass: the low end it follows and takes away, per channel
+	double onsetLowR_ = 0.0;
+	double onsetHighPassStep_ = 1.0;
 	float onsetFast_ = 0.0f;
 	float onsetSlow_ = 0.0f;
 	bool armed_ = true;
@@ -188,6 +193,15 @@ private:
 	double loopLowL_ = 0.0; ///< the loop's high-pass: what it takes away, followed
 	double loopLowR_ = 0.0;
 	double loopHighPassStep_ = 0.0;
+	/// THE LOOP'S MAKE-UP: this tick's written and returned energy, the written energy's history (one entry a tick, long
+	/// enough for the longest pass), the smoothed log of what a pass keeps, and the gain that restores it.
+	double tickWritten_ = 0.0;
+	double tickReturned_ = 0.0;
+	std::vector<double> writtenHistory_;
+	size_t historyHead_ = 0;
+	double keptLog_ = 0.0;
+	double keptStep_ = 1.0;
+	double makeup_ = 1.0;
 	/// THE RECIRCULATION LINE: the cloud's last kLoopSeconds, per channel, read back kLoopSeconds later into the
 	/// buffer's write. Allocated in `prepare`, as the buffer is.
 	std::vector<float> loopLineL_;

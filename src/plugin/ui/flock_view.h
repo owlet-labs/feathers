@@ -30,13 +30,15 @@
 #include <visage/ui.h>
 
 #include <array>
+#include <string>
 #include <vector>
 
 // THE FLOCK — Murmuration's hero, on its card and in its window alike: the birds as the engine publishes them, and the
 // three controls that say what the picture's space MEANS as handles on it.
 //
 //   ┌────────────▲────────────┐   each bird a dot: across = pan, up = pitch, far in depth smaller and dimmer, with a
-//   │   · ·   ╭──○──╮  ·      │   short fading trail; the sky flashes when the predator strikes.
+//   │   · ·   ╭──○──╮  ·      │   short fading trail, in the ink colour (the handles are the value and accent colours,
+//   │         │     │         │   so a bird is never mistaken for one); the sky flashes when the predator strikes.
 //   ◀  ·  ·   │  +  │    ·    ▶   WINGSPAN — ◀ ▶ on two faint verticals: how far across the flock pans.
 //   │    ·    ╰─────╯  ·      │   ALTITUDE — ▲ ▼ on two faint horizontals: how far up and down it pitches (Grains only).
 //   └────────────▼────────────┘   FEAR — the circle round home: roughly how far a hit throws the birds; its handle ○.
@@ -89,6 +91,12 @@ public:
 	/// WHICH HANDLE A PRESS AT `p` TAKES, or -1: the nearest centre within its grab radius (`ModHandle::nearest`).
 	[[nodiscard]] int handleAt(visage::Point p) const;
 	[[nodiscard]] static Dot dotOf(float across, float height, float depth) noexcept;
+	/// WHAT A HANDLE SAYS beside it while the picture is hovered: its name, and its value when it is the one under the
+	/// pointer or in the hand — so the handles explain themselves even where a tooltip does not come up.
+	[[nodiscard]] std::string labelOf(int handle, bool withValue) const;
+	/// WHETHER A HANDLE IS THE ACTIVE ONE — under the pointer or in the hand, either of a mirrored pair counting.
+	[[nodiscard]] bool isActive(int handle) const;
+	[[nodiscard]] bool labelsShownForTest() const noexcept { return hovering_ || dragging_ >= 0; }
 
 private:
 	[[nodiscard]] device::Modulatable& controlOf(int handle) const;
@@ -106,6 +114,8 @@ private:
 	std::array<ModHandle, 3> mods_ {}; ///< wingspan, altitude, fear
 	bool altitudeLive_ = true;
 	int dragging_ = -1;
+	bool hovering_ = false; ///< the pointer is over the picture: the handles say their names
+	int hovered_ = -1;      ///< the handle under the pointer, which says its value too
 	bool gestureOpen_ = false;
 	Model model_ {};
 	int lastHitSeq_ = -1;

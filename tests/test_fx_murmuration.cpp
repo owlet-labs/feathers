@@ -784,8 +784,8 @@ TEST_CASE("Regen on a gathered flock is a clean echo every step, at its gain; To
 	const float second = peakNear(echoes, 0.2);
 	const float third = peakNear(echoes, 0.3);
 	CHECK(first > 0.15f);                     // the first echo, a step after the click
-	CHECK(second / first == doctest::Approx(0.8 * 0.9).epsilon(0.25)); // each echo Regen's gain (0.9 x 0.8) of the last
-	CHECK(third / second == doctest::Approx(0.8 * 0.9).epsilon(0.25));
+	CHECK(second / first == doctest::Approx(0.8 * mur::kMaxRegen).epsilon(0.25)); // each echo Regen's gain of the last
+	CHECK(third / second == doctest::Approx(0.8 * mur::kMaxRegen).epsilon(0.25));
 	// AND BETWEEN THE ECHOES, SILENCE: a clean echo, not a smear (the gathered flock reads the newest sample).
 	float between = 0.0f;
 	for (size_t i = static_cast<size_t>(0.13 * kSampleRate); i < static_cast<size_t>(0.19 * kSampleRate); ++i) {
@@ -800,41 +800,114 @@ TEST_CASE("Regen on a gathered flock is a clean echo every step, at its gain; To
 	CHECK(peakNear(play(0.8f, 1.0f), 0.2) > peakNear(play(0.8f, 0.0f), 0.2));
 }
 
-TEST_CASE("Regen's echoes startle the flock again; Linger and Regen together stay under the cap") {
-	// ONE CLICK, a loud Regen: the echoes pass the predator, so the flock is startled more than once.
-	mur::Settings s {};
-	s.cohesion = 1.0f;
-	s.fear = 0.5f;
-	s.mix = 1.0f;
-	s.linger = 0.0f;
-	s.regen = 1.0f;
-	s.rate = static_cast<float>(std::log2(0.15));
-	mur::Murmuration e;
-	e.prepare(kSampleRate);
-	e.setTarget(s);
-	settle(e, 6.0);
-	std::vector<float> in(static_cast<size_t>(1.0 * kSampleRate), 0.0f);
-	in[10] = 0.9f;
-	(void)render(e, in, 256);
-	CHECK(e.hitsForTest() >= 2);
-	// AND WITHOUT REGEN THAT CLICK IS ONE HIT.
-	mur::Settings quietRegen = s;
-	quietRegen.regen = 0.0f;
-	mur::Murmuration q;
-	q.prepare(kSampleRate);
-	q.setTarget(quietRegen);
-	settle(q, 6.0);
-	(void)render(q, in, 256);
-	CHECK(q.hitsForTest() == 1);
-	// THE CAP: Regen gives only what Linger leaves under kMaxTotalFeedback.
-	CHECK(mur::regenGain(1.0f, 0.0) == doctest::Approx(mur::kMaxRegen));
-	CHECK(mur::regenGain(1.0f, 0.9) == doctest::Approx(mur::kMaxTotalFeedback - 0.9));
-	CHECK(mur::regenGain(0.0f, 0.5) == 0.0);
-	CHECK(mur::regenGain(1.0f, 0.97) == 0.0);
+TEST_CASE("with Startle on, Regen's echoes startle the flock again; off, they enter after the predator") {
+	const auto hitsFor = [](float regen, bool startle) {
+		mur::Settings s {};
+		s.cohesion = 1.0f;
+		s.fear = 0.5f;
+		s.mix = 1.0f;
+		s.linger = 0.0f;
+		s.regen = regen;
+		s.startle = startle;
+		s.rate = static_cast<float>(std::log2(0.15));
+		mur::Murmuration e;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		settle(e, 6.0);
+		std::vector<float> in(static_cast<size_t>(1.0 * kSampleRate), 0.0f);
+		in[10] = 0.9f;
+		(void)render(e, in, 256);
+		return e.hitsForTest();
+	};
+	CHECK(hitsFor(1.0f, true) >= 2);  // one click, and its echoes startle the flock again
+	CHECK(hitsFor(1.0f, false) == 1); // the same echoes, entering after the predator: only the click
+	CHECK(hitsFor(0.0f, true) == 1);  // no echoes, nothing to startle with
+}
+
+TEST_CASE("Linger and Regen share one cap, scaled together; Tone's tilt is convex") {
+	// WHILE THE PAIR FITS, each is what it asks.
+	CHECK(mur::loopGains(0.5, 0.25f).linger == doctest::Approx(0.5));
+	CHECK(mur::loopGains(0.5, 0.25f).regen == doctest::Approx(0.25 * mur::kMaxRegen));
+	// PAST IT, BOTH ARE SCALED BY THE SAME FACTOR, so neither crowds the other out (measured before: a full Regen left
+	// 0.02 by a Linger at 0.93).
+	const mur::LoopGains full = mur::loopGains(0.93, 1.0f);
+	CHECK(full.linger + full.regen == doctest::Approx(mur::kMaxTotalFeedback));
+	CHECK(full.regen / full.linger == doctest::Approx(mur::kMaxRegen / 0.93));
+	CHECK(mur::loopGains(0.0, 0.0f).regen == 0.0);
 	// TONE'S TILT is a convex mix: flat exactly at the centre, never more than the larger of signal and copy.
 	CHECK(mur::tilted(0.7, 0.2, mur::toneTilt(0.5f)) == 0.7);
 	CHECK(mur::tilted(0.7, 0.2, -1.0) == doctest::Approx(0.2));
 	CHECK(mur::tilted(0.7, 0.2, 1.0) == doctest::Approx(0.5));
+	// THE MAKE-UP only ever adds back what a pass lost (in energy), never more than its cap.
+	CHECK(mur::loopMakeup(0.0) == 1.0);
+	CHECK(mur::loopMakeup(std::log(4.0)) == 1.0);               // a pass that gains is not turned down
+	CHECK(mur::loopMakeup(std::log(0.25)) == doctest::Approx(2.0)); // a quarter of the energy back: twice the amplitude
+	CHECK(mur::loopMakeup(std::log(1.0e-6)) == mur::kMaxLoopMakeup);
+}
+
+TEST_CASE("max Linger and max Regen sustain: the cloud is still sounding, near its level, many seconds on") {
+	// THE TOP OF REGEN IS PAST UNITY and the loop makes up what a scattered flock's comb of delays drains, so neither a
+	// gathered nor a scattered flock dies away (measured before: a scattered flock at full Regen fell 15 dB a second).
+	for (const bool gathered : { true, false }) {
+		CAPTURE(gathered);
+		mur::Settings s {};
+		s.cohesion = gathered ? 1.0f : 0.3f;
+		s.fear = gathered ? 0.0f : 0.8f;
+		s.mix = 1.0f;
+		s.linger = 1.0f;
+		s.regen = 1.0f;
+		mur::Murmuration e;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		if (gathered) {
+			settle(e, 6.0);
+		}
+		std::vector<float> in(static_cast<size_t>(0.5 * kSampleRate), 0.0f);
+		for (size_t i = 0; i < in.size(); ++i) {
+			in[i] = (i % 12000 < 1500) ? static_cast<float>(0.5 * std::sin(2.0 * kPi * 196.0 * static_cast<double>(i) / kSampleRate)) : 0.0f;
+		}
+		(void)render(e, in, 256, &in);
+		const Run tail = render(e, std::vector<float>(static_cast<size_t>(10.0 * kSampleRate), 0.0f), 256);
+		const auto rmsDb = [&](double a, double b) {
+			double sum = 0.0;
+			for (size_t i = static_cast<size_t>(a * kSampleRate); i < static_cast<size_t>(b * kSampleRate); ++i) {
+				sum += static_cast<double>(tail.left[i]) * static_cast<double>(tail.left[i]);
+			}
+			return 10.0 * std::log10(sum / ((b - a) * kSampleRate) + 1e-30);
+		};
+		const double early = rmsDb(0.0, 1.0);
+		const double late = rmsDb(8.0, 10.0);
+		CAPTURE(early);
+		CAPTURE(late);
+		CHECK(late > early - 15.0); // still there, within 15 dB, eight seconds on
+		CHECK(e.holdsTail());       // and the device says so: it sustains by design, so it stays awake
+	}
+}
+
+TEST_CASE("the predator ignores DC and rumble: a step, an offset or a 15 Hz swell is not a hit") {
+	// THROUGH ITS HIGH-PASS, a DC step settles to nothing, and a slow swell under 30 Hz never jumps over the slow level.
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(quiet());
+	std::vector<float> in(static_cast<size_t>(2.0 * kSampleRate), 0.0f);
+	for (size_t i = 0; i < in.size(); ++i) {
+		const double t = static_cast<double>(i) / kSampleRate;
+		in[i] = static_cast<float>(0.2 + 0.3 * std::sin(2.0 * kPi * 15.0 * t) * std::min(1.0, t / 0.5)); // offset and a swell
+	}
+	(void)render(e, in, 256);
+	CHECK(e.hitsForTest() <= 1); // at most the step at the very start
+	// AND A REAL HIT ON TOP IS STILL HEARD.
+	// (A hit is milliseconds long, as a drum's is: one sample barely moves a 1 ms follower over a signal this loud.)
+	std::vector<float> withHit = in;
+	for (size_t i = 0; i < static_cast<size_t>(0.01 * kSampleRate); ++i) {
+		withHit[static_cast<size_t>(1.5 * kSampleRate) + i] +=
+		    static_cast<float>(0.9 * std::sin(2.0 * kPi * 2000.0 * static_cast<double>(i) / kSampleRate));
+	}
+	mur::Murmuration h;
+	h.prepare(kSampleRate);
+	h.setTarget(quiet());
+	(void)render(h, withHit, 256);
+	CHECK(h.hitsForTest() == e.hitsForTest() + 1);
 }
 
 TEST_CASE("Mix 0 is the dry signal to the bit, whatever the flock is doing") {

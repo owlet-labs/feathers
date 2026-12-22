@@ -16,7 +16,8 @@ pitch, distance in depth is delay. A gathered flock is the dry sound; a scattere
 - **What only shapes the result**: Linger (how long the cloud lives on while the flock is in the air — it feeds
   itself until the birds settle) and what each pass round that loop does to the pitch: Arp (a Shimmer interval, or a
   little arpeggio climbing from each hit) at Sync's division of the beat or Rate's free time; Regen (a constant echo
-  round the same loop — clean when the flock is gathered, and loud echoes startle it again) and its Tone; Mix, Flock
+  round the same loop — clean when the flock is gathered; at its top the loop sustains) with its Tone, and Startle
+  (whether loud echoes startle the flock again); Mix, Flock
   (how many birds), Seed (which flock).
 
 The flock itself, drawn live from the engine, is the card's hero: what the player watches is what they hear.
@@ -34,6 +35,6 @@ The flock itself, drawn live from the engine, is the card's hero: what the playe
    back at the drop. For a held texture, press **Roost**.
 6. For little arps on the tail, raise **Linger** and pick an **Arp** family, synced to the song: each hit's cloud
    climbs a few notes of it as it lingers.
-7. For echoes, raise **Regen**: gathered, a clean synced delay; scattered, an echoing cloud that keeps startling
-   itself. **Tone** darkens or brightens each echo. For harmonised spray, set **Steps** to fifths and octaves; for
+7. For echoes, raise **Regen**: gathered, a clean synced delay; scattered, an echoing cloud — and with **Startle**
+   on, one that keeps startling itself. Regen at the top sustains like a delay past 100%. **Tone** darkens or brightens each echo. For harmonised spray, set **Steps** to fifths and octaves; for
    reverse swells, raise **Reverse**.

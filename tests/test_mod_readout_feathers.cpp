@@ -233,6 +233,7 @@ struct SceneStand {
 		(void)publishEditorLanes(bridge, params, synth);
 	}
 	void block() {
+		synth.setPreview(bridge.preview()); // as the plugin hands it each block: solo holds one sound
 		bridge.publishSoundWeights(synth.soundWeights());
 		params.setWeightSources(synth.soundWeights());
 		(void)publishEditorLanes(bridge, params, synth);
@@ -924,4 +925,48 @@ TEST_CASE("scenes reach: becoming DAW-bound changes only where an edit goes: hel
 	CHECK(offsetOf(1) == -0.2f);
 	CHECK(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 1, -0.3f));
 	CHECK(offsetOf(0) == 0.1f);
+}
+
+TEST_CASE("scenes, a reported repro: B is selected, a hand turns FM oscillator A's Level the way a knob does (touch, gesture, the host's service beats in between), and B holds the edit: the base is unchanged, the puck on A plays the old value, the puck on B the new one, and solo B plays the new one") {
+	namespace fsrc = feathers::fx::fmsource;
+	SceneStand s;
+	const size_t level = fmSourceKey("fmsrc_level");
+	ui::DeviceControl knob(*s.lane, s.source, fsrc::kDescriptor, level); // the card's control over the lane's host, as the FM card builds it
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	REQUIRE(std::popcount(s.bridge.soundWeights().live) >= 2);
+	const float base = s.lane->baseFieldAt(s.source, level);
+	REQUIRE(base > 0.6f);
+	s.bridge.setSoundEditTarget(1); // the selected card is sound B
+
+	// A DRAG: several turns, each a touch, a gesture and a value; the editor's beat (the slot service, the lane's, a block) runs between them.
+	for (const double v : { 0.8, 0.5, 0.3 }) {
+		knob.beginGesture();
+		knob.setValue(v);
+		knob.endGesture();
+		(void)s.bridge.serviceSlotRoads();
+		(void)s.lane->service();
+		s.blocks(2);
+	}
+	// B HOLDS THE EDIT; THE BASE IS UNCHANGED.
+	CHECK(s.lane->baseFieldAt(s.source, level) == base);
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.3 - static_cast<double>(base))).epsilon(1e-5));
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 0) == 0.0f);
+	CHECK(knob.value() == doctest::Approx(0.3).epsilon(1e-5));
+	// THE PUCK ON A: the old value. ON B: the new one.
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	REQUIRE(s.synth.soundWeights().at(0) > 0.99);
+	CHECK(s.lane->modulatedFieldAt(s.source, level) == doctest::Approx(base).epsilon(1e-4));
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 1.0);
+	s.blocks(40);
+	REQUIRE(s.synth.soundWeights().at(1) > 0.99);
+	CHECK(s.lane->modulatedFieldAt(s.source, level) == doctest::Approx(0.3).epsilon(1e-4));
+	// SOLO B with the puck back on A: the sound held alone is B, and it plays the new value.
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	s.bridge.setPreview(1);
+	s.blocks(40);
+	REQUIRE(s.synth.soundWeights().at(1) > 0.99);
+	CHECK(s.lane->modulatedFieldAt(s.source, level) == doctest::Approx(0.3).epsilon(1e-4));
 }

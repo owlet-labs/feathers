@@ -2099,18 +2099,19 @@ TEST_CASE("scenes through the whole plugin: a saved state with offsets, restored
 		double probe = 0.0;
 		REQUIRE(inst.chain()->scene_probe(inst.plugin(), CLAP_FEATHERS_SCENE_BASE, "fmsrc_level", 0, 0.0, &probe));
 		baseBefore = probe;
-		// THE DAW HOLDS THE CONTROL: exposed to the host, so the restore below makes the host write it.
-		REQUIRE(inst.chain()->scene_probe(inst.plugin(), CLAP_FEATHERS_SCENE_PIN, "fmsrc_level", 0, 0.0, nullptr));
-		for (int i = 0; i < 4; ++i) {
-			(void)inst.run();
-			inst.pumpMainThread();
-		}
 		REQUIRE(inst.chain()->scene_probe(inst.plugin(), CLAP_FEATHERS_SCENE_SELECT, "fmsrc_level", 1, 0.0, nullptr));
 		// ANOTHER SOUND HOLDS -0.7, and B holds an edit.
 		REQUIRE(inst.chain()->scene_probe(inst.plugin(), CLAP_FEATHERS_SCENE_SEED_OFFSET, "fmsrc_level", 0, -0.7, nullptr));
 		REQUIRE(inst.chain()->scene_probe(inst.plugin(), CLAP_FEATHERS_SCENE_HAND_EDIT, "fmsrc_level", 1, 0.3, nullptr));
 		CHECK(sceneRead(inst, CLAP_FEATHERS_SCENE_BASE) == doctest::Approx(baseBefore).epsilon(1e-6));
 		CHECK(sceneRead(inst, CLAP_FEATHERS_SCENE_OFFSET, 1) == doctest::Approx(0.3 - baseBefore).epsilon(1e-5));
+		// THE PROJECT AS IT WAS SAVED: offsets held first, then the control handed to the DAW (a state saved by an older build looks so).
+		// THE DAW HOLDS THE CONTROL: exposed to the host, so the restore below makes the host write it.
+		REQUIRE(inst.chain()->scene_probe(inst.plugin(), CLAP_FEATHERS_SCENE_PIN, "fmsrc_level", 0, 0.0, nullptr));
+		for (int i = 0; i < 4; ++i) {
+			(void)inst.run();
+			inst.pumpMainThread();
+		}
 		saved = inst.save();
 	}
 	Instance fresh;

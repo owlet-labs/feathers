@@ -284,7 +284,8 @@ public:
 			transport.header.size = sizeof(transport);
 			transport.header.type = CLAP_EVENT_TRANSPORT;
 			transport.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE
-			                  | (transport_.playing ? static_cast<uint32_t>(CLAP_TRANSPORT_IS_PLAYING) : 0u);
+			                  | (transport_.playing ? static_cast<uint32_t>(CLAP_TRANSPORT_IS_PLAYING) : 0u)
+			                  | (transport_.recording ? static_cast<uint32_t>(CLAP_TRANSPORT_IS_RECORDING) : 0u);
 			transport.tempo = transport_.bpm;
 			transport.song_pos_beats = static_cast<clap_beattime>(std::llround(transport_.beats * CLAP_BEATTIME_FACTOR));
 			process.transport = &transport;
@@ -334,6 +335,7 @@ private:
 
 public:
 	/// THE HOST'S TRANSPORT, from the next block on: playing or stopped, at a tempo (48 kHz is assumed for its advance).
+	void setRecording(bool recording) { transport_.recording = recording; }
 	void transport(bool playing, double bpm = 120.0) {
 		transport_.has = true;
 		transport_.playing = playing;
@@ -344,6 +346,7 @@ private:
 	struct {
 		bool has = false;
 		bool playing = false;
+		bool recording = false;
 		double bpm = 120.0;
 		double beats = 0.0;
 	} transport_;

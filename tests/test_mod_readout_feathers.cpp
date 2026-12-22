@@ -1144,27 +1144,28 @@ TEST_CASE("scenes recording: a gesture that begins while the host records goes t
 	// NOT RECORDING: B's offset takes it and the host hears nothing, by count.
 	(void)outboxKinds(s);
 	knob.beginGesture();
-	knob.setValue(0.6);
-	knob.setValue(0.5);
+	knob.setValue(0.9);
+	knob.setValue(0.8);
 	knob.endGesture();
 	CHECK(outboxKinds(s).empty());
 	CHECK(s.lane->baseFieldAt(s.source, level) == base);
-	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.5 - static_cast<double>(base))).epsilon(1e-5));
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.8 - static_cast<double>(base))).epsilon(1e-5));
 	REQUIRE(lines.size() == 1);
 	CHECK(lines[0].find("to=offset why=ok rec=0") != std::string::npos);
 	// RECORDING: the base takes it, for every sound, and the host hears Begin, Value and End.
 	s.recording = true;
 	knob.beginGesture();
 	knob.setValue(0.7);
-	knob.setValue(0.65);
+	knob.setValue(0.6);
 	knob.endGesture();
 	const std::vector<hs::SlotEventKind> kinds = outboxKinds(s);
 	REQUIRE(kinds.size() >= 3);
 	CHECK(kinds.front() == hs::SlotEventKind::Begin);
 	CHECK(kinds.back() == hs::SlotEventKind::End);
 	CHECK(std::count(kinds.begin(), kinds.end(), hs::SlotEventKind::Value) >= 1);
-	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.65f).epsilon(1e-5));
-	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.5 - static_cast<double>(base))).epsilon(1e-5)); // kept
+	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.8f).epsilon(1e-5)); // the hand's 0.6 is B's value: the base is 0.6 less B's -0.2
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.8 - static_cast<double>(base))).epsilon(1e-5)); // kept
+	CHECK(knob.value() == doctest::Approx(0.6).epsilon(1e-5)); // and the knob shows B's value after the gesture, as it did before it
 	REQUIRE(lines.size() == 2);
 	CHECK(lines[1].find("to=base why=recording rec=1") != std::string::npos);
 }
@@ -1196,11 +1197,11 @@ TEST_CASE("scenes recording: the flag is read at a gesture's begin and held to i
 	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.6 - static_cast<double>(base))).epsilon(1e-5));
 	// BEGINS RECORDING, recording stops between two steps: every step is the base.
 	knob.beginGesture();
-	knob.setValue(0.7);
+	knob.setValue(0.45);
 	s.recording = false;
-	knob.setValue(0.9);
+	knob.setValue(0.5);
 	knob.endGesture();
-	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.9f).epsilon(1e-5));
+	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.9f).epsilon(1e-5)); // 0.5 less B's -0.4, whichever way the flag moved meanwhile
 	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.6 - static_cast<double>(base))).epsilon(1e-5)); // untouched
 	REQUIRE(lines.size() == 2);
 	CHECK(lines[0].find("to=offset why=ok rec=0") != std::string::npos);

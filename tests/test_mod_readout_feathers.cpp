@@ -216,6 +216,8 @@ struct SceneStand {
 		params.setBase(static_cast<clap_id>(ParamId::Level), 1.0);
 		params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
 		synth.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge);
+		synth.setSlotLinkMaker(&ParamBridge::slotLinkOver, &bridge); // as the plugin does: a control in the FM Rack takes its slot from the plugin's pool
+		synth.setHostSlotBus(&bridge.slotBus());                      // and the engine applies the slots' host values to the controls they drive
 		bridge.setSceneOwner(&synth.sceneOwner());
 		REQUIRE(bridge.provisionRoot(true));
 		root = bridge.rootDevice();
@@ -232,6 +234,7 @@ struct SceneStand {
 		(void)publishEditorLanes(bridge, params, synth);
 	}
 	void block() {
+		synth.setPreview(bridge.preview()); // as the plugin hands it each block: solo holds one sound
 		bridge.publishSoundWeights(synth.soundWeights());
 		params.setWeightSources(synth.soundWeights());
 		(void)publishEditorLanes(bridge, params, synth);
@@ -658,4 +661,325 @@ TEST_CASE("scenes undo: a strip-style row edit (an LFO shape, an MSEG, a bend) i
 	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 0) == 0.0f);
 	(void)fine;
 	(void)history;
+}
+
+// ---------------------------------------------------------------------------------------------
+// SCENES, REACH BY SWEEP AND THE STRIP REFUSAL.
+// ---------------------------------------------------------------------------------------------
+
+#include "mod/lfo/lfo_types.h"
+#include "plugin/device_registry.h"
+
+TEST_CASE("scenes reach: the strip refuses every write, an LFO in it included, and an edit there writes the base even with two sounds live") {
+	SceneStand s;
+	BridgeDeviceHost host { s.bridge };
+	s.block();
+	REQUIRE(std::popcount(s.bridge.soundWeights().live) >= 2);
+	s.bridge.setSoundEditTarget(1);
+	const size_t slot = s.bridge.addRackDevice(mod::lfo::kTraits.tag);
+	REQUIRE(slot != kNoPosition);
+	const DeviceInstanceId lfo = s.bridge.rackDeviceAt(slot);
+	REQUIRE(lfo != kNoInstance);
+	s.sync();
+	s.blocks(3);
+	const rack::RackEngine& engine = s.synth.laneForTest().engineForTest();
+	REQUIRE(engine.slotOf(lfo) != rack::RackEngine::kNoSlot);
+	CHECK_FALSE(engine.sceneReaches(engine.slotOf(lfo)));
+	size_t control = 0;
+	size_t modulatable = 0;
+	for (const device::ParamDesc& p : mod::lfo::kDescriptor.params) {
+		if (p.modulatable && !p.stepped) {
+			modulatable++;
+			CHECK_FALSE(s.synth.sceneOwner().setOffset(lfo, p.key, 1, 0.1f));
+			CHECK_FALSE(s.synth.sceneOwner().setFlag(lfo, p.key, rack::SceneFlag::PerSound));
+			CHECK_FALSE(host.sceneControlOf(lfo, control).capable);
+			const float before = host.baseFieldAt(lfo, control);
+			const double mid = 0.5 * (p.min + p.max);
+			host.setField(lfo, control, static_cast<float>(mid));
+			CHECK(host.baseFieldAt(lfo, control) == static_cast<float>(mid)); // the BASE took it
+			CHECK(host.fieldAt(lfo, control) == static_cast<float>(mid));
+			CHECK_FALSE(s.bridge.fxBodies().scenes().has(lfo, p.key));
+			(void)before;
+		}
+		++control;
+	}
+	CHECK(modulatable > 3); // the sweep saw the device's destinations
+}
+
+TEST_CASE("scenes reach, by sweep: in reach every destination takes an offset that reads back and moves the engine's value by the restated amount, every non-destination is refused; out of reach every write is refused, for every registered device") {
+	namespace fsrc = feathers::fx::fmsource;
+	SceneStand s;
+	s.block();
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 1.0);
+	s.blocks(60);
+	REQUIRE(s.synth.soundWeights().at(1) > 0.99);
+	const rack::RackEngine& rootEngine = s.synth.laneForTest().engineForTest();
+	rack::SceneOwner& owner = s.lane->sceneOwner();
+	size_t inReach = 0, destinations = 0, refusedNon = 0, outOfReach = 0, stripTried = 0;
+	for (const device::Descriptor& d : feathers::kDevices) {
+		// IN REACH: inside the FM Rack's lane (where the lane takes the device).
+		const DeviceInstanceId id = s.lane->addDevice(d.traits.tag);
+		if (id == kNoInstance) {
+			continue;
+		}
+		s.lane->drain();
+		s.blocks(2);
+		if (s.lane->descriptorOf(id) == nullptr) {
+			continue;
+		}
+		++inReach;
+		std::vector<std::pair<size_t, double>> expected; // control, restated value
+		for (size_t c = 0; c < d.params.size(); ++c) {
+			const device::ParamDesc& p = d.params[c];
+			if (p.key == nullptr) {
+				continue;
+			}
+			const bool exempt = device::sameTag(d.traits.tag, "plugin"); // the hosted Plugin's rows are never per sound
+			const bool byDefault = p.modulatable && p.unit != device::Unit::Choice && !exempt;
+			const float off = 0.1f;
+			const bool took = owner.setOffset(id, p.key, 1, off);
+			if (exempt) {
+				CHECK_FALSE(took);
+				continue;
+			}
+			if (!p.modulatable) {
+				CHECK_FALSE(took); // a non-destination is refused
+				++refusedNon;
+				continue;
+			}
+			if (!byDefault) {
+				CHECK_FALSE(took); // a switch or Choice is shared until opted in
+				continue;
+			}
+			CAPTURE(std::string(d.traits.tag));
+			CAPTURE(std::string(p.key));
+			REQUIRE(took);
+			CHECK(s.lane->sceneTable().offsetOf(id, p.key, 1) == off); // reads back by value
+			++destinations;
+			const double base = s.lane->baseFieldAt(id, c);
+			double want = base + static_cast<double>(off) * device::routeSpanOf(p);
+			if (p.stepped) {
+				want = std::round(want);
+			}
+			if (!p.offsetsMayLeaveRange) {
+				want = std::clamp(want, p.min, p.max);
+			}
+			expected.emplace_back(c, want);
+		}
+		s.blocks(4);
+		for (const auto& [c, want] : expected) {
+			const device::ParamDesc& p = d.params[c];
+			CAPTURE(std::string(d.traits.tag));
+			CAPTURE(std::string(p.key));
+			const double tol = 1e-3 * std::max(1.0, device::routeSpanOf(p));
+			CHECK(static_cast<double>(s.lane->modulatedFieldAt(id, c)) == doctest::Approx(want).epsilon(1e-3).scale(tol));
+		}
+		// AND THE SAME DEVICE OUT OF REACH, in the post-fx lane and in the strip: every write refused.
+		const size_t fxPos = s.bridge.addFxDevice(d.traits.tag);
+		if (fxPos != kNoPosition) {
+			s.sync();
+			s.blocks(3); // the audio thread adopts the device: until it does, a refusal would mean only "not here yet"
+			const DeviceInstanceId fxId = s.bridge.fxDeviceAt(fxPos);
+			REQUIRE(s.synth.laneForTest().engineForTest().slotOf(fxId) != rack::RackEngine::kNoSlot);
+			for (const device::ParamDesc& p : d.params) {
+				if (p.key != nullptr) {
+					CHECK_FALSE(s.synth.sceneOwner().setOffset(fxId, p.key, 1, 0.1f));
+					CHECK_FALSE(s.synth.sceneOwner().setFlag(fxId, p.key, rack::SceneFlag::PerSound));
+					++outOfReach;
+				}
+			}
+			s.bridge.removeFxDevice(fxPos);
+			s.sync();
+		}
+		const size_t stripPos = s.bridge.addRackDevice(d.traits.tag);
+		if (stripPos != kNoPosition) {
+			s.sync();
+			s.blocks(3);
+			const DeviceInstanceId stripId = s.bridge.rackDeviceAt(stripPos);
+			REQUIRE(s.synth.laneForTest().engineForTest().slotOf(stripId) != rack::RackEngine::kNoSlot);
+			for (const device::ParamDesc& p : d.params) {
+				if (p.key != nullptr) {
+					CHECK_FALSE(s.synth.sceneOwner().setOffset(stripId, p.key, 1, 0.1f));
+					++stripTried;
+				}
+			}
+			s.bridge.removeRackDevice(stripPos);
+			s.sync();
+		}
+		s.lane->removeDevice(id);
+		s.lane->drain();
+	}
+	(void)rootEngine;
+	(void)fsrc::kTraits;
+	// THE SWEEP SAW WHAT IT CLAIMS: many devices, many destinations, non-destinations, and both out-of-reach roads.
+	CHECK(inReach > 20);
+	CHECK(destinations > 100);
+	CHECK(refusedNon > 20);
+	CHECK(outOfReach > 100);
+	CHECK(stripTried > 20);
+}
+
+TEST_CASE("scenes reach: a control a DAW slot drives, bound through the plugin's real host-slot pool, takes no offset and edits the base; the root's and a lane card's alike") {
+	SceneStand s;
+	BridgeDeviceHost host { s.bridge };
+	s.block();
+	REQUIRE(std::popcount(s.bridge.soundWeights().live) >= 2);
+	s.bridge.setSoundEditTarget(1);
+	const size_t master = static_cast<size_t>(fr::Param::Master);
+	const size_t level = fmSourceKey("fmsrc_level");
+	// UNBOUND: both take an offset.
+	REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 1, 0.1f));
+	REQUIRE(s.lane->sceneOwner().setOffset(s.source, "fmsrc_level", 1, 0.1f));
+	CHECK(s.bridge.slotBoundTo(s.root, master) == hostslots::kNoSlot);
+	// EXPOSED TO THE HOST: the real pool binds each, and the writer refuses it from then on. (A bound control's edits are the host's: the base.)
+	std::string displaced;
+	// ASKED AT WRITE TIME: no service beat, no block between the pin and the refusal (the pool is asked, not a mirror).
+	REQUIRE(host.exposeToHost(s.root, master, &displaced));
+	CHECK_FALSE(host.sceneControlOf(s.root, master).capable);
+	CHECK_FALSE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 2, 0.2f));
+	host.setField(s.root, master, 0.4f); // B holds +0.1 on it: a bound control's edit writes the base LESS the held offset
+	CHECK(host.baseFieldAt(s.root, master) == doctest::Approx(0.3f).epsilon(1e-5));
+	REQUIRE(s.lane->exposeToHost(s.source, level, &displaced)); // and the lane's, with no beat of its own in between
+	CHECK_FALSE(s.lane->sceneControlOf(s.source, level).capable);
+	CHECK_FALSE(s.lane->sceneOwner().setOffset(s.source, "fmsrc_level", 2, 0.2f));
+	s.lane->setField(s.source, level, 0.45f);
+	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.35f).epsilon(1e-5)); // 0.45 less B's +0.1
+	// A control NOT exposed beside it is still per sound.
+	CHECK(s.lane->sceneControlOf(s.source, fmSourceKey("fmsrc_fine")).perSound);
+	// A HAND-TOUCHED CONTROL sits on a recyclable Recent slot that drives nothing until the host writes: it stays per sound, root and lane.
+	const size_t width = static_cast<size_t>(fr::Param::Width);
+	ui::DeviceControl touched(host, s.root, fr::kDescriptor, width);
+	touched.beginGesture();
+	touched.setValue(0.3);
+	touched.endGesture();
+	ui::DeviceControl laneTouched(*s.lane, s.source, feathers::fx::fmsource::kDescriptor, fmSourceKey("fmsrc_fine"));
+	laneTouched.beginGesture();
+	laneTouched.setValue(5.0);
+	laneTouched.endGesture();
+	(void)s.bridge.serviceSlotRoads();
+	(void)s.lane->service();
+	s.blocks(2);
+	const auto state = s.bridge.hostSlotStatusOf(s.root, width).state;
+	CHECK(state != device::HostSlotStatus::State::Pinned);
+	CHECK(state != device::HostSlotStatus::State::Anchored);
+	CHECK(host.sceneControlOf(s.root, width).perSound);
+	CHECK(s.lane->sceneControlOf(s.source, fmSourceKey("fmsrc_fine")).perSound);
+	CHECK(s.synth.sceneOwner().setOffset(s.root, "fmrack_width", 1, 0.1f));
+}
+
+TEST_CASE("scenes reach: becoming DAW-bound changes only where an edit goes: held offsets are kept and keep blending with no step, the host moves the base, a card edit writes the base less the offset, and unpinning restores per-sound editing with the offsets intact") {
+	SceneStand s;
+	BridgeDeviceHost host { s.bridge };
+	const size_t master = static_cast<size_t>(fr::Param::Master);
+	ui::DeviceControl card(host, s.root, fr::kDescriptor, master);
+	s.block();
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.5);
+	s.blocks(40);
+	REQUIRE(std::popcount(s.bridge.soundWeights().live) >= 2);
+	const auto offsetOf = [&](size_t sound) { return s.bridge.fxBodies().scenes().offsetOf(s.root, "fmrack_master", sound); };
+	const auto resolved = [&] { return static_cast<double>(s.bridge.rootModulatedFieldAt(master)); };
+	// OFFSETS ON TWO SOUNDS over a base of 0.5 (the range is 0..1, so a span unit is one).
+	host.setField(s.root, master, 0.5f);
+	REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 0, 0.1f));
+	REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 1, -0.2f));
+	s.bridge.setSoundEditTarget(1);
+	s.blocks(10);
+	const SoundWeights w = s.synth.soundWeights();
+	REQUIRE(w.at(0) > 0.2);
+	REQUIRE(w.at(1) > 0.2);
+	const double r0 = resolved();
+	CHECK(r0 == doctest::Approx(0.5 + w.at(0) * 0.1 - w.at(1) * 0.2).epsilon(1e-3));
+
+	// PINNED: nothing steps, the offsets stay, and the writer takes no new one. (The slot's binding reaches the engine at the owner's beat.)
+	std::string displaced;
+	REQUIRE(host.exposeToHost(s.root, master, &displaced));
+	(void)s.bridge.serviceSlotRoads();
+	s.blocks(6);
+	CHECK(resolved() == doctest::Approx(r0).epsilon(1e-5));
+	CHECK(offsetOf(0) == 0.1f);
+	CHECK(offsetOf(1) == -0.2f);
+	CHECK_FALSE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 1, -0.3f));
+	CHECK(offsetOf(1) == -0.2f);
+	// THE HOST WRITES THE SLOT ONCE: the resolved value moves by the base's move alone, and the offsets still blend.
+	const uint32_t slot = s.bridge.hostSlotStatusOf(s.root, master).slot;
+	REQUIRE(slot != hostslots::kNoSlot);
+	s.bridge.slotBus().onHostTouched(slot);
+	s.bridge.slotBus().onHostValue(slot, 0.7f); // in the control's own units, as the plugin's event road hands it
+	(void)s.bridge.serviceSlotRoads();
+	s.blocks(8);
+	(void)s.bridge.serviceSlotRoads(); // the host's write anchors the slot
+	CHECK(host.baseFieldAt(s.root, master) == doctest::Approx(0.7f).epsilon(1e-5));
+	CHECK(resolved() - r0 == doctest::Approx(0.7 - 0.5).epsilon(1e-4));
+	CHECK(resolved() == doctest::Approx(0.7 + w.at(0) * 0.1 - w.at(1) * 0.2).epsilon(1e-3));
+	CHECK(offsetOf(0) == 0.1f);
+	CHECK(offsetOf(1) == -0.2f);
+	// WHILE BOUND the card shows base + the edited sound's offset, and a hand's value writes the base less it: the DAW's value and the knob's differ by that offset.
+	CHECK(card.value() == doctest::Approx(0.7 - 0.2).epsilon(1e-5));
+	card.beginGesture();
+	card.setValue(0.6);
+	card.endGesture();
+	CHECK(host.baseFieldAt(s.root, master) == doctest::Approx(0.8f).epsilon(1e-5)); // 0.6 less B's -0.2
+	CHECK(card.value() == doctest::Approx(0.6).epsilon(1e-5));
+	CHECK(offsetOf(0) == 0.1f);
+	CHECK(offsetOf(1) == -0.2f);
+	// AN ANCHORED SLOT (the host wrote to it) is released only by the host: it stays bound and stays shared.
+	CHECK(s.bridge.hostSlotStatusOf(s.root, master).state == device::HostSlotStatus::State::Anchored);
+	CHECK_FALSE(host.sceneControlOf(s.root, master).perSound);
+	// A PINNED, NEVER-WRITTEN CONTROL, UNPINNED: per-sound editing is back and the offsets are intact (nothing was cleared on the way).
+	const size_t width = static_cast<size_t>(fr::Param::Width);
+	REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_width", 0, 0.05f));
+	REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_width", 1, 0.15f));
+	REQUIRE(host.exposeToHost(s.root, width, &displaced));
+	CHECK_FALSE(host.sceneControlOf(s.root, width).perSound);
+	CHECK_FALSE(s.synth.sceneOwner().setOffset(s.root, "fmrack_width", 1, 0.25f));
+	REQUIRE(host.unpinFromHost(s.root, width));
+	CHECK(host.sceneControlOf(s.root, width).perSound);
+	CHECK(s.bridge.fxBodies().scenes().offsetOf(s.root, "fmrack_width", 0) == 0.05f);
+	CHECK(s.bridge.fxBodies().scenes().offsetOf(s.root, "fmrack_width", 1) == 0.15f);
+	CHECK(s.synth.sceneOwner().setOffset(s.root, "fmrack_width", 1, 0.25f));
+	CHECK(s.bridge.fxBodies().scenes().offsetOf(s.root, "fmrack_width", 0) == 0.05f);
+}
+
+TEST_CASE("scenes, a reported repro: B is selected, a hand turns FM oscillator A's Level the way a knob does (touch, gesture, the host's service beats in between), and B holds the edit: the base is unchanged, the puck on A plays the old value, the puck on B the new one, and solo B plays the new one") {
+	namespace fsrc = feathers::fx::fmsource;
+	SceneStand s;
+	const size_t level = fmSourceKey("fmsrc_level");
+	ui::DeviceControl knob(*s.lane, s.source, fsrc::kDescriptor, level); // the card's control over the lane's host, as the FM card builds it
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	REQUIRE(std::popcount(s.bridge.soundWeights().live) >= 2);
+	const float base = s.lane->baseFieldAt(s.source, level);
+	REQUIRE(base > 0.6f);
+	s.bridge.setSoundEditTarget(1); // the selected card is sound B
+
+	// A DRAG: several turns, each a touch, a gesture and a value; the editor's beat (the slot service, the lane's, a block) runs between them.
+	for (const double v : { 0.8, 0.5, 0.3 }) {
+		knob.beginGesture();
+		knob.setValue(v);
+		knob.endGesture();
+		(void)s.bridge.serviceSlotRoads();
+		(void)s.lane->service();
+		s.blocks(2);
+	}
+	// B HOLDS THE EDIT; THE BASE IS UNCHANGED.
+	CHECK(s.lane->baseFieldAt(s.source, level) == base);
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(0.3 - static_cast<double>(base))).epsilon(1e-5));
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 0) == 0.0f);
+	CHECK(knob.value() == doctest::Approx(0.3).epsilon(1e-5));
+	// THE PUCK ON A: the old value. ON B: the new one.
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	REQUIRE(s.synth.soundWeights().at(0) > 0.99);
+	CHECK(s.lane->modulatedFieldAt(s.source, level) == doctest::Approx(base).epsilon(1e-4));
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 1.0);
+	s.blocks(40);
+	REQUIRE(s.synth.soundWeights().at(1) > 0.99);
+	CHECK(s.lane->modulatedFieldAt(s.source, level) == doctest::Approx(0.3).epsilon(1e-4));
+	// SOLO B with the puck back on A: the sound held alone is B, and it plays the new value.
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	s.bridge.setPreview(1);
+	s.blocks(40);
+	REQUIRE(s.synth.soundWeights().at(1) > 0.99);
+	CHECK(s.lane->modulatedFieldAt(s.source, level) == doctest::Approx(0.3).epsilon(1e-4));
 }

@@ -148,7 +148,7 @@ public:
 		if (rack::routeSceneEdit(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, value, baseFieldAt(device, control))) {
 			return;
 		}
-		bridge_.setDeviceControl(device, control, value);
+		bridge_.setDeviceControl(device, control, rack::boundBaseWrite(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, value));
 	}
 	/// AN UNDO'S WRITE: the sound the edit went to (or the base), whatever is named now.
 	void setFieldAs(DeviceInstanceId device, size_t control, float value, std::optional<uint32_t> sound) override {
@@ -158,7 +158,7 @@ public:
 				bridge_.setDeviceState(device, control - desc->params.size(), value); // a device's state blob: no sound has an offset of it
 				return;
 			}
-			bridge_.setDeviceControl(device, control, value);
+			bridge_.setDeviceControl(device, control, rack::boundBaseWrite(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, value));
 			return;
 		}
 		(void)rack::writeSceneOffset(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, value, baseFieldAt(device, control), *sound);
@@ -175,7 +175,7 @@ public:
 		if (rack::routeSceneEdit(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, value, baseFieldAt(device, control))) {
 			return;
 		}
-		bridge_.releaseDeviceControl(device, control, value);
+		bridge_.releaseDeviceControl(device, control, rack::boundBaseWrite(bridge_.sceneSite(), bridge_.descriptorOf(device), device, control, value));
 	}
 	/// SCENES: whether a control is per sound here, the opt in or out, and what it shows (`rack/scene_edit.h`).
 	[[nodiscard]] SceneControl sceneControlOf(DeviceInstanceId device, size_t control) const override {

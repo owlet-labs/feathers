@@ -484,12 +484,12 @@ void RackBridge::setField(DeviceInstanceId device, size_t control, float value) 
 	    && routeSceneEdit(sceneSite(), record_.descriptorOf(device), device, control, value, baseFieldAt(device, control))) {
 		return;
 	}
-	setFieldBase(device, control, value);
+	setFieldBase(device, control, soundEdit_ != nullptr ? boundBaseWrite(sceneSite(), record_.descriptorOf(device), device, control, value) : value);
 }
 
 void RackBridge::setFieldAs(DeviceInstanceId device, size_t control, float value, std::optional<uint32_t> sound) {
 	if (!sound.has_value()) {
-		setFieldBase(device, control, value); // an undo of a base edit writes the base, whatever sound is named now
+		setFieldBase(device, control, soundEdit_ != nullptr ? boundBaseWrite(sceneSite(), record_.descriptorOf(device), device, control, value) : value); // an undo of a base edit writes the base, whatever sound is named now
 		return;
 	}
 	(void)writeSceneOffset(sceneSite(), record_.descriptorOf(device), device, control, value, baseFieldAt(device, control), *sound);

@@ -84,6 +84,31 @@ struct SceneControlState {
 	return sound->sound;
 }
 
+/// **A CONTROL A DAW SLOT DRIVES THAT STILL HOLDS OFFSETS: WHAT THE HAND SEES AND WRITES.** Becoming DAW-bound changes only where an edit goes (to the base).
+/// The offsets already held are kept and keep blending, so nothing steps when a slot is pinned, anchored or unpinned; while bound the control shows
+/// base + the edited sound's offset (what the engine plays for that sound), and a hand's value `v` writes the base `v - offset`. THE DAW'S OWN VALUE AND THE
+/// KNOB'S MAY THEREFORE DIFFER BY THAT OFFSET. Zero for any other control (per sound as usual, shared, or no sound named).
+[[nodiscard]] inline double boundOffsetUnits(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control) {
+	if (site.owner == nullptr || desc == nullptr || control >= desc->params.size() || desc->params[control].key == nullptr || site.soundEdit == nullptr) {
+		return 0.0;
+	}
+	device::SoundEdit edit;
+	if (!site.soundEdit(site.soundHost, &edit) || edit.sound >= kSceneCount || edit.liveCount < 2) {
+		return 0.0;
+	}
+	const device::ParamDesc& p = desc->params[control];
+	if (!site.owner->heldWhileBound(device, p.key) || site.owner->table() == nullptr) {
+		return 0.0;
+	}
+	return static_cast<double>(site.owner->table()->offsetOf(device, p.key, edit.sound)) * device::routeSpanOf(p);
+}
+
+/// The base a hand's value writes for a control the DAW drives and that still holds offsets: the value less the edited sound's offset (identity otherwise).
+[[nodiscard]] inline float boundBaseWrite(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control, float value) {
+	const double offset = boundOffsetUnits(site, desc, device, control);
+	return offset == 0.0 ? value : static_cast<float>(static_cast<double>(value) - offset);
+}
+
 /// WRITE `value` AS SOUND `sound`'S OFFSET, whatever sound is named now and however many are live (an undo's write). False for a control the writer
 /// no longer takes per sound.
 [[nodiscard]] inline bool writeSceneOffset(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control,
@@ -108,6 +133,9 @@ struct SceneControlState {
 /// WHAT THE CONTROL SHOWS: the base, or the named sound's value (base + its offset, landed as the engine lands it) when an edit would go there.
 [[nodiscard]] inline float sceneShown(const SceneEditSite& site, const device::Descriptor* desc, DeviceInstanceId device, size_t control, float base) {
 	const std::optional<device::SoundEdit> sound = editedSound(site);
+	if (const double held = boundOffsetUnits(site, desc, device, control); held != 0.0) {
+		return static_cast<float>(device::withRouteOffset(desc->params[control], static_cast<double>(base), held)); // the DAW drives the base; the offset still blends
+	}
 	if (!sound.has_value() || !sceneStateOf(site, desc, device, control).perSound || site.owner->table() == nullptr) {
 		return base;
 	}

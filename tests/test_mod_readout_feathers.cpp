@@ -864,3 +864,64 @@ TEST_CASE("scenes reach: a control a DAW slot drives, bound through the plugin's
 	CHECK(s.lane->sceneControlOf(s.source, fmSourceKey("fmsrc_fine")).perSound);
 	CHECK(s.synth.sceneOwner().setOffset(s.root, "fmrack_width", 1, 0.1f));
 }
+
+TEST_CASE("scenes reach: becoming DAW-bound changes only where an edit goes: held offsets are kept and keep blending with no step, the host moves the base, a card edit writes the base less the offset, and unpinning restores per-sound editing with the offsets intact") {
+	SceneStand s;
+	BridgeDeviceHost host { s.bridge };
+	const size_t master = static_cast<size_t>(fr::Param::Master);
+	ui::DeviceControl card(host, s.root, fr::kDescriptor, master);
+	s.block();
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.5);
+	s.blocks(40);
+	REQUIRE(std::popcount(s.bridge.soundWeights().live) >= 2);
+	const auto offsetOf = [&](size_t sound) { return s.bridge.fxBodies().scenes().offsetOf(s.root, "fmrack_master", sound); };
+	const auto resolved = [&] { return static_cast<double>(s.bridge.rootModulatedFieldAt(master)); };
+	// OFFSETS ON TWO SOUNDS over a base of 0.5 (the range is 0..1, so a span unit is one).
+	host.setField(s.root, master, 0.5f);
+	REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 0, 0.1f));
+	REQUIRE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 1, -0.2f));
+	s.bridge.setSoundEditTarget(1);
+	s.blocks(10);
+	const SoundWeights w = s.synth.soundWeights();
+	REQUIRE(w.at(0) > 0.2);
+	REQUIRE(w.at(1) > 0.2);
+	const double r0 = resolved();
+	CHECK(r0 == doctest::Approx(0.5 + w.at(0) * 0.1 - w.at(1) * 0.2).epsilon(1e-3));
+
+	// PINNED: nothing steps, the offsets stay, and the writer takes no new one.
+	std::string displaced;
+	REQUIRE(host.exposeToHost(s.root, master, &displaced));
+	s.blocks(6);
+	CHECK(resolved() == doctest::Approx(r0).epsilon(1e-5));
+	CHECK(offsetOf(0) == 0.1f);
+	CHECK(offsetOf(1) == -0.2f);
+	CHECK_FALSE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 1, -0.3f));
+	CHECK(offsetOf(1) == -0.2f);
+	// THE HOST WRITES THE SLOT ONCE: the resolved value moves by the base's move alone, and the offsets still blend.
+	const uint32_t slot = s.bridge.hostSlotStatusOf(s.root, master).slot;
+	REQUIRE(slot != hostslots::kNoSlot);
+	s.bridge.slotBus().onHostValue(slot, 0.7f);
+	(void)s.bridge.serviceSlotRoads();
+	s.blocks(8);
+	CHECK(host.baseFieldAt(s.root, master) == doctest::Approx(0.7f).epsilon(1e-5));
+	CHECK(resolved() - r0 == doctest::Approx(0.7 - 0.5).epsilon(1e-4));
+	CHECK(resolved() == doctest::Approx(0.7 + w.at(0) * 0.1 - w.at(1) * 0.2).epsilon(1e-3));
+	CHECK(offsetOf(0) == 0.1f);
+	CHECK(offsetOf(1) == -0.2f);
+	// WHILE BOUND the card shows base + the edited sound's offset, and a hand's value writes the base less it: the DAW's value and the knob's differ by that offset.
+	CHECK(card.value() == doctest::Approx(0.7 - 0.2).epsilon(1e-5));
+	card.beginGesture();
+	card.setValue(0.6);
+	card.endGesture();
+	CHECK(host.baseFieldAt(s.root, master) == doctest::Approx(0.8f).epsilon(1e-5)); // 0.6 less B's -0.2
+	CHECK(card.value() == doctest::Approx(0.6).epsilon(1e-5));
+	CHECK(offsetOf(0) == 0.1f);
+	CHECK(offsetOf(1) == -0.2f);
+	// UNPINNED: per-sound editing is back, the offsets are intact (and nothing was cleared on the way).
+	REQUIRE(host.unpinFromHost(s.root, master));
+	CHECK(host.sceneControlOf(s.root, master).perSound);
+	CHECK(offsetOf(0) == 0.1f);
+	CHECK(offsetOf(1) == -0.2f);
+	CHECK(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 1, -0.3f));
+	CHECK(offsetOf(0) == 0.1f);
+}

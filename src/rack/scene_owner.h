@@ -88,6 +88,20 @@ public:
 		return flag == SceneFlag::PerSound || (flag == SceneFlag::Default && engine_->sceneDefaultPerSound(device, engine_->sceneControlOf(device, key)));
 	}
 	[[nodiscard]] const SceneTable* table() const noexcept { return tableLive() ? table_ : nullptr; }
+	/// **A CONTROL THE HOST IS DRIVING THAT STILL CARRIES OFFSETS**: per sound by flag or default, but a DAW slot (Pinned or Anchored) now drives its base. It
+	/// takes no new offset, and the ones it holds are kept and keep blending (nothing is cleared when a slot binds or unbinds, so no step is heard); a
+	/// hand's edit goes to the base, corrected by the edited sound's offset (see `rack/scene_edit.h`).
+	[[nodiscard]] bool heldWhileBound(DeviceInstanceId device, std::string_view key) const {
+		if (!bound() || !bound_) {
+			return false;
+		}
+		const size_t control = engine_->sceneControlOf(device, key);
+		if (control == SIZE_MAX || !bound_(device, control)) {
+			return false;
+		}
+		const SceneFlag flag = table_->flagOf(device, key);
+		return flag == SceneFlag::PerSound || (flag == SceneFlag::Default && engine_->sceneDefaultPerSound(device, control));
+	}
 
 	/// An offset is taken for a control that is per sound: continuous or a stepped number by default, a switch or a Choice only once opted in
 	/// (`setFlag(..., PerSound)`). Otherwise the edit belongs to the base and nothing is written here.

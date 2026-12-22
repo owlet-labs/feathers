@@ -217,6 +217,7 @@ struct SceneStand {
 		params.setBase(static_cast<clap_id>(ParamId::VoiceLevel), 1.0);
 		synth.setOuterGateMaker(&ParamBridge::outerGateOver, &bridge);
 		synth.setSlotLinkMaker(&ParamBridge::slotLinkOver, &bridge); // as the plugin does: a control in the FM Rack takes its slot from the plugin's pool
+		synth.setHostSlotBus(&bridge.slotBus());                      // and the engine applies the slots' host values to the controls they drive
 		bridge.setSceneOwner(&synth.sceneOwner());
 		REQUIRE(bridge.provisionRoot(true));
 		root = bridge.rootDevice();
@@ -836,13 +837,13 @@ TEST_CASE("scenes reach: a control a DAW slot drives, bound through the plugin's
 	REQUIRE(host.exposeToHost(s.root, master, &displaced));
 	CHECK_FALSE(host.sceneControlOf(s.root, master).capable);
 	CHECK_FALSE(s.synth.sceneOwner().setOffset(s.root, "fmrack_master", 2, 0.2f));
-	host.setField(s.root, master, 0.4f);
-	CHECK(host.baseFieldAt(s.root, master) == 0.4f);
+	host.setField(s.root, master, 0.4f); // B holds +0.1 on it: a bound control's edit writes the base LESS the held offset
+	CHECK(host.baseFieldAt(s.root, master) == doctest::Approx(0.3f).epsilon(1e-5));
 	REQUIRE(s.lane->exposeToHost(s.source, level, &displaced)); // and the lane's, with no beat of its own in between
 	CHECK_FALSE(s.lane->sceneControlOf(s.source, level).capable);
 	CHECK_FALSE(s.lane->sceneOwner().setOffset(s.source, "fmsrc_level", 2, 0.2f));
 	s.lane->setField(s.source, level, 0.45f);
-	CHECK(s.lane->baseFieldAt(s.source, level) == 0.45f);
+	CHECK(s.lane->baseFieldAt(s.source, level) == doctest::Approx(0.35f).epsilon(1e-5)); // 0.45 less B's +0.1
 	// A control NOT exposed beside it is still per sound.
 	CHECK(s.lane->sceneControlOf(s.source, fmSourceKey("fmsrc_fine")).perSound);
 	// A HAND-TOUCHED CONTROL sits on a recyclable Recent slot that drives nothing until the host writes: it stays per sound, root and lane.

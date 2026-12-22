@@ -159,6 +159,26 @@ struct SceneControlState {
 	return static_cast<float>(base);
 }
 
+[[nodiscard]] inline const char* sceneModeWord(SceneOwner::Mode mode) noexcept {
+	return mode == SceneOwner::Mode::Offset ? "offset" : mode == SceneOwner::Mode::RecordBase ? "record-base" : "base";
+}
+
+/// **THE LOG LINE OF A GESTURE'S BEGIN** (pure): `scene-begin device=<tag> control=<key> sound=<n> held=<n> to=<offset|record-base|base> why=<reason> rec=<0|1>`.
+[[nodiscard]] inline std::string sceneBeginLogLine(const SceneOwner::Latch& latch, std::string_view deviceName) {
+	return "scene-begin device=" + std::string(deviceName) + " control=" + latch.key + " sound=" + std::to_string(latch.sound + 1) + " held=" + std::to_string(latch.held)
+	       + " to=" + sceneModeWord(latch.mode) + " why=" + SceneOwner::whyName(latch.why) + " rec=" + (latch.recording ? "1" : "0");
+}
+
+/// **THE LOG LINE OF ONE FINISHED GESTURE** (pure): `scene-edit device=<tag> control=<key> sound=<n> held=<n> to=<offset|record-base|base> why=<reason> rec=<0|1>
+/// seat=<state> winner=<n> weight=<w> pinned=<0|1> writes=<n>`. `winner` is the sound with the most weight at the begin and `weight` the edited sound's share.
+[[nodiscard]] inline std::string sceneGestureLogLine(const SceneOwner::Latch& latch, std::string_view deviceName) {
+	char weight[24];
+	std::snprintf(weight, sizeof weight, "%.3f", latch.weight);
+	return "scene-edit device=" + std::string(deviceName) + " control=" + latch.key + " sound=" + std::to_string(latch.sound + 1) + " held="
+	       + std::to_string(latch.held) + " to=" + sceneModeWord(latch.mode) + " why=" + SceneOwner::whyName(latch.why) + " rec=" + (latch.recording ? "1" : "0") + " seat=" + latch.seat
+	       + " winner=" + std::to_string(latch.winner + 1) + " weight=" + weight + " pinned=" + (latch.pinned ? "1" : "0") + " writes=" + std::to_string(latch.writes);
+}
+
 /// What `beginSceneGesture` decided: the sound a per-sound gesture's writes go to (the undo record's), and whether the gesture is a recorded one (the base, so the
 /// caller records the BASE before and after, not what the knob shows).
 struct SceneGestureBegin {
@@ -203,26 +223,6 @@ struct SceneGestureBegin {
 	site.owner->sayGesture(sceneBeginLogLine(latch, desc->traits.tag != nullptr ? desc->traits.tag : "?"));
 	site.owner->beginLatch(std::move(latch));
 	return out;
-}
-
-[[nodiscard]] inline const char* sceneModeWord(SceneOwner::Mode mode) noexcept {
-	return mode == SceneOwner::Mode::Offset ? "offset" : mode == SceneOwner::Mode::RecordBase ? "record-base" : "base";
-}
-
-/// **THE LOG LINE OF A GESTURE'S BEGIN** (pure): `scene-begin device=<tag> control=<key> sound=<n> held=<n> to=<offset|record-base|base> why=<reason> rec=<0|1>`.
-[[nodiscard]] inline std::string sceneBeginLogLine(const SceneOwner::Latch& latch, std::string_view deviceName) {
-	return "scene-begin device=" + std::string(deviceName) + " control=" + latch.key + " sound=" + std::to_string(latch.sound + 1) + " held=" + std::to_string(latch.held)
-	       + " to=" + sceneModeWord(latch.mode) + " why=" + SceneOwner::whyName(latch.why) + " rec=" + (latch.recording ? "1" : "0");
-}
-
-/// **THE LOG LINE OF ONE FINISHED GESTURE** (pure): `scene-edit device=<tag> control=<key> sound=<n> held=<n> to=<offset|record-base|base> why=<reason> rec=<0|1>
-/// seat=<state> winner=<n> weight=<w> pinned=<0|1> writes=<n>`. `winner` is the sound with the most weight at the begin and `weight` the edited sound's share.
-[[nodiscard]] inline std::string sceneGestureLogLine(const SceneOwner::Latch& latch, std::string_view deviceName) {
-	char weight[24];
-	std::snprintf(weight, sizeof weight, "%.3f", latch.weight);
-	return "scene-edit device=" + std::string(deviceName) + " control=" + latch.key + " sound=" + std::to_string(latch.sound + 1) + " held="
-	       + std::to_string(latch.held) + " to=" + sceneModeWord(latch.mode) + " why=" + SceneOwner::whyName(latch.why) + " rec=" + (latch.recording ? "1" : "0") + " seat=" + latch.seat
-	       + " winner=" + std::to_string(latch.winner + 1) + " weight=" + weight + " pinned=" + (latch.pinned ? "1" : "0") + " writes=" + std::to_string(latch.writes);
 }
 
 /// A GESTURE ENDS: close the latch and say what it did (main thread, one line per gesture that wrote).

@@ -40,6 +40,7 @@
 #include "clap/clap.h"
 
 #include "fx/conv/ir_ref.h"
+#include "hostslots/slot_host.h"
 #include "fx/featherverb/featherverb_types.h"
 #include "fx/filter/filter_types.h"
 #include "fx/resonate/resonate_lanes.h"

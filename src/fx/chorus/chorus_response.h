@@ -60,7 +60,7 @@ struct TapDelays {
 	return d;
 }
 
-/// THE WET'S HP AND LP AT `hz`, as the engine's filters have them: s = j tan(w/2) / tan(pi fc / fs) on the analog prototypes (a one-pole, and a 2-pole at Q = 1/sqrt 2).
+/// THE WET'S HP AND LP AT `hz`, as the engine's filters have them: s = j tan(w/2) / tan(pi fc / fs) on the analog prototypes (a one-pole, and the shared wet highpass's two two-poles: `fx::wetHighpassResponse`).
 [[nodiscard]] inline std::complex<double> toneAt(const Settings& s, double hz, double sampleRate) noexcept {
 	using C = std::complex<double>;
 	const double t = std::tan(std::numbers::pi * hz / sampleRate);
@@ -70,9 +70,7 @@ struct TapDelays {
 		h *= 1.0 / (C { 1.0, 0.0 } + C { 0.0, t / g });
 	}
 	if (!hpOff(s.hpLog2)) {
-		const double g = std::tan(std::numbers::pi * std::min(std::exp2(static_cast<double>(s.hpLog2)), 0.45 * sampleRate) / sampleRate);
-		const C x = C { 0.0, t / g };
-		h *= (x * x) / (x * x + x * std::numbers::sqrt2 + 1.0);
+		h *= fx::wetHighpassResponse(hz, std::exp2(static_cast<double>(s.hpLog2)), sampleRate, 0.45);
 	}
 	return h;
 }

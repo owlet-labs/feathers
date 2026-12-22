@@ -2008,10 +2008,33 @@ TEST_CASE("HP Wet cuts the flock's lows after the effect, inside the mix; Sub Th
 	CHECK(toneAt(hp.left, from, n, 45.0) < 0.03 * subPlain);
 	CHECK(std::fabs(20.0 * std::log10(toneAt(hp.left, from, n, 2500.0) / toneAt(plain.left, from, n, 2500.0))) < 0.5);
 	CHECK(toneAt(thru.left, from, n, 45.0) == doctest::Approx(0.3).epsilon(0.03));
-	// MIX 0 IS THE DRY, to the sample, filter or not.
-	const Run dry = play(cut, true, 0.0f);
-	for (size_t i = 0; i < n; ++i) {
-		REQUIRE(dry.left[i] == in[i]);
+	// MIX 0 IS THE DRY, to the sample, filter or not and Sub Thru or not (nothing given back, so the raw dry stays).
+	for (const bool sub : { false, true }) {
+		const Run dry = play(cut, sub, 0.0f);
+		for (size_t i = 0; i < n; ++i) {
+			REQUIRE(dry.left[i] == in[i]);
+		}
+	}
+}
+
+TEST_CASE("Sub Thru at any Mix: a gathered flock's output holds the tone's level at the corner, where a raw dry would cancel") {
+	// A GATHERED FLOCK's wet is the input; with Sub Thru the output is (1-m)·whole + m·(HP4(x) + LP4(x)) = whole, flat at
+	// every Mix. A crossfade against the raw dry would null at the corner at half Mix (LP4 + HP4 is -1 there).
+	mur::Settings s = quiet();
+	s.mode = static_cast<int>(mur::Mode::Taps);
+	s.cohesion = 1.0f;
+	s.hpWet = static_cast<float>(std::log2(400.0));
+	s.subThru = true;
+	const std::vector<float> in = sine(static_cast<size_t>(1.0 * kSampleRate), 400.0, 0.3f);
+	for (const float mix : { 0.25f, 0.5f, 1.0f }) {
+		CAPTURE(mix);
+		s.mix = mix;
+		mur::Murmuration e;
+		e.prepare(kSampleRate);
+		e.setTarget(s);
+		settle(e, 6.0);
+		const Run out = render(e, in, 256, &in);
+		CHECK(toneAt(out.left, static_cast<size_t>(0.3 * kSampleRate), in.size(), 400.0) == doctest::Approx(0.3).epsilon(0.01));
 	}
 }
 

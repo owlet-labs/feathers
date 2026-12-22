@@ -973,13 +973,23 @@ void Dust::renderChunk(float* left, float* right, int frames) noexcept {
 			shared_.emphOut(wetL, wetR);
 		}
 
-		// HP WET, AFTER THE SHAPER; and what it took, given back from the dry when asked.
+		// HP WET, AFTER THE SHAPER; and when asked, the crossover's split of the dry — its low joins the wet, its whole
+		// takes the raw dry's place in the Mix below, so the two are in one phase (`fx/wet_highpass.h`).
+		float mixDryL = inL;
+		float mixDryR = inR;
 		if (highpass_.on()) {
 			wetL = highpass_.wet(0, wetL);
 			wetR = highpass_.wet(1, wetR);
 			if (d.subThru) {
-				wetL += highpass_.taken(0, inL);
-				wetR += highpass_.taken(1, inR);
+				const fx::WetHighpass::Split spL = highpass_.split(0, inL);
+				const fx::WetHighpass::Split spR = highpass_.split(1, inR);
+				wetL += spL.low;
+				wetR += spR.low;
+				// WITH NO WET IN THE MIX there is nothing given back, and the raw dry stays (Sub Thru inert, as greyed).
+				if (wetGain_ > 0.0f) {
+					mixDryL = spL.whole;
+					mixDryR = spR.whole;
+				}
 			}
 		}
 
@@ -996,8 +1006,8 @@ void Dust::renderChunk(float* left, float* right, int frames) noexcept {
 			continue;
 		}
 		// RIGHT THEN LEFT: the mono road runs this over one buffer and the survivor must be the left.
-		right[i] = inR * dryGain_ + wetR * wetGain_;
-		left[i] = inL * dryGain_ + wetL * wetGain_;
+		right[i] = mixDryR * dryGain_ + wetR * wetGain_;
+		left[i] = mixDryL * dryGain_ + wetL * wetGain_;
 	}
 }
 

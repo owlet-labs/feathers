@@ -2833,18 +2833,20 @@ TEST_CASE("HP Wet: no filter at the bottom; above, the shaken signal loses its l
 	s.hpWet = static_cast<float>(std::log2(1000.0));
 	REQUIRE(deriveDust(s, 60.0, kRate).hpOn);
 	CHECK(std::abs(deriveDust(s, 60.0, kRate).hpHz - 1000.0) < 1.0e-2);
-	// THE CURVE: a two-pole highpass, Q 0.707, bilinear — restated at the warped frequency.
+	// THE CURVE: the shared wet highpass, two two-poles at Q 0.707 in series (Linkwitz-Riley, 24 dB/oct), bilinear —
+	// restated at the warped frequency.
 	const auto curve = [](double hz, double corner) {
 		const double w = std::tan(std::numbers::pi * hz / kRate) / std::tan(std::numbers::pi * corner / kRate);
-		return w * w / std::sqrt((1.0 - w * w) * (1.0 - w * w) + 2.0 * w * w);
+		const double one = w * w / std::sqrt((1.0 - w * w) * (1.0 - w * w) + 2.0 * w * w);
+		return one * one;
 	};
 	for (const double hz : { 100.0, 500.0, 1000.0, 5000.0 }) {
 		CAPTURE(hz);
 		const std::vector<float> out = stillSine(s, hz, 0.5, 4800, 9600);
 		CHECK(std::abs(dbOf(toneAt(out, hz) / 0.5) - dbOf(curve(hz, 1000.0))) < 0.1);
 	}
-	// SUB THRU: the highpassed copy plus what the same filter took from the dry is the signal again (at rest the two
-	// are two frames apart, which at 100 Hz is nothing).
+	// SUB THRU: the highpassed copy plus the crossover's low of the dry is the signal again at its level (an allpass;
+	// at rest the two are two frames apart, which at 100 Hz is nothing).
 	s.subThru = true;
 	const std::vector<float> whole = stillSine(s, 100.0, 0.5, 4800, 9600);
 	CHECK(std::abs(dbOf(toneAt(whole, 100.0) / 0.5)) < 0.1);
@@ -3490,12 +3492,13 @@ TEST_CASE("Comb: with Drive at work it is bounded, the same at any partition, an
 
 namespace {
 /// THE WET HIGHPASS, RESTATED: a two-pole trapezoidal highpass at Q 0.707, one channel.
-struct RefHighpass {
+/// ONE BUTTERWORTH TWO-POLE (TPT), its low and its high at once.
+struct RefTwoPole {
 	double g = 0.0;
 	double ic1 = 0.0;
 	double ic2 = 0.0;
-	explicit RefHighpass(double hz) : g(std::tan(std::numbers::pi * hz / kRate)) {}
-	double run(double x) {
+	explicit RefTwoPole(double hz) : g(std::tan(std::numbers::pi * hz / kRate)) {}
+	std::pair<double, double> run(double x) {
 		const double k = std::sqrt(2.0);
 		const double a1 = 1.0 / (1.0 + g * (g + k));
 		const double v3 = x - ic2;
@@ -3503,7 +3506,26 @@ struct RefHighpass {
 		const double v2 = ic2 + g * a1 * ic1 + g * g * a1 * v3;
 		ic1 = 2.0 * v1 - ic1;
 		ic2 = 2.0 * v2 - ic2;
-		return x - k * v1 - v2;
+		return { v2, x - k * v1 - v2 };
+	}
+};
+/// THE SHARED WET HIGHPASS, RESTATED: two two-poles in series (Linkwitz-Riley, 24 dB/oct).
+struct RefHighpass {
+	RefTwoPole a;
+	RefTwoPole b;
+	explicit RefHighpass(double hz) : a(hz), b(hz) {}
+	double run(double x) { return b.run(a.run(x).second).second; }
+};
+/// ITS SPLIT OF THE DRY: the low (two lowpasses in series) and the whole (low + high).
+struct RefSplit {
+	RefTwoPole first;
+	RefTwoPole low2;
+	RefTwoPole high2;
+	explicit RefSplit(double hz) : first(hz), low2(hz), high2(hz) {}
+	std::pair<double, double> run(double x) {
+		const auto [lo, hi] = first.run(x);
+		const double low = low2.run(lo).first;
+		return { low, low + high2.run(hi).second };
 	}
 };
 
@@ -3836,7 +3858,8 @@ TEST_CASE("Comb: Blend crossfades to the comb alone; HP Wet filters the wet afte
 	part.processStereo(&a, &b, 1);
 	CHECK(part.combDryGainForTest() == 1.0f - 0.3f);
 
-	// HP WET at 1 kHz, Sub Thru on, Mix 60%: out = dry * 0.4 + HP(wet) + 0.6 * (dry - HP(dry)), restated.
+	// HP WET at 1 kHz, Sub Thru on, Mix 60%: out = whole * 0.4 + HP(wet) + 0.6 * low, restated — the crossover's split
+	// of the dry, its whole in the raw dry's place so the lows are in one phase.
 	s.mix = 0.6f;
 	s.hpWet = static_cast<float>(std::log2(1000.0));
 	s.subThru = true;
@@ -3844,7 +3867,7 @@ TEST_CASE("Comb: Blend crossfades to the comb alone; HP Wet filters the wet afte
 	f.prepare(kRate);
 	f.setTarget(s);
 	RefHighpass wetFilter(1000.0);
-	RefHighpass dryFilter(1000.0);
+	RefSplit dryFilter(1000.0);
 	double worst = 0.0;
 	double taken = 0.0;
 	for (size_t i = 0; i < in.size(); ++i) {
@@ -3853,8 +3876,8 @@ TEST_CASE("Comb: Blend crossfades to the comb alone; HP Wet filters the wet afte
 		f.processStereo(&l, &r, 1);
 		const auto dry = static_cast<double>(in[i]);
 		const double filtered = wetFilter.run(static_cast<double>(f.lastCombShapedForTest()));
-		const double low = dry - dryFilter.run(dry);
-		const double want = dry * static_cast<double>(1.0f - 0.6f) + filtered + static_cast<double>(0.6f) * low;
+		const auto [low, whole] = dryFilter.run(dry);
+		const double want = whole * static_cast<double>(1.0f - 0.6f) + filtered + static_cast<double>(0.6f) * low;
 		worst = std::max(worst, std::abs(static_cast<double>(l) - want));
 		taken = std::max(taken, std::abs(low));
 	}
@@ -6292,13 +6315,13 @@ TEST_CASE("Comb with Track and Sub Thru: with Blend the crossfade's low end retu
 	std::vector<float> shaped;
 	const std::vector<float> out = combRender(s, note, in, 1, &shaped);
 	RefHighpass wetFilter(440.0);
-	RefHighpass dryFilter(440.0);
+	RefSplit dryFilter(440.0);
 	double worst = 0.0;
 	double low = 0.0;
 	for (size_t i = 0; i < in.size(); ++i) {
 		const auto dry = static_cast<double>(in[i]);
-		const double taken = dry - dryFilter.run(dry);
-		const double want = dry * static_cast<double>(1.0f - 0.6f) + wetFilter.run(static_cast<double>(shaped[i])) + static_cast<double>(0.6f) * taken;
+		const auto [taken, whole] = dryFilter.run(dry);
+		const double want = whole * static_cast<double>(1.0f - 0.6f) + wetFilter.run(static_cast<double>(shaped[i])) + static_cast<double>(0.6f) * taken;
 		worst = std::max(worst, std::abs(static_cast<double>(out[i]) - want));
 		low = std::max(low, std::abs(taken));
 	}

@@ -909,22 +909,30 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 			passRatio_ = std::exp2(arpShift(target_.arpKind, arpValueNow(), pass_) / 12.0);
 		}
 		const float m = mix_.next();
-		// HP WET, AFTER THE EFFECT AND BEFORE MIX; Sub Thru gives back what the same filter takes from the dry.
+		// HP WET, AFTER THE EFFECT AND BEFORE MIX. Sub Thru: the crossover's split of the dry — its low joins the wet, and
+		// its whole takes the raw dry's place in the crossfade, so the two are in one phase (`fx/wet_highpass.h`).
+		double dryL = xl;
+		double dryR = xr;
 		if (hp_.on()) {
 			wetL = static_cast<double>(hp_.wet(0, static_cast<float>(wetL)));
 			if (subThru_) {
-				wetL += static_cast<double>(hp_.taken(0, xl));
+				const fx::WetHighpass::Split sp = hp_.split(0, xl);
+				wetL += static_cast<double>(sp.low);
+				// AT MIX 0 NOTHING IS GIVEN BACK, and the raw dry stays (Sub Thru inert, as greyed).
+				dryL = m > 0.0f ? static_cast<double>(sp.whole) : dryL;
 			}
 			if (!mono) {
 				wetR = static_cast<double>(hp_.wet(1, static_cast<float>(wetR)));
 				if (subThru_) {
-					wetR += static_cast<double>(hp_.taken(1, xr));
+					const fx::WetHighpass::Split sp = hp_.split(1, xr);
+					wetR += static_cast<double>(sp.low);
+					dryR = m > 0.0f ? static_cast<double>(sp.whole) : dryR;
 				}
 			}
 		}
-		left[i] = static_cast<float>((1.0 - m) * xl + m * wetL);
+		left[i] = static_cast<float>((1.0 - m) * dryL + m * wetL);
 		if (!mono) {
-			right[i] = static_cast<float>((1.0 - m) * xr + m * wetR);
+			right[i] = static_cast<float>((1.0 - m) * dryR + m * wetR);
 		}
 		++sampleCount_;
 	}

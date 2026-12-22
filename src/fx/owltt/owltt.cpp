@@ -1262,8 +1262,8 @@ void Owltt::processStereoSlice(float* left, float* right, int frames) {
 			float lowL = 0.0f;
 			float lowR = 0.0f;
 			if (subThru_) {
-				lowL = hp_.taken(0, left[i]);
-				lowR = hp_.taken(1, right[i]);
+				lowL = hp_.split(0, left[i]).low; // the crossover's low: the split's high is what `wet` hands the bands
+				lowR = hp_.split(1, right[i]).low;
 			}
 			heardL = hp_.wet(0, left[i]);
 			heardR = hp_.wet(1, right[i]);

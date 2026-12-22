@@ -253,8 +253,8 @@ struct OpsBalance {
 			float lowR = 0.0f;
 			if (hpOn) {
 				if (subThru) {
-					lowL = hp.taken(0, inL);
-					lowR = hp.taken(1, inR);
+					lowL = hp.split(0, inL).low; // the crossover's low: the split's high is what `wet` hands the bands
+					lowR = hp.split(1, inR).low;
 				}
 				wl = hp.wet(0, inL);
 				wr = hp.wet(1, inR);

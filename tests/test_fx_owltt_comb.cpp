@@ -794,13 +794,13 @@ namespace {
 float hpLog2(double hz) { return static_cast<float>(std::log2(hz)); }
 
 /// A TWO-POLE BUTTERWORTH HIGHPASS, RESTATED from the bilinear transform (the RBJ biquad), the independent check on the shared trapezoidal filter.
-std::vector<float> butterworthHighpass(const std::vector<float>& x, double hz) {
+std::vector<float> butterworthBiquad(const std::vector<float>& x, double hz, bool high) {
 	const double w0 = 2.0 * kPi * hz / kRate;
 	const double alpha = std::sin(w0) / (2.0 * 0.7071067811865476);
 	const double cw = std::cos(w0);
 	const double a0 = 1.0 + alpha;
-	const double b0 = (1.0 + cw) / 2.0 / a0;
-	const double b1 = -(1.0 + cw) / a0;
+	const double b0 = (high ? (1.0 + cw) : (1.0 - cw)) / 2.0 / a0;
+	const double b1 = (high ? -(1.0 + cw) : (1.0 - cw)) / a0;
 	const double b2 = b0;
 	const double a1 = -2.0 * cw / a0;
 	const double a2 = (1.0 - alpha) / a0;
@@ -816,6 +816,13 @@ std::vector<float> butterworthHighpass(const std::vector<float>& x, double hz) {
 	}
 	return y;
 }
+/// THE SHARED WET HIGHPASS, RESTATED: a Linkwitz-Riley 24 dB/oct crossover — two Butterworth biquads in series a side.
+std::vector<float> butterworthHighpass(const std::vector<float>& x, double hz) {
+	return butterworthBiquad(butterworthBiquad(x, hz, true), hz, true);
+}
+std::vector<float> butterworthLowpass(const std::vector<float>& x, double hz) {
+	return butterworthBiquad(butterworthBiquad(x, hz, false), hz, false);
+}
 
 std::vector<float> throughDevice(const Settings& s, const std::vector<float>& in) {
 	std::vector<float> l = in, r = in;
@@ -830,7 +837,7 @@ std::vector<float> throughDevice(const Settings& s, const std::vector<float>& in
 
 } // namespace
 
-TEST_CASE("HP Wet: with Sub Thru and the dynamics at rest the output is the input in time, in Comb, in Linear and with a lookahead; without it, the high-passed input") {
+TEST_CASE("HP Wet: with Sub Thru and the dynamics at rest the output is the crossover's whole of the input in time, in Comb, in Linear and with a lookahead; without it, the high-passed input") {
 	Noise noise { 2024u };
 	std::vector<float> in(48128);
 	for (auto& v : in) {
@@ -847,12 +854,17 @@ TEST_CASE("HP Wet: with Sub Thru and the dynamics at rest the output is the inpu
 			const Row row = rowOf(s);
 			const size_t late = kAudioOps.latencySamples(nullptr, row.data(), row.size(), kRate);
 			const std::vector<float> out = throughDevice(s, in);
+			// THE CROSSOVER'S WHOLE: its low plus its high — an allpass, flat, its phase turned round the corner (it was
+			// the input itself while Sub Thru gave back `dry - highpass(dry)`, which let the dry's top in with the sub).
+			const double hz = std::exp2(static_cast<double>(hpLog2(800.0)));
+			const std::vector<float> lo = butterworthLowpass(in, hz);
+			const std::vector<float> hi = butterworthHighpass(in, hz);
 			double worst = 0.0;
 			for (size_t i = late; i < in.size(); ++i) {
-				worst = std::max(worst, std::fabs(static_cast<double>(out[i]) - in[i - late]));
+				worst = std::max(worst, std::fabs(static_cast<double>(out[i]) - (lo[i - late] + hi[i - late])));
 			}
-			MESSAGE("mode " << mode << " lookahead " << lookahead << ": delay " << late << ", worst |out - delayed in| " << worst);
-			CHECK(worst < 2e-5);
+			MESSAGE("mode " << mode << " lookahead " << lookahead << ": delay " << late << ", worst |out - delayed whole| " << worst);
+			CHECK(worst < 1e-4);
 			CHECK(late == (mode == 11 ? 1152u : 0u) + (lookahead == 5u ? 240u : 0u));
 		}
 	}

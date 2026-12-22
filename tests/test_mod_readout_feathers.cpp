@@ -923,6 +923,15 @@ TEST_CASE("scenes host: a Shared control sends the host a gesture and a value, a
 	CHECK(std::count(kinds.begin(), kinds.end(), hs::SlotEventKind::Value) >= 1);
 	CHECK(host.baseFieldAt(s.root, master) == doctest::Approx(0.8f).epsilon(1e-5)); // the base, for every sound
 	CHECK_FALSE(s.bridge.fxBodies().scenes().has(s.root, "fmrack_master"));
+	// THE DRAIN DOES NOT SNAP IT BACK: after the hand's gesture the converger rebuilds and the engine re-applies the host's last value over the base
+	// (`lastGen_` forgotten at a rebuild), and that last value is the hand's own, which the bus took.
+	s.sync();
+	(void)s.bridge.serviceSlotRoads();
+	s.blocks(12);
+	(void)s.bridge.serviceSlotRoads();
+	s.blocks(12);
+	CHECK(host.baseFieldAt(s.root, master) == doctest::Approx(0.8f).epsilon(1e-5));
+	CHECK(static_cast<double>(s.bridge.rootModulatedFieldAt(master)) == doctest::Approx(0.8).epsilon(1e-4));
 }
 
 TEST_CASE("scenes gesture: a drag's writes all go where its first step decided, however the selection, a solo or the stack moves meanwhile, and the finished gesture says where they went in one log line") {

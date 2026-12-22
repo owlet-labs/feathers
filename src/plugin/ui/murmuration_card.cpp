@@ -21,151 +21,38 @@
 
 #include "plugin/ui/murmuration_card.h"
 
-#include "plugin/ui/plot_grid.h"
 #include "plugin/ui/theme.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 
 namespace feathers::ui {
 
 namespace mur = fx::murmuration;
 
-//--------------------------------------------------------------------------------------------------//
-// THE FLOCK VIEW.                                                                                    //
-//--------------------------------------------------------------------------------------------------//
-
-visage::Bounds FlockView::plotBounds() const {
-	const float inset = 2.0f;
-	return { inset, inset, std::max(0.0f, width() - 2.0f * inset), std::max(0.0f, height() - 2.0f * inset) };
-}
-
-FlockView::Dot FlockView::dotOf(float across, float height, float depth) noexcept {
-	// ACROSS IS PAN, UP IS PITCH, and depth is DISTANCE from the centre — the same |z| the engine delays by — so a bird
-	// that is far back in time is far away in the picture.
-	return { 0.5f * (std::clamp(across, -1.0f, 1.0f) + 1.0f), 0.5f * (std::clamp(height, -1.0f, 1.0f) + 1.0f),
-		     std::fabs(std::clamp(depth, -1.0f, 1.0f)) };
-}
-
-bool FlockView::refresh() {
-	const size_t count = host_.readingCountAt(device_);
-	if (count < static_cast<size_t>(mur::Reading::kCount)) {
-		// NOTHING PUBLISHED (the device is not running): no flock to draw, rather than a frozen one.
-		const bool had = model_.birds != 0 || model_.flash != 0.0f;
-		model_ = {};
-		lastHitSeq_ = -1;
-		return had;
-	}
-	const Model before = model_;
-	const int birds = std::clamp(static_cast<int>(std::lround(host_.readingAt(device_, static_cast<size_t>(mur::Reading::Birds)))),
-	                             0, mur::kMaxBirds);
-	const int hitSeq = static_cast<int>(std::lround(host_.readingAt(device_, static_cast<size_t>(mur::Reading::HitSeq))));
-	if (birds != model_.birds) {
-		model_.filled = 0; // a new flock: no trails from birds that were never these
-	}
-	model_.birds = birds;
-	for (int k = 0; k < birds; ++k) {
-		auto& trail = model_.trails[static_cast<size_t>(k)];
-		for (size_t age = kTrail - 1; age > 0; --age) {
-			trail[age] = trail[age - 1];
-		}
-		trail[0] = dotOf(host_.readingAt(device_, mur::birdReading(static_cast<size_t>(k), 0)),
-		                 host_.readingAt(device_, mur::birdReading(static_cast<size_t>(k), 1)),
-		                 host_.readingAt(device_, mur::birdReading(static_cast<size_t>(k), 2)));
-	}
-	model_.filled = std::min(kTrail, model_.filled + 1);
-	// A NEW HIT FLASHES; the flash fades by kFlashDecay a refresh and is put out once it cannot be seen.
-	model_.flash *= kFlashDecay;
-	if (model_.flash < 0.02f) {
-		model_.flash = 0.0f;
-	}
-	if (lastHitSeq_ >= 0 && hitSeq != lastHitSeq_) {
-		model_.flash = 1.0f;
-	}
-	lastHitSeq_ = hitSeq;
-
-	bool moved = before.birds != model_.birds || before.flash != model_.flash;
-	for (int k = 0; k < birds && !moved; ++k) {
-		const Dot& a = before.trails[static_cast<size_t>(k)][0];
-		const Dot& b = model_.trails[static_cast<size_t>(k)][0];
-		moved = a.x != b.x || a.y != b.y || a.depth != b.depth;
-	}
-	return moved;
-}
-
-void FlockView::draw(visage::Canvas& canvas) {
-	const visage::Bounds plot = plotBounds();
-	if (plot.width() <= 0.0f || plot.height() <= 0.0f) {
-		return;
-	}
-	canvas.setColor(kSurfaceRaised);
-	canvas.roundedRectangle(plot.x(), plot.y(), plot.width(), plot.height(), 2.0f);
-	// THE FLASH: the whole sky lights for a moment when the predator strikes.
-	if (model_.flash > 0.0f) {
-		canvas.setColor(withAlpha(kAccent, 0.18f * model_.flash));
-		canvas.roundedRectangle(plot.x(), plot.y(), plot.width(), plot.height(), 2.0f);
-	}
-	// HOME: faint cross-hairs at the centre, where a gathered flock plays the input as it is.
-	canvas.setColor(withAlpha(kLine, plot::kFineAlpha));
-	const float cx = plot.x() + 0.5f * plot.width();
-	const float cy = plot.y() + 0.5f * plot.height();
-	canvas.segment(plot.x() + 1.0f, cy, plot.right() - 1.0f, cy, plot::kLineWidth, true);
-	canvas.segment(cx, plot.y() + 1.0f, cx, plot.bottom() - 1.0f, plot::kLineWidth, true);
-
-	const auto px = [&](const Dot& d) { return plot.x() + d.x * plot.width(); };
-	const auto py = [&](const Dot& d) { return plot.bottom() - d.y * plot.height(); };
-	for (int k = 0; k < model_.birds; ++k) {
-		const auto& trail = model_.trails[static_cast<size_t>(k)];
-		// THE TRAIL: where the bird has just been, fading with age.
-		for (size_t age = 1; age < model_.filled; ++age) {
-			const float fade = 0.35f * (1.0f - static_cast<float>(age) / static_cast<float>(kTrail));
-			canvas.setColor(withAlpha(tokens::kValue, fade * (1.0f - 0.6f * trail[age].depth)));
-			canvas.segment(px(trail[age - 1]), py(trail[age - 1]), px(trail[age]), py(trail[age]), 1.0f, true);
-		}
-		// THE BIRD: nearer in depth is larger and brighter.
-		const Dot& d = trail[0];
-		const float diameter = 6.0f - 3.5f * d.depth;
-		canvas.setColor(withAlpha(tokens::kValue, 1.0f - 0.6f * d.depth));
-		canvas.circle(px(d) - 0.5f * diameter, py(d) - 0.5f * diameter, diameter);
-	}
-}
-
-//--------------------------------------------------------------------------------------------------//
-// THE CARD.                                                                                           //
-//--------------------------------------------------------------------------------------------------//
-
-namespace {
-
-/// THE KNOBS IN FLOW ORDER: the flock and its grains, how it behaves, then where it plays.
-constexpr std::array<mur::Param, 12> kKnobs { mur::Param::Flock,    mur::Param::GrainSize, mur::Param::Envelope,
-	                                          mur::Param::Cohesion, mur::Param::Fear,      mur::Param::Regroup,
-	                                          mur::Param::Altitude, mur::Param::Wingspan,  mur::Param::Depth,
-	                                          mur::Param::Linger,   mur::Param::Mix,       mur::Param::Seed };
-constexpr std::array<const char*, 12> kCaptions { "Flock",    "Grain",    "Envelope", "Cohesion", "Fear", "Regroup",
-	                                              "Altitude", "Wingspan", "Depth",    "Linger",   "Mix",  "Seed" };
-/// THE NAME A SHORTENED CAPTION STANDS FOR (empty: the caption is the name).
-constexpr std::array<const char*, 12> kFullNames { "", "Grain Size", "", "", "", "", "", "", "", "", "", "" };
-
-} // namespace
-
 MurmurationCard::MurmurationCard(backplane::DeviceHost& host, WidgetRegistry& registry, DeviceInstanceId id, Notifier* notifier)
     : host_(host), device_(id), notifier_(notifier) {
 	controls_.resize(static_cast<size_t>(mur::Param::kCount));
 	mode_ = std::make_unique<SegmentedControl>(control(mur::Param::Mode), registry, mur::kModeNames, notifier_);
-	addChild(mode_.get());
 	roost_ = std::make_unique<SwitchChip>(control(mur::Param::Roost), "Roost");
-	addChild(roost_.get());
-	view_ = std::make_unique<FlockView>(host_, device_);
-	addChild(view_.get());
-	for (size_t i = 0; i < kKnobs.size(); ++i) {
-		auto knob = std::make_unique<Knob>(control(kKnobs[i]), kCaptions[i], notifier_);
-		knob->setFaceDiameter(kKnobDiameter);
-		if (kFullNames[i][0] != '\0') {
-			knob->setFullName(kFullNames[i]);
-		}
-		addChild(knob.get());
-		knobs_.push_back(std::move(knob));
+	view_ = std::make_unique<FlockView>(host_, device_, control(mur::Param::Wingspan), control(mur::Param::Altitude),
+	                                    control(mur::Param::Fear));
+	const auto knob = [&](mur::Param p, const char* caption) {
+		auto k = std::make_unique<Knob>(control(p), caption, notifier_);
+		k->setFaceDiameter(kKnobDiameter);
+		return k;
+	};
+	cohesion_ = knob(mur::Param::Cohesion, "Cohesion");
+	depth_ = knob(mur::Param::Depth, "Depth");
+	linger_ = knob(mur::Param::Linger, "Linger");
+	mix_ = knob(mur::Param::Mix, "Mix");
+	envelope_ = knob(mur::Param::Envelope, "Envelope");
+	regroup_ = std::make_unique<ValueBox>(control(mur::Param::Regroup), "Regroup");
+	grain_ = std::make_unique<ValueBox>(control(mur::Param::GrainSize), "Grain");
+	for (visage::Frame* f : std::initializer_list<visage::Frame*> { mode_.get(), roost_.get(), view_.get(), cohesion_.get(),
+	                                                                depth_.get(), linger_.get(), mix_.get(), regroup_.get(),
+	                                                                grain_.get(), envelope_.get() }) {
+		addChild(f);
 	}
 
 	// THE HEAD'S OCCUPANTS — `ClipCard`'s, word for word.
@@ -209,8 +96,8 @@ bool MurmurationCard::isLive(mur::Param p) const {
 void MurmurationCard::setModulation(ModState* mod, EditHistory* history) {
 	mod_ = mod;
 	history_ = history;
-	for (auto& knob : knobs_) {
-		knob->setModulation(mod, history);
+	for (Knob* k : { cohesion_.get(), depth_.get(), linger_.get(), mix_.get(), envelope_.get() }) {
+		k->setModulation(mod, history);
 	}
 	for (size_t i = 0; i < static_cast<size_t>(mur::Param::kCount); ++i) {
 		control(static_cast<mur::Param>(i)).setModulation(mod, history);
@@ -218,7 +105,8 @@ void MurmurationCard::setModulation(ModState* mod, EditHistory* history) {
 }
 
 float MurmurationCard::openHeight() {
-	return kSlotHeadHeight + 4.0f + kSwitchHeight + kRowGap + kPictureHeight + kRowGap + 2.0f * kCellHeight + kRowGap + kPad;
+	// THE CARD UNIT: the picture takes what the rows leave (`layOut`), so the card is its full height in every mode.
+	return kCardUnitHeight;
 }
 
 float MurmurationCard::laneHeightAt(float) const {
@@ -238,36 +126,42 @@ void MurmurationCard::foldedChanged() { layOut(); }
 void MurmurationCard::layOut() {
 	const bool open = !folded();
 	laidOutMode_ = static_cast<int>(std::lround(host_.fieldAt(device_, static_cast<size_t>(mur::Param::Mode))));
+	const bool grains = isLive(mur::Param::GrainSize);
 	const float left = bodyLeft() + kPad;
 	const float width = std::max(0.0f, bodyWidth() - 2.0f * kPad);
-	const float cell = width / static_cast<float>(kKnobsPerRow);
+	const float cell = width / static_cast<float>(kCells);
 
 	// ROW 1 — the mode on the left, Roost at the row's end. `setBounds` unconditionally (CLAUDE.md's DPI rule).
 	float y = kSlotHeadHeight + 4.0f;
-	mode_->setBounds(left, y, std::max(0.0f, std::min(width - kChipWidth - kRowGap, kModeWidth)), kSwitchHeight);
+	mode_->setBounds(left, y, std::max(0.0f, width - kChipWidth - kRowGap), kSwitchHeight);
 	roost_->setBounds(left + width - kChipWidth, y + (kSwitchHeight - SwitchChip::kHeight) * 0.5f, kChipWidth,
 	                  SwitchChip::kHeight);
 	y += kSwitchHeight + kRowGap;
 
-	// THE PICTURE — the one row that gives way when the card is shorter than its open height (`SmoothCard`'s rule).
-	const float below = kRowGap + 2.0f * kCellHeight + kRowGap + kPad;
-	const float room = ownFrame().body.bottom() - y - below;
-	const float pictureHeight = std::clamp(room, 0.0f, kPictureHeight);
+	// THE ROWS UNDER THE HERO, from the bottom up: the times row (as tall as a knob while Envelope is in it, as tall
+	// as a box in Taps), then the knobs. The picture takes everything between.
+	const float timesHeight = grains ? kCellHeight : ValueBox::kHeight;
+	const float bottom = ownFrame().body.bottom() - kPad;
+	const float timesY = bottom - timesHeight;
+	const float knobsY = timesY - kRowGap - kCellHeight;
+	const float pictureHeight = std::max(0.0f, knobsY - kRowGap - y);
 	view_->setBounds(left, y, width, pictureHeight);
-	y += pictureHeight + kRowGap;
+	view_->setAltitudeLive(isLive(mur::Param::Altitude));
 
-	// THE KNOBS, CLOSED UP: a hidden one takes no cell.
-	size_t at = 0;
-	for (size_t i = 0; i < kKnobs.size(); ++i) {
-		const bool live = isLive(kKnobs[i]);
-		const float row = static_cast<float>(at / kKnobsPerRow);
-		const float col = static_cast<float>(at % kKnobsPerRow);
-		knobs_[i]->setBounds(left + cell * col, y + row * (kCellHeight + kRowGap), cell, kCellHeight);
-		knobs_[i]->setVisible(open && live);
-		if (live) {
-			++at;
-		}
+	// THE KNOBS: what the flock does, how far back it plays, how long it lives, how much of it.
+	Knob* row[] = { cohesion_.get(), depth_.get(), linger_.get(), mix_.get() };
+	for (size_t i = 0; i < 4; ++i) {
+		row[i]->setBounds(left + cell * static_cast<float>(i), knobsY, cell, kCellHeight);
+		row[i]->setVisible(open);
 	}
+	// THE TIMES: Regroup always; Grain Size and Envelope only in Grains — hidden, not greyed, and closed up.
+	const float boxY = timesY + (timesHeight - ValueBox::kHeight) * 0.5f;
+	regroup_->setBounds(left, boxY, cell * 1.5f - 4.0f, ValueBox::kHeight);
+	grain_->setBounds(left + cell * 1.5f, boxY, cell * 1.5f - 4.0f, ValueBox::kHeight);
+	envelope_->setBounds(left + cell * 3.0f, timesY, cell, kCellHeight);
+	regroup_->setVisible(open);
+	grain_->setVisible(open && grains);
+	envelope_->setVisible(open && grains);
 	for (visage::Frame* f : std::initializer_list<visage::Frame*> { mode_.get(), roost_.get(), view_.get() }) {
 		f->setVisible(open);
 	}
@@ -297,14 +191,19 @@ void MurmurationCard::drawHeadExtras(visage::Canvas& canvas) {
 void MurmurationCard::drawContent(visage::Canvas&) {}
 
 visage::Frame* MurmurationCard::widgetForTest(mur::Param p) const {
-	for (size_t i = 0; i < kKnobs.size(); ++i) {
-		if (kKnobs[i] == p) {
-			return knobs_[i].get();
-		}
-	}
 	switch (p) {
 	case mur::Param::Mode: return mode_.get();
 	case mur::Param::Roost: return roost_.get();
+	case mur::Param::Wingspan:
+	case mur::Param::Altitude:
+	case mur::Param::Fear: return view_.get();
+	case mur::Param::Cohesion: return cohesion_.get();
+	case mur::Param::Depth: return depth_.get();
+	case mur::Param::Linger: return linger_.get();
+	case mur::Param::Mix: return mix_.get();
+	case mur::Param::Regroup: return regroup_.get();
+	case mur::Param::GrainSize: return grain_.get();
+	case mur::Param::Envelope: return envelope_.get();
 	default: return nullptr;
 	}
 }

@@ -364,6 +364,91 @@ TEST_CASE("the engine publishes the flock for the card: the count, a hit counter
 	}
 }
 
+TEST_CASE("the coherence law: 1 for alike reads, the root power ratio between, floored at the cap") {
+	CHECK(mur::coherenceFrom(1.0, 1.0) == 1.0);
+	CHECK(mur::coherenceFrom(0.25, 1.0) == doctest::Approx(0.5));
+	// THE CAP, AS A NUMBER: the most the engine buys back is +12 dB, a coherence floor of a quarter.
+	CHECK(mur::coherenceFrom(1.0e-6, 1.0) == 0.25);
+	CHECK(mur::coherenceFrom(0.0, 0.0) == 1.0);           // nothing to measure: no boost
+	CHECK(mur::coherenceFrom(1.0, 1.0 + 1.0e-9) == 1.0);  // alike to rounding is alike
+}
+
+TEST_CASE("the cloud's level does not fall with the flock's size: unrelated reads are summed for power, not averaged") {
+	// A loose flock reading noise at spread delays and pitches: the reads are unrelated, and averaging them would lose
+	// 1/√N (measured before this: -6 dB at 4 birds, -12 at 16, -15 at 32). The measured coherence buys that back, so
+	// the cloud stays within a few dB of the input at every flock size, in both modes.
+	uint32_t state = 12345u;
+	std::vector<float> noise(static_cast<size_t>(3.0 * kSampleRate));
+	for (float& x : noise) {
+		state ^= state << 13; state ^= state >> 17; state ^= state << 5;
+		x = static_cast<float>(static_cast<double>(state) / 4294967295.0 - 0.5);
+	}
+	const auto rms = [](const std::vector<float>& v, size_t a) {
+		double sum = 0.0;
+		for (size_t i = a; i < v.size(); ++i) {
+			sum += static_cast<double>(v[i]) * static_cast<double>(v[i]);
+		}
+		return std::sqrt(sum / static_cast<double>(v.size() - a));
+	};
+	const size_t from = static_cast<size_t>(kSampleRate);
+	const double input = rms(noise, from);
+	for (const int mode : { 0, 1 }) {
+		for (const int birds : { 4, 16 }) {
+			CAPTURE(mode);
+			CAPTURE(birds);
+			mur::Settings s {};
+			s.mode = mode;
+			s.flock = birds;
+			s.cohesion = 0.0f;
+			s.fear = 0.0f;
+			s.mix = 1.0f;
+			s.linger = 0.0f;
+			s.depth = 0.6f;
+			s.altitude = 0.4f;
+			mur::Murmuration e;
+			e.prepare(kSampleRate);
+			e.setTarget(s);
+			const Run out = render(e, noise, 256, &noise);
+			const double db = 20.0 * std::log10(rms(out.left, from) / input);
+			CHECK(db > -3.5);
+			CHECK(db < 1.0);
+			CHECK(e.coherenceForTest() < 0.7); // and the reads really were unrelated: there was something to buy back
+		}
+	}
+}
+
+TEST_CASE("Linger at full keeps a scattered cloud near its playing level for a second after the input stops") {
+	// THE SUSTAIN THE CONTROL PROMISES, by value: hits scatter a loose flock, then silence. At full Linger the first
+	// second of tail is within 8 dB of the playing level, and it then decays (it does not hold or grow).
+	mur::Settings s {};
+	s.cohesion = 0.2f;
+	s.fear = 1.0f;
+	s.mix = 1.0f;
+	s.linger = 1.0f;
+	std::vector<float> in(static_cast<size_t>(0.5 * kSampleRate));
+	for (size_t i = 0; i < in.size(); ++i) {
+		in[i] = (i % 12000 < 2400) ? static_cast<float>(0.5 * std::sin(2.0 * kPi * 220.0 * static_cast<double>(i) / kSampleRate)) : 0.0f;
+	}
+	mur::Murmuration e;
+	e.prepare(kSampleRate);
+	e.setTarget(s);
+	const Run playing = render(e, in, 256, &in);
+	const Run tail = render(e, std::vector<float>(static_cast<size_t>(4.0 * kSampleRate), 0.0f), 256);
+	const auto rms = [](const std::vector<float>& v, double a, double b) {
+		double sum = 0.0;
+		const auto i0 = static_cast<size_t>(a * kSampleRate);
+		const auto i1 = static_cast<size_t>(b * kSampleRate);
+		for (size_t i = i0; i < i1; ++i) {
+			sum += static_cast<double>(v[i]) * static_cast<double>(v[i]);
+		}
+		return std::sqrt(sum / static_cast<double>(i1 - i0));
+	};
+	const double level = rms(playing.left, 0.0, 0.5);
+	CHECK(20.0 * std::log10(rms(tail.left, 0.0, 1.0) / level) > -8.0);
+	CHECK(rms(tail.left, 1.0, 2.0) < rms(tail.left, 0.0, 1.0));
+	CHECK(rms(tail.left, 3.0, 4.0) < 0.3 * rms(tail.left, 1.0, 2.0));
+}
+
 TEST_CASE("Mix 0 is the dry signal to the bit, whatever the flock is doing") {
 	mur::Settings s {};
 	s.mix = 0.0f;
@@ -707,7 +792,7 @@ TEST_CASE("the mono road is the stereo road's left channel, sample for sample") 
 	CHECK(m == st.left);
 }
 
-TEST_CASE("a non-finite input sample becomes silence and does not latch; output never exceeds the input's peak") {
+TEST_CASE("a non-finite input sample becomes silence and does not latch; output stays within the coherence boost's cap") {
 	mur::Settings s {};
 	s.cohesion = 0.0f;
 	s.fear = 1.0f;
@@ -723,11 +808,12 @@ TEST_CASE("a non-finite input sample becomes silence and does not latch; output 
 	e.prepare(kSampleRate);
 	e.setTarget(s);
 	const Run out = render(e, in, 256, &in);
-	// THE BOUND: each grain's pan gain is at most 1 and the windows sum to N/2, scaled by 2/N, so the cloud can never be
-	// louder than the loudest sample it reads.
+	// THE BOUND: the reads are a convex mix (pan gains at most 1, normalised by the windows), and the coherence boost
+	// that keeps its power is at most 1/kMinCoherence — so the cloud is never louder than that times its loudest read.
+	const float bound = 0.8f * 4.0f + 1e-3f; // the input's peak times the +12 dB cap, as a number
 	for (size_t i = 0; i < in.size(); ++i) {
 		CHECK(std::isfinite(out.left[i]));
-		CHECK(std::fabs(out.left[i]) <= 0.8f + 1e-4f);
-		CHECK(std::fabs(out.right[i]) <= 0.8f + 1e-4f);
+		CHECK(std::fabs(out.left[i]) <= bound);
+		CHECK(std::fabs(out.right[i]) <= bound);
 	}
 }

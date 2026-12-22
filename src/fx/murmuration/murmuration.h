@@ -84,6 +84,8 @@ public:
 	/// THE FEEDBACK LINGER IS GIVING right now, and how unsettled the flock was at the last tick.
 	[[nodiscard]] double feedbackForTest() const noexcept { return feedback_; }
 	[[nodiscard]] float agitationForTest() const noexcept { return agitation_; }
+	/// HOW ALIKE THE CLOUD'S READS ARE, as measured (1: all the same read).
+	[[nodiscard]] double coherenceForTest() const noexcept { return coherence_; }
 
 private:
 	/// ONE BIRD'S CURRENT GRAIN: where its read head started (in samples behind the newest sample), how fast it reads,
@@ -146,6 +148,14 @@ private:
 
 	/// LINGER'S LOOP: how unsettled the flock was at the last tick, the feedback gliding after it, the loop's damping
 	/// state per channel, and the last sample's cloud (fed back into the next sample's write).
+	/// THE CLOUD'S COHERENCE: the mixed reads' power and the reads' own mean power, followed, and their root ratio.
+	double mixPower_ = 0.0;
+	double readPower_ = 0.0;
+	double coherence_ = 1.0;
+	double coherenceStep_ = 1.0;
+	/// LINGER'S LIMITER: the fed-back cloud's peak, and its release.
+	double loopPeak_ = 0.0;
+	double loopRelease_ = 0.0;
 	float agitation_ = 0.0f;
 	double feedback_ = 0.0;
 	double feedbackGlide_ = 1.0;

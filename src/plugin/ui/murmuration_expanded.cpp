@@ -1,0 +1,198 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the
+ * terms of the GNU General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with this program.
+ * If not, see <https://www.gnu.org/licenses/>.
+ *
+ * --- Additional terms under GNU GPL version 3 section 7 ---
+ * This file requires preservation of the above copyright notice and author attribution
+ * in all copies or substantial portions of this file.
+ */
+
+#include "plugin/ui/murmuration_expanded.h"
+
+#include "plugin/ui/plot_grid.h"
+#include "plugin/ui/theme.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace feathers::ui {
+
+namespace mur = fx::murmuration;
+
+MurmurationExpanded::MurmurationExpanded(backplane::DeviceHost& host, WidgetRegistry& registry, DeviceInstanceId id,
+                                         Notifier* notifier)
+    : host_(host), device_(id), notifier_(notifier) {
+	controls_.resize(static_cast<size_t>(mur::Param::kCount));
+	mode_ = std::make_unique<SegmentedControl>(control(mur::Param::Mode), registry, mur::kModeNames, notifier_);
+	view_ = std::make_unique<FlockView>(host_, device_, control(mur::Param::Wingspan), control(mur::Param::Altitude),
+	                                    control(mur::Param::Fear));
+	const auto knob = [&](mur::Param p, const char* caption) {
+		auto k = std::make_unique<Knob>(control(p), caption, notifier_);
+		k->setFaceDiameter(kKnobDiameter);
+		return k;
+	};
+	flock_ = std::make_unique<ValueBox>(control(mur::Param::Flock), "Flock");
+	cohesion_ = knob(mur::Param::Cohesion, "Cohesion");
+	regroup_ = std::make_unique<ValueBox>(control(mur::Param::Regroup), "Regroup");
+	seed_ = std::make_unique<ValueBox>(control(mur::Param::Seed), "Seed");
+	depth_ = knob(mur::Param::Depth, "Depth");
+	grain_ = std::make_unique<ValueBox>(control(mur::Param::GrainSize), "Grain Size");
+	envelope_ = knob(mur::Param::Envelope, "Envelope");
+	roost_ = std::make_unique<SwitchChip>(control(mur::Param::Roost), "Roost");
+	linger_ = knob(mur::Param::Linger, "Linger");
+	mix_ = knob(mur::Param::Mix, "Mix");
+	for (visage::Frame* f : std::initializer_list<visage::Frame*> { mode_.get(), view_.get(), flock_.get(), cohesion_.get(),
+	                                                                regroup_.get(), seed_.get(), depth_.get(), grain_.get(),
+	                                                                envelope_.get(), roost_.get(), linger_.get(), mix_.get() }) {
+		addChild(f);
+	}
+}
+
+DeviceControl& MurmurationExpanded::control(mur::Param p) const {
+	const size_t i = static_cast<size_t>(p);
+	if (controls_[i] == nullptr) {
+		controls_[i] = std::make_unique<DeviceControl>(host_, device_, mur::kDescriptor, i, nullptr, nullptr);
+	}
+	return *controls_[i];
+}
+
+bool MurmurationExpanded::isLive(mur::Param p) const {
+	const device::ParamDesc& d = mur::kParamDescs[static_cast<size_t>(p)];
+	if (d.gateControl < 0) {
+		return true;
+	}
+	return device::relevantFor(d, host_.fieldAt(device_, static_cast<size_t>(d.gateControl)));
+}
+
+void MurmurationExpanded::modulationBound(ModState* mod, EditHistory* history) {
+	for (Knob* k : { cohesion_.get(), depth_.get(), envelope_.get(), linger_.get(), mix_.get() }) {
+		k->setModulation(mod, history);
+	}
+	for (size_t i = 0; i < static_cast<size_t>(mur::Param::kCount); ++i) {
+		control(static_cast<mur::Param>(i)).setModulation(mod, history);
+	}
+}
+
+visage::Point MurmurationExpanded::minimumSize() const {
+	const float h = kPad + kSwitchHeight + kRowGap + kPictureHeight + kRowGap + kLabelHeight + kCellHeight + kRowGap +
+	                kCellHeight + kPad;
+	return { kPad * 2.0f + kContentWidth, h };
+}
+
+visage::Point MurmurationExpanded::maximumSize() const {
+	const visage::Point natural = minimumSize();
+	return { natural.x + 2.0f * kPad, natural.y + 2.0f * kPad };
+}
+
+std::string MurmurationExpanded::title() const {
+	return mur::kTraits.name;
+}
+
+void MurmurationExpanded::resized() { layOut(); }
+
+void MurmurationExpanded::layOut() {
+	laidOutMode_ = static_cast<int>(std::lround(host_.fieldAt(device_, static_cast<size_t>(mur::Param::Mode))));
+	grainsShown_ = isLive(mur::Param::GrainSize);
+	const float left = kPad;
+	const float width = std::max(kContentWidth, visage::Frame::width() - 2.0f * kPad);
+	float y = kPad;
+	mode_->setBounds(left, y, 150.0f, kSwitchHeight);
+	y += kSwitchHeight + kRowGap;
+
+	// THE HERO, as wide as the window and as tall as the rows below leave it.
+	const float below = kRowGap + kLabelHeight + kCellHeight + kRowGap + kCellHeight + kPad;
+	const float pictureHeight = std::max(kPictureHeight, height() - y - below);
+	view_->setBounds(left, y, width, pictureHeight);
+	view_->setAltitudeLive(isLive(mur::Param::Altitude));
+	y += pictureHeight + kRowGap;
+
+	// THE GROUPS, labelled: Flock, Where it plays, Grains (the last hidden in Taps).
+	groupsY_ = y;
+	y += kLabelHeight;
+	const float boxY = y + (kCellHeight - ValueBox::kHeight) * 0.5f;
+	float x = left;
+	flock_->setBounds(x, boxY, kCell - 6.0f, ValueBox::kHeight);
+	cohesion_->setBounds(x + kCell, y, kCell, kCellHeight);
+	regroup_->setBounds(x + 2.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
+	seed_->setBounds(x + 3.0f * kCell, boxY, kCell - 6.0f, ValueBox::kHeight);
+	x += 4.0f * kCell + kGroupGap;
+	depth_->setBounds(x, y, kCell, kCellHeight);
+	x += kCell + kGroupGap;
+	grain_->setBounds(x, boxY, kCell - 6.0f, ValueBox::kHeight);
+	envelope_->setBounds(x + kCell, y, kCell, kCellHeight);
+	grain_->setVisible(grainsShown_);
+	envelope_->setVisible(grainsShown_);
+	y += kCellHeight + kRowGap;
+
+	// THE MASTER STRIP: Roost on the left; Linger, then Mix — the one reached for most — last.
+	stripY_ = y - 0.5f * kRowGap;
+	roost_->setBounds(left, y + (kCellHeight - SwitchChip::kHeight) * 0.5f, kChipWidth, SwitchChip::kHeight);
+	mix_->setBounds(left + width - kCell, y, kCell, kCellHeight);
+	linger_->setBounds(left + width - 2.0f * kCell, y, kCell, kCellHeight);
+}
+
+bool MurmurationExpanded::updateContent() {
+	if (static_cast<int>(std::lround(host_.fieldAt(device_, static_cast<size_t>(mur::Param::Mode)))) != laidOutMode_) {
+		layOut();
+		redraw();
+	}
+	if (!isVisible()) {
+		return false;
+	}
+	const bool changed = view_->refresh();
+	if (changed) {
+		view_->redraw();
+		redraw();
+	}
+	return changed;
+}
+
+void MurmurationExpanded::draw(visage::Canvas& canvas) {
+	// THE GROUP LABELS over their cells, and the rule over the master strip.
+	canvas.setColor(kMuted);
+	const visage::Font label = font(kKnobLabelSize);
+	float x = kPad;
+	canvas.text("FLOCK", label, visage::Font::kLeft, x, groupsY_, 4.0f * kCell, kLabelHeight);
+	x += 4.0f * kCell + kGroupGap;
+	canvas.text("WHERE IT PLAYS", label, visage::Font::kLeft, x, groupsY_, kCell + kGroupGap, kLabelHeight);
+	x += kCell + kGroupGap;
+	if (grainsShown_) {
+		canvas.text("GRAINS", label, visage::Font::kLeft, x, groupsY_, 2.0f * kCell, kLabelHeight);
+	}
+	canvas.setColor(withAlpha(kLine, plot::kCoarseAlpha));
+	canvas.segment(kPad, stripY_, width() - kPad, stripY_, plot::kLineWidth, true);
+}
+
+visage::Frame* MurmurationExpanded::widgetForTest(mur::Param p) const {
+	switch (p) {
+	case mur::Param::Mode: return mode_.get();
+	case mur::Param::Wingspan:
+	case mur::Param::Altitude:
+	case mur::Param::Fear: return view_.get();
+	case mur::Param::Flock: return flock_.get();
+	case mur::Param::Cohesion: return cohesion_.get();
+	case mur::Param::Regroup: return regroup_.get();
+	case mur::Param::Seed: return seed_.get();
+	case mur::Param::Depth: return depth_.get();
+	case mur::Param::GrainSize: return grain_.get();
+	case mur::Param::Envelope: return envelope_.get();
+	case mur::Param::Roost: return roost_.get();
+	case mur::Param::Linger: return linger_.get();
+	case mur::Param::Mix: return mix_.get();
+	default: return nullptr;
+	}
+}
+
+} // namespace feathers::ui

@@ -25,73 +25,35 @@
 #include "fx/murmuration/murmuration_types.h"
 #include "plugin/ui/controls.h"
 #include "plugin/ui/device_control.h"
+#include "plugin/ui/flock_view.h"
 #include "plugin/ui/fx_card.h"
 #include "plugin/ui/knob.h"
 #include "plugin/ui/switch_chip.h"
+#include "plugin/ui/value_box.h"
 #include "plugin/ui/widget_registry.h"
 
-#include <array>
 #include <memory>
 #include <vector>
 
-// MURMURATION'S CARD — the flock as a picture, and every control round it.
+// MURMURATION'S CARD — the flock is the hero; the card is what the main usage story reaches for (`CONCEPT.md`), laid
+// out after `docs/design/device-ui.md` (picked: handles on the picture, and a window for the rest).
 //
-//   [ Grains | Taps ]                            [Roost]     how the birds play, and the freeze
-//   ┌──────────────────────────────────────────┐
-//   │  · ·  ·   the flock, live:                │   `FlockView`: each bird a dot — across is pan, up is pitch,
-//   │    ·  ·· ·  across = pan, up = pitch,     │   nearer the centre in depth is larger and brighter — with a short
-//   │   ·    ·    far in depth = small and dim  │   fading trail, and a flash when the predator hears a hit
-//   └──────────────────────────────────────────┘
-//   (◯) FLOCK (◯) GRAIN (◯) ENVELOPE (◯) COHESION (◯) FEAR (◯) REGROUP
-//   (◯) ALTITUDE (◯) WINGSPAN (◯) DEPTH (◯) LINGER (◯) MIX (◯) SEED
+//   [ Grains | Taps ]               [Roost]    how the birds play, and the freeze
+//   ┌──────────────▲─────────────────┐
+//   ◀   · ·  ╭──○──╮   ·   ·         ▶          THE HERO (`FlockView`): Wingspan ◀ ▶, Altitude ▲ ▼ (Grains only) and
+//   │  ·     │  +  │     ·           │          Fear's circle ○ are handles on it — each a ModHandle, so it takes
+//   └──────────────▼─────────────────┘          modulation and needs no knob beside it
+//   (◯) COHESION (◯) DEPTH (◯) LINGER (◯) MIX   what the flock does, how far back it plays, how long it lives, how much
+//   [Regroup 600ms] [Grain 60ms]  (◯) ENVELOPE  the times you aim for as boxes; the grain controls Grains only
 //
-// Grain Size, Envelope and Altitude mean nothing in Taps (`gateControl`), so they are hidden there and the knobs close
-// up — hidden, not greyed (the honesty rule).
+// In Taps the grain controls hide (the honesty rule) and their row shrinks to the boxes' height, the picture taking
+// the room. Flock and Seed are the window's (`MurmurationExpanded`), which offers every control here and those.
 //
 // WHAT REACHES WHAT, because the reachability guard takes this card's word: Mode — a segmented control; Roost — a
-// chip; every other control a knob; Enabled — the square in the head, drawn by `FxCard` and answered here. The picture
-// reaches nothing: it reads. There is no expanded view (`hasExpanded = false`), so the card is the whole device.
+// chip; Wingspan, Altitude, Fear — gestures on the picture; Regroup and Grain Size — value boxes; the rest knobs;
+// Enabled — the square in the head, drawn by `FxCard` and answered here.
 
 namespace feathers::ui {
-
-/// THE FLOCK, AS THE ENGINE PUBLISHES IT (`fx::murmuration::Reading`). A frame that draws and offers nothing.
-class FlockView final : public visage::Frame {
-public:
-	FlockView(const backplane::DeviceHost& host, DeviceInstanceId device) : host_(host), device_(device) {}
-
-	/// READ THE LATEST READINGS. Answers whether anything drawn moved (`updateContent`'s contract).
-	bool refresh();
-	void draw(visage::Canvas& canvas) override;
-
-	/// HOW MANY REFRESHES A TRAIL REMEMBERS, and how fast a hit's flash fades per refresh.
-	static constexpr size_t kTrail = 6;
-	static constexpr float kFlashDecay = 0.8f;
-
-	/// WHAT THE PICTURE DRAWS — the test seam: the birds in the plot's own unit square (x right, y up, depth 0..1 with
-	/// 0 the centre), each with its trail, and the flash's strength.
-	struct Dot {
-		float x = 0.5f;
-		float y = 0.5f;
-		float depth = 0.0f;
-	};
-	struct Model {
-		int birds = 0;
-		std::array<std::array<Dot, kTrail>, fx::murmuration::kMaxBirds> trails {}; ///< [bird][age], age 0 the newest
-		size_t filled = 0; ///< how many of each trail's ages hold a real position
-		float flash = 0.0f;
-	};
-	[[nodiscard]] const Model& modelForTest() const noexcept { return model_; }
-
-	/// THE PLOT'S RECTANGLE INSIDE THIS FRAME, and a reading's place in it — asked by the drawing and by a case alike.
-	[[nodiscard]] visage::Bounds plotBounds() const;
-	[[nodiscard]] static Dot dotOf(float across, float height, float depth) noexcept;
-
-private:
-	const backplane::DeviceHost& host_;
-	DeviceInstanceId device_ = kNoInstance;
-	Model model_ {};
-	int lastHitSeq_ = -1;
-};
 
 class MurmurationCard final : public FxCard {
 public:
@@ -118,9 +80,7 @@ public:
 	static constexpr float kCellHeight = Knob::columnHeight(kKnobDiameter);
 	static constexpr float kSwitchHeight = 18.0f;
 	static constexpr float kChipWidth = 58.0f;
-	static constexpr float kModeWidth = 130.0f;
-	static constexpr float kPictureHeight = 112.0f;
-	static constexpr size_t kKnobsPerRow = 6;
+	static constexpr size_t kCells = 4;
 
 	[[nodiscard]] static float openHeight();
 	[[nodiscard]] static constexpr float foldedHeight() { return kSlotHeadHeight; }
@@ -144,7 +104,13 @@ private:
 	std::unique_ptr<SegmentedControl> mode_;
 	std::unique_ptr<SwitchChip> roost_;
 	std::unique_ptr<FlockView> view_;
-	std::vector<std::unique_ptr<Knob>> knobs_;
+	std::unique_ptr<Knob> cohesion_;
+	std::unique_ptr<Knob> depth_;
+	std::unique_ptr<Knob> linger_;
+	std::unique_ptr<Knob> mix_;
+	std::unique_ptr<ValueBox> regroup_;
+	std::unique_ptr<ValueBox> grain_;
+	std::unique_ptr<Knob> envelope_;
 	ModState* mod_ = nullptr;
 	EditHistory* history_ = nullptr;
 };

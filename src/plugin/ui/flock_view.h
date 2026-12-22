@@ -1,0 +1,114 @@
+/*
+ * Copyright © 2026 Owlet Records
+ *
+ * This file is part of Feathers.
+ *
+ * Feathers is free software: you can redistribute it and/or modify it under the
+ * terms of the GNU General Public License as published by the Free Software Foundation,
+ * either version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along with this program.
+ * If not, see <https://www.gnu.org/licenses/>.
+ *
+ * --- Additional terms under GNU GPL version 3 section 7 ---
+ * This file requires preservation of the above copyright notice and author attribution
+ * in all copies or substantial portions of this file.
+ */
+
+#pragma once
+
+#include "backplane/device_host.h"
+#include "device/modulatable.h"
+#include "fx/murmuration/murmuration_types.h"
+#include "plugin/ui/mod_handle.h"
+#include "plugin/ui/tooltip.h"
+
+#include <visage/ui.h>
+
+#include <array>
+#include <vector>
+
+// THE FLOCK — Murmuration's hero, on its card and in its window alike: the birds as the engine publishes them, and the
+// three controls that say what the picture's space MEANS as handles on it.
+//
+//   ┌────────────▲────────────┐   each bird a dot: across = pan, up = pitch, far in depth smaller and dimmer, with a
+//   │   · ·   ╭──○──╮  ·      │   short fading trail; the sky flashes when the predator strikes.
+//   ◀  ·  ·   │  +  │    ·    ▶   WINGSPAN — ◀ ▶ on two faint verticals: how far across the flock pans.
+//   │    ·    ╰─────╯  ·      │   ALTITUDE — ▲ ▼ on two faint horizontals: how far up and down it pitches (Grains only).
+//   └────────────▼────────────┘   FEAR — the circle round home: roughly how far a hit throws the birds; its handle ○.
+//
+// Every handle is a `ModHandle`: dragged it edits the control's base, armed it routes a source, right-clicked on a route
+// it opens the sources menu — the knob's whole road, so no knob need stand beside it. The picture reaches those three
+// controls by gesture and nothing else.
+
+namespace feathers::ui {
+
+class FlockView final : public visage::Frame, public TooltipSource {
+public:
+	FlockView(const backplane::DeviceHost& host, DeviceInstanceId device, device::Modulatable& wingspan,
+	          device::Modulatable& altitude, device::Modulatable& fear);
+
+	/// READ THE LATEST READINGS. Answers whether anything drawn moved (`updateContent`'s contract).
+	bool refresh();
+	void draw(visage::Canvas& canvas) override;
+
+	/// ALTITUDE MEANS NOTHING IN TAPS, so its handles are not drawn and cannot be grabbed there (the honesty rule).
+	void setAltitudeLive(bool live);
+
+	void offeredControls(std::vector<Offered>& out) const override;
+	[[nodiscard]] const char* tooltipAt(visage::Point local) const override;
+
+	/// HOW MANY REFRESHES A TRAIL REMEMBERS, and how fast a hit's flash fades per refresh.
+	static constexpr size_t kTrail = 6;
+	static constexpr float kFlashDecay = 0.8f;
+	static constexpr float kHandleRadius = 4.5f;
+
+	/// WHAT THE PICTURE DRAWS — the test seam: the birds in the plot's own unit square (x right, y up, depth 0..1 with
+	/// 0 the centre), each with its trail, and the flash's strength.
+	struct Dot {
+		float x = 0.5f;
+		float y = 0.5f;
+		float depth = 0.0f;
+	};
+	struct Model {
+		int birds = 0;
+		std::array<std::array<Dot, kTrail>, fx::murmuration::kMaxBirds> trails {}; ///< [bird][age], age 0 the newest
+		size_t filled = 0;
+		float flash = 0.0f;
+	};
+	[[nodiscard]] const Model& modelForTest() const noexcept { return model_; }
+
+	//-- geometry, in the view's own coordinates, shared by the drawing, the hit tests and the cases ------------//
+	enum Handle : int { WingspanRight, WingspanLeft, AltitudeTop, AltitudeBottom, FearRim, kHandles };
+	[[nodiscard]] visage::Bounds plotBounds() const;
+	[[nodiscard]] visage::Point handleCentre(int which) const;
+	/// WHICH HANDLE A PRESS AT `p` TAKES, or -1: the nearest centre within its grab radius (`ModHandle::nearest`).
+	[[nodiscard]] int handleAt(visage::Point p) const;
+	[[nodiscard]] static Dot dotOf(float across, float height, float depth) noexcept;
+
+private:
+	[[nodiscard]] device::Modulatable& controlOf(int handle) const;
+	[[nodiscard]] size_t modOf(int handle) const; ///< which of the three ModHandles a handle draws and routes through
+	[[nodiscard]] double valueAt(int handle, visage::Point p) const;
+	[[nodiscard]] float halfWidth() const;
+	[[nodiscard]] float halfHeight() const;
+	[[nodiscard]] float fearReach() const; ///< the circle's radius at full Fear
+
+	const backplane::DeviceHost& host_;
+	DeviceInstanceId device_ = kNoInstance;
+	device::Modulatable& wingspan_;
+	device::Modulatable& altitude_;
+	device::Modulatable& fear_;
+	std::array<ModHandle, 3> mods_ {}; ///< wingspan, altitude, fear
+	bool altitudeLive_ = true;
+	int dragging_ = -1;
+	bool gestureOpen_ = false;
+	Model model_ {};
+	int lastHitSeq_ = -1;
+};
+
+} // namespace feathers::ui

@@ -70,6 +70,8 @@ void Murmuration::prepare(double sampleRate) {
 	tapGlide_ = 1.0 - std::exp(-1.0 / std::max(1.0, kTapGlideSeconds * sampleRate_));
 	feedbackGlide_ = 1.0 - std::exp(-1.0 / std::max(1.0, kFeedbackGlideSeconds * sampleRate_));
 	dampStep_ = 1.0 - std::exp(-1.0 / std::max(1.0, kLoopDampSeconds * sampleRate_));
+	coherenceStep_ = 1.0 - std::exp(-1.0 / std::max(1.0, kCoherenceSeconds * sampleRate_));
+	loopRelease_ = std::exp(-1.0 / std::max(1.0, kLoopLimiterReleaseSeconds * sampleRate_));
 	mix_.prepare(sampleRate_);
 	reset();
 }
@@ -87,6 +89,10 @@ void Murmuration::reset() noexcept {
 	mix_.reset();
 	agitation_ = 0.0f;
 	feedback_ = 0.0;
+	mixPower_ = 0.0;
+	readPower_ = 0.0;
+	coherence_ = 1.0;
+	loopPeak_ = 0.0;
 	loopL_ = loopR_ = 0.0;
 	std::fill(loopLineL_.begin(), loopLineL_.end(), 0.0f);
 	std::fill(loopLineR_.begin(), loopLineR_.end(), 0.0f);
@@ -387,8 +393,12 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 		const auto fedBack = [](double v) {
 			return std::fabs(v) < static_cast<double>(kFeedbackFloor) ? 0.0f : static_cast<float>(v);
 		};
-		const float writeL = feedback_ > 0.0 ? fedBack(static_cast<double>(xl) + feedback_ * loopL_) : xl;
-		const float writeR = mono ? writeL : (feedback_ > 0.0 ? fedBack(static_cast<double>(xr) + feedback_ * loopR_) : xr);
+		// THE LIMITER: the fed-back cloud held under kLoopCeiling, whatever the coherence estimate missed.
+		loopPeak_ = std::max(std::max(std::fabs(loopL_), std::fabs(loopR_)), loopPeak_ * loopRelease_);
+		const double limit = loopPeak_ > kLoopCeiling ? kLoopCeiling / loopPeak_ : 1.0;
+		const float writeL = feedback_ > 0.0 ? fedBack(static_cast<double>(xl) + feedback_ * limit * loopL_) : xl;
+		const float writeR =
+		    mono ? writeL : (feedback_ > 0.0 ? fedBack(static_cast<double>(xr) + feedback_ * limit * loopR_) : xr);
 
 		// THE BUFFER: written unless Roost holds it.
 		if (!roost) {
@@ -407,6 +417,11 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 
 		double wetL = 0.0;
 		double wetR = 0.0;
+		// THE COHERENCE IS MEASURED ON THE LEFT CHANNEL'S READS BEFORE PAN: pan does not change how alike two reads are,
+		// and the left alone is what the mono road has — so the mono road is the stereo road's left, sample for sample
+		// (measured: pooling both panned channels let the two roads' boosts differ).
+		double readsPower = 0.0; ///< the windows' mean of the left reads' own power
+		double plainMix = 0.0;   ///< the windows' mix of the left reads, unpanned
 		if (tapsMode_) {
 			// THE TAPS: each read head and pan glide toward where its bird is — the glide is the Doppler bend — and the
 			// reads are averaged. A tap that has arrived (within a billionth of a sample, of unity) is put exactly there,
@@ -428,13 +443,18 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 				if (std::fabs(t.gainR - pan.right) < 1.0e-9) {
 					t.gainR = pan.right;
 				}
-				wetL += t.gainL * readAt(bufL_, t.lag);
+				const double xlRead = readAt(bufL_, t.lag);
+				wetL += t.gainL * xlRead;
+				plainMix += xlRead;
+				readsPower += xlRead * xlRead;
 				if (!mono) {
 					wetR += t.gainR * readAt(bufR_, t.lag);
 				}
 			}
 			wetL /= static_cast<double>(birdCount_);
 			wetR /= static_cast<double>(birdCount_);
+			plainMix /= static_cast<double>(birdCount_);
+			readsPower /= static_cast<double>(birdCount_);
 		}
 		else {
 			// THE GRAINS. A bird's next grain starts when its last one ends; its read head moves toward the newest sample
@@ -450,7 +470,10 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 				const double lag = g.startLag - (g.ratio - 1.0) * static_cast<double>(g.phase);
 				const double w = grainEnvelope(static_cast<double>(g.phase) / static_cast<double>(g.length), target_.envelope);
 				windows += w;
-				wetL += w * g.gainL * readAt(bufL_, lag);
+				const double xlRead = readAt(bufL_, lag);
+				wetL += w * g.gainL * xlRead;
+				plainMix += w * xlRead;
+				readsPower += w * xlRead * xlRead;
 				if (!mono) {
 					wetR += w * g.gainR * readAt(bufR_, lag);
 				}
@@ -459,7 +482,22 @@ void Murmuration::processFrames(float* left, float* right, int frames, bool mono
 			const double norm = 1.0 / std::max(windows, kMinWindowSum);
 			wetL *= norm;
 			wetR *= norm;
+			plainMix *= norm;
+			readsPower *= norm;
 		}
+		// THE COHERENCE, MEASURED: the mix's power against the reads' own, followed; its root is what the mix lost to the
+		// reads disagreeing, and dividing by it keeps the cloud at the reads' level. Held through silence.
+		mixPower_ += (plainMix * plainMix - mixPower_) * coherenceStep_;
+		readPower_ += (readsPower - readPower_) * coherenceStep_;
+		if (readPower_ < 1.0e-30) {
+			mixPower_ = readPower_ = 0.0;
+		}
+		else {
+			coherence_ = coherenceFrom(mixPower_, readPower_);
+		}
+		wetL /= coherence_;
+		wetR /= coherence_;
+
 		// THE RECIRCULATION LINE takes this sample's cloud; it comes back kLoopSeconds from now.
 		loopLineL_[loopHead_] = std::fabs(wetL) < static_cast<double>(kFeedbackFloor) ? 0.0f : static_cast<float>(wetL);
 		loopLineR_[loopHead_] = mono ? loopLineL_[loopHead_]

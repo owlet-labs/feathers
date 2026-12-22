@@ -464,11 +464,12 @@ int silentBlocksFor(const device::Descriptor& desc, int base) {
 	}
 	// **MURMURATION'S LINGER IS A LOOP TOO**, and ends the same way: the cloud feeds itself while the flock is unsettled,
 	// and a fed-back sample under -120 dBFS is written as exact zero. MEASURED at `variedRowFor`'s settings (a flock that
-	// never quite settles, so the feedback stays up): the last non-zero block is **336**, and `holdsTail` is false once
-	// it has gone. 1000 puts halfway at 500, a 49% margin. Its own cases bound the tail at full Linger
+	// never quite settles, so the feedback stays up): the last non-zero block is **510** (336 before the cloud's level
+	// was kept by measured coherence, which made Linger's tail as long as it says), and `holdsTail` is false once it
+	// has gone. 1800 puts halfway at 900, a 43% margin. Its own cases bound the tail at full Linger
 	// (`test_fx_murmuration.cpp`, "Linger at its loosest never runs away").
 	if (device::sameTag(desc.traits.tag, fx::murmuration::kTraits.tag)) {
-		return std::max(base, 1000);
+		return std::max(base, 1800);
 	}
 	// **FEATHERVERB ENDS BY THE REFERENCE'S OWN GATE, AT 12 s** (`featherverb_types.h`, `kGateSeconds`): the
 	// engine stops a reverb 12 s after anything was last sent to it, once its level is under e^9. Its Owl

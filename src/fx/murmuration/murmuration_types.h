@@ -50,9 +50,12 @@
 // Size, Envelope and Altitude are hidden there (the honesty rule) — and its delay GLIDES as the bird moves, so a bird
 // flying in depth bends the pitch the way a tape does. The same flock drives both.
 //
-// THE GRAINS' SUM IS NORMALISED BY THE WINDOWS' OWN SUM, sample by sample, so any Envelope, any Grain Size and any
-// change of either mid-stream keeps the cloud at the level of what it reads; a convex mix of reads cannot be louder
-// than its loudest one.
+// THE CLOUD'S LEVEL DOES NOT DEPEND ON HOW MANY BIRDS THERE ARE. The reads are summed with their windows and then
+// scaled to keep the sum's POWER at the level of what they read: by the windows' sum when the reads are alike (a
+// gathered flock reads one sample N times — the sum is that sample, exactly), and toward the root of the windows'
+// squares as they decorrelate (N unrelated reads averaged would lose 1/√N: -12 dB at sixteen birds, and the same
+// again on every pass round Linger's loop). How alike the reads are is MEASURED from the signal (`coherenceFrom`), so
+// a tone or a feedback comb that lines them up is seen; the boost that buys back is capped at 1/kMinCoherence.
 //
 // THE NUMBERS THAT DECIDE THE SOUND ARE PURE FUNCTIONS HERE (`panGains`, `pitchRatio`, `delaySeconds`,
 // `readAheadSeconds`, `springFor`, `grainEnvelope`), so a test restates them without going through the render.
@@ -174,6 +177,28 @@ inline constexpr float kSeparationRadius = 0.35f;
 inline constexpr float kSeparationGain = 4.0f;
 inline constexpr float kCohesionGain = 3.0f;
 inline constexpr float kAlignmentGain = 2.0f;
+
+/// THE CLOUD'S COHERENCE IS MEASURED, NOT GUESSED: the power of the mixed reads over the windows' mean power of the
+/// reads themselves, each followed over kCoherenceSeconds. Its root is how much the mix lost to the reads disagreeing:
+/// 1 when every read is the same read, about 1/√N for N unrelated ones — and, because it is measured, it also sees a
+/// tone or a feedback comb lining the reads up, where an estimate from the birds' positions under-counted and let
+/// Linger's loop grow (measured: +20 dB over the input, held only by the limiter). Floored at kMinCoherence, so the
+/// level the engine buys back is at most +12 dB. With nothing to measure (silence), the last value is held.
+inline constexpr double kCoherenceSeconds = 0.030;
+inline constexpr double kMinCoherence = 0.25;
+[[nodiscard]] inline double coherenceFrom(double mixPower, double readPower) noexcept {
+	if (!(readPower > 1.0e-20)) {
+		return 1.0;
+	}
+	const double c = std::sqrt(std::max(mixPower, 0.0) / readPower);
+	return c > 1.0 - 1.0e-6 ? 1.0 : std::max(c, kMinCoherence);
+}
+
+/// LINGER'S LOOP LIMITER: the fed-back cloud is held under kLoopCeiling (0 dBFS) by a peak follower releasing over
+/// kLoopLimiterReleaseSeconds — the backstop for the moment before the coherence measurement has caught up with a
+/// change, so the loop can never build.
+inline constexpr double kLoopCeiling = 1.0;
+inline constexpr double kLoopLimiterReleaseSeconds = 0.050;
 
 /// THE GRAINS' NORMALISATION FLOOR: the reads are divided by the windows' sum, but never by less than this, so a
 /// moment where every window is near zero fades instead of dividing by nothing. With the starts spread it never bites.
@@ -304,8 +329,8 @@ inline constexpr device::Traits kTraits {
 	.tag = "murm",
 	.name = "Murmuration",
 	.hasCard = true,
-	// The card carries every control, so an expanded view would be its complement and therefore empty.
-	.hasExpanded = false,
+	// The card is what the main usage story reaches for; the window (`murmuration_expanded.h`) offers every control.
+	.hasExpanded = true,
 	.perVoiceControl = -1, // no per-voice road is implemented, so none is claimed (device.h's rule)
 	.enableControl = static_cast<int>(Param::Enabled),
 	.amountControl = -1,

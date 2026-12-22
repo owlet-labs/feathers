@@ -1008,6 +1008,72 @@ TEST_CASE("scenes gesture: the log road is looked up when a line is written: a p
 	CHECK(lines.size() == 1);
 }
 
+TEST_CASE("scenes drag: a press, drags and a release delivered to FM oscillator A's Level knob itself, with the DAW holding the control and the host writing it mid drag, put every step in B's offset; the trace is printed per step") {
+	namespace fsrc = feathers::fx::fmsource;
+	namespace hs = feathers::hostslots;
+	SceneStand s;
+	const size_t level = fmSourceKey("fmsrc_level");
+	ui::DeviceControl ctl(*s.lane, s.source, fsrc::kDescriptor, level);
+	ui::Knob knob(ctl, "Level", nullptr);
+	knob.setBounds(0.0f, 0.0f, 80.0f, ui::Knob::kDiameter + 30.0f);
+	s.params.setBase(static_cast<clap_id>(ParamId::Path), 0.0);
+	s.blocks(40);
+	REQUIRE(std::popcount(s.bridge.soundWeights().held) >= 2);
+	// THE DAW HOLDS IT: exposed, and the host has written it (Anchored). Another sound holds -0.7.
+	std::string displaced;
+	REQUIRE(s.lane->exposeToHost(s.source, level, &displaced));
+	(void)s.bridge.serviceSlotRoads();
+	(void)s.lane->service();
+	s.blocks(4);
+	const uint32_t slot = s.lane->hostSlotOf(s.source, level).slot;
+	REQUIRE(slot != hs::kNoSlot);
+	s.bridge.slotBus().onHostTouched(slot);
+	s.bridge.slotBus().onHostValue(slot, static_cast<float>(s.lane->baseFieldAt(s.source, level)));
+	(void)s.bridge.serviceSlotRoads();
+	s.blocks(8);
+	const float base = s.lane->baseFieldAt(s.source, level);
+	REQUIRE(s.lane->sceneOwner().setOffset(s.source, "fmsrc_level", 0, -0.7f));
+	s.bridge.setSoundEditTarget(1);
+	std::string trace;
+	const auto step = [&](const char* what) {
+		char line[200];
+		std::snprintf(line, sizeof line, "%-8s state=%s base=%.4f offB=%.4f shown=%.4f\n", what, device::HostSlotStatus::State::Anchored == s.lane->hostSlotOf(s.source, level).state ? "anchored" : "other",
+		              static_cast<double>(s.lane->baseFieldAt(s.source, level)), static_cast<double>(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1)),
+		              static_cast<double>(s.lane->fieldAt(s.source, level)));
+		trace += line;
+	};
+	const float cx = 40.0f, cy = ui::Knob::kDiameter * 0.5f;
+	const double shownAtPress = s.lane->fieldAt(s.source, level);
+	knob.processMouseDown(at(cx, cy));
+	step("press");
+	// THE FIRST HALF: up by a fifth of the travel, one step at a time.
+	for (int i = 1; i <= 3; ++i) {
+		knob.processMouseDrag(at(cx, cy - ui::Knob::kDragRange * 0.1f * static_cast<float>(i)));
+		step("drag");
+		CHECK(s.lane->baseFieldAt(s.source, level) == base);
+		CHECK(s.lane->fieldAt(s.source, level) == doctest::Approx(std::clamp(shownAtPress + 0.1 * i, 0.0, 1.0)).epsilon(1e-4));
+	}
+	// MID DRAG: the host writes the control, the selection moves to A and the stack drops a sound. None of it moves the gesture's destination.
+	s.bridge.slotBus().onHostValue(slot, base);
+	(void)s.bridge.serviceSlotRoads();
+	s.bridge.setSoundEditTarget(0);
+	s.params.setBase(static_cast<clap_id>(ParamId::AEnable), 0.0);
+	s.blocks(30);
+	step("host+sel");
+	for (int i = 4; i <= 6; ++i) {
+		knob.processMouseDrag(at(cx, cy - ui::Knob::kDragRange * 0.1f * static_cast<float>(i)));
+		step("drag");
+		CHECK(s.lane->baseFieldAt(s.source, level) == base);
+		CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 0) == -0.7f);
+	}
+	knob.processMouseUp(at(cx, cy - ui::Knob::kDragRange * 0.6f));
+	step("release");
+	MESSAGE(trace);
+	CHECK(s.lane->baseFieldAt(s.source, level) == base);
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == doctest::Approx(static_cast<float>(std::clamp(shownAtPress + 0.6, 0.0, 1.0) - static_cast<double>(base))).epsilon(1e-4));
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 0) == -0.7f);
+}
+
 TEST_CASE("scenes gesture: with one sound held a drag writes the base and its line says why; a solo of two held sounds does not; a one-shot write needs no gesture") {
 	namespace fsrc = feathers::fx::fmsource;
 	SceneStand s;

@@ -170,7 +170,7 @@ bool captureDevicePreset(const backplane::DeviceHost& host, const device::Descri
 	out->clear();
 	std::vector<float> field(rowWidth(desc));
 	for (size_t i = 0; i < field.size(); ++i) {
-		field[i] = host.fieldAt(id, i);
+		field[i] = host.baseFieldAt(id, i); // A PRESET IS THE BASE: whatever sound is named, its values are not saved as the preset's
 	}
 	std::vector<uint8_t> body;
 	// A CONTAINER'S CHAINS OR A LEAF'S OWN BODY (Featherverb's IR): `hasBody` and `bodySaver` answer for either.
@@ -347,7 +347,7 @@ DevicePresetLoad applyDevicePreset(backplane::DeviceHost& host, const device::De
 			continue;
 		}
 		const float def = i < desc.params.size() ? static_cast<float>(desc.params[i].def) : 0.0f;
-		host.setField(id, i, i < preset.field.size() ? preset.field[i] : def);
+		host.setFieldAs(id, i, i < preset.field.size() ? preset.field[i] : def, std::nullopt); // a load writes the BASE, never a sound's offset
 	}
 	// THE BODY WENT IN THROUGH THE SURFACE, which no host verb carried — so the host is told (backlog JV).
 	if (desc.hasBody()) {

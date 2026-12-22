@@ -602,3 +602,60 @@ TEST_CASE("scenes widgets: every face that drives a per-sound control marks it, 
 	CHECK_FALSE(box.modLookFor(level).perSoundMark);
 	CHECK_FALSE(pill.modLookFor(level).perSoundMark);
 }
+
+#include "plugin/device_preset.h"
+
+TEST_CASE("scenes presets: a preset saves the BASE with a sound named, and a load writes the base and leaves every offset alone") {
+	namespace fsrc = feathers::fx::fmsource;
+	SceneStand s;
+	const size_t level = fmSourceKey("fmsrc_level");
+	s.block();
+	REQUIRE(std::popcount(s.bridge.soundWeights().live) >= 2);
+	const float b0 = s.lane->baseFieldAt(s.source, level);
+	// SOUND B NAMED, an offset on it: the control SHOWS 0.3, the base is b0.
+	s.bridge.setSoundEditTarget(1);
+	s.lane->setField(s.source, level, 0.3f);
+	REQUIRE(s.lane->fieldAt(s.source, level) == doctest::Approx(0.3f).epsilon(1e-6));
+	const float offsetOnB = s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1);
+	REQUIRE(offsetOnB != 0.0f);
+
+	// SAVE: the preset's value is the base, not the sound's.
+	std::vector<uint8_t> bytes;
+	REQUIRE(feathers::captureDevicePreset(*s.lane, fsrc::kDescriptor, s.source, &bytes));
+	feathers::DevicePresetContents saved;
+	REQUIRE(feathers::readDevicePreset(bytes, &saved, &fsrc::kDescriptor));
+	REQUIRE(level < saved.field.size());
+	CHECK(saved.field[level] == b0);
+
+	// LOAD, with B still named and the base moved elsewhere: the base comes back, B's offset is where it was.
+	s.bridge.setSoundEditTarget(std::nullopt);
+	s.lane->setField(s.source, level, 0.9f);
+	CHECK(s.lane->baseFieldAt(s.source, level) == 0.9f);
+	s.bridge.setSoundEditTarget(1);
+	CHECK(feathers::applyDevicePreset(*s.lane, fsrc::kDescriptor, s.source, bytes) == feathers::DevicePresetLoad::Loaded);
+	CHECK(s.lane->baseFieldAt(s.source, level) == b0);
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == offsetOnB);
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 0) == 0.0f);
+}
+
+TEST_CASE("scenes undo: a strip-style row edit (an LFO shape, an MSEG, a bend) in reach undoes on the sound it was edited on, whichever sound is named") {
+	namespace fsrc = feathers::fx::fmsource;
+	SceneStand s;
+	const size_t level = fmSourceKey("fmsrc_level");
+	const size_t fine = fmSourceKey("fmsrc_fine");
+	s.block();
+	ui::EditHistory history;
+	// THE FIELD-RUN RECORDS' MECHANISM (`FieldSounds`), taken on B over two controls of one device, as a row-writing record takes it.
+	s.bridge.setSoundEditTarget(1);
+	const ui::FieldSounds sounds(*s.lane, s.source, level, 1);
+	CHECK(sounds.at(level) == std::optional<uint32_t> { 1u });
+	CHECK_FALSE(sounds.at(level + 5).has_value()); // outside the run: the base
+	s.lane->setField(s.source, level, 0.25f);
+	s.bridge.setSoundEditTarget(0);
+	// UNDO WRITES B'S OFFSET (and not A's), because the record kept B.
+	s.lane->setFieldAs(s.source, level, s.lane->baseFieldAt(s.source, level), sounds.at(level));
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 1) == 0.0f);
+	CHECK(s.lane->sceneTable().offsetOf(s.source, "fmsrc_level", 0) == 0.0f);
+	(void)fine;
+	(void)history;
+}

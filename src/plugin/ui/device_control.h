@@ -321,6 +321,26 @@ struct DeviceFieldChange {
 	std::optional<uint32_t> sound = std::nullopt;
 };
 
+/// **THE SOUNDS A RUN OF A DEVICE'S CONTROLS GO TO**, taken when a record is made (`DeviceHost::editSoundOf` per control), so a record that writes a
+/// whole row (a shape, a curve) undoes each control on the sound it was edited on, whichever sound is named when it is pressed.
+class FieldSounds {
+public:
+	FieldSounds() = default;
+	FieldSounds(const backplane::DeviceHost& host, DeviceInstanceId device, size_t first, size_t count) : first_(first) {
+		sounds_.reserve(count);
+		for (size_t i = 0; i < count; ++i) {
+			sounds_.push_back(host.editSoundOf(device, first + i));
+		}
+	}
+	[[nodiscard]] std::optional<uint32_t> at(size_t control) const {
+		return control >= first_ && control - first_ < sounds_.size() ? sounds_[control - first_] : std::nullopt;
+	}
+
+private:
+	size_t first_ = 0;
+	std::vector<std::optional<uint32_t>> sounds_;
+};
+
 /// Stamp each change with the sound its control's edit goes to now. Called by every record built from changes, at the moment it is recorded.
 inline void stampSounds(const backplane::DeviceHost& host, DeviceInstanceId device, std::vector<DeviceFieldChange>& changes) {
 	for (DeviceFieldChange& c : changes) {

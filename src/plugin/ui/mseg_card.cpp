@@ -89,7 +89,7 @@ std::pair<float, float> grabRadii(const visage::Bounds& box) {
 class MsegShapeEdit : public EditRecord {
 public:
 	MsegShapeEdit(backplane::DeviceHost& host, DeviceInstanceId id, mseg::Settings before, mseg::Settings after)
-	    : host_(host), device_(id), before_(before), after_(after) {}
+	    : host_(host), device_(id), before_(before), after_(after), sounds_(host, id, 0, mod::mseg::Row {}.size()) {}
 
 	void undo() const override { write(before_); }
 	void redo() const override { write(after_); }
@@ -102,7 +102,7 @@ private:
 		const mod::mseg::Row row = mod::mseg::rowOf(settings);
 		backplane::ControlGestureScope gesture(host_, device_); // one host gesture per undo (host slots, T6b)
 		for (size_t i = 0; i < row.size(); ++i) {
-			gesture.setField(i, row[i]);
+			gesture.setFieldAs(i, row[i], sounds_.at(i));
 		}
 	}
 
@@ -110,6 +110,7 @@ private:
 	DeviceInstanceId device_;
 	mseg::Settings before_;
 	mseg::Settings after_;
+	FieldSounds sounds_; // the sound each control of the shape was edited on
 };
 
 } // namespace

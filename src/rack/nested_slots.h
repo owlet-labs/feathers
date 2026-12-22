@@ -148,6 +148,12 @@ public:
 	/// Sent up now when linked (and again whenever a new link arrives); only the renamed ones.
 	void setOwnCaptions(std::vector<device::HostSlotCaption> captions);
 
+public:
+	/// Whether the owner's bindings moved since this level last pulled them (a touch just made a mapping): the lane runs its visit at once to pull it.
+	[[nodiscard]] bool behind() const {
+		return linked() && link_.bindingGeneration != nullptr && link_.bindingGeneration(link_.host) != pulledGeneration_;
+	}
+
 private:
 	[[nodiscard]] device::SlotPath pathOf(DeviceInstanceId device) const noexcept { return link_.prefix.then(device); }
 	[[nodiscard]] float recordValueOf(DeviceInstanceId device, size_t control) const noexcept;

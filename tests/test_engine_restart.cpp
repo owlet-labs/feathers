@@ -183,7 +183,11 @@ struct ParamEvents {
 	clap_input_events input() const { return { const_cast<ParamEvents*>(this), size, get }; }
 };
 
-bool CLAP_ABI dropOutput(const clap_output_events*, const clap_event_header*) {
+std::vector<uint16_t>* gOutTypes = nullptr; // the event types the plugin hands the host, collected when a case points this at a vector
+bool CLAP_ABI dropOutput(const clap_output_events*, const clap_event_header* header) {
+	if (gOutTypes != nullptr && header != nullptr) {
+		gOutTypes->push_back(header->type);
+	}
 	return true;
 }
 
@@ -2272,5 +2276,50 @@ TEST_CASE("scenes through the whole plugin, recorded: with B holding -0.4 over a
 	inst.setRecording(false);
 	settle(4);
 	CHECK(probe(CLAP_FEATHERS_SCENE_SHOWN, 1) == doctest::Approx(0.6).epsilon(1e-6));
+}
+
+TEST_CASE("scenes through the whole plugin, no editor: a first recording touch on Coarse, a control in the FM lane that holds no slot yet, sends the host one Begin, every Value and one End") {
+	Instance inst;
+	ParamEvents setup;
+	setup.set(static_cast<clap_id>(feathers::ParamId::OscType), static_cast<double>(feathers::OscType::Fm));
+	inst.activate(48000.0, 256);
+	inst.start();
+	inst.transport(true);
+	(void)inst.run(&setup);
+	const auto settle = [&](int n) {
+		for (int i = 0; i < n; ++i) {
+			(void)inst.run();
+			inst.pumpMainThread();
+		}
+	};
+	settle(8);
+	const auto probe = [&](uint32_t what, double value = 0.0) {
+		REQUIRE(inst.chain()->scene_probe(inst.plugin(), what, "fmsrc_coarse", 1, value, nullptr));
+	};
+	probe(CLAP_FEATHERS_SCENE_SELECT);
+	inst.setRecording(true);
+	settle(2);
+	std::vector<uint16_t> out;
+	gOutTypes = &out;
+	struct Reset {
+		~Reset() { gOutTypes = nullptr; }
+	} reset;
+	probe(CLAP_FEATHERS_SCENE_HAND_BEGIN);
+	const double steps[] = { 3.0, 4.0, 5.0 };
+	for (const double v : steps) {
+		probe(CLAP_FEATHERS_SCENE_HAND_SET, v);
+		settle(1);
+	}
+	probe(CLAP_FEATHERS_SCENE_HAND_END);
+	settle(3);
+	size_t value = 0, begin = 0, end = 0;
+	for (const uint16_t t : out) {
+		value += t == CLAP_EVENT_PARAM_VALUE;
+		begin += t == CLAP_EVENT_PARAM_GESTURE_BEGIN;
+		end += t == CLAP_EVENT_PARAM_GESTURE_END;
+	}
+	CHECK(begin == 1);
+	CHECK(value == std::size(steps));
+	CHECK(end == 1);
 }
 #endif
